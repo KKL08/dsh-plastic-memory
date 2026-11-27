@@ -402,6 +402,14 @@ All notable changes to this project are documented here. The format follows
   neighbour in another scope opens in that scope, and a conflict opens in
   To do. Replaced, deleted and unreadable neighbours are marked, and the
   graph says when links may be incomplete.
+- The memory page lists a project's or the global memories by topic by
+  default, following the topic index, with unsorted memories last; By type
+  switches back. A line above the list counts topics and unsorted memories,
+  shows when the index was last organized and has an Organize index button.
+  Searching a topic's name, description or former name lists the whole topic;
+  when the index cannot be read, the list falls back to types and says so.
+- A memory's link graph shows the topic it belongs to. Clicking the topic opens
+  the links between memories in that topic and lists the ones not linked yet.
 
 ### Changed
 - The settings page is organized into four tabs: What to remember, How
