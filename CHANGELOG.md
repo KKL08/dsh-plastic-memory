@@ -418,6 +418,8 @@ All notable changes to this project are documented here. The format follows
   than the new limit can no longer be restored and are cleared at the next
   cleanup; a 0.2.0 install sharing the same memory folder still clears them
   after 14 days.
+- Testing: `pnpm bench:storage` also times history thinning on a scaled
+  memory folder.
 - The settings page is organized into four tabs: What to remember, How
   to use, How to manage and Appearance. One Save button covers all tabs;
   a tab with unsaved changes shows a dot and the save row names those
