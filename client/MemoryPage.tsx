@@ -31,7 +31,7 @@ import { Icon } from './ui/Icon.tsx'
 import { StatusMarker } from './ui/StatusMarker.tsx'
 import { DeletedTab } from './deleted/DeletedTab.tsx'
 import { LibraryTab } from './library/LibraryTab.tsx'
-import type { FoldMemory } from './library/groups.tsx'
+import type { FoldMemory, GroupingMemory } from './library/groups.tsx'
 import { SegmentedTabs, type SegmentedTab } from './ui/Segmented.tsx'
 
 const VIEW_LABEL = { todo: 'tab.todo', library: 'tab.library', deleted: 'tab.deleted' } as const satisfies Record<MemoryView, string>
@@ -103,6 +103,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   useChatLanding(nav, entry, target, resolved, pending)
   const canOpenSettings = useCanOpen(nav, 'settings')
   const [fold] = useState<FoldMemory>(() => new Map())
+  const [grouping] = useState<GroupingMemory>(() => ({ current: 'topic' }))
   const scroll = useScrollMemory(
     resolved === undefined ? '' : `${target.view}|${checkupKey(resolved)}`,
     target.memoryId !== undefined || target.level !== undefined || target.newItem !== undefined,
@@ -245,11 +246,11 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
             {target.view === 'todo'
               // 按范围给 key：换范围就收起上一个范围刚处理的结果卡和说明
               ? <PendingTab key={checkupKey(scope)} nav={nav} session={session} scope={scope} seen={seen} workspacePath={scope.kind === 'workspace' ? scope.workspacePath : undefined} />
-              // 换范围同样重挂：搜索、刚删的结果行、直达高亮不跟过来；折叠状态在 fold 里，还在
+              // 换范围同样重挂：搜索、刚删的结果行、直达高亮不跟过来；折叠状态在 fold 里、分组方式在 grouping 里，还在
               : ownScope !== undefined
                 ? null
                 : target.view === 'library'
-                  ? <LibraryTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} />
+                  ? <LibraryTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} grouping={grouping} />
                   : <DeletedTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} isGovernanceEnabled={isGovernanceEnabled} />}
           </div>
         </main>

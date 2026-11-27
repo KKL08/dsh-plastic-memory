@@ -14,10 +14,13 @@ import { PanelShell } from '../ui/PanelShell.tsx'
 import { levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
 import { relationGraphCss } from './RelationGraph.tsx'
+import type { GroupingMemory } from './groups.tsx'
 
 const app = { kind: 'workspace', workspacePath: '/w/app' } as const
 const session: BorrowedSession = { kind: 'ready', sessionId: 's1', cwd: '/w/app' }
 const DAY = 24 * 60 * 60 * 1000
+/** 这里测的是按类型分组下的行为：记忆页这一次打开里选了按类型。按主题见 LibraryTopics.spec.tsx。 */
+const byType = (): GroupingMemory => ({ current: 'type' })
 
 const deploy = memory({ id: 'a1', name: '部署方式', content: '部署走 release 分支', digest: 'd1' })
 
@@ -42,7 +45,7 @@ type Respond = (command: MemoryCommand) => MemoryCommandResult | Promise<MemoryC
 
 function setup(respond: Respond, nav: NavStore = createNavStore({ view: 'library', scope: app }), pending?: PendingView | { status: 'loading' | 'missing' | 'outdated' } | { status: 'error'; message: string }, scope: PageScope = app) {
   const gateway = createFakeGateway({ session, views: { library: library(), ...(pending === undefined ? {} : { pending }) }, respond })
-  return { nav, ...renderInShell(<LibraryTab nav={nav} scope={scope} session={session} now={NOW} />, gateway) }
+  return { nav, ...renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={scope} session={session} now={NOW} />, gateway) }
 }
 
 /** 空的待处理视图：读到了、没有矛盾。 */
@@ -140,8 +143,8 @@ describe('打开详情', () => {
     const read: VersionDetail = { status: 'found', versionId: 'v1', name: '部署方式', summary: '摘要', content: '旧的写法', tags: [] }
     const gateway = createFakeGateway({ session, views: { library: library() }, respond: command => command.cmd === 'read-version' ? { ok: true, cmd: command.cmd, version: read } : okDetail(detail({ history: { versions: [version({ versionId: 'v1' })], isComplete: true } }))(command) })
     const nav = createNavStore({ view: 'library', scope: app })
-    const tree = (s: BorrowedSession) => <PanelShell gateway={gateway} t={createTranslator(zh)}><LibraryTab nav={nav} scope={app} session={s} now={NOW} /></PanelShell>
-    const { rerender } = renderInShell(<LibraryTab nav={nav} scope={app} session={session} now={NOW} />, gateway)
+    const tree = (s: BorrowedSession) => <PanelShell gateway={gateway} t={createTranslator(zh)}><LibraryTab grouping={byType()} nav={nav} scope={app} session={s} now={NOW} /></PanelShell>
+    const { rerender } = renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={app} session={session} now={NOW} />, gateway)
     rerender(tree(session))
     await openDetail()
     await act(async () => { fireEvent.click(within(history()).getByRole('button', { expanded: false })) })
@@ -381,7 +384,7 @@ describe('关联图', () => {
     const gateway = createFakeGateway({ session, views: { library: library() }, respond: okDetail(detail({ links: { edges: [edge('premise', 'out', { id: 'b1', scope: app, state: 'superseded', name: 'Release flow' })], isComplete: true } })) })
     const nav = createNavStore({ view: 'library', scope: app })
     renderInShell(<span />, gateway).unmount()
-    const { container } = render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={nav} scope={app} session={session} now={NOW} /></PanelShell>)
+    const { container } = render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab grouping={byType()} nav={nav} scope={app} session={session} now={NOW} /></PanelShell>)
     const row = within(container).getByText('部署走 release 分支').closest('li')!
     await act(async () => { fireEvent.click(within(row).getByRole('button', { name: 'Details' })) })
     expect(within(container).getByRole('button', { name: 'Release flow, Based on, Replaced' })).toBeInTheDocument()
@@ -402,7 +405,7 @@ describe('关联图', () => {
     // 还在原范围的这一页不接别的范围的目标；换到全局范围后新挂载的一页按全局打开它
     expect(gateway.executed).toHaveLength(sent)
     unmount()
-    renderInShell(<LibraryTab nav={nav} scope={global} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={global} session={session} now={NOW} />, gateway)
     await act(async () => {})
     expect(gateway.executed.at(-1)!.command).toEqual({ cmd: 'memory-detail', memoryId: 'g1', layer: global })
   })

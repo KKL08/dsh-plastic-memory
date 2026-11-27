@@ -20,7 +20,7 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { checkupKey, MAX_BATCH_EDIT, scopeOfMemory, type LibraryView, type MemoryCard as MemoryCardData } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, useT, type Translate } from '../i18n.tsx'
+import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { isInScope, samePageScope, scopeLabel, useNavTarget, type NavStore, type NavTarget, type PageScope } from '../nav.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
@@ -35,8 +35,10 @@ import { ModelEditPanel } from '../pending/model-edit.tsx'
 import { BatchEdit, toBatchItems, type BatchApplication, type BatchItem } from './batch-edit.tsx'
 import { useDeletedPlaceholders } from './deleted-placeholders.ts'
 import { MemoryDetail, type DetailCenter } from './MemoryDetail.tsx'
-import { bucketize, GROUP_PREVIEW, groupByType, MemoryGroup, RECENT_BUCKETS, recentBucketOf, useFold, type FoldMemory } from './groups.tsx'
+import { bucketize, GROUP_PREVIEW, groupByType, MemoryGroup, RECENT_BUCKETS, recentBucketOf, useFold, type FoldMemory, type Grouping, type GroupingMemory } from './groups.tsx'
 import { FlashRow, matchesQuery, SearchBox, useFlashTarget, useRowActions, useTypeLabel, ViewMessage } from './shared.tsx'
+import { isUnreadableRow, searchTopicRows, topicRows, TopicOverview, useTopicGroups, type TopicRow, type UnreadableRow } from './topics.tsx'
+import { SegmentedControl } from '../ui/Segmented.tsx'
 
 function dirName(path: string): string {
   return path.replace(/[\\/][^\\/]*$/, '')
@@ -104,8 +106,11 @@ interface TidyResult {
 
 const isSameVersion = (a: MemoryCardData, b: MemoryCardData) => a.updatedAt === b.updatedAt && a.digest === b.digest
 
-/** 一个组：单个范围按类型（先露 3 条），「全部」按时间段（不截断，「更早」默认收起）。 */
-interface Group { key: string; title: string; items: MemoryCardData[]; isOpenByDefault: boolean; truncates: boolean; latest?: number }
+/**
+ * 一个组：单个范围按主题或按类型（先露 3 条；主题组默认收起、只有「未整理」一组时展开，带一行说明），「全部」按时间段（不截断，「更早」默认收起）。
+ * 主题组里可能有读不到的行；notListed 是主题里有、视图还没更新到的成员数，算进条数，组末写一行。
+ */
+interface Group { key: string; title: string; sub?: string; items: TopicRow[]; notListed?: number; isOpenByDefault: boolean; truncates: boolean; latest?: number }
 
 /**
  * 整理所选的结果条：列表顶部，「已整理 N 条……」，有删除时副行说去哪找回，右侧「撤销全部」。
@@ -175,18 +180,30 @@ function SelectionBar({ count: n, barRef, onSelectAll, onCancel, onTidy }: {
   )
 }
 
-export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
+export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now() }: {
   nav: NavStore
   scope: PageScope
   session: BorrowedSession
   /** 折叠状态：记忆页持有，这次打开期间保留；不给时用自己的一份。 */
   fold?: FoldMemory
+  /** 分组方式的选择：记忆页持有，这次打开期间保留；不给时用自己的一份（默认按主题）。 */
+  grouping?: GroupingMemory
   now?: number
 }) {
   const t = useT()
   const gateway = useGateway()
   const view = gateway.useView(session, 'library')
   const [query, setQuery] = useState('')
+  const [ownGrouping] = useState<GroupingMemory>(() => ({ current: 'topic' }))
+  const groupingMemory = grouping ?? ownGrouping
+  const [choice, setChoice] = useState<Grouping>(groupingMemory.current)
+  /** 有没保存的输入时点了另一种分组：在分组控件原位问，记下要切到哪种。 */
+  const [askingGrouping, setAskingGrouping] = useState<Grouping>()
+  const groupingId = useId()
+  /** 按主题只在项目和全局两个范围；「全部」照旧按时间分段。 */
+  const layer = scope.kind === 'all' ? undefined : scope
+  const topics = useTopicGroups(session, choice === 'topic' ? layer : undefined)
+  const deletions = gateway.useDeletions()
   const actions = useRowActions(session)
   /** 正在修改的那条：点「修改」那一刻的样子，之后视图刷新了也按它预填、按它的版本核对（同待处理卡）。 */
   const [editing, setEditing] = useState<MemoryCardData>()
@@ -247,6 +264,19 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
   const tidyGone = (m: MemoryCardData) => tidied?.deleted.some(d => d.id === m.id && isSameVersion(m, d)) === true
   // 展开着面板的那一行不被搜索滤掉，免得面板连同写了一半的要求一起没了
   const items = scopeItems.filter(m => !tidyGone(m) && (matchesQuery(m, query) || m.id === editing?.id))
+  // 按主题：读到了主题组才按主题画；索引读不到、命令没做成时这一次改按类型列出（不记成用户的选择），还在读时先不画列表
+  const topicData = layer !== undefined && choice === 'topic' && topics.load.kind === 'ready' ? topics.load.data : undefined
+  const isTopicLoading = layer !== undefined && choice === 'topic' && topics.load.kind === 'loading'
+  // 本页刚删掉的（整理计划里删的、彻底删除的）：主题数据重取回来之前不算成「列表里还没有」
+  const isGoneHere = (id: string) => tidied?.deleted.some(d => d.id === id) === true || (layer !== undefined && deletions.of(id, layer) !== undefined)
+  const allTopicRows = topicData === undefined ? undefined : topicRows(topicData.groups, scopeItems.filter(m => !tidyGone(m)), isGoneHere)
+  const shownTopicRows = allTopicRows === undefined ? undefined : searchTopicRows(allTopicRows, query, editing?.id).filter(g => g.rows.length + g.notListed > 0)
+  const isByTopic = shownTopicRows !== undefined
+  /** 页面上只有「未整理」一组（没有列得出东西的具名主题，含刚升级）：这一组默认展开；有具名主题时都默认收起。 */
+  const isUnsortedOnly = allTopicRows !== undefined && allTopicRows.every(g => g.group.isUnsorted || g.rows.length + g.notListed === 0)
+  /** 列表里此刻列出的卡：按主题时是各组列出的（命中主题名的组整组列出），否则是按条过滤的。 */
+  const listed = shownTopicRows === undefined ? items : shownTopicRows.flatMap(g => g.rows.filter((r): r is MemoryCardData => !isUnreadableRow(r)))
+  const listedRows = shownTopicRows === undefined ? items.length : shownTopicRows.reduce((n, g) => n + g.rows.length + g.notListed, 0)
   // 正在修改的那条在别处删掉了：面板随行消失，状态一起清掉
   const isEditingGone = editing !== undefined && view.status === 'ready' && !viewItems.some(m => m.id === editing.id)
   useEffect(() => {
@@ -254,6 +284,16 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
     panel.current = IDLE_EDIT
     setEditing(undefined)
   }, [isEditingGone])
+  // 面板收起了（关掉、保存完、那条在别处没了、切分组、进多选）：各处「放弃刚写的内容？」都不再有意义，一起收起
+  useEffect(() => {
+    if (editing !== undefined) return
+    setAsking(undefined)
+    setAskingDetail(undefined)
+    setAskingGrouping(undefined)
+    setAskingSelect(false)
+  }, [editing])
+  // 彻底删除后重取主题：索引里那一行由读取时去掉
+  useEffect(() => { if (actions.notice?.kind === 'purged') topics.reload() }, [actions.notice])
   // 可勾选的：视图里在、能修改的（同「修改」的规则）。别处删掉或变得不能选的，从勾选里去掉，之后回来也不再勾上
   const isViewReady = view.status === 'ready'
   const selectableKey = viewItems.filter(isEditable).map(m => m.id).join('\n')
@@ -283,7 +323,7 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
       return next.length === prev.size ? prev : new Set(next)
     })
   }, [editFlash])
-  const navFlash = useFlashTarget(nav, items.map(m => m.id))
+  const navFlash = useFlashTarget(nav, listed.map(m => m.id))
   const flashId = backId ?? navFlash.flashId
   const revealId = backId ?? navFlash.revealId
   const targetId = backId ?? navFlash.targetId
@@ -292,7 +332,7 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
     navFlash.clear()
   }
   // 返回时来的那一行已经不在列表里（别处删了、被搜索滤掉）：焦点落在搜索框
-  const isBackGone = backId !== undefined && detail === undefined && isViewReady && !items.some(m => m.id === backId)
+  const isBackGone = backId !== undefined && detail === undefined && isViewReady && !isTopicLoading && !listed.some(m => m.id === backId)
   useEffect(() => {
     if (!isBackGone) return
     setBackId(undefined)
@@ -318,6 +358,8 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
       setSelecting(false)
       setSelected(new Set())
       setEdited(undefined)
+      // 有删除时重取主题
+      if (ops.some(op => op.kind === 'forget')) topics.reload()
       isTidiedNew.current = true
       setTidied({
         decisionId: result.decisionId, total, rewritten, isStale: false,
@@ -374,11 +416,20 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
   const dir = scopeDir(data, scope, viewItems[0]?.filePath)
   const notice = actions.notice
   const isAll = scope.kind === 'all'
+  const latestOf = (rows: readonly TopicRow[]) => {
+    const times = rows.flatMap(r => (isUnreadableRow(r) ? [] : [r.updatedAt]))
+    return times.length === 0 ? undefined : Math.max(...times)
+  }
   const groups: Group[] = isAll
     ? bucketize([...items].sort((a, b) => b.updatedAt - a.updatedAt), RECENT_BUCKETS, m => recentBucketOf(m.updatedAt, now))
       .map(({ key, items: rows }) => ({ key: `recent:${key}`, title: t(`library.recent.${key}`), items: rows, isOpenByDefault: key !== 'older', truncates: false }))
-    : groupByType(items, data.typeOrder, typeLabel)
-      .map(({ type, items: rows }) => ({ key: `type:${type}`, title: typeLabel(type), items: rows, isOpenByDefault: true, truncates: true, latest: rows[0]!.updatedAt }))
+    : shownTopicRows !== undefined
+      ? shownTopicRows.map(({ group: g, rows, notListed }) => ({
+        key: `topic:${g.fileName}`, title: g.isUnsorted ? t('library.topics.unsorted') : g.name, sub: g.isUnsorted ? t('library.topics.unsortedAbout') : g.about,
+        items: rows, notListed, isOpenByDefault: isUnsortedOnly, truncates: true, latest: latestOf(rows),
+      }))
+      : groupByType(items, data.typeOrder, typeLabel)
+        .map(({ type, items: rows }) => ({ key: `type:${type}`, title: typeLabel(type), items: rows, isOpenByDefault: true, truncates: true, latest: rows[0]!.updatedAt }))
   // 高亮播完：目标所在的组记成展开（第 4 条以后的连展开其余），免得那一行在眼前缩回去
   const endFlash = () => {
     for (const group of groups) {
@@ -424,6 +475,22 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
     setEdited(undefined)
     setSelected(new Set())
     setSelecting(true)
+  }
+  /** 切分组方式：组会整个换掉，展开着的单条面板随之收起。 */
+  const switchGrouping = (next: Grouping) => {
+    panel.current = IDLE_EDIT
+    setEditing(undefined)
+    setAsking(undefined)
+    setAskingDetail(undefined)
+    setAskingGrouping(undefined)
+    groupingMemory.current = next
+    setChoice(next)
+  }
+  /** 点分组控件：面板有没保存的输入时先原位问（同换行）。 */
+  const choose = (next: Grouping) => {
+    if (next === choice) return
+    if (editing !== undefined && panel.current.isDirty) { setAskingGrouping(next); return }
+    switchGrouping(next)
   }
   /** 进多选：展开着的单条面板有没保存的输入时先原位问（同换行）。 */
   const select = () => {
@@ -585,7 +652,7 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
                 memory={memory}
                 now={now}
                 typeLabel={typeLabel(memory.type)}
-                hideType={!isAll}
+                hideType={!isAll && !isByTopic}
                 hideScope={!isAll}
                 projectName={memory.workspacePath === undefined ? undefined : baseName(memory.workspacePath)}
                 collapsible={!isSearching}
@@ -631,7 +698,8 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
         <div className="pm-row-body">
           {isAll
             ? <MemoryCard memory={shown} now={now} typeLabel={typeLabel(memory.type)} scopeSlot={scopeLink(memory)} badge={badge} collapsible={!isSearching} />
-            : <MemoryCard memory={shown} now={now} hideType hideScope badge={badge} collapsible={!isSearching} />}
+            // 按类型分组时组标题已经写了类型；按主题时同一组里混着不同类型，卡片上写
+            : <MemoryCard memory={shown} now={now} typeLabel={typeLabel(memory.type)} hideType={!isByTopic} hideScope badge={badge} collapsible={!isSearching} />}
           {isEditing ? editPanel(editing) : null}
           {result !== undefined ? editedRow(result) : null}
           {actions.feedback(memory.id)}
@@ -692,7 +760,10 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
   // 下面画组时记下露出的行，提交后整理的高亮据此去掉没画出来的
   const drawn = new Set<string>()
   drawnRows.current = drawn
-  const group = ({ key, title, items: rows, isOpenByDefault, truncates, latest }: Group) => {
+  const unreadableRow = (row: UnreadableRow) => (
+    <li key={`unreadable:${row.id}`} className="pm-list-row pm-lib-unreadable"><p className="pm-lib-result-text">{t('library.topics.unreadableRow', { id: row.label })}</p></li>
+  )
+  const group = ({ key, title, sub, items: rows, notListed = 0, isOpenByDefault, truncates, latest }: Group) => {
     const reveal = rows.findIndex(m => m.id === revealId)
     const isOpen = reveal >= 0 || folds.isOpen(key, isOpenByDefault)
     const isFull = !truncates || reveal >= GROUP_PREVIEW || folds.isFull(key)
@@ -704,7 +775,8 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
       <MemoryGroup
         key={key}
         title={title}
-        count={rows.length}
+        {...(sub !== undefined ? { sub } : {})}
+        count={rows.length + notListed}
         latest={latest}
         now={now}
         isOpen={isOpen}
@@ -713,10 +785,35 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
         onMore={() => { folds.remember(key, { isFull: true }) }}
         onLess={truncates && isFull && !isSearching && rows.length > GROUP_PREVIEW ? () => { settle(); folds.remember(key, { isFull: false }) } : undefined}
       >
-        {shown.map(row)}
+        {shown.map(r => (isUnreadableRow(r) ? unreadableRow(r) : row(r)))}
+        {notListed > 0
+          ? (
+            <li key="not-listed" className="pm-list-row pm-lib-unreadable">
+              <p className="pm-lib-result-text">{t(notListed === 1 ? 'library.topics.notListed.one' : 'library.topics.notListed', { n: formatNumber(notListed) })}</p>
+            </li>
+          )
+          : null}
       </MemoryGroup>
     )
   }
+
+  const listArea = isTopicLoading
+    ? <p className="pm-tab-message" role="status">{t('library.topics.loading')}</p>
+    : listedRows === 0
+      ? (topicData !== undefined && !topicData.isComplete && !isSearching
+          // 主题接口说没读全、又一条都没列出：如实说读不全，不当成空库
+          ? <EmptyState variant="daily" title={t('library.topics.emptyPartial')} />
+          : total === 0 && !hasPlaceholders
+            ? <EmptyState variant="first" title={t('library.empty.first.title')}>{t('library.empty.first.body')}</EmptyState>
+            : viewItems.length > 0 || hasPlaceholders
+              ? <EmptyState variant="daily" title={t('library.search.none')} />
+              : <EmptyState variant="daily" title={t('library.empty.scope')} />)
+      : (
+        <>
+          {isAll && !isSearching && groups.every(g => g.key === 'recent:older') ? <p className="pm-lib-quiet">{t('library.recent.quiet')}</p> : null}
+          <div className="pm-memgroups">{groups.map(group)}</div>
+        </>
+      )
 
   return (
     <div className="pm-lib">
@@ -734,6 +831,26 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
               />
             )
             : <Button aria-pressed={selecting} onClick={selecting ? endSelect : select}>{t(selecting ? 'library.select.done' : 'library.select')}</Button>}
+        {isAll
+          ? null
+          : askingGrouping !== undefined
+            ? (
+              <SoftDeleteConfirm
+                question={t('library.edit.discard')}
+                confirmLabel={t('library.edit.discardConfirm')}
+                onCancel={() => { setAskingGrouping(undefined) }}
+                onConfirm={() => { switchGrouping(askingGrouping) }}
+              />
+            )
+            : (
+            <SegmentedControl
+              id={groupingId}
+              label={t('library.grouping.label')}
+              value={choice}
+              options={[{ value: 'topic', label: t('library.grouping.topic') }, { value: 'type', label: t('library.grouping.type') }]}
+              onChange={choose}
+            />
+          )}
       </div>
       {viewItems.length > 0 && dir !== undefined
         ? (
@@ -756,25 +873,23 @@ export function LibraryTab({ nav, scope, session, fold, now = Date.now() }: {
         : null}
       {tidied !== undefined ? actions.feedback(TIDY) : null}
       {notice !== undefined ? <p className="pm-notice" role="status" tabIndex={-1}>{notice.text}</p> : null}
-      {actions.strayFailures([...items.map(m => m.id), TIDY])}
-      {items.length === 0
-        ? (total === 0 && !hasPlaceholders
-            ? <EmptyState variant="first" title={t('library.empty.first.title')}>{t('library.empty.first.body')}</EmptyState>
-            : viewItems.length > 0 || hasPlaceholders
-              ? <EmptyState variant="daily" title={t('library.search.none')} />
-              : <EmptyState variant="daily" title={t('library.empty.scope')} />)
-        : (
-          <>
-            {isAll && !isSearching && groups.every(g => g.key === 'recent:older') ? <p className="pm-lib-quiet">{t('library.recent.quiet')}</p> : null}
-            <div className="pm-memgroups">{groups.map(group)}</div>
-          </>
-        )}
+      {/* 一条记忆都没有（又都读全了）时下面是首次空态，不写一行全是 0 的概况 */}
+      {layer !== undefined && topicData !== undefined && allTopicRows !== undefined && (!topicData.isComplete || allTopicRows.some(g => g.rows.length + g.notListed > 0))
+        ? <TopicOverview layer={layer} data={topicData} groups={allTopicRows} session={session} now={now} onOrganized={topics.reload} />
+        : null}
+      {choice === 'topic' && topics.load.kind === 'unreadable' ? <p className="pm-notice" role="status">{t('library.topics.unreadable')}</p> : null}
+      {choice === 'topic' && topics.load.kind === 'failed' ? <p className="pm-notice" role="status">{t('library.topics.failed', { detail: topics.load.text })}</p> : null}
+      {actions.strayFailures([...listed.map(m => m.id), TIDY])}
+      {isAll ? listArea : (
+        // 分组控件各选项指向的区域：读取中、空列表时也在
+        <div role="tabpanel" id={`${groupingId}-${choice}-panel`} aria-labelledby={`${groupingId}-${choice}`}>{listArea}</div>
+      )}
       {selecting
         ? (
           <SelectionBar
             count={picked.length}
             barRef={selectionBar}
-            onSelectAll={() => { setSelected(prev => new Set([...prev, ...items.filter(m => selectable.has(m.id)).map(m => m.id)])) }}
+            onSelectAll={() => { setSelected(prev => new Set([...prev, ...listed.filter(m => selectable.has(m.id)).map(m => m.id)])) }}
             onCancel={() => {
               // 操作条随之收起：焦点回到「选择」（多选期间它就是「完成」，同一个按钮）
               endSelect()
@@ -810,8 +925,11 @@ export const libraryTabCss = `
 .pm-lib-tidied:focus { outline: none; }
 .pm-lib-tidied:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 0; }
 .pm-lib-tidied-title { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
-.pm-lib-bar { display: flex; align-items: center; gap: 8px; }
-.pm-lib-bar > .pm-search { flex: 1; min-width: 0; }
+/* 窄的时候搜索框保底 200px，放不下就把按钮和分组控件换到下一行 */
+.pm-lib-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pm-lib-bar > .pm-search { flex: 1 1 200px; min-width: 0; }
+.pm-lib-bar > .pm-segmented { flex-shrink: 0; }
+.pm-lib-unreadable { padding-top: 10px; padding-bottom: 10px; }
 .pm-lib-check { display: flex; align-items: center; flex-shrink: 0; height: 22px; cursor: pointer; }
 .pm-lib-check input { margin: 0; accent-color: var(--pm-text); cursor: inherit; }
 .pm-lib-check:has(input[aria-disabled='true']) { cursor: default; }

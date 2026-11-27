@@ -12,6 +12,7 @@ import { deletedTabCss } from './deleted/DeletedTab.tsx'
 import { batchEditCss } from './library/batch-edit.tsx'
 import { groupsCss } from './library/groups.tsx'
 import { libraryTabCss } from './library/LibraryTab.tsx'
+import { topicsCss } from './library/topics.tsx'
 import { memoryDetailCss } from './library/MemoryDetail.tsx'
 import { relationGraphCss } from './library/RelationGraph.tsx'
 import { sharedTabCss } from './library/shared.tsx'
@@ -35,7 +36,7 @@ import { settingsCss } from './ui/Settings.tsx'
 
 export const SLOT_STYLES = {
   page: {
-    dismissButtonCss, memoryPageCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, memoryDetailCss, relationGraphCss, batchEditCss,
+    dismissButtonCss, memoryPageCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, relationGraphCss, batchEditCss,
     deletedTabCss, editCss, editModesCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss,
   },
   sidebar: { confirmCss, modelChangeCss, sidebarTabCss },
