@@ -52,6 +52,7 @@ import { PendingDecisionsStore, overflowScopeOf } from './governance/decisions.t
 import { ledgerSteps } from './governance/op-steps.ts'
 import { MERGE_WINDOW_MINUTES_DEFAULT, historySteps } from './commit-change.ts'
 import { INDEX_MAX_TOPICS_DEFAULT } from './topic-index.ts'
+import { HISTORY_RETENTION_DEFAULTS, type RawHistoryRetention } from './retention.ts'
 import { SnapshotStore } from './governance/snapshots.ts'
 import { AdviceIgnoreStore } from './governance/advice-ignores.ts'
 import { CheckupRecordStore } from './governance/checkup-records.ts'
@@ -133,6 +134,14 @@ export interface Config {
   history: {
     /** 同一会话在这么多分钟里接连对同一条记忆做的状态变化只留一次历史版本，后面的原因追加进去。设置页不露，配置文件可改；改了下一次保存生效。 */
     mergeWindowMinutes: Volatile<number>
+    /** 历史保留：all 全部保留、thinned 全留期之后按间隔疏化（缺省）、recent 只留最近若干版。设置页的三选项；不认识的值这次不疏化并记 warn。 */
+    retention: Volatile<string>
+    /** thinned：这么多天内的版本全留。配置文件可改。 */
+    keepAllDays: Volatile<number>
+    /** thinned：全留期之后每隔这么多天留最新一版。配置文件可改。 */
+    thinEveryDays: Volatile<number>
+    /** recent：留最近这么多版。配置文件可改。 */
+    keepRecent: Volatile<number>
   }
   brewingDreams: {
     /** 记忆梦境（实验）的启动条件，设置页不露，配置文件可改；改了下一轮检查生效。范围开关不在这里，在记忆根的侧表里（几个进程共用）。 */
@@ -212,8 +221,13 @@ export const Config = z.object({
     queryExpansion: z.boolean().default(true).volatile(),
     dialogueToolResults: z.boolean().default(true).volatile(),
   }),
+  // history.retention 是开放字符串、天数版数不在这里拦：疏化会删文件，坏值在用的时候按「这次不疏化」处理（resolveHistoryRetention），不让整份配置加载失败
   history: z.object({
     mergeWindowMinutes: z.number().default(MERGE_WINDOW_MINUTES_DEFAULT).volatile(),
+    retention: z.string().default(HISTORY_RETENTION_DEFAULTS.retention).volatile(),
+    keepAllDays: z.number().default(HISTORY_RETENTION_DEFAULTS.keepAllDays).volatile(),
+    thinEveryDays: z.number().default(HISTORY_RETENTION_DEFAULTS.thinEveryDays).volatile(),
+    keepRecent: z.number().default(HISTORY_RETENTION_DEFAULTS.keepRecent).volatile(),
   }),
   // 取值范围不在这里拦：坏值在用的时候换成默认值并记日志（resolveDreamsConfig），不让整份配置加载失败
   brewingDreams: z.object({
@@ -320,6 +334,11 @@ export async function apply(ctx: Context, config: Config) {
   // 体检结果库也在记忆根之外、每台机器一份：存内容检查按批的结论，丢了只多花 token。token 上限每次体检现读配置
   const checkupCache = new CheckupCache({ path: join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE), log: ctx.logger })
   ctx.effect(() => () => { checkupCache.close() }, 'plastic-memory: checkup cache')
+  // 历史保留规则的原值：快照冻结点和记忆梦境每次疏化前现读，坏值由疏化那边按「这次不疏化」处理
+  const historyRetention = (): RawHistoryRetention => ({
+    retention: config.history.retention.get(), keepAllDays: config.history.keepAllDays.get(),
+    thinEveryDays: config.history.thinEveryDays.get(), keepRecent: config.history.keepRecent.get(),
+  })
   const fileTable = new FileTable({
     root: memoryRoot,
     lock: rootLock,
@@ -434,6 +453,7 @@ export async function apply(ctx: Context, config: Config) {
     get evidenceLookup() { return config.evidenceLookup.get() },
     get memoryQuotes() { return config.search.memoryQuotes.get() },
     get searchSource() { return config.search.source.get() },
+    get historyRetention() { return historyRetention() },
     onFrozen: (session, { overflowChanged, ...info }) => {
       const sessionId = (session as SessionLike).header?.id
       if (views === undefined || sessionId === undefined) return
@@ -444,6 +464,8 @@ export async function apply(ctx: Context, config: Config) {
       if (overflowChanged) void views.request(['pending', 'health'])
     },
   })
+  // 卸载时：不再启动疏化，在途的在下一个删除之前停下；等它停下再往下卸载，卸载完不会再删文件
+  ctx.effect(() => () => snapshotCache.dispose(), 'plastic-memory: history thinning')
 
   // AGENTS.md 位置从 DSH_HOME 独立解析（不从 memoryRoot 反推——自定义 root 时会指向 dsh 不读的文件）；
   // memory_promote 与 /memory promote 共用一个写入器（进程内串行）
@@ -686,6 +708,7 @@ export async function apply(ctx: Context, config: Config) {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir: homedir(),
             tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(),
           },
+          thin: { store, snapshots, historyRetention, now: () => Date.now(), log: ctx.logger },
         }),
         interval: (callback, delayMs) => timer.interval(callback, delayMs),
         now: () => Date.now(),
@@ -755,6 +778,8 @@ export async function apply(ctx: Context, config: Config) {
     if (changed(...typeKeys, 'snapshotTokenBudget', 'snapshotOverflow', 'evidenceLookup', 'search.source', 'search.memoryQuotes')) {
       snapshotCache.markAllStale()
     }
+    // 历史保留规则变了：清掉疏化的节流记录，各范围的下一次冻结按新规则疏化（冻结的快照文本不受影响，不标过期）
+    if (changed('history.retention', 'history.keepAllDays', 'history.thinEveryDays', 'history.keepRecent')) snapshotCache.resetThinning()
     // 改了上限或超限处理：已有的超限提醒按新配置当场重算（调高上限后不再提醒，档位按新上限算），重写视图时就是新结果
     if (changed('snapshotTokenBudget', 'snapshotOverflow')) {
       try {

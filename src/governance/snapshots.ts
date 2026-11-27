@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { MemoryRecord } from '../record-schema.ts'
-import type { CasKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
 import { REDACTED_PLACEHOLDER, genId, type MemorySnapshot, type SnapshotRecord } from './schema.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { maskSecrets, secretFields } from '../secrets.ts'
@@ -163,6 +163,17 @@ export class SnapshotStore {
 
   async list(): Promise<MemorySnapshot[]> {
     return (await this.table.list()).map(([, s]) => s).sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /**
+   * 表里全部快照（含已过保留期、还没清扫的），带读全与否：有快照文件读不出、解析不了时 isComplete 为假。
+   * 给「读不全就不下结论」的调用方用（疏化历史版本按快照记录里的前提保留）。表不报完整性时按读不全算。
+   */
+  async listChecked(): Promise<{ snapshots: MemorySnapshot[]; isComplete: boolean }> {
+    const table = this.table as Partial<CheckedListKvTable<MemorySnapshot>>
+    if (table.listChecked === undefined) return { snapshots: await this.list(), isComplete: false }
+    const listed = await table.listChecked()
+    return { snapshots: listed.entries.map(([, s]) => s), isComplete: listed.isComplete }
   }
 
   get(id: string): Promise<MemorySnapshot | undefined> {

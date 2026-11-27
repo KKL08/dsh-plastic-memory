@@ -5,7 +5,7 @@ import { expandQueryTerms, matchScore } from './text.ts'
 import {
   byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
   type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
@@ -91,6 +91,12 @@ export class MemoryStore {
   listWorkspaceDirs() { return this.table.listWorkspaceDirs() }
   /** 一条记忆的一次改动整段在一个写入段里：中途拿锁超时不会只做一半，同进程别的写入也插不进中间。 */
   writeSection<T>(fn: () => Promise<T>): Promise<T> { return this.table.inSection !== undefined ? this.table.inSection(fn) : fn() }
+  /** 写锁此刻是否跨进程互斥（见 MemoryTable.isExclusive），在写入段里问才准；表不提供时按互斥算。 */
+  isExclusive(): boolean { return this.table.isExclusive?.() !== false }
+  /** 记忆根的名单快照（见 MemoryTable.census）；表不提供时为 undefined。 */
+  census(): Promise<RootCensus | undefined> { return this.table.census?.() ?? Promise.resolve(undefined) }
+  /** global 目录的绝对路径。 */
+  get globalDir(): string { return this.table.globalDir }
   /** 新记录：不定位，排他占名（save create 用）。 */
   create(record: MemoryRecord, op?: WriteOp) { return this.table.create(record, op) }
   /** 整条替换。from：跨 scope 搬家时传原记录的作用域，让定位到的是门放行的那份；缺省按 record 自己的 workspace 做会话视角定位。

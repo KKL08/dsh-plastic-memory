@@ -6,6 +6,8 @@ import { maskDiagnostic } from './secrets.ts'
 import { resolveLiveFirst, type DirectoryNote } from './storage/table.ts'
 import { memoryRelativePath } from './storage/paths.ts'
 import type { TypeRegistry } from './type-registry.ts'
+import { thinHistory, type ThinSnapshots } from './history-thinning.ts'
+import { DAY_MS, resolveHistoryRetention, type RawHistoryRetention } from './retention.ts'
 import type { EvidenceLookupLevel } from './evidence-guidance.ts'
 import { assembleSnapshot, overflowLevel, type IndexRead, type OverflowMode, type SnapshotUsage } from './snapshot.ts'
 import type { OverflowLevel, SearchSource } from './contract-codes.ts'
@@ -89,6 +91,9 @@ export interface SnapshotHost {
   ownSessionIdOf(session: object): string | undefined
 }
 
+/** 冻结点疏化同一个范围的最短间隔。 */
+export const THIN_INTERVAL_MS = DAY_MS
+
 export interface SnapshotCacheDeps {
   store: MemoryStore
   registry: TypeRegistry
@@ -104,8 +109,13 @@ export interface SnapshotCacheDeps {
   sessionSearch?: boolean
   /** 给出时，每次冻结按会话所属项目（无项目为 'global'）同步超限提醒。 */
   overflowLedger?: OverflowLedger
-  /** 改前快照的清扫口：每次冻结清一批过了保留窗口的。 */
-  snapshots?: { sweep(now: number, limit?: number): Promise<void> }
+  /**
+   * history.* 配置原值（接线层给 getter，每个冻结点现读）。给了就在冻结点的维护做成、快照冻结交出之后，在后台疏化历史版本
+   * （thinHistory），同一个范围真疏化完之后一天内不再做（THIN_INTERVAL_MS）；缺省不疏化。疏化要看快照里的前提：snapshots 不带 listChecked 时这次推迟。
+   */
+  historyRetention?: RawHistoryRetention
+  /** 改前快照的清扫口：每次冻结清一批过了保留窗口的。listChecked 给疏化看快照记录里的前提。 */
+  snapshots?: { sweep(now: number, limit?: number): Promise<void> } & Partial<ThinSnapshots>
   /** 冻结之后调用（会话视图的写入口，接线在 index.ts）。失败只记日志。 */
   onFrozen?: (session: object, info: FrozenSnapshotInfo) => void | Promise<void>
   /** 宿主会话。缺省（纯测试场景）时不自愈解析项目、来历按新开、不带本会话的待确认记录。 */
@@ -147,7 +157,21 @@ export class SnapshotCache {
   private unreadableDirs = new Map<string, { text: string; scopes: Set<string> }>()
   /** 会话 → 这个冻结点（首次、压缩后、配置变化之间）的那次维护：代次和它的 Promise。同代次的组装共用它，进行中的等它做完；
    *  做完了就算维护过，有目录读不出、文本没冻结时后面的发送点重读重组但不再维护。失败的清掉，下一次构建再试；代次一变就又可以维护。 */
-  private maintenance = new WeakMap<object, { generation: number; run: Promise<void> }>()
+  private maintenance = new WeakMap<object, { generation: number; run: Promise<void>; isThinDue: boolean }>()
+  /** 在后台跑着的疏化（thinningIdle、dispose 等它们）。 */
+  private thinning = new Set<Promise<void>>()
+  /** 正在疏化的范围：同一范围同时只跑一次，别的冻结点这时跳过。 */
+  private thinningScopes = new Set<string>()
+  /**
+   * 每个范围（冻结点维护的那个可见范围）上次真疏化完的时刻：只在本进程内记，跳过一次只会多留版本。
+   * 没有真正疏化的（全部保留、配置坏了、有推迟或中途停下、抛错）不记；history.* 变了由 resetThinning 清空，
+   * 当时在途的那次做完也不记回去。
+   */
+  private thinnedAt = new Map<string, number>()
+  /** resetThinning 每调一次加一：疏化开始时记下，做完时变了就不记 thinnedAt（按旧配置做的那次不占新配置的额度）。 */
+  private thinGeneration = 0
+  /** dispose 之后为真：不再启动疏化，在途的在下一个删除之前停下。 */
+  private isDisposed = false
 
   private notices = new WeakMap<object, { after: number | undefined; injected: Map<string, number>; scopes: string[]; departed: Map<string, RecentChangeRow> }>()
 
@@ -269,6 +293,7 @@ export class SnapshotCache {
       this.log.error('[plastic-memory] 清理过期的改前快照失败:', err)
     }
     await this.afterFreeze(deps, session, workspacePath, now, { ...usage, ...origin, coreIds })
+    this.thinAfterFreeze(session, generation, workspacePath)
     return text
   }
 
@@ -278,16 +303,89 @@ export class SnapshotCache {
     return current?.generation === generation ? current.run : Promise.resolve()
   }
 
-  /** 这个冻结点的维护：同会话同代次只跑一次，并发的组装等同一次做完。失败只记日志，并清掉记录，下一次构建再试。 */
+  /**
+   * 这个冻结点的维护：同会话同代次只跑一次，并发的组装等同一次做完。失败只记日志，并清掉记录，下一次构建再试。
+   * 维护（含整份核对）做成了才记下这一代该疏化（isThinDue），由冻结之后的 thinAfterFreeze 接着做；维护抛错就不疏化。
+   */
   private maintainOnce(session: object, generation: number, workspacePath: string | undefined): Promise<void> {
     const current = this.maintenance.get(session)
     if (current?.generation === generation) return current.run
-    const run = this.deps.store.maintain({ kind: 'visible', workspacePath }).catch((err: unknown) => {
+    const scope = { kind: 'visible', workspacePath } as const
+    const entry = { generation, run: Promise.resolve(), isThinDue: false }
+    const run = this.deps.store.maintain(scope).then(() => { entry.isThinDue = true }).catch((err: unknown) => {
       this.log.error('[plastic-memory] 记忆目录维护失败:', err)
       if (this.maintenance.get(session)?.run === run) this.maintenance.delete(session)
     })
-    this.maintenance.set(session, { generation, run })
+    entry.run = run
+    this.maintenance.set(session, entry)
     return run
+  }
+
+  /**
+   * 快照冻结交出之前调：这一代的维护做成了就在后台疏化同一范围，不等它（疏化要拿写锁、可能读很多历史，不拖住这次注入）。
+   * 一代只疏化一次；作废重建的那次不疏化，下一个冻结点再做。疏化抛错只记日志，不按维护失败处理（维护记录照留）。
+   */
+  private thinAfterFreeze(session: object, generation: number, workspacePath: string | undefined): void {
+    if (this.isDisposed) return
+    const entry = this.maintenance.get(session)
+    if (entry?.generation !== generation || !entry.isThinDue) return
+    entry.isThinDue = false
+    const run = this.thinAfterMaintain({ kind: 'visible', workspacePath }).catch((err: unknown) => {
+      this.log.error('[plastic-memory] 疏化历史版本失败:', err)
+    })
+    this.thinning.add(run)
+    void run.then(() => { this.thinning.delete(run) })
+  }
+
+  /** 在后台跑着的疏化都做完（没有在跑的立即返回）。 */
+  async thinningIdle(): Promise<void> {
+    while (this.thinning.size > 0) await Promise.all(this.thinning)
+  }
+
+  /**
+   * 插件卸载时调：之后不再启动疏化；在途的疏化在下一个删除之前停下，返回时它们都已停下，卸载完成后不会再删文件。
+   * 卸载要等的最多是在途疏化走到下一个检查点（当前这一个删除，或核对途中正在读的那一段）。
+   */
+  dispose(): Promise<void> {
+    this.isDisposed = true
+    return this.thinningIdle()
+  }
+
+  /** history.* 配置变了：清掉节流记录，各范围的下一次冻结按新配置疏化。 */
+  resetThinning(): void {
+    this.thinGeneration += 1
+    this.thinnedAt.clear()
+  }
+
+  /**
+   * 冻结之后的疏化：同一个范围距上次真疏化完不到一天就跳过（时钟往回拨了不算跳过），同一范围正在疏化也跳过。
+   * 配置先校验：坏值这次不疏化、记 warn；全部保留什么都不做。这两种和有推迟、中途停下的一样不记节流，下一次冻结再来。
+   * 真去疏化时 thinHistory 从头完整核对，不沿用上次的核对结果。快照表没给 listChecked 时按快照读不全算：这次推迟，记 warn。
+   */
+  private async thinAfterMaintain(scope: { kind: 'visible'; workspacePath: string | undefined }): Promise<void> {
+    const raw = this.deps.historyRetention
+    if (raw === undefined) return
+    const resolved = resolveHistoryRetention(raw)
+    if (!resolved.ok) {
+      this.log.warn(resolved.problem)
+      return
+    }
+    if (resolved.retention.mode === 'all') return
+    const now = this.deps.now?.() ?? Date.now()
+    const key = scope.workspacePath ?? ''
+    const last = this.thinnedAt.get(key)
+    if (last !== undefined && now >= last && now - last < THIN_INTERVAL_MS) return
+    if (this.thinningScopes.has(key)) return
+    this.thinningScopes.add(key)
+    const generation = this.thinGeneration
+    try {
+      const listChecked = this.deps.snapshots?.listChecked?.bind(this.deps.snapshots)
+      const snapshots: ThinSnapshots = { listChecked: listChecked ?? (async () => ({ snapshots: [], isComplete: false })) }
+      const outcome = await thinHistory({ store: this.deps.store, snapshots, shouldStop: () => this.isDisposed }, scope, resolved.retention, now, this.log)
+      if (generation === this.thinGeneration && outcome.deferred.every(d => d.reason === 'remove-failed')) this.thinnedAt.set(key, now)
+    } finally {
+      this.thinningScopes.delete(key)
+    }
   }
 
   /** 冻结之后：同步超限提醒、交出会话视图的原料。都是旁路，失败只记日志。 */

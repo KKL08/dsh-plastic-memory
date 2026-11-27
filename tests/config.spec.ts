@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
@@ -35,7 +36,7 @@ describe('Config schema', () => {
       builtinDecayDays: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false },
       search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: true },
-      history: { mergeWindowMinutes: 60 },
+      history: { mergeWindowMinutes: 60, retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5 },
       index: { maxTopics: 30 },
       subagent: { maxSavesPerSession: 10 },
@@ -129,6 +130,14 @@ describe('Config schema', () => {
     for (const bad of [0, -3, 2.5, '30']) expect(() => new Config({ index: { maxTopics: bad } } as never)).toThrow()
   })
 
+  it('历史保留 history.* 四个键：缺省疏化、全留两周、每周留一版、只留最近 20 版；YAML 可配、volatile；模式是开放字符串，不认识的值不挡加载', () => {
+    const value = new Config({} as never)
+    expect([value.history.retention.get(), value.history.keepAllDays.get(), value.history.thinEveryDays.get(), value.history.keepRecent.get()]).toEqual(['thinned', 14, 7, 20])
+    const yaml = new Config(parse('history:\n  retention: recent\n  keepRecent: 5\n') as never)
+    expect([yaml.history.retention.get(), yaml.history.keepRecent.get()]).toEqual(['recent', 5])
+    expect(new Config({ history: { retention: 'forever' } } as never).history.retention.get()).toBe('forever')
+  })
+
   it('search.userDictionaryPath 可选、volatile，YAML 可配', () => {
     const unset = new Config({} as never)
     expect(typeof unset.search.userDictionaryPath.get).toBe('function')
@@ -166,5 +175,16 @@ describe('Config schema', () => {
   it('附在记忆下面的原话上限、带原话的条数、切段大小不是配置项', () => {
     const keys = Object.keys(new Config({} as never).search).sort()
     expect(keys).toEqual(['dialogueTokenBudget', 'dialogueToolResults', 'memoryQuotes', 'queryExpansion', 'source', 'userDictionaryPath'])
+  })
+})
+
+describe('配置参考列了历史保留的四个键', () => {
+  it('history.retention、keepAllDays、thinEveryDays、keepRecent 各一行，写缺省值', async () => {
+    const guide = await readFile(new URL('../guide/configuration.md', import.meta.url), 'utf8')
+    const rowOf = (key: string) => guide.split('\n').find(line => line.includes(`\`history.${key}\``))
+    expect(rowOf('retention')).toContain("`'thinned'`")
+    expect(rowOf('keepAllDays')).toContain('`14`')
+    expect(rowOf('thinEveryDays')).toContain('`7`')
+    expect(rowOf('keepRecent')).toContain('`20`')
   })
 })

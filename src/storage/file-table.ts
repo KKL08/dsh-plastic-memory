@@ -89,7 +89,8 @@ interface IndexWriteStep extends OpStep {
 }
 
 export type { IndexOpOutcome, IndexUndoOutcome, IndexOpOptions } from './table.ts'
-import type { IndexOpOutcome, IndexUndoOutcome, IndexOpOptions } from './table.ts'
+import type { IndexOpOutcome, IndexUndoOutcome, IndexOpOptions, RootCensus } from './table.ts'
+import { takeRootCensus } from './root-census.ts'
 
 /** 维护点写索引后发现目录变了、按新清单重写的总次数上限（含第一次写）。 */
 const INDEX_ROUNDS = 3
@@ -327,6 +328,14 @@ export class FileTable implements MemoryTable {
 
   inSection<T>(fn: () => Promise<T>): Promise<T> {
     return this.lock.run(fn)
+  }
+
+  isExclusive(): boolean {
+    return this.lock.isExclusive?.() !== false
+  }
+
+  census(): Promise<RootCensus> {
+    return takeRootCensus(this.opts.root)
   }
 
   /** 互斥执行：所有写路径与维护点都经过这里，在写入段里（进程内一段一段来、轮到了再拿写锁，排队期间不占写锁）。 */
