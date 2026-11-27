@@ -45,6 +45,8 @@ export const SAMPLE_COMMANDS: { [K in MemoryCommand['cmd']]: Extract<MemoryComma
   'list-models': { cmd: 'list-models' },
   'memory-detail': { cmd: 'memory-detail', memoryId: 'm1', layer: ws },
   'read-version': { cmd: 'read-version', memoryId: 'm1', layer: ws, versionId: '20261017T020000000Z' },
+  'topic-groups': { cmd: 'topic-groups', layer: ws },
+  'topic-graph': { cmd: 'topic-graph', layer: ws, topic: 'release.md' },
   'set-model-selection': { cmd: 'set-model-selection', key: 'checkup', selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } },
   'refresh-views': { cmd: 'refresh-views' },
   'delete-dialogue-records': { cmd: 'delete-dialogue-records' },
