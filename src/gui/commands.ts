@@ -878,7 +878,7 @@ async function dispatch(
       if (r.rejected.length > 0) return fail(cmd, 'cross-workspace', r.message, r.rejected)
       if (r.taken.length > 0) return fail(cmd, 'target-taken', r.message)
       if (r.promoted.length === 0) return fail(cmd, 'failed', r.message)
-      // 提升为全局留账供 14 天内撤销；写进 AGENTS.md 后插件不再管理它，条目移出账本
+      // 提升为全局留账供保留期内撤销；写进 AGENTS.md 后插件不再管理它，条目移出账本
       if (command.target === 'global') await deps.decisions.settle(entry.id, 'promoted', now, promotedSettle(r))
       else await deps.decisions.remove(entry.id)
       return { ok: true, cmd, decisionId: entry.id, memoryIds: r.promoted.map(p => p.id), ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}), ...droppedField(r.droppedLinks) }
@@ -886,7 +886,7 @@ async function dispatch(
 
     case 'promote-memory': {
       // 只提升指明的那一份、且它此刻仍在项目里：已提升、已删、不存在的什么都不动；就地提升（isCandidateRequired）还要它此刻仍是候选，
-      // 别处刚「留在本项目」的不再提升。去处同 promote：提升为全局留账供 14 天内撤销（按提升候选记，已在等你决定里时结清那一条），撤销走 undo；
+      // 别处刚「留在本项目」的不再提升。去处同 promote：提升为全局留账供保留期内撤销（按提升候选记，已在等你决定里时结清那一条），撤销走 undo；
       // 写进 AGENTS.md（含密钥的不写，回 failed）后插件不再管理它，条目移出账本
       const isInPlace = command.isCandidateRequired === true
       const target = command.target ?? 'global'
@@ -993,7 +993,7 @@ async function dispatch(
         const rec = await locate(command.memoryId, command.layer)
         if (!rec) return await notFoundOrMoved(notFound(command.memoryId), true)
         if (rec.status === 'deleted') {
-          // 最近删除里的一条：不等 14 天到期，现在就清掉。先清账本、再抹快照、最后物理删除归档文件（召回统计行由存储层
+          // 最近删除里的一条：不等保留期到，现在就清掉。先清账本、再抹快照、最后物理删除归档文件（召回统计行由存储层
           // 按「哪层都没有它了」清）；中途失败时归档文件还在，重试即可，此时恢复就是普通恢复。只认它自己那一层，别层同 id 的副本不碰
           const { rejected } = gateRecords([rec], gov, command.allowCrossWorkspace)
           if (rejected.length > 0) return fail(cmd, 'cross-workspace', crossWorkspaceNote(rejected, []), rejected)
@@ -1018,7 +1018,7 @@ async function dispatch(
         // 在用的只给密钥条目用：不含密钥的记忆 forget 会软删，与「彻底删除」的承诺不符
         if (!hasSecret(rec)) return fail(cmd, 'failed', `记忆 ${command.memoryId} 不含密钥，彻底删除只用于密钥条目，未做任何改动`)
       }
-      // forget 承诺 14 天可撤销，含密钥的记忆却只能物理删除：只软删，含密钥的由执行器在决定删不删的那次读里交回，
+      // forget 承诺保留期内可撤销，含密钥的记忆却只能物理删除：只软删，含密钥的由执行器在决定删不删的那次读里交回，
       // 不动它，让界面先问用户再发 hard-delete
       const r = await executeForget(
         { ids: [command.memoryId], reason: isHardDelete ? '用户在记忆页彻底删除密钥条目' : '用户在记忆页删除', allowCrossWorkspace: command.allowCrossWorkspace },

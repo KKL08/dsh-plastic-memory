@@ -36,6 +36,7 @@ describe('Config schema', () => {
       builtinDecayDays: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false },
       search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: true },
+      retention: { days: 14 },
       history: { mergeWindowMinutes: 60, retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5 },
       index: { maxTopics: 30 },
@@ -128,6 +129,13 @@ describe('Config schema', () => {
     expect(new Config({} as never).index.maxTopics.get()).toBe(30)
     expect(new Config(parse('index:\n  maxTopics: 12\n') as never).index.maxTopics.get()).toBe(12)
     for (const bad of [0, -3, 2.5, '30']) expect(() => new Config({ index: { maxTopics: bad } } as never)).toThrow()
+  })
+
+  it('retention.days 默认 14，只收正整数，volatile', () => {
+    const value = new Config({} as never)
+    expect(value.retention.days.get()).toBe(14)
+    expect(new Config(parse('retention:\n  days: 30\n') as never).retention.days.get()).toBe(30)
+    for (const bad of [0, -3, 2.5, '30']) expect(() => new Config({ retention: { days: bad } } as never)).toThrow()
   })
 
   it('历史保留 history.* 四个键：缺省疏化、全留两周、每周留一版、只留最近 20 版；YAML 可配、volatile；模式是开放字符串，不认识的值不挡加载', () => {

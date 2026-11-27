@@ -409,7 +409,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
 
   it('建议保留 A：说明行写采纳后果，按钮行「采纳建议」（主按钮）在前；点了直接发 apply-proposal（只带条目 id 和建议 id），不加确认', async () => {
     const { commands } = setup([withState({ suggestion: keepA })])
-    expect(screen.getByText('采纳后「mock-db-in-tests」进最近删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('采纳后「mock-db-in-tests」进最近删除，可以恢复。')).toBeInTheDocument()
     expect(labelsOf(rowOf())).toEqual(['采纳建议', ...DIRECT])
     const adopt = screen.getByRole('button', { name: '采纳建议' })
     expect(adopt).toHaveClass('pm-btn--primary')
@@ -423,7 +423,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     const { gateway, commands } = setup([withState({ suggestion: keepA })], { respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) as MemoryCommandResult })
     await press(screen.getByRole('button', { name: '采纳建议' }))
     expect(await screen.findByText('已保留「postgres-in-tests」')).toBeInTheDocument()
-    expect(screen.getByText('按模型建议处理。「mock-db-in-tests」已删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('按模型建议处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
     act(() => { gateway.setView('pending', view()) })
     await press(screen.getByRole('button', { name: '撤销' }))
@@ -444,7 +444,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
 
   it('建议回查过两条的出处：说明行先写这一句，再写采纳后果；没回查到时不写', () => {
     const first = setup([withState({ suggestion: { ...keepA, isSourced: true } })])
-    expect(screen.getByText('建议是回查两条的出处后给出的。采纳后「mock-db-in-tests」进最近删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('建议是回查两条的出处后给出的。采纳后「mock-db-in-tests」进最近删除，可以恢复。')).toBeInTheDocument()
     first.unmount()
     const second = setup([withState({ suggestion: { ...keepBoth, isSourced: true } })])
     expect(screen.getByText('建议是回查两条的出处后给出的。采纳后两条都留着，以后体检不再把它们当冲突。')).toBeInTheDocument()
@@ -456,20 +456,20 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
   it('英文界面：回查过出处的说明行', () => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(withState({ suggestion: { ...keepA, isSourced: true } })), health: scannedHealth(NOW) } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
-    expect(screen.getByText('This suggestion was made after looking up the conversations both memories came from. If you adopt it, “mock-db-in-tests” moves to Recently deleted and can be restored within 14 days.')).toBeInTheDocument()
+    expect(screen.getByText('This suggestion was made after looking up the conversations both memories came from. If you adopt it, “mock-db-in-tests” moves to Recently deleted, where it can be restored.')).toBeInTheDocument()
   })
 
   it('建议保留 B：说明行和结果都用名称指代，B 留下、A 进最近删除', async () => {
     setup([withState({ suggestion: { ...keepA, action: 'keep-b', ops: [{ kind: 'forget', memoryId: 'a' }, { kind: 'keep', memoryId: 'b' }] } })])
-    expect(screen.getByText('采纳后「postgres-in-tests」进最近删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('采纳后「postgres-in-tests」进最近删除，可以恢复。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '采纳建议' }))
     expect(await screen.findByText('已保留「mock-db-in-tests」')).toBeInTheDocument()
-    expect(screen.getByText('按模型建议处理。「postgres-in-tests」已删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('按模型建议处理。「postgres-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
   })
 
   it('融合建议：说明行用名称写采纳后被并入的那条去哪，「采纳建议」在前；点了直接发 apply-proposal，不加确认', async () => {
     const { commands } = setup([withState({ suggestion: merged })])
-    expect(screen.getByText('采纳后「mock-db-in-tests」进最近删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('采纳后「mock-db-in-tests」进最近删除，可以恢复。')).toBeInTheDocument()
     expect(labelsOf(rowOf())).toEqual(['采纳建议', ...DIRECT])
     await press(screen.getByRole('button', { name: '采纳建议' }))
     expect(screen.queryByRole('group')).toBeNull()
@@ -482,7 +482,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     })
     await press(screen.getByRole('button', { name: '采纳建议' }))
     expect(await screen.findByText('已融合成一条')).toBeInTheDocument()
-    expect(screen.getByText('按模型建议处理。「mock-db-in-tests」已删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('按模型建议处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
     expect(screen.getByText('集成测试用真实 Postgres。')).toBeInTheDocument()
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
     await press(screen.getByRole('button', { name: '撤销' }))
@@ -508,9 +508,9 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
   it('融合稿写进 B 时：说明行和结果都写 A 的名称进最近删除', async () => {
     const intoB: Suggestion = { ...merged, ops: [{ kind: 'forget', memoryId: 'a' }, { ...merged.ops[0]!, memoryId: 'b' } as Suggestion['ops'][number]] }
     setup([withState({ suggestion: intoB })], { respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) as MemoryCommandResult })
-    expect(screen.getByText('采纳后「postgres-in-tests」进最近删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('采纳后「postgres-in-tests」进最近删除，可以恢复。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '采纳建议' }))
-    expect(await screen.findByText('按模型建议处理。「postgres-in-tests」已删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(await screen.findByText('按模型建议处理。「postgres-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
   })
 
   it.each([
@@ -552,7 +552,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     await press(within(group).getByRole('button', { name: '保留 A' }))
     await waitFor(() => { expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-left' }]) })
     expect(await screen.findByText('已保留「postgres-in-tests」')).toBeInTheDocument()
-    expect(screen.getByText('按你的选择处理。「mock-db-in-tests」已删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('按你的选择处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
   })
 
@@ -561,7 +561,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     fireEvent.click(screen.getByRole('button', { name: '保留 B' }))
     fireEvent.click(within(screen.getByRole('group', { name: '保留 B，A 进最近删除？' })).getByRole('button', { name: '保留 B' }))
     expect(await screen.findByText('已保留「mock-db-in-tests」')).toBeInTheDocument()
-    expect(screen.getByText('按你的选择处理。「postgres-in-tests」已删除，14 天内可恢复。')).toBeInTheDocument()
+    expect(screen.getByText('按你的选择处理。「postgres-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-right' }])
   })
 
@@ -691,10 +691,10 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
   it('英文界面：按钮、说明行、结果卡都有英文', async () => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(withState({ suggestion: keepA })), health: scannedHealth(NOW) } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
-    expect(screen.getByText('If you adopt it, “mock-db-in-tests” moves to Recently deleted and can be restored within 14 days.')).toBeInTheDocument()
+    expect(screen.getByText('If you adopt it, “mock-db-in-tests” moves to Recently deleted, where it can be restored.')).toBeInTheDocument()
     expect(labelsOf(rowOf())).toEqual(['Adopt suggestion', 'Keep A', 'Keep B', 'Merge as versions', 'Not a conflict', 'Mark as exception'])
     fireEvent.click(screen.getByRole('button', { name: 'Adopt suggestion' }))
     expect(await screen.findByText('Kept “postgres-in-tests”')).toBeInTheDocument()
-    expect(screen.getByText('Done as the model suggested. “mock-db-in-tests” was deleted and can be restored within 14 days.')).toBeInTheDocument()
+    expect(screen.getByText('Done as the model suggested. “mock-db-in-tests” was deleted. You can restore it from Recently deleted.')).toBeInTheDocument()
   })
 })

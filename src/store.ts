@@ -61,16 +61,24 @@ function deleteTarget(record: Pick<MemoryRecord, 'workspacePath'>, opts: DeleteO
   return opts.at ?? { workspacePath: record.workspacePath }
 }
 
+/** MemoryStore 的可选项。 */
+export interface MemoryStoreOptions {
+  /** 保留期（毫秒），用时现取：最近删除里删除超过它的不再复活。接线层按配置项 retention.days 给；缺省 RETENTION_MS。 */
+  retentionMs?: () => number
+}
+
 export class MemoryStore {
   private table: MemoryTable
   private readonly log: MemoryLogger
   private stats: BatchKvTable<RecallStats>
   private readonly usage: UsageSignalLog | undefined
   private readonly stepHandlers = new Map<string, OpStepHandler>()
+  private readonly retentionMs: () => number
 
   /** log 缺省回退 console；stats：召回统计侧表（接线层传 .state/recall-stats.json）；usage：使用信号（接线层传操作日志库），不给就不记不读。 */
-  constructor(table: MemoryTable, log: MemoryLogger | undefined, stats: BatchKvTable<RecallStats>, usage?: UsageSignalLog) {
+  constructor(table: MemoryTable, log: MemoryLogger | undefined, stats: BatchKvTable<RecallStats>, usage?: UsageSignalLog, options: MemoryStoreOptions = {}) {
     this.table = table
+    this.retentionMs = options.retentionMs ?? (() => RETENTION_MS)
     this.log = log ?? console
     this.stats = stats
     this.usage = usage
@@ -186,9 +194,10 @@ export class MemoryStore {
   async restoreArchived(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions = {}): Promise<boolean> {
     try {
       const now = opts.now ?? Date.now()
+      const cutoff = now - this.retentionMs()
       await this.table.update(record.id, deleteTarget(record, opts), ({ deletedAt, mergedInto: _mergedInto, ...r }) => {
         // 过了保留期的归档文件等维护点来清，清之前也不能复活：恢复的资格不看文件清没清
-        if (deletedAt !== undefined && deletedAt < now - RETENTION_MS) throw new RecordNotFoundError(r.id)
+        if (deletedAt !== undefined && deletedAt < cutoff) throw new RecordNotFoundError(r.id)
         return { ...r, status: 'active', updatedAt: now }
       })
     } catch (err) {

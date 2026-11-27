@@ -59,6 +59,8 @@ export interface ViewInput {
   memberCopies?: ReadonlyMap<string, LocatedRecord>
   /** 本进程正在给哪些条目生成处理建议（体检之后的后续段，按条目 id）；缺省没有。 */
   generatingSuggestions?: ReadonlySet<string>
+  /** 保留期（毫秒）：最近删除、模型改动的截止线和清除时刻按它算；缺省 RETENTION_MS。 */
+  retentionMs?: number
 }
 
 export type GlobalViews = { pending: PendingView; health: HealthView; library: LibraryView; deleted: DeletedView }
@@ -553,6 +555,7 @@ export function buildLibraryView(input: ViewInput): LibraryView {
     version: GUI_VIEW_VERSION, generatedAt: input.now, memoryRoot: input.memoryRoot, layers: scopeGroups, directoryIssues,
     inactiveIds, hasUnreadFiles, typeLabels: typeLabelsOfView, typeOrder: typeOrder(input.registry, presentTypes),
     ...(input.modelChangeSnapshots !== undefined ? { modelChanges: modelChangesOf(input, input.modelChangeSnapshots) } : {}),
+    ...(input.retentionMs !== undefined ? { retentionMs: input.retentionMs } : {}),
   }
 }
 
@@ -561,7 +564,7 @@ export function buildLibraryView(input: ViewInput): LibraryView {
  * 能不能撤问撤销规则（undoStateOf），现状取改前那份所在作用域里的那一份：别的作用域里同 id 的副本不算，与撤销命令核对的是同一份。
  */
 function modelChangesOf(input: ViewInput, snapshots: ReadonlyMap<string, MemorySnapshot>): ModelChange[] {
-  const cutoff = input.now - RETENTION_MS
+  const cutoff = input.now - (input.retentionMs ?? RETENTION_MS)
   return input.settled.flatMap((e): ModelChange[] => {
     const entry = asUndoable(e)!
     const { settled } = entry
@@ -599,7 +602,8 @@ function isLoserCopy(entry: PendingDecision, r: MemoryRecord): boolean {
  * （被并入那条软删和结清用同一个时刻），不给整体撤销。
  */
 export function buildDeletedView(input: ViewInput): DeletedView {
-  const cutoff = input.now - RETENTION_MS
+  const retentionMs = input.retentionMs ?? RETENTION_MS
+  const cutoff = input.now - retentionMs
   const causeById = new Map<string, PendingDecision>()
   for (const e of input.settled) {
     const loser = verdictLoser(e, e.settled!.verdict)
@@ -628,12 +632,15 @@ export function buildDeletedView(input: ViewInput): DeletedView {
         ...(e.baselineRef !== undefined ? { baselineRef: e.baselineRef } : { counterpartId: e.memoryIds.find(id => id !== r.id) }),
         ...(snapshotId !== undefined ? { snapshotId } : {}),
       }
-      return { memory: card(r, input.data, filePath), deletedAt, purgeAt: deletedAt + RETENTION_MS, ...(cause !== undefined ? { cause } : {}) }
+      return { memory: card(r, input.data, filePath), deletedAt, purgeAt: deletedAt + retentionMs, ...(cause !== undefined ? { cause } : {}) }
     })
   // 裁决对方（横向冲突的胜方）也给显示名：界面会提到它
   const counterparts = items.map(i => i.cause !== undefined && 'counterpartId' in i.cause && i.cause.counterpartId !== undefined
     ? input.data.byId.get(i.cause.counterpartId)?.type : undefined)
-  return { version: GUI_VIEW_VERSION, generatedAt: input.now, items, typeLabels: typeLabels(input.registry, [...items.map(i => i.memory.type), ...counterparts]) }
+  return {
+    version: GUI_VIEW_VERSION, generatedAt: input.now, items, typeLabels: typeLabels(input.registry, [...items.map(i => i.memory.type), ...counterparts]),
+    ...(input.retentionMs !== undefined ? { retentionMs: input.retentionMs } : {}),
+  }
 }
 
 /** 会话视图：快照冻结时由调用方给出带入的记忆与三段用量。 */

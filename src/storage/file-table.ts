@@ -32,7 +32,7 @@ import { applyPlan, ensureTopicPage, insertMembers, isAbout, planForReplay, plan
 import { INDEX_DIR, INDEX_TOPICS_DIR, IndexChangedError, indexFilePath, readIndexFile, readIndexFiles, replaceIndexFile, writeIndexFiles } from './index-store.ts'
 import { RETENTION_MS } from '../retention.ts'
 
-/** 软删记录清扫窗口：与快照保留共用 retention.ts 的单一来源（两者必须一致）。 */
+/** 软删记录清扫窗口的缺省值：与快照保留共用 retention.ts 的单一来源（两者必须一致）；运行时按 FileTableOptions.retentionMs。 */
 export const DELETED_RETENTION_MS = RETENTION_MS
 
 /** tmp 残留清理的陈旧阈值：写入-rename 窗口是毫秒级，60 秒足够排除任何在途文件。 */
@@ -159,6 +159,8 @@ export interface FileTableOptions {
   index?: DerivedIndex
   /** 目录的修改时间距扫的时刻至少这么久，提示才直接用（同一个时间刻度里的后续改动看不出来）。缺省：时间戳只到整秒的文件系统 3 s，带小数的 20 ms。只有测试会给。 */
   hintRacyMs?: number
+  /** 保留期（毫秒），每次维护现取：.archive/ 里删除超过它的物理删除。接线层按配置项 retention.days 给；缺省 DELETED_RETENTION_MS。 */
+  retentionMs?: () => number
 }
 
 /** 文件原文、文件名的指纹：操作日志里只记它，不记原文和名字（名字由记忆名生成）。 */
@@ -947,7 +949,7 @@ export class FileTable implements MemoryTable {
    * 维护点（快照冻结时调用；锁内，只动给定目录，幂等）。写路径末尾不做：它的开销和目录大小成正比，写入只处理自己动到的文件
    * （见 persist）。每个目录读顶层 + .archive/ 一遍，逐文件：
    *  - .archive/ 里 status 仍为 active 的按位置归一成 deleted（位置即作用域，不搬回顶层）；deleted 缺 deletedAt 用 mtime 补
-   *  - ③ .archive/ 里 deletedAt 超保留期的物理删除，哪层都没有这个 id 了才清召回统计行（superseded 不清）
+   *  - ③ .archive/ 里 deletedAt 超保留期（FileTableOptions.retentionMs）的物理删除，哪层都没有这个 id 了才清召回统计行（superseded 不清）
    *  - ④ 手建 / 手编回写：digest 认识且不匹配 → updatedAt 与 lastConfirmedAt 取 mtime；缺 id / 缺 digest / 时间戳形态 /
    *    缺省字段由重新 encode 补齐；判「有变化」= 重新 encode 后与磁盘原文逐字节比较，不同才写；顶层含保留键的文件不回写
    *  - ② 顶层非 active 的搬进 .archive/（撞名追加 id 片段）；已过期的 active 文件不动
@@ -961,7 +963,7 @@ export class FileTable implements MemoryTable {
   private async maintainDirs(dirs: readonly string[]): Promise<void> {
     const { scopeDirs } = await this.resolveDirs([...new Set(dirs)])
     const now = this.now()
-    const cutoff = now - DELETED_RETENTION_MS
+    const cutoff = now - (this.opts.retentionMs?.() ?? DELETED_RETENTION_MS)
     for (const sd of scopeDirs) {
       const archive = join(sd.dir, ARCHIVE_DIR)
       const seen = new Map<string, string>()

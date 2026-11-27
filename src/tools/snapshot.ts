@@ -1,5 +1,6 @@
 import type { MemoryStore } from '../store.ts'
 import type { SnapshotStore, SnapshotDiffEntry } from '../governance/snapshots.ts'
+import { retentionDays } from '../retention.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { crossWorkspaceNote, gateRecords, isVisible, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
@@ -67,7 +68,7 @@ export async function executeSnapshotTool(
     const missingNote = missing.length > 0 ? `；未找到或已删除：${missing.join('、')}` : ''
     return {
       kind: 'created', snapshotId: snap.id, count: records.length, missing, rejected, otherWorkspaces,
-      message: `已创建快照 ${snap.id}（${records.length} 条记忆），14 天内可恢复${missingNote}。${crossWorkspaceNote(rejected, otherWorkspaces)}`,
+      message: `已创建快照 ${snap.id}（${records.length} 条记忆），${retentionDays(deps.snapshots.retentionMs())} 天内可恢复${missingNote}。${crossWorkspaceNote(rejected, otherWorkspaces)}`,
     }
   }
 
@@ -83,14 +84,14 @@ export async function executeSnapshotTool(
     return {
       kind: 'listed', snapshots,
       message: snapshots.length === 0
-        ? '当前没有快照（保留窗口 14 天）。'
+        ? `当前没有快照（保留窗口 ${retentionDays(deps.snapshots.retentionMs())} 天）。`
         : `共 ${snapshots.length} 个快照：\n${snapshots.map(s => `- ${s.id} [${s.operation}] ${s.description}（${s.count} 条）`).join('\n')}`,
     }
   }
 
   const snap = await deps.snapshots.get(args.snapshotId)
   if (!snap) {
-    return { kind: 'error', message: `快照不存在：${args.snapshotId}（可能已超过 14 天保留窗口）` }
+    return { kind: 'error', message: `快照不存在：${args.snapshotId}（可能已超过 ${retentionDays(deps.snapshots.retentionMs())} 天保留窗口）` }
   }
   // show / restore 的预读范围：快照内每个记录的现状，按该记录自己的 workspace 定位（含非 active）——restore 的 put 按同一
   // 提示定位，冲突判断看的就是将被覆盖的那份文件；按会话 workspace 定位会在同 id 多副本时比错对象。

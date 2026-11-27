@@ -21,6 +21,10 @@ import { SavedMemoriesCard, savedMemoriesCardCss } from './SavedMemoriesCard.tsx
 import { MEMORY_TOOLS } from './tool-summary.ts'
 import { LibraryTab } from '../library/LibraryTab.tsx'
 import { SidebarTab } from '../sidebar/SidebarTab.tsx'
+import { modelChangeCss } from './model-change.tsx'
+
+/** 软删（进最近删除、可以找回）的提示，几处写法都算：含密钥的彻底删除不该出现它。 */
+const SOFT_DELETE_NOTE = /也能在最近删除里找回|可在「最近删除」(找回|恢复)/
 
 const HOST_ZH: Record<string, string> = {
   'tool.title.generic': '工具调用', 'row.input': '输入', 'row.output': '输出',
@@ -838,7 +842,7 @@ describe('交付卡', () => {
     expect(screen.getByText('测试不 mock 数据库')).toBeInTheDocument()
 
     await remove(screen.getAllByRole('button', { name: '删除这条记忆' })[0]!)
-    expect(await screen.findByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(await screen.findByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(gateway.executed).toEqual([{ sessionId: 's1', command: { cmd: 'forget', memoryId: 'mem_1', layer: { kind: 'workspace', workspacePath: '/w/app' } } }])
     expect(screen.queryByText('测试不 mock 数据库')).toBeNull()
 
@@ -859,11 +863,11 @@ describe('交付卡', () => {
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '测试不 mock 数据库')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     await remove(screen.getByRole('button', { name: '删除这条记忆' }))
-    await screen.findByText('已删除。14 天内也能在最近删除里找回。')
+    await screen.findByText('已删除。也能在最近删除里找回。')
 
     fireEvent.click(screen.getByRole('button', { name: '撤销' }))
     await waitFor(() => { expect(gateway.executed.at(-1)?.command.cmd).toBe('restore') })
-    expect(screen.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(screen.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(screen.queryByText('测试不 mock 数据库')).toBeNull()
     expect(screen.queryByRole('button', { name: '删除这条记忆' })).toBeNull()
     // 在途时撤销按钮是忙碌态，再点也不再发一次恢复
@@ -886,12 +890,12 @@ describe('交付卡', () => {
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '测试不 mock 数据库')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     await remove(screen.getByRole('button', { name: '删除这条记忆' }))
-    await screen.findByText('已删除。14 天内也能在最近删除里找回。')
+    await screen.findByText('已删除。也能在最近删除里找回。')
 
     fireEvent.click(screen.getByRole('button', { name: '撤销' }))
     await waitFor(() => { expect(gateway.executed.at(-1)?.command.cmd).toBe('restore') })
     await act(async () => { release({ ok: false, cmd: 'restore', code: 'failed', detail: 'EACCES: permission denied' }) })
-    expect(screen.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(screen.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(screen.queryByText('测试不 mock 数据库')).toBeNull()
     expect(screen.queryByRole('button', { name: '删除这条记忆' })).toBeNull()
     expect(screen.getByRole('button', { name: '撤销' })).not.toHaveAttribute('aria-disabled')
@@ -920,7 +924,7 @@ describe('交付卡', () => {
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app/packages/web" saved={[saved('mem_w', '提交前跑测试')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     await remove(screen.getByRole('button', { name: '删除这条记忆' }))
-    await screen.findByText('已删除。14 天内也能在最近删除里找回。')
+    await screen.findByText('已删除。也能在最近删除里找回。')
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'forget', memoryId: 'mem_w', layer: { kind: 'workspace', workspacePath: '/w/app' } }])
   })
 
@@ -976,7 +980,7 @@ describe('交付卡', () => {
     await remove(screen.getByRole('button', { name: '删除这条记忆' }))
     expect(await screen.findByText('彻底删除后不进最近删除、不能恢复，以前快照里的副本也会抹掉。')).toBeInTheDocument()
     expect(screen.getByText('原文')).toBeInTheDocument()
-    expect(screen.queryByText(/14 天/)).toBeNull()
+    expect(screen.queryByText(SOFT_DELETE_NOTE)).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '彻底删除' }))
     expect(await screen.findByText('已彻底删除。如果它是真的凭证，记得去换一个新的。')).toBeInTheDocument()
@@ -1064,7 +1068,7 @@ describe('交付卡', () => {
     expect(gateway.executed.map(e => e.command.cmd)).toEqual(['forget', 'restore'])
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByText(/磁盘满了/)).toBeNull()
-    expect(screen.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(screen.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
@@ -1087,7 +1091,7 @@ describe('交付卡', () => {
       { cmd: 'forget', memoryId: 'mem_1', layer: other },
       { cmd: 'forget', memoryId: 'mem_1', layer: other, allowCrossWorkspace: true },
     ])
-    expect(await screen.findByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(await screen.findByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
   })
 })
@@ -1265,7 +1269,7 @@ describe('交付卡：提升候选就地处理', () => {
       gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [{ memory: cand.memory, deletedAt: NOW, purgeAt: NOW + 1 }] })
     })
     expect(row('mem_c').getByText('已写进 AGENTS.md')).toBeInTheDocument()
-    expect(screen.queryByText('已删除。14 天内也能在最近删除里找回。')).toBeNull()
+    expect(screen.queryByText('已删除。也能在最近删除里找回。')).toBeNull()
   })
 
   it('写进 AGENTS.md 遇到含密钥的记忆：原位写服务端原话，还是候选', async () => {
@@ -1378,7 +1382,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     expand(chatCard())
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '删除' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '删除' })) })
-    expect(chatCard().getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(chatCard().getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(chatCard().queryByRole('button', { name: '删除这条记忆' })).toBeNull()
   })
 
@@ -1393,7 +1397,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     await remove(chatCard().getByRole('button', { name: '删除这条记忆' }))
     expect(chatCard().getByRole('alert')).toHaveTextContent('没有成功：磁盘满了')
     await act(async () => { await gateway.execute('s1', { cmd: 'forget', memoryId: 'n1', layer: { kind: 'workspace', workspacePath: WS } }) })
-    expect(chatCard().getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(chatCard().getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(chatCard().queryByRole('alert')).toBeNull()
     await act(async () => { fireEvent.click(chatCard().getByRole('button', { name: '撤销' })) })
     expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
@@ -1425,7 +1429,7 @@ describe('交付卡与其他界面共用删除状态', () => {
       gateway.setView('library', gone)
       gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [{ memory: fresh().memory, deletedAt: NOW, purgeAt: NOW + 1 }] })
     })
-    expect(chatCard().getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(chatCard().getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(chatCard().getByRole('button', { name: '撤销' })) })
     expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
     act(() => { gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [] }) })
@@ -1560,7 +1564,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     expand(chatCard())
     await remove(chatCard().getByRole('button', { name: '删除这条记忆' }))
     act(() => { gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [] }) })
-    expect(chatCard().getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(chatCard().getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
   })
 
   it('交付卡里删除后，右侧栏「这次新写入的」里同一条也去掉', async () => {
@@ -1851,17 +1855,25 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     expect(row('mem_r').getByText('已撤销')).toBeInTheDocument()
   })
 
-  it('改前快照过了 14 天（视图里已没有、调用时刻超出保留窗口）：按钮换成说明；还没过的什么都不写（视图可能还没跟上）', () => {
+  it('过期说明变长（英文）时在窄卡片里换行，不把行头撑出横向溢出：行头允许换行，说明可收窄、长词可断', () => {
+    const rule = (selector: string) => modelChangeCss.match(new RegExp(`${selector.replace('.', '\\.')} \\{[^}]*\\}`))?.[0] ?? ''
+    expect(rule('.pm-change-head')).toMatch(/flex-wrap: wrap/)
+    expect(rule('.pm-change-note')).toMatch(/min-width: 0/)
+    expect(rule('.pm-change-note')).toMatch(/overflow-wrap: anywhere/)
+    expect(rule('.pm-change-note')).not.toMatch(/flex: none/)
+  })
+
+  it('改前快照过了保留期（缺省 14 天；视图里已没有、调用时刻超出保留窗口）：按钮换成说明；还没过的什么都不写（视图可能还没跟上）', () => {
     card([rewrite()], [], undefined, NOW + RETENTION_MS + 1)
     fireEvent.click(screen.getByRole('button', { expanded: false }))
-    expect(row('mem_r').getByText('改前版本已超过 14 天，无法恢复')).toBeInTheDocument()
+    expect(row('mem_r').getByText('改前版本已过保留期，无法恢复')).toBeInTheDocument()
     expect(row('mem_r').queryByRole('button', { name: '撤销修改' })).toBeNull()
     expect(row('mem_r').queryByRole('button', { name: '改前 / 改后 ›' })).toBeNull()
     cleanup()
     card([rewrite()], [])
     fireEvent.click(screen.getByRole('button', { expanded: false }))
     expect(row('mem_r').getByText('改写后的正文')).toBeInTheDocument()
-    expect(row('mem_r').queryByText('改前版本已超过 14 天，无法恢复')).toBeNull()
+    expect(row('mem_r').queryByText('改前版本已过保留期，无法恢复')).toBeNull()
   })
 
   it('替代：这次调用那条下方「替代了「旧名」」与「撤销修改」，撤销按这次替代发 undo；别的会话、别的调用的改动不认领', async () => {
@@ -1875,19 +1887,33 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     expect(gateway.executed).toEqual([{ sessionId: 's1', command: { cmd: 'undo', decisionId: 'pd_s' } }])
   })
 
-  it('替代的改前快照过了 14 天（视图里已没有）：按参数里的 supersedes 写「替代了 N 条旧记忆」与过期说明，折叠行照样计数；没过的不写', () => {
+  it('替代的改前快照过了保留期（缺省 14 天；视图里已没有）：按参数里的 supersedes 写「替代了 N 条旧记忆」与过期说明，折叠行照样计数；没过的不写', () => {
     const replacing = { ...saved('mem_1', '新的'), supersedes: ['mem_a', 'mem_b'] }
     card([replacing], [], undefined, NOW + RETENTION_MS + 1)
     const toggle = screen.getByRole('button', { expanded: false })
     expect(toggle).toHaveTextContent('替代了 2 条旧记忆')
     fireEvent.click(toggle)
     expect(row('mem_1').getByText('替代了 2 条旧记忆')).toBeInTheDocument()
-    expect(row('mem_1').getByText('改前版本已超过 14 天，无法恢复')).toBeInTheDocument()
+    expect(row('mem_1').getByText('改前版本已过保留期，无法恢复')).toBeInTheDocument()
     expect(row('mem_1').queryByRole('button', { name: '撤销修改' })).toBeNull()
     cleanup()
     card([replacing], [])
     fireEvent.click(screen.getByRole('button', { expanded: false }))
-    expect(row('mem_1').queryByText('改前版本已超过 14 天，无法恢复')).toBeNull()
+    expect(row('mem_1').queryByText('改前版本已过保留期，无法恢复')).toBeNull()
+  })
+
+  it('保留期按视图里配置的天数算：配了 30 天时过了 14 天还不算过期，过了 30 天才写已过保留期', () => {
+    const THIRTY_DAYS = 30 * 86_400_000
+    const at = (now: number) => {
+      const gateway = createFakeGateway({ views: { library: { ...libraryWith([]), retentionMs: THIRTY_DAYS } } })
+      renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[rewrite()]} now={now} openDetail={() => {}} />, gateway)
+      fireEvent.click(screen.getByRole('button', { expanded: false }))
+    }
+    at(NOW + RETENTION_MS + 1)
+    expect(row('mem_r').queryByText('改前版本已过保留期，无法恢复')).toBeNull()
+    cleanup()
+    at(NOW + THIRTY_DAYS + 1)
+    expect(row('mem_r').getByText('改前版本已过保留期，无法恢复')).toBeInTheDocument()
   })
 
   it('撤销失败（别的原因）：原位写原话，按钮还在', async () => {

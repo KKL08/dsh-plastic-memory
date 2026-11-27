@@ -1,5 +1,5 @@
 /**
- * 「最近删除」：选中范围里 14 天内软删的记忆。搜索框 → 一行保留规则 → 列表，按删除那天分「今天 / 近 7 天 / 更早」三段，
+ * 「最近删除」：选中范围里保留期内软删的记忆（保留天数取视图里的 retentionMs，旧版本写的视图没有时按缺省保留期）。搜索框 → 一行保留规则 → 列表，按删除那天分「今天 / 近 7 天 / 更早」三段，
  * 都默认展开、不截断（截断会把快到期的藏起来），「全部」里卡片写范围名。每行写何时删；裁决时删掉的标来源
  * （「以「胜方名」为准时删除」，次文字色，不用颜色），下一行提示恢复后冲突会回到待处理。行尾「还能恢复 N 天 · 彻底删除… · 恢复」：
  * 恢复发 `/memory restore`；「彻底删除…」在行内确认一次，确认后发 `/memory hard-delete`，不等到期。别处正在处理这一条时上方写明没有生效。
@@ -7,7 +7,7 @@
  * 密钥是物理删除，不在这里，空状态写明。
  */
 import { Fragment, useState } from 'react'
-import { checkupKey, scopeOfMemory, type DeletedView, type LibraryView } from '../../src/gui/contract.ts'
+import { checkupKey, RETENTION_MS, retentionDays, scopeOfMemory, type DeletedView, type LibraryView } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatDay, useT, type Translate } from '../i18n.tsx'
 import { isInScope, type NavStore, type PageScope } from '../nav.ts'
@@ -60,7 +60,7 @@ function memoryNames(library: LibraryView | undefined, deleted: DeletedView): Ma
   return names
 }
 
-/** 剩余不足 1 天单独写，否则按天向上取整：刚删除的写 14 天，和「保留 14 天」对得上。 */
+/** 剩余不足 1 天单独写，否则按天向上取整：刚删除的写满保留天数，和「保留 N 天」对得上。 */
 function leftLabel(purgeAt: number, now: number, t: Translate): string {
   const left = (purgeAt - now) / DAY_MS
   if (left < 1) return t('deleted.left.today')
@@ -94,6 +94,7 @@ export function DeletedTab({ nav, scope, session, fold, isGovernanceEnabled = tr
   const folds = useFold(fold, `deleted|${checkupKey(scope)}`, isSearching)
   if (view.status !== 'ready') return <ViewMessage state={view} idle={null} />
   const names = memoryNames(library.status === 'ready' ? library.data : undefined, view.data)
+  const days = retentionDays(view.data.retentionMs ?? RETENTION_MS)
   // 高亮播完：目标所在的段记成展开，免得那一行在眼前缩回去
   const endFlash = () => {
     const target = items.find(item => item.memory.id === flashId)
@@ -183,13 +184,13 @@ export function DeletedTab({ nav, scope, session, fold, isGovernanceEnabled = tr
   return (
     <div className="pm-del">
       <SearchBox label={t('deleted.search.label')} placeholder={t('deleted.search.placeholder')} value={query} onChange={setQuery} />
-      {scopeItems.length > 0 ? <p className="pm-del-note">{t('deleted.note')}</p> : null}
+      {scopeItems.length > 0 ? <p className="pm-del-note">{t(days === 1 ? 'deleted.note.one' : 'deleted.note', { days })}</p> : null}
       {actions.notice !== undefined ? <p className="pm-notice" role="status" tabIndex={-1}>{actions.notice.text}</p> : null}
       {actions.strayFailures(items.map(item => item.memory.id))}
       {items.length === 0
         ? scopeItems.length > 0
           ? <EmptyState variant="daily" title={t('deleted.search.none')} />
-          : <EmptyState variant="daily" title={t('deleted.empty.title')}>{t('deleted.empty.body')}</EmptyState>
+          : <EmptyState variant="daily" title={t('deleted.empty.title')}>{t(days === 1 ? 'deleted.empty.body.one' : 'deleted.empty.body', { days })}</EmptyState>
         : (
           <div className="pm-memgroups">
             {bucketize(items, DELETED_BUCKETS, item => deletedBucketOf(item.deletedAt, now)).map(({ key, items: rows }) => {

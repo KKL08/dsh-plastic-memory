@@ -647,7 +647,7 @@ async function resolveEntry(
       // 物理删除撤不回来：条目不留，界面上也不给撤销
       isHardDeleted = true
       await deps.decisions.remove(entry.id)
-      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，已物理删除，不进 14 天回收、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证`)
+      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，已物理删除，不进最近删除、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证`)
     } else {
       actions.push(`已删除败方记忆 ${toDelete.id}（快照 ${forgot.snapshotId}）`)
       // 条目标 settled 留在账本里并记下快照 id，供撤销（撤销 = 去掉 settled、按快照恢复败方）

@@ -47,6 +47,8 @@ export interface ViewSourceDeps {
   log?: MemoryLogger
   /** 本进程正在给哪些条目生成处理建议（体检之后的后续段），收集时现读；缺省没有。 */
   generatingSuggestions?: () => ReadonlySet<string>
+  /** 保留期（毫秒），收集时现取：最近删除和模型改动按它截止（接线层按配置项 retention.days 给）；缺省 RETENTION_MS。 */
+  retentionMs?: () => number
 }
 
 /**
@@ -143,6 +145,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     entryCopies,
     memberCopies,
     ...(deps.generatingSuggestions !== undefined ? { generatingSuggestions: deps.generatingSuggestions() } : {}),
+    ...(deps.retentionMs !== undefined ? { retentionMs: deps.retentionMs() } : {}),
   })
 }
 

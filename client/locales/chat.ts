@@ -115,7 +115,7 @@ export const chatZh = {
   'chat.card.folded.one': '这轮记住了 {count} 条新记忆：',
   'chat.card.folded.promote': '{count} 条可提升为全局',
   'chat.card.delete': '删除这条记忆',
-  'chat.card.deleted': '已删除。14 天内也能在最近删除里找回。',
+  'chat.card.deleted': '已删除。也能在最近删除里找回。',
   'chat.card.undo': '撤销',
   'chat.card.detail': '查看详情 ›',
   'chat.card.title.rewritten': '这一轮改写了 {count} 条',
@@ -137,7 +137,7 @@ export const chatZh = {
   'chat.change.undo': '撤销修改',
   'chat.change.undone': '已撤销',
   'chat.change.changed': '之后又改过，没法直接撤销',
-  'chat.change.expired': '改前版本已超过 14 天，无法恢复',
+  'chat.change.expired': '改前版本已过保留期，无法恢复',
 } as const
 
 export const chatEn: Record<keyof typeof chatZh, string> = {
@@ -252,7 +252,7 @@ export const chatEn: Record<keyof typeof chatZh, string> = {
   'chat.card.folded.one': 'Remembered {count} new memory this turn: ',
   'chat.card.folded.promote': '{count} could become global',
   'chat.card.delete': 'Delete this memory',
-  'chat.card.deleted': 'Deleted. You can also find it in Recently deleted for 14 days.',
+  'chat.card.deleted': 'Deleted. You can also find it in Recently deleted.',
   'chat.card.undo': 'Undo',
   'chat.card.detail': 'View details ›',
   'chat.card.title.rewritten': 'Rewrote {count} this turn',
@@ -274,5 +274,5 @@ export const chatEn: Record<keyof typeof chatZh, string> = {
   'chat.change.undo': 'Undo change',
   'chat.change.undone': 'Undone',
   'chat.change.changed': 'Changed again since, so it can’t be undone directly',
-  'chat.change.expired': 'The earlier version is over 14 days old and can’t be restored',
+  'chat.change.expired': 'The earlier version is past the retention period and can’t be restored',
 }

@@ -52,7 +52,7 @@ import { PendingDecisionsStore, overflowScopeOf } from './governance/decisions.t
 import { ledgerSteps } from './governance/op-steps.ts'
 import { MERGE_WINDOW_MINUTES_DEFAULT, historySteps } from './commit-change.ts'
 import { INDEX_MAX_TOPICS_DEFAULT } from './topic-index.ts'
-import { HISTORY_RETENTION_DEFAULTS, type RawHistoryRetention } from './retention.ts'
+import { HISTORY_RETENTION_DEFAULTS, RETENTION_DAYS_DEFAULT, retentionMsReader, type RawHistoryRetention } from './retention.ts'
 import { SnapshotStore } from './governance/snapshots.ts'
 import { AdviceIgnoreStore } from './governance/advice-ignores.ts'
 import { CheckupRecordStore } from './governance/checkup-records.ts'
@@ -130,6 +130,14 @@ export interface Config {
     queryExpansion: Volatile<boolean>
     /** 原话检索是否包含工具结果（库里只收报错和短输出）。只在查询时过滤，切换不重建对话记录库。 */
     dialogueToolResults: Volatile<boolean>
+  }
+  retention: {
+    /**
+     * 最近删除和改前快照（撤销）的保留天数，两者共用。设置页只显示，配置文件可改；改了下一次清扫、视图、工具结果生效。
+     * 调小后，已超过新天数的已删记忆和撤销记录立即不能恢复，下一次清扫清掉。
+     * 运行时再查一次，不能用的值按缺省天数算并记 warn（resolveRetentionMs）。
+     */
+    days: Volatile<number>
   }
   history: {
     /** 同一会话在这么多分钟里接连对同一条记忆做的状态变化只留一次历史版本，后面的原因追加进去。设置页不露，配置文件可改；改了下一次保存生效。 */
@@ -220,6 +228,9 @@ export const Config = z.object({
     memoryQuotes: z.boolean().default(true).volatile(),
     queryExpansion: z.boolean().default(true).volatile(),
     dialogueToolResults: z.boolean().default(true).volatile(),
+  }),
+  retention: z.object({
+    days: z.natural().min(1).default(RETENTION_DAYS_DEFAULT).volatile(),
   }),
   // history.retention 是开放字符串、天数版数不在这里拦：疏化会删文件，坏值在用的时候按「这次不疏化」处理（resolveHistoryRetention），不让整份配置加载失败
   history: z.object({
@@ -334,6 +345,8 @@ export async function apply(ctx: Context, config: Config) {
   // 体检结果库也在记忆根之外、每台机器一份：存内容检查按批的结论，丢了只多花 token。token 上限每次体检现读配置
   const checkupCache = new CheckupCache({ path: join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE), log: ctx.logger })
   ctx.effect(() => () => { checkupCache.close() }, 'plastic-memory: checkup cache')
+  // 保留期（最近删除、改前快照、账本里留作撤销的条目共用）：每次用时现读 retention.days，坏值按缺省天数并记一次 warn
+  const retentionMs = retentionMsReader(() => config.retention.days.get(), message => ctx.logger.warn(message))
   // 历史保留规则的原值：快照冻结点和记忆梦境每次疏化前现读，坏值由疏化那边按「这次不疏化」处理
   const historyRetention = (): RawHistoryRetention => ({
     retention: config.history.retention.get(), keepAllDays: config.history.keepAllDays.get(),
@@ -342,6 +355,7 @@ export async function apply(ctx: Context, config: Config) {
   const fileTable = new FileTable({
     root: memoryRoot,
     lock: rootLock,
+    retentionMs,
     journal,
     index: derivedIndex,
     stats: sidecar.recallStats,
@@ -350,16 +364,16 @@ export async function apply(ctx: Context, config: Config) {
     log: ctx.logger,
   })
   // 加载期零 I/O：FileTable 构造不碰磁盘，每个操作读它涉及的目录（磁盘是唯一真相，外部改动下次操作就能看到）
-  const store = new MemoryStore(fileTable, ctx.logger, sidecar.recallStats, journal)
+  const store = new MemoryStore(fileTable, ctx.logger, sidecar.recallStats, journal, { retentionMs })
   // forget 的快照先行与待决账本清理需要这两个存储，治理关闭时也接线
-  const decisions = new PendingDecisionsStore(sidecar.pending, rootLock)
+  const decisions = new PendingDecisionsStore(sidecar.pending, rootLock, { retentionMs })
   const relatedRecheck = relatedRecheckHook({
     decisions, isEnabled: () => config.governance.enabled.get() && config.governance.relatedRecheck.get(), log: ctx.logger,
   })
   // 写成之后要补的账：启动时登记，上一个进程写到一半退出的，这里的第一次写入就能补上
   store.registerSteps(ledgerSteps(decisions, ctx.logger))
   // 拍完快照落盘后复核：读完记录之后被彻底删除的那份在快照里脱敏
-  const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store) })
+  const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store), retentionMs })
   // 状态变化写成之后留历史版本：同样启动时登记，中断后按改前快照补上
   store.registerSteps(historySteps(store, snapshots, ctx.logger))
   const scanCache = sidecar.scanCache
@@ -518,7 +532,7 @@ export async function apply(ctx: Context, config: Config) {
   let disposeSearch = registerSearch()
   registerWrite(createForgetTool({ store, snapshots, decisions, log: ctx.logger, host }))
   // 快照的写入与恢复必须成对——治理关闭时 forget 仍会拍快照，若没有恢复入口，
-  // 14 天的快照就是死存储。故 memory_snapshot 放在治理开关之外，与 forget 一起常驻。
+  // 保留期内的快照就是死存储。故 memory_snapshot 放在治理开关之外，与 forget 一起常驻。
   registerWrite(createSnapshotTool({ store, snapshots, host }))
   // memory_source：证据下钻（日常 + 治理都用，常驻）。sessionQuery 是 base bundle 默认服务，
   // 但按 llm 同款惯例 per-call 探测 + try/catch——某些 profile 缺席时工具内优雅降级，不挂载失败。
@@ -584,7 +598,7 @@ export async function apply(ctx: Context, config: Config) {
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
     store, decisions, snapshots, cache: scanCache, ignores, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
-    generatingSuggestions: () => checkupSuggestions.generatingIds(),
+    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
   let guiCommand: MemoryCommandDefinition['handler'] | undefined

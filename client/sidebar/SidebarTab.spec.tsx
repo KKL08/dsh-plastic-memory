@@ -15,6 +15,9 @@ import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
+/** 软删（进最近删除、可以找回）的提示，几处写法都算：含密钥的彻底删除不该出现它。 */
+const SOFT_DELETE_NOTE = /也能在最近删除里找回|可在「最近删除」(找回|恢复)/
+
 const WS = '/w/app'
 /** 插件本次加载时刻（健康视图的 bootedAt）。 */
 const BOOTED = 1_000
@@ -299,12 +302,12 @@ describe('SidebarTab 这次新写入的', () => {
     const saved = within(screen.getByRole('region', { name: '这次新写入的' }))
     await remove(saved.getAllByRole('button', { name: '删除这条记忆' })[0]!)
     expect(saved.queryByText('报销截止每月 25 日。')).toBeNull()
-    expect(saved.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(saved.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     const undo = saved.getByRole('button', { name: '撤销' })
     expect(undo).toHaveClass('pm-btn--ghost')
     // 删掉的那条离开全部记忆视图：这一行还在原位，后面那条照旧
     act(() => { gateway.setView('library', library(pref, proj, glob, other)) })
-    expect(saved.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(saved.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(saved.getByText('周报周五发。')).toBeInTheDocument()
 
     await act(async () => { fireEvent.click(saved.getByRole('button', { name: '撤销' })) })
@@ -312,7 +315,7 @@ describe('SidebarTab 这次新写入的', () => {
       { cmd: 'forget', memoryId: 'n1', layer: { kind: 'workspace', workspacePath: WS } },
       { cmd: 'restore', memoryId: 'n1', layer: { kind: 'workspace', workspacePath: WS } },
     ])
-    expect(saved.queryByText('已删除。14 天内也能在最近删除里找回。')).toBeNull()
+    expect(saved.queryByText('已删除。也能在最近删除里找回。')).toBeNull()
     expect(saved.getByText('报销截止每月 25 日。')).toBeInTheDocument()
     act(() => { gateway.setView('library', library(pref, proj, glob, fresh, other)) })
     expect(saved.getByText('报销截止每月 25 日。')).toBeInTheDocument()
@@ -325,7 +328,7 @@ describe('SidebarTab 这次新写入的', () => {
     await remove(within(screen.getByRole('region', { name: '这次新写入的' })).getByRole('button', { name: '删除这条记忆' }))
     act(() => { gateway.setView('library', library()) })
     expect(screen.getByText('还没有记忆')).toBeInTheDocument()
-    expect(screen.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(screen.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(gateway.executed.map(e => e.command).at(-1)).toEqual({ cmd: 'restore', memoryId: 'n1', layer: { kind: 'workspace', workspacePath: WS } })
   })
@@ -340,7 +343,7 @@ describe('SidebarTab 这次新写入的', () => {
     await remove(saved.getByRole('button', { name: '删除这条记忆' }))
     await act(async () => { fireEvent.click(saved.getByRole('button', { name: '撤销' })) })
     expect(screen.queryByText(/磁盘满了/)).toBeNull()
-    expect(saved.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(saved.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(saved.getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
@@ -349,7 +352,7 @@ describe('SidebarTab 这次新写入的', () => {
     const { gateway } = setup({ library: library(pref, proj, glob, fresh), session: snapshot({ savedIds: ['n1'] }), pending: pending() })
     await act(async () => { await gateway.execute('s1', { cmd: 'forget', memoryId: 'n1', layer: { kind: 'workspace', workspacePath: WS } }) })
     expect(screen.queryByRole('region', { name: '这次新写入的' })).toBeNull()
-    expect(screen.queryByText('已删除。14 天内也能在最近删除里找回。')).toBeNull()
+    expect(screen.queryByText('已删除。也能在最近删除里找回。')).toBeNull()
   })
 
   it('普通记忆在这里软删、之后在最近删除里彻底删掉：不写含密钥那句「已彻底删除」', async () => {
@@ -425,7 +428,7 @@ describe('SidebarTab 这次新写入的', () => {
     ])
     expect(saved.queryByText('报销截止每月 25 日。')).toBeNull()
     expect(saved.getByText('已彻底删除。如果它是真的凭证，记得去换一个新的。')).toBeInTheDocument()
-    expect(screen.queryByText(/14 天/)).toBeNull()
+    expect(screen.queryByText(SOFT_DELETE_NOTE)).toBeNull()
   })
 })
 
@@ -670,7 +673,7 @@ describe('SidebarTab 就地裁决', () => {
     })
     expect(screen.queryByRole('heading', { name: '两条记忆互相矛盾，等你决定' })).toBeNull()
     expect(screen.getByText('已保留「postgres-in-tests」')).toBeInTheDocument()
-    expect(screen.getByText(/按模型建议处理。「mock-db-in-tests」已删除，14 天内可恢复。/)).toBeInTheDocument()
+    expect(screen.getByText(/按模型建议处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。/)).toBeInTheDocument()
     // 删掉一条只影响之后的组装：这次对话冻结的快照里还是两条
     expect(screen.getByText('这次对话里已带入的不变，压缩后或下个对话起生效。')).toBeInTheDocument()
     // 「撤销」和别处一样是标准尺寸的幽灵按钮
@@ -739,8 +742,8 @@ describe('SidebarTab 冲突行的处理建议', () => {
   const todo = { view: 'todo', scope: { kind: 'workspace', workspacePath: WS }, fromChat: true, level: 'your-call' }
 
   it.each([
-    ['keep-a', '保留 A', '采纳后「mock-db-in-tests」进最近删除，14 天内可恢复。', '已保留「postgres-in-tests」', /按模型建议处理。「mock-db-in-tests」已删除，14 天内可恢复。/],
-    ['keep-b', '保留 B', '采纳后「postgres-in-tests」进最近删除，14 天内可恢复。', '已保留「mock-db-in-tests」', /按模型建议处理。「postgres-in-tests」已删除，14 天内可恢复。/],
+    ['keep-a', '保留 A', '采纳后「mock-db-in-tests」进最近删除，可以恢复。', '已保留「postgres-in-tests」', /按模型建议处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。/],
+    ['keep-b', '保留 B', '采纳后「postgres-in-tests」进最近删除，可以恢复。', '已保留「mock-db-in-tests」', /按模型建议处理。「postgres-in-tests」已删除，可在「最近删除」恢复。/],
     ['keep-both', '都保留（不算冲突）', '采纳后两条都留着，以后体检不再把它们当冲突。', '两条都保留', /按模型建议处理。以后体检不再把它们当冲突。/],
   ] as const)('建议 %s：A、B 下面一行「模型建议：%s」，不显示理由；说明采纳后哪条去哪；「采纳建议」只带条目 id 和建议 id，结果写来由', async (action, conclusion, note, chip, body) => {
     const { gateway, container } = setup({ library: library(pref, pref2, proj), session: snapshot({ injectedIds: ['p1', 'p2'] }), pending: pending(suggested(action)) })
@@ -956,7 +959,7 @@ describe('SidebarTab 裁决删掉的一方含密钥', () => {
     )
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '采纳建议' })) })
     expect(screen.getByText('按模型建议处理。「mock-db-in-tests」含密钥，已彻底删除。如果它是真的凭证，记得去换一个新的。')).toBeInTheDocument()
-    expect(screen.queryByText(/「mock-db-in-tests」已删除，14 天内可恢复。/)).toBeNull()
+    expect(screen.queryByText(/「mock-db-in-tests」已删除，可在「最近删除」恢复。/)).toBeNull()
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
   })
 })
@@ -1003,7 +1006,7 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
   })
 
   it.each([
-    ['delete', '以文件为准，删除这条', '采纳后这条记忆进最近删除，14 天内可恢复。', '已按基线', /按模型建议处理。这条记忆已删除，14 天内可恢复。/],
+    ['delete', '以文件为准，删除这条', '采纳后这条记忆进最近删除，可以恢复。', '已按基线', /按模型建议处理。这条记忆已删除，可在「最近删除」恢复。/],
     ['keep-both', '都保留（不算冲突）', '采纳后这条记忆留着，它和指令文件都不变时不再报。', '已保留这条记忆', /按模型建议处理。基线和记忆都不变时不再报。/],
   ] as const)('故事 32：建议 %s：一行「模型建议：%s」，说明采纳后的去向；「采纳建议」只带条目 id 和建议 id，结果写来由、可撤销', async (action, conclusion, note, chip, body) => {
     const { gateway, container } = setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1', 'j1'] }), pending: pending(verticalSuggested(action)) })
@@ -1454,7 +1457,7 @@ describe('SidebarTab 删除在途时的键盘焦点（视图刷新和回执先�
     const { gateway } = setup({ library: library(one), session: snapshot({ injectedIds: [], savedIds: ['n1'] }), pending: pending() })
     await softDelete('n1')
     act(() => { gateway.setView('library', library()) })
-    expect(screen.getByText('已删除。14 天内也能在最近删除里找回。')).toBeInTheDocument()
+    expect(screen.getByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '这次新写入的' })).toBeNull()
   })
 
@@ -1483,7 +1486,7 @@ describe('SidebarTab 删除在途时的键盘焦点（视图刷新和回执先�
     const layer = { kind: 'workspace' as const, workspacePath: WS }
     await act(async () => { await gateway.execute('s1', { cmd: 'forget', memoryId: 'n1', layer }) })
     act(() => { gateway.setView('library', library(pref, proj, glob)) })
-    expect(screen.queryByText('已删除。14 天内也能在最近删除里找回。')).toBeNull()
+    expect(screen.queryByText('已删除。也能在最近删除里找回。')).toBeNull()
     await act(async () => { await gateway.execute('s1', { cmd: 'hard-delete', memoryId: 'n1', layer }) })
     expect(screen.queryByText(NOTE)).toBeNull()
     expect(screen.queryByRole('region', { name: '这次新写入的' })).toBeNull()

@@ -9,6 +9,7 @@ import {
   type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport,
 } from './schema.ts'
 import { isUndoExpired } from './undo-rules.ts'
+import { RETENTION_MS } from '../retention.ts'
 import type { ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
 import { scopeAt, scopeKey } from '../scope.ts'
@@ -278,11 +279,16 @@ export class RunReceiptsPending extends Error {
 export class PendingDecisionsStore {
   private table: PendingTable
   private readonly lock: RootLock
+  private readonly retentionMs: () => number
 
-  /** lock：记忆根写锁，认领段整段在锁内；接线层注入插件实例的那一把。缺省不拿锁，只给内存表用。 */
-  constructor(table: PendingTable, lock: RootLock = NO_ROOT_LOCK) {
+  /**
+   * lock：记忆根写锁，认领段整段在锁内；接线层注入插件实例的那一把。缺省不拿锁，只给内存表用。
+   * options.retentionMs：保留期（毫秒），清扫时现取；接线层按配置项 retention.days 给，缺省 RETENTION_MS。
+   */
+  constructor(table: PendingTable, lock: RootLock = NO_ROOT_LOCK, options: { retentionMs?: () => number } = {}) {
     this.table = table
     this.lock = lock
+    this.retentionMs = options.retentionMs ?? (() => RETENTION_MS)
   }
 
   /**
@@ -499,12 +505,13 @@ export class PendingDecisionsStore {
 
   /**
    * 连带清理：删一方的已裁决条目，败方软删时刻就是裁决时刻，超出保留窗口后败方已被维护点物理删除、
-   * 快照也已过期，撤销无从谈起，条目一起清掉（提升为全局的同理：快照过期即不可撤销）（与 storage 维护点、SnapshotStore.sweep 同一个 RETENTION_MS 截止线）。
+   * 快照也已过期，撤销无从谈起，条目一起清掉（提升为全局的同理：快照过期即不可撤销）（与 storage 维护点、SnapshotStore.sweep 同一个保留期）。
    */
   async sweep(now: number): Promise<void> {
+    const retentionMs = this.retentionMs()
     for (const [key, e] of await this.table.list()) {
       // 读到之后条目可能被重开（同一对再被扫到、撤销）：删之前按此刻的值再判一次
-      if (isUndoExpired(e, now)) await this.table.deleteIf(key, current => isUndoExpired(current, now))
+      if (isUndoExpired(e, now, retentionMs)) await this.table.deleteIf(key, current => isUndoExpired(current, now, retentionMs))
     }
   }
 

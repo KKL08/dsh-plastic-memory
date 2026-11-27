@@ -145,3 +145,8 @@ export function versionsToThin(candidates: readonly ThinCandidate[], retention: 
   }
   return sorted.filter(c => !kept.has(c)).map(c => c.versionId)
 }
+
+/** 保留期在文案里写的天数：毫秒折算成天，配置写了小数天就照小数显示。 */
+export function retentionDays(ms: number): number {
+  return ms / DAY_MS
+}

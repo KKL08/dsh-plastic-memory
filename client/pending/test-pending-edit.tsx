@@ -341,7 +341,7 @@ describe('待处理：三条以上内容重复的合并', () => {
       ],
     })
     expect(await screen.findByText('已合并')).toBeInTheDocument()
-    expect(screen.getByText('改写 1 条、删除 2 条；删掉的 14 天内可在「最近删除」恢复。')).toBeInTheDocument()
+    expect(screen.getByText('改写 1 条、删除 2 条；删掉的可在「最近删除」恢复。')).toBeInTheDocument()
     // 视图刷新、这张卡已不在待处理：结果仍在原位
     act(() => { gateway.setView('pending', view()) })
     const undo = screen.getByRole('button', { name: '撤销' })
@@ -630,7 +630,7 @@ describe('待处理：让模型改与让模型合并', () => {
       const after = screen.getByRole('region', { name: '合并后（保留右边那条的 id）' })
       expect(within(after).getByText('中文写作避免翻译腔，少用被字句。')).toBeInTheDocument()
       expect(document.querySelectorAll('.pm-model-compare del, .pm-model-compare ins')).toHaveLength(0)
-      expect(screen.getByText(/应用后左边那条进最近删除，14 天内可恢复/)).toBeInTheDocument()
+      expect(screen.getByText(/应用后左边那条进最近删除，可以恢复/)).toBeInTheDocument()
     })
 
     it('应用：发 merge-memories（两条的卡片版本，名称取保留那条、标签取并集），应用后收成「已合并」一行', async () => {
@@ -876,7 +876,7 @@ describe('待处理：放错层只给挪层', () => {
     expect(commands()).toEqual([])
     fireEvent.click(within(cardOf()).getByRole('button', { name: '移过去' }))
     await screen.findByText('已移到 blog')
-    expect(screen.getByText('只在这个项目里带入，14 天内可撤销。')).toBeInTheDocument()
+    expect(screen.getByText('只在这个项目里带入，之后可以撤销。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands()).toEqual([{ cmd: 'move-memory', memoryId: 'md', workspacePath: '/w/blog' }, { cmd: 'undo', decisionId: 'pd_mv' }])
   })
