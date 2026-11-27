@@ -9,10 +9,12 @@
  * 别的作用域的标出作用域。能点的节点可以用 Tab 走到、回车或空格触发；点了做什么由 pickOf 决定。
  * 读屏名称、悬停提示按界面语言的分隔符拼（detail.graph.sep）。
  * 名称是服务端遮盖过的，按纯文本画；过长按估算宽度截断，悬停提示里是全名。
+ * 这一条在某个主题里时多画一个主题节点（「主题名 · N 条 ›」），排在较短的一边（上下排时在最后），虚线连到中间、不带箭头；
+ * 点了由调用方打开主题内的关系图。
  */
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { sameScope, scopeKey, type LinkEdge, type LinkNode, type MemoryCard, type PendingItem, type Scope, scopeOfMemory } from '../../src/gui/contract.ts'
-import { useT, type Translate } from '../i18n.tsx'
+import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import { scopeLabel } from '../nav.ts'
 
 /** 邻居和中间的关系：链接种类加方向，或待你决定的矛盾。 */
@@ -93,18 +95,27 @@ const INDENT = 24
 interface Box { x: number; y: number; w: number }
 interface Placed { neighbour: GraphNeighbour; box: Box; side: 'left' | 'right' | 'below' }
 
-function layout(width: number, neighbours: readonly GraphNeighbour[]): { center: Box; placed: Placed[]; height: number } {
+/** 这一条所在的主题：名称、条数，点了做什么。 */
+export interface GraphTopic { name: string; count: number; onOpen: () => void }
+
+/** 主题节点在布局里占一个邻居的位置，用这个 key 认出来。 */
+const TOPIC_KEY = '\u0000topic'
+const TOPIC_SLOT: GraphNeighbour = { key: TOPIC_KEY, roles: [], node: { id: '', state: 'active' } }
+
+function layout(width: number, neighbours: readonly GraphNeighbour[], hasTopic: boolean): { center: Box; placed: Placed[]; height: number } {
   const usable = width - PAD * 2
   if (width < WIDE_MIN) {
     const center = { x: PAD, y: PAD, w: usable }
-    const placed = neighbours.map((neighbour, i): Placed => ({
+    const all = hasTopic ? [...neighbours, TOPIC_SLOT] : neighbours
+    const placed = all.map((neighbour, i): Placed => ({
       neighbour, side: 'below', box: { x: PAD + INDENT, y: PAD + (NODE_H + ROW_GAP) * (i + 1), w: usable - INDENT },
     }))
-    return { center, placed, height: PAD * 2 + (NODE_H + ROW_GAP) * neighbours.length + NODE_H }
+    return { center, placed, height: PAD * 2 + (NODE_H + ROW_GAP) * all.length + NODE_H }
   }
   const left = neighbours.filter(n => n.roles.some(isOutbound))
   const right = neighbours.filter(n => !n.roles.some(isOutbound) && n.roles.some(isInbound))
   for (const n of neighbours) if (n.roles.every(r => r === 'conflict')) (left.length < right.length ? left : right).push(n)
+  if (hasTopic) (left.length <= right.length ? left : right).push(TOPIC_SLOT)
   const colW = (usable - COL_GAP * 2) / 3
   const rows = Math.max(left.length, right.length, 1)
   const height = PAD * 2 + rows * NODE_H + (rows - 1) * ROW_GAP
@@ -151,7 +162,7 @@ export function fitText(text: string, maxPx: number, fontPx: number): string {
   return text
 }
 
-function useWidth() {
+export function useWidth() {
   const ref = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(DEFAULT_WIDTH)
   useLayoutEffect(() => {
@@ -177,15 +188,26 @@ function metaOf(neighbour: GraphNeighbour, center: Scope, t: Translate): string[
 
 const TEXT_X = 12
 
-export function RelationGraph({ center, centerName, neighbours, onPick }: {
+/** 能点的节点：回车、空格同点击。 */
+export const activateKeys = (activate: () => void) => (e: KeyboardEvent) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return
+  e.preventDefault()
+  activate()
+}
+
+export function RelationGraph({ center, centerName, neighbours, topic, onPick }: {
   center: Scope
   centerName: string
   neighbours: readonly GraphNeighbour[]
+  /** 这一条在某个主题里时给出，图里多一个主题节点。 */
+  topic?: GraphTopic
   onPick: (neighbour: GraphNeighbour, pick: GraphPick) => void
 }) {
   const t = useT()
   const { ref, width } = useWidth()
-  const { center: box, placed, height } = layout(width, neighbours)
+  const { center: box, placed: all, height } = layout(width, neighbours, topic !== undefined)
+  const placed = all.filter(p => p.neighbour.key !== TOPIC_KEY)
+  const topicAt = all.find(p => p.neighbour.key === TOPIC_KEY)
   const arrowId = `pm-graph-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const textRoom = (w: number) => w - TEXT_X * 2
   const sep = t('detail.graph.sep')
@@ -210,6 +232,7 @@ export function RelationGraph({ center, centerName, neighbours, onPick }: {
             />
           )
         })}
+        {topicAt !== undefined ? <path d={edgePath(box, topicAt)} className="pm-graph-edge pm-graph-edge--topic" /> : null}
         <g className="pm-graph-node pm-graph-node--center" transform={`translate(${box.x} ${box.y})`} role="img" aria-label={[centerName, t('detail.graph.center')].join(sep)}>
           <title>{centerName}</title>
           <rect width={box.w} height={NODE_H} rx={10} />
@@ -225,11 +248,7 @@ export function RelationGraph({ center, centerName, neighbours, onPick }: {
           const isUnreadable = node.state === 'unreadable' || node.state === 'missing'
           const label = [name, ...meta].join(sep)
           const activate = pick === undefined ? undefined : () => { onPick(neighbour, pick) }
-          const onKeyDown = activate === undefined ? undefined : (e: KeyboardEvent) => {
-            if (e.key !== 'Enter' && e.key !== ' ') return
-            e.preventDefault()
-            activate()
-          }
+          const onKeyDown = activate === undefined ? undefined : activateKeys(activate)
           const hasConflict = neighbour.roles.includes('conflict')
           const dotRoom = hasConflict ? 14 : 0
           return (
@@ -249,6 +268,29 @@ export function RelationGraph({ center, centerName, neighbours, onPick }: {
             </g>
           )
         })}
+        {topic !== undefined && topicAt !== undefined
+          ? (() => {
+              const title = `${topic.name} · ${t(topic.count === 1 ? 'detail.graph.topicCount.one' : 'detail.graph.topicCount', { n: formatNumber(topic.count) })}`
+              const label = [title, t('detail.graph.topic')].join(sep)
+              const at = topicAt.box
+              return (
+                <g
+                  className="pm-graph-node pm-graph-node--topic pm-graph-node--pickable"
+                  transform={`translate(${at.x} ${at.y})`}
+                  role="button"
+                  aria-label={label}
+                  tabIndex={0}
+                  onClick={topic.onOpen}
+                  onKeyDown={activateKeys(topic.onOpen)}
+                >
+                  <title>{label}</title>
+                  <rect width={at.w} height={NODE_H} rx={10} />
+                  <text className="pm-graph-name" x={TEXT_X} y={22}>{`${fitText(title, textRoom(at.w) - 13, 13)} ›`}</text>
+                  <text className="pm-graph-meta" x={TEXT_X} y={40}>{t('detail.graph.topic')}</text>
+                </g>
+              )
+            })()
+          : null}
       </svg>
     </div>
   )
@@ -259,6 +301,7 @@ export const relationGraphCss = `
 .pm-graph svg { display: block; overflow: visible; }
 .pm-graph-edge { fill: none; stroke: var(--pm-line-input); stroke-width: 1.25; }
 .pm-graph-edge.pm-graph-edge--conflict { stroke: var(--pm-text-3); stroke-dasharray: 4 4; }
+.pm-graph-edge.pm-graph-edge--topic { stroke-dasharray: 2 3; }
 .pm-graph-arrow { fill: var(--pm-line-input); }
 .pm-graph-node rect { fill: var(--pm-bg-raised); stroke: var(--pm-line-card); stroke-width: 1; }
 .pm-graph-node.pm-graph-node--center rect { fill: var(--pm-bg-block); stroke: var(--pm-line-selected); }

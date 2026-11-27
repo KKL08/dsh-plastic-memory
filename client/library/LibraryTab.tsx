@@ -35,6 +35,7 @@ import { ModelEditPanel } from '../pending/model-edit.tsx'
 import { BatchEdit, toBatchItems, type BatchApplication, type BatchItem } from './batch-edit.tsx'
 import { useDeletedPlaceholders } from './deleted-placeholders.ts'
 import { MemoryDetail, type DetailCenter } from './MemoryDetail.tsx'
+import { TopicGraph } from './TopicGraph.tsx'
 import { bucketize, GROUP_PREVIEW, groupByType, MemoryGroup, RECENT_BUCKETS, recentBucketOf, useFold, type FoldMemory, type Grouping, type GroupingMemory } from './groups.tsx'
 import { FlashRow, matchesQuery, SearchBox, useFlashTarget, useRowActions, useTypeLabel, ViewMessage } from './shared.tsx'
 import { isUnreadableRow, searchTopicRows, topicRows, TopicOverview, useTopicGroups, type TopicRow, type UnreadableRow } from './topics.tsx'
@@ -105,6 +106,9 @@ interface TidyResult {
 }
 
 const isSameVersion = (a: MemoryCardData, b: MemoryCardData) => a.updatedAt === b.updatedAt && a.digest === b.digest
+
+/** 打开着的详情：中心那一条、从哪一行打开的（返回列表时高亮它）；topic 给出时开着的是这个主题（主题页）内的关系图。 */
+type OpenDetail = DetailCenter & { originId: string; topic?: string }
 
 /**
  * 一个组：单个范围按主题或按类型（先露 3 条；主题组默认收起、只有「未整理」一组时展开，带一行说明），「全部」按时间段（不截断，「更早」默认收起）。
@@ -202,8 +206,6 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   const groupingId = useId()
   /** 按主题只在项目和全局两个范围；「全部」照旧按时间分段。 */
   const layer = scope.kind === 'all' ? undefined : scope
-  const topics = useTopicGroups(session, choice === 'topic' ? layer : undefined)
-  const deletions = gateway.useDeletions()
   const actions = useRowActions(session)
   /** 正在修改的那条：点「修改」那一刻的样子，之后视图刷新了也按它预填、按它的版本核对（同待处理卡）。 */
   const [editing, setEditing] = useState<MemoryCardData>()
@@ -244,11 +246,11 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
    * 目标的范围不是这一页的范围时不接（那一页换范围后会重新挂载，由新的一页打开）。
    */
   const navTarget = useNavTarget(nav)
-  const detailTarget = (target: NavTarget): (DetailCenter & { originId: string }) | undefined =>
+  const detailTarget = (target: NavTarget): OpenDetail | undefined =>
     target.detail === true && target.memoryId !== undefined && scope.kind !== 'all' && (target.scope === undefined || samePageScope(target.scope, scope))
       ? { id: target.memoryId, scope, originId: target.memoryId }
       : undefined
-  const [detail, setDetail] = useState(() => detailTarget(navTarget))
+  const [detail, setDetail] = useState<OpenDetail | undefined>(() => detailTarget(navTarget))
   const handledDetail = useRef<NavTarget>(navTarget)
   useEffect(() => {
     if (handledDetail.current === navTarget) return
@@ -257,6 +259,9 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   }, [navTarget])
   /** 从详情返回列表时来的那一行：高亮、接住焦点，同直达的目标。 */
   const [backId, setBackId] = useState<string>()
+  // 详情、主题内的关系图开着时不取；回到列表时重取一次（期间可能整理过）
+  const topics = useTopicGroups(session, detail === undefined && choice === 'topic' ? layer : undefined)
+  const deletions = gateway.useDeletions()
   const viewItems = view.status === 'ready' ? view.data.layers.filter(l => isInScope([l.layer], scope)).flatMap(l => l.items) : []
   const { items: scopeItems, hasPlaceholders, isDeleted, mark } = useDeletedPlaceholders(viewItems, scope, actions.isBusy)
   const isSearching = query.trim() !== ''
@@ -392,6 +397,24 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
       </div>
     )
   }
+  if (detail?.topic !== undefined) {
+    const { topic } = detail
+    return (
+      <div className="pm-lib">
+        <TopicGraph
+          layer={detail.scope}
+          fileName={topic}
+          fromId={detail.originId}
+          session={session}
+          onBack={() => {
+            setDetail(undefined)
+            setBackId(detail.originId)
+          }}
+          onOpen={(id) => { setDetail({ id, scope: detail.scope, originId: detail.originId }) }}
+        />
+      </div>
+    )
+  }
   if (detail !== undefined) {
     return (
       <div className="pm-lib">
@@ -405,6 +428,12 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
             setBackId(detail.originId)
           }}
           onCenter={(next) => { setDetail({ ...next, originId: detail.originId }) }}
+          onTopic={(fileName) => {
+            // 点主题节点是用户自己选了按主题看：记下来，返回列表时按主题分组、定位到这一条
+            groupingMemory.current = 'topic'
+            setChoice('topic')
+            setDetail({ id: detail.id, scope: detail.scope, originId: detail.id, topic: fileName })
+          }}
         />
       </div>
     )

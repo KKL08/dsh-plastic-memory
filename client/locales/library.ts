@@ -110,6 +110,7 @@ export const libraryZh = {
   'detail.topic.unlinkedAbout': '它们和这个主题里的其他记忆之间还没记下依据或相关，保存时、记忆梦境整理时会补上。',
   'detail.topic.gone': '这个主题已经不在了。',
   'detail.topic.from': '从这条进来',
+  'detail.topic.edge': '{role}：{name}',
 
   'library.edit.discard': '放弃刚写的内容？',
   'library.edit.discardConfirm': '放弃',
@@ -354,6 +355,7 @@ export const libraryEn: Record<keyof typeof libraryZh, string> = {
   'detail.topic.unlinkedAbout': 'No basis or related link to other memories in this topic is recorded for these yet. Saves and BrewingDreams runs add them.',
   'detail.topic.gone': 'This topic is no longer there.',
   'detail.topic.from': 'Opened from here',
+  'detail.topic.edge': '{role}: {name}',
 
   'library.edit.discard': 'Discard what you wrote?',
   'library.edit.discardConfirm': 'Discard',
