@@ -53,6 +53,8 @@ import { sameScope, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope 
 import { UNKNOWN_SESSION_ID, type ContextHost, type HostSession } from '../tools/host-session.ts'
 import { scanOutcome } from './views.ts'
 import { readMemoryDetail, readVersionDetail } from './memory-detail.ts'
+import { readScopeTopics, readTopicGraph } from './topic-groups.ts'
+import { checkupKey } from './contract.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import { DialogueStoreUnavailable, type DialogueRecordStore } from '../storage/dialogue-records.ts'
 
@@ -214,6 +216,19 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation)
     const version = await readVersionDetail(deps.store, command.layer, command.memoryId, command.versionId)
     if (typeof version === 'string') return centerMissFail(command.cmd, version, command.memoryId)
     return { ok: true, cmd: command.cmd, version }
+  }
+  // 记忆查看按主题：只读、打开时现取，同记忆详情
+  if (command.cmd === 'topic-groups') {
+    const topics = await readScopeTopics(deps.store, command.layer)
+    if (topics === 'unreadable') return { ok: true, cmd: command.cmd, topics: { status: 'unreadable' } }
+    const record = (await deps.checkups.list()).find(r => r.id === checkupKey(command.layer))
+    return { ok: true, cmd: command.cmd, topics: { status: 'ready', groups: topics.groups, isComplete: topics.isComplete, organizedAt: record?.organizedAt ?? null } }
+  }
+  if (command.cmd === 'topic-graph') {
+    const graph = await readTopicGraph(deps.store, command.layer, command.topic)
+    if (graph === 'not-found') return fail(command.cmd, 'not-found', `这个作用域里没有主题页 ${command.topic}`)
+    if (graph === 'unreadable') return fail(command.cmd, 'failed', '这个作用域的主题索引读不出')
+    return { ok: true, cmd: command.cmd, topicGraph: graph }
   }
   if (GOVERNANCE_COMMANDS.has(command.cmd) && deps.isGovernanceEnabled?.() === false && !(await isEditUndo(deps.decisions, command))) {
     return fail(command.cmd, 'governance-disabled', '体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开')
@@ -492,7 +507,7 @@ async function info(deps: MemoryCommandDeps, sessionId: string): Promise<Ok> {
 
 async function dispatch(
   deps: MemoryCommandDeps,
-  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' }>,
+  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' }>,
   gov: GovernanceContext,
   exec: ToolRunContext,
   now: number,

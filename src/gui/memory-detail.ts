@@ -6,15 +6,16 @@ import { maskSecrets, maskSecretSurface } from '../secrets.ts'
 import { byVersionEnd, versionReason, type HistoryVersion } from '../storage/history.ts'
 import { byPosition, isIncompleteNote, outgoingLinks, type LinkRef, type LocatedFile } from '../storage/table.ts'
 import type { MemoryStore } from '../store.ts'
-import type { HistoryEntry, LinkEdge, LinkNode, MemoryDetail, VersionDetail } from './contract.ts'
+import type { DetailTopic, HistoryEntry, LinkEdge, LinkNode, MemoryDetail, VersionDetail } from './contract.ts'
+import { readDetailTopic } from './topic-groups.ts'
 import { toMemoryCard } from './views.ts'
 
 /**
- * 记忆详情（memory-detail、read-version）：按精确作用域读一条记忆的历史版本和一层链接，打开时现取。
+ * 记忆详情（memory-detail、read-version）：按精确作用域读一条记忆的历史版本、一层链接和所在的主题，打开时现取。
  * 只读：不进写入段、不写视图和派生数据。展示给界面的文字（变化原因、版本内容、邻居名称）都先遮盖密钥。
  */
 
-type DetailStore = Pick<MemoryStore, 'locate' | 'history' | 'readRaw' | 'get' | 'linksTo' | 'listWorkspaceDirs'>
+type DetailStore = Pick<MemoryStore, 'locate' | 'history' | 'readRaw' | 'get' | 'linksTo' | 'listWorkspaceDirs' | 'readIndex'>
 
 /** 找不到这一条时：这个作用域读全了是 missing（确实不在），没读全是 unreadable（可能就是读不出的那个文件）。 */
 export type CenterMiss = 'missing' | 'unreadable'
@@ -32,7 +33,14 @@ export async function readMemoryDetail(store: DetailStore, layer: Scope, memoryI
     status: record.status,
     history: { versions: [...listing.versions].sort((a, b) => byVersionEnd(b, a)).map(entryOf), isComplete: listing.isComplete },
     links: await linksOf(store, record, layer),
+    ...await topicField(store, layer, record),
   }
+}
+
+/** 详情里所在的主题：在「未整理」里时不带这个字段。 */
+async function topicField(store: DetailStore, layer: Scope, record: MemoryRecord): Promise<{ topic?: DetailTopic }> {
+  const topic = await readDetailTopic(store, layer, record)
+  return topic === undefined ? {} : { topic }
 }
 
 /** 读这一条的一版历史；这一条在这个作用域里找不到时同 readMemoryDetail。versionId 由调用方先校验过写法。 */

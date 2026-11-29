@@ -9,7 +9,7 @@ import { createNavStore, type PageScope } from '../nav.ts'
 import { EDIT_MODE_STORAGE_KEY } from '../pending/edit-modes.tsx'
 import { memory, mockMemoryTextOverflow, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
 import { LibraryTab, libraryTabCss } from './LibraryTab.tsx'
-import type { FoldMemory } from './groups.tsx'
+import type { FoldMemory, GroupingMemory } from './groups.tsx'
 import { FLASH_MS } from './shared.tsx'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
@@ -20,6 +20,8 @@ const blog = { kind: 'workspace', workspacePath: '/w/blog' } as const
 const session: BorrowedSession = { kind: 'ready', sessionId: 's1', cwd: '/w/app' }
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
+/** 这里测的是按类型分组下的行为：记忆页这一次打开里选了按类型。按主题见 LibraryTopics.spec.tsx。 */
+const byType = (): GroupingMemory => ({ current: 'type' })
 
 function library(patch: Partial<LibraryView> = {}): LibraryView {
   return {
@@ -82,7 +84,7 @@ async function remove(row: HTMLElement) {
 
 describe('全部记忆', () => {
   it('列出范围里的记忆卡；搜索框下一行存储说明「每条一个文件 · 打开目录」，不露目录路径', () => {
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
     expect(screen.getAllByRole('listitem').map(li => li.querySelector('.pm-mc-text')?.textContent))
       .toEqual(['测试里不要 mock 数据库，用 testcontainers 起真实 Postgres。', '提交前跑 typecheck'])
     expect(screen.getByRole('searchbox', { name: '搜索记忆' })).toHaveAttribute('placeholder', '搜索记忆原文')
@@ -93,12 +95,12 @@ describe('全部记忆', () => {
   })
 
   it('全局写全局目录、按类型分组；「全部」不写存储说明，跨范围按更新时间分段，7 天前的收在「更早」里并说一句', () => {
-    const { unmount } = renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+    const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
     expect(document.querySelector('.pm-lib-storage')).toHaveTextContent(/^每条一个文件\s*·\s*打开目录$/)
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['行为偏好1'])
     expect(screen.queryByText('最近 7 天没有新记或改动的记忆。')).toBeNull()
     unmount()
-    renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
     expect(document.querySelector('.pm-lib-storage')).toBeNull()
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['更早4'])
     expect(screen.getByRole('button', { name: '更早4' })).toHaveAttribute('aria-expanded', 'false')
@@ -107,7 +109,7 @@ describe('全部记忆', () => {
   })
 
   it('搜索按名称、摘要、正文和标签筛（不分大小写）；都不匹配时说没找到', () => {
-    renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索记忆' }), { target: { value: 'TYPECHECK' } })
     expect(screen.getAllByRole('listitem').map(li => li.querySelector('.pm-mc-text')?.textContent)).toEqual(['提交前跑 typecheck'])
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['更早1'])
@@ -119,7 +121,7 @@ describe('全部记忆', () => {
   it('很长的记忆折叠成几行、可「展开」；搜索时整段显示，命中的字不会藏在折叠里', () => {
     mockMemoryTextOverflow()
     try {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
       expect(screen.getAllByRole('button', { name: '展开' })).toHaveLength(2)
       expect(document.querySelectorAll('.pm-mc-text--clamped')).toHaveLength(2)
       fireEvent.change(screen.getByRole('searchbox', { name: '搜索记忆' }), { target: { value: 'typecheck' } })
@@ -131,7 +133,7 @@ describe('全部记忆', () => {
   })
 
   it('没有版本（digest）的行尾只有「详情」「删除」（幽灵按钮）和「打开文件」（纯图标）；没有「在访达中显示」', () => {
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
     const buttons = within(rowOf('提交前跑 typecheck')).getAllByRole('button')
     expect(buttons.map(b => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['详情', '删除', '打开文件'])
     expect(buttons[0]).toHaveClass('pm-btn--ghost')
@@ -144,18 +146,18 @@ describe('全部记忆', () => {
       typeOrder: ['preference'],
     })
     const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } }
-    const { unmount } = renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
+    const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['行为偏好1', 'mystery1'])
     expect(document.querySelector('.pm-mc-meta .pm-chip')).toBeNull()
     unmount()
-    renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
     expect(screen.getAllByRole('listitem').map(li => li.querySelector('.pm-mc-meta .pm-chip')?.textContent)).toEqual(['行为偏好', 'mystery'])
   })
 
   it('待处理视图没有这个类型时，用全部记忆视图自带的 typeLabels', () => {
     const view = library({ layers: [{ layer: app, items: [memory({ id: 'a1', type: 'domain-term' })] }], typeLabels: { 'domain-term': '术语' } })
     const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
     expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('术语1')
   })
 
@@ -167,7 +169,7 @@ describe('全部记忆', () => {
         { code: 'reserved-keys', path: '/m/app-1/a2.md', keys: ['scope', 'content'] },
       ],
     })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view } }))
     const issues = screen.getByRole('list', { name: '目录问题' })
     expect(within(issues).getAllByRole('listitem').map(li => li.textContent)).toEqual([
       '同一 id 有多份文件：在用 app-1/a1.md，未用 app-1/a1-copy.md',
@@ -178,7 +180,7 @@ describe('全部记忆', () => {
 
   it('打开文件、打开目录都走宿主 openWorkspacePath；宿主拒绝时提示', async () => {
     const gateway = createFakeGateway({ views: { library: library() } })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     const row = rowOf('提交前跑 typecheck')
     await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '打开文件' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '打开目录' })) })
@@ -186,14 +188,14 @@ describe('全部记忆', () => {
     expect(gateway.executed).toEqual([])
 
     const refusing = createFakeGateway({ views: { library: library() }, openOk: false })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, refusing)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, refusing)
     await act(async () => { fireEvent.click(within(rowOf('回答用中文')).getByRole('button', { name: '打开文件' })) })
     expect(screen.getByRole('status')).toHaveTextContent('没能打开，DeepSeek Harness 拒绝了这个路径。')
   })
 
   it('删除发 /memory forget（软删），这一行原位换成结果行，视图刷新后还在原处；「撤销」发 restore，没有去最近删除的链接', async () => {
     const gateway = createFakeGateway({ views: { library: library() } })
-    renderInShell(<LibraryTab nav={createNavStore({ view: 'library' })} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore({ view: 'library' })} scope={app} session={session} now={NOW} />, gateway)
     await remove(rowOf('提交前跑 typecheck'))
     expect(gateway.executed).toEqual([{ sessionId: 's1', command: { cmd: 'forget', memoryId: 'a2', layer: app } }])
     const result = () => screen.getAllByRole('listitem')[1]!
@@ -220,7 +222,7 @@ describe('全部记忆', () => {
         ? { ok: false, cmd: command.cmd, code: 'claimed', detail: '待决项 pd1 正在被另一次操作处理，未做任何改动' }
         : { ok: true, cmd: command.cmd },
     })
-    renderInShell(<LibraryTab nav={createNavStore({ view: 'library' })} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore({ view: 'library' })} scope={app} session={session} now={NOW} />, gateway)
     await remove(rowOf('提交前跑 typecheck'))
     const result = () => screen.getAllByRole('listitem')[1]!
     await act(async () => { fireEvent.click(within(result()).getByRole('button', { name: '撤销' })) })
@@ -235,7 +237,7 @@ describe('全部记忆', () => {
     const blogGone = library({ layers: [onlyBlog.layers[0]!] })
     for (const scope of [blog, { kind: 'all' } as const]) {
       const gateway = createFakeGateway({ views: { library: onlyBlog } })
-      const { unmount } = renderInShell(<LibraryTab nav={createNavStore()} scope={scope} session={session} now={NOW} />, gateway)
+      const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={scope} session={session} now={NOW} />, gateway)
       await remove(rowOf('博客用 Astro'))
       act(() => { gateway.setView('library', blogGone) })
       expect(rowOf('博客用 Astro')).toHaveTextContent('已删除，14 天内可在「最近删除」找回。')
@@ -252,7 +254,7 @@ describe('全部记忆', () => {
 
   it('确认开着时这一行从列表里没了（别处删了）：再回来时是「删除」按钮，不带着没收起的确认', async () => {
     const gateway = createFakeGateway({ views: { library: library() } })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     await act(async () => { fireEvent.click(within(rowOf('提交前跑 typecheck')).getByRole('button', { name: '删除' })) })
     expect(screen.getByRole('group', { name: '删除这条？' })).toBeInTheDocument()
     const without = library()
@@ -265,7 +267,7 @@ describe('全部记忆', () => {
 
   it('点「删除」不直接删：原位换成「删除这条？ 删除 · 取消」，焦点在「取消」；「取消」、Esc、焦点移走、点别处都收起，什么都不发', async () => {
     const gateway = createFakeGateway({ views: { library: library() } })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     const row = within(rowOf('提交前跑 typecheck'))
     const open = async () => {
       const del = row.getByRole('button', { name: '删除' })
@@ -300,7 +302,7 @@ describe('全部记忆', () => {
         ? { ok: false, cmd: command.cmd, code: 'has-secret', detail: '记忆 a2 含密钥，删除后不可恢复，未做任何改动' }
         : { ok: true, cmd: command.cmd, memoryIds: ['a2'] },
     })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     const row = rowOf('提交前跑 typecheck')
     await remove(row)
     expect(within(row).getByText('彻底删除后不进最近删除、不能恢复，以前快照里的副本也会抹掉。')).toBeInTheDocument()
@@ -325,7 +327,7 @@ describe('全部记忆', () => {
   it('删除失败时这一行已经不在了（别处删掉）：失败提示挪到列表上方，不跟着那一行消失', async () => {
     let release: ((result: MemoryCommandResult) => void) | undefined
     const gateway = createFakeGateway({ views: { library: library() }, respond: () => new Promise((resolve) => { release = resolve }) })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     await remove(rowOf('提交前跑 typecheck'))
     act(() => { gateway.setView('library', library({ layers: library().layers.map(l => ({ ...l, items: l.items.filter(m => m.id !== 'a2') })) })) })
     await act(async () => { release!({ ok: false, cmd: 'forget', code: 'not-found', detail: '记忆 a2 不存在' }) })
@@ -340,7 +342,7 @@ describe('全部记忆', () => {
         ? { ok: false, cmd: command.cmd, code: 'failed', detail: '记忆 b1 不存在' }
         : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'b1', workspacePath: '/w/blog' }] },
     })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/blog' }} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/blog' }} session={session} now={NOW} />, gateway)
     await remove(screen.getByRole('listitem'))
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'forget', memoryId: 'b1', layer: blog }])
     expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
@@ -365,7 +367,7 @@ describe('全部记忆', () => {
           ? { ok: true, cmd: command.cmd, memoryIds: ['b1'] }
           : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'b1', workspacePath: '/w/blog' }] },
     })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/blog' }} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/blog' }} session={session} now={NOW} />, gateway)
     await remove(screen.getByRole('listitem'))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '彻底删除' })) })
     expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
@@ -389,7 +391,7 @@ describe('全部记忆', () => {
           ? { ok: false, cmd: command.cmd, code: 'has-secret' }
           : { ok: true, cmd: command.cmd, memoryIds: ['b1'] },
     })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={blog} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={blog} session={session} now={NOW} />, gateway)
     await remove(screen.getByRole('listitem'))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '彻底删除' })) })
@@ -403,19 +405,19 @@ describe('全部记忆', () => {
 
   it('空状态：一条记忆都没有是首次空态「还没有记忆」；只是这一层空是日常空态', () => {
     const empty = library({ layers: [{ layer: { kind: 'global' }, items: [] }] })
-    const { unmount } = renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, createFakeGateway({ views: { library: empty } }))
+    const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, createFakeGateway({ views: { library: empty } }))
     expect(screen.getByRole('status')).toHaveClass('pm-empty--first')
     expect(screen.getByRole('status')).toHaveTextContent('还没有记忆')
     expect(document.querySelector('.pm-lib-storage')).toBeNull()
     unmount()
 
-    renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/none' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/none' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
     expect(screen.getByRole('status')).toHaveClass('pm-empty--daily')
     expect(screen.getByRole('status')).toHaveTextContent('这里还没有记忆')
   })
 
   it('视图还没生成：一行说明，不画列表', () => {
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway())
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway())
     expect(screen.getByText('还没有生成这份数据。')).toBeInTheDocument()
     expect(screen.queryByRole('list')).toBeNull()
   })
@@ -443,7 +445,7 @@ describe('全部记忆', () => {
 
     it('普通删除：确认后这一行换成结果行，焦点落在它的「撤销」上；视图刷新后焦点不动', async () => {
       const gateway = createFakeGateway({ views: { library: library() } })
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
       await pressRemove(A1)
       const undo = () => within(screen.getAllByRole('listitem')[0]!).getByRole('button', { name: '撤销' })
       await waitFor(() => { expect(undo()).toHaveFocus() })
@@ -457,7 +459,7 @@ describe('全部记忆', () => {
         views: { library: library() },
         respond: command => new Promise((resolve) => { answer = () => { resolve({ ok: true, cmd: command.cmd }) } }),
       })
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
       await pressRemove(A1)
       await waitFor(() => { expect(delOf(A1)).toHaveFocus() })
       act(() => { gateway.setView('library', library({ layers: [{ layer: app, items: [memory({ id: 'a2', content: '提交前跑 typecheck' })] }] })) })
@@ -468,7 +470,7 @@ describe('全部记忆', () => {
     })
 
     it('含密钥确认点「取消」：焦点回到这一行的「删除」', async () => {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, secretFirst())
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, secretFirst())
       await pressRemove(A1)
       await press(within(rowOf(A1)).getByRole('button', { name: '取消' }))
       await waitFor(() => { expect(delOf(A1)).toHaveFocus() })
@@ -476,7 +478,7 @@ describe('全部记忆', () => {
 
     it('彻底删除后这一行没了：焦点落到下一行的「删除」；删的是最后一条时落到提示上', async () => {
       const gateway = secretFirst()
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
       await pressRemove(A1)
       await press(within(rowOf(A1)).getByRole('button', { name: '彻底删除' }))
       await waitFor(() => { expect(delOf(A1)).toHaveFocus() })
@@ -494,7 +496,7 @@ describe('全部记忆', () => {
         views: { library: library() },
         respond: command => ({ ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'a1', workspacePath: '/w/blog' }] }),
       })
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
       await pressRemove(A1)
       const cancel = screen.getByRole('button', { name: '取消' })
       expect(cancel).toHaveFocus()
@@ -509,7 +511,7 @@ describe('全部记忆', () => {
           ? { ok: true, cmd: command.cmd, memoryIds: ['a1'] }
           : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'a1', workspacePath: '/w/blog' }] },
       })
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
       await pressRemove(A1)
       // 确认组打开时焦点在「取消」上
       await waitFor(() => { expect(screen.getByRole('button', { name: '取消' })).toHaveFocus() })
@@ -529,7 +531,7 @@ describe('全部记忆', () => {
     afterEach(() => { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
 
     it('组按 typeOrder 排、退役类型在后，标题写类型和条数；每组先露 3 条（新的在前），其余收在「展开其余 N 条」里', () => {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['行为偏好1', '事实与经验5', '人物1'])
       expect(texts(groupBody('事实与经验'))).toEqual(['经验 1', '经验 2', '经验 3'])
       expect(within(groupBody('事实与经验')).getByRole('button', { name: '展开其余 2 条' })).toBeInTheDocument()
@@ -537,7 +539,7 @@ describe('全部记忆', () => {
     })
 
     it('点组标题收起、再展开：aria-expanded 翻转，收起时组体藏起来、标题写最近一次更新；只有点标题展开的组体带撑开动效', () => {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       const toggle = groupToggle('事实与经验')
       expect(toggle).toHaveAttribute('aria-expanded', 'true')
       expect(groupBody('事实与经验').querySelector('.pm-arrive')).toBeNull()
@@ -553,7 +555,7 @@ describe('全部记忆', () => {
     })
 
     it('「展开其余」露出全部、焦点落在新露出的第一条，不播撑开；「收起到 3 条」收回，组标题滚进视野、焦点回到标题', () => {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条' }))
       expect(texts(groupBody('事实与经验'))).toEqual(['经验 1', '经验 2', '经验 3', '经验 4', '经验 5'])
       expect(rowOf('经验 4')).toHaveFocus()
@@ -570,7 +572,7 @@ describe('全部记忆', () => {
     })
 
     it('搜索时组都展开、不截断，搜索里点标题只收起这一次；清空搜索回到原来的折叠状态', () => {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       fireEvent.click(groupToggle('人物'))
       const search = screen.getByRole('searchbox', { name: '搜索记忆' })
       fireEvent.change(search, { target: { value: '经验' } })
@@ -592,7 +594,7 @@ describe('全部记忆', () => {
     })
 
     it('StrictMode 下分组行为不变：搜索里收起、清空复原、再搜都展开；「展开其余」焦点落在新露出的第一条', () => {
-      renderInShell(<StrictMode><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} /></StrictMode>, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<StrictMode><LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} /></StrictMode>, createFakeGateway({ views: { library: typed() } }))
       const search = screen.getByRole('searchbox', { name: '搜索记忆' })
       fireEvent.change(search, { target: { value: '1' } })
       fireEvent.click(groupToggle('事实与经验'))
@@ -609,23 +611,23 @@ describe('全部记忆', () => {
     it('折叠状态记在记忆页给的那一份里：切走再回来（重挂）还在，另一个范围不受影响', () => {
       const fold: FoldMemory = new Map()
       const gateway = createFakeGateway({ views: { library: typed() } })
-      const { unmount } = renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} fold={fold} now={NOW} />, gateway)
+      const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} fold={fold} now={NOW} />, gateway)
       fireEvent.click(groupToggle('行为偏好'))
       fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条' }))
       unmount()
-      const { unmount: unmountAgain } = renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} fold={fold} now={NOW} />, gateway)
+      const { unmount: unmountAgain } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} fold={fold} now={NOW} />, gateway)
       expect(groupToggle('行为偏好')).toHaveAttribute('aria-expanded', 'false')
       expect(texts(groupBody('事实与经验'))).toHaveLength(5)
       expect(groupBody('事实与经验').querySelector('.pm-arrive')).toBeNull()
       unmountAgain()
-      renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/app2' }} session={session} fold={fold} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/app2' }} session={session} fold={fold} now={NOW} />, gateway)
       expect([...fold.keys()].every(key => key.startsWith(`library|${checkupKey(app)}|`))).toBe(true)
     })
   })
 
   describe('「全部」跨范围按时间', () => {
     it('分「24 小时内 / 近 3 天 / 近 7 天 / 更早」四段，新的在前，都不截断；「更早」默认收起；卡片写类型和范围名', () => {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: recent() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: recent() } }))
       expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['24 小时内1', '近 3 天1', '近 7 天4', '更早1'])
       expect(texts()).toEqual(['刚记的', '前天改的', '回答用中文', '博客 b1', '博客 b2', '博客 b3'])
       expect(groupToggle('更早')).toHaveAttribute('aria-expanded', 'false')
@@ -638,7 +640,7 @@ describe('全部记忆', () => {
     })
 
     it('搜索时四段都展开，「更早」也展开', () => {
-      renderInShell(<LibraryTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: recent() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: recent() } }))
       fireEvent.change(screen.getByRole('searchbox', { name: '搜索记忆' }), { target: { value: '上个月' } })
       expect(groupToggle('更早')).toHaveAttribute('aria-expanded', 'true')
       expect(texts()).toEqual(['上个月的'])
@@ -646,7 +648,7 @@ describe('全部记忆', () => {
 
     it('点卡片上的范围名：落到那个范围、带上这条记忆，视图不变', () => {
       const nav = createNavStore({ view: 'library', scope: { kind: 'all' } })
-      renderInShell(<LibraryTab nav={nav} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: recent() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: recent() } }))
       fireEvent.click(within(rowOf('博客 b2')).getByRole('button', { name: '到「blog」查看这条' }))
       expect(nav.get()).toEqual({ view: 'library', scope: blog, memoryId: 'b2' })
     })
@@ -660,7 +662,7 @@ describe('全部记忆', () => {
     it('目标行滚入视野并高亮一次；视图刷新不重播，播完收起，入口再导航一次会重播', () => {
       const gateway = createFakeGateway({ views: { library: library() } })
       const nav = createNavStore({ view: 'library', scope: app, memoryId: 'a2' })
-      renderInShell(<LibraryTab nav={nav} scope={app} session={session} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={app} session={session} now={NOW} />, gateway)
       const row = rowOf('提交前跑 typecheck')
       expect(row).toHaveClass('pm-flash')
       expect(rowOf('测试里不要 mock 数据库，用 testcontainers 起真实 Postgres。')).not.toHaveClass('pm-flash')
@@ -680,7 +682,7 @@ describe('全部记忆', () => {
     it('目标在收起的组、第 4 条以后：同一次渲染里展开组和其余，高亮那一行并接住焦点；高亮播完组照样展开着', () => {
       const fold: FoldMemory = new Map([[`library|${checkupKey(app)}|type:knowledge`, { isOpen: false }]])
       const nav = createNavStore({ view: 'library', scope: app, memoryId: 'k5' })
-      renderInShell(<LibraryTab nav={nav} scope={app} session={session} fold={fold} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={app} session={session} fold={fold} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       const row = rowOf('经验 5')
       expect(row).toHaveClass('pm-flash')
       expect(row).toHaveFocus()
@@ -697,7 +699,7 @@ describe('全部记忆', () => {
 
     it('高亮期间目标行被搜索滤掉：高亮就此结束；清空搜索后不重播，不抢搜索框的焦点', () => {
       const nav = createNavStore({ view: 'library', scope: app, memoryId: 'k2' })
-      renderInShell(<LibraryTab nav={nav} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       const search = screen.getByRole('searchbox', { name: '搜索记忆' })
       act(() => { search.focus() })
       fireEvent.change(search, { target: { value: '经验 1' } })
@@ -709,7 +711,7 @@ describe('全部记忆', () => {
 
     it('高亮期间删掉目标行（第 4 条以后）：高亮结束，结果行和撤销留在眼前；撤销后行回来不重播', async () => {
       const nav = createNavStore({ view: 'library', scope: app, memoryId: 'k5' })
-      renderInShell(<LibraryTab nav={nav} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       await remove(rowOf('经验 5'))
       const undo = within(rowOf('经验 5')).getByRole('button', { name: '撤销' })
       expect(texts(groupBody('事实与经验'))).toHaveLength(5)
@@ -720,7 +722,7 @@ describe('全部记忆', () => {
 
     it('高亮期间点组标题收起：组收起，高亮一起结束', () => {
       const nav = createNavStore({ view: 'library', scope: app, memoryId: 'k5' })
-      renderInShell(<LibraryTab nav={nav} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
       fireEvent.click(groupToggle('事实与经验'))
       expect(groupToggle('事实与经验')).toHaveAttribute('aria-expanded', 'false')
       expect(document.querySelector('.pm-flash')).toBeNull()
@@ -728,7 +730,7 @@ describe('全部记忆', () => {
 
     it('目标行视图晚到时，到了再高亮', () => {
       const gateway = createFakeGateway({ views: { library: { status: 'loading' } } })
-      renderInShell(<LibraryTab nav={createNavStore({ view: 'library', memoryId: 'a1' })} scope={app} session={session} now={NOW} />, gateway)
+      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore({ view: 'library', memoryId: 'a1' })} scope={app} session={session} now={NOW} />, gateway)
       expect(scrollIntoView).not.toHaveBeenCalled()
       act(() => { gateway.setView('library', library()) })
       expect(rowOf('测试里不要 mock 数据库，用 testcontainers 起真实 Postgres。')).toHaveClass('pm-flash')
@@ -755,7 +757,7 @@ describe('记忆查看：单条修改', () => {
     scope?: PageScope
   } = {}) {
     const gateway = createFakeGateway({ views: { library: view(items) }, respond, ...(model !== undefined ? { model } : {}) })
-    const utils = renderInShell(<LibraryTab nav={createNavStore({ view: 'library' })} scope={scope} session={session} now={NOW} />, gateway)
+    const utils = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore({ view: 'library' })} scope={scope} session={session} now={NOW} />, gateway)
     return { gateway, utils, commands: () => gateway.executed.map(e => e.command) }
   }
   /** 记忆卡原文是这一句的那一行（面板里的编辑框、对照也有同样的字，不能按全文找）。 */
@@ -818,7 +820,7 @@ describe('记忆查看：单条修改', () => {
     setup()
     open()
     open(row('提交前跑 typecheck'))
-    expect(screen.getAllByRole('tablist')).toHaveLength(1)
+    expect(screen.getAllByRole('tablist', { name: '修改方式' })).toHaveLength(1)
     expect(within(row('提交前跑 typecheck')).getByRole('tablist', { name: '修改方式' })).toBeInTheDocument()
     expect(within(row()).getByRole('button', { name: '修改' })).toBeInTheDocument()
   })
@@ -835,7 +837,7 @@ describe('记忆查看：单条修改', () => {
     expect(ask()).toHaveValue('再短一点')
     open(row('提交前跑 typecheck'))
     fireEvent.click(within(within(row('提交前跑 typecheck')).getByRole('group', { name: '放弃刚写的内容？' })).getByRole('button', { name: '放弃' }))
-    expect(screen.getAllByRole('tablist')).toHaveLength(1)
+    expect(screen.getAllByRole('tablist', { name: '修改方式' })).toHaveLength(1)
     expect(within(row('提交前跑 typecheck')).getByRole('tablist')).toBeInTheDocument()
     expect(ask()).toHaveValue('')
   })
@@ -1045,7 +1047,7 @@ describe('记忆查看：单条修改', () => {
     write('改成周四')
     await generate()
     await apply()
-    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.queryByRole('tablist', { name: '修改方式' })).toBeNull()
     expect(within(row()).getByText('这条刚被改过，已换成最新内容。要改请重新打开。')).toBeInTheDocument()
     expect(within(row()).queryByRole('button', { name: '撤销' })).toBeNull()
     expect(within(row()).queryByText('已改写')).toBeNull()
@@ -1091,7 +1093,7 @@ describe('记忆查看：多选', () => {
 
   function setup({ items, scope = app, config }: { items?: MemoryCard[]; scope?: PageScope; config?: FakeGatewayInit['config'] } = {}) {
     const gateway = createFakeGateway({ views: { library: view(items) }, ...(config !== undefined ? { config } : {}) })
-    const utils = renderInShell(<LibraryTab nav={createNavStore({ view: 'library' })} scope={scope} session={session} now={NOW} />, gateway)
+    const utils = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore({ view: 'library' })} scope={scope} session={session} now={NOW} />, gateway)
     return { gateway, utils }
   }
   const row = (text: string) => {
@@ -1178,7 +1180,7 @@ describe('记忆查看：多选', () => {
     setup()
     fireEvent.click(within(row('提交前跑 typecheck')).getByRole('button', { name: '修改' }))
     enter()
-    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.queryByRole('tablist', { name: '修改方式' })).toBeNull()
     expect(screen.getAllByRole('checkbox')).toHaveLength(5)
     fireEvent.click(screen.getByRole('button', { name: '完成' }))
     fireEvent.click(within(row('提交前跑 typecheck')).getByRole('button', { name: '修改' }))
@@ -1191,7 +1193,7 @@ describe('记忆查看：多选', () => {
     expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
     enter()
     fireEvent.click(within(screen.getByRole('group', { name: '放弃刚写的内容？' })).getByRole('button', { name: '放弃' }))
-    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.queryByRole('tablist', { name: '修改方式' })).toBeNull()
     expect(screen.getAllByRole('checkbox')).toHaveLength(5)
   })
 
@@ -1353,7 +1355,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
       }
     }
     const gateway = createFakeGateway({ views: { library: view() }, respond, model: 'deepseek-v4-flash' })
-    renderInShell(<LibraryTab nav={createNavStore({ view: 'library' })} scope={app} session={session} now={NOW} />, gateway)
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore({ view: 'library' })} scope={app} session={session} now={NOW} />, gateway)
     return { gateway, commands: () => gateway.executed.map(e => e.command) }
   }
   const row = (text: string) => {
@@ -1648,19 +1650,19 @@ describe('类型显示名', () => {
 
   it('PA-20：改过名的预设类型显示配置里的名字（和右侧栏、设置页同名）', () => {
     const view = library({ layers: [{ layer: app, items: [memory({ id: 'c1', type: 'procedure', content: '发版先跑全量测试' })] }], typeOrder: ['procedure'], typeLabels: { procedure: '可复用流程' } })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />,
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />,
       createFakeGateway({ views: { library: view }, config: { ...config, customTypes: { procedure: { label: '发版手册' } } } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['发版手册1'])
   })
 
   it('PA-20：英文界面下内置、退役类型都写英文名，不用视图里的中文名', () => {
-    render(<PanelShell gateway={createFakeGateway({ views: { library: typed() } })} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    render(<PanelShell gateway={createFakeGateway({ views: { library: typed() } })} t={createTranslator(en)}><LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Preference1', 'Facts & lessons5', 'Person1'])
   })
 
   it('配置里没有、也不是内置类型（切模板前的旧类型）：用视图里的名字，再没有显示 id', () => {
     const view = library({ layers: [{ layer: app, items: [memory({ id: 'x1', type: 'term' }), memory({ id: 'x2', type: 'mystery' })] }], typeOrder: ['term', 'mystery'], typeLabels: { term: '术语' } })
-    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view } }))
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['术语1', 'mystery1'])
   })
 })

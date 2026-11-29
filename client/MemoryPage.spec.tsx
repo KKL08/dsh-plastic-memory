@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type DeletedView, type HealthView, type LibraryView, type PendingView, type Scope } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, sameScope, type DeletedView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope } from '../src/gui/contract.ts'
 import { createFakeGateway } from './gateway.fake.ts'
 import { createTranslator } from './i18n.tsx'
 import { en } from './locales.ts'
@@ -52,6 +52,18 @@ const health: HealthView = {
 
 const views = { pending, library, deleted, health }
 
+/** 主题索引：每个范围的记忆都还在「未整理」里。记忆查看默认按主题，打开时取它。 */
+const respondTopics = (command: MemoryCommand): MemoryCommandResult => (command.cmd !== 'topic-groups' ? { ok: true, cmd: command.cmd } : {
+  ok: true, cmd: command.cmd,
+  topics: {
+    status: 'ready', isComplete: true, organizedAt: null,
+    groups: [{
+      fileName: '_unsorted.md', name: '未整理', about: '', aliases: [], isUnsorted: true,
+      members: (library.layers.find(l => sameScope(l.layer, command.layer))?.items ?? []).map(m => ({ id: m.id })),
+    }],
+  },
+})
+
 const rail = () => within(screen.getByRole('navigation', { name: '范围' }))
 const railRow = (name: RegExp | string) => rail().getByRole('button', { name: typeof name === 'string' ? new RegExp(`^${name}`) : name })
 const rowParts = (button: HTMLElement) => ({
@@ -60,10 +72,11 @@ const rowParts = (button: HTMLElement) => ({
   badge: button.querySelector('.pm-rail-badge')?.textContent ?? '',
 })
 const tab = (name: RegExp) => screen.getByRole('tab', { name })
-const panel = () => screen.getByRole('tabpanel')
+// 记忆页的视图面板（记忆查看里另有分组方式的面板，嵌在它里面）
+const panel = () => document.querySelector<HTMLElement>('.pm-page-panel[role="tabpanel"]')!
 const cardTitles = () => within(panel()).queryAllByRole('heading', { level: 3 }).map(h => h.textContent)
 
-function open(target: Parameters<typeof openMemoryPage>[2] = { view: 'todo' }, gateway = createFakeGateway({ currentWorkspace: '/w/app', views })) {
+function open(target: Parameters<typeof openMemoryPage>[2] = { view: 'todo' }, gateway = createFakeGateway({ currentWorkspace: '/w/app', views, respond: respondTopics })) {
   const nav = createNavStore()
   openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, target)
   renderInShell(<MemoryPage nav={nav} />, gateway)
@@ -384,8 +397,9 @@ describe('落点与旧导航目标', () => {
     expect(railRow('全局')).toHaveAttribute('aria-current', 'true')
   })
 
-  it('「查看详情」落在那条记忆所在范围的记忆查看，高亮那一行', () => {
+  it('「查看详情」落在那条记忆所在范围的记忆查看，主题读到后高亮那一行', async () => {
     open({ view: 'library', scope: APP, memoryId: 'a2', fromChat: true })
+    await act(async () => {})
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')
     expect(tab(/^记忆查看/)).toHaveAttribute('aria-selected', 'true')
     expect(within(panel()).getAllByRole('listitem').filter(li => li.classList.contains('pm-flash'))).toHaveLength(1)
@@ -412,8 +426,9 @@ describe('记忆查看：落点、折叠与滚动', () => {
   const main = () => document.querySelector<HTMLElement>('.pm-main')!
   const scrollTo = (top: number) => { main().scrollTop = top; fireEvent.scroll(main()) }
 
-  it('旧目标「全部」带记忆：落到这条记忆所在的范围，高亮那一行；查不到的留在「全部」', () => {
+  it('旧目标「全部」带记忆：落到这条记忆所在的范围，高亮那一行；查不到的留在「全部」', async () => {
     const { nav } = open({ tab: 'library', memoryId: 'a2' })
+    await act(async () => {})
     expect(nav.get().scope).toEqual(APP)
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')
     expect(within(panel()).getAllByRole('listitem').filter(li => li.classList.contains('pm-flash'))).toHaveLength(1)
@@ -423,8 +438,10 @@ describe('记忆查看：落点、折叠与滚动', () => {
     expect(railRow('全部')).toHaveAttribute('aria-current', 'true')
   })
 
-  it('折叠状态切到处理再切回来、换范围再回来都还在；换范围清空搜索', () => {
+  it('折叠状态和分组方式切到处理再切回来、换范围再回来都还在；换范围清空搜索', async () => {
     open({ view: 'library', scope: APP })
+    await act(async () => {})
+    fireEvent.click(within(panel()).getByRole('tab', { name: '按类型' }))
     fireEvent.click(groupToggle('行为偏好'))
     fireEvent.click(tab(/^处理/))
     fireEvent.click(tab(/^记忆查看/))
@@ -433,6 +450,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
     fireEvent.click(railRow('全局'))
     fireEvent.click(railRow('app'))
     expect(within(panel()).getByRole('searchbox', { name: '搜索记忆' })).toHaveValue('')
+    expect(within(panel()).getByRole('tab', { name: '按类型' })).toHaveAttribute('aria-selected', 'true')
     expect(groupToggle('行为偏好')).toHaveAttribute('aria-expanded', 'false')
   })
 
@@ -452,13 +470,15 @@ describe('记忆查看：落点、折叠与滚动', () => {
     expect(main().scrollTop).toBe(50)
   })
 
-  it('在「全部」点卡片上的范围名：落到那个范围的记忆查看，那一行高亮并接住焦点，不还原那个范围上次的滚动；点左栏「全部」回到原处', () => {
+  it('在「全部」点卡片上的范围名：落到那个范围的记忆查看，主题读到后那一行高亮并接住焦点，不还原那个范围上次的滚动；点左栏「全部」回到原处', async () => {
     open({ view: 'library', scope: APP })
+    await act(async () => {})
     scrollTo(80)
     fireEvent.click(railRow('全部'))
     fireEvent.click(groupToggle('更早'))
     scrollTo(200)
     fireEvent.click(within(panel()).getAllByRole('button', { name: '到「app」查看这条' })[1]!)
+    await act(async () => {})
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')
     expect(tab(/^记忆查看/)).toHaveAttribute('aria-selected', 'true')
     const flashing = within(panel()).getAllByRole('listitem').filter(li => li.classList.contains('pm-flash'))

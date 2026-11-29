@@ -1,0 +1,557 @@
+// 记忆查看「按主题」：分组切换、主题组的折叠与说明、概况行和「整理一次索引」、索引读不到时退回按类型、搜索命中主题整组列出。
+// 对假网关断言画出什么、发了哪些命令。
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, within } from '@testing-library/react'
+import {
+  GUI_VIEW_VERSION, type CheckupView, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type TopicGroup, type TopicGroups,
+} from '../../src/gui/contract.ts'
+import type { BorrowedSession } from '../gateway.ts'
+import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
+import { createTranslator } from '../i18n.tsx'
+import { en } from '../locales.ts'
+import { createNavStore, type PageScope } from '../nav.ts'
+import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { PanelShell } from '../ui/PanelShell.tsx'
+import type { FoldMemory, GroupingMemory } from './groups.tsx'
+import { LibraryTab } from './LibraryTab.tsx'
+
+const app = { kind: 'workspace', workspacePath: '/w/app' } as const
+const session: BorrowedSession = { kind: 'ready', sessionId: 's1', cwd: '/w/app' }
+const HOUR = 60 * 60 * 1000
+const DAY = 24 * HOUR
+
+afterEach(() => { vi.restoreAllMocks() })
+
+const card = (id: string, content: string, patch: Partial<MemoryCard> = {}) => memory({ id, content, filePath: `/m/app-1/${id}.md`, ...patch })
+
+/** app 项目六条：发版四条（索引里的先后 r2、r1、r3、r4），回复语言一条，还有一条在「未整理」。 */
+const cards = [
+  card('r1', '发版前跑 typecheck', { updatedAt: NOW - 2 * DAY }),
+  card('r2', '发版走 release 分支', { updatedAt: NOW - 10 * DAY }),
+  card('r3', '打 tag 用 v 前缀', { updatedAt: NOW - 3 * DAY }),
+  card('r4', '发版后通知群里', { updatedAt: NOW - 5 * DAY }),
+  card('l1', '回答用中文', { type: 'knowledge', updatedAt: NOW - 20 * DAY }),
+  card('u1', '数据库用 Postgres', { updatedAt: NOW - HOUR }),
+]
+
+function library(items: MemoryCard[] = cards): LibraryView {
+  return {
+    version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items }], directoryIssues: [],
+    typeOrder: ['preference', 'knowledge'], typeLabels: { preference: '行为偏好', knowledge: '事实与经验' },
+  }
+}
+
+const group = (name: string, ids: string[], patch: Partial<TopicGroup> = {}): TopicGroup => ({
+  fileName: `${name}.md`, name, about: '', aliases: [], isUnsorted: false, members: ids.map(id => ({ id })), ...patch,
+})
+const unsorted = (ids: string[], patch: Partial<TopicGroup> = {}): TopicGroup => group('未整理', ids, { fileName: '_unsorted.md', isUnsorted: true, ...patch })
+
+function topics(patch: Partial<Extract<TopicGroups, { status: 'ready' }>> = {}): TopicGroups {
+  return {
+    status: 'ready', isComplete: true, organizedAt: NOW - 3 * DAY,
+    groups: [
+      group('发版', ['r2', 'r1', 'r3', 'r4'], { about: '发版的步骤和约定。', aliases: ['release'] }),
+      group('回复', ['l1'], { about: '怎么回复用户。' }),
+      unsorted(['u1']),
+    ],
+    ...patch,
+  }
+}
+
+type Respond = (command: MemoryCommand) => MemoryCommandResult | Promise<MemoryCommandResult>
+const answer = (value: TopicGroups, rest: Respond = c => ({ ok: true, cmd: c.cmd })): Respond => c => (c.cmd === 'topic-groups' ? { ok: true, cmd: c.cmd, topics: value } : rest(c))
+
+function checkups(isInProgress: boolean): CheckupView {
+  return {
+    version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null,
+    scopes: [{ scope: app, isCheckable: true, frequency: 'manual', isOwn: false, lastCheckupAt: null, nextCheckupAt: null, isDue: false, isInProgress, failure: null, modelUnavailable: null, lastResult: null }],
+  }
+}
+
+async function setup(respond: Respond, opts: { scope?: PageScope; grouping?: GroupingMemory; fold?: FoldMemory; views?: FakeGatewayInit['views'] } = {}) {
+  const gateway = createFakeGateway({ session, views: { library: library(), ...opts.views }, respond })
+  const rendered = renderInShell(<LibraryTab nav={createNavStore()} scope={opts.scope ?? app} session={session} now={NOW} {...(opts.grouping !== undefined ? { grouping: opts.grouping } : {})} {...(opts.fold !== undefined ? { fold: opts.fold } : {})} />, gateway)
+  await act(async () => {})
+  return rendered
+}
+
+const headings = () => screen.getAllByRole('heading', { level: 3 }).map(h => h.querySelector('.pm-memgroup-title')?.textContent)
+const toggle = (title: string) => screen.getByRole('button', { name: new RegExp(`^${title}\\d`) })
+const texts = (root: ParentNode = document) => [...root.querySelectorAll('.pm-list > li .pm-mc-text')].map(p => p.textContent)
+const overview = () => document.querySelector<HTMLElement>('.pm-lib-topics')!
+const search = (value: string) => { fireEvent.change(screen.getByRole('searchbox', { name: '搜索记忆' }), { target: { value } }) }
+const tab = (name: string) => screen.getByRole('tab', { name })
+
+describe('分组切换', () => {
+  it('项目范围默认按主题：发 topic-groups 现取，组默认收起，「未整理」在最后', async () => {
+    const { gateway } = await setup(answer(topics()))
+    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'topic-groups', layer: app }])
+    expect(tab('按主题')).toHaveAttribute('aria-selected', 'true')
+    expect(tab('按类型')).toHaveAttribute('aria-selected', 'false')
+    expect(headings()).toEqual(['发版', '回复', '未整理'])
+    for (const title of ['发版', '回复', '未整理']) expect(toggle(title)).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
+  })
+
+  it('只有「未整理」一组（没有具名主题，含刚升级）：这一组默认展开，行直接可见', async () => {
+    await setup(answer(topics({ groups: [unsorted(cards.map(c => c.id))] })))
+    expect(headings()).toEqual(['未整理'])
+    expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'true')
+    expect(texts()).toEqual(['发版前跑 typecheck', '发版走 release 分支', '打 tag 用 v 前缀'])
+  })
+
+  it('有具名主题但它是空的：页面上只剩「未整理」一组，同样默认展开', async () => {
+    await setup(answer(topics({ groups: [group('空的', []), unsorted(['u1'])] })))
+    expect(headings()).toEqual(['未整理'])
+    expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('有一个具名主题：所有组照旧默认收起', async () => {
+    await setup(answer(topics({ groups: [group('发版', ['r1']), unsorted(['r2', 'u1'])] })))
+    expect(headings()).toEqual(['发版', '未整理'])
+    for (const title of ['发版', '未整理']) expect(toggle(title)).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('只有「未整理」时手动收起：这次打开期间记住，切范围再回来仍收起', async () => {
+    const fold: FoldMemory = new Map()
+    const only = answer(topics({ groups: [unsorted(cards.map(c => c.id))] }))
+    const { unmount } = await setup(only, { fold })
+    fireEvent.click(toggle('未整理'))
+    expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'false')
+    // 记忆页换范围时列表按范围重挂，折叠状态在记忆页持有的 fold 里
+    unmount()
+    await setup(only, { fold })
+    expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('读取中写一句正在读取，不先画按类型的列表', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library() }, respond: () => new Promise(() => {}) })
+    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    expect(screen.getByRole('status')).toHaveTextContent('正在读取主题…')
+    expect(screen.queryByRole('heading', { level: 3 })).toBeNull()
+  })
+
+  it('切到按类型：按类型分组、不再取主题；选择记在记忆页这一次打开里，换个范围回来还是按类型', async () => {
+    const grouping: GroupingMemory = { current: 'topic' }
+    const { gateway, unmount } = await setup(answer(topics()), { grouping })
+    await act(async () => { fireEvent.click(tab('按类型')) })
+    expect(headings()).toEqual(['行为偏好', '事实与经验'])
+    expect(grouping.current).toBe('type')
+    unmount()
+    const again = await setup(answer(topics()), { grouping })
+    expect(again.gateway.executed).toEqual([])
+    expect(tab('按类型')).toHaveAttribute('aria-selected', 'true')
+    expect(gateway.executed).toHaveLength(1)
+  })
+
+  it('「全部」不按主题：没有分组切换，不取主题', async () => {
+    const { gateway } = await setup(answer(topics()), { scope: { kind: 'all' } })
+    expect(screen.queryByRole('tablist', { name: '分组方式' })).toBeNull()
+    expect(gateway.executed).toEqual([])
+  })
+})
+
+describe('主题组', () => {
+  it('组标题写主题名、条数，收起时右边写最近更新，下一行是说明；「未整理」带一句说明', async () => {
+    await setup(answer(topics()))
+    expect(toggle('发版')).toHaveTextContent(/^发版4最近 10 月 15 日$/)
+    const heads = [...document.querySelectorAll('.pm-memgroup')].map(s => s.querySelector('.pm-memgroup-sub')?.textContent)
+    expect(heads).toEqual(['发版的步骤和约定。', '怎么回复用户。', '还没归到主题的记忆，保存时、记忆梦境整理时会归组。'])
+  })
+
+  it('展开：组内按索引里的先后先露 3 条，其余收在「展开其余」里', async () => {
+    await setup(answer(topics()))
+    fireEvent.click(toggle('发版'))
+    expect(texts()).toEqual(['发版走 release 分支', '发版前跑 typecheck', '打 tag 用 v 前缀'])
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 1 条' }))
+    expect(texts()).toEqual(['发版走 release 分支', '发版前跑 typecheck', '打 tag 用 v 前缀', '发版后通知群里'])
+  })
+
+  it('成员读不出的那一行写读不到；视图里有、主题里没列的记忆补在「未整理」末尾', async () => {
+    const extra = card('n1', '刚记的一条', { updatedAt: NOW })
+    const gateway = createFakeGateway({ session, views: { library: library([...cards, extra]) }, respond: answer(topics({ isComplete: false, groups: [group('发版', [], { members: [{ id: 'r2' }, { id: 'gone', isUnreadable: true }] }), unsorted(['u1'])] })) })
+    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    await act(async () => {})
+    fireEvent.click(toggle('发版'))
+    expect(within(toggle('发版').closest('section')!).getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      expect.stringContaining('发版走 release 分支'), '这条记忆读不到（gone）',
+    ])
+    fireEvent.click(toggle('未整理'))
+    const rest = toggle('未整理').closest('section')!
+    fireEvent.click(within(rest).getByRole('button', { name: '展开其余 3 条' }))
+    // 组里没列的卡按视图里的顺序接在「未整理」末尾
+    expect(texts(rest)).toEqual(['数据库用 Postgres', '发版前跑 typecheck', '打 tag 用 v 前缀', '发版后通知群里', '回答用中文', '刚记的一条'])
+  })
+
+  it('读不到的成员只列成读不到的那一行：视图里还有它的旧卡片，也不再补进「未整理」', async () => {
+    await setup(answer(topics({ isComplete: false, groups: [group('发版', [], { members: [{ id: 'r2' }, { id: 'r1', isUnreadable: true }] }), unsorted(['u1'])] })))
+    fireEvent.click(toggle('发版'))
+    expect(within(toggle('发版').closest('section')!).getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      expect.stringContaining('发版走 release 分支'), '这条记忆读不到（r1）',
+    ])
+    fireEvent.click(toggle('未整理'))
+    const rest = toggle('未整理').closest('section')!
+    fireEvent.click(within(rest).getByRole('button', { name: /^展开其余/ }))
+    expect(texts(rest)).not.toContain('发版前跑 typecheck')
+  })
+
+  it('主题里有、列表还没更新到的成员：组里写一行还有几条没列出，条数算上它们；概况行不写数字', async () => {
+    await setup(answer(topics({ groups: [group('发版', ['r2', 'new1', 'new2']), unsorted(['u1'])] })))
+    expect(toggle('发版')).toHaveTextContent(/^发版3/)
+    fireEvent.click(toggle('发版'))
+    expect(within(toggle('发版').closest('section')!).getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      expect.stringContaining('发版走 release 分支'), '还有 2 条列表里还没有，稍后会出现。',
+    ])
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^列表还在更新，这次不写条数 · 上次整理/)
+  })
+
+  it('「刚升级」按主题接口判断：主题里的成员列表还没更新到，也不算刚升级', async () => {
+    await setup(answer(topics({ groups: [group('发版', ['new1']), unsorted(['r1', 'r2', 'r3', 'r4', 'l1', 'u1'])] })))
+    expect(screen.queryByText(/记忆还没按主题整理/)).toBeNull()
+  })
+
+  it('全部读不到（没读全、一条成员也没有）：写明读不全，不说还没有记忆', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library([]) }, respond: answer(topics({ isComplete: false, groups: [unsorted([])] })) })
+    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    await act(async () => {})
+    expect(screen.queryByText('还没有记忆')).toBeNull()
+    expect(screen.getByText('有的记忆读不出来，这次一条也没有列出。')).toBeInTheDocument()
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^有记忆读不出，这次不写条数/)
+  })
+
+  it('按主题时卡片上写类型（同一组里混着不同类型）', async () => {
+    await setup(answer(topics({ groups: [group('混合', ['r1', 'l1']), unsorted([])] })))
+    fireEvent.click(toggle('混合'))
+    const rows = within(toggle('混合').closest('section')!).getAllByRole('listitem')
+    expect(rows.map(li => li.querySelector('.pm-chip')?.textContent)).toEqual(['行为偏好', '事实与经验'])
+  })
+
+  it('读不到的成员 id 命中遮盖规则：按原 id 对上视图里的旧卡片，不再补进「未整理」；这一行显示遮盖后的文字，原 id 不出现在页面上', async () => {
+    const secretId = `ghp_${'TESTONLY'.padEnd(36, '0')}`
+    const handMade = card(secretId, '手建 id 的一条')
+    await setup(answer(topics({ isComplete: false, groups: [group('发版', [], { members: [{ id: 'r2' }, { id: secretId, isUnreadable: true, label: '[已隐藏]' }] }), unsorted(['u1'])] })), { views: { library: library([...cards, handMade]) } })
+    fireEvent.click(toggle('发版'))
+    expect(within(toggle('发版').closest('section')!).getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      expect.stringContaining('发版走 release 分支'), '这条记忆读不到（[已隐藏]）',
+    ])
+    fireEvent.click(toggle('未整理'))
+    const rest = toggle('未整理').closest('section')!
+    const more = within(rest).queryByRole('button', { name: /^展开其余/ })
+    if (more !== null) fireEvent.click(more)
+    expect(texts(rest)).not.toContain('手建 id 的一条')
+    expect(document.body.textContent).not.toContain(secretId)
+  })
+
+  it('主题名、说明按纯文本显示', async () => {
+    await setup(answer(topics({ groups: [group('<b>发版</b>', ['r1'], { about: '<i>说明</i>' }), unsorted([])] })))
+    expect(document.querySelector('b')).toBeNull()
+    expect(screen.getByText('<i>说明</i>')).toBeInTheDocument()
+  })
+})
+
+describe('切换分组时的修改面板', () => {
+  const ask = () => screen.getByRole('textbox', { name: '想怎么改这条？' })
+  /** 有版本（digest）的卡才有「修改」。 */
+  const editable = { library: library(cards.map(c => ({ ...c, digest: `d-${c.id}` }))) }
+  const openEdit = (text: string) => {
+    fireEvent.click(within(screen.getByText(text).closest('li')!).getByRole('button', { name: '修改' }))
+  }
+
+  it('面板里有没发出的输入：切分组前在分组控件原位问「放弃刚写的内容？」；取消留在原处，放弃后再切、面板收起', async () => {
+    const grouping: GroupingMemory = { current: 'topic' }
+    await setup(answer(topics()), { grouping, views: editable })
+    fireEvent.click(toggle('发版'))
+    openEdit('发版走 release 分支')
+    fireEvent.change(ask(), { target: { value: '再短一点' } })
+    fireEvent.click(screen.getByRole('tab', { name: '按类型' }))
+    const question = screen.getByRole('group', { name: '放弃刚写的内容？' })
+    expect(screen.queryByRole('tablist', { name: '分组方式' })).toBeNull()
+    fireEvent.click(within(question).getByRole('button', { name: '取消' }))
+    expect(screen.getByRole('tab', { name: '按主题' })).toHaveAttribute('aria-selected', 'true')
+    expect(ask()).toHaveValue('再短一点')
+    expect(grouping.current).toBe('topic')
+    fireEvent.click(screen.getByRole('tab', { name: '按类型' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '放弃刚写的内容？' })).getByRole('button', { name: '放弃' }))
+    expect(screen.getByRole('tab', { name: '按类型' })).toHaveAttribute('aria-selected', 'true')
+    expect(grouping.current).toBe('type')
+    expect(screen.queryByRole('textbox', { name: '想怎么改这条？' })).toBeNull()
+    // 不留下没保存的状态：再点别的行的「修改」不再问
+    openEdit('发版前跑 typecheck')
+    expect(screen.queryByRole('group', { name: '放弃刚写的内容？' })).toBeNull()
+    expect(ask()).toHaveValue('')
+  })
+
+  it('面板里没写东西：直接切，面板收起', async () => {
+    await setup(answer(topics()), { views: editable })
+    fireEvent.click(toggle('发版'))
+    openEdit('发版走 release 分支')
+    fireEvent.click(screen.getByRole('tab', { name: '按类型' }))
+    expect(screen.queryByRole('group', { name: '放弃刚写的内容？' })).toBeNull()
+    expect(screen.getByRole('tab', { name: '按类型' })).toHaveAttribute('aria-selected', 'true')
+    // 那一条在按类型的组里露出来时，面板也不跟着回来
+    fireEvent.click(screen.getByRole('button', { name: /^展开其余/ }))
+    expect(screen.getByText('发版走 release 分支')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: '想怎么改这条？' })).toBeNull()
+  })
+
+  it('「未整理」默认展开时在面板里写了字，整理索引后出现具名主题：这一组不因默认变了而收起，草稿还在', async () => {
+    let organized = false
+    const respond: Respond = (c) => {
+      if (c.cmd === 'organize-index') { organized = true; return { ok: true, cmd: c.cmd, organized: { applied: 1, skipped: 0 }, decisionId: 'pd1' } }
+      if (c.cmd === 'topic-groups') {
+        return { ok: true, cmd: c.cmd, topics: topics(organized ? { groups: [group('发版', ['r2', 'r1']), unsorted(['r3', 'r4', 'l1', 'u1'])] } : { groups: [unsorted(cards.map(m => m.id))] }) }
+      }
+      return { ok: true, cmd: c.cmd }
+    }
+    await setup(respond, { views: editable })
+    openEdit('打 tag 用 v 前缀')
+    fireEvent.change(ask(), { target: { value: '再短一点' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '整理一次索引' })) })
+    expect(headings()).toEqual(['发版', '未整理'])
+    expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'true')
+    expect(ask()).toHaveValue('再短一点')
+  })
+
+  it('分组控件上在问「放弃刚写的内容？」时面板收起了（这里点面板里的「取消」，保存在后台做完同理）：确认一起收起，分组控件回来', async () => {
+    await setup(answer(topics()), { views: editable })
+    fireEvent.click(toggle('发版'))
+    openEdit('发版走 release 分支')
+    fireEvent.change(ask(), { target: { value: '再短一点' } })
+    fireEvent.click(screen.getByRole('tab', { name: '按类型' }))
+    expect(screen.getByRole('group', { name: '放弃刚写的内容？' })).toBeInTheDocument()
+    fireEvent.click(within(ask().closest('li')!).getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('group', { name: '放弃刚写的内容？' })).toBeNull()
+    expect(screen.getByRole('tab', { name: '按主题' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('分组控件上在问「放弃刚写的内容？」时被改的那条在别处删掉了：确认随面板收起', async () => {
+    const { gateway } = await setup(answer(topics()), { views: editable })
+    fireEvent.click(toggle('发版'))
+    openEdit('发版走 release 分支')
+    fireEvent.change(ask(), { target: { value: '再短一点' } })
+    fireEvent.click(screen.getByRole('tab', { name: '按类型' }))
+    act(() => { gateway.setView('library', library(editable.library.layers[0]!.items.filter(m => m.id !== 'r2'))) })
+    expect(screen.queryByRole('textbox', { name: '想怎么改这条？' })).toBeNull()
+    expect(screen.queryByRole('group', { name: '放弃刚写的内容？' })).toBeNull()
+    expect(screen.getByRole('tablist', { name: '分组方式' })).toBeInTheDocument()
+  })
+})
+
+describe('分组控件和列表的对应', () => {
+  it('分组控件的每个选项指向的列表区域都在：读取中、空列表时也在，是 tabpanel、由选中的那一项命名', async () => {
+    await setup(answer(topics()))
+    const selected = screen.getByRole('tab', { name: '按主题' })
+    const panel = document.getElementById(selected.getAttribute('aria-controls')!)
+    expect(panel).not.toBeNull()
+    expect(panel).toHaveAttribute('role', 'tabpanel')
+    expect(panel).toHaveAccessibleName('按主题')
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '按类型' })) })
+    expect(document.getElementById(screen.getByRole('tab', { name: '按类型' }).getAttribute('aria-controls')!)).toHaveAttribute('role', 'tabpanel')
+  })
+})
+
+describe('概况行', () => {
+  it('几个主题、几条、未整理几条、上次整理的时间，右边「整理一次索引」', async () => {
+    await setup(answer(topics()))
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^2 个主题 · 6 条 · 未整理 1 条 · 上次整理 10 月 14 日$/)
+    expect(within(overview()).getByRole('button', { name: '整理一次索引' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('没整理过写「还没整理过」', async () => {
+    await setup(answer(topics({ organizedAt: null })))
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/· 还没整理过$/)
+  })
+
+  it('数不全时不写数字', async () => {
+    await setup(answer(topics({ isComplete: false })))
+    const line = within(overview()).getByRole('status')
+    expect(line).toHaveTextContent('有记忆读不出，这次不写条数')
+    expect(line.textContent).not.toMatch(/\d+ (个主题|条)/)
+  })
+
+  it('刚升级、全在「未整理」：概况行换成说明，按钮不变；有空主题也算', async () => {
+    await setup(answer(topics({ groups: [group('空的', []), unsorted(cards.map(c => c.id))] })))
+    expect(within(overview()).getByRole('status')).toHaveTextContent('记忆还没按主题整理。保存新记忆、记忆梦境运行时会逐步归组，也可以现在整理一次。')
+    expect(within(overview()).getByRole('button', { name: '整理一次索引' })).toBeInTheDocument()
+  })
+
+  it('有一条归了组就不算刚升级；一条记忆都没有的新库不出升级说明，也不出概况行', async () => {
+    const { unmount } = await setup(answer(topics({ groups: [group('发版', ['r1']), unsorted(cards.filter(c => c.id !== 'r1').map(c => c.id))] })))
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^1 个主题/)
+    unmount()
+    const gateway = createFakeGateway({ session, views: { library: library([]) }, respond: answer(topics({ groups: [unsorted([])] })) })
+    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    await act(async () => {})
+    expect(screen.queryByText(/记忆还没按主题整理/)).toBeNull()
+    // 新库下面是「还没有记忆」的空态，上面不再写一行全是 0 的概况
+    expect(document.querySelector('.pm-lib-topics')).toBeNull()
+    expect(screen.getByText('还没有记忆')).toBeInTheDocument()
+  })
+
+  it('点「整理一次索引」发 organize-index；做完重取主题，写调整了几处', async () => {
+    let organized = false
+    const respond: Respond = (c) => {
+      if (c.cmd === 'organize-index') { organized = true; return { ok: true, cmd: c.cmd, organized: { applied: 2, skipped: 0 }, decisionId: 'pd1' } }
+      return { ok: true, cmd: c.cmd, topics: organized ? topics({ organizedAt: NOW }) : topics() }
+    }
+    const { gateway } = await setup(respond)
+    await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: '整理一次索引' })) })
+    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'topic-groups', layer: app }, { cmd: 'organize-index', scope: app }, { cmd: 'topic-groups', layer: app }])
+    expect(screen.getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+    expect(within(overview()).getAllByRole('status')[0]).toHaveTextContent(/上次整理 刚刚$/)
+  })
+
+  it('体检视图知道这个范围正在体检或整理：按钮置灰，旁边写「正在体检或整理」', async () => {
+    await setup(answer(topics()), { views: { checkups: checkups(true) } })
+    const button = within(overview()).getByRole('button', { name: '整理一次索引' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(overview()).toHaveTextContent('正在体检或整理')
+  })
+
+  it('视图不知道、点下去回 busy：提示「正在体检或整理」', async () => {
+    await setup(answer(topics(), c => ({ ok: false, cmd: c.cmd, code: 'busy', detail: '全局 正在体检或整理，做完再来' })))
+    await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: '整理一次索引' })) })
+    expect(overview()).toHaveTextContent('正在体检或整理')
+  })
+
+  it('还没有索引、一条读得到一条读不出：不写「还没按主题整理」，写有记忆读不出', async () => {
+    await setup(answer(topics({ isComplete: false, organizedAt: null, groups: [unsorted(['u1'])] })), { views: { library: library([cards[5]!]) } })
+    expect(screen.queryByText(/记忆还没按主题整理/)).toBeNull()
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^有记忆读不出，这次不写条数/)
+  })
+
+  it('主题接口里一条成员也没有、旧列表还有卡片：不算刚升级', async () => {
+    await setup(answer(topics({ groups: [unsorted([])] })))
+    expect(screen.queryByText(/记忆还没按主题整理/)).toBeNull()
+  })
+})
+
+describe('索引读不到', () => {
+  it('列表上方写「索引读不到」，下面自动改按类型列出；不记成用户的选择', async () => {
+    const grouping: GroupingMemory = { current: 'topic' }
+    await setup(answer({ status: 'unreadable' }), { grouping })
+    expect(screen.getByText('主题索引读不到，先按类型列出。')).toBeInTheDocument()
+    expect(headings()).toEqual(['行为偏好', '事实与经验'])
+    expect(screen.queryByText(/还没按主题整理|个主题/)).toBeNull()
+    expect(grouping.current).toBe('topic')
+  })
+
+  it('命令没做成：说明原因，同样先按类型列出', async () => {
+    await setup(c => ({ ok: false, cmd: c.cmd, code: 'failed', detail: '读盘出错' }))
+    expect(screen.getByText('主题没有读出来：读盘出错。先按类型列出。')).toBeInTheDocument()
+    expect(headings()).toEqual(['行为偏好', '事实与经验'])
+  })
+})
+
+describe('搜索', () => {
+  it('命中主题名、说明或曾用名（去首尾空白、不分大小写）：整组列出；其余照旧按条过滤', async () => {
+    await setup(answer(topics()))
+    search('  RELEASE ')
+    expect(headings()).toEqual(['发版'])
+    expect(texts()).toEqual(['发版走 release 分支', '发版前跑 typecheck', '打 tag 用 v 前缀', '发版后通知群里'])
+    search('回复用户')
+    expect(headings()).toEqual(['回复'])
+    expect(texts()).toEqual(['回答用中文'])
+    search('postgres')
+    expect(headings()).toEqual(['未整理'])
+    expect(texts()).toEqual(['数据库用 Postgres'])
+  })
+
+  it('「未整理」不按名字命中', async () => {
+    await setup(answer(topics()))
+    search('未整理')
+    expect(screen.getByText('没有找到匹配的记忆')).toBeInTheDocument()
+  })
+})
+
+describe('本页刚删掉的记忆', () => {
+  const editable = library(cards.map(c => ({ ...c, digest: `d-${c.id}` })))
+  const row = (text: string) => screen.getByText(text).closest('li')!
+  /** 主题接口一直回删除前的样子（索引里还有那一行），看本页自己知道删掉了哪些。 */
+  const stale = topics({ groups: [group('发版', ['r1', 'r2', 'r3']), unsorted(['r4', 'l1', 'u1'])] })
+  const topicReads = (commands: MemoryCommand[]) => commands.filter(c => c.cmd === 'topic-groups').length
+
+  it('按主题应用含删除的整理计划后：组里不写「还有 N 条」，条数不算删掉的，概况照常写数；做完重取主题', async () => {
+    const respond: Respond = (c) => {
+      switch (c.cmd) {
+        case 'topic-groups': return { ok: true, cmd: c.cmd, topics: stale }
+        case 'plan-edits': return {
+          ok: true, cmd: c.cmd, model: 'deepseek-v4-flash',
+          plan: { understanding: '合并。', ops: [{ memoryId: 'r1', action: 'delete', reason: '重复。', into: 'r3' }, { memoryId: 'r2', action: 'rewrite', reason: '说清楚。' }, { memoryId: 'r3', action: 'keep', reason: '已经对了。' }] },
+        }
+        case 'draft-plan': return { ok: true, cmd: c.cmd, model: 'deepseek-v4-flash', drafts: c.ops.map(op => ({ memoryId: op.memoryId, draft: { content: '发版走 release 分支，合并前跑 typecheck', summary: '发版分支' } })) }
+        case 'apply-edits': return { ok: true, cmd: c.cmd, decisionId: 'pd_t', memoryIds: ['r1', 'r2'], snapshotId: 'snap_t' }
+        default: return { ok: true, cmd: c.cmd }
+      }
+    }
+    const { gateway } = await setup(respond, { views: { library: editable } })
+    fireEvent.click(toggle('发版'))
+    fireEvent.click(screen.getByRole('button', { name: '选择' }))
+    for (const text of ['发版前跑 typecheck', '发版走 release 分支', '打 tag 用 v 前缀']) fireEvent.click(within(row(text)).getByRole('checkbox'))
+    fireEvent.click(within(screen.getByRole('group', { name: '多选操作' })).getByRole('button', { name: '整理所选…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: '想怎么整理这几条？' }), { target: { value: '合并' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成整理计划' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^(按计划出稿|下一步)$/ })) })
+    fireEvent.click(screen.getByRole('button', { name: '应用全部' }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: /确认应用？$/ })).getByRole('button', { name: '确认应用' })) })
+    await act(async () => {})
+    const commands = gateway.executed.map(e => e.command)
+    expect(topicReads(commands.slice(commands.findIndex(c => c.cmd === 'apply-edits')))).toBe(1)
+    expect(screen.queryByText(/列表里还没有，稍后会出现/)).toBeNull()
+    expect(toggle('发版')).toHaveTextContent(/^发版2/)
+    expect(within(overview()).getByRole('status')).not.toHaveTextContent(/列表还在更新/)
+  })
+
+  it('彻底删除含密钥的记忆后（视图已去掉那张卡）：组里不写「还有 N 条」，条数不算它；做完重取主题', async () => {
+    const respond: Respond = (c) => {
+      if (c.cmd === 'topic-groups') return { ok: true, cmd: c.cmd, topics: stale }
+      if (c.cmd === 'forget') return { ok: false, cmd: c.cmd, code: 'has-secret', detail: '含密钥' }
+      return { ok: true, cmd: c.cmd, memoryIds: ['r2'] }
+    }
+    const { gateway } = await setup(respond)
+    fireEvent.click(toggle('发版'))
+    const target = row('发版走 release 分支')
+    await act(async () => { fireEvent.click(within(target).getByRole('button', { name: '删除' })) })
+    await act(async () => { fireEvent.click(within(within(target).getByRole('group', { name: '删除这条？' })).getByRole('button', { name: '删除' })) })
+    await act(async () => { fireEvent.click(within(target).getByRole('button', { name: '彻底删除' })) })
+    act(() => { gateway.setView('library', library(cards.filter(m => m.id !== 'r2'))) })
+    await act(async () => {})
+    const commands = gateway.executed.map(e => e.command)
+    expect(topicReads(commands.slice(commands.findIndex(c => c.cmd === 'hard-delete')))).toBe(1)
+    expect(screen.queryByText(/列表里还没有，稍后会出现/)).toBeNull()
+    expect(toggle('发版')).toHaveTextContent(/^发版2/)
+    expect(within(overview()).getByRole('status')).not.toHaveTextContent(/列表还在更新/)
+  })
+})
+
+describe('英文', () => {
+  it('分组切换、概况行、未整理说明都有英文', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library() }, respond: answer(topics()) })
+    const { render } = await import('@testing-library/react')
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    expect(screen.getByRole('tab', { name: 'By topic' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'By type' })).toBeInTheDocument()
+    expect(overview()).toHaveTextContent('2 topics · 6 memories · 1 unsorted · Last organized')
+    expect(screen.getByRole('button', { name: 'Organize index' })).toBeInTheDocument()
+    expect(screen.getByText('Unsorted')).toBeInTheDocument()
+  })
+
+  it('一个主题、一条、整理了一处时用单数', async () => {
+    let organized = false
+    const one = topics({ groups: [group('发版', ['r2']), unsorted([])] })
+    const gateway = createFakeGateway({
+      session, views: { library: library([cards[1]!]) },
+      respond: (c) => {
+        if (c.cmd === 'organize-index') { organized = true; return { ok: true, cmd: c.cmd, organized: { applied: 1, skipped: 0 }, decisionId: 'pd1' } }
+        return { ok: true, cmd: c.cmd, ...(c.cmd === 'topic-groups' ? { topics: organized ? one : one } : {}) }
+      },
+    })
+    const { render } = await import('@testing-library/react')
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    expect(overview()).toHaveTextContent('1 topic · 1 memory · 0 unsorted · Last organized')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Organize index' })) })
+    expect(screen.getByText('Organized: 1 change made.')).toBeInTheDocument()
+  })
+})

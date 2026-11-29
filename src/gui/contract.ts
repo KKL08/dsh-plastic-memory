@@ -643,6 +643,13 @@ export type LinkNode = z.infer<typeof linkNodeSchema>
 export const linkEdgeSchema = z.object({ kind: z.enum(MEMORY_LINK_KINDS), direction: z.enum(['out', 'in']), node: linkNodeSchema })
 export type LinkEdge = z.infer<typeof linkEdgeSchema>
 
+/** 记忆详情里这条记忆所在的主题：member 带主题页、名称和这个主题的行数；unreadable 是主题索引读不出。在「未整理」里时不带。 */
+export const detailTopicSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('member'), fileName: z.string(), name: z.string(), count: z.number().int().positive() }),
+  z.object({ status: z.literal('unreadable') }),
+])
+export type DetailTopic = z.infer<typeof detailTopicSchema>
+
 /**
  * memory-detail 的结果：这条记忆此刻的卡片和状态、历史版本（新的在前）、一层链接。isComplete 为假时只是读到的那部分：
  * 历史有目录列不出、版本读不出；链接有目录或文件读不出。子 agent 的待确认记录被接受之前，它挂的链接不列。
@@ -652,6 +659,7 @@ export const memoryDetailSchema = z.object({
   status: z.enum(['active', 'superseded', 'deleted']),
   history: z.object({ versions: z.array(historyEntrySchema), isComplete: z.boolean() }),
   links: z.object({ edges: z.array(linkEdgeSchema), isComplete: z.boolean() }),
+  topic: detailTopicSchema.optional(),
 })
 export type MemoryDetail = z.infer<typeof memoryDetailSchema>
 
@@ -665,6 +673,52 @@ export const versionReadSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('missing'), isComplete: z.boolean() }),
 ])
 export type VersionDetail = z.infer<typeof versionReadSchema>
+
+// —— 按主题分组（打开时现取，不进视图文件） ——
+
+/**
+ * 主题组里的一行：主题页里这条记忆的 id（同记忆查看视图里的 id，界面拿它对应列表卡片，不显示）。
+ * isUnreadable：这个作用域有读不出的文件或目录，这一行指向的记忆这次没读到；这时 label 是显示用的 id，密钥遮盖过。
+ */
+export const topicMemberSchema = z.object({ id: z.string(), isUnreadable: z.literal(true).optional(), label: z.string().optional() })
+export type TopicMember = z.infer<typeof topicMemberSchema>
+
+/**
+ * 一个作用域里的一组：索引里的一个主题，或固定在最后的「未整理」（fileName 是 `_unsorted.md`）。名称、说明、曾用名是主题页和入口里的文字，
+ * 手写的密钥遮盖过，按纯文本显示。members 按主题页里的先后；「未整理」末尾接索引里还没有行的在用记忆（按名称）。
+ */
+export const topicGroupSchema = z.object({
+  fileName: z.string(),
+  name: z.string(),
+  about: z.string(),
+  aliases: z.array(z.string()),
+  isUnsorted: z.boolean(),
+  members: z.array(topicMemberSchema),
+})
+export type TopicGroup = z.infer<typeof topicGroupSchema>
+
+/**
+ * topic-groups 的结果：unreadable 是这个作用域的主题索引读不出；ready 是各组（主题按索引的先后，「未整理」在最后）。
+ * isComplete 为假：作用域里有读不出的文件或目录，条数可能不全。organizedAt：上次整理一次索引做完的时刻，没整理过为 null。
+ */
+export const topicGroupsSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('unreadable') }),
+  z.object({ status: z.literal('ready'), groups: z.array(topicGroupSchema), isComplete: z.boolean(), organizedAt: z.number().nullable() }),
+])
+export type TopicGroups = z.infer<typeof topicGroupsSchema>
+
+/**
+ * topic-graph 的结果：一个主题里读到的成员（按主题页里的先后，名称遮盖过）和成员之间的链接（from 指向 to，同 MEMORY_LINK_KINDS）。
+ * isComplete 为假：有成员读不出，它们没列，和它们相连的边也没画。
+ */
+export const topicGraphSchema = z.object({
+  name: z.string(),
+  about: z.string(),
+  members: z.array(z.object({ id: z.string(), name: z.string() })),
+  edges: z.array(z.object({ from: z.string(), to: z.string(), kind: z.enum(MEMORY_LINK_KINDS) })),
+  isComplete: z.boolean(),
+})
+export type TopicGraph = z.infer<typeof topicGraphSchema>
 
 // —— 最近删除 ——
 
@@ -1271,6 +1325,12 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    */
   z.object({ cmd: z.literal('migrate-type'), from: z.string().min(1), action: z.enum(['retype', 'forget']), to: typeNameSchema.optional() })
     .refine(c => (c.action === 'retype') === (c.to !== undefined), { message: 'retype 要带 to，forget 不带' }),
+  /**
+   * 一个作用域的主题分组（记忆查看「按主题」）：打开时现取，结果在 topics。只读：不进写入段、不写视图，不受体检开关影响，子 agent 会话也能读。
+   */
+  z.object({ cmd: z.literal('topic-groups'), layer: scopeSchema }),
+  /** 一个主题里成员之间的链接（主题内的关系图），topic 是主题页的文件名，结果在 topicGraph。只读，同 topic-groups；没有这个主题回 not-found，索引读不出回 failed。 */
+  z.object({ cmd: z.literal('topic-graph'), layer: scopeSchema, topic: z.string() }),
 ])
 export type MemoryCommand = z.infer<typeof memoryCommandSchema>
 
@@ -1425,6 +1485,10 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     detail: memoryDetailSchema.optional(),
     /** read-version：读到的那一版，或读不出、没找到。 */
     version: versionReadSchema.optional(),
+    /** topic-groups：这个作用域的主题分组。 */
+    topics: topicGroupsSchema.optional(),
+    /** topic-graph：这个主题里成员之间的链接。 */
+    topicGraph: topicGraphSchema.optional(),
     /** list-models：能选的模型，按提供方分组。 */
     providers: modelChoicesSchema.optional(),
     /** dialogue-records-state：对话记录库的状态（见 DialogueStoreState）；第一次在建时带已收进来的会话数。 */

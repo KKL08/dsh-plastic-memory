@@ -1370,7 +1370,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     const scope = { kind: 'workspace', workspacePath: WS } as const
     renderInShell(
       <>
-        <LibraryTab nav={createNavStore()} scope={scope} session={session} now={NOW} />
+        <LibraryTab grouping={{ current: 'type' }} nav={createNavStore()} scope={scope} session={session} now={NOW} />
         <SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />
       </>,
       gateway,
@@ -1439,7 +1439,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     const session = { kind: 'ready', sessionId: 's1', cwd: WS } as const
     renderInShell(
       <>
-        <LibraryTab nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />
+        <LibraryTab grouping={{ current: 'type' }} nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />
         <SidebarTab sessionId="s1" workspacePath={WS} openPage={() => {}} />
         <SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />
       </>,

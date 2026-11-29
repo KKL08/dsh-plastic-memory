@@ -1,5 +1,5 @@
 /**
- * 「记忆查看」「最近删除」的分组：单个范围的记忆查看按类型分组，每组先露 3 条，其余收在「展开其余 N 条」里；
+ * 「记忆查看」「最近删除」的分组：单个范围的记忆查看按主题（主题索引的组，见 topics.tsx）或按类型分组，每组先露 3 条，其余收在「展开其余 N 条」里；
  * 「全部」的记忆查看、最近删除按时间分段，不截断。
  * 折叠状态在这次打开记忆页期间保留（FoldMemory 由记忆页持有，切范围、切视图都还在，离开记忆页就没了）。
  * 搜索、直达引起的展开不写进去：搜索时全部展开（期间点标题只收起这一次搜索里的），直达时目标所在的组展开、展开其余。
@@ -58,12 +58,21 @@ export function groupByType(items: readonly MemoryCard[], order: readonly string
     .sort((a, b) => rank(a.type) - rank(b.type) || label(a.type).localeCompare(label(b.type)) || (a.type < b.type ? -1 : 1))
 }
 
+/** 单个范围的记忆查看怎么分组：按主题（默认）或按类型。 */
+export type Grouping = 'topic' | 'type'
+/**
+ * 这次打开记忆页期间用户选的分组方式（记忆页持有，切范围、切视图都还在）。只记用户自己点的：
+ * 主题索引读不到时临时改按类型列出，不写进来。
+ */
+export interface GroupingMemory { current: Grouping }
+
 /** 一个组记下的状态：isOpen 没记过时按组的默认，isFull = 展开了其余。 */
 export interface FoldEntry { isOpen?: boolean; isFull?: boolean }
 /** 这次打开记忆页期间各组的折叠状态，键「视图|范围|组」。 */
 export type FoldMemory = Map<string, FoldEntry>
 
 export interface Fold {
+  /** 没记过时按 byDefault；默认展开的组读过一次就记成展开。 */
   isOpen(key: string, byDefault: boolean): boolean
   isFull(key: string): boolean
   /** 点组标题：搜索时只记在这次搜索里。 */
@@ -89,7 +98,13 @@ export function useFold(memory: FoldMemory | undefined, prefix: string, isSearch
     rerender()
   }
   return {
-    isOpen: (key, byDefault) => isSearching ? searchFold.current.get(key) ?? true : store.get(at(key))?.isOpen ?? byDefault,
+    isOpen(key, byDefault) {
+      if (isSearching) return searchFold.current.get(key) ?? true
+      const isOpen = store.get(at(key))?.isOpen
+      // 默认展开生效过一次就记成展开：之后默认改成收起（如「未整理」旁出现了具名主题），组不收起，开着的修改面板不被卸载
+      if (isOpen === undefined && byDefault) store.set(at(key), { ...store.get(at(key)), isOpen: true })
+      return isOpen ?? byDefault
+    },
     isFull: key => isSearching || store.get(at(key))?.isFull === true,
     toggle(key, isOpenNow) {
       if (!isSearching) return remember(key, { isOpen: !isOpenNow })
@@ -105,8 +120,10 @@ export function useFold(memory: FoldMemory | undefined, prefix: string, isSearch
  * 收起时标题行右侧写组里最近一次更新（latest，按类型分的组给）。
  * 展开其余后焦点落在新露出的第一条；收回 3 条后把标题滚进视野、焦点回到标题（按钮在长列表底部，收起后内容整体上移）。
  */
-export function MemoryGroup({ title, count, latest, now, isOpen, onToggle, hidden = 0, onMore, onLess, children }: {
+export function MemoryGroup({ title, sub, count, latest, now, isOpen, onToggle, hidden = 0, onMore, onLess, children }: {
   title: string
+  /** 标题下一行的说明（主题说明、「未整理」的说明），按纯文本显示；缺省不画。 */
+  sub?: string
   count: number
   latest?: number
   now: number
@@ -160,6 +177,7 @@ export function MemoryGroup({ title, count, latest, now, isOpen, onToggle, hidde
           {!isOpen && latest !== undefined ? <span className="pm-memgroup-latest">{t('library.group.latest', { date: formatDay(latest, now, t) })}</span> : null}
         </button>
       </h3>
+      {sub !== undefined && sub !== '' ? <p className="pm-memgroup-sub">{sub}</p> : null}
       <div id={bodyId} className="pm-memgroup-body" hidden={!isOpen}>
         {isOpen
           ? (
@@ -210,6 +228,8 @@ export const groupsCss = `
 .pm-memgroup-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
 .pm-memgroup-title { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .pm-memgroup-count { font-weight: 400; color: var(--pm-text-2); }
+/* 说明和组名左缘对齐：组标题的左内边距加箭头和间距 */
+.pm-memgroup-sub { margin: 0 0 6px; padding: 0 12px 0 30px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-memgroup-latest { margin-left: auto; padding-left: 12px; font-size: 12px; color: var(--pm-text-2); white-space: nowrap; }
 .pm-memgroup-body, .pm-memgroup-body .pm-arrive-body { display: flex; flex-direction: column; }
 .pm-memgroup-body[hidden] { display: none; }

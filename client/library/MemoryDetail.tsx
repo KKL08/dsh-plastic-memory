@@ -7,9 +7,10 @@
  * 列不全时写「部分历史读不到」，不写「没有历史版本」；点开一版读不出、已不在时如实说。文字都是服务端遮盖过的，按纯文本显示。
  * 关联图的链接来自 memory-detail，待你决定的矛盾来自待处理视图。点同一作用域的邻居以它为中心重画（onCenter）；
  * 点别的作用域的邻居切左栏范围并直接打开它的详情；点矛盾去处理视图、定位到这一条。反向查询不全时标「关联可能不全」。
+ * 这一条在某个主题里时图里多一个主题节点，点了交给 onTopic（打开主题内的关系图）；在「未整理」里不画，主题索引读不到时写明。
  */
 import { useEffect, useId, useRef, useState } from 'react'
-import { scopeKey, type HistoryEntry, type LinkEdge, type MemoryDetail as MemoryDetailData, type Scope, type VersionDetail } from '../../src/gui/contract.ts'
+import { scopeKey, type DetailTopic, type HistoryEntry, type LinkEdge, type MemoryDetail as MemoryDetailData, type Scope, type VersionDetail } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type ExecutionResult } from '../gateway.ts'
 import { formatDay, useT, type Translate } from '../i18n.tsx'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
@@ -19,7 +20,7 @@ import { Icon } from '../ui/Icon.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
 import type { NavStore } from '../nav.ts'
 import { baseName } from '../path.ts'
-import { conflictNeighbours, graphNeighbours, RelationGraph, type GraphNeighbour, type GraphPick } from './RelationGraph.tsx'
+import { conflictNeighbours, graphNeighbours, RelationGraph, type GraphNeighbour, type GraphPick, type GraphTopic } from './RelationGraph.tsx'
 import { useTypeLabel } from './shared.tsx'
 
 /** 详情的中心：按作用域 + id 认。 */
@@ -37,7 +38,7 @@ function failureText(r: Extract<ExecutionResult, { ok: false }>, t: Translate): 
 /** 出处会话只露前 8 位，完整 id 在悬停提示里。 */
 const shortSession = (id: string) => (id.length > 8 ? `${id.slice(0, 8)}…` : id)
 
-export function MemoryDetail({ center, session, now, nav, onBack, onCenter }: {
+export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTopic }: {
   center: DetailCenter
   session: BorrowedSession
   now: number
@@ -45,6 +46,8 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter }: {
   onBack: () => void
   /** 以同一作用域里的另一条为中心重画。 */
   onCenter: (next: DetailCenter) => void
+  /** 点了主题节点：打开这个主题（按主题页认）内的关系图；不给时不画主题节点。 */
+  onTopic?: (fileName: string) => void
 }) {
   const t = useT()
   const gateway = useGateway()
@@ -66,15 +69,9 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter }: {
     })
     return () => { isCurrent = false }
   }, [centerKey, hasSession])
-  const backBar = useRef<HTMLDivElement>(null)
-  useEffect(() => { backBar.current?.querySelector<HTMLElement>('button')?.focus() }, [centerKey])
   const load: Load<MemoryDetailData> = loaded?.key === centerKey ? loaded.load : { kind: 'loading' }
 
-  const back = (
-    <div className="pm-detail-bar" ref={backBar}>
-      <Button variant="ghost" onClick={onBack}><Icon name="chevronRight" size={14} className="pm-detail-back-icon" />{t('detail.back')}</Button>
-    </div>
-  )
+  const back = <BackBar focusKey={centerKey} onBack={onBack} />
   if (load.kind !== 'ready') {
     return (
       <div className="pm-detail">
@@ -83,7 +80,7 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter }: {
       </div>
     )
   }
-  const { memory, status, history, links } = load.data
+  const { memory, status, history, links, topic } = load.data
   const pick = (neighbour: GraphNeighbour, how: GraphPick) => {
     const { node } = neighbour
     if (how === 'resolve') nav.update({ view: 'todo', memoryId: center.id })
@@ -105,8 +102,20 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter }: {
         projectName={memory.workspacePath === undefined ? undefined : baseName(memory.workspacePath)}
         collapsible
       />
-      <LinksSection key={`links${centerKey}`} center={center} centerName={memory.name} session={session} edges={links.edges} isComplete={links.isComplete} onPick={pick} />
+      <LinksSection key={`links${centerKey}`} center={center} centerName={memory.name} session={session} edges={links.edges} isComplete={links.isComplete} onPick={pick} {...(onTopic === undefined ? {} : { topic, onTopic })} />
       <HistorySection key={centerKey} center={center} session={session} versions={history.versions} isComplete={history.isComplete} now={now} />
+    </div>
+  )
+}
+
+/** 顶上的「返回列表」：focusKey 变了（打开、换中心）焦点落到它上面。主题内的关系图也用它。 */
+export function BackBar({ focusKey, onBack }: { focusKey: string; onBack: () => void }) {
+  const t = useT()
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { ref.current?.querySelector<HTMLElement>('button')?.focus() }, [focusKey])
+  return (
+    <div className="pm-detail-bar" ref={ref}>
+      <Button variant="ghost" onClick={onBack}><Icon name="chevronRight" size={14} className="pm-detail-back-icon" />{t('detail.back')}</Button>
     </div>
   )
 }
@@ -115,13 +124,15 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter }: {
  * 关联区：一层关联图。提示写在图上面同一处：反向查询不全时「关联可能不全」，待处理视图读不出时「矛盾读不到」；
  * 链接读全、待处理视图读到了、又一条都没有时才说「还没有记下」，待处理视图还在读时先写「正在读取」。
  */
-function LinksSection({ center, centerName, session, edges, isComplete, onPick }: {
+function LinksSection({ center, centerName, session, edges, isComplete, onPick, topic, onTopic }: {
   center: DetailCenter
   centerName: string
   session: BorrowedSession
   edges: readonly LinkEdge[]
   isComplete: boolean
   onPick: (neighbour: GraphNeighbour, how: GraphPick) => void
+  topic?: DetailTopic | undefined
+  onTopic?: (fileName: string) => void
 }) {
   const t = useT()
   const titleId = useId()
@@ -133,12 +144,20 @@ function LinksSection({ center, centerName, session, edges, isComplete, onPick }
   const notes: string[] = []
   if (!isComplete) notes.push(t(neighbours.length === 0 ? 'detail.graph.partialEmpty' : 'detail.graph.partial'))
   if (!isPendingRead && !isPendingLoading) notes.push(t('detail.graph.conflictsUnreadable'))
-  if (notes.length === 0 && neighbours.length === 0) notes.push(t(isPendingRead ? 'detail.graph.none' : 'detail.loading'))
+  const graphTopic: GraphTopic | undefined = topic?.status === 'member' && onTopic !== undefined
+    ? { name: topic.name, count: topic.count, onOpen: () => { onTopic(topic.fileName) } }
+    : undefined
+  if (notes.length === 0 && neighbours.length === 0 && graphTopic === undefined) notes.push(t(isPendingRead ? 'detail.graph.none' : 'detail.loading'))
+  // 记下的关系少于两条时，主题节点是看同主题其他记忆的入口，说一句
+  if (graphTopic !== undefined && neighbours.length < 2) notes.push(t('detail.graph.fewLinks'))
+  if (topic?.status === 'unreadable') notes.push(t('detail.graph.topicUnreadable'))
   return (
     <section className="pm-detail-section" aria-labelledby={titleId}>
       <h4 id={titleId} className="pm-detail-title">{t('detail.graph.title')}</h4>
       {notes.map(note => <p key={note} className="pm-detail-note">{note}</p>)}
-      {neighbours.length > 0 ? <RelationGraph center={center.scope} centerName={centerName} neighbours={neighbours} onPick={onPick} /> : null}
+      {neighbours.length > 0 || graphTopic !== undefined
+        ? <RelationGraph center={center.scope} centerName={centerName} neighbours={neighbours} onPick={onPick} {...(graphTopic === undefined ? {} : { topic: graphTopic })} />
+        : null}
     </section>
   )
 }
