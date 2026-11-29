@@ -53,23 +53,28 @@ async function seed(records: readonly MemoryRecord[]) {
 
 describe('可省的说明按顺序省', () => {
   it('主题目录从后往前 → 逐词命中计数 → 匹配的主题；说明码那一句一直在，命中正文最后才动', async () => {
-    // 命中弱：只对上「发版」、没对上另外三个词，出逐词计数和主题目录；「发版」也对上主题名，出匹配的主题。三条命中的正文逐步加长
-    // 760 到 800 之间每次加 4 字：「匹配的主题」一行只有二十几个字，步子大了会跨过这一阶段
-    const sizes = [100, 300, 500, 600, 700, ...Array.from({ length: 11 }, (_, i) => 760 + 4 * i), 900, 1000]
+    // 命中弱：只对上「发版」、没对上另外三个词，出逐词计数和主题目录；「发版」也对上主题名，出匹配的主题。
+    // 正文长度固定，预算从放得下整段开始，每次收紧到上一次的输出长度减 1，降级的每一步都看得到。
+    // 不靠预先挑好的几个正文长度：头行末尾是文件的绝对路径，临时目录的长短随运行环境变，挑好的长度换个环境就会跨过某一阶段
+    const hits = ['g_rel0', 'g_rel1', 'g_rel2']
+    await seed([...hits.map(id => mem(id, { content: `发版 ${'正'.repeat(1100)}` })), ...Array.from({ length: 12 }, (_, i) => mem(`g_t${i}`))])
+    await writeTopicIndex(globalDir(), [
+      { name: '发版流程', about: '发版说明', members: hits },
+      ...Array.from({ length: 12 }, (_, i) => ({ name: `主题${i}`, about: `说明${i}${'述'.repeat(60)}`, members: [`g_t${i}`] })),
+    ])
     const stages: string[] = []
-    for (const size of sizes) {
-      await rm(globalDir(), { recursive: true, force: true })
-      const hits = ['g_rel0', 'g_rel1', 'g_rel2']
-      await seed([...hits.map(id => mem(id, { content: `发版 ${'正'.repeat(size)}` })), ...Array.from({ length: 12 }, (_, i) => mem(`g_t${i}`))])
-      await writeTopicIndex(globalDir(), [
-        { name: '发版流程', about: '发版说明', members: hits },
-        ...Array.from({ length: 12 }, (_, i) => ({ name: `主题${i}`, about: `说明${i}${'述'.repeat(60)}`, members: [`g_t${i}`] })),
-      ])
-      const { result, text } = await env(3000)({ query: '发版 火星 木星 土星', limit: 3 })
+    let budget: number | undefined
+    for (let round = 0; round < 40 && stages.at(-1) !== 'body'; round++) {
+      // 上限 = floor(0.95 × 阈值)：取让上限正好落在 budget 的最小阈值；第一轮阈值足够大，整段放得下
+      const threshold = budget === undefined ? 100_000 : Math.ceil(budget / 0.95)
+      const { result, text } = await env(threshold)({ query: '发版 火星 木星 土星', limit: 3 })
       expect(result.noteCode).toBe('low-coverage')
       expect(text).toContain(LOW_COVERAGE_NOTE)
-      expect(points(text)).toBeLessThanOrEqual(3000)
       const isTrimmed = text.includes('本次输出上限')
+      if (budget !== undefined) {
+        expect(text).toContain(`本次输出上限 ${budget} 字`)
+        expect(points(text)).toBeLessThanOrEqual(budget)
+      }
       const hasCatalog = text.includes(CATALOG_LEAD)
       const hasTerm = text.includes(TERM_HITS_LEAD)
       const hasMatched = text.includes('匹配的主题：')
@@ -79,8 +84,11 @@ describe('可省的说明按顺序省', () => {
       if (hasTerm) expect(hasMatched).toBe(true)
       if (isBodyTouched) expect(hasCatalog || hasTerm || hasMatched).toBe(false)
       stages.push(!isTrimmed ? 'whole' : hasCatalog ? 'catalog-partial' : hasTerm ? 'term' : hasMatched ? 'matched' : isBodyTouched ? 'body' : 'notes-gone')
+      budget = points(text) - 1
+      // 预算下限是 3000：正文放得够长，动到正文之前不会碰到下限
+      expect(budget).toBeGreaterThanOrEqual(3000)
     }
-    // 阶段只往后走，这组长度走过了每一个阶段
+    // 阶段只往后走，走过了每一个阶段，最后动到正文
     const order = ['whole', 'catalog-partial', 'term', 'matched', 'notes-gone', 'body']
     expect(stages.map(st => order.indexOf(st))).toEqual([...stages.map(st => order.indexOf(st))].sort((a, b) => a - b))
     expect(new Set(stages)).toEqual(new Set(order))
