@@ -369,11 +369,11 @@ describe('「怎么管」：体检、记忆梦境、存储', () => {
     expect(sw('状态变了时，提醒复查相关的决定').closest('.pm-setting')).toHaveClass('pm-setting--disabled')
   })
 
-  it('存储的顺序：对话记录库、删除的记忆、记忆文件位置', () => {
+  it('存储的顺序：对话记录库、删除的记忆、历史版本、记忆文件位置', () => {
     setup()
     open('怎么管')
     const storage = within(panel()).getByRole('heading', { name: '存储' }).closest('section')!
-    expect([...storage.querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['对话记录库', '删除的记忆', '记忆文件位置'])
+    expect([...storage.querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['对话记录库', '删除的记忆', '历史版本', '记忆文件位置'])
   })
 })
 

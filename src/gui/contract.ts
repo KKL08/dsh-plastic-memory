@@ -7,8 +7,13 @@ import {
   SUGGESTION_FAILURE_KINDS,
 } from '../contract-codes.ts'
 
-/** 保留期（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期，视图里的 retentionMs 是配置的值，旧视图没有时按它。 */
-export { RETENTION_MS, retentionDays } from '../retention.ts'
+/**
+ * 保留期和历史保留规则（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期，视图里的 retentionMs 是配置的值，旧视图没有时按它；
+ * 设置页按同一套校验（resolveRetentionMs、resolveHistoryRetention）写保留天数和历史保留的说明。
+ */
+export {
+  HISTORY_RETENTION_DEFAULTS, HISTORY_RETENTION_MODES, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionDays, type HistoryRetentionMode,
+} from '../retention.ts'
 
 /** 密钥遮盖（缺省与注入、视图同一套规则），浏览器半侧给对话卡里来自工具参数的文字用（带 severity: 'suspected'）。 */
 export { maskSecrets, maskSecretSurface, type MaskOptions } from '../secrets.ts'

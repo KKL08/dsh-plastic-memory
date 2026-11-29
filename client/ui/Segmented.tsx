@@ -106,10 +106,11 @@ export function SegmentedControl<Value extends string>({ id, value, options, onC
     if (root === null || !root.contains(document.activeElement)) return
     root.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus()
   }, [value])
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+  // 有选中项时从选中项算起；一项都没选时从按键所在的那一项（焦点）算起
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
     if (!isWalkKey(event.key)) return
     event.preventDefault()
-    const target = walk(options, selected, event.key)
+    const target = walk(options, selected >= 0 ? selected : index, event.key)
     if (target !== undefined && target.value !== value) onChange(target.value)
   }
   const indicator = { '--pm-segment-count': String(options.length), '--pm-segment-index': String(selected) } as CSSProperties
@@ -118,7 +119,7 @@ export function SegmentedControl<Value extends string>({ id, value, options, onC
   return (
     <div ref={list} role="tablist" aria-label={label} className="pm-segmented" style={indicator}>
       {selected >= 0 ? <span aria-hidden="true" className="pm-segmented-indicator" /> : null}
-      {options.map((option) => {
+      {options.map((option, index) => {
         const active = option.value === value
         return (
           <button
@@ -133,7 +134,7 @@ export function SegmentedControl<Value extends string>({ id, value, options, onC
             title={option.title}
             className="pm-segment"
             onClick={() => { if (!active) onChange(option.value) }}
-            onKeyDown={onKeyDown}
+            onKeyDown={event => { onKeyDown(event, index) }}
           >
             {option.label}
           </button>

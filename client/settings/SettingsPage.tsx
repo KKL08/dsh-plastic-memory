@@ -20,9 +20,10 @@ import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
 import { SettingsCard, SettingsForm, SettingsItem, SettingsSection, SettingsSwitchItem } from '../ui/Settings.tsx'
 import {
-  ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, EVIDENCE_LEVELS, OVERFLOW_MODES, PROMOTE_TARGETS, SEARCH_SOURCES,
-  SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes, governanceEnabled, isDialogueInUse,
-  parsePositiveInt, sceneChanges, stepDialogueBudget, type ConfigForm, type Migrations, type SettingsFields,
+  ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
+  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes,
+  governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, stepDialogueBudget,
+  type ConfigForm, type HistoryNumbers, type Migrations, type SettingsFields,
 } from './config.ts'
 import { Dialog, Stepper, Switch, TextField } from './controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
@@ -41,7 +42,7 @@ type Tab = (typeof TABS)[number]
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays'],
   how: ['budget', 'overflow', 'searchSource', 'memoryQuotes', 'dialogueBudget', 'queryExpansion', 'evidence'],
-  manage: ['sensitivity', 'promoteTarget', 'relatedRecheck'],
+  manage: ['sensitivity', 'promoteTarget', 'relatedRecheck', 'historyRetention'],
   look: ['accent'],
 }
 
@@ -98,11 +99,14 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
   const isMemoryOnly = f.searchSource === 'memory'
   const budgetInvalid = f.budget !== saved.budget && parsePositiveInt(f.budget) === undefined
   const sensitivity = SENSITIVITY_NUMBERS[f.sensitivity]
+  const rules = retentionRulesOf(snapshot.value)
   const dropped = droppedTypes(saved, f, draft.migrations)
   /** 确认框里改动列表下面的影响：不再新增哪几类、已开着的对话重新带入记忆。 */
   const effects = [
     ...(dropped.length > 0 ? [t('settings.scene.dropHint', { types: typeNames(t, dropped.map(n => typeLabel(t, n, { customTypes: saved.customTypes }))) })] : []),
     ...(USAGE_FIELDS.some(key => draft.changed.has(key)) ? [t('settings.usage.reloadNote')] : []),
+    // 换成会清掉版本的方式：清掉的找不回来，保存前说一句
+    ...(draft.changed.has('historyRetention') && (f.historyRetention === 'thinned' || f.historyRetention === 'recent') ? [t('settings.history.effect')] : []),
   ]
   const changes = draft.dirty ? changeLines(t, saved, f, draft.changed, draft.migrations, counts) : []
   const dirtyTabs = changes.length === 0
@@ -277,8 +281,18 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
         </SettingsSection>
         <SettingsSection title={t('settings.section.storage')} description={t('settings.section.storageDesc')}>
           <DialogueRecordsItem records={records} isInUse={isRecordsInUse} deleteId={`${id}-records-delete`} />
-          <SettingsItem label={t('settings.deleted.label')} hint={t('settings.deleted.hint')}>
+          <SettingsItem label={t('settings.deleted.label')} hint={t(rules.days === 1 ? 'settings.deleted.hint.one' : 'settings.deleted.hint', { days: rules.days })}>
             <button type="button" className="pm-link pm-settings-link" onClick={() => { onOpenMemoryPage({ view: 'deleted', scope: ALL_SCOPE }) }}>{t('settings.deleted.open')}</button>
+          </SettingsItem>
+          <SettingsItem label={t('settings.history.label')} hint={historyHintText(t, f.historyRetention, rules.history)}>
+            <SegmentedControl
+              id={`${id}-history`}
+              label={t('settings.history.label')}
+              value={f.historyRetention}
+              options={HISTORY_RETENTION_MODES.map(v => ({ value: v, label: t(`settings.history.${v}`) }))}
+              disabled={locked}
+              onChange={(historyRetention) => { edit({ historyRetention }) }}
+            />
           </SettingsItem>
           <SettingsItem label={t('settings.root.label')} hint={t('settings.root.hint')}>
             <MemoryRoot configured={configuredRoot(snapshot.value)} />
@@ -373,6 +387,22 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
 
 const onOff = (t: Translate, isOn: boolean) => t(isOn ? 'settings.on' : 'settings.off')
 
+/** 历史保留一项的说明：按草稿里选的方式写保留什么，会清掉版本的方式再补一句清掉的找不回来；数不能用、方式认不出时写这次不清理。 */
+function historyHintText(t: Translate, mode: string, numbers: HistoryNumbers): ReactNode {
+  const hint = historyHint(mode, numbers)
+  switch (hint.kind) {
+    case 'all': return t('settings.history.allHint')
+    case 'thinned': {
+      const lastDays = t(hint.keepAllDays === 1 ? 'settings.history.lastDays.one' : 'settings.history.lastDays', { n: hint.keepAllDays })
+      const everyDays = t(hint.thinEveryDays === 1 ? 'settings.history.everyDays.one' : 'settings.history.everyDays', { n: hint.thinEveryDays })
+      return <>{t('settings.history.thinnedHint', { lastDays, everyDays })}<br />{t('settings.history.cleared')}</>
+    }
+    case 'recent': return <>{t(hint.keepRecent === 1 ? 'settings.history.recentHint.one' : 'settings.history.recentHint', { keepRecent: hint.keepRecent })}<br />{t('settings.history.cleared')}</>
+    case 'unusable': return t('settings.history.unusable')
+    case 'unknown': return t('settings.history.unknown', { value: hint.value })
+  }
+}
+
 /** 其他原话的段数：「5 段」/「5 passages」。 */
 function passagesText(t: Translate, budget: number): string {
   const n = budget / DIALOGUE_BUDGET_STEP
@@ -420,6 +450,7 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   sensitivity: 'settings.sensitivity.label',
   promoteTarget: 'settings.target.label',
   relatedRecheck: 'settings.recheck.label',
+  historyRetention: 'settings.history.label',
   accent: 'settings.accent.label',
 }
 
@@ -436,8 +467,13 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, 'scenes' | '
     case 'memoryQuotes': return onOff(t, fields.memoryQuotes)
     case 'dialogueBudget': return passagesText(t, fields.dialogueBudget) + t('settings.dialogueBudget.tokens', { tokens: formatNumber(fields.dialogueBudget) })
     case 'queryExpansion': return onOff(t, fields.queryExpansion)
+    case 'historyRetention': return isHistoryMode(fields.historyRetention) ? t(`settings.history.${fields.historyRetention}`) : t('settings.history.unknownValue', { value: fields.historyRetention })
     case 'accent': return t(`settings.accent.${fields.accent}`)
   }
+}
+
+function isHistoryMode(value: string): value is (typeof HISTORY_RETENTION_MODES)[number] {
+  return (HISTORY_RETENTION_MODES as readonly string[]).includes(value)
 }
 
 /** 新增、修改、恢复默认、删除、恢复几段汇总（名字已转成界面上的叫法）。 */

@@ -410,8 +410,11 @@ All notable changes to this project are documented here. The format follows
   when the index cannot be read, the list falls back to types and says so.
 - A memory's link graph shows the topic it belongs to. Clicking the topic opens
   the links between memories in that topic and lists the ones not linked yet.
-
-### Changed
+- Memory version history no longer grows without limit. After upgrading,
+  versions older than 14 days are thinned automatically: the newest version
+  of each 7 days is kept, plus the first version and any version a decision
+  cites. Removed versions cannot be restored; choose Keep all under How to
+  manage > Storage (or set `history.retention: all`) to keep everything.
 - Recently deleted memories and undo snapshots are kept for `retention.days`
   (14 by default) instead of a fixed 14 days, and Settings, Recently deleted
   and tool results show the configured period. After lowering it, those older

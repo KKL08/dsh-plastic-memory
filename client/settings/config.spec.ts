@@ -5,7 +5,7 @@ import {
   forgetMigrations, isPresetEdited, isPresetTypeEdited, keepMigrations, memoryCountOf, nextSceneId, pendingNames, presetSceneTypes, presetTypeChanges,
   removeType, renameMigrations, renameType, restorePresetType, sceneChanges, sceneTypes, typePool, validateSceneDraft, validateTypeDraft,
   OVERFLOW_MODES, PROMOTE_TARGETS, toPluginConfig, type CustomType, type SettingsFields,
-  DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget,
+  DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf, historyHint,
 } from './config.ts'
 import { DEFAULT_SECTION } from './config-form.fake.ts'
 
@@ -408,5 +408,43 @@ describe('检索和体检的新设置项', () => {
     expect(isDialogueInUse(base({ searchSource: 'memory', memoryQuotes: false }))).toBe(false)
     expect(isDialogueInUse(base({ searchSource: 'memory', memoryQuotes: true }))).toBe(true)
     expect(isDialogueInUse(base({ searchSource: 'dialogue', memoryQuotes: false }))).toBe(true)
+  })
+})
+
+describe('存储里的保留设置', () => {
+  it('历史保留：旧配置没有 history.retention 时按缺省（定期精简）；写了三种之一照读；写了认不出的值原样保留（界面一项都不选）', () => {
+    expect(fieldsOf(DEFAULT_SECTION).historyRetention).toBe('thinned')
+    expect(fieldsOf({ history: { retention: 'recent' } }).historyRetention).toBe('recent')
+    expect(fieldsOf({ history: { retention: 'all' } }).historyRetention).toBe('all')
+    expect(fieldsOf({ history: { retention: 'forever' } }).historyRetention).toBe('forever')
+    expect(fieldsOf({ history: 'bad' }).historyRetention).toBe('thinned')
+  })
+
+  it('改了历史保留写 history.retention，别的 history 键不动；没改不写', () => {
+    const saved = base()
+    expect(buildOps(saved, { ...saved, historyRetention: 'recent' })).toEqual([{ op: 'set', path: ['history', 'retention'], value: 'recent' }])
+    expect(buildOps(saved, { ...saved })).toEqual([])
+    const unknown = base({ historyRetention: 'forever' })
+    expect(buildOps(unknown, { ...unknown, historyRetention: 'all' })).toEqual([{ op: 'set', path: ['history', 'retention'], value: 'all' }])
+  })
+
+  it('保留规则的数值只读：保留天数、全留期、间隔、版数按配置读，取不到按缺省；保留天数不能用时同服务端按 14 天', () => {
+    expect(retentionRulesOf(DEFAULT_SECTION)).toEqual({ days: 14, history: { keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 } })
+    expect(retentionRulesOf({ retention: { days: 30 }, history: { keepAllDays: 3, thinEveryDays: 1, keepRecent: 5 } }))
+      .toEqual({ days: 30, history: { keepAllDays: 3, thinEveryDays: 1, keepRecent: 5 } })
+    expect(retentionRulesOf({ retention: { days: 0 }, history: { keepAllDays: -1 } }))
+      .toEqual({ days: 14, history: { keepAllDays: -1, thinEveryDays: 7, keepRecent: 20 } })
+  })
+
+  it('历史保留的说明：三种模式各写各的，数值取配置；所选模式的数值不能用、或模式认不出时，写这次不清理', () => {
+    const rules = retentionRulesOf({ history: { keepAllDays: 3, thinEveryDays: 2, keepRecent: 5 } }).history
+    expect(historyHint('all', rules)).toEqual({ kind: 'all' })
+    expect(historyHint('thinned', rules)).toEqual({ kind: 'thinned', keepAllDays: 3, thinEveryDays: 2 })
+    expect(historyHint('recent', rules)).toEqual({ kind: 'recent', keepRecent: 5 })
+    expect(historyHint('recent', { ...rules, keepRecent: 2.5 })).toEqual({ kind: 'unusable' })
+    expect(historyHint('thinned', { ...rules, thinEveryDays: 0 })).toEqual({ kind: 'unusable' })
+    // 只看所选模式用得到的数：只留最近时全留期写坏了不算
+    expect(historyHint('recent', { ...rules, keepAllDays: 'x' })).toEqual({ kind: 'recent', keepRecent: 5 })
+    expect(historyHint('forever', rules)).toEqual({ kind: 'unknown', value: 'forever' })
   })
 })
