@@ -1,7 +1,12 @@
 import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
+import type { RootLock } from '../root-lock.ts'
 import type { DreamMarks, DreamsRecord, DreamsCheckup } from '../storage/schema.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { DREAMS_ALL_KEY, type UsageRun } from './dreams-gate.ts'
+import {
+  REVIEW_STAGED, currentMark, isFollowingDefault, isReviewSwitchOn, mergedConclusions, nextReviewEpoch, parseReviewEntry, prunedConclusions, resolveSessionReview,
+  type ReviewConclusion, type ReviewEpoch,
+} from './session-review.ts'
 
 /**
  * 记忆梦境的侧表读写：范围开关、每个范围的运行记录（含用户撤销过的梦境合并和矛盾处理的结论）、变化基线、用量。表由接线层注入（storage/sidecar.ts 的 dreams、dreamMarks）。
@@ -28,6 +33,30 @@ export interface DreamsState {
   /** 范围键 → 运行记录。 */
   records: Map<string, DreamsRecord>
   usageRuns: UsageRun[]
+  /** 范围键 → 单独设的回看补记开关（含 all 的默认值）。 */
+  reviewSettings?: Map<string, boolean>
+  /** 范围键 → 回看补记的开关代次（含 all 的）。 */
+  reviewEpochs?: Map<string, ReviewEpoch>
+  /** 默认开关（all 那条）的改动次数。 */
+  reviewSwitchRev?: number
+}
+
+/** 写开关的结果：written 写下了；unknown 开关表读不全，什么都没写（读不出的那条可能就是默认值或这个范围自己的设置）。 */
+export type SwitchWriteOutcome = 'written' | 'unknown'
+
+/**
+ * 推回看补记水位的结果：written 写下了；lost 记录里的没做完已不是这次运行；off 补记已不生效或换了开启期；
+ * unknown 开关表读不全；invalid 这个会话的条目被改坏了。
+ */
+export type ReviewMarkOutcome = 'written' | 'lost' | 'off' | 'unknown' | 'invalid'
+
+/**
+ * 这次运行开始了、还没停下：记录里没做完的就是它，停下的时刻还等于开始的时刻（stop 写下停止时会改掉它）。
+ * 范围认领是体检、整理、梦境共用的，「正在跑」还要加上范围此刻被认领；进程中途退出留下的没做完不会写停止，这时恰好在体检会被认成还在跑。
+ */
+export function isRunUnstopped(record: Pick<DreamsRecord, 'unfinished'> | undefined, runId: string): boolean {
+  const unfinished = record?.unfinished
+  return unfinished?.runId === runId && unfinished.stoppedAt === unfinished.startedAt
 }
 
 /** 变化基线的三种情形。unavailable：做完过，但基线读不出或对不上那次运行。 */
@@ -36,31 +65,101 @@ export type DreamsBaseline = { kind: 'none' } | { kind: 'unavailable' } | { kind
 export class DreamsStore {
   private readonly records: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>
   private readonly marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>
+  private readonly now: () => number
+  private readonly lock: Pick<RootLock, 'run'>
 
-  constructor(records: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>, marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>) {
+  /**
+   * now：开关由关变开时记下回看补记的开启时刻用。lock：侧表那把写锁（接线层注入；表自己的读改写也在它里面，段内再进不等待）：
+   * 开关写入（默认值连同各项目的代次）和推回看补记水位各在一段里做，推水位时读到的默认值和项目值是同一时刻的。不给时不加锁。
+   */
+  constructor(records: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>, marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>, now: () => number = () => Date.now(), lock: Pick<RootLock, 'run'> = { run: fn => fn() }) {
     this.records = records
     this.marks = marks
+    this.now = now
+    this.lock = lock
   }
 
   async read(): Promise<DreamsState> {
     const { entries, isComplete } = await this.records.listChecked()
     const settings = new Map<string, boolean>()
     const records = new Map<string, DreamsRecord>()
+    const reviewSettings = new Map<string, boolean>()
+    const reviewEpochs = new Map<string, ReviewEpoch>()
     let usageRuns: UsageRun[] = []
+    let reviewSwitchRev: number | undefined
     for (const [key, record] of entries) {
       if (key === DREAMS_USAGE_KEY) { usageRuns = record.runs ?? []; continue }
       if (record.enabled !== undefined) settings.set(key, record.enabled)
-      if (key !== DREAMS_ALL_KEY) records.set(key, record)
+      if (record.sessionReview?.enabled !== undefined) reviewSettings.set(key, record.sessionReview.enabled)
+      if (record.reviewEpoch !== undefined) reviewEpochs.set(key, record.reviewEpoch)
+      if (key === DREAMS_ALL_KEY) reviewSwitchRev = record.reviewSwitchRev
+      else records.set(key, record)
     }
-    return { isComplete, settings, records, usageRuns }
+    return { isComplete, settings, records, usageRuns, reviewSettings, reviewEpochs, ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}) }
   }
 
-  /** 写一个范围的开关（scope 给 'all' 是默认值）；follow 去掉单独设置。记录里的其他内容不动。 */
-  async setEnabled(scope: Scope | typeof DREAMS_ALL_KEY, value: boolean | 'follow'): Promise<void> {
-    const key = scope === DREAMS_ALL_KEY ? DREAMS_ALL_KEY : scopeKey(scope)
-    await this.records.update(key, (cur) => {
-      const { enabled: _enabled, ...rest } = cur ?? { id: key }
+  /** 写一个范围的开关（scope 给 'all' 是默认值）；follow 去掉单独设置。记录里的其他内容不动，回看补记的开关代次跟着有效值走。 */
+  async setEnabled(scope: Scope | typeof DREAMS_ALL_KEY, value: boolean | 'follow'): Promise<SwitchWriteOutcome> {
+    return this.writeSwitch(scope === DREAMS_ALL_KEY ? DREAMS_ALL_KEY : scopeKey(scope), (cur) => {
+      const { enabled: _enabled, ...rest } = cur
       return value === 'follow' ? rest : { ...rest, enabled: value }
+    })
+  }
+
+  /**
+   * 写一个范围的回看补记开关（scope 给 'all' 是默认值）；follow 去掉单独设置。补记只在梦境开关也开着时生效。
+   * 有效值由关变开时开关代次加一、开启时刻记这一刻（见 governance/session-review.ts nextReviewEpoch）。
+   */
+  async setSessionReview(scope: Scope | typeof DREAMS_ALL_KEY, value: boolean | 'follow'): Promise<SwitchWriteOutcome> {
+    return this.writeSwitch(scope === DREAMS_ALL_KEY ? DREAMS_ALL_KEY : scopeKey(scope), (cur) => {
+      const { sessionReview: _review, ...rest } = cur
+      return value === 'follow' ? rest : { ...rest, sessionReview: { enabled: value } }
+    })
+  }
+
+  /**
+   * 改一条记录上的开关，并让回看补记的开关代次跟着两个开关合起来的有效值走（在写锁的一段里做）。改的是项目：按改前改后的有效值推进
+   * 它自己的代次（没有自己的代次时从 all 的接着算）。改的是 all：先在 all 那条上推进它的代次、开关值有变时改动次数（reviewSwitchRev）加一，
+   * 这一次写下就是原子的；再逐条推进有自己的开关或代次的项目（没有这些的项目直接用 all 的代次，不用动）。有效值一直关、又没有自己的代次时不写代次。
+   * 项目的代次记着对齐到的改动次数（allRev）：后面逐条推进写到一半失败时，没跟上的项目对不上，生效判定按没生效（见 resolveSessionReview）；
+   * 下一次开关写入（含重试）对齐它时按改前是关算，开着就开新的开启期，不把中间可能关着的那段读进来（见 withEpoch）。
+   * 开关表读不全时什么都不写、回 unknown：读不出的默认值会被当成没有，项目就会接上默认值的旧开启期，把关着那段的消息读进来。
+   * 核对和写入在同一段里，段内别的开关写入插不进来。
+   */
+  private async writeSwitch(key: string, change: (cur: DreamsRecord) => DreamsRecord): Promise<SwitchWriteOutcome> {
+    return this.lock.run(async () => {
+      if (!(await this.records.listChecked()).isComplete) return 'unknown'
+      const now = this.now()
+      const allBefore = await this.records.get(DREAMS_ALL_KEY)
+      if (key !== DREAMS_ALL_KEY) {
+        const rev = allBefore?.reviewSwitchRev ?? 0
+        await this.records.update(key, (cur) => {
+          const before = cur ?? { id: key }
+          const next = change(before)
+          return withEpoch(next, allBefore?.reviewEpoch, isAligned(before, rev) && isReviewSwitchOn(before, allBefore), isReviewSwitchOn(next, allBefore), now, rev)
+        })
+        return 'written'
+      }
+      let allAfter: DreamsRecord | undefined
+      await this.records.update(DREAMS_ALL_KEY, (cur) => {
+        const before = cur ?? { id: DREAMS_ALL_KEY }
+        const next = change(before)
+        const isChanged = before.enabled !== next.enabled || before.sessionReview?.enabled !== next.sessionReview?.enabled
+        const counted = isChanged ? { ...next, reviewSwitchRev: (before.reviewSwitchRev ?? 0) + 1 } : next
+        allAfter = withEpoch(counted, undefined, isReviewSwitchOn(before, undefined), isReviewSwitchOn(next, undefined), now)
+        return allAfter
+      })
+      const revBefore = allBefore?.reviewSwitchRev ?? 0
+      const revAfter = allAfter?.reviewSwitchRev ?? 0
+      const { entries } = await this.records.listChecked()
+      for (const [k, rec] of entries) {
+        if (k === DREAMS_ALL_KEY || k === DREAMS_USAGE_KEY) continue
+        if (rec.enabled === undefined && rec.sessionReview?.enabled === undefined && rec.reviewEpoch === undefined) continue
+        await this.records.update(k, cur => (cur === undefined
+          ? undefined
+          : withEpoch(cur, allBefore?.reviewEpoch, isAligned(cur, revBefore) && isReviewSwitchOn(cur, allBefore), isReviewSwitchOn(cur, allAfter), now, revAfter)))
+      }
+      return 'written'
     })
   }
 
@@ -152,6 +251,85 @@ export class DreamsStore {
     })
   }
 
+  /**
+   * 记下回看补记的结论身份（交给用户的在稿记进批次条目之后记；自动写的在写之前先存成 staged，见 commitReviewConclusion）。
+   * 按 mergedConclusions 并进已有的：先存下的可以换成交给用户；这个会话的条目被改坏了不记（那个会话已停止回看）。不核对运行 id。
+   */
+  async addReviewConclusions(scopeKeyOf: string, sessionId: string, conclusions: readonly ReviewConclusion[]): Promise<void> {
+    await this.records.update(scopeKeyOf, (cur) => {
+      const parsed = parseReviewEntry(cur?.reviewSessions?.[sessionId])
+      if (parsed.kind === 'invalid') return undefined
+      const entry = parsed.kind === 'ok' ? parsed.entry : { conclusions: [] }
+      const merged = mergedConclusions(entry.conclusions, conclusions)
+      if (merged === undefined) return undefined
+      return { ...(cur ?? { id: scopeKeyOf }), reviewSessions: { ...cur?.reviewSessions, [sessionId]: { ...entry, conclusions: merged } } }
+    })
+  }
+
+  /**
+   * 自动写成之后（提交后步骤）把先存下的结论身份改成 committed、记上写下的那条：正文用写之前存下的结论原文，不从写下的记忆反推
+   * （补证时那是目标的正文）。同键同代次已是别的状态的不动；先存下的那条不在（手改、条目坏了之外的情形）时补记一条只带键的。
+   * 这个会话的条目被改坏了不记。不核对运行 id：提交后步骤可能由别的进程补做。
+   */
+  async commitReviewConclusion(scopeKeyOf: string, sessionId: string, conclusion: Omit<ReviewConclusion, 'text'>): Promise<void> {
+    await this.records.update(scopeKeyOf, (cur) => {
+      const parsed = parseReviewEntry(cur?.reviewSessions?.[sessionId])
+      if (parsed.kind === 'invalid') return undefined
+      const entry = parsed.kind === 'ok' ? parsed.entry : { conclusions: [] }
+      const same = entry.conclusions.find(c => c.key === conclusion.key && c.gen === conclusion.gen)
+      if (same !== undefined && same.state !== REVIEW_STAGED) return undefined
+      const conclusions = same === undefined
+        ? [...entry.conclusions, { ...conclusion, text: '' }]
+        : entry.conclusions.map(c => (c === same ? { ...conclusion, text: same.text } : c))
+      return { ...(cur ?? { id: scopeKeyOf }), reviewSessions: { ...cur?.reviewSessions, [sessionId]: { ...entry, conclusions } } }
+    })
+  }
+
+  /**
+   * 推一个会话的回看补记水位。在写锁的一段里先按整张开关表重新判生效（resolveSessionReview，和开关写入互斥），再在一次读改写里核对：
+   * 记录里的没做完仍是这次运行（runId）、补记仍生效且仍是 gen 那个开启期。mark 为 undefined 时水位不动，只记处理时刻。
+   * round 是这次处理所在的那一轮（续跑标记的轮次），记在条目上。写下时去掉别的代次的、水位已越过的结论身份。
+   */
+  async commitReviewMark(scope: Scope, runId: string, gen: number, sessionId: string, mark: { seq: number; time: number } | undefined, at: number, round?: string): Promise<ReviewMarkOutcome> {
+    return this.lock.run(async () => {
+      const state = await this.read()
+      const review = resolveSessionReview(state, scope)
+      if (!review.isOn && review.isUnknown === true) return 'unknown'
+      if (state.records.get(scopeKey(scope))?.unfinished?.runId !== runId) return 'lost'
+      if (!review.isOn || review.gen !== gen) return 'off'
+      return this.writeReviewMark(scope, runId, gen, sessionId, mark, at, round)
+    })
+  }
+
+  /** 推水位的那次读改写（在 commitReviewMark 的那一段里）：仍核对运行 id，条目坏了不写。 */
+  private async writeReviewMark(scope: Scope, runId: string, gen: number, sessionId: string, mark: { seq: number; time: number } | undefined, at: number, round: string | undefined): Promise<ReviewMarkOutcome> {
+    let outcome: ReviewMarkOutcome = 'lost'
+    await this.records.update(scopeKey(scope), (cur) => {
+      if (cur?.unfinished?.runId !== runId) return undefined
+      const parsed = parseReviewEntry(cur.reviewSessions?.[sessionId])
+      if (parsed.kind === 'invalid') {
+        outcome = 'invalid'
+        return undefined
+      }
+      const entry = parsed.kind === 'ok' ? parsed.entry : { conclusions: [] }
+      const next = mark === undefined ? currentMark(entry, gen) : { ...mark, gen }
+      const conclusions = next === undefined ? entry.conclusions.filter(c => c.gen === gen) : prunedConclusions(entry.conclusions, next, gen)
+      outcome = 'written'
+      const entryNext = { ...(next !== undefined ? { mark: next } : {}), conclusions, reviewedAt: at, ...(round !== undefined ? { round } : {}) }
+      return { ...cur, reviewSessions: { ...cur.reviewSessions, [sessionId]: entryNext } }
+    })
+    return outcome
+  }
+
+  /** 记下或清掉回看补记「没处理完」的续跑标记（pending 为 undefined 是清掉；round 是这一轮的标识）。核对运行 id。 */
+  async noteReviewPending(scope: Scope, runId: string, pending: { at: number; round: string } | undefined): Promise<boolean> {
+    return this.records.update(scopeKey(scope), (cur) => {
+      if (cur?.unfinished?.runId !== runId) return undefined
+      const { reviewPending: _pending, ...rest } = cur
+      return pending === undefined ? rest : { ...rest, reviewPending: pending }
+    })
+  }
+
   /** 这次运行又用了这么多：累加到它那一行，顺手丢掉七天前的。 */
   async addUsage(runId: string, at: number, tokens: number): Promise<void> {
     if (!(tokens > 0)) return
@@ -162,6 +340,27 @@ export class DreamsStore {
       return { id: DREAMS_USAGE_KEY, runs: next }
     })
   }
+}
+
+/**
+ * 开关改动之后的记录：按改前改后的有效值推进开关代次（自己没有时从 fallback 接着算）。有效值一直关、又没有自己的代次时原样返回。
+ * 改前算开要开关和代次都记着开：代次记着关、或没对齐默认开关（调用方把 wasSwitchOn 给成假）时按关算，这次由关变开就开新的开启期。
+ * allRev 给了就记进代次（项目的）：写下之后它对齐到这个改动次数。
+ */
+function withEpoch(next: DreamsRecord, fallback: ReviewEpoch | undefined, wasSwitchOn: boolean, isOn: boolean, now: number, allRev?: number): DreamsRecord {
+  const previous = next.reviewEpoch ?? fallback
+  const wasOn = wasSwitchOn && previous?.isOn === true
+  if (!wasOn && !isOn && next.reviewEpoch === undefined) return next
+  const epoch = nextReviewEpoch(previous, wasOn, isOn, now)
+  return { ...next, reviewEpoch: allRev === undefined ? epoch : { ...epoch, allRev } }
+}
+
+/**
+ * 项目的代次对齐到默认开关这一刻的改动次数：没有开关跟随默认（不受默认开关影响）、没有自己的代次（直接用 all 的）都算对齐；
+ * 自己的代次没记 allRev（旧记录）按没对齐。
+ */
+function isAligned(record: DreamsRecord, rev: number): boolean {
+  return !isFollowingDefault(record) || record.reviewEpoch === undefined || record.reviewEpoch.allRev === rev
 }
 
 /** 失败与中断保留前一次体检成功的时刻。 */

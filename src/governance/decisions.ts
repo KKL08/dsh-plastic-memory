@@ -6,7 +6,7 @@ import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel } from '../contract-codes.ts'
 import {
   PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, kindOf, snapshotIdFor, verdictLoser, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
-  type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport,
+  type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
 } from './schema.ts'
 import { isUndoExpired } from './undo-rules.ts'
 import { RETENTION_MS } from '../retention.ts'
@@ -915,6 +915,53 @@ export class PendingDecisionsStore {
     return true
   }
 
+  /**
+   * 追加一段回看补记报告（一个会话处理完记一次，推完水位再记一次推到哪）：会话结果按会话 id 认，已有的换成这次的、没有的接在后面；
+   * 补记的条目按 id（结论身份）去重，已有的不再记。条目已不在、不是 brewing-dreams-run 返回 false。在写入段里调用。
+   */
+  async appendReviewReport(id: string, segment: Pick<SessionReviewReport, 'sessions' | 'items' | 'unavailable'>): Promise<boolean> {
+    const entry = await this.table.get(id)
+    if (entry === undefined || entry.kind !== 'brewing-dreams-run') return false
+    const current = entry.sessionReview ?? { sessions: [], items: [] }
+    const items = segment.items.filter(item => !current.items.some(x => x.id === item.id))
+    const sessions = [...current.sessions.filter(row => !segment.sessions.some(s => s.sessionId === row.sessionId)), ...segment.sessions]
+    await this.table.put(id, {
+      ...entry,
+      sessionReview: { ...current, ...(segment.unavailable !== undefined ? { unavailable: segment.unavailable } : {}), sessions, items: [...current.items, ...items] },
+    })
+    return true
+  }
+
+  /**
+   * 交给用户的一份稿采纳了（采纳写入提交之后的一步，同一个操作日志行）：状态改成 adopted，记上回执 op 和那条记忆。
+   * 条目或稿已不在、稿已不是 open 时什么都不做。在写入段里调用。
+   */
+  async markReviewDraftAdopted(id: string, itemId: string, receiptOp: string, memoryId: string): Promise<void> {
+    const entry = await this.table.get(id)
+    const item = entry?.sessionReview?.items.find(x => x.id === itemId)
+    if (entry?.sessionReview === undefined || item?.draftState !== 'open') return
+    const items = entry.sessionReview.items.map(x => (x.id === itemId ? { ...x, draftState: 'adopted', receiptOp, memoryId } : x))
+    await this.table.put(id, { ...entry, sessionReview: { ...entry.sessionReview, items } })
+  }
+
+  /** 忽略交给用户的一份稿：只改稿的状态。稿不在为 gone，已不是 open 为 stale。在写入段里调用。 */
+  async dismissReviewDraft(id: string, itemId: string): Promise<'dismissed' | 'stale' | 'gone'> {
+    const entry = await this.table.get(id)
+    const item = entry?.sessionReview?.items.find(x => x.id === itemId)
+    if (entry?.sessionReview === undefined || item?.draft === undefined) return 'gone'
+    if (item.draftState !== 'open') return 'stale'
+    const items = entry.sessionReview.items.map(x => (x.id === itemId ? { ...x, draftState: 'dismissed' } : x))
+    await this.table.put(id, { ...entry, sessionReview: { ...entry.sessionReview, items } })
+    return 'dismissed'
+  }
+
+  /** 整批撤销之后：回看补记报告和稿留着，标上撤销的时刻。没有报告时什么都不做。在写入段里调用。 */
+  async markReviewUndone(id: string, at: number): Promise<void> {
+    const entry = await this.table.get(id)
+    if (entry?.sessionReview === undefined) return
+    await this.table.put(id, { ...entry, sessionReview: { ...entry.sessionReview, undoneAt: at } })
+  }
+
   /** 一条回执对应的操作撤掉了：拿掉这条回执。在写入段里调用。 */
   async dropIndexReceipt(id: string, op: string): Promise<void> {
     const entry = await this.table.get(id)
@@ -1026,7 +1073,7 @@ export class PendingDecisionsStore {
   async removeEmptyRun(id: string, hasPendingChanges: () => boolean = () => false): Promise<void> {
     const entry = await this.table.get(id)
     if (entry?.settled === undefined || entry.changes === undefined || entry.changes.length > 0 || (entry.openGroups?.length ?? 0) > 0) return
-    if ((entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0 || entry.drillDown !== undefined || hasPendingChanges()) return
+    if ((entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0 || entry.drillDown !== undefined || entry.sessionReview !== undefined || hasPendingChanges()) return
     await this.table.delete(id)
   }
 
@@ -1049,7 +1096,7 @@ export class PendingDecisionsStore {
     if (hasPendingChanges()) throw new RunReceiptsPending(id)
     const { changes } = stored
     const entry = stored.indexRun === undefined ? stored : { ...stored, indexRun: { receipts: stored.indexRun.receipts.filter(r => r.isConfirmed === true || isPending(r.op)) } }
-    if (changes.length === 0 && ((entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0 || entry.drillDown !== undefined)) {
+    if (changes.length === 0 && ((entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0 || entry.drillDown !== undefined || entry.sessionReview !== undefined)) {
       const done: PendingDecision = { ...entry, receipts: [], ...(input.summary !== undefined ? { summary: input.summary } : {}) }
       await this.table.put(id, done)
       return done

@@ -357,7 +357,15 @@ function isLinkDeltaCrossed(links: NonNullable<ChangeOp['links']>): boolean {
 }
 
 /** 新建的那条在回执里记摘要的字段：撤销时凭它们判断还是不是这次写下的样子。 */
-export const CREATE_RECEIPT_FIELDS = ['name', 'summary', 'content', 'tags'] as const satisfies readonly ReceiptField[]
+export const CREATE_RECEIPT_FIELDS = ['name', 'summary', 'content', 'tags', 'factTime'] as const satisfies readonly ReceiptField[]
+
+/**
+ * 这种操作占不占记忆梦境一次运行的改动量（准入、执行结果、回执同步三处共用）：改动量保护的是已有的记忆，新建不占；
+ * 之后对新建的那条的修改照常占。
+ */
+export function occupiesQuota(kind: string): boolean {
+  return kind !== 'create'
+}
 
 /**
  * 新建的那条（拆分）：内容是稿里的，类型、作用域、出处清单、置信度、事实时间、有效期、待确认身份、注入档位从 from 继承；
@@ -453,7 +461,8 @@ export function revertBlock(receipt: ChangeReceipt, current: MemoryRecord | unde
     return receipt.snapshotId !== undefined && before === undefined ? 'expired' : undefined
   }
   if (receipt.fields.some(field => fieldDigest(current, field as ReceiptField) !== receipt.after[field])) return 'field-changed'
-  if (receipt.kind === 'create') return undefined
+  // 新建的撤销是删掉整条：之后被补证过（出处清单变了）、改过内容（哪怕改回原样）的都不撤，那些改动不是这次写下的
+  if (receipt.kind === 'create') return trailDigest(current) !== receipt.trail ? 'corroborated' : current.lastChange !== undefined ? 'overwritten' : undefined
   if (receipt.isContent && current.lastChange?.op !== receipt.op) return 'overwritten'
   const touchesTrail = receipt.isContent || receipt.kind === 'corroborate'
   if (touchesTrail && trailDigest(current) !== receipt.trail) return 'corroborated'

@@ -164,9 +164,16 @@ export class DreamsScheduler {
     if (!dreamsGate({ ...base, now: run.now() }).pass) return false
     // 读记忆数变化。读不全时不知道变了多少：交给运行，它在读基线那一步按出错收（记进结果、按出错的间隔重试）
     const changes = await countDreamChanges({ store: this.deps.store, dreams: run.dreams }, scope, record?.completed?.runId)
-    if (!dreamsGate({ ...base, now: run.now(), changes }).pass) return false
+    let unreviewed: number | undefined
+    const byChanges = dreamsGate({ ...base, now: run.now(), changes })
+    if (!byChanges.pass) {
+      // 只有变化不够数时才数未回看的用户消息（要读会话日志）
+      if (byChanges.reason !== 'no-changes') return false
+      unreviewed = await run.countUnreviewed?.(scope, state)
+      if (unreviewed === undefined || !dreamsGate({ ...base, now: run.now(), changes, unreviewedMessages: unreviewed }).pass) return false
+    }
     const now = run.now()
-    return dreamsGate({ ...base, now, changes, isIdle: isIdle(await this.deps.board.view(), scope, base.config.idleMinutes * MINUTE_MS, now) }).pass
+    return dreamsGate({ ...base, now, changes, ...(unreviewed !== undefined ? { unreviewedMessages: unreviewed } : {}), isIdle: isIdle(await this.deps.board.view(), scope, base.config.idleMinutes * MINUTE_MS, now) }).pass
   }
 
   private async runOne(scope: Scope, opts: { by: 'auto' | 'manual'; yieldOnlyToNew?: boolean }): Promise<DreamsRunResult> {

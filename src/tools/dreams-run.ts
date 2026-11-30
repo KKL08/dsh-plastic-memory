@@ -1,20 +1,20 @@
 import type { DreamsCheckup } from '../storage/schema.ts'
-import type { MemoryRecord } from '../record-schema.ts'
+import { memoryRecordSchema, type MemoryRecord } from '../record-schema.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { ScopeReadResult } from '../storage/table.ts'
 import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
 import { applyChangeset, hasPendingReceipts, isOnDisk, settleOpenGroups, type ApplyOptions, type ApplyResult, type ChangesetDeps, type OpOutcome } from './changeset.ts'
-import { copyKey, scanFingerprint, scopeKeyOf, type ChangeOp, type OpBasis } from '../governance/changeset.ts'
+import { CREATE_RECEIPT_FIELDS, copyKey, occupiesQuota, scanFingerprint, scopeKeyOf, type ChangeOp, type OpBasis } from '../governance/changeset.ts'
 import type { PlanWrite } from '../governance/decisions.ts'
-import type { DreamsResult } from '../governance/schema.ts'
-import { INDEX_RECEIPT_STEP, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
-import type { IndexOpOutcome } from '../storage/table.ts'
+import type { DreamsResult, SessionReviewReport } from '../governance/schema.ts'
+import { CHANGE_RECEIPT_STEP, INDEX_RECEIPT_STEP, changeReceiptStep, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
+import { newWriteOp, type IndexOpOutcome, type OpStep } from '../storage/table.ts'
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
 import type { ResolvedLlm } from '../governance/background-llm.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import { changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsEnabled, type DreamsConfig } from '../governance/dreams-gate.ts'
-import type { DreamsLastResult, DreamsStore } from '../governance/dreams-records.ts'
+import type { DreamsLastResult, DreamsState, DreamsStore } from '../governance/dreams-records.ts'
 import { ACTIVITY_REREAD_MS, isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
 import { locateCopy } from './workspace-gate.ts'
 import { drillReportOf, isDrillLogEmpty, newDrillLog, type DrillLog } from '../governance/drill-down.ts'
@@ -40,6 +40,14 @@ export class DreamsModelUnavailable extends Error {
   constructor() {
     super('没有可用的模型')
     this.name = 'DreamsModelUnavailable'
+  }
+}
+
+/** 记录里的没做完已不是这次运行（认领过期后别的进程接手、开始了新的一次）：这次按认领被接手收，不再写任何记录。 */
+export class DreamsRunTakenOver extends Error {
+  constructor() {
+    super('这次运行已被别的进程接手')
+    this.name = 'DreamsRunTakenOver'
   }
 }
 
@@ -108,10 +116,20 @@ export interface DreamsStepContext {
    */
   notDone(reason: string): void
   /**
+   * 这一步有没处理完的（模型回复读不出、读不全）：这一步的状态留 not-run，跳过清单记一条（kind 'step'），其余步骤照常做，
+   * 整次运行按出错收（连续出错次数加一、按退避重试）。
+   */
+  fail(reason: string): void
+  /**
    * 把一对直接处理掉的矛盾记到这次运行的批次条目上（梦境报告读它；重要的排在前面，见 PendingDecisionsStore.appendDreamsResult）。
    * 和 apply 一样占住条目写，写在 store.writeSection 里（和回执的补记、撤销整批互斥）；条目中途被撤销、移出账本了抛 DreamsEntryGone。
    */
   recordResult(result: DreamsResult): Promise<void>
+  /**
+   * 追加一段回看补记报告到这次运行的批次条目上（见 PendingDecisionsStore.appendReviewReport）；条目还没有时建一条。
+   * 同 recordResult 占住条目、写在写入段里；条目中途被撤销了抛 DreamsEntryGone。
+   */
+  recordReview(segment: Pick<SessionReviewReport, 'sessions' | 'items' | 'unavailable'>): Promise<void>
   /**
    * 这次运行的下钻账：各步共用一份（名额、试过的锚、读过的存档会话、读不到的锚、补上的、交给用户的）。
    * 运行收尾（记结果）时不为空就记进批次条目的下钻报告（drillReportOf），批次条目还没有时建一条；记不上时这次按出错收，下次运行重做。
@@ -125,6 +143,14 @@ export interface DreamsStepContext {
    * 条目中途被撤销了抛 DreamsEntryGone；写版本文件出错原样抛出（回执留着，撤销时找不到那一版照样拿掉回执）。
    */
   recoverVersion(input: RecoverVersionInput): Promise<RecoverVersionOutcome>
+  /**
+   * 后台新建一条记忆（回看补记用；变更集的新建要从已有的一条继承，用不了）。先查要不要停，再占住批次条目、进写入段：
+   * recheck（调用方的写前复核，返回不写的原因）→ 记录过 memoryRecordSchema → 不含密钥（hasSecret，两级都算）→ store.create，
+   * 提交后的步骤是新建回执（记到这次运行的条目上，撤销是软删这一条）加 afterCommit 给的 → finishOp。receiptOp 是这次写入的操作 id（回执的 op）。写方法抛错时按提交标记认落没落盘，
+   * 落了的同样留给下次运行，错误原样抛出。写成的这条留给下次运行（holdForNextRun）。不占改动量。
+   * 跳过的（stopped 除外）记进跳过清单（kind create，target 是记忆 id）。条目中途被撤销了抛 DreamsEntryGone。
+   */
+  create(input: CreateInput): Promise<CreateOutcome>
   /** 这次运行用的模型（一次运行只解析一次）。拿不到抛 DreamsModelUnavailable。 */
   llm(): Promise<SemanticLlm>
   /** 一次模型调用用了这么多 token：立刻记进七天用量。 */
@@ -140,6 +166,16 @@ export interface RecoverVersionInput {
   /** 拿锁内重读到的这一份和定好的版本标识拼出要写的版本（下钻用 recoveredVersion）；写入清单里带着 op。 */
   build: (current: MemoryRecord, versionId: string) => HistoryVersion
 }
+
+/** 后台新建要的：拼好的记录（id 定好）、写入段里的复核、提交后接在回执后面的步骤。 */
+export interface CreateInput {
+  record: MemoryRecord
+  recheck: () => Promise<string | undefined>
+  afterCommit: () => readonly OpStep[]
+}
+
+/** created：写下了，receiptOp 是这次写入的操作 id（回执的 op，单撤按它认）；skipped：没写，reason 是 stopped、invalid、has-secret 或复核给的原因。 */
+export type CreateOutcome = { kind: 'created'; memoryId: string; receiptOp: string } | { kind: 'skipped'; reason: string }
 
 /** applied：写下了，versionId 是版本标识；skipped：没写，原因见 DreamsStepContext.recoverVersion。 */
 export type RecoverVersionOutcome =
@@ -184,6 +220,11 @@ export interface DreamsRunDeps extends ChangesetDeps {
   /** 治理的总开关。 */
   isGovernanceEnabled: () => boolean
   plan: readonly DreamsStep[]
+  /**
+   * 回看补记的未回看用户消息数（认领后复查和调度预查用，见 tools/dreams-review.ts countUnreviewed）；不生效、读不了时为 0。
+   * 不给：没接回看补记，门槛不看这一项。
+   */
+  countUnreviewed?: (scope: Scope, state: DreamsState) => Promise<number>
   interval: (callback: () => void, delayMs: number) => () => void
   now: () => number
   newRunId: () => string
@@ -245,7 +286,16 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     const gate = { config: deps.config(), record, usageRuns: state.usageRuns, isManual }
     if (!dreamsGate({ ...gate, now: deps.now() }).pass) return { kind: 'not-due', ...NOTHING }
     // 自动的再数一遍变化：调度预查之后、认领到之前，前台可能删改过，或别的进程刚做完
-    if (!isManual && !dreamsGate({ ...gate, now: deps.now(), changes: await countDreamChanges(deps, scope, record?.completed?.runId) }).pass) return { kind: 'not-due', ...NOTHING }
+    if (!isManual) {
+      const changes = await countDreamChanges(deps, scope, record?.completed?.runId)
+      // 变化不够数才数未回看的消息（要读会话日志，比数变化贵）
+      const byChanges = dreamsGate({ ...gate, now: deps.now(), changes })
+      if (!byChanges.pass) {
+        if (byChanges.reason !== 'no-changes') return { kind: 'not-due', ...NOTHING }
+        const unreviewed = await deps.countUnreviewed?.(scope, state)
+        if (unreviewed === undefined || !dreamsGate({ ...gate, now: deps.now(), changes, unreviewedMessages: unreviewed }).pass) return { kind: 'not-due', ...NOTHING }
+      }
+    }
     // 认领在这期间被接手、被取消：不记开始（那会盖掉接手那次的记录）
     if (isLost || opts.signal?.aborted === true) return { kind: 'lost', ...NOTHING }
 
@@ -297,6 +347,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     const unprocessed = new Set<string>()
     const held = new Set<string>()
     const drillLog = newDrillLog()
+    let createSeq = 0
     // 上一次做完时的基线和这次开始时读到的：判断哪条变了
     let previousMarks: Record<string, string> | undefined
     let initialMarks: Record<string, string> = {}
@@ -309,8 +360,9 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       skippedTotal++
       if (skipped.length < DREAMS_SKIPPED_MAX) skipped.push({ step: stepName, kind, target, reason })
     }
-    // 当前这一步声明过没做完（notDone）
+    // 当前这一步声明过没做完（notDone、fail）；有步骤 fail 过：整次运行按出错收
     let isStepNotDone = false
+    let hasFailedStep = false
     /** 占住这次运行的条目做 fn：头一次用时建条目，之后条目不在了（被撤销）抛 DreamsEntryGone。 */
     const withEntry = async <T>(fn: (id: string) => Promise<T>): Promise<T> => {
       // 占住条目：别的进程收尾半个组时占不到就不碰它
@@ -337,7 +389,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       if (entryId === undefined) return
       try {
         const entry = (await deps.decisions.listSettled()).find(d => d.id === entryId)
-        for (const receipt of entry?.changes ?? []) used.add(copyKey(receipt))
+        for (const receipt of entry?.changes ?? []) if (occupiesQuota(receipt.kind)) used.add(copyKey(receipt))
       } catch (err) {
         log.warn('[plastic-memory] 记忆梦境读不出批次条目，已用名额按这次记下的算', err)
       }
@@ -361,8 +413,8 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         const byId = new Map(ops.map(op => [op.id, op]))
         // 按操作的先后占改动量：做到这一项（这一组）时已做成的加上它要改的放得下才做
         const admit = (unit: readonly ChangeOp[], done: readonly OpOutcome[]) => {
-          const taken = new Set([...used, ...done.flatMap(o => { const op = byId.get(o.opId); return op === undefined ? [] : [copyKey(op)] })])
-          return fits(unit.map(op => copyKey(op)), taken)
+          const taken = new Set([...used, ...done.flatMap(o => { const op = byId.get(o.opId); return op === undefined || !occupiesQuota(op.kind) ? [] : [copyKey(op)] })])
+          return fits(unit.filter(op => occupiesQuota(op.kind)).map(op => copyKey(op)), taken)
         }
         let applied: ApplyResult
         try {
@@ -379,7 +431,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
           if (outcome.kind === 'skipped' && outcome.reason !== 'no-change' && outcome.reason !== 'stopped') noteSkipped(op.kind, op.memoryId, outcome.reason)
           // 写下了、没撤回的（含组撤回出错留在盘上的）照样占名额
           if (outcome.kind !== 'applied' || !isOnDisk(outcome, groups, ops)) continue
-          used.add(copyKey(op))
+          if (occupiesQuota(op.kind)) used.add(copyKey(op))
           writes.push(writeOf(outcome))
           remark(outcome.written)
         }
@@ -419,8 +471,17 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         isStepNotDone = true
         noteSkipped('step', stepName, reason)
       },
+      fail(reason) {
+        isStepNotDone = true
+        hasFailedStep = true
+        noteSkipped('step', stepName, reason)
+      },
       async recordResult(result) {
         const recorded = await withEntry(id => deps.store.writeSection(() => deps.decisions.appendDreamsResult(id, result)))
+        if (!recorded) throw new DreamsEntryGone()
+      },
+      async recordReview(segment) {
+        const recorded = await withEntry(id => deps.store.writeSection(() => deps.decisions.appendReviewReport(id, segment)))
         if (!recorded) throw new DreamsEntryGone()
       },
       drillLog,
@@ -443,6 +504,31 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
           return { kind: 'applied', versionId }
         }))
         if (outcome.kind === 'skipped' && outcome.reason !== 'stopped') noteSkipped('recover-version', input.basis.memoryId, outcome.reason)
+        return outcome
+      },
+      async create(input) {
+        if (shouldStop()) return { kind: 'skipped', reason: 'stopped' }
+        if (!deps.store.hasStep(CHANGE_RECEIPT_STEP)) deps.store.registerSteps(ledgerSteps(deps.decisions, deps.log))
+        const record = input.record
+        const receiptId = `${runId}:create:${++createSeq}`
+        const outcome = await withEntry(id => deps.store.writeSection(async (): Promise<CreateOutcome> => {
+          const reason = await input.recheck()
+          if (reason !== undefined) return { kind: 'skipped', reason }
+          if (!memoryRecordSchema.safeParse(record).success) return { kind: 'skipped', reason: 'invalid' }
+          if (hasSecret(record)) return { kind: 'skipped', reason: 'has-secret' }
+          const op = newWriteOp({ initiator: DREAMS_INITIATOR, steps: [changeReceiptStep({ entryId: id, opId: receiptId, opKind: 'create', fields: [...CREATE_RECEIPT_FIELDS] }), ...input.afterCommit()] })
+          try {
+            await deps.store.create(record, op)
+          } catch (err) {
+            // 不知道落没落盘：提交标记是这次的就是写下了，留给下次运行（回执和身份由操作日志补做）
+            if ((await deps.store.locateWrittenBy(record.id, scope, op).catch(() => undefined)) !== undefined) held.add(record.id)
+            throw err
+          }
+          held.add(record.id)
+          await deps.store.finishOp(op, record)
+          return { kind: 'created', memoryId: record.id, receiptOp: op.id }
+        }))
+        if (outcome.kind === 'skipped' && outcome.reason !== 'stopped') noteSkipped('create', record.id, outcome.reason)
         return outcome
       },
       llm() {
@@ -521,8 +607,9 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         if (sawStop) { result.kind = isGone() ? 'lost' : 'yielded'; break }
         if (!isStepNotDone) result.steps[i]!.state = 'done'
       }
+      if (hasFailedStep && result.kind === 'completed') result.kind = 'failed'
     } catch (err) {
-      if (isGone()) {
+      if (isGone() || err instanceof DreamsRunTakenOver) {
         result.kind = 'lost'
       } else if (err instanceof DreamsModelUnavailable) {
         result.kind = 'model-unavailable'

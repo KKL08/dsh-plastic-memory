@@ -45,7 +45,13 @@ export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale
  */
 export type UndoReason = 'no-entry' | 'undone' | 'resettled' | 'expired' | 'changed' | 'redacted' | 'kept-third-party'
 
-export type UndoError = { kind: 'error'; code: UndoErrorCode; reason?: UndoReason; rejected?: CrossWorkspaceRejection[]; message: string }
+/**
+ * 记忆梦境的整批撤销被哪一条回执挡住（全有或全无，一条撤不了整批不动）：op、memoryId 是那条回执的；reason 里 changed 是之后又改过、
+ * 删掉或搬走，expired 是改前快照已过保留期，kept-third-party 是逐条还原到它时被别处抢先改了（已还原的停在那里）。只在整批撤销时带。
+ */
+export interface UndoBlock { op: string; memoryId: string; reason: 'changed' | 'expired' | 'kept-third-party' }
+
+export type UndoError = { kind: 'error'; code: UndoErrorCode; reason?: UndoReason; rejected?: CrossWorkspaceRejection[]; undoBlock?: UndoBlock; message: string }
 /** skipped：整理索引的撤销里，之后又被改过、没撤的操作数；它们的回执留在条目上。 */
 /** droppedLinks：撤销换作用域时，放回原作用域后仍越界、去掉的关联和前提（撤销提升、撤销移到项目时才有，没去掉的不列）。 */
 /** alsoUndone：记忆梦境单撤一条索引回执时，排在它后面、一并撤掉的索引回执数。 */
@@ -171,7 +177,14 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
     changes = change === undefined ? [] : change.group === undefined ? [change] : changes.filter(r => r.group === change.group)
     indexReceipts = at < 0 ? [] : allIndex.slice(at)
   }
-  if (changes.length === 0 && indexReceipts.length === 0 && recovered.length === 0) return notFound(`${entry.id}（没有可撤的）`, 'no-entry')
+  if (changes.length === 0 && indexReceipts.length === 0 && recovered.length === 0) {
+    // 只剩回看补记的报告和稿：整批撤销照样标上已撤销（报告和稿留着）
+    if (op === undefined && current.sessionReview !== undefined) {
+      await deps.store.writeSection(() => deps.decisions.markReviewUndone(entry.id, deps.now?.() ?? Date.now()))
+      return { kind: 'undone', decisionId: entry.id, restored: [] }
+    }
+    return notFound(`${entry.id}（没有可撤的）`, 'no-entry')
+  }
   // 补回的版本和记忆的改动一起过跨项目门（补回的版本只看带着它的那份）：有一条不放行就都不动
   if (recovered.length > 0) {
     const targets = (await Promise.all(recovered.map(r => recoveredTarget(r, deps.store)))).flatMap(t => t.target === undefined ? [] : [t.target.found])
@@ -186,7 +199,7 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
     const r = await revertReceipts(entry, changes, allow, context, deps, async (groupReceipts) => {
       if (!hasPendingReceipts(deps.store, entry.id, groupReceipts[0]!.group)) await noteUndoneMerges(groupReceipts, deps)
     })
-    if (!Array.isArray(r)) return r
+    if (!Array.isArray(r)) return op === undefined ? r : withoutBlock(r)
     restored.push(...r)
   }
   let skipped = 0
@@ -205,7 +218,10 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
     const hasReceipts = (found?.changes?.length ?? 0) > 0 || (found?.indexRun?.receipts.length ?? 0) > 0 || (found?.recoveredVersions?.length ?? 0) > 0
     // 单撤之后，还没给用户看的下钻报告（交给用户的稿、读不到的锚）跟着条目留着；整批撤销连同报告一起拿掉
     const hasNotes = (found?.drillDown?.proposals.length ?? 0) > 0 || (found?.drillDown?.unreadable.length ?? 0) > 0
-    const isEmpty = found !== undefined && !hasReceipts && (op === undefined || !hasNotes)
+    // 回看补记的报告和稿不随撤销拿掉：整批撤销时标上已撤销
+    const hasReview = found?.sessionReview !== undefined
+    if (hasReview && op === undefined) await deps.decisions.markReviewUndone(entry.id, deps.now?.() ?? Date.now())
+    const isEmpty = found !== undefined && !hasReceipts && !hasReview && (op === undefined || !hasNotes)
     const pending = isEmpty && hasPendingReceipts(deps.store, entry.id)
     if (isEmpty && !pending) await deps.decisions.remove(entry.id)
     return { left: found, isPending: pending }
@@ -292,11 +308,14 @@ async function revertChanges(entry: UndoableEntry, rule: UndoRule, allow: boolea
   // 上一次已经全部撤完、只差条目的去向：这次补上
   if (receipts.length === 0) return settleUndo(entry, rule, deps, [])
   const r = await revertReceipts(entry, receipts, allow, context, deps)
-  return Array.isArray(r) ? settleUndo(entry, rule, deps, r) : r
+  return Array.isArray(r) ? settleUndo(entry, rule, deps, r) : withoutBlock(r)
 }
 
+/** 挡在哪一项只给记忆梦境的整批撤销用：别的撤销去掉它。 */
+const withoutBlock = ({ undoBlock: _block, ...rest }: UndoError): UndoError => rest
+
 /**
- * 按这几条回执逆序还原（见 revertChanges）。成了返回还原过的记忆 id，撤不了返回错误。
+ * 按这几条回执逆序还原（见 revertChanges）。成了返回还原过的记忆 id，撤不了返回错误，带上挡住的那条回执（undoBlock）。
  * onGroupReverted：这几条里属于同一组的回执全部还原了（还原已落盘、收尾出错的也算），交回这一组的回执；在后面的回执动手之前调用。
  */
 async function revertReceipts(
@@ -318,13 +337,19 @@ async function revertReceipts(
   if (rejected.length > 0) return crossWorkspace(rejected)
   const blocked = firstRevertBlock(receipts, r => currents.get(keyOf(r)), r => befores.get(r.op))
   if (blocked !== undefined) {
-    return blocked.block === 'expired' ? notFound(`${entry.id} 改前的快照（可能已超过 ${retentionDays(deps.snapshots.retentionMs())} 天）`, 'expired') : changed(blocked.receipt.memoryId)
+    const { op, memoryId } = blocked.receipt
+    return blocked.block === 'expired'
+      ? { ...notFound(`${entry.id} 改前的快照（可能已超过 ${retentionDays(deps.snapshots.retentionMs())} 天）`, 'expired'), undoBlock: { op, memoryId, reason: 'expired' } }
+      : { ...changed(memoryId), undoBlock: { op, memoryId, reason: 'changed' } }
   }
   const restored: string[] = []
   const reverted = new Set<ChangeReceipt>()
   for (const receipt of [...receipts].reverse()) {
     const r = await revertChange(entry.id, receipt, {}, deps)
-    if (r.kind !== 'reverted') return changed(receipt.memoryId, restored.length > 0 ? 'kept-third-party' : 'changed')
+    if (r.kind !== 'reverted') {
+      const reason = restored.length > 0 ? 'kept-third-party' : 'changed'
+      return { ...changed(receipt.memoryId, reason), undoBlock: { op: receipt.op, memoryId: receipt.memoryId, reason } }
+    }
     reverted.add(receipt)
     const group = receipts.filter(other => receipt.group !== undefined && other.group === receipt.group)
     if (onGroupReverted !== undefined && group.length > 0 && group.every(other => reverted.has(other))) await onGroupReverted(group)
