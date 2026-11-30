@@ -486,6 +486,9 @@ export const findingSchema = z.object({
   summary: z.string(),
   suggestedAction: z.string(),
   baselineRef: z.string().optional(),
+  /** 规则身份只随发现和批缓存保存，账本继续使用整份基线。 */
+  baselineTarget: z.object({ layer: z.string(), file: z.string(), ruleId: z.string(), path: z.string().optional() }).optional(),
+  memoryScope: z.string().optional(),
   /** 漏记的变化：模型建议留作当前状态页的那一条（memoryIds 里的一条）；不在 memoryIds 里的解析时丢掉。 */
   current: z.string().optional(),
   /** 横向冲突回查出处的结果（见 PendingDecision.sourceCheck），随这一批的结论存进体检结果库，命中时照用。 */

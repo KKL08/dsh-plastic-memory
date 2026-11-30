@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CASES, caseSchema, CATEGORIES, SURFACES, CRITERIA } from './fixtures/conflict-eval.ts'
+import { buildSemanticPrompt } from '../src/governance/semantic-scan.ts'
 import { classify, score } from '../scripts/conflict-eval/scoring.ts'
 
 describe('冲突复现题集', () => {
@@ -76,4 +77,38 @@ it('缺字段的题不合法；阈值在文件里写死、附理由', async () =
     expect(THRESHOLDS[category].maxFalsePositiveRate).toBeLessThanOrEqual(0.05)
     expect(THRESHOLDS[category].reason.length).toBeGreaterThan(0)
   }
+})
+
+it('评估题的基线也切成规则，合法标识能解析成纵向发现', async () => {
+  const { evaluate } = await import('../scripts/eval-conflict.ts')
+  const report = await evaluate({ async complete({ user }) {
+    const rule = /- rule=(R\d+)/.exec(user)?.[1]
+    const id = /- id=(\S+)/.exec(user)?.[1]
+    return JSON.stringify({ findings: rule && id ? [{ type: 'conflict', memoryIds: [id], rule, summary: '矛盾', suggestedAction: '确认' }] : [] })
+  } })
+  expect(report.results[0]!.predicted).toEqual(['contradiction'])
+  expect(report.results[0]!.result.findings[0]).toHaveProperty('baselineTarget.ruleId')
+})
+
+it('项目题的规则层、文件和检查项目与题意相符', async () => {
+  const { evaluate } = await import('../scripts/eval-conflict.ts')
+  const calls: string[] = []
+  await evaluate({ async complete({ user }) { calls.push(user); return '{"findings":[]}' } })
+  for (const [index, item] of CASES.entries()) {
+    if (item.baseline === null) continue
+    const global = item.id === 'c-global'
+    expect(calls[index]).toContain(`层：${global ? 'global' : 'project-amber'}\n文件：AGENTS.md`)
+    if (!global) expect(calls[index]).toContain('这次检查的是项目 project-amber 的记忆')
+  }
+  const repeated = calls[CASES.findIndex(item => item.id === 'e-repeated')]!
+  expect(repeated).toContain('层：project-jade\n文件：AGENTS.md')
+})
+
+it('评估项目独立于规则段，提示词只认显式项目参数', () => {
+  const item = caseSchema.parse(CASES.find(item => item.id === 'c-instructions'))
+  expect(item.project).toBe('project-amber')
+  expect(item.baseline).not.toHaveProperty('project')
+  const baseline = { ...item.baseline!, project: '不应采用的项目' }
+  expect(buildSemanticPrompt(item.records, baseline).user).not.toContain('这次检查的是项目')
+  expect(buildSemanticPrompt(item.records, baseline, item.project).user).toContain('这次检查的是项目 project-amber 的记忆')
 })

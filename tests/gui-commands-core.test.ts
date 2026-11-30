@@ -10,7 +10,7 @@ import { executeScan } from '../src/tools/scan.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
-import { noInstructions } from './helpers/instructions.ts'
+import { instructionFixture, noInstructions } from './helpers/instructions.ts'
 import { SESSION_WS, OTHER_WS, registry, root, type EnvOpts, env, ok, err, seedPair, allEntries, ledgerItems } from './helpers/gui-command-env.ts'
 
 
@@ -185,7 +185,7 @@ describe('resolve 与 undo', () => {
     await withBaseline.store.create(record({ id: 'mem_v', name: '丙', content: '用 yarn' }))
     const { entry } = await withBaseline.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
     expect(ok(await withBaseline.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' })).isUnrecorded).toBeUndefined()
-    const fingerprint = conflictFingerprint([(await withBaseline.store.get('mem_v'))!], ['包管理统一用 pnpm'])
+    const fingerprint = conflictFingerprint([(await withBaseline.store.get('mem_v'))!], instructionFixture('包管理统一用 pnpm').texts)
     expect((await withBaseline.decisions.listSettled()).map(d => [d.id, d.fingerprint])).toEqual([[entry.id, fingerprint]])
 
     await rm(root, { recursive: true, force: true })
@@ -206,7 +206,7 @@ describe('resolve 与 undo', () => {
     expect(body.isUnrecorded).toBeUndefined()
     const written = (await e.store.get('mem_v', { kind: 'workspace', workspacePath: OTHER_WS }))!
     expect(written.status).toBe('active')
-    expect((await e.decisions.listSettled()).map(d => [d.id, d.fingerprint])).toEqual([[entry.id, conflictFingerprint([written], ['包管理统一用 pnpm'])]])
+    expect((await e.decisions.listSettled()).map(d => [d.id, d.fingerprint])).toEqual([[entry.id, conflictFingerprint([written], instructionFixture('包管理统一用 pnpm').texts)]])
     ok(await e.run({ cmd: 'undo', decisionId: entry.id }))
     expect((await e.decisions.list()).map(d => d.id)).toEqual([entry.id])
   })

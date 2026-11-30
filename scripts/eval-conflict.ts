@@ -17,7 +17,7 @@ export async function evaluate(llm: SemanticLlm) {
     } }
     let result: Awaited<ReturnType<typeof runSemanticScan>>
     try {
-      result = await runSemanticScan(item.records, item.baseline, recording, AbortSignal.timeout(180_000))
+      result = await runSemanticScan(item.records, item.baseline, recording, AbortSignal.timeout(180_000), undefined, item.project)
     } catch {
       result = { failed: true, findings: [], batches: 0, failure: { kind: 'model-error', message: 'Request aborted or timed out' } }
     }

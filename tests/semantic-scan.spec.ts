@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { buildSemanticPrompt, parseSemanticFindings, runSemanticScan, planSemanticBatches, reportedTokens, semanticMemoryLine, SEMANTIC_BATCH_TOKEN_BUDGET } from '../src/governance/semantic-scan.ts'
+import { instructionFixture, instructionPromptFixture } from './helpers/instructions.ts'
+import { instructionPrompt, prepareInstructionFiles } from '../src/governance/instructions.ts'
+import { buildSemanticPrompt as buildRulePrompt, parseSemanticFindings, runSemanticScan, planSemanticBatches, reportedTokens, semanticMemoryLine, SEMANTIC_BATCH_TOKEN_BUDGET } from '../src/governance/semantic-scan.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
+
+const buildSemanticPrompt = (records: MemoryRecord[], baseline: readonly string[] | null, ...rest: [project?: string, versions?: Parameters<typeof buildRulePrompt>[3]]) =>
+  buildRulePrompt(records, baseline === null ? null : instructionPromptFixture(baseline), ...rest)
 
 describe('buildSemanticPrompt', () => {
   it('user 部分含每条记忆的 id/content，有基线时包含基线内容', () => {
@@ -92,16 +97,23 @@ describe('buildSemanticPrompt', () => {
     expect(lines).toEqual([`  content: 网关 key 用 ${SECRET_MASK}`, `  content: 网关 key 用 ${SECRET_MASK}`])
   })
 
-  it('指令文件按顺序原样纳入', () => {
-    const a = 'Instructions from: AGENTS.md\n\n包管理用 pnpm'
-    const b = 'Additional instructions from: pkg/AGENTS.md\n\n子包用 vitest'
-    const { user } = buildSemanticPrompt([record({ id: 'mem_a' })], [a, b])
-    expect(user).toContain(`${a}\n\n${b}`)
-  })
-})
+  it('指令文件按顺序切成规则条纳入', () => {
+    const input = prepareInstructionFiles({ kind: 'found', texts: [], isTruncated: false, rendered: { omitted: [], truncated: [] }, files: [
+      { ...instructionFixture('包管理用 pnpm', '/repo').files[0]!, file: 'AGENTS.md' },
+      { ...instructionFixture('子包用 vitest', '/repo').files[0]!, file: 'pkg/AGENTS.md' },
+    ] })
+    const { user } = buildRulePrompt([record({ id: 'mem_a' })], instructionPrompt(input), '/repo')
+    const first = '层：/repo\n文件：AGENTS.md\n- rule=R1 包管理用 pnpm'
+    const second = '层：/repo\n文件：pkg/AGENTS.md\n- rule=R2 子包用 vitest'
+    expect(user).toContain(first)
+    expect(user).toContain(second)
+    expect(user.indexOf(first)).toBeLessThan(user.indexOf(second))
+    expect(user).not.toContain('Instructions from:')
+  })})
 
 describe('parseSemanticFindings', () => {
   const known = new Set(['mem_a', 'mem_b'])
+  const context = (text: string, ids = known) => ({ targets: instructionPrompt(instructionFixture(text))!.targets, scopes: new Map([...ids].map(id => [id, 'global'])) })
 
   it('解析合法 JSON 并补全 layer/severity', () => {
     const raw = JSON.stringify({
@@ -123,10 +135,10 @@ describe('parseSemanticFindings', () => {
       findings: [
         { type: 'conflict', memoryIds: ['mem_ghost'], summary: 's', suggestedAction: 'a' },
         { type: 'secret', memoryIds: ['mem_a'], summary: 's', suggestedAction: 'a' },
-        { type: 'redundancy', memoryIds: ['mem_a', 'mem_ghost'], summary: 's', suggestedAction: 'a' },
+        { type: 'redundancy', memoryIds: ['mem_a', 'mem_ghost'], rule: 'R1', summary: 's', suggestedAction: 'a' },
       ],
     })
-    const out = parseSemanticFindings(raw, known)!
+    const out = parseSemanticFindings(raw, known, context('规则'))!
     expect(out).toHaveLength(1)
     expect(out[0].type).toBe('redundancy')
     expect(out[0].memoryIds).toEqual(['mem_a'])
@@ -137,36 +149,36 @@ describe('parseSemanticFindings', () => {
     expect(parseSemanticFindings('{"ok":true}', known)).toBeNull()
   })
 
-  it('保留 baselineRef（垂直冲突）', () => {
+  it('按规则条生成 baselineRef（垂直冲突）', () => {
     const raw = JSON.stringify({
-      findings: [{ type: 'conflict', memoryIds: ['mem_a'], baselineRef: 'AGENTS.md：包管理', summary: 's', suggestedAction: 'a' }],
+      findings: [{ type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', baselineRef: 'AGENTS.md：包管理', summary: 's', suggestedAction: 'a' }],
     })
-    expect(parseSemanticFindings(raw, known)![0].baselineRef).toBe('AGENTS.md：包管理')
+    expect(parseSemanticFindings(raw, known, context('包管理'))![0].baselineRef).toBe('AGENTS.md：包管理')
   })
 
   it('模型在说明里引用的密钥（两级）换成占位：这些文字会进待决账本、体检缓存和工具输出', () => {
     const raw = JSON.stringify({
       findings: [{
-        type: 'conflict', memoryIds: ['mem_a'], baselineRef: `AGENTS.md：${FAKE_SECRET.github}`,
+        type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', baselineRef: `AGENTS.md：${FAKE_SECRET.github}`,
         summary: `两条都写了 ${FAKE_SECRET.sk}`, suggestedAction: '改成 password: Hunter2-2026 之外的写法',
       }],
     })
-    const [f] = parseSemanticFindings(raw, known)!
+    const [f] = parseSemanticFindings(raw, known, context(FAKE_SECRET.github))!
     expect(f).toMatchObject({ summary: `两条都写了 ${SECRET_MASK}`, baselineRef: `AGENTS.md：${SECRET_MASK}` })
     expect(f.suggestedAction).not.toContain('Hunter2-2026')
   })
 
-  it('conflict 的基数在产出侧收口：3 个 id、1 个 id 无 baselineRef 都丢弃；1 个 id 带 baselineRef、2 个 id 无 baselineRef 都保留', () => {
+  it('conflict 的基数在产出侧收口：三成员和无规则的单成员丢弃，合法纵向和横向保留', () => {
     const known3 = new Set(['mem_a', 'mem_b', 'mem_c'])
     const raw = JSON.stringify({
       findings: [
         { type: 'conflict', memoryIds: ['mem_a', 'mem_b', 'mem_c'], summary: '三条', suggestedAction: 'a' },
         { type: 'conflict', memoryIds: ['mem_a'], summary: '单条无基线', suggestedAction: 'a' },
-        { type: 'conflict', memoryIds: ['mem_a'], baselineRef: 'AGENTS.md：规则', summary: '垂直', suggestedAction: 'a' },
+        { type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', baselineRef: 'AGENTS.md：规则', summary: '垂直', suggestedAction: 'a' },
         { type: 'conflict', memoryIds: ['mem_a', 'mem_b'], summary: '横向', suggestedAction: 'a' },
       ],
     })
-    const out = parseSemanticFindings(raw, known3)!
+    const out = parseSemanticFindings(raw, known3, context('规则', known3))!
     expect(out).toHaveLength(2)
     expect(out.map(f => f.summary)).toEqual(['垂直', '横向'])
   })
@@ -201,12 +213,11 @@ describe('parseSemanticFindings', () => {
     })
     expect(Object.keys(parseSemanticFindings(omitted, known)![0])).not.toContain('baselineRef')
 
-    // 用 redundancy 而非 conflict：baselineRef 的类型强制转换与冲突基数收口（Fix D）是两回事，
-    // 这里只测前者，避免被后者的丢弃规则干扰。
+    // 单成员冗余也必须给本轮发出的规则标识，非法出处不能代替标识。
     const nonString = JSON.stringify({
       findings: [{ type: 'redundancy', memoryIds: ['mem_a'], baselineRef: 42, summary: 's', suggestedAction: 'a' }],
     })
-    expect(Object.keys(parseSemanticFindings(nonString, known)![0])).not.toContain('baselineRef')
+    expect(parseSemanticFindings(nonString, known)).toEqual([])
   })
 })
 

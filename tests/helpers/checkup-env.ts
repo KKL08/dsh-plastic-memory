@@ -30,6 +30,7 @@ export interface StubFinding {
   ids: readonly string[]
   summary?: string
   baselineRef?: string
+  rule?: string
 }
 
 /**
@@ -68,6 +69,7 @@ export function stubModel(init: { model?: string; provider?: string; findings?: 
       return JSON.stringify({
         findings: m.findings.filter(f => f.ids.every(id => present.has(id))).map(f => ({
           type: f.type, memoryIds: f.ids, summary: f.summary ?? `${m.model} 查出的问题`, suggestedAction: '处理',
+          ...(f.rule !== undefined ? { rule: f.rule } : {}),
           ...(f.baselineRef !== undefined ? { baselineRef: f.baselineRef } : {}),
         })),
       })

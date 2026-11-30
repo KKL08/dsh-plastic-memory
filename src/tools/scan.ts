@@ -1,7 +1,7 @@
 import { dirname, isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { dropRelatedRechecks } from './related-recheck.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { dropRelatedRechecks } from './related-recheck.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-codes.ts'
 import type { TypeRegistry } from '../type-registry.ts'
@@ -24,7 +24,7 @@ import {
 } from '../governance/checkup-plan.ts'
 import type { CheckupCache } from '../storage/checkup-cache.ts'
 import { isModelUnavailableCode } from '../governance/host-llm.ts'
-import { cacheInstructions, instructionTexts, type InstructionFiles, type ReadInstructions } from '../governance/instructions.ts'
+import { cacheInstructions, instructionTexts, instructionPrompt, isHostRendered, isCurrentRendered, type InstructionFiles, type InstructionSource, type ReadInstructions } from '../governance/instructions.ts'
 import type { ContextHost, HostSession } from './host-session.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../gui/contract.ts'
 import { scoreScope, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
@@ -279,6 +279,7 @@ interface SemanticRound {
   round: string
   isReadComplete: boolean
   files: InstructionFiles
+  blockedBaselineFiles: readonly InstructionSource[]
   /** 这一轮对照的指令文件文本：项目是全局层加本项目，全局只有全局层；没有或取不到为 null。 */
   baseline: readonly string[] | null
   total: number
@@ -367,6 +368,9 @@ async function prepareRound(input: {
   const round = roundOf(scope)
   const files = await input.instructions(scope)
   const baseline = instructionTexts(files)
+  const rulePrompt = instructionPrompt(files)
+  const sentFiles = new Set(rulePrompt?.targets.map(t => t.source))
+  const blockedBaselineFiles = files.kind === 'found' ? files.files.filter(source => sentFiles.has(source) && (!isHostRendered(files, source) || !isCurrentRendered(files, source))) : []
   const ctx = checkContext(SEMANTIC_PROMPT_VERSION, input.llm, instructionState(files))
   const read = input.resultsDb?.readRound(round)
   const history = read === undefined ? undefined : findingsRows(read.rows)
@@ -375,7 +379,7 @@ async function prepareRound(input: {
   const batches = planSemanticBatches(orderForPrompt(input.records, input.registry)).map((records): RoundBatch => {
     const members = batchMembers(records)
     const key = batchKey(ctx, members)
-    const prompt = buildSemanticPrompt(records, baseline, projectOf(scope))
+    const prompt = buildSemanticPrompt(records, rulePrompt, projectOf(scope))
     const row = rows.get(key)
     return {
       records, members, key,
@@ -385,7 +389,7 @@ async function prepareRound(input: {
   })
   const globalTotal = scope.kind === 'workspace' ? input.records.filter(r => r.scope === 'global').length : undefined
   return {
-    scope, round, isReadComplete: input.isReadComplete, files, baseline,
+    scope, round, isReadComplete: input.isReadComplete, files, baseline, blockedBaselineFiles,
     total: input.records.length, ...(globalTotal !== undefined ? { globalTotal } : {}),
     batches, history, recheckBefore,
     current: new Map(input.records.map(r => [memberCopyKey(r), scanLineFingerprint(r)])),
@@ -433,8 +437,11 @@ function prepareCrossWs(
 }
 
 /** 指令文件状态 → 覆盖里的写法。 */
-function baselineOf(files: InstructionFiles): CheckupCoverage['baseline'] {
-  return files.kind === 'found' ? (files.isTruncated ? 'truncated' : 'read') : files.kind
+function baselineOf(files: InstructionFiles, hasBlockedFiles = false): CheckupCoverage['baseline'] {
+  if (files.kind !== 'found') return files.kind
+  const isIncomplete = hasBlockedFiles || files.isTruncated || files.files.some(f => f.read === 'unread' || f.send === 'partial')
+    || files.rendered.omitted.length > 0 || files.rendered.truncated.length > 0
+  return isIncomplete ? 'truncated' : 'read'
 }
 
 /** 这一轮没有有效结果的批里的副本。 */
@@ -533,13 +540,13 @@ async function recordConflicts(
 }
 
 /** 指令文件的说明：取不到时垂直冲突没查，被截断时只对照了一部分；没有指令文件是常态，不说明。 */
-function instructionNotes(files: InstructionFiles): ScanNote[] {
+function instructionNotes(files: InstructionFiles, hasBlockedFiles = false): ScanNote[] {
   if (files.kind === 'unavailable') {
     // 原因是读取时的报错原话，同其他诊断文字先遮密钥
     const reason = maskDiagnostic(files.reason)
     return [{ code: 'baseline-missing', text: `取不到 AGENTS.md / CLAUDE.md（${reason}），垂直冲突检测未执行`, cause: { kind: 'error', message: reason } }]
   }
-  if (files.kind === 'found' && files.isTruncated) return [{ code: 'baseline-truncated', text: 'AGENTS.md / CLAUDE.md 超过长度上限，垂直冲突只对照了其中一部分' }]
+  if (baselineOf(files, hasBlockedFiles) === 'truncated') return [{ code: 'baseline-truncated', text: '有指令文件读不全或超过长度上限，垂直冲突只对照了其中一部分' }]
   return []
 }
 
@@ -803,7 +810,8 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const versions = new Map<string, number | 'unknown'>(await Promise.all(batch.records.map(async r => {
       return [r.id, await deps.store.history.countVersions(dirname(data.filePaths.get(r.id)!), r.id) ?? 'unknown'] as const
     })))
-    let found = await scanBatch(batch.records, round.baseline, semanticLlm, signal, onUsage, projectOf(round.scope), versions)
+    const rulePrompt = instructionPrompt(round.files)
+    let found = await scanBatch(batch.records, rulePrompt, semanticLlm, signal, onUsage, projectOf(round.scope), versions)
     if (shouldStop()) throw stopped()
     // 刷新是顺带做的：这一批的旧结论照常有效，没做成（不管什么原因）只记日志，不算这次体检停下；
     // 模型用不了时剩下的刷新也做不成，不再试，别的原因接着试下一批
@@ -827,12 +835,14 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const findings = round.scope.kind === 'workspace'
       ? found.filter(f => f.baselineRef === undefined || data.byId.get(f.memoryIds[0]!)?.scope === 'workspace')
       : found
+    const retained = findings.filter(f => f.baselineTarget === undefined || !round.blockedBaselineFiles.some(source =>
+      source.layer === f.baselineTarget!.layer && source.file === f.baselineTarget!.file))
     batch.sent = 'ok'
-    batch.findings = findings
+    batch.findings = retained
     // 写不进去：这一批的结论留在内存里照常用（库自己记日志），下次重查
     // 检查时刻不早于这一轮的全部重查时刻：同一毫秒里点的全部重查，这次查的照样算数
     const checkedAt = Math.max(clock(), round.recheckBefore)
-    if (resultsDb !== undefined && !resultsDb.write(round.round, { key: batch.key, checkedAt, members: batch.members, result: findings })) round.isDbWriteFailed = true
+    if (resultsDb !== undefined && !resultsDb.write(round.round, { key: batch.key, checkedAt, members: batch.members, result: retained })) round.isDbWriteFailed = true
   }
 
   // —— 每一轮：覆盖、挂账、写视图（提交点） ——
@@ -853,13 +863,13 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         const r = data.byId.get(id)
         return r?.status === 'active' && isReachableFrom(owner)(r) ? r : undefined
       }) : []
-    const readBaseline = async () => instructionTexts(await deps.instructions(scope))
+    const readBaseline = () => deps.instructions.readRendered(scope)
     const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, null, now, readBaseline, shouldStop)
     if (round === undefined) {
       ledgers.set(scopeKey(scope), { ...premiseLedger, findings: [...ruleFindings, ...premiseLedger.findings] })
       continue
     }
-    notes.push(...instructionNotes(round.files))
+    notes.push(...instructionNotes(round.files, round.blockedBaselineFiles.length > 0))
     if (round.batches.length > 1 && round.failure === undefined) {
       semanticBatches += round.batches.length
       notes.push({ code: 'semantic-batched', text: `${scopeKey(scope)} 记忆较多，语义层分 ${round.batches.length} 批检查，不同批之间的冲突和重复可能查不出` })
@@ -872,7 +882,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         : { code: 'semantic-failed', text: '语义分析有一批没做成（LLM 调用出错或输出无法解析，已重试一次），没查到的记忆下次体检再查', cause: failure })
     }
     const coverage = coverageOf({
-      isReadComplete: round.isReadComplete, baseline: baselineOf(round.files), total: round.total,
+      isReadComplete: round.isReadComplete, baseline: baselineOf(round.files, round.blockedBaselineFiles.length > 0), total: round.total,
       ...(round.globalTotal !== undefined ? { globalTotal: round.globalTotal } : {}),
       batches: round.batches, history: round.history, runStop,
     })

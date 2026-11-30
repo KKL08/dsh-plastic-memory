@@ -1,3 +1,4 @@
+import { instructionFixture } from './helpers/instructions.ts'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { checkupEnv, bigRecord, stubModel, CHECKUP_NOW, type CheckupEnv } from './helpers/checkup-env.ts'
 import { instructionsOf } from './helpers/instructions.ts'
@@ -132,7 +133,7 @@ describe('全覆盖与指令文件', () => {
   it('指令文件取不到、被截断：查完也不说没问题；没有指令文件：可以说', async () => {
     for (const [given, isClear] of [
       [{ kind: 'unavailable' as const, reason: '读不了' }, false],
-      [{ kind: 'found' as const, texts: ['前半段'], isTruncated: true }, false],
+      [{ ...instructionFixture('前半段'), isTruncated: true }, false],
       [undefined, true],
     ] as const) {
       const e = await env({ instructions: instructionsOf(given === undefined ? {} : { global: given }) })

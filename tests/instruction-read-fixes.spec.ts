@@ -1,0 +1,152 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { baselineFor, createInstructionReader, instructionPrompt, isCurrentRendered, type ReadInstructions } from '../src/governance/instructions.ts'
+import { isFullyCovered } from '../src/gui/contract.ts'
+import { checkupEnv, stubModel, type CheckupEnv } from './helpers/checkup-env.ts'
+import { record } from './helpers/record.ts'
+import { instructionFixture } from './helpers/instructions.ts'
+import type { Scope } from '../src/scope.ts'
+
+const loadHost = () => import('@deepseek-ai/dsh-agent-instructions')
+const saved = { dsh: process.env.DSH_HOME, agents: process.env.DSH_AGENTS_HOME }
+let root: string
+let home: string
+let shared: string
+let project: string
+let env: CheckupEnv | undefined
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'instruction-read-fixes-')))
+  home = join(root, 'home'); shared = join(root, 'shared'); project = join(root, 'project')
+  for (const path of [home, shared, join(project, '.git')]) await mkdir(path, { recursive: true })
+  process.env.DSH_HOME = home; process.env.DSH_AGENTS_HOME = shared
+})
+afterEach(async () => {
+  await env?.close(); env = undefined
+  for (const [key, value] of [['DSH_HOME', saved.dsh], ['DSH_AGENTS_HOME', saved.agents]] as const) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value
+  }
+  await rm(root, { recursive: true, force: true })
+})
+
+it.each([['CRLF', '# 规则\r\n用 npm\r\n'], ['BOM', '\uFEFF# 规则\n用 npm\n']])('%s经真实读取后能挂账且覆盖完整', async (_, text) => {
+  await writeFile(join(project, 'AGENTS.md'), text!)
+  env = await checkupEnv({ instructions: createInstructionReader(loadHost) })
+  await env.store.put(record({ id: 'mem_rule', scope: 'workspace', workspacePath: project, content: '用 pnpm' }))
+  const result = await env.scan({ target: { kind: 'scope', scope: { kind: 'workspace', workspacePath: project } }, llm: stubModel({ findings: [{ type: 'conflict', ids: ['mem_rule'], rule: 'R1' }] }) })
+  if (result.kind === 'error') throw new Error(result.message)
+  expect(await env.decisions.list()).toHaveLength(1)
+  expect(result.rounds![0]!.coverage.baseline).toBe('read')
+  expect(isFullyCovered(result.rounds![0]!.coverage)).toBe(true)
+  expect(result.notes.map(n => n.code)).not.toContain('baseline-truncated')
+})
+
+it('宿主真实渲染保留CRLF和BOM时也能核对现读内容', async () => {
+  await writeFile(join(project, 'AGENTS.md'), '# 标题\r\n规则甲\r\n')
+  await writeFile(join(project, 'CLAUDE.md'), '\uFEFF规则乙\n')
+  const host = await loadHost()
+  const rendered = await host.loadBaselineInstructions({ cwd: project, maxBytes: 65536 })
+  expect(rendered!.text).toContain('\r\n')
+  expect(rendered!.text).toContain('\uFEFF')
+  const files = await createInstructionReader(loadHost)({ kind: 'workspace', workspacePath: project })
+  if (files.kind !== 'found') throw new Error('应找到文件')
+  expect(files.texts).toEqual([rendered!.text])
+  expect(files.files.map(source => isCurrentRendered(files, source))).toEqual([true, true])
+})
+
+it.each(['项目符号链接', '两个全局根'] as const)('%s去重后仍覆盖完整且没有读不全说明', async kind => {
+  if (kind === '项目符号链接') {
+    await writeFile(join(project, 'AGENTS.md'), '用 npm')
+    await symlink('AGENTS.md', join(project, 'CLAUDE.md'))
+  } else {
+    await writeFile(join(home, 'AGENTS.md'), '用 npm')
+    await writeFile(join(shared, 'AGENTS.md'), '用 npm')
+  }
+  const read = createInstructionReader(loadHost)
+  const target = kind === '项目符号链接' ? { kind: 'workspace' as const, workspacePath: project } : { kind: 'global' as const }
+  const files = await read(target)
+  if (files.kind !== 'found') throw new Error('应找到文件')
+  expect(files.files[1]!.keeper).toBe(files.files[0]!.file)
+  expect(files.files.map(f => f.send)).toEqual(['full', 'full'])
+  env = await checkupEnv({ instructions: read })
+  await env.store.put(record({ id: 'mem_rule', ...(target.kind === 'workspace' ? { scope: 'workspace', workspacePath: project } : {}) }))
+  const result = await env.scan({ target: { kind: 'scope', scope: target }, llm: stubModel() })
+  if (result.kind === 'error') throw new Error(result.message)
+  expect(isFullyCovered(result.rounds![0]!.coverage)).toBe(true)
+  expect(result.notes.map(n => n.code)).not.toContain('baseline-truncated')
+})
+
+it('读取器只准备一次规则段，之后读取不改文件发送状态', async () => {
+  await writeFile(join(home, 'AGENTS.md'), '用 npm')
+  const files = await createInstructionReader(loadHost)({ kind: 'global' })
+  if (files.kind !== 'found') throw new Error('应找到文件')
+  const prompt = instructionPrompt(files)
+  for (const source of files.files) Object.freeze(source)
+  expect(instructionPrompt(files)).toBe(prompt)
+  expect(instructionPrompt(files)).toBe(prompt)
+})
+
+it('挂账复核只调宿主渲染，不重走插件的逐份读取', async () => {
+  await writeFile(join(home, 'AGENTS.md'), '用 npm')
+  const host = await loadHost()
+  let discoveries = 0; let renders = 0
+  const read = createInstructionReader(async () => ({
+    discoverBaselineInstructionFiles: async options => { discoveries++; return host.discoverBaselineInstructionFiles(options) },
+    loadBaselineInstructions: async options => { renders++; return host.loadBaselineInstructions(options) },
+  }))
+  env = await checkupEnv({ instructions: read })
+  await env.store.put(record({ id: 'mem_rule', content: '用 pnpm' }))
+  await env.scan({ target: { kind: 'scope', scope: { kind: 'global' } }, llm: stubModel({ findings: [{ type: 'conflict', ids: ['mem_rule'], rule: 'R1' }] }) })
+  expect(await env.decisions.list()).toHaveLength(1)
+  expect(discoveries).toBe(1)
+  expect(renders).toBe(2)
+})
+
+it('发现文件但宿主没有渲染结果时基线为null', async () => {
+  await writeFile(join(home, 'AGENTS.md'), 'x'.repeat(1024 * 1024 + 1))
+  const read = createInstructionReader(loadHost)
+  expect(await read({ kind: 'global' })).toMatchObject({ kind: 'found', texts: [] })
+  expect(await baselineFor(read, { scope: 'global' })).toBeNull()
+})
+
+it.each([
+  ['全局', { scope: 'global' as const }, { kind: 'global' }],
+  ['项目', { scope: 'workspace' as const, workspacePath: '/project' }, { kind: 'workspace', workspacePath: '/project' }],
+  ['缺项目路径', { scope: 'workspace' as const }, { kind: 'global' }],
+])('%s基线只调用轻量接口并原样返回整份文本', async (_, memory, scope) => {
+  const texts = ['整份宿主渲染文本\r\n末尾']
+  let fullReads = 0
+  const renderedScopes: Scope[] = []
+  const read: ReadInstructions = Object.assign(async () => {
+    fullReads++
+    return instructionFixture('整份宿主渲染文本')
+  }, { readRendered: async (scope: Scope) => { renderedScopes.push(scope); return texts } })
+  expect(await baselineFor(read, memory)).toBe(texts)
+  expect(fullReads).toBe(0)
+  expect(renderedScopes).toEqual([scope])
+})
+
+it.each(['空文本', '渲染失败', '加载失败'] as const)('%s时轻量基线保持空值语义', async state => {
+  const read = createInstructionReader(async () => {
+    if (state === '加载失败') throw new Error('无法加载')
+    return {
+      discoverBaselineInstructionFiles: async () => [],
+      loadBaselineInstructions: async () => {
+        if (state === '渲染失败') throw new Error('无法渲染')
+        return { text: '', omitted: [], truncated: [] }
+      },
+    }
+  })
+  expect(await read.readRendered({ kind: 'global' })).toBeNull()
+  expect(await baselineFor(read, { scope: 'global' })).toBeNull()
+})
+
+it('正常基线与真实宿主整份渲染逐字相同，缺文件时为null', async () => {
+  const read = createInstructionReader(loadHost)
+  expect(await baselineFor(read, { scope: 'global' })).toBeNull()
+  await writeFile(join(project, 'AGENTS.md'), '\uFEFF# 标题\r\n用 npm\r\n')
+  const host = await loadHost()
+  const rendered = await host.loadBaselineInstructions({ cwd: project, maxBytes: 65536 })
+  expect(await baselineFor(read, { scope: 'workspace', workspacePath: project })).toEqual([rendered!.text])
+})
