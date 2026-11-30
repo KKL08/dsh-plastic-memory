@@ -5,11 +5,14 @@ import { RELATED_RECHECK_VIA } from '../src/tools/related-recheck.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
 import { env, ok } from './helpers/gui-command-env.ts'
+import { instructionFixture } from './helpers/instructions.ts'
 
 // 界面命令上的沿关联复查信号（实验）：裁决并成版本发；改写、融合、整理所选、直接编辑、直接合并这些多半是润色，不发。
 // 记忆是临时目录里的真文件，命令走真实的 /memory 处理器，钩子按接线层的写法接上、开关开着。
 
 const BASELINE = '约定：包管理器统一用 pnpm'
+/** 宿主交给体检的那份指令文本：生成建议和采纳时核对的基线都按它算。 */
+const BASELINE_TEXTS = instructionFixture(BASELINE).texts
 const draft = { name: '卡片名称', summary: '卡片摘要', content: '卡片正文', tags: ['卡片标签'] }
 
 /** 两条全局状态页甲、乙，全局决定丁同时挂在两条上；开关开着。 */
@@ -61,11 +64,11 @@ describe('界面裁决', () => {
 const polishing: Array<[string, (s: Seeded) => Promise<MemoryCommand>]> = [
   ['冲突改写（垂直冲突的改写方案）', async ({ e, get }) => {
     const a = await get('mem_a')
-    const fingerprint = conflictFingerprint([a], [BASELINE])
+    const fingerprint = conflictFingerprint([a], BASELINE_TEXTS)
     const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a'], baselineRef: '约定文件', summary: '和约定矛盾', workspaces: ['global'], fingerprint }, 1)
     return { cmd: 'apply-proposal', decisionId: entry.id, proposal: {
       action: 'rewrite', reason: '按约定改', ops: [{ kind: 'edit', memoryId: 'mem_a', ...draft }],
-      basis: suggestionBasis(entry, [a], baselineBasisOf(a, [BASELINE], fingerprint)),
+      basis: suggestionBasis(entry, [a], baselineBasisOf(a, BASELINE_TEXTS, fingerprint)),
     } }
   }],
   ['冲突融合（保留甲改成融合稿、乙并进来）', async ({ e, get }) => {
