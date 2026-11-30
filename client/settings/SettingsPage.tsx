@@ -13,6 +13,7 @@ import type { MemoryCommand, ModelChoices, ModelSelection, ModelSelectionKey } f
 import { useGateway } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
+import { weekUsageText } from '../dreams/DreamsControls.tsx'
 import { ALL_SCOPE, type NavTarget } from '../nav.ts'
 import { isMac } from '../path.ts'
 import { Button } from '../ui/Button.tsx'
@@ -22,8 +23,8 @@ import { SettingsCard, SettingsForm, SettingsItem, SettingsSection, SettingsSwit
 import {
   ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
   PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes,
-  governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, stepDialogueBudget,
-  type ConfigForm, type HistoryNumbers, type Migrations, type SettingsFields,
+  governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes, stepDialogueBudget,
+  DREAMS_TIERS, type ConfigForm, type HistoryNumbers, type ListFields, type Migrations, type SettingsFields,
 } from './config.ts'
 import { Dialog, Stepper, Switch, TextField } from './controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
@@ -42,7 +43,7 @@ type Tab = (typeof TABS)[number]
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays'],
   how: ['budget', 'overflow', 'searchSource', 'memoryQuotes', 'dialogueBudget', 'queryExpansion', 'evidence'],
-  manage: ['sensitivity', 'promoteTarget', 'relatedRecheck', 'historyRetention'],
+  manage: ['sensitivity', 'promoteTarget', 'relatedRecheck', 'dreamsTier', 'dreamsFocusTypes', 'historyRetention'],
   look: ['accent', 'timelineView'],
 }
 
@@ -107,6 +108,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
     ...(USAGE_FIELDS.some(key => draft.changed.has(key)) ? [t('settings.usage.reloadNote')] : []),
     // 换成会清掉版本的方式：清掉的找不回来，保存前说一句
     ...(draft.changed.has('historyRetention') && (f.historyRetention === 'thinned' || f.historyRetention === 'recent') ? [t('settings.history.effect')] : []),
+    ...(draft.changed.has('dreamsTier') || draft.changed.has('dreamsFocusTypes') ? [t('settings.dreams.effect')] : []),
   ]
   const changes = draft.dirty ? changeLines(t, saved, f, draft.changed, draft.migrations, counts) : []
   const dirtyTabs = changes.length === 0
@@ -276,8 +278,17 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
           title={t('settings.section.dreams')}
           description={t('settings.section.dreamsDesc')}
           badge={<Chip variant="neutral">{t('settings.experimental')}</Chip>}
+          footnote={t('settings.section.dreamsFoot')}
         >
-          <div className="pm-setting"><p className="pm-setting-hint">{t('settings.section.dreamsSoon')}</p></div>
+          <DreamsItems
+            id={id}
+            fields={f}
+            locked={locked}
+            offHint={governanceOn ? undefined : offHint}
+            choices={choices}
+            edit={edit}
+            onOpen={() => { onOpenMemoryPage({ view: 'dreams', scope: ALL_SCOPE }) }}
+          />
         </SettingsSection>
         <SettingsSection title={t('settings.section.storage')} description={t('settings.section.storageDesc')}>
           <DialogueRecordsItem records={records} isInUse={isRecordsInUse} deleteId={`${id}-records-delete`} />
@@ -459,11 +470,13 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   promoteTarget: 'settings.target.label',
   relatedRecheck: 'settings.recheck.label',
   historyRetention: 'settings.history.label',
+  dreamsTier: 'settings.dreamsTier.label',
+  dreamsFocusTypes: 'settings.dreamsFocus.short',
   accent: 'settings.accent.label',
   timelineView: 'settings.timeline.label',
 }
 
-function valueText(t: Translate, key: Exclude<keyof SettingsFields, 'scenes' | 'customTypes' | 'removedPresets' | 'builtinDecayDays'>, fields: SettingsFields): string {
+function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>, fields: SettingsFields): string {
   switch (key) {
     case 'template': return sceneLabel(t, fields.template, fields.scenes)
     case 'budget': return String(parsePositiveInt(fields.budget) ?? fields.budget)
@@ -479,7 +492,12 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, 'scenes' | '
     case 'historyRetention': return isHistoryMode(fields.historyRetention) ? t(`settings.history.${fields.historyRetention}`) : t('settings.history.unknownValue', { value: fields.historyRetention })
     case 'accent': return t(`settings.accent.${fields.accent}`)
     case 'timelineView': return onOff(t, fields.timelineView)
+    case 'dreamsTier': return isTier(fields.dreamsTier) ? t(`settings.dreamsTier.${fields.dreamsTier}`) : t('settings.history.unknownValue', { value: fields.dreamsTier })
   }
+}
+
+function isTier(value: string): value is (typeof DREAMS_TIERS)[number] {
+  return (DREAMS_TIERS as readonly string[]).includes(value)
 }
 
 function isHistoryMode(value: string): value is (typeof HISTORY_RETENTION_MODES)[number] {
@@ -518,6 +536,14 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
       change = BUILTIN_TYPE_NAMES.filter(name => decayDaysOf(saved, name) !== decayDaysOf(fields, name))
         .map(name => t('settings.confirm.period', { name: typeNames(t, [typeLabel(t, name, {})]), from: days(decayDaysOf(saved, name)), to: days(decayDaysOf(fields, name)) }))
         .join(t('settings.confirm.partSep'))
+    } else if (key === 'dreamsFocusTypes') {
+      const names = (list: readonly string[]) => typeNames(t, list.map(n => typeLabel(t, n, { customTypes: fields.customTypes })))
+      const added = fields.dreamsFocusTypes.filter(n => !saved.dreamsFocusTypes.includes(n))
+      const removed = saved.dreamsFocusTypes.filter(n => !fields.dreamsFocusTypes.includes(n))
+      change = [
+        ...(added.length > 0 ? [t('settings.dreamsFocus.added', { names: names(added) })] : []),
+        ...(removed.length > 0 ? [t('settings.dreamsFocus.removed', { names: names(removed) })] : []),
+      ].join(t('settings.confirm.partSep'))
     } else if (key === 'scenes') {
       const ids = sceneChanges(saved.scenes, fields.scenes)
       change = partsText(t, {
@@ -573,9 +599,10 @@ function MigrationNote({ draft }: { draft: ReturnType<typeof useSettingsDraft> }
 }
 
 /** 两个模型选择项各自的文案：标签、「跟随」的叫法、能选时的说明、读不出时的说明。 */
-const SELECTION_TEXT: Record<'checkup' | 'expansion', { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; unreadable: LocaleKey }> = {
+const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; unreadable: LocaleKey }> = {
   checkup: { label: 'settings.checkupModel.label', follow: 'settings.checkupModel.follow', hint: 'settings.checkupModel.hint', unreadable: 'settings.checkupModel.unreadable' },
   expansion: { label: 'settings.expansionModel.label', follow: 'settings.expansionModel.follow', hint: 'settings.expansionModel.hint', unreadable: 'settings.expansionModel.unreadable' },
+  dreams: { label: 'settings.dreamsModel.label', follow: 'settings.dreamsModel.follow', hint: 'settings.dreamsModel.hint', unreadable: 'settings.dreamsModel.unreadable' },
 }
 
 /**
@@ -591,7 +618,7 @@ const SELECTION_TEXT: Record<'checkup' | 'expansion', { label: LocaleKey; follow
  */
 function ModelSelectionItem({ id, selectionKey, choices, offHint, sub = false }: {
   id: string
-  selectionKey: Extract<ModelSelectionKey, 'checkup' | 'expansion'>
+  selectionKey: ModelSelectionKey
   choices: ModelChoices | 'failed' | undefined
   /** 用不上的原因（体检关了、扩查关了…）；undefined = 用得上。 */
   offHint: string | undefined
@@ -610,7 +637,8 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, sub = false }:
   const saving = useRef<{ next?: { sessionId: string; value: ModelSelection | null } } | undefined>(undefined)
   const data = view.status === 'ready' ? view.data : undefined
   // 「没选」只认视图里的 null；视图还在读、没读到、或是上一个发布版的进程写的（没有 selections）都算不知道，不当成跟随
-  const saved: PickerValue = data?.selections !== undefined ? data.selections[selectionKey] : view.status === 'loading' && sessionId !== undefined ? 'loading' : 'unknown'
+  // 记忆梦境那一份可缺省（上一个发布版的进程写的视图没有），同样算不知道
+  const saved: PickerValue = data?.selections !== undefined ? (data.selections[selectionKey] === undefined ? 'unknown' : data.selections[selectionKey]) : view.status === 'loading' && sessionId !== undefined ? 'loading' : 'unknown'
   // 知道存的是什么才能改；不知道时刚选的值也不显示、不发保存。保存回来时按那一刻算，所以记在 ref 里
   const isKnown = saved !== 'loading' && saved !== 'unknown'
   const isKnownNow = useRef(isKnown)
@@ -670,6 +698,71 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, sub = false }:
 }
 
 /**
+ * 「怎么管 › 记忆梦境」的几项：档位、重点关注（档位的子项）进草稿、随保存行一起存；模型立即生效；本周用量只读，取体检视图；入口落在
+ * 「全部」的记忆梦境视图。按范围的开关在记忆页，这里不放。体检关了时都置灰、说明换成原因。
+ * 重点关注只列当前场景的类型；配置里有、场景里没有的列在末尾、标「已不在当前场景」，可以取消。
+ */
+function DreamsItems({ id, fields: f, locked, offHint, choices, edit, onOpen }: {
+  id: string
+  fields: SettingsFields
+  locked: boolean
+  offHint: string | undefined
+  choices: ModelChoices | 'failed' | undefined
+  edit: (patch: Partial<SettingsFields>) => void
+  onOpen: () => void
+}) {
+  const t = useT()
+  const gateway = useGateway()
+  const view = gateway.useView(gateway.useSession(undefined), 'checkups')
+  const overview = view.status === 'ready' ? view.data.dreams : undefined
+  const isOff = offHint !== undefined
+  const pool = sceneTypes(f, f.template)
+  const extras = f.dreamsFocusTypes.filter(name => !pool.includes(name))
+  const toggle = (name: string) => {
+    edit({ dreamsFocusTypes: f.dreamsFocusTypes.includes(name) ? f.dreamsFocusTypes.filter(n => n !== name) : [...f.dreamsFocusTypes, name] })
+  }
+  const tierHint = isTier(f.dreamsTier) ? t(`settings.dreamsTier.${f.dreamsTier}.hint`) : t('settings.dreamsTier.unknown', { value: f.dreamsTier })
+  const focusLabel = `${id}-dreams-focus`
+  const check = (name: string, isExtra: boolean) => {
+    const checkId = `${id}-dreams-focus-${name}`
+    const label = typeLabel(t, name, { customTypes: f.customTypes })
+    return (
+      <div key={name} className="pm-scene-check">
+        <input type="checkbox" id={checkId} checked={f.dreamsFocusTypes.includes(name)} disabled={locked || isOff} onChange={() => { toggle(name) }} />
+        <label className="pm-scene-check-label" htmlFor={checkId}>{isExtra ? t('settings.dreamsFocus.extra', { name: label }) : label}</label>
+      </div>
+    )
+  }
+  return (
+    <>
+      <SettingsItem label={t('settings.dreamsTier.label')} hint={offHint ?? tierHint} disabled={isOff}>
+        <SegmentedControl
+          id={`${id}-dreams-tier`}
+          label={t('settings.dreamsTier.label')}
+          value={f.dreamsTier}
+          options={DREAMS_TIERS.map(v => ({ value: v, label: t(`settings.dreamsTier.${v}`) }))}
+          disabled={locked || isOff}
+          onChange={(dreamsTier) => { edit({ dreamsTier }) }}
+        />
+      </SettingsItem>
+      <SettingsItem label={t('settings.dreamsFocus.label')} labelId={focusLabel} hint={offHint} disabled={isOff} sub>
+        <div className="pm-dreams-focus" role="group" aria-labelledby={focusLabel}>
+          {pool.map(name => check(name, false))}
+          {extras.map(name => check(name, true))}
+        </div>
+      </SettingsItem>
+      <ModelSelectionItem id={`${id}-dreams-model`} selectionKey="dreams" choices={choices} offHint={offHint} />
+      <SettingsItem label={t('settings.dreamsUsage.label')} hint={offHint} disabled={isOff}>
+        <p className="pm-setting-value">{overview?.isComplete !== true ? t('dreams.status.week.unreadable') : weekUsageText(t, overview)}</p>
+      </SettingsItem>
+      <SettingsItem label={t('settings.dreamsOpen.label')}>
+        <button type="button" className="pm-link pm-settings-link" onClick={onOpen}>{t('settings.dreamsOpen.link')}</button>
+      </SettingsItem>
+    </>
+  )
+}
+
+/**
  * 实际路径来自视图（服务端解析过的绝对路径）；还没读到时显示配置里写的，都没有就提示开会话。
  * 有路径就能「在访达中显示」（其它平台写「在文件夹中显示」；openWorkspacePath 不要会话）。
  */
@@ -693,6 +786,8 @@ function MemoryRoot({ configured }: { configured: string }) {
 
 export const settingsPageCss = `
 .pm-settings { display: flex; flex-direction: column; gap: 32px; }
+.pm-dreams-focus { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0 16px; }
+.pm-setting-value { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-settings-tabs { max-width: 560px; margin-bottom: 24px; }
 /* 窄宽、英文放不下时折行，不撑出横向滚动：标签栏和卡里的分段控件都保持等宽格，字多的格折成两行，滑块跟着变高 */
 .pm-settings-tabs .pm-tab { gap: 6px; height: auto; min-height: 34px; padding: 7px 12px; white-space: normal; text-align: center; }

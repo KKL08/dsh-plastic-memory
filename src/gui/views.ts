@@ -17,14 +17,16 @@ import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.
 import type { CheckupRecord } from '../storage/schema.ts'
 import type { ScanNoteCode } from '../contract-codes.ts'
 import {
-  ADVICE_TYPES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, resolveAutoCheckup,
+  ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
   type AdviceType, type AutoCheckupFrequency, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
-  type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
+  type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
 } from './contract.ts'
 import { isInScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
-import { dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { resolveSessionReview } from '../governance/session-review.ts'
+import { isDraftAdoptable } from '../tools/dreams-review.ts'
 import type { DreamsState } from '../governance/dreams-records.ts'
 
 /**
@@ -249,7 +251,24 @@ export function buildPendingView(input: ViewInput): PendingView {
     }
   })
   const levelCounts = Object.fromEntries(PENDING_LEVELS.map(level => [level, items.filter(i => i.level === level).length])) as PendingView['levelCounts']
-  return { version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)) }
+  return {
+    version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)),
+    dreamsDrafts: dreamsDraftCounts(input.settled),
+  }
+}
+
+/** 各范围还能采纳的记忆梦境稿数（同运行报告里的「能采纳」判定），没有的范围不列；全局在前，项目按路径排。 */
+function dreamsDraftCounts(settled: readonly PendingDecision[]): NonNullable<PendingView['dreamsDrafts']> {
+  const counts = new Map<string, number>()
+  for (const e of settled) {
+    const label = e.workspaces?.[0]
+    const review = e.sessionReview
+    if (kindOf(e) !== 'brewing-dreams-run' || label === undefined || review === undefined) continue
+    const n = review.items.filter(i => isDraftAdoptable(i, review)).length
+    if (n > 0) counts.set(label, (counts.get(label) ?? 0) + n)
+  }
+  return [...counts].map(([label, count]) => ({ scope: scopeOfLedger(label), count }))
+    .sort((a, b) => (a.scope.kind === 'global' ? -1 : b.scope.kind === 'global' ? 1 : a.scope.workspacePath.localeCompare(b.scope.workspacePath)))
 }
 
 /**
@@ -492,7 +511,7 @@ export function buildCheckupView(input: {
   isInProgress: (scope: Scope) => boolean
   record: (scope: Scope) => CheckupRecord | undefined
   allRecord: CheckupRecord | undefined
-  /** 设置页两个模型选择器的当前值（体检视图的 selections）。 */
+  /** 设置页三个模型选择器的当前值（体检视图的 selections）。 */
   selections: NonNullable<CheckupView['selections']>
 }): CheckupView {
   return {
@@ -504,6 +523,7 @@ export function buildCheckupView(input: {
     // 上一个发布版只认 model：读不出时写成没选
     model: input.selections.checkup === 'unreadable' ? null : input.selections.checkup,
     selections: input.selections,
+    ...(input.dreamsState === undefined ? {} : { dreams: dreamsOverview(input.dreamsState, input.dreamsConfig ?? DREAMS_DEFAULTS, input.now) }),
     scopes: input.scopes.map(scope => {
       const { frequency, isOwn } = resolveAutoCheckup(input.settings, scope)
       const lastCheckupAt = input.lastCheckupAt(scope)
@@ -513,6 +533,7 @@ export function buildCheckupView(input: {
       const { failure, modelUnavailable } = isCheckable ? record ?? {} : {}
       return {
         ...(input.dreamsState === undefined ? {} : dreamsScopeStatus(input.dreamsState, scope, input.dreamsConfig ?? DREAMS_DEFAULTS, input.now)),
+        ...(input.dreamsState?.isComplete === true ? { dreams: scopeDreams(input.dreamsState, scope, input.isInProgress(scope)) } : {}),
         scope, isCheckable, frequency, isOwn, lastCheckupAt,
         ...isCheckable ? autoCheckupDue(frequency, lastCheckupAt, input.now, record?.continueAt) : { nextCheckupAt: null, isDue: false },
         isInProgress: input.isInProgress(scope),
@@ -526,6 +547,56 @@ export function buildCheckupView(input: {
       }
     }),
   }
+}
+
+/** 体检视图顶层的记忆梦境总况：两个默认开关（「全部」上的，没设为关）、最近七天的用量和上限。 */
+function dreamsOverview(state: DreamsState, config: DreamsConfig, now: number): NonNullable<CheckupView['dreams']> {
+  return {
+    isComplete: state.isComplete,
+    defaultEnabled: state.settings.get(DREAMS_ALL_KEY) ?? false,
+    defaultSessionReview: state.reviewSettings?.get(DREAMS_ALL_KEY) ?? false,
+    weekTokens: usageWithin(state.usageRuns, now),
+    weekCap: config.weeklyTokenCap,
+    minIntervalDays: config.minIntervalDays,
+  }
+}
+
+/**
+ * 一个范围的记忆梦境（开关表读全时才写）。正在跑：范围被认领，且记录里有刚开始、还没停下的运行（开始和停下是同一刻）；
+ * 认领是体检和梦境共用的，上一次进程中途退出留下没收尾的运行、这时恰好在体检时，会误写成正在跑。
+ * 没在跑而记录里留着没收尾、又不是最近一次结果的那次运行：中途停了（lost）。
+ */
+function scopeDreams(state: DreamsState, scope: Scope, isClaimed: boolean): NonNullable<CheckupView['scopes'][number]['dreams']> {
+  const key = scopeKey(scope)
+  const record = state.records.get(key)
+  const { isEnabled, isOwn } = resolveDreamsEnabled(state.settings, scope)
+  const unfinished = record?.unfinished
+  const last = record?.lastResult
+  const run: NonNullable<CheckupView['scopes'][number]['dreams']>['run'] = isClaimed && unfinished !== undefined && unfinished.stoppedAt === unfinished.startedAt
+    ? { state: 'running', at: unfinished.startedAt, entryId: unfinished.runId }
+    : unfinished !== undefined && last?.runId !== unfinished.runId
+      ? { state: 'lost', at: unfinished.stoppedAt, entryId: unfinished.runId }
+      : last !== undefined
+        ? {
+            state: runStateOf(last.kind), at: last.endedAt, usageTokens: last.usageTokens, ...(last.entryId !== undefined ? { entryId: last.entryId } : {}),
+            ...(last.modelFallback !== undefined && (last.modelFallback.to === 'checkup' || last.modelFallback.to === 'default')
+              ? { modelFallback: { to: last.modelFallback.to, reason: last.modelFallback.reason } } : {}),
+          }
+        : { state: 'never' }
+  const own = state.reviewSettings?.get(key)
+  return {
+    enabled: isEnabled, isOwn,
+    ...(scope.kind === 'workspace'
+      ? { sessionReview: { enabled: own ?? state.reviewSettings?.get(DREAMS_ALL_KEY) ?? false, isOwn: own !== undefined, isEffective: resolveSessionReview(state, scope).isOn } }
+      : {}),
+    run: { ...run, ...(record?.failure !== undefined ? { failureCount: record.failure.count } : {}) },
+    ...(record?.reviewPending !== undefined ? { hasReviewTail: true as const } : {}),
+  }
+}
+
+/** 运行记录里最近一次结果的种类（开放取值）→ 视图里的状态；不认识的写 unknown。 */
+function runStateOf(kind: string): DreamsRunState {
+  return (DREAMS_RUN_STATES as readonly string[]).includes(kind) ? kind as DreamsRunState : 'unknown'
 }
 
 /** 本作用域「已忽略」：记忆名称与摘要遮盖密钥；按问题类型（建议整理的顺序）、再按第一条记忆的名称排。 */

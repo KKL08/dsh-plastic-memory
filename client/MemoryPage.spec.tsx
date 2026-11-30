@@ -6,6 +6,7 @@ import { createTranslator } from './i18n.tsx'
 import { en } from './locales.ts'
 import { MemoryPage } from './MemoryPage.tsx'
 import { createNavStore, openMemoryPage, PANEL_ID } from './nav.ts'
+import { slotCss } from './styles.ts'
 import { levelCountsOf, memory, NOW, renderInShell } from './test-utils.tsx'
 import { PanelShell } from './ui/PanelShell.tsx'
 
@@ -246,17 +247,52 @@ describe('标题行与状态条', () => {
 })
 
 describe('视图切换与按范围筛选', () => {
-  it('三个视图依次是处理、记忆查看、最近删除；计数跟着范围，最近删除为 0 时不写数', () => {
+  it('四个视图依次是处理、记忆查看、最近删除、记忆梦境；计数跟着范围，最近删除为 0 时不写数，没打开过记忆梦境时不写稿数', () => {
     open({ view: 'todo', scope: APP })
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆查看2', '最近删除'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆查看2', '最近删除', '记忆梦境'])
     fireEvent.click(railRow('全部'))
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理3· 可整理 2', '记忆查看4', '最近删除1'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理3· 可整理 2', '记忆查看4', '最近删除1', '记忆梦境'])
   })
 
-  it('英文界面：To do、Browse、Recently deleted', () => {
+  it('没打开过记忆梦境也写待采纳稿数（取待处理视图按范围带的数），别的窗口处理后跟着变', () => {
+    const withDrafts = (dreamsDrafts: PendingView['dreamsDrafts']): PendingView => ({ ...pending, dreamsDrafts })
+    const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: withDrafts([{ scope: GLOBAL, count: 1 }, { scope: APP, count: 2 }]) }, respond: respondTopics })
+    open({ view: 'todo', scope: APP }, gateway)
+    expect(tab(/^记忆梦境/)).toHaveTextContent('记忆梦境2')
+    fireEvent.click(railRow('全部'))
+    expect(tab(/^记忆梦境/)).toHaveTextContent('记忆梦境3')
+    fireEvent.click(railRow('blog'))
+    expect(tab(/^记忆梦境/)).toHaveTextContent(/^记忆梦境$/)
+    fireEvent.click(railRow('app'))
+    act(() => { gateway.setView('pending', withDrafts([{ scope: APP, count: 1 }])) })
+    expect(tab(/^记忆梦境/)).toHaveTextContent('记忆梦境1')
+    expect(gateway.executed.some(e => e.command.cmd === 'dreams-report')).toBe(false)
+  })
+
+  it('记忆梦境开着时，待处理、记忆查看视图重写也重取报告（采纳、撤销会改这两份）', async () => {
+    const { gateway } = open({ view: 'dreams', scope: APP })
+    const reports = () => gateway.executed.filter(e => e.command.cmd === 'dreams-report').length
+    await waitFor(() => { expect(reports()).toBe(1) })
+    act(() => { gateway.setView('pending', { ...pending, generatedAt: NOW + 1 }) })
+    await waitFor(() => { expect(reports()).toBe(2) })
+    act(() => { gateway.setView('library', { ...library, generatedAt: NOW + 2 }) })
+    await waitFor(() => { expect(reports()).toBe(3) })
+  })
+
+  it('窄屏：四格视图切换能折行，不撑出横向滚动', () => {
+    open({ view: 'todo', scope: APP })
+    expect(document.querySelector('.pm-main > .pm-tabs')).not.toBeNull()
+    expect(screen.getByRole('tablist', { name: '记忆视图' }).style.gridTemplateColumns).toBe('repeat(4, minmax(0, 1fr))')
+    const rule = (selector: string) => slotCss('page').match(new RegExp(`(?:^|\\n)${selector.replace(/[.>-]/g, '\\$&')} \\{([^}]*)\\}`))?.[1] ?? ''
+    expect(rule('.pm-main > .pm-tabs .pm-tab')).toMatch(/white-space: normal/)
+    expect(rule('.pm-main > .pm-tabs .pm-tab')).toMatch(/height: auto/)
+    expect(rule('.pm-main > .pm-tabs .pm-tab')).toMatch(/min-width: 0/)
+  })
+
+  it('英文界面：To do、Browse、Recently deleted、Brewing Dreams', () => {
     const nav = createNavStore()
     render(<PanelShell gateway={createFakeGateway({ views })} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['To do3· Cleanup 2', 'Browse4', 'Recently deleted1'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['To do3· Cleanup 2', 'Browse4', 'Recently deleted1', 'Brewing Dreams'])
   })
 
   it('左栏件数和视图切换里的「处理 N」一致', () => {
@@ -313,15 +349,15 @@ describe('视图切换与按范围筛选', () => {
     const { nav } = open()
     tab(/^处理/).focus()
     fireEvent.keyDown(tab(/^处理/), { key: 'End' })
-    expect(nav.get().view).toBe('deleted')
-    expect(tab(/^最近删除/)).toHaveFocus()
-    fireEvent.keyDown(tab(/^最近删除/), { key: 'ArrowRight' })
+    expect(nav.get().view).toBe('dreams')
+    expect(tab(/^记忆梦境/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^记忆梦境/), { key: 'ArrowRight' })
     expect(nav.get().view).toBe('todo')
     expect(tab(/^处理/)).toHaveFocus()
     fireEvent.keyDown(tab(/^处理/), { key: 'ArrowLeft' })
-    expect(nav.get().view).toBe('deleted')
-    expect(tab(/^最近删除/)).toHaveFocus()
-    fireEvent.keyDown(tab(/^最近删除/), { key: 'Home' })
+    expect(nav.get().view).toBe('dreams')
+    expect(tab(/^记忆梦境/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^记忆梦境/), { key: 'Home' })
     expect(nav.get().view).toBe('todo')
     expect(tab(/^处理/)).toHaveFocus()
   })
@@ -365,7 +401,7 @@ describe('落点与旧导航目标', () => {
     expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部', '全局', 'app', 'blog', 'zeta'])
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')
     expect(rowParts(railRow('app')).sub).toMatch(/· 当前对话$/)
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆查看2', '最近删除'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆查看2', '最近删除', '记忆梦境'])
     fireEvent.click(railRow('zeta'))
     fireEvent.click(railRow('app'))
     expect(nav.get().scope).toEqual(APP)

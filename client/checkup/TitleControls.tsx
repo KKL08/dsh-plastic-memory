@@ -8,7 +8,7 @@
  *   体检平时只查新的、改过的记忆；旁边的「全部重查」弹出确认，确认后连没改过的也重新交给模型查（体检进行中、范围没有记忆时不显示）。
  * 体检在配置文件里关闭时，两个控件换成一行「体检已在配置文件里关闭」。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type FocusEvent, type MouseEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import {
   AUTO_CHECKUP_FOLLOW, AUTO_CHECKUP_MAX_DAYS, checkupKey, resolveAutoCheckup, SCOPE_KEYS,
   type AutoCheckupFrequency, type CheckupView, type Scope,
@@ -19,7 +19,7 @@ import { scopeLabel, type PageScope } from '../nav.ts'
 import { parsePositiveInt } from '../settings/config.ts'
 import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/Icon.tsx'
-import type { CheckupRuns } from './runs.ts'
+import { isDreamsHolding, type CheckupRuns } from './runs.ts'
 
 /** 「每 N 天」输入框起始的天数（当前不是每 N 天时）。 */
 const DEFAULT_DAYS = 7
@@ -50,18 +50,20 @@ export function TitleControls({ scope, session, runs, checkups, isGovernanceEnab
       {checkups !== undefined ? <AutoCheckup key={checkupKey(scope)} scope={scope} session={session} view={checkups} /> : null}
       {/* 换范围时收起说明弹层 */}
       {isEmpty !== false || runs.busyScope(scope) !== undefined ? null : <FullRecheck key={`recheck:${checkupKey(scope)}`} scope={scope} runs={runs} />}
-      <RunCheckup key={`run:${checkupKey(scope)}`} scope={scope} runs={runs} projectCount={projectCount} isEmpty={isEmpty === true} />
+      <RunCheckup key={`run:${checkupKey(scope)}`} scope={scope} runs={runs} checkups={checkups} projectCount={projectCount} isEmpty={isEmpty === true} />
     </>
   )
 }
 
-function busyHint(scope: PageScope, t: Translate): string {
+/** 占着范围的说明：记忆梦境在跑时说记忆梦境，否则说体检。 */
+function busyHint(scope: PageScope, isDreams: boolean, t: Translate): string {
+  if (isDreams) return scope.kind === 'global' ? t('checkup.run.busy.dreams.global') : t('checkup.run.busy.dreams.workspace', { name: scope.kind === 'workspace' ? baseName(scope.workspacePath) : '' })
   return scope.kind === 'all' ? t('checkup.run.busy.all')
     : scope.kind === 'global' ? t('checkup.run.busy.global')
       : t('checkup.run.busy.workspace', { name: baseName(scope.workspacePath) })
 }
 
-function RunCheckup({ scope, runs, projectCount, isEmpty }: { scope: PageScope; runs: CheckupRuns; projectCount: number; isEmpty: boolean }) {
+function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { scope: PageScope; runs: CheckupRuns; checkups: CheckupView | undefined; projectCount: number; isEmpty: boolean }) {
   const t = useT()
   const noteId = useId()
   const [isNoteOpen, setNoteOpen] = useState(false)
@@ -69,6 +71,7 @@ function RunCheckup({ scope, runs, projectCount, isEmpty }: { scope: PageScope; 
   const root = useRef<HTMLDivElement>(null)
   const note = useRef<HTMLDivElement>(null)
   const busy = runs.busyScope(scope)
+  const isDreams = busy !== undefined && isDreamsHolding(checkups, busy)
   const hint = scope.kind === 'all' ? t(projectCount === 1 ? 'checkup.run.hint.all.one' : 'checkup.run.hint.all', { n: formatNumber(projectCount) })
     : scope.kind === 'global' ? t('checkup.run.hint.global')
       : t('checkup.run.hint.workspace', { name: baseName(scope.workspacePath) })
@@ -105,7 +108,7 @@ function RunCheckup({ scope, runs, projectCount, isEmpty }: { scope: PageScope; 
       <Button
         className={busy === undefined ? 'pm-run' : 'pm-run pm-run--busy'}
         title={hint}
-        unavailable={busy === undefined ? undefined : busyHint(busy, t)}
+        unavailable={busy === undefined ? undefined : busyHint(busy, isDreams, t)}
         aria-haspopup={isEmpty ? 'dialog' : undefined}
         aria-expanded={isEmpty ? isNoteOpen : undefined}
         aria-controls={isNoteOpen ? noteId : undefined}
@@ -118,7 +121,7 @@ function RunCheckup({ scope, runs, projectCount, isEmpty }: { scope: PageScope; 
             </svg>
           )
           : <span className="pm-run-spinner" aria-hidden="true" />}
-        {busy === undefined ? t('checkup.run') : t('checkup.running')}
+        {busy === undefined ? t('checkup.run') : isDreams ? t('checkup.running.dreams') : t('checkup.running')}
       </Button>
       {isNoteOpen
         ? (
@@ -231,19 +234,12 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
   const t = useT()
   const gateway = useGateway()
   const menuId = useId()
-  const [isOpen, setOpen] = useState(false)
-  const [isStartAligned, setStartAligned] = useState(false)
   const [draft, setDraft] = useState('')
   const [isDirty, setDirty] = useState(false)
   /** 刚点了「改回跟随」的范围键：视图跟上之前先藏起来，命令失败再放回。 */
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   /** 最近一次 set-auto-checkup 没成功：按钮旁写一句，下一次成功或关菜单后收起。 */
   const [isFailed, setFailed] = useState(false)
-  const root = useRef<HTMLDivElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLDivElement>(null)
-  /** 菜单开着：收起之后迟到的失焦、点击不再生效（免得同一个草稿发两次）。 */
-  const isOpenNow = useRef(false)
 
   // 继承解析和服务端共用契约里的纯函数：视图里没有的新项目也按跟随算
   const settings = new Map<string, AutoCheckupFrequency>([[SCOPE_KEYS.all, view.defaultFrequency]])
@@ -264,13 +260,6 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
   const value = frequencyText(frequency, t)
   const aria = t(isAll ? 'checkup.auto.aria' : isOwn ? 'checkup.auto.aria.own' : 'checkup.auto.aria.follow', { title, value })
 
-  const items = () => [...menu.current?.querySelectorAll<HTMLElement>('[data-menu-item]') ?? []]
-  const close = (focusTrigger: boolean) => {
-    isOpenNow.current = false
-    setOpen(false)
-    setFailed(false)
-    if (focusTrigger) trigger.current?.focus()
-  }
   const send = (target: PageScope, choice: Choice) => {
     if (session.kind !== 'ready') return Promise.resolve(false)
     return gateway.execute(session.sessionId, { cmd: 'set-auto-checkup', scope: target, frequency: choice }).then((r) => {
@@ -278,96 +267,6 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
       return r.ok
     })
   }
-  const choose = (choice: Choice) => {
-    close(true)
-    void send(scope, choice)
-  }
-  /** 点菜单外、焦点离开菜单：改过的合法天数生效（失焦生效），其余照原样收起。 */
-  const dismiss = () => {
-    if (!isOpenNow.current) return
-    if (isDirty && days !== undefined) void send(scope, days)
-    close(false)
-  }
-
-  // 打开时焦点落在选中项（每 N 天落在输入框）
-  useLayoutEffect(() => {
-    if (!isOpen) return
-    const list = items()
-    ;(list.find(el => el.dataset.checked === 'true') ?? list[0])?.focus()
-  }, [isOpen])
-
-  useEffect(() => {
-    if (!isOpen) return
-    const onPointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) dismiss() }
-    document.addEventListener('pointerdown', onPointer, true)
-    return () => { document.removeEventListener('pointerdown', onPointer, true) }
-  })
-
-  const toggle = () => {
-    if (isOpen) { dismiss(); return }
-    setDraft(typeof frequency === 'number' && frequency > 1 ? String(frequency) : String(DEFAULT_DAYS))
-    setDirty(false)
-    setStartAligned((trigger.current?.getBoundingClientRect().right ?? Infinity) - MENU_WIDTH < EDGE)
-    isOpenNow.current = true
-    setOpen(true)
-  }
-  const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      close(true)
-      return
-    }
-    // 菜单项上的回车、空格：当场选中（不等按钮的原生激活，空格要到松开才触发）
-    const active = event.target
-    if ((event.key === 'Enter' || event.key === ' ') && active instanceof HTMLButtonElement && menu.current?.contains(active)) {
-      event.preventDefault()
-      active.click()
-      return
-    }
-    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
-    if (step === 0) return
-    event.preventDefault()
-    const list = items()
-    const at = list.indexOf(event.target as HTMLElement)
-    // 焦点在菜单本身（点了菜单里的空白处）：下键到第一项，上键到最后一项
-    const next = at === -1 ? (step === 1 ? 0 : list.length - 1) : (at + step + list.length) % list.length
-    list[next]?.focus()
-  }
-  const onMenuBlur = (event: FocusEvent<HTMLDivElement>) => {
-    const next = event.relatedTarget as Node | null
-    if (next !== null && (menu.current?.contains(next) || next === trigger.current)) return
-    dismiss()
-  }
-  const unfollow = (target: Scope, event: MouseEvent<HTMLButtonElement>) => {
-    const key = checkupKey(target)
-    // 这一行要消失：焦点先挪到下一行，没有就上一项
-    const list = items()
-    const at = list.indexOf(event.currentTarget)
-    ;(list[at + 1] ?? list[at - 1])?.focus()
-    setHidden(prev => new Set(prev).add(key))
-    void send(target, AUTO_CHECKUP_FOLLOW).then((ok) => {
-      if (!ok) setHidden((prev) => { const next = new Set(prev); next.delete(key); return next })
-    })
-  }
-
-  const option = (choice: Exclude<Choice, number> | 1, name: string, hint: string, isChecked: boolean) => (
-    <button
-      type="button"
-      role="menuitemradio"
-      aria-checked={isChecked}
-      aria-label={name}
-      aria-describedby={`${menuId}-${String(choice)}`}
-      tabIndex={-1}
-      data-menu-item=""
-      data-checked={isChecked}
-      className="pm-auto-option"
-      onClick={() => { choose(choice) }}
-    >
-      <Check isChecked={isChecked} />
-      <span className="pm-auto-option-name">{name}</span>
-      <span id={`${menuId}-${String(choice)}`} className="pm-auto-option-hint">{hint}</span>
-    </button>
-  )
   const isDaysChecked = isExplicit && typeof frequency === 'number' && frequency > 1
   const isDraftInvalid = days === undefined
   const daysHintId = `${menuId}-days`
@@ -375,35 +274,42 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
     : scope.kind === 'global' ? t('checkup.auto.foot.global') : t('checkup.auto.foot.workspace', { name: baseName(scope.workspacePath) })
 
   return (
-    <div ref={root} className="pm-auto">
-      {isFailed ? <p className="pm-auto-failed" role="status">{t('checkup.auto.saveFailed')}</p> : null}
-      <button
-        ref={trigger}
-        type="button"
-        className="pm-auto-trigger"
-        aria-label={aria}
-        aria-haspopup="menu"
-        aria-expanded={isOpen}
-        aria-controls={isOpen ? menuId : undefined}
-        onClick={toggle}
-      >
-        <span>{t('checkup.auto')}</span>
-        <span className="pm-auto-value">{value}</span>
-        <Icon name="chevronsUpDown" size={14} />
-      </button>
-      {isOpen
-        ? (
-          <div
-            ref={menu}
-            id={menuId}
-            role="menu"
-            aria-labelledby={`${menuId}-title`}
-            tabIndex={-1}
-            className={isStartAligned ? 'pm-auto-menu pm-auto-menu--start' : 'pm-auto-menu'}
-            onKeyDown={onMenuKey}
-            onBlur={onMenuBlur}
-          >
-            <p id={`${menuId}-title`} className="pm-auto-menu-title">{title}</p>
+    <ScopeMenu
+      label={t('checkup.auto')}
+      value={value}
+      aria={aria}
+      title={title}
+      foot={t('checkup.auto.foot', { scope: foot, model: modelFootText(t, view) })}
+      failedNote={isFailed ? t('checkup.auto.saveFailed') : undefined}
+      onOpen={() => {
+        setDraft(typeof frequency === 'number' && frequency > 1 ? String(frequency) : String(DEFAULT_DAYS))
+        setDirty(false)
+      }}
+      // 点菜单外、焦点离开菜单：改过的合法天数生效（失焦生效）
+      onDismiss={() => { if (isDirty && days !== undefined) void send(scope, days) }}
+      onClose={() => { setFailed(false) }}
+    >
+      {({ close, items }) => {
+        const choose = (choice: Choice) => {
+          close(true)
+          void send(scope, choice)
+        }
+        const unfollow = (target: Scope, event: MouseEvent<HTMLButtonElement>) => {
+          const key = checkupKey(target)
+          // 这一行要消失：焦点先挪到下一行，没有就上一项
+          const list = items()
+          const at = list.indexOf(event.currentTarget)
+          ;(list[at + 1] ?? list[at - 1])?.focus()
+          setHidden(prev => new Set(prev).add(key))
+          void send(target, AUTO_CHECKUP_FOLLOW).then((ok) => {
+            if (!ok) setHidden((prev) => { const next = new Set(prev); next.delete(key); return next })
+          })
+        }
+        const option = (choice: Exclude<Choice, number> | 1, name: string, hint: string, isChecked: boolean) => (
+          <MenuOption key={String(choice)} id={`${menuId}-${String(choice)}`} name={name} hint={hint} isChecked={isChecked} onChoose={() => { choose(choice) }} />
+        )
+        return (
+          <>
             {isAll ? null : option(AUTO_CHECKUP_FOLLOW, t('checkup.auto.follow', { value: frequencyText(view.defaultFrequency, t) }), t('checkup.auto.follow.hint'), !isOwn)}
             {option('manual', t('checkup.auto.manual'), t('checkup.auto.manual.hint'), isExplicit && frequency === 'manual')}
             {option(1, t('checkup.auto.daily'), t('checkup.auto.daily.hint'), isExplicit && frequency === 1)}
@@ -444,31 +350,201 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
             </div>
             {owned.length > 0
               ? (
-                <ul role="group" aria-labelledby={`${menuId}-own`} className="pm-auto-own">
-                  <li role="none" id={`${menuId}-own`} className="pm-auto-own-title">{t('checkup.auto.own.title')}</li>
-                  {owned.map((s) => {
-                    const name = scopeLabel(s.scope, t)
-                    return (
-                      <li role="none" key={checkupKey(s.scope)} className="pm-auto-own-row">
-                        <span className="pm-auto-own-label">{t('checkup.auto.own.row', { name, value: frequencyText(s.frequency, t) })}</span>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          tabIndex={-1}
-                          data-menu-item=""
-                          className="pm-link pm-auto-own-back"
-                          aria-label={t('checkup.auto.own.backAria', { name })}
-                          onClick={(event) => { unfollow(s.scope, event) }}
-                        >
-                          {t('checkup.auto.own.back')}
-                        </button>
-                      </li>
-                    )
-                  })}
-                </ul>
+                <OwnList
+                  title={t('checkup.auto.own.title')}
+                  rows={owned.map(s => ({ scope: s.scope, label: t('checkup.auto.own.row', { name: scopeLabel(s.scope, t), value: frequencyText(s.frequency, t) }) }))}
+                  onUnfollow={unfollow}
+                />
               )
               : null}
-            <p className="pm-auto-menu-foot">{t('checkup.auto.foot', { scope: foot, model: modelFootText(t, view) })}</p>
+          </>
+        )
+      }}
+    </ScopeMenu>
+  )
+}
+
+/** 菜单里能选的一项：勾、名称、说明。 */
+export function MenuOption({ id, name, hint, isChecked, onChoose }: { id: string; name: string; hint: string; isChecked: boolean; onChoose: () => void }) {
+  return (
+    <button
+      type="button"
+      role="menuitemradio"
+      aria-checked={isChecked}
+      aria-label={name}
+      aria-describedby={id}
+      tabIndex={-1}
+      data-menu-item=""
+      data-checked={isChecked}
+      className="pm-auto-option"
+      onClick={onChoose}
+    >
+      <Check isChecked={isChecked} />
+      <span className="pm-auto-option-name">{name}</span>
+      <span id={id} className="pm-auto-option-hint">{hint}</span>
+    </button>
+  )
+}
+
+/** 「全部」菜单里「单独设置的，不跟这里」一节：每行范围名加值、「改回跟随」。 */
+export function OwnList({ title, rows, onUnfollow }: {
+  title: string
+  rows: ReadonlyArray<{ scope: Scope; label: string }>
+  onUnfollow: (scope: Scope, event: MouseEvent<HTMLButtonElement>) => void
+}) {
+  const t = useT()
+  const id = useId()
+  return (
+    <ul role="group" aria-labelledby={`${id}-own`} className="pm-auto-own">
+      <li role="none" id={`${id}-own`} className="pm-auto-own-title">{title}</li>
+      {rows.map(({ scope, label }) => (
+        <li role="none" key={checkupKey(scope)} className="pm-auto-own-row">
+          <span className="pm-auto-own-label">{label}</span>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            data-menu-item=""
+            className="pm-link pm-auto-own-back"
+            aria-label={t('checkup.auto.own.backAria', { name: scopeLabel(scope, t) })}
+            onClick={(event) => { onUnfollow(scope, event) }}
+          >
+            {t('checkup.auto.own.back')}
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * 按范围设一个值的菜单外壳（自动体检、记忆梦境、回看补记共用，DESIGN.md Auto Checkup Menu）：透明按钮写名称和当前值，点开菜单；
+ * 打开时焦点落在选中项，上下键在项间移动、回车空格当场选中、Esc 关并把焦点放回按钮，点菜单外或焦点离开时收起（先调 onDismiss）。
+ * 缺省右对齐，会伸出视口左缘时改左对齐；align 给 start 时一律左对齐（按钮在所在区域左侧时用）。菜单内容由 children 画，拿到关菜单和列出菜单项的函数。
+ * dimNote：这个值此刻不生效的原因：按钮变淡、标成不可用，悬停和读屏念出它，菜单打不开。
+ */
+export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote, align = 'end', onOpen, onDismiss, onClose, children }: {
+  label: string
+  value: string
+  aria: string
+  title: string
+  foot: string
+  /** 上次保存没成功的提示，按钮旁写一句。 */
+  failedNote?: string | undefined
+  dimNote?: string | undefined
+  /** 菜单靠按钮哪一边展开。 */
+  align?: 'start' | 'end'
+  onOpen?: () => void
+  onDismiss?: () => void
+  onClose?: () => void
+  children: (menu: { close: (focusTrigger: boolean) => void; items: () => HTMLElement[] }) => ReactNode
+}) {
+  const menuId = useId()
+  const [isOpen, setOpen] = useState(false)
+  const [isStartAligned, setStartAligned] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  /** 菜单开着：收起之后迟到的失焦、点击不再生效（免得同一个草稿发两次）。 */
+  const isOpenNow = useRef(false)
+
+  const items = () => [...menu.current?.querySelectorAll<HTMLElement>('[data-menu-item]') ?? []]
+  const close = (focusTrigger: boolean) => {
+    isOpenNow.current = false
+    setOpen(false)
+    onClose?.()
+    if (focusTrigger) trigger.current?.focus()
+  }
+  const dismiss = () => {
+    if (!isOpenNow.current) return
+    onDismiss?.()
+    close(false)
+  }
+
+  // 打开时焦点落在选中项（每 N 天落在输入框）
+  useLayoutEffect(() => {
+    if (!isOpen) return
+    const list = items()
+    ;(list.find(el => el.dataset.checked === 'true') ?? list[0])?.focus()
+  }, [isOpen])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const onPointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) dismiss() }
+    document.addEventListener('pointerdown', onPointer, true)
+    return () => { document.removeEventListener('pointerdown', onPointer, true) }
+  })
+
+  const toggle = () => {
+    if (dimNote !== undefined) return
+    if (isOpen) { dismiss(); return }
+    onOpen?.()
+    setStartAligned(align === 'start' || (trigger.current?.getBoundingClientRect().right ?? Infinity) - MENU_WIDTH < EDGE)
+    isOpenNow.current = true
+    setOpen(true)
+  }
+  const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      close(true)
+      return
+    }
+    // 菜单项上的回车、空格：当场选中（不等按钮的原生激活，空格要到松开才触发）
+    const active = event.target
+    if ((event.key === 'Enter' || event.key === ' ') && active instanceof HTMLButtonElement && menu.current?.contains(active)) {
+      event.preventDefault()
+      active.click()
+      return
+    }
+    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+    if (step === 0) return
+    event.preventDefault()
+    const list = items()
+    const at = list.indexOf(event.target as HTMLElement)
+    // 焦点在菜单本身（点了菜单里的空白处）：下键到第一项，上键到最后一项
+    const next = at === -1 ? (step === 1 ? 0 : list.length - 1) : (at + step + list.length) % list.length
+    list[next]?.focus()
+  }
+  const onMenuBlur = (event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null
+    if (next !== null && (menu.current?.contains(next) || next === trigger.current)) return
+    dismiss()
+  }
+
+  return (
+    <div ref={root} className="pm-auto">
+      {failedNote !== undefined ? <p className="pm-auto-failed" role="status">{failedNote}</p> : null}
+      <button
+        ref={trigger}
+        type="button"
+        className={dimNote === undefined ? 'pm-auto-trigger' : 'pm-auto-trigger pm-auto-trigger--dim'}
+        aria-label={dimNote === undefined ? aria : `${aria} ${dimNote}`}
+        title={dimNote}
+        aria-disabled={dimNote === undefined ? undefined : true}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? menuId : undefined}
+        onClick={toggle}
+      >
+        <span>{label}</span>
+        <span className="pm-auto-value">{value}</span>
+        <Icon name="chevronsUpDown" size={14} />
+      </button>
+      {isOpen
+        ? (
+          <div
+            ref={menu}
+            id={menuId}
+            role="menu"
+            aria-labelledby={`${menuId}-title`}
+            tabIndex={-1}
+            className={isStartAligned ? 'pm-auto-menu pm-auto-menu--start' : 'pm-auto-menu'}
+            onKeyDown={onMenuKey}
+            onBlur={onMenuBlur}
+          >
+            <p id={`${menuId}-title`} className="pm-auto-menu-title">{title}</p>
+            {children({ close, items })}
+            <p className="pm-auto-menu-foot">{foot}</p>
           </div>
         )
         : null}
@@ -476,7 +552,7 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
   )
 }
 
-function Check({ isChecked }: { isChecked: boolean }) {
+export function Check({ isChecked }: { isChecked: boolean }) {
   return (
     <span className="pm-auto-check" aria-hidden="true">
       {isChecked
@@ -517,6 +593,9 @@ export const titleControlsCss = `
   background: transparent; font: inherit; font-size: 13px; line-height: 1.5; white-space: nowrap; color: var(--pm-text-2); cursor: pointer;
 }
 .pm-auto-trigger:hover, .pm-auto-trigger[aria-expanded='true'] { background: var(--pm-hover); }
+.pm-auto-trigger--dim { cursor: not-allowed; }
+.pm-auto-trigger--dim:hover { background: transparent; }
+.pm-auto-trigger--dim .pm-auto-value { color: var(--pm-text-2); }
 .pm-auto-value { color: var(--pm-text); }
 .pm-auto-menu { width: 272px; padding: 6px; display: flex; flex-direction: column; }
 .pm-auto-menu-title { margin: 0; padding: 6px 8px 4px; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }

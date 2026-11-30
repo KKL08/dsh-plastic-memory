@@ -173,17 +173,20 @@ export interface CheckupSourceDeps {
 
 /**
  * 体检视图：只读目录清单、两张小侧表、各范围的认领文件和缓存的时间，不读记忆文件，调度器每次检查都可以读。
- * 列目录里的全部项目（同全局视图的读取范围），加上还没有自己记忆、单独设了自动体检的项目（菜单才显示得出它的设置）；
+ * 列目录里的全部项目（同全局视图的读取范围），加上还没有自己记忆、单独设了自动体检、记忆梦境或回看补记的项目（菜单才显示得出它的设置）；
  * 体检清单之外的标成不可体检。
  */
 export async function collectCheckupView(deps: CheckupSourceDeps): Promise<CheckupView> {
   const now = deps.now?.() ?? Date.now()
   const listing = await deps.store.listWorkspaceDirs()
   const checkable = new Set(checkupWorkspaces(listing))
-  const [settings, records, checkup, expansion] = await Promise.all([
+  const [settings, records, checkup, expansion, dreamsModel, dreamsState] = await Promise.all([
     deps.autoCheckups.read(), deps.checkups.list(), deps.selections?.read('checkup') ?? null, deps.selections?.read('expansion') ?? null,
+    deps.selections?.read('dreams') ?? null, deps.dreams === undefined ? undefined : readCheckupDuties(deps.dreams),
   ])
-  const scopes = scheduledScopes(listing.entries.map(e => e.workspacePath), settings.keys())
+  // 单独设了记忆梦境或回看补记的项目也列上（还没有记忆时界面才看得到它的开关）
+  const dreamsKeys = dreamsState === undefined ? [] : [...dreamsState.settings.keys(), ...(dreamsState.reviewSettings?.keys() ?? [])]
+  const scopes = scheduledScopes(listing.entries.map(e => e.workspacePath), [...settings.keys(), ...dreamsKeys])
   const byKey = new Map(records.map(r => [r.id, r]))
   const last = new Map<Scope, number | null>()
   const inProgress = new Set<Scope>()
@@ -192,13 +195,13 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
     last.set(scope, lastCheckupAt(record, record?.completed === undefined ? await deps.cache.get(scopeCacheKey(scope)) : undefined))
     if (await deps.checkups.isInProgress(scope)) inProgress.add(scope)
   }
-  const dreams = deps.dreams === undefined ? {} : { dreamsState: await readCheckupDuties(deps.dreams), dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS }
+  const dreams = dreamsState === undefined ? {} : { dreamsState, dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS }
   return buildCheckupView({
     ...dreams,
     now, governanceEnabled: deps.isGovernanceEnabled?.() ?? true, settings, scopes,
     isCheckable: scope => scope.kind === 'global' || checkable.has(scope.workspacePath),
     lastCheckupAt: scope => last.get(scope) ?? null, isInProgress: scope => inProgress.has(scope), record: scope => byKey.get(checkupKey(scope)),
-    allRecord: byKey.get(SCOPE_KEYS.all), selections: { checkup, expansion },
+    allRecord: byKey.get(SCOPE_KEYS.all), selections: { checkup, expansion, dreams: dreamsModel },
   })
 }
 

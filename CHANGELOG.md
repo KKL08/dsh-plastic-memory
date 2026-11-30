@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Brewing Dreams can review a project's recent chats. With session review
+  turned on for a project (off by default), a run saves what you stated in
+  chat as memories that cite those messages, adds the chat as a source to
+  memories that already say the same thing, and hands anything it only
+  inferred to you as a draft. Chats can be marked so they are never reviewed.
+- The Memory page has a Brewing Dreams view: switches per scope, Run now,
+  drafts to adopt or dismiss, and a history of every run in which each change,
+  or the whole run, can be undone. Settings gain its mode, the memory types
+  whose conflicts you decide yourself, its model and this week's usage.
 - `memory_search` keyword results and type listings page with `offset`, as
   topic browsing does: the result gives the next page's offset instead of
   suggesting a larger `limit`, and `limit` takes a positive integer up to 50.

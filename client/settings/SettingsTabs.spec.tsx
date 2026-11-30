@@ -350,15 +350,16 @@ describe('模型选择读不出', () => {
 })
 
 describe('「怎么管」：体检、记忆梦境、存储', () => {
-  it('三个小节；体检卡下脚注讲自动体检在哪设；记忆梦境标「实验性」，这一版只有一句说明、没有设置项', () => {
+  it('三个小节；体检卡下脚注讲自动体检在哪设；记忆梦境标「实验性」，没有按范围的开关（开关在记忆页），有档位和模型', () => {
     setup()
     open('怎么管')
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['体检', '记忆梦境（BrewingDreams） 实验性', '存储'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['体检', '记忆梦境（Brewing Dreams） 实验性', '存储'])
     expect(screen.getByText('自动体检多久一次，在记忆页标题行按范围设。')).toBeInTheDocument()
     const dreams = within(panel()).getByRole('heading', { name: /^记忆梦境/ }).closest('section')!
     expect(within(dreams).getByText('实验性')).toHaveClass('pm-chip--neutral')
     expect(within(dreams).queryByRole('switch')).toBeNull()
-    expect(within(dreams).queryByRole('combobox')).toBeNull()
+    expect(within(dreams).getByRole('tablist', { name: '档位' })).toBeInTheDocument()
+    expect(within(dreams).getByRole('combobox', { name: '记忆梦境用的模型' })).toBeInTheDocument()
     expect(screen.queryByText('历史版本保留')).toBeNull()
   })
 
@@ -644,7 +645,7 @@ describe('英文文案', () => {
     expect(screen.getByRole('switch', { name: 'Query expansion' })).toBeInTheDocument()
     expect((screen.getByRole('combobox', { name: 'Model for query expansion' }) as HTMLSelectElement).selectedOptions[0]).toHaveTextContent("Follow the chat's model")
     fireEvent.click(tabs.getByRole('tab', { name: 'How to manage' }))
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Checkups', 'BrewingDreams Experimental', 'Storage'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Checkups', 'Brewing Dreams Experimental', 'Storage'])
     expect(await screen.findByText('Building in the background: 1 session covered')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Suggest rechecking related decisions when a state changes' })).toBeInTheDocument()
   })

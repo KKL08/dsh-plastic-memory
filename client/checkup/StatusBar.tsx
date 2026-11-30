@@ -24,7 +24,7 @@ import { Icon } from '../ui/Icon.tsx'
 import { useHeightTransition, withRollingNumber } from '../ui/motion.tsx'
 import { StatusMarker, type MarkerKind } from '../ui/StatusMarker.tsx'
 import { coverageParts } from './coverage.ts'
-import type { CheckupRuns, RunFailure } from './runs.ts'
+import { isDreamsHolding, type CheckupRuns, type RunFailure } from './runs.ts'
 import { checkupResults, isResultSeen, markSeen, type Seen, type SeenMark } from './seen.ts'
 import { frequencyText } from './TitleControls.tsx'
 
@@ -318,7 +318,8 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
   const lines: ReactNode[] = []
   const busy = runs.busyScope(scope)
   if (busy !== undefined) {
-    lines.push(<Line key="running" isSoft>{runningText(busy, t)}</Line>)
+    // 占着范围的是记忆梦境就照实写
+    lines.push(<Line key="running" isSoft>{isDreamsHolding(checkups, busy) ? t('dreams.status.runningBar') : runningText(busy, t)}</Line>)
   } else {
     const failure = runs.failure(scope)
     if (failure !== undefined) lines.push(<Line key="manual-failed" title={failure.notRun === undefined ? failure.detail : undefined}>{failureText(failure, t)}</Line>)

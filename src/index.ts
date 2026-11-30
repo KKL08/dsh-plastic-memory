@@ -49,7 +49,7 @@ import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snaps
 import { OVERFLOW_MODES, type OverflowMode } from './contract-codes.ts'
 import { resolveHealthThresholds, type HealthSensitivity } from './governance/health-presets.ts'
 import { PendingDecisionsStore, overflowScopeOf } from './governance/decisions.ts'
-import { ledgerSteps } from './governance/op-steps.ts'
+import { ledgerSteps, reviewSteps } from './governance/op-steps.ts'
 import { MERGE_WINDOW_MINUTES_DEFAULT, historySteps } from './commit-change.ts'
 import { INDEX_MAX_TOPICS_DEFAULT } from './topic-index.ts'
 import { HISTORY_RETENTION_DEFAULTS, RETENTION_DAYS_DEFAULT, retentionMsReader, type RawHistoryRetention } from './retention.ts'
@@ -63,6 +63,7 @@ import { FOCUS_TYPES_DEFAULT, isKnownTier } from './governance/dreams-tiers.ts'
 import { DRILL_MAX_DEFAULT, isKnownMaxDrillDowns } from './governance/drill-down.ts'
 import { DreamsStore } from './governance/dreams-records.ts'
 import { dreamsPlan } from './tools/dreams-plan.ts'
+import { countUnreviewed, type SessionReviewDeps } from './tools/dreams-review.ts'
 import { DreamsScheduler } from './tools/dreams-scheduler.ts'
 import { ActivityBoard } from './governance/session-activity.ts'
 import { adviceIgnoreSchema, genId, memorySnapshotSchema, pendingDecisionSchema, scanCacheSchema } from './governance/schema.ts'
@@ -387,7 +388,9 @@ export async function apply(ctx: Context, config: Config) {
   // 自动体检设置表：记忆页经 /memory set-auto-checkup 改，几个宿主进程共用一份
   const autoCheckups = new AutoCheckupSettingStore(sidecar.autoCheckups)
   // 记忆梦境的侧表：范围开关、每个范围的运行记录、变化基线、七天用量，几个宿主进程共用一份
-  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks, undefined, sidecar.lock)
+  // 回看补记的提交后步骤（结论身份、稿已采纳）：中断后由下一个进写入段的进程补做，启动时登记
+  store.registerSteps(reviewSteps(dreams, decisions))
   const dreamsConfig = () => resolveDreamsConfig({
     minIntervalDays: config.brewingDreams.minIntervalDays.get(), minChanges: config.brewingDreams.minChanges.get(), minNewMessages: config.brewingDreams.minNewMessages.get(),
     idleMinutes: config.brewingDreams.idleMinutes.get(), weeklyTokenCap: config.brewingDreams.weeklyTokenCap.get(),
@@ -404,6 +407,8 @@ export async function apply(ctx: Context, config: Config) {
   let scheduler: AutoCheckupScheduler | undefined
   // 记忆梦境调度器：同上
   let dreamsScheduler: DreamsScheduler | undefined
+  // 活动表：和梦境调度器一起在计时服务里建，界面的立即运行用它查这个范围有没有会话在跑
+  let activityBoard: ActivityBoard | undefined
   // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：每次解析都记一笔原始 cwd → 项目；写入器就位前解析到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
   const resolveCwd = async (cwd: string | undefined) => {
@@ -649,6 +654,16 @@ export async function apply(ctx: Context, config: Config) {
       isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
+      dreamsSwitches: dreams,
+      onDreamsChanged: () => void dreamsScheduler?.recheck(),
+      dreamsRunner: () => {
+        const runner = dreamsScheduler
+        const board = activityBoard
+        return runner === undefined || board === undefined ? undefined : { runNow: (scope, opts) => runner.runNow(scope, opts), activity: () => board.view() }
+      },
+      // 标上不回看时清掉对话记录由清单构造时接上的回调做，命令只调 mark
+      noReview,
+      reviewSessions: { host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd) },
     })
     commands.register(command)
     guiCommand = command.handler
@@ -701,7 +716,13 @@ export async function apply(ctx: Context, config: Config) {
         workspaceKeyOf: async agent => (await resolveWorkspacePath(ctx, (agent as { session?: { header?: { cwd?: string } } }).session?.header?.cwd)) ?? GLOBAL_SCOPE_KEY,
       },
     })
+    activityBoard = board
     void board.start().catch((err: unknown) => { ctx.logger.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
+    // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经 resolveCwd，列会话不往会话归属对照里记
+    const reviewDeps: SessionReviewDeps = {
+      store, dreams, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), types: () => registry.all(),
+      config: () => dreamsConfig().config, now: () => Date.now(),
+    }
     // 记忆梦境：独立定时检查门槛
     const dreamsCreated = new DreamsScheduler({
       run: {
@@ -728,7 +749,9 @@ export async function apply(ctx: Context, config: Config) {
             tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(),
           },
           thin: { store, snapshots, historyRetention, now: () => Date.now(), log: ctx.logger },
+          review: reviewDeps,
         }),
+        countUnreviewed: (scope, state) => countUnreviewed(scope, state, reviewDeps),
         interval: (callback, delayMs) => timer.interval(callback, delayMs),
         now: () => Date.now(),
         // 运行 id 同时是这次运行在账本里的条目 id，和别的条目同一种写法
@@ -757,6 +780,7 @@ export async function apply(ctx: Context, config: Config) {
       stopAdvancing()
       if (scheduler === created) scheduler = undefined
       if (dreamsScheduler === dreamsCreated) dreamsScheduler = undefined
+      if (activityBoard === board) activityBoard = undefined
       await created.dispose()
       await dreamsCreated.dispose()
       await board.dispose()

@@ -1,0 +1,280 @@
+import type { MemoryStore } from '../store.ts'
+import { maskSecretSurface, maskSecrets } from '../secrets.ts'
+import { scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
+import { kindOf, type PendingDecision, type ReviewDraftRecord } from '../governance/schema.ts'
+import type { PendingDecisionsStore } from '../governance/decisions.ts'
+import type { SnapshotStore } from '../governance/snapshots.ts'
+import type { CheckupRecordStore } from '../governance/checkup-records.ts'
+import { isRunUnstopped, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'
+import { readCheckupDuties } from '../governance/dreams-gate.ts'
+import { fieldDigest, type ChangeReceipt, type ReceiptField } from '../governance/changeset.ts'
+import type { MemoryRecord } from '../record-schema.ts'
+import { hasPendingReceipts } from '../tools/changeset.ts'
+import { isDraftAdoptable } from '../tools/dreams-review.ts'
+import type { DreamsReport, DreamsRunReport, ScopeOrAll } from './contract.ts'
+
+/** 拼梦境报告要读的：账本、改前快照（判过没过保留期）、范围认领（判正在跑）、梦境记录（判运行状态）、宿主给的会话标题。 */
+export interface DreamsReportDeps {
+  store: Pick<MemoryStore, 'readRaw' | 'hasPendingStep'>
+  decisions: Pick<PendingDecisionsStore, 'listSettledChecked'>
+  snapshots: Pick<SnapshotStore, 'get'>
+  checkups: Pick<CheckupRecordStore, 'isInProgress'>
+  /** 梦境记录；缺省或读不全时运行状态写 unknown。 */
+  dreams?: Pick<DreamsStore, 'read'>
+  /** 会话标题；缺省或拿不到时不写标题（界面写「未命名会话」）。 */
+  sessionTitleOf?: (sessionId: string) => Promise<string | undefined>
+}
+
+/**
+ * 记忆梦境的运行报告（dreams-report）：一个范围或「全部」的批次条目，按开始时间倒序。账本读不出回 unreadable；
+ * 有条目读不出时 isComplete 为假，读到的照列。模型写的说明、依据节选、稿和会话标题都按纯文本给，已遮盖。
+ */
+export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps): Promise<DreamsReport> {
+  let listing: Awaited<ReturnType<PendingDecisionsStore['listSettledChecked']>>
+  try {
+    listing = await deps.decisions.listSettledChecked()
+  } catch {
+    return { status: 'unreadable' }
+  }
+  const entries = listing.entries.filter(e => kindOf(e) === 'brewing-dreams-run' && e.workspaces?.[0] !== undefined
+    && (scope.kind === 'all' || e.workspaces[0] === ledgerLabel(scope)))
+  const state = await readCheckupDuties(deps.dreams)
+  const records: RecordCache = new Map()
+  const runs: DreamsRunReport[] = []
+  for (const entry of entries) runs.push(await runReport(entry, state, records, deps))
+  runs.sort((a, b) => b.at - a.at)
+  return { status: 'ready', isComplete: listing.isComplete, runs }
+}
+
+/** 账本里记范围的写法（同 scopeOfLedger 的反方向）：全局是范围键，项目是项目路径。 */
+function ledgerLabel(scope: Scope): string {
+  return scope.kind === 'workspace' ? scope.workspacePath : scopeKey(scope)
+}
+
+async function runReport(entry: PendingDecision, state: DreamsState, nameCache: RecordCache, deps: DreamsReportDeps): Promise<DreamsRunReport> {
+  const scope = scopeOfLedger(entry.workspaces![0]!)
+  const record = state.records.get(scopeKey(scope))
+  const changes = entry.changes ?? []
+  const results = [...(entry.dreamsResults ?? [])].sort((a, b) => Number(b.isImportant === true) - Number(a.isImportant === true))
+  const resultGroups = new Set(results.map(r => r.group))
+  const review = entry.sessionReview
+  const drill = entry.drillDown
+  const recovered = new Set((entry.recoveredVersions ?? []).map(r => r.op))
+  // 正在跑：同状态条，这次运行开始了、还没停下，且范围此刻被认领
+  const runState = !state.isComplete ? { state: 'unknown' }
+    : isRunUnstopped(record, entry.id) && await deps.checkups.isInProgress(scope) ? { state: 'running' }
+      : review?.undoneAt !== undefined ? { state: 'undone' }
+        : record?.unfinished?.entryIds?.includes(entry.id) === true
+          ? { state: 'partial', ...(record.unfinished.runId === entry.id ? { stopReason: record.unfinished.reason } : {}) }
+          : { state: 'finished' }
+  const names = await namesOf(scope, nameCache, deps)
+  const nameIn = async (key: string, id: string) => (await namesOf(scopeOfLedger(key), nameCache, deps)).get(id)
+  const mentioned = new Set<string>([
+    ...changes.map(c => c.memoryId),
+    ...results.flatMap(r => [r.newer, r.older]),
+    ...(drill === undefined ? [] : [...drill.unreadable, ...drill.filled, ...drill.proposals].map(d => d.memoryId)),
+    ...(review?.items ?? []).flatMap(i => [i.memoryId, i.target?.memoryId, i.draft?.adopt.kind === 'corroborate' ? i.draft.adopt.memoryId : undefined]).filter(id => id !== undefined),
+  ])
+  const isPending = hasPendingReceipts(deps.store, entry.id)
+  const ops = new Set(changes.map(c => c.op))
+  const expired = await expiredOps(changes, deps)
+  const filledExcerpts = new Map((drill?.filled ?? []).map(f => [f.opId, f.excerpts]))
+  const groupOps = (group: string) => changes.filter(c => c.group === group).map(c => c.op)
+  return {
+    entryId: entry.id,
+    scope,
+    at: entry.settled!.at,
+    ...runState,
+    ...(review?.undoneAt !== undefined ? { undoneAt: review.undoneAt } : {}),
+    ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens } : {}),
+    names: Object.fromEntries([...mentioned].flatMap(id => (names.has(id) ? [[id, names.get(id)!]] : []))),
+    changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), expired, filledExcerpts, async (key, id) => (await recordsOf(scopeOfLedger(key), nameCache, deps)).get(id), deps),
+    results: results.map(r => {
+      const group = groupOps(r.group)
+      const op = group[0]
+      const isExpired = op !== undefined && expired.has(op)
+      return {
+        group: r.group, ...(op !== undefined ? { op, ops: group, isUndoable: !isExpired } : {}), ...(isExpired ? { blockReason: 'expired' as const } : {}),
+        fromKind: r.fromKind, change: r.change, newer: r.newer, older: r.older,
+        ...(r.isImportant === true ? { isImportant: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
+        ...(r.olderBoundNote !== undefined ? { olderBoundNote: r.olderBoundNote } : {}),
+      }
+    }),
+    indexOps: (entry.indexRun?.receipts ?? []).filter(r => r.isConfirmed === true).length,
+    ...(drill === undefined ? {} : {
+      drill: {
+        drills: drill.drills, archivedSessionsRead: drill.archivedSessionsRead,
+        unreadable: drill.unreadable.map(u => ({ memoryId: u.memoryId, sessionId: u.sessionId, reason: u.reason })),
+        filled: drill.filled.map((f) => {
+          // 补写的回执在 changes 里（id 等于 opId），补回的历史版本在 recoveredVersions 里（op 等于 opId）
+          const receiptOp = f.kind === 'recovered' ? (recovered.has(f.opId) ? f.opId : undefined) : changes.find(c => c.id === f.opId)?.op
+          return {
+            memoryId: f.memoryId, kind: f.kind, opId: f.opId, gap: f.gap, excerpts: f.excerpts,
+            ...(receiptOp !== undefined ? { receiptOp } : isPending ? {} : { isUndone: true as const }),
+            ...(receiptOp !== undefined && expired.has(receiptOp) ? { blockReason: 'expired' as const } : {}),
+          }
+        }),
+        proposals: drill.proposals.map(p => ({
+          memoryId: p.memoryId, kind: p.kind, content: maskSecrets(p.content), ...(p.reason !== undefined ? { reason: p.reason } : {}), excerpts: p.excerpts,
+        })),
+      },
+    }),
+    ...(review === undefined ? {} : {
+      review: {
+        ...(review.unavailable !== undefined ? { unavailable: { reason: review.unavailable.reason } } : {}),
+        sessions: await Promise.all(review.sessions.map(async (s) => {
+          const title = await deps.sessionTitleOf?.(s.sessionId)
+          return {
+            sessionId: s.sessionId, ...(title !== undefined ? { title: maskSecrets(title, { severity: 'suspected' }) } : {}), state: s.state,
+            ...(s.reason !== undefined ? { reason: s.reason } : {}), ...(s.throughSeq !== undefined ? { throughSeq: s.throughSeq } : {}),
+          }
+        })),
+        items: await Promise.all(review.items.map(async (i) => {
+          const name = i.memoryId !== undefined && i.scopeKey !== undefined ? await nameIn(i.scopeKey, i.memoryId) : undefined
+          const targetName = i.target === undefined ? undefined : await nameIn(i.target.scopeKey, i.target.memoryId)
+          return {
+            id: i.id, sessionId: i.sessionId, kind: i.kind, action: i.action,
+            ...(i.reason !== undefined ? { reason: i.reason } : {}),
+            ...(i.receiptOp !== undefined ? { receiptOp: i.receiptOp } : {}),
+            ...(i.memoryId !== undefined ? { memoryId: i.memoryId } : {}),
+            ...(i.scopeKey !== undefined ? { scope: scopeOfLedger(i.scopeKey) } : {}),
+            ...(name !== undefined ? { name } : {}),
+            // 写下的那条撤过了：回执已不在条目上，也不在等着补记的回执里
+            ...(i.receiptOp !== undefined && !ops.has(i.receiptOp) && !isPending ? { isUndone: true as const } : {}),
+            ...(i.receiptOp !== undefined && expired.has(i.receiptOp) ? { blockReason: 'expired' as const } : {}),
+            ...(i.target !== undefined ? {
+              target: { memoryId: i.target.memoryId, relation: i.target.relation, scope: scopeOfLedger(i.target.scopeKey), ...(targetName !== undefined ? { name: targetName } : {}) },
+            } : {}),
+            ...(i.draft === undefined ? {} : { draft: await draftView(i.draft, nameIn) }),
+            ...(i.draftState !== undefined ? { draftState: i.draftState } : {}),
+            isAdoptable: isDraftAdoptable(i, review),
+            excerpts: i.excerpts,
+          }
+        })),
+      },
+    }),
+  }
+}
+
+/** 稿给界面看的部分：名称、摘要、正文已遮盖；补证的带目标所在的范围和那条的名字。 */
+async function draftView(draft: ReviewDraftRecord, nameIn: (key: string, id: string) => Promise<string | undefined>): Promise<NonNullable<NonNullable<DreamsRunReport['review']>['items'][number]['draft']>> {
+  const { name, summary, content } = maskSecretSurface({ name: draft.name, summary: draft.summary, content: draft.content, tags: [] })
+  const adopt = draft.adopt
+  const targetName = adopt.kind === 'corroborate' ? await nameIn(adopt.scopeKey, adopt.memoryId) : undefined
+  return {
+    type: draft.type, name, summary, content, ...(draft.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
+    adopt: adopt.kind === 'corroborate'
+      ? { kind: 'corroborate', memoryId: adopt.memoryId, scope: scopeOfLedger(adopt.scopeKey), ...(targetName !== undefined ? { name: targetName } : {}) }
+      : { kind: adopt.kind },
+  }
+}
+
+/**
+ * 撤销资格（直接做了的、矛盾处理组、补记、下钻补上的共用）：一条回执或它所在的组里有改前快照过了保留期（或只剩遮盖过的一份），
+ * 这组每条回执的 op 都算 expired。
+ */
+async function expiredOps(receipts: readonly ChangeReceipt[], deps: Pick<DreamsReportDeps, 'snapshots'>): Promise<Set<string>> {
+  const expired = new Set<string>()
+  for (const r of receipts) {
+    if (r.snapshotId === undefined) continue
+    const snapshot = await deps.snapshots.get(r.snapshotId)
+    if (snapshot?.data.some(m => m.id === r.memoryId && m.redacted !== true) === true) continue
+    for (const x of receipts) if (x === r || (r.group !== undefined && x.group === r.group)) expired.add(x.op)
+  }
+  return expired
+}
+
+/**
+ * 直接做了的：成组的整组一项（取组里第一条回执的 op，按 op 撤时服务端连同整组）。改前快照过了保留期的标 expired。
+ * 每条回执带改了哪些字段、改前（取自快照）和改后（取自回执），依据取下钻补上时读到的那段。
+ */
+async function changeItems(
+  receipts: readonly ChangeReceipt[], expired: ReadonlySet<string>, filledExcerpts: ReadonlyMap<string, DreamsRunReport['changes'][number]['excerpts']>,
+  current: CurrentOf, deps: Pick<DreamsReportDeps, 'snapshots'>,
+): Promise<DreamsRunReport['changes']> {
+  const items: DreamsRunReport['changes'] = []
+  const seenGroups = new Set<string>()
+  for (const receipt of receipts) {
+    if (receipt.group !== undefined) {
+      if (seenGroups.has(receipt.group)) continue
+      seenGroups.add(receipt.group)
+    }
+    const group = receipt.group === undefined ? [receipt] : receipts.filter(r => r.group === receipt.group)
+    const isExpired = expired.has(receipt.op)
+    items.push({
+      op: receipt.op, memoryId: receipt.memoryId, kind: receipt.kind, ...(receipt.group !== undefined ? { group: receipt.group } : {}),
+      isUndoable: !isExpired, ...(isExpired ? { blockReason: 'expired' as const } : {}),
+      ops: group.map(r => r.op),
+      details: await Promise.all(group.map(r => changeDetail(r, current, deps))),
+      excerpts: group.flatMap(r => filledExcerpts.get(r.id) ?? []),
+    })
+  }
+  return items
+}
+
+type CurrentOf = (scopeKey: string, memoryId: string) => Promise<MemoryRecord | undefined>
+
+/**
+ * 一条回执改了什么：只取改到的字段。改前取自改前快照（快照不在时没有）；改后取这条现在的值，只取和回执记的摘要还对得上的字段。
+ * 没有值的字段在 beforeStates / afterStates 里写明为什么：empty 这一版里没有这个字段（没设或清空了），
+ * changed 之后又改过（和回执记的摘要对不上），unreadable 现在读不到这条记录。都遮盖。
+ */
+async function changeDetail(receipt: ChangeReceipt, current: CurrentOf, deps: Pick<DreamsReportDeps, 'snapshots'>): Promise<NonNullable<DreamsRunReport['changes'][number]['details']>[number]> {
+  const snapshot = receipt.snapshotId === undefined ? undefined : await deps.snapshots.get(receipt.snapshotId)
+  const prior = snapshot?.data.find(m => m.id === receipt.memoryId && m.redacted !== true)
+  const now = await current(receipt.scopeKey, receipt.memoryId)
+  const after: Record<string, string> = {}
+  const afterStates: Record<string, ChangeFieldState> = {}
+  const before: Record<string, string> = {}
+  const beforeStates: Record<string, ChangeFieldState> = {}
+  for (const field of receipt.fields) {
+    if (now === undefined) afterStates[field] = 'unreadable'
+    else if (fieldDigest(now, field as ReceiptField) !== receipt.after[field]) afterStates[field] = 'changed'
+    else {
+      const value = shown(now, field)
+      if (value === undefined) afterStates[field] = 'empty'
+      else after[field] = value
+    }
+    if (prior === undefined) continue
+    const was = shown(prior as MemoryRecord, field)
+    if (was === undefined) beforeStates[field] = 'empty'
+    else before[field] = was
+  }
+  return {
+    memoryId: receipt.memoryId, kind: receipt.kind, fields: receipt.fields,
+    ...(prior !== undefined ? { before } : {}), ...(Object.keys(beforeStates).length > 0 ? { beforeStates } : {}),
+    after, ...(Object.keys(afterStates).length > 0 ? { afterStates } : {}),
+  }
+}
+
+/** 改前改后里一个字段没有值的原因（见 changeDetail）。 */
+type ChangeFieldState = 'empty' | 'changed' | 'unreadable'
+
+/** 一个字段给人看的文字（已遮盖）：字符串原样，其余写成 JSON；没有值（含空字符串）时没有。 */
+function shown(record: MemoryRecord, field: string): string | undefined {
+  const value = (record as unknown as Record<string, unknown>)[field]
+  if (value === undefined || value === null || value === '') return undefined
+  return maskSecrets(typeof value === 'string' ? value : JSON.stringify(value))
+}
+
+/** 一个范围里记忆 id → 那一条（在用的优先，其次最近删除、被取代的）。同一个范围只读一次。 */
+async function recordsOf(scope: Scope, cache: RecordCache, deps: Pick<DreamsReportDeps, 'store'>): Promise<Map<string, MemoryRecord>> {
+  const key = scopeKey(scope)
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
+  const read = await deps.store.readRaw(scope, { includeArchive: true })
+  const records = new Map<string, MemoryRecord>()
+  for (const { record } of [...read.records].sort((a, b) => Number(b.record.status === 'active') - Number(a.record.status === 'active'))) {
+    if (!records.has(record.id)) records.set(record.id, record)
+  }
+  cache.set(key, records)
+  return records
+}
+
+type RecordCache = Map<string, Map<string, MemoryRecord>>
+
+/** 一个范围里记忆 id → 名称（已遮盖）。 */
+async function namesOf(scope: Scope, cache: RecordCache, deps: Pick<DreamsReportDeps, 'store'>): Promise<Map<string, string>> {
+  const records = await recordsOf(scope, cache, deps)
+  return new Map([...records].map(([id, record]) => [id, maskSecretSurface(record).name]))
+}

@@ -413,6 +413,11 @@ export const pendingViewSchema = z.object({
   levelCounts: z.record(z.enum(PENDING_LEVELS), z.number().int().nonnegative()),
   /** 类型 id → 显示名（注册表的 label），供记忆卡元信息；认不出的类型显示 id。 */
   typeLabels: z.record(z.string(), z.string()),
+  /**
+   * 各范围还能采纳的记忆梦境稿数（没有的范围不列）：界面没打开记忆梦境视图也能提示。完整的稿在运行报告里按需取。
+   * 可缺省：上一个发布版的进程写的视图没有，读的一方回退到运行报告里的稿数。
+   */
+  dreamsDrafts: z.array(z.object({ scope: scopeSchema, count: z.number().int().positive() })).optional(),
 })
 export type PendingView = z.infer<typeof pendingViewSchema>
 
@@ -1058,6 +1063,157 @@ export type ModelChoices = z.infer<typeof modelChoicesSchema>
 export const selectionReadSchema = z.union([modelSelectionSchema, z.null(), z.literal('unreadable')])
 export type SelectionRead = z.infer<typeof selectionReadSchema>
 
+/** 记忆梦境的总况（体检视图顶层的 dreams）。 */
+export const dreamsOverviewSchema = z.object({
+  isComplete: z.boolean(),
+  defaultEnabled: z.boolean(),
+  defaultSessionReview: z.boolean(),
+  weekTokens: z.number().nonnegative(),
+  weekCap: z.number().nonnegative(),
+  /** 自动运行的最短间隔（天，取配置）。可缺省：上一个发布版的进程写的视图没有，界面不写天数。 */
+  minIntervalDays: z.number().nonnegative().optional(),
+})
+export type DreamsOverview = z.infer<typeof dreamsOverviewSchema>
+
+/**
+ * 一个范围最近一次运行的状态：never 没跑过；running 正在跑（范围被认领、记录里有刚开始还没收尾的运行）；lost 中途停了（进程退出或被接手）；
+ * 其余同运行结果。更新的版本可能加取值，读到不认识的按 unknown。
+ */
+export const DREAMS_RUN_STATES = ['never', 'running', 'completed', 'yielded', 'failed', 'lost', 'model-unavailable', 'unknown'] as const
+export type DreamsRunState = (typeof DREAMS_RUN_STATES)[number]
+
+/** 模型回退：选的模型用不了，这次改用自动体检的模型（checkup）或宿主默认模型（default）。 */
+const modelFallbackSchema = z.object({ to: z.enum(['checkup', 'default']), reason: z.string() })
+
+/**
+ * 体检视图里一个范围的记忆梦境：enabled 是有效值（单独设置优先，否则默认值），isOwn 是单独设了；sessionReview 只在项目上，
+ * isEffective 是此刻生效（梦境也开着、开启期对得上）；run 是最近一次运行（at 是结束或停下的时刻，正在跑时是开始的时刻）；
+ * hasReviewTail：回看补记上次没读完，下次接着读。
+ */
+export const scopeDreamsSchema = z.object({
+  enabled: z.boolean(),
+  isOwn: z.boolean(),
+  sessionReview: z.object({ enabled: z.boolean(), isOwn: z.boolean(), isEffective: z.boolean() }).optional(),
+  run: z.object({
+    state: z.enum(DREAMS_RUN_STATES).catch('unknown'),
+    at: z.number().optional(),
+    entryId: z.string().optional(),
+    usageTokens: z.number().nonnegative().optional(),
+    modelFallback: modelFallbackSchema.optional(),
+    failureCount: z.number().int().positive().optional(),
+  }),
+  hasReviewTail: z.literal(true).optional(),
+})
+export type ScopeDreams = z.infer<typeof scopeDreamsSchema>
+
+/** 报告里依据的一条消息（已遮盖、折成一行、截短）。 */
+const reportExcerptSchema = z.object({ sessionId: z.string(), seq: z.number(), speaker: z.string(), text: z.string() })
+export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
+
+/**
+ * 记忆梦境一次运行的报告（dreams-report 的结果，打开视图时现取）。各种类、状态、原因是开放取值，界面不认识的走通用文案。
+ * - state：running 正在跑，finished 做完了，partial 中途停下（stopReason 是停下的原因），undone 已整批撤销，unknown 读不出记录分不清。
+ * - names：报告里提到的记忆 id → 名称（已遮盖；取在用或最近删除里的那份），找不到的不在里面。
+ * - changes：直接做了的，一个回执一项，成组的（合并、并成版本）整组一项、op 是组里第一条（按 op 撤时服务端连同整组）；
+ *   isUndoable 只作提示，以点下时 undo 的结果为准；blockReason expired：改前版本已过保留期。处理矛盾的组不在这里，在 results。
+ * - results：直接处理的矛盾（重要的在前）。op 是这一组还在的回执，撤过了就没有。
+ * - indexOps：整理了几处主题索引（整批撤销覆盖它，不逐项列）。
+ * - drill：下钻报告；review：回看补记报告。review.items 的 isAdoptable 是此刻能采纳（同服务端采纳时的判定），isUndone 是写下的那条已撤。
+ */
+/**
+ * 直接做了的一条回执改了什么：before 取自改前快照（不在时没有），after 是这条现在的值，只含改到的字段、有值的。
+ * 没有值的字段在 beforeStates / afterStates 里写原因（开放取值）：empty 这一版没有这个字段（没设或清空了），
+ * changed 之后又改过，unreadable 现在读不到这条。上一个发布版的进程不写这两项，界面按读不到的通用说法写，不猜。
+ */
+const changeDetailSchema = z.object({
+  memoryId: z.string(), kind: z.string(), fields: z.array(z.string()),
+  before: z.record(z.string(), z.string()).optional(), beforeStates: z.record(z.string(), z.string()).optional(),
+  after: z.record(z.string(), z.string()), afterStates: z.record(z.string(), z.string()).optional(),
+})
+
+export const dreamsRunReportSchema = z.object({
+  entryId: z.string(),
+  scope: scopeSchema,
+  at: z.number(),
+  state: z.string(),
+  stopReason: z.string().optional(),
+  undoneAt: z.number().optional(),
+  usageTokens: z.number().nonnegative().optional(),
+  names: z.record(z.string(), z.string()),
+  changes: z.array(z.object({
+    op: z.string(), memoryId: z.string(), kind: z.string(), group: z.string().optional(), isUndoable: z.boolean(), blockReason: z.literal('expired').optional(),
+    /** 这一项（成组的整组）全部回执的 op：整批撤销被其中任一条挡住时按它找到这一项。 */
+    ops: z.array(z.string()).optional(),
+    /** 逐条改了什么：改了哪些字段、改前（取自改前快照，快照不在时没有）、改后（取自回执），已遮盖。 */
+    details: z.array(changeDetailSchema).optional(),
+    /** 依据节选（下钻补上的取它读到的那段）；没有记录依据时为空。 */
+    excerpts: z.array(reportExcerptSchema).optional(),
+  })),
+  results: z.array(z.object({
+    group: z.string(), op: z.string().optional(), fromKind: z.string(), change: z.string(), newer: z.string(), older: z.string(),
+    isImportant: z.literal(true).optional(), reason: z.string(), excerpts: z.array(reportExcerptSchema), olderBoundNote: z.string().optional(),
+    /** 和直接做了的同一套撤销资格：组里有改前快照过了保留期的，不能撤、原因 expired。 */
+    ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: z.literal('expired').optional(),
+  })),
+  indexOps: z.number().int().nonnegative(),
+  drill: z.object({
+    drills: z.number(), archivedSessionsRead: z.number(),
+    unreadable: z.array(z.object({ memoryId: z.string(), sessionId: z.string(), reason: z.string() })),
+    /**
+     * 直接补上的：gap 是补的哪种缺口（开放取值）；receiptOp 是能按 op 撤的回执（补回的历史版本、补写的内容），
+     * 回执已不在时 isUndone；改前快照过了保留期时 blockReason expired。
+     */
+    filled: z.array(z.object({
+      memoryId: z.string(), kind: z.string(), opId: z.string(), excerpts: z.array(reportExcerptSchema), gap: z.string().optional(),
+      receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: z.literal('expired').optional(),
+    })),
+    proposals: z.array(z.object({ memoryId: z.string(), kind: z.string(), content: z.string(), reason: z.string().optional(), excerpts: z.array(reportExcerptSchema) })),
+  }).optional(),
+  review: z.object({
+    unavailable: z.object({ reason: z.string() }).optional(),
+    sessions: z.array(z.object({ sessionId: z.string(), title: z.string().optional(), state: z.string(), reason: z.string().optional(), throughSeq: z.number().optional() })),
+    items: z.array(z.object({
+      id: z.string(), sessionId: z.string(), kind: z.string(), action: z.string(), reason: z.string().optional(),
+      receiptOp: z.string().optional(), memoryId: z.string().optional(), isUndone: z.literal(true).optional(),
+      /** 写下的那条改前快照过了保留期：不能撤。 */
+      blockReason: z.literal('expired').optional(),
+      /** memoryId 那条所在的范围和名字（按它所在的范围取，可能是全局）；找不到时没有 name。 */
+      scope: scopeSchema.optional(), name: z.string().optional(),
+      target: z.object({ memoryId: z.string(), relation: z.string(), scope: scopeSchema.optional(), name: z.string().optional() }).optional(),
+      draft: z.object({
+        type: z.string(), name: z.string(), summary: z.string(), content: z.string(), isGlobalCandidate: z.literal(true).optional(),
+        /** 补证时目标所在的范围和名字（全局记忆写全局那条的名字）；目标找不到时没有 name。 */
+        adopt: z.object({ kind: z.string(), memoryId: z.string().optional(), scope: scopeSchema.optional(), name: z.string().optional() }),
+      }).optional(),
+      draftState: z.string().optional(),
+      isAdoptable: z.boolean(),
+      excerpts: z.array(reportExcerptSchema),
+    })),
+  }).optional(),
+})
+export type DreamsRunReport = z.infer<typeof dreamsRunReportSchema>
+
+/** dreams-report 的结果：ready 时按开始时间倒序；isComplete 为假：账本有条目读不出，没列出。unreadable：账本读不出。 */
+export const dreamsReportSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ready'), isComplete: z.boolean(), runs: z.array(dreamsRunReportSchema) }),
+  z.object({ status: z.literal('unreadable') }),
+])
+export type DreamsReport = z.infer<typeof dreamsReportSchema>
+
+/** 回看补记会话清单（list-review-sessions 的结果）：只有 ok 时有 sessions；读不出时只给原因，不给空清单。 */
+export const reviewSessionsSchema = z.object({
+  state: z.enum(['ok', 'sessions-unlisted', 'archive-unknown', 'no-review-unknown']),
+  sessions: z.array(z.object({ sessionId: z.string(), title: z.string().optional(), isMarked: z.boolean() })).optional(),
+})
+export type ReviewSessions = z.infer<typeof reviewSessionsSchema>
+
+/** review-drafts 一份稿的结果。adopted 时带新建或补证的那条和回执 op（可按 op 撤）。 */
+export const REVIEW_DRAFT_OUTCOMES = ['adopted', 'dismissed', 'stale', 'gone', 'busy', 'failed'] as const
+export type ReviewDraftOutcome = (typeof REVIEW_DRAFT_OUTCOMES)[number]
+
+/** run-dreams 的结果种类：照手动运行的结果，另加 sessions-running（有会话在跑、没带 force，没有运行）。 */
+export const DREAMS_RUN_KINDS = ['completed', 'yielded', 'failed', 'not-due', 'lost', 'model-unavailable', 'sessions-running'] as const
+
 /** 体检视图的文件名（在视图目录里，与全局视图并列）。 */
 export const GUI_CHECKUP_VIEW_FILE = 'checkups.json'
 
@@ -1084,11 +1240,22 @@ export const checkupViewSchema = z.object({
    * 设置页两个模型选择器的当前值（选择键 checkup、expansion），能分出「读不出」。读不出时 model 仍写 null：上一个发布版只认 model。
    * 可缺省：上一个发布版的进程写的视图没有。读的一方不按 model 或「没选」猜，设置页两个选择器写「无法确认当前选择」并置灰，等这一版重写视图。
    */
-  selections: z.object({ checkup: selectionReadSchema, expansion: selectionReadSchema }).optional(),
+  selections: z.object({
+    checkup: selectionReadSchema, expansion: selectionReadSchema,
+    /** 记忆梦境选的模型（选择键 dreams）。可缺省：上一个发布版的进程写的视图没有，读的一方按「无法确认」处理。 */
+    dreams: selectionReadSchema.optional(),
+  }).optional(),
+  /**
+   * 记忆梦境的总况：开关表读没读全，两个默认开关（「全部」上的），最近七天的用量和上限（0 为不限）。
+   * 可缺省：上一个发布版的进程写的视图没有，读的一方按读不到处理，不当成关、0。isComplete 为假时各范围不写 dreams。
+   */
+  dreams: dreamsOverviewSchema.optional(),
   /** 全局在前，项目按路径排序：目录里的全部项目，含没有活跃记忆的（它们的设置和上次体检照样给界面看）。 */
   scopes: z.array(z.object({
     checkupDuty: checkupDutySchema.optional(),
     dreamsCoverage: dreamsCoverageSchema.optional(),
+    /** 这个范围的记忆梦境：开关、回看补记开关（只在项目）、最近一次运行。开关表读不全或旧进程写的视图没有。 */
+    dreams: scopeDreamsSchema.optional(),
     scope: scopeSchema,
     /**
      * 可体检：全局总是，项目要有活跃记忆（同健康视图、memory_health 的体检清单）。
@@ -1412,6 +1579,38 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * 和体检共用范围认领（正在体检或整理时回 busy）；不受体检开关影响。做成的操作记在账本的一条记录上，结果的 decisionId 交给 undo 整批撤销。
    */
   z.object({ cmd: z.literal('organize-index'), scope: scopeSchema }),
+  /**
+   * 立即运行一次记忆梦境（不看间隔、变化、空闲和这个范围的开关）。不带 force 时先查这个范围有没有会话在跑（活动表读不全按有），
+   * 有就不运行、回 dreams.kind = sessions-running；带 force 时照跑，只对运行开始之后新开始的会话让路。范围正在体检、整理或做梦回 busy，
+   * 体检在配置文件里关着回 governance-disabled。有批次条目时 decisionId 是它，交给 undo 整批撤销。项目路径要是绝对路径。
+   */
+  z.object({ cmd: z.literal('run-dreams'), scope: scopeSchema, force: z.literal(true).optional() }),
+  /** 改一个范围的记忆梦境开关：true / false 是单独设置，follow 改回跟随「全部」（「全部」不收 follow）。不受体检开关影响。 */
+  z.object({ cmd: z.literal('set-dreams'), scope: scopeOrAllSchema, enabled: z.union([z.boolean(), z.literal(AUTO_CHECKUP_FOLLOW)]) })
+    .refine(c => c.scope.kind !== 'all' || c.enabled !== AUTO_CHECKUP_FOLLOW, { message: '「全部」没有可跟随的范围' }),
+  /** 改回看补记开关：只收项目和「全部」（全局没有会话），取值同 set-dreams。补记只在这个范围的梦境也开着时生效。 */
+  z.object({ cmd: z.literal('set-session-review'), scope: scopeOrAllSchema, enabled: z.union([z.boolean(), z.literal(AUTO_CHECKUP_FOLLOW)]) })
+    .refine(c => c.scope.kind !== 'global', { message: '全局没有会话，没有回看补记' })
+    .refine(c => c.scope.kind !== 'all' || c.enabled !== AUTO_CHECKUP_FOLLOW, { message: '「全部」没有可跟随的范围' }),
+  /** 本项目可回看的会话清单（勾选「不回看」用），结果在 reviewSessions。只读，不受体检开关影响，子 agent 会话也能读。 */
+  z.object({ cmd: z.literal('list-review-sessions'), scope: scopeSchema })
+    .refine(c => c.scope.kind === 'workspace', { message: '只有项目有会话清单' }),
+  /**
+   * 标上或取消「不回看」：逐个处理，结果在 noReview（changed 改成了、failed 没改成）；一个都没改成回 failed。
+   * 标上之后这个会话已收进本机的对话记录随之清掉。
+   */
+  z.object({ cmd: z.literal('mark-no-review'), sessionIds: z.array(z.string().min(1)).min(1).max(500), isMarked: z.boolean() }),
+  /**
+   * 采纳或忽略回看补记交给用户的稿：按顺序逐份处理，可以跨批次，前面的不因后面的失败回滚；结果在 reviewDrafts，一份一项。
+   * source 留给以后别的来源的稿，现在只有 review（缺省同）。
+   */
+  z.object({
+    cmd: z.literal('review-drafts'),
+    action: z.enum(['adopt', 'dismiss']),
+    items: z.array(z.object({ decisionId: z.string(), itemId: z.string(), source: z.literal('review').optional() })).min(1).max(100),
+  }),
+  /** 记忆梦境的运行报告（一个范围或「全部」），结果在 dreamsReport。只读、打开时现取，同 topic-groups。 */
+  z.object({ cmd: z.literal('dreams-report'), scope: scopeOrAllSchema }),
   z.object({ cmd: z.literal('refresh-views') }),
   /**
    * 记忆详情：按精确作用域读这一条（在用、被取代、最近删除里的都行），连同历史版本和一层链接。只读：不进写入段、不写视图，
@@ -1584,6 +1783,23 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
      * organize-index：这次做成了几个索引操作（applied）、落盘时对不上而跳过的（skipped）。中途停下时带 isPartial，已做成的照样可撤。
      */
     organized: z.object({ applied: z.number().int().nonnegative(), skipped: z.number().int().nonnegative() }).optional(),
+    /** run-dreams：这次运行的结果，取值同手动运行的结果（另有 sessions-running：有会话在跑、没运行）。 */
+    dreams: z.object({
+      kind: z.enum(DREAMS_RUN_KINDS),
+      runId: z.string().optional(),
+      usageTokens: z.number().int().nonnegative().optional(),
+      modelFallback: modelFallbackSchema.optional(),
+    }).optional(),
+    /** list-review-sessions：本项目可回看的会话。 */
+    reviewSessions: reviewSessionsSchema.optional(),
+    /** mark-no-review：改成了的、没改成的会话。 */
+    noReview: z.object({ changed: z.array(z.string()), failed: z.array(z.string()) }).optional(),
+    /** review-drafts：逐份的结果，顺序同命令里的 items。 */
+    reviewDrafts: z.array(z.object({
+      decisionId: z.string(), itemId: z.string(), outcome: z.enum(REVIEW_DRAFT_OUTCOMES), memoryId: z.string().optional(), receiptOp: z.string().optional(),
+    })).optional(),
+    /** dreams-report：运行报告。 */
+    dreamsReport: dreamsReportSchema.optional(),
     /** undo 撤销一次整理索引：之后又被改过、没撤的操作数；全部撤掉时缺省。 */
     undoSkipped: z.number().int().positive().optional(),
     /**
@@ -1630,6 +1846,11 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     detail: z.string().optional(),
     /** stale、not-found：对不上或找不到的那几条（整理所选的三条命令、让模型改），界面据此等视图换成最新内容、移出清单。 */
     memoryIds: z.array(z.string()).optional(),
+    /**
+     * undo 整批撤销记忆梦境的一次运行被挡住（一条撤不了整批不动）：挡在哪一条回执。changed 之后又改过，expired 改前版本过了保留期，
+     * kept-third-party 逐条还原到它时被别处抢先改了。界面据此说明卡在哪一项、可以先逐项撤其余的。
+     */
+    undoBlock: z.object({ op: z.string(), memoryId: z.string(), reason: z.enum(['changed', 'expired', 'kept-third-party']) }).optional(),
   }),
 ])
 export type MemoryCommandResult = z.infer<typeof memoryCommandResultSchema>

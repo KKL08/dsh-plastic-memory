@@ -4,6 +4,8 @@ import { ledgerLabel, scopeOfMemory } from '../scope.ts'
 import { genId, type LinkIds, type PendingDecision } from './schema.ts'
 import { isScopeLabel, type PendingDecisionsStore } from './decisions.ts'
 import { receiptOf, type ChangeOpKind, type ReceiptField } from './changeset.ts'
+import type { DreamsStore } from './dreams-records.ts'
+import type { ReviewConclusion } from './session-review.ts'
 
 /**
  * 记忆文件写成之后要补的账：正常写完和中断后补做走同一个处理器（见 MemoryTable.registerStep）。
@@ -117,6 +119,47 @@ interface ModelChangeStep extends OpStep {
 
 export function modelChangeStep(input: { change: 'rewrite' | 'supersede'; snapshotId: string; at: number; origin: Origin }): ModelChangeStep {
   return { kind: MODEL_CHANGE_STEP, entryId: genId('pd'), ...input }
+}
+
+/**
+ * 回看补记自动写下一条之后记结论身份（committed）：挂在那次新建或补证的操作上，排在回执步骤后面，同一个操作日志行。
+ * 写成之后、记身份之前进程退出，下次进写入段补做（别的进程也补得上，处理器在接线层启动时登记），重跑不会再写一遍同一个结论。
+ * 结论的完整正文在写之前已先存进侧表（staged），这一步按键把它改成 committed。
+ */
+export const REVIEW_CONCLUSION_STEP = 'review-conclusion'
+/** 回看补记交给用户的稿采纳了：采纳写成之后，把稿的状态改成 adopted（同一个操作日志行，崩溃后补做，不会重复采纳）。 */
+export const REVIEW_DRAFT_ADOPTED_STEP = 'review-draft-adopted'
+
+/** 步骤里不放记忆的文字（同别的步骤）：结论的归一正文在侧表里先存下的那条（staged）上，按键引用。 */
+interface ReviewConclusionStep extends OpStep { kind: typeof REVIEW_CONCLUSION_STEP; scopeKey: string; sessionId: string; conclusion: Omit<ReviewConclusion, 'text' | 'memoryId'> }
+interface ReviewDraftAdoptedStep extends OpStep { kind: typeof REVIEW_DRAFT_ADOPTED_STEP; entryId: string; itemId: string }
+
+export function reviewConclusionStep(input: { scopeKey: string; sessionId: string; conclusion: ReviewConclusion }): ReviewConclusionStep {
+  const { text: _text, memoryId: _memoryId, ...conclusion } = input.conclusion
+  return { kind: REVIEW_CONCLUSION_STEP, scopeKey: input.scopeKey, sessionId: input.sessionId, conclusion }
+}
+
+export function reviewDraftAdoptedStep(input: { entryId: string; itemId: string }): ReviewDraftAdoptedStep {
+  return { kind: REVIEW_DRAFT_ADOPTED_STEP, ...input }
+}
+
+/**
+ * 回看补记的提交后步骤。结论身份在文件已不是这次写下的原样（之后被改过）时照样记：身份只用来不重复写，和撤销入口无关。
+ * 归一正文用写之前先存下的结论原文（见 DreamsStore.commitReviewConclusion），补证时也不取目标的正文；文件已不在时不记记忆 id。
+ * 稿的采纳记这次写入的操作 id（回执按它认）和写下的那条；文件已不在时不记（稿留在 open，可以重新采纳）。
+ */
+export function reviewSteps(dreams: Pick<DreamsStore, 'commitReviewConclusion'>, decisions: Pick<PendingDecisionsStore, 'markReviewDraftAdopted'>): Record<string, OpStepHandler> {
+  return {
+    [REVIEW_CONCLUSION_STEP]: async (raw, { record }) => {
+      const step = raw as ReviewConclusionStep
+      await dreams.commitReviewConclusion(step.scopeKey, step.sessionId, { ...step.conclusion, ...(record !== undefined ? { memoryId: record.id } : {}) })
+    },
+    [REVIEW_DRAFT_ADOPTED_STEP]: async (raw, { op, record }) => {
+      const step = raw as ReviewDraftAdoptedStep
+      if (record === undefined) return
+      await decisions.markReviewDraftAdopted(step.entryId, step.itemId, op, record.id)
+    },
+  }
 }
 
 export function ledgerSteps(decisions: PendingDecisionsStore, log: MemoryLogger = console): Record<string, OpStepHandler> {

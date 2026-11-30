@@ -53,4 +53,11 @@ export const SAMPLE_COMMANDS: { [K in MemoryCommand['cmd']]: Extract<MemoryComma
   'delete-dialogue-records': { cmd: 'delete-dialogue-records' },
   'dialogue-records-state': { cmd: 'dialogue-records-state' },
   'migrate-type': { cmd: 'migrate-type', from: 'old', action: 'forget' },
+  'run-dreams': { cmd: 'run-dreams', scope: ws },
+  'set-dreams': { cmd: 'set-dreams', scope: { kind: 'all' }, enabled: true },
+  'set-session-review': { cmd: 'set-session-review', scope: ws, enabled: 'follow' },
+  'list-review-sessions': { cmd: 'list-review-sessions', scope: ws },
+  'mark-no-review': { cmd: 'mark-no-review', sessionIds: ['s1'], isMarked: true },
+  'review-drafts': { cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'd1', itemId: 'i1' }] },
+  'dreams-report': { cmd: 'dreams-report', scope: { kind: 'all' } },
 }

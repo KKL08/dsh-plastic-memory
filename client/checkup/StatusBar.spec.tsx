@@ -257,6 +257,13 @@ describe('结果行：进行中', () => {
     expect(live()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
   })
 
+  it('范围被记忆梦境占着（视图里进行中、梦境正在运行）：写「记忆梦境正在运行」，不写正在体检', () => {
+    const dreams = { enabled: true, isOwn: false, run: { state: 'running' as const, at: NOW } }
+    open(APP, { views: { checkups: checkups({ scopes: { '/w/app': { isInProgress: true, dreams } } }) } })
+    expect(live()).toHaveTextContent('记忆梦境正在运行')
+    expect(live()).not.toHaveTextContent('正在体检')
+  })
+
   it('本窗口发起「全部」：写「正在体检全部记忆」', () => {
     const run = deferred()
     open({ view: 'todo', scope: { kind: 'all' } }, { respond: () => run.promise })

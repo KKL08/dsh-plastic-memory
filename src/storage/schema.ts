@@ -93,6 +93,9 @@ export type ModelSelectionRow = z.infer<typeof modelSelectionRowSchema>
  * - lastResult：最近一次运行的结果（做完没做完都记），给界面显示。skipped 是这次跳过没做的操作（依据变了、目标锁定、不在用、
  *   超出改动量上限等），items 只留前若干条（tools/dreams-run.ts 的 DREAMS_SKIPPED_MAX），total 是总数；kind、reason 开放取值。
  * - runs：只在 `usage` 那条上，一次运行一行、逐次累加，只留最近七天的。
+ * - sessionReview、reviewEpoch、reviewSwitchRev、reviewSessions、reviewPending：回看补记的开关、开关代次、默认开关的改动次数、会话水位、
+ *   没做完的标记（见各字段）。
+ *   都是可选的；不认识它们的构建改写记录时会丢掉，下次按回看补记关着处理。
  */
 const dreamsStepSchema = z.object({ name: z.string(), state: z.string() })
 /** 体检步骤的收尾；保留最近成功时间，后续失败不把它抹掉。closing 开放读取以兼容其他版本。 */
@@ -136,6 +139,27 @@ export const dreamsRecordSchema = z.object({
    * 可选；没有时从头开始。不认识这个字段的构建改写记录时会丢掉它，下一次回到开头。
    */
   resolveCursor: z.object({ firstSeenAt: z.number(), id: z.string() }).optional(),
+  /** 回看补记的开关：这个范围单独设的值（`all` 那条上是默认值）；没有 enabled = 跟随 `all`，`all` 也没有 = 关。 */
+  sessionReview: z.object({ enabled: z.boolean().optional() }).optional(),
+  /**
+   * 回看补记的有效开关代次（见 governance/session-review.ts resolveSessionReview）：有效值由关变开时 gen 加一、since 记那一刻；
+   * isOn 是写下时的有效值。项目没有这一项时跟 `all` 那条上的走。allRev 只在项目上：这份代次对齐到的默认开关改动次数
+   * （reviewSwitchRev）；项目有开关跟随默认时，对不上（含没有这一项的旧记录）按补记没生效，下一次开关写入对齐时开新的开启期。
+   */
+  reviewEpoch: z.object({ gen: z.number().int().nonnegative(), since: z.number(), isOn: z.boolean(), allRev: z.number().int().nonnegative().optional() }).optional(),
+  /** 只在 `all` 那条上：默认的梦境开关、补记开关的值每改一次加一（和默认开关在同一次写入里）。没有按 0。 */
+  reviewSwitchRev: z.number().int().nonnegative().optional(),
+  /**
+   * 回看补记按会话记的水位和结论身份（会话 id → 条目）。条目的形状由 governance/session-review.ts 的 reviewSessionEntrySchema 逐条校验：
+   * 一条写坏只停这一个会话，不让整条记录读不出。
+   */
+  reviewSessions: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * 回看补记没处理完的续跑标记（到了上限还有会话或消息没读到、有结论延后）：at 是记下的时刻，round 是这一轮的标识
+   * （会话条目上记着同一个 round 的是这一轮处理过的）。这一轮每个会话都处理过、中间没有延后、停下、出错、上限尾巴时清掉。
+   * 没有 round（旧记录）按从这次运行开始新的一轮。
+   */
+  reviewPending: z.object({ at: z.number(), round: z.string().optional() }).optional(),
 })
 export type DreamsRecord = z.infer<typeof dreamsRecordSchema>
 

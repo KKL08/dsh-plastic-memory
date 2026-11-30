@@ -30,11 +30,13 @@ import { EmptyState } from './ui/EmptyState.tsx'
 import { Icon } from './ui/Icon.tsx'
 import { StatusMarker } from './ui/StatusMarker.tsx'
 import { DeletedTab } from './deleted/DeletedTab.tsx'
+import { DreamsTab } from './dreams/DreamsTab.tsx'
+import { openDrafts, useDreamsReport } from './dreams/report.ts'
 import { LibraryTab } from './library/LibraryTab.tsx'
 import type { FoldMemory, GroupingMemory } from './library/groups.tsx'
 import { SegmentedTabs, type SegmentedTab } from './ui/Segmented.tsx'
 
-const VIEW_LABEL = { todo: 'tab.todo', library: 'tab.library', deleted: 'tab.deleted' } as const satisfies Record<MemoryView, string>
+const VIEW_LABEL = { todo: 'tab.todo', library: 'tab.library', deleted: 'tab.deleted', dreams: 'tab.dreams' } as const satisfies Record<MemoryView, string>
 
 /** 一个范围里的件数：todo = 先处理加等你决定，advice = 可以整理；按条目身份去重。 */
 interface TodoCount { todo: number; advice: number; hasSecret: boolean }
@@ -96,6 +98,11 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const checkups = dataOf(gateway.useView(session, 'checkups'))
   const pending = dataOf(pendingState)
   const runs = useCheckupRuns(session, checkups)
+  // 记忆梦境的报告只在打开那个视图时取（不给每次打开记忆页多发一条命令）；放在页面上，切走后格上的稿数还在。
+  // 视图开着时体检、待处理、全部记忆任一视图重写就重取
+  const dreamsReport = useDreamsReport(
+    session, resolved ?? ALL_SCOPE, `${checkups?.generatedAt}|${pending?.generatedAt}|${library?.generatedAt}`, target.view === 'dreams',
+  )
   // 「新」和结果行按这次停留进入范围时的记录显示：换范围、重开页面才算离开，同一范围里切视图不算
   const seen = useVisitSeen(resolved === undefined ? '' : checkupKey(resolved))
   const tabsId = useId()
@@ -138,8 +145,14 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const libraryCount = library?.layers.filter(l => isInScope([l.layer], scope)).reduce((n, l) => n + l.items.length, 0)
   const deletedCount = deleted?.items.filter(item => isInScope([scopeOfMemory(item.memory)].filter(s => s !== undefined), scope)).length
 
+  // 等你看的稿：灰色数字，不算待处理（稿可以不理）。取待处理视图按范围带的稿数；上一个发布版的进程写的视图没有，
+  // 这时用打开过的报告里的数，还没打开过记忆梦境视图就不写
+  const draftCount = pending?.dreamsDrafts !== undefined
+    ? pending.dreamsDrafts.filter(d => isInScope([d.scope], scope)).reduce((n, d) => n + d.count, 0)
+    : dreamsReport.load.kind === 'ready' ? openDrafts(dreamsReport.load.report).length : undefined
   const tabLabel = (view: MemoryView): ReactNode => {
-    const count = view === 'todo' ? (pending === undefined ? undefined : counts.todo) : view === 'library' ? libraryCount : deletedCount || undefined
+    const count = view === 'todo' ? (pending === undefined ? undefined : counts.todo) : view === 'library' ? libraryCount
+      : view === 'deleted' ? deletedCount || undefined : draftCount || undefined
     return (
       <>
         {t(VIEW_LABEL[view])}
@@ -251,7 +264,9 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                 ? null
                 : target.view === 'library'
                   ? <LibraryTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} grouping={grouping} />
-                  : <DeletedTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} isGovernanceEnabled={isGovernanceEnabled} />}
+                  : target.view === 'deleted'
+                    ? <DeletedTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} isGovernanceEnabled={isGovernanceEnabled} />
+                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkups={checkups} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} retentionMs={library?.retentionMs} />}
           </div>
         </main>
       </div>
@@ -483,6 +498,8 @@ export const memoryPageCss = `
   display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
   min-width: 0; max-width: 100%; margin-left: auto;
 }
+/* 视图切换四格：窄屏时格里的名称和计数折行，不撑出横向滚动 */
+.pm-main > .pm-tabs .pm-tab { min-width: 0; height: auto; min-height: 34px; padding: 7px 12px; flex-wrap: wrap; white-space: normal; text-align: center; }
 .pm-tab-count { font-weight: 400; color: var(--pm-text-2); }
 .pm-page-panel { min-height: 0; }
 `

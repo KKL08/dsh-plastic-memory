@@ -59,7 +59,12 @@ import { checkupKey } from './contract.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import { DialogueStoreUnavailable, type DialogueRecordStore } from '../storage/dialogue-records.ts'
 import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
-import { readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, DREAMS_ALL_KEY, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
+import type { DreamsRunResult } from '../tools/dreams-run.ts'
+import { adoptReviewDraft, dismissReviewDraft, listReviewSessions, type SessionReviewDeps } from '../tools/dreams-review.ts'
+import type { NoReviewList } from '../storage/no-review.ts'
+import { readDreamsReport } from './dreams-report.ts'
 
 const VERSION_ID_RE = new RegExp(`^${VERSION_ID_PATTERN}$`)
 
@@ -120,10 +125,26 @@ export interface MemoryCommandDeps {
   /** 记忆梦境的侧表：撤销梦境的合并组时记下撤销过的结论。缺省不记。 */
   dreams?: Pick<DreamsStore, 'noteUndoneMerges' | 'read'>
   dreamsConfig?: () => DreamsConfig
+  /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
+  dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>
+  /** 开关写完、体检视图重写之后调用：调度器立刻重查一轮。缺省不通知。 */
+  onDreamsChanged?: () => void
+  /** 立即运行（run-dreams）：调度器和活动表都起好时给出，还没起好或已卸载时为 undefined，命令回 failed。缺省当没有。 */
+  dreamsRunner?: () => DreamsRunner | undefined
+  /** 「不回看」清单（mark-no-review）：mark 写完标记就经构造时接上的 onMarked 清掉这个会话的对话记录，命令不另清。缺省时回 failed。 */
+  noReview?: Pick<NoReviewList, 'mark' | 'unmark'>
+  /** list-review-sessions 列会话要用的（会话列表、存档名单、不回看清单、工作目录解析）；缺省时回 failed。 */
+  reviewSessions?: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspaceOf'>
   /** 沿关联发复查信号的钩子，随变更集交给落盘原语（见 commit-change.ts）；不给就不发。 */
   relatedRecheck?: RelatedRecheckHook
   log?: MemoryLogger
   now?: () => number
+}
+
+/** 立即运行记忆梦境要用的：调度器的手动运行，和活动表此刻的样子（查这个范围有没有会话在跑）。 */
+export interface DreamsRunner {
+  runNow(scope: Scope, opts?: { yieldOnlyToNew?: boolean }): Promise<DreamsRunResult>
+  activity(): Promise<ActivityView>
 }
 
 /** 宿主 CommandInvocation 的结构子集。 */
@@ -152,7 +173,7 @@ const GOVERNANCE_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['resolve
 const READ_ONLY_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['draft-edit', 'plan-edits', 'draft-plan', 'draft-proposal'])
 
 /** 自己写视图的子命令：成功后不再按常规重写全部视图。 */
-const SELF_WRITING_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['scan', 'refresh-views', 'set-auto-checkup', 'set-model-selection'])
+const SELF_WRITING_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['scan', 'refresh-views', 'set-auto-checkup', 'set-model-selection', 'set-dreams', 'set-session-review'])
 // organize-index 不在 SECTION_COMMANDS 里：调模型在锁外，每个操作各进一次写入段
 
 /** 改待决项的子命令，先认领条目再执行，同一条同时只跑一个（resolve、undo 由执行器 executeConfirm、executeUndo 自己认领）。 */
@@ -175,6 +196,11 @@ const fail = (cmd: string | undefined, code: GuiErrorCode, detail?: string, reje
   ...(rejected !== undefined ? { rejected: rejected.map(r => ({ id: r.id, workspacePath: r.workspacePath })) } : {}),
   ...(detail !== undefined ? { detail } : {}),
 })
+
+/** 带范围的命令先查项目路径：不是绝对路径回 invalid-args（读命令、写命令同一句说明）。 */
+function relativeScopeFailure(cmd: string, scope: { kind: string; workspacePath?: string }): Err | undefined {
+  return scope.kind === 'workspace' && !isAbsolute(scope.workspacePath!) ? fail(cmd, 'invalid-args', `项目路径必须是绝对路径：${scope.workspacePath}`) : undefined
+}
 
 /** 记忆详情找不到中心那一条：作用域读全了回 not-found；没读全回 failed，说明读不出，不说它不在。 */
 const centerMissFail = (cmd: string, miss: 'missing' | 'unreadable', memoryId: string): Err => (miss === 'missing'
@@ -240,6 +266,26 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation)
   if (command.cmd === 'timeline') {
     const host = deps.host
     return { ok: true, cmd: command.cmd, timeline: await readTimeline(deps.store, command.layer, host.sessionTitleOf === undefined ? undefined : id => host.sessionTitleOf!(id)) }
+  }
+  // 回看补记的会话清单、梦境报告：只读、打开时现取，同时间线
+  if (command.cmd === 'list-review-sessions' || command.cmd === 'dreams-report') {
+    const relative = relativeScopeFailure(command.cmd, command.scope)
+    if (relative !== undefined) return relative
+  }
+  if (command.cmd === 'list-review-sessions') {
+    if (deps.reviewSessions === undefined) return fail(command.cmd, 'failed', '记忆梦境还没准备好')
+    return { ok: true, cmd: command.cmd, reviewSessions: await listReviewSessions(command.scope, deps.reviewSessions) }
+  }
+  if (command.cmd === 'dreams-report') {
+    const host = deps.host
+    return {
+      ok: true, cmd: command.cmd,
+      dreamsReport: await readDreamsReport(command.scope, {
+        store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, checkups: deps.checkups,
+        ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}),
+        ...(host.sessionTitleOf !== undefined ? { sessionTitleOf: (id: string) => host.sessionTitleOf!(id) } : {}),
+      }),
+    }
   }
   if (GOVERNANCE_COMMANDS.has(command.cmd) && deps.isGovernanceEnabled?.() === false && !(await isEditUndo(deps.decisions, command))) {
     return fail(command.cmd, 'governance-disabled', '体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开')
@@ -526,7 +572,7 @@ async function info(deps: MemoryCommandDeps, sessionId: string): Promise<Ok> {
 
 async function dispatch(
   deps: MemoryCommandDeps,
-  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' }>,
+  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' }>,
   gov: GovernanceContext,
   exec: ToolRunContext,
   now: number,
@@ -550,7 +596,7 @@ async function dispatch(
     ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}), ...(deps.log !== undefined ? { log: deps.log } : {}),
   }
   const fromUndo = (r: UndoResult): MemoryCommandResult => (r.kind === 'error'
-    ? fail(cmd, r.code, r.message, r.rejected)
+    ? { ...fail(cmd, r.code, r.message, r.rejected), ...(r.undoBlock !== undefined ? { undoBlock: r.undoBlock } : {}) }
     : {
         ok: true, cmd, decisionId: r.decisionId, memoryIds: r.restored, ...(r.snapshotId !== undefined ? { snapshotId: r.snapshotId } : {}), ...(r.skipped !== undefined ? { undoSkipped: r.skipped } : {}),
         ...droppedField(r.droppedLinks ?? []),
@@ -1339,9 +1385,8 @@ async function dispatch(
     }
 
     case 'organize-index': {
-      if (command.scope.kind === 'workspace' && !isAbsolute(command.scope.workspacePath)) {
-        return fail(cmd, 'invalid-args', `项目路径必须是绝对路径：${command.scope.workspacePath}`)
-      }
+      const relative = relativeScopeFailure(cmd, command.scope)
+      if (relative !== undefined) return relative
       const llm = deps.host.llmOf(exec)
       if (llm === null) return fail(cmd, 'llm-unavailable', '借用的会话拿不到模型')
       const r = await runOrganize({ scope: command.scope, llm, ...(deps.signal !== undefined ? { signal: deps.signal } : {}) }, {
@@ -1364,13 +1409,88 @@ async function dispatch(
     }
 
     case 'set-auto-checkup': {
-      if (command.scope.kind === 'workspace' && !isAbsolute(command.scope.workspacePath)) {
-        return fail(cmd, 'invalid-args', `项目路径必须是绝对路径：${command.scope.workspacePath}`)
-      }
+      const relative = relativeScopeFailure(cmd, command.scope)
+      if (relative !== undefined) return relative
       await deps.autoCheckups.set(command.scope, command.frequency)
       await deps.views.requestCheckups()
       deps.onAutoCheckupChanged?.()
       return { ok: true, cmd }
+    }
+
+    case 'run-dreams': {
+      const relative = relativeScopeFailure(cmd, command.scope)
+      if (relative !== undefined) return relative
+      const runner = deps.dreamsRunner?.()
+      if (runner === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
+      if (deps.isGovernanceEnabled?.() === false) return fail(cmd, 'governance-disabled', '体检已关闭，记忆梦境也不运行；可在配置文件里把 governance.enabled 改成 true 打开')
+      if (command.force !== true && isAnyRunning(await runner.activity(), command.scope)) return { ok: true, cmd, dreams: { kind: 'sessions-running' } }
+      const r = await runner.runNow(command.scope, command.force === true ? { yieldOnlyToNew: true } : {})
+      if (r.kind === 'busy') return fail(cmd, 'busy', `${command.scope.kind === 'global' ? '全局' : command.scope.workspacePath} 正在体检、整理或运行记忆梦境，做完再来`)
+      if (r.kind === 'disabled') return fail(cmd, 'governance-disabled', '体检已关闭，记忆梦境也不运行；可在配置文件里把 governance.enabled 改成 true 打开')
+      return {
+        ok: true, cmd,
+        dreams: {
+          kind: r.kind, ...(r.runId !== undefined ? { runId: r.runId } : {}), usageTokens: r.usageTokens,
+          ...(r.modelFallback !== undefined ? { modelFallback: r.modelFallback } : {}),
+        },
+        ...(r.entryId !== undefined ? { decisionId: r.entryId } : {}),
+      }
+    }
+
+    case 'set-dreams':
+    case 'set-session-review': {
+      const relative = relativeScopeFailure(cmd, command.scope)
+      if (relative !== undefined) return relative
+      if (deps.dreamsSwitches === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
+      const target = command.scope.kind === 'all' ? DREAMS_ALL_KEY : command.scope
+      const outcome = command.cmd === 'set-dreams'
+        ? await deps.dreamsSwitches.setEnabled(target, command.enabled)
+        : await deps.dreamsSwitches.setSessionReview(target, command.enabled)
+      if (outcome === 'unknown') return fail(cmd, 'failed', '记忆梦境的开关记录读不全，没有改；稍后再试')
+      await deps.views.requestCheckups()
+      deps.onDreamsChanged?.()
+      return { ok: true, cmd }
+    }
+
+    case 'mark-no-review': {
+      if (deps.noReview === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
+      const changed: string[] = []
+      const failed: string[] = []
+      for (const sessionId of command.sessionIds) {
+        try {
+          if (command.isMarked) await deps.noReview.mark(sessionId, now)
+          else await deps.noReview.unmark(sessionId)
+          changed.push(sessionId)
+        } catch (error) {
+          deps.log?.warn(`[plastic-memory] 会话 ${sessionId} 的「不回看」没改成`, error)
+          failed.push(sessionId)
+        }
+      }
+      if (changed.length === 0) return fail(cmd, 'failed', `${failed.length} 个会话都没改成`)
+      return { ok: true, cmd, noReview: { changed, failed } }
+    }
+
+    case 'review-drafts': {
+      if (deps.dreams === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
+      const draftDeps = {
+        store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, dreams: deps.dreams, checkups: deps.checkups,
+        now: () => deps.now?.() ?? Date.now(), ...(deps.log !== undefined ? { log: deps.log } : {}),
+      }
+      const results: NonNullable<Ok['reviewDrafts']> = []
+      for (const { decisionId, itemId } of command.items) {
+        try {
+          if (command.action === 'dismiss') {
+            results.push({ decisionId, itemId, outcome: await dismissReviewDraft(decisionId, itemId, draftDeps) })
+            continue
+          }
+          const r = await adoptReviewDraft(decisionId, itemId, draftDeps)
+          results.push(r.kind === 'adopted' ? { decisionId, itemId, outcome: 'adopted', memoryId: r.memoryId, receiptOp: r.receiptOp } : { decisionId, itemId, outcome: r.kind })
+        } catch (error) {
+          deps.log?.warn(`[plastic-memory] 稿 ${decisionId}/${itemId} 没处理成`, error)
+          results.push({ decisionId, itemId, outcome: 'failed' })
+        }
+      }
+      return { ok: true, cmd, reviewDrafts: results }
     }
 
     case 'set-model-selection': {

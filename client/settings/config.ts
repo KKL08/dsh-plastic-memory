@@ -406,10 +406,17 @@ export interface SettingsFields {
   accent: (typeof ACCENTS)[number]
   /** 记忆查看的分组切换里出不出「时间线」（timelineView，实验）。 */
   timelineView: boolean
+  /** 记忆梦境处理矛盾的档位（brewingDreams.tier），配置里写的原样：不是 DREAMS_TIERS 之一时界面一项都不选，服务端按把关跑。 */
+  dreamsTier: string
+  /** 「这些类型的记忆有矛盾时由我来定」（brewingDreams.focusTypes），整段写；只比集合，不比顺序。 */
+  dreamsFocusTypes: string[]
 }
 
-/** 各字段在配置段里的路径（scenes、customTypes、builtinDecayDays 按键逐条写，removedPresets 整段写，见 buildOps）。用户词典路径不进表单：只在配置文件或对话里改。 */
-const PATHS: Record<Exclude<keyof SettingsFields, 'scenes' | 'customTypes' | 'removedPresets' | 'builtinDecayDays'>, string[]> = {
+/** 不按单个值比较、写入的几项（见 buildOps）。 */
+export type ListFields = 'scenes' | 'customTypes' | 'removedPresets' | 'builtinDecayDays' | 'dreamsFocusTypes'
+
+/** 各字段在配置段里的路径（scenes、customTypes、builtinDecayDays 按键逐条写，removedPresets、dreamsFocusTypes 整段写，见 buildOps）。用户词典路径不进表单：只在配置文件或对话里改。 */
+const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   template: ['template'],
   budget: ['snapshotTokenBudget'],
   overflow: ['snapshotOverflow'],
@@ -424,13 +431,20 @@ const PATHS: Record<Exclude<keyof SettingsFields, 'scenes' | 'customTypes' | 're
   historyRetention: ['history', 'retention'],
   accent: ['accent'],
   timelineView: ['timelineView'],
+  dreamsTier: ['brewingDreams', 'tier'],
 }
+
+const DREAMS_FOCUS_PATH = ['brewingDreams', 'focusTypes']
+
+/** 记忆梦境的档位、「由我来定」的缺省类型（src/governance/dreams-tiers.ts，镜像测试守一致）。 */
+export const DREAMS_TIERS = ['gatekeep', 'trust'] as const
+export const DREAMS_FOCUS_DEFAULT: readonly string[] = ['preference', 'profile', 'decision']
 
 const DEFAULTS: SettingsFields = {
   template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, budget: '4000', overflow: 'relax',
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global', relatedRecheck: false,
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyRetention: HISTORY_RETENTION_DEFAULTS.retention, accent: 'ella',
-  timelineView: true,
+  timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: [...DREAMS_FOCUS_DEFAULT],
 }
 
 /** 每次检索带的其他原话：一段的 token 数、缺省上限（src/search/dialogue-format.ts，镜像测试守一致）。 */
@@ -532,7 +546,14 @@ export function fieldsOf(section: unknown): SettingsFields {
     historyRetention: stringOr(at(section, PATHS.historyRetention), DEFAULTS.historyRetention),
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
     timelineView: booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView),
+    dreamsTier: stringOr(at(section, PATHS.dreamsTier), DEFAULTS.dreamsTier),
+    dreamsFocusTypes: focusTypesOf(at(section, DREAMS_FOCUS_PATH)),
   }
+}
+
+/** 配置里的 focusTypes：不是数组时按缺省，数组里只收字符串（同服务端 schema）。 */
+function focusTypesOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : [...DREAMS_FOCUS_DEFAULT]
 }
 
 function stringOr(value: unknown, fallback: string): string {
@@ -669,6 +690,7 @@ export function buildOps(saved: SettingsFields, draft: SettingsFields): ConfigPa
   for (const name of Object.keys(saved.builtinDecayDays)) {
     if (!Object.hasOwn(draft.builtinDecayDays, name)) ops.push({ op: 'unset', path: ['builtinDecayDays', name] })
   }
+  if (!sameSet(saved.dreamsFocusTypes, draft.dreamsFocusTypes)) ops.push({ op: 'set', path: DREAMS_FOCUS_PATH, value: [...draft.dreamsFocusTypes] })
   if (!sameSet(saved.removedPresets, draft.removedPresets)) {
     ops.push({ op: 'set', path: ['removedPresetTypes'], value: PRESET_TYPE_NAMES.filter(name => draft.removedPresets.includes(name)) })
   }

@@ -169,6 +169,8 @@ async function dreamOnce() {
     resolve: { store, decisions, dreams, host, noReview, memoryRoot: root, tier: () => 'trust', focusTypes: () => [], now: () => NOW },
     // 疏化一步下面过滤掉了，不会跑
     thin: { store, snapshots, historyRetention: () => ({ retention: 'all', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 }), now: () => NOW, log: { info() {}, warn() {}, error() {} } },
+    // 回看补记一步下面过滤掉了，不会跑
+    review: {} as never,
   }).filter(step => ['maintain', 'drill-down', 'resolve-findings'].includes(step.name))
   const claims = new InMemoryKvTable<{ id: string }>()
   const deps: DreamsRunDeps = {

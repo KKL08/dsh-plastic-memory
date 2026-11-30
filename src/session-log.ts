@@ -103,6 +103,22 @@ export function initiatorOf(log: SessionLog, turnStartMessage: RawEvent | undefi
   return isDelegatedTask(log, turnStartMessage) ? 'non-user' : 'user'
 }
 
+/** 回看补记读一个会话时读不全的原因：会话头对不上、序号或时间不连贯、水位对不上、起点之后有分不清归属的事件。 */
+export type ReviewLogProblem = 'header-mismatch' | 'seq-gap' | 'mark-mismatch' | 'boundary-unknown'
+
+/**
+ * 回看补记（读取和未回看计数共用）判一次读取是不是读全了：会话头的 id 等于要读的会话；每个下标的事件序号等于下标、时间是安全整数；
+ * 给了水位时水位那条还在、时间对得上；from 起没有归属分不清的事件。都满足返回 undefined。
+ * 宿主只保证读到从 0 起连续的前缀，不保证是最新的全部：调用方的水位只推到这次实际读到的序号。
+ */
+export function reviewLogProblem(log: SessionLog, sessionId: string, mark: { seq: number; time: number } | undefined, from: number): ReviewLogProblem | undefined {
+  if (log.header.id !== sessionId) return 'header-mismatch'
+  if (log.events.some((e, i) => e.seq !== i || !Number.isSafeInteger(e.time))) return 'seq-gap'
+  if (mark !== undefined && (mark.seq >= log.events.length || log.events[mark.seq]!.time !== mark.time)) return 'mark-mismatch'
+  if (log.events.some(e => e.seq! >= from && isOwnEvent(log, e) === 'unknown')) return 'boundary-unknown'
+  return undefined
+}
+
 /** 用户本人说的话：发起方是用户、内容不是空的（界面重试、空内容的重发不算说过话）。 */
 export function isRealUserMessage(log: SessionLog, event: RawEvent): boolean {
   if (initiatorOf(log, event) !== 'user') return false

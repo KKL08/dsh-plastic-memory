@@ -338,6 +338,57 @@ export const drillDownReportSchema = z.object({
 })
 export type DrillDownReport = z.infer<typeof drillDownReportSchema>
 
+/**
+ * 回看补记交给用户的稿：采纳所需的全部数据。evidence 是依据消息的序号和事件时间；range 是出处区间（有依据时是依据的最小到最大，
+ * 没有依据时是所在批次的区间）；adopt 是采纳时做什么：新建这一条，或对目标补证（目标按作用域和扫描指纹认那一份）。
+ */
+export const reviewDraftSchema = z.object({
+  type: z.string(), name: z.string(), summary: z.string(), content: z.string(), tags: z.array(z.string()),
+  factTime: z.string().optional(),
+  isGlobalCandidate: z.boolean().optional(),
+  evidence: z.array(z.object({ seq: z.number(), at: z.number().optional() })),
+  range: z.tuple([z.number(), z.number()]),
+  adopt: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('create') }),
+    z.object({ kind: z.literal('corroborate'), memoryId: z.string(), scopeKey: z.string(), fingerprint: z.string() }),
+  ]),
+})
+export type ReviewDraftRecord = z.infer<typeof reviewDraftSchema>
+
+/**
+ * 回看补记报告里的一条（id 是结论身份的键，同一条只记一次）。kind 是模型给的来历（开放取值），action 是处置：
+ * created 新建了、corroborated 补证了、handed 交给用户了（开放取值）。receiptOp 是自动写下那次的回执 op；target 是关系判断里的那条已有记忆。
+ * draft、draftState 只在交给用户的稿上：open 等用户定、adopted 采纳了（receiptOp、memoryId 随之记上）、dismissed 忽略了。
+ */
+export const reviewReportItemSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  kind: z.string(),
+  action: z.string(),
+  reason: z.string().optional(),
+  receiptOp: z.string().optional(),
+  memoryId: z.string().optional(),
+  scopeKey: z.string().optional(),
+  target: z.object({ memoryId: z.string(), scopeKey: z.string(), relation: z.string() }).optional(),
+  draft: reviewDraftSchema.optional(),
+  draftState: z.string().optional(),
+  excerpts: z.array(drillExcerptSchema),
+})
+export type ReviewReportItem = z.infer<typeof reviewReportItemSchema>
+
+/**
+ * 记忆梦境一次运行的回看补记报告（记在 brewing-dreams-run 批次条目上，逐会话追加）。unavailable：这次整步没读（列不出会话、
+ * 存档状态或「不回看」清单读不出）和原因；sessions：每个处理过的会话的结果（state、reason 开放取值），throughSeq 是推到的水位；
+ * items：补记、补证和交给用户的稿；undoneAt：整批撤销的时刻（报告和稿留着，标成已撤销）。上一个发布版读到时丢掉它。
+ */
+export const sessionReviewReportSchema = z.object({
+  unavailable: z.object({ reason: z.string(), at: z.number() }).optional(),
+  sessions: z.array(z.object({ sessionId: z.string(), state: z.string(), reason: z.string().optional(), throughSeq: z.number().optional(), at: z.number() })),
+  items: z.array(reviewReportItemSchema),
+  undoneAt: z.number().optional(),
+})
+export type SessionReviewReport = z.infer<typeof sessionReviewReportSchema>
+
 export { linkIdsSchema, type LinkIds } from '../record-schema.ts'
 
 export const pendingDecisionSchema = z.object({
@@ -370,6 +421,8 @@ export const pendingDecisionSchema = z.object({
   recoveredVersions: z.array(recoveredVersionReceiptSchema).optional(),
   /** 记忆梦境的一次运行（brewing-dreams-run）：这次的下钻报告。上一个发布版读到时丢掉它。 */
   drillDown: drillDownReportSchema.optional(),
+  /** 记忆梦境的一次运行（brewing-dreams-run）：这次的回看补记报告，见 sessionReviewReportSchema。 */
+  sessionReview: sessionReviewReportSchema.optional(),
   /** 只挂关联、前提的保存（link）：这一次新加的 id（已有的不算）。撤销只去掉这些。其余条目没有此字段。 */
   links: linkIdsSchema.optional(),
   /** 模型改写、替代：哪个会话里哪次 memory_save 调用改的（对话卡按 callId、右侧栏按 sessionId 认领）；替代时 by 是替代它的那条。 */

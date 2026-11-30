@@ -1,4 +1,7 @@
-import type { DreamsStore } from '../../src/governance/dreams-records.ts'
+import { DreamsStore } from '../../src/governance/dreams-records.ts'
+import { reviewSteps } from '../../src/governance/op-steps.ts'
+import type { NoReviewList } from '../../src/storage/no-review.ts'
+import type { HostSessionEntry } from '../../src/tools/host-session.ts'
 import { sidecarSchemas, createPluginEnv } from './plugin-env.ts'
 import { afterEach, beforeEach, expect } from 'vitest'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
@@ -17,7 +20,7 @@ import type { SemanticLlm } from '../../src/governance/semantic-scan.ts'
 import { ModelSelectionStore, type HostModelCatalog, type ResolvedLlm } from '../../src/governance/background-llm.ts'
 import { RETENTION_MS } from '../../src/retention.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../../src/gui/view-writer.ts'
-import { createMemoryCommand } from '../../src/gui/commands.ts'
+import { createMemoryCommand, type DreamsRunner } from '../../src/gui/commands.ts'
 import { relatedRecheckHook } from '../../src/tools/related-recheck.ts'
 import { CheckupSuggestions } from '../../src/gui/checkup-suggestions.ts'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, MEMORY_COMMAND_NAME, encodeMemoryCommand, checkupViewSchema, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
@@ -74,6 +77,14 @@ interface EnvOpts {
   isRelatedRecheckOn?: () => boolean
   /** 宿主给得出标题的会话（会话 id → 标题）；缺省当宿主不给标题。 */
   sessionTitles?: Record<string, string>
+  /** 接上真的记忆梦境侧表（开关、运行记录）：命令写开关、体检视图写梦境、采纳稿的步骤处理器都接它。 */
+  withDreams?: true
+  /** 立即运行要用的调度器和活动表（桩）；给函数可以模拟还没起好（返回 undefined）。 */
+  dreamsRunner?: () => DreamsRunner | undefined
+  /** 「不回看」清单；给了同时接上 list-review-sessions（会话列表、存档名单取 reviewHost）。 */
+  noReview?: NoReviewList
+  /** 宿主的会话列表和存档名单（null 为读不出）；缺省一个会话都没有。 */
+  reviewHost?: { sessions?: HostSessionEntry[] | null; archived?: ReadonlySet<string> | null }
 }
 
 function env(opts: EnvOpts = {}) {
@@ -87,6 +98,9 @@ function env(opts: EnvOpts = {}) {
   const { store, decisions, snapshots, checkups, autoCheckups } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => clock.now }, { table: opts.table, pending: opts.wrapPending?.(sidecar.pending) })
   const cache = sidecar.scanCache
   const selections = new ModelSelectionStore(sidecar.modelSelections)
+  const dreamsStore = opts.withDreams === true ? new DreamsStore(sidecar.dreams, sidecar.dreamMarks, undefined, sidecar.lock) : undefined
+  if (dreamsStore !== undefined) store.registerSteps(reviewSteps(dreamsStore, decisions))
+  const sessionTitleOf = async (id: string) => opts.sessionTitles?.[id]
   let suggestions: CheckupSuggestions | undefined
   const views = new ViewWriter({
     memoryRoot: root,
@@ -94,22 +108,42 @@ function env(opts: EnvOpts = {}) {
       store, decisions, snapshots, cache, checkups, autoCheckups, registry, memoryRoot: root, now: () => clock.now,
       ...(suggestions !== undefined ? { generatingSuggestions: () => suggestions!.generatingIds() } : {}),
     }),
-    collectCheckups: () => collectCheckupView({ store, checkups, autoCheckups, selections, cache, now: () => clock.now, ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}) }),
+    collectCheckups: () => collectCheckupView({
+      store, checkups, autoCheckups, selections, cache, now: () => clock.now, ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),
+      ...(dreamsStore !== undefined ? { dreams: dreamsStore } : {}),
+    }),
     // 替换间隔按测试时钟算、不真等：节流本身由视图测试单独覆盖
     now: () => clock.now, sleep: async () => {}, lock: sidecar.lock,
   })
   // 本进程调度器收到的「设置改了」通知次数
   const autoCheckupChanges = { count: 0 }
+  // 本进程梦境调度器收到的「开关改了」通知次数
+  const dreamsChanges = { count: 0 }
   const instructions = instructionsOf(opts.instructions)
   if (opts.withSuggestions === true) suggestions = new CheckupSuggestions({ store, decisions, checkups, views, instructions, now: () => clock.now, log: { info() {}, warn() {}, error() {} } })
   const command = createMemoryCommand({
     ...(opts.dreams === undefined ? {} : { dreams: opts.dreams }),
+    ...(dreamsStore === undefined ? {} : { dreams: dreamsStore, dreamsSwitches: dreamsStore }),
+    ...(opts.dreamsRunner === undefined ? {} : { dreamsRunner: opts.dreamsRunner }),
+    ...(opts.noReview === undefined ? {} : {
+      noReview: opts.noReview,
+      reviewSessions: {
+        noReview: opts.noReview,
+        workspaceOf: async (cwd: string | undefined) => cwd,
+        host: {
+          listSessions: async () => (opts.reviewHost?.sessions === undefined ? [] : opts.reviewHost.sessions),
+          archivedSessionIds: async () => (opts.reviewHost?.archived === undefined ? new Set<string>() : opts.reviewHost.archived),
+          sessionTitleOf, readSessionLog: async () => null,
+        },
+      },
+    }),
+    onDreamsChanged: () => { dreamsChanges.count++ },
     memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, selections, ignores: new AdviceIgnoreStore(sidecar.adviceIgnores), registry, views: opts.wrapViews?.(views) ?? views,
     onAutoCheckupChanged: () => { autoCheckupChanges.count++ },
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    host: { contextOf: async () => ({ workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } }), llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf: async (id: string) => opts.sessionTitles?.[id] },
+    host: { contextOf: async () => ({ workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } }), llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf },
     instructions,
     resolveCheckupLlm: async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false },
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),
@@ -131,7 +165,7 @@ function env(opts: EnvOpts = {}) {
   const run = (c: MemoryCommand) => runRaw(encodeMemoryCommand(c).slice(`/${MEMORY_COMMAND_NAME}`.length))
   const readView = async (name: keyof typeof GUI_VIEW_FILES) => JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')) as unknown
   const readCheckupView = async () => checkupViewSchema.parse(JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE), 'utf8')))
-  return { sidecar, store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
+  return { sidecar, store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, dreams: dreamsStore, dreamsChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
 }
 
 type Ok = Extract<MemoryCommandResult, { ok: true }>
