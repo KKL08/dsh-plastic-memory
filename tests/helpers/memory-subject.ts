@@ -195,7 +195,7 @@ async function seedMemories(w: MemoryWorld, seed: Seed): Promise<void> {
   await w.snapshots.list()
   if (seed.isSnapshotted === true) await w.snapshots.capture({ operation: 'manual', description: SEED_SNAPSHOT, records }, NOW)
   if (seed.conflict !== undefined) {
-    const { entry } = await w.decisions.upsert({ memoryIds: [IDS.a, IDS.b], summary: '两条矛盾', fingerprint: 'fp-ab' }, NOW)
+    const { entry } = await w.decisions.upsert({ memoryIds: [IDS.a, IDS.b], summary: '两条矛盾', workspaces: records.map(r => r.workspacePath ?? 'global'), fingerprint: 'fp-ab' }, NOW)
     if (seed.conflict === 'settled') await runGui(w, NO_HOOKS, NOW, { cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' })
   }
 }

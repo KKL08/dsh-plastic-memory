@@ -272,13 +272,26 @@ export interface MemoryTable {
   /** 锁内 locate（同 id 多副本时与调用方读到的那份一致）→ fn(当前) → 写（同 put 的搬家、归档与清副本规则）；返回实际写出的记录（deleted 缺 deletedAt 时已补）。
    *  fn 拿到的当前记录按位置看（同 byPosition、MemoryStore.get）：.archive/ 里 status 仍写着 active 的交给 fn 时是 deleted。
    *  有没有变都和这一份比（put 同）：稳定字段、召回统计都相同就不写文件、不记操作日志、不补 deletedAt，返回 fn 的返回值；
-   *  只有召回统计变了只写召回统计。op.topic 只在这一份在用时生效（内容没变也照样挪主题），归档的不挪。 */
-  update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp): Promise<MemoryRecord>
+   *  只有召回统计变了只写召回统计。op.topic 只在这一份在用时生效（内容没变也照样挪主题），归档的不挪。
+   *  removedCopies：给了就记进这次写入连带物理删掉的同 id 其余副本所在的作用域（被写的那一份本身不算）。 */
+  update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[]): Promise<MemoryRecord>
   /** 物理删除（含 .archive/ 里的文件）；at 同 update，清副本见 LocateTarget。
    *  召回统计行只在哪个作用域都没有这个 id 了才清。skipIf：对锁内定位到的当前文件求值，为真就不删、返回 false。 */
-  delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, op?: WriteOp, opts?: { /** 带去向的记忆：历史先并到去向那条名下再删（最近删除里的彻底删除）。密钥硬删不给。 */ isHistoryCarried?: boolean }): Promise<boolean>
+  delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, op?: WriteOp, opts?: {
+    /** 带去向的记忆：历史先并到去向那条名下再删（最近删除里的彻底删除）。密钥硬删不给。 */
+    isHistoryCarried?: boolean
+    /** 给了就记进这次连带物理删掉的同 id 其余副本所在的作用域（同 update 的 removedCopies）。 */
+    removedCopies?: Scope[]
+  }): Promise<boolean>
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序，同一作用域只算一次。在写锁内扫（理由同 locate）。 */
   copiesOf(id: string): Promise<Scope[]>
+  /**
+   * 同 copiesOf，一次回答一批 id（每个 id 都有一项，没有副本的为空），但只在读全时回答：全局和每个有标记的项目目录（含 .archive/）
+   * 都列得出、列出的记忆文件都读成了记录，名单快照（census）也没有核实不了的路径、像记忆的伴生文件形态的名字都读成了记忆。
+   * 有目录列不出、缺标记、是符号链接，有文件解析失败或列出后没读成，返回 undefined（不知道别处还有没有这些 id）。
+   * 要据「只有这几处有它」做决定的调用方用它（账本旧条目认归属、按 id 清账）。整个记忆库逐份读一遍，一批 id 只调一次。
+   */
+  completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined>
   /**
    * 维护点（写路径末尾与快照冻结时调用）：只动给定目录，锁内、幂等。再生索引；顶层非 active 搬 .archive/（.archive/ 里 status 仍为 active
    * 的按位置归一成 deleted）；.archive/ 里 deletedAt 超保留期的物理删除；手建 / 手编文件回写；陈旧 tmp 清理。

@@ -5,7 +5,7 @@ import { sameScope, scopeAt, type Scope } from '../scope.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { isModelUnavailableCode } from '../governance/host-llm.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { baselineBasisOf, isBaselineCurrent, isBasisCurrent, suggestionBasis, type BaselineBasis, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { baselineBasisOf, entryCopies, isBaselineCurrent, isBasisCurrent, suggestionBasis, type BaselineBasis, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { baselineFor, cacheInstructions, type ReadInstructions } from '../governance/instructions.ts'
 import { genId, kindOf, type PendingDecision } from '../governance/schema.ts'
 import { SCOPE_KEYS, checkupKey, type GlobalViewName } from './contract.ts'
@@ -13,7 +13,7 @@ import type { CheckupRunOutcome } from './checkup-run.ts'
 import { generateSuggestion, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
-import { checkupDuty, isLocatingByMembers, readCheckupDuties, pairOwner } from '../governance/dreams-gate.ts'
+import { checkupDuty, readCheckupDuties, pairOwner } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import { locateCopy } from '../tools/workspace-gate.ts'
 import { scopeOfLedger } from '../scope.ts'
@@ -120,17 +120,15 @@ export class CheckupSuggestions {
     const { deps } = this
     const read = (id: string) => deps.store.get(id, input.target.kind === 'workspace' ? { workspacePath: input.target.workspacePath } : {})
     const duties = await readCheckupDuties(deps.dreams)
-    const useMembers = isLocatingByMembers(duties)
-    const readMember = async (id: string, workspace: string) => {
-      const scope = scopeOfLedger(workspace)
-      return scope === undefined ? undefined : locateCopy(deps.store, id, scope)
+    const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace))
+    // 成员按条目记下的副本读（同补上建议、采纳）；成员身份定位不了的条目（见 entryCopies）读不到成员，不生成
+    const reader = (entry: PendingDecision) => {
+      const copies = entryCopies(entry)
+      return (id: string, i: number) => copies.kind === 'copies' ? locateCopy(deps.store, id, copies.members[i]!.scope) : Promise.resolve(undefined)
     }
-    const reader = (entry: PendingDecision) => (id: string, i: number) => useMembers
-      ? entry.workspaces?.length === entry.memoryIds.length ? readMember(id, entry.workspaces[i]!) : Promise.resolve(undefined)
-      : read(id)
     const write = (entry: PendingDecision, result: Parameters<typeof deps.decisions.writeSuggestion>[1], isAttempt = false) => isAborted() ? Promise.resolve(undefined) : deps.decisions.writeSuggestion(entry.id, result, read, {
       ...(isAttempt ? { isAttempt: true } : {}),
-      ...(useMembers ? { members: entry.workspaces!, readMember } : {}),
+      members: entry.workspaces!, readMember,
     })
     const needing = async (entry: PendingDecision) => {
       const need = await this.needing(entry, input, reader(entry), instructions)
@@ -172,7 +170,7 @@ export class CheckupSuggestions {
         if (isAborted()) break
         // 排队期间条目和记忆可能已经变了（被处理、被改、别处已生成）：重读后再判一次，免得白花一次调用
         const entry = await deps.decisions.get(listed.id)
-        const hasSameMembers = !useMembers || JSON.stringify([entry?.memoryIds, entry?.workspaces]) === JSON.stringify([listed.memoryIds, listed.workspaces])
+        const hasSameMembers = JSON.stringify([entry?.memoryIds, entry?.workspaces]) === JSON.stringify([listed.memoryIds, listed.workspaces])
         const need = entry === undefined || !hasSameMembers ? undefined : await needing(entry)
         const side = need?.shape === 'vertical' ? need.side : undefined
         if (entry !== undefined && need !== undefined && (need.shape === 'horizontal' || side !== undefined)) {

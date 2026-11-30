@@ -14,9 +14,10 @@ type PluginSidecar = SidecarStore<MemorySnapshot, PendingDecision, ScanCacheEntr
 
 // 插件环境的装配：时钟、锁、宿主服务和视图收集器由调用方各自给。
 export function createPluginEnv(sidecar: PluginSidecar, fileOptions: FileTableOptions, options: { log?: MemoryLogger; table?: MemoryTable; pending?: PendingTable; lock?: PluginSidecar['lock'] } = {}) {
+  const store = new MemoryStore(options.table ?? new FileTable(fileOptions), options.log, sidecar.recallStats)
   return {
-    store: new MemoryStore(options.table ?? new FileTable(fileOptions), options.log, sidecar.recallStats),
-    decisions: new PendingDecisionsStore(options.pending ?? sidecar.pending, options.lock ?? sidecar.lock),
+    store,
+    decisions: new PendingDecisionsStore(options.pending ?? sidecar.pending, options.lock ?? sidecar.lock, { completeCopiesOf: ids => store.completeCopiesOf(ids) }),
     snapshots: new SnapshotStore(sidecar.snapshots),
     ignores: new AdviceIgnoreStore(sidecar.adviceIgnores),
     checkups: new CheckupRecordStore(sidecar.checkups),

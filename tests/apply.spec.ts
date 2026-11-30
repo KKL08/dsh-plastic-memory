@@ -1957,7 +1957,7 @@ describe('指令文件：体检按项目读宿主的指令文件', () => {
     await writeFile(join(dshHome, 'AGENTS.md'), '全局：注释用英文')
     const { confirm, memoryRoot } = await boot()
     const ledger = new PendingDecisionsStore(sidecarAt(memoryRoot).pending)
-    const { entry } = await ledger.upsert({ memoryIds: ['mem_seed'], baselineRef: 'AGENTS.md：注释语言', summary: '与全局指令矛盾' }, 1)
+    const { entry } = await ledger.upsert({ memoryIds: ['mem_seed'], workspaces: ['global'], baselineRef: 'AGENTS.md：注释语言', summary: '与全局指令矛盾' }, 1)
     expect(entry.fingerprint).toBeUndefined()
     await confirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, await realpath(await makeTmpRoot()))
     const settled = await ledger.listSettled()
@@ -2526,7 +2526,7 @@ describe('配置热生效（loader/volatile-update）', () => {
     await t.putGlobal({ id: 'mem_a', content: '用 pnpm' })
     await t.putGlobal({ id: 'mem_b', content: '用 npm' })
     const { entry } = await new PendingDecisionsStore(sidecarAt(t.memoryRoot).pending)
-      .upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
+      .upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
     await t.command('/memory refresh-views')
     // 这两条的确认时间很早，另有「很久没确认」的建议整理，与账本无关，不看
     const ledgerKinds = (v: PendingView) => v.items.filter(i => i.kind !== 'advice').map(i => i.kind)

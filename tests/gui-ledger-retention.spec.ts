@@ -32,9 +32,9 @@ describe('保留窗口过后连带清理已裁决条目', () => {
       executeConfirm({ action: 'resolve', decisionId, verdict }, { workspacePath: undefined }, { instructions: noInstructions, store, decisions, snapshots, now: () => clock })
     for (const id of ['mem_a', 'mem_b', 'mem_c', 'mem_d', 'mem_e', 'mem_f']) await store.create(record({ id, name: id }))
 
-    const del = (await decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '1', fingerprint: 'f1' }, T0)).entry
-    const both = (await decisions.upsert({ memoryIds: ['mem_c', 'mem_d'], summary: '2', fingerprint: 'f2' }, T0)).entry
-    const recent = (await decisions.upsert({ memoryIds: ['mem_e', 'mem_f'], summary: '3', fingerprint: 'f3' }, T0)).entry
+    const del = (await decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '1', fingerprint: 'f1' }, T0)).entry
+    const both = (await decisions.upsert({ memoryIds: ['mem_c', 'mem_d'], workspaces: ['global', 'global'], summary: '2', fingerprint: 'f2' }, T0)).entry
+    const recent = (await decisions.upsert({ memoryIds: ['mem_e', 'mem_f'], workspaces: ['global', 'global'], summary: '3', fingerprint: 'f3' }, T0)).entry
     await resolve(del.id, 'keep-left')
     await resolve(both.id, 'keep-both')
     clock = T0 + 1000

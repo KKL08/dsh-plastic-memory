@@ -9,7 +9,7 @@ import type { TypeRegistry } from '../type-registry.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import { isModelChange } from '../governance/undo-rules.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
-import { kindOf, type MemorySnapshot, type ScanCacheEntry } from '../governance/schema.ts'
+import { kindOf, type MemorySnapshot, type PendingKind, type ScanCacheEntry } from '../governance/schema.ts'
 import { staleIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { lastCheckupAt, type CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
@@ -23,8 +23,11 @@ import {
 import { GLOBAL_VIEW_NAMES, buildCheckupView, buildGlobalViews, copyKey, type GlobalViews } from './views.ts'
 import { scopeCacheKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf } from '../tools/workspace-gate.ts'
-import { isLocatingByMembers, readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
+
+/** 卡片成员按账本记下的「作用域 + id」显示的种类（views.ts 的 memberCopies、跨项目重复）：预读之外补读它们的成员。 */
+const MEMBER_CARD_KINDS: readonly PendingKind[] = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate']
 
 export interface ViewSourceDeps {
   dreams?: Pick<DreamsStore, 'read'>
@@ -94,11 +97,9 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     const own = label === undefined ? undefined : scopeOfLedger(label)
     if (kindOf(e) === 'promote-candidate' && own?.kind === 'workspace' && data.byId.has(e.memoryIds[0] ?? '')) await readCopy(e.id, e.memoryIds[0]!, own)
   }
-  // 跨项目重复的各成员同理：各取它记下的那个作用域里的那一份（预读每个 id 只留一份，可能是别处同 id 的副本）。
-  // 冲突只在有范围开着梦境时按成员认（见 isLocatingByMembers），这时才补读它的成员
-  const isConflictByMembers = data.dreamsState !== undefined && isLocatingByMembers(data.dreamsState)
+  // 跨项目重复、冲突、漏记的变化、依据已变、例外提示的各成员同理：各取它记下的那个作用域里的那一份（预读每个 id 只留一份，可能是别处同 id 的副本）
   const memberCopies = new Map<string, LocatedRecord>()
-  for (const e of open.filter(e => kindOf(e) === 'cross-duplicate' || (isConflictByMembers && kindOf(e) === 'conflict'))) {
+  for (const e of open.filter(e => MEMBER_CARD_KINDS.includes(kindOf(e)))) {
     for (const [i, memoryId] of e.memoryIds.entries()) {
       const label = e.workspaces?.[i]
       const at = label === undefined ? undefined : scopeOfLedger(label)

@@ -151,14 +151,6 @@ export function checkupDuty(state: Pick<DreamsState, 'isComplete' | 'settings'>,
   return !state.isComplete ? 'unknown' : resolveDreamsEnabled(state.settings, scope).isEnabled ? 'dreams' : 'full'
 }
 
-/**
- * 冲突成员要不要按账本记下的「作用域 + id」定位副本：开关表读全、且有范围开着梦境时为真。
- * 建议生成、冲突卡片、手动补建议共用这一个判定；为假时三处都沿用按 id 加会话定位的口径。
- */
-export function isLocatingByMembers(state: Pick<DreamsState, 'isComplete' | 'settings'>): boolean {
-  return state.isComplete && [...state.settings.values()].some(Boolean)
-}
-
 /** 一次读取全表；读取失败与不完整都使职责未知。未接梦境的调用方保留完整体检。 */
 export async function readCheckupDuties(dreams?: Pick<DreamsStore, 'read'>): Promise<DreamsState> {
   const empty: DreamsState = { isComplete: true, settings: new Map<string, boolean>(), records: new Map(), usageRuns: [] }

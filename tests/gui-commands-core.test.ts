@@ -116,7 +116,7 @@ describe('resolve 与 undo', () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: `用 npm，token ${FAKE_SECRET.sk}` }))
-    const entry = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)).entry
+    const entry = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)).entry
     const earlier = await executeSnapshotTool({ action: 'create', memoryIds: ['mem_b'] }, { workspacePath: SESSION_WS }, { store: e.store, snapshots: e.snapshots })
     if (earlier.kind !== 'created') throw new Error(earlier.kind)
 
@@ -141,7 +141,7 @@ describe('resolve 与 undo', () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm，password: TESTONLY99' }))
-    const entry = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)).entry
+    const entry = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)).entry
 
     const body = ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' }))
 
@@ -157,12 +157,12 @@ describe('resolve 与 undo', () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm' }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾' }, 1)
     const body = ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-both' }))
     expect(body.isUnrecorded).toBeUndefined()
     const fingerprint = conflictFingerprint([(await e.store.get('mem_a'))!, (await e.store.get('mem_b'))!])
     expect((await e.decisions.listSettled()).map(d => [d.id, d.settled?.verdict, d.fingerprint])).toEqual([[entry.id, 'keep-both', fingerprint]])
-    expect((await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_a'], summary: '再报', fingerprint }, 2)).settled).toBe(true)
+    expect((await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_a'], workspaces: ['global', 'global'], summary: '再报', fingerprint }, 2)).settled).toBe(true)
 
     // 真跑一次体检：模型再报同一对冲突，沿用已裁决的结论，不挂新账
     const llm = { complete: async () => JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', suggestedAction: '裁决' }] }) }
@@ -183,7 +183,7 @@ describe('resolve 与 undo', () => {
   it('没有指纹的垂直冲突保留记忆：拿得到这条记忆对应的指令文件时现算指纹记下；拿不到时结果标 isUnrecorded，条目移出账本', async () => {
     const withBaseline = env({ instructions: { global: '包管理统一用 pnpm' } })
     await withBaseline.store.create(record({ id: 'mem_v', name: '丙', content: '用 yarn' }))
-    const { entry } = await withBaseline.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
+    const { entry } = await withBaseline.decisions.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
     expect(ok(await withBaseline.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' })).isUnrecorded).toBeUndefined()
     const fingerprint = conflictFingerprint([(await withBaseline.store.get('mem_v'))!], instructionFixture('包管理统一用 pnpm').texts)
     expect((await withBaseline.decisions.listSettled()).map(d => [d.id, d.fingerprint])).toEqual([[entry.id, fingerprint]])
@@ -191,7 +191,7 @@ describe('resolve 与 undo', () => {
     await rm(root, { recursive: true, force: true })
     const noBaseline = env()
     await noBaseline.store.create(record({ id: 'mem_v', name: '丙', content: '用 yarn' }))
-    const again = (await noBaseline.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)).entry
+    const again = (await noBaseline.decisions.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)).entry
     expect(ok(await noBaseline.run({ cmd: 'resolve', decisionId: again.id, verdict: 'keep-left' })).isUnrecorded).toBe(true)
     expect(await allEntries(noBaseline)).toEqual([])
     expect((await noBaseline.store.get('mem_v'))!.status).toBe('active')
@@ -200,7 +200,7 @@ describe('resolve 与 undo', () => {
   it('没有指纹的垂直冲突，记忆属于别的项目（跨项目确认后裁决）：按它所在项目的指令文件现算指纹记下，和会话所在项目无关', async () => {
     const e = env({ instructions: { [SESSION_WS]: '会话项目：用 npm', [OTHER_WS]: '包管理统一用 pnpm' } })
     await e.store.create(record({ id: 'mem_v', name: '丙', content: '用 yarn', scope: 'workspace', workspacePath: OTHER_WS }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: [OTHER_WS], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
     expect(err(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' })).code).toBe('cross-workspace')
     const body = ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left', allowCrossWorkspace: true }))
     expect(body.isUnrecorded).toBeUndefined()
@@ -297,7 +297,7 @@ describe('并发裁决', () => {
   /** 让条目带上体检会算出的指纹：都保留的结论按指纹判断还作不作数，夹具里的假指纹会被当成内容变了。 */
   async function stampRealFingerprint(e: ReturnType<typeof env>) {
     const fingerprint = conflictFingerprint([(await e.store.get('mem_a'))!, (await e.store.get('mem_b'))!])
-    await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint }, 2)
+    await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint }, 2)
   }
 
   async function expectKeptBothSurvives(e: ReturnType<typeof env>, decisionId: string) {

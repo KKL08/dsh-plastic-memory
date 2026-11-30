@@ -2,7 +2,7 @@ import type { MemoryLogger } from '../store.ts'
 import type { OpStep, OpStepHandler } from '../storage/table.ts'
 import { ledgerLabel, scopeOfMemory } from '../scope.ts'
 import { genId, type LinkIds, type PendingDecision } from './schema.ts'
-import type { PendingDecisionsStore } from './decisions.ts'
+import { isScopeLabel, type PendingDecisionsStore } from './decisions.ts'
 import { receiptOf, type ChangeOpKind, type ReceiptField } from './changeset.ts'
 
 /**
@@ -92,13 +92,18 @@ export function changeUndoneStep(entryId: string, receiptOp: string): ChangeUndo
  * 写成之后、清账之前进程退出，下次进写入段补做。只在文件还是这次写下的原样（isIntact）时清，
  * 之后又被改过的不清。清账出错时这一步抛错，这一组按出错撤回；撤回之前进写入段的补做可能已经把账清了，这时记忆回到原样、
  * 发现不在了，下次体检会再报这一对。只保证不留「旧的已并掉、发现还挂着」，不保证撤回后发现还在。
+ * olderScope 是旧的一方所在作用域的账本标签，只清成员里有这一份副本的条目；旧进程写的日志行没有它（或它不是还原得出作用域的标签），
+ * 只清 entryId 那一条，不扩大删除。
  */
 export const RESOLVED_FINDING_STEP = 'ledger-resolved-finding'
 
-interface ResolvedFindingStep extends OpStep { kind: typeof RESOLVED_FINDING_STEP; entryId: string; olderId?: string }
+interface ResolvedFindingStep extends OpStep { kind: typeof RESOLVED_FINDING_STEP; entryId: string; olderId?: string; olderScope?: string }
 
-export function resolvedFindingStep(input: { entryId: string; olderId?: string }): ResolvedFindingStep {
-  return { kind: RESOLVED_FINDING_STEP, entryId: input.entryId, ...(input.olderId !== undefined ? { olderId: input.olderId } : {}) }
+export function resolvedFindingStep(input: { entryId: string; olderId?: string; olderScope?: string }): ResolvedFindingStep {
+  return {
+    kind: RESOLVED_FINDING_STEP, entryId: input.entryId,
+    ...(input.olderId !== undefined ? { olderId: input.olderId } : {}), ...(input.olderScope !== undefined ? { olderScope: input.olderScope } : {}),
+  }
 }
 
 interface ModelChangeStep extends OpStep {
@@ -172,7 +177,10 @@ export function ledgerSteps(decisions: PendingDecisionsStore, log: MemoryLogger 
     [RESOLVED_FINDING_STEP]: async (raw, { isIntact }) => {
       if (!isIntact) return
       const step = raw as ResolvedFindingStep
-      await decisions.dropResolvedFinding(step.entryId, step.olderId)
+      // 日志行是落盘的外部输入：olderScope 缺了、不是字符串、还原不出作用域，都按旧日志行只清 entryId
+      const scope: unknown = step.olderScope
+      const older = step.olderId !== undefined && typeof scope === 'string' && isScopeLabel(scope) ? { scopeKey: scope, memoryId: step.olderId } : undefined
+      await decisions.dropResolvedFinding(step.entryId, older)
     },
   }
 }

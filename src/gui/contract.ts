@@ -286,7 +286,7 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     noSuggestion: noSuggestionSchema.optional(),
     /** 体检之后正在给它生成建议（排队或生成中）：写视图的那个进程的进程内状态，别的进程写的视图里没有。和 noSuggestion 并存。 */
     isGeneratingSuggestion: z.literal(true).optional(),
-    /** 有范围开着梦境时按账本的「作用域 + id」认成员，有一方的副本认不出（旧条目没记作用域、记的作用域里已没有这份）：要重新体检后再处理。其余情形缺省。 */
+    /** 成员按账本的「作用域 + id」认，有一方的副本认不出（旧条目没记作用域、记的作用域里已没有这份或这次没读到）：要重新体检后再处理。其余情形缺省。 */
     isMemberUnlocated: z.literal(true).optional(),
     /** 报出前回查两边出处的结果（见 SOURCE_CHECKS）；没回查过的（旧条目、没接回查的入口）缺省。 */
     sourceCheck: z.enum(SOURCE_CHECKS).optional(),
@@ -305,6 +305,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('premise-changed'), level: levelOf('premise-changed'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
     decision: memoryCardSchema.nullable(), premise: memoryCardSchema.nullable(),
+    /** 同横向冲突。 */
+    isMemberUnlocated: z.literal(true).optional(),
   }),
   /**
    * 跨项目重复：几个项目各记了同一件事，memories 按条目顺序、各在它记下的项目里（卡片的 workspacePath）。
@@ -331,6 +333,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('missed-change'), level: levelOf('missed-change'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
     left: memoryCardSchema.nullable(), right: memoryCardSchema.nullable(), current: z.string().optional(),
+    /** 同横向冲突。 */
+    isMemberUnlocated: z.literal(true).optional(),
   }),
   /**
    * 例外提示：范围更窄的一条另有做法。横向是两条记忆；纵向是一条记忆加指令文件里的出处 baselineRef。
@@ -339,6 +343,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('exception'), level: levelOf('exception'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
     memories: z.array(memoryCardSchema.nullable()).min(1), baselineRef: z.string().optional(),
+    /** 同横向冲突。 */
+    isMemberUnlocated: z.literal(true).optional(),
   }),
   z.object({
     kind: z.literal('unreadable-file'), level: levelOf('unreadable-file'), layer: scopeSchema,

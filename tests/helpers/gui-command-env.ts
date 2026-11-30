@@ -143,7 +143,8 @@ async function seedPair(e: ReturnType<typeof env>, ws?: string) {
   const scoped = ws === undefined ? {} : { scope: 'workspace' as const, workspacePath: ws }
   await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm', ...scoped }))
   await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', ...scoped }))
-  return (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)).entry
+  const label = ws ?? 'global'
+  return (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', workspaces: [label, label], fingerprint: 'fp-ab' }, 1)).entry
 }
 
 const allEntries = async (e: ReturnType<typeof env>) => [...await e.decisions.list(), ...await e.decisions.listSettled()]

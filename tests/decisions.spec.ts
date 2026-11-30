@@ -43,11 +43,11 @@ function pauseFirstList<T>(table: KvTable<T>) {
 
 /** 同一对冲突的三种报法：横向、垂直（每次措辞不同）、提升候选。 */
 const SAME_PAIR_INPUTS = [
-  { label: '横向冲突', first: { memoryIds: ['mem_a', 'mem_b'], summary: '一', fingerprint: 'fp' }, second: { memoryIds: ['mem_b', 'mem_a'], summary: '二', fingerprint: 'fp' } },
+  { label: '横向冲突', first: { memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '一', fingerprint: 'fp' }, second: { memoryIds: ['mem_b', 'mem_a'], workspaces: ['global', 'global'], summary: '二', fingerprint: 'fp' } },
   {
     label: '垂直冲突（baselineRef 措辞不同）',
-    first: { memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：用 pnpm', summary: '一', fingerprint: 'fp' },
-    second: { memoryIds: ['mem_v'], baselineRef: 'AGENTS.md 里「统一用 pnpm」', summary: '二', fingerprint: 'fp' },
+    first: { memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：用 pnpm', summary: '一', fingerprint: 'fp' },
+    second: { memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md 里「统一用 pnpm」', summary: '二', fingerprint: 'fp' },
   },
   {
     label: '提升候选',
@@ -66,12 +66,12 @@ describe('dedupKey', () => {
 describe('PendingDecisionsStore', () => {
   it('upsert 新冲突创建条目，同 key 再报只更新 summary 保留 firstSeenAt', async () => {
     const s = makeStore()
-    const r1 = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '第一次措辞' }, 100)
+    const r1 = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '第一次措辞' }, 100)
     expect(r1.created).toBe(true)
     expect(r1.entry.firstSeenAt).toBe(100)
     expect(Object.keys(r1.entry)).not.toContain('baselineRef')
 
-    const r2 = await s.upsert({ memoryIds: ['mem_b', 'mem_a'], summary: '第二次措辞' }, 200)
+    const r2 = await s.upsert({ memoryIds: ['mem_b', 'mem_a'], workspaces: ['global', 'global'], summary: '第二次措辞' }, 200)
     expect(r2.created).toBe(false)
     expect(r2.entry.id).toBe(r1.entry.id)
     expect(r2.entry.firstSeenAt).toBe(100)
@@ -88,8 +88,8 @@ describe('PendingDecisionsStore', () => {
 
   it('未决的垂直冲突再报时 baselineRef 换了措辞：仍是同一条，沿用 id，措辞与 summary 换成最新的', async () => {
     const s = makeStore()
-    const r1 = await s.upsert({ memoryIds: ['mem_a'], baselineRef: 'AGENTS.md：包管理用 pnpm', summary: '第一次', fingerprint: 'fp' }, 1)
-    const r2 = await s.upsert({ memoryIds: ['mem_a'], baselineRef: 'AGENTS.md 里「统一用 pnpm」那条', summary: '第二次', fingerprint: 'fp' }, 2)
+    const r1 = await s.upsert({ memoryIds: ['mem_a'], workspaces: ['global'], baselineRef: 'AGENTS.md：包管理用 pnpm', summary: '第一次', fingerprint: 'fp' }, 1)
+    const r2 = await s.upsert({ memoryIds: ['mem_a'], workspaces: ['global'], baselineRef: 'AGENTS.md 里「统一用 pnpm」那条', summary: '第二次', fingerprint: 'fp' }, 2)
     expect(r2.created).toBe(false)
     expect(r2.entry.id).toBe(r1.entry.id)
     expect(await s.list()).toEqual([{ ...r1.entry, baselineRef: 'AGENTS.md 里「统一用 pnpm」那条', summary: '第二次' }])
@@ -164,7 +164,7 @@ describe('同一对冲突并发挂账', () => {
 })
 
 describe('收拢修复前留下的重复条目', () => {
-  const pair = (over: Partial<PendingDecision>): PendingDecision => ({ id: 'pd_x', memoryIds: ['mem_a', 'mem_b'], summary: '旧', firstSeenAt: 1, fingerprint: 'fp', ...over })
+  const pair = (over: Partial<PendingDecision>): PendingDecision => ({ id: 'pd_x', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '旧', firstSeenAt: 1, fingerprint: 'fp', ...over })
   const active = async (id: string) => record({ id })
 
   it('两条未决的同一对：留最早出现的那条并更新它，另一条移除', async () => {
@@ -173,7 +173,7 @@ describe('收拢修复前留下的重复条目', () => {
     await table.put('pd_early', pair({ id: 'pd_early', firstSeenAt: 10 }))
     const s = new PendingDecisionsStore(table)
 
-    const r = await s.upsert({ memoryIds: ['mem_b', 'mem_a'], summary: '新', fingerprint: 'fp' }, 30, active)
+    const r = await s.upsert({ memoryIds: ['mem_b', 'mem_a'], workspaces: ['global', 'global'], summary: '新', fingerprint: 'fp' }, 30, active)
 
     expect(r).toMatchObject({ created: false, entry: { id: 'pd_early', summary: '新', firstSeenAt: 10 } })
     expect((await table.list()).map(([key]) => key)).toEqual(['pd_early'])
@@ -185,7 +185,7 @@ describe('收拢修复前留下的重复条目', () => {
     await table.put('pd_open', pair({ id: 'pd_open', firstSeenAt: 6 }))
     const s = new PendingDecisionsStore(table)
 
-    const r = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '新', fingerprint: 'fp' }, 30, active)
+    const r = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '新', fingerprint: 'fp' }, 30, active)
 
     expect(r).toMatchObject({ created: false, settled: true, entry: { id: 'pd_kept' } })
     expect(await s.list()).toEqual([])
@@ -201,7 +201,7 @@ describe('收拢修复前留下的重复条目', () => {
     const s = new PendingDecisionsStore(table)
     const read = async (id: string) => record({ id, status: id === 'mem_b' ? 'deleted' : 'active' })
 
-    const r = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '新', fingerprint: 'fp' }, 30, read)
+    const r = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '新', fingerprint: 'fp' }, 30, read)
 
     expect(r.isSkipped).toBe(true)
     expect(Object.fromEntries(await table.list())).toEqual({ pd_undo: undo, pd_open: open })
@@ -213,7 +213,7 @@ describe('收拢修复前留下的重复条目', () => {
     await table.put('pd_open', pair({ id: 'pd_open', firstSeenAt: 6 }))
     const s = new PendingDecisionsStore(table)
 
-    const r = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '新', fingerprint: 'fp' }, 30, active)
+    const r = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '新', fingerprint: 'fp' }, 30, active)
 
     expect(r).toMatchObject({ created: false, entry: { id: 'pd_undo', summary: '新' } })
     expect((await s.list()).map(e => e.id)).toEqual(['pd_undo'])
@@ -226,7 +226,7 @@ describe('收拢修复前留下的重复条目', () => {
     await table.put('pd_late', pair({ id: 'pd_late', firstSeenAt: 20 }))
     const s = new PendingDecisionsStore(table)
 
-    const claimed = await s.withClaim('pd_late', () => s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '新', fingerprint: 'fp' }, 30, active))
+    const claimed = await s.withClaim('pd_late', () => s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '新', fingerprint: 'fp' }, 30, active))
 
     expect(claimed).toMatchObject({ isClaimed: true, value: { created: false, entry: { id: 'pd_early', summary: '新' } } })
     expect((await s.list()).map(e => e.id)).toEqual(['pd_early', 'pd_late'])
@@ -320,7 +320,7 @@ describe('处理建议存在账本条目上', () => {
 
   async function seeded() {
     const s = makeStore()
-    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器', fingerprint: 'fp' }, 1)
+    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器', fingerprint: 'fp' }, 1)
     return { s, entry }
   }
 
@@ -468,7 +468,7 @@ describe('处理建议存在账本条目上', () => {
     expect((await s.get(entry.id))?.suggestionAttempts).toEqual({ fingerprint: 'fp', count: 2 })
     // 同一对再被扫到、双方内容变了：条目换了冲突指纹，次数从头算
     const b2 = { ...b, content: '用 npm，CI 里也是' }
-    const { entry: changed } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器', fingerprint: 'fp2' }, 3)
+    const { entry: changed } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器', fingerprint: 'fp2' }, 3)
     const again = { basis: suggestionBasis(changed, [a, b2]), cause: { kind: 'unparseable' as const }, at: 4 }
     expect(await s.writeSuggestion(entry.id, { failure: again }, read([a, b2]), { isAttempt: true })).toBe('written')
     expect((await s.get(entry.id))?.suggestionAttempts).toEqual({ fingerprint: 'fp2', count: 1 })
@@ -532,7 +532,7 @@ describe('应用处理方案（plan-applied）', () => {
   async function merged() {
     const table = new InMemoryKvTable<PendingDecision>()
     const s = new PendingDecisionsStore(table)
-    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器', fingerprint: 'fp-before' }, 1)
+    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器', fingerprint: 'fp-before' }, 1)
     const suggestion: StoredSuggestion = {
       id: 'sg_1', action: 'merge', reason: 'r', ops: [{ kind: 'edit', memoryId: 'mem_a', content: kept.content, name: kept.name, summary: kept.summary, tags: [] }, { kind: 'forget', memoryId: 'mem_b' }],
       basis: { conflictFingerprint: 'fp-before', memories: [] }, isSourced: false, generatedAt: 1,
@@ -592,20 +592,20 @@ describe('应用处理方案（plan-applied）', () => {
   it('结清后同一对不被重报：有删除项的，败方不在用时挂账跳过；没有删除项的（垂直改写），按改后指纹再报算已结清', async () => {
     const { s } = await merged()
     const read = async (id: string) => (id === 'mem_a' ? kept : dropped)
-    expect((await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '再报', fingerprint: 'fp-after' }, 20, read)).isSkipped).toBe(true)
+    expect((await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '再报', fingerprint: 'fp-after' }, 20, read)).isSkipped).toBe(true)
     expect((await s.listSettled()).map(e => e.settled?.verdict)).toEqual(['plan-applied'])
 
     const v = makeStore()
-    const { entry } = await v.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md', summary: '垂直', fingerprint: 'fp-v-before' }, 1)
+    const { entry } = await v.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md', summary: '垂直', fingerprint: 'fp-v-before' }, 1)
     await v.settlePlan(entry.id, { writes: [{ memoryId: 'mem_v', op: 'edit', written: record({ id: 'mem_v' }) }], proposal: { source: 'suggestion', action: 'merge' }, snapshotId: 'snap_v', fingerprint: 'fp-v-after' }, 10)
-    expect((await v.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md 换了措辞', summary: '再报', fingerprint: 'fp-v-after' }, 20)).settled).toBe(true)
+    expect((await v.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md 换了措辞', summary: '再报', fingerprint: 'fp-v-after' }, 20)).settled).toBe(true)
   })
 
   it('没有删除项的垂直改写：下次体检按另一个指纹重报（基线又改了）时不删已结清条目，另挂一条未决的；撤销留到保留窗口结束，撤销后多出的那条收拢掉', async () => {
     const v = makeStore()
-    const { entry } = await v.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md', summary: '垂直', fingerprint: 'fp-v-before' }, 1)
+    const { entry } = await v.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md', summary: '垂直', fingerprint: 'fp-v-before' }, 1)
     await v.settlePlan(entry.id, { writes: [{ memoryId: 'mem_v', op: 'edit', written: record({ id: 'mem_v' }) }], proposal: { source: 'suggestion', action: 'rewrite' }, snapshotId: 'snap_v', fingerprint: 'fp-v-after' }, 10)
-    const reported = await v.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md', summary: '基线又改了', fingerprint: 'fp-v-new' }, 20)
+    const reported = await v.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md', summary: '基线又改了', fingerprint: 'fp-v-new' }, 20)
     expect(reported.created).toBe(true)
     expect(reported.entry.id).not.toBe(entry.id)
     // 已结清的改写还在，撤销回执跟着在
@@ -613,15 +613,15 @@ describe('应用处理方案（plan-applied）', () => {
     expect(settled).toMatchObject({ id: entry.id, settled: { verdict: 'plan-applied', snapshotId: 'snap_v' } })
     expect((await v.list()).map(e => e.id)).toEqual([reported.entry.id])
     // 再报一次同一个新指纹：沿用那条未决的，不再多建
-    expect((await v.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md', summary: '又一次', fingerprint: 'fp-v-new' }, 30)).entry.id).toBe(reported.entry.id)
+    expect((await v.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md', summary: '又一次', fingerprint: 'fp-v-new' }, 30)).entry.id).toBe(reported.entry.id)
     // 撤销：改写那条回到待处理（指纹还原），按改写后内容另挂的那条收拢掉
     expect(await v.unsettle(entry.id)).toBe(true)
     expect((await v.list()).map(e => [e.id, e.fingerprint])).toEqual([[entry.id, 'fp-v-before']])
     // 保留窗口过了照常清掉
     const w = makeStore()
-    const { entry: e2 } = await w.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md', summary: '垂直', fingerprint: 'fp-v-before' }, 1)
+    const { entry: e2 } = await w.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md', summary: '垂直', fingerprint: 'fp-v-before' }, 1)
     await w.settlePlan(e2.id, { writes: [{ memoryId: 'mem_v', op: 'edit', written: record({ id: 'mem_v' }) }], proposal: { source: 'suggestion', action: 'rewrite' }, snapshotId: 'snap_v', fingerprint: 'fp-v-after' }, 10)
-    await w.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md', summary: '基线又改了', fingerprint: 'fp-v-new' }, 20)
+    await w.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md', summary: '基线又改了', fingerprint: 'fp-v-new' }, 20)
     await w.sweep(10 + RETENTION_MS + 1)
     expect(await w.listSettled()).toEqual([])
     expect(await w.list()).toHaveLength(1)
@@ -729,9 +729,9 @@ describe('删一方的裁决留在账本里', () => {
 
   it('同一对冲突再次被扫到（败方回来了）：回到待处理，沿用原条目，不多出第二条', async () => {
     const s = ledger()
-    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'fp' }, 1)
+    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: 'fp' }, 1)
     await s.settle(entry.id, 'keep-left', 2, { snapshotId: 'snap_x' })
-    const again = await s.upsert({ memoryIds: ['mem_b', 'mem_a'], summary: '又矛盾', fingerprint: 'fp' }, 3)
+    const again = await s.upsert({ memoryIds: ['mem_b', 'mem_a'], workspaces: ['global', 'global'], summary: '又矛盾', fingerprint: 'fp' }, 3)
     expect(again.settled).toBeUndefined()
     expect(again.entry.id).toBe(entry.id)
     expect((await s.list()).map(e => [e.id, e.summary, e.settled])).toEqual([[entry.id, '又矛盾', undefined]])
@@ -740,22 +740,22 @@ describe('删一方的裁决留在账本里', () => {
 
   it('条目正被认领（裁决进行中）：体检的 upsert 不动它，返回 isSkipped', async () => {
     const s = ledger()
-    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'fp' }, 1)
-    const inner = await s.withClaim(entry.id, () => s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '改写', fingerprint: 'fp' }, 2))
+    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: 'fp' }, 1)
+    const inner = await s.withClaim(entry.id, () => s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '改写', fingerprint: 'fp' }, 2))
     expect(inner).toMatchObject({ isClaimed: true, value: { created: false, isSkipped: true } })
     expect((await s.list()).map(e => e.summary)).toEqual(['矛盾'])
   })
 
   it('删一方的裁决：给了 read 且败方此刻不在，不当成「败方回来了」重开；败方真回来了照旧重开', async () => {
     const s = ledger()
-    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'fp' }, 1)
+    const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: 'fp' }, 1)
     await s.settle(entry.id, 'keep-left', 2, { snapshotId: 'snap_x' })
     const status: Record<string, 'active' | 'deleted'> = { mem_a: 'active', mem_b: 'deleted' }
     const read = async (id: string) => record({ id, status: status[id] })
-    expect((await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '又矛盾', fingerprint: 'fp' }, 3, read)).isSkipped).toBe(true)
+    expect((await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '又矛盾', fingerprint: 'fp' }, 3, read)).isSkipped).toBe(true)
     expect((await s.listSettled()).map(e => e.id)).toEqual([entry.id])
     status.mem_b = 'active'
-    expect((await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '又矛盾', fingerprint: 'fp' }, 4, read)).entry.id).toBe(entry.id)
+    expect((await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '又矛盾', fingerprint: 'fp' }, 4, read)).entry.id).toBe(entry.id)
     expect((await s.list()).map(e => e.id)).toEqual([entry.id])
   })
 
@@ -786,22 +786,22 @@ describe('GUI 条目：提升候选与超限提醒', () => {
 
   it('提升候选带内容指纹：留在本项目后 settled，指纹不变不再提示，内容变了重新提示', async () => {
     const s = ledger()
-    const { entry } = await s.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], summary: '', fingerprint: 'c1' }, 1)
+    const { entry } = await s.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], workspaces: ['global'], summary: '', fingerprint: 'c1' }, 1)
     expect(entry.kind).toBe('promote-candidate')
     expect(await s.settle(entry.id, 'keep-local', 2)).toBe(true)
     expect(await s.list()).toEqual([])
-    expect((await s.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], summary: '', fingerprint: 'c1' }, 3)).settled).toBe(true)
-    const changed = await s.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], summary: '', fingerprint: 'c2' }, 4)
+    expect((await s.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], workspaces: ['global'], summary: '', fingerprint: 'c1' }, 3)).settled).toBe(true)
+    const changed = await s.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], workspaces: ['global'], summary: '', fingerprint: 'c2' }, 4)
     expect(changed.created).toBe(true)
     expect((await s.list()).map(e => e.kind)).toEqual(['promote-candidate'])
   })
 
   it('超限提醒以档位号为指纹：忽略只确认这一档，进入下一档再提醒', async () => {
     const s = ledger()
-    const { entry } = await s.upsert({ kind: 'overflow', memoryIds: [], summary: '', fingerprint: '1' }, 1)
+    const { entry } = await s.upsert({ kind: 'overflow', memoryIds: [], workspaces: [], summary: '', fingerprint: '1' }, 1)
     expect(await s.settle(entry.id, 'dismiss', 2)).toBe(true)
-    expect((await s.upsert({ kind: 'overflow', memoryIds: [], summary: '', fingerprint: '1' }, 3)).settled).toBe(true)
-    const next = await s.upsert({ kind: 'overflow', memoryIds: [], summary: '', fingerprint: '2' }, 4)
+    expect((await s.upsert({ kind: 'overflow', memoryIds: [], workspaces: [], summary: '', fingerprint: '1' }, 3)).settled).toBe(true)
+    const next = await s.upsert({ kind: 'overflow', memoryIds: [], workspaces: [], summary: '', fingerprint: '2' }, 4)
     expect(next.created).toBe(true)
     expect((await s.list()).map(e => [e.kind, e.fingerprint])).toEqual([['overflow', '2']])
   })

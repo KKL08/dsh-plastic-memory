@@ -1431,8 +1431,8 @@ describe('处理掉一对之后清账', () => {
     const settledOne = await report([neu, third], { at: NOW - 6 })
     expect(await confirm(settledOne.id, 'keep-both')).toMatchObject({ kind: 'resolved' })
     const handler = ledgerSteps(decisions, quiet)[RESOLVED_FINDING_STEP]!
-    const step = resolvedFindingStep({ entryId: entry.id, olderId: 'mem_old' })
-    expect(step).toEqual({ kind: RESOLVED_FINDING_STEP, entryId: entry.id, olderId: 'mem_old' })
+    const step = resolvedFindingStep({ entryId: entry.id, olderId: 'mem_old', olderScope: 'global' })
+    expect(step).toEqual({ kind: RESOLVED_FINDING_STEP, entryId: entry.id, olderId: 'mem_old', olderScope: 'global' })
     await handler(step, { op: 'op_x', record: undefined, isIntact: false })
     expect(await openEntry(entry.id)).toBeDefined()
     expect(await openEntry(other.id)).toBeDefined()

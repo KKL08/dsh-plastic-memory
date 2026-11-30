@@ -8,7 +8,7 @@ import {
 } from '../../src/storage/table.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, deriveFileId, isReservedFileName, slugifyName, workspaceDirName } from '../../src/storage/paths.ts'
 import { RETENTION_MS } from '../../src/retention.ts'
-import type { Scope } from '../../src/scope.ts'
+import { scopeOfMemory, type Scope } from '../../src/scope.ts'
 import { InMemoryVersionHistory } from './in-memory-history.ts'
 import { carryMergedHistory, layerOf } from '../../src/storage/history.ts'
 
@@ -89,6 +89,11 @@ export class InMemoryTable implements MemoryTable {
     return scopesOf([...this.slots.values()].filter(s => s.record.id === id).map(s => s.record))
   }
 
+  /** 内存表没有读不出的文件，总是读全。 */
+  async completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]>> {
+    return new Map(await Promise.all(ids.map(async id => [id, await this.copiesOf(id)] as const)))
+  }
+
   async listWorkspaceDirs(): Promise<WorkspaceDirListing> {
     const byDir = new Map<string, { workspacePath: string; hasActiveTopLevel: boolean }>()
     for (const s of this.slots.values()) {
@@ -107,7 +112,7 @@ export class InMemoryTable implements MemoryTable {
 
   /** 落槽位（与 FileTable.persist 同规则）：status 离开 active 进 .archive/（deleted 缺 deletedAt 补 now）；目录、层、slug 都没变
    *  就留在原路径，否则在目标层重新取名；落下后清掉可见集合（global + 该记录的目录）里同 id 的其余副本，给作用域时只清该目录。返回实际落下的记录。 */
-  private async place(prev: LocatedFile | undefined, value: MemoryRecord, isOwnDirOnly = false): Promise<MemoryRecord> {
+  private async place(prev: LocatedFile | undefined, value: MemoryRecord, isOwnDirOnly = false, removedCopies?: Scope[]): Promise<MemoryRecord> {
     const { lastWriteOp: _stale, ...stripped } = value
     if (prev) {
       const previous = byPosition(prev)
@@ -128,7 +133,10 @@ export class InMemoryTable implements MemoryTable {
     const inPlace = prev !== undefined && sameLocation && !renamed && dirname(prev.filePath) === level
     const filePath = inPlace ? prev.filePath : this.pathFor(next, level)
     for (const s of this.slots.values()) {
-      if (s.record.id === next.id && s.filePath !== filePath && ((!isOwnDirOnly && s.dir === this.globalDir) || s.dir === dir)) this.slots.delete(s.filePath)
+      if (s.record.id === next.id && s.filePath !== filePath && ((!isOwnDirOnly && s.dir === this.globalDir) || s.dir === dir)) {
+        this.slots.delete(s.filePath)
+        removedCopies?.push(scopeOfMemory(byPosition(s))!)
+      }
     }
     this.slots.set(filePath, { record: next, extras: prev?.extras ?? {}, filePath, dir })
     if (prev !== undefined && prev.dir !== dir) await this.history.move(prev.dir, dir, next.id)   // 换作用域：历史版本跟过去
@@ -180,10 +188,10 @@ export class InMemoryTable implements MemoryTable {
     if (skipIf?.(prev && byPosition(prev))) return undefined
     return this.place(prev, prev ? { ...value, recallCount: prev.record.recallCount, lastRecalledAt: prev.record.lastRecalledAt } : value, isScopeTarget(from))
   }
-  async update(id: string, from: LocateTarget, fn: (c: MemoryRecord) => MemoryRecord) {
+  async update(id: string, from: LocateTarget, fn: (c: MemoryRecord) => MemoryRecord, _op?: unknown, removedCopies?: Scope[]) {
     const current = await this.locate(id, from)
     if (!current) throw new RecordNotFoundError(id)
-    return this.place(current, fn(byPosition(current)), isScopeTarget(from))
+    return this.place(current, fn(byPosition(current)), isScopeTarget(from), removedCopies)
   }
   private carryHistory(record: MemoryRecord, dir: string) {
     return carryMergedHistory(this.history, record, dir, async (id, scope) => {
@@ -192,7 +200,7 @@ export class InMemoryTable implements MemoryTable {
     })
   }
 
-  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, _op?: unknown, opts: { isHistoryCarried?: boolean } = {}) {
+  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, _op?: unknown, opts: { isHistoryCarried?: boolean; removedCopies?: Scope[] } = {}) {
     const current = await this.locate(id, at)
     if (!current || skipIf?.(current)) return false
     if (opts.isHistoryCarried === true) await this.carryHistory(current.record, current.dir)
@@ -200,6 +208,7 @@ export class InMemoryTable implements MemoryTable {
     for (const s of this.slots.values()) {
       if (s.record.id === id && ((!isScopeTarget(at) && s.dir === this.globalDir) || s.dir === current.dir)) {
         this.slots.delete(s.filePath)
+        if (s.filePath !== current.filePath) opts.removedCopies?.push(scopeOfMemory(byPosition(s))!)
         await this.history.removeAll(s.dir, id)
       }
     }

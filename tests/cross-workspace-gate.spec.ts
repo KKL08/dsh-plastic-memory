@@ -23,6 +23,7 @@ import { MemoryStore } from '../src/store.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { ARCHIVE_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
+import type { Scope } from '../src/scope.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { resolveHealthThresholds } from '../src/governance/health-presets.ts'
 import { pendingDecisionSchema, type MemorySnapshot, type PendingDecision, type ScanCacheEntry } from '../src/governance/schema.ts'
@@ -382,8 +383,9 @@ describe('待决账本条目新增 workspaces 字段（global 用 global），sc
     }
   })
 
-  it('upsert 已有条目时补写 workspaces，并按条目里 memoryIds 的顺序对齐', async () => {
-    const decisions = new PendingDecisionsStore(new InMemoryKvTable<PendingDecision>())
+  it('upsert 已有条目时补写 workspaces（每个 id 只有一份副本），并按条目里 memoryIds 的顺序对齐', async () => {
+    const owners: Record<string, Scope> = { mem_a: { kind: 'workspace', workspacePath: A }, mem_g: { kind: 'global' } }
+    const decisions = new PendingDecisionsStore(new InMemoryKvTable<PendingDecision>(), undefined, { completeCopiesOf: async ids => new Map(ids.map(id => [id, [owners[id]!]])) })
     const first = await decisions.upsert({ memoryIds: ['mem_a', 'mem_g'], summary: 's' }, 1)
     expect(first.entry.workspaces).toBeUndefined()
     const again = await decisions.upsert({ memoryIds: ['mem_g', 'mem_a'], summary: 's2', workspaces: ['global', A] }, 2)
@@ -408,7 +410,7 @@ describe('待决账本条目新增 workspaces 字段（global 用 global），sc
   it('confirm resolve：dismiss 也要求该参数（不删记忆也是对 B 的治理动作）', async () => {
     const w = world()
     await w.seed(inA('mem_a'), inB('mem_b'))
-    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾' }, 1)
+    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [A, B], summary: '矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'dismiss' }, IN_A, w.deps)
     expect(r).toMatchObject({ kind: 'error', code: CROSS })
     expect(await w.decisions.get(entry.id)).toBeDefined()
@@ -417,7 +419,7 @@ describe('待决账本条目新增 workspaces 字段（global 用 global），sc
   it('confirm resolve：带参数放行，删 B 的败方，结果与消息标出 B', async () => {
     const w = world()
     await w.seed(inA('mem_a'), inB('mem_b'))
-    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾' }, 1)
+    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [A, B], summary: '矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left', allowCrossWorkspace: true }, IN_A, w.deps)
     if (r.kind !== 'resolved') throw new Error(r.kind)
     expect(r.otherWorkspaces).toEqual([{ id: 'mem_b', workspacePath: B }])
@@ -429,7 +431,7 @@ describe('待决账本条目新增 workspaces 字段（global 用 global），sc
   it('confirm resolve：双方都在可见集合（A + global）时不需要参数', async () => {
     const w = world()
     await w.seed(inA('mem_a'), glob('mem_g'))
-    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_g'], summary: '矛盾' }, 1)
+    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_g'], workspaces: [A, 'global'], summary: '矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-right' }, IN_A, w.deps)
     if (r.kind !== 'resolved') throw new Error(r.kind)
     expect(r.otherWorkspaces).toEqual([])
@@ -441,7 +443,7 @@ describe('confirm resolve 定位不到败方时报错并保留账本条目', () 
   it('横向冲突 keep-left：败方（right）不存在 → error，条目仍在，胜方不动', async () => {
     const w = world()
     await w.seed(inA('mem_a'))
-    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_ghost'], summary: '矛盾' }, 1)
+    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_ghost'], workspaces: [A, A], summary: '矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, IN_A, w.deps)
     expect(r.kind).toBe('error')
     expect(r.message).toContain('mem_ghost')
@@ -452,7 +454,7 @@ describe('confirm resolve 定位不到败方时报错并保留账本条目', () 
 
   it('垂直冲突 keep-right：记忆不存在 → error，条目仍在', async () => {
     const w = world()
-    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_ghost'], baselineRef: 'AGENTS.md：规则', summary: '与基线矛盾' }, 1)
+    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_ghost'], workspaces: [A], baselineRef: 'AGENTS.md：规则', summary: '与基线矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-right' }, IN_A, w.deps)
     expect(r.kind).toBe('error')
     expect(await w.decisions.get(entry.id)).toBeDefined()
@@ -461,7 +463,7 @@ describe('confirm resolve 定位不到败方时报错并保留账本条目', () 
   it('不涉及删除的裁决（dismiss）不受影响：一方定位不到也照常移除条目', async () => {
     const w = world()
     await w.seed(inA('mem_a'))
-    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_ghost'], summary: '矛盾' }, 1)
+    const { entry } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_ghost'], workspaces: [A, A], summary: '矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'dismiss' }, IN_A, w.deps)
     expect(r.kind).toBe('resolved')
     expect(await w.decisions.get(entry.id)).toBeUndefined()
@@ -537,7 +539,7 @@ describe('在项目 A 的会话里操作项目 B 记录的正反两组测试', (
 
   it('反：不带参数，A 会话裁决 A↔B 冲突被拒，账本保留', async () => {
     const { deps, store } = await onDisk()
-    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾' }, 1)
+    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [A, B], summary: '矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, IN_A, deps)
     expect(r).toMatchObject({ kind: 'error', code: CROSS })
     expect((await store.get('mem_b'))!.status).toBe('active')
@@ -546,7 +548,7 @@ describe('在项目 A 的会话里操作项目 B 记录的正反两组测试', (
 
   it('正：带参数，A 会话裁决 A↔B 冲突删掉 B 的败方', async () => {
     const { deps, store } = await onDisk()
-    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾' }, 1)
+    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [A, B], summary: '矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left', allowCrossWorkspace: true }, IN_A, deps)
     if (r.kind !== 'resolved') throw new Error(r.kind)
     expect(r.otherWorkspaces).toEqual([{ id: 'mem_b', workspacePath: B }])

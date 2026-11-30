@@ -369,7 +369,7 @@ export async function apply(ctx: Context, config: Config) {
   // 加载期零 I/O：FileTable 构造不碰磁盘，每个操作读它涉及的目录（磁盘是唯一真相，外部改动下次操作就能看到）
   const store = new MemoryStore(fileTable, ctx.logger, sidecar.recallStats, journal, { retentionMs })
   // forget 的快照先行与待决账本清理需要这两个存储，治理关闭时也接线
-  const decisions = new PendingDecisionsStore(sidecar.pending, rootLock, { retentionMs })
+  const decisions = new PendingDecisionsStore(sidecar.pending, rootLock, { retentionMs, completeCopiesOf: ids => store.completeCopiesOf(ids) })
   const relatedRecheck = relatedRecheckHook({
     decisions, isEnabled: () => config.governance.enabled.get() && config.governance.relatedRecheck.get(), log: ctx.logger,
   })

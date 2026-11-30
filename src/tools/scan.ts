@@ -7,7 +7,7 @@ import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-code
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
-import { candidateFingerprint, conflictFingerprint, dedupKey, isConflictOpen, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { candidateFingerprint, conflictFingerprint, isConflictOpen, premiseIdentity, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { parseCopyKey, scanLineFingerprint } from '../governance/changeset.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { CasKvTable } from '../kv-table.ts'
@@ -886,8 +886,8 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const results = new Map<string, ScanRoundResult>()
   const commits = new Map<string, RoundCommit>()
   /**
-   * 这一轮规则层碰过的依据已变，收账时一律不碰：报出的每一对（不分哪条是决定，挂账跳过的也在里面），和挂账返回的条目 id。
-   * 同一对不分方向共用一条条目，反过来的那一向本轮刚报过时，条目指的已是它。
+   * 这一轮规则层碰过的依据已变，收账时一律不碰：报出的每一条（挂账跳过的也在里面），按成员副本带方向认（premiseIdentity），
+   * 和挂账返回的条目 id。依据已变按方向各是各的条目：反过来的那一向本轮报过，不算碰过这一向的条目，这一向修好了照收。
    */
   const premiseTouched = { pairs: new Set<string>(), entryIds: new Set<string>() }
   let semanticBatches = 0
@@ -902,7 +902,11 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         const r = data.byId.get(id)
         return r?.status === 'active' && isReachableFrom(owner)(r) ? r : undefined
       }) : []
-    for (const f of premiseFindings) premiseTouched.pairs.add(dedupKey(f.memoryIds))
+    for (const f of premiseFindings) {
+      // 和挂账给条目记的作用域同一个口径（recordConflicts）
+      const key = premiseIdentity({ memoryIds: f.memoryIds, workspaces: f.memoryIds.map(id => workspaceLabel(data.byId.get(id))) })
+      if (key !== undefined) premiseTouched.pairs.add(key)
+    }
     const readBaseline = () => deps.instructions.readRendered(scope)
     const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, null, now, readBaseline, shouldStop)
     for (const item of premiseLedger.decisionItems) premiseTouched.entryIds.add(item.id)
@@ -1011,7 +1015,10 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       const [decisionAt, premiseAt] = entry.workspaces!
       log.info(`[plastic-memory] 体检收掉了一条依据已变 ${entry.id}：决定 ${entry.memoryIds[0]}（${decisionAt}）、前提 ${entry.memoryIds[1]}（${premiseAt}），${PREMISE_FIXED_TEXT[reason]}`)
     }
-    const isTouched = (entry: PendingDecision) => premiseTouched.entryIds.has(entry.id) || premiseTouched.pairs.has(dedupKey(entry.memoryIds))
+    const isTouched = (entry: PendingDecision) => {
+      const key = premiseIdentity(entry)
+      return premiseTouched.entryIds.has(entry.id) || (key !== undefined && premiseTouched.pairs.has(key))
+    }
     for (const scope of scopes) {
       if (shouldStop()) throw stopped()
       const hasQuarantined = quarantinedIn(scope).length > 0 || (scope.kind === 'workspace' && quarantinedIn({ kind: 'global' }).length > 0)
@@ -1104,7 +1111,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
           const current = await readLive()
           return current.every(r => r?.status === 'active') && isDeepStrictEqual(memberScanFingerprints(current as MemoryRecord[]), scanned)
         },
-      }, now, id => deps.store.get(id))
+      }, now, id => locateCopy(deps.store, id, scopeOfMemory(members.find(m => m.id === id)!)!))
       if (r.isSkipped || r.settled || seenDecisions.has(r.entry.id)) continue
       seenDecisions.add(r.entry.id)
       decisionItems.push({ id: r.entry.id, kind: 'cross-duplicate', memoryIds: r.entry.memoryIds,
