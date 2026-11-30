@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
+import type { RelatedRecheckHook } from '../commit-change.ts'
 import { conflictFingerprint, isBaselineCurrent, isBasisCurrent, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { baselineFor, type ReadInstructions } from '../governance/instructions.ts'
 import { FINDING_LEDGER_KINDS, resolveVerdictsOf, kindOf, verdictLoser, type PendingDecision, type ResolveVerdict, type SettledProposal, type SuggestionBasis } from '../governance/schema.ts'
@@ -38,6 +39,8 @@ export interface ConfirmToolDeps {
   instructions: ReadInstructions
   /** 成组接受分组、比重叠时的候选检索分词器选项（用户词典、降级日志），同新建闸；缺省不带用户词典。 */
   tokenizer?: QueryTokenizerOptions
+  /** 沿关联发复查信号的钩子，随 deps 交给变更集执行器（并成版本、采纳梦境方案）；不给就不发。 */
+  relatedRecheck?: RelatedRecheckHook
 }
 
 /**

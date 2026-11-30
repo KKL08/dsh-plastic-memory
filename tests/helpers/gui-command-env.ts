@@ -17,6 +17,7 @@ import { ModelSelectionStore, type HostModelCatalog, type ResolvedLlm } from '..
 import { RETENTION_MS } from '../../src/retention.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../../src/gui/view-writer.ts'
 import { createMemoryCommand } from '../../src/gui/commands.ts'
+import { relatedRecheckHook } from '../../src/tools/related-recheck.ts'
 import { CheckupSuggestions } from '../../src/gui/checkup-suggestions.ts'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, MEMORY_COMMAND_NAME, encodeMemoryCommand, checkupViewSchema, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
 import type { ReadEventFn } from '../../src/tools/source.ts'
@@ -66,6 +67,8 @@ interface EnvOpts {
   catalog?: HostModelCatalog
   /** 对话记录库（dialogue-records-state 读它的状态）；缺省当没接。 */
   dialogueRecords?: DialogueRecordStore
+  /** 沿关联发复查信号的实验开关；给了就照接线层那样接上钩子，缺省不接。 */
+  isRelatedRecheckOn?: () => boolean
 }
 
 function env(opts: EnvOpts = {}) {
@@ -108,6 +111,7 @@ function env(opts: EnvOpts = {}) {
     isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
     ...(suggestions !== undefined ? { suggestions } : {}),
     ...(opts.dialogueRecords !== undefined ? { dialogueRecords: opts.dialogueRecords } : {}),
+    ...(opts.isRelatedRecheckOn !== undefined ? { relatedRecheck: relatedRecheckHook({ decisions, isEnabled: opts.isRelatedRecheckOn, log: { info() {}, warn() {}, error() {} } }) } : {}),
     now: () => clock.now,
   })
   /** Pass the raw suffix, including whitespace, as the host parser does. */

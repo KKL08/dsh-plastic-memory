@@ -513,7 +513,7 @@ async function dispatch(
   now: number,
 ): Promise<MemoryCommandResult> {
   const { cmd } = command
-  const executorDeps = { store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, log: deps.log, instructions: deps.instructions, now: () => now }
+  const executorDeps = { store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, relatedRecheck: deps.relatedRecheck, log: deps.log, instructions: deps.instructions, now: () => now }
   const notFound = (what: string) => fail(cmd, 'not-found', `不存在或已处理：${what}`)
   /** 界面落后于磁盘（卡片版本对不上、要动的已经不在）：失败结果带上是哪几条，界面据此等视图换成最新内容。 */
   const behind = (code: 'stale' | 'not-found', memoryIds: readonly string[], detail: string): Err => ({ ...fail(cmd, code, detail), memoryIds: [...memoryIds] })

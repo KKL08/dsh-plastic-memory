@@ -80,8 +80,10 @@ export function historySteps(store: MemoryStore, snapshots: SnapshotStore, log: 
  * 内容改动写成之后的钩子（沿关联发复查信号用，见 tools/related-recheck.ts）：commitChange 在写入段里、提交后步骤做完之后调一次，
  * 只对写下了最近一次内容改动的写入（细化、纠错、状态变化）调，补证和只改元数据的不调。page 是这次写下的那一版，store 是这次写入用的存储。
  * 钩子自己处理失败、不抛：写入已经提交，结果按写成的算。
+ * replaced：page 不是改了内容、而是离开了现行（被取代、并成另一条的历史版本）时由调用方给：by 是接替它的现行页，
+ * op、at 是这次写入的操作 id 和时刻。给了就按状态变化算，不看 page 的最近一次内容改动。
  */
-export type RelatedRecheckHook = (page: MemoryRecord, store: MemoryStore) => Promise<void>
+export type RelatedRecheckHook = (page: MemoryRecord, store: MemoryStore, replaced?: { by: MemoryRecord; op: string; at: number }) => Promise<void>
 
 export interface CommitChangeDeps {
   store: MemoryStore
