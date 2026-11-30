@@ -3,7 +3,7 @@
 - **Saves on its own**  
 Your habits and preferences, lessons learned, project background and workflows are noted by the model as you chat, each marked as something you said explicitly or something the model observed or inferred. Every memory is a Markdown file stored per project; when one fits every project, the plugin suggests promoting it to a global memory.
 - **Recalls when needed**  
-A new chat starts with the core memories and an index already loaded. During the chat the model searches for more relevant memories as needed, and when necessary goes back to the conversation a memory came from.
+A new chat starts with the core memories and an index already loaded. During the chat the model searches for more relevant memories as needed, by default together with the text of your past conversations, and the top memories come with the exchange they were saved from. When necessary it goes back to the conversation a memory came from.
 - **Regular checkups**  
 Checkups look for duplicates, contradictions, outdated and overly long memories within a project, and between project memories, global memories and `AGENTS.md`, then give a health score and suggestions. Run one by hand or schedule automatic checkups.
 - **Always visible**  

@@ -25,7 +25,7 @@ A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/
 - **Saves on its own**  
 Your habits and preferences, lessons learned, project background and workflows are noted by the model as you chat, each marked as something you said explicitly or something the model observed or inferred. Every memory is a Markdown file stored per project; when one fits every project, the plugin suggests promoting it to a global memory.
 - **Recalls when needed**  
-A new chat starts with the core memories and an index already loaded. During the chat the model searches for more relevant memories as needed, and when necessary goes back to the conversation a memory came from.
+A new chat starts with the core memories and an index already loaded. During the chat the model searches for more relevant memories as needed, by default together with the text of your past conversations, and the top memories come with the exchange they were saved from. When necessary it goes back to the conversation a memory came from.
 - **Regular checkups**  
 Checkups look for duplicates, contradictions, outdated and overly long memories within a project, and between project memories, global memories and `AGENTS.md`, then give a health score and suggestions. Run one by hand or schedule automatic checkups.
 - **Always visible**  
@@ -110,7 +110,8 @@ The guides are currently available in Chinese only.
 ## Data and privacy
 
 - Memories are stored as local files on your device, by default under `~/.dsh/memories`.
-- Memories brought into a chat, and memories examined during a checkup, are sent to the model service you use in DeepSeek Harness.
+- Search also covers the text of your past conversations by default, so the plugin keeps a second copy of it on this machine (the conversation records), matching DeepSeek Harness's session logs, by default under `~/.dsh/plastic-memory/` and outside the memory folder. If you don't need it, set Search in to Memories only and turn off Attach source quotes to results on the settings page, then delete it there.
+- Memories brought into a chat, conversation text quoted in search results, and memories examined during a checkup are sent to the model service you use in DeepSeek Harness.
 - The plugin blocks secrets (such as `sk-…`) from being written; content that looks like a secret is saved only after you confirm. Secrets already in your memories, or written by accident, are masked when brought into a chat or shown in the interface, and checkups flag them as the highest-priority risk.
 
 ## Where the name comes from
