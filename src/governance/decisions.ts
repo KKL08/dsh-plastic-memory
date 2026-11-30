@@ -432,6 +432,13 @@ export class PendingDecisionsStore {
     return (await this.table.list()).map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at)
   }
 
+  /** 已裁决条目，带账本读没读全（梦境报告用：有条目读不出时说没列全，不当成没有）。顺序同 listSettled。 */
+  async listSettledChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
+    // 表不带完整性读取的（只有测试里包一层的表）按读全了算
+    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: true })))
+    return { entries: entries.map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at), isComplete }
+  }
+
   /**
    * 批次条目里做了操作、还没收尾的（有 changes、没有 receipts）。isComplete 为假：有条目读不出，
    * 不在 ids 里的不能当成已经收过或已经不在。

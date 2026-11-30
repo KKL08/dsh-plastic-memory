@@ -71,6 +71,13 @@ function actionOf(command: MemoryCommand): Summary {
     case 'timeline': return { key: 'chat.command.timeline' }
     case 'set-model-selection': return { key: 'chat.command.modelSelection' }
     case 'migrate-type': return { key: 'chat.command.migrateType', params: { name: command.from } }
+    case 'run-dreams': return { key: 'chat.command.runDreams' }
+    case 'set-dreams': return { key: 'chat.command.setDreams' }
+    case 'set-session-review': return { key: 'chat.command.setSessionReview' }
+    case 'list-review-sessions': return { key: 'chat.command.listReviewSessions' }
+    case 'mark-no-review': return { key: command.isMarked ? 'chat.command.markNoReview' : 'chat.command.unmarkNoReview', params: { n: command.sessionIds.length } }
+    case 'review-drafts': return { key: command.action === 'adopt' ? 'chat.command.adoptDrafts' : 'chat.command.dismissDrafts', params: { n: command.items.length } }
+    case 'dreams-report': return { key: 'chat.command.dreamsReport' }
   }
 }
 

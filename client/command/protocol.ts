@@ -5,7 +5,7 @@
  * - 直接改、直接合并、整理所选、按要求应用的新内容像密钥（secret-suspected，什么都没动）：确认不是密钥后带 allowSecret 重发；
  * - 条目正被别处认领（claimed），或待决项已不在（契约 OPEN_ITEM_COMMANDS 的 not-found）：别处已处理；
  * - 服务端原话只有中文的几种（stale、not-found、secret-critical、target-taken、缺基线、拿不到模型、模型输出不合格式）换本地文案，其余显示原话；
- *   stale、not-found 分单条、整理所选两种口径，失败结果里的 memoryIds 照传；
+ *   stale、not-found 分单条、整理所选两种口径，失败结果里的 memoryIds、undoBlock 照传；
  * - 什么都没执行的几种（会话在别的窗口打开着、会话正忙、通道探活没走完，见网关的 notRun）换本地文案，不显示错误码和原话。
  * 确认类 Outcome 自带要重发的命令，面板不碰命令形状。
  */
@@ -24,11 +24,15 @@ type AllowSecretCommand = EditCommand | Extract<MemoryCommand, { cmd: 'apply-edi
 
 /**
  * 失败：isLocalized 时 detail 是文案键，否则是服务端原话（没有原话时是结果码）。
- * code 缺省 = 不是服务端回的（发出前拦下、命令以外的失败）。memoryIds：stale、not-found 时服务端列出的对不上或找不到的那几条。
+ * code 缺省 = 不是服务端回的（发出前拦下、命令以外的失败）。memoryIds：stale、not-found 时服务端列出的对不上或找不到的那几条；
+ * undoBlock：整批撤销被挡住时卡在哪一项。
  */
 export type Failure =
-  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; memoryIds?: string[] }
-  | { kind: 'failed'; code?: GuiErrorCode; detail: string; isLocalized: false; memoryIds?: string[] }
+  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; memoryIds?: string[]; undoBlock?: UndoBlock }
+  | { kind: 'failed'; code?: GuiErrorCode; detail: string; isLocalized: false; memoryIds?: string[]; undoBlock?: UndoBlock }
+
+/** 整批撤销被挡住时卡在哪一项（失败结果里照传）。 */
+export type UndoBlock = NonNullable<Extract<MemoryCommandResult, { ok: false }>['undoBlock']>
 
 export type Outcome =
   | { kind: 'ok'; result: Ok }
@@ -101,7 +105,10 @@ export function interpret(command: MemoryCommand, result: ExecutionResult): Outc
   }
   if (code === 'claimed' || (code === 'not-found' && OPEN_ITEM_COMMANDS.has(command.cmd))) return { kind: 'handled-elsewhere' }
   const key = localKeyOf(command, code)
-  const ids = result.memoryIds !== undefined ? { memoryIds: result.memoryIds } : {}
+  const ids = {
+    ...(result.memoryIds !== undefined ? { memoryIds: result.memoryIds } : {}),
+    ...(result.undoBlock !== undefined ? { undoBlock: result.undoBlock } : {}),
+  }
   return key !== undefined ? { ...local(code, key), ...ids } : { kind: 'failed', code, detail: result.detail ?? code, isLocalized: false, ...ids }
 }
 

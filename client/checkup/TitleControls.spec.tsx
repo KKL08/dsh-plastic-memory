@@ -76,7 +76,7 @@ function open(scope: Scope | { kind: 'all' } = { kind: 'all' }, init: FakeGatewa
 const rail = () => within(screen.getByRole('navigation', { name: '范围' }))
 const pick = (name: string) => { fireEvent.click(rail().getByRole('button', { name: new RegExp(`^${name}`) })) }
 const head = () => document.querySelector<HTMLElement>('.pm-head')!
-const runButton = () => within(head()).getByRole('button', { name: /立即体检|体检中…/ })
+const runButton = () => within(head()).getByRole('button', { name: /立即体检|体检中…|记忆梦境运行中…/ })
 const autoButton = () => within(head()).getByRole('button', { name: /的自动体检：/ })
 const menu = () => screen.getByRole('menu')
 const option = (name: RegExp | string) => within(menu()).getByRole('menuitemradio', { name })
@@ -323,6 +323,24 @@ describe('立即体检：体检中…', () => {
     expect(runButton()).toHaveAttribute('title', '逐个检查全局和 3 个项目的记忆；记忆越多，用的 token 越多')
   })
 
+  it('占着范围的是记忆梦境：标题行写记忆梦境运行中，不写体检中；「全部」的提示也说是记忆梦境', () => {
+    const view = checkups({ inProgress: ['/w/app'] })
+    const dreaming: CheckupView = {
+      ...view,
+      dreams: { isComplete: true, defaultEnabled: true, defaultSessionReview: false, weekTokens: 0, weekCap: 0 },
+      scopes: view.scopes.map(s => (s.scope.kind === 'workspace' && s.scope.workspacePath === '/w/app'
+        ? { ...s, dreams: { enabled: true, isOwn: false, run: { state: 'running', at: NOW, entryId: 'pd_live' } } }
+        : s)),
+    }
+    open(APP, { views: { checkups: dreaming } })
+    expect(runButton()).toHaveTextContent('记忆梦境运行中…')
+    expect(runButton()).not.toHaveTextContent('体检中')
+    expect(runButton()).toHaveAttribute('title', 'app 正在运行记忆梦境，做完再来')
+    pick('全部')
+    expect(runButton()).toHaveTextContent('记忆梦境运行中…')
+    expect(runButton()).toHaveAttribute('title', 'app 正在运行记忆梦境，做完再来')
+  })
+
   it('全局正在体检时「全部」的提示写「全局记忆正在体检」', () => {
     open({ kind: 'all' }, { views: { checkups: checkups({ inProgress: ['global'] }) } })
     expect(runButton()).toHaveAttribute('title', '全局记忆正在体检，查完再来')
@@ -366,6 +384,18 @@ describe('立即体检：体检中…', () => {
 
 describe('自动体检按钮与菜单：情况表', () => {
   const openMenu = () => { fireEvent.click(autoButton()) }
+
+  it('标题行的菜单仍靠按钮右边展开：右对齐放得下时不改左对齐', () => {
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 900, right: 1000, top: 0, bottom: 20, width: 100, height: 20, x: 900, y: 0, toJSON: () => ({}) } as DOMRect)
+    try {
+      open()
+      openMenu()
+      expect(menu()).toHaveClass('pm-auto-menu')
+      expect(menu()).not.toHaveClass('pm-auto-menu--start')
+    } finally {
+      rect.mockRestore()
+    }
+  })
 
   it('什么都没设：「全部」仅手动；项目仅手动（跟随），菜单第一项「跟随全部（仅手动）」打勾', () => {
     open()

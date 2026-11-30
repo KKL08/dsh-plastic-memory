@@ -1,0 +1,671 @@
+import { describe, expect, it } from 'vitest'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { NoReviewList } from '../src/storage/no-review.ts'
+import { STATE_DIR } from '../src/storage/paths.ts'
+import { scanFingerprint, scopeKeyOf } from '../src/governance/changeset.ts'
+import type { ReviewReportItem } from '../src/governance/schema.ts'
+import type { ActivityView } from '../src/governance/session-activity.ts'
+import type { DreamsRunResult } from '../src/tools/dreams-run.ts'
+import { applyChangeset } from '../src/tools/changeset.ts'
+import type { DreamsRunner } from '../src/gui/commands.ts'
+import { pendingViewSchema, type ScopeOrAll } from '../src/gui/contract.ts'
+import type { MemoryRecord } from '../src/record-schema.ts'
+import { env, err, ok, root, NOW } from './helpers/gui-command-env.ts'
+import { record } from './helpers/record.ts'
+
+// 记忆梦境的界面命令：真实临时目录和侧表，只把调度器的立即运行、活动表、宿主的会话列表换成桩。
+
+const WS = '/tmp/pm-dreams-ws'
+const W = { kind: 'workspace', workspacePath: WS } as const
+const GLOBAL = { kind: 'global' } as const
+const quiet = { info() {}, warn() {}, error() {} }
+
+const idle: ActivityView = { isComplete: true, workspaces: new Map() }
+const busyHere: ActivityView = { isComplete: true, workspaces: new Map([[WS, { isRunning: true, lastActiveAt: NOW }]]) }
+
+/** 立即运行的桩：按顺序回 results，记下每次调用的参数。 */
+function runnerOf(results: Array<DreamsRunResult | ((scope: unknown) => Promise<DreamsRunResult>)>, view: ActivityView = idle) {
+  const calls: Array<{ scope: unknown; opts: unknown }> = []
+  let activityReads = 0
+  const runner: DreamsRunner = {
+    runNow: async (scope, opts = {}) => {
+      calls.push({ scope, opts })
+      const next = results.shift()!
+      return typeof next === 'function' ? next(scope) : next
+    },
+    activity: async () => { activityReads++; return view },
+  }
+  return { runner, calls, activityReads: () => activityReads }
+}
+const result = (kind: DreamsRunResult['kind'], extra: Partial<DreamsRunResult> = {}): DreamsRunResult => ({ kind, steps: [], usageTokens: 0, ...extra })
+
+async function seedWorkspace(e: ReturnType<typeof env>, partial: Partial<MemoryRecord> = {}) {
+  await e.store.create(record({ id: 'mem_w', name: '包管理', summary: '用 pnpm', content: '项目用 pnpm。', scope: 'workspace', workspacePath: WS, ...partial }))
+  return (await e.store.get('mem_w', { workspacePath: WS }))!
+}
+
+/** 一次梦境批次：在这条记忆上改一次摘要，回执记在批次条目上。 */
+async function dreamsBatchWithEdit(e: ReturnType<typeof env>, id: string, memory: MemoryRecord) {
+  await e.decisions.addDreamsRun(id, { summary: '记忆梦境整理 1 条', workspace: WS }, NOW)
+  await applyChangeset([{
+    id: 'o1', kind: 'edit', memoryId: memory.id, scopeKey: scopeKeyOf(memory),
+    basis: [{ memoryId: memory.id, scopeKey: scopeKeyOf(memory), fingerprint: scanFingerprint(memory) }],
+    patch: { summary: '梦境改过的摘要' }, expect: { summary: memory.summary },
+  }], { entryId: id, by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+}
+
+function draftItem(id: string, adopt: NonNullable<ReviewReportItem['draft']>['adopt'] = { kind: 'create' }): ReviewReportItem {
+  return {
+    id, sessionId: 's1', kind: 'inferred', action: 'handed', draftState: 'open', excerpts: [{ sessionId: 's1', seq: 1, speaker: 'user', text: '以后提交信息用英文' }],
+    draft: { type: 'preference', name: `稿 ${id}`, summary: '提交信息用英文', content: '用户希望提交信息用英文写。', tags: [], evidence: [{ seq: 1, at: NOW }], range: [1, 1], adopt },
+  }
+}
+
+/** 一次只有回看补记报告的梦境批次：items 里的稿都等用户定。 */
+async function dreamsBatchWithDrafts(e: ReturnType<typeof env>, id: string, items: ReviewReportItem[]) {
+  await e.decisions.addDreamsRun(id, { summary: '记忆梦境整理 0 条', workspace: WS }, NOW)
+  await e.decisions.appendReviewReport(id, { sessions: [{ sessionId: 's1', state: 'reviewed', throughSeq: 3, at: NOW }], items })
+}
+
+const activeIds = async (e: ReturnType<typeof env>) => (await e.store.readRaw(W)).records.filter(l => l.record.status === 'active').map(l => l.record.id)
+
+describe('run-dreams', () => {
+  it('没有会话在跑：直接运行（不带让路选项），回运行结果，有批次条目时带上它的 id', async () => {
+    const r = runnerOf([result('completed', { runId: 'pd_run', entryId: 'pd_run', usageTokens: 1200 })])
+    const e = env({ dreamsRunner: () => r.runner })
+    const out = ok(await e.run({ cmd: 'run-dreams', scope: W }))
+    expect(r.calls).toEqual([{ scope: W, opts: {} }])
+    expect(out.dreams).toEqual({ kind: 'completed', runId: 'pd_run', usageTokens: 1200 })
+    expect(out.decisionId).toBe('pd_run')
+  })
+
+  it('有会话在跑、不带 force：回 sessions-running，不运行', async () => {
+    const r = runnerOf([result('completed')], busyHere)
+    const e = env({ dreamsRunner: () => r.runner })
+    expect(ok(await e.run({ cmd: 'run-dreams', scope: W })).dreams).toEqual({ kind: 'sessions-running' })
+    expect(r.calls).toEqual([])
+  })
+
+  it('活动表读不全：按有会话在跑，不运行', async () => {
+    const r = runnerOf([result('completed')], { isComplete: false, workspaces: new Map() })
+    const e = env({ dreamsRunner: () => r.runner })
+    expect(ok(await e.run({ cmd: 'run-dreams', scope: W })).dreams?.kind).toBe('sessions-running')
+    expect(r.calls).toEqual([])
+  })
+
+  it('带 force：不再查活动表，以只对新开始的会话让路的方式运行', async () => {
+    const r = runnerOf([result('yielded', { runId: 'pd_f' })], busyHere)
+    const e = env({ dreamsRunner: () => r.runner })
+    expect(ok(await e.run({ cmd: 'run-dreams', scope: W, force: true })).dreams).toMatchObject({ kind: 'yielded', runId: 'pd_f' })
+    expect(r.calls).toEqual([{ scope: W, opts: { yieldOnlyToNew: true } }])
+    expect(r.activityReads()).toBe(0)
+  })
+
+  it('运行没做完（failed）原样带回，不说成做完了', async () => {
+    const r = runnerOf([result('failed', { runId: 'pd_x', entryId: 'pd_x' })])
+    const e = env({ dreamsRunner: () => r.runner })
+    const out = ok(await e.run({ cmd: 'run-dreams', scope: W }))
+    expect(out.dreams).toEqual({ kind: 'failed', runId: 'pd_x', usageTokens: 0 })
+    expect(out.decisionId).toBe('pd_x')
+  })
+
+  it('体检在配置文件里关着：先回 governance-disabled，有会话在跑也不回 sessions-running', async () => {
+    const r = runnerOf([result('completed')], busyHere)
+    const e = env({ dreamsRunner: () => r.runner, governanceEnabled: false })
+    expect(err(await e.run({ cmd: 'run-dreams', scope: W })).code).toBe('governance-disabled')
+    expect(r.activityReads()).toBe(0)
+    expect(r.calls).toEqual([])
+  })
+
+  it('运行结果 busy 回 busy，disabled 回 governance-disabled', async () => {
+    const r = runnerOf([result('busy'), result('disabled')])
+    const e = env({ dreamsRunner: () => r.runner })
+    const busy = err(await e.run({ cmd: 'run-dreams', scope: GLOBAL }))
+    expect(busy.code).toBe('busy')
+    expect(busy.detail).toContain('全局')
+    expect(err(await e.run({ cmd: 'run-dreams', scope: GLOBAL })).code).toBe('governance-disabled')
+  })
+
+  it('其余结果原样带回：not-due、lost、model-unavailable、换了模型', async () => {
+    const r = runnerOf([result('not-due'), result('lost'), result('model-unavailable'), result('completed', { modelFallback: { to: 'checkup', reason: '选的模型不在了' } })])
+    const e = env({ dreamsRunner: () => r.runner })
+    expect(ok(await e.run({ cmd: 'run-dreams', scope: GLOBAL })).dreams?.kind).toBe('not-due')
+    expect(ok(await e.run({ cmd: 'run-dreams', scope: GLOBAL })).dreams?.kind).toBe('lost')
+    expect(ok(await e.run({ cmd: 'run-dreams', scope: GLOBAL })).dreams?.kind).toBe('model-unavailable')
+    expect(ok(await e.run({ cmd: 'run-dreams', scope: GLOBAL })).dreams?.modelFallback).toEqual({ to: 'checkup', reason: '选的模型不在了' })
+  })
+
+  it('有批次条目时 decisionId 交给 undo 整批撤销：梦境改的摘要回到改前', async () => {
+    let e!: ReturnType<typeof env>
+    const r = runnerOf([async () => {
+      const memory = (await e.store.get('mem_w', { workspacePath: WS }))!
+      await dreamsBatchWithEdit(e, 'pd_run', memory)
+      return result('completed', { runId: 'pd_run', entryId: 'pd_run' })
+    }])
+    e = env({ dreamsRunner: () => r.runner, workspacePath: WS })
+    await seedWorkspace(e)
+    const out = ok(await e.run({ cmd: 'run-dreams', scope: W }))
+    expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('梦境改过的摘要')
+    ok(await e.run({ cmd: 'undo', decisionId: out.decisionId! }))
+    expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('用 pnpm')
+  })
+
+  it('调度器还没起好：回 failed；项目路径不是绝对路径：invalid-args；子 agent 会话：只读', async () => {
+    expect(err(await env({ dreamsRunner: () => undefined }).run({ cmd: 'run-dreams', scope: W }))).toMatchObject({ code: 'failed', detail: '记忆梦境还没准备好' })
+    expect(err(await env().run({ cmd: 'run-dreams', scope: W })).code).toBe('failed')
+    const r = runnerOf([result('completed')])
+    expect(err(await env({ dreamsRunner: () => r.runner }).run({ cmd: 'run-dreams', scope: { kind: 'workspace', workspacePath: 'rel/path' } })).code).toBe('invalid-args')
+    expect(err(await env({ dreamsRunner: () => r.runner, delegationDepth: 1 }).run({ cmd: 'run-dreams', scope: W })).code).toBe('subagent-readonly')
+    expect(r.calls).toEqual([])
+  })
+})
+
+describe('set-dreams、set-session-review', () => {
+  const scopeView = async (e: ReturnType<typeof env>, scope: typeof W | typeof GLOBAL) =>
+    (await e.readCheckupView()).scopes.find(s => JSON.stringify(s.scope) === JSON.stringify(scope))?.dreams
+
+  it.each([
+    ['全局 开', GLOBAL, true], ['全局 关', GLOBAL, false], ['项目 开', W, true], ['项目 关', W, false],
+  ] as const)('set-dreams %s：单独设置写进去，体检视图里这个范围的有效值跟着变', async (_label, scope, enabled) => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await seedWorkspace(e)
+    ok(await e.run({ cmd: 'set-dreams', scope, enabled }))
+    expect(await scopeView(e, scope)).toMatchObject({ enabled, isOwn: true })
+    expect(e.dreamsChanges.count).toBe(1)
+  })
+
+  it('set-dreams 全部：改默认值，跟随的范围跟着变；项目 follow 改回跟随', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await seedWorkspace(e)
+    ok(await e.run({ cmd: 'set-dreams', scope: W, enabled: false }))
+    ok(await e.run({ cmd: 'set-dreams', scope: { kind: 'all' }, enabled: true }))
+    const view = await e.readCheckupView()
+    expect(view.dreams).toMatchObject({ isComplete: true, defaultEnabled: true })
+    expect(await scopeView(e, GLOBAL)).toMatchObject({ enabled: true, isOwn: false })
+    expect(await scopeView(e, W)).toMatchObject({ enabled: false, isOwn: true })
+    ok(await e.run({ cmd: 'set-dreams', scope: W, enabled: 'follow' }))
+    expect(await scopeView(e, W)).toMatchObject({ enabled: true, isOwn: false })
+  })
+
+  it('set-dreams 全部 + follow、set-session-review 全局、set-session-review 全部 + follow：invalid-args，什么都不写', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    expect(err(await e.runRaw(' set-dreams {"scope":{"kind":"all"},"enabled":"follow"}')).code).toBe('invalid-args')
+    expect(err(await e.runRaw(' set-session-review {"scope":{"kind":"global"},"enabled":true}')).code).toBe('invalid-args')
+    expect(err(await e.runRaw(' set-session-review {"scope":{"kind":"all"},"enabled":"follow"}')).code).toBe('invalid-args')
+    expect((await e.dreams!.read()).settings.size).toBe(0)
+    expect(e.dreamsChanges.count).toBe(0)
+  })
+
+  it('set-session-review 项目：显示值跟着变；梦境关着时不生效，梦境打开后生效', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await seedWorkspace(e)
+    ok(await e.run({ cmd: 'set-session-review', scope: W, enabled: true }))
+    expect((await scopeView(e, W))?.sessionReview).toEqual({ enabled: true, isOwn: true, isEffective: false })
+    ok(await e.run({ cmd: 'set-dreams', scope: W, enabled: true }))
+    expect((await scopeView(e, W))?.sessionReview).toEqual({ enabled: true, isOwn: true, isEffective: true })
+    ok(await e.run({ cmd: 'set-session-review', scope: { kind: 'all' }, enabled: true }))
+    expect((await e.readCheckupView()).dreams?.defaultSessionReview).toBe(true)
+    ok(await e.run({ cmd: 'set-session-review', scope: W, enabled: 'follow' }))
+    expect((await scopeView(e, W))?.sessionReview).toMatchObject({ enabled: true, isOwn: false })
+    expect(await scopeView(e, GLOBAL)).not.toHaveProperty('sessionReview')
+  })
+
+  it('还没有记忆的项目单独打开梦境和补记：体检视图列出它、写着开着', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    ok(await e.run({ cmd: 'set-dreams', scope: W, enabled: true }))
+    ok(await e.run({ cmd: 'set-session-review', scope: W, enabled: true }))
+    expect(await scopeView(e, W)).toMatchObject({ enabled: true, isOwn: true, sessionReview: { enabled: true, isOwn: true, isEffective: true } })
+  })
+
+  it('还没有记忆的项目只设了补记：体检视图也列出它', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    ok(await e.run({ cmd: 'set-session-review', scope: W, enabled: false }))
+    expect(await scopeView(e, W)).toMatchObject({ enabled: false, isOwn: false, sessionReview: { enabled: false, isOwn: true } })
+  })
+
+  it('体检在配置文件里关着：开关照样能改', async () => {
+    const e = env({ withDreams: true, workspacePath: WS, governanceEnabled: false })
+    ok(await e.run({ cmd: 'set-dreams', scope: GLOBAL, enabled: true }))
+    expect(await scopeView(e, GLOBAL)).toMatchObject({ enabled: true })
+  })
+
+  it('开关表读不全：两个开关都回 failed、什么都不写，不通知调度器', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    ok(await e.run({ cmd: 'set-dreams', scope: { kind: 'all' }, enabled: true }))
+    await writeFile(join(root, STATE_DIR, 'dreams', 'broken.json'), '{坏的')
+    for (const command of [
+      { cmd: 'set-dreams', scope: W, enabled: true }, { cmd: 'set-session-review', scope: W, enabled: true },
+      { cmd: 'set-session-review', scope: { kind: 'all' }, enabled: true },
+    ] as const) {
+      expect(err(await e.run(command))).toMatchObject({ code: 'failed', detail: expect.stringContaining('读不全') })
+    }
+    expect(e.dreamsChanges.count).toBe(1)
+    const state = await e.dreams!.read()
+    expect(state.settings.has(scopeKeyOf({ scope: 'workspace', workspacePath: WS }))).toBe(false)
+    expect(state.reviewSettings?.size ?? 0).toBe(0)
+  })
+
+  it('没接梦境侧表：回 failed；子 agent 会话：只读', async () => {
+    expect(err(await env().run({ cmd: 'set-dreams', scope: GLOBAL, enabled: true })).code).toBe('failed')
+    expect(err(await env({ withDreams: true, workspacePath: WS, delegationDepth: 1 }).run({ cmd: 'set-session-review', scope: W, enabled: true })).code).toBe('subagent-readonly')
+  })
+})
+
+describe('体检视图里的记忆梦境', () => {
+  it('开关表读不全：总况 isComplete 为假，各范围不写 dreams', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await seedWorkspace(e)
+    await mkdir(join(root, STATE_DIR, 'dreams'), { recursive: true })
+    await writeFile(join(root, STATE_DIR, 'dreams', 'broken.json'), '{坏的')
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const view = await e.readCheckupView()
+    expect(view.dreams?.isComplete).toBe(false)
+    expect(view.scopes.every(s => s.dreams === undefined)).toBe(true)
+  })
+
+  it('没跑过为 never；用量取最近七天、上限和自动运行间隔取配置；选了梦境的模型写进 selections.dreams', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    ok(await e.run({ cmd: 'set-model-selection', key: 'dreams', selection: { provider: 'p', model: 'm' } }))
+    const view = await e.readCheckupView()
+    expect(view.dreams).toEqual({ isComplete: true, defaultEnabled: false, defaultSessionReview: false, weekTokens: 0, weekCap: 2_000_000, minIntervalDays: 7 })
+    expect(view.scopes.find(s => s.scope.kind === 'global')?.dreams?.run).toEqual({ state: 'never' })
+    expect(view.selections?.dreams).toEqual({ provider: 'p', model: 'm' })
+  })
+
+  it('最近七天的用量按真实运行累加：七天以前的不算', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await e.dreams!.addUsage('r_old', NOW - 8 * 86_400_000, 900)
+    await e.dreams!.addUsage('r1', NOW - 86_400_000, 1200)
+    await e.dreams!.addUsage('r2', NOW - 1000, 300)
+    ok(await e.run({ cmd: 'refresh-views' }))
+    expect((await e.readCheckupView()).dreams?.weekTokens).toBe(1500)
+  })
+
+  it('范围被认领、记录里有刚开始的运行：正在运行；放掉认领后留着没收尾的那次：中途停了', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await e.dreams!.begin(GLOBAL, 'pd_live', NOW)
+    const held = await e.checkups.claim([GLOBAL])
+    ok(await e.run({ cmd: 'refresh-views' }))
+    expect((await e.readCheckupView()).scopes.find(s => s.scope.kind === 'global')?.dreams?.run).toEqual({ state: 'running', at: NOW, entryId: 'pd_live' })
+    if ('claims' in held) for (const c of held.claims) await c.release()
+    ok(await e.run({ cmd: 'refresh-views' }))
+    expect((await e.readCheckupView()).scopes.find(s => s.scope.kind === 'global')?.dreams?.run).toMatchObject({ state: 'lost', entryId: 'pd_live' })
+  })
+})
+
+describe('list-review-sessions', () => {
+  const session = (id: string, cwd = WS) => ({ id, cwd, isSubagent: false, isLive: false })
+
+  it('读得出：列本项目可回看的会话，带标题和是否标了不回看；子 agent 会话也能读、体检关着也能读', async () => {
+    const noReview = new NoReviewList(root)
+    await noReview.mark('s2', NOW)
+    const e = env({
+      noReview, delegationDepth: 1, governanceEnabled: false, sessionTitles: { s1: '重构 runner' },
+      reviewHost: { sessions: [session('s1'), session('s2'), session('s3', '/elsewhere'), { ...session('s4'), isSubagent: true }], archived: new Set(['s5']) },
+    })
+    expect(ok(await e.run({ cmd: 'list-review-sessions', scope: W })).reviewSessions).toEqual({
+      state: 'ok', sessions: [{ sessionId: 's1', title: '重构 runner', isMarked: false }, { sessionId: 's2', isMarked: true }],
+    })
+  })
+
+  it.each([
+    ['会话列表读不出', { sessions: null }, 'sessions-unlisted'],
+    ['存档名单读不出', { archived: null }, 'archive-unknown'],
+  ] as const)('%s：只给原因，不给会话', async (_label, reviewHost, state) => {
+    const e = env({ noReview: new NoReviewList(root), reviewHost })
+    expect(ok(await e.run({ cmd: 'list-review-sessions', scope: W })).reviewSessions).toEqual({ state })
+  })
+
+  it('「不回看」清单读不出：只给原因，不给会话', async () => {
+    await mkdir(join(root, STATE_DIR), { recursive: true })
+    await writeFile(join(root, STATE_DIR, 'no-review'), '不是目录')
+    const e = env({ noReview: new NoReviewList(root), reviewHost: { sessions: [session('s1')] } })
+    expect(ok(await e.run({ cmd: 'list-review-sessions', scope: W })).reviewSessions).toEqual({ state: 'no-review-unknown' })
+  })
+
+  it('全局：invalid-args', async () => {
+    expect(err(await env({ noReview: new NoReviewList(root) }).run({ cmd: 'list-review-sessions', scope: GLOBAL })).code).toBe('invalid-args')
+  })
+
+  it('项目路径不是绝对路径：invalid-args，和写命令同一句说明', async () => {
+    const e = env({ noReview: new NoReviewList(root), reviewHost: { sessions: [session('s1', 'rel/path')] } })
+    const rel = { kind: 'workspace', workspacePath: 'rel/path' } as const
+    const listed = err(await e.run({ cmd: 'list-review-sessions', scope: rel }))
+    expect(listed).toMatchObject({ code: 'invalid-args', detail: '项目路径必须是绝对路径：rel/path' })
+    expect(err(await e.run({ cmd: 'dreams-report', scope: rel }))).toEqual({ ...listed, cmd: 'dreams-report' })
+    expect(err(await env({ withDreams: true }).run({ cmd: 'set-dreams', scope: rel, enabled: true }))).toEqual({ ...listed, cmd: 'set-dreams' })
+  })
+})
+
+describe('mark-no-review', () => {
+  it('标上只调清单的 mark：经它构造时接上的回调清掉这个会话的对话记录；取消标记后清单里不再标着', async () => {
+    const dropped: string[] = []
+    const noReview = new NoReviewList(root, id => { dropped.push(id) })
+    const e = env({ noReview, reviewHost: { sessions: [{ id: 's1', cwd: WS, isSubagent: false, isLive: false }] } })
+    expect(ok(await e.run({ cmd: 'mark-no-review', sessionIds: ['s1'], isMarked: true })).noReview).toEqual({ changed: ['s1'], failed: [] })
+    expect(dropped).toEqual(['s1'])
+    expect(await noReview.isMarkedNoReview('s1')).toBe(true)
+    ok(await e.run({ cmd: 'mark-no-review', sessionIds: ['s1'], isMarked: false }))
+    expect(await noReview.isMarkedNoReview('s1')).toBe(false)
+    expect(dropped).toEqual(['s1'])
+  })
+
+  it('界面命令里不另调清掉对话记录的入口', () => {
+    expect(readFileSync(new URL('../src/gui/commands.ts', import.meta.url), 'utf8')).not.toContain('dropSession')
+  })
+
+  it('一部分没改成：成功，没改成的列进 failed；都没改成回 failed', async () => {
+    const real = new NoReviewList(root)
+    const flaky = new Proxy(real, {
+      get(target, key, receiver) {
+        if (key === 'mark') return async (id: string, now: number) => { if (id.startsWith('bad')) throw new Error('写不进'); await target.mark(id, now) }
+        return Reflect.get(target, key, receiver) as unknown
+      },
+    })
+    const e = env({ noReview: flaky, log: quiet })
+    expect(ok(await e.run({ cmd: 'mark-no-review', sessionIds: ['s1', 'bad1', 's2'], isMarked: true })).noReview).toEqual({ changed: ['s1', 's2'], failed: ['bad1'] })
+    expect(err(await e.run({ cmd: 'mark-no-review', sessionIds: ['bad1', 'bad2'], isMarked: true })).code).toBe('failed')
+  })
+
+  it('一次最多 500 个、至少 1 个', async () => {
+    const e = env({ noReview: new NoReviewList(root) })
+    expect(err(await e.run({ cmd: 'mark-no-review', sessionIds: [], isMarked: true } as never)).code).toBe('invalid-args')
+    expect(err(await e.run({ cmd: 'mark-no-review', sessionIds: Array.from({ length: 501 }, (_, i) => `s${i}`), isMarked: true })).code).toBe('invalid-args')
+  })
+})
+
+describe('review-drafts', () => {
+  it('采纳新建的稿：新建这一条，带回执 op，可以按 op 单撤；再采纳同一份回 stale', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+    const [first] = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_r', itemId: 'd1' }] })).reviewDrafts!
+    expect(first).toMatchObject({ decisionId: 'pd_r', itemId: 'd1', outcome: 'adopted' })
+    expect(await activeIds(e)).toEqual([first!.memoryId])
+    expect(ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_r', itemId: 'd1' }] })).reviewDrafts).toEqual([{ decisionId: 'pd_r', itemId: 'd1', outcome: 'stale' }])
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_r', op: first!.receiptOp! }))
+    expect(await activeIds(e)).toEqual([])
+  })
+
+  it('采纳补出处的稿：给已有的那条补上出处，内容不变', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1', { kind: 'corroborate', memoryId: memory.id, scopeKey: scopeKeyOf(memory), fingerprint: scanFingerprint(memory) })])
+    const [out] = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_r', itemId: 'd1' }] })).reviewDrafts!
+    expect(out).toMatchObject({ outcome: 'adopted', memoryId: memory.id })
+    expect((await e.store.get(memory.id, { workspacePath: WS }))!.content).toBe(memory.content)
+  })
+
+  it('整批撤销之后：没处理的稿采纳回 stale', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_r' }))
+    expect(ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_r', itemId: 'd1' }] })).reviewDrafts![0]!.outcome).toBe('stale')
+    expect(await activeIds(e)).toEqual([])
+  })
+
+  it('忽略之后再采纳回 stale；不在的稿回 gone', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+    expect(ok(await e.run({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_r', itemId: 'd1' }] })).reviewDrafts![0]!.outcome).toBe('dismissed')
+    expect(ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_r', itemId: 'd1' }, { decisionId: 'pd_r', itemId: 'nope' }] })).reviewDrafts!.map(r => r.outcome))
+      .toEqual(['stale', 'gone'])
+  })
+
+  it('跨两次批次混发：逐份各自的结果，顺序同命令', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1'), draftItem('a2')])
+    await dreamsBatchWithDrafts(e, 'pd_b', [draftItem('b1')])
+    const out = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_b', itemId: 'b1' }, { decisionId: 'pd_a', itemId: 'a2' }] })).reviewDrafts!
+    expect(out.map(r => [r.decisionId, r.itemId, r.outcome])).toEqual([['pd_b', 'b1', 'adopted'], ['pd_a', 'a2', 'adopted']])
+    expect((await activeIds(e)).sort()).toEqual([out[0]!.memoryId, out[1]!.memoryId].sort())
+  })
+
+  it('批次正被别处占着：回 busy，接着处理下一份', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1')])
+    await dreamsBatchWithDrafts(e, 'pd_b', [draftItem('b1')])
+    const release = (await e.decisions.hold('pd_a'))!
+    const out = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_a', itemId: 'a1' }, { decisionId: 'pd_b', itemId: 'b1' }] })).reviewDrafts!
+    expect(out.map(r => r.outcome)).toEqual(['busy', 'adopted'])
+    await release()
+  })
+
+  it('一份处理时抛错：这份记 failed，前面的不回滚、后面的照样处理', async () => {
+    const e = env({
+      withDreams: true, log: quiet,
+      wrapPending: table => new Proxy(table, {
+        get(target, key, receiver) {
+          if (key === 'get') return async (id: string) => { if (id === 'pd_bad') throw new Error('读不出'); return target.get(id) }
+          return Reflect.get(target, key, receiver) as unknown
+        },
+      }),
+    })
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1')])
+    await dreamsBatchWithDrafts(e, 'pd_c', [draftItem('c1')])
+    const out = ok(await e.run({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_a', itemId: 'a1' }, { decisionId: 'pd_bad', itemId: 'x' }, { decisionId: 'pd_c', itemId: 'c1' }] })).reviewDrafts!
+    expect(out.map(r => r.outcome)).toEqual(['dismissed', 'failed', 'dismissed'])
+  })
+
+  it('一次最多 100 份；子 agent 会话只读', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    expect(err(await e.run({ cmd: 'review-drafts', action: 'adopt', items: Array.from({ length: 101 }, (_, i) => ({ decisionId: 'pd', itemId: `i${i}` })) })).code).toBe('invalid-args')
+    expect(err(await env({ withDreams: true, workspacePath: WS, delegationDepth: 1 }).run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd', itemId: 'i' }] })).code).toBe('subagent-readonly')
+  })
+})
+
+describe('dreams-report', () => {
+  const report = async (e: ReturnType<typeof env>, scope: ScopeOrAll = W) => {
+    const r = ok(await e.run({ cmd: 'dreams-report', scope })).dreamsReport!
+    if (r.status !== 'ready') throw new Error('报告应当读得出')
+    return r
+  }
+
+  it('直接做了的逐项列出、带名称和能撤；按 op 单撤之后这一项不再列出', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithEdit(e, 'pd_run', memory)
+    const [run] = (await report(e)).runs
+    expect(run).toMatchObject({ entryId: 'pd_run', scope: W, state: 'finished', names: { mem_w: '包管理' } })
+    expect(run!.changes).toEqual([expect.objectContaining({ memoryId: 'mem_w', kind: 'edit', isUndoable: true })])
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: run!.changes[0]!.op }))
+    expect((await report(e)).runs).toEqual([])
+  })
+
+  it('改前快照过了保留期：这一项不能撤，原因 expired', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithEdit(e, 'pd_run', memory)
+    const snapshotId = (await e.decisions.listSettled())[0]!.changes![0]!.snapshotId!
+    await e.snapshots.sweep(NOW + 365 * 86_400_000)
+    expect(await e.snapshots.get(snapshotId)).toBeUndefined()
+    expect((await report(e)).runs[0]!.changes[0]).toMatchObject({ isUndoable: false, blockReason: 'expired' })
+  })
+
+  it('只有回看补记报告的条目：列出会话（带标题）和稿，稿能采纳；整批撤销后标已撤销、稿不能再采纳', async () => {
+    const e = env({ withDreams: true, workspacePath: WS, sessionTitles: { s1: '重构 runner' } })
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+    const before = (await report(e)).runs[0]!
+    expect(before.changes).toEqual([])
+    expect(before.review?.sessions).toEqual([{ sessionId: 's1', title: '重构 runner', state: 'reviewed', throughSeq: 3 }])
+    expect(before.review?.items[0]).toMatchObject({ id: 'd1', isAdoptable: true, draft: { name: '稿 d1', adopt: { kind: 'create' } } })
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_r' }))
+    const after = (await report(e)).runs[0]!
+    expect(after).toMatchObject({ state: 'undone', undoneAt: expect.any(Number) })
+    expect(after.review?.items[0]?.isAdoptable).toBe(false)
+  })
+
+  it('采纳后又单撤：这一项标已撤', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+    const [adopted] = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_r', itemId: 'd1' }] })).reviewDrafts!
+    expect((await report(e)).runs[0]!.review?.items[0]).toMatchObject({ draftState: 'adopted', isAdoptable: false })
+    expect((await report(e)).runs[0]!.review?.items[0]?.isUndone).toBeUndefined()
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_r', op: adopted!.receiptOp! }))
+    expect((await report(e)).runs[0]!.review?.items[0]?.isUndone).toBe(true)
+  })
+
+  it('正在跑的条目：state running；名称找不到时 names 里没有它', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await e.dreams!.begin(W, 'pd_live', NOW)
+    await dreamsBatchWithDrafts(e, 'pd_live', [{ ...draftItem('d1'), memoryId: 'mem_gone' }])
+    const held = await e.checkups.claim([W])
+    const run = (await report(e)).runs[0]!
+    expect(run.state).toBe('running')
+    expect(run.names).toEqual({})
+    if ('claims' in held) for (const c of held.claims) await c.release()
+    expect((await report(e)).runs[0]!.state).toBe('partial')
+  })
+
+  it('运行写下了停止、之后范围被体检占着：不说成正在运行', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await e.dreams!.begin(W, 'pd_stop', NOW)
+    await dreamsBatchWithDrafts(e, 'pd_stop', [draftItem('d1')])
+    await e.dreams!.stop(W, 'pd_stop', { stoppedAt: NOW + 10, reason: 'failed', entryIds: ['pd_stop'] }, { runId: 'pd_stop', entryId: 'pd_stop', kind: 'failed', by: 'manual', endedAt: NOW + 10, usageTokens: 0, steps: [] })
+    const held = await e.checkups.claim([W])
+    expect((await report(e)).runs[0]).toMatchObject({ state: 'partial', stopReason: 'failed' })
+    if ('claims' in held) for (const c of held.claims) await c.release()
+  })
+
+  it('直接做了的每项带改了哪些字段、改前（取自快照）和改后，没有依据时依据为空', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithEdit(e, 'pd_run', memory)
+    const [change] = (await report(e)).runs[0]!.changes
+    expect(change).toMatchObject({
+      details: [{ memoryId: 'mem_w', kind: 'edit', fields: ['summary'], before: { summary: '用 pnpm' }, after: { summary: '梦境改过的摘要' } }],
+      excerpts: [],
+    })
+  })
+
+  it('改后各字段带状态：清空了写 empty（改前照写原值），之后又改过写 changed；改前本来没有的字段写 empty', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e, { factTime: '2025-01-01' })
+    await e.decisions.addDreamsRun('pd_f', { summary: '记忆梦境整理 2 条', workspace: WS }, NOW)
+    const basis = [{ memoryId: memory.id, scopeKey: scopeKeyOf(memory), fingerprint: scanFingerprint(memory) }]
+    await applyChangeset([
+      { id: 'o1', kind: 'edit', memoryId: memory.id, scopeKey: scopeKeyOf(memory), basis, patch: { factTime: null }, expect: { factTime: '2025-01-01' } },
+      { id: 'o2', kind: 'set-validity', memoryId: memory.id, scopeKey: scopeKeyOf(memory), basis, patch: { validTo: NOW + 86_400_000 }, expect: { validTo: null } },
+    ], { entryId: 'pd_f', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+    const details = () => report(e).then(r => r.runs[0]!.changes.flatMap(c => c.details ?? []))
+    const [cleared, validity] = await details()
+    expect(cleared).toMatchObject({ fields: ['factTime'], before: { factTime: '2025-01-01' }, after: {}, afterStates: { factTime: 'empty' } })
+    expect(validity).toMatchObject({ fields: ['validTo'], before: {}, beforeStates: { validTo: 'empty' } })
+    expect(validity!.after.validTo).toBeDefined()
+    expect(validity!.afterStates).toBeUndefined()
+    // 之后有人又改了有效期：只有它写 changed，清空的那项仍是 empty
+    const now = (await e.store.get('mem_w', { workspacePath: WS }))!
+    await e.store.put({ ...now, validTo: NOW + 2 * 86_400_000 })
+    const [cleared2, validity2] = await details()
+    expect(cleared2).toMatchObject({ afterStates: { factTime: 'empty' } })
+    expect(validity2).toMatchObject({ after: {}, afterStates: { validTo: 'changed' } })
+  })
+
+  it('当前记录读不到（文件坏了）：改后写 unreadable，不说之后又改过', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithEdit(e, 'pd_run', memory)
+    const file = (await e.store.readRaw(W)).records.find(l => l.record.id === 'mem_w')!.filePath
+    await writeFile(file, '---\nid: [坏\n---\n')
+    const [detail] = (await report(e)).runs[0]!.changes[0]!.details!
+    expect(detail).toMatchObject({ before: { summary: '用 pnpm' }, after: {}, afterStates: { summary: 'unreadable' } })
+  })
+
+  it('矛盾处理组的改前快照过了保留期：这一组不能撤，原因 expired；和普通改动一样判', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await e.decisions.addDreamsRun('pd_g', { summary: '记忆梦境整理 1 条', workspace: WS }, NOW)
+    await applyChangeset([{
+      id: 'o1', kind: 'edit', group: 'g1', memoryId: memory.id, scopeKey: scopeKeyOf(memory),
+      basis: [{ memoryId: memory.id, scopeKey: scopeKeyOf(memory), fingerprint: scanFingerprint(memory) }],
+      patch: { summary: '新说法' }, expect: { summary: memory.summary },
+    }], { entryId: 'pd_g', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+    await e.decisions.appendDreamsResult('pd_g', { group: 'g1', fromKind: 'conflict', change: 'correct', newer: 'mem_w', older: 'mem_w', reason: '更正', excerpts: [], at: NOW })
+    const op = (await e.decisions.listSettled())[0]!.changes![0]!.op
+    expect((await report(e)).runs[0]!.results[0]).toMatchObject({ op, ops: [op], isUndoable: true })
+    await e.snapshots.sweep(NOW + 365 * 86_400_000)
+    expect((await report(e)).runs[0]!.results[0]).toMatchObject({ op, isUndoable: false, blockReason: 'expired' })
+  })
+
+  it('只补回历史版本：下钻逐项带回执 op 能撤；回执拿掉之后写已撤', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await seedWorkspace(e)
+    await e.decisions.addDreamsRun('pd_v', { summary: '记忆梦境整理 0 条', workspace: WS }, NOW)
+    await e.decisions.appendRecoveredVersion('pd_v', { op: 'op_v1', memoryId: 'mem_w', scopeKey: WS, versionId: 'v1', at: NOW })
+    await e.decisions.recordDrillReport('pd_v', {
+      drills: 1, archivedSessionsRead: 0, unreadable: [], proposals: [],
+      filled: [{ memoryId: 'mem_w', gap: 'history', kind: 'recovered', opId: 'op_v1', excerpts: [{ sessionId: 's1', seq: 2, speaker: 'user', text: '以前用 npm' }] }],
+    })
+    const run = (await report(e)).runs[0]!
+    expect(run.drill!.filled[0]).toMatchObject({ memoryId: 'mem_w', gap: 'history', kind: 'recovered', receiptOp: 'op_v1', excerpts: [{ text: '以前用 npm' }] })
+    expect(run.drill!.filled[0]!.isUndone).toBeUndefined()
+    await e.decisions.dropRecoveredVersion('pd_v', 'op_v1')
+    expect((await report(e)).runs[0]!.drill!.filled[0]).toMatchObject({ isUndone: true })
+  })
+
+  it('补出处的目标是全局记忆、项目里有同 id 的副本：稿上带全局范围和全局那条的名字', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await e.store.create(record({ id: 'mem_same', name: '全局那条', summary: '提交信息用英文', content: '提交信息用英文。' }))
+    const global = (await e.store.get('mem_same', {}))!
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1', { kind: 'corroborate', memoryId: global.id, scopeKey: scopeKeyOf(global), fingerprint: scanFingerprint(global) })])
+    expect((await report(e)).runs[0]!.review!.items[0]!.draft!.adopt).toEqual({ kind: 'corroborate', memoryId: 'mem_same', scope: GLOBAL, name: '全局那条' })
+    await e.store.create(record({ id: 'mem_same', name: '项目副本', scope: 'workspace', workspacePath: WS }))
+    const [run] = (await report(e)).runs
+    expect(run!.review!.items[0]!.draft!.adopt).toMatchObject({ scope: GLOBAL, name: '全局那条' })
+  })
+
+  it('全部：列各范围的批次，按时间倒序；只看一个范围时不列别的范围', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_old', [draftItem('d1')])
+    e.clock.now = NOW + 1000
+    await e.decisions.addDreamsRun('pd_new', { summary: '全局', workspace: 'global' }, NOW + 1000)
+    await e.decisions.appendReviewReport('pd_new', { sessions: [], items: [] })
+    expect((await report(e, { kind: 'all' })).runs.map(r => r.entryId)).toEqual(['pd_new', 'pd_old'])
+    expect((await report(e, W)).runs.map(r => r.entryId)).toEqual(['pd_old'])
+  })
+
+  it('账本有条目读不出：读到的照列，isComplete 为假', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+    const dir = join(root, STATE_DIR, 'pending')
+    await writeFile(join(dir, 'broken.json'), '{坏的')
+    const r = await report(e)
+    expect(r.isComplete).toBe(false)
+    expect(r.runs.map(x => x.entryId)).toEqual(['pd_r'])
+  })
+
+  it('子 agent 会话也能读，体检关着也能读', async () => {
+    const e = env({ withDreams: true, workspacePath: WS, delegationDepth: 1, governanceEnabled: false })
+    expect(ok(await e.run({ cmd: 'dreams-report', scope: { kind: 'all' } })).dreamsReport).toEqual({ status: 'ready', isComplete: true, runs: [] })
+  })
+})
+
+describe('待处理视图里的待采纳稿数', () => {
+  it('按范围带还能采纳的稿数，采纳、忽略之后跟着少；都处理完不列这个范围', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1'), draftItem('a2')])
+    await e.decisions.addDreamsRun('pd_g', { summary: '全局', workspace: 'global' }, NOW)
+    await e.decisions.appendReviewReport('pd_g', { sessions: [], items: [draftItem('g1')] })
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const drafts = async () => pendingViewSchema.parse(await e.readView('pending')).dreamsDrafts
+    expect(await drafts()).toEqual([{ scope: GLOBAL, count: 1 }, { scope: W, count: 2 }])
+    ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_a', itemId: 'a1' }] }))
+    expect(await drafts()).toEqual([{ scope: GLOBAL, count: 1 }, { scope: W, count: 1 }])
+    ok(await e.run({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_a', itemId: 'a2' }, { decisionId: 'pd_g', itemId: 'g1' }] }))
+    expect(await drafts()).toEqual([])
+  })
+})
+
+describe('整批撤销被挡', () => {
+  it('结果里的 undoBlock 指到挡住的那一项，什么都没动', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithEdit(e, 'pd_run', memory)
+    const op = (await e.decisions.listSettled())[0]!.changes![0]!.op
+    await e.store.update((await e.store.get('mem_w', { workspacePath: WS }))!, r => ({ ...r, summary: '用户之后又改过' }))
+    const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    expect(out).toMatchObject({ code: 'stale', undoBlock: { op, memoryId: 'mem_w', reason: 'changed' } })
+    expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('用户之后又改过')
+  })
+})

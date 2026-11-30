@@ -9,7 +9,7 @@
  * 状态挂在记忆页这一层，切范围、切视图都不丢；标题行按钮和状态条结果行读同一份。
  */
 import { useEffect, useRef, useState } from 'react'
-import { checkupKey, type CheckupView, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
+import { checkupKey, sameScope, type CheckupView, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type NotRunReason } from '../gateway.ts'
 import { ALL_SCOPE, type PageScope } from '../nav.ts'
 
@@ -23,6 +23,14 @@ export interface CheckupRuns {
   failure(scope: PageScope): RunFailure | undefined
   /** 发起这个范围的体检（isFullRecheck：全部重查）；没有会话或已在进行中时什么都不做。 */
   run(scope: PageScope, opts?: { isFullRecheck?: boolean }): void
+}
+
+/**
+ * 占着这个范围的是记忆梦境：体检视图里这个范围的梦境正在运行（标题行和状态条共用）。
+ * 范围认领是体检和梦境共用的；上一次进程中途退出留下没收尾的运行时可能误认。
+ */
+export function isDreamsHolding(view: CheckupView | undefined, busy: PageScope): boolean {
+  return busy.kind !== 'all' && view?.scopes.find(s => sameScope(s.scope, busy))?.dreams?.run.state === 'running'
 }
 
 /** 范围 → scan 的目标：「全部」不带参数，全局只查全局，项目带它的路径；全部重查另带 isFullRecheck。 */

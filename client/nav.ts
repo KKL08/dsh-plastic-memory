@@ -17,8 +17,8 @@ export const SIDEBAR_TAB_ID = 'dsh-plastic-memory'
 /** 右侧栏记忆 tab 的类型名（`openTab` 认它）。 */
 export const SIDEBAR_TAB_KIND = 'plastic-memory'
 
-/** 记忆页的三个视图，按显示顺序：处理、记忆查看、最近删除。标识本身不随显示名变。 */
-export const MEMORY_VIEWS = ['todo', 'library', 'deleted'] as const
+/** 记忆页的四个视图，按显示顺序：处理、记忆查看、最近删除、记忆梦境。标识本身不随显示名变。 */
+export const MEMORY_VIEWS = ['todo', 'library', 'deleted', 'dreams'] as const
 export type MemoryView = (typeof MEMORY_VIEWS)[number]
 
 /** 记忆页左栏选中的范围：全部，或一个作用域（全局、某个项目）。即契约里的范围（ScopeOrAll）。 */

@@ -488,6 +488,8 @@ describe('体检用的模型', () => {
     return { gateway, form, picker: () => screen.getByRole('combobox', { name: '体检用的模型' }) }
   }
   const sent = (gateway: ReturnType<typeof createFakeGateway>, cmd: MemoryCommand['cmd']) => gateway.executed.filter(e => e.command.cmd === cmd).map(e => e.command)
+  // 记忆梦境小节也有一个模型选择，提示文字相同：正面断言只看体检这一项
+  const checkupItem = () => screen.getByRole('combobox', { name: '体检用的模型' }).closest<HTMLElement>('.pm-setting')!
 
   it('在「怎么管」里，按提供方分组列出 DeepSeek Harness 里能选的模型，当前跟随默认模型', async () => {
     const { gateway, picker } = setupModel()
@@ -504,7 +506,7 @@ describe('体检用的模型', () => {
     await waitFor(() => { expect(picker().querySelectorAll('optgroup')).toHaveLength(2) })
     expect((picker() as HTMLSelectElement).selectedOptions[0]).toHaveTextContent('无法确认当前选择')
     expect(picker()).toBeDisabled()
-    expect(screen.getByText('暂时读不到当前的选择，读到之前不能改。')).toBeInTheDocument()
+    expect(within(checkupItem()).getByText('暂时读不到当前的选择，读到之前不能改。')).toBeInTheDocument()
   })
 
   it('当前值取体检视图里存的选择，带推理强度', async () => {
@@ -541,12 +543,12 @@ describe('体检用的模型', () => {
     const modelX = [...picker().querySelectorAll('option')].find(o => o.textContent === 'Model X')!
     await act(async () => { fireEvent.change(picker(), { target: { value: modelX.value } }) })
     expect((picker() as HTMLSelectElement).selectedOptions[0]).toHaveTextContent('跟随默认模型')
-    expect(screen.getByText('没存上，再选一次试试。')).toBeInTheDocument()
+    expect(within(checkupItem()).getByText('没存上，再选一次试试。')).toBeInTheDocument()
   })
 
   it('列模型失败：说明没读到，只剩跟随', async () => {
     const { picker } = setupModel({ respond: command => ({ ok: false, cmd: command.cmd, code: 'failed' }) })
-    expect(await screen.findByText('没读到能选的模型，稍后再打开这页试试。')).toBeInTheDocument()
+    expect(await within(checkupItem()).findByText('没读到能选的模型，稍后再打开这页试试。')).toBeInTheDocument()
     expect([...picker().querySelectorAll('option')].map(o => o.textContent)).toEqual(['跟随默认模型'])
   })
 
@@ -557,7 +559,7 @@ describe('体检用的模型', () => {
         ? { ok: true, cmd: command.cmd, providers: [{ id: 'deepseek-official', name: 'DeepSeek', models: [], listFailed: true }, { id: 'provider-x', name: 'Provider X', models: [], listFailed: true }] }
         : { ok: true, cmd: command.cmd },
     })
-    expect(await screen.findByText('没读到能选的模型，稍后再打开这页试试。')).toBeInTheDocument()
+    expect(await within(checkupItem()).findByText('没读到能选的模型，稍后再打开这页试试。')).toBeInTheDocument()
     expect(screen.queryByText(/还没有能选的模型/)).toBeNull()
     expect((picker() as HTMLSelectElement).selectedOptions[0]).toHaveTextContent(/^model-x$/)
   })
@@ -569,7 +571,7 @@ describe('体检用的模型', () => {
         ? { ok: true, cmd: command.cmd, providers: [CHOICES[0]!, { id: 'provider-x', name: 'Provider X', models: [], listFailed: true }] }
         : { ok: true, cmd: command.cmd },
     })
-    expect(await screen.findByText('没读到 Provider X 的模型，稍后再打开这页试试。')).toBeInTheDocument()
+    expect(await within(checkupItem()).findByText('没读到 Provider X 的模型，稍后再打开这页试试。')).toBeInTheDocument()
     expect([...picker().querySelectorAll('optgroup')].map(g => g.label)).toEqual(['DeepSeek'])
     expect((picker() as HTMLSelectElement).selectedOptions[0]).toHaveTextContent(/^model-x$/)
     expect(screen.queryByText('没读到能选的模型，稍后再打开这页试试。')).toBeNull()
@@ -578,7 +580,7 @@ describe('体检用的模型', () => {
   it('没有会话：置灰，说明开一个会话后才能选，不发命令', () => {
     const { gateway, picker } = setupModel({ session: 'none' })
     expect(picker()).toBeDisabled()
-    expect(screen.getByText('开一个会话后才能选模型。')).toBeInTheDocument()
+    expect(within(checkupItem()).getByText('开一个会话后才能选模型。')).toBeInTheDocument()
     expect(gateway.executed).toEqual([])
   })
 
@@ -687,7 +689,7 @@ describe('体检用的模型', () => {
       await act(async () => { fireEvent.change(picker(), { target: { value: optionOf(picker(), 'Model X').value } }) })
       await saves.answer(0, false)
       expect(selected(picker())).toHaveTextContent('跟随默认模型')
-      expect(screen.getByText('没存上，再选一次试试。')).toBeInTheDocument()
+      expect(within(checkupItem()).getByText('没存上，再选一次试试。')).toBeInTheDocument()
       await act(async () => { fireEvent.change(picker(), { target: { value: optionOf(picker(), 'Model X').value } }) })
       expect(screen.queryByText('没存上，再选一次试试。')).toBeNull()
       expect(selected(picker())).toHaveTextContent('Model X')
@@ -764,16 +766,16 @@ describe('体检用的模型', () => {
           ? { ok: true, cmd: command.cmd, providers: [CHOICES[0]!, { id: 'provider-x', name: 'Provider X', models: [], listFailed: true }] }
           : { ok: true, cmd: command.cmd },
       })
-      expect(await screen.findByText('没读到 Provider X 的模型，稍后再打开这页试试。')).toBeInTheDocument()
+      expect(await within(checkupItem()).findByText('没读到 Provider X 的模型，稍后再打开这页试试。')).toBeInTheDocument()
       act(() => { gateway.setSession({ kind: 'none' }) })
       expect(screen.queryByText(/没读到/)).toBeNull()
       expect(picker().querySelectorAll('optgroup')).toHaveLength(0)
-      expect(screen.getByText('开一个会话后才能选模型。')).toBeInTheDocument()
+      expect(within(checkupItem()).getByText('开一个会话后才能选模型。')).toBeInTheDocument()
     })
 
     it('列模型失败后会话没了：不再提示没读到', async () => {
       const { gateway } = setupModel({ respond: command => ({ ok: false, cmd: command.cmd, code: 'failed' }) })
-      expect(await screen.findByText('没读到能选的模型，稍后再打开这页试试。')).toBeInTheDocument()
+      expect(await within(checkupItem()).findByText('没读到能选的模型，稍后再打开这页试试。')).toBeInTheDocument()
       act(() => { gateway.setSession({ kind: 'none' }) })
       expect(screen.queryByText(/没读到/)).toBeNull()
     })
@@ -784,11 +786,11 @@ describe('体检用的模型', () => {
       })
       await waitFor(() => { expect(picker().querySelectorAll('optgroup')).toHaveLength(2) })
       await act(async () => { fireEvent.change(picker(), { target: { value: optionOf(picker(), 'Model X').value } }) })
-      expect(screen.getByText('没存上，再选一次试试。')).toBeInTheDocument()
+      expect(within(checkupItem()).getByText('没存上，再选一次试试。')).toBeInTheDocument()
       act(() => { form.externalChange([{ op: 'set', path: ['governance', 'enabled'], value: false }]) })
       expect(screen.queryByText('没存上，再选一次试试。')).toBeNull()
       act(() => { form.externalChange([{ op: 'set', path: ['governance', 'enabled'], value: true }]) })
-      expect(screen.getByText('没存上，再选一次试试。')).toBeInTheDocument()
+      expect(within(checkupItem()).getByText('没存上，再选一次试试。')).toBeInTheDocument()
       act(() => { gateway.setSession({ kind: 'none' }) })
       expect(screen.queryByText('没存上，再选一次试试。')).toBeNull()
     })

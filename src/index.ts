@@ -407,6 +407,8 @@ export async function apply(ctx: Context, config: Config) {
   let scheduler: AutoCheckupScheduler | undefined
   // 记忆梦境调度器：同上
   let dreamsScheduler: DreamsScheduler | undefined
+  // 活动表：和梦境调度器一起在计时服务里建，界面的立即运行用它查这个范围有没有会话在跑
+  let activityBoard: ActivityBoard | undefined
   // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：每次解析都记一笔原始 cwd → 项目；写入器就位前解析到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
   const resolveCwd = async (cwd: string | undefined) => {
@@ -652,6 +654,16 @@ export async function apply(ctx: Context, config: Config) {
       isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
+      dreamsSwitches: dreams,
+      onDreamsChanged: () => void dreamsScheduler?.recheck(),
+      dreamsRunner: () => {
+        const runner = dreamsScheduler
+        const board = activityBoard
+        return runner === undefined || board === undefined ? undefined : { runNow: (scope, opts) => runner.runNow(scope, opts), activity: () => board.view() }
+      },
+      // 标上不回看时清掉对话记录由清单构造时接上的回调做，命令只调 mark
+      noReview,
+      reviewSessions: { host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd) },
     })
     commands.register(command)
     guiCommand = command.handler
@@ -704,6 +716,7 @@ export async function apply(ctx: Context, config: Config) {
         workspaceKeyOf: async agent => (await resolveWorkspacePath(ctx, (agent as { session?: { header?: { cwd?: string } } }).session?.header?.cwd)) ?? GLOBAL_SCOPE_KEY,
       },
     })
+    activityBoard = board
     void board.start().catch((err: unknown) => { ctx.logger.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
     // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经 resolveCwd，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
@@ -767,6 +780,7 @@ export async function apply(ctx: Context, config: Config) {
       stopAdvancing()
       if (scheduler === created) scheduler = undefined
       if (dreamsScheduler === dreamsCreated) dreamsScheduler = undefined
+      if (activityBoard === board) activityBoard = undefined
       await created.dispose()
       await dreamsCreated.dispose()
       await board.dispose()

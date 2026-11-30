@@ -5,8 +5,9 @@ import { parse } from 'yaml'
 import {
   BUILTIN_TYPE_NAMES, ENTRY_ID, OVERFLOW_MODES, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES, PRESET_TYPE_NAMES, PROMOTE_TARGETS,
   RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, fieldsOf, removeType, toPluginConfig, withDecayDays,
-  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP,
+  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS,
 } from '../client/settings/config.ts'
+import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../src/governance/dreams-tiers.ts'
 import { DIALOGUE_BUDGET_DEFAULT as SERVER_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP as SERVER_BUDGET_STEP, dialogueBudgetOf } from '../src/search/dialogue-format.ts'
 import { applyOps } from '../client/settings/config-form.fake.ts'
 import { Config } from '../src/index.ts'
@@ -106,5 +107,23 @@ describe('设置页手抄的服务端常量', () => {
     expect([DIALOGUE_BUDGET_STEP, DIALOGUE_BUDGET_DEFAULT]).toEqual([SERVER_BUDGET_STEP, SERVER_BUDGET_DEFAULT])
     expect(dialogueBudgetOf(1650)).toBe(fieldsOf({ search: { dialogueTokenBudget: 1650 } }).dialogueBudget)
     expect(dialogueBudgetOf(100)).toBe(fieldsOf({ search: { dialogueTokenBudget: 100 } }).dialogueBudget)
+  })
+
+  it('记忆梦境的档位、重点关注：取值和缺省与服务端一致，缺省值与 Config 一致', () => {
+    expect([...DREAMS_TIERS]).toEqual([...SERVER_DREAMS_TIERS])
+    expect([...DREAMS_FOCUS_DEFAULT]).toEqual([...FOCUS_TYPES_DEFAULT])
+    const config = new Config({} as never)
+    const fields = fieldsOf({})
+    expect({ tier: fields.dreamsTier, focus: fields.dreamsFocusTypes }).toEqual({ tier: config.brewingDreams.tier.get(), focus: config.brewingDreams.focusTypes.get() })
+  })
+
+  it('记忆梦境的档位、重点关注写进 Config：原样读回；只换顺序不写', () => {
+    const saved = fieldsOf({})
+    const written = applyOps({}, buildOps(saved, { ...saved, dreamsTier: 'trust', dreamsFocusTypes: ['preference', 'knowledge'] })!)
+    const config = new Config(written as never)
+    expect(config.brewingDreams.tier.get()).toBe('trust')
+    expect(config.brewingDreams.focusTypes.get()).toEqual(['preference', 'knowledge'])
+    expect(fieldsOf(written).dreamsFocusTypes).toEqual(['preference', 'knowledge'])
+    expect(buildOps(saved, { ...saved, dreamsFocusTypes: ['decision', 'profile', 'preference'] })).toEqual([])
   })
 })

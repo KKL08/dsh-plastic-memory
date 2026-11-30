@@ -9,6 +9,11 @@ import { titleControlsCss } from './checkup/TitleControls.tsx'
 import { confirmCss } from './command/confirm.tsx'
 import { memoryButtonCss } from './composer/MemoryButton.tsx'
 import { deletedTabCss } from './deleted/DeletedTab.tsx'
+import { dreamsControlsCss } from './dreams/DreamsControls.tsx'
+import { draftCardsCss } from './dreams/DraftCards.tsx'
+import { dreamsTabCss } from './dreams/DreamsTab.tsx'
+import { reviewSessionsCss } from './dreams/ReviewSessions.tsx'
+import { runReportCss } from './dreams/RunReport.tsx'
 import { batchEditCss } from './library/batch-edit.tsx'
 import { groupsCss } from './library/groups.tsx'
 import { libraryTabCss } from './library/LibraryTab.tsx'
@@ -40,6 +45,7 @@ export const SLOT_STYLES = {
   page: {
     dismissButtonCss, memoryPageCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
     deletedTabCss, editCss, editModesCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss,
+    dreamsTabCss, dreamsControlsCss, draftCardsCss, runReportCss, reviewSessionsCss,
   },
   sidebar: { confirmCss, modelChangeCss, sidebarTabCss },
   chat: { confirmCss, modelChangeCss, savedMemoriesCardCss },
