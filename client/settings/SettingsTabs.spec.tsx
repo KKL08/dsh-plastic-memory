@@ -179,7 +179,7 @@ describe('「怎么用」：带入、检索、核对', () => {
     const labels = [...search.querySelectorAll('.pm-setting-label')].map(el => el.textContent)
     expect(labels).toEqual(['检索来源', '检索结果附带原话', '每次检索带的其他原话', '扩查', '扩查用的模型'])
     expect(search.querySelectorAll('.pm-setting--sub .pm-setting-label')[0]).toHaveTextContent('扩查用的模型')
-    expect(within(search).getByText(/查原话、附带原话都要用到对话记录库：本机多存的一份对话文本，首次使用时在后台建。/)).toBeInTheDocument()
+    expect(within(search).getByText(/查原话、附带原话都要用到对话记录库：本机多存的一份对话文本，其中一样开着就在后台建。/)).toBeInTheDocument()
   })
 
   it('旧配置文件（没有 search 段）打开不报错：检索来源两者都查、附带原话开、5 段、扩查开、扩查用的模型跟随对话的模型', async () => {
@@ -391,11 +391,11 @@ describe('「怎么管」：体检、记忆梦境、存储', () => {
 describe('对话记录库', () => {
   const records = () => within(panel()).getByText('对话记录库', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 
-  it('说明写明本机多一份对话文本、首次使用时在后台建、关掉可以删除', () => {
+  it('说明写明本机多一份对话文本、开着时在后台建、关掉可以删除', () => {
     setup()
     open('怎么管')
     const hint = within(records()).getByText(/^对话记录库是本机多存的一份对话文本/)
-    expect(hint).toHaveTextContent('首次使用时在后台建')
+    expect(hint).toHaveTextContent('其中一样开着就在后台建')
     expect(hint).toHaveTextContent('两样都关掉后，可以删除对话记录库')
   })
 
@@ -403,7 +403,7 @@ describe('对话记录库', () => {
     [{ status: 'ready' } as const, '可以用了', ''],
     [{ status: 'building', sessions: 128 } as const, '正在后台建，已覆盖 128 个会话', '建好之前，只搜已覆盖的会话。'],
     [{ status: 'rebuilding' } as const, '正在重建', '重建期间照常用旧的，建好后自动换上。'],
-    [{ status: 'none' } as const, '还没建', '用到原话时在后台建。'],
+    [{ status: 'none' } as const, '还没建', '会在后台建。'],
   ])('打开设置页时现取一次状态：%o', async (state, title, detail) => {
     const { gateway } = setup({ records: [state] })
     open('怎么管')
