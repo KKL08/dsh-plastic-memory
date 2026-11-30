@@ -47,42 +47,89 @@ All notable changes to this project are documented here. The format follows
   and a combination that does not fit says which parameters conflict. When
   some past versions cannot be read, the list says so and shows the ones it
   could read.
-- `memory_search` can search past conversations in the current project, including
-  content never saved as a memory, and return quoted messages with nearby context.
-  Each message includes a reference for `memory_source` to expand it with the
-  preceding and following turns (up to 8,000 characters for the selected message,
-  with a truncation note for longer messages). It searches memories and past
-  conversations together by default; choose Search in on the settings page,
-  or set `search.source` in the config file to `memory` to search memories
-  only, or to `dialogue` for conversations only.
-- The top three memories in a `memory_search` result carry the exchange they
-  were saved from: your message and the assistant's reply, quoted from the
-  local copy of past conversations, up to about 1,000 tokens per search. When
-  the exchange cannot be shown, for example because the conversation was
-  deleted or marked as not to be reviewed, the result says so. It is on by
-  default; turn off Attach source quotes to results on the settings page, or
-  set `search.memoryQuotes` to `false` in the config file. While it is on, the guidance loaded into each chat tells the assistant to read these quotes
-  first and to open the conversation with `memory_source` only when they are
-  not enough. Whenever results can include quoted messages, from conversation
-  search or from these quotes, the guidance also says when to expand an excerpt
-  by its reference.
-- When `memory_search` covers both memories and past conversations, each
-  exchange appears only once. An exchange quoted under a memory is left out of
-  the conversation results, and other parts of it that match the search are
-  added under that memory. A conversation turn that a listed memory was saved
-  from, but that is not quoted under it, ranks higher and names that memory.
-  Conversation results keep their own limit of about 1,500 tokens
-  (`search.dialogueTokenBudget`), separate from the quotes under memories.
-  Other quotes per search on the settings page sets it in passages of about
-  300 tokens, from 2 to 10.
+- `memory_search` now searches your past conversations in the current project
+  along with your memories by default, so it also finds what was said but
+  never saved as a memory. Matching messages follow the memories as quoted
+  excerpts with nearby context, up to about 1,500 tokens per search by
+  default on top of the quotes under memories; Other quotes per search on the
+  settings page sets it from 2 to 10 passages of about 300 tokens
+  (`search.dialogueTokenBudget`).
+- To search memories only, set Search in to Memories only on the settings
+  page, or `search.source` to `memory` in the config file; Past conversations
+  only (`dialogue`) searches conversations alone. The assistant can choose
+  `source` for a single search, but cannot search conversations while Search
+  in is Memories only.
+- The top three memories in a search result carry the exchange they were
+  saved from, your message and the assistant's reply, up to about 1,000
+  tokens per search. When the exchange cannot be shown, for example because
+  the conversation was deleted or marked as not to be reviewed, the result
+  says so. Turn it off with Attach source quotes to results on the settings
+  page, or `search.memoryQuotes: false`.
+- When the exchange quoted under a memory has little in common with it, the
+  five turns before it are checked: a turn that matches clearly better is
+  quoted too, marked as a guessed source, and otherwise the quote notes that
+  the memory may come from earlier turns. A memory saved with the whole
+  conversation as its source can likewise get the closest of the last 20
+  turns before it was saved, marked as guessed.
+- When memories and conversations are both searched, each exchange appears
+  only once, and a turn that a listed memory was saved from ranks higher. A
+  search of past conversations only also looks for matching memories and
+  moves the turns they came from up.
+- Each quoted message carries a reference: `memory_source` with `messageRef`
+  shows the whole message, up to 8,000 characters with a note when it is cut,
+  together with the turns before and after it.
+- While quotes are attached to results, the guidance loaded into each chat
+  tells the assistant to read them first and to open the conversation with
+  `memory_source` only when they are not enough. Whenever results can include
+  quoted messages, it also says when to expand an excerpt by its reference.
+- The assistant can search past conversations up to three times in a row.
+  From the fourth search on, conversations are skipped and the result says
+  the limit is reached, while memories are still returned; the count starts
+  over at a new turn or when the assistant uses a tool other than
+  `memory_search` and `memory_source`.
 - Searching past conversations finds an identifier however it is written:
   `getUserName`, `get_user_name` and `GetUserName` find each other,
   and `user name` finds `getUserName`.
-- The assistant can search past conversations up to three times in a row.
-  From the fourth search on, conversations are not searched again and the
-  result says the limit is reached; a search that also covers memories still
-  returns them. The count starts over when a new turn begins or the assistant
-  uses a tool other than `memory_search` and `memory_source`.
+- When a search of past conversations finds nothing or only partial matches,
+  `memory_search` asks the current chat's model for other words the earlier
+  conversation may have used (synonyms, another language, names from code)
+  and searches again with them. The model sees the search words, your message
+  in the current turn, up to three excerpts from the first search and the
+  names and tags of up to five related memories; if it fails or takes more
+  than about 10 seconds, you get the first search's result with a note. It is
+  on by default: turn off Query expansion on the settings page
+  (`search.queryExpansion: false`) or pick another model for it there, since
+  without a choice it uses the chat's model.
+- Past conversations are searched in a local copy that the settings page
+  calls the conversation records: what you and the assistant said, plus
+  failed and short tool results, matching DeepSeek Harness's conversation
+  logs, for the projects that have memories and the project of the current
+  chat. It stays on this machine outside the memory folder, in
+  `~/.dsh/plastic-memory/<id>/dialogue-records.sqlite` (under `DSH_HOME` when
+  that is set). Setting `search.dialogueToolResults` to `false` in the config
+  file leaves tool results out of conversation search and message references.
+- With the default settings the conversation records start building in the
+  background after you update, and each search first catches up the current
+  chat and, taking turns, the other open ones. Until they are complete,
+  conversation results cover only the chats already added and say so.
+- To stop keeping the conversation records, set Search in to Memories only
+  and turn off Attach source quotes to results (`search.source: memory`,
+  `search.memoryQuotes: false`), then delete them under How to manage ›
+  Storage on the settings page, which shows their status, or with
+  `/memory delete-dialogue-records`; session logs are not affected. While
+  either option is on, deleted records are rebuilt from the logs. The
+  settings page asks before deleting them, and offers to delete them after a
+  save leaves them unused.
+- Testing: `pnpm host:contract` checks on DeepSeek Harness that your message
+  is found in past conversations and opens in full by its reference while a
+  scheduled run's message is not, and that the limit of three searches holds
+  for searches in a row, in parallel and between other tool calls.
+- Testing: `pnpm bench:dialogue` measures the conversation records at scale
+  on synthetic logs, and CI's scale-bench job runs a small tier of it that
+  checks catch-up before a search stays within its time limit and two
+  processes building the records at once end up with the same result. Unit
+  tests also check that a full disk is reported as past conversations being
+  unavailable while memory search works as usual.
 - Groundwork for Brewing Dreams, an experimental background pass that tidies
   memories while no chat is running. It is off and has no switch yet. Once on
   for a scope (all memories, or one project), a pass starts only when enough
@@ -146,21 +193,6 @@ All notable changes to this project are documented here. The format follows
   `.state/activity/` inside the memory folder, so several DeepSeek Harness
   windows that share a memory folder can tell when a project is idle. A
   window running an older version of the plugin is not seen by the others.
-- The plugin can keep a searchable local copy of past conversations, built
-  from the conversation logs of DeepSeek Harness, for the projects that have
-  memories and the project of the current chat. Conversation search and source
-  quotes are on by default, so after updating the copy is built in the
-  background and caught up before each search. It holds the full text of what
-  you and the assistant said, plus short or failed tool results, and stays on
-  this machine outside the memory folder, in
-  `~/.dsh/plastic-memory/<id>/dialogue-records.sqlite` (under `DSH_HOME` when
-  that is set). The settings page shows its status under How to manage ›
-  Storage. To stop keeping it, set Search in to Memories only and turn off
-  Attach source quotes to results (`search.source: memory`,
-  `search.memoryQuotes: false`), then delete it there or run
-  `/memory delete-dialogue-records`; while either is on, a deleted copy is
-  rebuilt from the logs. After a save that leaves it unused, the settings
-  page asks whether to delete it; it is never deleted without confirmation.
 - After an update, `memory_save` lists numbers, dates, names and paths that
   are no longer in the memory, and points out a refinement that removed a
   large part of the text. It also suggests combining memories when a single
@@ -353,14 +385,6 @@ All notable changes to this project are documented here. The format follows
   to global. On conflict cards, Keep both is replaced by Not a conflict and
   Mark as exception, and conflicts between two memories also offer Merge as
   versions. Each result can be undone.
-- When the exchange quoted under a memory has little in common with the
-  memory, `memory_search` checks the five turns before it. If one matches the
-  memory clearly better, that turn is quoted too, marked as a guessed source;
-  otherwise the quote notes that the memory may come from earlier turns.
-  A memory saved with the whole conversation as its source, rather than one
-  exchange, can likewise get the closest of the last 20 turns before it was
-  saved, marked as guessed, instead of only a note that the exchange cannot be
-  found.
 - `memory_save` takes a `topic`, plus a one-line `topicAbout` when the topic
   is new, and lists the memory first on that topic's page in the topic index;
   names match regardless of case and surrounding spaces, former names
@@ -378,19 +402,6 @@ All notable changes to this project are documented here. The format follows
   against the other memories in that topic.
 - Testing: `pnpm host:contract` checks that DeepSeek Harness sees `topic` and
   `topicAbout` as optional parameters of `memory_save`.
-- When a search of past conversations finds nothing or only partial matches,
-  `memory_search` asks the current chat's model for other words the earlier
-  conversation may have used (synonyms, another language, names from code),
-  searches again with them and merges the results, keeping the first search's
-  best turns on top. The model sees the search words, your message in the
-  current turn, up to three excerpts from the first search and the names and
-  tags of up to five related memories; if it fails or takes more than about
-  10 seconds, you get the first search's result with a note. It is on by
-  default; turn it off on the settings page or set `search.queryExpansion`
-  to `false` in the config file. The settings page can also pick another
-  model for it; without a choice it uses the chat's model.
-- When `memory_search` searches past conversations only, it also looks for
-  matching memories and moves the turns they were saved from up the results.
 - Each memory on the memory page has a Details button. It shows the memory's
   card and its past versions, newest first: when each applied, why it changed,
   when the fact held and the session it came from. Versions merged in from
@@ -455,17 +466,6 @@ All notable changes to this project are documented here. The format follows
   memory that tracks their project; when something to remember contradicts
   `AGENTS.md` or `CLAUDE.md`, the assistant tells you on the spot. A decision
   type you have edited keeps your wording until you restore the preset.
-- Testing: `pnpm bench:dialogue` measures the past-conversation index at scale
-  on synthetic logs, and CI's scale-bench job runs a small tier of it that
-  checks catch-up before a search stays within its time limit and two
-  processes indexing at once end up with the same index. Unit tests check the
-  same time limit by counting log reads, and that a full disk is reported as
-  past conversations being unavailable while memory search works as usual.
-- The local copy of past conversations is built faster for very long
-  conversations: the background no longer rereads the whole conversation log
-  each time it continues. Catch-up before a search now takes turns among open
-  conversations, so with many chats open they are all caught up over a few
-  searches instead of the same first few every time.
 - Testing: `pnpm host:contract` checks how model errors are reported by
   answering requests to the model API with fixed responses instead of using
   a real invalid key, so the check also runs without a model key. A 401 must
