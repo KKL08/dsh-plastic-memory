@@ -27,6 +27,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import { SUBAGENT_MAX_SAVES_DEFAULT } from './pipeline.ts'
 import { createSaveTool } from './tools/save-tool.ts'
 import { relatedRecheckHook } from './tools/related-recheck.ts'
+import { FullTextLedger } from './search/full-text-ledger.ts'
 import { createSearchTool } from './tools/search-tool.ts'
 import { DialogueCallCap } from './tools/dialogue-call-cap.ts'
 import { createForgetTool } from './tools/forget-tool.ts'
@@ -476,9 +477,10 @@ export async function apply(ctx: Context, config: Config) {
   )
   let disposeSave = registerSave()
   const callCap = new DialogueCallCap()
+  const fullTextLedger = new FullTextLedger()
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
   const registerSearch = () => ctx.tools.register(createSearchTool({
-    store, registry, host, sessionRecall: snapshotCache, callCap,
+    store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger,
     expansion: { isEnabled: () => config.search.queryExpansion.get(), host, selections },
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
@@ -797,6 +799,7 @@ export async function apply(ctx: Context, config: Config) {
     // 成功的压缩记下压缩时刻（markCompacted），下一次冻结记为压缩后重新带入。
     if (event.type !== 'compaction/end') return
     if ((event.data as { error?: unknown } | undefined)?.error !== undefined) return
+    fullTextLedger.clear(session)
     snapshotCache.markCompacted(session, typeof event.time === 'number' ? event.time : Date.now())
   })
   // 快照走本插件自己的 user 消息（source 为 plastic-memory 的 snapshot 形态），不经宿主的运行时上下文：

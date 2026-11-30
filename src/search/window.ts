@@ -1,7 +1,7 @@
 import { SECRET_MASK } from '../secrets.ts'
 
 /**
- * 命中窗口：节选条目只给正文的一段，有命中词时取命中词附近。纯函数，不碰存储、宿主与分词器。
+ * 命中窗口：节选条目给正文里的相关片段，有命中词时取命中词附近。纯函数，不碰存储、宿主与分词器。
  * 窗口由完整的行或句子（单元）拼成，不按固定字符数切：固定切会让首尾语句不全，模型读到半句话容易误解。
  * 只有单个单元本身超过硬上限（日志、代码、没有标点的长段）时才按字符硬切，保证节选长度总有上限。
  * 调用方传入已遮盖密钥的正文，位置也在它上面找，节选不会比全文多露出内容。
@@ -76,31 +76,19 @@ function splitUnits(content: string, targetChars: number): Unit[] {
 }
 
 /**
- * 中心单元：覆盖不同命中词最多的；并列时比各自所含命中词在全文里的最少出现次数，小的优先
- * （满篇都出现的常见词不把窗口带走），再取最靠前的。都没有命中词时取第一个。
+ * 命中单元排序：覆盖不同命中词最多的优先；并列时比各自所含命中词在全文里的最少出现次数，小的优先
+ * （满篇都出现的常见词不把窗口带走），最后比位置。没有命中词的单元不参与排序。
  */
-function pickCenter(content: string, units: readonly Unit[], terms: readonly string[]): number {
+function rankedCenters(content: string, units: readonly Unit[], terms: readonly string[]): number[] {
   const totals = terms.map(t => content.match(termRegExp(t, 'giu'))?.length ?? 0)
   const tests = terms.map(t => termRegExp(t, 'iu'))
-  let best = 0
-  let bestCount = 0
-  let bestRarest = Infinity
-  units.forEach((u, i) => {
+  return units.map((u, index) => {
     const text = content.slice(u.start, u.end)
-    let count = 0
-    let rarest = Infinity
-    tests.forEach((re, k) => {
-      if (!re.test(text)) return
-      count++
-      rarest = Math.min(rarest, totals[k]!)
-    })
-    if (count > bestCount || (count === bestCount && count > 0 && rarest < bestRarest)) {
-      best = i
-      bestCount = count
-      bestRarest = rarest
-    }
-  })
-  return best
+    const matched = tests.flatMap((re, k) => re.test(text) ? [totals[k]!] : [])
+    return { index, count: matched.length, rarest: Math.min(...matched) }
+  }).filter(u => u.count > 0)
+    .sort((a, b) => b.count - a.count || a.rarest - b.rarest || a.index - b.index)
+    .map(u => u.index)
 }
 
 /**
@@ -167,18 +155,14 @@ export function matchWindow(content: string, terms: readonly string[], targetCha
   const words = terms.filter(t => t !== '')
   const units = splitUnits(content, targetChars)
   if (units.length === 0) return { text: '', hasBefore: false, hasAfter: false }
-  const center = pickCenter(content, units, words)
-  const c = units[center]!
-  const result = (start: number, end: number, text: string): MatchWindow => ({
-    text,
-    hasBefore: /\S/.test(content.slice(0, start)),
-    hasAfter: /\S/.test(content.slice(end)),
-  })
+  const center = rankedCenters(content, units, words)[0] ?? 0
+  return windowOf(content, units, expandWindow(content, units, center, words, targetChars, maxChars))
+}
 
-  if (c.end - c.start > maxChars) {
-    const [start, end] = hardCut(content, c.start, c.end, words, maxChars)
-    return result(start, end, content.slice(start, end))
-  }
+/** 窗口保留原文位置，多个窗口展开后才能按位置合并。 */
+function expandWindow(content: string, units: readonly Unit[], center: number, words: readonly string[], targetChars: number, maxChars: number): [number, number] {
+  const c = units[center]!
+  if (c.end - c.start > maxChars) return hardCut(content, c.start, c.end, words, maxChars)
 
   // 两个单元之间的连接长度：同一行按原文相接，跨行用一个换行
   const gap = (a: Unit, b: Unit) => (a.line === b.line ? b.start - a.end : 1)
@@ -206,10 +190,66 @@ export function matchWindow(content: string, terms: readonly string[], targetCha
     }
   }
 
-  let text = content.slice(units[lo]!.start, units[lo]!.end)
-  for (let i = lo + 1; i <= hi; i++) {
-    const u = units[i]!
-    text += units[i - 1]!.line === u.line ? content.slice(units[i - 1]!.end, u.end) : `\n${content.slice(u.start, u.end)}`
+  return [units[lo]!.start, units[hi]!.end]
+}
+
+/** 按单元连接窗口，跨行仍只保留一个换行，硬切边界保持不动。 */
+function windowOf(content: string, units: readonly Unit[], [start, end]: [number, number]): MatchWindow {
+  const kept = units.filter(u => u.end > start && u.start < end)
+  const text = kept.map((u, i) => {
+    const previous = kept[i - 1]
+    const gap = previous === undefined ? '' : previous.line === u.line ? content.slice(previous.end, u.start) : '\n'
+    return gap + content.slice(Math.max(start, u.start), Math.min(end, u.end))
+  }).join('')
+  return { text, hasBefore: /\S/.test(content.slice(0, start)), hasAfter: /\S/.test(content.slice(end)) }
+}
+
+/** 最多取三段命中，兼顾分散的相关内容，又不增加单条节选的正文上限。 */
+const MAX_WINDOWS = 3
+
+/**
+ * 相邻命中单元先成段，各段按最佳单元排序，最多取三段平分目标长度和硬上限。
+ * 展开后相接或重叠的窗口取并集、按原文顺序返回；只有一段或无法定位时保持单窗口结果。
+ */
+export function matchWindows(content: string, terms: readonly string[], targetChars: number, maxChars: number): MatchWindow[] {
+  if (content.length <= maxChars) return [{ text: content, hasBefore: false, hasAfter: false }]
+  const words = terms.filter(t => t !== '')
+  const units = splitUnits(content, targetChars)
+  const ranked = rankedCenters(content, units, words)
+  const matched = new Set(ranked)
+  const segments = new Map<number, number>()
+  let segment = -1
+  for (let i = 0; i < units.length; i++) {
+    if (!matched.has(i)) continue
+    if (!matched.has(i - 1)) segment++
+    segments.set(i, segment)
   }
-  return result(units[lo]!.start, units[hi]!.end, text)
+  const seen = new Set<number>()
+  const centers = ranked.filter(i => {
+    const group = segments.get(i)!
+    if (seen.has(group)) return false
+    seen.add(group)
+    return true
+  }).slice(0, MAX_WINDOWS)
+  const k = centers.length
+  if (k <= 1) return [matchWindow(content, terms, targetChars, maxChars)]
+  const ranges = centers.map(i => expandWindow(content, units, i, words, Math.floor(targetChars / k), Math.floor(maxChars / k)))
+    .sort((a, b) => a[0] - b[0])
+  let totalChars = ranges.reduce((n, range) => n + windowOf(content, units, range).text.length, 0)
+  const merged: Array<[number, number]> = []
+  for (const range of ranges) {
+    const last = merged.at(-1)
+    if (last === undefined) { merged.push(range); continue }
+    const union: [number, number] = [last[0], Math.max(last[1], range[1])]
+    const growth = windowOf(content, units, union).text.length
+      - windowOf(content, units, last).text.length - windowOf(content, units, range).text.length
+    // 只连接完整的相邻单元，硬切省掉的缩进不能补回；同一行的空白也计入总正文上限。
+    const isAdjacentUnit = units.some((u, i) => u.end === last[1] && units[i + 1]?.start === range[0]
+      && (units[i + 1]!.line !== u.line || totalChars + growth <= maxChars))
+    if (range[0] <= last[1] || isAdjacentUnit) {
+      last[1] = union[1]
+      totalChars += growth
+    } else merged.push(range)
+  }
+  return merged.map(range => windowOf(content, units, range))
 }

@@ -1782,6 +1782,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       }
     })
     // 检索输出预算，默认配置（阈值 8192 → 上限 7782）：连搜三次，每次的输出都在上限以内、宿主的裁剪服务不裁它；
+    // 第一次以全文给出的那条，第二次关键词命中时给说明句，之后按 id 查照给全文；第三次按类型列出时不再给全文
+    // （说明句，排在后面时按降级顺序可再降成只剩头行）。
     // 按 id 查一条 9000 字的记忆照给全文，说明超出上限、可能被裁
     await attempt('SEARCH-BUDGET-DEFAULT', async () => {
       const ws = await seedLongMemories('budget', 15, 1500)
@@ -1790,13 +1792,35 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         if (pruner === undefined) return { ok: false, detail: '宿主没有工具结果裁剪服务' }
         const rows: string[] = []
         let ok = pruner.config.thresholdChars === 8192
-        for (const args of [{ query: '预算探针', limit: 15 }, { query: '预算探针 说明文字', limit: 15 }, { query: '', types: ['knowledge'], limit: 15 }]) {
-          const text = renderedOf('memory_search', args, await call('memory_search', args, exec))
+        type Hit = { id: string; content: string; isExcerpt?: boolean; isHeadOnly?: boolean }
+        let firstFull: Hit | undefined
+        // 那条在每次检索里的形态：F 全文、E 节选、N 说明句、H 只剩头行、-（不在这一页）
+        const forms: string[] = []
+        const formOf = (hit: Hit | undefined) => hit === undefined ? '-' : hit.isHeadOnly ? 'H' : hit.isExcerpt ? 'E'
+          : hit.content === '本会话前面已给过全文，内容未变；要再看，query 填这条的 id。' ? 'N' : hit.content === firstFull?.content ? 'F' : '?'
+        let isDirectFull = false
+        for (const [i, args] of [{ query: '预算探针', limit: 15 }, { query: '预算探针 说明文字', limit: 15 }, { query: '', types: ['knowledge'], limit: 15 }].entries()) {
+          const value = await call('memory_search', args, exec) as { hits: Hit[] }
+          const text = renderedOf('memory_search', args, value)
           const isUnpruned = pruner.pruneContent([{ type: 'text', text }]) === null
-          ok &&= codePoints(text) <= 7782 && isUnpruned && text.includes('本次输出上限 7782 字')
+          ok &&= codePoints(text) <= 7782 && isUnpruned
+          if (i === 0) {
+            firstFull = value.hits.find(h => !h.isExcerpt && !h.isHeadOnly && h.content.length >= 1500)
+            ok &&= firstFull !== undefined && text.includes('本次输出上限 7782 字')
+          }
+          const form = formOf(value.hits.find(h => h.id === firstFull?.id))
+          forms.push(form)
+          ok &&= i === 0 ? form === 'F' : i === 1 ? form === 'N' : form === 'N' || form === 'H'
           rows.push(`${codePoints(text)}${isUnpruned ? '' : '（会被裁）'}`)
+          if (i === 1 && firstFull !== undefined) {
+            const directArgs = { query: firstFull.id }
+            const direct = await call('memory_search', directArgs, exec) as { hits: Array<{ id: string; content: string }> }
+            const directText = renderedOf('memory_search', directArgs, direct)
+            isDirectFull = direct.hits[0]?.id === firstFull.id && direct.hits[0]?.content === firstFull.content
+            ok &&= isDirectFull && codePoints(directText) <= 7782 && pruner.pruneContent([{ type: 'text', text: directText }]) === null
+          }
         }
-        return { ok, detail: `threshold=${pruner.config.thresholdChars} lengths=${rows.join(',')}/7782` }
+        return { ok, detail: `threshold=${pruner.config.thresholdChars} lengths=${rows.join(',')}/7782 firstFullForms=${forms.join(',')} directFull=${isDirectFull}` }
       })
     })
     await attempt('SEARCH-BUDGET-FULL-TEXT', async () => {

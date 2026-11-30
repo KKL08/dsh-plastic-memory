@@ -426,6 +426,12 @@ All notable changes to this project are documented here. The format follows
 - A memory looked up by its id in `query` comes back in full even when it was
   already loaded at the start of the chat or is longer than the output limit;
   the result says when it goes over the limit.
+- `memory_search` gives a memory's full text once per conversation. When a
+  later search in the same conversation hits it again and it has not changed,
+  the result shows a one-line note instead; looking it up by id returns the
+  full text. The record is cleared when the conversation is compacted.
+- An excerpt of a long memory now shows up to three passages where the query
+  matches, in reading order, instead of one; the total length is unchanged.
 - Testing: `pnpm host:contract` runs the default-model automatic checkup
   without a model key, using a fixed successful HTTP stream through the real
   host adapter and scheduler. It checks the request route and saved findings,

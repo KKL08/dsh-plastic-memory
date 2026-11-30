@@ -18,7 +18,8 @@ import type { MemoryCandidate } from '../search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from './memory-quotes.ts'
 import { segmentKey, groupHitsByTurn, compareTurns, type DialogueTurnCandidate } from '../search/dialogue-rank.ts'
 import { memoryLabelOf } from '../search/memory-quotes.ts'
-import { matchWindow } from '../search/window.ts'
+import type { FullTextLedger } from '../search/full-text-ledger.ts'
+import { matchWindows } from '../search/window.ts'
 import { judgeTopHit, matchedTerms, type TermHitCount } from '../search/coverage.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { ContextHost } from './host-session.ts'
@@ -32,7 +33,7 @@ import { executeHistorySearch, type HistoryListing, type HistoryVersionInfo } fr
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
 import { WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
-import { finalizeSearch, readPrunerThreshold, searchBudgetOf, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type SearchDraft } from './search-budget.ts'
+import { finalizeSearch, readPrunerThreshold, searchBudgetOf, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
 
 /** memory_search 运行时需要的会话上下文，由宿主会话适配器的 contextOf 提供。 */
 export interface SearchContext {
@@ -69,6 +70,8 @@ export interface SearchToolDeps {
   tokenizer?: QueryTokenizerOptions
   /** 缺省（纯测试场景）或拿不到 session 时：正文照常给全文，每次检索都计召回。 */
   sessionRecall?: SessionRecall
+  /** 当前版本全文按会话登记；不传时只保留注入快照去重。 */
+  fullTextLedger?: FullTextLedger
   /** 有效期判定、计召回用的时钟，缺省取当前时间。 */
   now?: () => number
   /** 原话检索的连续调用上限，按 `exec.agent.session` 分会话；没传时不限次数。 */
@@ -76,6 +79,9 @@ export interface SearchToolDeps {
   /** 原话检索的扩查：第一轮命中弱时调一次模型补关键词。没传时不扩查。 */
   expansion?: ExpansionDeps
 }
+
+/** 一次检索固定的裁剪阈值和实际读到记忆的会话身份，收尾登记与去重使用同一份。 */
+interface SearchRun { threshold: PrunerThreshold; handle?: object }
 
 /**
  * memory_search 的参数。query、types、id、topic 至少给一个；合法组合见 searchArgsError。
@@ -236,13 +242,16 @@ export const EXCERPT_NOTE = '下面头行标「节选」的条目只给出正文
 
 /** 节选正文：窗口前后还有正文时各加一行省略标记；标记不以头行格式开头，对话卡片按头行计数不受影响。 */
 function excerptOf(content: string, terms: readonly string[]): string {
-  const w = matchWindow(content, terms, WINDOW_TARGET_CHARS, WINDOW_MAX_CHARS)
-  return [w.hasBefore ? '[前文省略]' : undefined, w.text, w.hasAfter ? '[后文省略]' : undefined]
+  const windows = matchWindows(content, terms, WINDOW_TARGET_CHARS, WINDOW_MAX_CHARS)
+  return [windows[0]!.hasBefore ? '[前文省略]' : undefined, windows.map(w => w.text).join('\n[中间省略]\n'), windows.at(-1)!.hasAfter ? '[后文省略]' : undefined]
     .filter((x): x is string => x !== undefined).join('\n')
 }
 
 /** 命中的 core 记忆全文已在本会话快照里时，正文换成这句：同一段全文不在上下文里贴两遍。 */
 export const IN_SNAPSHOT_NOTE = '全文已在本会话带入的长期记忆里。'
+
+/** 本会话已经给过且仍可安全复用的全文，按 id 可再次取回。 */
+const IN_SESSION_NOTE = '本会话前面已给过全文，内容未变；要再看，query 填这条的 id。'
 
 /** 命中弱时附在说明末尾：排第一的连一半都没对上，提示模型可以换词再搜，而不是把弱结果当定论。 */
 export const RETRY_HINT = '命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。'
@@ -414,6 +423,7 @@ async function executeMemorySearch(
   args: SearchArgs,
   exec: ToolRunContext,
   deps: SearchToolDeps,
+  run: SearchRun,
   onListed?: (listed: MemoryListing) => void,
 ): Promise<{ hits: SearchHit[]; note?: string; noteCode?: SearchNoteCode; moreNote?: string; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse } & SearchDraft> {
   const a = args
@@ -489,6 +499,7 @@ async function executeMemorySearch(
   const top = listed.slice(offset, offset + limit)
   const { sessionRecall } = deps
   const handle = session.handle
+  run.handle = handle
   // 快照带入时的正文与现在一致才省略：冻结后改过的、同 id 取到别层副本的，快照里那份不是这一版
   const injected = sessionRecall && handle ? sessionRecall.injectedCore(handle) : undefined
 
@@ -556,7 +567,12 @@ async function executeMemorySearch(
         cascading = true
         form = 'excerpt'
       }
-      const content = form === 'note' ? IN_SNAPSHOT_NOTE : form === 'excerpt' ? excerpt : masked.content
+      // 先按旧规则算全文累计和级联，再套账本：去重省下的空间不把后面的节选升级。
+      const wasGiven = !isPinned && handle !== undefined && run.threshold.kind !== 'unknown'
+        && deps.fullTextLedger?.has(handle, h, run.threshold.kind === 'known' ? run.threshold.chars : Infinity) === true
+      const note = form === 'note' ? IN_SNAPSHOT_NOTE : IN_SESSION_NOTE
+      if (wasGiven) form = 'note'
+      const content = form === 'note' ? note : form === 'excerpt' ? excerpt : masked.content
       const isExcerpt = form === 'excerpt'
       const topic = infoOf(h)
       return {
@@ -570,7 +586,7 @@ async function executeMemorySearch(
         ...(tier === 'partial' ? { matchedTerms: terms } : {}),
         ...(path !== undefined ? { path } : {}),
         ...(isExcerpt ? { isExcerpt, contentChars: masked.content.length } : {}),
-        draft: { form, full: masked.content, excerpt, note: IN_SNAPSHOT_NOTE, isPinned, record: h, label: memoryLabelOf(h) },
+        draft: { form, full: masked.content, excerpt, note, isPinned, record: h, label: memoryLabelOf(h) },
       }
     }),
   }
@@ -652,11 +668,13 @@ export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps
   // 阈值在检索开头读一次，整次检索照它；宿主没给读取入口（纯逻辑测试）时不限长度
   const readPruner = deps.host.toolResultPrunerOf
   const threshold = readPruner === undefined ? undefined : readPrunerThreshold(() => readPruner.call(deps.host, exec))
-  const outcome = await searchOutcome(args, exec, deps)
-  return finalizeSearch(outcome, threshold === undefined ? undefined : { chars: searchBudgetOf(threshold), threshold }, renderSearchResult)
+  const run: SearchRun = { threshold: threshold ?? { kind: 'none' } }
+  const outcome = await searchOutcome(args, exec, deps, run)
+  return finalizeSearch(outcome, threshold === undefined ? undefined : { chars: searchBudgetOf(threshold), threshold }, renderSearchResult,
+    deps.fullTextLedger === undefined || run.handle === undefined ? undefined : (records, outputChars) => deps.fullTextLedger!.record(run.handle!, records, outputChars))
 }
 
-async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps): Promise<SearchOutcome> {
+async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, run: SearchRun): Promise<SearchOutcome> {
   // 不合法的组合都落在这几种参数上：只给 query（以及 source、types、scope、match）的老用法不经校验
   if (args.query === undefined || args.id !== undefined || args.history !== undefined || args.version !== undefined || args.topic !== undefined || args.offset !== undefined || args.limit !== undefined) {
     const reason = searchArgsError(args)
@@ -664,14 +682,14 @@ async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: Searc
     if (args.id !== undefined) return executeHistorySearch({ ...args, id: args.id }, exec, deps)
   }
   const deadline = (deps.now ?? Date.now)() + DIALOGUE_PATH_BUDGET_MS
-  return searchSources(args.topic === undefined ? args : { ...args, source: 'memory' }, exec, deps.dialogue === undefined ? deps : { ...deps, dialogue: shareDialogueReads(deps.dialogue) }, deadline)
+  return searchSources(args.topic === undefined ? args : { ...args, source: 'memory' }, exec, deps.dialogue === undefined ? deps : { ...deps, dialogue: shareDialogueReads(deps.dialogue) }, deadline, run)
 }
 
 /**
  * 只查记忆时保留记忆执行器的行为（带原话开着就在结果定了以后附原话）。含原话时原话这一路隔离故障：出任何故障、超时都退回只查记忆，
  * 记忆段和不开这些功能时一样，说明一次。两者都查时，记忆一路照常算；附原话、记忆按名次记到出处轮、和原话检索融合、按预算装填都在原话这一路里做。
  */
-async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, deadline: number): Promise<SearchOutcome> {
+async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, deadline: number, run: SearchRun): Promise<SearchOutcome> {
   const now = deps.now ?? Date.now
   const configured = deps.searchSource?.() ?? 'memory'
   const asked = args.source ?? configured
@@ -685,20 +703,20 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   const isQuoting = deps.memoryQuotes?.() === true && deps.dialogue !== undefined && hasQuery
   if (configured === 'memory' || source === 'memory') {
     let listing: MemoryListing | undefined
-    const found = await executeMemorySearch(args, exec, deps, isQuoting ? listed => { listing = listed } : undefined)
+    const found = await executeMemorySearch(args, exec, deps, run, isQuoting ? listed => { listing = listed } : undefined)
     const laterPage = isLaterPage && found.page !== undefined ? { ...found.page, isMemoriesOnly: true } : undefined
     const memories = laterPage === undefined ? found : { ...found, page: laterPage, moreNote: memoryPageNote(laterPage, found.hits.length) }
     const outcome = configured === 'memory' && source !== 'memory' ? { ...memories, pathNote: dialogueNote('dialogue-source-off') } : memories
     // 记忆一条都没命中：没有要附原话的，结果照常（含「没有匹配的记忆。」）
     return listing === undefined || listing.top.length === 0 ? outcome : withMemoryQuotes(outcome, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline)
   }
-  if (!hasQuery) return source === 'dialogue' ? { hits: [], dialogueText: DIALOGUE_QUERY_REQUIRED, onlyDialogue: true } : executeMemorySearch(args, exec, deps)
+  if (!hasQuery) return source === 'dialogue' ? { hits: [], dialogueText: DIALOGUE_QUERY_REQUIRED, onlyDialogue: true } : executeMemorySearch(args, exec, deps, run)
   // 含原话的调用在任何异步读取之前占名额，失败也不退还。
   if (deps.callCap?.claim(exec.agent?.session) === false) {
     const dialogueText = dialogueNote('dialogue-search-limit')
     if (source === 'dialogue') return { hits: [], dialogueText, onlyDialogue: true }
     let listing: MemoryListing | undefined
-    const memories = await executeMemorySearch(args, exec, deps, isQuoting ? listed => { listing = listed } : undefined)
+    const memories = await executeMemorySearch(args, exec, deps, run, isQuoting ? listed => { listing = listed } : undefined)
     const outcome = listing === undefined || listing.top.length === 0 ? memories : await withMemoryQuotes(memories, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline)
     return { ...outcome, dialogueText, onlyDialogue: false }
   }
@@ -708,7 +726,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   const sharedDeps = { ...deps, host: { contextOf } }
   let listing: MemoryListing | undefined
   let memoryTask: ReturnType<typeof executeMemorySearch> | undefined
-  const memories = () => memoryTask ??= executeMemorySearch(args, exec, sharedDeps, listed => { listing = listed })
+  const memories = () => memoryTask ??= executeMemorySearch(args, exec, sharedDeps, run, listed => { listing = listed })
   const wantsQuotes = source === 'both' && isQuoting
   const dialogueTask = runPath('dialogue', async () => {
     if (!deps.dialogue) throw new Error('缺少原话依赖')
