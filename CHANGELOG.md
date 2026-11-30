@@ -594,6 +594,10 @@ All notable changes to this project are documented here. The format follows
   points at the memory that is current now; rewrites, merges and tidying on
   the Memory page still do not raise it.
 
+### Changed
+
+- Scopes with Brewing Dreams turned on are no longer checked by the automatic checkup: Brewing Dreams finds conflicts between memories there on its own schedule, and those conflicts get no automatic suggestion. Manual checkups and `memory_scan` still check everything, and their results, `memory_health` and the health view now say which scopes Brewing Dreams covers and whether its last check there was complete, failed or out of date. While Brewing Dreams is on but not running for a scope (weekly budget used up, no model available), new conflicts there are only found by a manual checkup.
+
 ### Fixed
 - In the chat, the collapsed `memory_search` row showed an empty search when
   the assistant listed memories by type. It now says which types were listed
