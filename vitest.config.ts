@@ -2,8 +2,12 @@ import { defineConfig } from 'vitest/config'
 
 // PM_SHIFT_CLOCK=1：把「现在」平移三年跑全量（见 tests/shift-clock.setup.ts），发版前手动跑一次，不进 CI
 const shiftClock = process.env.PM_SHIFT_CLOCK === '1' ? ['tests/shift-clock.setup.ts'] : []
-// 服务端用例的 DSH_HOME 指到临时目录：本机状态目录不落进真实家目录
-const isolateHome = ['tests/dsh-home.setup.ts']
+// 服务端用例的 DSH_HOME 指到临时目录：本机状态目录不落进真实家目录。
+// CI_TEST_TIMING=1（CI 单测步骤设）时再加逐秒采样，写到 test-results/（见 tests/ci-timing.setup.ts）
+const isolateHome = [
+  'tests/dsh-home.setup.ts',
+  ...(process.env.CI_TEST_TIMING === '1' ? ['tests/ci-timing.setup.ts'] : []),
+]
 
 // 写锁不可用（node:sqlite 加载不到）时再跑一遍的用例：快照的改写、恢复、硬删与侧表读改写，都只在本进程里、不起子进程。
 // 写锁退回进程内保护后，这些保护不能比有锁时差。no-sqlite.spec.ts 核对这一档确实没有锁，只在这一档跑。
