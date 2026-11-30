@@ -14,6 +14,14 @@ import type { ViewWriter } from './view-writer.ts'
 /** 体检持有认领期间每隔这么久刷新一次认领时间；60 秒没刷新算残留（storage/sidecar.ts）。 */
 export const CHECKUP_CLAIM_REFRESH_MS = 10_000
 
+/**
+ * 自动体检因为范围交给了记忆梦境而叫停时用的取消原因。只有它让自动体检一停就收：不写完成记录、不刷新视图；
+ * 认领被接手、插件卸载等别的取消照旧（提交之后被取消的照样刷新视图）。
+ */
+export class CheckupDutyChanged extends DOMException {
+  constructor() { super('checkup duty changed', 'AbortError') }
+}
+
 /** 定时重复执行 callback，返回停掉它的函数。 */
 export type IntervalTimer = (callback: () => void, delayMs: number) => () => void
 
@@ -145,6 +153,7 @@ export async function runCheckup(input: CheckupRunInput, deps: CheckupRunDeps): 
     : [target]
   const controller = new AbortController()
   const signal = input.signal !== undefined ? AbortSignal.any([input.signal, controller.signal]) : controller.signal
+  const isDutyChanged = () => input.signal?.reason instanceof CheckupDutyChanged
   let held: Awaited<ReturnType<typeof holdCheckups>> | undefined
   let isCommitted = false
   // 体检挂了账、写了缓存和完成记录：先清过期的已结清条目，再立刻重写视图，体检后的视图就是重写收集到的这份。
@@ -187,9 +196,11 @@ export async function runCheckup(input: CheckupRunInput, deps: CheckupRunDeps): 
       ...(input.currentWorkspace !== undefined ? { currentWorkspace: input.currentWorkspace } : {}),
       ...(input.isFullRecheck === true ? { isFullRecheck: true } : {}),
       signal, startedAt,
+      ...(by === 'auto' ? { shouldStop: isDutyChanged } : {}),
     }, { ...deps.scan, checkups: deps.checkups, now: deps.now, log: deps.log }, {
       by, onScopeNotes: (scope, notes) => { scopeNotes.set(checkupKey(scope), notes) }, onCommitted: () => { isCommitted = true },
     })
+    if (isDutyChanged()) return { kind: 'cancelled' }
     const after = await refresh(startedAt) ?? (before === undefined ? undefined : await collect())
     // 核心提交之后才被取消（认领被接手、插件卸载）：体检已经做完，只是不写最近一次结果，免得盖掉接手的那次
     if (signal.aborted) return result.kind === 'error' ? { kind: 'cancelled' } : doneOf(result)
@@ -238,7 +249,7 @@ export async function runCheckup(input: CheckupRunInput, deps: CheckupRunDeps): 
     return doneOf(result, compared, checkupId)
   } catch (err) {
     if (signal.aborted) {
-      if (!isCommitted || startedAt === undefined) return { kind: 'cancelled' }
+      if (isDutyChanged() || !isCommitted || startedAt === undefined) return { kind: 'cancelled' }
       // 核心提交之后、跑完之前被取消（全部体检提交后还有跨项目分析）：体检已经做完，照样刷新视图，不写最近一次结果；
       // 结果没拿到，说明码随之没有。刷新出错只记日志，不把做完的体检报成失败
       try {

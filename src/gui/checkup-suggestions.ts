@@ -13,6 +13,10 @@ import type { CheckupRunOutcome } from './checkup-run.ts'
 import { generateSuggestion, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
+import { checkupDuty, isLocatingByMembers, readCheckupDuties, pairOwner } from '../governance/dreams-gate.ts'
+import type { DreamsStore } from '../governance/dreams-records.ts'
+import { locateCopy } from '../tools/workspace-gate.ts'
+import { scopeOfLedger } from '../scope.ts'
 
 /** 自动体检一次最多给这么多条冲突生成建议（待测参数）；手动体检不设上限。 */
 export const AUTO_SUGGESTION_LIMIT = 10
@@ -20,7 +24,9 @@ export const AUTO_SUGGESTION_LIMIT = 10
 export const SUGGESTION_ATTEMPT_LIMIT = 2
 
 export interface CheckupSuggestionsDeps {
-  store: Pick<MemoryStore, 'get'>
+  store: Pick<MemoryStore, 'get' | 'locate'>
+  /** 段首读一次职责，段内开关切换留到下一段。 */
+  dreams?: Pick<DreamsStore, 'read'>
   decisions: Pick<PendingDecisionsStore, 'list' | 'get' | 'writeSuggestion'>
   /** 用量补记到这次体检的最近一次结果上。 */
   checkups: Pick<CheckupRecordStore, 'addUsage'>
@@ -113,12 +119,29 @@ export class CheckupSuggestions {
     if (outcome.notes.some(n => n.code === 'model-unavailable' || n.code === 'semantic-failed')) return
     const { deps } = this
     const read = (id: string) => deps.store.get(id, input.target.kind === 'workspace' ? { workspacePath: input.target.workspacePath } : {})
+    const duties = await readCheckupDuties(deps.dreams)
+    const useMembers = isLocatingByMembers(duties)
+    const readMember = async (id: string, workspace: string) => {
+      const scope = scopeOfLedger(workspace)
+      return scope === undefined ? undefined : locateCopy(deps.store, id, scope)
+    }
+    const reader = (entry: PendingDecision) => (id: string, i: number) => useMembers
+      ? entry.workspaces?.length === entry.memoryIds.length ? readMember(id, entry.workspaces[i]!) : Promise.resolve(undefined)
+      : read(id)
+    const write = (entry: PendingDecision, result: Parameters<typeof deps.decisions.writeSuggestion>[1], isAttempt = false) => isAborted() ? Promise.resolve(undefined) : deps.decisions.writeSuggestion(entry.id, result, read, {
+      ...(isAttempt ? { isAttempt: true } : {}),
+      ...(useMembers ? { members: entry.workspaces!, readMember } : {}),
+    })
+    const needing = async (entry: PendingDecision) => {
+      const need = await this.needing(entry, input, reader(entry), instructions)
+      return need?.shape === 'horizontal' && checkupDuty(duties, pairOwner(need.records)) === 'dreams' ? undefined : need
+    }
     // 这一段内每个作用域的指令文件只读一次
     const instructions = cacheInstructions(deps.instructions)
     const eligible: Array<{ entry: PendingDecision; need: Needing }> = []
     const lacking: Array<{ entry: PendingDecision; records: [MemoryRecord] }> = []
     for (const entry of await deps.decisions.list()) {
-      const need = await this.needing(entry, input, read, instructions)
+      const need = await needing(entry)
       if (need?.shape === 'vertical' && need.side === undefined) lacking.push({ entry, records: need.records })
       else if (need !== undefined) eligible.push({ entry, need })
     }
@@ -135,13 +158,13 @@ export class CheckupSuggestions {
       for (const { entry, need } of free.slice(limit)) {
         const failure = entry.suggestionFailure
         if (failure !== undefined && isBasisCurrent(entry, failure.basis, need.records)) continue
-        await deps.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, need.records), cause: { kind: 'quota-exhausted' }, at: deps.now() } }, read)
+        await write(entry, { failure: { basis: suggestionBasis(entry, need.records), cause: { kind: 'quota-exhausted' }, at: deps.now() } })
       }
       // 缺基线：同名额用完，记一笔原因（已有当前依据的失败原因照留）；别处已有当前建议时 writeSuggestion 不覆盖
       for (const { entry, records } of lacking) {
         const failure = entry.suggestionFailure
         if (failure !== undefined && isBasisCurrent(entry, failure.basis, records)) continue
-        await deps.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, records), cause: { kind: 'no-baseline' }, at: deps.now() } }, read)
+        await write(entry, { failure: { basis: suggestionBasis(entry, records), cause: { kind: 'no-baseline' }, at: deps.now() } })
       }
       if (mine.size > 0 || free.length > limit || lacking.length > 0) await deps.views.request(['pending'])
       const llm = abortable(input.llm, signal, (tokens) => { usage += tokens; isUsageReported = true })
@@ -149,7 +172,8 @@ export class CheckupSuggestions {
         if (isAborted()) break
         // 排队期间条目和记忆可能已经变了（被处理、被改、别处已生成）：重读后再判一次，免得白花一次调用
         const entry = await deps.decisions.get(listed.id)
-        const need = entry === undefined ? undefined : await this.needing(entry, input, read, instructions)
+        const hasSameMembers = !useMembers || JSON.stringify([entry?.memoryIds, entry?.workspaces]) === JSON.stringify([listed.memoryIds, listed.workspaces])
+        const need = entry === undefined || !hasSameMembers ? undefined : await needing(entry)
         const side = need?.shape === 'vertical' ? need.side : undefined
         if (entry !== undefined && need !== undefined && (need.shape === 'horizontal' || side !== undefined)) {
           const basis = suggestionBasis(entry, need.records, side)
@@ -168,7 +192,7 @@ export class CheckupSuggestions {
           const result = generated.ok
             ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now } }
             : { failure: { basis, cause: generated.cause, at: now } }
-          await deps.decisions.writeSuggestion(entry.id, result, read, { isAttempt: true })
+          await write(entry, result, true)
         }
         // 处理完的这条不再归这一段：之后别的段给它加的标记，收尾时不去动
         mine.delete(listed.id)
@@ -193,7 +217,7 @@ export class CheckupSuggestions {
    * 垂直冲突的当前依据还要是同一份指令文件（缺基线时只核对记忆那一半：视图同样只核对这一半）。
    */
   private async needing(
-    entry: PendingDecision, input: CheckupSuggestionsInput, read: (id: string) => Promise<MemoryRecord | undefined>, instructions: ReadInstructions,
+    entry: PendingDecision, input: CheckupSuggestionsInput, read: (id: string, index: number) => Promise<MemoryRecord | undefined>, instructions: ReadInstructions,
   ): Promise<Needing | undefined> {
     if (kindOf(entry) !== 'conflict') return undefined
     const isVertical = entry.baselineRef !== undefined && entry.memoryIds.length === 1

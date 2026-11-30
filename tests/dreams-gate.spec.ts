@@ -66,7 +66,7 @@ describe('四道门槛', () => {
   const ok: DreamsGateInput = {
     now: NOW,
     config: DREAMS_DEFAULTS,
-    record: { completed: { runId: 'r1', startedAt: NOW - 8 * DAY - 10, endedAt: NOW - 8 * DAY } },
+    record: { completed: { runId: 'r1', startedAt: NOW - 8 * DAY - 10, endedAt: NOW - 8 * DAY }, checkup: { runId: 'r1', at: NOW - 8 * DAY, succeededAt: NOW - 8 * DAY, closing: 'complete', coverage: { isReadComplete: true, baseline: 'none', total: 0, checkedNow: 0, never: 0, changed: 0, awaiting: 0, oldestCheckedAt: null, stopped: 'done' } } },
     changes: DREAMS_DEFAULTS.minChanges,
     usageRuns: [],
     isIdle: true,

@@ -7,7 +7,7 @@ import { scheduledScopes } from '../governance/scope-health.ts'
 import { isIdle, type ActivityView } from '../governance/session-activity.ts'
 
 /**
- * 记忆梦境的调度：什么时候查门槛、查哪些范围、一次只跑一个。不自己定时：接在自动体检每一轮检查之后查一遍，
+ * 记忆梦境的调度：什么时候查门槛、查哪些范围、一次只跑一个。自带首拍和周期定时，
  * 本进程里有工作目录从有会话在跑变成没有时，过了空闲时间再查一遍。
  *
  * 一轮检查按成本从低到高取数据：侧表里的时间、重试、用量先判一遍，过了才读这个范围的记忆数变化，再过了才读活动表判空闲；
@@ -15,6 +15,10 @@ import { isIdle, type ActivityView } from '../governance/session-activity.ts'
  */
 
 const MINUTE_MS = 60_000
+/** 启动后先等三分钟，之后每十分钟检查，避免与首轮对话争用资源。 */
+export const DREAMS_FIRST_CHECK_MS = 3 * MINUTE_MS
+/** 周期与自动体检独立，暂按十分钟检查一次门槛。 */
+export const DREAMS_CHECK_INTERVAL_MS = 10 * MINUTE_MS
 
 export interface DreamsSchedulerDeps {
   /** 一次运行的依赖；config、isGovernanceEnabled、dreams、store、now 调度也用。 */
@@ -39,6 +43,8 @@ export class DreamsScheduler {
   private isRerunRequested = false
   private controller: AbortController | undefined
   private isDisposed = false
+  private isStarted = false
+  private cancelPeriodicCheck: (() => void) | undefined
 
   constructor(deps: DreamsSchedulerDeps) {
     this.deps = deps
@@ -47,6 +53,16 @@ export class DreamsScheduler {
 
   /** 订阅本进程转安静的通知：过了空闲时间再查一遍（期间又转安静就重新计时）。 */
   start(): void {
+    if (this.isStarted || this.isDisposed) return
+    this.isStarted = true
+    const schedule = (delayMs: number) => {
+      this.cancelPeriodicCheck = this.deps.timeout(() => {
+        if (this.isDisposed) return
+        void this.recheck()
+        schedule(DREAMS_CHECK_INTERVAL_MS)
+      }, delayMs)
+    }
+    schedule(DREAMS_FIRST_CHECK_MS)
     this.stops.push(this.deps.board.onQuiet(() => {
       if (this.isDisposed || !this.deps.run.isGovernanceEnabled()) return
       this.cancelQuietCheck?.()
@@ -58,7 +74,7 @@ export class DreamsScheduler {
     }))
   }
 
-  /** 查一轮（自动体检每一轮之后、开关或配置改了时也调它）。正在查或正在跑时不另起：等这一轮做完再查一遍。 */
+  /** 查一轮（定时、开关或配置改了时调它）。正在查或正在跑时不另起：等这一轮做完再查一遍。 */
   recheck(): Promise<void> {
     if (this.isDisposed) return Promise.resolve()
     if (this.running !== undefined) {
@@ -108,6 +124,8 @@ export class DreamsScheduler {
     this.isDisposed = true
     for (const stop of this.stops.splice(0)) stop()
     this.cancelQuietCheck?.()
+    this.cancelPeriodicCheck?.()
+    this.cancelPeriodicCheck = undefined
     this.cancelQuietCheck = undefined
     this.controller?.abort(new DOMException('plugin unloaded', 'AbortError'))
     await this.whenIdle()

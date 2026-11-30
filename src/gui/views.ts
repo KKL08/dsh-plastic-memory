@@ -24,6 +24,8 @@ import {
 } from './contract.ts'
 import { isInScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
+import { dreamsScopeStatus, isLocatingByMembers, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import type { DreamsState } from '../governance/dreams-records.ts'
 
 /**
  * 视图生成（纯函数）：预读数据 + 账本 → 界面要读的视图 JSON（契约见 contract.ts）。不读存储、不写盘。
@@ -197,18 +199,24 @@ export function buildPendingView(input: ViewInput): PendingView {
       continue
     }
     else if (e.baselineRef !== undefined) {
+      const copies = conflictCopies(input, e)
+      const memory = copies[0]
       items.push({
-        kind: 'conflict-vertical', level: PENDING_LEVEL_OF_KIND['conflict-vertical'], ...base, summary: e.summary, memory: cardOf(e.memoryIds[0], data), baselineRef: e.baselineRef,
-        ...suggestionState(e, data),
+        kind: 'conflict-vertical', level: PENDING_LEVEL_OF_KIND['conflict-vertical'], ...base, summary: e.summary, memory: memory === undefined ? null : card(memory.record, data, memory.filePath), baselineRef: e.baselineRef,
+        ...suggestionState(e, copies.map(c => c?.record)),
         ...(input.generatingSuggestions?.has(e.id) === true ? { isGeneratingSuggestion: true as const } : {}),
+        ...unlocatedMark(input, copies),
       })
     } else {
-      const preferred = e.memoryIds.slice(0, 2).map(id => data.byId.get(id)).filter(r => r !== undefined).sort(byConfidenceThenConfirmed)[0]
+      const copies = conflictCopies(input, e)
+      const cards = copies.map(c => c === undefined ? null : card(c.record, data, c.filePath))
+      const preferred = copies.map(c => c?.record).filter(r => r !== undefined).sort(byConfidenceThenConfirmed)[0]
       items.push({
-        kind: 'conflict-horizontal', level: PENDING_LEVEL_OF_KIND['conflict-horizontal'], ...base, summary: e.summary, left: cardOf(e.memoryIds[0], data), right: cardOf(e.memoryIds[1], data),
+        kind: 'conflict-horizontal', level: PENDING_LEVEL_OF_KIND['conflict-horizontal'], ...base, summary: e.summary, left: cards[0] ?? null, right: cards[1] ?? null,
         ...(preferred !== undefined ? { preferredId: preferred.id } : {}),
-        ...suggestionState(e, data),
+        ...suggestionState(e, copies.map(c => c?.record)),
         ...(input.generatingSuggestions?.has(e.id) === true ? { isGeneratingSuggestion: true as const } : {}),
+        ...unlocatedMark(input, copies),
         ...(e.sourceCheck !== undefined ? { sourceCheck: e.sourceCheck } : {}),
       })
     }
@@ -244,14 +252,41 @@ export function buildPendingView(input: ViewInput): PendingView {
   return { version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)) }
 }
 
+/** 这次预读时有范围开着梦境：冲突成员按账本的「作用域 + id」认副本（与建议生成、手动补建议同一个判定）。 */
+function isByMembers(input: ViewInput): boolean {
+  return input.data.dreamsState !== undefined && isLocatingByMembers(input.data.dreamsState)
+}
+
+/**
+ * 冲突各成员在卡片上用的那一份。按成员认时取账本记下的作用域里那份，认不出为 undefined；
+ * 否则按 id 取预读留下的那份（同 id 只留一份，可能是别的作用域的副本）。
+ */
+function conflictCopies(input: ViewInput, entry: PendingDecision): Array<{ record: MemoryRecord; filePath: string | undefined } | undefined> {
+  if (!isByMembers(input)) {
+    return entry.memoryIds.map(id => {
+      const r = input.data.byId.get(id)
+      return r === undefined ? undefined : { record: r, filePath: input.data.filePaths.get(id) }
+    })
+  }
+  return entry.memoryIds.map((id, i) => {
+    const label = entry.workspaces?.length === entry.memoryIds.length ? entry.workspaces[i] : undefined
+    const at = label === undefined ? undefined : scopeOfLedger(label)
+    return at === undefined ? undefined : memberCopyIn(input, id, at)
+  })
+}
+
+/** 按成员认时有一方认不出：标出来让界面提示重新体检。按 id 认时缺一方是悬空引用，照旧显示为 null、不标。 */
+function unlocatedMark(input: ViewInput, copies: ReturnType<typeof conflictCopies>): { isMemberUnlocated?: true } {
+  return isByMembers(input) && copies.some(c => c === undefined) ? { isMemberUnlocated: true } : {}
+}
+
 /**
  * 冲突项的处理建议（账本存盘形状映射到契约）：条目未决（调用方只传未决条目）、冲突指纹和每条记忆此刻的完整内容指纹都和建议的依据一致，
  * 才给 suggestion；否则给没有建议的原因：任一条含高危密钥、最近一次模型判断不了、自动体检名额用完、垂直冲突缺基线或生成失败（依据同样要对得上）、还没生成。
  * 一方定位不到时两个都不给。垂直冲突只核对记忆那一半（重写视图时不读指令文件），建议带上基线所属的项目，基线那一半采纳时核对。
  * 改写稿按卡片口径遮高危密钥（存盘的稿保证没有高危，这里兜底）。
  */
-function suggestionState(e: PendingDecision, data: ScopePreread): Pick<Extract<PendingItem, { kind: 'conflict-horizontal' }>, 'suggestion' | 'noSuggestion'> {
-  const records = e.memoryIds.map(id => data.byId.get(id))
+function suggestionState(e: PendingDecision, records: ReadonlyArray<MemoryRecord | undefined>): Pick<Extract<PendingItem, { kind: 'conflict-horizontal' }>, 'suggestion' | 'noSuggestion'> {
   if (records.some(r => r?.status !== 'active')) return {}
   const { suggestion, suggestionFailure } = e
   if (suggestion !== undefined && isBasisCurrent(e, suggestion.basis, records)) {
@@ -424,6 +459,7 @@ export function buildHealthView(input: ViewInput): HealthView {
       const r = scoreScope({ registry: input.registry }, input.data, scope, input.now)
       return {
         layer: scope,
+        ...(r.checkupDuty === undefined ? {} : { checkupDuty: r.checkupDuty, dreamsCoverage: r.dreamsCoverage }),
         totalMemories: r.records.length,
         score: r.health.gate.secret ? null : Math.round(r.health.score * 100) / 100,
         tier: r.health.tier,
@@ -455,6 +491,8 @@ function deductionsOf(health: ReturnType<typeof scoreScope>['health']): HealthVi
  * isInProgress 给出它此刻有没有体检认领着，record 给出它在体检记录表里的那条（没有为 undefined）；allRecord 是键 all 的那条。
  */
 export function buildCheckupView(input: {
+  dreamsState?: DreamsState
+  dreamsConfig?: DreamsConfig
   now: number
   governanceEnabled: boolean
   settings: ReadonlyMap<string, AutoCheckupFrequency>
@@ -484,6 +522,7 @@ export function buildCheckupView(input: {
       // 不可体检的（项目记忆删光了）不会自动跑：不到期，旧的失败和「模型用不了」不写，免得界面说「稍后再试」
       const { failure, modelUnavailable } = isCheckable ? record ?? {} : {}
       return {
+        ...(input.dreamsState === undefined ? {} : dreamsScopeStatus(input.dreamsState, scope, input.dreamsConfig ?? DREAMS_DEFAULTS, input.now)),
         scope, isCheckable, frequency, isOwn, lastCheckupAt,
         ...isCheckable ? autoCheckupDue(frequency, lastCheckupAt, input.now, record?.continueAt) : { nextCheckupAt: null, isDue: false },
         isInProgress: input.isInProgress(scope),

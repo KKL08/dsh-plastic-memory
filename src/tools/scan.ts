@@ -40,8 +40,12 @@ import { createFindingSourceCheck, type FindingSourceDeps } from './finding-sour
 import { findPremiseChanges, premiseChangeFingerprint } from '../governance/premise-check.ts'
 import { premiseDigest } from '../links.ts'
 import { injectionText } from '../index-line.ts'
+import { readCheckupDuties, dreamsScopeStatus, dreamsCoverageText, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import type { DreamsStore } from '../governance/dreams-records.ts'
 
 export interface ScanToolDeps {
+  dreams?: Pick<DreamsStore, 'read'>
+  dreamsConfig?: () => DreamsConfig
   store: MemoryStore
   registry: TypeRegistry
   decisions: PendingDecisionsStore
@@ -496,12 +500,14 @@ async function recordConflicts(
     // 依据对不上就丢掉这条旧发现、账本不动，留给下一次扫描按新内容查；否则按旧指纹挂账会把有效裁决当成过时的作废、重新挂出
     const recheck = f.type === 'premise-changed'
       ? async () => {
+        if (shouldStop()) throw stopped()
         const [decision, premise] = await Promise.all(f.memoryIds.map(readCopy))
         if (decision?.status !== 'active' || premise?.status !== 'active') return false
         const still = findPremiseChanges([decision], (owner, id) => (id === premise.id && isReachableFrom(owner)(premise) ? premise : undefined))
         return still.length > 0 && premiseDigest(premise) === premiseDigest(members[1]!)
       }
       : async () => {
+        if (shouldStop()) throw stopped()
         const current = await Promise.all(f.memoryIds.map(readCopy))
         if (!current.every(r => r?.status === 'active') || !isDeepStrictEqual(memberScanFingerprints(current as MemoryRecord[]), scanned)) return false
         // 垂直冲突的另一方是指令文件：指令文件改过，旧发现的指纹同样对不上
@@ -561,6 +567,7 @@ async function syncPromoteCandidates(
   workspaces: readonly string[],
   now: number,
   log: MemoryLogger,
+  shouldStop: () => boolean,
 ): Promise<void> {
   for (const ws of workspaces) {
     try {
@@ -575,8 +582,10 @@ async function syncPromoteCandidates(
         if (r.status === 'active' && r.scope === 'workspace' && r.workspacePath === ws && !own.has(r.id)) own.set(r.id, r)
       }
       const candidates = [...own.values()].filter(r => r.globalCandidate).map(r => ({ id: r.id, summary: r.summary, fingerprint: candidateFingerprint(r) }))
+      if (shouldStop()) throw stopped()
       await deps.decisions.syncPromoteCandidates(ws, candidates, new Set(own.keys()), now, id => deps.store.get(id, { workspacePath: ws }))
     } catch (err) {
+      if (err instanceof ScanStopped) throw err
       log.warn(`[plastic-memory] 同步 ${ws} 的提升候选失败，下次体检再补`, err)
     }
   }
@@ -639,7 +648,7 @@ export async function executeScan(args: ScanArgs, deps: ScanToolDeps, exec: Tool
   const target: ScanInput['target'] = isCheckup
     ? { kind: 'checkup', ...(args.scopes !== undefined && args.scopes.length > 0 ? { workspaces: args.scopes } : {}) }
     : { kind: 'scope', scope: wsPath !== undefined ? { kind: 'workspace', workspacePath: wsPath } : { kind: 'global' } }
-  return runScan({
+  const result = await runScan({
     target,
     ...(args.layers !== undefined ? { layers: args.layers } : {}),
     llm,
@@ -647,6 +656,19 @@ export async function executeScan(args: ScanArgs, deps: ScanToolDeps, exec: Tool
     ...(exec?.signal !== undefined ? { signal: exec.signal } : {}),
     startedAt,
   }, deps, run)
+  if (result.kind === 'error' || deps.dreams === undefined) return result
+  const state = await readCheckupDuties(deps.dreams)
+  // 说明按这次实际查到的范围算：项目的可见集合含全局，全库体检是全局加各项目
+  const scopes: Scope[] = target.kind === 'scope'
+    ? target.scope.kind === 'workspace' ? [{ kind: 'global' }, target.scope] : [target.scope]
+    : [{ kind: 'global' as const }, ...(target.workspaces ?? checkupScanWorkspaces(await deps.store.listWorkspaceDirs())).map(workspacePath => ({ kind: 'workspace' as const, workspacePath }))]
+  const explanations = scopes.flatMap(scope => {
+    const status = dreamsScopeStatus(state, scope, deps.dreamsConfig?.() ?? DREAMS_DEFAULTS, startedAt)
+    if (status === undefined) return []
+    if (status.checkupDuty === 'unknown') return [`${scopeKey(scope)}：梦境设置读不全，照常完整检查`]
+    return [`${scopeKey(scope)}：开了记忆梦境：记忆之间的矛盾由记忆梦境处理，这里不生成处理建议；${dreamsCoverageText(status.dreamsCoverage)}`]
+  })
+  return { ...result, message: [result.message, ...explanations].join('\n') }
 }
 
 /**
@@ -683,7 +705,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     try {
       await fn()
     } catch (err) {
-      if (isAbort(err, signal)) throw err
+      if (err instanceof ScanStopped || isAbort(err, signal)) throw err
       log.warn(`[plastic-memory] 体检已提交，${what}失败，下次体检再补`, err)
     }
   }
@@ -915,7 +937,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       ledger = { ...ledger, findings: publishedFindings([ledger.findings], carried.filter(isConflictOpen(pendingFindings))) }
     } catch (err) {
       // 取消不是存储出错：往上抛，按提交前取消收
-      if (isAbort(err, signal)) throw err
+      if (err instanceof ScanStopped || isAbort(err, signal)) throw err
       // 原话进体检记录和视图：先遮掉疑似密钥
       storageFailure = { kind: 'error', message: maskDiagnostic(err instanceof Error ? err.message : String(err)) }
       log.warn(`[plastic-memory] 体检记不下 ${scopeKey(scope)} 的结果（挂账或写视图出错），这一轮按没做成算`, err)
@@ -939,14 +961,18 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   }
   const isSettledFully = (round: SemanticRound) => isPublished(round) && isFullyCovered(results.get(round.round)!.coverage)
   for (const round of rounds) {
+    if (shouldStop()) throw stopped()
     if (round.history === undefined || !isSettledFully(round) || !commits.get(round.round)!.isDbWritten) continue
     resultsDb?.prune(round.round, new Set(round.batches.map(b => b.key)), round.recheckBefore, now)
   }
+  if (shouldStop()) throw stopped()
   const globalRound = roundByKey.get(GLOBAL_SCOPE_KEY)
   if (globalRound !== undefined && isSettledFully(globalRound)) {
     await afterCommit('清理全局记忆的遗留垂直条目', () => deps.decisions.dropStaleGlobalVertical(globalRound.baseline, id => data.byId.get(id)))
   }
-  await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log))
+  if (shouldStop()) throw stopped()
+  await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
+  if (shouldStop()) throw stopped()
   if (deps.isRelatedRecheckEnabled?.() === false) {
     await afterCommit('清理沿关联发的复查信号', () => dropRelatedRechecks(deps.decisions))
   }
@@ -955,6 +981,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     // 约下次接着查只给界面手动体检、自动体检（它们按约的时间排自动体检）；memory_scan 不约
     const isScheduling = run.by === 'manual' || run.by === 'auto'
     for (const { scope, closing, coverage } of results.values()) {
+      if (shouldStop()) throw stopped()
       // 有没命中的批但一批都没轮到：完成记录不写（上次的留着），约一天后接着查，免得自动体检每轮都来
       if (closing === 'not-reached' && isScheduling) await afterCommit('写体检记录', () => checkups.recordContinue(scope, now + CONTINUE_AFTER_MS, now))
       if (!isCompletionRow(closing)) continue

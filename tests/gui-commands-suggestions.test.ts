@@ -3,6 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { suggestionBasis } from '../src/governance/decisions.ts'
+import { DreamsStore } from '../src/governance/dreams-records.ts'
+import { SidecarStore } from '../src/storage/sidecar.ts'
+import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { editFingerprint } from '../src/governance/snapshots.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { SUGGESTION_ATTEMPT_LIMIT } from '../src/gui/checkup-suggestions.ts'
@@ -388,4 +391,24 @@ describe('suggest（补上建议）', () => {
       expect(asked).toEqual([])
     })
   })
+})
+
+it('有范围开着梦境时手动补建议按账本副本读取，身份缺失的旧条目要求重新体检', async () => {
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  await dreams.setEnabled({ kind: 'global' }, true)
+  const prompts: string[] = []
+  const e = env({ dreams, llm: { complete: async input => { prompts.push(input.user); return JSON.stringify({ action: 'keep-a', reason: '以甲为准' }) } } })
+  const legacy = await seedPair(e)
+  // 会话所在项目里有同 id 的另一份：按 id 加会话定位会取到它
+  await e.store.create(record({ id: 'mem_a', scope: 'workspace', workspacePath: SESSION_WS, content: '不属于账本的项目副本' }))
+  const { workspaces: _none, ...withoutMembers } = legacy
+  await e.sidecar.pending.put(legacy.id, { ...withoutMembers, workspaces: ['global', 'global'] })
+  ok(await e.run({ cmd: 'suggest', decisionId: legacy.id }))
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).not.toContain('不属于账本的项目副本')
+  const { workspaces: _workspaces, suggestion: _suggestion, ...old } = (await e.decisions.get(legacy.id))!
+  await e.sidecar.pending.put(legacy.id, old)
+  expect(err(await e.run({ cmd: 'suggest', decisionId: legacy.id })).detail).toContain('重新体检')
+  expect(prompts).toHaveLength(1)
 })

@@ -19,6 +19,8 @@ import type { DirectoryNote } from '../storage/table.ts'
 import { prereadScopes, listingNotes, checkupWorkspaces, checkupScanWorkspaces, isScopeUnread, renderDirectoryNotes } from './scope-preread.ts'
 import { decisionWorkspaces, decisionWorkspacesNote } from './workspace-gate.ts'
 import { ledgerLabel, type Scope } from '../scope.ts'
+import type { DreamsStore } from '../governance/dreams-records.ts'
+import { dreamsCoverageText, type DreamsConfig, type DreamsCoverage } from '../governance/dreams-gate.ts'
 
 const DAY = 86_400_000
 
@@ -26,6 +28,8 @@ const DAY = 86_400_000
 export { TIER_LABEL }
 
 export interface HealthToolDeps {
+  dreams?: Pick<DreamsStore, 'read'>
+  dreamsConfig?: () => DreamsConfig
   store: MemoryStore
   registry: TypeRegistry
   decisions: PendingDecisionsStore
@@ -49,6 +53,8 @@ export interface HealthArgs {
 }
 
 export interface SingleHealthResult {
+  checkupDuty?: 'full' | 'dreams' | 'unknown'
+  dreamsCoverage?: DreamsCoverage
   kind: 'single'
   layer: 'workspace' | 'global'
   workspacePath?: string
@@ -304,6 +310,10 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
     recommendation = `global 层检出 ${globalSecretAlert} 条疑似密钥泄漏（不计本项目分数），建议立即确认并用 memory_forget 删除、轮换凭证`
   } else {
     const actions: string[] = []
+    if (scored.dreamsCoverage !== undefined && scored.dreamsCoverage !== 'ok') {
+      actions.push(dreamsCoverageText(scored.dreamsCoverage))
+      recommendationKinds.push('checkup-incomplete')
+    }
     if (overdue.length > 0) recommendationKinds.push('pending-overdue')
     if (overdue.length > 0) actions.push(`${overdue.length} 条冲突挂起超 ${th.pendingOverdueDays} 天，建议用 memory_confirm 裁决`)
     if (overflow !== null) recommendationKinds.push('budget-overflow')
@@ -313,7 +323,7 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
     if (cachedAt === null && !isOwnless) actions.push('尚未做过语义扫描，建议首次运行 memory_scan')
     else if (isSemanticStale) actions.push(`语义扫描已是 ${Math.floor((now - cachedAt) / DAY)} 天前，建议重新运行 memory_scan`)
     const incomplete = scored.coverage !== undefined ? coverageAdvice(scored.coverage) : undefined
-    if (incomplete !== undefined) recommendationKinds.push('checkup-incomplete')
+    if (incomplete !== undefined && !recommendationKinds.includes('checkup-incomplete')) recommendationKinds.push('checkup-incomplete')
     if (incomplete !== undefined) actions.push(incomplete)
     if (health.freshness.staleCount > 0) recommendationKinds.push('freshness-stale')
     if (health.freshness.staleCount > 0) actions.push(`${health.freshness.staleCount} 条记忆超过衰退期，建议用 memory_confirm 确认或更新`)
@@ -341,6 +351,7 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
 
   return {
     kind: 'single',
+    ...(scored.checkupDuty === undefined ? {} : { checkupDuty: scored.checkupDuty, dreamsCoverage: scored.dreamsCoverage }),
     layer: scope.kind,
     ...(scope.kind === 'workspace' ? { workspacePath: scope.workspacePath } : {}),
     score: Math.round(health.score * 100) / 100,

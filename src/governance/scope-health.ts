@@ -12,6 +12,8 @@ import type { CheckupRecord } from '../storage/schema.ts'
 import { lastCheckupAt } from './checkup-records.ts'
 import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
 import { scopeCacheKey, type Scope } from '../scope.ts'
+import { dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from './dreams-gate.ts'
+import type { DreamsState } from './dreams-records.ts'
 
 /** 健康档位的用户面标签（scan 体检行与 health message 共用一份，枚举值仍是 green/amber/red）。 */
 export const TIER_LABEL = { green: '绿色', amber: '黄色', red: '红色' } as const
@@ -69,6 +71,9 @@ export interface ScopeHealthDeps {
  * 账本表、缓存表——两个工具用同一份预读函数，对同一作用域永远同分。
  */
 export interface ScopePreread {
+  /** 梦境状态只读一次，所有范围共用本次快照。 */
+  dreamsState?: DreamsState
+  dreamsConfig?: DreamsConfig
   /** 预读各作用域的全部状态（active / superseded / deleted，含 .archive/）记录，加上按 id 定位到的作用域外引用，按 id 索引：
    *  orphan 检测要分辨取代链引用，缓存过滤要核对跨作用域的记录是否存活。 */
   byId: ReadonlyMap<string, MemoryRecord>
@@ -93,6 +98,8 @@ export interface ScopePreread {
 }
 
 export interface ScopeHealthResult {
+  checkupDuty?: NonNullable<ReturnType<typeof dreamsScopeStatus>>['checkupDuty']
+  dreamsCoverage?: NonNullable<ReturnType<typeof dreamsScopeStatus>>['dreamsCoverage']
   scope: Scope
   records: MemoryRecord[]
   health: HealthScore
@@ -170,6 +177,7 @@ export function scoreScope(deps: ScopeHealthDeps, data: ScopePreread, scope: Sco
   const coverage = latestCoverage(data.checkups.get(checkupKey(scope)))
   return {
     scope, records, health,
+    ...(data.dreamsState === undefined ? {} : dreamsScopeStatus(data.dreamsState, scope, data.dreamsConfig ?? DREAMS_DEFAULTS, now)),
     lastCheckupAt: lastCheckupAt(data.checkups.get(checkupKey(scope)), cached),
     ...(coverage !== undefined ? { coverage } : {}),
     ruleFindings, semanticFindings,
@@ -282,6 +290,8 @@ export function coverageAdvice(c: CheckupCoverage): string | undefined {
 
 /** 体检行里 scan 与 health 共有的字段。scan 另加 issues；health 另加上次体检、promoteCandidates。 */
 export function checkupRowBase(result: ScopeHealthResult): {
+  checkupDuty?: ScopeHealthResult['checkupDuty']
+  dreamsCoverage?: ScopeHealthResult['dreamsCoverage']
   layer: 'workspace' | 'global'
   workspacePath?: string
   totalMemories: number
@@ -297,6 +307,7 @@ export function checkupRowBase(result: ScopeHealthResult): {
   return {
     ...(result.coverage !== undefined ? { coverage: result.coverage } : {}),
     layer: result.scope.kind,
+    ...(result.checkupDuty === undefined ? {} : { checkupDuty: result.checkupDuty, dreamsCoverage: result.dreamsCoverage }),
     ...(result.scope.kind === 'workspace' ? { workspacePath: result.scope.workspacePath } : {}),
     totalMemories: result.records.length,
     score: Math.round(result.health.score * 100) / 100,

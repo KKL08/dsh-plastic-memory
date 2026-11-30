@@ -95,7 +95,17 @@ export type ModelSelectionRow = z.infer<typeof modelSelectionRowSchema>
  * - runs：只在 `usage` 那条上，一次运行一行、逐次累加，只留最近七天的。
  */
 const dreamsStepSchema = z.object({ name: z.string(), state: z.string() })
+/** 体检步骤的收尾；保留最近成功时间，后续失败不把它抹掉。closing 开放读取以兼容其他版本。 */
+export const dreamsCheckupSchema = z.object({
+  runId: z.string(), at: z.number(), closing: z.string(),
+  coverage: checkupCoverageSchema.optional(),
+  succeededAt: z.number().optional(),
+})
+/** 梦境体检步骤独立于整次运行的记录。 */
+export type DreamsCheckup = z.infer<typeof dreamsCheckupSchema>
+
 export const dreamsRecordSchema = z.object({
+  checkup: dreamsCheckupSchema.optional(),
   id: z.string(),
   enabled: z.boolean().optional(),
   completed: z.object({ runId: z.string(), startedAt: z.number(), endedAt: z.number() }).optional(),

@@ -1,6 +1,7 @@
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +11,9 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
+import { DreamsStore } from '../src/governance/dreams-records.ts'
+import { CheckupCache } from '../src/storage/checkup-cache.ts'
+import { CHECKUP_CACHE_FILE } from '../src/storage/paths.ts'
 import { AutoCheckupSettingStore } from '../src/governance/auto-checkups.ts'
 import { hostSemanticLlm, type HostModelRoute } from '../src/governance/host-llm.ts'
 import { ModelSelectionStore, createBackgroundLlmResolver } from '../src/governance/background-llm.ts'
@@ -178,6 +182,8 @@ function env(opts: {
   log?: MemoryLogger
   /** 包一层宿主默认模型的取法（模拟宿主那边出错）。 */
   wrapDefaultLlm?: (real: () => SemanticLlm | null) => () => SemanticLlm | null
+  /** 体检结果库（批缓存）；缺省不接。 */
+  checkupCache?: CheckupCache
 } = {}) {
   const clock = { now: NOW }
   // 侧表也用这个时钟：认领的时间和是否残留按它算
@@ -204,8 +210,10 @@ function env(opts: {
   const suggestions = opts.suggestions === undefined ? undefined : new CheckupSuggestions({
     store, instructions, decisions: opts.suggestions.decisions?.(decisions) ?? decisions, checkups, views: writer, now: () => clock.now, log: { info() {}, warn() {}, error() {} },
   })
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
   const scheduler = new AutoCheckupScheduler({
-    scan: { store, registry, decisions, cache, ignores, instructions },
+    dreams,
+    scan: { store, registry, decisions, cache, ignores, instructions, ...(opts.checkupCache !== undefined ? { checkupCache: opts.checkupCache } : {}) },
     checkups,
     views: writer,
     status: opts.wrapStatus?.(() => collectCheckupView(source)) ?? (() => collectCheckupView(source)),
@@ -229,7 +237,7 @@ function env(opts: {
   /** 推进时间并等这次检查（含它跑的体检）做完。 */
   const advance = async (ms: number) => { timers.advance(ms); await scheduler.whenIdle() }
   const lastResultOf = async (key: string) => (await checkups.list()).find(r => r.id === key)?.lastResult
-  return { clock, store, decisions, checkups, autoCheckups, selections, cache, llm, governance, route, timers, scheduler, set, completed, readView, advance, sidecar, lastResultOf }
+  return { dreams, clock, store, decisions, checkups, autoCheckups, selections, cache, llm, governance, route, timers, scheduler, set, completed, readView, advance, sidecar, lastResultOf }
 }
 
 const ws = (path: string) => ({ kind: 'workspace' as const, workspacePath: path })
@@ -1319,4 +1327,137 @@ describe('自动体检调度：体检状态与视图核对', () => {
     const [rec] = await e.checkups.list()
     expect([rec?.failure?.count, rec?.completed]).toEqual([1, undefined])
   })
+})
+
+
+describe('梦境职责过滤', () => {
+  it('开梦境的范围不取模型不认领且三个失败字段不变', async () => {
+    let resolutions = 0
+    const e = env({ wrapDefaultLlm: real => () => { resolutions++; return real() } })
+    await e.store.create(record())
+    await e.set({ kind: 'global' }, 1)
+    await e.dreams.setEnabled({ kind: 'global' }, true)
+    const before = await e.checkups.list()
+    await e.scheduler.recheck()
+    expect(resolutions).toBe(0)
+    expect(await e.checkups.list()).toEqual(before)
+    expect(await e.checkups.isInProgress({ kind: 'global' })).toBe(false)
+  })
+
+  it('前一个范围无模型时批量补记排除梦境范围', async () => {
+    const e = env({ defaultModel: undefined })
+    await e.store.create(record())
+    await e.store.create(record({ scope: 'workspace', workspacePath: OTHER_A }))
+    await e.set({ kind: 'all' }, 1)
+    await e.dreams.setEnabled(ws(OTHER_A), true)
+    await e.scheduler.recheck()
+    expect((await e.checkups.list()).find(r => r.id === OTHER_A)).toBeUndefined()
+    expect((await e.checkups.list()).find(r => r.id === 'global')?.modelUnavailable).toBeDefined()
+  })
+
+  it('取模型时切换梦境后异常收尾不补失败', async () => {
+    // 过了逐范围的职责重读、开始取模型之后才打开梦境：取模型抛错，异常收尾写入前重读职责
+    const e = env({ wrapDefaultLlm: () => () => {
+      mkdirSync(join(root, '.state', 'dreams'), { recursive: true })
+      writeFileSync(join(root, '.state', 'dreams', `${createHash('sha1').update('global').digest('hex')}.json`), JSON.stringify({ id: 'global', enabled: true }))
+      throw new Error('模型读取失败')
+    } })
+    await e.store.create(record())
+    await e.set({ kind: 'global' }, 1)
+    await e.scheduler.recheck()
+    expect((await e.dreams.read()).settings.get('global')).toBe(true)
+    expect(await e.checkups.list()).toEqual([])
+  })
+
+  it('开着梦境的范围整轮不跑，关掉梦境后恢复完整体检', async () => {
+    const e = env()
+    await e.store.create(record())
+    await e.set({ kind: 'global' }, 1)
+    await e.dreams.setEnabled({ kind: 'global' }, true)
+    await e.scheduler.recheck()
+    expect(await e.checkups.list()).toEqual([])
+    await e.dreams.setEnabled({ kind: 'global' }, false)
+    await e.scheduler.recheck()
+    expect((await e.checkups.list())[0]?.completed?.coverage).toMatchObject({ isReadComplete: true, never: 0, changed: 0, awaiting: 0 })
+  })
+})
+
+
+it('运行中切换梦境在十秒检查点取消且不写完成和最近结果', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const llm = fakeHostLlm({ gate: () => gate })
+  const e = env({ llm })
+  await e.store.create(record())
+  await e.set({ kind: 'global' }, 1)
+  const run = e.scheduler.recheck()
+  await llm.nthStarted(1)
+  await e.dreams.setEnabled({ kind: 'global' }, true)
+  e.timers.advance(10_000)
+  await vi.waitFor(() => expect(llm.requests[0]?.signal?.aborted).toBe(true))
+  release()
+  await run
+  expect(await e.checkups.list()).toEqual([])
+  expect(await e.cache.list()).toEqual([])
+})
+
+
+it('坏开关让自动体检整轮只记日志不写任何记录', async () => {
+  let warnings = 0
+  const e = env({ log: { info() {}, error() {}, warn() { warnings++ } } })
+  await e.store.create(record())
+  await e.set({ kind: 'global' }, 1)
+  await e.dreams.setEnabled({ kind: 'global' }, true)
+  await writeFile(join(root, '.state', 'dreams', `${createHash('sha1').update('global').digest('hex')}.json`), JSON.stringify({ id: 'global', enabled: '坏值' }))
+  await e.scheduler.recheck()
+  expect(e.llm.requests).toEqual([])
+  expect(await e.checkups.list()).toEqual([])
+  expect(warnings).toBe(1)
+})
+
+it('批量补记每个范围写前重读职责', async () => {
+  const e = env({ defaultModel: undefined })
+  await e.store.create(record())
+  await e.store.create(record({ scope: 'workspace', workspacePath: OTHER_A }))
+  await e.set({ kind: 'all' }, 1)
+  const write = e.checkups.recordRoundModelUnavailable.bind(e.checkups)
+  e.checkups.recordRoundModelUnavailable = async (...args) => {
+    await write(...args)
+    await e.dreams.setEnabled(ws(OTHER_A), true)
+  }
+  await e.scheduler.recheck()
+  expect((await e.checkups.list()).map(r => r.id)).toEqual(['global'])
+})
+
+it('自动体检被梦境接管取消后，已写的批缓存和已挂的账保留，不写完成记录和最近一次结果', async () => {
+  const checkupCache = new CheckupCache({ path: join(root, CHECKUP_CACHE_FILE), log: { info() {}, warn() {}, error() {} } })
+  try {
+    const conflict = (ids: string[]) => ({ type: 'conflict', memoryIds: ids, summary: '说法矛盾', suggestedAction: '裁决' })
+    const llm = fakeHostLlm({ findings: () => [conflict(['mem_a', 'mem_b']), conflict(['mem_c', 'mem_d'])] })
+    const e = env({ llm, checkupCache })
+    for (const id of ['mem_a', 'mem_b', 'mem_c', 'mem_d']) await e.store.create(record({ id, content: `${id} 的内容` }))
+    await e.set({ kind: 'global' }, 1)
+    // 挂完第一条账之后打开梦境，等到十秒的职责检查把这次体检叫停，再放第二条挂账继续
+    const upsert = e.decisions.upsert.bind(e.decisions)
+    let upserts = 0
+    e.decisions.upsert = async (...args) => {
+      const result = await upsert(...args)
+      if (++upserts === 1) {
+        await e.dreams.setEnabled({ kind: 'global' }, true)
+        e.timers.advance(10_000)
+        await vi.waitFor(() => expect(llm.requests[0]?.signal?.aborted).toBe(true))
+      }
+      return result
+    }
+    await e.scheduler.recheck()
+    expect(upserts).toBe(1)
+    expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([['mem_a', 'mem_b']])
+    expect(checkupCache.readRound('global')?.rows).toHaveLength(1)
+    const row = (await e.checkups.list()).find(r => r.id === 'global')
+    expect(row?.completed).toBeUndefined()
+    expect(row?.lastResult).toBeUndefined()
+    expect(await e.cache.list()).toEqual([])
+  } finally {
+    checkupCache.close()
+  }
 })

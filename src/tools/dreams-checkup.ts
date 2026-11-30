@@ -1,4 +1,6 @@
-import type { ResolvedLlm } from '../governance/background-llm.ts'
+import type { SemanticLlm } from '../governance/semantic-scan.ts'
+import { isFullyCovered } from '../gui/contract.ts'
+import { DreamsModelUnavailable } from './dreams-run.ts'
 import { isAbort } from '../governance/semantic-scan.ts'
 import { scopeKey } from '../scope.ts'
 import type { DreamsStep } from './dreams-run.ts'
@@ -9,11 +11,9 @@ import { runScan, ScanStopped, type ScanCoreDeps } from './scan.ts'
  * 用的是体检核心的增量模式（成员和判断上下文都没变的批不再问模型），不做到期刷新；不写体检完成记录、不约下次。
  */
 
-/** 梦境里的体检要的：体检核心的依赖（不带体检记录）、体检用的模型。 */
+/** 梦境里的体检要的：体检核心的依赖（不带体检记录）；模型沿用这次梦境的选择。 */
 export interface CheckupStepDeps {
   scan: Omit<ScanCoreDeps, 'checkups'>
-  /** 体检选的模型，没选或选的用不了时是宿主默认模型（同手动、自动体检）。 */
-  resolveLlm: () => Promise<ResolvedLlm>
 }
 
 /**
@@ -31,15 +31,20 @@ export const checkupStep = (deps: CheckupStepDeps): DreamsStep => ({
   async run(ctx) {
     const log = deps.scan.log ?? console
     const skip = (reason: string) => ctx.skip({ kind: 'checkup', target: scopeKey(ctx.scope), reason })
-    let llm: ResolvedLlm['llm']
+    const finish = (closing: string, coverage?: Parameters<typeof isFullyCovered>[0]) => {
+      const at = deps.scan.now?.() ?? Date.now()
+      ctx.checkup = { runId: ctx.runId, at, closing, ...(coverage === undefined ? {} : { coverage }), ...(closing === 'complete' && coverage !== undefined && isFullyCovered(coverage) ? { succeededAt: at } : {}) }
+    }
+    let llm: SemanticLlm
     try {
-      llm = (await deps.resolveLlm()).llm
+      llm = await ctx.llm()
     } catch (err) {
       log.warn('[plastic-memory] 记忆梦境里的体检取不到模型，这次跳过', err)
-      skip('failed')
+      const closing = err instanceof DreamsModelUnavailable ? 'model-unavailable' : 'failed'
+      finish(closing)
+      skip(closing)
       return
     }
-    if (llm === null) { skip('model-unavailable'); return }
     const usage: Array<Promise<void>> = []
     try {
       const result = await runScan({
@@ -47,12 +52,16 @@ export const checkupStep = (deps: CheckupStepDeps): DreamsStep => ({
         onUsage: (tokens) => { usage.push(ctx.addUsage(tokens)) },
         ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       }, deps.scan)
-      if (result.kind === 'error') { skip('error'); return }
-      const closing = result.rounds?.[0]?.closing
+      if (result.kind === 'error') { finish('error'); skip('error'); return }
+      const round = result.rounds?.[0]
+      const closing = round?.closing
+      // 没有内容检查的轮：这个项目已没有自己的记忆，没有要查的记忆，按查完、零条全覆盖记，覆盖状态可以算正常
+      finish(closing ?? 'complete', round?.coverage ?? { isReadComplete: true, baseline: 'none', total: 0, checkedNow: 0, never: 0, changed: 0, awaiting: 0, oldestCheckedAt: null, stopped: 'done' })
       if (closing !== undefined && closing !== 'complete') skip(closing)
     } catch (err) {
-      if (err instanceof ScanStopped || (isAbort(err, ctx.signal) && ctx.shouldStop())) return
+      if (err instanceof ScanStopped || (isAbort(err, ctx.signal) && ctx.shouldStop())) { finish('not-reached'); return }
       log.warn('[plastic-memory] 记忆梦境里的体检出错，这次跳过', err)
+      finish('failed')
       skip('failed')
     } finally {
       await Promise.all(usage)

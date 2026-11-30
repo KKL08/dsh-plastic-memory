@@ -57,6 +57,8 @@ import { readScopeTopics, readTopicGraph } from './topic-groups.ts'
 import { checkupKey } from './contract.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import { DialogueStoreUnavailable, type DialogueRecordStore } from '../storage/dialogue-records.ts'
+import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
+import { isLocatingByMembers, readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 
 const VERSION_ID_RE = new RegExp(`^${VERSION_ID_PATTERN}$`)
 
@@ -113,7 +115,8 @@ export interface MemoryCommandDeps {
   /** 宿主的读事件服务（用时探测，同 memory_source）：生成处理建议时回查两条记忆的出处。缺省或返回 null 时不带出处。 */
   getReadEvent?: () => ReadEventFn | null
   /** 记忆梦境的侧表：撤销梦境的合并组时记下撤销过的结论。缺省不记。 */
-  dreams?: Pick<DreamsStore, 'noteUndoneMerges'>
+  dreams?: Pick<DreamsStore, 'noteUndoneMerges' | 'read'>
+  dreamsConfig?: () => DreamsConfig
   /** 沿关联发复查信号的钩子，随变更集交给落盘原语（见 commit-change.ts）；不给就不发。 */
   relatedRecheck?: RelatedRecheckHook
   log?: MemoryLogger
@@ -1301,7 +1304,15 @@ async function dispatch(
       // 判新增的覆盖范围：项目体检读的是本项目的可见集合（全局 + 本项目），只查全局是全局，全库体检是全部作用域
       const covered = target.kind === 'global' ? [target]
         : target.kind === 'workspace' ? [{ kind: 'global' as const }, target] : 'all'
+      const duties = await readCheckupDuties(deps.dreams)
+      // 梦境说明按这次实际查到的范围算：同 covered，全库体检展开成全局加体检清单里的项目
+      const scanned = covered === 'all' ? [{ kind: 'global' as const }, ...checkupScanWorkspaces(await deps.store.listWorkspaceDirs()).map(workspacePath => ({ kind: 'workspace' as const, workspacePath }))] : covered
+      const dreamsScopes = scanned.flatMap(scope => {
+        const status = dreamsScopeStatus(duties, scope, deps.dreamsConfig?.() ?? DREAMS_DEFAULTS, now)
+        return status === undefined ? [] : [{ scope, coverage: status.dreamsCoverage }]
+      })
       return {
+        ...(dreamsScopes.length > 0 ? { dreamsScopes } : {}),
         ok: true, cmd, notes: r.notes.map(n => n.code),
         ...(r.semanticBatches !== undefined ? { semanticBatches: r.semanticBatches } : {}),
         ...(r.usageTokens !== undefined ? { usageTokens: r.usageTokens } : {}),
@@ -1402,9 +1413,13 @@ async function dispatch(
       if (entry === undefined) return notFound(command.decisionId)
       const shape = conflictShape(entry)
       if (shape === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`)
-      // 同裁决的定位口径；写入时按同一口径重读核对
+      // 有范围开着梦境时按账本的「作用域 + id」认成员（同建议生成、冲突卡片），会话所在项目不能替代成员作用域；
+      // 否则同裁决的定位口径。写入时按同一口径重读核对
+      const byMembers = isLocatingByMembers(await readCheckupDuties(deps.dreams))
+      if (byMembers && (entry.workspaces?.length !== entry.memoryIds.length || entry.workspaces.some(w => scopeOfLedger(w) === undefined))) return fail(cmd, 'stale', '成员身份无法定位，请重新体检后再处理')
       const read = (id: string) => locate(id, undefined)
-      const records = await Promise.all(entry.memoryIds.map(read))
+      const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace)!)
+      const records = await Promise.all(entry.memoryIds.map((id, i) => byMembers ? readMember(id, entry.workspaces![i]!) : read(id)))
       const gone = entry.memoryIds.filter((_, i) => records[i]?.status !== 'active')
       if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
       const live = records as MemoryRecord[]
@@ -1430,7 +1445,7 @@ async function dispatch(
       const outcome = generated.ok
         ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now } }
         : { failure: { basis, cause: generated.cause, at: now } }
-      const written = await deps.decisions.writeSuggestion(entry.id, outcome, read)
+      const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, byMembers ? { members: entry.workspaces!, readMember } : {})
       if (written === 'gone') return notFound(entry.id)
       if (written === 'claimed') return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
       if (written === 'stale') return behind('stale', entry.memoryIds, `${shape === 'vertical' ? '这条记忆' : '这两条'}刚被改过，界面已换成最新内容；这次生成的建议没有写入`)
