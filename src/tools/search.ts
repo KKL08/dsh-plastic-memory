@@ -18,7 +18,7 @@ import type { MemoryCandidate } from '../search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from './memory-quotes.ts'
 import { segmentKey, groupHitsByTurn, compareTurns, type DialogueTurnCandidate } from '../search/dialogue-rank.ts'
 import { memoryLabelOf } from '../search/memory-quotes.ts'
-import { matchWindow } from '../search/window.ts'
+import { matchWindows } from '../search/window.ts'
 import { judgeTopHit, matchedTerms, type TermHitCount } from '../search/coverage.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { ContextHost } from './host-session.ts'
@@ -236,8 +236,8 @@ export const EXCERPT_NOTE = '下面头行标「节选」的条目只给出正文
 
 /** 节选正文：窗口前后还有正文时各加一行省略标记；标记不以头行格式开头，对话卡片按头行计数不受影响。 */
 function excerptOf(content: string, terms: readonly string[]): string {
-  const w = matchWindow(content, terms, WINDOW_TARGET_CHARS, WINDOW_MAX_CHARS)
-  return [w.hasBefore ? '[前文省略]' : undefined, w.text, w.hasAfter ? '[后文省略]' : undefined]
+  const windows = matchWindows(content, terms, WINDOW_TARGET_CHARS, WINDOW_MAX_CHARS)
+  return [windows[0]!.hasBefore ? '[前文省略]' : undefined, windows.map(w => w.text).join('\n[中间省略]\n'), windows.at(-1)!.hasAfter ? '[后文省略]' : undefined]
     .filter((x): x is string => x !== undefined).join('\n')
 }
 
