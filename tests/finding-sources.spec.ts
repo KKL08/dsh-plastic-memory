@@ -349,7 +349,7 @@ describe('沿用与范围', () => {
     await seedPair(e)
     await e.store.put(mem('mem_v'))
     e.deps.sources = fakeHost().sources
-    const m = findingModel({ findings: [CONFLICT_AB, { type: 'conflict', ids: ['mem_v'], baselineRef: 'AGENTS.md：端口' }] })
+    const m = findingModel({ findings: [CONFLICT_AB, { type: 'conflict', ids: ['mem_v'], rule: 'R1', baselineRef: 'AGENTS.md：端口' }] })
     await e.scan({ llm: m })
     expect(m.verifyCalls.map(c => [...c.ids].sort())).toEqual([['mem_a', 'mem_b']])
     const open = await e.decisions.list()

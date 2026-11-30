@@ -1,3 +1,4 @@
+import { instructionText, type InstructionPrompt, type InstructionTarget } from './instructions.ts'
 import { anchorsOf, anchorSourceMode, readChangeKind, type MemoryRecord } from '../record-schema.ts'
 import { injectionText } from '../index-line.ts'
 import { isExpired } from '../record-freshness.ts'
@@ -49,7 +50,7 @@ export function isAbort(err: unknown, signal?: AbortSignal): boolean {
  * 体检提示词的版本：改系统提示词、记忆行格式（semanticMemoryLine）或基线段落的写法时加一。
  * 体检结果按它区分，换了版本，按旧提示词查出的结论不再沿用。
  */
-export const SEMANTIC_PROMPT_VERSION = 4
+export const SEMANTIC_PROMPT_VERSION = 5
 
 /** 一次调用里记忆列表的 token 预算（snapshot.estimateTokens 估算）。整库塞进一条消息会撑爆上下文窗口，超了就分批。 */
 export const SEMANTIC_BATCH_TOKEN_BUDGET = 30_000
@@ -59,13 +60,13 @@ const SEMANTIC_TYPES = new Set(['conflict', 'missed-change', 'exception', 'redun
 const SYSTEM_PROMPT = `你是记忆库治理审查员。对给出的记忆列表检查以下六类问题。
 
 两条说法对不上时，依次判断：
-1. 先看适用范围，横向两条记忆、纵向记忆与基线都适用：通用规则和更窄范围的特别做法能同时成立，报 exception（例外）。
+1. 先看适用范围，横向两条记忆、纵向记忆与基线都适用：通用规则和更窄范围的特别做法能同时成立，报 exception（例外）。可因项目而异的做法或偏好按例外判断；不随项目变的事实或写明「一律」的规则不因项目不同而豁免，互相排斥时报 conflict。
 2. 再看时间，这一步只比较两条记忆：结合 recordedAt、factTime、validFrom、validTo、lastChange、versions，若一条是旧状态、一条是新状态，报 missed-change（漏记的变化），current 填代表现在状态那条记忆的 id。
 3. 横向两条记忆、纵向记忆与基线在同一范围、同一时间条件下互相排斥，报 conflict（冲突）；纵向以权威配置基线为准。
 
-- conflict、exception：横向 memoryIds 填两条；纵向填一条，并用 baselineRef 注明基线出处。
+- conflict、exception：横向 memoryIds 填两条；纵向填一条，并用 rule 填本次给出的规则标识 R<n>。
 - missed-change：memoryIds 填两条不同的记忆，current 填其中代表当前状态那条记忆的 id；这类发现只比较记忆，输出字段为 type、memoryIds、summary、suggestedAction、current。
-- redundancy 冗余：删掉其中一条，模型行为不变；记忆与基线重复也算，纵向 memoryIds 填一条，baselineRef 注明基线出处。解释为什么的记忆有独立价值，判断时保留这份价值。
+- redundancy 冗余：删掉其中一条，模型行为不变；记忆与基线重复也算，纵向 memoryIds 填一条，rule 填本次给出的规则标识 R<n>。解释为什么的记忆有独立价值，判断时保留这份价值。
 - misplaced 错位：项目特定的记忆放了 global，或全局偏好锁在了项目里。
 - unclear 模糊：新会话没有额外上下文时无法据此行动；或者只有一句结论，看不出是在什么情况下定的，因此判断不了它管到哪里。短本身不算问题；看得出管到哪里、也能照着做的短记忆不报。
 
@@ -74,7 +75,7 @@ sourceMode 是内容的来源方式，用来判断依据的可靠度。
 summary、suggestedAction 是给用户看的：提到记忆时写它的 name，id 只写在 memoryIds 里。
 
 只报有把握的问题。只输出 JSON，格式：
-{"findings":[{"type":"missed-change","memoryIds":["mem_x","mem_y"],"summary":"一句话描述","suggestedAction":"建议动作","current":"mem_y"},{"type":"conflict","memoryIds":["mem_z"],"summary":"一句话描述","suggestedAction":"建议动作","baselineRef":"AGENTS.md：某规则"}]}
+{"findings":[{"type":"missed-change","memoryIds":["mem_x","mem_y"],"summary":"一句话描述","suggestedAction":"建议动作","current":"mem_y"},{"type":"conflict","memoryIds":["mem_z"],"summary":"一句话描述","suggestedAction":"建议动作","rule":"R1"}]}
 没有问题输出 {"findings":[]}`
 
 /**
@@ -83,7 +84,7 @@ summary、suggestedAction 是给用户看的：提到记忆时写它的 name，i
  */
 export function buildSemanticPrompt(
   records: MemoryRecord[],
-  baseline: readonly string[] | null,
+  baseline: InstructionPrompt | null,
   project?: string,
   /**
    * 每条记忆的历史版本数（按 id）：大于 0 的在记忆行里写 versions 一行，读不出的写 unknown，0 和没给的不写。
@@ -91,9 +92,9 @@ export function buildSemanticPrompt(
    */
   versions?: VersionCounts,
 ): { system: string; user: string } {
-  // 判断冲突用不到密钥原值，明确密钥不发给模型（与注入同口径）。指令文件整份原样给：长度由读取时的上限管，超了另有截断说明
+  // 基线段已按规则条遮盖并计过预算，原始渲染文本只用于账本指纹。
   const baselineSection = baseline
-    ? `## 权威配置基线（AGENTS.md/CLAUDE.md）\n${baseline.map(m => maskSecrets(m)).join('\n\n')}`
+    ? `## 权威配置基线（AGENTS.md/CLAUDE.md）\n${baseline.text}`
     : '## 权威配置基线\n（无权威配置基线，跳过垂直冲突检测）'
   return {
     system: SYSTEM_PROMPT,
@@ -223,7 +224,7 @@ export function idsToNames(records: readonly { id: string; name: string }[]): (t
 }
 
 /** 解析 LLM 输出。整体解析失败返回 null（触发重试）；单条非法只跳过该条。 */
-export function parseSemanticFindings(raw: string, knownIds: Set<string>): Finding[] | null {
+export function parseSemanticFindings(raw: string, knownIds: Set<string>, context?: { targets: readonly InstructionTarget[]; scopes: ReadonlyMap<string, string> }): Finding[] | null {
   const stripped = raw.replace(/```(?:json)?/g, '').trim()
   const start = stripped.indexOf('{')
   const end = stripped.lastIndexOf('}')
@@ -248,17 +249,13 @@ export function parseSemanticFindings(raw: string, knownIds: Set<string>): Findi
     const memoryIds = [...new Set((Array.isArray(f.memoryIds) ? f.memoryIds : [])
       .filter((id): id is string => typeof id === 'string' && knownIds.has(id)))]
     if (memoryIds.length === 0) continue
-    // 空字符串 baselineRef 不算"有基线"：下游 dedupKey 用真值判断、pairKey 与 executeConfirm 用
-    // !== undefined 判断，两者对空字符串的态度不一致，必须在这里收口成"要么是非空字符串要么不存在"。
-    const baselineRef = typeof f.baselineRef === 'string' && f.baselineRef.length > 0 ? maskText(f.baselineRef) : undefined
-    if (type === 'missed-change' && (memoryIds.length !== 2 || baselineRef !== undefined)) continue
-    if (type === 'conflict' || type === 'exception') {
-      // 冲突的基数必须在产出侧收口——消费方 memory_confirm 的横向分支只认
-      // memoryIds[0]/[1]，多出或缺少都会导致"用户以为裁决了、实际什么都没发生"。
-      const horizontal = memoryIds.length === 2 && baselineRef === undefined
-      const vertical = memoryIds.length === 1 && baselineRef !== undefined
-      if (!horizontal && !vertical) continue
-    }
+    const isVertical = memoryIds.length === 1 && (type === 'conflict' || type === 'exception' || type === 'redundancy')
+    const target = isVertical ? context?.targets.find(t => t.id === f.rule) : undefined
+    if (isVertical && target === undefined) continue
+    const baselineRef = target === undefined ? undefined : Array.from(instructionText(`${target.source.file}：${target.rule.text}`)).slice(0, 120).join('')
+    const hasBaselineRef = typeof f.baselineRef === 'string' && f.baselineRef.length > 0
+    if (type === 'missed-change' && (memoryIds.length !== 2 || hasBaselineRef)) continue
+    if ((type === 'conflict' || type === 'exception') && !isVertical && (memoryIds.length !== 2 || hasBaselineRef)) continue
     out.push({
       type: type as Finding['type'],
       layer: 'semantic',
@@ -266,7 +263,7 @@ export function parseSemanticFindings(raw: string, knownIds: Set<string>): Findi
       memoryIds,
       summary: typeof f.summary === 'string' ? maskText(f.summary) : '',
       suggestedAction: typeof f.suggestedAction === 'string' ? maskText(f.suggestedAction) : '',
-      ...(baselineRef !== undefined ? { baselineRef } : {}),
+      ...(target !== undefined ? { baselineRef, baselineTarget: { layer: target.source.layer, file: target.source.file, ruleId: target.rule.ruleId, path: target.source.path }, memoryScope: context!.scopes.get(memoryIds[0]!)! } : {}),
       ...(type === 'missed-change' && typeof f.current === 'string' && memoryIds.includes(f.current) ? { current: f.current } : {}),
     })
   }
@@ -303,19 +300,21 @@ export function modelError(err: unknown): SemanticFailure {
  */
 export async function runSemanticScan(
   records: MemoryRecord[],
-  baseline: readonly string[] | null,
+  baseline: InstructionPrompt | null,
   llm: SemanticLlm,
   signal?: AbortSignal,
   onUsage?: (tokens: number) => void,
+  /** 本次检查的项目，显式传给各批提示词；检查全局时不给。 */
+  project?: string,
 ): Promise<{ findings: Finding[]; failed: false; batches: number } | { findings: Finding[]; failed: true; batches: number; failure: SemanticFailure }> {
   const batches = planSemanticBatches(records)
   const findings: Finding[] = []
   const seen = new Set<string>()
   for (const batch of batches) {
-    const found = await scanBatch(batch, baseline, llm, signal, onUsage)
+    const found = await scanBatch(batch, baseline, llm, signal, onUsage, project)
     if (!Array.isArray(found)) return { findings: [], failed: true, batches: batches.length, failure: found }
     for (const f of found) {
-      const key = `${f.type}|${[...f.memoryIds].sort().join('+')}|${f.baselineRef ?? ''}`
+      const key = findingKey(f)
       if (seen.has(key)) continue
       seen.add(key)
       findings.push(f)
@@ -327,7 +326,7 @@ export async function runSemanticScan(
 /** 一批的调用：解析失败带提示重试一次，两次都不行返回重试那次没做成的原因。 */
 export async function scanBatch(
   records: MemoryRecord[],
-  baseline: readonly string[] | null,
+  baseline: InstructionPrompt | null,
   llm: SemanticLlm,
   signal: AbortSignal | undefined,
   onUsage: ((tokens: number) => void) | undefined,
@@ -337,6 +336,7 @@ export async function scanBatch(
   versions?: VersionCounts,
 ): Promise<Finding[] | SemanticFailure> {
   const knownIds = new Set(records.map(r => r.id))
+  const context = { targets: baseline?.targets ?? [], scopes: new Map(records.map(r => [r.id, r.scope === 'global' ? 'global' : r.workspacePath!])) }
   const prompt = buildSemanticPrompt(records, baseline, project, versions)
   const named = idsToNames(records.map(r => maskSecretSurface(r, { severity: 'suspected' })))
   const withNames = (findings: Finding[]) => findings.map(f => ({ ...f, summary: injectionText(named(f.summary)), suggestedAction: injectionText(named(f.suggestedAction)) }))
@@ -351,7 +351,7 @@ export async function scanBatch(
     if (isAbort(err, signal)) throw err
     // 普通错误落到下面的重试
   }
-  const first = firstRaw === null ? null : parseSemanticFindings(firstRaw, knownIds)
+  const first = firstRaw === null ? null : parseSemanticFindings(firstRaw, knownIds, context)
   if (first !== null) return withNames(first)
 
   // 同上：重试调用本身也可能抛，与"重试输出仍无法解析"同等降级为失败。
@@ -364,6 +364,13 @@ export async function scanBatch(
     // 两次都失败：原因带上错误码交给调用方
     return modelError(err)
   }
-  const retried = parseSemanticFindings(retryRaw, knownIds)
+  const retried = parseSemanticFindings(retryRaw, knownIds, context)
   return retried !== null ? withNames(retried) : { kind: 'unparseable' }
+}
+
+/** 规则发现按完整目标身份去重；其余发现保持原有的成员和出处口径。 */
+export function findingKey(f: Finding): string {
+  const target = f.baselineTarget
+  return target === undefined ? `${f.type}|${[...f.memoryIds].sort().join('+')}|${f.baselineRef ?? ''}`
+    : JSON.stringify([f.type, f.memoryScope, f.memoryIds[0], target.layer, target.file, target.ruleId])
 }

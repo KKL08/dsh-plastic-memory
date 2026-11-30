@@ -32,7 +32,7 @@ import { scopeCacheKey } from '../src/scope.ts'
 import { IN_SNAPSHOT_NOTE } from '../src/tools/search.ts'
 import { STALENESS_NOTE } from '../src/record-freshness.ts'
 import { type MemorySnapshot, type PendingDecision, type ScanCacheEntry } from '../src/governance/schema.ts'
-import { INSTRUCTION_MAX_BYTES } from '../src/governance/instructions.ts'
+import { INSTRUCTION_MAX_BYTES, createInstructionReader, instructionPrompt } from '../src/governance/instructions.ts'
 import { EVIDENCE_GUIDANCE, evidenceGuidance } from '../src/evidence-guidance.ts'
 import { DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, deletedViewSchema, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type LibraryView, type PendingView } from '../src/gui/contract.ts'
@@ -1929,7 +1929,7 @@ describe('指令文件：体检按项目读宿主的指令文件', () => {
   const promptOf = (request: { messages: unknown[] } | undefined) =>
     instructionPart((request?.messages[0] as { content: Array<{ text: string }> }).content[0]!.text)
 
-  it('会话所在项目有 AGENTS.md、全局层也有：发给模型的是两层合起来的那段，和宿主函数直接取到的相同；不打 baseline-missing', async () => {
+  it('会话所在项目和全局层的两条规则原文都外发，提示词与读取结果一致且没有基线缺失或截断说明', async () => {
     const dshHome = process.env.DSH_HOME!
     await mkdir(dshHome, { recursive: true })
     await writeFile(join(dshHome, 'AGENTS.md'), '全局：注释用英文')
@@ -1943,7 +1943,11 @@ describe('指令文件：体检按项目读宿主的指令文件', () => {
     expect(direct?.text).toContain('不要 mock 数据库')
     expect(direct?.text).toContain('注释用英文')
     expect(llmRequests).toHaveLength(1)
-    expect(promptOf(llmRequests[0])).toBe(instructionPart(buildSemanticPrompt([], [direct!.text], project).user))
+    const files = await createInstructionReader(() => import('@deepseek-ai/dsh-agent-instructions'))({ kind: 'workspace', workspacePath: project })
+    expect(promptOf(llmRequests[0])).toBe(instructionPart(buildSemanticPrompt([], instructionPrompt(files), project).user))
+    expect(promptOf(llmRequests[0])).toContain('全局：注释用英文')
+    expect(promptOf(llmRequests[0])).toContain('项目：不要 mock 数据库')
+    expect(out.notes?.map(n => n.code) ?? []).not.toContain('baseline-truncated')
     expect(out.notes?.map(n => n.code) ?? []).not.toContain('baseline-missing')
   })
 

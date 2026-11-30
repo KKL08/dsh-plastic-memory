@@ -4,8 +4,8 @@ import type { MemoryRecord } from '../record-schema.ts'
 import type { CheckupCacheRow } from '../storage/checkup-cache.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
-import type { InstructionFiles } from './instructions.ts'
-import type { SemanticLlm } from './semantic-scan.ts'
+import { instructionPrompt, type InstructionFiles } from './instructions.ts'
+import { findingKey, type SemanticLlm } from './semantic-scan.ts'
 import type { CrossWsDuplicate } from './cross-ws.ts'
 import { findingSchema, type Finding } from './schema.ts'
 import { copyKey, parseCopyKey, scanContentFingerprint, scanLineFingerprint, scopeKeyOf } from './changeset.ts'
@@ -25,7 +25,9 @@ export type InstructionState = 'none' | 'unavailable' | `read:${string}` | `trun
 export function instructionState(files: InstructionFiles): InstructionState {
   if (files.kind === 'none') return 'none'
   if (files.kind === 'unavailable') return 'unavailable'
-  return `${files.isTruncated ? 'truncated' : 'read'}:${sha1(files.texts)}`
+  const prompt = instructionPrompt(files)!
+  const renderedState = `${files.isTruncated ? 'truncated' : 'read'}:${sha1(files.texts)}`
+  return `${files.isTruncated ? 'truncated' : 'read'}:${sha1([prompt.text, prompt.targets.map(t => [t.id, t.source.layer, t.source.file, t.rule.ruleId]), files.files.map(f => [f.file, f.read, f.send, f.keeper]), renderedState])}`
 }
 
 /**
@@ -299,7 +301,7 @@ export function publishedFindings(valid: readonly (readonly Finding[])[], carrie
   const seen = new Set<string>()
   const out: Finding[] = []
   for (const f of [...valid.flat(), ...carried]) {
-    const key = `${f.type}|${[...f.memoryIds].sort().join('+')}|${f.baselineRef ?? ''}`
+    const key = findingKey(f)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(f)

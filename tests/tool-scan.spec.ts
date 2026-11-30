@@ -1,8 +1,9 @@
-import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
-import { afterEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
@@ -14,7 +15,6 @@ import { prereadScopes } from '../src/tools/scope-preread.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { MODEL_UNAVAILABLE_HOST_CODES, hostSemanticLlm } from '../src/governance/host-llm.ts'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore, conflictFingerprint } from '../src/governance/decisions.ts'
 import { type CasKvTable } from '../src/kv-table.ts'
@@ -28,7 +28,7 @@ import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
-import { instructionsOf, noInstructions } from './helpers/instructions.ts'
+import { instructionFixture, instructionsOf, noInstructions, withRenderedInstructions } from './helpers/instructions.ts'
 import type { ScanNote } from '../src/tools/scan.ts'
 import { scopeCacheKey, type Scope } from '../src/scope.ts'
 
@@ -234,10 +234,10 @@ describe('executeScan 单层模式', () => {
   it('垂直冲突把 baselineRef 带进待决账本；横向冲突则该键完全不存在', async () => {
     const verticalLlm = {
       complete: async () => JSON.stringify({
-        findings: [{ type: 'conflict', memoryIds: ['mem_a'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', suggestedAction: '裁决' }],
+        findings: [{ type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', suggestedAction: '裁决' }],
       }),
     }
-    const deps = makeDeps({ host: { llmOf: (_exec: unknown) => verticalLlm } })
+    const deps = makeDeps({ host: { llmOf: (_exec: unknown) => verticalLlm }, instructions: instructionsOf({ global: '包管理' }) })
     await deps.store.put(record({ id: 'mem_a' }))
     await scanSingle({}, deps)
     const entry = (await deps.decisions.list())[0]
@@ -466,7 +466,7 @@ describe('executeScan 全库体检', () => {
     const verticalLlm = {
       complete: async ({ user }: { system: string; user: string }) =>
         user.includes('mem_g1')
-          ? JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_g1'], baselineRef: 'AGENTS.md：规则', summary: '与基线矛盾', suggestedAction: '裁决' }] })
+          ? JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_g1'], rule: 'R1', baselineRef: 'AGENTS.md：规则', summary: '与基线矛盾', suggestedAction: '裁决' }] })
           : JSON.stringify({ findings: [] }),
     }
     const deps = makeDeps({ host: { llmOf: (_exec: unknown) => verticalLlm }, instructions: instructionsOf({ global: '基线' }) })
@@ -1026,7 +1026,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
       calls.push(instructionPart!)
       const findings = Object.entries(rules)
         .filter(([id, text]) => list!.includes(`id=${id} `) && instructionPart!.includes(text))
-        .map(([id, text]) => ({ type: 'conflict', memoryIds: [id], baselineRef: `AGENTS.md：${text}`, summary: '和指令文件矛盾', suggestedAction: '裁决' }))
+        .map(([id, text]) => ({ type: 'conflict', memoryIds: [id], rule: 'R1', baselineRef: `AGENTS.md：${text}`, summary: '和指令文件矛盾', suggestedAction: '裁决' }))
       return JSON.stringify({ findings })
     },
   })
@@ -1050,9 +1050,9 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     if (r.kind !== 'checkup') throw new Error(r.kind)
     expect(await verticalIds(deps)).toEqual(['mem_a', 'mem_b', 'mem_g2'])
     const fingerprintOf = async (id: string) => (await deps.decisions.list()).find(e => e.memoryIds[0] === id)?.fingerprint
-    expect(await fingerprintOf('mem_a')).toBe(conflictFingerprint([a], [A_TEXT]))
-    expect(await fingerprintOf('mem_b')).toBe(conflictFingerprint([b], [B_TEXT]))
-    expect(await fingerprintOf('mem_g2')).toBe(conflictFingerprint([g2], [GLOBAL_TEXT]))
+    expect(await fingerprintOf('mem_a')).toBe(conflictFingerprint([a], instructionFixture(A_TEXT).texts))
+    expect(await fingerprintOf('mem_b')).toBe(conflictFingerprint([b], instructionFixture(B_TEXT).texts))
+    expect(await fingerprintOf('mem_g2')).toBe(conflictFingerprint([g2], instructionFixture(GLOBAL_TEXT).texts))
     expect(r.notes.map(n => n.code)).not.toContain('baseline-missing')
   })
 
@@ -1093,7 +1093,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     await executeScan(args, deps, fakeExec())
     const [entry, ...rest] = (await deps.decisions.list()).filter(e => e.baselineRef !== undefined)
     expect(rest).toEqual([])
-    expect(entry).toMatchObject({ memoryIds: ['mem_c'], baselineRef: 'AGENTS.md：注释用英文', fingerprint: conflictFingerprint([c], [A_TEXT]) })
+    expect(entry).toMatchObject({ memoryIds: ['mem_c'], baselineRef: 'AGENTS.md：全局：注释用英文 A：用 pnpm', fingerprint: conflictFingerprint([c], instructionFixture(A_TEXT).texts) })
   })
 
   it('全局层很长（9000 字符）、项目层只有一条规则：项目记忆和这条规则矛盾照常报，不打截断说明', async () => {
@@ -1143,7 +1143,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
 
   it('指令文件超过上限被截断：那个作用域打 baseline-truncated，照常查', async () => {
     const llm = verticalWhen({ mem_a: 'A：用 pnpm' })
-    const deps = makeDeps({ host: { llmOf: () => llm }, instructions: instructionsOf({ '/proj-a': { kind: 'found', texts: [A_TEXT], isTruncated: true } }) })
+    const deps = makeDeps({ host: { llmOf: () => llm }, instructions: instructionsOf({ '/proj-a': { ...instructionFixture(A_TEXT), isTruncated: true } }) })
     await seed(deps)
     const r = await scanSingle({ scope: '/proj-a' }, deps)
     expect(r.notes.map(n => n.code)).toEqual(['baseline-truncated'])
@@ -1154,7 +1154,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     const reads: string[] = []
     const deps = makeDeps({
       host: { llmOf: () => verticalWhen({}) },
-      instructions: async (scope: Scope) => { reads.push(scope.kind === 'global' ? 'global' : scope.workspacePath); return files(scope) },
+      instructions: withRenderedInstructions(async (scope: Scope) => { reads.push(scope.kind === 'global' ? 'global' : scope.workspacePath); return files(scope) }),
     })
     await seed(deps)
     await executeScan({ scope: 'all' }, deps, fakeExec())
@@ -1166,11 +1166,11 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     const { a, g1, g2 } = await seed(deps)
     const g3 = record({ id: 'mem_g3', content: '全局：缩进两格' })
     await deps.store.put(g3)
-    const legacy = (await deps.decisions.upsert({ memoryIds: ['mem_g1'], baselineRef: 'A', summary: '遗留', fingerprint: conflictFingerprint([g1], [A_TEXT]) }, 1)).entry
-    const current = (await deps.decisions.upsert({ memoryIds: ['mem_g2'], baselineRef: 'G', summary: '仍对得上', fingerprint: conflictFingerprint([g2], [GLOBAL_TEXT]) }, 1)).entry
-    const settled = (await deps.decisions.upsert({ memoryIds: ['mem_g3'], baselineRef: 'A', summary: '已裁决', fingerprint: conflictFingerprint([g3], [A_TEXT]) }, 1)).entry
+    const legacy = (await deps.decisions.upsert({ memoryIds: ['mem_g1'], baselineRef: 'A', summary: '遗留', fingerprint: conflictFingerprint([g1], instructionFixture(A_TEXT).texts) }, 1)).entry
+    const current = (await deps.decisions.upsert({ memoryIds: ['mem_g2'], baselineRef: 'G', summary: '仍对得上', fingerprint: conflictFingerprint([g2], instructionFixture(GLOBAL_TEXT).texts) }, 1)).entry
+    const settled = (await deps.decisions.upsert({ memoryIds: ['mem_g3'], baselineRef: 'A', summary: '已裁决', fingerprint: conflictFingerprint([g3], instructionFixture(A_TEXT).texts) }, 1)).entry
     await deps.decisions.settle(settled.id, 'keep-left', 2)
-    const project = (await deps.decisions.upsert({ memoryIds: ['mem_a'], baselineRef: 'A', summary: '项目', fingerprint: conflictFingerprint([a], [A_TEXT]) }, 1)).entry
+    const project = (await deps.decisions.upsert({ memoryIds: ['mem_a'], baselineRef: 'A', summary: '项目', fingerprint: conflictFingerprint([a], instructionFixture(A_TEXT).texts) }, 1)).entry
 
     // 只查项目不碰全局：遗留条目还在
     await scanSingle({ scope: '/proj-a' }, deps)
@@ -1218,11 +1218,12 @@ describe('体检说明文字里的密钥：落进账本、缓存和输出前遮�
       complete: async () => JSON.stringify({
         findings: [
           { type: 'conflict', memoryIds: ['mem_a', 'mem_b'], summary: `两条都写了 ${FAKE_SECRET.sk}`, suggestedAction: '改成 password: Hunter2-2026 之外的写法' },
-          { type: 'conflict', memoryIds: ['mem_a'], baselineRef: `AGENTS.md：token ${FAKE_SECRET.github}`, summary: '与基线里 api_key: TESTONLY0000000000000000 矛盾', suggestedAction: '裁决' },
+          { type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', baselineRef: `AGENTS.md：token ${FAKE_SECRET.github}`, summary: '与基线里 api_key: TESTONLY0000000000000000 矛盾', suggestedAction: '裁决' },
         ],
       }),
     }
     const { root, deps } = await sidecarDeps(llm)
+    deps.instructions = instructionsOf({ global: `token ${FAKE_SECRET.github}` })
     await deps.store.put(record({ id: 'mem_a', content: '网关走内网' }))
     await deps.store.put(record({ id: 'mem_b', content: '网关走公网' }))
     const r = await scanSingle({}, deps)
@@ -1254,5 +1255,31 @@ describe('体检说明文字里的密钥：落进账本、缓存和输出前遮�
     const shown = JSON.stringify(r) + renderScanResult(r)
     expect(shown).not.toContain(FAKE_SECRET.sk)
     expect(shown).not.toContain('Hunter2-2026')
+  })
+})
+
+describe('规则条发现的过渡挂账', () => {
+  it.each((['完整', '省略', '截断', '现读改变'] as const).flatMap(state => (['conflict', 'exception'] as const).map(type => [state, type] as const)))('%s的%s核对挂账和覆盖', async (state, type) => {
+    const files = instructionFixture('使用 npm')
+    if (state === '省略') files.rendered.omitted = ['AGENTS.md']
+    if (state === '截断') files.rendered.truncated = ['AGENTS.md']
+    if (state === '现读改变') files.texts = ['Instructions from: AGENTS.md\n\n使用 yarn']
+    const deps = makeDeps({ instructions: instructionsOf({ global: files }), host: { llmOf: () => ({ complete: async () => JSON.stringify({ findings: [{ type, memoryIds: ['mem_rule'], rule: 'R1', summary: '不一致', suggestedAction: '裁决' }] }) }) } })
+    const memory = record({ id: 'mem_rule', content: '使用 pnpm' })
+    await deps.store.put(memory)
+    const result = await scanSingle({}, deps)
+    const entries = await deps.decisions.list()
+    if (state === '完整') {
+      expect(entries).toHaveLength(1)
+      expect(entries[0]!.kind ?? 'conflict').toBe(type)
+      expect(entries[0]!.fingerprint).toBe(conflictFingerprint([memory], files.texts))
+      expect(entries[0]).not.toHaveProperty('baselineTarget')
+      expect(entries[0]).not.toHaveProperty('memoryScope')
+      expect(result.notes).not.toContainEqual(expect.objectContaining({ code: 'baseline-truncated' }))
+    } else {
+      expect(entries).toHaveLength(0)
+      expect(result.notes).toContainEqual(expect.objectContaining({ code: 'baseline-truncated' }))
+      expect(renderScanResult(result)).not.toContain('没有问题')
+    }
   })
 })

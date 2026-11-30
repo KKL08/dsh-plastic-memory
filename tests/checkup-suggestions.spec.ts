@@ -1,3 +1,4 @@
+import { instructionFixture } from './helpers/instructions.ts'
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -59,7 +60,7 @@ function fakeModel(conflicts: Array<[string, string] | [string]>, suggest: (user
         scanCalls++
         onUsage?.(100)
         const findings = conflicts.filter(ids => ids.every(id => input.user.includes(id)))
-          .map(memoryIds => ({ type: 'conflict', memoryIds, summary: '说法矛盾', suggestedAction: '请裁决', ...(memoryIds.length === 1 ? { baselineRef: 'AGENTS.md：包管理' } : {}) }))
+          .map(memoryIds => ({ type: 'conflict', memoryIds, summary: '说法矛盾', suggestedAction: '请裁决', ...(memoryIds.length === 1 ? { rule: 'R1', baselineRef: 'AGENTS.md：包管理' } : {}) }))
         return JSON.stringify({ findings })
       }
       suggestCalls.push(input.user)
@@ -534,7 +535,7 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
       e.files[WS] = PROJECT_TEXT
       const g = record({ id: 'mem_g', name: 'mem_g 名', content: 'mem_g：注释用中文' })
       await e.store.create(g)
-      const { entry } = await e.decisions.upsert({ memoryIds: ['mem_g'], baselineRef: 'AGENTS.md：注释语言', summary: '与基线矛盾', fingerprint: conflictFingerprint([(await e.store.get('mem_g'))!], [PROJECT_TEXT]) }, NOW - 1000)
+      const { entry } = await e.decisions.upsert({ memoryIds: ['mem_g'], baselineRef: 'AGENTS.md：注释语言', summary: '与基线矛盾', fingerprint: conflictFingerprint([(await e.store.get('mem_g'))!], instructionFixture(PROJECT_TEXT).texts) }, NOW - 1000)
       return entry
     }
 
@@ -557,7 +558,7 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
       const m = fakeModel([['mem_g']], () => JSON.stringify({ action: 'delete', reason: '以指令文件为准' }))
       await (await e.checkup({ llm: m.llm, target: { kind: 'global' } })).followUp
       const [entry] = (await e.decisions.list()).filter(d => d.memoryIds[0] === 'mem_g')
-      expect(entry?.fingerprint).toBe(conflictFingerprint([(await e.store.get('mem_g'))!], [GLOBAL_TEXT]))
+      expect(entry?.fingerprint).toBe(conflictFingerprint([(await e.store.get('mem_g'))!], instructionFixture(GLOBAL_TEXT).texts))
       expect(m.suggestCalls).toHaveLength(1)
       expect(m.suggestCalls[0]).toContain('注释用英文')
       expect(m.suggestCalls[0]).not.toContain('用 pnpm')

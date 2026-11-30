@@ -8,7 +8,7 @@ import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
-import { instructionsOf, noInstructions } from './helpers/instructions.ts'
+import { instructionFixture, instructionsOf, noInstructions } from './helpers/instructions.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -249,7 +249,7 @@ describe('memory_confirm resolve（垂直冲突）', () => {
     if (r.kind !== 'resolved') return
     expect(r.isUnrecorded).toBeUndefined()
     const [settled] = await deps.decisions.listSettled()
-    expect(settled.fingerprint).toBe(conflictFingerprint([(await deps.store.get('mem_v'))!], ['全局指令\n本项目用 pnpm']))
+    expect(settled.fingerprint).toBe(conflictFingerprint([(await deps.store.get('mem_v'))!], instructionFixture('全局指令\n本项目用 pnpm').texts))
   })
 
   it('没有指纹的旧条目 keep-left：这条记忆对应的作用域没有指令文件时算不出，标 isUnrecorded', async () => {

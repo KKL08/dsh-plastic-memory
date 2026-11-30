@@ -25,7 +25,7 @@ function verticalLlm() {
   let n = 0
   return {
     complete: async () => JSON.stringify({
-      findings: [{ type: 'conflict', memoryIds: ['mem_v'], baselineRef: `AGENTS.md：包管理（第 ${++n} 次措辞）`, summary: '与基线矛盾', suggestedAction: '裁决' }],
+      findings: [{ type: 'conflict', memoryIds: ['mem_v'], rule: 'R1', baselineRef: `AGENTS.md：包管理（第 ${++n} 次措辞）`, summary: '与基线矛盾', suggestedAction: '裁决' }],
     }),
   }
 }

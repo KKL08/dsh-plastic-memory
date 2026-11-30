@@ -1,3 +1,4 @@
+import { instructionFixture } from './helpers/instructions.ts'
 import { describe, expect, it } from 'vitest'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -957,7 +958,7 @@ describe('draft-proposal 与按要求应用（补充要求）', () => {
 describe('垂直冲突（记忆和指令文件）用处理卡', () => {
   const LATER = NOW + 1000
   const PROJECT_TEXT = 'Instructions from: /tmp/pm-cmd-session/AGENTS.md\n前端统一用 pnpm'
-  const BASELINE = [PROJECT_TEXT]
+  const BASELINE = instructionFixture(PROJECT_TEXT).texts
   /** 记忆所在项目（SESSION_WS）的指令文件；另一个项目、全局层各有自己的一份。 */
   const FILES = { [SESSION_WS]: PROJECT_TEXT, [OTHER_WS]: 'Instructions from: /tmp/pm-cmd-other/AGENTS.md\n统一用 yarn', global: '全局：注释用英文' }
   const DRAFT = { content: '脚本仓用 npm；前端按 AGENTS.md 用 pnpm', summary: '脚本仓的包管理器', name: '脚本仓包管理器', tags: ['npm'] }
@@ -973,7 +974,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     const e = env({ instructions: FILES, ...rest })
     await e.store.create(record({ id: 'mem_v', name: '包管理器', content: '用 npm', scope: 'workspace', workspacePath: SESSION_WS, ...memory }))
     const r = (await e.store.get('mem_v', { workspacePath: SESSION_WS }))!
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '记忆说 npm，AGENTS.md 说 pnpm', workspaces: [r.workspacePath ?? 'global'], fingerprint: conflictFingerprint([r], r.scope === 'workspace' ? BASELINE : [FILES.global]) }, 2)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '记忆说 npm，AGENTS.md 说 pnpm', workspaces: [r.workspacePath ?? 'global'], fingerprint: conflictFingerprint([r], r.scope === 'workspace' ? BASELINE : instructionFixture(FILES.global).texts) }, 2)
     return { e, entry }
   }
   const verticalOf = async (e: ReturnType<typeof env>, id: string) => {
@@ -1024,7 +1025,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
       expect(prompts).toEqual([])
       expect(await e.decisions.get(legacy.id)).toEqual(legacy)
 
-      const current = (await e.decisions.upsert({ memoryIds: ['mem_g'], baselineRef: 'AGENTS.md：注释语言', summary: '记忆说中文', workspaces: ['global'], fingerprint: conflictFingerprint([g], [FILES.global]) }, 3)).entry
+      const current = (await e.decisions.upsert({ memoryIds: ['mem_g'], baselineRef: 'AGENTS.md：注释语言', summary: '记忆说中文', workspaces: ['global'], fingerprint: conflictFingerprint([g], instructionFixture(FILES.global).texts) }, 3)).entry
       ok(await e.run({ cmd: 'suggest', decisionId: current.id }))
       expect(prompts[0]!.user).toContain('注释用英文')
       expect((await e.decisions.get(current.id))!.suggestion!.basis.baseline).toEqual({ workspace: 'global', fingerprint: expect.any(String) })
@@ -1189,7 +1190,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     it('改写结清后指令文件改了、体检按新指纹重报：另挂一条待处理，已结清条目和撤销回执留着，照常能撤销', async () => {
       const { e, entry, suggestion } = await suggested('rewrite', { draft: DRAFT })
       ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id }))
-      const rescan: SemanticLlm = { model: 'm-test', complete: async () => JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '还是矛盾', suggestedAction: '裁决' }] }) }
+      const rescan: SemanticLlm = { model: 'm-test', complete: async () => JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_v'], rule: 'R1', baselineRef: 'AGENTS.md：包管理', summary: '还是矛盾', suggestedAction: '裁决' }] }) }
       const later = env({ llm: rescan, instructions: { ...FILES, [SESSION_WS]: `${PROJECT_TEXT}\n脚本仓也用 pnpm` } })
       ok(await later.run({ cmd: 'scan', workspacePath: SESSION_WS }))
       expect((await e.decisions.list()).map(d => d.id)).not.toContain(entry.id)

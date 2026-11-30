@@ -1,3 +1,5 @@
+import { instructionFixture } from './helpers/instructions.ts'
+import { instructionPrompt } from '../src/governance/instructions.ts'
 import { describe, expect, it } from 'vitest'
 import {
   buildSemanticPrompt, parseSemanticFindings, scanBatch, SEMANTIC_PROMPT_VERSION, type SemanticLlm,
@@ -128,10 +130,10 @@ describe('输出解析的形状规则', () => {
   it('例外和冲突同一种形状：横向两条，或纵向一条加基线；其余跳过', () => {
     const found = parseSemanticFindings(reply([
       { type: 'exception', memoryIds: ['mem_a', 'mem_b'], ...base },
-      { type: 'exception', memoryIds: ['mem_c'], baselineRef: 'AGENTS.md：某条', ...base },
+      { type: 'exception', memoryIds: ['mem_c'], rule: 'R1', baselineRef: 'AGENTS.md：某条', ...base },
       { type: 'exception', memoryIds: ['mem_c'], ...base },
       { type: 'exception', memoryIds: ['mem_a', 'mem_b', 'mem_c'], ...base },
-    ]), known)!
+    ]), known, { targets: instructionPrompt(instructionFixture('某条'))!.targets, scopes: new Map([...known].map(id => [id, 'global'])) })!
     expect(found.map(f => [f.type, f.memoryIds, f.baselineRef ?? null, f.severity])).toEqual([
       ['exception', ['mem_a', 'mem_b'], null, 'info'],
       ['exception', ['mem_c'], 'AGENTS.md：某条', 'info'],

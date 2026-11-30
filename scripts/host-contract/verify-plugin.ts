@@ -1325,7 +1325,13 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const files = await mod.discoverBaselineInstructionFiles({ cwd: ws, maxBytes: INSTRUCTION_MAX_BYTES })
       const own = files.find(f => realpathSync(f.absolutePath) === realpathSync(path))
       const mtimeMs = own === undefined ? undefined : statSync(own.absolutePath).mtimeMs
-      return { ok: own !== undefined && mtimeMs === fixed.getTime(), detail: `files=${JSON.stringify(files.map(f => f.displayPath))} mtime=${mtimeMs === undefined ? '（没找到）' : new Date(mtimeMs).toISOString()}` }
+      const { createInstructionReader } = await import('../../src/governance/instructions.ts')
+      const { splitRules } = await import('../../src/governance/instruction-rules.ts')
+      const read = await createInstructionReader(() => import('@deepseek-ai/dsh-agent-instructions'))({ kind: 'workspace', workspacePath: ws })
+      const source = read.kind === 'found' ? read.files.find(f => realpathSync(f.path) === realpathSync(path)) : undefined
+      const rulesMatch = source?.read === 'ok' && source.send === 'full' && JSON.stringify(source.rules) === JSON.stringify(splitRules('探针 指令文件\n'))
+      const sources = read.kind === 'found' ? read.files.map(file => ({ file: file.file, read: file.read, send: file.send, rules: file.rules.length })) : []
+      return { ok: own !== undefined && mtimeMs === fixed.getTime() && rulesMatch, detail: `files=${JSON.stringify(files.map(f => f.displayPath))} sources=${JSON.stringify(sources)} mtime=${mtimeMs === undefined ? '（没找到）' : new Date(mtimeMs).toISOString()}` }
     })
 
     // H26 会话存档状态：workspaceRegistry.archivedSessionIds 可读；存档、取消存档后跟着变（存档写在 DSH_HOME 的 storages 里，各进程共用）。

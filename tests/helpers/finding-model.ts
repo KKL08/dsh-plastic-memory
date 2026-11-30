@@ -8,6 +8,7 @@ export interface ReplyFinding {
   summary?: string
   suggestedAction?: string
   baselineRef?: string
+  rule?: string
   current?: string
 }
 
@@ -68,6 +69,7 @@ export function findingModel(init: { model?: string; findings?: ReplyFinding[] }
       return JSON.stringify({
         findings: m.findings.filter(f => f.ids.every(id => present.has(id))).map(f => ({
           type: f.type, memoryIds: f.ids, summary: f.summary ?? `${m.model} 查出的问题`, suggestedAction: f.suggestedAction ?? '处理',
+          ...(f.rule !== undefined ? { rule: f.rule } : {}),
           ...(f.baselineRef !== undefined ? { baselineRef: f.baselineRef } : {}),
           ...(f.current !== undefined ? { current: f.current } : {}),
         })),

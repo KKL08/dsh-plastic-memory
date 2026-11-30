@@ -1,3 +1,4 @@
+import { instructionFixture } from './helpers/instructions.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -120,7 +121,7 @@ describe('scan', () => {
           verticalPrompt = input.user
           return JSON.stringify({ action: 'delete', reason: '指令文件已经写清楚了' })
         }
-        return JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '和基线矛盾', suggestedAction: '裁决' }] })
+        return JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_v'], rule: 'R1', baselineRef: 'AGENTS.md：包管理', summary: '和基线矛盾', suggestedAction: '裁决' }] })
       },
     }
     const e = env({ llm, instructions: { [SESSION_WS]: '# AGENTS.md\n会话项目用 yarn', [OTHER_WS]: '# AGENTS.md\n包管理统一用 pnpm' }, withSuggestions: true })
@@ -137,7 +138,7 @@ describe('scan', () => {
   })
 
   it('指令文件太长、只留了前面一部分：结果带回 baseline-truncated', async () => {
-    const e = env({ llm: { complete: async () => '{"findings":[]}' }, instructions: { [OTHER_WS]: { kind: 'found', texts: ['用 pnpm'], isTruncated: true } } })
+    const e = env({ llm: { complete: async () => '{"findings":[]}' }, instructions: { [OTHER_WS]: { ...instructionFixture('用 pnpm'), isTruncated: true } } })
     await e.store.create(record({ id: 'mem_w', scope: 'workspace', workspacePath: OTHER_WS }))
     const body = ok(await e.run({ cmd: 'scan', workspacePath: OTHER_WS }))
     expect(body.notes).toContain('baseline-truncated')
@@ -201,7 +202,7 @@ describe('scan', () => {
 
     it('未决的垂直冲突再体检时模型换了基线出处的措辞：不算新增，待处理里仍是一张卡、健康照样扣分', async () => {
       let wording = 'AGENTS.md：包管理用 pnpm'
-      const e = env({ llm: answering(() => [{ type: 'conflict', memoryIds: ['mem_a'], baselineRef: wording, summary: '与基线矛盾' }]), instructions: { [SESSION_WS]: '包管理统一用 pnpm' } })
+      const e = env({ llm: answering(() => [{ type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', baselineRef: wording, summary: '与基线矛盾' }]), instructions: { [SESSION_WS]: '包管理统一用 pnpm' } })
       await seedFour(e)
       expect(ok(await e.run({ cmd: 'scan', workspacePath: SESSION_WS })).added).toEqual({ pending: 1, advice: 0, pendingLevel: 'your-call' })
       wording = 'AGENTS.md 里「统一用 pnpm」那条'
@@ -510,7 +511,7 @@ describe('scan：最近一次结果', () => {
   it('全部体检的说明码按范围给：一个范围内容检查没做完，别的范围不带；指令文件被截断只记在那个范围；整次的合并记在 all', async () => {
     // 输入里有别的项目的记忆就输出无法解析（这个项目的内容检查没做成，体检就此停下，跨项目重复不再比），其余照常
     const llm: SemanticLlm = { complete: async (input) => JSON.stringify(input).includes('mem_o') ? 'not json' : '{"findings":[]}' }
-    const e = env({ llm, instructions: { [OTHER_WS]: { kind: 'found', texts: ['用 pnpm'], isTruncated: true } } })
+    const e = env({ llm, instructions: { [OTHER_WS]: { ...instructionFixture('用 pnpm'), isTruncated: true } } })
     await seed(e)
     ok(await e.run({ cmd: 'scan' }))
     const codes = async (layer: Parameters<typeof checkupKey>[0]) => (await resultOf(e, layer))!.notes.map(n => n.code)
@@ -541,7 +542,7 @@ describe('scan：最近一次结果', () => {
   })
 
   it('说明码：分了批、指令文件被截断（查的不是会话所在的项目也照样对照它自己的）', async () => {
-    const e = env({ llm: answering([]).llm, instructions: { [OTHER_WS]: { kind: 'found', texts: ['用 pnpm'], isTruncated: true } } })
+    const e = env({ llm: answering([]).llm, instructions: { [OTHER_WS]: { ...instructionFixture('用 pnpm'), isTruncated: true } } })
     for (let i = 0; i < 6; i++) await e.store.create(record({ id: `mem_big${i}`, name: `大${i}`, content: '记'.repeat(10_000), scope: 'workspace', workspacePath: OTHER_WS }))
     ok(await e.run({ cmd: 'scan', workspacePath: OTHER_WS }))
     expect((await resultOf(e, OTHER))!.notes.map(n => n.code)).toEqual(expect.arrayContaining(['semantic-batched', 'baseline-truncated']))

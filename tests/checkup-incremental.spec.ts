@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it } from 'vitest'
 import { checkupEnv, bigRecord, stubModel, findingKeys, CHECKUP_NOW, DAY_MS, type CheckupEnv, type StubModel } from './helpers/checkup-env.ts'
 import { record } from './helpers/record.ts'
 import { ARCHIVE_DIR, CHECKUP_CACHE_FILE, GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
@@ -16,7 +16,7 @@ import { executeConfirm } from '../src/tools/confirm.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import type { MemorySnapshot } from '../src/governance/schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
-import { instructionsOf, noInstructions } from './helpers/instructions.ts'
+import { instructionFixture, instructionsOf, noInstructions } from './helpers/instructions.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
@@ -1002,7 +1002,7 @@ describe('裁决过的冲突', () => {
   it('纵向冲突保留记忆：都没变时再报不重新挂账；改了有效期后再报，重新挂成未决', async () => {
     const e = await env({ instructions: instructionsOf({ global: '用 npm' }) })
     await e.store.put(record({ id: 'mem_v', name: 'v', content: '用 pnpm' }))
-    const vertical = [{ type: 'conflict' as const, ids: ['mem_v'], baselineRef: '指令文件说用 npm' }]
+    const vertical = [{ type: 'conflict' as const, ids: ['mem_v'], rule: 'R1', baselineRef: '指令文件说用 npm' }]
     await e.scan({ llm: stubModel({ findings: vertical }) })
     const [entry] = await e.decisions.list()
     expect((await executeConfirm({ action: 'resolve', decisionId: entry!.id, verdict: 'keep-left' }, { workspacePath: undefined }, {
@@ -1283,4 +1283,73 @@ describe('调用方叫停、不做到期刷新', () => {
     expect(m.calls.length).toBe(calls)
     expect(findingKeys(await sidecar.scanCache.get(scopeCacheKey(GLOBAL)))).toEqual(['conflict:mem_a+mem_b', 'conflict:mem_c+mem_d'])
   })
+})
+
+describe('规则条身份和不完整覆盖', () => {
+  it('真实批缓存命中保留规则目标和副本作用域，账本保持旧形状', async () => {
+    const e = await env({ instructions: instructionsOf({ global: '用 npm' }) })
+    await e.store.put(record({ id: 'mem_rule', content: '用 pnpm' }))
+    const m = stubModel({ findings: [{ type: 'conflict', ids: ['mem_rule'], rule: 'R1' }] })
+    await e.scan({ llm: m })
+    const before = (await e.view(GLOBAL))!.findings
+    expect(before[0]).toMatchObject({ memoryScope: 'global', baselineTarget: { layer: 'global', file: 'AGENTS.md' } })
+    expect((await e.decisions.list())[0]).not.toHaveProperty('baselineTarget')
+    expect((await e.decisions.list())[0]).not.toHaveProperty('memoryScope')
+    m.calls.length = 0
+    await e.scan({ llm: m })
+    expect(m.calls).toEqual([])
+    expect((await e.view(GLOBAL))!.findings).toEqual(before)
+  })
+
+  it.each(['省略', '截断', '不一致'] as const)('%s的规则发现过滤后写缓存，命中仍如实报告不完整', async state => {
+    const read = async () => {
+      const files = instructionFixture('用 npm')
+      if (state === '省略') files.rendered.omitted = ['AGENTS.md']
+      if (state === '截断') files.rendered.truncated = ['AGENTS.md']
+      if (state === '不一致') files.texts = ['Instructions from: AGENTS.md\n\n用 yarn']
+      return files
+    }
+    const shared = await read()
+    const before = structuredClone(shared)
+    const e = await env({ instructions: instructionsOf({ global: shared }) })
+    await e.store.put(record({ id: 'mem_rule', content: '用 pnpm' }))
+    const m = stubModel({ findings: [{ type: 'conflict', ids: ['mem_rule'], rule: 'R1' }] })
+    const notes: string[][] = []
+    for (let i = 0; i < 2; i++) {
+      const result = await e.scan({ llm: m })
+      if (result.kind === 'error') throw new Error(result.message)
+      notes.push(result.notes.map(n => n.code))
+      expect(coverageOf(result).baseline).toBe('truncated')
+      expect(isFullyCovered(coverageOf(result))).toBe(false)
+      expect(await e.decisions.list()).toEqual([])
+      expect(e.db.readRound('global')!.rows).toHaveLength(1)
+      expect(e.db.readRound('global')!.rows[0]!.result).toEqual([])
+      expect(renderScanResult(result)).not.toContain('没有问题')
+    }
+    expect(m.calls).toHaveLength(1)
+    expect(notes[1]).toEqual(notes[0])
+    expect(shared).toEqual(before)
+  })
+
+  it.each(['none', 'unavailable', 'read', 'unread', 'partial'] as const)('%s映射为既有覆盖状态', async state => {
+    const files = instructionFixture(state === 'partial' ? 'x'.repeat(65536) : '用 npm')
+    if (state === 'unread') { files.files[0]!.read = 'unread'; files.files[0]!.rules = [] }
+    const e = await env({ instructions: instructionsOf({ global: state === 'none' ? { kind: 'none' } : state === 'unavailable' ? { kind: 'unavailable', reason: '取不到' } : files }) })
+    await e.store.put(record({ id: 'mem_rule' }))
+    const result = await e.scan({ llm: stubModel() })
+    expect(coverageOf(result).baseline).toBe(state === 'unread' || state === 'partial' ? 'truncated' : state)
+    if (state === 'unread' || state === 'partial') expect(renderScanResult(result)).not.toContain('没有问题')
+  })
+})
+
+
+it('未满足过渡条件的已发送文件在模型没有发现时也报告不完整，且不修改共享读取结果', async () => {
+  const files = instructionFixture('用 npm')
+  files.texts = ['Instructions from: AGENTS.md\n\n用 yarn']
+  const before = structuredClone(files)
+  const e = await env({ instructions: instructionsOf({ global: files }) })
+  await e.store.put(record({ id: 'mem_rule' }))
+  const result = await e.scan({ llm: stubModel() })
+  expect(coverageOf(result).baseline).toBe('truncated')
+  expect(files).toEqual(before)
 })

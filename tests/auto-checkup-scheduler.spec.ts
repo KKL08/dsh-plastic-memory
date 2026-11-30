@@ -1215,7 +1215,7 @@ describe('自动体检调度：体检之后生成处理建议', () => {
     const llm = fakeHostLlm({
       // 指令文件里有那句、记忆列表里有那条记忆，就报这条记忆和指令文件矛盾
       findings: req => JSON.stringify(req.messages).includes('包管理用 pnpm')
-        ? [{ type: 'conflict', memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理用 pnpm', summary: '和指令文件矛盾', suggestedAction: '请裁决' }]
+        ? [{ type: 'conflict', memoryIds: ['mem_v'], rule: 'R1', baselineRef: 'AGENTS.md：包管理用 pnpm', summary: '和指令文件矛盾', suggestedAction: '请裁决' }]
         : [],
       suggestion: () => JSON.stringify({ action: 'delete', reason: '指令文件已经规定' }),
     })
@@ -1226,7 +1226,7 @@ describe('自动体检调度：体检之后生成处理建议', () => {
     await e.advance(AUTO_CHECKUP_FIRST_CHECK_MS)
 
     const [entry] = await e.decisions.list()
-    expect(entry).toMatchObject({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理用 pnpm' })
+    expect(entry).toMatchObject({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：全局：注释用英文 A：包管理用 pnpm' })
     expect(entry?.suggestion).toMatchObject({ action: 'delete', reason: '指令文件已经规定' })
     expect(entry?.suggestion?.basis?.baseline).toMatchObject({ workspace: DISCUSSION })
     expect(e.llm.requests).toHaveLength(2)

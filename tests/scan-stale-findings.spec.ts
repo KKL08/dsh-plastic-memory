@@ -1,12 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import fc from 'fast-check'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { afterEach, describe, expect, it } from 'vitest'
+import fc from 'fast-check'
 import { bigRecord, checkupEnv, stubModel, CHECKUP_NOW, DAY_MS, type CheckupEnv } from './helpers/checkup-env.ts'
 import { record } from './helpers/record.ts'
-import { instructionsOf, noInstructions } from './helpers/instructions.ts'
+import { instructionsOf, noInstructions, withRenderedInstructions } from './helpers/instructions.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { executeConfirm } from '../src/tools/confirm.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -125,7 +125,7 @@ function interleaver(e: CheckupEnv, pauseAt: number) {
   e.store.get = wrap('get', e.store.get.bind(e.store))
   e.views.update = wrap('view', e.views.update.bind(e.views))
   decisions.upsert = wrap('upsert', decisions.upsert.bind(decisions))
-  e.deps.instructions = wrap('instructions', e.deps.instructions)
+  e.deps.instructions = withRenderedInstructions(wrap('instructions', e.deps.instructions))
   const db = e.db
   const readRound = db.readRound.bind(db)
   const write = db.write.bind(db)
@@ -299,10 +299,10 @@ describe('垂直冲突的旧发现按指令文件复核', () => {
     await seedPair(e)
     let agents = '用 npm'
     e.deps.instructions = instructionsOf({ global: () => agents })
-    const m = stubModel({ findings: [{ type: 'conflict', ids: ['mem_x'], baselineRef: 'AGENTS.md' }] })
+    const m = stubModel({ findings: [{ type: 'conflict', ids: ['mem_x'], rule: 'R1', baselineRef: 'AGENTS.md' }] })
     await e.scan({ llm: m })
     const [entry] = await e.decisions.list()
-    expect(entry?.baselineRef).toBe('AGENTS.md')
+    expect(entry?.baselineRef).toBe('AGENTS.md：用 npm')
 
     e.clock.now += 1000
     const gate = pauseFirstUpsert(e)

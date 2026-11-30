@@ -582,6 +582,12 @@ All notable changes to this project are documented here. The format follows
   and says the instruction files it is compared against belong to it, so the
   model knows which project those files describe. Earlier results are checked
   again once after the update.
+- Checkups compare memories with instruction files (`AGENTS.md` and the like)
+  rule by rule: a conflict now names the file and the rule it is about instead
+  of a description written by the model. An instruction file that cannot be
+  read or is too long to send in full is reported as an incomplete check
+  rather than treated as absent. The first checkup after upgrading re-checks
+  every memory once.
 
 ### Fixed
 - In the chat, the collapsed `memory_search` row showed an empty search when
