@@ -54,6 +54,7 @@ import { UNKNOWN_SESSION_ID, type ContextHost, type HostSession } from '../tools
 import { scanOutcome } from './views.ts'
 import { readMemoryDetail, readVersionDetail } from './memory-detail.ts'
 import { readScopeTopics, readTopicGraph } from './topic-groups.ts'
+import { readTimeline } from './timeline.ts'
 import { checkupKey } from './contract.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import { DialogueStoreUnavailable, type DialogueRecordStore } from '../storage/dialogue-records.ts'
@@ -104,6 +105,8 @@ export interface MemoryCommandDeps {
   /** 宿主会话（与工具共用同一个适配器，exec 只带 agent）：借来的会话 → workspace、子 agent 深度、会话 id；
    *  在它的 agent 上解析模型（null = 拿不到）；list-models 经它取宿主的模型目录（缺省当宿主没有，列出空表）。 */
   host: ContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<HostSession, 'llmOf'> & Partial<Pick<HostSession, 'modelCatalog'>>
+    // timeline 经它取出处会话的标题；缺省当宿主不给标题
+    & Partial<Pick<HostSession, 'sessionTitleOf'>>
   /** 按作用域取指令文件（AGENTS.md / CLAUDE.md）：体检、垂直冲突的建议与采纳都按记忆对应的那份，和借来的会话在哪个项目无关。 */
   instructions: ReadInstructions
   /** 增量体检：体检结果库和整次的 token 上限（见 tools/scan.ts ScanToolDeps）。缺省每次整批重查、用默认上限。 */
@@ -232,6 +235,11 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation)
     if (graph === 'not-found') return fail(command.cmd, 'not-found', `这个作用域里没有主题页 ${command.topic}`)
     if (graph === 'unreadable') return fail(command.cmd, 'failed', '这个作用域的主题索引读不出')
     return { ok: true, cmd: command.cmd, topicGraph: graph }
+  }
+  // 记忆查看的时间线（实验）：只读、打开时现取，同按主题
+  if (command.cmd === 'timeline') {
+    const host = deps.host
+    return { ok: true, cmd: command.cmd, timeline: await readTimeline(deps.store, command.layer, host.sessionTitleOf === undefined ? undefined : id => host.sessionTitleOf!(id)) }
   }
   if (GOVERNANCE_COMMANDS.has(command.cmd) && deps.isGovernanceEnabled?.() === false && !(await isEditUndo(deps.decisions, command))) {
     return fail(command.cmd, 'governance-disabled', '体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开')
@@ -510,7 +518,7 @@ async function info(deps: MemoryCommandDeps, sessionId: string): Promise<Ok> {
 
 async function dispatch(
   deps: MemoryCommandDeps,
-  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' }>,
+  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' }>,
   gov: GovernanceContext,
   exec: ToolRunContext,
   now: number,

@@ -43,7 +43,7 @@ const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays'],
   how: ['budget', 'overflow', 'searchSource', 'memoryQuotes', 'dialogueBudget', 'queryExpansion', 'evidence'],
   manage: ['sensitivity', 'promoteTarget', 'relatedRecheck', 'historyRetention'],
-  look: ['accent'],
+  look: ['accent', 'timelineView'],
 }
 
 export function SettingsPage({ form, onOpenMemoryPage, now }: {
@@ -312,6 +312,14 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
             onChange={(accent) => { edit({ accent }) }}
           />
         </SettingsItem>
+        <SettingsSwitchItem
+          label={t('settings.timeline.label')}
+          htmlFor={`${id}-timeline`}
+          hint={t('settings.timeline.hint')}
+          badge={<Chip variant="neutral">{t('settings.experimental')}</Chip>}
+        >
+          <Switch id={`${id}-timeline`} checked={f.timelineView} disabled={locked} onChange={(timelineView) => { edit({ timelineView }) }} />
+        </SettingsSwitchItem>
       </SettingsCard>
     ),
   }
@@ -452,6 +460,7 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   relatedRecheck: 'settings.recheck.label',
   historyRetention: 'settings.history.label',
   accent: 'settings.accent.label',
+  timelineView: 'settings.timeline.label',
 }
 
 function valueText(t: Translate, key: Exclude<keyof SettingsFields, 'scenes' | 'customTypes' | 'removedPresets' | 'builtinDecayDays'>, fields: SettingsFields): string {
@@ -469,6 +478,7 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, 'scenes' | '
     case 'queryExpansion': return onOff(t, fields.queryExpansion)
     case 'historyRetention': return isHistoryMode(fields.historyRetention) ? t(`settings.history.${fields.historyRetention}`) : t('settings.history.unknownValue', { value: fields.historyRetention })
     case 'accent': return t(`settings.accent.${fields.accent}`)
+    case 'timelineView': return onOff(t, fields.timelineView)
   }
 }
 

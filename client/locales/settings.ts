@@ -28,6 +28,8 @@ export const settingsZh = {
   'settings.accent.label': '主题色',
   'settings.accent.ella': '艾拉主题色',
   'settings.accent.blue-whale': '大肥鱼主题色',
+  'settings.timeline.label': '记忆查看里的时间线',
+  'settings.timeline.hint': '在记忆查看的分组切换里多一格「时间线」：按主题画出每条记忆什么时候变过、出自哪次对话。',
 
   'settings.scene.label': '场景',
   'settings.scene.custom': '通用',
@@ -341,6 +343,8 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   'settings.accent.label': 'Theme color',
   'settings.accent.ella': 'Ella',
   'settings.accent.blue-whale': 'Blue Whale',
+  'settings.timeline.label': 'Timeline in Browse',
+  'settings.timeline.hint': 'Adds a Timeline option to the grouping switch in Browse, showing by topic when each memory changed and which conversation it came from.',
 
   'settings.scene.label': 'Scene',
   'settings.scene.custom': 'General',

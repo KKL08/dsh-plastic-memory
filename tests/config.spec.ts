@@ -42,6 +42,7 @@ describe('Config schema', () => {
       index: { maxTopics: 30 },
       subagent: { maxSavesPerSession: 10 },
       accent: 'ella',
+      timelineView: true,
       memoryRoot: '',
     })
   })

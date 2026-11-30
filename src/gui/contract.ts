@@ -739,6 +739,83 @@ export const topicGraphSchema = z.object({
 })
 export type TopicGraph = z.infer<typeof topicGraphSchema>
 
+// —— 时间线（实验，打开时现取，不进视图文件） ——
+
+/** 相邻两段之间的空当是怎么来的：thinned 疏化清掉的中间版本；merge-window 合并窗口里并掉的中间状态。 */
+export const TIMELINE_GAP_CAUSES = ['thinned', 'merge-window'] as const
+export type TimelineGapCause = (typeof TIMELINE_GAP_CAUSES)[number]
+
+/**
+ * 一版的出处：这一版记录上的出处（出处清单的头一个，同记忆详情），session 遮盖过密钥，at 是那个出处的事件时间。
+ * 和泳道上的点分开给：点按会话 + 事件范围去重后只记一个版本，每一版自己的出处要从这里取。
+ */
+export const timelineSourceSchema = z.object({ session: z.string(), at: z.number() })
+export type TimelineSource = z.infer<typeof timelineSourceSchema>
+
+/**
+ * 泳道上的一段：这条记忆的一个状态从成为当前版到被换掉。versionId 缺省的是当前版（endedAt 也缺省，画到此刻）。
+ * reason 是这一版被换掉时记下的变化原因（遮盖过密钥、折成一行），当前版没有。source 是这一版的出处，没有出处的版本缺省。
+ */
+export const timelineSegmentSchema = z.object({
+  versionId: z.string().optional(),
+  startedAt: z.number(),
+  endedAt: z.number().optional(),
+  reason: z.string().optional(),
+  factTime: z.string().optional(),
+  source: timelineSourceSchema.optional(),
+})
+export type TimelineSegment = z.infer<typeof timelineSegmentSchema>
+
+/**
+ * 出处锚（泳道上的点）：at 是锚起点的事件时间。session 是出处会话的 id（遮盖过密钥），标题在结果的 sessionTitles 里按它查。
+ * change 是这个锚对应的改动性质（开放取值，旧锚没有）；isDreams：记忆梦境按旧会话补的。versionId 是锚随哪一版走，当前版缺省。
+ */
+export const timelineAnchorSchema = z.object({
+  at: z.number(),
+  session: z.string(),
+  change: z.string().optional(),
+  isDreams: z.boolean(),
+  versionId: z.string().optional(),
+})
+export type TimelineAnchor = z.infer<typeof timelineAnchorSchema>
+
+/**
+ * 一条记忆的泳道。segments 按时间先后，最后一段是当前版；gaps 是相邻两段接不上的空当（历史读不全时不给）；
+ * recovered 是记忆梦境补回的过去状态，按事实时间画；changedAt 是自己每个历史版本的结束时刻（并进来的不算），
+ * 「只看变过的」和范围筛选按它。isHistoryComplete 为假：历史列表读不全，泳道整条标「部分历史读不到」。
+ */
+export const timelineLaneSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  segments: z.array(timelineSegmentSchema),
+  gaps: z.array(z.object({ startedAt: z.number(), endedAt: z.number(), cause: z.enum(TIMELINE_GAP_CAUSES) })),
+  recovered: z.array(z.object({ versionId: z.string(), factTime: z.string(), reason: z.string(), source: timelineSourceSchema.optional() })),
+  anchors: z.array(timelineAnchorSchema),
+  changedAt: z.array(z.number()),
+  isHistoryComplete: z.boolean(),
+})
+export type TimelineLane = z.infer<typeof timelineLaneSchema>
+
+/** 时间线里的一个主题：主题按索引的先后，「未整理」在最后；lanes 按主题页里的先后。unreadable 是指向读不出的记忆的行数。 */
+export const timelineTopicSchema = z.object({
+  fileName: z.string(),
+  name: z.string(),
+  isUnsorted: z.boolean(),
+  lanes: z.array(timelineLaneSchema),
+  unreadable: z.number().int().nonnegative(),
+})
+export type TimelineTopic = z.infer<typeof timelineTopicSchema>
+
+/**
+ * timeline 的结果：unreadable 是这个作用域的主题索引读不出（同 topic-groups）；ready 是各主题的泳道。
+ * isComplete 为假：作用域里有读不出的文件或目录。sessionTitles：出处会话的标题，宿主给不出的不在里面（界面只写日期）。
+ */
+export const timelineSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('unreadable') }),
+  z.object({ status: z.literal('ready'), topics: z.array(timelineTopicSchema), isComplete: z.boolean(), sessionTitles: z.record(z.string(), z.string()) }),
+])
+export type Timeline = z.infer<typeof timelineSchema>
+
 // —— 最近删除 ——
 
 export const deletedItemSchema = z.object({
@@ -1354,6 +1431,8 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('topic-groups'), layer: scopeSchema }),
   /** 一个主题里成员之间的链接（主题内的关系图），topic 是主题页的文件名，结果在 topicGraph。只读，同 topic-groups；没有这个主题回 not-found，索引读不出回 failed。 */
   z.object({ cmd: z.literal('topic-graph'), layer: scopeSchema, topic: z.string() }),
+  /** 一个作用域的时间线（记忆查看「时间线」，实验），结果在 timeline。只读，同 topic-groups；主题索引读不出时结果是 unreadable。 */
+  z.object({ cmd: z.literal('timeline'), layer: scopeSchema }),
 ])
 export type MemoryCommand = z.infer<typeof memoryCommandSchema>
 
@@ -1514,6 +1593,8 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     topics: topicGroupsSchema.optional(),
     /** topic-graph：这个主题里成员之间的链接。 */
     topicGraph: topicGraphSchema.optional(),
+    /** timeline：这个作用域各主题的泳道。 */
+    timeline: timelineSchema.optional(),
     /** list-models：能选的模型，按提供方分组。 */
     providers: modelChoicesSchema.optional(),
     /** dialogue-records-state：对话记录库的状态（见 DialogueStoreState）；第一次在建时带已收进来的会话数。 */

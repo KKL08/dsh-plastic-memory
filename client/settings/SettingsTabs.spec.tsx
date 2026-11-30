@@ -123,6 +123,17 @@ describe('页内顶部标签', () => {
     ])
   })
 
+  it('「外观」里有记忆查看的时间线开关：标「实验性」，缺省开，关掉写 timelineView', async () => {
+    const { form } = setup()
+    open('外观')
+    const toggle = sw('记忆查看里的时间线')
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(within(toggle.closest('.pm-setting') as HTMLElement).getByText('实验性')).toBeInTheDocument()
+    fireEvent.click(toggle)
+    await clickSave(form)
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['timelineView'], value: false }])
+  })
+
   it('有未保存修改的页，标签上带一个小圆点；保存行写几项、在哪几页；保存后圆点消失', async () => {
     const { form } = setup()
     open('怎么管')
