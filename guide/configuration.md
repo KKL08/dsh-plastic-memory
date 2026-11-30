@@ -17,7 +17,7 @@
 | `removedPresetTypes`             | `[]`              | 删掉的预设类型（`procedure`、`decision`）：不再新增，已有记忆照常读取          |
 | `builtinDecayDays`               | `{}`              | 通用五类的确认周期（天），按类型名写，例如 `project: 30`：超过这么多天没确认的记忆标为可能过时。填 1 到 365 的整数，没写的按出厂周期 |
 | `governance.enabled`             | `true`            | 是否启用主动治理层（体检、健康分、冲突裁决、提权、子 agent 写入等），只能在配置文件里改 |
-| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，助手保存记忆时标明状态变化或纠错，给通过关联引用它的在用决定发复查提醒；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
+| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化或被纠正（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
 | `governance.health.sensitivity`  | `'normal'`        | 健康警报灵敏度：`conservative` / `normal` / `proactive`              |
 | `governance.globalPromoteTarget` | `'plugin-global'` | 提权目标：`plugin-global`（插件全局域）或 `agents-md`（`${DSH_HOME:-~/.dsh}/AGENTS.md`） |
 | `retention.days`                 | `14`              | 最近删除的记忆和改前快照（撤销）保留几天，填正整数（只能在配置文件里改）。调小后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉 |

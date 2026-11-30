@@ -1068,6 +1068,7 @@ export async function runSavePipeline(
 
     // 6. supersedes 处理：读到时在用的同作用域目标置 superseded（见上方 replaced）；锁内再看一次，其间被删除、被取代、
     // 被改过（和上面拍快照时读到的不是同一版）或搬到别的作用域的不动
+    const superseded: Array<{ written: MemoryRecord; op: string }> = []
     for (const old of replaced) {
       try {
         const op = snapshotId === undefined ? undefined : newWriteOp({ steps: ledgerStep('supersede', snapshotId, clean.id) })
@@ -1076,11 +1077,16 @@ export async function runSavePipeline(
           if (r.status !== 'active' || !isSameRecord(r, old) || !isSameScope(r)) throw new RecordNotFoundError(r.id)
           return { ...r, status: 'superseded', updatedAt: now }
         }, undefined, op)
-        if (op !== undefined) await store.finishOp(op, written)
+        if (op !== undefined) {
+          await store.finishOp(op, written)
+          superseded.push({ written, op: op.id })
+        }
       } catch (err) {
         if (!(err instanceof RecordNotFoundError)) throw err   // 读到之后被别处动过：静默跳过
       }
     }
+    // 取代算旧页的状态变化，沿关联发复查信号。全部翻完再发：同一次保存里一起被取代的决定已不在用，不给它发
+    for (const { written, op } of superseded) await deps.relatedRecheck?.(written, store, { by: clean, op, at: now })
 
     if (deps.hints) {
       if (candidate.action === 'create' && session.id !== UNKNOWN_SESSION_ID && session.turnStartSeq !== undefined

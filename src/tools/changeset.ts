@@ -17,6 +17,7 @@ import {
   type BatchProgress, type ChangeOp, type ChangeOpKind, type ChangeReceipt, type PatchField, type ReceiptField, type RevertBlock, type SkipReason,
 } from '../governance/changeset.ts'
 import { locateCopy } from './workspace-gate.ts'
+import { withdrawRelatedRechecks } from './related-recheck.ts'
 
 /**
  * 变更集的执行器：把一组操作逐个落盘、逐个记回执，按回执逐个还原。每个操作各占一次写入段，核对（governance/changeset.ts 的 checkOp）
@@ -348,8 +349,10 @@ async function rollBack(receipts: readonly ChangeReceipt[], opts: Pick<ApplyOpti
     try {
       const r = await revertChange(opts.entryId, receipt, { by: opts.by }, deps)
       if (r.kind === 'reverted') {
-        // 整批退回的这一项当没发生过：它那份改前快照不留
+        // 整批退回的这一项当没发生过：它那份改前快照不留，它沿关联挂上的复查信号收回（收不回只记 warn，用户自己忽略）
         if (receipt.snapshotId !== undefined) await deps.snapshots.discard(receipt.snapshotId).catch(() => {})
+        await deps.store.writeSection(() => withdrawRelatedRechecks(deps.decisions, { pageId: receipt.memoryId, op: receipt.op }))
+          .catch((err: unknown) => (deps.log ?? console).warn('[plastic-memory] 收回沿关联发的复查信号失败，撤回照常完成', err))
         continue
       }
       // 已被别处接着改过：撤不回，也不再算这次写下的，回执拿掉
@@ -535,6 +538,8 @@ async function forget(
   })
   if (outcome !== 'deleted') return skipped(outcome === 'has-secret' ? 'has-secret' : outcome === 'missing' ? 'gone' : 'changed')
   await store.finishOp(writeOp, written)
+  // 并成版本算旧状态那条的状态变化：沿关联发复查信号，指向留作当前的那条。并进另一条（融合）的不算
+  if (op.into?.as === 'version') await deps.relatedRecheck?.(written, store, { by: basis.get(copyKey(op.into))!, op: writeOp.id, at })
   return { kind: 'applied', opId: op.id, opKind: 'forget', memoryId: op.memoryId, writeOp: writeOp.id, written, fields: [], snapshotId: snapshot.id }
 }
 

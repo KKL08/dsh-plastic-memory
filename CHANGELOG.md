@@ -588,6 +588,11 @@ All notable changes to this project are documented here. The format follows
   read or is too long to send in full is reported as an incomplete check
   rather than treated as absent. The first checkup after upgrading re-checks
   every memory once.
+- The experimental related-decision recheck (`governance.relatedRecheck`) also
+  reminds you when a memory stops being the current one: replaced through
+  `supersedes`, or kept as a past version of another memory. The reminder
+  points at the memory that is current now; rewrites, merges and tidying on
+  the Memory page still do not raise it.
 
 ### Fixed
 - In the chat, the collapsed `memory_search` row showed an empty search when
