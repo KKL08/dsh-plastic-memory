@@ -95,7 +95,7 @@ describe('scoreScope 归属规则', () => {
     // 未挂账（已被裁决 keep-both/dismiss）：不计
     expect((await score(deps, { kind: 'workspace', workspacePath: '/p' }, 200)).health.counts.conflict).toBe(0)
     // 挂账中：跨作用域的冲突归 ws（污染的是该 ws 的会话）
-    await deps.decisions.upsert({ memoryIds: ['mem_w', 'mem_g'], summary: '' }, 100)
+    await deps.decisions.upsert({ memoryIds: ['mem_w', 'mem_g'], workspaces: ['/p', 'global'], summary: '' }, 100)
     expect((await score(deps, { kind: 'workspace', workspacePath: '/p' }, 200)).health.counts.conflict).toBe(1)
   })
 

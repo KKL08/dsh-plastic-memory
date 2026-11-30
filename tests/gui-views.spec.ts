@@ -731,7 +731,7 @@ describe('健康视图', () => {
       semantic('misplaced', ['mem_m']), semantic('unclear', ['mem_u']),
     ] })
     // 冲突还须仍在待决账本里才计
-    await h.decisions.upsert({ memoryIds: ['mem_r1', 'mem_u'], summary: '矛盾', fingerprint: 'h' }, 1)
+    await h.decisions.upsert({ memoryIds: ['mem_r1', 'mem_u'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 1)
   }
   it('扣分来源：每层带规则检查、内容检查、新鲜度三项扣分和各项此刻有的问题类型；三项相加正好是 100 减分数，分数与 memory_health 相同', async () => {
     const h = harness()

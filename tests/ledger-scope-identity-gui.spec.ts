@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import { conflictFingerprint, suggestionBasis } from '../src/governance/decisions.ts'
 import { editFingerprint } from '../src/governance/snapshots.ts'
@@ -7,7 +7,7 @@ import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { scopeAt, type Scope } from '../src/scope.ts'
 import { locateCopy } from '../src/tools/workspace-gate.ts'
-import { pendingViewSchema, type MemoryCard, type PendingItem } from '../src/gui/contract.ts'
+import { pendingItemScopes, pendingViewSchema, type MemoryCard, type PendingItem } from '../src/gui/contract.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { NOW, OTHER_WS, SESSION_WS, allEntries, env, err, ok, type EnvOpts } from './helpers/gui-command-env.ts'
@@ -314,4 +314,46 @@ describe('界面彻底删除：P 删 mem_a、Q 的副本还在', () => {
     expect(await e.decisions.listSettled()).toEqual(settledBefore)
     expect((await allEntries(e)).map(d => d.id).sort()).toEqual([qOpen.id, qSettled.id].sort())
   })
+})
+
+describe('四种卡在 Q 的会话里看 P 的条目：只归 P 页，P 的范围没读全时那一方不拿 Q 的顶替', () => {
+  const KINDS: Array<[string, Partial<Parameters<Env['decisions']['upsert']>[0]>]> = [
+    ['冲突', {}],
+    ['漏记的变化', { kind: 'missed-change', plan: { kind: 'as-versions', current: 'mem_b' } }],
+    ['依据已变', { kind: 'premise-changed' }],
+    ['例外提示', { kind: 'exception' }],
+  ]
+  /** 卡片上的成员（按条目顺序）和整项。 */
+  const itemOf = async (e: Env, decisionId: string): Promise<{ item: PendingItem; members: Array<MemoryCard | null> }> => {
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const item = pendingViewSchema.parse(await e.readView('pending')).items.find(i => 'decisionId' in i && i.decisionId === decisionId)
+    switch (item?.kind) {
+      case 'conflict-horizontal':
+      case 'missed-change': return { item, members: [item.left, item.right] }
+      case 'premise-changed': return { item, members: [item.decision, item.premise] }
+      case 'exception': return { item, members: item.memories }
+      default: throw new Error(`没有这四种卡的待处理项 ${decisionId}`)
+    }
+  }
+
+  for (const [name, extra] of KINDS) {
+    it(`${name}：Q 的同 id 两份更新得更晚，这张卡只属于 P 一个范围`, async () => {
+      const e = await twoProjects()
+      for (const id of ['mem_a', 'mem_b']) await e.store.update({ id, workspacePath: Q }, r => ({ ...r, updatedAt: NOW }), scopeAt(Q))
+      const entry = await hangP(e, extra)
+      const { item } = await itemOf(e, entry.id)
+      expect(pendingItemScopes(item)).toEqual([scopeAt(P)])
+    })
+
+    it(`${name}：P 的 mem_b 文件读不出（P 这次没读全）、Q 的在：这一方为 null 并标出，不显示 Q 的内容`, async () => {
+      const e = await twoProjects()
+      const entry = await hangP(e, extra)
+      await writeFile((await e.store.locate('mem_b', scopeAt(P)))!.filePath, '不是记忆文件')
+      const { item, members } = await itemOf(e, entry.id)
+      expect(members[0]).toMatchObject({ id: 'mem_a', workspacePath: P })
+      expect(members[1]).toBeNull()
+      expect(item).toMatchObject({ isMemberUnlocated: true })
+      expect(JSON.stringify(item)).not.toContain(`${Q} 用 npm`)
+    })
+  }
 })

@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { isConflictOpen } from './decisions.ts'
+import { entryCopies, isConflictOpen } from './decisions.ts'
 import type { AdviceIgnore, Finding, PendingDecision, ScanCacheEntry } from './schema.ts'
 import { FINDING_TYPES } from './schema.ts'
 import { runRuleScan, buildMalformedFindings } from './rule-scan.ts'
@@ -11,7 +11,7 @@ import type { DirectoryNote, LocatedRecord, QuarantineEntry } from '../storage/t
 import type { CheckupRecord } from '../storage/schema.ts'
 import { lastCheckupAt } from './checkup-records.ts'
 import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
-import { scopeCacheKey, type Scope } from '../scope.ts'
+import { scopeCacheKey, scopeOfMemory, type Scope } from '../scope.ts'
 import { dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from './dreams-gate.ts'
 import type { DreamsState } from './dreams-records.ts'
 
@@ -128,7 +128,7 @@ export interface ScopeHealthResult {
  *   跨作用域的条目（如提升到 global 后 ws 残留旧条构成的冗余、global vs ws 冲突）归 ws——
  *   它污染的是该 ws 的会话，而全局语义扫描的输入是 global-only、看不到 ws 侧，
  *   若 ws 也不计就两边都失明；
- * - conflict 还须仍在待决账本里（pairKey 匹配，不看 baselineRef 措辞）——用户裁决 keep-both/dismiss 后双方记忆都在、
+ * - conflict 还须仍在待决账本里（按成员副本认，见 isConflictOpen：不看 baselineRef 措辞，别的项目同 id 的条目不算）——用户裁决 keep-both/dismiss 后双方记忆都在、
  *   缓存过滤不掉，不对账会出现"刚裁决完分数纹丝不动"的自相矛盾；
  * - 其余语义 findings 涉及的记忆在那次体检之后改过（updatedAt 晚于缓存时间，或指纹与体检时记下的不同）就不计。
  * 最后剔除用户忽略的建议（指纹仍对得上的），评分公式不动；新鲜度不可忽略。
@@ -143,7 +143,7 @@ export function scoreScope(deps: ScopeHealthDeps, data: ScopePreread, scope: Sco
   ruleScan.push(...buildMalformedFindings(data.quarantined.get(scopeCacheKey(scope)) ?? []))
 
   const cached = data.cache.get(scopeCacheKey(scope))
-  const isOpen = isConflictOpen(data.pending)
+  const isOpen = isConflictOpen(data.pending, scope, data.byId)
   const alive = (id: string) => data.byId.get(id)?.status === 'active'
   // 体检之后改过的记忆，缓存里关于它的结论（重复、放错层、表述不清）已不作数，下次体检再说；冲突走账本指纹，不在此列。
   // 手改文件不动 updatedAt，靠体检时记下的指纹认出；旧缓存没有指纹，只看 updatedAt
@@ -202,6 +202,8 @@ export function findingFingerprints(findings: readonly Finding[], byId: Readonly
  * 跨作用域冲突聚合：待决账本里 global 记忆 + workspace 记忆配对的条目，按 global id 分组，
  * 命中 ≥2 个不同 workspace 的说明该全局规则被多数项目反对，优先裁定。
  * memory_scan 体检与 memory_health 体检共用，两个工具对同一账本永远给出同一结果。
+ * 两方只算在 byId 里读得到的成员（按 id 查）。认得出成员副本的条目，全局方、项目方和项目路径取条目记下的作用域：
+ * 全库预读每个 id 只留一份，可能是别的项目的同 id 副本，按它认会把两个项目算成一个。缺作用域、作用域坏了的条目按 byId 里那一份认。
  */
 export function crossScopeConflicts(
   byId: ReadonlyMap<string, MemoryRecord>,
@@ -209,14 +211,20 @@ export function crossScopeConflicts(
 ): Array<{ globalId: string; workspaces: string[]; decisionIds: string[] }> {
   const byGlobalId = new Map<string, { workspaces: Set<string>; decisionIds: string[] }>()
   for (const e of pending) {
-    const members = e.memoryIds.map(id => byId.get(id)).filter((r): r is MemoryRecord => r !== undefined)
-    const globalSide = members.find(r => r.scope === 'global')
-    const wsSide = members.find(r => r.scope === 'workspace' && r.workspacePath !== undefined)
-    if (!globalSide || !wsSide) continue
-    const entry = byGlobalId.get(globalSide.id) ?? { workspaces: new Set<string>(), decisionIds: [] }
-    entry.workspaces.add(wsSide.workspacePath!)
+    const copies = entryCopies(e)
+    const sides: Array<{ memoryId: string; scope: Scope | undefined }> = copies.kind === 'copies'
+      ? copies.members.filter(m => byId.has(m.memoryId)).map(m => ({ memoryId: m.memoryId, scope: m.scope }))
+      : e.memoryIds.flatMap(id => {
+        const r = byId.get(id)
+        return r === undefined ? [] : [{ memoryId: id, scope: scopeOfMemory(r) }]
+      })
+    const globalSide = sides.find(s => s.scope?.kind === 'global')
+    const wsPath = sides.map(s => (s.scope?.kind === 'workspace' ? s.scope.workspacePath : undefined)).find(p => p !== undefined)
+    if (!globalSide || wsPath === undefined) continue
+    const entry = byGlobalId.get(globalSide.memoryId) ?? { workspaces: new Set<string>(), decisionIds: [] }
+    entry.workspaces.add(wsPath)
     entry.decisionIds.push(e.id)
-    byGlobalId.set(globalSide.id, entry)
+    byGlobalId.set(globalSide.memoryId, entry)
   }
   return [...byGlobalId.entries()]
     .filter(([, v]) => v.workspaces.size >= 2)

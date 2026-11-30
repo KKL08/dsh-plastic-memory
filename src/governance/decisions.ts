@@ -12,7 +12,7 @@ import { isUndoExpired } from './undo-rules.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { copyKey, type ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
-import { ledgerLabel, scopeAt, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 
 /** 去重 key：memoryIds 排序拼接 + baselineRef（垂直冲突与横向冲突互不干扰）。 */
 export function dedupKey(memoryIds: string[], baselineRef?: string): string {
@@ -102,14 +102,59 @@ export function pairKey(entry: { memoryIds: string[]; baselineRef?: string }): s
 }
 
 /**
- * 发现还没被裁决掉：冲突、漏记的变化、例外要有同种类、同 pairKey 的未决条目；其余类型都算开着。
+ * 作用域 at 里的记忆对范围 range 看得见：全局的对哪个范围都看得见，项目的只对它自己的项目。
+ * 体检一轮的输入、发现成员的副本、memory_health 单个范围的待决条目都按它判。
+ */
+export function isScopeVisibleTo(range: Scope, at: Scope): boolean {
+  return at.kind === 'global' || (range.kind === 'workspace' && at.workspacePath === range.workspacePath)
+}
+
+/** 记忆对范围 range 看得见：按它所在的作用域（isScopeVisibleTo）；项目记忆缺 workspacePath 的定位不到，看不见。 */
+export function isVisibleTo(range: Scope): (r: Pick<MemoryRecord, 'scope' | 'workspacePath'>) => boolean {
+  return r => {
+    const at = scopeOfMemory(r)
+    return at !== undefined && isScopeVisibleTo(range, at)
+  }
+}
+
+/**
+ * 发现的成员副本，按 memoryIds 顺序给出账本标签（和 entryCopies 的 label 同一口径）。账本上的发现只记了 id，
+ * 每个成员取这一轮预读 byId 里的那一份：项目那一轮的输入就是它看得见的这些副本，发现说的正是它们。
+ * 任一成员在 byId 里没有、或那一份对 scope 看不见（全库预读每个 id 只留一份，可能是别的项目的），身份不明，为 undefined。
+ */
+export function findingCopies(f: { memoryIds: readonly string[] }, scope: Scope, byId: ReadonlyMap<string, MemoryRecord>): string[] | undefined {
+  const isVisible = isVisibleTo(scope)
+  const labels: string[] = []
+  for (const id of f.memoryIds) {
+    const r = byId.get(id)
+    if (r === undefined || !isVisible(r)) return undefined
+    labels.push(scopeKeyOf(r))
+  }
+  return labels
+}
+
+/**
+ * 发现还没被裁决掉：冲突、漏记的变化、例外要有同种类、指同一组副本（成员键，见 memberKey）的未决条目；其余类型都算开着。
+ * 只有认得出成员副本的条目（entryCopies 为 copies）参与；发现的副本由 findingCopies 在 scope 下从 byId 取，身份不明的算不开着，
+ * 不退回按 id 去配别的项目的条目。缺作用域、作用域坏了的条目照旧在待处理里，只是不让任何发现开着。
  * 「重要、等你定」（important-pending）让它 dreamsHold.fromKind 那种发现保持开着；没有 dreamsHold 的不让任何发现开着。
  */
 export function isConflictOpen(
-  pending: readonly { kind?: PendingKind; memoryIds: string[]; baselineRef?: string; dreamsHold?: { fromKind: TierFindingKind } }[],
+  pending: readonly { kind?: PendingKind; memoryIds: string[]; baselineRef?: string; workspaces?: string[]; dreamsHold?: { fromKind: TierFindingKind } }[],
+  scope: Scope,
+  byId: ReadonlyMap<string, MemoryRecord>,
 ): (f: { type: string; memoryIds: string[]; baselineRef?: string }) => boolean {
-  const keys = new Set(pending.map(e => `${kindOf(e) === 'important-pending' ? e.dreamsHold?.fromKind : kindOf(e)}:${pairKey(e)}`))
-  return f => !(PAIR_FINDING_KINDS as readonly string[]).includes(f.type) || keys.has(`${f.type}:${pairKey(f)}`)
+  const keys = new Set(pending.flatMap(e => {
+    const kind = kindOf(e) === 'important-pending' ? e.dreamsHold?.fromKind : kindOf(e)
+    const key = kind === undefined ? undefined : memberKey({ ...e, kind })
+    return key === undefined ? [] : [`${kind}:${key}`]
+  }))
+  return f => {
+    if (!(PAIR_FINDING_KINDS as readonly string[]).includes(f.type)) return true
+    const workspaces = findingCopies(f, scope, byId)
+    const key = workspaces === undefined ? undefined : memberKey({ kind: f.type as PendingKind, memoryIds: f.memoryIds, workspaces, ...(f.baselineRef !== undefined ? { baselineRef: f.baselineRef } : {}) })
+    return key !== undefined && keys.has(`${f.type}:${key}`)
+  }
 }
 
 /** 条目成员的一份副本：账本标签（作用域的标准键）、还原出的作用域、记忆 id。 */

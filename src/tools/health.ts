@@ -4,7 +4,7 @@ import { lowSearchBudgetOf, readPrunerThreshold, PRUNE_MARKER_CHARS, SUGGESTED_T
 import type { MemoryStore } from '../store.ts'
 import type { HealthRecommendationKind } from '../contract-codes.ts'
 import type { TypeRegistry } from '../type-registry.ts'
-import { overflowLevelOf, overflowScopeOf, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { entryCopies, isScopeVisibleTo, overflowLevelOf, overflowScopeOf, type PendingDecisionsStore } from '../governance/decisions.ts'
 import type { KvTable } from '../kv-table.ts'
 import type { ScanCacheEntry } from '../governance/schema.ts'
 import { FINDING_TYPES } from '../governance/schema.ts'
@@ -285,12 +285,19 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
     globalSecretAlert = runRuleScan(globalActive, id => data.byId.get(id), now).filter(f => f.type === 'secret').length
   }
 
-  // 待决项列可见集合（本作用域 + global——跨作用域的冲突影响本 workspace 的会话）内的
+  // 待决项列本范围看得见的（本作用域 + global——跨作用域的冲突影响本 workspace 的会话）。
+  // 认得出成员副本的条目只看每个成员记下的作用域：别的项目同 id 的那一对不计进来；成员这次读不到（文件不在、进了最近删除、
+  // 读不出、目录读不了）时条目仍在账本里等裁决，照样计。缺作用域、作用域坏了的照旧按 id：成员都在可见集合里在用才计
   const visibleIds = new Set([
     ...records.map(r => r.id),
     ...(scope.kind === 'workspace' ? globalActive.map(r => r.id) : []),
   ])
-  const pending = data.pending.filter(e => e.memoryIds.every(id => visibleIds.has(id)))
+  const pending = data.pending.filter(e => {
+    const copies = entryCopies(e)
+    return copies.kind === 'copies'
+      ? copies.members.every(m => isScopeVisibleTo(scope, m.scope))
+      : e.memoryIds.every(id => visibleIds.has(id))
+  })
   const overdue = pending.filter(e => now - e.firstSeenAt >= overdueMs)
   // 超限按会话所属项目记账（无项目的会话记在 global）：列为问题，不进评分
   const overflowEntry = (await deps.decisions.listOverflow()).find(e => overflowScopeOf(e) === ledgerLabel(scope))

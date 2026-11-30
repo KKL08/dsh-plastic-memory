@@ -620,6 +620,14 @@ All notable changes to this project are documented here. The format follows
   project could reopen, overwrite or delete the other project's items or copies
   with the same ids. Older items that never recorded a project can only be
   dismissed until the next checkup fills it in.
+- In the same situation, health scores, the pending and overdue counts in
+  `memory_health`, the findings a checkup carries over and the cross-scope
+  conflict list now count each conflict only in the project it was recorded
+  for. Before, a conflict still open in one project kept an already-resolved
+  one counting in the other. A pending item keeps counting while one of its
+  memories cannot be read; older items that never recorded a project stay in
+  the pending list but stop affecting the score until a checkup reports them
+  again.
 - A "premise changed" item in the pending list now goes away on its own after
   the premise is put right: the next checkup that reads the scope in full
   removes it, instead of leaving it for you to dismiss. Items are kept whenever

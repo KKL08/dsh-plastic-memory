@@ -201,7 +201,7 @@ describe('梦境裁决与体检的衔接', () => {
     await ledger.put('unknown', { ...withoutHold, id: 'unknown' })
     const data = await prereadScopes({ store, decisions, cache: new InMemoryKvTable<ScanCacheEntry>() }, [GLOBAL])
     expect(data.pending).toEqual([held])
-    expect(isConflictOpen(data.pending)({ type: 'conflict', memoryIds: held.memoryIds })).toBe(true)
+    expect(isConflictOpen(data.pending, GLOBAL, data.byId)({ type: 'conflict', memoryIds: held.memoryIds })).toBe(true)
   })
 
   it('等待用户采纳时健康分仍扣冲突分，体检仍列出同一冲突', async () => {

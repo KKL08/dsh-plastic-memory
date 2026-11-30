@@ -58,7 +58,7 @@ describe('体检聚合：scan 与 health 对同一层同口径（提取前先钉
       ],
     })
     // conflict 须仍在待决账本才计分（纯 global 对，不会进跨层冲突）
-    await decisions.upsert({ memoryIds: ['mem_g1', 'mem_g4'], summary: '' }, 1)
+    await decisions.upsert({ memoryIds: ['mem_g1', 'mem_g4'], workspaces: ['global', 'global'], summary: '' }, 1)
 
     // /p：仅一条超期记忆 → 只出超期后缀；/q：一条 preference → 空层破折号
     await store.put(record({ id: 'mem_wp', type: 'knowledge', scope: 'workspace', workspacePath: '/p', lastConfirmedAt: 1 }))
@@ -124,7 +124,7 @@ describe('体检聚合：scan 与 health 对同一层同口径（提取前先钉
       id: GLOBAL_CACHE_KEY, scannedAt: 1, scope: 'global',
       findings: [semantic('conflict', ['mem_g1', 'mem_g3']), semantic('unclear', ['mem_g2'])],
     })
-    await decisions.upsert({ memoryIds: ['mem_g1', 'mem_g3'], summary: '' }, 1)
+    await decisions.upsert({ memoryIds: ['mem_g1', 'mem_g3'], workspaces: ['global', 'global'], summary: '' }, 1)
     // /p：超长正文、超期、已删除的一条（不计分）；/q：干净的一条
     await store.put(record({ id: 'mem_p1', type: 'preference', scope: 'workspace', workspacePath: '/p', content: '长'.repeat(2500) }))
     await store.put(record({ id: 'mem_p2', type: 'knowledge', scope: 'workspace', workspacePath: '/p', lastConfirmedAt: 1 }))
