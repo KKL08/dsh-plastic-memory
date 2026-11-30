@@ -1,3 +1,4 @@
+import type { DreamsStore } from '../../src/governance/dreams-records.ts'
 import { sidecarSchemas, createPluginEnv } from './plugin-env.ts'
 import { afterEach, beforeEach, expect } from 'vitest'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
@@ -38,6 +39,8 @@ beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-gui-commands-')
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 interface EnvOpts {
+  /** 记忆梦境的侧表（开关表）；缺省不接，相当于没有范围开着梦境。 */
+  dreams?: Pick<DreamsStore, 'read' | 'noteUndoneMerges'>
   /** Wrap the ledger table to interleave operations between reads and writes. */
   wrapPending?: (table: PendingTable) => PendingTable
   workspacePath?: string
@@ -98,6 +101,7 @@ function env(opts: EnvOpts = {}) {
   const instructions = instructionsOf(opts.instructions)
   if (opts.withSuggestions === true) suggestions = new CheckupSuggestions({ store, decisions, checkups, views, instructions, now: () => clock.now, log: { info() {}, warn() {}, error() {} } })
   const command = createMemoryCommand({
+    ...(opts.dreams === undefined ? {} : { dreams: opts.dreams }),
     memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, selections, ignores: new AdviceIgnoreStore(sidecar.adviceIgnores), registry, views: opts.wrapViews?.(views) ?? views,
     onAutoCheckupChanged: () => { autoCheckupChanges.count++ },
     ...(opts.log !== undefined ? { log: opts.log } : {}),
@@ -125,7 +129,7 @@ function env(opts: EnvOpts = {}) {
   const run = (c: MemoryCommand) => runRaw(encodeMemoryCommand(c).slice(`/${MEMORY_COMMAND_NAME}`.length))
   const readView = async (name: keyof typeof GUI_VIEW_FILES) => JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')) as unknown
   const readCheckupView = async () => checkupViewSchema.parse(JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE), 'utf8')))
-  return { store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
+  return { sidecar, store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
 }
 
 type Ok = Extract<MemoryCommandResult, { ok: true }>

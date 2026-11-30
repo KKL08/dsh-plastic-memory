@@ -1,3 +1,4 @@
+import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { instructionFixture } from './helpers/instructions.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { describe, expect, it, vi } from 'vitest'
@@ -927,4 +928,61 @@ describe('confirm（仍然有效）', () => {
     expect(await copy({ kind: 'global' })).toBe(NOW)
     expect(await copy({ kind: 'workspace', workspacePath: SESSION_WS })).toBe(1)
   })
+})
+
+it('扫描命令返回梦境范围及覆盖状态，设置读不全时如实返回', async () => {
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  await dreams.setEnabled({ kind: 'global' }, true)
+  const e = env({ dreams, llm: { complete: async () => JSON.stringify({ findings: [] }) } })
+  await seedPair(e)
+  expect(ok(await e.run({ cmd: 'scan', layer: { kind: 'global' } })).dreamsScopes).toEqual([{ scope: { kind: 'global' }, coverage: 'never' }])
+  const unreadable = env({ dreams: { read: async () => { throw new Error('读失败') }, noteUndoneMerges: async () => {} }, llm: { complete: async () => JSON.stringify({ findings: [] }) } })
+  expect(ok(await unreadable.run({ cmd: 'scan', layer: { kind: 'global' } })).dreamsScopes).toEqual([{ scope: { kind: 'global' }, coverage: 'unreadable' }])
+})
+
+it('全库扫描的梦境说明只列本次扫描范围', async () => {
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  await dreams.setEnabled('all', true)
+  const e = env({ dreams, llm: { complete: async () => JSON.stringify({ findings: [] }) } })
+  await e.store.create(record({ id: 'mem_global' }))
+  await e.store.create(record({ id: 'mem_archived', scope: 'workspace', workspacePath: OTHER_WS }))
+  await e.store.update({ id: 'mem_archived', workspacePath: OTHER_WS }, r => ({ ...r, status: 'deleted' }))
+  expect(ok(await e.run({ cmd: 'scan' })).dreamsScopes).toEqual([{ scope: { kind: 'global' }, coverage: 'never' }])
+})
+
+it('项目体检的梦境说明按实际覆盖的范围算：全局开着梦境、项目没开时带上全局', async () => {
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  await dreams.setEnabled({ kind: 'global' }, true)
+  const e = env({ dreams, llm: { complete: async () => JSON.stringify({ findings: [] }) } })
+  await seedPair(e, SESSION_WS)
+  expect(ok(await e.run({ cmd: 'scan', workspacePath: SESSION_WS })).dreamsScopes).toEqual([{ scope: { kind: 'global' }, coverage: 'never' }])
+})
+
+it('没开梦境时扫描命令的结果不带梦境范围', async () => {
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  await dreams.setEnabled({ kind: 'global' }, false)
+  const e = env({ dreams, llm: { complete: async () => JSON.stringify({ findings: [] }) } })
+  await seedPair(e)
+  expect(ok(await e.run({ cmd: 'scan', layer: { kind: 'global' } }))).not.toHaveProperty('dreamsScopes')
+})
+
+it('开着梦境时界面手动体检照常完整检查：语义层真的调用模型，查出的冲突照常挂账', async () => {
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  await dreams.setEnabled('all', true)
+  const calls: string[] = []
+  const e = env({ dreams, llm: { complete: async input => {
+    calls.push(input.user)
+    return JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', suggestedAction: '裁决' }] })
+  } } })
+  await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
+  await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm' }))
+  const result = ok(await e.run({ cmd: 'scan', layer: { kind: 'global' } }))
+  expect(calls).toHaveLength(1)
+  expect((await e.decisions.list()).map(d => [d.memoryIds, d.workspaces])).toEqual([[['mem_a', 'mem_b'], ['global', 'global']]])
+  expect(result.dreamsScopes).toEqual([{ scope: { kind: 'global' }, coverage: 'never' }])
 })

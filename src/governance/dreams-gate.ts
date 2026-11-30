@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { MemoryRecord } from '../record-schema.ts'
-import { scopeKey, type Scope } from '../scope.ts'
+import { scopeOfMemory, scopeKey, type Scope } from '../scope.ts'
 import { autoCheckupRetryAt } from './auto-checkups.ts'
+import { isFullyCovered } from '../gui/contract.ts'
+import type { DreamsCheckup } from '../storage/schema.ts'
+import type { DreamsState, DreamsStore } from './dreams-records.ts'
 
 /**
- * 记忆梦境什么时候可以开始：范围开关的取值、四道门槛、变化计数、七天用量。纯函数，不碰磁盘、不读时钟。
+ * 记忆梦境什么时候可以开始：范围开关的取值、四道门槛、变化计数、七天用量。门槛是纯函数，不读时钟；职责读取器只读侧表。
  *
  * 四道门槛（同时满足才开始）：① 距上次做完满设定的天数，并且期间内容变了的记忆够多、没回看的用户消息够多或上次没做完；
  * ② 这个范围空闲；③ 没有别的梦境、体检、整理占着这个范围（就是认领，由调用方做）；④ 最近七天的用量没到上限。
@@ -91,6 +94,7 @@ export function usageWithin(runs: readonly UsageRun[], now: number): number {
 
 /** 门槛要看的那部分运行记录。 */
 export interface DreamsRunState {
+  checkup?: DreamsCheckup
   completed?: { runId: string; startedAt: number; endedAt: number }
   unfinished?: { runId: string; startedAt: number; stoppedAt: number; reason: string }
   failure?: { count: number; failedAt: number }
@@ -134,10 +138,86 @@ export function dreamsGate(input: DreamsGateInput): DreamsGateResult {
       return { pass: false, gate: 1, reason: 'retry-later' }
     }
     const { changes } = input
-    const hasEnough = hasUnfinished || changes === 'unknown' || (changes ?? 0) >= config.minChanges || (input.unreviewedMessages ?? 0) >= config.minNewMessages
+    const hasEnough = hasUnfinished || (record !== undefined && needsCheckup(record.checkup)) || changes === 'unknown' || (changes ?? 0) >= config.minChanges || (input.unreviewedMessages ?? 0) >= config.minNewMessages
     if (changes !== undefined && !hasEnough) return { pass: false, gate: 1, reason: 'no-changes' }
   }
   if (config.weeklyTokenCap > 0 && usageWithin(input.usageRuns, now) >= config.weeklyTokenCap) return { pass: false, gate: 4, reason: 'over-budget' }
   if (input.isManual !== true && input.isIdle === false) return { pass: false, gate: 2, reason: 'busy' }
   return { pass: true }
+}
+
+/** 体检职责：读不全时不猜开关，完整读取时与梦境调度共用范围开关判定。 */
+export function checkupDuty(state: Pick<DreamsState, 'isComplete' | 'settings'>, scope: Scope): 'full' | 'dreams' | 'unknown' {
+  return !state.isComplete ? 'unknown' : resolveDreamsEnabled(state.settings, scope).isEnabled ? 'dreams' : 'full'
+}
+
+/**
+ * 冲突成员要不要按账本记下的「作用域 + id」定位副本：开关表读全、且有范围开着梦境时为真。
+ * 建议生成、冲突卡片、手动补建议共用这一个判定；为假时三处都沿用按 id 加会话定位的口径。
+ */
+export function isLocatingByMembers(state: Pick<DreamsState, 'isComplete' | 'settings'>): boolean {
+  return state.isComplete && [...state.settings.values()].some(Boolean)
+}
+
+/** 一次读取全表；读取失败与不完整都使职责未知。未接梦境的调用方保留完整体检。 */
+export async function readCheckupDuties(dreams?: Pick<DreamsStore, 'read'>): Promise<DreamsState> {
+  const empty: DreamsState = { isComplete: true, settings: new Map<string, boolean>(), records: new Map(), usageRuns: [] }
+  if (dreams === undefined) return empty
+  try { return await dreams.read() } catch { return { ...empty, isComplete: false } }
+}
+
+/** 横向配对归项目成员所在范围，两条全局记忆归全局。 */
+export function pairOwner(records: readonly [MemoryRecord, MemoryRecord]): Scope {
+  return scopeOfMemory(records.find(r => r.scope === 'workspace') ?? records[0])!
+}
+
+/** 体检步骤的覆盖状态，按表顺序取优先项。 */
+export type DreamsCoverage = 'unreadable' | 'never' | 'quota' | 'failed' | 'incomplete' | 'unknown' | 'stale' | 'ok'
+/** 覆盖新鲜度暂按三周判断，与整次梦境的完成时间无关。 */
+export const DREAMS_COVERAGE_STALE_MS = 21 * DAY_MS
+const CHECKUP_CLOSINGS = ['complete', 'capped', 'not-reached', 'failed', 'model-unavailable', 'read-incomplete', 'error']
+
+/** 变化门槛只为已有运行的缺失、失败或未全覆盖体检让路；其他门槛照常判。 */
+function needsCheckup(checkup: DreamsCheckup | undefined): boolean {
+  return checkup === undefined || checkup.closing !== 'complete' || checkup.coverage === undefined || !isFullyCovered(checkup.coverage)
+}
+
+/**
+ * 缺字段的旧记录保持未知；已知从未运行与首次体检未成功分别按事实显示从未成功。
+ * hasRun：这个范围有运行痕迹（做完、没做完或最近一次结果之一）；只在开关表里有一行不算。
+ */
+export function dreamsCoverage(input: { isComplete: boolean; hasRun: boolean; checkup?: DreamsCheckup; isOverBudget: boolean; now: number }): DreamsCoverage {
+  const { checkup } = input
+  if (!input.isComplete) return 'unreadable'
+  if (!input.hasRun || (checkup !== undefined && CHECKUP_CLOSINGS.includes(checkup.closing) && checkup.succeededAt === undefined)) return 'never'
+  if (input.isOverBudget) return 'quota'
+  if (checkup !== undefined && ['failed', 'model-unavailable', 'error'].includes(checkup.closing)) return 'failed'
+  if (checkup !== undefined && CHECKUP_CLOSINGS.includes(checkup.closing) && (checkup.closing !== 'complete' || (checkup.coverage !== undefined && !isFullyCovered(checkup.coverage)))) return 'incomplete'
+  if (checkup === undefined || !CHECKUP_CLOSINGS.includes(checkup.closing) || checkup.coverage === undefined) return 'unknown'
+  if (input.now - checkup.succeededAt! > DREAMS_COVERAGE_STALE_MS) return 'stale'
+  return 'ok'
+}
+
+/**
+ * 同一次预读为健康、体检视图和工具结果提供相同职责及覆盖状态。职责是 full（没开梦境）时返回 undefined：
+ * 这两个字段只在开了梦境或开关读不全时输出。
+ */
+export function dreamsScopeStatus(state: DreamsState, scope: Scope, config: DreamsConfig, now: number): { checkupDuty: 'dreams' | 'unknown'; dreamsCoverage: DreamsCoverage } | undefined {
+  const duty = checkupDuty(state, scope)
+  if (duty === 'full') return undefined
+  const record = state.records.get(scopeKey(scope))
+  const hasRun = record?.completed !== undefined || record?.unfinished !== undefined || record?.lastResult !== undefined
+  return {
+    checkupDuty: duty,
+    dreamsCoverage: dreamsCoverage({ isComplete: state.isComplete, hasRun, checkup: record?.checkup, isOverBudget: config.weeklyTokenCap > 0 && usageWithin(state.usageRuns, now) >= config.weeklyTokenCap, now }),
+  }
+}
+
+/** 覆盖说明只报告实际状态，不恢复自动体检。 */
+export function dreamsCoverageText(coverage: DreamsCoverage): string {
+  const labels: Record<DreamsCoverage, string> = {
+    unreadable: '梦境设置或记录读不全', never: '梦境体检从未成功', quota: '梦境本周额度已用完', failed: '梦境上次体检失败或模型不可用',
+    incomplete: '梦境上次体检尚未全覆盖', unknown: '梦境体检覆盖未知', stale: '梦境上次体检成功已超过 21 天', ok: '梦境体检已全覆盖',
+  }
+  return labels[coverage]
 }

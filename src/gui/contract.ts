@@ -286,6 +286,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     noSuggestion: noSuggestionSchema.optional(),
     /** 体检之后正在给它生成建议（排队或生成中）：写视图的那个进程的进程内状态，别的进程写的视图里没有。和 noSuggestion 并存。 */
     isGeneratingSuggestion: z.literal(true).optional(),
+    /** 有范围开着梦境时按账本的「作用域 + id」认成员，有一方的副本认不出（旧条目没记作用域、记的作用域里已没有这份）：要重新体检后再处理。其余情形缺省。 */
+    isMemberUnlocated: z.literal(true).optional(),
     /** 报出前回查两边出处的结果（见 SOURCE_CHECKS）；没回查过的（旧条目、没接回查的入口）缺省。 */
     sourceCheck: z.enum(SOURCE_CHECKS).optional(),
   }),
@@ -296,6 +298,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     suggestion: suggestionSchema.optional(),
     noSuggestion: noSuggestionSchema.optional(),
     isGeneratingSuggestion: z.literal(true).optional(),
+    /** 同横向。 */
+    isMemberUnlocated: z.literal(true).optional(),
   }),
   /** 依据已变：decision 记下的前提 premise 改过了，复查这个决定还成不成立。一方定位不到时为 null。 */
   z.object({
@@ -432,6 +436,11 @@ export const COVERAGE_BASELINES = ['none', 'read', 'unavailable', 'truncated'] a
 /** 覆盖里这一轮停在哪：查完了、到了上限、有批失败、模型用不了、这次没轮到。 */
 export const COVERAGE_STOPS = ['done', 'cap', 'batch-failed', 'model-unavailable', 'not-reached'] as const
 
+/** 梦境职责与覆盖状态在读端开放取值，未知值保持未知。 */
+export const checkupDutySchema = z.enum(['full', 'dreams', 'unknown']).catch('unknown')
+/** 覆盖优先级由职责判定模块统一计算。 */
+export const dreamsCoverageSchema = z.enum(['unreadable', 'never', 'quota', 'failed', 'incomplete', 'unknown', 'stale', 'ok']).catch('unknown')
+
 /**
  * 一次体检对一个范围的覆盖（内容检查）。落在体检记录的完成记录和最近一次结果里，透传到健康视图、体检视图。
  * - total：这个范围过了语义检查准入（在用、没过期）的记忆数，项目含全局记忆，其中全局几条记在 globalTotal；口径和健康视图的条数不同。
@@ -524,6 +533,9 @@ export const healthScopeSchema = z.object({
    * 上一个发布版写的记录、从没体检过的没有。没覆盖全时界面不说「状态良好」。
    */
   coverage: checkupCoverageSchema.optional(),
+  /** 缺字段时职责与梦境覆盖均未知。 */
+  checkupDuty: checkupDutySchema.optional(),
+  dreamsCoverage: dreamsCoverageSchema.optional(),
 })
 export const healthViewSchema = z.object({
   version,
@@ -992,6 +1004,8 @@ export const checkupViewSchema = z.object({
   selections: z.object({ checkup: selectionReadSchema, expansion: selectionReadSchema }).optional(),
   /** 全局在前，项目按路径排序：目录里的全部项目，含没有活跃记忆的（它们的设置和上次体检照样给界面看）。 */
   scopes: z.array(z.object({
+    checkupDuty: checkupDutySchema.optional(),
+    dreamsCoverage: dreamsCoverageSchema.optional(),
     scope: scopeSchema,
     /**
      * 可体检：全局总是，项目要有活跃记忆（同健康视图、memory_health 的体检清单）。
@@ -1475,7 +1489,9 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     }).optional(),
     /** scan：本次体检覆盖各作用域的健康分（与健康视图同值，有密钥的作用域为 null），按健康视图的顺序；与 added 同时缺省。 */
     scores: z.array(z.object({ layer: scopeSchema, score: z.number().nullable() })).optional(),
-    /** scan：内容检查分了批时的批数（分批的各作用域相加），与说明码 semantic-batched 同时出现；不分批时缺省。 */
+    /** 本次检查中由梦境负责的范围；设置读不全时覆盖写 unreadable。 */
+    dreamsScopes: z.array(z.object({ scope: scopeSchema, coverage: dreamsCoverageSchema })).optional(),
+    /** scan：内容检查分了批时的批数，各作用域相加。 */
     semanticBatches: z.number().int().positive().optional(),
     /** scan：宿主流 usage 块报的实际用量合计（所有批次、重试、跨项目重复检查）；宿主一次都没报时缺省，不拿估算顶替。 */
     usageTokens: z.number().int().nonnegative().optional(),

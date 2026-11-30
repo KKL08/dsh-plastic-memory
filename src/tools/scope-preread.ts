@@ -10,6 +10,8 @@ import type { MemoryRecord } from '../record-schema.ts'
 import { dirname, join } from 'node:path'
 import { SECRET_MASK, exposedPath, maskSecrets } from '../secrets.ts'
 import { byPosition, resolveDuplicates, resolveLiveFirst, type DirectoryNote, type LocatedRecord, type QuarantineEntry, type WorkspaceDirListing } from '../storage/table.ts'
+import { readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import type { DreamsStore } from '../governance/dreams-records.ts'
 
 /**
  * memory_health 与 memory_scan 共用的预读：两个工具从同一个函数取评分输入，对同一作用域永远同分。
@@ -21,7 +23,7 @@ import { byPosition, resolveDuplicates, resolveLiveFirst, type DirectoryNote, ty
  * 体检记录表全部记录（缺省按没有完成记录算，上次体检取缓存时间）。
  */
 export async function prereadScopes(
-  deps: { store: MemoryStore; decisions: PendingDecisionsStore; cache: KvTable<ScanCacheEntry>; ignores?: Pick<AdviceIgnoreStore, 'list'>; checkups?: Pick<CheckupRecordStore, 'list'> },
+  deps: { dreams?: Pick<DreamsStore, 'read'>; dreamsConfig?: () => DreamsConfig; store: MemoryStore; decisions: PendingDecisionsStore; cache: KvTable<ScanCacheEntry>; ignores?: Pick<AdviceIgnoreStore, 'list'>; checkups?: Pick<CheckupRecordStore, 'list'> },
   scopes: readonly Scope[],
   /** 当前 workspace：同 id 取舍与跨作用域定位的提示。 */
   workspacePath?: string,
@@ -81,7 +83,8 @@ export async function prereadScopes(
 
   const ignores = (await deps.ignores?.list()) ?? []
   const checkups = new Map(((await deps.checkups?.list()) ?? []).map(r => [r.id, r]))
-  return { byId, filePaths, pending, cache, quarantined, directoryNotes, shadowedDeleted, ignores, checkups, unreadScopes: unread }
+  const dreams = deps.dreams === undefined ? {} : { dreamsState: await readCheckupDuties(deps.dreams), dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS }
+  return { ...dreams, byId, filePaths, pending, cache, quarantined, directoryNotes, shadowedDeleted, ignores, checkups, unreadScopes: unread }
 }
 
 /** 记忆文件路径与注入同口径（exposedPath）：name 含密钥的那份只给所在目录、文件名换成占位，其余路径遮一遍。 */

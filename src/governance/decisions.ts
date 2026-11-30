@@ -577,14 +577,21 @@ export class PendingDecisionsStore {
    * 返回：written 已写；has-current 已有当前建议、这份丢弃；stale 依据对不上；gone 条目不在、已结清或写完发现一方已不在用；claimed 正被别处认领、这份丢弃。
    */
   async writeSuggestion(
-    id: string, outcome: { suggestion: StoredSuggestion } | { failure: SuggestionFailure }, read: ReadMemory, opts: { isAttempt?: boolean } = {},
+    id: string, outcome: { suggestion: StoredSuggestion } | { failure: SuggestionFailure }, read: ReadMemory, opts: { isAttempt?: boolean; members?: readonly string[]; readMember?: (id: string, workspace: string) => Promise<MemoryRecord | undefined> } = {},
   ): Promise<'written' | 'has-current' | 'stale' | 'gone' | 'claimed'> {
     const basis = 'suggestion' in outcome ? outcome.suggestion.basis : outcome.failure.basis
     const isSameBaseline = (b: SuggestionBasis) => basis.baseline === undefined || b.baseline?.fingerprint === basis.baseline.fingerprint
     const claimed = await this.withClaim(id, async () => {
       const entry = await this.table.get(id)
       if (entry === undefined || entry.settled !== undefined || kindOf(entry) !== 'conflict') return 'gone' as const
-      const records = await Promise.all(entry.memoryIds.map(read))
+      const sameMembers = (current: PendingDecision) => opts.members === undefined || (current.workspaces?.length === opts.members.length && current.workspaces.every((w, i) => w === opts.members![i]) && isDeepStrictEqual(current.memoryIds, entry.memoryIds))
+      if (!sameMembers(entry)) return 'stale' as const
+      const readMembers = () => Promise.all(entry.memoryIds.map((memoryId, i) => opts.readMember === undefined ? read(memoryId) : opts.readMember(memoryId, entry.workspaces![i]!)))
+      const records = await readMembers()
+      if (opts.members !== undefined) {
+        const latest = await this.table.get(id)
+        if (latest === undefined || !sameMembers(latest)) return 'stale' as const
+      }
       const live = records.map(r => (r?.status === 'active' ? r : undefined))
       if (entry.suggestion !== undefined && isBasisCurrent(entry, entry.suggestion.basis, live) && isSameBaseline(entry.suggestion.basis)) return 'has-current' as const
       if (!isBasisCurrent(entry, basis, live)) return 'stale' as const
@@ -600,7 +607,16 @@ export class PendingDecisionsStore {
         const { suggestion: _stale, ...rest } = entry
         await this.table.put(id, { ...(basis.baseline !== undefined ? rest : entry), ...attempts, suggestionFailure: outcome.failure })
       }
-      const after = await Promise.all(entry.memoryIds.map(read))
+      const after = await readMembers()
+      const latest = opts.members === undefined ? entry : await this.table.get(id)
+      if (latest === undefined || !sameMembers(latest)) {
+        // 成员身份变了只撤回本次结果，保留外部更新的条目与其他字段。
+        if (latest !== undefined && ('suggestion' in outcome ? latest.suggestion?.id === outcome.suggestion.id : isDeepStrictEqual(latest.suggestionFailure, outcome.failure))) {
+          const { suggestion: _suggestion, suggestionFailure: _failure, suggestionAttempts: _attempts, ...rest } = latest
+          await this.table.put(id, { ...rest, ...(entry.suggestionAttempts === undefined ? {} : { suggestionAttempts: entry.suggestionAttempts }) })
+        }
+        return 'stale' as const
+      }
       if (after.some(r => r?.status !== 'active')) {
         await this.table.delete(id)
         return 'gone' as const

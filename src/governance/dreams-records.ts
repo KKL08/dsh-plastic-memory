@@ -1,5 +1,5 @@
 import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
-import type { DreamMarks, DreamsRecord } from '../storage/schema.ts'
+import type { DreamMarks, DreamsRecord, DreamsCheckup } from '../storage/schema.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { DREAMS_ALL_KEY, type UsageRun } from './dreams-gate.ts'
 
@@ -85,14 +85,14 @@ export class DreamsStore {
    * 一次运行做完：先写基线（带运行 id），再在一次写入里记完成、清掉没做完和连续出错。记录里的没做完已经不是这次运行的
    * （认领过期后别的进程开始了新的一次）就什么都不写，返回 false。
    */
-  async complete(scope: Scope, run: { runId: string; startedAt: number; endedAt: number }, marks: Record<string, string>, lastResult: DreamsLastResult): Promise<boolean> {
+  async complete(scope: Scope, run: { runId: string; startedAt: number; endedAt: number }, marks: Record<string, string>, lastResult: DreamsLastResult, checkup?: DreamsCheckup): Promise<boolean> {
     const key = scopeKey(scope)
     if ((await this.records.get(key))?.unfinished?.runId !== run.runId) return false
     await this.marks.put(key, { id: key, runId: run.runId, takenAt: run.startedAt, marks })
     return this.records.update(key, (cur) => {
       if (cur?.unfinished?.runId !== run.runId) return undefined
       const { unfinished: _unfinished, failure: _failure, ...rest } = cur
-      return { ...rest, completed: run, lastResult }
+      return { ...rest, completed: run, lastResult, ...(checkup === undefined ? {} : { checkup: mergeCheckup(cur.checkup, checkup) }) }
     })
   }
 
@@ -100,12 +100,12 @@ export class DreamsStore {
    * 一次运行没做完：记下停在什么时候、为什么；出错的连续出错次数加一。同样核对运行 id。
    * entryIds：下次还要收尾的账本条目（这次的，加上这次没能收掉的以前的）。quotaUsed：到这次为止没做完的几次合起来用掉的名额，不给就不改。
    */
-  async stop(scope: Scope, runId: string, stopped: { stoppedAt: number; reason: string; entryIds: string[]; quotaUsed?: number }, lastResult: DreamsLastResult): Promise<boolean> {
+  async stop(scope: Scope, runId: string, stopped: { stoppedAt: number; reason: string; entryIds: string[]; quotaUsed?: number }, lastResult: DreamsLastResult, checkup?: DreamsCheckup): Promise<boolean> {
     const key = scopeKey(scope)
     return this.records.update(key, (cur) => {
       if (cur?.unfinished?.runId !== runId) return undefined
       const failure = stopped.reason === 'failed' ? { failure: { count: (cur.failure?.count ?? 0) + 1, failedAt: stopped.stoppedAt } } : {}
-      return { ...cur, ...failure, lastResult, unfinished: { ...cur.unfinished, ...stopped } }
+      return { ...cur, ...failure, lastResult, ...(checkup === undefined ? {} : { checkup: mergeCheckup(cur.checkup, checkup) }), unfinished: { ...cur.unfinished, ...stopped } }
     })
   }
 
@@ -162,4 +162,10 @@ export class DreamsStore {
       return { id: DREAMS_USAGE_KEY, runs: next }
     })
   }
+}
+
+/** 失败与中断保留前一次体检成功的时刻。 */
+function mergeCheckup(previous: DreamsCheckup | undefined, current: DreamsCheckup): DreamsCheckup {
+  const succeededAt = current.succeededAt ?? previous?.succeededAt
+  return { ...current, ...(succeededAt === undefined ? {} : { succeededAt }) }
 }

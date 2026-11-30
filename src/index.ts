@@ -566,10 +566,12 @@ export async function apply(ctx: Context, config: Config) {
       // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
       // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
       registerWrite(createScanTool({
+        dreams, dreamsConfig: () => dreamsConfig().config,
         store, registry, decisions, cache: scanCache, ignores, checkups, instructions, ...incremental, log: ctx.logger,
         host,
       })),
       ctx.tools.register(createHealthTool({
+        dreams, dreamsConfig: () => dreamsConfig().config,
         store, registry, decisions, cache: scanCache, ignores, checkups, autoCheckups,
         get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
         host,
@@ -588,16 +590,16 @@ export async function apply(ctx: Context, config: Config) {
   // 首次视图写入推迟到第一个 session/created（见下方）：apply 期间读账本会触发旧 KV 导入探测，
   // 那时 storageDomain 未必挂上；而没有任何会话时浏览器半侧也读不到视图，早写没有意义。
   // 体检视图与自动体检调度共用的读法：设置表、完成记录、目录清单，不读记忆文件
-  const checkupSource = { store, checkups, autoCheckups, selections, cache: scanCache, isGovernanceEnabled: () => config.governance.enabled.get() }
+  const checkupSource = { dreams, dreamsConfig: () => dreamsConfig().config, store, checkups, autoCheckups, selections, cache: scanCache, isGovernanceEnabled: () => config.governance.enabled.get() }
   // 体检之后的后续段：给冲突逐条生成处理建议。手动体检、自动体检共用一份，进程内的「正在生成」标记随待处理视图写出
   const checkupSuggestions = new CheckupSuggestions({
-    store, decisions, checkups, getReadEvent, instructions,
+    store, decisions, checkups, getReadEvent, instructions, dreams,
     views: { request: async names => { await views?.request(names) }, requestCheckups: async () => { await views?.requestCheckups() } },
     now: () => Date.now(), log: ctx.logger,
   })
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
-    store, decisions, snapshots, cache: scanCache, ignores, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
+    dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
     generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
@@ -633,7 +635,7 @@ export async function apply(ctx: Context, config: Config) {
     // 卸载时取消手动体检之后还在跑的后续段（不等在途的模型调用）
     const unload = new AbortController()
     const command = createMemoryCommand({
-      memoryRoot, store, decisions, snapshots, relatedRecheck, cache: scanCache, checkups, autoCheckups, selections, ignores, registry, agentsMd, views: writer, instructions, dreams, incremental,
+      memoryRoot, store, decisions, snapshots, relatedRecheck, cache: scanCache, checkups, autoCheckups, selections, ignores, registry, agentsMd, views: writer, instructions, dreams, dreamsConfig: () => dreamsConfig().config, incremental,
       resolveCheckupLlm: () => resolveBackgroundLlm('checkup'),
       onAutoCheckupChanged: () => void scheduler?.recheck(),
       deleteDialogueRecords: () => dialogueCatchup.destroy(),
@@ -666,6 +668,7 @@ export async function apply(ctx: Context, config: Config) {
   ctx.inject(['timer'], child => {
     const timer = child as unknown as AutoCheckupTimer
     const created = new AutoCheckupScheduler({
+      dreams,
       scan: { store, registry, decisions, cache: scanCache, ignores, instructions, ...incremental },
       checkups,
       // 体检前只收集；体检后立刻重写全部视图（没有视图写入器时一次体检改为现收一份）
@@ -677,7 +680,6 @@ export async function apply(ctx: Context, config: Config) {
       onChecked: async () => { await views?.requestCheckups() },
       onClaimChanged: async () => { await views?.requestCheckups() },
       suggestions: checkupSuggestions,
-      onRoundDone: () => void dreamsScheduler?.recheck(),
       now: () => Date.now(),
       log: ctx.logger,
     })
@@ -697,7 +699,7 @@ export async function apply(ctx: Context, config: Config) {
       },
     })
     void board.start().catch((err: unknown) => { ctx.logger.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
-    // 记忆梦境：在自动体检每一轮之后查门槛
+    // 记忆梦境：独立定时检查门槛
     const dreamsCreated = new DreamsScheduler({
       run: {
         store, snapshots, decisions, relatedRecheck, dreams, log: ctx.logger,
@@ -715,8 +717,8 @@ export async function apply(ctx: Context, config: Config) {
         plan: dreamsPlan({
           tidy: { store, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall },
           merge: { store, dreams },
-          // 梦境里的体检用体检选的模型，不写体检完成记录（不传 checkups）
-          checkup: { scan: { store, registry, decisions, cache: scanCache, ignores, instructions, ...incremental, log: ctx.logger }, resolveLlm: () => resolveBackgroundLlm('checkup') },
+          // 梦境里的体检沿用梦境模型，不写体检完成记录（不传 checkups）
+          checkup: { scan: { store, registry, decisions, cache: scanCache, ignores, instructions, ...incremental, log: ctx.logger } },
           drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir: homedir(),

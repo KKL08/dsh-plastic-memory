@@ -14,7 +14,7 @@ import { scopeCacheKey } from '../src/scope.ts'
 import { RETENTION_MS } from '../src/retention.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../src/gui/view-writer.ts'
 import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
-import { runCheckup, type CheckupRunDeps, type CheckupRunInput } from '../src/gui/checkup-run.ts'
+import { CheckupDutyChanged, runCheckup, type CheckupRunDeps, type CheckupRunInput } from '../src/gui/checkup-run.ts'
 import { GUI_VIEW_DIR, GUI_VIEW_FILES, checkupKey, pendingItemKey, pendingViewSchema, type PendingItem } from '../src/gui/contract.ts'
 import type { Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
@@ -275,6 +275,36 @@ describe('取消', () => {
     }
     const r = await e.run({ target: { kind: 'all' }, llm, signal: controller.signal })
     expect([r.kind, rewrites]).toEqual(['done', 1])
+  })
+
+  it('自动体检提交之后认领被接手（不是梦境接管）：照样重写视图、算做完，同手动体检', async () => {
+    const controller = new AbortController()
+    let rewrites = 0
+    const e = env({ views: w => ({ collectViews: () => w.collectViews(), rewriteAll: () => { rewrites++; return w.rewriteAll() } }) })
+    await seedScopes(e)
+    const llm: SemanticLlm = {
+      complete: async () => {
+        if ((await e.recordOf(checkupKey(GLOBAL)))?.completed !== undefined) controller.abort(new DOMException('checkup claim taken over', 'AbortError'))
+        return JSON.stringify({ findings: [] })
+      },
+    }
+    const r = await e.run({ target: { kind: 'all' }, llm, signal: controller.signal, by: 'auto' })
+    expect([r.kind, rewrites]).toEqual(['done', 1])
+  })
+
+  it('自动体检因范围交给梦境被叫停：提交之后也不重写视图，算取消', async () => {
+    const controller = new AbortController()
+    let rewrites = 0
+    const e = env({ views: w => ({ collectViews: () => w.collectViews(), rewriteAll: () => { rewrites++; return w.rewriteAll() } }) })
+    await seedScopes(e)
+    const llm: SemanticLlm = {
+      complete: async () => {
+        if ((await e.recordOf(checkupKey(GLOBAL)))?.completed !== undefined) controller.abort(new CheckupDutyChanged())
+        return JSON.stringify({ findings: [] })
+      },
+    }
+    const r = await e.run({ target: { kind: 'all' }, llm, signal: controller.signal, by: 'auto' })
+    expect([r.kind, rewrites]).toEqual(['cancelled', 0])
   })
 
   it('全部体检有一批内容检查没做成：就此停下，不再做跨项目比较；不写完成记录，照样重写视图', async () => {

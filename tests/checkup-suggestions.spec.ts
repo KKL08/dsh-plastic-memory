@@ -1,12 +1,13 @@
 import { instructionFixture } from './helpers/instructions.ts'
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
-import { conflictFingerprint } from '../src/governance/decisions.ts'
+import { DreamsStore } from '../src/governance/dreams-records.ts'
+import { conflictFingerprint, suggestionBasis } from '../src/governance/decisions.ts'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -91,10 +92,12 @@ function env(opts: { readEvent?: ReadEventFn; autoLimit?: number } = {}) {
   const { store, decisions, ignores, checkups, autoCheckups } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => clock.now }, { log: quietLog })
   const cache = sidecar.scanCache
   let suggestions!: CheckupSuggestions
+  // 梦境开关表：用例不打开时没有范围开着梦境
+  const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
   const writer = new ViewWriter({
     memoryRoot: root, log: quietLog,
     collect: () => collectGlobalViews({
-      store, decisions, cache, ignores, checkups, autoCheckups, registry, memoryRoot: root, now: () => clock.now, log: quietLog,
+      dreams, store, decisions, cache, ignores, checkups, autoCheckups, registry, memoryRoot: root, now: () => clock.now, log: quietLog,
       generatingSuggestions: () => suggestions.generatingIds(),
     }),
     collectCheckups: () => collectCheckupView({ store, checkups, autoCheckups, cache, now: () => clock.now }),
@@ -105,7 +108,7 @@ function env(opts: { readEvent?: ReadEventFn; autoLimit?: number } = {}) {
   /** 各作用域的指令文件（键：global 或项目路径），测试里随时改；没列出的按没有指令文件。 */
   const files: Record<string, string | InstructionFiles> = {}
   const instructions = instructionsOf(files)
-  suggestions = new CheckupSuggestions({ store, decisions, checkups, views: writer, instructions, now: () => clock.now, log, ...(opts.readEvent !== undefined ? { getReadEvent: () => opts.readEvent! } : {}), ...(opts.autoLimit !== undefined ? { autoLimit: opts.autoLimit } : {}) })
+  suggestions = new CheckupSuggestions({ dreams, store, decisions, checkups, views: writer, instructions, now: () => clock.now, log, ...(opts.readEvent !== undefined ? { getReadEvent: () => opts.readEvent! } : {}), ...(opts.autoLimit !== undefined ? { autoLimit: opts.autoLimit } : {}) })
   const heartbeat = () => () => {}
   /** 一次体检（手动缺省），做完后接着跑后续段；返回体检结果和后续段（不等它）。 */
   const checkup = async (input: Partial<CheckupRunInput> & Pick<CheckupRunInput, 'llm'>, signal?: AbortSignal) => {
@@ -122,7 +125,7 @@ function env(opts: { readEvent?: ReadEventFn; autoLimit?: number } = {}) {
   const verticalItems = async () => (await readPending()).items.flatMap(i => (i.kind === 'conflict-vertical' ? [i] : []))
   const entryOf = async (a: string, b: string) => (await decisions.list()).find(d => d.memoryIds.join() === [a, b].join())
   const lastResult = async (key: string) => (await checkups.list()).find(r => r.id === key)?.lastResult
-  return { clock, sidecar, store, decisions, checkups, suggestions, writer, warnings, files, instructions, checkup, readPending, conflictItems, verticalItems, entryOf, lastResult }
+  return { dreams, clock, sidecar, store, decisions, checkups, suggestions, writer, warnings, files, instructions, checkup, readPending, conflictItems, verticalItems, entryOf, lastResult }
 }
 type Env = ReturnType<typeof env>
 
@@ -575,4 +578,209 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
     await (await e.checkup({ llm: m.llm, target: PROJECT })).followUp
     expect(m.suggestCalls).toHaveLength(0)
   })
+})
+
+describe('建议归属梦境', () => {
+  it('横向梦境归属不生成也不记失败，关闭后恢复资格', async () => {
+    const e = env()
+    await seedPair(e, 'mem_a', 'mem_b')
+    await e.dreams.setEnabled(GLOBAL, true)
+    const m = fakeModel([['mem_a', 'mem_b']])
+    const first = await e.checkup({ llm: m.llm })
+    await first.followUp
+    expect(m.suggestCalls).toEqual([])
+    expect((await e.entryOf('mem_a', 'mem_b'))?.suggestionFailure).toBeUndefined()
+    await e.dreams.setEnabled(GLOBAL, false)
+    const second = await e.checkup({ llm: m.llm })
+    await second.followUp
+    expect(m.suggestCalls).toHaveLength(1)
+  })
+
+  it('项目归属照常生成且按条目的作用域取同 id 副本', async () => {
+    const e = env()
+    await seedPair(e, 'mem_a', 'mem_b', { workspacePath: WS })
+    await e.store.create(record({ id: 'mem_a', content: '全局副本不应进入建议' }))
+    await e.dreams.setEnabled(GLOBAL, true)
+    const a = (await e.store.get('mem_a', { workspacePath: WS }))!
+    const b = (await e.store.get('mem_b', { workspacePath: WS }))!
+    await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: [WS, WS], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
+    const m = fakeModel([])
+    await e.suggestions.run({ target: { kind: 'all' }, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+    expect(m.suggestCalls).toHaveLength(1)
+    expect(m.suggestCalls[0]).not.toContain('全局副本不应进入建议')
+    expect((await e.entryOf(a.id, b.id))?.suggestion).toBeDefined()
+  })
+
+  it.each([undefined, ['global'], ['(未知)', 'global'], ['/proj/missing', 'global']])('有梦境范围时身份无法定位的旧条目不调用模型也不记失败：%j', async workspaces => {
+    const e = env()
+    await seedPair(e, 'mem_a', 'mem_b')
+    await e.dreams.setEnabled(PROJECT, true)
+    await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], ...(workspaces === undefined ? {} : { workspaces }), summary: '旧条目' }, NOW)
+    const m = fakeModel([])
+    await e.suggestions.run({ target: GLOBAL, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+    expect(m.suggestCalls).toEqual([])
+    expect((await e.entryOf('mem_a', 'mem_b'))?.suggestionFailure).toBeUndefined()
+  })
+})
+
+
+it('建议生成期间成员作用域改变时放弃结果', async () => {
+  const e = env()
+  await seedPair(e, 'mem_a', 'mem_b')
+  await e.dreams.setEnabled(PROJECT, true)
+  const a = (await e.store.get('mem_a'))!
+  const b = (await e.store.get('mem_b'))!
+  await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
+  const m = fakeModel([], () => 'wait')
+  const task = e.suggestions.run({ target: GLOBAL, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+  await m.started()
+  const entry = (await e.entryOf(a.id, b.id))!
+  await e.sidecar.pending.put(entry.id, { ...entry, workspaces: [WS, WS] })
+  m.release()
+  await task
+  expect((await e.decisions.get(entry.id))?.suggestion).toBeUndefined()
+})
+
+it('有范围开着梦境时冲突卡片预读同 id 的正确副本，旧条目标出要重新体检、摘要不变', async () => {
+  const e = env()
+  await e.dreams.setEnabled(PROJECT, true)
+  await seedPair(e, 'mem_a', 'mem_b', { workspacePath: WS })
+  await e.store.create(record({ id: 'mem_a', content: '全局另一个副本' }))
+  const a = (await e.store.get('mem_a', { workspacePath: WS }))!
+  const b = (await e.store.get('mem_b', { workspacePath: WS }))!
+  await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: [WS, WS], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
+  await e.writer.request(['pending'])
+  const [item] = await e.conflictItems()
+  expect(item?.left?.workspacePath).toBe(WS)
+  expect(item?.isMemberUnlocated).toBeUndefined()
+  const entry = (await e.entryOf(a.id, b.id))!
+  const { workspaces: _workspaces, ...legacy } = entry
+  await e.sidecar.pending.put(entry.id, legacy)
+  await e.writer.request(['pending'])
+  const [old] = await e.conflictItems()
+  expect(old?.noSuggestion).toBeUndefined()
+  expect(old?.isMemberUnlocated).toBe(true)
+  expect(old?.summary).toBe('矛盾')
+})
+
+
+it('写后成员身份变化撤回自己的建议但保留条目', async () => {
+  const e = env()
+  await seedPair(e, 'mem_a', 'mem_b')
+  const a = (await e.store.get('mem_a'))!
+  const b = (await e.store.get('mem_b'))!
+  const { entry } = await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
+  let reads = 0
+  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), {
+    members: ['global', 'global'],
+    readMember: async id => {
+      reads++
+      if (reads === 3) await e.sidecar.pending.update(entry.id, current => ({ ...current!, workspaces: [WS, WS] }))
+      return e.store.get(id)
+    },
+  })
+  expect(result).toBe('stale')
+  expect((await e.decisions.get(entry.id))?.workspaces).toEqual([WS, WS])
+  expect((await e.decisions.get(entry.id))?.suggestionFailure).toBeUndefined()
+})
+
+it('写前复读成员期间身份变化不覆盖外部条目', async () => {
+  const e = env()
+  await seedPair(e, 'mem_a', 'mem_b')
+  const a = (await e.store.get('mem_a'))!
+  const b = (await e.store.get('mem_b'))!
+  const { entry } = await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
+  let isChanged = false
+  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), {
+    members: ['global', 'global'], readMember: async id => {
+      if (!isChanged) { isChanged = true; await e.sidecar.pending.update(entry.id, current => ({ ...current!, workspaces: [WS, WS] })) }
+      return e.store.get(id)
+    },
+  })
+  expect(result).toBe('stale')
+  expect((await e.decisions.get(entry.id))?.workspaces).toEqual([WS, WS])
+  expect((await e.decisions.get(entry.id))?.suggestionFailure).toBeUndefined()
+})
+
+it('梦境范围的纵向冲突照常生成且定位账本中的项目副本', async () => {
+  const e = env()
+  const text = '包管理必须使用 pnpm'
+  e.files[WS] = text
+  await e.store.create(record({ id: 'mem_v', content: '全局无关副本' }))
+  await e.store.create(record({ id: 'mem_v', content: '项目使用 npm', scope: 'workspace', workspacePath: WS }))
+  const project = (await e.store.get('mem_v', { workspacePath: WS }))!
+  await e.dreams.setEnabled(PROJECT, true)
+  await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: [WS], baselineRef: 'AGENTS.md：包管理', summary: '与指令冲突', fingerprint: conflictFingerprint([project], instructionFixture(text).texts) }, NOW)
+  const m = fakeModel([], () => JSON.stringify({ action: 'delete', reason: '以指令为准' }))
+  await e.suggestions.run({ target: { kind: 'all' }, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+  expect(m.suggestCalls).toHaveLength(1)
+  expect(m.suggestCalls[0]).toContain('项目使用 npm')
+  expect(m.suggestCalls[0]).not.toContain('全局无关副本')
+  expect((await e.decisions.list())[0]?.suggestion?.basis.baseline?.workspace).toBe(WS)
+})
+
+
+it('同一对两个成员 id 相同仍按各自作用域读写建议依据', async () => {
+  const e = env()
+  await e.store.create(record({ id: 'mem_copy', content: '全局规定使用 npm' }))
+  await e.store.create(record({ id: 'mem_copy', content: '项目规定使用 pnpm', scope: 'workspace', workspacePath: WS }))
+  await e.dreams.setEnabled(GLOBAL, true)
+  const global = (await e.store.get('mem_copy'))!
+  const project = (await e.store.get('mem_copy', { workspacePath: WS }))!
+  await e.decisions.upsert({ memoryIds: ['mem_copy', 'mem_copy'], workspaces: ['global', WS], summary: '矛盾', fingerprint: conflictFingerprint([global, project]) }, NOW)
+  const m = fakeModel([], () => JSON.stringify({ action: 'unsure', reason: '需要确认' }))
+  await e.suggestions.run({ target: { kind: 'all' }, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+  expect(m.suggestCalls).toHaveLength(1)
+  expect(m.suggestCalls[0]).toContain('全局规定使用 npm')
+  expect(m.suggestCalls[0]).toContain('项目规定使用 pnpm')
+  expect((await e.decisions.list())[0]?.suggestionFailure?.basis.memories.map(m => m.scopeKey)).toEqual(['global', WS])
+})
+
+it('职责未知时横向建议照常生成', async () => {
+  const e = env()
+  await seedPair(e, 'mem_a', 'mem_b')
+  await e.dreams.setEnabled(GLOBAL, true)
+  await writeFile(join(root, '.state', 'dreams', 'broken.json'), '{')
+  const m = fakeModel([['mem_a', 'mem_b']])
+  await (await e.checkup({ llm: m.llm })).followUp
+  expect(m.suggestCalls).toHaveLength(1)
+  expect((await e.entryOf('mem_a', 'mem_b'))?.suggestion).toBeDefined()
+})
+
+it('排队期间成员 id 改变时放弃这条候选', async () => {
+  const e = env()
+  await seedPair(e, 'mem_a', 'mem_b')
+  await seedPair(e, 'mem_c', 'mem_d')
+  await e.store.create(record({ id: 'mem_e', content: '新成员' }))
+  await e.dreams.setEnabled(PROJECT, true)
+  for (const [i, ids] of [['mem_a', 'mem_b'], ['mem_c', 'mem_d']].entries()) {
+    const records = await Promise.all(ids.map(id => e.store.get(id)))
+    await e.decisions.upsert({ memoryIds: ids, workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint(records as MemoryRecord[]) }, NOW + i)
+  }
+  const m = fakeModel([], (_user, n) => n === 1 ? 'wait' : JSON.stringify({ action: 'keep-a', reason: '保留甲' }))
+  const task = e.suggestions.run({ target: GLOBAL, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+  await m.started()
+  const queued = (await e.entryOf('mem_c', 'mem_d'))!
+  await e.sidecar.pending.put(queued.id, { ...queued, memoryIds: ['mem_c', 'mem_e'] })
+  m.release()
+  await task
+  expect(m.suggestCalls).toHaveLength(1)
+  expect((await e.decisions.get(queued.id))?.suggestion).toBeUndefined()
+})
+
+it('没有范围开着梦境时，不带作用域的旧条目照旧按 id 生成建议，调用次数和先后不变', async () => {
+  const e = env()
+  // 只单独关掉一个范围：开关表里有行、但没有范围开着，仍按旧口径
+  await e.dreams.setEnabled(PROJECT, false)
+  await seedPair(e, 'mem_a', 'mem_b')
+  await seedPair(e, 'mem_c', 'mem_d', { workspacePath: WS })
+  for (const [i, ids] of [['mem_a', 'mem_b'], ['mem_c', 'mem_d']].entries()) {
+    const records = await Promise.all(ids.map(id => e.store.get(id, { workspacePath: WS })))
+    await e.decisions.upsert({ memoryIds: ids, summary: '说法矛盾', fingerprint: conflictFingerprint(records as MemoryRecord[]) }, NOW + i)
+  }
+  const m = fakeModel([])
+  await e.suggestions.run({ target: PROJECT, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+  expect(m.suggestCalls.map(u => /mem_[ac]/.exec(u)?.[0])).toEqual(['mem_a', 'mem_c'])
+  expect((await e.entryOf('mem_a', 'mem_b'))?.suggestion?.action).toBe('keep-a')
+  expect((await e.entryOf('mem_c', 'mem_d'))?.suggestion?.action).toBe('keep-a')
 })

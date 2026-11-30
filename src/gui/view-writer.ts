@@ -23,8 +23,12 @@ import {
 import { GLOBAL_VIEW_NAMES, buildCheckupView, buildGlobalViews, copyKey, type GlobalViews } from './views.ts'
 import { scopeCacheKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf } from '../tools/workspace-gate.ts'
+import { isLocatingByMembers, readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import type { DreamsStore } from '../governance/dreams-records.ts'
 
 export interface ViewSourceDeps {
+  dreams?: Pick<DreamsStore, 'read'>
+  dreamsConfig?: () => DreamsConfig
   store: MemoryStore
   decisions: PendingDecisionsStore
   cache: KvTable<ScanCacheEntry>
@@ -90,9 +94,11 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     const own = label === undefined ? undefined : scopeOfLedger(label)
     if (kindOf(e) === 'promote-candidate' && own?.kind === 'workspace' && data.byId.has(e.memoryIds[0] ?? '')) await readCopy(e.id, e.memoryIds[0]!, own)
   }
-  // 跨项目重复的各成员同理：各取它记下的那个作用域里的那一份（预读每个 id 只留一份，可能是别处同 id 的副本）
+  // 跨项目重复的各成员同理：各取它记下的那个作用域里的那一份（预读每个 id 只留一份，可能是别处同 id 的副本）。
+  // 冲突只在有范围开着梦境时按成员认（见 isLocatingByMembers），这时才补读它的成员
+  const isConflictByMembers = data.dreamsState !== undefined && isLocatingByMembers(data.dreamsState)
   const memberCopies = new Map<string, LocatedRecord>()
-  for (const e of open.filter(e => kindOf(e) === 'cross-duplicate')) {
+  for (const e of open.filter(e => kindOf(e) === 'cross-duplicate' || (isConflictByMembers && kindOf(e) === 'conflict'))) {
     for (const [i, memoryId] of e.memoryIds.entries()) {
       const label = e.workspaces?.[i]
       const at = label === undefined ? undefined : scopeOfLedger(label)
@@ -150,6 +156,8 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
 }
 
 export interface CheckupSourceDeps {
+  dreams?: Pick<DreamsStore, 'read'>
+  dreamsConfig?: () => DreamsConfig
   store: Pick<MemoryStore, 'listWorkspaceDirs'>
   checkups: Pick<CheckupRecordStore, 'list' | 'isInProgress'>
   autoCheckups: Pick<AutoCheckupSettingStore, 'read'>
@@ -183,7 +191,9 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
     last.set(scope, lastCheckupAt(record, record?.completed === undefined ? await deps.cache.get(scopeCacheKey(scope)) : undefined))
     if (await deps.checkups.isInProgress(scope)) inProgress.add(scope)
   }
+  const dreams = deps.dreams === undefined ? {} : { dreamsState: await readCheckupDuties(deps.dreams), dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS }
   return buildCheckupView({
+    ...dreams,
     now, governanceEnabled: deps.isGovernanceEnabled?.() ?? true, settings, scopes,
     isCheckable: scope => scope.kind === 'global' || checkable.has(scope.workspacePath),
     lastCheckupAt: scope => last.get(scope) ?? null, isInProgress: scope => inProgress.has(scope), record: scope => byKey.get(checkupKey(scope)),

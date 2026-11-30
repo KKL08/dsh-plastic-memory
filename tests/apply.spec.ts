@@ -647,16 +647,16 @@ describe('自动体检接线', () => {
     return { timers, timeout: add(false), interval: add(true) }
   }
   /**
-   * 到点触发第一次检查（一次性定时器触发后就不在了），等它起的这一轮体检、和这一轮做完后梦境查的那一轮都做完。
+   * 到点触发第一次检查（一次性定时器触发后就不在了），分别触发体检和梦境的首拍，等两边各自收尾。
    * 定时器回调不交出 promise：经原型上原样透传的 spy 拿到这两轮各自的返回值，不另调一次 recheck（会多补查一遍）。
    */
-  async function fireFirstCheck(first: { callback: () => void; isLive: boolean }) {
+  async function fireFirstCheck(first: Array<{ callback: () => void; isLive: boolean }>) {
     const checkupRounds = vi.spyOn(AutoCheckupScheduler.prototype, 'recheck')
     const dreamsRounds = vi.spyOn(DreamsScheduler.prototype, 'recheck')
     try {
-      first.isLive = false
-      first.callback()
+      for (const timer of first) { timer.isLive = false; timer.callback() }
       expect(checkupRounds).toHaveBeenCalledTimes(1)
+      expect(dreamsRounds).toHaveBeenCalledTimes(1)
       await checkupRounds.mock.results[0]!.value
       await Promise.all(dreamsRounds.mock.results.map(r => r.value))
     } finally {
@@ -676,14 +676,14 @@ describe('自动体检接线', () => {
     const first = timer.timers.find(t => !t.every)!
     expect(first.delayMs).toBe(3 * 60_000)
     // 到点：一次性定时器触发后就不在了
-    await fireFirstCheck(first)
+    await fireFirstCheck(timer.timers.filter(t => !t.every && t.isLive))
     expect((await new CheckupRecordStore(sidecar.checkups).list()).map(r => r.completed?.by)).toEqual(['auto'])
     expect(ctx.llmRequests).toHaveLength(1)
     expect(ctx.llmRequests[0]).toMatchObject(DEFAULT_ROUTE)
     // 不借会话：请求带的是这次体检另起的 id，不是哪个对话的
     expect(ctx.llmRequests[0]).toHaveProperty('sessionId', expect.stringMatching(/^plastic-memory-checkup-/))
     // 完成记录由执行器写；之后还要重写视图、放掉认领，认领的心跳停了只剩每 10 分钟的检查
-    expect(timer.timers.filter(t => t.isLive).map(t => [t.delayMs, t.every])).toEqual([[5_000, true], [10 * 60_000, true]])
+    expect(timer.timers.filter(t => t.isLive).map(t => [t.delayMs, t.every])).toEqual([[5_000, true], [10 * 60_000, false], [10 * 60_000, true]])
     await ctx.dispose()
     expect(timer.timers.filter(t => t.isLive)).toEqual([])
   })
@@ -697,8 +697,8 @@ describe('自动体检接线', () => {
       const timer = fakeTimer()
       const ctx = mockCtx({ timer, agentDefaultModel: { currentSelection: () => DEFAULT_ROUTE } })
       await apply({ ...ctx, logger: { info() {}, warn: (msg: string) => { warnings.push(msg) }, error() {} } } as never, new Config({ memoryRoot, brewingDreams } as never))
-      // 自动体检的第一轮做完后，梦境调度查一轮（onRoundDone），配置有坏值时记一条告警
-      await fireFirstCheck(timer.timers.find(t => !t.every)!)
+      // 梦境独立首拍查门槛，配置有坏值时记一条告警
+      await fireFirstCheck(timer.timers.filter(t => !t.every && t.isLive))
       expect(warnings.some(w => w.includes(DREAMS_BAD_CONFIG))).toBe(true)
       await ctx.dispose()
       return warnings.find(w => w.includes(DREAMS_BAD_CONFIG))!
@@ -722,7 +722,7 @@ describe('自动体检接线', () => {
     const requests = vi.spyOn(ViewWriter.prototype, 'request')
     try {
       await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot, brewingDreams: { minChanges: 1, idleMinutes: 1 } } as never))
-      await fireFirstCheck(timer.timers.find(t => !t.every)!)
+      await fireFirstCheck(timer.timers.filter(t => !t.every && t.isLive))
       // 梦境这次运行收了尾（做完或没做完）
       const ended = [...finished.mock.invocationCallOrder, ...stopped.mock.invocationCallOrder]
       expect(ended).toHaveLength(1)

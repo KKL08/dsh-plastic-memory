@@ -1,3 +1,4 @@
+import type { DreamsCheckup } from '../storage/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { ScopeReadResult } from '../storage/table.ts'
@@ -51,6 +52,8 @@ export class DreamsEntryGone extends Error {
 }
 
 export interface DreamsStepContext {
+  /** 只有进入体检步骤才设置；运行收尾一并保存，未到达时保留旧值。 */
+  checkup?: DreamsCheckup
   scope: Scope
   runId: string
   startedAt: number
@@ -568,11 +571,11 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     const quotaUsed = carried + used.size
     try {
       const isWritten = result.kind === 'completed' && startMarks !== undefined
-        ? await deps.dreams.complete(scope, { runId, startedAt, endedAt }, processedMarks(startMarks, unprocessed, held, previousMarks), lastResult)
+        ? await deps.dreams.complete(scope, { runId, startedAt, endedAt }, processedMarks(startMarks, unprocessed, held, previousMarks), lastResult, ctx.checkup)
         : await deps.dreams.stop(scope, runId, {
           stoppedAt: endedAt, reason: result.kind, entryIds: [...(isLeftoverSettled ? [] : leftover), ...(entryId !== undefined ? [runId] : [])],
           ...(quotaUsed > 0 ? { quotaUsed } : {}),
-        }, lastResult)
+        }, lastResult, ctx.checkup)
       if (!isWritten) return { ...result, kind: 'lost' }
     } catch (err) {
       log.warn('[plastic-memory] 记忆梦境的运行结果没记上，下次按上次没做完处理', err)

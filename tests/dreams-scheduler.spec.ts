@@ -1,8 +1,15 @@
+import { runCheckup } from '../src/gui/checkup-run.ts'
+import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
+import { collectGlobalViews } from '../src/gui/view-writer.ts'
+import { buildTypeRegistry } from '../src/type-registry.ts'
+import { noInstructions } from './helpers/instructions.ts'
+import fc from 'fast-check'
+import { interleaveSeed } from './helpers/interleave.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
-import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
+import type { MemorySnapshot, PendingDecision, ScanCacheEntry } from '../src/governance/schema.ts'
 import { DREAMS_DEFAULTS, resolveDreamsConfig, type DreamsConfig } from '../src/governance/dreams-gate.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
 import type { DreamsRunDeps, DreamsStep } from '../src/tools/dreams-run.ts'
@@ -138,6 +145,7 @@ describe('一轮检查', () => {
     await w.dreams.setEnabled('all', true)
     await w.scheduler.recheck()
     expect(w.ran).toEqual(['global'])
+    await w.records.update('global', current => ({ ...current!, checkup: { runId: 'run_1', at: T0, closing: 'complete', succeededAt: T0, coverage: { isReadComplete: true, baseline: 'none', total: 2, checkedNow: 2, never: 0, changed: 0, awaiting: 0, oldestCheckedAt: null, stopped: 'done' } } }))
     const readRaw = vi.spyOn(w.store, 'readRaw')
     // 刚做完：间隔没到
     await w.scheduler.recheck()
@@ -250,10 +258,10 @@ describe('什么时候再查', () => {
     w.scheduler.start()
     w.state.quietListeners[0]!()
     w.state.quietListeners[0]!()
-    expect(w.state.timeouts.map(t => t.ms)).toEqual([config.idleMinutes * MINUTE + 1000])
+    expect(w.state.timeouts.map(t => t.ms)).toEqual([3 * MINUTE, config.idleMinutes * MINUTE + 1000])
     await fill(w)
     await w.dreams.setEnabled('all', true)
-    w.state.timeouts[0]!.fn()
+    w.state.timeouts[1]!.fn()
     await w.scheduler.whenIdle()
     expect(w.ran).toEqual(['global'])
   })
@@ -263,7 +271,7 @@ describe('什么时候再查', () => {
     w.state.isEnabled = false
     w.scheduler.start()
     w.state.quietListeners[0]!()
-    expect(w.state.timeouts).toEqual([])
+    expect(w.state.timeouts.map(t => t.ms)).toEqual([3 * MINUTE])
   })
 
   it('卸载：退订、取消排着的检查，之后不再查；正在跑的运行在下一个检查点停，不写记录', async () => {
@@ -327,4 +335,102 @@ describe('配置取值', () => {
       config: DREAMS_DEFAULTS, badKeys: ['minIntervalDays', 'minChanges', 'minNewMessages', 'idleMinutes', 'weeklyTokenCap'],
     })
   })
+})
+
+
+describe('独立定时唤醒', () => {
+  it('没有自动体检也排首拍和周期，重复启动只订阅一次，卸载后不再触发', async () => {
+    const w = world()
+    await fill(w)
+    await w.dreams.setEnabled('all', true)
+    w.scheduler.start()
+    w.scheduler.start()
+    expect(w.state.quietListeners).toHaveLength(1)
+    expect(w.state.timeouts.map(t => t.ms)).toEqual([3 * MINUTE])
+    const first = w.state.timeouts.shift()!
+    first.fn()
+    await w.scheduler.whenIdle()
+    expect(w.ran).toEqual(['global'])
+    expect(w.state.timeouts.map(t => t.ms)).toEqual([10 * MINUTE])
+    const next = w.state.timeouts[0]!
+    await w.scheduler.dispose()
+    expect(w.state.timeouts).toEqual([])
+    next.fn()
+    await w.scheduler.whenIdle()
+    expect(w.ran).toEqual(['global'])
+  })
+
+  it('首拍被占不记运行，释放后下一拍满足门槛即启动', async () => {
+    const w = world()
+    await fill(w)
+    await w.dreams.setEnabled('all', true)
+    const release = (await w.claims.claim('global'))!
+    w.scheduler.start()
+    w.state.timeouts.shift()!.fn()
+    await w.scheduler.whenIdle()
+    expect(w.ran).toEqual([])
+    expect((await w.records.get('global'))?.unfinished).toBeUndefined()
+    await release()
+    w.state.timeouts.shift()!.fn()
+    await w.scheduler.whenIdle()
+    expect(w.ran).toEqual(['global'])
+    await w.scheduler.dispose()
+  })
+})
+
+
+it('固定种子六十轮交错争用，释放且不再争抢后下一拍启动', async () => {
+  await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('auto', 'manual', 'dreams'), { minLength: 1, maxLength: 6 }), async turns => {
+    const w = world()
+    await fill(w)
+    await w.dreams.setEnabled('all', true)
+    w.scheduler.start()
+    for (const actor of turns) {
+      if (actor === 'dreams') {
+        const result = await w.scheduler.runNow({ kind: 'global' })
+        expect(result.kind).toBe('completed')
+      } else {
+        const checkups = new CheckupRecordStore(w.claims)
+        const cache = new InMemoryKvTable<ScanCacheEntry>()
+        const scan = { store: w.store, decisions: w.run.decisions, cache, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), instructions: noInstructions }
+        let release!: () => void
+        let reached!: () => void
+        const pause = new Promise<void>(resolve => { release = resolve })
+        const started = new Promise<void>(resolve => { reached = resolve })
+        const collect = () => collectGlobalViews({ ...scan, checkups, memoryRoot: '/memory', now: () => w.state.now })
+        const checking = runCheckup({ target: { kind: 'global' }, by: actor, llm: { complete: async () => JSON.stringify({ findings: [] }) } }, {
+          scan, checkups, now: () => w.state.now, log: quiet, interval: () => () => {},
+          views: { collectViews: async () => { reached(); await pause; return collect() }, rewriteAll: collect },
+        })
+        await started
+        const before = await w.records.get('global')
+        expect((await w.scheduler.runNow({ kind: 'global' })).kind).toBe('busy')
+        expect(await w.records.get('global')).toEqual(before)
+        release()
+        expect((await checking).kind).toBe('done')
+      }
+    }
+    w.state.now += 8 * DAY
+    const count = w.ran.length
+    w.state.timeouts.shift()!.fn()
+    await w.scheduler.whenIdle()
+    expect(w.ran).toHaveLength(count + 1)
+    await w.scheduler.dispose()
+  }), { seed: interleaveSeed(), numRuns: 60 })
+})
+
+it('等待期间改配置后下一拍按新门槛判断', async () => {
+  const w = world()
+  await fill(w)
+  await w.dreams.setEnabled('all', true)
+  w.scheduler.start()
+  w.run.config = () => ({ ...config, minChanges: 100 })
+  w.state.timeouts.shift()!.fn()
+  await w.scheduler.whenIdle()
+  expect(w.ran).toEqual([])
+  w.run.config = () => config
+  w.state.timeouts.shift()!.fn()
+  await w.scheduler.whenIdle()
+  expect(w.ran).toEqual(['global'])
+  await w.scheduler.dispose()
 })

@@ -77,8 +77,8 @@ let poll: (() => void) | undefined
 
 const dreamsModel: SemanticLlm = {
   model: 'dreams-model',
-  complete: async (prompt) => {
-    if (prompt.system !== TIER_SYSTEM_PROMPT) return JSON.stringify({ operations: [] })
+  complete: async (prompt, signal, onUsage) => {
+    if (prompt.system !== TIER_SYSTEM_PROMPT) return checkupModel.complete(prompt, signal, onUsage)
     tierCalls++
     const cite = /\[#(\d+)\][^\n]*改用 pnpm/.exec(prompt.user)
     return JSON.stringify({
@@ -151,7 +151,7 @@ const host = {
 }
 const plan = (before: DreamsStep[] = []): DreamsStep[] => [
   ...before,
-  checkupStep({ scan: scanDeps(), resolveLlm: () => resolveCheckupLlm() }),
+  checkupStep({ scan: scanDeps() }),
   resolveFindingsStep({
     store, decisions, dreams, host, noReview: { isMarkedNoReview: async () => false }, memoryRoot: root,
     tier: () => tier, focusTypes: () => ['preference', 'profile', 'decision'], now: () => clock,
@@ -164,7 +164,10 @@ function deps(steps: DreamsStep[]): DreamsRunDeps {
     // 和接线层一样：梦境整次运行占着这个范围的体检认领
     claimScope: (scope, onLost) => holdCheckups(checkups, [scope], { interval: () => () => {}, onLost, log: { info() {}, warn() {}, error() {} } }),
     activity: async () => ({ isComplete: !isBusy, workspaces: new Map() }),
-    resolveLlm: async () => ({ llm: dreamsModel, isSelected: true, fellBack: false }),
+    resolveLlm: async () => {
+      const selected = await resolveCheckupLlm()
+      return { ...selected, llm: selected.llm === null ? null : dreamsModel }
+    },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: 1 }),
     isGovernanceEnabled: () => true,
     plan: steps,
@@ -190,7 +193,7 @@ describe('梦境开着、自动体检关着：一次运行自己查出新写入�
     expect(await decisions.list()).toEqual([])
     const r = await run(by)
     expect(stepStates(r)).toEqual({ checkup: 'done', 'resolve-findings': 'done' })
-    // 体检用体检选的模型，核实用梦境的模型
+    // 体检和核实共用梦境的模型，夹具按请求内容回答
     expect(checkupModel.calls).toHaveLength(1)
     expect(tierCalls).toBe(1)
     expect((await get('mem_old')).status).toBe('deleted')
@@ -252,6 +255,7 @@ describe('用量和上限', () => {
     expect(stepStates(r)).toEqual({ checkup: 'done', 'resolve-findings': 'done' })
     expect(checkupModel.calls).toHaveLength(1)
     expect(await checkupSkips()).toEqual(['capped'])
+    expect((await dreams.read()).records.get('global')?.checkup).toMatchObject({ closing: 'capped', coverage: { never: 1 } })
     await run()
     expect(checkupModel.calls).toHaveLength(2)
     expect(await checkupSkips()).toEqual([])
@@ -279,11 +283,13 @@ describe('体检这一步没做成：记一条跳过，后面的步骤照常处�
   ])('%s', async (_name, reason, breakIt) => {
     await existingFinding()
     await breakIt()
-    const r = await run()
-    expect(stepStates(r)).toEqual({ checkup: 'done', 'resolve-findings': 'done' })
+    const unavailable = _name === '拿不到模型' || _name === '取模型出错'
+    const r = unavailable ? await runOnce() : await run()
+    expect(r.kind).toBe(unavailable ? _name === '拿不到模型' ? 'model-unavailable' : 'failed' : 'completed')
+    expect(stepStates(r)).toEqual({ checkup: 'done', 'resolve-findings': unavailable ? 'not-run' : 'done' })
     expect(await checkupSkips()).toEqual([reason])
-    expect(tierCalls).toBe(1)
-    expect((await get('mem_old')).status).toBe('deleted')
+    expect(tierCalls).toBe(unavailable ? 0 : 1)
+    expect((await get('mem_old')).status).toBe(unavailable ? 'active' : 'deleted')
   })
 
   it('这个范围读不全：记 read-incomplete，账本里已有的那对照常交给处理矛盾（把关档的重要一对改成「重要、等你定」）', async () => {
@@ -329,6 +335,7 @@ describe('让路', () => {
     }
     const r = await runOnce()
     expect(r.kind).toBe('yielded')
+    expect((await dreams.read()).records.get('global')?.checkup?.closing).toBe('not-reached')
     expect(stepStates(r)).toEqual({ checkup: 'not-run', 'resolve-findings': 'not-run' })
     expect(await decisions.list()).toEqual([])
     expect(await sidecar.scanCache.get(scopeCacheKey(GLOBAL))).toBeUndefined()
@@ -351,4 +358,65 @@ describe('合并的存活方', () => {
     expect(tierCalls).toBe(1)
     expect(await decisions.list()).toEqual([])
   })
+})
+
+
+describe('体检步骤的独立记录和模型', () => {
+  it('体检走梦境模型并保存实际覆盖与成功时间', async () => {
+    await npmPair()
+    const model = stubModel({ findings: [] })
+    const runDeps = deps([checkupStep({ scan: scanDeps() })])
+    runDeps.resolveLlm = async () => ({ llm: model, isSelected: true, fellBack: false })
+    await runDreams(GLOBAL, { by: 'manual' }, runDeps)
+    expect(model.calls).toHaveLength(1)
+    expect(checkupModel.calls).toHaveLength(0)
+    expect((await dreams.read()).records.get('global')?.checkup).toMatchObject({ runId: 'run_1', at: NOW, succeededAt: NOW, closing: 'complete', coverage: { isReadComplete: true, never: 0 } })
+  })
+
+  it('没有走到体检步骤的运行保留上次体检记录', async () => {
+    await npmPair()
+    await run()
+    const before = (await dreams.read()).records.get('global')?.checkup
+    expect(before).toBeDefined()
+    clock += DAY_MS
+    await runDreams(GLOBAL, { by: 'manual' }, deps([]))
+    expect((await dreams.read()).records.get('global')?.checkup).toEqual(before)
+  })
+
+  it('体检取不到梦境模型保存失败原因且不伪造成功时间', async () => {
+    const runDeps = deps([checkupStep({ scan: scanDeps() })])
+    runDeps.resolveLlm = async () => ({ llm: null, isSelected: false, fellBack: false })
+    await runDreams(GLOBAL, { by: 'manual' }, runDeps)
+    expect((await dreams.read()).records.get('global')?.checkup).toMatchObject({ closing: 'model-unavailable' })
+    expect((await dreams.read()).records.get('global')?.checkup?.succeededAt).toBeUndefined()
+  })
+})
+
+
+it('体检到上限后自动运行免变化门槛且仅补未命中批', async () => {
+  await dreams.setEnabled(GLOBAL, true)
+  for (const id of ['mem_b1', 'mem_b2']) await store.put(bigRecord({ id, createdAt: id === 'mem_b1' ? 1 : 2 }))
+  tokenCap = 1
+  const steps = [checkupStep({ scan: scanDeps() })]
+  const first = deps(steps)
+  first.config = () => ({ ...DREAMS_DEFAULTS, minChanges: 30 })
+  await runDreams(GLOBAL, { by: 'manual' }, first)
+  expect(checkupModel.calls).toHaveLength(1)
+  clock += 8 * DAY_MS
+  expect((await runDreams(GLOBAL, { by: 'auto' }, first)).kind).toBe('completed')
+  expect(checkupModel.calls).toHaveLength(2)
+  expect((await dreams.read()).records.get('global')?.checkup).toMatchObject({ closing: 'complete', succeededAt: clock, coverage: { never: 0 } })
+})
+
+it('体检与梦境轮换模型时发现保留且覆盖按实际结果判断', async () => {
+  await npmPair()
+  const models = [stubModel({ model: 'first', findings: [{ type: 'conflict', ids: ['mem_old', 'mem_new'] }] }), stubModel({ model: 'second', findings: [{ type: 'conflict', ids: ['mem_old', 'mem_new'] }] })]
+  for (const model of [models[0]!, models[1]!, models[0]!]) {
+    const runDeps = deps([checkupStep({ scan: scanDeps() })])
+    runDeps.resolveLlm = async () => ({ llm: model, isSelected: true, fellBack: false })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, runDeps)).kind).toBe('completed')
+    expect((await decisions.list()).filter(e => kindOf(e) === 'conflict')).toHaveLength(1)
+    expect((await dreams.read()).records.get('global')?.checkup).toMatchObject({ closing: 'complete', coverage: { never: 0, changed: 0, awaiting: 0 } })
+    clock++
+  }
 })

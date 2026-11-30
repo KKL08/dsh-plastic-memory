@@ -9,6 +9,7 @@ export function createScanTool(deps: ScanToolDeps): ToolDefinition {
     name: 'memory_scan',
     description: '对记忆库做治理扫描。规则层（密钥泄漏/过期/超长/孤儿引用）免费实时；语义层（冲突/冗余/错位/模糊）'
       + '调用 LLM 深扫，结果按作用域分别缓存，供 memory_health 使用，发现的冲突自动登记为待决项。'
+      + '开了记忆梦境的范围仍完整检查；记忆之间的矛盾由记忆梦境处理，这里不生成处理建议。'
       + '默认只扫当前项目的可见记忆（global + 本 workspace）。'
       + '**全库体检（scope="all"）会对每个 workspace 至少调一次 LLM（记忆多时分批、调用更多），调用前你必须先用 ask_user_question 让用户选择范围**——'
       + '全部 workspace 都扫，还是只扫指定几个（用户勾选的路径传 scopes）。'

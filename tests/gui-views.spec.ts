@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SidecarStore } from '../src/storage/sidecar.ts'
+import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { defaultRootLock } from '../src/storage/root-lock.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { GLOBAL_DIR, STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
@@ -1331,6 +1332,28 @@ describe('待处理视图：冲突的处理建议', () => {
     expect(item.right).toMatchObject({ id: 'mem_b', scope: 'global' })
     expect(item.suggestion).toBeUndefined()
     expect(item.noSuggestion).toEqual({ code: 'not-generated' })
+  })
+
+  it('有范围开着梦境时按账本成员认副本：一条被提升为全局后那一方认不出，标出要重新体检，摘要不变', async () => {
+    const h = harness()
+    const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+    const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+    await dreams.setEnabled({ kind: 'global' }, true)
+    const views = () => collectGlobalViews({ ...h.sourceDeps, dreams })
+    await h.store.create(w({ id: 'mem_a', name: 'A', content: '用 pnpm' }))
+    await h.store.create(w({ id: 'mem_b', name: 'B', content: '用 npm' }))
+    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 4)
+    const [a, b] = await Promise.all(['mem_a', 'mem_b'].map(id => h.store.get(id, { workspacePath: WS })))
+    expect(await h.decisions.writeSuggestion(entry.id, { suggestion: suggestionOf(suggestionBasis(entry, [a!, b!])) }, id => h.store.get(id, { workspacePath: WS }))).toBe('written')
+    const before = (await views()).pending.items.find(i => i.kind === 'conflict-horizontal')
+    expect(before).toMatchObject({ summary: '矛盾', suggestion: { id: 'sg_1' } })
+    expect(before).not.toHaveProperty('isMemberUnlocated')
+    await h.store.put({ ...b!, scope: 'global', workspacePath: undefined }, { workspacePath: WS })
+    const item = (await views()).pending.items.find(i => i.kind === 'conflict-horizontal')
+    expect(pendingViewSchema.parse((await views()).pending).items).toContainEqual(item)
+    expect(item).toMatchObject({ summary: '矛盾', right: null, isMemberUnlocated: true })
+    expect(item).not.toHaveProperty('suggestion')
+    expect(item).not.toHaveProperty('noSuggestion')
   })
 
   it('模型判断不了哪条对：原因码 undecided 带理由，不算生成失败', async () => {
