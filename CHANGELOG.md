@@ -593,6 +593,11 @@ All notable changes to this project are documented here. The format follows
   `supersedes`, or kept as a past version of another memory. The reminder
   points at the memory that is current now; rewrites, merges and tidying on
   the Memory page still do not raise it.
+- Browse has an experimental Timeline in its grouping switch: topic by topic,
+  it shows when each memory changed, which conversations it came from, and
+  where thinning out history or back-to-back edits left gaps; pick a version to
+  read it. It is on by default and can be turned off under Settings ·
+  Appearance.
 
 ### Changed
 
