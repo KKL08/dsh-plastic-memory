@@ -33,13 +33,32 @@ jobs:
       - run: scripts/check-no-local-paths.sh
       - run: pnpm typecheck
       - run: pnpm lint
-      - run: pnpm test --reporter=default --reporter=junit --outputFile.junit=test-results/junit.xml
+      - name: Record runner resources
+        run: |
+          mkdir -p test-results
+          node -e "const os = require('node:os'); console.log(JSON.stringify({ node: process.version, parallelism: os.availableParallelism(), memoryBytes: os.totalmem() }))" | tee test-results/runner.json
+      # Besides JUnit, the unit tests record per-file phase timings, every test that
+      # failed or took over a second, and, once a second per worker, the event-loop
+      # delay, CPU time used and the tests running. The runner's CPU, IO and memory
+      # pressure is sampled alongside, so a stalled runner can be told from a slow test.
+      - name: Run unit tests
+        env:
+          CI_TEST_TIMING: '1'
+        run: |
+          while sleep 1; do
+            printf '%s' "$(date +%s)"
+            for r in cpu io memory; do printf ' | %s %s' "$r" "$(tr '\n' ' ' < /proc/pressure/$r)"; done
+            echo
+          done > test-results/pressure.log 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler"' EXIT
+          pnpm test --reporter=default --reporter=junit --reporter=./scripts/ci-timing-reporter.mjs --outputFile.junit=test-results/junit.xml
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: test-results-check-node${{ matrix.node }}
-          path: test-results/junit.xml
+          path: test-results/
           retention-days: 14
       - run: pnpm build
       - run: scripts/check-pack-whitelist.sh
@@ -67,14 +86,30 @@ jobs:
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      - name: Record runner resources
+        run: |
+          mkdir -p test-results
+          node -e "const os = require('node:os'); console.log(JSON.stringify({ node: process.version, parallelism: os.availableParallelism(), memoryBytes: os.totalmem() }))" | tee test-results/runner.json
+      # Same timing records as in the check job.
       # The client tests import nothing from the host, so they don't change with its version.
-      - run: pnpm exec vitest run --project node --reporter=default --reporter=junit --outputFile.junit=test-results/junit.xml
+      - name: Run unit tests
+        env:
+          CI_TEST_TIMING: '1'
+        run: |
+          while sleep 1; do
+            printf '%s' "$(date +%s)"
+            for r in cpu io memory; do printf ' | %s %s' "$r" "$(tr '\n' ' ' < /proc/pressure/$r)"; done
+            echo
+          done > test-results/pressure.log 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler"' EXIT
+          pnpm exec vitest run --project node --reporter=default --reporter=junit --reporter=./scripts/ci-timing-reporter.mjs --outputFile.junit=test-results/junit.xml
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: test-results-host-floor-node24
-          path: test-results/junit.xml
+          path: test-results/
           retention-days: 14
       - name: Cache the floor dsh host
         uses: actions/cache@v6

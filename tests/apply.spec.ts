@@ -105,7 +105,7 @@ const liveCtxs: Array<() => Promise<void>> = []
 
 /**
  * inject 仿 cordis 的 ctx.inject(deps, cb)：依赖齐了才同步回调、把服务放进 child。
- * 回调返回的 disposer 记下来，dispose() 仿插件卸载逆序逐个 await。
+ * effect 和 inject 回调返回的 disposer 都记下来，dispose() 仿插件卸载逆序逐个 await。
  */
 function mockCtx(opts: {
   storageDomain?: boolean; commands?: { register(def: unknown): () => void }
@@ -156,6 +156,7 @@ function mockCtx(opts: {
   }
   const disposers: Array<() => unknown> = []
   const dispose = async () => { for (const d of disposers.splice(0).reverse()) await d() }
+  const collect = (dispose: unknown) => { if (typeof dispose === 'function') disposers.push(dispose as () => unknown) }
   liveCtxs.push(dispose)
   return {
     registered, listeners, listenerOptions, llmRequests, llmScript, tables, domain,
@@ -165,7 +166,7 @@ function mockCtx(opts: {
       if (options !== undefined) listenerOptions.set(event, options)
       return () => {}
     },
-    effect: (fn: () => unknown) => { fn() },
+    effect: (fn: () => unknown) => { collect(fn()) },
     // 按服务名分发：'llm' 给上面的假 llm，'storageDomain'
     // 按 opts.storageDomain 给旧 KV 域；其余（如 resolveWorkspacePath 的 workspaceRegistry）一律
     // undefined，判为服务缺席——这里不模拟 cordis proxy 对未知服务名的抛错行为。
@@ -178,7 +179,6 @@ function mockCtx(opts: {
                 : undefined),
     // 按依赖名分发，像 cordis 一样只在依赖的服务都在时才回调
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
-      const collect = (dispose: unknown) => { if (typeof dispose === 'function') disposers.push(dispose as () => unknown) }
       if (deps.includes('commands') && opts.commands !== undefined) collect(callback({ commands: opts.commands }))
       if (deps.includes('timer') && opts.timer !== undefined) collect(callback({ timeout: opts.timer.timeout, interval: opts.timer.interval }))
       return () => {}
@@ -255,6 +255,23 @@ describe('apply', () => {
     const config = new Config({ memoryRoot, governance: { enabled: false, onWrite: false } } as never)
     await apply(ctx as never, config)
     expect(ctx.registered.sort()).toEqual(['memory_forget', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source'])
+  })
+
+  it('卸载时逆序执行插件经 effect 注册的全部清理', async () => {
+    const ctx = mockCtx()
+    const memoryRoot = await makeTmpRoot()
+    // 给每个 effect 的清理函数编号，卸载时记下执行顺序
+    let registered = 0
+    const ran: number[] = []
+    const effect = (fn: () => unknown) => ctx.effect(() => {
+      const index = registered++
+      const cleanup = fn() as () => unknown
+      return async () => { ran.push(index); await cleanup() }
+    })
+    await apply({ ...ctx, effect } as never, new Config({ memoryRoot } as never))
+    expect(registered).toBeGreaterThan(0)
+    await ctx.dispose()
+    expect(ran).toEqual(Array.from({ length: registered }, (_, i) => registered - 1 - i))
   })
 
   it('监听 session/created、session/event、loader/volatile-update（配置热生效）与 agent/pre-step、agent/request-error（快照的发送点）', async () => {
@@ -398,6 +415,21 @@ async function startupViews(memoryRoot: string): Promise<void> {
   }, { timeout: 3_000 })
 }
 
+/** 启动那遍视图写入的完成信号：触发时经原型上的透传 spy 拿到那次请求的返回值（写完或写失败记日志后兑现），等它之后再核对四个全局视图都在。 */
+async function startupViewsWritten(memoryRoot: string, trigger: () => unknown): Promise<void> {
+  const requests = vi.spyOn(ViewWriter.prototype, 'request')
+  let written: unknown[]
+  try {
+    trigger()
+    written = requests.mock.results.map(r => r.value)
+  } finally {
+    requests.mockRestore()
+  }
+  expect(written).toHaveLength(1)
+  await written[0]
+  await startupViews(memoryRoot)
+}
+
 /** 会话归属对照是旁路写入（不 await）：触发之后，等登记这个 cwd 的那次请求落盘。经原型上的透传 spy 拿到那次请求的返回值。 */
 async function workspaceMapWritten(cwd: string, trigger: () => unknown): Promise<void> {
   const original = ViewWriter.prototype.requestWorkspace
@@ -424,8 +456,7 @@ describe('GUI 命令接线', () => {
     const defs: CommandDef[] = []
     const ctx = mockCtx({ commands: { register: (def) => { defs.push(def as CommandDef); return () => {} } }, ...o })
     await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
-    ctx.listeners.get('session/created')!({ id: 'sess-x' })
-    await startupViews(memoryRoot)
+    await startupViewsWritten(memoryRoot, () => ctx.listeners.get('session/created')!({ id: 'sess-x' }))
     // 借来的会话：没有 cwd（只有 global 可见），会话 id 来自 header
     const agent = { session: { header: { id: 'sess-x' }, seq: 1 } }
     const exec = async (line: string) => {
