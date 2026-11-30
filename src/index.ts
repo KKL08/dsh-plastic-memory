@@ -182,6 +182,8 @@ export interface Config {
   }
   /** 界面主题色（服务端不读，只供设置页写、各面板读）。 */
   accent: Volatile<Accent>
+  /** 记忆查看的分组切换里出不出「时间线」（实验，缺省开；服务端不读，只供设置页写、记忆页读）。 */
+  timelineView: Volatile<boolean>
   /** 记忆文件根目录，缺省解析到 ${DSH_HOME:-~/.dsh}/memories（storage/paths.ts） */
   memoryRoot: string
 }
@@ -260,6 +262,7 @@ export const Config = z.object({
     maxSavesPerSession: z.number().default(SUBAGENT_MAX_SAVES_DEFAULT).volatile(),
   }),
   accent: z.union(ACCENTS).default('ella').volatile(),
+  timelineView: z.boolean().default(true).volatile(),
   memoryRoot: z.string().default(''),
 })
 

@@ -404,6 +404,8 @@ export interface SettingsFields {
   /** 历史保留（history.retention），配置里写的原样：不是三种模式之一时界面一项都不选，服务端这次不清理。 */
   historyRetention: string
   accent: (typeof ACCENTS)[number]
+  /** 记忆查看的分组切换里出不出「时间线」（timelineView，实验）。 */
+  timelineView: boolean
 }
 
 /** 各字段在配置段里的路径（scenes、customTypes、builtinDecayDays 按键逐条写，removedPresets 整段写，见 buildOps）。用户词典路径不进表单：只在配置文件或对话里改。 */
@@ -421,12 +423,14 @@ const PATHS: Record<Exclude<keyof SettingsFields, 'scenes' | 'customTypes' | 're
   queryExpansion: ['search', 'queryExpansion'],
   historyRetention: ['history', 'retention'],
   accent: ['accent'],
+  timelineView: ['timelineView'],
 }
 
 const DEFAULTS: SettingsFields = {
   template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, budget: '4000', overflow: 'relax',
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global', relatedRecheck: false,
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyRetention: HISTORY_RETENTION_DEFAULTS.retention, accent: 'ella',
+  timelineView: true,
 }
 
 /** 每次检索带的其他原话：一段的 token 数、缺省上限（src/search/dialogue-format.ts，镜像测试守一致）。 */
@@ -527,6 +531,7 @@ export function fieldsOf(section: unknown): SettingsFields {
     queryExpansion: booleanOr(at(section, PATHS.queryExpansion), DEFAULTS.queryExpansion),
     historyRetention: stringOr(at(section, PATHS.historyRetention), DEFAULTS.historyRetention),
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
+    timelineView: booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView),
   }
 }
 
@@ -597,6 +602,8 @@ export interface PluginConfig {
   accent: (typeof ACCENTS)[number]
   /** 我加的类型和改过的预设（配置 customTypes），界面只用到显示名。 */
   customTypes: Readonly<Record<string, { label: string }>>
+  /** 记忆查看的分组切换里出不出「时间线」（实验）；缺省按开。 */
+  isTimelineEnabled?: boolean
 }
 
 /** 配置段 → 界面用到的几项；结构不对为 undefined。和表单字段读同一套路径、认同一套取值。 */
@@ -616,7 +623,8 @@ export function toPluginConfig(section: unknown): PluginConfig | undefined {
       return typeof label === 'string' && label !== '' ? [[name, { label }]] : []
     }))
     : {}
-  return { snapshotTokenBudget: budget, snapshotOverflow: overflow, governanceEnabled: enabled, globalPromoteTarget: target, accent, customTypes }
+  const isTimelineEnabled = booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView)
+  return { snapshotTokenBudget: budget, snapshotOverflow: overflow, governanceEnabled: enabled, globalPromoteTarget: target, accent, customTypes, isTimelineEnabled }
 }
 
 /** 正整数文本 → 数字；不是正整数为 undefined。 */

@@ -68,6 +68,7 @@ function actionOf(command: MemoryCommand): Summary {
     case 'read-version': return { key: 'chat.command.readVersion' }
     case 'topic-groups': return { key: 'chat.command.topicGroups' }
     case 'topic-graph': return { key: 'chat.command.topicGraph' }
+    case 'timeline': return { key: 'chat.command.timeline' }
     case 'set-model-selection': return { key: 'chat.command.modelSelection' }
     case 'migrate-type': return { key: 'chat.command.migrateType', params: { name: command.from } }
   }

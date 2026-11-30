@@ -72,6 +72,8 @@ interface EnvOpts {
   dialogueRecords?: DialogueRecordStore
   /** 沿关联发复查信号的实验开关；给了就照接线层那样接上钩子，缺省不接。 */
   isRelatedRecheckOn?: () => boolean
+  /** 宿主给得出标题的会话（会话 id → 标题）；缺省当宿主不给标题。 */
+  sessionTitles?: Record<string, string>
 }
 
 function env(opts: EnvOpts = {}) {
@@ -107,7 +109,7 @@ function env(opts: EnvOpts = {}) {
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    host: { contextOf: async () => ({ workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } }), llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog },
+    host: { contextOf: async () => ({ workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } }), llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf: async (id: string) => opts.sessionTitles?.[id] },
     instructions,
     resolveCheckupLlm: async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false },
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),

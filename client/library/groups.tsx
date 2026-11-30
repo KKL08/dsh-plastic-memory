@@ -58,8 +58,8 @@ export function groupByType(items: readonly MemoryCard[], order: readonly string
     .sort((a, b) => rank(a.type) - rank(b.type) || label(a.type).localeCompare(label(b.type)) || (a.type < b.type ? -1 : 1))
 }
 
-/** 单个范围的记忆查看怎么分组：按主题（默认）或按类型。 */
-export type Grouping = 'topic' | 'type'
+/** 单个范围的记忆查看怎么分组：按主题（默认）、按类型，或时间线（实验，设置里能关）。 */
+export type Grouping = 'topic' | 'type' | 'timeline'
 /**
  * 这次打开记忆页期间用户选的分组方式（记忆页持有，切范围、切视图都还在）。只记用户自己点的：
  * 主题索引读不到时临时改按类型列出，不写进来。
@@ -120,10 +120,12 @@ export function useFold(memory: FoldMemory | undefined, prefix: string, isSearch
  * 收起时标题行右侧写组里最近一次更新（latest，按类型分的组给）。
  * 展开其余后焦点落在新露出的第一条；收回 3 条后把标题滚进视野、焦点回到标题（按钮在长列表底部，收起后内容整体上移）。
  */
-export function MemoryGroup({ title, sub, count, latest, now, isOpen, onToggle, hidden = 0, onMore, onLess, children }: {
+export function MemoryGroup({ title, sub, aside, count, latest, now, isOpen, onToggle, hidden = 0, onMore, onLess, children }: {
   title: string
   /** 标题下一行的说明（主题说明、「未整理」的说明），按纯文本显示；缺省不画。 */
   sub?: string
+  /** 收起时标题下多画的一行（时间线的那串标记）；展开时不画。 */
+  aside?: ReactNode
   count: number
   latest?: number
   now: number
@@ -178,6 +180,7 @@ export function MemoryGroup({ title, sub, count, latest, now, isOpen, onToggle, 
         </button>
       </h3>
       {sub !== undefined && sub !== '' ? <p className="pm-memgroup-sub">{sub}</p> : null}
+      {!isOpen ? aside : null}
       <div id={bodyId} className="pm-memgroup-body" hidden={!isOpen}>
         {isOpen
           ? (

@@ -1,7 +1,7 @@
 import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import type { Scope } from '../scope.ts'
 import { maskSecrets, maskSecretSurface } from '../secrets.ts'
-import { isIncompleteNote, outgoingLinks, resolveLiveFirst } from '../storage/table.ts'
+import { isIncompleteNote, outgoingLinks, resolveLiveFirst, type LocatedRecord } from '../storage/table.ts'
 import type { MemoryStore } from '../store.ts'
 import { readIndex, type IndexFiles } from '../topic-index.ts'
 import { groupTopics } from '../topic-members.ts'
@@ -24,6 +24,8 @@ export interface ScopeTopics {
   /** 作用域里没有读不出的文件、没有读不全的目录。 */
   isComplete: boolean
   records: ReadonlyMap<string, MemoryRecord>
+  /** 同 records，连同读到它的那个目录（读它的历史版本用）。 */
+  located: ReadonlyMap<string, LocatedRecord>
 }
 
 /**
@@ -43,7 +45,8 @@ export async function readScopeTopics(store: TopicStore, layer: Scope): Promise<
   if (files === undefined && read.directoryNotes.some(n => n.code === 'dir-unreadable')) return 'unreadable'
   const isComplete = read.quarantined.length === 0 && !read.directoryNotes.some(isIncompleteNote)
   const workspacePath = layer.kind === 'workspace' ? layer.workspacePath : undefined
-  const live = resolveLiveFirst(read.records, { workspacePath }).map(l => l.record).filter(r => r.status === 'active' && !isPendingDelegated(r))
+  const liveLocated = resolveLiveFirst(read.records, { workspacePath }).filter(l => l.record.status === 'active' && !isPendingDelegated(l.record))
+  const live = liveLocated.map(l => l.record)
   const present = new Set(read.records.map(l => l.record.id))
   const indexFiles = files ?? { entry: '', pages: {} }
   const index = readIndex(indexFiles)
@@ -61,7 +64,7 @@ export async function readScopeTopics(store: TopicStore, layer: Scope): Promise<
     const extra = g.members.filter(r => !rows.includes(r.id)).map(r => ({ id: r.id }))
     return { fileName: g.fileName, name: topicName(g.name), about: g.about, aliases: [...g.aliases], isUnsorted: g.isUnsorted, members: [...members, ...extra] }
   })
-  return { groups, isComplete, records: new Map(live.map(r => [r.id, r])) }
+  return { groups, isComplete, records: new Map(live.map(r => [r.id, r])), located: new Map(liveLocated.map(l => [l.record.id, l])) }
 }
 
 /** 一个主题里成员之间的链接；没有这个主题（「未整理」也不算）回 not-found，索引读不出回 unreadable。 */

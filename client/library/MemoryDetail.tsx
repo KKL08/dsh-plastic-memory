@@ -26,10 +26,10 @@ import { useTypeLabel } from './shared.tsx'
 /** 详情的中心：按作用域 + id 认。 */
 export interface DetailCenter { id: string; scope: Scope }
 
-type Load<T> = { kind: 'loading' } | { kind: 'ready'; data: T } | { kind: 'failed'; text: string }
+export type Load<T> = { kind: 'loading' } | { kind: 'ready'; data: T } | { kind: 'failed'; text: string }
 
 /** 读取失败的一句话：这一条不在了、什么都没执行（会话在别处用着等），其余给原话。 */
-function failureText(r: Extract<ExecutionResult, { ok: false }>, t: Translate): string {
+export function failureText(r: Extract<ExecutionResult, { ok: false }>, t: Translate): string {
   if (r.notRun !== undefined) return t(NOT_RUN_KEYS[r.notRun])
   if (r.code === 'not-found') return t('detail.gone')
   return t('detail.failed', { detail: r.detail ?? r.code })
@@ -229,7 +229,8 @@ function VersionRow({ center, session, version, now }: { center: DetailCenter; s
   )
 }
 
-function versionBody(read: Load<VersionDetail>, t: Translate) {
+/** 一版的内容区：读取中、读不出、没找到、读到了（名称和正文）。时间线点开一段也用它。 */
+export function versionBody(read: Load<VersionDetail>, t: Translate) {
   if (read.kind === 'loading') return <p className="pm-detail-note" role="status">{t('detail.loading')}</p>
   if (read.kind === 'failed') return <p className="pm-detail-note" role="alert">{read.text}</p>
   const v = read.data

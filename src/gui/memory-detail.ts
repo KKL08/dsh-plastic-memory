@@ -54,7 +54,7 @@ export async function readVersionDetail(store: DetailStore, layer: Scope, memory
 }
 
 /** 文件里可手改的文字（原因、出处会话、找不到的链接 id）先遮盖再折行（跨行的密钥也认得出），每项一行。 */
-const maskedLine = (text: string) => maskSecrets(text).replace(/\s*[\r\n]+\s*/g, ' ').trim()
+export const maskedLine = (text: string) => maskSecrets(text).replace(/\s*[\r\n]+\s*/g, ' ').trim()
 
 function entryOf(version: HistoryVersion): HistoryEntry {
   const { record } = version

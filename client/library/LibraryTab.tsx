@@ -39,6 +39,7 @@ import { TopicGraph } from './TopicGraph.tsx'
 import { bucketize, GROUP_PREVIEW, groupByType, MemoryGroup, RECENT_BUCKETS, recentBucketOf, useFold, type FoldMemory, type Grouping, type GroupingMemory } from './groups.tsx'
 import { FlashRow, matchesQuery, SearchBox, useFlashTarget, useRowActions, useTypeLabel, ViewMessage } from './shared.tsx'
 import { isUnreadableRow, searchTopicRows, topicRows, TopicOverview, useTopicGroups, type TopicRow, type UnreadableRow } from './topics.tsx'
+import { TimelineView, useTimeline } from './timeline.tsx'
 import { SegmentedControl } from '../ui/Segmented.tsx'
 
 function dirName(path: string): string {
@@ -200,7 +201,10 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   const [query, setQuery] = useState('')
   const [ownGrouping] = useState<GroupingMemory>(() => ({ current: 'topic' }))
   const groupingMemory = grouping ?? ownGrouping
-  const [choice, setChoice] = useState<Grouping>(groupingMemory.current)
+  const [chosen, setChoice] = useState<Grouping>(groupingMemory.current)
+  /** 时间线是实验功能，设置里关掉时不出这一格；记着选过它的按主题列出（不改记下的选择，再打开设置又回来）。 */
+  const isTimelineEnabled = gateway.useConfig()?.isTimelineEnabled !== false
+  const choice: Grouping = chosen === 'timeline' && !isTimelineEnabled ? 'topic' : chosen
   /** 有没保存的输入时点了另一种分组：在分组控件原位问，记下要切到哪种。 */
   const [askingGrouping, setAskingGrouping] = useState<Grouping>()
   const groupingId = useId()
@@ -261,6 +265,8 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   const [backId, setBackId] = useState<string>()
   // 详情、主题内的关系图开着时不取；回到列表时重取一次（期间可能整理过）
   const topics = useTopicGroups(session, detail === undefined && choice === 'topic' ? layer : undefined)
+  // 时间线同理：回到列表时重取一次
+  const timeline = useTimeline(session, detail === undefined && choice === 'timeline' ? layer : undefined)
   const deletions = gateway.useDeletions()
   const viewItems = view.status === 'ready' ? view.data.layers.filter(l => isInScope([l.layer], scope)).flatMap(l => l.items) : []
   const { items: scopeItems, hasPlaceholders, isDeleted, mark } = useDeletedPlaceholders(viewItems, scope, actions.isBusy)
@@ -272,6 +278,9 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   // 按主题：读到了主题组才按主题画；索引读不到、命令没做成时这一次改按类型列出（不记成用户的选择），还在读时先不画列表
   const topicData = layer !== undefined && choice === 'topic' && topics.load.kind === 'ready' ? topics.load.data : undefined
   const isTopicLoading = layer !== undefined && choice === 'topic' && topics.load.kind === 'loading'
+  // 时间线：读到了才画；索引读不到、命令没做成时同按主题，这一次改按类型列出
+  const timelineData = layer !== undefined && choice === 'timeline' && timeline.kind === 'ready' ? timeline.data : undefined
+  const isTimelineLoading = layer !== undefined && choice === 'timeline' && timeline.kind === 'loading'
   // 本页刚删掉的（整理计划里删的、彻底删除的）：主题数据重取回来之前不算成「列表里还没有」
   const isGoneHere = (id: string) => tidied?.deleted.some(d => d.id === id) === true || (layer !== undefined && deletions.of(id, layer) !== undefined)
   const allTopicRows = topicData === undefined ? undefined : topicRows(topicData.groups, scopeItems.filter(m => !tidyGone(m)), isGoneHere)
@@ -425,7 +434,8 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
           nav={nav}
           onBack={() => {
             setDetail(undefined)
-            setBackId(detail.originId)
+            // 时间线里没有那一行可回：不留返回高亮
+            if (choice !== 'timeline') setBackId(detail.originId)
           }}
           onCenter={(next) => { setDetail({ ...next, originId: detail.originId }) }}
           onTopic={(fileName) => {
@@ -514,6 +524,11 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
     setAskingGrouping(undefined)
     groupingMemory.current = next
     setChoice(next)
+    // 时间线不能多选：进时间线时退出多选
+    if (next === 'timeline') {
+      setSelecting(false)
+      setSelected(new Set())
+    }
   }
   /** 点分组控件：面板有没保存的输入时先原位问（同换行）。 */
   const choose = (next: Grouping) => {
@@ -826,9 +841,11 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
     )
   }
 
-  const listArea = isTopicLoading
-    ? <p className="pm-tab-message" role="status">{t('library.topics.loading')}</p>
-    : listedRows === 0
+  const listArea = isTopicLoading || isTimelineLoading
+    ? <p className="pm-tab-message" role="status">{t(isTimelineLoading ? 'library.timeline.loading' : 'library.topics.loading')}</p>
+    : layer !== undefined && timelineData !== undefined
+      ? <TimelineView layer={layer} data={timelineData} session={session} now={now} fold={fold} query={query} cards={scopeItems} onOpenDetail={(id) => { openDetail(id, layer) }} />
+      : listedRows === 0
       ? (topicData !== undefined && !topicData.isComplete && !isSearching
           // 主题接口说没读全、又一条都没列出：如实说读不全，不当成空库
           ? <EmptyState variant="daily" title={t('library.topics.emptyPartial')} />
@@ -848,7 +865,7 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
     <div className="pm-lib">
       <div ref={libBar} className="pm-lib-bar">
         <SearchBox label={t('library.search.label')} placeholder={t('library.search.placeholder')} value={query} onChange={setQuery} />
-        {isAll
+        {isAll || choice === 'timeline'
           ? null
           : askingSelect
             ? (
@@ -876,7 +893,10 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
               id={groupingId}
               label={t('library.grouping.label')}
               value={choice}
-              options={[{ value: 'topic', label: t('library.grouping.topic') }, { value: 'type', label: t('library.grouping.type') }]}
+              options={[
+                { value: 'topic', label: t('library.grouping.topic') }, { value: 'type', label: t('library.grouping.type') },
+                ...(isTimelineEnabled ? [{ value: 'timeline' as const, label: t('library.grouping.timeline') }] : []),
+              ]}
               onChange={choose}
             />
           )}
@@ -908,6 +928,8 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
         : null}
       {choice === 'topic' && topics.load.kind === 'unreadable' ? <p className="pm-notice" role="status">{t('library.topics.unreadable')}</p> : null}
       {choice === 'topic' && topics.load.kind === 'failed' ? <p className="pm-notice" role="status">{t('library.topics.failed', { detail: topics.load.text })}</p> : null}
+      {choice === 'timeline' && timeline.kind === 'unreadable' ? <p className="pm-notice" role="status">{t('library.timeline.unreadable')}</p> : null}
+      {choice === 'timeline' && timeline.kind === 'failed' ? <p className="pm-notice" role="status">{t('library.timeline.failed', { detail: timeline.text })}</p> : null}
       {actions.strayFailures([...listed.map(m => m.id), TIDY])}
       {isAll ? listArea : (
         // 分组控件各选项指向的区域：读取中、空列表时也在
