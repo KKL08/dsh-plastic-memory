@@ -100,6 +100,11 @@ export interface DreamsStepContext {
   /** 记一条跳过的操作，列进这次运行的结果（模型给的值不能用之类，reason 用短代码）。 */
   skip(item: { kind: string; target: string; reason: string }): void
   /**
+   * 这一步这次没做完，但不是出错（如读不全、推迟到下次）：这一步的状态留 not-run，跳过清单记一条（kind 'step'，target 是步骤名）。
+   * 其余步骤和整次运行照常做、照常记做完；不按出错收，不退避。
+   */
+  notDone(reason: string): void
+  /**
    * 把一对直接处理掉的矛盾记到这次运行的批次条目上（梦境报告读它；重要的排在前面，见 PendingDecisionsStore.appendDreamsResult）。
    * 和 apply 一样占住条目写，写在 store.writeSection 里（和回执的补记、撤销整批互斥）；条目中途被撤销、移出账本了抛 DreamsEntryGone。
    */
@@ -301,6 +306,8 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       skippedTotal++
       if (skipped.length < DREAMS_SKIPPED_MAX) skipped.push({ step: stepName, kind, target, reason })
     }
+    // 当前这一步声明过没做完（notDone）
+    let isStepNotDone = false
     /** 占住这次运行的条目做 fn：头一次用时建条目，之后条目不在了（被撤销）抛 DreamsEntryGone。 */
     const withEntry = async <T>(fn: (id: string) => Promise<T>): Promise<T> => {
       // 占住条目：别的进程收尾半个组时占不到就不碰它
@@ -405,6 +412,10 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       holdForNextRun(memoryIds) { for (const id of memoryIds) held.add(id) },
       isHeldForNextRun: memoryId => held.has(memoryId),
       skip: item => noteSkipped(item.kind, item.target, item.reason),
+      notDone(reason) {
+        isStepNotDone = true
+        noteSkipped('step', stepName, reason)
+      },
       async recordResult(result) {
         const recorded = await withEntry(id => deps.store.writeSection(() => deps.decisions.appendDreamsResult(id, result)))
         if (!recorded) throw new DreamsEntryGone()
@@ -500,11 +511,12 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
           continue
         }
         sawStop = false
+        isStepNotDone = false
         stepName = step.name
         await step.run(ctx)
         // 步骤中途看到过叫停：它没做完，不能记成做完
         if (sawStop) { result.kind = isGone() ? 'lost' : 'yielded'; break }
-        result.steps[i]!.state = 'done'
+        if (!isStepNotDone) result.steps[i]!.state = 'done'
       }
     } catch (err) {
       if (isGone()) {

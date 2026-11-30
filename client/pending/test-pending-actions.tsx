@@ -43,7 +43,7 @@ describe('待处理：裁决后结果留原位、撤销', () => {
   it('裁决 → 原位结果卡（视图还没重写也不重复）→ 撤销发 undo → 视图带回冲突后只剩一张卡', async () => {
     const { gateway, commands } = setup([secret, horizontal, promote])
     ruleConflict('保留 A')
-    await screen.findByText('按你的选择处理。「mock-db-in-tests」已删除，14 天内可恢复。')
+    await screen.findByText('按你的选择处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。')
     // 视图还是旧的（仍含这条冲突）：只显示结果卡，位置不变
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
       '这条记忆里有密钥', '测试里怎么准备数据库，两条记忆互相矛盾', '这条适合所有项目',
@@ -82,7 +82,7 @@ describe('待处理：裁决后结果留原位、撤销', () => {
     expect(screen.getByText('保留 A：B 含密钥，将彻底删除、不可恢复。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '彻底删除' }))
     await screen.findByText('按你的选择处理。「mock-db-in-tests」含密钥，已彻底删除。如果它是真的凭证，记得去换一个新的。')
-    expect(screen.queryByText(/「mock-db-in-tests」已删除，14 天内可恢复。/)).toBeNull()
+    expect(screen.queryByText(/「mock-db-in-tests」已删除，可在「最近删除」恢复。/)).toBeNull()
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
   })
 

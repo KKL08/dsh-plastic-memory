@@ -8,7 +8,7 @@ import {
   activityEntrySchema, autoCheckupSettingSchema, checkupRecordSchema, dreamMarksSchema, dreamsRecordSchema, modelSelectionRowSchema, recallStatsSchema,
   type ActivityEntry, type AutoCheckupSetting, type CheckupRecord, type DreamMarks, type DreamsRecord, type ModelSelectionRow, type RecallStats,
 } from './schema.ts'
-import { STATE_DIR } from './paths.ts'
+import { SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
 import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeError, errnoCode, isStaleLock, lockOwner } from './state-files.ts'
 import { LegacyKvImport, type LegacyKvTables } from './legacy-kv-import.ts'
 import type { RootLock, SectionLock } from '../root-lock.ts'
@@ -47,7 +47,6 @@ import { defaultRootLock } from './root-lock.ts'
 
 export { STATE_DIR }
 export const RECALL_STATS_FILE = 'recall-stats.json'
-const SNAPSHOTS_DIR = 'snapshots'
 const PENDING_DIR = 'pending'
 const SCAN_CACHE_DIR = 'scan-cache'
 const ADVICE_IGNORES_DIR = 'advice-ignores'

@@ -1,0 +1,667 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { SnapshotStore } from '../src/governance/snapshots.ts'
+import { thinHistory, type ThinDeps, type ThinOutcome } from '../src/history-thinning.ts'
+import { premiseDigest } from '../src/links.ts'
+import type { MemoryRecord } from '../src/record-schema.ts'
+import { DAY_MS, type HistoryRetention } from '../src/retention.ts'
+import { FileTable } from '../src/storage/file-table.ts'
+import { encodeRecord } from '../src/storage/frontmatter.ts'
+import { STATE_CHANGE_VERSION, newVersionId, type HistoryLayer } from '../src/storage/history.ts'
+import { GLOBAL_DIR, HISTORY_DIR, STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
+import { createRootLock } from '../src/storage/root-lock.ts'
+import { SidecarStore } from '../src/storage/sidecar.ts'
+import { MemoryStore } from '../src/store.ts'
+import { record } from './helpers/record.ts'
+import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { spawnWorker } from './helpers/spawn-worker.ts'
+
+// 疏化删除前的核对：读不全、认不出、扫描途中有变化、跨进程锁退化，一律这次不疏化（整条记忆或整层推迟），记 warn。
+// 进程边界：文件系统。reads / lists 里的路径读、列的时候报权限错；readOnce 里的路径只在第 n 次读时报一次权限错（偶发）；
+// afterList、afterRead、beforeRemove 在真实调用前后插入外部写入。
+const fault = vi.hoisted(() => ({
+  reads: new Set<string>(),
+  readOnce: new Map<string, number>(),
+  readCounts: new Map<string, number>(),
+  denied: [] as string[],
+  lists: new Set<string>(),
+  afterList: undefined as undefined | ((path: string) => Promise<void>),
+  afterRead: undefined as undefined | ((path: string) => Promise<void>),
+  beforeRemove: undefined as undefined | ((path: string) => Promise<void>),
+}))
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  const denied = () => Object.assign(new Error('注入的权限错误'), { code: 'EACCES' })
+  return {
+    ...actual,
+    readFile: (async (...args: Parameters<typeof actual.readFile>) => {
+      const path = String(args[0])
+      const count = (fault.readCounts.get(path) ?? 0) + 1
+      fault.readCounts.set(path, count)
+      if (fault.reads.has(path) || fault.readOnce.get(path) === count) {
+        fault.denied.push(path)
+        throw denied()
+      }
+      const result = await actual.readFile(...args)
+      await fault.afterRead?.(String(args[0]))
+      return result
+    }) as typeof actual.readFile,
+    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      if (fault.lists.has(String(args[0]))) throw denied()
+      const result = await actual.readdir(...args)
+      await fault.afterList?.(String(args[0]))
+      return result
+    }) as typeof actual.readdir,
+    rm: (async (...args: Parameters<typeof actual.rm>) => {
+      await fault.beforeRemove?.(String(args[0]))
+      return actual.rm(...args)
+    }) as typeof actual.rm,
+  }
+})
+
+const HOUR = 3_600_000
+const at = (day: number, hour = 0) => day * DAY_MS + hour * HOUR
+const NOW = at(1001)
+const THINNED: HistoryRetention = { mode: 'thinned', keepAllDays: 14, thinEveryDays: 7 }
+const WS = '/tmp/pm-thinning-safety-ws'
+const WS2 = '/tmp/pm-thinning-safety-ws2'
+const GLOBAL = { kind: 'global' } as const
+const IN_WS = { kind: 'workspace', workspacePath: WS } as const
+/** 版本链：第 946 天两版（第一版和同一间隔里较早的一版）、第 948 天一版（间隔里最新的）、全留期内一版。不看前提时疏化删第 2 版。 */
+const CHAIN: ReadonlyArray<[n: number, endedAt: number]> = [[1, at(946, 1)], [2, at(946, 12)], [3, at(948)], [4, at(1000)]]
+const UNTOUCHED = ['第 1 版', '第 2 版', '第 3 版', '第 4 版']
+const THINNED_LEFT = ['第 1 版', '第 3 版', '第 4 版']
+
+let root: string
+let outside: string
+let warns: string[]
+const log = { info() {}, error() {}, warn: (message: string) => { warns.push(message) } }
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'pm-thinning-safety-'))
+  outside = await mkdtemp(join(tmpdir(), 'pm-thinning-safety-outside-'))
+  warns = []
+})
+afterEach(async () => {
+  fault.reads.clear()
+  fault.readOnce.clear()
+  fault.readCounts.clear()
+  fault.denied.length = 0
+  fault.lists.clear()
+  fault.afterList = undefined
+  fault.afterRead = undefined
+  fault.beforeRemove = undefined
+  await rm(root, { recursive: true, force: true })
+  await rm(outside, { recursive: true, force: true })
+})
+
+const globalDir = () => join(root, GLOBAL_DIR)
+const wsDir = (ws = WS) => join(root, workspaceDirName(ws))
+const globalLayer = (): HistoryLayer => ({ dir: globalDir(), loc: { scope: 'global' } })
+const wsLayer = (): HistoryLayer => ({ dir: wsDir(), loc: { scope: 'workspace', workspacePath: WS } })
+
+function env(lock?: ReturnType<typeof createRootLock>) {
+  const now = () => NOW
+  const sidecar = new SidecarStore({ root, log, now, schemas: sidecarSchemas })
+  const store = new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log, now, ...(lock !== undefined ? { lock } : {}) }), log, sidecar.recallStats)
+  const snapshots = new SnapshotStore(sidecar.snapshots)
+  const deps: ThinDeps = { store, snapshots }
+  return { store, snapshots, deps }
+}
+type Env = ReturnType<typeof env>
+
+const pageAt = (id: string, n: number | string, partial: Partial<MemoryRecord> = {}) =>
+  record({ id, name: `状态页 ${id}`, content: `第 ${n} 版`, createdAt: at(900), updatedAt: at(900), lastConfirmedAt: at(900), ...partial })
+
+async function withChain(e: Env, id: string, layer = globalLayer(), partial: Partial<MemoryRecord> = {}) {
+  await e.store.create(pageAt(id, '现在', { updatedAt: NOW, lastConfirmedAt: NOW, ...partial }))
+  for (const [n, endedAt] of CHAIN) {
+    await e.store.history.write(layer, { versionId: newVersionId(endedAt, []), record: pageAt(id, n, partial), extras: {}, startedAt: endedAt - HOUR, endedAt, kind: STATE_CHANGE_VERSION, writes: [] })
+  }
+}
+const left = async (e: Env, id: string, layer = globalLayer()) => (await e.store.history.list(layer, id)).versions.map(v => v.record.content)
+/** 被引用的那一版：第 2 版（不看前提时会被删）。 */
+const citedPremise = (id = 'mem_s', partial: Partial<MemoryRecord> = {}) => ({ id, digest: premiseDigest(pageAt(id, 2, partial)) })
+const decisionOf = (premise: { id: string; digest: string }, partial: Partial<MemoryRecord> = {}) =>
+  record({ id: 'mem_dec', name: '决定', type: 'decision', premises: [premise], ...partial })
+
+/** 不经插件、直接放进目录的决定文件（同步过来的、手建的）。 */
+async function placeDecision(dir: string, name = 'decision.md', premise = citedPremise(), partial: Partial<MemoryRecord> = {}) {
+  await mkdir(dir, { recursive: true })
+  const path = join(dir, name)
+  await writeFile(path, encodeRecord(decisionOf(premise, partial), {}), 'utf8')
+  return path
+}
+
+/** 一个项目：先建一条项目记忆，让项目目录（带标记）在。 */
+async function withProject(e: Env, ws = WS) {
+  await e.store.create(record({ id: `mem_in_${workspaceDirName(ws)}`, name: '项目里的记忆', scope: 'workspace', workspacePath: ws }))
+}
+
+const deferredReasons = (outcome: ThinOutcome) => outcome.deferred.map(d => d.reason)
+/** 疏化自己记的 warn（存储层读到坏文件、写锁退化时各自另有 warn）。 */
+const thinWarns = () => warns.filter(w => w.includes('历史版本'))
+
+describe('读不全：认不出是不是记忆的条目', () => {
+  it.each(['._decision.md', '.#decision.md'])('文件名像伴生文件的决定读不出（%s）：这次不疏化，被引用的版本留着，记 warn', async name => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const path = await placeDecision(globalDir(), name)
+    expect((await e.store.linksTo('mem_s', GLOBAL)).refs).toHaveLength(1)
+    await chmod(path, 0o000)
+    try {
+      const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+      expect(outcome.removed).toEqual([])
+      expect(outcome.deferred.length).toBeGreaterThan(0)
+      expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+      expect(thinWarns()).toHaveLength(1)
+    } finally {
+      await chmod(path, 0o644)
+    }
+  })
+
+  it('伴生文件读得出、确实不是记忆（二进制）：照常疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await writeFile(join(globalDir(), '._状态页.md'), Buffer.from([0, 5, 22, 7, 0, 2, 0, 0]))
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    expect(warns).toEqual([])
+  })
+})
+
+describe('读不全：认不出是不是项目目录的条目', () => {
+  it('项目目录换成符号链接（按项目读得到引用旧版的决定）：全局记忆这次不疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    await placeDecision(wsDir())
+    const moved = join(outside, 'project')
+    await rename(wsDir(), moved)
+    await symlink(moved, wsDir(), 'dir')
+    expect((await e.store.get('mem_dec', IN_WS))?.premises).toEqual([citedPremise()])
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toHaveLength(1)
+  })
+
+  it('根目录下的普通文件（不是目录）不挡疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await writeFile(join(root, 'derived.sqlite'), 'x')
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+  })
+})
+
+describe('扫描途中目录有变化：这次不疏化', () => {
+  it('列完根目录之后项目目录被改名', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    await placeDecision(wsDir())
+    let isTriggered = false
+    fault.afterList = async path => {
+      if (path !== root || isTriggered) return
+      isTriggered = true
+      await rename(wsDir(), join(root, 'project-moved'))
+    }
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it.each([1, 2])('第 %i 次列项目目录之后，同步进一条引用旧版的决定', async k => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    let listed = 0
+    let isTriggered = false
+    fault.afterList = async path => {
+      if (path !== wsDir() || isTriggered || ++listed !== k) return
+      isTriggered = true
+      await placeDecision(wsDir())
+    }
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it.each([0, 500])('读项目里的记忆文件内容时同步进一条引用旧版的决定（另有 %i 个文件）', async extra => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    await Promise.all(Array.from({ length: extra }, (_, i) =>
+      writeFile(join(wsDir(), `filler-${i}.md`), encodeRecord(record({ id: `mem_filler_${i}`, name: `填充 ${i}`, scope: 'workspace', workspacePath: WS }), {}))))
+    let isTriggered = false
+    let isThinning = false
+    fault.afterRead = async path => {
+      if (!isThinning || isTriggered || !path.startsWith(wsDir()) || !path.endsWith('.md')) return
+      isTriggered = true
+      await placeDecision(wsDir())
+    }
+    isThinning = true
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect((await e.store.linksTo('mem_s', GLOBAL)).refs).toHaveLength(1)
+    expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual(['changed-during-scan'])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('不承诺的窗口：核对做完、删文件之前一刻同步进来的引用，这一版照删', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const victim = join(globalDir(), HISTORY_DIR, 'mem_s', `${newVersionId(CHAIN[1]![1], [])}.md`)
+    let isTriggered = false
+    fault.beforeRemove = async path => {
+      if (path !== victim || isTriggered) return
+      isTriggered = true
+      await placeDecision(globalDir())
+    }
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+  })
+})
+
+describe('并入来源字段坏了', () => {
+  it('versionMergedFrom 在、却缺 scopeKey：历史读不全，这条这次不疏化，不当成自己的版本', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const layer = globalLayer()
+    const id2 = newVersionId(CHAIN[1]![1], [])
+    const found = await e.store.history.read(layer, 'mem_s', id2)
+    if (found.kind !== 'found') throw new Error('夹具缺第 2 版')
+    await e.store.history.write(layer, { ...found.version, mergedFrom: 'mem_s', mergedFromScope: WS })
+    const path = join(globalDir(), HISTORY_DIR, 'mem_s', `${id2}.md`)
+    const raw = await readFile(path, 'utf8')
+    expect(raw).toMatch(/^ {2}scopeKey:/m)
+    await writeFile(path, raw.replace(/^ {2}scopeKey:.*\n/m, ''))
+    expect((await e.store.history.list(layer, 'mem_s')).isComplete).toBe(false)
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'history-incomplete' }])
+    expect((await readFile(path, 'utf8')).length).toBeGreaterThan(0)
+  })
+})
+
+describe('快照里的前提', () => {
+  it('还能恢复的快照里，决定引用着旧版：当前决定去掉前提后疏化，旧版留着；恢复快照后前提指得到', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await placeDecision(globalDir())
+    const old = (await e.store.get('mem_dec', GLOBAL))!
+    const snapshot = await e.snapshots.capture({ operation: 'manual', description: '去掉前提之前', records: [old] }, NOW)
+    await e.store.put({ ...old, premises: [] }, GLOBAL)
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    const restored = await e.snapshots.restore(snapshot, undefined, e.store, { target: 'exact', overwrite: true, now: () => NOW })
+    expect(restored.restored).toEqual(['mem_dec'])
+    expect((await e.store.get('mem_dec', GLOBAL))?.premises).toEqual([citedPremise()])
+  })
+
+  it('快照按作用域核对：别的项目的快照记录引用同 id 的同一版，不保护这个项目的版本', async () => {
+    const e = env()
+    const inWs = { scope: 'workspace', workspacePath: WS } as const
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    await e.snapshots.capture({ operation: 'manual', description: '别的项目', records: [decisionOf(citedPremise('mem_p', inWs), { scope: 'workspace', workspacePath: WS2 })] }, NOW)
+    await thinHistory(e.deps, IN_WS, THINNED, NOW, log)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(THINNED_LEFT)
+  })
+
+  it('快照按作用域核对：本项目的快照记录引用这一版，留着', async () => {
+    const e = env()
+    const inWs = { scope: 'workspace', workspacePath: WS } as const
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    await e.snapshots.capture({ operation: 'manual', description: '本项目', records: [decisionOf(citedPremise('mem_p', inWs), inWs)] }, NOW)
+    await thinHistory(e.deps, IN_WS, THINNED, NOW, log)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(UNTOUCHED)
+  })
+
+  it('快照表读不全（有一份快照文件解析不了）：这次不疏化，记 warn', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await e.snapshots.capture({ operation: 'manual', description: '一份好的', records: [pageAt('mem_s', '现在')] }, NOW)
+    await writeFile(join(root, STATE_DIR, 'snapshots', 'snap_broken.json'), '{ 没写完')
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual(['snapshots-incomplete'])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toHaveLength(1)
+  })
+})
+
+describe('跨进程互斥', () => {
+  it('写锁退回进程内互斥（SQLite 不可用）：不做物理疏化，记 warn', async () => {
+    const lock = createRootLock({ root, log, loadSqlite: () => undefined })
+    const e = env(lock)
+    await withChain(e, 'mem_s')
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(lock.isExclusive()).toBe(false)
+    expect(outcome).toEqual({ removed: [], deferred: [{ reason: 'not-exclusive' }] })
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toHaveLength(1)
+  })
+
+  it('真实子进程在删除前写进引用旧版的决定：退化的锁拦不住它，所以这边一版不删', async () => {
+    const lock = createRootLock({ root, log, loadSqlite: () => undefined })
+    const e = env(lock)
+    await withChain(e, 'mem_s')
+    const worker = spawnWorker(fileURLToPath(new URL('./helpers/cite-premise-worker.ts', import.meta.url)), [root, String(NOW), 'mem_s', citedPremise().digest])
+    try {
+      expect(await worker.nextLine()).toBe('ready')
+      // 子进程在这边删第一个版本文件之前写进决定；这边没删（没走到删文件）就在疏化之后写，同样核对版本还在
+      let isCited = false
+      const cite = async () => {
+        if (isCited) return
+        isCited = true
+        worker.send('cite')
+        expect(await worker.nextLine()).toBe('cited')
+      }
+      fault.beforeRemove = async path => { if (path.startsWith(join(globalDir(), HISTORY_DIR))) await cite() }
+      await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+      await cite()
+      expect((await e.store.linksTo('mem_s', GLOBAL)).refs).toHaveLength(1)
+      expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    } finally {
+      await worker.kill()
+    }
+  })
+})
+
+describe('认不出的前提摘要', () => {
+  it.each([
+    ['大写', (d: string) => d.toUpperCase()],
+    ['两头带空白', (d: string) => ` ${d} `],
+    ['不是摘要', () => 'unknown'],
+  ])('前提 id 对得上、摘要%s：这条记忆这次不疏化，记 warn', async (_kind, mangle) => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const premise = citedPremise()
+    await placeDecision(globalDir(), 'decision.md', { ...premise, digest: mangle(premise.digest) })
+    const links = await e.store.linksTo('mem_s', GLOBAL)
+    expect(links).toMatchObject({ isComplete: true, refs: [expect.anything()] })
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'premise-unrecognized' }])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toHaveLength(1)
+  })
+
+  it('摘要格式合法、只是和每一版都不同：照常疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await placeDecision(globalDir(), 'decision.md', { id: 'mem_s', digest: premiseDigest(pageAt('mem_s', '别的内容')) })
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    expect(warns).toEqual([])
+  })
+
+  it('别的 id 上的坏摘要不挡这条', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await placeDecision(globalDir(), 'decision.md', { id: 'mem_other', digest: 'unknown' })
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+  })
+})
+
+describe('一次疏化只完整核对一遍', () => {
+  it('要疏化的记忆从 5 条到 20 条：项目目录列的次数不变（不随条数增长）', async () => {
+    const listsOf = async (count: number) => {
+      const e = env()
+      await withProject(e)
+      for (let i = 0; i < count; i++) await withChain(e, `mem_${count}_${i}`)
+      let lists = 0
+      fault.afterList = async path => { if (path === wsDir()) lists++ }
+      const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+      fault.afterList = undefined
+      expect(outcome.removed).toHaveLength(count)
+      await rm(root, { recursive: true, force: true })
+      root = await mkdtemp(join(tmpdir(), 'pm-thinning-safety-'))
+      return lists
+    }
+    const few = await listsOf(5)
+    expect(await listsOf(20)).toBe(few)
+  })
+})
+
+describe('一个项目读不全只挡这个项目', () => {
+  it('项目二有读不出的文件：项目一的记忆照常疏化，全局记忆这次不疏化', async () => {
+    const e = env()
+    const inWs = { scope: 'workspace', workspacePath: WS } as const
+    await withChain(e, 'mem_s')
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    await withProject(e, WS2)
+    const broken = join(wsDir(WS2), 'broken.md')
+    await writeFile(broken, '---\nid: mem_broken\nname: [没闭合\n---\n')
+    await thinHistory(e.deps, { kind: 'visible', workspacePath: WS }, THINNED, NOW, log)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(THINNED_LEFT)
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+})
+
+describe('保护集合：快照和历史版本也在删前核对的范围里', () => {
+  it('列完快照表之后同步进一份引用旧版的快照：这批推迟；恢复那份快照后前提指得到', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const shot = await e.snapshots.capture({ operation: 'manual', description: '决定', records: [decisionOf(citedPremise())] }, NOW)
+    const path = join(root, STATE_DIR, 'snapshots', `${shot.id}.json`)
+    const raw = await readFile(path, 'utf8')
+    await e.snapshots.discard(shot.id)
+    let isTriggered = false
+    fault.afterList = async listed => {
+      if (listed !== join(root, STATE_DIR, 'snapshots') || isTriggered) return
+      isTriggered = true
+      await writeFile(path, raw)
+    }
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    const restored = await e.snapshots.restore(shot, undefined, e.store, { target: 'exact', overwrite: true, now: () => NOW })
+    expect(restored.restored).toContain('mem_dec')
+  })
+
+  it('核对途中候选版本被换成正被引用的内容：这批推迟，那一版留着', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const id2 = newVersionId(CHAIN[1]![1], [])
+    const found = await e.store.history.read(globalLayer(), 'mem_s', id2)
+    if (found.kind !== 'found') throw new Error('夹具缺第 2 版')
+    const replacement = { ...found.version, record: pageAt('mem_s', '同步来的更长内容') }
+    await placeDecision(globalDir(), 'decision.md', { id: 'mem_s', digest: premiseDigest(replacement.record) })
+    await e.snapshots.capture({ operation: 'manual', description: '让快照表在', records: [] }, NOW)
+    let isTriggered = false
+    fault.afterList = async listed => {
+      if (listed !== join(root, STATE_DIR, 'snapshots') || isTriggered) return
+      isTriggered = true
+      await e.store.history.write(globalLayer(), replacement)
+    }
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect((await e.store.history.read(globalLayer(), 'mem_s', id2)).kind).toBe('found')
+  })
+
+  it('读完全部历史之后、删前取名单快照之前候选版本被换掉：这批推迟，那一版留着', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const id2 = newVersionId(CHAIN[1]![1], [])
+    const found = await e.store.history.read(globalLayer(), 'mem_s', id2)
+    if (found.kind !== 'found') throw new Error('夹具缺第 2 版')
+    const replacement = { ...found.version, record: pageAt('mem_s', '最后一刻同步来的') }
+    await placeDecision(globalDir(), 'decision.md', { id: 'mem_s', digest: premiseDigest(replacement.record) })
+    await e.snapshots.capture({ operation: 'manual', description: '让快照表在', records: [] }, NOW)
+    // 快照表目录依次被列：第一次名单快照、读快照表、删前的名单快照（.state 排在 global 前面，换掉时 global 还没列到）
+    let listed = 0
+    let isTriggered = false
+    fault.afterList = async path => {
+      if (path !== join(root, STATE_DIR, 'snapshots') || ++listed !== 3) return
+      isTriggered = true
+      await e.store.history.write(globalLayer(), replacement)
+    }
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect(deferredReasons(outcome)).toEqual(['changed-during-scan'])
+    expect((await e.store.history.read(globalLayer(), 'mem_s', id2)).kind).toBe('found')
+  })
+
+  it('预筛之后、核对开始之前候选版本被换掉：按核对时读到的内容判，被引用的留着', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const id2 = newVersionId(CHAIN[1]![1], [])
+    const found = await e.store.history.read(globalLayer(), 'mem_s', id2)
+    if (found.kind !== 'found') throw new Error('夹具缺第 2 版')
+    const replacement = { ...found.version, record: pageAt('mem_s', '换过的') }
+    await placeDecision(globalDir(), 'decision.md', { id: 'mem_s', digest: premiseDigest(replacement.record) })
+    let isTriggered = false
+    const versionPath = join(globalDir(), HISTORY_DIR, 'mem_s', `${id2}.md`)
+    fault.afterRead = async read => {
+      // 预筛读完第 2 版之后立刻换掉它
+      if (read !== versionPath || isTriggered) return
+      isTriggered = true
+      await e.store.history.write(globalLayer(), replacement)
+    }
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect((await e.store.history.read(globalLayer(), 'mem_s', id2)).kind).toBe('found')
+  })
+
+  it('一条决定的历史版本还引用着旧版（当前版去掉了前提）：旧版留着', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const decision = decisionOf(citedPremise())
+    await e.store.create({ ...decision, premises: [] })
+    await e.store.history.write(globalLayer(), { versionId: 'decision-old', record: decision, extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('项目里一条已不在的记忆留下的历史版本（孤儿历史）引用全局旧版：旧版留着', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const inWs = { scope: 'workspace', workspacePath: WS } as const
+    await e.store.history.write(wsLayer(), { versionId: 'gone-old', record: decisionOf(citedPremise(), inWs), extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('历史版本按作用域核对：别的项目的历史版本引用同 id，不保护这个项目的版本', async () => {
+    const e = env()
+    const inWs = { scope: 'workspace', workspacePath: WS } as const
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    await withProject(e, WS2)
+    const ws2Layer: HistoryLayer = { dir: wsDir(WS2), loc: { scope: 'workspace', workspacePath: WS2 } }
+    await e.store.history.write(ws2Layer, { versionId: 'other-old', record: decisionOf(citedPremise('mem_p', inWs), { scope: 'workspace', workspacePath: WS2 }), extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
+    await thinHistory(e.deps, IN_WS, THINNED, NOW, log)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(THINNED_LEFT)
+  })
+
+  it('别的记忆的历史版本读不全（解析不了）：全局记忆这次不疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const dir = join(wsDir(), HISTORY_DIR, 'mem_other')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'broken.md'), '---\nname: [没闭合\n---\n')
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it.each([
+    ['目录名解码不了', 'mem_%E0%A4%A', 'x.md'],
+    ['文件名不是版本 id', 'mem_other', 'not a version.md'],
+  ])('历史目录里有认不出的条目（%s）：全局记忆这次不疏化', async (_kind, dirName, fileName) => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const dir = join(globalDir(), HISTORY_DIR, dirName)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, fileName), encodeRecord(decisionOf(citedPremise()), {}))
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+})
+
+describe('保护集合：引用扫描里没有被吞掉的失败', () => {
+  it.each(['._decision.md', '.#decision.md'])('伴生文件形态的决定字段损坏（%s，前提还在）：这次不疏化', async name => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const path = await placeDecision(globalDir(), name)
+    const raw = await readFile(path, 'utf8')
+    await writeFile(path, raw.replace(/^createdAt:.*$/m, 'createdAt: invalid-date'))
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toHaveLength(1)
+  })
+
+  // 第 1 次是取名单快照时读，第 2 次是读全部目录时读；它引用着要删的那一版，读成了就没有要删的，不会再有第 3 次
+  it.each([1, 2])('伴生文件形态的决定只在第 %i 次读时报一次权限错：这次不疏化', async n => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const path = await placeDecision(wsDir(), '._decision.md')
+    fault.readOnce.set(path, n)
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(fault.denied).toContain(path)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('点开头的项目目录缺标记：认不出它是不是项目，全局记忆这次不疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const ws = '/tmp/.hidden-pm-project'
+    await withProject(e, ws)
+    await placeDecision(wsDir(ws))
+    await rm(join(wsDir(ws), '.workspace'))
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('点开头、没有标记、也没有记忆文件的目录（.git 之类）：不挡疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await mkdir(join(root, '.git', 'objects'), { recursive: true })
+    await writeFile(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+  })
+
+  it.each(['superseded', 'deleted'] as const)('.archive/ 里状态为 %s 的决定引用旧版：旧版留着', async status => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await placeDecision(join(globalDir(), '.archive'), 'decision.md', citedPremise(), { status, deletedAt: NOW })
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('读文件改了访问时间、同目录写进非记忆文件：不挡疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const path = await placeDecision(wsDir(), 'unrelated.md', { id: 'mem_else', digest: citedPremise().digest })
+    let isTriggered = false
+    fault.afterRead = async read => {
+      if (read !== path || isTriggered) return
+      isTriggered = true
+      await writeFile(join(wsDir(), 'unrelated.tmp'), '不是记忆')
+    }
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(isTriggered).toBe(true)
+    expect(outcome.deferred).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+  })
+})

@@ -4,7 +4,7 @@
  * 再后面「改前 / 改后」展开对照；替代：一行「替代了「旧名」」。两种都带「撤销修改」，
  * 按这次改动的 decisionId 发 undo，服务端按改前快照恢复（替代的是让旧记忆回到在用，替代它的那条不动）。撤销不删任何记忆，不用原位确认。
  * 之后又被改过（手改、模型再改、删除）的不覆盖：视图标 changed、或撤销回 stale（命令往返的显式选项：不当失败显示），按钮换成「之后又改过，没法直接撤销」；
- * 改前快照过了 14 天（视图里已不列、调用时刻超出保留窗口）换成「改前版本已超过 14 天，无法恢复」；撤销过的写「已撤销」。
+ * 改前快照过了保留期（视图里已不列、调用时刻超出保留窗口）换成「改前版本已过保留期，无法恢复」；撤销过的写「已撤销」。
  * 这里撤销的结果只顶到视图下一次变化为止，之后跟着视图走。
  */
 import { useId, useState } from 'react'
@@ -108,12 +108,12 @@ export function ModelChangeLine({ session, change, kind, after, bySubject, count
 /** 两处的行都窄：说明与按钮一行，按钮用列表行尾的小号；对照用正文色、保留换行。 */
 export const modelChangeCss = `
 .pm-change { display: flex; flex-direction: column; gap: 6px; padding-left: 14px; }
-.pm-change-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.pm-change-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-width: 0; }
 .pm-change-lead { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pm-change-text { min-width: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }
 .pm-change-scope { min-width: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-change-toggle { font-size: 12px; }
-.pm-change-note { flex: none; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-change-note { min-width: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-change-diff[hidden] { display: none; }
 .pm-change-diff {
   display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; margin: 0; padding: 8px 10px;

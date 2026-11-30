@@ -91,7 +91,7 @@ Installation details and upgrade notes
 
 1. **Chat as usual** and the plugin notes what is worth remembering. Each time it saves something, a small card appears under the reply: open it to see what was saved, delete it right there, or jump to the Memory page to edit it further.
 2. **Start a new chat** and click the whale-tail icon below the input box to see how many memories this chat brought in and wrote. Open the Memory tab in the right sidebar to see exactly which memories were injected and which were written along the way.
-3. **Open the Memory entry at the top left** to browse global memories and every project's memories in one place. You can search, edit and delete them, and recover anything deleted in the last 14 days.
+3. **Open the Memory entry at the top left** to browse global memories and every project's memories in one place. You can search, edit and delete them, and recover deleted ones within the retention period (14 days by default, adjustable in the config).
 4. **Try a checkup**: click Check now or set up Auto checkup. Issues that need you are collected under To do with carefully analysed suggestions, and the final call is yours.
 
 ## Guides

@@ -112,9 +112,9 @@ describe('待处理：可以整理', () => {
   it('说明按情形写：和指令文件重复、该放全局、只和项目有关、表述不清、内容过长', () => {
     setup([baselineDup, toGlobal, toProject, unclear, bloat])
     for (const text of [
-      '指令文件（AGENTS.md 等）里已经写了同样的内容，这条可以删掉。删除后 14 天内可在「最近删除」恢复。',
-      '这条看起来对所有项目都适用，现在只放在一个项目里。提升为全局后所有项目都会带入它，14 天内可撤销。',
-      '这条看起来只和某个项目有关，放在全局会被带进每个项目的对话。移到项目后只在那个项目里带入，14 天内可撤销。',
+      '指令文件（AGENTS.md 等）里已经写了同样的内容，这条可以删掉。删除后可在「最近删除」恢复。',
+      '这条看起来对所有项目都适用，现在只放在一个项目里。提升为全局后所有项目都会带入它，之后可以撤销。',
+      '这条看起来只和某个项目有关，放在全局会被带进每个项目的对话。移到项目后只在那个项目里带入，之后可以撤销。',
       '换一个没有上下文的新对话，agent 很难照这条去做。把缺的背景、对象或条件写清楚。原文没写的背景，模型补不上，要你写给它。',
       '内容很长，带入对话时占用较多。精简成要点更好。',
     ]) expect(screen.getByText(text)).toBeInTheDocument()
@@ -123,7 +123,7 @@ describe('待处理：可以整理', () => {
   it('内容重复的两条在同一张卡上左右并排，各自「删除左边 / 删除右边」「打开文件」；删除发 forget（带层）', async () => {
     const { gateway, commands } = setup([pair])
     const card = cardOf('内容重复')
-    expect(screen.getByText('这两条内容有重叠。说的是同一件事，留一条就够；各有要保留的细节，再用「合并」；其实是两件事，点右上角不再提醒。删掉的那条 14 天内可在「最近删除」恢复。')).toBeInTheDocument()
+    expect(screen.getByText('这两条内容有重叠。说的是同一件事，留一条就够；各有要保留的细节，再用「合并」；其实是两件事，点右上角不再提醒。删掉的那条可在「最近删除」恢复。')).toBeInTheDocument()
     const left = within(card).getByRole('region', { name: '左边这条' })
     const right = within(card).getByRole('region', { name: '右边这条' })
     expect(within(left).getByText('左边的内容。')).toBeInTheDocument()
@@ -139,7 +139,7 @@ describe('待处理：可以整理', () => {
     await screen.findByText('已删除')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'r2', layer }])
     // 结果卡写明删的是哪一条
-    expect(screen.getByText('「pg-mock」14 天内可在「最近删除」恢复。')).toBeInTheDocument()
+    expect(screen.getByText('「pg-mock」可在「最近删除」恢复。')).toBeInTheDocument()
   })
 
   it('三条以上互相重复：每条一栏，按钮写「删除」，栏名是记忆名', async () => {
@@ -177,7 +177,7 @@ describe('待处理：可以整理', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: '提升为全局' }))
     await screen.findByText('已提升为全局')
-    expect(screen.getByText('所有项目都会带入它，14 天内可撤销。')).toBeInTheDocument()
+    expect(screen.getByText('所有项目都会带入它，之后可以撤销。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands()).toEqual([{ cmd: 'promote-memory', memoryId: 'mu', layer }, { cmd: 'undo', decisionId: 'pd_m' }])
   })
@@ -198,7 +198,7 @@ describe('待处理：可以整理', () => {
     fireEvent.click(confirmIn(cardOf('已过有效期')))
     await screen.findByText('已删除')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'e1', layer }])
-    expect(screen.getByText('「记忆 e1」14 天内可在「最近删除」恢复。')).toBeInTheDocument()
+    expect(screen.getByText('「记忆 e1」可在「最近删除」恢复。')).toBeInTheDocument()
   })
 
   it('删除后结果行可撤销：撤销发 restore（带层），卡片回来、按钮照旧', async () => {

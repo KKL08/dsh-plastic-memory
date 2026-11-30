@@ -317,10 +317,10 @@ describe('密钥硬删', () => {
     expect(params.allowSecret.description).toBe('内容里有疑似密钥时这次写入会被拦下；向用户确认不是密钥后，带 true 重发。带明确厂商特征的密钥始终拦下，改写成不含密钥的指针（如「密钥在 .env 的 API_KEY」）再存。')
   })
 
-  it('规则层 secret finding 建议文案改为「memory_forget 会立即物理删除，不进 14 天回收，并轮换凭证」', () => {
+  it('规则层 secret finding 建议文案改为「memory_forget 会立即物理删除，不进最近删除，并轮换凭证」', () => {
     const findings = runRuleScan([baseRecord({ id: 'mem_s', content: `密钥 ${FAKE_SECRET.sk}` })], () => undefined, 1)
     const secret = findings.find(f => f.type === 'secret')!
-    expect(secret.suggestedAction).toContain('memory_forget 会立即物理删除，不进 14 天回收')
+    expect(secret.suggestedAction).toContain('memory_forget 会立即物理删除，不进最近删除')
     expect(secret.suggestedAction).toContain('轮换')
   })
 

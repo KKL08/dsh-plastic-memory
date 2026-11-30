@@ -2,7 +2,7 @@
  * 折叠区外的交付卡（DESIGN.md「Navigation & Entries」）：默认折叠成一行「这轮记住了 N 条新记忆：首条名称 ›」（名称单行截断），
  * 点了展开成「这一轮记住了 N 条」，再点收起；展开与否只在这一次挂载里，不记。
  * 展开后每条一张记忆卡，行尾垃圾桶图标（软删 `/memory forget`，可撤销，不用红）：点了原位换成「删除这条？ 删除 · 取消」，
- * 点「删除」才发，删后原位留「已删除。14 天内也能在最近删除里找回。」和「撤销」；
+ * 点「删除」才发，删后原位留「已删除。也能在最近删除里找回。」和「撤销」；
  * 每条右下角「查看详情 ›」（次文字色、常规字重）打开记忆页「记忆查看」并定位到这一条（故事 41）。
  * 含密钥的记忆不能软删（服务端回 has-secret，什么都没动）：原位确认，「彻底删除」发 hard-delete，删后只留不可恢复的说明、没有撤销。
  * 命令经命令往返模块发出：跨项目确认、失败提示同其他面板；撤销删除失败时那一行还是「已删除」，不另写原因（显式选项）。
@@ -13,7 +13,7 @@
  * 模型改写已有记忆（update）的也列在这里：折叠行写「改写了 N 条」，展开后那条元信息带「已改写」，下方「改前 / 改后」对照与「撤销修改」；
  * 改写的是全局记忆（按改前那份，参数里的作用域可能填错）时「已改写」后接「全局记忆，影响所有项目」，过期认不出改前那份的不写；
  * 这次调用替代了旧记忆的，那条下方一行「替代了「旧名」」与「撤销修改」，折叠行末尾「· 替代了 N 条旧记忆」（见 model-change.tsx）。
- * 改动按工具调用 id 认领全部记忆视图的 modelChanges，会话结束后照样认得；视图里没有、且调用已超出保留窗口的改写写「已超过 14 天」。
+ * 改动按工具调用 id 认领全部记忆视图的 modelChanges，会话结束后照样认得；视图里没有、且调用已超出保留窗口（视图里的 retentionMs，旧视图没有时按缺省保留期）的改写写「已过保留期」。
  * 只传 edits 的改写，参数里没有改后的整条：卡片和「改后」按改前快照应用这次的 edits 算出来（同整条改写只认自己这次调用，之后再被改、撤销也不变），
  * 参数里传了的字段以参数为准；改前快照已过保留窗口（或对不上）时取全部记忆视图里的那条。
  */
@@ -199,12 +199,13 @@ export function SavedMemoriesCard({ sessionId, cwd, saved, now, openDetail }: Sa
   }
   // 这次调用的改动（按会话 + 调用 id 认领）；改写的作用域以改前那份为准（参数里的可能填错）
   const modelChanges = library.status === 'ready' ? library.data.modelChanges ?? [] : []
+  const retentionMs = (library.status === 'ready' ? library.data.retentionMs : undefined) ?? RETENTION_MS
   const changesOf = (item: SavedMemory) => modelChanges.filter(c => c.sessionId === sessionId && c.callId === item.callId)
   const rewriteOf = (item: SavedMemory): ModelChange | 'expired' | undefined => {
     if (item.isUpdate !== true) return undefined
     const found = changesOf(item).find(c => c.kind === 'rewrite' && c.memoryId === item.memory.id)
     if (found !== undefined) return found
-    return library.status === 'ready' && now - item.memory.updatedAt > RETENTION_MS ? 'expired' : undefined
+    return library.status === 'ready' && now - item.memory.updatedAt > retentionMs ? 'expired' : undefined
   }
   const placed = (item: SavedMemory): SavedMemory => {
     const rewrite = rewriteOf(item)
@@ -234,7 +235,7 @@ export function SavedMemoriesCard({ sessionId, cwd, saved, now, openDetail }: Sa
   // 替代：视图里认得出的按条目；认不出（改前快照已过保留窗口、条目随之清掉）的按参数里的 supersedes 计
   const expiredSupersedesOf = (item: SavedMemory): number =>
     item.supersedes === undefined || library.status !== 'ready' || changesOf(item).some(c => c.kind === 'supersede')
-      || now - item.memory.updatedAt <= RETENTION_MS ? 0 : item.supersedes.length
+      || now - item.memory.updatedAt <= retentionMs ? 0 : item.supersedes.length
   const supersededCount = saved.reduce((n, item) => n + changesOf(item).filter(c => c.kind === 'supersede').length + expiredSupersedesOf(item), 0)
   const title = fresh === 0 ? t('chat.card.title.rewritten', { count: rewritten })
     : rewritten === 0 ? t('chat.card.title', { count: saved.length }) : t('chat.card.title.mixed', { count: fresh, rewritten })

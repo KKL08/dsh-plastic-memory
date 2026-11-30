@@ -9,6 +9,7 @@
  *
  *   node scripts/bench-storage.ts --tier all             同一项目的 1 千、5 千、2 万条在用记忆
  *   node scripts/bench-storage.ts --tier 5k --rounds 3    CI：1 千与 5 千同机比较
+ *   node scripts/bench-storage.ts --thin-deletes --rounds 3   疏化首轮：100、300、1000 条全局记忆，每条都有一版要删
  * 规模模式：选大档时自动先跑 1 千参照；各项报中位数和 p95。整条更新、补证、状态变化三种写入各自按同机比值判定，
  * 任何一项超门槛退出码非 0；每一档还核对注入的索引区（主题目录和成员行）在严格、放宽两种模式下都不超过绝对上限，
  * 超了同样退出码非 0（项目记忆按 30 个主题加「未整理」写好主题索引）；新建照常计时、算比值，只报告不判定：新建的判重要读整个作用域给候选打分，
@@ -22,6 +23,9 @@
  *     关缓存仍走缓存的冻结与存取，不等于加缓存之前的版本：比冷读有没有变慢，要拿同机的上一个版本背靠背跑。
  *     生成完先等过解析缓存的 racy 窗口（3 s），否则刚写下的文件都不进缓存。表后报缓存填满一次的堆增量。
  *   - 快照冻结：SnapshotCache.assemble，每轮一个新 session（预读可见记录 + 组装 + 首次冻结计召回）。
+ *   - 疏化历史版本（规模模式）：缺省规则下对当前项目 + global 疏化一遍；生成的版本都在全留期内，测的是没有要删时的常态，只报告不判定。
+ *   - 疏化首轮（--thin-deletes）：每轮新建一棵根，N 条全局记忆各三版、都在全留期之外的同一个间隔里（缺省规则删中间那版），
+ *     计第一次疏化（N 条都要删）和紧接着的第二次（没有要删的）；时钟固定。只报告不判定。
  *   - memory_search / memory_save / update / memory_health：对应执行器；不接 llm / sessionQuery，health 只有规则层。
  *     执行器按范围读：search 与快照读当前项目 + global，health 单层读该层（含 .archive/）+ global，全库体检读全部目录。
  *   - 检索指标（表后单列）：两条查询 × 两个分词档（bigram 档关掉 jieba 加载器得到；jieba 档要装了可选依赖），各报
@@ -70,6 +74,8 @@ import { FileVersionHistory, newVersionId } from '../src/storage/history.ts'
 import { computeDigest } from '../src/storage/frontmatter.ts'
 import { DERIVED_INDEX_FILE, OP_JOURNAL_FILE } from '../src/storage/paths.ts'
 import { historySteps } from '../src/commit-change.ts'
+import { thinHistory } from '../src/history-thinning.ts'
+import { HISTORY_RETENTION_DEFAULTS, resolveHistoryRetention } from '../src/retention.ts'
 import { ledgerSteps } from '../src/governance/op-steps.ts'
 import { goneCopies } from '../src/tools/workspace-gate.ts'
 import { stalenessNote } from '../src/record-freshness.ts'
@@ -86,6 +92,7 @@ const { values: opts } = parseArgs({
     projects: { type: 'string', default: '10' },
     'per-project': { type: 'string', default: '1000' },
     rounds: { type: 'string', default: '10' },
+    'thin-deletes': { type: 'boolean', default: false },
   },
 })
 function positiveInt(name: string, raw: string): number {
@@ -398,6 +405,13 @@ async function runScale(selected: string): Promise<void> {
         cache.setWorkspacePath(session, workspacePath)
         if (!(await cache.assemble(session))?.startsWith('# 长期记忆')) throw new Error('快照未组装')
       })
+      // 冻结点在维护之后疏化同一范围的历史版本。生成的版本都在全留期内，测的是疏化过之后的常态：逐条列版本、没有要删的
+      const thinRule = resolveHistoryRetention(HISTORY_RETENTION_DEFAULTS)
+      if (!thinRule.ok) throw new Error(thinRule.problem)
+      await measure('疏化历史版本（当前项目 + global，没有要删的）', async () => {
+        const outcome = await thinHistory({ store, snapshots }, { kind: 'visible', workspacePath }, thinRule.retention, Date.now(), quietLog)
+        if (outcome.removed.length > 0 || outcome.deferred.length > 0) throw new Error('疏化删了版本或没做完')
+      })
       // 规模不变量：注入的索引区和记忆条数脱钩。冻结已做过维护，这里按冻结的同一套预读和组装量索引区
       item = '注入索引区上限'
       const preread = await prereadSnapshot(store, workspacePath)
@@ -450,7 +464,57 @@ async function runScale(selected: string): Promise<void> {
   }
 }
 
-if (tier !== undefined) {
+/** 疏化首轮：每条记忆都有一版要删时，一次疏化（持写锁、整段完整核对）的耗时。 */
+async function runThinDeletes(): Promise<void> {
+  const fixedNow = 1001 * DAY
+  const rule = resolveHistoryRetention(HISTORY_RETENTION_DEFAULTS)
+  if (!rule.ok) throw new Error(rule.problem)
+  const rows: Array<{ count: number; first: number; again: number }> = []
+  for (const count of [100, 300, 1000]) {
+    const first: number[] = []
+    const again: number[] = []
+    for (let r = 0; r < rounds; r++) {
+      const temp = await mkdtemp(join(tmpdir(), 'plastic-thin-'))
+      const index = new DerivedIndex({ path: join(temp, DERIVED_INDEX_FILE), log: quietLog })
+      try {
+        const root = join(temp, 'memories')
+        const sidecar = newSidecar(root)
+        const store = new MemoryStore(new FileTable({ root, index, stats: sidecar.recallStats, log: quietLog, now: () => fixedNow }), quietLog, sidecar.recallStats)
+        const deps = { store, snapshots: new SnapshotStore(sidecar.snapshots) }
+        const layer = { dir: join(root, GLOBAL_DIR), loc: { scope: 'global' as const } }
+        await mkdir(layer.dir, { recursive: true })
+        for (let n = 0; n < count; n++) {
+          const rec = { ...makeRecord(`mem_thin_${n}`, `thin-${n}`, { scope: 'global' }, fixedNow), status: 'active' as const, deletedAt: undefined }
+          await writeFile(join(layer.dir, `thin-${n}.md`), encodeRecord(rec, {}))
+          for (const day of [946, 947, 948]) {
+            await store.history.write(layer, { versionId: newVersionId(day * DAY, []), record: { ...rec, content: `第 ${day} 天` }, extras: {}, startedAt: (day - 1) * DAY, endedAt: day * DAY, kind: 'state-change', writes: [] })
+          }
+        }
+        await store.maintain({ kind: 'global' })
+        const t0 = performance.now()
+        const out = await thinHistory(deps, { kind: 'global' }, rule.retention, fixedNow, quietLog)
+        first.push(performance.now() - t0)
+        if (out.removed.length !== count || out.deferred.length > 0) throw new Error(`首轮疏化应删 ${count} 条、没有推迟：删了 ${out.removed.length}，推迟 ${out.deferred.length}`)
+        const t1 = performance.now()
+        const second = await thinHistory(deps, { kind: 'global' }, rule.retention, fixedNow, quietLog)
+        again.push(performance.now() - t1)
+        if (second.removed.length > 0 || second.deferred.length > 0) throw new Error('第二次疏化不该再删或推迟')
+      } finally {
+        index.close()
+        await rm(temp, { recursive: true, force: true })
+      }
+    }
+    rows.push({ count, first: median(first), again: median(again) })
+  }
+  console.log(`疏化首轮：每档 ${rounds} 轮，每轮新建一棵根；取中位数`)
+  console.log('| 全局记忆数 | 首次疏化（都要删）ms | 再次疏化（没有要删）ms |')
+  console.log('| ---: | ---: | ---: |')
+  for (const row of rows) console.log(`| ${row.count} | ${row.first.toFixed(2)} | ${row.again.toFixed(2)} |`)
+}
+
+if (opts['thin-deletes']) {
+  await runThinDeletes()
+} else if (tier !== undefined) {
   await runScale(tier)
 } else {
 const temp = await mkdtemp(join(tmpdir(), 'plastic-bench-'))

@@ -2,6 +2,7 @@ import { newWriteOp } from '../storage/table.ts'
 import type { MemoryStore } from '../store.ts'
 import type { AgentsMdWriter } from '../storage/agents-md.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
+import { retentionDays } from '../retention.ts'
 import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import type { MemorySnapshot } from '../governance/schema.ts'
 import { hasSecret } from '../secrets.ts'
@@ -116,7 +117,7 @@ export async function executePromote(
 
   // 缺失/已删的已计 skipped、其他项目被拒的已计 rejected、全局已有的已计 taken，都不进快照；targets 才是本次实际提升的目标。
   // 快照先行（对齐 forget/confirm）：global 分支搬家、agents-md 分支软删，都在改动前对整批目标
-  // 拍一次快照——否则 agents-md 软删后 14 天 sweep 就不可恢复。无目标时不拍。
+  // 拍一次快照——否则 agents-md 软删后过了保留期被清扫就不可恢复。无目标时不拍。
   let snapshot: MemorySnapshot | undefined
   if (targets.length > 0) {
     snapshot = await deps.snapshots.capture({
@@ -180,7 +181,7 @@ export async function executePromote(
     for (const { id } of promoted) await dropLinksToLeft(deps.store, id, left, droppedLinks)
   }
 
-  const snapNote = snapshot ? ` 已自动快照（${snapshot.id}），14 天内可用 memory_snapshot 恢复。` : ''
+  const snapNote = snapshot ? ` 已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复。` : ''
   const message = promoted.length === 0
     ? ((secretIds.length > 0 || taken.length > 0) && skipped.length === secretIds.length ? '没有记忆被提升。' : '没有记忆被提升（目标已删除、不存在，或写入失败，见 skipped）。')
     : args.target === 'global'

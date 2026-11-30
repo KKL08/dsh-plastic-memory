@@ -85,6 +85,36 @@ describe('SegmentedControl', () => {
     fireEvent.keyDown(tabs[0]!, { key: 'ArrowRight' })
     expect(onChange.mock.calls).toEqual([['strict'], ['strict']])
   })
+
+  const three = [{ value: 'all', label: '全部保留' }, { value: 'thinned', label: '定期精简' }, { value: 'recent', label: '只留最近' }] as const
+
+  it('一项都没选（值认不出）：方向键从焦点所在项算起，左回绕到最后一项、右到下一项；Home、End 照常', () => {
+    const onChange = vi.fn()
+    renderInShell(<SegmentedControl id="history" label="历史版本" value={'forever' as never} options={three} onChange={onChange} />)
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs.map(t => t.getAttribute('aria-selected'))).toEqual(['false', 'false', 'false'])
+    expect(tabs[0]).toHaveAttribute('tabindex', '0')
+    fireEvent.keyDown(tabs[0]!, { key: 'ArrowLeft' })
+    fireEvent.keyDown(tabs[0]!, { key: 'ArrowRight' })
+    fireEvent.keyDown(tabs[0]!, { key: 'ArrowUp' })
+    fireEvent.keyDown(tabs[0]!, { key: 'ArrowDown' })
+    fireEvent.keyDown(tabs[1]!, { key: 'ArrowRight' })
+    fireEvent.keyDown(tabs[2]!, { key: 'ArrowRight' })
+    fireEvent.keyDown(tabs[0]!, { key: 'Home' })
+    fireEvent.keyDown(tabs[0]!, { key: 'End' })
+    expect(onChange.mock.calls).toEqual([['recent'], ['thinned'], ['recent'], ['thinned'], ['recent'], ['all'], ['all'], ['recent']])
+  })
+
+  it('有选中项时方向键照旧从选中项算起（不管按键落在哪一项上）', () => {
+    const onChange = vi.fn()
+    renderInShell(<SegmentedControl id="history" label="历史版本" value="thinned" options={three} onChange={onChange} />)
+    const tabs = screen.getAllByRole('tab')
+    fireEvent.keyDown(tabs[1]!, { key: 'ArrowLeft' })
+    fireEvent.keyDown(tabs[1]!, { key: 'ArrowRight' })
+    fireEvent.keyDown(tabs[0]!, { key: 'ArrowRight' })
+    fireEvent.keyDown(tabs[2]!, { key: 'ArrowLeft' })
+    expect(onChange.mock.calls).toEqual([['all'], ['recent'], ['recent'], ['all']])
+  })
 })
 
 describe('SegmentedTabs', () => {

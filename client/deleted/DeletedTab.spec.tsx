@@ -1,6 +1,6 @@
 // 「最近删除」tab：对假网关断言每行的清除时刻、裁决来源、恢复与彻底删除命令、空状态。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryCommandResult, type PendingView } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
@@ -50,6 +50,21 @@ describe('最近删除英文单复数', () => {
     expect(within(rowOf('many days left')).getByText('12 days left')).toBeInTheDocument()
     expect(within(rowOf('hours left')).getByText('Less than a day left')).toBeInTheDocument()
   })
+
+  it('保留期配成 1 天：保留规则那行和空状态写 1 day；多天写 days', () => {
+    const one = (items: DeletedView['items']): DeletedView => ({ version: GUI_VIEW_VERSION, items, retentionMs: DAY })
+    const item = { memory: memory({ id: 'e1', content: 'just deleted' }), deletedAt: NOW, purgeAt: NOW + DAY }
+    const shell = (view: DeletedView, scope: typeof app | { kind: 'global' }) =>
+      render(<PanelShell gateway={createFakeGateway({ views: { deleted: view } })} t={createTranslator(en)}><DeletedTab nav={createNavStore()} scope={scope} session={session} now={NOW} /></PanelShell>)
+    shell(one([item]), app)
+    expect(screen.getByText('Deleted memories are kept for 1 day and can be restored in that time.')).toBeInTheDocument()
+    cleanup()
+    shell(one([]), { kind: 'global' })
+    expect(screen.getByRole('status')).toHaveTextContent('Deleted memories stay here for 1 day and can be restored')
+    cleanup()
+    shell({ ...one([item]), retentionMs: 2 * DAY }, app)
+    expect(screen.getByText('Deleted memories are kept for 2 days and can be restored in that time.')).toBeInTheDocument()
+  })
 })
 
 describe('最近删除剩余天数', () => {
@@ -92,15 +107,31 @@ describe('最近删除', () => {
     expect(within(rowOf('用 pnpm 不用 npm')).queryByText('恢复后这条冲突会回到「等你决定」')).toBeNull()
   })
 
-  it('「全部」按删除那天分「今天 / 近 7 天 / 更早 · 7 天内彻底删除」三段，都展开；卡片写范围名；搜索按内容筛', () => {
+  it('「全部」按删除那天分「今天 / 近 7 天 / 更早」三段，都展开；卡片写范围名；搜索按内容筛', () => {
     renderInShell(<DeletedTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { deleted } }))
-    expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['今天3', '近 7 天1', '更早 · 7 天内彻底删除1'])
+    expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['今天3', '近 7 天1', '更早1'])
     expect(screen.getAllByRole('listitem')).toHaveLength(5)
     expect(rowOf('博客用 Astro').querySelector('.pm-mc-meta')).toHaveTextContent('blog')
     expect(rowOf('用 pnpm 不用 npm').querySelector('.pm-mc-meta')).toHaveTextContent('app')
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索已删除的记忆' }), { target: { value: 'astro' } })
     expect(screen.getAllByRole('listitem').map(li => li.querySelector('.pm-mc-text')?.textContent)).toEqual(['博客用 Astro'])
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['今天1'])
+  })
+
+  it('保留期配成 30 天：8 天前删的落在「更早」，标题不写天数（不说 7 天内彻底删除），行尾照旧写还能恢复 22 天；英文同样', () => {
+    const thirty: DeletedView = {
+      version: GUI_VIEW_VERSION, retentionMs: 30 * DAY,
+      items: [{ memory: memory({ id: 'o1', content: '八天前删的' }), deletedAt: NOW - 8 * DAY, purgeAt: NOW + 22 * DAY }],
+    }
+    renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { deleted: thirty } }))
+    expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['更早1'])
+    expect(screen.queryByText(/7 天内/)).toBeNull()
+    expect(rowOf('八天前删的').querySelector('.pm-row-actions')).toHaveTextContent(/^还能恢复 22 天/)
+    cleanup()
+    render(<PanelShell gateway={createFakeGateway({ views: { deleted: thirty } })} t={createTranslator(en)}><DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Earlier1'])
+    expect(screen.queryByText(/within 7 days/)).toBeNull()
+    expect(rowOf('八天前删的').querySelector('.pm-row-actions')).toHaveTextContent(/^22 days left/)
   })
 
   it('单个范围同样按删除那天分段，卡片不写范围；段里条数再多也不截断', () => {
@@ -431,6 +462,15 @@ describe('最近删除', () => {
     expect(empty).toHaveTextContent('最近没有删除过记忆')
     expect(empty).toHaveTextContent('保留 14 天')
     expect(empty).toHaveTextContent('含密钥的记忆删除时直接抹掉，不进这里。')
+  })
+
+  it('保留天数取视图里配置的保留期：配了 30 天，保留规则那行和空状态都写 30 天', () => {
+    const thirty = { ...deleted, retentionMs: 30 * 86_400_000 }
+    renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { deleted: thirty } }))
+    expect(screen.getByText('删除的记忆保留 30 天，期间可以恢复。')).toBeInTheDocument()
+    cleanup()
+    renderInShell(<DeletedTab nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, createFakeGateway({ views: { deleted: thirty } }))
+    expect(screen.getByRole('status')).toHaveTextContent('删除的记忆在这里保留 30 天')
   })
 
   describe('带 memoryId 打开', () => {

@@ -138,7 +138,7 @@ describe('待处理：各类卡', () => {
     await waitFor(() => { expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-v' }) })
     await screen.findByRole('button', { name: '以文件为准，删除这条' })
     ruleVertical('以文件为准，删除这条')
-    await screen.findByText('这条记忆已删除，14 天内可恢复。')
+    await screen.findByText('这条记忆已删除，可在「最近删除」恢复。')
     expect(commands()).toEqual([
       { cmd: 'resolve', decisionId: 'd-v', verdict: 'not-conflict' },
       { cmd: 'undo', decisionId: 'd-v' },
@@ -148,10 +148,10 @@ describe('待处理：各类卡', () => {
 
   it('提升候选：「提升为全局」直接发 promote（不再弹确认），结果可撤销；「留在本项目」发 keep-local', async () => {
     const { commands } = setup([promote])
-    expect(screen.getByText('提升后所有项目都会带入它，14 天内可撤销。')).toBeInTheDocument()
+    expect(screen.getByText('提升后所有项目都会带入它，之后可以撤销。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '提升为全局' }))
     await screen.findByText('已提升为全局')
-    expect(screen.getByText('所有项目都会带入它，14 天内可撤销。')).toBeInTheDocument()
+    expect(screen.getByText('所有项目都会带入它，之后可以撤销。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'promote', decisionId: 'd-p', target: 'global' }])
   })

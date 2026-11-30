@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { MemoryRecord } from '../record-schema.ts'
-import type { CasKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
 import { REDACTED_PLACEHOLDER, genId, type MemorySnapshot, type SnapshotRecord } from './schema.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { maskSecrets, secretFields } from '../secrets.ts'
@@ -9,7 +9,7 @@ import { roundValidity } from '../validity.ts'
 import { scopeAt } from '../scope.ts'
 import type { MemoryStore } from '../store.ts'
 
-/** 保留窗口：与软删清扫共用 retention.ts 的单一来源（两者必须一致）。 */
+/** 保留窗口的缺省值：与软删清扫共用 retention.ts 的单一来源（两者必须一致）；运行时按 SnapshotStoreOptions.retentionMs。 */
 export const SNAPSHOT_RETENTION_MS = RETENTION_MS
 
 export interface RestoreOptions {
@@ -109,15 +109,24 @@ export interface SnapshotStoreOptions {
    * 接线层传 goneCopies(store)，测试里不关心并发的可以不给。
    */
   findGone?: (records: readonly SnapshotRecord[]) => Promise<ReadonlySet<SnapshotRecord>>
+  /** 保留期（毫秒），用时现取。接线层按配置项 retention.days 给，和软删清扫同一个值；缺省 SNAPSHOT_RETENTION_MS。 */
+  retentionMs?: () => number
 }
 
 export class SnapshotStore {
   private table: CasKvTable<MemorySnapshot>
   private findGone: SnapshotStoreOptions['findGone']
+  private readonly readRetentionMs: () => number
 
   constructor(table: CasKvTable<MemorySnapshot>, options: SnapshotStoreOptions = {}) {
     this.table = table
     this.findGone = options.findGone
+    this.readRetentionMs = options.retentionMs ?? (() => SNAPSHOT_RETENTION_MS)
+  }
+
+  /** 现在的保留期（毫秒）：清扫和恢复按它判过期，工具结果里的「N 天内可恢复」也按它写。 */
+  retentionMs(): number {
+    return this.readRetentionMs()
   }
 
   /**
@@ -147,7 +156,7 @@ export class SnapshotStore {
   /** 清扫超保留窗口的旧快照。快照冻结时分批调用（给 limit，一次最多清这么多条，剩下的下次再清），快照工具和撤销的入口整份清。
    *  过期没清掉的快照不会被拿来恢复：快照工具和撤销在读之前先整份清一遍，恢复时还按保留窗口再判一次。 */
   async sweep(now: number, limit = Infinity): Promise<void> {
-    const cutoff = now - SNAPSHOT_RETENTION_MS
+    const cutoff = now - this.retentionMs()
     let swept = 0
     for (const [key, snap] of await this.table.list()) {
       if (snap.createdAt >= cutoff) continue
@@ -163,6 +172,17 @@ export class SnapshotStore {
 
   async list(): Promise<MemorySnapshot[]> {
     return (await this.table.list()).map(([, s]) => s).sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /**
+   * 表里全部快照（含已过保留期、还没清扫的），带读全与否：有快照文件读不出、解析不了时 isComplete 为假。
+   * 给「读不全就不下结论」的调用方用（疏化历史版本按快照记录里的前提保留）。表不报完整性时按读不全算。
+   */
+  async listChecked(): Promise<{ snapshots: MemorySnapshot[]; isComplete: boolean }> {
+    const table = this.table as Partial<CheckedListKvTable<MemorySnapshot>>
+    if (table.listChecked === undefined) return { snapshots: await this.list(), isComplete: false }
+    const listed = await table.listChecked()
+    return { snapshots: listed.entries.map(([, s]) => s), isComplete: listed.isComplete }
   }
 
   get(id: string): Promise<MemorySnapshot | undefined> {
@@ -318,7 +338,7 @@ export class SnapshotStore {
       // 后面某条写入抛错也要跑：前面已写回的可能正赶上别处的密钥硬删
       const after = written.size > 0 ? await onDisk() : undefined
       // 整份快照过期被清扫：不是彻底删除，刚写回的都留着
-      if (written.size > 0 && !(after === undefined && snapshot.createdAt < now() - SNAPSHOT_RETENTION_MS)) {
+      if (written.size > 0 && !(after === undefined && snapshot.createdAt < now() - this.retentionMs())) {
         for (const [i, put] of written) {
           // 开头还在、收尾不在了：恢复途中被彻底删除（快照条目先清、文件后删），刚写回的同样撤回
           const settled = after?.get(put.id)

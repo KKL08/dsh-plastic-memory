@@ -17,6 +17,7 @@ import { ledgerLabel, scopeOfMemory, type Scope } from './scope.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import type { PendingDecisionsStore } from './governance/decisions.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
+import { retentionDays } from './retention.ts'
 import { maskSecrets, detectSecrets, maskSecretSurface } from './secrets.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { runCreateGate, type SimilarMemory } from './create-gate.ts'
@@ -1102,7 +1103,7 @@ export async function runSavePipeline(
         ? [{ code: 'cross-bucket-supersede' as const, text: '不允许跨作用域替代：supersedes 目标和本次写入的记忆不在同一作用域，已跳过不置 superseded。global 记忆的矛盾走 memory_scan 的冲突裁决，跨层提升合并走 memory_promote' }]
         : []),
       ...(updateSnapshotId
-        ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），14 天内可用 memory_snapshot 恢复` }]
+        ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复` }]
         : []),
       ...(suspected.length > 0
         ? [{ code: 'secret-suspected' as const, text: `疑似密钥（${suspected.map(h => h.name).join('、')}），建议改写后再存——记忆将来可能随同步离开本机` }]

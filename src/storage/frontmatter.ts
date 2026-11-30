@@ -71,6 +71,11 @@ const CLOSE_FENCE_RE = /\r?\n---\r?\n/g
 /** confidence 在文件面可省：先按可选解析，校验过 source 之后再补缺省、按 sourceMode 收口。 */
 const fileRecordSchema = memoryRecordSchema.extend({ confidence: memoryRecordSchema.shape.confidence.optional() })
 
+/** 文件以 frontmatter 开围栏起头：有可能是记忆文件（解析不了也不能证明它不是）。 */
+export function hasFrontmatterFence(raw: string): boolean {
+  return OPEN_FENCE_RE.test(raw)
+}
+
 export function splitFrontmatter(raw: string): ParsedMemoryFile {
   const open = OPEN_FENCE_RE.exec(raw)
   if (!open) throw new FrontmatterError('missing-fence', '缺少 frontmatter 围栏')
@@ -102,6 +107,13 @@ function yamlErrorAt(e: unknown): string {
 export function computeDigest(name: string, summary: string, content: string): string {
   const text = `${name}\n${summary}\n${content}`.replace(/\r\n/g, '\n')
   return `${DIGEST_PREFIX}${createHash('sha1').update(text).digest('hex').slice(0, 16)}`
+}
+
+const DIGEST_RE = new RegExp(`^${DIGEST_PREFIX}[0-9a-f]{16}$`)
+
+/** 是不是 computeDigest 算得出的写法（算法前缀加 16 位小写十六进制）：不是就认不出它指哪一版内容。 */
+export function isDigestShaped(value: string): boolean {
+  return DIGEST_RE.test(value)
 }
 
 /**

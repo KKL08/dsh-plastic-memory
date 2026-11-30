@@ -15,6 +15,9 @@ import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { PanelShell, PM_CSS } from '../ui/PanelShell.tsx'
 
+/** 软删（进最近删除、可以找回）的提示，几处写法都算：含密钥的彻底删除不该出现它。 */
+const SOFT_DELETE_NOTE = /也能在最近删除里找回|可在「最近删除」(找回|恢复)/
+
 const app = { kind: 'workspace', workspacePath: '/w/app' } as const
 const blog = { kind: 'workspace', workspacePath: '/w/blog' } as const
 const session: BorrowedSession = { kind: 'ready', sessionId: 's1', cwd: '/w/app' }
@@ -199,19 +202,19 @@ describe('全部记忆', () => {
     await remove(rowOf('提交前跑 typecheck'))
     expect(gateway.executed).toEqual([{ sessionId: 's1', command: { cmd: 'forget', memoryId: 'a2', layer: app } }])
     const result = () => screen.getAllByRole('listitem')[1]!
-    expect(result()).toHaveTextContent('已删除，14 天内可在「最近删除」找回。')
+    expect(result()).toHaveTextContent('已删除，可在「最近删除」找回。')
     expect(screen.queryByRole('button', { name: '去最近删除 ›' })).toBeNull()
 
     const without = library()
     act(() => { gateway.setView('library', { ...without, layers: without.layers.map(l => ({ ...l, items: l.items.filter(m => m.id !== 'a2') })) }) })
     expect(screen.getAllByRole('listitem')).toHaveLength(2)
-    expect(result()).toHaveTextContent('已删除，14 天内可在「最近删除」找回。')
+    expect(result()).toHaveTextContent('已删除，可在「最近删除」找回。')
     await act(async () => { fireEvent.click(within(result()).getByRole('button', { name: '撤销' })) })
     expect(gateway.executed.map(e => e.command)).toEqual([
       { cmd: 'forget', memoryId: 'a2', layer: app },
       { cmd: 'restore', memoryId: 'a2', layer: app },
     ])
-    expect(screen.queryByText('已删除，14 天内可在「最近删除」找回。')).toBeNull()
+    expect(screen.queryByText('已删除，可在「最近删除」找回。')).toBeNull()
     expect(within(result()).getByRole('button', { name: '删除' })).toBeInTheDocument()
   })
 
@@ -229,7 +232,7 @@ describe('全部记忆', () => {
     expect(screen.getByRole('status')).toHaveTextContent('这次操作没有生效：这一条正在别处处理，或者刚在别处处理完。')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByText(/没有成功|正在被另一次操作处理/)).toBeNull()
-    expect(result()).toHaveTextContent('已删除，14 天内可在「最近删除」找回。')
+    expect(result()).toHaveTextContent('已删除，可在「最近删除」找回。')
   })
 
   it('删掉一个项目的最后一条：视图里这一层没了，结果行照样留在原位、能撤销；组标题也还在', async () => {
@@ -240,7 +243,7 @@ describe('全部记忆', () => {
       const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={scope} session={session} now={NOW} />, gateway)
       await remove(rowOf('博客用 Astro'))
       act(() => { gateway.setView('library', blogGone) })
-      expect(rowOf('博客用 Astro')).toHaveTextContent('已删除，14 天内可在「最近删除」找回。')
+      expect(rowOf('博客用 Astro')).toHaveTextContent('已删除，可在「最近删除」找回。')
       expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(scope.kind === 'all' ? ['24 小时内1', '更早1'] : ['行为偏好1'])
       await act(async () => { fireEvent.click(within(rowOf('博客用 Astro')).getByRole('button', { name: '撤销' })) })
       expect(gateway.executed.map(e => e.command)).toEqual([
@@ -321,7 +324,7 @@ describe('全部记忆', () => {
     ])
     expect(screen.queryByText('彻底删除后不进最近删除、不能恢复，以前快照里的副本也会抹掉。')).toBeNull()
     expect(screen.getByRole('status')).toHaveTextContent('已彻底删除。如果它是真的凭证，记得去换一个新的。')
-    expect(screen.queryByText(/14 天/)).toBeNull()
+    expect(screen.queryByText(SOFT_DELETE_NOTE)).toBeNull()
   })
 
   it('删除失败时这一行已经不在了（别处删掉）：失败提示挪到列表上方，不跟着那一行消失', async () => {
@@ -378,7 +381,7 @@ describe('全部记忆', () => {
       { cmd: 'hard-delete', memoryId: 'b1', layer: blog, allowCrossWorkspace: true },
     ])
     expect(screen.getByRole('status')).toHaveTextContent('已彻底删除。如果它是真的凭证，记得去换一个新的。')
-    expect(screen.queryByText(/14 天/)).toBeNull()
+    expect(screen.queryByText(SOFT_DELETE_NOTE)).toBeNull()
     expect(screen.queryByRole('button', { name: '去最近删除 ›' })).toBeNull()
   })
 
@@ -521,7 +524,7 @@ describe('全部记忆', () => {
       await pressRemove(A1)
       await press(screen.getByRole('button', { name: '继续处理' }))
       await waitFor(() => { expect(within(rowOf(A1)).getByRole('button', { name: '撤销' })).toHaveFocus() })
-      expect(rowOf(A1)).toHaveTextContent('已删除，14 天内可在「最近删除」找回。')
+      expect(rowOf(A1)).toHaveTextContent('已删除，可在「最近删除」找回。')
     })
   })
 
@@ -1409,7 +1412,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(screen.getByRole('button', { name: '选择' })).not.toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
     const bar = resultBar()!
-    expect(within(bar).getByRole('status')).toHaveTextContent('已整理 3 条：删除 1 条、改写 1 条，1 条没动删掉的在最近删除，14 天内可恢复')
+    expect(within(bar).getByRole('status')).toHaveTextContent('已整理 3 条：删除 1 条、改写 1 条，1 条没动删掉的在最近删除，可以恢复')
     expect(within(bar).getByRole('button', { name: '撤销全部' })).toBeInTheDocument()
     expect(bar).toHaveFocus()
     const rewritten = row(DRAFT.content)

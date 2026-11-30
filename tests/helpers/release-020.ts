@@ -19,11 +19,13 @@ export interface Release020Table {
   locate(id: string, target: Scope): Promise<{ record: MemoryRecord } | undefined>
   /** 物理删除（0.2.0 的彻底删除、密钥硬删走这条）。 */
   delete(id: string, at: Scope): Promise<boolean>
+  /** 0.2.0 的维护点：最近删除按它写死的 14 天清。 */
+  maintain(dirs: string[]): Promise<void>
 }
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 
-export async function openRelease020Table(opts: { root: string; stats: unknown }): Promise<Release020Table> {
+export async function openRelease020Table(opts: { root: string; stats: unknown; now?: () => number }): Promise<Release020Table> {
   const url = pathToFileURL(join(releaseDir, 'lib', 'storage', 'file-table.js')).href
   const mod = await import(url) as { FileTable: new (options: object) => Release020Table }
   return new mod.FileTable({ ...opts, log: quiet })

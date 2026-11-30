@@ -4,6 +4,7 @@ import { conclusionOfGroup } from '../governance/dreams-merge.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { editFingerprint, isConflicting, type SnapshotStore } from '../governance/snapshots.ts'
+import { retentionDays } from '../retention.ts'
 import { asUndoable, expectedFingerprints, isStillOwnWrite, undoRuleOf, undoStateOf, undoStateOfAll, type TargetCopies, type UndoableEntry, type UndoRule } from '../governance/undo-rules.ts'
 import { snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnapshot, type SnapshotRecord } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
@@ -317,7 +318,7 @@ async function revertReceipts(
   if (rejected.length > 0) return crossWorkspace(rejected)
   const blocked = firstRevertBlock(receipts, r => currents.get(keyOf(r)), r => befores.get(r.op))
   if (blocked !== undefined) {
-    return blocked.block === 'expired' ? notFound(`${entry.id} 改前的快照（可能已超过 14 天）`, 'expired') : changed(blocked.receipt.memoryId)
+    return blocked.block === 'expired' ? notFound(`${entry.id} 改前的快照（可能已超过 ${retentionDays(deps.snapshots.retentionMs())} 天）`, 'expired') : changed(blocked.receipt.memoryId)
   }
   const restored: string[] = []
   const reverted = new Set<ChangeReceipt>()
@@ -381,7 +382,7 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
     copies.set(id, { before, current: before === undefined ? undefined : await locateCopy(deps.store, id, scopeAt(before.workspacePath)) })
   }
   const state = undoStateOfAll(entry, copies)
-  if (snapshot === undefined || main === undefined || state === 'expired') return notFound(`${entry.id} 改前的快照（可能已超过 14 天）`, 'expired')
+  if (snapshot === undefined || main === undefined || state === 'expired') return notFound(`${entry.id} 改前的快照（可能已超过 ${retentionDays(deps.snapshots.retentionMs())} 天）`, 'expired')
   // 先过跨项目门：放行一部分就恢复一部分，合并会只回来一半
   const rejected = await gateRestore(records, 'exact', allow, context, deps.store)
   if (rejected.length > 0) return crossWorkspace(rejected)
@@ -484,7 +485,7 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
     return notFound(entry.settled.snapshotId === undefined
       ? '可恢复的快照（裁决时败方已不在用，没有拍快照）'
       : snapshot === undefined
-        ? `快照 ${entry.settled.snapshotId}（可能已超过 14 天保留窗口）`
+        ? `快照 ${entry.settled.snapshotId}（可能已超过 ${retentionDays(deps.snapshots.retentionMs())} 天保留窗口）`
         : `快照 ${entry.settled.snapshotId} 里的这条记忆（已被彻底删除）`, 'expired')
   }
   const target = isPromote ? 'hint' : 'exact'

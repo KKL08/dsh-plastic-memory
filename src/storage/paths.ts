@@ -7,6 +7,8 @@ export const INDEX_FILE = 'MEMORY.md'
 export const GLOBAL_DIR = 'global'
 /** 侧表目录（storage/sidecar.ts），不是 workspace 目录 */
 export const STATE_DIR = '.state'
+/** 侧表目录下存改前快照的子目录（每条一文件）。 */
+export const SNAPSHOTS_DIR = 'snapshots'
 /** 每个记忆目录下的归档子目录：deleted / superseded 的文件住这里。隐藏目录不会被宿主 grep 工具搜到，已遗忘的内容不出现在搜索结果里。 */
 export const ARCHIVE_DIR = '.archive'
 

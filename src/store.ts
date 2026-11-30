@@ -5,7 +5,7 @@ import { expandQueryTerms, matchScore } from './text.ts'
 import {
   byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
   type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
@@ -61,16 +61,24 @@ function deleteTarget(record: Pick<MemoryRecord, 'workspacePath'>, opts: DeleteO
   return opts.at ?? { workspacePath: record.workspacePath }
 }
 
+/** MemoryStore 的可选项。 */
+export interface MemoryStoreOptions {
+  /** 保留期（毫秒），用时现取：最近删除里删除超过它的不再复活。接线层按配置项 retention.days 给；缺省 RETENTION_MS。 */
+  retentionMs?: () => number
+}
+
 export class MemoryStore {
   private table: MemoryTable
   private readonly log: MemoryLogger
   private stats: BatchKvTable<RecallStats>
   private readonly usage: UsageSignalLog | undefined
   private readonly stepHandlers = new Map<string, OpStepHandler>()
+  private readonly retentionMs: () => number
 
   /** log 缺省回退 console；stats：召回统计侧表（接线层传 .state/recall-stats.json）；usage：使用信号（接线层传操作日志库），不给就不记不读。 */
-  constructor(table: MemoryTable, log: MemoryLogger | undefined, stats: BatchKvTable<RecallStats>, usage?: UsageSignalLog) {
+  constructor(table: MemoryTable, log: MemoryLogger | undefined, stats: BatchKvTable<RecallStats>, usage?: UsageSignalLog, options: MemoryStoreOptions = {}) {
     this.table = table
+    this.retentionMs = options.retentionMs ?? (() => RETENTION_MS)
     this.log = log ?? console
     this.stats = stats
     this.usage = usage
@@ -91,6 +99,12 @@ export class MemoryStore {
   listWorkspaceDirs() { return this.table.listWorkspaceDirs() }
   /** 一条记忆的一次改动整段在一个写入段里：中途拿锁超时不会只做一半，同进程别的写入也插不进中间。 */
   writeSection<T>(fn: () => Promise<T>): Promise<T> { return this.table.inSection !== undefined ? this.table.inSection(fn) : fn() }
+  /** 写锁此刻是否跨进程互斥（见 MemoryTable.isExclusive），在写入段里问才准；表不提供时按互斥算。 */
+  isExclusive(): boolean { return this.table.isExclusive?.() !== false }
+  /** 记忆根的名单快照（见 MemoryTable.census）；表不提供时为 undefined。 */
+  census(): Promise<RootCensus | undefined> { return this.table.census?.() ?? Promise.resolve(undefined) }
+  /** global 目录的绝对路径。 */
+  get globalDir(): string { return this.table.globalDir }
   /** 新记录：不定位，排他占名（save create 用）。 */
   create(record: MemoryRecord, op?: WriteOp) { return this.table.create(record, op) }
   /** 整条替换。from：跨 scope 搬家时传原记录的作用域，让定位到的是门放行的那份；缺省按 record 自己的 workspace 做会话视角定位。
@@ -180,9 +194,10 @@ export class MemoryStore {
   async restoreArchived(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions = {}): Promise<boolean> {
     try {
       const now = opts.now ?? Date.now()
+      const cutoff = now - this.retentionMs()
       await this.table.update(record.id, deleteTarget(record, opts), ({ deletedAt, mergedInto: _mergedInto, ...r }) => {
         // 过了保留期的归档文件等维护点来清，清之前也不能复活：恢复的资格不看文件清没清
-        if (deletedAt !== undefined && deletedAt < now - RETENTION_MS) throw new RecordNotFoundError(r.id)
+        if (deletedAt !== undefined && deletedAt < cutoff) throw new RecordNotFoundError(r.id)
         return { ...r, status: 'active', updatedAt: now }
       })
     } catch (err) {

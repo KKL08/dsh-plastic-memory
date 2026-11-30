@@ -146,7 +146,7 @@ export function isUndoable(entry: PendingDecision): boolean {
     || rule.mechanism === 'undo-dreams'
 }
 
-/** 账本清理的截止线（与快照、最近删除同一个 RETENTION_MS）：留作撤销的条目结清超过保留窗口就清掉。 */
-export function isUndoExpired(entry: PendingDecision, now: number): boolean {
-  return isUndoable(entry) && entry.settled!.at < now - RETENTION_MS
+/** 账本清理的截止线（与快照、最近删除同一个保留期，缺省 RETENTION_MS）：留作撤销的条目结清超过保留期就清掉。 */
+export function isUndoExpired(entry: PendingDecision, now: number, retentionMs = RETENTION_MS): boolean {
+  return isUndoable(entry) && entry.settled!.at < now - retentionMs
 }

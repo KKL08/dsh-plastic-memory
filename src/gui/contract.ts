@@ -7,8 +7,13 @@ import {
   SUGGESTION_FAILURE_KINDS,
 } from '../contract-codes.ts'
 
-/** 快照、最近删除的保留窗口（毫秒）：对话卡据此判断模型改写的改前版本是否已过期。 */
-export { RETENTION_MS } from '../retention.ts'
+/**
+ * 保留期和历史保留规则（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期，视图里的 retentionMs 是配置的值，旧视图没有时按它；
+ * 设置页按同一套校验（resolveRetentionMs、resolveHistoryRetention）写保留天数和历史保留的说明。
+ */
+export {
+  HISTORY_RETENTION_DEFAULTS, HISTORY_RETENTION_MODES, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionDays, type HistoryRetentionMode,
+} from '../retention.ts'
 
 /** 密钥遮盖（缺省与注入、视图同一套规则），浏览器半侧给对话卡里来自工具参数的文字用（带 severity: 'suspected'）。 */
 export { maskSecrets, maskSecretSurface, type MaskOptions } from '../secrets.ts'
@@ -596,10 +601,12 @@ export const libraryViewSchema = z.object({
    */
   typeOrder: z.array(z.string()).optional(),
   /**
-   * 保留窗口内模型改写、替代已有记忆的改动，按时间先后。改前快照已清（过了 14 天、彻底删除）的不列：
+   * 保留窗口内模型改写、替代已有记忆的改动，按时间先后。改前快照已清（过了保留期、彻底删除）的不列：
    * 对话卡对不上自己那次调用时，按调用时刻判断是不是已超过保留窗口。可缺省，理由同上。
    */
   modelChanges: z.array(modelChangeSchema).optional(),
+  /** 保留期（毫秒，配置 retention.days 折算）：对话卡按它判断改前版本过没过保留期。可缺省：旧版本写的视图没有这一项，界面按缺省保留期算。 */
+  retentionMs: z.number().optional(),
 })
 export type LibraryView = z.infer<typeof libraryViewSchema>
 
@@ -740,11 +747,13 @@ export const deletedItemSchema = z.object({
     snapshotId: z.string().optional(),
   }).optional(),
 })
-/** 14 天内软删的记忆，按删除时间倒序。密钥是物理删除，不在这里。 */
+/** 保留期内软删的记忆，按删除时间倒序。密钥是物理删除，不在这里。 */
 export const deletedViewSchema = z.object({
   version,
   generatedAt,
   items: z.array(deletedItemSchema),
+  /** 保留期（毫秒，配置 retention.days 折算）：界面写「保留 N 天」按它算。可缺省：旧版本写的视图没有这一项，界面按缺省保留期写。 */
+  retentionMs: z.number().optional(),
   /** 类型 id → 显示名（同全部记忆视图的 typeLabels），另含裁决对方的类型。可缺省，理由同上。 */
   typeLabels: z.record(z.string(), z.string()).optional(),
 })
@@ -1168,7 +1177,7 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('forget'), memoryId: z.string(), layer: targetScope, allowCrossWorkspace }),
   /** 从最近删除恢复一条记忆：它是某次裁决删掉的、那次裁决还能撤销时，等同撤销那次裁决（错误码与 undo 一致）；否则按快照或归档恢复。 */
   z.object({ cmd: z.literal('restore'), memoryId: z.string(), layer: targetScope, allowCrossWorkspace }),
-  /** 彻底删除：在用的只收含密钥的；最近删除里的不等 14 天到期，连同快照里的副本现在就清掉。 */
+  /** 彻底删除：在用的只收含密钥的；最近删除里的不等保留期到，连同快照里的副本现在就清掉。 */
   z.object({ cmd: z.literal('hard-delete'), memoryId: z.string(), layer: targetScope, allowCrossWorkspace }),
   /** 刷新一条记忆的确认时间（建议整理「很久没确认」的「仍然有效」），内容不动。不受体检开关影响。 */
   z.object({ cmd: z.literal('confirm'), memoryId: z.string(), layer: targetScope, allowCrossWorkspace }),

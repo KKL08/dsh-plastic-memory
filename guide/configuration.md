@@ -20,7 +20,12 @@
 | `governance.relatedRecheck`      | `false`           | 实验：治理启用时，助手保存记忆时标明状态变化或纠错，给通过关联引用它的在用决定发复查提醒；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
 | `governance.health.sensitivity`  | `'normal'`        | 健康警报灵敏度：`conservative` / `normal` / `proactive`              |
 | `governance.globalPromoteTarget` | `'plugin-global'` | 提权目标：`plugin-global`（插件全局域）或 `agents-md`（`${DSH_HOME:-~/.dsh}/AGENTS.md`） |
+| `retention.days`                 | `14`              | 最近删除的记忆和改前快照（撤销）保留几天，填正整数（只能在配置文件里改）。调小后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉 |
 | `history.mergeWindowMinutes`     | `60`              | 同一个对话在这么多分钟里接连改同一条记忆的状态，只留一个历史版本（只能在配置文件里改），改了下一次保存生效 |
+| `history.retention`              | `'thinned'`       | 历史版本怎么留：`all` 全部保留 / `thinned` 定期精简 / `recent` 只留最近；设置页「怎么管 › 存储」也能改。清掉的版本找不回来 |
+| `history.keepAllDays`            | `14`              | `thinned`：这么多天内的版本全留 |
+| `history.thinEveryDays`          | `7`               | `thinned`：更早的每隔这么多天留最新的一版 |
+| `history.keepRecent`             | `20`              | `recent`：只留最近这么多版 |
 | `subagent.maxSavesPerSession`    | `10`              | 每个子 agent 会话最多新建几条记忆（只能在配置文件里改），改了下一次保存生效 |
 | `accent`                         | `'ella'`          | 界面主题色：`ella`（艾拉主题色）/ `blue-whale`（大肥鱼主题色，跟随 DeepSeek Harness 品牌蓝） |
 | `memoryRoot`                     | `''`              | 存储根路径，缺省为 `${DSH_HOME:-~/.dsh}/memories`；改了要重启 DeepSeek Harness 才生效                     |

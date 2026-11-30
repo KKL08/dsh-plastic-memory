@@ -207,8 +207,11 @@ function decodeVersion(raw: string, path: string, versionId: string, loc: FileLo
   if (endedAt === undefined || (own.versionStartedAt !== undefined && startedAt === undefined)) return undefined
   const writes = readWrites(own.versionWrites)
   const sessionId = text(own.versionSessionId)
+  // 并入来源写着却解析不了：认不出这一版是不是并进来的，按读不出算，不当成自己的版本
   const from = typeof own.versionMergedFrom === 'object' && own.versionMergedFrom !== null ? own.versionMergedFrom as Record<string, unknown> : {}
-  const mergedFrom = text(from.id) !== undefined && typeof from.scopeKey === 'string' ? { mergedFrom: text(from.id)!, mergedFromScope: from.scopeKey } : {}
+  const hasMergedFrom = text(from.id) !== undefined && typeof from.scopeKey === 'string'
+  if (own.versionMergedFrom !== undefined && !hasMergedFrom) return undefined
+  const mergedFrom = hasMergedFrom ? { mergedFrom: text(from.id)!, mergedFromScope: from.scopeKey as string } : {}
   return {
     ...mergedFrom,
     versionId,
@@ -230,6 +233,11 @@ function decodeVersion(raw: string, path: string, versionId: string, loc: FileLo
 export const VERSION_ID_PATTERN = '[0-9A-Za-z-]+'
 
 const VERSION_FILE_RE = new RegExp(`^(${VERSION_ID_PATTERN})\\.md$`)
+
+/** 是不是版本文件的名字（`<版本 id>.md`）：列历史只认这种名字。 */
+export function isVersionFileName(name: string): boolean {
+  return VERSION_FILE_RE.test(name)
+}
 
 /** 历史版本落在磁盘上：`<层目录>/.history/<记忆 id>/<版本 id>.md`，内容是改前的整个记忆文件加版本自己的几个键。 */
 export class FileVersionHistory implements VersionHistory {

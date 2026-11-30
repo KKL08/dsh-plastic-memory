@@ -1679,13 +1679,14 @@ describe('体检输出里的「重要、等你定」', () => {
 })
 
 describe('运行计划和配置', () => {
-  it('计划按顺序：维护、整理主题索引、合并零碎记忆、增量体检、下钻补全、处理矛盾、逐条整理', () => {
+  it('计划按顺序：维护、整理主题索引、合并零碎记忆、增量体检、下钻补全、处理矛盾、逐条整理，最后疏化历史版本', () => {
     const tidy = { store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' as const }
     const { host: { readSessionLog }, noReview } = tierDeps()
     const drill = { store, decisions, host: { readSessionLog, listSessions: async () => [], archivedSessionIds: async () => new Set<string>() }, noReview, maxDrillDowns: () => 5, now: () => NOW }
     const checkup = { scan: {} as never, resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }) }
-    const plan = dreamsPlan({ tidy, merge: { store, dreams }, checkup, drill, resolve: tierDeps() })
-    expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'drill-down', 'resolve-findings', 'tidy-memories'])
+    const thin = { store, snapshots, historyRetention: () => ({ retention: 'all', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 }), now: () => NOW, log: { info() {}, warn() {}, error() {} } }
+    const plan = dreamsPlan({ tidy, merge: { store, dreams }, checkup, drill, resolve: tierDeps(), thin })
+    expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'drill-down', 'resolve-findings', 'tidy-memories', 'thin-history'])
   })
 
   it('档位和重点类型的缺省值；写了的值原样读出', () => {
