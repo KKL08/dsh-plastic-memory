@@ -181,9 +181,10 @@ const ROW_LEVELS = 6
 
 /**
  * 输出收尾：检索各入口都经这里。按最终结构渲染、量长度，超过上限时按规定的顺序一步步降级，每步后重量，够了就停；
- * 步数有限，一定终止。没有上限（纯逻辑测试）时只把形态和附原话落成文字。返回的结果不带收尾用的草稿字段。
+ * 步数有限，一定终止。没有上限（纯逻辑测试）时只把形态和附原话落成文字。返回的结果不带收尾用的草稿字段；
+ * onFullText 仅在定稿后、总输出未超过已知裁剪阈值时收到当前版本全文及整次输出的码点数。历史版本由调用方省去回调。
  */
-export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: SearchBudget | undefined, render: (result: DraftOutcome) => string): Omit<T, keyof SearchDraft> {
+export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: SearchBudget | undefined, render: (result: DraftOutcome) => string, onFullText?: (records: readonly MemoryRecord[], outputChars: number) => void): Omit<T, keyof SearchDraft> {
   const state: FitState = {
     forms: outcome.hits.map(h => h.draft?.form ?? 'full'),
     quoteDropped: outcome.hits.map(() => false),
@@ -209,7 +210,16 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
       state.isOverThreshold = budget.threshold.kind === 'known' && measure() > budget.threshold.chars
     }
   }
-  return materialize(outcome, state, budget)
+  const result = materialize(outcome, state, budget)
+  if (onFullText !== undefined) {
+    const outputChars = codePointLength(render(result))
+    // 超过已知阈值的全文会被宿主裁掉；不能等阈值调高后再当成完整给过。
+    if (budget?.threshold.kind !== 'known' || outputChars <= budget.threshold.chars) {
+      const full = outcome.hits.slice(0, state.shown).flatMap((h, i) => h.draft !== undefined && state.forms[i] === 'full' ? [h.draft.record] : [])
+      onFullText(full, outputChars)
+    }
+  }
+  return result
 }
 
 /** 降级的各步，按这个顺序：独立原话 → 可省的说明 → 记忆命中降级 → 截条数 → 缩短头行。每 yield 一次是一步。 */

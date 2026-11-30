@@ -6,6 +6,7 @@ import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, IN_SNAPSHOT_NOTE, type SearchArgs, type SearchContext, type SearchHit, type SearchToolDeps } from '../src/tools/search.ts'
+import { FullTextLedger } from '../src/search/full-text-ledger.ts'
 import { SnapshotCache } from '../src/runtime.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -51,7 +52,7 @@ let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'search-budget-dialogue-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
 afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
 
-async function setup(records: MemoryRecord[], sessions: string[], opts: { threshold?: number; quotes?: boolean } = {}) {
+async function setup(records: MemoryRecord[], sessions: string[], opts: { threshold?: number; quotes?: boolean; ledger?: boolean } = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const all = logs()
   const handle = {}
@@ -76,6 +77,7 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
   const cache = new SnapshotCache({ store, registry, budget: 100_000 })
   const deps: SearchToolDeps = {
     store, registry, host, now: () => 1000, sessionRecall: cache,
+    ...(opts.ledger ? { fullTextLedger: new FullTextLedger() } : {}),
     searchSource: () => 'both', memoryQuotes: () => opts.quotes ?? true,
     dialogue: { store: db, catchup, host: base, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
@@ -200,5 +202,21 @@ describe('附原话和降级一致', () => {
     const { result, text } = await search({ query: 'mem_core' })
     expect(result.hits[0]!.content).toBe(SAME_TEXT)
     expect(text).toContain(SAME_AS_MEMORY_NOTE)
+  })
+})
+
+
+describe('会话说明句的原话', () => {
+  it.each([true, false])('已给过全文后，附原话开关 %s 时同文段给原文，不从略', async quotes => {
+    const m = anchored('same', [10, 11], { id: 'mem_seen', name: '长写锁', content: SAME_TEXT })
+    const { search } = await setup([m], ['same'], { threshold: 8192, quotes, ledger: true })
+    const first = await search({ query: '写锁' })
+    expect(first.result.hits[0]!.content).toBe(SAME_TEXT)
+    expect(first.text).toContain(SAME_AS_MEMORY_NOTE)
+    const second = await search({ query: '写锁' })
+    expect(second.result.hits[0]!.content).toBe('本会话前面已给过全文，内容未变；要再看，query 填这条的 id。')
+    const quote = quotes ? second.result.hits[0]!.quote : second.result.dialogueText
+    expect(quote).toContain('卯'.repeat(440))
+    expect(second.text).not.toContain(SAME_AS_MEMORY_NOTE)
   })
 })
