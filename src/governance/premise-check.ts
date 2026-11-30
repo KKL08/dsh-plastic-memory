@@ -1,8 +1,10 @@
+import { isAbsolute } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
-import { SEVERITY_BY_TYPE, type Finding } from './schema.ts'
+import { SEVERITY_BY_TYPE, type Finding, type PendingDecision } from './schema.ts'
 import { premiseDigest } from '../links.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { injectionText } from '../index-line.ts'
+import { GLOBAL_SCOPE_KEY, scopeOfLedger, type Scope } from '../scope.ts'
 import { sha1 } from './changeset.ts'
 
 /**
@@ -42,6 +44,66 @@ export function findPremiseChanges(records: readonly MemoryRecord[], lookup: Pre
     }
   }
   return findings
+}
+
+/** 依据已变的前提要在决定那条够得着的范围里：项目记忆够得着本项目和全局，全局记忆只够得着全局。 */
+export function isReachableFrom(owner: MemoryRecord): (r: MemoryRecord) => boolean {
+  const ws = owner.scope === 'workspace' ? owner.workspacePath : undefined
+  return r => r.scope === 'global' || (ws !== undefined && r.workspacePath === ws)
+}
+
+/**
+ * 一份副本此刻在不在的证据（按作用域加 id 现读，见 tools/workspace-gate.ts）。found 是读到了这一份（任何状态）；absent 是含归档都没有这个 id。
+ * 删除用的证据（readCopyEvidenceForDeletion）只来自一次读全的读取，读不全、读取出错一律 unknown，找到了副本也一样；
+ * 挂账用的宽证据（locateCopyEvidence）定位到就是 found，从不给 absent。
+ */
+export type CopyEvidence = { kind: 'found'; record: MemoryRecord } | { kind: 'absent' } | { kind: 'unknown' }
+
+/**
+ * 判为已修好的依据，对应四种情形：决定里已没有这条前提（removed）；前提在用、够得着、摘要对上了（matched）；
+ * 前提在原作用域确实不在了（gone）；前提在、但不在用了（inactive）。
+ */
+export type PremiseFixedReason = 'removed' | 'matched' | 'gone' | 'inactive'
+
+/**
+ * 依据已变的判定：holds 是依据确实还对不上；fixed 是有正面证据说明已经修好（或者不再成立），带上按哪一种情形判的；
+ * 拿不准的一律 unknown。只有 fixed 能据以删账，holds 才能据以挂账，unknown 两样都不做。
+ */
+export type PremiseVerdict = { state: 'holds' } | { state: 'unknown' } | { state: 'fixed'; reason: PremiseFixedReason }
+
+/** 账本标签还原成作用域：全局，或项目的绝对路径。成员读不到时记下的「(未知)」「(未知项目)」还原不了，为 undefined。 */
+function scopeOfLabel(label: string): Scope | undefined {
+  return label === GLOBAL_SCOPE_KEY || isAbsolute(label) ? scopeOfLedger(label) : undefined
+}
+
+/**
+ * 依据已变条目的两份成员副本：决定 =（workspaces[0]，memoryIds[0]），前提 =（workspaces[1]，memoryIds[1]）。
+ * 条目缺 workspaces、成员不是两项、或标签还原不了时为 undefined：判定按 unknown 算。
+ */
+export function premiseCopies(entry: Pick<PendingDecision, 'memoryIds' | 'workspaces'>): { decision: { scope: Scope; id: string }; premise: { scope: Scope; id: string } } | undefined {
+  const { memoryIds: ids, workspaces } = entry
+  if (ids.length !== 2 || workspaces?.length !== 2) return undefined
+  const decision = scopeOfLabel(workspaces[0]!)
+  const premise = scopeOfLabel(workspaces[1]!)
+  return decision === undefined || premise === undefined ? undefined : { decision: { scope: decision, id: ids[0]! }, premise: { scope: premise, id: ids[1]! } }
+}
+
+/**
+ * 一对（决定，前提）此刻的判定。两个证据都按条目记下的那份副本现读；premiseId 是前提的 id（前提读不到时从这里认摘要项）。
+ * 摘要项是决定 premises 里第一条 id 等于前提 id 的那一项（和 findPremiseChanges 的去重同口径）。
+ * 先判拿不准：决定读不到或不在用、前提读不全、前提在用但够不着，都是 unknown，哪怕决定里已经没有这条前提。
+ * - fixed：决定里已没有这条前提；或前提在原作用域确实不在了；或前提在、但不在用了；或摘要对上了。
+ * - 其余 holds：决定、前提都在用，前提够得着决定，决定里有摘要项，摘要和前提此刻的对不上。
+ */
+export function premiseState(decision: CopyEvidence, premise: CopyEvidence, premiseId: string): PremiseVerdict {
+  if (decision.kind !== 'found' || decision.record.status !== 'active' || premise.kind === 'unknown') return { state: 'unknown' }
+  const active = premise.kind === 'found' && premise.record.status === 'active' ? premise.record : undefined
+  if (active !== undefined && !isReachableFrom(decision.record)(active)) return { state: 'unknown' }
+  const item = decision.record.premises?.find(p => p.id === premiseId)
+  if (item === undefined) return { state: 'fixed', reason: 'removed' }
+  if (premise.kind === 'absent') return { state: 'fixed', reason: 'gone' }
+  if (active === undefined) return { state: 'fixed', reason: 'inactive' }
+  return item.digest === premiseDigest(active) ? { state: 'fixed', reason: 'matched' } : { state: 'holds' }
 }
 
 /**

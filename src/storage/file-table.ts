@@ -402,11 +402,12 @@ export class FileTable implements MemoryTable {
 
   /**
    * 读单个记忆文件。返回 undefined = 被预筛跳过 / 竞态消失 / 不是普通文件。
+   * unread：给了就记下列出了、不是目录、却没读成的路径（失效符号链接、列出后消失、FIFO 这类），伴生文件形态的名字除外。
    * useCache：只有 readDirs 走解析缓存。命中就用缓存的原文与解析结果、不读内容；不命中读完按读前时刻决定存不存（见 parse-cache.ts）。
    */
   private async readMemoryFile(
     filePath: string, dir: string, loc: FileLocation, prefilter: Prefilter, statsRows: ReadonlyMap<string, RecallStats>,
-    seen?: Map<string, string>, useCache = false,
+    seen?: Map<string, string>, useCache = false, unread?: string[],
   ): Promise<{ slot: Slot; notes: DirectoryNote[] } | { quarantined: QuarantineEntry } | undefined> {
     const cache = useCache ? this.parseCache : undefined
     const readStartedAt = this.now()
@@ -415,15 +416,21 @@ export class FileTable implements MemoryTable {
     let cached: CachedFile<DecodeOutcome> | undefined
     try {
       const s = await stat(filePath)
-      if (!s.isFile()) return undefined
+      if (!s.isFile()) {
+        if (!s.isDirectory() && !isCompanionLikeFileName(basename(filePath))) unread?.push(filePath)
+        return undefined
+      }
       seen?.set(basename(filePath), statSignature(basename(filePath), s))   // 在读内容之前取：签名不会比读到的内容新
       sig = { ino: s.ino, size: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs }
       cached = cache?.lookup(filePath, sig, loc)
       raw = cached?.raw ?? await readFile(filePath, 'utf8')
     } catch (err) {
       cache?.evict(filePath)
-      if (errnoCode(err) === 'ENOENT') return undefined   // readdir 之后被删：竞态
       if (isCompanionLikeFileName(basename(filePath))) return undefined
+      if (errnoCode(err) === 'ENOENT') {   // readdir 之后被删（竞态），或是指向不存在目标的链接
+        unread?.push(filePath)
+        return undefined
+      }
       return { quarantined: { path: filePath, error: maskDiagnostic(err instanceof Error ? err.message : String(err)) } }
     }
     if (!this.passesPrefilter(raw, filePath, prefilter)) {
@@ -466,9 +473,10 @@ export class FileTable implements MemoryTable {
    */
   private async readDirs(
     dirs: readonly ScopeDir[], opts: ScopeReadOptions, topLevel?: Map<string, string>,
-  ): Promise<{ slots: Slot[]; listedCount: number; quarantined: QuarantineEntry[]; directoryNotes: DirectoryNote[] }> {
+  ): Promise<{ slots: Slot[]; listedCount: number; listedUnread: string[]; quarantined: QuarantineEntry[]; directoryNotes: DirectoryNote[] }> {
     const slots: Slot[] = []
     let listedCount = 0
+    const listedUnread: string[] = []
     const quarantined: QuarantineEntry[] = []
     const directoryNotes: DirectoryNote[] = []
     const prefilter: Prefilter = {
@@ -486,7 +494,7 @@ export class FileTable implements MemoryTable {
         this.parseCache.retain(level, new Set(names))
         const results = await Promise.all(names.map(name =>
           this.readMemoryFile(join(level, name), dir, loc, isCompanionLikeFileName(name) ? NO_PREFILTER : prefilter, statsRows,
-            level === dir ? topLevel : undefined, true)))
+            level === dir ? topLevel : undefined, true, listedUnread)))
         // 只数顶层，预筛、types 之前；伴生文件形态的名字解析成记忆才数（非原生卷上每个文件都配一个伴生文件）
         if (level === dir) listedCount += names.filter((n, i) => !isCompanionLikeFileName(n) || isSlot(results[i])).length
         for (const r of results) {
@@ -498,7 +506,7 @@ export class FileTable implements MemoryTable {
         }
       }
     }
-    return { slots, listedCount, quarantined, directoryNotes }
+    return { slots, listedCount, listedUnread, quarantined, directoryNotes }
   }
 
   /** 把调用方给的目录解析成带 FileLocation 的列表；缺标记 / 不可读的目录产 note、不读文件。 */
@@ -520,6 +528,7 @@ export class FileTable implements MemoryTable {
     return {
       records: read.slots.map(({ record, filePath, dir }) => ({ record, filePath, dir })),   // 原文与 mtime 不出内部
       listedCount: read.listedCount,
+      ...(read.listedUnread.length > 0 ? { listedUnread: read.listedUnread } : {}),
       quarantined: read.quarantined,
       directoryNotes: [...directoryNotes, ...read.directoryNotes],
     }
