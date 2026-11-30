@@ -5,14 +5,14 @@ import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel } from '../contract-codes.ts'
 import {
-  PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, kindOf, snapshotIdFor, verdictLoser, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
-  type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
+  PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
+  type Finding, type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
 } from './schema.ts'
 import { isUndoExpired } from './undo-rules.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { copyKey, type ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
-import { ledgerLabel, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 
 /** 去重 key：memoryIds 排序拼接 + baselineRef（垂直冲突与横向冲突互不干扰）。 */
 export function dedupKey(memoryIds: string[], baselineRef?: string): string {
@@ -73,6 +73,11 @@ export function isBaselineCurrent(basis: SuggestionBasis, baseline: readonly str
   return basis.baseline !== undefined && baseline !== null && basis.baseline.fingerprint === baselineFingerprint(baseline)
 }
 
+/** 依据里的指令文件一半和此刻现算的（verticalSideFor）对得上；依据里没有、此刻取不到的一律算对不上。 */
+export function isSideCurrent(basis: SuggestionBasis, side: BaselineBasis | undefined): boolean {
+  return basis.baseline !== undefined && side !== undefined && basis.baseline.fingerprint === side.fingerprint
+}
+
 /** 依据版本和此刻对得上：条目的冲突指纹一致，每条记忆（按 memoryIds 顺序）都在，完整内容指纹和作用域都一致。 */
 export function isBasisCurrent(entry: Pick<PendingDecision, 'fingerprint' | 'memoryIds'>, basis: SuggestionBasis, records: ReadonlyArray<MemoryRecord | undefined>): boolean {
   if (entry.fingerprint !== basis.conflictFingerprint) return false
@@ -94,7 +99,7 @@ function receiptsOf(writes: readonly PlanWrite[]): BatchReceipt[] {
 /** 「留在本项目」顺带写的放错层忽略（见 schema settled.misplacedIgnore）。 */
 export type MisplacedIgnore = NonNullable<NonNullable<PendingDecision['settled']>['misplacedIgnore']>
 
-type KindKeyed ={ kind?: PendingKind; memoryIds: string[]; baselineRef?: string; workspaces?: string[] }
+type KindKeyed ={ kind?: PendingKind; memoryIds: string[]; baselineRef?: string; workspaces?: string[]; baselineTarget?: BaselineTarget }
 
 /** 同一组记忆、同一类冲突（横向 / 垂直）的键，不看 baselineRef 措辞（LLM 自由填写，每次扫描都可能不同）。 */
 export function pairKey(entry: { memoryIds: string[]; baselineRef?: string }): string {
@@ -121,8 +126,13 @@ export function isVisibleTo(range: Scope): (r: Pick<MemoryRecord, 'scope' | 'wor
  * 发现的成员副本，按 memoryIds 顺序给出账本标签（和 entryCopies 的 label 同一口径）。账本上的发现只记了 id，
  * 每个成员取这一轮预读 byId 里的那一份：项目那一轮的输入就是它看得见的这些副本，发现说的正是它们。
  * 任一成员在 byId 里没有、或那一份对 scope 看不见（全库预读每个 id 只留一份，可能是别的项目的），身份不明，为 undefined。
+ * 带规则目标的发现另按 ruleFindingCopy 认。
  */
-export function findingCopies(f: { memoryIds: readonly string[] }, scope: Scope, byId: ReadonlyMap<string, MemoryRecord>): string[] | undefined {
+export function findingCopies(f: { memoryIds: readonly string[]; baselineTarget?: BaselineTarget; memoryScope?: string }, scope: Scope, byId: ReadonlyMap<string, MemoryRecord>): string[] | undefined {
+  if (f.baselineTarget !== undefined) {
+    const label = ruleFindingCopy(f, scope, byId)
+    return label === undefined ? undefined : [label]
+  }
   const isVisible = isVisibleTo(scope)
   const labels: string[] = []
   for (const id of f.memoryIds) {
@@ -134,16 +144,43 @@ export function findingCopies(f: { memoryIds: readonly string[] }, scope: Scope,
 }
 
 /**
+ * 带规则目标的发现说的那份记忆副本：发现声明的作用域（memoryScope）是还原得出的标签、对本轮范围看得见，并且预读 byId 里这个 id 的那一份
+ * 正记在这个作用域，三条都成立才是它；否则身份不明（undefined），不挂账、不让任何条目开着，也不当清账的证据。
+ */
+export function ruleFindingCopy(f: { memoryIds: readonly string[]; memoryScope?: string }, scope: Scope, byId: ReadonlyMap<string, MemoryRecord>): string | undefined {
+  const label = f.memoryScope
+  const r = byId.get(f.memoryIds[0]!)
+  if (label === undefined || !isScopeLabel(label) || !isScopeVisibleTo(scope, scopeOfLedger(label))) return undefined
+  return r !== undefined && scopeKeyOf(r) === label ? label : undefined
+}
+
+/**
+ * 对规则条的一格配对的身份：冲突族（冲突、例外、对规则条的两种共用）加单成员条目的成员键（副本 + `#rule:` 目标）。
+ * 体检这一轮跳过的配对（skippedPairs）按它记，清账按它查；条目和发现两边都按它算，发现一侧的副本由调用方给。
+ */
+export function verticalPairKey(entry: { kind?: PendingKind; memoryIds: string[]; workspaces: string[]; baselineTarget: BaselineTarget }): string {
+  return `${pairNamespace(entry)}:${memberKey(entry)!}`
+}
+
+/**
+ * 对规则条的一格归哪个范围（账本标签）：记忆的作用域和规则层有一个是项目就归那个项目，都是全局归全局（两个都是项目时是同一个，见 schema.ts isRuleCell）。
+ * 归哪一轮清账、待处理项归哪一页、健康分和待决数记在哪个范围都按它。
+ */
+export function verticalOwner(memoryScope: string, layer: string): string {
+  return memoryScope !== GLOBAL_SCOPE_KEY ? memoryScope : layer
+}
+
+/**
  * 发现还没被裁决掉：冲突、漏记的变化、例外要有同种类、指同一组副本（成员键，见 memberKey）的未决条目；其余类型都算开着。
  * 只有认得出成员副本的条目（entryCopies 为 copies）参与；发现的副本由 findingCopies 在 scope 下从 byId 取，身份不明的算不开着，
  * 不退回按 id 去配别的项目的条目。缺作用域、作用域坏了的条目照旧在待处理里，只是不让任何发现开着。
  * 「重要、等你定」（important-pending）让它 dreamsHold.fromKind 那种发现保持开着；没有 dreamsHold 的不让任何发现开着。
  */
 export function isConflictOpen(
-  pending: readonly { kind?: PendingKind; memoryIds: string[]; baselineRef?: string; workspaces?: string[]; dreamsHold?: { fromKind: TierFindingKind } }[],
+  pending: readonly { kind?: PendingKind; memoryIds: string[]; baselineRef?: string; workspaces?: string[]; baselineTarget?: BaselineTarget; dreamsHold?: { fromKind: TierFindingKind } }[],
   scope: Scope,
   byId: ReadonlyMap<string, MemoryRecord>,
-): (f: { type: string; memoryIds: string[]; baselineRef?: string }) => boolean {
+): (f: Pick<Finding, 'type' | 'memoryIds' | 'baselineRef' | 'baselineTarget' | 'memoryScope'>) => boolean {
   const keys = new Set(pending.flatMap(e => {
     const kind = kindOf(e) === 'important-pending' ? e.dreamsHold?.fromKind : kindOf(e)
     const key = kind === undefined ? undefined : memberKey({ ...e, kind })
@@ -151,9 +188,13 @@ export function isConflictOpen(
   }))
   return f => {
     if (!(PAIR_FINDING_KINDS as readonly string[]).includes(f.type)) return true
+    const kind = ledgerKindOf(f) as PendingKind
     const workspaces = findingCopies(f, scope, byId)
-    const key = workspaces === undefined ? undefined : memberKey({ kind: f.type as PendingKind, memoryIds: f.memoryIds, workspaces, ...(f.baselineRef !== undefined ? { baselineRef: f.baselineRef } : {}) })
-    return key !== undefined && keys.has(`${f.type}:${key}`)
+    const key = workspaces === undefined ? undefined : memberKey({
+      kind, memoryIds: f.memoryIds, workspaces,
+      ...(f.baselineRef !== undefined ? { baselineRef: f.baselineRef } : {}), ...(f.baselineTarget !== undefined ? { baselineTarget: f.baselineTarget } : {}),
+    })
+    return key !== undefined && keys.has(`${kind}:${key}`)
   }
 }
 
@@ -166,13 +207,7 @@ export type EntryMember = { label: string; scope: Scope; memoryId: string }
  */
 export type EntryCopies = { kind: 'copies'; members: EntryMember[] } | { kind: 'missing' } | { kind: 'damaged' }
 
-/** 成员读不到时记下的标签（见 workspace-gate.ts workspaceLabel、op-steps.ts）：还原不出作用域。 */
-const UNRESOLVABLE_LABELS: ReadonlySet<string> = new Set(['', '(未知)', '(未知项目)'])
-
-/** 账本标签还原得出作用域：不是成员读不到时记下的那几种。 */
-export function isScopeLabel(label: string): boolean {
-  return !UNRESOLVABLE_LABELS.has(label)
-}
+export { isScopeLabel }
 
 /** 条目（或挂账的输入）身份：配对、匹配、去重、清账、裁决定位都按它认成员。 */
 export function entryCopies(entry: { memoryIds: readonly string[]; workspaces?: readonly string[] }): EntryCopies {
@@ -183,11 +218,14 @@ export function entryCopies(entry: { memoryIds: readonly string[]; workspaces?: 
 }
 
 /**
- * 成员部分的键：依据已变按成员顺序（决定在前、前提在后，方向相反是另一条），其余种类排序；垂直冲突再加 `#baseline`。
+ * 成员部分的键：依据已变按成员顺序（决定在前、前提在后，方向相反是另一条），其余种类排序；对规则条的条目再加 `#rule:` 和
+ * [层, 文件, 规则]，旧形状的垂直冲突加 `#baseline`。两种后缀永远对不上：新旧条目互不合并、互不排除。
  * 旧条目不迁移，依据已变按它记下的顺序解释。
  */
 function membersKey(entry: KindKeyed, parts: readonly string[]): string {
-  return JSON.stringify(kindOf(entry) === 'premise-changed' ? parts : [...parts].sort()) + (entry.baselineRef !== undefined ? '#baseline' : '')
+  const t = entry.baselineTarget
+  const suffix = t !== undefined ? `#rule:${JSON.stringify([t.layer, t.file, t.ruleId])}` : entry.baselineRef !== undefined ? '#baseline' : ''
+  return JSON.stringify(kindOf(entry) === 'premise-changed' ? parts : [...parts].sort()) + suffix
 }
 
 /** 条目的成员键：各成员的副本键（同成员指纹用的 copyKey）。只有 copies 有。 */
@@ -314,6 +352,8 @@ async function holdsNow(entry: KindKeyed, read: ReadMemory): Promise<boolean> {
 
 type UpsertInput = {
   kind?: PendingKind; memoryIds: string[]; baselineRef?: string; summary: string; workspaces?: string[]; fingerprint?: string
+  /** 对规则条的条目：对着的那一条规则（见 schema.ts baselineTargetSchema），身份的一部分；再报时换成这次的（文件的绝对路径可能变了）。 */
+  baselineTarget?: BaselineTarget
   /** 冲突：各成员此刻的扫描指纹（见 schema.ts PendingDecision.memberScanFingerprints）。 */
   memberScanFingerprints?: Record<string, string>
   /** 体检给的方案（见 schema.ts PendingDecision.plan）：再报时换成这次的，这次没给就去掉。 */
@@ -361,6 +401,7 @@ function mergeReport(existing: PendingDecision, input: UpsertInput): PendingDeci
     ...(input.plan !== undefined ? { plan: input.plan } : {}),
     ...(input.sourceCheck !== undefined ? { sourceCheck: input.sourceCheck } : {}),
     ...(input.baselineRef !== undefined ? { baselineRef: input.baselineRef } : {}),
+    ...(input.baselineTarget !== undefined ? { baselineTarget: input.baselineTarget } : {}),
     ...(workspaces !== undefined ? { workspaces } : {}),
     ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
     ...(input.memberScanFingerprints !== undefined ? { memberScanFingerprints: input.memberScanFingerprints } : {}),
@@ -389,7 +430,11 @@ function isSettledSame(existing: PendingDecision, input: UpsertInput): boolean {
  * 同一对（samePair）在账本里只有一条未决条目，跨进程也成立：挂账按冲突身份认领（见 upsert）。
  */
 /** 账本用的表：带排他认领，清理用条件删除。 */
-export type PendingTable = ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> & Partial<CheckedListKvTable<PendingDecision>>
+export type PendingTable = ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> & Partial<Pick<CasKvTable<PendingDecision>, 'revision'>>
+  & Partial<CheckedListKvTable<PendingDecision>>
+
+/** 清账候选：列出时的整条条目和它的修订号（读修订号、读条目、再读修订号，两次相等才成立）。 */
+export type RuleEntrySnapshot = { entry: PendingDecision & { baselineTarget: BaselineTarget; workspaces: string[] }; revision: string }
 
 /** 不跨进程的表（内存表）用：认领段不另拿锁。 */
 const NO_ROOT_LOCK: RootLock = { run: fn => fn() }
@@ -511,6 +556,7 @@ export class PendingDecisionsStore {
       memoryIds: input.memoryIds,
       ...(input.via !== undefined ? { via: input.via } : {}),
       ...(input.baselineRef !== undefined ? { baselineRef: input.baselineRef } : {}),
+      ...(input.baselineTarget !== undefined ? { baselineTarget: input.baselineTarget } : {}),
       summary: input.summary,
       ...(input.plan !== undefined ? { plan: input.plan } : {}),
       ...(input.sourceCheck !== undefined ? { sourceCheck: input.sourceCheck } : {}),
@@ -761,7 +807,7 @@ export class PendingDecisionsStore {
     const isSameBaseline = (b: SuggestionBasis) => basis.baseline === undefined || b.baseline?.fingerprint === basis.baseline.fingerprint
     const claimed = await this.withClaim(id, async () => {
       const entry = await this.table.get(id)
-      if (entry === undefined || entry.settled !== undefined || kindOf(entry) !== 'conflict') return 'gone' as const
+      if (entry === undefined || entry.settled !== undefined || !isConflictKind(kindOf(entry))) return 'gone' as const
       const sameMembers = (current: PendingDecision) => opts.members === undefined || (current.workspaces?.length === opts.members.length && current.workspaces.every((w, i) => w === opts.members![i]) && isDeepStrictEqual(current.memoryIds, entry.memoryIds))
       if (!sameMembers(entry)) return 'stale' as const
       const readMembers = () => Promise.all(entry.memoryIds.map((memoryId, i) => opts.readMember === undefined ? read(memoryId) : opts.readMember(memoryId, entry.workspaces![i]!)))
@@ -1239,22 +1285,42 @@ export class PendingDecisionsStore {
     return true
   }
 
+  /** 条目此刻的修订号（表的 revision）；表没有这个能力、条目不在时为 undefined。 */
+  revision(id: string): Promise<string | undefined> {
+    return this.table.revision?.(id) ?? Promise.resolve(undefined)
+  }
+
   /**
-   * 覆盖全局的体检提交时清全局记忆的遗留垂直条目：未决、记忆是全局记忆、条目指纹和按全局层指令文件（globalBaseline，没有为 null）
-   * 重算的对不上——升级前按某个项目的指令文件扫出的，或之后全局记忆、全局指令文件改过而这一轮没再报出的。这一轮全局再报的已换成全局层的指纹，留着。
-   * 实际范围：比对的只是按全局层重算的指纹；全局层取不到、全局的内容检查没做完、只查单个项目时调用方不调它，已结清的不动。
-   * read 给体检读到的那一版记忆（和挂账算指纹同一份）；读不到、已不是全局记忆的不动。已结清的不动。逐条认领、重读再删，正被认领的这次不动。
+   * 对规则条的未决条目里 isMine 认的那些，作清账候选：每条按「读修订号、读条目、再读修订号」取，两次都读得到且相等、条目仍未决才成立。
+   * 表没有修订号能力时一条都不给（拿不到「期间没被改过」的证据就不清）。
    */
-  async dropStaleGlobalVertical(globalBaseline: readonly string[] | null, read: (id: string) => MemoryRecord | undefined): Promise<void> {
-    for (const entry of await this.list()) {
-      if (entry.baselineRef === undefined || entry.memoryIds.length !== 1 || entry.fingerprint === undefined) continue
-      const memory = read(entry.memoryIds[0]!)
-      if (memory?.scope !== 'global' || conflictFingerprint([memory], globalBaseline ?? []) === entry.fingerprint) continue
-      await this.withClaim(entry.id, async () => {
-        const current = await this.table.get(entry.id)
-        if (current !== undefined && current.settled === undefined && current.fingerprint === entry.fingerprint) await this.table.delete(entry.id)
-      })
+  async ruleEntrySnapshots(isMine: (entry: RuleEntrySnapshot['entry']) => boolean): Promise<RuleEntrySnapshot[]> {
+    const out: RuleEntrySnapshot[] = []
+    for (const [id, seen] of await this.table.list()) {
+      if (seen.settled !== undefined || (seen.kind !== 'rule-conflict' && seen.kind !== 'rule-exception')) continue
+      const before = await this.revision(id)
+      const entry = await this.table.get(id)
+      const after = await this.revision(id)
+      if (before === undefined || before !== after || entry === undefined || entry.settled !== undefined) continue
+      const ruleEntry = entry as RuleEntrySnapshot['entry']
+      if (isMine(ruleEntry)) out.push({ entry: ruleEntry, revision: before })
     }
+    return out
+  }
+
+  /**
+   * 清掉一条对规则条的条目：先认领这一对（和挂账互斥）、再认领条目，进写锁后核对修订号和整条内容都和快照一样，再由 confirm 现读核实删除证据，
+   * 最后调 checkpoint（叫停就抛错：这一条和后面的都不删，已删的不回滚）才删。认领撞上、条目变过（含内容相同的重新落盘）、证据不成立都留着。删了返回 true。
+   */
+  async dropRuleEntry(snap: RuleEntrySnapshot, confirm: (entry: RuleEntrySnapshot['entry']) => Promise<boolean>, checkpoint: () => void): Promise<boolean> {
+    const { entry } = snap
+    const claimed = await this.withPairClaim(entry, () => this.withClaim(entry.id, async () => {
+      if (await this.revision(entry.id) !== snap.revision || !isDeepStrictEqual(await this.table.get(entry.id), entry)) return false
+      if (!(await confirm(entry))) return false
+      checkpoint()
+      return this.table.delete(entry.id)
+    }))
+    return claimed.isClaimed && claimed.value.isClaimed && claimed.value.value
   }
 
   /**

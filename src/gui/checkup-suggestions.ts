@@ -1,13 +1,13 @@
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { hasCriticalSecret } from '../secrets.ts'
-import { sameScope, scopeAt, type Scope } from '../scope.ts'
+import { sameScope, scopeAt, scopeKey, type Scope } from '../scope.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { isModelUnavailableCode } from '../governance/host-llm.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { baselineBasisOf, entryCopies, isBaselineCurrent, isBasisCurrent, suggestionBasis, type BaselineBasis, type PendingDecisionsStore } from '../governance/decisions.ts'
-import { baselineFor, cacheInstructions, type ReadInstructions } from '../governance/instructions.ts'
-import { genId, kindOf, type PendingDecision } from '../governance/schema.ts'
+import { entryCopies, isBasisCurrent, isSideCurrent, suggestionBasis, verticalOwner, type BaselineBasis, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { cacheInstructions, verticalSideFor, type ReadInstructions } from '../governance/instructions.ts'
+import { genId, isConflictKind, kindOf, type PendingDecision, type SuggestionBasis } from '../governance/schema.ts'
 import { SCOPE_KEYS, checkupKey, type GlobalViewName } from './contract.ts'
 import type { CheckupRunOutcome } from './checkup-run.ts'
 import { generateSuggestion, generateVerticalSuggestion } from './model-suggestion.ts'
@@ -60,7 +60,7 @@ export interface CheckupSuggestionsInput {
  */
 type Needing =
   | { shape: 'horizontal'; records: [MemoryRecord, MemoryRecord] }
-  | { shape: 'vertical'; records: [MemoryRecord]; baseline: readonly string[] | null; side: BaselineBasis | undefined }
+  | { shape: 'vertical'; records: [MemoryRecord]; baseline: readonly string[] | undefined; side: BaselineBasis | undefined }
 
 /**
  * 体检之后的后续段：给这次体检范围内还没有建议的冲突逐条生成处理建议，写到账本条目上。
@@ -179,7 +179,7 @@ export class CheckupSuggestions {
           const sources = await untilAborted(readSuggestionSources({ workspaces: entry.workspaces, records: need.records }, deps.getReadEvent?.() ?? null), signal)
           if (sources === undefined) break
           const generated = need.shape === 'vertical'
-            ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: need.records[0], baseline: need.baseline!, source: sources[0] }, llm)
+            ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: need.records[0], baseline: need.baseline!, isRuleText: entry.baselineTarget !== undefined, source: sources[0] }, llm)
             : await generateSuggestion({ summary: entry.summary, records: need.records, sources: [sources[0], sources[1]] }, llm)
           if (isAborted()) break
           if (!generated.ok && generated.cause.kind === 'model-error' && isModelUnavailableCode(generated.cause.hostCode)) {
@@ -217,7 +217,7 @@ export class CheckupSuggestions {
   private async needing(
     entry: PendingDecision, input: CheckupSuggestionsInput, read: (id: string, index: number) => Promise<MemoryRecord | undefined>, instructions: ReadInstructions,
   ): Promise<Needing | undefined> {
-    if (kindOf(entry) !== 'conflict') return undefined
+    if (!isConflictKind(kindOf(entry))) return undefined
     const isVertical = entry.baselineRef !== undefined && entry.memoryIds.length === 1
     if (!isVertical && (entry.baselineRef !== undefined || entry.memoryIds.length !== 2)) return undefined
     const { suggestionAttempts: attempts } = entry
@@ -225,15 +225,19 @@ export class CheckupSuggestions {
     const records = await Promise.all(entry.memoryIds.map(read))
     if (!records.every(r => r?.status === 'active')) return undefined
     const live = records as MemoryRecord[]
-    if (!live.every(r => isInRange(r, input.target)) || live.some(r => hasCriticalSecret(r))) return undefined
-    const baseline = isVertical ? await baselineFor(instructions, live[0]!) : null
-    const side = isVertical ? baselineBasisOf(live[0]!, baseline, entry.fingerprint) : undefined
+    // 对规则条的条目按它那一格的归属认范围：项目体检只管归这个项目的（含全局记忆对本项目指令文件的），全部体检都管
+    const isInTarget = entry.baselineTarget !== undefined
+      ? input.target.kind === 'all' || verticalOwner(entry.workspaces![0]!, entry.baselineTarget.layer) === scopeKey(input.target)
+      : live.every(r => isInRange(r, input.target))
+    if (!isInTarget || live.some(r => hasCriticalSecret(r))) return undefined
+    const vertical = isVertical ? await verticalSideFor(instructions, entry, live[0]!) : undefined
+    const side = vertical?.side
     /** 依据里的基线和这次的一致（横向、缺基线时不比）。 */
-    const isSameSide = (basis: Parameters<typeof isBaselineCurrent>[0]) => side === undefined || isBaselineCurrent(basis, baseline)
+    const isSameSide = (basis: SuggestionBasis) => side === undefined || isSideCurrent(basis, side)
     if (entry.suggestion !== undefined && isBasisCurrent(entry, entry.suggestion.basis, live) && isSameSide(entry.suggestion.basis)) return undefined
     const failure = entry.suggestionFailure
     if (failure?.cause.kind === 'undecided' && isBasisCurrent(entry, failure.basis, live) && isSameSide(failure.basis)) return undefined
-    return isVertical ? { shape: 'vertical', records: [live[0]!], baseline, side } : { shape: 'horizontal', records: live as [MemoryRecord, MemoryRecord] }
+    return isVertical ? { shape: 'vertical', records: [live[0]!], baseline: vertical?.texts, side } : { shape: 'horizontal', records: live as [MemoryRecord, MemoryRecord] }
   }
 }
 

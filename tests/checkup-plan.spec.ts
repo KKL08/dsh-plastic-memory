@@ -51,7 +51,8 @@ describe('键与上下文', () => {
       instructionState({ kind: 'none' }),
       instructionState({ kind: 'unavailable', reason: 'x' }),
       instructionState({ ...instructionFixture('规则'), isTruncated: false }),
-      instructionState({ ...instructionFixture('规则'), isTruncated: true }),
+      // 规则条没全部发出（单条超过上限）
+      instructionState(instructionFixture('x'.repeat(65536))),
     ]
     const contexts = [
       ctx,
@@ -83,7 +84,7 @@ describe('键与上下文', () => {
     // 检查项目时多出的那一段也在护栏里
     const projectPrompt = buildSemanticPrompt([sample], instructionPromptFixture(['基线']), '/work/sample')
     const digest = createHash('sha1').update(`${prompt.system}\n${prompt.user}\n${projectPrompt.user}`).digest('hex')
-    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 5, digest: '5e337d46a293ad07e42911f625bac41d47bce18b' })
+    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 6, digest: '5e337d46a293ad07e42911f625bac41d47bce18b' })
   })
 
   it('宿主接线的模型调用透出提供方、模型和推理强度；借会话的模型没有推理强度', () => {

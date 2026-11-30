@@ -30,7 +30,8 @@ import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { SessionLog } from '../src/session-log.ts'
 import { scopeCacheKey, type Scope } from '../src/scope.ts'
 import { bigRecord, stubModel, type StubModel } from './helpers/checkup-env.ts'
-import { noInstructions } from './helpers/instructions.ts'
+import { instructionsOf, noInstructions } from './helpers/instructions.ts'
+import type { ReadInstructions } from '../src/governance/instructions.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
@@ -64,6 +65,8 @@ let warnings: unknown[]
 let runSeq: number
 let tier: string
 let tokenCap: unknown
+/** 体检读到的指令文件；缺省没有。 */
+let instructions: ReadInstructions
 /** 体检用的模型（体检选的那个）：照提示词里的 id 报矛盾。 */
 let checkupModel: StubModel
 /** 体检这一步取模型的结果；缺省给 checkupModel。 */
@@ -107,6 +110,7 @@ beforeEach(async () => {
   runSeq = 0
   tier = 'gatekeep'
   tokenCap = undefined
+  instructions = noInstructions
   checkupModel = stubModel({ findings: [{ type: 'conflict', ids: ['mem_old', 'mem_new'] }] })
   resolveCheckupLlm = async () => ({ llm: checkupModel, isSelected: true, fellBack: false })
   tierCalls = 0
@@ -140,7 +144,7 @@ async function npmPair(type = 'knowledge') {
 const get = async (id: string) => (await store.get(id, GLOBAL))!
 
 const scanDeps = (): Omit<ScanCoreDeps, 'checkups'> => ({
-  store, decisions, cache: sidecar.scanCache, checkupCache: resultsDb, instructions: noInstructions,
+  store, decisions, cache: sidecar.scanCache, checkupCache: resultsDb, instructions,
   registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenCap: () => tokenCap,
   log: { info() {}, warn: (_message: string, detail?: unknown) => { warnings.push(detail) }, error() {} }, now: () => clock,
 })
@@ -419,4 +423,20 @@ it('体检与梦境轮换模型时发现保留且覆盖按实际结果判断', a
     expect((await dreams.read()).records.get('global')?.checkup).toMatchObject({ closing: 'complete', coverage: { never: 0, changed: 0, awaiting: 0 } })
     clock++
   }
+})
+
+describe('对指令文件规则条的矛盾', () => {
+  it('体检这一步挂出对规则条的矛盾；处理矛盾那一步跳过它，不调模型、不改', async () => {
+    await dreams.setEnabled('all', true)
+    instructions = instructionsOf({ global: '依赖一律用 npm' })
+    await memory('mem_new', { text: '从今天起改用 pnpm', at: NEW_AT })
+    checkupModel = stubModel({ findings: [{ type: 'conflict', ids: ['mem_new'], rule: 'R1' }] })
+    const r = await run()
+    expect(stepStates(r)).toEqual({ checkup: 'done', 'resolve-findings': 'done' })
+    const [entry] = await decisions.list()
+    expect(entry).toMatchObject({ kind: 'rule-conflict', memoryIds: ['mem_new'], workspaces: ['global'], baselineTarget: { layer: 'global' } })
+    expect(entry!.dreamsReview).toBeUndefined()
+    expect(tierCalls).toBe(0)
+    expect((await get('mem_new')).status).toBe('active')
+  })
 })

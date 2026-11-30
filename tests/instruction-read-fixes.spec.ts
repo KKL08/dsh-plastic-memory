@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { baselineFor, createInstructionReader, instructionPrompt, isCurrentRendered, type ReadInstructions } from '../src/governance/instructions.ts'
+import { baselineFor, createInstructionReader, instructionPrompt, type ReadInstructions } from '../src/governance/instructions.ts'
 import { isFullyCovered } from '../src/gui/contract.ts'
 import { checkupEnv, stubModel, type CheckupEnv } from './helpers/checkup-env.ts'
 import { record } from './helpers/record.ts'
@@ -42,7 +42,7 @@ it.each([['CRLF', '# 规则\r\n用 npm\r\n'], ['BOM', '\uFEFF# 规则\n用 npm\n
   expect(result.notes.map(n => n.code)).not.toContain('baseline-truncated')
 })
 
-it('宿主真实渲染保留CRLF和BOM时也能核对现读内容', async () => {
+it('宿主真实渲染保留CRLF和BOM时，整份文本原样留给旧条目，规则条按现读内容切且不带CRLF和BOM', async () => {
   await writeFile(join(project, 'AGENTS.md'), '# 标题\r\n规则甲\r\n')
   await writeFile(join(project, 'CLAUDE.md'), '\uFEFF规则乙\n')
   const host = await loadHost()
@@ -52,7 +52,9 @@ it('宿主真实渲染保留CRLF和BOM时也能核对现读内容', async () => 
   const files = await createInstructionReader(loadHost)({ kind: 'workspace', workspacePath: project })
   if (files.kind !== 'found') throw new Error('应找到文件')
   expect(files.texts).toEqual([rendered!.text])
-  expect(files.files.map(source => isCurrentRendered(files, source))).toEqual([true, true])
+  expect(files.files.map(source => source.read)).toEqual(['ok', 'ok'])
+  const ruleTexts = files.files.flatMap(source => source.rules.map(r => r.text))
+  expect(ruleTexts).toEqual(['规则甲', '规则乙'])
 })
 
 it.each(['项目符号链接', '两个全局根'] as const)('%s去重后仍覆盖完整且没有读不全说明', async kind => {
@@ -87,7 +89,7 @@ it('读取器只准备一次规则段，之后读取不改文件发送状态', a
   expect(instructionPrompt(files)).toBe(prompt)
 })
 
-it('挂账复核只调宿主渲染，不重走插件的逐份读取', async () => {
+it('挂账复核不带缓存地把指令文件整读一遍，核对目标规则还在', async () => {
   await writeFile(join(home, 'AGENTS.md'), '用 npm')
   const host = await loadHost()
   let discoveries = 0; let renders = 0
@@ -99,7 +101,8 @@ it('挂账复核只调宿主渲染，不重走插件的逐份读取', async () =
   await env.store.put(record({ id: 'mem_rule', content: '用 pnpm' }))
   await env.scan({ target: { kind: 'scope', scope: { kind: 'global' } }, llm: stubModel({ findings: [{ type: 'conflict', ids: ['mem_rule'], rule: 'R1' }] }) })
   expect(await env.decisions.list()).toHaveLength(1)
-  expect(discoveries).toBe(1)
+  // 体检开头读一遍，挂账复核再读一遍；每次整读里宿主渲染各调一次
+  expect(discoveries).toBe(2)
   expect(renders).toBe(2)
 })
 

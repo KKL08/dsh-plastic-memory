@@ -1,4 +1,4 @@
-import { instructionFixture } from './helpers/instructions.ts'
+import { partialInstructionFixture } from './helpers/instructions.ts'
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -38,7 +38,7 @@ const OTHER = { kind: 'workspace' as const, workspacePath: OTHER_WS }
 const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
 const quietLog = { info() {}, warn() {}, error() {} }
 /** 超过长度上限、只留了前面一部分的指令文件。 */
-const TRUNCATED = { ...instructionFixture('只检查前面的部分'), isTruncated: true }
+const TRUNCATED = partialInstructionFixture('只检查前面的部分')
 const schemas = sidecarSchemas
 
 let root: string

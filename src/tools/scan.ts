@@ -7,11 +7,15 @@ import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-code
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
-import { candidateFingerprint, conflictFingerprint, isConflictOpen, isVisibleTo, premiseIdentity, type PendingDecisionsStore } from '../governance/decisions.ts'
-import { parseCopyKey, scanLineFingerprint } from '../governance/changeset.ts'
+import {
+  candidateFingerprint, conflictFingerprint, isConflictOpen, isVisibleTo, premiseIdentity, ruleFindingCopy, verticalOwner, verticalPairKey, type PendingDecisionsStore, type RuleEntrySnapshot,
+} from '../governance/decisions.ts'
+import { copyKey, parseCopyKey, scanLineFingerprint } from '../governance/changeset.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { CasKvTable } from '../kv-table.ts'
-import { FINDING_LEDGER_KINDS, LEDGER_ONLY_FINDING_TYPES, kindOf, type Finding, type FindingLedgerKind, type PendingDecision, type ScanCacheEntry } from '../governance/schema.ts'
+import {
+  FINDING_LEDGER_KINDS, LEDGER_ONLY_FINDING_TYPES, isRuleFindingFor, isScopeLabel, kindOf, ledgerKindOf, type BaselineTarget, type Finding, type FindingLedgerKind, type PendingDecision, type ScanCacheEntry,
+} from '../governance/schema.ts'
 import { runRuleScan, buildMalformedFindings } from '../governance/rule-scan.ts'
 import {
   buildSemanticPrompt, idsToNames, isAbort, isSemanticAdmitted, planSemanticBatches, scanBatch, SEMANTIC_PROMPT_VERSION,
@@ -19,23 +23,25 @@ import {
 } from '../governance/semantic-scan.ts'
 import {
   batchKey, batchMembers, carriedFindings, checkContext, closingRow, coverageOf, crossWsRows, findingsRows, instructionState, isBatchValid,
-  isCompletionRow, isHit, memberCopyKey, memberIdOf, memberScanFingerprints, planCheckup, publishedFindings, resolveTokenCap, roundOf, CROSS_WS_ROUND,
+  isCompletionRow, isHit, memberCopyKey, memberIdOf, memberScanFingerprints, planCheckup, publishedFindings, resolveTokenCap, roundOf, semanticKeyPrefix, CROSS_WS_ROUND,
   type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RunStop,
 } from '../governance/checkup-plan.ts'
 import type { CheckupCache } from '../storage/checkup-cache.ts'
 import { isModelUnavailableCode } from '../governance/host-llm.ts'
-import { cacheInstructions, instructionTexts, instructionPrompt, isHostRendered, isCurrentRendered, type InstructionFiles, type InstructionSource, type ReadInstructions } from '../governance/instructions.ts'
+import {
+  cacheInstructions, instructionPrompt, isFileClearable, isFileGone, isRuleReadComplete, isRuleVerifiable, sourceOf, type InstructionFiles, type ReadInstructions,
+} from '../governance/instructions.ts'
 import type { ContextHost, HostSession } from './host-session.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../gui/contract.ts'
 import { scoreScope, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes } from './scope-preread.ts'
-import type { DirectoryNote } from '../storage/table.ts'
+import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
 import { isWorkspaceGone } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
 import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, workspaceLabel } from './workspace-gate.ts'
-import { ledgerLabel, scopeCacheKey, scopeKey, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
 import { createFindingSourceCheck, type FindingSourceDeps } from './finding-sources.ts'
 import {
   findPremiseChanges, isReachableFrom, premiseChangeFingerprint, premiseCopies, premiseState, type CopyEvidence, type PremiseFixedReason,
@@ -217,7 +223,7 @@ export function renderScanResult(result: ScanToolResult): string {
     if (result.pendingDecisions.items.length > 0) {
       lines.push('待处理发现（用 memory_confirm resolve 裁决，需 decisionId）：')
       for (const item of result.pendingDecisions.items) {
-        lines.push(`- [${item.id}]（${({ conflict: '矛盾', 'missed-change': '漏记的变化', exception: '例外', 'premise-changed': '依据已变', 'cross-duplicate': '跨项目重复', 'important-pending': '重要、等你定' })[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
+        lines.push(`- [${item.id}]（${({ conflict: '矛盾', 'missed-change': '漏记的变化', exception: '例外', 'premise-changed': '依据已变', 'cross-duplicate': '跨项目重复', 'important-pending': '重要、等你定', 'rule-conflict': '和指令文件里的规则矛盾', 'rule-exception': '指令文件里规则的例外' })[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
       }
     }
     if (result.promoteCandidates.total > 0) {
@@ -254,7 +260,7 @@ export function renderScanResult(result: ScanToolResult): string {
   if (result.pendingDecisions.items.length > 0) {
     lines.push('待处理发现（用 memory_confirm resolve 裁决，需 decisionId）：')
     for (const item of result.pendingDecisions.items) {
-      lines.push(`- [${item.id}]（${({ conflict: '矛盾', 'missed-change': '漏记的变化', exception: '例外', 'premise-changed': '依据已变', 'cross-duplicate': '跨项目重复', 'important-pending': '重要、等你定' })[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
+      lines.push(`- [${item.id}]（${({ conflict: '矛盾', 'missed-change': '漏记的变化', exception: '例外', 'premise-changed': '依据已变', 'cross-duplicate': '跨项目重复', 'important-pending': '重要、等你定', 'rule-conflict': '和指令文件里的规则矛盾', 'rule-exception': '指令文件里规则的例外' })[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
     }
     lines.push('裁决前可用 memory_source 回查双方记忆的原始出处（当时谁说的、什么语境）；与 AGENTS.md 基线的垂直冲突请核对当前基线内容，不必回查旧会话。')
   }
@@ -293,9 +299,6 @@ interface SemanticRound {
   round: string
   isReadComplete: boolean
   files: InstructionFiles
-  blockedBaselineFiles: readonly InstructionSource[]
-  /** 这一轮对照的指令文件文本：项目是全局层加本项目，全局只有全局层；没有或取不到为 null。 */
-  baseline: readonly string[] | null
   total: number
   globalTotal?: number
   batches: RoundBatch[]
@@ -310,14 +313,14 @@ interface SemanticRound {
   isDbWriteFailed?: boolean
 }
 
-/** 一轮的提交状态：提交之后的步骤（清库、清遗留垂直条目、报已提交）只看它。 */
+/** 一轮的提交状态：提交之后的步骤（清库、清对规则条的条目、报已提交）只看它。 */
 interface RoundCommit {
   /** 挂账、写视图都没出错（提交点）。 */
   isCommitted: boolean
   /** 这次查成的批都写进了库。 */
   isDbWritten: boolean
   /**
-   * 视图没写成：别处开始得更晚的扫描已经发布了。这一轮读到的内容更旧，不据它清库、清遗留垂直条目。
+   * 视图没写成：别处开始得更晚的扫描已经发布了。这一轮读到的内容更旧，不据它清库、清对规则条的条目。
    * 体检记录里的状态不看它，写的时候在写锁里另行核对视图（governance/checkup-records.ts）。
    */
   isSuperseded: boolean
@@ -341,6 +344,8 @@ interface RoundLedger {
   created: number
   existing: number
   settled: number
+  /** 这一轮挂账时跳过的对规则条的配对（verticalPairKey）：复核不成立、认领撞上、身份不明的。这一轮不据任何证据清它们。 */
+  skippedPairs: Set<string>
 }
 
 /** 提示词里写明的检查对象：项目这一轮写它的路径，全局不写。 */
@@ -371,18 +376,18 @@ async function prepareRound(input: {
   const { scope } = input
   const round = roundOf(scope)
   const files = await input.instructions(scope)
-  const baseline = instructionTexts(files)
   const rulePrompt = instructionPrompt(files)
-  const sentFiles = new Set(rulePrompt?.targets.map(t => t.source))
-  const blockedBaselineFiles = files.kind === 'found' ? files.files.filter(source => sentFiles.has(source) && (!isHostRendered(files, source) || !isCurrentRendered(files, source))) : []
   const ctx = checkContext(SEMANTIC_PROMPT_VERSION, input.llm, instructionState(files))
   const read = input.resultsDb?.readRound(round)
-  const history = read === undefined ? undefined : findingsRows(read.rows)
+  // 只认这个提示词版本写下的行：别的版本的结论不命中、不沿用、不算查过；对规则条的发现在这一轮配不成一格的，整行按解析不了处理
+  const prefix = semanticKeyPrefix(SEMANTIC_PROMPT_VERSION)
+  const history = read === undefined ? undefined
+    : findingsRows(read.rows).filter(row => row.key.startsWith(prefix) && row.result.every(f => isRuleFindingFor(f, scope)))
   const recheckBefore = Math.max(read?.recheckBefore ?? 0, input.recheckAt ?? 0)
   const rows = new Map(history?.map(row => [row.key, row]))
   const batches = planSemanticBatches(orderForPrompt(input.records, input.registry)).map((records): RoundBatch => {
     const members = batchMembers(records)
-    const key = batchKey(ctx, members)
+    const key = prefix + batchKey(ctx, members)
     const prompt = buildSemanticPrompt(records, rulePrompt, projectOf(scope))
     const row = rows.get(key)
     return {
@@ -393,7 +398,7 @@ async function prepareRound(input: {
   })
   const globalTotal = scope.kind === 'workspace' ? input.records.filter(r => r.scope === 'global').length : undefined
   return {
-    scope, round, isReadComplete: input.isReadComplete, files, baseline, blockedBaselineFiles,
+    scope, round, isReadComplete: input.isReadComplete, files,
     total: input.records.length, ...(globalTotal !== undefined ? { globalTotal } : {}),
     batches, history, recheckBefore,
     current: new Map(input.records.map(r => [memberCopyKey(r), scanLineFingerprint(r)])),
@@ -440,12 +445,10 @@ function prepareCrossWs(
   }
 }
 
-/** 指令文件状态 → 覆盖里的写法。 */
-function baselineOf(files: InstructionFiles, hasBlockedFiles = false): CheckupCoverage['baseline'] {
+/** 指令文件状态 → 覆盖里的写法：有读不出的文件、或有文件的规则条没全部发出，就是没查全。 */
+function baselineOf(files: InstructionFiles): CheckupCoverage['baseline'] {
   if (files.kind !== 'found') return files.kind
-  const isIncomplete = hasBlockedFiles || files.isTruncated || files.files.some(f => f.read === 'unread' || f.send === 'partial')
-    || files.rendered.omitted.length > 0 || files.rendered.truncated.length > 0
-  return isIncomplete ? 'truncated' : 'read'
+  return isRuleReadComplete(files) ? 'read' : 'truncated'
 }
 
 /** 这一轮没有有效结果的批里的副本。 */
@@ -454,17 +457,19 @@ function unresolvedOf(round: SemanticRound): Set<string> {
 }
 
 /**
- * conflict → 待决账本（不自动裁决）。用户裁决过两边都留、双方内容（垂直含基线）都没变的，不挂账也不进返回的发现。
- * 返回挂账之后还留着的发现（挂账跳过的、裁决过的去掉）。
+ * conflict → 待决账本（不自动裁决）。用户裁决过两边都留、双方内容（对规则条的含规则号）都没变的，不挂账也不进返回的发现。
+ * 返回挂账之后还留着的发现（挂账跳过的、裁决过的去掉）。没有规则目标的纵向发现不挂账（这一版只按规则条挂纵向条目）。
+ * 带规则目标的：副本按 ruleFindingCopy 认，身份不明的不挂；锁内复核记忆副本的扫描指纹没变、现读这一轮的指令文件（不带缓存）目标规则仍核对得了，
+ * 才挂。没挂成的（身份不明、复核不成立、认领撞上）记进 skippedPairs。
  */
 async function recordConflicts(
   deps: Pick<ScanCoreDeps, 'store' | 'decisions'>,
   semantic: readonly Finding[],
   byId: ReadonlyMap<string, MemoryRecord>,
-  baseline: readonly string[] | null,
+  scope: Scope,
   now: number,
-  /** 现读这一轮的指令文件（不走这次扫描的缓存）：垂直冲突的入口复核拿它对照发现生成时的那份。 */
-  readBaseline: () => Promise<readonly string[] | null>,
+  /** 现读这一轮的指令文件（不走这次扫描的缓存）：对规则条的入口复核拿它核对目标规则还在。 */
+  readLayer: () => Promise<InstructionFiles>,
   /** 调用方叫停（见 ScanInput.shouldStop）：每条挂账之前查。 */
   shouldStop: () => boolean,
 ): Promise<RoundLedger> {
@@ -473,6 +478,8 @@ async function recordConflicts(
   let existing = 0
   let settled = 0
   const decisionItems: RoundLedger['decisionItems'] = []
+  const skippedPairs = new Set<string>()
+  const drop = (f: Finding) => findings.splice(findings.indexOf(f), 1)
   // 成员按预读到的那份副本（作用域加 id）现读：同 id 在别的作用域还有一份时，读到的不是发现说的那一条。作用域算不出按没找到
   const prereadScope = (id: string): Scope | undefined => {
     const preread = byId.get(id)
@@ -489,19 +496,36 @@ async function recordConflicts(
   }
   for (const f of semantic) {
     if (!(FINDING_LEDGER_KINDS as readonly string[]).includes(f.type)) continue
+    if (f.baselineRef !== undefined && f.baselineTarget === undefined) {
+      drop(f)
+      continue
+    }
+    const target = f.baselineTarget
+    const kind = ledgerKindOf(f) as FindingLedgerKind
+    const pairOf = (label: string) => verticalPairKey({ kind, memoryIds: f.memoryIds, workspaces: [label], baselineTarget: target! })
+    const label = target === undefined ? undefined : ruleFindingCopy(f, scope, byId)
+    if (target !== undefined && label === undefined) {
+      // 身份不明：预读里实际那一份和发现声明的那一份都可能是它说的，两把键都保护，这一轮都不清
+      const actual = byId.get(f.memoryIds[0]!)
+      if (actual !== undefined) skippedPairs.add(pairOf(workspaceLabel(actual)))
+      if (f.memoryScope !== undefined && isScopeLabel(f.memoryScope)) skippedPairs.add(pairOf(f.memoryScope))
+      drop(f)
+      continue
+    }
     // 语义层跑的这几十秒里用户可能已经裁决（败方软删、条目 settled 记了快照）：按预读数据挂账会把那条裁决
     // 当成「败方回来了」反撤。挂账前重读成员，任一方已不是 active 就跳过这条发现。
     const live = await Promise.all(f.memoryIds.map(readCopy))
     if (shouldStop()) throw stopped()
     if (live.some(r => r === undefined || r.status !== 'active')) {
-      findings.splice(findings.indexOf(f), 1)
+      if (label !== undefined) skippedPairs.add(pairOf(label))
+      drop(f)
       continue
     }
     const members = f.memoryIds.map(id => byId.get(id))
     const fingerprint = f.type === 'premise-changed'
       ? premiseChangeFingerprint(f.memoryIds[0]!, f.memoryIds[1]!, premiseDigest(members[1]!))
       : members.every(m => m !== undefined)
-      ? conflictFingerprint(members, f.baselineRef !== undefined ? baseline ?? [] : undefined)
+      ? conflictFingerprint(members, target !== undefined ? [target.ruleId] : undefined)
       : undefined
     const scanned = f.type !== 'premise-changed' && members.every(m => m !== undefined) ? memberScanFingerprints(members as MemoryRecord[]) : undefined
     // 入口复核（在这一对的认领和写锁里，和裁决互斥）：上面的预检和挂账之间、扫描开头到现在，用户可能改了记忆又做了裁决。
@@ -517,29 +541,31 @@ async function recordConflicts(
         if (shouldStop()) throw stopped()
         const current = await Promise.all(f.memoryIds.map(readCopy))
         if (!current.every(r => r?.status === 'active') || !isDeepStrictEqual(memberScanFingerprints(current as MemoryRecord[]), scanned)) return false
-        // 垂直冲突的另一方是指令文件：指令文件改过，旧发现的指纹同样对不上
-        return f.baselineRef === undefined || isDeepStrictEqual(await readBaseline(), baseline)
+        // 对规则条的另一方是指令文件里那条规则：它没了（改了字、文件读不了、层取不到），旧发现不再成立
+        return target === undefined || isRuleVerifiable(await readLayer(), target)
       }
     const r = await deps.decisions.upsert({
       memoryIds: f.memoryIds,
-      ...(f.type !== 'conflict' ? { kind: f.type as FindingLedgerKind } : {}),
+      ...(kind !== 'conflict' ? { kind } : {}),
       ...(f.type === 'missed-change' && f.current !== undefined ? { plan: { kind: 'as-versions' as const, current: f.current } } : {}),
       ...(f.sourceCheck !== undefined ? { sourceCheck: f.sourceCheck } : {}),
       ...(f.baselineRef !== undefined ? { baselineRef: f.baselineRef } : {}),
+      ...(target !== undefined ? { baselineTarget: target } : {}),
       summary: f.summary,
-      workspaces: f.memoryIds.map(id => workspaceLabel(byId.get(id))),
+      workspaces: label !== undefined ? [label] : f.memoryIds.map(id => workspaceLabel(byId.get(id))),
       ...(fingerprint !== undefined ? { fingerprint } : {}),
       ...(scanned !== undefined ? { memberScanFingerprints: scanned } : {}),
       recheck,
     }, now, readCopy)
     // 条目正被裁决、或刚被裁决（败方已删）：不挂账也不进返回的发现
     if (r.isSkipped) {
-      findings.splice(findings.indexOf(f), 1)
+      if (label !== undefined) skippedPairs.add(pairOf(label))
+      drop(f)
       continue
     }
     if (r.settled) {
       settled++
-      findings.splice(findings.indexOf(f), 1)
+      drop(f)
       continue
     }
     if (r.created) created++
@@ -549,17 +575,125 @@ async function recordConflicts(
       summary: r.entry.summary, isNew: r.created,
     })
   }
-  return { findings, decisionItems, created, existing, settled }
+  return { findings, decisionItems, created, existing, settled, skippedPairs }
+}
+
+/** 项目轮丢掉的纵向发现：全局记忆对全局层的（归全局轮查），和全局记忆的纵向冗余（对哪一层都丢）。 */
+function isGlobalVertical(f: Finding): boolean {
+  return f.baselineTarget !== undefined && f.memoryScope === GLOBAL_SCOPE_KEY && (f.type === 'redundancy' || f.baselineTarget.layer === GLOBAL_SCOPE_KEY)
+}
+
+/**
+ * 一轮的清账：这一轮自己格子（verticalOwner 等于这一轮的范围）里未决的对规则条条目，条目记的那份记忆副本在这一轮的输入里、配对不在 skippedPairs 里，
+ * 满足下面任一条才清：a 目标文件能当证据（isFileClearable）且规则条里没有这条规则；b 目标文件确实不在了（isFileGone）；
+ * c 这份副本和目标规则在身份可靠的同一个有效批里一起发出过、冲突指纹或这份副本的扫描指纹和条目上的不一样（这一批看过、没再报）；
+ * d 目标文件是去重掉的那份，它的 keeper 能当证据，副本和 keeper 上的同一条规则一起发出过，两把配对键都没被跳过。
+ * 锁内（见 PendingDecisionsStore.dropRuleEntry）现读核实同一条：a、b、d 不带缓存重读整层，c、d 按副本严格读取（readCopyEvidenceForDeletion）。
+ */
+async function clearRuleEntries(input: {
+  deps: Pick<ScanCoreDeps, 'store' | 'decisions' | 'instructions'>
+  round: SemanticRound
+  byId: ReadonlyMap<string, MemoryRecord>
+  skippedPairs: ReadonlySet<string>
+  checkpoint: () => void
+  log: MemoryLogger
+}): Promise<void> {
+  const { deps, round, byId, skippedPairs } = input
+  const files = round.files
+  const cell = (t: BaselineTarget) => JSON.stringify([t.layer, t.file, t.ruleId])
+  const sent = new Set((instructionPrompt(files)?.targets ?? []).map(x => cell({ layer: x.source.layer, file: x.source.file, ruleId: x.rule.ruleId })))
+  // 有身份不明的规则条发现的批，不当 c、d 的证据：它说的可能是这份副本
+  const reliable = round.batches.filter(b => isBatchValid(b)
+    && (b.sent === 'ok' ? b.findings! : b.hit!.result).every(f => f.baselineTarget === undefined || ruleFindingCopy(f, round.scope, byId) !== undefined))
+  const sentIn = (copy: string, t: BaselineTarget) => sent.has(cell(t)) ? reliable.find(b => b.members.some(([c]) => c === copy)) : undefined
+  const owner = ledgerLabel(round.scope)
+  const snaps = await deps.decisions.ruleEntrySnapshots(e => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer) === owner)
+  for (const snap of snaps) {
+    const e = snap.entry
+    const t = e.baselineTarget
+    const label = e.workspaces[0]!
+    const id = e.memoryIds[0]!
+    const copy = copyKey({ scopeKey: label, memoryId: id })
+    if (skippedPairs.has(verticalPairKey(e)) || !round.current.has(copy)) continue
+    const source = sourceOf(files, t.layer, t.file)
+    const keeper = source?.keeper === undefined ? undefined : sourceOf(files, t.layer, source.keeper)
+    const keeperTarget = keeper === undefined ? undefined : { ...t, file: keeper.file }
+    const isRuleGoneFrom = (f: InstructionFiles) => {
+      const src = sourceOf(f, t.layer, t.file)
+      return src !== undefined && isFileClearable(src) && !src.rules.some(r => r.ruleId === t.ruleId)
+    }
+    /** 锁内按副本严格读取：在用、扫描指纹和那一批里用的一样。 */
+    const isCopySame = async (fp: string) => {
+      const ev = await readCopyEvidenceForDeletion(deps.store, scopeOfLedger(label), id)
+      return ev.kind === 'found' && ev.record.status === 'active' && scanLineFingerprint(ev.record) === fp
+    }
+    let confirm: (() => Promise<boolean>) | undefined
+    let reason = ''
+    const batch = sentIn(copy, t)
+    const record = batch?.records.find(r => memberCopyKey(r) === copy)
+    if (isRuleGoneFrom(files)) {
+      reason = '规则已不在文件里'
+      confirm = async () => isRuleGoneFrom(await deps.instructions(round.scope))
+    } else if (await isFileGone(files, t)) {
+      reason = '文件已不在'
+      confirm = async () => isFileGone(await deps.instructions(round.scope), t)
+    } else if (source?.read === 'ok' && batch !== undefined && record !== undefined
+      && (conflictFingerprint([record], [t.ruleId]) !== e.fingerprint || memberScanFingerprints([record])[copy] !== e.memberScanFingerprints?.[copy])) {
+      reason = '这次一起检查过、没有再报'
+      const fp = batch.members.find(([c]) => c === copy)![1]
+      confirm = () => isCopySame(fp)
+    } else if (keeper !== undefined && keeperTarget !== undefined && isFileClearable(keeper) && !skippedPairs.has(verticalPairKey({ ...e, baselineTarget: keeperTarget }))) {
+      const keeperBatch = sentIn(copy, keeperTarget)
+      if (keeperBatch !== undefined) {
+        reason = '内容相同的文件这次一起检查过'
+        const fp = keeperBatch.members.find(([c]) => c === copy)![1]
+        confirm = async () => {
+          const fresh = await deps.instructions(round.scope)
+          const src = sourceOf(fresh, t.layer, t.file)
+          const kept = src?.keeper === keeper.file ? sourceOf(fresh, t.layer, keeper.file) : undefined
+          return kept !== undefined && isFileClearable(kept) && isCopySame(fp)
+        }
+      }
+    }
+    if (confirm === undefined) continue
+    if (await deps.decisions.dropRuleEntry(snap, confirm, input.checkpoint)) {
+      input.log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${e.id}：记忆 ${id}（${label}）对 ${t.layer} 的 ${t.file}，${reason}`)
+    }
+  }
+}
+
+/**
+ * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。目录清单读全（没有缺标记、读不了的目录）、记忆根的名单快照没有核实不了的路径，
+ * 项目按 isWorkspaceGone 判为不在，才清；锁内重新取目录清单、名单快照再判一次。不看这一轮输入里有没有这份记忆。
+ */
+async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisions'>, listing: WorkspaceDirListing, checkpoint: () => void, log: MemoryLogger): Promise<void> {
+  const listedOf = (l: WorkspaceDirListing) => new Set([...l.entries.map(e => e.workspacePath), ...(l.unreadable ?? []).map(e => e.workspacePath)])
+  const isRootSeen = async (l: WorkspaceDirListing) => {
+    if (l.directoryNotes.some(isIncompleteNote)) return false
+    const census = await deps.store.census()
+    return census !== undefined && census.unverified.length === 0
+  }
+  if (!(await isRootSeen(listing))) return
+  const ownerOf = (e: RuleEntrySnapshot['entry']) => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer)
+  for (const snap of await deps.decisions.ruleEntrySnapshots(e => ownerOf(e) !== GLOBAL_SCOPE_KEY)) {
+    const ws = ownerOf(snap.entry)
+    if (!(await isWorkspaceGone(listedOf(listing), ws))) continue
+    const isDropped = await deps.decisions.dropRuleEntry(snap, async () => {
+      const fresh = await deps.store.listWorkspaceDirs()
+      return await isRootSeen(fresh) && await isWorkspaceGone(listedOf(fresh), ws)
+    }, checkpoint)
+    if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${ws} 已不在`)
+  }
 }
 
 /** 指令文件的说明：取不到时垂直冲突没查，被截断时只对照了一部分；没有指令文件是常态，不说明。 */
-function instructionNotes(files: InstructionFiles, hasBlockedFiles = false): ScanNote[] {
+function instructionNotes(files: InstructionFiles): ScanNote[] {
   if (files.kind === 'unavailable') {
     // 原因是读取时的报错原话，同其他诊断文字先遮密钥
     const reason = maskDiagnostic(files.reason)
     return [{ code: 'baseline-missing', text: `取不到 AGENTS.md / CLAUDE.md（${reason}），垂直冲突检测未执行`, cause: { kind: 'error', message: reason } }]
   }
-  if (baselineOf(files, hasBlockedFiles) === 'truncated') return [{ code: 'baseline-truncated', text: '有指令文件读不全或超过长度上限，垂直冲突只对照了其中一部分' }]
+  if (baselineOf(files) === 'truncated') return [{ code: 'baseline-truncated', text: '有指令文件读不全或超过长度上限，垂直冲突只对照了其中一部分' }]
   return []
 }
 
@@ -860,12 +994,9 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       found = await checkSources(found, batch.records)
       if (shouldStop()) throw stopped()
     }
-    // 项目这一轮的可见集合含全局记忆：全局记忆对指令文件的冲突只在全局这一轮查（对全局层），这里报出的丢掉
-    const findings = round.scope.kind === 'workspace'
-      ? found.filter(f => f.baselineRef === undefined || data.byId.get(f.memoryIds[0]!)?.scope === 'workspace')
-      : found
-    const retained = findings.filter(f => f.baselineTarget === undefined || !round.blockedBaselineFiles.some(source =>
-      source.layer === f.baselineTarget!.layer && source.file === f.baselineTarget!.file))
+    // 项目这一轮的可见集合含全局记忆：全局记忆对全局层的只在全局这一轮查，这里报出的丢掉；全局记忆的纵向冗余也丢掉。
+    // 全局记忆对本项目指令文件的矛盾、例外归这一轮
+    const retained = round.scope.kind === 'workspace' ? found.filter(f => !isGlobalVertical(f)) : found
     batch.sent = 'ok'
     batch.findings = retained
     // 写不进去：这一批的结论留在内存里照常用（库自己记日志），下次重查
@@ -902,14 +1033,14 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       const key = premiseIdentity({ memoryIds: f.memoryIds, workspaces: f.memoryIds.map(id => workspaceLabel(data.byId.get(id))) })
       if (key !== undefined) premiseTouched.pairs.add(key)
     }
-    const readBaseline = () => deps.instructions.readRendered(scope)
-    const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, null, now, readBaseline, shouldStop)
+    const readLayer = () => deps.instructions(scope)
+    const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, scope, now, readLayer, shouldStop)
     for (const item of premiseLedger.decisionItems) premiseTouched.entryIds.add(item.id)
     if (round === undefined) {
       ledgers.set(scopeKey(scope), { ...premiseLedger, findings: [...ruleFindings, ...premiseLedger.findings] })
       continue
     }
-    notes.push(...instructionNotes(round.files, round.blockedBaselineFiles.length > 0))
+    notes.push(...instructionNotes(round.files))
     if (round.batches.length > 1 && round.failure === undefined) {
       semanticBatches += round.batches.length
       notes.push({ code: 'semantic-batched', text: `${scopeKey(scope)} 记忆较多，语义层分 ${round.batches.length} 批检查，不同批之间的冲突和重复可能查不出` })
@@ -922,7 +1053,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         : { code: 'semantic-failed', text: '语义分析有一批没做成（LLM 调用出错或输出无法解析，已重试一次），没查到的记忆下次体检再查', cause: failure })
     }
     const coverage = coverageOf({
-      isReadComplete: round.isReadComplete, baseline: baselineOf(round.files, round.blockedBaselineFiles.length > 0), total: round.total,
+      isReadComplete: round.isReadComplete, baseline: baselineOf(round.files), total: round.total,
       ...(round.globalTotal !== undefined ? { globalTotal: round.globalTotal } : {}),
       batches: round.batches, history: round.history, runStop,
     })
@@ -935,9 +1066,9 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     let storageFailure: CheckupCause | undefined
     let isSuperseded = false
     // 先挂账（只挂有有效结果的批里的冲突；沿用的不重新挂账），再写视图：视图写成是这一轮的提交点
-    let ledger: RoundLedger = { findings: [], decisionItems: [], created: 0, existing: 0, settled: 0 }
+    let ledger: RoundLedger = { findings: [], decisionItems: [], created: 0, existing: 0, settled: 0, skippedPairs: new Set() }
     try {
-      ledger = await recordConflicts(deps, publishedFindings(valid, []), data.byId, round.baseline, now, readBaseline, shouldStop)
+      ledger = await recordConflicts(deps, publishedFindings(valid, []), data.byId, scope, now, readLayer, shouldStop)
       // 挂账期间收到取消（插件卸载、认领被接手）：还没到提交点，视图、完成记录都不写；已挂的账留着，同中途退出
       signal?.throwIfAborted()
       // 一批有效结果都没有、也没有沿用的：留着上次的视图（读的时候按记忆现在的样子核对）；本来就没有要查的批照写空视图
@@ -983,11 +1114,6 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     if (round.history === undefined || !isSettledFully(round) || !commits.get(round.round)!.isDbWritten) continue
     resultsDb?.prune(round.round, new Set(round.batches.map(b => b.key)), round.recheckBefore, now)
   }
-  if (shouldStop()) throw stopped()
-  const globalRound = roundByKey.get(GLOBAL_SCOPE_KEY)
-  if (globalRound !== undefined && isSettledFully(globalRound)) {
-    await afterCommit('清理全局记忆的遗留垂直条目', () => deps.decisions.dropStaleGlobalVertical(globalRound.baseline, id => data.byId.get(id)))
-  }
   // 前提修好之后收掉已挂的依据已变：只在规则层跑了、这个范围读全了、没有读不出的文件（项目连同全局）时收，
   // 锁内按条目记下的那两份副本现读、判定为已修好，再各读一遍对得上（两份证据属于同一时刻）才删
   if (layers === 'rule' || layers === 'full') {
@@ -1021,12 +1147,26 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       await afterCommit('收掉前提已修好的依据已变', () => deps.decisions.dropFixedPremiseChanges(ledgerLabel(scope), isTouched, confirmFixed, onDropped))
     }
   }
+  /** 清账的检查点：锁内复核完、删除之前查，叫停就抛，这一条和后面的都不删。 */
+  const checkpoint = () => {
+    signal?.throwIfAborted()
+    if (shouldStop()) throw stopped()
+  }
+  // 清掉对规则条已不成立的条目：只清提交成了、没被取代、这一轮全部查到、整次做完、范围读全、指令文件取到了的那一轮自己格子里的
+  for (const round of rounds) {
+    if (shouldStop()) throw stopped()
+    const coverage = results.get(round.round)!.coverage
+    if (!isPublished(round) || uncheckedCount(coverage) !== 0 || runStop !== 'done' || !round.isReadComplete || round.files.kind === 'unavailable') continue
+    const skippedPairs = ledgers.get(round.round)!.skippedPairs
+    await afterCommit('清掉已不成立的规则条冲突', () => clearRuleEntries({ deps, round, byId: data.byId, skippedPairs, checkpoint, log }))
+  }
   if (shouldStop()) throw stopped()
   await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
   if (shouldStop()) throw stopped()
   if (deps.isRelatedRecheckEnabled?.() === false) {
     await afterCommit('清理沿关联发的复查信号', () => dropRelatedRechecks(deps.decisions))
   }
+  if (checkup) await afterCommit('清掉不在了的项目的规则条冲突', () => dropGoneProjectEntries(deps, listing, checkpoint, log))
   if (deps.checkups !== undefined && layers === 'full') {
     const checkups = deps.checkups
     // 约下次接着查只给界面手动体检、自动体检（它们按约的时间排自动体检）；memory_scan 不约

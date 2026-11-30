@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
-import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
-import { baselineFor, type ReadInstructions } from '../governance/instructions.ts'
+import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { baselineFor, ruleBasisFor, type ReadInstructions } from '../governance/instructions.ts'
 import { FINDING_LEDGER_KINDS, resolveVerdictsOf, kindOf, verdictLoser, type PendingDecision, type ResolveVerdict, type SettledProposal, type SuggestionBasis } from '../governance/schema.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { ALREADY_REVIEWED_REASON, NOT_DELEGATED_REASON, isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
@@ -610,8 +610,11 @@ async function resolveEntry(
     if (r) members.set(id, r)
   }
   // 垂直冲突这条记忆此刻对应的指令文件：采纳核对依据、旧条目现算指纹都用它
+  // 对规则条的条目按那条规则现读（目标规则还在、能核对才对得上），旧形状的按记忆的作用域取整份指令文件
   const vertMemory = vertical ? members.get(entry.memoryIds[0]!) : undefined
-  const baseline = vertMemory !== undefined ? await baselineFor(deps.instructions, vertMemory) : null
+  const target = entry.baselineTarget
+  const baseline = vertMemory !== undefined && target === undefined ? await baselineFor(deps.instructions, vertMemory) : null
+  const rule = vertMemory !== undefined && target !== undefined ? await ruleBasisFor(deps.instructions, { baselineTarget: target }) : null
   // 落盘处理方案：用户看到的是这一份方案、依据的是生成时的两条。认领后重读的条目上建议已换成别的一份，或两条（含只改了摘要、标签）被改过，都不落盘
   const plan = adopt === undefined ? undefined : 'request' in adopt
     ? { source: 'request' as const, ...adopt.request }
@@ -619,7 +622,7 @@ async function resolveEntry(
   if (adopt !== undefined) {
     const live = entry.memoryIds.map(id => (members.get(id)?.status === 'active' ? members.get(id) : undefined))
     // 垂直冲突：采纳时按这条记忆此刻对应的指令文件重算，取不到或指令文件改过都对不上
-    const isBaselineOk = !vertical || (plan !== undefined && live[0] !== undefined && isBaselineCurrent(plan.basis, baseline))
+    const isBaselineOk = !vertical || (plan !== undefined && live[0] !== undefined && (target !== undefined ? isSideCurrent(plan.basis, rule?.basis) : isBaselineCurrent(plan.basis, baseline)))
     if (plan === undefined || verdictOfAction(plan.action) !== args.verdict || !isBasisCurrent(entry, plan.basis, live) || !isBaselineOk) {
       return { kind: 'error', code: 'stale', message: `待决项 ${entry.id} 的处理方案已失效（建议换了一份，或${vertical ? '这条记忆、指令文件' : '两条'}在方案生成后被改过），未做任何改动。` }
     }
@@ -691,7 +694,8 @@ async function resolveEntry(
     // 两边都留（keep-both / dismiss / 垂直 keep-left）：记下裁决，双方内容不变时体检不再报。
     // 败方早已删除的删一方裁决同样记下（没有快照可恢复）。
     // 升级前导入的条目没有指纹：按双方此刻的内容现算（同体检），垂直冲突拿不到这条记忆对应的指令文件时算不出，只能移出账本
-    const fingerprint = entry.fingerprint !== undefined || loserId !== undefined ? undefined : currentFingerprint(entry, members, baseline)
+    const fingerprint = entry.fingerprint !== undefined || loserId !== undefined ? undefined
+      : currentFingerprint(entry, members, target !== undefined ? (rule !== null ? [target.ruleId] : null) : baseline)
     // 两边都留：再记下双方此刻的扫描指纹，之后任一方改了事实时间、有效期这类冲突指纹不含的内容，体检也会重新报
     const live = entry.memoryIds.map(id => members.get(id))
     const scanned = loserId === undefined && live.every(r => r !== undefined) ? { memberScanFingerprints: memberScanFingerprints(live as MemoryRecord[]) } : {}

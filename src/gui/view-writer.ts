@@ -27,7 +27,7 @@ import { readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../govern
 import type { DreamsStore } from '../governance/dreams-records.ts'
 
 /** 卡片成员按账本记下的「作用域 + id」显示的种类（views.ts 的 memberCopies、跨项目重复）：预读之外补读它们的成员。 */
-const MEMBER_CARD_KINDS: readonly PendingKind[] = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate']
+const MEMBER_CARD_KINDS: readonly PendingKind[] = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'rule-conflict', 'rule-exception']
 
 export interface ViewSourceDeps {
   dreams?: Pick<DreamsStore, 'read'>

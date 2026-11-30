@@ -4,7 +4,7 @@ import { lowSearchBudgetOf, readPrunerThreshold, PRUNE_MARKER_CHARS, SUGGESTED_T
 import type { MemoryStore } from '../store.ts'
 import type { HealthRecommendationKind } from '../contract-codes.ts'
 import type { TypeRegistry } from '../type-registry.ts'
-import { entryCopies, isScopeVisibleTo, overflowLevelOf, overflowScopeOf, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { entryCopies, isScopeVisibleTo, overflowLevelOf, overflowScopeOf, verticalOwner, type PendingDecisionsStore } from '../governance/decisions.ts'
 import type { KvTable } from '../kv-table.ts'
 import type { ScanCacheEntry } from '../governance/schema.ts'
 import { FINDING_TYPES } from '../governance/schema.ts'
@@ -18,7 +18,7 @@ import { isCoverageClear, resolveAutoCheckup, type CheckupCoverage } from '../gu
 import type { DirectoryNote } from '../storage/table.ts'
 import { prereadScopes, listingNotes, checkupWorkspaces, checkupScanWorkspaces, isScopeUnread, renderDirectoryNotes } from './scope-preread.ts'
 import { decisionWorkspaces, decisionWorkspacesNote } from './workspace-gate.ts'
-import { ledgerLabel, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import { dreamsCoverageText, type DreamsConfig, type DreamsCoverage } from '../governance/dreams-gate.ts'
 
@@ -293,6 +293,8 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
     ...(scope.kind === 'workspace' ? globalActive.map(r => r.id) : []),
   ])
   const pending = data.pending.filter(e => {
+    // 对规则条的矛盾只计进它那一格的归属范围（全局记忆对某个项目指令文件的只算那个项目）
+    if (e.baselineTarget !== undefined) return verticalOwner(e.workspaces![0]!, e.baselineTarget.layer) === scopeKey(scope)
     const copies = entryCopies(e)
     return copies.kind === 'copies'
       ? copies.members.every(m => isScopeVisibleTo(scope, m.scope))

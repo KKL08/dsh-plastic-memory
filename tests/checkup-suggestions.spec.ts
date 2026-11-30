@@ -18,6 +18,8 @@ import { AUTO_SUGGESTION_LIMIT, CheckupSuggestions, SUGGESTION_ATTEMPT_LIMIT } f
 import { GUI_VIEW_DIR, GUI_VIEW_FILES, SCOPE_KEYS, checkupKey, pendingViewSchema } from '../src/gui/contract.ts'
 import type { Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
+import { executeConfirm } from '../src/tools/confirm.ts'
+import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { ReadEventFn } from '../src/tools/source.ts'
 import type { InstructionFiles } from '../src/governance/instructions.ts'
@@ -468,7 +470,7 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
     expect(m.suggestCalls).toHaveLength(1)
   })
 
-  it('指令文件改过：按新的指令文件重新生成', async () => {
+  it('指令文件里矛盾的那条规则改过：按新规则重新生成；只加了别的规则不重新生成', async () => {
     const e = env()
     await seedVertical(e)
     e.files[WS] = INSTRUCTIONS
@@ -476,7 +478,11 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
     await (await e.checkup({ llm: m.llm, target: PROJECT })).followUp
     e.files[WS] = `${INSTRUCTIONS}\n# CLAUDE.md\n补充`
     await (await e.checkup({ llm: m.llm, target: PROJECT })).followUp
+    expect(m.suggestCalls).toHaveLength(1)
+    e.files[WS] = '# AGENTS.md\n包管理统一用 npm，锁文件要提交'
+    await (await e.checkup({ llm: m.llm, target: PROJECT })).followUp
     expect(m.suggestCalls).toHaveLength(2)
+    expect(m.suggestCalls[1]).toContain('锁文件要提交')
   })
 
   it.each([
@@ -555,13 +561,15 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
       expect((await e.entryOf('mem_pa', 'mem_pb'))?.suggestion).toMatchObject({ action: 'keep-a' })
     })
 
-    it('覆盖全局的体检清掉遗留条目、对着全局层重新扫出后：照常生成建议，提示词里是全局层', async () => {
+    it('覆盖全局的体检留着遗留条目、对着全局层的规则另挂一条：新条目照常生成建议，提示词里是全局层', async () => {
       const e = env()
-      await seedLegacy(e)
+      const legacy = await seedLegacy(e)
       const m = fakeModel([['mem_g']], () => JSON.stringify({ action: 'delete', reason: '以指令文件为准' }))
       await (await e.checkup({ llm: m.llm, target: { kind: 'global' } })).followUp
-      const [entry] = (await e.decisions.list()).filter(d => d.memoryIds[0] === 'mem_g')
-      expect(entry?.fingerprint).toBe(conflictFingerprint([(await e.store.get('mem_g'))!], instructionFixture(GLOBAL_TEXT).texts))
+      expect(await e.decisions.get(legacy.id)).toBeDefined()
+      const [entry] = (await e.decisions.list()).filter(d => d.memoryIds[0] === 'mem_g' && d.baselineTarget !== undefined)
+      expect(entry?.baselineTarget?.layer).toBe('global')
+      expect(entry?.fingerprint).toBe(conflictFingerprint([(await e.store.get('mem_g'))!], [entry!.baselineTarget!.ruleId]))
       expect(m.suggestCalls).toHaveLength(1)
       expect(m.suggestCalls[0]).toContain('注释用英文')
       expect(m.suggestCalls[0]).not.toContain('用 pnpm')
@@ -809,4 +817,54 @@ it('没有范围开着梦境时，按条目记下的副本生成建议，调用�
   expect(m.suggestCalls.map(u => /mem_[ac]/.exec(u)?.[0])).toEqual(['mem_a', 'mem_c'])
   expect((await e.entryOf('mem_a', 'mem_b'))?.suggestion?.action).toBe('keep-a')
   expect((await e.entryOf('mem_c', 'mem_d'))?.suggestion?.action).toBe('keep-a')
+})
+
+describe('对规则条的矛盾的建议', () => {
+  const RULES = '# 包管理\n统一用 npm\n\n# 测试\n提交前跑测试'
+  const DELETE = () => JSON.stringify({ action: 'delete', reason: '以指令文件为准' })
+  const confirmDeps = (e: Env) => ({ store: e.store, decisions: e.decisions, snapshots: new SnapshotStore(e.sidecar.snapshots), instructions: e.instructions, now: () => e.clock.now })
+
+  it('全局记忆对项目指令文件里的规则：按那个项目这一层生成建议，能采纳；采纳前那条规则改了字返回已失效', async () => {
+    const e = env()
+    e.files[WS] = RULES
+    await e.store.create(record({ id: 'mem_w', name: 'mem_w 名', content: '项目里另一条', scope: 'workspace', workspacePath: WS }))
+    await e.store.create(record({ id: 'mem_g', name: 'mem_g 名', content: 'mem_g：用 pnpm' }))
+    const m = fakeModel([['mem_g']], DELETE)
+    await (await e.checkup({ llm: m.llm, target: PROJECT })).followUp
+    const [entry] = await e.decisions.list()
+    expect(entry).toMatchObject({ kind: 'rule-conflict', workspaces: ['global'], baselineTarget: { layer: WS } })
+    expect(m.suggestCalls).toHaveLength(1)
+    expect(m.suggestCalls[0]).toContain('统一用 npm')
+    expect(m.suggestCalls[0]).toContain('提交前跑测试')
+    expect(entry!.suggestion).toMatchObject({ action: 'delete', basis: { baseline: { workspace: WS } } })
+
+    e.files[WS] = RULES.replace('统一用 npm', '统一用 npm 10')
+    const adopt = { adopt: { suggestionId: entry!.suggestion!.id } }
+    expect(await executeConfirm({ action: 'resolve', decisionId: entry!.id, verdict: 'keep-right' }, { workspacePath: WS }, confirmDeps(e), adopt)).toMatchObject({ kind: 'error', code: 'stale' })
+    expect((await e.store.get('mem_g', GLOBAL))!.status).toBe('active')
+    e.files[WS] = RULES.replace('提交前跑测试', '提交前跑全部测试')
+    expect(await executeConfirm({ action: 'resolve', decisionId: entry!.id, verdict: 'keep-right' }, { workspacePath: WS }, confirmDeps(e), adopt)).toMatchObject({ kind: 'resolved' })
+    expect((await e.store.get('mem_g', GLOBAL))!.status).toBe('deleted')
+  })
+
+  it('项目甲的体检不给全局记忆对项目乙的条目生成建议；「全部」体检时生成', async () => {
+    const e = env()
+    e.files[WS] = '统一用 npm'
+    e.files[OTHER_WS] = '统一用 yarn'
+    await e.store.create(record({ id: 'mem_w', name: 'mem_w 名', content: '甲项目里另一条', scope: 'workspace', workspacePath: WS }))
+    await e.store.create(record({ id: 'mem_o', name: 'mem_o 名', content: '乙项目里另一条', scope: 'workspace', workspacePath: OTHER_WS }))
+    await e.store.create(record({ id: 'mem_g', name: 'mem_g 名', content: 'mem_g：用 pnpm' }))
+    const g = (await e.store.get('mem_g', GLOBAL))!
+    const rule = instructionFixture('统一用 yarn', OTHER_WS).files[0]!
+    const other = (await e.decisions.upsert({
+      kind: 'rule-conflict', memoryIds: ['mem_g'], workspaces: ['global'], baselineRef: 'AGENTS.md：统一用 yarn', summary: '和乙项目的规则矛盾',
+      baselineTarget: { layer: OTHER_WS, file: rule.file, ruleId: rule.rules[0]!.ruleId, path: rule.path }, fingerprint: conflictFingerprint([g], [rule.rules[0]!.ruleId]),
+    }, NOW - 1000)).entry
+    const m = fakeModel([['mem_g']], DELETE)
+    await (await e.checkup({ llm: m.llm, target: PROJECT })).followUp
+    expect(m.suggestCalls.every(u => !u.includes('统一用 yarn'))).toBe(true)
+    expect((await e.decisions.get(other.id))?.suggestion).toBeUndefined()
+    await (await e.checkup({ llm: m.llm })).followUp
+    expect((await e.decisions.get(other.id))?.suggestion).toMatchObject({ action: 'delete', basis: { baseline: { workspace: OTHER_WS } } })
+  })
 })

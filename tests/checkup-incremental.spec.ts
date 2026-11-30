@@ -844,7 +844,7 @@ describe('上限、沿用', () => {
     expect(isCommitted).toBe(true)
   })
 
-  it('全局轮没全覆盖时不跑清遗留垂直条目；全覆盖时才清', async () => {
+  it('旧形状的遗留垂直条目：全局轮没全覆盖、全覆盖都不自动清', async () => {
     const e = await env({ tokenCap: 1 })
     await threeBatches(e)
     await e.pending.put('pd_stale', {
@@ -856,7 +856,7 @@ describe('上限、沿用', () => {
     e.tokenCap.value = undefined
     e.clock.now += 1000
     expect(isFullyCovered(coverageOf(await e.scan({ llm: m })))).toBe(true)
-    expect(await e.decisions.list()).toEqual([])
+    expect((await e.decisions.list()).map(d => d.id)).toEqual(['pd_stale'])
   })
 })
 
@@ -1286,14 +1286,14 @@ describe('调用方叫停、不做到期刷新', () => {
 })
 
 describe('规则条身份和不完整覆盖', () => {
-  it('真实批缓存命中保留规则目标和副本作用域，账本保持旧形状', async () => {
+  it('真实批缓存命中保留规则目标和副本作用域，账本按规则条挂账', async () => {
     const e = await env({ instructions: instructionsOf({ global: '用 npm' }) })
     await e.store.put(record({ id: 'mem_rule', content: '用 pnpm' }))
     const m = stubModel({ findings: [{ type: 'conflict', ids: ['mem_rule'], rule: 'R1' }] })
     await e.scan({ llm: m })
     const before = (await e.view(GLOBAL))!.findings
     expect(before[0]).toMatchObject({ memoryScope: 'global', baselineTarget: { layer: 'global', file: 'AGENTS.md' } })
-    expect((await e.decisions.list())[0]).not.toHaveProperty('baselineTarget')
+    expect((await e.decisions.list())[0]).toMatchObject({ kind: 'rule-conflict', workspaces: ['global'], baselineTarget: { layer: 'global', file: 'AGENTS.md' } })
     expect((await e.decisions.list())[0]).not.toHaveProperty('memoryScope')
     m.calls.length = 0
     await e.scan({ llm: m })
@@ -1301,7 +1301,7 @@ describe('规则条身份和不完整覆盖', () => {
     expect((await e.view(GLOBAL))!.findings).toEqual(before)
   })
 
-  it.each(['省略', '截断', '不一致'] as const)('%s的规则发现过滤后写缓存，命中仍如实报告不完整', async state => {
+  it.each(['省略', '截断', '不一致'] as const)('宿主渲染%s时规则发现照写缓存、照挂账，命中后覆盖仍算完整', async state => {
     const read = async () => {
       const files = instructionFixture('用 npm')
       if (state === '省略') files.rendered.omitted = ['AGENTS.md']
@@ -1319,12 +1319,11 @@ describe('规则条身份和不完整覆盖', () => {
       const result = await e.scan({ llm: m })
       if (result.kind === 'error') throw new Error(result.message)
       notes.push(result.notes.map(n => n.code))
-      expect(coverageOf(result).baseline).toBe('truncated')
-      expect(isFullyCovered(coverageOf(result))).toBe(false)
-      expect(await e.decisions.list()).toEqual([])
+      expect(coverageOf(result).baseline).toBe('read')
+      expect(isFullyCovered(coverageOf(result))).toBe(true)
+      expect((await e.decisions.list()).map(d => d.kind)).toEqual(['rule-conflict'])
       expect(e.db.readRound('global')!.rows).toHaveLength(1)
-      expect(e.db.readRound('global')!.rows[0]!.result).toEqual([])
-      expect(renderScanResult(result)).not.toContain('没有问题')
+      expect(e.db.readRound('global')!.rows[0]!.result).toEqual([expect.objectContaining({ memoryIds: ['mem_rule'], baselineTarget: expect.objectContaining({ layer: 'global' }) })])
     }
     expect(m.calls).toHaveLength(1)
     expect(notes[1]).toEqual(notes[0])
@@ -1343,13 +1342,13 @@ describe('规则条身份和不完整覆盖', () => {
 })
 
 
-it('未满足过渡条件的已发送文件在模型没有发现时也报告不完整，且不修改共享读取结果', async () => {
+it('宿主渲染和现读不一致不影响覆盖，也不修改共享读取结果', async () => {
   const files = instructionFixture('用 npm')
   files.texts = ['Instructions from: AGENTS.md\n\n用 yarn']
   const before = structuredClone(files)
   const e = await env({ instructions: instructionsOf({ global: files }) })
   await e.store.put(record({ id: 'mem_rule' }))
   const result = await e.scan({ llm: stubModel() })
-  expect(coverageOf(result).baseline).toBe('truncated')
+  expect(coverageOf(result).baseline).toBe('read')
   expect(files).toEqual(before)
 })

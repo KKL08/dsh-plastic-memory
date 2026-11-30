@@ -50,7 +50,7 @@ export function isAbort(err: unknown, signal?: AbortSignal): boolean {
  * 体检提示词的版本：改系统提示词、记忆行格式（semanticMemoryLine）或基线段落的写法时加一。
  * 体检结果按它区分，换了版本，按旧提示词查出的结论不再沿用。
  */
-export const SEMANTIC_PROMPT_VERSION = 5
+export const SEMANTIC_PROMPT_VERSION = 6
 
 /** 一次调用里记忆列表的 token 预算（snapshot.estimateTokens 估算）。整库塞进一条消息会撑爆上下文窗口，超了就分批。 */
 export const SEMANTIC_BATCH_TOKEN_BUDGET = 30_000

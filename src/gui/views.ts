@@ -5,8 +5,8 @@ import type { DirectoryNote, LocatedRecord } from '../storage/table.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { hasCriticalSecret, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
-import { FINDING_TYPES, kindOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
-import { candidateFingerprint, entryCopies, isBasisCurrent, overflowLevelOf, overflowScopeOf } from '../governance/decisions.ts'
+import { FINDING_TYPES, isConflictKind, kindOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
+import { candidateFingerprint, entryCopies, isBasisCurrent, overflowLevelOf, overflowScopeOf, verticalOwner } from '../governance/decisions.ts'
 import { asUndoable, isModelChange, undoStateOf } from '../governance/undo-rules.ts'
 import { runRuleScan } from '../governance/rule-scan.ts'
 import { byConfidenceThenConfirmed } from '../snapshot.ts'
@@ -166,13 +166,13 @@ export function buildPendingView(input: ViewInput): PendingView {
       const [left, right] = copies.map(c => cardOfCopy(c, data))
       items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies) })
     }
-    else if (kind === 'exception') {
+    else if (kind === 'exception' || kind === 'rule-exception') {
       // 至少一条（契约 min 1）：账本里成员数不合的跳过
       if (e.memoryIds.length === 0) continue
       const copies = memberCopies(input, e)
       items.push({
-        kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, memories: copies.map(c => cardOfCopy(c, data)),
-        ...(e.baselineRef !== undefined ? { baselineRef: e.baselineRef } : {}), ...unlocatedMark(copies),
+        kind: 'exception', level: PENDING_LEVEL_OF_KIND.exception, ...base, summary: e.summary, memories: copies.map(c => cardOfCopy(c, data)),
+        ...(e.baselineRef !== undefined ? { baselineRef: e.baselineRef } : {}), ...ruleOwnerOf(e), ...unlocatedMark(copies),
       })
     }
     else if (kind === 'premise-changed') {
@@ -196,7 +196,7 @@ export function buildPendingView(input: ViewInput): PendingView {
         items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, memories: members as Array<MemoryCard | null>, ...promoteId })
       }
     }
-    else if (kind !== 'conflict') {
+    else if (!isConflictKind(kind)) {
       // 生来就已结清的种类（直接改、移动、模型改写等）不该是未决的；认不出的种类不画成冲突
       continue
     }
@@ -205,6 +205,7 @@ export function buildPendingView(input: ViewInput): PendingView {
       const memory = copies[0]
       items.push({
         kind: 'conflict-vertical', level: PENDING_LEVEL_OF_KIND['conflict-vertical'], ...base, summary: e.summary, memory: memory === undefined ? null : card(memory.record, data, memory.filePath), baselineRef: e.baselineRef,
+        ...ruleOwnerOf(e),
         ...suggestionState(e, copies.map(c => c?.record)),
         ...(input.generatingSuggestions?.has(e.id) === true ? { isGeneratingSuggestion: true as const } : {}),
         ...unlocatedMark(copies),
@@ -746,4 +747,9 @@ export function buildDeletedView(input: ViewInput): DeletedView {
 /** 会话视图：快照冻结时由调用方给出带入的记忆与三段用量。 */
 export function buildSessionView(input: Omit<SessionView, 'version'>): SessionView {
   return { version: GUI_VIEW_VERSION, ...input }
+}
+
+/** 对规则条的条目归哪个范围（见 decisions.ts verticalOwner），给待处理项的 ruleOwner；旧形状的条目没有这一项。 */
+function ruleOwnerOf(e: PendingDecision): { ruleOwner?: Scope } {
+  return e.baselineTarget === undefined ? {} : { ruleOwner: scopeOfLedger(verticalOwner(e.workspaces![0]!, e.baselineTarget.layer)) }
 }
