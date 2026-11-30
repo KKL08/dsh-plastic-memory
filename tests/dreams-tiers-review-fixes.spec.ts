@@ -279,14 +279,15 @@ describe('梦境写前复核', () => {
     expect(await skipped()).toEqual(expect.arrayContaining([expect.objectContaining({ reason: branch === '直接处理' ? 'entry-changed' : 'basis-changed' })]))
   })
 
-  it.each(branches)('同标识的其他范围重报时%s保留新范围条目，两个范围的记忆都不改', async branch => {
+  it.each(branches)('只认 id 的旧进程把条目改到其他范围时%s保留新范围条目，两个范围的记忆都不改', async branch => {
     const members = await pair({ important: branch === '等待采纳', scope: PROJECT })
     const entry = await report(members)
-    const globals = await pair()
+    await pair()
     let changed: PendingDecision
     reply = async user => {
-      changed = await report(globals)
-      expect(changed.id).toBe(entry.id)
+      // 旧进程只认 id：全局同 id 的一对再报时改写了这条条目的作用域（新版另建一条，不碰它）
+      changed = { ...(await decisions.get(entry.id))!, workspaces: ['global', 'global'] }
+      await ledger.put(entry.id, changed)
       return branch === '交给用户' ? {} : confident(user)
     }
     await run(PROJECT)
@@ -413,17 +414,17 @@ describe('作用域、密钥与回复格式的复核', () => {
     expect(await skipped()).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'basis-changed' })]))
   })
 
-  it('等待采纳的旧条目被其他范围同内容重报时撤下方案', async () => {
+  it('等待采纳的条目被其他范围同 id、同内容重报时：另建一条，原条目连同方案不动', async () => {
     const entry = await report(await pair({ important: true, scope: PROJECT }))
     await run(PROJECT)
-    expect((await decisions.get(entry.id))?.dreamsHold?.proposal).toBeDefined()
+    const held = (await decisions.get(entry.id))!
+    expect(held.dreamsHold?.proposal).toBeDefined()
     const again = await report(await pair())
-    expect(again.id).toBe(entry.id)
+    expect(again.id).not.toBe(entry.id)
     expect(again.workspaces).toEqual(['global', 'global'])
     expect(kindOf(again)).toBe('conflict')
     expect(again).not.toHaveProperty('dreamsHold')
-    expect(again).not.toHaveProperty('change')
-    expect(again).not.toHaveProperty('evidence')
+    expect(await decisions.get(entry.id)).toEqual(held)
   })
 
   it('模型在 JSON 前后多说一句时照样读出回复', () => {

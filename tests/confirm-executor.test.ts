@@ -51,7 +51,7 @@ describe('memory_confirm resolve（横向冲突）', () => {
     await deps.store.put(record({ id: 'mem_left', content: '左' }))
     await deps.store.put(record({ id: 'mem_right', content: '右' }))
     const { entry } = await deps.decisions.upsert(
-      { memoryIds: ['mem_left', 'mem_right'], summary: '矛盾' }, 1)
+      { memoryIds: ['mem_left', 'mem_right'], workspaces: ['global', 'global'], summary: '矛盾' }, 1)
     return entry
   }
 
@@ -86,7 +86,7 @@ describe('memory_confirm resolve（横向冲突）', () => {
     await deps.store.put(record({ id: 'mem_right', content: '右' }))
     // 同一对的两条条目只能直接写进账本：现在的挂账已经不会建出第二条
     for (const id of ['pd_first', 'pd_second']) {
-      await table.put(id, { id, memoryIds: ['mem_left', 'mem_right'], summary: '矛盾', firstSeenAt: 1 })
+      await table.put(id, { id, memoryIds: ['mem_left', 'mem_right'], workspaces: ['global', 'global'], summary: '矛盾', firstSeenAt: 1 })
     }
 
     const results = await Promise.all([
@@ -107,7 +107,7 @@ describe('memory_confirm resolve（横向冲突）', () => {
     await deps.store.put(record({ id: 'mem_left', content: '左' }))
     await deps.store.put(record({ id: 'mem_right', content: '右' }))
     for (const id of ['pd_first', 'pd_second']) {
-      await table.put(id, { id, memoryIds: ['mem_left', 'mem_right'], summary: '矛盾', firstSeenAt: 1 })
+      await table.put(id, { id, memoryIds: ['mem_left', 'mem_right'], workspaces: ['global', 'global'], summary: '矛盾', firstSeenAt: 1 })
     }
 
     const results = await Promise.all([
@@ -126,9 +126,9 @@ describe('memory_confirm resolve（横向冲突）', () => {
     await deps.store.put(record({ id: 'mem_right' }))
     await deps.store.put(record({ id: 'mem_other' }))
     const { entry } = await deps.decisions.upsert(
-      { memoryIds: ['mem_left', 'mem_right'], summary: '待裁决' }, 1)
+      { memoryIds: ['mem_left', 'mem_right'], workspaces: ['global', 'global'], summary: '待裁决' }, 1)
     // mem_right 还牵涉在另一条无关冲突里；它被删后那条冲突无法再裁决
-    await deps.decisions.upsert({ memoryIds: ['mem_right', 'mem_other'], summary: '另一条' }, 2)
+    await deps.decisions.upsert({ memoryIds: ['mem_right', 'mem_other'], workspaces: ['global', 'global'], summary: '另一条' }, 2)
 
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: '/proj' }, deps)
     expect(r.kind).toBe('resolved')
@@ -142,7 +142,7 @@ describe('memory_confirm resolve（横向冲突）', () => {
     const deps = makeDeps()
     await deps.store.put(record({ id: 'mem_left', content: '左' }))
     await deps.store.put(record({ id: 'mem_right', content: `右 ${FAKE_SECRET.sk}` }))
-    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_left', 'mem_right'], summary: '矛盾' }, 1)
+    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_left', 'mem_right'], workspaces: ['global', 'global'], summary: '矛盾' }, 1)
 
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: '/proj' }, deps)
 
@@ -200,7 +200,7 @@ describe('memory_confirm resolve（账本里的非法条目）', () => {
   it('横向条目两个 id 相同：拒绝裁决、不删记忆、不拍快照，并把该条目清出账本', async () => {
     const deps = makeDeps()
     await deps.store.put(record({ id: 'mem_c', content: '唯一一条' }))
-    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_c', 'mem_c'], summary: '自冲突' }, 1)
+    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_c', 'mem_c'], workspaces: ['global', 'global'], summary: '自冲突' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: '/proj' }, deps)
     expect(r.kind).toBe('error')
     expect((await deps.store.get('mem_c'))!.status).toBe('active')
@@ -211,7 +211,7 @@ describe('memory_confirm resolve（账本里的非法条目）', () => {
   it('横向条目只有一个 id（无 baselineRef）：同样拒绝并清理', async () => {
     const deps = makeDeps()
     await deps.store.put(record({ id: 'mem_only' }))
-    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_only'], summary: '缺一方' }, 1)
+    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_only'], workspaces: ['global'], summary: '缺一方' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-right' }, { workspacePath: '/proj' }, deps)
     expect(r.kind).toBe('error')
     expect((await deps.store.get('mem_only'))!.status).toBe('active')
@@ -223,7 +223,7 @@ describe('memory_confirm resolve（垂直冲突）', () => {
   async function setupVertical(deps: ConfirmToolDeps) {
     await deps.store.put(record({ id: 'mem_v', content: '与基线矛盾的记忆' }))
     const { entry } = await deps.decisions.upsert(
-      { memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
+      { memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
     return entry
   }
 
@@ -242,7 +242,7 @@ describe('memory_confirm resolve（垂直冲突）', () => {
     const memory = record({ id: 'mem_v', content: '与基线矛盾的记忆', scope: 'workspace', workspacePath: '/proj' })
     await deps.store.put(memory)
     const { entry } = await deps.decisions.upsert(
-      { memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
+      { memoryIds: ['mem_v'], workspaces: ['/proj'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
     expect(entry.fingerprint).toBeUndefined()
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: '/proj' }, deps)
     expect(r.kind).toBe('resolved')
@@ -256,7 +256,7 @@ describe('memory_confirm resolve（垂直冲突）', () => {
     const deps = { ...makeDeps(), instructions: instructionsOf({ '/other': '别的项目' }) }
     await deps.store.put(record({ id: 'mem_v', content: '与基线矛盾的记忆', scope: 'workspace', workspacePath: '/proj' }))
     const { entry } = await deps.decisions.upsert(
-      { memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
+      { memoryIds: ['mem_v'], workspaces: ['/proj'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, 1)
     const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: '/proj' }, deps)
     expect(r.kind === 'resolved' && r.isUnrecorded).toBe(true)
     expect(await deps.decisions.listSettled()).toEqual([])
@@ -304,7 +304,7 @@ describe('删一方的裁决标 settled 并记快照 id', () => {
     const e = env()
     await e.store.create(record({ id: 'mem_l', name: '左', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_r', name: '右', content: '用 npm' }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_l', 'mem_r'], summary: '矛盾', fingerprint: 'fp' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_l', 'mem_r'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: 'fp' }, 1)
 
     const r = await e.resolve(entry.id, 'keep-left')
     expect(r.kind).toBe('resolved')
@@ -318,7 +318,7 @@ describe('删一方的裁决标 settled 并记快照 id', () => {
   it('垂直 keep-right（基线胜）：删记忆，条目 settled 带快照 id', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_v', content: '用 npm' }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', fingerprint: 'fp' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', fingerprint: 'fp' }, 1)
     await e.resolve(entry.id, 'keep-right')
     const [snap] = await e.snapshots.list()
     expect((await e.decisions.listSettled()).map(d => d.settled)).toEqual([{ verdict: 'keep-right', at: 5000, snapshotId: snap.id }])
@@ -327,8 +327,8 @@ describe('删一方的裁决标 settled 并记快照 id', () => {
   it('同样引用败方的其他未决条目照旧顺带清掉并计数，裁决的这条留着', async () => {
     const e = env()
     for (const id of ['mem_l', 'mem_r', 'mem_o']) await e.store.create(record({ id, name: id }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_l', 'mem_r'], summary: '待裁决', fingerprint: 'f1' }, 1)
-    await e.decisions.upsert({ memoryIds: ['mem_r', 'mem_o'], summary: '另一条', fingerprint: 'f2' }, 2)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_l', 'mem_r'], workspaces: ['global', 'global'], summary: '待裁决', fingerprint: 'f1' }, 1)
+    await e.decisions.upsert({ memoryIds: ['mem_r', 'mem_o'], workspaces: ['global', 'global'], summary: '另一条', fingerprint: 'f2' }, 2)
     const r = await e.resolve(entry.id, 'keep-left')
     expect(r.kind === 'resolved' && r.alsoCleared).toBe(1)
     expect(await e.decisions.list()).toEqual([])

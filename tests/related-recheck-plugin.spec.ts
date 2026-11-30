@@ -15,7 +15,7 @@ import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 // 宿主对象只按最小结构伪造（进程边界），不调模型。
 
 type ToolDef = { name: string; execute(args: unknown, exec: ToolRunContext): Promise<unknown> }
-type Saved = { kind: string; record: { id: string } }
+type Saved = { kind: string; record: { id: string; workspacePath?: string } }
 
 const tmpDirs: string[] = []
 async function makeTmp(): Promise<string> {
@@ -77,14 +77,17 @@ async function pageWithDecisionChanged(h: Awaited<ReturnType<typeof boot>>): Pro
 async function versionsResolved(h: Awaited<ReturnType<typeof boot>>): Promise<{ currentId: string; decisionId: string }> {
   const old = { name: '旧的归档容量', content: '归档区容量 5 单位' }
   const current = { name: '归档容量', content: '归档区容量 10 单位' }
-  const oldId = (await h.call('memory_save', { ...base, action: 'create', type: 'project', summary: '归档区多大', ...old }) as Saved).record.id
+  const oldSaved = (await h.call('memory_save', { ...base, action: 'create', type: 'project', summary: '归档区多大', ...old }) as Saved).record
+  const oldId = oldSaved.id
+  // 账本记的是记忆实际所在的项目（解析过的路径），不是会话里原样的 cwd
+  const ws = oldSaved.workspacePath!
   const currentId = (await h.call('memory_save', { ...base, action: 'create', type: 'project', summary: '归档区多大', ...current }) as Saved).record.id
   const decision = await h.call('memory_save', {
     ...base, action: 'create', type: 'decision', name: '暂停归档', summary: '先不归档', content: '容量不够，暂停新增归档', related: [oldId],
   }) as Saved
   expect(decision.kind).toBe('saved')
   const { entry } = await h.ledger.upsert({
-    kind: 'missed-change', memoryIds: [oldId, currentId], summary: '漏记的变化', workspaces: [h.cwd, h.cwd],
+    kind: 'missed-change', memoryIds: [oldId, currentId], summary: '漏记的变化', workspaces: [ws, ws],
     fingerprint: conflictFingerprint([{ id: oldId, ...old }, { id: currentId, ...current }]),
   }, Date.now())
   const resolved = await h.call('memory_confirm', { action: 'resolve', decisionId: entry.id, verdict: 'as-versions', current: currentId }) as { kind: string }

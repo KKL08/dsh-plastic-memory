@@ -628,6 +628,7 @@ function tapTable(t: MemoryTable, mode: 'strip' | 'spy', seen: ScopeReadOptions[
     update: (id, from, fn) => t.update(id, from, fn),
     delete: (id, at, skipIf) => t.delete(id, at, skipIf),
     copiesOf: id => t.copiesOf(id),
+    completeCopiesOf: ids => t.completeCopiesOf(ids),
     maintain: d => t.maintain(d),
   }
 }

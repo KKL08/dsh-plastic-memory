@@ -32,7 +32,7 @@ describe('apply-proposal（采纳建议：保留一方、都保留）', () => {
     const e = env({ llm: answering(said(action, extra)) })
     await seedPair(e)
     const fingerprint = conflictFingerprint([(await e.store.get('mem_a'))!, (await e.store.get('mem_b'))!])
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint }, 2)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint }, 2)
     ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
     const suggestion = (await e.decisions.get(entry.id))!.suggestion!
     return { e, entry, suggestion }
@@ -72,7 +72,7 @@ describe('apply-proposal（采纳建议：保留一方、都保留）', () => {
     expect(await e.snapshots.list()).toEqual([])
     const [settled] = await e.decisions.listSettled()
     expect(settled!.settled).toEqual({ verdict: 'keep-both', at: NOW, proposal: { source: 'suggestion', action: 'keep-both' } })
-    expect((await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '再报', fingerprint: settled!.fingerprint! }, 3)).settled).toBe(true)
+    expect((await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '再报', fingerprint: settled!.fingerprint! }, 3)).settled).toBe(true)
 
     ok(await e.run({ cmd: 'undo', decisionId: entry.id }))
     expect((await horizontalOf(e, entry.id)).suggestion?.id).toBe(suggestion.id)
@@ -153,7 +153,7 @@ describe('apply-proposal（采纳建议：保留一方、都保留）', () => {
     const e = env()
     expect(err(await e.run({ cmd: 'apply-proposal', decisionId: 'pd_ghost', suggestionId: 'sg_x' })).code).toBe('not-found')
     await e.store.create(record({ id: 'mem_v', content: '用 npm' }))
-    const vertical = (await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：用 pnpm', summary: 'v', fingerprint: 'fp-v' }, 1)).entry
+    const vertical = (await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：用 pnpm', summary: 'v', fingerprint: 'fp-v' }, 1)).entry
     expect(err(await e.run({ cmd: 'apply-proposal', decisionId: vertical.id, suggestionId: 'sg_x' })).code).toBe('stale')
     await e.decisions.syncOverflow(SESSION_WS, { mode: 'relax', tier: 1 }, 1, '超限')
     const overflow = (await e.decisions.list()).find(d => d.kind === 'overflow')!
@@ -165,7 +165,7 @@ describe('apply-proposal（采纳建议：保留一方、都保留）', () => {
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', scope: 'workspace', workspacePath: OTHER_WS }))
     const records = [(await e.store.get('mem_a'))!, (await e.store.get('mem_b', { workspacePath: OTHER_WS }))!]
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(records) }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', OTHER_WS], summary: '包管理器矛盾', fingerprint: conflictFingerprint(records) }, 1)
     ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
     const suggestionId = (await e.decisions.get(entry.id))!.suggestion!.id
     expect(err(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId })).code).toBe('cross-workspace')
@@ -196,7 +196,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
   /** 条目带真实冲突指纹，走「补上建议」写进一份融合建议（依据由真实函数算出）。 */
   async function suggestMerge(e: ReturnType<typeof env>) {
     const pair = await Promise.all(['mem_a', 'mem_b'].map(id => e.store.get(id, { workspacePath: SESSION_WS })))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair as MemoryRecord[]) }, 2)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: (pair as MemoryRecord[]).map(workspaceLabel), summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair as MemoryRecord[]) }, 2)
     ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
     const suggestion = (await e.decisions.get(entry.id))!.suggestion!
     expect(suggestion.action).toBe('merge')
@@ -224,7 +224,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
 
   it('保留方改写成融合稿、另一条软删，两条各拍一份改前快照；条目结清为 plan-applied，带回执、依据、改后指纹，引用被删那条的其他条目清掉', async () => {
     const { e, entry, suggestion } = await merged()
-    const other = (await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_c'], summary: '另一条冲突', fingerprint: 'fp-bc' }, 1)).entry
+    const other = (await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_c'], workspaces: ['global', 'global'], summary: '另一条冲突', fingerprint: 'fp-bc' }, 1)).entry
     e.clock.now = LATER
     const body = ok(await adopt(e, entry.id, suggestion.id))
     const snaps = await e.snapshots.list()
@@ -516,7 +516,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
 
     it('结账没写进去：引用 B 的其他条目原样留着', async () => {
       const { e, entry, suggestion } = await merged({ wrapPending: ledgerFailing('before') })
-      const other = (await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_other'], summary: '另一对', fingerprint: 'fp-other' }, 1)).entry
+      const other = (await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_other'], workspaces: ['global', 'global'], summary: '另一对', fingerprint: 'fp-other' }, 1)).entry
       e.clock.now = LATER
       expect(err(await adopt(e, entry.id, suggestion.id))).toMatchObject({ code: 'failed' })
       expect((await e.decisions.list()).map(d => d.id).sort()).toEqual([entry.id, other.id].sort())
@@ -584,7 +584,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
     const e = env()
     await seedPair(e)
     const pair = [(await e.store.get('mem_a'))!, (await e.store.get('mem_b'))!]
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 2)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 2)
     const ops = [{ kind: 'edit' as const, memoryId: 'mem_a', ...DRAFT, content: `token ${FAKE_SECRET.sk}` }, { kind: 'forget' as const, memoryId: 'mem_b' }]
     const suggestion = { id: 'sg_x', action: 'merge' as const, reason: 'r', ops, basis: suggestionBasis(entry, pair), isSourced: false, generatedAt: NOW }
     expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => e.store.get(id))).toBe('written')
@@ -628,7 +628,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', scope: 'workspace', workspacePath: OTHER_WS }))
     const pair = [(await e.store.get('mem_a'))!, (await e.store.get('mem_b', { workspacePath: OTHER_WS }))!]
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', OTHER_WS], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 1)
     ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
     const suggestionId = (await e.decisions.get(entry.id))!.suggestion!.id
     expect(err(await adopt(e, entry.id, suggestionId)).code).toBe('cross-workspace')
@@ -683,7 +683,7 @@ describe('draft-proposal 与按要求应用（补充要求）', () => {
     const e = env(opts)
     await seedPair(e)
     const pair = [(await e.store.get('mem_a'))!, (await e.store.get('mem_b'))!]
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 2)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 2)
     return { e, entry }
   }
   const draft = async (e: ReturnType<typeof env>, decisionId: string, extra: Partial<Extract<MemoryCommand, { cmd: 'draft-proposal' }>> = {}) =>
@@ -804,7 +804,7 @@ describe('draft-proposal 与按要求应用（补充要求）', () => {
       const bases = await basesOf(e)
       expect(err(await e.run({ cmd: 'draft-proposal', decisionId: 'pd_ghost', request: '融合', bases })).code).toBe('not-found')
       await e.store.create(record({ id: 'mem_v', content: '用 npm' }))
-      const vertical = (await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：用 pnpm', summary: 'v', fingerprint: 'fp-v' }, 1)).entry
+      const vertical = (await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：用 pnpm', summary: 'v', fingerprint: 'fp-v' }, 1)).entry
       expect(err(await e.run({ cmd: 'draft-proposal', decisionId: vertical.id, request: '融合', bases })).code).toBe('invalid-args')
       await e.store.update({ id: 'mem_b' }, r => ({ ...r, status: 'deleted', deletedAt: NOW }))
       expect(err(await e.run({ cmd: 'draft-proposal', decisionId: entry.id, request: '融合', bases }))).toMatchObject({ code: 'not-found', memoryIds: ['mem_b'] })
@@ -1134,7 +1134,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
       await expect(stat(agentsMdPath())).rejects.toThrow()
       expect(ledgerItems(pendingViewSchema.parse(await e.readView('pending')))).toEqual([])
       // 同一条按改后的内容再被扫到：算已结清，不再挂账
-      expect((await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md', summary: '再报', fingerprint: conflictFingerprint([written], BASELINE) }, LATER)).settled).toBe(true)
+      expect((await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: [SESSION_WS], baselineRef: 'AGENTS.md', summary: '再报', fingerprint: conflictFingerprint([written], BASELINE) }, LATER)).settled).toBe(true)
     })
 
     it('改写后撤销：记忆恢复原样，条目回到待处理，建议照常显示', async () => {

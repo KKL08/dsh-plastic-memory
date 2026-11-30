@@ -124,7 +124,7 @@ describe('suggest（补上建议）', () => {
     const e = env({ llm, workspacePath: SESSION_WS })
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm', scope: 'workspace', workspacePath: SESSION_WS }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', tags: ['npm'] }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', workspaces: [SESSION_WS, 'global'], fingerprint: 'fp-ab' }, 1)
     ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
     expect((await horizontalOf(e, entry.id)).suggestion?.ops).toEqual([
       { kind: 'forget', memoryId: 'mem_a' },
@@ -137,7 +137,7 @@ describe('suggest（补上建议）', () => {
     const e = env({ llm })
     await e.store.create(record({ id: 'mem_a', name: '甲', content: `用 pnpm，token ${FAKE_SECRET.github}` }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm' }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', workspaces: ['global', 'global'], fingerprint: 'fp-ab' }, 1)
     expect(err(await e.run({ cmd: 'suggest', decisionId: entry.id })).code).toBe('has-secret')
     expect(prompts).toEqual([])
     await e.run({ cmd: 'refresh-views' })
@@ -169,7 +169,7 @@ describe('suggest（补上建议）', () => {
     const e = env({ llm })
     expect(err(await e.run({ cmd: 'suggest', decisionId: 'pd_ghost' })).code).toBe('not-found')
     await e.store.create(record({ id: 'mem_v', content: '用 npm' }))
-    const vertical = (await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：用 pnpm', summary: 'v', fingerprint: 'fp-v' }, 1)).entry
+    const vertical = (await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：用 pnpm', summary: 'v', workspaces: ['global'], fingerprint: 'fp-v' }, 1)).entry
     expect(err(await e.run({ cmd: 'suggest', decisionId: vertical.id })).code).toBe('no-baseline')
     await e.decisions.syncOverflow(SESSION_WS, { mode: 'relax', tier: 1 }, 1, '超限')
     const overflow = (await e.decisions.list()).find(d => d.kind === 'overflow')!

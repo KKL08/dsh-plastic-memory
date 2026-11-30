@@ -502,7 +502,7 @@ describe('自动整组撤回', () => {
     return runId
   }
 
-  it('同一对已有一条成员顺序相反的未结清提醒、这次写入沿用了它：整组撤回同样收走它', async () => {
+  it('同一对已有一条成员顺序相反的未结清提醒：这次写入按方向另挂一条，整组撤回只收走新挂的，相反方向那条留着', async () => {
     const t = await env()
     await seed(t, page(), decision({ related: ['mem_o'] }), page({ id: 'mem_o', name: '旧的归档容量', content: '归档区容量 5 单位' }))
     await halfDone(t, async () => {
@@ -510,11 +510,15 @@ describe('自动整组撤回', () => {
         id: 'pd_reversed', kind: 'premise-changed', via: RELATED_RECHECK_VIA, memoryIds: ['mem_p', 'mem_d'], summary: '依据变了', firstSeenAt: 1, workspaces: [P1, P1], fingerprint: 'fp-earlier',
       })
     })
-    // 前提：这次写入沿用了那条，成员顺序照旧
-    expect((await t.signals()).map(d => [d.id, d.memoryIds])).toEqual([['pd_reversed', ['mem_p', 'mem_d']]])
+    // 「依据已变」带方向：决定→前提这一向另挂一条，不沿用前提→决定那条
+    const signals = await t.signals()
+    expect(signals.map(d => d.memoryIds)).toEqual(expect.arrayContaining([['mem_p', 'mem_d'], ['mem_d', 'mem_p']]))
+    expect(signals).toHaveLength(2)
+    const reversed = (await t.e.pending.get('pd_reversed'))!
+    expect(reversed.fingerprint).toBe('fp-earlier')
     await settleOpenGroups(deps(t), { by: 'gui' })
     expect((await t.get('mem_o'))?.status).toBe('active')
-    expect(await t.signals()).toEqual([])
+    expect(await t.signals()).toEqual([reversed])
   })
 
   it('整组撤回只收本次写入的指纹：同一对、别的写入挂的未结清提醒留着', async () => {

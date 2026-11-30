@@ -90,8 +90,8 @@ describe('待处理视图', () => {
     await h.decisions.syncOverflow(WS, { mode: 'relax', tier: 2 }, 1, '超限')
     const [overflow] = await h.decisions.listOverflow()
     const promote = (await h.decisions.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], summary: '', fingerprint: 'c' }, 2)).entry
-    const vertical = (await h.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', fingerprint: 'v' }, 3)).entry
-    const horizontal = (await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h' }, 4)).entry
+    const vertical = (await h.decisions.upsert({ memoryIds: ['mem_v'], workspaces: [WS], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', fingerprint: 'v' }, 3)).entry
+    const horizontal = (await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 4)).entry
 
     const { pending } = await h.views()
     expect(pendingViewSchema.parse(pending)).toEqual(pending)
@@ -175,9 +175,9 @@ describe('待处理视图', () => {
     await h.store.create(w({ id: 'mem_low', name: 'L', confidence: 0.5, lastConfirmedAt: T0 + 10 }))
     await h.store.create(w({ id: 'mem_high', name: 'H', confidence: 0.9, lastConfirmedAt: T0 }))
     await h.store.create(w({ id: 'mem_old', name: 'O', confidence: 0.9, lastConfirmedAt: T0 - 10 }))
-    await h.decisions.upsert({ memoryIds: ['mem_low', 'mem_high'], summary: '按置信度', fingerprint: 'c' }, 1)
-    await h.decisions.upsert({ memoryIds: ['mem_old', 'mem_high'], summary: '同置信度按确认时间', fingerprint: 't' }, 2)
-    await h.decisions.upsert({ memoryIds: ['mem_gone', 'mem_low'], summary: '悬空', fingerprint: 'g' }, 3)
+    await h.decisions.upsert({ memoryIds: ['mem_low', 'mem_high'], workspaces: [WS, WS], summary: '按置信度', fingerprint: 'c' }, 1)
+    await h.decisions.upsert({ memoryIds: ['mem_old', 'mem_high'], workspaces: [WS, WS], summary: '同置信度按确认时间', fingerprint: 't' }, 2)
+    await h.decisions.upsert({ memoryIds: ['mem_gone', 'mem_low'], workspaces: [WS, WS], summary: '悬空', fingerprint: 'g' }, 3)
     const { pending } = await h.views()
     expect(pendingViewSchema.parse(pending)).toEqual(pending)
     expect(pending.items.map(i => i.kind === 'conflict-horizontal' && [i.summary, i.preferredId])).toEqual([
@@ -189,7 +189,7 @@ describe('待处理视图', () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_a', name: 'A', type: 'decision' }))
     await h.store.create(w({ id: 'mem_b', name: 'B', type: 'mystery' }))
-    await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h' }, 1)
+    await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 1)
     const { pending } = await h.views()
     expect(pending.typeLabels).toMatchObject({ preference: '行为偏好', procedure: '可复用流程', decision: '决定', mystery: 'mystery' })
   })
@@ -198,7 +198,7 @@ describe('待处理视图', () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_a', name: 'A' }))
     await h.store.create(w({ id: 'mem_b', name: 'B' }))
-    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h' }, 1)
+    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 1)
     expect((await h.views()).pending.dot).toBe('amber')
     await h.resolve(entry.id, 'keep-both')
     await writeFile(join(wsDir(), 'broken.md'), 'no frontmatter')
@@ -619,7 +619,7 @@ describe('最近删除视图', () => {
     await h.store.create(w({ id: 'mem_a', name: 'A' }))
     await h.store.create(w({ id: 'mem_b', name: 'B' }))
     await h.store.create(w({ id: 'mem_x', name: 'X' }))
-    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h' }, 1)
+    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 1)
     await h.resolve(entry.id, 'keep-left')
     h.setClock(T0 + 5000)
     await h.forget(['mem_x'])
@@ -637,7 +637,7 @@ describe('最近删除视图', () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_a', name: 'A', type: 'legacy-a' }))
     await h.store.create(w({ id: 'mem_b', name: 'B', type: 'legacy-b' }))
-    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h' }, 1)
+    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 1)
     await h.resolve(entry.id, 'keep-left')
     const { deleted } = await h.views()
     expect(deletedViewSchema.parse(deleted)).toEqual(deleted)
@@ -647,7 +647,7 @@ describe('最近删除视图', () => {
   it('垂直冲突以基线为准删掉的：来源写基线出处', async () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_v', name: 'V' }))
-    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '矛盾', fingerprint: 'v' }, 1)
+    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_v'], workspaces: [WS], baselineRef: 'AGENTS.md：包管理', summary: '矛盾', fingerprint: 'v' }, 1)
     await h.resolve(entry.id, 'keep-right')
     const { deleted } = await h.views()
     expect(deleted.items[0].cause).toMatchObject({ verdict: 'keep-right', baselineRef: 'AGENTS.md：包管理' })
@@ -1269,7 +1269,7 @@ describe('待处理视图：冲突的处理建议', () => {
   async function seeded(h: ReturnType<typeof harness>, contentA = '用 pnpm') {
     await h.store.create(w({ id: 'mem_a', name: 'A', content: contentA }))
     await h.store.create(w({ id: 'mem_b', name: 'B', content: '用 npm' }))
-    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h' }, 4)
+    const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 4)
     const records = async () => Promise.all(['mem_a', 'mem_b'].map(id => h.store.get(id, { workspacePath: WS })))
     const read = (id: string) => h.store.get(id, { workspacePath: WS })
     return { entry, records, read }
@@ -1306,9 +1306,9 @@ describe('待处理视图：冲突的处理建议', () => {
     expect(pendingViewSchema.parse((await h.views()).pending).items).toHaveLength(1)
 
     // 冲突指纹变了（同一对再报、内容变了）：建议不算数
-    await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h2' }, 5)
+    await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h2' }, 5)
     expect(await horizontal(h)).toMatchObject({ noSuggestion: { code: 'not-generated' } })
-    await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'h' }, 6)
+    await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 6)
     expect((await horizontal(h)).suggestion?.id).toBe('sg_1')
 
     // 任一条只改了标签：完整内容指纹变了，建议不算数
@@ -1321,7 +1321,7 @@ describe('待处理视图：冲突的处理建议', () => {
     expect((await h.views()).pending.items.filter(i => i.kind === 'conflict-horizontal')).toEqual([])
   })
 
-  it('生成后一条被提升为全局（内容没变）：建议不再进视图', async () => {
+  it('生成后一条被提升为全局（内容没变）：建议不再进视图；卡上那一方不拿全局那份顶替，标出要重新体检', async () => {
     const h = harness()
     const { entry, records, read } = await seeded(h)
     const [a, b] = await records()
@@ -1329,9 +1329,10 @@ describe('待处理视图：冲突的处理建议', () => {
     expect((await horizontal(h)).suggestion?.id).toBe('sg_1')
     await h.store.put({ ...b!, scope: 'global', workspacePath: undefined }, { workspacePath: WS })
     const item = await horizontal(h)
-    expect(item.right).toMatchObject({ id: 'mem_b', scope: 'global' })
+    expect(item.right).toBeNull()
+    expect(item.isMemberUnlocated).toBe(true)
     expect(item.suggestion).toBeUndefined()
-    expect(item.noSuggestion).toEqual({ code: 'not-generated' })
+    expect(item.noSuggestion).toBeUndefined()
   })
 
   it('有范围开着梦境时按账本成员认副本：一条被提升为全局后那一方认不出，标出要重新体检，摘要不变', async () => {
@@ -1411,7 +1412,7 @@ describe('待处理视图：冲突的处理建议', () => {
   describe('垂直冲突', () => {
     async function seededVertical(h: ReturnType<typeof harness>, content = '用 npm') {
       await h.store.create(w({ id: 'mem_v', name: 'V', content }))
-      const { entry } = await h.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '和 AGENTS.md 矛盾', fingerprint: 'v' }, 4)
+      const { entry } = await h.decisions.upsert({ memoryIds: ['mem_v'], workspaces: [WS], baselineRef: 'AGENTS.md：包管理', summary: '和 AGENTS.md 矛盾', fingerprint: 'v' }, 4)
       const read = (id: string) => h.store.get(id, { workspacePath: WS })
       return { entry, memory: (await read('mem_v'))!, read }
     }

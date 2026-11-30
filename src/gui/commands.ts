@@ -10,7 +10,7 @@ import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { detectSecrets, hasCriticalSecret, hasSecret } from '../secrets.ts'
 import {
-  baselineBasisOf, candidateFingerprint, conflictFingerprint, isBaselineCurrent, isBasisCurrent, suggestionBasis, type MisplacedIgnore, type PendingDecisionsStore,
+  baselineBasisOf, candidateFingerprint, conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, suggestionBasis, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
 } from '../governance/decisions.ts'
 import { isModelChange } from '../governance/undo-rules.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
@@ -31,7 +31,7 @@ import { applyChangeset, receiptsOfEntry, rollBackEntry } from '../tools/changes
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
 import {
-  copyHistory, crossWorkspaceNote, gateRecords, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
+  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
 } from '../tools/workspace-gate.ts'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, VIEW_BEHIND_CODES, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
@@ -59,7 +59,7 @@ import { checkupKey } from './contract.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import { DialogueStoreUnavailable, type DialogueRecordStore } from '../storage/dialogue-records.ts'
 import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
-import { isLocatingByMembers, readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 
 const VERSION_ID_RE = new RegExp(`^${VERSION_ID_PATTERN}$`)
 
@@ -461,16 +461,24 @@ async function runBatch(
   }
 }
 
+/** 成员身份定位不了的冲突条目（缺 workspaces、或 workspaces 坏了）只能忽略：裁决、生成方案、补上建议都先要重新体检补齐。 */
+const UNLOCATED_TEXT = '成员身份无法定位，请重新体检后再处理'
+
+/** 删掉这些副本之后清账（keep 里的条目留着）：同 forget，缺作用域的旧条目只在这个 id 别处没有副本时按 id 清。 */
+async function clearDeleted(deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>, deleted: readonly CopyRef[], keep?: string | readonly string[]): Promise<void> {
+  await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), ...(keep !== undefined ? { keep } : {}) })
+}
+
 /**
- * 一批的结账：删除项按 id 清掉指向它们的账本条目（同 forget，keepId 那条留着），再把那条整理记录收尾（补上给旧版本读的整条回执）。
+ * 一批的结账：删除项按实际删掉的副本清掉指向它们的账本条目（同 forget，keepId 那条留着），再把那条整理记录收尾（补上给旧版本读的整条回执）。
  * 一项都没留下的，整理记录移出账本，返回 undefined。
  */
 async function settleBatch(
-  runId: string, writes: readonly BatchWrite[], deps: Pick<MemoryCommandDeps, 'decisions'>, keepId?: string,
+  runId: string, writes: readonly BatchWrite[], deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>, keepId?: string,
 ): Promise<PendingDecision | undefined> {
   try {
-    const forgotten = writes.filter(w => w.op === 'forget').map(w => w.memoryId)
-    if (forgotten.length > 0) await deps.decisions.removeByMemoryIds(forgotten, keepId === undefined ? runId : [runId, keepId])
+    const forgotten = writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written))
+    if (forgotten.length > 0) await clearDeleted(deps, forgotten, keepId === undefined ? runId : [runId, keepId])
     return await deps.decisions.finishChangeRun(runId, { writes, summary: `整理所选 ${writes.length} 条`, workspaces: writes.map(w => workspaceLabel(w.written)) })
   } catch (error) {
     // 收尾抛错时重读账本：整理记录在、回执也在，就算记上了（撤销按回执做，不靠收尾补的那几项）
@@ -711,8 +719,10 @@ async function dispatch(
       ? `${subject}${isRewrite ? '或指令文件' : ''}在方案生成后被改过，处理方案已失效。未做任何改动`
       : `${subject}${isRewrite ? '或指令文件' : ''}刚被改过或建议已换了一份，建议已失效。未做任何改动`)
     if (plan === undefined) return stale()
-    // 同裁决的定位口径；不在用的按对不上算
-    const located = await Promise.all(entry.memoryIds.map(id => locate(id, undefined)))
+    // 同裁决的定位口径：按条目记下的副本读，一直用到实际写入；成员身份定位不了的旧条目要先重新体检。不在用的按对不上算
+    const copies = entryCopies(entry)
+    if (copies.kind !== 'copies') return fail(cmd, 'stale', UNLOCATED_TEXT)
+    const located = await Promise.all(copies.members.map(m => locateCopy(deps.store, m.memoryId, m.scope)))
     const live = located.map(r => (r?.status === 'active' ? r : undefined))
     if (!isBasisCurrent(entry, plan.basis, live)) return stale()
     const records = live as MemoryRecord[]
@@ -803,14 +813,14 @@ async function dispatch(
           await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
         }
       }
-      await deps.decisions.removeByMemoryIds(writes.filter(w => w.op === 'forget').map(w => w.memoryId), entry.id)
+      await clearDeleted(deps, writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written)), entry.id)
       // 改写的那条同理：结清的读写之间被别处删掉，删除的连带清理已经跑过，这条结清（连同建议稿）是被写回来的，照删除的规矩清掉
-      const dropped: string[] = []
+      const dropped: CopyRef[] = []
       for (const w of writes.filter(w => w.op === 'edit')) {
         const scope = scopeOfMemory(w.written)
-        if (scope !== undefined && (await locateCopy(deps.store, w.memoryId, scope))?.status !== 'active') dropped.push(w.memoryId)
+        if (scope !== undefined && (await locateCopy(deps.store, w.memoryId, scope))?.status !== 'active') dropped.push(copyRefOf(w.written))
       }
-      if (dropped.length > 0) await deps.decisions.removeByMemoryIds(dropped)
+      if (dropped.length > 0) await clearDeleted(deps, dropped)
       return undefined
     } catch (error) {
       const recorded = (await deps.decisions.listSettled().catch(() => []))
@@ -1022,8 +1032,8 @@ async function dispatch(
           if (!(await deps.store.hardDelete(rec, { at: scopeAt(rec.workspacePath), isHistoryCarried: true }, current => (isRestored = current.status !== 'deleted')))) {
             return isRestored ? fail(cmd, 'failed', `记忆 ${command.memoryId} 刚被恢复或改过，没有彻底删除`) : notFound(command.memoryId)
           }
-          // 账本按 id 记：哪层都没有它了才清，指向它的裁决撤销随之找不到
-          if ((await deps.store.get(rec.id)) === undefined) await deps.decisions.removeByMemoryIds([rec.id])
+          // 清掉这一份副本的条目，指向它的裁决撤销随之找不到；别的作用域里同 id 那一份的条目留着
+          await clearDeleted(deps, [copyRefOf(rec)])
           return { ok: true, cmd, memoryIds: [rec.id] }
         }
         // 在用的只给密钥条目用：不含密钥的记忆 forget 会软删，与「彻底删除」的承诺不符
@@ -1118,7 +1128,7 @@ async function dispatch(
         return stale()
       }
       const isRemoved = outcome !== 'has-secret'
-      if (removed !== undefined && isRemoved) await deps.decisions.removeByMemoryIds([removed.record.id])
+      if (removed !== undefined && isRemoved) await clearDeleted(deps, [copyRefOf(removed.record)])
       const memoryIds = removed !== undefined && isRemoved ? [kept.record.id, removed.record.id] : [kept.record.id]
       const entry = await deps.decisions.addEdit(committed!, {
         memoryIds, summary: command.name, workspaces: memoryIds.map(id => workspaceLabel(targets.find(t => t.record.id === id)!.record)),
@@ -1421,13 +1431,13 @@ async function dispatch(
       if (entry === undefined) return notFound(command.decisionId)
       const shape = conflictShape(entry)
       if (shape === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`)
-      // 有范围开着梦境时按账本的「作用域 + id」认成员（同建议生成、冲突卡片），会话所在项目不能替代成员作用域；
-      // 否则同裁决的定位口径。写入时按同一口径重读核对
-      const byMembers = isLocatingByMembers(await readCheckupDuties(deps.dreams))
-      if (byMembers && (entry.workspaces?.length !== entry.memoryIds.length || entry.workspaces.some(w => scopeOfLedger(w) === undefined))) return fail(cmd, 'stale', '成员身份无法定位，请重新体检后再处理')
+      // 同裁决、采纳的定位口径：按条目记下的副本读（作用域加 id），会话所在项目不能替代成员作用域；写入时按同一口径重读核对。
+      // 成员身份定位不了的旧条目不读成员，要先重新体检
+      const copies = entryCopies(entry)
+      if (copies.kind !== 'copies') return fail(cmd, 'stale', UNLOCATED_TEXT)
       const read = (id: string) => locate(id, undefined)
-      const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace)!)
-      const records = await Promise.all(entry.memoryIds.map((id, i) => byMembers ? readMember(id, entry.workspaces![i]!) : read(id)))
+      const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace))
+      const records = await Promise.all(copies.members.map(m => locateCopy(deps.store, m.memoryId, m.scope)))
       const gone = entry.memoryIds.filter((_, i) => records[i]?.status !== 'active')
       if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
       const live = records as MemoryRecord[]
@@ -1453,7 +1463,7 @@ async function dispatch(
       const outcome = generated.ok
         ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now } }
         : { failure: { basis, cause: generated.cause, at: now } }
-      const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, byMembers ? { members: entry.workspaces!, readMember } : {})
+      const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, { members: entry.workspaces!, readMember })
       if (written === 'gone') return notFound(entry.id)
       if (written === 'claimed') return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
       if (written === 'stale') return behind('stale', entry.memoryIds, `${shape === 'vertical' ? '这条记忆' : '这两条'}刚被改过，界面已换成最新内容；这次生成的建议没有写入`)
@@ -1473,9 +1483,11 @@ async function dispatch(
       if (shape === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没法按要求生成处理方案`)
       const bases: readonly { updatedAt: number; digest: string }[] = command.bases
       if (bases.length !== entry.memoryIds.length) return fail(cmd, 'invalid-args', `卡片版本给了 ${bases.length} 条，待决项 ${entry.id} 涉及 ${entry.memoryIds.length} 条记忆`)
-      // 同裁决的定位口径；生成完按同一口径重读核对
-      const read = (id: string) => locate(id, undefined)
-      const records = await Promise.all(entry.memoryIds.map(read))
+      // 同裁决的定位口径：按条目记下的副本读；生成完按同一口径重读核对
+      const copies = entryCopies(entry)
+      if (copies.kind !== 'copies') return fail(cmd, 'stale', UNLOCATED_TEXT)
+      const readMembers = () => Promise.all(copies.members.map(m => locateCopy(deps.store, m.memoryId, m.scope)))
+      const records = await readMembers()
       const gone = entry.memoryIds.filter((_, i) => records[i]?.status !== 'active')
       if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
       const live = records as MemoryRecord[]
@@ -1509,7 +1521,7 @@ async function dispatch(
         return fail(cmd, 'llm-invalid-output', '模型的输出不是要求的 JSON 格式')
       }
       // 生成期间两条被改过（只改了摘要、标签也算）：这一份按旧内容出的，丢弃
-      const after = await Promise.all(entry.memoryIds.map(read))
+      const after = await readMembers()
       if (!isBasisCurrent(entry, basis, after.map(r => (r?.status === 'active' ? r : undefined)))) {
         return behind('stale', entry.memoryIds, `${shape === 'vertical' ? '这条记忆' : '这两条'}在生成期间被改过，界面已换成最新内容；这份方案已丢弃`)
       }

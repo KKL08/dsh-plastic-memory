@@ -32,14 +32,14 @@ describe('处理视图：四种新发现', () => {
     const [d, p] = [await create(e, 'mem_d'), await create(e, 'mem_p')]
     const [x, y] = [await create(e, 'mem_x', { scope: 'workspace', workspacePath: SESSION_WS }), await create(e, 'mem_y', { scope: 'workspace', workspacePath: OTHER_WS })]
     const v = await create(e, 'mem_v')
-    const missed = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], summary: '端口从 8100 改成了 8200', fingerprint: conflictFingerprint([a, b]), plan: { kind: 'as-versions', current: 'mem_b' } }, 1)).entry
-    const exception = (await e.decisions.upsert({ kind: 'exception', memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：一律用 pnpm', summary: '脚本目录另用 npm', fingerprint: conflictFingerprint([v]) }, 2)).entry
-    const premise = (await e.decisions.upsert({ kind: 'premise-changed', memoryIds: ['mem_d', 'mem_p'], summary: '「暂停归档」依据的「归档容量」改过了', fingerprint: 'fp-premise' }, 3)).entry
+    const missed = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '端口从 8100 改成了 8200', fingerprint: conflictFingerprint([a, b]), plan: { kind: 'as-versions', current: 'mem_b' } }, 1)).entry
+    const exception = (await e.decisions.upsert({ kind: 'exception', memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：一律用 pnpm', summary: '脚本目录另用 npm', fingerprint: conflictFingerprint([v]) }, 2)).entry
+    const premise = (await e.decisions.upsert({ kind: 'premise-changed', memoryIds: ['mem_d', 'mem_p'], workspaces: ['global', 'global'], summary: '「暂停归档」依据的「归档容量」改过了', fingerprint: 'fp-premise' }, 3)).entry
     const cross = (await e.decisions.upsert({
       kind: 'cross-duplicate', memoryIds: ['mem_x', 'mem_y'], workspaces: [SESSION_WS, OTHER_WS], summary: '两个项目各记了一遍提交规范',
       fingerprint: conflictFingerprint([x, y]), plan: { kind: 'promote', memoryId: 'mem_y' },
     }, 4)).entry
-    const conflict = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_d'], summary: '互相矛盾', fingerprint: conflictFingerprint([a, d]), sourceCheck: 'unreadable' }, 5)).entry
+    const conflict = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_d'], workspaces: ['global', 'global'], summary: '互相矛盾', fingerprint: conflictFingerprint([a, d]), sourceCheck: 'unreadable' }, 5)).entry
 
     const view = await pendingView(e)
     expect(view.items.map(i => [i.level, i.kind])).toEqual([
@@ -63,9 +63,9 @@ describe('处理视图：四种新发现', () => {
     const [a, b] = [await create(e, 'mem_a'), await create(e, 'mem_b')]
     await create(e, 'mem_c')
     const [x, y] = [await create(e, 'mem_x', { scope: 'workspace', workspacePath: SESSION_WS }), await create(e, 'mem_y', { scope: 'workspace', workspacePath: OTHER_WS })]
-    const missed = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], summary: '变了', fingerprint: conflictFingerprint([a, b]), plan: { kind: 'as-versions', current: 'mem_zzz' } }, 1)).entry
+    const missed = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '变了', fingerprint: conflictFingerprint([a, b]), plan: { kind: 'as-versions', current: 'mem_zzz' } }, 1)).entry
     // 同一对在冲突、漏记的变化、例外三种里最多一条未决：例外用另一对
-    const exception = (await e.decisions.upsert({ kind: 'exception', memoryIds: ['mem_a', 'mem_c'], summary: '例外', fingerprint: 'fp-ex' }, 2)).entry
+    const exception = (await e.decisions.upsert({ kind: 'exception', memoryIds: ['mem_a', 'mem_c'], workspaces: ['global', 'global'], summary: '例外', fingerprint: 'fp-ex' }, 2)).entry
     const cross = (await e.decisions.upsert({ kind: 'cross-duplicate', memoryIds: ['mem_x', 'mem_y'], workspaces: [SESSION_WS, OTHER_WS], summary: '重复', fingerprint: conflictFingerprint([x, y]) }, 3)).entry
     const conflict = (await e.decisions.upsert({ memoryIds: ['mem_x', 'mem_b'], summary: '矛盾', fingerprint: 'fp-c' }, 4)).entry
 
@@ -146,7 +146,7 @@ describe('resolve：四种新发现与冲突的新裁决', () => {
   it('漏记的变化并成版本：带 current 透传给裁决，旧状态那条进历史、条目结清；撤销后旧那条回来、条目回到待处理', async () => {
     const e = env()
     const [a, b] = [await create(e, 'mem_a', { content: '服务监听 8100' }), await create(e, 'mem_b', { content: '服务监听 8200' })]
-    const entry = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], summary: '端口变了', fingerprint: conflictFingerprint([a, b]), plan: { kind: 'as-versions', current: 'mem_b' } }, 1)).entry
+    const entry = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '端口变了', fingerprint: conflictFingerprint([a, b]), plan: { kind: 'as-versions', current: 'mem_b' } }, 1)).entry
 
     const body = ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'as-versions', current: 'mem_b' }))
     expect(body.decisionId).toBe(entry.id)
@@ -163,7 +163,7 @@ describe('resolve：四种新发现与冲突的新裁决', () => {
   it('并成版本删掉的旧那条在「最近删除」里带上这次并成版本作来源，对方是留作当前的那条', async () => {
     const e = env()
     const [a, b] = [await create(e, 'mem_a', { content: '服务监听 8100' }), await create(e, 'mem_b', { content: '服务监听 8200' })]
-    const entry = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], summary: '端口变了', fingerprint: conflictFingerprint([a, b]) }, 1)).entry
+    const entry = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '端口变了', fingerprint: conflictFingerprint([a, b]) }, 1)).entry
     ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'as-versions', current: 'mem_b' }))
     ok(await e.run({ cmd: 'refresh-views' }))
     const deleted = deletedViewSchema.parse(await e.readView('deleted'))
@@ -196,7 +196,7 @@ describe('resolve：四种新发现与冲突的新裁决', () => {
   ] as const)('横向冲突 %s（并成版本时留作当前的可以是左边那条；确实不冲突、记成例外两条都不动）：原样记下裁决值', async (verdict, current, statuses) => {
     const e = env()
     const [a, b] = [await create(e, 'mem_a'), await create(e, 'mem_b')]
-    const entry = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, 1)).entry
+    const entry = (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, 1)).entry
     ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict, ...(current !== undefined ? { current } : {}) }))
     expect((await e.decisions.listSettled()).map(d => [d.id, d.settled?.verdict])).toEqual([[entry.id, verdict]])
     expect([(await e.store.get('mem_a'))!.status, (await e.store.get('mem_b'))!.status]).toEqual(statuses)
@@ -222,8 +222,8 @@ describe('resolve：四种新发现与冲突的新裁决', () => {
   it('表外的组合、并成版本缺 current 或 current 不在这一对里：回 invalid-args，条目和记忆都不动', async () => {
     const e = env()
     const [a, b] = [await create(e, 'mem_a'), await create(e, 'mem_b')]
-    const premise = (await e.decisions.upsert({ kind: 'premise-changed', memoryIds: ['mem_a', 'mem_b'], summary: '依据变了', fingerprint: 'fp-p' }, 1)).entry
-    const missed = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], summary: '变了', fingerprint: conflictFingerprint([a, b]) }, 2)).entry
+    const premise = (await e.decisions.upsert({ kind: 'premise-changed', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '依据变了', fingerprint: 'fp-p' }, 1)).entry
+    const missed = (await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '变了', fingerprint: conflictFingerprint([a, b]) }, 2)).entry
     const before = await e.decisions.list()
     expect(err(await e.run({ cmd: 'resolve', decisionId: premise.id, verdict: 'not-conflict' })).code).toBe('invalid-args')
     expect(err(await e.run({ cmd: 'resolve', decisionId: missed.id, verdict: 'keep-left' })).code).toBe('invalid-args')

@@ -6,7 +6,7 @@ import { RETENTION_MS } from '../retention.ts'
 import { hasCriticalSecret, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import { FINDING_TYPES, kindOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
-import { candidateFingerprint, isBasisCurrent, overflowLevelOf, overflowScopeOf } from '../governance/decisions.ts'
+import { candidateFingerprint, entryCopies, isBasisCurrent, overflowLevelOf, overflowScopeOf } from '../governance/decisions.ts'
 import { asUndoable, isModelChange, undoStateOf } from '../governance/undo-rules.ts'
 import { runRuleScan } from '../governance/rule-scan.ts'
 import { byConfidenceThenConfirmed } from '../snapshot.ts'
@@ -24,7 +24,7 @@ import {
 } from './contract.ts'
 import { isInScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
-import { dreamsScopeStatus, isLocatingByMembers, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsState } from '../governance/dreams-records.ts'
 
 /**
@@ -105,11 +105,6 @@ export function toMemoryCard(r: MemoryRecord, filePath: string): MemoryCard {
   }
 }
 
-function cardOf(id: string | undefined, data: ScopePreread): MemoryCard | null {
-  const r = id === undefined ? undefined : data.byId.get(id)
-  return r === undefined ? null : card(r, data)
-}
-
 /** memberCopies 的键：作用域 + id。 */
 export function copyKey(at: Scope, memoryId: string): string {
   return `${scopeCacheKey(at)}\n${memoryId}`
@@ -165,18 +160,23 @@ export function buildPendingView(input: ViewInput): PendingView {
     }
     else if (kind === 'missed-change') {
       const current = e.plan?.kind === 'as-versions' && e.memoryIds.includes(e.plan.current) ? { current: e.plan.current } : {}
-      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: cardOf(e.memoryIds[0], data), right: cardOf(e.memoryIds[1], data), ...current })
+      const copies = memberCopies(input, e)
+      const [left, right] = copies.map(c => cardOfCopy(c, data))
+      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies) })
     }
     else if (kind === 'exception') {
       // 至少一条（契约 min 1）：账本里成员数不合的跳过
       if (e.memoryIds.length === 0) continue
+      const copies = memberCopies(input, e)
       items.push({
-        kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, memories: e.memoryIds.map(id => cardOf(id, data)),
-        ...(e.baselineRef !== undefined ? { baselineRef: e.baselineRef } : {}),
+        kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, memories: copies.map(c => cardOfCopy(c, data)),
+        ...(e.baselineRef !== undefined ? { baselineRef: e.baselineRef } : {}), ...unlocatedMark(copies),
       })
     }
     else if (kind === 'premise-changed') {
-      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, decision: cardOf(e.memoryIds[0], data), premise: cardOf(e.memoryIds[1], data) })
+      const copies = memberCopies(input, e)
+      const [decision, premise] = copies.map(c => cardOfCopy(c, data))
+      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, decision: decision ?? null, premise: premise ?? null, ...unlocatedMark(copies) })
     }
     else if (kind === 'cross-duplicate') {
       // 提升、删掉、挪走之后账本里的条目还未决（memory_promote 不碰账本）：有一条已不在它记下的项目里就不显示，下次体检清掉。
@@ -199,24 +199,24 @@ export function buildPendingView(input: ViewInput): PendingView {
       continue
     }
     else if (e.baselineRef !== undefined) {
-      const copies = conflictCopies(input, e)
+      const copies = memberCopies(input, e)
       const memory = copies[0]
       items.push({
         kind: 'conflict-vertical', level: PENDING_LEVEL_OF_KIND['conflict-vertical'], ...base, summary: e.summary, memory: memory === undefined ? null : card(memory.record, data, memory.filePath), baselineRef: e.baselineRef,
         ...suggestionState(e, copies.map(c => c?.record)),
         ...(input.generatingSuggestions?.has(e.id) === true ? { isGeneratingSuggestion: true as const } : {}),
-        ...unlocatedMark(input, copies),
+        ...unlocatedMark(copies),
       })
     } else {
-      const copies = conflictCopies(input, e)
-      const cards = copies.map(c => c === undefined ? null : card(c.record, data, c.filePath))
+      const copies = memberCopies(input, e)
+      const cards = copies.map(c => cardOfCopy(c, data))
       const preferred = copies.map(c => c?.record).filter(r => r !== undefined).sort(byConfidenceThenConfirmed)[0]
       items.push({
         kind: 'conflict-horizontal', level: PENDING_LEVEL_OF_KIND['conflict-horizontal'], ...base, summary: e.summary, left: cards[0] ?? null, right: cards[1] ?? null,
         ...(preferred !== undefined ? { preferredId: preferred.id } : {}),
         ...suggestionState(e, copies.map(c => c?.record)),
         ...(input.generatingSuggestions?.has(e.id) === true ? { isGeneratingSuggestion: true as const } : {}),
-        ...unlocatedMark(input, copies),
+        ...unlocatedMark(copies),
         ...(e.sourceCheck !== undefined ? { sourceCheck: e.sourceCheck } : {}),
       })
     }
@@ -252,32 +252,22 @@ export function buildPendingView(input: ViewInput): PendingView {
   return { version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)) }
 }
 
-/** 这次预读时有范围开着梦境：冲突成员按账本的「作用域 + id」认副本（与建议生成、手动补建议同一个判定）。 */
-function isByMembers(input: ViewInput): boolean {
-  return input.data.dreamsState !== undefined && isLocatingByMembers(input.data.dreamsState)
-}
-
 /**
- * 冲突各成员在卡片上用的那一份。按成员认时取账本记下的作用域里那份，认不出为 undefined；
- * 否则按 id 取预读留下的那份（同 id 只留一份，可能是别的作用域的副本）。
+ * 冲突、漏记的变化、依据已变、例外提示各成员在卡片上用的那一份：账本记下的作用域里那份（与裁决、补上建议、采纳定位同一份），
+ * 认不出、那里读不到为 undefined。不拿预读按 id 留下的别的作用域的同 id 副本顶替：卡上显示的就是操作会动的那一份。
  */
-function conflictCopies(input: ViewInput, entry: PendingDecision): Array<{ record: MemoryRecord; filePath: string | undefined } | undefined> {
-  if (!isByMembers(input)) {
-    return entry.memoryIds.map(id => {
-      const r = input.data.byId.get(id)
-      return r === undefined ? undefined : { record: r, filePath: input.data.filePaths.get(id) }
-    })
-  }
-  return entry.memoryIds.map((id, i) => {
-    const label = entry.workspaces?.length === entry.memoryIds.length ? entry.workspaces[i] : undefined
-    const at = label === undefined ? undefined : scopeOfLedger(label)
-    return at === undefined ? undefined : memberCopyIn(input, id, at)
-  })
+function memberCopies(input: ViewInput, entry: PendingDecision): Array<{ record: MemoryRecord; filePath: string | undefined } | undefined> {
+  const copies = entryCopies(entry)
+  return entry.memoryIds.map((id, i) => (copies.kind === 'copies' ? memberCopyIn(input, id, copies.members[i]!.scope) : undefined))
 }
 
-/** 按成员认时有一方认不出：标出来让界面提示重新体检。按 id 认时缺一方是悬空引用，照旧显示为 null、不标。 */
-function unlocatedMark(input: ViewInput, copies: ReturnType<typeof conflictCopies>): { isMemberUnlocated?: true } {
-  return isByMembers(input) && copies.some(c => c === undefined) ? { isMemberUnlocated: true } : {}
+function cardOfCopy(copy: ReturnType<typeof memberCopies>[number], data: ScopePreread): MemoryCard | null {
+  return copy === undefined ? null : card(copy.record, data, copy.filePath)
+}
+
+/** 有一方认不出或读不到：标出来让界面提示重新体检。 */
+function unlocatedMark(copies: ReturnType<typeof memberCopies>): { isMemberUnlocated?: true } {
+  return copies.some(c => c === undefined) ? { isMemberUnlocated: true } : {}
 }
 
 /**

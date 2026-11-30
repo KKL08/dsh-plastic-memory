@@ -10,9 +10,9 @@ import {
 } from './schema.ts'
 import { isUndoExpired } from './undo-rules.ts'
 import { RETENTION_MS } from '../retention.ts'
-import type { ChangeReceipt } from './changeset.ts'
+import { copyKey, type ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
-import { scopeAt, scopeKey } from '../scope.ts'
+import { ledgerLabel, scopeAt, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 
 /** 去重 key：memoryIds 排序拼接 + baselineRef（垂直冲突与横向冲突互不干扰）。 */
 export function dedupKey(memoryIds: string[], baselineRef?: string): string {
@@ -94,7 +94,7 @@ function receiptsOf(writes: readonly PlanWrite[]): BatchReceipt[] {
 /** 「留在本项目」顺带写的放错层忽略（见 schema settled.misplacedIgnore）。 */
 export type MisplacedIgnore = NonNullable<NonNullable<PendingDecision['settled']>['misplacedIgnore']>
 
-type KindKeyed ={ kind?: PendingKind; memoryIds: string[]; baselineRef?: string }
+type KindKeyed ={ kind?: PendingKind; memoryIds: string[]; baselineRef?: string; workspaces?: string[] }
 
 /** 同一组记忆、同一类冲突（横向 / 垂直）的键，不看 baselineRef 措辞（LLM 自由填写，每次扫描都可能不同）。 */
 export function pairKey(entry: { memoryIds: string[]; baselineRef?: string }): string {
@@ -112,9 +112,74 @@ export function isConflictOpen(
   return f => !(PAIR_FINDING_KINDS as readonly string[]).includes(f.type) || keys.has(`${f.type}:${pairKey(f)}`)
 }
 
-/** 两个条目是否同一种类、指同一组记忆、同一类冲突（横向 / 垂直），不看 baselineRef 措辞。 */
+/** 条目成员的一份副本：账本标签（作用域的标准键）、还原出的作用域、记忆 id。 */
+export type EntryMember = { label: string; scope: Scope; memoryId: string }
+
+/**
+ * 条目身份：copies 是 workspaces 和 memoryIds 等长、每个标签都还原得出作用域，按位置给出各成员的副本；
+ * missing 是条目没有 workspaces 字段（旧条目、不带作用域的挂账）；damaged 是有 workspaces 但不满足 copies 的条件，按读不出处理。
+ */
+export type EntryCopies = { kind: 'copies'; members: EntryMember[] } | { kind: 'missing' } | { kind: 'damaged' }
+
+/** 成员读不到时记下的标签（见 workspace-gate.ts workspaceLabel、op-steps.ts）：还原不出作用域。 */
+const UNRESOLVABLE_LABELS: ReadonlySet<string> = new Set(['', '(未知)', '(未知项目)'])
+
+/** 账本标签还原得出作用域：不是成员读不到时记下的那几种。 */
+export function isScopeLabel(label: string): boolean {
+  return !UNRESOLVABLE_LABELS.has(label)
+}
+
+/** 条目（或挂账的输入）身份：配对、匹配、去重、清账、裁决定位都按它认成员。 */
+export function entryCopies(entry: { memoryIds: readonly string[]; workspaces?: readonly string[] }): EntryCopies {
+  const { memoryIds, workspaces } = entry
+  if (workspaces === undefined) return { kind: 'missing' }
+  if (workspaces.length !== memoryIds.length || !workspaces.every(isScopeLabel)) return { kind: 'damaged' }
+  return { kind: 'copies', members: memoryIds.map((memoryId, i) => ({ label: workspaces[i]!, scope: scopeOfLedger(workspaces[i]!), memoryId })) }
+}
+
+/**
+ * 成员部分的键：依据已变按成员顺序（决定在前、前提在后，方向相反是另一条），其余种类排序；垂直冲突再加 `#baseline`。
+ * 旧条目不迁移，依据已变按它记下的顺序解释。
+ */
+function membersKey(entry: KindKeyed, parts: readonly string[]): string {
+  return JSON.stringify(kindOf(entry) === 'premise-changed' ? parts : [...parts].sort()) + (entry.baselineRef !== undefined ? '#baseline' : '')
+}
+
+/** 条目的成员键：各成员的副本键（同成员指纹用的 copyKey）。只有 copies 有。 */
+function memberKey(entry: KindKeyed): string | undefined {
+  const copies = entryCopies(entry)
+  return copies.kind === 'copies' ? membersKey(entry, copies.members.map(m => copyKey({ scopeKey: m.label, memoryId: m.memoryId }))) : undefined
+}
+
+/**
+ * 依据已变的身份：成员副本带方向（决定在前、前提在后），同挂账匹配用的成员键。成员身份定位不了的为 undefined。
+ * 体检收账判断「本轮碰过」用：反过来的那一向是另一条。
+ */
+export function premiseIdentity(entry: { memoryIds: string[]; workspaces?: string[] }): string | undefined {
+  return memberKey({ kind: 'premise-changed', ...entry })
+}
+
+/**
+ * 两个条目（或条目和挂账的输入）指同一组副本：都是 copies 且成员键相等。missing、damaged 的条目永远对不上，两边都缺也一样；
+ * 缺作用域的旧条目要先在挂账时补齐（见 PendingDecisionsStore.upsert）。
+ */
+export function sameMembers(a: KindKeyed, b: KindKeyed): boolean {
+  const key = memberKey(a)
+  return key !== undefined && key === memberKey(b)
+}
+
+/** 一份副本的引用：作用域的账本标签加 id（和 copyKey、变更集回执同形）。 */
+export type CopyRef = { scopeKey: string; memoryId: string }
+
+/** 条目是 copies 且成员里有这一份副本。缺作用域、damaged 的条目认不出成员，一律不算。 */
+function hasCopy(entry: PendingDecision, copy: CopyRef): boolean {
+  const copies = entryCopies(entry)
+  return copies.kind === 'copies' && copies.members.some(m => m.label === copy.scopeKey && m.memoryId === copy.memoryId)
+}
+
+/** 两个条目是否同一种类、指同一组副本、同一类冲突（横向 / 垂直），不看 baselineRef 措辞。 */
 function samePair(a: KindKeyed, b: KindKeyed): boolean {
-  return kindOf(a) === kindOf(b) && pairKey(a) === pairKey(b)
+  return kindOf(a) === kindOf(b) && sameMembers(a, b)
 }
 
 /** 等用户裁决的梦境条目仍指原来那一对，与体检共用认领键。 */
@@ -124,15 +189,31 @@ function pairNamespace(entry: KindKeyed): PendingKind {
 }
 
 function sameOpenPair(a: KindKeyed, b: KindKeyed): boolean {
-  return pairNamespace(a) === pairNamespace(b) && pairKey(a) === pairKey(b)
+  return pairNamespace(a) === pairNamespace(b) && sameMembers(a, b)
 }
 
 /**
- * 挂账时按配对身份认领用的键：冲突、漏记的变化、例外共用冲突命名空间，配对排除与挂账互斥。
+ * 已结清的配对发现排除这次输入：两边都是配对种类（冲突、漏记的变化、例外，不分种类）、同一组副本、
+ * 裁决是两边都留的那几种，且双方内容都没变（isSettledSame）。挂账先看它，命中就不挂。
+ */
+function excludesPair(e: PendingDecision, input: UpsertInput): boolean {
+  return (PAIR_FINDING_KINDS as readonly PendingKind[]).includes(kindOf(input)) && (PAIR_FINDING_KINDS as readonly PendingKind[]).includes(kindOf(e))
+    && sameMembers(e, input) && e.settled !== undefined
+    && (PAIR_EXCLUDING_VERDICTS as readonly string[]).includes(e.settled.verdict) && isSettledSame(e, input)
+}
+
+/** 挂账会命中这条条目：未决的按同族同一组副本，已结清的按同种同一组副本，或配对排除。 */
+function couldMatch(e: PendingDecision, input: UpsertInput): boolean {
+  return e.settled === undefined ? sameOpenPair(e, input) : samePair(e, input) || excludesPair(e, input)
+}
+
+/**
+ * 挂账时按配对身份认领用的键，只认 id、不看作用域（两个项目同时挂同 id 的一对时一方跳过，和旧进程的互斥也不变）：
+ * 冲突、漏记的变化、例外共用冲突命名空间，配对排除与挂账互斥。只给认领用，匹配看 sameMembers。
  * 侧表认领按键建 `<键>.claim`，pairKey 里的 `|`、`#` 不能当文件名
  * （不能当文件名的键认领直接放行、不排他），所以取哈希；`pair_` 前缀与条目 id（`pd_`）分开，不会和裁决认领撞上。
  */
-function pairClaimKey(entry: KindKeyed): string {
+function idPairKey(entry: KindKeyed): string {
   const kind = pairNamespace(entry)
   return `pair_${createHash('sha1').update(`${kind}\n${pairKey(entry)}`).digest('hex')}`
 }
@@ -181,7 +262,7 @@ async function isCandidateNow(id: string, scope: string | undefined, read: ReadM
 }
 
 /** 体检要把条目挂成待处理时核对它此刻还成立：冲突双方都还 active；提升候选仍是该项目的候选。 */
-async function holdsNow(entry: KindKeyed & { workspaces?: string[] }, read: ReadMemory): Promise<boolean> {
+async function holdsNow(entry: KindKeyed, read: ReadMemory): Promise<boolean> {
   if (kindOf(entry) === 'promote-candidate') return isCandidateNow(entry.memoryIds[0] ?? '', entry.workspaces?.[0], read)
   return (await Promise.all(entry.memoryIds.map(read))).every(r => r?.status === 'active')
 }
@@ -259,7 +340,7 @@ function isSettledSame(existing: PendingDecision, input: UpsertInput): boolean {
  * 裁决一律标 settled 留在账本里：两边都留的（含提升候选「留在本项目」、超限「忽略」），指纹不变时不再挂账，
  * 指纹变了（任一方改写、基线变了、换了档位）旧结论作废、按新条目重报；删掉一方的记下快照 id 供撤销，
  * 同一对再被扫到（败方回来了）就回到待处理，败方超出保留窗口后由 sweep 清掉。
- * settled 条目对 get / list 不可见，只有 listSettled、upsert、removeByMemoryIds、sweep 会看到它。
+ * settled 条目对 get / list 不可见，只有 listSettled、upsert、removeByCopies、removeByMemoryIds、sweep 会看到它。
  * 同一对（samePair）在账本里只有一条未决条目，跨进程也成立：挂账按冲突身份认领（见 upsert）。
  */
 /** 账本用的表：带排他认领，清理用条件删除。 */
@@ -276,19 +357,25 @@ export class RunReceiptsPending extends Error {
   }
 }
 
+/** 存储的 completeCopiesOf：这批 id 各在哪几个作用域里有副本，读不全时 undefined。 */
+export type CompleteCopiesOf = (ids: readonly string[]) => Promise<ReadonlyMap<string, Scope[]> | undefined>
+
 export class PendingDecisionsStore {
   private table: PendingTable
   private readonly lock: RootLock
   private readonly retentionMs: () => number
+  private readonly completeCopiesOf: CompleteCopiesOf | undefined
 
   /**
    * lock：记忆根写锁，认领段整段在锁内；接线层注入插件实例的那一把。缺省不拿锁，只给内存表用。
    * options.retentionMs：保留期（毫秒），清扫时现取；接线层按配置项 retention.days 给，缺省 RETENTION_MS。
+   * options.completeCopiesOf：这批 id 各在哪几个作用域里有副本、读不全时 undefined（存储的 completeCopiesOf），挂账时给缺作用域的旧条目补齐用；不给就不补。
    */
-  constructor(table: PendingTable, lock: RootLock = NO_ROOT_LOCK, options: { retentionMs?: () => number } = {}) {
+  constructor(table: PendingTable, lock: RootLock = NO_ROOT_LOCK, options: { retentionMs?: () => number; completeCopiesOf?: CompleteCopiesOf } = {}) {
     this.table = table
     this.lock = lock
     this.retentionMs = options.retentionMs ?? (() => RETENTION_MS)
+    this.completeCopiesOf = options.completeCopiesOf
   }
 
   /**
@@ -328,7 +415,7 @@ export class PendingDecisionsStore {
 
   /** 认领一对冲突的身份后执行 fn（同 withClaim，不等待）：挂账和要删一方的裁决都先认领它，同一对同时只有一处在动。 */
   withPairClaim<R>(entry: KindKeyed, fn: () => Promise<R>): Promise<{ isClaimed: true; value: R } | { isClaimed: false }> {
-    return this.withClaim(pairClaimKey(entry), fn)
+    return this.withClaim(idPairKey(entry), fn)
   }
 
   async list(): Promise<PendingDecision[]> {
@@ -387,15 +474,14 @@ export class PendingDecisionsStore {
   /** 持有冲突身份的认领时挂账：同一对的查找、新建、收拢同时只有一处在做。 */
   private async upsertClaimed(input: UpsertInput, draft: PendingDecision, read?: ReadMemory): Promise<UpsertResult> {
     if (input.recheck !== undefined && !(await input.recheck())) return { created: false, isSkipped: true, entry: draft }
+    if (!(await this.fillLegacyScopes(input))) return { created: false, isSkipped: true, entry: draft }
     const entries = await this.table.list()
     // 先看已裁决的同一对，再看未决的同一对（垂直冲突的 baselineRef 措辞每次扫描都可能不同，不能按它分开，否则每次重扫都多一条）。
     // 未决的按先出现排：修复前留下的重复条目里沿用最早的那条
     const opens = entries.filter(([, e]) => e.settled === undefined && sameOpenPair(e, input)).sort(([, a], [, b]) => byFirstSeen(a, b))
     // 配对排除和挂账共用认领段；裁决中的条目要等下轮再判，避免按旧结论重新挂账。
     if ((PAIR_FINDING_KINDS as readonly PendingKind[]).includes(kindOf(input))) {
-      const excludes = (e: PendingDecision) => (PAIR_FINDING_KINDS as readonly PendingKind[]).includes(kindOf(e))
-        && pairKey(e) === pairKey(input) && e.settled !== undefined
-        && (PAIR_EXCLUDING_VERDICTS as readonly string[]).includes(e.settled.verdict) && isSettledSame(e, input)
+      const excludes = (e: PendingDecision) => excludesPair(e, input)
       for (const [id, seen] of entries.filter(([, e]) => excludes(e))) {
         const claimed = await this.withClaim(id, async () => {
           const current = await this.table.get(id)
@@ -449,6 +535,46 @@ export class PendingDecisionsStore {
     }
     if (!result.isSkipped) await this.dropDuplicates(opens.map(([id]) => id), result.entry.id, input)
     return result
+  }
+
+  /**
+   * 挂账前给缺作用域（missing）的旧条目补上 workspaces，之后照常按副本匹配。候选是按输入的作用域补齐之后，按挂账的三种匹配语义（couldMatch）能和输入对上的；
+   * 输入的每个成员都要有唯一归属（legacyOwner），且就是输入记的那个作用域，才补，补的是候选各自按 memoryIds 顺序的标签。
+   * 说不准、对不上的不动，输入按新条目挂账：按 id 只用来找候选，不授权任何别的写入。逐条认领、重读，仍是 missing 才写。
+   * 候选正被别处认领时返回 false（这次挂账跳过，下次体检再说），否则 true。对不上的条目不是候选，被认领也不挡这次挂账。
+   */
+  private async fillLegacyScopes(input: UpsertInput): Promise<boolean> {
+    const own = entryCopies(input)
+    if (own.kind !== 'copies' || this.completeCopiesOf === undefined) return true
+    const labelOf = new Map(own.members.map(m => [m.memoryId, m.label]))
+    // 按补齐之后的样子判：三种匹配语义和依据已变的方向都对不上的，补了也匹配不上，不算候选、不认领它
+    const candidates = (await this.table.list()).filter(([, e]) => entryCopies(e).kind === 'missing'
+      && pairKey(e) === pairKey(input) && couldMatch({ ...e, workspaces: e.memoryIds.map(memoryId => labelOf.get(memoryId)!) }, input))
+    if (candidates.length === 0) return true
+    const owners = await this.legacyOwners(own.members.map(m => m.memoryId))
+    if (owners === undefined || own.members.some(m => owners.get(m.memoryId) !== m.label)) return true
+    for (const [id] of candidates) {
+      const claimed = await this.withClaim(id, async () => {
+        const current = await this.table.get(id)
+        if (current === undefined || entryCopies(current).kind !== 'missing') return
+        await this.table.put(id, { ...current, workspaces: current.memoryIds.map(memoryId => labelOf.get(memoryId)!) })
+      })
+      if (!claimed.isClaimed) return false
+    }
+    return true
+  }
+
+  /**
+   * 这批 id 各自的唯一归属：只在一个作用域里有副本时为那个作用域的账本标签，有几份、一份都没有时没有这一项。
+   * 读不全、查副本出错时整批说不准（undefined）。整批只查一次。
+   */
+  private async legacyOwners(ids: readonly string[]): Promise<Map<string, string> | undefined> {
+    try {
+      const copies = await this.completeCopiesOf!(ids)
+      return copies && new Map([...copies].filter(([, scopes]) => scopes.length === 1).map(([id, scopes]) => [id, ledgerLabel(scopes[0]!)]))
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -986,14 +1112,15 @@ export class PendingDecisionsStore {
 
   /**
    * 记忆梦境直接处理掉一对之后清账（变更集那个操作提交后的步骤，正常写完和崩溃后补做走同一个处理器，见 op-steps.ts RESOLVED_FINDING_STEP）：
-   * 条目 id 仍未结清就删掉（已结清的不动：用户的裁决和回执要留着撤销）；给了 olderId（状态变化：旧的一方并成了历史版本）时，
-   * 另把成员里有它的其他未决条目一并删掉，同 confirm 并成版本后的 removeByMemoryIds，但只删未决的（批次条目、已结清条目上有撤销要用的回执）。
+   * 条目 id 仍未结清就删掉（已结清的不动：用户的裁决和回执要留着撤销）；给了 older（状态变化：旧的一方并成了历史版本，作用域加 id）时，
+   * 另把成员里有这一份副本的其他未决条目一并删掉（按 entryCopies 认成员，缺作用域的条目不动），同 confirm 并成版本后的清账，
+   * 但只删未决的（批次条目、已结清条目上有撤销要用的回执）。
    * 不认领条目：调用方可能正占着它（hold），补做时也没人占着；按条件删（deleteIf），不会删掉刚被结清的。重做一遍结果一样。
    */
-  async dropResolvedFinding(id: string, olderId?: string): Promise<void> {
+  async dropResolvedFinding(id: string, older?: CopyRef): Promise<void> {
     await this.table.deleteIf(id, entry => entry.settled === undefined)
-    if (olderId === undefined) return
-    const refersToOlder = (entry: PendingDecision) => entry.settled === undefined && entry.memoryIds.includes(olderId)
+    if (older === undefined) return
+    const refersToOlder = (entry: PendingDecision) => entry.settled === undefined && hasCopy(entry, older)
     for (const [key, entry] of await this.table.list()) {
       if (key !== id && refersToOlder(entry)) await this.table.deleteIf(key, refersToOlder)
     }
@@ -1063,6 +1190,28 @@ export class PendingDecisionsStore {
       const snapshotId = snapshotIdFor(e, memoryId)
       if (snapshotId !== undefined && snapshotIds.has(snapshotId) && e.memoryIds.includes(memoryId)) await this.table.delete(key)
     }
+  }
+
+  /**
+   * 删掉记忆之后清账：deleted 是实际删掉的副本（作用域加 id）。成员认得出副本的条目（entryCopies 为 copies），有成员副本在 deleted 里就整条移除；
+   * 其余条目（缺作用域、damaged）只按 legacyIdsAmong 答的 id 清：问的是这些条目里出现的被删 id（没有这样的条目就不问），
+   * 调用方按「这个 id 的副本都在被删的那个作用域里」答（见 workspace-gate.ts legacyIdsOf）。不给就不按 id 清。
+   * 含已裁决条目，keep 里的除外。返回移除的未决条目数。
+   */
+  async removeByCopies(
+    deleted: readonly CopyRef[], opts: { legacyIdsAmong?: (ids: string[]) => Promise<readonly string[]>; keep?: string | readonly string[] } = {},
+  ): Promise<number> {
+    const kept = opts.keep === undefined ? [] : typeof opts.keep === 'string' ? [opts.keep] : opts.keep
+    const entries = (await this.table.list()).filter(([key]) => !kept.includes(key))
+    const isLegacy = (e: PendingDecision) => entryCopies(e).kind !== 'copies'
+    const asked = [...new Set(deleted.map(d => d.memoryId))].filter(id => entries.some(([, e]) => isLegacy(e) && e.memoryIds.includes(id)))
+    const legacyIds = asked.length === 0 || opts.legacyIdsAmong === undefined ? [] : await opts.legacyIdsAmong(asked)
+    const isHit = (e: PendingDecision) => (isLegacy(e)
+      ? e.memoryIds.some(id => legacyIds.includes(id))
+      : deleted.some(copy => hasCopy(e, copy)))
+    const hit = entries.filter(([, e]) => isHit(e))
+    for (const [key] of hit) await this.table.delete(key)
+    return hit.filter(([, e]) => !e.settled).length
   }
 
   /** 悬空引用清理：任一被删记忆出现在条目里，整条移除（含已裁决条目，keep 里的除外）。返回移除的未决条目数。 */

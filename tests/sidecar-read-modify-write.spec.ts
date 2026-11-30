@@ -152,7 +152,7 @@ describe('RL-10 裁决冲突（败方含高危密钥）与改写败方交错', (
       await local.store.create(loser)
       // 败方的旧版本早先进过一份快照：裁决要把它脱敏
       await local.snapshots.capture({ operation: 'manual', description: `第 ${k} 轮之前`, records: [winner, loser] }, Date.now())
-      const { entry } = await local.decisions.upsert({ memoryIds: [winner.id, loser.id], summary: `第 ${k} 轮`, fingerprint: `f${k}` }, Date.now())
+      const { entry } = await local.decisions.upsert({ memoryIds: [winner.id, loser.id], workspaces: ['global', 'global'], summary: `第 ${k} 轮`, fingerprint: `f${k}` }, Date.now())
 
       const resolve = `resolve ${entry.id} keep-left`
       const update = `update ${loser.id} B版-${k}`
@@ -212,7 +212,7 @@ describe.skipIf(process.env.PM_RL13 !== '1')('RL-13 裁决段持锁时长', () =
       const records = i < withLoser ? [loser, other] : [other]
       await seeding.sidecar.snapshots.put(`snap_${i}`, { id: `snap_${i}`, createdAt: now, operation: 'manual', description: `第 ${i} 份`, memoryIds: records.map(r => r.id), data: records })
     }
-    const { entry } = await seeding.decisions.upsert({ memoryIds: [winner.id, loser.id], summary: '测量', fingerprint: 'f' }, now)
+    const { entry } = await seeding.decisions.upsert({ memoryIds: [winner.id, loser.id], workspaces: ['global', 'global'], summary: '测量', fingerprint: 'f' }, now)
 
     const timed = timedLock(createRootLock({ root, log: quietLog }))
     const deps = wired(timed.lock)

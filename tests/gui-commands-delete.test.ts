@@ -28,7 +28,7 @@ describe('restore', () => {
     expect((await allEntries(e)).map(d => [d.id, d.settled])).toEqual([[entry.id, undefined]])
 
     // 下次体检同一对再报：沿用原条目，不新建
-    const again = await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_a'], summary: '再报', fingerprint: 'fp-ab' }, 2)
+    const again = await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_a'], workspaces: ['global', 'global'], summary: '再报', fingerprint: 'fp-ab' }, 2)
     expect(again.created).toBe(false)
     expect((await allEntries(e)).map(d => d.id)).toEqual([entry.id])
   })

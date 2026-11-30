@@ -119,7 +119,7 @@ export async function checkupEnv(opts: { instructions?: ReadInstructions; tokenC
   await mkdir(memoryRoot, { recursive: true })
   const store = new MemoryStore(new FileTable({ root: memoryRoot, stats: new InMemoryKvTable<RecallStats>() }), undefined, new InMemoryBatchKvTable())
   const pending = new InMemoryKvTable<PendingDecision>()
-  const decisions = new PendingDecisionsStore(pending)
+  const decisions = new PendingDecisionsStore(pending, undefined, { completeCopiesOf: ids => store.completeCopiesOf(ids) })
   const views = new InMemoryKvTable<ScanCacheEntry>()
   const checkups = new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>())
   const deps: ScanCoreDeps = {

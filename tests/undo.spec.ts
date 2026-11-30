@@ -125,7 +125,7 @@ async function seedSupersede(e: Env) {
 async function seedConflict(e: Env, verdict: 'keep-left' | 'keep-right' | 'keep-both' = 'keep-left', workspacePath?: string) {
   await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm', ...at(workspacePath) }))
   await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', ...at(workspacePath) }))
-  const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
+  const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [workspacePath ?? 'global', workspacePath ?? 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
   const r = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict, allowCrossWorkspace: true }, e.context, e)
   expect(r.kind).toBe('resolved')
   return entry.id
@@ -133,7 +133,7 @@ async function seedConflict(e: Env, verdict: 'keep-left' | 'keep-right' | 'keep-
 
 async function seedVertical(e: Env) {
   await e.store.create(record({ id: 'mem_v', name: '丙', content: '用 yarn' }))
-  const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', fingerprint: 'fp-v' }, 1)
+  const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: ['global'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', fingerprint: 'fp-v' }, 1)
   expect((await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-right' }, e.context, e)).kind).toBe('resolved')
   return entry.id
 }
@@ -491,7 +491,7 @@ describe('写入那一刻的交错与写盘出错', () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm' }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
     await e.store.softDelete({ id: 'mem_b' }, { at: GLOBAL, now: NOW })
     expect((await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, e.context, e)).kind).toBe('resolved')
     const settled = asUndoable((await settledOf(e, entry.id))!)!
@@ -528,7 +528,7 @@ describe('撤不了的其余情形', () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a' }))
     await e.store.create(record({ id: 'mem_b' }))
-    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '矛盾', fingerprint: 'fp' }, 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: 'fp' }, 1)
     expect(errorOf(await e.undo(entry.id))).toMatchObject({ code: 'not-found', reason: 'no-entry' })
     expect(errorOf(await e.undo('pd_none'))).toMatchObject({ code: 'not-found', reason: 'no-entry' })
   })

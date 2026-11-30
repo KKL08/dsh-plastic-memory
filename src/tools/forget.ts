@@ -1,16 +1,16 @@
 import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import { retentionDays } from '../retention.ts'
-import type { PendingDecisionsStore } from '../governance/decisions.ts'
+import type { CopyRef, PendingDecisionsStore } from '../governance/decisions.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { MemorySnapshot } from '../governance/schema.ts'
 import { editFingerprint, redactRecord } from '../governance/snapshots.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
 import {
-  copyHistory, crossWorkspaceNote, gateRecords, locateCopy,
+  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy,
   type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark,
 } from './workspace-gate.ts'
-import { scopeKey, type Scope } from '../scope.ts'
+import { ledgerLabel, type Scope } from '../scope.ts'
 
 /** memory_forget 工具的依赖，纯逻辑层与框架绑定层共用。 */
 export interface ForgetToolDeps {
@@ -131,14 +131,19 @@ export async function executeForget(
   if (secretIds.size > 0) await deps.snapshots.redact(secretIds, await historyOf(secretIds))
 
   const forgotten: string[] = []
+  // 存储删这一份时连带物理删掉的同 id 副本（不指明副本时按会话删除会清掉全局那份，见 LocateTarget）：取自每次删除的实际结果
+  const alsoRemoved: CopyRef[] = []
+  const removedOf = (record: MemoryRecord, scopes: readonly Scope[]) => scopes.map(scope => ({ scopeKey: ledgerLabel(scope), memoryId: record.id }))
   const hardDeleted: string[] = []
   // 指明了副本：删的时候也只认那个作用域，与定位同口径
   const deleteOpts = { at: options.target }
   const skipped: string[] = []
   const purge = async (record: MemoryRecord) => {
-    if (await deps.store.hardDelete(record, deleteOpts, options.isChanged)) {
+    const removedCopies: Scope[] = []
+    if (await deps.store.hardDelete(record, { ...deleteOpts, removedCopies }, options.isChanged)) {
       forgotten.push(record.id)
       hardDeleted.push(record.id)
+      alsoRemoved.push(...removedOf(record, removedCopies))
     } else skipped.push(record.id)
   }
   // 读过之后另一个会话才写进密钥的：锁内按当前内容判出来，不软删
@@ -151,8 +156,12 @@ export async function executeForget(
     // 预读之后被别处改过或搬走的不删：快照里是预读那份，删掉新版本再按快照撤销就丢了那次改动。
     // 改得含了密钥的照旧交给下面的密钥判断（改走硬删、所有快照脱敏，用不着撤销）
     const isChanged = (cur: MemoryRecord) => options.isChanged?.(cur) === true || (!isSecret(cur) && isChangedSinceRead(cur, record))
-    const outcome = await deps.store.softDeleteUnlessSecret(record, { ...deleteOpts, isChanged, isSecret })
-    if (outcome === 'deleted') forgotten.push(record.id)
+    const removedCopies: Scope[] = []
+    const outcome = await deps.store.softDeleteUnlessSecret(record, { ...deleteOpts, isChanged, isSecret, removedCopies })
+    if (outcome === 'deleted') {
+      forgotten.push(record.id)
+      alsoRemoved.push(...removedOf(record, removedCopies))
+    }
     else if (outcome === 'has-secret') {
       if (options.isSoftOnly === true) skippedSecrets.push(record.id)   // 只软删：照样交回调用方
       else lateSecrets.push(record)
@@ -169,9 +178,12 @@ export async function executeForget(
     const purged = new Set(hardDeleted)
     await deps.snapshots.redact(purged, await historyOf(purged))
   }
-  // 账本按 id 记：指明了副本时，别层还有这个 id 就是它的条目，留着（同最近删除里的彻底删除）
-  const cleared = target === undefined ? forgotten : await withoutOtherCopies(deps.store, forgotten, target)
-  const clearedDecisions = await deps.decisions.removeByMemoryIds(cleared, options.keepDecisionId)
+  // 清账按实际删掉的副本：删掉的那一份，加上存储报告连带删掉的；别的作用域里同 id 那一份的条目留着
+  const deleted = [...found.filter(r => forgotten.includes(r.id)).map(copyRefOf), ...alsoRemoved]
+  const clearedDecisions = await deps.decisions.removeByCopies(deleted, {
+    legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))),
+    ...(options.keepDecisionId !== undefined ? { keep: options.keepDecisionId } : {}),
+  })
 
   ;(deps.log ?? console).info(`[plastic-memory] 遗忘 ${forgotten.length} 条记忆（${forgotten.join('、')}），其中硬删 ${hardDeleted.length} 条，原因：${reason}`)
   const missingNote = missing.length > 0 ? `；未找到：${missing.join('、')}` : ''
@@ -189,13 +201,4 @@ export async function executeForget(
 /** 锁内看到的当前内容与预读的那份内容不同，或换了位置（同 id 的另一层副本、被提升）。 */
 function isChangedSinceRead(current: MemoryRecord, read: MemoryRecord): boolean {
   return current.scope !== read.scope || current.workspacePath !== read.workspacePath || editFingerprint(current) !== editFingerprint(read)
-}
-
-/** 除 target 外哪个作用域都没有（含归档）的 id。 */
-async function withoutOtherCopies(store: MemoryStore, ids: readonly string[], target: Scope): Promise<string[]> {
-  const result: string[] = []
-  for (const id of ids) {
-    if ((await store.copiesOf(id)).every(scope => scopeKey(scope) === scopeKey(target))) result.push(id)
-  }
-  return result
 }

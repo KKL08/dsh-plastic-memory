@@ -58,7 +58,7 @@ async function run(cmd: Command): Promise<unknown> {
       let created = 0
       let skipped = 0
       for (const memoryIds of cmd.pairs) {
-        const r = await decisions.upsert({ memoryIds, summary: tag, fingerprint: memoryIds.join('|') }, Date.now())
+        const r = await decisions.upsert({ memoryIds, workspaces: memoryIds.map(() => 'global'), summary: tag, fingerprint: memoryIds.join('|') }, Date.now())
         if (r.created) created++
         if (r.isSkipped) skipped++
       }

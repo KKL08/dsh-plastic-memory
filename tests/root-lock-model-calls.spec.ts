@@ -80,7 +80,7 @@ type Env = ReturnType<typeof env>
 async function seedPair(e: Env) {
   await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
   await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm' }))
-  return (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)).entry
+  return (await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)).entry
 }
 
 async function seedCandidate(e: Env) {

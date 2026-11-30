@@ -96,6 +96,8 @@ export class MemoryStore {
   locate(id: string, target: LocateTarget = {}, opts?: LocateOptions) { return this.table.locate(id, target, opts) }
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序。 */
   copiesOf(id: string): Promise<Scope[]> { return this.table.copiesOf(id) }
+  /** 同 copiesOf，读不全时为 undefined（见 MemoryTable.completeCopiesOf）。 */
+  completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined> { return this.table.completeCopiesOf(ids) }
   listWorkspaceDirs() { return this.table.listWorkspaceDirs() }
   /** 一条记忆的一次改动整段在一个写入段里：中途拿锁超时不会只做一半，同进程别的写入也插不进中间。 */
   writeSection<T>(fn: () => Promise<T>): Promise<T> { return this.table.inSection !== undefined ? this.table.inSection(fn) : fn() }
@@ -170,8 +172,12 @@ export class MemoryStore {
    * opts.at：只认这个作用域里的那一份（见 LocateTarget），可见集合里别的作用域的副本更新也不改到它头上。
    * skipIf：锁内对将被删的那份求值（位置即作用域，同 get），为真就不删、返回 false。
    */
-  hardDelete(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions = {}, skipIf?: (current: MemoryRecord) => boolean): Promise<boolean> {
-    return this.table.delete(record.id, deleteTarget(record, opts), skipIf && (found => skipIf(byPosition(found))), undefined, opts.isHistoryCarried === true ? { isHistoryCarried: true } : undefined)
+  hardDelete(
+    record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions & { removedCopies?: Scope[] } = {}, skipIf?: (current: MemoryRecord) => boolean,
+  ): Promise<boolean> {
+    return this.table.delete(record.id, deleteTarget(record, opts), skipIf && (found => skipIf(byPosition(found))), undefined, {
+      ...(opts.isHistoryCarried === true ? { isHistoryCarried: true } : {}), ...(opts.removedCopies !== undefined ? { removedCopies: opts.removedCopies } : {}),
+    })
   }
 
   async softDelete(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions = {}): Promise<boolean> {
@@ -215,17 +221,21 @@ export class MemoryStore {
    */
   async softDeleteUnlessSecret(
     record: Pick<MemoryRecord, 'id' | 'workspacePath'>,
-    opts: DeleteOptions & { isChanged?: (current: MemoryRecord) => boolean; isSecret?: (current: MemoryRecord) => boolean; op?: WriteOp; /** 并进了哪条：记在软删的这一版上。 */ mergedInto?: MergedInto } = {},
+    opts: DeleteOptions & {
+      isChanged?: (current: MemoryRecord) => boolean; isSecret?: (current: MemoryRecord) => boolean; op?: WriteOp
+      /** 并进了哪条：记在软删的这一版上。 */ mergedInto?: MergedInto
+      /** 给了就记进这次连带物理删掉的同 id 其余副本所在的作用域（见 MemoryTable.update）。 */ removedCopies?: Scope[]
+    } = {},
   ): Promise<'deleted' | 'has-secret' | 'changed' | 'missing'> {
     const target = deleteTarget(record, opts)
     if (!(await this.table.locate(record.id, target, { isMissRechecked: true }))) return 'missing'
     try {
       // 走 update 的读改写：写盘前又被改就在新内容上重判，判密钥看的始终是将被覆盖的那份
       let outcome: 'deleted' | 'has-secret' | 'changed' = 'deleted'
-      await this.update(record, (r) => {
+      await this.table.update(record.id, target, (r) => {
         outcome = opts.isChanged?.(r) === true ? 'changed' : (opts.isSecret ?? hasSecret)(r) ? 'has-secret' : 'deleted'
         return outcome === 'deleted' ? { ...markDeleted(r, opts.now), ...(opts.mergedInto !== undefined ? { mergedInto: opts.mergedInto } : {}) } : r
-      }, target, opts.op)
+      }, opts.op, opts.removedCopies)
       return outcome
     } catch (err) {
       if (err instanceof RecordNotFoundError) return 'missing'   // 定位之后被别处删掉

@@ -744,7 +744,7 @@ describe('审查后补定 3：两份证据要同属一个时刻', () => {
 })
 
 describe('审查后补定 4：本轮挂账碰过的条目不收', () => {
-  it('反过来的依据（前提那条也依据决定）仍对不上，本轮挂账更新了这条：不收，回执里的条目都还在账本里', async () => {
+  it('反过来的依据（前提那条也依据决定）仍对不上：按方向另挂一条 [前提, 决定]；原条目这一向修好了，本轮收掉，回执里的条目都还在账本里', async () => {
     const e = await env()
     const entry = await seedChanged(e)
     const decision = (await e.store.get('mem_d'))!
@@ -754,23 +754,42 @@ describe('审查后补定 4：本轮挂账碰过的条目不收', () => {
     await edit(e, 'mem_d', { content: '容量够用，暂停扩容到下季度', premises: [{ id: 'mem_p', digest: premiseDigest(premise) }] })
     const r = await e.scan({ llm: null, layers: 'rule' })
     const open = await premiseOpen(e)
-    expect(open.map(d => d.id)).toEqual([entry.id])
+    expect(open.map(d => d.memoryIds)).toEqual([['mem_p', 'mem_d']])
+    expect(open.map(d => d.id)).not.toContain(entry.id)
     expect(r.kind === 'single' && r.pendingDecisions.items.every(i => open.some(d => d.id === i.id))).toBe(true)
   })
-  it('反过来的那一向本轮报过、但挂账时认领撞上跳过了：不收', async () => {
+  it('这一向本轮报过、但挂账时认领撞上跳过了，收账之前这一向刚被修好：不收', async () => {
+    const e = await env()
+    const entry = await seedChanged(e)
+    // 这一轮挂账认领这一对时撞上别处（只撞这一次），这一向这次没挂上账；就在这时用户把这一向修好了
+    const claim = e.pending.claim.bind(e.pending)
+    let denied = 0
+    e.pending.claim = async (key) => {
+      if (!key.startsWith('pair_') || denied++ > 0) return claim(key)
+      await FIXES[0]![1](e)
+      return undefined
+    }
+    await e.scan({ llm: null, layers: 'rule' })
+    expect(denied).toBeGreaterThan(0)
+    // 前提：这一向此刻确实修好了，不是因为对不上才留着
+    const [decision, premise] = await Promise.all(['mem_d', 'mem_p'].map(id => readCopyEvidenceForDeletion(e.store, { kind: 'global' }, id)))
+    expect(premiseState(decision!, premise!, 'mem_p').state).toBe('fixed')
+    expect(await e.pending.get(entry.id)).toEqual(entry)
+  })
+
+  it('反过来的那一向本轮报过、但挂账时认领撞上跳过了：不算碰过这一向，这一向修好了照收', async () => {
     const e = await env()
     const entry = await seedChanged(e)
     const decision = (await e.store.get('mem_d'))!
     await edit(e, 'mem_p', { type: 'decision', premises: [{ id: 'mem_d', digest: premiseDigest(decision) }] })
     const premise = (await e.store.get('mem_p'))!
     await edit(e, 'mem_d', { content: '容量够用，暂停扩容到下季度', premises: [{ id: 'mem_p', digest: premiseDigest(premise) }] })
-    // 这一轮挂账认领这一对时撞上别处（只撞这一次）：反过来那一向这次没挂上账
     const claim = e.pending.claim.bind(e.pending)
     let denied = 0
     e.pending.claim = async (key) => (key.startsWith('pair_') && denied++ === 0 ? undefined : claim(key))
     await e.scan({ llm: null, layers: 'rule' })
     expect(denied).toBeGreaterThan(0)
-    expect(await e.pending.get(entry.id)).toEqual(entry)
+    expect(await e.pending.get(entry.id)).toBeUndefined()
   })
 })
 

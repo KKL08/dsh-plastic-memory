@@ -604,6 +604,13 @@ All notable changes to this project are documented here. The format follows
 - Scopes with Brewing Dreams turned on are no longer checked by the automatic checkup: Brewing Dreams finds conflicts between memories there on its own schedule, and those conflicts get no automatic suggestion. Manual checkups and `memory_scan` still check everything, and their results, `memory_health` and the health view now say which scopes Brewing Dreams covers and whether its last check there was complete, failed or out of date. While Brewing Dreams is on but not running for a scope (weekly budget used up, no model available), new conflicts there are only found by a manual checkup.
 
 ### Fixed
+- When the same memory files exist in more than one project (for example after
+  copying a memory folder), pending items, verdicts, suggestions, deletions and
+  Brewing Dreams now act only on the copies in the item's own project, and the
+  Memory page's cards show those copies. Before, a checkup or verdict in one
+  project could reopen, overwrite or delete the other project's items or copies
+  with the same ids. Older items that never recorded a project can only be
+  dismissed until the next checkup fills it in.
 - A "premise changed" item in the pending list now goes away on its own after
   the premise is put right: the next checkup that reads the scope in full
   removes it, instead of leaving it for you to dismiss. Items are kept whenever

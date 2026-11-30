@@ -6,6 +6,7 @@ import { ledgerLabel, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
 import { hasSecret } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import type { CopyEvidence } from '../governance/premise-check.ts'
+import type { CopyRef } from '../governance/decisions.ts'
 
 /** 据定位结果做不可逆决定（脱敏）的地方用：没找到在写锁内确认，见 LocateOptions。 */
 const RECHECKED: LocateOptions = { isMissRechecked: true }
@@ -88,6 +89,31 @@ export async function readCopyEvidenceForDeletion(store: Pick<MemoryStore, 'read
 export async function locateCopyEvidence(store: Pick<MemoryStore, 'get'>, scope: Scope, id: string): Promise<CopyEvidence> {
   const record = await locateCopy(store, id, scope)
   return record === undefined ? { kind: 'unknown' } : { kind: 'found', record }
+}
+
+/**
+ * 删掉这些副本之后，缺作用域（或 workspaces 坏了）的旧条目能按 id 清的那些 id：这个 id 的副本（含归档）都在被删的那个作用域里。
+ * 旧条目没记作用域，「这个 id 只剩被删的那个作用域」是唯一能证明它指的就是被删那份的证据，所以副本要读全（completeCopiesOf，整批读一遍）；
+ * 读不全、查副本出错时整批说不准，一个都不算。
+ */
+export async function legacyIdsOf(store: Pick<MemoryStore, 'completeCopiesOf'>, deleted: readonly CopyRef[]): Promise<string[]> {
+  const ids = [...new Set(deleted.map(d => d.memoryId))]
+  let copies: ReadonlyMap<string, Scope[]> | undefined
+  try {
+    copies = await store.completeCopiesOf(ids)
+  } catch {
+    return []   // 说不准：不清
+  }
+  if (copies === undefined) return []
+  return ids.filter(id => {
+    const scopes = new Set(deleted.filter(d => d.memoryId === id).map(d => d.scopeKey))
+    return copies.get(id)!.every(scope => scopes.has(scopeKey(scope)))
+  })
+}
+
+/** 实际删掉的那一份副本的引用（清账用）：作用域按记录自己的位置。 */
+export function copyRefOf(record: Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>): CopyRef {
+  return { scopeKey: workspaceLabel(record), memoryId: record.id }
 }
 
 /** 一次复核的记录不超过这么多条时，先逐条按 id 在自己的作用域里查；再多就按作用域批读。 */

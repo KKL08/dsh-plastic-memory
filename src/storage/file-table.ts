@@ -4,7 +4,7 @@ import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentCha
 import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
 import { basename, dirname, join, relative } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
-import type { Scope } from '../scope.ts'
+import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
   byPosition, resolveDuplicates, pickLiveFirst, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
   type LinkQuery, type LinkRef, type MemoryTable, type WriteOp, type TopicIntent, type OpStep, type OpStepHandler, type MemoryLogger, type DirectoryNote, type QuarantineEntry, type LocatedFile, type LocatedRecord,
@@ -819,6 +819,27 @@ export class FileTable implements MemoryTable {
     })
   }
 
+  async completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined> {
+    // 锁内（理由同 copiesOf）。每个文件都解析、不走按 id 的提示：id 行写坏了的文件认不出是哪个 id，只有整份读一遍才知道读没读全。
+    // 普通清单静默略过的也要算进来（见 RootCensus）：根下的符号链接（可能就是一个项目目录）、缺标记却放着记忆的目录（含点开头的）、
+    // 读不出内容的伴生文件形态的名字；以 frontmatter 开围栏起头的伴生文件形态的名字（旧版本按名字生成过）没读成记忆也算没读全
+    return this.locked(async () => {
+      const census = await this.census()
+      if (census.unverified.length > 0) return undefined
+      const listing = await this.listWorkspaceDirs()
+      if (!isListed(listing.directoryNotes)) return undefined
+      const dirs: ScopeDir[] = [
+        { dir: this.globalDir, loc: { scope: 'global' } },
+        ...listing.entries.map(e => ({ dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } as FileLocation })),
+      ]
+      const read = await this.readDirs(dirs, { includeArchive: true })
+      if (read.quarantined.length > 0 || read.listedUnread.length > 0 || !isListed(read.directoryNotes)) return undefined
+      const readPaths = new Set(read.slots.map(s => s.filePath))
+      if (census.fencedCompanions.some(path => !readPaths.has(path))) return undefined
+      return new Map(ids.map(id => [id, scopesOf(read.slots.filter(s => s.record.id === id).map(s => s.record))]))
+    })
+  }
+
   /**
    * 指向 id 的链接（见 MemoryTable.linksTo）。每一层列目录、逐个文件取 stat 签名，和派生库记着的比：新出现的、签名变了的重读，
    * 不在了的去掉，再按核对过的行回答。没有派生库（或库不可用）时每个文件都读，结果相同。
@@ -1257,6 +1278,11 @@ export class FileTable implements MemoryTable {
       }
     }
     return removedFrom
+  }
+
+  /** removeOtherCopies 删过副本的目录 → 作用域：只会是全局目录和 record 自己那个目录。 */
+  private scopesOfRemoved(dirs: ReadonlySet<string>, record: MemoryRecord): Scope[] {
+    return [...dirs].map(d => (d === this.globalDir ? { kind: 'global' } : scopeOfMemory(record)!))
   }
 
   /** 占名后发现源文件变了：撤回刚写的新文件，只在它仍是本轮写的原文时撤回；已被改过是别人的写入，留着交给重来的那轮。
@@ -1782,7 +1808,7 @@ export class FileTable implements MemoryTable {
    * 不做整目录维护：别的文件的手编回写、归档搬家、过期清扫等快照冻结时的维护点。返回实际写出的记录。
    * 覆盖、占名、删旧之前都复核 prev 的原文，变了抛 StaleReadError（占名后才发现的先撤回新文件），由调用方重来。
    */
-  private async persist(key: string, prev: LocatedSlot | undefined, value: MemoryRecord, isOwnDirOnly = false, given?: WriteOp): Promise<MemoryRecord> {
+  private async persist(key: string, prev: LocatedSlot | undefined, value: MemoryRecord, isOwnDirOnly = false, given?: WriteOp, removedCopies?: Scope[]): Promise<MemoryRecord> {
     const { lastWriteOp: _stale, ...stripped } = value
     const previous = prev && byPosition(prev)
     let next: MemoryRecord = stripped
@@ -1866,6 +1892,7 @@ export class FileTable implements MemoryTable {
       }
       changes.push({ path: filePath, id: key })
       const removedFrom = await this.removeOtherCopies(key, filePath, dir, isOwnDirOnly, prev?.copies ?? [], changes)
+      removedCopies?.push(...this.scopesOfRemoved(removedFrom, next))
       // 换了作用域：历史版本跟过去。写入已经提交，这一步没做成不算写入失败：行留在日志里，下一次进写入段补搬；
       // 没有日志时整份核对按 id 找过去
       const unfinished: OpStep[] = []
@@ -2110,15 +2137,15 @@ export class FileTable implements MemoryTable {
     }))
   }
 
-  async update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp): Promise<MemoryRecord> {
+  async update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[]): Promise<MemoryRecord> {
     // 锁内重读磁盘：外部编辑不丢；写盘前又被改就在新内容上重算 fn
     return this.locked(() => this.withFreshLocate(id, from, async current => {
       if (!current) throw new RecordNotFoundError(id)
-      return this.persist(id, current, fn(byPosition(current)), isScopeTarget(from), op)
+      return this.persist(id, current, fn(byPosition(current)), isScopeTarget(from), op, removedCopies)
     }))
   }
 
-  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, given?: WriteOp, opts: { isHistoryCarried?: boolean } = {}): Promise<boolean> {
+  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, given?: WriteOp, opts: { isHistoryCarried?: boolean; removedCopies?: Scope[] } = {}): Promise<boolean> {
     return this.locked(async () => {
       const found = await this.locateSlot(id, at)
       const slot = found && this.toLocated(found)
@@ -2144,7 +2171,8 @@ export class FileTable implements MemoryTable {
       // 彻底删除（密钥硬删、最近删除里的彻底删除）的承诺是「可见集合里再没有它」：global 与该记录目录里同 id 的其余副本
       // （含 .archive/）一并物理删除；给作用域时只删该目录里的，别的作用域里的同 id 副本是另一张卡
       const removed: Array<{ path: string }> = [{ path: slot.filePath }]
-      await this.removeOtherCopies(id, slot.filePath, slot.dir, isScopeTarget(at), undefined, removed)
+      const removedFrom = await this.removeOtherCopies(id, slot.filePath, slot.dir, isScopeTarget(at), undefined, removed)
+      opts.removedCopies?.push(...this.scopesOfRemoved(removedFrom, byPosition(slot)))
       // 派生库里不留彻底删掉的文件名
       for (const level of new Set(removed.map(c => dirname(c.path)))) {
         this.index?.forgetNames(level, removed.filter(c => dirname(c.path) === level).map(c => basename(c.path)))

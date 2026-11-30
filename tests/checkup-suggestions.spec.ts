@@ -213,7 +213,7 @@ describe('手动体检之后补上建议', () => {
   it('这次体检里模型用不了、或语义扫描失败：不跑这一段，也不计尝试次数', async () => {
     const e = env()
     await seedPair(e, 'mem_a', 'mem_b')
-    await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '说法矛盾' }, NOW)
+    await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '说法矛盾' }, NOW)
     const calls: string[] = []
     const failing = (code: string | undefined): SemanticLlm => ({
       complete: async (input) => {
@@ -485,7 +485,7 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
   ])('这条记忆对应的指令文件%s：不调用模型，记「缺基线」、不算尝试；视图原因码是缺基线；有了指令文件再体检照常生成', async (_case, missing) => {
     const e = env()
     await seedVertical(e)
-    await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾' }, NOW - 1000)
+    await e.decisions.upsert({ memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '与基线矛盾', workspaces: [WS] }, NOW - 1000)
     if (missing !== undefined) e.files[WS] = missing
     const m = fakeModel([], () => REWRITE)
     await (await e.checkup({ llm: m.llm })).followUp
@@ -538,7 +538,7 @@ describe('垂直冲突（记忆和指令文件）的建议', () => {
       e.files[WS] = PROJECT_TEXT
       const g = record({ id: 'mem_g', name: 'mem_g 名', content: 'mem_g：注释用中文' })
       await e.store.create(g)
-      const { entry } = await e.decisions.upsert({ memoryIds: ['mem_g'], baselineRef: 'AGENTS.md：注释语言', summary: '与基线矛盾', fingerprint: conflictFingerprint([(await e.store.get('mem_g'))!], instructionFixture(PROJECT_TEXT).texts) }, NOW - 1000)
+      const { entry } = await e.decisions.upsert({ memoryIds: ['mem_g'], baselineRef: 'AGENTS.md：注释语言', summary: '与基线矛盾', workspaces: ['global'], fingerprint: conflictFingerprint([(await e.store.get('mem_g'))!], instructionFixture(PROJECT_TEXT).texts) }, NOW - 1000)
       return entry
     }
 
@@ -623,6 +623,32 @@ describe('建议归属梦境', () => {
   })
 })
 
+
+describe('没有范围开着梦境时，建议同样按条目记下的副本生成', () => {
+  it('同 id 另有一份全局副本：模型只看到条目记下的项目那两份，依据记项目', async () => {
+    const e = env()
+    await seedPair(e, 'mem_a', 'mem_b', { workspacePath: WS })
+    await e.store.create(record({ id: 'mem_a', content: '全局副本不应进入建议' }))
+    const a = (await e.store.get('mem_a', { workspacePath: WS }))!
+    const b = (await e.store.get('mem_b', { workspacePath: WS }))!
+    await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: [WS, WS], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
+    const m = fakeModel([])
+    await e.suggestions.run({ target: { kind: 'all' }, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+    expect(m.suggestCalls).toHaveLength(1)
+    expect(m.suggestCalls[0]).not.toContain('全局副本不应进入建议')
+    expect((await e.entryOf(a.id, b.id))?.suggestion?.basis.memories.map(r => r.scopeKey)).toEqual([WS, WS])
+  })
+
+  it.each([undefined, ['global'], ['(未知)', 'global']])('身份无法定位的旧条目不调用模型也不记失败：%j', async workspaces => {
+    const e = env()
+    await seedPair(e, 'mem_a', 'mem_b')
+    await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], ...(workspaces === undefined ? {} : { workspaces }), summary: '旧条目' }, NOW)
+    const m = fakeModel([])
+    await e.suggestions.run({ target: GLOBAL, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+    expect(m.suggestCalls).toEqual([])
+    expect((await e.entryOf('mem_a', 'mem_b'))?.suggestionFailure).toBeUndefined()
+  })
+})
 
 it('建议生成期间成员作用域改变时放弃结果', async () => {
   const e = env()
@@ -768,7 +794,7 @@ it('排队期间成员 id 改变时放弃这条候选', async () => {
   expect((await e.decisions.get(queued.id))?.suggestion).toBeUndefined()
 })
 
-it('没有范围开着梦境时，不带作用域的旧条目照旧按 id 生成建议，调用次数和先后不变', async () => {
+it('没有范围开着梦境时，按条目记下的副本生成建议，调用次数和先后不变', async () => {
   const e = env()
   // 只单独关掉一个范围：开关表里有行、但没有范围开着，仍按旧口径
   await e.dreams.setEnabled(PROJECT, false)
@@ -776,7 +802,7 @@ it('没有范围开着梦境时，不带作用域的旧条目照旧按 id 生成
   await seedPair(e, 'mem_c', 'mem_d', { workspacePath: WS })
   for (const [i, ids] of [['mem_a', 'mem_b'], ['mem_c', 'mem_d']].entries()) {
     const records = await Promise.all(ids.map(id => e.store.get(id, { workspacePath: WS })))
-    await e.decisions.upsert({ memoryIds: ids, summary: '说法矛盾', fingerprint: conflictFingerprint(records as MemoryRecord[]) }, NOW + i)
+    await e.decisions.upsert({ memoryIds: ids, summary: '说法矛盾', workspaces: (records as MemoryRecord[]).map(r => r.workspacePath ?? 'global'), fingerprint: conflictFingerprint(records as MemoryRecord[]) }, NOW + i)
   }
   const m = fakeModel([])
   await e.suggestions.run({ target: PROJECT, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })

@@ -20,7 +20,7 @@ import { numberDialogue, type DialogueSource } from '../governance/session-excer
 import { TIER_FINDING_KINDS, kindOf, type DreamsExcerpt, type DreamsHold, type PendingDecision, type TierFindingKind, type TierOutcome } from '../governance/schema.ts'
 import { resolvedFindingStep } from '../governance/op-steps.ts'
 import { activeMembers, ask, unreadError } from './dreams-tidy.ts'
-import { locateCopy } from './workspace-gate.ts'
+import { locateCopy, workspaceLabel } from './workspace-gate.ts'
 import { anchorTimeMatches, excludesPluginEvidence, isOwnEvent, isRealUserMessage, relocateByTime, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import type { DreamsStep } from './dreams-run.ts'
@@ -364,7 +364,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           if (hasSecretNow(checked.pair)) { skip('basis-changed'); continue }
           if (ctx.shouldStop()) return
           const result = await ctx.apply(ops, { afterCommit: () => [resolvedFindingStep({
-            entryId: entry.id, ...(change === 'state-change' ? { olderId: older.id } : {}),
+            entryId: entry.id, ...(change === 'state-change' ? { olderId: older.id, olderScope: workspaceLabel(older) } : {}),
           })] })
           if (result.outcomes.some(o => o.kind === 'skipped' && o.reason === 'quota')) ctx.markUnprocessed(entry.memoryIds)
           const group = resolveGroupId(ctx.runId, conclusion)

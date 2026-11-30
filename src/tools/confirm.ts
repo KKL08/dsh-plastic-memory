@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
-import { conflictFingerprint, isBaselineCurrent, isBasisCurrent, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { baselineFor, type ReadInstructions } from '../governance/instructions.ts'
 import { FINDING_LEDGER_KINDS, resolveVerdictsOf, kindOf, verdictLoser, type PendingDecision, type ResolveVerdict, type SettledProposal, type SuggestionBasis } from '../governance/schema.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
@@ -16,7 +16,7 @@ import { charSimilarity } from '../text.ts'
 import { isCompleteRead } from './dreams-run.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import { RecordNotFoundError } from '../errors.ts'
-import { crossWorkspaceNote, gateRecords, locateCopy, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
 import { scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { executeForget } from './forget.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
@@ -227,7 +227,7 @@ export async function executeConfirm(
   }
 
   // 先认领条目再裁决：两条相反的裁决同时到（两个标签页、两个宿主进程），只让一条删败方，另一条什么都不动
-  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, locate, options))
+  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options))
   if (!claimed.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待决项 ${args.decisionId} 正在被另一次裁决处理，未做任何改动。` }
   }
@@ -445,7 +445,6 @@ async function resolveClaimed(
   context: GovernanceContext,
   deps: ConfirmToolDeps,
   now: number,
-  locate: (id: string) => Promise<MemoryRecord | undefined>,
   options: ConfirmOptions,
 ): Promise<ConfirmResult> {
   let entry = await deps.decisions.get(args.decisionId)
@@ -462,6 +461,14 @@ async function resolveClaimed(
   if (!allowed.includes(args.verdict)) {
     return { kind: 'error', code: 'invalid-args', message: `这种待决项可用的裁决：${allowed.join('、')}。条目保留。` }
   }
+  // 成员按条目记下的副本定位（作用域加 id），一直用到实际写入；成员身份定位不了的旧条目只能忽略，不读成员、不改记忆
+  const copies = entryCopies(entry)
+  if (copies.kind !== 'copies') {
+    if (args.verdict !== 'dismiss') return { kind: 'error', code: 'stale', message: `待决项 ${entry.id} 的成员身份无法定位，请重新体检后再处理；现在只能用 dismiss 忽略它。条目保留。` }
+    return dismissUnlocated(entry, now, deps)
+  }
+  const scopeOf = (id: string) => copies.members.find(m => m.memoryId === id)!.scope
+  const locate = (id: string) => locateCopy(deps.store, id, scopeOf(id))
   if (args.verdict === 'adopt') return adoptDreams(entry, args, context, deps, now)
   // 仅在内存里按原发现分流；失败时账本仍保留待确认状态，结清时由 settle 转换种类。
   if (kindOf(entry) === 'important-pending' && entry.dreamsHold !== undefined) entry = { ...entry, kind: entry.dreamsHold.fromKind }
@@ -475,10 +482,10 @@ async function resolveClaimed(
     return paired.value
   }
 
-  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, options)
+  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, scopeOf, options)
   // 要删一方的裁决再认领冲突身份：账本里同一对有两条条目时（旧版本并发挂账留下的，下次体检才收拢），两条相反的裁决
   // 各认领各的条目、都读到双方在用，会各删一方。认领之后才定位双方，后到的一条什么都不动
-  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, options))
+  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, options))
   if (!paired.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待决项 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
   }
@@ -510,7 +517,9 @@ async function adoptDreams(
     if (result.groups?.[0]?.state !== 'applied') return { kind: 'error', code: 'stale', message: '梦境方案的依据已失效，保留条目，请重新体检。' }
     await deps.decisions.settle(entry.id, 'adopt', now)
     const older = entry.memoryIds.find(id => id !== proposal.newer)!
-    const alsoCleared = entry.change === 'state-change' ? await deps.decisions.removeByMemoryIds([older], entry.id) : 0
+    // 旧的一方按方案里它的那一份副本清
+    const olderCopy = [...copies.values()].find(ref => ref.memoryId === older)!
+    const alsoCleared = entry.change === 'state-change' ? await clearDeleted([olderCopy], entry.id, deps) : 0
     const actions = ['已采纳梦境的处理方案']
     return { kind: 'resolved', decisionId: entry.id, verdict: 'adopt', actions, alsoCleared, otherWorkspaces,
       message: `${actions[0]}。${crossWorkspaceNote([], otherWorkspaces)}` }
@@ -548,7 +557,7 @@ async function resolveVersions(
     return { kind: 'error', code: 'stale', message: '并成版本的依据已失效，保留条目，请重新体检。' }
   }
   await deps.decisions.settle(entry.id, 'as-versions', now)
-  const alsoCleared = await deps.decisions.removeByMemoryIds([old.id], entry.id)
+  const alsoCleared = await clearDeleted([copyRefOf(old)], entry.id, deps)
   const actions = [`将 ${old.name} 并为 ${current.name} 的历史版本`]
   return {
     kind: 'resolved', decisionId: entry.id, verdict: 'as-versions', actions, alsoCleared, otherWorkspaces,
@@ -556,7 +565,21 @@ async function resolveVersions(
   }
 }
 
-/** 条目已认领（要删一方时冲突身份也已认领）后裁决。 */
+/** 删掉这些副本之后清账（裁决刚记下的 keepId 那条留着），返回清掉的未决条目数。 */
+async function clearDeleted(deleted: readonly CopyRef[], keepId: string, deps: ConfirmToolDeps): Promise<number> {
+  return deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), keep: keepId })
+}
+
+/** 成员身份定位不了的条目（缺 workspaces、或 workspaces 坏了）只能忽略：不读成员、不过跨项目门、不改记忆，只记下裁决。 */
+async function dismissUnlocated(entry: PendingDecision, now: number, deps: ConfirmToolDeps): Promise<ConfirmResult> {
+  const isRecorded = await deps.decisions.settle(entry.id, 'dismiss', now)
+  return {
+    kind: 'resolved', decisionId: entry.id, verdict: 'dismiss', actions: ['忽略这条发现'], alsoCleared: 0, otherWorkspaces: [],
+    ...(isRecorded ? {} : { isUnrecorded: true as const }), message: '冲突已裁决（dismiss）：忽略这条发现',
+  }
+}
+
+/** 条目已认领（要删一方时冲突身份也已认领）后裁决。locate 按条目记下的副本读成员，scopeOf 是成员的作用域。 */
 async function resolveEntry(
   entry: PendingDecision,
   args: Extract<ConfirmArgs, { action: 'resolve' }>,
@@ -564,6 +587,7 @@ async function resolveEntry(
   deps: ConfirmToolDeps,
   now: number,
   locate: (id: string) => Promise<MemoryRecord | undefined>,
+  scopeOf: (id: string) => Scope,
   { adopt }: ConfirmOptions,
 ): Promise<ConfirmResult> {
   const vertical = entry.baselineRef !== undefined
@@ -635,7 +659,7 @@ async function resolveEntry(
     const forgot = await executeForget(
       { ids: [toDelete.id], reason: `裁决冲突 ${entry.id}（${args.verdict}）删除败方`, allowCrossWorkspace: args.allowCrossWorkspace },
       context, { ...deps, now: () => now }, {
-        keepDecisionId: entry.id, operation: 'pre-resolve', isSecret: hasCriticalSecret,
+        target: scopeOf(toDelete.id), keepDecisionId: entry.id, operation: 'pre-resolve', isSecret: hasCriticalSecret,
         ...(basisFingerprint !== undefined ? { isChanged: (cur: MemoryRecord) => cur.status !== 'active' || editFingerprint(cur) !== basisFingerprint } : {}),
       },
     )
