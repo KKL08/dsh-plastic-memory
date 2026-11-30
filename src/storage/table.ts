@@ -175,6 +175,11 @@ export interface ScopeReadResult {
    * 用途是检索排序 BM25 的 N：它必须与预筛开关、types、后端无关，同一份磁盘内容才得出同一个排序。
    */
   listedCount: number
+  /**
+   * 列出了、不是目录、却没读成记录的路径（顶层和归档都算）：失效符号链接、列出后消失的文件这类。解析失败的在 quarantined，
+   * 伴生文件形态的名字不算。只是带出信息，读取行为不变；没有时缺省。要求作用域读全才下结论的地方据此判不完整。
+   */
+  listedUnread?: string[]
   quarantined: QuarantineEntry[]
   directoryNotes: DirectoryNote[]
 }

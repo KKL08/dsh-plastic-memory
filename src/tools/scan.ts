@@ -7,11 +7,11 @@ import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-code
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
-import { candidateFingerprint, conflictFingerprint, isConflictOpen, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { candidateFingerprint, conflictFingerprint, dedupKey, isConflictOpen, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { parseCopyKey, scanLineFingerprint } from '../governance/changeset.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { CasKvTable } from '../kv-table.ts'
-import { FINDING_LEDGER_KINDS, LEDGER_ONLY_FINDING_TYPES, kindOf, type Finding, type FindingLedgerKind, type ScanCacheEntry } from '../governance/schema.ts'
+import { FINDING_LEDGER_KINDS, LEDGER_ONLY_FINDING_TYPES, kindOf, type Finding, type FindingLedgerKind, type PendingDecision, type ScanCacheEntry } from '../governance/schema.ts'
 import { runRuleScan, buildMalformedFindings } from '../governance/rule-scan.ts'
 import {
   buildSemanticPrompt, idsToNames, isAbort, isSemanticAdmitted, planSemanticBatches, scanBatch, SEMANTIC_PROMPT_VERSION,
@@ -34,10 +34,12 @@ import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as is
 import type { DirectoryNote } from '../storage/table.ts'
 import { isWorkspaceGone } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
-import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, workspaceLabel } from './workspace-gate.ts'
-import { scopeCacheKey, scopeKey, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
+import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, workspaceLabel } from './workspace-gate.ts'
+import { ledgerLabel, scopeCacheKey, scopeKey, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
 import { createFindingSourceCheck, type FindingSourceDeps } from './finding-sources.ts'
-import { findPremiseChanges, premiseChangeFingerprint } from '../governance/premise-check.ts'
+import {
+  findPremiseChanges, isReachableFrom, premiseChangeFingerprint, premiseCopies, premiseState, type CopyEvidence, type PremiseFixedReason,
+} from '../governance/premise-check.ts'
 import { premiseDigest } from '../links.ts'
 import { injectionText } from '../index-line.ts'
 import { readCheckupDuties, dreamsScopeStatus, dreamsCoverageText, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
@@ -182,6 +184,14 @@ export interface ScanErrorResult {
 }
 
 export type ScanToolResult = SingleScanResult | CheckupScanResult | ScanErrorResult
+
+/** 收掉依据已变时日志里写的依据：按哪一种情形判的已修好。 */
+const PREMISE_FIXED_TEXT: Record<PremiseFixedReason, string> = {
+  removed: '决定已去掉这条前提',
+  matched: '决定记下的摘要和前提现在的对上了',
+  gone: '前提在原作用域已彻底删除',
+  inactive: '前提已不在用',
+}
 
 /** 提升候选一次最多列这些，其余折叠——不让治理报告被候选淹没。 */
 const PROMOTE_LIMIT = 5
@@ -338,11 +348,6 @@ function visibleTo(ws: string | undefined): (r: MemoryRecord) => boolean {
   return r => r.scope === 'global' || (ws !== undefined && r.workspacePath === ws)
 }
 
-/** 依据已变的前提要在决定那条够得着的范围里：项目记忆够得着本项目和全局，全局记忆只够得着全局。 */
-function isReachableFrom(owner: MemoryRecord): (r: MemoryRecord) => boolean {
-  return visibleTo(owner.scope === 'workspace' ? owner.workspacePath : undefined)
-}
-
 /** 提示词里写明的检查对象：项目这一轮写它的路径，全局不写。 */
 function projectOf(scope: Scope): string | undefined {
   return scope.kind === 'workspace' ? scope.workspacePath : undefined
@@ -474,10 +479,18 @@ async function recordConflicts(
   let settled = 0
   const decisionItems: RoundLedger['decisionItems'] = []
   // 成员按预读到的那份副本（作用域加 id）现读：同 id 在别的作用域还有一份时，读到的不是发现说的那一条。作用域算不出按没找到
-  const readCopy = (id: string): Promise<MemoryRecord | undefined> => {
+  const prereadScope = (id: string): Scope | undefined => {
     const preread = byId.get(id)
-    const scope = preread === undefined ? undefined : scopeOfMemory(preread)
+    return preread === undefined ? undefined : scopeOfMemory(preread)
+  }
+  const readCopy = (id: string): Promise<MemoryRecord | undefined> => {
+    const scope = prereadScope(id)
     return scope === undefined ? Promise.resolve(undefined) : locateCopy(deps.store, id, scope)
+  }
+  // 依据已变的入口复核和收账共用一个判定，证据按 id 定位副本给（挂账不删东西，不要求作用域读全）
+  const readEvidence = (id: string): Promise<CopyEvidence> => {
+    const scope = prereadScope(id)
+    return scope === undefined ? Promise.resolve({ kind: 'unknown' }) : locateCopyEvidence(deps.store, scope, id)
   }
   for (const f of semantic) {
     if (!(FINDING_LEDGER_KINDS as readonly string[]).includes(f.type)) continue
@@ -501,10 +514,9 @@ async function recordConflicts(
     const recheck = f.type === 'premise-changed'
       ? async () => {
         if (shouldStop()) throw stopped()
-        const [decision, premise] = await Promise.all(f.memoryIds.map(readCopy))
-        if (decision?.status !== 'active' || premise?.status !== 'active') return false
-        const still = findPremiseChanges([decision], (owner, id) => (id === premise.id && isReachableFrom(owner)(premise) ? premise : undefined))
-        return still.length > 0 && premiseDigest(premise) === premiseDigest(members[1]!)
+        const [decision, premise] = await Promise.all([readEvidence(f.memoryIds[0]!), readEvidence(f.memoryIds[1]!)])
+        // holds 时前提一定读到了（found）：再比一次和预读时的摘要，前提在这之间又改过的留给下一次扫描按新内容挂
+        return premiseState(decision, premise, f.memoryIds[1]!).state === 'holds' && premise.kind === 'found' && premiseDigest(premise.record) === premiseDigest(members[1]!)
       }
       : async () => {
         if (shouldStop()) throw stopped()
@@ -873,6 +885,11 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const ledgers = new Map<string, RoundLedger>()
   const results = new Map<string, ScanRoundResult>()
   const commits = new Map<string, RoundCommit>()
+  /**
+   * 这一轮规则层碰过的依据已变，收账时一律不碰：报出的每一对（不分哪条是决定，挂账跳过的也在里面），和挂账返回的条目 id。
+   * 同一对不分方向共用一条条目，反过来的那一向本轮刚报过时，条目指的已是它。
+   */
+  const premiseTouched = { pairs: new Set<string>(), entryIds: new Set<string>() }
   let semanticBatches = 0
   for (const scope of scopes) {
     const notes = notesOf(scope)
@@ -885,8 +902,10 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         const r = data.byId.get(id)
         return r?.status === 'active' && isReachableFrom(owner)(r) ? r : undefined
       }) : []
+    for (const f of premiseFindings) premiseTouched.pairs.add(dedupKey(f.memoryIds))
     const readBaseline = () => deps.instructions.readRendered(scope)
     const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, null, now, readBaseline, shouldStop)
+    for (const item of premiseLedger.decisionItems) premiseTouched.entryIds.add(item.id)
     if (round === undefined) {
       ledgers.set(scopeKey(scope), { ...premiseLedger, findings: [...ruleFindings, ...premiseLedger.findings] })
       continue
@@ -969,6 +988,36 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const globalRound = roundByKey.get(GLOBAL_SCOPE_KEY)
   if (globalRound !== undefined && isSettledFully(globalRound)) {
     await afterCommit('清理全局记忆的遗留垂直条目', () => deps.decisions.dropStaleGlobalVertical(globalRound.baseline, id => data.byId.get(id)))
+  }
+  // 前提修好之后收掉已挂的依据已变：只在规则层跑了、这个范围读全了、没有读不出的文件（项目连同全局）时收，
+  // 锁内按条目记下的那两份副本现读、判定为已修好，再各读一遍对得上（两份证据属于同一时刻）才删
+  if (layers === 'rule' || layers === 'full') {
+    const confirmFixed = async (entry: PendingDecision): Promise<PremiseFixedReason | undefined> => {
+      const copies = premiseCopies(entry)
+      if (copies === undefined) return undefined
+      // 先读决定、再读前提，各读两遍：两遍一样时，第一遍读前提到第二遍读决定之间两份都没变，判定对那一刻成立
+      const readBoth = async () => [
+        await readCopyEvidenceForDeletion(deps.store, copies.decision.scope, copies.decision.id),
+        await readCopyEvidenceForDeletion(deps.store, copies.premise.scope, copies.premise.id),
+      ] as const
+      const first = await readBoth()
+      const verdict = premiseState(first[0], first[1], copies.premise.id)
+      if (verdict.state !== 'fixed' || !isDeepStrictEqual(await readBoth(), first)) return undefined
+      signal?.throwIfAborted()
+      if (shouldStop()) throw stopped()
+      return verdict.reason
+    }
+    const onDropped = (entry: PendingDecision, reason: PremiseFixedReason) => {
+      const [decisionAt, premiseAt] = entry.workspaces!
+      log.info(`[plastic-memory] 体检收掉了一条依据已变 ${entry.id}：决定 ${entry.memoryIds[0]}（${decisionAt}）、前提 ${entry.memoryIds[1]}（${premiseAt}），${PREMISE_FIXED_TEXT[reason]}`)
+    }
+    const isTouched = (entry: PendingDecision) => premiseTouched.entryIds.has(entry.id) || premiseTouched.pairs.has(dedupKey(entry.memoryIds))
+    for (const scope of scopes) {
+      if (shouldStop()) throw stopped()
+      const hasQuarantined = quarantinedIn(scope).length > 0 || (scope.kind === 'workspace' && quarantinedIn({ kind: 'global' }).length > 0)
+      if (!isReadCompleteFor(scope) || hasQuarantined) continue
+      await afterCommit('收掉前提已修好的依据已变', () => deps.decisions.dropFixedPremiseChanges(ledgerLabel(scope), isTouched, confirmFixed, onDropped))
+    }
   }
   if (shouldStop()) throw stopped()
   await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))

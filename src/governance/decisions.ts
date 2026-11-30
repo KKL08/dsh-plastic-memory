@@ -1032,6 +1032,29 @@ export class PendingDecisionsStore {
   }
 
   /**
+   * 前提修好之后收掉已挂的依据已变（覆盖完整的一轮体检提交之后，按范围调）。候选：未结清、种类 premise-changed、没有 via
+   * （via 有任何取值的都不是按前提判的那一种，不碰），决定那一份记在 label 这个范围（workspaces[0]），且 isTouched 不认它
+   * （这一轮规则层报过这一对、或挂账碰过这条）。列候选时的整条留作快照。
+   * 逐条先认领这一对（和挂账互斥）、再认领条目，进写锁后重读：和快照整条相等，且 confirm 在锁内现读成员确认已修好（返回依据），才删，
+   * 删完把依据交给 onDropped。confirm 可以抛错叫停（还没删的这一条和后面的都不删，已删的不回滚）。认领撞上、条目变了、没确认的都跳过。
+   */
+  async dropFixedPremiseChanges<T>(
+    label: string, isTouched: (entry: PendingDecision) => boolean,
+    confirm: (entry: PendingDecision) => Promise<T | undefined>, onDropped: (entry: PendingDecision, basis: T) => void,
+  ): Promise<void> {
+    for (const entry of await this.list()) {
+      if (entry.kind !== 'premise-changed' || entry.via !== undefined || entry.workspaces?.[0] !== label || isTouched(entry)) continue
+      await this.withPairClaim(entry, () => this.withClaim(entry.id, async () => {
+        if (!isDeepStrictEqual(await this.table.get(entry.id), entry)) return
+        const basis = await confirm(entry)
+        if (basis === undefined) return
+        await this.table.delete(entry.id)
+        onDropped(entry, basis)
+      }))
+    }
+  }
+
+  /**
    * 彻底删除前清依赖条目：撤销要靠的那份快照副本马上就没了（snapshotIds 是含被抹那条的快照），指向它们、涉及这条记忆的条目清掉，
    * 之后恢复不再说冲突会回到待处理。同一份快照里别的记忆的副本还在，只涉及它们的撤销条目留着。
    */
