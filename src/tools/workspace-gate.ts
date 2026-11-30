@@ -2,11 +2,11 @@ import type { MemoryRecord } from '../record-schema.ts'
 import { pickLiveFirst } from '../storage/table.ts'
 import type { GovernanceRejectCode } from '../contract-codes.ts'
 import type { LocateOptions, MemoryStore } from '../store.ts'
-import { ledgerLabel, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeAt, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
 import { hasSecret } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import type { CopyEvidence } from '../governance/premise-check.ts'
-import type { CopyRef } from '../governance/decisions.ts'
+import { isVisibleTo, type CopyRef } from '../governance/decisions.ts'
 
 /** 据定位结果做不可逆决定（脱敏）的地方用：没找到在写锁内确认，见 LocateOptions。 */
 const RECHECKED: LocateOptions = { isMissRechecked: true }
@@ -44,7 +44,7 @@ export const ALLOW_CROSS_WORKSPACE_PARAM = {
 } as const
 
 export function isVisible(record: Pick<MemoryRecord, 'scope' | 'workspacePath'>, context: GovernanceContext): boolean {
-  return record.scope === 'global' || (context.workspacePath !== undefined && record.workspacePath === context.workspacePath)
+  return isVisibleTo(scopeAt(context.workspacePath))(record)
 }
 
 /** 同 id 在几个作用域里各有一份时，target 指明哪一份（GUI 按页面上那一份操作）。 */

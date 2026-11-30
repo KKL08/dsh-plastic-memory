@@ -1340,7 +1340,7 @@ describe('「重要、等你定」与再次体检', () => {
     await run()
     const pending = await decisions.list()
     expect(kindOf(pending.find(e => e.id === entry.id)!)).toBe('important-pending')
-    expect(isConflictOpen(pending)({ type: 'conflict', memoryIds: ['mem_old', 'mem_new'] })).toBe(true)
+    expect(isConflictOpen(pending, GLOBAL, new Map([old, neu].map(r => [r.id, r])))({ type: 'conflict', memoryIds: ['mem_old', 'mem_new'] })).toBe(true)
   })
 })
 
@@ -1657,7 +1657,7 @@ describe('手改出来的「重要、等你定」（没有梦境留的东西）'
     await run()
     expect(prompts).toHaveLength(0)
     expect(await openEntry(entry.id)).toEqual(entry)
-    expect(isConflictOpen(await decisions.list())({ type: 'conflict', memoryIds: ['mem_old', 'mem_new'] })).toBe(false)
+    expect(isConflictOpen(await decisions.list(), GLOBAL, new Map([await get('mem_old'), await get('mem_new')].map(r => [r.id, r])))({ type: 'conflict', memoryIds: ['mem_old', 'mem_new'] })).toBe(false)
     expect(await confirm(entry.id, 'keep-left')).toMatchObject({ kind: 'error', code: 'invalid-args' })
     expect(await confirm(entry.id, 'dismiss')).toMatchObject({ kind: 'resolved', verdict: 'dismiss' })
     expect((await get('mem_new')).status).toBe('active')

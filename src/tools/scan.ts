@@ -7,7 +7,7 @@ import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-code
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
-import { candidateFingerprint, conflictFingerprint, isConflictOpen, premiseIdentity, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { candidateFingerprint, conflictFingerprint, isConflictOpen, isVisibleTo, premiseIdentity, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { parseCopyKey, scanLineFingerprint } from '../governance/changeset.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { CasKvTable } from '../kv-table.ts'
@@ -341,11 +341,6 @@ interface RoundLedger {
   created: number
   existing: number
   settled: number
-}
-
-/** 对 ws 的可见集合里有这条记忆：全局记忆总在，项目记忆只在本项目的里。ws 缺省是全局。 */
-function visibleTo(ws: string | undefined): (r: MemoryRecord) => boolean {
-  return r => r.scope === 'global' || (ws !== undefined && r.workspacePath === ws)
 }
 
 /** 提示词里写明的检查对象：项目这一轮写它的路径，全局不写。 */
@@ -780,7 +775,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const wsList = checkupWs
   const scopes: Scope[] = checkup ? [...wsList.map(workspacePath => ({ kind: 'workspace' as const, workspacePath })), { kind: 'global' }] : [target]
   // 每个范围的输入：项目是它的可见集合（含全局，跨作用域的冲突要在同一 prompt 里才可判），全局只有全局记忆
-  const inputOf = (scope: Scope) => active(scope.kind === 'workspace' ? visibleTo(scope.workspacePath) : isGlobal)
+  const inputOf = (scope: Scope) => active(isVisibleTo(scope))
   const notesByScope = new Map<string, ScanNote[]>(scopes.map(scope => [scopeKey(scope), []]))
   const notesOf = (scope: Scope) => notesByScope.get(scopeKey(scope))!
   if (llm === null && layers !== 'rule') {
@@ -957,7 +952,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         }))
       }
       // 返回里的沿用发现同读侧口径：冲突只留账本里仍未决的（裁决过的照旧进视图，读的时候按账本核对）
-      ledger = { ...ledger, findings: publishedFindings([ledger.findings], carried.filter(isConflictOpen(pendingFindings))) }
+      ledger = { ...ledger, findings: publishedFindings([ledger.findings], carried.filter(isConflictOpen(pendingFindings, scope, data.byId))) }
     } catch (err) {
       // 取消不是存储出错：往上抛，按提交前取消收
       if (err instanceof ScanStopped || isAbort(err, signal)) throw err

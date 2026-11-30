@@ -180,7 +180,7 @@ describe('executeHealth 单层视图', () => {
     expect(resolved.breakdown.semanticLayer.conflict).toBe(0)
     expect(resolved.breakdown.semanticLayer.redundancy).toBe(1)
     // 账本里有对应条目：正常计分
-    await deps.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '' }, 500)
+    await deps.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '' }, 500)
     const pending = await runSingle({}, deps)
     expect(pending.breakdown.semanticLayer.conflict).toBe(1)
     expect(pending.breakdown.semanticLayer.cachedAt).toBe(500)
@@ -275,7 +275,7 @@ describe('executeHealth 单层视图', () => {
       id: 'cache_global', scannedAt: 1000, scope: 'global',
       findings: pairs.map(ids => semantic('conflict', ids)),
     })
-    for (const ids of pairs) await deps.decisions.upsert({ memoryIds: ids, summary: '' }, 999)
+    for (const ids of pairs) await deps.decisions.upsert({ memoryIds: ids, workspaces: ['global', 'global'], summary: '' }, 999)
     const amber = await runSingle({}, deps)
     expect(amber.score).toBe(70)
     expect(amber.tier).toBe('amber')
@@ -326,7 +326,7 @@ describe('executeHealth 单层视图', () => {
         id: 'cache_global', scannedAt: now, scope: 'global',
         findings: pairs.map(ids => semantic('conflict', ids)),
       })
-      for (const ids of pairs) await deps.decisions.upsert({ memoryIds: ids, summary: '' }, now - 1)
+      for (const ids of pairs) await deps.decisions.upsert({ memoryIds: ids, workspaces: ['global', 'global'], summary: '' }, now - 1)
       return deps
     }
     const proactive = await runSingle({}, { ...(await make()), thresholds: { actionScoreThreshold: 80, pendingOverdueDays: 3, scanStaleDays: 3 } })
