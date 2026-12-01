@@ -621,6 +621,9 @@ All notable changes to this project are documented here. The format follows
   out rather than risk a wrong one.
 
 ### Changed
+- Automatic checkups make their first check eight minutes after startup
+  instead of three, five minutes after Brewing Dreams, so the two are less
+  likely to call the model at the same time.
 - Conflict cards, between two memories or between a memory and an instruction
   file, and the pairs Brewing Dreams leaves for you now share one layout:
   "Adopt suggestion" or "Adopt plan" plus "Say how", or "Suggest" plus "Say
@@ -670,6 +673,10 @@ All notable changes to this project are documented here. The format follows
   the model. The first checkup after upgrading re-checks every batch.
 
 ### Fixed
+- Automatic checkups retry on schedule after a failure even when an older
+  checkup finishes later; the retry could slip to the next full cycle.
+- A checkup that finishes late no longer clears the "model unavailable"
+  notice recorded by a newer checkup.
 - Pending counts no longer read as zero when some pending records cannot be
   read. The To do tab, the scope list, the status bar, the settings status
   card and the sidebar say the count may be incomplete.
