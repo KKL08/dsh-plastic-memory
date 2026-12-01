@@ -274,7 +274,7 @@ export function DraftCompare({ memories, base, draft, keeper }: {
  * 选中第一个「___」等用户改。单条修改、待处理卡的让模型改、冲突卡的补充要求共用。
  * 没有模板的意图不填要求框，点了交给 onPick（补充要求里的保留 A、B 这类直接处理）。
  */
-export function RequestBox({ id, label, value, onChange, intents, intentsLabel, onPick, placeholder }: {
+export function RequestBox({ id, label, value, onChange, intents, intentsLabel, onPick, placeholder, unavailable }: {
   /** 要求框的 id 前缀（同一面板里的 useId）。 */
   id: string
   label: string
@@ -285,6 +285,8 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
   intentsLabel?: string | undefined
   onPick?: ((id: string) => void) | undefined
   placeholder?: string | undefined
+  /** 快捷意图暂不可用的原因（冲突卡的裁决命令在途、等确认时）：按钮标不可用、点击被吞掉。 */
+  unavailable?: string | undefined
 }) {
   const t = useT()
   const box = useRef<HTMLTextAreaElement>(null)
@@ -305,21 +307,24 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
         ? (
           <div className="pm-intents" role="group" aria-labelledby={`${id}-intents`}>
             <span id={`${id}-intents`} className="pm-intents-label">{intentsLabel ?? t('library.model.intents')}</span>
-            {intents.map(intent => (
-              <Button
-                key={intent.id}
-                variant="quiet"
-                className="pm-intent"
-                aria-pressed={intent.template === undefined ? undefined : picked === intent.id && value !== ''}
-                onClick={() => {
-                  const { template } = intent
-                  if (template === undefined) { onPick?.(intent.id); return }
-                  onChange(t(template)); setPicked(intent.id); setFilled(n => n + 1)
-                }}
-              >
-                {t(intent.label)}
-              </Button>
-            ))}
+            <span className="pm-intents-list">
+              {intents.map(intent => (
+                <Button
+                  key={intent.id}
+                  variant="quiet"
+                  className="pm-intent"
+                  unavailable={unavailable}
+                  aria-pressed={intent.template === undefined ? undefined : picked === intent.id && value !== ''}
+                  onClick={() => {
+                    const { template } = intent
+                    if (template === undefined) { onPick?.(intent.id); return }
+                    onChange(t(template)); setPicked(intent.id); setFilled(n => n + 1)
+                  }}
+                >
+                  {t(intent.label)}
+                </Button>
+              ))}
+            </span>
           </div>
         )
         : null}
@@ -350,8 +355,10 @@ function Diff({ parts, side }: { parts: Change[]; side: 'before' | 'after' }) {
 export const modelEditCss = `
 .pm-model-ask { min-height: 58px; resize: vertical; }
 .pm-model-ask::placeholder { color: var(--pm-text-2); }
-.pm-intents { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.pm-intents-label { margin-right: 2px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+/* 标签一列、选项一列：窄屏换行时后面几行和第一个选项左对齐，不折到标签下面 */
+.pm-intents { display: flex; align-items: baseline; gap: 6px; }
+.pm-intents-label { flex-shrink: 0; margin-right: 2px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-intents-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .pm-intent[aria-pressed='true'] { background: var(--pm-pressed); color: var(--pm-text); }
 .pm-model-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-model-note svg { flex-shrink: 0; margin-top: 2px; }

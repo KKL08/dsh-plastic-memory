@@ -62,19 +62,19 @@ describe('parseView', () => {
     expect(parseView('pending', '{').status).toBe('error')
   })
 
-  it('带「重要、等你定」的待处理视图：这一版（18）的读端读上一版（17）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
+  it('带「重要、等你定」的待处理视图：这一版（19）的读端读上一版（18）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
     const held = {
       kind: 'important-pending', level: 'must-fix', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const view = { ...pending, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 }, isIncomplete: true }
-    expect(GUI_VIEW_VERSION).toBe(18)
-    expect(parseView('pending', JSON.stringify({ ...view, version: 17 }))).toEqual({ status: 'outdated' })
+    expect(GUI_VIEW_VERSION).toBe(19)
+    expect(parseView('pending', JSON.stringify({ ...view, version: 18 }))).toEqual({ status: 'outdated' })
     expect(parseView('pending', JSON.stringify({ ...view, items: [{ ...held, kind: 'from-the-future' }] })).status).toBe('error')
     expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
   })
 
-  it('上一版的读端（版本常量 17）读这一版写的、带「重要、等你定」的视图：按版本比较判为过期，不去解析不认识的种类', () => {
+  it('上一版的读端（版本常量 18）读这一版写的、带「重要、等你定」的视图：按版本比较判为过期，不去解析不认识的种类', () => {
     // 照 parseView 的版本比较：版本号和读端常量不等就是过期，等不到结构校验
     const readAs = (readerVersion: number, text: string): 'outdated' | 'parse' =>
       (JSON.parse(text) as { version?: unknown }).version !== readerVersion ? 'outdated' : 'parse'
@@ -83,8 +83,8 @@ describe('parseView', () => {
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 } })
-    expect(GUI_VIEW_VERSION).toBe(18)
-    expect(readAs(17, written)).toBe('outdated')
+    expect(GUI_VIEW_VERSION).toBe(19)
+    expect(readAs(18, written)).toBe('outdated')
     expect(readAs(GUI_VIEW_VERSION, written)).toBe('parse')
   })
 

@@ -480,7 +480,7 @@ async function resolveClaimed(
   // 并成版本在落盘前还没有删除回执，须独立认领这一对，不能用 verdictLoser 决定。
   if (args.verdict === 'as-versions') {
     if (entry.baselineRef !== undefined || entry.memoryIds.length !== 2 || entry.memoryIds[0] === entry.memoryIds[1] || args.current === undefined || !entry.memoryIds.includes(args.current)) {
-      return { kind: 'error', code: 'invalid-args', message: '并成版本需要两条不同的横向记忆，并用 current 指定其中一条留作当前页。' }
+      return { kind: 'error', code: 'invalid-args', message: '用新的替换旧的需要两条不同的横向记忆，并用 current 指定其中一条留作当前页。' }
     }
     const paired = await deps.decisions.withPairClaim(entry, () => resolveVersions(entry, args, context, deps, now, locate))
     if (!paired.isClaimed) return { kind: 'error', code: 'claimed', message: `待决项 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
@@ -559,16 +559,16 @@ async function resolveVersions(
   )
   if (result.groups?.[0]?.state !== 'applied') {
     if (result.groups?.[0]?.state === 'skipped' && result.outcomes.some(o => o.kind === 'skipped' && o.reason === 'has-secret')) {
-      return { kind: 'error', message: '旧状态那条含高危密钥，无法并成版本；要删除请用 memory_forget。' }
+      return { kind: 'error', message: '旧状态那条含高危密钥，无法用新的替换旧的；要删除请用 memory_forget。' }
     }
-    return { kind: 'error', code: 'stale', message: '并成版本的依据已失效，保留条目，请重新体检。' }
+    return { kind: 'error', code: 'stale', message: '用新的替换旧的：依据已失效，保留条目，请重新体检。' }
   }
   await deps.decisions.settle(entry.id, 'as-versions', now)
   const alsoCleared = await clearDeleted([copyRefOf(old)], entry.id, deps)
-  const actions = [`将 ${old.name} 并为 ${current.name} 的历史版本`]
+  const actions = [`用 ${current.name} 替换 ${old.name}，旧的那条成为它的历史版本，不再带入对话，可以撤销`]
   return {
     kind: 'resolved', decisionId: entry.id, verdict: 'as-versions', actions, alsoCleared, otherWorkspaces,
-    message: `已并成版本：${actions.join('；')}。${crossWorkspaceNote([], otherWorkspaces)}`,
+    message: `已用新的替换旧的：${actions.join('；')}。${crossWorkspaceNote([], otherWorkspaces)}`,
   }
 }
 

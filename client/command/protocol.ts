@@ -71,13 +71,13 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | und
         : command.cmd === 'forget' || command.cmd === 'hard-delete' ? 'pending.delete.stale'
         // 采纳记忆梦境的方案：服务端那句话（方案依据已失效、条目留着）原样显示
         : command.cmd === 'resolve' && command.verdict === 'adopt' ? undefined
-        // 裁决（并成版本）：两条在体检之后改过或不在用，条目留着等下次体检
+        // 裁决（「新的替换旧的」）：两条在体检之后改过或不在用，条目留着等下次体检
         : command.cmd === 'resolve' ? 'pending.resolve.stale' : 'pending.edit.stale'
     // 按记忆动手的：要动的记忆已经不在（多半在外面删了），服务端已重写视图。待决项的在前面算别处已处理；
     // 撤销的是这次操作已撤销过、条目已不在或快照过期，原话里只有账本 id，换成本地说法
     case 'not-found': return command.cmd === 'undo' ? 'pending.undo.gone' : 'memoryId' in command || 'memories' in command ? 'pending.memory.gone' : undefined
     case 'secret-critical': return 'pending.edit.secretCritical'
-    // 垂直冲突的补上建议、按要求生成：这条记忆对应的指令文件读不到，或在体检后改过
+    // 垂直冲突的「给出建议」、按要求生成：这条记忆对应的指令文件读不到，或在体检后改过
     case 'no-baseline': return 'pending.suggestion.noBaseline'
     case 'target-taken':
       return command.cmd === 'undo' ? 'pending.move.undoTaken'

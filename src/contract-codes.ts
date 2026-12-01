@@ -145,6 +145,39 @@ export function verdictOfAction(action: ProposalAction): 'keep-left' | 'keep-rig
 }
 
 /**
+ * 冲突类卡片（横向冲突、「重要、等你定」、垂直冲突）能交给模型的结论：横向冲突和原是冲突的「重要、等你定」是横向四种；
+ * 原是漏记的变化的只有融合（两条可能是同一件事的新旧状态，保留一方、都保留不是这种发现的裁决）；垂直冲突是垂直三种。
+ * fromKind 是「重要、等你定」原来那种发现（账本 dreamsHold.fromKind），普通冲突不给；不认识的来源返回空集合。
+ * 按要求生成的提示词和输出、apply-proposal 的结论核对、界面的「两者融合」都按它。
+ */
+export function conflictModelActions(shape: 'horizontal' | 'vertical', fromKind?: string): readonly ProposalAction[] {
+  if (shape === 'vertical') return VERTICAL_PROPOSAL_ACTIONS
+  if (fromKind === undefined || fromKind === 'conflict') return HORIZONTAL_PROPOSAL_ACTIONS
+  return fromKind === 'missed-change' ? ['merge'] : []
+}
+
+/**
+ * 冲突卡上不过模型、直接执行的裁决，按显示顺序：保留 A、保留 B、新的替换旧的（并成版本）、都保留不算冲突、记成例外。
+ * 横向冲突用全部（记成例外只在一条全局、一条项目时）；「重要、等你定」的界面再和视图给的 verdicts 取交集。
+ */
+export const CONFLICT_DIRECT_VERDICTS = ['keep-left', 'keep-right', 'as-versions', 'not-conflict', 'exception'] as const
+export type ConflictDirectVerdict = (typeof CONFLICT_DIRECT_VERDICTS)[number]
+
+/**
+ * 横向冲突卡的直接裁决集合：来源是冲突（普通冲突不给 fromKind）时是 CONFLICT_DIRECT_VERDICTS，记成例外只在 isGlobalProject 时有
+ * （同一范围的两条记成例外不写例外表，和「都保留，不算冲突」效果一样）；原是漏记的变化的是新的替换旧的、都保留不算冲突。不认识的来源返回空集合。
+ */
+export function conflictDirectVerdicts(fromKind: string | undefined, isGlobalProject: boolean): readonly ConflictDirectVerdict[] {
+  if (fromKind === undefined || fromKind === 'conflict') return CONFLICT_DIRECT_VERDICTS.filter(v => v !== 'exception' || isGlobalProject)
+  return fromKind === 'missed-change' ? ['as-versions', 'not-conflict'] : []
+}
+
+/** 两条记忆恰好一条是全局（作用域标签 global）、另一条不是：记成例外只对这种一对写例外表。 */
+export function isGlobalProjectPair(a: string, b: string): boolean {
+  return (a === 'global') !== (b === 'global')
+}
+
+/**
  * 处理方案按什么落盘的（记在待决账本已结清条目上，存盘）：suggestion = 采纳了模型的处理建议，request = 按用户补充的要求生成的方案。
  * 用户直接点候选项处理的不记。
  */

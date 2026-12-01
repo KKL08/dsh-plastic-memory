@@ -36,6 +36,11 @@ const lockedMissed: Held = { ...base, decisionId: 'd-lm', fromKind: 'missed-chan
 
 const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-pending-item') as HTMLElement
 const actionsOf = (card: HTMLElement) => [...card.querySelectorAll('.pm-conflict-actions > button')].map(b => b.textContent)
+// 这里的成员卡没有版本（不能交给模型）：卡面按「不能生成」排，直接裁决一排；两条同在一个项目，没有记成例外。
+// 能交给模型时的排法见卡面按状态排的用例。
+const CONFLICT_DIRECT = ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突']
+const MISSED_DIRECT = ['新的替换旧的', '都保留，不算冲突']
+const openEvidence = (card: HTMLElement) => { fireEvent.click(within(card).getByRole('button', { name: /^引用了 \d+ 句对话/ })) }
 const TITLE = {
   important: '重要记忆有变化，等你定',
   lockedConflict: '锁定的记忆和另一条矛盾，等你定',
@@ -54,16 +59,19 @@ describe('「重要、等你定」：标题与方案', () => {
     expect(within(cardOf(TITLE.lockedMissed)).getByText('其中一条被锁定，记忆梦境没有处理。')).toBeInTheDocument()
   })
 
-  it('并成版本的方案：较新那条带「较新」，方案块写理由、后果、原话摘录和旧版说明', () => {
+  it('新旧版本的方案：较新那条带「较新」，方案块写建议、后果、理由和旧版说明；原话摘录收在「依据：」里，展开后逐句写出处和原话', () => {
     setup([importantConflict])
     const card = cardOf(TITLE.important)
     expect(within(within(card).getByRole('region', { name: '记忆 B' })).getByText('较新')).toBeInTheDocument()
     expect(within(within(card).getByRole('region', { name: '记忆 A' })).queryByText('较新')).toBeNull()
     expect(within(card).getByText('后一条是改端口之后记的')).toBeInTheDocument()
-    expect(within(card).getByText('「port-8100」并为「port-8200」的历史版本，不再作为独立的当前记忆；可以撤销。')).toBeInTheDocument()
-    expect(within(card).getByText('你说：端口改成 8200 了')).toBeInTheDocument()
-    expect(within(card).getByText('工具输出：listening on 8200')).toBeInTheDocument()
+    expect(within(card).getByText('把「port-8100」并为「port-8200」的历史版本')).toBeInTheDocument()
+    expect(within(card).getByText('「port-8100」不再作为独立的当前记忆，可以撤销。')).toBeInTheDocument()
     expect(within(card).getByText('旧的那条没写事实时间，按出处时间算')).toBeInTheDocument()
+    expect(within(card).queryByText('端口改成 8200 了')).toBeNull()
+    openEvidence(card)
+    const quotes = within(card).getByRole('list', { name: '引用的对话' })
+    expect(within(quotes).getAllByRole('listitem').map(li => li.textContent)).toEqual(['对话里，你说：端口改成 8200 了', '对话里，工具输出：listening on 8200'])
   })
 
   it('纠错的方案展示改写后的内容：只列方案里改到的几项，没改的不显示', () => {
@@ -80,7 +88,8 @@ describe('「重要、等你定」：标题与方案', () => {
       { ...importantMissed, right: null, isMemberUnlocated: true, proposal: { ...CORRECT_PLAN, draft: { targetId: 'new', content: '改后的内容' } } },
     ])
     const [version, correct] = screen.getAllByRole('heading', { level: 3, name: TITLE.important }).map(h => h.closest('.pm-pending-item') as HTMLElement)
-    expect(within(version!).getByText('「读不到的那条」并为「port-8200」的历史版本，不再作为独立的当前记忆；可以撤销。')).toBeInTheDocument()
+    expect(within(version!).getByText('把「读不到的那条」并为「port-8200」的历史版本')).toBeInTheDocument()
+    expect(within(version!).getByText('「读不到的那条」不再作为独立的当前记忆，可以撤销。')).toBeInTheDocument()
     expect(within(correct!).getByText('按下面的内容改写「读不到的那条」：')).toBeInTheDocument()
     for (const card of [version!, correct!]) expect(card.querySelector('.pm-suggestion')).not.toHaveTextContent(/「[AB]」/)
   })
@@ -100,34 +109,38 @@ describe('「重要、等你定」：标题与方案', () => {
     setup([{ ...importantConflict, proposal: { ...VERSION_PLAN, reason: '<b>粗</b> **星号**', excerpts: [{ speaker: 'user', text: '<script>x</script>' }] } }])
     const card = cardOf(TITLE.important)
     expect(within(card).getByText('<b>粗</b> **星号**')).toBeInTheDocument()
-    expect(within(card).getByText('你说：<script>x</script>')).toBeInTheDocument()
-    expect(card.querySelector('b, script')).toBeNull()
+    openEvidence(card)
+    expect(within(card).getByText('<script>x</script>')).toBeInTheDocument()
+    // 「建议：」这类小标题本身是 <b>，不算
+    expect(card.querySelector('b:not(.pm-plan-label), script')).toBeNull()
   })
 })
 
 describe('「重要、等你定」：按钮随服务端给的裁决', () => {
-  it('有可采纳的方案：默认只有主按钮「采纳方案」和「其他处理」；展开后是来源那种发现的直接裁决和「忽略这条发现」', () => {
+  it('有可采纳的方案、不能交给模型：主按钮「采纳方案」后面是来源那种发现的直接裁决，没有「其他处理」「忽略这条发现」', () => {
     setup([importantConflict])
     const card = cardOf(TITLE.important)
-    expect(actionsOf(card)).toEqual(['采纳方案', '其他处理'])
+    expect(actionsOf(card)).toEqual(['采纳方案', ...CONFLICT_DIRECT])
     expect(card.querySelectorAll('.pm-conflict-actions .pm-btn--primary')).toHaveLength(1)
-    fireEvent.click(within(card).getByRole('button', { name: '其他处理' }))
-    expect(actionsOf(card)).toEqual(['采纳方案', '保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外', '忽略这条发现'])
+    for (const label of ['其他处理', '忽略这条发现']) expect(within(card).queryByRole('button', { name: label })).toBeNull()
   })
 
-  it('来源是漏记的变化：展开后只有确实不冲突、并成版本、忽略，没有保留 A、保留 B、记成例外', () => {
+  it('来源是漏记的变化：采纳方案后面只有「新的替换旧的」「都保留，不算冲突」，没有保留 A、保留 B、记成例外', () => {
     setup([importantMissed])
     const card = cardOf(TITLE.important)
-    expect(actionsOf(card)).toEqual(['采纳方案', '其他处理'])
-    fireEvent.click(within(card).getByRole('button', { name: '其他处理' }))
-    expect(actionsOf(card)).toEqual(['采纳方案', '确实不冲突', '并成版本', '忽略这条发现'])
+    expect(actionsOf(card)).toEqual(['采纳方案', ...MISSED_DIRECT])
   })
 
   it('锁定通知（没有方案）：没有主按钮，直接显示裁决；来源决定有哪些', () => {
     setup([lockedConflict, lockedMissed])
-    expect(actionsOf(cardOf(TITLE.lockedConflict))).toEqual(['保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外', '忽略这条发现'])
-    expect(actionsOf(cardOf(TITLE.lockedMissed))).toEqual(['确实不冲突', '并成版本', '忽略这条发现'])
+    expect(actionsOf(cardOf(TITLE.lockedConflict))).toEqual(CONFLICT_DIRECT)
+    expect(actionsOf(cardOf(TITLE.lockedMissed))).toEqual(MISSED_DIRECT)
     expect(document.querySelector('.pm-conflict-actions .pm-btn--primary')).toBeNull()
+  })
+
+  it('直接裁决与服务端给的裁决取交集：服务端没给的不出现', () => {
+    setup([{ ...lockedConflict, verdicts: ['keep-left', 'not-conflict', 'dismiss'] }])
+    expect(actionsOf(cardOf(TITLE.lockedConflict))).toEqual(['保留 A', '都保留，不算冲突'])
   })
 
   it('成员读不到：只有「忽略这条发现」', () => {
@@ -140,15 +153,16 @@ describe('「重要、等你定」：按钮随服务端给的裁决', () => {
     setup([{ ...rest, verdicts: CONFLICT, hasUnshownProposal: true }])
     const card = cardOf(TITLE.important)
     expect(within(card).getByText('方案无法完整展示，可以重新体检，或直接处理。')).toBeInTheDocument()
-    expect(actionsOf(card)).toEqual(['保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外', '忽略这条发现'])
+    expect(actionsOf(card)).toEqual(CONFLICT_DIRECT)
   })
 
-  it('同一条目换了一份方案：展开的「其他处理」收起，回到默认按钮', () => {
+  it('同一条目换了一份方案：开着的原位确认收起，回到默认按钮', () => {
     const { gateway } = setup([importantConflict])
-    fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(actionsOf(cardOf(TITLE.important))).toContain('保留 A')
+    fireEvent.click(screen.getByRole('button', { name: '保留 A' }))
+    expect(actionsOf(cardOf(TITLE.important))).toEqual([])
     act(() => { gateway.setView('pending', view({ ...importantConflict, proposal: { ...VERSION_PLAN, reason: '换了一份理由' } })) })
-    expect(actionsOf(cardOf(TITLE.important))).toEqual(['采纳方案', '其他处理'])
+    expect(actionsOf(cardOf(TITLE.important))).toEqual(['采纳方案', ...CONFLICT_DIRECT])
+    expect(document.querySelector('.pm-soft-confirm')).toBeNull()
   })
 })
 
@@ -172,7 +186,7 @@ describe('「重要、等你定」：动作与结果', () => {
     expect(screen.queryByRole('heading', { level: 3, name: TITLE.important })).toBeNull()
     act(() => { gateway.setView('pending', view({ ...importantConflict, summary: '撤销后重新挂出的摘要', proposal: { ...VERSION_PLAN, reason: '撤销后的新理由' } })) })
     const card = cardOf(TITLE.important)
-    expect(actionsOf(card)).toEqual(['采纳方案', '其他处理'])
+    expect(actionsOf(card)).toEqual(['采纳方案', ...CONFLICT_DIRECT])
     expect(within(card).getByText('撤销后重新挂出的摘要')).toBeInTheDocument()
     expect(within(card).getByText('撤销后的新理由')).toBeInTheDocument()
     expect(within(card).queryByText(VERSION_PLAN.reason)).toBeNull()
@@ -187,7 +201,7 @@ describe('「重要、等你定」：动作与结果', () => {
     expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
     expect(document.querySelector('.pm-pending-item, .pm-pending-row')).toBeNull()
     act(() => { gateway.setView('pending', view(importantConflict)) })
-    expect(actionsOf(cardOf(TITLE.important))).toEqual(['采纳方案', '其他处理'])
+    expect(actionsOf(cardOf(TITLE.important))).toEqual(['采纳方案', ...CONFLICT_DIRECT])
     expect(screen.queryByText('没有要处理的事')).toBeNull()
   })
 
@@ -208,7 +222,7 @@ describe('「重要、等你定」：动作与结果', () => {
     const card = cardOf(TITLE.important)
     expect(within(card).getByRole('alert').textContent).toContain('梦境方案的依据已失效，保留条目，请重新体检。')
     expect(screen.queryByText('已采纳记忆梦境的方案')).toBeNull()
-    expect(actionsOf(card)).toEqual(['采纳方案', '其他处理'])
+    expect(actionsOf(card)).toEqual(['采纳方案', ...CONFLICT_DIRECT])
   })
 
   it('保留一方先原位确认，确认后发 resolve；结果沿用横向冲突的写法，带撤销', async () => {
@@ -235,8 +249,8 @@ describe('「重要、等你定」：动作与结果', () => {
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
   })
 
-  it('确实不冲突、记成例外（来源是矛盾）先原位确认', async () => {
-    const { commands } = setup([lockedConflict])
+  it('「记成例外」（来源是矛盾、一条全局一条项目）先原位确认', async () => {
+    const { commands } = setup([{ ...lockedConflict, right: { ...NEW, scope: 'global', workspacePath: undefined } }])
     fireEvent.click(screen.getByRole('button', { name: '记成例外' }))
     const confirm = document.querySelector('.pm-soft-confirm') as HTMLElement
     expect(confirm.textContent).toContain('记成例外？')
@@ -244,15 +258,16 @@ describe('「重要、等你定」：动作与结果', () => {
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-l', verdict: 'exception' }])
   })
 
-  it('来源是漏记的变化：「确实不冲突」照那张卡直接发，结果写「已标为不冲突」', async () => {
+  it('来源是漏记的变化：「都保留，不算冲突」照那张卡直接发，结果写「已标为不冲突」', async () => {
     const { commands } = setup([lockedMissed])
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确实不冲突' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '都保留，不算冲突' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-lm', verdict: 'not-conflict' }])
     expect(await screen.findByText('已标为不冲突')).toBeInTheDocument()
   })
 
-  it('「忽略这条发现」先原位确认，结果写「已忽略这条发现」、能撤销；结论没记下时不给撤销', async () => {
-    const first = setup([lockedMissed])
+  it('「忽略这条发现」（成员读不到时唯一的处理）先原位确认，结果写「已忽略这条发现」、能撤销；结论没记下时不给撤销', async () => {
+    const unreadable: Held = { ...lockedMissed, right: null, isMemberUnlocated: true, verdicts: ['dismiss'] }
+    const first = setup([unreadable])
     fireEvent.click(screen.getByRole('button', { name: '忽略这条发现' }))
     const confirm = document.querySelector('.pm-soft-confirm') as HTMLElement
     expect(confirm.textContent).toContain('忽略这条发现？')
@@ -263,27 +278,26 @@ describe('「重要、等你定」：动作与结果', () => {
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
     first.unmount()
 
-    setup([lockedMissed], { respond: c => ({ ok: true, cmd: c.cmd, isUnrecorded: true }) })
+    setup([unreadable], { respond: c => ({ ok: true, cmd: c.cmd, isUnrecorded: true }) })
     fireEvent.click(screen.getByRole('button', { name: '忽略这条发现' }))
     await act(async () => { fireEvent.click(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '忽略' })) })
     expect(await screen.findByText('已忽略这条发现')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
   })
 
-  it('并成版本默认选方案里较新的那条；没有方案时选后记下的那条；确认后带 current 发出', async () => {
+  it('「新的替换旧的」默认选方案里较新的那条；没有方案时选后记下的那条；确认后带 current 发出', async () => {
     const first = setup([{ ...importantConflict, proposal: { ...VERSION_PLAN, newerId: 'old' } }])
-    fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    fireEvent.click(screen.getByRole('button', { name: '并成版本' }))
+    fireEvent.click(screen.getByRole('button', { name: '新的替换旧的' }))
     const panel = screen.getByRole('group', { name: '哪条是现在的状态？' })
     expect(within(panel).getByRole('radio', { name: 'A · port-8100' })).toBeChecked()
     // 选择区开着时原动作行收起
     expect(actionsOf(cardOf(TITLE.important))).toEqual([])
-    await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: '并成版本' })) })
+    await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: '新的替换旧的' })) })
     expect(first.commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-i', verdict: 'as-versions', current: 'old' }])
     first.unmount()
 
     setup([lockedMissed])
-    fireEvent.click(screen.getByRole('button', { name: '并成版本' }))
+    fireEvent.click(screen.getByRole('button', { name: '新的替换旧的' }))
     expect(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByRole('radio', { name: 'port-8200' })).toBeChecked()
   })
 
@@ -349,7 +363,7 @@ describe('「重要、等你定」：命令反馈', () => {
   })
 
   it('新加的文案中英都有', () => {
-    const added = Object.keys(zh).filter(k => k.startsWith('pending.held.') || k.startsWith('pending.incomplete') || k === 'pending.group.readCount')
+    const added = Object.keys(zh).filter(k => k.startsWith('pending.held.') || k.startsWith('pending.plan.') || k.startsWith('pending.incomplete') || k === 'pending.group.readCount')
     expect(added.length).toBeGreaterThan(10)
     for (const key of added) expect(en).toHaveProperty(key)
   })
@@ -374,7 +388,7 @@ describe('处理视图：账本读不全', () => {
 
   it('处理完读到的最后一条：不写「都处理完了」', async () => {
     setup([], { views: { pending: incomplete(lockedMissed) } })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确实不冲突' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '都保留，不算冲突' })) })
     expect(await screen.findByText('已标为不冲突')).toBeInTheDocument()
     expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
     expect(screen.getByText('待处理记录有读不出的，件数可能不全')).toBeInTheDocument()

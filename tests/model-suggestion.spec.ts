@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { jsonObjectIn } from '../src/json-reply.ts'
+import { HORIZONTAL_PROPOSAL_ACTIONS } from '../src/contract-codes.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import {
   buildProposalPrompt, buildSuggestionPrompt, buildVerticalProposalPrompt, buildVerticalSuggestionPrompt, generateProposal, generateSuggestion, generateVerticalProposal,
@@ -210,7 +211,7 @@ describe('处理建议的生成器', () => {
 })
 
 describe('按要求生成处理方案（补充要求的生成器）', () => {
-  const asked = (text: string, more: Partial<ProposalRequest> = {}) => ({ ...input, request: { text, prior: [], ...more } })
+  const asked = (text: string, more: Partial<ProposalRequest> = {}) => ({ ...input, request: { text, prior: [], ...more }, actions: HORIZONTAL_PROPOSAL_ACTIONS })
   const MERGE_DRAFT = { content: '前端用 pnpm，脚本用 npm', summary: '按仓库选', name: '包管理器' }
 
   it('提示词分四段；要求是用户的处理意图，记忆和上一份方案是数据；做法第一条是事实出自原文或用户写的话；做不到时回 infeasible', () => {
@@ -281,12 +282,18 @@ describe('按要求生成处理方案（补充要求的生成器）', () => {
     expect(system).toContain('或用户在「用户的要求」「此前的要求」里写的话，另外只收出处里用户（role 为 user）亲口说明的适用条件')
   })
 
+  it('能交给模型的结论是空集合：不当作「只能融合」，照横向冲突的提示词写', () => {
+    const { system, user } = buildProposalPrompt({ ...asked('两者融合'), actions: [] })
+    expect(system).not.toContain('可能是同一件事的新旧状态')
+    expect(user).toContain('## 矛盾之处')
+  })
+
   it('写明融合稿写进哪条（按合并规则：全局的那条），说明里的去向照它说', () => {
     // b 是全局记忆：写进 B，A 进最近删除，哪怕用户说「以 A 为准」
     const { system } = buildProposalPrompt(asked('以 A 为准，把 B 的锁文件并进来'))
     expect(system).toContain('- merge：融合成一条。融合稿写进记忆 B，应用后记忆 A 进最近删除')
     expect(system).toContain('留下的是记忆 B')
-    const flipped = buildProposalPrompt({ ...input, records: [b, a] as const, request: { text: '两者融合', prior: [] } }).system
+    const flipped = buildProposalPrompt({ ...input, records: [b, a] as const, request: { text: '两者融合', prior: [] }, actions: HORIZONTAL_PROPOSAL_ACTIONS }).system
     expect(flipped).toContain('融合稿写进记忆 A，应用后记忆 B 进最近删除')
   })
 
@@ -478,7 +485,7 @@ describe('选了要带稿的结论却没给稿：自动再问一次', () => {
     },
     {
       name: '按要求生成（横向）', action: 'merge', label: '融合稿',
-      run: (llm: SemanticLlm) => generateProposal({ ...input, request }, llm),
+      run: (llm: SemanticLlm) => generateProposal({ ...input, request, actions: HORIZONTAL_PROPOSAL_ACTIONS }, llm),
       undecided: JSON.stringify({ action: 'infeasible', reason: '做不到' }),
       fallback: '照用户的要求写不出融合稿时，改选 infeasible，reason 用一句话说明做不到的原因。',
       switched: [

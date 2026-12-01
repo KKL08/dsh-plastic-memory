@@ -393,12 +393,12 @@ All notable changes to this project are documented here. The format follows
 - `memory_confirm` can resolve a pair as not a conflict or as an exception.
   The pair is not reported again as a conflict, exception or missed change
   until the content of either memory changes.
-- The memory page has a card for each new kind. Merge as versions asks which
-  memory is current, with the suggested one selected; a changed premise links
-  to the decision to review; a cross-project duplicate offers to promote one
-  to global. On conflict cards, Keep both is replaced by Not a conflict and
-  Mark as exception, and conflicts between two memories also offer Merge as
-  versions. Each result can be undone.
+- The memory page has a card for each new kind. Replace old with new asks
+  which memory is current, with the suggested one selected; a changed premise
+  links to the decision to review; a cross-project duplicate offers to promote
+  one to global. On conflict cards, Keep both is split into Keep both, not a
+  conflict and Mark as exception, and conflicts between two memories also
+  offer Replace old with new. Each result can be undone.
 - `memory_save` takes a `topic`, plus a one-line `topicAbout` when the topic
   is new, and lists the memory first on that topic's page in the topic index;
   names match regardless of case and surrounding spaces, former names
@@ -621,6 +621,17 @@ All notable changes to this project are documented here. The format follows
   out rather than risk a wrong one.
 
 ### Changed
+- Conflict cards, between two memories or between a memory and an instruction
+  file, and the pairs Brewing Dreams leaves for you now share one layout:
+  "Adopt suggestion" or "Adopt plan" plus "Say how", or "Suggest" plus "Say
+  how" when there is no suggestion yet. The direct verdicts move into the
+  common choices under "Say how". For a pair Brewing Dreams left to you, you
+  can describe what you want, check the generated plan and apply it; the
+  result can be undone as a whole.
+
+- When a card cannot go to the model (no model in this session, a secret,
+  version details not read yet, or an instruction file that cannot be read),
+  it says why and lists the direct verdicts in a row.
 
 - Checkups of a scope whose instruction files hold more than 16 KB of rules
   now send each batch of memories only the rules that share words or literal

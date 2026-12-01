@@ -14,7 +14,7 @@ import {
 } from '../governance/decisions.ts'
 import { isModelChange } from '../governance/undo-rules.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
-import { genId, isConflictKind, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type ScanCacheEntry, type SnapshotRecord, type SuggestionBasis } from '../governance/schema.ts'
+import { genId, isConflictKind, isHeld, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type ScanCacheEntry, type SnapshotRecord, type SuggestionBasis } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { baselineFor, ruleBasisFor, verticalSideFor, type ReadInstructions } from '../governance/instructions.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
@@ -34,7 +34,7 @@ import {
   copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
 } from '../tools/workspace-gate.ts'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, VIEW_BEHIND_CODES, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
+  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, VIEW_BEHIND_CODES, conflictModelActions, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
   type ApplyEditOp, type DraftPlanOp, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
 } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
@@ -348,9 +348,13 @@ const KEEP_OPS = {
   vertical: { 'delete': ['forget'], 'keep-both': ['keep'] },
 } as const
 
-/** 冲突条目的样子：横向两条记忆，垂直一条记忆加它对应的指令文件；不是这两种（提升候选、超限、不合规的条目）为 undefined。 */
+/**
+ * 冲突条目的样子：横向两条记忆，垂直一条记忆加它对应的指令文件；不是这两种（提升候选、超限、不合规的条目）为 undefined。
+ * 「重要、等你定」（带梦境留的东西）两条成员、没有基线时按横向：补充要求对它和横向冲突同一套生成、应用。
+ */
 type ConflictShape = 'horizontal' | 'vertical'
 function conflictShape(entry: PendingDecision): ConflictShape | undefined {
+  if (isHeld(entry)) return entry.memoryIds.length === 2 && entry.baselineRef === undefined ? 'horizontal' : undefined
   if (!isConflictKind(kindOf(entry))) return undefined
   if (entry.baselineRef === undefined) return entry.memoryIds.length === 2 ? 'horizontal' : undefined
   return entry.memoryIds.length === 1 ? 'vertical' : undefined
@@ -507,7 +511,7 @@ async function runBatch(
   }
 }
 
-/** 成员身份定位不了的冲突条目（缺 workspaces、或 workspaces 坏了）只能忽略：裁决、生成方案、补上建议都先要重新体检补齐。 */
+/** 成员身份定位不了的冲突条目（缺 workspaces、或 workspaces 坏了）只能忽略：裁决、生成方案、「给出建议」都先要重新体检补齐。 */
 const UNLOCATED_TEXT = '成员身份无法定位，请重新体检后再处理'
 
 /** 删掉这些副本之后清账（keep 里的条目留着）：同 forget，缺作用域的旧条目只在这个 id 别处没有副本时按 id 清。 */
@@ -897,10 +901,12 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (entry === undefined) return notFound(command.decisionId)
       const shape = conflictShape(entry)
-      if (shape === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没有可采纳的建议`)
       const { proposal } = command
+      // 「重要、等你定」上没有处理建议，只收按要求生成的方案
+      if (shape === undefined || (proposal === undefined && isHeld(entry))) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没有可采纳的建议`)
       if (proposal !== undefined) {
-        // 按要求生成的方案由界面带回：先查操作和结论对得上，落盘时按带回的依据版本核对（认领后、锁内各一次）
+        // 按要求生成的方案由界面带回：先查结论是这条目能交给模型的、操作和结论对得上，落盘时按带回的依据版本核对（认领后、锁内各一次）
+        if (!conflictModelActions(shape, entry.dreamsHold?.fromKind).includes(proposal.action)) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不能按这个结论处理（${proposal.action}），未做任何改动`)
         if (!isProposalShaped(proposal, entry.memoryIds, shape)) return fail(cmd, 'invalid-args', `处理方案的操作和结论对不上（${proposal.action}），未做任何改动`)
         const verdict = verdictOfAction(proposal.action)
         if (verdict === undefined) {
@@ -1553,7 +1559,8 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (entry === undefined) return notFound(command.decisionId)
       const shape = conflictShape(entry)
-      if (shape === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`)
+      // 「重要、等你定」不写建议，只能补充要求
+      if (shape === undefined || isHeld(entry)) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`)
       // 同裁决、采纳的定位口径：按条目记下的副本读（作用域加 id），会话所在项目不能替代成员作用域；写入时按同一口径重读核对。
       // 成员身份定位不了的旧条目不读成员，要先重新体检
       const copies = entryCopies(entry)
@@ -1625,7 +1632,7 @@ async function dispatch(
       if (detectSecrets([command.request, ...(command.priorRequests ?? []), ...previousText].join('\n')).some(h => h.severity === 'critical')) {
         return fail(cmd, 'secret-critical', '要求或上一份方案里有高危密钥，没有发给模型')
       }
-      // 垂直冲突同补上建议：要这条记忆对应的指令文件
+      // 垂直冲突同「给出建议」：要这条记忆对应的指令文件
       const vertical = shape === 'vertical' ? await verticalSideFor(deps.instructions, entry, live[0]!) : undefined
       const side = vertical?.side
       if (shape === 'vertical' && side === undefined) return fail(cmd, 'no-baseline', '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。没有生成方案')
@@ -1637,7 +1644,10 @@ async function dispatch(
       const request = { text: command.request, prior: command.priorRequests ?? [], ...(command.previous !== undefined ? { previous: command.previous } : {}) }
       const generated = shape === 'vertical'
         ? await generateVerticalProposal({ summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], request }, llm)
-        : await generateProposal({ summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]], request }, llm)
+        : await generateProposal({
+          summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]], request,
+          actions: conflictModelActions('horizontal', entry.dreamsHold?.fromKind),
+        }, llm)
       if (!generated.ok) {
         const { cause } = generated
         if (cause.kind === 'model-error') return fail(cmd, 'llm-failed', cause.message ?? cause.hostCode)

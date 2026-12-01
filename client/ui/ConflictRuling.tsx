@@ -139,4 +139,7 @@ export const conflictRulingCss = `
 .pm-conflict--wide .pm-conflict-footer { padding-left: 22px; }
 /* footer 里的按钮行（采纳建议、三个候选项）靠左，采纳在前 */
 .pm-conflict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* 原位确认的问句可以换行（中英文都可能长过一行）；确认、取消两个链接成组，放不下时一起换到下一行 */
+.pm-conflict-actions .pm-soft-confirm { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; row-gap: 2px; white-space: normal; }
+.pm-conflict-actions .pm-soft-confirm-links { flex: none; white-space: nowrap; }
 `

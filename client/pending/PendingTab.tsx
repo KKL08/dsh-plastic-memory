@@ -600,6 +600,18 @@ export const pendingCss = `
 .pm-pending-more:hover { color: var(--pm-text); }
 /* 「重要、等你定」方案块里的改动和原话摘录：逐条一行，按纯文本保留换行 */
 .pm-held-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+/* 「依据：」折叠行和展开后的引用：出处一小行次文字，原话一行正文，工具输出等宽 */
+.pm-plan-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none; font: inherit; color: var(--pm-text-2); cursor: pointer; text-align: left; }
+.pm-plan-toggle:hover { color: var(--pm-text); }
+/* 折叠行的箭头：宿主图标（同别处的折叠），展开时转 90°，绕自身中心转，和文字垂直居中 */
+.pm-plan-caret { flex: none; transition: transform 120ms ease; }
+.pm-plan-toggle[aria-expanded='true'] .pm-plan-caret { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .pm-plan-caret { transition: none; } }
+.pm-plan-evidence { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pm-plan-evidence .pm-held-list { gap: 6px; }
+.pm-plan-source { display: block; }
+.pm-plan-quote { display: block; font-size: 13px; color: var(--pm-text); }
+.pm-plan-quote--tool { font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; }
 /* 待决账本没读全时顶上那一句：普通次文字 */
 .pm-pending-incomplete { margin: 0 0 16px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 `

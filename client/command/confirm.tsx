@@ -147,9 +147,12 @@ export function SoftDeleteConfirm({ onCancel, onConfirm, question, confirmLabel 
       }}
     >
       <span id={questionId}>{question ?? t('pending.softDelete.question')}</span>
-      <button type="button" className="pm-link" onClick={onConfirm}>{confirmLabel ?? t('pending.softDelete.confirm')}</button>
-      <i className="pm-sep" aria-hidden="true">·</i>
-      <button type="button" className="pm-link pm-link--muted" autoFocus onClick={onCancel}>{t('pending.cancel')}</button>
+      {/* 两个链接成一组：问句换行时一起挪到下一行，不拆开 */}
+      <span className="pm-soft-confirm-links">
+        <button type="button" className="pm-link" onClick={onConfirm}>{confirmLabel ?? t('pending.softDelete.confirm')}</button>
+        <i className="pm-sep" aria-hidden="true">·</i>
+        <button type="button" className="pm-link pm-link--muted" autoFocus onClick={onCancel}>{t('pending.cancel')}</button>
+      </span>
     </span>
   )
 }
@@ -178,6 +181,7 @@ export const confirmCss = `
   display: inline-flex; flex: none; align-items: center; min-height: 24px; gap: 8px;
   font-size: 12px; line-height: 1.5; white-space: nowrap; color: var(--pm-text-2);
 }
+.pm-soft-confirm-links { display: inline-flex; align-items: center; gap: 8px; }
 .pm-soft-confirm .pm-sep { margin: 0 -2px; }
 .pm-soft-confirm .pm-link { font-size: 12px; }
 `

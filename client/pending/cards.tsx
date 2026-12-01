@@ -2,9 +2,9 @@
  * 待处理的各类卡（PRD 5.2；建议整理见 spec「建议整理的动作」）与处理后留在原位的结果卡。每张卡动手前写清后果；动作经 useCardAction（命令往返模块）发命令，
  * 成功后把结果（Outcome）交给列表，由列表在原位换成结果卡。
  */
-import { createContext, useContext, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  CONFLICT_ACTION_VERDICTS, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
+  CONFLICT_ACTION_VERDICTS, CONFLICT_DIRECT_VERDICTS, conflictDirectVerdicts, conflictModelActions, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
   type AdviceType, type IgnorableAdviceType, type MemoryCard as MemoryCardData, type MemoryCommand, type ModelEditAdviceType, type PendingItem, type ProposalOp, type ProposalSource,
   type ResolveVerdict, type Scope, type SourceCheck,
 } from '../../src/gui/contract.ts'
@@ -30,9 +30,9 @@ import { useReturnFocus } from '../ui/focus-return.ts'
 import { baseOf, draftOf, isEditable } from './card-edit.ts'
 import { ModelEditPanel } from './model-edit.tsx'
 import { MovePanel } from './move.tsx'
-import { ProposalRequest, useRequestSlot, type DirectVerdict } from './proposal.tsx'
+import { candidatesOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, VERTICAL_CANDIDATES, type DirectVerdict } from './proposal.tsx'
 import { ChoicePanel } from './choice.tsx'
-import { SuggestionBlock } from './suggestion.tsx'
+import { BatchSuggesting, SuggestionBlock } from './suggestion.tsx'
 
 type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
 
@@ -41,7 +41,7 @@ export type Outcome =
   /**
    * isUnrecorded：两边都留但结论没记下（见命令结果 isUnrecorded），没有可撤销的条目。isHardDeleted：败方含密钥、已彻底删除，没有撤销。
    * source：落盘的是哪种处理方案（横向冲突）——采纳模型的建议，结果卡写「按模型建议处理」；补充要求生成的，写「按你的要求处理」；缺省是用户直接选的。
-   * current：并成版本时留作当前状态的那条（另一条并进它的历史版本）。体检的四种新发现也用它（忽略、确实不冲突、并成版本）。
+   * current：「新的替换旧的」时留作当前状态的那条（另一条并进它的历史版本）。体检的四种新发现也用它（忽略、「都保留，不算冲突」、「新的替换旧的」）。
    */
   | { kind: 'resolved'; verdict: ResolveVerdict; current?: string; isUnrecorded?: true; isHardDeleted?: true; source?: ProposalSource }
   /**
@@ -94,13 +94,22 @@ export interface CardAction {
 
 const CARD = 'card'
 
-export function useCardAction(session: BorrowedSession, handlers: RunHandlers): CardAction {
+/**
+ * isPaused：这张卡此刻整张不发命令（冲突卡正在生成建议）。命令一律不发；等确认的（跨项目「继续处理」等）收起，
+ * 恢复后不自己回来；反馈不画。
+ */
+export function useCardAction(session: BorrowedSession, handlers: RunHandlers, isPaused = false): CardAction {
   const runner = useCommandRunner(session)
+  const latest = useRef(runner)
+  latest.current = runner
+  useEffect(() => {
+    if (isPaused) latest.current.cancel(CARD)
+  }, [isPaused])
   return {
-    run(command) { runner.run(CARD, command, handlers) },
+    run(command) { if (!isPaused) runner.run(CARD, command, handlers) },
     unavailable: runner.unavailable(CARD),
     fail(detail) { runner.fail(CARD, detail) },
-    feedback: <CommandFeedback runner={runner} id={CARD} />,
+    feedback: isPaused ? null : <CommandFeedback runner={runner} id={CARD} />,
   }
 }
 
@@ -309,19 +318,45 @@ function SourceCheckChip({ value }: { value: SourceCheck | undefined }) {
 }
 
 /**
- * 原位确认在问哪件事：rule 是直接处理之一（保留一方、确实不冲突、记成例外；垂直是删除这条、都保留），
+ * 原位确认在问哪件事：rule 是直接处理之一（保留一方、「都保留，不算冲突」、记成例外；垂直是删除这条、都保留），
  * adopt 是采纳（只有要删的那条含高危密钥时才确认），记下确认的是哪一份建议。
  */
 type Asking = { kind: 'rule'; verdict: DirectVerdict } | { kind: 'adopt'; verdict: ResolveVerdict; suggestionId: string }
 
 /** 冲突卡发出的命令：按要求应用（request）、采纳建议（adopt）、直接处理（other）。 */
-type SentKind = 'request' | 'adopt' | 'other'
-const sentKindOf = (command: MemoryCommand): SentKind =>
+export type SentKind = 'request' | 'adopt' | 'other'
+export const sentKindOf = (command: MemoryCommand): SentKind =>
   (command.cmd !== 'apply-proposal' ? 'other' : command.proposal !== undefined ? 'request' : 'adopt')
 
-/** 「并成版本」默认留作当前的那条：后记下的那条（同时记下的取 B）。 */
+/** 「新的替换旧的」默认留作当前的那条：后记下的那条（同时记下的取 B）。 */
 export function newerOf(left: MemoryCardData, right: MemoryCardData): string {
   return left.createdAt > right.createdAt ? left.id : right.id
+}
+
+/**
+ * 冲突类卡片（横向冲突、「重要、等你定」）能不能交给模型生成：两条都在、都带卡片版本、都不含密钥，会话没说拿不到模型。
+ * 「给出建议」「补充要求」都按它；卡上请求回过拿不到模型时，卡片另记一笔，同样按不能生成排。
+ */
+export function canGenerate(left: MemoryCardData | null, right: MemoryCardData | null, isModelUnavailable: boolean): boolean {
+  return left !== null && right !== null && isEditable(left) && isEditable(right) && !isModelUnavailable
+}
+
+/**
+ * 不能交给模型时卡上写的原因，按先后取第一条：有一方含密钥、有一方卡上没有版本（digest）、拿不到模型；
+ * 垂直冲突最后是指令文件读不到（视图的 no-baseline）。成员读不到时不写（成员读不到有自己的说法）；能交给模型时为 undefined。
+ */
+export function blockedReasonOf(members: readonly (MemoryCardData | null)[], isModelUnavailable: boolean, t: Translate, extra?: string): string | undefined {
+  if (members.some(m => m === null)) return undefined
+  const present = members as readonly MemoryCardData[]
+  const isVertical = present.length === 1
+  const withSecret = present.flatMap((m, i) => (m.hasSecret === true ? [i === 0 ? 'A' : 'B'] : []))
+  if (withSecret.length > 0) {
+    return isVertical ? t('pending.suggestion.secretVertical')
+      : withSecret.length === 2 ? t('pending.suggestion.secretBoth') : t('pending.suggestion.secret', { side: withSecret[0]! })
+  }
+  if (present.some(m => m.digest === undefined)) return t('pending.suggestion.noDigest')
+  if (isModelUnavailable) return t('pending.model.unavailable')
+  return extra
 }
 
 /** 融合只完成一部分时留下了什么：kept 保留方停在融合稿、已记账可撤销；changed 保留方被别处接着改过；其余情况归 other。 */
@@ -336,7 +371,7 @@ function mergePartialOf(keeperId: string, recorded: readonly string[], unrecorde
 const nameOf = (memory: MemoryCardData | null, side: 'A' | 'B'): string => memory?.name ?? side
 
 /** 融合方案（建议或按要求生成的）写进哪条、哪条并入删除：按方案里的操作，不在界面上重算合并规则。keeper 换成融合后的样子，keep、drop 是两条融合前的名称。 */
-function mergeSidesOf(ops: readonly ProposalOp[], left: MemoryCardData | null, right: MemoryCardData | null) {
+export function mergeSidesOf(ops: readonly ProposalOp[], left: MemoryCardData | null, right: MemoryCardData | null) {
   const edit = ops.find(op => op.kind === 'edit')
   if (edit?.kind !== 'edit') return undefined
   const isRight = edit.memoryId === right?.id
@@ -346,15 +381,24 @@ function mergeSidesOf(ops: readonly ProposalOp[], left: MemoryCardData | null, r
   return { keeper: { ...keeper, content, name, summary, tags }, keep: keeper.name, drop: isRight ? nameOf(left, 'A') : nameOf(right, 'B') }
 }
 
+/** 融合落盘后的结果卡：只完成一部分时按回来的记忆 id 判留下了什么；decisionId 是仍可撤销的那一笔。 */
+export function planMergedOf(result: { isPartial?: true; memoryIds?: string[]; unrecordedIds?: string[]; decisionId?: string }, sides: NonNullable<ReturnType<typeof mergeSidesOf>>, source: ProposalSource): Outcome {
+  return {
+    kind: 'plan-merged', source, ...sides,
+    ...(result.isPartial === true ? { partial: mergePartialOf(sides.keeper.id, result.memoryIds ?? [], result.unrecordedIds ?? []) } : {}),
+    ...(result.decisionId !== undefined ? { decisionId: result.decisionId } : {}),
+  }
+}
+
 /**
  * 横向冲突卡（记忆页）A、B 下面的整块：处理建议块、说明行、按钮行（spec 故事 4–19、23、24）。
  * - 有建议时「采纳建议」（主按钮）发 apply-proposal，只带条目 id 和建议 id，一次落盘、不加确认——建议内容（融合稿也在）都在卡上，
  *   删掉的一方进最近删除、能撤销。保留一方时要删的那条含高危密钥会彻底删除，先原位确认（融合建议不会碰到：含高危密钥的不生成建议）。
  *   说明行写采纳后哪条去哪；建议回查过两条的出处时，前面先写这一句。
- * - 直接处理「保留 A / 保留 B / 都保留，不算冲突」不过模型：点了原位确认一句，再走现有裁决命令 resolve。
- * - 「补充要求」（两条都能交给模型时才有：带卡片版本、都不含密钥、会话没说拿不到模型）展开输入区（proposal.tsx）。
- *   有建议时按钮行只有「采纳建议」「补充要求」，直接处理挪进输入区的常用处理；没有建议时是三个直接处理加「补充要求」。
- *   拿不到「补充要求」时照旧给三个直接处理，用户不靠模型也能定。
+ * - 直接处理（保留 A、保留 B、新的替换旧的、都保留不算冲突；一条全局一条项目时加记成例外）不过模型：点了原位确认一句，再走现有裁决命令 resolve。
+ * - 能交给模型（canGenerate）时卡面上没有直接处理：有建议是「采纳建议」「补充要求」，没有建议是「补充要求」（建议块里另有「给出建议」）；
+ *   直接处理收进「补充要求」输入区的常用处理（proposal.tsx）。不能交给模型时不给「给出建议」「补充要求」，直接处理排成一排，有建议时前面是「采纳建议」。
+ *   卡上的请求回 llm-unavailable 后同卡按不能交给模型排。生成中（单卡、后台、全部补上）按钮行留空，只有建议块的进度。
  *   方案的「应用」发 apply-proposal 带方案（含依据版本）；回 stale 说明两条被改过，方案作废、输入区写明原因。
  * - 采纳时服务端回 stale（建议已换了一份，或两条在建议生成后被改过）：什么都没动。卡上这份建议当作失效，建议块写明原因、
  *   退化成没有建议的样子；视图带来另一份建议（id 不同）时照常显示。
@@ -365,13 +409,18 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
   const { horizontal } = CONFLICT_ACTION_VERDICTS
   const [staleId, setStaleId] = useState<string | undefined>(undefined)
   const [asking, setAsking] = useState<Asking | undefined>(undefined)
-  /** 点了「并成版本」、正在选留作当前的那条。 */
+  /** 点了「新的替换旧的」、正在选留作当前的那条。 */
   const [isPickingVersions, setPickingVersions] = useState(false)
+  /** 卡上的请求回过拿不到模型的那个会话：换了会话不再算。 */
+  const [modelGoneIn, setModelGoneIn] = useState<string | undefined>(undefined)
+  const isModelGone = session.kind === 'ready' && modelGoneIn === session.sessionId
+  /** 单卡「给出建议」在途。 */
+  const [isSuggesting, setSuggesting] = useState(false)
+  const isBatchCurrent = useContext(BatchSuggesting) === item.decisionId
   /** 按要求应用回 stale 的次数：交给输入区作废手上的方案。 */
   const [voided, setVoided] = useState(0)
-  /** 最近发出的是哪种命令：失败处理器拿不到命令，靠它分清 stale 是采纳建议的、按要求应用的，还是直接处理的（并成版本）。 */
+  /** 最近发出的是哪种命令：失败处理器拿不到命令，靠它分清 stale 是采纳建议的、按要求应用的，还是直接处理的（「新的替换旧的」）。 */
   const sent = useRef<SentKind>('other')
-  const slot = useRequestSlot(item.decisionId)
   // 只读这个会话已知的模型状态：页面加载时不问（问一次会在借来的会话日志里留一条记录）
   const model = gateway.useModel(session, { shouldAsk: false })
   const isStale = staleId !== undefined && (item.suggestion === undefined || item.suggestion.id === staleId)
@@ -379,20 +428,27 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
   const adopted = suggestion === undefined ? undefined : verdictOfAction(suggestion.action)
   const merging = suggestion?.action === 'merge' ? mergeSidesOf(suggestion.ops, item.left, item.right) : undefined
   const { left, right } = item
+  const isModelUnavailable = model.status === 'unavailable' || isModelGone
+  const canRequest = canGenerate(left, right, isModelUnavailable)
+  const slot = useRequestSlot(item.decisionId, canRequest)
+  /** 正在给这张卡生成建议（单卡、「全部补上」轮到、后台生成）：整张卡不发命令，开着的确认和选版本收起。 */
+  const isGenerating = isSuggesting || (suggestion === undefined && (item.isGeneratingSuggestion === true || isBatchCurrent))
+  useEffect(() => {
+    if (!isGenerating) return
+    setAsking(undefined)
+    setPickingVersions(false)
+  }, [isGenerating])
   const action = useCardAction(session, {
     onOk: (result, command) => {
       const proposal = command.cmd === 'apply-proposal' ? command.proposal : undefined
       const sides = proposal === undefined ? (command.cmd === 'apply-proposal' ? merging : undefined)
         : proposal.action === 'merge' ? mergeSidesOf(proposal.ops, left, right) : undefined
       if (sides === undefined) { resolvedTo(onDone, adopted)?.(result, command); return }
-      onDone({
-        kind: 'plan-merged', source: proposal !== undefined ? 'request' : 'suggestion', ...sides,
-        ...(result.isPartial === true ? { partial: mergePartialOf(sides.keeper.id, result.memoryIds ?? [], result.unrecordedIds ?? []) } : {}),
-        ...(result.decisionId !== undefined ? { decisionId: result.decisionId } : {}),
-      })
+      onDone(planMergedOf(result, sides, proposal !== undefined ? 'request' : 'suggestion'))
     },
-    onHandledElsewhere: onRefused,
-    // 采纳建议、按要求应用回 stale 是建议或方案作废；直接处理（并成版本）回 stale 照常在卡上写原因。
+    // 条目已在别处处理：手上的方案一并丢掉
+    onHandledElsewhere: () => { slot.close(); onRefused() },
+    // 采纳建议、按要求应用回 stale 是建议或方案作废；直接处理（「新的替换旧的」）回 stale 照常在卡上写原因。
     // 处理器按点击时那一次渲染取，记下的是当时卡上那份建议
     onFailed: (failure) => {
       if (failure.code !== 'stale' || sent.current === 'other') return false
@@ -401,14 +457,20 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
       setStaleId(suggestion.id)
       return true
     },
-  })
+  }, isGenerating)
   const run = (command: MemoryCommand) => {
     sent.current = sentKindOf(command)
     action.run(command)
   }
   const reason = action.unavailable ?? (left === null || right === null ? t('conflict.missingHint') : undefined)
-  const canRequest = left !== null && right !== null && isEditable(left) && isEditable(right) && model.status !== 'unavailable'
   const isRequesting = canRequest && slot.isOpen
+  const blocked = canRequest ? undefined : blockedReasonOf([left, right], isModelUnavailable, t)
+  const noSuggestion = item.noSuggestion ?? (isStale ? { code: 'not-generated' as const } : undefined)
+  /** 没有建议、能交给模型时，「给出建议」「补充要求」那一行由建议块画在说明行下面。 */
+  const isRowInSuggestion = canRequest && suggestion === undefined && noSuggestion !== undefined
+  // 成员读不到时照旧列全部直接处理（都不能点）；读得到时记成例外只给一条全局、一条项目的一对
+  const directVerdicts = left === null || right === null ? CONFLICT_DIRECT_VERDICTS : conflictDirectVerdicts(undefined, isGlobalProjectPair(left.scope, right.scope))
+  const giveUp = () => { setModelGoneIn(session.kind === 'ready' ? session.sessionId : undefined); slot.close() }
   /** 每种裁决留哪边、删哪边；两边都留的不删。 */
   const sides = (verdict: ResolveVerdict) => (verdict === horizontal.keepA ? { keep: 'A', drop: 'B', loser: right } as const
     : verdict === horizontal.keepB ? { keep: 'B', drop: 'A', loser: left } as const : undefined)
@@ -417,7 +479,7 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
     if (suggestion !== undefined) run({ cmd: 'apply-proposal', decisionId: item.decisionId, suggestionId: suggestion.id })
   }
   const rule = (verdict: DirectVerdict) => { run({ cmd: 'resolve', decisionId: item.decisionId, verdict }) }
-  /** 直接处理（按钮行或常用处理）：并成版本先选留作当前的那条，其余原位确认。 */
+  /** 直接处理（按钮行或常用处理）：「新的替换旧的」先选留作当前的那条，其余原位确认。 */
   const pick = (verdict: DirectVerdict) => {
     if (verdict === horizontal.asVersions) setPickingVersions(true)
     else setAsking({ kind: 'rule', verdict })
@@ -439,14 +501,6 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
   const sourced = suggestion?.isSourced === true ? t('pending.suggestion.sourced') : undefined
   // 输入区开着时说明行写的是采纳建议的后果，先收起，免得和方案的去向混在一起
   const note = isRequesting ? undefined : sourced === undefined ? adoptNote : adoptNote === undefined ? sourced : t('conflict.twoSentences', { first: sourced, second: adoptNote })
-  // 「都保留」拆成确实不冲突、记成例外（两条都留、记下结论），加上并成版本
-  const direct = [
-    [horizontal.keepA, t('pending.conflict.keepA')],
-    [horizontal.keepB, t('pending.conflict.keepB')],
-    [horizontal.asVersions, t('pending.conflict.asVersions')],
-    [horizontal.notConflict, t('pending.conflict.notConflict')],
-    [horizontal.exception, t('pending.conflict.exception')],
-  ] as const
   const hasAdopt = adopted !== undefined || merging !== undefined
   /** 两边都留的直接处理的原位确认：问句和确认按钮。 */
   const keepPair = {
@@ -498,7 +552,7 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
         }}
       />
     )
-  } else if (!isRequesting) {
+  } else if (!isRequesting && !isGenerating && !isRowInSuggestion) {
     row = (
       <div className="pm-conflict-actions">
         {hasAdopt
@@ -508,10 +562,10 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
             </Button>
           )
           : null}
-        {hasAdopt && canRequest
+        {canRequest
           ? null
-          : direct.map(([verdict, label]) => (
-            <Button key={verdict} unavailable={reason} onClick={() => { pick(verdict) }}>{label}</Button>
+          : directVerdicts.map(verdict => (
+            <Button key={verdict} unavailable={reason} onClick={() => { pick(verdict) }}>{t(DIRECT_LABEL[verdict])}</Button>
           ))}
         {canRequest ? <Button unavailable={reason} onClick={slot.open}>{t('pending.conflict.request')}</Button> : null}
       </div>
@@ -523,19 +577,25 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
         ? (
           <SuggestionBlock
             decisionId={item.decisionId} left={left} right={right} suggestion={suggestion}
-            noSuggestion={item.noSuggestion ?? (isStale ? { code: 'not-generated' } : undefined)} isGenerating={item.isGeneratingSuggestion === true}
+            noSuggestion={noSuggestion} isGenerating={item.isGeneratingSuggestion === true}
             // 失效的提示只在视图没有更新的原因时写：之后生成失败、模型判断不了，写视图给的原因
-            notice={isStale && (item.noSuggestion === undefined || item.noSuggestion.code === 'not-generated') ? t('pending.suggestion.stale') : undefined}
+            notice={isStale && (item.noSuggestion === undefined || item.noSuggestion.code === 'not-generated') ? t(canRequest ? 'pending.suggestion.staleRequest' : 'pending.suggestion.stale') : undefined}
             session={session} onRefused={onRefused}
+            canGenerate={canRequest} isModelGone={isModelGone} onUnavailable={giveUp} onBusyChange={setSuggesting}
+            blocked={blocked} onRequest={slot.open} isRequesting={isRequesting || asking !== undefined || isPickingVersions} requestUnavailable={reason}
           />
         )
         : null}
       {note !== undefined ? <AdviceNote label="note">{note}</AdviceNote> : null}
-      {isRequesting
+      {/* 有建议而不能交给模型时另起一行写原因（同「重要、等你定」卡）；没有建议时原因在建议块的说明行里 */}
+      {suggestion !== undefined && blocked !== undefined ? <AdviceNote label="note">{blocked}</AdviceNote> : null}
+      {isRequesting && left !== null && right !== null
         ? (
           <ProposalRequest
             decisionId={item.decisionId} left={left} right={right} session={session}
-            unavailable={action.unavailable} isHidden={asking !== undefined || isPickingVersions} voided={voided}
+            candidates={candidatesOf(directVerdicts, conflictModelActions('horizontal'))}
+            // 生成建议期间（单卡、「全部补上」轮到、后台生成）输入区收起但不卸载：写了一半的要求等生成结束后还在
+            unavailable={action.unavailable} isHidden={asking !== undefined || isPickingVersions || isGenerating} voided={voided}
             discardAsk={slot.isAskingDiscard
               ? <SoftDeleteConfirm question={t('library.edit.discard')} confirmLabel={t('library.edit.discardConfirm')} onCancel={slot.keep} onConfirm={slot.discard} />
               : undefined}
@@ -544,6 +604,7 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
             onApply={(proposal) => { run({ cmd: 'apply-proposal', decisionId: item.decisionId, proposal }) }}
             onRefused={onRefused}
             onDirtyChange={slot.report}
+            onUnavailable={giveUp}
           />
         )
         : null}
@@ -586,7 +647,7 @@ function rewrittenOf(ops: readonly ProposalOp[], memory: MemoryCardData | null):
  *   都保留（记 keep-both）。采纳只带条目 id 和建议 id；删除时这条含高危密钥会彻底删除，先原位确认。指令文件插件不改。
  * - 直接处理「以文件为准，删除这条」「都保留，不算冲突」不过模型：原位确认后走裁决命令 resolve（keep-right / keep-left）。
  * - 「补充要求」同横向，常用处理多一个「改写这条记忆」（填要求）。
- * - 补上建议、采纳、补充要求在哪个会话里都能做：服务端按这条记忆对应的指令文件核对。
+ * - 「给出建议」、采纳、补充要求在哪个会话里都能做：服务端按这条记忆对应的指令文件核对。
  *   采纳时服务端回 stale（建议换了一份、记忆或指令文件改过）同横向：卡上这份建议当作失效。
  */
 function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'conflict-vertical'>, 'item' | 'session' | 'onDone' | 'onRefused'>) {
@@ -596,12 +657,26 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
   const [staleId, setStaleId] = useState<string | undefined>(undefined)
   const [asking, setAsking] = useState<Asking | undefined>(undefined)
   const [voided, setVoided] = useState(0)
+  /** 同横向：卡上的请求回过拿不到模型的那个会话。 */
+  const [modelGoneIn, setModelGoneIn] = useState<string | undefined>(undefined)
+  const isModelGone = session.kind === 'ready' && modelGoneIn === session.sessionId
+  const [isSuggesting, setSuggesting] = useState(false)
+  const isBatchCurrent = useContext(BatchSuggesting) === item.decisionId
   const sent = useRef<SentKind>('other')
-  const slot = useRequestSlot(item.decisionId)
   const model = gateway.useModel(session, { shouldAsk: false })
   const { memory } = item
+  const isModelUnavailable = model.status === 'unavailable' || isModelGone
+  const isNoBaseline = item.noSuggestion?.code === 'no-baseline'
+  // 同横向的状态表，多一种不能交给模型：指令文件读不到（视图的 no-baseline）
+  const canRequest = memory !== null && isEditable(memory) && !isModelUnavailable && !isNoBaseline
+  const slot = useRequestSlot(item.decisionId, canRequest)
   const isStale = staleId !== undefined && (item.suggestion === undefined || item.suggestion.id === staleId)
   const suggestion = isStale ? undefined : item.suggestion
+  /** 同横向：生成建议期间整张卡不发命令，开着的确认收起。 */
+  const isGenerating = isSuggesting || (suggestion === undefined && (item.isGeneratingSuggestion === true || isBatchCurrent))
+  useEffect(() => {
+    if (isGenerating) setAsking(undefined)
+  }, [isGenerating])
   const adopted = suggestion === undefined ? undefined : verdictOfAction(suggestion.action)
   const rewriting = suggestion?.action === 'rewrite' ? rewrittenOf(suggestion.ops, memory) : undefined
   const action = useCardAction(session, {
@@ -615,7 +690,8 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
         ...(result.isPartial === true ? { isPartial: true } : {}), ...(result.decisionId !== undefined ? { decisionId: result.decisionId } : {}),
       })
     },
-    onHandledElsewhere: onRefused,
+    // 同横向：条目已在别处处理，手上的方案一并丢掉
+    onHandledElsewhere: () => { slot.close(); onRefused() },
     // 同横向：采纳建议、按要求应用回 stale 是建议或方案作废，直接处理的照常写原因
     onFailed: (failure) => {
       if (failure.code !== 'stale' || sent.current === 'other') return false
@@ -624,14 +700,17 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
       setStaleId(suggestion.id)
       return true
     },
-  })
+  }, isGenerating)
   const run = (command: MemoryCommand) => {
     sent.current = sentKindOf(command)
     action.run(command)
   }
   const reason = action.unavailable ?? (memory === null ? t('conflict.missingHint') : undefined)
-  const canRequest = memory !== null && isEditable(memory) && model.status !== 'unavailable'
   const isRequesting = canRequest && slot.isOpen
+  const blocked = canRequest ? undefined : blockedReasonOf([memory], isModelUnavailable, t, isNoBaseline ? t('pending.suggestion.noBaseline') : undefined)
+  const noSuggestion = item.noSuggestion ?? (isStale ? { code: 'not-generated' as const } : undefined)
+  const isRowInSuggestion = canRequest && suggestion === undefined && noSuggestion !== undefined
+  const giveUp = () => { setModelGoneIn(session.kind === 'ready' ? session.sessionId : undefined); slot.close() }
   const isPurge = (verdict: ResolveVerdict) => verdict === vertical.keepBaseline && memory?.hasSecret === true
   const adopt = () => {
     if (suggestion !== undefined) run({ cmd: 'apply-proposal', decisionId: item.decisionId, suggestionId: suggestion.id })
@@ -649,7 +728,7 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
       : t('pending.vertical.adoptNoteKeepBoth')
   const sourced = suggestion?.isSourced === true ? t('pending.vertical.sourced') : undefined
   const note = isRequesting ? undefined : sourced === undefined ? adoptNote : adoptNote === undefined ? sourced : t('conflict.twoSentences', { first: sourced, second: adoptNote })
-  // 「都保留」拆成确实不冲突、记成例外（同横向）；只有一条记忆，没有并成版本
+  // 两边都留的处理分成「都保留，不算冲突」和记成例外（同横向）；只有一条记忆，没有「新的替换旧的」
   const direct = [
     [vertical.keepBaseline, t('pending.vertical.delete')],
     [vertical.notConflict, t('pending.conflict.notConflict')],
@@ -681,7 +760,7 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
         />
       </div>
     )
-  } else if (!isRequesting) {
+  } else if (!isRequesting && !isGenerating && !isRowInSuggestion) {
     row = (
       <div className="pm-conflict-actions">
         {hasAdopt
@@ -691,7 +770,7 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
             </Button>
           )
           : null}
-        {hasAdopt && canRequest
+        {canRequest
           ? null
           : direct.map(([verdict, label]) => (
             <Button key={verdict} unavailable={reason} onClick={() => { setAsking({ kind: 'rule', verdict }) }}>{label}</Button>
@@ -706,18 +785,22 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
         ? (
           <SuggestionBlock
             decisionId={item.decisionId} left={memory} suggestion={suggestion}
-            noSuggestion={item.noSuggestion ?? (isStale ? { code: 'not-generated' } : undefined)} isGenerating={item.isGeneratingSuggestion === true}
-            notice={isStale && (item.noSuggestion === undefined || item.noSuggestion.code === 'not-generated') ? t('pending.suggestion.staleVertical') : undefined}
+            noSuggestion={noSuggestion} isGenerating={item.isGeneratingSuggestion === true}
+            notice={isStale && (item.noSuggestion === undefined || item.noSuggestion.code === 'not-generated') ? t(canRequest ? 'pending.suggestion.staleVerticalRequest' : 'pending.suggestion.staleVertical') : undefined}
             session={session} onRefused={onRefused}
+            canGenerate={canRequest} isModelGone={isModelGone} onUnavailable={giveUp} onBusyChange={setSuggesting}
+            blocked={blocked} onRequest={slot.open} isRequesting={isRequesting || asking !== undefined} requestUnavailable={reason}
           />
         )
         : null}
       {note !== undefined ? <AdviceNote label="note">{note}</AdviceNote> : null}
+      {/* 有建议而不能交给模型时另起一行写原因（同「重要、等你定」卡）；没有建议时原因在建议块的说明行里 */}
+      {suggestion !== undefined && blocked !== undefined ? <AdviceNote label="note">{blocked}</AdviceNote> : null}
       {isRequesting
         ? (
           <ProposalRequest
-            decisionId={item.decisionId} left={memory} session={session}
-            unavailable={action.unavailable} isHidden={asking !== undefined} voided={voided}
+            decisionId={item.decisionId} left={memory} session={session} candidates={VERTICAL_CANDIDATES}
+            unavailable={action.unavailable} isHidden={asking !== undefined || isGenerating} voided={voided}
             discardAsk={slot.isAskingDiscard
               ? <SoftDeleteConfirm question={t('library.edit.discard')} confirmLabel={t('library.edit.discardConfirm')} onCancel={slot.keep} onConfirm={slot.discard} />
               : undefined}
@@ -726,6 +809,7 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
             onApply={(proposal) => { run({ cmd: 'apply-proposal', decisionId: item.decisionId, proposal }) }}
             onRefused={onRefused}
             onDirtyChange={slot.report}
+            onUnavailable={giveUp}
           />
         )
         : null}
@@ -1361,7 +1445,7 @@ function heldResultCopy(item: Item<'important-pending'>, outcome: Extract<Outcom
   return { ...copy, undoable: copy.undoable && outcome.isHardDeleted !== true && outcome.isUnrecorded !== true }
 }
 
-/** 冲突裁成确实不冲突、记成例外：两边都留（kept 是横向的两条、垂直的记忆和指令文件那句）；结论没记下时不给撤销。 */
+/** 冲突裁成「都保留，不算冲突」、记成例外：两边都留（kept 是横向的两条、垂直的记忆和指令文件那句）；结论没记下时不给撤销。 */
 function keptPairCopy(outcome: Extract<Outcome, { kind: 'resolved' }>, by: (second: string) => string, t: Translate, kept: LocaleKey): ResultCopy {
   const chip = t(outcome.verdict === 'not-conflict' ? 'pending.result.notConflict' : 'pending.result.exception')
   return outcome.isUnrecorded
@@ -1369,7 +1453,7 @@ function keptPairCopy(outcome: Extract<Outcome, { kind: 'resolved' }>, by: (seco
     : { chip, body: by(t(kept)), undoable: true }
 }
 
-/** 并成版本留作当前的那条和另一条（名称）；current 不在这一对里、或有一条已经读不到时为 undefined。 */
+/** 「新的替换旧的」留作当前的那条和另一条（名称）；current 不在这一对里、或有一条已经读不到时为 undefined。 */
 function versionsOf(left: MemoryCardData | null, right: MemoryCardData | null, current: string | undefined) {
   const kept = [left, right].find(m => m !== null && m.id === current) ?? undefined
   const old = kept === left ? right : left
