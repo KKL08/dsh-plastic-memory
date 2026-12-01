@@ -4,7 +4,7 @@ import type { MemoryRecord } from '../record-schema.ts'
 import type { CheckupCacheRow } from '../storage/checkup-cache.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
-import { instructionPrompt, type InstructionFiles } from './instructions.ts'
+import { instructionPrompt, isRuleReadComplete, type InstructionFiles } from './instructions.ts'
 import { findingKey, type SemanticLlm } from './semantic-scan.ts'
 import type { CrossWsDuplicate } from './cross-ws.ts'
 import { findingSchema, type Finding } from './schema.ts'
@@ -19,15 +19,17 @@ import { copyKey, parseCopyKey, scanContentFingerprint, scanLineFingerprint, sco
 
 const sha1 = (value: unknown) => createHash('sha1').update(JSON.stringify(value)).digest('hex')
 
-/** 判断上下文里指令文件的状态，四种互斥：没有、取不到、读到了（带摘要）、读到了但被截断（带摘要）。 */
+/**
+ * 判断上下文里指令文件的状态，四种互斥：没有、取不到、规则条查全了（带摘要）、没查全（带摘要，见 instructions.ts isRuleReadComplete）。
+ * 摘要只含外发的规则条段原文、规则标识和身份、每份文件的读取和发送状态；宿主渲染文本不在内。
+ */
 export type InstructionState = 'none' | 'unavailable' | `read:${string}` | `truncated:${string}`
 
 export function instructionState(files: InstructionFiles): InstructionState {
   if (files.kind === 'none') return 'none'
   if (files.kind === 'unavailable') return 'unavailable'
   const prompt = instructionPrompt(files)!
-  const renderedState = `${files.isTruncated ? 'truncated' : 'read'}:${sha1(files.texts)}`
-  return `${files.isTruncated ? 'truncated' : 'read'}:${sha1([prompt.text, prompt.targets.map(t => [t.id, t.source.layer, t.source.file, t.rule.ruleId]), files.files.map(f => [f.file, f.read, f.send, f.keeper]), renderedState])}`
+  return `${isRuleReadComplete(files) ? 'read' : 'truncated'}:${sha1([prompt.text, prompt.targets.map(t => [t.id, t.source.layer, t.source.file, t.rule.ruleId]), files.files.map(f => [f.file, f.read, f.send, f.keeper])])}`
 }
 
 /**
@@ -64,6 +66,14 @@ export function memberCopyKey(r: Pick<MemoryRecord, 'id' | 'scope' | 'workspaceP
 /** 副本身份里的记忆 id；认不出（不是这里写的形状）为 undefined。 */
 export function memberIdOf(copy: string): string | undefined {
   return parseCopyKey(copy)?.memoryId
+}
+
+/**
+ * 普通语义批的键前缀：带提示词版本。沿用、命中、覆盖只认当前前缀的行，旧版本写下的行（它的判断口径、过滤都不同）这一轮当没有。
+ * 不按时间认：旧进程仍可能写下时间更新的旧版行。跨项目比较的键不带它。
+ */
+export function semanticKeyPrefix(promptVersion: number): string {
+  return `semantic-v${promptVersion}:`
 }
 
 /** 批的键：判断上下文加排好序的成员。 */

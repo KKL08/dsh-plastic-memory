@@ -45,6 +45,25 @@ export async function openRelease020Pending(opts: { root: string; warnings: stri
   }).pending
 }
 
+/**
+ * 0.2.0 的待决账本（它自己的店，套在它自己的侧表上）：挂账、收拢重复、全局体检的清遗留垂直条目、删除记忆时的悬空引用清理，
+ * 都按它认得的条目做（解析不了的跳过）。
+ */
+export interface Release020Decisions {
+  list(): Promise<Array<{ id: string; memoryIds: string[]; baselineRef?: string }>>
+  upsert(input: { memoryIds: string[]; summary: string; baselineRef?: string; workspaces?: string[]; fingerprint?: string }, now: number): Promise<{ created: boolean; entry: { id: string } }>
+  dropStaleGlobalVertical(globalBaseline: readonly string[] | null, read: (id: string) => MemoryRecord | undefined): Promise<void>
+  removeByMemoryIds(memoryIds: string[], keepId?: string): Promise<number>
+  /** 按冲突身份认领后执行 fn（它的挂账就在这把认领里做）；认领不到不等待。 */
+  withPairClaim<R>(entry: { memoryIds: string[]; baselineRef?: string }, fn: () => Promise<R>): Promise<{ isClaimed: true; value: R } | { isClaimed: false }>
+}
+
+export async function openRelease020Decisions(opts: { root: string; warnings: string[] }): Promise<Release020Decisions> {
+  const pending = await openRelease020Pending(opts)
+  const mod = await import(pathToFileURL(join(releaseDir, 'lib', 'governance', 'decisions.js')).href) as { PendingDecisionsStore: new (table: unknown) => Release020Decisions }
+  return new mod.PendingDecisionsStore(pending)
+}
+
 /** 0.2.0 的插件配置 schema：从它的入口模块取，构造出来就是宿主按它加载配置时拿到的值。 */
 export async function openRelease020Config(): Promise<new (raw: unknown) => { search: Record<string, unknown> }> {
   const mod = await import(pathToFileURL(join(releaseDir, 'lib', 'index.js')).href) as { Config: new (raw: unknown) => { search: Record<string, unknown> } }

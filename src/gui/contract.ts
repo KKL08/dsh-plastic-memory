@@ -294,6 +294,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('conflict-vertical'), level: levelOf('conflict-vertical'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
     memory: memoryCardSchema.nullable(), baselineRef: z.string(),
+    /** 对规则条的矛盾：这一格归哪个范围（全局记忆对某个项目指令文件的归那个项目）。有它时卡片只属于这个范围；旧形状的条目没有。 */
+    ruleOwner: scopeSchema.optional(),
     /** 处理建议（同横向；视图只核对记忆那一半，基线那一半采纳时核对）。和 noSuggestion 恰好有一个；记忆定位不到时两个都缺省。 */
     suggestion: suggestionSchema.optional(),
     noSuggestion: noSuggestionSchema.optional(),
@@ -343,6 +345,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('exception'), level: levelOf('exception'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
     memories: z.array(memoryCardSchema.nullable()).min(1), baselineRef: z.string().optional(),
+    /** 对规则条的例外：同 conflict-vertical 的 ruleOwner。 */
+    ruleOwner: scopeSchema.optional(),
     /** 同横向冲突。 */
     isMemberUnlocated: z.literal(true).optional(),
   }),
@@ -383,6 +387,8 @@ export function pendingItemKey(item: PendingItem): string {
  */
 export function pendingItemScopes(item: PendingItem): Scope[] {
   const scopes = ((): Array<Scope | undefined> => {
+    // 对规则条的卡只属于它那一格的归属范围，不和卡片上记忆的作用域取并集（记忆读不到时也一样）
+    if ((item.kind === 'conflict-vertical' || item.kind === 'exception') && item.ruleOwner !== undefined) return [item.ruleOwner]
     switch (item.kind) {
       case 'unreadable-file': return [item.layer]
       case 'overflow': return [item.workspacePath === undefined ? { kind: 'global' } : { kind: 'workspace', workspacePath: item.workspacePath }]

@@ -617,7 +617,24 @@ All notable changes to this project are documented here. The format follows
   the runner's CPU, IO and memory pressure, so a test that runs past its time
   limit can be told apart from a stalled runner.
 
+- Checkups now track conflicts and exceptions between a memory and `AGENTS.md` /
+  `CLAUDE.md` rule by rule. Editing other parts of the file no longer reopens a
+  settled conflict; changing that rule's own text does. A memory that
+  contradicts two rules gets one pending item per rule.
+- A global memory is now checked against each project's instruction files
+  during that project's checkup, and the resulting item is listed and scored
+  under that project.
+- "Instruction files checked in part" now means a file could not be read or not
+  all of its rules were sent, whatever DeepSeek Harness trims from what it shows
+  the model. The first checkup after upgrading re-checks every batch.
+
 ### Fixed
+- Instruction-file conflicts are cleared by the next checkup once the rule is
+  removed, the file is gone, the edited memory was checked against the rule
+  again without the conflict being reported, or the project no longer exists.
+  Earlier, a project memory's conflict stayed until dismissed. Older items
+  that do not point at a rule are no longer cleared automatically; dismiss
+  them when they are no longer relevant.
 - When the same memory files exist in more than one project (for example after
   copying a memory folder), pending items, verdicts, suggestions, deletions and
   Brewing Dreams now act only on the copies in the item's own project, and the

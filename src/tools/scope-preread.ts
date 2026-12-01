@@ -1,7 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { KvTable } from '../kv-table.ts'
-import { kindOf, type ScanCacheEntry } from '../governance/schema.ts'
+import { isConflictKind, kindOf, type ScanCacheEntry } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { ScopePreread } from '../governance/scope-health.ts'
@@ -63,8 +63,8 @@ export async function prereadScopes(
   const byId = new Map<string, MemoryRecord>(chosen.map(l => [l.record.id, l.record]))
   const filePaths = new Map<string, string>(chosen.map(l => [l.record.id, l.filePath]))
   const cache = new Map(await deps.cache.list())
-  // 评分与跨作用域聚合只认冲突；提升候选、超限提醒（GUI 条目）不进
-  const pending = (await deps.decisions.list()).filter(e => kindOf(e) === 'conflict'
+  // 评分与跨作用域聚合只认冲突（含对规则条的矛盾）；提升候选、超限提醒（GUI 条目）不进
+  const pending = (await deps.decisions.list()).filter(e => isConflictKind(kindOf(e))
     || (kindOf(e) === 'important-pending' && e.dreamsHold?.fromKind === 'conflict'))
 
   const refs = new Set<string>()

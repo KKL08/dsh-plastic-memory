@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { entryCopies, isConflictOpen } from './decisions.ts'
+import { entryCopies, isConflictOpen, verticalOwner } from './decisions.ts'
 import type { AdviceIgnore, Finding, PendingDecision, ScanCacheEntry } from './schema.ts'
 import { FINDING_TYPES } from './schema.ts'
 import { runRuleScan, buildMalformedFindings } from './rule-scan.ts'
@@ -9,6 +9,7 @@ import { computeHealth, type HealthScore } from './scoring.ts'
 import { adviceFingerprint, applyIgnores, type IgnoredAdvice } from './advice-ignores.ts'
 import type { DirectoryNote, LocatedRecord, QuarantineEntry } from '../storage/table.ts'
 import type { CheckupRecord } from '../storage/schema.ts'
+import { scopeKey } from '../scope.ts'
 import { lastCheckupAt } from './checkup-records.ts'
 import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
 import { scopeCacheKey, scopeOfMemory, type Scope } from '../scope.ts'
@@ -155,6 +156,10 @@ export function scoreScope(deps: ScopeHealthDeps, data: ScopePreread, scope: Sco
   }
   const semanticScan = (cached?.findings ?? []).filter(f => {
     if (f.memoryIds.length === 0) return false
+    // 对规则条的矛盾按它那一格的归属计（全局记忆对本项目指令文件的计进本项目），不看记忆在哪个作用域
+    if (f.type === 'conflict' && f.baselineTarget !== undefined) {
+      return f.memoryIds.every(alive) && verticalOwner(f.memoryScope!, f.baselineTarget.layer) === scopeKey(scope) && isOpen(f)
+    }
     if (!f.memoryIds.every(alive) || !f.memoryIds.some(id => liveIds.has(id))) return false
     if (f.type === 'conflict') return isOpen(f)
     return !f.memoryIds.some(editedSinceScan)

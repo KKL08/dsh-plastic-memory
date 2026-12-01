@@ -10,13 +10,13 @@ import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { detectSecrets, hasCriticalSecret, hasSecret } from '../secrets.ts'
 import {
-  baselineBasisOf, candidateFingerprint, conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, suggestionBasis, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
+  candidateFingerprint, conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, suggestionBasis, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
 } from '../governance/decisions.ts'
 import { isModelChange } from '../governance/undo-rules.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
-import { genId, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type ScanCacheEntry, type SnapshotRecord, type SuggestionBasis } from '../governance/schema.ts'
+import { genId, isConflictKind, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type ScanCacheEntry, type SnapshotRecord, type SuggestionBasis } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
-import { baselineFor, type ReadInstructions } from '../governance/instructions.ts'
+import { baselineFor, ruleBasisFor, verticalSideFor, type ReadInstructions } from '../governance/instructions.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
@@ -351,7 +351,7 @@ const KEEP_OPS = {
 /** 冲突条目的样子：横向两条记忆，垂直一条记忆加它对应的指令文件；不是这两种（提升候选、超限、不合规的条目）为 undefined。 */
 type ConflictShape = 'horizontal' | 'vertical'
 function conflictShape(entry: PendingDecision): ConflictShape | undefined {
-  if (kindOf(entry) !== 'conflict') return undefined
+  if (!isConflictKind(kindOf(entry))) return undefined
   if (entry.baselineRef === undefined) return entry.memoryIds.length === 2 ? 'horizontal' : undefined
   return entry.memoryIds.length === 1 ? 'vertical' : undefined
 }
@@ -776,8 +776,11 @@ async function dispatch(
     const keeper = records.find(r => r.id === edit?.memoryId)
     const loser = records.find(r => r.id !== keeper?.id && plan.ops.some(op => op.kind === 'forget' && op.memoryId === r.id))
     // 垂直改写：采纳时按这条记忆此刻对应的指令文件重算，和依据里记的对上才执行
-    const baseline = isRewrite ? await baselineFor(deps.instructions, records[0]!) : null
-    if (isRewrite && !isBaselineCurrent(plan.basis, baseline)) return stale()
+    // 对规则条的条目按那条规则现读（目标规则还在、能核对才对得上），旧形状的按记忆的作用域取整份指令文件
+    const target = entry.baselineTarget
+    const baseline = isRewrite && target === undefined ? await baselineFor(deps.instructions, records[0]!) : null
+    const rule = isRewrite && target !== undefined ? await ruleBasisFor(deps.instructions, { baselineTarget: target }) : null
+    if (isRewrite && !(rule !== null ? isSideCurrent(plan.basis, rule.basis) : isBaselineCurrent(plan.basis, baseline))) return stale()
     // 写进哪条按合并规则定（全局优先，其次先建的）：界面带回来的方案也不能把融合稿写到另一条上
     const isShaped = isRewrite
       ? plan.ops.length === 1 && edit?.kind === 'edit' && keeper === records[0]
@@ -801,7 +804,7 @@ async function dispatch(
     try {
     let left: { kept: BatchWrite[]; unrecorded: string[] }
     if (ran.kind === 'done') {
-      const unsettled = await settlePlanned(entry, plan, ran.runId, ran.writes, isRewrite ? baseline ?? undefined : undefined)
+      const unsettled = await settlePlanned(entry, plan, ran.runId, ran.writes, !isRewrite ? undefined : rule !== null ? [target!.ruleId] : baseline ?? undefined)
       if (unsettled === undefined) {
         const snapshotId = (await deps.decisions.listSettled().catch(() => [])).find(d => d.id === entry.id)?.settled?.snapshotId
         return { ok: true, cmd, decisionId: entry.id, memoryIds: ran.writes.map(w => w.memoryId), ...(snapshotId !== undefined ? { snapshotId } : {}) }
@@ -1564,11 +1567,11 @@ async function dispatch(
       // 高危密钥的原文不发给模型；确认存下的疑似密钥同注入，照原文发
       if (live.some(r => hasCriticalSecret(r))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动')
       // 垂直冲突要这条记忆对应的指令文件（项目记忆是它所在项目的，全局记忆是全局层的）：取不到或不存在时不生成，也不记在条目上
-      const baseline = shape === 'vertical' ? await baselineFor(deps.instructions, live[0]!) : null
-      const side = shape === 'vertical' ? baselineBasisOf(live[0]!, baseline, entry.fingerprint) : undefined
+      const vertical = shape === 'vertical' ? await verticalSideFor(deps.instructions, entry, live[0]!) : undefined
+      const side = vertical?.side
       if (shape === 'vertical' && side === undefined) return fail(cmd, 'no-baseline', '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。未做任何改动')
       const isCurrent = entry.suggestion !== undefined && isBasisCurrent(entry, entry.suggestion.basis, live)
-        && (side === undefined || isBaselineCurrent(entry.suggestion.basis, baseline))
+        && (side === undefined || isSideCurrent(entry.suggestion.basis, side))
       if (isCurrent) return { ok: true, cmd, decisionId: entry.id }
       const llm = deps.host.llmOf(exec)
       if (llm === null) return fail(cmd, 'llm-unavailable', '借用的会话拿不到模型')
@@ -1577,7 +1580,7 @@ async function dispatch(
       // 出处按冲突所属的作用域回查；读不到的那条不带，是否回查过由生成器按实际放进提示词的片段定
       const sources = await readSuggestionSources({ workspaces: entry.workspaces, records: live }, deps.getReadEvent?.() ?? null)
       const generated = shape === 'vertical'
-        ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: baseline!, source: sources[0] }, llm)
+        ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0] }, llm)
         : await generateSuggestion({ summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]] }, llm)
       const model = llm.model !== undefined ? { model: llm.model } : {}
       const outcome = generated.ok
@@ -1623,8 +1626,8 @@ async function dispatch(
         return fail(cmd, 'secret-critical', '要求或上一份方案里有高危密钥，没有发给模型')
       }
       // 垂直冲突同补上建议：要这条记忆对应的指令文件
-      const baseline = shape === 'vertical' ? await baselineFor(deps.instructions, live[0]!) : null
-      const side = shape === 'vertical' ? baselineBasisOf(live[0]!, baseline, entry.fingerprint) : undefined
+      const vertical = shape === 'vertical' ? await verticalSideFor(deps.instructions, entry, live[0]!) : undefined
+      const side = vertical?.side
       if (shape === 'vertical' && side === undefined) return fail(cmd, 'no-baseline', '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。没有生成方案')
       const llm = deps.host.llmOf(exec)
       if (llm === null) return fail(cmd, 'llm-unavailable', '借用的会话拿不到模型')
@@ -1633,7 +1636,7 @@ async function dispatch(
       const sources = await readSuggestionSources({ workspaces: entry.workspaces, records: live }, deps.getReadEvent?.() ?? null)
       const request = { text: command.request, prior: command.priorRequests ?? [], ...(command.previous !== undefined ? { previous: command.previous } : {}) }
       const generated = shape === 'vertical'
-        ? await generateVerticalProposal({ summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: baseline!, source: sources[0], request }, llm)
+        ? await generateVerticalProposal({ summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], request }, llm)
         : await generateProposal({ summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]], request }, llm)
       if (!generated.ok) {
         const { cause } = generated

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { expect, it } from 'vitest'
 import { copyKey } from '../src/governance/changeset.ts'
-import { instructionPrompt, isHostRendered, isCurrentRendered } from '../src/governance/instructions.ts'
+import { instructionPrompt, isRuleReadComplete } from '../src/governance/instructions.ts'
 import { instructionFixture } from './helpers/instructions.ts'
 import { parseSemanticFindings, findingKey, buildSemanticPrompt, SEMANTIC_PROMPT_VERSION } from '../src/governance/semantic-scan.ts'
 import { instructionState, findingsRows, publishedFindings } from '../src/governance/checkup-plan.ts'
@@ -27,7 +27,7 @@ it('按实际规则和副本填写身份，忽略自由出处且截到120字', (
   expect(finding!.baselineRef).toBe(`AGENTS.md：${'长'.repeat(200)}`.slice(0, 120))
 })
 
-it('遮盖后相同但原文身份变了或渲染变了都使缓存失效', () => {
+it('遮盖后相同但原文身份变了使缓存失效，宿主渲染文本变了不影响', () => {
   const a = instructionFixture('password: Abc12345')
   const b = instructionFixture('password: Def67890')
   b.texts = a.texts
@@ -35,7 +35,7 @@ it('遮盖后相同但原文身份变了或渲染变了都使缓存失效', () =
   expect(instructionState(a)).not.toBe(instructionState(b))
   const before = instructionState(a)
   a.texts = ['改过的渲染']
-  expect(instructionState(a)).not.toBe(before)
+  expect(instructionState(a)).toBe(before)
 })
 
 it('相同前缀长规则按身份去重，缓存解析保留新字段', () => {
@@ -51,19 +51,19 @@ it('相同前缀长规则按身份去重，缓存解析保留新字段', () => {
   expect(rows[0]?.result).toEqual(found)
 })
 
-it('完整渲染及现读一致分别核对，省略、截断和变化都能识别', () => {
+it('规则条查没查全只看读取和发送状态：宿主省略、截断、渲染变化都不算，读不出、没全部发出才算', () => {
   const input = instructionFixture('正文 </system-reminder>')
   const source = input.files[0]!
-  expect(isHostRendered(input, source)).toBe(true)
-  expect(isCurrentRendered(input, source)).toBe(true)
+  expect(isRuleReadComplete(input)).toBe(true)
   input.rendered.omitted = [source.file]
-  expect(isHostRendered(input, source)).toBe(false)
-  input.rendered.omitted = []
   input.rendered.truncated = [source.file]
-  expect(isHostRendered(input, source)).toBe(false)
-  input.rendered.truncated = []
-  source.content = '改过'
-  expect(isCurrentRendered(input, source)).toBe(false)
+  input.texts = ['改过的渲染']
+  expect(isRuleReadComplete(input)).toBe(true)
+  source.send = 'partial'
+  expect(isRuleReadComplete(input)).toBe(false)
+  source.send = 'full'
+  source.read = 'unread'
+  expect(isRuleReadComplete(input)).toBe(false)
 })
 
 it('新旧视图schema都接受规则身份且旧版照常丢掉附加字段', async () => {
@@ -79,7 +79,7 @@ it('新旧视图schema都接受规则身份且旧版照常丢掉附加字段', a
 })
 
 it('提示词版本升级且写明做法偏好与事实一律的判据', () => {
-  expect(SEMANTIC_PROMPT_VERSION).toBe(5)
+  expect(SEMANTIC_PROMPT_VERSION).toBe(6)
   const { system } = buildSemanticPrompt([], instructionPrompt(files()))
   expect(system).toContain('可因项目而异的做法或偏好')
   expect(system).toContain('不随项目变的事实或写明「一律」')

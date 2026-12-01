@@ -294,7 +294,7 @@ describe('旧发现不删别处刚挂的新发现', () => {
 })
 
 describe('垂直冲突的旧发现按指令文件复核', () => {
-  it('扫描途中指令文件改了、另一次扫描按新指令更新了这条冲突、用户裁决了：按旧指令读到的发现不作废这次裁决、不重新挂出', async () => {
+  it('扫描途中指令文件里的规则改了、另一次扫描按新规则挂出冲突并清掉旧规则的条目、用户裁决了：按旧规则读到的发现不作废这次裁决、不重新挂出', async () => {
     const e = await env()
     await seedPair(e)
     let agents = '用 npm'
@@ -311,15 +311,20 @@ describe('垂直冲突的旧发现按指令文件复核', () => {
     agents = '用 yarn'
     e.clock.now += 1000
     await e.scan({ llm: m })
-    const verdict = await executeConfirm({ action: 'resolve', decisionId: entry!.id, verdict: 'keep-left' }, { workspacePath: undefined }, {
+    // 规则改了字就是另一条规则：新规则另挂一条，旧规则那条按「规则不在了」清掉
+    const [fresh, ...rest] = await e.decisions.list()
+    expect(rest).toEqual([])
+    expect(fresh?.baselineRef).toBe('AGENTS.md：用 yarn')
+    expect(await e.decisions.get(entry!.id)).toBeUndefined()
+    const verdict = await executeConfirm({ action: 'resolve', decisionId: fresh!.id, verdict: 'keep-left' }, { workspacePath: undefined }, {
       store: e.store, decisions: e.decisions, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), instructions: e.deps.instructions, now: () => e.clock.now,
     })
     expect(verdict.kind).toBe('resolved')
-    const settled = await e.pending.get(entry!.id)
+    const settled = await e.pending.get(fresh!.id)
     gate.open()
     await stale
 
-    expect(await e.pending.get(entry!.id)).toEqual(settled)
+    expect(await e.pending.get(fresh!.id)).toEqual(settled)
     expect(await e.decisions.list()).toEqual([])
   })
 })

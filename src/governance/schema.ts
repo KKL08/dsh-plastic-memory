@@ -1,4 +1,6 @@
+import { isAbsolute } from 'node:path'
 import { z } from 'zod'
+import { GLOBAL_SCOPE_KEY } from '../scope.ts'
 import { linkIdsSchema, memoryRecordSchema } from '../record-schema.ts'
 import type { IndexPlan } from '../topic-ops.ts'
 import { MODEL_CHANGE_KINDS, PROPOSAL_ACTIONS, PROPOSAL_SOURCES, SUGGESTION_FAILURE_KINDS, SUGGESTION_PARSE_STAGES } from '../contract-codes.ts'
@@ -24,10 +26,12 @@ export function genId(prefix: string): string {
  * important-pending「重要、等你定」：记忆梦境核实过的一对矛盾（原是 conflict 或 missed-change，就地改成这个种类），
  * 把关档下有把握但改的是重要记忆，或任一方锁定；归「先处理」。用户可以 adopt 梦境的方案，也可以按原来那种发现裁决（见 resolveVerdictsOf）：
  * 后者结清时种类换回原来那种、dreamsHold 留着，撤销或败方回来重开时换回 important-pending。0.2.0 不认识，读到时跳过、不计数。
+ * rule-conflict、rule-exception：一条记忆和指令文件里某一条规则（baselineTarget）的矛盾、例外，按「记忆副本 + 层 + 文件 + 规则」认。
+ * 0.2.0 不认识这两个种类，读到时跳过，不删、不改写、不收拢；没有 baselineTarget 的纵向 conflict、exception 是旧形状，照旧读。
  */
 export const PENDING_KINDS = [
   'conflict', 'promote-candidate', 'overflow', 'edit', 'move', ...MODEL_CHANGE_KINDS, 'index-organize', 'link', 'brewing-dreams-run',
-  'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'important-pending',
+  'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'important-pending', 'rule-conflict', 'rule-exception',
 ] as const
 export type PendingKind = (typeof PENDING_KINDS)[number]
 
@@ -36,15 +40,40 @@ export function kindOf(entry: { kind?: PendingKind }): PendingKind {
   return entry.kind ?? 'conflict'
 }
 
-/** 体检挂进账本、等用户看的五种发现（冲突加四种新发现）。 */
-export const FINDING_LEDGER_KINDS = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate'] as const satisfies readonly PendingKind[]
+/** 体检挂进账本、等用户看的发现（冲突、四种新发现、对规则条的矛盾和例外）。 */
+export const FINDING_LEDGER_KINDS = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'rule-conflict', 'rule-exception'] as const satisfies readonly PendingKind[]
 export type FindingLedgerKind = (typeof FINDING_LEDGER_KINDS)[number]
 
 /**
- * 对「一对记忆」下的判断：冲突、漏记的变化、例外提示。用户对其中任一种裁成「确实不冲突」「记成例外」（以及沿用的「两条都留」）之后，
- * 两边的扫描指纹都没变时，这一对再被报成三种里的哪一种都不挂账（配对排除）。
+ * 对「一对记忆」（或一条记忆和一条规则）下的判断：冲突、漏记的变化、例外提示，及对规则条的矛盾、例外。用户对其中任一种裁成「确实不冲突」「记成例外」
+ * （以及沿用的「两条都留」）之后，两边的扫描指纹都没变时，这一对再被报成这几种里的哪一种都不挂账（配对排除）。
  */
-export const PAIR_FINDING_KINDS = ['conflict', 'missed-change', 'exception'] as const satisfies readonly FindingLedgerKind[]
+export const PAIR_FINDING_KINDS = ['conflict', 'missed-change', 'exception', 'rule-conflict', 'rule-exception'] as const satisfies readonly FindingLedgerKind[]
+
+/** 冲突类种类：横向和旧形状的纵向冲突（conflict），以及对规则条的矛盾（rule-conflict）。按冲突分发的地方都按它判。 */
+export function isConflictKind(kind: PendingKind): kind is 'conflict' | 'rule-conflict' {
+  return kind === 'conflict' || kind === 'rule-conflict'
+}
+
+/** 发现挂进账本的种类：带规则目标（baselineTarget）的纵向冲突、例外是 rule-conflict、rule-exception，其余就是发现类型本身。 */
+export function ledgerKindOf(f: Pick<Finding, 'type' | 'baselineTarget'>): FindingType | 'rule-conflict' | 'rule-exception' {
+  if (f.baselineTarget !== undefined && f.type === 'conflict') return 'rule-conflict'
+  if (f.baselineTarget !== undefined && f.type === 'exception') return 'rule-exception'
+  return f.type
+}
+
+/** 规则条目标：哪一层（全局 `global`，项目为路径）的哪份文件（显示路径）里的哪条规则；path 是那份文件的绝对路径，只当删除证据用。 */
+export const baselineTargetSchema = z.object({ layer: z.string(), file: z.string(), ruleId: z.string(), path: z.string().optional() })
+export type BaselineTarget = z.infer<typeof baselineTargetSchema>
+
+/**
+ * 记忆的作用域标签（memoryScope）和规则层能配成一格：都是项目时必须是同一个项目，path 有值时是绝对路径。
+ * 发现和账本条目接进来时各按它查一次，查不过的整条按解析不了处理。
+ */
+export function isRuleCell(memoryScope: string, target: BaselineTarget): boolean {
+  if (target.path !== undefined && !isAbsolute(target.path)) return false
+  return memoryScope === GLOBAL_SCOPE_KEY || target.layer === GLOBAL_SCOPE_KEY || memoryScope === target.layer
+}
 
 /** 配对排除的裁决：两条都留（旧取值，按确实不冲突处理）、确实不冲突、记成例外。 */
 export const PAIR_EXCLUDING_VERDICTS = ['keep-both', 'not-conflict', 'exception'] as const
@@ -60,6 +89,9 @@ export const VERDICTS_BY_KIND = {
   'premise-changed': ['dismiss'],
   'exception': ['dismiss'],
   'cross-duplicate': ['dismiss'],
+  // 指令文件不可删、也没有第二条记忆，并成版本不适用
+  'rule-conflict': ['keep-left', 'keep-right', 'keep-both', 'dismiss', 'not-conflict', 'exception'],
+  'rule-exception': ['dismiss'],
 } as const satisfies Record<FindingLedgerKind, readonly SettledVerdict[]>
 export type ResolveVerdict = (typeof VERDICTS_BY_KIND)[FindingLedgerKind][number]
 
@@ -197,7 +229,7 @@ export function verdictLoser(
   entry: { kind?: PendingKind; memoryIds: string[]; baselineRef?: string; settled?: { receipts?: readonly BatchReceipt[] }; changes?: ReadonlyArray<{ kind: string; memoryId: string }> }, verdict: SettledVerdict,
 ): string | undefined {
   if (verdict === 'as-versions' || verdict === 'adopt') return entry.changes?.find(r => r.kind === 'forget')?.memoryId
-  if (kindOf(entry) !== 'conflict') return undefined
+  if (!isConflictKind(kindOf(entry))) return undefined
   if (verdict === 'plan-applied') return entry.settled?.receipts?.find(r => r.op === 'forget')?.memoryId
   if (entry.baselineRef !== undefined) return verdict === 'keep-right' ? entry.memoryIds[0] : undefined
   return verdict === 'keep-left' ? entry.memoryIds[1] : verdict === 'keep-right' ? entry.memoryIds[0] : undefined
@@ -396,6 +428,8 @@ export const pendingDecisionSchema = z.object({
   kind: z.enum(PENDING_KINDS).optional(),
   memoryIds: z.array(z.string()),
   baselineRef: z.string().optional(),
+  /** rule-conflict、rule-exception：对方是哪一层哪份文件里的哪条规则（见 baselineTargetSchema）。其余条目没有此字段。 */
+  baselineTarget: baselineTargetSchema.optional(),
   summary: z.string(),
   firstSeenAt: z.number(),
   /** 与 memoryIds 一一对应的所属 workspace 路径，global 记忆为 'global'。旧条目没有此字段。 */
@@ -488,8 +522,54 @@ export const pendingDecisionSchema = z.object({
     priorMemberScanFingerprints: z.record(z.string(), z.string()).optional(),
     droppedLinks: linkIdsSchema.optional(),
   }).optional(),
-})
+}).refine(isRuleEntryWellFormed)
 export type PendingDecision = z.infer<typeof pendingDecisionSchema>
+
+/**
+ * 带规则目标的条目或发现的结构（账本条目和体检结果库里的发现共用这一个判定）：恰好一个成员，带 baselineRef，
+ * 记忆的作用域标签和规则层都是认得出的作用域（isRuleScope），两者配得成一格（isRuleCell）。
+ * 账本和库都是外部可写的，查不过的整条（库里是整行）按解析不了处理；认不出的规则层不能拿去判归属、判项目在不在。
+ */
+export function isRuleShaped(s: { memoryIds: readonly string[]; memoryScope: string | undefined; baselineRef: string | undefined; baselineTarget: BaselineTarget }): boolean {
+  const label = s.memoryScope
+  return s.memoryIds.length === 1 && s.baselineRef !== undefined && label !== undefined && isRuleScope(label)
+    && isRuleScope(s.baselineTarget.layer) && isRuleCell(label, s.baselineTarget)
+}
+
+/** 规则条身份里的作用域：全局，或项目的绝对路径（相对路径会被当成相对当前目录去判项目在不在）。 */
+function isRuleScope(label: string): boolean {
+  return label === GLOBAL_SCOPE_KEY || (isScopeLabel(label) && isAbsolute(label))
+}
+
+/**
+ * 带规则目标的条目和对规则条的种类（rule-conflict、rule-exception）互为条件：带目标的必须是这两种之一、只记一个副本的作用域、
+ * 结构按 isRuleShaped；这两种必须带目标。不降级成旧形状的纵向条目。不带目标的其余种类不看。
+ */
+function isRuleEntryWellFormed(e: { kind?: PendingKind; memoryIds: string[]; workspaces?: string[] | undefined; baselineRef?: string | undefined; baselineTarget?: BaselineTarget | undefined }): boolean {
+  const isRuleKind = e.kind === 'rule-conflict' || e.kind === 'rule-exception'
+  if (e.baselineTarget === undefined) return !isRuleKind
+  return isRuleKind && e.workspaces?.length === 1
+    && isRuleShaped({ memoryIds: e.memoryIds, memoryScope: e.workspaces[0], baselineRef: e.baselineRef, baselineTarget: e.baselineTarget })
+}
+
+/**
+ * 体检结果库一行里的发现能用在这一轮：不带规则目标的照旧；带的结构按 isRuleShaped，规则层还要是这一轮允许的层
+ * （全局，或这一轮的项目）。查不过的整行不命中、不沿用，这一批重新检查。
+ */
+export function isRuleFindingFor(f: Pick<Finding, 'memoryIds' | 'baselineRef' | 'baselineTarget' | 'memoryScope'>, round: { kind: 'global' } | { kind: 'workspace'; workspacePath: string }): boolean {
+  const t = f.baselineTarget
+  if (t === undefined) return true
+  const isAllowedLayer = t.layer === GLOBAL_SCOPE_KEY || (round.kind === 'workspace' && t.layer === round.workspacePath)
+  return isAllowedLayer && isRuleShaped({ memoryIds: f.memoryIds, memoryScope: f.memoryScope, baselineRef: f.baselineRef, baselineTarget: t })
+}
+
+/** 成员读不到时记下的标签（见 tools/workspace-gate.ts workspaceLabel、op-steps.ts）：还原不出作用域。 */
+const UNRESOLVABLE_LABELS: ReadonlySet<string> = new Set(['', '(未知)', '(未知项目)'])
+
+/** 账本标签还原得出作用域：不是成员读不到时记下的那几种。 */
+export function isScopeLabel(label: string): boolean {
+  return !UNRESOLVABLE_LABELS.has(label)
+}
 
 /** 密钥硬删（S1）后快照里命中字段的占位文本。识别脱敏记录看 redacted 标记，不匹配这段文本。 */
 export const REDACTED_PLACEHOLDER = '[redacted: secret]'
@@ -539,8 +619,9 @@ export const findingSchema = z.object({
   summary: z.string(),
   suggestedAction: z.string(),
   baselineRef: z.string().optional(),
-  /** 规则身份只随发现和批缓存保存，账本继续使用整份基线。 */
-  baselineTarget: z.object({ layer: z.string(), file: z.string(), ruleId: z.string(), path: z.string().optional() }).optional(),
+  /** 纵向发现对着的那一条规则（见 baselineTargetSchema）。 */
+  baselineTarget: baselineTargetSchema.optional(),
+  /** 带 baselineTarget 的发现：这一批里那条记忆副本的作用域标签（全局 `global`，项目为路径）。 */
   memoryScope: z.string().optional(),
   /** 漏记的变化：模型建议留作当前状态页的那一条（memoryIds 里的一条）；不在 memoryIds 里的解析时丢掉。 */
   current: z.string().optional(),

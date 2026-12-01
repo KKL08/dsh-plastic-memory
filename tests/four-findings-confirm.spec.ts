@@ -38,6 +38,14 @@ async function seed(w: World, id: string, partial: Partial<MemoryRecord> = {}): 
   return (await w.deps.store.get(id, GLOBAL))!
 }
 async function report(w: World, kind: FindingLedgerKind, records: MemoryRecord[], extra: Partial<PendingDecision> = {}): Promise<PendingDecision> {
+  // 对规则条的两种：一条记忆对着全局层的一条规则
+  if (kind === 'rule-conflict' || kind === 'rule-exception') {
+    const { entry } = await w.deps.decisions.upsert({
+      kind, memoryIds: [records[0]!.id], summary: '体检报的', workspaces: ['global'], baselineRef: 'AGENTS.md：规则',
+      baselineTarget: { layer: 'global', file: 'AGENTS.md', ruleId: 'r1', path: '/fixture-home/.dsh/AGENTS.md' }, fingerprint: conflictFingerprint([records[0]!], ['r1']),
+    }, T0)
+    return entry
+  }
   const { entry } = await w.deps.decisions.upsert({
     ...(kind !== 'conflict' ? { kind } : {}), memoryIds: records.map(r => r.id), summary: '体检报的', workspaces: records.map(() => 'global'),
     fingerprint: conflictFingerprint(records), ...(extra.baselineRef !== undefined ? { baselineRef: extra.baselineRef } : {}),
@@ -68,7 +76,8 @@ describe('裁决按种类', () => {
         checked++
       }
     }
-    expect(checked).toBe(0 + 4 + 6 + 6 + 6)
+    // 冲突、漏记的变化、依据已变、例外、跨项目重复、对规则条的矛盾、对规则条的例外
+    expect(checked).toBe(0 + 4 + 6 + 6 + 6 + 1 + 6)
   })
 
   it('漏记的变化、依据已变、例外提示、跨项目重复可以忽略：记下结论，记忆都不动', async () => {

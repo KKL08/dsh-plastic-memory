@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { homedir } from 'node:os'
 import type { loadBaselineInstructions, discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instructions'
@@ -6,7 +8,9 @@ import { injectionText } from '../index-line.ts'
 import { maskSecrets } from '../secrets.ts'
 import { splitRules, type InstructionRule } from './instruction-rules.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { scopeKey, type Scope } from '../scope.ts'
+import { GLOBAL_SCOPE_KEY, scopeKey, type Scope } from '../scope.ts'
+import type { BaselineTarget, SuggestionBasis } from './schema.ts'
+import { baselineBasisOf, type BaselineBasis } from './decisions.ts'
 
 /**
  * 指令文件（AGENTS.md / CLAUDE.md）按作用域现读：一个项目的指令文件 = 在它的 workspacePath 开新会话时模型读到的那段，
@@ -130,6 +134,22 @@ export async function baselineFor(read: ReadInstructions, memory: Pick<MemoryRec
   return read.readRendered(scope)
 }
 
+/**
+ * 生成处理建议、按要求生成方案时，纵向条目此刻对照的指令文件：texts 给模型看，side 是依据里的指令文件一半。
+ * 对规则条的条目按 ruleBasisFor（目标规则和同一层其余规则）；旧形状的按记忆的作用域取整份文本（baselineFor、baselineBasisOf）。取不到为 undefined（缺基线）。
+ */
+export async function verticalSideFor(
+  read: ReadInstructions, entry: { baselineTarget?: BaselineTarget | undefined; fingerprint?: string | undefined }, memory: MemoryRecord,
+): Promise<{ texts: readonly string[]; side: BaselineBasis } | undefined> {
+  if (entry.baselineTarget !== undefined) {
+    const rule = await ruleBasisFor(read, { baselineTarget: entry.baselineTarget })
+    return rule === null ? undefined : { texts: [rule.text], side: rule.basis }
+  }
+  const baseline = await baselineFor(read, memory)
+  const side = baselineBasisOf(memory, baseline, entry.fingerprint)
+  return side === undefined ? undefined : { texts: baseline!, side }
+}
+
 /** 单文件沿用宿主的一 MiB 读取上限。 */
 export const INSTRUCTION_SOURCE_MAX_BYTES = 1024 * 1024
 
@@ -172,8 +192,8 @@ function buildInstructionPrompt(files: InstructionSource[]): InstructionPrompt {
   const candidates = files.map(source => ({ source, rules: source.rules.map(rule => ({ id: `R${++nextId}`, source, rule })) }))
   // 标识在选择前分配，预算不会因选择结果改变位数。
   const selected = new Map<InstructionSource, InstructionTarget[]>()
-  const header = (source: InstructionSource) => `层：${instructionText(source.layer)}\n文件：${instructionText(source.file)}\n`
-  const line = (t: InstructionTarget) => `${t.rule.headings.length ? `标题：${instructionText(t.rule.headings.join(' / '))}\n` : ''}- rule=${t.id} ${instructionText(t.rule.text)}\n`
+  const header = ruleSectionHeader
+  const line = ruleSectionLine
   for (const isGlobal of [true, false]) {
     let remaining = INSTRUCTION_MAX_BYTES
     let isStopped = false
@@ -203,15 +223,86 @@ function buildInstructionPrompt(files: InstructionSource[]): InstructionPrompt {
   return { text: candidates.map(({ source }) => selected.has(source) ? header(source) + selected.get(source)!.map(line).join('') : '').join(''), targets: sent }
 }
 
-/** 宿主完整保留目标文件；重复候选以保留的那份为准。 */
-export function isHostRendered(files: Extract<InstructionFiles, { kind: 'found' }>, source: InstructionSource): boolean {
-  const file = source.keeper ?? source.file
-  return !files.rendered.omitted.includes(file) && !files.rendered.truncated.includes(file)
+/** 规则条段里一份文件的抬头：层和文件。外发的规则条段和处理建议的依据文本共用。 */
+export function ruleSectionHeader(source: InstructionSource): string {
+  return `层：${instructionText(source.layer)}\n文件：${instructionText(source.file)}\n`
 }
 
-/** 现读原文与宿主渲染一致才允许沿用整份基线挂账。 */
-export function isCurrentRendered(files: Extract<InstructionFiles, { kind: 'found' }>, source: InstructionSource): boolean {
-  const header = `Instructions from: ${source.keeper ?? source.file}\n\n`
-  const text = (header + source.content!).replaceAll('</system-reminder>', '<\\/system-reminder>')
-  return files.texts.some(rendered => normalizeInstructionText(rendered).replaceAll(`${header}\uFEFF`, header).includes(text))
+/** 规则条段里的一条规则：标题路径（有的话）加标识和规则文字。 */
+export function ruleSectionLine(t: InstructionTarget): string {
+  return `${t.rule.headings.length ? `标题：${instructionText(t.rule.headings.join(' / '))}\n` : ''}- rule=${t.id} ${instructionText(t.rule.text)}\n`
+}
+
+/** 指令文件的规则条都查全了：没有读不出的文件，每份文件的规则条都完整发出。体检覆盖和说明按它判，不看宿主渲染的省略、截断。 */
+export function isRuleReadComplete(files: Extract<InstructionFiles, { kind: 'found' }>): boolean {
+  return !files.files.some(f => f.read === 'unread' || f.send === 'partial')
+}
+
+/** 目标所在的那份文件（按层和显示路径认）；这一轮发现结果里没有为 undefined。 */
+export function sourceOf(files: InstructionFiles, layer: string, file: string): InstructionSource | undefined {
+  return files.kind === 'found' ? files.files.find(f => f.layer === layer && f.file === file) : undefined
+}
+
+/** 目标规则此刻核对得了：这一层取到了，目标文件读成了，它的规则条里还有这条规则。挂账复核和处理建议的依据都按它判。 */
+export function isRuleVerifiable(files: InstructionFiles, t: BaselineTarget): boolean {
+  const source = sourceOf(files, t.layer, t.file)
+  return source?.read === 'ok' && source.rules.some(r => r.ruleId === t.ruleId)
+}
+
+/** 这份文件里「没有某条规则」可以当证据：读成了、不是和别的文件内容相同而被去重的那份、这一轮规则条全部发出。 */
+export function isFileClearable(source: InstructionSource): boolean {
+  return source.read === 'ok' && source.keeper === undefined && source.send === 'full'
+}
+
+/**
+ * 目标文件确实不在了：这一层取到了、这一轮发现结果里没有它，对它记下的绝对路径 lstat 得到 ENOENT，对上级目录 lstat 得到的是目录。
+ * 三条都满足才算；其余情况（条目上没有路径、上级读不了、上级不是目录）都算不知道。
+ */
+export async function isFileGone(files: InstructionFiles, t: BaselineTarget): Promise<boolean> {
+  if (files.kind === 'unavailable' || t.path === undefined || sourceOf(files, t.layer, t.file) !== undefined) return false
+  try {
+    await lstat(t.path)
+    return false
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false
+  }
+  try {
+    return (await lstat(dirname(t.path))).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 处理一条对规则条的条目时给模型看的指令文件文本和依据：现读目标所在的层，目标规则核对不了时为 null。
+ * 文本先放目标规则（带标题路径），再用剩下的额度（INSTRUCTION_MAX_BYTES，格式同外发的规则条段）放同一层里其余读得到的规则条；
+ * 目标规则自己都放不完整时为 null。依据只认目标身份（层、文件、规则）：规则改了字就换了规则号，核对不了，按已失效处理。
+ */
+export async function ruleBasisFor(read: ReadInstructions, entry: { baselineTarget: BaselineTarget }): Promise<{ text: string; basis: NonNullable<SuggestionBasis['baseline']> } | null> {
+  const t = entry.baselineTarget
+  const files = await read(t.layer === GLOBAL_SCOPE_KEY ? { kind: 'global' } : { kind: 'workspace', workspacePath: t.layer })
+  if (files.kind !== 'found' || !isRuleVerifiable(files, t)) return null
+  const source = sourceOf(files, t.layer, t.file)!
+  const rule = source.rules.find(r => r.ruleId === t.ruleId)!
+  let nextId = 0
+  const first = ruleSectionHeader(source) + ruleSectionLine({ id: `R${++nextId}`, source, rule })
+  let remaining = INSTRUCTION_MAX_BYTES - Buffer.byteLength(first)
+  if (remaining < 0) return null
+  const parts = [first]
+  for (const other of files.files) {
+    if (other.layer !== t.layer || other.read !== 'ok' || other.keeper !== undefined || remaining <= 0) continue
+    const lines: string[] = []
+    let used = Buffer.byteLength(ruleSectionHeader(other))
+    for (const r of other.rules) {
+      if (other === source && r === rule) continue
+      const text = ruleSectionLine({ id: `R${++nextId}`, source: other, rule: r })
+      if (used + Buffer.byteLength(text) > remaining) { remaining = 0; break }
+      lines.push(text)
+      used += Buffer.byteLength(text)
+    }
+    if (lines.length === 0) continue
+    parts.push(ruleSectionHeader(other) + lines.join(''))
+    if (remaining > 0) remaining -= used
+  }
+  return { text: parts.join(''), basis: { workspace: t.layer, fingerprint: createHash('sha1').update(JSON.stringify([t.layer, t.file, t.ruleId])).digest('hex') } }
 }

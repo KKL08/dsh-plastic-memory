@@ -1040,19 +1040,26 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     return { a, b, g1, g2 }
   }
   const verticalIds = async (deps: ScanToolDeps) => (await deps.decisions.list()).filter(e => e.baselineRef !== undefined).map(e => e.memoryIds[0]).sort()
+  /** 纵向条目的格子：记忆、记忆副本的作用域、规则所在的层。 */
+  const verticalCells = async (deps: ScanToolDeps) => (await deps.decisions.list()).filter(e => e.baselineRef !== undefined)
+    .map(e => [e.memoryIds[0], e.workspaces![0], e.baselineTarget!.layer].join(' ')).sort()
+  const ruleIdOf = (text: string) => instructionFixture(text).files[0]!.rules[0]!.ruleId
 
-  it('「全部」体检：每个项目对照自己的指令文件，两边的冲突都报；全局记忆对项目文件不报、对全局文件报', async () => {
+  it('「全部」体检：每个项目对照自己的指令文件，项目记忆和全局记忆对项目文件的冲突都记在项目，全局记忆对全局文件的记在全局', async () => {
     const llm = verticalWhen({ mem_a: 'A：用 pnpm', mem_b: 'B：用 yarn', mem_g1: 'A：用 pnpm', mem_g2: '注释用英文' })
     // 会话在 /proj-a 也一样：哪个项目都按它自己的指令文件查
     const deps = makeDeps({ host: { contextOf: async () => ({ workspacePath: '/proj-a' }), llmOf: () => llm }, instructions: files })
     const { a, b, g2 } = await seed(deps)
     const r = await executeScan({ scope: 'all' }, deps, fakeExec())
     if (r.kind !== 'checkup') throw new Error(r.kind)
-    expect(await verticalIds(deps)).toEqual(['mem_a', 'mem_b', 'mem_g2'])
-    const fingerprintOf = async (id: string) => (await deps.decisions.list()).find(e => e.memoryIds[0] === id)?.fingerprint
-    expect(await fingerprintOf('mem_a')).toBe(conflictFingerprint([a], instructionFixture(A_TEXT).texts))
-    expect(await fingerprintOf('mem_b')).toBe(conflictFingerprint([b], instructionFixture(B_TEXT).texts))
-    expect(await fingerprintOf('mem_g2')).toBe(conflictFingerprint([g2], instructionFixture(GLOBAL_TEXT).texts))
+    // 测试读取器把项目的整份指令文本当成项目层：全局记忆 mem_g2 对两个项目的文件各记一条、对全局文件记一条
+    expect(await verticalCells(deps)).toEqual([
+      'mem_a /proj-a /proj-a', 'mem_b /proj-b /proj-b', 'mem_g1 global /proj-a', 'mem_g2 global /proj-a', 'mem_g2 global /proj-b', 'mem_g2 global global',
+    ])
+    const fingerprintOf = async (id: string, layer: string) => (await deps.decisions.list()).find(e => e.memoryIds[0] === id && e.baselineTarget?.layer === layer)?.fingerprint
+    expect(await fingerprintOf('mem_a', '/proj-a')).toBe(conflictFingerprint([a], [ruleIdOf(A_TEXT)]))
+    expect(await fingerprintOf('mem_b', '/proj-b')).toBe(conflictFingerprint([b], [ruleIdOf(B_TEXT)]))
+    expect(await fingerprintOf('mem_g2', 'global')).toBe(conflictFingerprint([g2], [ruleIdOf(GLOBAL_TEXT)]))
     expect(r.notes.map(n => n.code)).not.toContain('baseline-missing')
   })
 
@@ -1073,19 +1080,19 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     expect(calls.filter(c => !c.includes('这次检查的是项目'))).toHaveLength(1)
   })
 
-  it('单个项目体检：对照这个项目的指令文件，和会话在哪个项目无关；全局记忆的垂直冲突不在这里报', async () => {
+  it('单个项目体检：对照这个项目的指令文件，和会话在哪个项目无关；全局记忆对这个项目文件的冲突记在这个项目', async () => {
     const llm = verticalWhen({ mem_b: 'B：用 yarn', mem_g2: '注释用英文' })
     const deps = makeDeps({ host: { contextOf: async () => ({ workspacePath: '/proj-a' }), llmOf: () => llm }, instructions: files })
     await seed(deps)
     const r = await scanSingle({ scope: '/proj-b' }, deps)
-    expect(await verticalIds(deps)).toEqual(['mem_b'])
+    expect(await verticalCells(deps)).toEqual(['mem_b /proj-b /proj-b', 'mem_g2 global /proj-b'])
     expect(r.notes).toEqual([])
   })
 
   it.each([
     ['「全部」体检', { scope: 'all' }],
     ['单个项目体检', { scope: '/proj-a' }],
-  ] as const)('%s：项目记忆和全局 AGENTS.md 里的规则矛盾，照常报，指纹按这个项目取到的整份指令文件算', async (_, args) => {
+  ] as const)('%s：项目记忆和全局 AGENTS.md 里的规则矛盾，照常报，指纹按记忆和规则号算', async (_, args) => {
     const llm = verticalWhen({ mem_c: '注释用英文' })
     const deps = makeDeps({ host: { contextOf: async () => ({ workspacePath: '/proj-b' }), llmOf: () => llm }, instructions: files })
     const c = record({ id: 'mem_c', scope: 'workspace', workspacePath: '/proj-a', content: '注释用中文' })
@@ -1093,7 +1100,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     await executeScan(args, deps, fakeExec())
     const [entry, ...rest] = (await deps.decisions.list()).filter(e => e.baselineRef !== undefined)
     expect(rest).toEqual([])
-    expect(entry).toMatchObject({ memoryIds: ['mem_c'], baselineRef: 'AGENTS.md：全局：注释用英文 A：用 pnpm', fingerprint: conflictFingerprint([c], instructionFixture(A_TEXT).texts) })
+    expect(entry).toMatchObject({ memoryIds: ['mem_c'], baselineRef: 'AGENTS.md：全局：注释用英文 A：用 pnpm', fingerprint: conflictFingerprint([c], [ruleIdOf(A_TEXT)]) })
   })
 
   it('全局层很长（9000 字符）、项目层只有一条规则：项目记忆和这条规则矛盾照常报，不打截断说明', async () => {
@@ -1141,9 +1148,18 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     expect(r.notes.map(n => n.code)).toEqual(['baseline-missing'])
   })
 
-  it('指令文件超过上限被截断：那个作用域打 baseline-truncated，照常查', async () => {
+  it('宿主渲染时截断了、但规则条全部发出：不打截断说明，照常查', async () => {
     const llm = verticalWhen({ mem_a: 'A：用 pnpm' })
-    const deps = makeDeps({ host: { llmOf: () => llm }, instructions: instructionsOf({ '/proj-a': { ...instructionFixture(A_TEXT), isTruncated: true } }) })
+    const deps = makeDeps({ host: { llmOf: () => llm }, instructions: instructionsOf({ '/proj-a': { ...instructionFixture(A_TEXT, '/proj-a'), isTruncated: true, rendered: { omitted: [], truncated: ['AGENTS.md'] } } }) })
+    await seed(deps)
+    const r = await scanSingle({ scope: '/proj-a' }, deps)
+    expect(r.notes).toEqual([])
+    expect(await verticalIds(deps)).toEqual(['mem_a'])
+  })
+
+  it('指令文件的规则条超过上限、没全部发出：那个作用域打 baseline-truncated，发出的规则照常查', async () => {
+    const llm = verticalWhen({ mem_a: 'A：用 pnpm' })
+    const deps = makeDeps({ host: { llmOf: () => llm }, instructions: instructionsOf({ '/proj-a': instructionFixture(`${A_TEXT}\n\n${'长'.repeat(30_000)}`, '/proj-a') }) })
     await seed(deps)
     const r = await scanSingle({ scope: '/proj-a' }, deps)
     expect(r.notes.map(n => n.code)).toEqual(['baseline-truncated'])
@@ -1161,7 +1177,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     expect(reads.sort()).toEqual(['/proj-a', '/proj-b', 'global'])
   })
 
-  it('覆盖全局的体检提交时，清掉全局记忆按项目指令文件记下的遗留垂直条目；只查项目、全局层取不到、内容检查没做完时不清；仍对得上全局层的、已结清的、项目记忆的不动', async () => {
+  it('旧形状的纵向条目（没有规则目标）体检一律不自动清：只查项目、全局层取不到、内容检查没做完、全局全覆盖都留着', async () => {
     const deps = makeDeps({ host: { llmOf: () => verticalWhen({}) }, instructions: files })
     const { a, g1, g2 } = await seed(deps)
     const g3 = record({ id: 'mem_g3', content: '全局：缩进两格' })
@@ -1172,16 +1188,13 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     await deps.decisions.settle(settled.id, 'keep-left', 2)
     const project = (await deps.decisions.upsert({ memoryIds: ['mem_a'], baselineRef: 'A', summary: '项目', fingerprint: conflictFingerprint([a], instructionFixture(A_TEXT).texts) }, 1)).entry
 
-    // 只查项目不碰全局：遗留条目还在
     await scanSingle({ scope: '/proj-a' }, deps)
     expect(await deps.decisions.get(legacy.id)).toBeDefined()
 
-    // 全局层取不到时无从判断，也不动
     const unavailable = { ...deps, instructions: instructionsOf({ global: { kind: 'unavailable', reason: 'EACCES' } }) }
     await executeScan({}, unavailable, fakeExec(), { isGlobalOnly: true })
     expect(await deps.decisions.get(legacy.id)).toBeDefined()
 
-    // 全局的内容检查这一轮没做完（模型输出不合格式）：不清
     const failing = { ...deps, host: { ...deps.host, llmOf: () => ({ complete: async () => '不是 JSON' }) } }
     const failed = await executeScan({}, failing, fakeExec(), { isGlobalOnly: true })
     if (failed.kind !== 'single') throw new Error(failed.kind)
@@ -1189,7 +1202,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     expect(await deps.decisions.get(legacy.id)).toBeDefined()
 
     await executeScan({}, deps, fakeExec(), { isGlobalOnly: true })
-    expect(await deps.decisions.get(legacy.id)).toBeUndefined()
+    expect(await deps.decisions.get(legacy.id)).toBeDefined()
     expect(await deps.decisions.get(current.id)).toBeDefined()
     expect((await deps.decisions.listSettled()).map(e => e.id)).toEqual([settled.id])
     expect(await deps.decisions.get(project.id)).toBeDefined()
@@ -1258,8 +1271,8 @@ describe('体检说明文字里的密钥：落进账本、缓存和输出前遮�
   })
 })
 
-describe('规则条发现的过渡挂账', () => {
-  it.each((['完整', '省略', '截断', '现读改变'] as const).flatMap(state => (['conflict', 'exception'] as const).map(type => [state, type] as const)))('%s的%s核对挂账和覆盖', async (state, type) => {
+describe('对规则条的发现按规则条挂账，不看宿主渲染', () => {
+  it.each((['完整', '省略', '截断', '现读改变'] as const).flatMap(state => (['conflict', 'exception'] as const).map(type => [state, type] as const)))('宿主渲染%s时，%s照样按规则条挂账、覆盖算完整', async (state, type) => {
     const files = instructionFixture('使用 npm')
     if (state === '省略') files.rendered.omitted = ['AGENTS.md']
     if (state === '截断') files.rendered.truncated = ['AGENTS.md']
@@ -1269,17 +1282,10 @@ describe('规则条发现的过渡挂账', () => {
     await deps.store.put(memory)
     const result = await scanSingle({}, deps)
     const entries = await deps.decisions.list()
-    if (state === '完整') {
-      expect(entries).toHaveLength(1)
-      expect(entries[0]!.kind ?? 'conflict').toBe(type)
-      expect(entries[0]!.fingerprint).toBe(conflictFingerprint([memory], files.texts))
-      expect(entries[0]).not.toHaveProperty('baselineTarget')
-      expect(entries[0]).not.toHaveProperty('memoryScope')
-      expect(result.notes).not.toContainEqual(expect.objectContaining({ code: 'baseline-truncated' }))
-    } else {
-      expect(entries).toHaveLength(0)
-      expect(result.notes).toContainEqual(expect.objectContaining({ code: 'baseline-truncated' }))
-      expect(renderScanResult(result)).not.toContain('没有问题')
-    }
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.kind).toBe(`rule-${type}`)
+    expect(entries[0]!.fingerprint).toBe(conflictFingerprint([memory], [files.files[0]!.rules[0]!.ruleId]))
+    expect(entries[0]).toMatchObject({ workspaces: ['global'], baselineTarget: { layer: 'global', file: 'AGENTS.md', ruleId: files.files[0]!.rules[0]!.ruleId } })
+    expect(result.notes).not.toContainEqual(expect.objectContaining({ code: 'baseline-truncated' }))
   })
 })
