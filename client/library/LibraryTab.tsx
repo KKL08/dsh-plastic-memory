@@ -11,7 +11,7 @@
  * 导航目标带 detail 时直接打开那一条的详情；详情开着时来了不带 detail 的导航目标（对话、侧栏这些入口），关掉详情、回到列表按它定位。
  * 有没保存的修改时点「详情」先原位问（同换行修改），免得面板连同写了一半的输入一起没了。
  * 项目和全局范围的搜索框右侧有「选择」：进多选后每行左侧出勾选框、行尾按钮收起，勾选的行用选中行底色；列表底部浮起操作条
- * （已选条数 · 全选当前结果 · 取消 · 整理所选…）。「整理所选…」把列表换成整理工作区（batch-edit.tsx）。「全部」范围不能多选。
+ * （已选条数 · 全选当前结果 · 取消 · 处理所选…）。「处理所选…」把列表换成整理工作区（batch-edit.tsx）。「全部」范围不能多选。
  * 工作区「应用全部」发 apply-edits；成功回到列表、退出多选，顶部结果条「已整理 N 条……」带「撤销全部」（发 undo，整批一起撤），
  * 改写过的行高亮一次、标「已改写」。结果条在离开记忆查看或开始下一次整理时收起。
  * 应用中途失败、已写的没能全部退回时同样回到列表，结果条换成「只应用了其中 k 条……」，副行写明哪几条没退回、为什么，
@@ -163,10 +163,10 @@ function TidiedBar({ result, barRef, undoUnavailable, onUndo }: {
   )
 }
 
-/** 多选的操作条：浮在列表底部，「已选 N 条 · 全选当前结果 · 取消 · 整理所选…」。2 条起、不超过上限才能整理。 */
+/** 多选的操作条：浮在列表底部，「已选 N 条 · 全选当前结果 · 取消 · 处理所选…」。2 条起、不超过上限才能整理。 */
 function SelectionBar({ count: n, barRef, onSelectAll, onCancel, onTidy }: {
   count: number
-  /** 从整理工作区回到列表时焦点回「整理所选…」。 */
+  /** 从整理工作区回到列表时焦点回「处理所选…」。 */
   barRef: RefObject<HTMLDivElement>
   onSelectAll: () => void
   onCancel: () => void
@@ -229,12 +229,14 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   /** 点「选择」时单条面板有没保存的输入：在「选择」原位问。 */
   const [askingSelect, setAskingSelect] = useState(false)
-  /** 整理工作区：点「整理所选…」那一刻的快照，之后视图刷新不改它。 */
+  /** 整理工作区：点「处理所选…」那一刻的快照，之后视图刷新不改它。 */
   const [batch, setBatch] = useState<readonly BatchItem[]>()
-  /** 从工作区回到列表：焦点回「整理所选…」。 */
+  /** 从工作区回到列表：焦点回「处理所选…」。 */
   const selectionBar = useRef<HTMLDivElement>(null)
   const isBackFromBatch = useRef(false)
   const [tidied, setTidied] = useState<TidyResult>()
+  /** 「交给模型看」还在等时点了「返回列表」：列表上方写一句卡仍可能生成。 */
+  const [isRaiseStopped, setRaiseStopped] = useState(false)
   /** 应用成功回到列表：焦点接到结果条上。 */
   const tidiedBar = useRef<HTMLDivElement>(null)
   const isTidiedNew = useRef(false)
@@ -398,10 +400,12 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
           items={batch}
           latest={isViewReady ? viewItems : undefined}
           session={session}
-          onBack={() => { isBackFromBatch.current = true; setBatch(undefined) }}
+          onBack={(wasWaiting) => { isBackFromBatch.current = true; setRaiseStopped(wasWaiting === true); setBatch(undefined) }}
           onApply={(application, picked, onBehind) => { applyTidy(picked, application, onBehind) }}
           applyUnavailable={actions.unavailable(TIDY)}
           applyFeedback={actions.feedback(TIDY)}
+          canRaiseConflict
+          onOpenDecision={(decisionId) => { nav.update({ view: 'todo', decisionId, memoryId: undefined }) }}
         />
       </div>
     )
@@ -922,6 +926,7 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
         : null}
       {tidied !== undefined ? actions.feedback(TIDY) : null}
       {notice !== undefined ? <p className="pm-notice" role="status" tabIndex={-1}>{notice.text}</p> : null}
+      {isRaiseStopped ? <p className="pm-notice" role="status">{t('library.conflict.stopped')}</p> : null}
       {/* 一条记忆都没有（又都读全了）时下面是首次空态，不写一行全是 0 的概况 */}
       {layer !== undefined && topicData !== undefined && allTopicRows !== undefined && (!topicData.isComplete || allTopicRows.some(g => g.rows.length + g.notListed > 0))
         ? <TopicOverview layer={layer} data={topicData} groups={allTopicRows} session={session} now={now} onOrganized={topics.reload} />
@@ -949,6 +954,7 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
             onTidy={() => {
               // 开始下一次整理：上一次的结果条和应用留下的提示收起
               setTidied(undefined)
+              setRaiseStopped(false)
               actions.dismiss(TIDY)
               setBatch(toBatchItems(picked))
             }}
@@ -999,5 +1005,6 @@ export const libraryTabCss = `
   padding: 8px 8px 8px 16px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px);
   background: var(--pm-bg-raised); box-shadow: var(--dsw-elevation-panel);
 }
-.pm-lib-selbar-count { flex: 1; min-width: 0; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+/* 计数至少留几个字的宽度：放不下时它单独占一行、按钮换到下一行，不被挤成一字一行 */
+.pm-lib-selbar-count { flex: 1 1 6em; min-width: 0; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 `

@@ -51,6 +51,10 @@ export const pendingZh = {
 
   'pending.conflict.preferred': '决定之前，agent 按 {side} 来做。',
   'pending.conflict.preferredExplicit': '决定之前，agent 按你明确说过的 {side} 来做。',
+  'pending.raised.marker': '由你手动选出的',
+  'pending.raised.ruledOut': '体检没再提：你之前把这一对定为不冲突。',
+  'pending.raised.expired': '体检没查出来：「{name}」已过有效期，体检不查它。',
+  'pending.raised.notFlagged': '体检没把这两条报成矛盾。',
   'pending.suggestion.action.merge': '融合成一条',
   'pending.suggestion.action.keepA': '保留 A',
   'pending.suggestion.action.keepB': '保留 B',
@@ -479,6 +483,10 @@ export const pendingEn: Record<keyof typeof pendingZh, string> = {
 
   'pending.conflict.preferred': 'Until you decide, the agent follows {side}.',
   'pending.conflict.preferredExplicit': 'Until you decide, the agent follows {side}, which you said explicitly.',
+  'pending.raised.marker': 'Picked by you',
+  'pending.raised.ruledOut': 'The checkup stopped raising this pair: you marked it as not conflicting before.',
+  'pending.raised.expired': 'Missed by the checkup: “{name}” has expired, so the checkup skips it.',
+  'pending.raised.notFlagged': 'The checkup did not flag these two as a conflict.',
   'pending.suggestion.action.merge': 'Merge into one',
   'pending.suggestion.action.keepA': 'Keep A',
   'pending.suggestion.action.keepB': 'Keep B',

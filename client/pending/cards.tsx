@@ -288,8 +288,12 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
   const preferred = item.preferredId === undefined ? undefined
     : item.left?.id === item.preferredId ? { side: 'A', memory: item.left }
       : item.right?.id === item.preferredId ? { side: 'B', memory: item.right } : undefined
-  const note = preferred === undefined ? undefined
+  const preferredNote = preferred === undefined ? undefined
     : t(preferred.memory.sourceMode === 'user-explicit' ? 'pending.conflict.preferredExplicit' : 'pending.conflict.preferred', { side: preferred.side })
+  // 用户手动指出的：原因排在标题下第一句，偏向哪条的说明挪到下一行（这种卡没有梦境那句）
+  const reason = item.isUserRaised === true ? missReasonText(item.missReason, t) : undefined
+  const note = reason ?? preferredNote
+  const detail = reason !== undefined ? preferredNote : item.dreamsNote === 'reviewed' ? t('pending.dreams.reviewed') : undefined
   return (
     <div className="pm-pending-item">
       <ConflictRuling
@@ -299,15 +303,25 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
         now={now}
         title={titleOf(item, t, session)}
         note={note}
-        detail={item.dreamsNote === 'reviewed' ? t('pending.dreams.reviewed') : undefined}
+        detail={detail}
         isMemberUnlocated={item.isMemberUnlocated === true}
         typeLabel={typeLabel}
         projectName={projectNameOf(session)}
-        headExtra={<><ScopeChips /><SourceCheckChip value={item.sourceCheck} /></>}
+        headExtra={<>{item.isUserRaised === true ? <span className="pm-pending-scope"><Chip variant="neutral">{t('pending.raised.marker')}</Chip></span> : null}<ScopeChips /><SourceCheckChip value={item.sourceCheck} /></>}
         footer={<HorizontalActions item={item} session={session} onDone={onDone} onRefused={onRefused} />}
       />
     </div>
   )
+}
+
+/** 手动指出的那一对，体检为什么没查出来（建卡时定下的分类）。 */
+function missReasonText(reason: Extract<PendingItem, { kind: 'conflict-horizontal' }>['missReason'], t: Translate): string | undefined {
+  switch (reason?.kind) {
+    case 'ruled-out': return t('pending.raised.ruledOut')
+    case 'expired': return t('pending.raised.expired', { name: reason.name })
+    case 'not-flagged': return t('pending.raised.notFlagged')
+    default: return undefined
+  }
 }
 
 /** 成员为空时按钮不可用的原因：视图标出这次没读到的，让先体检；其余是找不到了。 */

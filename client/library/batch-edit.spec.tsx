@@ -8,10 +8,10 @@ import { memory, renderInShell } from '../test-utils.tsx'
 import { applicationOf, BatchEdit, batchEditCss, BatchSteps, toBatchItems, toggleWithDependents, type BatchItem, type PlanChoice } from './batch-edit.tsx'
 
 describe('整理工作区', () => {
-  it('故事 18：步骤条「写要求 / 看计划 / 对照应用」，当前步标 aria-current、加粗，已完成的步前加「✓」', () => {
+  it('故事 18：步骤条「选处理方式 / 看计划 / 对照应用」，当前步标 aria-current、加粗，已完成的步前加「✓」', () => {
     renderInShell(<BatchSteps current="apply" />)
     const items = within(screen.getByRole('list', { name: '步骤' })).getAllByRole('listitem')
-    expect(items.map(li => li.textContent)).toEqual(['✓写要求', '✓看计划', '对照应用'])
+    expect(items.map(li => li.textContent)).toEqual(['✓选处理方式', '✓看计划', '对照应用'])
     expect(items.map(li => li.getAttribute('aria-current'))).toEqual([null, null, 'step'])
     expect(items[2]).toHaveClass('pm-batch-step--current')
     expect(items.map(li => li.classList.contains('pm-batch-step--done'))).toEqual([true, true, false])
@@ -61,7 +61,7 @@ describe('整理所选：写要求与看计划', () => {
     renderInShell(<BatchEdit items={items} session={session} onBack={onBack} onApply={onApply} />, gateway)
     return { gateway, onBack, onApply, commands: () => gateway.executed.map(e => e.command) }
   }
-  const ask = () => screen.getByRole('textbox', { name: '想怎么整理这几条？' })
+  const ask = () => screen.getByRole('textbox', { name: '想怎么处理这几条？' })
   const write = (text: string) => { fireEvent.change(ask(), { target: { value: text } }) }
   const generateButton = () => screen.getByRole('button', { name: '生成整理计划' })
   const generate = async () => { await act(async () => { fireEvent.click(generateButton()) }) }
@@ -79,13 +79,13 @@ describe('整理所选：写要求与看计划', () => {
   const foot = () => screen.getByText(/计划不写入任何东西$/)
   const confirmButton = () => screen.getByRole('button', { name: /^(按计划出稿|下一步)$/ })
 
-  it('故事 19：已选清单每条是类型标签 + 单行原文 + 「✕」（读屏名「不整理「名称」」），底部一行「N 条」', () => {
+  it('故事 19：已选清单每条是类型标签 + 单行原文 + 「✕」（读屏名「不处理「名称」」），底部一行「N 条」', () => {
     setup()
     const rows = picked().getAllByRole('listitem')
     expect(rows.map(li => li.querySelector('.pm-batch-picked-text')?.textContent)).toEqual([p1.content, c2.content, e3.content, b4.content])
     expect(within(rows[0]!).getByText('事实与经验')).toHaveClass('pm-chip--neutral')
-    const remove = within(rows[1]!).getByRole('button', { name: '不整理「提交前检查」' })
-    expect(remove).toHaveAttribute('title', '不整理这条')
+    const remove = within(rows[1]!).getByRole('button', { name: '不处理「提交前检查」' })
+    expect(remove).toHaveAttribute('title', '不处理这条')
     // 叉是自画的线性图标，不用文字字符
     expect(remove).toHaveTextContent(/^$/)
     expect(remove.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
@@ -95,12 +95,12 @@ describe('整理所选：写要求与看计划', () => {
   it('故事 19：「✕」把这条移出清单，标题、条数跟着变；少于 2 条时「生成整理计划」置灰；发出的命令只带留下的', async () => {
     const { commands } = setup()
     write(REQUEST)
-    fireEvent.click(picked().getByRole('button', { name: '不整理「编辑器设置」' }))
-    expect(screen.getByRole('heading', { name: '整理所选的 3 条' })).toBeInTheDocument()
+    fireEvent.click(picked().getByRole('button', { name: '不处理「编辑器设置」' }))
+    expect(screen.getByRole('heading', { name: '处理所选的 3 条' })).toBeInTheDocument()
     expect(picked().getByText('3 条')).toBeInTheDocument()
     expect(picked().getAllByRole('listitem')).toHaveLength(3)
     // 焦点落到下一条的「✕」，不掉到页面上
-    expect(picked().getByRole('button', { name: '不整理「格式化改用 biome」' })).toHaveFocus()
+    expect(picked().getByRole('button', { name: '不处理「格式化改用 biome」' })).toHaveFocus()
     await generate()
     expect(commands()).toEqual([{ cmd: 'plan-edits', memories: [ITEMS[0]!.ref, ITEMS[1]!.ref, ITEMS[3]!.ref], request: REQUEST }])
   })
@@ -109,9 +109,9 @@ describe('整理所选：写要求与看计划', () => {
     setup({ items: ITEMS.slice(0, 2) })
     write(REQUEST)
     expect(generateButton()).not.toHaveAttribute('aria-disabled')
-    fireEvent.click(picked().getByRole('button', { name: '不整理「格式化用 prettier」' }))
+    fireEvent.click(picked().getByRole('button', { name: '不处理「格式化用 prettier」' }))
     expect(generateButton()).toHaveAttribute('aria-disabled', 'true')
-    expect(generateButton()).toHaveAttribute('title', '至少选 2 条才能整理')
+    expect(generateButton()).toHaveAttribute('title', '至少选 2 条才能处理')
   })
 
   it('故事 19：四个多条快捷意图，点了把模板填进要求框、按钮按下、选中第一个「___」', () => {
@@ -130,7 +130,7 @@ describe('整理所选：写要求与看计划', () => {
   it('故事 20：说明文字；要求只有空白时「生成整理计划」置灰并提示，有内容（留着「___」也算）就能发；「取消」回多选', async () => {
     const { onBack, commands } = setup()
     expect(screen.getByText('模型先给出整理计划，待你确认后逐条优化记忆。整理过程中会产生 token 消耗。')).toBeInTheDocument()
-    expect(current()).toBe('写要求')
+    expect(current()).toBe('选处理方式')
     write('  \n')
     expect(generateButton()).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByText('先写要求，或从常用写法开个头')).toBeInTheDocument()
@@ -148,7 +148,7 @@ describe('整理所选：写要求与看计划', () => {
     let resolve!: (r: MemoryCommandResult) => void
     setup({ respond: () => new Promise((r) => { resolve = r }) })
     write(REQUEST)
-    fireEvent.click(picked().getByRole('button', { name: '不整理「编辑器设置」' }))
+    fireEvent.click(picked().getByRole('button', { name: '不处理「编辑器设置」' }))
     await generate()
     expect(screen.getByRole('status')).toHaveTextContent('正在生成整理计划……')
     expect(current()).toBe('看计划')
@@ -156,7 +156,7 @@ describe('整理所选：写要求与看计划', () => {
     fireEvent.click(screen.getByRole('button', { name: '停止' }))
     expect(ask()).toHaveValue(REQUEST)
     expect(picked().getAllByRole('listitem')).toHaveLength(3)
-    expect(current()).toBe('写要求')
+    expect(current()).toBe('选处理方式')
     await act(async () => { resolve(planned()) })
     expect(screen.queryByRole('list', { name: '整理计划' })).toBeNull()
     expect(ask()).toHaveValue(REQUEST)
@@ -241,7 +241,7 @@ describe('整理所选：写要求与看计划', () => {
   it('故事 23：「改要求」回到写要求，要求保留', async () => {
     await toPlan()
     fireEvent.click(screen.getByRole('button', { name: '改要求' }))
-    expect(current()).toBe('写要求')
+    expect(current()).toBe('选处理方式')
     expect(ask()).toHaveValue(REQUEST)
     expect(picked().getAllByRole('listitem')).toHaveLength(4)
   })
@@ -263,7 +263,7 @@ describe('整理所选：写要求与看计划', () => {
     await generate()
     expect(commands()).toEqual([])
     expect(screen.getByRole('alert')).toHaveTextContent('要求里有高危密钥，没有发送。去掉密钥再生成。')
-    expect(current()).toBe('写要求')
+    expect(current()).toBe('选处理方式')
   })
 
   it.each([
@@ -274,7 +274,7 @@ describe('整理所选：写要求与看计划', () => {
     setup({ respond: () => ({ ok: false, cmd: 'plan-edits', code, detail: 'rate limited' }) })
     write(REQUEST)
     await generate()
-    expect(current()).toBe('写要求')
+    expect(current()).toBe('选处理方式')
     expect(ask()).toHaveValue(REQUEST)
     expect(screen.getByRole('alert')).toHaveTextContent(text)
   })
@@ -514,7 +514,7 @@ describe('整理所选：写要求与看计划', () => {
       fireEvent.click(within(item()).getByRole('button', { name: '再改改' }))
       fireEvent.change(within(item()).getByRole('textbox'), { target: { value: '再短一点' } })
       await act(async () => { fireEvent.click(within(item()).getByRole('button', { name: '生成修改' })) })
-      expect(current()).toBe('写要求')
+      expect(current()).toBe('选处理方式')
       expect(ask()).toHaveValue(REQUEST)
       expect(screen.getByText('有 1 条刚被改过，已换成最新内容。计划需要重新生成。')).toBeInTheDocument()
       expect(picked().getByRole('status')).toHaveTextContent('正在换成最新内容……')

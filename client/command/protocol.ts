@@ -3,7 +3,7 @@
  * - 涉及其他项目时服务端先拒（cross-workspace，什么都没动）：确认后带 allowCrossWorkspace 重发；
  * - forget 的目标含密钥（has-secret，什么都没动）：确认后改发 hard-delete，沿用这条命令指明的那一份；
  * - 直接改、直接合并、整理所选、按要求应用的新内容像密钥（secret-suspected，什么都没动）：确认不是密钥后带 allowSecret 重发；
- * - 条目正被别处认领（claimed），或待决项已不在（契约 OPEN_ITEM_COMMANDS 的 not-found）：别处已处理；
+ * - 条目正被别处认领（claimed），或待决项已不在（契约 OPEN_ITEM_COMMANDS 的 not-found）：别处已处理；「这两条互相矛盾」的 claimed 例外，说没建卡；
  * - 服务端原话只有中文的几种（stale、not-found、secret-critical、target-taken、缺基线、拿不到模型、模型输出不合格式、改指令文件那一句的几种）换本地文案，其余显示原话；
  *   stale、not-found 分单条、整理所选两种口径，失败结果里的 memoryIds、undoBlock 照传；
  * - 什么都没执行的几种（会话在别的窗口打开着、会话正忙、通道探活没走完，见网关的 notRun）换本地文案，不显示错误码和原话。
@@ -60,12 +60,25 @@ export const NOT_RUN_KEYS = {
   'probe-incomplete': 'command.notRun.probeIncomplete',
 } as const satisfies Record<NotRunReason, LocaleKey>
 
+/** 「这两条互相矛盾」自己的几种失败文案：都说清这次没有生成卡片；其余失败同别的命令。 */
+const RAISE_FAILURE_KEYS = {
+  'invalid-args': 'library.conflict.invalidArgs',
+  // 说明里有高危密钥：服务端拦下的和发送前拦下的说同一句
+  'secret-critical': 'pending.model.secretCritical',
+  'stale': 'library.conflict.stale',
+  'not-found': 'library.conflict.notFound',
+  'ledger-incomplete': 'library.conflict.ledgerIncomplete',
+  'ledger-ambiguous': 'library.conflict.ledgerAmbiguous',
+  'claimed': 'library.conflict.claimed',
+} as const satisfies Partial<Record<GuiErrorCode, LocaleKey>>
+
 const local = (code: GuiErrorCode | undefined, detail: LocaleKey): Failure => ({ kind: 'failed', ...(code === undefined ? {} : { code }), detail, isLocalized: true })
 
 /** 整理所选的三条命令：stale、not-found 都说「计划要重新生成」。 */
 const isTidyCommand = (command: MemoryCommand) => command.cmd === 'plan-edits' || command.cmd === 'draft-plan' || command.cmd === 'apply-edits'
 
 function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | undefined {
+  if (command.cmd === 'raise-conflict' && code in RAISE_FAILURE_KEYS) return RAISE_FAILURE_KEYS[code as keyof typeof RAISE_FAILURE_KEYS]
   if ((code === 'stale' || code === 'not-found') && isTidyCommand(command)) return 'library.batch.stale'
   switch (code) {
     case 'stale':
@@ -115,7 +128,8 @@ export function interpret(command: MemoryCommand, result: ExecutionResult): Outc
     return { kind: 'confirm-suspected', resend: { ...command, allowSecret: true } }
   }
   // 改指令文件那一句的应用认领不到：凭据已用掉，卡上自己关掉确认块、写这次没有修改，可以重新准备
-  if ((code === 'claimed' && !RULE_EDIT_COMMANDS.has(command.cmd)) || (code === 'not-found' && OPEN_ITEM_COMMANDS.has(command.cmd))) return { kind: 'handled-elsewhere' }
+  // 「这两条互相矛盾」认领不到：没有建卡，说明原因、可以再试
+  if ((code === 'claimed' && !RULE_EDIT_COMMANDS.has(command.cmd) && command.cmd !== 'raise-conflict') || (code === 'not-found' && OPEN_ITEM_COMMANDS.has(command.cmd))) return { kind: 'handled-elsewhere' }
   const key = localKeyOf(command, code)
   const ids = {
     ...(result.memoryIds !== undefined ? { memoryIds: result.memoryIds } : {}),
@@ -134,7 +148,7 @@ const editTexts = (ops: ReadonlyArray<{ kind: string } & Partial<{ content: stri
 
 /**
  * 发出之前就拦下的（与服务端同口径）：直接改、直接合并的新内容四个面，整理所选、按要求应用每个改写项的四个面；让模型改的要求、此前的要求、计划的文字、上一稿四个面；
- * 整理计划的要求；按计划出稿的要求和每项的理由、提问、回答；补充要求的要求、此前的要求、上一份方案的说明和稿。
+ * 整理计划的要求、「这两条互相矛盾」的补充说明；按计划出稿的要求和每项的理由、提问、回答；补充要求的要求、此前的要求、上一份方案的说明和稿。
  * 命令文本会进借用会话的日志，含高危密钥的不能发出去；疑似的照常发，改写由服务端回 secret-suspected 再确认。
  */
 export function refuseBeforeSend(command: MemoryCommand): Failure | undefined {
@@ -161,6 +175,7 @@ export function refuseBeforeSend(command: MemoryCommand): Failure | undefined {
     return hasCritical(texts) ? local('secret-critical', 'pending.model.secretCritical') : undefined
   }
   if (command.cmd === 'plan-edits') return hasCritical([command.request]) ? local('secret-critical', 'pending.model.secretCritical') : undefined
+  if (command.cmd === 'raise-conflict') return hasCritical([command.note ?? '']) ? local('secret-critical', 'pending.model.secretCritical') : undefined
   if (command.cmd === 'draft-plan') {
     const texts = [command.request, ...command.ops.flatMap(op => [op.reason, op.question?.text ?? '', op.question?.placeholder ?? '', op.answer ?? ''])]
     return hasCritical(texts) ? local('secret-critical', 'pending.model.secretCritical') : undefined
