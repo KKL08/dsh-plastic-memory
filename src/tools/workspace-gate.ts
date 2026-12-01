@@ -62,23 +62,33 @@ export async function locateCopy(store: Pick<MemoryStore, 'get'>, id: string, ta
 }
 
 /**
- * 按副本现读一份成员，给出在不在的证据（见 CopyEvidence），据此删除的地方用这一个：每次把这个作用域连同归档整读一遍，读全了才下结论。
- * 读全 = 没有任何目录说明、没有读不出的文件、顶层和归档里列出的每个记忆文件都读成了记录（指向不存在目标的链接这类列出了却读不成的算没读全，真实目录不算），
- * 项目还要在目录清单里找得到（缺标记的目录读取时直接略过、不留说明）。读全时：有这一份就是 found（同 id 几份时取法同按 id 定位），
- * 含归档都没有这个 id 就是 absent；有这个 id 却没有记在这个作用域的那一份，算 unknown。读不全、读取出错都是 unknown，
- * 归档里找得到旧副本也不例外：读不出的那个文件可能就是它在用的那一份。
+ * 按副本现读一份成员，给出在不在的证据（见 CopyEvidence），据此删除的地方用这一个：每次把这个作用域连同归档整读一遍，读全了才下结论（见 readScopeEvidence）。
  */
 export async function readCopyEvidenceForDeletion(store: Pick<MemoryStore, 'readRaw' | 'listWorkspaceDirs'>, scope: Scope, id: string): Promise<CopyEvidence> {
+  return (await readScopeEvidence(store, scope))(id)
+}
+
+/**
+ * 把一个作用域连同归档整读一次，返回按 id 给严格证据的函数（逐 id 的口径同 readCopyEvidenceForDeletion，只是整个作用域只读一次）。
+ * 读全 = 没有任何目录说明、没有读不出的文件、顶层和归档里列出的每个记忆文件都读成了记录（指向不存在目标的链接这类列出了却读不成的算没读全，真实目录不算），
+ * 项目还要在目录清单里找得到（缺标记的目录读取时直接略过、不留说明）。读全时：有这一份就是 found（同 id 几份时取法同按 id 定位），
+ * 含归档都没有这个 id 就是 absent；有这个 id 却没有记在这个作用域的那一份，算 unknown。读不全、读取出错时每个 id 都是 unknown，
+ * 归档里找得到旧副本也不例外：读不出的那个文件可能就是它在用的那一份。
+ */
+export async function readScopeEvidence(store: Pick<MemoryStore, 'readRaw' | 'listWorkspaceDirs'>, scope: Scope): Promise<(id: string) => CopyEvidence> {
+  const unknown = (): CopyEvidence => ({ kind: 'unknown' })
   try {
     const raw = await store.readRaw(scope, { includeArchive: true })
     const isListed = scope.kind === 'global' || (await store.listWorkspaceDirs()).entries.some(e => e.workspacePath === scope.workspacePath)
-    if (!isListed || raw.directoryNotes.length > 0 || raw.quarantined.length > 0 || raw.listedUnread !== undefined) return { kind: 'unknown' }
-    const copies = raw.records.filter(l => l.record.id === id)
-    if (copies.length === 0) return { kind: 'absent' }
-    const copy = pickLiveFirst(copies.filter(l => isCopyOf(l.record, scope)))
-    return copy === undefined ? { kind: 'unknown' } : { kind: 'found', record: copy.record }
+    if (!isListed || raw.directoryNotes.length > 0 || raw.quarantined.length > 0 || raw.listedUnread !== undefined) return unknown
+    return (id) => {
+      const copies = raw.records.filter(l => l.record.id === id)
+      if (copies.length === 0) return { kind: 'absent' }
+      const copy = pickLiveFirst(copies.filter(l => isCopyOf(l.record, scope)))
+      return copy === undefined ? { kind: 'unknown' } : { kind: 'found', record: copy.record }
+    }
   } catch {
-    return { kind: 'unknown' }
+    return unknown
   }
 }
 

@@ -12,7 +12,8 @@ import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
-import { CheckupCache } from '../src/storage/checkup-cache.ts'
+import { CheckupCache, readExceptionRows } from '../src/storage/checkup-cache.ts'
+import { memberScanFingerprints } from '../src/governance/checkup-plan.ts'
 import { CHECKUP_CACHE_FILE } from '../src/storage/paths.ts'
 import { AutoCheckupSettingStore } from '../src/governance/auto-checkups.ts'
 import { hostSemanticLlm, type HostModelRoute } from '../src/governance/host-llm.ts'
@@ -1457,6 +1458,27 @@ it('自动体检被梦境接管取消后，已写的批缓存和已挂的账保�
     expect(row?.completed).toBeUndefined()
     expect(row?.lastResult).toBeUndefined()
     expect(await e.cache.list()).toEqual([])
+  } finally {
+    checkupCache.close()
+  }
+})
+
+it('自动体检查一个项目时同步它的例外表', async () => {
+  const checkupCache = new CheckupCache({ path: join(root, CHECKUP_CACHE_FILE), log: { info() {}, warn() {}, error() {} } })
+  try {
+    const e = env({ checkupCache })
+    const g = record({ id: 'mem_g', content: '注释用中文' })
+    const p = record({ id: 'mem_p', scope: 'workspace', workspacePath: OTHER_A, content: '项目 a 的记忆：注释用英文' })
+    await e.store.create(g)
+    await e.store.create(p)
+    await e.sidecar.pending.put('pd_exception', {
+      id: 'pd_exception', memoryIds: [g.id, p.id], workspaces: ['global', OTHER_A], summary: '注释语言', firstSeenAt: NOW, fingerprint: 'f',
+      memberScanFingerprints: memberScanFingerprints([g, p]), settled: { verdict: 'exception', at: NOW },
+    })
+    await e.set(ws(OTHER_A), 1)
+    await e.scheduler.recheck()
+    expect((await e.checkups.list()).some(r => r.id === OTHER_A)).toBe(true)
+    expect(readExceptionRows(join(root, CHECKUP_CACHE_FILE), OTHER_A)).toHaveLength(1)
   } finally {
     checkupCache.close()
   }

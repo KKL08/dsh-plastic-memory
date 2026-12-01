@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { MemoryLogger, MemoryStore } from './store.ts'
 import type { MemoryRecord } from './record-schema.ts'
-import { maskDiagnostic } from './secrets.ts'
+import { logLine, maskDiagnostic } from './secrets.ts'
 import { resolveLiveFirst, type DirectoryNote } from './storage/table.ts'
 import { memoryRelativePath } from './storage/paths.ts'
 import type { TypeRegistry } from './type-registry.ts'
@@ -129,6 +129,11 @@ export interface SnapshotCacheDeps {
    * 缺省（纯测试场景）时不记起点，changeNotice 恒为 undefined。
    */
   recentChanges?: RecentChangeLog
+  /**
+   * 项目 workspacePath 里另有规定的全局记忆：全局记忆 id → 标注。接线层读例外表、按这次预读的记录 records 和 now 核对；
+   * 冻结和超限重算都在组装之前调，只在项目解析出来、目录都读得出时调。缺省（纯测试场景）没有标注。
+   */
+  exceptionNotesOf?: (workspacePath: string, records: readonly MemoryRecord[], now: number) => ReadonlyMap<string, string>
 }
 
 /** 冻结快照的来历（会话视图的 origin、compactedAt）。 */
@@ -258,7 +263,8 @@ export class SnapshotCache {
     const preread = await prereadSnapshot(deps.store, workspacePath)
     this.reportUnreadable(workspacePath, preread.unreadableNotes)
     this.reportIndexErrors(preread.indexErrors)
-    const { text, coreIds, indexArea: _indexArea, ...usage } = assembleSnapshot({ ...deps, ...preread, workspacePath, now, ownSessionId: deps.host?.ownSessionIdOf(session) })
+    const exceptionNotes = isResolved && !preread.unreadable ? this.exceptionNotesFor(workspacePath, preread.records, now) : undefined
+    const { text, coreIds, indexArea: _indexArea, ...usage } = assembleSnapshot({ ...deps, ...preread, workspacePath, now, ownSessionId: deps.host?.ownSessionIdOf(session), exceptionNotes })
     // 有目录读不出时这份不完整：冻结了会一直挂在会话里，计召回、超限同步也会按缺了的用量算
     if (!isResolved || preread.unreadable) return text
     // 构建期间被标过期（压缩、配置热更新）：这份作废，按新代次重建，冻结后再交出去，模型看到的就是冻结的那份。
@@ -429,9 +435,21 @@ export class SnapshotCache {
       this.reportIndexErrors(preread.indexErrors)
       // 读不出时用量不准：不动这个范围的提醒，等目录恢复后的下一次冻结或重算
       if (preread.unreadable) continue
-      const { text: _text, coreIds: _coreIds, indexArea: _indexArea, ...usage } = assembleSnapshot({ ...deps, ...preread, workspacePath, now })
+      const exceptionNotes = this.exceptionNotesFor(workspacePath, preread.records, now)
+      const { text: _text, coreIds: _coreIds, indexArea: _indexArea, ...usage } = assembleSnapshot({ ...deps, ...preread, workspacePath, now, exceptionNotes })
       const level = overflowLevel(mode, usage.usedTokens, deps.budget)
       await deps.overflowLedger.syncOverflow(scope, level, now, level ? overflowSummary(level, usage, deps.budget) : '')
+    }
+  }
+
+  /** 本项目另有规定的标注（见 SnapshotCacheDeps.exceptionNotesOf）。没有项目时没有；读表、核对出错按没有标注处理，记日志。 */
+  private exceptionNotesFor(workspacePath: string | undefined, records: readonly MemoryRecord[], now: number): ReadonlyMap<string, string> | undefined {
+    if (workspacePath === undefined || this.deps.exceptionNotesOf === undefined) return undefined
+    try {
+      return this.deps.exceptionNotesOf(workspacePath, records, now)
+    } catch (err) {
+      this.log.warn('[plastic-memory] 读例外表失败，这次注入不带「本项目另有规定」的标注:', logLine(err instanceof Error ? err.message : String(err)))
+      return undefined
     }
   }
 

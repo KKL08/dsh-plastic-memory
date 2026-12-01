@@ -19,7 +19,8 @@ import { NoReviewList } from './storage/no-review.ts'
 import { dialogueTokenizer } from './search/dialogue-tokenizer.ts'
 import { OpJournal } from './storage/op-journal.ts'
 import { DerivedIndex } from './storage/derived-index.ts'
-import { CheckupCache } from './storage/checkup-cache.ts'
+import { CheckupCache, readExceptionRows } from './storage/checkup-cache.ts'
+import { exceptionNotes } from './governance/rule-exceptions.ts'
 import { SCAN_TOKEN_CAP_DEFAULT } from './governance/checkup-plan.ts'
 import { stalenessNote } from './record-freshness.ts'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -347,7 +348,8 @@ export async function apply(ctx: Context, config: Config) {
   const derivedIndex = new DerivedIndex({ path: join(localStateDir(memoryRoot), DERIVED_INDEX_FILE), log: ctx.logger })
   ctx.effect(() => () => { derivedIndex.close() }, 'plastic-memory: derived index')
   // 体检结果库也在记忆根之外、每台机器一份：存内容检查按批的结论，丢了只多花 token。token 上限每次体检现读配置
-  const checkupCache = new CheckupCache({ path: join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE), log: ctx.logger })
+  const checkupCachePath = join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE)
+  const checkupCache = new CheckupCache({ path: checkupCachePath, log: ctx.logger })
   ctx.effect(() => () => { checkupCache.close() }, 'plastic-memory: checkup cache')
   // 保留期（最近删除、改前快照、账本里留作撤销的条目共用）：每次用时现读 retention.days，坏值按缺省天数并记一次 warn
   const retentionMs = retentionMsReader(() => config.retention.days.get(), message => ctx.logger.warn(message))
@@ -476,6 +478,8 @@ export async function apply(ctx: Context, config: Config) {
     get memoryQuotes() { return config.search.memoryQuotes.get() },
     get searchSource() { return config.search.source.get() },
     get historyRetention() { return historyRetention() },
+    // 冻结读例外表走只读连接（不等锁、不动体检用的那条连接），读到的行按这次预读的记录核对
+    exceptionNotesOf: (workspacePath, records, now) => exceptionNotes(workspacePath, readExceptionRows(checkupCachePath, workspacePath), records, now),
     onFrozen: (session, { overflowChanged, ...info }) => {
       const sessionId = (session as SessionLike).header?.id
       if (views === undefined || sessionId === undefined) return
@@ -568,7 +572,7 @@ export async function apply(ctx: Context, config: Config) {
     if (!config.governance.enabled.get()) return
     governanceTools = [
       registerWrite(createConfirmTool({
-        store, decisions, snapshots, relatedRecheck, log: ctx.logger, host, instructions,
+        store, decisions, snapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
         tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       })),
       // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。

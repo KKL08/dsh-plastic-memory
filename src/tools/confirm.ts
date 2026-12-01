@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
-import { baselineFor, ruleBasisFor, type ReadInstructions } from '../governance/instructions.ts'
+import { baselineFor, isFileGone, ruleBasisFor, type ReadInstructions } from '../governance/instructions.ts'
+import { exceptionRowOf, exceptionSourceOf, exceptionSourceState, ruleState, type EvidenceState } from '../governance/rule-exceptions.ts'
+import type { CheckupCache } from '../storage/checkup-cache.ts'
 import { FINDING_LEDGER_KINDS, resolveVerdictsOf, kindOf, verdictLoser, type PendingDecision, type ResolveVerdict, type SettledProposal, type SuggestionBasis } from '../governance/schema.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { ALREADY_REVIEWED_REASON, NOT_DELEGATED_REASON, isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
@@ -20,7 +22,7 @@ import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, ty
 import { scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { executeForget } from './forget.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
-import { hasCriticalSecret, maskSecretSurface } from '../secrets.ts'
+import { hasCriticalSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
 import { versionPlan } from '../governance/changeset-plans.ts'
 import { applyChangeset } from './changeset.ts'
@@ -41,6 +43,8 @@ export interface ConfirmToolDeps {
   tokenizer?: QueryTokenizerOptions
   /** 沿关联发复查信号的钩子，随 deps 交给变更集执行器（并成版本、采纳梦境方案）；不给就不发。 */
   relatedRecheck?: RelatedRecheckHook
+  /** 例外表（体检结果库）：用户把冲突裁成例外之后写一行。不给就不写，等下一次体检同步。 */
+  exceptions?: Pick<CheckupCache, 'putException'>
 }
 
 /**
@@ -701,6 +705,7 @@ async function resolveEntry(
     const scanned = loserId === undefined && live.every(r => r !== undefined) ? { memberScanFingerprints: memberScanFingerprints(live as MemoryRecord[]) } : {}
     if (await deps.decisions.settle(entry.id, args.verdict, now, { ...(fingerprint !== undefined ? { fingerprint } : {}), ...scanned, ...proposal })) {
       if (loserId === undefined) actions.push('以后体检不再报这一对，除非其中一条（或基线）被改写')
+      if (args.verdict === 'exception') await putExceptionRow(entry.id, members, deps, now)
     } else isUnrecorded = true
   }
 
@@ -708,6 +713,44 @@ async function resolveEntry(
     kind: 'resolved', decisionId: entry.id, verdict: args.verdict, actions, alsoCleared, otherWorkspaces,
     ...(isUnrecorded ? { isUnrecorded: true as const } : {}), ...(isHardDeleted ? { isHardDeleted: true as const } : {}),
     message: `冲突已裁决（${args.verdict}）：${actions.join('；')}${crossWorkspaceNote([], otherWorkspaces)}`,
+  }
+}
+
+/**
+ * 裁成例外、结清成功之后写例外表的一行，仍在这次裁决的认领和写入段里：写锁不是跨进程互斥时不写；读回落盘后的条目推出来源，
+ * 全局记忆、项目记忆按这次裁决定位到的成员判，规则一方现读目标层判（见 rule-exceptions.ts），三方都有效才写。
+ * 读回不到、写不进、出错都只记日志，裁决照常返回：账本已经结清，下一次覆盖这个项目的体检同步会补上。
+ */
+async function putExceptionRow(id: string, members: ReadonlyMap<string, MemoryRecord>, deps: ConfirmToolDeps, now: number): Promise<void> {
+  if (deps.exceptions === undefined || !deps.store.isExclusive()) return
+  const log = deps.log ?? console
+  try {
+    const settled = await deps.decisions.getIncludingSettled(id)
+    if (settled === undefined) {
+      log.warn(`[plastic-memory] 裁成例外之后读不回条目 ${logLine(id)}，例外表这次不写，下次体检同步再补`)
+      return
+    }
+    const source = exceptionSourceOf(settled)
+    if (source === undefined) return
+    const c = source.counterpart
+    let rule: EvidenceState = 'unknown'
+    if (c.kind === 'rule') {
+      const files = await deps.instructions({ kind: 'workspace', workspacePath: c.target.layer })
+      rule = ruleState(files, c.target, await isFileGone(files, c.target))
+    }
+    const state = exceptionSourceState(source, {
+      now,
+      copy: (ref) => {
+        const record = members.get(ref.memoryId)
+        return record === undefined ? { kind: 'unknown' } : { kind: 'found', record }
+      },
+      rule: () => rule,
+    })
+    if (state !== 'valid') return
+    const row = exceptionRowOf(source)
+    if (!deps.exceptions.putException(row)) log.warn(`[plastic-memory] 例外表这次没有写进条目 ${logLine(id)} 的一行，下次体检同步再补`)
+  } catch (err) {
+    log.warn(`[plastic-memory] 裁成例外之后写例外表失败（条目 ${logLine(id)}），下次体检同步再补：${logLine(err instanceof Error ? err.message : String(err))}`)
   }
 }
 

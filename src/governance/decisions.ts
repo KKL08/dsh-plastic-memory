@@ -251,6 +251,11 @@ export function sameMembers(a: KindKeyed, b: KindKeyed): boolean {
   return key !== undefined && key === memberKey(b)
 }
 
+/** sameMembers 比的那个键：两个条目 sameMembers 当且仅当两边都有键且相等。按关系分组时当 Map 的键用。 */
+export function relationKey(entry: KindKeyed): string | undefined {
+  return memberKey(entry)
+}
+
 /** 一份副本的引用：作用域的账本标签加 id（和 copyKey、变更集回执同形）。 */
 export type CopyRef = { scopeKey: string; memoryId: string }
 
@@ -527,6 +532,20 @@ export class PendingDecisionsStore {
     // 表不带完整性读取的（只有测试里包一层的表）按读全了算
     const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: true })))
     return { entries: entries.map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at), isComplete }
+  }
+
+  /**
+   * 全部条目（未决和已结清），带账本读没读全。表没有完整性读取能力时照样列出，但 isComplete 固定为假：
+   * 例外表据它整体重算，拿不到「读全了」的证据就不能把没列出的当成没有。
+   */
+  async listAllChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
+    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: false })))
+    return { entries: entries.map(([, e]) => e), isComplete }
+  }
+
+  /** 按 id 读一条条目，已结清的也给（get 隐藏已结清的）。不重算指纹。 */
+  getIncludingSettled(id: string): Promise<PendingDecision | undefined> {
+    return this.table.get(id)
   }
 
   /**

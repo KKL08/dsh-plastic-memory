@@ -158,6 +158,8 @@ export function assembleSnapshot(deps: {
   ownSessionId?: string
   /** 本次可见目录中有目录读取失败。 */
   unreadable?: boolean
+  /** 全局记忆 id → 本项目另有规定的标注（见 governance/rule-exceptions.ts）；只加在全局那份上，拼在无人值守标注之后。缺省没有。 */
+  exceptionNotes?: ReadonlyMap<string, string>
 }): { text: string; coreIds: string[]; indexArea: { tokens: number; limit: number } } & SnapshotUsage {
   const { registry, now } = deps
   // 待确认记录（子 agent 写入、还没升档）不归这次注入：在这里滤掉，不进预算、不进省略数，冷启动也按滤后的判
@@ -168,6 +170,8 @@ export function assembleSnapshot(deps: {
     const fixed = estimateTokens(text) + estimateTokens(SNAPSHOT_MESSAGE_PREFIX)
     return { text, coreIds: [], indexArea: { tokens: 0, limit: 0 }, tokens: { workspace: 0, global: 0, fixed }, usedTokens: 0, injectedIds: [], titleOnlyIds: [], omittedCount: 0 }
   }
+  /** 本项目另有规定的标注：只给全局记忆。 */
+  const exceptionNote = (r: MemoryRecord): string => (r.scope === 'global' ? deps.exceptionNotes?.get(r.id) ?? '' : '')
   // 注入档位：单条设过、认得的优先，否则跟类型。必读全文、不列入、只列名称都按它判
   const tierOf = (r: MemoryRecord): RecallTier => effectiveRecall(r, type => registry.get(type).recall)
   // 这次注入可用的成员：已生效且没过期。条数、成员行、久未确认的计数都只看它们
@@ -210,7 +214,7 @@ export function assembleSnapshot(deps: {
   for (const r of coreRecords) {
     const m = shown(r)
     // 归属前缀：模型不信来路不明的裸句，标出这是长期记忆及其类型，减少"全文在手仍重搜"
-    const line = `- [${m.id}]【记忆·${registry.get(m.type).label}】${m.content}${sourceNote(m)}${unattendedNote(m)}${stalenessNote(m, registry.get(m.type).decayDays, now)}`
+    const line = `- [${m.id}]【记忆·${registry.get(m.type).label}】${m.content}${sourceNote(m)}${unattendedNote(m)}${exceptionNote(r)}${stalenessNote(m, registry.get(m.type).decayDays, now)}`
     const cost = estimateTokens(line)
     if (used + cost > coreBudget) break
     parts.push(line)
@@ -241,7 +245,7 @@ export function assembleSnapshot(deps: {
             line: g.about === '' ? head : `${head}：${g.about}`, bareLine: head, isPinned: g.isPinned,
             hidden: available.filter(r => tierOf(r) === 'unlisted').length,
             // 久未确认只在主题行上计数，成员行不逐行标；无人值守的标注留在行上
-            members: listed.map(r => formatIndexLine(shown(r), { passive: tierOf(r) === 'passive', file: files.get(r.id), note: unattendedNote(r) })),
+            members: listed.map(r => formatIndexLine(shown(r), { passive: tierOf(r) === 'passive', file: files.get(r.id), note: `${unattendedNote(r)}${exceptionNote(r)}` })),
           },
         }
       })
