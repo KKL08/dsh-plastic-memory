@@ -40,6 +40,7 @@ interface HoldOpts {
   reason?: string
   excerpts?: Proposal['excerpts']
   olderBoundNote?: string
+  olderBoundAt?: number
   draft?: { content: string; name?: string; summary?: string }
   /** 覆盖方案的操作（不标准的形状）。 */
   ops?: (entry: { older: MemoryRecord; newer: MemoryRecord }) => Proposal['ops']
@@ -67,6 +68,7 @@ async function hold(e: Env, older: MemoryRecord, newer: MemoryRecord, opts: Hold
           ops, newer: newer.id, reason: opts.reason ?? '后一条是在改端口之后记下的',
           excerpts: opts.excerpts ?? [{ sessionId: 'sess-a', seq: 3, speaker: 'user', text: '端口改成 8200 了' }, { sessionId: 'sess-a', seq: 4, speaker: 'tool', text: 'listening on 8200' }],
           ...(opts.olderBoundNote !== undefined ? { olderBoundNote: opts.olderBoundNote } : {}),
+          ...(opts.olderBoundAt !== undefined ? { olderBoundAt: opts.olderBoundAt } : {}),
         },
       }),
     },
@@ -100,7 +102,7 @@ async function pair(e: Env, partial: Partial<MemoryRecord> = {}) {
 }
 
 describe('处理视图：「重要、等你定」出卡', () => {
-  it('四种实际出现的组合各出一张卡：字段齐，能用的裁决就是条目按种类允许的那些，摘录只有说话方和文字', async () => {
+  it('四种实际出现的组合各出一张卡：字段齐，能用的裁决就是条目按种类允许的那些，摘录只有说话方、文字和第几个会话', async () => {
     const e = env()
     const [o1, n1] = await pair(e)
     const [o2, n2] = [await create(e, 'mem_o2', { content: '用 npm', createdAt: 1 }), await create(e, 'mem_n2', { content: '用 pnpm', createdAt: 2 })]
@@ -118,7 +120,7 @@ describe('处理视图：「重要、等你定」出卡', () => {
       fromKind: 'conflict', cause: 'important', verdicts: [...resolveVerdictsOf(version)], scopes: [{ kind: 'global' }],
       proposal: {
         change: 'state-change', newerId: 'mem_new', reason: '后一条是在改端口之后记下的',
-        excerpts: [{ speaker: 'user', text: '端口改成 8200 了' }, { speaker: 'tool', text: 'listening on 8200' }],
+        excerpts: [{ speaker: 'user', text: '端口改成 8200 了', sessionIndex: 0 }, { speaker: 'tool', text: 'listening on 8200', sessionIndex: 0 }],
         olderBoundNote: '旧的那条没写事实时间，按出处时间算',
       },
     })
@@ -133,6 +135,10 @@ describe('处理视图：「重要、等你定」出卡', () => {
     expect(heldOf(view, 'd4')).toMatchObject({ fromKind: 'missed-change', cause: 'locked', verdicts: [...resolveVerdictsOf(lockedMissed)] })
     expect(heldOf(view, 'd1')!.proposal).not.toHaveProperty('draft')
     expect(JSON.stringify(view)).not.toContain('sess-a')
+    // 写出的原始视图（schema 解析前）同样不带会话 id 和事件序号
+    const raw = JSON.stringify(await e.readView('pending'))
+    expect(raw).not.toContain('sess-a')
+    expect(raw).not.toContain('"seq"')
   })
 
   it('纠错方案只给补丁里出现的字段，不出现的不当成清空', async () => {
@@ -256,11 +262,78 @@ describe('处理视图：「重要、等你定」出卡', () => {
     })
   })
 
-  it('视图版本是 18，同一份视图里多出的可选键被忽略', async () => {
-    expect(GUI_VIEW_VERSION).toBe(18)
+  it('摘录带上事件时刻；同一条目里按会话第一次出现的先后编号（A、B、A 记成 0、1、0），不带会话 id 和序号', async () => {
+    const e = env()
+    const [o, n] = await pair(e)
+    await hold(e, o, n, {
+      change: 'state-change',
+      excerpts: [
+        { sessionId: 'sess-a', seq: 3, speaker: 'user', text: '端口改成 8200 了', at: 1_700_000_000_000 },
+        { sessionId: 'sess-b', seq: 9, speaker: 'tool', text: 'listening on 8200' },
+        { sessionId: 'sess-a', seq: 4, speaker: 'user', text: '旧的停了', at: 1_700_000_060_000 },
+      ],
+    })
+    // 在 schema 解析之前查写出的原始视图：schema 会剥掉多出的键，解析后再查拦不住出口带出会话 id 和序号
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const raw = await e.readView('pending') as { items: Array<{ decisionId?: string; proposal?: { excerpts: unknown[] } }> }
+    expect(raw.items.find(i => i.decisionId === 'dec_held')!.proposal!.excerpts).toEqual([
+      { speaker: 'user', text: '端口改成 8200 了', at: 1_700_000_000_000, sessionIndex: 0 },
+      { speaker: 'tool', text: 'listening on 8200', sessionIndex: 1 },
+      { speaker: 'user', text: '旧的停了', at: 1_700_000_060_000, sessionIndex: 0 },
+    ])
+  })
+
+  it('旧的一方用出处时间当上限：视图带上限的时刻（olderBoundAt），不带整句；旧条目里存成整句的照原样带出', async () => {
+    const e = env()
+    const [o1, n1] = await pair(e)
+    const [o2, n2] = [await create(e, 'mem_o2'), await create(e, 'mem_n2')]
+    await hold(e, o1, n1, { id: 'd1', change: 'state-change', olderBoundAt: 1_700_000_000_000 })
+    await hold(e, o2, n2, { id: 'd2', change: 'state-change', olderBoundNote: '没填事实时间，出处显示最晚2025-03-01已经说过' })
+    const view = await pendingView(e)
+    expect(heldOf(view, 'd1')!.proposal).toMatchObject({ olderBoundAt: 1_700_000_000_000 })
+    expect(heldOf(view, 'd1')!.proposal).not.toHaveProperty('olderBoundNote')
+    expect(heldOf(view, 'd2')!.proposal).toMatchObject({ olderBoundNote: '没填事实时间，出处显示最晚2025-03-01已经说过' })
+    expect(heldOf(view, 'd2')!.proposal).not.toHaveProperty('olderBoundAt')
+  })
+
+  it.each([
+    ['负数', -5], ['零', 0], ['超出日期范围', 1e20], ['字符串', '昨天'], ['null', null],
+  ])('账本里出处上限的时刻是坏值（%s）：当作没有，条目照常读出、照常出卡', async (_label, bad) => {
+    const e = env()
+    const [o, n] = await pair(e)
+    const entry = await hold(e, o, n, { change: 'state-change', olderBoundAt: 1_700_000_000_000 })
+    const file = join(root, STATE_DIR, 'pending', `${entry.id}.json`)
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    raw.dreamsHold.proposal.olderBoundAt = bad
+    await writeFile(file, JSON.stringify(raw))
+    const got = await e.decisions.get(entry.id)
+    expect(got?.dreamsHold?.proposal).toMatchObject({ newer: 'mem_new' })
+    expect(got!.dreamsHold!.proposal!.olderBoundAt).toBeUndefined()
+    const item = heldOf(await pendingView(e))!
+    expect(item.proposal).toMatchObject({ change: 'state-change' })
+    expect(item.proposal).not.toHaveProperty('olderBoundAt')
+  })
+
+  it.each([
+    ['负数', -5], ['零', 0], ['超出日期范围', 1e20], ['字符串', '昨天'], ['null', null],
+  ])('账本里摘录的时刻是坏值（%s）：当作没有，条目照常读出、照常出卡', async (_label, bad) => {
+    const e = env()
+    const [o, n] = await pair(e)
+    const entry = await hold(e, o, n, { change: 'state-change' })
+    const file = join(root, STATE_DIR, 'pending', `${entry.id}.json`)
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    raw.dreamsHold.proposal.excerpts[0].at = bad
+    await writeFile(file, JSON.stringify(raw))
+    const got = await e.decisions.get(entry.id)
+    expect(got?.dreamsHold?.proposal?.excerpts[0]).toEqual({ sessionId: 'sess-a', seq: 3, speaker: 'user', text: '端口改成 8200 了' })
+    expect(heldOf(await pendingView(e))!.proposal!.excerpts[0]).toEqual({ speaker: 'user', text: '端口改成 8200 了', sessionIndex: 0 })
+  })
+
+  it('视图版本是 19，同一份视图里多出的可选键被忽略', async () => {
+    expect(GUI_VIEW_VERSION).toBe(19)
     const e = env()
     const view = await pendingView(e)
-    expect(view.version).toBe(18)
+    expect(view.version).toBe(19)
     expect(pendingViewSchema.parse({ ...view, someFutureKey: 1 })).toEqual(view)
   })
 })
@@ -459,7 +532,7 @@ describe('resolve 命令：采纳记忆梦境的方案', () => {
     expect(err(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'adopt' })).code).toBe('not-found')
   })
 
-  it('补建议、按要求生成、采纳建议这三个命令对它仍然拒绝', async () => {
+  it('补建议、采纳建议对它仍然拒绝；按要求生成不带两条的依据版本时拒绝', async () => {
     const e = env()
     const [o, n] = await pair(e)
     const entry = await hold(e, o, n, { change: 'state-change' })

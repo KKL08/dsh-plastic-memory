@@ -227,6 +227,38 @@ describe('并成版本', () => {
     expect(await w.deps.decisions.get(entry.id)).toBeDefined()
   })
 
+  it('工具返回的说法是「新的替换旧的」：成功的动作和消息、三种失败的说明', async () => {
+    const ok = world()
+    const done = await missed(ok)
+    const r = await resolve(ok, done.entry.id, 'as-versions', 'mem_b')
+    expect(r).toMatchObject({
+      kind: 'resolved',
+      actions: ['用 mem_b 的名称 替换 mem_a 的名称，旧的那条成为它的历史版本，不再带入对话，可以撤销'],
+      message: '已用新的替换旧的：用 mem_b 的名称 替换 mem_a 的名称，旧的那条成为它的历史版本，不再带入对话，可以撤销。',
+    })
+
+    const bad = world()
+    expect(await resolve(bad, (await missed(bad)).entry.id, 'as-versions')).toMatchObject({
+      kind: 'error', code: 'invalid-args', message: '用新的替换旧的需要两条不同的横向记忆，并用 current 指定其中一条留作当前页。',
+    })
+
+    // 入口核对之后、锁内删除旧的之前它被别处改过：变更集没落盘
+    const raced = world()
+    const e = await missed(raced)
+    const store = raced.deps.store
+    const update = store.update.bind(store)
+    const softDelete = store.softDeleteUnlessSecret.bind(store)
+    store.softDeleteUnlessSecret = (async (r: MemoryRecord, ...rest: unknown[]) => {
+      await update(r, cur => ({ ...cur, content: '服务监听 8000' }))
+      return (softDelete as (...args: unknown[]) => Promise<unknown>)(r, ...rest)
+    }) as never
+    expect(await resolve(raced, e.entry.id, 'as-versions', 'mem_b')).toMatchObject({ kind: 'error', code: 'stale', message: '用新的替换旧的：依据已失效，保留条目，请重新体检。' })
+
+    const secret = world()
+    const entry = await report(secret, 'missed-change', [await seed(secret, 'mem_a', { content: `旧的 ${FAKE_SECRET.sk}` }), await seed(secret, 'mem_b')])
+    expect(await resolve(secret, entry.id, 'as-versions', 'mem_b')).toMatchObject({ kind: 'error', message: '旧状态那条含高危密钥，无法用新的替换旧的；要删除请用 memory_forget。' })
+  })
+
   it('这一对正被别处处理（认领着）：回 claimed，什么都不动', async () => {
     const w = world()
     const { entry } = await missed(w)

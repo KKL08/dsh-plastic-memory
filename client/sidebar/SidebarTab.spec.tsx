@@ -744,7 +744,7 @@ describe('SidebarTab 冲突行的处理建议', () => {
   it.each([
     ['keep-a', '保留 A', '采纳后「mock-db-in-tests」进最近删除，可以恢复。', '已保留「postgres-in-tests」', /按模型建议处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。/],
     ['keep-b', '保留 B', '采纳后「postgres-in-tests」进最近删除，可以恢复。', '已保留「mock-db-in-tests」', /按模型建议处理。「postgres-in-tests」已删除，可在「最近删除」恢复。/],
-    ['keep-both', '都保留（不算冲突）', '采纳后两条都留着，以后体检不再把它们当冲突。', '两条都保留', /按模型建议处理。以后体检不再把它们当冲突。/],
+    ['keep-both', '都保留，不算冲突', '采纳后两条都留着，以后体检不再把它们当冲突。', '两条都保留', /按模型建议处理。以后体检不再把它们当冲突。/],
   ] as const)('建议 %s：A、B 下面一行「模型建议：%s」，不显示理由；说明采纳后哪条去哪；「采纳建议」只带条目 id 和建议 id，结果写来由', async (action, conclusion, note, chip, body) => {
     const { gateway, container } = setup({ library: library(pref, pref2, proj), session: snapshot({ injectedIds: ['p1', 'p2'] }), pending: pending(suggested(action)) })
     const line = container.querySelector('.pm-side-suggestion')!
@@ -806,13 +806,13 @@ describe('SidebarTab 冲突行的处理建议', () => {
     ['生成失败', { noSuggestion: { code: 'failed', cause: { kind: 'model-error', message: 'timeout' } } }],
     ['模型判断不了', { noSuggestion: { code: 'undecided', reason: '两条都没写日期。' } }],
     ['一方定位不到', { right: null }],
-  ] as const)('没有建议（%s）：不写建议那一行，没有「采纳建议」「补上建议」，只有「在记忆页处理 ›」', (_label, patch) => {
+  ] as const)('没有建议（%s）：不写建议那一行，没有「采纳建议」「给出建议」，只有「在记忆页处理 ›」', (_label, patch) => {
     const { container, openPage } = setup({ library: library(pref, pref2, proj), session: snapshot({ injectedIds: ['p1', 'p2'] }), pending: pending({ ...conflict, ...patch } as PendingItem) })
     expect(container.querySelector('.pm-side-suggestion')).toBeNull()
     expect(screen.queryByText(/模型建议/)).toBeNull()
     expect(screen.queryByText('两条都没写日期。')).toBeNull()
     expect(screen.queryByRole('button', { name: '采纳建议' })).toBeNull()
-    expect(screen.queryByRole('button', { name: /补上建议|再试一次/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /给出建议|再试一次/ })).toBeNull()
     expect(container.querySelectorAll('.pm-conflict-actions button')).toHaveLength(1)
     fireEvent.click(yourCall().getByRole('button', { name: '在记忆页处理 ›' }))
     expect(openPage).toHaveBeenCalledWith(todo)
@@ -845,7 +845,7 @@ describe('SidebarTab 冲突行的处理建议', () => {
   it('英文界面：Model suggests 一行、Adopt suggestion、和底部入口同名的 Handle on the Memory page', () => {
     const gateway = createFakeGateway({ views: { health: health(), library: library(pref, pref2), session: snapshot({ injectedIds: ['p1'] }), pending: pending(suggested('keep-both')) } })
     const { container } = render(<PanelShell gateway={gateway} t={createTranslator(en)}><SidebarTab sessionId="s1" workspacePath={WS} openPage={vi.fn()} /></PanelShell>)
-    expect(container.querySelector('.pm-side-suggestion')).toHaveTextContent('Model suggests: Keep both (not a conflict)')
+    expect(container.querySelector('.pm-side-suggestion')).toHaveTextContent('Model suggests: Keep both, not a conflict')
     expect(screen.getByRole('button', { name: 'Adopt suggestion' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Handle on the Memory page ›' })).toBeInTheDocument()
   })
@@ -1007,7 +1007,7 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
 
   it.each([
     ['delete', '以文件为准，删除这条', '采纳后这条记忆进最近删除，可以恢复。', '已按基线', /按模型建议处理。这条记忆已删除，可在「最近删除」恢复。/],
-    ['keep-both', '都保留（不算冲突）', '采纳后这条记忆留着，它和指令文件都不变时不再报。', '已保留这条记忆', /按模型建议处理。基线和记忆都不变时不再报。/],
+    ['keep-both', '都保留，不算冲突', '采纳后这条记忆留着，它和指令文件都不变时不再报。', '已保留这条记忆', /按模型建议处理。基线和记忆都不变时不再报。/],
   ] as const)('故事 32：建议 %s：一行「模型建议：%s」，说明采纳后的去向；「采纳建议」只带条目 id 和建议 id，结果写来由、可撤销', async (action, conclusion, note, chip, body) => {
     const { gateway, container } = setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1', 'j1'] }), pending: pending(verticalSuggested(action)) })
     expect(container.querySelector('.pm-side-suggestion')).toHaveTextContent(`模型建议：${conclusion}`)

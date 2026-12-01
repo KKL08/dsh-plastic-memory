@@ -1,9 +1,10 @@
 /**
  * 冲突卡的「补充要求」（spec 故事 7–19、32）：写一句要求或点常用处理 → 借来的会话的模型按原文和要求出处理方案 → 看结论、说明和对照 → 点「应用」才落盘。
- * 垂直冲突（记忆和指令文件，只有一条记忆 left）同一套：常用处理是「以文件为准，删除这条」「改写这条记忆」（填要求）「确实不冲突」「记成例外」，
+ * 垂直冲突（记忆和指令文件，只有一条记忆 left）同一套：常用处理是「以文件为准，删除这条」「改写这条记忆」（填要求）「都保留，不算冲突」「记成例外」，
  * 生成时带这一条的卡片版本，服务端按这条记忆对应的指令文件出方案。
- * - 常用处理里「保留 A / 保留 B / 并成版本 / 确实不冲突 / 记成例外」（垂直是两个直接处理）不过模型，交回卡片走原来的裁决（原位确认，并成版本先选留作当前的那条）；
- *   「两者融合」把要求填进文本框，可以接着改。垂直没有「并成版本」。
+ * - 常用处理按卡算（candidatesOf）：卡上能直接执行的裁决（保留 A / 保留 B / 新的替换旧的 / 都保留，不算冲突 / 记成例外，垂直是两个直接处理）不过模型，
+ *   交回卡片走原来的裁决（原位确认，新的替换旧的先选留作当前的那条）；模型能融合时加「两者融合」，把要求填进文本框，可以接着改。
+ * - 生成回 llm-unavailable：交给卡片（onUnavailable），卡片按拿不到模型收起输入区；没给的（垂直冲突）照旧在输入区写错误。
  * - 生成发 draft-proposal（只读，方案只在这个组件的内存里），带条目 id、要求、两条的卡片版本；「改要求」后再带此前的要求和上一份方案（只作参照）。
  *   服务端回的方案带依据版本，应用时原样带回，由卡片发 apply-proposal。
  * - 「停止」只是不再等：之后到达的结果按请求序号认出来丢掉。生成中只锁这块，别的卡照常可点。
@@ -11,37 +12,52 @@
  * - 同一时刻只展开一个输入区（RequestSlots，由列表给出）：在别的卡上点「补充要求」，这张写了内容先原位问要不要放弃，没写就直接换过去。
  */
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CONFLICT_ACTION_VERDICTS, type MemoryCard, type MemoryCommand, type RequestedProposal } from '../../src/gui/contract.ts'
+import { CONFLICT_ACTION_VERDICTS, type ConflictDirectVerdict, type MemoryCard, type MemoryCommand, type ProposalAction, type RequestedProposal } from '../../src/gui/contract.ts'
 import { interpret, refuseBeforeSend } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
 import type { Intent } from '../library/intents.ts'
+import type { LocaleKey } from '../locales.ts'
 import { Button } from '../ui/Button.tsx'
 import { keepFocusInPlace, useReturnFocus } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { baseOf, draftOf } from './card-edit.ts'
 import { DraftCompare, ModelBusy, modelFailureOf, RequestBox, requestFootOf } from './model-edit.tsx'
-import { ACTION_LABEL } from './suggestion.tsx'
+import { ACTION_LABEL, PlanDetail, PlanSection } from './suggestion.tsx'
 
 type DraftCommand = Extract<MemoryCommand, { cmd: 'draft-proposal' }>
 type Previous = NonNullable<DraftCommand['previous']>
-/** 常用处理里交回卡片的直接处理（不过模型）。横向的「并成版本」由卡片再选留作当前的那条。 */
+/** 常用处理里交回卡片的直接处理（不过模型）。横向的「新的替换旧的」由卡片再选留作当前的那条。 */
 export type DirectVerdict = 'keep-left' | 'keep-right' | 'not-conflict' | 'exception' | 'as-versions'
 
 const { horizontal, vertical } = CONFLICT_ACTION_VERDICTS
 
-/** 常用处理，按显示顺序：保留一方两个、「两者融合」（填要求）、并成版本、确实不冲突、记成例外（后三个和保留一方一样不过模型）。 */
-const CANDIDATES = [
-  { id: horizontal.keepA, label: 'pending.conflict.keepA' },
-  { id: horizontal.keepB, label: 'pending.conflict.keepB' },
+/** 横向冲突类卡片直接裁决的按钮名：卡面的按钮排和输入区的常用处理同用。 */
+export const DIRECT_LABEL = {
+  'keep-left': 'pending.conflict.keepA',
+  'keep-right': 'pending.conflict.keepB',
+  'as-versions': 'pending.conflict.asVersions',
+  'not-conflict': 'pending.conflict.notConflict',
+  'exception': 'pending.conflict.exception',
+} as const satisfies Record<ConflictDirectVerdict, LocaleKey>
+
+/** 横向冲突类卡片的常用处理，按显示顺序：保留 A、保留 B、「两者融合」（填要求）、新的替换旧的、都保留不算冲突、记成例外。 */
+const HORIZONTAL_CANDIDATES = [
+  { id: horizontal.keepA, label: DIRECT_LABEL['keep-left'] },
+  { id: horizontal.keepB, label: DIRECT_LABEL['keep-right'] },
   { id: 'merge', label: 'pending.proposal.merge', template: 'pending.proposal.merge.template' },
-  { id: horizontal.asVersions, label: 'pending.conflict.asVersions' },
-  { id: horizontal.notConflict, label: 'pending.conflict.notConflict' },
-  { id: horizontal.exception, label: 'pending.conflict.exception' },
+  { id: horizontal.asVersions, label: DIRECT_LABEL['as-versions'] },
+  { id: horizontal.notConflict, label: DIRECT_LABEL['not-conflict'] },
+  { id: horizontal.exception, label: DIRECT_LABEL.exception },
 ] as const satisfies readonly Intent[]
 
-/** 垂直冲突的常用处理：「以文件为准，删除这条」、「改写这条记忆」（填要求）、确实不冲突、记成例外（后两个同横向，不过模型）。 */
-const VERTICAL_CANDIDATES = [
+/** 一张横向冲突类卡片的常用处理：取它能直接执行的裁决（direct），模型能融合（actions 含 merge）时加「两者融合」，顺序不变。 */
+export function candidatesOf(direct: readonly ConflictDirectVerdict[], actions: readonly ProposalAction[]): readonly Intent[] {
+  return HORIZONTAL_CANDIDATES.filter(c => (c.id === 'merge' ? actions.includes('merge') : direct.includes(c.id)))
+}
+
+/** 垂直冲突的常用处理：「以文件为准，删除这条」、「改写这条记忆」（填要求）、都保留不算冲突、记成例外（后两个同横向，不过模型）。 */
+export const VERTICAL_CANDIDATES = [
   { id: vertical.keepBaseline, label: 'pending.vertical.delete' },
   { id: 'rewrite', label: 'pending.vertical.rewrite', template: 'pending.vertical.rewrite.template' },
   { id: vertical.notConflict, label: 'pending.conflict.notConflict' },
@@ -58,11 +74,13 @@ type Phase =
   | { kind: 'result'; proposal: RequestedProposal }
   | { kind: 'infeasible'; reason: string }
 
-export function ProposalRequest({ decisionId, left, right, session, unavailable, isHidden, voided, discardAsk, onClose, onPick, onApply, onRefused, onDirtyChange }: {
+export function ProposalRequest({ decisionId, left, right, candidates, session, unavailable, isHidden, voided, discardAsk, onClose, onPick, onApply, onRefused, onDirtyChange, onUnavailable }: {
   decisionId: string
   /** 垂直冲突只有这一条（right 缺省）。 */
   left: MemoryCard
   right?: MemoryCard | undefined
+  /** 常用处理（横向冲突类卡片用 candidatesOf 按卡算，垂直冲突是 VERTICAL_CANDIDATES）。 */
+  candidates: readonly Intent[]
   session: BorrowedSession
   /** 卡片的忙状态（应用中、等确认）。 */
   unavailable: string | undefined
@@ -77,6 +95,8 @@ export function ProposalRequest({ decisionId, left, right, session, unavailable,
   onApply: (proposal: RequestedProposal) => void
   onRefused: () => void
   onDirtyChange: (isDirty: boolean) => void
+  /** 生成回 llm-unavailable：卡片按拿不到模型处理。不给时在输入区写错误。 */
+  onUnavailable?: () => void
 }) {
   const t = useT()
   const id = useId()
@@ -142,7 +162,9 @@ export function ProposalRequest({ decisionId, left, right, session, unavailable,
       if (mine !== seq.current) return
       if (!r.ok) {
         if (r.code === 'stale') { invalidate(); return }
-        if (interpret(command, r).kind === 'handled-elsewhere') { setPhase({ kind: 'ask' }); onRefused(); return }
+        if (r.code === 'llm-unavailable' && onUnavailable !== undefined) { onUnavailable(); return }
+        // 条目已在别处处理：输入区一并关掉
+        if (interpret(command, r).kind === 'handled-elsewhere') { onClose(); onRefused(); return }
         setPhase({ kind: 'ask', error: modelFailureOf(command, r, t) })
         return
       }
@@ -182,9 +204,10 @@ export function ProposalRequest({ decisionId, left, right, session, unavailable,
           label={t(isVertical ? 'pending.vertical.ask' : 'pending.proposal.ask')}
           value={request}
           onChange={setRequest}
-          intents={isVertical ? VERTICAL_CANDIDATES : CANDIDATES}
+          intents={candidates}
           intentsLabel={t('pending.proposal.intents')}
           onPick={(picked) => { if (isVerdict(picked)) onPick(picked) }}
+          unavailable={unavailable}
           placeholder={t(isVertical ? 'pending.vertical.placeholder' : 'pending.proposal.placeholder')}
         />
         <p className="pm-model-note"><Icon name="info" size={14} /><span>{t(isVertical ? 'pending.vertical.note' : 'pending.proposal.note')}</span></p>
@@ -231,52 +254,44 @@ export function ProposalRequest({ decisionId, left, right, session, unavailable,
 }
 
 /**
- * 一份方案：模型图标、加粗的结论、说明；融合写清写进哪条、和原文对照，留一条写留下的那条和另一条的去向，都保留一句话。
+ * 一份方案：「建议：」加粗的结论，下面一句去向；「理由：」模型的说明；之后是对照或正文框（占整块宽度）。
+ * 融合写清写进哪条、和原文对照，留一条写另一条的去向、留下那条的正文，都保留一句话。
  * 垂直冲突：改写写明写回这条、和原文对照，删除、都保留各一句话。
  */
 function ProposalView({ proposal, left, right }: { proposal: RequestedProposal; left: MemoryCard; right: MemoryCard | undefined }) {
   const t = useT()
   const edit = proposal.ops.find(op => op.kind === 'edit')
   const kept = proposal.action === 'keep-a' ? left : proposal.action === 'keep-b' ? right : undefined
+  const draftOfEdit = edit?.kind === 'edit' ? { content: edit.content, name: edit.name, summary: edit.summary, tags: edit.tags } : undefined
+  /** 「建议：」下面的一句。 */
+  let note: string | undefined
+  /** 「理由：」之后的对照或正文框。 */
   let detail: ReactNode = null
-  if (proposal.action === 'rewrite' && edit?.kind === 'edit') {
-    detail = (
-      <div className="pm-suggestion-draft">
-        <p className="pm-suggestion-into">{t('pending.suggestion.rewriteInto')}</p>
-        <DraftCompare memories={[left]} base={draftOf(left)} draft={{ content: edit.content, name: edit.name, summary: edit.summary, tags: edit.tags }} />
-      </div>
-    )
+  if (proposal.action === 'rewrite' && draftOfEdit !== undefined) {
+    note = t('pending.suggestion.rewriteInto')
+    detail = <DraftCompare memories={[left]} base={draftOf(left)} draft={draftOfEdit} />
   } else if (proposal.action === 'delete') {
-    detail = <p className="pm-suggestion-into">{t('pending.vertical.deleteNote')}</p>
+    note = t('pending.vertical.deleteNote')
   } else if (proposal.action === 'keep-both' && right === undefined) {
-    detail = <p className="pm-suggestion-into">{t('pending.vertical.keepBothNote')}</p>
-  } else if (proposal.action === 'merge' && edit?.kind === 'edit' && right !== undefined) {
+    note = t('pending.vertical.keepBothNote')
+  } else if (proposal.action === 'merge' && draftOfEdit !== undefined && edit?.kind === 'edit' && right !== undefined) {
     const keeper = edit.memoryId === right.id ? right : left
-    detail = (
-      <div className="pm-suggestion-draft">
-        <p className="pm-suggestion-into">{t('pending.suggestion.mergeInto', keeper === right ? { keep: 'B', drop: 'A' } : { keep: 'A', drop: 'B' })}</p>
-        <DraftCompare memories={[keeper]} base={draftOf(keeper)} draft={{ content: edit.content, name: edit.name, summary: edit.summary, tags: edit.tags }} />
-      </div>
-    )
+    note = t('pending.suggestion.mergeInto', keeper === right ? { keep: 'B', drop: 'A' } : { keep: 'A', drop: 'B' })
+    detail = <DraftCompare memories={[keeper]} base={draftOf(keeper)} draft={draftOfEdit} />
   } else if (kept !== undefined) {
-    detail = (
-      <>
-        <div className="pm-model-body"><p className="pm-model-text">{kept.content}</p></div>
-        <p className="pm-suggestion-into">{t('pending.proposal.dropNote', { drop: kept === left ? right?.name ?? 'B' : left.name })}</p>
-      </>
-    )
+    note = t('pending.proposal.dropNote', { drop: kept === left ? right?.name ?? 'B' : left.name })
+    detail = <div className="pm-model-body"><p className="pm-model-text">{kept.content}</p></div>
   } else if (proposal.action === 'keep-both') {
-    detail = <p className="pm-suggestion-into">{t('pending.proposal.keepBothNote')}</p>
+    note = t('pending.proposal.keepBothNote')
   }
   return (
-    <>
-      <p className="pm-suggestion-line">
-        <span className="pm-suggestion-icon"><Icon name="sparkle" size={14} /></span>
-        <strong className="pm-suggestion-title">{t(ACTION_LABEL[proposal.action])}</strong>
-        <span>{proposal.reason}</span>
-      </p>
-      {detail}
-    </>
+    <div className="pm-plan">
+      <PlanSection label="pending.plan.suggestion" after={note !== undefined ? <p className="pm-suggestion-into">{note}</p> : undefined}>
+        <strong className="pm-plan-lead">{t(ACTION_LABEL[proposal.action])}</strong>
+      </PlanSection>
+      <PlanSection label="pending.plan.why">{proposal.reason}</PlanSection>
+      {detail !== null ? <PlanDetail>{detail}</PlanDetail> : null}
+    </div>
   )
 }
 
@@ -321,8 +336,11 @@ export function useRequestSlots(): RequestSlots {
 /** 由列表给出；不在列表里（单独渲染一张卡）时各卡自管。 */
 export const RequestSlotsContext = createContext<RequestSlots | undefined>(undefined)
 
-/** 这张卡的输入区：开没开、要不要原位问放弃。 */
-export function useRequestSlot(decisionId: string) {
+/**
+ * 这张卡的输入区：开没开、要不要原位问放弃。canRequest 是卡片此刻能不能交给模型：变成不能时输入区随之卸载，
+ * 占着的位置一并让出来，之后又能了也不自己弹开。
+ */
+export function useRequestSlot(decisionId: string, canRequest: boolean) {
   const shared = useContext(RequestSlotsContext)
   const local = useRequestSlots()
   const slots = shared ?? local
@@ -330,6 +348,9 @@ export function useRequestSlot(decisionId: string) {
   latest.current = slots
   // 卡片换成结果卡、离开页面：这张占着的位置让出来
   useEffect(() => () => { latest.current.close(decisionId) }, [decisionId])
+  useEffect(() => {
+    if (!canRequest) latest.current.close(decisionId)
+  }, [canRequest, decisionId])
   const isOpen = slots.openId === decisionId
   return {
     isOpen,
@@ -344,4 +365,6 @@ export function useRequestSlot(decisionId: string) {
 
 export const proposalCss = `
 .pm-proposal-notice { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
+/* 收起时（原位确认、选版本、生成建议期间）不显示但不卸载：.pm-edit 的 display 会盖过 hidden 属性 */
+.pm-proposal[hidden] { display: none; }
 `

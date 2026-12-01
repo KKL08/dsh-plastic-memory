@@ -338,7 +338,7 @@ describe('有把握、不重要：两档都直接处理，账本里只列结果'
     expect(batch.changes?.map(c => [c.kind, c.memoryId, c.group])).toEqual([['forget', 'mem_old', group]])
     expect(batch.dreamsResults).toEqual([{
       group, fromKind: 'conflict', change: 'state-change', newer: 'mem_new', older: 'mem_old', at: NOW,
-      reason: '用户说从今天起改用 pnpm', excerpts: [{ sessionId: 's_mem_new', seq: 1, speaker: 'user', text: '从今天起改用 pnpm' }],
+      reason: '用户说从今天起改用 pnpm', excerpts: [{ sessionId: 's_mem_new', seq: 1, speaker: 'user', text: '从今天起改用 pnpm', at: NEW_AT }],
     }])
   })
 
@@ -444,6 +444,16 @@ describe('有把握、重要', () => {
     expect((await decisions.list()).filter(e => e.memoryIds.includes('mem_old'))).toHaveLength(1)
   })
 
+  it('把关档、旧的没填事实时间：方案记下出处上限的时刻（olderBoundAt），由界面按语言写成句子，不存整句', async () => {
+    const [old, neu] = await npmPair({ old: { ...important.old, factTime: undefined } })
+    const entry = await report([old, neu])
+    reply = confident()
+    await run()
+    const proposal = (await openEntry(entry.id))!.dreamsHold!.proposal!
+    expect(proposal.olderBoundAt).toBe(OLD_AT)
+    expect(proposal).not.toHaveProperty('olderBoundNote')
+  })
+
   it('信任档：直接处理，结果单列在最前、标「重要」', async () => {
     tier = 'trust'
     const [a, b] = await npmPair({ prefix: 'plain' })
@@ -528,7 +538,7 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
     reply = confident({}, undefined, 'packageManager')
     await run()
     expect((await get('mem_old')).status).toBe('deleted')
-    expect((await settledEntry('run_1'))!.dreamsResults![0]!.excerpts).toEqual([{ sessionId: 's_mem_new', seq: 3, speaker: 'tool', text: 'packageManager 是 pnpm@9' }])
+    expect((await settledEntry('run_1'))!.dreamsResults![0]!.excerpts).toEqual([{ sessionId: 's_mem_new', seq: 3, speaker: 'tool', text: 'packageManager 是 pnpm@9', at: NEW_AT }])
   })
 
   it('引用了不存在的编号：拒收', async () => {
@@ -669,7 +679,18 @@ describe('出处的窗口', () => {
     await run()
     expect(prompts).toHaveLength(1)
     expect((await get('mem_old')).status).toBe('deleted')
-    expect((await settledEntry('run_1'))!.dreamsResults![0]!.excerpts).toEqual([{ sessionId: 's_mem_new', seq: 51, speaker: 'user', text: '从今天起改用 pnpm' }])
+    expect((await settledEntry('run_1'))!.dreamsResults![0]!.excerpts).toEqual([{ sessionId: 's_mem_new', seq: 51, speaker: 'user', text: '从今天起改用 pnpm', at: NEW_AT }])
+  })
+
+  it('依据那句事件没带时刻：节选不写时刻，照常处理', async () => {
+    const [old, neu] = await npmPair()
+    await report([old, neu])
+    const s = sessions.get('s_mem_new')!
+    sessions.set('s_mem_new', { ...s, events: s.events.map(e => (e.seq === 1 ? { ...e, time: undefined } : e)) })
+    reply = confident()
+    await run()
+    expect((await get('mem_old')).status).toBe('deleted')
+    expect((await settledEntry('run_1'))!.dreamsResults![0]!.excerpts).toEqual([{ sessionId: 's_mem_new', seq: 1, speaker: 'user', text: '从今天起改用 pnpm' }])
   })
 
   it('一轮很长：保留锚指的那句，往两边截到上限，截掉的头尾标出来', async () => {

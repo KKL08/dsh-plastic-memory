@@ -332,8 +332,10 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         const reason = cleanText(reply.reason ?? '', TIER_REASON_MAX) || TIER_REASON_DEFAULT
         const excerpts = judged.evidence.map((number): DreamsExcerpt => {
           const ref = dialogue.refs.get(number)!
-          return { sessionId: ref.sessionId, seq: ref.seq, speaker: ref.speaker as 'user' | 'tool', text: cleanText(ref.text, TIER_EXCERPT_MAX) }
+          return { sessionId: ref.sessionId, seq: ref.seq, speaker: ref.speaker as 'user' | 'tool', text: cleanText(ref.text, TIER_EXCERPT_MAX), ...(ref.at !== undefined ? { at: ref.at } : {}) }
         })
+        // 交给用户的方案只记上限的时刻，界面按语言写成句子；直接处理的结果照旧记整句，梦境报告读它
+        const boundAt = order.olderBoundAt === undefined ? {} : { olderBoundAt: order.olderBoundAt }
         const bound = order.olderBoundAt === undefined ? {} : { olderBoundNote: olderBoundNote(order.olderBoundAt) }
         if (ctx.shouldStop()) return
         if (dispositionOf({ isLocked: false, isConfident: true, isImportant: important, tier: resolveTier(deps.tier()) }) === 'hold') {
@@ -342,7 +344,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
             if ('reason' in checked) return undefined
             if (locked(checked.pair)) return notify(current)
             if (hasSecretNow(checked.pair)) return undefined
-            return { ...notify(current, { ops, newer: newer.id, reason, excerpts, ...bound }), change,
+            return { ...notify(current, { ops, newer: newer.id, reason, excerpts, ...boundAt }), change,
               evidence: excerpts.map(({ sessionId, seq }) => ({ sessionId, seq })) }
           }, read))
           continue

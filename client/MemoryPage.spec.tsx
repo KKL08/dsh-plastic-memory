@@ -247,11 +247,11 @@ describe('标题行与状态条', () => {
 })
 
 describe('视图切换与按范围筛选', () => {
-  it('四个视图依次是处理、记忆查看、最近删除、记忆梦境；计数跟着范围，最近删除为 0 时不写数，没打开过记忆梦境时不写稿数', () => {
+  it('四个视图依次是处理、记忆梦境、记忆查看、最近删除；计数跟着范围，最近删除为 0 时不写数，没打开过记忆梦境时不写稿数', () => {
     open({ view: 'todo', scope: APP })
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆查看2', '最近删除', '记忆梦境'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆梦境', '记忆查看2', '最近删除'])
     fireEvent.click(railRow('全部'))
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理3· 可整理 2', '记忆查看4', '最近删除1', '记忆梦境'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理3· 可整理 2', '记忆梦境', '记忆查看4', '最近删除1'])
   })
 
   it('没打开过记忆梦境也写待采纳稿数（取待处理视图按范围带的数），别的窗口处理后跟着变', () => {
@@ -289,10 +289,10 @@ describe('视图切换与按范围筛选', () => {
     expect(rule('.pm-main > .pm-tabs .pm-tab')).toMatch(/min-width: 0/)
   })
 
-  it('英文界面：To do、Browse、Recently deleted、Brewing Dreams', () => {
+  it('英文界面：To do、Brewing Dreams、Browse、Recently deleted', () => {
     const nav = createNavStore()
     render(<PanelShell gateway={createFakeGateway({ views })} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['To do3· Cleanup 2', 'Browse4', 'Recently deleted1', 'Brewing Dreams'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['To do3· Cleanup 2', 'Brewing Dreams', 'Browse4', 'Recently deleted1'])
   })
 
   it('左栏件数和视图切换里的「处理 N」一致', () => {
@@ -339,6 +339,9 @@ describe('视图切换与按范围筛选', () => {
     const { nav } = open()
     tab(/^处理/).focus()
     fireEvent.keyDown(tab(/^处理/), { key: 'ArrowRight' })
+    expect(nav.get().view).toBe('dreams')
+    expect(tab(/^记忆梦境/)).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(tab(/^记忆梦境/), { key: 'ArrowRight' })
     expect(nav.get().view).toBe('library')
     expect(tab(/^记忆查看/)).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(tab(/^记忆查看/), { key: 'ArrowRight' })
@@ -349,16 +352,20 @@ describe('视图切换与按范围筛选', () => {
     const { nav } = open()
     tab(/^处理/).focus()
     fireEvent.keyDown(tab(/^处理/), { key: 'End' })
-    expect(nav.get().view).toBe('dreams')
-    expect(tab(/^记忆梦境/)).toHaveFocus()
-    fireEvent.keyDown(tab(/^记忆梦境/), { key: 'ArrowRight' })
+    expect(nav.get().view).toBe('deleted')
+    expect(tab(/^最近删除/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^最近删除/), { key: 'ArrowRight' })
     expect(nav.get().view).toBe('todo')
     expect(tab(/^处理/)).toHaveFocus()
     fireEvent.keyDown(tab(/^处理/), { key: 'ArrowLeft' })
-    expect(nav.get().view).toBe('dreams')
-    expect(tab(/^记忆梦境/)).toHaveFocus()
-    fireEvent.keyDown(tab(/^记忆梦境/), { key: 'Home' })
+    expect(nav.get().view).toBe('deleted')
+    expect(tab(/^最近删除/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^最近删除/), { key: 'Home' })
     expect(nav.get().view).toBe('todo')
+    expect(tab(/^处理/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^处理/), { key: 'ArrowRight' })
+    expect(tab(/^记忆梦境/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^记忆梦境/), { key: 'ArrowLeft' })
     expect(tab(/^处理/)).toHaveFocus()
   })
 
@@ -401,7 +408,7 @@ describe('落点与旧导航目标', () => {
     expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部', '全局', 'app', 'blog', 'zeta'])
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')
     expect(rowParts(railRow('app')).sub).toMatch(/· 当前对话$/)
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆查看2', '最近删除', '记忆梦境'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆梦境', '记忆查看2', '最近删除'])
     fireEvent.click(railRow('zeta'))
     fireEvent.click(railRow('app'))
     expect(nav.get().scope).toEqual(APP)

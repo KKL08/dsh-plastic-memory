@@ -32,7 +32,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 18
+export const GUI_VIEW_VERSION = 19
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -198,6 +198,8 @@ const levelOf = <K extends PendingItemKind>(kind: K) => z.literal(PENDING_LEVEL_
 
 /** 处理方案的结论代码（名字定义在 contract-codes，账本同用）。 */
 export { HORIZONTAL_PROPOSAL_ACTIONS, PROPOSAL_ACTIONS, VERTICAL_PROPOSAL_ACTIONS, verdictOfAction, type ProposalAction } from '../contract-codes.ts'
+/** 冲突类卡片的模型动作集合、直接裁决集合、「一条全局一条项目」（定义在 contract-codes，服务端生成和应用同用）。 */
+export { CONFLICT_DIRECT_VERDICTS, conflictDirectVerdicts, conflictModelActions, isGlobalProjectPair, type ConflictDirectVerdict } from '../contract-codes.ts'
 
 /**
  * 处理方案对一条记忆的操作：edit 改写成这一稿（四个面，写进去的样子），forget 删除，keep 不动。
@@ -282,15 +284,18 @@ export type ResolveVerdict = (typeof RESOLVE_VERDICTS)[number]
 /**
  * 「重要、等你定」卡上展示的记忆梦境方案（只有标准形状的才给，见 governance/dreams-proposal.ts）。文字出视图前已遮盖，界面按纯文本显示。
  * change：state-change 旧的一条并成 newerId 那条的历史版本；correct 按 draft 改写 targetId 那条。
- * excerpts 只有说话方和文字，不带会话和事件序号；olderBoundNote 是旧的一方用出处时间当上限时的说明。
+ * excerpts 只有说话方、文字、事件时刻 at（毫秒，账本里没有或是坏值时缺省）和 sessionIndex（条目内按会话第一次出现的先后从 0 编号，
+ * 界面拿它认「同一次对话」），不带会话 id 和事件序号；旧的一方用出处时间当上限时，olderBoundAt 是上限那一刻（界面按语言写成说明），
+ * olderBoundNote 是上一版账本里存成整句的说明（照原样显示）。
  * draft 只含方案补丁里出现的字段（正文必有），没出现的字段不改、不显示。采纳时界面不回传任何内容，服务端按账本里的方案落盘。
  */
 export const dreamsProposalViewSchema = z.object({
   change: z.enum(['state-change', 'correct']),
   newerId: z.string(),
   reason: z.string(),
-  excerpts: z.array(z.object({ speaker: z.enum(['user', 'tool']), text: z.string() })),
+  excerpts: z.array(z.object({ speaker: z.enum(['user', 'tool']), text: z.string(), at: z.number().optional(), sessionIndex: z.number().optional() })),
   olderBoundNote: z.string().optional(),
+  olderBoundAt: z.number().optional(),
   draft: z.object({ targetId: z.string(), content: z.string(), name: z.string().optional(), summary: z.string().optional() }).optional(),
 })
 export type DreamsProposalView = z.infer<typeof dreamsProposalViewSchema>
@@ -477,9 +482,9 @@ export type PendingView = z.infer<typeof pendingViewSchema>
 
 /**
  * 冲突裁决按钮到 verdict 的映射（写死，客户端不另行推导）。横向：A = memoryIds[0]、B = memoryIds[1]；
- * 「确实不冲突」「记成例外」两边都留、记下结论；「并成版本」带 current（留作当前状态的那条），另一条并进它的历史版本。
+ * 「都保留，不算冲突」「记成例外」两边都留、记下结论；「新的替换旧的」带 current（留作当前状态的那条），另一条并进它的历史版本。
  * keepBoth（两条都留）是旧取值，界面不再给这个按钮，只用来认采纳建议和旧的结论。
- * 垂直：「以基线为准」删记忆；「确实不冲突」「记成例外」同横向，没有「并成版本」（只有一条记忆）。
+ * 垂直：「以基线为准」删记忆；「都保留，不算冲突」「记成例外」同横向，没有「新的替换旧的」（只有一条记忆）。
  * keepMemory（保留这条记忆）是旧取值，界面不再给这个按钮，只用来认采纳建议和旧的结论。
  */
 export const CONFLICT_ACTION_VERDICTS = {
@@ -888,7 +893,7 @@ export const deletedItemSchema = z.object({
   /**
    * 裁决时删掉的：哪条冲突、什么裁决、对方是谁（横向为对方记忆 id，垂直为基线出处）。plan-applied 是融合时并入了另一条，
    * 对方是写进融合稿的那条；恢复它只恢复这一条，融合稿不退回，这次融合随之不能整条撤销（结果不带 decisionId）。
-   * as-versions 是并成版本时删掉的旧状态那条，对方是留作当前的那条；恢复它等于撤销整次并成版本，这一对回到待处理。
+   * as-versions 是「新的替换旧的」时删掉的旧状态那条，对方是留作当前的那条；恢复它等于撤销整次「新的替换旧的」，这一对回到待处理。
    */
   cause: z.object({
     decisionId: z.string(),
@@ -1165,7 +1170,7 @@ export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
  * 记忆梦境一次运行的报告（dreams-report 的结果，打开视图时现取）。各种类、状态、原因是开放取值，界面不认识的走通用文案。
  * - state：running 正在跑，finished 做完了，partial 中途停下（stopReason 是停下的原因），undone 已整批撤销，unknown 读不出记录分不清。
  * - names：报告里提到的记忆 id → 名称（已遮盖；取在用或最近删除里的那份），找不到的不在里面。
- * - changes：直接做了的，一个回执一项，成组的（合并、并成版本）整组一项、op 是组里第一条（按 op 撤时服务端连同整组）；
+ * - changes：直接做了的，一个回执一项，成组的（合并、「新的替换旧的」）整组一项、op 是组里第一条（按 op 撤时服务端连同整组）；
  *   isUndoable 只作提示，以点下时 undo 的结果为准；blockReason expired：改前版本已过保留期。处理矛盾的组不在这里，在 results。
  * - results：直接处理的矛盾（重要的在前）。op 是这一组还在的回执，撤过了就没有。
  * - indexOps：整理了几处主题索引（整批撤销覆盖它，不逐项列）。
@@ -1511,7 +1516,7 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   /** 借来的会话用哪个模型（「让模型改」的按钮与提示）：拿不到回 llm-unavailable；拿到了但不知道名字时 model 缺省。只读。 */
   z.object({ cmd: z.literal('model-info') }),
   /**
-   * 「补上建议」：给一条未决的冲突生成处理建议，写到账本条目上（视图随后带出）。调用借来的会话的模型（选了融合或改写却没给稿时自动再问一次），不重新扫描、不写记忆。
+   * 「给出建议」：给一条未决的冲突生成处理建议，写到账本条目上（视图随后带出）。调用借来的会话的模型（选了融合或改写却没给稿时自动再问一次），不重新扫描、不写记忆。
    * 条目已有依据版本对得上的建议时直接回成功、不调用模型。条目不在待处理回 not-found；不是冲突回 invalid-args；
    * 垂直冲突按这条记忆对应的指令文件生成（项目记忆是它所在项目的，全局记忆是全局层的），取不到或不存在回 no-baseline，不调用模型、不记在条目上；
    * 一方已不在用回 not-found（带 memoryIds）；任一条含高危密钥回 has-secret，原文不发给模型。
@@ -1707,7 +1712,7 @@ export const CROSS_WORKSPACE_COMMANDS: ReadonlySet<CrossWorkspaceCmd> = new Set(
 /**
  * 条目还开着才能做的命令，not-found 算别处已处理：处理待决项的，not-found 只可能是条目已出了待决；按记忆 id 提升为全局的，
  * 只可能是那条记忆已不在那个项目里（别处已提升或删掉）；按记忆 id 留在本项目的，是那条已不是候选（别处已处理）；
- * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；补上建议、按要求生成的，是条目已出了待决或一方已在别处删掉。
+ * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；「给出建议」、按要求生成的，是条目已出了待决或一方已在别处删掉。
  * undo 的 not-found 还可能是快照过期，不在其中。
  */
 export const OPEN_ITEM_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
@@ -1748,14 +1753,14 @@ export const GUI_ERROR_CODES = [
   'invalid-args',       // 参数不符合 memoryCommandSchema
   'not-found',          // 条目或记忆不存在（可能已处理）
   'cross-workspace',    // 涉及其他项目且未带 allowCrossWorkspace，什么都没动
-  'llm-unavailable',    // 体检、让模型改、补上建议、按要求生成拿不到模型
+  'llm-unavailable',    // 体检、让模型改、「给出建议」、按要求生成拿不到模型
   'llm-failed',         // 让模型改、按要求生成：模型报错，detail 带原话（已脱敏）
   'llm-invalid-output', // 让模型改、按要求生成：模型的输出不合要求的格式；整理计划：漏条、多条、承接或提问不合规则
   'subagent-readonly',  // 借的会话是子 agent，不可写
   'governance-disabled', // 体检已关闭：裁决、撤销、提升、移到项目、留在本项目、体检、忽略超限不可用
-  'no-baseline',        // 补上建议、按要求生成垂直冲突：这条记忆对应的指令文件取不到或不存在。什么都没动
+  'no-baseline',        // 「给出建议」、按要求生成垂直冲突：这条记忆对应的指令文件取不到或不存在。什么都没动
   'has-secret',         // forget 的目标含密钥（任一级），只能彻底删除：什么都没动，界面确认后改发 hard-delete；
-                        // 直接改、直接合并、整理所选的应用的目标含密钥（界面上是遮盖后的正文）：什么都没动；让模型改、整理计划、补上建议、按要求生成的目标含密钥：不发给模型
+                        // 直接改、直接合并、整理所选的应用的目标含密钥（界面上是遮盖后的正文）：什么都没动；让模型改、整理计划、「给出建议」、按要求生成的目标含密钥：不发给模型
   'stale',              // 直接改、直接合并、整理计划与应用：记忆在卡片加载后被改过；采纳建议：建议已换了一份，或两条在建议生成后被改过；按要求生成与应用：两条在卡片加载后或方案生成后被改过；任一类撤销（含等同撤销的恢复）：目标之后又被改过或已不在原处。什么都没动（合并撤销中途被第三方改过的停在第三方的版本）
   'secret-critical',    // 直接改、直接合并、整理所选的应用、按要求应用的新内容含高危密钥：什么都没动；让模型改、整理计划、按要求生成的要求、此前的要求、计划、上一稿或上一份方案含高危密钥：不发给模型
   'secret-suspected',   // 直接改、直接合并、整理所选的应用、按要求应用的新内容含疑似密钥：什么都没动，用户确认后带 allowSecret 重发

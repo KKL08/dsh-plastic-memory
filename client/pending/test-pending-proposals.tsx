@@ -18,8 +18,9 @@ describe('横向冲突卡：补充要求（票 07）', () => {
   const B2 = { ...B, digest: 'sha1:b', updatedAt: 222 }
   const card = (extra: Partial<Horizontal> = {}): PendingItem => ({ ...horizontal, left: A2, right: B2, ...extra }) as PendingItem
   const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的，B 是推断的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
-  const DIRECT = ['保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外']
-  const CANDIDATES = ['保留 A', '保留 B', '两者融合', '并成版本', '确实不冲突', '记成例外']
+  // 同一范围的一对：直接处理四个，没有记成例外
+  const DIRECT = ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突']
+  const CANDIDATES = ['保留 A', '保留 B', '两者融合', '新的替换旧的', '都保留，不算冲突']
   const BASES = [{ updatedAt: 111, digest: 'sha1:a' }, { updatedAt: 222, digest: 'sha1:b' }]
   const basis = { conflictFingerprint: 'cf', memories: [{ memoryId: 'a', fingerprint: 'fa', scopeKey: 'w' }, { memoryId: 'b', fingerprint: 'fb', scopeKey: 'w' }] }
   const MERGED_TEXT = '集成测试用真实 Postgres，单元测试可以 mock 数据库。'
@@ -40,13 +41,13 @@ describe('横向冲突卡：补充要求（票 07）', () => {
   const generate = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成处理方案' })) }) }
   const footLabels = () => [...(document.querySelector('.pm-proposal .pm-edit-foot') as HTMLElement).querySelectorAll('button')].map(b => b.textContent)
 
-  it('有建议：按钮行是「采纳建议」「补充要求」（直接处理挪进候选项）；没有建议：五个直接处理加「补充要求」；含密钥或卡上没有版本：只有五个直接处理', () => {
+  it('有建议：按钮行是「采纳建议」「补充要求」（直接处理挪进候选项）；没有建议：说明行下面「给出建议」「补充要求」；含密钥或卡上没有版本：只有直接处理', () => {
     const first = setup([card({ suggestion: keepA })])
     expect(labelsOf(rowOf()!)).toEqual(['采纳建议', '补充要求'])
     expect(screen.getByRole('button', { name: '补充要求' })).not.toHaveClass('pm-btn--primary')
     first.unmount()
     const second = setup([card({ noSuggestion: { code: 'not-generated' } })])
-    expect(labelsOf(rowOf()!)).toEqual([...DIRECT, '补充要求'])
+    expect(labelsOf(rowOf()!)).toEqual(['给出建议', '补充要求'])
     second.unmount()
     const third = setup([card({ right: { ...B2, hasSecret: true }, noSuggestion: { code: 'has-secret' } })])
     expect(labelsOf(rowOf()!)).toEqual(DIRECT)
@@ -56,7 +57,7 @@ describe('横向冲突卡：补充要求（票 07）', () => {
   })
   const withoutDigest = (extra: Partial<Horizontal>): PendingItem => ({ ...horizontal, ...extra }) as PendingItem
 
-  it('这个会话已知拿不到模型（同页别处问过）：有建议时「采纳建议」后面是五个直接处理，没有建议时只有五个直接处理，都不给「补充要求」', () => {
+  it('这个会话已知拿不到模型（同页别处问过）：有建议时「采纳建议」后面是直接处理，没有建议时只有直接处理，都不给「补充要求」', () => {
     const bloat: PendingItem = { kind: 'advice', level: 'advice', type: 'bloat', memories: [memory({ id: 'bl', digest: 'sha1:bl' })] }
     const other: PendingItem = { ...card({ noSuggestion: { code: 'not-generated' } }), decisionId: 'd-h2', summary: '另一条冲突' } as PendingItem
     setup([card({ suggestion: keepA }), other, bloat], { model: null })
@@ -116,8 +117,8 @@ describe('横向冲突卡：补充要求（票 07）', () => {
     const group = screen.getByRole('group', { name: '保留 A，B 进最近删除？' })
     fireEvent.click(within(group).getByRole('button', { name: '取消' }))
     expect(box()).toHaveValue('先写一半')
-    fireEvent.click(within(screen.getByRole('group', { name: '常用处理（可选）' })).getByRole('button', { name: '确实不冲突' }))
-    fireEvent.click(within(screen.getByRole('group', { name: '确实不冲突？两条都留着，以后体检不再报它们' })).getByRole('button', { name: '确实不冲突' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '常用处理（可选）' })).getByRole('button', { name: '都保留，不算冲突' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '都保留，不算冲突？两条都留着，以后体检不再报它们' })).getByRole('button', { name: '都保留，不算冲突' }))
     expect(await screen.findByText('已标为不冲突')).toBeInTheDocument()
     expect(screen.getByText('按你的选择处理。两条都留着；它们都不变时，体检不再报这一对。')).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'not-conflict' }])
@@ -234,7 +235,7 @@ describe('横向冲突卡：补充要求（票 07）', () => {
     await generate()
     expect(screen.getByText('正在生成处理方案……')).toBeInTheDocument()
     const otherCard = screen.getByText('另一条冲突').closest('.pm-pending-item') as HTMLElement
-    expect(within(otherCard).getByRole('button', { name: '保留 A' })).not.toHaveAttribute('aria-disabled')
+    expect(within(otherCard).getByRole('button', { name: '给出建议' })).not.toHaveAttribute('aria-disabled')
     fireEvent.click(screen.getByRole('button', { name: '停止' }))
     expect(box()).toHaveValue('两者融合')
     await act(async () => { answer(drafted(mergeProposal)({ cmd: 'draft-proposal', decisionId: 'd-h', request: '两者融合', bases: BASES as never })) })
@@ -346,7 +347,7 @@ describe('横向冲突卡：补充要求（票 07）', () => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(card({ suggestion: keepA })), health: scannedHealth(NOW) }, respond: drafted(keepAProposal) })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
     fireEvent.click(screen.getByRole('button', { name: 'Say how' }))
-    expect(within(screen.getByRole('group', { name: 'Common choices (optional)' })).getAllByRole('button').map(b => b.textContent)).toEqual(['Keep A', 'Keep B', 'Merge the two', 'Merge as versions', 'Not a conflict', 'Mark as exception'])
+    expect(within(screen.getByRole('group', { name: 'Common choices (optional)' })).getAllByRole('button').map(b => b.textContent)).toEqual(['Keep A', 'Keep B', 'Merge the two', 'Replace old with new', 'Keep both, not a conflict'])
     fireEvent.change(screen.getByRole('textbox', { name: 'How should these two be handled?' }), { target: { value: 'go with A' } })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Make a plan' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply' })) })
@@ -366,17 +367,17 @@ describe('垂直冲突卡：同一张处理卡（票 10）', () => {
   }
   const del: Suggestion = { id: 'sg_d', action: 'delete', reason: '指令文件已经写清楚了。', isSourced: false, baselineWorkspace: '/w/app', ops: [{ kind: 'forget', memoryId: 'v' }] }
   const both: Suggestion = { id: 'sg_b', action: 'keep-both', reason: '两边讲的是不同的事。', isSourced: false, baselineWorkspace: '/w/app', ops: [{ kind: 'keep', memoryId: 'v' }] }
-  const DIRECT = ['以文件为准，删除这条', '确实不冲突', '记成例外']
+  const DIRECT = ['以文件为准，删除这条', '都保留，不算冲突', '记成例外']
   const rowOf = () => document.querySelector('.pm-conflict-actions') as HTMLElement | null
   const labelsOf = (row: HTMLElement) => [...row.querySelectorAll('button')].map(b => b.textContent)
   const adopted = (command: MemoryCommand): MemoryCommandResult => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', memoryIds: ['v'], snapshotId: 'snap' }) as MemoryCommandResult
 
-  it('没有建议：建议块写还没让模型看过，按钮行是三个直接处理加「补充要求」；「补上建议」只发 suggest', async () => {
+  it('没有建议：说明行写还没让模型看过，下面一行「给出建议」「补充要求」，直接处理收进常用处理；「给出建议」只发 suggest', async () => {
     const { commands } = setup([card({ noSuggestion: { code: 'not-generated' } })])
     expect(screen.getByText('这条还没有建议')).toBeInTheDocument()
     expect(screen.getByText('还没让模型看过这条记忆和指令文件。')).toBeInTheDocument()
-    expect(labelsOf(rowOf()!)).toEqual([...DIRECT, '补充要求'])
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '补上建议' })) })
+    expect(labelsOf(rowOf()!)).toEqual(['给出建议', '补充要求'])
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '给出建议' })) })
     expect(commands()).toEqual([{ cmd: 'suggest', decisionId: 'd-v' }])
   })
 
@@ -448,38 +449,39 @@ describe('垂直冲突卡：同一张处理卡（票 10）', () => {
     expect(screen.getByRole('button', { name: '补充要求' })).toBeInTheDocument()
   })
 
-  it('会话不在这条记忆的项目里、还没有建议：照样给「补上建议」', () => {
+  it('会话不在这条记忆的项目里、还没有建议：照样给「给出建议」', () => {
     setup([card({ memory: { ...V, workspacePath: '/w/other' }, noSuggestion: { code: 'not-generated' } })])
-    expect(screen.getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '给出建议' })).toBeInTheDocument()
   })
 
-  it('体检时读不到指令文件：写原因，给「补上建议」', () => {
+  it('体检时读不到指令文件：写原因，不能交给模型，直接处理排成一排，不给「给出建议」「补充要求」', () => {
     setup([card({ noSuggestion: { code: 'no-baseline' } })])
     expect(screen.getByText('这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '补上建议' })).toBeInTheDocument()
-  })
-
-  it('补上建议时服务端回缺基线（指令文件读不到或在体检后改过）：原位写原因', async () => {
-    setup([card({ noSuggestion: { code: 'not-generated' } })], {
-      respond: command => ({ ok: false, cmd: command.cmd, code: 'no-baseline', detail: '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。未做任何改动' }) as MemoryCommandResult,
-    })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '补上建议' })) })
-    expect(await screen.findByRole('alert')).toHaveTextContent('这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。')
-  })
-
-  it('含高危密钥：写这条记忆里有密钥、不会发给模型，没有「补上建议」「补充要求」', () => {
-    setup([card({ memory: { ...V, hasSecret: true }, noSuggestion: { code: 'has-secret' } })])
-    expect(screen.getByText('这条记忆里有密钥，不会发给模型。可以直接选下面的处理方式。')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /补上建议|补充要求/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /给出建议|补充要求/ })).toBeNull()
     expect(labelsOf(rowOf()!)).toEqual(DIRECT)
   })
 
-  it('采纳时建议已失效（服务端回 stale）：不落盘，退化成没有建议并写明原因，只剩直接处理和「补充要求」', async () => {
+  it('给出建议时服务端回缺基线（指令文件读不到或在体检后改过）：原位写原因', async () => {
+    setup([card({ noSuggestion: { code: 'not-generated' } })], {
+      respond: command => ({ ok: false, cmd: command.cmd, code: 'no-baseline', detail: '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。未做任何改动' }) as MemoryCommandResult,
+    })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '给出建议' })) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。')
+  })
+
+  it('含高危密钥：写这条记忆里有密钥、不会发给模型，没有「给出建议」「补充要求」', () => {
+    setup([card({ memory: { ...V, hasSecret: true }, noSuggestion: { code: 'has-secret' } })])
+    expect(screen.getByText('这条记忆里有密钥，不会发给模型。可以直接选下面的处理方式。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /给出建议|补充要求/ })).toBeNull()
+    expect(labelsOf(rowOf()!)).toEqual(DIRECT)
+  })
+
+  it('采纳时建议已失效（服务端回 stale）：不落盘，退化成没有建议并写明原因，下面一行「给出建议」「补充要求」', async () => {
     setup([card({ suggestion: rewrite })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效' }) as MemoryCommandResult })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '采纳建议' })) })
-    expect(await screen.findByText('这条记忆或指令文件刚被改过，建议已失效。下次体检会重新给建议，现在可以直接选处理方式。')).toBeInTheDocument()
+    expect(await screen.findByText('这条记忆或指令文件刚被改过，建议已失效。可以重新给出建议，或在「补充要求」里直接选处理方式。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '采纳建议' })).toBeNull()
-    expect(labelsOf(rowOf()!)).toEqual([...DIRECT, '补充要求'])
+    expect(labelsOf(rowOf()!)).toEqual(['给出建议', '补充要求'])
   })
 
   describe('补充要求', () => {
@@ -495,7 +497,7 @@ describe('垂直冲突卡：同一张处理卡（票 10）', () => {
     it('常用处理是四个候选项；「改写这条记忆」填要求；生成发 draft-proposal 带这一条的卡片版本；改写方案对照；应用发 apply-proposal 带方案，结果卡写「按你的要求处理。」', async () => {
       const { commands } = setup([card({ noSuggestion: { code: 'not-generated' } })], { respond: drafted(rewriteProposal) })
       fireEvent.click(screen.getByRole('button', { name: '补充要求' }))
-      expect(candidates().getAllByRole('button').map(b => b.textContent)).toEqual(['以文件为准，删除这条', '改写这条记忆', '确实不冲突', '记成例外'])
+      expect(candidates().getAllByRole('button').map(b => b.textContent)).toEqual(['以文件为准，删除这条', '改写这条记忆', '都保留，不算冲突', '记成例外'])
       expect(screen.getByText('模型按这条记忆、指令文件和你的要求给出处理方案，先给你看结果再决定。它只用原文和你写的信息。会消耗少量 token。')).toBeInTheDocument()
       fireEvent.click(candidates().getByRole('button', { name: '改写这条记忆' }))
       expect(box()).toHaveValue('改写这条记忆，写清它和指令文件各管什么。')
@@ -532,13 +534,13 @@ describe('垂直冲突卡：同一张处理卡（票 10）', () => {
     })
   })
 
-  it('「全部补上」算上垂直冲突，会话不在它的项目里也算；读不到指令文件的也算', () => {
+  it('「全部补上」算上垂直冲突，会话不在它的项目里也算；读不到指令文件的不算（同单卡不给「给出建议」）', () => {
     const h = { ...horizontal, noSuggestion: { code: 'not-generated' } } as PendingItem
     const first = setup([h, card({ noSuggestion: { code: 'not-generated' } })])
     expect(screen.getByText('2 条还没有建议')).toBeInTheDocument()
     first.unmount()
     setup([h, card({ memory: { ...V, workspacePath: '/w/other' }, noSuggestion: { code: 'not-generated' } }), { ...card({ noSuggestion: { code: 'no-baseline' } }), decisionId: 'd-v2', memory: { ...V, id: 'v2' } } as PendingItem])
-    expect(screen.getByText('3 条还没有建议')).toBeInTheDocument()
+    expect(screen.getByText('2 条还没有建议')).toBeInTheDocument()
   })
 
   it('英文界面：候选项、结论和缺基线的说明', () => {
@@ -546,6 +548,6 @@ describe('垂直冲突卡：同一张处理卡（票 10）', () => {
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
     expect(screen.getByText('Go with the file, delete this one', { selector: 'strong' })).toBeInTheDocument()
     expect(screen.getByText('The instruction file for this memory could not be read, or it changed after the checkup. Run a checkup and try again.')).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Not a conflict' }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('button', { name: 'Keep both, not a conflict' }).length).toBeGreaterThan(0)
   })
 })

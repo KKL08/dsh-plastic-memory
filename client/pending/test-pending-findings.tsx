@@ -5,7 +5,7 @@ import { createNavStore } from '../nav.ts'
 import { memory, NOW } from '../test-utils.tsx'
 import { A, B, horizontal, vertical, view, setup } from './test-pending.tsx'
 
-// 体检的四种新发现（漏记的变化、例外提示、依据已变、跨项目重复）的卡，冲突卡的回查标记和新裁决（确实不冲突、记成例外、并成版本）。
+// 体检的四种新发现（漏记的变化、例外提示、依据已变、跨项目重复）的卡，冲突卡的回查标记和新裁决（都保留，不算冲突、记成例外、新的替换旧的）。
 // 断言卡上显示什么、每个按钮发出的命令和参数；每种卡只给自己能用的裁决（VERDICTS_BY_KIND），表外的组合不出按钮。
 
 type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
@@ -31,7 +31,10 @@ const conflictCard = () => (screen.getByText(horizontal.summary).closest('.pm-pe
 const conflictRow = () => conflictCard().querySelector('.pm-conflict-actions') as HTMLElement
 const labelsOf = (row: HTMLElement) => [...row.querySelectorAll('button')].map(b => b.textContent)
 /** 所有裁决值对应的按钮名：表外的组合不出按钮。 */
-const VERDICT_LABELS = ['保留 A', '保留 B', '都保留，不算冲突', '确实不冲突', '记成例外', '并成版本']
+const VERDICT_LABELS = ['保留 A', '保留 B', '都保留，不算冲突', '记成例外', '新的替换旧的']
+// 一条全局一条项目的横向冲突：直接处理里有「记成例外」
+const GLOBAL_B = { ...B, scope: 'global' as const, workspacePath: undefined }
+const crossPair = { ...horizontal, right: GLOBAL_B } as PendingItem
 
 describe('处理视图：四种新发现的分组', () => {
   it('依据已变、跨项目重复在「等你决定」（排在冲突后面）；漏记的变化、例外提示在「可以整理」', () => {
@@ -52,7 +55,7 @@ describe('处理视图：四种新发现的分组', () => {
 })
 
 describe('漏记的变化', () => {
-  it('两条并排，建议留作当前的那条带标注；建议写明哪条是现在的、并成版本的后果；动作行只有「确实不冲突」「并成版本」，右上角是「不再提醒」', () => {
+  it('两条并排，建议留作当前的那条带标注；建议写明哪条是现在的、用新的替换旧的的后果；动作行只有「都保留，不算冲突」「新的替换旧的」，右上角是「不再提醒」', () => {
     setup([missed])
     const card = cardOf('漏记了一次变化')
     expect(within(card).getByText('服务监听 8100。')).toBeInTheDocument()
@@ -60,22 +63,22 @@ describe('漏记的变化', () => {
     const current = within(card).getByText('建议留作当前')
     expect(current.closest('section')).toBe(within(card).getByRole('region', { name: 'port-8200' }))
     expect(within(card).getAllByText('建议留作当前')).toHaveLength(1)
-    expect(within(card).getByText('端口从 8100 改成了 8200。「port-8200」像是现在的状态，「port-8100」是之前的。并成版本后「port-8100」成为「port-8200」的历史版本，不再带入对话，可以撤销；两条说的是不同的事，就点「确实不冲突」。')).toBeInTheDocument()
-    expect(actionsOf(card)).toEqual(['确实不冲突', '并成版本'])
+    expect(within(card).getByText('端口从 8100 改成了 8200。「port-8200」像是现在的状态，「port-8100」是之前的。用新的替换旧的后「port-8100」成为「port-8200」的历史版本，不再带入对话，可以撤销；两条说的是不同的事，就点「都保留，不算冲突」。')).toBeInTheDocument()
+    expect(actionsOf(card)).toEqual(['都保留，不算冲突', '新的替换旧的'])
     expect(within(card).getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
-    for (const label of ['保留 A', '保留 B', '都保留，不算冲突', '记成例外']) expect(within(card).queryByRole('button', { name: label })).toBeNull()
+    for (const label of ['保留 A', '保留 B', '记成例外']) expect(within(card).queryByRole('button', { name: label })).toBeNull()
   })
 
-  it('「并成版本」先在卡里选留作当前的那条（默认是建议的那条），确认后发 resolve as-versions 带 current；结果写明谁并进了谁，带撤销', async () => {
+  it('「新的替换旧的」先在卡里选留作当前的那条（默认是建议的那条），确认后发 resolve as-versions 带 current；结果写明谁并进了谁，带撤销', async () => {
     const { commands } = setup([missed])
-    fireEvent.click(screen.getByRole('button', { name: '并成版本' }))
+    fireEvent.click(screen.getByRole('button', { name: '新的替换旧的' }))
     const panel = screen.getByRole('group', { name: '哪条是现在的状态？' })
     expect(within(panel).getByRole('radio', { name: 'port-8200' })).toBeChecked()
     expect(within(panel).getByRole('radio', { name: 'port-8100' })).not.toBeChecked()
     expect(commands()).toEqual([])
-    await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: '并成版本' })) })
+    await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: '新的替换旧的' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-m', verdict: 'as-versions', current: 'new' }])
-    expect(await screen.findByText('已并成版本')).toBeInTheDocument()
+    expect(await screen.findByText('已用新的替换旧的')).toBeInTheDocument()
     expect(screen.getByText('「port-8100」成了「port-8200」的历史版本，不再带入对话。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-m' })
@@ -84,21 +87,21 @@ describe('漏记的变化', () => {
   it('可以改选留作当前的那条；没有建议时默认选后记下的那条；「取消」收起、什么都不发', async () => {
     const { commands } = setup([{ ...missed, current: undefined } as PendingItem])
     expect(screen.queryByText('建议留作当前')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '并成版本' }))
+    fireEvent.click(screen.getByRole('button', { name: '新的替换旧的' }))
     const panel = () => screen.getByRole('group', { name: '哪条是现在的状态？' })
     expect(within(panel()).getByRole('radio', { name: 'port-8200' })).toBeChecked()
     fireEvent.click(within(panel()).getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('group', { name: '哪条是现在的状态？' })).toBeNull()
     expect(commands()).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: '并成版本' }))
+    fireEvent.click(screen.getByRole('button', { name: '新的替换旧的' }))
     fireEvent.click(within(panel()).getByRole('radio', { name: 'port-8100' }))
-    await act(async () => { fireEvent.click(within(panel()).getByRole('button', { name: '并成版本' })) })
+    await act(async () => { fireEvent.click(within(panel()).getByRole('button', { name: '新的替换旧的' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-m', verdict: 'as-versions', current: 'old' }])
   })
 
-  it('「确实不冲突」发 resolve not-conflict；右上角「不再提醒」发 resolve dismiss；两种结果都能撤销', async () => {
+  it('「都保留，不算冲突」发 resolve not-conflict；右上角「不再提醒」发 resolve dismiss；两种结果都能撤销', async () => {
     const first = setup([missed])
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确实不冲突' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '都保留，不算冲突' })) })
     expect(first.commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-m', verdict: 'not-conflict' }])
     expect(await screen.findByText('已标为不冲突')).toBeInTheDocument()
     expect(screen.getByText('两条都留着；它们都不变时，体检不再报这一对。')).toBeInTheDocument()
@@ -117,7 +120,7 @@ describe('漏记的变化', () => {
 describe('漏记的变化：面板与失败', () => {
   it('选择面板开着时有一条变成读不到：面板收起，右上角「不再提醒」回来', () => {
     const { gateway } = setup([missed])
-    fireEvent.click(screen.getByRole('button', { name: '并成版本' }))
+    fireEvent.click(screen.getByRole('button', { name: '新的替换旧的' }))
     expect(screen.getByRole('group', { name: '哪条是现在的状态？' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '不再提醒' })).toBeNull()
     act(() => { gateway.setView('pending', view({ ...missed, left: null } as PendingItem)) })
@@ -125,10 +128,10 @@ describe('漏记的变化：面板与失败', () => {
     expect(screen.getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
   })
 
-  it('并成版本回 stale（两条体检后改过或不在用）：卡上写这次没处理、下次体检会重新判断，不写「重新打开修改」', async () => {
+  it('用新的替换旧的回 stale（两条体检后改过或不在用）：卡上写这次没处理、下次体检会重新判断，不写「重新打开修改」', async () => {
     setup([missed], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '这两条记忆已改变或不在用，保留条目，请重新体检。' }) as MemoryCommandResult })
-    fireEvent.click(screen.getByRole('button', { name: '并成版本' }))
-    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByRole('button', { name: '并成版本' })) })
+    fireEvent.click(screen.getByRole('button', { name: '新的替换旧的' }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByRole('button', { name: '新的替换旧的' })) })
     expect(await screen.findByText(/这两条在体检之后改过或不在用了，这次没有处理。下次体检会重新判断。/)).toBeInTheDocument()
     expect(screen.queryByText(/重新打开修改/)).toBeNull()
   })
@@ -265,16 +268,19 @@ describe('冲突：回查标记与新裁决', () => {
     for (const label of ['出处读不到', '出处这次没读', '已对照出处']) expect(screen.queryByText(label)).toBeNull()
   })
 
-  it('直接处理一排：保留 A、保留 B、并成版本、确实不冲突、记成例外（「都保留」拆成确实不冲突和记成例外）', () => {
-    setup([horizontal])
-    expect(labelsOf(conflictRow())).toEqual(['保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外'])
+  it('直接处理一排：同一范围的一对是保留 A、保留 B、新的替换旧的、都保留，不算冲突；一条全局一条项目时末尾多「记成例外」', () => {
+    const first = setup([horizontal])
+    expect(labelsOf(conflictRow())).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'])
+    first.unmount()
+    setup([crossPair])
+    expect(labelsOf(conflictRow())).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外'])
   })
 
   it.each([
-    ['确实不冲突', '确实不冲突？两条都留着，以后体检不再报它们', 'not-conflict', '已标为不冲突'],
+    ['都保留，不算冲突', '都保留，不算冲突？两条都留着，以后体检不再报它们', 'not-conflict', '已标为不冲突'],
     ['记成例外', '记成例外？两条都留着，以后体检不再报它们', 'exception', '已记成例外'],
   ] as const)('「%s」原位确认后发对应裁决；结果带撤销', async (label, question, verdict, chip) => {
-    const { commands } = setup([horizontal])
+    const { commands } = setup([crossPair])
     fireEvent.click(within(conflictRow()).getByRole('button', { name: label }))
     expect(commands()).toEqual([])
     await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: question })).getByRole('button', { name: label })) })
@@ -284,58 +290,58 @@ describe('冲突：回查标记与新裁决', () => {
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
-  it('「并成版本」在卡里选留作当前的那条（默认后记下的那条，可改选），确认后发 resolve as-versions 带 current', async () => {
+  it('「新的替换旧的」在卡里选留作当前的那条（默认后记下的那条，可改选），确认后发 resolve as-versions 带 current', async () => {
     const older = { ...A, createdAt: NOW - 5 * 86_400_000 }
     const newer = { ...B, createdAt: NOW - 86_400_000 }
     const { commands } = setup([{ ...horizontal, left: older, right: newer } as PendingItem])
-    fireEvent.click(within(conflictRow()).getByRole('button', { name: '并成版本' }))
+    fireEvent.click(within(conflictRow()).getByRole('button', { name: '新的替换旧的' }))
     const panel = screen.getByRole('group', { name: '哪条是现在的状态？' })
     expect(within(panel).getByRole('radio', { name: 'B · mock-db-in-tests' })).toBeChecked()
     fireEvent.click(within(panel).getByRole('radio', { name: 'A · postgres-in-tests' }))
-    await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: '并成版本' })) })
+    await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: '新的替换旧的' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'as-versions', current: 'a' }])
-    expect(await screen.findByText('已并成版本')).toBeInTheDocument()
+    expect(await screen.findByText('已用新的替换旧的')).toBeInTheDocument()
     expect(screen.getByText('按你的选择处理。「mock-db-in-tests」成了「postgres-in-tests」的历史版本，不再带入对话。')).toBeInTheDocument()
   })
 
-  it('有建议时直接并成版本回 stale：说明这次没处理、下次体检会重新判断；建议照旧在，不当成建议失效', async () => {
+  it('有建议时直接用新的替换旧的回 stale：说明这次没处理、下次体检会重新判断；建议照旧在，不当成建议失效', async () => {
     const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
     const item = { ...horizontal, left: { ...A, digest: 'sha1:a' }, right: { ...B, digest: 'sha1:b' }, suggestion: keepA } as PendingItem
     setup([item], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '这两条记忆已改变或不在用，保留条目，请重新体检。' }) as MemoryCommandResult })
     fireEvent.click(screen.getByRole('button', { name: '补充要求' }))
-    fireEvent.click(within(screen.getByRole('group', { name: '常用处理（可选）' })).getByRole('button', { name: '并成版本' }))
-    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByRole('button', { name: '并成版本' })) })
+    fireEvent.click(within(screen.getByRole('group', { name: '常用处理（可选）' })).getByRole('button', { name: '新的替换旧的' }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByRole('button', { name: '新的替换旧的' })) })
     expect(await screen.findByText(/这两条在体检之后改过或不在用了，这次没有处理。下次体检会重新判断。/)).toBeInTheDocument()
     expect(screen.queryByText(/建议已失效/)).toBeNull()
     expect(screen.getByText('A 是你明确说过的。')).toBeInTheDocument()
   })
 
-  it('有建议、能补充要求时：常用处理里是保留 A、保留 B、两者融合、并成版本、确实不冲突、记成例外；「记成例外」交回卡片原位确认', async () => {
+  it('有建议、能补充要求时：一条全局一条项目的一对，常用处理里是保留 A、保留 B、两者融合、新的替换旧的、都保留，不算冲突、记成例外；「记成例外」交回卡片原位确认', async () => {
     const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
-    const item = { ...horizontal, left: { ...A, digest: 'sha1:a' }, right: { ...B, digest: 'sha1:b' }, suggestion: keepA } as PendingItem
+    const item = { ...horizontal, left: { ...A, digest: 'sha1:a' }, right: { ...GLOBAL_B, digest: 'sha1:b' }, suggestion: keepA } as PendingItem
     const { commands } = setup([item])
     fireEvent.click(screen.getByRole('button', { name: '补充要求' }))
     const candidates = screen.getByRole('group', { name: '常用处理（可选）' })
-    expect(within(candidates).getAllByRole('button').map(b => b.textContent)).toEqual(['保留 A', '保留 B', '两者融合', '并成版本', '确实不冲突', '记成例外'])
+    expect(within(candidates).getAllByRole('button').map(b => b.textContent)).toEqual(['保留 A', '保留 B', '两者融合', '新的替换旧的', '都保留，不算冲突', '记成例外'])
     fireEvent.click(within(candidates).getByRole('button', { name: '记成例外' }))
     await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '记成例外？两条都留着，以后体检不再报它们' })).getByRole('button', { name: '记成例外' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'exception' }])
   })
 })
 
-describe('垂直冲突：「都保留」拆成确实不冲突和记成例外', () => {
+describe('垂直冲突：「都保留」拆成「都保留，不算冲突」和「记成例外」', () => {
   const V = memory({ id: 'v', content: '用 npm。', digest: 'sha1:v', updatedAt: 333 })
   const verticalCard = () => (screen.getByText(vertical.summary).closest('.pm-pending-item') as HTMLElement)
   const verticalRow = () => verticalCard().querySelector('.pm-conflict-actions') as HTMLElement
 
-  it('直接处理一排：以文件为准，删除这条、确实不冲突、记成例外；没有「并成版本」，也没有「都保留，不算冲突」', () => {
+  it('直接处理一排：以文件为准，删除这条、都保留，不算冲突、记成例外；没有「新的替换旧的」', () => {
     setup([vertical])
-    expect(labelsOf(verticalRow())).toEqual(['以文件为准，删除这条', '确实不冲突', '记成例外'])
-    for (const label of ['并成版本', '都保留，不算冲突']) expect(within(verticalCard()).queryByRole('button', { name: label })).toBeNull()
+    expect(labelsOf(verticalRow())).toEqual(['以文件为准，删除这条', '都保留，不算冲突', '记成例外'])
+    for (const label of ['新的替换旧的']) expect(within(verticalCard()).queryByRole('button', { name: label })).toBeNull()
   })
 
   it.each([
-    ['确实不冲突', '确实不冲突？这条记忆和指令文件都留着，以后体检不再报它们', 'not-conflict', '已标为不冲突'],
+    ['都保留，不算冲突', '都保留，不算冲突？这条记忆和指令文件都留着，以后体检不再报它们', 'not-conflict', '已标为不冲突'],
     ['记成例外', '记成例外？这条记忆和指令文件都留着，以后体检不再报它们', 'exception', '已记成例外'],
   ] as const)('「%s」原位确认后发对应裁决；问句和结果写这条记忆和指令文件，带撤销', async (label, question, verdict, chip) => {
     const { commands } = setup([vertical])
@@ -350,19 +356,21 @@ describe('垂直冲突：「都保留」拆成确实不冲突和记成例外', (
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-v' })
   })
 
-  it('补充要求的常用处理：以文件为准，删除这条、改写这条记忆、确实不冲突、记成例外；「确实不冲突」交回卡片原位确认', async () => {
+  it('补充要求的常用处理：以文件为准，删除这条、改写这条记忆、都保留，不算冲突、记成例外；「都保留，不算冲突」交回卡片原位确认', async () => {
     const { commands } = setup([{ ...vertical, memory: V, noSuggestion: { code: 'not-generated' } } as PendingItem])
     fireEvent.click(screen.getByRole('button', { name: '补充要求' }))
     const candidates = screen.getByRole('group', { name: '常用处理（可选）' })
-    expect(within(candidates).getAllByRole('button').map(b => b.textContent)).toEqual(['以文件为准，删除这条', '改写这条记忆', '确实不冲突', '记成例外'])
-    fireEvent.click(within(candidates).getByRole('button', { name: '确实不冲突' }))
-    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '确实不冲突？这条记忆和指令文件都留着，以后体检不再报它们' })).getByRole('button', { name: '确实不冲突' })) })
+    expect(within(candidates).getAllByRole('button').map(b => b.textContent)).toEqual(['以文件为准，删除这条', '改写这条记忆', '都保留，不算冲突', '记成例外'])
+    fireEvent.click(within(candidates).getByRole('button', { name: '都保留，不算冲突' }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '都保留，不算冲突？这条记忆和指令文件都留着，以后体检不再报它们' })).getByRole('button', { name: '都保留，不算冲突' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-v', verdict: 'not-conflict' }])
   })
 })
 
 describe('同一条目换了种类', () => {
   const conflictSameId = (): PendingItem => ({ ...horizontal, decisionId: 'd-m' }) as PendingItem
+  // 同一范围的一对、卡上没有版本：直接处理四个
+  const SAME_SCOPE_DIRECT = ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突']
 
   it('漏记的变化点了「不再提醒」、视图刷掉它之后，同一 id 又挂出冲突：结果卡让位，新冲突的直接处理照常出', async () => {
     const { gateway } = setup([missed])
@@ -372,7 +380,7 @@ describe('同一条目换了种类', () => {
     expect(screen.getByText('这几条都不变时不再提醒。')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view(conflictSameId())) })
     expect(screen.queryByText('这几条都不变时不再提醒。')).toBeNull()
-    expect(labelsOf(conflictRow())).toEqual(['保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外'])
+    expect(labelsOf(conflictRow())).toEqual(SAME_SCOPE_DIRECT)
   })
 
   it('命令刚成功、视图还没刷新时仍是旧的那条：结果卡留着，旧卡不回来', async () => {
@@ -381,7 +389,7 @@ describe('同一条目换了种类', () => {
     expect(await screen.findByText('这几条都不变时不再提醒。')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view(missed)) })
     expect(screen.getByText('这几条都不变时不再提醒。')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '并成版本' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '新的替换旧的' })).toBeNull()
   })
 
   it('旧种类的命令迟到成功时，视图里已经是同一 id 的新种类：新卡留着，不被旧结果遮住', async () => {
@@ -392,7 +400,7 @@ describe('同一条目换了种类', () => {
     act(() => { gateway.setView('pending', view(conflictSameId())) })
     await act(async () => { finish({ ok: true, cmd: 'resolve', decisionId: 'd-m' } as MemoryCommandResult) })
     expect(screen.queryByText('这几条都不变时不再提醒。')).toBeNull()
-    expect(labelsOf(conflictRow())).toEqual(['保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外'])
+    expect(labelsOf(conflictRow())).toEqual(SAME_SCOPE_DIRECT)
   })
 
   it('冲突卡上写了一半的补充要求：体检把这一对改判成漏记的变化后换成新种类的卡，原来的草稿不带过去，改判回冲突时也不再出现', () => {

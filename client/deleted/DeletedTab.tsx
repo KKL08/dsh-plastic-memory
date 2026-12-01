@@ -29,7 +29,7 @@ function inScope(item: DeletedItem, scope: PageScope): boolean {
 
 /**
  * 来源：垂直冲突（有基线出处）是「以基线为准」；横向写胜方（counterpartId）的名字，在全部记忆和最近删除里都找不到时写 id；
- * 融合时并入删掉的（plan-applied）写并进了哪条；并成版本时删掉的旧状态那条（as-versions）写成了哪条的历史版本。
+ * 融合时并入删掉的（plan-applied）写并进了哪条；「新的替换旧的」时删掉的旧状态那条（as-versions）写成了哪条的历史版本。
  * 旧条目没记对方：keep-left 删的是 B（以 A 为准），keep-right 删的是 A。
  */
 function causeLabel(cause: NonNullable<DeletedItem['cause']>, names: ReadonlyMap<string, string>, t: Translate): string {
@@ -43,7 +43,7 @@ const counterpartName = (cause: NonNullable<DeletedItem['cause']>, names: Readon
   cause.counterpartId === undefined ? '' : names.get(cause.counterpartId) ?? cause.counterpartId
 
 /**
- * 恢复之后会怎样：删一方的裁决恢复即撤销、冲突回到待处理；并成版本时删掉的恢复即撤销整次并成版本、这一对回到待处理（漏记的变化或冲突）；
+ * 恢复之后会怎样：删一方的裁决恢复即撤销、冲突回到待处理；「新的替换旧的」时删掉的恢复即撤销整次「新的替换旧的」、这一对回到待处理（漏记的变化或冲突）；
  * 融合时并入的只带回这一条，融合稿不退回，要两条都退回用「撤销本次融合」（体检关闭时撤销不了，不提）。
  */
 function restoreHint(cause: NonNullable<DeletedItem['cause']>, names: ReadonlyMap<string, string>, canUndoMerge: boolean, t: Translate): string {

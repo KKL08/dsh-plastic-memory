@@ -15,24 +15,24 @@ import { SESSION, config, A, B, horizontal, view, scannedHealth, setup } from '.
 
 describe('横向冲突卡的处理建议', () => {
   type Horizontal = Extract<PendingItem, { kind: 'conflict-horizontal' }>
-  const withState = (extra: Partial<Horizontal>): PendingItem => ({ ...horizontal, ...extra }) as PendingItem
+  // 两条都带卡片版本：能交给模型，建议块才给「给出建议」
+  const withState = (extra: Partial<Horizontal>): PendingItem => ({ ...horizontal, left: { ...A, digest: 'sha1:a' }, right: { ...B, digest: 'sha1:b' }, ...extra }) as PendingItem
   const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的，B 是推断的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
   const mergeEdit = { kind: 'edit', memoryId: 'a', content: '集成测试用真实 Postgres，单元测试可以 mock 数据库。', name: A.name, summary: A.summary, tags: [] } as const satisfies Suggestion['ops'][number]
   const merged: Suggestion = { id: 'sg_2', action: 'merge', reason: '两边各有适用场景。', isSourced: false, ops: [{ ...mergeEdit, tags: [] }, { kind: 'forget', memoryId: 'b' }] }
-  const block = () => document.querySelector('.pm-suggestion') as HTMLElement
+  const block = () => document.querySelector('.pm-suggestion, .pm-suggestion-none') as HTMLElement
 
-  it('有建议：模型图标、加粗的结论、一句理由；直接处理的按钮照旧，没有「补上建议」', () => {
+  it('有建议：「建议：」后面是加粗的结论，「理由：」后面一句理由；没有「给出建议」', () => {
     setup([withState({ suggestion: keepA })])
-    expect(block().querySelector('.pm-icon, svg')).not.toBeNull()
+    expect([...block().querySelectorAll('.pm-plan-label')].map(l => l.textContent)).toEqual(['建议：', '理由：'])
     expect(within(block()).getByText('保留 A').tagName).toBe('STRONG')
     expect(within(block()).getByText('A 是你明确说过的，B 是推断的。')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /补上建议/ })).toBeNull()
-    expect(screen.getByRole('button', { name: '保留 B' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /给出建议/ })).toBeNull()
   })
 
   it.each([
     ['keep-b', '保留 B'],
-    ['keep-both', '都保留（不算冲突）'],
+    ['keep-both', '都保留，不算冲突'],
   ] as const)('结论 %s 写成「%s」', (action, label) => {
     setup([withState({ suggestion: { ...keepA, action, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'keep', memoryId: 'b' }] } })])
     expect(within(block()).getByText(label)).toBeInTheDocument()
@@ -57,20 +57,20 @@ describe('横向冲突卡的处理建议', () => {
     expect(within(block()).getByText('融合后（写进 B，A 进最近删除）')).toBeInTheDocument()
   })
 
-  it('含高危密钥：写明哪条有密钥、不会发给模型，没有「补上建议」', () => {
+  it('含高危密钥：写明哪条有密钥、不会发给模型，没有「给出建议」', () => {
     setup([withState({ right: { ...B, hasSecret: true }, noSuggestion: { code: 'has-secret' } })])
     expect(within(block()).getByText('这次没有建议')).toBeInTheDocument()
     expect(within(block()).getByText('B 里有密钥，不会发给模型。可以直接选下面的处理方式。')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /补上建议/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /给出建议/ })).toBeNull()
   })
 
-  it('还没生成：页面加载时不问模型；点「补上建议」只发 suggest，生成中显示「正在生成建议……」，视图带来建议后原位换成建议', async () => {
+  it('还没生成：页面加载时不问模型；点「给出建议」只发 suggest，生成中显示「正在生成建议……」，视图带来建议后原位换成建议', async () => {
     const { gateway, commands } = setup([withState({ noSuggestion: { code: 'not-generated' } })], {
       respond: command => (command.cmd === 'suggest' ? { ok: true, cmd: 'suggest', decisionId: 'd-h' } : { ok: true, cmd: command.cmd }),
     })
     expect(gateway.modelRequests).toEqual([])
     expect(within(block()).getByText('这条还没有建议')).toBeInTheDocument()
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     expect(await within(block()).findByText('正在生成建议……')).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'suggest', decisionId: 'd-h' }])
     // 命令回来了、视图还没换：仍在等
@@ -81,9 +81,9 @@ describe('横向冲突卡的处理建议', () => {
     expect(within(block()).queryByText('正在生成建议……')).toBeNull()
   })
 
-  it('「补上建议」「再试一次」按钮带模型图标（和建议块上的同一个），读屏名称仍只是按钮文字', () => {
+  it('「给出建议」「再试一次」按钮带模型图标（和建议块上的同一个），读屏名称仍只是按钮文字', () => {
     const modelIcon = render(<Icon name="sparkle" size={14} />).container.querySelector('svg')!
-    for (const [noSuggestion, label] of [[{ code: 'not-generated' }, '补上建议'], [{ code: 'failed', cause: { kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429' } }, '再试一次']] as const) {
+    for (const [noSuggestion, label] of [[{ code: 'not-generated' }, '给出建议'], [{ code: 'failed', cause: { kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429' } }, '再试一次']] as const) {
       const card = setup([withState({ noSuggestion })])
       const icon = within(block()).getByRole('button', { name: label }).querySelector('svg')
       expect(icon).not.toBeNull()
@@ -93,19 +93,19 @@ describe('横向冲突卡的处理建议', () => {
     }
   })
 
-  it('命令成功而视图一直没带来建议：等够时间回到「补上建议」，不一直转', async () => {
+  it('命令成功而视图一直没带来建议：等够时间回到「给出建议」，不一直转', async () => {
     vi.useFakeTimers()
     try {
       setup([withState({ noSuggestion: { code: 'not-generated' } })], {
         respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) as MemoryCommandResult,
       })
-      fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+      fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
       await act(async () => { await vi.advanceTimersByTimeAsync(0) }) // 命令结果回来，开始等视图
       await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_FOR_VIEW_MS - 1) })
       expect(within(block()).getByText('正在生成建议……')).toBeInTheDocument()
       await act(async () => { await vi.advanceTimersByTimeAsync(1) })
       expect(within(block()).queryByText('正在生成建议……')).toBeNull()
-      expect(within(block()).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+      expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }
@@ -114,12 +114,12 @@ describe('横向冲突卡的处理建议', () => {
   it('「停止」只是不再等：回到没有建议，迟到的失败不显示', async () => {
     let answer!: (r: MemoryCommandResult) => void
     setup([withState({ noSuggestion: { code: 'not-generated' } })], { respond: () => new Promise((resolve) => { answer = resolve }) })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     fireEvent.click(await within(block()).findByRole('button', { name: '停止' }))
-    expect(within(block()).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
     await act(async () => { answer({ ok: false, cmd: 'suggest', code: 'llm-failed', detail: '限流' }) })
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(within(block()).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
   })
 
   it('生成失败（视图带原因）：写原因，按钮变成「再试一次」', () => {
@@ -136,16 +136,16 @@ describe('横向冲突卡的处理建议', () => {
 
   it('命令失败：原位写原因，按钮变成「再试一次」', async () => {
     setup([withState({ noSuggestion: { code: 'not-generated' } })], { respond: () => ({ ok: false, cmd: 'suggest', code: 'llm-failed', detail: '连不上' }) })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     expect(await within(block()).findByRole('alert')).toHaveTextContent('模型出错了：连不上')
     expect(within(block()).getByRole('button', { name: '再试一次' })).toBeInTheDocument()
   })
 
-  it('拿不到模型：写原因，不再显示「补上建议」', async () => {
+  it('拿不到模型：写原因，不再显示「给出建议」', async () => {
     setup([withState({ noSuggestion: { code: 'not-generated' } })], { respond: () => ({ ok: false, cmd: 'suggest', code: 'llm-unavailable' }) })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     expect(await within(block()).findByText('拿不到当前会话的模型。')).toBeInTheDocument()
-    expect(within(block()).queryByRole('button', { name: /补上建议|再试一次/ })).toBeNull()
+    expect(within(block()).queryByRole('button', { name: /给出建议|再试一次/ })).toBeNull()
   })
 
   /** 待处理 tab 换一个借来的会话重画（会话由页面传进来）。 */
@@ -160,58 +160,58 @@ describe('横向冲突卡的处理建议', () => {
     return { gateway, switchTo: (sessionId: string) => { rerender(ui({ ...SESSION, sessionId })) } }
   }
 
-  it('拿不到模型不随会话保留：换了会话重新给「补上建议」', async () => {
+  it('拿不到模型不随会话保留：换了会话重新给「给出建议」', async () => {
     const { gateway, switchTo } = setupSwitchable([withState({ noSuggestion: { code: 'not-generated' } })], {
       respond: () => ({ ok: false, cmd: 'suggest', code: 'llm-unavailable' }),
     })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     expect(await within(block()).findByText('拿不到当前会话的模型。')).toBeInTheDocument()
     switchTo('s2')
     expect(within(block()).queryByText('拿不到当前会话的模型。')).toBeNull()
-    expect(within(block()).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
     expect(gateway.modelRequests).toEqual([])
   })
 
   it('这个会话已知拿不到模型（同页别处问过）：直接写原因、不给按钮，建议块自己不问', () => {
     const bloat: PendingItem = { kind: 'advice', level: 'advice', type: 'bloat', memories: [memory({ id: 'bl', digest: 'sha1:bl' })] }
     const { gateway } = setup([withState({ noSuggestion: { code: 'not-generated' } }), bloat], { model: null })
-    expect(within(block()).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '修改' }))
     expect(gateway.modelRequests.length).toBeGreaterThan(0)
     expect(new Set(gateway.modelRequests)).toEqual(new Set(['s1']))
     expect(within(block()).getByText('拿不到当前会话的模型。')).toBeInTheDocument()
-    expect(within(block()).queryByRole('button', { name: /补上建议|再试一次/ })).toBeNull()
+    expect(within(block()).queryByRole('button', { name: /给出建议|再试一次/ })).toBeNull()
   })
 
   it('生成中换了会话：回到没有建议，旧会话迟到的失败不显示', async () => {
     let answer!: (r: MemoryCommandResult) => void
     const { switchTo } = setupSwitchable([withState({ noSuggestion: { code: 'not-generated' } })], { respond: () => new Promise((resolve) => { answer = resolve }) })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     expect(await within(block()).findByText('正在生成建议……')).toBeInTheDocument()
     switchTo('s2')
     expect(within(block()).queryByText('正在生成建议……')).toBeNull()
-    expect(within(block()).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
     await act(async () => { answer({ ok: false, cmd: 'suggest', code: 'llm-failed', detail: '限流' }) })
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(within(block()).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
   })
 
   it('写入时条目正被别处认领：回到可再点的样子，不提示别处已处理；条目不在了才提示', async () => {
     let code: 'claimed' | 'not-found' = 'claimed'
     setup([withState({ noSuggestion: { code: 'not-generated' } })], { respond: () => ({ ok: false, cmd: 'suggest', code }) })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
-    expect(await within(block()).findByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
+    expect(await within(block()).findByRole('button', { name: '给出建议' })).toBeInTheDocument()
     expect(document.querySelector('.pm-pending-refused')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
     code = 'not-found'
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     await waitFor(() => { expect(document.querySelector('.pm-pending-refused')).not.toBeNull() })
   })
 
   it('命令失败的结果到达时视图里的原因已经变了：让给视图，不再显示本地的错误行', async () => {
     let answer!: (r: MemoryCommandResult) => void
     const { gateway } = setup([withState({ noSuggestion: { code: 'not-generated' } })], { respond: () => new Promise((resolve) => { answer = resolve }) })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     expect(await within(block()).findByText('正在生成建议……')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view(withState({ noSuggestion: { code: 'failed', cause: { kind: 'model-error', hostCode: 'RATE_LIMIT' } } }))) })
     await act(async () => { answer({ ok: false, cmd: 'suggest', code: 'llm-failed', detail: '限流' }) })
@@ -223,7 +223,7 @@ describe('横向冲突卡的处理建议', () => {
   it('命令成功的结果到达时视图里的原因已经变了：直接显示视图的，不再等', async () => {
     let answer!: (r: MemoryCommandResult) => void
     const { gateway } = setup([withState({ noSuggestion: { code: 'not-generated' } })], { respond: () => new Promise((resolve) => { answer = resolve }) })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     expect(await within(block()).findByText('正在生成建议……')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view(withState({ noSuggestion: { code: 'undecided', reason: '需要你确认用哪个。' } }))) })
     await act(async () => { answer({ ok: true, cmd: 'suggest', decisionId: 'd-h' }) })
@@ -241,11 +241,11 @@ describe('横向冲突卡的处理建议', () => {
     expect(block().querySelector('.pm-pending-error')).toBeNull()
   })
 
-  it('点「补上建议」后模型判断不了：视图带来原因后原位换成如实说明', async () => {
+  it('点「给出建议」后模型判断不了：视图带来原因后原位换成如实说明', async () => {
     const { gateway } = setup([withState({ noSuggestion: { code: 'not-generated' } })], {
       respond: () => ({ ok: true, cmd: 'suggest', decisionId: 'd-h' }),
     })
-    fireEvent.click(within(block()).getByRole('button', { name: '补上建议' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
     await waitFor(() => { expect(gateway.executed).toHaveLength(1) })
     act(() => { gateway.setView('pending', view(withState({ noSuggestion: { code: 'undecided', reason: '日期一样，分不出。' } }))) })
     expect(await within(block()).findByText('模型判断不了哪条对')).toBeInTheDocument()
@@ -259,13 +259,13 @@ describe('体检之后的建议：「正在生成」、名额用完、「全部�
   /** 第 n 条横向冲突（各自两条记忆）。 */
   const pair = (n: number, extra: Partial<Horizontal>): PendingItem => ({
     ...horizontal, decisionId: `d${n}`, summary: `第 ${n} 对互相矛盾`, preferredId: `a${n}`,
-    left: memory({ id: `a${n}`, name: `A${n}`, content: `A${n} 的内容` }), right: memory({ id: `b${n}`, name: `B${n}`, content: `B${n} 的内容` }), ...extra,
+    left: memory({ id: `a${n}`, name: `A${n}`, content: `A${n} 的内容`, digest: `sha1:a${n}` }), right: memory({ id: `b${n}`, name: `B${n}`, content: `B${n} 的内容`, digest: `sha1:b${n}` }), ...extra,
   }) as PendingItem
-  const blocks = () => [...document.querySelectorAll<HTMLElement>('.pm-suggestion')]
+  const blocks = () => [...document.querySelectorAll<HTMLElement>('.pm-suggestion, .pm-suggestion-none')]
   const row = () => document.querySelector('.pm-suggest-all') as HTMLElement | null
   const missing = { noSuggestion: { code: 'not-generated' } } as const
 
-  it('后续段正在生成的卡写「正在生成建议……」，不给「补上建议」也不给「停止」；建议随视图补上', async () => {
+  it('后续段正在生成的卡写「正在生成建议……」，不给「给出建议」也不给「停止」；建议随视图补上', async () => {
     const { gateway } = setup([pair(1, { ...missing, isGeneratingSuggestion: true })])
     const [card] = blocks()
     expect(within(card!).getByRole('status')).toHaveTextContent('正在生成建议……')
@@ -274,12 +274,12 @@ describe('体检之后的建议：「正在生成」、名额用完、「全部�
     expect(await within(blocks()[0]!).findByText('保留 A')).toBeInTheDocument()
   })
 
-  it('自动体检名额用完：写原因，给「补上建议」', () => {
+  it('自动体检名额用完：写原因，给「给出建议」', () => {
     setup([pair(1, { noSuggestion: { code: 'quota-exhausted' } })])
     const [card] = blocks()
     expect(within(card!).getByText('这条还没有建议')).toBeInTheDocument()
     expect(within(card!).getByText('自动体检这次给的建议条数到上限了，没轮到这条。')).toBeInTheDocument()
-    expect(within(card!).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(card!).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
   })
 
   it('两条以上没有建议才有「全部补上」；有建议、正在生成、含密钥、判断不了的不算', () => {
@@ -320,7 +320,7 @@ describe('体检之后的建议：「正在生成」、名额用完、「全部�
     expect(await within(row()!).findByText('正在生成建议 1 / 3……')).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'suggest', decisionId: 'd1' }])
     expect(within(blocks()[0]!).getByText('正在生成建议……')).toBeInTheDocument()
-    expect(within(blocks()[1]!).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(blocks()[1]!).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
     // 第一条写成了、视图带来建议；第二条接着发
     act(() => { gateway.setView('pending', view(pair(1, { suggestion: keepA }), pair(2, missing), pair(3, missing))) })
     await act(async () => { answers[0]!({ ok: true, cmd: 'suggest', decisionId: 'd1' }) })
@@ -358,7 +358,7 @@ describe('体检之后的建议：「正在生成」、名额用完、「全部�
     fireEvent.click(within(row()!).getByRole('button', { name: '全部补上' }))
     fireEvent.click(await within(row()!).findByRole('button', { name: '停止' }))
     expect(row()).toHaveTextContent('3 条还没有建议')
-    expect(within(blocks()[0]!).getByRole('button', { name: '补上建议' })).toBeInTheDocument()
+    expect(within(blocks()[0]!).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
     // 已发出的那条回来了、视图带来它的建议：不再发下一条
     act(() => { gateway.setView('pending', view(pair(1, { suggestion: keepA }), pair(2, missing), pair(3, missing))) })
     await act(async () => { answers[0]!({ ok: true, cmd: 'suggest', decisionId: 'd1' }) })
@@ -399,7 +399,8 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     // 融合稿的名称和两条原名都不同：锁住结果里各处取的是融合前还是融合后的名称
     ops: [{ kind: 'edit', memoryId: 'a', content: '集成测试用真实 Postgres。', name: 'db-in-tests', summary: A.summary, tags: [] }, { kind: 'forget', memoryId: 'b' }],
   }
-  const DIRECT = ['保留 A', '保留 B', '并成版本', '确实不冲突', '记成例外']
+  // 卡上没有版本（不能交给模型）：同一范围的一对，直接处理是四个，没有记成例外
+  const DIRECT = ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突']
   const rowOf = () => document.querySelector('.pm-conflict-actions') as HTMLElement
   const labelsOf = (row: HTMLElement) => [...row.querySelectorAll('button')].map(b => b.textContent)
   const press = async (button: HTMLElement) => {
@@ -538,7 +539,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     ['生成失败', { noSuggestion: { code: 'failed', cause: { kind: 'unparseable' } } }],
     ['模型判断不了', { noSuggestion: { code: 'undecided', reason: '两条都没写日期。' } }],
     ['含高危密钥', { right: { ...B, hasSecret: true }, noSuggestion: { code: 'has-secret' } }],
-  ] as const)('没有建议（%s）：按钮行是直接处理的五个按钮，没有「采纳建议」', (_label, extra) => {
+  ] as const)('没有建议（%s）：按钮行是直接处理的四个按钮，没有「采纳建议」', (_label, extra) => {
     setup([withState(extra as Partial<Horizontal>)])
     expect(screen.queryByRole('button', { name: '采纳建议' })).toBeNull()
     expect(labelsOf(rowOf())).toEqual(DIRECT)
@@ -565,10 +566,10 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-right' }])
   })
 
-  it('「确实不冲突」：确认「确实不冲突？两条都留着，以后体检不再报它们」后发 resolve not-conflict', async () => {
+  it('「都保留，不算冲突」：确认「都保留，不算冲突？两条都留着，以后体检不再报它们」后发 resolve not-conflict', async () => {
     const { commands } = setup([withState({ noSuggestion: { code: 'not-generated' } })])
-    fireEvent.click(screen.getByRole('button', { name: '确实不冲突' }))
-    fireEvent.click(within(screen.getByRole('group', { name: '确实不冲突？两条都留着，以后体检不再报它们' })).getByRole('button', { name: '确实不冲突' }))
+    fireEvent.click(screen.getByRole('button', { name: '都保留，不算冲突' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '都保留，不算冲突？两条都留着，以后体检不再报它们' })).getByRole('button', { name: '都保留，不算冲突' }))
     expect(await screen.findByText('已标为不冲突')).toBeInTheDocument()
     expect(screen.getByText('按你的选择处理。两条都留着；它们都不变时，体检不再报这一对。')).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'not-conflict' }])
@@ -692,7 +693,7 @@ describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(withState({ suggestion: keepA })), health: scannedHealth(NOW) } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
     expect(screen.getByText('If you adopt it, “mock-db-in-tests” moves to Recently deleted, where it can be restored.')).toBeInTheDocument()
-    expect(labelsOf(rowOf())).toEqual(['Adopt suggestion', 'Keep A', 'Keep B', 'Merge as versions', 'Not a conflict', 'Mark as exception'])
+    expect(labelsOf(rowOf())).toEqual(['Adopt suggestion', 'Keep A', 'Keep B', 'Replace old with new', 'Keep both, not a conflict'])
     fireEvent.click(screen.getByRole('button', { name: 'Adopt suggestion' }))
     expect(await screen.findByText('Kept “postgres-in-tests”')).toBeInTheDocument()
     expect(screen.getByText('Done as the model suggested. “mock-db-in-tests” was deleted. You can restore it from Recently deleted.')).toBeInTheDocument()

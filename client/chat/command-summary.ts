@@ -19,7 +19,7 @@ export type CommandLine =
   | { state: 'running' | 'ok'; action?: Summary | undefined; note?: 'awaiting' | 'elsewhere' | 'busy' }
   | { state: 'error'; action?: Summary | undefined; reason: Summary | string }
 
-/** resolve 按裁决值写：保留一方、两条都留（旧取值）、并成版本、确实不冲突、记成例外、不再提醒（体检发现的忽略，含「仍然成立」「留在各自项目」）、采纳记忆梦境的方案。 */
+/** resolve 按裁决值写：保留一方、两条都留（旧取值）、「新的替换旧的」、「都保留，不算冲突」、记成例外、不再提醒（体检发现的忽略，含「仍然成立」「留在各自项目」）、采纳记忆梦境的方案。 */
 const RESOLVE_SUMMARY = {
   'keep-left': 'chat.command.resolve.one',
   'keep-right': 'chat.command.resolve.one',

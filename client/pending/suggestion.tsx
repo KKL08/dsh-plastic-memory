@@ -1,14 +1,14 @@
 /**
- * 处理卡的建议块（见词表「处理建议」「处理卡」）：有建议时写模型图标、加粗的结论、一句理由，融合、改写时带稿、写进哪条和原位对照；
- * 没有建议时写原因，能补的给「补上建议」（失败、模型判断不了之后是「再试一次」）。采纳和直接处理的按钮在块外（cards.tsx HorizontalActions）；
+ * 处理卡的建议块（见词表「处理建议」「处理卡」）：有建议时写「建议：」加粗的结论、「理由：」一句理由，融合、改写时带稿、写进哪条和原位对照；
+ * 没有建议时写原因，能补的给「给出建议」（失败、模型判断不了之后是「再试一次」）。采纳和直接处理的按钮在块外（cards.tsx HorizontalActions）；
  * 采纳时这份建议已失效，卡片把它当作没有建议，并经 notice 写明原因。冲突卡之外的卡型以后各给结论文案。
  * 模型判断不了哪条对时如实写明加它说的理由，不按错误显示：不给结论，由用户用下面的按钮自己定。
- * 「补上建议」发 suggest：服务端生成后写进账本、重写视图，建议跟着视图来，命令结果只说成没成。生成中只锁这一块。
+ * 「给出建议」发 suggest：服务端生成后写进账本、重写视图，建议跟着视图来，命令结果只说成没成。生成中只锁这一块。
  * 「停止」只是不再等：已经发出的这一条照常生成、写进账本，稍后跟着视图出现；之后到达的结果按请求序号认出来丢掉。换了会话同样作废在途请求、清掉本地状态。
  * 体检之后的后续段正在给这一条排队或生成时（视图带「正在生成」标记），写「正在生成建议……」、不给按钮也不给「停止」：那一段不归这张卡管，生成完建议跟着视图来。
  * 页面加载时不问模型（问一次会在借来的会话日志里留一条记录）：只读这个会话已知的模型状态（别处问过才有），此外点过之后服务端回 llm-unavailable 才知道拿不到。
  */
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { MemoryCard, MemoryCommand, NoSuggestion, PendingItem, ProposalAction, Suggestion } from '../../src/gui/contract.ts'
 import { interpret } from '../command/protocol.ts'
 import { causeText } from '../checkup/StatusBar.tsx'
@@ -52,7 +52,7 @@ function failureText(cause: NonNullable<NoSuggestion['cause']>, t: Translate): s
   return causeText({ kind: cause.kind, ...(cause.hostCode !== undefined ? { hostCode: cause.hostCode } : {}) }, t)
 }
 
-export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggestion, isGenerating = false, notice, session, onRefused }: {
+export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggestion, isGenerating = false, notice, session, onRefused, canGenerate = true, isModelGone = false, onUnavailable, onBusyChange, blocked, onRequest, isRequesting = false, requestUnavailable }: {
   decisionId: string
   /** A、B 两条（视图里的卡片），融合稿写进哪条、对照的原文按它们找；垂直冲突只有这一条（left）。 */
   left: MemoryCard
@@ -66,6 +66,24 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
   session: BorrowedSession
   /** 这一条已在别处处理（条目不在了、正被认领）。 */
   onRefused: () => void
+  /** 卡片能不能交给模型生成（cards.tsx canGenerate）：不能时不给「给出建议」，只写原因。 */
+  canGenerate?: boolean
+  /** 卡片上别的请求回过拿不到模型：原因按拿不到模型写。 */
+  isModelGone?: boolean
+  /** 「给出建议」回 llm-unavailable：告诉卡片。 */
+  onUnavailable?: () => void
+  /** 单卡生成在途（发出到视图带来建议或不再等）的开始和结束：卡片在生成中不出别的入口。 */
+  onBusyChange?: (isBusy: boolean) => void
+  /** 卡片不能交给模型时的原因（cards.tsx blockedReasonOf）：没有建议时写在说明行。 */
+  blocked?: string | undefined
+  /**
+   * 没有建议、能交给模型时，说明行下面一行是「给出建议」「补充要求」（卡片自己的按钮行这时不出）。onRequest 是「补充要求」；
+   * 输入区开着（isRequesting）时这一行不出，免得方案生成中还能点「给出建议」。
+   */
+  onRequest?: () => void
+  isRequesting?: boolean
+  /** 「补充要求」暂不可用的原因（命令在途等）。 */
+  requestUnavailable?: string | undefined
 }) {
   const t = useT()
   const gateway = useGateway()
@@ -87,8 +105,20 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
   useEffect(() => {
     setPhase(prev => ((prev.kind === 'waiting' || prev.kind === 'failed') && (suggestion !== undefined || prev.signature !== signature) ? { kind: 'idle' } : prev))
   }, [signature, suggestion])
+  // 命令还没回来、建议已由视图先带到：照建议显示，不再等这次的结果
+  useEffect(() => {
+    if (suggestion === undefined) return
+    seq.current += 1
+    setPhase(prev => (prev.kind === 'busy' ? { kind: 'idle' } : prev))
+  }, [suggestion])
   // 命令成功而视图一直没变（建议刚写完，两条又被改了，它在视图里已不算数）：等够时间回到可以再点的样子
   const isWaiting = phase.kind === 'waiting'
+  const isBusy = phase.kind === 'busy' || isWaiting
+  const busyChange = useRef(onBusyChange)
+  busyChange.current = onBusyChange
+  useEffect(() => { busyChange.current?.(isBusy) }, [isBusy])
+  // 生成中建议块卸载（成员读不到了）：告诉卡片不再生成
+  useEffect(() => () => { busyChange.current?.(false) }, [])
   useEffect(() => {
     if (!isWaiting) return
     const timer = setTimeout(() => { setPhase(prev => (prev.kind === 'waiting' ? { kind: 'idle' } : prev)) }, WAIT_FOR_VIEW_MS)
@@ -111,7 +141,7 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
       // 等结果期间视图已经换了（别处生成完、记下了失败或判断不了）：照视图显示，不再等、不再写本地的错误
       const isViewChanged = latestSignature.current !== clicked
       if (r.ok) { setPhase(isViewChanged ? { kind: 'idle' } : { kind: 'waiting', signature: clicked }); return }
-      if (r.code === 'llm-unavailable') { setPhase({ kind: 'unavailable' }); return }
+      if (r.code === 'llm-unavailable') { setPhase({ kind: 'unavailable' }); onUnavailable?.(); return }
       // 认领不到只是这次没写进去，条目还在：回到可以再点的样子
       if (r.code === 'claimed') { setPhase({ kind: 'idle' }); return }
       if (interpret(command, r).kind === 'handled-elsewhere') { setPhase({ kind: 'idle' }); onRefused(); return }
@@ -126,27 +156,32 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
   if (phase.kind === 'busy' || phase.kind === 'waiting') {
     return <div className="pm-suggestion"><ModelBusy label={t('pending.suggestion.busy')} onStop={stop} /></div>
   }
-  if ((isGenerating || isBatchCurrent) && notice === undefined) {
+  // 生成中优先于失效提示：只写正在生成，不给「给出建议」
+  if (isGenerating || isBatchCurrent) {
     return (
       <div className="pm-suggestion">
         <div className="pm-model-busy" role="status"><span className="pm-model-dot" aria-hidden="true" /><span>{t('pending.suggestion.busy')}</span></div>
       </div>
     )
   }
+  // 没有建议：说明是一行文字（不放进带底色的建议块），能交给模型时下面一行「给出建议」「补充要求」
   if (noSuggestion.code === 'has-secret') {
-    const side = left.hasSecret === true && right?.hasSecret === true ? 'A、B' : left.hasSecret === true ? 'A' : 'B'
+    const text = isVertical ? t('pending.suggestion.secretVertical')
+      : left.hasSecret === true && right?.hasSecret === true ? t('pending.suggestion.secretBoth')
+        : t('pending.suggestion.secret', { side: left.hasSecret === true ? 'A' : 'B' })
     return (
-      <div className="pm-suggestion">
+      <div className="pm-suggestion-none">
         <p className="pm-suggestion-line">
           <strong className="pm-suggestion-title">{t('pending.suggestion.none')}</strong>
-          <span>{isVertical ? t('pending.suggestion.secretVertical') : t('pending.suggestion.secret', { side })}</span>
+          <span>{text}</span>
         </p>
       </div>
     )
   }
-  const isUnavailable = model.status === 'unavailable' || phase.kind === 'unavailable'
+  const isUnavailable = model.status === 'unavailable' || phase.kind === 'unavailable' || isModelGone
   const isUndecided = noSuggestion.code === 'undecided'
-  const reason = notice ?? (isUndecided ? noSuggestion.reason
+  // 不能交给模型的原因（blocked）排在视图给的原因之后：失效提示、模型判断不了的理由照常写，原因另起一行
+  const reason = notice ?? (isUndecided ? noSuggestion.reason : blocked !== undefined ? blocked
     : isUnavailable ? t('pending.model.unavailable')
       : noSuggestion.code === 'failed' && noSuggestion.cause !== undefined ? t('pending.suggestion.failed', { reason: failureText(noSuggestion.cause, t) })
         : phase.kind === 'failed' ? undefined
@@ -155,19 +190,21 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
               : t(isVertical ? 'pending.suggestion.notGeneratedVertical' : 'pending.suggestion.notGenerated'))
   const isRetry = phase.kind === 'failed' || noSuggestion.code === 'failed' || isUndecided
   return (
-    <div className="pm-suggestion">
+    <div className="pm-suggestion-none">
       <p className="pm-suggestion-line" role={notice !== undefined ? 'status' : undefined}>
         <strong className="pm-suggestion-title">{t(notice !== undefined ? 'pending.suggestion.none' : isUndecided ? 'pending.suggestion.undecided' : 'pending.suggestion.missing')}</strong>
         {reason !== undefined ? <span>{reason}</span> : null}
       </p>
+      {blocked !== undefined && reason !== blocked ? <p className="pm-suggestion-line">{blocked}</p> : null}
       {phase.kind === 'failed' ? <p className="pm-pending-error" role="alert">{phase.message}</p> : null}
-      {isUnavailable
+      {isUnavailable || !canGenerate || isRequesting
         ? null
         : (
-          <div className="pm-suggestion-actions">
+          <div className="pm-conflict-actions">
             <Button unavailable={session.kind === 'ready' ? undefined : t('session.none.hint')} onClick={generate}>
               <Icon name="sparkle" size={14} />{t(isRetry ? 'pending.suggestion.retry' : 'pending.suggestion.generate')}
             </Button>
+            {onRequest !== undefined ? <Button unavailable={requestUnavailable} onClick={onRequest}>{t('pending.conflict.request')}</Button> : null}
           </div>
         )}
     </div>
@@ -180,8 +217,8 @@ export const BatchSuggesting = createContext<string | undefined>(undefined)
 type ConflictItem = Extract<PendingItem, { kind: 'conflict-horizontal' | 'conflict-vertical' }>
 
 /**
- * 「全部补上」要补的一条：等你决定里的冲突，记忆都读得出，视图写着还没有建议（没生成、上次失败、自动体检名额用完；垂直冲突还有缺基线），
- * 体检之后的后续段也没在生成它。
+ * 「全部补上」要补的一条：等你决定里的冲突，记忆都读得出，视图写着还没有建议（没生成、上次失败、自动体检名额用完），
+ * 体检之后的后续段也没在生成它。垂直冲突读不到指令文件（缺基线）的不算：单卡上同样不给「给出建议」。
  */
 export function isMissingSuggestion(item: PendingItem): item is ConflictItem {
   if (item.level !== 'your-call') return false
@@ -189,7 +226,7 @@ export function isMissingSuggestion(item: PendingItem): item is ConflictItem {
   if (item.kind === 'conflict-horizontal' ? item.left === null || item.right === null : item.memory === null) return false
   if (item.suggestion !== undefined || item.isGeneratingSuggestion === true) return false
   const code = item.noSuggestion?.code
-  return code === 'not-generated' || code === 'failed' || code === 'quota-exhausted' || (item.kind === 'conflict-vertical' && code === 'no-baseline')
+  return code === 'not-generated' || code === 'failed' || code === 'quota-exhausted'
 }
 
 type BatchPhase = { kind: 'idle' } | { kind: 'running'; at: number; total: number } | { kind: 'unavailable' }
@@ -272,34 +309,66 @@ export function SuggestAll({ items, session, onCurrent }: {
   )
 }
 
-/** 有建议：模型图标、加粗的结论、一句理由；融合、改写时带稿、写进哪条，「看和原文的对照」原位换成左右对照。 */
+/**
+ * 方案块、建议块的一段：加粗带冒号的小标题（「建议：」「理由：」「依据：」），后面是内容；after 另起一行，缩进到和内容对齐。
+ * 小标题和内容同字号。
+ */
+export function PlanSection({ label, children, after }: {
+  label: 'pending.plan.suggestion' | 'pending.plan.why' | 'pending.plan.evidence'
+  children: ReactNode
+  after?: ReactNode
+}) {
+  const t = useT()
+  return (
+    <div className="pm-plan-sec">
+      <b className="pm-plan-label">{t(label)}</b>
+      <div className="pm-plan-body">{children}</div>
+      {after !== undefined && after !== null ? <div className="pm-plan-after">{after}</div> : null}
+    </div>
+  )
+}
+
+/**
+ * 方案块、建议块里「理由：」之后的对照或正文框：占整块宽度（不进小标题后面那一格），左右对照按它自己的宽度折成单列。
+ */
+export function PlanDetail({ children }: { children: ReactNode }) {
+  return <div className="pm-plan-detail">{children}</div>
+}
+
+/**
+ * 有建议：「建议：」加粗的结论，融合、改写时下面一句写进哪条；「理由：」一句理由；之后是稿，「看和原文的对照」原位换成左右对照。
+ */
 function SuggestionView({ suggestion, left, right }: { suggestion: Suggestion; left: MemoryCard; right: MemoryCard | undefined }) {
   const t = useT()
   const [isComparing, setComparing] = useState(false)
   const edit = suggestion.ops.find(op => op.kind === 'edit')
   const keeper = edit === undefined ? undefined : edit.memoryId === right?.id ? right : left
   const draft = edit === undefined ? undefined : { content: edit.content, name: edit.name, summary: edit.summary, tags: edit.tags }
+  const hasDraft = keeper !== undefined && draft !== undefined
   return (
-    <div className="pm-suggestion">
-      <p className="pm-suggestion-line">
-        <span className="pm-suggestion-icon"><Icon name="sparkle" size={14} /></span>
-        <strong className="pm-suggestion-title">{t(ACTION_LABEL[suggestion.action])}</strong>
-        <span>{suggestion.reason}</span>
-      </p>
-      {keeper !== undefined && draft !== undefined
+    <div className="pm-suggestion pm-plan">
+      <PlanSection label="pending.plan.suggestion" after={hasDraft
         ? (
-          <div className="pm-suggestion-draft">
-            <p className="pm-suggestion-into">
-              {suggestion.action === 'rewrite' ? t('pending.suggestion.rewriteInto')
-                : t('pending.suggestion.mergeInto', keeper === right ? { keep: 'B', drop: 'A' } : { keep: 'A', drop: 'B' })}
-            </p>
+          <p className="pm-suggestion-into">
+            {suggestion.action === 'rewrite' ? t('pending.suggestion.rewriteInto')
+              : t('pending.suggestion.mergeInto', keeper === right ? { keep: 'B', drop: 'A' } : { keep: 'A', drop: 'B' })}
+          </p>
+        )
+        : undefined}
+      >
+        <strong className="pm-plan-lead">{t(ACTION_LABEL[suggestion.action])}</strong>
+      </PlanSection>
+      <PlanSection label="pending.plan.why">{suggestion.reason}</PlanSection>
+      {hasDraft
+        ? (
+          <PlanDetail>
             {isComparing
               ? <DraftCompare memories={[keeper]} base={{ content: keeper.content, name: keeper.name, summary: keeper.summary, tags: keeper.tags }} draft={draft} />
               : <p className="pm-model-text">{draft.content}</p>}
-            <Button variant="ghost" size="sm" aria-expanded={isComparing} onClick={() => { setComparing(v => !v) }}>
+            <Button variant="ghost" size="sm" className="pm-suggestion-compare" aria-expanded={isComparing} onClick={() => { setComparing(v => !v) }}>
               {t(isComparing ? 'pending.suggestion.compareHide' : 'pending.suggestion.compare')}
             </Button>
-          </div>
+          </PlanDetail>
         )
         : null}
     </div>
@@ -312,11 +381,20 @@ export const suggestionCss = `
 .pm-suggestion-icon { display: inline-flex; align-self: center; color: var(--pm-accent); }
 .pm-suggestion-line .pm-suggestion-icon { margin-right: -0.5em; }
 .pm-suggestion-title { font-weight: 600; }
-.pm-suggestion-draft { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
-.pm-suggestion-draft > * { max-width: 100%; }
+/* 理由之后的稿和对照占整块宽度；容器查询按它自己的宽度把左右对照折成单列（model-edit.tsx 的 .pm-model-compare） */
+.pm-plan-detail { display: flex; flex-direction: column; gap: 6px; min-width: 0; container-type: inline-size; }
+/* 「看和原文的对照」的字和上面的正文左对齐：抵掉小号按钮的左描边和左内边距，悬停底色仍有留白 */
+.pm-plan-detail > .pm-suggestion-compare { align-self: flex-start; margin-left: -10.5px; }
 .pm-suggestion-into { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
-.pm-suggestion-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pm-suggestion-none { display: flex; flex-direction: column; gap: 8px; }
 .pm-suggest-all { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-suggest-all .pm-sep { margin: 0; }
 .pm-suggest-all .pm-model-busy { flex: 1; font-size: 12px; }
+.pm-plan { display: flex; flex-direction: column; gap: 6px; }
+.pm-plan-sec { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 4px; row-gap: 4px; margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
+.pm-plan-label { font-weight: 600; white-space: nowrap; }
+.pm-plan-body { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.pm-plan-lead { font-weight: 600; }
+.pm-plan-after { grid-column: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; font-size: 12px; color: var(--pm-text-2); }
+.pm-plan-after > * { max-width: 100%; }
 `

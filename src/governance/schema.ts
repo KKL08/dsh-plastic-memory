@@ -40,6 +40,11 @@ export function kindOf(entry: { kind?: PendingKind }): PendingKind {
   return entry.kind ?? 'conflict'
 }
 
+/** 「重要、等你定」：记忆梦境核实过、交给用户的一对（种类 important-pending 且带 dreamsHold）。 */
+export function isHeld(entry: { kind?: PendingKind; dreamsHold?: unknown }): boolean {
+  return kindOf(entry) === 'important-pending' && entry.dreamsHold !== undefined
+}
+
 /** 体检挂进账本、等用户看的发现（冲突、四种新发现、对规则条的矛盾和例外）。 */
 export const FINDING_LEDGER_KINDS = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'rule-conflict', 'rule-exception'] as const satisfies readonly PendingKind[]
 export type FindingLedgerKind = (typeof FINDING_LEDGER_KINDS)[number]
@@ -137,8 +142,17 @@ export type TierOutcome = (typeof TIER_OUTCOMES)[number]
 export const evidenceRefSchema = z.object({ sessionId: z.string(), seq: z.number() })
 export type EvidenceRef = z.infer<typeof evidenceRefSchema>
 
-/** 依据原文节选：模型引用的那条事件的说话方和文字（已遮盖疑似密钥、折成一行、截到 TIER_EXCERPT_MAX）。 */
-export const dreamsExcerptSchema = z.object({ sessionId: z.string(), seq: z.number(), speaker: z.enum(['user', 'tool']), text: z.string() })
+/**
+ * 依据原文节选：模型引用的那条事件的说话方和文字（已遮盖疑似密钥、折成一行、截到 TIER_EXCERPT_MAX），at 是事件时刻（毫秒，宿主没给时缺省）。
+ * at 只认有限正数且是有效日期；坏值（上一版本、手改写进的）按没有读，不连累整条条目。
+ */
+/** 账本里可选的时刻（毫秒）：不是有限正数、构造不出有效日期的按缺省读，不让整条条目解析失败。 */
+const optionalInstant = z.number().positive().refine(ms => !Number.isNaN(new Date(ms).getTime())).optional().catch(undefined)
+
+export const dreamsExcerptSchema = z.object({
+  sessionId: z.string(), seq: z.number(), speaker: z.enum(['user', 'tool']), text: z.string(),
+  at: optionalInstant,
+})
 export type DreamsExcerpt = z.infer<typeof dreamsExcerptSchema>
 
 /**
@@ -146,7 +160,8 @@ export type DreamsExcerpt = z.infer<typeof dreamsExcerptSchema>
  * 两边都解锁、含锁到期之后，下次运行把条目改回 fromKind 照常处理）。
  * fromKind：改成这个种类之前是哪种发现，用户按它的裁决处理。conclusion：这一对的结论身份（tierConclusion），撤销梦境处理的那一组时记进撤销过的结论。
  * proposal：有把握时的方案：ops 是 versionPlan 或纠错的 edit（组号 resolveGroupId(runId, conclusion)），newer 是新的一方，
- * reason 已遮盖、折一行；olderBoundNote 是旧的一方没填事实时间、用出处时间当上限时给用户看的说明（不是事实时间）。
+ * reason 已遮盖、折一行；旧的一方没填事实时间、用出处时间当上限时记 olderBoundAt（上限那一刻，界面写成说明，不是事实时间）。
+ * olderBoundNote 是上一版存的整句说明，读到照原样给界面。
  */
 export const dreamsHoldSchema = z.object({
   runId: z.string(),
@@ -160,6 +175,7 @@ export const dreamsHoldSchema = z.object({
     reason: z.string(),
     excerpts: z.array(dreamsExcerptSchema),
     olderBoundNote: z.string().optional(),
+    olderBoundAt: optionalInstant,
   }).optional(),
 })
 export type DreamsHold = z.infer<typeof dreamsHoldSchema>
@@ -223,12 +239,14 @@ export function snapshotIdFor(
 /**
  * 裁决要删掉的一方（败方）；并成版本、采纳梦境的方案（adopt）按删除回执取被删的那条（采纳纠错方案没有删除，没有败方），两边都留时为 undefined。
  * 横向：left=memoryIds[0]、right=memoryIds[1]；垂直（有 baselineRef）：left=记忆、right=基线，基线不可删，keep-right 意为记忆删除。
- * plan-applied 的败方是结清信息回执里删除的那一条（融合时并入的那条；垂直改写没有败方）。
+ * plan-applied 的败方是结清信息回执里删除的那一条（融合时并入的那条；垂直改写没有败方）。「重要、等你定」（带 dreamsHold）按补充要求融合后
+ * 种类不变、照样结清为 plan-applied，败方同冲突按回执取；回执里没有删除就没有败方。
  */
 export function verdictLoser(
-  entry: { kind?: PendingKind; memoryIds: string[]; baselineRef?: string; settled?: { receipts?: readonly BatchReceipt[] }; changes?: ReadonlyArray<{ kind: string; memoryId: string }> }, verdict: SettledVerdict,
+  entry: { kind?: PendingKind; memoryIds: string[]; baselineRef?: string; dreamsHold?: unknown; settled?: { receipts?: readonly BatchReceipt[] }; changes?: ReadonlyArray<{ kind: string; memoryId: string }> }, verdict: SettledVerdict,
 ): string | undefined {
   if (verdict === 'as-versions' || verdict === 'adopt') return entry.changes?.find(r => r.kind === 'forget')?.memoryId
+  if (verdict === 'plan-applied' && isHeld(entry)) return entry.settled?.receipts?.find(r => r.op === 'forget')?.memoryId
   if (!isConflictKind(kindOf(entry))) return undefined
   if (verdict === 'plan-applied') return entry.settled?.receipts?.find(r => r.op === 'forget')?.memoryId
   if (entry.baselineRef !== undefined) return verdict === 'keep-right' ? entry.memoryIds[0] : undefined

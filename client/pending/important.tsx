@@ -1,20 +1,35 @@
 /**
  * 「重要、等你定」：记忆梦境核实过、但因为改的是重要记忆或有一条锁定而没有直接处理的一对，交给用户定。
  * 外壳同横向冲突（琥珀圆点、A / B 两张记忆卡），标题下写没有直接处理的原因和条目摘要。
- * 有方案时记忆下面是方案块（同建议块的样子），按钮只有「采纳方案」和「其他处理」，后者展开直接裁决（不调模型）；
- * 没有方案时直接给裁决。能用哪些裁决只看服务端给的 verdicts，界面不自己推；按钮的样子和确认沿用原来那种发现的卡：
- * 原是冲突的，保留一方、确实不冲突、记成例外先原位确认，并成版本走选择面板；原是漏记的变化的，确实不冲突直接发。
- * 「忽略这条发现」是文字次操作，先原位确认。方案和摘录的文字都按纯文本显示。
+ * 有方案时记忆下面是方案块：「建议：」会怎么改、「理由：」、「依据：」引用的对话（默认收起）。
+ * 卡面按状态排，同横向冲突卡：
+ * - 成员读不到：只有文字次操作「忽略这条发现」（服务端给 dismiss 时），先原位确认。
+ * - 能交给模型（cards.tsx canGenerate）：有方案是「采纳方案」「补充要求」，没有方案只有「补充要求」；直接裁决收进输入区的常用处理。
+ * - 不能交给模型：写原因，不给「补充要求」；有方案时「采纳方案」照常，后面是直接裁决排成一排。
+ * 直接裁决按原来那种发现（conflictDirectVerdicts）和服务端给的 verdicts 取交集；按钮的确认沿用原来那种发现的卡：
+ * 原是冲突的，保留一方、都保留不算冲突、记成例外先原位确认；原是漏记的变化的，都保留不算冲突直接发；新的替换旧的走选择面板。
+ * 「补充要求」的方案由卡片发 apply-proposal（带方案）；融合的结果卡同横向冲突，保留一方、都保留按现有裁决的结果卡。方案和摘录的文字都按纯文本显示。
  */
-import { useState, type ReactNode } from 'react'
-import type { MemoryCard as MemoryCardData, ResolveVerdict } from '../../src/gui/contract.ts'
-import { useT } from '../i18n.tsx'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import {
+  conflictDirectVerdicts, conflictModelActions, isGlobalProjectPair,
+  type DreamsProposalView, type MemoryCard as MemoryCardData, type MemoryCommand, type ResolveVerdict,
+} from '../../src/gui/contract.ts'
+import { useGateway } from '../gateway.ts'
+import { formatCalendarDay, useT } from '../i18n.tsx'
+import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
+import { Icon } from '../ui/Icon.tsx'
 import { ConflictRuling } from '../ui/ConflictRuling.tsx'
 import { SecretDeleteConfirm, SoftDeleteConfirm } from '../command/confirm.tsx'
-import { newerOf, projectNameOf, resolvedTo, ScopeChips, titleOf, useCardAction, type CardProps } from './cards.tsx'
+import {
+  blockedReasonOf, canGenerate, mergeSidesOf, newerOf, planMergedOf, projectNameOf, resolvedTo, ScopeChips, sentKindOf, titleOf, useCardAction,
+  type CardProps, type SentKind,
+} from './cards.tsx'
 import { ChoicePanel } from './choice.tsx'
+import { candidatesOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, type DirectVerdict } from './proposal.tsx'
+import { PlanSection } from './suggestion.tsx'
 
 type Props = CardProps<'important-pending'>
 type Proposal = NonNullable<Props['item']['proposal']>
@@ -39,19 +54,22 @@ export function ImportantPendingCard({ item, session, now, typeLabel, onDone, on
         projectName={projectNameOf(session)}
         headExtra={<ScopeChips />}
         badgeOf={m => (m.id === newerId ? <Chip variant="neutral">{t('pending.held.newer')}</Chip> : undefined)}
-        // 同一条目换了一份方案或能用的裁决变了：展开的面板、确认都收起，从默认样子开始
-        footer={<HeldActions key={JSON.stringify([item.proposal ?? null, item.verdicts])} item={item} session={session} onDone={onDone} onRefused={onRefused} />}
+        footer={<HeldActions item={item} session={session} now={now} onDone={onDone} onRefused={onRefused} />}
       />
     </div>
   )
 }
 
-/** 方案块：理由、后果（并成版本）或改动（纠错）、原话摘录、旧版说明；方案不是标准形状时只写一句展示不了。 */
-function ProposalBlock({ proposal, left, right, isUnshown }: {
+/**
+ * 方案块：「建议：」会怎么改（「新的替换旧的」写哪条并为哪条的历史版本和后果；纠错写改写哪条和改动），旧版说明在它下面；
+ * 「理由：」；有摘录时「依据：」。方案不是标准形状时只写一句展示不了。
+ */
+function ProposalBlock({ proposal, left, right, isUnshown, now }: {
   proposal: Proposal | undefined
   left: MemoryCardData | null
   right: MemoryCardData | null
   isUnshown: boolean
+  now: number
 }) {
   const t = useT()
   if (proposal === undefined) {
@@ -63,74 +81,156 @@ function ProposalBlock({ proposal, left, right, isUnshown }: {
   const olderName = [left, right].find(m => m !== null && m.id !== proposal.newerId)?.name ?? missingName
   const isAllUnreadable = left === null && right === null
   const { draft } = proposal
+  const lead = isAllUnreadable ? t('pending.held.membersUnreadable')
+    : proposal.change === 'state-change' ? t('pending.held.versionLead', { old: olderName, current: nameOf(proposal.newerId) })
+      : draft !== undefined ? t('pending.held.correctLead', { name: nameOf(draft.targetId) }) : undefined
+  const versionNote = proposal.change === 'state-change' && !isAllUnreadable ? <p className="pm-suggestion-into">{t('pending.held.versionAfter', { old: olderName })}</p> : null
+  const changes = draft !== undefined && !isAllUnreadable
+    ? (
+      <ul className="pm-held-list" aria-label={t('pending.held.changes')}>
+        {draft.name !== undefined ? <li>{t('pending.held.change.name', { value: draft.name })}</li> : null}
+        {draft.summary !== undefined ? <li>{t('pending.held.change.summary', { value: draft.summary })}</li> : null}
+        <li>{t('pending.held.change.content', { value: draft.content })}</li>
+      </ul>
+    )
+    : null
+  // 旧的一方用出处时间当上限：视图给时刻，按语言写成一句；上一版账本存的整句照原样
+  const boundNote = proposal.olderBoundAt !== undefined
+    ? <p className="pm-suggestion-into">{t('pending.held.olderBound', { date: formatCalendarDay(proposal.olderBoundAt, now, t) })}</p>
+    : proposal.olderBoundNote !== undefined ? <p className="pm-suggestion-into">{proposal.olderBoundNote}</p> : null
+  // 三样都没有时不给建议下面那一行
+  const after = versionNote === null && changes === null && boundNote === null ? undefined : <>{versionNote}{changes}{boundNote}</>
   return (
-    <div className="pm-suggestion">
-      <p className="pm-suggestion-line"><strong className="pm-suggestion-title">{proposal.reason}</strong></p>
-      {isAllUnreadable ? <p className="pm-suggestion-line">{t('pending.held.membersUnreadable')}</p> : null}
-      {proposal.change === 'state-change' && !isAllUnreadable
-        ? <p className="pm-suggestion-line">{t('pending.held.versionBody', { old: olderName, current: nameOf(proposal.newerId) })}</p>
-        : null}
-      {draft !== undefined && !isAllUnreadable
+    <div className="pm-suggestion pm-plan">
+      <PlanSection label="pending.plan.suggestion" after={after}>{lead !== undefined ? <strong className="pm-plan-lead">{lead}</strong> : null}</PlanSection>
+      <PlanSection label="pending.plan.why">{proposal.reason}</PlanSection>
+      {proposal.excerpts.length > 0 ? <Evidence excerpts={proposal.excerpts} now={now} /> : null}
+    </div>
+  )
+}
+
+type Excerpt = DreamsProposalView['excerpts'][number]
+
+/**
+ * 「依据：」默认收起，只写「引用了 N 句对话」；展开先一句说明，再逐句：上一小行出处，下一行原话（工具输出等宽）。
+ * 出处：这一句和上一句都有会话编号且相同写「同一次对话」；否则有时刻写「{日期}的对话」，没有写「对话里」。日期是本机时区的日历日期。
+ */
+function Evidence({ excerpts, now }: { excerpts: readonly Excerpt[]; now: number }) {
+  const t = useT()
+  const [isOpen, setOpen] = useState(false)
+  const listId = useId()
+  const n = excerpts.length
+  const one = n === 1
+  const sourceOf = (x: Excerpt, i: number) => {
+    const prev = i > 0 ? excerpts[i - 1] : undefined
+    const speaker = t(x.speaker === 'user' ? 'pending.plan.you' : 'pending.plan.tool')
+    if (prev?.sessionIndex !== undefined && prev.sessionIndex === x.sessionIndex) return t('pending.plan.sameSession', { speaker })
+    if (x.at !== undefined) return t('pending.plan.datedSession', { date: formatCalendarDay(x.at, now, t), speaker })
+    return t('pending.plan.someSession', { speaker })
+  }
+  return (
+    <PlanSection
+      label="pending.plan.evidence"
+      after={isOpen
         ? (
-          <div className="pm-suggestion-draft">
-            <p className="pm-suggestion-into">{t('pending.held.correctLead', { name: nameOf(draft.targetId) })}</p>
-            <ul className="pm-held-list" aria-label={t('pending.held.changes')}>
-              {draft.name !== undefined ? <li>{t('pending.held.change.name', { value: draft.name })}</li> : null}
-              {draft.summary !== undefined ? <li>{t('pending.held.change.summary', { value: draft.summary })}</li> : null}
-              <li>{t('pending.held.change.content', { value: draft.content })}</li>
+          <div id={listId} className="pm-plan-evidence">
+            <p className="pm-suggestion-into">{t(one ? 'pending.plan.evidenceIntro.one' : 'pending.plan.evidenceIntro', { n })}</p>
+            <ul className="pm-held-list" aria-label={t('pending.plan.quotes')}>
+              {excerpts.map((x, i) => (
+                <li key={i}>
+                  <span className="pm-plan-source">{sourceOf(x, i)}</span>
+                  {x.speaker === 'tool' ? <code className="pm-plan-quote pm-plan-quote--tool">{x.text}</code> : <span className="pm-plan-quote">{x.text}</span>}
+                </li>
+              ))}
             </ul>
           </div>
         )
-        : null}
-      {proposal.excerpts.length > 0
-        ? (
-          <ul className="pm-held-list" aria-label={t('pending.held.excerpts')}>
-            {proposal.excerpts.map((x, i) => <li key={i}>{t(x.speaker === 'user' ? 'pending.held.said' : 'pending.held.toolSaid', { text: x.text })}</li>)}
-          </ul>
-        )
-        : null}
-      {proposal.olderBoundNote !== undefined ? <p className="pm-suggestion-into">{proposal.olderBoundNote}</p> : null}
-    </div>
+        : undefined}
+    >
+      <button type="button" className="pm-plan-toggle" aria-expanded={isOpen} aria-controls={listId} onClick={() => { setOpen(v => !v) }}>
+        {t(one ? 'pending.plan.evidenceCount.one' : 'pending.plan.evidenceCount', { n })}<Icon name="chevronRight" size={12} className="pm-plan-caret" />
+      </button>
+    </PlanSection>
   )
 }
 
 /** 原位确认在问哪一个裁决。 */
 type Asking = { verdict: Exclude<ResolveVerdict, 'adopt' | 'as-versions' | 'keep-both'> }
 
-function HeldActions({ item, session, onDone, onRefused }: Pick<Props, 'item' | 'session' | 'onDone' | 'onRefused'>) {
+function HeldActions({ item, session, now, onDone, onRefused }: Pick<Props, 'item' | 'session' | 'now' | 'onDone' | 'onRefused'>) {
   const t = useT()
-  const [isOther, setOther] = useState(false)
+  const gateway = useGateway()
+  // 只读这个会话已知的模型状态：页面加载时不问（问一次会在借来的会话日志里留一条记录）
+  const model = gateway.useModel(session, { shouldAsk: false })
   const [asking, setAsking] = useState<Asking | undefined>(undefined)
   const [isPicking, setPicking] = useState(false)
-  const action = useCardAction(session, { onOk: resolvedTo(onDone), onHandledElsewhere: onRefused })
+  /** 按要求应用回 stale 的次数：交给输入区作废手上的方案。 */
+  const [voided, setVoided] = useState(0)
+  /** 卡上的请求回过拿不到模型的那个会话：换了会话不再算。 */
+  const [modelGoneIn, setModelGoneIn] = useState<string | undefined>(undefined)
+  const isModelGone = session.kind === 'ready' && modelGoneIn === session.sessionId
+  /** 最近发出的是哪种命令：失败处理器拿不到命令，靠它分清 stale 是按要求应用的还是直接裁决的。 */
+  const sent = useRef<SentKind>('other')
   const { left, right, decisionId, proposal, fromKind } = item
+  const isModelUnavailable = model.status === 'unavailable' || isModelGone
+  const canRequest = canGenerate(left, right, isModelUnavailable)
+  const slot = useRequestSlot(decisionId, canRequest)
+  // 同一条目换了一份方案或能用的裁决变了：开着的原位确认、选版本收起；拿不到模型的记忆、输入区和手上的方案照旧
+  const shape = JSON.stringify([proposal ?? null, item.verdicts])
+  useEffect(() => {
+    setAsking(undefined)
+    setPicking(false)
+  }, [shape])
+  const action = useCardAction(session, {
+    onOk: (result, command) => {
+      const requested = command.cmd === 'apply-proposal' ? command.proposal : undefined
+      const sides = requested?.action === 'merge' ? mergeSidesOf(requested.ops, left, right) : undefined
+      if (sides === undefined) { resolvedTo(onDone)(result, command); return }
+      onDone(planMergedOf(result, sides, 'request'))
+    },
+    // 条目已在别处处理（梦境处理掉、已结清）：手上的方案一并丢掉
+    onHandledElsewhere: () => { slot.close(); onRefused() },
+    // 按要求应用回 stale 是方案作废，交给输入区写明原因；其余照常在卡上写
+    onFailed: (failure) => {
+      if (failure.code !== 'stale' || sent.current !== 'request') return false
+      setVoided(n => n + 1)
+      return true
+    },
+  })
+  const run = (command: MemoryCommand) => {
+    sent.current = sentKindOf(command)
+    action.run(command)
+  }
   const allowed = new Set(item.verdicts)
   const resolve = (verdict: ResolveVerdict, current?: string) => {
-    action.run({ cmd: 'resolve', decisionId, verdict, ...(current !== undefined ? { current } : {}) })
+    run({ cmd: 'resolve', decisionId, verdict, ...(current !== undefined ? { current } : {}) })
   }
   const hasAdopt = allowed.has('adopt')
   const isConflict = fromKind === 'conflict'
+  const isUnreadable = left === null || right === null
+  const isRequesting = canRequest && slot.isOpen
+  const direct = left === null || right === null ? []
+    : conflictDirectVerdicts(fromKind, isGlobalProjectPair(left.scope, right.scope)).filter(v => allowed.has(v))
   /** 保留一方时被删的那条和它的字母；两边都留的裁决为 undefined。 */
   const loserOf = (verdict: ResolveVerdict) => (verdict === 'keep-left' ? { keep: 'A', drop: 'B', loser: right } as const
     : verdict === 'keep-right' ? { keep: 'B', drop: 'A', loser: left } as const : undefined)
-  // 直接裁决按原来那种发现的卡排：冲突是保留 A、保留 B、并成版本、确实不冲突、记成例外；漏记的变化是确实不冲突、并成版本
-  const order: ReadonlyArray<[ResolveVerdict, string]> = isConflict
-    ? [['keep-left', t('pending.conflict.keepA')], ['keep-right', t('pending.conflict.keepB')], ['as-versions', t('pending.conflict.asVersions')],
-      ['not-conflict', t('pending.conflict.notConflict')], ['exception', t('pending.conflict.exception')]]
-    : [['not-conflict', t('pending.conflict.notConflict')], ['as-versions', t('pending.conflict.asVersions')]]
-  const pick = (verdict: ResolveVerdict) => {
+  const pick = (verdict: DirectVerdict) => {
     if (verdict === 'as-versions') setPicking(true)
     else if (verdict === 'not-conflict' && !isConflict) resolve(verdict)
-    else setAsking({ verdict: verdict as Asking['verdict'] })
+    else setAsking({ verdict })
   }
   const send = (verdict: ResolveVerdict) => { setAsking(undefined); resolve(verdict) }
+  const giveUp = () => { setModelGoneIn(session.kind === 'ready' ? session.sessionId : undefined); slot.close() }
   const confirmCopy: Partial<Record<ResolveVerdict, { question: string; label: string }>> = {
     'not-conflict': { question: t('pending.conflict.confirmNotConflict'), label: t('pending.conflict.notConflict') },
     'exception': { question: t('pending.conflict.confirmException'), label: t('pending.conflict.exception') },
     'dismiss': { question: t('pending.held.confirmDismiss'), label: t('pending.held.dismissConfirm') },
   }
+  // 不能交给模型时的原因（成员都在时）：含密钥、卡上没有版本、拿不到模型（同横向冲突卡）
+  const blocked = isUnreadable || canRequest ? undefined : blockedReasonOf([left, right], isModelUnavailable, t)
+  const adoptButton = hasAdopt ? <Button variant="primary" unavailable={action.unavailable} onClick={() => { resolve('adopt') }}>{t('pending.held.adopt')}</Button> : null
 
-  let row: ReactNode
+  let row: ReactNode = null
   const side = asking === undefined ? undefined : loserOf(asking.verdict)
   if (asking !== undefined && side?.loser?.hasSecret === true) {
     row = (
@@ -168,28 +268,48 @@ function HeldActions({ item, session, onDone, onRefused }: Pick<Props, 'item' | 
         onConfirm={(current) => { setPicking(false); resolve('as-versions', current) }}
       />
     )
-  } else {
-    const showDirect = !hasAdopt || isOther
+  } else if (isUnreadable) {
+    row = allowed.has('dismiss')
+      ? (
+        <div className="pm-conflict-actions">
+          <Button variant="ghost" unavailable={action.unavailable} onClick={() => { setAsking({ verdict: 'dismiss' }) }}>{t('pending.held.dismiss')}</Button>
+        </div>
+      )
+      : null
+  } else if (!isRequesting) {
     row = (
       <div className="pm-conflict-actions">
-        {hasAdopt ? <Button variant="primary" unavailable={action.unavailable} onClick={() => { resolve('adopt') }}>{t('pending.held.adopt')}</Button> : null}
-        {showDirect
-          ? order.filter(([verdict]) => allowed.has(verdict)).map(([verdict, label]) => (
-            <Button key={verdict} unavailable={action.unavailable} onClick={() => { pick(verdict) }}>{label}</Button>
-          ))
-          : <Button unavailable={action.unavailable} onClick={() => { setOther(true) }}>{t('pending.held.other')}</Button>}
-        {showDirect && allowed.has('dismiss')
-          ? <Button variant="ghost" unavailable={action.unavailable} onClick={() => { setAsking({ verdict: 'dismiss' }) }}>{t('pending.held.dismiss')}</Button>
-          : null}
+        {adoptButton}
+        {canRequest
+          ? <Button unavailable={action.unavailable} onClick={slot.open}>{t('pending.conflict.request')}</Button>
+          : direct.map(verdict => <Button key={verdict} unavailable={action.unavailable} onClick={() => { pick(verdict) }}>{t(DIRECT_LABEL[verdict])}</Button>)}
       </div>
     )
   }
   return (
     <>
-      <ProposalBlock proposal={proposal} left={left} right={right} isUnshown={item.hasUnshownProposal === true} />
+      <ProposalBlock proposal={proposal} left={left} right={right} isUnshown={item.hasUnshownProposal === true} now={now} />
+      {blocked !== undefined ? <AdviceNote label="note">{blocked}</AdviceNote> : null}
+      {isRequesting && left !== null && right !== null
+        ? (
+          <ProposalRequest
+            decisionId={decisionId} left={left} right={right} session={session}
+            candidates={candidatesOf(direct, conflictModelActions('horizontal', fromKind))}
+            unavailable={action.unavailable} isHidden={asking !== undefined || isPicking} voided={voided}
+            discardAsk={slot.isAskingDiscard
+              ? <SoftDeleteConfirm question={t('library.edit.discard')} confirmLabel={t('library.edit.discardConfirm')} onCancel={slot.keep} onConfirm={slot.discard} />
+              : undefined}
+            onClose={slot.close}
+            onPick={pick}
+            onApply={(requested) => { run({ cmd: 'apply-proposal', decisionId, proposal: requested }) }}
+            onRefused={onRefused}
+            onDirtyChange={slot.report}
+            onUnavailable={giveUp}
+          />
+        )
+        : null}
       {row}
       {action.feedback}
     </>
   )
 }
-

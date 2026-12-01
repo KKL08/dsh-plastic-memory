@@ -45,6 +45,11 @@ const MONTH_NAME = new Intl.DateTimeFormat('en-US', { month: 'short' })
 /** 「刚刚」「10 月 17 日」，跨年带年份。按本机时区。 */
 export function formatDay(ms: number, now: number, t: Translate): string {
   if (Math.abs(now - ms) < 60_000) return t('time.justNow')
+  return formatCalendarDay(ms, now, t)
+}
+
+/** 日历日期「10 月 17 日」，跨年带年份；当天也写日期，不用「刚刚」这类相对说法。按本机时区。 */
+export function formatCalendarDay(ms: number, now: number, t: Translate): string {
   const d = new Date(ms)
   const params = { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), monthName: MONTH_NAME.format(d) }
   return d.getFullYear() === new Date(now).getFullYear() ? t('time.monthDay', params) : t('time.yearMonthDay', params)

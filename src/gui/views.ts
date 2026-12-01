@@ -284,7 +284,7 @@ function dreamsDraftCounts(settled: readonly PendingDecision[]): NonNullable<Pen
 }
 
 /**
- * 冲突、漏记的变化、依据已变、例外提示各成员在卡片上用的那一份：账本记下的作用域里那份（与裁决、补上建议、采纳定位同一份），
+ * 冲突、漏记的变化、依据已变、例外提示各成员在卡片上用的那一份：账本记下的作用域里那份（与裁决、「给出建议」、采纳定位同一份），
  * 认不出、那里读不到为 undefined。不拿预读按 id 留下的别的作用域的同 id 副本顶替：卡上显示的就是操作会动的那一份。
  */
 function memberCopies(input: ViewInput, entry: PendingDecision): Array<{ record: MemoryRecord; filePath: string | undefined } | undefined> {
@@ -315,13 +315,17 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
   const p = hold.proposal
   let proposal: DreamsProposalView | undefined
   if (p !== undefined && standard !== undefined) {
+    const sessionIds = [...new Set(p.excerpts.map(x => x.sessionId))]
     const patch = standard.change === 'correct' ? standard.op.patch! : undefined
     // 改写稿按改写建议的口径整面遮盖（跨字段拼起来的密钥也认得出），只留补丁里出现的字段
     const draft = patch === undefined ? undefined : maskSecretSurface({ content: patch.content!, name: patch.name ?? '', summary: patch.summary ?? '', tags: [] })
     proposal = {
       change: standard.change, newerId: p.newer, reason: maskSecrets(p.reason),
-      excerpts: p.excerpts.map(x => ({ speaker: x.speaker, text: maskSecrets(x.text) })),
+      excerpts: p.excerpts.map(x => ({
+        speaker: x.speaker, text: maskSecrets(x.text), ...(x.at !== undefined ? { at: x.at } : {}), sessionIndex: sessionIds.indexOf(x.sessionId),
+      })),
       ...(p.olderBoundNote !== undefined ? { olderBoundNote: maskSecrets(p.olderBoundNote) } : {}),
+      ...(p.olderBoundAt !== undefined ? { olderBoundAt: p.olderBoundAt } : {}),
       ...(patch !== undefined && draft !== undefined ? {
         draft: {
           targetId: standard.op.memoryId, content: draft.content,
@@ -780,7 +784,7 @@ export function buildDeletedView(input: ViewInput): DeletedView {
       const latest = causeById.get(r.id)
       const e = latest === undefined || !isLoserCopy(latest, r) || (latest.settled!.verdict === 'plan-applied' && latest.settled!.at !== deletedAt) ? undefined : latest
       const verdict = e?.settled?.verdict === 'adopt' ? 'as-versions' : e?.settled?.verdict
-      // 并成版本的改前快照按删除回执记在 changes 上，其余在 settled 上
+      // 「新的替换旧的」的改前快照按删除回执记在 changes 上，其余在 settled 上
       const snapshotId = e === undefined ? undefined : verdict === 'as-versions' ? snapshotIdFor(e, r.id) : e.settled!.snapshotId
       const cause = e === undefined || (verdict !== 'keep-left' && verdict !== 'keep-right' && verdict !== 'plan-applied' && verdict !== 'as-versions') ? undefined : {
         decisionId: e.id, verdict,
