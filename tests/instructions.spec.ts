@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { withRenderedInstructions } from './helpers/instructions.ts'
+import { compatRules } from '../src/governance/rule-routing.ts'
 import { splitRules } from '../src/governance/instruction-rules.ts'
 import { cacheInstructions, createInstructionReader, INSTRUCTION_MAX_BYTES, instructionTexts, type ReadInstructions } from '../src/governance/instructions.ts'
 import type { Scope } from '../src/scope.ts'
@@ -55,7 +56,8 @@ describe('取指令文件：按项目取全局层加项目层，全局只取全�
     const { loadBaselineInstructions } = await loadHost()
     const direct = await loadBaselineInstructions({ cwd: dir, maxBytes: INSTRUCTION_MAX_BYTES })
     expect(files.kind === 'found' && { kind: files.kind, texts: files.texts, isTruncated: files.isTruncated }).toEqual({ kind: 'found', texts: [direct!.text], isTruncated: false })
-    expect(files.kind === 'found' && files.files.map(f => [f.layer, f.read, f.send])).toEqual([['global', 'ok', 'full'], [dir, 'ok', 'full']])
+    expect(files.kind === 'found' && files.files.map(f => [f.layer, f.read])).toEqual([['global', 'ok'], [dir, 'ok']])
+    expect(compatRules(files)).toMatchObject({ kind: 'found', missed: { required: [], others: [] } })
     expect(files.kind === 'found' && files.texts[0]).toContain('注释用英文')
     expect(files.kind === 'found' && files.texts[0]).toContain('包管理统一用 pnpm')
   })
@@ -143,7 +145,7 @@ describe('逐份读取与规则预算', () => {
       discoverBaselineInstructionFiles: async () => [{ absolutePath: path, displayPath: 'gone.md' }],
       loadBaselineInstructions: async () => undefined,
     }))
-    expect(await read(GLOBAL)).toMatchObject({ kind: 'found', files: [{ read: 'unread', send: 'partial' }] })
+    expect(await read(GLOBAL)).toMatchObject({ kind: 'found', files: [{ read: 'unread', rules: [] }] })
   })
 
   it('同组去重保留来源，正文伪造来源不影响文件身份', async () => {

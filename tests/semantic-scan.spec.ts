@@ -26,7 +26,7 @@ describe('buildSemanticPrompt', () => {
     const { user } = buildSemanticPrompt([record({ id: 'mem_b', scope: 'workspace', workspacePath: '/work/b' })], ['本项目用 yarn'], '/work/b')
     const [head] = user.split('## 记忆列表')
     expect(head).toContain('这次检查的是项目 /work/b 的记忆')
-    expect(head).toContain('下面的基线是项目 /work/b 的指令文件')
+    expect(head).toContain('下面的基线是取自项目 /work/b 的指令文件')
     expect(head).toContain('基线里说的「本项目」「这个项目」都指 /work/b')
     // 项目说明在基线之前
     expect(head!.indexOf('/work/b')).toBeLessThan(head!.indexOf('本项目用 yarn'))

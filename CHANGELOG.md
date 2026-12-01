@@ -617,6 +617,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Checkups of a scope whose instruction files hold more than 16 KB of rules
+  now send each batch of memories only the rules that share words or literal
+  paths with them (plus the rules of open rule conflicts and of earlier
+  findings); smaller instruction files are still sent whole. Rules past the
+  old 64 KB cut are compared too. A conflict phrased in different words from
+  its rule can go unreported in such a scope; "Recheck all" sends the rules
+  the way earlier versions did, up to 64 KB for the global files and 64 KB
+  for the project files; rules beyond that are not sent.
+
+- The coverage line now says that some instruction files could not be read in
+  full or that rules exceeded the send limit, instead of saying the files were
+  too long.
+
+- Testing: `scripts/eval-conflict.ts` can pad each case with unrelated rules
+  (`CONFLICT_EVAL_PAD`) and turn rule picking off
+  (`CONFLICT_EVAL_ROUTING=off`); it scores contradictions per target and
+  reports tokens.
+
 - Scopes with Brewing Dreams turned on are no longer checked by the automatic checkup: Brewing Dreams finds conflicts between memories there on its own schedule, and those conflicts get no automatic suggestion. Manual checkups and `memory_scan` still check everything, and their results, `memory_health` and the health view now say which scopes Brewing Dreams covers and whether its last check there was complete, failed or out of date. While Brewing Dreams is on but not running for a scope (weekly budget used up, no model available), new conflicts there are only found by a manual checkup.
 
 - Testing: CI unit test runs now also upload per-file phase timings, tests

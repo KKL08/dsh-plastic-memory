@@ -1,5 +1,6 @@
 import { instructionFixture, instructionPromptFixture } from './helpers/instructions.ts'
 import { describe, expect, it } from 'vitest'
+import { compatRules } from '../src/governance/rule-routing.ts'
 import { createHash } from 'node:crypto'
 import { SCAN_CONTENT_FIELDS, scanContentFingerprint, scanFingerprint } from '../src/governance/changeset.ts'
 import { buildSemanticPrompt, semanticMemoryLine, SEMANTIC_PROMPT_VERSION } from '../src/governance/semantic-scan.ts'
@@ -48,11 +49,11 @@ describe('键与上下文', () => {
     expect(batchKey(ctx, batchMembers([a, { ...b, content: '改过' }]))).not.toBe(key)
 
     const states: InstructionState[] = [
-      instructionState({ kind: 'none' }),
-      instructionState({ kind: 'unavailable', reason: 'x' }),
-      instructionState({ ...instructionFixture('规则'), isTruncated: false }),
+      instructionState(compatRules({ kind: 'none' })),
+      instructionState(compatRules({ kind: 'unavailable', reason: 'x' })),
+      instructionState(compatRules({ ...instructionFixture('规则'), isTruncated: false })),
       // 规则条没全部发出（单条超过上限）
-      instructionState(instructionFixture('x'.repeat(65536))),
+      instructionState(compatRules(instructionFixture('x'.repeat(65536)))),
     ]
     const contexts = [
       ctx,
@@ -67,7 +68,7 @@ describe('键与上下文', () => {
     expect(new Set(keys).size).toBe(keys.length)
     // 指令文件四种状态两两不同，读到的内容不同摘要也不同
     expect(new Set(states).size).toBe(4)
-    expect(instructionState({ ...instructionFixture('别的规则'), isTruncated: false })).not.toBe(states[2])
+    expect(instructionState(compatRules({ ...instructionFixture('别的规则'), isTruncated: false }))).not.toBe(states[2])
   })
 
   it('标签不发给模型，也不影响发给模型的那一行：标签和摘要拼起来像密钥时，行照样不变', () => {
@@ -84,7 +85,7 @@ describe('键与上下文', () => {
     // 检查项目时多出的那一段也在护栏里
     const projectPrompt = buildSemanticPrompt([sample], instructionPromptFixture(['基线']), '/work/sample')
     const digest = createHash('sha1').update(`${prompt.system}\n${prompt.user}\n${projectPrompt.user}`).digest('hex')
-    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 6, digest: '5e337d46a293ad07e42911f625bac41d47bce18b' })
+    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 7, digest: 'b9c116226fbfdd03df11c9bc847aba9916c5b1e4' })
   })
 
   it('宿主接线的模型调用透出提供方、模型和推理强度；借会话的模型没有推理强度', () => {

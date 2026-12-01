@@ -22,15 +22,16 @@ import {
   type SemanticFailure, type SemanticLlm,
 } from '../governance/semantic-scan.ts'
 import {
-  batchKey, batchMembers, carriedFindings, checkContext, closingRow, coverageOf, crossWsRows, findingsRows, instructionState, isBatchValid,
+  batchKey, batchMembers, carriedFindings, checkContext, checkedTogether, closingRow, coverageOf, crossWsRows, findingsRows, instructionState, isBatchValid,
   isCompletionRow, isHit, memberCopyKey, memberIdOf, memberScanFingerprints, planCheckup, publishedFindings, resolveTokenCap, roundOf, semanticKeyPrefix, CROSS_WS_ROUND,
   type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RunStop,
 } from '../governance/checkup-plan.ts'
+import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
 import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
 import { exceptionRows, exceptionSourceOf, ruleState } from '../governance/rule-exceptions.ts'
 import { isModelUnavailableCode } from '../governance/host-llm.ts'
 import {
-  cacheInstructions, instructionPrompt, isFileClearable, isFileGone, isRuleReadComplete, isRuleVerifiable, sourceOf, type InstructionFiles, type ReadInstructions,
+  cacheInstructions, isFileClearable, isFileGone, isRuleReadComplete, isRuleVerifiable, sourceOf, type InstructionFiles, type ReadInstructions,
 } from '../governance/instructions.ts'
 import type { ContextHost, HostSession } from './host-session.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../gui/contract.ts'
@@ -283,10 +284,11 @@ export function renderScanResult(result: ScanToolResult): string {
  */
 export type ScanNote = CodedNote<ScanNoteCode> & { cause?: CheckupCause }
 
-/** 一轮里的一批：成员、键、发给模型的估算 token、命中的那一行，以及这次发了没有、查出的发现。 */
+/** 一轮里的一批：成员、这一批的规则条（发出、解析、命中、清账、覆盖都用它）、键、发给模型的估算 token、命中的那一行，以及这次发了没有、查出的发现。 */
 interface RoundBatch {
   records: MemoryRecord[]
   members: BatchMember[]
+  rules: BatchRules
   key: string
   cost: number
   hit: FindingsRow | undefined
@@ -362,7 +364,10 @@ function orderForPrompt(records: readonly MemoryRecord[], registry: TypeRegistry
     || b.updatedAt - a.updatedAt)
 }
 
-/** 查前定好一轮：读指令文件、分批、算每批的键和估算、查库。 */
+/**
+ * 查前定好一轮：读指令文件、查库、分批，定每批带哪些规则条（governance/rule-routing.ts），再算每批的键和估算、判命中。
+ * 全部重查没做完时不路由：这次就是全部重查，或这一轮有水位、按全带算出的各批里有一批在水位之后没有有效的命中行。
+ */
 async function prepareRound(input: {
   scope: Scope
   records: readonly MemoryRecord[]
@@ -373,36 +378,46 @@ async function prepareRound(input: {
   resultsDb: ScanCoreDeps['checkupCache']
   /** 全部重查的时刻：早于它查的结论这次都不命中（库里记没记下都一样）。 */
   recheckAt?: number
+  /** 这次体检开头读的账本全部条目（同一次 listAllChecked）；读不全或读取抛错为 undefined。 */
+  ledger: readonly PendingDecision[] | undefined
+  log: MemoryLogger
 }): Promise<SemanticRound> {
   const { scope } = input
   const round = roundOf(scope)
   const files = await input.instructions(scope)
-  const rulePrompt = instructionPrompt(files)
-  const ctx = checkContext(SEMANTIC_PROMPT_VERSION, input.llm, instructionState(files))
   const read = input.resultsDb?.readRound(round)
-  // 只认这个提示词版本写下的行：别的版本的结论不命中、不沿用、不算查过；对规则条的发现在这一轮配不成一格的，整行按解析不了处理
+  // 只认这个提示词版本写下的行：别的版本的结论不命中、不沿用、不算查过、不当必带来源；对规则条的发现在这一轮配不成一格的，整行按解析不了处理
   const prefix = semanticKeyPrefix(SEMANTIC_PROMPT_VERSION)
   const history = read === undefined ? undefined
     : findingsRows(read.rows).filter(row => row.key.startsWith(prefix) && row.result.every(f => isRuleFindingFor(f, scope)))
   const recheckBefore = Math.max(read?.recheckBefore ?? 0, input.recheckAt ?? 0)
   const rows = new Map(history?.map(row => [row.key, row]))
-  const batches = planSemanticBatches(orderForPrompt(input.records, input.registry)).map((records): RoundBatch => {
+  const current = new Map(input.records.map(r => [memberCopyKey(r), scanLineFingerprint(r)]))
+  const planned = planSemanticBatches(orderForPrompt(input.records, input.registry))
+  const batchOf = (records: MemoryRecord[], rules: BatchRules): RoundBatch => {
     const members = batchMembers(records)
-    const key = prefix + batchKey(ctx, members)
-    const prompt = buildSemanticPrompt(records, rulePrompt, projectOf(scope))
+    const key = prefix + batchKey(checkContext(SEMANTIC_PROMPT_VERSION, input.llm, instructionState(rules)), members)
+    const prompt = buildSemanticPrompt(records, rulePrompt(rules), projectOf(scope))
     const row = rows.get(key)
     return {
-      records, members, key,
+      records, members, rules, key,
       cost: estimateTokens(prompt.system) + estimateTokens(prompt.user),
       hit: isHit(row, { key, members }, recheckBefore) ? row : undefined,
     }
-  })
+  }
+  // 有水位时才按全带算一遍各批的键：看全部重查做完没有
+  const isRecheckDone = input.recheckAt === undefined
+    && (recheckBefore === 0 || planned.every(records => batchOf(records, compatRules(files)).hit !== undefined))
+  const routed = prepareRoundRules({ files, scope, batches: planned, isRouteAllowed: isRecheckDone, entries: input.ledger, history, current })
+  if (routed.fallback === 'required-unknown' || routed.fallback === 'error') {
+    input.log.warn(`[plastic-memory] ${logLine(round)} 的规则条这次全带：${routed.fallback === 'error' ? '挑选规则时出错' : '账本或体检结果库读不全，算不出必带的规则'}`, routed.error)
+  }
+  const batches = planned.map((records, i) => batchOf(records, routed.batches[i]!))
   const globalTotal = scope.kind === 'workspace' ? input.records.filter(r => r.scope === 'global').length : undefined
   return {
     scope, round, isReadComplete: input.isReadComplete, files,
     total: input.records.length, ...(globalTotal !== undefined ? { globalTotal } : {}),
-    batches, history, recheckBefore,
-    current: new Map(input.records.map(r => [memberCopyKey(r), scanLineFingerprint(r)])),
+    batches, history, recheckBefore, current,
   }
 }
 
@@ -446,10 +461,13 @@ function prepareCrossWs(
   }
 }
 
-/** 指令文件状态 → 覆盖里的写法：有读不出的文件、或有文件的规则条没全部发出，就是没查全。 */
-function baselineOf(files: InstructionFiles): CheckupCoverage['baseline'] {
+/**
+ * 指令文件状态 → 覆盖里的写法：有读不出的文件、或任何一批有没带上的规则（装不下的必带、入选或全带时的可外发规则），就是只查了一部分。
+ * 路由本身不带没入选的规则，不算只查了一部分。
+ */
+function baselineOf(files: InstructionFiles, batches: readonly RoundBatch[]): CheckupCoverage['baseline'] {
   if (files.kind !== 'found') return files.kind
-  return isRuleReadComplete(files) ? 'read' : 'truncated'
+  return isRuleReadComplete(files) && !batches.some(b => hasMissedRules(b.rules)) ? 'read' : 'truncated'
 }
 
 /** 这一轮没有有效结果的批里的副本。 */
@@ -601,12 +619,9 @@ async function clearRuleEntries(input: {
 }): Promise<void> {
   const { deps, round, byId, skippedPairs } = input
   const files = round.files
-  const cell = (t: BaselineTarget) => JSON.stringify([t.layer, t.file, t.ruleId])
-  const sent = new Set((instructionPrompt(files)?.targets ?? []).map(x => cell({ layer: x.source.layer, file: x.source.file, ruleId: x.rule.ruleId })))
   // 有身份不明的规则条发现的批，不当 c、d 的证据：它说的可能是这份副本
-  const reliable = round.batches.filter(b => isBatchValid(b)
-    && (b.sent === 'ok' ? b.findings! : b.hit!.result).every(f => f.baselineTarget === undefined || ruleFindingCopy(f, round.scope, byId) !== undefined))
-  const sentIn = (copy: string, t: BaselineTarget) => sent.has(cell(t)) ? reliable.find(b => b.members.some(([c]) => c === copy)) : undefined
+  const isReliable = (b: RoundBatch) => (b.sent === 'ok' ? b.findings! : b.hit!.result).every(f => f.baselineTarget === undefined || ruleFindingCopy(f, round.scope, byId) !== undefined)
+  const sentIn = (copy: string, t: BaselineTarget) => checkedTogether(round.batches, copy, t, isReliable)
   const owner = ledgerLabel(round.scope)
   const snaps = await deps.decisions.ruleEntrySnapshots(e => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer) === owner)
   for (const snap of snaps) {
@@ -735,14 +750,14 @@ async function syncExceptionsOf(
   })
 }
 
-/** 指令文件的说明：取不到时垂直冲突没查，被截断时只对照了一部分；没有指令文件是常态，不说明。 */
-function instructionNotes(files: InstructionFiles): ScanNote[] {
+/** 指令文件的说明：取不到时垂直冲突没查，有读不出的文件或有没带上的规则时只对照了一部分（同 baselineOf）；没有指令文件是常态，不说明。 */
+function instructionNotes(files: InstructionFiles, batches: readonly RoundBatch[]): ScanNote[] {
   if (files.kind === 'unavailable') {
     // 原因是读取时的报错原话，同其他诊断文字先遮密钥
     const reason = maskDiagnostic(files.reason)
     return [{ code: 'baseline-missing', text: `取不到 AGENTS.md / CLAUDE.md（${reason}），垂直冲突检测未执行`, cause: { kind: 'error', message: reason } }]
   }
-  if (baselineOf(files) === 'truncated') return [{ code: 'baseline-truncated', text: '有指令文件读不全或超过长度上限，垂直冲突只对照了其中一部分' }]
+  if (baselineOf(files, batches) === 'truncated') return [{ code: 'baseline-truncated', text: '有指令文件读不全或超过长度上限，垂直冲突只对照了其中一部分' }]
   return []
 }
 
@@ -984,12 +999,20 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     if (!marked) log.warn('[plastic-memory] 全部重查记不下来，这次照样全部重查；被上限打断的话，下次体检不会接着重查')
   }
   const rounds: SemanticRound[] = []
-  if (semanticLlm !== null) {
+  if (semanticLlm !== null && checkable.length > 0) {
+    // 必带规则的来源之一：账本里未决的对规则条条目，整次体检读一次；读不全或读取抛错时必带算不出来，各轮都不路由
+    let ledger: readonly PendingDecision[] | undefined
+    try {
+      const listed = await deps.decisions.listAllChecked()
+      ledger = listed.isComplete ? listed.entries : undefined
+    } catch {
+      ledger = undefined
+    }
     for (const scope of checkable) {
       signal?.throwIfAborted()
       rounds.push(await prepareRound({
         scope, records: inputOf(scope).filter(r => isSemanticAdmitted(r, now)), isReadComplete: isReadCompleteFor(scope),
-        llm: semanticLlm, instructions, registry: deps.registry, resultsDb, ...(recheckAt !== undefined ? { recheckAt } : {}),
+        llm: semanticLlm, instructions, registry: deps.registry, resultsDb, ...(recheckAt !== undefined ? { recheckAt } : {}), ledger, log,
       }))
     }
   }
@@ -1022,8 +1045,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const versions = new Map<string, number | 'unknown'>(await Promise.all(batch.records.map(async r => {
       return [r.id, await deps.store.history.countVersions(dirname(data.filePaths.get(r.id)!), r.id) ?? 'unknown'] as const
     })))
-    const rulePrompt = instructionPrompt(round.files)
-    let found = await scanBatch(batch.records, rulePrompt, semanticLlm, signal, onUsage, projectOf(round.scope), versions)
+    let found = await scanBatch(batch.records, rulePrompt(batch.rules), semanticLlm, signal, onUsage, projectOf(round.scope), versions)
     if (shouldStop()) throw stopped()
     // 刷新是顺带做的：这一批的旧结论照常有效，没做成（不管什么原因）只记日志，不算这次体检停下；
     // 模型用不了时剩下的刷新也做不成，不再试，别的原因接着试下一批
@@ -1089,7 +1111,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       ledgers.set(scopeKey(scope), { ...premiseLedger, findings: [...ruleFindings, ...premiseLedger.findings] })
       continue
     }
-    notes.push(...instructionNotes(round.files))
+    notes.push(...instructionNotes(round.files, round.batches))
     if (round.batches.length > 1 && round.failure === undefined) {
       semanticBatches += round.batches.length
       notes.push({ code: 'semantic-batched', text: `${scopeKey(scope)} 记忆较多，语义层分 ${round.batches.length} 批检查，不同批之间的冲突和重复可能查不出` })
@@ -1102,7 +1124,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         : { code: 'semantic-failed', text: '语义分析有一批没做成（LLM 调用出错或输出无法解析，已重试一次），没查到的记忆下次体检再查', cause: failure })
     }
     const coverage = coverageOf({
-      isReadComplete: round.isReadComplete, baseline: baselineOf(round.files), total: round.total,
+      isReadComplete: round.isReadComplete, baseline: baselineOf(round.files, round.batches), total: round.total,
       ...(round.globalTotal !== undefined ? { globalTotal: round.globalTotal } : {}),
       batches: round.batches, history: round.history, runStop,
     })

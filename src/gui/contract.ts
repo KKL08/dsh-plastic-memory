@@ -482,7 +482,10 @@ export const checkupCoverageSchema = z.object({
 })
 export type CheckupCoverage = z.infer<typeof checkupCoverageSchema>
 
-/** 覆盖全了：范围读全、指令文件读到了或本来没有、每条都有有效结果。只有这时才能说「没有发现问题」「记忆库健康」「状态良好」。 */
+/**
+ * 覆盖全了：范围读全、指令文件读到了或本来没有、每条都有有效结果。只有这时才能说「没有发现问题」「记忆库健康」「状态良好」。
+ * baseline 为 read 指按这一轮的带法查完：规则多时每批只带挑出的规则，不代表每条记忆和每条规则都对过。
+ */
 export function isFullyCovered(c: CheckupCoverage): boolean {
   return c.isReadComplete && (c.baseline === 'read' || c.baseline === 'none') && c.never + c.changed + c.awaiting === 0
 }

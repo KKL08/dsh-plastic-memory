@@ -4,10 +4,10 @@ import type { MemoryRecord } from '../record-schema.ts'
 import type { CheckupCacheRow } from '../storage/checkup-cache.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
-import { instructionPrompt, isRuleReadComplete, type InstructionFiles } from './instructions.ts'
+import type { BatchRules } from './rule-routing.ts'
 import { findingKey, type SemanticLlm } from './semantic-scan.ts'
 import type { CrossWsDuplicate } from './cross-ws.ts'
-import { findingSchema, type Finding } from './schema.ts'
+import { findingSchema, type BaselineTarget, type Finding } from './schema.ts'
 import { copyKey, parseCopyKey, scanContentFingerprint, scanLineFingerprint, scopeKeyOf } from './changeset.ts'
 
 /**
@@ -20,16 +20,18 @@ import { copyKey, parseCopyKey, scanContentFingerprint, scanLineFingerprint, sco
 const sha1 = (value: unknown) => createHash('sha1').update(JSON.stringify(value)).digest('hex')
 
 /**
- * 判断上下文里指令文件的状态，四种互斥：没有、取不到、规则条查全了（带摘要）、没查全（带摘要，见 instructions.ts isRuleReadComplete）。
- * 摘要只含外发的规则条段原文、规则标识和身份、每份文件的读取和发送状态；宿主渲染文本不在内。
+ * 一批判断上下文里指令文件的状态，三种互斥：没有、取不到、有来源（带这一批的摘要，这一批一条都没带出也是这一种）。
+ * 摘要只含这一批最终带出的规则段原文、每条带出规则的规则号和身份（层、文件、规则）、带出规则所在文件的读取状态和去重关系，
+ * 以及规则段为空时是不是「有可外发的规则、这一批一条没挑出」（提示词另有一句说明，和文件里本来没有规则的不同）。
+ * 路由与否、没带上的规则、宿主渲染文本都不在内：这些不变时键不变，任一变了键就变。
  */
-export type InstructionState = 'none' | 'unavailable' | `read:${string}` | `truncated:${string}`
+export type InstructionState = 'none' | 'unavailable' | `rules:${string}`
 
-export function instructionState(files: InstructionFiles): InstructionState {
-  if (files.kind === 'none') return 'none'
-  if (files.kind === 'unavailable') return 'unavailable'
-  const prompt = instructionPrompt(files)!
-  return `${isRuleReadComplete(files) ? 'read' : 'truncated'}:${sha1([prompt.text, prompt.targets.map(t => [t.id, t.source.layer, t.source.file, t.rule.ruleId]), files.files.map(f => [f.file, f.read, f.send, f.keeper])])}`
+export function instructionState(rules: BatchRules): InstructionState {
+  if (rules.kind !== 'found') return rules.kind
+  const { text, targets, isNothingPicked } = rules.prompt
+  const files = [...new Set(targets.map(t => t.source))]
+  return `rules:${sha1([text, targets.map(t => [t.id, t.source.layer, t.source.file, t.rule.ruleId]), files.map(f => [f.file, f.read, f.keeper]), isNothingPicked === true])}`
 }
 
 /**
@@ -220,6 +222,18 @@ export interface BatchOutcome {
 /** 这一批这次有有效结果：命中，或这次查成功。 */
 export function isBatchValid(b: BatchOutcome): boolean {
   return b.sent === 'ok' || b.hit !== undefined
+}
+
+/**
+ * 这份副本和这条规则一起查过：有一个有效（isBatchValid）、身份可靠（isReliable）的批，成员里有这份副本，且这一批最终带出的规则里有这条规则。
+ * 候选、必带清单、整轮带出的集合都不算证据；命中的批按这一轮的输入重新算出的带出集合认（键相等保证和当时发出的一样）。
+ * 返回那一批；没有为 undefined。清账的「一起检查过、没再报」和「内容相同的文件一起检查过」都按它判。
+ */
+export function checkedTogether<B extends BatchOutcome & { rules: BatchRules }>(
+  batches: readonly B[], copy: string, target: Pick<BaselineTarget, 'layer' | 'file' | 'ruleId'>, isReliable: (b: B) => boolean,
+): B | undefined {
+  return batches.find(b => isBatchValid(b) && isReliable(b) && b.members.some(([c]) => c === copy)
+    && b.rules.kind === 'found' && b.rules.prompt.targets.some(t => t.source.layer === target.layer && t.source.file === target.file && t.rule.ruleId === target.ruleId))
 }
 
 /**

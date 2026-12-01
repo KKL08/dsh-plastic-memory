@@ -137,7 +137,8 @@ describe('全覆盖与指令文件', () => {
       [undefined, true],
     ] as const) {
       const e = await env({ instructions: instructionsOf(given === undefined ? {} : { global: given }) })
-      await e.store.put(fresh('mem_a'))
+      // 记忆和那条超长规则有共同词：规则入选了却装不下
+      await e.store.put({ ...fresh('mem_a'), content: '长长的说明' })
       const r = text(await e.scan({ llm: stubModel() }))
       const h = await health(e)
       const label = given?.kind ?? 'none'

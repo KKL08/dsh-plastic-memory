@@ -283,7 +283,7 @@ describe('结果行：体检完成', () => {
     expect(rows[0]).toMatch(/^体检完成：新增 1 条等你决定 ›\s*·\s*新增 1 条可以整理 ›\s*·\s*本次用了约 3,120 token$/)
     expect(rows.slice(1)).toEqual([
       '记忆较多，分批检查，不同批之间的冲突和重复可能查不出。',
-      '指令文件太长，只检查了其中一部分。',
+      '指令文件未读全或规则超过发送上限，只对照了其中一部分。',
     ])
     expect(within(live()).getByRole('button', { name: '新增 1 条等你决定 ›' })).toBeInTheDocument()
   })
@@ -588,10 +588,10 @@ describe('「全部」的结果行', () => {
   it('指令文件被截断：「全部」和单个项目的结果都写同一句', () => {
     const notes: CheckupResult['notes'] = [{ code: 'baseline-truncated' }]
     const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { checkups: checkups({ allResult: result({ checkupId: 'ck-all', notes }) }) } })
-    expect([...live().querySelectorAll('p')].map(p => p.textContent).slice(1)).toEqual(['指令文件太长，只检查了其中一部分。'])
+    expect([...live().querySelectorAll('p')].map(p => p.textContent).slice(1)).toEqual(['指令文件未读全或规则超过发送上限，只对照了其中一部分。'])
     act(() => { gateway.setView('checkups', checkups({ scopes: { '/w/app': { lastResult: result({ checkupId: 'ck-app', notes }) } } })) })
     pick('app')
-    expect([...live().querySelectorAll('p')].map(p => p.textContent).slice(1)).toEqual(['指令文件太长，只检查了其中一部分。'])
+    expect([...live().querySelectorAll('p')].map(p => p.textContent).slice(1)).toEqual(['指令文件未读全或规则超过发送上限，只对照了其中一部分。'])
   })
 
   it('自动体检的结果同样带「新」；在那个范围看过了，「全部」里不再合计', () => {
