@@ -1,17 +1,18 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { CasKvTable, CheckedListKvTable, ClaimKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGetKvTable, CheckedListKvTable, ClaimKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
 import {
   PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
   type Finding, type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
-  type RuleEditReceipt, pendingDecisionSchema,
+  type RuleEditReceipt, type MissReason, pendingDecisionSchema,
 } from './schema.ts'
 import { composeRuleEdit, locateRuleLine, locateUndoLine, replaceRuleLine, type RuleEdit } from './rule-edit.ts'
 import type { ReadInstructions } from './instructions.ts'
 import { isUndoExpired } from './undo-rules.ts'
+import { isExpired } from '../record-freshness.ts'
 import type { CopyEvidence } from './premise-check.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { copyKey, type ChangeReceipt } from './changeset.ts'
@@ -359,7 +360,7 @@ async function holdsNow(entry: KindKeyed, read: ReadMemory): Promise<boolean> {
   return (await Promise.all(entry.memoryIds.map(read))).every(r => r?.status === 'active')
 }
 
-type UpsertInput = {
+export type UpsertInput = {
   kind?: PendingKind; memoryIds: string[]; baselineRef?: string; summary: string; workspaces?: string[]; fingerprint?: string
   /** 对规则条的条目：对着的那一条规则（见 schema.ts baselineTargetSchema），身份的一部分；再报时换成这次的（文件的绝对路径可能变了）。 */
   baselineTarget?: BaselineTarget
@@ -371,6 +372,8 @@ type UpsertInput = {
   sourceCheck?: PendingDecision['sourceCheck']
   /** 依据已变的来源（见 schema.ts PendingDecision.via）：再报时换成这次的，这次没给就去掉。 */
   via?: string
+  /** 用户指出的矛盾：建卡时算出的原因（见 missReasonOf），跟着 via 'user' 走。 */
+  missReason?: MissReason
   /**
    * 入口复核：拿到这一对的认领、进写锁之后第一步调用，早于读账本和任何匹配、收拢；返回 false 就跳过这次挂账，账本不动。
    * 体检用它确认这条发现的依据此刻仍成立：发现可能是扫描开头读的旧内容算出来的，用户在这之间改了记忆、做了裁决时，
@@ -383,13 +386,17 @@ type UpsertResult = { created: boolean; settled?: true; isSkipped?: true; entry:
 /**
  * 同一对再报：更新 summary / baselineRef 措辞 / workspaces / 指纹，保留 id 与 firstSeenAt。
  * workspaces 与 memoryIds 一一对应，按已有条目的 id 顺序重排。
+ * 用户点名的条目（isUserRaised）：体检再报（输入没带来源）时标记和原因跟着留下，只要合并后的种类仍在冲突命名空间；
+ * 用户写的说明非空就不被体检的摘要盖掉。输入本身是用户点名（via 'user'）时，旧建议和梦境核实记录都去掉，卡上重新给建议。
+ * isHoldCurrent：调用方已按现读的两条核实过梦境方案仍成立（用户点名重开时），方案留不留只看它，不再套再报的旧指纹条件。
  */
-function mergeReport(existing: PendingDecision, input: UpsertInput): PendingDecision {
+function mergeReport(existing: PendingDecision, input: UpsertInput, isHoldCurrent?: boolean): PendingDecision {
+  const wasUserRaised = isUserRaised(existing)
   const wsById = new Map(input.memoryIds.map((id, i) => [id, input.workspaces?.[i]]))
   const workspaces = input.workspaces !== undefined ? existing.memoryIds.map(id => wsById.get(id) ?? '(未知)') : undefined
   // 方案按原作用域定的：没记成员扫描指纹的旧条目只比内容，换了作用域也会认成同一份，所以另比作用域。
-  const keepHold = existing.kind === 'important-pending' && existing.dreamsHold !== undefined && isSettledSame(existing, input)
-    && (workspaces === undefined || isDeepStrictEqual(workspaces, existing.workspaces))
+  const keepHold = existing.kind === 'important-pending' && existing.dreamsHold !== undefined && (isHoldCurrent ?? (isSettledSame(existing, input)
+    && (workspaces === undefined || isDeepStrictEqual(workspaces, existing.workspaces))))
   if (!keepHold && kindOf(existing) !== kindOf(input)) {
     // 建议及生成状态只对原种类成立；同指纹改判也要作废，避免改回冲突时重新显示旧建议。
     const { kind: _kind, suggestion: _suggestion, suggestionFailure: _failure, suggestionAttempts: _attempts,
@@ -403,10 +410,20 @@ function mergeReport(existing: PendingDecision, input: UpsertInput): PendingDeci
     }
     existing = { ...rest, ...(input.kind !== undefined && input.kind !== 'conflict' ? { kind: input.kind } : {}) }
   }
-  const { plan: _plan, sourceCheck: _sourceCheck, via: _via, ...rest } = existing
+  const { plan: _plan, sourceCheck: _sourceCheck, via: _via, missReason: _missReason, ...rest } = existing
+  const via = input.via ?? (wasUserRaised && pairNamespace(existing) === 'conflict' ? 'user' : undefined)
+  const missReason = input.missReason ?? (via === 'user' ? existing.missReason : undefined)
+  const summary = wasUserRaised && input.via === undefined && existing.summary !== '' ? existing.summary : input.summary
+  if (input.via === 'user') {
+    delete rest.suggestion
+    delete rest.suggestionFailure
+    delete rest.suggestionAttempts
+    delete rest.dreamsReview
+  }
   return {
-    ...rest, summary: input.summary,
-    ...(input.via !== undefined ? { via: input.via } : {}),
+    ...rest, summary,
+    ...(via !== undefined ? { via } : {}),
+    ...(missReason !== undefined ? { missReason } : {}),
     ...(input.plan !== undefined ? { plan: input.plan } : {}),
     ...(input.sourceCheck !== undefined ? { sourceCheck: input.sourceCheck } : {}),
     ...(input.baselineRef !== undefined ? { baselineRef: input.baselineRef } : {}),
@@ -431,6 +448,55 @@ function isSettledSame(existing: PendingDecision, input: UpsertInput): boolean {
 }
 
 /**
+ * 用户在记忆查看里选出两条、指出它们互相矛盾时建的条目（via 'user'，账本手改成这个值的同样算）。
+ * 视图的标记、梦境「处理矛盾」一步的跳过和锁内复核、体检再报的合并、体检后补建议的梦境范围条件、空摘要时给模型的那一句都按它判。
+ */
+export function isUserRaised(entry: Pick<PendingDecision, 'via'>): boolean {
+  return entry.via === 'user'
+}
+
+/**
+ * 已结清条目对这次输入的处境（挂账和用户点名建卡共用的分类）：excludes 仍成立的配对排除（excludesPair，不分种类）；
+ * holds 同种类同一组副本、不是删一方、结论仍成立（isSettledSame）；deletion 同一对的删一方裁决；rewrite-kept 依据已变、
+ * 但是留着撤销回执的改写结清；void 同一对的其余结清（依据已变，结论作废）。未决的、不相干的为 undefined。
+ */
+export type SettledStanding = 'excludes' | 'holds' | 'deletion' | 'rewrite-kept' | 'void'
+export function settledStanding(e: PendingDecision, input: UpsertInput): SettledStanding | undefined {
+  if (e.settled === undefined) return undefined
+  if (excludesPair(e, input)) return 'excludes'
+  if (!samePair(e, input)) return undefined
+  if (isDeletionSettled(e)) return 'deletion'
+  if (isSettledSame(e, input)) return 'holds'
+  return isRewriteSettled(e) ? 'rewrite-kept' : 'void'
+}
+
+/**
+ * 这条已结清条目把这一对排除在待处理之外：仍成立的配对排除（都保留、不算冲突、记成例外，不分配对种类），或同种类、结论仍成立的「不再提醒」。
+ * 别的种类的「不再提醒」不算。input 要同时带冲突指纹和成员扫描指纹；旧条目没记成员扫描指纹时只比冲突指纹（同 isSettledSame）。
+ */
+export function isRuledOutBy(e: PendingDecision, input: UpsertInput): boolean {
+  return e.settled !== undefined && (excludesPair(e, input) || (samePair(e, input) && e.settled.verdict === 'dismiss' && isSettledSame(e, input)))
+}
+
+/**
+ * 用户指出的一对为什么没在待处理里（建卡那一刻能确定的分类，不是确切的漏检原因）：账本里有排除它的已结清条目（isRuledOutBy）为 ruled-out；
+ * 否则有已过有效期的成员为 expired（两条都过期取 validTo 早的，相同取 input.memoryIds 里靠前的）；其余 not-flagged。
+ * entries 是这次读全的账本，records 是这次锁内读到的两条。
+ */
+export function missReasonOf(entries: readonly PendingDecision[], input: UpsertInput, records: readonly MemoryRecord[], now: number): MissReason {
+  if (entries.some(e => isRuledOutBy(e, input))) return { kind: 'ruled-out' }
+  const expired = records.filter(r => isExpired(r, now))
+    .sort((a, b) => a.validTo! - b.validTo! || input.memoryIds.indexOf(a.id) - input.memoryIds.indexOf(b.id))[0]
+  return expired === undefined ? { kind: 'not-flagged' } : { kind: 'expired', memoryId: expired.id }
+}
+
+/** 已结清条目回到未决的样子：去掉结清信息和回执清单；带梦境方案（dreamsHold）的换回「重要、等你定」。撤销和重开共用。 */
+export function reopenedOf(entry: PendingDecision): PendingDecision {
+  const { settled: _settled, changes: _changes, ...open } = entry
+  return open.dreamsHold === undefined ? open : { ...open, kind: 'important-pending' }
+}
+
+/**
  * pending-decisions 待决账本：等用户裁决的事项。种类见 kind：冲突（缺省）、提升候选、超限提醒。
  * 裁决一律标 settled 留在账本里：两边都留的（含提升候选「留在本项目」、超限「忽略」），指纹不变时不再挂账，
  * 指纹变了（任一方改写、基线变了、换了档位）旧结论作废、按新条目重报；删掉一方的记下快照 id 供撤销，
@@ -440,7 +506,7 @@ function isSettledSame(existing: PendingDecision, input: UpsertInput): boolean {
  */
 /** 账本用的表：带排他认领，清理用条件删除。 */
 export type PendingTable = ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> & Partial<Pick<CasKvTable<PendingDecision>, 'revision'>>
-  & Partial<CheckedListKvTable<PendingDecision>>
+  & Partial<CheckedListKvTable<PendingDecision>> & Partial<CheckedGetKvTable<PendingDecision>>
 
 /** 清账候选：列出时的整条条目和它的修订号（读修订号、读条目、再读修订号，两次相等才成立）。 */
 export type RuleEntrySnapshot = { entry: PendingDecision & { baselineTarget: BaselineTarget; workspaces: string[] }; revision: string }
@@ -458,6 +524,34 @@ export class RunReceiptsPending extends Error {
 
 /** 存储的 completeCopiesOf：这批 id 各在哪几个作用域里有副本，读不全时 undefined。 */
 export type CompleteCopiesOf = (ids: readonly string[]) => Promise<ReadonlyMap<string, Scope[]> | undefined>
+
+/** 按 id 读一条条目（含已结清）的三种结果：有、确认没有、读不出。 */
+export type CheckedEntry = { kind: 'found'; entry: PendingDecision } | { kind: 'absent' } | { kind: 'unreadable' }
+
+/** 用户点名建卡时锁内复核两条记忆的结果：通过时给这次读到的两条和挂账输入（带两种指纹、via 'user'）。 */
+export type RaisePrepared =
+  | { kind: 'ok'; records: MemoryRecord[]; input: UpsertInput }
+  | { kind: 'not-found' | 'stale'; memoryIds: string[] }
+  | { kind: 'has-secret' }
+
+/** 用户点名建卡的结果：existing 这一对已有未决条目（一字不改）；created 写下的那一条；其余是没写业务数据的拒绝。 */
+export type RaiseOutcome =
+  | { kind: 'existing'; entry: PendingDecision }
+  | { kind: 'created'; entry: PendingDecision }
+  | { kind: 'refused'; code: 'claimed' | 'ledger-incomplete' | 'ledger-ambiguous' | 'llm-unavailable' | 'has-secret' }
+  | { kind: 'refused'; code: 'not-found' | 'stale'; memoryIds: string[] }
+
+/**
+ * 用户点名建卡的依赖：prepare 在认领和写锁内复核两条记忆；isHoldCurrent 判条目上的梦境方案对这次读到的两条是否仍成立
+ * （放在 dreams-proposal.ts，由调用方传进来）；hasModel 拿不拿得到模型；log 记已提交之后认领释放出的错。
+ */
+export type RaiseIo = {
+  prepare: () => Promise<RaisePrepared>
+  isHoldCurrent: (entry: PendingDecision, records: readonly MemoryRecord[]) => boolean
+  hasModel: boolean
+  now: number
+  log: { warn: (message: string) => void }
+}
 
 export class PendingDecisionsStore {
   private table: PendingTable
@@ -553,6 +647,20 @@ export class PendingDecisionsStore {
   }
 
   /**
+   * 按 id 读一条条目（含已结清），分开「确认没有」和「读不出」：文件在却读不了、解析不了算读不出。
+   * 表没有带可读性的单条读取时，读到就是有，读不到按读不出（不能当没有的证据）。
+   */
+  async getChecked(id: string): Promise<CheckedEntry> {
+    if (this.table.getChecked === undefined) {
+      const entry = await this.table.get(id)
+      return entry === undefined ? { kind: 'unreadable' } : { kind: 'found', entry }
+    }
+    const { value, isReadable } = await this.table.getChecked(id)
+    if (!isReadable) return { kind: 'unreadable' }
+    return value === undefined ? { kind: 'absent' } : { kind: 'found', entry: value }
+  }
+
+  /**
    * 批次条目里做了操作、还没收尾的（有 changes、没有 receipts）。isComplete 为假：有条目读不出，
    * 不在 ids 里的不能当成已经收过或已经不在。
    */
@@ -602,7 +710,7 @@ export class PendingDecisionsStore {
     const opens = entries.filter(([, e]) => e.settled === undefined && sameOpenPair(e, input)).sort(([, a], [, b]) => byFirstSeen(a, b))
     // 配对排除和挂账共用认领段；裁决中的条目要等下轮再判，避免按旧结论重新挂账。
     if ((PAIR_FINDING_KINDS as readonly PendingKind[]).includes(kindOf(input))) {
-      const excludes = (e: PendingDecision) => excludesPair(e, input)
+      const excludes = (e: PendingDecision) => settledStanding(e, input) === 'excludes'
       for (const [id, seen] of entries.filter(([, e]) => excludes(e))) {
         const claimed = await this.withClaim(id, async () => {
           const current = await this.table.get(id)
@@ -623,19 +731,20 @@ export class PendingDecisionsStore {
         const existing = await this.table.get(id)
         if (existing === undefined || !(existing.settled === undefined ? sameOpenPair(existing, input) : samePair(existing, input))) return undefined
         if (existing.settled !== undefined) {
-          if (!isDeletionSettled(existing) && isSettledSame(existing, input)) {
+          // 同一对的结清：仍成立的配对排除和同种类仍成立的结论一样，不挂账
+          const standing = settledStanding(existing, input)
+          if (standing === 'excludes' || standing === 'holds') {
             return { created: false, settled: true, entry: existing }
           }
           if (!(await holds())) return { created: false, isSkipped: true, entry: existing }
           // 垂直改写（没有删除项）：指纹变了（基线或记忆又改了）另挂一条未决的，改写的结清留到保留窗口结束，撤销回执不丢
-          if (isRewriteSettled(existing)) return undefined
-          if (!isDeletionSettled(existing)) {
+          if (standing === 'rewrite-kept') return undefined
+          if (standing === 'void') {
             await this.table.delete(id) // 指纹变了：旧结论作废
             return undefined
           }
           // 删一方的裁决：同一对又被扫到、双方此刻都在，说明败方回来了（快照恢复等），回到待处理，沿用原条目
-          const { settled: _settled, changes: _changes, ...open } = existing
-          const reopened = mergeReport(open.dreamsHold === undefined ? open : { ...open, kind: 'important-pending' }, input)
+          const reopened = mergeReport(reopenedOf(existing), input)
           await this.table.put(reopened.id, reopened)
           return { created: false, entry: reopened }
         }
@@ -791,6 +900,91 @@ export class PendingDecisionsStore {
   }
 
   /**
+   * 用户在记忆查看里指出一对记忆互相矛盾，建一张带标记（via 'user'）的冲突卡。整段在这一对的配对认领和写锁里，
+   * 只在能唯一确定目标时写，最多一次业务写入（给缺作用域的旧条目补作用域除外），所有认领、重读和拒绝都在这次写入之前：
+   * 1. 锁内复核两条（io.prepare），之后的指纹、原因、梦境方案判定只用这次读到的；
+   * 2. 账本读全，补一次缺作用域的旧条目，再读全一次，以后的判定只用这份列表；
+   * 3. 这一对已有未决条目（sameOpenPair，取最早的）：认领、重读后仍是它就回 existing，一字不改；
+   * 4. 拿不到模型不建；已结清的按 settledStanding 分：仍成立的排除和删一方裁决合计两条及以上、或唯一一条成立的不是排除（isRuledOutBy）时
+   *    说不准接哪一条，回 ledger-ambiguous；唯一一条就重开它；依据已变的作废结清沿原 id 写回（取结清最晚的）；都没有就新建。
+   * 重开时梦境方案对这次读到的两条仍成立（io.isHoldCurrent）才按「重要、等你定」重开，否则去掉旧方案按冲突重开。
+   * 写成之后哪一层认领释放抛错都返回已写下的结果（记一笔日志）；写之前抛错照常抛出。
+   */
+  async raiseByUser(pair: { memoryIds: string[] }, io: RaiseIo): Promise<RaiseOutcome> {
+    let committed: RaiseOutcome | undefined
+    const commit = (outcome: RaiseOutcome): RaiseOutcome => (committed = outcome)
+    try {
+      const claimed = await this.withPairClaim(pair, async (): Promise<RaiseOutcome> => {
+        const prepared = await io.prepare()
+        if (prepared.kind === 'has-secret') return { kind: 'refused', code: 'has-secret' }
+        if (prepared.kind !== 'ok') return { kind: 'refused', code: prepared.kind, memoryIds: prepared.memoryIds }
+        const { records, input } = prepared
+        if (!(await this.listAllChecked()).isComplete) return { kind: 'refused', code: 'ledger-incomplete' }
+        if (!(await this.fillLegacyScopes(input))) return { kind: 'refused', code: 'claimed' }
+        const { entries, isComplete } = await this.listAllChecked()
+        if (!isComplete) return { kind: 'refused', code: 'ledger-incomplete' }
+        const open = entries.filter(e => e.settled === undefined && sameOpenPair(e, input)).sort(byFirstSeen)[0]
+        if (open !== undefined) {
+          const held = await this.withClaim(open.id, async (): Promise<RaiseOutcome> => {
+            const current = await this.getChecked(open.id)
+            if (current.kind === 'unreadable') return { kind: 'refused', code: 'ledger-incomplete' }
+            if (current.kind === 'absent' || current.entry.settled !== undefined || !sameOpenPair(current.entry, input)) return { kind: 'refused', code: 'claimed' }
+            return commit({ kind: 'existing', entry: current.entry })
+          })
+          return held.isClaimed ? held.value : { kind: 'refused', code: 'claimed' }
+        }
+        if (!io.hasModel) return { kind: 'refused', code: 'llm-unavailable' }
+        const standings = entries.flatMap(e => {
+          const standing = settledStanding(e, input)
+          return standing === undefined ? [] : [{ e, standing }]
+        })
+        const binding = standings.filter(x => x.standing === 'excludes' || x.standing === 'holds')
+        const deletions = standings.filter(x => x.standing === 'deletion')
+        if (binding.length + deletions.length >= 2) return { kind: 'refused', code: 'ledger-ambiguous' }
+        if (binding.length === 1 && !isRuledOutBy(binding[0]!.e, input)) return { kind: 'refused', code: 'ledger-ambiguous' }
+        const reopen = binding[0] ?? deletions[0]
+        const latestVoid = standings.filter(x => x.standing === 'void')
+          .sort((a, b) => a.e.settled!.at - b.e.settled!.at || (a.e.id < b.e.id ? -1 : a.e.id > b.e.id ? 1 : 0)).at(-1)
+        const target = reopen ?? latestVoid
+        const missReason: MissReason = binding.length === 1 ? { kind: 'ruled-out' } : missReasonOf(entries, input, records, io.now)
+        const reported = { ...input, missReason }
+        const write = async (entry: PendingDecision): Promise<RaiseOutcome> => {
+          await this.table.put(entry.id, entry)
+          return commit({ kind: 'created', entry })
+        }
+        if (target === undefined) {
+          return write({
+            id: genId('pd'), memoryIds: input.memoryIds, via: 'user', missReason, summary: input.summary, firstSeenAt: io.now,
+            ...(input.workspaces !== undefined ? { workspaces: input.workspaces } : {}),
+            ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
+            ...(input.memberScanFingerprints !== undefined ? { memberScanFingerprints: input.memberScanFingerprints } : {}),
+          })
+        }
+        const { id } = target.e
+        const written = await this.withClaim(id, async (): Promise<RaiseOutcome> => {
+          const current = await this.getChecked(id)
+          if (current.kind === 'unreadable') return { kind: 'refused', code: 'ledger-incomplete' }
+          if (current.kind === 'absent' || settledStanding(current.entry, input) !== target.standing) return { kind: 'refused', code: 'claimed' }
+          const { dreamsHold: _hold, change: _change, evidence: _evidence, ...withoutHold } = current.entry
+          if (target === reopen) {
+            const isHold = io.isHoldCurrent(current.entry, records)
+            return write(mergeReport(reopenedOf(isHold ? current.entry : withoutHold), reported, isHold))
+          }
+          // 依据已变的结清：沿原 id 写回成未决，不先删后建
+          const { settled: _settled, changes: _changes, dreamsReview: _review, ...open } = withoutHold
+          return write(mergeReport({ ...open, firstSeenAt: io.now }, reported))
+        })
+        return written.isClaimed ? written.value : { kind: 'refused', code: 'claimed' }
+      })
+      return claimed.isClaimed ? claimed.value : { kind: 'refused', code: 'claimed' }
+    } catch (error) {
+      if (committed === undefined) throw error
+      io.log.warn(`用户指出的矛盾已记进账本（条目 ${committed.kind === 'refused' ? '' : committed.entry.id}），释放认领时出错：${error instanceof Error ? error.message : String(error)}`)
+      return committed
+    }
+  }
+
+  /**
    * 撤销裁决：去掉 settled，条目回到待处理（沿用原 id 与 firstSeenAt）。plan-applied 的条目指纹还原成结清前的：
    * 两条恢复原样后和处理建议的依据对得上，建议继续显示。条目不存在或未裁决返回 false。
    */
@@ -798,12 +992,13 @@ export class PendingDecisionsStore {
     const entry = await this.table.get(id)
     if (!entry?.settled) return false
     // 按变更集应用的：回执撤完才走到这里，空的回执清单一起去掉，条目回到没处理过的样子
-    const { settled, fingerprint, memberScanFingerprints, changes: _changes, ...open } = entry
+    const { settled } = entry
+    const { fingerprint, memberScanFingerprints, ...open } = reopenedOf(entry)
     const isPlanApplied = settled.verdict === 'plan-applied'
     const restored = isPlanApplied ? settled.priorFingerprint : fingerprint
     // 各成员的内容指纹同理：还原成结清前的，结清前没有的就不留（条目回到未决后，下次再报时照常刷新）
     const members = isPlanApplied ? settled.priorMemberScanFingerprints : memberScanFingerprints
-    await this.table.put(id, { ...open, ...(open.dreamsHold === undefined ? {} : { kind: 'important-pending' }), ...(restored !== undefined ? { fingerprint: restored } : {}), ...(members !== undefined ? { memberScanFingerprints: members } : {}) })
+    await this.table.put(id, { ...open, ...(restored !== undefined ? { fingerprint: restored } : {}), ...(members !== undefined ? { memberScanFingerprints: members } : {}) })
     // 改写或采纳方案后重报的发现已不适用于撤销后的记忆，同一对只留回到待处理的这条。
     if (isRewriteSettled(entry) || entry.dreamsHold !== undefined) {
       const others = (await this.table.list()).filter(([key, e]) => key !== id && e.settled === undefined

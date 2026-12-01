@@ -42,6 +42,8 @@ const EXPECTED: Record<GuiErrorCode, (command: MemoryCommand) => Outcome> = {
   'not-editable': () => local('not-editable', 'pending.ruleEdit.notEditable'),
   'lock-unavailable': () => local('lock-unavailable', 'pending.ruleEdit.lockUnavailable'),
   'write-failed': () => local('write-failed', 'pending.ruleEdit.writeFailed'),
+  'ledger-incomplete': () => raw('ledger-incomplete'),
+  'ledger-ambiguous': () => raw('ledger-ambiguous'),
   'invalid-args': () => raw('invalid-args'),
   'subagent-readonly': () => raw('subagent-readonly'),
   'governance-disabled': () => raw('governance-disabled'),

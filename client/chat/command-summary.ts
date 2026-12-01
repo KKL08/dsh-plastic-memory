@@ -41,6 +41,7 @@ function actionOf(command: MemoryCommand): Summary {
     case 'draft-plan': return { key: 'chat.command.draftPlan' }
     case 'suggest': return { key: 'chat.command.suggest' }
     case 'draft-proposal': return { key: 'chat.command.draftProposal' }
+    case 'raise-conflict': return { key: 'chat.command.raiseConflict' }
     case 'apply-proposal': return { key: command.proposal !== undefined ? 'chat.command.applyRequestedProposal' : 'chat.command.applyProposal' }
     case 'resolve': return { key: RESOLVE_SUMMARY[command.verdict] }
     case 'undo': return { key: 'chat.command.undo' }

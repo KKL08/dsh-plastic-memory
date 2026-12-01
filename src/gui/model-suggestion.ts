@@ -2,7 +2,8 @@ import { basename } from 'node:path'
 import { z } from 'zod'
 import type { MemoryRecord } from '../record-schema.ts'
 import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
-import type { ProposalOp, SuggestionFailure } from '../governance/schema.ts'
+import type { PendingDecision, ProposalOp, SuggestionFailure } from '../governance/schema.ts'
+import { isUserRaised } from '../governance/decisions.ts'
 import { hasForeignSecret as isForeignSecretIn } from '../governance/changeset.ts'
 import { conflictModelActions, HORIZONTAL_PROPOSAL_ACTIONS, type ProposalAction, type SuggestionParseStage, type VERTICAL_PROPOSAL_ACTIONS } from '../contract-codes.ts'
 import { composeRuleEdit, type RuleLine } from '../governance/rule-edit.ts'
@@ -19,6 +20,17 @@ import type { SourceExcerpt } from './suggestion-source.ts'
  * 模型分不出哪条对时如实说（unsure），记作没生成成的一种原因 undecided，不给结论：并列融合会把冲突藏进一条记忆里。
  * 纯逻辑，模型经 SemanticLlm 注入；只回结果，不写任何东西（写进账本由 suggest 命令负责）。调用方先排除含高危密钥的记忆。
  */
+
+/** 用户指出两条互相矛盾、没写哪里时，给模型的「矛盾之处」。 */
+const USER_RAISED_CONTRADICTION = '用户认为这两条互相矛盾，没有说明哪里'
+
+/**
+ * 给模型的「矛盾之处」：条目摘要非空就用摘要；用户点名的条目（isUserRaised）摘要为空时用固定句；其余照旧给摘要。
+ * 「给出建议」、补充要求、体检后补建议都按它取。
+ */
+export function contradictionText(entry: Pick<PendingDecision, 'summary' | 'via'>): string {
+  return entry.summary === '' && isUserRaised(entry) ? USER_RAISED_CONTRADICTION : entry.summary
+}
 
 /**
  * 系统提示词。出处片段有才提：两条都没有时整段不出现、也不提回查这件事；只有一条时写明另一条没查到，理由只能提给出的那条。

@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve, sep } from 'node:path'
 import type { MemoryStore } from '../store.ts'
-import type { PendingDecisionsStore } from '../governance/decisions.ts'
+import { isUserRaised, type PendingDecisionsStore } from '../governance/decisions.ts'
 import type { DreamsStore, ResolveCursor } from '../governance/dreams-records.ts'
 import { drillAnchorKey, type DrillAnchor } from '../governance/drill-down.ts'
 import {
@@ -198,6 +198,8 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         if (ctx.shouldStop()) return
         const kind = kindOf(entry)
         const unlock = kind === 'important-pending' && entry.dreamsHold?.cause === 'locked'
+        // 用户手动指出的那一对由用户裁决，不分种类都不碰
+        if (isUserRaised(entry)) continue
         if ((!TIER_FINDING_KINDS.some(k => k === kind) && !unlock) || entry.baselineRef !== undefined
           || entry.memoryIds.length !== 2 || entry.memoryIds[0] === entry.memoryIds[1]) continue
         if (entry.memoryIds.some(id => !all.has(id) || ctx.isHeldForNextRun(id))) continue
@@ -393,12 +395,13 @@ function compareCursor(a: ResolveCursor, b: ResolveCursor): number {
 /**
  * 入口与各写入分支共用资格核对；入口尚无依据，返回现读两条的依据供后续复核。
  * 作用域要两项都记着且都是这一轮的范围：没记全的旧条目分不清指的是哪个范围的副本，留给用户或下次体检。
+ * 用户手动指出的条目（isUserRaised）按条目已变放弃：入口读到时没有标记、之后才有的，锁内复核时拦住。
  */
 function checkFinding(
   current: PendingDecision | undefined, live: ReadonlyArray<MemoryRecord | undefined>, expected: PendingDecision,
   scopeLabel: string, basis: string | undefined,
 ): { pair: [MemoryRecord, MemoryRecord]; basis: string } | { reason: 'entry-changed' | 'member-gone' | 'basis-changed' } {
-  if (current === undefined || current.settled !== undefined || kindOf(current) !== kindOf(expected)
+  if (current === undefined || current.settled !== undefined || isUserRaised(current) || kindOf(current) !== kindOf(expected)
     || current.baselineRef !== undefined || current.workspaces?.length !== 2 || current.workspaces.some(w => w !== scopeLabel)
     || (kindOf(current) === 'important-pending' && current.dreamsHold?.fromKind !== expected.dreamsHold?.fromKind)
     || !isDeepStrictEqual(current.dreamsReview, expected.dreamsReview)) return { reason: 'entry-changed' }

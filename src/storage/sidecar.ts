@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { ZodType } from 'zod'
@@ -13,6 +13,9 @@ import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeErro
 import { LegacyKvImport, type LegacyKvTables } from './legacy-kv-import.ts'
 import type { RootLock, SectionLock } from '../root-lock.ts'
 import { defaultRootLock } from './root-lock.ts'
+
+/** 目录项在不在（不跟随链接，悬空链接也算在）；查不出的也当在。 */
+const hasEntry = (path: string): Promise<boolean> => lstat(path).then(() => true, err => errnoCode(err) !== 'ENOENT')
 
 /**
  * 侧表文件存储：快照、待决账本、扫描缓存、
@@ -139,8 +142,8 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     const value = await this.get(key)
     if (value !== undefined) return { value, isReadable: true }
     const path = this.pathOf(key)
-    // 读不出的：文件还在、或连有没有都查不出（同 listChecked）；读完之后刚被删掉的算没有
-    return { value: undefined, isReadable: path === undefined || !(await stat(path).then(() => true, err => errnoCode(err) !== 'ENOENT')) }
+    // 读不出的：目录项还在（含指向不存在目标的链接）、或连有没有都查不出（同 listChecked）；读完之后刚被删掉的算没有
+    return { value: undefined, isReadable: path === undefined || !(await hasEntry(path)) }
   }
 
   /** 文件签名：写入都是换文件（原子改名），换过 inode 就变；同一文件被就地改写看大小和时间。文件不在或 stat 不了为 undefined。 */
@@ -177,8 +180,8 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
       const path = join(this.dir, name)
       const value = await this.read(path)
       if (value !== undefined) entries.push([value.id, value])
-      // 读不出的：文件刚好被删掉的不算（列目录之后才删）；还在的、连有没有都查不出的，都是读不出的条目
-      else if (await stat(path).then(() => true, err => errnoCode(err) !== 'ENOENT')) isComplete = false
+      // 读不出的：文件刚好被删掉的不算（列目录之后才删）；目录项还在的（含悬空链接）、连有没有都查不出的，都是读不出的条目
+      else if (await hasEntry(path)) isComplete = false
     }
     return { entries, isComplete }
   }
