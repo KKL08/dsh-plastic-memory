@@ -69,6 +69,8 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | und
       return command.cmd === 'undo' || command.cmd === 'restore' ? 'pending.undo.stale'
         : command.cmd === 'ignore-advice' ? 'pending.ignore.stale'
         : command.cmd === 'forget' || command.cmd === 'hard-delete' ? 'pending.delete.stale'
+        // 采纳记忆梦境的方案：服务端那句话（方案依据已失效、条目留着）原样显示
+        : command.cmd === 'resolve' && command.verdict === 'adopt' ? undefined
         // 裁决（并成版本）：两条在体检之后改过或不在用，条目留着等下次体检
         : command.cmd === 'resolve' ? 'pending.resolve.stale' : 'pending.edit.stale'
     // 按记忆动手的：要动的记忆已经不在（多半在外面删了），服务端已重写视图。待决项的在前面算别处已处理；

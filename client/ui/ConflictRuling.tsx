@@ -32,6 +32,10 @@ export interface ConflictRulingProps extends RulingSharedProps {
   right: MemoryCardData | null
   /** 一句默认行为（「决定之前，agent 按 A 来做。」），在标题下。 */
   note?: string | undefined
+  /** note 下面再一行次文字（「重要、等你定」的条目摘要）；缺省不画。 */
+  detail?: string | undefined
+  /** 跟在某一方原文末尾的标注（「较新」）；缺省不标。 */
+  badgeOf?: (memory: MemoryCardData) => ReactNode
   /** A、B 下面的整块：建议、说明和动作。 */
   footer: ReactNode
 }
@@ -41,7 +45,7 @@ export function ConflictRuling(props: ConflictRulingProps) {
   const side = (letter: 'A' | 'B', memory: MemoryCardData | null) => (
     <section className="pm-conflict-side" aria-label={t('conflict.side', { side: letter })}>
       <span className="pm-ab" aria-hidden="true">{letter}</span>
-      <div className="pm-conflict-body"><RulingMemory {...props} memory={memory} /></div>
+      <div className="pm-conflict-body"><RulingMemory {...props} memory={memory} badge={memory === null ? undefined : props.badgeOf?.(memory)} /></div>
     </section>
   )
   return (
@@ -75,9 +79,10 @@ export function VerticalConflictRuling(props: VerticalConflictRulingProps) {
   )
 }
 
-/** 两版共用的外壳：标题行、标题下一句、各自的记忆区，下面是调用方给的 footer。 */
-function RulingShell({ layout, title, headExtra, note, footer, children }: RulingSharedProps & {
+/** 两版共用的外壳：标题行、标题下一句（可再跟一行 detail）、各自的记忆区，下面是调用方给的 footer。 */
+function RulingShell({ layout, title, headExtra, note, detail, footer, children }: RulingSharedProps & {
   note?: string | undefined
+  detail?: string | undefined
   footer: ReactNode
   children: ReactNode
 }) {
@@ -89,6 +94,7 @@ function RulingShell({ layout, title, headExtra, note, footer, children }: Rulin
         {headExtra}
       </header>
       {note !== undefined ? <p className="pm-conflict-note">{note}</p> : null}
+      {detail !== undefined ? <p className="pm-conflict-note">{detail}</p> : null}
       {children}
       <div className="pm-conflict-footer">{footer}</div>
     </article>
@@ -96,11 +102,11 @@ function RulingShell({ layout, title, headExtra, note, footer, children }: Rulin
 }
 
 /** 一方的记忆卡；定位不到时一句说明。 */
-function RulingMemory({ layout, memory, now, typeLabel, hideScope, projectName }: RulingSharedProps & { memory: MemoryCardData | null }) {
+function RulingMemory({ layout, memory, now, typeLabel, hideScope, projectName, badge }: RulingSharedProps & { memory: MemoryCardData | null; badge?: ReactNode }) {
   const t = useT()
   return memory === null
     ? <p className="pm-conflict-missing">{t('conflict.missing')}</p>
-    : <MemoryCard memory={memory} now={now} typeLabel={typeLabel?.(memory.type)} hideScope={hideScope} projectName={projectName?.(memory)} collapsible={layout === 'wide'} />
+    : <MemoryCard memory={memory} now={now} typeLabel={typeLabel?.(memory.type)} hideScope={hideScope} projectName={projectName?.(memory)} collapsible={layout === 'wide'} badge={badge} />
 }
 
 export const conflictRulingCss = `

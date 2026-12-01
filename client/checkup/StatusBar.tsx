@@ -101,7 +101,13 @@ function joined(parts: readonly ReactNode[]): ReactNode {
   return parts.map((part, i) => <span key={i}>{part}{i < parts.length - 1 ? <Sep /> : null}</span>)
 }
 
-export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGovernanceEnabled, memoryCount, projectCount, needs }: {
+/**
+ * 待处理视图的状态：complete = 就绪且读全；incomplete = 就绪但待决账本没读全，件数只是读到的；
+ * unready = 还没就绪（加载中、出错、没生成、版本过期），件数无从谈起。后两种都不下「没有要你决定的事」的结论。
+ */
+export type PendingReadiness = 'complete' | 'incomplete' | 'unready'
+
+export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGovernanceEnabled, memoryCount, projectCount, needs, pendingState = 'complete' }: {
   scope: PageScope
   view: MemoryView
   nav: NavStore
@@ -118,6 +124,8 @@ export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGo
   projectCount: number
   /** 「全部」首行：各范围（左栏的顺序）要处理的件数和有没有密钥。 */
   needs: ReadonlyArray<{ scope: Scope; todo: number; hasSecret: boolean }>
+  /** 待处理视图的状态（见 PendingReadiness）；缺省按就绪且读全。 */
+  pendingState?: PendingReadiness
 }) {
   const t = useT()
   const now = Date.now()
@@ -142,9 +150,11 @@ export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGo
     if (Number.isFinite(lastAt)) meta.push(t('checkup.status.last', { date: formatDay(lastAt, now, t) }))
     const auto = checkups === undefined ? undefined : autoSummary(checkups, t)
     if (auto !== undefined) meta.push(auto)
+    // 读不全且一条都没读到时首行不画标记，下面几行不缩进去对一个不存在的标记
+    const isPlain = pendingState === 'incomplete' && needs.every(n => n.todo === 0)
     return (
-      <section className="pm-status" aria-label={t('status.label')}>
-        <AllHeadline needs={needs} />
+      <section className={isPlain ? 'pm-status pm-status--plain' : 'pm-status'} aria-label={t('status.label')}>
+        <AllHeadline needs={needs} pendingState={pendingState} />
         <p className="pm-status-meta">{joined(meta)}</p>
         {result}
       </section>
@@ -152,16 +162,17 @@ export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGo
   }
   const scopeHealth = health.layers.find(l => sameScope(l.layer, scope))
   const entry = checkups?.scopes.find(s => sameScope(s.scope, scope))
-  return <ScopeStatus scopeHealth={scopeHealth} entry={entry} count={count} now={now} result={result} />
+  return <ScopeStatus scopeHealth={scopeHealth} entry={entry} count={count} now={now} result={result} pendingState={pendingState} />
 }
 
 /** 项目 / 全局：首行分数、第二行、分数怎么来的，最后是结果行。 */
-function ScopeStatus({ scopeHealth, entry, count, now, result }: {
+function ScopeStatus({ scopeHealth, entry, count, now, result, pendingState }: {
   scopeHealth: ScopeHealth | undefined
   entry: ScopeEntry | undefined
   count: string
   now: number
   result: ReactNode
+  pendingState: PendingReadiness
 }) {
   const t = useT()
   const whyId = useId()
@@ -184,8 +195,10 @@ function ScopeStatus({ scopeHealth, entry, count, now, result }: {
     )
   }
   const deductions = scopeHealth === undefined ? [] : DEDUCTIONS.filter(d => scopeHealth.deductions[d].points > 0)
-  // 首行没有标记（还没打分）时，下面几行不缩进去对一个不存在的标记
-  const isPlain = score !== 'secret' && (score === undefined || scopeHealth === undefined)
+  // 待处理没就绪或没读全时，不画表示正常的绿点、不写它的分档文字：分数照常，读全与否另起一行说
+  const isOkWithheld = pendingState !== 'complete' && scopeHealth?.tier === 'green'
+  // 首行没有标记（还没打分、绿点不画）时，下面几行不缩进去对一个不存在的标记
+  const isPlain = score !== 'secret' && (score === undefined || scopeHealth === undefined || isOkWithheld)
   const coverage = scopeHealth?.coverage
   const isPartial = !isCoverageClear(coverage)
   return (
@@ -200,16 +213,19 @@ function ScopeStatus({ scopeHealth, entry, count, now, result }: {
           )
           : score === undefined || scopeHealth === undefined
             ? <span className="pm-status-soft">{t('health.unscored')}</span>
-            : (
-              <>
-                <span className="pm-status-mark"><StatusMarker kind={TIER_MARKER[scopeHealth.tier]} /></span>
-                {/* 包一层：首行是 flex，裸文字段开头的空格会被吞掉，「98 分」变成「98分」 */}
-                <span>{withRollingNumber(slot => t('health.score', { score: slot }), score, formatNumber(score))}</span><Sep /><span className="pm-status-soft">{t(scopeHealth.tier === 'green' && isPartial ? 'health.tier.green.partial' : `health.tier.${scopeHealth.tier}`)}</span>
-              </>
-            )}
+            : isOkWithheld
+              ? <span>{withRollingNumber(slot => t('health.score', { score: slot }), score, formatNumber(score))}</span>
+              : (
+                <>
+                  <span className="pm-status-mark"><StatusMarker kind={TIER_MARKER[scopeHealth.tier]} /></span>
+                  {/* 包一层：首行是 flex，裸文字段开头的空格会被吞掉，「98 分」变成「98分」 */}
+                  <span>{withRollingNumber(slot => t('health.score', { score: slot }), score, formatNumber(score))}</span><Sep /><span className="pm-status-soft">{t(scopeHealth.tier === 'green' && isPartial ? 'health.tier.green.partial' : `health.tier.${scopeHealth.tier}`)}</span>
+                </>
+              )}
       </p>
       <p className="pm-status-meta">{joined(meta)}</p>
       {isPartial ? <p className="pm-status-meta pm-status-coverage">{joined(coverageParts(coverage!, now, t))}</p> : null}
+      {pendingState === 'incomplete' ? <p className="pm-status-meta">{t('checkup.status.incomplete')}</p> : null}
       {isWhyOpen && scopeHealth !== undefined
         ? (
           <ul id={whyId} className="pm-status-deductions" aria-label={t('checkup.status.why')}>
@@ -235,10 +251,17 @@ function ScopeStatus({ scopeHealth, entry, count, now, result }: {
   )
 }
 
-/** 「全部」首行：哪些范围要处理（有密钥的写「有密钥要先处理」），标记取最急的；都没有时绿圆点「没有要你决定的事」。 */
-function AllHeadline({ needs }: { needs: ReadonlyArray<{ scope: Scope; todo: number; hasSecret: boolean }> }) {
+/**
+ * 「全部」首行：哪些范围要处理（有密钥的写「有密钥要先处理」），标记取最急的；都没有时绿圆点「没有要你决定的事」。
+ * 待决账本没读全时不下「没有」的结论：读到的照写，后面跟读不全的那句（普通次文字）；一条都没读到时只写那句、不带标记。
+ * 待处理视图没就绪时什么都读不到，也不下结论：这一行留空。
+ */
+function AllHeadline({ needs, pendingState }: { needs: ReadonlyArray<{ scope: Scope; todo: number; hasSecret: boolean }>; pendingState: PendingReadiness }) {
   const t = useT()
   const busy = needs.filter(n => n.todo > 0)
+  const incomplete = pendingState === 'incomplete' ? <span className="pm-status-soft">{t('checkup.status.incomplete')}</span> : null
+  if (busy.length === 0 && pendingState === 'unready') return null
+  if (busy.length === 0 && incomplete !== null) return <p className="pm-status-line">{incomplete}</p>
   if (busy.length === 0) {
     return (
       <p className="pm-status-line">
@@ -252,7 +275,7 @@ function AllHeadline({ needs }: { needs: ReadonlyArray<{ scope: Scope; todo: num
   return (
     <p className="pm-status-line">
       <span className="pm-status-mark"><StatusMarker kind={busy.some(n => n.hasSecret) ? 'secret' : 'pending'} /></span>
-      {joined(busy.map((n, i) => (i === 0 ? phrase(n) : <span className="pm-status-soft">{phrase(n)}</span>)))}
+      {joined([...busy.map((n, i) => (i === 0 ? phrase(n) : <span className="pm-status-soft">{phrase(n)}</span>)), ...(incomplete === null ? [] : [incomplete])])}
     </p>
   )
 }

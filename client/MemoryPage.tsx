@@ -38,13 +38,16 @@ import { SegmentedTabs, type SegmentedTab } from './ui/Segmented.tsx'
 
 const VIEW_LABEL = { todo: 'tab.todo', library: 'tab.library', deleted: 'tab.deleted', dreams: 'tab.dreams' } as const satisfies Record<MemoryView, string>
 
-/** 一个范围里的件数：todo = 先处理加等你决定，advice = 可以整理；按条目身份去重。 */
-interface TodoCount { todo: number; advice: number; hasSecret: boolean }
+/**
+ * 一个范围里的件数：todo = 先处理加等你决定，advice = 可以整理；按条目身份去重。
+ * isIncomplete：待决账本这次没读全，件数只是读到的，界面写「读不到」、不当成 0（不知道坏的是哪个范围，所有范围都算）。
+ */
+interface TodoCount { todo: number; advice: number; hasSecret: boolean; isIncomplete: boolean }
 
 /** 范围里的件数；outside = 反过来数不在这个范围里的（窄屏「其他范围还有 N 件待处理」）。 */
 function countTodo(pending: PendingView | undefined, scope: PageScope, outside = false): TodoCount {
   const seen = new Set<string>()
-  const count: TodoCount = { todo: 0, advice: 0, hasSecret: false }
+  const count: TodoCount = { todo: 0, advice: 0, hasSecret: false, isIncomplete: pending?.isIncomplete === true }
   for (const item of pending?.items ?? []) {
     if (isInScope(pendingItemScopes(item), scope) === outside) continue
     const key = pendingItemKey(item)
@@ -153,11 +156,12 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const tabLabel = (view: MemoryView): ReactNode => {
     const count = view === 'todo' ? (pending === undefined ? undefined : counts.todo) : view === 'library' ? libraryCount
       : view === 'deleted' ? deletedCount || undefined : draftCount || undefined
+    const isUnread = view === 'todo' && counts.isIncomplete
     return (
       <>
         {t(VIEW_LABEL[view])}
-        {count !== undefined ? <span className="pm-tab-count">{formatNumber(count)}</span> : null}
-        {view === 'todo' && counts.advice > 0 ? <span className="pm-tab-count">{t('tab.todo.advice', { n: formatNumber(counts.advice) })}</span> : null}
+        {isUnread ? <span className="pm-tab-count">{t('count.unread')}</span> : count !== undefined ? <span className="pm-tab-count">{formatNumber(count)}</span> : null}
+        {view === 'todo' && !isUnread && counts.advice > 0 ? <span className="pm-tab-count">{t('tab.todo.advice', { n: formatNumber(counts.advice) })}</span> : null}
       </>
     )
   }
@@ -251,6 +255,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                 memoryCount={libraryCount ?? (scope.kind === 'all' ? health.layers : [scopeHealth!]).reduce((n, l) => n + l.totalMemories, 0)}
                 projectCount={projectCount}
                 needs={scopes.map(s => ({ scope: s, ...countTodo(pending, s) }))}
+                pendingState={pending === undefined ? 'unready' : pending.isIncomplete === true ? 'incomplete' : 'complete'}
               />
             )
             : null}
@@ -328,7 +333,8 @@ function useChatLanding(
     if (scope === undefined || pending === undefined) return
     entry.current = undefined
     const count = countTodo(pending, scope)
-    if (count.todo === 0 && count.advice === 0) nav.update({ view: 'library' })
+    // 账本没读全时 0 条不等于没有要处理的，留在处理视图
+    if (count.todo === 0 && count.advice === 0 && !count.isIncomplete) nav.update({ view: 'library' })
   })
 }
 
@@ -360,11 +366,11 @@ function NarrowScope({ scopes, selected, onSelect, others, onSettings }: {
         </label>
         {onSettings !== undefined ? <Button variant="ghost" onClick={onSettings}>{t('page.settings')}</Button> : null}
       </div>
-      {others !== undefined && others.todo > 0
+      {others !== undefined && (others.todo > 0 || others.isIncomplete)
         ? (
           <button type="button" className="pm-narrow-others" onClick={() => { onSelect(ALL_SCOPE) }}>
-            <StatusMarker kind={others.hasSecret ? 'secret' : 'pending'} />
-            {t('narrow.others', { n: formatNumber(others.todo) })}
+            {others.todo > 0 ? <StatusMarker kind={others.hasSecret ? 'secret' : 'pending'} /> : null}
+            {others.isIncomplete ? t('narrow.others.incomplete') : t('narrow.others', { n: formatNumber(others.todo) })}
           </button>
         )
         : null}
@@ -411,7 +417,16 @@ function ScopeRail({ scopes, selected, onSelect, row }: {
               >
                 <span className="pm-rail-name" title={scopeLabel(scope, t)}>{scopeLabel(scope, t)}</span>
                 <span className="pm-rail-sub">{sub}</span>
-                {count.todo > 0
+                {count.isIncomplete
+                  ? (
+                    // 账本没读全：不写件数；圆点按读到的条目定
+                    <span className="pm-rail-badge pm-rail-badge--unread">
+                      {count.todo > 0 ? <StatusMarker kind={count.hasSecret ? 'secret' : 'pending'} /> : null}
+                      <span aria-hidden="true">{t('count.unread')}</span>
+                      <span className="pm-sr-only">{t('rail.badge.incomplete')}</span>
+                    </span>
+                  )
+                  : count.todo > 0
                   ? (
                     <span className="pm-rail-badge">
                       <StatusMarker kind={count.hasSecret ? 'secret' : 'pending'} />
@@ -456,6 +471,8 @@ export const memoryPageCss = `
 .pm-rail-scope[aria-current='true'] .pm-rail-name { font-weight: 600; }
 .pm-rail-sub { grid-column: 1; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-rail-badge { grid-column: 2; grid-row: 1 / span 2; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+/* 件数读不到：普通次文字 */
+.pm-rail-badge--unread { font-weight: 400; color: var(--pm-text-2); }
 .pm-rail-foot { padding-top: 8px; border-top: .5px solid var(--pm-line); }
 .pm-rail-settings {
   width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border: 0; border-radius: 10px;

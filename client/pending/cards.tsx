@@ -4,7 +4,7 @@
  */
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react'
 import {
-  CONFLICT_ACTION_VERDICTS, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
+  CONFLICT_ACTION_VERDICTS, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
   type AdviceType, type IgnorableAdviceType, type MemoryCard as MemoryCardData, type MemoryCommand, type ModelEditAdviceType, type PendingItem, type ProposalOp, type ProposalSource,
   type ResolveVerdict, type Scope, type SourceCheck,
 } from '../../src/gui/contract.ts'
@@ -111,7 +111,7 @@ function otherProject(memory: MemoryCardData | null, session: BorrowedSession): 
 }
 
 /** 记忆卡上的作用域：在别的项目里写项目名，在本项目里照常写「本项目」。 */
-function projectNameOf(session: BorrowedSession): (memory: MemoryCardData) => string | undefined {
+export function projectNameOf(session: BorrowedSession): (memory: MemoryCardData) => string | undefined {
   return (memory) => {
     const other = otherProject(memory, session)
     return other === undefined ? undefined : baseName(other)
@@ -131,7 +131,7 @@ export const ItemScopeNames = createContext<readonly string[]>([])
 export const ItemIsNew = createContext(false)
 
 /** 记忆页处理视图里条目标题后的胶囊：「新」（ItemIsNew）在前，「全部」里的范围名（ItemScopeNames）在后。 */
-function ScopeChips() {
+export function ScopeChips() {
   const t = useT()
   const scopes = useContext(ItemScopeNames)
   const isNew = useContext(ItemIsNew)
@@ -198,7 +198,14 @@ export function titleOf(item: PendingItem, t: Translate, session: BorrowedSessio
     case 'exception': return t(item.baselineRef !== undefined ? 'pending.exception.titleBaseline' : 'pending.exception.title')
     case 'premise-changed': return t('pending.premise.title')
     case 'cross-duplicate': return t('pending.crossDup.title')
+    case 'important-pending': return t(heldTitleKey(item))
   }
+}
+
+/** 「重要、等你定」的标题：按没有直接处理的原因；锁定的再按原来是哪种发现。 */
+function heldTitleKey(item: Item<'important-pending'>): LocaleKey {
+  if (item.cause === 'important') return 'pending.held.title.important'
+  return item.fromKind === 'conflict' ? 'pending.held.title.lockedConflict' : 'pending.held.title.lockedMissed'
 }
 
 // —— 密钥 ——
@@ -1241,6 +1248,7 @@ interface ResultCopy { memory?: MemoryCardData | null; memories?: readonly Memor
 const byKeyOf = (source: ProposalSource | undefined): LocaleKey => (source === 'suggestion' ? 'pending.result.bySuggestion' : source === 'request' ? 'pending.result.byRequest' : 'pending.result.byChoice')
 
 function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCopy {
+  if (outcome.kind === 'resolved' && item.kind === 'important-pending') return heldResultCopy(item, outcome, t)
   if (outcome.kind === 'resolved' && item.kind === 'conflict-horizontal') {
     // 来由（按模型建议 / 你直接选的）在前，去向在后
     const by = (second: string) => t('conflict.twoSentences', { first: t(byKeyOf(outcome.source)), second })
@@ -1326,6 +1334,31 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCo
     case 'resolved': throw new Error(`resolved outcome on ${item.kind}`)
     case 'edited': case 'merged': throw new Error(`${outcome.kind} outcome renders as EditedRow`)
   }
+}
+
+/**
+ * 「重要、等你定」处理后的结果：采纳、忽略各有一句；其余裁决按原来是哪种发现，沿用横向冲突、漏记的变化的写法。
+ * 彻底删除了、结论没记下时不给撤销。
+ */
+function heldResultCopy(item: Item<'important-pending'>, outcome: Extract<Outcome, { kind: 'resolved' }>, t: Translate): ResultCopy {
+  const { decisionId, firstSeenAt, summary, left, right, proposal } = item
+  if (outcome.verdict === 'adopt') {
+    const versions = proposal?.change === 'state-change' ? versionsOf(left, right, proposal.newerId) : undefined
+    // 纠错按方案改写后的样子显示（只换方案里出现的几项）
+    const { targetId, ...fields } = proposal?.draft ?? { targetId: undefined }
+    const target = [left, right].find(m => m !== null && m.id === targetId) ?? undefined
+    const rewritten = target === undefined ? undefined : { ...target, ...fields }
+    return {
+      memory: versions?.current ?? rewritten, chip: t('pending.held.adopted'), undoable: true,
+      body: versions !== undefined ? t('pending.result.asVersionsBody', versions.names) : t('pending.held.adoptedBody'),
+    }
+  }
+  if (outcome.verdict === 'dismiss') return { chip: t('pending.held.dismissed'), body: t('pending.finding.dismissedBody'), undoable: outcome.isUnrecorded !== true }
+  const as: PendingItem = item.fromKind === 'conflict'
+    ? { kind: 'conflict-horizontal', level: PENDING_LEVEL_OF_KIND['conflict-horizontal'], decisionId, firstSeenAt, summary, left, right }
+    : { kind: 'missed-change', level: PENDING_LEVEL_OF_KIND['missed-change'], decisionId, firstSeenAt, summary, left, right }
+  const copy = resultCopy(as, outcome, t)
+  return { ...copy, undoable: copy.undoable && outcome.isHardDeleted !== true && outcome.isUnrecorded !== true }
 }
 
 /** 冲突裁成确实不冲突、记成例外：两边都留（kept 是横向的两条、垂直的记忆和指令文件那句）；结论没记下时不给撤销。 */

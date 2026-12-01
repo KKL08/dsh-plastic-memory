@@ -15,7 +15,7 @@ import { PanelShell } from '../ui/PanelShell.tsx'
 import { FLASH_MS } from '../library/shared.tsx'
 import { useCheckupRuns } from './runs.ts'
 import { StatusBar, causeText } from './StatusBar.tsx'
-import { summarize } from '../settings/StatusCard.tsx'
+import { StatusCard, summarize } from '../settings/StatusCard.tsx'
 import { coverageParts } from './coverage.ts'
 
 const GLOBAL: Scope = { kind: 'global' }
@@ -693,6 +693,98 @@ describe('结果行：手动体检什么都没执行（真网关，只假宿主�
     const line = await lineOf(gatewayViaChannel(PING_OK, async () => ({ ok: false, error: { code: 'plastic-memory/no-session', message: 'session s1 cannot run commands' } })), zh)
     expect(line.textContent).toBe('体检没有完成：plastic-memory/no-session: session s1 cannot run commands')
     expect(line).toHaveAttribute('title', 'plastic-memory/no-session: session s1 cannot run commands')
+  })
+})
+
+describe('待处理记录读不全', () => {
+  const INCOMPLETE = '待处理记录有读不出的，件数可能不全'
+  const held: PendingView['items'][number] = {
+    kind: 'important-pending', level: 'must-fix', decisionId: 'h1', firstSeenAt: 4, summary: '端口改了', left: g1, right: null,
+    fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [GLOBAL],
+  }
+  const viewOf = (heldItems: PendingView['items'], isIncomplete: boolean): PendingView => ({
+    ...pending, items: heldItems, levelCounts: levelCountsOf(heldItems), ...(isIncomplete ? { isIncomplete: true as const } : {}),
+  })
+
+  it('「全部」一条都没读到：首行写读不全的那句，不写「没有要你决定的事」，不用绿圆点', () => {
+    open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: viewOf([], true) } })
+    expect(lines()[0]).toBe(INCOMPLETE)
+    expect(bar()).not.toHaveTextContent('没有要你决定的事')
+    expect(bar().querySelector('.pm-marker--ok')).toBeNull()
+  })
+
+  it('「全部」读不全且一条都没读到（首行不画标记）：状态条带 pm-status--plain，第二行不缩进；读到条目、有标记时不带', () => {
+    const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: viewOf([], true) } })
+    expect(bar()).toHaveClass('pm-status--plain')
+    act(() => { gateway.setView('pending', viewOf([held], true)) })
+    expect(bar()).not.toHaveClass('pm-status--plain')
+    act(() => { gateway.setView('pending', viewOf([], false)) })
+    expect(bar()).not.toHaveClass('pm-status--plain')
+  })
+
+  it('「全部」读到了条目：照常写哪些范围要处理，后面跟读不全的那句', () => {
+    open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: viewOf([held], true) } })
+    expect(lines()[0]).toMatch(new RegExp(`^全局有事等你决定\\s*·\\s*${INCOMPLETE}$`))
+  })
+
+  it('选了某个范围：状态条多一行读不全的那句；读全时没有', () => {
+    const { gateway } = open(APP, { views: { pending: viewOf([], true) } })
+    expect(bar()).toHaveTextContent(INCOMPLETE)
+    act(() => { gateway.setView('pending', viewOf([], false)) })
+    expect(bar()).not.toHaveTextContent(INCOMPLETE)
+  })
+
+  it('选了某个范围、读不全：分数照常，不画表示正常的绿点、不写「良好」；读全时照旧', () => {
+    const { gateway } = open(APP, { views: { pending: viewOf([], true) } })
+    expect(bar().querySelector('.pm-marker--ok')).toBeNull()
+    expect(bar().querySelector('.pm-status-line')).toHaveTextContent(/^90 分$/)
+    expect(bar()).toHaveTextContent(INCOMPLETE)
+    act(() => { gateway.setView('pending', viewOf([], false)) })
+    expect(bar().querySelector('.pm-marker--ok')).not.toBeNull()
+    expect(bar().querySelector('.pm-status-line')).toHaveTextContent(/^90 分\s*·\s*良好$/)
+  })
+
+  it('待处理视图没就绪（加载中、出错、没生成、版本过期）：「全部」和单个范围都不画绿点、不写「没有要你决定的事」，也不写读不全那句', () => {
+    const states = [{ status: 'loading' }, { status: 'error', message: '读坏了' }, { status: 'missing' }, { status: 'outdated' }] as const
+    for (const state of states) {
+      open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: state } })
+      expect(bar().querySelector('.pm-marker--ok'), state.status).toBeNull()
+      expect(bar(), state.status).not.toHaveTextContent('没有要你决定的事')
+      expect(bar(), state.status).not.toHaveTextContent(INCOMPLETE)
+      cleanup()
+      open(APP, { views: { pending: state } })
+      expect(bar().querySelector('.pm-marker--ok'), state.status).toBeNull()
+      expect(bar().querySelector('.pm-status-line'), state.status).toHaveTextContent(/^90 分$/)
+      expect(bar(), state.status).not.toHaveTextContent(INCOMPLETE)
+      cleanup()
+    }
+  })
+
+  it('设置页状态卡有密钥又读不全：密钥的结论和红标记不变，下面多一行普通次文字写读不全那句', () => {
+    const items: PendingView['items'] = [{ kind: 'secret', level: 'must-fix', memory: b1 }]
+    const gateway = createFakeGateway({ views: { pending: viewOf(items, true), health: health(), library } })
+    const { container } = renderInShell(<StatusCard governanceEnabled onOpen={vi.fn()} now={NOW} />, gateway)
+    const banner = container.querySelector<HTMLElement>('.pm-banner')!
+    expect(banner.querySelector('.pm-banner-title')).toHaveTextContent(/^有密钥要处理$/)
+    expect(banner.querySelector('[data-pm-marker="secret"]')).not.toBeNull()
+    // 次文字那一段：条数和上次体检照旧，换一行写读不全那句
+    const detail = banner.querySelector<HTMLElement>('.pm-banner-detail')!
+    expect(detail.querySelector('br')).not.toBeNull()
+    expect(detail.lastChild?.textContent).toBe(INCOMPLETE)
+    expect(banner.querySelector('.pm-banner-title')).not.toHaveTextContent(INCOMPLETE)
+  })
+
+  it('设置页状态卡：读不全时不说「状态良好」也不报件数；有密钥仍先说密钥；读全时照旧', () => {
+    const t = createTranslator(zh)
+    const views = { library, health: health() }
+    expect(summarize({ ...views, pending: viewOf([], true) }, true, NOW, t)).toMatchObject({ conclusion: INCOMPLETE })
+    expect(summarize({ ...views, pending: viewOf([], true) }, true, NOW, t).marker).toBeUndefined()
+    expect(summarize({ ...views, pending: viewOf([held], true) }, true, NOW, t)).toMatchObject({ marker: 'pending', conclusion: INCOMPLETE })
+    expect(summarize({ ...views, pending: viewOf([{ kind: 'secret', level: 'must-fix', memory: b1 }], true) }, true, NOW, t))
+      .toEqual({ marker: 'secret', conclusion: '有密钥要处理', detail: expect.any(String), note: INCOMPLETE })
+    expect(summarize({ ...views, pending: viewOf([{ kind: 'secret', level: 'must-fix', memory: b1 }], false) }, true, NOW, t).note).toBeUndefined()
+    expect(summarize({ ...views, pending: viewOf([held], false) }, true, NOW, t)).toMatchObject({ marker: 'pending', conclusion: '有 1 处等你决定' })
+    expect(summarize({ ...views, pending: viewOf([], false) }, true, NOW, t).conclusion).toBe('状态良好')
   })
 })
 

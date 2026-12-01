@@ -9,7 +9,7 @@ import type { TypeRegistry } from '../type-registry.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import { isModelChange } from '../governance/undo-rules.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
-import { kindOf, type MemorySnapshot, type PendingKind, type ScanCacheEntry } from '../governance/schema.ts'
+import { kindOf, type MemorySnapshot, type PendingDecision, type PendingKind, type ScanCacheEntry } from '../governance/schema.ts'
 import { staleIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { lastCheckupAt, type CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
@@ -27,7 +27,7 @@ import { readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../govern
 import type { DreamsStore } from '../governance/dreams-records.ts'
 
 /** 卡片成员按账本记下的「作用域 + id」显示的种类（views.ts 的 memberCopies、跨项目重复）：预读之外补读它们的成员。 */
-const MEMBER_CARD_KINDS: readonly PendingKind[] = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'rule-conflict', 'rule-exception']
+const MEMBER_CARD_KINDS: readonly PendingKind[] = ['conflict', 'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'rule-conflict', 'rule-exception', 'important-pending']
 
 export interface ViewSourceDeps {
   dreams?: Pick<DreamsStore, 'read'>
@@ -72,8 +72,20 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
   const ws = (workspacePath: string): Scope => ({ kind: 'workspace', workspacePath })
   const readScopes: Scope[] = [{ kind: 'global' }, ...[...new Set(listing.entries.map(e => e.workspacePath))].sort().map(ws)]
   const healthScopes: Scope[] = [{ kind: 'global' }, ...checkupWorkspaces(listing).map(ws)]
-  const data = await prereadScopes(deps, readScopes)
-  const [open, settled] = await Promise.all([deps.decisions.list(), deps.decisions.listSettled()])
+  // 账本只读这一次：未结清和已结清的条目连同读没读全一起读出，预读也用这份。读取出错时其余视图照常生成，
+  // 待处理按空条目、读不全写出，不沿用旧视图「读全了」的结论
+  let ledger: { entries: PendingDecision[]; isComplete: boolean }
+  let isLedgerThrown = false
+  try {
+    ledger = await deps.decisions.listAllChecked()
+  } catch (err) {
+    log.warn('[plastic-memory] 待决账本读取失败，待处理视图按读不全写出，健康视图这一轮不重写', err)
+    ledger = { entries: [], isComplete: false }
+    isLedgerThrown = true
+  }
+  const open = ledger.entries.filter(e => e.settled === undefined).sort((a, b) => a.firstSeenAt - b.firstSeenAt)
+  const settled = ledger.entries.filter(e => e.settled !== undefined).sort((a, b) => a.settled!.at - b.settled!.at)
+  const data = await prereadScopes(deps, readScopes, undefined, { openDecisions: open })
   let modelChangeSnapshots: Map<string, MemorySnapshot> | undefined
   if (deps.snapshots !== undefined) {
     modelChangeSnapshots = new Map()
@@ -143,7 +155,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
       log.warn('[plastic-memory] 建议忽略表清理失败，下次生成视图再试', err)
     }
   }
-  return buildGlobalViews({
+  const views = buildGlobalViews({
     now, memoryRoot: deps.memoryRoot, registry: deps.registry, data, readScopes, healthScopes, open, settled,
     listingNotes: notes,
     governanceEnabled: deps.isGovernanceEnabled?.() ?? true,
@@ -153,7 +165,10 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     memberCopies,
     ...(deps.generatingSuggestions !== undefined ? { generatingSuggestions: deps.generatingSuggestions() } : {}),
     ...(deps.retentionMs !== undefined ? { retentionMs: deps.retentionMs() } : {}),
+    ...(ledger.isComplete ? {} : { isLedgerIncomplete: true }),
   })
+  // 空账本进评分会把没处理的冲突当成已解决：这一轮的健康视图不写盘（见 ViewWriter.writeGlobal）
+  return isLedgerThrown ? { ...views, isHealthWithheld: true } : views
 }
 
 export interface CheckupSourceDeps {
@@ -341,7 +356,10 @@ export class ViewWriter {
 
   private async writeGlobal(names: readonly GlobalViewName[]): Promise<GlobalViews> {
     const views = await this.collect()
-    for (const name of names) await this.writeText(GUI_VIEW_FILES[name], JSON.stringify(views[name]), views[name].generatedAt)
+    for (const name of names) {
+      if (name === 'health' && views.isHealthWithheld === true) continue
+      await this.writeText(GUI_VIEW_FILES[name], JSON.stringify(views[name]), views[name].generatedAt)
+    }
     // 上次体检和健康视图同源：写健康视图的时机（体检、写工具、配置热更新、刷新）体检视图也跟着重写
     if (names.includes('health')) await this.writeCheckups()
     return views

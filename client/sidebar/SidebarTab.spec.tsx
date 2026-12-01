@@ -1630,3 +1630,42 @@ describe('SidebarTab 折叠与「等你决定」', () => {
     expect(screen.getByRole('button', { name: 'Waiting on you 1' })).toHaveAttribute('aria-expanded', 'true')
   })
 })
+
+describe('SidebarTab 「重要、等你定」与待处理记录读不全', () => {
+  const held: PendingItem = {
+    kind: 'important-pending', level: 'must-fix', decisionId: 'pd_h', firstSeenAt: 1, summary: '端口改了', left: pref, right: pref2,
+    fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [{ kind: 'workspace', workspacePath: WS }],
+  }
+  const incomplete = (...items: PendingItem[]): PendingView => ({ ...pending(...items), isIncomplete: true })
+  const INCOMPLETE = '待处理记录有读不出的，件数可能不全'
+  const footer = () => document.querySelector('.pm-side-footer')
+
+  it('本项目的「重要、等你定」计进底部「还有 N 处待处理」，入口进记忆页的处理视图', () => {
+    const { openPage } = setup({ library: library(pref, pref2), session: snapshot(), pending: pending(held) })
+    expect(footer()).toHaveTextContent('本项目还有 1 处待处理')
+    fireEvent.click(within(footer() as HTMLElement).getByRole('button', { name: '在记忆页处理 ›' }))
+    expect(openPage).toHaveBeenCalledWith({ view: 'todo', scope: { kind: 'workspace', workspacePath: WS }, fromChat: true })
+  })
+
+  it('读不全：底部写读不全的那句，不写件数，0 条也出现，入口进处理视图', () => {
+    const { openPage } = setup({ library: library(pref, pref2), session: snapshot(), pending: incomplete() })
+    expect(footer()).toHaveTextContent(INCOMPLETE)
+    expect(footer()).not.toHaveTextContent(/\d+ (处|条)/)
+    fireEvent.click(within(footer() as HTMLElement).getByRole('button', { name: '在记忆页处理 ›' }))
+    expect(openPage).toHaveBeenCalledWith({ view: 'todo', scope: { kind: 'workspace', workspacePath: WS }, fromChat: true })
+  })
+
+  it('读不全、一条记忆都没有：空状态下面仍有那句和入口', () => {
+    const { openPage } = setup({ library: library(), session: snapshot({ injectedIds: [], tokens: { workspace: 0, global: 0, fixed: 0 }, usedTokens: 0 }), pending: incomplete() })
+    expect(screen.getByText('还没有记忆')).toBeInTheDocument()
+    expect(footer()).toHaveTextContent(INCOMPLETE)
+    fireEvent.click(within(footer() as HTMLElement).getByRole('button', { name: '在记忆页处理 ›' }))
+    expect(openPage).toHaveBeenCalledWith({ view: 'todo', scope: { kind: 'workspace', workspacePath: WS }, fromChat: true })
+  })
+
+  it('读全之后回到原样：没有那句', () => {
+    const { gateway } = setup({ library: library(pref, pref2), session: snapshot(), pending: incomplete() })
+    act(() => { gateway.setView('pending', pending()) })
+    expect(document.body).not.toHaveTextContent(INCOMPLETE)
+  })
+})

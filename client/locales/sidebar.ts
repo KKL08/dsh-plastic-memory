@@ -30,6 +30,7 @@ export const sidebarZh = {
   'sidebar.stale.body': 'DeepSeek Harness 重启过，对话里仍是重启前带入的这份记忆。继续对话后这里会更新；记忆有变化时会补发最新的一份。',
 
   'sidebar.footer.pending': '本项目还有 {n} 处待处理',
+  'sidebar.footer.incomplete': '待处理记录有读不出的，件数可能不全',
   'sidebar.footer.pendingLink': '在记忆页处理 ›',
   'sidebar.footer.count': '本项目 {n} 条记忆',
   'sidebar.footer.count.one': '本项目 {n} 条记忆',
@@ -80,6 +81,7 @@ export const sidebarEn: Record<keyof typeof sidebarZh, string> = {
   'sidebar.stale.body': 'DeepSeek Harness restarted. This chat still has the memories brought in before the restart. This tab updates when the chat continues, and the latest set is sent if they changed.',
 
   'sidebar.footer.pending': '{n} more pending in this project',
+  'sidebar.footer.incomplete': 'Some pending records could not be read, so the count may be incomplete',
   'sidebar.footer.pendingLink': 'Handle on the Memory page ›',
   'sidebar.footer.count': '{n} memories in this project',
   'sidebar.footer.count.one': '{n} memory in this project',
