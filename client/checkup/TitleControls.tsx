@@ -1,25 +1,30 @@
 /**
  * 记忆页标题行右边的两个控件，都作用于左栏选中的范围（DESIGN.md Buttons「立即体检」「自动体检按钮」、Auto Checkup Menu）：
  * - 「自动体检 ⌄」写实际生效的频率，点开菜单改。「全部」的值是默认值；全局和项目的第一项是「跟随全部（当前值）」，
- *   选具体值就是单独设置（和默认值相同也算）。「全部」的菜单列出单独设置了的范围，每行能「改回跟随」，点了这一行消失、菜单不关。
+ *   选具体值就是单独设置（和默认值相同也算）。「全部」的菜单分两节列出不按默认频率走的范围（各带个数、每节先列 3 个，
+ *   其余点「还有 N 个」在原处展开）：单独设置了的，每行能「改回跟随」，点了这一行消失、菜单不关；开了记忆梦境的，每行「去看」
+ *   切到那个范围的记忆梦境视图。两节只列有记忆的范围，和状态条同一个口径（dreams-duty.ts）。
  *   改了就发 set-auto-checkup；按钮和菜单只按体检视图显示，命令成功后服务端重写体检视图，各窗口读到同一份。
+ * - 开了记忆梦境的项目或全局：同一位置写「已开启记忆梦境 ⇅」，点开是一小块说明（不再按频率另跑自动体检、原来的频率留着）
+ *   和「查看记忆梦境」一项，没有频率选项。职责看不出的范围照旧写频率。
  * - 「立即体检」查这个范围，进行中显示「体检中…」并禁用（来源见 runs.ts），悬停写会查谁、记忆越多 token 越多。
  *   范围里还没有活跃记忆时不发命令，在按钮处弹出一句说明（弹层的关法和焦点回位同自动体检菜单）；按钮不置灰。
  *   体检平时只查新的、改过的记忆；旁边的「全部重查」弹出确认，确认后连没改过的也重新交给模型查（体检进行中、范围没有记忆时不显示）。
  * 体检在配置文件里关闭时，两个控件换成一行「体检已在配置文件里关闭」。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type FocusEvent, type MouseEvent, type ReactNode, type Ref } from 'react'
 import {
-  AUTO_CHECKUP_FOLLOW, AUTO_CHECKUP_MAX_DAYS, checkupKey, resolveAutoCheckup, SCOPE_KEYS,
+  AUTO_CHECKUP_FOLLOW, AUTO_CHECKUP_MAX_DAYS, checkupKey, resolveAutoCheckup, sameScope, SCOPE_KEYS,
   type AutoCheckupFrequency, type CheckupView, type Scope,
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
-import { scopeLabel, type PageScope } from '../nav.ts'
+import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
 import { parsePositiveInt } from '../settings/config.ts'
 import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { isDreamsHolding, type CheckupRuns } from './runs.ts'
+import { isDreamsScope, offDefaultScopes } from './dreams-duty.ts'
 
 /** 「每 N 天」输入框起始的天数（当前不是每 N 天时）。 */
 const DEFAULT_DAYS = 7
@@ -28,9 +33,13 @@ const MENU_WIDTH = 272
 const EDGE = 8
 /** 「立即体检」说明弹层的宽度：右对齐伸出视口左缘时同样改左对齐。 */
 const NOTE_WIDTH = 240
+/** 「全部」菜单里每节先列几个，其余收起。 */
+const SECTION_LIMIT = 3
 
-export function TitleControls({ scope, session, runs, checkups, isGovernanceEnabled, projectCount, isEmpty }: {
+export function TitleControls({ scope, nav, session, runs, checkups, isGovernanceEnabled, projectCount, isEmpty }: {
   scope: PageScope
+  /** 「查看记忆梦境」「去看」切范围和视图用。 */
+  nav: NavStore
   session: BorrowedSession
   runs: CheckupRuns
   /** 体检视图；还没读到时不画「自动体检」。 */
@@ -47,7 +56,10 @@ export function TitleControls({ scope, session, runs, checkups, isGovernanceEnab
   return (
     <>
       {/* 换范围时收起菜单、清掉没生效的草稿 */}
-      {checkups !== undefined ? <AutoCheckup key={checkupKey(scope)} scope={scope} session={session} view={checkups} /> : null}
+      {checkups === undefined ? null
+        : scope.kind !== 'all' && isDreamsScope(checkups.scopes.find(s => sameScope(s.scope, scope))?.checkupDuty)
+          ? <DreamsOn key={`dreams:${checkupKey(scope)}`} scope={scope} nav={nav} view={checkups} />
+          : <AutoCheckup key={checkupKey(scope)} scope={scope} nav={nav} session={session} view={checkups} />}
       {/* 换范围时收起说明弹层 */}
       {isEmpty !== false || runs.busyScope(scope) !== undefined ? null : <FullRecheck key={`recheck:${checkupKey(scope)}`} scope={scope} runs={runs} />}
       <RunCheckup key={`run:${checkupKey(scope)}`} scope={scope} runs={runs} checkups={checkups} projectCount={projectCount} isEmpty={isEmpty === true} />
@@ -230,7 +242,14 @@ function parseDays(text: string): number | undefined {
 
 type Choice = AutoCheckupFrequency | typeof AUTO_CHECKUP_FOLLOW
 
-function AutoCheckup({ scope, session, view }: { scope: PageScope; session: BorrowedSession; view: CheckupView }) {
+/** 一个范围实际生效的频率和是否单独设置：继承解析和服务端共用契约里的纯函数，视图里没有的新项目也按跟随算。 */
+function effectiveFrequency(view: CheckupView, scope: PageScope): { frequency: AutoCheckupFrequency; isOwn: boolean } {
+  const settings = new Map<string, AutoCheckupFrequency>([[SCOPE_KEYS.all, view.defaultFrequency]])
+  for (const s of view.scopes) if (s.isOwn) settings.set(checkupKey(s.scope), s.frequency)
+  return resolveAutoCheckup(settings, scope)
+}
+
+function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; nav: NavStore; session: BorrowedSession; view: CheckupView }) {
   const t = useT()
   const gateway = useGateway()
   const menuId = useId()
@@ -240,15 +259,27 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   /** 最近一次 set-auto-checkup 没成功：按钮旁写一句，下一次成功或关菜单后收起。 */
   const [isFailed, setFailed] = useState(false)
+  /** 刚点了「改回跟随」的那一行在「单独设置的」里排第几、在哪个菜单里：这一行藏掉之后据此挪焦点。 */
+  const refocus = useRef<{ index: number; menu: HTMLElement } | null>(null)
+  const ownList = useRef<HTMLUListElement>(null)
 
-  // 继承解析和服务端共用契约里的纯函数：视图里没有的新项目也按跟随算
-  const settings = new Map<string, AutoCheckupFrequency>([[SCOPE_KEYS.all, view.defaultFrequency]])
-  for (const s of view.scopes) if (s.isOwn) settings.set(checkupKey(s.scope), s.frequency)
-  const { frequency, isOwn } = resolveAutoCheckup(settings, scope)
+  const { frequency, isOwn } = effectiveFrequency(view, scope)
   const isAll = scope.kind === 'all'
   const isExplicit = isAll || isOwn
-  const owned = isAll ? view.scopes.filter(s => s.isOwn && !hidden.has(checkupKey(s.scope))) : []
+  const offDefault = isAll ? offDefaultScopes(view) : { own: [], dreams: [] }
+  const owned = offDefault.own.filter(s => !hidden.has(checkupKey(s.scope)))
   const days = parseDays(draft)
+
+  // 藏掉一行之后焦点落到仍在的一项：顶上来的下一行，没有就上一行，这一节空了就落到选中的频率选项
+  useLayoutEffect(() => {
+    const target = refocus.current
+    if (target === null) return
+    refocus.current = null
+    const rows = [...ownList.current?.querySelectorAll<HTMLElement>('.pm-auto-own-back') ?? []]
+    const next = rows[target.index] ?? rows[target.index - 1]
+      ?? target.menu.querySelector<HTMLElement>('[data-menu-item][data-checked="true"]') ?? target.menu.querySelector<HTMLElement>('[data-menu-item]')
+    next?.focus()
+  }, [hidden])
 
   // 视图里已经不是单独设置了的，不用再藏
   useEffect(() => {
@@ -270,7 +301,7 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
   const isDaysChecked = isExplicit && typeof frequency === 'number' && frequency > 1
   const isDraftInvalid = days === undefined
   const daysHintId = `${menuId}-days`
-  const foot = isAll ? t(owned.length > 0 ? 'checkup.auto.foot.allOwn' : 'checkup.auto.foot.all')
+  const foot = isAll ? t(owned.length > 0 || offDefault.dreams.length > 0 ? 'checkup.auto.foot.allOwn' : 'checkup.auto.foot.all')
     : scope.kind === 'global' ? t('checkup.auto.foot.global') : t('checkup.auto.foot.workspace', { name: baseName(scope.workspacePath) })
 
   return (
@@ -289,17 +320,19 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
       onDismiss={() => { if (isDirty && days !== undefined) void send(scope, days) }}
       onClose={() => { setFailed(false) }}
     >
-      {({ close, items }) => {
+      {({ close }) => {
         const choose = (choice: Choice) => {
           close(true)
           void send(scope, choice)
         }
         const unfollow = (target: Scope, event: MouseEvent<HTMLButtonElement>) => {
           const key = checkupKey(target)
-          // 这一行要消失：焦点先挪到下一行，没有就上一项
-          const list = items()
-          const at = list.indexOf(event.currentTarget)
-          ;(list[at + 1] ?? list[at - 1])?.focus()
+          // 这一行要消失：焦点先放在菜单本身，藏掉之后再落到仍在的一项（「还有 N 个」可能跟着消失）
+          const menuBox = event.currentTarget.closest<HTMLElement>('[role="menu"]')
+          if (menuBox !== null) {
+            refocus.current = { index: owned.findIndex(s => checkupKey(s.scope) === key), menu: menuBox }
+            menuBox.focus()
+          }
           setHidden(prev => new Set(prev).add(key))
           void send(target, AUTO_CHECKUP_FOLLOW).then((ok) => {
             if (!ok) setHidden((prev) => { const next = new Set(prev); next.delete(key); return next })
@@ -350,10 +383,33 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
             </div>
             {owned.length > 0
               ? (
-                <OwnList
-                  title={t('checkup.auto.own.title')}
-                  rows={owned.map(s => ({ scope: s.scope, label: t('checkup.auto.own.row', { name: scopeLabel(s.scope, t), value: frequencyText(s.frequency, t) }) }))}
-                  onUnfollow={unfollow}
+                <MenuSection
+                  listRef={ownList}
+                  title={t('checkup.auto.own.titleCount', { n: formatNumber(owned.length) })}
+                  rows={owned.map(s => ({
+                    scope: s.scope,
+                    label: t('checkup.auto.own.row', { name: scopeLabel(s.scope, t), value: frequencyText(s.frequency, t) }),
+                    action: t('checkup.auto.own.back'),
+                    actionAria: t('checkup.auto.own.backAria', { name: scopeLabel(s.scope, t) }),
+                    onAction: (event: MouseEvent<HTMLButtonElement>) => { unfollow(s.scope, event) },
+                  }))}
+                />
+              )
+              : null}
+            {offDefault.dreams.length > 0
+              ? (
+                <MenuSection
+                  title={t('checkup.auto.dreams.titleCount', { n: formatNumber(offDefault.dreams.length) })}
+                  rows={offDefault.dreams.map(s => ({
+                    scope: s.scope,
+                    label: scopeLabel(s.scope, t),
+                    action: t('checkup.auto.dreams.go'),
+                    actionAria: t('checkup.auto.dreams.goAria', { name: scopeLabel(s.scope, t) }),
+                    onAction: () => {
+                      close(false)
+                      nav.update({ scope: s.scope, view: 'dreams', memoryId: undefined })
+                    },
+                  }))}
                 />
               )
               : null}
@@ -361,6 +417,140 @@ function AutoCheckup({ scope, session, view }: { scope: PageScope; session: Borr
         )
       }}
     </ScopeMenu>
+  )
+}
+
+/**
+ * 「全部」菜单里的一节：带个数的标题，每行范围名加一个行尾动作。先列 SECTION_LIMIT 个，其余收成「还有 N 个」，
+ * 点了在原处展开（再点收起），按钮带 aria-expanded。
+ */
+function MenuSection({ title, rows, listRef }: {
+  title: string
+  listRef?: Ref<HTMLUListElement>
+  rows: ReadonlyArray<{ scope: Scope; label: string; action: string; actionAria: string; onAction: (event: MouseEvent<HTMLButtonElement>) => void }>
+}) {
+  const t = useT()
+  const id = useId()
+  const [isExpanded, setExpanded] = useState(false)
+  const hiddenCount = rows.length - SECTION_LIMIT
+  const shown = isExpanded || hiddenCount <= 0 ? rows : rows.slice(0, SECTION_LIMIT)
+  return (
+    <ul ref={listRef} role="group" aria-labelledby={`${id}-title`} className="pm-auto-own">
+      <li role="none" id={`${id}-title`} className="pm-auto-own-title">{title}</li>
+      {shown.map(({ scope, label, action, actionAria, onAction }) => (
+        <li role="none" key={checkupKey(scope)} className="pm-auto-own-row">
+          <span className="pm-auto-own-label">{label}</span>
+          <button type="button" role="menuitem" tabIndex={-1} data-menu-item="" className="pm-link pm-auto-own-back" aria-label={actionAria} onClick={onAction}>
+            {action}
+          </button>
+        </li>
+      ))}
+      {hiddenCount > 0
+        ? (
+          <li role="none" className="pm-auto-own-row">
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              data-menu-item=""
+              className="pm-link pm-auto-more"
+              aria-expanded={isExpanded}
+              onClick={() => { setExpanded(!isExpanded) }}
+            >
+              {isExpanded ? t('checkup.auto.section.less') : t('checkup.auto.section.more', { n: formatNumber(hiddenCount) })}
+              <Icon name={isExpanded ? 'chevronUp' : 'chevronDown'} size={12} />
+            </button>
+          </li>
+        )
+        : null}
+    </ul>
+  )
+}
+
+/**
+ * 开了记忆梦境的项目或全局：标题行写「已开启记忆梦境 ⇅」，样式同自动体检按钮。点开一小块说明（关法和焦点回位同「立即体检」的说明弹层）：
+ * 为什么不再按频率另跑、原来的频率留着（跟随「全部」的说关掉后按「全部」查），加一项「查看记忆梦境」切到本范围的记忆梦境视图。
+ */
+function DreamsOn({ scope, nav, view }: { scope: Exclude<PageScope, { kind: 'all' }>; nav: NavStore; view: CheckupView }) {
+  const t = useT()
+  const noteId = useId()
+  const [isOpen, setOpen] = useState(false)
+  const [isStartAligned, setStartAligned] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const note = useRef<HTMLDivElement>(null)
+  // 按视图里同一个范围的键查频率：导航来的路径可能多一个末尾分隔符
+  const { frequency, isOwn } = effectiveFrequency(view, view.scopes.find(s => sameScope(s.scope, scope))?.scope ?? scope)
+  const title = scope.kind === 'global' ? t('checkup.auto.title.global') : t('checkup.auto.title.workspace', { name: baseName(scope.workspacePath) })
+  const close = (focusTrigger: boolean) => {
+    setOpen(false)
+    if (focusTrigger) trigger.current?.focus()
+  }
+  useLayoutEffect(() => {
+    if (isOpen) note.current?.querySelector<HTMLButtonElement>('[data-menu-item]')?.focus()
+  }, [isOpen])
+  useEffect(() => {
+    if (!isOpen) return
+    const onPointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close(false) }
+    document.addEventListener('pointerdown', onPointer, true)
+    return () => { document.removeEventListener('pointerdown', onPointer, true) }
+  }, [isOpen])
+  const toggle = () => {
+    if (isOpen) { close(false); return }
+    setStartAligned((trigger.current?.getBoundingClientRect().right ?? Infinity) - MENU_WIDTH < EDGE)
+    setOpen(true)
+  }
+  const onBlur = (event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null
+    if (next !== null && !root.current?.contains(next)) close(false)
+  }
+  return (
+    <div ref={root} className="pm-auto">
+      <button
+        ref={trigger}
+        type="button"
+        className="pm-auto-trigger"
+        aria-label={t('checkup.auto.aria', { title, value: t('checkup.auto.dreamsOn') })}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? noteId : undefined}
+        onClick={toggle}
+      >
+        <span className="pm-auto-value">{t('checkup.auto.dreamsOn')}</span>
+        <Icon name="chevronsUpDown" size={14} />
+      </button>
+      {isOpen
+        ? (
+          <div
+            ref={note}
+            id={noteId}
+            role="dialog"
+            aria-labelledby={`${noteId}-text`}
+            aria-describedby={`${noteId}-sub`}
+            tabIndex={-1}
+            className={isStartAligned ? 'pm-auto-menu pm-auto-menu--start' : 'pm-auto-menu'}
+            onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); close(true) } }}
+            onBlur={onBlur}
+          >
+            <p id={`${noteId}-text`} className="pm-dreams-on-text">{t(scope.kind === 'global' ? 'checkup.auto.dreamsNote.global' : 'checkup.auto.dreamsNote.workspace')}</p>
+            <p id={`${noteId}-sub`} className="pm-dreams-on-sub">{isOwn ? t('checkup.auto.dreamsNote.own', { value: frequencyText(frequency, t) }) : t('checkup.auto.dreamsNote.follow')}</p>
+            <div className="pm-dreams-on-actions">
+              <button
+                type="button"
+                data-menu-item=""
+                className="pm-auto-option pm-dreams-on-go"
+                onClick={() => {
+                  close(false)
+                  nav.update({ scope, view: 'dreams', memoryId: undefined })
+                }}
+              >
+                <span className="pm-auto-option-name">{t('checkup.auto.dreamsNote.view')}</span>
+              </button>
+            </div>
+          </div>
+        )
+        : null}
+    </div>
   )
 }
 
@@ -437,7 +627,7 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote
   onOpen?: () => void
   onDismiss?: () => void
   onClose?: () => void
-  children: (menu: { close: (focusTrigger: boolean) => void; items: () => HTMLElement[] }) => ReactNode
+  children: (menu: { close: (focusTrigger: boolean) => void }) => ReactNode
 }) {
   const menuId = useId()
   const [isOpen, setOpen] = useState(false)
@@ -461,9 +651,11 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote
     close(false)
   }
 
-  // 打开时焦点落在选中项（每 N 天落在输入框）
+  // 打开时焦点落在选中项（每 N 天落在输入框）；菜单最多到视口底边，长了在菜单里滚动
   useLayoutEffect(() => {
     if (!isOpen) return
+    const box = menu.current
+    if (box !== null) box.style.maxHeight = `${Math.max(0, window.innerHeight - box.getBoundingClientRect().top - EDGE)}px`
     const list = items()
     ;(list.find(el => el.dataset.checked === 'true') ?? list[0])?.focus()
   }, [isOpen])
@@ -543,7 +735,7 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote
             onBlur={onMenuBlur}
           >
             <p id={`${menuId}-title`} className="pm-auto-menu-title">{title}</p>
-            {children({ close, items })}
+            {children({ close })}
             <p className="pm-auto-menu-foot">{foot}</p>
           </div>
         )
@@ -598,6 +790,14 @@ export const titleControlsCss = `
 .pm-auto-trigger--dim .pm-auto-value { color: var(--pm-text-2); }
 .pm-auto-value { color: var(--pm-text); }
 .pm-auto-menu { width: 272px; padding: 6px; display: flex; flex-direction: column; }
+/* 菜单长过可视区域时在菜单里滚动（max-height 由打开时按菜单位置量出） */
+.pm-auto-menu[role='menu'] { overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.pm-auto-more { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }
+.pm-dreams-on-text { margin: 0; padding: 6px 8px 2px; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
+.pm-dreams-on-sub { margin: 0; padding: 2px 8px 8px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-dreams-on-actions { padding-top: 4px; border-top: .5px solid var(--pm-line); }
+.pm-auto-option.pm-dreams-on-go { grid-template-columns: minmax(0, 1fr); }
+.pm-dreams-on-go .pm-auto-option-name { grid-column: 1; }
 .pm-auto-menu-title { margin: 0; padding: 6px 8px 4px; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-auto-option {
   display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 8px; align-items: center;

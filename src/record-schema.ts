@@ -183,6 +183,9 @@ export function anchorSourceMode(anchor: Pick<SourceAnchor, 'sourceMode'>): Sour
   return Object.hasOwn(CONFIDENCE_BY_SOURCE, anchor.sourceMode) ? anchor.sourceMode as SourceMode : 'agent-inferred'
 }
 
+/** 可选的时刻（毫秒）：不是有限正数、构造不出有效日期的按缺省读，不让所在的整条解析失败。 */
+export const optionalInstant = z.number().positive().refine(ms => !Number.isNaN(new Date(ms).getTime())).optional().catch(undefined)
+
 /** Date 能表示的毫秒数（ECMAScript 规定 ±8.64e15 以内）。 */
 export function isDateMs(v: unknown): v is number {
   return typeof v === 'number' && Math.abs(v) <= 8.64e15

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { linkIdsSchema, memoryRecordSchema } from '../record-schema.ts'
+import { linkIdsSchema, memoryRecordSchema, optionalInstant } from '../record-schema.ts'
 import { sameScope, scopeKey, scopeOfMemory, scopeSchema, type Scope } from '../scope.ts'
 import type { LinkKind } from '../storage/table.ts'
 import {
@@ -32,7 +32,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 19
+export const GUI_VIEW_VERSION = 20
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -319,6 +319,11 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     isMemberUnlocated: z.literal(true).optional(),
     /** 报出前回查两边出处的结果（见 SOURCE_CHECKS）；没回查过的（旧条目、没接回查的入口）缺省。 */
     sourceCheck: z.enum(SOURCE_CHECKS).optional(),
+    /**
+     * 和记忆梦境有关的说明（见 views.ts dreamsNoteOf）：reviewed 梦境核实过这一对、拿不准，依据没变就不再看；
+     * pending 两条同在一个梦境范围、条目记了两条的范围，梦境下一轮拿得起它。其余缺省；不认识的取值按缺省。只是说明，不影响分组、圆点和件数。
+     */
+    dreamsNote: z.enum(['reviewed', 'pending']).optional().catch(undefined),
   }),
   z.object({
     kind: z.literal('conflict-vertical'), level: levelOf('conflict-vertical'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
@@ -502,8 +507,18 @@ export const COVERAGE_STOPS = ['done', 'cap', 'batch-failed', 'model-unavailable
 
 /** 梦境职责与覆盖状态在读端开放取值，未知值保持未知。 */
 export const checkupDutySchema = z.enum(['full', 'dreams', 'unknown']).catch('unknown')
+export type CheckupDuty = z.infer<typeof checkupDutySchema>
+
+/**
+ * 梦境范围：职责是 dreams（这个范围开了记忆梦境、开关表读全了）。服务端判横向冲突卡的梦境说明、界面判标题行、状态条、菜单和分数说明都用它。
+ * 职责缺省（上一版写的视图）或 unknown（梦境设置读不到）都不算，也不当成没开。
+ */
+export function isDreamsScope(duty: CheckupDuty | undefined): boolean {
+  return duty === 'dreams'
+}
 /** 覆盖优先级由职责判定模块统一计算。 */
 export const dreamsCoverageSchema = z.enum(['unreadable', 'never', 'quota', 'failed', 'incomplete', 'unknown', 'stale', 'ok']).catch('unknown')
+export type DreamsCoverage = z.infer<typeof dreamsCoverageSchema>
 
 /**
  * 一次体检对一个范围的覆盖（内容检查）。落在体检记录的完成记录和最近一次结果里，透传到健康视图、体检视图。
@@ -600,7 +615,7 @@ export const healthScopeSchema = z.object({
    * 上一个发布版写的记录、从没体检过的没有。没覆盖全时界面不说「状态良好」。
    */
   coverage: checkupCoverageSchema.optional(),
-  /** 缺字段时职责与梦境覆盖均未知。 */
+  /** 这一版每个范围都写职责（没开梦境写 full）；缺字段（上一版写的）时职责与梦境覆盖均未知。 */
   checkupDuty: checkupDutySchema.optional(),
   dreamsCoverage: dreamsCoverageSchema.optional(),
 })
@@ -1308,8 +1323,11 @@ export const checkupViewSchema = z.object({
   dreams: dreamsOverviewSchema.optional(),
   /** 全局在前，项目按路径排序：目录里的全部项目，含没有活跃记忆的（它们的设置和上次体检照样给界面看）。 */
   scopes: z.array(z.object({
+    /** 职责：没开梦境写 full；缺字段（上一版写的）按看不出，界面不说下次自动体检，也不说梦境状态。 */
     checkupDuty: checkupDutySchema.optional(),
     dreamsCoverage: dreamsCoverageSchema.optional(),
+    /** 梦境体检一步上次查成的时刻：只在梦境范围、查成过时有；坏值（不是有限正数、超出日期能表示的范围）按没有处理，界面不写日期。 */
+    dreamsCheckedAt: optionalInstant,
     /** 这个范围的记忆梦境：开关、回看补记开关（只在项目）、最近一次运行。开关表读不全或旧进程写的视图没有。 */
     dreams: scopeDreamsSchema.optional(),
     scope: scopeSchema,
@@ -1324,6 +1342,8 @@ export const checkupViewSchema = z.object({
     isOwn: z.boolean(),
     /** 上次体检：最近一次体检完成记录的完成时间（升级前体检过、还没有完成记录的取内容检查缓存的时间）；从没体检过为 null。 */
     lastCheckupAt: z.number().nullable(),
+    /** 上次体检是谁发起的：只在上次体检取自完成记录时有；不认识的取值按没有处理，界面按看不出写。 */
+    lastCheckupBy: z.enum(CHECKUP_INITIATORS).optional().catch(undefined),
     /** 下次自动体检：上次体检加有效频率的天数；仅手动、从没体检过为 null。 */
     nextCheckupAt: z.number().nullable(),
     /** 已到期：有效频率不是仅手动，且从没体检过或已到下次自动体检的时间。 */

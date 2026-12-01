@@ -25,6 +25,8 @@ interface RulingSharedProps {
   projectName?: (memory: MemoryCardData) => string | undefined
   /** 标题后面的附加内容（记忆页「全部」里的范围胶囊）。 */
   headExtra?: ReactNode
+  /** 视图标出有一方这次没读到（不是被删）：缺的那一方写重新体检后再处理。 */
+  isMemberUnlocated?: boolean
 }
 
 export interface ConflictRulingProps extends RulingSharedProps {
@@ -101,11 +103,11 @@ function RulingShell({ layout, title, headExtra, note, detail, footer, children 
   )
 }
 
-/** 一方的记忆卡；定位不到时一句说明。 */
-function RulingMemory({ layout, memory, now, typeLabel, hideScope, projectName, badge }: RulingSharedProps & { memory: MemoryCardData | null; badge?: ReactNode }) {
+/** 一方的记忆卡；定位不到时一句说明（这次没读到和找不到了分开说）。 */
+function RulingMemory({ layout, memory, now, typeLabel, hideScope, projectName, badge, isMemberUnlocated }: RulingSharedProps & { memory: MemoryCardData | null; badge?: ReactNode }) {
   const t = useT()
   return memory === null
-    ? <p className="pm-conflict-missing">{t('conflict.missing')}</p>
+    ? <p className="pm-conflict-missing">{t(isMemberUnlocated === true ? 'conflict.unread' : 'conflict.missing')}</p>
     : <MemoryCard memory={memory} now={now} typeLabel={typeLabel?.(memory.type)} hideScope={hideScope} projectName={projectName?.(memory)} collapsible={layout === 'wide'} badge={badge} />
 }
 

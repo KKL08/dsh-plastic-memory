@@ -296,6 +296,8 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
         now={now}
         title={titleOf(item, t, session)}
         note={note}
+        detail={item.dreamsNote === 'reviewed' ? t('pending.dreams.reviewed') : undefined}
+        isMemberUnlocated={item.isMemberUnlocated === true}
         typeLabel={typeLabel}
         projectName={projectNameOf(session)}
         headExtra={<><ScopeChips /><SourceCheckChip value={item.sourceCheck} /></>}
@@ -303,6 +305,11 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
       />
     </div>
   )
+}
+
+/** 成员为空时按钮不可用的原因：视图标出这次没读到的，让先体检；其余是找不到了。 */
+function missingHintOf(item: { isMemberUnlocated?: true }, t: Translate): string {
+  return t(item.isMemberUnlocated === true ? 'conflict.unreadHint' : 'conflict.missingHint')
 }
 
 /** 横向冲突报出前回查出处的结果：读不到、这次没读时在标题行标出来；两边都读到（checked）是常态，不标。 */
@@ -462,7 +469,7 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
     sent.current = sentKindOf(command)
     action.run(command)
   }
-  const reason = action.unavailable ?? (left === null || right === null ? t('conflict.missingHint') : undefined)
+  const reason = action.unavailable ?? (left === null || right === null ? missingHintOf(item, t) : undefined)
   const isRequesting = canRequest && slot.isOpen
   const blocked = canRequest ? undefined : blockedReasonOf([left, right], isModelUnavailable, t)
   const noSuggestion = item.noSuggestion ?? (isStale ? { code: 'not-generated' as const } : undefined)
@@ -580,6 +587,7 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
             noSuggestion={noSuggestion} isGenerating={item.isGeneratingSuggestion === true}
             // 失效的提示只在视图没有更新的原因时写：之后生成失败、模型判断不了，写视图给的原因
             notice={isStale && (item.noSuggestion === undefined || item.noSuggestion.code === 'not-generated') ? t(canRequest ? 'pending.suggestion.staleRequest' : 'pending.suggestion.stale') : undefined}
+            isDreamsPending={item.dreamsNote === 'pending'}
             session={session} onRefused={onRefused}
             canGenerate={canRequest} isModelGone={isModelGone} onUnavailable={giveUp} onBusyChange={setSuggesting}
             blocked={blocked} onRequest={slot.open} isRequesting={isRequesting || asking !== undefined || isPickingVersions} requestUnavailable={reason}
@@ -624,6 +632,7 @@ export function VerticalCard({ item, session, now, typeLabel, onDone, onRefused 
         baselineRef={item.baselineRef}
         now={now}
         title={titleOf(item, t, session)}
+        isMemberUnlocated={item.isMemberUnlocated === true}
         typeLabel={typeLabel}
         projectName={projectNameOf(session)}
         headExtra={<ScopeChips />}
@@ -705,7 +714,7 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
     sent.current = sentKindOf(command)
     action.run(command)
   }
-  const reason = action.unavailable ?? (memory === null ? t('conflict.missingHint') : undefined)
+  const reason = action.unavailable ?? (memory === null ? missingHintOf(item, t) : undefined)
   const isRequesting = canRequest && slot.isOpen
   const blocked = canRequest ? undefined : blockedReasonOf([memory], isModelUnavailable, t, isNoBaseline ? t('pending.suggestion.noBaseline') : undefined)
   const noSuggestion = item.noSuggestion ?? (isStale ? { code: 'not-generated' as const } : undefined)

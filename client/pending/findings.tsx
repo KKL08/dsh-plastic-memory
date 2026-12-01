@@ -33,14 +33,17 @@ function leadOf(summary: string, t: Translate): string {
   return /[。！？.!?]$/u.test(trimmed) ? trimmed : t('pending.finding.lead', { summary: trimmed })
 }
 
-function Missing() {
+/** 成员为空时的一句：视图标出这次没读到的（isUnread），说重新体检后再处理；其余是找不到了。 */
+function Missing({ isUnread }: { isUnread: boolean }) {
   const t = useT()
-  return <p className="pm-pending-text">{t('conflict.missing')}</p>
+  return <p className="pm-pending-text">{t(isUnread ? 'conflict.unread' : 'conflict.missing')}</p>
 }
 
 /** 并排的几条记忆，每条一个以名称（或给定的标签）命名的区块，标注跟在原文末尾。 */
-function Members({ memories, session, now, typeLabel, labelOf = m => m.name, projectOf, badgeOf }: {
+function Members({ memories, isUnread = false, session, now, typeLabel, labelOf = m => m.name, projectOf, badgeOf }: {
   memories: ReadonlyArray<MemoryCardData | null>
+  /** 视图标出有成员这次没读到。 */
+  isUnread?: boolean
   session: BorrowedSession
   now: number
   typeLabel: (type: string) => string
@@ -65,7 +68,7 @@ function Members({ memories, session, now, typeLabel, labelOf = m => m.name, pro
           )
         })}
       </div>
-      {present.length < memories.length ? <Missing /> : null}
+      {present.length < memories.length ? <Missing isUnread={isUnread} /> : null}
     </>
   )
 }
@@ -91,7 +94,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
       aside={isChoosing ? undefined : <DismissButton label={t('pending.dismiss')} unavailable={action.unavailable} onClick={() => { resolve('dismiss') }} />}
     >
       <Members
-        memories={[left, right]} session={session} now={now} typeLabel={typeLabel}
+        memories={[left, right]} isUnread={item.isMemberUnlocated === true} session={session} now={now} typeLabel={typeLabel}
         badgeOf={m => (m.id === current?.id ? t('pending.missed.current') : undefined)}
       />
       {isChoosing
@@ -116,7 +119,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
             <div className="pm-pending-actions">
               <Button unavailable={action.unavailable} onClick={() => { resolve('not-conflict') }}>{t('pending.conflict.notConflict')}</Button>
               <Button
-                unavailable={action.unavailable ?? (left === null || right === null ? t('conflict.missingHint') : undefined)}
+                unavailable={action.unavailable ?? (left === null || right === null ? t(item.isMemberUnlocated === true ? 'conflict.unreadHint' : 'conflict.missingHint') : undefined)}
                 onClick={() => { setPicking(true) }}
               >
                 {t('pending.conflict.asVersions')}
@@ -139,7 +142,7 @@ export function ExceptionCard({ item, session, now, typeLabel, onDone, onRefused
       title={titleOf(item, t, session)}
       aside={<DismissButton label={t('pending.dismiss')} unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict: 'dismiss' }) }} />}
     >
-      <Members memories={item.memories} session={session} now={now} typeLabel={typeLabel} />
+      <Members memories={item.memories} isUnread={item.isMemberUnlocated === true} session={session} now={now} typeLabel={typeLabel} />
       {item.baselineRef !== undefined ? <p className="pm-pending-hint">{t('pending.exception.baseline', { ref: item.baselineRef })}</p> : null}
       <AdviceNote>{leadOf(item.summary, t)}{t(item.baselineRef !== undefined ? 'pending.exception.bodyBaseline' : 'pending.exception.body')}</AdviceNote>
       {action.feedback}
@@ -150,9 +153,11 @@ export function ExceptionCard({ item, session, now, typeLabel, onDone, onRefused
 // —— 依据已变 ——
 
 /** 带小标题的一块（决定、依据）：区块以小标题命名。 */
-function Labelled({ label, memory, session, now, typeLabel }: {
+function Labelled({ label, memory, isUnread, session, now, typeLabel }: {
   label: string
   memory: MemoryCardData | null
+  /** 视图标出有成员这次没读到。 */
+  isUnread: boolean
   session: BorrowedSession
   now: number
   typeLabel: (type: string) => string
@@ -161,7 +166,7 @@ function Labelled({ label, memory, session, now, typeLabel }: {
   return (
     <section className="pm-pending-advice-side" aria-labelledby={id}>
       <p id={id} className="pm-finding-label">{label}</p>
-      {memory === null ? <Missing /> : <MemoryOf session={session} memory={memory} now={now} typeLabel={typeLabel} collapsible />}
+      {memory === null ? <Missing isUnread={isUnread} /> : <MemoryOf session={session} memory={memory} now={now} typeLabel={typeLabel} collapsible />}
     </section>
   )
 }
@@ -176,8 +181,8 @@ export function PremiseCard({ item, session, now, typeLabel, onDone, onRefused, 
   return (
     <Card marker={<StatusMarker kind="pending" />} title={titleOf(item, t, session)}>
       <div className="pm-pending-advice-group">
-        <Labelled label={t('pending.premise.decision')} memory={decision} session={session} now={now} typeLabel={typeLabel} />
-        <Labelled label={t('pending.premise.premise')} memory={premise} session={session} now={now} typeLabel={typeLabel} />
+        <Labelled label={t('pending.premise.decision')} memory={decision} isUnread={item.isMemberUnlocated === true} session={session} now={now} typeLabel={typeLabel} />
+        <Labelled label={t('pending.premise.premise')} memory={premise} isUnread={item.isMemberUnlocated === true} session={session} now={now} typeLabel={typeLabel} />
       </div>
       <AdviceNote>
         {decision !== null && premise !== null ? t('pending.premise.body', { premise: premise.name, decision: decision.name }) : leadOf(item.summary, t)}

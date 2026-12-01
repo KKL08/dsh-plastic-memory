@@ -67,7 +67,7 @@ type ScopeEntry = CheckupView['scopes'][number]
 function result(overrides: Partial<CheckupResult> = {}): CheckupResult {
   return { checkupId: 'ck1', by: 'manual', completedAt: NOW - HOUR, added: { keys: [], pending: 0, advice: 0 }, notes: [], ...overrides }
 }
-/** 体检视图夹具：每个范围默认仅手动、昨天体检过；scopes 按范围键（global 或项目路径）覆盖字段。 */
+/** 体检视图夹具：每个范围默认普通职责、仅手动、昨天体检过；scopes 按范围键（global 或项目路径）覆盖字段。 */
 function checkups({ all = 'manual', scopes = {}, allResult = null, governanceEnabled = true }: {
   all?: AutoCheckupFrequency
   scopes?: Record<string, Partial<ScopeEntry>>
@@ -75,7 +75,7 @@ function checkups({ all = 'manual', scopes = {}, allResult = null, governanceEna
   governanceEnabled?: boolean
 } = {}): CheckupView {
   const entry = (scope: Scope): ScopeEntry => ({
-    scope, isCheckable: true, frequency: all, isOwn: false, lastCheckupAt: NOW - DAY, nextCheckupAt: null, isDue: false,
+    checkupDuty: 'full', scope, isCheckable: true, frequency: all, isOwn: false, lastCheckupAt: NOW - DAY, nextCheckupAt: null, isDue: false,
     isInProgress: false, failure: null, modelUnavailable: null, lastResult: null,
     ...scopes[scope.kind === 'global' ? 'global' : scope.workspacePath],
   })

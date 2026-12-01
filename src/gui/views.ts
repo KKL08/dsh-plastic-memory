@@ -18,14 +18,15 @@ import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.
 import type { CheckupRecord } from '../storage/schema.ts'
 import type { ScanNoteCode } from '../contract-codes.ts'
 import {
-  ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, resolveAutoCheckup,
+  ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
   type AdviceType, type AutoCheckupFrequency, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
   type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
 } from './contract.ts'
 import { isInScope, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
-import { dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { pairBasis } from '../governance/dreams-tiers.ts'
 import { resolveSessionReview } from '../governance/session-review.ts'
 import { isDraftAdoptable } from '../tools/dreams-review.ts'
 import type { DreamsState } from '../governance/dreams-records.ts'
@@ -231,6 +232,7 @@ export function buildPendingView(input: ViewInput): PendingView {
         ...(input.generatingSuggestions?.has(e.id) === true ? { isGeneratingSuggestion: true as const } : {}),
         ...unlocatedMark(copies),
         ...(e.sourceCheck !== undefined ? { sourceCheck: e.sourceCheck } : {}),
+        ...dreamsNoteOf(input, e, copies),
       })
     }
   }
@@ -341,6 +343,25 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
     fromKind: hold.fromKind, cause: hold.cause, verdicts: [...verdicts], scopes,
     ...(proposal !== undefined ? { proposal } : p !== undefined ? { hasUnshownProposal: true as const } : {}),
   }
+}
+
+/**
+ * 横向冲突卡上和记忆梦境有关的说明。两条都按条目记下的副本读到了才判：
+ * - reviewed：条目带梦境的核实记录，依据和两条此刻的扫描指纹一致（梦境看过、拿不准，依据不变就不会再看）；
+ * - pending：不是 reviewed，两条都在用（同梦境核实时的成员资格：状态是 active），条目记下的两条范围相同，
+ *   且那个范围是梦境范围（梦境下一轮拿得起它）。
+ * 跨层的一对、没记范围的旧条目、有一条已删除或被取代、普通范围、梦境设置读不到时都不带。
+ */
+function dreamsNoteOf(input: ViewInput, e: PendingDecision, copies: ReturnType<typeof memberCopies>): { dreamsNote?: 'reviewed' | 'pending' } {
+  const [a, b] = copies
+  if (copies.length !== 2 || a === undefined || b === undefined) return {}
+  if (e.dreamsReview !== undefined && e.dreamsReview.basis === pairBasis([a.record, b.record])) return { dreamsNote: 'reviewed' }
+  const identity = entryCopies(e)
+  if (identity.kind !== 'copies' || a.record.status !== 'active' || b.record.status !== 'active') return {}
+  const [left, right] = identity.members
+  const state = input.data.dreamsState
+  if (state === undefined || !sameScope(left!.scope, right!.scope) || !isDreamsScope(checkupDuty(state, left!.scope))) return {}
+  return { dreamsNote: 'pending' }
 }
 
 /** 有一方认不出或读不到：标出来让界面提示重新体检。 */
@@ -525,9 +546,10 @@ export function buildHealthView(input: ViewInput): HealthView {
     ...(input.bootedAt !== undefined ? { bootedAt: input.bootedAt } : {}),
     layers: input.healthScopes.map(scope => {
       const r = scoreScope({ registry: input.registry }, input.data, scope, input.now)
+      const { checkupDuty: duty, dreamsCoverage } = scopeDutyOf(input.data.dreamsState, input.data.dreamsConfig, scope, input.now)
       return {
         layer: scope,
-        ...(r.checkupDuty === undefined ? {} : { checkupDuty: r.checkupDuty, dreamsCoverage: r.dreamsCoverage }),
+        checkupDuty: duty, ...(dreamsCoverage !== undefined ? { dreamsCoverage } : {}),
         totalMemories: r.records.length,
         score: r.health.gate.secret ? null : Math.round(r.health.score * 100) / 100,
         tier: r.health.tier,
@@ -591,9 +613,10 @@ export function buildCheckupView(input: {
       // 不可体检的（项目记忆删光了）不会自动跑：不到期，旧的失败和「模型用不了」不写，免得界面说「稍后再试」
       const { failure, modelUnavailable } = isCheckable ? record ?? {} : {}
       return {
-        ...(input.dreamsState === undefined ? {} : dreamsScopeStatus(input.dreamsState, scope, input.dreamsConfig ?? DREAMS_DEFAULTS, input.now)),
+        ...scopeDutyOf(input.dreamsState, input.dreamsConfig, scope, input.now),
         ...(input.dreamsState?.isComplete === true ? { dreams: scopeDreams(input.dreamsState, scope, input.isInProgress(scope)) } : {}),
         scope, isCheckable, frequency, isOwn, lastCheckupAt,
+        ...(record?.completed !== undefined && record.completed.completedAt === lastCheckupAt ? { lastCheckupBy: record.completed.by } : {}),
         ...isCheckable ? autoCheckupDue(frequency, lastCheckupAt, input.now, record?.continueAt) : { nextCheckupAt: null, isDue: false },
         isInProgress: input.isInProgress(scope),
         // 重试时间按此刻的有效频率现算；仅手动时不会自动重试（不到期），按 0 天算，界面也不显示
@@ -606,6 +629,18 @@ export function buildCheckupView(input: {
       }
     }),
   }
+}
+
+/**
+ * 一个范围的职责字段：没开梦境（或没接梦境设置，同自动体检调度的读法）写 full；开了梦境或设置读不到时带梦境覆盖，
+ * 梦境范围的梦境体检一步查成过时再带上次查成的时刻。
+ */
+function scopeDutyOf(state: DreamsState | undefined, config: DreamsConfig | undefined, scope: Scope, now: number): Pick<CheckupView['scopes'][number], 'checkupDuty' | 'dreamsCoverage' | 'dreamsCheckedAt'> {
+  const status = state === undefined ? undefined : dreamsScopeStatus(state, scope, config ?? DREAMS_DEFAULTS, now)
+  if (status === undefined) return { checkupDuty: 'full' }
+  // 查成的时间只在梦境范围写：设置读不到时账本里的记录不可信，不带
+  const checkedAt = status.checkupDuty === 'dreams' ? state!.records.get(scopeKey(scope))?.checkup?.succeededAt : undefined
+  return { ...status, ...(checkedAt !== undefined ? { dreamsCheckedAt: checkedAt } : {}) }
 }
 
 /** 体检视图顶层的记忆梦境总况：两个默认开关（「全部」上的，没设为关）、最近七天的用量和上限。 */

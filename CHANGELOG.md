@@ -656,6 +656,18 @@ All notable changes to this project are documented here. The format follows
 
 - Scopes with Brewing Dreams turned on are no longer checked by the automatic checkup: Brewing Dreams finds conflicts between memories there on its own schedule, and those conflicts get no automatic suggestion. Manual checkups and `memory_scan` still check everything, and their results, `memory_health` and the health view now say which scopes Brewing Dreams covers and whether its last check there was complete, failed or out of date. While Brewing Dreams is on but not running for a scope (weekly budget used up, no model available), new conflicts there are only found by a manual checkup.
 
+- In scopes with Brewing Dreams on, the Memory page title row reads "Brewing
+  Dreams on" in place of the auto checkup frequency and explains why. The
+  status bar shows when Brewing Dreams last completed a check there, with a
+  dot when it has not checked for a while, has never checked, or reached its
+  weekly cap.
+- Conflict cards say when Brewing Dreams has already checked a pair and left
+  it to you, or will pick it up on its next run.
+- The All scope's auto checkup menu and status bar list scopes set separately
+  and scopes with Brewing Dreams on as two groups, with long lists shortened.
+- When a memory in a finding could not be read this time, the card asks you to
+  run a checkup instead of saying it may have been deleted.
+
 - Testing: CI unit test runs now also upload per-file phase timings, tests
   that failed or took over a second, per-worker event-loop and CPU samples and
   the runner's CPU, IO and memory pressure, so a test that runs past its time

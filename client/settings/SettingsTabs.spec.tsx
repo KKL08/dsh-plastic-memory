@@ -350,11 +350,11 @@ describe('模型选择读不出', () => {
 })
 
 describe('「怎么管」：体检、记忆梦境、存储', () => {
-  it('三个小节；体检卡下脚注讲自动体检在哪设；记忆梦境标「实验性」，没有按范围的开关（开关在记忆页），有档位和模型', () => {
+  it('三个小节；体检卡下脚注讲自动体检在哪设、开了记忆梦境的范围不跑自动体检；记忆梦境标「实验性」，没有按范围的开关（开关在记忆页），有档位和模型', () => {
     setup()
     open('怎么管')
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['体检', '记忆梦境（Brewing Dreams） 实验性', '存储'])
-    expect(screen.getByText('自动体检多久一次，在记忆页标题行按范围设。')).toBeInTheDocument()
+    expect(screen.getByText('自动体检多久一次，在记忆页标题行按范围设。开了记忆梦境的范围不跑自动体检，由记忆梦境定期整理。')).toBeInTheDocument()
     const dreams = within(panel()).getByRole('heading', { name: /^记忆梦境/ }).closest('section')!
     expect(within(dreams).getByText('实验性')).toHaveClass('pm-chip--neutral')
     expect(within(dreams).queryByRole('switch')).toBeNull()

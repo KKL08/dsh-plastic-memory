@@ -231,6 +231,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
             <div className="pm-head-actions">
               <TitleControls
                 scope={scope}
+                nav={nav}
                 session={session}
                 runs={runs}
                 checkups={checkups}
