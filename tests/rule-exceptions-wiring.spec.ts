@@ -2,10 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import { createSystemMessage, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { ViewWriter } from '../src/gui/view-writer.ts'
 import { apply, Config } from '../src/index.ts'
 import { PendingDecisionsStore, conflictFingerprint } from '../src/governance/decisions.ts'
 import { EXCEPTION_NOTES } from '../src/governance/rule-exceptions.ts'
@@ -30,16 +31,22 @@ type CommandDef = { handler(inv: { rawInput: string; agent: unknown }): Promise<
 type Saved = { kind: string; record: { id: string; workspacePath?: string; name: string; summary: string; content: string } }
 
 const tmpDirs: string[] = []
+const liveCtxs: Array<() => Promise<void>> = []
 async function makeTmp(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'pm-rule-exceptions-wiring-'))
   tmpDirs.push(dir)
   return dir
 }
 afterEach(async () => {
+  await Promise.all(liveCtxs.splice(0).map(dispose => dispose()))
   await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
 })
 
 async function boot(governance: { enabled: boolean }, shared?: { memoryRoot: string; cwd: string }) {
+  const disposers: Array<() => unknown> = []
+  const dispose = async () => { for (const d of disposers.splice(0).reverse()) await d() }
+  const collect = (fn: unknown) => { if (typeof fn === 'function') disposers.push(fn as () => unknown) }
+  liveCtxs.push(dispose)
   const defs = new Map<string, ToolDef>()
   const commands: CommandDef[] = []
   const listeners = new Map<string, (...args: unknown[]) => unknown>()
@@ -58,10 +65,10 @@ async function boot(governance: { enabled: boolean }, shared?: { memoryRoot: str
     on: (event: string, fn: (...args: unknown[]) => unknown) => { listeners.set(event, fn); return () => {} },
     get: (name: string) => services[name],
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
-      if (deps.includes('commands')) callback({ commands: { register: (def: CommandDef) => { commands.push(def); return () => {} } } })
+      if (deps.includes('commands')) collect(callback({ commands: { register: (def: CommandDef) => { commands.push(def); return () => {} } } }))
       return () => {}
     },
-    effect: () => () => {},
+    effect: (fn: () => unknown) => { collect(fn()) },
     logger: { info() {}, warn() {}, error() {} },
   }
   const memoryRoot = shared?.memoryRoot ?? await makeTmp()
@@ -83,7 +90,7 @@ async function boot(governance: { enabled: boolean }, shared?: { memoryRoot: str
     for (const m of decision.messages) session.append('user/message', m, { surfaceOp: 'append' })
     return session.deriveMessages().map(snapshotTextOf).find(t => t !== undefined)!
   }
-  return { memoryRoot, cwd, call, command, ledger, freeze, dbPath: join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE) }
+  return { dispose, memoryRoot, cwd, call, command, ledger, freeze, dbPath: join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE) }
 }
 
 const base = { sourceMode: 'user-explicit', tags: [], force: true, type: 'preference' }
@@ -139,4 +146,17 @@ describe('经注册处的接线', () => {
     const text = await off.freeze('sess-off')
     expect(text.split('\n').find(l => l.includes(`[${g.id}]`))).toContain(EXCEPTION_NOTES.memory)
   })
+})
+
+it('卸载会等视图写入结束，再清理临时目录', async () => {
+  const disposing = vi.spyOn(ViewWriter.prototype, 'dispose')
+  try {
+    const h = await boot({ enabled: true })
+    await pair(h, '收尾')
+    await h.dispose()
+    expect(disposing).toHaveBeenCalledTimes(1)
+    await expect(Promise.race([disposing.mock.results[0]!.value, Promise.resolve('仍在写入')])).resolves.toBeUndefined()
+  } finally {
+    disposing.mockRestore()
+  }
 })

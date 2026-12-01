@@ -20,6 +20,7 @@ import { hostSemanticLlm, type HostModelRoute } from '../src/governance/host-llm
 import { ModelSelectionStore, createBackgroundLlmResolver } from '../src/governance/background-llm.ts'
 import { GLOBAL_CACHE_KEY } from '../src/governance/scope-health.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../src/gui/view-writer.ts'
+import { DREAMS_FIRST_CHECK_MS, DREAMS_CHECK_INTERVAL_MS } from '../src/tools/dreams-scheduler.ts'
 import { AUTO_CHECKUP_FIRST_CHECK_MS, AUTO_CHECKUP_INTERVAL_MS, AutoCheckupScheduler, type AutoCheckupTimer } from '../src/gui/auto-checkup.ts'
 import { CHECKUP_CLAIM_REFRESH_MS } from '../src/gui/checkup-run.ts'
 import { CheckupSuggestions, type CheckupSuggestionsDeps } from '../src/gui/checkup-suggestions.ts'
@@ -253,14 +254,17 @@ const scopeOfRequest = (req: GenerateOptions) => {
 }
 
 describe('自动体检调度：计时', () => {
-  it('启动后 3 分钟第一次检查，之后每 10 分钟检查一次；卸载后定时器全部停掉', async () => {
+  it('启动后 8 分钟第一次检查，之后每 10 分钟检查一次；卸载后定时器全部停掉', async () => {
     const e = env()
     e.scheduler.start()
     expect(e.timers.live()).toEqual([[AUTO_CHECKUP_FIRST_CHECK_MS, null]])
-    expect(AUTO_CHECKUP_FIRST_CHECK_MS).toBe(3 * 60_000)
+    expect(AUTO_CHECKUP_FIRST_CHECK_MS).toBe(8 * 60_000)
     await e.advance(AUTO_CHECKUP_FIRST_CHECK_MS)
     expect(e.timers.live()).toEqual([[AUTO_CHECKUP_INTERVAL_MS, AUTO_CHECKUP_INTERVAL_MS]])
     expect(AUTO_CHECKUP_INTERVAL_MS).toBe(10 * 60_000)
+    expect(DREAMS_FIRST_CHECK_MS).toBe(3 * 60_000)
+    expect(DREAMS_CHECK_INTERVAL_MS).toBe(AUTO_CHECKUP_INTERVAL_MS)
+    expect(AUTO_CHECKUP_FIRST_CHECK_MS - DREAMS_FIRST_CHECK_MS).toBe(5 * 60_000)
     await e.scheduler.dispose()
     expect(e.timers.live()).toEqual([])
   })
@@ -1482,4 +1486,42 @@ it('自动体检查一个项目时同步它的例外表', async () => {
   } finally {
     checkupCache.close()
   }
+})
+
+
+describe('更新的失败优先于迟到的完成记录', () => {
+  it.each([1, 2, 3])('较旧体检晚完成，第 %i 次较新失败仍按重试时间运行', async count => {
+    const e = env()
+    const scope = { kind: 'global' as const }
+    await e.store.create(record())
+    await e.set(scope, 7)
+    for (let i = 0; i < count; i++) await e.checkups.recordFailure(scope, { kind: 'error', message: '检查失败' }, NOW + 1000)
+    await e.checkups.complete([scope], { startedAt: NOW, completedAt: NOW + 2000, by: 'agent' })
+    expect((await e.checkups.list())[0]?.failure?.failedAt).toBe(NOW + 1000)
+    e.clock.now = NOW + 1000 + (count === 3 ? 7 * DAY : HOUR) - 1
+    await e.scheduler.recheck()
+    expect(e.llm.requests).toHaveLength(0)
+    e.clock.now++
+    await e.scheduler.recheck()
+    expect(e.llm.requests).toHaveLength(1)
+    expect((await e.completed()).global?.by).toBe('auto')
+  })
+})
+
+
+it.each([true, false])('体检记录读不出时保留原到期判断：%s', async isDue => {
+  let reads = 0
+  const e = env({ wrapStatus: read => async () => {
+    const view = await read()
+    // 状态读取后文件才损坏，新增的核对不能把读不出当成另一种到期结论。
+    if (++reads === 1) await writeFile(join(root, '.state', 'checkups', `${createHash('sha1').update('global').digest('hex')}.json`), '{坏的')
+    return view
+  } })
+  const scope = { kind: 'global' as const }
+  await e.store.create(record())
+  await e.set(scope, 7)
+  const at = isDue ? NOW - 8 * DAY : NOW
+  await e.checkups.complete([scope], { startedAt: at, completedAt: at, by: 'agent' })
+  await e.scheduler.recheck()
+  expect(e.llm.requests).toHaveLength(isDue ? 1 : 0)
 })

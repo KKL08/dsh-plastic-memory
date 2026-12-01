@@ -599,7 +599,7 @@ describe('验收 10：随机交错', () => {
   }, 60_000)
 })
 
-describe('审查后补定 1：拿不准优先于已修好', () => {
+describe('拿不准优先于已修好', () => {
   it('项目里的决定已去掉这条前提，但列完候选、认领之前全局里的前提文件坏了：不收', async () => {
     const e = await env()
     const premise = premiseOf()
@@ -623,7 +623,7 @@ describe('审查后补定 1：拿不准优先于已修好', () => {
   })
 })
 
-describe('审查后补定 2：证据必须来自一次读全的读取', () => {
+describe('证据必须来自一次读全的读取', () => {
   it('前提文件是指向不存在目标的符号链接（列出了、没读成）：不收，目标回来后依据仍对不上', async () => {
     const e = await env()
     const entry = await seedChanged(e)
@@ -712,7 +712,7 @@ describe('挂账的入口复核照旧按定位到的副本判', () => {
   })
 })
 
-describe('审查后补定 3：两份证据要同属一个时刻', () => {
+describe('两份证据要同属一个时刻', () => {
   it('读完决定、读前提之前手改了两条，拼出盘面上从没出现过的已修好：不收', async () => {
     const e = await env()
     const entry = await seedChanged(e)
@@ -743,7 +743,7 @@ describe('审查后补定 3：两份证据要同属一个时刻', () => {
   })
 })
 
-describe('审查后补定 4：本轮挂账碰过的条目不收', () => {
+describe('本轮挂账碰过的条目不收', () => {
   it('反过来的依据（前提那条也依据决定）仍对不上：按方向另挂一条 [前提, 决定]；原条目这一向修好了，本轮收掉，回执里的条目都还在账本里', async () => {
     const e = await env()
     const entry = await seedChanged(e)
@@ -793,7 +793,7 @@ describe('审查后补定 4：本轮挂账碰过的条目不收', () => {
   })
 })
 
-describe('审查后补定 5：收账留痕', () => {
+describe('收账留痕', () => {
   it('每收掉一条记一行日志：条目、决定和前提的 id 与作用域、按哪一条判的已修好', async () => {
     const e = await env()
     const entry = await seedChanged(e, inP, { target: scopeP })
@@ -807,7 +807,7 @@ describe('审查后补定 5：收账留痕', () => {
   })
 })
 
-describe('审查后补定 6：整条快照、配对认领', () => {
+describe('整条快照、配对认领', () => {
   it('列完候选之后条目只改了说明、指纹没变：不删', async () => {
     const e = await env()
     const entry = await seedChanged(e)

@@ -44,9 +44,12 @@ export const checkupRecordSchema = z.object({
   }).optional(),
   /**
    * 一次没查完的体检约的下次自动体检时间：到了上限停下（完成后一天），或有没命中的批但一批都没轮到（那时起一天）。
-   * 晚于上次体检时，下次自动体检取它和按周期算的较早的那个；之后写完成记录时随之换掉或清掉。
+   * 晚于上次体检时，下次自动体检取它和按周期算的较早的那个。之后写完成记录时，约它的那次体检（continueStartedAt）开始得比这次晚就留着，
+   * 否则随之换掉或清掉；没有 continueStartedAt 的旧记录按后一种处理。
    */
   continueAt: z.number().optional(),
+  /** 约续查时间的那次体检开始时刻；旧记录没有，坏值按缺省读。 */
+  continueStartedAt: z.number().optional().catch(undefined),
   /** 自动体检连续没做完：次数、最近一次失败的时刻、原因。重试时间不存，生成体检视图时按当时的有效频率现算（见 gui/views.ts）。 */
   failure: z.object({
     count: z.number().int().positive(),
@@ -54,6 +57,8 @@ export const checkupRecordSchema = z.object({
     cause: checkupCauseSchema,
   }).optional(),
   modelUnavailable: modelUnavailableCauseSchema.optional(),
+  /** 记下模型不可用的那次体检开始时刻；旧记录没有，坏值按缺省读。 */
+  modelUnavailableStartedAt: z.number().optional().catch(undefined),
   lastResult: checkupResultSchema.optional(),
   /** 这个范围上次整理索引做完的时刻。 */
   organizedAt: z.number().optional(),

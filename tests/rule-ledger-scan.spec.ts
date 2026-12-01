@@ -1258,3 +1258,35 @@ describe('上一版提示词写下的批结果', () => {
     expect(await summariesOf(w)).toEqual([])
   })
 })
+
+
+it.each(['conflict', 'exception'] as const)('项目标记变成相对路径后，新的%s规则发现不写入读不出的账本文件', async type => {
+  const w = await world({ sidecar: true })
+  const W = await w.project('w')
+  await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '注释用中文' })
+  w.layers.global = [w.file('global', '注释用英文')]
+  await mkdir(w.pendingDir!, { recursive: true })
+  await writeFile(join(w.e.memoryRoot, workspaceDirName(W), '.workspace'), 'projects/w')
+  const m = ruleModel([{ type, id: 'mem_w', rule: '注释用英文' }])
+  await w.scan('checkup', m)
+  expect(m.calls.flat()).toContain('mem_w')
+  expect(await unreadableEntryFiles(w)).toBe(0)
+  expect((await readdir(w.pendingDir!)).filter(f => f.endsWith('.json'))).toEqual([])
+  expect(await w.ruleEntries()).toEqual([])
+})
+
+it('结构不合格的规则条发现记进这一轮的跳过，同一配对已挂的条目这一轮不清', async () => {
+  const w = await world()
+  const W = await w.project('w')
+  w.layers[W] = [w.file(W, '统一用 pnpm')]
+  await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '前端目录用 yarn' })
+  const m = ruleModel([{ type: 'conflict', id: 'mem_w', rule: '统一用 pnpm' }])
+  await w.scan(ws(W), m)
+  expect(await w.cells()).toEqual([`mem_w ${W} ${W}`])
+  // 记忆改了字、这一轮一起检查过：没被跳过的话，这一条按「一起检查过、没有再报」清掉
+  await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '前端目录和脚本都用 yarn' })
+  w.layers[W] = [w.file(W, '统一用 pnpm', { path: 'AGENTS.md' })]
+  await w.scan(ws(W), m)
+  expect(m.calls.at(-1)).toContain('mem_w')
+  expect(await w.cells()).toEqual([`mem_w ${W} ${W}`])
+})

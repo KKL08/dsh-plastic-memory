@@ -10,8 +10,8 @@ import type { CheckupSuggestions } from './checkup-suggestions.ts'
 import { checkupDuty, readCheckupDuties } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 
-/** 插件启动后等这么久第一次检查（不跟首轮对话抢资源）。 */
-export const AUTO_CHECKUP_FIRST_CHECK_MS = 3 * 60_000
+/** 插件启动后等这么久第一次检查（不跟首轮对话抢资源）；比梦境晚五分钟，让梦境先查。错开只降低重叠机会，单次运行超过五分钟仍可能重叠。 */
+export const AUTO_CHECKUP_FIRST_CHECK_MS = 8 * 60_000
 /** 之后每隔这么久检查一次到期。不用几天后才触发的长定时器：笔记本睡眠时计时器会停，固定间隔检查醒来就能补上。 */
 export const AUTO_CHECKUP_INTERVAL_MS = 10 * 60_000
 
@@ -30,7 +30,7 @@ export interface AutoCheckupSchedulerDeps {
   /** 体检核心里和会话无关的依赖（含按范围取指令文件）；模型、所属项目由调度器按无会话给。 */
   scan: CheckupRunDeps['scan']
   /** 体检记录表：一次体检认领、写完成记录、最近一次结果和失败；调度器自己只读状态、记「模型用不了」。 */
-  checkups: CheckupRunDeps['checkups'] & Pick<CheckupRecordStore, 'recordRoundModelUnavailable' | 'recordRoundFailure'>
+  checkups: CheckupRunDeps['checkups'] & Pick<CheckupRecordStore, 'recordRoundModelUnavailable' | 'recordRoundFailure' | 'retryAtAfterCompletion'>
   /** 体检前收集待处理、体检后立刻重写视图（比出这次的新增）。 */
   views: CheckupRunDeps['views']
   /** 每个范围此刻的情况（体检视图的内容：有效频率、是否到期，全局在前、项目按路径排序）。每次检查现读，别的进程改的设置也能读到。 */
@@ -87,7 +87,7 @@ export class AutoCheckupScheduler {
     this.log = deps.log ?? console
   }
 
-  /** 排上第一次检查（3 分钟后），之后每 10 分钟一次。 */
+  /** 排上第一次检查（8 分钟后），之后每 10 分钟一次。 */
   start(): void {
     this.stops.push(this.deps.timer.timeout(() => {
       if (this.isDisposed) return
@@ -151,7 +151,8 @@ export class AutoCheckupScheduler {
     await this.deps.onChecked?.()
     const now = this.deps.now()
     // 到期、且没在等失败后的重试时间的范围
-    const due = status.scopes.filter(s => checkupDuty(duties, s.scope) === 'full' && s.isDue && (s.failure === null || s.failure.retryAt <= now))
+    const dueNow = await Promise.all(status.scopes.map(s => this.isDue(s, now)))
+    const due = status.scopes.filter((s, i) => checkupDuty(duties, s.scope) === 'full' && dueNow[i])
     for (const [i, { scope }] of due.entries()) {
       checking.current = undefined
       const currentDuties = await readCheckupDuties(this.deps.dreams)
@@ -234,7 +235,7 @@ export class AutoCheckupScheduler {
         now: this.deps.now, log: this.log,
       })
       // 体检已经做完、认领已放掉：后续段在这里接着跑，卸载时同一个取消信号停下它（不等在途的模型调用）。
-      // 它自己兜住异常，不进这个范围的失败计数；等它跑完再查下一个范围，后台同时只有一次模型调用
+      // 它自己兜住异常，不进这个范围的失败计数；等它跑完再查下一个范围，这个调度器内的模型调用依次进行
       await this.deps.suggestions?.run({ target: scope, by: 'auto', llm, outcome, signal: controller.signal })
       return outcome.kind === 'model-unavailable' ? { modelUnavailable: outcome.cause } : undefined
     } finally {
@@ -243,11 +244,19 @@ export class AutoCheckupScheduler {
     }
   }
 
+  /** 迟到的完成记录盖不住更新的失败；重试时间仍按当前频率计算。 */
+  private async isDue(status: CheckupView['scopes'][number], now: number): Promise<boolean> {
+    if (!status.isCheckable || status.frequency === 'manual') return false
+    const retryAt = await this.deps.checkups.retryAtAfterCompletion(status.scope, status.frequency)
+    return retryAt !== undefined ? retryAt <= now : status.isDue && (status.failure === null || status.failure.retryAt <= now)
+  }
+
   /** 认领到之后重读体检记录：这个范围此刻还到期（别的进程刚查完的不到期；别的进程刚记了失败、还没到重试时间的也不跑）。 */
   private async isStillDue(target: Scope): Promise<boolean> {
     if (checkupDuty(await readCheckupDuties(this.deps.dreams), target) !== 'full') return false
     const { scopes } = await this.deps.status()
     const now = this.deps.now()
-    return scopes.some(({ scope, isDue, failure }) => isDue && (failure === null || failure.retryAt <= now) && scopeKey(scope) === scopeKey(target))
+    const status = scopes.find(({ scope }) => scopeKey(scope) === scopeKey(target))
+    return status !== undefined && await this.isDue(status, now)
   }
 }

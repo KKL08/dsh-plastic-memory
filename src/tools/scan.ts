@@ -14,7 +14,7 @@ import { copyKey, parseCopyKey, scanLineFingerprint } from '../governance/change
 import { estimateTokens } from '../snapshot.ts'
 import type { CasKvTable } from '../kv-table.ts'
 import {
-  FINDING_LEDGER_KINDS, LEDGER_ONLY_FINDING_TYPES, isRuleFindingFor, isScopeLabel, kindOf, ledgerKindOf, type BaselineTarget, type Finding, type FindingLedgerKind, type PendingDecision, type ScanCacheEntry,
+  FINDING_LEDGER_KINDS, LEDGER_ONLY_FINDING_TYPES, isRuleFindingFor, isRuleShaped, isScopeLabel, kindOf, ledgerKindOf, type BaselineTarget, type Finding, type FindingLedgerKind, type PendingDecision, type ScanCacheEntry,
 } from '../governance/schema.ts'
 import { runRuleScan, buildMalformedFindings } from '../governance/rule-scan.ts'
 import {
@@ -523,8 +523,8 @@ async function recordConflicts(
     const kind = ledgerKindOf(f) as FindingLedgerKind
     const pairOf = (label: string) => verticalPairKey({ kind, memoryIds: f.memoryIds, workspaces: [label], baselineTarget: target! })
     const label = target === undefined ? undefined : ruleFindingCopy(f, scope, byId)
-    if (target !== undefined && label === undefined) {
-      // 身份不明：预读里实际那一份和发现声明的那一份都可能是它说的，两把键都保护，这一轮都不清
+    if (target !== undefined && !isRuleShaped({ memoryIds: f.memoryIds, memoryScope: label, baselineRef: f.baselineRef, baselineTarget: target })) {
+      // 身份不明，或结构不合格、写进账本后读不出（如项目或指令文件的路径不是绝对路径）：预读里实际那一份和发现声明的那一份都可能是它说的，两把键都保护，这一轮都不清
       const actual = byId.get(f.memoryIds[0]!)
       if (actual !== undefined) skippedPairs.add(pairOf(workspaceLabel(actual)))
       if (f.memoryScope !== undefined && isScopeLabel(f.memoryScope)) skippedPairs.add(pairOf(f.memoryScope))
