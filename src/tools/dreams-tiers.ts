@@ -271,8 +271,9 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         const sources: Array<DialogueSource | undefined> = [undefined, undefined]
         const logs = new Map<string, SessionLog>()
         let isRead = anchors[0] !== undefined && anchors[1] !== undefined
-        // 放行要求这一对没存档的锚先试过：先读的一边被拒，就先读另一边再回来读它
-        const readOrder = [0, 1]
+        // 读序只看这一对的存档状态，不沿用前面步骤试过的锚。
+        const archived = isRead ? await deps.host.archivedSessionIds() : null
+        const readOrder = archived?.has(anchors[0]!.sessionId) && !archived.has(anchors[1]!.sessionId) ? [1, 0] : [0, 1]
         for (let k = 0; isRead && k < readOrder.length; k++) {
           if (ctx.shouldStop()) return
           const i = readOrder[k]!

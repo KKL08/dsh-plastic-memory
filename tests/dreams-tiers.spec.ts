@@ -32,6 +32,8 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { Config } from '../src/index.ts'
 import { runDreams, type DreamsRunDeps, type DreamsRunResult, type DreamsStep } from '../src/tools/dreams-run.ts'
 import { resolveFindingsStep, type ResolveFindingsDeps } from '../src/tools/dreams-tiers.ts'
+import { drillAnchorKey, newDrillLog } from '../src/governance/drill-down.ts'
+import { drillRead, noteUnreadable } from '../src/tools/dreams-drill.ts'
 import { tidyMemoriesStep } from '../src/tools/dreams-tidy.ts'
 import { executeConfirm, type ConfirmArgs, type ConfirmToolDeps } from '../src/tools/confirm.ts'
 import { createConfirmTool } from '../src/tools/confirm-tool.ts'
@@ -1836,6 +1838,51 @@ describe('核实矛盾读出处走下钻读口', () => {
     expect(prompts).toHaveLength(1)
     expect((await get('mem_old')).status).toBe('deleted')
     expect(await drillReport()).toMatchObject({ drills: 2, archivedSessionsRead: 1, unreadable: [] })
+  })
+
+  it('前一步试过未存档的锚后，这一对仍先读未存档的一边', async () => {
+    const [old, neu] = await npmPair()
+    await report([old, neu])
+    archived!.add('s_mem_old')
+    reply = confident()
+    const before: DreamsStep = { name: 'try-source', needsChanges: false, run: async (ctx) => {
+      await drillRead({ memoryId: neu.id, gap: 'missing-basis', purpose: 'fill-gap', anchor: neu.sourceTrail![0]! }, ctx.drillLog, { ...tierDeps(), limit: Infinity })
+    } }
+    expect((await runRaw(GLOBAL, [], [before])).kind).toBe('completed')
+    expect(logReads).toEqual(['s_mem_new', 's_mem_new', 's_mem_old'])
+    expect(await drillReport()).toMatchObject({ drills: 3, archivedSessionsRead: 1, unreadable: [] })
+  })
+
+  it('前一步记过未存档的出处读不到后，不读存档一边且报告只记一次', async () => {
+    const [old, neu] = await npmPair()
+    await report([old, neu])
+    archived!.add('s_mem_old')
+    marked.add('s_mem_new')
+    const before: DreamsStep = { name: 'try-source', needsChanges: false, run: async (ctx) => {
+      await drillRead({ memoryId: neu.id, gap: 'missing-basis', purpose: 'fill-gap', anchor: neu.sourceTrail![0]! }, ctx.drillLog, { ...tierDeps(), limit: Infinity })
+    } }
+    expect((await runRaw(GLOBAL, [], [before])).kind).toBe('completed')
+    expect(logReads).toEqual([])
+    expect(prompts).toHaveLength(0)
+    expect((await drillReport())?.unreadable).toEqual([expect.objectContaining({ memoryId: neu.id, reason: 'no-review' })])
+  })
+
+  it('同一记忆同一锚同一原因只记一次，不同记忆、锚或原因分别保留', () => {
+    const log = newDrillLog()
+    const anchor = { sessionId: 's_one', eventRange: [1, 2] as [number, number], at: OLD_AT }
+    noteUnreadable(log, 'mem_a', anchor, 'empty')
+    noteUnreadable(log, 'mem_a', { ...anchor, eventRange: [1, 2] }, 'empty')
+    noteUnreadable(log, 'mem_b', anchor, 'empty')
+    noteUnreadable(log, 'mem_a', { ...anchor, eventRange: [1, 3] }, 'empty')
+    noteUnreadable(log, 'mem_a', { ...anchor, at: NEW_AT }, 'empty')
+    noteUnreadable(log, 'mem_a', { ...anchor, sessionId: 's_two' }, 'empty')
+    noteUnreadable(log, 'mem_a', anchor, 'anchor-lost')
+    expect(log.unreadable).toHaveLength(6)
+    expect(log.unreadable.map(u => [u.memoryId, u.reason])).toEqual([
+      ['mem_a', 'empty'], ['mem_b', 'empty'], ['mem_a', 'empty'],
+      ['mem_a', 'empty'], ['mem_a', 'empty'], ['mem_a', 'anchor-lost'],
+    ])
+    expect(log.attempted.has(drillAnchorKey(anchor))).toBe(true)
   })
 
   it('两边都在存档会话里：照常读，存档会话数是 2', async () => {
