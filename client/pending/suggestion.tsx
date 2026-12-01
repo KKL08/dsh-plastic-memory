@@ -52,7 +52,7 @@ function failureText(cause: NonNullable<NoSuggestion['cause']>, t: Translate): s
   return causeText({ kind: cause.kind, ...(cause.hostCode !== undefined ? { hostCode: cause.hostCode } : {}) }, t)
 }
 
-export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggestion, isGenerating = false, notice, session, onRefused, canGenerate = true, isModelGone = false, onUnavailable, onBusyChange, blocked, onRequest, isRequesting = false, requestUnavailable }: {
+export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggestion, isGenerating = false, notice, isDreamsPending = false, session, onRefused, canGenerate = true, isModelGone = false, onUnavailable, onBusyChange, blocked, onRequest, isRequesting = false, requestUnavailable }: {
   decisionId: string
   /** A、B 两条（视图里的卡片），融合稿写进哪条、对照的原文按它们找；垂直冲突只有这一条（left）。 */
   left: MemoryCard
@@ -63,6 +63,8 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
   isGenerating?: boolean
   /** 没有建议时代替原因写的一句（采纳时建议已失效）：标题改成「这次没有建议」，读屏会念出来。 */
   notice?: string | undefined
+  /** 记忆梦境下一轮会处理这一对：只是还没生成过建议时，说明行换成梦境那一句（其余原因照写）。 */
+  isDreamsPending?: boolean
   session: BorrowedSession
   /** 这一条已在别处处理（条目不在了、正被认领）。 */
   onRefused: () => void
@@ -181,22 +183,29 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
   const isUnavailable = model.status === 'unavailable' || phase.kind === 'unavailable' || isModelGone
   const isUndecided = noSuggestion.code === 'undecided'
   // 不能交给模型的原因（blocked）排在视图给的原因之后：失效提示、模型判断不了的理由照常写，原因另起一行
-  const reason = notice ?? (isUndecided ? noSuggestion.reason : blocked !== undefined ? blocked
+  const specific = notice ?? (isUndecided ? noSuggestion.reason : blocked !== undefined ? blocked
     : isUnavailable ? t('pending.model.unavailable')
       : noSuggestion.code === 'failed' && noSuggestion.cause !== undefined ? t('pending.suggestion.failed', { reason: failureText(noSuggestion.cause, t) })
-        : phase.kind === 'failed' ? undefined
+        : phase.kind === 'failed' ? null
           : noSuggestion.code === 'quota-exhausted' ? t('pending.suggestion.quotaExhausted')
-            : noSuggestion.code === 'no-baseline' ? t('pending.suggestion.noBaseline')
-              : t(isVertical ? 'pending.suggestion.notGeneratedVertical' : 'pending.suggestion.notGenerated'))
+            : noSuggestion.code === 'no-baseline' ? t('pending.suggestion.noBaseline') : undefined)
+  const reason = specific === null ? undefined : specific ?? t(isVertical ? 'pending.suggestion.notGeneratedVertical' : 'pending.suggestion.notGenerated')
+  // 只是还没生成过建议（没有更具体的原因）时，梦境那一句替掉「这条还没有建议」；有更具体的原因时原因照写，梦境那句另起一行
+  const isDreamsLine = isDreamsPending && specific === undefined
   const isRetry = phase.kind === 'failed' || noSuggestion.code === 'failed' || isUndecided
   return (
     <div className="pm-suggestion-none">
-      <p className="pm-suggestion-line" role={notice !== undefined ? 'status' : undefined}>
-        <strong className="pm-suggestion-title">{t(notice !== undefined ? 'pending.suggestion.none' : isUndecided ? 'pending.suggestion.undecided' : 'pending.suggestion.missing')}</strong>
-        {reason !== undefined ? <span>{reason}</span> : null}
-      </p>
+      {isDreamsLine
+        ? <p className="pm-suggestion-line">{t('pending.dreams.pending')}</p>
+        : (
+          <p className="pm-suggestion-line" role={notice !== undefined ? 'status' : undefined}>
+            <strong className="pm-suggestion-title">{t(notice !== undefined ? 'pending.suggestion.none' : isUndecided ? 'pending.suggestion.undecided' : 'pending.suggestion.missing')}</strong>
+            {reason !== undefined ? <span>{reason}</span> : null}
+          </p>
+        )}
       {blocked !== undefined && reason !== blocked ? <p className="pm-suggestion-line">{blocked}</p> : null}
       {phase.kind === 'failed' ? <p className="pm-pending-error" role="alert">{phase.message}</p> : null}
+      {isDreamsPending && !isDreamsLine ? <p className="pm-suggestion-line">{t('pending.dreams.pending')}</p> : null}
       {isUnavailable || !canGenerate || isRequesting
         ? null
         : (

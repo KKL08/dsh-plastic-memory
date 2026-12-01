@@ -749,8 +749,8 @@ describe('set-auto-checkup', () => {
     await e.checkups.complete([{ kind: 'global' }], { startedAt: NOW - 2 * DAY, completedAt: NOW - 2 * DAY, by: 'agent' })
     ok(await e.run({ cmd: 'set-auto-checkup', scope: ALL, frequency: 3 }))
     expect((await e.readCheckupView()).scopes).toEqual([
-      { scope: { kind: 'global' }, isCheckable: true, frequency: 3, isOwn: false, lastCheckupAt: NOW - 2 * DAY, nextCheckupAt: NOW + DAY, isDue: false, isInProgress: false, failure: null, modelUnavailable: null, lastResult: null },
-      { scope: DISCUSSION, isCheckable: true, frequency: 3, isOwn: false, lastCheckupAt: null, nextCheckupAt: null, isDue: true, isInProgress: false, failure: null, modelUnavailable: null, lastResult: null },
+      { checkupDuty: 'full', scope: { kind: 'global' }, isCheckable: true, frequency: 3, isOwn: false, lastCheckupAt: NOW - 2 * DAY, lastCheckupBy: 'agent', nextCheckupAt: NOW + DAY, isDue: false, isInProgress: false, failure: null, modelUnavailable: null, lastResult: null },
+      { checkupDuty: 'full', scope: DISCUSSION, isCheckable: true, frequency: 3, isOwn: false, lastCheckupAt: null, nextCheckupAt: null, isDue: true, isInProgress: false, failure: null, modelUnavailable: null, lastResult: null },
     ])
   })
 

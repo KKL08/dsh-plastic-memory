@@ -56,7 +56,7 @@ function checkups({ all = 'manual', own = {}, inProgress = [], governanceEnabled
     const key = s.kind === 'global' ? 'global' : s.workspacePath
     const isOwn = own[key] !== undefined
     return {
-      scope: s, isCheckable: true, frequency: own[key] ?? all, isOwn, lastCheckupAt: NOW - 86_400_000, nextCheckupAt: null, isDue: false,
+      checkupDuty: 'full', scope: s, isCheckable: true, frequency: own[key] ?? all, isOwn, lastCheckupAt: NOW - 86_400_000, nextCheckupAt: null, isDue: false,
       isInProgress: inProgress.includes(key), failure: null, modelUnavailable: null, lastResult: null,
     }
   }
@@ -444,7 +444,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     pick('全部')
     expect(autoButton()).toHaveTextContent('每 7 天')
     openMenu()
-    expect(within(menu()).getByText('单独设置的，不跟这里')).toBeInTheDocument()
+    expect(within(menu()).getByText('单独设置的，不跟这里 · 1 个')).toBeInTheDocument()
     expect(overrides()).toEqual(['app · 每天'])
     expect(menu()).toHaveTextContent('其余范围和新项目都按这个频率查，各自计时。')
   })
@@ -487,7 +487,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     pick('全部')
     openMenu()
     expect(overrides()).toEqual([])
-    expect(within(menu()).queryByText('单独设置的，不跟这里')).toBeNull()
+    expect(within(menu()).queryByText(/^单独设置的，不跟这里/)).toBeNull()
   })
 
   it('在「全部」点「改回跟随」：发 follow，这一行消失，菜单不关，焦点留在菜单里', async () => {

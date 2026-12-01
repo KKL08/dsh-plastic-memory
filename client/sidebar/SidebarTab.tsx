@@ -445,6 +445,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
             layout="narrow"
             left={item.left}
             right={item.right}
+            isMemberUnlocated={item.isMemberUnlocated === true}
             now={now}
             typeLabel={label}
             hideScope={isOwnSide(item.left) && isOwnSide(item.right)}

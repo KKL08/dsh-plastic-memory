@@ -114,7 +114,7 @@ it('项目范围的 memory_scan 说明按实际覆盖的范围算：全局开着
   expect(result.message).not.toContain('/proj/a：开了记忆梦境')
 })
 
-it('没开梦境时工具结果和视图都不带职责和梦境覆盖', async () => {
+it('没开梦境时工具结果不带职责和梦境覆盖，视图写普通职责、不带梦境覆盖', async () => {
   const e = world()
   await e.store.create(record())
   await e.dreams.setEnabled(scope, false)
@@ -124,9 +124,13 @@ it('没开梦境时工具结果和视图都不带职责和梦境覆盖', async (
   const scan = await executeScan({ layers: 'rule' }, { ...e, instructions: noInstructions, host }, fakeExec())
   const checkup = await collectCheckupView(e)
   const views = await collectGlobalViews(e)
-  for (const shown of [health, scan, checkup.scopes[0], views.health.layers[0]]) {
+  for (const shown of [health, scan]) {
     expect(shown).toBeDefined()
     expect(shown).not.toHaveProperty('checkupDuty')
+    expect(shown).not.toHaveProperty('dreamsCoverage')
+  }
+  for (const shown of [checkup.scopes[0], views.health.layers[0]]) {
+    expect(shown).toMatchObject({ checkupDuty: 'full' })
     expect(shown).not.toHaveProperty('dreamsCoverage')
   }
   expect(JSON.stringify(scan)).not.toContain('checkupDuty')

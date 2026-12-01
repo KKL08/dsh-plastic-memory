@@ -1240,8 +1240,8 @@ describe('视图写入', () => {
     expect(await readMap()).toEqual({ '/w/old': '/w/old', '/w/new': '/w/new' })
   })
 
-  it('PA-16 视图版本为 19，健康视图不含健康页拆掉后的残留字段', async () => {
-    expect(GUI_VIEW_VERSION).toBe(19)
+  it('视图版本为 20，健康视图不含健康页拆掉后的残留字段', async () => {
+    expect(GUI_VIEW_VERSION).toBe(20)
     const h = harness()
     await h.store.create(w({ id: 'mem_old', name: '过期', validTo: EXPIRED_AT }))
     await h.decisions.syncOverflow(WS, { mode: 'relax', tier: 1 }, T0, '超限')
@@ -1249,7 +1249,7 @@ describe('视图写入', () => {
     const health = await readView('health')
     expect(health).not.toHaveProperty('overflowOnlyLayers')
     for (const layer of health.layers) {
-      expect(Object.keys(layer).sort()).toEqual(['deductions', 'gate', 'ignored', 'issues', 'lastCheckupAt', 'layer', 'score', 'tier', 'totalMemories'])
+      expect(Object.keys(layer).sort()).toEqual(['checkupDuty', 'deductions', 'gate', 'ignored', 'issues', 'lastCheckupAt', 'layer', 'score', 'tier', 'totalMemories'])
       for (const issue of layer.issues) expect(Object.keys(issue).sort()).toEqual(['count', 'type'])
     }
   })

@@ -14,7 +14,7 @@
 import { isValidElement, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   checkupKey, isCoverageClear, sameScope, SCOPE_KEYS, uncheckedCount,
-  type CheckupCause, type CheckupResult, type CheckupView, type HealthView, type Scope,
+  type CheckupCause, type CheckupResult, type CheckupView, type DreamsCoverage, type HealthView, type Scope,
 } from '../../src/gui/contract.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -24,6 +24,7 @@ import { Icon } from '../ui/Icon.tsx'
 import { useHeightTransition, withRollingNumber } from '../ui/motion.tsx'
 import { StatusMarker, type MarkerKind } from '../ui/StatusMarker.tsx'
 import { coverageParts } from './coverage.ts'
+import { DREAMS_ALERT_STATES, hasMemories, isDreamsScope, isDreamsUnreadable, offDefaultScopes } from './dreams-duty.ts'
 import { isDreamsHolding, type CheckupRuns, type RunFailure } from './runs.ts'
 import { checkupResults, isResultSeen, markSeen, type Seen, type SeenMark } from './seen.ts'
 import { frequencyText } from './TitleControls.tsx'
@@ -148,8 +149,7 @@ export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGo
     const lastAt = Math.max(...(checkups?.scopes.filter(s => s.isCheckable) ?? health.layers).map(s => s.lastCheckupAt ?? -Infinity))
     const meta = [allCount()]
     if (Number.isFinite(lastAt)) meta.push(t('checkup.status.last', { date: formatDay(lastAt, now, t) }))
-    const auto = checkups === undefined ? undefined : autoSummary(checkups, t)
-    if (auto !== undefined) meta.push(auto)
+    if (checkups !== undefined) meta.push(...autoSummary(checkups, t))
     // 读不全且一条都没读到时首行不画标记，下面几行不缩进去对一个不存在的标记
     const isPlain = pendingState === 'incomplete' && needs.every(n => n.todo === 0)
     return (
@@ -179,13 +179,17 @@ function ScopeStatus({ scopeHealth, entry, count, now, result, pendingState }: {
   const [isWhyOpen, setWhyOpen] = useState(false)
   const score = scoreOf(scopeHealth)
   const lastAt = entry?.lastCheckupAt ?? scopeHealth?.lastCheckupAt ?? null
+  const isDreams = isDreamsScope(entry?.checkupDuty)
   const meta: ReactNode[] = [count]
-  if (lastAt !== null) meta.push(t('checkup.status.last', { date: formatDay(lastAt, now, t) }))
-  // 没做完、模型用不了时由结果行说什么时候再试，这里不再说「马上在后台查」
-  if (entry !== undefined && entry.frequency !== 'manual' && entry.failure === null && entry.modelUnavailable === null) {
+  // 梦境范围：上次体检确知是手动的才写明手动；开梦境前的自动体检、看不出谁发起的照常写「上次体检」
+  if (lastAt !== null) meta.push(t(isDreams && entry?.lastCheckupBy === 'manual' ? 'checkup.status.lastManual' : 'checkup.status.last', { date: formatDay(lastAt, now, t) }))
+  // 到期和下次自动体检只在普通范围写（职责看不出的不写）；没做完、模型用不了时由结果行说什么时候再试，这里不再说「马上在后台查」
+  if (entry !== undefined && entry.checkupDuty === 'full' && entry.frequency !== 'manual' && entry.failure === null && entry.modelUnavailable === null) {
     if (entry.isDue) meta.push(t('checkup.status.due'))
     else if (entry.nextCheckupAt !== null) meta.push(t('checkup.status.next', { time: formatDayTime(entry.nextCheckupAt, now, t) }))
   }
+  const dreams = entry === undefined ? undefined : dreamsStatus(entry, now, t)
+  if (dreams !== undefined) meta.push(dreams)
   if (typeof score === 'number') {
     meta.push(
       <button type="button" className="pm-status-why" aria-expanded={isWhyOpen} aria-controls={isWhyOpen ? whyId : undefined} onClick={() => { setWhyOpen(!isWhyOpen) }}>
@@ -243,6 +247,7 @@ function ScopeStatus({ scopeHealth, entry, count, now, result, pendingState }: {
                   </li>
                 )
               })}
+            {isDreams ? <li>{t('checkup.status.dreams.scoreNote')}</li> : null}
           </ul>
         )
         : null}
@@ -280,15 +285,67 @@ function AllHeadline({ needs, pendingState }: { needs: ReadonlyArray<{ scope: Sc
   )
 }
 
-/** 「全部」第二行的自动体检概况；全是仅手动且没有单独设置时不写。不可体检的项目不在「全部」体检里，它的单独设置不写。 */
-function autoSummary(view: CheckupView, t: Translate): string | undefined {
-  const own = view.scopes.filter(s => s.isCheckable && s.isOwn).map(s => scopeLabel(s.scope, t))
+/** 「全部」末尾按名字列的上限：超过只报个数。 */
+const NAMED_LIMIT = 3
+
+/**
+ * 「全部」第二行末尾的自动体检概况（一段或几段）：默认频率，单独设置的、开了梦境的范围各自 3 个以内写名字，超过写个数；
+ * 全是仅手动且没有这两类时不写；所有范围都开了梦境时只写一句。两类的口径见 dreams-duty.ts（有记忆的范围）。
+ */
+function autoSummary(view: CheckupView, t: Translate): string[] {
+  if (isDreamsUnreadable(view)) return [t('checkup.status.dreams.unreadable')]
+  const { own, dreams } = offDefaultScopes(view)
+  const listed = view.scopes.filter(hasMemories)
+  if (dreams.length > 0 && dreams.length === listed.length) {
+    return [t(listed.every(s => s.scope.kind === 'global') ? 'checkup.status.all.dreamsGlobal' : 'checkup.status.all.dreamsEverywhere')]
+  }
   const frequency = view.defaultFrequency
-  if (own.length === 0) return frequency === 'manual' ? undefined : t('checkup.status.all.auto', { frequency: frequencyText(frequency, t) })
-  const names = own.join(t('checkup.status.listSep'))
-  return frequency === 'manual'
-    ? t('checkup.status.all.manualOwn', { names })
-    : t('checkup.status.all.autoOwn', { frequency: frequencyText(frequency, t), names })
+  const names = (list: typeof own) => list.map(s => scopeLabel(s.scope, t)).join(t('checkup.status.listSep'))
+  const hasGlobal = (list: typeof own) => list.some(s => s.scope.kind === 'global')
+  const parts: string[] = []
+  if (own.length > 0 && own.length <= NAMED_LIMIT) {
+    parts.push(frequency === 'manual'
+      ? t('checkup.status.all.manualOwn', { names: names(own) })
+      : t('checkup.status.all.autoOwn', { frequency: frequencyText(frequency, t), names: names(own) }))
+  } else if (own.length > 0 || dreams.length > 0) {
+    parts.push(frequency === 'manual' ? t('checkup.status.all.manualBare') : t('checkup.status.all.autoBare', { frequency: frequencyText(frequency, t) }))
+    if (own.length > 0) parts.push(t(hasGlobal(own) ? 'checkup.status.all.ownCountScopes' : 'checkup.status.all.ownCount', { n: formatNumber(own.length) }))
+  } else if (frequency !== 'manual') {
+    parts.push(t('checkup.status.all.auto', { frequency: frequencyText(frequency, t) }))
+  }
+  if (dreams.length > 0 && dreams.length <= NAMED_LIMIT) parts.push(t('checkup.status.all.dreams', { names: names(dreams) }))
+  else if (dreams.length > 0) parts.push(t(hasGlobal(dreams) ? 'checkup.status.all.dreamsCountScopes' : 'checkup.status.all.dreamsCount', { n: formatNumber(dreams.length) }))
+  return parts
+}
+
+const DREAMS_STATUS_KEY = {
+  ok: 'checkup.status.dreams.ok',
+  stale: 'checkup.status.dreams.stale',
+  never: 'checkup.status.dreams.never',
+  incomplete: 'checkup.status.dreams.incomplete',
+  failed: 'checkup.status.dreams.failed',
+  quota: 'checkup.status.dreams.quota',
+  unknown: 'checkup.status.dreams.unknown',
+  unreadable: 'checkup.status.dreams.unreadable',
+} as const satisfies Record<DreamsCoverage, LocaleKey>
+
+/**
+ * 单个范围第二行里梦境的检查状态：梦境范围按取值写一句（缺取值按看不出来），要你知道的三种带琥珀圆点；
+ * 梦境设置读不到时不论职责都写那一句。其余不写。正常、很久没查成两种带上次查成的日期，没有日期时换不带日期的写法。
+ */
+function dreamsStatus(entry: ScopeEntry, now: number, t: Translate): ReactNode {
+  const coverage = entry.dreamsCoverage === 'unreadable' ? 'unreadable' : isDreamsScope(entry.checkupDuty) ? entry.dreamsCoverage ?? 'unknown' : undefined
+  if (coverage === undefined) return undefined
+  const at = entry.dreamsCheckedAt
+  const text = at === undefined && coverage === 'ok' ? t('checkup.status.dreams.okUndated')
+    : at === undefined && coverage === 'stale' ? t('checkup.status.dreams.staleUndated')
+      : t(DREAMS_STATUS_KEY[coverage], at === undefined ? undefined : { date: formatDay(at, now, t) })
+  return (
+    <span className="pm-status-dreams">
+      {DREAMS_ALERT_STATES.has(coverage) ? <StatusMarker kind="pending" /> : null}
+      {text}
+    </span>
+  )
 }
 
 function runningText(scope: PageScope, t: Translate): string {
@@ -375,8 +432,11 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
       }
     } else {
       const entry = checkups?.scopes.find(s => sameScope(s.scope, scope))
-      // 仅手动的范围不会自动重试：失败行和「模型用不了」一样不写
-      if (entry?.failure != null && entry.frequency !== 'manual') {
+      // 仅手动的范围不会自动重试，梦境范围不跑自动体检：失败行和「模型用不了」一样不写
+      const isAutoQuiet = entry?.frequency === 'manual' || isDreamsScope(entry?.checkupDuty)
+      // 职责看不出（缺字段、梦境设置读不到）时不说自动体检的事：失败后什么时候再试、模型用不了都不写，同不写下次自动体检
+      const isAutoSilent = isAutoQuiet || entry?.checkupDuty !== 'full'
+      if (entry?.failure != null && !isAutoSilent) {
         const { cause, retryAt, isRetryLimitReached } = entry.failure
         const time = formatDayTime(retryAt, now, t)
         lines.push(
@@ -386,7 +446,7 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
         )
       }
       // 用不了的是自动体检选的模型时照实说，不说成默认模型
-      if (entry?.modelUnavailable != null && entry.frequency !== 'manual') {
+      if (entry?.modelUnavailable != null && !isAutoSilent) {
         lines.push(
           <Line key="model" title={entry.modelUnavailable.message}>
             {t(entry.modelUnavailable.isSelectedModel === true ? 'checkup.result.modelUnavailable.selected' : 'checkup.result.modelUnavailable', { cause: causeText(entry.modelUnavailable, t) })}
@@ -483,4 +543,6 @@ export const statusBarCss = `
 .pm-status-soft-line { color: var(--pm-text-2); }
 .pm-status-result .pm-link { font-size: 12px; }
 .pm-status-usage { white-space: nowrap; }
+/* 梦境检查状态前的琥珀圆点跟着文字走，长句照常折行 */
+.pm-status-dreams .pm-marker { margin: -2px 6px 0 0; }
 `

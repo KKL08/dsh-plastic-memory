@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { GLOBAL_SCOPE_KEY } from '../scope.ts'
-import { linkIdsSchema, memoryRecordSchema } from '../record-schema.ts'
+import { linkIdsSchema, memoryRecordSchema, optionalInstant } from '../record-schema.ts'
 import type { IndexPlan } from '../topic-ops.ts'
 import { MODEL_CHANGE_KINDS, PROPOSAL_ACTIONS, PROPOSAL_SOURCES, SUGGESTION_FAILURE_KINDS, SUGGESTION_PARSE_STAGES } from '../contract-codes.ts'
 import { changeOpSchema, changeReceiptSchema } from './changeset.ts'
@@ -146,9 +146,6 @@ export type EvidenceRef = z.infer<typeof evidenceRefSchema>
  * 依据原文节选：模型引用的那条事件的说话方和文字（已遮盖疑似密钥、折成一行、截到 TIER_EXCERPT_MAX），at 是事件时刻（毫秒，宿主没给时缺省）。
  * at 只认有限正数且是有效日期；坏值（上一版本、手改写进的）按没有读，不连累整条条目。
  */
-/** 账本里可选的时刻（毫秒）：不是有限正数、构造不出有效日期的按缺省读，不让整条条目解析失败。 */
-const optionalInstant = z.number().positive().refine(ms => !Number.isNaN(new Date(ms).getTime())).optional().catch(undefined)
-
 export const dreamsExcerptSchema = z.object({
   sessionId: z.string(), seq: z.number(), speaker: z.enum(['user', 'tool']), text: z.string(),
   at: optionalInstant,

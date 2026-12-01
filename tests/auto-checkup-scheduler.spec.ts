@@ -311,7 +311,7 @@ describe('自动体检调度：到期就在后台体检一次', () => {
 
     const view = await e.readView()
     expect(view.scopes.find(s => s.scope.kind === 'workspace')).toEqual({
-      scope: ws(DISCUSSION), isCheckable: true, frequency: 1, isOwn: true, lastCheckupAt: at, nextCheckupAt: at + DAY, isDue: false, isInProgress: false, failure: null, modelUnavailable: null,
+      checkupDuty: 'full', scope: ws(DISCUSSION), isCheckable: true, frequency: 1, isOwn: true, lastCheckupAt: at, lastCheckupBy: 'auto', nextCheckupAt: at + DAY, isDue: false, isInProgress: false, failure: null, modelUnavailable: null,
       lastResult: expect.objectContaining({ by: 'auto' }),
     })
 

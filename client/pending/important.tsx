@@ -50,6 +50,7 @@ export function ImportantPendingCard({ item, session, now, typeLabel, onDone, on
         title={titleOf(item, t, session)}
         note={t(CAUSE_NOTE[item.cause])}
         detail={item.summary}
+        isMemberUnlocated={item.isMemberUnlocated === true}
         typeLabel={typeLabel}
         projectName={projectNameOf(session)}
         headExtra={<ScopeChips />}

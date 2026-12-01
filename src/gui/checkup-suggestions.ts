@@ -25,7 +25,7 @@ export const SUGGESTION_ATTEMPT_LIMIT = 2
 
 export interface CheckupSuggestionsDeps {
   store: Pick<MemoryStore, 'get' | 'locate'>
-  /** 段首读一次职责，段内开关切换留到下一段。 */
+  /** 自动体检的后续段段首读一次职责，段内开关切换留到下一段；手动体检的后续段不读。 */
   dreams?: Pick<DreamsStore, 'read'>
   decisions: Pick<PendingDecisionsStore, 'list' | 'get' | 'writeSuggestion'>
   /** 用量补记到这次体检的最近一次结果上。 */
@@ -119,7 +119,6 @@ export class CheckupSuggestions {
     if (outcome.notes.some(n => n.code === 'model-unavailable' || n.code === 'semantic-failed')) return
     const { deps } = this
     const read = (id: string) => deps.store.get(id, input.target.kind === 'workspace' ? { workspacePath: input.target.workspacePath } : {})
-    const duties = await readCheckupDuties(deps.dreams)
     const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace))
     // 成员按条目记下的副本读（同补上建议、采纳）；成员身份定位不了的条目（见 entryCopies）读不到成员，不生成
     const reader = (entry: PendingDecision) => {
@@ -130,9 +129,11 @@ export class CheckupSuggestions {
       ...(isAttempt ? { isAttempt: true } : {}),
       members: entry.workspaces!, readMember,
     })
+    // 自动体检之后不给归属范围开了梦境的横向冲突补建议，这些对由梦境处理；手动体检照常补
+    const duties = input.by === 'auto' ? await readCheckupDuties(deps.dreams) : undefined
     const needing = async (entry: PendingDecision) => {
       const need = await this.needing(entry, input, reader(entry), instructions)
-      return need?.shape === 'horizontal' && checkupDuty(duties, pairOwner(need.records)) === 'dreams' ? undefined : need
+      return duties !== undefined && need?.shape === 'horizontal' && checkupDuty(duties, pairOwner(need.records)) === 'dreams' ? undefined : need
     }
     // 这一段内每个作用域的指令文件只读一次
     const instructions = cacheInstructions(deps.instructions)

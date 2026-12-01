@@ -981,6 +981,19 @@ describe('SidebarTab 冲突对方在别的项目', () => {
   })
 })
 
+describe('SidebarTab 冲突有一方这次没读到', () => {
+  it('带「成员没读到」标记：缺的那一方写这次没读到、重新体检后再处理，不说可能已经被删除', () => {
+    setup({ library: library(pref, pref2, proj), session: snapshot({ injectedIds: ['p1'] }), pending: pending({ ...conflict, right: null, isMemberUnlocated: true } as PendingItem) })
+    expect(screen.getByText('这条记忆这次没读到，重新体检后再处理。')).toBeInTheDocument()
+    expect(screen.queryByText('这条记忆找不到了，可能已经被删除。')).toBeNull()
+  })
+
+  it('没有标记、对方确实为空：照旧写找不到了', () => {
+    setup({ library: library(pref, pref2, proj), session: snapshot({ injectedIds: ['p1'] }), pending: pending({ ...conflict, right: null } as PendingItem) })
+    expect(screen.getByText('这条记忆找不到了，可能已经被删除。')).toBeInTheDocument()
+  })
+})
+
 describe('SidebarTab 就地裁决：和基线冲突', () => {
   /** 带处理建议的基线冲突（结论按参数）。 */
   function verticalSuggested(action: 'rewrite' | 'delete' | 'keep-both', item: PendingItem = vertical): PendingItem {
