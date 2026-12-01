@@ -559,6 +559,74 @@ describe('窄屏', () => {
   })
 })
 
+describe('「重要、等你定」与待处理记录读不全', () => {
+  const held = (over: Partial<Extract<PendingView['items'][number], { kind: 'important-pending' }>> = {}): PendingView['items'][number] => ({
+    kind: 'important-pending', level: 'must-fix', decisionId: 'h1', firstSeenAt: 3, summary: '端口改了', left: g1, right: a1,
+    fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [GLOBAL, APP], ...over,
+  })
+  const withPending = (heldItems: PendingView['items'], isIncomplete = false) => {
+    const view: PendingView = { ...pending, dot: 'amber', items: heldItems, levelCounts: levelCountsOf(heldItems), ...(isIncomplete ? { isIncomplete: true as const } : {}) }
+    return createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: view }, respond: respondTopics })
+  }
+  const count = () => tab(/^处理/).querySelector('.pm-tab-count')?.textContent
+
+  it('跨全局和 app 的一条：「全部」只计一次，全局、app 各计一次，带琥珀圆点', () => {
+    open({ view: 'todo' }, withPending([held()]))
+    expect(rowParts(railRow('全部')).badge).toBe('1，1 件待处理')
+    expect(rowParts(railRow('全局')).badge).toBe('1，1 件待处理')
+    expect(rowParts(railRow('app')).badge).toBe('1，1 件待处理')
+    expect(railRow('app').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('pending')
+    expect(rowParts(railRow('zeta')).badge).toBe('')
+    expect(count()).toBe('1')
+  })
+
+  it('两个成员都读不到：仍按账本记下的范围计数', () => {
+    open({ view: 'todo' }, withPending([held({ left: null, right: null, scopes: [ZETA] })]))
+    expect(rowParts(railRow('zeta')).badge).toBe('1，1 件待处理')
+    expect(rowParts(railRow('全局')).badge).toBe('')
+  })
+
+  it('读不全、一条都没读到：处理的件数和每个范围行都写「读不到」，不写 0 也不留空', () => {
+    open({ view: 'todo' }, withPending([], true))
+    expect(count()).toBe('读不到')
+    for (const name of ['全部', '全局', 'app', 'blog', 'zeta']) expect(rowParts(railRow(name)).badge).toBe('读不到，待处理件数读不到')
+    expect(railRow('全局').querySelector('.pm-marker')).toBeNull()
+  })
+
+  it('读不全、读到了条目：件数仍写「读不到」，有读到的范围照常带圆点；有密钥时是红三角', () => {
+    open({ view: 'todo' }, withPending([held(), { kind: 'secret', level: 'must-fix', memory: z1 }], true))
+    expect(count()).toBe('读不到')
+    expect(rowParts(railRow('app')).badge).toBe('读不到，待处理件数读不到')
+    expect(railRow('app').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('pending')
+    expect(railRow('zeta').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('secret')
+    expect(railRow('全部').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('secret')
+  })
+
+  it('窄屏：读不全时下拉下面一行写其他范围读不到，0 条也出现，点了回到「全部」', () => {
+    const { nav } = open({ view: 'todo', scope: APP }, withPending([], true))
+    const others = screen.getByRole('button', { name: /^其他范围的待处理/ })
+    expect(others).toHaveTextContent('其他范围的待处理件数读不到 ›')
+    expect(others.querySelector('.pm-marker')).toBeNull()
+    fireEvent.click(others)
+    expect(nav.get().scope).toEqual({ kind: 'all' })
+  })
+
+  it('从对话进来、读不全且一条都没读到：停在处理视图，不改去记忆查看', () => {
+    open({ view: 'todo', fromChat: true }, withPending([], true))
+    expect(tab(/^处理/)).toHaveAttribute('aria-selected', 'true')
+    expect(within(panel()).getByText('待处理记录有读不出的，件数可能不全')).toBeInTheDocument()
+  })
+
+  it('读全之后回到原样：件数写数字，没有「读不到」', () => {
+    const gateway = withPending([held()], true)
+    open({ view: 'todo' }, gateway)
+    act(() => { gateway.setView('pending', { ...pending, dot: 'amber', items: [held()], levelCounts: levelCountsOf([held()]) }) })
+    expect(count()).toBe('1')
+    expect(rowParts(railRow('app')).badge).toBe('1，1 件待处理')
+    expect(document.body).not.toHaveTextContent('读不到')
+  })
+})
+
 describe('没有会话', () => {
   it('显示空态和「开始一次对话后，这里会显示记忆和体检结果。」；没有左栏、标题行、视图切换和状态条', () => {
     renderInShell(<MemoryPage nav={createNavStore()} />, createFakeGateway({ session: { kind: 'none' }, views }))

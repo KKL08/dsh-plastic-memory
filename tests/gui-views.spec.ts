@@ -75,8 +75,8 @@ function harness() {
 const g = (partial: Partial<MemoryRecord>) => record({ lastConfirmedAt: T0, createdAt: T0, updatedAt: T0, ...partial })
 const w = (partial: Partial<MemoryRecord>) => g({ scope: 'workspace', workspacePath: WS, ...partial })
 const wsDir = () => join(root, workspaceDirName(WS))
-/** 体检挂账的四种新发现：这几条用例不造它们（它们的视图见 gui-commands-four-findings.test.ts）。 */
-const FINDING_ITEM_KINDS: readonly string[] = ['premise-changed', 'cross-duplicate', 'missed-change', 'exception']
+/** 体检挂账的四种新发现和「重要、等你定」：这几条用例不造它们（它们的视图见 gui-commands-four-findings.test.ts、gui-commands-important-pending.test.ts）。 */
+const FINDING_ITEM_KINDS: readonly string[] = ['premise-changed', 'cross-duplicate', 'missed-change', 'exception', 'important-pending']
 
 describe('待处理视图', () => {
   it('五类来源按密钥 → 读不出的文件 → 冲突 → 提升候选 → 超限排序；密钥与读不出的文件派生、不入账本', async () => {
@@ -1240,8 +1240,8 @@ describe('视图写入', () => {
     expect(await readMap()).toEqual({ '/w/old': '/w/old', '/w/new': '/w/new' })
   })
 
-  it('PA-16 视图版本为 17，健康视图不含健康页拆掉后的残留字段', async () => {
-    expect(GUI_VIEW_VERSION).toBe(17)
+  it('PA-16 视图版本为 18，健康视图不含健康页拆掉后的残留字段', async () => {
+    expect(GUI_VIEW_VERSION).toBe(18)
     const h = harness()
     await h.store.create(w({ id: 'mem_old', name: '过期', validTo: EXPIRED_AT }))
     await h.decisions.syncOverflow(WS, { mode: 'relax', tier: 1 }, T0, '超限')

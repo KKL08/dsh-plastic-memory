@@ -5,9 +5,10 @@ import type { DirectoryNote, LocatedRecord } from '../storage/table.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { hasCriticalSecret, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
-import { FINDING_TYPES, isConflictKind, kindOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
+import { FINDING_TYPES, isConflictKind, kindOf, resolveVerdictsOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
 import { candidateFingerprint, entryCopies, isBasisCurrent, overflowLevelOf, overflowScopeOf, verticalOwner } from '../governance/decisions.ts'
 import { asUndoable, isModelChange, undoStateOf } from '../governance/undo-rules.ts'
+import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
 import { runRuleScan } from '../governance/rule-scan.ts'
 import { byConfidenceThenConfirmed } from '../snapshot.ts'
 import { scoreScope, type ScopePreread } from '../governance/scope-health.ts'
@@ -20,9 +21,9 @@ import {
   ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
   type AdviceType, type AutoCheckupFrequency, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
-  type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
+  type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
 } from './contract.ts'
-import { isInScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { isInScope, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { resolveSessionReview } from '../governance/session-review.ts'
@@ -65,9 +66,14 @@ export interface ViewInput {
   generatingSuggestions?: ReadonlySet<string>
   /** 保留期（毫秒）：最近删除、模型改动的截止线和清除时刻按它算；缺省 RETENTION_MS。 */
   retentionMs?: number
+  /** 待决账本这次没读全（open、settled 只是读到的那些）：待处理视图带上 isIncomplete。缺省读全了。 */
+  isLedgerIncomplete?: boolean
 }
 
-export type GlobalViews = { pending: PendingView; health: HealthView; library: LibraryView; deleted: DeletedView }
+/**
+ * isHealthWithheld：这一轮读账本抛错，健康视图是按空账本算的（没处理的冲突会被当成已解决），不写盘，盘上留上一份。
+ */
+export type GlobalViews = { pending: PendingView; health: HealthView; library: LibraryView; deleted: DeletedView; isHealthWithheld?: true }
 
 export function buildGlobalViews(input: ViewInput): GlobalViews {
   return {
@@ -196,6 +202,10 @@ export function buildPendingView(input: ViewInput): PendingView {
         items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, memories: members as Array<MemoryCard | null>, ...promoteId })
       }
     }
+    else if (kind === 'important-pending') {
+      const item = importantPendingItem(input, e)
+      if (item !== undefined) items.push(item)
+    }
     else if (!isConflictKind(kind)) {
       // 生来就已结清的种类（直接改、移动、模型改写等）不该是未决的；认不出的种类不画成冲突
       continue
@@ -245,7 +255,7 @@ export function buildPendingView(input: ViewInput): PendingView {
     : items.some(isAwaitingDecision) ? 'amber' : 'none'
   const cards = items.flatMap((i) => {
     switch (i.kind) {
-      case 'conflict-horizontal': case 'missed-change': return [i.left, i.right]
+      case 'conflict-horizontal': case 'missed-change': case 'important-pending': return [i.left, i.right]
       case 'premise-changed': return [i.decision, i.premise]
       case 'advice': case 'cross-duplicate': case 'exception': return i.memories
       default: return 'memory' in i ? [i.memory] : []
@@ -255,6 +265,7 @@ export function buildPendingView(input: ViewInput): PendingView {
   return {
     version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)),
     dreamsDrafts: dreamsDraftCounts(input.settled),
+    ...(input.isLedgerIncomplete === true ? { isIncomplete: true as const } : {}),
   }
 }
 
@@ -283,6 +294,49 @@ function memberCopies(input: ViewInput, entry: PendingDecision): Array<{ record:
 
 function cardOfCopy(copy: ReturnType<typeof memberCopies>[number], data: ScopePreread): MemoryCard | null {
   return copy === undefined ? null : card(copy.record, data, copy.filePath)
+}
+
+/**
+ * 「重要、等你定」的卡（没有 dreamsHold 的不出）。能用的裁决以 resolveVerdictsOf 为准：成员身份定不了或有一方读不到时只留 dismiss
+ * （执行器此时也只收它），方案不是标准形状时去掉 adopt。账本能手改，文字出视图前按卡片口径遮盖；只给展示要的字段，不透传操作和依据。
+ */
+function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<PendingItem, { kind: 'important-pending' }> | undefined {
+  const hold = e.dreamsHold
+  if (hold === undefined) return undefined
+  const copies = memberCopies(input, e)
+  const [left, right] = copies.map(c => cardOfCopy(c, input.data))
+  const standard = standardDreamsProposal(e)
+  const allowed = resolveVerdictsOf(e)
+  const verdicts = copies.some(c => c === undefined) ? allowed.filter(v => v === 'dismiss')
+    : standard === undefined ? allowed.filter(v => v !== 'adopt') : allowed
+  const identity = entryCopies(e)
+  const scopes: Scope[] = []
+  for (const m of identity.kind === 'copies' ? identity.members : []) if (!scopes.some(s => sameScope(s, m.scope))) scopes.push(m.scope)
+  const p = hold.proposal
+  let proposal: DreamsProposalView | undefined
+  if (p !== undefined && standard !== undefined) {
+    const patch = standard.change === 'correct' ? standard.op.patch! : undefined
+    // 改写稿按改写建议的口径整面遮盖（跨字段拼起来的密钥也认得出），只留补丁里出现的字段
+    const draft = patch === undefined ? undefined : maskSecretSurface({ content: patch.content!, name: patch.name ?? '', summary: patch.summary ?? '', tags: [] })
+    proposal = {
+      change: standard.change, newerId: p.newer, reason: maskSecrets(p.reason),
+      excerpts: p.excerpts.map(x => ({ speaker: x.speaker, text: maskSecrets(x.text) })),
+      ...(p.olderBoundNote !== undefined ? { olderBoundNote: maskSecrets(p.olderBoundNote) } : {}),
+      ...(patch !== undefined && draft !== undefined ? {
+        draft: {
+          targetId: standard.op.memoryId, content: draft.content,
+          ...(patch.name !== undefined ? { name: draft.name } : {}),
+          ...(patch.summary !== undefined ? { summary: draft.summary } : {}),
+        },
+      } : {}),
+    }
+  }
+  return {
+    kind: 'important-pending', level: PENDING_LEVEL_OF_KIND['important-pending'], decisionId: e.id, firstSeenAt: e.firstSeenAt, summary: maskSecrets(e.summary),
+    left: left ?? null, right: right ?? null, ...unlocatedMark(copies),
+    fromKind: hold.fromKind, cause: hold.cause, verdicts: [...verdicts], scopes,
+    ...(proposal !== undefined ? { proposal } : p !== undefined ? { hasUnshownProposal: true as const } : {}),
+  }
 }
 
 /** 有一方认不出或读不到：标出来让界面提示重新体检。 */

@@ -32,7 +32,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 17
+export const GUI_VIEW_VERSION = 18
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -153,7 +153,7 @@ export type PendingLevel = (typeof PENDING_LEVELS)[number]
  * 漏记的变化（missed-change）、例外提示（exception）可以整理。
  */
 export const PENDING_ITEM_KINDS = [
-  'secret', 'unreadable-file', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
+  'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
   'missed-change', 'exception', 'advice',
 ] as const
 export type PendingItemKind = (typeof PENDING_ITEM_KINDS)[number]
@@ -162,6 +162,7 @@ export type PendingItemKind = (typeof PENDING_ITEM_KINDS)[number]
 export const PENDING_LEVEL_OF_KIND = {
   'secret': 'must-fix',
   'unreadable-file': 'must-fix',
+  'important-pending': 'must-fix',
   'conflict-horizontal': 'your-call',
   'conflict-vertical': 'your-call',
   'premise-changed': 'your-call',
@@ -188,9 +189,9 @@ export { IGNORABLE_ADVICE_TYPES, type IgnorableAdviceType } from '../contract-co
 export const MODEL_EDIT_ADVICE_TYPES = ['bloat', 'redundancy', 'unclear'] as const satisfies readonly AdviceType[]
 export type ModelEditAdviceType = (typeof MODEL_EDIT_ADVICE_TYPES)[number]
 
-/** 「等你决定」的口径（左栏圆点、设置页状态卡、健康页「待你决定」入口）：密钥与待你处理；读不出的文件、建议整理不算。 */
+/** 「等你决定」的口径（左栏圆点、设置页状态卡、健康页「待你决定」入口）：密钥、「重要、等你定」与待你处理；读不出的文件、建议整理不算。 */
 export function isAwaitingDecision(item: Pick<PendingItem, 'kind' | 'level'>): boolean {
-  return item.kind === 'secret' || item.level === 'your-call'
+  return item.kind === 'secret' || item.kind === 'important-pending' || item.level === 'your-call'
 }
 
 const levelOf = <K extends PendingItemKind>(kind: K) => z.literal(PENDING_LEVEL_OF_KIND[kind])
@@ -271,6 +272,29 @@ export type NoSuggestion = z.infer<typeof noSuggestionSchema>
 export const SOURCE_CHECKS = ['checked', 'unreadable', 'unchecked'] as const
 export type SourceCheck = (typeof SOURCE_CHECKS)[number]
 
+/**
+ * resolve 命令收的裁决值：冲突的全部取值，加体检新发现的忽略（dismiss）和「重要、等你定」的采纳记忆梦境的方案（adopt）。
+ * 每种待处理项能用哪几个由服务端按种类核对，表外的组合回 invalid-args；as-versions 要带 current。
+ */
+export const RESOLVE_VERDICTS = ['keep-left', 'keep-right', 'keep-both', 'dismiss', 'not-conflict', 'exception', 'as-versions', 'adopt'] as const
+export type ResolveVerdict = (typeof RESOLVE_VERDICTS)[number]
+
+/**
+ * 「重要、等你定」卡上展示的记忆梦境方案（只有标准形状的才给，见 governance/dreams-proposal.ts）。文字出视图前已遮盖，界面按纯文本显示。
+ * change：state-change 旧的一条并成 newerId 那条的历史版本；correct 按 draft 改写 targetId 那条。
+ * excerpts 只有说话方和文字，不带会话和事件序号；olderBoundNote 是旧的一方用出处时间当上限时的说明。
+ * draft 只含方案补丁里出现的字段（正文必有），没出现的字段不改、不显示。采纳时界面不回传任何内容，服务端按账本里的方案落盘。
+ */
+export const dreamsProposalViewSchema = z.object({
+  change: z.enum(['state-change', 'correct']),
+  newerId: z.string(),
+  reason: z.string(),
+  excerpts: z.array(z.object({ speaker: z.enum(['user', 'tool']), text: z.string() })),
+  olderBoundNote: z.string().optional(),
+  draft: z.object({ targetId: z.string(), content: z.string(), name: z.string().optional(), summary: z.string().optional() }).optional(),
+})
+export type DreamsProposalView = z.infer<typeof dreamsProposalViewSchema>
+
 /** 待处理项。冲突、体检的四种新发现、提升候选、超限来自待决账本（带 decisionId）；密钥、读不出的文件与建议整理从预读数据派生，不入账本。
  *  冲突一方定位不到时为 null（账本悬空引用，裁决会报错）。 */
 export const pendingItemSchema = z.discriminatedUnion('kind', [
@@ -350,6 +374,24 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     /** 同横向冲突。 */
     isMemberUnlocated: z.literal(true).optional(),
   }),
+  /**
+   * 「重要、等你定」：记忆梦境核实过、交给用户的一对（原是冲突或漏记的变化，fromKind），cause 是为什么没直接处理
+   * （important 改的是重要记忆，locked 任一方锁定）。left、right 按条目记下的副本认，读不到为 null（同横向冲突）。
+   * verdicts：这张卡此刻能用的裁决（服务端算好，界面只照它出按钮）：成员身份定不了或读不到时只有 dismiss，方案不标准时没有 adopt。
+   * scopes：条目归哪些范围，由账本里定得了身份的成员副本去重得到，不看 left、right 读没读到；成员身份定不了时为空，只在「全部」里。
+   * proposal 见 dreamsProposalViewSchema；hasUnshownProposal：条目带着方案但不是标准形状，卡上写明展示不了。
+   */
+  z.object({
+    kind: z.literal('important-pending'), level: levelOf('important-pending'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
+    left: memoryCardSchema.nullable(), right: memoryCardSchema.nullable(),
+    isMemberUnlocated: z.literal(true).optional(),
+    fromKind: z.enum(['conflict', 'missed-change']),
+    cause: z.enum(['important', 'locked']),
+    verdicts: z.array(z.enum(RESOLVE_VERDICTS)),
+    scopes: z.array(scopeSchema),
+    proposal: dreamsProposalViewSchema.optional(),
+    hasUnshownProposal: z.literal(true).optional(),
+  }),
   z.object({
     kind: z.literal('unreadable-file'), level: levelOf('unreadable-file'), layer: scopeSchema,
     filePath: z.string(), relativePath: z.string(),
@@ -391,6 +433,7 @@ export function pendingItemScopes(item: PendingItem): Scope[] {
     if ((item.kind === 'conflict-vertical' || item.kind === 'exception') && item.ruleOwner !== undefined) return [item.ruleOwner]
     switch (item.kind) {
       case 'unreadable-file': return [item.layer]
+      case 'important-pending': return item.scopes
       case 'overflow': return [item.workspacePath === undefined ? { kind: 'global' } : { kind: 'workspace', workspacePath: item.workspacePath }]
       case 'conflict-horizontal':
       case 'missed-change': return [item.left, item.right].map(m => m === null ? undefined : scopeOfMemory(m))
@@ -424,6 +467,11 @@ export const pendingViewSchema = z.object({
    * 可缺省：上一个发布版的进程写的视图没有，读的一方回退到运行报告里的稿数。
    */
   dreamsDrafts: z.array(z.object({ scope: scopeSchema, count: z.number().int().positive() })).optional(),
+  /**
+   * 待决账本这次没读全（有条目读不出、目录读不了、读取出错）：items 只是读到的那些，件数可能不全，界面不能当成 0 或「没有要处理的事」。
+   * 读全时没有这个键。不知道坏的是哪个范围，所以对所有范围都算。
+   */
+  isIncomplete: z.literal(true).optional(),
 })
 export type PendingView = z.infer<typeof pendingViewSchema>
 
@@ -438,12 +486,6 @@ export const CONFLICT_ACTION_VERDICTS = {
   horizontal: { keepA: 'keep-left', keepB: 'keep-right', keepBoth: 'keep-both', notConflict: 'not-conflict', exception: 'exception', asVersions: 'as-versions' },
   vertical: { keepBaseline: 'keep-right', keepMemory: 'keep-left', notConflict: 'not-conflict', exception: 'exception' },
 } as const
-/**
- * resolve 命令收的裁决值：冲突的全部取值，加体检新发现的忽略（dismiss）。每种待处理项能用哪几个由服务端按种类核对，
- * 表外的组合回 invalid-args；as-versions 要带 current。
- */
-export const RESOLVE_VERDICTS = ['keep-left', 'keep-right', 'keep-both', 'dismiss', 'not-conflict', 'exception', 'as-versions'] as const
-export type ResolveVerdict = (typeof RESOLVE_VERDICTS)[number]
 
 
 // —— 体检覆盖 ——

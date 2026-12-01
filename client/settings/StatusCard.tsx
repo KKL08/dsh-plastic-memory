@@ -12,7 +12,8 @@ import { HealthBanner } from '../ui/HealthBanner.tsx'
 import { partialOf } from '../checkup/coverage.ts'
 import type { MarkerKind } from '../ui/StatusMarker.tsx'
 
-interface Status { marker?: MarkerKind; conclusion: string; detail?: string }
+/** note：次文字下面另起一行的补充（有密钥时待决账本又没读全，写读不全那句）。 */
+interface Status { marker?: MarkerKind; conclusion: string; detail?: string; note?: string }
 
 export function summarize(
   views: { pending: PendingView; health: HealthView; library: LibraryView },
@@ -27,9 +28,13 @@ export function summarize(
   if (!governanceEnabled) return { conclusion: t('settings.governanceOff'), detail: countText }
   const detail = `${countText} · ${scannedAt === null ? t('settings.status.neverScanned') : t('settings.status.lastScan', { date: formatDay(scannedAt, now, t) })}`
   const items = views.pending.items
-  if (items.some(item => item.kind === 'secret')) return { marker: 'secret', conclusion: t('settings.status.secret'), detail }
+  if (items.some(item => item.kind === 'secret')) {
+    return { marker: 'secret', conclusion: t('settings.status.secret'), detail, ...(views.pending.isIncomplete === true ? { note: t('settings.status.incomplete') } : {}) }
+  }
   // 读不出的文件、建议整理不算「等你决定」（左栏图标也不为它们亮点），在记忆页里处理
   const decisions = items.filter(isAwaitingDecision).length
+  // 待决账本没读全：件数只是读到的，不报件数、不下「状态良好」类的结论；标记按读到的条目
+  if (views.pending.isIncomplete === true) return { ...(decisions > 0 ? { marker: 'pending' as const } : {}), conclusion: t('settings.status.incomplete'), detail }
   if (decisions > 0) return { marker: 'pending', conclusion: t('settings.status.pending', { n: formatNumber(decisions) }), detail }
   if (count === 0) return { conclusion: t('settings.status.empty') }
   if (scannedAt === null) return { conclusion: t('settings.status.unscanned'), detail }
@@ -69,7 +74,7 @@ export function StatusCard({ governanceEnabled, onOpen, now = Date.now() }: {
     <HealthBanner
       {...(status.marker !== undefined ? { marker: status.marker } : {})}
       conclusion={status.conclusion}
-      {...(status.detail !== undefined ? { detail: status.detail } : {})}
+      {...(status.detail !== undefined ? { detail: status.note === undefined ? status.detail : <>{status.detail}<br />{status.note}</> } : {})}
       actions={<button type="button" className="pm-link pm-settings-link" onClick={() => { onOpen({ view: 'todo', scope: ALL_SCOPE }) }}>{t('settings.status.open')}</button>}
     />
   )

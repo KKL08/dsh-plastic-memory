@@ -14,7 +14,7 @@
  * 带 newItem 进来时（状态条结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
-import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, scopeOfMemory, type CheckupView, type HealthView, type LibraryView, type PendingItem, type PendingLevel } from '../../src/gui/contract.ts'
+import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, scopeOfMemory, type CheckupView, type HealthView, type LibraryView, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
 import { isNewItem, markSeen, newItemIndex, readSeen, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
@@ -33,6 +33,7 @@ import {
   AdviceCard, adviceTitle, HorizontalCard, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, useCardAction, VerticalCard, type Outcome,
 } from './cards.tsx'
 import { CrossDuplicateCard, ExceptionCard, MissedChangeCard, PremiseCard } from './findings.tsx'
+import { ImportantPendingCard } from './important.tsx'
 import { RequestSlotsContext, useRequestSlots } from './proposal.tsx'
 import { BatchSuggesting, isMissingSuggestion, SuggestAll } from './suggestion.tsx'
 
@@ -48,7 +49,8 @@ function memoryIdsOf(item: PendingItem): string[] {
     case 'conflict-vertical':
     case 'promote-candidate': return item.memory === null ? [] : [item.memory.id]
     case 'advice': return item.memories.map(m => m.id)
-    case 'missed-change': return [item.left?.id, item.right?.id].filter((id): id is string => id !== undefined)
+    case 'missed-change':
+    case 'important-pending': return [item.left?.id, item.right?.id].filter((id): id is string => id !== undefined)
     case 'exception':
     case 'cross-duplicate': return item.memories.flatMap(m => (m === null ? [] : [m.id]))
     case 'premise-changed': return [item.decision?.id, item.premise?.id].filter((id): id is string => id !== undefined)
@@ -58,8 +60,9 @@ function memoryIdsOf(item: PendingItem): string[] {
 
 /**
  * 刚处理完、留在原位的结果卡。isGone：处理之后视图里已经没有这一条（视图跟上了），之后同一条目再出现就是新挂出的。
+ * viewAtUndo：撤销生效时手上的那份待处理视图（「重要、等你定」用它分辨视图里的这一条是撤销前的旧数据还是撤销后带回的）。
  */
-interface Recent { item: PendingItem; index: number; outcome: Outcome; undone: boolean; isGone?: true }
+interface Recent { item: PendingItem; index: number; outcome: Outcome; undone: boolean; isGone?: true; viewAtUndo?: PendingView }
 
 /** 没有生效的那次动作：哪一条（标题写进说明，卡片没了也认得出）、在列表里的位置、在哪一组。 */
 interface Refused { key: string; index: number; title: string; level: PendingLevel }
@@ -152,7 +155,11 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const recentKey = recent === undefined ? undefined : pendingItemKey(recent.item)
   // 按整份视图找（不按范围过滤）：换范围不算视图跟上了
   const recentInView = recentKey === undefined || pending.status !== 'ready' ? undefined : pending.data.items.find(i => pendingItemKey(i) === recentKey)
+  // 「重要、等你定」撤销后不拿缓存的旧条目恢复原卡（方案和裁决可能已经变了），等视图带回再按视图出卡。
+  // 视图刷掉过这一条之后再出现、或撤销之后换了一份视图，才算带回；撤销时手上那份没刷掉过它，是撤销前的旧数据
+  const isHeldUndo = recent !== undefined && recent.undone && recent.item.kind === 'important-pending'
   const backInView = recentInView !== undefined
+    && !(isHeldUndo && recent.isGone !== true && pending.status === 'ready' && pending.data === recent.viewAtUndo)
   // 处理之后视图里又有同一条目：视图刷掉过它，或种类变了（体检改判、旧命令迟到成功），都是新挂出的，结果卡让位给新卡。
   // 同一种类、视图还没刷掉过的是命令成功前的旧视图，照旧藏起来、留着结果卡
   const isSuperseded = recent !== undefined && !recent.undone && recentInView !== undefined && (recent.isGone === true || recentInView.kind !== recent.item.kind)
@@ -166,7 +173,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   if (pending.status !== 'ready' && recent === undefined) return <ViewMessage state={pending} idle={t('session.none.title')} className="pm-page-placeholder" />
 
   // 视图还没重写时刚处理的条目仍在里面：先藏起来，原位放结果卡
-  const items = viewItems.filter(i => recent === undefined || recent.undone || isSuperseded || pendingItemKey(i) !== recentKey)
+  const items = viewItems.filter(i => recent === undefined || (recent.undone && (!isHeldUndo || backInView)) || isSuperseded || pendingItemKey(i) !== recentKey)
   const cardRow = (item: PendingItem, index: number): Row => {
     const key = pendingItemKey(item)
     const isNewRow = isNew(item)
@@ -202,7 +209,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
     const key = pendingItemKey(item)
     if (key !== recentKey && !items.some(i => pendingItemKey(i) === key)) rows.splice(Math.min(index, rows.length), 0, cardRow(item, index))
   }
-  if (recent !== undefined && !(recent.undone && backInView) && !isSuperseded) {
+  if (recent !== undefined && !(recent.undone && backInView) && !isSuperseded && !isHeldUndo) {
     rows.splice(Math.min(recent.index, rows.length), 0, recent.undone
       // 撤销已生效、视图还没带回来：按原样显示，可以接着处理；和视图带回的那张同 key 同结构，带回时不重挂，焦点不丢
       ? cardRow(recent.item, recent.index)
@@ -218,7 +225,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
               session={session}
               now={now}
               typeLabel={typeLabel}
-              onUndone={() => { done({ ...recent, undone: true }) }}
+              onUndone={() => { done({ ...recent, undone: true, ...(pending.status === 'ready' ? { viewAtUndo: pending.data } : {}) }) }}
               onRefused={refuse(recent.item, recent.index)}
             />
           </ItemScopeNames.Provider>
@@ -226,9 +233,13 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
       })
   }
 
+  // 待决账本没读全：读到的照常列，但不下「没有要处理的事」「都处理完了」的结论，组标题写「已读到 N 件」
+  const isIncomplete = pending.status === 'ready' && pending.data.isIncomplete === true
+  // 「重要、等你定」撤销后还在等视图带回：那张卡马上会回来，不下「没有要处理的事」「都处理完了」的结论
+  const isAwaitingHeld = isHeldUndo && !backInView
   const isEmpty = rows.length === 0
   // 留下的只剩结果卡：这个范围处理完了
-  const isAllDone = !isEmpty && !rows.some(row => row.isItem)
+  const isAllDone = !isEmpty && !isIncomplete && !isAwaitingHeld && !rows.some(row => row.isItem)
   const refusedRow: Row | undefined = refused === undefined ? undefined : {
     key: `refused:${refused.key}`,
     level: refused.level,
@@ -263,12 +274,16 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
         <PremiseCard item={item} {...props} onEditDecision={(decision) => { nav.update({ view: 'library', scope: scopeOfMemory(decision), memoryId: decision.id }) }} />
       )
       case 'cross-duplicate': return <CrossDuplicateCard item={item} {...props} />
+      case 'important-pending': return <ImportantPendingCard item={item} {...props} />
     }
   }
 
   return (
     <div ref={root} className="pm-pending" tabIndex={-1}>
-      {isEmpty
+      {isIncomplete ? <p className="pm-pending-incomplete">{t('pending.incomplete')}</p> : null}
+      {isEmpty && (isIncomplete || isAwaitingHeld)
+        ? <>{refusedRow?.node}{ignoredBlock}</>
+        : isEmpty
         ? (
           <>
             {refusedRow?.node}
@@ -291,7 +306,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
               for (const row of shown) if (row.isNew === true) shownNew.current.push(row.key)
               const tail = level === 'advice' ? ignoredBlock : null
               return group.length === 0 && tail === null ? null : (
-                <PendingGroup key={level} level={level} count={group.filter(row => row.isItem).length}>
+                <PendingGroup key={level} level={level} count={group.filter(row => row.isItem).length} isIncomplete={isIncomplete}>
                   {level === 'your-call' ? <SuggestAll items={items.filter(item => isMissingSuggestion(item))} session={session} onCurrent={setBatchCurrent} /> : null}
                   {shown.map(row => (
                     <FlashRow
@@ -397,8 +412,8 @@ function knownProjects(defaultProject: string | undefined, session: BorrowedSess
   return defaultProject === undefined ? rest : [defaultProject, ...rest]
 }
 
-/** 一级一组：组标题写级别和还在等你的条数（只剩结果卡时不写 0）；「可以整理」标题后写处理它有什么用。 */
-function PendingGroup({ level, count, children }: { level: PendingLevel; count: number; children: ReactNode }) {
+/** 一级一组：组标题写级别和还在等你的条数（只剩结果卡时不写 0；账本没读全时写「已读到 N 件」）；「可以整理」标题后写处理它有什么用。 */
+function PendingGroup({ level, count, isIncomplete, children }: { level: PendingLevel; count: number; isIncomplete: boolean; children: ReactNode }) {
   const t = useT()
   const titleId = useId()
   return (
@@ -406,7 +421,9 @@ function PendingGroup({ level, count, children }: { level: PendingLevel; count: 
       <header className="pm-pending-group-head">
         <h2 id={titleId} className="pm-pending-group-title" data-level={level} tabIndex={-1}>
           {t(LEVEL_LABEL[level])}
-          {count > 0 ? <>{' '}<span className="pm-pending-group-count">{formatNumber(count)}</span></> : null}
+          {count > 0
+            ? <>{' '}<span className="pm-pending-group-count">{isIncomplete ? t('pending.group.readCount', { n: formatNumber(count) }) : formatNumber(count)}</span></>
+            : null}
         </h2>
         {level === 'advice'
           ? <p className="pm-pending-group-note"><i className="pm-sep" aria-hidden="true">·</i><span>{t('pending.level.advice.note')}</span></p>
@@ -581,4 +598,8 @@ export const pendingCss = `
   font: inherit; font-size: 13px; color: var(--pm-text-2); cursor: pointer;
 }
 .pm-pending-more:hover { color: var(--pm-text); }
+/* 「重要、等你定」方案块里的改动和原话摘录：逐条一行，按纯文本保留换行 */
+.pm-held-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+/* 待决账本没读全时顶上那一句：普通次文字 */
+.pm-pending-incomplete { margin: 0 0 16px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 `

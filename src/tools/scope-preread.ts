@@ -1,7 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { KvTable } from '../kv-table.ts'
-import { isConflictKind, kindOf, type ScanCacheEntry } from '../governance/schema.ts'
+import { isConflictKind, kindOf, type PendingDecision, type ScanCacheEntry } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { ScopePreread } from '../governance/scope-health.ts'
@@ -27,8 +27,9 @@ export async function prereadScopes(
   scopes: readonly Scope[],
   /** 当前 workspace：同 id 取舍与跨作用域定位的提示。 */
   workspacePath?: string,
-  /** 一个作用域读取抛错时记成没读全、接着读别的（体检用）；缺省照旧抛出。 */
-  opts: { isReadErrorTolerated?: boolean } = {},
+  /** 一个作用域读取抛错时记成没读全、接着读别的（体检用）；缺省照旧抛出。
+   *  openDecisions：调用方已读出的未结清账本条目，给了就不再自己读账本；缺省现读。 */
+  opts: { isReadErrorTolerated?: boolean; openDecisions?: readonly PendingDecision[] } = {},
 ): Promise<ScopePreread> {
   const read: LocatedRecord[] = []
   const quarantined = new Map<string, QuarantineEntry[]>()
@@ -64,7 +65,7 @@ export async function prereadScopes(
   const filePaths = new Map<string, string>(chosen.map(l => [l.record.id, l.filePath]))
   const cache = new Map(await deps.cache.list())
   // 评分与跨作用域聚合只认冲突（含对规则条的矛盾）；提升候选、超限提醒（GUI 条目）不进
-  const pending = (await deps.decisions.list()).filter(e => isConflictKind(kindOf(e))
+  const pending = (opts.openDecisions ?? await deps.decisions.list()).filter(e => isConflictKind(kindOf(e))
     || (kindOf(e) === 'important-pending' && e.dreamsHold?.fromKind === 'conflict'))
 
   const refs = new Set<string>()

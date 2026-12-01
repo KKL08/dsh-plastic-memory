@@ -296,12 +296,30 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
       {after}
     </section>
   )
+  // 待决账本没读全：件数不可信，底部只写这一句加去处理视图的入口，0 条和没有记忆时也给
+  const isPendingIncomplete = pending.status === 'ready' && pending.data.isIncomplete === true
+  const incompleteFooter = isPendingIncomplete
+    ? (
+      <p className="pm-side-footer">
+        {t('sidebar.footer.incomplete')}
+        <i className="pm-sep" aria-hidden="true">·</i>
+        <button
+          type="button"
+          className="pm-link"
+          onClick={() => { openPage({ view: 'todo', ...(ws === undefined ? {} : { scope: { kind: 'workspace', workspacePath: ws } }), fromChat: true }) }}
+        >
+          {t('sidebar.footer.pendingLink')}
+        </button>
+      </p>
+    )
+    : null
   if (globalCount === 0 && projectCount === 0) {
     return (
       <div className="pm-side">
         {savedRows.length > 0 ? savedSection(null) : null}
         {refused !== undefined ? refusedNote : null}
         <EmptyState variant="first" title={t('sidebar.empty.title')}>{t('sidebar.empty.body')}</EmptyState>
+        {incompleteFooter}
       </div>
     )
   }
@@ -563,7 +581,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
         )
         : null}
 
-      {scope !== undefined && (restPending > 0 || projectCount > 0)
+      {incompleteFooter ?? (scope !== undefined && (restPending > 0 || projectCount > 0)
         ? (
           <p className="pm-side-footer">
             {restPending > 0
@@ -579,7 +597,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
             </button>
           </p>
         )
-        : null}
+        : null)}
     </div>
   )
 }

@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Pairs that Brewing Dreams leaves for you now show in the Memory page. When
+  a run holds back a change because it touches an important or locked memory,
+  the to-do view lists the pair under High priority with the plan and the
+  quoted lines behind it. You can adopt the plan, which can be undone, or
+  pick a verdict yourself.
 - Brewing Dreams can review a project's recent chats. With session review
   turned on for a project (off by default), a run saves what you stated in
   chat as memories that cite those messages, adds the chat as a source to
@@ -654,6 +659,9 @@ All notable changes to this project are documented here. The format follows
   the model. The first checkup after upgrading re-checks every batch.
 
 ### Fixed
+- Pending counts no longer read as zero when some pending records cannot be
+  read. The To do tab, the scope list, the status bar, the settings status
+  card and the sidebar say the count may be incomplete.
 - Instruction-file conflicts are cleared by the next checkup once the rule is
   removed, the file is gone, the edited memory was checked against the rule
   again without the conflict being reported, or the project no longer exists.

@@ -25,6 +25,7 @@ import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { hasCriticalSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
 import { versionPlan } from '../governance/changeset-plans.ts'
+import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
 import { applyChangeset } from './changeset.ts'
 
 export interface ConfirmToolDeps {
@@ -504,6 +505,8 @@ async function adoptDreams(
   deps: ConfirmToolDeps,
   now: number,
 ): Promise<ConfirmResult> {
+  // 账本能手改：只按标准形状的方案落盘，其余按依据失效退回，记忆和账本都不动
+  if (standardDreamsProposal(entry) === undefined) return { kind: 'error', code: 'stale', message: '梦境方案的依据已失效，保留条目，请重新体检。' }
   const proposal = entry.dreamsHold!.proposal!
   const copies = new Map(proposal.ops.flatMap(op => [op, ...op.basis, ...(op.into === undefined ? [] : [op.into])])
     .map(ref => [copyKey(ref), ref]))
