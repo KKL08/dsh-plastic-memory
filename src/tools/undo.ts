@@ -2,11 +2,13 @@ import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import { conclusionOfGroup } from '../governance/dreams-merge.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
+import type { ReadInstructions } from '../governance/instructions.ts'
+import type { RuleEditWriteFailure } from '../contract-codes.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { editFingerprint, isConflicting, type SnapshotStore } from '../governance/snapshots.ts'
 import { retentionDays } from '../retention.ts'
 import { asUndoable, expectedFingerprints, isStillOwnWrite, undoRuleOf, undoStateOf, undoStateOfAll, type TargetCopies, type UndoableEntry, type UndoRule } from '../governance/undo-rules.ts'
-import { snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnapshot, type SnapshotRecord } from '../governance/schema.ts'
+import { snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnapshot, type PendingDecision, type SnapshotRecord } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { sameScope, scopeAt, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
@@ -29,6 +31,8 @@ export interface UndoDeps {
   now?: () => number
   /** 撤销记忆梦境的合并组时记下撤销过的结论，梦境以后不再提；缺省不记（没接记忆梦境）。 */
   dreams?: Pick<DreamsStore, 'noteUndoneMerges'>
+  /** 现读指令文件清单（不带缓存）：撤销改指令文件里的一句时找回那一行。缺省时这种条目按不存在处理（没接指令文件）。 */
+  instructions?: ReadInstructions
   log?: MemoryLogger
 }
 
@@ -36,7 +40,7 @@ export interface UndoDeps {
  * stale：之后又被改过（六种撤销共用），什么都没动，或停在第三方的版本。busy：记忆梦境的批次里要一并撤的索引操作还没记完账，
  * 什么都没动，稍后再撤。真失败（读写出错）直接抛出，由调用方回 failed。
  */
-export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale' | 'target-taken' | 'busy'
+export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale' | 'target-taken' | 'busy' | 'lock-unavailable' | 'write-failed'
 /**
  * 内部子码，只给测试和日志用，不进界面契约。no-entry：条目不在、未结清或已换了裁决；undone：已撤销过；
  * resettled：条目撤销后又重新结清过，已不是调用方看到的那次（改前快照对不上）；expired：改前快照已过保留窗口；
@@ -51,11 +55,13 @@ export type UndoReason = 'no-entry' | 'undone' | 'resettled' | 'expired' | 'chan
  */
 export interface UndoBlock { op: string; memoryId: string; reason: 'changed' | 'expired' | 'kept-third-party' }
 
-export type UndoError = { kind: 'error'; code: UndoErrorCode; reason?: UndoReason; rejected?: CrossWorkspaceRejection[]; undoBlock?: UndoBlock; message: string }
+export type UndoError = { kind: 'error'; code: UndoErrorCode; reason?: UndoReason; rejected?: CrossWorkspaceRejection[]; undoBlock?: UndoBlock; writeFailure?: RuleEditWriteFailure; message: string }
 /** skipped：整理索引的撤销里，之后又被改过、没撤的操作数；它们的回执留在条目上。 */
 /** droppedLinks：撤销换作用域时，放回原作用域后仍越界、去掉的关联和前提（撤销提升、撤销移到项目时才有，没去掉的不列）。 */
 /** alsoUndone：记忆梦境单撤一条索引回执时，排在它后面、一并撤掉的索引回执数。 */
 export type UndoResult = { kind: 'undone'; decisionId: string; restored: string[]; snapshotId?: string; skipped?: number; alsoUndone?: number; droppedLinks?: Array<{ id: string } & DroppedLinks> } | UndoError
+/** executeUndo 的结果：另有 reverted-unrecorded，改指令文件里的一句已换回原来的整行，但条目没能回到未决（fileName 是那份文件）。 */
+export type UndoOutcome = UndoResult | { kind: 'reverted-unrecorded'; decisionId: string; fileName: string }
 
 /** 最近删除的普通恢复（没有裁决条目覆盖）多一种 failed：快照后被修改过而跳过。 */
 export type RestoreDeletedResult =
@@ -76,15 +82,34 @@ const GLOBAL: Scope = { kind: 'global' }
  * 机制三种：按改前快照恢复（直接改与合并、整理所选的应用、模型改写与替代、删一方的裁决、提升为全局）、搬回（移到项目）、放回标记（留在本项目）。
  * 之后被改过的一律回 stale；同一条同时只撤一次，撞上另一次操作回 claimed。
  */
-export function executeUndo(args: UndoArgs, context: GovernanceContext, deps: UndoDeps): Promise<UndoResult> {
+export async function executeUndo(args: UndoArgs, context: GovernanceContext, deps: UndoDeps): Promise<UndoOutcome> {
+  // 改指令文件里的一句：先这一对、再条目的认领由它自己的编排做，不进下面的条目认领
+  const entry = (await deps.decisions.listSettled()).find(d => d.id === args.decisionId)
+  if (entry?.settled?.verdict === 'rule-edited') return await undoRuleEdit(entry, args, deps)
   return claimAndUndo(args, context, deps)
+}
+
+async function undoRuleEdit(entry: PendingDecision, args: UndoArgs, deps: UndoDeps): Promise<UndoOutcome> {
+  const id = entry.id
+  if (deps.instructions === undefined) return notFound(id, 'no-entry')
+  const log = (message: string) => deps.log?.warn(message)
+  const r = await deps.decisions.undoRuleEdit(id, args.operationId, { instructions: deps.instructions, log })
+  switch (r.kind) {
+    case 'undone': return { kind: 'undone', decisionId: id, restored: [] }
+    case 'reverted-unrecorded': return { kind: 'reverted-unrecorded', decisionId: id, fileName: entry.settled!.ruleEdit!.file }
+    case 'not-found': return notFound(id, 'no-entry')
+    case 'claimed': return error('claimed', `待决项 ${id} 正在被另一次操作处理，未做任何改动`)
+    case 'lock-unavailable': return error('lock-unavailable', '写锁此刻不可用，没有修改指令文件')
+    case 'write-failed': return { ...error('write-failed', '那一行没能换回去，文件保持原样'), writeFailure: r.reason }
+    case 'stale': return error('stale', '这一句之后又改过，撤销不了。没有修改', 'changed')
+  }
 }
 
 /**
  * snapshotId：调用方看到的那次结清的改前快照，给了就在认领后核对，对不上（期间撤销后又重新裁决过）回 stale、什么都不动。
  * op：只撤条目里的这一条回执（回执上的 op，记忆梦境的批次条目才有）；属于一组的连同同组的一起撤。撤过之后整批只撤剩下的。
  */
-type UndoArgs = { decisionId: string; snapshotId?: string; allowCrossWorkspace?: boolean; op?: string }
+type UndoArgs = { decisionId: string; snapshotId?: string; allowCrossWorkspace?: boolean; op?: string; operationId?: string | undefined }
 
 /** isExpected：认领后重读的条目还得是调用方看到的那条（最近删除的恢复：期间被撤销或重新裁决过的不再按旧裁决动手）。 */
 async function claimAndUndo(
@@ -93,6 +118,8 @@ async function claimAndUndo(
   // 两个标签页或两个宿主进程同时撤同一条，或撤销撞上裁决、体检：只让一条执行，另一条什么都不动
   const claimed = await deps.decisions.withClaim(args.decisionId, async () => {
     const found = (await deps.decisions.listSettled()).find(d => d.id === args.decisionId)
+    // 分流之后才被结清成改了指令文件那一句：这里的机制换不回文件，不动它
+    if (found?.settled?.verdict === 'rule-edited') return error('stale', `待决项 ${found.id} 刚被处理过，未做任何改动`, 'changed')
     const entry = found === undefined ? undefined : asUndoable(found)
     if (entry === undefined || isExpected?.(entry) === false) return notFound(args.decisionId, 'no-entry')
     if (entry.settled.isUndone === true) return notFound(`${entry.id}（已撤销）`, 'undone')

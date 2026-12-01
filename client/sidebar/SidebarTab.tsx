@@ -387,6 +387,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
   const toPage = () => { openPage({ view: 'todo', ...(scope === undefined ? {} : { scope }), fromChat: true, level: 'your-call' }) }
   /**
    * 冲突卡下面的整块（横向、基线冲突同一套）：建议结论一行；能采纳的（保留一方、删除这条、都保留）给「采纳建议」和一句采纳后的去向，
+   * 改指令文件里一句的建议不在这里采纳（要先看前后两行再确认），只给去记忆页的链接；
    * 后面跟「在记忆页处理 ›」。suggestion 是此刻卡上能用的那份（失效、记忆找不到、基线冲突不在它的项目里时为 undefined）。
    */
   const conflictFooter = (item: Conflict | VerticalConflict, suggestion: Suggestion | undefined, isStale: boolean) => {
@@ -469,6 +470,8 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
             now={now}
             typeLabel={label}
             hideScope={item.memory?.scope !== 'global'}
+            // 建议改的是指令文件里的一句：标题下那一句如实写，采纳去记忆页（这里只给链接）
+            baselineNote={suggestion?.action === 'edit-rule' && suggestion.ruleEdit !== undefined ? t('pending.ruleEdit.cardNote', { file: suggestion.ruleEdit.fileName }) : undefined}
             footer={conflictFooter(item, suggestion, isStale)}
           />
           {failed(item.decisionId)}

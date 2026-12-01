@@ -44,6 +44,8 @@ function actionOf(command: MemoryCommand): Summary {
     case 'apply-proposal': return { key: command.proposal !== undefined ? 'chat.command.applyRequestedProposal' : 'chat.command.applyProposal' }
     case 'resolve': return { key: RESOLVE_SUMMARY[command.verdict] }
     case 'undo': return { key: 'chat.command.undo' }
+    case 'prepare-rule-edit': return { key: 'chat.command.prepareRuleEdit' }
+    case 'apply-rule-edit': return { key: 'chat.command.applyRuleEdit' }
     case 'promote':
     case 'promote-memory': return { key: command.target === 'agents-md' ? 'chat.command.promote.agentsMd' : 'chat.command.promote.global' }
     case 'keep-local':

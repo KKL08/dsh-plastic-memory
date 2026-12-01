@@ -127,14 +127,33 @@ export const CHECKUP_CAUSE_KINDS = ['no-default-model', 'model-error', 'unparsea
 /**
  * 处理方案的结论（待决账本的处理建议 governance/schema.ts 与 GUI 视图 gui/contract.ts 同用，存盘、上 wire）。
  * 横向冲突：merge 融合成一条（保留方按合并规则选，另一条删除）、keep-a / keep-b 只留一条、keep-both 都保留（不算冲突）。
- * 垂直冲突（记忆和 AGENTS.md / CLAUDE.md）：rewrite 改写这条记忆、delete 以文件为准删除这条、keep-both 都保留。指令文件插件不改。
+ * 垂直冲突（记忆和 AGENTS.md / CLAUDE.md）：rewrite 改写这条记忆、delete 以文件为准删除这条、keep-both 都保留、edit-rule 改指令文件里的那一句（记忆保留）。
+ * 指令文件只在 edit-rule 时、用户在卡上确认后改那一句，其余结论都不碰它。
  */
-export const PROPOSAL_ACTIONS = ['merge', 'keep-a', 'keep-b', 'keep-both', 'rewrite', 'delete'] as const
+export const PROPOSAL_ACTIONS = ['merge', 'keep-a', 'keep-b', 'keep-both', 'rewrite', 'delete', 'edit-rule'] as const
 export type ProposalAction = (typeof PROPOSAL_ACTIONS)[number]
 /** 横向冲突能用的结论（生成器按它解析模型输出）。 */
 export const HORIZONTAL_PROPOSAL_ACTIONS = ['merge', 'keep-a', 'keep-b', 'keep-both'] as const satisfies readonly ProposalAction[]
-/** 垂直冲突能用的结论。 */
+/** 垂直冲突能用的结论（指令文件里那一句不能改时）。 */
 export const VERTICAL_PROPOSAL_ACTIONS = ['rewrite', 'delete', 'keep-both'] as const satisfies readonly ProposalAction[]
+/** 垂直冲突在指令文件里那一句能改时能用的结论。 */
+const RULE_EDITABLE_ACTIONS = [...VERTICAL_PROPOSAL_ACTIONS, 'edit-rule'] as const satisfies readonly ProposalAction[]
+
+/**
+ * 指令文件里那一句不能改的原因（governance/rule-edit.ts 的定位和改后核对，确认命令的失败上 wire）：
+ * source-unavailable 来源不在现读的清单里、发现路径和条目记下的不符、没读全或是被去重的那份；layer-incomplete 同一层有别的来源读不出；
+ * file-unsupported 真实路径不是只有一个硬链接、属主是当前用户且可写的普通文件，超过上限，或不是合法 UTF-8；
+ * rule-not-unique 文件里没有这条规则，或归一后相同的不止一处；structure-unsupported 不是只占一行的普通段落或列表项，或落在认不准结构的位置；
+ * text-unsupported 这一行的文字不能原样交给模型；line-changed 这一行和生成建议时的整行或所在小节不一致；replacement-invalid 改后的一句不合格。
+ */
+export const RULE_EDIT_BLOCK_REASONS = [
+  'source-unavailable', 'layer-incomplete', 'file-unsupported', 'rule-not-unique', 'structure-unsupported', 'text-unsupported', 'line-changed', 'replacement-invalid',
+] as const
+export type RuleEditBlockReason = (typeof RULE_EDIT_BLOCK_REASONS)[number]
+
+/** 替换指令文件那一行没写成的原因：changed 写前重读发现文件变了，group 临时文件的组改不成原文件的，io 读写出错。都没写。 */
+export const RULE_EDIT_WRITE_FAILURES = ['changed', 'group', 'io'] as const
+export type RuleEditWriteFailure = (typeof RULE_EDIT_WRITE_FAILURES)[number]
 
 /**
  * 采纳处理建议时结论对应的裁决：只留一条记现有的删一方裁决（keep-a = 留 memoryIds[0]；垂直 delete 是基线胜、记忆删除，同 keep-right），
@@ -146,12 +165,13 @@ export function verdictOfAction(action: ProposalAction): 'keep-left' | 'keep-rig
 
 /**
  * 冲突类卡片（横向冲突、「重要、等你定」、垂直冲突）能交给模型的结论：横向冲突和原是冲突的「重要、等你定」是横向四种；
- * 原是漏记的变化的只有融合（两条可能是同一件事的新旧状态，保留一方、都保留不是这种发现的裁决）；垂直冲突是垂直三种。
+ * 原是漏记的变化的只有融合（两条可能是同一件事的新旧状态，保留一方、都保留不是这种发现的裁决）；垂直冲突是垂直三种，
+ * 指令文件里那一句能改（isRuleEditable，按 governance/rule-edit.ts 的定位判）时多一个 edit-rule。
  * fromKind 是「重要、等你定」原来那种发现（账本 dreamsHold.fromKind），普通冲突不给；不认识的来源返回空集合。
- * 按要求生成的提示词和输出、apply-proposal 的结论核对、界面的「两者融合」都按它。
+ * 提示词、输出的结论集合、apply-proposal 的结论核对、界面的「两者融合」都按它。
  */
-export function conflictModelActions(shape: 'horizontal' | 'vertical', fromKind?: string): readonly ProposalAction[] {
-  if (shape === 'vertical') return VERTICAL_PROPOSAL_ACTIONS
+export function conflictModelActions(shape: 'horizontal' | 'vertical', fromKind?: string, isRuleEditable = false): readonly ProposalAction[] {
+  if (shape === 'vertical') return isRuleEditable ? RULE_EDITABLE_ACTIONS : VERTICAL_PROPOSAL_ACTIONS
   if (fromKind === undefined || fromKind === 'conflict') return HORIZONTAL_PROPOSAL_ACTIONS
   return fromKind === 'missed-change' ? ['merge'] : []
 }

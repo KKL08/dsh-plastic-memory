@@ -5,6 +5,7 @@ import type { DirectoryNote, LocatedRecord } from '../storage/table.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { hasCriticalSecret, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
+import { isPlainLine } from '../governance/rule-edit.ts'
 import { FINDING_TYPES, isConflictKind, kindOf, resolveVerdictsOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
 import { candidateFingerprint, entryCopies, isBasisCurrent, overflowLevelOf, overflowScopeOf, verticalOwner } from '../governance/decisions.ts'
 import { asUndoable, isModelChange, undoStateOf } from '../governance/undo-rules.ts'
@@ -381,7 +382,10 @@ function suggestionState(e: PendingDecision, records: ReadonlyArray<MemoryRecord
   if (suggestion !== undefined && isBasisCurrent(e, suggestion.basis, records)) {
     const ops = suggestion.ops.map(op => (op.kind === 'edit' ? { ...op, ...maskSecretSurface(op) } : op))
     const baseline = suggestion.basis.baseline !== undefined ? { baselineWorkspace: suggestion.basis.baseline.workspace } : {}
-    return { suggestion: { id: suggestion.id, action: suggestion.action, reason: suggestion.reason, ops, isSourced: suggestion.isSourced, ...baseline } }
+    const ruleEdit = suggestion.action === 'edit-rule' ? ruleEditShown(e, suggestion.ruleEdit) : undefined
+    // 改那一句的展示字段不合格（手改过、含密钥）：卡上按没有建议显示，不给采纳
+    if (suggestion.action === 'edit-rule' && ruleEdit === undefined) return {}
+    return { suggestion: { id: suggestion.id, action: suggestion.action, reason: suggestion.reason, ops, isSourced: suggestion.isSourced, ...baseline, ...(ruleEdit !== undefined ? { ruleEdit } : {}) } }
   }
   if (records.some(r => hasCriticalSecret(r!))) return { noSuggestion: { code: 'has-secret' } }
   if (suggestionFailure !== undefined && isBasisCurrent(e, suggestionFailure.basis, records)) {
@@ -391,6 +395,21 @@ function suggestionState(e: PendingDecision, records: ReadonlyArray<MemoryRecord
     return { noSuggestion: { code: 'failed', cause: { kind, ...(hostCode !== undefined ? { hostCode } : {}), ...(message !== undefined ? { message } : {}) } } }
   }
   return { noSuggestion: { code: 'not-generated' } }
+}
+
+/** 视图里改那一句的整行和正文最长多少字节（只做纯数据校验，不读指令文件）。 */
+const RULE_EDIT_VIEW_MAX_BYTES = 8000
+
+/**
+ * 垂直卡上改那一句的展示字段：文件名（条目目标的显示路径最后一段）、生成时的整行、改后正文、改后整行。每个都得是单行、没有控制字符、不超过上限，
+ * 且按卡片口径遮盖密钥后不变；有一项不满足给 undefined。
+ */
+function ruleEditShown(e: PendingDecision, ruleEdit: NonNullable<PendingDecision['suggestion']>['ruleEdit']): { fileName: string; beforeLine: string; replacement: string; afterLine: string } | undefined {
+  const file = e.baselineTarget?.file
+  if (ruleEdit === undefined || file === undefined) return undefined
+  const shown = { fileName: file.split(/[\\/]/).pop() ?? file, beforeLine: ruleEdit.beforeLine, replacement: ruleEdit.replacement, afterLine: ruleEdit.afterLine }
+  const isShowable = (text: string) => text !== '' && isPlainLine(text) && Buffer.byteLength(text) <= RULE_EDIT_VIEW_MAX_BYTES && maskSecrets(text) === text
+  return Object.values(shown).every(isShowable) ? shown : undefined
 }
 
 /** 语义体检来的建议类型：内容重复整组一项，放错层、表述不清每条记忆一项。 */

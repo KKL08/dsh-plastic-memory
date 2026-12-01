@@ -186,7 +186,7 @@ type ConfirmError<C extends string> = { kind: 'error'; code?: C; rejected?: Cros
 /**
  * memory_confirm：refresh 刷新新鲜度；resolve 裁决待决冲突；accept-subagent 把子 agent 存的待确认记录接受为本项目主档。
  * verdict 约定：横向冲突 left=memoryIds[0]、right=memoryIds[1]；
- * 垂直冲突（有 baselineRef）left=记忆、right=基线（基线不可删，keep-right 意为记忆过时删除）。
+ * 垂直冲突（有 baselineRef）left=记忆、right=基线（裁决不删基线、不改指令文件，keep-right 意为记忆过时删除；改指令文件里的一句只走卡上的确认）。
  */
 export async function executeConfirm(
   rawArgs: Exclude<ConfirmArgs, { action: 'accept-subagent' }>, context: GovernanceContext, deps: ConfirmToolDeps, options?: ConfirmOptions,
@@ -626,6 +626,10 @@ async function resolveEntry(
   const plan = adopt === undefined ? undefined : 'request' in adopt
     ? { source: 'request' as const, ...adopt.request }
     : entry.suggestion?.id === adopt.suggestionId ? { source: 'suggestion' as const, action: entry.suggestion.action, basis: entry.suggestion.basis } : undefined
+  // 改指令文件里的一句只走卡上的确认（界面命令 prepare-rule-edit、apply-rule-edit），这里不执行
+  if (plan?.action === 'edit-rule') {
+    return { kind: 'error', code: 'invalid-args', message: `待决项 ${entry.id} 的方案是改指令文件里的一句，要在卡上确认后才改，这里未做任何改动。` }
+  }
   if (adopt !== undefined) {
     const live = entry.memoryIds.map(id => (members.get(id)?.status === 'active' ? members.get(id) : undefined))
     // 垂直冲突：采纳时按这条记忆此刻对应的指令文件重算，取不到或指令文件改过都对不上

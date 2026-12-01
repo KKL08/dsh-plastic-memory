@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import {
   CONFLICT_ACTION_VERDICTS, CONFLICT_DIRECT_VERDICTS, conflictDirectVerdicts, conflictModelActions, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
   type AdviceType, type IgnorableAdviceType, type MemoryCard as MemoryCardData, type MemoryCommand, type ModelEditAdviceType, type PendingItem, type ProposalOp, type ProposalSource,
-  type ResolveVerdict, type Scope, type SourceCheck,
+  type RequestedProposal, type ResolveVerdict, type Scope, type SourceCheck,
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { belongsTo } from '../session-pick.ts'
@@ -21,7 +21,7 @@ import { DismissButton } from '../ui/DismissButton.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
 import { CommandFeedback, DeleteWithConfirm, SecretDeleteConfirm, SoftDeleteConfirm } from '../command/confirm.tsx'
-import type { EditCommand } from '../command/protocol.ts'
+import type { EditCommand, Failure } from '../command/protocol.ts'
 import { useCommandRunner, type RunHandlers } from '../command/useCommandRunner.ts'
 import { EditPanel, type EditDraft } from './edit.tsx'
 import { EditModes } from './edit-modes.tsx'
@@ -33,6 +33,7 @@ import { MovePanel } from './move.tsx'
 import { candidatesOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, VERTICAL_CANDIDATES, type DirectVerdict } from './proposal.tsx'
 import { ChoicePanel } from './choice.tsx'
 import { BatchSuggesting, SuggestionBlock } from './suggestion.tsx'
+import { CopyButton, RuleEditConfirm, type RuleEditPrepared } from './rule-edit.tsx'
 
 type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
 
@@ -54,6 +55,8 @@ export type Outcome =
    * isPartial：没有做完（改写没退干净）；decisionId 是仍可撤销的那一笔（有才能撤）。
    */
   | { kind: 'plan-rewritten'; source: ProposalSource; memory: MemoryCardData; isPartial?: true; decisionId?: string }
+  /** 改了指令文件里的一句（垂直冲突，source 同上）：记忆不动；operationId 交给撤销。 */
+  | { kind: 'rule-edited'; source: ProposalSource; fileName: string; operationId: string }
   /** decisionId：撤销用的账本条目（按记忆 id 提升时由命令结果带回；提升候选用条目自己的）。memoryId：跨项目重复里提升的是哪一条。 */
   | { kind: 'promoted'; target: 'global' | 'agents-md'; decisionId?: string; memoryId?: string }
   /** 全局记忆移到了 workspacePath 那个项目；decisionId 是撤销用的账本条目，filePath 是移过去之后的文件。 */
@@ -624,6 +627,8 @@ function HorizontalActions({ item, session, onDone, onRefused }: Pick<CardProps<
 
 export function VerticalCard({ item, session, now, typeLabel, onDone, onRefused }: CardProps<'conflict-vertical'>) {
   const t = useT()
+  /** 此刻要应用的那一份（建议或刚生成的方案）改的是哪个指令文件里的一句；不是这种处理时为 undefined。 */
+  const [ruleEditFile, setRuleEditFile] = useState<string | undefined>(undefined)
   return (
     <div className="pm-pending-item">
       <VerticalConflictRuling
@@ -636,7 +641,8 @@ export function VerticalCard({ item, session, now, typeLabel, onDone, onRefused 
         typeLabel={typeLabel}
         projectName={projectNameOf(session)}
         headExtra={<ScopeChips />}
-        footer={<VerticalActions item={item} session={session} onDone={onDone} onRefused={onRefused} />}
+        baselineNote={ruleEditFile === undefined ? undefined : t('pending.ruleEdit.cardNote', { file: ruleEditFile })}
+        footer={<VerticalActions item={item} session={session} onDone={onDone} onRefused={onRefused} onRuleEditFile={setRuleEditFile} />}
       />
     </div>
   )
@@ -653,13 +659,20 @@ function rewrittenOf(ops: readonly ProposalOp[], memory: MemoryCardData | null):
 /**
  * 垂直冲突卡（记忆页）记忆下面的整块，结构同横向（HorizontalActions）：建议块、说明行、按钮行（spec 故事 5a、32–33）。
  * - 建议三种：改写这条记忆（带改写稿，采纳走 apply-proposal、记 plan-applied、可撤销）、以文件为准删除这条（记现有裁决 keep-right）、
- *   都保留（记 keep-both）。采纳只带条目 id 和建议 id；删除时这条含高危密钥会彻底删除，先原位确认。指令文件插件不改。
+ *   都保留（记 keep-both）。采纳只带条目 id 和建议 id；删除时这条含高危密钥会彻底删除，先原位确认。
+ *   这三种都不改指令文件；第四种「改指令文件里的这一句」（edit-rule）先发 prepare-rule-edit，原位确认块确认后才发 apply-rule-edit 改那一行。
  * - 直接处理「以文件为准，删除这条」「都保留，不算冲突」不过模型：原位确认后走裁决命令 resolve（keep-right / keep-left）。
  * - 「补充要求」同横向，常用处理多一个「改写这条记忆」（填要求）。
  * - 「给出建议」、采纳、补充要求在哪个会话里都能做：服务端按这条记忆对应的指令文件核对。
  *   采纳时服务端回 stale（建议换了一份、记忆或指令文件改过）同横向：卡上这份建议当作失效。
+ * - 改指令文件里的一句：准备通过后按钮行（方案则是输入区）原位换成确认块，开着和命令在途时这张卡不发别的命令。
+ *   准备或应用回内容、来源或依据失效（stale、不能改、写前发现文件变了）后，这一份不再给「采纳」「应用」，留着复制和补充要求；
+ *   凭据失效、拿不到写锁、读写出错可以再点。没记上的两种结果原位写一句，不换结果卡。
  */
-function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'conflict-vertical'>, 'item' | 'session' | 'onDone' | 'onRefused'>) {
+function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile }: Pick<CardProps<'conflict-vertical'>, 'item' | 'session' | 'onDone' | 'onRefused'> & {
+  /** 此刻要应用的那一份改的是哪个指令文件里的一句（标题下那一句跟着它）。 */
+  onRuleEditFile: (fileName: string | undefined) => void
+}) {
   const t = useT()
   const gateway = useGateway()
   const { vertical } = CONFLICT_ACTION_VERDICTS
@@ -688,8 +701,66 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
   }, [isGenerating])
   const adopted = suggestion === undefined ? undefined : verdictOfAction(suggestion.action)
   const rewriting = suggestion?.action === 'rewrite' ? rewrittenOf(suggestion.ops, memory) : undefined
+  /** 输入区里手上的方案。 */
+  const [proposal, setProposal] = useState<RequestedProposal | undefined>(undefined)
+  /** 正在确认的那一次准备：服务端核对过的内容和凭据。 */
+  const [confirming, setConfirming] = useState<RuleEditPrepared | undefined>(undefined)
+  /** 改那一句失败、不再给采纳的建议 id 和不再给应用的方案。 */
+  const [blockedSuggestionId, setBlockedSuggestionId] = useState<string | undefined>(undefined)
+  const [blockedProposal, setBlockedProposal] = useState<RequestedProposal | undefined>(undefined)
+  /** 没记上的两种结果写在卡上的那一句（copy 是原来那一句，带复制）。 */
+  const [ruleNotice, setRuleNotice] = useState<{ text: string; copy?: string } | undefined>(undefined)
+  /** 发出准备的那一份：失败时按它决定不再给哪一份。 */
+  const ruleSource = useRef<RuleSource | undefined>(undefined)
+  const ruleEdit = suggestion?.action === 'edit-rule' && suggestion.id !== blockedSuggestionId ? suggestion.ruleEdit : undefined
+  const ruleEditFile = proposal !== undefined
+    ? (proposal.action === 'edit-rule' ? proposal.ruleEdit?.fileName : undefined)
+    : suggestion?.action === 'edit-rule' ? suggestion.ruleEdit?.fileName : undefined
+  useEffect(() => { onRuleEditFile(ruleEditFile) }, [ruleEditFile])
+  const blockRuleSource = () => {
+    const source = ruleSource.current
+    if (source?.kind === 'suggestion') setBlockedSuggestionId(source.id)
+    if (source?.kind === 'request') setBlockedProposal(source.proposal)
+  }
+  /** 改那一句的失败写成这张卡上的一句；不是这两条命令或照协议显示时为 undefined。 */
+  const ruleFailureOf = (failure: Failure, command: MemoryCommand): Failure | undefined => {
+    if (command.cmd !== 'prepare-rule-edit' && command.cmd !== 'apply-rule-edit') return undefined
+    const file = ruleSourceFile(ruleSource.current) ?? ''
+    const text = (key: LocaleKey, params: Record<string, string> = {}): Failure => ({ kind: 'failed', detail: t(key, { file, ...params }), isLocalized: false })
+    if (failure.isCredentialLost === true) return text('pending.ruleEdit.fail.credential')
+    switch (failure.code) {
+      case 'stale': blockRuleSource(); return text('pending.ruleEdit.fail.stale')
+      case 'not-editable':
+        blockRuleSource()
+        return text('pending.ruleEdit.fail.notEditable', { reason: t(`pending.ruleEdit.block.${failure.notEditable ?? 'source-unavailable'}`) })
+      // 改后的这一句不合要求（服务端回参数不合格）
+      case 'invalid-args':
+        blockRuleSource()
+        return text('pending.ruleEdit.fail.notEditable', { reason: t('pending.ruleEdit.block.replacement-invalid') })
+      case 'write-failed':
+        if (failure.writeFailure === 'changed') blockRuleSource()
+        return text('pending.ruleEdit.fail.write', { reason: t(`pending.ruleEdit.write.${failure.writeFailure ?? 'io'}`) })
+      case 'lock-unavailable': return text('pending.ruleEdit.fail.lock')
+      case 'claimed': return text('pending.ruleEdit.fail.claimed')
+      case 'failed': return command.cmd === 'apply-rule-edit' ? text('pending.ruleEdit.fail.noResult') : undefined
+      default: return undefined
+    }
+  }
+  const sentCommand = useRef<MemoryCommand | undefined>(undefined)
   const action = useCardAction(session, {
     onOk: (result, command) => {
+      if (command.cmd === 'prepare-rule-edit') { setConfirming(result.ruleEditPrepared); return }
+      if (command.cmd === 'apply-rule-edit') {
+        setConfirming(undefined)
+        const done = result.ruleEdit
+        if (done?.outcome === 'applied') { onDone({ kind: 'rule-edited', source: done.source, fileName: done.fileName, operationId: done.operationId }); return }
+        if (done?.outcome === 'rolled-back') setRuleNotice({ text: t('pending.ruleEdit.rolledBack') })
+        if (done?.outcome === 'written-unrecorded') {
+          blockRuleSource()
+          setRuleNotice({ text: t('pending.ruleEdit.writtenUnrecorded', { file: done.fileName, line: done.beforeLine }), copy: done.beforeLine })
+        }
+        return
+      }
       const proposal = command.cmd === 'apply-proposal' ? command.proposal : undefined
       const rewritten = proposal === undefined ? (command.cmd === 'apply-proposal' ? rewriting : undefined)
         : proposal.action === 'rewrite' ? rewrittenOf(proposal.ops, memory) : undefined
@@ -701,8 +772,12 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
     },
     // 同横向：条目已在别处处理，手上的方案一并丢掉
     onHandledElsewhere: () => { slot.close(); onRefused() },
-    // 同横向：采纳建议、按要求应用回 stale 是建议或方案作废，直接处理的照常写原因
+    // 同横向：采纳建议、按要求应用回 stale 是建议或方案作废，直接处理的照常写原因；改那一句的失败另写
     onFailed: (failure) => {
+      const command = sentCommand.current
+      if (command?.cmd === 'apply-rule-edit') setConfirming(undefined)
+      const ruleFailure = command === undefined ? undefined : ruleFailureOf(failure, command)
+      if (ruleFailure !== undefined) return ruleFailure
       if (failure.code !== 'stale' || sent.current === 'other') return false
       if (sent.current === 'request') { setVoided(n => n + 1); return true }
       if (suggestion === undefined) return false
@@ -712,9 +787,18 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
   }, isGenerating)
   const run = (command: MemoryCommand) => {
     sent.current = sentKindOf(command)
+    sentCommand.current = command
+    setRuleNotice(undefined)
     action.run(command)
   }
-  const reason = action.unavailable ?? (memory === null ? missingHintOf(item, t) : undefined)
+  const prepareRuleEdit = (source: RuleSource) => {
+    ruleSource.current = source
+    run(source.kind === 'suggestion'
+      ? { cmd: 'prepare-rule-edit', decisionId: item.decisionId, suggestionId: source.id }
+      : { cmd: 'prepare-rule-edit', decisionId: item.decisionId, proposal: source.proposal })
+  }
+  // 确认块开着时这张卡不发别的命令
+  const reason = action.unavailable ?? (confirming !== undefined ? t('pending.awaitingConfirm') : undefined) ?? (memory === null ? missingHintOf(item, t) : undefined)
   const isRequesting = canRequest && slot.isOpen
   const blocked = canRequest ? undefined : blockedReasonOf([memory], isModelUnavailable, t, isNoBaseline ? t('pending.suggestion.noBaseline') : undefined)
   const noSuggestion = item.noSuggestion ?? (isStale ? { code: 'not-generated' as const } : undefined)
@@ -722,7 +806,9 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
   const giveUp = () => { setModelGoneIn(session.kind === 'ready' ? session.sessionId : undefined); slot.close() }
   const isPurge = (verdict: ResolveVerdict) => verdict === vertical.keepBaseline && memory?.hasSecret === true
   const adopt = () => {
-    if (suggestion !== undefined) run({ cmd: 'apply-proposal', decisionId: item.decisionId, suggestionId: suggestion.id })
+    if (suggestion === undefined) return
+    if (suggestion.action === 'edit-rule') prepareRuleEdit({ kind: 'suggestion', id: suggestion.id, fileName: suggestion.ruleEdit?.fileName })
+    else run({ cmd: 'apply-proposal', decisionId: item.decisionId, suggestionId: suggestion.id })
   }
   const send = (ask: Asking) => {
     setAsking(undefined)
@@ -732,6 +818,7 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
   }
 
   const adoptNote = rewriting !== undefined ? t('pending.vertical.adoptNoteRewrite')
+    : ruleEdit !== undefined ? t('pending.ruleEdit.adoptNote', { file: ruleEdit.fileName })
     : adopted === undefined ? undefined
     : adopted === vertical.keepBaseline ? t(isPurge(adopted) ? 'pending.vertical.adoptNotePurge' : 'pending.vertical.adoptNoteDelete')
       : t('pending.vertical.adoptNoteKeepBoth')
@@ -743,10 +830,19 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
     [vertical.notConflict, t('pending.conflict.notConflict')],
     [vertical.exception, t('pending.conflict.exception')],
   ] as const
-  const hasAdopt = adopted !== undefined || rewriting !== undefined
+  const hasAdopt = adopted !== undefined || rewriting !== undefined || ruleEdit !== undefined
 
   let row: ReactNode = null
-  if (asking !== undefined && isPurge(asking.verdict)) {
+  if (confirming !== undefined) {
+    row = (
+      <RuleEditConfirm
+        prepared={confirming}
+        unavailable={action.unavailable}
+        onCancel={() => { setConfirming(undefined) }}
+        onConfirm={() => { run({ cmd: 'apply-rule-edit', credentialId: confirming.credentialId }) }}
+      />
+    )
+  } else if (asking !== undefined && isPurge(asking.verdict)) {
     row = (
       <SecretDeleteConfirm
         showTitle={false}
@@ -798,27 +894,40 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
             notice={isStale && (item.noSuggestion === undefined || item.noSuggestion.code === 'not-generated') ? t(canRequest ? 'pending.suggestion.staleVerticalRequest' : 'pending.suggestion.staleVertical') : undefined}
             session={session} onRefused={onRefused}
             canGenerate={canRequest} isModelGone={isModelGone} onUnavailable={giveUp} onBusyChange={setSuggesting}
-            blocked={blocked} onRequest={slot.open} isRequesting={isRequesting || asking !== undefined} requestUnavailable={reason}
+            blocked={blocked} onRequest={slot.open} isRequesting={isRequesting || asking !== undefined || confirming !== undefined} requestUnavailable={reason}
           />
         )
         : null}
       {note !== undefined ? <AdviceNote label="note">{note}</AdviceNote> : null}
+      {ruleNotice !== undefined
+        ? (
+          <p className="pm-rule-edit-notice" role="status">
+            <span>{ruleNotice.text}</span>
+            {ruleNotice.copy !== undefined ? <CopyButton text={ruleNotice.copy} label={t('pending.ruleEdit.copyBefore')} /> : null}
+          </p>
+        )
+        : null}
       {/* 有建议而不能交给模型时另起一行写原因（同「重要、等你定」卡）；没有建议时原因在建议块的说明行里 */}
       {suggestion !== undefined && blocked !== undefined ? <AdviceNote label="note">{blocked}</AdviceNote> : null}
       {isRequesting
         ? (
           <ProposalRequest
             decisionId={item.decisionId} left={memory} session={session} candidates={VERTICAL_CANDIDATES}
-            unavailable={action.unavailable} isHidden={asking !== undefined || isGenerating} voided={voided}
+            unavailable={action.unavailable} isHidden={asking !== undefined || isGenerating || confirming !== undefined} voided={voided}
             discardAsk={slot.isAskingDiscard
               ? <SoftDeleteConfirm question={t('library.edit.discard')} confirmLabel={t('library.edit.discardConfirm')} onCancel={slot.keep} onConfirm={slot.discard} />
               : undefined}
             onClose={slot.close}
             onPick={(verdict) => { setAsking({ kind: 'rule', verdict }) }}
-            onApply={(proposal) => { run({ cmd: 'apply-proposal', decisionId: item.decisionId, proposal }) }}
+            onApply={(applied) => {
+              if (applied.action === 'edit-rule') prepareRuleEdit({ kind: 'request', proposal: applied })
+              else run({ cmd: 'apply-proposal', decisionId: item.decisionId, proposal: applied })
+            }}
             onRefused={onRefused}
             onDirtyChange={slot.report}
             onUnavailable={giveUp}
+            onProposalChange={setProposal}
+            applyBlocked={blockedProposal}
           />
         )
         : null}
@@ -827,6 +936,10 @@ function VerticalActions({ item, session, onDone, onRefused }: Pick<CardProps<'c
     </>
   )
 }
+
+/** 改那一句准备时发出的那一份：建议（带当时的文件名）或方案。 */
+type RuleSource = { kind: 'suggestion'; id: string; fileName: string | undefined } | { kind: 'request'; proposal: RequestedProposal }
+const ruleSourceFile = (source: RuleSource | undefined) => (source?.kind === 'request' ? source.proposal.ruleEdit?.fileName : source?.fileName)
 
 // —— 提升候选 ——
 
@@ -1424,6 +1537,11 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCo
         memory: outcome.memory, chip: t('pending.result.rewritten'), undoable: true,
         body: t('conflict.twoSentences', { first: t(byKeyOf(outcome.source)), second: t('pending.result.rewrittenBody') }),
       }
+    case 'rule-edited':
+      return {
+        memory, chip: t('pending.result.ruleEdited', { file: outcome.fileName }), undoable: true,
+        body: t('conflict.twoSentences', { first: t(byKeyOf(outcome.source)), second: t('pending.result.ruleEditedBody', { file: outcome.fileName }) }),
+      }
     case 'resolved': throw new Error(`resolved outcome on ${item.kind}`)
     case 'edited': case 'merged': throw new Error(`${outcome.kind} outcome renders as EditedRow`)
   }
@@ -1505,9 +1623,18 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
   onRefused: () => void
 }) {
   const t = useT()
-  const action = useCardAction(session, { onOk: () => { onUndone() }, onHandledElsewhere: onRefused })
+  /** 撤销改那一句时那一句已改回、条目没能回到未决：卡上写明，不再给撤销。 */
+  const [isRevertedUnrecorded, setRevertedUnrecorded] = useState(false)
+  const action = useCardAction(session, {
+    onOk: (result) => {
+      if (result.ruleEdit?.outcome === 'reverted-unrecorded') { setRevertedUnrecorded(true); return }
+      onUndone()
+    },
+    onHandledElsewhere: onRefused,
+  })
   if (outcome.kind === 'edited' || outcome.kind === 'merged') return <EditedRow item={item} outcome={outcome} action={action} />
-  const copy = resultCopy(item, outcome, t)
+  const resolved = resultCopy(item, outcome, t)
+  const copy = isRevertedUnrecorded ? { ...resolved, body: t('pending.ruleEdit.revertedUnrecorded'), undoable: false } : resolved
   // 融合只完成一部分时可撤的是另记的那一笔，不是冲突条目；跨项目重复按记忆提升时撤的是提升那一笔
   const undoId = outcome.kind === 'plan-merged' || outcome.kind === 'plan-rewritten' ? outcome.decisionId
     : outcome.kind === 'promoted' && outcome.decisionId !== undefined ? outcome.decisionId
@@ -1516,6 +1643,7 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
   const undo: MemoryCommand | undefined = !copy.undoable ? undefined
     : outcome.kind === 'ignored' ? { cmd: 'unignore-advice', type: outcome.type, memoryIds: outcome.memoryIds }
     : outcome.kind === 'deleted' ? { cmd: 'restore', memoryId: outcome.memoryId, layer: outcome.scope }
+    : outcome.kind === 'rule-edited' && undoId !== undefined ? { cmd: 'undo', decisionId: undoId, operationId: outcome.operationId }
     : undoId !== undefined ? { cmd: 'undo', decisionId: undoId } : undefined
   return (
     <Card marker={item.level === 'advice' ? undefined : <StatusMarker kind="done" />} title={titleOf(item, t, session)} focusable isResult>

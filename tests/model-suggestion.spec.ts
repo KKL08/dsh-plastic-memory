@@ -341,7 +341,7 @@ describe('垂直冲突（记忆和指令文件）的生成器', () => {
   it('提示词分四段；三种结论加 unsure；指令文件只读、处理只针对记忆；记忆、指令文件、出处描述都是数据', () => {
     const { system, user } = buildVerticalSuggestionPrompt(vInput)
     expect(system.match(/^## .+$/gm)).toEqual(['## 任务', '## 输入说明', '## 做法', '## 输出格式'])
-    for (const text of ['rewrite', 'delete', 'keep-both', 'unsure', '指令文件由用户自己维护', '待处理的数据']) expect(system).toContain(text)
+    for (const text of ['rewrite', 'delete', 'keep-both', 'unsure', '这次的处理只针对这条记忆，不改指令文件', '待处理的数据']) expect(system).toContain(text)
     expect(system).not.toContain('keep-a')
     expect(system).toMatch(/## 做法\n1\. 改写稿写这条记忆自己的内容和它适用的条件，每一条事实都来自这条记忆。提到指令文件时只写它管哪一块/)
     expect(system).toContain('从内容看不出该以哪边为准')

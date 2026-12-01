@@ -11,6 +11,7 @@ import { genId, isConflictKind, kindOf, type PendingDecision, type SuggestionBas
 import { SCOPE_KEYS, checkupKey, type GlobalViewName } from './contract.ts'
 import type { CheckupRunOutcome } from './checkup-run.ts'
 import { generateSuggestion, generateVerticalSuggestion } from './model-suggestion.ts'
+import { editableRuleLine } from '../governance/rule-edit.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { checkupDuty, readCheckupDuties, pairOwner } from '../governance/dreams-gate.ts'
@@ -179,8 +180,10 @@ export class CheckupSuggestions {
           // 宿主的读事件请求不受取消信号管：取消时不等它，免得卸载被一次迟迟不回的读取拖住
           const sources = await untilAborted(readSuggestionSources({ workspaces: entry.workspaces, records: need.records }, deps.getReadEvent?.() ?? null), signal)
           if (sources === undefined) break
+          // 那一句能不能改按现读的指令文件判（不用这一段的缓存）；能改时建议里可以有改它的结论，这里只生成、不应用
+          const ruleLine = need.shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
           const generated = need.shape === 'vertical'
-            ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: need.records[0], baseline: need.baseline!, isRuleText: entry.baselineTarget !== undefined, source: sources[0] }, llm)
+            ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: need.records[0], baseline: need.baseline!, isRuleText: entry.baselineTarget !== undefined, source: sources[0], ...(ruleLine !== undefined ? { ruleLine } : {}) }, llm)
             : await generateSuggestion({ summary: entry.summary, records: need.records, sources: [sources[0], sources[1]] }, llm)
           if (isAborted()) break
           if (!generated.ok && generated.cause.kind === 'model-error' && isModelUnavailableCode(generated.cause.hostCode)) {
@@ -189,7 +192,7 @@ export class CheckupSuggestions {
           }
           const now = deps.now()
           const result = generated.ok
-            ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now } }
+            ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now, ...(generated.ruleEdit !== undefined ? { ruleEdit: generated.ruleEdit } : {}) } }
             : { failure: { basis, cause: generated.cause, at: now } }
           await write(entry, result, true)
         }

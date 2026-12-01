@@ -18,11 +18,13 @@ import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
 import type { Intent } from '../library/intents.ts'
 import type { LocaleKey } from '../locales.ts'
+import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { keepFocusInPlace, useReturnFocus } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { baseOf, draftOf } from './card-edit.ts'
 import { DraftCompare, ModelBusy, modelFailureOf, RequestBox, requestFootOf } from './model-edit.tsx'
+import { RuleEditPlan } from './rule-edit.tsx'
 import { ACTION_LABEL, PlanDetail, PlanSection } from './suggestion.tsx'
 
 type DraftCommand = Extract<MemoryCommand, { cmd: 'draft-proposal' }>
@@ -74,7 +76,7 @@ type Phase =
   | { kind: 'result'; proposal: RequestedProposal }
   | { kind: 'infeasible'; reason: string }
 
-export function ProposalRequest({ decisionId, left, right, candidates, session, unavailable, isHidden, voided, discardAsk, onClose, onPick, onApply, onRefused, onDirtyChange, onUnavailable }: {
+export function ProposalRequest({ decisionId, left, right, candidates, session, unavailable, isHidden, voided, discardAsk, onClose, onPick, onApply, onRefused, onDirtyChange, onUnavailable, onProposalChange, applyBlocked }: {
   decisionId: string
   /** 垂直冲突只有这一条（right 缺省）。 */
   left: MemoryCard
@@ -97,6 +99,10 @@ export function ProposalRequest({ decisionId, left, right, candidates, session, 
   onDirtyChange: (isDirty: boolean) => void
   /** 生成回 llm-unavailable：卡片按拿不到模型处理。不给时在输入区写错误。 */
   onUnavailable?: () => void
+  /** 手上的方案换了（生成出来、作废、改要求）：垂直卡按它决定标题下那一句。 */
+  onProposalChange?: (proposal: RequestedProposal | undefined) => void
+  /** 卡片判定不能再应用的那一份方案（改指令文件那一句的应用失败过）：这份不给「应用」，换了新方案再判断。 */
+  applyBlocked?: RequestedProposal | undefined
 }) {
   const t = useT()
   const id = useId()
@@ -116,6 +122,12 @@ export function ProposalRequest({ decisionId, left, right, candidates, session, 
   useEffect(() => () => { seq.current += 1 }, [])
   const root = useRef<HTMLDivElement>(null)
   useReturnFocus(root)
+
+  const current = phase.kind === 'result' ? phase.proposal : undefined
+  const proposalChange = useRef(onProposalChange)
+  proposalChange.current = onProposalChange
+  useEffect(() => { proposalChange.current?.(current) }, [current])
+  useEffect(() => () => { proposalChange.current?.(undefined) }, [])
 
   const isDirty = request.trim() !== '' || phase.kind !== 'ask' || previous !== undefined || priorRequests.length > 0
   const dirtyChange = useRef(onDirtyChange)
@@ -181,8 +193,8 @@ export function ProposalRequest({ decisionId, left, right, candidates, session, 
     const text = request.trim()
     if (text !== '') setPriorRequests(prior => [...prior, text])
     if (phase.kind === 'result') {
-      const { action, reason, ops } = phase.proposal
-      setPrevious({ action, reason, ops })
+      const { action, reason, ops, ruleEdit } = phase.proposal
+      setPrevious({ action, reason, ops, ...(ruleEdit !== undefined ? { ruleEdit } : {}) })
     }
     setRequest('')
     setPhase({ kind: 'ask' })
@@ -234,7 +246,7 @@ export function ProposalRequest({ decisionId, left, right, candidates, session, 
           <span className="pm-edit-hint" />
           <Button variant="ghost" unavailable={unavailable} onClick={onClose}>{t('pending.cancel')}</Button>
           <Button unavailable={unavailable} onClick={again}>{t('pending.proposal.again')}</Button>
-          {phase.kind === 'result'
+          {phase.kind === 'result' && phase.proposal !== applyBlocked
             ? <Button variant="primary" unavailable={unavailable} onClick={() => { onApply(phase.proposal) }}>{t('pending.model.apply')}</Button>
             : null}
         </div>
@@ -256,10 +268,18 @@ export function ProposalRequest({ decisionId, left, right, candidates, session, 
 /**
  * 一份方案：「建议：」加粗的结论，下面一句去向；「理由：」模型的说明；之后是对照或正文框（占整块宽度）。
  * 融合写清写进哪条、和原文对照，留一条写另一条的去向、留下那条的正文，都保留一句话。
- * 垂直冲突：改写写明写回这条、和原文对照，删除、都保留各一句话。
+ * 垂直冲突：改写写明写回这条、和原文对照，删除、都保留各一句话；改指令文件里的一句同建议块（rule-edit.tsx），下面一句应用后的去向。
  */
 function ProposalView({ proposal, left, right }: { proposal: RequestedProposal; left: MemoryCard; right: MemoryCard | undefined }) {
   const t = useT()
+  if (proposal.action === 'edit-rule' && proposal.ruleEdit !== undefined) {
+    return (
+      <>
+        <RuleEditPlan ruleEdit={proposal.ruleEdit} reason={proposal.reason} />
+        <AdviceNote label="note">{t('pending.ruleEdit.applyNote', { file: proposal.ruleEdit.fileName })}</AdviceNote>
+      </>
+    )
+  }
   const edit = proposal.ops.find(op => op.kind === 'edit')
   const kept = proposal.action === 'keep-a' ? left : proposal.action === 'keep-b' ? right : undefined
   const draftOfEdit = edit?.kind === 'edit' ? { content: edit.content, name: edit.name, summary: edit.summary, tags: edit.tags } : undefined

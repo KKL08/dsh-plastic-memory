@@ -3,11 +3,14 @@ import { isDeepStrictEqual } from 'node:util'
 import type { CasKvTable, CheckedListKvTable, ClaimKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import type { OverflowLevel } from '../contract-codes.ts'
+import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
 import {
   PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
   type Finding, type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
+  type RuleEditReceipt, pendingDecisionSchema,
 } from './schema.ts'
+import { composeRuleEdit, locateRuleLine, locateUndoLine, replaceRuleLine, type RuleEdit } from './rule-edit.ts'
+import type { ReadInstructions } from './instructions.ts'
 import { isUndoExpired } from './undo-rules.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { copyKey, type ChangeReceipt } from './changeset.ts'
@@ -1405,4 +1408,178 @@ export class PendingDecisionsStore {
     for (const [key] of hit) await this.table.delete(key)
     return hit.filter(([, e]) => !e.settled).length
   }
+
+  /**
+   * 改指令文件里的那一句（结论 edit-rule，确认之后）：先认领这一对、再认领条目（同体检清账），进写锁后先查跨进程互斥有效，
+   * 再在锁内按 verifyRuleEdit 复核，并核对修订号、真实路径、行位置、标题路径、改后一行都和凭据记下的一样；都对上才写文件。
+   * 写完结清为 rule-edited 并记回执；结清没写上就把那一行换回原样（同撤销的找回规则），换不回如实报。
+   * 结果确定之后，清扫、释放认领、视图重写出错都不改变它（只记日志）。
+   */
+  async applyRuleEdit(grant: RuleEditGrant, io: RuleEditIo): Promise<RuleEditApplied> {
+    const seen = await this.table.get(grant.decisionId)
+    if (seen === undefined || seen.settled !== undefined) return { kind: 'stale' }
+    return this.withRuleEditClaims(seen, io, () => this.applyRuleEditLocked(grant, io))
+  }
+
+  /**
+   * 撤销一次改那一句（结清方式 rule-edited）：认领和互斥同应用。operationId 要等于回执的；撤销资格按 locateUndoLine 现读判，
+   * 不满足回 stale、文件不动。换回整行后用一次写入让条目回到未决，同时去掉结清信息（含回执）和旧建议；这次写入失败时文件已换回，
+   * 回 reverted-unrecorded，不再动文件。
+   */
+  async undoRuleEdit(id: string, operationId: string | undefined, io: Pick<RuleEditIo, 'instructions' | 'log'>): Promise<RuleEditUndone> {
+    const seen = await this.table.get(id)
+    if (seen?.settled?.verdict !== 'rule-edited') return { kind: 'not-found' }
+    return this.withRuleEditClaims(seen, io, () => this.undoRuleEditLocked(id, operationId, io))
+  }
+
+  /** 先这一对、再条目的认领段；结果在释放之前存下，释放出错时照样返回它。 */
+  private async withRuleEditClaims<R extends { kind: string }>(entry: PendingDecision, io: Pick<RuleEditIo, 'log'>, fn: () => Promise<R | { kind: 'lock-unavailable' }>): Promise<R | { kind: 'claimed' } | { kind: 'lock-unavailable' }> {
+    let decided: R | { kind: 'lock-unavailable' } | undefined
+    try {
+      const claimed = await this.withPairClaim(entry, () => this.withClaim(entry.id, async () => {
+        // 互斥只在进入持锁回调之后才算数：还没拿过锁时查到的「有效」不可靠
+        decided = this.lock.isExclusive?.() === true ? await fn() : { kind: 'lock-unavailable' }
+        return decided
+      }))
+      return claimed.isClaimed && claimed.value.isClaimed ? claimed.value.value : { kind: 'claimed' }
+    } catch (err) {
+      if (decided === undefined) throw err
+      io.log(`改指令文件那一句之后收尾出错（结果已定，不受影响）：${err instanceof Error ? err.message : String(err)}`)
+      return decided
+    }
+  }
+
+  private async applyRuleEditLocked(grant: RuleEditGrant, io: RuleEditIo): Promise<RuleEditApplied> {
+    const entry = await this.table.get(grant.decisionId)
+    if (entry === undefined || await this.revision(grant.decisionId) !== grant.revision) return { kind: 'stale' }
+    const checked = await verifyRuleEdit(entry, grant.source, { beforeLine: grant.edit.beforeLine, headings: grant.edit.headings, replacement: grant.replacement }, io)
+    if (checked.kind === 'invalid-args') return checked
+    if (checked.kind !== 'ok') return { kind: 'stale' }
+    const { edit } = checked
+    const { source } = grant
+    if (source.kind === 'request' && proposalDigest({ action: 'edit-rule', reason: source.reason, ruleEdit: { beforeLine: grant.edit.beforeLine, replacement: grant.replacement, headings: grant.edit.headings } }) !== source.digest) {
+      return { kind: 'stale' }
+    }
+    const isSame = edit.realPath === grant.edit.realPath && edit.lineIndex === grant.edit.lineIndex && edit.afterLine === grant.edit.afterLine
+      && edit.headings.length === grant.edit.headings.length && edit.headings.every((h, i) => h === grant.edit.headings[i])
+    if (!isSame) return { kind: 'stale' }
+    const written = await replaceRuleLine(edit.read, edit.lines, edit.hasBom, edit.lineIndex, edit.afterLine)
+    if (!written.ok) return { kind: 'write-failed', reason: written.reason }
+    const receipt: RuleEditReceipt = {
+      operationId: io.newId(), layer: edit.layer, file: edit.file, discoveredPath: edit.discoveredPath, realPath: edit.realPath, beforeLine: edit.beforeLine, afterLine: edit.afterLine, headings: [...edit.headings],
+    }
+    let isRecorded: boolean
+    try {
+      isRecorded = await this.settleRuleEdit(entry, receipt, grant.source.kind, io.now)
+    } catch (err) {
+      io.log(`改指令文件那一句之后结清没写上：${err instanceof Error ? err.message : String(err)}`)
+      isRecorded = false
+    }
+    if (!isRecorded) {
+      const line = await locateUndoLine(io.instructions, receipt, entry.baselineTarget!)
+      const reverted = 'ok' in line ? undefined : await replaceRuleLine(line.read, line.lines, line.hasBom, line.lineIndex, receipt.beforeLine)
+      return reverted?.ok === true ? { kind: 'rolled-back' } : { kind: 'written-unrecorded', beforeLine: receipt.beforeLine }
+    }
+    try {
+      await this.sweep(io.now)
+    } catch (err) {
+      io.log(`改指令文件那一句之后清扫账本出错：${err instanceof Error ? err.message : String(err)}`)
+    }
+    return { kind: 'applied', operationId: receipt.operationId }
+  }
+
+  /** 结清为 rule-edited：锁内构造整条、按本版 schema 校验过才写一次；校验不过返回 false（没写）。清扫不在这里。 */
+  private async settleRuleEdit(entry: PendingDecision, receipt: RuleEditReceipt, source: SettledProposal['source'], now: number): Promise<boolean> {
+    const next = { ...entry, settled: { verdict: 'rule-edited' as const, at: now, proposal: { source, action: 'edit-rule' as const }, ruleEdit: receipt } }
+    if (!pendingDecisionSchema.safeParse(next).success) return false
+    await this.table.put(entry.id, next)
+    return true
+  }
+
+  private async undoRuleEditLocked(id: string, operationId: string | undefined, io: Pick<RuleEditIo, 'instructions' | 'log'>): Promise<RuleEditUndone> {
+    const entry = await this.table.get(id)
+    const receipt = entry?.settled?.verdict === 'rule-edited' ? entry.settled.ruleEdit : undefined
+    if (entry === undefined || receipt === undefined || entry.baselineTarget === undefined) return { kind: 'not-found' }
+    if (receipt.operationId !== operationId) return { kind: 'stale' }
+    const line = await locateUndoLine(io.instructions, receipt, entry.baselineTarget)
+    if ('ok' in line) return { kind: 'stale' }
+    const written = await replaceRuleLine(line.read, line.lines, line.hasBom, line.lineIndex, receipt.beforeLine)
+    if (!written.ok) return written.reason === 'changed' ? { kind: 'stale' } : { kind: 'write-failed', reason: written.reason }
+    const { settled: _settled, suggestion: _suggestion, ...open } = entry
+    try {
+      await this.table.put(id, open)
+    } catch (err) {
+      io.log(`那一句已换回，条目没能回到未决：${err instanceof Error ? err.message : String(err)}`)
+      return { kind: 'reverted-unrecorded' }
+    }
+    return { kind: 'undone' }
+  }
+}
+
+/** 改那一句要用的外部能力：现读指令文件清单（不带缓存）、按条目记下的副本读成员（按 memoryIds 顺序，读不到的为 undefined）、新的改动 id、此刻、日志。 */
+export interface RuleEditIo {
+  instructions: ReadInstructions
+  readMembers(entry: PendingDecision): Promise<Array<MemoryRecord | undefined>>
+  newId(): string
+  now: number
+  log(message: string): void
+}
+
+/**
+ * 改法的来源：按建议（建议 id），或按要求生成的方案（它的依据版本，只核对记忆那一半；方案的说明和准备时算出的方案摘要，
+ * 应用时锁内按 proposalDigest 重算核对，保证写下的就是确认时那份方案）。
+ */
+export type RuleEditSource = { kind: 'suggestion'; suggestionId: string } | { kind: 'request'; basis: SuggestionBasis; reason: string; digest: string }
+
+/** 按要求生成的改那一句的方案的摘要：结论、说明、改前整行、改后正文、标题路径按固定顺序序列化后取 SHA-256。 */
+export function proposalDigest(proposal: { action: 'edit-rule'; reason: string; ruleEdit: { beforeLine: string; replacement: string; headings: readonly string[] } }): string {
+  const { action, reason, ruleEdit } = proposal
+  return createHash('sha256').update(JSON.stringify([action, reason, ruleEdit.beforeLine, ruleEdit.replacement, ruleEdit.headings])).digest('hex')
+}
+
+/** 确认凭据记下的：条目 id 和修订号、改法的来源、改后正文、确认时的编辑证据。 */
+export interface RuleEditGrant {
+  decisionId: string
+  revision: string | undefined
+  source: RuleEditSource
+  replacement: string
+  edit: RuleEdit
+}
+
+/** 应用的结果：已改（带这次改动的 id）、这次没写文件的几种、改了又换回、改了没记下（带原来那一句）。 */
+export type RuleEditApplied =
+  | { kind: 'applied'; operationId: string }
+  | { kind: 'claimed' } | { kind: 'lock-unavailable' } | { kind: 'stale' } | { kind: 'invalid-args' }
+  | { kind: 'write-failed'; reason: RuleEditWriteFailure }
+  | { kind: 'rolled-back' }
+  | { kind: 'written-unrecorded'; beforeLine: string }
+
+/** 撤销的结果：已换回且条目回到未决、没找到、之后又改过（文件不动）、认领不到、互斥无效、写不进、已换回但条目没更新。 */
+export type RuleEditUndone =
+  | { kind: 'undone' } | { kind: 'not-found' } | { kind: 'stale' } | { kind: 'claimed' } | { kind: 'lock-unavailable' }
+  | { kind: 'write-failed'; reason: RuleEditWriteFailure }
+  | { kind: 'reverted-unrecorded' }
+
+/** verifyRuleEdit 的结果：通过时带编辑证据；条目、建议或依据不对；那一句不能改（带原因）；改后的一句不合格。 */
+export type RuleEditCheck = { kind: 'ok'; edit: RuleEdit } | { kind: 'stale' } | { kind: 'not-editable'; reason: RuleEditBlockReason } | { kind: 'invalid-args' }
+
+/**
+ * 确认和应用共用的核对清单：条目是未决的 rule-conflict（带规则目标）；按建议时条目上的建议仍是那一份、结论是 edit-rule；
+ * 依据的记忆那一半仍是此刻的（按条目记下的副本读）；现读定位那一句（期望整行、期望标题路径逐字核对），改后的一句合格。
+ */
+export async function verifyRuleEdit(
+  entry: PendingDecision, source: RuleEditSource, expected: { beforeLine: string; headings: readonly string[]; replacement: string }, io: Pick<RuleEditIo, 'instructions' | 'readMembers'>,
+): Promise<RuleEditCheck> {
+  const target = entry.baselineTarget
+  if (entry.settled !== undefined || entry.kind !== 'rule-conflict' || target === undefined) return { kind: 'stale' }
+  const suggestion = entry.suggestion
+  const basis = source.kind === 'request' ? source.basis
+    : suggestion?.id === source.suggestionId && suggestion.action === 'edit-rule' ? suggestion.basis : undefined
+  if (basis === undefined) return { kind: 'stale' }
+  const records = await io.readMembers(entry)
+  if (!isBasisCurrent(entry, basis, records.map(r => (r?.status === 'active' ? r : undefined)))) return { kind: 'stale' }
+  const line = await locateRuleLine(io.instructions, target, { line: expected.beforeLine, headings: expected.headings })
+  if ('ok' in line) return { kind: 'not-editable', reason: line.reason }
+  const edit = composeRuleEdit(line, expected.replacement)
+  return 'ok' in edit ? { kind: 'invalid-args' } : { kind: 'ok', edit }
 }

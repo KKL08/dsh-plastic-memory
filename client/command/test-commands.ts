@@ -9,6 +9,8 @@ export const SAMPLE_COMMANDS: { [K in MemoryCommand['cmd']]: Extract<MemoryComma
   'resolve': { cmd: 'resolve', decisionId: 'd1', verdict: 'keep-left' },
   'apply-proposal': { cmd: 'apply-proposal', decisionId: 'd1', suggestionId: 'sg1' },
   'undo': { cmd: 'undo', decisionId: 'd1' },
+  'prepare-rule-edit': { cmd: 'prepare-rule-edit', decisionId: 'd1', suggestionId: 'sg1' },
+  'apply-rule-edit': { cmd: 'apply-rule-edit', credentialId: 'c1' },
   'promote': { cmd: 'promote', decisionId: 'd1', target: 'global' },
   'keep-local': { cmd: 'keep-local', decisionId: 'd1' },
   'promote-memory': { cmd: 'promote-memory', memoryId: 'm1', layer: ws },

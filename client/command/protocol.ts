@@ -4,13 +4,13 @@
  * - forget 的目标含密钥（has-secret，什么都没动）：确认后改发 hard-delete，沿用这条命令指明的那一份；
  * - 直接改、直接合并、整理所选、按要求应用的新内容像密钥（secret-suspected，什么都没动）：确认不是密钥后带 allowSecret 重发；
  * - 条目正被别处认领（claimed），或待决项已不在（契约 OPEN_ITEM_COMMANDS 的 not-found）：别处已处理；
- * - 服务端原话只有中文的几种（stale、not-found、secret-critical、target-taken、缺基线、拿不到模型、模型输出不合格式）换本地文案，其余显示原话；
+ * - 服务端原话只有中文的几种（stale、not-found、secret-critical、target-taken、缺基线、拿不到模型、模型输出不合格式、改指令文件那一句的几种）换本地文案，其余显示原话；
  *   stale、not-found 分单条、整理所选两种口径，失败结果里的 memoryIds、undoBlock 照传；
  * - 什么都没执行的几种（会话在别的窗口打开着、会话正忙、通道探活没走完，见网关的 notRun）换本地文案，不显示错误码和原话。
  * 确认类 Outcome 自带要重发的命令，面板不碰命令形状。
  */
 import {
-  CROSS_WORKSPACE_COMMANDS, detectSecrets, OPEN_ITEM_COMMANDS,
+  CROSS_WORKSPACE_COMMANDS, detectSecrets, OPEN_ITEM_COMMANDS, RULE_EDIT_COMMANDS,
   type CrossWorkspaceCommand, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult,
 } from '../../src/gui/contract.ts'
 import type { ExecutionResult, NotRunReason } from '../gateway.ts'
@@ -28,8 +28,11 @@ type AllowSecretCommand = EditCommand | Extract<MemoryCommand, { cmd: 'apply-edi
  * undoBlock：整批撤销被挡住时卡在哪一项。
  */
 export type Failure =
-  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; memoryIds?: string[]; undoBlock?: UndoBlock }
-  | { kind: 'failed'; code?: GuiErrorCode; detail: string; isLocalized: false; memoryIds?: string[]; undoBlock?: UndoBlock }
+  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; memoryIds?: string[]; undoBlock?: UndoBlock } & RuleEditFailure
+  | { kind: 'failed'; code?: GuiErrorCode; detail: string; isLocalized: false; memoryIds?: string[]; undoBlock?: UndoBlock } & RuleEditFailure
+
+/** 改指令文件里一句的失败结果照传的几项：凭据失效、不能改的原因、没写成的原因。 */
+type RuleEditFailure = Pick<Extract<MemoryCommandResult, { ok: false }>, 'isCredentialLost' | 'notEditable' | 'writeFailure'>
 
 /** 整批撤销被挡住时卡在哪一项（失败结果里照传）。 */
 export type UndoBlock = NonNullable<Extract<MemoryCommandResult, { ok: false }>['undoBlock']>
@@ -66,7 +69,9 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | und
   if ((code === 'stale' || code === 'not-found') && isTidyCommand(command)) return 'library.batch.stale'
   switch (code) {
     case 'stale':
-      return command.cmd === 'undo' || command.cmd === 'restore' ? 'pending.undo.stale'
+      return command.cmd === 'undo' && command.operationId !== undefined ? 'pending.ruleEdit.undoStale'
+        : command.cmd === 'prepare-rule-edit' || command.cmd === 'apply-rule-edit' ? 'pending.ruleEdit.stale'
+        : command.cmd === 'undo' || command.cmd === 'restore' ? 'pending.undo.stale'
         : command.cmd === 'ignore-advice' ? 'pending.ignore.stale'
         : command.cmd === 'forget' || command.cmd === 'hard-delete' ? 'pending.delete.stale'
         // 采纳记忆梦境的方案：服务端那句话（方案依据已失效、条目留着）原样显示
@@ -84,6 +89,10 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | und
         : command.cmd === 'promote' || command.cmd === 'promote-memory' ? 'pending.promote.taken' : 'pending.move.taken'
     case 'llm-unavailable':
     case 'llm-invalid-output': return LLM_FAILURE_KEYS[code]
+    case 'not-editable': return 'pending.ruleEdit.notEditable'
+    case 'lock-unavailable': return 'pending.ruleEdit.lockUnavailable'
+    case 'claimed': return 'pending.ruleEdit.claimed'
+    case 'write-failed': return 'pending.ruleEdit.writeFailed'
     // 模型报错的原话照常显示
     default: return undefined
   }
@@ -105,11 +114,15 @@ export function interpret(command: MemoryCommand, result: ExecutionResult): Outc
   if (code === 'secret-suspected' && (command.cmd === 'edit-memory' || command.cmd === 'merge-memories' || command.cmd === 'apply-edits' || (command.cmd === 'apply-proposal' && command.proposal !== undefined))) {
     return { kind: 'confirm-suspected', resend: { ...command, allowSecret: true } }
   }
-  if (code === 'claimed' || (code === 'not-found' && OPEN_ITEM_COMMANDS.has(command.cmd))) return { kind: 'handled-elsewhere' }
+  // 改指令文件那一句的应用认领不到：凭据已用掉，卡上自己关掉确认块、写这次没有修改，可以重新准备
+  if ((code === 'claimed' && !RULE_EDIT_COMMANDS.has(command.cmd)) || (code === 'not-found' && OPEN_ITEM_COMMANDS.has(command.cmd))) return { kind: 'handled-elsewhere' }
   const key = localKeyOf(command, code)
   const ids = {
     ...(result.memoryIds !== undefined ? { memoryIds: result.memoryIds } : {}),
     ...(result.undoBlock !== undefined ? { undoBlock: result.undoBlock } : {}),
+    ...(result.isCredentialLost !== undefined ? { isCredentialLost: result.isCredentialLost } : {}),
+    ...(result.notEditable !== undefined ? { notEditable: result.notEditable } : {}),
+    ...(result.writeFailure !== undefined ? { writeFailure: result.writeFailure } : {}),
   }
   return key !== undefined ? { ...local(code, key), ...ids } : { kind: 'failed', code, detail: result.detail ?? code, isLocalized: false, ...ids }
 }

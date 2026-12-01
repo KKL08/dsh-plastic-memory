@@ -94,7 +94,7 @@ export const VERDICTS_BY_KIND = {
   'premise-changed': ['dismiss'],
   'exception': ['dismiss'],
   'cross-duplicate': ['dismiss'],
-  // 指令文件不可删、也没有第二条记忆，并成版本不适用
+  // 裁决不删、不改指令文件（改其中一句走卡上单独的确认），也没有第二条记忆，并成版本不适用
   'rule-conflict': ['keep-left', 'keep-right', 'keep-both', 'dismiss', 'not-conflict', 'exception'],
   'rule-exception': ['dismiss'],
 } as const satisfies Record<FindingLedgerKind, readonly SettledVerdict[]>
@@ -217,10 +217,12 @@ export type DreamsResult = z.infer<typeof dreamsResultSchema>
  * as-versions：两条并成状态页的新旧版本（旧状态那条软删、记下去向），逐操作回执在条目的 changes 里，撤销按回执还原、条目回到待处理。
  * 这三个取值 0.2.0 不认识：用它们结清的条目它读到时跳过。
  * adopt：「重要、等你定」按记忆梦境给的方案落盘（逐操作回执在条目的 changes 里，撤销按回执还原、条目回到待处理）。0.2.0 不认识。
+ * rule-edited：对规则条的冲突（rule-conflict）按建议或方案改了指令文件里的那一句，记忆不动；回执在结清信息的 ruleEdit 里，撤销按它把那一行换回。
+ * 0.2.0 读不了 rule-conflict 条目，读到时整条跳过。
  */
 export const SETTLED_VERDICTS = [
   'keep-both', 'dismiss', 'keep-left', 'keep-right', 'keep-local', 'promoted', 'edited', 'merged', 'moved', 'rewritten', 'superseded', 'batch-edited', 'plan-applied', 'index-organized', 'linked',
-  'not-conflict', 'exception', 'as-versions', 'adopt',
+  'not-conflict', 'exception', 'as-versions', 'adopt', 'rule-edited',
 ] as const
 export type SettledVerdict = (typeof SETTLED_VERDICTS)[number]
 
@@ -235,7 +237,7 @@ export function snapshotIdFor(
 
 /**
  * 裁决要删掉的一方（败方）；并成版本、采纳梦境的方案（adopt）按删除回执取被删的那条（采纳纠错方案没有删除，没有败方），两边都留时为 undefined。
- * 横向：left=memoryIds[0]、right=memoryIds[1]；垂直（有 baselineRef）：left=记忆、right=基线，基线不可删，keep-right 意为记忆删除。
+ * 横向：left=memoryIds[0]、right=memoryIds[1]；垂直（有 baselineRef）：left=记忆、right=基线，裁决不删基线，keep-right 意为记忆删除。
  * plan-applied 的败方是结清信息回执里删除的那一条（融合时并入的那条；垂直改写没有败方）。「重要、等你定」（带 dreamsHold）按补充要求融合后
  * 种类不变、照样结清为 plan-applied，败方同冲突按回执取；回执里没有删除就没有败方。
  */
@@ -295,8 +297,26 @@ export const suggestionBasisSchema = z.object({
 export type SuggestionBasis = z.infer<typeof suggestionBasisSchema>
 
 /**
+ * 改指令文件里那一句的建议（结论 edit-rule）：生成时那一行的整行、模型给的改后正文、按生成时的定位拼出的改后整行（只给卡片对照用）、
+ * 那一行上方的标题路径。条目是外部可写的：这几项只当线索，确认、应用时对现读的文件重新定位、重新核对（governance/rule-edit.ts）。
+ */
+export const ruleEditSuggestionSchema = z.object({ beforeLine: z.string(), replacement: z.string(), afterLine: z.string(), headings: z.array(z.string()) })
+export type RuleEditSuggestion = z.infer<typeof ruleEditSuggestionSchema>
+
+/**
+ * 改了指令文件里那一句的回执（结清方式 rule-edited）：这次改动的 id、改的是哪个来源（层、显示路径、发现路径、真实路径），改前改后的整行，
+ * 改时那一句的标题路径。撤销按它找回那一行；字段同样只当线索，撤销资格对现读的文件重算（没有标题路径的回执撤不了）。
+ */
+export const ruleEditReceiptSchema = z.object({
+  operationId: z.string(), layer: z.string(), file: z.string(), discoveredPath: z.string(), realPath: z.string(), beforeLine: z.string(), afterLine: z.string(),
+  headings: z.array(z.string()).optional(),
+})
+export type RuleEditReceipt = z.infer<typeof ruleEditReceiptSchema>
+
+/**
  * 处理建议（体检或「补上建议」时模型给一条冲突的结论）：每次生成一个新 id，处理方案（结论、一句理由、逐条操作），依据版本，
  * 是否回查过出处（由代码设定），生成时刻。理由存盘前已按疑似级遮盖密钥；稿不遮盖，存盘前已保证不含高危密钥、疑似值都出自原文。
+ * 结论是 edit-rule 时带 ruleEdit、不带任何记忆操作；其余结论不带 ruleEdit。
  */
 export const storedSuggestionSchema = z.object({
   id: z.string(),
@@ -306,7 +326,8 @@ export const storedSuggestionSchema = z.object({
   basis: suggestionBasisSchema,
   isSourced: z.boolean(),
   generatedAt: z.number(),
-})
+  ruleEdit: ruleEditSuggestionSchema.optional(),
+}).refine(s => (s.action === 'edit-rule') === (s.ruleEdit !== undefined) && (s.ruleEdit === undefined || s.ops.length === 0))
 export type StoredSuggestion = z.infer<typeof storedSuggestionSchema>
 
 /**
@@ -533,6 +554,8 @@ export const pendingDecisionSchema = z.object({
     proposal: settledProposalSchema.optional(),
     receipts: z.array(batchReceiptSchema).optional(),
     priorFingerprint: z.string().optional(),
+    /** rule-edited：改那一句的回执，见 ruleEditReceiptSchema。 */
+    ruleEdit: ruleEditReceiptSchema.optional(),
     /** plan-applied：结清前各成员的内容指纹（撤销时还原）；结清前条目没有的不记。上一个发布版读到时丢掉它。 */
     priorMemberScanFingerprints: z.record(z.string(), z.string()).optional(),
     droppedLinks: linkIdsSchema.optional(),

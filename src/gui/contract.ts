@@ -4,7 +4,7 @@ import { sameScope, scopeKey, scopeOfMemory, scopeSchema, type Scope } from '../
 import type { LinkKind } from '../storage/table.ts'
 import {
   CHECKUP_CAUSE_KINDS, CHECKUP_INITIATORS, DIRECTORY_NOTE_CODES, IGNORABLE_ADVICE_TYPES, MODEL_CHANGE_KINDS, OVERFLOW_MODES, PROPOSAL_ACTIONS, RETIRED_SCAN_NOTE_CODES, SCAN_NOTE_CODES,
-  SUGGESTION_FAILURE_KINDS,
+  SUGGESTION_FAILURE_KINDS, RULE_EDIT_BLOCK_REASONS, RULE_EDIT_WRITE_FAILURES, PROPOSAL_SOURCES,
 } from '../contract-codes.ts'
 
 /**
@@ -32,7 +32,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 20
+export const GUI_VIEW_VERSION = 21
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -224,6 +224,8 @@ export const suggestionSchema = z.object({
   ops: z.array(proposalOpSchema),
   isSourced: z.boolean(),
   baselineWorkspace: z.string().optional(),
+  /** 结论 edit-rule：要改的那份指令文件的文件名、生成建议时的整行、改后的正文、改后的整行（都已按卡片口径校验和遮盖，见 views.ts）。 */
+  ruleEdit: z.object({ fileName: z.string(), beforeLine: z.string(), replacement: z.string(), afterLine: z.string() }).optional(),
 })
 export type Suggestion = z.infer<typeof suggestionSchema>
 /** 处理方案的来源：按建议，或按要求（名字定义在 contract-codes，账本同用）。 */
@@ -239,12 +241,17 @@ export const proposalBasisSchema = z.object({
   /** 垂直冲突：生成时用的指令文件所属和基线指纹，应用时按这条记忆此刻对应的指令文件核对指纹。 */
   baseline: z.object({ workspace: z.string(), fingerprint: z.string() }).optional(),
 })
-/** 按要求生成的处理方案（补充要求）：结论、一句说明、逐条操作（同处理建议），加依据版本。只在界面和命令之间来回，不落盘。 */
+/**
+ * 按要求生成的处理方案（补充要求）：结论、一句说明、逐条操作（同处理建议），加依据版本。只在界面和命令之间来回，不落盘。
+ * 结论 edit-rule 时带 ruleEdit（生成时那一行的整行、改后正文、改后整行、标题路径、文件名），没有记忆操作；应用前先 prepare-rule-edit。
+ * 改后整行只给卡片对照用，准备和应用都按现读的文件重算，不用它。
+ */
 export const requestedProposalSchema = z.object({
   action: z.enum(PROPOSAL_ACTIONS),
   reason: z.string(),
   ops: z.array(proposalOpSchema),
   basis: proposalBasisSchema,
+  ruleEdit: z.object({ beforeLine: z.string(), replacement: z.string(), afterLine: z.string(), headings: z.array(z.string()), fileName: z.string() }).optional(),
 })
 export type RequestedProposal = z.infer<typeof requestedProposalSchema>
 
@@ -1465,8 +1472,11 @@ export const MEMORY_RPC_PING = 'ping'
  */
 export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('info') }),
-  /** 裁决一条体检挂的待处理项（冲突、四种新发现）。current 只配 as-versions：留作当前状态的那条，必须是这一对里的一条。 */
-  z.object({ cmd: z.literal('resolve'), decisionId: z.string(), verdict: z.enum(RESOLVE_VERDICTS), current: z.string().optional(), allowCrossWorkspace }),
+  /**
+   * 裁决一条体检挂的待处理项（冲突、四种新发现）。current 只配 as-versions：留作当前状态的那条，必须是这一对里的一条。
+   * suggestionId 指向条目上改指令文件里一句的建议时回 invalid-args、什么都不动（那种建议只走 prepare-rule-edit、apply-rule-edit）。
+   */
+  z.object({ cmd: z.literal('resolve'), decisionId: z.string(), verdict: z.enum(RESOLVE_VERDICTS), current: z.string().optional(), suggestionId: z.string().optional(), allowCrossWorkspace }),
   /**
    * 「采纳建议」：按条目上 id 为 suggestionId 的处理建议落盘，界面不回传建议内容。收横向、垂直冲突。保留 A、保留 B、都保留
    * 记法同 resolve 的 keep-left / keep-right / keep-both（另记依据和结论代码），撤销、最近删除、败方含高危密钥时的物理删除都同 resolve。
@@ -1476,7 +1486,7 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * 服务端认领条目后核对：建议 id 一致、依据版本（冲突指纹、每条的完整内容指纹和作用域键）仍是此刻的，对不上回 stale，什么都不动；
    * 写入时锁内按依据再比一次。条目不在待处理回 not-found；不是冲突回 invalid-args。过跨项目门（同 resolve）。
    * 垂直冲突：删除这条记法同 resolve 的 keep-right，都保留同 keep-both；改写这条记忆同融合（条目结清为 plan-applied，回执只有改写一项、没有败方，
-   * 撤销后记忆恢复、冲突回到待处理）。另按这条记忆此刻对应的指令文件核对依据里的基线指纹，拿不到或指令文件改过回 stale；在哪个会话里采纳都一样。指令文件不改。
+   * 撤销后记忆恢复、冲突回到待处理）。另按这条记忆此刻对应的指令文件核对依据里的基线指纹，拿不到或指令文件改过回 stale；在哪个会话里采纳都一样。这条命令不改指令文件（改其中一句的建议或方案回 invalid-args，要走 prepare-rule-edit、apply-rule-edit）。
    * 依据是要求时（补充要求）带 proposal（draft-proposal 回的方案，依据版本原样带回）代替 suggestionId：落盘、撤销、核对同上，结清时记来源 request；
    * 操作和结论对不上（每条恰好一项、按条目顺序，融合的改写项在合并规则选的保留方上）回 invalid-args；
    * 改写稿含高危密钥回 secret-critical，含疑似密钥回 secret-suspected，用户确认后带 allowSecret 重发（采纳建议不再确认，allowSecret 不看）。
@@ -1490,7 +1500,20 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    *  六类撤销遇到目标之后又被改过（或已不在原处）一律回 stale、条目留着；合并的撤销不会只恢复一半：要么都不动，要么写回的那条中途被第三方改过、停在第三方的版本。
    *  snapshotId 可选：界面看到的那次结清的改前快照（最近删除里来源的 snapshotId），条目期间撤销后又重新裁决过、对不上的回 stale、什么都不动。
    *  op 可选：只撤记忆梦境批次条目里的这一条回执（回执上的 op；属于一组的连同同组的），之后整批撤销只撤剩下的；别的条目给了回 not-found。 */
-  z.object({ cmd: z.literal('undo'), decisionId: z.string(), snapshotId: z.string().optional(), op: z.string().optional(), allowCrossWorkspace }),
+  // operationId：撤销改指令文件里的那一句时带结果卡上的改动 id，和条目回执的不一致回 stale
+  z.object({ cmd: z.literal('undo'), decisionId: z.string(), snapshotId: z.string().optional(), op: z.string().optional(), operationId: z.string().optional(), allowCrossWorkspace }),
+  /**
+   * 改指令文件里的一句，第一步（只在界面命令通道）：条目 id 加建议 id 或回传的方案（结论 edit-rule）二选一。核对条目、依据、现读定位那一句和改后的一句，
+   * 通过则在本进程内存里记一张一次性凭据（10 分钟过期），回凭据 id 和要给用户看的内容（ruleEditPrepared）；不通过回 not-editable（带原因）或 stale。不写任何东西。
+   */
+  z.object({
+    cmd: z.literal('prepare-rule-edit'), decisionId: z.string(), suggestionId: z.string().optional(), proposal: requestedProposalSchema.optional(),
+  }).refine(c => (c.suggestionId === undefined) !== (c.proposal === undefined), { message: 'suggestionId 与 proposal 恰好给一个' }),
+  /**
+   * 第二步：只带凭据 id。凭据取出即作废；不存在、过期、用过回 stale 带 isCredentialLost（界面可以重新准备）。
+   * 认领、锁内复核后替换那一行并结清条目；结果见 ruleEdit.outcome。
+   */
+  z.object({ cmd: z.literal('apply-rule-edit'), credentialId: z.string() }),
   z.object({ cmd: z.literal('promote'), decisionId: z.string(), target: z.enum(['global', 'agents-md']), allowCrossWorkspace }),
   z.object({ cmd: z.literal('keep-local'), decisionId: z.string(), allowCrossWorkspace }),
   /**
@@ -1747,7 +1770,8 @@ export function encodeMemoryCommand(command: MemoryCommand): string {
 }
 
 /** 命令名之后的原文（宿主 rawInput，含分隔空白）→ 命令；不合法时 detail 说明原因。 */
-export function parseMemoryCommand(rawInput: string): { ok: true; command: MemoryCommand } | { ok: false; detail: string } {
+/** 读不出时也回开头的命令名（原样，未校验），调用方据此决定失败后的收尾。 */
+export function parseMemoryCommand(rawInput: string): { ok: true; command: MemoryCommand } | { ok: false; cmd: string; detail: string } {
   const text = rawInput.trim()
   const space = text.search(/\s/)
   const cmd = space === -1 ? text : text.slice(0, space)
@@ -1758,13 +1782,13 @@ export function parseMemoryCommand(rawInput: string): { ok: true; command: Memor
     try {
       value = JSON.parse(argText)
     } catch {
-      return { ok: false, detail: `参数不是合法 JSON：${argText}` }
+      return { ok: false, cmd, detail: `参数不是合法 JSON：${argText}` }
     }
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return { ok: false, detail: '参数必须是 JSON 对象' }
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return { ok: false, cmd, detail: '参数必须是 JSON 对象' }
     args = value
   }
   const parsed = memoryCommandSchema.safeParse({ ...args, cmd })
-  if (!parsed.success) return { ok: false, detail: parsed.error.issues.map(i => `${i.path.join('.') || 'cmd'}: ${i.message}`).join('; ') }
+  if (!parsed.success) return { ok: false, cmd, detail: parsed.error.issues.map(i => `${i.path.join('.') || 'cmd'}: ${i.message}`).join('; ') }
   return { ok: true, command: parsed.data }
 }
 
@@ -1781,6 +1805,9 @@ export const GUI_ERROR_CODES = [
   'no-baseline',        // 「给出建议」、按要求生成垂直冲突：这条记忆对应的指令文件取不到或不存在。什么都没动
   'has-secret',         // forget 的目标含密钥（任一级），只能彻底删除：什么都没动，界面确认后改发 hard-delete；
                         // 直接改、直接合并、整理所选的应用的目标含密钥（界面上是遮盖后的正文）：什么都没动；让模型改、整理计划、「给出建议」、按要求生成的目标含密钥：不发给模型
+  'not-editable',       // prepare-rule-edit：指令文件里那一句此刻不能改，或改后的一句不合格（原因见 notEditable）。什么都没动
+  'lock-unavailable',   // apply-rule-edit、撤销改那一句：跨进程写锁此刻不可用，不改指令文件。什么都没动
+  'write-failed',       // apply-rule-edit、撤销改那一句：替换那一行没写成（原因见 writeFailure），文件保持原样
   'stale',              // 直接改、直接合并、整理计划与应用：记忆在卡片加载后被改过；采纳建议：建议已换了一份，或两条在建议生成后被改过；按要求生成与应用：两条在卡片加载后或方案生成后被改过；任一类撤销（含等同撤销的恢复）：目标之后又被改过或已不在原处。什么都没动（合并撤销中途被第三方改过的停在第三方的版本）
   'secret-critical',    // 直接改、直接合并、整理所选的应用、按要求应用的新内容含高危密钥：什么都没动；让模型改、整理计划、按要求生成的要求、此前的要求、计划、上一稿或上一份方案含高危密钥：不发给模型
   'secret-suspected',   // 直接改、直接合并、整理所选的应用、按要求应用的新内容含疑似密钥：什么都没动，用户确认后带 allowSecret 重发
@@ -1795,6 +1822,17 @@ export type GuiErrorCode = (typeof GUI_ERROR_CODES)[number]
 
 /** 说明界面落后于磁盘的失败码（卡片版本对不上、要动的已经不在）：什么都没动，但服务端会重写一次视图，客户端随之重读。 */
 export const VIEW_BEHIND_CODES: ReadonlySet<GuiErrorCode> = new Set(['stale', 'not-found'])
+
+/** 改指令文件里一句的两步命令。 */
+export const RULE_EDIT_COMMANDS: ReadonlySet<string> = new Set(['prepare-rule-edit', 'apply-rule-edit'])
+
+/**
+ * 失败之后服务端会重写一次视图、客户端随之重读：界面落后于磁盘的失败码；改指令文件里一句的两步命令的任何失败
+ * （条目可能已被别的操作结清，界面不能留成未决卡）。
+ */
+export function isViewRewrittenAfterFailure(cmd: string, code: GuiErrorCode): boolean {
+  return VIEW_BEHIND_CODES.has(code) || RULE_EDIT_COMMANDS.has(cmd)
+}
 
 /** 换作用域时越界去掉的关联和前提，一条记忆一项（只有 id）。 */
 export const droppedLinksSchema = linkIdsSchema.extend({ id: z.string() })
@@ -1876,6 +1914,22 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     })).optional(),
     /** dreams-report：运行报告。 */
     dreamsReport: dreamsReportSchema.optional(),
+    /** prepare-rule-edit：凭据 id 和确认块要显示的内容（发现路径；真实路径和它不同时另给；改前改后整行；所在小节的标题路径）。 */
+    ruleEditPrepared: z.object({
+      credentialId: z.string(), fileName: z.string(), discoveredPath: z.string(), realPath: z.string().optional(),
+      beforeLine: z.string(), afterLine: z.string(), headings: z.array(z.string()),
+    }).optional(),
+    /**
+     * apply-rule-edit：applied 已改、条目已结清（operationId 交给撤销）；rolled-back 没记下、已把那一句改回原样，条目仍未决；
+     * written-unrecorded 文件已改但没记下，卡上撤销不了（beforeLine 是原来那一句）。source 是改法的来源。
+     * undo 撤销改那一句：reverted-unrecorded 那一句已改回，但条目没能回到未决。
+     */
+    ruleEdit: z.discriminatedUnion('outcome', [
+      z.object({ outcome: z.literal('applied'), operationId: z.string(), fileName: z.string(), source: z.enum(PROPOSAL_SOURCES) }),
+      z.object({ outcome: z.literal('rolled-back'), fileName: z.string(), source: z.enum(PROPOSAL_SOURCES) }),
+      z.object({ outcome: z.literal('written-unrecorded'), fileName: z.string(), beforeLine: z.string(), source: z.enum(PROPOSAL_SOURCES) }),
+      z.object({ outcome: z.literal('reverted-unrecorded'), fileName: z.string() }),
+    ]).optional(),
     /** undo 撤销一次整理索引：之后又被改过、没撤的操作数；全部撤掉时缺省。 */
     undoSkipped: z.number().int().positive().optional(),
     /**
@@ -1927,6 +1981,12 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
      * kept-third-party 逐条还原到它时被别处抢先改了。界面据此说明卡在哪一项、可以先逐项撤其余的。
      */
     undoBlock: z.object({ op: z.string(), memoryId: z.string(), reason: z.enum(['changed', 'expired', 'kept-third-party']) }).optional(),
+    /** apply-rule-edit 的 stale：凭据不存在、过期或用过（含换了执行实例），界面可以重新准备；不带时是内容、来源或依据失效。 */
+    isCredentialLost: z.literal(true).optional(),
+    /** not-editable：那一句不能改的原因。 */
+    notEditable: z.enum(RULE_EDIT_BLOCK_REASONS).optional(),
+    /** write-failed：没写成的原因。 */
+    writeFailure: z.enum(RULE_EDIT_WRITE_FAILURES).optional(),
   }),
 ])
 export type MemoryCommandResult = z.infer<typeof memoryCommandResultSchema>

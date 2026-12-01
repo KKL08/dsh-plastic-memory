@@ -10,8 +10,11 @@ import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { detectSecrets, hasCriticalSecret, hasSecret } from '../secrets.ts'
 import {
-  candidateFingerprint, conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, suggestionBasis, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
+  candidateFingerprint, conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, suggestionBasis, verifyRuleEdit, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
+  proposalDigest, type RuleEditGrant, type RuleEditIo, type RuleEditSource,
 } from '../governance/decisions.ts'
+import { editableRuleLine } from '../governance/rule-edit.ts'
+import { randomUUID } from 'node:crypto'
 import { isModelChange } from '../governance/undo-rules.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { genId, isConflictKind, isHeld, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type ScanCacheEntry, type SnapshotRecord, type SuggestionBasis } from '../governance/schema.ts'
@@ -26,7 +29,7 @@ import { executeConfirm, type ConfirmOptions } from '../tools/confirm.ts'
 import { executeForget } from '../tools/forget.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
-import { executeUndo, restoreDeleted, type UndoResult } from '../tools/undo.ts'
+import { executeUndo, restoreDeleted, type UndoOutcome } from '../tools/undo.ts'
 import { applyChangeset, receiptsOfEntry, rollBackEntry } from '../tools/changeset.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
@@ -34,7 +37,7 @@ import {
   copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
 } from '../tools/workspace-gate.ts'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, VIEW_BEHIND_CODES, conflictModelActions, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
+  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, VIEW_BEHIND_CODES, conflictModelActions, isViewRewrittenAfterFailure, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
   type ApplyEditOp, type DraftPlanOp, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
 } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
@@ -167,10 +170,12 @@ export interface MemoryCommandDefinition {
  *  refresh-views 不受开关影响，撤销直接改、直接合并、模型改写与替代的 undo 也不受（见 isEditUndo）。 */
 // dismiss-overflow 不在此列：超限提醒在体检关闭时照样入账，忽略它不属于治理动作；
 // ignore-advice / unignore-advice 同理：规则类建议在体检关闭时照样列出，忽略只是用户的处置
-const GOVERNANCE_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['resolve', 'apply-proposal', 'undo', 'promote', 'promote-memory', 'move-memory', 'keep-local', 'keep-local-memory', 'scan', 'suggest', 'draft-proposal'])
+const GOVERNANCE_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
+  'resolve', 'apply-proposal', 'undo', 'promote', 'promote-memory', 'move-memory', 'keep-local', 'keep-local-memory', 'scan', 'suggest', 'draft-proposal', 'prepare-rule-edit', 'apply-rule-edit',
+])
 
 /** 不写任何东西的子命令：成功后也不重写视图。 */
-const READ_ONLY_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['draft-edit', 'plan-edits', 'draft-plan', 'draft-proposal'])
+const READ_ONLY_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['draft-edit', 'plan-edits', 'draft-plan', 'draft-proposal', 'prepare-rule-edit'])
 
 /** 自己写视图的子命令：成功后不再按常规重写全部视图。 */
 const SELF_WRITING_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['scan', 'refresh-views', 'set-auto-checkup', 'set-model-selection', 'set-dreams', 'set-session-review'])
@@ -207,14 +212,21 @@ const centerMissFail = (cmd: string, miss: 'missing' | 'unreadable', memoryId: s
   ? fail(cmd, 'not-found', `这个作用域里找不到记忆 ${memoryId}`)
   : fail(cmd, 'failed', `这个作用域有读不出的文件或目录，记忆 ${memoryId} 读不出来`))
 
+/** 改指令文件里一句的确认凭据多久过期。 */
+const RULE_EDIT_CREDENTIAL_MS = 10 * 60_000
+
+/** 本命令处理器实例发出的确认凭据（只在内存里，不落盘、不跨进程）：凭据 id → 记下的核对内容和过期时刻。 */
+type RuleEditGrants = Map<string, { grant: RuleEditGrant; expiresAt: number }>
+
 export function createMemoryCommand(deps: MemoryCommandDeps): MemoryCommandDefinition {
+  const grants: RuleEditGrants = new Map()
   return {
     name: MEMORY_COMMAND_NAME,
     description: 'Plastic Memory GUI actions',
     handler: async invocation => {
       let result: MemoryCommandResult
       try {
-        result = await run(deps, invocation)
+        result = await run(deps, invocation, grants)
       } catch (error) {
         result = fail(undefined, 'failed', error instanceof Error ? error.message : String(error))
       }
@@ -223,9 +235,13 @@ export function createMemoryCommand(deps: MemoryCommandDeps): MemoryCommandDefin
   }
 }
 
-async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation): Promise<MemoryCommandResult> {
+async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation, grants: RuleEditGrants): Promise<MemoryCommandResult> {
   const parsed = parseMemoryCommand(invocation.rawInput)
-  if (!parsed.ok) return fail(undefined, 'invalid-args', parsed.detail)
+  if (!parsed.ok) {
+    const failed = fail(undefined, 'invalid-args', parsed.detail)
+    if (isViewRewrittenAfterFailure(parsed.cmd, failed.code)) await requestViewsAfterRuleEdit(deps)
+    return failed
+  }
   const command = parsed.command
   const exec = { agent: invocation.agent } as unknown as ToolRunContext
   const context = await deps.host.contextOf(exec)
@@ -296,18 +312,32 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation)
   let result: MemoryCommandResult
   if ('decisionId' in command && CLAIMED_COMMANDS.has(command.cmd)) {
     // 两个标签页或两个宿主进程同时处理同一条（提升与留在本项目）：只让一条执行，另一条什么都不动
-    const claimed = await deps.decisions.withClaim(command.decisionId, () => dispatch(deps, command, gov, exec, now))
+    const claimed = await deps.decisions.withClaim(command.decisionId, () => dispatch(deps, command, gov, exec, now, grants))
     result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待决项 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
   } else if (SECTION_COMMANDS.has(command.cmd)) {
-    result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now))
+    result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now, grants))
   } else {
-    result = await dispatch(deps, command, gov, exec, now)
+    result = await dispatch(deps, command, gov, exec, now, grants)
+  }
+  // 改指令文件那一句的结果已经定了：视图重写出错不把它变成失败
+  if (RULE_EDIT_COMMANDS.has(command.cmd) || (command.cmd === 'undo' && command.operationId !== undefined)) {
+    if (result.ok ? command.cmd !== 'prepare-rule-edit' : isViewRewrittenAfterFailure(command.cmd, result.code)) await requestViewsAfterRuleEdit(deps)
+    return result
   }
   // scan / refresh-views 自己做全量重写，set-auto-checkup、set-model-selection 只重写体检视图
   if (result.ok && !SELF_WRITING_COMMANDS.has(command.cmd) && !READ_ONLY_COMMANDS.has(command.cmd)) await deps.views.request()
   // 卡片版本对不上、或要动的已经不在：界面落后于磁盘（多半是外面改过文件，视图没有文件监听），重写一次让界面换成现状
   else if (!result.ok && VIEW_BEHIND_CODES.has(result.code)) await deps.views.request()
   return result
+}
+
+/** 改指令文件那一句的结果已经定了：视图重写出错只记一笔，不改变结果。 */
+async function requestViewsAfterRuleEdit(deps: MemoryCommandDeps): Promise<void> {
+  try {
+    await deps.views.request()
+  } catch (error) {
+    deps.log?.warn(`[plastic-memory] 改指令文件那一句之后视图没能重写：${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 /** 提升候选所在项目的那一份（同 id 在会话项目里另有一份时不动错）；旧条目没记项目时按会话定位。 */
@@ -317,10 +347,10 @@ function candidateCopy(entry: PendingDecision): { target?: Scope } {
   return scope?.kind === 'workspace' ? { target: scope } : {}
 }
 
-/** 撤销的是直接改、直接合并、模型改写与替代、只挂关联、整理索引、记忆梦境的批次：改本身不受体检开关影响，撤销也不受。 */
+/** 撤销的是直接改、直接合并、模型改写与替代、只挂关联、整理索引、记忆梦境的批次、改指令文件里的一句：改本身不受体检开关影响，撤销也不受。 */
 async function isEditUndo(decisions: PendingDecisionsStore, command: MemoryCommand): Promise<boolean> {
   return command.cmd === 'undo' && (await decisions.listSettled()).some(d => d.id === command.decisionId
-    && (kindOf(d) === 'edit' || kindOf(d) === 'index-organize' || kindOf(d) === 'brewing-dreams-run' || kindOf(d) === 'link' || isModelChange(d)))
+    && (kindOf(d) === 'edit' || kindOf(d) === 'index-organize' || kindOf(d) === 'brewing-dreams-run' || kindOf(d) === 'link' || isModelChange(d) || d.settled?.verdict === 'rule-edited'))
 }
 
 /** 命令结果里的 droppedLinks：没去掉的时候不带这个字段。 */
@@ -335,6 +365,11 @@ function promotedSettle(r: PromoteResult): { snapshotId?: string; droppedLinks?:
     ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}),
     ...(dropped !== undefined ? { droppedLinks: { related: dropped.related, premises: dropped.premises } } : {}),
   }
+}
+
+/** 卡片上显示的文件名：显示路径的最后一段。 */
+function fileNameOf(file: string): string {
+  return file.split(/[\\/]/).pop() ?? file
 }
 
 /** 记忆和卡片加载时的版本对不上：updatedAt 变了（插件写过），或卡片内容指纹变了（手改过文件）。 */
@@ -580,6 +615,7 @@ async function dispatch(
   gov: GovernanceContext,
   exec: ToolRunContext,
   now: number,
+  grants: RuleEditGrants,
 ): Promise<MemoryCommandResult> {
   const { cmd } = command
   const executorDeps = { store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, relatedRecheck: deps.relatedRecheck, log: deps.log, instructions: deps.instructions, exceptions: deps.incremental?.checkupCache, now: () => now }
@@ -597,11 +633,13 @@ async function dispatch(
   // 撤销与最近删除的恢复：时钟现读，恢复收尾要判快照是不是途中刚过期被清扫，用命令开头的时刻判不出来
   const undoDeps = {
     store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, ignores: deps.ignores, now: () => deps.now?.() ?? Date.now(),
-    ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}), ...(deps.log !== undefined ? { log: deps.log } : {}),
+    ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}), ...(deps.log !== undefined ? { log: deps.log } : {}), instructions: deps.instructions,
   }
-  const fromUndo = (r: UndoResult): MemoryCommandResult => (r.kind === 'error'
-    ? { ...fail(cmd, r.code, r.message, r.rejected), ...(r.undoBlock !== undefined ? { undoBlock: r.undoBlock } : {}) }
-    : {
+  const fromUndo = (r: UndoOutcome): MemoryCommandResult => (r.kind === 'error'
+    ? { ...fail(cmd, r.code, r.message, r.rejected), ...(r.undoBlock !== undefined ? { undoBlock: r.undoBlock } : {}), ...(r.writeFailure !== undefined ? { writeFailure: r.writeFailure } : {}) }
+    : r.kind === 'reverted-unrecorded'
+      ? { ok: true, cmd, decisionId: r.decisionId, ruleEdit: { outcome: 'reverted-unrecorded', fileName: r.fileName } }
+      : {
         ok: true, cmd, decisionId: r.decisionId, memoryIds: r.restored, ...(r.snapshotId !== undefined ? { snapshotId: r.snapshotId } : {}), ...(r.skipped !== undefined ? { undoSkipped: r.skipped } : {}),
         ...droppedField(r.droppedLinks ?? []),
       })
@@ -891,9 +929,22 @@ async function dispatch(
     }
   }
 
+  /** 改指令文件里的一句：现读的指令文件清单，按条目记下的副本读成员。 */
+  const ruleEditIo: Pick<RuleEditIo, 'instructions' | 'readMembers'> = {
+    instructions: deps.instructions,
+    readMembers: async entry => {
+      const copies = entryCopies(entry)
+      return copies.kind === 'copies' ? Promise.all(copies.members.map(m => locateCopy(deps.store, m.memoryId, m.scope))) : entry.memoryIds.map(() => undefined)
+    },
+  }
+
   switch (command.cmd) {
     case 'resolve': {
-      if (!(await deps.decisions.get(command.decisionId))) return notFound(command.decisionId)
+      const entry = await deps.decisions.get(command.decisionId)
+      if (entry === undefined) return notFound(command.decisionId)
+      if (command.suggestionId !== undefined && entry.suggestion?.id === command.suggestionId && entry.suggestion.action === 'edit-rule') {
+        return fail(cmd, 'invalid-args', '改指令文件里的一句要先在卡上确认，未做任何改动')
+      }
       return await resolveConflict(command.decisionId, command.verdict, command.allowCrossWorkspace, undefined, command.current)
     }
 
@@ -904,6 +955,10 @@ async function dispatch(
       const { proposal } = command
       // 「重要、等你定」上没有处理建议，只收按要求生成的方案
       if (shape === undefined || (proposal === undefined && isHeld(entry))) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没有可采纳的建议`)
+      // 改指令文件里的一句只走确认凭据（prepare-rule-edit、apply-rule-edit），这里不执行
+      if (proposal?.action === 'edit-rule' || (proposal === undefined && entry.suggestion !== undefined && entry.suggestion.id === command.suggestionId && entry.suggestion.action === 'edit-rule')) {
+        return fail(cmd, 'invalid-args', '改指令文件里的一句要先在卡上确认，未做任何改动')
+      }
       if (proposal !== undefined) {
         // 按要求生成的方案由界面带回：先查结论是这条目能交给模型的、操作和结论对得上，落盘时按带回的依据版本核对（认领后、锁内各一次）
         if (!conflictModelActions(shape, entry.dreamsHold?.fromKind).includes(proposal.action)) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不能按这个结论处理（${proposal.action}），未做任何改动`)
@@ -935,7 +990,7 @@ async function dispatch(
       const run = (await deps.decisions.listSettled()).find(d => d.id === command.decisionId && (kindOf(d) === 'index-organize' || kindOf(d) === 'brewing-dreams-run'))
       const organizing = run?.workspaces?.[0]
       if (organizing !== undefined && await deps.checkups.isInProgress(scopeOfLedger(organizing))) return fail(cmd, 'busy', '这个范围正在整理或体检，做完再撤')
-      return fromUndo(await executeUndo({ decisionId: command.decisionId, snapshotId: command.snapshotId, op: command.op, allowCrossWorkspace: command.allowCrossWorkspace }, gov, undoDeps))
+      return fromUndo(await executeUndo({ decisionId: command.decisionId, snapshotId: command.snapshotId, op: command.op, operationId: command.operationId, allowCrossWorkspace: command.allowCrossWorkspace }, gov, undoDeps))
     }
 
     case 'restore': {
@@ -1586,12 +1641,16 @@ async function dispatch(
       const basis = suggestionBasis(entry, live, side)
       // 出处按冲突所属的作用域回查；读不到的那条不带，是否回查过由生成器按实际放进提示词的片段定
       const sources = await readSuggestionSources({ workspaces: entry.workspaces, records: live }, deps.getReadEvent?.() ?? null)
+      // 那一句此刻能改时多一个改它的结论
+      const ruleLine = shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
       const generated = shape === 'vertical'
-        ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0] }, llm)
+        ? await generateVerticalSuggestion({
+          summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], ...(ruleLine !== undefined ? { ruleLine } : {}),
+        }, llm)
         : await generateSuggestion({ summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]] }, llm)
       const model = llm.model !== undefined ? { model: llm.model } : {}
       const outcome = generated.ok
-        ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now } }
+        ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now, ...(generated.ruleEdit !== undefined ? { ruleEdit: generated.ruleEdit } : {}) } }
         : { failure: { basis, cause: generated.cause, at: now } }
       const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, { members: entry.workspaces!, readMember })
       if (written === 'gone') return notFound(entry.id)
@@ -1628,6 +1687,7 @@ async function dispatch(
       if (live.some(r => hasCriticalSecret(r))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动')
       const previousText = command.previous === undefined ? [] : [
         command.previous.reason, ...command.previous.ops.flatMap(op => (op.kind === 'edit' ? [op.content, op.name, op.summary, ...op.tags] : [])),
+        ...(command.previous.ruleEdit !== undefined ? [command.previous.ruleEdit.replacement] : []),
       ]
       if (detectSecrets([command.request, ...(command.priorRequests ?? []), ...previousText].join('\n')).some(h => h.severity === 'critical')) {
         return fail(cmd, 'secret-critical', '要求或上一份方案里有高危密钥，没有发给模型')
@@ -1642,8 +1702,11 @@ async function dispatch(
       const basis = suggestionBasis(entry, live, side)
       const sources = await readSuggestionSources({ workspaces: entry.workspaces, records: live }, deps.getReadEvent?.() ?? null)
       const request = { text: command.request, prior: command.priorRequests ?? [], ...(command.previous !== undefined ? { previous: command.previous } : {}) }
+      const ruleLine = shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
       const generated = shape === 'vertical'
-        ? await generateVerticalProposal({ summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], request }, llm)
+        ? await generateVerticalProposal({
+          summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], request, ...(ruleLine !== undefined ? { ruleLine } : {}),
+        }, llm)
         : await generateProposal({
           summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]], request,
           actions: conflictModelActions('horizontal', entry.dreamsHold?.fromKind),
@@ -1660,7 +1723,67 @@ async function dispatch(
       }
       const model = llm.model !== undefined ? { model: llm.model } : {}
       if (generated.action === 'infeasible') return { ok: true, cmd, ...model, infeasible: { reason: generated.reason } }
-      return { ok: true, cmd, ...model, proposal: { action: generated.action, reason: generated.reason, ops: generated.ops, basis } }
+      const ruleEdit = 'ruleEdit' in generated && generated.ruleEdit !== undefined && ruleLine !== undefined ? { ruleEdit: { ...generated.ruleEdit, fileName: fileNameOf(ruleLine.file) } } : {}
+      return { ok: true, cmd, ...model, proposal: { action: generated.action, reason: generated.reason, ops: generated.ops, basis, ...ruleEdit } }
+    }
+
+    case 'prepare-rule-edit': {
+      for (const [id, held] of grants) if (held.expiresAt < now) grants.delete(id)
+      // 修订号在读条目前后各读一次，相等才算读到的就是这一版（同体检清账）
+      const revision = await deps.decisions.revision(command.decisionId)
+      const entry = await deps.decisions.get(command.decisionId)
+      if (entry === undefined) return notFound(command.decisionId)
+      if (revision === undefined || await deps.decisions.revision(command.decisionId) !== revision) return behind('stale', entry.memoryIds, '卡片刚有变化，界面已换成最新内容。没有修改')
+      if (entry.kind !== 'rule-conflict' || entry.baselineTarget === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是挂在指令文件某一句上的冲突`)
+      const { proposal } = command
+      let source: RuleEditSource
+      let ruleEdit: { beforeLine: string; replacement: string; headings: readonly string[] }
+      if (proposal !== undefined) {
+        if (proposal.action !== 'edit-rule' || proposal.ruleEdit === undefined || proposal.ops.length > 0) return fail(cmd, 'invalid-args', '这份方案不是改指令文件里的一句')
+        ruleEdit = proposal.ruleEdit
+        source = { kind: 'request', basis: proposal.basis, reason: proposal.reason, digest: proposalDigest({ action: 'edit-rule', reason: proposal.reason, ruleEdit }) }
+      } else {
+        const { suggestion } = entry
+        if (suggestion === undefined || suggestion.id !== command.suggestionId) return behind('stale', entry.memoryIds, '建议已换了一份。没有修改')
+        if (suggestion.action !== 'edit-rule' || suggestion.ruleEdit === undefined) return fail(cmd, 'invalid-args', '这份建议不是改指令文件里的一句')
+        source = { kind: 'suggestion', suggestionId: suggestion.id }
+        ruleEdit = suggestion.ruleEdit
+      }
+      const checked = await verifyRuleEdit(entry, source, ruleEdit, ruleEditIo)
+      if (checked.kind === 'stale') return behind('stale', entry.memoryIds, '这条记忆或建议刚有变化。没有修改')
+      if (checked.kind === 'not-editable') return { ...fail(cmd, 'not-editable', '指令文件里的这一句现在不能改。没有修改'), notEditable: checked.reason }
+      if (checked.kind === 'invalid-args') return fail(cmd, 'invalid-args', '改后的这一句不合要求。没有修改')
+      const { edit } = checked
+      const credentialId = randomUUID()
+      grants.set(credentialId, { grant: { decisionId: entry.id, revision, source, replacement: ruleEdit.replacement, edit }, expiresAt: now + RULE_EDIT_CREDENTIAL_MS })
+      return {
+        ok: true, cmd,
+        ruleEditPrepared: {
+          credentialId, fileName: fileNameOf(edit.file), discoveredPath: edit.discoveredPath, ...(edit.realPath !== edit.discoveredPath ? { realPath: edit.realPath } : {}),
+          beforeLine: edit.beforeLine, afterLine: edit.afterLine, headings: [...edit.headings],
+        },
+      }
+    }
+
+    case 'apply-rule-edit': {
+      // 取出即作废：成功失败都不能重放
+      const held = grants.get(command.credentialId)
+      grants.delete(command.credentialId)
+      if (held === undefined || held.expiresAt < now) return { ...fail(cmd, 'stale', '确认已失效，请重新确认一次。没有修改'), isCredentialLost: true }
+      const { grant } = held
+      const fileName = fileNameOf(grant.edit.file)
+      const source = grant.source.kind
+      const r = await deps.decisions.applyRuleEdit(grant, { ...ruleEditIo, newId: () => genId('re'), now, log: message => deps.log?.warn(`[plastic-memory] ${message}`) })
+      switch (r.kind) {
+        case 'applied': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'applied', operationId: r.operationId, fileName, source } }
+        case 'rolled-back': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'rolled-back', fileName, source } }
+        case 'written-unrecorded': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'written-unrecorded', fileName, beforeLine: r.beforeLine, source } }
+        case 'claimed': return fail(cmd, 'claimed', `待决项 ${grant.decisionId} 正在被另一次操作处理，没有修改`)
+        case 'lock-unavailable': return fail(cmd, 'lock-unavailable', '写锁此刻不可用，没有修改指令文件')
+        case 'write-failed': return { ...fail(cmd, 'write-failed', '那一行没能写进去，文件保持原样'), writeFailure: r.reason }
+        case 'stale': return behind('stale', [], '这一句、这条记忆或这张卡在确认之后有变化。没有修改')
+        case 'invalid-args': return fail(cmd, 'invalid-args', '改后的这一句不合要求。没有修改')
+      }
     }
 
     case 'refresh-views':

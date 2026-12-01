@@ -19,6 +19,7 @@ import { Button } from '../ui/Button.tsx'
 import { keepFocusInPlace } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { DraftCompare, ModelBusy, modelFailureOf } from './model-edit.tsx'
+import { RuleEditPlan } from './rule-edit.tsx'
 
 /** 处理建议结论的显示名：记忆页的建议块和右侧栏的冲突行同用。 */
 export const ACTION_LABEL = {
@@ -28,6 +29,7 @@ export const ACTION_LABEL = {
   'keep-both': 'pending.suggestion.action.keepBoth',
   'rewrite': 'pending.suggestion.action.rewrite',
   'delete': 'pending.suggestion.action.delete',
+  'edit-rule': 'pending.suggestion.action.editRule',
 } as const satisfies Record<ProposalAction, LocaleKey>
 
 /**
@@ -346,8 +348,14 @@ export function PlanDetail({ children }: { children: ReactNode }) {
 
 /**
  * 有建议：「建议：」加粗的结论，融合、改写时下面一句写进哪条；「理由：」一句理由；之后是稿，「看和原文的对照」原位换成左右对照。
+ * 改指令文件里的一句另有样子（rule-edit.tsx）。
  */
 function SuggestionView({ suggestion, left, right }: { suggestion: Suggestion; left: MemoryCard; right: MemoryCard | undefined }) {
+  if (suggestion.action === 'edit-rule' && suggestion.ruleEdit !== undefined) return <RuleEditPlan ruleEdit={suggestion.ruleEdit} reason={suggestion.reason} />
+  return <MemorySuggestionView suggestion={suggestion} left={left} right={right} />
+}
+
+function MemorySuggestionView({ suggestion, left, right }: { suggestion: Suggestion; left: MemoryCard; right: MemoryCard | undefined }) {
   const t = useT()
   const [isComparing, setComparing] = useState(false)
   const edit = suggestion.ops.find(op => op.kind === 'edit')
