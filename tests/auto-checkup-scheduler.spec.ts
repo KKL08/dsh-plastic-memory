@@ -20,6 +20,7 @@ import { hostSemanticLlm, type HostModelRoute } from '../src/governance/host-llm
 import { ModelSelectionStore, createBackgroundLlmResolver } from '../src/governance/background-llm.ts'
 import { GLOBAL_CACHE_KEY } from '../src/governance/scope-health.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../src/gui/view-writer.ts'
+import { DREAMS_FIRST_CHECK_MS, DREAMS_CHECK_INTERVAL_MS } from '../src/tools/dreams-scheduler.ts'
 import { AUTO_CHECKUP_FIRST_CHECK_MS, AUTO_CHECKUP_INTERVAL_MS, AutoCheckupScheduler, type AutoCheckupTimer } from '../src/gui/auto-checkup.ts'
 import { CHECKUP_CLAIM_REFRESH_MS } from '../src/gui/checkup-run.ts'
 import { CheckupSuggestions, type CheckupSuggestionsDeps } from '../src/gui/checkup-suggestions.ts'
@@ -253,14 +254,17 @@ const scopeOfRequest = (req: GenerateOptions) => {
 }
 
 describe('自动体检调度：计时', () => {
-  it('启动后 3 分钟第一次检查，之后每 10 分钟检查一次；卸载后定时器全部停掉', async () => {
+  it('启动后 8 分钟第一次检查，之后每 10 分钟检查一次；卸载后定时器全部停掉', async () => {
     const e = env()
     e.scheduler.start()
     expect(e.timers.live()).toEqual([[AUTO_CHECKUP_FIRST_CHECK_MS, null]])
-    expect(AUTO_CHECKUP_FIRST_CHECK_MS).toBe(3 * 60_000)
+    expect(AUTO_CHECKUP_FIRST_CHECK_MS).toBe(8 * 60_000)
     await e.advance(AUTO_CHECKUP_FIRST_CHECK_MS)
     expect(e.timers.live()).toEqual([[AUTO_CHECKUP_INTERVAL_MS, AUTO_CHECKUP_INTERVAL_MS]])
     expect(AUTO_CHECKUP_INTERVAL_MS).toBe(10 * 60_000)
+    expect(DREAMS_FIRST_CHECK_MS).toBe(3 * 60_000)
+    expect(DREAMS_CHECK_INTERVAL_MS).toBe(AUTO_CHECKUP_INTERVAL_MS)
+    expect(AUTO_CHECKUP_FIRST_CHECK_MS - DREAMS_FIRST_CHECK_MS).toBe(5 * 60_000)
     await e.scheduler.dispose()
     expect(e.timers.live()).toEqual([])
   })

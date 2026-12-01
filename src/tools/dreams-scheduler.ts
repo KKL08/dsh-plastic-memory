@@ -15,7 +15,7 @@ import { isIdle, type ActivityView } from '../governance/session-activity.ts'
  */
 
 const MINUTE_MS = 60_000
-/** 启动后先等三分钟，之后每十分钟检查，避免与首轮对话争用资源。 */
+/** 启动后先等三分钟，优先于自动体检检查，避免与首轮对话争用资源。 */
 export const DREAMS_FIRST_CHECK_MS = 3 * MINUTE_MS
 /** 周期与自动体检独立，暂按十分钟检查一次门槛。 */
 export const DREAMS_CHECK_INTERVAL_MS = 10 * MINUTE_MS

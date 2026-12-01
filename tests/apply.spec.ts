@@ -703,9 +703,9 @@ describe('自动体检接线', () => {
     const timer = fakeTimer()
     const ctx = mockCtx({ timer, agentDefaultModel: { currentSelection: () => DEFAULT_ROUTE } })
     await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
-    // 启动后 3 分钟第一次检查
-    const first = timer.timers.find(t => !t.every)!
-    expect(first.delayMs).toBe(3 * 60_000)
+    // 自动体检在启动后 8 分钟首次检查，梦境先在 3 分钟检查
+    const first = timer.timers.filter(t => !t.every)
+    expect(first.map(t => t.delayMs).sort((a, b) => a - b)).toEqual([3 * 60_000, 8 * 60_000])
     // 到点：一次性定时器触发后就不在了
     await fireFirstCheck(timer.timers.filter(t => !t.every && t.isLive))
     expect((await new CheckupRecordStore(sidecar.checkups).list()).map(r => r.completed?.by)).toEqual(['auto'])
