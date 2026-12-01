@@ -608,6 +608,13 @@ All notable changes to this project are documented here. The format follows
   read it. It is on by default and can be turned off under Settings ·
   Appearance.
 
+- In a project's sessions, a global memory that the project settles differently
+  now carries a short note telling the model to follow the project's
+  instruction file or project memory instead. Notes come from conflicts you
+  settle as an exception and from exceptions a checkup reports, and are
+  refreshed at each checkup; when the evidence is incomplete the note is left
+  out rather than risk a wrong one.
+
 ### Changed
 
 - Scopes with Brewing Dreams turned on are no longer checked by the automatic checkup: Brewing Dreams finds conflicts between memories there on its own schedule, and those conflicts get no automatic suggestion. Manual checkups and `memory_scan` still check everything, and their results, `memory_health` and the health view now say which scopes Brewing Dreams covers and whether its last check there was complete, failed or out of date. While Brewing Dreams is on but not running for a scope (weekly budget used up, no model available), new conflicts there are only found by a manual checkup.

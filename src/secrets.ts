@@ -242,6 +242,11 @@ export function maskDiagnostic(text: string): string {
   return maskSecrets(text, { severity: 'suspected' })
 }
 
+/** 要放进一行日志的外部文字（路径、条目 id、异常原话）：先按 maskDiagnostic 遮密钥，再把换行折成空格，伪造不出新的日志行。 */
+export function logLine(text: string): string {
+  return maskDiagnostic(text).replace(/[\r\n]+/g, ' ')
+}
+
 /**
  * 四个面的命中区间，坐标在与 hasSecret 同口径的拼接文本上。先按单个字段找命中；再在拼接文本上找没有整段落在某个字段自身命中里的
  * 区间（跨字段拼接才命中、或从字段自身命中延伸进下一个字段的，如 BEGIN 行在 name、正文在 summary 的私钥）。

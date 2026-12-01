@@ -6,7 +6,7 @@ import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-codes.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
+import { logLine, maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import {
   candidateFingerprint, conflictFingerprint, isConflictOpen, isVisibleTo, premiseIdentity, ruleFindingCopy, verticalOwner, verticalPairKey, type PendingDecisionsStore, type RuleEntrySnapshot,
 } from '../governance/decisions.ts'
@@ -26,7 +26,8 @@ import {
   isCompletionRow, isHit, memberCopyKey, memberIdOf, memberScanFingerprints, planCheckup, publishedFindings, resolveTokenCap, roundOf, semanticKeyPrefix, CROSS_WS_ROUND,
   type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RunStop,
 } from '../governance/checkup-plan.ts'
-import type { CheckupCache } from '../storage/checkup-cache.ts'
+import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
+import { exceptionRows, exceptionSourceOf, ruleState } from '../governance/rule-exceptions.ts'
 import { isModelUnavailableCode } from '../governance/host-llm.ts'
 import {
   cacheInstructions, instructionPrompt, isFileClearable, isFileGone, isRuleReadComplete, isRuleVerifiable, sourceOf, type InstructionFiles, type ReadInstructions,
@@ -40,7 +41,7 @@ import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as is
 import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
 import { isWorkspaceGone } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
-import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, workspaceLabel } from './workspace-gate.ts'
+import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
 import { ledgerLabel, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
 import { createFindingSourceCheck, type FindingSourceDeps } from './finding-sources.ts'
 import {
@@ -68,8 +69,8 @@ export interface ScanToolDeps {
   /** 宿主会话，都按触发调用的会话取：llmOf 按调用解析——provider/model 只能从触发调用的 agent 拿到，插件加载时不存在，
    *  null = 拿不到 LLM（语义层跳过并说明）；contextOf 给当前会话的 workspace（默认口径"当前项目"的来源）。 */
   host: ContextHost<{ workspacePath: string | undefined }> & Pick<HostSession, 'llmOf'>
-  /** 体检结果库：内容检查按批存的结论（见 storage/checkup-cache.ts）。缺省按库里什么都没有处理，每次整批重查。 */
-  checkupCache?: Pick<CheckupCache, 'readRound' | 'write' | 'markRecheck' | 'prune' | 'dropRound' | 'rounds' | 'retryOpen'>
+  /** 体检结果库：内容检查按批存的结论和例外表（见 storage/checkup-cache.ts）。缺省按库里什么都没有处理，每次整批重查，例外表不同步。 */
+  checkupCache?: Pick<CheckupCache, 'readRound' | 'write' | 'markRecheck' | 'prune' | 'dropRound' | 'rounds' | 'retryOpen' | 'exceptionWorkspaces' | 'replaceExceptions' | 'putException'>
   /** 一次体检内容检查的 token 上限（配置 governance.scan.tokenCap，每次现读）；缺省或不是正的有限数用默认值。 */
   tokenCap?: () => unknown
   /** 提交之后的步骤出错、上限配置不对时记日志；缺省用 console。 */
@@ -686,6 +687,54 @@ async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisi
   }
 }
 
+/**
+ * 全库体检要同步例外表的项目：这次体检的项目、表里已经有行的项目（表读不了时没有这一类）、账本来源涉及的项目（锁外列一次账本，
+ * 读不全时漏掉的这次不同步），按路径排序。单项目、勾选范围不用它：前者只同步自己，后者和所列项目取交集就是所列项目。
+ */
+async function workspacesToSync(decisions: Pick<PendingDecisionsStore, 'listAllChecked'>, resultsDb: Pick<CheckupCache, 'exceptionWorkspaces'>, wsList: readonly string[]): Promise<string[]> {
+  const fromLedger = (await decisions.listAllChecked()).entries.flatMap(e => exceptionSourceOf(e)?.workspace ?? [])
+  return [...new Set([...wsList, ...(resultsDb.exceptionWorkspaces() ?? []), ...fromLedger])].sort()
+}
+
+/**
+ * 在写锁内把项目 W 的例外行整体重算一遍（见 rule-exceptions.ts）。写锁降级为进程内保护时只删不加；账本读不全时没有行；
+ * 全局、W 两个作用域各严格读一次，规则一方按锁外取好的指令文件 files 判，「文件不在了」在段内现查。
+ * 替换前（降级时的清空前也一样）再查一次叫停：叫停时这个项目的旧行不动。表打不开、事务失败只记日志。
+ */
+async function syncExceptionsOf(
+  deps: { store: Pick<MemoryStore, 'writeSection' | 'isExclusive' | 'readRaw' | 'listWorkspaceDirs'>; decisions: Pick<PendingDecisionsStore, 'listAllChecked'>; resultsDb: Pick<CheckupCache, 'replaceExceptions'>; log: MemoryLogger },
+  workspace: string, files: InstructionFiles, now: number, checkpoint: () => void,
+): Promise<void> {
+  await deps.store.writeSection(async () => {
+    if (!deps.store.isExclusive()) {
+      checkpoint()
+      deps.resultsDb.replaceExceptions(workspace, [])
+      deps.log.warn(`[plastic-memory] 写锁不是跨进程互斥，项目 ${logLine(workspace)} 的例外表这次只清不加`)
+      return
+    }
+    const ledger = await deps.decisions.listAllChecked()
+    let rows: RuleExceptionRow[] = []
+    if (ledger.isComplete) {
+      const globalCopy = await readScopeEvidence(deps.store, { kind: 'global' })
+      const workspaceCopy = await readScopeEvidence(deps.store, { kind: 'workspace', workspacePath: workspace })
+      const targetKey = (t: BaselineTarget) => JSON.stringify([t.layer, t.file, t.ruleId])
+      const gone = new Map<string, boolean>()
+      for (const e of ledger.entries) {
+        const t = e.baselineTarget
+        if (t !== undefined && t.layer === workspace && !gone.has(targetKey(t))) gone.set(targetKey(t), await isFileGone(files, t))
+      }
+      // 落在 W 的来源和同一关系上的矛盾只涉及全局和 W 两个作用域、W 层的规则
+      rows = exceptionRows(workspace, ledger.entries, {
+        now,
+        copy: ref => (ref.scopeKey === GLOBAL_SCOPE_KEY ? globalCopy : workspaceCopy)(ref.memoryId),
+        rule: t => ruleState(files, t, gone.get(targetKey(t))!),
+      })
+    }
+    checkpoint()
+    if (!deps.resultsDb.replaceExceptions(workspace, rows)) deps.log.warn(`[plastic-memory] 项目 ${logLine(workspace)} 的例外表这次没有写进去，下次体检再同步`)
+  })
+}
+
 /** 指令文件的说明：取不到时垂直冲突没查，被截断时只对照了一部分；没有指令文件是常态，不说明。 */
 function instructionNotes(files: InstructionFiles): ScanNote[] {
   if (files.kind === 'unavailable') {
@@ -841,13 +890,13 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     ...(semanticBatches > 0 ? { semanticBatches } : {}),
     ...(usageTokens !== undefined ? { usageTokens } : {}),
   })
-  /** 提交之后的一步：出错只记日志，结果按已提交的算。 */
-  const afterCommit = async (what: string, fn: () => Promise<void> | void) => {
+  /** 提交之后的一步：出错只记日志，结果按已提交的算。describe 把错误变成日志里的样子（缺省原样）。 */
+  const afterCommit = async (what: string, fn: () => Promise<void> | void, describe: (err: unknown) => unknown = err => err) => {
     try {
       await fn()
     } catch (err) {
       if (err instanceof ScanStopped || isAbort(err, signal)) throw err
-      log.warn(`[plastic-memory] 体检已提交，${what}失败，下次体检再补`, err)
+      log.warn(`[plastic-memory] 体检已提交，${what}失败，下次体检再补`, describe(err))
     }
   }
   // 目录枚举只读标记与文件名：体检清单、scope 校验、缺标记 / 不可读目录的说明都出自它
@@ -1167,6 +1216,17 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     await afterCommit('清理沿关联发的复查信号', () => dropRelatedRechecks(deps.decisions))
   }
   if (checkup) await afterCommit('清掉不在了的项目的规则条冲突', () => dropGoneProjectEntries(deps, listing, checkpoint, log))
+  if (layers !== 'rule' && resultsDb !== undefined) {
+    const syncNow = clock()
+    const exceptionWs = checkup ? requestedWs ?? await workspacesToSync(deps.decisions, resultsDb, wsList) : wsPath !== undefined ? [wsPath] : []
+    for (const workspacePath of exceptionWs) {
+      checkpoint()
+      await afterCommit(`同步项目 ${logLine(workspacePath)} 的例外表`, async () => {
+        const files = roundByKey.get(workspacePath)?.files ?? await instructions({ kind: 'workspace', workspacePath })
+        await syncExceptionsOf({ store: deps.store, decisions: deps.decisions, resultsDb, log }, workspacePath, files, syncNow, checkpoint)
+      }, err => logLine(err instanceof Error ? err.message : String(err)))
+    }
+  }
   if (deps.checkups !== undefined && layers === 'full') {
     const checkups = deps.checkups
     // 约下次接着查只给界面手动体检、自动体检（它们按约的时间排自动体检）；memory_scan 不约

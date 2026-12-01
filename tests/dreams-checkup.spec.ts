@@ -6,7 +6,8 @@ import { FileTable } from '../src/storage/file-table.ts'
 import { OpJournal } from '../src/storage/op-journal.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
-import { CheckupCache } from '../src/storage/checkup-cache.ts'
+import { CheckupCache, readExceptionRows } from '../src/storage/checkup-cache.ts'
+import { memberScanFingerprints } from '../src/governance/checkup-plan.ts'
 import { CHECKUP_CACHE_FILE, GLOBAL_DIR, ARCHIVE_DIR } from '../src/storage/paths.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore, conflictFingerprint } from '../src/governance/decisions.ts'
@@ -438,5 +439,25 @@ describe('对指令文件规则条的矛盾', () => {
     expect(entry!.dreamsReview).toBeUndefined()
     expect(tierCalls).toBe(0)
     expect((await get('mem_new')).status).toBe('active')
+  })
+})
+
+describe('梦境里的体检同步例外表', () => {
+  it.each(['manual', 'auto'] as const)('项目范围的一次运行（%s 触发）：体检步骤收尾同步这个项目的例外表', async (by) => {
+    const W = join(root, 'project-w')
+    const ws: Scope = { kind: 'workspace', workspacePath: W }
+    await dreams.setEnabled('all', true)
+    const g = record({ id: 'mem_g', content: '注释用中文', createdAt: NOW, updatedAt: NOW, lastConfirmedAt: NOW })
+    const p = record({ id: 'mem_p', scope: 'workspace', workspacePath: W, content: '这个项目注释用英文', createdAt: NOW, updatedAt: NOW, lastConfirmedAt: NOW })
+    await store.create(g)
+    await store.create(p)
+    await sidecar.pending.put('pd_exception', {
+      id: 'pd_exception', memoryIds: [g.id, p.id], workspaces: ['global', W], summary: '注释语言', firstSeenAt: NOW, fingerprint: 'f',
+      memberScanFingerprints: memberScanFingerprints([g, p]), settled: { verdict: 'exception', at: NOW },
+    })
+    checkupModel = stubModel()
+    const r = await runDreams(ws, { by }, deps(plan()))
+    expect(r.steps.find(s => s.name === 'checkup')?.state).toBe('done')
+    expect(readExceptionRows(join(root, CHECKUP_CACHE_FILE), W)).toHaveLength(1)
   })
 })
