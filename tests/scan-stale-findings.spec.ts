@@ -884,6 +884,7 @@ describe('体检状态在写锁里核对视图之后才写', () => {
       ...record[0],
       failure: { count: 1, failedAt: at, cause: { kind: 'model-error', message: '模型出错' } },
       modelUnavailable: { kind: 'no-default-model' },
+      modelUnavailableStartedAt: at,
     }])
     expect(e.logs.slice(logged).filter(line => line.includes('读不出 global 的体检视图'))).toHaveLength(4)
 

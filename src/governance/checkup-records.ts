@@ -77,19 +77,22 @@ export class CheckupRecordStore {
   /**
    * 提交点：给这些范围各写一条完成记录；已有记录开始得更晚的范围不写。这个范围查完了，自动体检的连续失败和「模型用不了」
    * 一并清掉（手动体检成功后失败计数清零，下次按新的完成记录计时），记录里的其他内容不动；
-   * 这次开始之后才记下的失败留着（更新的一次没查完、也没发布，视图核对拦不住它）。
-   * continueAt：到了上限停下、还有没查到的，约下次自动体检的时间（见 storage/schema.ts）；不给就清掉旧的。
+   * 这次开始之后才记下的失败、开始得更晚的体检记下的状态留着（更新的一次没查完、也没发布，视图核对拦不住它）。
+   * continueAt：到了上限停下、还有没查到的，约下次自动体检的时间（见 storage/schema.ts）；没有更新体检约的时间时，替换或清掉旧的。
    */
   async complete(scopes: readonly Scope[], completion: CheckupCompletion, continueAt?: number): Promise<void> {
     for (const scope of scopes) {
       const key = checkupKey(scope)
       await this.writeState(scope, completion.startedAt, 'skip', (cur) => {
         if (cur?.completed !== undefined && cur.completed.startedAt > completion.startedAt) return undefined
-        const { failure, modelUnavailable: _modelUnavailable, continueAt: _continueAt, ...rest } = cur ?? { id: key }
+        const { failure, modelUnavailable, modelUnavailableStartedAt, continueAt: priorContinueAt, continueStartedAt, ...rest } = cur ?? { id: key }
         return {
           ...rest, id: key, completed: completion,
           ...(failure !== undefined && failure.failedAt > completion.startedAt ? { failure } : {}),
-          ...(continueAt !== undefined ? { continueAt } : {}),
+          ...(modelUnavailableStartedAt !== undefined && modelUnavailableStartedAt > completion.startedAt ? { modelUnavailable, modelUnavailableStartedAt } : {}),
+          ...(continueStartedAt !== undefined && continueStartedAt > completion.startedAt
+            ? { continueAt: priorContinueAt, continueStartedAt }
+            : continueAt !== undefined ? { continueAt, continueStartedAt: completion.startedAt } : {}),
         }
       })
     }
@@ -101,7 +104,7 @@ export class CheckupRecordStore {
    */
   async recordContinue(scope: Scope, continueAt: number, startedAt: number): Promise<void> {
     const key = checkupKey(scope)
-    await this.writeState(scope, startedAt, 'skip', cur => (cur?.completed !== undefined && cur.completed.startedAt > startedAt ? undefined : { ...cur, id: key, continueAt }))
+    await this.writeState(scope, startedAt, 'skip', cur => (cur?.completed !== undefined && cur.completed.startedAt > startedAt ? undefined : { ...cur, id: key, continueAt, continueStartedAt: startedAt }))
   }
 
   /**
@@ -208,13 +211,18 @@ export function lastCheckupAt(record: CheckupRecord | undefined, cached: Pick<Sc
   return record?.completed?.completedAt ?? fallback
 }
 
-/** 记「模型用不了」的读改写：since 之后这个范围已有体检做完（完成时间不早于它）就不记。 */
+/**
+ * 记「模型用不了」的读改写：since 之后这个范围已有体检做完（完成时间不早于它）就不记。
+ * 开始时刻取已记下的和 since 里较晚的那个：调度轮次补记时 since 是这一轮的开始，不把体检自己记下的更晚时刻改小。
+ */
 function withModelUnavailable(key: string, cause: ModelUnavailableCause, since: number): (cur: CheckupRecord | undefined) => CheckupRecord | undefined {
-  return cur => (cur?.completed !== undefined && cur.completed.completedAt >= since ? undefined : { ...cur, id: key, modelUnavailable: cause })
+  return cur => (cur?.completed !== undefined && cur.completed.completedAt >= since
+    ? undefined
+    : { ...cur, id: key, modelUnavailable: cause, modelUnavailableStartedAt: Math.max(since, cur?.modelUnavailableStartedAt ?? since) })
 }
 
 /** 记一次失败之后的记录：连续失败次数加一，最近一次尝试不再是「模型用不了」。 */
 function withFailure(cur: CheckupRecord | undefined, key: string, cause: CheckupCause, failedAt: number): CheckupRecord {
-  const { modelUnavailable: _modelUnavailable, ...rest } = cur ?? { id: key }
+  const { modelUnavailable: _modelUnavailable, modelUnavailableStartedAt: _modelUnavailableStartedAt, ...rest } = cur ?? { id: key }
   return { ...rest, id: key, failure: { count: (cur?.failure?.count ?? 0) + 1, failedAt, cause } }
 }
