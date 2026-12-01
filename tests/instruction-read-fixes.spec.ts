@@ -1,12 +1,15 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
-import { baselineFor, createInstructionReader, instructionPrompt, type ReadInstructions } from '../src/governance/instructions.ts'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { baselineFor, createInstructionReader, instructionPrompt, splitInstructionFile, SPLIT_CACHE_MAX, type ReadInstructions } from '../src/governance/instructions.ts'
 import { isFullyCovered } from '../src/gui/contract.ts'
-import { checkupEnv, stubModel, type CheckupEnv } from './helpers/checkup-env.ts'
+import { checkupEnv, CHECKUP_NOW, stubModel, type CheckupEnv } from './helpers/checkup-env.ts'
+import { memberScanFingerprints } from '../src/governance/checkup-plan.ts'
+import { conflictFingerprint } from '../src/governance/decisions.ts'
 import { record } from './helpers/record.ts'
 import { instructionFixture } from './helpers/instructions.ts'
+import { compatRules } from '../src/governance/rule-routing.ts'
 import type { Scope } from '../src/scope.ts'
 
 const loadHost = () => import('@deepseek-ai/dsh-agent-instructions')
@@ -70,7 +73,7 @@ it.each(['项目符号链接', '两个全局根'] as const)('%s去重后仍覆�
   const files = await read(target)
   if (files.kind !== 'found') throw new Error('应找到文件')
   expect(files.files[1]!.keeper).toBe(files.files[0]!.file)
-  expect(files.files.map(f => f.send)).toEqual(['full', 'full'])
+  expect(compatRules(files)).toMatchObject({ kind: 'found', missed: { required: [], others: [] } })
   env = await checkupEnv({ instructions: read })
   await env.store.put(record({ id: 'mem_rule', ...(target.kind === 'workspace' ? { scope: 'workspace', workspacePath: project } : {}) }))
   const result = await env.scan({ target: { kind: 'scope', scope: target }, llm: stubModel() })
@@ -152,4 +155,60 @@ it('正常基线与真实宿主整份渲染逐字相同，缺文件时为null', 
   const host = await loadHost()
   const rendered = await host.loadBaselineInstructions({ cwd: project, maxBytes: 65536 })
   expect(await baselineFor(read, { scope: 'workspace', workspacePath: project })).toEqual([rendered!.text])
+})
+
+describe('真实读取下的切分缓存', () => {
+  const read = (scope: Scope = { kind: 'workspace', workspacePath: project }) => createInstructionReader(loadHost)(scope)
+  const found = async (scope?: Scope) => {
+    const files = await read(scope)
+    if (files.kind !== 'found') throw new Error('应找到文件')
+    return files
+  }
+
+  it.each([0, 1, 2])('开头有 %i 个 BOM、后面跟带缩进的标题：读出的标题路径、规则文字、规则身份都和不带 BOM 的一样', async (boms) => {
+    await writeFile(join(project, 'AGENTS.md'), `${'\uFEFF'.repeat(boms)}   # Build\nPrefer pnpm\n`)
+    const [source] = (await found()).files
+    expect(source!.rules).toEqual([{ ruleId: 'aefcb1f0bef1', text: 'Prefer pnpm', headings: ['Build'] }])
+  })
+
+  it('开头两个 BOM 的文件挂了账之后再体检、模型不报：条目不被当成规则没了而清掉', async () => {
+    await writeFile(join(project, 'AGENTS.md'), '\uFEFF\uFEFF   # Build\nPrefer pnpm\n')
+    const [source] = (await found()).files
+    env = await checkupEnv({ instructions: createInstructionReader(loadHost) })
+    const r = record({ id: 'mem_rule', scope: 'workspace', workspacePath: project, content: '用 yarn' })
+    await env.store.put(r)
+    const target = { layer: source!.layer, file: source!.file, path: source!.path, ruleId: 'aefcb1f0bef1' }
+    await env.pending.put('pd_bom', {
+      id: 'pd_bom', kind: 'rule-conflict', memoryIds: [r.id], workspaces: [project], summary: '矛盾', firstSeenAt: CHECKUP_NOW,
+      baselineRef: target.file, baselineTarget: target,
+      memberScanFingerprints: memberScanFingerprints([r]), fingerprint: conflictFingerprint([r], [target.ruleId]),
+    })
+    const result = await env.scan({ target: { kind: 'scope', scope: { kind: 'workspace', workspacePath: project } }, llm: stubModel() })
+    if (result.kind === 'error') throw new Error(result.message)
+    expect((await env.decisions.list()).map(d => d.id)).toEqual(['pd_bom'])
+  })
+
+  it('同内容、不同路径的文件共用一份切分，层和文件身份各是各的；同一路径改了内容就重切', async () => {
+    await writeFile(join(home, 'AGENTS.md'), '统一用 pnpm\n')
+    await writeFile(join(project, 'AGENTS.md'), '统一用 pnpm\n')
+    const files = await found()
+    expect(files.files.map(f => [f.layer, f.path])).toEqual([['global', join(home, 'AGENTS.md')], [project, join(project, 'AGENTS.md')]])
+    expect(files.files[0]!.rules).toBe(files.files[1]!.rules)
+    // 两条规则各指向自己那份来源
+    expect(files.prompt.targets.map(t => t.source)).toEqual(files.files)
+    expect(files.prompt.targets[0]!.source).toBe(files.files[0])
+    expect(files.prompt.targets[1]!.source).toBe(files.files[1])
+    await writeFile(join(project, 'AGENTS.md'), '统一用 yarn\n')
+    const changed = await found()
+    expect(changed.files.map(f => f.rules.map(r => r.text))).toEqual([['统一用 pnpm'], ['统一用 yarn']])
+  })
+
+  it('读不出的文件不占缓存：缓存满时读一份读不出的文件，最早放进去的那份还在', async () => {
+    const first = splitInstructionFile('最早放进去的一份')
+    for (let i = 1; i < SPLIT_CACHE_MAX; i++) splitInstructionFile(`填满缓存 ${i}`)
+    await writeFile(join(project, 'AGENTS.md'), Buffer.from([0xff, 0xfe, 0xfd, 0x0a]))
+    const files = await found()
+    expect(files.files.map(f => f.read)).toEqual(['unread'])
+    expect(splitInstructionFile('最早放进去的一份')).toBe(first)
+  })
 })

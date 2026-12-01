@@ -24,7 +24,8 @@ import type { MemoryRecord } from '../src/record-schema.ts'
 import { scopeKey, type Scope } from '../src/scope.ts'
 import { workspaceDirName } from '../src/storage/paths.ts'
 import { ruleId } from '../src/governance/instruction-rules.ts'
-import { memberScanFingerprints } from '../src/governance/checkup-plan.ts'
+import { memberScanFingerprints, semanticKeyPrefix } from '../src/governance/checkup-plan.ts'
+import { SEMANTIC_PROMPT_VERSION } from '../src/governance/semantic-scan.ts'
 
 // 对规则条的纵向账本：按（记忆副本，层，文件，规则）挂账、归属、清账
 
@@ -339,11 +340,11 @@ describe('不够证据时留着', () => {
     expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry.id])
   })
 
-  it('目标文件没全部发出（partial）：规则不在了也不能当删了的证据', async () => {
-    const { w, W, m, entry } = await projectWorld()
+  it('目标文件读全了、规则不在了：不管这一轮带出了多少规则都清掉', async () => {
+    const { w, W, m } = await projectWorld()
     w.layers[W] = [w.file(W, `统一用 yarn\n\n${LONG_RULE}`)]
     await w.scan(ws(W), m)
-    expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry.id])
+    expect(await w.ruleEntries()).toEqual([])
   })
 
   it('目标文件没全部发出、但目标规则发出了：记忆改过、一起检查过、没再报，照样清掉', async () => {
@@ -360,7 +361,8 @@ describe('不够证据时留着', () => {
     w.layers[W] = [w.file(W, `${LONG_RULE}\n\n统一用 pnpm`)]
     await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '前端目录也用 pnpm' })
     m.findings = []
-    await w.scan(ws(W), m)
+    // 全部重查按全带装：超长规则挡住了这条链，目标规则没发出
+    await w.scan(ws(W), m, { isFullRecheck: true })
     expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry.id])
   })
 
@@ -402,14 +404,22 @@ describe('不够证据时留着', () => {
   it.each([
     ['留下的那一份这一轮再报时被跳过', 'skipped'],
     ['留下的那一份的规则没发出', 'not-sent'],
-    ['留下的那一份没全部发出', 'partial'],
   ] as const)('去重：%s，原条目不清', async (_, kind) => {
     const { w, W, m, entry } = await projectWorld((w, W) => [w.file(W, '统一用 pnpm', { file: 'CLAUDE.md' })])
-    const kept = kind === 'not-sent' ? `${LONG_RULE}\n\n统一用 pnpm` : kind === 'partial' ? `统一用 pnpm\n\n${LONG_RULE}` : '统一用 pnpm'
+    const kept = kind === 'not-sent' ? `${LONG_RULE}\n\n统一用 pnpm` : '统一用 pnpm'
     w.layers[W] = [w.file(W, kept), w.file(W, kept, { file: 'CLAUDE.md', keeper: 'AGENTS.md' })]
     if (kind === 'skipped') busyOnce(w, isPairKey)
-    await w.scan(ws(W), m)
+    // not-sent 按全带装（全部重查）：超长规则挡住了这条链，留下那一份上的目标规则没发出
+    await w.scan(ws(W), m, kind === 'not-sent' ? { isFullRecheck: true } : {})
     expect((await w.ruleEntries()).map(d => d.id)).toContain(entry.id)
+  })
+
+  it('去重：留下的那一份没全部发出、但它上面的目标规则和记忆一起发出了：原条目清掉', async () => {
+    const { w, W, m, entry } = await projectWorld((w, W) => [w.file(W, '统一用 pnpm', { file: 'CLAUDE.md' })])
+    const kept = `统一用 pnpm\n\n${LONG_RULE}`
+    w.layers[W] = [w.file(W, kept), w.file(W, kept, { file: 'CLAUDE.md', keeper: 'AGENTS.md' })]
+    await w.scan(ws(W), m)
+    expect((await w.ruleEntries()).map(d => d.id)).not.toContain(entry.id)
   })
 
   it('去重：清之前去重关系变了（锁内现读不再是同一份），原条目不清', async () => {
@@ -506,10 +516,10 @@ describe('清账在锁内重新核实', () => {
     expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry.id])
   })
 
-  it('进锁之前规则所在的文件变成没全部发出：锁内重算发送状态，不删', async () => {
+  it('进锁之前规则所在的文件变成读不出：锁内重读整层，不删', async () => {
     const { w, W, m, entry } = await projectWorld()
     w.layers[W] = [w.file(W, '统一用 yarn')]
-    beforeClaim(w, key => key === entry.id, async () => { w.layers[W] = [w.file(W, `统一用 yarn\n\n${LONG_RULE}`)] })
+    beforeClaim(w, key => key === entry.id, async () => { w.layers[W] = [w.file(W, '统一用 yarn', { read: 'unread' })] })
     await w.scan(ws(W), m)
     expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry.id])
   })
@@ -970,8 +980,8 @@ describe('提示词版本 5 写下的批结果不再用', () => {
     await w.put({ id: 'mem_g', content: '包管理用 npm' })
     await w.scan(ws(W), ruleModel())
     const [row] = w.e.db.readRound(W)!.rows
-    expect(row!.key.startsWith('semantic-v6:')).toBe(true)
-    const old = row!.key.slice('semantic-v6:'.length)
+    expect(row!.key.startsWith(semanticKeyPrefix(SEMANTIC_PROMPT_VERSION))).toBe(true)
+    const old = row!.key.slice(semanticKeyPrefix(SEMANTIC_PROMPT_VERSION).length)
     w.e.db.write(W, { ...row!, key: old, result })
     w.e.db.prune(W, new Set([old]), 0)
     expect(w.e.db.readRound(W)!.rows.map(r => r.key)).toEqual([old])
@@ -1221,7 +1231,7 @@ describe('上一版提示词写下的批结果', () => {
     const m = stubModel({ findings: [{ type: 'unclear', ids: ['mem_b2'] }] })
     await w.scan(GLOBAL, m)
     const row = w.e.db.readRound('global')!.rows.find(r => r.members?.some(([c]) => c.includes('"mem_b2"')))!
-    const old = row.key.slice('semantic-v6:'.length)
+    const old = row.key.slice(semanticKeyPrefix(SEMANTIC_PROMPT_VERSION).length)
     w.e.db.write('global', { ...row, key: old })
     w.e.db.prune('global', new Set(w.e.db.readRound('global')!.rows.map(r => r.key).filter(k => k !== row.key)), 0)
     expect(w.e.db.readRound('global')!.rows.map(r => r.key)).toContain(old)

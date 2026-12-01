@@ -6,7 +6,8 @@ import { homedir } from 'node:os'
 import type { loadBaselineInstructions, discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instructions'
 import { injectionText } from '../index-line.ts'
 import { maskSecrets } from '../secrets.ts'
-import { splitRules, type InstructionRule } from './instruction-rules.ts'
+import { ruleMatchText, splitRules, type InstructionRule } from './instruction-rules.ts'
+import { meaningfulTerms } from './session-review.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { GLOBAL_SCOPE_KEY, scopeKey, type Scope } from '../scope.ts'
 import type { BaselineTarget, SuggestionBasis } from './schema.ts'
@@ -60,18 +61,20 @@ export function createInstructionReader(load: () => Promise<InstructionsModule>)
       const files: InstructionSource[] = []
       for (const f of discovered) {
         const layer = globalPaths.has(f.absolutePath) ? 'global' : scopeKey(scope)
-        const source: InstructionSource = { layer, file: f.displayPath, path: f.absolutePath, read: 'unread', rules: [], send: 'partial' }
+        const source: InstructionSource = { layer, file: f.displayPath, path: f.absolutePath, read: 'unread', rules: [], terms: [] }
+        let decoded: string | undefined
         try {
           const chunks: Buffer[] = []
           for await (const chunk of createReadStream(f.absolutePath, { end: INSTRUCTION_SOURCE_MAX_BYTES })) chunks.push(chunk)
           const bytes = Buffer.concat(chunks)
-          if (bytes.length <= INSTRUCTION_SOURCE_MAX_BYTES) {
-            source.content = normalizeInstructionText(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-            source.read = 'ok'
-          }
+          if (bytes.length <= INSTRUCTION_SOURCE_MAX_BYTES) decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
         } catch { /* 文件发现后消失或编码损坏，都保留未读状态。 */ }
-        if (source.read === 'ok') {
-          source.rules = splitRules(source.content!)
+        if (decoded !== undefined) {
+          source.content = normalizeInstructionText(decoded)
+          source.read = 'ok'
+          const split = splitInstructionFile(decoded)
+          source.rules = split.rules
+          source.terms = split.terms
           const group = layer === 'global' ? 'global' : dirname(source.path)
           let contents = groups.get(group)
           if (contents === undefined) groups.set(group, contents = new Map())
@@ -111,6 +114,42 @@ function instructionOptions(scope: Scope) {
 function normalizeInstructionText(text: string): string {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
 }
+
+/**
+ * 切分缓存最多留这么多份原文：一次体检读到的指令文件是全局层加各项目层的几份，几十个项目也装得下；
+ * 上限让常驻进程的占用不随见过的项目数一直长。
+ */
+export const SPLIT_CACHE_MAX = 64
+
+/** 一份指令文件切出的规则条和每条的实义词（下标一一对应）。整份深冻结，命中的调用方共用同一份。 */
+export interface SplitRules {
+  readonly rules: readonly InstructionRule[]
+  readonly terms: readonly (readonly string[])[]
+}
+
+/**
+ * 按原文缓存切分结果（进程内）：键是读取器解码出的字符串（解码时照常去掉开头一个 BOM，换行不归一）的 sha1，字符串不同就重切。
+ * 最多 SPLIT_CACHE_MAX 份，满了丢最早放进去的那份（命中不改变先后）。结果深冻结：缓存里的规则和实义词被共用，改不动才不会污染下一次命中。
+ */
+export function createSplitCache(split: (text: string) => InstructionRule[]): (text: string) => SplitRules {
+  const entries = new Map<string, SplitRules>()
+  return (text) => {
+    const key = createHash('sha1').update(text).digest('hex')
+    const hit = entries.get(key)
+    if (hit !== undefined) return hit
+    const rules = split(text).map(rule => Object.freeze({ ...rule, headings: Object.freeze([...rule.headings]) as string[] }))
+    const value: SplitRules = Object.freeze({
+      rules: Object.freeze(rules),
+      terms: Object.freeze(rules.map(rule => Object.freeze([...meaningfulTerms(ruleMatchText(rule))]))),
+    })
+    if (entries.size >= SPLIT_CACHE_MAX) entries.delete(entries.keys().next().value!)
+    entries.set(key, value)
+    return value
+  }
+}
+
+/** 读取器用的切分缓存（进程内一份）。测试构造指令来源时也经它，和真实读取同一口径。 */
+export const splitInstructionFile = createSplitCache(splitRules)
 
 /** 同一次体检内每个作用域只读一次：第一次的结果（含进行中的那次）给之后的调用共用。 */
 export function cacheInstructions(read: ReadInstructions): ReadInstructions {
@@ -153,7 +192,10 @@ export async function verticalSideFor(
 /** 单文件沿用宿主的一 MiB 读取上限。 */
 export const INSTRUCTION_SOURCE_MAX_BYTES = 1024 * 1024
 
-/** 现读的指令来源；content 只用于核对宿主渲染，不能替代规则条外发。 */
+/**
+ * 现读的指令来源；content 只用于核对宿主渲染，不能替代规则条外发。rules、terms 来自切分缓存（冻结、共用），下标一一对应；
+ * 读不出的文件两者都为空。这个对象本身每次读取新建，体检的装包只读它、不改它。
+ */
 export interface InstructionSource {
   layer: string
   file: string
@@ -161,36 +203,50 @@ export interface InstructionSource {
   read: 'ok' | 'unread'
   content?: string
   keeper?: string
-  rules: InstructionRule[]
-  send: 'full' | 'partial'
+  rules: readonly InstructionRule[]
+  /** 每条规则的实义词（规则原文加标题路径，见 instruction-rules.ts ruleMatchText）。 */
+  terms: readonly (readonly string[])[]
 }
 
 /** 一次调用里的规则标识与原始来源，解析输出时只认这份映射。 */
 export interface InstructionTarget { id: string; source: InstructionSource; rule: InstructionRule }
 
-/** 已按字节预算挑选并遮盖的规则条段。 */
-export interface InstructionPrompt { text: string; targets: InstructionTarget[] }
+/**
+ * 已按字节预算挑选并遮盖的规则条段。isNothingPicked：有可外发的规则、这一批一条都没带出（没挑出相关的，或都被上限挡掉），
+ * 提示词据它写一句说明，不说成没有基线。
+ */
+export interface InstructionPrompt { text: string; targets: InstructionTarget[]; isNothingPicked?: boolean }
 
 /** 用户写的规则与标题先遮盖疑似凭据，再折成一行。 */
 export function instructionText(text: string): string {
   return injectionText(maskSecrets(text, { severity: 'suspected' }))
 }
 
-/** 只读取本次读取器已准备好的规则段，不重新格式化或改变发送状态。 */
+/** 只读取本次读取器已准备好的兼容规则段（全带时的装法），不重新格式化。 */
 export function instructionPrompt(input: InstructionFiles): InstructionPrompt | null {
   return input.kind === 'found' ? input.prompt : null
 }
 
-/** 读取完成后一次性计算规则段和发送状态；调用方之后只读这份结果。 */
+/** 读取完成后一次性计算兼容规则段；调用方之后只读这份结果。 */
 export function prepareInstructionFiles(input: Omit<Extract<InstructionFiles, { kind: 'found' }>, 'prompt'>): Extract<InstructionFiles, { kind: 'found' }> {
   return { ...input, prompt: buildInstructionPrompt(input.files) }
 }
 
-/** 两条链各自从具体到宽泛挑文件，输出仍按发现顺序；预算包含分组、标题和标识。 */
-function buildInstructionPrompt(files: InstructionSource[]): InstructionPrompt {
+/** 一份文件和它按整轮统一编号的规则（R1 起，按发现顺序、文件内顺序，读不出和被去重的文件的规则也占号）。 */
+export interface NumberedFile { source: InstructionSource; rules: InstructionTarget[] }
+
+/** 整轮统一编号：全带和按批挑选共用这一份编号，没带出的规则也占号，规则号不随挑选结果变。 */
+export function numberedRules(files: readonly InstructionSource[]): NumberedFile[] {
   let nextId = 0
-  const candidates = files.map(source => ({ source, rules: source.rules.map(rule => ({ id: `R${++nextId}`, source, rule })) }))
-  // 标识在选择前分配，预算不会因选择结果改变位数。
+  return files.map(source => ({ source, rules: source.rules.map(rule => ({ id: `R${++nextId}`, source, rule })) }))
+}
+
+/**
+ * 兼容装法（规则少、全部重查、退回全带时用）：两条链各自从具体到宽泛挑文件，遇到第一条装不下的规则这条链就停，输出仍按发现顺序；
+ * 预算包含分组、标题和标识。只读 files，不改它们。
+ */
+function buildInstructionPrompt(files: readonly InstructionSource[]): InstructionPrompt {
+  const candidates = numberedRules(files)
   const selected = new Map<InstructionSource, InstructionTarget[]>()
   const header = ruleSectionHeader
   const line = ruleSectionLine
@@ -198,14 +254,9 @@ function buildInstructionPrompt(files: InstructionSource[]): InstructionPrompt {
     let remaining = INSTRUCTION_MAX_BYTES
     let isStopped = false
     for (const { source, rules } of candidates.toReversed()) {
-      if ((source.layer === 'global') !== isGlobal) continue
-      source.send = 'partial'
-      if (source.read === 'unread' || source.keeper !== undefined) continue
-      if (rules.length === 0) { source.send = 'full'; continue }
-      if (isStopped) continue
+      if ((source.layer === 'global') !== isGlobal || !isFileClearable(source) || rules.length === 0 || isStopped) continue
       const picked: InstructionTarget[] = []
-      const overhead = Buffer.byteLength(header(source))
-      let used = overhead
+      let used = Buffer.byteLength(header(source))
       for (const rule of rules) {
         const bytes = Buffer.byteLength(line(rule))
         if (used + bytes > remaining) { isStopped = true; break }
@@ -213,11 +264,7 @@ function buildInstructionPrompt(files: InstructionSource[]): InstructionPrompt {
         used += bytes
       }
       if (picked.length > 0) { selected.set(source, picked); remaining -= used }
-      if (picked.length === rules.length) source.send = 'full'
     }
-  }
-  for (const source of files) {
-    if (source.keeper !== undefined) source.send = files.find(f => f.layer === source.layer && f.file === source.keeper)!.send
   }
   const sent = candidates.flatMap(({ source }) => selected.get(source) ?? [])
   return { text: candidates.map(({ source }) => selected.has(source) ? header(source) + selected.get(source)!.map(line).join('') : '').join(''), targets: sent }
@@ -233,9 +280,9 @@ export function ruleSectionLine(t: InstructionTarget): string {
   return `${t.rule.headings.length ? `标题：${instructionText(t.rule.headings.join(' / '))}\n` : ''}- rule=${t.id} ${instructionText(t.rule.text)}\n`
 }
 
-/** 指令文件的规则条都查全了：没有读不出的文件，每份文件的规则条都完整发出。体检覆盖和说明按它判，不看宿主渲染的省略、截断。 */
+/** 指令文件都读全了：没有读不出的文件。带出了哪些规则另算（见 governance/rule-routing.ts 每批的没带上清单）；不看宿主渲染的省略、截断。 */
 export function isRuleReadComplete(files: Extract<InstructionFiles, { kind: 'found' }>): boolean {
-  return !files.files.some(f => f.read === 'unread' || f.send === 'partial')
+  return !files.files.some(f => f.read === 'unread')
 }
 
 /** 目标所在的那份文件（按层和显示路径认）；这一轮发现结果里没有为 undefined。 */
@@ -249,9 +296,11 @@ export function isRuleVerifiable(files: InstructionFiles, t: BaselineTarget): bo
   return source?.read === 'ok' && source.rules.some(r => r.ruleId === t.ruleId)
 }
 
-/** 这份文件里「没有某条规则」可以当证据：读成了、不是和别的文件内容相同而被去重的那份、这一轮规则条全部发出。 */
+/**
+ * 这份文件读全了、不是和别的文件内容相同而被去重的那份：它的规则条可以外发，它里面「没有某条规则」也可以当证据（和这一轮带出了哪些规则无关）。
+ */
 export function isFileClearable(source: InstructionSource): boolean {
-  return source.read === 'ok' && source.keeper === undefined && source.send === 'full'
+  return source.read === 'ok' && source.keeper === undefined
 }
 
 /**

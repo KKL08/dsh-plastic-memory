@@ -1329,8 +1329,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const { splitRules } = await import('../../src/governance/instruction-rules.ts')
       const read = await createInstructionReader(() => import('@deepseek-ai/dsh-agent-instructions'))({ kind: 'workspace', workspacePath: ws })
       const source = read.kind === 'found' ? read.files.find(f => realpathSync(f.path) === realpathSync(path)) : undefined
-      const rulesMatch = source?.read === 'ok' && source.send === 'full' && JSON.stringify(source.rules) === JSON.stringify(splitRules('探针 指令文件\n'))
-      const sources = read.kind === 'found' ? read.files.map(file => ({ file: file.file, read: file.read, send: file.send, rules: file.rules.length })) : []
+      const expected = splitRules('探针 指令文件\n')
+      const rulesMatch = source?.read === 'ok' && JSON.stringify(source.rules) === JSON.stringify(expected)
+        && read.kind === 'found' && read.prompt.targets.some(t => t.source === source && t.rule.ruleId === expected[0]?.ruleId)
+      const sources = read.kind === 'found' ? read.files.map(file => ({ file: file.file, read: file.read, rules: file.rules.length, sent: read.prompt.targets.filter(t => t.source === file).length })) : []
       return { ok: own !== undefined && mtimeMs === fixed.getTime() && rulesMatch, detail: `files=${JSON.stringify(files.map(f => f.displayPath))} sources=${JSON.stringify(sources)} mtime=${mtimeMs === undefined ? '（没找到）' : new Date(mtimeMs).toISOString()}` }
     })
 

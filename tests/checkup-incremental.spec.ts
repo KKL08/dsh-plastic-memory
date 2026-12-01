@@ -1331,7 +1331,8 @@ describe('规则条身份和不完整覆盖', () => {
   })
 
   it.each(['none', 'unavailable', 'read', 'unread', 'partial'] as const)('%s映射为既有覆盖状态', async state => {
-    const files = instructionFixture(state === 'partial' ? 'x'.repeat(65536) : '用 npm')
+    // partial：一条和记忆有共同词（「内容」）、单条就超过上限的规则，入选了却装不下
+    const files = instructionFixture(state === 'partial' ? `内容 ${'x'.repeat(65536)}` : '用 npm')
     if (state === 'unread') { files.files[0]!.read = 'unread'; files.files[0]!.rules = [] }
     const e = await env({ instructions: instructionsOf({ global: state === 'none' ? { kind: 'none' } : state === 'unavailable' ? { kind: 'unavailable', reason: '取不到' } : files }) })
     await e.store.put(record({ id: 'mem_rule' }))

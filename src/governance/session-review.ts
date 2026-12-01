@@ -301,9 +301,9 @@ const tokenize = createTokenizer()
 
 /**
  * 一段文字的实义词：按检索覆盖度的规则（groupQueryTerms）去掉中英文虚词，CJK 内容段交给检索分词（二字切分），
- * 其余文字按整词和子词，去重。
+ * 其余文字按整词和子词，去重。拉丁字母都是小写（检索分词的口径）。体检的规则路由也按它比对记忆和规则。
  */
-function meaningfulTerms(text: string): Set<string> {
+export function meaningfulTerms(text: string): Set<string> {
   const tokens = [...new Set(tokenize(text))]
   const terms = new Set<string>()
   for (const group of groupQueryTerms(text, tokens, tokenize)) {

@@ -50,7 +50,7 @@ export function isAbort(err: unknown, signal?: AbortSignal): boolean {
  * 体检提示词的版本：改系统提示词、记忆行格式（semanticMemoryLine）或基线段落的写法时加一。
  * 体检结果按它区分，换了版本，按旧提示词查出的结论不再沿用。
  */
-export const SEMANTIC_PROMPT_VERSION = 6
+export const SEMANTIC_PROMPT_VERSION = 7
 
 /** 一次调用里记忆列表的 token 预算（snapshot.estimateTokens 估算）。整库塞进一条消息会撑爆上下文窗口，超了就分批。 */
 export const SEMANTIC_BATCH_TOKEN_BUDGET = 30_000
@@ -93,9 +93,9 @@ export function buildSemanticPrompt(
   versions?: VersionCounts,
 ): { system: string; user: string } {
   // 基线段已按规则条遮盖并计过预算，原始渲染文本只用于账本指纹。
-  const baselineSection = baseline
-    ? `## 权威配置基线（AGENTS.md/CLAUDE.md）\n${baseline.text}`
-    : '## 权威配置基线\n（无权威配置基线，跳过垂直冲突检测）'
+  const baselineSection = baseline === null ? '## 权威配置基线\n（无权威配置基线，跳过垂直冲突检测）'
+    : baseline.isNothingPicked === true ? '## 权威配置基线（AGENTS.md/CLAUDE.md）\n（这一批没有挑出相关的规则条，跳过垂直冲突检测）'
+      : `## 权威配置基线（AGENTS.md/CLAUDE.md）\n${baseline.text}`
   return {
     system: SYSTEM_PROMPT,
     user: `${project !== undefined ? `${projectSection(maskSecrets(project), baseline !== null)}\n\n` : ''}${baselineSection}\n\n## 记忆列表（共 ${records.length} 条）\n${records.map(r => {
@@ -105,11 +105,11 @@ export function buildSemanticPrompt(
   }
 }
 
-/** 检查项目时放在基线前的一段：检查的是哪个项目；有基线时说明基线是这个项目的指令文件、怎么用它。 */
+/** 检查项目时放在基线前的一段：检查的是哪个项目；有基线时说明基线是取自这个项目指令文件的规则条、怎么用它。 */
 function projectSection(project: string, hasBaseline: boolean): string {
   const lines = [`## 这次检查的项目\n这次检查的是项目 ${project} 的记忆，列表里也会带上全局记忆供跨层对照。`]
   if (hasBaseline) {
-    lines.push(`下面的基线是项目 ${project} 的指令文件（含全局层），基线里说的「本项目」「这个项目」都指 ${project}。对照基线检查项目记忆与它有没有冲突、冗余。`)
+    lines.push(`下面的基线是取自项目 ${project} 的指令文件（含全局层）的规则条，基线里说的「本项目」「这个项目」都指 ${project}。对照基线检查项目记忆与它有没有冲突、冗余。`)
   }
   return lines.join('\n')
 }

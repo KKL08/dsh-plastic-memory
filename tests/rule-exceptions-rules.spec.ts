@@ -105,15 +105,14 @@ describe('一份副本、一条规则的三态', () => {
     expect(copyState(fp, { kind: 'unknown' }, NOW)).toBe('unknown')
   })
 
-  it('规则：完整读到的文件里有这条为有效（只发出一部分、去重掉的那份也算）；读到但没有这条、文件确实不在为失效；其余为不知道', () => {
+  it('规则：完整读到的文件里有这条为有效（去重掉的那份也算）；读到但没有这条、文件确实不在为失效；其余为不知道', () => {
     const files = layeredInstructions([{ layer: W, text: '注释用英文' }])
     expect(ruleState(files, target, false)).toBe('valid')
-    expect(ruleState({ ...files, files: files.files.map(f => ({ ...f, send: 'partial' as const })) }, target, false)).toBe('valid')
     const dup = layeredInstructions([{ layer: W, text: '注释用英文' }, { layer: W, file: 'CLAUDE.md', text: '注释用英文', keeper: 'AGENTS.md' }])
     expect(ruleState(dup, { ...target, file: 'CLAUDE.md' }, false)).toBe('valid')
     const other = layeredInstructions([{ layer: W, text: '注释用中文' }])
     expect(ruleState(other, target, false)).toBe('invalid')
-    expect(ruleState({ ...other, files: other.files.map(f => ({ ...f, send: 'partial' as const, keeper: 'X.md' })) }, target, false)).toBe('invalid')
+    expect(ruleState({ ...other, files: other.files.map(f => ({ ...f, keeper: 'X.md' })) }, target, false)).toBe('invalid')
     expect(ruleState({ kind: 'none' }, target, true)).toBe('invalid')
     expect(ruleState(layeredInstructions([{ layer: W, text: '注释用英文', read: 'unread' }]), target, false)).toBe('unknown')
     expect(ruleState({ kind: 'unavailable', reason: 'x' }, target, false)).toBe('unknown')

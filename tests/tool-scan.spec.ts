@@ -1072,7 +1072,7 @@ describe('executeScan 垂直冲突按记忆所在项目取指令文件', () => {
     const forProject = (ws: string) => calls.filter(c => c.includes(`这次检查的是项目 ${ws} 的记忆`))
     for (const [ws, own, other] of [['/proj-a', 'A：用 pnpm', 'B：用 yarn'], ['/proj-b', 'B：用 yarn', 'A：用 pnpm']] as const) {
       expect(forProject(ws)).toHaveLength(1)
-      expect(forProject(ws)[0]).toContain(`下面的基线是项目 ${ws} 的指令文件`)
+      expect(forProject(ws)[0]).toContain(`下面的基线是取自项目 ${ws} 的指令文件`)
       expect(forProject(ws)[0]).toContain(own)
       expect(forProject(ws)[0]).not.toContain(other)
     }

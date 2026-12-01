@@ -287,7 +287,7 @@ export function coverageText(c: CheckupCoverage, opts: { isLastCheckup?: boolean
   }
   if (c.oldestCheckedAt !== null) parts.push(`最久一次检查在 ${localDay(c.oldestCheckedAt)}`)
   if (c.baseline === 'unavailable') parts.push('指令文件取不到，没对照')
-  if (c.baseline === 'truncated') parts.push('指令文件太长被截断，只对照了前面一部分')
+  if (c.baseline === 'truncated') parts.push('指令文件未读全或规则超过发送上限，只对照了其中一部分')
   if (!c.isReadComplete) parts.push('有记忆文件读不出或目录读不了，这个范围没读全')
   return parts.join('；')
 }

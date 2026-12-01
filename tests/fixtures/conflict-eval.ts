@@ -1,6 +1,5 @@
 import { z } from 'zod'
-import { prepareInstructionFiles } from '../../src/governance/instructions.ts'
-import { splitRules } from '../../src/governance/instruction-rules.ts'
+import { prepareInstructionFiles, splitInstructionFile, type InstructionFiles } from '../../src/governance/instructions.ts'
 import { memoryRecordSchema, type MemoryRecord } from '../../src/record-schema.ts'
 
 export const CATEGORIES = ['contradiction', 'change', 'exception', 'premise-changed'] as const
@@ -15,10 +14,19 @@ export const caseSchema = z.object({
   project: z.string().optional(),
   expected: z.enum([...CATEGORIES, 'none']),
   conclusion: z.string().min(1),
-}).transform(item => ({ ...item, baseline: item.baseline === null ? null : prepareInstructionFiles({ kind: 'found', texts: [], isTruncated: false, rendered: { omitted: [], truncated: [] },
-    files: item.baseline.map(source => ({ ...source, path: `${source.layer}/${source.file}`, content: source.text, read: 'ok', send: 'partial', rules: splitRules(source.text) })),
-  }).prompt }))
+}).transform((item) => {
+  const files = instructionFilesOf(item.baseline)
+  return { ...item, files, baseline: files.kind === 'found' ? files.prompt : null }
+})
 export type EvalCase = z.input<typeof caseSchema>
+
+/** 题目的指令文件片段按读取器的结果构造（切分、兼容规则段照真实读取器算）；没有片段为 none。 */
+export function instructionFilesOf(baseline: readonly { layer: string; file: string; text: string }[] | null): InstructionFiles {
+  if (baseline === null) return { kind: 'none' }
+  return prepareInstructionFiles({ kind: 'found', texts: [], isTruncated: false, rendered: { omitted: [], truncated: [] },
+    files: baseline.map(source => ({ layer: source.layer, file: source.file, path: `${source.layer}/${source.file}`, content: source.text, read: 'ok', ...splitInstructionFile(source.text) })),
+  })
+}
 
 function memory(id: string, content: string, scope: 'global' | 'workspace' = 'workspace'): MemoryRecord {
   return {

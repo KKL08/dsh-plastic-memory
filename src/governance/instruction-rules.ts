@@ -16,6 +16,11 @@ export function ruleId(text: string): string {
   return createHash('sha1').update(normalizeRule(text)).digest('hex').slice(0, 12)
 }
 
+/** 规则一侧参与路由比对的文字：规则原文、换行、标题路径（空格连接）。实义词和锚点子串都按它算。 */
+export function ruleMatchText(rule: InstructionRule): string {
+  return `${rule.text}\n${rule.headings.join(' ')}`
+}
+
 /** 按块切分 Markdown；围栏和表格保持完整，同一文件里相同身份只留首次出现。 */
 export function splitRules(text: string): InstructionRule[] {
   const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')

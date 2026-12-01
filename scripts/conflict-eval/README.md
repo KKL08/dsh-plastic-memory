@@ -12,6 +12,13 @@ DEEPSEEK_API_KEY=... bash scripts/conflict-eval/run.sh
 
 脚本在临时的隔离目录里装上钉版宿主，用宿主的默认模型逐题调用现有的语义扫描，凭据只写进那个目录，退出时删除。逐题的原始响应和评分写到 `output/conflict-eval/`（已忽略，不进仓库），终端只打印汇总。GitHub 上的 `conflict evaluation` 工作流只能手动触发，跑同一个脚本。
 
+两个可选的环境变量用来对照规则多时的情形，都跟在命令前面：
+
+- `CONFLICT_EVAL_PAD=on`：给每道带指令文件的题在第一份文件后面垫上不相干的规则，直到全部规则超过按批挑选规则的阈值（垫到阈值的两倍）；也可以写一个字节数。
+- `CONFLICT_EVAL_ROUTING=off`：不按批挑选，每批照旧带上全部规则。
+
+同一模型、同样的填充下各跑一次，比较报告里的 `targets`、`summary` 的误报和 `routing.tokens`。`targets` 按目标计分：纵向矛盾题里，题目的记忆和题目自己的每条规则配成一个预期目标；`hits` 是报对的预期目标，`misses` 是漏报的，`extras` 是多报的（报在填充规则或别的规则上的矛盾，以及不该有纵向矛盾的题里报出的）。按类别的 `summary` 留作辅助。`routing` 里另记三个比例：`zeroHitMemberRatio` 是没命中任何规则的记忆占比，`zeroHitBatchRatio` 是至少有一条这种记忆的批占比，`trimmedBatchRatio` 是带出的规则少于全带的批占比。每题的 `routing.carriedRules` 是这一题带出的规则，`targets.extraTargets` 列出多报的目标。
+
 不带 key 的部分在常规测试里：`tests/conflict-eval.spec.ts` 检查题目格式、覆盖面和评分规则。
 
 ## 题目与评分

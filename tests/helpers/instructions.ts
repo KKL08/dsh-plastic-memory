@@ -1,5 +1,4 @@
-import { splitRules } from '../../src/governance/instruction-rules.ts'
-import { instructionPrompt, instructionTexts, prepareInstructionFiles, type InstructionFiles, type ReadInstructions } from '../../src/governance/instructions.ts'
+import { instructionPrompt, instructionTexts, prepareInstructionFiles, splitInstructionFile, type InstructionFiles, type ReadInstructions } from '../../src/governance/instructions.ts'
 import { scopeKey, type Scope } from '../../src/scope.ts'
 
 /**
@@ -21,10 +20,10 @@ export const noInstructions: ReadInstructions = instructionsOf()
 /** 按宿主格式构造现读原文和渲染文本，供规则条的用例使用。文件的绝对路径按层给（全局层在 GLOBAL_INSTRUCTIONS_DIR 下，项目层在项目路径下）。 */
 export function instructionFixture(text: string, layer = 'global'): Extract<InstructionFiles, { kind: 'found' }> {
   return prepareInstructionFiles({ kind: 'found', texts: [`Instructions from: AGENTS.md\n\n${text}`.replaceAll('</system-reminder>', '<\\/system-reminder>')], isTruncated: false,
-    files: [{ file: 'AGENTS.md', path: layerFilePath(layer, 'AGENTS.md'), layer, read: 'ok', send: 'full', content: text, rules: splitRules(text) }], rendered: { omitted: [], truncated: [] } })
+    files: [{ file: 'AGENTS.md', path: layerFilePath(layer, 'AGENTS.md'), layer, read: 'ok', content: text, ...splitInstructionFile(text) }], rendered: { omitted: [], truncated: [] } })
 }
 
-/** 指令文件太长、规则条只发出了前面一部分（后面一条超过上限，文件 send 为 partial；宿主渲染同样截断）。 */
+/** 指令文件太长、规则条只发出了前面一部分（后面一条超过上限、没带出；宿主渲染同样截断）。 */
 export function partialInstructionFixture(text: string, layer = 'global'): Extract<InstructionFiles, { kind: 'found' }> {
   return { ...instructionFixture(`${text}\n\n${'长'.repeat(30_000)}`, layer), isTruncated: true }
 }
@@ -40,7 +39,7 @@ export function layerFilePath(layer: string, file: string): string {
 /** 一份分层的指令文件：layer、file 给身份，path 缺省按 layerFilePath；read 缺省读成了，keeper 给出时是去重掉的那份。 */
 export interface LayeredFile { layer: string; file?: string; path?: string; text: string; read?: 'ok' | 'unread'; keeper?: string }
 
-/** 按发现顺序给几份分层文件，构造读取器的结果（规则条段和发送状态照真实读取器算）。 */
+/** 按发现顺序给几份分层文件，构造读取器的结果（规则条和兼容规则段照真实读取器算）。 */
 export function layeredInstructions(files: readonly LayeredFile[]): Extract<InstructionFiles, { kind: 'found' }> {
   return prepareInstructionFiles({
     kind: 'found', texts: [], isTruncated: false, rendered: { omitted: [], truncated: [] },
@@ -48,7 +47,7 @@ export function layeredInstructions(files: readonly LayeredFile[]): Extract<Inst
       const file = f.file ?? 'AGENTS.md'
       const isRead = (f.read ?? 'ok') === 'ok'
       return {
-        layer: f.layer, file, path: f.path ?? layerFilePath(f.layer, file), read: f.read ?? 'ok', send: 'full' as const, rules: isRead ? splitRules(f.text) : [],
+        layer: f.layer, file, path: f.path ?? layerFilePath(f.layer, file), read: f.read ?? 'ok', ...(isRead ? splitInstructionFile(f.text) : { rules: [], terms: [] }),
         ...(isRead ? { content: f.text } : {}), ...(f.keeper !== undefined ? { keeper: f.keeper } : {}),
       }
     }),

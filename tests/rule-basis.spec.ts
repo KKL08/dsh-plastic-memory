@@ -3,6 +3,7 @@ import { instructionPrompt, ruleBasisFor, type InstructionFiles } from '../src/g
 import type { BaselineTarget } from '../src/governance/schema.ts'
 import { ruleId } from '../src/governance/instruction-rules.ts'
 import { layeredInstructions, withRenderedInstructions, type LayeredFile } from './helpers/instructions.ts'
+import { compatRules } from '../src/governance/rule-routing.ts'
 import { scopeKey, type Scope } from '../src/scope.ts'
 
 // 处理建议和采纳时对照的指令文件：目标规则在最前，再装同一层里其余能核对的规则
@@ -45,7 +46,7 @@ describe('依据文本', () => {
 
   it('目标规则在没全部发出的文件里、但读到了：照样给依据', async () => {
     const files = layeredInstructions([{ layer: W, text: `统一用 pnpm\n\n${LONG}` }])
-    expect(files.files[0]!.send).toBe('partial')
+    expect(compatRules(files)).toMatchObject({ kind: 'found', missed: { others: [{ rule: { text: LONG } }] } })
     expect(await ruleBasisFor(reader({ [W]: [{ layer: W, text: `统一用 pnpm\n\n${LONG}` }] }).read, target(W, '统一用 pnpm'))).not.toBeNull()
   })
 

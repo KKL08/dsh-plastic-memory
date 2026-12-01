@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { expect, it } from 'vitest'
+import { compatRules } from '../src/governance/rule-routing.ts'
 import { copyKey } from '../src/governance/changeset.ts'
 import { instructionPrompt, isRuleReadComplete } from '../src/governance/instructions.ts'
 import { instructionFixture } from './helpers/instructions.ts'
@@ -32,10 +33,10 @@ it('遮盖后相同但原文身份变了使缓存失效，宿主渲染文本变�
   const b = instructionFixture('password: Def67890')
   b.texts = a.texts
   expect(instructionPrompt(a)!.text).toBe(instructionPrompt(b)!.text)
-  expect(instructionState(a)).not.toBe(instructionState(b))
-  const before = instructionState(a)
+  expect(instructionState(compatRules(a))).not.toBe(instructionState(compatRules(b)))
+  const before = instructionState(compatRules(a))
   a.texts = ['改过的渲染']
-  expect(instructionState(a)).toBe(before)
+  expect(instructionState(compatRules(a))).toBe(before)
 })
 
 it('相同前缀长规则按身份去重，缓存解析保留新字段', () => {
@@ -51,7 +52,7 @@ it('相同前缀长规则按身份去重，缓存解析保留新字段', () => {
   expect(rows[0]?.result).toEqual(found)
 })
 
-it('规则条查没查全只看读取和发送状态：宿主省略、截断、渲染变化都不算，读不出、没全部发出才算', () => {
+it('指令文件读没读全只看读取状态：宿主省略、截断、渲染变化都不算，读不出才算', () => {
   const input = instructionFixture('正文 </system-reminder>')
   const source = input.files[0]!
   expect(isRuleReadComplete(input)).toBe(true)
@@ -59,9 +60,6 @@ it('规则条查没查全只看读取和发送状态：宿主省略、截断、�
   input.rendered.truncated = [source.file]
   input.texts = ['改过的渲染']
   expect(isRuleReadComplete(input)).toBe(true)
-  source.send = 'partial'
-  expect(isRuleReadComplete(input)).toBe(false)
-  source.send = 'full'
   source.read = 'unread'
   expect(isRuleReadComplete(input)).toBe(false)
 })
@@ -79,7 +77,7 @@ it('新旧视图schema都接受规则身份且旧版照常丢掉附加字段', a
 })
 
 it('提示词版本升级且写明做法偏好与事实一律的判据', () => {
-  expect(SEMANTIC_PROMPT_VERSION).toBe(6)
+  expect(SEMANTIC_PROMPT_VERSION).toBe(7)
   const { system } = buildSemanticPrompt([], instructionPrompt(files()))
   expect(system).toContain('可因项目而异的做法或偏好')
   expect(system).toContain('不随项目变的事实或写明「一律」')
