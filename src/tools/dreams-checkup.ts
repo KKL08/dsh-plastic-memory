@@ -49,6 +49,7 @@ export const checkupStep = (deps: CheckupStepDeps): DreamsStep => ({
     try {
       const result = await runScan({
         target: { kind: 'scope', scope: ctx.scope }, llm, isRefreshSkipped: true, shouldStop: ctx.shouldStop,
+        ...(ctx.scope.kind === 'workspace' ? { currentWorkspace: ctx.scope.workspacePath } : {}),
         onUsage: (tokens) => { usage.push(ctx.addUsage(tokens)) },
         ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       }, deps.scan)
