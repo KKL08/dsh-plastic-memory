@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { SOURCE_CHECK_LIMIT, type FindingSourceDeps } from '../src/tools/finding-sources.ts'
+import { createFindingSourceCheck, SOURCE_CHECK_LIMIT, type FindingSourceDeps } from '../src/tools/finding-sources.ts'
 import type { ReadEventFn, RawEvent } from '../src/tools/source.ts'
-import type { PendingDecision } from '../src/governance/schema.ts'
+import type { Finding, PendingDecision } from '../src/governance/schema.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
-import type { ScanToolResult, SingleScanResult } from '../src/tools/scan.ts'
+import { ScanStopped, type ScanToolResult, type SingleScanResult } from '../src/tools/scan.ts'
 import { checkupEnv, type CheckupEnv } from './helpers/checkup-env.ts'
 import { findingModel, verifyReply, type FindingModel } from './helpers/finding-model.ts'
 import { instructionsOf } from './helpers/instructions.ts'
@@ -362,5 +362,58 @@ describe('沿用与范围', () => {
     await bare.scan({ llm: m2 })
     expect(m2.verifyCalls).toEqual([])
     expect(await only(bare)).not.toHaveProperty('sourceCheck')
+  })
+})
+
+
+describe('来源回查响应叫停', () => {
+  const pairs = Array.from({ length: SOURCE_CHECK_LIMIT }, (_, i) => [mem(`mem_left${i}`), mem(`mem_right${i}`)])
+  const findings: Finding[] = pairs.map(pair => ({ type: 'conflict', layer: 'semantic', severity: 'critical', memoryIds: pair.map(r => r.id), summary: '说法冲突', suggestedAction: '核实出处' }))
+
+  it('第一对开始前已经叫停时不读出处、不调模型', async () => {
+    const host = fakeHost()
+    const model = findingModel()
+    const check = createFindingSourceCheck(host.sources, model, undefined, undefined, () => true)
+    expect(await check(findings, pairs.flat())).toEqual([])
+    expect(host.reads).toEqual([])
+    expect(model.verifyCalls).toHaveLength(0)
+  })
+
+  it('一对查完时叫停，保留这一对的结果且不再查剩下的来源', async () => {
+    const host = fakeHost()
+    const model = findingModel()
+    let isStopped = false
+    let stopChecks = 0
+    model.verify = () => { isStopped = true; return verifyReply('exception') }
+    const check = createFindingSourceCheck(host.sources, model, undefined, undefined, () => { stopChecks++; return isStopped })
+    expect(await check(findings, pairs.flat())).toEqual([expect.objectContaining({ type: 'exception', memoryIds: findings[0]!.memoryIds, sourceCheck: 'checked' })])
+    expect(host.reads).toEqual(['s_mem_left0', 's_mem_right0'])
+    expect(model.verifyCalls).toHaveLength(1)
+    expect(stopChecks).toBe(2)
+  })
+
+  it('一对出处读不到时也检查叫停，保留读不到的结果', async () => {
+    const host = fakeHost({ empty: ['s_mem_left0'] })
+    const model = findingModel()
+    let stopChecks = 0
+    const check = createFindingSourceCheck(host.sources, model, undefined, undefined, () => ++stopChecks === 2)
+    expect(await check(findings, pairs.flat())).toEqual([{ ...findings[0], sourceCheck: 'unreadable' }])
+    expect(host.reads).toEqual(['s_mem_left0', 's_mem_right0'])
+    expect(model.verifyCalls).toHaveLength(0)
+    expect(stopChecks).toBe(2)
+  })
+
+  it('体检传入叫停后只回查当前一对，保持原有的停止异常和不挂账行为', async () => {
+    const e = await env()
+    for (const r of pairs.flat()) await e.store.put(r)
+    const host = fakeHost()
+    e.deps.sources = host.sources
+    const model = findingModel({ findings: findings.map(f => ({ type: 'conflict', ids: f.memoryIds })) })
+    let isStopped = false
+    model.verify = () => { isStopped = true; return verifyReply('conflict') }
+    await expect(e.scan({ llm: model, shouldStop: () => isStopped })).rejects.toBeInstanceOf(ScanStopped)
+    expect(model.verifyCalls).toHaveLength(1)
+    expect(host.reads).toHaveLength(2)
+    expect(await e.decisions.list()).toEqual([])
   })
 })

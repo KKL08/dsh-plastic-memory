@@ -29,7 +29,7 @@ import type { ScanCoreDeps } from '../src/tools/scan.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { SessionLog } from '../src/session-log.ts'
-import { scopeCacheKey, type Scope } from '../src/scope.ts'
+import { scopeCacheKey, scopeKey, type Scope } from '../src/scope.ts'
 import { bigRecord, stubModel, type StubModel } from './helpers/checkup-env.ts'
 import { instructionsOf, noInstructions } from './helpers/instructions.ts'
 import type { ReadInstructions } from '../src/governance/instructions.ts'
@@ -460,4 +460,17 @@ describe('梦境里的体检同步例外表', () => {
     expect(r.steps.find(s => s.name === 'checkup')?.state).toBe('done')
     expect(readExceptionRows(join(root, CHECKUP_CACHE_FILE), W)).toHaveLength(1)
   })
+})
+
+
+it('项目没有顶层活跃记忆时体检正常完成，不记错误跳过', async () => {
+  const scope: Scope = { kind: 'workspace', workspacePath: join(root, 'empty-project') }
+  await memory('mem_global', { text: '全局使用 vitest', at: OLD_AT })
+  const result = await runDreams(scope, { by: 'manual' }, deps([checkupStep({ scan: scanDeps() })]))
+  expect(result.kind).toBe('completed')
+  expect(stepStates(result)).toEqual({ checkup: 'done' })
+  const saved = (await dreams.read()).records.get(scopeKey(scope))
+  expect(saved?.lastResult?.skipped?.items ?? []).toEqual([])
+  expect(saved?.checkup).toMatchObject({ closing: 'complete', coverage: { total: 0, checkedNow: 0, never: 0, isReadComplete: true } })
+  expect(checkupModel.calls).toHaveLength(0)
 })

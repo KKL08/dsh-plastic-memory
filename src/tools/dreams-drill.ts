@@ -167,9 +167,11 @@ export async function drillOpen(
   return { kind: 'opened', log: sl, isArchived: gate.isArchived }
 }
 
-/** 记下一处确认读不到的锚：进 log.unreadable（锚原来的区间）和 log.attempted。 */
+/** 记下一处确认读不到的锚：同一记忆、锚和原因只记一次，锚照常进 log.attempted。 */
 export function noteUnreadable(log: DrillLog, memoryId: string, anchor: DrillAnchor, reason: DrillUnreadableReason): { kind: 'unreadable'; reason: DrillUnreadableReason } {
-  log.attempted.add(drillAnchorKey(anchor))
+  const key = drillAnchorKey(anchor)
+  log.attempted.add(key)
+  if (log.unreadable.some(item => item.memoryId === memoryId && item.reason === reason && drillAnchorKey(item) === key)) return { kind: 'unreadable', reason }
   log.unreadable.push({ memoryId, sessionId: anchor.sessionId, eventRange: [anchor.eventRange[0], anchor.eventRange[1]], at: anchor.at, reason })
   return { kind: 'unreadable', reason }
 }

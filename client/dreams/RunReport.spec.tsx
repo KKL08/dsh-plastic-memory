@@ -179,7 +179,7 @@ describe('逐项', () => {
         names,
         results: [{
           group: 'g1', op: 'op7', fromKind: 'conflict', change: 'state-change', newer: 'm4', older: 'm3', isImportant: true, reason: '新说法更晚',
-          excerpts: [{ sessionId: 's1', seq: 3, speaker: 'user', text: '改成两个空格' }], olderBoundNote: '2026-09-01',
+          excerpts: [{ sessionId: 's1', seq: 3, speaker: 'user', text: '改成两个空格' }], olderBoundNote: '没填事实时间，出处显示最晚2026-09-01已经说过',
         }],
       })]),
     })
@@ -189,7 +189,7 @@ describe('逐项', () => {
     expect(item).toHaveTextContent('「新说法」替代了「旧说法」的说法')
     expect(item).toHaveTextContent('新说法更晚')
     expect(item).toHaveTextContent('改成两个空格')
-    expect(item).toHaveTextContent('没填事实时间，出处显示最晚 2026-09-01 已经说过')
+    expect(item).toHaveTextContent('没填事实时间，出处显示最晚2026-09-01已经说过')
     fireEvent.click(within(item).getByRole('button', { name: '撤销' }))
     expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op7' })
   })
@@ -554,4 +554,14 @@ describe('回看补记', () => {
     fireEvent.click(within(item('已补记「提交信息」')).getByRole('button', { name: '撤销' }))
     expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op5' })
   })
+})
+
+
+it('事实时间说明按完整句显示，不再套一层说明', async () => {
+  const note = '没填事实时间，出处显示最晚2025-03-01已经说过'
+  renderDreams({ report: reportResult([run({ names, results: [{
+    group: 'g1', fromKind: 'conflict', change: 'state-change', newer: 'm4', older: 'm3',
+    reason: '新说法更晚', excerpts: [], olderBoundNote: note,
+  }] })]) })
+  expect(await screen.findAllByText(note, { exact: true })).toHaveLength(1)
 })

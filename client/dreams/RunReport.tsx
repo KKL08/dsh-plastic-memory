@@ -317,7 +317,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
                         </div>
                         <p className="pm-dreams-row-sub">{r.reason}</p>
                         {r.excerpts.map(e => <p key={`${e.sessionId}|${e.seq}`} className="pm-dreams-evidence">{`「${e.text}」`}</p>)}
-                        {r.olderBoundNote !== undefined ? <p className="pm-dreams-row-sub">{t('dreams.result.olderBound', { date: r.olderBoundNote })}</p> : null}
+                        {r.olderBoundNote !== undefined ? <p className="pm-dreams-row-sub">{r.olderBoundNote}</p> : null}
                         <CommandFeedback runner={runner} id={key} />
                       </FlashRow>
                     )
