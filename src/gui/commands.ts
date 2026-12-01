@@ -34,7 +34,7 @@ import { applyChangeset, receiptsOfEntry, rollBackEntry } from '../tools/changes
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
 import {
-  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
+  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, readCopyEvidenceForDeletion, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
 } from '../tools/workspace-gate.ts'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, VIEW_BEHIND_CODES, conflictModelActions, isViewRewrittenAfterFailure, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
@@ -1652,7 +1652,8 @@ async function dispatch(
       const outcome = generated.ok
         ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now, ...(generated.ruleEdit !== undefined ? { ruleEdit: generated.ruleEdit } : {}) } }
         : { failure: { basis, cause: generated.cause, at: now } }
-      const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, { members: entry.workspaces!, readMember })
+      const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
+      const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, memberEvidence, { members: entry.workspaces!, readMember, warn: message => deps.log?.warn(`[plastic-memory] ${message}`) })
       if (written === 'gone') return notFound(entry.id)
       if (written === 'claimed') return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
       if (written === 'stale') return behind('stale', entry.memoryIds, `${shape === 'vertical' ? '这条记忆' : '这两条'}刚被改过，界面已换成最新内容；这次生成的建议没有写入`)

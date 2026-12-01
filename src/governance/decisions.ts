@@ -12,6 +12,7 @@ import {
 import { composeRuleEdit, locateRuleLine, locateUndoLine, replaceRuleLine, type RuleEdit } from './rule-edit.ts'
 import type { ReadInstructions } from './instructions.ts'
 import { isUndoExpired } from './undo-rules.ts'
+import type { CopyEvidence } from './premise-check.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { copyKey, type ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
@@ -817,13 +818,17 @@ export class PendingDecisionsStore {
    * 这里只认领条目、重读、核对、写：条目仍未决；双方此刻都在用，依据版本和生成时一致；条目上还没有当前依据的建议
    * （有就不覆盖，丢掉这一份，失败也不记，免得盖住别处刚写的建议）。写建议时清掉之前记的失败。
    * 删除一条记忆的路径先删记忆、再清条目，且不认领条目：核对之后、写入之前被清掉的条目会被这次写入写回来，
-   * 所以写完（仍在认领内）再读一遍两条，任一条已不在用就撤回这次写入的条目，回 gone。
+   * 所以写完（仍在认领内）再读一遍成员：按副本读到在用的就过，读不到在用的再经 memberEvidence 取这一份的严格证据（workspace 是条目记下的作用域，
+   * 没记时为 undefined）。所有成员的证据都拿到之后才定：任一条确认不在、或找到了但不在用，撤回这次写入的条目、回 gone；
+   * 只有读不全的，条目和这次写入都留着、回 written，经 opts.warn 记一笔（读不全不是不在的证据）。
    * isAttempt：体检自己发起的这次生成写成了，给条目此刻的冲突指纹记一次尝试（指纹变了从头算）；用户点「补上建议」不记。
    * 垂直冲突（这一份的依据带基线）：条目上已有的建议还要是按同一份基线生成的才算当前（指令文件改过的旧建议让位）。
    * 返回：written 已写；has-current 已有当前建议、这份丢弃；stale 依据对不上；gone 条目不在、已结清或写完发现一方已不在用；claimed 正被别处认领、这份丢弃。
    */
   async writeSuggestion(
-    id: string, outcome: { suggestion: StoredSuggestion } | { failure: SuggestionFailure }, read: ReadMemory, opts: { isAttempt?: boolean; members?: readonly string[]; readMember?: (id: string, workspace: string) => Promise<MemoryRecord | undefined> } = {},
+    id: string, outcome: { suggestion: StoredSuggestion } | { failure: SuggestionFailure }, read: ReadMemory,
+    memberEvidence: (id: string, workspace: string | undefined) => Promise<CopyEvidence>,
+    opts: { isAttempt?: boolean; members?: readonly string[]; readMember?: (id: string, workspace: string) => Promise<MemoryRecord | undefined>; warn?: (message: string) => void } = {},
   ): Promise<'written' | 'has-current' | 'stale' | 'gone' | 'claimed'> {
     const basis = 'suggestion' in outcome ? outcome.suggestion.basis : outcome.failure.basis
     const isSameBaseline = (b: SuggestionBasis) => basis.baseline === undefined || b.baseline?.fingerprint === basis.baseline.fingerprint
@@ -863,10 +868,12 @@ export class PendingDecisionsStore {
         }
         return 'stale' as const
       }
-      if (after.some(r => r?.status !== 'active')) {
+      const evidence = await Promise.all(entry.memoryIds.map((memoryId, i) => (after[i]?.status === 'active' ? undefined : memberEvidence(memoryId, entry.workspaces?.[i]))))
+      if (evidence.some(e => e?.kind === 'absent' || (e?.kind === 'found' && e.record.status !== 'active'))) {
         await this.table.delete(id)
         return 'gone' as const
       }
+      if (evidence.some(e => e?.kind === 'unknown')) opts.warn?.(`条目 ${id} 写完建议后有成员读不全，条目和这次写入都留着`)
       return 'written' as const
     })
     return claimed.isClaimed ? claimed.value : 'claimed'

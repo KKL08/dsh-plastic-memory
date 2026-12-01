@@ -1,4 +1,5 @@
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
+import { storeEvidence } from './helpers/copy-evidence.ts'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -1296,7 +1297,7 @@ describe('待处理视图：冲突的处理建议', () => {
     const h = harness()
     const { entry, records, read } = await seeded(h)
     const [a, b] = await records()
-    expect(await h.decisions.writeSuggestion(entry.id, { suggestion: suggestionOf(suggestionBasis(entry, [a!, b!])) }, read)).toBe('written')
+    expect(await h.decisions.writeSuggestion(entry.id, { suggestion: suggestionOf(suggestionBasis(entry, [a!, b!])) }, read, storeEvidence(h.store))).toBe('written')
     const item = await horizontal(h)
     expect(item.suggestion).toEqual({
       id: 'sg_1', action: 'merge', reason: '各有场景', isSourced: false,
@@ -1325,7 +1326,7 @@ describe('待处理视图：冲突的处理建议', () => {
     const h = harness()
     const { entry, records, read } = await seeded(h)
     const [a, b] = await records()
-    expect(await h.decisions.writeSuggestion(entry.id, { suggestion: suggestionOf(suggestionBasis(entry, [a!, b!])) }, read)).toBe('written')
+    expect(await h.decisions.writeSuggestion(entry.id, { suggestion: suggestionOf(suggestionBasis(entry, [a!, b!])) }, read, storeEvidence(h.store))).toBe('written')
     expect((await horizontal(h)).suggestion?.id).toBe('sg_1')
     await h.store.put({ ...b!, scope: 'global', workspacePath: undefined }, { workspacePath: WS })
     const item = await horizontal(h)
@@ -1345,7 +1346,7 @@ describe('待处理视图：冲突的处理建议', () => {
     await h.store.create(w({ id: 'mem_b', name: 'B', content: '用 npm' }))
     const { entry } = await h.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, 4)
     const [a, b] = await Promise.all(['mem_a', 'mem_b'].map(id => h.store.get(id, { workspacePath: WS })))
-    expect(await h.decisions.writeSuggestion(entry.id, { suggestion: suggestionOf(suggestionBasis(entry, [a!, b!])) }, id => h.store.get(id, { workspacePath: WS }))).toBe('written')
+    expect(await h.decisions.writeSuggestion(entry.id, { suggestion: suggestionOf(suggestionBasis(entry, [a!, b!])) }, id => h.store.get(id, { workspacePath: WS }), storeEvidence(h.store))).toBe('written')
     const before = (await views()).pending.items.find(i => i.kind === 'conflict-horizontal')
     expect(before).toMatchObject({ summary: '矛盾', suggestion: { id: 'sg_1' } })
     expect(before).not.toHaveProperty('isMemberUnlocated')
@@ -1362,7 +1363,7 @@ describe('待处理视图：冲突的处理建议', () => {
     const { entry, records, read } = await seeded(h)
     const [a, b] = await records()
     const cause = { kind: 'undecided' as const, reason: '两条都没写适用场景，需要你确认这个项目用哪个' }
-    await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [a!, b!]), cause, at: T0 } }, read)
+    await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [a!, b!]), cause, at: T0 } }, read, storeEvidence(h.store))
     const item = await horizontal(h)
     expect(item.noSuggestion).toEqual({ code: 'undecided', reason: cause.reason })
     expect(pendingViewSchema.parse((await h.views()).pending).items).toHaveLength(1)
@@ -1372,7 +1373,7 @@ describe('待处理视图：冲突的处理建议', () => {
     const h = harness()
     const { entry, records, read } = await seeded(h)
     const [a, b] = await records()
-    await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [a!, b!]), cause: { kind: 'quota-exhausted' }, at: T0 } }, read)
+    await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [a!, b!]), cause: { kind: 'quota-exhausted' }, at: T0 } }, read, storeEvidence(h.store))
     expect((await horizontal(h)).noSuggestion).toEqual({ code: 'quota-exhausted' })
     expect(pendingViewSchema.parse((await h.views()).pending).items).toHaveLength(1)
     await h.store.update({ id: 'mem_a', workspacePath: WS }, r => ({ ...r, content: '用 pnpm 9' }))
@@ -1403,7 +1404,7 @@ describe('待处理视图：冲突的处理建议', () => {
     const { entry, records, read } = await seeded(h)
     const [a, b] = await records()
     const cause = { kind: 'model-error' as const, hostCode: 'RATE_LIMIT', message: '太快了' }
-    await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [a!, b!]), cause, at: T0 } }, read)
+    await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [a!, b!]), cause, at: T0 } }, read, storeEvidence(h.store))
     expect((await horizontal(h)).noSuggestion).toEqual({ code: 'failed', cause })
     await h.store.update({ id: 'mem_a', workspacePath: WS }, r => ({ ...r, content: '用 pnpm 9' }))
     expect((await horizontal(h)).noSuggestion).toEqual({ code: 'not-generated' })
@@ -1431,7 +1432,7 @@ describe('待处理视图：冲突的处理建议', () => {
         ops: [{ kind: 'edit' as const, memoryId: 'mem_v', content: '脚本仓用 npm', name: 'V', summary: '脚本仓', tags: [] }],
         basis: suggestionBasis(entry, [memory], baseline), isSourced: false, generatedAt: T0,
       }
-      expect(await h.decisions.writeSuggestion(entry.id, { suggestion }, read)).toBe('written')
+      expect(await h.decisions.writeSuggestion(entry.id, { suggestion }, read, storeEvidence(h.store))).toBe('written')
       const item = await vertical(h)
       expect(item.suggestion).toEqual({ id: 'sg_v', action: 'rewrite', reason: suggestion.reason, ops: suggestion.ops, isSourced: false, baselineWorkspace: WS })
       expect(item.noSuggestion).toBeUndefined()
@@ -1445,7 +1446,7 @@ describe('待处理视图：冲突的处理建议', () => {
       const h = harness()
       const { entry, memory, read } = await seededVertical(h)
       expect(await vertical(h)).toMatchObject({ noSuggestion: { code: 'not-generated' } })
-      await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [memory]), cause: { kind: 'no-baseline' }, at: T0 } }, read)
+      await h.decisions.writeSuggestion(entry.id, { failure: { basis: suggestionBasis(entry, [memory]), cause: { kind: 'no-baseline' }, at: T0 } }, read, storeEvidence(h.store))
       expect((await vertical(h)).noSuggestion).toEqual({ code: 'no-baseline' })
       expect(pendingViewSchema.parse((await h.views()).pending).items).toHaveLength(1)
       const views = await collectGlobalViews({ ...h.sourceDeps, generatingSuggestions: () => new Set([entry.id]) })

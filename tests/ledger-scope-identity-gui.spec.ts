@@ -1,4 +1,5 @@
 import { rm, writeFile } from 'node:fs/promises'
+import { storeEvidence } from './helpers/copy-evidence.ts'
 import { describe, expect, it } from 'vitest'
 import { conflictFingerprint, suggestionBasis } from '../src/governance/decisions.ts'
 import { editFingerprint } from '../src/governance/snapshots.ts'
@@ -75,7 +76,7 @@ describe('在 Q 的会话里带 allowCrossWorkspace 裁决 P 的条目，动的�
       id: 'sg_p', action: 'merge' as const, reason: '各有场景', isSourced: false, generatedAt: NOW, basis: suggestionBasis(entry, pPair),
       ops: [{ kind: 'edit' as const, memoryId: 'mem_a', ...DRAFT }, { kind: 'forget' as const, memoryId: 'mem_b' }],
     }
-    expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => copyIn(e, id, P))).toBe('written')
+    expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => copyIn(e, id, P), storeEvidence(e.store))).toBe('written')
     expect(err(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: 'sg_p' })).code).toBe('cross-workspace')
     ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: 'sg_p', allowCrossWorkspace: true }))
     expect(await copyIn(e, 'mem_a', P)).toMatchObject({ ...DRAFT, status: 'active' })

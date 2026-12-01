@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { storeEvidence } from './helpers/copy-evidence.ts'
 import { readFile, writeFile } from 'node:fs/promises'
 import { editFingerprint } from '../src/governance/snapshots.ts'
 import { computeDigest, encodeRecord } from '../src/storage/frontmatter.ts'
@@ -116,7 +117,7 @@ describe('处理方案的依据核对：打开期间手改任何字段都判陈�
       } }
       if (kind === '采纳融合建议' || kind === '采纳改写建议') {
         const suggestion = { ...command.proposal!, id: 'sg_卡片', isSourced: false, generatedAt: 1 }
-        expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => e.store.get(id))).toBe('written')
+        expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => e.store.get(id), storeEvidence(e.store))).toBe('written')
         command = { cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id }
       }
       const edited = await handEdit(e, 'mem_a', changes)

@@ -1,4 +1,5 @@
 import { instructionFixture } from './helpers/instructions.ts'
+import { storeEvidence } from './helpers/copy-evidence.ts'
 import { describe, expect, it } from 'vitest'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -587,7 +588,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
     const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 2)
     const ops = [{ kind: 'edit' as const, memoryId: 'mem_a', ...DRAFT, content: `token ${FAKE_SECRET.sk}` }, { kind: 'forget' as const, memoryId: 'mem_b' }]
     const suggestion = { id: 'sg_x', action: 'merge' as const, reason: 'r', ops, basis: suggestionBasis(entry, pair), isSourced: false, generatedAt: NOW }
-    expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => e.store.get(id))).toBe('written')
+    expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => e.store.get(id), storeEvidence(e.store))).toBe('written')
     expect(err(await adopt(e, entry.id, 'sg_x')).code).toBe('secret-critical')
     expect((await e.store.get('mem_a'))!.content).toBe('用 pnpm')
     expect(await e.snapshots.list()).toEqual([])
@@ -1110,7 +1111,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
         id: 'sg_legacy', action: 'delete' as const, reason: '以指令文件为准', ops: [{ kind: 'forget' as const, memoryId: 'mem_g' }],
         basis: suggestionBasis(entry, [g], { workspace: SESSION_WS, fingerprint: baselineFingerprint(BASELINE) }), isSourced: false, generatedAt: NOW,
       }
-      expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => e.store.get(id))).toBe('written')
+      expect(await e.decisions.writeSuggestion(entry.id, { suggestion }, id => e.store.get(id), storeEvidence(e.store))).toBe('written')
       expect(err(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id })).code).toBe('stale')
       expect(await e.store.get('mem_g')).toEqual(g)
       expect(await e.decisions.get(entry.id)).toMatchObject({ suggestion: { id: 'sg_legacy' } })

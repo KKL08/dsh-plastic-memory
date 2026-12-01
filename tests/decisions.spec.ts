@@ -1,4 +1,5 @@
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { evidenceIn } from './helpers/copy-evidence.ts'
 import { editFingerprint } from '../src/governance/snapshots.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -412,9 +413,9 @@ describe('处理建议存在账本条目上', () => {
   it('写入：认领后重读核对，写上建议并清掉之前的失败', async () => {
     const { s, entry } = await seeded()
     const failure = { basis: suggestionBasis(entry, [a, b]), cause: { kind: 'unparseable' as const }, at: 2 }
-    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]))).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]), evidenceIn([a, b]))).toBe('written')
     expect((await s.get(entry.id))?.suggestionFailure).toEqual(failure)
-    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b]) }, read([a, b]))).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b]) }, read([a, b]), evidenceIn([a, b]))).toBe('written')
     const saved = await s.get(entry.id)
     expect(saved?.suggestion?.id).toBe('sg_1')
     expect(saved).not.toHaveProperty('suggestionFailure')
@@ -423,7 +424,7 @@ describe('处理建议存在账本条目上', () => {
   it('读不出的失败带卡在哪一步，存盘后原样读回；没有这一项的旧条目照常读', async () => {
     const { s, entry } = await seeded()
     const failure = { basis: suggestionBasis(entry, [a, b]), cause: { kind: 'unparseable' as const, stage: 'shape' as const, fields: ['draft.summary'] }, at: 2 }
-    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]))).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]), evidenceIn([a, b]))).toBe('written')
     expect((await s.get(entry.id))?.suggestionFailure).toEqual(failure)
     const legacy = { ...failure, cause: { kind: 'unparseable' as const } }
     expect(pendingDecisionSchema.parse({ ...entry, suggestionFailure: legacy }).suggestionFailure).toEqual(legacy)
@@ -432,10 +433,10 @@ describe('处理建议存在账本条目上', () => {
 
   it('已有当前依据的建议时不覆盖，失败也不记', async () => {
     const { s, entry } = await seeded()
-    await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_1') }, read([a, b]))
-    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_2') }, read([a, b]))).toBe('has-current')
+    await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_1') }, read([a, b]), evidenceIn([a, b]))
+    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_2') }, read([a, b]), evidenceIn([a, b]))).toBe('has-current')
     const failure = { basis: suggestionBasis(entry, [a, b]), cause: { kind: 'unparseable' as const }, at: 2 }
-    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]))).toBe('has-current')
+    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]), evidenceIn([a, b]))).toBe('has-current')
     const saved = await s.get(entry.id)
     expect(saved?.suggestion?.id).toBe('sg_1')
     expect(saved).not.toHaveProperty('suggestionFailure')
@@ -443,54 +444,54 @@ describe('处理建议存在账本条目上', () => {
 
   it('旧依据的建议可以被新依据的覆盖', async () => {
     const { s, entry } = await seeded()
-    await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_1') }, read([a, b]))
+    await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_1') }, read([a, b]), evidenceIn([a, b]))
     const b2 = { ...b, content: '用 npm，CI 里也是' }
-    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b2], 'sg_2') }, read([a, b2]))).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b2], 'sg_2') }, read([a, b2]), evidenceIn([a, b2]))).toBe('written')
     expect((await s.get(entry.id))?.suggestion?.id).toBe('sg_2')
   })
 
   it('生成期间记忆被改过、或一方不在用了：依据对不上，不写', async () => {
     const { s, entry } = await seeded()
     const suggestion = suggestionOf(entry, [a, b])
-    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, { ...b, content: '改过' }]))).toBe('stale')
-    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, { ...b, status: 'deleted' }]))).toBe('stale')
+    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, { ...b, content: '改过' }]), evidenceIn([a, { ...b, content: '改过' }]))).toBe('stale')
+    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, { ...b, status: 'deleted' }]), evidenceIn([a, { ...b, status: 'deleted' }]))).toBe('stale')
     expect((await s.get(entry.id))?.suggestion).toBeUndefined()
   })
 
   it('体检发起的生成记一次尝试（按冲突指纹计，指纹变了从头算）；不计尝试的写入（用户点「补上建议」）不动次数', async () => {
     const { s, entry } = await seeded()
     const failure = { basis: suggestionBasis(entry, [a, b]), cause: { kind: 'unparseable' as const }, at: 2 }
-    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]), { isAttempt: true })).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]), evidenceIn([a, b]), { isAttempt: true })).toBe('written')
     expect((await s.get(entry.id))?.suggestionAttempts).toEqual({ fingerprint: 'fp', count: 1 })
-    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]))).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { failure }, read([a, b]), evidenceIn([a, b]))).toBe('written')
     expect((await s.get(entry.id))?.suggestionAttempts).toEqual({ fingerprint: 'fp', count: 1 })
-    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b]) }, read([a, b]), { isAttempt: true })).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b]) }, read([a, b]), evidenceIn([a, b]), { isAttempt: true })).toBe('written')
     expect((await s.get(entry.id))?.suggestionAttempts).toEqual({ fingerprint: 'fp', count: 2 })
     // 同一对再被扫到、双方内容变了：条目换了冲突指纹，次数从头算
     const b2 = { ...b, content: '用 npm，CI 里也是' }
     const { entry: changed } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器', fingerprint: 'fp2' }, 3)
     const again = { basis: suggestionBasis(changed, [a, b2]), cause: { kind: 'unparseable' as const }, at: 4 }
-    expect(await s.writeSuggestion(entry.id, { failure: again }, read([a, b2]), { isAttempt: true })).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { failure: again }, read([a, b2]), evidenceIn([a, b2]), { isAttempt: true })).toBe('written')
     expect((await s.get(entry.id))?.suggestionAttempts).toEqual({ fingerprint: 'fp2', count: 1 })
   })
 
   it('没写成的（依据对不上、已有当前建议）不记尝试', async () => {
     const { s, entry } = await seeded()
     const suggestion = suggestionOf(entry, [a, b])
-    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, { ...b, content: '改过' }]), { isAttempt: true })).toBe('stale')
-    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, b]))).toBe('written')
-    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_2') }, read([a, b]), { isAttempt: true })).toBe('has-current')
+    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, { ...b, content: '改过' }]), evidenceIn([a, { ...b, content: '改过' }]), { isAttempt: true })).toBe('stale')
+    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, b]), evidenceIn([a, b]))).toBe('written')
+    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b], 'sg_2') }, read([a, b]), evidenceIn([a, b]), { isAttempt: true })).toBe('has-current')
     expect((await s.get(entry.id))?.suggestionAttempts).toBeUndefined()
   })
 
   it('条目已结清或不在了：不写；正被别处认领：丢掉这一份', async () => {
     const { s, entry } = await seeded()
     const suggestion = suggestionOf(entry, [a, b])
-    expect(await s.writeSuggestion('pd_none', { suggestion }, read([a, b]))).toBe('gone')
-    const held = await s.withClaim(entry.id, () => s.writeSuggestion(entry.id, { suggestion }, read([a, b])))
+    expect(await s.writeSuggestion('pd_none', { suggestion }, read([a, b]), evidenceIn([a, b]))).toBe('gone')
+    const held = await s.withClaim(entry.id, () => s.writeSuggestion(entry.id, { suggestion }, read([a, b]), evidenceIn([a, b])))
     expect(held).toEqual({ isClaimed: true, value: 'claimed' })
     await s.settle(entry.id, 'keep-both', 3)
-    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, b]))).toBe('gone')
+    expect(await s.writeSuggestion(entry.id, { suggestion }, read([a, b]), evidenceIn([a, b]))).toBe('gone')
   })
 
   it('核对完、写入前，一条被删且条目被清掉：写入把条目写了回来，写后重读发现一方已不在用，撤回这一条、回 gone', async () => {
@@ -518,7 +519,7 @@ describe('处理建议存在账本条目上', () => {
     s = new PendingDecisionsStore(wrapped)
     const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器', fingerprint: 'fp' }, 1)
     isArmed = true
-    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b]) }, read(records))).toBe('gone')
+    expect(await s.writeSuggestion(entry.id, { suggestion: suggestionOf(entry, [a, b]) }, read(records), evidenceIn(records))).toBe('gone')
     expect(await table.list()).toEqual([])
   })
 })

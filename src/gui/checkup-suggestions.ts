@@ -16,7 +16,7 @@ import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { checkupDuty, readCheckupDuties, pairOwner } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
-import { locateCopy } from '../tools/workspace-gate.ts'
+import { locateCopy, readCopyEvidenceForDeletion } from '../tools/workspace-gate.ts'
 import { scopeOfLedger } from '../scope.ts'
 
 /** 自动体检一次最多给这么多条冲突生成建议（待测参数）；手动体检不设上限。 */
@@ -25,7 +25,7 @@ export const AUTO_SUGGESTION_LIMIT = 10
 export const SUGGESTION_ATTEMPT_LIMIT = 2
 
 export interface CheckupSuggestionsDeps {
-  store: Pick<MemoryStore, 'get' | 'locate'>
+  store: Pick<MemoryStore, 'get' | 'locate' | 'readRaw' | 'listWorkspaceDirs'>
   /** 自动体检的后续段段首读一次职责，段内开关切换留到下一段；手动体检的后续段不读。 */
   dreams?: Pick<DreamsStore, 'read'>
   decisions: Pick<PendingDecisionsStore, 'list' | 'get' | 'writeSuggestion'>
@@ -121,14 +121,16 @@ export class CheckupSuggestions {
     const { deps } = this
     const read = (id: string) => deps.store.get(id, input.target.kind === 'workspace' ? { workspacePath: input.target.workspacePath } : {})
     const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace))
+    // 写入时的成员都按条目记下的副本（members 已核对过），作用域一定在
+    const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
     // 成员按条目记下的副本读（同补上建议、采纳）；成员身份定位不了的条目（见 entryCopies）读不到成员，不生成
     const reader = (entry: PendingDecision) => {
       const copies = entryCopies(entry)
       return (id: string, i: number) => copies.kind === 'copies' ? locateCopy(deps.store, id, copies.members[i]!.scope) : Promise.resolve(undefined)
     }
-    const write = (entry: PendingDecision, result: Parameters<typeof deps.decisions.writeSuggestion>[1], isAttempt = false) => isAborted() ? Promise.resolve(undefined) : deps.decisions.writeSuggestion(entry.id, result, read, {
+    const write = (entry: PendingDecision, result: Parameters<typeof deps.decisions.writeSuggestion>[1], isAttempt = false) => isAborted() ? Promise.resolve(undefined) : deps.decisions.writeSuggestion(entry.id, result, read, memberEvidence, {
       ...(isAttempt ? { isAttempt: true } : {}),
-      members: entry.workspaces!, readMember,
+      members: entry.workspaces!, readMember, warn: message => { deps.log.warn(`[plastic-memory] ${message}`) },
     })
     // 自动体检之后不给归属范围开了梦境的横向冲突补建议，这些对由梦境处理；手动体检照常补
     const duties = input.by === 'auto' ? await readCheckupDuties(deps.dreams) : undefined

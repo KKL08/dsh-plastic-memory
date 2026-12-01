@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { storeEvidence } from './helpers/copy-evidence.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,7 +45,7 @@ describe('suggest（补上建议）', () => {
     const entry = await seedPair(e)
     const [a, b] = [await e.store.get('mem_a'), await e.store.get('mem_b')]
     const failure = { basis: suggestionBasis(entry, [a!, b!]), cause: { kind: 'unparseable' as const }, at: NOW }
-    for (let i = 0; i < SUGGESTION_ATTEMPT_LIMIT; i++) await e.decisions.writeSuggestion(entry.id, { failure }, id => e.store.get(id), { isAttempt: true })
+    for (let i = 0; i < SUGGESTION_ATTEMPT_LIMIT; i++) await e.decisions.writeSuggestion(entry.id, { failure }, id => e.store.get(id), storeEvidence(e.store), { isAttempt: true })
     ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
     expect(prompts).toHaveLength(1)
     const saved = await e.decisions.get(entry.id)

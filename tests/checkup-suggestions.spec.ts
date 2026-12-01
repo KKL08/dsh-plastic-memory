@@ -1,4 +1,5 @@
 import { instructionFixture } from './helpers/instructions.ts'
+import { storeEvidence } from './helpers/copy-evidence.ts'
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -303,7 +304,7 @@ describe('手动体检之后补上建议', () => {
     const { suggestionBasis } = await import('../src/governance/decisions.ts')
     expect(await e.decisions.writeSuggestion(entry.id, {
       suggestion: { id: 'sg_user', action: 'keep-a', reason: '用户点的', ops: [{ kind: 'keep', memoryId: 'mem_a' }, { kind: 'forget', memoryId: 'mem_b' }], basis: suggestionBasis(entry, pair), isSourced: false, generatedAt: NOW },
-    }, id => e.store.get(id))).toBe('written')
+    }, id => e.store.get(id), storeEvidence(e.store))).toBe('written')
     m.release()
     await followUp
     expect((await e.entryOf('mem_a', 'mem_b'))?.suggestion?.id).toBe('sg_user')
@@ -765,7 +766,7 @@ it('写后成员身份变化撤回自己的建议但保留条目', async () => {
   const b = (await e.store.get('mem_b'))!
   const { entry } = await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
   let reads = 0
-  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), {
+  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), storeEvidence(e.store), {
     members: ['global', 'global'],
     readMember: async id => {
       reads++
@@ -785,7 +786,7 @@ it('写前复读成员期间身份变化不覆盖外部条目', async () => {
   const b = (await e.store.get('mem_b'))!
   const { entry } = await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
   let isChanged = false
-  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), {
+  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), storeEvidence(e.store), {
     members: ['global', 'global'], readMember: async id => {
       if (!isChanged) { isChanged = true; await e.sidecar.pending.update(entry.id, current => ({ ...current!, workspaces: [WS, WS] })) }
       return e.store.get(id)
