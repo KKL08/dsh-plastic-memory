@@ -187,6 +187,19 @@ const GLOBAL_PATTERNS: Record<SecretSeverity, SecretFinder[]> = {
   suspected: globalPatterns(['critical', 'suspected']),
 }
 
+/** 一处密钥命中：规则名、级别、在原文里的字符区间（字符串下标，start 含、end 不含）。 */
+export interface SecretHit { name: string; severity: SecretSeverity; start: number; end: number }
+
+const ALL_FINDERS = SECRET_PATTERNS.map(p => ({ name: p.name, severity: p.severity, find: finder(p) }))
+
+/**
+ * 两级规则在 text 里的每一处命中，不合并、不去重：同一种出现两次就是两处。和 detectSecrets、maskSecrets 用同一套匹配。
+ * 用来判断一段文字的某个区间有没有落进命中里；只比较命中种类的集合时，已有一处同类命中再加一处是看不出来的。
+ */
+export function secretHits(text: string): SecretHit[] {
+  return ALL_FINDERS.flatMap(({ name, severity, find }) => [...find(text)].map(m => ({ name, severity, start: m.index, end: m.index + m.match.length })))
+}
+
 type Span = [start: number, end: number]
 
 /** text 里各规则全局匹配的命中区间，未合并。 */

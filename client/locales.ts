@@ -248,7 +248,7 @@ export const en: Record<LocaleKey, string> = {
   'conflict.unread': "This memory couldn't be read this time. Run a checkup, then handle it.",
   'conflict.unreadHint': "One memory couldn't be read. Run a checkup first",
   'conflict.vertical.title': 'This memory contradicts the baseline',
-  'conflict.vertical.baseline': 'The instruction file is never changed; this only affects the memory.',
+  'conflict.vertical.baseline': 'The instruction file is not changed; this only affects the memory.',
   'conflict.vertical.baselineRef': 'Baseline: {ref}',
 
   'budget.summary': '{count} memories · ~{used} / {budget}',

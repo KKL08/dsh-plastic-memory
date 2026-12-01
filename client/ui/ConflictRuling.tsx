@@ -4,7 +4,7 @@
  * 右侧栏是建议结论一行和「采纳建议」或去记忆页的入口（sidebar/SidebarTab.tsx）。
  * - 宽版（记忆页）：A、B 各一张描边卡并排，卡里只放记忆；按钮靠右，和其它卡的动作行对齐；
  * - 窄版（右侧栏）：A、B 上下排，按钮一行靠左。
- * 记忆和基线（AGENTS.md / CLAUDE.md）冲突用 VerticalConflictRuling：只有一张记忆卡，标题下写明指令文件不会被改动、处理只针对这条记忆；
+ * 记忆和基线（AGENTS.md / CLAUDE.md）冲突用 VerticalConflictRuling：只有一张记忆卡，标题下一句说明指令文件会不会被改（baselineNote，缺省是不会改、处理只针对这条记忆）；
  * 下面的整块同样由调用方给（记忆页是同一张处理卡，右侧栏是建议结论一行和「采纳建议」或去记忆页的入口）。
  */
 import type { ReactNode } from 'react'
@@ -66,13 +66,15 @@ export interface VerticalConflictRulingProps extends RulingSharedProps {
   baselineRef: string
   /** 记忆卡下面的整块：建议、说明和动作。 */
   footer: ReactNode
+  /** 标题下那一句：要应用的是改指令文件里一句的建议或方案时由卡片给；缺省是不会改指令文件。 */
+  baselineNote?: string | undefined
 }
 
 /** 记忆和基线冲突：结构同上，只有一张记忆卡。 */
 export function VerticalConflictRuling(props: VerticalConflictRulingProps) {
   const t = useT()
   return (
-    <RulingShell {...props} title={props.title ?? t('conflict.vertical.title')} note={t('conflict.vertical.baseline')}>
+    <RulingShell {...props} title={props.title ?? t('conflict.vertical.title')} note={props.baselineNote ?? t('conflict.vertical.baseline')}>
       <div className="pm-conflict-single">
         <RulingMemory {...props} />
         <p className="pm-conflict-baseline">{t('conflict.vertical.baselineRef', { ref: props.baselineRef })}</p>

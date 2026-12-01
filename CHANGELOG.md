@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Conflict cards for a memory and an instruction file can now suggest changing
+  the outdated line in `AGENTS.md` or `CLAUDE.md`. The card shows the exact
+  current and new line, changes the file only after you confirm, keeps every
+  other byte of the file as it was, and offers Undo; when the line can't be
+  changed safely, the options stay as before.
 - Pairs that Brewing Dreams leaves for you now show in the Memory page. When
   a run holds back a change because it touches an important or locked memory,
   the to-do view lists the pair under High priority with the plan and the

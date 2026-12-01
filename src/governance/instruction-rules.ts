@@ -21,52 +21,68 @@ export function ruleMatchText(rule: InstructionRule): string {
   return `${rule.text}\n${rule.headings.join(' ')}`
 }
 
-/** 按块切分 Markdown；围栏和表格保持完整，同一文件里相同身份只留首次出现。 */
-export function splitRules(text: string): InstructionRule[] {
+/** 规则块的种类：普通段落、列表项（连同续行）、表格、围栏。 */
+export type RuleBlockKind = 'paragraph' | 'list' | 'table' | 'fence'
+
+/**
+ * 带位置的一块：行号按去掉开头 BOM 后用 `\r\n`、`\n`、`\r` 切出的行计，`start` 含、`end` 不含。
+ * 归一后为空的块（只有列表符号）不算规则，不出现。
+ */
+export interface RuleBlock extends InstructionRule { kind: RuleBlockKind; start: number; end: number }
+
+/** 按块切分 Markdown，保留归一后重复的块；围栏和表格保持完整。 */
+export function splitRuleBlocks(text: string): RuleBlock[] {
   const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
-  const out: InstructionRule[] = []
-  const seen = new Set<string>()
+  const out: RuleBlock[] = []
   const headings: string[] = []
   let block: string[] = []
-  let kind: 'paragraph' | 'list' | 'table' | undefined
-  const flush = () => {
+  let start = 0
+  let kind: RuleBlockKind | undefined
+  const flush = (end: number) => {
     const text = block.join('\n')
-    if (normalizeRule(text)) {
-      const id = ruleId(text)
-      if (!seen.has(id)) { seen.add(id); out.push({ ruleId: id, text, headings: headings.filter(Boolean) }) }
-    }
+    if (kind !== undefined && normalizeRule(text)) out.push({ ruleId: ruleId(text), text, headings: headings.filter(Boolean), kind, start, end })
     block = []
     kind = undefined
   }
+  const begin = (i: number, next: RuleBlockKind) => { flush(i); start = i; kind = next }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const fence = /^\s*(`{3,}|~{3,})/.exec(line)
     if (fence) {
-      flush()
+      begin(i, 'fence')
       block.push(line)
       const close = new RegExp(`^\\s*${fence[1]![0]}{${fence[1]!.length},}\\s*$`)
       while (++i < lines.length) { block.push(lines[i]!); if (close.test(lines[i]!)) break }
-      flush()
+      flush(Math.min(i + 1, lines.length))
       continue
     }
     const heading = /^\s{0,3}(#{1,6})(?:\s+(.*)|$)/.exec(line)
     if (heading || !line.trim() || /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line) || /^\s*<!--.*-->\s*$/.test(line)) {
-      flush()
+      flush(i)
       if (heading) { headings.length = heading[1]!.length; headings[heading[1]!.length - 1] = (heading[2] ?? '').trim() }
       continue
     }
     if (line.trimStart().startsWith('|')) {
-      if (kind !== 'table') flush()
-      kind = 'table'
+      if (kind !== 'table') begin(i, 'table')
     } else if (listItem.test(line)) {
-      flush()
-      kind = 'list'
-    } else {
-      if (kind === 'table') flush()
-      kind ??= 'paragraph'
+      begin(i, 'list')
+    } else if (kind === undefined || kind === 'table') {
+      begin(i, 'paragraph')
     }
     block.push(line)
   }
-  flush()
+  flush(lines.length)
+  return out
+}
+
+/** 按块切分 Markdown；围栏和表格保持完整，同一文件里相同身份只留首次出现。 */
+export function splitRules(text: string): InstructionRule[] {
+  const seen = new Set<string>()
+  const out: InstructionRule[] = []
+  for (const { ruleId: id, text: ruleText, headings } of splitRuleBlocks(text)) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push({ ruleId: id, text: ruleText, headings })
+  }
   return out
 }

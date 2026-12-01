@@ -341,6 +341,24 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
   )
 }
 
+/** 一行文字的左右对照（改指令文件里的一句）：两侧各带标题，原文一侧标删掉的、改后一侧标新增的。 */
+export function LineCompare({ before, after, beforeLabel, afterLabel }: { before: string; after: string; beforeLabel: string; afterLabel: string }) {
+  const id = useId()
+  const parts = diffOf(before, after)
+  return (
+    <div className="pm-model-compare">
+      <section className="pm-model-pane" aria-labelledby={`${id}-before`}>
+        <h4 id={`${id}-before`} className="pm-model-pane-title">{beforeLabel}</h4>
+        <div className="pm-model-body"><p className="pm-model-text"><Diff parts={parts} side="before" /></p></div>
+      </section>
+      <section className="pm-model-pane" aria-labelledby={`${id}-after`}>
+        <h4 id={`${id}-after`} className="pm-model-pane-title">{afterLabel}</h4>
+        <div className="pm-model-body"><p className="pm-model-text"><Diff parts={parts} side="after" /></p></div>
+      </section>
+    </div>
+  )
+}
+
 /** 对照的一侧：原文一侧只标删掉的，改后一侧只标新增的。 */
 function Diff({ parts, side }: { parts: Change[]; side: 'before' | 'after' }) {
   return (

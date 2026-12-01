@@ -13,7 +13,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_COMMAND_NAME, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, encodeMemoryCommand, sessionViewFile,
   checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, sessionViewSchema, workspaceMapViewSchema,
-  memoryCommandResultSchema, VIEW_BEHIND_CODES,
+  memoryCommandResultSchema, isViewRewrittenAfterFailure,
   type CheckupView, type DeletedView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult,
   type PendingView, type SessionView, type WorkspaceMapView,
 } from '../src/gui/contract.ts'
@@ -411,7 +411,7 @@ export function createHostGateway(ctx: HostContext): BindGateway {
   }
   const deletions = createDeletionStore()
   /**
-   * 本页成功执行的命令次数（含因界面落后于磁盘而失败的：服务端同样重写了视图）。命令回结果前服务端已写好视图，
+   * 本页成功执行的命令次数（含因界面落后于磁盘而失败的、改指令文件里一句的两步命令失败的：服务端同样重写了视图）。命令回结果前服务端已写好视图，
    * 但宿主的文件观察会漏掉紧挨着的第二次替换、版本停在上一版，所以它也算进读视图的触发：本页的命令一成功，挂着的视图都重读一次。
    */
   let succeeded = 0
@@ -421,7 +421,7 @@ export function createHostGateway(ctx: HostContext): BindGateway {
   const execute: MemoryGateway['execute'] = async (sessionId, command) => {
     const result = decodeExecution(command.cmd, await run(sessionId, encodeMemoryCommand(command)))
     deletions.record(command, result)
-    if (result.ok || VIEW_BEHIND_CODES.has(result.code)) { succeeded++; for (const fn of succeededListeners) fn() }
+    if (result.ok || isViewRewrittenAfterFailure(command.cmd, result.code)) { succeeded++; for (const fn of succeededListeners) fn() }
     return result
   }
   const root = createRootStore(run)

@@ -27,6 +27,7 @@ import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, MEMORY_COMMAND_NAM
 import type { ReadEventFn } from '../../src/tools/source.ts'
 import { record } from './record.ts'
 import { instructionsOf } from './instructions.ts'
+import type { ReadInstructions } from '../../src/governance/instructions.ts'
 
 // /memory 命令处理器：真实临时目录（FileTable + .state 侧表 + 视图文件），只把宿主那一侧
 // （借来的会话：workspace、子 agent 深度、模型、基线）换成测试桩。断言账本、记忆文件、快照与视图的终态。
@@ -53,6 +54,8 @@ interface EnvOpts {
   checkupLlm?: ResolvedLlm
   /** Instructions keyed by global or workspace path; workspace entries include both layers. */
   instructions?: Parameters<typeof instructionsOf>[0]
+  /** 直接给读取器（按真实磁盘现读的清单）；给了就不用 instructions。 */
+  readInstructions?: ReadInstructions
   now?: number
   /** Whether checkups are enabled; defaults to true. */
   governanceEnabled?: boolean
@@ -119,7 +122,7 @@ function env(opts: EnvOpts = {}) {
   const autoCheckupChanges = { count: 0 }
   // 本进程梦境调度器收到的「开关改了」通知次数
   const dreamsChanges = { count: 0 }
-  const instructions = instructionsOf(opts.instructions)
+  const instructions = opts.readInstructions ?? instructionsOf(opts.instructions)
   if (opts.withSuggestions === true) suggestions = new CheckupSuggestions({ store, decisions, checkups, views, instructions, now: () => clock.now, log: { info() {}, warn() {}, error() {} } })
   const command = createMemoryCommand({
     ...(opts.dreams === undefined ? {} : { dreams: opts.dreams }),

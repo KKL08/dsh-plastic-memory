@@ -1051,6 +1051,16 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
     expect([...container.querySelectorAll('.pm-conflict-actions button')].map(b => b.textContent)).toEqual(['采纳建议', '在记忆页处理 ›'])
   })
 
+  it('建议改指令文件里的一句：写结论，标题下一句如实写；不在这里采纳，只给「在记忆页处理 ›」', () => {
+    const suggestion = { id: 'sg_e', action: 'edit-rule', reason: REASON, ops: [], isSourced: false, ruleEdit: { fileName: 'AGENTS.md', beforeLine: '- merge freeze', replacement: 'merge freeze 到 3 月 5 日', afterLine: '- merge freeze 到 3 月 5 日' } }
+    const { container, gateway } = setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1', 'j1'] }), pending: pending({ ...vertical, suggestion } as PendingItem) })
+    expect(container.querySelector('.pm-side-suggestion')).toHaveTextContent('模型建议：改指令文件里的这一句')
+    expect(yourCall().getByText('建议改的是 AGENTS.md 里的一句，改之前会先让你确认。')).toBeInTheDocument()
+    expect(yourCall().queryByText('指令文件不会被改动，处理只针对这条记忆。')).toBeNull()
+    expect([...container.querySelectorAll('.pm-conflict-actions button')].map(b => b.textContent)).toEqual(['在记忆页处理 ›'])
+    expect(gateway.executed).toHaveLength(0)
+  })
+
   it('建议整理不进右侧栏，也不算进底部「本项目还有 N 处待处理」', () => {
     const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'stale', memories: [proj] }
     setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1'] }), pending: pending(vertical, advice) })

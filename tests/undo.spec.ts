@@ -17,7 +17,7 @@ import { asUndoable, undoStateOf } from '../src/governance/undo-rules.ts'
 import { runSavePipeline } from '../src/pipeline.ts'
 import { executeConfirm } from '../src/tools/confirm.ts'
 import { executePromote } from '../src/tools/promote.ts'
-import { executeUndo, restoreDeleted, type UndoResult } from '../src/tools/undo.ts'
+import { executeUndo, restoreDeleted, type UndoOutcome } from '../src/tools/undo.ts'
 import { locateCopy } from '../src/tools/workspace-gate.ts'
 import { RETENTION_MS } from '../src/retention.ts'
 import { scopeAt, type Scope } from '../src/scope.ts'
@@ -62,13 +62,13 @@ const settledOf = async (e: Env, id: string) => (await e.decisions.listSettled()
 const allEntries = async (e: Env) => [...await e.decisions.list(), ...await e.decisions.listSettled()]
 const copy = (e: Env, id: string, workspacePath?: string) => locateCopy(e.store, id, scopeAt(workspacePath))
 
-function errorOf(r: UndoResult | Awaited<ReturnType<typeof restoreDeleted>>) {
+function errorOf(r: UndoOutcome | Awaited<ReturnType<typeof restoreDeleted>>) {
   expect(r.kind, JSON.stringify(r)).toBe('error')
   return r as Extract<typeof r, { kind: 'error' }>
 }
-function undoneOf(r: UndoResult) {
+function undoneOf(r: UndoOutcome) {
   expect(r.kind, JSON.stringify(r)).toBe('undone')
-  return r as Extract<UndoResult, { kind: 'undone' }>
+  return r as Extract<UndoOutcome, { kind: 'undone' }>
 }
 
 // —— 条目的来路：和生产同一条写入路径 ——
