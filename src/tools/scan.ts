@@ -1035,7 +1035,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   /** 刷新时碰上模型用不了：剩下的刷新这次不再试。 */
   let isRefreshStopped = false
   const checkSources = deps.sources !== undefined && semanticLlm !== null
-    ? createFindingSourceCheck(deps.sources, semanticLlm, signal, onUsage) : undefined
+    ? createFindingSourceCheck(deps.sources, semanticLlm, signal, onUsage, shouldStop) : undefined
   for (const step of plan.steps) {
     if (step.kind === 'cross-ws' || semanticLlm === null || (step.isRefresh && (isRefreshStopped || input.isRefreshSkipped === true))) continue
     signal?.throwIfAborted()

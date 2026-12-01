@@ -155,38 +155,39 @@ function checkedFinding(raw: string, finding: Finding, records: readonly MemoryR
 /**
  * 建立一次体检共用的回查器。调用方按批的发送顺序交入新查出的发现，命中缓存的批直接沿用缓存。
  * 名额只在真正读取出处时扣除；缺出处或禁止回看的对不占名额，用完之后一律标为这次未查。
+ * 每对回查前后检查叫停；叫停后返回已查完的结果，由调用方决定后续处理。
  */
 export function createFindingSourceCheck(
   deps: FindingSourceDeps,
   llm: SemanticLlm,
   signal?: AbortSignal,
   onUsage?: (tokens: number) => void,
+  shouldStop?: () => boolean,
 ): (findings: readonly Finding[], records: readonly MemoryRecord[]) => Promise<Finding[]> {
   let used = 0
   return async (findings, records) => {
     const byId = new Map(records.map(r => [r.id, r]))
     const out: Finding[] = []
-    for (const finding of findings) {
-      signal?.throwIfAborted()
+    const check = async (finding: Finding) => {
       if (finding.type !== 'conflict' || finding.baselineRef !== undefined) {
         out.push(finding)
-        continue
+        return
       }
       if (used >= SOURCE_CHECK_LIMIT) {
         out.push({ ...finding, sourceCheck: 'unchecked' })
-        continue
+        return
       }
       const pair = finding.memoryIds.map(id => byId.get(id)!)
       const readEvent = deps.readEvent()
       if (readEvent === null || !await mayRead(pair, deps)) {
         out.push({ ...finding, sourceCheck: 'unreadable' })
-        continue
+        return
       }
       used++
       const excerpts = await Promise.all(pair.map(r => readExcerpt(r, readEvent, signal)))
       if (excerpts.some(e => e === undefined)) {
         out.push({ ...finding, sourceCheck: 'unreadable' })
-        continue
+        return
       }
       let raw: string
       try {
@@ -198,11 +199,17 @@ export function createFindingSourceCheck(
       } catch (err) {
         if (isAbort(err, signal)) throw err
         out.push({ ...finding, sourceCheck: 'unchecked' })
-        continue
+        return
       }
       signal?.throwIfAborted()
       const checked = checkedFinding(raw, finding, pair)
       if (checked !== null) out.push(checked ?? { ...finding, sourceCheck: 'unchecked' })
+    }
+    for (const finding of findings) {
+      signal?.throwIfAborted()
+      if (shouldStop?.()) break
+      await check(finding)
+      if (shouldStop?.()) break
     }
     return out
   }
