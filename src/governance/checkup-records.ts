@@ -5,6 +5,7 @@ import type { ScanCacheEntry } from './schema.ts'
 import { scopeCacheKey, type Scope } from '../scope.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryLogger } from '../store.ts'
+import { autoCheckupRetryAt } from './auto-checkups.ts'
 import { checkupKey, type CheckupCause, type CheckupResult, type ModelUnavailableCause } from '../gui/contract.ts'
 
 /**
@@ -64,6 +65,13 @@ export class CheckupRecordStore {
 
   async list(): Promise<CheckupRecord[]> {
     return (await this.table.list()).map(([, r]) => r)
+  }
+
+  /** 失败晚于完成记录所属体检的开始时刻时，按失败重试；没有这类记录或读不出时，不改变原来的到期判断。 */
+  async retryAtAfterCompletion(scope: Scope, frequencyDays: number): Promise<number | undefined> {
+    const record = await this.table.get(checkupKey(scope))
+    if (record?.completed === undefined || record.failure === undefined || record.failure.failedAt <= record.completed.startedAt) return undefined
+    return autoCheckupRetryAt(record.failure.count, record.failure.failedAt, frequencyDays)
   }
 
   /**
