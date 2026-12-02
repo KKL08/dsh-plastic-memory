@@ -354,6 +354,10 @@ function runningText(scope: PageScope, t: Translate): string {
       : t('checkup.result.running.workspace', { name: baseName(scope.workspacePath) })
 }
 
+function organizingText(scope: PageScope, t: Translate): string {
+  return scope.kind === 'workspace' ? t('checkup.result.organizing.workspace', { name: baseName(scope.workspacePath) }) : t('checkup.result.organizing.global')
+}
+
 function failureText(failure: RunFailure, t: Translate): string {
   // 什么都没执行的几种：和面板同一句原因，前面写「这次没能体检」，不写错误码和原话
   if (failure.notRun !== undefined) return t('checkup.result.notRun', { reason: t(NOT_RUN_KEYS[failure.notRun]) })
@@ -399,8 +403,9 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
   const lines: ReactNode[] = []
   const busy = runs.busyScope(scope)
   if (busy !== undefined) {
-    // 占着范围的是记忆梦境就照实写
-    lines.push(<Line key="running" isSoft>{isDreamsHolding(checkups, busy) ? t('dreams.status.runningBar') : runningText(busy, t)}</Line>)
+    // 本窗口在整理索引、占着范围的是记忆梦境，都照实写
+    const text = runs.isOrganizing(busy) ? organizingText(busy, t) : isDreamsHolding(checkups, busy) ? t('dreams.status.runningBar') : runningText(busy, t)
+    lines.push(<Line key="running" isSoft>{text}</Line>)
   } else {
     const failure = runs.failure(scope)
     if (failure !== undefined) lines.push(<Line key="manual-failed" title={failure.notRun === undefined ? failure.detail : undefined}>{failureText(failure, t)}</Line>)

@@ -19,6 +19,7 @@
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { checkupKey, MAX_BATCH_EDIT, scopeOfMemory, type LibraryView, type MemoryCard as MemoryCardData } from '../../src/gui/contract.ts'
+import { useCheckupRuns, type CheckupRuns } from '../checkup/runs.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { isInScope, samePageScope, scopeLabel, useNavTarget, type NavStore, type NavTarget, type PageScope } from '../nav.ts'
@@ -185,7 +186,7 @@ function SelectionBar({ count: n, barRef, onSelectAll, onCancel, onTidy }: {
   )
 }
 
-export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now() }: {
+interface LibraryTabProps {
   nav: NavStore
   scope: PageScope
   session: BorrowedSession
@@ -193,8 +194,21 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   fold?: FoldMemory
   /** 分组方式的选择：记忆页持有，这次打开期间保留；不给时用自己的一份（默认按主题）。 */
   grouping?: GroupingMemory
+  /** 体检和整理索引的状态：记忆页持有，切分组、切视图回来还在；不给时用自己的一份。 */
+  runs?: CheckupRuns
   now?: number
-}) {
+}
+
+export function LibraryTab(props: LibraryTabProps) {
+  return props.runs !== undefined ? <LibraryBody {...props} runs={props.runs} /> : <OwnRuns {...props} />
+}
+
+function OwnRuns(props: LibraryTabProps) {
+  const checkups = useGateway().useView(props.session, 'checkups')
+  return <LibraryBody {...props} runs={useCheckupRuns(props.session, checkups.status === 'ready' ? checkups.data : undefined)} />
+}
+
+function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now() }: LibraryTabProps & { runs: CheckupRuns }) {
   const t = useT()
   const gateway = useGateway()
   const view = gateway.useView(session, 'library')
@@ -266,7 +280,7 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
   /** 从详情返回列表时来的那一行：高亮、接住焦点，同直达的目标。 */
   const [backId, setBackId] = useState<string>()
   // 详情、主题内的关系图开着时不取；回到列表时重取一次（期间可能整理过）
-  const topics = useTopicGroups(session, detail === undefined && choice === 'topic' ? layer : undefined)
+  const topics = useTopicGroups(session, detail === undefined && choice === 'topic' ? layer : undefined, layer === undefined ? 0 : runs.organize.stateOf(layer).revision)
   // 时间线同理：回到列表时重取一次
   const timeline = useTimeline(session, detail === undefined && choice === 'timeline' ? layer : undefined)
   const deletions = gateway.useDeletions()
@@ -931,7 +945,7 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
       {isRaiseStopped ? <p className="pm-notice" role="status">{t('library.conflict.stopped')}</p> : null}
       {/* 一条记忆都没有（又都读全了）时下面是首次空态，不写一行全是 0 的概况 */}
       {layer !== undefined && topicData !== undefined && allTopicRows !== undefined && (!topicData.isComplete || allTopicRows.some(g => g.rows.length + g.notListed > 0))
-        ? <TopicOverview layer={layer} data={topicData} groups={allTopicRows} session={session} now={now} onOrganized={topics.reload} />
+        ? <TopicOverview layer={layer} data={topicData} groups={allTopicRows} session={session} now={now} runs={runs} />
         : null}
       {choice === 'topic' && topics.load.kind === 'unreadable' ? <p className="pm-notice" role="status">{t('library.topics.unreadable')}</p> : null}
       {choice === 'topic' && topics.load.kind === 'failed' ? <p className="pm-notice" role="status">{t('library.topics.failed', { detail: topics.load.text })}</p> : null}
