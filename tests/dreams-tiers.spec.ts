@@ -386,6 +386,14 @@ describe('有把握、不重要：两档都直接处理，账本里只列结果'
     expect(note).toContain('2025-03-01')
   })
 
+  it('旧的没填事实时间、直接处理：报告结果另记出处上限的时刻（olderBoundAt），界面按语言写成句子', async () => {
+    const [old, neu] = await npmPair({ old: { factTime: undefined } })
+    await report([old, neu])
+    reply = confident()
+    await run()
+    expect((await settledEntry('run_1'))!.dreamsResults![0]!.olderBoundAt).toBe(OLD_AT)
+  })
+
   it('交给模型的会话原文不遮盖；存下的理由和依据节选遮盖', async () => {
     const [old, neu] = await npmPair({ neu: { text: `从今天起改用 pnpm，token=${FAKE_SECRET.sk}`, content: '从今天起改用 pnpm' } })
     await report([old, neu])

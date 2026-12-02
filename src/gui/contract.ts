@@ -1263,6 +1263,8 @@ export const dreamsRunReportSchema = z.object({
   results: z.array(z.object({
     group: z.string(), op: z.string().optional(), fromKind: z.string(), change: z.string(), newer: z.string(), older: z.string(),
     isImportant: z.literal(true).optional(), reason: z.string(), excerpts: z.array(reportExcerptSchema), olderBoundNote: z.string().optional(),
+    /** 旧的一方用出处时间当上限时上限那一刻：界面有它就按语言写成说明，没有（旧报告）才显示 olderBoundNote 整句。 */
+    olderBoundAt: z.number().optional(),
     /** 和直接做了的同一套撤销资格：组里有改前快照过了保留期的，不能撤、原因 expired。 */
     ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: z.literal('expired').optional(),
   })),

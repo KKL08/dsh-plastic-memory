@@ -15,7 +15,7 @@ import { CommandFeedback } from '../command/confirm.tsx'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import type { UndoBlock } from '../command/protocol.ts'
 import type { BorrowedSession } from '../gateway.ts'
-import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatCalendarDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
 import { FlashRow } from '../library/shared.tsx'
@@ -317,7 +317,9 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
                         </div>
                         <p className="pm-dreams-row-sub">{r.reason}</p>
                         {r.excerpts.map(e => <p key={`${e.sessionId}|${e.seq}`} className="pm-dreams-evidence">{`「${e.text}」`}</p>)}
-                        {r.olderBoundNote !== undefined ? <p className="pm-dreams-row-sub">{r.olderBoundNote}</p> : null}
+                        {/* 有上限的时刻就按界面语言拼句；旧报告只有服务端存的整句，照原样显示 */}
+                        {r.olderBoundAt !== undefined ? <p className="pm-dreams-row-sub">{t('dreams.result.olderBound', { date: formatCalendarDay(r.olderBoundAt, now, t) })}</p>
+                          : r.olderBoundNote !== undefined ? <p className="pm-dreams-row-sub">{r.olderBoundNote}</p> : null}
                         <CommandFeedback runner={runner} id={key} />
                       </FlashRow>
                     )

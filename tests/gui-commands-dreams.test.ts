@@ -588,6 +588,19 @@ describe('dreams-report', () => {
     expect((await report(e)).runs[0]!.results[0]).toMatchObject({ op, isUndoable: false, blockReason: 'expired' })
   })
 
+  it('矛盾处理结果带出处上限的时刻：报告照带 olderBoundAt；只有整句说明的旧结果照带整句', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    await seedWorkspace(e)
+    await e.decisions.addDreamsRun('pd_b', { summary: '记忆梦境整理 0 条', workspace: WS }, NOW)
+    const result = { fromKind: 'conflict' as const, change: 'state-change' as const, newer: 'mem_w', older: 'mem_w', reason: '更晚的说法', excerpts: [], at: NOW }
+    await e.decisions.appendDreamsResult('pd_b', { ...result, group: 'g1', olderBoundAt: 1_700_000_000_000, olderBoundNote: '没填事实时间，出处显示最晚2023-11-15已经说过' })
+    await e.decisions.appendDreamsResult('pd_b', { ...result, group: 'g2', olderBoundNote: '没填事实时间，出处显示最晚2025-03-01已经说过' })
+    const [bounded, legacy] = (await report(e)).runs[0]!.results
+    expect(bounded).toMatchObject({ group: 'g1', olderBoundAt: 1_700_000_000_000 })
+    expect(legacy).toMatchObject({ group: 'g2', olderBoundNote: '没填事实时间，出处显示最晚2025-03-01已经说过' })
+    expect(legacy).not.toHaveProperty('olderBoundAt')
+  })
+
   it('只补回历史版本：下钻逐项带回执 op 能撤；回执拿掉之后写已撤', async () => {
     const e = env({ withDreams: true, workspacePath: WS })
     await seedWorkspace(e)

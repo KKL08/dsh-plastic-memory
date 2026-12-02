@@ -337,7 +337,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           const ref = dialogue.refs.get(number)!
           return { sessionId: ref.sessionId, seq: ref.seq, speaker: ref.speaker as 'user' | 'tool', text: cleanText(ref.text, TIER_EXCERPT_MAX), ...(ref.at !== undefined ? { at: ref.at } : {}) }
         })
-        // 交给用户的方案只记上限的时刻，界面按语言写成句子；直接处理的结果照旧记整句，梦境报告读它
+        // 交给用户的方案只记上限的时刻，界面按语言写成句子；直接处理的结果记时刻，也照旧记整句（只认整句的读取方照样有说明）
         const boundAt = order.olderBoundAt === undefined ? {} : { olderBoundAt: order.olderBoundAt }
         const bound = order.olderBoundAt === undefined ? {} : { olderBoundNote: olderBoundNote(order.olderBoundAt) }
         if (ctx.shouldStop()) return
@@ -376,7 +376,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           if (result.groups?.find(g => g.group === group)?.state !== 'applied') continue
           if (!result.outcomes.some(o => o.kind === 'applied')) { skip('no-change'); continue }
           await ctx.recordResult({ group, fromKind, change, newer: newer.id, older: older.id, at: deps.now(),
-            ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound })
+            ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound, ...boundAt })
           if (change === 'correct') ctx.holdForNextRun([older.id])
         } finally { await release() }
       }

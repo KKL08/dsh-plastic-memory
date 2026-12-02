@@ -186,7 +186,8 @@ export type DreamsReview = z.infer<typeof dreamsReviewSchema>
 
 /**
  * 记忆梦境直接处理掉的一对矛盾（记在这次运行的批次条目上，梦境报告读它）：变更组号、原是哪种发现、改动性质、新旧两条、
- * 是否重要（信任档下直接处理的重要记忆，列在最前）、理由和依据节选（都已遮盖），olderBoundNote 同 dreamsHoldSchema。
+ * 是否重要（信任档下直接处理的重要记忆，列在最前）、理由和依据节选（都已遮盖）。旧的一方用出处时间当上限时记 olderBoundAt
+ * （上限那一刻，界面按语言写成说明），同时照旧记整句 olderBoundNote：只认整句的读取方照样有说明。没有 olderBoundAt 的旧结果只有整句。
  */
 export const dreamsResultSchema = z.object({
   group: z.string(),
@@ -198,6 +199,7 @@ export const dreamsResultSchema = z.object({
   reason: z.string(),
   excerpts: z.array(dreamsExcerptSchema),
   olderBoundNote: z.string().optional(),
+  olderBoundAt: optionalInstant,
   at: z.number(),
 })
 export type DreamsResult = z.infer<typeof dreamsResultSchema>

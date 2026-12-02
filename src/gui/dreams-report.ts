@@ -98,6 +98,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
         fromKind: r.fromKind, change: r.change, newer: r.newer, older: r.older,
         ...(r.isImportant === true ? { isImportant: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
         ...(r.olderBoundNote !== undefined ? { olderBoundNote: r.olderBoundNote } : {}),
+        ...(r.olderBoundAt !== undefined ? { olderBoundAt: r.olderBoundAt } : {}),
       }
     }),
     indexOps: (entry.indexRun?.receipts ?? []).filter(r => r.isConfirmed === true).length,
