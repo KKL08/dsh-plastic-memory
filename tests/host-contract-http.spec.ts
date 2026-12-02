@@ -8,7 +8,10 @@ import { parse } from 'yaml'
 import { createHash } from 'node:crypto'
 import { CheckupDiagnostics } from '../scripts/host-contract/checkup-diagnostics.ts'
 import { parseSemanticFindings } from '../src/governance/semantic-scan.ts'
-import { createHttpFixture, createHttpFixtureConfig } from '../scripts/host-contract/http-fixture.ts'
+import { FIXED_SUGGESTION, createHttpFixture, createHttpFixtureConfig, type HttpFixture, type HttpFixtureConfig } from '../scripts/host-contract/http-fixture.ts'
+import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
+import { generateSuggestion } from '../src/gui/model-suggestion.ts'
+import { record } from './helpers/record.ts'
 
 describe('宿主契约的 HTTP 替身', () => {
   it('每次生成独立的合成凭据和原文哨兵', () => {
@@ -152,5 +155,55 @@ describe('宿主契约自动体检用例的成功响应和诊断', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('宿主契约处理建议用例的固定回复', () => {
+  const saidWeb = 'web/ 目录下的前端单元测试用 vitest'
+  const saidScripts = 'scripts/ 目录里的老脚本测试还在用 jest'
+  const records = [
+    record({ id: 'mem_web', name: '前端单测框架', content: '单元测试用 vitest', scope: 'workspace', workspacePath: '/w/app', createdAt: 1 }),
+    record({ id: 'mem_scripts', name: '脚本单测框架', content: '单元测试用 jest', scope: 'workspace', workspacePath: '/w/app', createdAt: 2 }),
+  ] as const
+  const sourceWeb = [{ role: 'user', text: saidWeb }] as const
+  const sourceScripts = [{ role: 'user', text: saidScripts }] as const
+
+  /** 生成器的模型调用改走夹具：提示词按宿主适配器的请求形状发出，回复取流里的文本块。 */
+  function viaFixture(fixture: HttpFixture, config: HttpFixtureConfig): SemanticLlm {
+    return {
+      complete: async ({ system, user }) => {
+        const response = await fixture.fetch(config.messagesUrl, {
+          method: 'POST', body: JSON.stringify({ model: config.model, system, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] }),
+        })
+        return (await response.text()).split('\n\n').filter(Boolean).map(event => JSON.parse(event.split('\ndata: ')[1]!))
+          .filter(event => event.type === 'content_block_delta').map(event => event.delta.text as string).join('')
+      },
+    }
+  }
+
+  it('两段出处都带着各自的原话时回固定建议，生成器解析成带出处的融合建议', async () => {
+    const config = createHttpFixtureConfig()
+    const fixture = createHttpFixture(config)
+    fixture.mode = 'suggestion'
+    fixture.expectedSources = [saidWeb, saidScripts]
+    const outcome = await generateSuggestion({ summary: '单元测试框架矛盾', records, sources: [sourceWeb, sourceScripts] }, viaFixture(fixture, config))
+    expect(outcome).toMatchObject({ ok: true, action: 'merge', isSourced: true })
+    expect(outcome.ok && outcome.ops.find(op => op.kind === 'edit')).toMatchObject({ content: FIXED_SUGGESTION.draft.content, summary: FIXED_SUGGESTION.draft.summary })
+    expect(fixture.sourceChecks).toEqual([[]])
+    expect(fixture.requests).toEqual([expect.objectContaining({ url: config.messagesUrl, method: 'POST', model: config.model, matched: true, status: 200 })])
+  })
+
+  it.each([
+    ['少了记忆 B 的出处', [sourceWeb, undefined], ['记忆 B 的出处']],
+    ['两段出处对调', [sourceScripts, sourceWeb], ['记忆 A 的出处', '记忆 B 的出处']],
+    ['两段都没有', [undefined, undefined], ['记忆 A 的出处', '记忆 B 的出处']],
+  ] as const)('%s：不回建议，记下缺的是哪段', async (_name, sources, missing) => {
+    const config = createHttpFixtureConfig()
+    const fixture = createHttpFixture(config)
+    fixture.mode = 'suggestion'
+    fixture.expectedSources = [saidWeb, saidScripts]
+    const outcome = await generateSuggestion({ summary: '单元测试框架矛盾', records, sources }, viaFixture(fixture, config))
+    expect(outcome).toMatchObject({ ok: false, cause: { kind: 'model-error' } })
+    expect(fixture.sourceChecks).toEqual([missing])
   })
 })

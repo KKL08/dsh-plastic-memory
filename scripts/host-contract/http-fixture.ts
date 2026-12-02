@@ -14,8 +14,8 @@ export interface HttpFixtureConfig {
   sentinel: string
 }
 
-/** 成功流验证体检落盘；两种 550 正文分别验证状态码分类和认证类型的优先级。 */
-export type HttpFixtureMode = 'success' | 'auth' | 'server' | 'auth-type'
+/** 成功流验证体检落盘；两种 550 正文分别验证状态码分类和认证类型的优先级；suggestion 核对出处后回固定的处理建议。 */
+export type HttpFixtureMode = 'success' | 'auth' | 'server' | 'auth-type' | 'suggestion'
 
 /** HTTP 实收值；provider 是 URL 对应的官方路由，GET 没有模型字段。 */
 export interface HttpRequestRecord {
@@ -34,8 +34,19 @@ export interface HttpFixture {
   config: HttpFixtureConfig
   mode: HttpFixtureMode
   requests: HttpRequestRecord[]
+  /** suggestion 模式下记忆 A、B 的出处里各自必须原样出现的那句用户原话，由验证插件在发起建议前设好。 */
+  expectedSources: readonly [string, string] | undefined
+  /** suggestion 模式下每个对话请求缺了哪几段出处（如「记忆 A 的出处」）；空数组表示两段都带着。 */
+  sourceChecks: string[][]
   fetch: typeof fetch
 }
+
+/** suggestion 模式回的处理建议：融合成一条，写清两边各自适用的目录。验证插件拿它核对解析和落盘。 */
+export const FIXED_SUGGESTION = {
+  action: 'merge',
+  reason: '出处里用户说明了两边各自适用的目录，两条都成立',
+  draft: { content: 'web/ 目录下的前端单元测试用 vitest；scripts/ 目录里的老脚本测试用 jest', summary: '单元测试框架按目录区分' },
+} as const
 
 /** 生成测试输入，不读取环境或凭据文件；模型取宿主官方适配器的内置目录项。 */
 export function createHttpFixtureConfig(): HttpFixtureConfig {
@@ -50,14 +61,14 @@ export function createHttpFixtureConfig(): HttpFixtureConfig {
 /** 不保存原 fetch，因此未匹配的 URL 或方法没有放行外网的路径。 */
 export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
   const fixture: HttpFixture = {
-    config, mode: 'auth', requests: [],
+    config, mode: 'auth', requests: [], expectedSources: undefined, sourceChecks: [],
     fetch: async (input, init) => {
       const request = new Request(input, init)
       const { url, method } = request
       const isModels = url === config.modelsUrl && method === 'GET'
       const isMessages = url === config.messagesUrl && method === 'POST'
       const matched = isModels || isMessages
-      const status = matched ? (isModels || fixture.mode === 'auth' ? 401 : fixture.mode === 'success' ? 200 : 550) : null
+      const status = matched ? (isModels || fixture.mode === 'auth' ? 401 : fixture.mode === 'success' || fixture.mode === 'suggestion' ? 200 : 550) : null
       const body = await request.text()
       const model = isMessages && body !== '' ? (JSON.parse(body) as { model?: string }).model ?? null : null
       fixture.requests.push({
@@ -66,6 +77,7 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
       })
       if (status === null) throw new Error(`未匹配的 HTTP 请求：${method} ${url}`)
       if (isMessages && fixture.mode === 'success') return semanticResponse(body, config.model)
+      if (isMessages && fixture.mode === 'suggestion') return suggestionResponse(body, config.model, fixture)
       const type = isModels || fixture.mode !== 'server' ? 'authentication_error' : 'api_error'
       return Response.json({ error: { type, message: config.sentinel } }, { status })
     },
@@ -73,15 +85,37 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
   return fixture
 }
 
+function userTextOf(body: string): string {
+  const request = JSON.parse(body) as { messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> }
+  return request.messages.filter(m => m.role === 'user').flatMap(m => m.content.filter(c => c.type === 'text').map(c => c.text ?? '')).join('\n')
+}
+
 /** 返回完整文本流；发现引用请求里的真实记忆，确保解析器和持久化都能接受。 */
 function semanticResponse(body: string, model: string): Response {
-  const request = JSON.parse(body) as { messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> }
-  const userText = request.messages.filter(m => m.role === 'user').flatMap(m => m.content.filter(c => c.type === 'text').map(c => c.text ?? '')).join('\n')
-  const id = /^- id=(\S+) type=/m.exec(userText)?.[1]
+  const id = /^- id=(\S+) type=/m.exec(userTextOf(body))?.[1]
   if (id === undefined) throw new Error('成功响应需要语义扫描请求中的记忆 ID')
-  const text = JSON.stringify({ findings: [{
+  return textStream(JSON.stringify({ findings: [{
     type: 'unclear', memoryIds: [id], summary: '这条约定的适用范围尚不明确', suggestedAction: '补充适用范围和执行条件',
-  }] })
+  }] }), model)
+}
+
+/**
+ * 先核对请求里带着两段出处：「记忆 A 的出处」「记忆 B 的出处」两节各自含有预期的那句用户原话（按 JSON 字符串原样比），
+ * 核对结果记进 sourceChecks；缺了就不回建议，免得固定回复掩盖出处丢失。
+ */
+function suggestionResponse(body: string, model: string, fixture: HttpFixture): Response {
+  const expected = fixture.expectedSources
+  if (expected === undefined) throw new Error('suggestion 模式需要先设好预期的出处')
+  const sections = userTextOf(body).split(/\n\n(?=## )/)
+  const missing = (['A', 'B'] as const).map(label => `记忆 ${label} 的出处`)
+    .filter((heading, i) => !sections.some(s => s.startsWith(`## ${heading}\n`) && s.includes(JSON.stringify(expected[i]))))
+  fixture.sourceChecks.push(missing)
+  if (missing.length > 0) throw new Error(`建议请求缺出处：${missing.join('、')}`)
+  return textStream(JSON.stringify(FIXED_SUGGESTION), model)
+}
+
+/** 把一段模型输出包成完整的流式响应：开头、一个文本块、结束原因 end_turn，用量合计 30。 */
+function textStream(text: string, model: string): Response {
   const events = [
     { type: 'message_start', message: { id: 'msg_checkup', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
