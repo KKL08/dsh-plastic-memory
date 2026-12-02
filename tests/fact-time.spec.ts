@@ -201,8 +201,8 @@ describe('事实时间与有效期', () => {
   })
   it('没有起始时间的保存与更新回执保持原文', () => {
     const r = record()
-    expect(renderSaveResult({ kind: 'saved', record: r })).toBe(`已保存记忆 ${r.id}（${r.type}，${r.scope}）。下个会话注入；本会话若触发上下文压缩，压缩后即生效。回复里不用提这次保存。`)
-    expect(renderSaveResult({ kind: 'updated', record: r })).toBe(`已更新记忆 ${r.id}（${r.name}）。回复里不用提这次保存。`)
+    expect(renderSaveResult({ kind: 'saved', record: r })).toBe(`已保存记忆 ${r.id}（${r.type}，${r.scope}）。下个会话注入；本会话若触发上下文压缩，压缩后即生效。界面已向用户展示这次保存。`)
+    expect(renderSaveResult({ kind: 'updated', record: r })).toBe(`已更新记忆 ${r.id}（${r.name}）。界面已向用户展示这次保存。`)
   })
   it('工具声明提供可选事实时间并说明四种格式和清除方式', () => {
     const d = setup()

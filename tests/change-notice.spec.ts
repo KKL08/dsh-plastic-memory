@@ -14,7 +14,7 @@ import type { RecallStats } from '../src/storage/schema.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotCache, type FrozenSnapshotInfo } from '../src/runtime.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
-import { CHANGE_NOTICE_HEADING, NOTICE_ITEM_LIMIT, UNLISTED_CHANGES_LINE, moreChangesLine } from '../src/snapshot-message.ts'
+import { CHANGE_NOTICE_HEADING, NOTICE_ITEM_LIMIT, UNLISTED_CHANGES_LINE, UNLISTED_ONLY_NOTICE, moreChangesLine } from '../src/snapshot-message.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { TOPIC_MEMBER_LIMIT } from '../src/snapshot-index.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -288,7 +288,7 @@ describe('改了注入过的记忆', () => {
     await edit(r.store, x, { summary: '改过' }, OTHER)
     const located = await r.store.locate('mem_gone', { kind: 'workspace', workspacePath: WS })
     await rm(located!.filePath)
-    expect(linesOf((await r.cache.changeNotice(r.session, SELF))!.text)).toEqual(['- [mem_gone] 有改动，这次读不到现在的内容'])
+    expect(linesOf((await r.cache.changeNotice(r.session, SELF))!.text)).toEqual(['- [mem_gone] 有改动，这次没读到现在的内容（可用 memory_search 按 id 查）'])
   })
 
   it(`逐条最多 ${NOTICE_ITEM_LIMIT} 条：带入全文的排前，其余按注入顺序，和改动先后无关；超出的只给条数`, async () => {
@@ -419,7 +419,7 @@ describe('记录不全时', () => {
     expect(await r.cache.assemble(r.session)).toContain('正文mem_a')
     flaky.isFailing = false
     await edit(r.store, a, { summary: '起点不明时改的' }, OTHER)
-    expect(await r.cache.changeNotice(r.session, SELF)).toEqual({ text: [CHANGE_NOTICE_HEADING, UNLISTED_CHANGES_LINE].join('\n'), summary: '记忆可能有变化' })
+    expect(await r.cache.changeNotice(r.session, SELF)).toEqual({ text: UNLISTED_ONLY_NOTICE, summary: '记忆可能有变化' })
     await edit(r.store, a, { summary: '接着改的' }, OTHER)
     expect(linesOf((await r.cache.changeNotice(r.session, SELF))!.text)).toEqual(['- [mem_a] 名mem_a（接着改的）'])
     expect(await r.cache.changeNotice(r.session, SELF)).toBeUndefined()
@@ -447,7 +447,7 @@ describe('记录不全时', () => {
     expect(r.journal.changesSince([WS], 0)!.rows.map(row => [row.memoryId, row.change])).toEqual([['mem_nobody', 'reshaped']])
     expect(await r.cache.changeNotice(r.session, SELF)).toBeUndefined()
     r.journal.recordChange({ op: 'op_future_2', scope: WS, memoryId: 'mem_a', change: 'reshaped' as RecentChangeKind, at: 3 })
-    expect(await r.cache.changeNotice(r.session, SELF)).toEqual({ text: [CHANGE_NOTICE_HEADING, UNLISTED_CHANGES_LINE].join('\n'), summary: '记忆可能有变化' })
+    expect(await r.cache.changeNotice(r.session, SELF)).toEqual({ text: UNLISTED_ONLY_NOTICE, summary: '记忆可能有变化' })
   })
 })
 
@@ -462,7 +462,7 @@ describe('注入清单决定查哪些、发不发', () => {
     expect([bad!.memoryId, bad!.change, bad!.movedTo]).toEqual(['mem_nobody', 'moved', undefined])
     expect(await r.cache.changeNotice(r.session, SELF)).toBeUndefined()
     r.journal.recordChange({ op: 'op_bad_2', scope: WS, memoryId: 'mem_a', change: 'moved', at: 3 })
-    expect(await r.cache.changeNotice(r.session, SELF)).toEqual({ text: [CHANGE_NOTICE_HEADING, UNLISTED_CHANGES_LINE].join('\n'), summary: '记忆可能有变化' })
+    expect(await r.cache.changeNotice(r.session, SELF)).toEqual({ text: UNLISTED_ONLY_NOTICE, summary: '记忆可能有变化' })
   })
 
   it('冻结时什么都没注入（冷启动）、又没读到起点：之后不发「记忆可能有变化」', async () => {

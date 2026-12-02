@@ -385,7 +385,7 @@ describe('memory_confirm accept-subagent 经注册处', () => {
     const def = h.defs.get('memory_confirm')! as ToolDef & { parameters: { properties: { action: { enum: string[] } } } }
     expect(def.parameters.properties.action.enum).toEqual(['refresh', 'resolve', 'accept-subagent'])
     expect(def.description).toContain('action=refresh 确认某条记忆仍然准确')
-    expect(def.description).toContain('action=resolve 裁决 memory_scan 发现的待决冲突')
+    expect(def.description).toContain('action=resolve 裁决 memory_scan 报出的待处理发现（decisionId 是 pd_ 开头的 id）')
     expect(def.description).toContain('action=accept-subagent 接受子 agent 存的待确认记忆，接受后和本项目其他记忆一样注入、检索')
   })
 })

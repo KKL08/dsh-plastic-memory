@@ -69,7 +69,7 @@ describe('buildTypeRegistry', () => {
     const text = buildTypeRegistry(base).renderSaveDescription()
     expect(text).toContain('各类型记什么、什么时候记')
     for (const t of BUILTIN_TYPES) expect(text).toContain(t.name)
-    expect(text).toMatch(/未来的我会不会/)            // 守门句
+    expect(text).toMatch(/以后的你会不会因为这条记忆做得更好/) // 守门句
     expect(text).toMatch(/边做边记|别拖到最后/)        // γ 收尾提示
     expect(text).toMatch(/低置信|0\.5|agent-inferred/) // D3 推断标 agent-inferred
     expect(text).toMatch(/AGENTS\.md|CLAUDE\.md/)      // 别与基线重复

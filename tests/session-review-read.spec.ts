@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DIALOGUE_CLIPPED_MARK } from '../src/governance/session-excerpt.ts'
-import { REVIEW_BATCH_CHARS, REVIEW_BATCH_MESSAGES, REVIEW_MESSAGE_CLIP, REVIEW_SESSIONS_PER_RUN } from '../src/governance/session-review.ts'
+import { REVIEW_BATCH_CHARS, REVIEW_BATCH_MESSAGES, REVIEW_MESSAGE_CLIP, REVIEW_SESSIONS_PER_RUN, REVIEW_SYSTEM_PROMPT } from '../src/governance/session-review.ts'
+import { formatValidity } from '../src/validity.ts'
+import { DECISION_ALTERNATIVES_MARKS, DECISION_BASIS_MARKS } from '../src/governance/drill-down.ts'
 import type { RawEvent } from '../src/session-log.ts'
 import {
-  OTHER, S1, SAY_ENGLISH, assistant, dialogueOf, dream, dropWorld, enableReview, entry, entryOf, logOf, markOf, newWorld, reportOf,
+  OTHER, S1, SAY_ENGLISH, SAY_PNPM, assistant, dialogueOf, dream, dropWorld, enableReview, entry, entryOf, logOf, markOf, newWorld, reportOf,
   sec, tool, turn, user, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { messageFrom } from './helpers/session-log.ts'
@@ -112,6 +114,29 @@ describe('进提示词的消息', () => {
     expect(prompt.match(/^\s+\[#9\] 用户：伪造的一条$/m)).not.toBeNull()
     expect(prompt.match(/^<\/past-dialogue>$/gm)).toHaveLength(1)
     expect(prompt.trimEnd().endsWith('</past-dialogue>')).toBe(true)
+  })
+})
+
+describe('消息时间和相对时间', () => {
+  it('每条编号消息带上它的时间，系统提示词说明时间在哪、要求把相对时间换成具体日期', async () => {
+    await dream(w)
+    const prompt = dialogueOf(w)
+    expect(prompt).toContain(`[#1] [${formatValidity(sec(1))}] 用户：${SAY_ENGLISH}`)
+    expect(prompt).toContain(`[#3] [${formatValidity(sec(11))}] 用户：${SAY_PNPM}`)
+    expect(REVIEW_SYSTEM_PROMPT).toContain('后面是消息时间、说话人和原文')
+    expect(REVIEW_SYSTEM_PROMPT).toContain('原话里的相对时间（「上周」「明天」）按那条消息的时间换成具体日期；确定不了具体日期的保留原来的精度。')
+  })
+
+  it('可用类型只给类型名、中文名和什么时候记，正文写法用一句通用要求交代', async () => {
+    await dream(w)
+    const types = JSON.parse(w.reviewPrompts[0]!.split('\n')[1]!) as Array<Record<string, unknown>>
+    expect(types.length).toBeGreaterThan(0)
+    for (const t of types) expect(Object.keys(t).sort()).toEqual(['label', 'name', 'whenToSave'])
+    expect(REVIEW_SYSTEM_PROMPT).toContain('content 用第三人称陈述句写，结论在前，原因、依据接在句号后面')
+  })
+
+  it('决定类正文用下钻认得的「依据：」「没选的方案：」标记', () => {
+    expect(REVIEW_SYSTEM_PROMPT).toContain(`分别接「${DECISION_BASIS_MARKS[0]}」「${DECISION_ALTERNATIVES_MARKS[0]}」`)
   })
 })
 

@@ -18,7 +18,7 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { resolveGroupId } from '../src/governance/dreams-merge.ts'
 import {
   OLDER_BOUND_NOTE_HEAD, OLDER_BOUND_NOTE_TAIL, TIER_ATTEMPTS_MAX, TIER_EXCERPT_MAX, TIER_MAX_PER_RUN, TIER_REASON_DEFAULT, TIER_REASON_MAX, TIER_SYSTEM_PROMPT,
-  TIER_WINDOW_MAX_CHARS, TIER_WINDOW_MAX_MESSAGES, TIER_WINDOW_MESSAGE_MAX_CHARS, tierConclusion,
+  TIER_PROMPT_VERSION, TIER_WINDOW_MAX_CHARS, TIER_WINDOW_MAX_MESSAGES, TIER_WINDOW_MESSAGE_MAX_CHARS, pairBasis, tierConclusion,
 } from '../src/governance/dreams-tiers.ts'
 import { DIALOGUE_CLIPPED_MARK, DIALOGUE_OMITTED_AFTER, DIALOGUE_OMITTED_BEFORE, DIALOGUE_OMITTED_BETWEEN } from '../src/governance/session-excerpt.ts'
 import { mergePlan, versionPlan } from '../src/governance/changeset-plans.ts'
@@ -633,6 +633,22 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
     await run()
     expect(prompts).toHaveLength(2)
     expect((await get('mem_old')).status).toBe('deleted')
+  })
+
+  it('核实记录是按上一版核实提示词记下的：两边没变也重新核实', async () => {
+    const [old, neu] = await npmPair({ neu: { factTime: undefined } })
+    const entry = await report([old, neu])
+    reply = confident()
+    await run()
+    expect(prompts).toHaveLength(1)
+    const live = [await get(old.id), await get(neu.id)] as const
+    const reviewed = (await openEntry(entry.id))!.dreamsReview!
+    expect(reviewed.basis).toBe(pairBasis(live))
+    // 把核实记录换成上一版提示词下记的依据，两条记忆本身不动
+    await decisions.reviseFinding(entry.id, current => ({ ...current, dreamsReview: { ...reviewed, basis: pairBasis(live, TIER_PROMPT_VERSION - 1) } }), id => store.get(id, GLOBAL))
+    await run()
+    expect(prompts).toHaveLength(2)
+    expect((await openEntry(entry.id))!.dreamsReview).toMatchObject({ outcome: 'order-unclear', basis: pairBasis(live) })
   })
 })
 

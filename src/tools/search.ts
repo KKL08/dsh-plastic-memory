@@ -238,7 +238,7 @@ export const WINDOW_MAX_CHARS = 300
  * 结果里有节选条目时接在开头说明最后：讲清节选是什么、取全文的两条路，并提醒更新是整条替换。
  * 不带说明码，渲染时由命中里有没有节选条目推出。
  */
-export const EXCERPT_NOTE = '下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。'
+export const EXCERPT_NOTE = '下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。'
 
 /** 节选正文：窗口前后还有正文时各加一行省略标记；标记不以头行格式开头，对话卡片按头行计数不受影响。 */
 function excerptOf(content: string, terms: readonly string[]): string {

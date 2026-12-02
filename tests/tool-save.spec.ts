@@ -284,7 +284,7 @@ describe('renderSaveResult', () => {
     expect(text).toContain('不进主会话注入')
     expect(text).toContain('在回复里报给委派方')
     expect(text).toContain('接受、改写或丢弃')
-    expect(text).not.toContain('回复里不用提这次保存')
+    expect(text).not.toContain('界面已向用户展示这次保存')
     // 主会话的保存照旧：不提委派方
     expect(renderSaveResult({ kind: 'saved', record: record({ id: 'mem_main' }) })).not.toContain('委派方')
   })
@@ -303,7 +303,7 @@ describe('renderSaveResult', () => {
     expect(text).toContain('main 上 pnpm test 会挂')
     expect(text).toContain('仍待确认')
     expect(text).toContain('在回复里报给委派方')
-    expect(text).not.toContain('回复里不用提这次保存')
+    expect(text).not.toContain('界面已向用户展示这次保存')
     // 主会话改写照旧
     expect(renderSaveResult({ kind: 'updated', record: record({ id: 'mem_main' }) })).not.toContain('委派方')
   })
@@ -373,9 +373,9 @@ describe('renderSaveResult', () => {
     expect(text).toContain(warning!.text)
   })
 
-  it('saved/updated 提醒模型回复里不用提这次保存；拒存、疑似重复不带', () => {
+  it('saved/updated 告诉模型界面已展示这次保存；拒存、疑似重复不带', () => {
     const saved = record({ id: 'mem_1' })
-    const quiet = '回复里不用提这次保存。'
+    const quiet = '界面已向用户展示这次保存。'
     expect(renderSaveResult({ kind: 'saved', record: saved })).toContain(quiet)
     expect(renderSaveResult({ kind: 'updated', record: saved })).toContain(quiet)
     expect(renderSaveResult({ kind: 'rejected', code: 'unknown-type', reason: '未知类型' })).not.toContain(quiet)
@@ -410,10 +410,10 @@ describe('renderSaveDescription（memory_save 工具描述来源）', () => {
     expect(registry.renderSaveDescription()).toContain('更新全局记忆时，只并入对所有项目都成立的内容；只对当前项目成立的（用户说「这个仓库」「这个项目」），新建一条 workspace 记忆，全局那条保持原样。')
   })
 
-  it('交代记录是过程动作：回复不特意说记下了，用户明确要求记住时才应一句', () => {
+  it('交代记录是过程动作：保存交给界面展示，用户明确要求记住时应一句', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toContain('不要特意说「记下了」')
-    expect(description).toContain('只在这时简短应一句')
+    expect(description).toContain('回复专心回应用户说的内容；保存这件事和记忆 id、类型这些内部信息交给界面展示。')
+    expect(description).toContain('用户明确要你记住某件事时，按最贴合的类型马上记下内容本身，并简短应一句')
   })
 
   it('update 与 supersedes 分工：更新带改动性质、旧内容由状态变化留成历史版本；新记忆取代旧记忆才新建并填 supersedes', () => {

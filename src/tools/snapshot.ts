@@ -12,7 +12,7 @@ export interface SnapshotToolDeps {
   now?: () => number
 }
 
-/** allowCrossWorkspace：用户明确选择「全局整理」时才为 true，放行其他项目的记录（见 workspace-gate.ts）。 */
+/** allowCrossWorkspace：用户明确要求处理其他项目时才为 true，放行其他项目的记录（见 workspace-gate.ts）。 */
 export type SnapshotToolArgs =
   | { action: 'create'; description?: string; memoryIds?: string[]; allowCrossWorkspace?: boolean }
   | { action: 'list'; allowCrossWorkspace?: boolean }

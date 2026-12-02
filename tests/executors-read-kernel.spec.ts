@@ -426,7 +426,7 @@ describe('执行器走按范围读取与两级定位', () => {
     const noSourceId = deriveFileId(relative(root, join(wsDir(WS), 'nosrc.md')))
     const none = await h.source(noSourceId)
     expect(none.kind).toBe('no-source')
-    expect(renderSourceResult(none)).toContain('无出处')
+    expect(renderSourceResult(none)).toContain('没有可用的出处信息，这次无法回查原始对话。')
   })
 
   it('health / scan 的预读从 PR1 的「全库 active + superseded + deleted」收窄到目标层（含该层 .archive/）；orphan 与跨层存活核对需要的跨层引用改为按 id 定位，不再整库预读', async () => {

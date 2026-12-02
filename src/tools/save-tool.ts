@@ -22,7 +22,7 @@ const SUBAGENT_RULES = `子 agent 会话里：能新建当前场景里的 knowle
 export const SAVE_TOPIC_DESCRIPTION = `这条记忆归哪个主题，填主题名。和现有主题（含曾用名）同名就归进去，比较时去掉首尾空白、不分大小写；没有就新建这个主题。新建和 update 都能带：update 带它就把这条挪到该主题。只改主题时，action=update 只传 id、sourceMode 和 topic，不用填 change，记忆内容不动。主题名最多 ${TOPIC_NAME_MAX} 个字，不含换行、顿号、逗号，不以 # 开头。主题数到上限或名字不能用时照常保存，结果里说明原因并列出名字最相近的现有主题。`
 
 /** topicAbout 参数的说明：参数表里登记成可选字符串，不必填。 */
-export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新建主题时这个主题的一句说明，和 topic 一起传；topic 是现有主题时不生效，要改现有主题的说明请整理索引。'
+export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新建主题时这个主题的一句说明，和 topic 一起传；topic 是现有主题时不生效。现有主题的说明由整理索引维护（记忆页的「整理索引」或记忆梦境），这里改不了。'
 
 /**
  * 把 memory_save 工具接到 dsh 框架上。纯逻辑在 save.ts，不依赖框架包，测试直接测它；

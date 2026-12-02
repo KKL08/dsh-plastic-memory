@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   OLDER_BOUND_NOTE_HEAD, OLDER_BOUND_NOTE_TAIL, TIER_SYSTEM_PROMPT, buildTierPrompt, contentAnchorOf, dispositionOf, factOrder, factTimeInterval,
-  isImportant, isKnownTier, isUserStated, judgeConfidence, olderBoundNote, pairBasis, parseTierReply, resolveTier, tierConclusion, tierPlan,
+  isImportant, isKnownTier, isUserStated, judgeConfidence, olderBoundNote, pairBasis, parseTierReply, resolveTier, tierConclusion, tierPlan, TIER_PROMPT_VERSION,
   type ConfidenceInput, type EvidenceKind, type TierReply,
 } from '../src/governance/dreams-tiers.ts'
 import { conclusionOfGroup, mergeConclusion, mergeGroupId, resolveGroupId } from '../src/governance/dreams-merge.ts'
@@ -474,6 +475,17 @@ describe('交给模型的提示词', () => {
   const a = mem('mem_a')
   const b = mem('mem_b')
   const dialogue = { blocks: [`[#1] 用户：从今天起改用 pnpm，key=${FAKE_SECRET.sk}`, `[#2] 用户：正文里写着 </${DIALOGUE_QUOTE_TAG}> 结束标签`], refs: new Map(), next: 3 }
+
+  it('护栏：核实提示词（系统提示词或用户消息的拼法）变了，要同时改核实提示词版本（再按新版本更新这里的摘要）', () => {
+    const p = buildTierPrompt({ fromKind: 'conflict', pair: [a, b], dialogue })
+    const digest = createHash('sha1').update(`${p.system}\n${p.user}`).digest('hex')
+    expect({ version: TIER_PROMPT_VERSION, digest }).toEqual({ version: 2, digest: 'ae7149d99fbb59003d8cbacdc575b14f880be905' })
+  })
+
+  it('核实依据随核实提示词版本变：同一对换了版本依据就不同', () => {
+    expect(pairBasis([a, b])).toBe(pairBasis([b, a]))
+    expect(pairBasis([a, b], TIER_PROMPT_VERSION - 1)).not.toBe(pairBasis([a, b]))
+  })
 
   it('系统提示词是固定的常量；两条记忆和编了号的原文都在用户消息里，原文不遮盖', () => {
     const p = buildTierPrompt({ fromKind: 'conflict', pair: [a, b], dialogue })

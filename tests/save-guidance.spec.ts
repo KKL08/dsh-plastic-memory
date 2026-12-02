@@ -33,7 +33,7 @@ const parameters = () => saveTool().parameters as unknown as { properties: Recor
 describe('保存说明的结构', () => {
   it('依次有：记什么和留在会话里的、粒度、状态页与关联、决定四项、更新先分流再问三个问题、作用域与指令文件', () => {
     const text = guide(office.renderSaveDescription())
-    const order = ['守门一问', '步骤级进度', '一条记忆写一个主题下的一个状态或一件事', '状态页', '记一项决定时', '只补挂关联、前提或只改主题时', '先读这条记忆现在的内容', CHANGE_KIND_QUESTIONS, 'scope 默认填 workspace', 'AGENTS.md、CLAUDE.md 这类指令文件']
+    const order = ['守门一问', '步骤级进度', '一条记忆写一个主题下的一个状态或一件事', '状态页', '记一项决定时', '只补挂关联、前提或只改主题时', '先确认目标记忆和改动性质', CHANGE_KIND_QUESTIONS, 'scope 默认填 workspace', 'AGENTS.md、CLAUDE.md 这类指令文件']
     const at = order.map(anchor => text.indexOf(anchor))
     expect(at.every(i => i >= 0), JSON.stringify(at)).toBe(true)
     expect([...at].sort((a, b) => a - b)).toEqual(at)

@@ -60,9 +60,10 @@ describe('下钻引导随记忆带原话和检索来源切换', () => {
     expect(outputs.size).toBe(9)
   })
 
-  it('新写的文案用正向表述', () => {
+  it('两套文案都用正向表述，出处统一叫「出处」', () => {
     for (const level of LEVELS) {
-      for (const text of [EVIDENCE_GUIDANCE_WITH_QUOTES[level], MESSAGE_REF_GUIDANCE[level]]) {
+      for (const text of [EVIDENCE_GUIDANCE[level], EVIDENCE_GUIDANCE_WITH_QUOTES[level], MESSAGE_REF_GUIDANCE[level]]) {
+        expect(text).not.toContain('来源锚')
         for (const word of ['不要', '禁止', '不得']) expect(text).not.toContain(word)
       }
       expect(MESSAGE_REF_GUIDANCE[level]).toContain('节选')

@@ -11,7 +11,7 @@ import { draftOutputSchema, memoriesJson, planNoteLines, toMemoryDraft } from '.
  */
 
 const SYSTEM_PROMPT = `## 任务
-你帮用户整理编码 agent 的长期记忆。用户选了几条记忆，写了整理要求，也确认了整理计划。现在按计划为每个改写项给出改好的一稿。
+你帮用户整理 agent 的长期记忆。用户选了几条记忆，写了整理要求，也确认了整理计划。现在按计划为每个改写项给出改好的一稿。
 
 ## 输入说明
 用户消息按标题分段，各段的用途：

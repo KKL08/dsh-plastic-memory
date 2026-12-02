@@ -39,7 +39,7 @@ import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts
 import { noInstructions } from './helpers/instructions.ts'
 import { userTurnLog } from './helpers/session-log.ts'
 
-// 治理动作只有在用户明确选择「全局整理」后才能跨项目。
+// 治理动作只有在用户明确要求处理其他项目时才能跨项目。
 // 场景统一为：会话在项目 A，B 是另一个项目；global 记忆对任何会话都可见。
 
 const A = '/home/dev/proj-a'
@@ -69,7 +69,7 @@ function world() {
   }
 }
 
-describe('forget / confirm refresh / confirm resolve / promote / snapshot create（指定 id）/ show / restore 新增布尔参数 allowCrossWorkspace，缺省 false；工具说明写明只有用户明确选了全局整理才传', () => {
+describe('forget / confirm refresh / confirm resolve / promote / snapshot create（指定 id）/ show / restore 新增布尔参数 allowCrossWorkspace，缺省 false；工具说明写明只有用户明确要求处理其他项目时才传', () => {
   const w = world()
   const tools: Array<[string, ToolDefinition, Record<string, unknown>]> = [
     ['memory_forget', createForgetTool({ ...w.deps, host: w.host }), { ids: ['mem_x'], reason: '过期' }],
@@ -79,10 +79,10 @@ describe('forget / confirm refresh / confirm resolve / promote / snapshot create
   ]
 
   for (const [name, tool, legal] of tools) {
-    it(`${name}：allowCrossWorkspace 是可选布尔参数，说明写明只有用户明确选了全局整理才传`, () => {
+    it(`${name}：allowCrossWorkspace 是可选布尔参数，说明写明只有用户明确要求处理其他项目时才传`, () => {
       const schema = schemaOf(tool) as { properties: Record<string, { type: string; description?: string }>; required?: string[] }
       expect(schema.properties.allowCrossWorkspace.type).toBe('boolean')
-      expect(schema.properties.allowCrossWorkspace.description).toContain('全局整理')
+      expect(schema.properties.allowCrossWorkspace.description).toContain('用户明确要求处理其他项目（或全部项目）的记忆时才传 true')
       expect(schema.required ?? []).not.toContain('allowCrossWorkspace')
       expect(validateJsonSchemaValue(schemaOf(tool), legal)).toEqual([])
       expect(validateJsonSchemaValue(schemaOf(tool), { ...legal, allowCrossWorkspace: true })).toEqual([])

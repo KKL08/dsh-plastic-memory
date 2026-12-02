@@ -15,7 +15,7 @@ import { SNAPSHOT_MESSAGE_PREFIX } from './snapshot-message.ts'
 
 export type { OverflowMode }
 
-export const COLD_START_TEXT = `记忆库当前为空。如果时机合适，可以问一句用户是否愿意介绍自己的背景（角色、常用技术、工作习惯），愿意就用 memory_save 记下来；不愿意就在后续任务中自然积累，不要追问。`
+export const COLD_START_TEXT = `记忆库当前为空。时机合适时，可以问一句用户愿不愿意介绍自己的背景（角色、常用工具、工作习惯），愿意就用 memory_save 记下来；用户不想说，就在后续任务里自然积累。`
 export const UNREADABLE_MEMORY_TEXT = '本次记忆目录读取失败，请依据当前对话继续，待目录恢复可读后再查阅记忆。'
 export const PARTIAL_MEMORY_TEXT = '本次部分记忆目录读取失败，以下仅包含可读取的记忆。'
 
