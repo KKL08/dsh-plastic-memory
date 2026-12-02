@@ -17,6 +17,7 @@ import type { CheckupInitiator } from '../../src/contract-codes.ts'
 import { scopeCacheKey, type Scope } from '../../src/scope.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
 import { defaultRootLock } from '../../src/storage/root-lock.ts'
+import type { RootLock } from '../../src/root-lock.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './in-memory-kv.ts'
 import { noInstructions } from './instructions.ts'
 import { record } from './record.ts'
@@ -108,7 +109,10 @@ export interface CheckupEnv {
 }
 
 /** 增量体检的测试环境：记忆是临时目录里真的文件，侧表在内存里，体检结果库是临时目录里真的 SQLite。 */
-export async function checkupEnv(opts: { instructions?: ReadInstructions; tokenCap?: unknown; root?: string; isLedgerLocked?: boolean } = {}): Promise<CheckupEnv> {
+/**
+ * lock：记忆根写锁，记忆表和账本都用它（同接线层），给了就不看 isLedgerLocked。
+ */
+export async function checkupEnv(opts: { instructions?: ReadInstructions; tokenCap?: unknown; root?: string; isLedgerLocked?: boolean; lock?: RootLock } = {}): Promise<CheckupEnv> {
   const root = opts.root ?? await mkdtemp(join(tmpdir(), 'pm-checkup-'))
   const logs: string[] = []
   const log = { info: () => {}, warn: (...args: unknown[]) => { logs.push(args.map(String).join(' ')) }, error: (...args: unknown[]) => { logs.push(args.map(String).join(' ')) } }
@@ -118,10 +122,10 @@ export async function checkupEnv(opts: { instructions?: ReadInstructions; tokenC
   const db = new CheckupCache({ path, log })
   const memoryRoot = join(root, 'memory')
   await mkdir(memoryRoot, { recursive: true })
-  const store = new MemoryStore(new FileTable({ root: memoryRoot, stats: new InMemoryKvTable<RecallStats>() }), undefined, new InMemoryBatchKvTable())
+  const store = new MemoryStore(new FileTable({ root: memoryRoot, stats: new InMemoryKvTable<RecallStats>(), ...(opts.lock !== undefined ? { lock: opts.lock } : {}) }), undefined, new InMemoryBatchKvTable())
   const pending = new InMemoryKvTable<PendingDecision>()
   // isLedgerLocked：账本和记忆表用同一把记忆根写锁（同接线层），要跨进程互斥的账本操作才走得通；缺省账本不带锁
-  const decisions = new PendingDecisionsStore(pending, opts.isLedgerLocked === true ? defaultRootLock(memoryRoot, log) : undefined, { completeCopiesOf: ids => store.completeCopiesOf(ids) })
+  const decisions = new PendingDecisionsStore(pending, opts.lock ?? (opts.isLedgerLocked === true ? defaultRootLock(memoryRoot, log) : undefined), { completeCopiesOf: ids => store.completeCopiesOf(ids) })
   const views = new InMemoryKvTable<ScanCacheEntry>()
   const checkups = new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>())
   const deps: ScanCoreDeps = {

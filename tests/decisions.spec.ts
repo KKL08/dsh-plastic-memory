@@ -9,7 +9,7 @@ import { PendingDecisionsStore, baselineBasisOf, baselineFingerprint, conflictFi
 import { pendingDecisionSchema, verdictLoser, type PendingDecision, type StoredSuggestion } from '../src/governance/schema.ts'
 
 import type { MemoryRecord } from '../src/record-schema.ts'
-import type { CasKvTable, ClaimKvTable, KvTable } from '../src/kv-table.ts'
+import type { CasKvTable, CheckedListKvTable, ClaimKvTable, KvTable } from '../src/kv-table.ts'
 import { RETENTION_MS } from '../src/retention.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
@@ -20,24 +20,35 @@ function makeStore() {
 }
 
 /**
- * 让 table 的第一次 list 读完后停住，等 open() 再返回：模拟一次挂账在「list 之后、put 之前」被另一次挂账插进来。
- * listed 在第一次 list 读完时兑现。之后的 list 照常返回。
+ * 让 table 的第一次整表读取（list，或带完整性的 listChecked）读完后停住，等 open() 再返回：模拟一次挂账在「读账本之后、put 之前」被另一次挂账插进来。
+ * listed 在第一次读完时兑现。之后的读取照常返回。
  */
-function pauseFirstList<T>(table: KvTable<T>) {
+function pauseFirstList<T>(table: KvTable<T> & Partial<CheckedListKvTable<T>>) {
   const list = table.list.bind(table)
+  const listChecked = table.listChecked?.bind(table)
   let open!: () => void
   const gate = new Promise<void>(resolve => { open = resolve })
   let onListed!: () => void
   const listed = new Promise<void>(resolve => { onListed = resolve })
   let isPaused = false
-  table.list = async () => {
-    const rows = await list()
+  const pause = async () => {
     if (!isPaused) {
       isPaused = true
       onListed()
       await gate
     }
+  }
+  table.list = async () => {
+    const rows = await list()
+    await pause()
     return rows
+  }
+  if (listChecked !== undefined) {
+    table.listChecked = async () => {
+      const read = await listChecked()
+      await pause()
+      return read
+    }
   }
   return { listed, open }
 }

@@ -437,7 +437,9 @@ describe('梦境体检步骤、开了梦境的范围里的手动体检', () => {
       scope: { kind: 'global' }, runId: 'run_1', llm: async () => stubModel(), shouldStop: () => false,
       addUsage: async () => {}, skip: (s: unknown) => { skipped.push(s) },
     } as unknown as DreamsStepContext
-    await checkupStep({ scan }).run(ctx)
+    // 梦境开关全关：这里只看依据已变的收账
+    const dreams = { read: async () => ({ isComplete: true, settings: new Map<string, boolean>(), records: new Map(), usageRuns: [] }) }
+    await checkupStep({ scan: { ...scan, dreams } }).run(ctx)
     expect(skipped).toEqual([])
     expect(await premiseOpen(e)).toEqual([])
   })

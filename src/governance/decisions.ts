@@ -380,8 +380,18 @@ export type UpsertInput = {
    * 按旧指纹挂账会把有效的裁决当成过时的作废。只在内存里，不写进条目。
    */
   recheck?: () => Promise<boolean>
+  /**
+   * 例外提示这次能不能直接记成已忽略的那一半判定（另一半是账本读全、同一对没有受保护的未决条目，由挂账自己判）：
+   * 在这一对的认领和写锁里、配对排除之后合并之前调用（另一半不成立时不调），回真且最终种类是例外时，这次写成的那一版首次落盘就带已忽略。
+   * 不给按回假。只在内存里。
+   */
+  canDismissOnArrival?: () => Promise<boolean>
 }
-type UpsertResult = { created: boolean; settled?: true; isSkipped?: true; entry: PendingDecision }
+/** isDismissedOnArrival：这次写下的例外首次落盘就记成了已忽略（见 UpsertInput.canDismissOnArrival），不出卡。 */
+type UpsertResult = { created: boolean; settled?: true; isSkipped?: true; isDismissedOnArrival?: true; entry: PendingDecision }
+
+/** 能在挂账时直接记成已忽略的种类：例外提示（横向、对规则条）。 */
+const DISMISSIBLE_ON_ARRIVAL: readonly PendingKind[] = ['exception', 'rule-exception']
 
 /**
  * 同一对再报：更新 summary / baselineRef 措辞 / workspaces / 指纹，保留 id 与 firstSeenAt。
@@ -453,6 +463,20 @@ function isSettledSame(existing: PendingDecision, input: UpsertInput): boolean {
  */
 export function isUserRaised(entry: Pick<PendingDecision, 'via'>): boolean {
   return entry.via === 'user'
+}
+
+/**
+ * 受保护的未决条目：用户手动指出的（isUserRaised），或「重要、等你定」（important-pending，方案成不成立都算）。
+ * 只用在三处：挂账判能不能直接记成已忽略、挂账选合进哪一条（受保护的排在前面）、收拢重复条目（dropDuplicates 不删它）。
+ * 后两处不看梦境开关和输入种类；成员删除、梦境处理后的连带清账、对规则条的清账不受它拦。
+ */
+export function isProtected(entry: Pick<PendingDecision, 'via' | 'kind'>): boolean {
+  return isUserRaised(entry) || kindOf(entry) === 'important-pending'
+}
+
+/** 挂账选合并对象的顺序：受保护的在前，再按先出现（byFirstSeen）。 */
+function byProtectedFirst(a: PendingDecision, b: PendingDecision): number {
+  return Number(isProtected(b)) - Number(isProtected(a)) || byFirstSeen(a, b)
 }
 
 /**
@@ -732,18 +756,22 @@ export class PendingDecisionsStore {
       ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
       ...(input.memberScanFingerprints !== undefined ? { memberScanFingerprints: input.memberScanFingerprints } : {}),
     }
-    const claimed = await this.withPairClaim(input, () => this.upsertClaimed(input, draft, read))
+    const claimed = await this.withPairClaim(input, () => this.upsertClaimed(input, draft, now, read))
     return claimed.isClaimed ? claimed.value : { created: false, isSkipped: true, entry: draft }
   }
 
-  /** 持有冲突身份的认领时挂账：同一对的查找、新建、收拢同时只有一处在做。 */
-  private async upsertClaimed(input: UpsertInput, draft: PendingDecision, read?: ReadMemory): Promise<UpsertResult> {
+  /**
+   * 持有冲突身份的认领时挂账：同一对的查找、新建、收拢同时只有一处在做。
+   * 账本按带完整性的读取列出：读得出的条目不管读没读全都照常参与匹配、合并、结清命中和收拢，读没读全只影响例外能不能直接记成已忽略。
+   */
+  private async upsertClaimed(input: UpsertInput, draft: PendingDecision, now: number, read?: ReadMemory): Promise<UpsertResult> {
     if (input.recheck !== undefined && !(await input.recheck())) return { created: false, isSkipped: true, entry: draft }
     if (!(await this.fillLegacyScopes(input))) return { created: false, isSkipped: true, entry: draft }
-    const entries = await this.table.list()
+    const listed = await this.listAllChecked()
+    const entries = listed.entries.map(e => [e.id, e] as const)
     // 先看已裁决的同一对，再看未决的同一对（垂直冲突的 baselineRef 措辞每次扫描都可能不同，不能按它分开，否则每次重扫都多一条）。
-    // 未决的按先出现排：修复前留下的重复条目里沿用最早的那条
-    const opens = entries.filter(([, e]) => e.settled === undefined && sameOpenPair(e, input)).sort(([, a], [, b]) => byFirstSeen(a, b))
+    // 未决的受保护的在前、再按先出现排：修复前留下的重复条目里沿用最早的那条，用户指出的、「重要、等你定」的不被普通的那条吞掉
+    const opens = entries.filter(([, e]) => e.settled === undefined && sameOpenPair(e, input)).sort(([, a], [, b]) => byProtectedFirst(a, b))
     // 配对排除和挂账共用认领段；裁决中的条目要等下轮再判，避免按旧结论重新挂账。
     if ((PAIR_FINDING_KINDS as readonly PendingKind[]).includes(kindOf(input))) {
       const excludes = (e: PendingDecision) => settledStanding(e, input) === 'excludes'
@@ -759,11 +787,16 @@ export class PendingDecisionsStore {
         }
       }
     }
+    // 直接记成已忽略：账本读全、同一对上没有受保护的未决条目（按合并之前读到的判），再问调用方（梦境开关在锁内现读）
+    const canDismiss = listed.isComplete && !opens.some(([, e]) => isProtected(e)) && input.canDismissOnArrival !== undefined && await input.canDismissOnArrival()
+    // 这次写成的那一版：最终种类是例外、又能直接忽略时首次落盘就带已忽略，不先写未决再结清
+    const arrived = (e: PendingDecision): PendingDecision => (canDismiss && DISMISSIBLE_ON_ARRIVAL.includes(kindOf(e)) ? { ...e, settled: { verdict: 'dismiss', at: now } } : e)
+    const dismissal = (e: PendingDecision) => (e.settled !== undefined ? { isDismissedOnArrival: true as const } : {})
     const matches = [...entries.filter(([, e]) => e.settled !== undefined && samePair(e, input)), ...opens]
     const holds = async () => read === undefined || await holdsNow(input, read)
     let result: UpsertResult | undefined
     for (const [id, seen] of matches) {
-      const claimed = await this.withClaim(id, async (): Promise<{ created: false; settled?: true; isSkipped?: true; entry: PendingDecision } | undefined> => {
+      const claimed = await this.withClaim(id, async (): Promise<Omit<UpsertResult, 'created'> & { created: false } | undefined> => {
         const existing = await this.table.get(id)
         if (existing === undefined || !(existing.settled === undefined ? sameOpenPair(existing, input) : samePair(existing, input))) return undefined
         if (existing.settled !== undefined) {
@@ -785,9 +818,9 @@ export class PendingDecisionsStore {
           return { created: false, entry: reopened }
         }
         if (!(await holds())) return { created: false, isSkipped: true, entry: existing }
-        const updated = mergeReport(existing, input)
+        const updated = arrived(mergeReport(existing, input))
         await this.table.put(updated.id, updated)
-        return { created: false, entry: updated }
+        return { created: false, entry: updated, ...dismissal(updated) }
       })
       if (!claimed.isClaimed) return { created: false, isSkipped: true, entry: seen }
       if (claimed.value !== undefined) {
@@ -796,8 +829,9 @@ export class PendingDecisionsStore {
       }
     }
     if (result === undefined) {
-      await this.table.put(draft.id, draft)
-      result = { created: true, entry: draft }
+      const born = arrived(draft)
+      await this.table.put(born.id, born)
+      result = { created: true, entry: born, ...dismissal(born) }
     }
     if (!result.isSkipped) await this.dropDuplicates(opens.map(([id]) => id), result.entry.id, input)
     return result
@@ -847,13 +881,14 @@ export class PendingDecisionsStore {
    * 收拢同一对多出来的未决条目（按冲突身份认领之前，并发挂账会建出几条）：keepId 之外的逐条认领、重读，仍是未决的同一对才删。
    * 留下的是这次挂上的那条，或命中的两边都留结论（结论仍成立，多出来的未决条目不该再裁一次）。
    * 已结清的不动：删一方的裁决记着撤销要用的快照，由重开、sweep 处理。正被认领（正在裁决）的这次不动，下次挂账再收。
+   * 受保护的（isProtected）不删：用户指出的标记和说明、「重要、等你定」的方案不因收拢丢掉，同一对可能因此留几条受保护的未决条目。
    */
   private async dropDuplicates(openIds: readonly string[], keepId: string, input: UpsertInput): Promise<void> {
     for (const id of openIds) {
       if (id === keepId) continue
       await this.withClaim(id, async () => {
         const e = await this.table.get(id)
-        if (e !== undefined && e.settled === undefined && sameOpenPair(e, input)) await this.table.delete(id)
+        if (e !== undefined && e.settled === undefined && !isProtected(e) && sameOpenPair(e, input)) await this.table.delete(id)
       })
     }
   }

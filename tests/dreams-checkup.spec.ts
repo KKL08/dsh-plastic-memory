@@ -22,15 +22,15 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { TIER_SYSTEM_PROMPT } from '../src/governance/dreams-tiers.ts'
 import { REFRESH_AFTER_MS } from '../src/governance/checkup-plan.ts'
 import { holdCheckups } from '../src/gui/checkup-run.ts'
-import { checkupStep } from '../src/tools/dreams-checkup.ts'
+import { checkupStep, type CheckupStepDeps } from '../src/tools/dreams-checkup.ts'
 import { resolveFindingsStep } from '../src/tools/dreams-tiers.ts'
 import { runDreams, type DreamsRunDeps, type DreamsRunResult, type DreamsStep } from '../src/tools/dreams-run.ts'
-import type { ScanCoreDeps } from '../src/tools/scan.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { SessionLog } from '../src/session-log.ts'
 import { scopeCacheKey, scopeKey, type Scope } from '../src/scope.ts'
 import { bigRecord, stubModel, type StubModel } from './helpers/checkup-env.ts'
+import { findingModel } from './helpers/finding-model.ts'
 import { instructionsOf, noInstructions } from './helpers/instructions.ts'
 import type { ReadInstructions } from '../src/governance/instructions.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
@@ -144,8 +144,8 @@ async function npmPair(type = 'knowledge') {
 }
 const get = async (id: string) => (await store.get(id, GLOBAL))!
 
-const scanDeps = (): Omit<ScanCoreDeps, 'checkups'> => ({
-  store, decisions, cache: sidecar.scanCache, checkupCache: resultsDb, instructions,
+const scanDeps = (): CheckupStepDeps['scan'] => ({
+  store, decisions, dreams, cache: sidecar.scanCache, checkupCache: resultsDb, instructions,
   registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenCap: () => tokenCap,
   log: { info() {}, warn: (_message: string, detail?: unknown) => { warnings.push(detail) }, error() {} }, now: () => clock,
 })
@@ -462,6 +462,25 @@ describe('梦境里的体检同步例外表', () => {
   })
 })
 
+describe('梦境里的体检挂例外提示', () => {
+  it('范围开着梦境：这个项目自己的一对记成已忽略；同一次运行里全局关着，两条全局记忆的那一对出卡', async () => {
+    const S = join(root, 'project-s')
+    const scope: Scope = { kind: 'workspace', workspacePath: S }
+    await dreams.setEnabled(scope, true)
+    const at = { createdAt: NOW, updatedAt: NOW, lastConfirmedAt: NOW }
+    await store.create(record({ id: 'mem_s1', content: '所有服务都用 UTF-8', scope: 'workspace', workspacePath: S, ...at }))
+    await store.create(record({ id: 'mem_s2', content: '老系统用 GBK', scope: 'workspace', workspacePath: S, ...at }))
+    await store.create(record({ id: 'mem_g1', content: '注释用中文', ...at }))
+    await store.create(record({ id: 'mem_g2', content: '老脚本注释用拼音', ...at }))
+    const reporter = findingModel({ findings: [{ type: 'exception', ids: ['mem_s1', 'mem_s2'] }, { type: 'exception', ids: ['mem_g1', 'mem_g2'] }] })
+    checkupModel = { ...stubModel(), complete: reporter.complete }
+    const r = await runDreams(scope, { by: 'manual' }, deps([checkupStep({ scan: scanDeps() })]))
+    expect(r.kind).toBe('completed')
+    const entries = (await sidecar.pending.list()).map(([, e]) => e).filter(e => kindOf(e) === 'exception')
+    const byPair = Object.fromEntries(entries.map(e => [[...e.memoryIds].sort().join('+'), e.settled?.verdict ?? 'open']))
+    expect(byPair).toEqual({ 'mem_s1+mem_s2': 'dismiss', 'mem_g1+mem_g2': 'open' })
+  })
+})
 
 it('项目没有顶层活跃记忆时体检正常完成，不记错误跳过', async () => {
   const scope: Scope = { kind: 'workspace', workspacePath: join(root, 'empty-project') }

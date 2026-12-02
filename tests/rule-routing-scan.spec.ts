@@ -574,7 +574,9 @@ describe('三个入口都走到按批带规则', () => {
 
   it('记忆梦境里的体检一步', async () => {
     const { w, m } = await globalWorld()
-    const step = checkupStep({ scan: w.e.deps })
+    // 梦境开关全关：这里只看规则怎么选
+    const dreams = { read: async () => ({ isComplete: true, settings: new Map<string, boolean>(), records: new Map(), usageRuns: [] }) }
+    const step = checkupStep({ scan: { ...w.e.deps, dreams } })
     const ctx = { scope: GLOBAL, runId: 'run_1', llm: async () => m, skip: () => {}, shouldStop: () => false, addUsage: async () => {} }
     await step.run(ctx as unknown as Parameters<typeof step.run>[0])
     expect(m.calls.map(c => c.rules)).toEqual([['统一用 pnpm']])

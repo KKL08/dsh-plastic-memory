@@ -1420,6 +1420,23 @@ it('坏开关让自动体检整轮只记日志不写任何记录', async () => {
   expect(warnings).toBe(1)
 })
 
+it('项目关着梦境、全局开着：项目的自动体检报出两条全局记忆的例外，记成已忽略', async () => {
+  const llm = fakeHostLlm({ findings: () => [{ type: 'exception', memoryIds: ['mem_g1', 'mem_g2'], summary: '老脚本是注释规则的例外', suggestedAction: '处理' }] })
+  const e = env({ llm })
+  await e.store.create(record({ id: 'mem_g1', name: '注释', content: '注释用中文' }))
+  await e.store.create(record({ id: 'mem_g2', name: '老脚本', content: '老脚本注释用拼音' }))
+  await e.store.create(record({ id: 'mem_d', name: '讨论', content: 'discussion 的记忆', scope: 'workspace', workspacePath: DISCUSSION }))
+  await e.set(ws(DISCUSSION), 1)
+  await e.dreams.setEnabled({ kind: 'global' }, true)
+  await e.dreams.setEnabled(ws(DISCUSSION), false)
+  e.scheduler.start()
+  await e.advance(AUTO_CHECKUP_FIRST_CHECK_MS)
+  expect(e.llm.requests.map(scopeOfRequest)).toEqual([DISCUSSION])
+  const entries = (await e.sidecar.pending.list()).map(([, x]) => x)
+  expect(entries).toHaveLength(1)
+  expect(entries[0]).toMatchObject({ kind: 'exception', memoryIds: ['mem_g1', 'mem_g2'], settled: { verdict: 'dismiss' } })
+})
+
 it('批量补记每个范围写前重读职责', async () => {
   const e = env({ defaultModel: undefined })
   await e.store.create(record())

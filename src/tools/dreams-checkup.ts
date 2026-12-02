@@ -11,9 +11,12 @@ import { runScan, ScanStopped, type ScanCoreDeps } from './scan.ts'
  * 用的是体检核心的增量模式（成员和判断上下文都没变的批不再问模型），不做到期刷新；不写体检完成记录、不约下次。
  */
 
-/** 梦境里的体检要的：体检核心的依赖（不带体检记录）；模型沿用这次梦境的选择。 */
+/**
+ * 梦境里的体检要的：体检核心的依赖（不带体检记录）；模型沿用这次梦境的选择。
+ * 梦境开关必须接上：挂例外提示时按它判归属范围开没开梦境（开着的直接记成已忽略）。
+ */
 export interface CheckupStepDeps {
-  scan: Omit<ScanCoreDeps, 'checkups'>
+  scan: Omit<ScanCoreDeps, 'checkups' | 'dreams'> & { dreams: NonNullable<ScanCoreDeps['dreams']> }
 }
 
 /**
