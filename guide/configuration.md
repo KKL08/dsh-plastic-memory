@@ -1,4 +1,4 @@
-# 配置参考
+# 插件配置
 
 [返回首页](../README.md)
 
@@ -17,7 +17,8 @@
 | `removedPresetTypes`             | `[]`              | 删掉的预设类型（`procedure`、`decision`）：不再新增，已有记忆照常读取          |
 | `builtinDecayDays`               | `{}`              | 通用五类的确认周期（天），按类型名写，例如 `project: 30`：超过这么多天没确认的记忆标为可能过时。填 1 到 365 的整数，没写的按出厂周期 |
 | `governance.enabled`             | `true`            | 是否启用主动治理层（体检、健康分、冲突裁决、提权、子 agent 写入等），只能在配置文件里改 |
-| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化或被纠正（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
+| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化或被纠正（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；设置页「怎么管 › 体检」也能改，关掉后下一次体检清掉还没处理的关联复查提醒 |
+| `governance.scan.tokenCap`       | `200000`          | 一次体检最多发给模型多少 token（估算），放不下的部分留给之后的体检接着查；填正数，`0` 或负数按默认（只能在配置文件里改） |
 | `governance.health.sensitivity`  | `'normal'`        | 健康警报灵敏度：`conservative` / `normal` / `proactive`              |
 | `governance.globalPromoteTarget` | `'plugin-global'` | 提权目标：`plugin-global`（插件全局域）或 `agents-md`（`${DSH_HOME:-~/.dsh}/AGENTS.md`） |
 | `retention.days`                 | `14`              | 最近删除的记忆和改前快照（撤销）保留几天，填正整数（只能在配置文件里改）。调小后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉 |
@@ -26,8 +27,19 @@
 | `history.keepAllDays`            | `14`              | `thinned`：这么多天内的版本全留 |
 | `history.thinEveryDays`          | `7`               | `thinned`：更早的每隔这么多天留最新的一版 |
 | `history.keepRecent`             | `20`              | `recent`：只留最近这么多版 |
+| `brewingDreams.minIntervalDays`  | `7`               | 记忆梦境（Brewing Dreams）：距上次运行做完至少隔几天（只能在配置文件里改，下同） |
+| `brewingDreams.minChanges`       | `30`              | 记忆梦境：上次做完之后内容变了的记忆不少于这么多条才再运行 |
+| `brewingDreams.minNewMessages`   | `50`              | 记忆梦境：回看补记开着时，上次做完之后没回看过的用户消息不少于这么多条，也算有事可做 |
+| `brewingDreams.idleMinutes`      | `30`              | 记忆梦境：涉及的项目目录都没有会话在跑、并且安静了这么多分钟才开始 |
+| `brewingDreams.weeklyTokenCap`   | `2000000`         | 记忆梦境：最近七天的用量上限（token），到了就不再开始新的一次；`0` 为不限 |
+| `brewingDreams.maxChangeRatio`   | `0.2`             | 记忆梦境：一次运行最多改动这个范围在用记忆的比例（0 到 1），剩下的留给下一次 |
+| `brewingDreams.tier`             | `'gatekeep'`      | 记忆梦境处理矛盾的档位：`gatekeep`（把关）改重要记忆前先问你 / `trust`（信任）直接改、在报告里标「重要」；设置页「怎么管 › 记忆梦境 › 档位」也能改 |
+| `brewingDreams.focusTypes`       | `['preference', 'profile', 'decision']` | 把关档下，这些类型里你明说过的记忆有矛盾时由你来定；设置页「这些类型的记忆有矛盾时由我来定」也能改 |
+| `brewingDreams.maxDrillDowns`    | `5`               | 记忆梦境：一次运行最多回原对话补全几处，`0` 为不回原对话 |
+| `index.maxTopics`                | `30`              | 每个作用域（全局、每个项目各算）最多几个主题，到了上限不再新建主题（只能在配置文件里改） |
 | `subagent.maxSavesPerSession`    | `10`              | 每个子 agent 会话最多新建几条记忆（只能在配置文件里改），改了下一次保存生效 |
 | `accent`                         | `'ella'`          | 界面主题色：`ella`（艾拉主题色）/ `blue-whale`（大肥鱼主题色，跟随 DeepSeek Harness 品牌蓝） |
+| `timelineView`                   | `true`            | 实验：记忆查看的分组切换里有没有「时间线」；设置页「外观 › 记忆查看里的时间线」 |
 | `memoryRoot`                     | `''`              | 存储根路径，缺省为 `${DSH_HOME:-~/.dsh}/memories`；改了要重启 DeepSeek Harness 才生效                     |
 | `search.source`                  | `'both'`          | 检索查哪里：`both` 记忆和过往对话的原话 / `memory` 只查记忆 / `dialogue` 只查原话；设置页「检索策略」 |
 | `search.memoryQuotes`            | `true`            | 检索结果里排前三、且含全部关键词的记忆附上出处那一轮的一问一答；设置页「记忆附带出处原话」 |
@@ -38,4 +50,4 @@
 
 除 `memoryRoot` 外，改动都不用重启，已开着的对话下一步就按新设置来。
 
-自动体检的频率在记忆页按范围设置，存在 `<memoryRoot>/.state/` 里，不写进 `cordis.patch.yml`。
+下面这些在界面上设置，存在 `<memoryRoot>/.state/` 里，不写进 `cordis.patch.yml`：自动体检的频率、记忆梦境和回看补记的范围开关、不回看的会话（都在记忆页按范围设），以及体检、记忆梦境、扩查各自选的模型（在设置页选）。
