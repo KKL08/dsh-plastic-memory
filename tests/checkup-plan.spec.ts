@@ -4,6 +4,7 @@ import { compatRules } from '../src/governance/rule-routing.ts'
 import { createHash } from 'node:crypto'
 import { SCAN_CONTENT_FIELDS, scanContentFingerprint, scanFingerprint } from '../src/governance/changeset.ts'
 import { buildSemanticPrompt, semanticMemoryLine, SEMANTIC_PROMPT_VERSION } from '../src/governance/semantic-scan.ts'
+import { SOURCE_CHECK_SYSTEM_PROMPT } from '../src/tools/finding-sources.ts'
 import { batchKey, batchMembers, checkContext, crossWsRows, instructionState, planCheckup, REFRESH_AFTER_MS, type InstructionState, type PlannedRound } from '../src/governance/checkup-plan.ts'
 import { hostSemanticLlm } from '../src/governance/host-llm.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -78,14 +79,15 @@ describe('键与上下文', () => {
     expect(semanticMemoryLine(tagged)).toContain('summary: Use Bearer')
   })
 
-  it('护栏：内容检查的系统提示词或一条样例行变了，要同时改提示词版本（再按新版本更新这里的摘要）', () => {
+  it('护栏：内容检查或回查出处的系统提示词、一条样例行变了，要同时改提示词版本（再按新版本更新这里的摘要）', () => {
     const sample = record({ id: 'mem_sample', type: 'knowledge', name: '样例', content: '正文', summary: '摘要', factTime: '2026-11', validFrom: new Date(2030, 0, 1, 0, 0).getTime(), validTo: new Date(2030, 0, 2, 0, 0).getTime() })
     // 有效期按本地时间构造：发给模型的那一行按本地时间写，换时区跑摘要也不变
     const prompt = buildSemanticPrompt([sample], instructionPromptFixture(['基线']))
     // 检查项目时多出的那一段也在护栏里
     const projectPrompt = buildSemanticPrompt([sample], instructionPromptFixture(['基线']), '/work/sample')
-    const digest = createHash('sha1').update(`${prompt.system}\n${prompt.user}\n${projectPrompt.user}`).digest('hex')
-    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 7, digest: 'b9c116226fbfdd03df11c9bc847aba9916c5b1e4' })
+    // 回查出处的结论随批存进体检结果库，按同一个版本区分，所以它的系统提示词也在护栏里
+    const digest = createHash('sha1').update(`${prompt.system}\n${prompt.user}\n${projectPrompt.user}\n${SOURCE_CHECK_SYSTEM_PROMPT}`).digest('hex')
+    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 8, digest: 'aed9f3b768e0bf6fc228264e8fc67646e7b671ed' })
   })
 
   it('宿主接线的模型调用透出提供方、模型和推理强度；借会话的模型没有推理强度', () => {

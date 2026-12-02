@@ -77,7 +77,7 @@ it('新旧视图schema都接受规则身份且旧版照常丢掉附加字段', a
 })
 
 it('提示词版本升级且写明做法偏好与事实一律的判据', () => {
-  expect(SEMANTIC_PROMPT_VERSION).toBe(7)
+  expect(SEMANTIC_PROMPT_VERSION).toBe(8)
   const { system } = buildSemanticPrompt([], instructionPrompt(files()))
   expect(system).toContain('可因项目而异的做法或偏好')
   expect(system).toContain('不随项目变的事实或写明「一律」')
