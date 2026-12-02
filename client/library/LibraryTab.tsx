@@ -588,6 +588,8 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
     actions.run(TIDY, { cmd: 'undo', decisionId }, null, () => {
       // 撤回的可能有屏幕外的几条，按钮又随之消失：结果条原位说一句，焦点留在它上面
       isTidiedNew.current = true
+      // 删掉的那几条恢复了：同应用一侧，有删除时重取主题
+      if (result.deleted.length > 0) topics.reload()
       setTidied({ ...result, rewritten: new Map(), deleted: [], undone: result.rewritten.size + result.deleted.length })
       setFresh((prev) => {
         const next = new Set(prev)
