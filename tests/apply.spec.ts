@@ -299,7 +299,7 @@ describe('apply', () => {
     ])
   })
 
-  it('PA-19 九个工具的描述与参数说明里不出现「桶」', async () => {
+  it('九个工具的描述与参数说明里不出现「桶」', async () => {
     type ToolDef = { name: string; description: string; parameters: unknown }
     const defs = new Map<string, ToolDef>()
     const ctx = { ...mockCtx(), tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } } }
@@ -2631,7 +2631,7 @@ describe('写锁接线', () => {
     return () => fireUntilSettled(probed, timers).then(() => probed)
   }
 
-  it('RL-15 接线层：旧实例卸载时还有没写完的写入，新实例同时写入：每次写入都在写锁内，新旧实例互斥，结果和串行一致', async () => {
+  it('接线层：旧实例卸载时还有没写完的写入，新实例同时写入：每次写入都在写锁内，新旧实例互斥，结果和串行一致', async () => {
     const memoryRoot = await makeTmpRoot()
     const config = new Config({ memoryRoot, governance: { enabled: false, onWrite: false } } as never)
     const cwd = await realpath(await makeTmpRoot())
@@ -2702,7 +2702,7 @@ describe('写锁接线', () => {
     expect((await indexedIds(memoryDir)).sort()).toEqual(saved.map(r => r.record!.id).sort())
   })
 
-  it('RL-19 接线层：界面裁决命令认领之后整段在写锁内', async () => {
+  it('接线层：界面裁决命令认领之后整段在写锁内', async () => {
     const memoryRoot = await makeTmpRoot()
     const defs: Array<{ handler(inv: { rawInput: string; agent: unknown }): Promise<{ kind: string; text?: string }> }> = []
     const ctx = mockCtx({ commands: { register: (def) => { defs.push(def as (typeof defs)[number]); return () => {} } } })

@@ -196,7 +196,7 @@ describe('executeScan 单层模式', () => {
     expect(r.stats.issues).toBe(1)
   })
 
-  it('PA-13：手建文件的 supersedes 里写着密钥：孤儿说明遮盖它，扫描结果和渲染文字里都没有明文', async () => {
+  it('手建文件的 supersedes 里写着密钥：孤儿说明遮盖它，扫描结果和渲染文字里都没有明文', async () => {
     const { store } = await fileBackedStore({
       [`${GLOBAL_DIR}/hand.md`]: encodeRecord(record({ id: 'mem_hand', supersedes: [FAKE_SECRET.sk, 'password=hunter2hunter2'] }), {}),
     })
@@ -431,7 +431,7 @@ describe('executeScan 全库体检', () => {
     expect(r.duplicates.items[0].workspaces).toEqual(['/proj-a', '/proj-b'])
   })
 
-  it('PA-10 全量体检：提升候选的摘要手改进高危密钥，按项目聚合的候选只给遮盖后的文字', async () => {
+  it('全量体检：提升候选的摘要手改进高危密钥，按项目聚合的候选只给遮盖后的文字', async () => {
     const deps = makeDeps()
     await deps.store.put(record({ id: 'mem_c', scope: 'workspace', workspacePath: '/proj-a', globalCandidate: true, summary: `候选 ${FAKE_SECRET.github}` }))
     const r = await executeScan({ scope: 'all', layers: 'rule' }, deps, fakeExec())
@@ -658,7 +658,7 @@ describe('renderScanResult', () => {
     expect(text).toMatch(/memory_source.*出生语境|出生语境.*memory_source/)  // 提升前核验提示
   })
 
-  it('PA-10 提升候选的摘要手改进高危密钥：体检报告只给遮盖后的文字', async () => {
+  it('提升候选的摘要手改进高危密钥：体检报告只给遮盖后的文字', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_c', scope: 'workspace', workspacePath: '/a', globalCandidate: true, summary: `候选 ${FAKE_SECRET.github}` }))
     const r = await scanSingle({ scope: '/a', layers: 'rule' }, makeDeps({ store }))

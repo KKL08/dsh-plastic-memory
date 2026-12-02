@@ -218,7 +218,7 @@ describe('全部记忆', () => {
     expect(within(result()).getByRole('button', { name: '删除' })).toBeInTheDocument()
   })
 
-  it('PA-44 撤销删除时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，结果行照旧', async () => {
+  it('撤销删除时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，结果行照旧', async () => {
     const gateway = createFakeGateway({
       views: { library: library() },
       respond: command => command.cmd === 'restore'
@@ -1651,14 +1651,14 @@ describe('记忆查看：整理所选的应用与撤销', () => {
 describe('类型显示名', () => {
   const config = { snapshotTokenBudget: 4000, snapshotOverflow: 'relax', governanceEnabled: true, globalPromoteTarget: 'plugin-global', accent: 'ella' } as const
 
-  it('PA-20：改过名的预设类型显示配置里的名字（和右侧栏、设置页同名）', () => {
+  it('改过名的预设类型显示配置里的名字（和右侧栏、设置页同名）', () => {
     const view = library({ layers: [{ layer: app, items: [memory({ id: 'c1', type: 'procedure', content: '发版先跑全量测试' })] }], typeOrder: ['procedure'], typeLabels: { procedure: '可复用流程' } })
     renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />,
       createFakeGateway({ views: { library: view }, config: { ...config, customTypes: { procedure: { label: '发版手册' } } } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['发版手册1'])
   })
 
-  it('PA-20：英文界面下内置、退役类型都写英文名，不用视图里的中文名', () => {
+  it('英文界面下内置、退役类型都写英文名，不用视图里的中文名', () => {
     render(<PanelShell gateway={createFakeGateway({ views: { library: typed() } })} t={createTranslator(en)}><LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Preference1', 'Facts & lessons5', 'Person1'])
   })

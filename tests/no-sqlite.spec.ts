@@ -13,8 +13,8 @@ let root: string
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-no-sqlite-')) })
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
-describe('MI-02 写锁不可用的一档', () => {
-  it('MI-02 缺省加载器拿不到 node:sqlite：写锁照常执行写入，记一条「退回进程内保护」的警告，不建锁库', async () => {
+describe('写锁不可用的一档', () => {
+  it('缺省加载器拿不到 node:sqlite：写锁照常执行写入，记一条「退回进程内保护」的警告，不建锁库', async () => {
     const warnings: string[] = []
     const lock = createRootLock({ root, log: { info() {}, warn: (m: string) => { warnings.push(m) }, error() {} } })
     expect(await lock.run(async () => 'ran')).toBe('ran')

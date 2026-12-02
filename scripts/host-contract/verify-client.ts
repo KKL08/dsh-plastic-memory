@@ -116,7 +116,7 @@ if (hasBundle) {
     if (typeof plugin.apply === 'function') {
       const slots = recordSlots(plugin.apply as (ctx: unknown) => void)
       const expected = [...EXPECTED_SLOTS].sort()
-      check(JSON.stringify(slots) === JSON.stringify(expected), 'PA-50 apply registers exactly the expected slots',
+      check(JSON.stringify(slots) === JSON.stringify(expected), 'apply registers exactly the expected slots',
         `missing: ${expected.filter(s => !slots.includes(s)).join(', ') || '-'}; unexpected: ${slots.filter(s => !expected.includes(s)).join(', ') || '-'}`)
     }
   } else {
@@ -126,7 +126,7 @@ if (hasBundle) {
 
 const declarations = hostSlotDeclarations()
 const undeclared = EXPECTED_SLOTS.filter(name => !new RegExp(`['"]${name.replaceAll('.', '\\.')}['"]\\??:`).test(declarations))
-check(undeclared.length === 0, 'PA-50 every expected slot is declared by the host client packages', undeclared.join(', '))
+check(undeclared.length === 0, 'every expected slot is declared by the host client packages', undeclared.join(', '))
 
 const locales = readdirSync(join(REPO, 'locale')).filter(f => f.endsWith('.json'))
 check(locales.length > 0, 'repository has locale/*.json to ship', locales.join(', '))

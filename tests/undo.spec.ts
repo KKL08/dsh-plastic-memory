@@ -229,7 +229,7 @@ describe('原样可撤：按种类的机制与撤后去向', () => {
   })
 })
 
-describe('PA-35 之后又被改过：六种撤销一律 stale，什么都不动、条目留着', () => {
+describe('之后又被改过：六种撤销一律 stale，什么都不动、条目留着', () => {
   it.each([
     ['冲突删一方：败方从最近删除恢复后又改过', async (e: Env) => {
       const id = await seedConflict(e)
@@ -267,7 +267,7 @@ describe('PA-35 之后又被改过：六种撤销一律 stale，什么都不动�
       await e.store.update({ id: 'mem_old', workspacePath: WS }, r => ({ ...r, content: '之后手改的' }), scopeAt(WS))
       return { id, check: async () => expect(await copy(e, 'mem_old', WS)).toMatchObject({ status: 'superseded', content: '之后手改的' }) }
     }],
-  ] as const)('PA-35 %s', async (_label, arrange) => {
+  ] as const)('%s', async (_label, arrange) => {
     const e = env()
     const { id, check } = await arrange(e)
     const before = await settledOf(e, id)
@@ -276,7 +276,7 @@ describe('PA-35 之后又被改过：六种撤销一律 stale，什么都不动�
     expect(await settledOf(e, id)).toEqual(before)
   })
 
-  it('PA-35 failed 只留给真失败：写盘出错照常抛出（命令层回 failed），条目留着', async () => {
+  it('failed 只留给真失败：写盘出错照常抛出（命令层回 failed），条目留着', async () => {
     const e = env()
     const id = await seedEdit(e)
     const dir = join(root, workspaceDirName(WS))
@@ -391,7 +391,7 @@ describe('合并撤销不留半截（锁内复核被拒时）', () => {
     }
   }
 
-  it('PA-37 预检之后删掉的那条被别处恢复并编辑：它的锁内复核被拒，两条都是撤销前的状态，stale，条目还在、再撤照样判得出', async () => {
+  it('预检之后删掉的那条被别处恢复并编辑：它的锁内复核被拒，两条都是撤销前的状态，stale，条目还在、再撤照样判得出', async () => {
     const e = env()
     const { id } = await seedMerge(e)
     interleave(e, 'mem_r', 'before', async () => {
@@ -404,7 +404,7 @@ describe('合并撤销不留半截（锁内复核被拒时）', () => {
     expect(errorOf(await e.undo(id)).code).toBe('stale')
   })
 
-  it('PA-37 删掉的那条已恢复、保留的那条随后被别处改过而被拒：已恢复的退回最近删除里撤销前的样子，stale，条目还在', async () => {
+  it('删掉的那条已恢复、保留的那条随后被别处改过而被拒：已恢复的退回最近删除里撤销前的样子，stale，条目还在', async () => {
     const e = env()
     const { id, removed } = await seedMerge(e)
     interleave(e, 'mem_r', 'after', async () => {
@@ -418,7 +418,7 @@ describe('合并撤销不留半截（锁内复核被拒时）', () => {
     expect(undoStateOf(entry, snapshot.data.find(r => r.id === 'mem_k'), await copy(e, 'mem_k'))).toBe('changed')
   })
 
-  it('PA-56 删掉的那条已恢复之后被第三方改过，保留的那条随后被拒：不写回，停在第三方的版本，stale，条目还在', async () => {
+  it('删掉的那条已恢复之后被第三方改过，保留的那条随后被拒：不写回，停在第三方的版本，stale，条目还在', async () => {
     const e = env()
     const { id } = await seedMerge(e)
     interleave(e, 'mem_r', 'after', async () => {
@@ -447,7 +447,7 @@ describe('写入那一刻的交错与写盘出错', () => {
     }
   }
 
-  it('PA-37 合并撤销写回之前，删掉的那条已被别处原样恢复，保留的那条随后被拒：退回的是写入前那一刻的样子，别处的恢复保留', async () => {
+  it('合并撤销写回之前，删掉的那条已被别处原样恢复，保留的那条随后被拒：退回的是写入前那一刻的样子，别处的恢复保留', async () => {
     const e = env()
     const { id } = await seedMerge(e)
     around(e, 'mem_r', {
@@ -459,7 +459,7 @@ describe('写入那一刻的交错与写盘出错', () => {
     expect(await settledOf(e, id)).toBeDefined()
   })
 
-  it('PA-37 合并撤销写保留的那条时写盘出错：已恢复的那条退回最近删除，错误照常抛出，条目留着', async () => {
+  it('合并撤销写保留的那条时写盘出错：已恢复的那条退回最近删除，错误照常抛出，条目留着', async () => {
     const e = env()
     const { id, removed } = await seedMerge(e)
     around(e, 'mem_r', { throwOn: 'mem_k' })
@@ -469,7 +469,7 @@ describe('写入那一刻的交错与写盘出错', () => {
     expect(await settledOf(e, id)).toBeDefined()
   })
 
-  it('PA-35 直接改：预检之后被别处移到别的项目：stale，原处不重建旧版，移过去的那份不动，条目留着', async () => {
+  it('直接改：预检之后被别处移到别的项目：stale，原处不重建旧版，移过去的那份不动，条目留着', async () => {
     const e = env()
     const id = await seedEdit(e)
     around(e, 'mem_e', { before: async () => { await e.store.update({ id: 'mem_e' }, r => ({ ...r, workspacePath: OTHER_WS }), scopeAt(WS)) } })
@@ -478,7 +478,7 @@ describe('写入那一刻的交错与写盘出错', () => {
     expect(await settledOf(e, id)).toBeDefined()
   })
 
-  it('PA-35 提升为全局后全局那份被删进最近删除：stale，原项目不复活，条目留着', async () => {
+  it('提升为全局后全局那份被删进最近删除：stale，原项目不复活，条目留着', async () => {
     const e = env()
     const id = await seedPromote(e)
     expect(await e.store.softDelete({ id: 'mem_c' }, { at: GLOBAL, now: NOW })).toBe(true)
@@ -500,7 +500,7 @@ describe('写入那一刻的交错与写盘出错', () => {
     expect(await settledOf(e, entry.id)).toBeDefined()
   })
 
-  it('PA-35 撤销提升核对过全局那份之后、写回之前它被删进最近删除：stale，原项目不复活', async () => {
+  it('撤销提升核对过全局那份之后、写回之前它被删进最近删除：stale，原项目不复活', async () => {
     const e = env()
     const id = await seedPromote(e)
     const restore = e.snapshots.restore.bind(e.snapshots)
@@ -512,7 +512,7 @@ describe('写入那一刻的交错与写盘出错', () => {
     expect([await copy(e, 'mem_c', WS), (await copy(e, 'mem_c'))?.status]).toEqual([undefined, 'deleted'])
   })
 
-  it('PA-35 提升为全局后全局那份被改过、原项目里另有同 id 的原样副本：stale，全局改过的那份不被清掉', async () => {
+  it('提升为全局后全局那份被改过、原项目里另有同 id 的原样副本：stale，全局改过的那份不被清掉', async () => {
     const e = env()
     const id = await seedPromote(e)
     await e.store.update({ id: 'mem_c' }, r => ({ ...r, content: '全局里改过的' }), GLOBAL)
@@ -575,7 +575,7 @@ describe('撤不了的其余情形', () => {
 })
 
 describe('最近删除的恢复', () => {
-  it('PA-41 恢复一条被裁决删掉的记忆，效果等于撤销那次裁决：记忆回来、冲突回到待处理（同一条条目）', async () => {
+  it('恢复一条被裁决删掉的记忆，效果等于撤销那次裁决：记忆回来、冲突回到待处理（同一条条目）', async () => {
     const outcome = async (via: 'undo' | 'restore') => {
       await rm(root, { recursive: true, force: true })
       const e = env()
@@ -591,7 +591,7 @@ describe('最近删除的恢复', () => {
     expect(viaRestore.entries.map(d => d.isSame)).toEqual([true])
   })
 
-  it('PA-41 败方的快照副本已被脱敏（含密钥硬删）：最近删除里恢复回 not-found，撤销那次裁决回 stale，记忆与条目都不动', async () => {
+  it('败方的快照副本已被脱敏（含密钥硬删）：最近删除里恢复回 not-found，撤销那次裁决回 stale，记忆与条目都不动', async () => {
     const e = env()
     const id = await seedConflict(e)
     await e.snapshots.redact(new Set(['mem_b']))

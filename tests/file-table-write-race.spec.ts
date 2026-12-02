@@ -366,7 +366,7 @@ describe('memory_save supersedes：读到旧记忆之后、置 superseded 之前
     ['被提升为全局、时间戳没变', (store, loc) => store.update(loc.record, ({ workspacePath: _, ...r }) => ({ ...r, scope: 'global' }))],
   ]
 
-  it.each(changes)('PA-02：%s：新记忆照常保存，旧记忆保持在用', async (_label, change) => {
+  it.each(changes)('%s：新记忆照常保存，旧记忆保持在用', async (_label, change) => {
     const store = new MemoryStore(newTable(), undefined, new InMemoryBatchKvTable())
     const deps = { store, registry, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), workspacePath: '/proj' as string | undefined, session: { id: 's1', lastSeq: 42 } }
     const old = await runSavePipeline(candidate({ content: '旧说法' }), deps)
@@ -402,7 +402,7 @@ describe('memory_save update：读到目标之后、写入之前目标被别处�
     expect((await snapshots.list()).map(s => s.data.map(d => d.content))).toEqual([[content]])
   })
 
-  it.each(changes)('PA-02：%s：回拒绝，记录保持改过之后那一版', async (_label, text, code) => {
+  it.each(changes)('%s：回拒绝，记录保持改过之后那一版', async (_label, text, code) => {
     const path = await seed('mem_race.md', record())
     changeAfterRead(path, text, AFTER_LOCATE)
     const r = await runSavePipeline(candidate({ action: 'update', change: 'correct', id: 'mem_race', confirmGlobal: globalConfirmCode('s1', record()), name: '竞态', type: 'preference', content: '模型想改成这样' }), saveDeps(new MemoryStore(newTable(), undefined, new InMemoryBatchKvTable())))
@@ -575,7 +575,7 @@ describe('memory_save update：读到目标之后、写入之前目标被别处�
     expect(await snapshotsOf.list()).toEqual([])
   })
 
-  it('PA-02：文件原样移进 .archive/（frontmatter 没改）：按已删除回拒绝，不搬回顶层', async () => {
+  it('文件原样移进 .archive/（frontmatter 没改）：按已删除回拒绝，不搬回顶层', async () => {
     const path = await seed('mem_race.md', record())
     const archived = join(globalDir(), ARCHIVE_DIR, 'mem_race.md')
     const store = new MemoryStore(newTable(), undefined, new InMemoryBatchKvTable())
@@ -589,7 +589,7 @@ describe('memory_save update：读到目标之后、写入之前目标被别处�
     expect(await readFile(archived, 'utf8')).toBe(encodeRecord(record(), {}))
   })
 
-  it('PA-02：本项目那份被只删这一层、global 有同 id 同时间戳的副本：回拒绝，global 那份不动、不被搬走', async () => {
+  it('本项目那份被只删这一层、global 有同 id 同时间戳的副本：回拒绝，global 那份不动、不被搬走', async () => {
     const store = new MemoryStore(newTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ content: '全局那份' }))
     await store.put(record({ scope: 'workspace', workspacePath: '/proj', content: '项目那份' }), { kind: 'workspace', workspacePath: '/proj' })

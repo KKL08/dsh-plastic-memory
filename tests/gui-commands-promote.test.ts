@@ -399,7 +399,7 @@ describe('就地提升（对话卡片、右侧栏「这次新写入的」）：p
     expect(await candidateIds(e)).toEqual([memoryId])
   })
 
-  it('PA-39 就地提升记条目时体检恰好同步提升候选（记忆已在全局、不再是候选）：条目照样记下，撤销成功', async () => {
+  it('就地提升记条目时体检恰好同步提升候选（记忆已在全局、不再是候选）：条目照样记下，撤销成功', async () => {
     let sync = async () => {}
     let isArmed = true
     const e = env({

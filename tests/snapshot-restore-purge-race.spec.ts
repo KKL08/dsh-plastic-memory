@@ -120,7 +120,7 @@ describe('恢复与密钥硬删交错', () => {
     ['快照里这条被清掉', (b: ReturnType<typeof session>) => b.snapshots.purge(r => r.id === 'mem_o')],
     ['快照里这条被脱敏', (b: ReturnType<typeof session>) => b.snapshots.redact(new Set(['mem_o']))],
   ] as const) {
-    it(`PA-38 恢复写回之后用户编辑了它，接着${label}：收尾不删编辑后的这条`, async () => {
+    it(`恢复写回之后用户编辑了它，接着${label}：收尾不删编辑后的这条`, async () => {
       const snapshotId = await seed()
       const a = session()
       const b = session()

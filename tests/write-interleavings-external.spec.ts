@@ -18,7 +18,7 @@ vi.mock('node:fs/promises', async () => (await import('./helpers/interleave.ts')
 // 缺省次数下整个文件在跑全量测试的负载下也在 5 秒内；调大 PM_INTERLEAVE_RUNS 时按次数放宽
 const TIMEOUT_MS = Math.max(20_000, interleaveRuns() * 600)
 
-describe('IL-04 外部写者', () => {
+describe('外部写者', () => {
   /** 本插件的写入抛出的、调用方按约定处理的错误；其他错误算未处理的异常。 */
   const EXPECTED_ERRORS = /^(RecordNotFoundError|ConcurrentModificationError):/
 
@@ -34,7 +34,7 @@ describe('IL-04 外部写者', () => {
     return stale.length === 0 ? undefined : `${dir} 的主题索引里这几条的名称、摘要或文件名没跟上：${stale.map(l => l.record.id).join(', ')}`
   }
 
-  it('IL-04：IL-01 的操作夹着不拿锁的原始改写：不崩、无残留、文件都能解析、下一次维护后索引与文件一致', async ({ signal }) => withInterleaveCase(signal, async () => {
+  it('记忆写路径的操作夹着不拿锁的原始改写：不崩、无残留、文件都能解析、下一次维护后索引与文件一致', async ({ signal }) => withInterleaveCase(signal, async () => {
     await fc.assert(
       fc.asyncProperty(seedArb, fc.array(writeOpArb, { minLength: 1, maxLength: 2 }), externalOpArb, fc.nat(), interleaveScheduler(),
         async (seed, writes, external, at, s) => {

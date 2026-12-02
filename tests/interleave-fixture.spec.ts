@@ -37,7 +37,7 @@ describe('夹具自检', () => {
   })
   const brokenCounter = fc.asyncProperty(interleaveScheduler(), async s => { await assertSerialEquivalent(counter(false), s, ['inc', 'inc']) })
 
-  it('IL-05：锁外读、锁内写的计数器在缺省次数内被搜出丢更新，给出可复现的种子、路径和调度报告', async () => {
+  it('锁外读、锁内写的计数器在缺省次数内被搜出丢更新，给出可复现的种子、路径和调度报告', async () => {
     const result = await fc.check(brokenCounter, interleaveParams())
     expect(result.failed).toBe(true)
     expect(result.numRuns).toBeLessThanOrEqual(interleaveRuns())
@@ -54,7 +54,7 @@ describe('夹具自检', () => {
     expect(String((replay.errorInstance as Error).message)).toBe(message)
   }, TIMEOUT_MS)
 
-  it('IL-05：读也挪进锁内后，同样的搜索全部通过（判据不误报）', async () => {
+  it('读也挪进锁内后，同样的搜索全部通过（判据不误报）', async () => {
     await fc.assert(fc.asyncProperty(interleaveScheduler(), async s => { await assertSerialEquivalent(counter(true), s, ['inc', 'inc']) }), interleaveParams())
   }, TIMEOUT_MS)
 

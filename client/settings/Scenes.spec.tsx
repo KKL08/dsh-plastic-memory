@@ -989,12 +989,12 @@ describe('确认周期', () => {
 })
 
 describe('类型显示名', () => {
-  it('PA-20：改过名的预设类型显示配置里的名字（和右侧栏、记忆查看同名）', () => {
+  it('改过名的预设类型显示配置里的名字（和右侧栏、记忆查看同名）', () => {
     setup({ value: { customTypes: { procedure: { ...TYPE_DEFINITIONS.procedure, label: '发版手册' } } } })
     expect(typeTitles('预设')).toEqual(['发版手册', '决定'])
   })
 
-  it('PA-20：英文界面下内置、预设类型写英文名', () => {
+  it('英文界面下内置、预设类型写英文名', () => {
     render(<PanelShell gateway={createFakeGateway({ views: { library: library([]) } })} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     const region = screen.getByRole('region', { name: 'Memory types' })
     const titles = [...region.querySelectorAll('.pm-tile-title')].map(el => el.textContent)

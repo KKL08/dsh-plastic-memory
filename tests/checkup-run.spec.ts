@@ -126,7 +126,7 @@ const quiet = answering([]).llm
 const hostError = (code: string): SemanticLlm => ({ complete: async () => { throw Object.assign(new Error(`host ${code}`), { code }) } })
 
 describe('认领', () => {
-  it('PA-30 范围正在体检（别的进程认领着）：返回正忙并带上是哪个作用域，没有调用模型，不写缓存和完成记录；别的范围照常体检', async () => {
+  it('范围正在体检（别的进程认领着）：返回正忙并带上是哪个作用域，没有调用模型，不写缓存和完成记录；别的范围照常体检', async () => {
     const m = answering([])
     const e = env()
     await seedScopes(e)
@@ -143,7 +143,7 @@ describe('认领', () => {
     await held!.release()
   })
 
-  it('PA-30 「全部」要认领所有范围：有一个认领不到就整个回正忙（带那个作用域），已认领的范围立刻放掉', async () => {
+  it('「全部」要认领所有范围：有一个认领不到就整个回正忙（带那个作用域），已认领的范围立刻放掉', async () => {
     const m = answering([])
     const e = env()
     await seedScopes(e)
@@ -203,7 +203,7 @@ describe('取消', () => {
     await e.store.create(record({ id: 'mem_s2', name: '本项目二', content: '用 yarn', scope: 'workspace', workspacePath: SESSION_WS }))
   }
 
-  it('PA-31 体检中途认领被别的进程接手：返回取消，不写缓存、不挂账、不写完成记录和最近一次结果，这个范围仍到期', async () => {
+  it('体检中途认领被别的进程接手：返回取消，不写缓存、不挂账、不写完成记录和最近一次结果，这个范围仍到期', async () => {
     let open!: () => void
     const m = answering([conflict], { gate: new Promise<void>(resolve => { open = resolve }) })
     const infos: string[] = []
@@ -356,7 +356,7 @@ describe('取消', () => {
     expect((await e.recordOf(checkupKey(SESSION)))?.completed).toEqual({ startedAt: NOW + 5000, completedAt: NOW + 5000, by: 'manual', coverage: expect.any(Object) })
   })
 
-  it('PA-32 认领后确认返回 false：放掉认领、算取消，不调模型、不写任何记录', async () => {
+  it('认领后确认返回 false：放掉认领、算取消，不调模型、不写任何记录', async () => {
     const m = answering([])
     const e = env()
     await seedScopes(e)
@@ -390,7 +390,7 @@ describe('做完：重写视图与最近一次结果', () => {
   const adviceOf = (type: string) => (i: PendingItem) => i.kind === 'advice' && i.type === type
   const sorted = (keys: readonly string[]) => [...keys].sort()
 
-  it('PA-34 项目体检做完立即重写视图；记下体检标识、属于本项目的新增身份与条数、宿主报的用量、说明码；全局自己的记录不动', async () => {
+  it('项目体检做完立即重写视图；记下体检标识、属于本项目的新增身份与条数、宿主报的用量、说明码；全局自己的记录不动', async () => {
     const { llm, calls } = answering([crossConflict, redundancy], { usage: 300 })
     const e = env({ instructions: instructionsOf({ [SESSION_WS]: TRUNCATED }) })
     await seed(e)
@@ -411,7 +411,7 @@ describe('做完：重写视图与最近一次结果', () => {
     expect(await e.recordOf('all')).toBeUndefined()
   })
 
-  it('PA-34 新增归属：项目体检顺带发现两条全局记忆之间的冲突，项目的新增里不算它，记在全局名下；全局和本项目之间的冲突算本项目的', async () => {
+  it('新增归属：项目体检顺带发现两条全局记忆之间的冲突，项目的新增里不算它，记在全局名下；全局和本项目之间的冲突算本项目的', async () => {
     const e = env()
     await seed(e)
     await e.run({ target: SESSION, llm: answering([globalConflict, crossConflict]).llm })
@@ -420,7 +420,7 @@ describe('做完：重写视图与最近一次结果', () => {
     expect(result.globalAdded).toEqual({ keys: [await keyOf(e, conflictOf('mem_g1', 'mem_g2'))], pending: 1, advice: 0 })
   })
 
-  it('PA-34 全部体检：每个被查的范围各写自己的结果（同一个体检标识），另写键 all 的一条（新增按身份去重、按所属范围分组，带用量和说明）', async () => {
+  it('全部体检：每个被查的范围各写自己的结果（同一个体检标识），另写键 all 的一条（新增按身份去重、按所属范围分组，带用量和说明）', async () => {
     const { llm, calls } = answering([globalConflict, crossConflict, redundancy, otherUnclear], { usage: 100 })
     // 只有另一个项目的指令文件太长
     const e = env({ instructions: instructionsOf({ [OTHER_WS]: TRUNCATED }) })
@@ -472,7 +472,7 @@ describe('做完：重写视图与最近一次结果', () => {
     expect(second).toMatchObject({ completedAt: NOW + 1000, added: { keys: [], pending: 0, advice: 0 } })
   })
 
-  it.each(['manual', 'auto'] as const)('PA-33 清过期的已结清条目（sweep），手动与自动一致：%s', async (by) => {
+  it.each(['manual', 'auto'] as const)('清过期的已结清条目（sweep），手动与自动一致：%s', async (by) => {
     const e = env()
     await seed(e)
     const old = (await e.decisions.upsert({ memoryIds: ['mem_g1', 'mem_g2'], summary: '旧冲突', fingerprint: 'fp-old' }, 1)).entry
@@ -482,7 +482,7 @@ describe('做完：重写视图与最近一次结果', () => {
     expect(await e.decisions.listSettled()).toEqual([])
   })
 
-  it('PA-34 自动体检做完立即重写视图；最近一次结果发起方自动、新增身份与条数、用量；不写键 all 的那条', async () => {
+  it('自动体检做完立即重写视图；最近一次结果发起方自动、新增身份与条数、用量；不写键 all 的那条', async () => {
     const { llm, calls } = answering([crossConflict], { usage: 1280 })
     const e = env()
     await seed(e)
@@ -506,7 +506,7 @@ describe('做完：重写视图与最近一次结果', () => {
 })
 
 describe('没做成', () => {
-  it('PA-57 手动：内容检查没做完照样算做完，说明码带原因、结果照写，不写完成记录、不写失败记录', async () => {
+  it('手动：内容检查没做完照样算做完，说明码带原因、结果照写，不写完成记录、不写失败记录', async () => {
     const e = env()
     await seedScopes(e)
     const r = await e.run({ target: SESSION, llm: hostError('RATE_LIMIT') })
@@ -517,7 +517,7 @@ describe('没做成', () => {
     expect(rec.lastResult!.notes).toContainEqual({ code: 'semantic-failed', cause: expect.objectContaining({ kind: 'model-error', hostCode: 'RATE_LIMIT' }) })
   })
 
-  it('PA-57 手动：体检出错返回失败，不写失败记录', async () => {
+  it('手动：体检出错返回失败，不写失败记录', async () => {
     const e = env()
     await seedScopes(e)
     const r = await e.run({ target: { kind: 'workspace', workspacePath: '/tmp/pm-run-unknown' }, llm: quiet })
@@ -525,7 +525,7 @@ describe('没做成', () => {
     expect(await e.checkups.list()).toEqual([])
   })
 
-  it('PA-57 自动：模型出错时失败记录在放掉认领之前已写下，返回失败；不写完成记录，最近一次结果照写', async () => {
+  it('自动：模型出错时失败记录在放掉认领之前已写下，返回失败；不写完成记录，最近一次结果照写', async () => {
     const e = env()
     await seedScopes(e)
     let isHeldWhenFailed: boolean | undefined
@@ -543,7 +543,7 @@ describe('没做成', () => {
     expect(rec.lastResult).toMatchObject({ by: 'auto', notes: [{ code: 'semantic-failed', cause: { hostCode: 'RATE_LIMIT' } }] })
   })
 
-  it('PA-57 自动：模型出错时这个范围已有更晚开始、先做完的 agent 体检：不给它记失败', async () => {
+  it('自动：模型出错时这个范围已有更晚开始、先做完的 agent 体检：不给它记失败', async () => {
     const e = env()
     await seedScopes(e)
     const llm: SemanticLlm = {
@@ -616,7 +616,7 @@ describe('没做成', () => {
     expect([rec?.failure, rec?.modelUnavailable, rec?.completed]).toEqual([undefined, undefined, undefined])
   })
 
-  it('PA-57 自动：宿主报模型用不了，返回原因；一次体检只写最近一次结果，不写完成记录和失败', async () => {
+  it('自动：宿主报模型用不了，返回原因；一次体检只写最近一次结果，不写完成记录和失败', async () => {
     const e = env()
     await seedScopes(e)
     const r = await e.run({ target: SESSION, llm: hostError('ACCOUNT_SIGN_IN_REQUIRED'), by: 'auto' })
@@ -736,7 +736,7 @@ describe('收集与记录出错不挡体检', () => {
 })
 
 describe('心跳与写锁', () => {
-  it('RL-14 心跳刷新时拿锁超时：这次跳过、认领不丢，下个心跳刷新成功，体检正常做完写下完成记录', async () => {
+  it('心跳刷新时拿锁超时：这次跳过、认领不丢，下个心跳刷新成功，体检正常做完写下完成记录', async () => {
     const timers = manualTimers()
     const real = createRootLock({ root, log: quietLog, timers })
     // 记下每次进锁的结果：心跳刷新是哪一次，就等哪一次

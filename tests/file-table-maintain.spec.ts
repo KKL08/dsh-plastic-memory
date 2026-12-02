@@ -194,7 +194,7 @@ describe('维护点动作 ②：顶层非 active 文件搬 .archive/', () => {
     expect((await table.locate('mem_new', {}))!.record.content).toBe('后来手改的')
   })
 
-  it('PA-05 .archive/ 里三个候选名都被别的 id 占着：这条留在顶层、本轮跳过，别的文件照常维护', async () => {
+  it('.archive/ 里三个候选名都被别的 id 占着：这条留在顶层、本轮跳过，别的文件照常维护', async () => {
     const now = Date.now()
     const archive = archiveOf(globalDir())
     await writeMem(archive, '同名.md', record({ id: 'mem_o1', name: '同名', status: 'deleted', deletedAt: now }))

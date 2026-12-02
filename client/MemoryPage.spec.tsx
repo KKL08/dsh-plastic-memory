@@ -417,7 +417,7 @@ describe('落点与旧导航目标', () => {
     expect(rowParts(railRow('全局')).sub).not.toMatch(/当前对话/)
   })
 
-  it('PA-22：对话的项目路径带末尾分隔符、视图里不带：认成同一个项目，左栏只列一次，件数照算，选它仍写视图里的路径', () => {
+  it('对话的项目路径带末尾分隔符、视图里不带：认成同一个项目，左栏只列一次，件数照算，选它仍写视图里的路径', () => {
     const { nav } = open({ view: 'todo', fromChat: true }, createFakeGateway({ currentWorkspace: '/w/app/', views }))
     expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部', '全局', 'app', 'blog', 'zeta'])
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')

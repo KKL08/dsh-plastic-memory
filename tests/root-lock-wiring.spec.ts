@@ -30,7 +30,7 @@ import { spawnWorker, type LineWorker } from './helpers/spawn-worker.ts'
 import { indexedIdsMatchDisk } from './helpers/topic-index.ts'
 
 // 写锁接进文件表、侧表、认领与 withClaim 之后的外部行为：真 node:sqlite、真临时目录；
-// 另一个进程用真子进程，同进程里的另一个实例用另一个 RootLock（两个实例互斥，同 RL-03）。退避计时注入手动计时器，不真等。
+// 另一个进程用真子进程，同进程里的另一个实例用另一个 RootLock（同一进程里的两个实例也互斥）。退避计时注入手动计时器，不真等。
 
 const LOCK_WORKER = fileURLToPath(new URL('./helpers/root-lock-worker.ts', import.meta.url))
 const WRITE_WORKER = fileURLToPath(new URL('./helpers/lock-write-worker.ts', import.meta.url))
@@ -94,8 +94,8 @@ async function startWorker(script: string, args: string[]): Promise<LineWorker> 
   return w
 }
 
-describe('RL-04 懒打开：只读入口不碰锁库', () => {
-  it('RL-04 第一次 run 之前、readScope 与没有命中的检索之后，不加载 node:sqlite、不建 .state/lock/；第一次写入才加载', async () => {
+describe('懒打开：只读入口不碰锁库', () => {
+  it('第一次 run 之前、readScope 与没有命中的检索之后，不加载 node:sqlite、不建 .state/lock/；第一次写入才加载', async () => {
     let loads = 0
     const { lock } = realLock({ loadSqlite: () => { loads++; return process.getBuiltinModule('node:sqlite') } })
     const { table, store } = wired(lock)
@@ -113,7 +113,7 @@ describe('RL-04 懒打开：只读入口不碰锁库', () => {
     expect(await readdir(lockDir())).toEqual(['write-lock.sqlite'])
   })
 
-  it('RL-04 边界：有命中的检索要计召回（写侧表），这一步进锁', async () => {
+  it('边界：有命中的检索要计召回（写侧表），这一步进锁', async () => {
     let loads = 0
     const { lock } = realLock({ loadSqlite: () => { loads++; return process.getBuiltinModule('node:sqlite') } })
     const { store } = wired(lock)
@@ -125,8 +125,8 @@ describe('RL-04 懒打开：只读入口不碰锁库', () => {
   })
 })
 
-describe('RL-16 同一把锁：文件表在锁内写侧表按计数嵌套', () => {
-  it('RL-16 会写召回统计的文件表写入（新建、改易变字段、彻底删除）不推进计时器就完成', async () => {
+describe('同一把锁：文件表在锁内写侧表按计数嵌套', () => {
+  it('会写召回统计的文件表写入（新建、改易变字段、彻底删除）不推进计时器就完成', async () => {
     const { lock, timers } = realLock()
     const { table, store, sidecar } = wired(lock)
     const created = store.create(record({ id: 'mem_a', name: '甲' }))
@@ -141,7 +141,7 @@ describe('RL-16 同一把锁：文件表在锁内写侧表按计数嵌套', () =
     expect(timers.fired + timers.pending).toBe(0)
   })
 
-  it('RL-16 对照：文件表和侧表各用一把锁时，嵌套写侧表要等自己，等满上限报 root-lock-timeout', async () => {
+  it('对照：文件表和侧表各用一把锁时，嵌套写侧表要等自己，等满上限报 root-lock-timeout', async () => {
     const fileLock = realLock()
     const sideLock = realLock()
     const sidecar = new SidecarStore({ root, schemas, lock: sideLock.lock, log: quietLog })
@@ -153,10 +153,10 @@ describe('RL-16 同一把锁：文件表在锁内写侧表按计数嵌套', () =
   })
 })
 
-describe('RL-19 认领：先认领、再进锁', () => {
+describe('认领：先认领、再进锁', () => {
   const NOW = 1_000_000
 
-  it('RL-19 先到的一方正持锁跑裁决段：后到的一方立即拿到 { isClaimed: false }，不等写锁；先到的一方整段在锁内', async () => {
+  it('先到的一方正持锁跑裁决段：后到的一方立即拿到 { isClaimed: false }，不等写锁；先到的一方整段在锁内', async () => {
     const a = realLock()
     const b = realLock()
     const first = wired(a.lock, () => NOW).decisions
@@ -189,7 +189,7 @@ describe('RL-19 认领：先认领、再进锁', () => {
     expect(await second.withClaim('pd_x', async () => 'second')).toEqual({ isClaimed: true, value: 'second' })
   })
 
-  it('RL-19 认领文件已超时（残留）：后到的一方进写锁清掉再拿到认领，用完放掉', async () => {
+  it('认领文件已超时（残留）：后到的一方进写锁清掉再拿到认领，用完放掉', async () => {
     const b = realLock()
     const second = wired(b.lock, () => NOW).decisions
     const claimPath = join(root, STATE_DIR, 'pending', 'pd_x.claim')
@@ -210,7 +210,7 @@ describe('RL-19 认领：先认领、再进锁', () => {
     expect(existsSync(claimPath)).toBe(false)
   })
 
-  it('RL-19 裁决段做完、另一实例紧接着要锁：认领在原来那段持锁里放掉，不再争锁，结果照常返回', async () => {
+  it('裁决段做完、另一实例紧接着要锁：认领在原来那段持锁里放掉，不再争锁，结果照常返回', async () => {
     const a = realLock()
     const gated = gateLock(a.lock)
     const { decisions } = wired(gated.lock, () => NOW)
@@ -236,7 +236,7 @@ describe('RL-19 认领：先认领、再进锁', () => {
     expect(existsSync(claimPath)).toBe(false)
   })
 
-  it('RL-19 第一次拿锁就超时：fn 不执行，单独清理认领；清理也拿不到锁时，抛出的仍是第一次的 root-lock-timeout', async () => {
+  it('第一次拿锁就超时：fn 不执行，单独清理认领；清理也拿不到锁时，抛出的仍是第一次的 root-lock-timeout', async () => {
     const a = realLock()
     const errors: unknown[] = []
     const recording: SectionLock = { run: fn => a.lock.run(fn).catch((err: unknown) => { errors.push(err); throw err }), runUnqueued: fn => a.lock.runUnqueued(fn) }
@@ -253,7 +253,7 @@ describe('RL-19 认领：先认领、再进锁', () => {
     await other.release()
   })
 
-  it('RL-19 第一次拿锁就超时、清理时锁已放开：认领清掉，抛第一次的 root-lock-timeout', async () => {
+  it('第一次拿锁就超时、清理时锁已放开：认领清掉，抛第一次的 root-lock-timeout', async () => {
     const a = realLock()
     const { decisions } = wired(a.lock, () => NOW)
     const claimPath = join(root, STATE_DIR, 'pending', 'pd_x.claim')
@@ -319,8 +319,8 @@ async function expectLockBusy() {
   }
 }
 
-describe('RL-15 热重载：旧实例的迟到写入与新实例互斥', () => {
-  it('RL-15 旧实例文件表链里还有排队的写入，新实例同时写入：每次写入都在写锁内，新实例要等，结果和串行一致', async () => {
+describe('热重载：旧实例的迟到写入与新实例互斥', () => {
+  it('旧实例文件表链里还有排队的写入，新实例同时写入：每次写入都在写锁内，新实例要等，结果和串行一致', async () => {
     const paused = pausingLock(createRootLock({ root, log: quietLog }))
     const old = new FileTable({ root, lock: paused.lock, stats: new InMemoryKvTable<RecallStats>(), log: quietLog })
     const x = old.create(record({ id: 'mem_x', name: '旧甲' }))
@@ -354,8 +354,8 @@ describe('RL-15 热重载：旧实例的迟到写入与新实例互斥', () => {
   })
 })
 
-describe('RL-08 两个进程同名 create', () => {
-  it('RL-08 两个进程各 50 次在 global/ 里 create 同名记忆：每条都在、文件名按撞名规则、没有残留临时文件', async () => {
+describe('两个进程同名 create', () => {
+  it('两个进程各 50 次在 global/ 里 create 同名记忆：每条都在、文件名按撞名规则、没有残留临时文件', async () => {
     const [a, b] = await Promise.all([startWorker(WRITE_WORKER, [root, 'a']), startWorker(WRITE_WORKER, [root, 'b'])])
     a.send('create 50')
     b.send('create 50')
@@ -382,8 +382,8 @@ describe('RL-08 两个进程同名 create', () => {
   }, 30_000)
 })
 
-describe('RL-17 一个进程写个不停，另一个进程照样写得进去', () => {
-  it('RL-17 另一进程持锁不放：本进程的写入等满上限报 root-lock-timeout，盘上没有半截写入；放开后重试成功', async () => {
+describe('一个进程写个不停，另一个进程照样写得进去', () => {
+  it('另一进程持锁不放：本进程的写入等满上限报 root-lock-timeout，盘上没有半截写入；放开后重试成功', async () => {
     const holder = await startWorker(LOCK_WORKER, [root, signals, 'h', 'pause'])
     holder.send('run')
     await waitForSignal(signals, 'h.1.held')
@@ -402,8 +402,8 @@ describe('RL-17 一个进程写个不停，另一个进程照样写得进去', (
     expect((await store.get('mem_late'))?.name).toBe('迟到')
   }, 30_000)
 
-  it('RL-17 一个进程不停改写，另一进程的每次写入要么拿到锁、要么超时且无半截写入后重试成功；等待分布见日志', async () => {
-    const soakMs = Number(process.env.PM_RL17_SOAK_MS ?? 0)
+  it('一个进程不停改写，另一进程的每次写入要么拿到锁、要么超时且无半截写入后重试成功；等待分布见日志', async () => {
+    const soakMs = Number(process.env.PM_LOCK_SOAK_MS ?? 0)
     const [hammer, prober] = await Promise.all([startWorker(WRITE_WORKER, [root, 'h']), startWorker(WRITE_WORKER, [root, 'p'])])
     hammer.send('hammer')
     prober.send(soakMs > 0 ? `soak ${soakMs}` : 'probe 15')
@@ -420,15 +420,15 @@ describe('RL-17 一个进程写个不停，另一个进程照样写得进去', (
     if (soakMs > 0) {
       const sorted = [...report.waitsMs].sort((x, y) => x - y)
       const at = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]!.toFixed(1)
-      console.info(`RL-17 等待分布（${soakMs} ms）：写入方写入 ${written} 次、超时 ${report.timeouts} 次，` +
+      console.info(`另一进程写入的等待分布（${soakMs} ms）：写入方写入 ${written} 次、超时 ${report.timeouts} 次，` +
         `p50 ${at(0.5)} ms，p90 ${at(0.9)} ms，p99 ${at(0.99)} ms，最长 ${sorted.at(-1)!.toFixed(1)} ms；` +
         `改写方改写 ${hammered.count} 次、超时 ${hammered.timeouts} 次，最长等待 ${hammered.maxWaitMs.toFixed(1)} ms`)
     }
   }, 120_000)
 })
 
-describe('RL-11 两个进程交错写同一个全局视图', () => {
-  it('RL-11 早收集的一方等锁时，晚收集的一方先写完：盘上是晚收集那份的内容；两边各记的会话归属都在', async () => {
+describe('两个进程交错写同一个全局视图', () => {
+  it('早收集的一方等锁时，晚收集的一方先写完：盘上是晚收集那份的内容；两边各记的会话归属都在', async () => {
     const T0 = 1_763_164_800_000
     const { store, decisions, sidecar } = wired(createRootLock({ root, log: quietLog }))
     await store.create(record({ id: 'mem_old', name: '旧的', content: '用 pnpm' }))

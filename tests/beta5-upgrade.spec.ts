@@ -120,7 +120,7 @@ async function activeCounts(memoryFiles: string[]) {
 }
 
 describe('beta.5 升级样本', () => {
-  it('PA-24：beta.5 的快照与待决逐字段迁进 .state/，记忆照读，召回统计与扫描缓存留在 KV 不导', async () => {
+  it('beta.5 的快照与待决逐字段迁进 .state/，记忆照读，召回统计与扫描缓存留在 KV 不导', async () => {
     const { memoryRoot, project, kv, tables, ctx, run, memoryFiles } = await stageBeta5()
     // 样本覆盖面：快照四种操作以上、待决横向与垂直、四张表都有行
     expect(new Set(kv.snapshots.map(([, s]) => (s as { operation: string }).operation)).size).toBeGreaterThanOrEqual(4)

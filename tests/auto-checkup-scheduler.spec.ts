@@ -1031,7 +1031,7 @@ describe('自动体检调度：上次体检的兜底（没有完成记录时取�
 })
 
 describe('自动体检调度：模型用不了', () => {
-  it('PA-57 宿主回未登录：这次不跑、不算失败、不重新计时，到期的范围都记「模型用不了」和原因；下一次检查再试，登录后开始跑', async () => {
+  it('宿主回未登录：这次不跑、不算失败、不重新计时，到期的范围都记「模型用不了」和原因；下一次检查再试，登录后开始跑', async () => {
     let reply: HostReply = { code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 'Sign in to DeepSeek to use the account provider.' }
     const e = env({ llm: fakeHostLlm({ reply: () => reply }) })
     await e.store.create(record({ id: 'mem_g', content: '全局的记忆' }))

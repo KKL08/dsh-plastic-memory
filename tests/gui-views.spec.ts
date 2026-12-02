@@ -1066,7 +1066,7 @@ describe('视图写入', () => {
   /** 写入器的时钟晚于两次采集（盘上的 generatedAt 不算「晚于当前时刻」）。 */
   const afterBoth = { now: () => T0 + 1000, sleep: async () => {}, get lock() { return viewLock() } }
 
-  it('PA-09 两个写入器：早采集的晚写时不覆盖晚采集的，四个全局视图都留晚的那份，不留临时文件', async () => {
+  it('两个写入器：早采集的晚写时不覆盖晚采集的，四个全局视图都留晚的那份，不留临时文件', async () => {
     const h = harness()
     const early = await h.views()
     h.setClock(T0 + 10)
@@ -1081,14 +1081,14 @@ describe('视图写入', () => {
     expect(await tmpLeft()).toEqual([])
   })
 
-  it('PA-09 体检视图同样不回退：早采集的晚写时不覆盖', async () => {
+  it('体检视图同样不回退：早采集的晚写时不覆盖', async () => {
     await checkupOnly(() => checkupAt(T0 + 10, false), afterBoth).requestCheckups()
     await checkupOnly(() => checkupAt(T0, true), afterBoth).requestCheckups()
     expect(await readCheckup()).toMatchObject({ generatedAt: T0 + 10, governanceEnabled: false })
     expect(await tmpLeft()).toEqual([])
   })
 
-  it('PA-09 盘上的旧文件缺 generatedAt：照常被覆盖', async () => {
+  it('盘上的旧文件缺 generatedAt：照常被覆盖', async () => {
     const h = harness()
     const views = await h.views()
     await mkdir(join(root, GUI_VIEW_DIR), { recursive: true })
@@ -1101,7 +1101,7 @@ describe('视图写入', () => {
     expect(await readCheckup()).toMatchObject({ generatedAt: T0, governanceEnabled: true })
   })
 
-  it('PA-09 等待替换间隔期间另一个写入器写入更晚的视图：本次等完不覆盖', async () => {
+  it('等待替换间隔期间另一个写入器写入更晚的视图：本次等完不覆盖', async () => {
     let t = T0
     let wake!: () => void
     const sleeps: number[] = []
@@ -1121,7 +1121,7 @@ describe('视图写入', () => {
     expect(await tmpLeft()).toEqual([])
   })
 
-  it('PA-54 盘上视图的 generatedAt 晚于当前时刻（时钟往回调过）：新采集的照常写入', async () => {
+  it('盘上视图的 generatedAt 晚于当前时刻（时钟往回调过）：新采集的照常写入', async () => {
     const h = harness()
     h.setClock(T0 + 60_000)
     const future = await h.views()
@@ -1151,7 +1151,7 @@ describe('视图写入', () => {
     expect(await readCheckup()).toMatchObject({ governanceEnabled: false })
   })
 
-  it('PA-09 全局视图等待替换间隔期间另一个写入器写入更晚的视图：本次等完不覆盖', async () => {
+  it('全局视图等待替换间隔期间另一个写入器写入更晚的视图：本次等完不覆盖', async () => {
     const h = harness()
     let t = T0
     let wake!: () => void
@@ -1177,7 +1177,7 @@ describe('视图写入', () => {
     expect(await tmpLeft()).toEqual([])
   })
 
-  it('PA-09 盘上是旧版本号的视图：生成时刻再晚也照常被新版本覆盖', async () => {
+  it('盘上是旧版本号的视图：生成时刻再晚也照常被新版本覆盖', async () => {
     const h = harness()
     const views = await h.views()
     await mkdir(join(root, GUI_VIEW_DIR), { recursive: true })
@@ -1186,7 +1186,7 @@ describe('视图写入', () => {
     expect(await readView('library')).toMatchObject({ version: GUI_VIEW_VERSION, generatedAt: T0 })
   })
 
-  it('PA-54 体检视图内容只差 generatedAt：不重写', async () => {
+  it('体检视图内容只差 generatedAt：不重写', async () => {
     const path = join(root, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE)
     await checkupOnly(() => checkupAt(T0)).requestCheckups()
     renames.length = 0
@@ -1195,7 +1195,7 @@ describe('视图写入', () => {
     expect((await readCheckup()).generatedAt).toBe(T0)
   })
 
-  it('PA-55 两个写入器各自记会话归属：A 写过一条之后 B 再写自己的一条，盘上两条都在', async () => {
+  it('两个写入器各自记会话归属：A 写过一条之后 B 再写自己的一条，盘上两条都在', async () => {
     const mapPath = join(root, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE)
     const readMap = async () => workspaceMapViewSchema.parse(JSON.parse(await readFile(mapPath, 'utf8'))).cwds
     const a = new ViewWriter({ memoryRoot: root, collect: () => { throw new Error('不该收集全局视图') }, ...noWait })
@@ -1206,7 +1206,7 @@ describe('视图写入', () => {
     expect(await readMap()).toEqual({ '/w/b1': '/w/b1', '/w/a': '/w/a', '/w/b2': '/w/b2' })
   })
 
-  it('PA-55 等待替换间隔期间另一个写入器记下一条会话归属：本次等完再读盘合并，两条都在', async () => {
+  it('等待替换间隔期间另一个写入器记下一条会话归属：本次等完再读盘合并，两条都在', async () => {
     const mapPath = join(root, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE)
     const readMap = async () => workspaceMapViewSchema.parse(JSON.parse(await readFile(mapPath, 'utf8'))).cwds
     let t = T0
@@ -1226,7 +1226,7 @@ describe('视图写入', () => {
     expect(await tmpLeft()).toEqual([])
   })
 
-  it('PA-55 会话归属对照读盘遇到权限或 I/O 错误：本次不写、不清空盘上的对照，读得到之后照常合并', async () => {
+  it('会话归属对照读盘遇到权限或 I/O 错误：本次不写、不清空盘上的对照，读得到之后照常合并', async () => {
     const mapPath = join(root, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE)
     const readMap = async () => workspaceMapViewSchema.parse(JSON.parse(await readFile(mapPath, 'utf8'))).cwds
     const warn = vi.fn()

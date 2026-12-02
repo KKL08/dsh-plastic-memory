@@ -42,7 +42,7 @@ const projections = (states: Record<string, unknown>) => ({
 })
 const throwing = () => { throw new Error('boom') }
 
-describe('PA-28 宿主服务缺席、未注册、调用抛错时各自退化，同一会话同一类退化只警告一次', () => {
+describe('宿主服务缺席、未注册、调用抛错时各自退化，同一会话同一类退化只警告一次', () => {
   const turnAnchorCases: Array<[string, Record<string, unknown>, string]> = [
     ['服务缺席', {}, 'service is absent'],
     ['投影未注册', { sessionProjections: projections({}) }, 'not registered'],
@@ -171,7 +171,7 @@ describe('PA-28 宿主服务缺席、未注册、调用抛错时各自退化，�
   })
 })
 
-describe('PA-29 子 agent 的保存上下文沿父链解析到根会话；父链读不到时根会话留空、不报错', () => {
+describe('子 agent 的保存上下文沿父链解析到根会话；父链读不到时根会话留空、不报错', () => {
   const continuable = projections({ turnBoundary: { openTurnStartSeq: 0 }, subagent: { identity: { mode: 'continuable' } } })
   /** sessionQuery 替身：filterSessions 按 id 给出 header，记下问过哪些 id。 */
   function fakeQuery(headers: Array<{ id: string; delegationDepth?: number; parentSession?: string }>) {

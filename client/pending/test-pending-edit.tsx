@@ -946,7 +946,7 @@ describe('待处理：放错层只给挪层', () => {
   })
 })
 
-describe('PA-20 类型显示名', () => {
+describe('类型显示名', () => {
   const typedSecret = (type: string): PendingItem => ({ ...secret, memory: { ...secret.memory, type } })
   const chipsOf = (card: Element) => [...card.querySelectorAll('.pm-chip')].map(el => el.textContent)
 

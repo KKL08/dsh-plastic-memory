@@ -26,7 +26,7 @@ describe('强制模板', () => {
         }),
       interleaveParams(DEFAULT_RUNS),
     )
-    console.info(`[IL-01 模板] 对上的串行顺序分布：${JSON.stringify(Object.fromEntries(tally))}`)
+    console.info(`[界面就地编辑 × 模型改写] 对上的串行顺序分布：${JSON.stringify(Object.fromEntries(tally))}`)
     expect(tally.size).toBeGreaterThanOrEqual(2)
   }), TIMEOUT_MS)
 

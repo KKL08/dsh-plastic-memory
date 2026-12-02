@@ -71,30 +71,30 @@ const expectedOf = (code: GuiErrorCode, command: MemoryCommand): Outcome => {
 }
 
 describe('命令往返协议：命令 × 结果码', () => {
-  it('PA-42 每个结果码都在表里', () => {
+  it('每个结果码都在表里', () => {
     expect(Object.keys(EXPECTED).sort()).toEqual([...GUI_ERROR_CODES].sort())
   })
 
-  it.each([...GUI_ERROR_CODES])('PA-42 %s：每个命令映射到确定的 Outcome', (code) => {
+  it.each([...GUI_ERROR_CODES])('%s：每个命令映射到确定的 Outcome', (code) => {
     for (const command of COMMANDS) {
       expect({ cmd: command.cmd, outcome: interpret(command, refusal(command, code)) }).toEqual({ cmd: command.cmd, outcome: expectedOf(code, command) })
     }
   })
 
-  it('PA-42 成功：每个命令都是 ok，带回结果', () => {
+  it('成功：每个命令都是 ok，带回结果', () => {
     for (const command of COMMANDS) {
       const result: MemoryCommandResult = { ok: true, cmd: command.cmd, decisionId: 'd9' }
       expect(interpret(command, result)).toEqual({ kind: 'ok', result })
     }
   })
 
-  it('PA-42 跨项目：已经带过 allowCrossWorkspace、或没写被拒的项目时不再确认，显示原话', () => {
+  it('跨项目：已经带过 allowCrossWorkspace、或没写被拒的项目时不再确认，显示原话', () => {
     const forget = SAMPLE_COMMANDS.forget
     expect(interpret({ ...forget, allowCrossWorkspace: true }, refusal(forget, 'cross-workspace'))).toEqual(raw('cross-workspace'))
     expect(interpret(forget, refusal(forget, 'cross-workspace', { rejected: [] }))).toEqual(raw('cross-workspace'))
   })
 
-  it('PA-42 确认后重发的命令：彻底删除沿用 forget 带过的作用域与跨项目许可；疑似密钥沿用跨项目许可', () => {
+  it('确认后重发的命令：彻底删除沿用 forget 带过的作用域与跨项目许可；疑似密钥沿用跨项目许可', () => {
     const forget = { ...SAMPLE_COMMANDS.forget, allowCrossWorkspace: true }
     expect(interpret(forget, refusal(forget, 'has-secret'))).toEqual({ kind: 'confirm-secret', resend: { ...forget, cmd: 'hard-delete' } })
     const edit = { ...SAMPLE_COMMANDS['edit-memory'], allowCrossWorkspace: true }
@@ -113,7 +113,7 @@ describe('命令往返协议：命令 × 结果码', () => {
     expect(interpret(plan, refusal(plan, 'not-found', { memoryIds: ['m2'] }))).toEqual({ ...local('not-found', 'library.batch.stale'), memoryIds: ['m2'] })
   })
 
-  it('PA-42 服务端没给原话：失败写结果码', () => {
+  it('服务端没给原话：失败写结果码', () => {
     const forget = SAMPLE_COMMANDS.forget
     expect(interpret(forget, { ok: false, cmd: 'forget', code: 'failed' })).toEqual({ kind: 'failed', code: 'failed', detail: 'failed', isLocalized: false })
   })

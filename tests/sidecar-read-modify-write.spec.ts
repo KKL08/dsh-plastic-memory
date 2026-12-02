@@ -87,14 +87,14 @@ async function snapshotFiles(): Promise<string[]> {
   return Promise.all(names.map(n => readFile(join(dir, n), 'utf8')))
 }
 
-describe('RL-09 两个进程同时记召回', () => {
-  it('RL-09 屏障下 B 在 A 持锁时发起：同一条的召回次数是两次之和', async () => {
+describe('两个进程同时记召回', () => {
+  it('屏障下 B 在 A 持锁时发起：同一条的召回次数是两次之和', async () => {
     const [a, b] = await startWorkers()
     expect(await interleave({ w: a, tag: 'a', cmd: 'recall mem_x 1' }, { w: b, tag: 'b', cmd: 'recall mem_x 1' })).toEqual(['recalled', 'recalled'])
     expect((await wired().sidecar.recallStats.get('mem_x'))?.recallCount).toBe(2)
   }, 30_000)
 
-  it('RL-09 不加屏障，两个进程各记 N 轮：总数 2N', async () => {
+  it('不加屏障，两个进程各记 N 轮：总数 2N', async () => {
     const N = 30
     const [a, b] = await startWorkers()
     a.send(`recall mem_y ${N}`)
@@ -104,7 +104,7 @@ describe('RL-09 两个进程同时记召回', () => {
   }, 30_000)
 })
 
-describe('RL-18 两个进程改写同一份快照里的不同条目', () => {
+describe('两个进程改写同一份快照里的不同条目', () => {
   // 不给 findGone：这几条记录不在盘上，拍照时的复核会把它们当成已删除、先行脱敏
   const seed = async (ids: string[]): Promise<MemorySnapshot> => new SnapshotStore(wired().sidecar.snapshots).capture({
     operation: 'manual', description: '共处一份',
@@ -112,7 +112,7 @@ describe('RL-18 两个进程改写同一份快照里的不同条目', () => {
   }, Date.now())
   const at = async (id: string) => (await wired().snapshots.get(id))!.data
 
-  it('RL-18 A、B 各脱敏其中一条（A 先拿锁、B 读完再到锁）：两条都已脱敏，没有明文', async () => {
+  it('A、B 各脱敏其中一条（A 先拿锁、B 读完再到锁）：两条都已脱敏，没有明文', async () => {
     const snap = await seed(['mem_x', 'mem_y'])
     const [a, b] = await startWorkers()
     expect(await interleave({ w: a, tag: 'a', cmd: 'redact mem_x' }, { w: b, tag: 'b', cmd: 'redact mem_y' })).toEqual(['redacted', 'redacted'])
@@ -120,7 +120,7 @@ describe('RL-18 两个进程改写同一份快照里的不同条目', () => {
     for (const text of await snapshotFiles()) expect(text).not.toContain(SECRET)
   }, 30_000)
 
-  it('RL-18 清除先拿锁、脱敏读完再到锁：被清除的条目不回来，被脱敏的不变回明文', async () => {
+  it('清除先拿锁、脱敏读完再到锁：被清除的条目不回来，被脱敏的不变回明文', async () => {
     const snap = await seed(['mem_x', 'mem_y', 'mem_z'])
     const [a, b] = await startWorkers()
     expect(await interleave({ w: a, tag: 'a', cmd: 'purge mem_x' }, { w: b, tag: 'b', cmd: 'redact mem_y' })).toEqual(['purged', 'redacted'])
@@ -129,7 +129,7 @@ describe('RL-18 两个进程改写同一份快照里的不同条目', () => {
     expect((await wired().snapshots.get(snap.id))!.memoryIds).toEqual(['mem_y', 'mem_z'])
   }, 30_000)
 
-  it('RL-18 脱敏先拿锁、清除读完再到锁：被脱敏的不变回明文，被清除的条目不回来', async () => {
+  it('脱敏先拿锁、清除读完再到锁：被脱敏的不变回明文，被清除的条目不回来', async () => {
     const snap = await seed(['mem_x', 'mem_y', 'mem_z'])
     const [a, b] = await startWorkers()
     expect(await interleave({ w: a, tag: 'a', cmd: 'redact mem_y' }, { w: b, tag: 'b', cmd: 'purge mem_x' })).toEqual(['redacted', 'purged'])
@@ -139,8 +139,8 @@ describe('RL-18 两个进程改写同一份快照里的不同条目', () => {
   }, 30_000)
 })
 
-describe('RL-10 裁决冲突（败方含高危密钥）与改写败方交错', () => {
-  it('RL-10 多轮交错：B 先写完则 A 的快照里有 B 的版本，A 先裁决完则 B 拿到 not-found；所有快照里都没有明文', async () => {
+describe('裁决冲突（败方含高危密钥）与改写败方交错', () => {
+  it('多轮交错：B 先写完则 A 的快照里有 B 的版本，A 先裁决完则 B 拿到 not-found；所有快照里都没有明文', async () => {
     const [a, b] = await startWorkers()
     const ROUNDS = 4
     for (let k = 0; k < ROUNDS; k++) {
@@ -176,8 +176,8 @@ describe('RL-10 裁决冲突（败方含高危密钥）与改写败方交错', (
   }, 60_000)
 })
 
-// RL-13 是测量：一千份快照下裁决败方含高危密钥的冲突，整段持锁多久。默认跳过，PM_RL13=1 开启，结果打到日志。
-describe.skipIf(process.env.PM_RL13 !== '1')('RL-13 裁决段持锁时长', () => {
+// 这一组是测量：一千份快照下裁决败方含高危密钥的冲突，整段持锁多久。默认跳过，PM_LOCK_HOLD_MEASURE=1 开启，结果打到日志。
+describe.skipIf(process.env.PM_LOCK_HOLD_MEASURE !== '1')('裁决段持锁时长', () => {
   /** 量持锁时长的写锁：同一实例里最外层 run 从拿到锁到放开算一段。 */
   function timedLock(inner: SectionLock) {
     const heldMs: number[] = []
@@ -200,7 +200,7 @@ describe.skipIf(process.env.PM_RL13 !== '1')('RL-13 裁决段持锁时长', () =
   it.each([
     ['一千份快照都含败方（最坏）', 1000],
     ['一千份快照里十份含败方', 10],
-  ])('RL-13 %s：记录整段持锁时长', async (label, withLoser) => {
+  ])('%s：记录整段持锁时长', async (label, withLoser) => {
     const seeding = wired()
     const winner = record({ id: 'mem_win', name: '保留方', content: '保留的做法' })
     const loser = record({ id: 'mem_lose', name: '败方', content: `令牌 ${SECRET}` })
@@ -225,6 +225,6 @@ describe.skipIf(process.env.PM_RL13 !== '1')('RL-13 裁决段持锁时长', () =
     expect(r).toMatchObject({ kind: 'resolved', isHardDeleted: true })
     for (const text of await snapshotFiles()) expect(text).not.toContain(SECRET)
     const longest = Math.max(...timed.heldMs)
-    console.info(`RL-13 ${label}：裁决共 ${totalMs.toFixed(0)} ms，最长一段持锁 ${longest.toFixed(0)} ms，持锁 ${timed.heldMs.length} 段`)
+    console.info(`裁决段持锁时长 ${label}：裁决共 ${totalMs.toFixed(0)} ms，最长一段持锁 ${longest.toFixed(0)} ms，持锁 ${timed.heldMs.length} 段`)
   }, 120_000)
 })

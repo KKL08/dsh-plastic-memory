@@ -105,7 +105,7 @@ describe('runSavePipeline', () => {
     const result = await runSavePipeline(candidate({ scope: 'workspace' }), { ...deps(), workspacePath: undefined })
     if (result.kind !== 'rejected') throw new Error(result.kind)
     expect(result).toMatchObject({ kind: 'rejected', code: 'no-workspace' })
-    expect(result.reason).not.toContain('桶')   // PA-19
+    expect(result.reason).not.toContain('桶')   // 给模型看的文字不说「桶」
   })
 
   it('模型填 global（有 workspace）降级 workspace + globalCandidate（无 global 直写通道）', async () => {
@@ -186,7 +186,7 @@ describe('runSavePipeline', () => {
     expect(forced.kind).toBe('saved')
   })
 
-  it('PA-10 去重提示里已有记忆的摘要手改进高危密钥：只给遮盖后的文字', async () => {
+  it('去重提示里已有记忆的摘要手改进高危密钥：只给遮盖后的文字', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({
       id: 'mem_handedit', type: 'preference', scope: 'workspace', workspacePath: '/proj',
@@ -247,7 +247,7 @@ describe('runSavePipeline', () => {
     expect(again.kind).toBe('duplicate-suspected')
   })
 
-  it('PA-01：替代目标里有已删除的：它仍是已删除、仍在最近删除、deletedAt 不变；同批在用的目标照常变成被取代', async () => {
+  it('替代目标里有已删除的：它仍是已删除、仍在最近删除、deletedAt 不变；同批在用的目标照常变成被取代', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const gone = await runSavePipeline(candidate({ name: '删掉的', content: '删掉的说法' }), deps(store))
     const live = await runSavePipeline(candidate({ name: '在用的', content: '在用的说法', force: true }), deps(store))
@@ -260,7 +260,7 @@ describe('runSavePipeline', () => {
     expect((await store.get(live.record.id))!.status).toBe('superseded')
   })
 
-  it('PA-13：supersedes 里含高危密钥时拒存、不落盘；疑似密钥要 allowSecret', async () => {
+  it('supersedes 里含高危密钥时拒存、不落盘；疑似密钥要 allowSecret', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const critical = await runSavePipeline(candidate({ supersedes: [FAKE_SECRET.sk] }), deps(store))
     expect(critical).toMatchObject({ kind: 'rejected', code: 'secret-critical' })
@@ -283,7 +283,7 @@ describe('runSavePipeline', () => {
     if (saved.kind !== 'saved') throw new Error(saved.kind)
     expect((await store.get('mem_global'))!.status).toBe('active')
     expect(saved.warnings?.map(w => w.code)).toContain('cross-bucket-supersede')
-    expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).not.toContain('桶')   // PA-19 稳定码不变、文字不说「桶」
+    expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).not.toContain('桶')   // 稳定码不变、文字不说「桶」
   })
 
   it('B1a: 同 workspace 目标仍正常置 superseded（回归）', async () => {

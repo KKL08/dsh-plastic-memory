@@ -6,7 +6,7 @@ import {
 import { SAMPLE_COMMANDS } from '../client/command/test-commands.ts'
 
 describe('契约的枚举字段', () => {
-  it('PA-18 目录问题码、体检结果说明码、scan 命令说明码：认识的取值通过，不认识的拒绝', () => {
+  it('目录问题码、体检结果说明码、scan 命令说明码：认识的取值通过，不认识的拒绝', () => {
     const issue = (code: string) => directoryIssueSchema.safeParse({ code, path: '/m/a.md' }).success
     expect([issue('duplicate-id'), issue('dir-gone')]).toEqual([true, false])
 

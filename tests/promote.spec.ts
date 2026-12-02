@@ -173,7 +173,7 @@ describe('executePromote', () => {
     }
   })
 
-  it('PA-17 target=agents-md：软删的 updatedAt 与 deletedAt 都取注入的时钟', async () => {
+  it('target=agents-md：软删的 updatedAt 与 deletedAt 都取注入的时钟', async () => {
     const NOW = 9_000
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_a' }))
@@ -274,7 +274,7 @@ describe('executePromote × 真实 AgentsMdWriter', () => {
     expect((await store.get('mem_z'))!.status).toBe('active')  // 软删已回滚，记忆没有丢
   })
 
-  it('PA-04 AGENTS.md 读取报权限错误：提升失败、记忆仍 active，文件原文一字不变', async () => {
+  it('AGENTS.md 读取报权限错误：提升失败、记忆仍 active，文件原文一字不变', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_ro', name: '偏好', content: '用 pnpm' }))
     const file = join(dir, 'AGENTS.md')

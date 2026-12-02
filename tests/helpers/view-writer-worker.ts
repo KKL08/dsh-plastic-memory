@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './sidecar-schemas.ts'
 /**
- * 视图写入接锁的双进程子进程脚本（tests/root-lock-wiring.spec.ts 的 RL-11 起两份，模拟同开的两个 dsh 进程各自的视图写入器）。
+ * 视图写入接锁的双进程子进程脚本（tests/root-lock-wiring.spec.ts 里「两个进程交错写同一个全局视图」那组起两份，模拟同开的两个 dsh 进程各自的视图写入器）。
  * 存储按接线层的方式搭：一把真写锁注入文件表、侧表；视图写入器拿的是同一把锁外面套的屏障装饰器（lock-barrier.ts），
  * 所以屏障只数视图写入的 run。
  * 用法：node view-writer-worker.ts <memoryRoot> <信号目录> <标签> <nowMs> <要停住的 run 序号，逗号分隔；- 表示都不停>

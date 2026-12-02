@@ -139,7 +139,7 @@ describe('memory_confirm resolve（横向冲突）', () => {
     expect(await deps.decisions.list()).toHaveLength(0)
   })
 
-  it('PA-11 败方含密钥：物理删除，结果写明已物理删除、请轮换凭证；快照里没有明文，条目移出账本', async () => {
+  it('败方含密钥：物理删除，结果写明已物理删除、请轮换凭证；快照里没有明文，条目移出账本', async () => {
     const deps = makeDeps()
     await deps.store.put(record({ id: 'mem_left', content: '左' }))
     await deps.store.put(record({ id: 'mem_right', content: `右 ${FAKE_SECRET.sk}` }))

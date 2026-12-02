@@ -691,7 +691,7 @@ describe('SidebarTab 就地裁决', () => {
     expect(group.getByRole('button', { name: '采纳建议' })).toBeInTheDocument()
   })
 
-  it('PA-46 失败的提示各处一致：英文同一句，正文色（不另起红字）', async () => {
+  it('失败的提示各处一致：英文同一句，正文色（不另起红字）', async () => {
     const gateway = createFakeGateway({
       views: { health: health(), library: library(pref, pref2), session: snapshot({ injectedIds: ['p1'] }), pending: pending(adoptable) },
       respond: () => ({ ok: false, code: 'failed', detail: 'cannot locate the losing memory' }),
@@ -710,7 +710,7 @@ describe('SidebarTab 就地裁决', () => {
     expect(conflictRulingCss).toMatch(/\.pm-conflict-actions \{[^}]*flex-wrap: wrap/)
   })
 
-  it('PA-45 撤销回 stale：写本地文案，不显示服务端的中文原话', async () => {
+  it('撤销回 stale：写本地文案，不显示服务端的中文原话', async () => {
     const gateway = createFakeGateway({
       views: { health: health(), library: library(pref, pref2, proj), session: snapshot({ injectedIds: ['p1'] }), pending: pending(suggested('keep-both')) },
       respond: command => command.cmd === 'undo'
@@ -952,7 +952,7 @@ describe('SidebarTab 裁决结论没记下', () => {
 })
 
 describe('SidebarTab 裁决删掉的一方含密钥', () => {
-  it('PA-11 结果带 isHardDeleted：写已彻底删除、提醒换凭证，不给撤销', async () => {
+  it('结果带 isHardDeleted：写已彻底删除、提醒换凭证，不给撤销', async () => {
     setup(
       { library: library(pref, pref2, proj), session: snapshot({ injectedIds: ['p1'] }), pending: pending(adoptable) },
       command => ({ ok: true, cmd: command.cmd, decisionId: 'pd_1', isHardDeleted: true }),
@@ -1097,7 +1097,7 @@ describe('SidebarTab 底部入口', () => {
 })
 
 describe('SidebarTab 项目路径的写法', () => {
-  it('PA-22：会话视图的项目路径带末尾分隔符、记忆和待处理里不带：认成同一个项目，命令里的作用域仍是记录里的原路径', async () => {
+  it('会话视图的项目路径带末尾分隔符、记忆和待处理里不带：认成同一个项目，命令里的作用域仍是记录里的原路径', async () => {
     const { container, gateway } = setup({
       library: library(pref, pref2, proj, glob),
       session: snapshot({ workspacePath: `${WS}/`, injectedIds: ['p1', 'g1'], savedIds: ['p2'] }),
@@ -1535,7 +1535,7 @@ describe('SidebarTab 删除在途时的键盘焦点（视图刷新和回执先�
 describe('类型显示名', () => {
   const proc = memory({ id: 'c1', type: 'procedure', content: '发版先跑全量测试。' })
 
-  it('PA-20：改过名的预设类型按配置里的名字分组（和记忆查看、设置页同名）', () => {
+  it('改过名的预设类型按配置里的名字分组（和记忆查看、设置页同名）', () => {
     setup({ library: library(proc), session: snapshot({ injectedIds: ['c1'] }), pending: pending() }, undefined,
       { ...configWith('plugin-global'), customTypes: { procedure: { label: '发版手册' } } })
     const groups = within(screen.getByRole('region', { name: '带入的记忆' }))
@@ -1543,7 +1543,7 @@ describe('类型显示名', () => {
     expect(groups.queryByRole('heading', { name: /^可复用流程/ })).toBeNull()
   })
 
-  it('PA-20：英文界面下内置、预设类型都写英文名', () => {
+  it('英文界面下内置、预设类型都写英文名', () => {
     const gateway = createFakeGateway({ views: { health: health(), library: library(pref, proc, glob), session: snapshot({ injectedIds: ['p1', 'c1', 'g1'] }), pending: pending() } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><SidebarTab sessionId="s1" workspacePath={WS} openPage={vi.fn()} /></PanelShell>)
     const groups = within(screen.getByRole('region', { name: 'Brought-in memories' }))

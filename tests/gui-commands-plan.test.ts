@@ -353,7 +353,7 @@ describe('draft-edit（让模型改、让模型合并的生成）', () => {
     expect(prompts).toEqual([])
   })
 
-  it('PA-14 要求、此前的要求、计划或上一稿含高危密钥：secret-critical，模型没有被调用', async () => {
+  it('要求、此前的要求、计划或上一稿含高危密钥：secret-critical，模型没有被调用', async () => {
     const { llm, prompts } = scripted(answer({ content: '短', summary: '短' }))
     const e = env({ llm })
     await seedLong(e)
@@ -954,7 +954,7 @@ describe('撤销模型改写、替代（对话卡片、右侧栏「这次新写�
   it.each([
     ['之后又被手改', (e: ReturnType<typeof env>) => e.store.update({ id: 'mem_old', workspacePath: SESSION_WS }, r => ({ ...r, content: '之后手改的' }), scopeAt(SESSION_WS))],
     ['之后被彻底删除', (e: ReturnType<typeof env>) => e.store.hardDelete({ id: 'mem_old', workspacePath: SESSION_WS }, { at: scopeAt(SESSION_WS) })],
-  ] as const)('PA-40 别层有同 id 的在用副本，被替代的那层%s：视图按那一层判 changed，撤销回 stale', async (_label, changeAgain) => {
+  ] as const)('别层有同 id 的在用副本，被替代的那层%s：视图按那一层判 changed，撤销回 stale', async (_label, changeAgain) => {
     const e = env()
     await seedMemory(e, 'mem_old', '旧说法')
     await save(e, { name: '新说法', content: '完全不同的新说法', supersedes: ['mem_old'] })
@@ -977,7 +977,7 @@ describe('撤销模型改写、替代（对话卡片、右侧栏「这次新写�
     expect((await modelChanges(e))?.[0]?.state).toBe('changed')
   })
 
-  it('PA-40 别层有同 id 的在用副本，改写的那层文件被手工挪进 .archive/（仍写着 active）：视图按位置算已删、判 changed，撤销回 stale', async () => {
+  it('别层有同 id 的在用副本，改写的那层文件被手工挪进 .archive/（仍写着 active）：视图按位置算已删、判 changed，撤销回 stale', async () => {
     const e = env()
     await seedMemory(e, 'mem_r', '改前的内容')
     await save(e, { action: 'update', change: 'correct', id: 'mem_r', name: '名-mem_r', content: '模型改写后的' })
@@ -1093,7 +1093,7 @@ describe('migrate-type', () => {
     expect(deletedViewSchema.parse(await e.readView('deleted')).items.map(i => i.memory.id)).toEqual(['mem_plain'])
   })
 
-  it('PA-03 forget：收集完要删的 id 之后其中一条被改成别的类型：这条不被软删，其余照删', async () => {
+  it('forget：收集完要删的 id 之后其中一条被改成别的类型：这条不被软删，其余照删', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a', type: 'client' }))
     await e.store.create(record({ id: 'mem_b', type: 'client' }))

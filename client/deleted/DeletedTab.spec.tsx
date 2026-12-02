@@ -282,7 +282,7 @@ describe('最近删除', () => {
     expect(screen.getByRole('status')).toHaveTextContent('已恢复，这条冲突回到了「等你决定」。')
   })
 
-  it('PA-44 恢复时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，这一行照旧可用', async () => {
+  it('恢复时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，这一行照旧可用', async () => {
     const gateway = createFakeGateway({
       views: { deleted },
       respond: command => ({ ok: false, cmd: command.cmd, code: 'claimed', detail: '待决项 pd1 正在被另一次操作处理，未做任何改动' }),

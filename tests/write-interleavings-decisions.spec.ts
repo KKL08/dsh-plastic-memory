@@ -44,8 +44,8 @@ const decisionOpArb: fc.Arbitrary<MemOp> = fc.oneof(
   fc.record({ kind: fc.constant('modelRewrite' as const), id: keyArb, allowsSecret: fc.boolean() }),
 )
 
-describe('IL-03 裁决、撤销与写入', () => {
-  it('IL-03：裁决、两边都留、撤销、改写败方或胜方任取 2–3 个并发（未决或已裁决的冲突上），串行等价（含认领不到），账本与盘面一致', async ({ signal }) => withInterleaveCase(signal, async () => {
+describe('裁决、撤销与写入', () => {
+  it('裁决、两边都留、撤销、改写败方或胜方任取 2–3 个并发（未决或已裁决的冲突上），串行等价（含认领不到），账本与盘面一致', async ({ signal }) => withInterleaveCase(signal, async () => {
     let claimedRuns = 0
     await fc.assert(
       fc.asyncProperty(fc.constantFrom<'open' | 'settled'>('open', 'settled'), fc.array(decisionOpArb, { minLength: 2, maxLength: 3 }), interleaveScheduler(),
@@ -55,11 +55,11 @@ describe('IL-03 裁决、撤销与写入', () => {
         }),
       interleaveParams(DEFAULT_RUNS),
     )
-    console.info(`[IL-03] 有操作认领不到的次数：${claimedRuns}`)
+    console.info(`[裁决、撤销与写入] 有操作认领不到的次数：${claimedRuns}`)
   }), TIMEOUT_MS)
 })
 
-describe('IL-03 强制模板', () => {
+describe('裁决、撤销与写入的强制模板', () => {
   it('裁决删一方 × 改写败方：串行等价，账本与盘面一致，且对上不止一种串行顺序', async ({ signal }) => withInterleaveCase(signal, async () => {
     const tally = new Map<string, number>()
     await fc.assert(

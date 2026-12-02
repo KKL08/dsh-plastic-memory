@@ -1053,7 +1053,7 @@ describe('交付卡', () => {
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
   })
 
-  it('PA-46 删除失败时原文还在，旁边按统一的失败提示写服务端原话（role=alert）', async () => {
+  it('删除失败时原文还在，旁边按统一的失败提示写服务端原话（role=alert）', async () => {
     const gateway = createFakeGateway({ respond: () => ({ ok: false, code: 'failed', detail: '记忆不存在' }) })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '原文')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
@@ -1063,7 +1063,7 @@ describe('交付卡', () => {
     expect(screen.getByText('原文')).toBeInTheDocument()
   })
 
-  it('PA-46 撤销删除失败不显示原因（显式例外）：还是「已删除」和「撤销」', async () => {
+  it('撤销删除失败不显示原因（显式例外）：还是「已删除」和「撤销」', async () => {
     const gateway = createFakeGateway({
       respond: command => command.cmd === 'restore'
         ? { ok: false, cmd: command.cmd, code: 'failed', detail: '磁盘满了' }
@@ -1080,7 +1080,7 @@ describe('交付卡', () => {
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
-  it('PA-43 属于别的项目的记忆：删除时服务端先拒，原位跨项目确认，「继续处理」带 allowCrossWorkspace 重发并删掉', async () => {
+  it('属于别的项目的记忆：删除时服务端先拒，原位跨项目确认，「继续处理」带 allowCrossWorkspace 重发并删掉', async () => {
     const other = { kind: 'workspace', workspacePath: '/w/blog' } as const
     const gateway = createFakeGateway({
       respond: command => 'allowCrossWorkspace' in command && command.allowCrossWorkspace === true
@@ -1311,7 +1311,7 @@ describe('交付卡：提升候选就地处理', () => {
     expect(row('mem_c').getByRole('button', { name: '留在本项目' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('PA-53：设置里的每个提升去处，配置段转过来都认得：按钮写去处，不停在「正在读取设置」', () => {
+  it('设置里的每个提升去处，配置段转过来都认得：按钮写去处，不停在「正在读取设置」', () => {
     const labels: Record<(typeof PROMOTE_TARGETS)[number], string> = { 'plugin-global': '提升为全局', 'agents-md': '写进 AGENTS.md' }
     for (const target of PROMOTE_TARGETS) {
       const config = toPluginConfig({ ...DEFAULT_SECTION, governance: { ...DEFAULT_SECTION.governance, globalPromoteTarget: target } })
@@ -1843,7 +1843,7 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     expect(row('mem_r').queryByRole('button', { name: '撤销修改' })).toBeNull()
   })
 
-  it('PA-46 之后又改过：视图标 changed，或撤销回 stale（显式例外，不当失败显示），都写「之后又改过，没法直接撤销」、不给按钮', async () => {
+  it('之后又改过：视图标 changed，或撤销回 stale（显式例外，不当失败显示），都写「之后又改过，没法直接撤销」、不给按钮', async () => {
     card([rewrite()], [change({ state: 'changed' })])
     fireEvent.click(screen.getByRole('button', { expanded: false }))
     expect(row('mem_r').getByText('之后又改过，没法直接撤销')).toBeInTheDocument()
