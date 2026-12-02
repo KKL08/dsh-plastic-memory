@@ -75,6 +75,11 @@ function busyHint(scope: PageScope, isDreams: boolean, t: Translate): string {
       : t('checkup.run.busy.workspace', { name: baseName(scope.workspacePath) })
 }
 
+/** 本窗口在整理这个范围的索引时的说明。 */
+function organizingHint(scope: PageScope, t: Translate): string {
+  return scope.kind === 'workspace' ? t('checkup.run.busy.organize.workspace', { name: baseName(scope.workspacePath) }) : t('checkup.run.busy.organize.global')
+}
+
 function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { scope: PageScope; runs: CheckupRuns; checkups: CheckupView | undefined; projectCount: number; isEmpty: boolean }) {
   const t = useT()
   const noteId = useId()
@@ -83,7 +88,8 @@ function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { scope: P
   const root = useRef<HTMLDivElement>(null)
   const note = useRef<HTMLDivElement>(null)
   const busy = runs.busyScope(scope)
-  const isDreams = busy !== undefined && isDreamsHolding(checkups, busy)
+  const isOrganizing = busy !== undefined && runs.isOrganizing(busy)
+  const isDreams = busy !== undefined && !isOrganizing && isDreamsHolding(checkups, busy)
   const hint = scope.kind === 'all' ? t(projectCount === 1 ? 'checkup.run.hint.all.one' : 'checkup.run.hint.all', { n: formatNumber(projectCount) })
     : scope.kind === 'global' ? t('checkup.run.hint.global')
       : t('checkup.run.hint.workspace', { name: baseName(scope.workspacePath) })
@@ -120,7 +126,7 @@ function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { scope: P
       <Button
         className={busy === undefined ? 'pm-run' : 'pm-run pm-run--busy'}
         title={hint}
-        unavailable={busy === undefined ? undefined : busyHint(busy, isDreams, t)}
+        unavailable={busy === undefined ? undefined : isOrganizing ? organizingHint(busy, t) : busyHint(busy, isDreams, t)}
         aria-haspopup={isEmpty ? 'dialog' : undefined}
         aria-expanded={isEmpty ? isNoteOpen : undefined}
         aria-controls={isNoteOpen ? noteId : undefined}
@@ -133,7 +139,7 @@ function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { scope: P
             </svg>
           )
           : <span className="pm-run-spinner" aria-hidden="true" />}
-        {busy === undefined ? t('checkup.run') : isDreams ? t('checkup.running.dreams') : t('checkup.running')}
+        {busy === undefined ? t('checkup.run') : isOrganizing ? t('checkup.running.organize') : isDreams ? t('checkup.running.dreams') : t('checkup.running')}
       </Button>
       {isNoteOpen
         ? (

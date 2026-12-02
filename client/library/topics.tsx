@@ -4,17 +4,17 @@
  * 组和组里的先后都按主题索引；一行是视图里的那张记忆卡，作用域读不全时指向读不出的记忆的那一行画成「读不到」。
  * 视图里有、主题分组里没有的卡（取主题之后才写下的、待确认的）接在「未整理」末尾，不会因为按主题看就不见了；
  * 主题里有、视图还没更新到的成员，组里写一行还有几条没列出。条数和「刚升级」按主题接口的成员算，列不准时不写数字。
- * 「整理一次索引」发 organize-index（认领范围、逐个操作落盘由服务端做），做完重取主题；体检视图说这个范围正在体检或整理时置灰。
- * 做成了操作的一次整理（中途停下的也算）结果旁边给「撤销」，发 undo 整批撤回，撤完同样重取主题。
+ * 「整理一次索引」发 organize-index（认领范围、逐个操作落盘由服务端做），做完重取主题；体检视图说这个范围正在体检或整理、本窗口在体检这个范围时置灰。
+ * 做成了操作的一次整理（中途停下的也算）结果旁边给「撤销」，发 undo 整批撤回，撤完同样重取主题。整理和撤销的命令、结果挂在记忆页（checkup/organize.ts）。
  */
 import { useEffect, useRef, useState } from 'react'
 import { sameScope, scopeKey, type MemoryCard, type Scope, type TopicGroup, type TopicGroups } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type ExecutionResult } from '../gateway.ts'
 import { formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
+import type { CheckupRuns } from '../checkup/runs.ts'
+import type { OrganizeResult } from '../checkup/organize.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
-import { CommandFeedback } from '../command/confirm.tsx'
-import type { Failure } from '../command/protocol.ts'
-import { useCommandRunner } from '../command/useCommandRunner.ts'
+import { OutcomeLine } from '../command/confirm.tsx'
 import { Button } from '../ui/Button.tsx'
 import { matchesQuery } from './shared.tsx'
 
@@ -30,10 +30,10 @@ function loadOf(r: ExecutionResult, t: Translate): TopicLoad {
 }
 
 /**
- * hook：layer 给出时取这个作用域的主题组（换了 layer、调 reload 重取）；layer 为 undefined 时不取。
+ * hook：layer 给出时取这个作用域的主题组（换了 layer、revision 变了、调 reload 重取）；layer 为 undefined 时不取。
  * 重取期间仍给上一次读到的，不闪回「正在读取」。借来的会话在两个就绪的会话之间换了不重取：读的是磁盘上的索引。
  */
-export function useTopicGroups(session: BorrowedSession, layer: Scope | undefined): { load: TopicLoad; reload: () => void } {
+export function useTopicGroups(session: BorrowedSession, layer: Scope | undefined, revision = 0): { load: TopicLoad; reload: () => void } {
   const gateway = useGateway()
   const t = useT()
   const [loaded, setLoaded] = useState<{ key: string; load: TopicLoad }>()
@@ -48,7 +48,7 @@ export function useTopicGroups(session: BorrowedSession, layer: Scope | undefine
     let isCurrent = true
     void gateway.execute(id, { cmd: 'topic-groups', layer }).then((r) => { if (isCurrent) setLoaded({ key: layerKey, load: loadOf(r, t) }) })
     return () => { isCurrent = false }
-  }, [layerKey, round, sessionId !== undefined])
+  }, [layerKey, round, revision, sessionId !== undefined])
   return { load: loaded !== undefined && loaded.key === layerKey ? loaded.load : { kind: 'loading' }, reload: () => { setRound(n => n + 1) } }
 }
 
@@ -127,98 +127,75 @@ function countsText(summary: ReturnType<typeof topicSummary>, t: Translate): str
   ].join(' · ')
 }
 
-const ORGANIZE = 'organize-index'
-const UNDO_ORGANIZE = 'organize-index-undo'
-
-/** 整理、撤销回 busy：范围正被体检或整理认领着，换成本地的说法（服务端原话只有中文）。 */
-const BUSY: Failure = { kind: 'failed', code: 'busy', detail: 'library.topics.busy', isLocalized: true }
-
-/**
- * 整理之后的结果行。organized：text 是结果那句话，decisionId 给了就能撤销；isStale 是撤销时动过的主题都又被改过、什么都没撤，
- * 结果留着、下面写明，不再给撤销。undone：撤销了，skipped 是之后又被改过、没撤的几处。
- */
-type ResultRow = { kind: 'organized'; text: string; decisionId: string | undefined; isStale?: true } | { kind: 'undone'; skipped: number }
+/** 整理、撤销之后结果行的那句话。 */
+function resultText(result: OrganizeResult, t: Translate): string {
+  if (result.kind === 'undone') {
+    return result.skipped === 0 ? t('library.topics.undone')
+      : t(result.skipped === 1 ? 'library.topics.undoneSkipped.one' : 'library.topics.undoneSkipped', { n: formatNumber(result.skipped) })
+  }
+  const n = { n: formatNumber(result.applied) }
+  if (result.isPartial) return t(result.applied === 1 ? 'library.topics.organizedPartial.one' : 'library.topics.organizedPartial', n)
+  return result.applied === 0 ? t('library.topics.organizedNone') : t(result.applied === 1 ? 'library.topics.organized.one' : 'library.topics.organized', n)
+}
 
 /**
  * 列表上方一行概况：几个主题、几条、未整理几条、上次整理的时间，右边「整理一次索引」。读不全时不写数字；刚升级时换成一句说明，按钮不变。
- * 体检视图说这个范围正在体检或整理时按钮置灰，旁边写明；视图不知道、点下去回 busy 时同一句话写在这一行下面。
+ * 体检视图说这个范围正在体检或整理时按钮置灰，旁边写明；本窗口在体检这个范围时同样置灰；视图不知道、点下去回 busy 时同一句话写在这一行下面。
  */
-export function TopicOverview({ layer, data, groups, session, now, onChanged }: {
+export function TopicOverview({ layer, data, groups, session, now, runs }: {
   layer: Scope
   data: ReadyTopics
   /** 没经搜索过滤的组。 */
   groups: readonly TopicRows[]
   session: BorrowedSession
   now: number
-  /** 整理做完（含没有要调整的）、撤销之后：重取主题。 */
-  onChanged: () => void
+  /** 记忆页这一层的状态：整理、撤销的命令和结果在这里，本窗口在不在体检也看它。 */
+  runs: CheckupRuns
 }) {
   const t = useT()
-  const runner = useCommandRunner(session)
   const checkups = useGateway().useView(session, 'checkups')
   const isInProgress = checkups.status === 'ready' && checkups.data.scopes.some(s => sameScope(s.scope, layer) && s.isInProgress)
-  const [done, setDone] = useState<ResultRow>()
+  const state = runs.organize.stateOf(layer)
   const summary = topicSummary(groups)
   const organized = data.organizedAt === null ? t('library.topics.neverOrganized') : t('library.topics.organizedAt', { date: formatDay(data.organizedAt, now, t) })
   const counts = !data.isComplete ? t('library.topics.countsPartial') : !summary.isListed ? t('library.topics.countsPending') : countsText(summary, t)
   // 读不全时先说读不全，不换成升级说明
   const line = data.isComplete && summary.isFresh ? t('library.topics.fresh') : `${counts} · ${organized}`
-  const organize = () => {
-    setDone(undefined)
-    runner.run(ORGANIZE, { cmd: 'organize-index', scope: layer }, {
-      onOk(result) {
-        const applied = result.organized?.applied ?? 0
-        const n = { n: formatNumber(applied) }
-        const text = result.isPartial === true ? t(applied === 1 ? 'library.topics.organizedPartial.one' : 'library.topics.organizedPartial', n)
-          : applied === 0 ? t('library.topics.organizedNone') : t(applied === 1 ? 'library.topics.organized.one' : 'library.topics.organized', n)
-        setDone({ kind: 'organized', text, decisionId: applied > 0 ? result.decisionId : undefined })
-        onChanged()
-      },
-      onFailed: failure => (failure.code === 'busy' ? BUSY : false),
-    })
-  }
-  const undo = (decisionId: string) => {
-    runner.run(UNDO_ORGANIZE, { cmd: 'undo', decisionId }, {
-      onOk(result) {
-        setDone({ kind: 'undone', skipped: result.undoSkipped ?? 0 })
-        onChanged()
-      },
-      onFailed(failure) {
-        if (failure.code === 'busy') return BUSY
-        if (failure.code !== 'stale') return false
-        setDone(prev => (prev?.kind === 'organized' ? { ...prev, decisionId: undefined, isStale: true } : prev))
-        return true
-      },
-    })
-  }
-  const undoId = done?.kind === 'organized' ? done.decisionId : undefined
-  const undoneText = (skipped: number) => (skipped === 0 ? t('library.topics.undone')
-    : t(skipped === 1 ? 'library.topics.undoneSkipped.one' : 'library.topics.undoneSkipped', { n: formatNumber(skipped) }))
+  const { result, feedback } = state
+  const undoId = result?.kind === 'organized' ? result.decisionId : undefined
+  const noSession = session.kind !== 'ready' ? t('session.none.hint') : undefined
   return (
     <div className="pm-lib-topics">
       <div className="pm-lib-topics-row">
         <p className="pm-lib-topics-line" role="status">{line}</p>
         {isInProgress ? <span className="pm-lib-topics-busy">{t('library.topics.busy')}</span> : null}
         {/* 撤销在途时也不能整理：撤销回来会把结果行写成已撤销，盖掉新的那一次 */}
-        <Button size="sm" unavailable={isInProgress ? t('library.topics.busy') : runner.unavailable(ORGANIZE) ?? runner.unavailable(UNDO_ORGANIZE)} onClick={organize}>
+        <Button
+          size="sm"
+          unavailable={isInProgress || runs.isChecking(layer) ? t('library.topics.busy') : noSession ?? (state.isRunning || state.isUndoing ? t('pending.busy') : undefined)}
+          onClick={() => { runs.organize.organize(layer) }}
+        >
           {t('library.topics.organize')}
         </Button>
       </div>
-      {done !== undefined
+      {result !== undefined
         ? (
           <div className="pm-lib-result">
             <div role="status">
-              <p className="pm-lib-topics-done">{done.kind === 'organized' ? done.text : undoneText(done.skipped)}</p>
-              {done.kind === 'organized' && done.isStale === true ? <p className="pm-lib-topics-done">{t('library.topics.undoStale')}</p> : null}
+              <p className="pm-lib-topics-done">{resultText(result, t)}</p>
+              {result.kind === 'organized' && result.isStale ? <p className="pm-lib-topics-done">{t('library.topics.undoStale')}</p> : null}
             </div>
             {undoId !== undefined
-              ? <Button variant="ghost" size="sm" unavailable={runner.unavailable(UNDO_ORGANIZE)} onClick={() => { undo(undoId) }}>{t('library.undo')}</Button>
+              ? (
+                <Button variant="ghost" size="sm" unavailable={noSession ?? (state.isUndoing ? t('pending.busy') : undefined)} onClick={() => { runs.organize.undo(layer, undoId) }}>
+                  {t('library.undo')}
+                </Button>
+              )
               : null}
           </div>
         )
         : null}
-      <CommandFeedback runner={runner} id={ORGANIZE} />
-      <CommandFeedback runner={runner} id={UNDO_ORGANIZE} />
+      {feedback !== undefined ? <OutcomeLine outcome={feedback} /> : null}
     </div>
   )
 }

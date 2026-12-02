@@ -523,6 +523,38 @@ describe('撤销这次整理', () => {
     expect(topicReads(commands.slice(commands.findIndex(c => c.cmd === 'undo')))).toBe(1)
   })
 
+  it('同一下连点两次「整理一次索引」：只发一条，不画失败提示', async () => {
+    let organizeCount = 0
+    const { gateway } = await setup((c) => {
+      if (c.cmd === 'organize-index' && ++organizeCount > 1) return { ok: false, cmd: c.cmd, code: 'busy', detail: '正在体检或整理' }
+      return respondWith()(c)
+    })
+    await act(async () => {
+      const button = within(overview()).getByRole('button', { name: '整理一次索引' })
+      fireEvent.click(button)
+      fireEvent.click(button)
+    })
+    expect(gateway.executed.filter(e => e.command.cmd === 'organize-index')).toHaveLength(1)
+    expect(within(overview()).queryByRole('alert')).toBeNull()
+    expect(within(overview()).getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+  })
+
+  it('同一下连点两次「撤销」：只发一条，成功文案下面不叠失败提示', async () => {
+    let undoCount = 0
+    const { gateway } = await setup(respondWith({}, c => (++undoCount > 1
+      ? { ok: false, cmd: c.cmd, code: 'not-found', detail: '待决项 pd1 不存在' }
+      : { ok: true, cmd: c.cmd, decisionId: 'pd1', memoryIds: [] })))
+    await organize()
+    await act(async () => {
+      const button = undoButton()!
+      fireEvent.click(button)
+      fireEvent.click(button)
+    })
+    expect(gateway.executed.filter(e => e.command.cmd === 'undo')).toHaveLength(1)
+    expect(within(overview()).getByText('已撤销这次整理。')).toBeInTheDocument()
+    expect(within(overview()).queryByRole('alert')).toBeNull()
+  })
+
   it('再点「整理一次索引」：上一次的结果和「撤销」先收起', async () => {
     let second: ((r: MemoryCommandResult) => void) | undefined
     let organizeCount = 0

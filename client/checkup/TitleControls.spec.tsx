@@ -87,8 +87,9 @@ const overrides = () => within(menu()).queryAllByRole('menuitem').map(el => el.c
 /** 可以手动放行的命令结果：模拟体检进行中。 */
 function deferred() {
   let resolve!: (r: MemoryCommandResult) => void
-  const promise = new Promise<MemoryCommandResult>((r) => { resolve = r })
-  return { promise, resolve }
+  let reject!: (error: Error) => void
+  const promise = new Promise<MemoryCommandResult>((r, j) => { resolve = r; reject = j })
+  return { promise, resolve, reject }
 }
 
 describe('立即体检：按范围发出的 scan 目标', () => {
@@ -379,6 +380,216 @@ describe('立即体检：体检中…', () => {
     await act(async () => { fireEvent.click(runButton()) })
     expect(runButton()).toHaveTextContent('立即体检')
     expect(runButton()).not.toHaveAttribute('aria-disabled')
+  })
+})
+
+describe('整理索引时的标题行和状态条', () => {
+  const topicsOf = (command: MemoryCommand): MemoryCommandResult => ({
+    ok: true, cmd: command.cmd,
+    topics: { status: 'ready', isComplete: true, organizedAt: null, groups: [{ fileName: '_unsorted.md', name: '未整理', about: '', aliases: [], isUnsorted: true, members: [{ id: 'a1' }, { id: 'a2' }] }] },
+  })
+  /** 打开 scope 的记忆查看（按主题）；整理一次索引、撤销、立即体检的结果先挂着，交给用例放行。 */
+  function openTopics(init: FakeGatewayInit = {}, scope: Scope = APP) {
+    const organizing = deferred()
+    const undoing = deferred()
+    const scanning = deferred()
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'library', scope })
+    const gateway = createFakeGateway({
+      currentWorkspace: '/w/app', views, ...init,
+      respond: c => (c.cmd === 'organize-index' ? organizing.promise
+        : c.cmd === 'undo' ? undoing.promise
+          : c.cmd === 'scan' ? scanning.promise
+            : c.cmd === 'topic-groups' ? topicsOf(c) : { ok: true, cmd: c.cmd }),
+    })
+    renderInShell(<MemoryPage nav={nav} />, gateway)
+    return { gateway, nav, organizing, undoing, scanning }
+  }
+  const organizeButton = () => screen.getByRole('button', { name: '整理一次索引' })
+  const organize = async () => { await act(async () => { fireEvent.click(organizeButton()) }) }
+  const undoButton = () => within(document.querySelector<HTMLElement>('.pm-lib-topics')!).getByRole('button', { name: '撤销' })
+  const statusBar = () => screen.getByRole('region', { name: '记忆状况' })
+  const headButton = () => within(head()).getByRole('button', { name: /立即体检|体检中…|整理中…|记忆梦境运行中…/ })
+  const topicReads = (gateway: { executed: Array<{ command: MemoryCommand }> }) => gateway.executed.filter(e => e.command.cmd === 'topic-groups').length
+  const organized: MemoryCommandResult = { ok: true, cmd: 'organize-index', organized: { applied: 2, skipped: 0 }, decisionId: 'pd1' }
+
+  it('本窗口在整理：标题行写「整理中…」并禁用体检，悬停提示和状态条写正在整理这个项目的主题索引；视图说这个范围在进行中也照样这么写', async () => {
+    const { gateway } = openTopics()
+    await act(async () => {})
+    await organize()
+    expect(headButton()).toHaveTextContent('整理中…')
+    expect(headButton()).toHaveAttribute('aria-disabled', 'true')
+    expect(headButton()).toHaveAttribute('title', 'app 正在整理主题索引，做完再来')
+    expect(statusBar()).toHaveTextContent('正在整理 app 的主题索引，可以先做别的')
+    expect(statusBar()).not.toHaveTextContent('正在体检')
+    // 整理认领了范围，体检视图重写成进行中
+    act(() => { gateway.setView('checkups', checkups({ inProgress: ['/w/app'] })) })
+    expect(headButton()).toHaveTextContent('整理中…')
+    expect(headButton()).toHaveAttribute('title', 'app 正在整理主题索引，做完再来')
+    expect(statusBar()).toHaveTextContent('正在整理 app 的主题索引，可以先做别的')
+  })
+
+  it('整理时切到「全部」：标题行、悬停提示和状态条仍按整理说', async () => {
+    openTopics()
+    await act(async () => {})
+    await organize()
+    pick('全部')
+    expect(headButton()).toHaveTextContent('整理中…')
+    expect(headButton()).toHaveAttribute('title', 'app 正在整理主题索引，做完再来')
+    expect(statusBar()).toHaveTextContent('正在整理 app 的主题索引，可以先做别的')
+  })
+
+  it('整理全局记忆：悬停提示和状态条写全局记忆', async () => {
+    openTopics({}, GLOBAL)
+    await act(async () => {})
+    await organize()
+    expect(headButton()).toHaveTextContent('整理中…')
+    expect(headButton()).toHaveAttribute('title', '全局记忆正在整理主题索引，做完再来')
+    expect(statusBar()).toHaveTextContent('正在整理全局记忆的主题索引，可以先做别的')
+  })
+
+  it('整理做完：体检视图读到新内容之前仍按整理说，不闪「体检中…」；读到之后标题行和状态条恢复', async () => {
+    const { gateway, organizing } = openTopics()
+    await act(async () => {})
+    await organize()
+    act(() => { gateway.setView('checkups', checkups({ inProgress: ['/w/app'] })) })
+    await act(async () => { organizing.resolve(organized) })
+    expect(headButton()).toHaveTextContent('整理中…')
+    expect(statusBar()).toHaveTextContent('正在整理 app 的主题索引，可以先做别的')
+    expect(statusBar()).not.toHaveTextContent('正在体检')
+    act(() => { gateway.setView('checkups', checkups()) })
+    expect(headButton()).toHaveTextContent('立即体检')
+    expect(headButton()).not.toHaveAttribute('aria-disabled')
+    expect(statusBar()).not.toHaveTextContent('正在整理')
+  })
+
+  it('整理做完后体检视图读到的这个范围仍在进行中（别处接着占了）：以视图为准写体检中', async () => {
+    const { gateway, organizing } = openTopics()
+    await act(async () => {})
+    await organize()
+    act(() => { gateway.setView('checkups', checkups({ inProgress: ['/w/app'] })) })
+    await act(async () => { organizing.resolve(organized) })
+    act(() => { gateway.setView('checkups', checkups({ inProgress: ['/w/app'] })) })
+    expect(headButton()).toHaveTextContent('体检中…')
+    expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
+  })
+
+  it('整理没做成（出错、回 busy）：不再写整理中；回 busy 时视图说这个范围在体检就写体检中', async () => {
+    const failed = openTopics()
+    await act(async () => {})
+    await organize()
+    await act(async () => { failed.organizing.resolve({ ok: false, cmd: 'organize-index', code: 'failed', detail: '模型没调成' }) })
+    expect(headButton()).toHaveTextContent('立即体检')
+    expect(statusBar()).not.toHaveTextContent('正在整理')
+    cleanup()
+    const busy = openTopics()
+    await act(async () => {})
+    await organize()
+    act(() => { busy.gateway.setView('checkups', checkups({ inProgress: ['/w/app'] })) })
+    await act(async () => { busy.organizing.resolve({ ok: false, cmd: 'organize-index', code: 'busy', detail: '/w/app 正在体检或整理，做完再来' }) })
+    expect(headButton()).toHaveTextContent('体检中…')
+    expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
+  })
+
+  it('整理回「别处已处理」、或命令抛错没回结果：同样不再写整理中，「整理一次索引」恢复可用', async () => {
+    const claimed = openTopics()
+    await act(async () => {})
+    await organize()
+    await act(async () => { claimed.organizing.resolve({ ok: false, cmd: 'organize-index', code: 'claimed', detail: 'claimed' }) })
+    expect(screen.getByText('这次操作没有生效：这一条正在别处处理，或者刚在别处处理完。')).toBeInTheDocument()
+    expect(headButton()).toHaveTextContent('立即体检')
+    expect(statusBar()).not.toHaveTextContent('正在整理')
+    expect(organizeButton()).not.toHaveAttribute('aria-disabled')
+    cleanup()
+    const thrown = openTopics()
+    await act(async () => {})
+    await organize()
+    await act(async () => { thrown.organizing.reject(new Error('channel closed')) })
+    expect(headButton()).toHaveTextContent('立即体检')
+    expect(statusBar()).not.toHaveTextContent('正在整理')
+    expect(organizeButton()).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('整理回来、在等体检视图时借来的会话换了：标题行和状态条不再按整理说，「立即体检」恢复', async () => {
+    const { gateway, organizing } = openTopics()
+    await act(async () => {})
+    await organize()
+    await act(async () => { organizing.resolve(organized) })
+    expect(headButton()).toHaveTextContent('整理中…')
+    act(() => { gateway.setSession({ kind: 'ready', sessionId: 's2', cwd: '/w/app' }) })
+    expect(headButton()).toHaveTextContent('立即体检')
+    expect(headButton()).not.toHaveAttribute('aria-disabled')
+    expect(statusBar()).not.toHaveTextContent('正在整理')
+  })
+
+  it('本窗口没在整理、视图说这个范围在进行中：照旧写体检中', async () => {
+    openTopics({ views: { ...views, checkups: checkups({ inProgress: ['/w/app'] }) } })
+    await act(async () => {})
+    expect(headButton()).toHaveTextContent('体检中…')
+    expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
+  })
+
+  it('本窗口的体检在跑：「整理一次索引」不可用、点了不发；标题行和状态条照旧按体检说，切到「全部」也一样', async () => {
+    const { gateway } = openTopics()
+    await act(async () => {})
+    await act(async () => { fireEvent.click(headButton()) })
+    expect(organizeButton()).toHaveAttribute('aria-disabled', 'true')
+    await organize()
+    expect(gateway.executed.map(e => e.command.cmd)).not.toContain('organize-index')
+    expect(headButton()).toHaveTextContent('体检中…')
+    expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
+    pick('全部')
+    expect(headButton()).toHaveTextContent('体检中…')
+    expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
+  })
+
+  it('整理在途时切到待处理再回来：「整理一次索引」仍不可用；整理做完后重取主题，结果行和「撤销」出现', async () => {
+    const { gateway, nav, organizing } = openTopics()
+    await act(async () => {})
+    await organize()
+    act(() => { nav.update({ view: 'todo' }) })
+    await act(async () => { nav.update({ view: 'library' }) })
+    expect(organizeButton()).toHaveAttribute('aria-disabled', 'true')
+    const reads = topicReads(gateway)
+    await act(async () => { organizing.resolve(organized) })
+    expect(topicReads(gateway)).toBe(reads + 1)
+    expect(screen.getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+    expect(undoButton()).not.toHaveAttribute('aria-disabled')
+    expect(organizeButton()).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('撤销在途时切换分组再切回：「撤销」和「整理一次索引」仍不可用；撤销做完后重取主题，写出结果', async () => {
+    const { gateway, organizing, undoing } = openTopics()
+    await act(async () => {})
+    await organize()
+    await act(async () => { organizing.resolve(organized) })
+    await act(async () => { fireEvent.click(undoButton()) })
+    expect(gateway.executed.map(e => e.command)).toContainEqual({ cmd: 'undo', decisionId: 'pd1' })
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '按类型' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '按主题' })) })
+    expect(undoButton()).toHaveAttribute('aria-disabled', 'true')
+    expect(organizeButton()).toHaveAttribute('aria-disabled', 'true')
+    const reads = topicReads(gateway)
+    await act(async () => { undoing.resolve({ ok: true, cmd: 'undo', decisionId: 'pd1', memoryIds: [] }) })
+    expect(topicReads(gateway)).toBe(reads + 1)
+    expect(screen.getByText('已撤销这次整理。')).toBeInTheDocument()
+    expect(organizeButton()).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('英文：Organizing…、悬停提示和状态条的说法', async () => {
+    const organizing = deferred()
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'library', scope: APP })
+    const gateway = createFakeGateway({
+      currentWorkspace: '/w/app', views,
+      respond: c => (c.cmd === 'organize-index' ? organizing.promise : c.cmd === 'topic-groups' ? topicsOf(c) : { ok: true, cmd: c.cmd }),
+    })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Organize index' })) })
+    const button = within(head()).getByRole('button', { name: /^Organizing…/ })
+    expect(button).toHaveAttribute('title', 'The topic index of app is being organized; try again when it finishes')
+    expect(screen.getByRole('region', { name: 'Memory status' })).toHaveTextContent('Organizing the topic index of app; you can do something else meanwhile')
   })
 })
 

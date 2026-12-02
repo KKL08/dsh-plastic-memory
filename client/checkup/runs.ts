@@ -7,11 +7,14 @@
  * 那个范围由体检视图的 isInProgress 说明）；「全部」在任一范围进行中时都算。命令回别的错误（拿不到模型等）不算进行中，
  * 记成这个范围的「没做成」，状态条结果行读它；再发起一次、或体检视图里这个范围出现晚于失败的完成（别处体检成功了）就清掉。
  * 状态挂在记忆页这一层，切范围、切视图都不丢；标题行按钮和状态条结果行读同一份。
+ * 整理索引和体检共用范围认领，体检视图分不出是谁占着：本窗口的整理（organize.ts，同样挂在这一层）算进行中，
+ * 标题行和状态条按整理说；这个范围本窗口在体检时仍按体检说。别的窗口发起的整理仍按体检说。
  */
 import { useEffect, useRef, useState } from 'react'
 import { checkupKey, sameScope, type CheckupView, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type NotRunReason } from '../gateway.ts'
 import { ALL_SCOPE, type PageScope } from '../nav.ts'
+import { useOrganizeRuns, type OrganizeRuns } from './organize.ts'
 
 /** 本窗口发起的手动体检没做成（busy 之外的错误）：错误码和宿主或执行器的原话；什么都没执行的几种另带 notRun（见网关）。 */
 export interface RunFailure { code: GuiErrorCode; detail: string | undefined; notRun?: NotRunReason }
@@ -23,6 +26,12 @@ export interface CheckupRuns {
   failure(scope: PageScope): RunFailure | undefined
   /** 发起这个范围的体检（isFullRecheck：全部重查）；没有会话或已在进行中时什么都不做。 */
   run(scope: PageScope, opts?: { isFullRecheck?: boolean }): void
+  /** 本窗口发起的体检占着这个范围（还没回来、或回了 busy 等视图）。 */
+  isChecking(scope: PageScope): boolean
+  /** 本窗口正在整理这个范围的索引、这个范围本窗口又没在体检（busyScope 给出的范围）：标题行和状态条按整理说。 */
+  isOrganizing(scope: PageScope): boolean
+  /** 本窗口的整理索引和撤销。 */
+  organize: OrganizeRuns
 }
 
 /**
@@ -48,6 +57,7 @@ type Local = ReadonlyMap<string, Entry>
 export function useCheckupRuns(session: BorrowedSession, checkups: CheckupView | undefined): CheckupRuns {
   const gateway = useGateway()
   const [local, setLocal] = useState<Local>(new Map())
+  const organize = useOrganizeRuns(session, checkups)
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
   // 体检视图重写了：busy 的以视图为准（别处的体检还在跑，视图里就是 isInProgress）；failed 的范围在别处体检成功了就收起
@@ -60,10 +70,11 @@ export function useCheckupRuns(session: BorrowedSession, checkups: CheckupView |
   const viewBusy = (checkups?.scopes ?? []).filter(s => s.isInProgress).map((s): PageScope => s.scope)
   const busyScope = (scope: PageScope): PageScope | undefined => {
     if (active.some(([key, e]) => key === checkupKey(ALL_SCOPE) && e.state === 'running')) return ALL_SCOPE
-    if (scope.kind === 'all') return active[0]?.[1].scope ?? viewBusy[0]
+    if (scope.kind === 'all') return active[0]?.[1].scope ?? organize.markedScopes()[0] ?? viewBusy[0]
     const key = checkupKey(scope)
-    return active.some(([k]) => k === key) || viewBusy.some(s => checkupKey(s) === key) ? scope : undefined
+    return active.some(([k]) => k === key) || organize.isMarked(scope) || viewBusy.some(s => checkupKey(s) === key) ? scope : undefined
   }
+  const isChecking = (scope: PageScope) => active.some(([key, e]) => key === checkupKey(scope) || (key === checkupKey(ALL_SCOPE) && e.state === 'running'))
   const failure = (scope: PageScope): RunFailure | undefined => {
     const entry = local.get(checkupKey(scope))
     return entry?.state === 'failed' ? entry.failure : undefined
@@ -86,7 +97,7 @@ export function useCheckupRuns(session: BorrowedSession, checkups: CheckupView |
       })
     })
   }
-  return { busyScope, failure, run }
+  return { busyScope, failure, run, isChecking, isOrganizing: scope => !isChecking(scope) && organize.isMarked(scope), organize }
 }
 
 /** 体检视图里这个范围有晚于 at 的完成：上次体检或最近一次结果的完成时间；「全部」看「全部」那次的结果。 */

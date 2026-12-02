@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { baseName, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
+import type { Failure } from './protocol.ts'
 import type { CommandRunner } from './useCommandRunner.ts'
 
 /**
@@ -86,7 +87,6 @@ function SuspectedConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCon
  * 一个 key 的反馈，画在动作所在的位置：三种确认，失败（role=alert，正文色），别处已处理（调用方没接走时）。空闲、进行中不画。
  */
 export function CommandFeedback({ runner, id }: { runner: CommandRunner; id: string }) {
-  const t = useT()
   const state = runner.stateOf(id)
   const cancel = () => { runner.cancel(id) }
   const confirm = () => { runner.confirm(id) }
@@ -95,10 +95,17 @@ export function CommandFeedback({ runner, id }: { runner: CommandRunner; id: str
     case 'confirm-secret': return <SecretDeleteConfirm onCancel={cancel} onConfirm={confirm} />
     case 'confirm-suspected': return <SuspectedConfirm onCancel={cancel} onConfirm={confirm} />
     case 'failed':
-      return <p className="pm-pending-error" role="alert">{t('command.failed', { detail: state.isLocalized ? t(state.detail) : state.detail })}</p>
-    case 'handled-elsewhere': return <p className="pm-pending-error" role="status">{t('command.handledElsewhere')}</p>
+    case 'handled-elsewhere': return <OutcomeLine outcome={state} />
     default: return null
   }
+}
+
+/** 没做成的一句：失败（role=alert）、别处已处理。不经 CommandRunner 发命令的地方（记忆查看的整理索引）也用它。 */
+export function OutcomeLine({ outcome }: { outcome: Failure | { kind: 'handled-elsewhere' } }) {
+  const t = useT()
+  return outcome.kind === 'failed'
+    ? <p className="pm-pending-error" role="alert">{t('command.failed', { detail: outcome.isLocalized ? t(outcome.detail) : outcome.detail })}</p>
+    : <p className="pm-pending-error" role="status">{t('command.handledElsewhere')}</p>
 }
 
 /**
