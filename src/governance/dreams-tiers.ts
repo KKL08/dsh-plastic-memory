@@ -7,7 +7,7 @@ import { basisOf, copyKey, scanFingerprint, scopeKeyOf, sha1, type ChangeOp } fr
 import { versionPlan } from './changeset-plans.ts'
 import { mergeIdentityFingerprint, resolveGroupId } from './dreams-merge.ts'
 import { oneLine, TIDY_SUMMARY_MAX } from './dreams-tidy.ts'
-import type { TierChangeKind, TierFindingKind, TierOutcome } from './schema.ts'
+import type { PendingDecision, TierChangeKind, TierFindingKind, TierOutcome } from './schema.ts'
 import type { NumberedDialogue } from './session-excerpt.ts'
 
 /**
@@ -303,6 +303,14 @@ export function tierConclusion(pair: readonly [MemoryRecord, MemoryRecord]): str
  * 没带版本的旧依据算第 1 版。
  */
 export const TIER_PROMPT_VERSION = 2
+
+/**
+ * 条目记下的两条作用域都是这个范围（scopeLabel 是 ledgerLabel 的写法）：两项都记着、标签逐字相同，不忽略末尾分隔符
+ * （存储层按目录区分项目，末尾分隔符不同就是另一个目录）。记忆梦境核实只拿这样的条目；待处理卡上「梦境下一轮会处理」按同一个判定。
+ */
+export function isPairInScope(entry: Pick<PendingDecision, 'workspaces'>, scopeLabel: string): boolean {
+  return entry.workspaces?.length === 2 && entry.workspaces.every(w => w === scopeLabel)
+}
 
 /**
  * 一对的配对依据：核实提示词版本，加上两条的副本键和扫描指纹（scanFingerprint，按副本键排序），取 sha1。

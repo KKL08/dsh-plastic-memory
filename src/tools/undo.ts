@@ -101,7 +101,7 @@ async function undoRuleEdit(entry: PendingDecision, args: UndoArgs, deps: UndoDe
     case 'undone': return { kind: 'undone', decisionId: id, restored: [] }
     case 'reverted-unrecorded': return { kind: 'reverted-unrecorded', decisionId: id, fileName: entry.settled!.ruleEdit!.file }
     case 'not-found': return notFound(id, 'no-entry')
-    case 'claimed': return error('claimed', `待决项 ${id} 正在被另一次操作处理，未做任何改动`)
+    case 'claimed': return error('claimed', `待处理发现 ${id} 正在被另一次操作处理，未做任何改动`)
     case 'lock-unavailable': return error('lock-unavailable', '写锁此刻不可用，没有修改指令文件')
     case 'write-failed': return { ...error('write-failed', '那一行没能换回去，文件保持原样'), writeFailure: r.reason }
     case 'stale': return error('stale', '这一句之后又改过，撤销不了。没有修改', 'changed')
@@ -114,7 +114,7 @@ async function undoRuleEdit(entry: PendingDecision, args: UndoArgs, deps: UndoDe
  */
 type UndoArgs = { decisionId: string; snapshotId?: string; allowCrossWorkspace?: boolean; op?: string; operationId?: string | undefined; keepId?: string | undefined }
 
-const keepIdMisplaced = (id: string) => error('invalid-args', `待决项 ${id} 不是「几个项目另有规定」卡，不收保留的身份，未做任何改动`)
+const keepIdMisplaced = (id: string) => error('invalid-args', `待处理发现 ${id} 不是「几个项目另有规定」卡，不收保留的身份，未做任何改动`)
 
 /**
  * 「几个项目另有规定」卡的撤销只认具体哪一次保留：没带 keepId 回 invalid-args，和条目上记的不一致回 stale（旧结果行撤不掉后来的保留）。
@@ -122,8 +122,8 @@ const keepIdMisplaced = (id: string) => error('invalid-args', `待决项 ${id} �
  */
 function keepIdProblem(entry: PendingDecision, keepId: string | undefined): UndoError | undefined {
   if (kindOf(entry) !== 'global-default') return keepId === undefined ? undefined : keepIdMisplaced(entry.id)
-  if (keepId === undefined) return error('invalid-args', `撤销待决项 ${entry.id} 的保留要带保留的身份，未做任何改动`)
-  return entry.settled?.kept?.keepId === keepId ? undefined : error('stale', `待决项 ${entry.id} 在你看到之后撤销过、又重新保留了，未做任何改动`, 'resettled')
+  if (keepId === undefined) return error('invalid-args', `撤销待处理发现 ${entry.id} 的保留要带保留的身份，未做任何改动`)
+  return entry.settled?.kept?.keepId === keepId ? undefined : error('stale', `待处理发现 ${entry.id} 在你看到之后撤销过、又重新保留了，未做任何改动`, 'resettled')
 }
 
 /** isExpected：认领后重读的条目还得是调用方看到的那条（最近删除的恢复：期间被撤销或重新裁决过的不再按旧裁决动手）。 */
@@ -134,14 +134,14 @@ async function claimAndUndo(
   const claimed = await deps.decisions.withClaim(args.decisionId, async () => {
     const found = (await deps.decisions.listSettled()).find(d => d.id === args.decisionId)
     // 分流之后才被结清成改了指令文件那一句：这里的机制换不回文件，不动它
-    if (found?.settled?.verdict === 'rule-edited') return error('stale', `待决项 ${found.id} 刚被处理过，未做任何改动`, 'changed')
+    if (found?.settled?.verdict === 'rule-edited') return error('stale', `待处理发现 ${found.id} 刚被处理过，未做任何改动`, 'changed')
     const entry = found === undefined ? undefined : asUndoable(found)
     if (entry === undefined || isExpected?.(entry) === false) return notFound(args.decisionId, 'no-entry')
     if (entry.settled.isUndone === true) return notFound(`${entry.id}（已撤销）`, 'undone')
     const keepProblem = keepIdProblem(entry, args.keepId)
     if (keepProblem !== undefined) return keepProblem
     if (args.snapshotId !== undefined && entry.settled.snapshotId !== args.snapshotId) {
-      return error('stale', `待决项 ${entry.id} 在你看到之后撤销过、又重新处理了，未做任何改动`, 'resettled')
+      return error('stale', `待处理发现 ${entry.id} 在你看到之后撤销过、又重新处理了，未做任何改动`, 'resettled')
     }
     const rule = undoRuleOf(entry)
     const allow = args.allowCrossWorkspace
@@ -156,7 +156,7 @@ async function claimAndUndo(
       ? await restoreOwnWrites(entry, rule, allow, context, deps)
       : await restoreVerdict(entry, rule, allow, context, deps)
   })
-  return claimed.isClaimed ? claimed.value : error('claimed', `待决项 ${args.decisionId} 正在被另一次操作处理，未做任何改动`)
+  return claimed.isClaimed ? claimed.value : error('claimed', `待处理发现 ${args.decisionId} 正在被另一次操作处理，未做任何改动`)
 }
 
 /**
@@ -717,7 +717,7 @@ async function restoreMergedLoser(
     await deps.decisions.remove(decisionId)
     return { kind: 'restored', restored: r.restored, snapshotId: snapshot.id }
   })
-  return claimed.isClaimed ? claimed.value : error('claimed', `待决项 ${decisionId} 正在被另一次操作处理，未做任何改动`)
+  return claimed.isClaimed ? claimed.value : error('claimed', `待处理发现 ${decisionId} 正在被另一次操作处理，未做任何改动`)
 }
 
 /**

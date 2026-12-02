@@ -911,6 +911,8 @@ All notable changes to this project are documented here. The format follows
   reads the memories again before recording a finding, along with the
   `AGENTS.md` or `CLAUDE.md` a memory conflicts with, and drops the finding if
   any of them changed since it first read them.
+- Screen readers now read each setting's explanation right after its control
+  on the Settings page; the page looks the same.
 
 ## [0.2.0] - 2026-11-21
 

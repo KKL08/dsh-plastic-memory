@@ -10,6 +10,7 @@ import type { ModelChoices, ModelSelection, SelectionRead } from '../../src/gui/
 /** 选择器的当前值：读到的选择，或还不知道（loading = 还在读，unknown = 读不到能说明存了什么的东西）。 */
 export type PickerValue = SelectionRead | 'loading' | 'unknown'
 import { useT } from '../i18n.tsx'
+import { useSettingsHintId } from '../ui/Settings.tsx'
 
 const FOLLOW = ''
 const UNREADABLE = 'unreadable'
@@ -29,6 +30,7 @@ export function ModelPicker({ id, label, followLabel, value: read, choices, disa
   onChange: (next: ModelSelection | null) => void
 }) {
   const t = useT()
+  const hintId = useSettingsHintId()
   const isUnreadable = read === UNREADABLE
   const isNotKnown = read === 'loading' || read === 'unknown'
   const value = isUnreadable || isNotKnown ? null : read
@@ -61,6 +63,7 @@ export function ModelPicker({ id, label, followLabel, value: read, choices, disa
         <select
           id={id}
           aria-label={label}
+          aria-describedby={hintId}
           className="pm-input pm-select"
           value={isNotKnown ? NOT_KNOWN : isUnreadable ? UNREADABLE : value === null ? FOLLOW : optionValue(value.provider, value.model)}
           disabled={disabled || isNotKnown}
@@ -81,6 +84,7 @@ export function ModelPicker({ id, label, followLabel, value: read, choices, disa
           ? (
             <select
               aria-label={t('settings.model.effort')}
+              aria-describedby={hintId}
               className="pm-input pm-select"
               value={value?.reasoningEffort ?? FOLLOW}
               disabled={disabled}

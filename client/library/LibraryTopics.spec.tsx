@@ -502,6 +502,37 @@ describe('本页刚删掉的记忆', () => {
     expect(within(overview()).getByRole('status')).not.toHaveTextContent(/列表还在更新/)
   })
 
+  it('按主题撤销含删除的整理计划后：重取主题', async () => {
+    const respond: Respond = (c) => {
+      switch (c.cmd) {
+        case 'topic-groups': return { ok: true, cmd: c.cmd, topics: stale }
+        case 'plan-edits': return {
+          ok: true, cmd: c.cmd, model: 'deepseek-v4-flash',
+          plan: { understanding: '合并。', ops: [{ memoryId: 'r1', action: 'delete', reason: '重复。', into: 'r3' }, { memoryId: 'r2', action: 'rewrite', reason: '说清楚。' }, { memoryId: 'r3', action: 'keep', reason: '已经对了。' }] },
+        }
+        case 'draft-plan': return { ok: true, cmd: c.cmd, model: 'deepseek-v4-flash', drafts: c.ops.map(op => ({ memoryId: op.memoryId, draft: { content: '发版走 release 分支，合并前跑 typecheck', summary: '发版分支' } })) }
+        case 'apply-edits': return { ok: true, cmd: c.cmd, decisionId: 'pd_t', memoryIds: ['r1', 'r2'], snapshotId: 'snap_t' }
+        default: return { ok: true, cmd: c.cmd }
+      }
+    }
+    const { gateway } = await setup(respond, { views: { library: editable } })
+    fireEvent.click(toggle('发版'))
+    fireEvent.click(screen.getByRole('button', { name: '选择' }))
+    for (const text of ['发版前跑 typecheck', '发版走 release 分支', '打 tag 用 v 前缀']) fireEvent.click(within(row(text)).getByRole('checkbox'))
+    fireEvent.click(within(screen.getByRole('group', { name: '多选操作' })).getByRole('button', { name: '处理所选…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: '想怎么处理这几条？' }), { target: { value: '合并' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成整理计划' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^(按计划出稿|下一步)$/ })) })
+    fireEvent.click(screen.getByRole('button', { name: '应用全部' }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: /确认应用？$/ })).getByRole('button', { name: '确认应用' })) })
+    await act(async () => {})
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销全部' })) })
+    await act(async () => {})
+    const commands = gateway.executed.map(e => e.command)
+    expect(commands).toContainEqual({ cmd: 'undo', decisionId: 'pd_t' })
+    expect(topicReads(commands.slice(commands.findIndex(c => c.cmd === 'undo')))).toBe(1)
+  })
+
   it('彻底删除含密钥的记忆后（视图已去掉那张卡）：组里不写「还有 N 条」，条数不算它；做完重取主题', async () => {
     const respond: Respond = (c) => {
       if (c.cmd === 'topic-groups') return { ok: true, cmd: c.cmd, topics: stale }

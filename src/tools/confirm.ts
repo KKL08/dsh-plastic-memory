@@ -234,7 +234,7 @@ export async function executeConfirm(
   // 先认领条目再裁决：两条相反的裁决同时到（两个标签页、两个宿主进程），只让一条删败方，另一条什么都不动
   const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options))
   if (!claimed.isClaimed) {
-    return { kind: 'error', code: 'claimed', message: `待决项 ${args.decisionId} 正在被另一次裁决处理，未做任何改动。` }
+    return { kind: 'error', code: 'claimed', message: `待处理发现 ${args.decisionId} 正在被另一次裁决处理，未做任何改动。` }
   }
   return claimed.value
 }
@@ -454,22 +454,22 @@ async function resolveClaimed(
 ): Promise<ConfirmResult> {
   let entry = await deps.decisions.get(args.decisionId)
   if (!entry) {
-    return { kind: 'error', code: 'not-found', message: `待决项不存在：${args.decisionId}（可能已被裁决或涉及的记忆已删除）` }
+    return { kind: 'error', code: 'not-found', message: `待处理发现不存在：${args.decisionId}（可能已被裁决或涉及的记忆已删除）` }
   }
 
   // 提升候选、超限提醒不是冲突，不能按 memoryIds 位置裁决（否则可能删掉候选记忆）；条目不动
   if (kindOf(entry) !== 'important-pending' && !(FINDING_LEDGER_KINDS as readonly string[]).includes(kindOf(entry))) {
-    return { kind: 'error', message: `待决项 ${entry.id} 不是冲突（${kindOf(entry)}），不能用 resolve 裁决，账本条目保留。` }
+    return { kind: 'error', message: `待处理发现 ${entry.id} 不是冲突（${kindOf(entry)}），不能用 resolve 裁决，账本条目保留。` }
   }
 
   const allowed: readonly string[] = resolveVerdictsOf(entry)
   if (!allowed.includes(args.verdict)) {
-    return { kind: 'error', code: 'invalid-args', message: `这种待决项可用的裁决：${allowed.join('、')}。条目保留。` }
+    return { kind: 'error', code: 'invalid-args', message: `这种待处理发现可用的裁决：${allowed.join('、')}。条目保留。` }
   }
   // 成员按条目记下的副本定位（作用域加 id），一直用到实际写入；成员身份定位不了的旧条目只能忽略，不读成员、不改记忆
   const copies = entryCopies(entry)
   if (copies.kind !== 'copies') {
-    if (args.verdict !== 'dismiss') return { kind: 'error', code: 'stale', message: `待决项 ${entry.id} 的成员身份无法定位，请重新体检后再处理；现在只能用 dismiss 忽略它。条目保留。` }
+    if (args.verdict !== 'dismiss') return { kind: 'error', code: 'stale', message: `待处理发现 ${entry.id} 的成员身份无法定位，请重新体检后再处理；现在只能用 dismiss 忽略它。条目保留。` }
     return dismissUnlocated(entry, now, deps)
   }
   const scopeOf = (id: string) => copies.members.find(m => m.memoryId === id)!.scope
@@ -483,7 +483,7 @@ async function resolveClaimed(
       return { kind: 'error', code: 'invalid-args', message: '用新的替换旧的需要两条不同的横向记忆，并用 current 指定其中一条留作当前页。' }
     }
     const paired = await deps.decisions.withPairClaim(entry, () => resolveVersions(entry, args, context, deps, now, locate))
-    if (!paired.isClaimed) return { kind: 'error', code: 'claimed', message: `待决项 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
+    if (!paired.isClaimed) return { kind: 'error', code: 'claimed', message: `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
     return paired.value
   }
 
@@ -492,7 +492,7 @@ async function resolveClaimed(
   // 各认领各的条目、都读到双方在用，会各删一方。认领之后才定位双方，后到的一条什么都不动
   const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, options))
   if (!paired.isClaimed) {
-    return { kind: 'error', code: 'claimed', message: `待决项 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
+    return { kind: 'error', code: 'claimed', message: `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
   }
   return paired.value
 }
@@ -517,7 +517,7 @@ async function adoptDreams(
     records.push(record)
   }
   const { rejected, otherWorkspaces } = gateRecords(records, context, args.allowCrossWorkspace)
-  if (rejected.length > 0) return { kind: 'error', code: 'cross-workspace', rejected, message: `未裁决待决项 ${entry.id}，账本条目保留。${crossWorkspaceNote(rejected, [])}` }
+  if (rejected.length > 0) return { kind: 'error', code: 'cross-workspace', rejected, message: `未裁决待处理发现 ${entry.id}，账本条目保留。${crossWorkspaceNote(rejected, [])}` }
   const paired = await deps.decisions.withPairClaim(entry, async (): Promise<ConfirmResult> => {
     const result = await applyChangeset(proposal.ops,
       { entryId: entry.id, by: 'main', at: now, isSecretChecked: false, isSecret: hasCriticalSecret }, deps)
@@ -531,7 +531,7 @@ async function adoptDreams(
     return { kind: 'resolved', decisionId: entry.id, verdict: 'adopt', actions, alsoCleared, otherWorkspaces,
       message: `${actions[0]}。${crossWorkspaceNote([], otherWorkspaces)}` }
   })
-  if (!paired.isClaimed) return { kind: 'error', code: 'claimed', message: `待决项 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
+  if (!paired.isClaimed) return { kind: 'error', code: 'claimed', message: `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
   return paired.value
 }
 
@@ -550,7 +550,7 @@ async function resolveVersions(
   }
   const records = members as MemoryRecord[]
   const { rejected, otherWorkspaces } = gateRecords(records, context, args.allowCrossWorkspace)
-  if (rejected.length > 0) return { kind: 'error', code: 'cross-workspace', rejected, message: `未裁决待决项 ${entry.id}，账本条目保留。${crossWorkspaceNote(rejected, [])}` }
+  if (rejected.length > 0) return { kind: 'error', code: 'cross-workspace', rejected, message: `未裁决待处理发现 ${entry.id}，账本条目保留。${crossWorkspaceNote(rejected, [])}` }
   const current = records.find(r => r.id === args.current)!
   const old = records.find(r => r.id !== args.current)!
   const result = await applyChangeset(
@@ -607,7 +607,7 @@ async function resolveEntry(
       : entry.memoryIds.length === 2 && entry.memoryIds[0] !== entry.memoryIds[1]
   if (!wellFormed) {
     await deps.decisions.remove(entry.id)
-    return { kind: 'error', message: `待决项 ${entry.id} 的记忆 id 不合法（${entry.memoryIds.join('、')}），已从账本清除，未做任何删除。` }
+    return { kind: 'error', message: `待处理发现 ${entry.id} 的记忆 id 不合法（${entry.memoryIds.join('、')}），已从账本清除，未做任何删除。` }
   }
 
   // 条目涉及的记忆逐条定位，过跨 workspace 门：任一方属于其他项目且未带参数，整条拒绝、账本不动
@@ -628,20 +628,20 @@ async function resolveEntry(
     : entry.suggestion?.id === adopt.suggestionId ? { source: 'suggestion' as const, action: entry.suggestion.action, basis: entry.suggestion.basis } : undefined
   // 改指令文件里的一句只走卡上的确认（界面命令 prepare-rule-edit、apply-rule-edit），这里不执行
   if (plan?.action === 'edit-rule') {
-    return { kind: 'error', code: 'invalid-args', message: `待决项 ${entry.id} 的方案是改指令文件里的一句，要在卡上确认后才改，这里未做任何改动。` }
+    return { kind: 'error', code: 'invalid-args', message: `待处理发现 ${entry.id} 的方案是改指令文件里的一句，要在卡上确认后才改，这里未做任何改动。` }
   }
   if (adopt !== undefined) {
     const live = entry.memoryIds.map(id => (members.get(id)?.status === 'active' ? members.get(id) : undefined))
     // 垂直冲突：采纳时按这条记忆此刻对应的指令文件重算，取不到或指令文件改过都对不上
     const isBaselineOk = !vertical || (plan !== undefined && live[0] !== undefined && (target !== undefined ? isSideCurrent(plan.basis, rule?.basis) : isBaselineCurrent(plan.basis, baseline)))
     if (plan === undefined || verdictOfAction(plan.action) !== args.verdict || !isBasisCurrent(entry, plan.basis, live) || !isBaselineOk) {
-      return { kind: 'error', code: 'stale', message: `待决项 ${entry.id} 的处理方案已失效（建议换了一份，或${vertical ? '这条记忆、指令文件' : '两条'}在方案生成后被改过），未做任何改动。` }
+      return { kind: 'error', code: 'stale', message: `待处理发现 ${entry.id} 的处理方案已失效（建议换了一份，或${vertical ? '这条记忆、指令文件' : '两条'}在方案生成后被改过），未做任何改动。` }
     }
   }
   const proposal: { proposal?: SettledProposal } = plan === undefined ? {} : { proposal: { source: plan.source, action: plan.action } }
   const { rejected, otherWorkspaces } = gateRecords([...members.values()], context, args.allowCrossWorkspace)
   if (rejected.length > 0) {
-    return { kind: 'error', code: 'cross-workspace', rejected, message: `未裁决待决项 ${entry.id}，账本条目保留。${crossWorkspaceNote(rejected, [])}` }
+    return { kind: 'error', code: 'cross-workspace', rejected, message: `未裁决待处理发现 ${entry.id}，账本条目保留。${crossWorkspaceNote(rejected, [])}` }
   }
 
   // 败方（keep-left/keep-right 要删的记忆）；keep-both/dismiss 无败方。
@@ -649,13 +649,13 @@ async function resolveEntry(
   const loserId = verdictLoser(entry, args.verdict)
   const toDelete = loserId === undefined ? undefined : members.get(loserId)
   if (loserId !== undefined && toDelete === undefined) {
-    return { kind: 'error', message: `定位不到败方记忆 ${loserId}，未做任何删除，待决项 ${entry.id} 保留在账本里。可确认 id 后重试，或用 dismiss 清除该条目。` }
+    return { kind: 'error', message: `定位不到败方记忆 ${loserId}，未做任何删除，待处理发现 ${entry.id} 保留在账本里。可确认 id 后重试，或用 dismiss 清除该条目。` }
   }
   // 横向删一方前核对保留方仍在用：挂账之后它可能已被别处删掉或取代（另一条同一对的裁决、遗忘、替代），
   // 这时再删败方，两条就都没了。垂直冲突的保留方是基线，不用核对
   const winnerId = loserId === undefined || vertical ? undefined : entry.memoryIds.find(id => id !== loserId)
   if (winnerId !== undefined && members.get(winnerId)?.status !== 'active') {
-    return { kind: 'error', message: `保留方记忆 ${winnerId} 已不在用（已删除、已被取代或定位不到），未做任何删除，待决项 ${entry.id} 保留在账本里。可用 dismiss 清除该条目。` }
+    return { kind: 'error', message: `保留方记忆 ${winnerId} 已不在用（已删除、已被取代或定位不到），未做任何删除，待处理发现 ${entry.id} 保留在账本里。可用 dismiss 清除该条目。` }
   }
 
   const actions: string[] = []
@@ -678,10 +678,10 @@ async function resolveEntry(
       },
     )
     if (!forgot.forgotten.includes(toDelete.id) && plan !== undefined) {
-      return { kind: 'error', code: 'stale', message: `败方记忆 ${toDelete.id} 在方案生成后被改过，没有删除，待决项 ${entry.id} 保留在账本里。` }
+      return { kind: 'error', code: 'stale', message: `败方记忆 ${toDelete.id} 在方案生成后被改过，没有删除，待处理发现 ${entry.id} 保留在账本里。` }
     }
     if (!forgot.forgotten.includes(toDelete.id)) {
-      return { kind: 'error', message: `败方记忆 ${toDelete.id} 没有删掉：${forgot.message}待决项 ${entry.id} 保留在账本里，可以重试。` }
+      return { kind: 'error', message: `败方记忆 ${toDelete.id} 没有删掉：${forgot.message}待处理发现 ${entry.id} 保留在账本里，可以重试。` }
     }
     alsoCleared = forgot.clearedDecisions
     if (forgot.hardDeleted.includes(toDelete.id)) {

@@ -436,6 +436,61 @@ describe('状态卡', () => {
   })
 })
 
+describe('设置项的说明和控件关联', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it.each(['怎么用', '怎么管', '外观'])('%s：带说明的每一项，说明都念在它的控件上', (name) => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    setup()
+    open(name)
+    const checked = undescribed(screen.getByRole('tabpanel', { name }))
+    expect(checked.count).toBeGreaterThan(0)
+    expect(checked.missing).toEqual([])
+  })
+
+  it('体检用的模型选了带推理强度的模型：模型、推理强度两个下拉都念得到说明', async () => {
+    const choices: ModelChoices = [{ id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-pro', name: 'DeepSeek Pro', efforts: [{ id: 'high', name: '高' }] }] }]
+    const model: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' }
+    const checkups: CheckupView = { version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model, selections: { checkup: model, expansion: null }, scopes: [] }
+    const gateway = createFakeGateway({
+      views: { pending: pending(), health: health(NOW), library: library(3), checkups },
+      respond: command => command.cmd === 'list-models' ? { ok: true, cmd: command.cmd, providers: choices } : { ok: true, cmd: command.cmd },
+    })
+    renderInShell(<SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} />, gateway)
+    open('怎么管')
+    const item = (await screen.findByRole('combobox', { name: '推理强度' })).closest<HTMLElement>('.pm-setting')!
+    const hint = [...item.querySelectorAll(':scope > .pm-setting-hint')].at(-1)!.textContent!
+    for (const name of ['体检用的模型', '推理强度']) expect(describedText(within(item).getByRole('combobox', { name }))).toContain(hint)
+  })
+})
+
+/** 控件经 aria-describedby 念到的文字。 */
+function describedText(el: Element): string {
+  return (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.textContent ?? '').join(' ')
+}
+
+/**
+ * 带说明的每一项里，每个可聚焦控件都念得到这一项的说明：控件自己带，或它所在的组容器（分段的 tablist、步进和复选框的 group）带。
+ * 返回核对过的项数和念不到的控件（项的说明 + 控件的名字）。
+ */
+function undescribed(panel: HTMLElement): { count: number; missing: string[] } {
+  let count = 0
+  const missing: string[] = []
+  for (const item of panel.querySelectorAll<HTMLElement>('.pm-setting')) {
+    // 设置项自己的说明画在最后（控件自带的说明、提示在它前面）
+    const hint = [...item.querySelectorAll(':scope > .pm-setting-hint, :scope > .pm-setting-text > .pm-setting-hint')].at(-1)?.textContent
+    const controls = [...item.querySelectorAll('input, select, textarea, button')]
+    if (hint === undefined || hint === null || controls.length === 0) continue
+    count++
+    for (const control of controls) {
+      const group = control.parentElement?.closest('[role="tablist"], [role="group"]')
+      const isDescribed = describedText(control).includes(hint) || (group !== null && group !== undefined && item.contains(group) && describedText(group).includes(hint))
+      if (!isDescribed) missing.push(`${hint.slice(0, 12)}… ${control.getAttribute('aria-label') ?? control.textContent}`)
+    }
+  }
+  return { count, missing }
+}
+
 describe('记忆文件位置「在访达中显示」', () => {
   const onPlatform = (platform: string) => { vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform) }
   afterEach(() => { vi.restoreAllMocks() })

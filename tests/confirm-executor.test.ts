@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { executeConfirm, type ConfirmToolDeps } from '../src/tools/confirm.ts'
+import { executeUndo } from '../src/tools/undo.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore, conflictFingerprint } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -276,6 +277,23 @@ describe('memory_confirm resolve 边界', () => {
     const deps = makeDeps()
     const r = await executeConfirm({ action: 'resolve', decisionId: 'pd_ghost', verdict: 'dismiss' }, { workspacePath: '/proj' }, deps)
     expect(r.kind === 'error' && r.code).toBe('not-found')
+  })
+})
+
+describe('发给模型的回执用「待处理发现」称呼账本条目（和工具说明一致）', () => {
+  it('裁决不存在的条目', async () => {
+    const r = await executeConfirm({ action: 'resolve', decisionId: 'pd_ghost', verdict: 'keep-left' }, { workspacePath: '/proj' }, makeDeps())
+    expect(r).toMatchObject({ kind: 'error', code: 'not-found' })
+    expect('message' in r ? r.message : '').toBe('待处理发现不存在：pd_ghost（可能已被裁决或涉及的记忆已删除）')
+  })
+
+  it('撤销时给别的种类带了保留身份', async () => {
+    const deps = makeDeps()
+    await deps.store.put(record({ id: 'mem_left', content: '左' }))
+    await deps.store.put(record({ id: 'mem_right', content: '右' }))
+    const { entry } = await deps.decisions.upsert({ memoryIds: ['mem_left', 'mem_right'], workspaces: ['global', 'global'], summary: '矛盾' }, 1)
+    const r = await executeUndo({ decisionId: entry.id, keepId: 'k' }, { workspacePath: '/proj' }, { ...deps, ignores: { unignoreIfSame: async () => false } })
+    expect(r).toMatchObject({ kind: 'error', code: 'invalid-args', message: `待处理发现 ${entry.id} 不是「几个项目另有规定」卡，不收保留的身份，未做任何改动` })
   })
 })
 }

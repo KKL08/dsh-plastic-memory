@@ -825,7 +825,7 @@ describe('自动体检接线', () => {
     await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
     const routed = { session: { header: { id: 'sess-x' }, seq: 1, requestHeader: () => undefined }, options: { provider: 'deepseek', model: 'session-model' } }
     const r = JSON.parse((await defs[0]!.handler({ rawInput: ' scan {"layer":{"kind":"global"}}', agent: routed })).text!) as Record<string, unknown>
-    expect(r).toMatchObject({ ok: false, code: 'failed', detail: expect.stringContaining('读不出来') })
+    expect(r).toMatchObject({ ok: false, code: 'selection-unreadable', detail: expect.stringContaining('读不出来') })
     expect(ctx.llmRequests).toEqual([])
     expect(await readFile(broken.path, 'utf8')).toBe(broken.text)
   })

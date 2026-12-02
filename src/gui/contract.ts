@@ -1263,6 +1263,8 @@ export const dreamsRunReportSchema = z.object({
   results: z.array(z.object({
     group: z.string(), op: z.string().optional(), fromKind: z.string(), change: z.string(), newer: z.string(), older: z.string(),
     isImportant: z.literal(true).optional(), reason: z.string(), excerpts: z.array(reportExcerptSchema), olderBoundNote: z.string().optional(),
+    /** 旧的一方用出处时间当上限时上限那一刻：界面有它就按语言写成说明，没有（旧报告）才显示 olderBoundNote 整句。 */
+    olderBoundAt: z.number().optional(),
     /** 和直接做了的同一套撤销资格：组里有改前快照过了保留期的，不能撤、原因 expired。 */
     ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: z.literal('expired').optional(),
   })),
@@ -1857,6 +1859,7 @@ export const GUI_ERROR_CODES = [
   'not-found',          // 条目或记忆不存在（可能已处理）
   'cross-workspace',    // 涉及其他项目且未带 allowCrossWorkspace，什么都没动
   'llm-unavailable',    // 体检、让模型改、「给出建议」、按要求生成拿不到模型
+  'selection-unreadable', // 体检：设置里存的模型选择读不出，这次不调模型（同自动体检失败原因的 code）。什么都没动
   'llm-failed',         // 让模型改、按要求生成：模型报错，detail 带原话（已脱敏）
   'llm-invalid-output', // 让模型改、按要求生成：模型的输出不合要求的格式；整理计划：漏条、多条、承接或提问不合规则
   'subagent-readonly',  // 借的会话是子 agent，不可写

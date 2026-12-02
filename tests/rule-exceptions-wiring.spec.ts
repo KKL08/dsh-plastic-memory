@@ -148,15 +148,42 @@ describe('经注册处的接线', () => {
   })
 })
 
-it('卸载会等视图写入结束，再清理临时目录', async () => {
-  const disposing = vi.spyOn(ViewWriter.prototype, 'dispose')
+it('卸载会等在途的视图写入写完才返回', async () => {
+  // 卡住一次全量重写：它开始收集之前停住，放开后照常收集、落盘
+  type WriteGlobal = (this: ViewWriter, names: readonly string[]) => Promise<unknown>
+  const prototype = ViewWriter.prototype as unknown as { writeGlobal: WriteGlobal }
+  const writeGlobal = prototype.writeGlobal
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let started!: () => void
+  const isStarted = new Promise<void>((resolve) => { started = resolve })
+  let isWritten = false
+  const blocked = vi.spyOn(prototype, 'writeGlobal').mockImplementationOnce(async function (this: ViewWriter, names) {
+    started()
+    await gate
+    const views = await writeGlobal.call(this, names)
+    isWritten = true
+    return views
+  })
+  const disposingWriter = vi.spyOn(ViewWriter.prototype, 'dispose')
   try {
     const h = await boot({ enabled: true })
     await pair(h, '收尾')
-    await h.dispose()
-    expect(disposing).toHaveBeenCalledTimes(1)
-    await expect(Promise.race([disposing.mock.results[0]!.value, Promise.resolve('仍在写入')])).resolves.toBeUndefined()
+    const refreshing = h.command(' refresh-views')
+    await isStarted
+    let isDisposed = false
+    const disposing = h.dispose().then(() => { isDisposed = true })
+    await new Promise<void>((resolve) => { setImmediate(resolve) })
+    expect(isDisposed).toBe(false)
+    release()
+    await disposing
+    expect(isWritten).toBe(true)
+    // 写入器本身也撤下了，且卸载返回时它已收完尾
+    expect(disposingWriter).toHaveBeenCalledTimes(1)
+    await expect(Promise.race([disposingWriter.mock.results[0]!.value, Promise.resolve('仍在写入')])).resolves.toBeUndefined()
+    await refreshing
   } finally {
-    disposing.mockRestore()
+    blocked.mockRestore()
+    disposingWriter.mockRestore()
   }
 })

@@ -5,6 +5,7 @@
  * 两者都是受控的 tablist，左右键 / Home / End 切换，只有选中项是 tab 停靠点，面板由调用方渲染。
  */
 import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useSettingsHintId } from './Settings.tsx'
 
 export interface SegmentedTab<Value extends string = string> {
   value: Value
@@ -117,7 +118,7 @@ export function SegmentedControl<Value extends string>({ id, value, options, onC
   // 一项都没选（必填项还没填）时不画指示块，第一个可用项当 tab 停靠点
   const stop = selected >= 0 ? options[selected]?.value : options.find(option => option.disabled !== true)?.value
   return (
-    <div ref={list} role="tablist" aria-label={label} className="pm-segmented" style={indicator}>
+    <div ref={list} role="tablist" aria-label={label} aria-describedby={useSettingsHintId()} className="pm-segmented" style={indicator}>
       {selected >= 0 ? <span aria-hidden="true" className="pm-segmented-indicator" /> : null}
       {options.map((option, index) => {
         const active = option.value === value

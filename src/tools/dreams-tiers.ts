@@ -5,7 +5,7 @@ import { isUserRaised, type PendingDecisionsStore } from '../governance/decision
 import type { DreamsStore, ResolveCursor } from '../governance/dreams-records.ts'
 import { drillAnchorKey, type DrillAnchor } from '../governance/drill-down.ts'
 import {
-  buildTierPrompt, contentAnchorOf, dispositionOf, isImportant, judgeConfidence, olderBoundNote, pairBasis, parseTierReply,
+  buildTierPrompt, contentAnchorOf, dispositionOf, isImportant, isPairInScope, judgeConfidence, olderBoundNote, pairBasis, parseTierReply,
   resolveTier, tierConclusion, tierPlan, TIER_ATTEMPTS_MAX, TIER_EXCERPT_MAX, TIER_MAX_PER_RUN, TIER_REASON_DEFAULT, TIER_REASON_MAX,
   TIER_WINDOW_MAX_CHARS, TIER_WINDOW_MAX_MESSAGES, TIER_WINDOW_MESSAGE_MAX_CHARS, type EvidenceKind,
 } from '../governance/dreams-tiers.ts'
@@ -337,7 +337,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           const ref = dialogue.refs.get(number)!
           return { sessionId: ref.sessionId, seq: ref.seq, speaker: ref.speaker as 'user' | 'tool', text: cleanText(ref.text, TIER_EXCERPT_MAX), ...(ref.at !== undefined ? { at: ref.at } : {}) }
         })
-        // 交给用户的方案只记上限的时刻，界面按语言写成句子；直接处理的结果照旧记整句，梦境报告读它
+        // 交给用户的方案只记上限的时刻，界面按语言写成句子；直接处理的结果记时刻，也照旧记整句（只认整句的读取方照样有说明）
         const boundAt = order.olderBoundAt === undefined ? {} : { olderBoundAt: order.olderBoundAt }
         const bound = order.olderBoundAt === undefined ? {} : { olderBoundNote: olderBoundNote(order.olderBoundAt) }
         if (ctx.shouldStop()) return
@@ -376,7 +376,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           if (result.groups?.find(g => g.group === group)?.state !== 'applied') continue
           if (!result.outcomes.some(o => o.kind === 'applied')) { skip('no-change'); continue }
           await ctx.recordResult({ group, fromKind, change, newer: newer.id, older: older.id, at: deps.now(),
-            ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound })
+            ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound, ...boundAt })
           if (change === 'correct') ctx.holdForNextRun([older.id])
         } finally { await release() }
       }
@@ -402,7 +402,7 @@ function checkFinding(
   scopeLabel: string, basis: string | undefined,
 ): { pair: [MemoryRecord, MemoryRecord]; basis: string } | { reason: 'entry-changed' | 'member-gone' | 'basis-changed' } {
   if (current === undefined || current.settled !== undefined || isUserRaised(current) || kindOf(current) !== kindOf(expected)
-    || current.baselineRef !== undefined || current.workspaces?.length !== 2 || current.workspaces.some(w => w !== scopeLabel)
+    || current.baselineRef !== undefined || !isPairInScope(current, scopeLabel)
     || (kindOf(current) === 'important-pending' && current.dreamsHold?.fromKind !== expected.dreamsHold?.fromKind)
     || !isDeepStrictEqual(current.dreamsReview, expected.dreamsReview)) return { reason: 'entry-changed' }
   if (live.length !== 2 || live.some(r => r?.status !== 'active')) return { reason: 'member-gone' }

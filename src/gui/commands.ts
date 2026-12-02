@@ -25,7 +25,7 @@ import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
-import { listModelChoices, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
+import { listModelChoices, ModelSelectionUnreadable, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
 import { executeConfirm, type ConfirmOptions } from '../tools/confirm.ts'
 import { executeForget } from '../tools/forget.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
@@ -1543,7 +1543,13 @@ async function dispatch(
 
     case 'scan': {
       // 和自动体检用同一个模型（设置里说的是「体检用的模型」，不分手动自动）；拿不到就不扫（只跑规则层会让界面以为体检做完了）
-      const { llm, fellBack, reason } = await deps.resolveCheckupLlm()
+      // 选择读不出：回自己的码，界面按码写中英文说明（服务端原话只在 detail 里）
+      const resolved = await deps.resolveCheckupLlm().catch((err: unknown) => {
+        if (err instanceof ModelSelectionUnreadable) return err
+        throw err
+      })
+      if (resolved instanceof ModelSelectionUnreadable) return fail(cmd, resolved.code, resolved.message)
+      const { llm, fellBack, reason } = resolved
       if (llm === null) return fail(cmd, 'llm-unavailable', '拿不到体检用的模型，可在设置里选一个可用模型，或在对话里让 agent 体检')
       if (fellBack) (deps.log ?? console).warn('[plastic-memory] 体检选的模型现在用不了，这次改用默认模型', reason)
       const target = command.layer !== undefined ? { kind: 'global' as const }

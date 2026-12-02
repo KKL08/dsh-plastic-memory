@@ -11,6 +11,7 @@ import { STATE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/pa
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { MemoryStore } from '../src/store.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
+import { ModelSelectionUnreadable } from '../src/governance/background-llm.ts'
 import { GUI_VIEW_DIR, GUI_VIEW_FILES, checkupKey, healthViewSchema, pendingViewSchema, type MemoryCommand } from '../src/gui/contract.ts'
 import { executeScan } from '../src/tools/scan.ts'
 import { scopeCacheKey } from '../src/scope.ts'
@@ -64,6 +65,13 @@ describe('scan', () => {
     const e = env({ llm: conflictLlm, checkupLlm: { llm: null, isSelected: false, fellBack: false } })
     await seedPair(e)
     expect(err(await e.run({ cmd: 'scan' })).code).toBe('llm-unavailable')
+    expect(await e.cache.list()).toEqual([])
+  })
+
+  it('设置里存的模型选择读不出：回 selection-unreadable，不扫描、不写缓存', async () => {
+    const e = env({ llm: conflictLlm, resolveCheckupLlm: async () => { throw new ModelSelectionUnreadable('checkup') } })
+    await seedPair(e)
+    expect(err(await e.run({ cmd: 'scan' })).code).toBe('selection-unreadable')
     expect(await e.cache.list()).toEqual([])
   })
 

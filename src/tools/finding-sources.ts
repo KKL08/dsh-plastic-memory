@@ -155,7 +155,8 @@ function checkedFinding(raw: string, finding: Finding, records: readonly MemoryR
 /**
  * 建立一次体检共用的回查器。调用方按批的发送顺序交入新查出的发现，命中缓存的批直接沿用缓存。
  * 名额只在真正读取出处时扣除；缺出处或禁止回看的对不占名额，用完之后一律标为这次未查。
- * 每对回查前后检查叫停；叫停后返回已查完的结果，由调用方决定后续处理。
+ * 每对回查前后检查叫停；叫停后返回已查完的结果，由调用方决定后续处理。叫停时返回的结果不完整：排在后面的发现，
+ * 连不用回查的那些（不是横向冲突、名额已用完的）也不在里面。
  */
 export function createFindingSourceCheck(
   deps: FindingSourceDeps,

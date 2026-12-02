@@ -563,6 +563,26 @@ describe('结果行：手动体检没做成', () => {
     expect(live()).not.toHaveTextContent('体检没有完成')
   })
 
+  it('设置里存的模型选择读不出：按码写本地说法，不写服务端原话', async () => {
+    open(APP, { respond: () => ({ ok: false, cmd: 'scan', code: 'selection-unreadable', detail: '设置里为体检选的模型读不出来，这次没有调用模型' }) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /立即体检/ })) })
+    expect(live()).toHaveTextContent('这次没能体检：设置里保存的模型选择读不出，到设置页重新选一次就能恢复。')
+    expect(live()).not.toHaveTextContent('选的模型读不出来')
+  })
+
+  it('设置里存的模型选择读不出：英文界面写英文', async () => {
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'todo', scope: APP })
+    const gateway = createFakeGateway({
+      currentWorkspace: '/w/app', views,
+      respond: () => ({ ok: false, cmd: 'scan', code: 'selection-unreadable', detail: '设置里为体检选的模型读不出来，这次没有调用模型' }),
+    })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Check now/ })) })
+    const status = screen.getByRole('region', { name: 'Memory status' })
+    expect(status.querySelector('[aria-live]')).toHaveTextContent("Could not run the checkup: the model choice saved in settings couldn't be read. Choose again on the Settings page to fix it.")
+  })
+
   it('别的错误写宿主原话', async () => {
     open({ view: 'todo', scope: { kind: 'all' } }, { respond: () => ({ ok: false, cmd: 'scan', code: 'failed', detail: '磁盘满了' }) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /立即体检/ })) })

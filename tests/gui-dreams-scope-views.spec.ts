@@ -224,6 +224,16 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect((await horizontal(e)).dreamsNote).toBeUndefined()
   })
 
+  it('两条记下的项目路径只差末尾分隔符：梦境核实时不算同一个范围，卡上也不写梦境下一轮会处理', async () => {
+    const e = world()
+    await e.dreams.setEnabled(PROJECT, true)
+    await e.dreams.setEnabled({ kind: 'workspace', workspacePath: `${WS}/` }, true)
+    await seedConflict(e, { scope: 'workspace', workspacePath: WS }, { scope: 'workspace', workspacePath: `${WS}/` }, [WS, `${WS}/`])
+    const item = await horizontal(e)
+    expect(item.isMemberUnlocated).toBeUndefined()
+    expect(item.dreamsNote).toBeUndefined()
+  })
+
   it('普通范围里梦境没看过的一对不带说明', async () => {
     const e = world()
     await e.dreams.setEnabled(GLOBAL, false)

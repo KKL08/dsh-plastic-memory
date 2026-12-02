@@ -565,3 +565,21 @@ it('事实时间说明按完整句显示，不再套一层说明', async () => {
   }] })]) })
   expect(await screen.findAllByText(note, { exact: true })).toHaveLength(1)
 })
+
+describe('出处上限的说明', () => {
+  const bounded = (patch: Partial<DreamsRunReport['results'][number]>) => reportResult([run({ names, results: [{
+    group: 'g1', fromKind: 'conflict', change: 'state-change', newer: 'm4', older: 'm3', reason: '新说法更晚', excerpts: [], ...patch,
+  }] })])
+
+  it('报告给时刻：按界面语言写成一句，不显示服务端存的整句', async () => {
+    renderDreams({ report: bounded({ olderBoundAt: new Date(2026, 1, 18, 9, 0).getTime(), olderBoundNote: '没填事实时间，出处显示最晚2026-02-18已经说过' }) })
+    expect(await screen.findByText('旧的那条没填事实时间，出处显示它最晚 2 月 18 日已经说过。')).toBeInTheDocument()
+    expect(screen.queryByText('没填事实时间，出处显示最晚2026-02-18已经说过')).toBeNull()
+  })
+
+  it('报告给时刻：英文界面写英文', async () => {
+    renderDreams({ locale: 'en', report: bounded({ olderBoundAt: new Date(2025, 2, 1, 9, 0).getTime(), olderBoundNote: '没填事实时间，出处显示最晚2025-03-01已经说过' }) })
+    expect(await screen.findByText(/^The older memory has no fact time\. Its source shows it was said by .*2025 at the latest\.$/)).toBeInTheDocument()
+    expect(screen.queryByText(/没填事实时间/)).toBeNull()
+  })
+})

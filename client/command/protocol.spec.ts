@@ -39,6 +39,7 @@ const EXPECTED: Record<GuiErrorCode, (command: MemoryCommand) => Outcome> = {
   'llm-unavailable': () => local('llm-unavailable', 'pending.model.unavailable'),
   'llm-invalid-output': () => local('llm-invalid-output', 'pending.model.invalid'),
   'llm-failed': () => raw('llm-failed'),
+  'selection-unreadable': () => raw('selection-unreadable'),
   'not-editable': () => local('not-editable', 'pending.ruleEdit.notEditable'),
   'lock-unavailable': () => local('lock-unavailable', 'pending.ruleEdit.lockUnavailable'),
   'write-failed': () => local('write-failed', 'pending.ruleEdit.writeFailed'),
