@@ -1,7 +1,7 @@
 // 记忆查看「按主题」：分组切换、主题组的折叠与说明、概况行和「整理一次索引」、索引读不到时退回按类型、搜索命中主题整组列出。
 // 对假网关断言画出什么、发了哪些命令。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION, type CheckupView, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type TopicGroup, type TopicGroups,
 } from '../../src/gui/contract.ts'
@@ -426,6 +426,125 @@ describe('概况行', () => {
   })
 })
 
+describe('撤销这次整理', () => {
+  type OkResult = Extract<MemoryCommandResult, { ok: true }>
+  /** 整理回 organized（缺省调整了 2 处、带 decisionId pd1），撤销回 undone（缺省成功）；其余是主题。 */
+  const respondWith = (organized: Partial<OkResult> = {}, undone: Respond = c => ({ ok: true, cmd: c.cmd, decisionId: 'pd1', memoryIds: [] })): Respond => (c) => {
+    if (c.cmd === 'organize-index') return { ok: true, cmd: c.cmd, organized: { applied: 2, skipped: 0 }, decisionId: 'pd1', ...organized }
+    if (c.cmd === 'undo') return undone(c)
+    return { ok: true, cmd: c.cmd, topics: topics() }
+  }
+  const organize = async () => { await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: '整理一次索引' })) }) }
+  const undoButton = () => within(overview()).queryByRole('button', { name: '撤销' })
+  const topicReads = (commands: MemoryCommand[]) => commands.filter(c => c.cmd === 'topic-groups').length
+
+  it('整理做成后结果旁边有「撤销」；点了按这次整理的记录发 undo，成功后写已撤销、按钮收起，重取主题', async () => {
+    const { gateway } = await setup(respondWith())
+    await organize()
+    expect(within(overview()).getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+    await act(async () => { fireEvent.click(undoButton()!) })
+    const commands = gateway.executed.map(e => e.command)
+    expect(commands).toContainEqual({ cmd: 'undo', decisionId: 'pd1' })
+    expect(within(overview()).getByText('已撤销这次整理。')).toBeInTheDocument()
+    expect(within(overview()).queryByText('整理好了，调整了 2 处。')).toBeNull()
+    expect(undoButton()).toBeNull()
+    expect(topicReads(commands.slice(commands.findIndex(c => c.cmd === 'undo')))).toBe(1)
+  })
+
+  it('这次没有要调整的、或结果不带可撤销的记录：不给「撤销」', async () => {
+    const { unmount } = await setup(respondWith({ organized: { applied: 0, skipped: 0 }, decisionId: 'pd0' }))
+    await organize()
+    expect(within(overview()).getByText('索引已经整理好了，这次没有要调整的。')).toBeInTheDocument()
+    expect(undoButton()).toBeNull()
+    unmount()
+    await setup(respondWith({ decisionId: undefined }))
+    await organize()
+    expect(within(overview()).getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+    expect(undoButton()).toBeNull()
+  })
+
+  it('中途停下的整理：已做成的照样给「撤销」，发的是这次整理的记录', async () => {
+    const { gateway } = await setup(respondWith({ organized: { applied: 1, skipped: 0 }, decisionId: 'pd_half', isPartial: true }))
+    await organize()
+    expect(within(overview()).getByText('整理到一半停下了，已调整 1 处。')).toBeInTheDocument()
+    await act(async () => { fireEvent.click(undoButton()!) })
+    expect(gateway.executed.map(e => e.command)).toContainEqual({ cmd: 'undo', decisionId: 'pd_half' })
+    expect(within(overview()).getByText('已撤销这次整理。')).toBeInTheDocument()
+  })
+
+  it('撤销没做成（正在体检或整理）：原位写出原因，结果和「撤销」留着，可以再撤', async () => {
+    const { gateway } = await setup(respondWith({}, c => ({ ok: false, cmd: c.cmd, code: 'busy', detail: '这个范围正在整理或体检，做完再撤' })))
+    await organize()
+    await act(async () => { fireEvent.click(undoButton()!) })
+    expect(within(overview()).getByRole('alert')).toHaveTextContent('正在体检或整理')
+    expect(within(overview()).getByRole('alert')).not.toHaveTextContent('做完再撤')
+    expect(within(overview()).getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+    expect(undoButton()).not.toHaveAttribute('aria-disabled')
+    expect(topicReads(gateway.executed.map(e => e.command))).toBe(2)
+  })
+
+  it('撤销时这次整理的记录已经不在（撤过或过期）：原位写出原因，不吞掉', async () => {
+    await setup(respondWith({}, c => ({ ok: false, cmd: c.cmd, code: 'not-found', detail: '待决项 pd1 不存在' })))
+    await organize()
+    await act(async () => { fireEvent.click(undoButton()!) })
+    expect(within(overview()).getByRole('alert')).toHaveTextContent('这次操作已经撤销或已过期，没有再撤销。')
+    expect(within(overview()).getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+    expect(undoButton()).not.toBeNull()
+  })
+
+  it('这次整理动过的主题之后又被改过：结果留着，下面写明没有撤销，不再给「撤销」', async () => {
+    await setup(respondWith({}, c => ({ ok: false, cmd: c.cmd, code: 'stale', detail: '这次整理动过的主题之后又被改过，撤销会冲掉之后的改动，未做任何改动' })))
+    await organize()
+    await act(async () => { fireEvent.click(undoButton()!) })
+    expect(within(overview()).getByText('整理好了，调整了 2 处。')).toBeInTheDocument()
+    expect(within(overview()).getByText('这次整理动过的主题之后又被改过，撤销会冲掉之后的改动，没有撤销。')).toBeInTheDocument()
+    expect(undoButton()).toBeNull()
+  })
+
+  it('撤销还没回来时「撤销」和「整理一次索引」都不可用：撤销的结果不会盖掉新的一次', async () => {
+    let undone: ((r: MemoryCommandResult) => void) | undefined
+    await setup(respondWith({}, () => new Promise((resolve) => { undone = resolve })))
+    await organize()
+    await act(async () => { fireEvent.click(undoButton()!) })
+    expect(within(overview()).getByRole('button', { name: '整理一次索引' })).toHaveAttribute('aria-disabled', 'true')
+    expect(undoButton()).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => { undone!({ ok: true, cmd: 'undo', decisionId: 'pd1', memoryIds: [] }) })
+    expect(within(overview()).getByText('已撤销这次整理。')).toBeInTheDocument()
+    expect(within(overview()).getByRole('button', { name: '整理一次索引' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('撤销时有几处没撤：结果行写明撤了这次、另有几处没有撤销，不说原因；同样重取主题', async () => {
+    const { gateway } = await setup(respondWith({}, c => ({ ok: true, cmd: c.cmd, decisionId: 'pd1', memoryIds: [], undoSkipped: 1 })))
+    await organize()
+    await act(async () => { fireEvent.click(undoButton()!) })
+    expect(within(overview()).getByText('已撤销这次整理，另有 1 处没有撤销。')).toBeInTheDocument()
+    expect(undoButton()).toBeNull()
+    const commands = gateway.executed.map(e => e.command)
+    expect(topicReads(commands.slice(commands.findIndex(c => c.cmd === 'undo')))).toBe(1)
+  })
+
+  it('再点「整理一次索引」：上一次的结果和「撤销」先收起', async () => {
+    let second: ((r: MemoryCommandResult) => void) | undefined
+    let organizeCount = 0
+    const respond: Respond = (c) => {
+      if (c.cmd === 'organize-index') {
+        organizeCount += 1
+        if (organizeCount === 2) return new Promise((resolve) => { second = resolve })
+      }
+      return respondWith()(c)
+    }
+    await setup(respond)
+    await organize()
+    expect(undoButton()).not.toBeNull()
+    await organize()
+    expect(within(overview()).queryByText('整理好了，调整了 2 处。')).toBeNull()
+    expect(undoButton()).toBeNull()
+    await act(async () => { second!({ ok: true, cmd: 'organize-index', organized: { applied: 0, skipped: 0 } }) })
+    expect(within(overview()).getByText('索引已经整理好了，这次没有要调整的。')).toBeInTheDocument()
+    expect(undoButton()).toBeNull()
+  })
+})
+
 describe('索引读不到', () => {
   it('列表上方写「索引读不到」，下面自动改按类型列出；不记成用户的选择', async () => {
     const grouping: GroupingMemory = { current: 'topic' }
@@ -584,5 +703,54 @@ describe('英文', () => {
     expect(overview()).toHaveTextContent('1 topic · 1 memory · 0 unsorted · Last organized')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Organize index' })) })
     expect(screen.getByText('Organized: 1 change made.')).toBeInTheDocument()
+  })
+
+  it('撤销这次整理的按钮和结果都有英文', async () => {
+    const gateway = createFakeGateway({
+      session, views: { library: library() },
+      respond: c => (c.cmd === 'organize-index' ? { ok: true, cmd: c.cmd, organized: { applied: 2, skipped: 0 }, decisionId: 'pd1' }
+        : c.cmd === 'undo' ? { ok: true, cmd: c.cmd, decisionId: 'pd1', memoryIds: [] }
+          : { ok: true, cmd: c.cmd, topics: topics() }),
+    })
+    const { render } = await import('@testing-library/react')
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Organize index' })) })
+    await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: 'Undo' })) })
+    expect(within(overview()).getByText('Undid this organize run.')).toBeInTheDocument()
+  })
+
+  /** 英文的记忆查看：整理回调整了 2 处，撤销按 undone 回。 */
+  async function englishUndo(undone: MemoryCommandResult) {
+    const gateway = createFakeGateway({
+      session, views: { library: library() },
+      respond: c => (c.cmd === 'organize-index' ? { ok: true, cmd: c.cmd, organized: { applied: 2, skipped: 0 }, decisionId: 'pd1' }
+        : c.cmd === 'undo' ? undone
+          : { ok: true, cmd: c.cmd, topics: topics() }),
+    })
+    const { render } = await import('@testing-library/react')
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Organize index' })) })
+    await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: 'Undo' })) })
+  }
+
+  it('撤销时一处没撤：英文用单数', async () => {
+    await englishUndo({ ok: true, cmd: 'undo', decisionId: 'pd1', memoryIds: [], undoSkipped: 1 })
+    expect(within(overview()).getByText('Undid this organize run; 1 change was not undone.')).toBeInTheDocument()
+  })
+
+  it('撤销时两处没撤：英文用复数', async () => {
+    await englishUndo({ ok: true, cmd: 'undo', decisionId: 'pd1', memoryIds: [], undoSkipped: 2 })
+    expect(within(overview()).getByText('Undid this organize run; 2 changes were not undone.')).toBeInTheDocument()
+  })
+
+  it('撤销时动过的主题之后又被改过、撤销回 busy：英文说明', async () => {
+    await englishUndo({ ok: false, cmd: 'undo', code: 'stale', detail: '这次整理动过的主题之后又被改过' })
+    expect(within(overview()).getByText('Topics from this run were edited afterwards, and undoing would overwrite those edits. Nothing was undone.')).toBeInTheDocument()
+    cleanup()
+    await englishUndo({ ok: false, cmd: 'undo', code: 'busy', detail: '这个范围正在整理或体检，做完再撤' })
+    expect(within(overview()).getByRole('alert')).toHaveTextContent('A checkup or organizing run is in progress')
+    expect(within(overview()).getByRole('alert')).not.toHaveTextContent('做完再撤')
   })
 })

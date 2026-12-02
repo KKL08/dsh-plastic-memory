@@ -5,6 +5,7 @@
  * 视图里有、主题分组里没有的卡（取主题之后才写下的、待确认的）接在「未整理」末尾，不会因为按主题看就不见了；
  * 主题里有、视图还没更新到的成员，组里写一行还有几条没列出。条数和「刚升级」按主题接口的成员算，列不准时不写数字。
  * 「整理一次索引」发 organize-index（认领范围、逐个操作落盘由服务端做），做完重取主题；体检视图说这个范围正在体检或整理时置灰。
+ * 做成了操作的一次整理（中途停下的也算）结果旁边给「撤销」，发 undo 整批撤回，撤完同样重取主题。
  */
 import { useEffect, useRef, useState } from 'react'
 import { sameScope, scopeKey, type MemoryCard, type Scope, type TopicGroup, type TopicGroups } from '../../src/gui/contract.ts'
@@ -12,6 +13,7 @@ import { useGateway, type BorrowedSession, type ExecutionResult } from '../gatew
 import { formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
+import type { Failure } from '../command/protocol.ts'
 import { useCommandRunner } from '../command/useCommandRunner.ts'
 import { Button } from '../ui/Button.tsx'
 import { matchesQuery } from './shared.tsx'
@@ -126,26 +128,36 @@ function countsText(summary: ReturnType<typeof topicSummary>, t: Translate): str
 }
 
 const ORGANIZE = 'organize-index'
+const UNDO_ORGANIZE = 'organize-index-undo'
+
+/** 整理、撤销回 busy：范围正被体检或整理认领着，换成本地的说法（服务端原话只有中文）。 */
+const BUSY: Failure = { kind: 'failed', code: 'busy', detail: 'library.topics.busy', isLocalized: true }
+
+/**
+ * 整理之后的结果行。organized：text 是结果那句话，decisionId 给了就能撤销；isStale 是撤销时动过的主题都又被改过、什么都没撤，
+ * 结果留着、下面写明，不再给撤销。undone：撤销了，skipped 是之后又被改过、没撤的几处。
+ */
+type ResultRow = { kind: 'organized'; text: string; decisionId: string | undefined; isStale?: true } | { kind: 'undone'; skipped: number }
 
 /**
  * 列表上方一行概况：几个主题、几条、未整理几条、上次整理的时间，右边「整理一次索引」。读不全时不写数字；刚升级时换成一句说明，按钮不变。
  * 体检视图说这个范围正在体检或整理时按钮置灰，旁边写明；视图不知道、点下去回 busy 时同一句话写在这一行下面。
  */
-export function TopicOverview({ layer, data, groups, session, now, onOrganized }: {
+export function TopicOverview({ layer, data, groups, session, now, onChanged }: {
   layer: Scope
   data: ReadyTopics
   /** 没经搜索过滤的组。 */
   groups: readonly TopicRows[]
   session: BorrowedSession
   now: number
-  /** 整理做完（含没有要调整的）：重取主题。 */
-  onOrganized: () => void
+  /** 整理做完（含没有要调整的）、撤销之后：重取主题。 */
+  onChanged: () => void
 }) {
   const t = useT()
   const runner = useCommandRunner(session)
   const checkups = useGateway().useView(session, 'checkups')
   const isInProgress = checkups.status === 'ready' && checkups.data.scopes.some(s => sameScope(s.scope, layer) && s.isInProgress)
-  const [done, setDone] = useState<string>()
+  const [done, setDone] = useState<ResultRow>()
   const summary = topicSummary(groups)
   const organized = data.organizedAt === null ? t('library.topics.neverOrganized') : t('library.topics.organizedAt', { date: formatDay(data.organizedAt, now, t) })
   const counts = !data.isComplete ? t('library.topics.countsPartial') : !summary.isListed ? t('library.topics.countsPending') : countsText(summary, t)
@@ -157,22 +169,56 @@ export function TopicOverview({ layer, data, groups, session, now, onOrganized }
       onOk(result) {
         const applied = result.organized?.applied ?? 0
         const n = { n: formatNumber(applied) }
-        setDone(result.isPartial === true ? t(applied === 1 ? 'library.topics.organizedPartial.one' : 'library.topics.organizedPartial', n)
-          : applied === 0 ? t('library.topics.organizedNone') : t(applied === 1 ? 'library.topics.organized.one' : 'library.topics.organized', n))
-        onOrganized()
+        const text = result.isPartial === true ? t(applied === 1 ? 'library.topics.organizedPartial.one' : 'library.topics.organizedPartial', n)
+          : applied === 0 ? t('library.topics.organizedNone') : t(applied === 1 ? 'library.topics.organized.one' : 'library.topics.organized', n)
+        setDone({ kind: 'organized', text, decisionId: applied > 0 ? result.decisionId : undefined })
+        onChanged()
       },
-      onFailed: failure => (failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'library.topics.busy', isLocalized: true } : false),
+      onFailed: failure => (failure.code === 'busy' ? BUSY : false),
     })
   }
+  const undo = (decisionId: string) => {
+    runner.run(UNDO_ORGANIZE, { cmd: 'undo', decisionId }, {
+      onOk(result) {
+        setDone({ kind: 'undone', skipped: result.undoSkipped ?? 0 })
+        onChanged()
+      },
+      onFailed(failure) {
+        if (failure.code === 'busy') return BUSY
+        if (failure.code !== 'stale') return false
+        setDone(prev => (prev?.kind === 'organized' ? { ...prev, decisionId: undefined, isStale: true } : prev))
+        return true
+      },
+    })
+  }
+  const undoId = done?.kind === 'organized' ? done.decisionId : undefined
+  const undoneText = (skipped: number) => (skipped === 0 ? t('library.topics.undone')
+    : t(skipped === 1 ? 'library.topics.undoneSkipped.one' : 'library.topics.undoneSkipped', { n: formatNumber(skipped) }))
   return (
     <div className="pm-lib-topics">
       <div className="pm-lib-topics-row">
         <p className="pm-lib-topics-line" role="status">{line}</p>
         {isInProgress ? <span className="pm-lib-topics-busy">{t('library.topics.busy')}</span> : null}
-        <Button size="sm" unavailable={isInProgress ? t('library.topics.busy') : runner.unavailable(ORGANIZE)} onClick={organize}>{t('library.topics.organize')}</Button>
+        {/* 撤销在途时也不能整理：撤销回来会把结果行写成已撤销，盖掉新的那一次 */}
+        <Button size="sm" unavailable={isInProgress ? t('library.topics.busy') : runner.unavailable(ORGANIZE) ?? runner.unavailable(UNDO_ORGANIZE)} onClick={organize}>
+          {t('library.topics.organize')}
+        </Button>
       </div>
-      {done !== undefined ? <p className="pm-lib-topics-done" role="status">{done}</p> : null}
+      {done !== undefined
+        ? (
+          <div className="pm-lib-result">
+            <div role="status">
+              <p className="pm-lib-topics-done">{done.kind === 'organized' ? done.text : undoneText(done.skipped)}</p>
+              {done.kind === 'organized' && done.isStale === true ? <p className="pm-lib-topics-done">{t('library.topics.undoStale')}</p> : null}
+            </div>
+            {undoId !== undefined
+              ? <Button variant="ghost" size="sm" unavailable={runner.unavailable(UNDO_ORGANIZE)} onClick={() => { undo(undoId) }}>{t('library.undo')}</Button>
+              : null}
+          </div>
+        )
+        : null}
       <CommandFeedback runner={runner} id={ORGANIZE} />
+      <CommandFeedback runner={runner} id={UNDO_ORGANIZE} />
     </div>
   )
 }

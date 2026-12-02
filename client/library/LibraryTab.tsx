@@ -931,7 +931,7 @@ export function LibraryTab({ nav, scope, session, fold, grouping, now = Date.now
       {isRaiseStopped ? <p className="pm-notice" role="status">{t('library.conflict.stopped')}</p> : null}
       {/* 一条记忆都没有（又都读全了）时下面是首次空态，不写一行全是 0 的概况 */}
       {layer !== undefined && topicData !== undefined && allTopicRows !== undefined && (!topicData.isComplete || allTopicRows.some(g => g.rows.length + g.notListed > 0))
-        ? <TopicOverview layer={layer} data={topicData} groups={allTopicRows} session={session} now={now} onOrganized={topics.reload} />
+        ? <TopicOverview layer={layer} data={topicData} groups={allTopicRows} session={session} now={now} onChanged={topics.reload} />
         : null}
       {choice === 'topic' && topics.load.kind === 'unreadable' ? <p className="pm-notice" role="status">{t('library.topics.unreadable')}</p> : null}
       {choice === 'topic' && topics.load.kind === 'failed' ? <p className="pm-notice" role="status">{t('library.topics.failed', { detail: topics.load.text })}</p> : null}
