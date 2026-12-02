@@ -1670,6 +1670,17 @@ describe('SidebarTab 「重要、等你定」与待处理记录读不全', () =>
     expect(openPage).toHaveBeenCalledWith({ view: 'todo', scope: { kind: 'workspace', workspacePath: WS }, fromChat: true })
   })
 
+  it('加上一张列着本项目的「几个项目另有规定」卡：底部件数不变，右侧栏不出这张卡', () => {
+    const card: PendingItem = {
+      kind: 'global-default', level: 'advice', decisionId: 'pd_gd', cardFingerprint: 'cf', memory: { ...pref2, scope: 'global', workspacePath: undefined },
+      projects: [WS, '/w/other'].map(workspace => ({ workspace, counterparts: [{ kind: 'memory' as const, quote: '本项目另有规定' }], moreCount: 0 })),
+    }
+    setup({ library: library(pref, pref2), session: snapshot(), pending: pending(held, card) })
+    expect(footer()).toHaveTextContent('本项目还有 1 处待处理')
+    expect(screen.queryByText('本项目另有规定')).toBeNull()
+    expect(screen.queryByText(/个项目另有规定/)).toBeNull()
+  })
+
   it('读不全：底部写读不全的那句，不写件数，0 条也出现，入口进处理视图', () => {
     const { openPage } = setup({ library: library(pref, pref2), session: snapshot(), pending: incomplete() })
     expect(footer()).toHaveTextContent(INCOMPLETE)

@@ -153,6 +153,20 @@ describe('左栏范围', () => {
     expect(marker('zeta')).toBe('secret')
   })
 
+  it('加上一张「几个项目另有规定」卡（列着 app、zeta 和一个没有记忆的项目）：各行件数和列出的范围都不变', () => {
+    open()
+    const rows = () => rail().getAllByRole('button').map(b => [rowParts(b).name, rowParts(b).badge])
+    const before = rows()
+    cleanup()
+    const card: PendingView['items'][number] = {
+      kind: 'global-default', level: 'advice', decisionId: 'gd1', cardFingerprint: 'cf', memory: g1,
+      projects: ['/w/app', '/w/zeta', '/w/other'].map(workspace => ({ workspace, counterparts: [{ kind: 'memory' as const, quote: '' }], moreCount: 0 })),
+    }
+    const withCard = [...items, card]
+    open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: { ...pending, items: withCard, levelCounts: levelCountsOf(withCard) } }, respond: respondTopics }))
+    expect(rows()).toEqual(before)
+  })
+
   it('点一行：写回导航、标为当前，右栏只看这个范围，按它借会话', () => {
     const { nav, gateway } = open()
     fireEvent.click(railRow('zeta'))
@@ -511,6 +525,23 @@ describe('记忆查看：落点、折叠与滚动', () => {
     expect(main().scrollTop).toBe(300)
     fireEvent.click(railRow('全局'))
     expect(main().scrollTop).toBe(50)
+  })
+
+  it('处理视图里点「几个项目另有规定」卡的「去改这条记忆」：落到全局的记忆查看，主题读到后这条全局记忆那一行高亮并接住焦点，不发处理命令', async () => {
+    const card: PendingView['items'][number] = {
+      kind: 'global-default', level: 'advice', decisionId: 'gd1', cardFingerprint: 'cf', memory: g1,
+      projects: ['/w/app', '/w/zeta'].map(workspace => ({ workspace, counterparts: [{ kind: 'memory' as const, quote: '' }], moreCount: 0 })),
+    }
+    const withCard = [...items, card]
+    const { gateway } = open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: { ...pending, items: withCard, levelCounts: levelCountsOf(withCard) } }, respond: respondTopics }))
+    fireEvent.click(within(panel()).getByRole('button', { name: '去改这条记忆' }))
+    await act(async () => {})
+    expect(railRow('全局')).toHaveAttribute('aria-current', 'true')
+    expect(tab(/^记忆查看/)).toHaveAttribute('aria-selected', 'true')
+    const flashing = within(panel()).getAllByRole('listitem').filter(li => li.classList.contains('pm-flash'))
+    expect(flashing).toHaveLength(1)
+    expect(flashing[0]).toHaveFocus()
+    expect(gateway.executed.map(e => e.command.cmd).filter(cmd => cmd !== 'topic-groups')).toEqual([])
   })
 
   it('在「全部」点卡片上的范围名：落到那个范围的记忆查看，主题读到后那一行高亮并接住焦点，不还原那个范围上次的滚动；点左栏「全部」回到原处', async () => {

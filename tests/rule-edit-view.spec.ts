@@ -21,12 +21,12 @@ async function editStored(c: Awaited<ReturnType<typeof ruleCard>>, patch: { befo
 }
 
 describe('视图里改那一句的建议', () => {
-  it('带文件名、生成时的整行、改后正文、改后整行；视图版本是 22', async () => {
+  it('带文件名、生成时的整行、改后正文、改后整行；视图版本是 23', async () => {
     const c = await ruleCard()
     const item = await itemOf(c)
     expect(item.suggestion).toMatchObject({ action: 'edit-rule', ops: [], ruleEdit: { fileName: 'AGENTS.md', beforeLine: RULE_LINE, replacement: '用 pnpm 安装依赖', afterLine: '- 用 pnpm 安装依赖' } })
-    expect(GUI_VIEW_VERSION).toBe(22)
-    expect((await c.e.readView('pending') as { version: number }).version).toBe(22)
+    expect(GUI_VIEW_VERSION).toBe(23)
+    expect((await c.e.readView('pending') as { version: number }).version).toBe(23)
   })
 
   it.each([

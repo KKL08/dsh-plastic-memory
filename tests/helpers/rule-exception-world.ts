@@ -99,7 +99,7 @@ export function pairEntryOf(kind: PendingDecision['kind'], g: MemoryRecord, p: M
   })
 }
 
-export async function exceptionWorld(): Promise<ExceptionWorld> {
+export async function exceptionWorld(opts: { isLedgerLocked?: boolean } = {}): Promise<ExceptionWorld> {
   const layers: ExceptionWorld['layers'] = {}
   const reads = new Map<string, number>()
   const read = withRenderedInstructions(async (scope: Scope): Promise<InstructionFiles> => {
@@ -112,7 +112,7 @@ export async function exceptionWorld(): Promise<ExceptionWorld> {
     await w.onRead?.(scopeKey(scope))
     return result
   })
-  const e = await checkupEnv({ instructions: read })
+  const e = await checkupEnv({ instructions: read, ...opts })
   const home = join(e.root, 'home')
   await mkdir(home, { recursive: true })
   const restore: string[] = []

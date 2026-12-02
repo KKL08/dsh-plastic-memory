@@ -33,6 +33,7 @@ import {
   AdviceCard, adviceTitle, HorizontalCard, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, useCardAction, VerticalCard, type Outcome,
 } from './cards.tsx'
 import { CrossDuplicateCard, ExceptionCard, MissedChangeCard, PremiseCard } from './findings.tsx'
+import { GlobalDefaultCard } from './global-default.tsx'
 import { ImportantPendingCard } from './important.tsx'
 import { RequestSlotsContext, useRequestSlots } from './proposal.tsx'
 import { BatchSuggesting, isMissingSuggestion, SuggestAll } from './suggestion.tsx'
@@ -54,13 +55,15 @@ function memoryIdsOf(item: PendingItem): string[] {
     case 'exception':
     case 'cross-duplicate': return item.memories.flatMap(m => (m === null ? [] : [m.id]))
     case 'premise-changed': return [item.decision?.id, item.premise?.id].filter((id): id is string => id !== undefined)
+    case 'global-default': return [item.memory.id]
     default: return []
   }
 }
 
 /**
  * 刚处理完、留在原位的结果卡。isGone：处理之后视图里已经没有这一条（视图跟上了），之后同一条目再出现就是新挂出的。
- * viewAtUndo：撤销生效时手上的那份待处理视图（「重要、等你定」用它分辨视图里的这一条是撤销前的旧数据还是撤销后带回的）。
+ * viewAtUndo：撤销生效时手上的那份待处理视图（「重要、等你定」用它分辨视图里的这一条是撤销前的旧数据还是撤销后带回的；
+ * 「几个项目另有规定」用它认撤销之后才到的视图）。
  */
 interface Recent { item: PendingItem; index: number; outcome: Outcome; undone: boolean; isGone?: true; viewAtUndo?: PendingView }
 
@@ -108,6 +111,9 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const defaultProject = workspacePath ?? (current.status === 'ready' ? current.workspacePath : undefined)
   const projects = knownProjects(defaultProject, session, library.status === 'ready' ? library.data : undefined)
   const [recent, setRecent] = useState<Recent | undefined>(undefined)
+  /** 此刻手上的待处理视图：撤销生效时记下这一份（点撤销时的那份在命令挂起期间可能已经换过，不能拿它当界线）。 */
+  const latestPending = useRef(pending)
+  latestPending.current = pending
   const [refused, setRefused] = useState<Refused | undefined>(undefined)
   /** 命令正在进行中的卡（按条目 key）：视图先刷新掉它时留在原位。index 同 Recent。 */
   const [sending, setSending] = useState<ReadonlyMap<string, { item: PendingItem; index: number }>>(new Map())
@@ -167,14 +173,20 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const backInView = recentInView !== undefined
     && !(isHeldUndo && recent.isGone !== true && pending.status === 'ready' && pending.data === recent.viewAtUndo)
   // 处理之后视图里又有同一条目：视图刷掉过它，或种类变了（体检改判、旧命令迟到成功），都是新挂出的，结果卡让位给新卡。
+  // 「几个项目另有规定」卡同一条目换了卡指纹也是新挂出的（体检把保留过的条目原地转回未决，中间不一定有不含它的视图）。
   // 同一种类、视图还没刷掉过的是命令成功前的旧视图，照旧藏起来、留着结果卡
-  const isSuperseded = recent !== undefined && !recent.undone && recentInView !== undefined && (recent.isGone === true || recentInView.kind !== recent.item.kind)
+  const isSuperseded = recent !== undefined && !recent.undone && recentInView !== undefined && (recent.isGone === true || recentInView.kind !== recent.item.kind
+    || (recentInView.kind === 'global-default' && recent.item.kind === 'global-default' && recentInView.cardFingerprint !== recent.item.cardFingerprint))
+  // 撤销「保留」之后换来的新视图里没有这张卡（体检同步刚把它撤了）：不再拿缓存的旧卡占位。
+  // 只认读全的、撤销生效之后才到的那份（撤销挂起期间到的、生效那一刻手上的都还是撤销前的）
+  const isUndoneAway = recent !== undefined && recent.undone && recent.item.kind === 'global-default' && recentInView === undefined
+    && pending.status === 'ready' && pending.data.isIncomplete !== true && recent.viewAtUndo !== undefined && pending.data !== recent.viewAtUndo
   useEffect(() => {
     if (recent === undefined || pending.status !== 'ready') return
-    // 撤销后视图把条目带回来了、或有了新挂出的同一条目：本地那张让位
-    if (recent.undone ? backInView : isSuperseded) setRecent(undefined)
+    // 撤销后视图把条目带回来了（或撤销后的新视图里没有它）、或有了新挂出的同一条目：本地那张让位
+    if (recent.undone ? backInView || isUndoneAway : isSuperseded) setRecent(undefined)
     else if (!recent.undone && !backInView && recent.isGone !== true) setRecent({ ...recent, isGone: true })
-  }, [recent, backInView, isSuperseded, pending.status])
+  }, [recent, backInView, isSuperseded, isUndoneAway, pending.status])
 
   if (pending.status !== 'ready' && recent === undefined) return <ViewMessage state={pending} idle={t('session.none.title')} className="pm-page-placeholder" />
 
@@ -223,7 +235,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
     const key = pendingItemKey(item)
     if (key !== recentKey && !items.some(i => pendingItemKey(i) === key)) rows.splice(Math.min(index, rows.length), 0, cardRow(item, index))
   }
-  if (recent !== undefined && !(recent.undone && backInView) && !isSuperseded && !isHeldUndo) {
+  if (recent !== undefined && !(recent.undone && (backInView || isUndoneAway)) && !isSuperseded && !isHeldUndo) {
     rows.splice(Math.min(recent.index, rows.length), 0, recent.undone
       // 撤销已生效、视图还没带回来：按原样显示，可以接着处理；和视图带回的那张同 key 同结构，带回时不重挂，焦点不丢
       ? cardRow(recent.item, recent.index)
@@ -239,7 +251,10 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
               session={session}
               now={now}
               typeLabel={typeLabel}
-              onUndone={() => { done({ ...recent, undone: true, ...(pending.status === 'ready' ? { viewAtUndo: pending.data } : {}) }) }}
+              onUndone={() => {
+                const atUndo = latestPending.current
+                done({ ...recent, undone: true, ...(atUndo.status === 'ready' ? { viewAtUndo: atUndo.data } : {}) })
+              }}
               onRefused={refuse(recent.item, recent.index)}
             />
           </ItemScopeNames.Provider>
@@ -289,6 +304,9 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
       )
       case 'cross-duplicate': return <CrossDuplicateCard item={item} {...props} />
       case 'important-pending': return <ImportantPendingCard item={item} {...props} />
+      case 'global-default': return (
+        <GlobalDefaultCard item={item} {...props} onEdit={(memoryId) => { nav.update({ view: 'library', scope: { kind: 'global' }, memoryId }) }} />
+      )
     }
   }
 

@@ -55,8 +55,8 @@ describe('规模', () => {
     }
     await w.scan('checkup')
     for (const W of projects) expect(w.rows(W)).toHaveLength(PER_PROJECT)
-    // 锁外列举项目时的那次列账本不在写入段里，不计；每个项目一个写入段
-    expect(holds.length).toBe(PROJECTS)
+    // 锁外列举项目时的那次列账本不在写入段里，不计；每个项目一个写入段，另加收尾按整张表同步「几个项目另有规定」卡的一段
+    expect(holds.length).toBe(PROJECTS + 1)
   }, 60_000)
 })
 

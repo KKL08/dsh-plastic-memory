@@ -10,6 +10,9 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { pairBasis } from '../src/governance/dreams-tiers.ts'
 import { conflictFingerprint, suggestionBasis } from '../src/governance/decisions.ts'
+import { copyKey, scanContentFingerprint } from '../src/governance/changeset.ts'
+import { globalDefaultFingerprint } from '../src/governance/rule-exceptions.ts'
+import type { PendingDecision } from '../src/governance/schema.ts'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -139,6 +142,32 @@ async function seedPair(e: Env, a: string, b: string, opts: { workspacePath?: st
   await e.store.create(record({ id: a, name: `${a} 名`, content: opts.contentA ?? `${a}：用 pnpm`, ...scoped }))
   await e.store.create(record({ id: b, name: `${b} 名`, content: `${b}：用 npm`, ...scoped }))
 }
+
+describe('「几个项目另有规定」卡', () => {
+  it.each(['manual', 'auto'] as const)('%s体检之后补建议：不给这张卡生成，条目一字不改，别的冲突照常补', async (by) => {
+    const e = env()
+    await seedPair(e, 'mem_a', 'mem_b')
+    const m = fakeModel([['mem_a', 'mem_b']])
+    // 先跑一次体检挂上那对冲突、补上它的建议，再放进卡；后续段直接接这次体检的结果跑
+    const { outcome, followUp } = await e.checkup({ llm: m.llm })
+    await followUp
+    const g = record({ id: 'mem_g', name: 'mem_g 名', content: '注释用中文' })
+    await e.store.create(g)
+    const fp = scanContentFingerprint(g)
+    const card: PendingDecision = {
+      id: 'pd_gd', kind: 'global-default', memoryIds: [g.id], summary: '另有规定', firstSeenAt: NOW - 1, workspaces: ['global'],
+      fingerprint: globalDefaultFingerprint(fp, [WS, OTHER_WS]), memberScanFingerprints: { [copyKey({ scopeKey: 'global', memoryId: g.id })]: fp },
+      defaultProjects: [WS, OTHER_WS].map(workspace => ({ workspace, counterparts: [{ kind: 'rule' as const, file: 'AGENTS.md', quote: '注释用英文' }], moreCount: 0 })),
+    }
+    await e.sidecar.pending.put(card.id, card)
+    const before = m.suggestCalls.length
+    await e.suggestions.run({ target: { kind: 'all' }, by, llm: m.llm, outcome })
+    expect(m.suggestCalls.slice(before).filter(u => u.includes('注释用中文'))).toEqual([])
+    expect(await e.decisions.get(card.id)).toEqual(card)
+    // 补建议这一段没有因为这张卡出错
+    expect(e.warnings).toEqual([])
+  })
+})
 
 describe('手动体检之后补上建议', () => {
   it('故事 26：体检结果和冲突卡先出（卡上带「正在生成」），建议随后补上；全部补完后用量记进这次体检的结果，标记清掉', async () => {

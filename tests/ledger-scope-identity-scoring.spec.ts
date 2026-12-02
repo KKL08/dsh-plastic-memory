@@ -2,6 +2,7 @@ import { chmod, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { findingCopies, isConflictOpen } from '../src/governance/decisions.ts'
+import { copyKey } from '../src/governance/changeset.ts'
 import type { Finding, PendingDecision } from '../src/governance/schema.ts'
 import { crossScopeConflicts, scoreScope } from '../src/governance/scope-health.ts'
 import { resolveHealthThresholds } from '../src/governance/health-presets.ts'
@@ -245,6 +246,17 @@ describe('跨作用域冲突聚合按条目记下的两方认', () => {
     const pending = [entry(memoryIds, ['global', P]), entry(memoryIds, ['global', Q])]
     expect(crossScopeConflicts(byIdOf(record({ id: 'mem_g' })), pending)).toEqual([])
     expect(crossScopeConflicts(byIdOf(record({ id: 'mem_g' }), inWs('mem_x', P)), pending)).toEqual([{ globalId: 'mem_g', workspaces: [P, Q], decisionIds: pending.map(d => d.id) }])
+  })
+})
+
+describe('「几个项目另有规定」卡不进跨作用域冲突聚合', () => {
+  it('卡上列了两个项目、同一条全局记忆在其中一个项目另有一对冲突：聚合为空，卡不算一个项目', () => {
+    const card: PendingDecision = {
+      id: 'pd_gd', kind: 'global-default', memoryIds: ['mem_g'], summary: '另有规定', firstSeenAt: 1, workspaces: ['global'], fingerprint: 'card-fp',
+      memberScanFingerprints: { [copyKey({ scopeKey: 'global', memoryId: 'mem_g' })]: 'fp' }, defaultProjects: [P, Q].map(workspace => ({ workspace, counterparts: [{ kind: 'memory' as const, quote: '' }], moreCount: 0 })),
+    }
+    const pending = [card, entry(['mem_g', 'mem_x'], ['global', P])]
+    expect(crossScopeConflicts(byIdOf(record({ id: 'mem_g' }), inWs('mem_x', P)), pending)).toEqual([])
   })
 })
 

@@ -74,6 +74,8 @@ export type Outcome =
   | { kind: 'edited' | 'merged'; decisionId?: string; name: string; fromChars: number; toChars: number; filePath?: string }
   /** 三条以上内容重复的「合并」（整理所选的三步）：改写、删除了几条；decisionId 是撤销用的账本条目（撤销全部）。 */
   | { kind: 'tidied'; decisionId?: string; rewrites: number; deletes: number }
+  /** 「几个项目另有规定」卡上的「保留」：撤销带这次保留的身份（keepId）。 */
+  | { kind: 'kept-default'; keepId: string }
 
 export interface CardProps<K extends PendingItem['kind']> {
   item: Item<K>
@@ -211,6 +213,7 @@ export function titleOf(item: PendingItem, t: Translate, session: BorrowedSessio
     case 'premise-changed': return t('pending.premise.title')
     case 'cross-duplicate': return t('pending.crossDup.title')
     case 'important-pending': return t(heldTitleKey(item))
+    case 'global-default': return t('pending.globalDefault.title', { n: formatNumber(item.projects.length) })
   }
 }
 
@@ -1551,6 +1554,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCo
         memory: outcome.memory, chip: t('pending.result.rewritten'), undoable: true,
         body: t('conflict.twoSentences', { first: t(byKeyOf(outcome.source)), second: t('pending.result.rewrittenBody') }),
       }
+    case 'kept-default': return { memory, chip: t('pending.globalDefault.kept'), body: t('pending.globalDefault.keptBody'), undoable: true }
     case 'rule-edited':
       return {
         memory, chip: t('pending.result.ruleEdited', { file: outcome.fileName }), undoable: true,
@@ -1627,6 +1631,11 @@ function findingResultCopy(item: PendingItem, outcome: Outcome, t: Translate): R
   return undefined
 }
 
+/** 「几个项目另有规定」卡的「保留」和它的撤销回 stale：卡或这条全局记忆刚变过，换成这张卡自己的说法。 */
+export function keepStaleAs(failure: Failure): boolean | Failure {
+  return failure.code === 'stale' ? { kind: 'failed', code: 'stale', detail: 'pending.globalDefault.stale', isLocalized: true } : false
+}
+
 export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, onRefused }: {
   item: PendingItem
   outcome: Outcome
@@ -1645,6 +1654,7 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
       onUndone()
     },
     onHandledElsewhere: onRefused,
+    ...(outcome.kind === 'kept-default' ? { onFailed: keepStaleAs } : {}),
   })
   if (outcome.kind === 'edited' || outcome.kind === 'merged') return <EditedRow item={item} outcome={outcome} action={action} />
   const resolved = resultCopy(item, outcome, t)
@@ -1658,6 +1668,7 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
     : outcome.kind === 'ignored' ? { cmd: 'unignore-advice', type: outcome.type, memoryIds: outcome.memoryIds }
     : outcome.kind === 'deleted' ? { cmd: 'restore', memoryId: outcome.memoryId, layer: outcome.scope }
     : outcome.kind === 'rule-edited' && undoId !== undefined ? { cmd: 'undo', decisionId: undoId, operationId: outcome.operationId }
+    : outcome.kind === 'kept-default' && undoId !== undefined ? { cmd: 'undo', decisionId: undoId, keepId: outcome.keepId }
     : undoId !== undefined ? { cmd: 'undo', decisionId: undoId } : undefined
   return (
     <Card marker={item.level === 'advice' ? undefined : <StatusMarker kind="done" />} title={titleOf(item, t, session)} focusable isResult>
