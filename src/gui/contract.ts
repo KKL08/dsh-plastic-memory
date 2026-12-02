@@ -1857,6 +1857,7 @@ export const GUI_ERROR_CODES = [
   'not-found',          // 条目或记忆不存在（可能已处理）
   'cross-workspace',    // 涉及其他项目且未带 allowCrossWorkspace，什么都没动
   'llm-unavailable',    // 体检、让模型改、「给出建议」、按要求生成拿不到模型
+  'selection-unreadable', // 体检：设置里存的模型选择读不出，这次不调模型（同自动体检失败原因的 code）。什么都没动
   'llm-failed',         // 让模型改、按要求生成：模型报错，detail 带原话（已脱敏）
   'llm-invalid-output', // 让模型改、按要求生成：模型的输出不合要求的格式；整理计划：漏条、多条、承接或提问不合规则
   'subagent-readonly',  // 借的会话是子 agent，不可写

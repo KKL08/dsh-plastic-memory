@@ -358,8 +358,9 @@ function failureText(failure: RunFailure, t: Translate): string {
   // 什么都没执行的几种：和面板同一句原因，前面写「这次没能体检」，不写错误码和原话
   if (failure.notRun !== undefined) return t('checkup.result.notRun', { reason: t(NOT_RUN_KEYS[failure.notRun]) })
   return failure.code === 'llm-unavailable' ? t('checkup.result.llmUnavailable')
-    : failure.code === 'governance-disabled' ? t('settings.governanceOff')
-      : t('checkup.result.failed', { detail: failure.detail ?? failure.code })
+    : failure.code === 'selection-unreadable' ? t('checkup.result.selectionUnreadable')
+      : failure.code === 'governance-disabled' ? t('settings.governanceOff')
+        : t('checkup.result.failed', { detail: failure.detail ?? failure.code })
 }
 
 /** 一行结果：p，原话（宿主的 message）放进悬停提示。 */

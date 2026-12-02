@@ -132,10 +132,11 @@ export function commandLine(args: string | null, outcome: CommandOutcome): Comma
     return outcome.kind === 'success' ? { state: 'ok', action } : { state: 'error', action, reason: firstLine(outcome.text ?? '') }
   }
   if (result.ok) return { state: 'ok', action: withDroppedLinks(action, result.droppedLinks) }
-  // 和体检面板一致：已有体检在跑不算失败；体检关闭、体检拿不到模型用面板的文案
+  // 和体检面板一致：已有体检在跑不算失败；体检关闭、体检拿不到模型、模型选择读不出用面板的文案
   if (result.code === 'busy') return { state: 'ok', action, note: 'busy' }
   if (result.code === 'governance-disabled') return { state: 'error', action, reason: { key: 'settings.governanceOff' } }
   if (result.code === 'llm-unavailable' && command?.cmd === 'scan') return { state: 'error', action, reason: { key: 'checkup.result.llmUnavailable' } }
+  if (result.code === 'selection-unreadable') return { state: 'error', action, reason: { key: 'checkup.result.selectionUnreadable' } }
   if (command === undefined) return { state: 'error', action, reason: firstLine(result.detail ?? result.code) }
   const handled = interpret(command, result)
   switch (handled.kind) {

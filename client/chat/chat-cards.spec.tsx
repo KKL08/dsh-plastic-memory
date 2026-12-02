@@ -506,6 +506,14 @@ describe('命令行：面板发的 /memory 命令在对话里画成一句话', (
     expect(line(node(' scan', done({ ok: false, cmd: 'scan', code: 'llm-unavailable' }))).summary).toBe(`体检记忆：没有成功，${zh['checkup.result.llmUnavailable']}`)
   })
 
+  it('体检时设置里存的模型选择读不出：按码写本地说法，不写服务端原话；英文界面写英文', () => {
+    const unreadable = done({ ok: false, cmd: 'scan', code: 'selection-unreadable', detail: '设置里为体检选的模型读不出来，这次没有调用模型' })
+    expect(line(node(' scan', unreadable)).summary).toBe('体检记忆：没有成功，这次没能体检：设置里保存的模型选择读不出，到设置页重新选一次就能恢复。')
+    const { container } = render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><MemoryCommandRow node={node(' scan', unreadable)} hostT={hostT} /></PanelShell>)
+    expect(container.querySelector('.pm-tr-summary')).toHaveTextContent("Check up on memories: didn’t go through. Could not run the checkup: the model choice saved in settings couldn't be read. Choose again on the Settings page to fix it.")
+    cleanup()
+  })
+
   it('跨项目确认、疑似密钥确认也是「需要你确认」', () => {
     const cross = line(node(` forget ${JSON.stringify(memoryLayer)}`, done({ ok: false, cmd: 'forget', code: 'cross-workspace', rejected: [{ id: 'm1', workspacePath: '/w/other' }] })))
     expect(cross.summary).toBe('删除一条记忆：需要你确认')

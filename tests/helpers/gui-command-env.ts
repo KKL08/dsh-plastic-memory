@@ -54,6 +54,8 @@ interface EnvOpts {
   llm?: SemanticLlm | null
   /** 手动体检按体检设置解析出的模型；缺省用 llm，当作没选模型、用的是默认模型。 */
   checkupLlm?: ResolvedLlm
+  /** 手动体检解析模型的整个过程（要它抛错时用）；给了就不看 checkupLlm。 */
+  resolveCheckupLlm?: () => Promise<ResolvedLlm>
   /** Instructions keyed by global or workspace path; workspace entries include both layers. */
   instructions?: Parameters<typeof instructionsOf>[0]
   /** 直接给读取器（按真实磁盘现读的清单）；给了就不用 instructions。 */
@@ -150,7 +152,7 @@ function env(opts: EnvOpts = {}) {
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
     host: { contextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf },
     instructions,
-    resolveCheckupLlm: async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false },
+    resolveCheckupLlm: opts.resolveCheckupLlm ?? (async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false }),
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),
     ...(opts.readEvent !== undefined ? { getReadEvent: () => opts.readEvent! } : {}),
     isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),

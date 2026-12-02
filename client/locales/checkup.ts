@@ -167,6 +167,7 @@ export const checkupZh = {
   'checkup.result.modelUnavailable': '默认模型现在用不了（{cause}），自动体检先暂停。',
   'checkup.result.modelUnavailable.selected': '体检用的模型现在用不了（{cause}），自动体检先暂停。',
   'checkup.result.llmUnavailable': '这次没能体检：拿不到体检用的模型（所选模型或默认模型现在用不了）。可以在设置里选一个可用模型，或者在对话里让 agent 体检。',
+  'checkup.result.selectionUnreadable': '这次没能体检：设置里保存的模型选择读不出，到设置页重新选一次就能恢复。',
   'checkup.result.failed': '体检没有完成：{detail}',
   'checkup.result.notRun': '这次没能体检：{reason}',
 
@@ -358,6 +359,7 @@ export const checkupEn: Record<CheckupLocaleKey, string> = {
   'checkup.result.modelUnavailable': 'The default model is unavailable right now ({cause}), so auto checkups are paused.',
   'checkup.result.modelUnavailable.selected': 'The model for checkups is unavailable right now ({cause}), so auto checkups are paused.',
   'checkup.result.llmUnavailable': 'Could not run the checkup: no model is available for checkups (neither a chosen model nor the default model is available). Choose an available model in settings, or ask the agent to run a checkup in a chat.',
+  'checkup.result.selectionUnreadable': "Could not run the checkup: the model choice saved in settings couldn't be read. Choose again on the Settings page to fix it.",
   'checkup.result.failed': 'The checkup did not finish: {detail}',
   'checkup.result.notRun': 'Could not run the checkup. {reason}',
 
