@@ -282,7 +282,7 @@ describe('executeHealth 单层视图', () => {
     expect(amber.message).toContain(`（${TIER_LABEL.amber}）`)
   })
 
-  it('④：有 findings 但分数 ≥ 阈值时，recommendation 说"有 N 类问题"而非"无需操作"', async () => {
+  it('有 findings 但分数 ≥ 阈值时，recommendation 说"有 N 类问题"而非"无需操作"', async () => {
     const now = 1000
     const deps = makeDeps(now)
     await deps.store.put(record({ id: 'mem_a' }))

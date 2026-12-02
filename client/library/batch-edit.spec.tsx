@@ -8,7 +8,7 @@ import { memory, renderInShell } from '../test-utils.tsx'
 import { applicationOf, BatchEdit, batchEditCss, BatchSteps, toBatchItems, toggleWithDependents, type BatchItem, type PlanChoice } from './batch-edit.tsx'
 
 describe('整理工作区', () => {
-  it('故事 18：步骤条「选处理方式 / 看计划 / 对照应用」，当前步标 aria-current、加粗，已完成的步前加「✓」', () => {
+  it('步骤条「选处理方式 / 看计划 / 对照应用」，当前步标 aria-current、加粗，已完成的步前加「✓」', () => {
     renderInShell(<BatchSteps current="apply" />)
     const items = within(screen.getByRole('list', { name: '步骤' })).getAllByRole('listitem')
     expect(items.map(li => li.textContent)).toEqual(['✓选处理方式', '✓看计划', '对照应用'])
@@ -79,7 +79,7 @@ describe('整理所选：写要求与看计划', () => {
   const foot = () => screen.getByText(/计划不写入任何东西$/)
   const confirmButton = () => screen.getByRole('button', { name: /^(按计划出稿|下一步)$/ })
 
-  it('故事 19：已选清单每条是类型标签 + 单行原文 + 「✕」（读屏名「不处理「名称」」），底部一行「N 条」', () => {
+  it('已选清单每条是类型标签 + 单行原文 + 「✕」（读屏名「不处理「名称」」），底部一行「N 条」', () => {
     setup()
     const rows = picked().getAllByRole('listitem')
     expect(rows.map(li => li.querySelector('.pm-batch-picked-text')?.textContent)).toEqual([p1.content, c2.content, e3.content, b4.content])
@@ -92,7 +92,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(picked().getByText('4 条')).toBeInTheDocument()
   })
 
-  it('故事 19：「✕」把这条移出清单，标题、条数跟着变；少于 2 条时「生成整理计划」置灰；发出的命令只带留下的', async () => {
+  it('「✕」把这条移出清单，标题、条数跟着变；少于 2 条时「生成整理计划」置灰；发出的命令只带留下的', async () => {
     const { commands } = setup()
     write(REQUEST)
     fireEvent.click(picked().getByRole('button', { name: '不处理「编辑器设置」' }))
@@ -105,7 +105,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(commands()).toEqual([{ cmd: 'plan-edits', memories: [ITEMS[0]!.ref, ITEMS[1]!.ref, ITEMS[3]!.ref], request: REQUEST }])
   })
 
-  it('故事 19：去到 1 条时「生成整理计划」置灰', () => {
+  it('去到 1 条时「生成整理计划」置灰', () => {
     setup({ items: ITEMS.slice(0, 2) })
     write(REQUEST)
     expect(generateButton()).not.toHaveAttribute('aria-disabled')
@@ -114,7 +114,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(generateButton()).toHaveAttribute('title', '至少选 2 条才能处理')
   })
 
-  it('故事 19：四个多条快捷意图，点了把模板填进要求框、按钮按下、选中第一个「___」', () => {
+  it('四个多条快捷意图，点了把模板填进要求框、按钮按下、选中第一个「___」', () => {
     setup()
     const group = screen.getByRole('group', { name: '常用写法（可选）' })
     expect(within(group).getAllByRole('button').map(b => b.textContent)).toEqual(['解决矛盾', '合并重复', '删过时内容', '统一说法'])
@@ -127,7 +127,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(el).toHaveAttribute('placeholder', '也可以直接输入你的要求，例如：这几条在格式化工具上说法矛盾，以 biome 为准，旧说法都改掉。')
   })
 
-  it('故事 20：说明文字；要求只有空白时「生成整理计划」置灰并提示，有内容（留着「___」也算）就能发；「取消」回多选', async () => {
+  it('说明文字；要求只有空白时「生成整理计划」置灰并提示，有内容（留着「___」也算）就能发；「取消」回多选', async () => {
     const { onBack, commands } = setup()
     expect(screen.getByText('模型先给出整理计划，待你确认后逐条优化记忆。整理过程中会产生 token 消耗。')).toBeInTheDocument()
     expect(current()).toBe('选处理方式')
@@ -144,7 +144,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(onBack).toHaveBeenCalledTimes(1)
   })
 
-  it('故事 29：生成中显示「正在生成整理计划……」和「停止」；停止回到写要求，要求和清单都在，之后晚到的计划丢掉', async () => {
+  it('生成中显示「正在生成整理计划……」和「停止」；停止回到写要求，要求和清单都在，之后晚到的计划丢掉', async () => {
     let resolve!: (r: MemoryCommandResult) => void
     setup({ respond: () => new Promise((r) => { resolve = r }) })
     write(REQUEST)
@@ -162,7 +162,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(ask()).toHaveValue(REQUEST)
   })
 
-  it('故事 21：「模型的理解」一块复述要求；每条一项，按选中的顺序，项头动作标签 + 原文，下一行理由；因取代而删的写「内容并入：{名称}」', async () => {
+  it('「模型的理解」一块复述要求；每条一项，按选中的顺序，项头动作标签 + 原文，下一行理由；因取代而删的写「内容并入：{名称}」', async () => {
     await toPlan()
     expect(current()).toBe('看计划')
     const understanding = screen.getByRole('region', { name: '模型的理解' })
@@ -174,7 +174,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(opOf('提交前检查').querySelector('.pm-plan-reason')).toHaveTextContent(/^prettier --write 换成 biome format --write。$/)
   })
 
-  it('故事 21：删除、改写项勾选框默认勾上；不动项勾选框置灰；读屏名是「动作「名称」」', async () => {
+  it('删除、改写项勾选框默认勾上；不动项勾选框置灰；读屏名是「动作「名称」」', async () => {
     await toPlan()
     expect(box('格式化用 prettier')).toHaveAccessibleName('删除「格式化用 prettier」')
     expect([box('格式化用 prettier'), box('提交前检查'), box('编辑器设置')].every(b => (b as HTMLInputElement).checked && !(b as HTMLInputElement).disabled)).toBe(true)
@@ -182,7 +182,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(box('格式化改用 biome')).not.toBeChecked()
   })
 
-  it('故事 22：提问只出现在改写项下：琥珀圆点 + 「等你决定：」+ 问题，下面一个输入框，占位文字是默认处理；回答留着', async () => {
+  it('提问只出现在改写项下：琥珀圆点 + 「等你决定：」+ 问题，下面一个输入框，占位文字是默认处理；回答留着', async () => {
     await toPlan()
     const asks = document.querySelectorAll('.pm-plan-ask')
     expect(asks).toHaveLength(1)
@@ -195,7 +195,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(answer).toHaveValue('设成默认')
   })
 
-  it('故事 21a：取消承接的改写，并进它的删除项一起取消并提示；重新勾上改写，删除项不自动勾回，提示收起', async () => {
+  it('取消承接的改写，并进它的删除项一起取消并提示；重新勾上改写，删除项不自动勾回，提示收起', async () => {
     const plan: EditPlan = {
       understanding: '合成一条',
       ops: [
@@ -225,7 +225,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(box('格式化用 prettier')).toBeChecked()
   })
 
-  it('故事 23：底部「N 项改动 · M 条不动 · 计划不写入任何东西」随勾选变；全部取消时「按计划出稿」置灰', async () => {
+  it('底部「N 项改动 · M 条不动 · 计划不写入任何东西」随勾选变；全部取消时「按计划出稿」置灰', async () => {
     await toPlan()
     expect(foot()).toHaveTextContent('3 项改动 · 1 条不动 · 计划不写入任何东西')
     expect(confirmButton()).toHaveTextContent('按计划出稿')
@@ -238,7 +238,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(confirmButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('故事 23：「改要求」回到写要求，要求保留', async () => {
+  it('「改要求」回到写要求，要求保留', async () => {
     await toPlan()
     fireEvent.click(screen.getByRole('button', { name: '改要求' }))
     expect(current()).toBe('选处理方式')
@@ -246,7 +246,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(picked().getAllByRole('listitem')).toHaveLength(4)
   })
 
-  it('故事 23：勾选的改动全是删除时按钮换成「下一步」，点了不调用模型，直接进对照应用', async () => {
+  it('勾选的改动全是删除时按钮换成「下一步」，点了不调用模型，直接进对照应用', async () => {
     const { commands } = await toPlan()
     fireEvent.click(box('提交前检查'))
     fireEvent.click(box('编辑器设置'))
@@ -333,7 +333,7 @@ describe('整理所选：写要求与看计划', () => {
     }
     const critical = `${'sk-' + 'TESTONLY'.padEnd(24, 'a')}`
 
-    it('故事 24：「按计划出稿」发 draft-plan：选中的全部记忆、要求、勾选的改写项按计划顺序带理由、提问、回答，并进它的删除项作承接；出稿中显示进度和「停止」', async () => {
+    it('「按计划出稿」发 draft-plan：选中的全部记忆、要求、勾选的改写项按计划顺序带理由、提问、回答，并进它的删除项作承接；出稿中显示进度和「停止」', async () => {
       let resolve!: (r: MemoryCommandResult) => void
       const { commands } = await toApply({ draftPlan: () => new Promise((r) => { resolve = r }) }, () => {
         fireEvent.change(answerBox(), { target: { value: '选第二种' } })
@@ -353,7 +353,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(items().map(li => li.getAttribute('aria-label'))).toEqual(['删除「格式化用 prettier」', '改写「提交前检查」', '改写「编辑器设置」'])
     })
 
-    it('故事 24：取消勾选的删除项不作承接；没填的回答不带（按默认处理）；取消的改写项不进出稿', async () => {
+    it('取消勾选的删除项不作承接；没填的回答不带（按默认处理）；取消的改写项不进出稿', async () => {
       const { commands } = await toApply({}, () => {
         fireEvent.click(box('格式化用 prettier'))
         fireEvent.change(answerBox(), { target: { value: '  ' } })
@@ -366,7 +366,7 @@ describe('整理所选：写要求与看计划', () => {
       expect((second.commands()[1] as Extract<MemoryCommand, { cmd: 'draft-plan' }>).ops.map(op => op.memoryId)).toEqual(['e3'])
     })
 
-    it('故事 29：出稿中「停止」回到看计划，勾选和回答都在；之后晚到的稿丢掉', async () => {
+    it('出稿中「停止」回到看计划，勾选和回答都在；之后晚到的稿丢掉', async () => {
       let resolve!: (r: MemoryCommandResult) => void
       await toApply({ draftPlan: () => new Promise((r) => { resolve = r }) }, () => {
         fireEvent.click(box('格式化用 prettier'))
@@ -392,7 +392,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(draftButton()).toBeInTheDocument()
     })
 
-    it('故事 30：回答里有高危密钥：不发，看计划里报原因', async () => {
+    it('回答里有高危密钥：不发，看计划里报原因', async () => {
       const { commands } = await toApply({}, () => {
         fireEvent.change(answerBox(), { target: { value: `用这个 token ${critical}` } })
       })
@@ -401,7 +401,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('要求里有高危密钥，没有发送。去掉密钥再生成。')
     })
 
-    it('故事 24：改写项给原文 / 改后对照和字数，项头「放弃这项」「再改改」；删除项给划掉的原文和最近删除的说明，项头只有「放弃这项」', async () => {
+    it('改写项给原文 / 改后对照和字数，项头「放弃这项」「再改改」；删除项给划掉的原文和最近删除的说明，项头只有「放弃这项」', async () => {
       await toApply()
       const rewrite = itemOf('提交前检查')
       expect(within(rewrite).getByRole('region', { name: '原文' })).toHaveTextContent(c2.content)
@@ -418,7 +418,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(applyFoot()).toHaveTextContent('将应用 3 项：删除 1 条、改写 2 条')
     })
 
-    it('故事 24、21a：放弃的项变淡、按钮换成「恢复这项」；放弃改写项时并进它的删除项一起放弃并提示；恢复改写不自动恢复删除', async () => {
+    it('放弃的项变淡、按钮换成「恢复这项」；放弃改写项时并进它的删除项一起放弃并提示；恢复改写不自动恢复删除', async () => {
       await toApply()
       fireEvent.click(within(itemOf('提交前检查')).getByRole('button', { name: '放弃这项' }))
       expect(itemOf('提交前检查')).toHaveClass('pm-batch-item--dropped')
@@ -442,7 +442,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(itemOf('提交前检查')).not.toHaveClass('pm-batch-item--dropped')
     })
 
-    it('故事 24：「再改改」单项走 draft-edit：本轮要求、整体要求作此前的要求、这一项的计划（理由、提问、回答）、上一稿；再来一轮带上上一轮的要求', async () => {
+    it('「再改改」单项走 draft-edit：本轮要求、整体要求作此前的要求、这一项的计划（理由、提问、回答）、上一稿；再来一轮带上上一轮的要求', async () => {
       const replies = [
         { content: '保存时自动格式化：装 Biome 社区版扩展。', summary: '编辑器用 Biome', name: '编辑器格式化' },
         { content: 'Save formats with the Biome community extension.', summary: 'Editor uses Biome' },
@@ -473,7 +473,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(within(item()).getByRole('region', { name: '改后' })).toHaveTextContent('名称编辑器格式化')
     })
 
-    it('故事 24：承接了删除项的改写「再改改」时带上并进它、仍要删的记忆（absorbs）；那条删除项放弃了就不带', async () => {
+    it('承接了删除项的改写「再改改」时带上并进它、仍要删的记忆（absorbs）；那条删除项放弃了就不带', async () => {
       const { commands } = await toApply()
       const item = () => itemOf('提交前检查')
       const again = async (text: string) => {
@@ -489,7 +489,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(commands().at(-1)).not.toHaveProperty('absorbs')
     })
 
-    it('故事 29：「再改改」生成中只锁这一项，「停止」回到写要求、输入保留，晚到的稿丢掉；「取消」收起', async () => {
+    it('「再改改」生成中只锁这一项，「停止」回到写要求、输入保留，晚到的稿丢掉；「取消」收起', async () => {
       let resolve!: (r: MemoryCommandResult) => void
       await toApply({ draftEdit: () => new Promise((r) => { resolve = r }) })
       const item = () => itemOf('提交前检查')
@@ -508,7 +508,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(applyAll()).not.toHaveAttribute('aria-disabled')
     })
 
-    it('故事 28：「再改改」时这一项已被别处删了（not-found）：回到写要求、要求保留，顶部提示，清单等视图换成最新内容', async () => {
+    it('「再改改」时这一项已被别处删了（not-found）：回到写要求、要求保留，顶部提示，清单等视图换成最新内容', async () => {
       await toApply({ draftEdit: () => ({ ok: false, cmd: 'draft-edit', code: 'not-found', detail: '不存在', memoryIds: ['c2'] }) })
       const item = () => itemOf('提交前检查')
       fireEvent.click(within(item()).getByRole('button', { name: '再改改' }))
@@ -521,7 +521,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(generateButton()).toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('故事 30：「再改改」的要求里有高危密钥：不发，这一项里报原因', async () => {
+    it('「再改改」的要求里有高危密钥：不发，这一项里报原因', async () => {
       const { commands } = await toApply()
       const item = () => itemOf('提交前检查')
       fireEvent.click(within(item()).getByRole('button', { name: '再改改' }))
@@ -531,7 +531,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(within(item()).getByRole('alert')).toHaveTextContent('要求里有高危密钥，没有发送。去掉密钥再生成。')
     })
 
-    it('故事 23：勾选的全是删除：不出稿，对照里只有删除项', async () => {
+    it('勾选的全是删除：不出稿，对照里只有删除项', async () => {
       const { commands } = await toPlan(respondWith({ plan: PLAN }))
       fireEvent.click(box('提交前检查'))
       fireEvent.click(box('编辑器设置'))
@@ -541,7 +541,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(applyFoot()).toHaveTextContent('将应用 1 项：删除 1 条、改写 0 条')
     })
 
-    it('故事 25：「应用全部」交出最终改动：改写项带四个面、删除项带承接，承接到不改写的记忆进 keep；放弃的项不在里面', async () => {
+    it('「应用全部」交出最终改动：改写项带四个面、删除项带承接，承接到不改写的记忆进 keep；放弃的项不在里面', async () => {
       const { onApply } = await toApply({ plan: PLAN })
       fireEvent.click(within(itemOf('提交前检查')).getByRole('button', { name: '放弃这项' }))
       applyWithConfirm()
@@ -555,7 +555,7 @@ describe('整理所选：写要求与看计划', () => {
       }, ITEMS, expect.any(Function))
     })
 
-    it('故事 25：承接到本批改写的删除不另列 keep；承接的改写不在这批里时，依赖它的删除也不交出去，放弃的改写不当作不动', async () => {
+    it('承接到本批改写的删除不另列 keep；承接的改写不在这批里时，依赖它的删除也不交出去，放弃的改写不当作不动', async () => {
       const { onApply } = await toApply()
       applyWithConfirm()
       expect(onApply).toHaveBeenLastCalledWith(expect.objectContaining({ keep: [] }), ITEMS, expect.any(Function))
@@ -572,7 +572,7 @@ describe('整理所选：写要求与看计划', () => {
       })
     })
 
-    it('故事 25：有删除项时「应用全部」先原位换成确认条，写明删哪几条；取消什么都不交、按钮回来', async () => {
+    it('有删除项时「应用全部」先原位换成确认条，写明删哪几条；取消什么都不交、按钮回来', async () => {
       const { onApply } = await toApply()
       fireEvent.click(applyAll())
       const bar = screen.getByRole('group', { name: '其中 1 项会删除「格式化用 prettier」，确认应用？' })
@@ -583,7 +583,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(applyAll()).toBeInTheDocument()
     })
 
-    it('故事 25：没有删除项直接应用，不出确认条', async () => {
+    it('没有删除项直接应用，不出确认条', async () => {
       const { onApply } = await toApply()
       fireEvent.click(within(itemOf('格式化用 prettier')).getByRole('button', { name: '放弃这项' }))
       fireEvent.click(applyAll())
@@ -591,7 +591,7 @@ describe('整理所选：写要求与看计划', () => {
       expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ ops: [expect.objectContaining({ kind: 'edit', memoryId: 'c2' }), expect.objectContaining({ kind: 'edit', memoryId: 'e3' })] }), ITEMS, expect.any(Function))
     })
 
-    it('故事 25：全部放弃时「应用全部」置灰；「全部放弃」回多选', async () => {
+    it('全部放弃时「应用全部」置灰；「全部放弃」回多选', async () => {
       const { onBack } = await toApply()
       for (const name of ['提交前检查', '编辑器设置']) fireEvent.click(within(itemOf(name)).getByRole('button', { name: '放弃这项' }))
       expect(applyFoot()).toHaveTextContent('将应用 0 项')

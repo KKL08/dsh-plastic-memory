@@ -65,7 +65,7 @@ describe('buildTypeRegistry', () => {
     expect(coding.has('decision')).toBe(false)
   })
 
-  it('renderSaveDescription 通用层含守门句/γ/推断低置信/隐私负向 + 全部类型', () => {
+  it('renderSaveDescription 通用层含守门句/边做边记/推断低置信/隐私负向 + 全部类型', () => {
     const text = buildTypeRegistry(base).renderSaveDescription()
     expect(text).toContain('各类型记什么、什么时候记')
     for (const t of BUILTIN_TYPES) expect(text).toContain(t.name)

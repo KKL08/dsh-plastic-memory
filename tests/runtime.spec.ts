@@ -254,7 +254,7 @@ describe('SnapshotCache', () => {
     expect(await cache.assemble(session)).toBe(latest)
   })
 
-  it('构造 memoryRoot 时，临时文本与冻结快照都含磁盘路径行（⑧×D1）', async () => {
+  it('构造 memoryRoot 时，临时文本与冻结快照都含磁盘路径行', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_g', type: 'preference', content: '不要 mock 数据库' }))
     const cache = new SnapshotCache({ store, registry, budget: 4000, memoryRoot: '/home/.dsh/memories' })

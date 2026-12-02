@@ -1186,7 +1186,7 @@ describe('自动体检调度：体检之后生成处理建议', () => {
   }
   const keepA = JSON.stringify({ action: 'keep-a', reason: '甲更新' })
 
-  it('故事 27：扫出的冲突接着用默认模型生成建议，卡上有建议；用量（含生成建议那次）记进这次的结果', async () => {
+  it('扫出的冲突接着用默认模型生成建议，卡上有建议；用量（含生成建议那次）记进这次的结果', async () => {
     const e = env({ llm: fakeHostLlm({ findings: conflict, suggestion: () => keepA }), suggestions: {} })
     await seedDue(e)
     e.scheduler.start()
@@ -1200,7 +1200,7 @@ describe('自动体检调度：体检之后生成处理建议', () => {
     expect((await e.readView()).scopes[0]?.lastResult?.usageTokens).toBe(1280 + 320)
   })
 
-  it('故事 28：生成建议失败不影响体检：照常算做完，失败次数和重试节奏不动，卡上写没生成成', async () => {
+  it('生成建议失败不影响体检：照常算做完，失败次数和重试节奏不动，卡上写没生成成', async () => {
     const e = env({ llm: fakeHostLlm({ findings: conflict, suggestion: () => ({ code: 'RATE_LIMIT', message: 'too many requests' }) }), suggestions: {} })
     await seedDue(e)
     e.scheduler.start()

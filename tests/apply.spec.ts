@@ -243,7 +243,7 @@ describe('apply', () => {
     expect([...MEMORY_TOOL_NAMES].sort()).toEqual(ctx.registered)
   })
 
-  it('governance.enabled=false 时只注册 P0 三工具 + memory_snapshot（快照写入/恢复必须成对）', async () => {
+  it('governance.enabled=false 时只注册治理以外的工具 + memory_snapshot（快照写入/恢复必须成对）', async () => {
     // Config 的 governance 嵌套对象会自动取默认值 {enabled:true,onWrite:true}（已实测），
     // 显式传 false 才关闭治理工具。forget 仍持有快照能力这一点不由本测试断言——
     // 是 mockCtx 的 tools.register 只记 name 把 deps 丢了（defineTool 的 stub 本身是原样返回的）——

@@ -1021,7 +1021,7 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
   it.each([
     ['delete', '以文件为准，删除这条', '采纳后这条记忆进最近删除，可以恢复。', '已按基线', /按模型建议处理。这条记忆已删除，可在「最近删除」恢复。/],
     ['keep-both', '都保留，不算冲突', '采纳后这条记忆留着，它和指令文件都不变时不再报。', '已保留这条记忆', /按模型建议处理。基线和记忆都不变时不再报。/],
-  ] as const)('故事 32：建议 %s：一行「模型建议：%s」，说明采纳后的去向；「采纳建议」只带条目 id 和建议 id，结果写来由、可撤销', async (action, conclusion, note, chip, body) => {
+  ] as const)('建议 %s：一行「模型建议：%s」，说明采纳后的去向；「采纳建议」只带条目 id 和建议 id，结果写来由、可撤销', async (action, conclusion, note, chip, body) => {
     const { gateway, container } = setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1', 'j1'] }), pending: pending(verticalSuggested(action)) })
     expect(container.querySelector('.pm-side-suggestion')).toHaveTextContent(`模型建议：${conclusion}`)
     expect(screen.queryByText(REASON)).toBeNull()
@@ -1036,7 +1036,7 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
     expect(gateway.executed.map(e => e.command)[1]).toEqual({ cmd: 'undo', decisionId: 'pd_v' })
   })
 
-  it('故事 32：建议改写这条记忆：一行「模型建议：改写这条记忆」，不放改写稿，没有「采纳建议」，只有「在记忆页处理 ›」', () => {
+  it('建议改写这条记忆：一行「模型建议：改写这条记忆」，不放改写稿，没有「采纳建议」，只有「在记忆页处理 ›」', () => {
     const { container } = setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1', 'j1'] }), pending: pending(verticalSuggested('rewrite')) })
     expect(container.querySelector('.pm-side-suggestion')).toHaveTextContent('模型建议：改写这条记忆')
     expect(screen.queryByText(/web\/ 下 merge freeze/)).toBeNull()

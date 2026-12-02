@@ -349,7 +349,7 @@ describe('写路径内核（锁内定位、排他占名、搬家与归档）', (
     expect((await t.locate('mem_r', {}))!.record).toEqual(r)
   })
 
-  it('delete 物理删除 .archive/ 里的文件（供 S1 使用）', async () => {
+  it('delete 物理删除 .archive/ 里的文件（密钥硬删、最近删除里的彻底删除都靠它）', async () => {
     const t = await load()
     await t.create(record({ id: 'mem_s', name: '密钥' }))
     await t.update('mem_s', {}, r => ({ ...r, status: 'deleted', updatedAt: Date.now() }))

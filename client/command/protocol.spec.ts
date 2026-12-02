@@ -175,7 +175,7 @@ describe('发出之前拦下', () => {
     expect(refuseBeforeSend({ ...plan, request: '以 biome 为准，api_key: abc12345' })).toBeUndefined()
   })
 
-  it('故事 30：按计划出稿的要求、理由、提问、默认处理、回答任一处含高危密钥：不发，给让模型改的本地文案', () => {
+  it('按计划出稿的要求、理由、提问、默认处理、回答任一处含高危密钥：不发，给让模型改的本地文案', () => {
     const draft = SAMPLE_COMMANDS['draft-plan']
     const op = draft.ops[0]!
     const question = op.question!

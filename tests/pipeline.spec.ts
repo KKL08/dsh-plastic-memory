@@ -271,7 +271,7 @@ describe('runSavePipeline', () => {
   })
 
   // B1a：supersedes 目标必须与本次写入记录同属一个作用域
-  it('B1a: workspace 保存 supersedes 指向 global 记录 → global 保持 active 且给警告', async () => {
+  it('workspace 保存 supersedes 指向 global 记录 → global 保持 active 且给警告', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     // 放一条 global 记录（模拟 promote 后）
     const g = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
@@ -286,7 +286,7 @@ describe('runSavePipeline', () => {
     expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).not.toContain('桶')   // 稳定码不变、文字不说「桶」
   })
 
-  it('B1a: 同 workspace 目标仍正常置 superseded（回归）', async () => {
+  it('同 workspace 目标仍正常置 superseded（回归）', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const old = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (old.kind !== 'saved') throw new Error(old.kind)
@@ -299,7 +299,7 @@ describe('runSavePipeline', () => {
   })
 
   // B1b：update 不能跨 workspace 改写其他项目的记忆
-  it('B1b: update 指向其他 workspace 的记录 → rejected', async () => {
+  it('update 指向其他 workspace 的记录 → rejected', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))  // workspacePath /proj
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -310,7 +310,7 @@ describe('runSavePipeline', () => {
     expect(result).toMatchObject({ kind: 'rejected', code: 'cross-workspace' })
   })
 
-  it('B1b: update 指向本 workspace 记录 → 正常（回归）', async () => {
+  it('update 指向本 workspace 记录 → 正常（回归）', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -319,7 +319,7 @@ describe('runSavePipeline', () => {
     expect(result.kind).toBe('updated')
   })
 
-  it('B1b: 无 cwd 会话（workspacePath undefined）update workspace 记录 → rejected', async () => {
+  it('无 cwd 会话（workspacePath undefined）update workspace 记录 → rejected', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -330,7 +330,7 @@ describe('runSavePipeline', () => {
   })
 
   // B1c：update global 目标快照先行
-  it('B1c: update global 记录（带 snapshots dep）→ 拍 pre-update 快照含旧内容、警告带快照 id', async () => {
+  it('update global 记录（带 snapshots dep）→ 拍 pre-update 快照含旧内容、警告带快照 id', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const snaps = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
@@ -348,7 +348,7 @@ describe('runSavePipeline', () => {
     expect(updated.warnings?.some(w => w.code === 'auto-snapshot' && w.text.includes(list[0].id))).toBe(true)
   })
 
-  it('B1c: update global 记录不带 snapshots dep → 更新成功不炸', async () => {
+  it('update global 记录不带 snapshots dep → 更新成功不炸', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -437,7 +437,7 @@ describe('runSavePipeline', () => {
     expect(result.warnings![0].text.length).toBeGreaterThan(0)
   })
 
-  it('含高危密钥（明确厂商特征）时 rejected 且不落盘（D6）', async () => {
+  it('含高危密钥（明确厂商特征）时 rejected 且不落盘', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const result = await runSavePipeline(
       candidate({ content: `我的 API 密钥是 ${FAKE_SECRET.skProj}` }),

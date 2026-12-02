@@ -170,7 +170,7 @@ describe('「几个项目另有规定」卡', () => {
 })
 
 describe('手动体检之后补上建议', () => {
-  it('故事 26：体检结果和冲突卡先出（卡上带「正在生成」），建议随后补上；全部补完后用量记进这次体检的结果，标记清掉', async () => {
+  it('体检结果和冲突卡先出（卡上带「正在生成」），建议随后补上；全部补完后用量记进这次体检的结果，标记清掉', async () => {
     const e = env()
     await seedPair(e, 'mem_a', 'mem_b')
     const m = fakeModel([['mem_a', 'mem_b']], () => 'wait')
@@ -192,7 +192,7 @@ describe('手动体检之后补上建议', () => {
     expect((await e.lastResult(SCOPE_KEYS.all))?.usageTokens).toBe(130)
   })
 
-  it('故事 29：同一对两条内容没变，再体检不再调用模型生成建议', async () => {
+  it('同一对两条内容没变，再体检不再调用模型生成建议', async () => {
     const e = env()
     await seedPair(e, 'mem_a', 'mem_b')
     const m = fakeModel([['mem_a', 'mem_b']])

@@ -58,7 +58,7 @@ describe('assembleSnapshot', () => {
     expect(assembleSnapshot({ ...base, registry: withPassive, records: [] }).titleOnlyIds).toEqual([])
   })
 
-  it('⑧ 磁盘路径只透 global + 当前项目，不透其他 workspace（跨项目隔离）', async () => {
+  it('磁盘路径只透 global + 当前项目，不透其他 workspace（跨项目隔离）', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_core', type: 'preference', content: '不要 mock 数据库' }))
     // 无 workspace（global-only）：只透 global，不指向任何项目目录、不说"各 workspace 子目录"

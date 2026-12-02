@@ -350,7 +350,7 @@ async function seedThreeFixed(e: CheckupEnv): Promise<PendingDecision[]> {
 }
 
 describe('并发停点', () => {
-  it('S1：列完候选、认领之前前提又被改坏：不收', async () => {
+  it('列完候选、认领之前前提又被改坏：不收', async () => {
     const e = await env()
     const entry = await seedChanged(e)
     await FIXES[0]![1](e)
@@ -360,7 +360,7 @@ describe('并发停点', () => {
     expect(await premiseOpen(e)).toEqual([entry])
   })
 
-  it('S2：锁内复核之后、删除之前叫停：这条和后面的都不删，前面已删的不回滚', async () => {
+  it('锁内复核之后、删除之前叫停：这条和后面的都不删，前面已删的不回滚', async () => {
     const e = await env()
     const lock = depthLock()
     e.decisions = new PendingDecisionsStore(e.pending, lock)
@@ -379,7 +379,7 @@ describe('并发停点', () => {
     expect(await e.decisions.list()).toEqual([second, third])
   })
 
-  it('S3：列完候选之后另一次扫描又报了这一对（之后又修好）：条目变了，不删', async () => {
+  it('列完候选之后另一次扫描又报了这一对（之后又修好）：条目变了，不删', async () => {
     const e = await env()
     const entry = await seedChanged(e)
     await FIXES[0]![1](e)
@@ -396,7 +396,7 @@ describe('并发停点', () => {
     expect(after?.fingerprint).not.toBe(entry.fingerprint)
   })
 
-  it('S4：条目正被别处认领：这次跳过，放掉之后下一次体检收掉', async () => {
+  it('条目正被别处认领：这次跳过，放掉之后下一次体检收掉', async () => {
     const e = await env()
     const entry = await seedChanged(e)
     await FIXES[0]![1](e)

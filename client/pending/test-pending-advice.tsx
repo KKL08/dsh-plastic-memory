@@ -56,7 +56,7 @@ describe('待处理：可以整理', () => {
     ['放错层', toGlobal, true, ['打开文件', '提升为全局']],
     ['放错层', toProject, true, ['打开文件', '移到项目…']],
     ['表述不清', unclear, true, ['打开文件', '修改']],
-  ] as const)('%s：动作行按 spec 表；能忽略的在标题行右上角放叉「不再提醒」', (title, item, isDismissible, buttons) => {
+  ] as const)('%s：动作行按问题类型；能忽略的在标题行右上角放叉「不再提醒」', (title, item, isDismissible, buttons) => {
     setup([item])
     expect(cardOf(title).querySelector(`[data-memory-id="${item.kind === 'advice' ? item.memories[0]!.id : ''}"]`)).not.toBeNull()
     const row = cardOf(title).querySelector('.pm-pending-actions')!
