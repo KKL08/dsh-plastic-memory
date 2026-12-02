@@ -1557,7 +1557,7 @@ async function dispatch(
         ...(currentWorkspace !== undefined ? { currentWorkspace } : {}),
         ...(command.isFullRecheck === true ? { isFullRecheck: true } : {}),
       }, {
-        scan: { store: deps.store, registry: deps.registry, decisions: deps.decisions, cache: deps.cache, ignores: deps.ignores, instructions: deps.instructions, ...deps.incremental },
+        scan: { store: deps.store, registry: deps.registry, decisions: deps.decisions, cache: deps.cache, ignores: deps.ignores, instructions: deps.instructions, ...deps.incremental, ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}) },
         checkups: deps.checkups, views: deps.views,
         interval: deps.heartbeat ?? processInterval,
         onClaimChanged: () => deps.views.requestCheckups(),

@@ -28,6 +28,11 @@ export type ResolveCursor = NonNullable<DreamsRecord['resolveCursor']>
 export interface DreamsState {
   /** 为假：有条目读不出，开关和运行记录都不能当真。 */
   isComplete: boolean
+  /**
+   * 开关目录里有文件名和里面的 id 对不上的条目（同一范围另有一份副本、改过名的文件）：读到的开关不一定是正式那份。
+   * 只有挂账时直接忽略例外的授权按读不全看它（见 tools/scan.ts dreamsDismissal）；其余读开关的地方照 isComplete。
+   */
+  hasMisnamedRecords?: true
   /** 范围键 → 单独设的开关（含 all 的默认值）。 */
   settings: Map<string, boolean>
   /** 范围键 → 运行记录。 */
@@ -80,7 +85,7 @@ export class DreamsStore {
   }
 
   async read(): Promise<DreamsState> {
-    const { entries, isComplete } = await this.records.listChecked()
+    const { entries, isComplete, hasMisnamed } = await this.records.listChecked()
     const settings = new Map<string, boolean>()
     const records = new Map<string, DreamsRecord>()
     const reviewSettings = new Map<string, boolean>()
@@ -95,7 +100,10 @@ export class DreamsStore {
       if (key === DREAMS_ALL_KEY) reviewSwitchRev = record.reviewSwitchRev
       else records.set(key, record)
     }
-    return { isComplete, settings, records, usageRuns, reviewSettings, reviewEpochs, ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}) }
+    return {
+      isComplete, settings, records, usageRuns, reviewSettings, reviewEpochs,
+      ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}), ...(hasMisnamed === true ? { hasMisnamedRecords: true as const } : {}),
+    }
   }
 
   /** 写一个范围的开关（scope 给 'all' 是默认值）；follow 去掉单独设置。记录里的其他内容不动，回看补记的开关代次跟着有效值走。 */

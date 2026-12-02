@@ -51,7 +51,7 @@ import {
 } from '../governance/premise-check.ts'
 import { premiseDigest } from '../links.ts'
 import { injectionText } from '../index-line.ts'
-import { readCheckupDuties, dreamsScopeStatus, dreamsCoverageText, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { checkupDuty, pairOwner, readCheckupDuties, dreamsScopeStatus, dreamsCoverageText, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 
 export interface ScanToolDeps {
@@ -489,13 +489,30 @@ function unresolvedOf(round: SemanticRound): Set<string> {
 }
 
 /**
+ * 例外提示能不能直接记成已忽略的梦境开关那一半（挂账时交给 UpsertInput.canDismissOnArrival，在这一对的认领和写锁里调）。
+ * 依次判：写锁此刻跨进程互斥（锁内现查：降级在第一次拿锁时才确定）；开关表读得全、也没有文件名和 id 对不上的条目；
+ * 归属范围 owner 开着记忆梦境。都成立才回真。
+ * 开关写入用同一把锁，锁内读到的是某一时刻的完整开关表；读不全、有对不上的条目、读取抛错都按不开。
+ */
+export function dreamsDismissal(deps: { store: Pick<MemoryStore, 'isExclusive'>; dreams: Pick<DreamsStore, 'read'> }, owner: Scope): () => Promise<boolean> {
+  return async () => {
+    if (!deps.store.isExclusive()) return false
+    const state = await readCheckupDuties(deps.dreams)
+    return state.hasMisnamedRecords !== true && checkupDuty(state, owner) === 'dreams'
+  }
+}
+
+/**
  * conflict → 待决账本（不自动裁决）。用户裁决过两边都留、双方内容（对规则条的含规则号）都没变的，不挂账也不进返回的发现。
  * 返回挂账之后还留着的发现（挂账跳过的、裁决过的去掉）。没有规则目标的纵向发现不挂账（这一版只按规则条挂纵向条目）。
  * 带规则目标的：副本按 ruleFindingCopy 认，身份不明的不挂；锁内复核记忆副本的扫描指纹没变、现读这一轮的指令文件（不带缓存）目标规则仍核对得了，
  * 才挂。没挂成的（身份不明、复核不成立、认领撞上）记进 skippedPairs。
+ * 接了梦境开关（deps.dreams）、成员所在的作用域这次都读全了（isReadCompleteFor）时，例外提示的归属范围开着记忆梦境就直接记成已忽略
+ * （见 dreamsDismissal）：不进返回的发现、待处理清单和计数。
+ * 归属：横向按写进 workspaces 的那两份预读记录（pairOwner），对规则条的按规则所在的格子（verticalOwner）。
  */
 async function recordConflicts(
-  deps: Pick<ScanCoreDeps, 'store' | 'decisions'>,
+  deps: Pick<ScanCoreDeps, 'store' | 'decisions' | 'dreams'>,
   semantic: readonly Finding[],
   byId: ReadonlyMap<string, MemoryRecord>,
   scope: Scope,
@@ -504,6 +521,8 @@ async function recordConflicts(
   readLayer: () => Promise<InstructionFiles>,
   /** 调用方叫停（见 ScanInput.shouldStop）：每条挂账之前查。 */
   shouldStop: () => boolean,
+  /** 这次体检对一个作用域的记忆读全了没有（同体检覆盖的读全结论）：成员所在的作用域有没读全的，例外不直接记成已忽略。 */
+  isReadCompleteFor: (scope: Scope) => boolean,
 ): Promise<RoundLedger> {
   const findings = [...semantic]
   let created = 0
@@ -560,6 +579,11 @@ async function recordConflicts(
       ? conflictFingerprint(members, target !== undefined ? [target.ruleId] : undefined)
       : undefined
     const scanned = f.type !== 'premise-changed' && members.every(m => m !== undefined) ? memberScanFingerprints(members as MemoryRecord[]) : undefined
+    // 例外提示归哪个范围：成员都按上面重读通过的那份预读副本（同 workspaces）。成员所在的作用域这次读全了才可能直接忽略
+    const dismissal = deps.dreams !== undefined && (kind === 'exception' || kind === 'rule-exception')
+      && (members as MemoryRecord[]).every(m => { const at = scopeOfMemory(m); return at !== undefined && isReadCompleteFor(at) })
+      ? dreamsDismissal({ store: deps.store, dreams: deps.dreams }, target === undefined ? pairOwner(members as [MemoryRecord, MemoryRecord]) : scopeOfLedger(verticalOwner(label!, target.layer)))
+      : undefined
     // 入口复核（在这一对的认领和写锁里，和裁决互斥）：上面的预检和挂账之间、扫描开头到现在，用户可能改了记忆又做了裁决。
     // 依据对不上就丢掉这条旧发现、账本不动，留给下一次扫描按新内容查；否则按旧指纹挂账会把有效裁决当成过时的作废、重新挂出
     const recheck = f.type === 'premise-changed'
@@ -588,6 +612,7 @@ async function recordConflicts(
       ...(fingerprint !== undefined ? { fingerprint } : {}),
       ...(scanned !== undefined ? { memberScanFingerprints: scanned } : {}),
       recheck,
+      ...(dismissal !== undefined ? { canDismissOnArrival: dismissal } : {}),
     }, now, readCopy)
     // 条目正被裁决、或刚被裁决（败方已删）：不挂账也不进返回的发现
     if (r.isSkipped) {
@@ -595,8 +620,14 @@ async function recordConflicts(
       drop(f)
       continue
     }
+    // 直接记成已忽略的例外：不出卡，也不算进任何计数
+    if (r.isDismissedOnArrival) {
+      drop(f)
+      continue
+    }
     if (r.settled) {
-      settled++
+      // 「之前裁决过两条都留」的说明只数冲突
+      if (kind === 'conflict' || kind === 'rule-conflict') settled++
       drop(f)
       continue
     }
@@ -1118,7 +1149,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       if (key !== undefined) premiseTouched.pairs.add(key)
     }
     const readLayer = () => deps.instructions(scope)
-    const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, scope, now, readLayer, shouldStop)
+    const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, scope, now, readLayer, shouldStop, isReadCompleteFor)
     for (const item of premiseLedger.decisionItems) premiseTouched.entryIds.add(item.id)
     if (round === undefined) {
       ledgers.set(scopeKey(scope), { ...premiseLedger, findings: [...ruleFindings, ...premiseLedger.findings] })
@@ -1152,7 +1183,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     // 先挂账（只挂有有效结果的批里的冲突；沿用的不重新挂账），再写视图：视图写成是这一轮的提交点
     let ledger: RoundLedger = { findings: [], decisionItems: [], created: 0, existing: 0, settled: 0, skippedPairs: new Set() }
     try {
-      ledger = await recordConflicts(deps, publishedFindings(valid, []), data.byId, scope, now, readLayer, shouldStop)
+      ledger = await recordConflicts(deps, publishedFindings(valid, []), data.byId, scope, now, readLayer, shouldStop, isReadCompleteFor)
       // 挂账期间收到取消（插件卸载、认领被接手）：还没到提交点，视图、完成记录都不写；已挂的账留着，同中途退出
       signal?.throwIfAborted()
       // 一批有效结果都没有、也没有沿用的：留着上次的视图（读的时候按记忆现在的样子核对）；本来就没有要查的批照写空视图

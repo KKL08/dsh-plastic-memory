@@ -45,9 +45,11 @@ export interface CasKvTable<T> extends KvTable<T> {
 /**
  * 带完整性的列举：目录列不出、有条目读不出或解析不了时 isComplete 为假。给「读不全就不下结论」的调用方用
  * （list 把这些都当成没有）；坏条目不在 entries 里，也不删。
+ * hasMisnamed：按文件存的表里有条目的文件名不是它的 id 该用的名字（同一键另有一份副本、改过名的文件）；这样的条目照样在 entries 里，
+ * 不影响 isComplete。不按文件存的表不给。
  */
 export interface CheckedListKvTable<T> extends KvTable<T> {
-  listChecked(): Promise<{ entries: Array<[string, T]>; isComplete: boolean }>
+  listChecked(): Promise<{ entries: Array<[string, T]>; isComplete: boolean; hasMisnamed?: true }>
 }
 
 /**

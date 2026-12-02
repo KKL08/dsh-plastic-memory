@@ -163,7 +163,7 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     return (await this.listChecked()).entries
   }
 
-  async listChecked(): Promise<{ entries: Array<[string, T]>; isComplete: boolean }> {
+  async listChecked(): Promise<{ entries: Array<[string, T]>; isComplete: boolean; hasMisnamed?: true }> {
     await this.env.ready()
     let names: string[]
     try {
@@ -175,15 +175,19 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     }
     const entries: Array<[string, T]> = []
     let isComplete = true
+    let hasMisnamed = false
     // 只认 .json 结尾：在途 tmp（<名>.json.tmp-<pid>-<rand>）不是条目
     for (const name of names.filter(n => n.endsWith('.json')).sort()) {
       const path = join(this.dir, name)
       const value = await this.read(path)
-      if (value !== undefined) entries.push([value.id, value])
+      if (value !== undefined) {
+        entries.push([value.id, value])
+        if (name !== `${this.fileNameOf(value.id)}.json`) hasMisnamed = true
+      }
       // 读不出的：文件刚好被删掉的不算（列目录之后才删）；目录项还在的（含悬空链接）、连有没有都查不出的，都是读不出的条目
       else if (await hasEntry(path)) isComplete = false
     }
-    return { entries, isComplete }
+    return { entries, isComplete, ...(hasMisnamed ? { hasMisnamed: true as const } : {}) }
   }
 
   async put(key: string, value: T): Promise<void> {

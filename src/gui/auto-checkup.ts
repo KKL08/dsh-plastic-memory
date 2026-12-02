@@ -229,7 +229,8 @@ export class AutoCheckupScheduler {
         ...(modelFallback !== undefined ? { modelFallback } : {}),
         confirmHeld: () => this.isStillDue(scope),
       }, {
-        scan: this.deps.scan, checkups: this.deps.checkups, views: this.deps.views,
+        // 梦境开关交给挂账：例外提示的归属范围开着梦境时直接记成已忽略
+        scan: this.deps.dreams !== undefined ? { ...this.deps.scan, dreams: this.deps.dreams } : this.deps.scan, checkups: this.deps.checkups, views: this.deps.views,
         interval: (callback, delayMs) => this.deps.timer.interval(callback, delayMs),
         ...(this.deps.onClaimChanged !== undefined ? { onClaimChanged: this.deps.onClaimChanged } : {}),
         now: this.deps.now, log: this.log,

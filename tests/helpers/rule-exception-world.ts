@@ -99,7 +99,8 @@ export function pairEntryOf(kind: PendingDecision['kind'], g: MemoryRecord, p: M
   })
 }
 
-export async function exceptionWorld(opts: { isLedgerLocked?: boolean } = {}): Promise<ExceptionWorld> {
+/** opts 原样交给 checkupEnv（账本带不带锁、给定的记忆根写锁和临时目录）。 */
+export async function exceptionWorld(opts: Pick<Parameters<typeof checkupEnv>[0] & {}, 'isLedgerLocked' | 'lock' | 'root'> = {}): Promise<ExceptionWorld> {
   const layers: ExceptionWorld['layers'] = {}
   const reads = new Map<string, number>()
   const read = withRenderedInstructions(async (scope: Scope): Promise<InstructionFiles> => {
