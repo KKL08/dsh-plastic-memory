@@ -10,7 +10,7 @@ import type { MemoryDraft, ModelEditAdviceType, PlanNote } from './contract.ts'
  */
 
 const SYSTEM_PROMPT = `## 任务
-你帮用户整理编码 agent 的长期记忆：按用户的要求改写一条记忆，或把两条说同一件事的记忆合成一条，给出改好的一稿。
+你帮用户整理 agent 的长期记忆：按用户的要求改写一条记忆，或把两条说同一件事的记忆合成一条，给出改好的一稿。
 
 ## 输入说明
 用户消息按标题分段，各段的用途：

@@ -79,7 +79,7 @@ function systemPrompt(sourced: Sourced, keeper: 'A' | 'B'): string {
     '选 keep-a、keep-b、keep-both、unsure 时只给 action 和 reason。',
   ]
   return `## 任务
-你帮用户处理编码 agent 的长期记忆里两条互相矛盾的记忆（记忆 A、记忆 B），给出一个处理结论和一句理由。用户看过结论和理由后，再决定是否采纳。结论是下面五种之一：
+你帮用户处理 agent 的长期记忆里两条互相矛盾的记忆（记忆 A、记忆 B），给出一个处理结论和一句理由。用户看过结论和理由后，再决定是否采纳。结论是下面五种之一：
 - merge：融合成一条，写清两边各自成立的条件。融合稿写进记忆 ${keeper}，采纳后记忆 ${merged} 进最近删除（写进哪条由系统定，和以哪条的内容为准无关）。
 - keep-a：保留记忆 A。采纳后记忆 B 进最近删除。
 - keep-b：保留记忆 B。采纳后记忆 A 进最近删除。
@@ -291,7 +291,7 @@ function proposalSystemPrompt(sourced: Sourced, keeper: 'A' | 'B', isMergeOnly: 
     '选 keep-a、keep-b、keep-both、infeasible 时只给 action 和 reason。',
   ]
   return `## 任务
-你帮用户处理编码 agent 的长期记忆里两条互相矛盾的记忆（记忆 A、记忆 B）：照用户写的要求给出一份处理方案和一句说明。用户看过方案后，再决定是否应用。方案是下面四种之一，要求做不到时如实说明：
+你帮用户处理 agent 的长期记忆里两条互相矛盾的记忆（记忆 A、记忆 B）：照用户写的要求给出一份处理方案和一句说明。用户看过方案后，再决定是否应用。方案是下面四种之一，要求做不到时如实说明：
 - merge：融合成一条。融合稿写进记忆 ${keeper}，应用后记忆 ${merged} 进最近删除（写进哪条由系统定，和以哪条的内容为准无关）。
 - keep-a：保留记忆 A。应用后记忆 B 进最近删除。
 - keep-b：保留记忆 B。应用后记忆 A 进最近删除。
@@ -338,7 +338,7 @@ function mergeOnlyProposalPrompt(sourced: Sourced, keeper: 'A' | 'B'): string {
     '选 infeasible 时只给 action 和 reason。',
   ]
   return `## 任务
-你帮用户处理编码 agent 的长期记忆里两条记忆（记忆 A、记忆 B），它们可能是同一件事的新旧状态：照用户写的要求给出一份处理方案和一句说明。用户看过方案后，再决定是否应用。方案是融合成一条，要求做不到时如实说明：
+你帮用户处理 agent 的长期记忆里两条记忆（记忆 A、记忆 B），它们可能是同一件事的新旧状态：照用户写的要求给出一份处理方案和一句说明。用户看过方案后，再决定是否应用。方案是融合成一条，要求做不到时如实说明：
 - merge：融合成一条。融合稿写进记忆 ${keeper}，应用后记忆 ${merged} 进最近删除（写进哪条由系统定，和以哪条的内容为准无关）。
 - infeasible：照这个要求做不到，用一句话说明原因。
 
@@ -516,7 +516,7 @@ function verticalSystemPrompt(hasSource: boolean, isRuleText: boolean, isRuleEdi
     `选 delete、keep-both、unsure 时只给 action 和 reason${isRuleEditable ? '；选 edit-rule 时给 action、reason 和 replacement' : ''}。`,
   ]
   return `## 任务
-你帮用户处理编码 agent 的一条长期记忆和项目指令文件（AGENTS.md / CLAUDE.md）之间的矛盾，给出一个处理结论和一句理由。用户看过结论和理由后，再决定是否采纳。${isRuleEditable ? '指令文件里体检标出的那一句可以改：选 edit-rule 时，用户确认后只改这一句；其余结论只针对这条记忆。' : '这次的处理只针对这条记忆，不改指令文件。'}结论是下面${COUNT_WORDS[choices.actions.length + 1]}种之一：
+你帮用户处理 agent 的一条长期记忆和项目指令文件（AGENTS.md / CLAUDE.md）之间的矛盾，给出一个处理结论和一句理由。用户看过结论和理由后，再决定是否采纳。${isRuleEditable ? '指令文件里体检标出的那一句可以改：选 edit-rule 时，用户确认后只改这一句；其余结论只针对这条记忆。' : '这次的处理只针对这条记忆，不改指令文件。'}结论是下面${COUNT_WORDS[choices.actions.length + 1]}种之一：
 ${choices.list}
 
 ## 输入说明
@@ -625,7 +625,7 @@ function verticalProposalSystemPrompt(hasSource: boolean, isRuleText: boolean, i
     `选 delete、keep-both、infeasible 时只给 action 和 reason${isRuleEditable ? '；选 edit-rule 时给 action、reason 和 replacement' : ''}。`,
   ]
   return `## 任务
-你帮用户处理编码 agent 的一条长期记忆和项目指令文件（AGENTS.md / CLAUDE.md）之间的矛盾：照用户写的要求给出一份处理方案和一句说明。用户看过方案后，再决定是否应用。${isRuleEditable ? '指令文件里体检标出的那一句可以改：方案是 edit-rule 时，用户确认后只改这一句；其余方案只动这条记忆。' : '这次的方案只动这条记忆，不改指令文件。'}方案是下面${COUNT_WORDS[choices.actions.length]}种之一，要求做不到时如实说明：
+你帮用户处理 agent 的一条长期记忆和项目指令文件（AGENTS.md / CLAUDE.md）之间的矛盾：照用户写的要求给出一份处理方案和一句说明。用户看过方案后，再决定是否应用。${isRuleEditable ? '指令文件里体检标出的那一句可以改：方案是 edit-rule 时，用户确认后只改这一句；其余方案只动这条记忆。' : '这次的方案只动这条记忆，不改指令文件。'}方案是下面${COUNT_WORDS[choices.actions.length]}种之一，要求做不到时如实说明：
 ${choices.list}
 
 ## 输入说明

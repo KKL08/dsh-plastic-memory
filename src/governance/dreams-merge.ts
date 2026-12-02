@@ -21,7 +21,7 @@ import { TIDY_BATCH_CHARS, TIDY_SUMMARY_MAX, TIDY_TAGS_MAX, droppedText, oneLine
 export type MergeDropReason = 'unusable' | 'has-secret' | 'too-long' | 'undone-before'
 
 const SYSTEM_PROMPT = `## 任务
-你帮用户整理编码 agent 的长期记忆。这一批记忆里，有时几条说的是同一件事：内容重复，或者各记了同一件事的一部分、合起来才完整。你把这样的几条合并成一条，程序核对后执行。
+你帮用户整理 agent 的长期记忆。这一批记忆里，有时几条说的是同一件事：内容重复，或者各记了同一件事的一部分、合起来才完整。你把这样的几条合并成一条，程序核对后执行。
 
 ## 输入说明
 「这一批的记忆」是 JSON 数组，按所在主题分组：topic 是主题名，「${UNSORTED_TITLE}」表示还没归组；members 是这个主题下的记忆。每条有 id、type 类型、name 名称、summary 摘要、tags 标签、content 正文。
@@ -31,7 +31,7 @@ const SYSTEM_PROMPT = `## 任务
 1. 合并说同一件事、类型相同的几条。主题相近但各讲各的事、以后会各自变化的，保持分开。
 2. 合并后的正文保留每条原有的事实、数字、名称、路径和原因，重复的话只留一遍，${CONTENT_LENGTH_HINT} 个字符以内。合起来放不下的，保持分开。
 3. keep 是保留下来的那条的 id，选内容最完整的一条；merge 是并进它的其余各条的 id。每条记忆最多出现在一组里。
-4. name、summary、tags、content 写合并后这一条的完整新内容，用原来的语言。summary 是一行话，${TIDY_SUMMARY_MAX} 个字以内；tags 是以后提问时会用的别名和关键词，${TIDY_TAGS_MAX} 个以内。
+4. name、summary、tags、content 写合并后这一条的完整新内容；名称、摘要和正文沿用原来的语言，标签保留别名实际使用的语言。summary 是一行话，${TIDY_SUMMARY_MAX} 个字以内；tags 是以后提问时可能用、而名称、摘要、正文里都没有的说法（同义词、中英文别名、缩写），${TIDY_TAGS_MAX} 个以内。
 拿不准时保持分开。只依据这一批里写着的内容做判断。
 
 ## 输出格式

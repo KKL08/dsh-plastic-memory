@@ -208,7 +208,7 @@ export function drillReadGate(input: {
 
 /** 请求阶段的系统提示词（固定文字）。 */
 export const DRILL_REQUEST_SYSTEM_PROMPT = `## 任务
-你帮用户补全编码 agent 长期记忆里缺的逻辑和前后变化。下面每条记忆带着它的出处锚：记下它的那几段对话。你挑出值得回原对话补的缺口，写成下钻请求；程序核对后去读锚指向的那段对话，再请你按读到的原文补写。
+你帮用户补全 agent 长期记忆里缺的逻辑和前后变化。下面每条记忆带着它的出处锚：记下它的那几段对话。你挑出值得回原对话补的缺口，写成下钻请求；程序核对后去读锚指向的那段对话，再请你按读到的原文补写。
 
 ## 输入说明
 「候选记忆」是 JSON 数组。每条有 id、type 类型、name 名称、summary 摘要、content 正文（过长的截断）、factTime 事实时间、gaps 程序标出的缺口、anchors 出处锚（index 编号、at 时间、fromVersion 表示这个锚来自哪个历史版本）。

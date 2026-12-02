@@ -23,7 +23,7 @@ export interface DirectoryRow { name: string; about: string; aliases?: string[];
 export interface MemberGroup { topic: string; members: Array<{ id: string; name: string; summary: string; updatedAt: string }> }
 
 const SYSTEM_PROMPT = `## 任务
-你帮用户整理编码 agent 的长期记忆索引。索引把记忆按主题归组：每个主题有名字、一行说明和一组成员，还没归组的记忆放在「${UNSORTED_TITLE}」。以后的会话先看主题目录，再按主题找记忆，整理的目标是从目录走得到每一条记忆。你给出要做的操作，程序核对后执行。
+你帮用户整理 agent 的长期记忆索引。索引把记忆按主题归组：每个主题有名字、一行说明和一组成员，还没归组的记忆放在「${UNSORTED_TITLE}」。以后的会话先看主题目录，再按主题找记忆，整理的目标是从目录走得到每一条记忆。你给出要做的操作，程序核对后执行。
 
 ## 输入说明
 - 「主题目录」：现有的全部主题，JSON 数组，按当前顺序。每项有 name 名字、about 说明、memberCount 成员数、sample 几条成员的名称；aliases 是曾用名；isMergeCandidate 为 true 表示这个主题建了 30 天以上、仍只有一条成员，适合并进相近的主题。
