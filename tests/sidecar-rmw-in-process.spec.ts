@@ -19,7 +19,7 @@ import { FAKE_SECRET } from './helpers/secrets.ts'
 
 // 同一进程里的侧表读改写：快照的脱敏、清除、拍后复核与召回计数。快照存储和召回统计自己不再排队，
 // 每份快照、整张召回表的读改写都是侧表的条件写（进程内链 + 写锁内重读再改）。全部用真实目录。
-// fs 是进程边界：MI-03 给 writeFile 套一层闸门，让一次快照写回停在「已读、未写」处。
+// fs 是进程边界：写锁不可用时两个实例交错的那组用例给 writeFile 套一层闸门，让一次快照写回停在「已读、未写」处。
 
 const { writeGate } = vi.hoisted(() => ({
   writeGate: { current: undefined as { match: (path: string) => boolean; skip: number; entered: () => void; release: Promise<void> } | undefined },
@@ -67,7 +67,7 @@ async function snapshotTexts(): Promise<string[]> {
   return Promise.all(names.map(n => readFile(join(dir, n), 'utf8')))
 }
 
-describe('MI-01 同一进程里并发的脱敏与清除（同一份快照、不同记录）', () => {
+describe('同一进程里并发的脱敏与清除（同一份快照、不同记录）', () => {
   /** 直接放进侧表，不经 capture：这几条不在盘上，拍后复核会先把它们脱敏。 */
   async function seed(e: ReturnType<typeof wired>): Promise<MemorySnapshot> {
     const data = ['mem_x', 'mem_y', 'mem_z'].map(id => record({ id, name: `名 ${id}`, content: `${id} 的令牌 ${SECRET}` }))
@@ -79,7 +79,7 @@ describe('MI-01 同一进程里并发的脱敏与清除（同一份快照、不�
   it.each([
     ['脱敏先发起', true],
     ['清除先发起', false],
-  ])('MI-01 %s：脱敏的那条不变回明文，清除的那条不回来，第三条原样', async (_label, isRedactFirst) => {
+  ])('%s：脱敏的那条不变回明文，清除的那条不回来，第三条原样', async (_label, isRedactFirst) => {
     const e = wired()
     const snap = await seed(e)
     const redact = () => e.snapshots.redact(new Set(['mem_y']))
@@ -94,8 +94,8 @@ describe('MI-01 同一进程里并发的脱敏与清除（同一份快照、不�
   })
 })
 
-describe('MI-03 写锁不可用时两个实例交错：拍后复核的写回不把别处刚脱敏的密钥盖回明文', () => {
-  it('MI-03 A 的复核读到 Y 的明文后停住，B 硬删 Y（脱敏、删文件、再扫一遍）后放 A 走：这份快照里 Y 最终不是明文', async () => {
+describe('写锁不可用时两个实例交错：拍后复核的写回不把别处刚脱敏的密钥盖回明文', () => {
+  it('A 的复核读到 Y 的明文后停住，B 硬删 Y（脱敏、删文件、再扫一遍）后放 A 走：这份快照里 Y 最终不是明文', async () => {
     // 两个 SidecarStore 实例各有自己的进程内链、写锁都不可用：相当于无锁退化下的两个进程
     const a = unlocked()
     const b = unlocked()
@@ -129,8 +129,8 @@ describe('MI-03 写锁不可用时两个实例交错：拍后复核的写回不�
   })
 })
 
-describe('MI-04 同一进程里并发记召回', () => {
-  it('MI-04 两次 markRecalled 同时发起：每条的次数是两次之和', async () => {
+describe('同一进程里并发记召回', () => {
+  it('两次 markRecalled 同时发起：每条的次数是两次之和', async () => {
     const e = wired()
     for (const id of ['mem_a', 'mem_b']) await e.store.create(record({ id, name: `名 ${id}` }))
     await Promise.all([e.store.markRecalled(['mem_a', 'mem_b'], 10), e.store.markRecalled(['mem_a'], 20)])

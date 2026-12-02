@@ -29,7 +29,7 @@ import { writesDuring } from './helpers/fs-writes.ts'
 // FileTable 后端「不重写文件」看 node:fs/promises 的写调用记录（透传，见 helpers/fs-writes.ts），不比 mtime。
 vi.mock('node:fs/promises', async importOriginal => (await import('./helpers/fs-writes.ts')).recordWrites(await importOriginal()))
 
-/** 与 P0/P1 既有测试同一约定：只声明必填字段，可选字段（validTo/supersedes/workspacePath）
+/** 与其余存储测试同一约定：只声明必填字段，可选字段（validTo/supersedes/workspacePath）
  *  只在 partial 里显式传入时才出现——不写成 `key: undefined`，否则 encode/decode 往返后
  *  "键缺失" vs "键存在但值 undefined" 会制造假的不等。 */
 
@@ -75,7 +75,7 @@ const backends: Backend[] = [
     },
   },
   fileTableBackend('FileTable'),
-  // 解析缓存全开：刚写下的文件也进缓存，命中率最高。证明命中时结果不变、没有调用方改缓存里的对象（PC-09）
+  // 解析缓存全开：刚写下的文件也进缓存，命中率最高。证明命中时结果不变、没有调用方改缓存里的对象
   fileTableBackend('FileTable（缓存全开）', () => new ParseCache({ settleMs: 0 })),
 ]
 
@@ -513,7 +513,7 @@ describe.each(backends)('后端一致性：$name', ({ make }) => {
     expect(archived.filePath).toBe(join(h.wsDir(WS_A), ARCHIVE_DIR, 'd.md'))
   })
 
-  it('PA-25 copiesOf：同 id 在哪些作用域有副本，含只在 .archive/ 里的；全局在前、项目按路径排序；没有就是空；MemoryStore 透传', async () => {
+  it('copiesOf：同 id 在哪些作用域有副本，含只在 .archive/ 里的；全局在前、项目按路径排序；没有就是空；MemoryStore 透传', async () => {
     await h.seedFile({ dir: h.wsDir(WS_B), fileName: 'm.md', record: ws(WS_B, { id: 'mem_m', type: 'project' }) })
     await h.seedFile({ dir: h.wsDir(WS_A), fileName: 'm.md', record: ws(WS_A, { id: 'mem_m', type: 'project', status: 'deleted' }), archived: true })
     await h.seedFile({ dir: h.globalDir, fileName: 'm.md', record: record({ id: 'mem_m', type: 'project' }) })
@@ -702,7 +702,7 @@ describe.each(backends)('后端一致性：$name', ({ make }) => {
   const contentsIn = async (dir: string, id: string) =>
     (await table.readScope([dir], { includeArchive: true })).records.filter(r => r.record.id === id).map(r => r.record.content).sort()
 
-  describe('PA-26 清副本按目标种类与写删分流；会话视角定位在用优先、同龄按当前项目 → 全局 → 其他项目', () => {
+  describe('清副本按目标种类与写删分流；会话视角定位在用优先、同龄按当前项目 → 全局 → 其他项目', () => {
     /** 同 id 四份：全局、本项目在用、本项目归档、别的项目。 */
     const seedFour = async (globalUpdatedAt = 100) => {
       await h.seedFile({ dir: h.globalDir, fileName: 'p.md', record: record({ id: 'mem_p', content: '全局', updatedAt: globalUpdatedAt }) })
@@ -783,7 +783,7 @@ describe.each(backends)('后端一致性：$name', ({ make }) => {
     })
   })
 
-  describe('PA-27 put 返回实际写出的记录', () => {
+  describe('put 返回实际写出的记录', () => {
     it('返回的记录与盘上一致：召回统计取现有那份的，软删补上 deletedAt', async () => {
       await table.put(record({ id: 'mem_ret', content: '原样' }), {})
       await table.update('mem_ret', {}, c => ({ ...c, recallCount: 3, lastRecalledAt: 1787200000000 }))

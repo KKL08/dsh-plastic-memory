@@ -1031,7 +1031,7 @@ describe('自动体检调度：上次体检的兜底（没有完成记录时取�
 })
 
 describe('自动体检调度：模型用不了', () => {
-  it('PA-57 宿主回未登录：这次不跑、不算失败、不重新计时，到期的范围都记「模型用不了」和原因；下一次检查再试，登录后开始跑', async () => {
+  it('宿主回未登录：这次不跑、不算失败、不重新计时，到期的范围都记「模型用不了」和原因；下一次检查再试，登录后开始跑', async () => {
     let reply: HostReply = { code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 'Sign in to DeepSeek to use the account provider.' }
     const e = env({ llm: fakeHostLlm({ reply: () => reply }) })
     await e.store.create(record({ id: 'mem_g', content: '全局的记忆' }))
@@ -1186,7 +1186,7 @@ describe('自动体检调度：体检之后生成处理建议', () => {
   }
   const keepA = JSON.stringify({ action: 'keep-a', reason: '甲更新' })
 
-  it('故事 27：扫出的冲突接着用默认模型生成建议，卡上有建议；用量（含生成建议那次）记进这次的结果', async () => {
+  it('扫出的冲突接着用默认模型生成建议，卡上有建议；用量（含生成建议那次）记进这次的结果', async () => {
     const e = env({ llm: fakeHostLlm({ findings: conflict, suggestion: () => keepA }), suggestions: {} })
     await seedDue(e)
     e.scheduler.start()
@@ -1200,7 +1200,7 @@ describe('自动体检调度：体检之后生成处理建议', () => {
     expect((await e.readView()).scopes[0]?.lastResult?.usageTokens).toBe(1280 + 320)
   })
 
-  it('故事 28：生成建议失败不影响体检：照常算做完，失败次数和重试节奏不动，卡上写没生成成', async () => {
+  it('生成建议失败不影响体检：照常算做完，失败次数和重试节奏不动，卡上写没生成成', async () => {
     const e = env({ llm: fakeHostLlm({ findings: conflict, suggestion: () => ({ code: 'RATE_LIMIT', message: 'too many requests' }) }), suggestions: {} })
     await seedDue(e)
     e.scheduler.start()

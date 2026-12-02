@@ -75,7 +75,7 @@ function readUserVersion(): number {
 }
 
 describe('写锁：跨进程互斥', () => {
-  it('RL-01 子进程持锁时 run 等待，子进程释放后在下一次重试拿到', async () => {
+  it('子进程持锁时 run 等待，子进程释放后在下一次重试拿到', async () => {
     const holder = await startWorker('a')
     await holdInChild(holder, 'a', 1)
 
@@ -94,7 +94,7 @@ describe('写锁：跨进程互斥', () => {
     expect(warnings).toEqual([])
   })
 
-  it('RL-01 一直拿不到：累计 10 s 报 root-lock-timeout，计数归零，下一次 run 重新获取', async () => {
+  it('一直拿不到：累计 10 s 报 root-lock-timeout，计数归零，下一次 run 重新获取', async () => {
     const holder = await startWorker('a')
     await holdInChild(holder, 'a', 1)
 
@@ -117,7 +117,7 @@ describe('写锁：跨进程互斥', () => {
     expect(warnings).toEqual([])
   })
 
-  it('RL-02 kill -9 持锁的子进程后，第一次重试就拿到', async () => {
+  it('kill -9 持锁的子进程后，第一次重试就拿到', async () => {
     const holder = await startWorker('a')
     await holdInChild(holder, 'a', 1)
 
@@ -130,7 +130,7 @@ describe('写锁：跨进程互斥', () => {
     expect(timers.fired).toBe(1)
   })
 
-  it('RL-05 两个进程同时初始化同一个新记忆根：都成功，user_version 为 1', async () => {
+  it('两个进程同时初始化同一个新记忆根：都成功，user_version 为 1', async () => {
     const [a, b] = await Promise.all([startWorker('a', 'nopause'), startWorker('b', 'nopause')])
     a.send('run')
     b.send('run')
@@ -139,7 +139,7 @@ describe('写锁：跨进程互斥', () => {
     expect(readUserVersion()).toBe(1)
   })
 
-  it('RL-07 子进程第一次加锁后 stderr 没有 SQLite 实验特性警告，其他 ExperimentalWarning 照常', async () => {
+  it('子进程第一次加锁后 stderr 没有 SQLite 实验特性警告，其他 ExperimentalWarning 照常', async () => {
     const w = await startWorker('a', 'nopause')
     w.send('run')
     expect(await w.nextLine()).toBe('ran 1')
@@ -155,7 +155,7 @@ describe('写锁：跨进程互斥', () => {
     expect(stderr).toContain('ExperimentalWarning: 别的实验特性')
   })
 
-  it('RL-21 持锁期间锁库被删：这一批照常完成，下一批在新锁库上与另一进程恢复互斥', async () => {
+  it('持锁期间锁库被删：这一批照常完成，下一批在新锁库上与另一进程恢复互斥', async () => {
     const holder = await startWorker('a')
     await holdInChild(holder, 'a', 1)
     await rm(lockPath())
@@ -174,7 +174,7 @@ describe('写锁：跨进程互斥', () => {
 })
 
 describe('写锁：同进程', () => {
-  it('RL-03 两个实例互斥；同一实例嵌套、并发进入都不等待，最后一个离开才释放', async () => {
+  it('两个实例互斥；同一实例嵌套、并发进入都不等待，最后一个离开才释放', async () => {
     const a = newLock()
     const b = newLock()
     const order: string[] = []
@@ -217,7 +217,7 @@ describe('写锁：同进程', () => {
     expect([...a.warnings, ...b.warnings]).toEqual([])
   })
 
-  it('RL-05 初始化后加解锁 100 次：锁库 mtime、大小不变，锁目录里只有锁库', async () => {
+  it('初始化后加解锁 100 次：锁库 mtime、大小不变，锁目录里只有锁库', async () => {
     const { lock } = newLock()
     await lock.run(async () => {})
     const before = await stat(lockPath())
@@ -239,7 +239,7 @@ describe('写锁：退回无锁', () => {
   it.each([
     ['加载器返回不可用', () => undefined],
     ['加载器抛错', () => { throw new Error('no sqlite') }],
-  ])('RL-06 %s：照常执行，告警一次', async (_label, loadSqlite) => {
+  ])('%s：照常执行，告警一次', async (_label, loadSqlite) => {
     const { lock, timers, warnings } = newLock({ loadSqlite })
     await expect(lock.run(async () => 1)).resolves.toBe(1)
     await expect(lock.run(async () => 2)).resolves.toBe(2)
@@ -247,7 +247,7 @@ describe('写锁：退回无锁', () => {
     expect(timers.fired + timers.pending).toBe(0)
   })
 
-  it('RL-06 锁库是一个损坏的文件：照常执行，告警一次，锁库不被删也不被改', async () => {
+  it('锁库是一个损坏的文件：照常执行，告警一次，锁库不被删也不被改', async () => {
     await mkdir(dirname(lockPath()), { recursive: true })
     const garbage = Buffer.from('this is not a sqlite database\n'.repeat(200))
     await writeFile(lockPath(), garbage)
@@ -261,7 +261,7 @@ describe('写锁：退回无锁', () => {
   })
 
   // root 无视目录权限，造不出「不可写」
-  it.skipIf(process.getuid?.() === 0)('RL-06 锁目录不可写：照常执行，告警一次', async () => {
+  it.skipIf(process.getuid?.() === 0)('锁目录不可写：照常执行，告警一次', async () => {
     const dir = dirname(lockPath())
     await mkdir(dir, { recursive: true })
     await chmod(dir, 0o555)
@@ -288,11 +288,11 @@ describe('写锁：忙', () => {
     ['没有 errcode', { code: 'ERR_SQLITE_ERROR' }, false],
     ['不是对象', 'database is locked', false],
     ['undefined', undefined, false],
-  ])('RL-20 isSqliteBusy：%s', (_label, err, expected) => {
+  ])('isSqliteBusy：%s', (_label, err, expected) => {
     expect(isSqliteBusy(err)).toBe(expected)
   })
 
-  it('RL-20 初始化的 COMMIT 报忙：回滚后重试成功，user_version 为 1，期间不退回无锁', async () => {
+  it('初始化的 COMMIT 报忙：回滚后重试成功，user_version 为 1，期间不退回无锁', async () => {
     // 另一条连接在新锁库上开读事务、持共享锁：初始化的 BEGIN IMMEDIATE 能拿到，COMMIT 要排他锁，报忙
     await mkdir(dirname(lockPath()), { recursive: true })
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
@@ -316,7 +316,7 @@ describe('写锁：忙', () => {
     expect(warnings).toEqual([])
   })
 
-  it('RL-20 同一次获取的多个等待者一起超时，之后再获取成功；忙不退回无锁', async () => {
+  it('同一次获取的多个等待者一起超时，之后再获取成功；忙不退回无锁', async () => {
     const a = newLock()
     const aIn = deferred()
     const releaseA = deferred()

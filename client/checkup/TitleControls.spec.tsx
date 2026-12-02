@@ -761,7 +761,7 @@ describe('英文界面', () => {
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
   }
 
-  it('项目：按钮和菜单项用 spec 的译名', () => {
+  it('项目：按钮和菜单项用英文译名', () => {
     openEn(APP)
     expect(within(head()).getByRole('button', { name: /^Check now/ })).toBeInTheDocument()
     const auto = within(head()).getByRole('button', { name: 'Auto checkup for app: Every 7 days, following All' })

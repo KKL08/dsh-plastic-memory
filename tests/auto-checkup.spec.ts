@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { checkupKey, resolveAutoCheckup, type AutoCheckupFrequency, type ScopeOrAll } from '../src/gui/contract.ts'
 import { AUTO_CHECKUP_MAX_FAILURES, AUTO_CHECKUP_RETRY_MS, autoCheckupDue, autoCheckupRetryAt, isRetryLimitReached } from '../src/governance/auto-checkups.ts'
 
-// 自动体检的纯函数：继承解析（契约，服务端调度和客户端菜单共用）按 spec「自动体检情况表」逐行断言，以 discussion 为例；到期计算（治理层）。
+// 自动体检的纯函数：继承解析（契约，服务端调度和客户端菜单共用）逐种情况断言，以 discussion 为例；到期计算（治理层）。
 
 const ALL: ScopeOrAll = { kind: 'all' }
 const DISCUSSION: ScopeOrAll = { kind: 'workspace', workspacePath: '/work/discussion' }

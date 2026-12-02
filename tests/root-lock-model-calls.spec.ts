@@ -17,7 +17,7 @@ import { record } from './helpers/record.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { depthLock, unlockedModel } from './helpers/depth-lock.ts'
 
-// RL-12 持锁时不等模型：写锁换成记录持锁深度的替身，模型换成假的、被调用时记下此刻的深度。
+// 持锁时不等模型：写锁换成记录持锁深度的替身，模型换成假的、被调用时记下此刻的深度。
 // 其余是接线层同款的真实组件、真实临时目录。每条路径都断言：确实进过锁（maxDepth ≥ 1），模型每次被调用时深度为 0。
 
 const NOW = 10 * RETENTION_MS
@@ -95,8 +95,8 @@ function expectModelOutsideLock(e: Env) {
   expect(e.lock.depth).toBe(0)
 }
 
-describe('RL-12 持锁时不等模型', () => {
-  it('RL-12 提升：认领段在锁内，不调模型', async () => {
+describe('持锁时不等模型', () => {
+  it('提升：认领段在锁内，不调模型', async () => {
     const e = env()
     const entry = await seedCandidate(e)
     await e.run({ cmd: 'promote', decisionId: entry.id, target: 'global' })
@@ -104,7 +104,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 留在本项目：认领段在锁内，不调模型', async () => {
+  it('留在本项目：认领段在锁内，不调模型', async () => {
     const e = env()
     const entry = await seedCandidate(e)
     await e.run({ cmd: 'keep-local', decisionId: entry.id })
@@ -112,7 +112,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 忽略超限：认领段在锁内，不调模型', async () => {
+  it('忽略超限：认领段在锁内，不调模型', async () => {
     const e = env()
     const { entry } = await e.decisions.upsert({ kind: 'overflow', memoryIds: [], summary: '超出上限', fingerprint: '1' }, 1)
     await e.run({ cmd: 'dismiss-overflow', decisionId: entry.id })
@@ -120,7 +120,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 撤销：认领段在锁内，不调模型', async () => {
+  it('撤销：认领段在锁内，不调模型', async () => {
     const e = env()
     const entry = await seedPair(e)
     await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' })
@@ -129,7 +129,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 确认工具裁决：认领段在锁内，不调模型', async () => {
+  it('确认工具裁决：认领段在锁内，不调模型', async () => {
     const e = env()
     const entry = await seedPair(e)
     const r = await executeConfirm(
@@ -141,7 +141,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 draft-edit：生成草稿时不持锁', async () => {
+  it('draft-edit：生成草稿时不持锁', async () => {
     const e = env(() => JSON.stringify({ content: '1. 跑测试\n2. 打包', summary: '发版两步' }))
     await e.store.create(record({ id: 'mem_l', name: '发版流程', scope: 'workspace', workspacePath: SESSION_WS, content: `发版流程：${'先跑测试再打包，'.repeat(20)}`, summary: '发版步骤' }))
     await e.run({ cmd: 'draft-edit', adviceType: 'bloat', memories: [{ memoryId: 'mem_l', layer: { kind: 'workspace', workspacePath: SESSION_WS } }] } as MemoryCommand)
@@ -149,7 +149,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 手动体检：模型调用期间不持锁，写盘各自进锁', async () => {
+  it('手动体检：模型调用期间不持锁，写盘各自进锁', async () => {
     const e = env()
     await seedPair(e)
     await e.run({ cmd: 'scan', layer: { kind: 'global' } })
@@ -158,7 +158,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 自动体检：模型调用期间不持锁，写盘各自进锁', async () => {
+  it('自动体检：模型调用期间不持锁，写盘各自进锁', async () => {
     const e = env()
     await seedPair(e)
     await e.autoCheckups.set({ kind: 'global' }, 1)
@@ -170,7 +170,7 @@ describe('RL-12 持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
-  it('RL-12 视图写入：替换间隔的等待在锁外，替换本身在锁内', async () => {
+  it('视图写入：替换间隔的等待在锁外，替换本身在锁内', async () => {
     const lock = depthLock()
     const sleeps: Array<{ ms: number; depth: number }> = []
     const writer = new ViewWriter({

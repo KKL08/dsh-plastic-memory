@@ -12,7 +12,7 @@ import { isVisibleTo, type CopyRef } from '../governance/decisions.ts'
 const RECHECKED: LocateOptions = { isMissRechecked: true }
 
 /**
- * 跨 workspace 门（S2）：治理工具只在用户明确要求处理其他项目时才动其他项目的记录。
+ * 跨 workspace 门：治理工具只在用户明确要求处理其他项目时才动其他项目的记录。
  * 可见集合 = global + 当前 workspace；判定只看定位结果的 scope / workspacePath。
  */
 

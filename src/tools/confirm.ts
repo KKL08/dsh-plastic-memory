@@ -118,7 +118,7 @@ export interface GroupAcceptResult {
   message: string
 }
 
-/** 成组接受结果文字里的固定片段：措辞由提示词审查定稿，测试按常量比较。 */
+/** 成组接受结果文字里的固定片段：测试按常量比较。 */
 export const GROUP_ACCEPT_TEXT = {
   accepted: '已接受',
   skipped: '没接受',

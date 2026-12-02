@@ -751,7 +751,7 @@ export interface CustomTypeDraft {
 
 export type CustomTypeError = 'required' | 'name-format' | 'name-builtin' | 'name-removed-preset' | 'name-taken' | 'name-pending' | 'label-taken' | 'decay-invalid'
 
-/** 新增类型的初始草稿：召回方式、治理优先级预选「搜索」「中」，分段控件打开就有选中项（2026-10-25 用户定）。 */
+/** 新增类型的初始草稿：召回方式、治理优先级预选「搜索」「中」，分段控件打开就有选中项。 */
 export const EMPTY_TYPE_DRAFT: CustomTypeDraft = {
   name: '', label: '', description: '', whenToSave: '', howToUse: '', recall: 'search', governancePriority: 'medium', decayDays: '',
 }

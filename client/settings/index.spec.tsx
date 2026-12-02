@@ -62,7 +62,7 @@ describe('applySettings', () => {
     expect(selectPanel).toHaveBeenCalledWith(PANEL_ID)
   })
 
-  it('状态卡「打开记忆页 ›」（入口⑤）：先写导航目标（「全部」的处理视图）再切到记忆页', () => {
+  it('状态卡「打开记忆页 ›」：先写导航目标（「全部」的处理视图）再切到记忆页', () => {
     const { registered, selectPanel, nav } = setup()
     const Card = registered[0]!.component
     render(<Card {...props} view="page" />)

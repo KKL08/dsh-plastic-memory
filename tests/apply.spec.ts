@@ -243,12 +243,12 @@ describe('apply', () => {
     expect([...MEMORY_TOOL_NAMES].sort()).toEqual(ctx.registered)
   })
 
-  it('governance.enabled=false 时只注册 P0 三工具 + memory_snapshot（快照写入/恢复必须成对）', async () => {
+  it('governance.enabled=false 时只注册治理以外的工具 + memory_snapshot（快照写入/恢复必须成对）', async () => {
     // Config 的 governance 嵌套对象会自动取默认值 {enabled:true,onWrite:true}（已实测），
     // 显式传 false 才关闭治理工具。forget 仍持有快照能力这一点不由本测试断言——
     // 是 mockCtx 的 tools.register 只记 name 把 deps 丢了（defineTool 的 stub 本身是原样返回的）——
     // 该保证靠读 src/index.ts 里 forget 注册位于治理开关之上确认。
-    // memory_snapshot 同样放在治理开关之外（Fix F）：治理关闭时 forget 仍会拍快照，
+    // memory_snapshot 同样放在治理开关之外：治理关闭时 forget 仍会拍快照，
     // 没有恢复入口的话 14 天保留窗口的快照就是死存储。
     const ctx = mockCtx()
     const memoryRoot = await makeTmpRoot()
@@ -299,7 +299,7 @@ describe('apply', () => {
     ])
   })
 
-  it('PA-19 九个工具的描述与参数说明里不出现「桶」', async () => {
+  it('九个工具的描述与参数说明里不出现「桶」', async () => {
     type ToolDef = { name: string; description: string; parameters: unknown }
     const defs = new Map<string, ToolDef>()
     const ctx = { ...mockCtx(), tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } } }
@@ -662,7 +662,7 @@ describe('GUI 命令接线', () => {
 })
 
 /**
- * 侧表落文件与旧 KV 导入（spec「侧表」、测试第 4 层）：storageDomain 退出必需注入，只在首次侧表访问时
+ * 侧表落文件与旧 KV 导入：storageDomain 退出必需注入，只在首次侧表访问时
  * 经 ctx.get 探测、惰性打开旧域导入 snapshots 与 pending；apply 期间 .state/ 不出现。
  */
 /** 自动体检：宿主有计时服务时创建调度器；没有会话，用宿主默认模型；插件卸载时停。 */
@@ -1196,7 +1196,7 @@ const visibleSnapshots = (session: Session) =>
   session.deriveMessages().map(snapshotTextOf).filter((text): text is string => text !== undefined)
 
 /**
- * 注入链（spec「快照改走插件自己的消息」）：快照是本插件自己的一条 user 消息，发送点只有 agent/pre-step 与
+ * 注入链：快照是本插件自己的一条 user 消息，发送点只有 agent/pre-step 与
  * agent/request-error 两个监听，发不发只看会话可见历史里最后一份快照。测试台按宿主回合循环的顺序走一步：
  * pre-step（next 里先做里层监听的事，如压缩）→ 第一步没有消息时宿主直接收尾 → 否则先写系统提示词、再按序写入 decision 的消息。
  */
@@ -1795,7 +1795,7 @@ describe('语义扫描请求形状', () => {
 })
 
 /**
- * 子 agent 的委派信息（spec 第 10–15 条）：深度、直接父会话取自宿主 header，mode 现读宿主 subagent 投影。
+ * 子 agent 的委派信息：深度、直接父会话取自宿主 header，mode 现读宿主 subagent 投影。
  * 会话是宿主真 Session；sessionProjections、sessionQuery 是进程边界上的替身。
  */
 describe('子 agent 委派信息', () => {
@@ -2631,7 +2631,7 @@ describe('写锁接线', () => {
     return () => fireUntilSettled(probed, timers).then(() => probed)
   }
 
-  it('RL-15 接线层：旧实例卸载时还有没写完的写入，新实例同时写入：每次写入都在写锁内，新旧实例互斥，结果和串行一致', async () => {
+  it('接线层：旧实例卸载时还有没写完的写入，新实例同时写入：每次写入都在写锁内，新旧实例互斥，结果和串行一致', async () => {
     const memoryRoot = await makeTmpRoot()
     const config = new Config({ memoryRoot, governance: { enabled: false, onWrite: false } } as never)
     const cwd = await realpath(await makeTmpRoot())
@@ -2702,7 +2702,7 @@ describe('写锁接线', () => {
     expect((await indexedIds(memoryDir)).sort()).toEqual(saved.map(r => r.record!.id).sort())
   })
 
-  it('RL-19 接线层：界面裁决命令认领之后整段在写锁内', async () => {
+  it('接线层：界面裁决命令认领之后整段在写锁内', async () => {
     const memoryRoot = await makeTmpRoot()
     const defs: Array<{ handler(inv: { rawInput: string; agent: unknown }): Promise<{ kind: string; text?: string }> }> = []
     const ctx = mockCtx({ commands: { register: (def) => { defs.push(def as (typeof defs)[number]); return () => {} } } })

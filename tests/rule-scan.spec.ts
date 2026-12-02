@@ -30,7 +30,7 @@ describe('detectSecrets', () => {
     expect(detectSecrets('密码:公司统一走单点登录')).toEqual([])
   })
 
-  it('高危模式标 critical、宽泛模式标 suspected（D6 分级）', () => {
+  it('高危模式标 critical、宽泛模式标 suspected', () => {
     expect(detectSecrets(`key 是 ${FAKE_SECRET.sk}`)[0].severity).toBe('critical')
     expect(detectSecrets(`账号 ${FAKE_SECRET.aws}`)[0].severity).toBe('critical')
     expect(detectSecrets('password = TESTONLYpassw0rd')[0].severity).toBe('suspected')

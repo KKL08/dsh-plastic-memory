@@ -253,7 +253,7 @@ describe('横向冲突卡的处理建议', () => {
   })
 })
 
-describe('体检之后的建议：「正在生成」、名额用完、「全部补上」（票 08）', () => {
+describe('体检之后的建议：「正在生成」、名额用完、「全部补上」', () => {
   type Horizontal = Extract<PendingItem, { kind: 'conflict-horizontal' }>
   const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
   /** 第 n 条横向冲突（各自两条记忆）。 */
@@ -389,7 +389,7 @@ describe('体检之后的建议：「正在生成」、名额用完、「全部�
   })
 })
 
-describe('横向冲突卡：采纳建议、直接处理（票 05）', () => {
+describe('横向冲突卡：采纳建议、直接处理', () => {
   type Horizontal = Extract<PendingItem, { kind: 'conflict-horizontal' }>
   const withState = (extra: Partial<Horizontal>): PendingItem => ({ ...horizontal, ...extra }) as PendingItem
   const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的，B 是推断的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }

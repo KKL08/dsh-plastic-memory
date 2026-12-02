@@ -18,7 +18,7 @@ import type { MemoryRecord } from '../record-schema.ts'
 export const USAGE_SIGNAL_KINDS = ['full-read', 'confirm', 'quick-correction'] as const
 export type UsageSignalKind = (typeof USAGE_SIGNAL_KINDS)[number]
 
-/** 最后一次召回之后多久之内的纠错算「很快」：24 小时（暂定，梦境用起来以后再看）。 */
+/** 最后一次召回之后多久之内的纠错算「很快」：24 小时（暂定）。 */
 export const QUICK_CORRECTION_WINDOW_MS = 24 * 60 * 60 * 1000
 
 /** 记一笔信号。scope 是作用域的标准键（scopeKey）。 */

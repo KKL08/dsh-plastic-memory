@@ -79,7 +79,7 @@ async function contentReads(fn: () => Promise<unknown>): Promise<string[]> {
 }
 
 describe('解析缓存：FileTable 读取路径', () => {
-  it('PC-01：文件没变时第二次 readScope 不读文件内容，结果逐字段相同；召回统计每次现合并', async () => {
+  it('文件没变时第二次 readScope 不读文件内容，结果逐字段相同；召回统计每次现合并', async () => {
     await seed('a', { id: 'mem_a', tags: ['x'] })
     await seed('b', { id: 'mem_b' })
     const t = newTable()
@@ -93,7 +93,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect(third.records.find(l => l.record.id === 'mem_a')!.record).toMatchObject({ recallCount: 3, lastRecalledAt: 42 })
   })
 
-  it('PC-02：改了内容、大小变了，下一次读拿到新内容', async () => {
+  it('改了内容、大小变了，下一次读拿到新内容', async () => {
     const path = await seed('a', { id: 'mem_a', content: 'old' })
     const t = newTable()
     await t.readScope([globalDir()])
@@ -101,7 +101,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect((await t.readScope([globalDir()])).records[0]!.record.content).toBe('new and longer')
   })
 
-  it('PC-03：同大小改写后把 mtime 设回原值，ctime 变了，下一次读拿到新内容', async () => {
+  it('同大小改写后把 mtime 设回原值，ctime 变了，下一次读拿到新内容', async () => {
     const path = await seed('a', { id: 'mem_a', content: 'aaaa' })
     await utimes(path, OLD_SECONDS, OLD_SECONDS)   // 整秒：设回去之后逐位相同
     const before = await stat(path)
@@ -114,7 +114,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect((await t.readScope([globalDir()])).records[0]!.record.content).toBe('bbbb')
   })
 
-  it('PC-04：写临时文件再 rename 盖过去，同大小、mtime 设回原值，inode 变了，下一次读拿到新内容', async () => {
+  it('写临时文件再 rename 盖过去，同大小、mtime 设回原值，inode 变了，下一次读拿到新内容', async () => {
     const path = await seed('a', { id: 'mem_a', content: 'aaaa' })
     await utimes(path, OLD_SECONDS, OLD_SECONDS)
     const t = newTable()
@@ -126,7 +126,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect((await t.readScope([globalDir()])).records[0]!.record.content).toBe('cccc')
   })
 
-  it('PC-05：改动距读前时刻不到 3 s 的文件不进缓存，时钟前进 3 s 后再读才进', async () => {
+  it('改动距读前时刻不到 3 s 的文件不进缓存，时钟前进 3 s 后再读才进', async () => {
     const path = await seed('a', { id: 'mem_a' })
     const s = await stat(path)
     const t = newTable()
@@ -138,7 +138,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect(await contentReads(() => t.readScope([globalDir()]))).toEqual([])
   })
 
-  it('PC-05：mtime 在读前时刻之后的文件不进缓存', async () => {
+  it('mtime 在读前时刻之后的文件不进缓存', async () => {
     const path = await seed('a', { id: 'mem_a' })
     const future = new Date(Date.now() + 3_600_000)
     await utimes(path, future, future)
@@ -147,7 +147,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect(await contentReads(() => t.readScope([globalDir()]))).toEqual([path])
   })
 
-  it('PC-05：粗时间戳下读取中途被同大小改写、签名不变，读取拖到窗口之外才收尾，这次结果也不进缓存', async () => {
+  it('粗时间戳下读取中途被同大小改写、签名不变，读取拖到窗口之外才收尾，这次结果也不进缓存', async () => {
     await seed('a', { id: 'mem_a', content: 'aaaa' })
     const T = 1_800_000_000_000
     fsHooks.coarseTime = T   // 改写前后 stat 给出同一个签名（同 inode、同大小、同一格时间戳）
@@ -163,7 +163,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect((await t.readScope([globalDir()])).records[0]!.record.content).toBe('bbbb')
   })
 
-  it('PC-06：.workspace 标记改成另一个项目路径，同一文件按新位置解析', async () => {
+  it('.workspace 标记改成另一个项目路径，同一文件按新位置解析', async () => {
     const dir = join(root, workspaceDirName('/p/a'))
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, WORKSPACE_MARKER), '/p/a\n')
@@ -174,7 +174,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect((await t.readScope([dir])).records[0]!.record.workspacePath).toBe('/p/b')
   })
 
-  it('PC-09：命中缓存时改返回记录的嵌套字段抛错，改顶层字段不影响缓存', async () => {
+  it('命中缓存时改返回记录的嵌套字段抛错，改顶层字段不影响缓存', async () => {
     await seed('a', { id: 'mem_a', tags: ['x'] })
     const t = newTable()
     await t.readScope([globalDir()])
@@ -218,7 +218,7 @@ describe('解析缓存：FileTable 读取路径', () => {
     expect(second.quarantined[0]!.error).not.toContain('AAAAAAAAAAAAAAAAAAAA')
   })
 
-  it('PC-12：同一组检索查询，开缓存和关缓存结果完全一致（全部命中、部分命中、零命中预筛）', async () => {
+  it('同一组检索查询，开缓存和关缓存结果完全一致（全部命中、部分命中、零命中预筛）', async () => {
     await seed('deploy', { id: 'mem_d', content: 'deploy hook 部署流程', tags: ['ci'] })
     await seed('cache', { id: 'mem_c', content: '缓存失效 deploy' })
     await seed('misc', { id: 'mem_m', content: '无关内容' })
@@ -256,7 +256,7 @@ describe('解析缓存：写路径逐出与维护点', () => {
     })
   }
 
-  it('PC-07：彻底删除含密钥的记忆后，readScope 与检索都不交出它的原文，缓存当场逐出', async () => {
+  it('彻底删除含密钥的记忆后，readScope 与检索都不交出它的原文，缓存当场逐出', async () => {
     const path = await seed('secret', { id: 'mem_s', content: `token ${SECRET}` })
     await seed('other', { id: 'mem_o', content: 'token 无关' })
     const cache = new ParseCache<never>()
@@ -271,7 +271,7 @@ describe('解析缓存：写路径逐出与维护点', () => {
     expect(JSON.stringify(await searchOf(t)('token'))).not.toContain(SECRET)
   })
 
-  it('PC-07：读取进行到一半时被彻底删除、旧条目被回填，之后的读取也不交出它；下一次读这个目录后缓存里没有它', async () => {
+  it('读取进行到一半时被彻底删除、旧条目被回填，之后的读取也不交出它；下一次读这个目录后缓存里没有它', async () => {
     const path = await seed('secret', { id: 'mem_s', content: `token ${SECRET}` })
     await seed('other', { id: 'mem_o', content: 'token 无关' })
     const sig = await signatureOf(path)
@@ -291,7 +291,7 @@ describe('解析缓存：写路径逐出与维护点', () => {
     expect(JSON.stringify(await searchOf(t)('token'))).not.toContain(SECRET)
   })
 
-  it('PC-07：软删搬进 .archive/ 后，原路径的条目没了', async () => {
+  it('软删搬进 .archive/ 后，原路径的条目没了', async () => {
     const path = await seed('a', { id: 'mem_a' })
     const cache = new ParseCache<never>()
     const t = newTable(cache)
@@ -308,7 +308,7 @@ describe('解析缓存：写路径逐出与维护点', () => {
     cache.store(path, await signatureOf(path), GLOBAL, Number.MAX_SAFE_INTEGER, { raw, decoded } as never)
   }
 
-  it('PC-08：缓存说顶层这条已删、磁盘上仍在用：不搬 .archive/，路径逐出，下一次维护照常', async () => {
+  it('缓存说顶层这条已删、磁盘上仍在用：不搬 .archive/，路径逐出，下一次维护照常', async () => {
     const path = await seed('a', { id: 'mem_a', name: 'a' })
     const cache = new ParseCache<never>()
     const t = newTable(cache)
@@ -320,7 +320,7 @@ describe('解析缓存：写路径逐出与维护点', () => {
     expect(await indexedIds(globalDir())).toEqual(['mem_a'])
   })
 
-  it('PC-08：缓存原文需要重新编码、磁盘上其实不同：不回写', async () => {
+  it('缓存原文需要重新编码、磁盘上其实不同：不回写', async () => {
     const path = await seed('a', { id: 'mem_a', name: 'a' })
     const before = await readFile(path, 'utf8')
     const cache = new ParseCache<never>()
@@ -332,7 +332,7 @@ describe('解析缓存：写路径逐出与维护点', () => {
     expect(cache.lookup(path, await signatureOf(path), GLOBAL)).toBeUndefined()
   })
 
-  it('PC-08：缓存说 .archive/ 里这条已超保留期、磁盘上刚删不久：不物理删除', async () => {
+  it('缓存说 .archive/ 里这条已超保留期、磁盘上刚删不久：不物理删除', async () => {
     const archive = join(globalDir(), ARCHIVE_DIR)
     const path = await seed('a', { id: 'mem_a', name: 'a', status: 'deleted', deletedAt: clock }, archive)
     const cache = new ParseCache<never>()
@@ -343,7 +343,7 @@ describe('解析缓存：写路径逐出与维护点', () => {
     expect(cache.lookup(path, await signatureOf(path), GLOBAL)).toBeUndefined()
   })
 
-  it('PC-08：racy 窗口内被同大小改写的在用记录，维护点写出的主题索引反映新内容', async () => {
+  it('racy 窗口内被同大小改写的在用记录，维护点写出的主题索引反映新内容', async () => {
     const path = await seed('a', { id: 'mem_a', name: 'aaaa', summary: '旧摘要xx' })
     const T = 1_800_000_000_000
     fsHooks.coarseTime = T   // 改写前后签名相同

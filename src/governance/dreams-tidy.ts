@@ -20,7 +20,7 @@ export const TIDY_SUMMARY_MAX = 120
 export const TIDY_TAGS_MAX = 12
 
 /**
- * 提示词「输入说明」里讲 usage 字段的那一段：每条记忆的使用情况只作参考。措辞由提示词审查定稿。
+ * 提示词「输入说明」里讲 usage 字段的那一段：每条记忆的使用情况只作参考。
  */
 export const TIDY_USAGE_NOTE = 'usage 是这条记忆的使用情况，判断注入档位和摘要时作参考：recalls 是带进过多少个会话；fullReads 是有多少个会话专门按 id 读过它的全文；confirms 是被确认仍然准确的次数；quickCorrections 是带进会话之后不久被纠错的次数。usage 里只有 recalls 时，表示这次拿不到另外三项，按 recalls 和正文判断。次数是参考，结合正文判断这条记忆在多少会话里用得上。'
 

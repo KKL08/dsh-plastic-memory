@@ -48,7 +48,7 @@ function withCopyRedactionIgnored(subject: Subject<MemoryWorld, MemOp>): Subject
 
 // 强制模板：只随机内部的调度（和少量初始盘面），每组统计对上了几种不同的串行顺序。
 // 不变量（secretSubject）：快照里带明文密钥的那条记录，它自己那一层必须还在
-describe('IL-02③ 与密钥硬删的强制模板', () => {
+describe('侧表读改写与密钥硬删的强制模板', () => {
   it('拍快照 × 密钥硬删（含同一条；全局可有一份相同的独立副本，这时只删项目这一层）：硬删返回后任何快照里都没有它的明文', async ({ signal }) => withInterleaveCase(signal, async () => {
     const tally = new Map<string, number>()
     await fc.assert(

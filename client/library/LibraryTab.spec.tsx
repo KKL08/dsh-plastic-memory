@@ -218,7 +218,7 @@ describe('全部记忆', () => {
     expect(within(result()).getByRole('button', { name: '删除' })).toBeInTheDocument()
   })
 
-  it('PA-44 撤销删除时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，结果行照旧', async () => {
+  it('撤销删除时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，结果行照旧', async () => {
     const gateway = createFakeGateway({
       views: { library: library() },
       respond: command => command.cmd === 'restore'
@@ -793,7 +793,7 @@ describe('记忆查看：单条修改', () => {
     expect(gateway.opened).toEqual([{ path: '/m/app-1/a1.md' }])
   })
 
-  it('故事 1：含密钥或没有版本（digest）的不显示「修改」；「全部」范围同样有「修改」', () => {
+  it('含密钥或没有版本（digest）的不显示「修改」；「全部」范围同样有「修改」', () => {
     const secret = memory({ id: 'a3', content: '部署 token [已隐藏]', digest: 'sha1:a3', hasSecret: true })
     const bare = memory({ id: 'a4', content: '没有版本的那条' })
     const { utils } = setup({ items: [target, secret, bare] })
@@ -804,7 +804,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row()).getByRole('button', { name: '修改' })).toBeInTheDocument()
   })
 
-  it('故事 2：点「修改」在这一行下展开面板，行尾按钮收起；默认停在「让模型改」', () => {
+  it('点「修改」在这一行下展开面板，行尾按钮收起；默认停在「让模型改」', () => {
     setup()
     open()
     const li = row()
@@ -819,7 +819,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row()).getByRole('button', { name: '修改' })).toBeInTheDocument()
   })
 
-  it('故事 2：同一时刻只展开一个面板；没写东西时直接换过去', () => {
+  it('同一时刻只展开一个面板；没写东西时直接换过去', () => {
     setup()
     open()
     open(row('提交前跑 typecheck'))
@@ -828,7 +828,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row()).getByRole('button', { name: '修改' })).toBeInTheDocument()
   })
 
-  it('故事 2：已展开的面板有没发出的输入时，换行前先原位问「放弃刚写的内容？」；取消留在原处，确认后再换', () => {
+  it('已展开的面板有没发出的输入时，换行前先原位问「放弃刚写的内容？」；取消留在原处，确认后再换', () => {
     setup()
     open()
     write('再短一点')
@@ -845,7 +845,7 @@ describe('记忆查看：单条修改', () => {
     expect(ask()).toHaveValue('')
   })
 
-  it('故事 2：已出稿没应用也算没保存的内容，换行前先问', async () => {
+  it('已出稿没应用也算没保存的内容，换行前先问', async () => {
     setup()
     open()
     write('改成周四')
@@ -854,7 +854,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row('提交前跑 typecheck')).getByRole('group', { name: '放弃刚写的内容？' })).toBeInTheDocument()
   })
 
-  it('故事 2a：选过手动改，下次在别的行打开也停在手动改（和待处理共用偏好）', () => {
+  it('选过手动改，下次在别的行打开也停在手动改（和待处理共用偏好）', () => {
     setup()
     open()
     fireEvent.click(screen.getByRole('tab', { name: '手动改' }))
@@ -864,7 +864,7 @@ describe('记忆查看：单条修改', () => {
     expect(localStorage.getItem(EDIT_MODE_STORAGE_KEY)).toBe('manual')
   })
 
-  it('故事 2b：切换方式不丢输入；生成中切换控件置灰', async () => {
+  it('切换方式不丢输入；生成中切换控件置灰', async () => {
     setup({ respond: command => (command.cmd === 'draft-edit' ? new Promise<never>(() => {}) : { ok: true, cmd: command.cmd }) })
     open()
     write('改成周四')
@@ -875,7 +875,7 @@ describe('记忆查看：单条修改', () => {
     expect(screen.getByRole('tab', { name: '手动改' })).toBeDisabled()
   })
 
-  it('故事 2c：手动改：正文预填，「更多」里是名称、摘要、标签；字数、说明；正文或名称为空时「保存」置灰', () => {
+  it('手动改：正文预填，「更多」里是名称、摘要、标签；字数、说明；正文或名称为空时「保存」置灰', () => {
     localStorage.setItem(EDIT_MODE_STORAGE_KEY, 'manual')
     setup()
     open()
@@ -893,7 +893,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(li).getByRole('button', { name: '保存' })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('故事 2d：手动改保存发 edit-memory（带层和打开时的版本），行内换成新内容、标「已改写」，结果行「已保存修改 · 撤销」', async () => {
+  it('手动改保存发 edit-memory（带层和打开时的版本），行内换成新内容、标「已改写」，结果行「已保存修改 · 撤销」', async () => {
     localStorage.setItem(EDIT_MODE_STORAGE_KEY, 'manual')
     const { commands } = setup()
     open()
@@ -907,7 +907,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(li).getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
-  it('故事 3：标签「想怎么改这条？」，下面「常用写法（可选）」跟四个快捷意图，文本框有占位例句', () => {
+  it('标签「想怎么改这条？」，下面「常用写法（可选）」跟四个快捷意图，文本框有占位例句', () => {
     setup()
     open()
     const intents = screen.getByRole('group', { name: '常用写法（可选）' })
@@ -915,7 +915,7 @@ describe('记忆查看：单条修改', () => {
     expect(ask()).toHaveAttribute('placeholder', '也可以直接输入你的要求，例如：「每周三发版」已经不对了，现在改成每周四，以这个为准。')
   })
 
-  it('故事 4：点快捷意图把模板填进文本框（替换原有内容），按钮按下，选中第一个「___」', () => {
+  it('点快捷意图把模板填进文本框（替换原有内容），按钮按下，选中第一个「___」', () => {
     setup()
     open()
     write('原来写的')
@@ -937,7 +937,7 @@ describe('记忆查看：单条修改', () => {
     expect(box).toHaveValue('补上：___（原文没有，按我写的加）。')
   })
 
-  it('故事 5：要求必填：空着或只有空白时「生成修改」置灰并提示怎么开头；有内容就能发（留着「___」也行），不带建议类型', async () => {
+  it('要求必填：空着或只有空白时「生成修改」置灰并提示怎么开头；有内容就能发（留着「___」也行），不带建议类型', async () => {
     const { commands } = setup({ model: 'deepseek-v4-flash' })
     open()
     const button = () => screen.getByRole('button', { name: '生成修改' })
@@ -954,14 +954,14 @@ describe('记忆查看：单条修改', () => {
     expect(commands()).toEqual([{ cmd: 'draft-edit', memories: [{ memoryId: 'a1', layer: app }], request: '补上：___（原文没有，按我写的加）。' }])
   })
 
-  it('故事 6：面板说明写清模型只用原文和你写的信息', () => {
+  it('面板说明写清模型只用原文和你写的信息', () => {
     setup()
     open()
     const note = screen.getByText('模型按原文和你的要求改写这条记忆，格式由它保持，比手动改文件稳妥。它只用你写的信息，不会自己补充。会消耗少量 token。')
     expect(note.closest('.pm-model-note')?.querySelector('svg')).not.toBeNull()
   })
 
-  it('故事 7：生成中只锁这一行（别的行照常能点）；「停止」回到写要求，输入保留', async () => {
+  it('生成中只锁这一行（别的行照常能点）；「停止」回到写要求，输入保留', async () => {
     setup({ respond: command => (command.cmd === 'draft-edit' ? new Promise<never>(() => {}) : { ok: true, cmd: command.cmd }) })
     open()
     write('改成周四')
@@ -974,7 +974,7 @@ describe('记忆查看：单条修改', () => {
     expect(ask()).toHaveValue('改成周四')
   })
 
-  it('故事 8：出稿后左右对照、字数变化，「放弃 · 再改改 · 应用」；再改改带上一稿和此前的要求', async () => {
+  it('出稿后左右对照、字数变化，「放弃 · 再改改 · 应用」；再改改带上一稿和此前的要求', async () => {
     const { commands } = setup()
     open()
     write('「每周三发版」已经不对了，现在是「每周四」，以这个为准。')
@@ -994,7 +994,7 @@ describe('记忆查看：单条修改', () => {
     })
   })
 
-  it('故事 9：应用发 edit-memory；行内换成新内容、高亮一次、标「已改写」（中性胶囊），结果行「已按你的要求改写这条 · 撤销」；撤销发 undo，结果行和「已改写」都收起', async () => {
+  it('应用发 edit-memory；行内换成新内容、高亮一次、标「已改写」（中性胶囊），结果行「已按你的要求改写这条 · 撤销」；撤销发 undo，结果行和「已改写」都收起', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { gateway, commands } = setup()
     open()
@@ -1020,7 +1020,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row()).queryByText('已改写')).toBeNull()
   })
 
-  it('故事 9：结果行在展开别的面板后收起（「已改写」留着）；撤销被拒时写明原因', async () => {
+  it('结果行在展开别的面板后收起（「已改写」留着）；撤销被拒时写明原因', async () => {
     const { gateway } = setup({ respond: command => (command.cmd === 'undo' ? { ok: false, cmd: 'undo', code: 'stale' } : respondWith()(command)) })
     open()
     write('改成周四')
@@ -1035,7 +1035,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row('每周四发版，先跑测试再打包。')).getByText('已改写')).toBeInTheDocument()
   })
 
-  it('故事 10：要求里有高危密钥：不发送，面板里写明原因', async () => {
+  it('要求里有高危密钥：不发送，面板里写明原因', async () => {
     const { commands } = setup()
     open()
     write(`把 ${critical} 删掉`)
@@ -1044,7 +1044,7 @@ describe('记忆查看：单条修改', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('要求里有高危密钥，没有发送。去掉密钥再生成。')
   })
 
-  it('故事 11：应用时这条已被别处改过（stale）：面板关闭，行内换成最新内容，结果行提示重新打开', async () => {
+  it('应用时这条已被别处改过（stale）：面板关闭，行内换成最新内容，结果行提示重新打开', async () => {
     const { gateway } = setup({ respond: command => (command.cmd === 'edit-memory' ? { ok: false, cmd: 'edit-memory', code: 'stale' } : respondWith()(command)) })
     open()
     write('改成周四')
@@ -1059,7 +1059,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row('每周五发版。')).getByText('这条刚被改过，已换成最新内容。要改请重新打开。')).toBeInTheDocument()
   })
 
-  it('故事 12：改后稿像密钥（secret-suspected）：原位确认后带 allowSecret 重发', async () => {
+  it('改后稿像密钥（secret-suspected）：原位确认后带 allowSecret 重发', async () => {
     const { commands } = setup({ respond: command => (command.cmd === 'edit-memory' && command.allowSecret !== true ? { ok: false, cmd: 'edit-memory', code: 'secret-suspected' } : respondWith()(command)) })
     open()
     write('改成周四')
@@ -1072,7 +1072,7 @@ describe('记忆查看：单条修改', () => {
     expect(within(row('每周四发版，先跑测试再打包。')).getByText('已按你的要求改写这条')).toBeInTheDocument()
   })
 
-  it('故事 12：改后稿含高危密钥：发出前拦下，不保存', async () => {
+  it('改后稿含高危密钥：发出前拦下，不保存', async () => {
     const { commands } = setup({ respond: respondWith({ content: `部署用 ${critical}` }) })
     open()
     write('加上部署 token')
@@ -1113,7 +1113,7 @@ describe('记忆查看：多选', () => {
   beforeEach(() => { localStorage.clear() })
   afterEach(() => { localStorage.clear() })
 
-  it('故事 13：项目和全局范围的搜索框右侧有「选择」（次按钮）；「全部」范围没有', () => {
+  it('项目和全局范围的搜索框右侧有「选择」（次按钮）；「全部」范围没有', () => {
     const { utils } = setup()
     const search = screen.getByRole('searchbox', { name: '搜索记忆' }).closest('.pm-search')!
     const select = screen.getByRole('button', { name: '选择' })
@@ -1127,7 +1127,7 @@ describe('记忆查看：多选', () => {
     expect(screen.queryByRole('button', { name: '选择' })).toBeNull()
   })
 
-  it('故事 14：点「选择」变成按下态的「完成」；每行左侧出现勾选框，行尾按钮全部收起', () => {
+  it('点「选择」变成按下态的「完成」；每行左侧出现勾选框，行尾按钮全部收起', () => {
     setup()
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
     enter()
@@ -1141,7 +1141,7 @@ describe('记忆查看：多选', () => {
     expect(document.querySelector('.pm-row-actions')).toBeNull()
   })
 
-  it('故事 14：含密钥、没有版本的行勾选框置灰，悬停写明原因；可选的行勾选框名字带上记忆名', () => {
+  it('含密钥、没有版本的行勾选框置灰，悬停写明原因；可选的行勾选框名字带上记忆名', () => {
     setup()
     enter()
     expect(box('部署 token [已隐藏]')).toHaveAttribute('aria-disabled', 'true')
@@ -1155,7 +1155,7 @@ describe('记忆查看：多选', () => {
     expect(box('提交前跑 typecheck')).toHaveAccessibleName(`选择「${a2.name}」`)
   })
 
-  it('故事 14：不可选的勾选框不用原生 disabled（读屏念得到原因），点了不勾上', () => {
+  it('不可选的勾选框不用原生 disabled（读屏念得到原因），点了不勾上', () => {
     setup()
     enter()
     const secretBox = box('部署 token [已隐藏]')
@@ -1167,7 +1167,7 @@ describe('记忆查看：多选', () => {
     expect(within(bar()).getByRole('status')).toHaveTextContent('已选 0 条')
   })
 
-  it('故事 14：选择模式下刚删掉的结果行左侧留出勾选框列的位置，和别的行对齐', async () => {
+  it('选择模式下刚删掉的结果行左侧留出勾选框列的位置，和别的行对齐', async () => {
     setup()
     await remove(row('提交前跑 typecheck'))
     enter()
@@ -1179,7 +1179,7 @@ describe('记忆查看：多选', () => {
     expect(row('每周三发版，先跑测试再打包。').firstElementChild).toHaveClass('pm-lib-check')
   })
 
-  it('故事 14：已展开的单条面板没写东西时直接收起；有没发出的输入先原位问「放弃刚写的内容？」，取消留在原处，确认后进多选', () => {
+  it('已展开的单条面板没写东西时直接收起；有没发出的输入先原位问「放弃刚写的内容？」，取消留在原处，确认后进多选', () => {
     setup()
     fireEvent.click(within(row('提交前跑 typecheck')).getByRole('button', { name: '修改' }))
     enter()
@@ -1200,7 +1200,7 @@ describe('记忆查看：多选', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(5)
   })
 
-  it('故事 15：勾选的行换选中行底色（--pm-accent-tint，跟随主题色）；底部操作条「已选 N 条 · 全选当前结果 · 取消 · 处理所选…」，不到 2 条时「处理所选…」置灰', () => {
+  it('勾选的行换选中行底色（--pm-accent-tint，跟随主题色）；底部操作条「已选 N 条 · 全选当前结果 · 取消 · 处理所选…」，不到 2 条时「处理所选…」置灰', () => {
     setup({ config: { snapshotTokenBudget: 4000, snapshotOverflow: 'relax', governanceEnabled: true, globalPromoteTarget: 'plugin-global', customTypes: {}, accent: 'blue-whale' } })
     enter()
     expect(within(bar()).getByRole('status')).toHaveTextContent('已选 0 条')
@@ -1223,7 +1223,7 @@ describe('记忆查看：多选', () => {
     expect(PM_CSS).toMatch(/\.pm-root\[data-pm-accent='blue-whale'\][^{]*\{[^}]*--pm-accent-tint: var\(--dsw-alias-state-business-tertiary\);/)
   })
 
-  it('故事 16：「全选当前结果」勾上当前搜索结果里所有可选的行（含收在「展开其余」里的），跳过置灰的', () => {
+  it('「全选当前结果」勾上当前搜索结果里所有可选的行（含收在「展开其余」里的），跳过置灰的', () => {
     setup()
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索记忆' }), { target: { value: '发版' } })
     enter()
@@ -1238,7 +1238,7 @@ describe('记忆查看：多选', () => {
     expect(box('没有版本的那条')).not.toBeChecked()
   })
 
-  it(`故事 16：超过 ${MAX_BATCH_EDIT} 条时操作条文字换成上限提示，「处理所选…」置灰；回到上限以内恢复`, () => {
+  it(`超过 ${MAX_BATCH_EDIT} 条时操作条文字换成上限提示，「处理所选…」置灰；回到上限以内恢复`, () => {
     const many = Array.from({ length: MAX_BATCH_EDIT + 1 }, (_, i) => pick(`k${i + 1}`, `经验 ${i + 1}`))
     setup({ items: many })
     enter()
@@ -1251,7 +1251,7 @@ describe('记忆查看：多选', () => {
     expect(tidy()).not.toHaveAttribute('aria-disabled')
   })
 
-  it('故事 17：「取消」或「完成」退出多选、清空勾选，行尾按钮回来', () => {
+  it('「取消」或「完成」退出多选、清空勾选，行尾按钮回来', () => {
     setup()
     enter()
     check('每周三发版，先跑测试再打包。', '提交前跑 typecheck')
@@ -1267,7 +1267,7 @@ describe('记忆查看：多选', () => {
     expect(box('提交前跑 typecheck')).not.toBeChecked()
   })
 
-  it('故事 17：操作条的「取消」收起后，焦点回到「选择」，不掉到页面上', () => {
+  it('操作条的「取消」收起后，焦点回到「选择」，不掉到页面上', () => {
     setup()
     enter()
     const cancel = within(bar()).getByRole('button', { name: '取消' })
@@ -1287,7 +1287,7 @@ describe('记忆查看：多选', () => {
     expect(within(bar()).getByRole('status')).toHaveTextContent('已选 2 条')
   })
 
-  it('故事 18：「处理所选…」换成整理工作区：标题「处理所选的 N 条」、右上「返回列表」、步骤条当前在「写要求」；返回列表回到多选、勾选还在', () => {
+  it('「处理所选…」换成整理工作区：标题「处理所选的 N 条」、右上「返回列表」、步骤条当前在「写要求」；返回列表回到多选、勾选还在', () => {
     setup()
     enter()
     check('每周三发版，先跑测试再打包。', '格式化用 prettier')
@@ -1307,7 +1307,7 @@ describe('记忆查看：多选', () => {
     expect(box('提交前跑 typecheck')).not.toBeChecked()
   })
 
-  it('故事 18：工作区拿的是点「处理所选…」那一刻的快照：之后视图变了（已选的一条被删）标题不变，回到列表才按视图去掉勾选', () => {
+  it('工作区拿的是点「处理所选…」那一刻的快照：之后视图变了（已选的一条被删）标题不变，回到列表才按视图去掉勾选', () => {
     const { gateway } = setup()
     enter()
     check('每周三发版，先跑测试再打包。', '提交前跑 typecheck', '格式化用 prettier')
@@ -1387,7 +1387,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
   beforeEach(() => { localStorage.clear() })
   afterEach(() => { localStorage.clear() })
 
-  it('故事 25：有删除项时「应用全部」先原位确认；确认后发 apply-edits，按计划顺序带改写四个面和删除的承接，承接到不改写的那条进 keep', async () => {
+  it('有删除项时「应用全部」先原位确认；确认后发 apply-edits，按计划顺序带改写四个面和删除的承接，承接到不改写的那条进 keep', async () => {
     const { commands } = setup()
     await toApply()
     fireEvent.click(screen.getByRole('button', { name: '应用全部' }))
@@ -1404,7 +1404,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     })
   })
 
-  it('故事 26：应用成功回到列表、退出多选；顶部结果条「已整理 N 条……」带副行和「撤销全部」，焦点接到结果条；改写的行换成新内容、高亮一次、标「已改写」，删掉的先不画', async () => {
+  it('应用成功回到列表、退出多选；顶部结果条「已整理 N 条……」带副行和「撤销全部」，焦点接到结果条；改写的行换成新内容、高亮一次、标「已改写」，删掉的先不画', async () => {
     setup()
     await toApply()
     await applyAll()
@@ -1423,7 +1423,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(hasRow(p1.content)).toBe(false)
   })
 
-  it('故事 26：改写的行当时在收起的组里：结果条照常，之后展开那一组时这一行不再高亮', async () => {
+  it('改写的行当时在收起的组里：结果条照常，之后展开那一组时这一行不再高亮', async () => {
     setup()
     fireEvent.click(screen.getByRole('button', { name: '选择' }))
     for (const m of [p1, b4]) fireEvent.click(within(row(m.content)).getByRole('checkbox'))
@@ -1444,7 +1444,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(within(row(DRAFT.content)).getByText('已改写')).toBeInTheDocument()
   })
 
-  it('故事 26：应用在途时「返回列表」「全部放弃」不可用，点了不离开工作区；结果回来后照常回到列表', async () => {
+  it('应用在途时「返回列表」「全部放弃」不可用，点了不离开工作区；结果回来后照常回到列表', async () => {
     let release!: (r: MemoryCommandResult) => void
     setup({ apply: () => new Promise((r) => { release = r }) })
     await toApply()
@@ -1461,14 +1461,14 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(within(resultBar()!).getByRole('status')).toHaveTextContent(/^已整理 3 条/)
   })
 
-  it('故事 26：没在应用时「返回列表」「全部放弃」照常可用', async () => {
+  it('没在应用时「返回列表」「全部放弃」照常可用', async () => {
     setup()
     await toApply()
     expect(screen.getByRole('button', { name: '返回列表' })).not.toHaveAttribute('aria-disabled')
     expect(screen.getByRole('button', { name: '全部放弃' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('故事 26：只有改写时直接应用，结果条没有「最近删除」的副行；开始下一次整理时结果条收起', async () => {
+  it('只有改写时直接应用，结果条没有「最近删除」的副行；开始下一次整理时结果条收起', async () => {
     const plan: EditPlan = { understanding: '只改写。', ops: [{ memoryId: 'p1', action: 'keep', reason: '不动。' }, PLAN.ops[1]!, { memoryId: 'b4', action: 'keep', reason: '不动。' }] }
     setup({ plan })
     await toApply()
@@ -1482,7 +1482,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(resultBar()).toBeNull()
   })
 
-  it('故事 27：「撤销全部」发 undo 撤整批，成功后结果条原位换成「已撤销这次整理」（不带按钮，焦点留在结果条），「已改写」收起', async () => {
+  it('「撤销全部」发 undo 撤整批，成功后结果条原位换成「已撤销这次整理」（不带按钮，焦点留在结果条），「已改写」收起', async () => {
     const { commands } = setup()
     await toApply()
     await applyAll()
@@ -1498,7 +1498,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(hasRow(DRAFT.content)).toBe(false)
   })
 
-  it('故事 27：有记忆之后又被改过（stale）：整批不动，结果条写明「没法一起撤销」，不再给撤销', async () => {
+  it('有记忆之后又被改过（stale）：整批不动，结果条写明「没法一起撤销」，不再给撤销', async () => {
     setup({ undo: () => ({ ok: false, cmd: 'undo', code: 'stale', detail: '有记忆之后又被改过' }) })
     await toApply()
     await applyAll()
@@ -1509,7 +1509,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  describe('故事 28：选中的记忆被别处改过或删了', () => {
+  describe('选中的记忆被别处改过或删了', () => {
     const c2New = { ...c2, content: '提交前跑 pnpm check', digest: 'sha1:c2-new', updatedAt: 999 }
     const picked = () => within(screen.getByRole('region', { name: '已选的记忆' }))
     const generateButton = () => screen.getByRole('button', { name: '生成整理计划' })
@@ -1589,7 +1589,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     })
   })
 
-  describe('故事 26a：只应用了一部分', () => {
+  describe('只应用了一部分', () => {
     const partial = (patch: Partial<Extract<MemoryCommandResult, { ok: true }>>): MemoryCommandResult =>
       ({ ok: true, cmd: 'apply-edits', snapshotId: 'snap_t', isPartial: true, memoryIds: [], unrecordedIds: [], ...patch })
 
@@ -1651,14 +1651,14 @@ describe('记忆查看：整理所选的应用与撤销', () => {
 describe('类型显示名', () => {
   const config = { snapshotTokenBudget: 4000, snapshotOverflow: 'relax', governanceEnabled: true, globalPromoteTarget: 'plugin-global', accent: 'ella' } as const
 
-  it('PA-20：改过名的预设类型显示配置里的名字（和右侧栏、设置页同名）', () => {
+  it('改过名的预设类型显示配置里的名字（和右侧栏、设置页同名）', () => {
     const view = library({ layers: [{ layer: app, items: [memory({ id: 'c1', type: 'procedure', content: '发版先跑全量测试' })] }], typeOrder: ['procedure'], typeLabels: { procedure: '可复用流程' } })
     renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />,
       createFakeGateway({ views: { library: view }, config: { ...config, customTypes: { procedure: { label: '发版手册' } } } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['发版手册1'])
   })
 
-  it('PA-20：英文界面下内置、退役类型都写英文名，不用视图里的中文名', () => {
+  it('英文界面下内置、退役类型都写英文名，不用视图里的中文名', () => {
     render(<PanelShell gateway={createFakeGateway({ views: { library: typed() } })} t={createTranslator(en)}><LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Preference1', 'Facts & lessons5', 'Person1'])
   })

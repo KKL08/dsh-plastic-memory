@@ -39,7 +39,7 @@ describe('assembleSnapshot', () => {
     await store.put(record({ id: 'mem_ref', name: '看板', type: 'link', content: '看板在 https://x.dev', summary: '团队看板的地址' }))
     const { text } = assembleSnapshot({ ...base, registry: withPassive, records: await visible(store) })
     expect(text).toContain('不要 mock 数据库')
-    expect(text).toMatch(/\[mem_core\]【记忆·[^】]+】不要 mock 数据库/) // ⑤+id：core 区带 id 与归属前缀
+    expect(text).toMatch(/\[mem_core\]【记忆·[^】]+】不要 mock 数据库/) // core 区带 id 与归属前缀
     expect(text.match(/mem_core/g)?.length).toBe(1)                    // core 只出现一次（索引区不重复）
     expect(text).not.toContain('测试不 mock 数据库')                     // core 摘要不出现（正文已给）
     expect(text).toContain('[mem_ref] 看板')                            // 非 core 仍在索引区
@@ -58,7 +58,7 @@ describe('assembleSnapshot', () => {
     expect(assembleSnapshot({ ...base, registry: withPassive, records: [] }).titleOnlyIds).toEqual([])
   })
 
-  it('⑧ 磁盘路径只透 global + 当前项目，不透其他 workspace（跨项目隔离）', async () => {
+  it('磁盘路径只透 global + 当前项目，不透其他 workspace（跨项目隔离）', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_core', type: 'preference', content: '不要 mock 数据库' }))
     // 无 workspace（global-only）：只透 global，不指向任何项目目录、不说"各 workspace 子目录"

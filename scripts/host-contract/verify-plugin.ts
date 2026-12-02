@@ -1162,8 +1162,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     })
 
     // 无 key 档的宿主服务契约：命令服务或计时服务变了，这两项先红，不必等第三趟自动体检
-    await attempt('PA-49-COMMANDS-GUI-CONTRACT', async () => {
-      const ws = mkWs('pa49')
+    await attempt('COMMANDS-GUI-CONTRACT', async () => {
+      const ws = mkWs('commands-gui-contract')
       // 界面的解码同一套：结果正文是 JSON，过 GUI 契约的 memoryCommandResultSchema
       const decode = async (line: string) => {
         const r = await runMemoryCommand(ws, line)
@@ -1185,7 +1185,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     })
     // 调度器启动时在宿主计时服务登记第一次检查（之后换成周期检查），插件卸载时宿主替它停掉；不调模型。
     // 宿主计时服务把定时器登记成调用方 fiber 上的 effect，标签 ctx.timeout() / ctx.interval()，经诊断接口读出来
-    await attempt('PA-50-SCHEDULER-TIMER', async () => {
+    await attempt('SCHEDULER-TIMER', async () => {
       const registry = (ctx as unknown as { registry: Registry }).registry
       const labels: string[] = []
       const collect = (meta: EffectMeta): void => { labels.push(meta.label); meta.children.forEach(collect) }

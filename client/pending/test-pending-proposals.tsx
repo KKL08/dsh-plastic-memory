@@ -11,7 +11,7 @@ import { PanelShell } from '../ui/PanelShell.tsx'
 import { SESSION, config, A, B, horizontal, vertical, view, scannedHealth, setup } from './test-pending.tsx'
 
 
-describe('横向冲突卡：补充要求（票 07）', () => {
+describe('横向冲突卡：补充要求', () => {
   type Horizontal = Extract<PendingItem, { kind: 'conflict-horizontal' }>
   // 视图里的卡都带内容摘要；补充要求要带卡片版本，没有摘要的卡不给这个入口
   const A2 = { ...A, digest: 'sha1:a', updatedAt: 111 }
@@ -355,7 +355,7 @@ describe('横向冲突卡：补充要求（票 07）', () => {
   })
 })
 
-describe('垂直冲突卡：同一张处理卡（票 10）', () => {
+describe('垂直冲突卡：同一张处理卡', () => {
   type Vertical = Extract<PendingItem, { kind: 'conflict-vertical' }>
   // 记忆在借来的会话所在项目里（/w/app），带卡片版本
   const V = memory({ id: 'v', content: '用 npm。', digest: 'sha1:v', updatedAt: 333 })

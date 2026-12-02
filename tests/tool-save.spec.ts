@@ -96,7 +96,7 @@ describe('executeSave', () => {
     expect(result.record.globalCandidate).toBe(true)
   })
 
-  // B1c 接线：executeSave 把 snapshots dep 透传给管线，update global 目标时拍快照
+  // 接线：executeSave 把 snapshots dep 透传给管线，update global 目标时拍快照
   it('update global 目标时经 snapshots dep 拍 pre-update 快照', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const snapshots = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())

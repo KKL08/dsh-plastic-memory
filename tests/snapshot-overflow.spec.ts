@@ -137,7 +137,7 @@ describe('overflowLevel：档位', () => {
     expect(overflowLevel('relax', 9000, 4000)).toEqual({ mode: 'relax', tier: 5 })
   })
 
-  it('PA-21：上限不是 4 的倍数时，界面算的档位和放宽上限与服务端一致（取整同账本说明）', () => {
+  it('上限不是 4 的倍数时，界面算的档位和放宽上限与服务端一致（取整同账本说明）', () => {
     // [上限, 用量, 档位, 放宽到的上限]：档位与上限按手算写死，不从被测函数推
     const rows: ReadonlyArray<[number, number, number, number]> = [[4002, 4100, 1, 5003], [4001, 5100, 2, 6002], [4003, 5003, 1, 5004], [4003, 5004, 2, 6005], [999, 1000, 1, 1249]]
     for (const [budget, used, tier, cap] of rows) {

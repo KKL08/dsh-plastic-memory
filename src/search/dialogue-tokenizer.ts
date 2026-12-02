@@ -38,7 +38,7 @@ export function identifierForms(segment: string): IdentifierForms | undefined {
   return { parts, joined: parts.join('') }
 }
 
-/** bm25 的列权重，顺序 w、b、c。先用保守值，评测后再调。 */
+/** bm25 的列权重，顺序 w、b、c。先用保守值。 */
 export const DIALOGUE_BM25_WEIGHTS = [4, 2, 1] as const
 
 /** 一行文本的三列，以空格分隔 token，供 unicode61 索引。 */

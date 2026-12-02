@@ -17,7 +17,7 @@ import { anchorReadPolicy, sessionFacts, sessionTable, sessionReadPolicy } from 
 
 export type { RawEvent }
 
-/** ctx.sessionQuery.readEvent 的最小契约（2026-08-28 真机探针核实） */
+/** ctx.sessionQuery.readEvent 的最小契约：只声明本插件用到的参数和返回字段。 */
 export interface ReadEventFn {
   (request: { sessionId: string; seq: number; before?: number; after?: number }): Promise<{
     session?: { id?: string; createdAt?: number; cwd?: string }

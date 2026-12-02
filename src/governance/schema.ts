@@ -700,7 +700,7 @@ export function isScopeLabel(label: string): boolean {
   return !UNRESOLVABLE_LABELS.has(label)
 }
 
-/** 密钥硬删（S1）后快照里命中字段的占位文本。识别脱敏记录看 redacted 标记，不匹配这段文本。 */
+/** 密钥硬删后快照里命中字段的占位文本。识别脱敏记录看 redacted 标记，不匹配这段文本。 */
 export const REDACTED_PLACEHOLDER = '[redacted: secret]'
 
 /** 快照里的记录：记忆记录 + 脱敏标记。redacted: true = 该记忆因含密钥已物理删除，命中字段已换成占位文本，

@@ -32,7 +32,7 @@ export default defineConfig({
   test: {
     // 超过 1 秒的用例在默认 reporter 里标出来，慢文件一眼可见
     slowTestThreshold: 1000,
-    // 三个项目：服务端 tests/ 跑 Node；同一批快照相关用例在写锁不可用时再跑一遍；浏览器半侧 client/ 的组件测试跑 jsdom（spec「Testing Decisions」第 1 层）。
+    // 三个项目：服务端 tests/ 跑 Node；同一批快照相关用例在写锁不可用时再跑一遍；浏览器半侧 client/ 的组件测试跑 jsdom。
     projects: [
       { extends: true, test: { name: 'node', include: ['tests/**/*.spec.ts', 'tests/gui-commands-*.test.ts'], exclude: ['tests/no-sqlite.spec.ts'], setupFiles: [...shiftClock, ...isolateHome] } },
       { extends: true, test: { name: 'node-no-sqlite', include: noSqlite, setupFiles: [...shiftClock, ...isolateHome, 'tests/no-sqlite.setup.ts'] } },

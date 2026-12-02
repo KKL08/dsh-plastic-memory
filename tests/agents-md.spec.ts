@@ -49,7 +49,7 @@ describe('createAgentsMdWriter.append', () => {
     expect(inner).toContain('- 测试不 mock 数据库')
   })
 
-  it('PA-04 读取报权限错误：append 失败，文件原文一字不变、不留 .tmp- 残留', async () => {
+  it('读取报权限错误：append 失败，文件原文一字不变、不留 .tmp- 残留', async () => {
     const original = '# 用户手写区\n不能丢的内容\n'
     await writeFile(file, original, 'utf8')
     await chmod(file, 0o000)

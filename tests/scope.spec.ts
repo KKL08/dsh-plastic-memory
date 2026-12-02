@@ -80,13 +80,13 @@ describe('键', () => {
     [GLOBAL, 'cache_global', 'global', 'global'],
     [APP, 'cache_/w/app', '/w/app', '/w/app'],
     [ws('/w/app/'), 'cache_/w/app/', '/w/app/', '/w/app/'],
-  ])('PA-23 组合键逐字节不变：%o', (scope, cache, checkup, ledger) => {
+  ])('组合键逐字节不变：%o', (scope, cache, checkup, ledger) => {
     expect(scopeCacheKey(scope)).toBe(cache)
     expect(checkupKey(scope)).toBe(checkup)
     expect(ledgerLabel(scope)).toBe(ledger)
   })
 
-  it('PA-23 体检键的「全部」取 all', () => {
+  it('体检键的「全部」取 all', () => {
     expect(checkupKey({ kind: 'all' })).toBe('all')
   })
 

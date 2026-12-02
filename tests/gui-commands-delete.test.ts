@@ -81,7 +81,7 @@ describe('restore：没有快照覆盖的归档记忆', () => {
     return found.filePath.startsWith(join(found.dir, ARCHIVE_DIR))
   }
 
-  it('PA-17 恢复归档文件本身：updatedAt 取注入的时钟', async () => {
+  it('恢复归档文件本身：updatedAt 取注入的时钟', async () => {
     const e = env({ now: NOW + 60_000 })
     await mkdir(join(wsDir(), ARCHIVE_DIR), { recursive: true })
     await writeFile(join(wsDir(), WORKSPACE_MARKER), SESSION_WS + '\n')
@@ -218,7 +218,7 @@ describe('彻底删除与旧 KV 导入', () => {
   it.each([
     ['旧 KV 服务暂缺、还没导入', async (): Promise<LegacyKvTables | undefined> => undefined],
     ['导入了但旧行还没删掉', async (): Promise<LegacyKvTables | undefined> => ({ snapshots: [['snap_old', oldSnapshot]], pending: [], discard: async () => { throw new Error('宿主忙') } })],
-  ])('PA-06 %s：彻底删除回 failed、说明旧数据迁移还没收尾，在用的密钥条目和最近删除里的都不动', async (_label, openLegacyKv) => {
+  ])('%s：彻底删除回 failed、说明旧数据迁移还没收尾，在用的密钥条目和最近删除里的都不动', async (_label, openLegacyKv) => {
     const e = env({ openLegacyKv })
     await e.store.create(record({ id: 'mem_s', content: `token ${FAKE_SECRET.sk}` }))
     await e.store.create(record({ id: 'mem_gone', name: '已删' }))

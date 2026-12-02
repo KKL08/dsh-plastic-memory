@@ -1052,7 +1052,7 @@ export class FileTable implements MemoryTable {
         // 维护点的回写不是一次操作：提交标记原样留着
         const text = encodeRecord(slot.writeOp === undefined ? record : { ...record, lastWriteOp: slot.writeOp }, slot.extras)
         if (!inArchive && record.status !== 'active') {
-          // 搬家不改文件名（spec：文件名不变；手编文件的名字由用户起），撞名由占名追加 id 片段
+          // 搬家不改文件名（手编文件的名字由用户起），撞名由占名追加 id 片段
           if (!(await this.unchangedSince(slot))) continue
           await mkdir(archive, { recursive: true })
           let claim: Claim

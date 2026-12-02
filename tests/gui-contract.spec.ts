@@ -6,7 +6,7 @@ import {
 import { SAMPLE_COMMANDS } from '../client/command/test-commands.ts'
 
 describe('契约的枚举字段', () => {
-  it('PA-18 目录问题码、体检结果说明码、scan 命令说明码：认识的取值通过，不认识的拒绝', () => {
+  it('目录问题码、体检结果说明码、scan 命令说明码：认识的取值通过，不认识的拒绝', () => {
     const issue = (code: string) => directoryIssueSchema.safeParse({ code, path: '/m/a.md' }).success
     expect([issue('duplicate-id'), issue('dir-gone')]).toEqual([true, false])
 
@@ -229,7 +229,7 @@ describe('suggest（补上建议）与待处理冲突项的处理建议', () => 
     expect(item({ noSuggestion: { code: 'failed', cause: { kind: 'undecided' } } })).toBe(false)
   })
 
-  it('垂直冲突项（票 10）可带处理建议（改写、删除、都保留，带基线所属项目）或没有建议的原因码（含缺基线）、「正在生成」标记', () => {
+  it('垂直冲突项可带处理建议（改写、删除、都保留，带基线所属项目）或没有建议的原因码（含缺基线）、「正在生成」标记', () => {
     const vertical = { kind: 'conflict-vertical', level: 'your-call', decisionId: 'pd_v', firstSeenAt: 1, summary: 's', memory: null, baselineRef: 'AGENTS.md：包管理' }
     const item = (extra: object) => pendingItemSchema.safeParse({ ...vertical, ...extra }).success
     const suggestion = (action: string) => ({ id: 'sg_v', action, reason: 'r', isSourced: false, baselineWorkspace: '/w/app', ops: [{ kind: 'forget', memoryId: 'v' }] })

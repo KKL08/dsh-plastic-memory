@@ -58,7 +58,7 @@ function setup(card: MemoryCard = target, respond?: FakeGatewayInit['respond']) 
 
 const tab = (name: string) => screen.getByRole('tab', { name })
 
-describe('两段切换的方式偏好（故事 2a）', () => {
+describe('两段切换的方式偏好', () => {
   beforeEach(() => { localStorage.clear() })
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
 
@@ -89,7 +89,7 @@ describe('两段切换的方式偏好（故事 2a）', () => {
   })
 })
 
-describe('两段切换的焦点与关闭（故事 2b）', () => {
+describe('两段切换的焦点与关闭', () => {
   beforeEach(() => { localStorage.clear() })
 
   it('打开时焦点在选中那一侧的输入框；没选中的一侧 hidden，里面的控件不进焦点顺序', () => {
@@ -137,7 +137,7 @@ describe('模型一侧的请求序号', () => {
 describe('编辑器报告的状态', () => {
   beforeEach(() => { localStorage.clear() })
 
-  it('故事 2：「再改改」后还没写新要求，上一稿没应用，仍算有未保存的内容', async () => {
+  it('「再改改」后还没写新要求，上一稿没应用，仍算有未保存的内容', async () => {
     const onStateChange = vi.fn()
     const gateway = createFakeGateway({ session: SESSION, respond: () => ({ ok: true, cmd: 'draft-edit', draft: { content: '先跑单测。', summary: 's' } }) })
     render(

@@ -18,7 +18,7 @@ import type { ForgetResult } from '../src/tools/forget.ts'
 import type { SearchHit } from '../src/tools/search.ts'
 import { record } from './helpers/record.ts'
 
-// 测试第 5 层：两个真实 Node 进程同时写同一个 .state/。子进程用 Node 内置的类型剥离直接跑 .ts
+// 两个真实 Node 进程同时写同一个 .state/。子进程用 Node 内置的类型剥离直接跑 .ts
 // （engines 要求的 Node ^22.19 / >=24 默认开启），不引 tsx。起跑靠 stdin 握手同步，不用 sleep。
 
 const WORKER = fileURLToPath(new URL('./helpers/sidecar-worker.ts', import.meta.url))

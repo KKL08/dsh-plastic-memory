@@ -32,7 +32,7 @@ export function tokenTenths(text: string): number {
 
 /** 索引区的绝对上限（token）：放宽模式下也生效，和记忆条数无关。 */
 export const INDEX_AREA_TOKEN_CAP = 2000
-/** 每个主题最多发几条成员行（暂定，拿真实索引试过再调）。 */
+/** 每个主题最多发几条成员行（暂定）。 */
 export const TOPIC_MEMBER_LIMIT = 5
 
 /** 索引区能用的 token：放宽模式用绝对上限；严格模式用必读全文用剩的预算和绝对上限里小的那个。 */

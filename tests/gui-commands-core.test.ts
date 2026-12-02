@@ -95,7 +95,7 @@ describe('resolve 与 undo', () => {
     expect(deletedViewSchema.parse(await e.readView('deleted')).items).toEqual([])
   })
 
-  it('PA-11 败方不含密钥：照旧软删、记快照、可撤销；本次条目留在账本里，别的引用败方的条目清掉', async () => {
+  it('败方不含密钥：照旧软删、记快照、可撤销；本次条目留在账本里，别的引用败方的条目清掉', async () => {
     const e = env()
     const entry = await seedPair(e)
     await e.store.create(record({ id: 'mem_c', name: '丙', content: '用 yarn' }))
@@ -112,7 +112,7 @@ describe('resolve 与 undo', () => {
     expect((await e.store.get('mem_b'))!.status).toBe('active')
   })
 
-  it('PA-11 败方含密钥：物理删除、所有快照里已脱敏、不在最近删除；结果标明彻底删除，条目移出账本、没有撤销', async () => {
+  it('败方含密钥：物理删除、所有快照里已脱敏、不在最近删除；结果标明彻底删除，条目移出账本、没有撤销', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: `用 npm，token ${FAKE_SECRET.sk}` }))
@@ -137,7 +137,7 @@ describe('resolve 与 undo', () => {
     expect(err(await e.run({ cmd: 'undo', decisionId: entry.id })).code).toBe('not-found')
   })
 
-  it('PA-11 败方只含疑似密钥（用户确认存下的）：照常软删、记快照、可撤销', async () => {
+  it('败方只含疑似密钥（用户确认存下的）：照常软删、记快照、可撤销', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm，password: TESTONLY99' }))

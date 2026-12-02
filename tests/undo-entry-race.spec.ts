@@ -74,7 +74,7 @@ function env() {
 }
 
 describe('撤销条目记本次提交的记录', () => {
-  it('PA-36 A 改写已写盘、还没记撤销条目时 B 写进同一条：撤销 A 回 stale，B 的版本保持', async () => {
+  it('A 改写已写盘、还没记撤销条目时 B 写进同一条：撤销 A 回 stale，B 的版本保持', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_r', name: '名', summary: '改前摘要', content: '改前的内容', scope: 'workspace', workspacePath: WS }))
     const dir = join(root, workspaceDirName(WS))

@@ -85,7 +85,7 @@ describe('executeSearch', () => {
   })
 })
 
-describe('executeForget（P1 批量版）', () => {
+describe('executeForget（可一次遗忘多条）', () => {
   it('单条遗忘：先快照后软删', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_a', content: '要删的' }))

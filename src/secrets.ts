@@ -166,7 +166,7 @@ export const SECRET_MASK = '[已隐藏]'
 
 /**
  * 遮盖口径。缺省（critical）只遮 critical：注入与视图用，suspected 写入时已由用户确认放行，遮了反而违背确认。
- * suspected = critical 与 suspected 都遮：对话卡用，那里展示的是 agent 发的原文，密钥一律不出现（spec 42）。
+ * suspected = critical 与 suspected 都遮：对话卡用，那里展示的是 agent 发的原文，密钥一律不出现。
  */
 export interface MaskOptions { severity?: SecretSeverity }
 

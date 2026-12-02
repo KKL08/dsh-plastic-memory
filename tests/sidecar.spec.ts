@@ -440,7 +440,7 @@ describe('SidecarStore：KV 导入协议', () => {
     expect((await listFiles(state)).filter(f => f.includes('.tmp-'))).toEqual([])
   })
 
-  it('PA-07 续传时目标文件已存在但解析不了（不支持硬链接的卷上导入中断留下的半截文件）：换成完整内容；能解析的已有目标照旧跳过', async () => {
+  it('续传时目标文件已存在但解析不了（不支持硬链接的卷上导入中断留下的半截文件）：换成完整内容；能解析的已有目标照旧跳过', async () => {
     await mkdir(join(state, 'snapshots'), { recursive: true })
     await mkdir(join(state, 'pending'), { recursive: true })
     await writeFile(join(state, 'snapshots', 'snap_a.json'), JSON.stringify(snap('snap_a')).slice(0, 25), 'utf8')

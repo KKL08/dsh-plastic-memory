@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { buildClient } from '../scripts/build-client.ts'
 
-// 浏览器半侧的工厂格式（spec「Testing Decisions」第 2 层）：构建产物在 vm 里用假的
+// 浏览器半侧的工厂格式：构建产物在 vm 里用假的
 // window.__ModuleLoader__ 加载，断言 id 等于包名、factory 返回 {inject, apply}、
 // require 只问过宿主共享模块表里的名字。
 // 白名单对齐宿主 0.2.1-rc.2 的共享模块表 PLATFORM_MODULES，

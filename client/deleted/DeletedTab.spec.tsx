@@ -184,7 +184,7 @@ describe('最近删除', () => {
     expect(rowOf('分支直接推 main').querySelector('.pm-del-meta')).toHaveTextContent(/^以基线为准时删除/)
   })
 
-  it('融合时并入删掉的（票 06）：来源写并进了哪条，提示恢复只带回这一条、那条保持融合后的样子；恢复后只说已恢复', async () => {
+  it('融合时并入删掉的：来源写并进了哪条，提示恢复只带回这一条、那条保持融合后的样子；恢复后只说已恢复', async () => {
     const view: DeletedView = { version: GUI_VIEW_VERSION, items: [{ ...ruledB, cause: { decisionId: 'pd2', verdict: 'plan-applied', counterpartId: 'm9', snapshotId: 'snap2' } }] }
     const gateway = createFakeGateway({ views: { deleted: view, library }, respond: command => ({ ok: true, cmd: command.cmd, memoryIds: ['d3'], snapshotId: 'snap2' }) })
     renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
@@ -282,7 +282,7 @@ describe('最近删除', () => {
     expect(screen.getByRole('status')).toHaveTextContent('已恢复，这条冲突回到了「等你决定」。')
   })
 
-  it('PA-44 恢复时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，这一行照旧可用', async () => {
+  it('恢复时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，这一行照旧可用', async () => {
     const gateway = createFakeGateway({
       views: { deleted },
       respond: command => ({ ok: false, cmd: command.cmd, code: 'claimed', detail: '待决项 pd1 正在被另一次操作处理，未做任何改动' }),

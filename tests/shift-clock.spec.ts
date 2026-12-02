@@ -7,7 +7,7 @@ const realNow = () => performance.timeOrigin + performance.now()
 const yearsAhead = (ms: number) => (ms - realNow()) / (365.25 * 86_400_000)
 
 describe.skipIf(!isShifted)('系统时间平移三年', () => {
-  it('PA-48 Date.now、new Date() 与假计时器的起点都比真实时间晚三年；换回真计时器后仍平移', () => {
+  it('Date.now、new Date() 与假计时器的起点都比真实时间晚三年；换回真计时器后仍平移', () => {
     expect(yearsAhead(Date.now())).toBeCloseTo(3, 1)
     expect(yearsAhead(new Date().getTime())).toBeCloseTo(3, 1)
     const real = realNow()

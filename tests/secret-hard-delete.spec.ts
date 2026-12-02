@@ -367,10 +367,10 @@ describe('forget 读过之后另一个会话才写进密钥', () => {
   })
 })
 
-describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', () => {
+describe('拍快照与彻底删除同一条含密钥的记忆交错', () => {
   const secret = () => wsRec({ id: 'mem_key', name: '部署凭证', content: `token ${FAKE_SECRET.sk}` })
 
-  it('PA-08 手动快照读完记录、落盘之前，另一个进程彻底删除了这条：落盘后的快照里它已脱敏，不能恢复出明文', async () => {
+  it('手动快照读完记录、落盘之前，另一个进程彻底删除了这条：落盘后的快照里它已脱敏，不能恢复出明文', async () => {
     const a = harness()
     const b = harness()   // 同一目录上的另一个进程
     await a.store.create(secret())
@@ -393,7 +393,7 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
     expect(await a.store.get('mem_key', { workspacePath: WS })).toBeUndefined()
   })
 
-  it('PA-08 同一作用域里另有一个读不出的文件，快照落盘前另一个进程彻底删除了含密钥的这条：照样脱敏', async () => {
+  it('同一作用域里另有一个读不出的文件，快照落盘前另一个进程彻底删除了含密钥的这条：照样脱敏', async () => {
     const a = harness()
     const b = harness()
     await a.store.create(secret())
@@ -411,7 +411,7 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
     expect(text).not.toContain(FAKE_SECRET.sk)
   })
 
-  it('PA-08 同一作用域里另有一个读不出的文件，快照落盘前另一个进程彻底删除了含疑似密钥的这条：照样脱敏，恢复不出明文', async () => {
+  it('同一作用域里另有一个读不出的文件，快照落盘前另一个进程彻底删除了含疑似密钥的这条：照样脱敏，恢复不出明文', async () => {
     const a = harness()
     const b = harness()
     await a.store.create(wsRec({ id: 'mem_pw', name: '测试账号', content: 'password: Test123456' }))
@@ -434,7 +434,7 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
     expect(await a.store.get('mem_pw', { workspacePath: WS })).toBeUndefined()
   })
 
-  it('PA-08 快照落盘复核时全局目录一时读不出（权限）：不算已删除，快照里这份不脱敏', async () => {
+  it('快照落盘复核时全局目录一时读不出（权限）：不算已删除，快照里这份不脱敏', async () => {
     const a = harness()
     await a.store.create(baseRecord({ id: 'mem_plain', name: '构建命令', content: '用 pnpm build' }))
     const globalDir = join(root, GLOBAL_DIR)
@@ -454,7 +454,7 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
     }
   })
 
-  it('PA-08 快照落盘复核时这条的文件一时读不出（frontmatter 写坏了）：不算已删除，快照里这份不脱敏', async () => {
+  it('快照落盘复核时这条的文件一时读不出（frontmatter 写坏了）：不算已删除，快照里这份不脱敏', async () => {
     const a = harness()
     await a.store.create(wsRec({ id: 'mem_plain', name: '构建命令', content: '用 pnpm build' }))
     const [file] = (await readdir(wsDir())).filter(f => f.endsWith('.md') && f !== INDEX_FILE)
@@ -471,7 +471,7 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
     expect(json.data.find(r => r.id === 'mem_plain')!.redacted).toBeUndefined()
   })
 
-  it('PA-08 对方扫快照在这份落盘之前、删文件在这边复核之后：对方删完再扫一遍，这份也脱敏', async () => {
+  it('对方扫快照在这份落盘之前、删文件在这边复核之后：对方删完再扫一遍，这份也脱敏', async () => {
     const a = harness()
     const b = harness()
     await a.store.create(secret())
@@ -505,7 +505,7 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
     expect(json.data.find(r => r.id === 'mem_key')!.redacted).toBe(true)
   })
 
-  it('PA-08 复核算完、写回之前，另一个进程彻底删除了同一份快照里另一条含密钥的：写回之后再查一遍，那条也脱敏', async () => {
+  it('复核算完、写回之前，另一个进程彻底删除了同一份快照里另一条含密钥的：写回之后再查一遍，那条也脱敏', async () => {
     const a = harness()
     const b = harness()
     await a.store.create(wsRec({ id: 'mem_plain', name: '部署说明', content: '用 CI 部署' }))
@@ -532,7 +532,7 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
     expect(json.data.map(r => [r.id, r.redacted])).toEqual([['mem_plain', true], ['mem_key', true]])
   })
 
-  it('PA-08 forget 拍的快照同样复核：读完要遗忘的记录之后另一个进程把其中一条彻底删除，落盘后的快照里它已脱敏', async () => {
+  it('forget 拍的快照同样复核：读完要遗忘的记录之后另一个进程把其中一条彻底删除，落盘后的快照里它已脱敏', async () => {
     const a = harness()
     const b = harness()
     // 读的时候不含密钥：这边按软删走、快照里存原文；对方随后贴进密钥并彻底删除
@@ -553,8 +553,8 @@ describe('PA-08：拍快照与彻底删除同一条含密钥的记忆交错', ()
   })
 })
 
-describe('PA-12：一个字段自己命中、另一份密钥横跨两个字段', () => {
-  it('PA-12 彻底删除后快照里两份都已脱敏，没命中的字段原样', async () => {
+describe('一个字段自己命中、另一份密钥横跨两个字段', () => {
+  it('彻底删除后快照里两份都已脱敏，没命中的字段原样', async () => {
     const h = harness()
     // 正文自己命中 sk-；summary 末尾的 Bearer 和第一个标签拼起来才命中
     const rec = wsRec({ id: 'mem_two', name: '网关', summary: '认证头 Bearer', tags: ['TESTONLYabcdefghijklmnop', '运维'], content: `key ${FAKE_SECRET.sk}` })

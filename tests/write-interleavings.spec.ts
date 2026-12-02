@@ -10,8 +10,8 @@ vi.mock('node:fs/promises', async () => (await import('./helpers/interleave.ts')
 const DEFAULT_RUNS = 25
 const TIMEOUT_MS = Math.max(20_000, interleaveRuns(DEFAULT_RUNS) * 600)
 
-describe('IL-01 记忆写路径', () => {
-  it('IL-01：create / update / 模型改写 / 界面就地编辑 / 软删 / 恢复 / 彻底删除 / 提升任取 2–3 个并发，结果与盘面和某个串行顺序一致', async ({ signal }) => withInterleaveCase(signal, async () => {
+describe('记忆写路径', () => {
+  it('create / update / 模型改写 / 界面就地编辑 / 软删 / 恢复 / 彻底删除 / 提升任取 2–3 个并发，结果与盘面和某个串行顺序一致', async ({ signal }) => withInterleaveCase(signal, async () => {
     await fc.assert(
       fc.asyncProperty(seedArb, fc.array(writeOpArb, { minLength: 2, maxLength: 3 }), interleaveScheduler(),
         async (seed, ops, s) => { await assertSerialEquivalent(memorySubject(seed), s, ops) }),

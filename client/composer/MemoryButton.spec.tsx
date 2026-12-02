@@ -149,7 +149,7 @@ describe('超限行', () => {
     expect(dialog).toHaveTextContent('超出上限 480，已自动放宽到 5,000·处理 ›')
   })
 
-  it('PA-21：上限不是 4 的倍数时，放宽到的上限按服务端口径取整', () => {
+  it('上限不是 4 的倍数时，放宽到的上限按服务端口径取整', () => {
     setup({ view: sessionView({ budget: 4002, usedTokens: 4100, tokens: { workspace: 3000, global: 1100, fixed: 300 } }) })
     expect(openPanel()).toHaveTextContent('超出上限 98，已自动放宽到 5,003·处理 ›')
   })

@@ -65,13 +65,13 @@ describe('buildTypeRegistry', () => {
     expect(coding.has('decision')).toBe(false)
   })
 
-  it('renderSaveDescription 通用层含守门句/γ/推断低置信/隐私负向 + 全部类型', () => {
+  it('renderSaveDescription 通用层含守门句/边做边记/推断低置信/隐私负向 + 全部类型', () => {
     const text = buildTypeRegistry(base).renderSaveDescription()
     expect(text).toContain('各类型记什么、什么时候记')
     for (const t of BUILTIN_TYPES) expect(text).toContain(t.name)
     expect(text).toMatch(/以后的你会不会因为这条记忆做得更好/) // 守门句
-    expect(text).toMatch(/边做边记|别拖到最后/)        // γ 收尾提示
-    expect(text).toMatch(/低置信|0\.5|agent-inferred/) // D3 推断标 agent-inferred
+    expect(text).toMatch(/边做边记|别拖到最后/)        // 边做边记的提示
+    expect(text).toMatch(/低置信|0\.5|agent-inferred/) // 推断标 agent-inferred
     expect(text).toMatch(/AGENTS\.md|CLAUDE\.md/)      // 别与基线重复
     expect(text).toMatch(/性别|年龄|没明说/)           // 隐私负向
   })

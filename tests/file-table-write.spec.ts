@@ -266,7 +266,7 @@ describe('写路径内核（锁内定位、排他占名、搬家与归档）', (
     expect(await tmps(globalDir())).toEqual([])
   })
 
-  it('PA-05 三个候选名都被别的 id 占着：写入抛错，占着全 id 名的那条文件不变', async () => {
+  it('三个候选名都被别的 id 占着：写入抛错，占着全 id 名的那条文件不变', async () => {
     await seedGlobal('同名.md', record({ id: 'mem_other1', name: '同名', content: '别人的 ①' }))
     await seedGlobal(`同名-${'mem_new'.slice(-6)}.md`, record({ id: 'mem_other2', name: '同名', content: '别人的 ②' }))
     await seedGlobal('同名-mem_new.md', record({ id: 'mem_other3', name: '同名', content: '手建的 ③' }))
@@ -278,7 +278,7 @@ describe('写路径内核（锁内定位、排他占名、搬家与归档）', (
     expect(await tmps(globalDir())).toEqual([])
   })
 
-  it('PA-05 三个候选名都被占着时的报错只给目录和占着的 id，不带由 name 派生的文件名（name 里可能有密钥）', async () => {
+  it('三个候选名都被占着时的报错只给目录和占着的 id，不带由 name 派生的文件名（name 里可能有密钥）', async () => {
     await seedGlobal('同名.md', record({ id: 'mem_other1', name: '同名' }))
     await seedGlobal(`同名-${'mem_new'.slice(-6)}.md`, record({ id: 'mem_other2', name: '同名' }))
     await seedGlobal('同名-mem_new.md', record({ id: 'mem_other3', name: '同名' }))
@@ -349,7 +349,7 @@ describe('写路径内核（锁内定位、排他占名、搬家与归档）', (
     expect((await t.locate('mem_r', {}))!.record).toEqual(r)
   })
 
-  it('delete 物理删除 .archive/ 里的文件（供 S1 使用）', async () => {
+  it('delete 物理删除 .archive/ 里的文件（密钥硬删、最近删除里的彻底删除都靠它）', async () => {
     const t = await load()
     await t.create(record({ id: 'mem_s', name: '密钥' }))
     await t.update('mem_s', {}, r => ({ ...r, status: 'deleted', updatedAt: Date.now() }))

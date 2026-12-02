@@ -105,7 +105,7 @@ describe('runSavePipeline', () => {
     const result = await runSavePipeline(candidate({ scope: 'workspace' }), { ...deps(), workspacePath: undefined })
     if (result.kind !== 'rejected') throw new Error(result.kind)
     expect(result).toMatchObject({ kind: 'rejected', code: 'no-workspace' })
-    expect(result.reason).not.toContain('桶')   // PA-19
+    expect(result.reason).not.toContain('桶')   // 给模型看的文字不说「桶」
   })
 
   it('模型填 global（有 workspace）降级 workspace + globalCandidate（无 global 直写通道）', async () => {
@@ -121,8 +121,8 @@ describe('runSavePipeline', () => {
     expect(result).toMatchObject({ kind: 'rejected', code: 'no-workspace' })
   })
 
-  // A1 回归：例行 update 不得变更 scope——已经用户确认提升的 global 记忆若能被 update
-  // 拉回当前项目，提升闸就被写入链绕过了（发布前审计双方独立发现并实证的缺陷）。
+  // 回归：例行 update 不得变更 scope——已经用户确认提升的 global 记忆若能被 update
+  // 拉回当前项目，提升闸就被写入链绕过了。
   it('update 一条 global 记录（模型照实填 scope=global）不降级、不搬家', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     // 模拟 promote 后的 global 记录：直接放一条 scope=global 进 store
@@ -186,7 +186,7 @@ describe('runSavePipeline', () => {
     expect(forced.kind).toBe('saved')
   })
 
-  it('PA-10 去重提示里已有记忆的摘要手改进高危密钥：只给遮盖后的文字', async () => {
+  it('去重提示里已有记忆的摘要手改进高危密钥：只给遮盖后的文字', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({
       id: 'mem_handedit', type: 'preference', scope: 'workspace', workspacePath: '/proj',
@@ -247,7 +247,7 @@ describe('runSavePipeline', () => {
     expect(again.kind).toBe('duplicate-suspected')
   })
 
-  it('PA-01：替代目标里有已删除的：它仍是已删除、仍在最近删除、deletedAt 不变；同批在用的目标照常变成被取代', async () => {
+  it('替代目标里有已删除的：它仍是已删除、仍在最近删除、deletedAt 不变；同批在用的目标照常变成被取代', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const gone = await runSavePipeline(candidate({ name: '删掉的', content: '删掉的说法' }), deps(store))
     const live = await runSavePipeline(candidate({ name: '在用的', content: '在用的说法', force: true }), deps(store))
@@ -260,7 +260,7 @@ describe('runSavePipeline', () => {
     expect((await store.get(live.record.id))!.status).toBe('superseded')
   })
 
-  it('PA-13：supersedes 里含高危密钥时拒存、不落盘；疑似密钥要 allowSecret', async () => {
+  it('supersedes 里含高危密钥时拒存、不落盘；疑似密钥要 allowSecret', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const critical = await runSavePipeline(candidate({ supersedes: [FAKE_SECRET.sk] }), deps(store))
     expect(critical).toMatchObject({ kind: 'rejected', code: 'secret-critical' })
@@ -270,8 +270,8 @@ describe('runSavePipeline', () => {
     expect((await runSavePipeline({ ...suspected, allowSecret: true }, deps(store))).kind).toBe('saved')
   })
 
-  // B1a：supersedes 目标必须与本次写入记录同属一个作用域
-  it('B1a: workspace 保存 supersedes 指向 global 记录 → global 保持 active 且给警告', async () => {
+  // supersedes 目标必须与本次写入记录同属一个作用域
+  it('workspace 保存 supersedes 指向 global 记录 → global 保持 active 且给警告', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     // 放一条 global 记录（模拟 promote 后）
     const g = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
@@ -283,10 +283,10 @@ describe('runSavePipeline', () => {
     if (saved.kind !== 'saved') throw new Error(saved.kind)
     expect((await store.get('mem_global'))!.status).toBe('active')
     expect(saved.warnings?.map(w => w.code)).toContain('cross-bucket-supersede')
-    expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).not.toContain('桶')   // PA-19 稳定码不变、文字不说「桶」
+    expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).not.toContain('桶')   // 稳定码不变、文字不说「桶」
   })
 
-  it('B1a: 同 workspace 目标仍正常置 superseded（回归）', async () => {
+  it('同 workspace 目标仍正常置 superseded（回归）', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const old = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (old.kind !== 'saved') throw new Error(old.kind)
@@ -298,8 +298,8 @@ describe('runSavePipeline', () => {
     expect(saved.warnings).toBeUndefined()
   })
 
-  // B1b：update 不能跨 workspace 改写其他项目的记忆
-  it('B1b: update 指向其他 workspace 的记录 → rejected', async () => {
+  // update 不能跨 workspace 改写其他项目的记忆
+  it('update 指向其他 workspace 的记录 → rejected', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))  // workspacePath /proj
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -310,7 +310,7 @@ describe('runSavePipeline', () => {
     expect(result).toMatchObject({ kind: 'rejected', code: 'cross-workspace' })
   })
 
-  it('B1b: update 指向本 workspace 记录 → 正常（回归）', async () => {
+  it('update 指向本 workspace 记录 → 正常（回归）', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -319,7 +319,7 @@ describe('runSavePipeline', () => {
     expect(result.kind).toBe('updated')
   })
 
-  it('B1b: 无 cwd 会话（workspacePath undefined）update workspace 记录 → rejected', async () => {
+  it('无 cwd 会话（workspacePath undefined）update workspace 记录 → rejected', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -329,8 +329,8 @@ describe('runSavePipeline', () => {
     expect(result).toMatchObject({ kind: 'rejected', code: 'cross-workspace' })
   })
 
-  // B1c：update global 目标快照先行
-  it('B1c: update global 记录（带 snapshots dep）→ 拍 pre-update 快照含旧内容、警告带快照 id', async () => {
+  // update global 目标快照先行
+  it('update global 记录（带 snapshots dep）→ 拍 pre-update 快照含旧内容、警告带快照 id', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const snaps = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
@@ -348,7 +348,7 @@ describe('runSavePipeline', () => {
     expect(updated.warnings?.some(w => w.code === 'auto-snapshot' && w.text.includes(list[0].id))).toBe(true)
   })
 
-  it('B1c: update global 记录不带 snapshots dep → 更新成功不炸', async () => {
+  it('update global 记录不带 snapshots dep → 更新成功不炸', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (created.kind !== 'saved') throw new Error(created.kind)
@@ -417,7 +417,7 @@ describe('runSavePipeline', () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
     if (created.kind !== 'saved') throw new Error(created.kind)
-    // 目标是真正的 global 记录（B1b 允许维护 global；跨 workspace 才拒绝）
+    // 目标是真正的 global 记录（update 可以改 global；跨 workspace 才拒绝）
     await store.put({ ...created.record, scope: 'global', workspacePath: undefined } as never)
     const updated = await runSavePipeline(
       candidate({ action: 'update', change: 'correct', id: created.record.id, confirmGlobal: await confirmFor(store, created.record.id), scope: 'global' }), deps(store))
@@ -437,7 +437,7 @@ describe('runSavePipeline', () => {
     expect(result.warnings![0].text.length).toBeGreaterThan(0)
   })
 
-  it('含高危密钥（明确厂商特征）时 rejected 且不落盘（D6）', async () => {
+  it('含高危密钥（明确厂商特征）时 rejected 且不落盘', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const result = await runSavePipeline(
       candidate({ content: `我的 API 密钥是 ${FAKE_SECRET.skProj}` }),
@@ -781,7 +781,7 @@ describe('runSavePipeline：模型改写的兜底', () => {
 })
 
 /**
- * 子 agent 写入约束（spec 第 2–7、9 条）：委派上下文由宿主填，管线最前一个判断块，拒绝码统一 subagent-restricted，
+ * 子 agent 写入约束：委派上下文由宿主填，管线最前一个判断块，拒绝码统一 subagent-restricted，
  * 各条用内部子码区分。原因文案只查区分分支的参数，不整句断言。
  * 候选默认取子 agent 能存的形状（knowledge、workspace、观察所得），各用例只改要犯的那一条。
  */
