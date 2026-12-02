@@ -98,7 +98,7 @@ describe('挂账', () => {
     await e.scan({ llm: m, target: all })
     const [entry] = await e.decisions.list()
     expect(entry).toMatchObject({ kind: 'cross-duplicate' })
-    // 两条在不同项目：全局整理才放行（同其他跨项目的裁决）
+    // 两条在不同项目：带跨项目参数才放行（同其他跨项目的裁决）
     expect(await executeConfirm({ action: 'resolve', decisionId: entry!.id, verdict: 'dismiss', allowCrossWorkspace: true }, { workspacePath: undefined }, confirmDeps(e))).toMatchObject({ kind: 'resolved', verdict: 'dismiss' })
     e.clock.now += 1000
     // 换个模型让跨项目比较确实重跑，同一组再报一次

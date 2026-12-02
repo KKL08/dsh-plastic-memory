@@ -25,7 +25,7 @@ export interface ForgetToolDeps {
 export interface ForgetArgs {
   ids: string[]
   reason: string
-  /** 用户明确选择「全局整理」时才为 true：放行其他项目的记录（见 workspace-gate.ts）。 */
+  /** 用户明确要求处理其他项目时才为 true：放行其他项目的记录（见 workspace-gate.ts）。 */
   allowCrossWorkspace?: boolean
 }
 

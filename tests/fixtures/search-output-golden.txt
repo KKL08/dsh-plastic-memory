@@ -92,7 +92,7 @@
  ]
 }
 --- 渲染 ---
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_naming] knowledge｜mem_db_naming 摘要 · /in-memory/global/mem_db_naming.md
 数据库表名用复数，字段用 snake_case。
@@ -257,7 +257,7 @@
  ]
 }
 --- 渲染 ---
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_mock] preference｜mem_db_mock 摘要 · /in-memory/global/mem_db_mock.md
 测试里不要 mock 数据库，集成测试连真实的 PostgreSQL。
@@ -428,7 +428,7 @@
 --- 渲染 ---
 没有记忆同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。
 各关键词命中的记忆条数：数据库 6、火星探测 0。范围内一条都没命中的：火星探测。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_naming] knowledge｜mem_db_naming 摘要 · 匹配：数据库 · /in-memory/global/mem_db_naming.md
 数据库表名用复数，字段用 snake_case。
@@ -601,7 +601,7 @@
 --- 渲染 ---
 没有记忆同时含全部关键词，以下按相关性排序。
 各关键词命中的记忆条数：数据库 6、测试 3、火星探测 0。范围内一条都没命中的：火星探测。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_mock] preference｜mem_db_mock 摘要 · 匹配：数据库、测试 · /in-memory/global/mem_db_mock.md
 测试里不要 mock 数据库，集成测试连真实的 PostgreSQL。
@@ -779,7 +779,7 @@
 --- 渲染 ---
 没有记忆同时含全部关键词，以下按相关性排序。
 各关键词命中的记忆条数：数据库 6、集成测试 2、PostgreSQL 1、火星 0。范围内一条都没命中的：火星。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_mock] preference｜mem_db_mock 摘要 · 匹配：数据库、集成测试、PostgreSQL · /in-memory/global/mem_db_mock.md
 测试里不要 mock 数据库，集成测试连真实的 PostgreSQL。
@@ -978,7 +978,7 @@
 }
 --- 渲染 ---
 共命中 26 条，这次列出第 1–10 条。下一页用 offset: 10，想缩小范围可以换更具体的关键词。用 match: "all" 可以只看同时含全部关键词的记忆。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_mock] preference｜mem_db_mock 摘要 · /in-memory/global/mem_db_mock.md
 测试里不要 mock 数据库，集成测试连真实的 PostgreSQL。
@@ -1130,7 +1130,7 @@
 }
 --- 渲染 ---
 共命中 26 条，这次列出第 1–10 条。下一页用 offset: 10，想缩小范围可以换更具体的关键词。用 match: "all" 可以只看同时含全部关键词的记忆。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_mock] preference｜mem_db_mock 摘要 · /in-memory/global/mem_db_mock.md
 测试里不要 mock 数据库，集成测试连真实的 PostgreSQL。
@@ -1282,7 +1282,7 @@
 }
 --- 渲染 ---
 共命中 26 条，这次列出第 1–10 条。下一页用 offset: 10，想缩小范围可以换更具体的关键词。用 match: "all" 可以只看同时含全部关键词的记忆。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_both] knowledge｜mem_both 摘要 · /in-memory/proj-d6f74551/mem_both.md
 项目这份：日志用 JSON 格式，并带上请求编号。
@@ -1429,7 +1429,7 @@
 }
 --- 渲染 ---
 共命中 26 条，这次列出第 1–10 条。下一页用 offset: 10，想缩小范围可以换更具体的关键词。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_mock] preference｜mem_db_mock 摘要 · /in-memory/global/mem_db_mock.md
 测试里不要 mock 数据库，集成测试连真实的 PostgreSQL。
@@ -1868,7 +1868,7 @@ Use vitest for unit tests; playwright covers the login flow.
  ]
 }
 --- 渲染 ---
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_long] knowledge｜mem_long 摘要 · 节选，正文共 3499 字符 · /in-memory/proj-d6f74551/mem_long.md
 [前文省略]
@@ -1920,7 +1920,7 @@ Use vitest for unit tests; playwright covers the login flow.
  ]
 }
 --- 渲染 ---
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_long] knowledge｜mem_long 摘要 · 节选，正文共 3499 字符 · /in-memory/proj-d6f74551/mem_long.md
 缓存策略说明。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。
@@ -1966,7 +1966,7 @@ Use vitest for unit tests; playwright covers the login flow.
 }
 --- 渲染 ---
 共命中 3 条，这次列出第 1–2 条。下一页用 offset: 2，想缩小范围可以换更具体的关键词。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_long] knowledge｜mem_long 摘要 · 节选，正文共 3499 字符 · /in-memory/proj-d6f74551/mem_long.md
 缓存策略说明。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。这一段讲缓存失效的细节，写得很长。
@@ -2127,7 +2127,7 @@ Use vitest for unit tests; playwright covers the login flow.
 --- 渲染 ---
 没有命中关键词的记忆，以下只是关键词以子串出现的结果。命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。
 共命中 21 条，这次列出第 1–10 条。下一页用 offset: 10，想缩小范围可以换更具体的关键词。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_secret] knowledge｜mem_secret 摘要 · 仅子串命中 · /in-memory/global/mem_secret.md
 数据库连接串里的口令是 [已隐藏]，不要外传。
@@ -2273,7 +2273,7 @@ Use vitest for unit tests; playwright covers the login flow.
  ]
 }
 --- 渲染 ---
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_naming] knowledge｜mem_db_naming 摘要 · /in-memory/global/mem_db_naming.md
 数据库表名用复数，字段用 snake_case。
@@ -2515,7 +2515,7 @@ Use vitest for unit tests; playwright covers the login flow.
  ]
 }
 --- 渲染 ---
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_naming] knowledge｜mem_db_naming 摘要 · /in-memory/global/mem_db_naming.md
 数据库表名用复数，字段用 snake_case。
@@ -2709,7 +2709,7 @@ Use vitest for unit tests; playwright covers the login flow.
 }
 --- 渲染 ---
 共命中 26 条，这次列出第 1–10 条。下一页用 offset: 10，想缩小范围可以换更具体的关键词。用 match: "all" 可以只看同时含全部关键词的记忆。
-下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。更新记忆会替换整条正文，更新前先确认已读过它的全文。
+下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。
 
 [mem_db_mock] preference｜mem_db_mock 摘要 · /in-memory/global/mem_db_mock.md
 测试里不要 mock 数据库，集成测试连真实的 PostgreSQL。

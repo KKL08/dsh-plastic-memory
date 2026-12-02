@@ -290,11 +290,11 @@ describe('节选条目的渲染', () => {
     expect(renderSearchResult(result).startsWith(`${result.note}\n${result.moreNote}\n${EXCERPT_NOTE}\n\n[`)).toBe(true)
   })
 
-  it('节选说明讲清取全文的两条路和更新前读全文的引导', () => {
+  it('节选说明讲清取全文的两条路，以及整条更新前读全文、只改几处用 edits', () => {
     expect(EXCERPT_NOTE).toContain('节选')
     expect(EXCERPT_NOTE).toContain('按 id 查')
     expect(EXCERPT_NOTE).toContain('读头行末尾路径指向的文件')
-    expect(EXCERPT_NOTE).toContain('更新记忆会替换整条正文，更新前先确认已读过它的全文。')
+    expect(EXCERPT_NOTE).toContain('整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。')
   })
 
   it('头行里「节选，正文共 N 字符」在逐条命中说明之后、路径之前，路径仍在行末', async () => {
@@ -360,9 +360,9 @@ describe('工具描述', () => {
     expect(d).not.toMatch(/\d/)
   })
 
-  it('保存工具描述含更新前读全文的引导，少量修改走 edits', () => {
+  it('保存工具描述：整条重写前读全文，少量修改走 edits、从已读到的正文摘原文', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toContain('改内容或补证时，先读这条记忆现在的内容（memory_search 的 query 填它的 id）')
+    expect(description).toContain('传 content 重写整条前先读全文（memory_search 的 query 填它的 id）；传 edits 时，从已读到的当前正文摘取能定位修改位置的原文，上下文不够判断时再读全文')
     expect(description).toContain('只改其中几处时传 edits：oldString 从当前正文原样摘取、只命中一处，其余正文和没传的字段保持原样；要重新组织整条时才传 content，它会替换整条正文。')
   })
 })

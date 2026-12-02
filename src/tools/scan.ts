@@ -206,6 +206,18 @@ const PROMOTE_LIMIT = 5
 /** 一次没查完的体检约多久之后接着查（到上限停下、这次没轮到）。 */
 const CONTINUE_AFTER_MS = 86_400_000
 
+/** 待处理发现种类在结果里的写法：中文叫法带上 memory_confirm 说明里用的代码，模型不用自己对照。 */
+const PENDING_KIND_LABEL: Record<FindingLedgerKind | 'important-pending', string> = {
+  'conflict': '矛盾，conflict',
+  'missed-change': '漏记的变化，missed-change',
+  'exception': '例外，exception',
+  'premise-changed': '依据已变，premise-changed',
+  'cross-duplicate': '跨项目重复，cross-duplicate',
+  'important-pending': '重要、等你定，important-pending',
+  'rule-conflict': '和指令文件里的规则矛盾，rule-conflict',
+  'rule-exception': '指令文件里规则的例外，rule-exception',
+}
+
 /** 把扫描结果渲染成给模型看的一段文本。纯函数。 */
 export function renderScanResult(result: ScanToolResult): string {
   if (result.kind === 'error') return result.message
@@ -225,7 +237,7 @@ export function renderScanResult(result: ScanToolResult): string {
     if (result.pendingDecisions.items.length > 0) {
       lines.push('待处理发现（用 memory_confirm resolve 裁决，需 decisionId）：')
       for (const item of result.pendingDecisions.items) {
-        lines.push(`- [${item.id}]（${({ conflict: '矛盾', 'missed-change': '漏记的变化', exception: '例外', 'premise-changed': '依据已变', 'cross-duplicate': '跨项目重复', 'important-pending': '重要、等你定', 'rule-conflict': '和指令文件里的规则矛盾', 'rule-exception': '指令文件里规则的例外' })[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
+        lines.push(`- [${item.id}]（${PENDING_KIND_LABEL[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
       }
     }
     if (result.promoteCandidates.total > 0) {
@@ -262,12 +274,12 @@ export function renderScanResult(result: ScanToolResult): string {
   if (result.pendingDecisions.items.length > 0) {
     lines.push('待处理发现（用 memory_confirm resolve 裁决，需 decisionId）：')
     for (const item of result.pendingDecisions.items) {
-      lines.push(`- [${item.id}]（${({ conflict: '矛盾', 'missed-change': '漏记的变化', exception: '例外', 'premise-changed': '依据已变', 'cross-duplicate': '跨项目重复', 'important-pending': '重要、等你定', 'rule-conflict': '和指令文件里的规则矛盾', 'rule-exception': '指令文件里规则的例外' })[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
+      lines.push(`- [${item.id}]（${PENDING_KIND_LABEL[item.kind ?? 'conflict']}）${item.summary}${decisionWorkspacesNote(item.workspaces)}`)
     }
     lines.push('裁决前可用 memory_source 回查双方记忆的原始出处（当时谁说的、什么语境）；与 AGENTS.md 基线的垂直冲突请核对当前基线内容，不必回查旧会话。')
   }
   if (result.promoteCandidates.items.length > 0) {
-    lines.push('建议提升全局（模型标记，需你确认后用 memory_promote 提升；用户拒绝的用 dismiss 清除标记）：')
+    lines.push('建议提升全局（模型标记，需用户确认后用 memory_promote 提升；用户拒绝的用 dismiss 清除标记）：')
     for (const c of result.promoteCandidates.items) {
       lines.push(`- [${c.id}] ${c.summary}`)
     }

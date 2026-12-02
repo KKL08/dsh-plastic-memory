@@ -77,7 +77,7 @@ export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
       id: { type: 'string', description: '记忆 id。配 history: true 列历史版本，配 version 读一版；要读当前内容，把 id 填进 query' },
       history: { type: 'boolean', description: '配 id 设为 true 时列历史版本；false 等同未传' },
       version: { type: 'string', description: '配 id 读一版的全文，填列历史（history: true）返回的版本标识，不含 .md 后缀' },
-      query: { type: 'string', description: '空格分隔的关键词，中英文均可；对名称、摘要、标签、内容匹配。不是全命中的结果在头行标出完整对上的关键词；没有记录命中全部关键词时结果开头会说明，排第一的有关键词没完整对上时列出各关键词命中几条；排第一的对上的查询内容不到一半、或只有子串命中时会提示命中弱' },
+      query: { type: 'string', description: '空格分隔的关键词，中英文均可；比对记忆的名称、摘要、标签和正文，不传 topic 时也比对主题名、曾用名和主题说明，对上的主题列在结果开头。结果里命中情况的标注见工具说明「怎么读结果」' },
       types: { type: 'array', items: { type: 'string' }, description: describeTypes(deps.registry) },
       scope: { type: 'string', enum: ['global', 'workspace', 'all-visible'], description: '缺省 all-visible（global + 当前 workspace）' },
       limit: { type: 'number', description: '每页最多返回几条，填正整数，缺省 10，最大 50；命中更多时结果开头会说明总数和下一页的 offset' },

@@ -12,7 +12,7 @@ import { isVisibleTo, type CopyRef } from '../governance/decisions.ts'
 const RECHECKED: LocateOptions = { isMissRechecked: true }
 
 /**
- * 跨 workspace 门（S2）：治理工具只在用户明确选择「全局整理」后才动其他项目的记录。
+ * 跨 workspace 门（S2）：治理工具只在用户明确要求处理其他项目时才动其他项目的记录。
  * 可见集合 = global + 当前 workspace；判定只看定位结果的 scope / workspacePath。
  */
 
@@ -39,8 +39,7 @@ type Located = Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>
 /** 工具参数：五个治理工具共用同一份说明。 */
 export const ALLOW_CROSS_WORKSPACE_PARAM = {
   type: 'boolean',
-  description: '缺省 false，只能操作当前项目与全局记忆。只有用户在治理开始时明确选择了「全局整理」才传 true，'
-    + '用来操作其他项目的记忆；用户只选了整理本项目时绝不传。',
+  description: '缺省 false，只操作当前项目和全局记忆。用户明确要求处理其他项目（或全部项目）的记忆时才传 true；用户只要处理本项目时不传。',
 } as const
 
 export function isVisible(record: Pick<MemoryRecord, 'scope' | 'workspacePath'>, context: GovernanceContext): boolean {
@@ -239,7 +238,7 @@ export function crossWorkspaceNote(rejected: readonly CrossWorkspaceRejection[],
   if (otherWorkspaces.length > 0) parts.push(`其中 ${otherWorkspaces.length} 条属于其他项目：${listed(otherWorkspaces)}。`)
   if (rejected.length > 0) {
     parts.push(`${rejected.length} 条属于其他项目，未操作：${listed(rejected)}。`
-      + '只有用户明确选择「全局整理」后才能带 allowCrossWorkspace: true 操作其他项目的记忆。')
+      + '用户明确要求处理其他项目的记忆时，才带 allowCrossWorkspace: true 操作。')
   }
   return parts.length > 0 ? `\n${parts.join('\n')}` : ''
 }

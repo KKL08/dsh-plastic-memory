@@ -49,7 +49,7 @@ export interface ConfirmToolDeps {
 }
 
 /**
- * allowCrossWorkspace：用户明确选择「全局整理」时才为 true，放行其他项目的记录（见 workspace-gate.ts）。
+ * allowCrossWorkspace：用户明确要求处理其他项目时才为 true，放行其他项目的记录（见 workspace-gate.ts）。
  * resolve 的 verdict 按待决项的种类取 VERDICTS_BY_KIND 里的值，表外的组合回 invalid-args、条目不动。
  * current 只给 as-versions 用：留作当前状态页的那一条，必须是这一对里的一条（缺省或不在这一对里回 invalid-args）。
  * 可用的裁决按条目取 resolveVerdictsOf：「重要、等你定」（important-pending）是它原来那种发现的裁决，带梦境方案的另有 adopt；adopt 只对它有效。
@@ -134,7 +134,7 @@ export const GROUP_ACCEPT_TEXT = {
 
 /** 成组接受一条没接受的原因（not-subagent-pending 用 notPendingReason 的那几句，不在这里）。 */
 export const GROUP_ACCEPT_REASONS = {
-  'cross-workspace': '属于其他项目，只有用户明确选择「全局整理」后才能带 allowCrossWorkspace: true 操作',
+  'cross-workspace': '属于其他项目；用户明确要求处理其他项目的记忆时，才带 allowCrossWorkspace: true 操作',
   'not-found': '不存在',
   unreadable: '读不到',
   'missing-at-write': '读到之后在原来的作用域里找不到了（被删除、挪走或读不出）',
@@ -582,7 +582,7 @@ async function dismissUnlocated(entry: PendingDecision, now: number, deps: Confi
   const isRecorded = await deps.decisions.settle(entry.id, 'dismiss', now)
   return {
     kind: 'resolved', decisionId: entry.id, verdict: 'dismiss', actions: ['忽略这条发现'], alsoCleared: 0, otherWorkspaces: [],
-    ...(isRecorded ? {} : { isUnrecorded: true as const }), message: '冲突已裁决（dismiss）：忽略这条发现',
+    ...(isRecorded ? {} : { isUnrecorded: true as const }), message: '发现已处理（dismiss）：忽略这条发现',
   }
 }
 
@@ -719,7 +719,7 @@ async function resolveEntry(
   return {
     kind: 'resolved', decisionId: entry.id, verdict: args.verdict, actions, alsoCleared, otherWorkspaces,
     ...(isUnrecorded ? { isUnrecorded: true as const } : {}), ...(isHardDeleted ? { isHardDeleted: true as const } : {}),
-    message: `冲突已裁决（${args.verdict}）：${actions.join('；')}${crossWorkspaceNote([], otherWorkspaces)}`,
+    message: `发现已处理（${args.verdict}）：${actions.join('；')}${crossWorkspaceNote([], otherWorkspaces)}`,
   }
 }
 

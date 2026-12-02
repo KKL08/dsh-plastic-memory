@@ -185,9 +185,10 @@ describe('memory_search 绑定', () => {
     expect(query.description).toContain('空格分隔的关键词，中英文均可')
     expect(query.description).not.toMatch(/\d 到 \d 个/)
     expect(query.description).not.toContain('/')
-    expect(query.description).toContain('不到一半')
     expect(query.description).not.toContain('点名')
-    expect(query.description).toContain('不是全命中的结果在头行标出完整对上的关键词')
+    // 命中情况怎么标只在工具说明「怎么读结果」里讲一遍，参数说明指过去；参数说明讲清关键词比对哪些字段、也比对主题
+    expect(query.description).toContain('比对记忆的名称、摘要、标签和正文，不传 topic 时也比对主题名、曾用名和主题说明，对上的主题列在结果开头。')
+    expect(query.description).toContain('结果里命中情况的标注见工具说明「怎么读结果」')
   })
 
   describe('types 参数说明从类型表生成', () => {

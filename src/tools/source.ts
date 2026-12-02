@@ -353,13 +353,13 @@ export function renderSourceResult(result: SourceResult): string {
     case 'not-found':
       return `记忆不存在或已删除：${result.memoryId}`
     case 'no-source':
-      return `记忆 ${result.memoryId} 无出处（手写或手改的记忆文件），没有可回查的会话轨迹。请把它当作用户写下的内容使用。`
+      return `记忆 ${result.memoryId} 没有可用的出处信息，这次无法回查原始对话。`
     case 'forbidden':
       return `记忆 ${result.memoryId} 不属于当前项目，不能回查其他项目的会话轨迹。`
     case 'rejected':
       return `未回查：${result.reason}`
     case 'unavailable':
-      return `原始证据不可用（${result.reason}）。请把该记忆当作先验使用，并在结论中标注这一点存在不确定性。`
+      return `原始出处这次读不到（${result.reason}），这条记忆现在没法回到原对话核对。`
     case 'ok': {
       const anchors = result.anchors.length > 1 ? result.anchors.map(a => `  ${a.index}. ${injectionText([formatValidity(a.at), a.change, a.by, `会话 ${a.sessionId}`].filter(Boolean).join(' '))}${a.isFromHistory ? '（历史版本）' : ''}${a.isSelected ? ' ← 这次读的' : ''}`) : []
       const tail: string[] = []

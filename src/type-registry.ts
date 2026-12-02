@@ -108,7 +108,7 @@ const SAVE_GUIDE = `记录跨会话有价值的信息，做事过程中主动记
 记一项决定时，正文写四项：决定（谁定了什么）、依据、没选的方案和没选的原因、前提。用户否决某个方案并说了原因的，写进这项决定的「没选的方案」。前提引用了别的记忆时，把它们的 id 填进 premises。决定后来有了结果，用 refine 追加到这条决定里。
 相对时间（「上周」「最近」）落库时换成具体日期，否则日后失效；确定不了具体日期的保留原来的精度（如「2026 年夏天」），不编日期。
 
-更新已有记忆传 action=update 和目标 id，在原来那条上改。只补挂关联、前提或只改主题时，按 related、premises、topic 的参数说明调用，不用填 change。改内容或补证时，先读这条记忆现在的内容（memory_search 的 query 填它的 id），再依次判断定 change；补证只传 action=update、id、sourceMode 和 change=corroborate：
+更新已有记忆传 action=update 和目标 id，在原来那条上改。只补挂关联、前提或只改主题时，按 related、premises、topic 的参数说明调用，不用填 change。改内容或补证时，先确认目标记忆和改动性质，再依次判断定 change：传 content 重写整条前先读全文（memory_search 的 query 填它的 id）；传 edits 时，从已读到的当前正文摘取能定位修改位置的原文，上下文不够判断时再读全文；补证时先核对当前记忆表达的结论，补证只传 action=update、id、sourceMode 和 change=corroborate。依次判断：
 ${CHANGE_KIND_QUESTIONS}
 判断时另有几条：只增不删指旧内容里成立的信息都留着，措辞可以调整；晚到的旧信息记成过去的情况，当前状态保持较新的那个；分不清新旧先后的信息不算更新，当前状态保持原样；确认当前状态已经变了、只是不知道哪天变的，照常更新，时间按已知的精度写；补细节、换措辞按 refine；不同主体的事各记一条、各自更新。
 只改其中几处时传 edits：oldString 从当前正文原样摘取、只命中一处，其余正文和没传的字段保持原样；要重新组织整条时才传 content，它会替换整条正文。
