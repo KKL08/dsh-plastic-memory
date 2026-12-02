@@ -1,37 +1,53 @@
 import fc from 'fast-check'
-import { expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { withInterleaveCase, interleavedFs, observeConcurrent, observeSerial, phasedScheduler, scheduleTrace } from './helpers/interleave.ts'
 
-let release!: () => void
-const gate = new Promise<void>(resolve => { release = resolve })
-let old: Promise<unknown>
-let oldSignal: AbortSignal
-let reached!: () => void
-const atGate = new Promise<void>(resolve => { reached = resolve })
 const subject = { world: (root: string) => root, seed: async () => {}, label: () => '写入', state: async () => [] }
 
-// 正文停在受控门上，预期超时；下一条放行它，检验真实超时之后的交叠。
-it.fails('旧用例等待放行时仍按超时失败', async ({ signal }) => {
-  oldSignal = signal
-  old = withInterleaveCase(signal, () => observeConcurrent({ ...subject, run: async root => {
-    reached()
-    await gate
-    await interleavedFs.writeFile(join(root, 'old.txt'), '旧用例')
-  } }, phasedScheduler([]), [0]))
-  await old
-}, 30)
+describe('真实超时之后的交叠', () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let reached!: () => void
+  const atGate = new Promise<void>(resolve => { reached = resolve })
+  const controller = new AbortController()
+  let old: Promise<unknown>
+  let oldSignal: AbortSignal
 
-it('旧用例收尾不把操作混进新报告，也不关闭新调度器', async () => {
-  const scheduler = phasedScheduler([])
-  await observeConcurrent({ ...subject, run: async root => {
+  // 旧任务的准备（临时目录、世界构造）不计入下一条的 30 毫秒：机器慢时准备阶段就超时，正文进不来，受控门永远等不到。
+  beforeAll(async () => {
+    old = withInterleaveCase(controller.signal, () => observeConcurrent({ ...subject, run: async root => {
+      reached()
+      await gate
+      await interleavedFs.writeFile(join(root, 'old.txt'), '旧用例')
+    } }, phasedScheduler([]), [0]))
     await atGate
-    expect(oldSignal.aborted).toBe(true)
+  })
+
+  // 断言失败时也放行旧任务，等它收尾。
+  afterAll(async () => {
     release()
-    await expect(old).rejects.toBe(oldSignal.reason)
-    await interleavedFs.writeFile(join(root, 'next.txt'), '新用例')
-  } }, scheduler, [0])
-  expect(scheduleTrace(scheduler)).toEqual(['op0:写入 writeFile(next.txt)'])
+    await old.catch(() => {})
+  })
+
+  // 正文停在受控门上，预期超时；把真实超时的取消原样转给旧任务，下一条放行它，检验超时之后的交叠。
+  it.fails('旧用例等待放行时仍按超时失败', async ({ signal }) => {
+    oldSignal = signal
+    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
+    await old
+  }, 30)
+
+  it('旧用例收尾不把操作混进新报告，也不关闭新调度器', async () => {
+    const scheduler = phasedScheduler([])
+    await observeConcurrent({ ...subject, run: async root => {
+      await atGate
+      expect(oldSignal.aborted).toBe(true)
+      release()
+      await expect(old).rejects.toBe(oldSignal.reason)
+      await interleavedFs.writeFile(join(root, 'next.txt'), '新用例')
+    } }, scheduler, [0])
+    expect(scheduleTrace(scheduler)).toEqual(['op0:写入 writeFile(next.txt)'])
+  })
 })
 
 
