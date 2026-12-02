@@ -695,6 +695,16 @@ All notable changes to this project are documented here. The format follows
   the model. The first checkup after upgrading re-checks every batch.
 
 ### Fixed
+- Looking up where a memory came from (`memory_source` with a memory id) now
+  quotes the past conversation as data, as a lookup by message already did.
+  Text in a message, the memory name or the chat title can no longer pass as
+  a separate message.
+- Tool descriptions and result texts match current behaviour: `memory_confirm`
+  says which memory each verdict deletes, and the cross-project option no
+  longer points at a choice that does not exist.
+- Checkups that read memories, instruction-file lines and past messages now
+  treat that text as data to examine, so text written as an instruction can
+  no longer steer a check. The next checkup rechecks stored results once.
 - Automatic checkups retry on schedule after a failure even when an older
   checkup finishes later; the retry could slip to the next full cycle.
 - A checkup that finishes late no longer clears the "model unavailable"
