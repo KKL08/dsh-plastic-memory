@@ -58,11 +58,11 @@ describe('待处理：按级别分组', () => {
     expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 1'])
   })
 
-  it('三组按「先处理 / 等你决定 / 可以整理」排；「可以整理」标题后写「· 处理或选择不再提醒后不扣分」，另两组不写', () => {
+  it('三组按「先处理 / 等你决定 / 可以整理」排；「可以整理」标题后写「· 有空时看看，处理或不再提醒后收起」，另两组不写', () => {
     setup([secret, horizontal, tidy])
     expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 1', '等你决定 1', '可以整理 1'])
-    expect(screen.getAllByText('处理或选择不再提醒后不扣分')).toHaveLength(1)
-    const note = screen.getByText('处理或选择不再提醒后不扣分')
+    expect(screen.getAllByText('有空时看看，处理或不再提醒后收起')).toHaveLength(1)
+    const note = screen.getByText('有空时看看，处理或不再提醒后收起')
     expect(note.closest('section')).toBe(screen.getByRole('region', { name: /^可以整理/ }))
   })
 

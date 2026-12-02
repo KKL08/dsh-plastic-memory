@@ -5,6 +5,8 @@ import type { DirectoryNote, LocatedRecord } from '../storage/table.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { hasCriticalSecret, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
+import { copyKey as ledgerCopyKey, scanContentFingerprint } from '../governance/changeset.ts'
+import { snapshotText } from '../governance/rule-exceptions.ts'
 import { isPlainLine } from '../governance/rule-edit.ts'
 import { FINDING_TYPES, isConflictKind, kindOf, resolveVerdictsOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
 import { candidateFingerprint, entryCopies, isBasisCurrent, isUserRaised, overflowLevelOf, overflowScopeOf, verticalOwner } from '../governance/decisions.ts'
@@ -24,7 +26,7 @@ import {
   type AdviceType, type AutoCheckupFrequency, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
   type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
 } from './contract.ts'
-import { isInScope, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { GLOBAL_SCOPE_KEY, isInScope, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { pairBasis } from '../governance/dreams-tiers.ts'
@@ -208,6 +210,10 @@ export function buildPendingView(input: ViewInput): PendingView {
       const item = importantPendingItem(input, e)
       if (item !== undefined) items.push(item)
     }
+    else if (kind === 'global-default') {
+      const item = globalDefaultItem(input, e)
+      if (item !== undefined) items.push(item)
+    }
     else if (!isConflictKind(kind)) {
       // 生来就已结清的种类（直接改、移动、模型改写等）不该是未决的；认不出的种类不画成冲突
       continue
@@ -298,6 +304,25 @@ function memberCopies(input: ViewInput, entry: PendingDecision): Array<{ record:
 
 function cardOfCopy(copy: ReturnType<typeof memberCopies>[number], data: ScopePreread): MemoryCard | null {
   return copy === undefined ? null : card(copy.record, data, copy.filePath)
+}
+
+/**
+ * 「几个项目另有规定」的卡：全局记忆按全局副本取（memberCopyIn），读得到、在用、扫描指纹等于卡上记的才画，否则不画、条目不动，等体检重算。
+ * 账本能手改：项目清单里的文件名、原话出视图前再过一次快照净化，项目路径原样给。
+ */
+function globalDefaultItem(input: ViewInput, e: PendingDecision): Extract<PendingItem, { kind: 'global-default' }> | undefined {
+  const memoryId = e.memoryIds[0]!
+  const copy = memberCopyIn(input, memoryId, { kind: 'global' })
+  const recorded = e.memberScanFingerprints?.[ledgerCopyKey({ scopeKey: GLOBAL_SCOPE_KEY, memoryId })]
+  if (copy === undefined || copy.record.status !== 'active' || scanContentFingerprint(copy.record) !== recorded || e.fingerprint === undefined) return undefined
+  return {
+    kind: 'global-default', level: PENDING_LEVEL_OF_KIND['global-default'], decisionId: e.id, cardFingerprint: e.fingerprint,
+    memory: card(copy.record, input.data, copy.filePath),
+    projects: (e.defaultProjects ?? []).map(p => ({
+      workspace: p.workspace, moreCount: p.moreCount,
+      counterparts: p.counterparts.map(c => (c.kind === 'rule' ? { kind: 'rule' as const, file: snapshotText(c.file), quote: snapshotText(c.quote) } : { kind: 'memory' as const, quote: snapshotText(c.quote) })),
+    })),
+  }
 }
 
 /**

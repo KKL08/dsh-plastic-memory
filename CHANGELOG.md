@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Checkups now flag a global memory that two or more projects override with
+  their own rule. A card under "Suggested cleanup" in To do lists those
+  projects and their rules, so you can decide whether the memory still fits
+  as a global default: edit it, or keep it as is (undoable). The card returns
+  when another project overrides it or the memory changes.
 - You can now point out two memories that contradict each other. In Memory
   view, select exactly two, choose "Work on selected…" (previously "Tidy
   selected…") and then "These two conflict": a conflict card appears in To do,

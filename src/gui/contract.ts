@@ -32,7 +32,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 22
+export const GUI_VIEW_VERSION = 23
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -154,7 +154,7 @@ export type PendingLevel = (typeof PENDING_LEVELS)[number]
  */
 export const PENDING_ITEM_KINDS = [
   'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
-  'missed-change', 'exception', 'advice',
+  'missed-change', 'exception', 'global-default', 'advice',
 ] as const
 export type PendingItemKind = (typeof PENDING_ITEM_KINDS)[number]
 
@@ -171,6 +171,7 @@ export const PENDING_LEVEL_OF_KIND = {
   'overflow': 'your-call',
   'missed-change': 'advice',
   'exception': 'advice',
+  'global-default': 'advice',
   'advice': 'advice',
 } as const satisfies Record<PendingItemKind, PendingLevel>
 
@@ -307,6 +308,20 @@ export const dreamsProposalViewSchema = z.object({
 })
 export type DreamsProposalView = z.infer<typeof dreamsProposalViewSchema>
 
+/**
+ * 「几个项目另有规定」卡上的一个项目：项目路径（原样），它对这条全局记忆的几处规定（规则给文件的显示路径和原话，项目记忆只给原话；
+ * 原话取不到为空串），最多三处，moreCount 是没列出的处数。文件名、原话出视图前已遮高危密钥、折成一行、截短。
+ */
+export const defaultProjectViewSchema = z.object({
+  workspace: z.string(),
+  counterparts: z.array(z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('rule'), file: z.string(), quote: z.string() }),
+    z.object({ kind: z.literal('memory'), quote: z.string() }),
+  ])),
+  moreCount: z.number().int().nonnegative(),
+})
+export type DefaultProjectView = z.infer<typeof defaultProjectViewSchema>
+
 /** 待处理项。冲突、体检的四种新发现、提升候选、超限来自待决账本（带 decisionId）；密钥、读不出的文件与建议整理从预读数据派生，不入账本。
  *  冲突一方定位不到时为 null（账本悬空引用，裁决会报错）。 */
 export const pendingItemSchema = z.discriminatedUnion('kind', [
@@ -400,6 +415,15 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     isMemberUnlocated: z.literal(true).optional(),
   }),
   /**
+   * 「几个项目另有规定」：一条全局记忆在两个以上项目里另有规定（体检收尾按例外表挂）。只告知，只有「保留」（resolve 带 keep）一种处理。
+   * cardFingerprint 是条目此刻的卡指纹，「保留」时原样带回；memory 是这条记忆的全局副本；projects 是卡挂出或上次更新时记下的项目清单。
+   * 只属于全局范围；全局副本读不到、不在用、扫描指纹和卡上记的不同时不出卡。
+   */
+  z.object({
+    kind: z.literal('global-default'), level: levelOf('global-default'), decisionId: z.string(), cardFingerprint: z.string(),
+    memory: memoryCardSchema, projects: z.array(defaultProjectViewSchema),
+  }),
+  /**
    * 「重要、等你定」：记忆梦境核实过、交给用户的一对（原是冲突或漏记的变化，fromKind），cause 是为什么没直接处理
    * （important 改的是重要记忆，locked 任一方锁定）。left、right 按条目记下的副本认，读不到为 null（同横向冲突）。
    * verdicts：这张卡此刻能用的裁决（服务端算好，界面只照它出按钮）：成员身份定不了或读不到时只有 dismiss，方案不标准时没有 adopt。
@@ -458,6 +482,7 @@ export function pendingItemScopes(item: PendingItem): Scope[] {
     if ((item.kind === 'conflict-vertical' || item.kind === 'exception') && item.ruleOwner !== undefined) return [item.ruleOwner]
     switch (item.kind) {
       case 'unreadable-file': return [item.layer]
+      case 'global-default': return [{ kind: 'global' }]
       case 'important-pending': return item.scopes
       case 'overflow': return [item.workspacePath === undefined ? { kind: 'global' } : { kind: 'workspace', workspacePath: item.workspacePath }]
       case 'conflict-horizontal':
