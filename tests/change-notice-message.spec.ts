@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
-  CHANGE_NOTICE_HEADING, CHANGE_NOTICE_KIND, SNAPSHOT_SOURCE_KIND, UNLISTED_CHANGES_LINE,
+  CHANGE_NOTICE_HEADING, CHANGE_NOTICE_KIND, SNAPSHOT_SOURCE_KIND, UNLISTED_CHANGES_LINE, UNLISTED_ONLY_NOTICE,
   changeNoticeMessageBody, formatChangeNotice, lastVisibleSnapshot, moreChangesLine, shouldSendSnapshot, snapshotMessageBody, snapshotTextOf,
 } from '../src/snapshot-message.ts'
 import { injectionText } from '../src/index-line.ts'
@@ -31,7 +31,7 @@ describe('变化通知的正文和概括', () => {
       text: [
         CHANGE_NOTICE_HEADING,
         '- [mem_a] 提交规范（提交前跑测试）',
-        '- [mem_b] 有改动，这次读不到现在的内容',
+        '- [mem_b] 有改动，这次没读到现在的内容（可用 memory_search 按 id 查）',
         '- [mem_c] 已删除',
         '- [mem_d] 已被取代',
         '- [mem_e] 已移到全局记忆',
@@ -53,7 +53,7 @@ describe('变化通知的正文和概括', () => {
 
   it('只知道有没列出的改动：说记忆可能有变化；什么都没有：不发', () => {
     expect(formatChangeNotice([], { more: 0, hasUnlisted: true })).toEqual({
-      text: [CHANGE_NOTICE_HEADING, UNLISTED_CHANGES_LINE].join('\n'),
+      text: UNLISTED_ONLY_NOTICE,
       summary: '记忆可能有变化',
     })
     expect(formatChangeNotice([], { more: 0, hasUnlisted: false })).toBeUndefined()

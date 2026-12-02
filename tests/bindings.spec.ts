@@ -169,7 +169,7 @@ describe('memory_search 绑定', () => {
     const tool = await seededTool()
     const d = tool.description
     expect(d.startsWith('查长期记忆用这个工具：想知道某件事有没有记过、记的是什么，或按 id 取一条。\n范围是本项目和全局记忆。')).toBe(true)
-    expect(d).toContain('代码和项目文件用 grep 搜；记忆目录不要用 grep 搜：那里还存着已删除和其他项目的记忆')
+    expect(d).toContain('代码和项目文件用 grep 搜；找记忆统一用这个工具：记忆目录里还存着已删除和其他项目的记忆，grep 的结果也不排序。')
     expect(d).toContain('\n查询写法：\n- 查询是空格分隔的关键词，中英文均可，版本号、路径这类原样文字可以直接搜。')
     expect(d).not.toMatch(/\d 到 \d 个/)
     expect(d).toContain('开头记忆索引里的说法、用户的原话，以及你判断意思相近或相关的写法，都可以拿来搜。')

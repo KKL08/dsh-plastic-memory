@@ -200,7 +200,7 @@ it('离开条目首次读抛错会说明读不到，下一发送点复查抛错�
   const r = await rig()
   await r.store.update(r.memory, cur => ({ ...cur, status: 'deleted' }), own)
   boundary.failClock = true
-  expect((await r.cache.changeNotice(r.session, 'self'))?.text).toContain('有改动，这次读不到现在的内容')
+  expect((await r.cache.changeNotice(r.session, 'self'))?.text).toContain('有改动，这次没读到现在的内容（可用 memory_search 按 id 查）')
   expect(boundary.clockFailures).toBe(1)
   expect(await r.cache.changeNotice(r.session, 'self')).toBeUndefined()
   expect(boundary.clockFailures).toBe(2)

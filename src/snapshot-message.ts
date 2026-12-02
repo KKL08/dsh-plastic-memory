@@ -65,14 +65,17 @@ export function shouldSendSnapshot(text: string | undefined, visible: string | u
 /** 一条变化通知最多逐条列几条记忆；超出的只给条数。暂定值，收尾复核时按实际长度再定。 */
 export const NOTICE_ITEM_LIMIT = 10
 
-/** 通知开头的说明句。 */
-export const CHANGE_NOTICE_HEADING = '下面这些长期记忆在别的会话或后台改过，以这里为准：'
+/** 通知开头的说明句：和本会话开头带入的快照对不上时以通知为准。 */
+export const CHANGE_NOTICE_HEADING = '下面这些长期记忆在别的会话或后台改过，和本会话前面带入的内容对不上时，以这里为准：'
 
 /** 超过逐条上限时末尾的一句。 */
-export const moreChangesLine = (n: number) => `另有 ${n} 条有变化。`
+export const moreChangesLine = (n: number) => `另有 ${n} 条有变化，没有逐条列出；用到时先用 memory_search 查现状。`
 
 /** 记录里有没列出的改动（定长记录挤掉了、库换了新的、读到不认识的行）时末尾的一句。 */
-export const UNLISTED_CHANGES_LINE = '另有改动未列出，要用时请检索。'
+export const UNLISTED_CHANGES_LINE = '另有改动没有列出；用到记忆时先用 memory_search 查现状。'
+
+/** 一条都列不出、只知道有改动时的整段正文：不接说明句，说明句说的「下面这些」这时没有内容。 */
+export const UNLISTED_ONLY_NOTICE = '长期记忆在别的会话或后台可能有改动，这次列不出是哪几条；用到记忆时先用 memory_search 查现状。'
 
 /** 变化通知：text 是消息正文，summary 是给宿主显示的一句概括（不含记忆内容）。 */
 export interface ChangeNotice { text: string; summary: string }
@@ -92,9 +95,9 @@ export type ChangeNoticeItem =
  *
  * 正文：CHANGE_NOTICE_HEADING，然后每条一行：
  *  - content：`- [id] 名称（摘要）`，名称、摘要先按整条记录遮盖密钥（maskSecretSurface），再折成一行（injectionText）；
- *  - unreadable：`- [id] 有改动，这次读不到现在的内容`；deleted：`- [id] 已删除`；superseded：`- [id] 已被取代`；
+ *  - unreadable：`- [id] 有改动，这次没读到现在的内容（可用 memory_search 按 id 查）`；deleted：`- [id] 已删除`；superseded：`- [id] 已被取代`；
  *  - moved：`- [id] 已移到全局记忆` / `- [id] 已移到本项目记忆` / `- [id] 已移到别的项目`；
- * 再按需接 moreChangesLine(more)、UNLISTED_CHANGES_LINE，各占一行。
+ * 再按需接 moreChangesLine(more)、UNLISTED_CHANGES_LINE，各占一行。只有 hasUnlisted（items 为空、more 为 0）时正文是 UNLISTED_ONLY_NOTICE。
  * 概括：有变化条数（items.length + more）时是 `N 条记忆有变化`，只有 hasUnlisted 时是 `记忆可能有变化`。不放记忆的名称和摘要。
  */
 export function formatChangeNotice(items: readonly ChangeNoticeItem[], opts: { more: number; hasUnlisted: boolean }): ChangeNotice | undefined {
@@ -107,11 +110,12 @@ export function formatChangeNotice(items: readonly ChangeNoticeItem[], opts: { m
     }
     const text = item.kind === 'moved'
       ? { global: '已移到全局记忆', 'this-project': '已移到本项目记忆', 'other-project': '已移到别的项目' }[item.to]
-      : { unreadable: '有改动，这次读不到现在的内容', deleted: '已删除', superseded: '已被取代' }[item.kind]
+      : { unreadable: '有改动，这次没读到现在的内容（可用 memory_search 按 id 查）', deleted: '已删除', superseded: '已被取代' }[item.kind]
     return `- [${item.id}] ${text}`
   })
   return {
-    text: [CHANGE_NOTICE_HEADING, ...lines, ...(opts.more > 0 ? [moreChangesLine(opts.more)] : []), ...(opts.hasUnlisted ? [UNLISTED_CHANGES_LINE] : [])].join('\n'),
+    text: count === 0 ? UNLISTED_ONLY_NOTICE
+      : [CHANGE_NOTICE_HEADING, ...lines, ...(opts.more > 0 ? [moreChangesLine(opts.more)] : []), ...(opts.hasUnlisted ? [UNLISTED_CHANGES_LINE] : [])].join('\n'),
     summary: count > 0 ? `${count} 条记忆有变化` : '记忆可能有变化',
   }
 }
