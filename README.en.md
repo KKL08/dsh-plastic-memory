@@ -83,6 +83,17 @@ Everyone works with agents in their own way, and memory shouldn't be a rigid pre
   </tr>
 </table>
 
+## Architecture
+
+<table>
+  <tr>
+    <td><img src="assets/architecture.en.svg" alt="Architecture overview" width="1000"></td>
+  </tr>
+  <tr>
+    <td align="center">Architecture overview</td>
+  </tr>
+</table>
+
 ## Installation
 
 Requires DeepSeek Harness v0.2.2-rc.1 or later. Both the desktop app and the web version are supported; the desktop app currently gives the best experience.

@@ -6,7 +6,7 @@
 
 <table>
   <tr>
-    <td><img src="../assets/architecture.svg" alt="架构概览" width="600"></td>
+    <td><img src="../assets/architecture.svg" alt="架构概览" width="1000"></td>
   </tr>
   <tr>
     <td align="center">架构概览</td>
