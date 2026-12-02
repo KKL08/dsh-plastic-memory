@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync, statSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { inTransaction, isSqliteBusy, isSqliteCorrupt, loadSqliteQuietly, type SqliteModule } from './root-lock.ts'
 import { describeError } from './state-files.ts'
@@ -180,6 +180,11 @@ export class CheckupCache {
     }) ?? false
   }
 
+  /** 读整张例外表（见 readAllExceptionRows）：另开只读连接，不经本实例的连接，不改它的打开状态。读不全为 undefined。 */
+  readAllExceptions(): RuleExceptionRow[] | undefined {
+    return readAllExceptionRows(this.path, this.loadSqlite)
+  }
+
   /** 一次体检开始时调：上一次体检里打不开（不是忙）的库再试一次。 */
   retryOpen(): void {
     this.isBroken = false
@@ -337,6 +342,34 @@ export function readExceptionRows(path: string, workspace: string, loadSqlite: (
     return rows.flatMap(row => parseExceptionRow(workspace, row) ?? [])
   } catch {
     return []
+  } finally {
+    if (db !== undefined) closeQuietly(db)
+  }
+}
+
+/**
+ * 读整张例外表（体检收尾按全局记忆聚合项目用）：做法同 readExceptionRows（独立只读连接、忙等待 0、只发 SELECT，不建库、不迁移、不删文件）。
+ * 要的是「表里此刻有哪些行」的完整答案：库文件不存在、版本不是本插件的、没有这张表、忙、坏、node:sqlite 不可用、任何异常、
+ * 有一行结构不合（parseExceptionRow 的各项，另加项目是非空的绝对路径），一律返回 undefined，不给部分结果。表是空的返回空数组。
+ */
+export function readAllExceptionRows(path: string, loadSqlite: () => SqliteModule | undefined = loadSqliteQuietly): RuleExceptionRow[] | undefined {
+  let db: DatabaseSync | undefined
+  try {
+    const sqlite = loadSqlite()
+    if (sqlite === undefined) return undefined
+    db = new sqlite.DatabaseSync(path, { readOnly: true })
+    const version = (db.prepare('SELECT user_version FROM pragma_user_version').get() as { user_version: unknown } | undefined)?.user_version
+    if (version !== SCHEMA_VERSION) return undefined
+    const rows: RuleExceptionRow[] = []
+    for (const row of db.prepare('SELECT workspace, memory_id, counterpart, memory_fp, counterpart_fp FROM rule_exceptions').all() as Array<Record<string, unknown>>) {
+      const { workspace } = row
+      const parsed = typeof workspace === 'string' && isAbsolute(workspace) ? parseExceptionRow(workspace, row) : undefined
+      if (parsed === undefined) return undefined
+      rows.push(parsed)
+    }
+    return rows
+  } catch {
+    return undefined
   } finally {
     if (db !== undefined) closeQuietly(db)
   }

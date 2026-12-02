@@ -8,7 +8,7 @@ import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { editFingerprint, isConflicting, type SnapshotStore } from '../governance/snapshots.ts'
 import { retentionDays } from '../retention.ts'
 import { asUndoable, expectedFingerprints, isStillOwnWrite, undoRuleOf, undoStateOf, undoStateOfAll, type TargetCopies, type UndoableEntry, type UndoRule } from '../governance/undo-rules.ts'
-import { snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnapshot, type PendingDecision, type SnapshotRecord } from '../governance/schema.ts'
+import { kindOf, snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnapshot, type PendingDecision, type SnapshotRecord } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { sameScope, scopeAt, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
@@ -40,7 +40,7 @@ export interface UndoDeps {
  * stale：之后又被改过（六种撤销共用），什么都没动，或停在第三方的版本。busy：记忆梦境的批次里要一并撤的索引操作还没记完账，
  * 什么都没动，稍后再撤。真失败（读写出错）直接抛出，由调用方回 failed。
  */
-export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale' | 'target-taken' | 'busy' | 'lock-unavailable' | 'write-failed'
+export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale' | 'target-taken' | 'busy' | 'lock-unavailable' | 'write-failed' | 'invalid-args'
 /**
  * 内部子码，只给测试和日志用，不进界面契约。no-entry：条目不在、未结清或已换了裁决；undone：已撤销过；
  * resettled：条目撤销后又重新结清过，已不是调用方看到的那次（改前快照对不上）；expired：改前快照已过保留窗口；
@@ -85,6 +85,9 @@ const GLOBAL: Scope = { kind: 'global' }
 export async function executeUndo(args: UndoArgs, context: GovernanceContext, deps: UndoDeps): Promise<UndoOutcome> {
   // 改指令文件里的一句：先这一对、再条目的认领由它自己的编排做，不进下面的条目认领
   const entry = (await deps.decisions.listSettled()).find(d => d.id === args.decisionId)
+  // 带保留身份时，仍未决的别的种类也回参数不合法（不回找不到）：这个字段只属于「几个项目另有规定」卡
+  const named = args.keepId === undefined ? undefined : entry ?? await deps.decisions.get(args.decisionId)
+  if (named !== undefined && kindOf(named) !== 'global-default') return keepIdMisplaced(named.id)
   if (entry?.settled?.verdict === 'rule-edited') return await undoRuleEdit(entry, args, deps)
   return claimAndUndo(args, context, deps)
 }
@@ -109,7 +112,19 @@ async function undoRuleEdit(entry: PendingDecision, args: UndoArgs, deps: UndoDe
  * snapshotId：调用方看到的那次结清的改前快照，给了就在认领后核对，对不上（期间撤销后又重新裁决过）回 stale、什么都不动。
  * op：只撤条目里的这一条回执（回执上的 op，记忆梦境的批次条目才有）；属于一组的连同同组的一起撤。撤过之后整批只撤剩下的。
  */
-type UndoArgs = { decisionId: string; snapshotId?: string; allowCrossWorkspace?: boolean; op?: string; operationId?: string | undefined }
+type UndoArgs = { decisionId: string; snapshotId?: string; allowCrossWorkspace?: boolean; op?: string; operationId?: string | undefined; keepId?: string | undefined }
+
+const keepIdMisplaced = (id: string) => error('invalid-args', `待决项 ${id} 不是「几个项目另有规定」卡，不收保留的身份，未做任何改动`)
+
+/**
+ * 「几个项目另有规定」卡的撤销只认具体哪一次保留：没带 keepId 回 invalid-args，和条目上记的不一致回 stale（旧结果行撤不掉后来的保留）。
+ * 别的种类带了 keepId 回 invalid-args。核对通过返回 undefined。
+ */
+function keepIdProblem(entry: PendingDecision, keepId: string | undefined): UndoError | undefined {
+  if (kindOf(entry) !== 'global-default') return keepId === undefined ? undefined : keepIdMisplaced(entry.id)
+  if (keepId === undefined) return error('invalid-args', `撤销待决项 ${entry.id} 的保留要带保留的身份，未做任何改动`)
+  return entry.settled?.kept?.keepId === keepId ? undefined : error('stale', `待决项 ${entry.id} 在你看到之后撤销过、又重新保留了，未做任何改动`, 'resettled')
+}
 
 /** isExpected：认领后重读的条目还得是调用方看到的那条（最近删除的恢复：期间被撤销或重新裁决过的不再按旧裁决动手）。 */
 async function claimAndUndo(
@@ -123,6 +138,8 @@ async function claimAndUndo(
     const entry = found === undefined ? undefined : asUndoable(found)
     if (entry === undefined || isExpected?.(entry) === false) return notFound(args.decisionId, 'no-entry')
     if (entry.settled.isUndone === true) return notFound(`${entry.id}（已撤销）`, 'undone')
+    const keepProblem = keepIdProblem(entry, args.keepId)
+    if (keepProblem !== undefined) return keepProblem
     if (args.snapshotId !== undefined && entry.settled.snapshotId !== args.snapshotId) {
       return error('stale', `待决项 ${entry.id} 在你看到之后撤销过、又重新处理了，未做任何改动`, 'resettled')
     }

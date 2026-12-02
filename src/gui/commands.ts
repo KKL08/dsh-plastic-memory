@@ -1071,7 +1071,24 @@ async function dispatch(
   switch (command.cmd) {
     case 'resolve': {
       const entry = await deps.decisions.get(command.decisionId)
+      if (command.keep !== undefined) {
+        if (entry === undefined) return fail(cmd, 'stale', '这张卡已经处理过或不在了，未做任何改动')
+        if (kindOf(entry) !== 'global-default') return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是「几个项目另有规定」卡，不收保留，未做任何改动`)
+      }
       if (entry === undefined) return notFound(command.decisionId)
+      if (kindOf(entry) === 'global-default') {
+        // 这种卡只有「保留」一种处理：不进冲突裁决
+        if (command.keep === undefined || command.verdict !== 'dismiss' || command.current !== undefined || command.suggestionId !== undefined) {
+          return fail(cmd, 'invalid-args', `待决项 ${entry.id} 只能保留，未做任何改动`)
+        }
+        const kept = await deps.decisions.keepGlobalDefault(entry.id, command.keep, memoryId => locateCopy(deps.store, memoryId, { kind: 'global' }), now, message => deps.log?.warn(`[plastic-memory] ${message}`))
+        switch (kept.kind) {
+          case 'kept': return { ok: true, cmd, decisionId: entry.id, keepId: kept.keepId }
+          case 'stale': return fail(cmd, 'stale', '这张卡或这条全局记忆刚变过，未做任何改动')
+          case 'claimed': return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，未做任何改动`)
+          case 'lock-unavailable': return fail(cmd, 'lock-unavailable', '写锁此刻不可用，未做任何改动')
+        }
+      }
       if (command.suggestionId !== undefined && entry.suggestion?.id === command.suggestionId && entry.suggestion.action === 'edit-rule') {
         return fail(cmd, 'invalid-args', '改指令文件里的一句要先在卡上确认，未做任何改动')
       }
@@ -1120,7 +1137,7 @@ async function dispatch(
       const run = (await deps.decisions.listSettled()).find(d => d.id === command.decisionId && (kindOf(d) === 'index-organize' || kindOf(d) === 'brewing-dreams-run'))
       const organizing = run?.workspaces?.[0]
       if (organizing !== undefined && await deps.checkups.isInProgress(scopeOfLedger(organizing))) return fail(cmd, 'busy', '这个范围正在整理或体检，做完再撤')
-      return fromUndo(await executeUndo({ decisionId: command.decisionId, snapshotId: command.snapshotId, op: command.op, operationId: command.operationId, allowCrossWorkspace: command.allowCrossWorkspace }, gov, undoDeps))
+      return fromUndo(await executeUndo({ decisionId: command.decisionId, snapshotId: command.snapshotId, op: command.op, operationId: command.operationId, keepId: command.keepId, allowCrossWorkspace: command.allowCrossWorkspace }, gov, undoDeps))
     }
 
     case 'restore': {

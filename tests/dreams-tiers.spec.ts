@@ -10,6 +10,8 @@ import type { DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schem
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore, conflictFingerprint, isConflictOpen } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
+import { copyKey, scanContentFingerprint } from '../src/governance/changeset.ts'
+import { globalDefaultFingerprint } from '../src/governance/rule-exceptions.ts'
 import { RESOLVED_FINDING_STEP, ledgerSteps, resolvedFindingStep } from '../src/governance/op-steps.ts'
 import { VERDICTS_BY_KIND, kindOf, resolveVerdictsOf, type MemorySnapshot, type PendingDecision, type ScanCacheEntry } from '../src/governance/schema.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
@@ -2060,6 +2062,30 @@ describe('一次运行开始读出处的配对数有上限，下一次从上次�
   it('一对都没开始读（账本里没有这一步处理的发现）：不写游标', async () => {
     await run()
     expect(await dreams.resolveCursor(GLOBAL)).toBeUndefined()
+  })
+})
+
+describe('「几个项目另有规定」卡：这一步不碰', () => {
+  it('账本里有这张卡：不调模型、不读它的出处，条目一字不改，别的一对照常处理', async () => {
+    const g = await memory('mem_g', { text: '注释用中文', at: OLD_AT })
+    const fp = scanContentFingerprint(g)
+    const card: PendingDecision = {
+      id: 'pd_gd', kind: 'global-default', memoryIds: [g.id], summary: '另有规定', firstSeenAt: NOW - 1, workspaces: ['global'],
+      fingerprint: globalDefaultFingerprint(fp, ['/proj/a', '/proj/b']), memberScanFingerprints: { [copyKey({ scopeKey: 'global', memoryId: g.id })]: fp },
+      defaultProjects: ['/proj/a', '/proj/b'].map(workspace => ({ workspace, counterparts: [{ kind: 'rule' as const, file: 'AGENTS.md', quote: '注释用英文' }], moreCount: 0 })),
+    }
+    await ledger.put(card.id, card)
+    const [old, neu] = await npmPair()
+    const normal = await report([old, neu])
+    reply = confident()
+    await run()
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.user).not.toContain('注释用中文')
+    expect(logReads).not.toContain('s_mem_g')
+    // 不算这一步试过的一对：跳过清单里没有它
+    expect((await skippedItems()).filter(i => i.target === card.id)).toEqual([])
+    expect(await ledger.get(card.id)).toEqual(card)
+    expect(await openEntry(normal.id)).toBeUndefined()
   })
 })
 

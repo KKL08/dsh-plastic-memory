@@ -4,7 +4,7 @@ import { GLOBAL_SCOPE_KEY } from '../scope.ts'
 import { linkIdsSchema, memoryRecordSchema, optionalInstant } from '../record-schema.ts'
 import type { IndexPlan } from '../topic-ops.ts'
 import { MODEL_CHANGE_KINDS, PROPOSAL_ACTIONS, PROPOSAL_SOURCES, SUGGESTION_FAILURE_KINDS, SUGGESTION_PARSE_STAGES } from '../contract-codes.ts'
-import { changeOpSchema, changeReceiptSchema } from './changeset.ts'
+import { changeOpSchema, changeReceiptSchema, copyKey } from './changeset.ts'
 
 /** 与 mem_ id 同模式（pipeline.ts），不引入 nanoid。 */
 export function genId(prefix: string): string {
@@ -28,10 +28,13 @@ export function genId(prefix: string): string {
  * 后者结清时种类换回原来那种、dreamsHold 留着，撤销或败方回来重开时换回 important-pending。0.2.0 不认识，读到时跳过、不计数。
  * rule-conflict、rule-exception：一条记忆和指令文件里某一条规则（baselineTarget）的矛盾、例外，按「记忆副本 + 层 + 文件 + 规则」认。
  * 0.2.0 不认识这两个种类，读到时跳过，不删、不改写、不收拢；没有 baselineTarget 的纵向 conflict、exception 是旧形状，照旧读。
+ * global-default：一条全局记忆在两个以上项目里另有规定的提示（成员只有那条全局记忆的全局副本，项目清单在 defaultProjects），
+ * 只由体检收尾按例外表挂、撤、刷新；用户「保留」后结清为 dismiss 并记下 settled.kept。字段按 isGlobalDefaultWellFormed 的白名单。
+ * 不是体检发现，不收裁决、建议和方案。0.2.0 不认识这个种类，读到时跳过。
  */
 export const PENDING_KINDS = [
   'conflict', 'promote-candidate', 'overflow', 'edit', 'move', ...MODEL_CHANGE_KINDS, 'index-organize', 'link', 'brewing-dreams-run',
-  'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'important-pending', 'rule-conflict', 'rule-exception',
+  'missed-change', 'premise-changed', 'exception', 'cross-duplicate', 'important-pending', 'rule-conflict', 'rule-exception', 'global-default',
 ] as const
 export type PendingKind = (typeof PENDING_KINDS)[number]
 
@@ -470,7 +473,25 @@ export const missReasonSchema = z.discriminatedUnion('kind', [
 ])
 export type MissReason = z.infer<typeof missReasonSchema>
 
-export const pendingDecisionSchema = z.object({
+/**
+ * 「几个项目另有规定」卡上一个项目的快照：项目（绝对路径）、它的规定（规则在前带文件显示路径，项目记忆在后；最多 3 处，原话已净化，
+ * 取不到为空串）、截掉的规定条数。卡挂出或项目集合变化时整批重取，之后项目里的改动不跟着变。
+ */
+export const defaultProjectSchema = z.strictObject({
+  workspace: z.string(),
+  counterparts: z.array(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('rule'), file: z.string(), quote: z.string() }),
+    z.strictObject({ kind: z.literal('memory'), quote: z.string() }),
+  ])).min(1).max(3),
+  moreCount: z.number().int().nonnegative(),
+})
+export type DefaultProject = z.infer<typeof defaultProjectSchema>
+
+/** 用户「保留」那一刻：卡上的项目集合、全局记忆当时的扫描指纹、这一次保留的身份（撤销按它认是哪一次）。 */
+export const keptSchema = z.strictObject({ workspaces: z.array(z.string()), fingerprint: z.string().min(1), keepId: z.string().min(1) })
+export type Kept = z.infer<typeof keptSchema>
+
+const pendingDecisionObjectSchema = z.object({
   id: z.string(),
   kind: z.enum(PENDING_KINDS).optional(),
   memoryIds: z.array(z.string()),
@@ -576,9 +597,60 @@ export const pendingDecisionSchema = z.object({
     /** plan-applied：结清前各成员的内容指纹（撤销时还原）；结清前条目没有的不记。上一个发布版读到时丢掉它。 */
     priorMemberScanFingerprints: z.record(z.string(), z.string()).optional(),
     droppedLinks: linkIdsSchema.optional(),
+    /** global-default 的「保留」（见 keptSchema）；其余种类没有此字段。 */
+    kept: keptSchema.optional(),
   }).optional(),
-}).refine(isRuleEntryWellFormed)
-export type PendingDecision = z.infer<typeof pendingDecisionSchema>
+  /** global-default：卡上的项目清单（见 defaultProjectSchema），按项目路径排；其余种类没有此字段。 */
+  defaultProjects: z.array(defaultProjectSchema).optional(),
+}).refine(isRuleEntryWellFormed).refine(isGlobalDefaultWellFormed)
+/** 账本条目：global-default 的字段白名单在原始输入上查（解析会丢掉不认识的字段，丢了再查就晚了），其余种类照旧丢掉不认识的字段。 */
+export const pendingDecisionSchema = z.unknown().refine(hasOnlyGlobalDefaultFields).pipe(pendingDecisionObjectSchema)
+export type PendingDecision = z.infer<typeof pendingDecisionObjectSchema>
+
+/** global-default 条目只许带的字段：通用身份、摘要、时刻、卡指纹、成员扫描指纹、项目清单，和可选的结清信息。 */
+const GLOBAL_DEFAULT_FIELDS: ReadonlySet<string> = new Set(['id', 'kind', 'memoryIds', 'summary', 'firstSeenAt', 'workspaces', 'fingerprint', 'memberScanFingerprints', 'defaultProjects', 'settled'])
+/** global-default 的结清信息只许带的字段：保留时结清为 dismiss，带时刻和保留信息。 */
+const GLOBAL_DEFAULT_SETTLED_FIELDS: ReadonlySet<string> = new Set(['verdict', 'at', 'kept'])
+
+/**
+ * global-default 的原始输入（解析会丢掉不认识的字段，丢了再查就晚了）：顶层和结清信息只带白名单里的自有键（值是 undefined 的键也算带了），
+ * 卡指纹必填；成员扫描指纹的自有键恰好一个、就是那条全局记忆的全局副本（JSON 里的 `__proto__` 也是自有键）。
+ * 别的字段会改变撤销去向和清扫口径（回执、梦境、生来已结清等），不认识的字段也不能在「保留」重写条目时被悄悄丢掉。
+ * 项目清单、出处、保留信息这几层嵌套对象由各自的严格 schema 查。其余种类不在这里查。
+ */
+function hasOnlyGlobalDefaultFields(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null || (raw as { kind?: unknown }).kind !== 'global-default') return true
+  const e = raw as Record<string, unknown>
+  if (!Object.keys(e).every(k => GLOBAL_DEFAULT_FIELDS.has(k)) || typeof e.fingerprint !== 'string') return false
+  const settled = e.settled
+  if (settled !== undefined && (typeof settled !== 'object' || settled === null || !Object.keys(settled).every(k => GLOBAL_DEFAULT_SETTLED_FIELDS.has(k)))) return false
+  const memoryId = Array.isArray(e.memoryIds) ? e.memoryIds[0] : undefined
+  const members = e.memberScanFingerprints
+  if (typeof memoryId !== 'string' || typeof members !== 'object' || members === null) return false
+  const keys = Object.keys(members)
+  return keys.length === 1 && keys[0] === copyKey({ scopeKey: GLOBAL_SCOPE_KEY, memoryId })
+}
+
+/** 至少两个、都是绝对路径、互不重复的项目。 */
+function isProjectSet(workspaces: readonly string[]): boolean {
+  return workspaces.length >= 2 && workspaces.every(w => isAbsolute(w)) && new Set(workspaces).size === workspaces.length
+}
+
+/**
+ * global-default 的结构（账本外部可写，查不过的整条按读不出；字段白名单见 hasOnlyGlobalDefaultFields）：
+ * 恰好一个成员、是全局副本，成员扫描指纹恰好记它那一份；项目清单至少两个绝对路径、互不重复；结清只能是带保留信息的 dismiss。
+ * 别的种类不许带项目清单和保留信息。
+ */
+function isGlobalDefaultWellFormed(e: Record<string, unknown> & { kind?: PendingKind; memoryIds: string[]; workspaces?: string[] | undefined; memberScanFingerprints?: Record<string, string> | undefined; defaultProjects?: DefaultProject[] | undefined; settled?: { verdict: SettledVerdict; kept?: Kept | undefined } | undefined }): boolean {
+  if (e.kind !== 'global-default') return e.defaultProjects === undefined && e.settled?.kept === undefined
+  if (e.settled !== undefined && (e.settled.verdict !== 'dismiss' || e.settled.kept === undefined)) return false
+  if (e.settled?.kept !== undefined && !isProjectSet(e.settled.kept.workspaces)) return false
+  const memoryId = e.memoryIds.length === 1 ? e.memoryIds[0]! : undefined
+  const fingerprints = Object.keys(e.memberScanFingerprints ?? {})
+  return memoryId !== undefined && e.workspaces?.length === 1 && e.workspaces[0] === GLOBAL_SCOPE_KEY
+    && fingerprints.length === 1 && fingerprints[0] === copyKey({ scopeKey: GLOBAL_SCOPE_KEY, memoryId })
+    && e.defaultProjects !== undefined && isProjectSet(e.defaultProjects.map(p => p.workspace))
+}
 
 /**
  * 带规则目标的条目或发现的结构（账本条目和体检结果库里的发现共用这一个判定）：恰好一个成员，带 baselineRef，

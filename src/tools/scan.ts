@@ -43,6 +43,7 @@ import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '
 import { isWorkspaceGone } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
 import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
+import { syncGlobalDefaults } from './global-defaults.ts'
 import { ledgerLabel, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
 import { createFindingSourceCheck, type FindingSourceDeps } from './finding-sources.ts'
 import {
@@ -71,7 +72,7 @@ export interface ScanToolDeps {
    *  null = 拿不到 LLM（语义层跳过并说明）；contextOf 给当前会话的 workspace（默认口径"当前项目"的来源）。 */
   host: ContextHost<{ workspacePath: string | undefined }> & Pick<HostSession, 'llmOf'>
   /** 体检结果库：内容检查按批存的结论和例外表（见 storage/checkup-cache.ts）。缺省按库里什么都没有处理，每次整批重查，例外表不同步。 */
-  checkupCache?: Pick<CheckupCache, 'readRound' | 'write' | 'markRecheck' | 'prune' | 'dropRound' | 'rounds' | 'retryOpen' | 'exceptionWorkspaces' | 'replaceExceptions' | 'putException'>
+  checkupCache?: Pick<CheckupCache, 'readRound' | 'write' | 'markRecheck' | 'prune' | 'dropRound' | 'rounds' | 'retryOpen' | 'exceptionWorkspaces' | 'replaceExceptions' | 'putException' | 'readAllExceptions'>
   /** 一次体检内容检查的 token 上限（配置 governance.scan.tokenCap，每次现读）；缺省或不是正的有限数用默认值。 */
   tokenCap?: () => unknown
   /** 提交之后的步骤出错、上限配置不对时记日志；缺省用 console。 */
@@ -1260,6 +1261,9 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         await syncExceptionsOf({ store: deps.store, decisions: deps.decisions, resultsDb, log }, workspacePath, files, syncNow, checkpoint)
       }, err => logLine(err instanceof Error ? err.message : String(err)))
     }
+    // 例外表同步完，按整张表挂、撤、刷新「几个项目另有规定」卡（只查全局、单项目的体检也做）
+    checkpoint()
+    await afterCommit('同步「几个项目另有规定」卡', () => syncGlobalDefaults({ store: deps.store, decisions: deps.decisions, resultsDb, log }, syncNow, checkpoint), err => logLine(err instanceof Error ? err.message : String(err)))
   }
   if (deps.checkups !== undefined && layers === 'full') {
     const checkups = deps.checkups

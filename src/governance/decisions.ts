@@ -7,7 +7,7 @@ import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '.
 import {
   PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
   type Finding, type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
-  type RuleEditReceipt, type MissReason, pendingDecisionSchema,
+  type RuleEditReceipt, type MissReason, type DefaultProject, pendingDecisionSchema,
 } from './schema.ts'
 import { composeRuleEdit, locateRuleLine, locateUndoLine, replaceRuleLine, type RuleEdit } from './rule-edit.ts'
 import type { ReadInstructions } from './instructions.ts'
@@ -15,7 +15,7 @@ import { isUndoExpired } from './undo-rules.ts'
 import { isExpired } from '../record-freshness.ts'
 import type { CopyEvidence } from './premise-check.ts'
 import { RETENTION_MS } from '../retention.ts'
-import { copyKey, type ChangeReceipt } from './changeset.ts'
+import { copyKey, scanContentFingerprint, type ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
 import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 
@@ -490,6 +490,15 @@ export function missReasonOf(entries: readonly PendingDecision[], input: UpsertI
   return expired === undefined ? { kind: 'not-flagged' } : { kind: 'expired', memoryId: expired.id }
 }
 
+/**
+ * 「几个项目另有规定」卡上的保留仍算数（这条全局记忆不用再问）：已结清为 dismiss、带保留信息，保留那一刻的全局记忆扫描指纹等于 memoryFingerprint，
+ * 并且 workspaces 每一项都在保留时的项目集合里（字符串原样比）。集合缩小、缩到空都还算；多了一个没保留过的项目、全局记忆改过就不算。
+ */
+export function isStillKept(entry: Pick<PendingDecision, 'settled'>, memoryFingerprint: string, workspaces: readonly string[]): boolean {
+  const kept = entry.settled?.verdict === 'dismiss' ? entry.settled.kept : undefined
+  return kept !== undefined && kept.fingerprint === memoryFingerprint && workspaces.every(w => kept.workspaces.includes(w))
+}
+
 /** 已结清条目回到未决的样子：去掉结清信息和回执清单；带梦境方案（dreamsHold）的换回「重要、等你定」。撤销和重开共用。 */
 export function reopenedOf(entry: PendingDecision): PendingDecision {
   const { settled: _settled, changes: _changes, ...open } = entry
@@ -527,6 +536,33 @@ export type CompleteCopiesOf = (ids: readonly string[]) => Promise<ReadonlyMap<s
 
 /** 按 id 读一条条目（含已结清）的三种结果：有、确认没有、读不出。 */
 export type CheckedEntry = { kind: 'found'; entry: PendingDecision } | { kind: 'absent' } | { kind: 'unreadable' }
+
+/**
+ * 体检在写入段里算好的一条全局记忆的项目集合：empty 不足两个（或全局记忆已改、不在用、过期）；set 两个以上，带全局记忆此刻的扫描指纹、
+ * 项目集合和按它们算的卡指纹（globalDefaultFingerprint）。
+ */
+export type GlobalDefaultState = { kind: 'empty' } | { kind: 'set'; memoryFingerprint: string; workspaces: string[]; cardFingerprint: string }
+
+/** 同步一条全局记忆的卡：哪条记忆、算好的集合、要写时才调的项目清单快照。 */
+export type GlobalDefaultSyncInput = { memoryId: string; state: GlobalDefaultState; snapshot: () => Promise<DefaultProject[]> }
+
+/**
+ * 一次同步用的账本：在写入段里完整读一次（readGlobalDefaultLedger），段内不再重读。entries 是读到的全部条目（取规则原话的来源用）；
+ * cards 按全局记忆 id 存它的卡条目，本段自己的写入、删除跟着更新，后一条全局记忆看得到前一条的结果。
+ */
+export interface GlobalDefaultLedger { entries: readonly PendingDecision[]; cards: Map<string, Map<string, PendingDecision>> }
+
+/** 同步一条卡的结果（见 PendingDecisionsStore.syncGlobalDefault）。 */
+export type GlobalDefaultSyncResult = 'done' | 'claimed' | 'lock-unavailable'
+
+/** 「保留」请求里拿来比对的：界面加载卡时的卡指纹，和卡上全局记忆卡的 updatedAt、editFingerprint。只比对，不写进任何地方。 */
+export type GlobalDefaultKeepRequest = { cardFingerprint: string; base: { updatedAt: number; digest: string } }
+
+/** 「保留」的结果：kept 带这次保留的身份（撤销时要带回来）；stale 卡或全局记忆已变；claimed 正被别处处理；lock-unavailable 写锁不是跨进程互斥。 */
+export type GlobalDefaultKept = { kind: 'kept'; keepId: string } | { kind: 'stale' } | { kind: 'claimed' } | { kind: 'lock-unavailable' }
+
+/** 卡条目的摘要：项目数在卡上现算，摘要不带数字，集合变了不用改它。 */
+const GLOBAL_DEFAULT_SUMMARY = '这条全局记忆在多个项目里另有规定'
 
 /** 用户点名建卡时锁内复核两条记忆的结果：通过时给这次读到的两条和挂账输入（带两种指纹、via 'user'）。 */
 export type RaisePrepared =
@@ -982,6 +1018,161 @@ export class PendingDecisionsStore {
       io.log.warn(`用户指出的矛盾已记进账本（条目 ${committed.kind === 'refused' ? '' : committed.entry.id}），释放认领时出错：${error instanceof Error ? error.message : String(error)}`)
       return committed
     }
+  }
+
+  /**
+   * 同步「几个项目另有规定」卡用的账本：带读全校验完整读一次，建成按全局记忆分的卡索引。没读全或读取抛错返回 undefined，调用方整步不做。
+   * 调用方在持根写锁的写入段里调：账本的写入都要这把锁，段内读一次就够。
+   */
+  async readGlobalDefaultLedger(): Promise<GlobalDefaultLedger | undefined> {
+    let read: { entries: PendingDecision[]; isComplete: boolean }
+    try {
+      read = await this.listAllChecked()
+    } catch {
+      return undefined
+    }
+    if (!read.isComplete) return undefined
+    const cards = new Map<string, Map<string, PendingDecision>>()
+    for (const e of read.entries) {
+      if (kindOf(e) !== 'global-default') continue
+      const memoryId = e.memoryIds[0]!
+      let mine = cards.get(memoryId)
+      if (mine === undefined) cards.set(memoryId, mine = new Map())
+      mine.set(e.id, e)
+    }
+    return { entries: read.entries, cards }
+  }
+
+  /**
+   * 体检收尾按算好的项目集合同步一条全局记忆的「几个项目另有规定」卡（调用方在写入段里调，state 在段内算，ledger 是本段读全的那一份）。
+   * 先认领这张卡的配对身份（种类 global-default 加全局记忆 id，和冲突类的认领分开），进持锁回调后查跨进程互斥；
+   * 要写、要删的条目再逐条认领、重读，每次写入或删除前调 checkpoint（叫停就抛，已做的不回滚）。见 syncGlobalDefaultClaimed 的分支。
+   * 返回：done；claimed 这条记忆的卡正被别处处理，什么都没做；lock-unavailable 写锁不是跨进程互斥，不写。
+   */
+  async syncGlobalDefault(input: GlobalDefaultSyncInput, ledger: GlobalDefaultLedger, now: number, checkpoint: () => void): Promise<GlobalDefaultSyncResult> {
+    const claimed = await this.withPairClaim({ kind: 'global-default', memoryIds: [input.memoryId] }, async (): Promise<GlobalDefaultSyncResult> => {
+      if (this.lock.isExclusive?.() !== true) return 'lock-unavailable'
+      return this.syncGlobalDefaultClaimed(input, ledger, now, checkpoint)
+    })
+    return claimed.isClaimed ? claimed.value : 'claimed'
+  }
+
+  /**
+   * 持有卡的配对认领时按集合处理同一条全局记忆的卡条目（取自本段的账本索引，未决按先出现排）：
+   * 1. 空集：未决的逐条删掉，已结清的不动。
+   * 2. 有一条保留仍算数（isStillKept）：不新建，删掉未决的，保留记录不变。
+   * 3. 有未决的：最早那条是目标，卡指纹不同才同 id 一次写入换指纹、成员扫描指纹和快照（首次出现时刻不变）；之后删其余未决的，再删保留不再算数的。
+   * 4. 没有未决、有不再算数的保留：取一条原地转回未决（去掉结清信息、换指纹和快照、首次出现时刻记成 now），一次写入，不先删再建。
+   * 5. 一条都没有：新建未决的。
+   * 目标认领不到、重读已变：这条记忆这次跳过（claimed）；清理时认领不到、重读已变的那一条跳过。快照只在真要写时才取。写入、删除后更新索引。
+   */
+  private async syncGlobalDefaultClaimed(input: GlobalDefaultSyncInput, ledger: GlobalDefaultLedger, now: number, checkpoint: () => void): Promise<GlobalDefaultSyncResult> {
+    const isMine = (e: PendingDecision) => kindOf(e) === 'global-default' && e.memoryIds[0] === input.memoryId
+    let index = ledger.cards.get(input.memoryId)
+    if (index === undefined) ledger.cards.set(input.memoryId, index = new Map())
+    const mine = index
+    const entries = [...mine.values()]
+    const opens = entries.filter(e => e.settled === undefined).sort(byFirstSeen)
+    const settled = entries.filter(e => e.settled !== undefined)
+    const { state } = input
+    const write = async (entry: PendingDecision) => {
+      await this.table.put(entry.id, entry)
+      mine.set(entry.id, entry)
+    }
+    /** 认领、重读，仍满足 isStill 才删；认领不到、已变的跳过。 */
+    const dropIf = async (id: string, isStill: (e: PendingDecision) => boolean) => {
+      await this.withClaim(id, async () => {
+        const current = await this.table.get(id)
+        if (current === undefined || !isMine(current) || !isStill(current)) return
+        checkpoint()
+        await this.table.delete(id)
+        mine.delete(id)
+      })
+    }
+    const isOpen = (e: PendingDecision) => e.settled === undefined
+    if (state.kind === 'empty') {
+      for (const e of opens) await dropIf(e.id, isOpen)
+      return 'done'
+    }
+    const isKept = (e: PendingDecision) => isStillKept(e, state.memoryFingerprint, state.workspaces)
+    if (settled.some(isKept)) {
+      for (const e of opens) await dropIf(e.id, isOpen)
+      return 'done'
+    }
+    const card = async (): Promise<Pick<PendingDecision, 'fingerprint' | 'memberScanFingerprints' | 'defaultProjects'>> => ({
+      fingerprint: state.cardFingerprint,
+      memberScanFingerprints: { [copyKey({ scopeKey: GLOBAL_SCOPE_KEY, memoryId: input.memoryId })]: state.memoryFingerprint },
+      defaultProjects: await input.snapshot(),
+    })
+    const target = opens[0] ?? settled[0]
+    if (target === undefined) {
+      const fields = await card()
+      checkpoint()
+      await write({ id: genId('pd'), kind: 'global-default', memoryIds: [input.memoryId], summary: GLOBAL_DEFAULT_SUMMARY, firstSeenAt: now, workspaces: [GLOBAL_SCOPE_KEY], ...fields })
+      return 'done'
+    }
+    const wasOpen = isOpen(target)
+    const written = await this.withClaim(target.id, async () => {
+      const current = await this.table.get(target.id)
+      if (current === undefined || !isMine(current) || isOpen(current) !== wasOpen || (!wasOpen && isKept(current))) return false
+      if (wasOpen && current.fingerprint === state.cardFingerprint) return true
+      const fields = await card()
+      checkpoint()
+      const { settled: _settled, ...open } = current
+      await write({ ...open, ...fields, ...(wasOpen ? {} : { firstSeenAt: now }) })
+      return true
+    })
+    if (!written.isClaimed || !written.value) return 'claimed'
+    if (!wasOpen) return 'done'
+    for (const e of opens.slice(1)) await dropIf(e.id, isOpen)
+    for (const e of settled) await dropIf(e.id, current => current.settled !== undefined && !isKept(current))
+    return 'done'
+  }
+
+  /**
+   * 「几个项目另有规定」卡上的「保留」：先认领卡的配对身份、再认领条目，进持锁回调后查跨进程互斥（无效回 lock-unavailable），
+   * 认领不到回 claimed。锁内重读并核对：条目在且未决、种类对、卡指纹等于 request.cardFingerprint；readG 读到的全局副本在、在用、
+   * updatedAt 和 editFingerprint 等于 request.base、扫描指纹等于卡上记的。任一不符回 stale，什么都不写。
+   * 通过后一次写入结清为 dismiss，记下卡上的项目、全局记忆此刻的扫描指纹和这次保留的 keepId；之后清扫，清扫出错只记日志。
+   */
+  async keepGlobalDefault(id: string, request: GlobalDefaultKeepRequest, readG: (memoryId: string) => Promise<MemoryRecord | undefined>, now: number, log: (message: string) => void): Promise<GlobalDefaultKept> {
+    const seen = await this.table.get(id)
+    if (seen === undefined || seen.settled !== undefined || kindOf(seen) !== 'global-default') return { kind: 'stale' }
+    let decided: GlobalDefaultKept | undefined
+    try {
+      const claimed = await this.withPairClaim(seen, () => this.withClaim(id, async () => {
+        decided = this.lock.isExclusive?.() === true ? await this.keepGlobalDefaultLocked(id, seen.memoryIds[0]!, request, readG, now) : { kind: 'lock-unavailable' }
+        return decided
+      }))
+      if (!claimed.isClaimed || !claimed.value.isClaimed) return { kind: 'claimed' }
+      decided = claimed.value.value
+    } catch (err) {
+      // 结果在释放认领之前已定：释放出错不改结果
+      if (decided === undefined) throw err
+      log(`保留之后收尾出错（结果已定，不受影响）：${err instanceof Error ? err.message : String(err)}`)
+      return decided
+    }
+    if (decided.kind === 'kept') {
+      try {
+        await this.sweep(now)
+      } catch (err) {
+        log(`保留之后清扫账本出错：${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    return decided
+  }
+
+  private async keepGlobalDefaultLocked(id: string, memoryId: string, request: GlobalDefaultKeepRequest, readG: (memoryId: string) => Promise<MemoryRecord | undefined>, now: number): Promise<GlobalDefaultKept> {
+    const entry = await this.table.get(id)
+    if (entry === undefined || entry.settled !== undefined || kindOf(entry) !== 'global-default' || entry.memoryIds[0] !== memoryId) return { kind: 'stale' }
+    if (entry.fingerprint !== request.cardFingerprint) return { kind: 'stale' }
+    const g = await readG(memoryId)
+    if (g === undefined || g.status !== 'active' || g.updatedAt !== request.base.updatedAt || editFingerprint(g) !== request.base.digest) return { kind: 'stale' }
+    const fingerprint = scanContentFingerprint(g)
+    if (entry.memberScanFingerprints?.[copyKey({ scopeKey: GLOBAL_SCOPE_KEY, memoryId })] !== fingerprint) return { kind: 'stale' }
+    const keepId = genId('keep')
+    await this.table.put(id, { ...entry, settled: { verdict: 'dismiss', at: now, kept: { workspaces: (entry.defaultProjects ?? []).map(p => p.workspace), fingerprint, keepId } } })
+    return { kind: 'kept', keepId }
   }
 
   /**

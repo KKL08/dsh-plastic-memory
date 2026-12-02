@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto'
 import { withinValidity } from '../record-freshness.ts'
+import { maskSecrets } from '../secrets.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { GLOBAL_SCOPE_KEY } from '../scope.ts'
 import type { RuleExceptionRow } from '../storage/checkup-cache.ts'
 import { copyKey, scanContentFingerprint, scopeKeyOf } from './changeset.ts'
 import { entryCopies, relationKey, sameMembers, type CopyRef, type EntryMember } from './decisions.ts'
-import { sourceOf, type InstructionFiles } from './instructions.ts'
+import { instructionText, sourceOf, type InstructionFiles } from './instructions.ts'
 import type { CopyEvidence } from './premise-check.ts'
 import { kindOf, type BaselineTarget, type PendingDecision } from './schema.ts'
 
@@ -192,6 +194,56 @@ export function exceptionRows(workspace: string, entries: readonly PendingDecisi
   const valid = entries.flatMap(e => exceptionSourceOf(e) ?? [])
     .filter(s => s.workspace === workspace && exceptionSourceState(s, ev) === 'valid' && !isOverridden(s))
   return chooseSources(valid).map(exceptionRowOf)
+}
+
+/**
+ * 一条全局记忆在例外表里的项目集合：ok 是它的各行记的全局记忆指纹都相同（workspaces 排序去重，rows 是它的全部行）；
+ * mixed 是指纹不一致（有的项目按旧内容同步、有的按新内容），这次说不准是哪一版的集合。项目集合只在这里算，不按对方、规则的证据增减。
+ */
+export type GlobalDefault = { kind: 'ok'; memoryFingerprint: string; workspaces: string[]; rows: RuleExceptionRow[] } | { kind: 'mixed' }
+
+/** 按全局记忆 id 聚合整张例外表的行（见 GlobalDefault）。 */
+export function globalDefaults(rows: readonly RuleExceptionRow[]): Map<string, GlobalDefault> {
+  const grouped = new Map<string, RuleExceptionRow[]>()
+  for (const row of rows) {
+    const group = grouped.get(row.memoryId)
+    if (group === undefined) grouped.set(row.memoryId, [row])
+    else group.push(row)
+  }
+  const out = new Map<string, GlobalDefault>()
+  for (const [memoryId, group] of grouped) {
+    const memoryFingerprint = group[0]!.memoryFingerprint
+    out.set(memoryId, group.every(r => r.memoryFingerprint === memoryFingerprint)
+      ? { kind: 'ok', memoryFingerprint, workspaces: [...new Set(group.map(r => r.workspace))].sort(), rows: group }
+      : { kind: 'mixed' })
+  }
+  return out
+}
+
+/** 「几个项目另有规定」卡的指纹：全局记忆的扫描指纹和排序去重后的项目集合，摘要算法同冲突指纹。全局记忆改了、换了项目都会变。 */
+export function globalDefaultFingerprint(memoryFingerprint: string, workspaces: readonly string[]): string {
+  return createHash('sha1').update(JSON.stringify([memoryFingerprint, [...new Set(workspaces)].sort()])).digest('hex')
+}
+
+/** 卡上快照文字最多几个码点：一行原话够认出是哪一句，项目多时卡也不会太长。 */
+const SNAPSHOT_TEXT_MAX = 120
+
+/**
+ * 卡上快照文字（文件显示路径、原话）的净化，写快照和出视图都过它：按卡片口径遮高危密钥，空白和换行折成一个空格、去首尾空白，
+ * 超过 120 个码点时截到前 119 个再接「…」，总长仍是 120，界面看得出截过；结果再过一遍不变。先遮盖后截断：跨过截断处的密钥截掉一半就认不出了。
+ */
+export function snapshotText(s: string): string {
+  const chars = [...maskSecrets(s).replace(/\s+/g, ' ').trim()]
+  return chars.length > SNAPSHOT_TEXT_MAX ? `${chars.slice(0, SNAPSHOT_TEXT_MAX - 1).join('')}…` : chars.join('')
+}
+
+/**
+ * 规则条目上的出处（baselineRef，「文件：原文」整理后截断的形状）里的原文：以 instructionText(file) 加全角冒号整段开头时取后面的部分，
+ * 否则为空串。按完整前缀比，文件名本身含全角冒号也取得出；前缀被截断、整理后对不上时取不出。
+ */
+export function ruleQuote(baselineRef: string, file: string): string {
+  const prefix = `${instructionText(file)}：`
+  return baselineRef.startsWith(prefix) ? baselineRef.slice(prefix.length) : ''
 }
 
 /**

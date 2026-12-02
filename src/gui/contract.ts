@@ -1491,7 +1491,12 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * 裁决一条体检挂的待处理项（冲突、四种新发现）。current 只配 as-versions：留作当前状态的那条，必须是这一对里的一条。
    * suggestionId 指向条目上改指令文件里一句的建议时回 invalid-args、什么都不动（那种建议只走 prepare-rule-edit、apply-rule-edit）。
    */
-  z.object({ cmd: z.literal('resolve'), decisionId: z.string(), verdict: z.enum(RESOLVE_VERDICTS), current: z.string().optional(), suggestionId: z.string().optional(), allowCrossWorkspace }),
+  // keep：「几个项目另有规定」卡上的「保留」，只配这种卡、verdict 只能是 dismiss，不和 current、suggestionId 同给（各回 invalid-args）。
+  // cardFingerprint 是加载卡时的卡指纹，base 是卡上全局记忆卡的 updatedAt、digest；只用来比对，卡或这条全局记忆变过回 stale。成功结果带 keepId
+  z.object({
+    cmd: z.literal('resolve'), decisionId: z.string(), verdict: z.enum(RESOLVE_VERDICTS), current: z.string().optional(), suggestionId: z.string().optional(),
+    keep: z.object({ cardFingerprint: z.string(), base: memoryBaseSchema }).optional(), allowCrossWorkspace,
+  }),
   /**
    * 「采纳建议」：按条目上 id 为 suggestionId 的处理建议落盘，界面不回传建议内容。收横向、垂直冲突。保留 A、保留 B、都保留
    * 记法同 resolve 的 keep-left / keep-right / keep-both（另记依据和结论代码），撤销、最近删除、败方含高危密钥时的物理删除都同 resolve。
@@ -1516,7 +1521,8 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    *  snapshotId 可选：界面看到的那次结清的改前快照（最近删除里来源的 snapshotId），条目期间撤销后又重新裁决过、对不上的回 stale、什么都不动。
    *  op 可选：只撤记忆梦境批次条目里的这一条回执（回执上的 op；属于一组的连同同组的），之后整批撤销只撤剩下的；别的条目给了回 not-found。 */
   // operationId：撤销改指令文件里的那一句时带结果卡上的改动 id，和条目回执的不一致回 stale
-  z.object({ cmd: z.literal('undo'), decisionId: z.string(), snapshotId: z.string().optional(), op: z.string().optional(), operationId: z.string().optional(), allowCrossWorkspace }),
+  // keepId：撤销「几个项目另有规定」卡上的一次保留时带保留结果里的 keepId（这种卡必带，别的种类带了回 invalid-args），和条目上记的不一致回 stale
+  z.object({ cmd: z.literal('undo'), decisionId: z.string(), snapshotId: z.string().optional(), op: z.string().optional(), operationId: z.string().optional(), keepId: z.string().optional(), allowCrossWorkspace }),
   /**
    * 改指令文件里的一句，第一步（只在界面命令通道）：条目 id 加建议 id 或回传的方案（结论 edit-rule）二选一。核对条目、依据、现读定位那一句和改后的一句，
    * 通过则在本进程内存里记一张一次性凭据（10 分钟过期），回凭据 id 和要给用户看的内容（ruleEditPrepared）；不通过回 not-editable（带原因）或 stale。不写任何东西。
@@ -1893,6 +1899,8 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     isUnrecorded: z.literal(true).optional(),
     /** resolve、apply-proposal 删一方：败方含高危密钥，已物理删除、不可恢复，条目已移出账本，没有可撤销的条目。 */
     isHardDeleted: z.literal(true).optional(),
+    /** resolve 带 keep：这次保留的身份，撤销时原样带回（undo 的 keepId）。 */
+    keepId: z.string().optional(),
     /** draft-edit：模型给的改后稿。 */
     draft: memoryDraftSchema.optional(),
     /** draft-proposal：模型按要求给的处理方案（带依据版本，应用时原样带回）。 */

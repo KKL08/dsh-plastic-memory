@@ -112,7 +112,7 @@ describe('部分覆盖', () => {
   it('库这次读不了：三种分不出，统称「还没查」，不说「从没查过」', async () => {
     const e = await env({ tokenCap: 1 })
     await threeGlobal(e)
-    e.deps.checkupCache = { ...e.db, readRound: () => undefined, write: () => false, markRecheck: () => false, prune: () => {}, dropRound: () => {}, rounds: () => undefined, retryOpen: () => {}, exceptionWorkspaces: () => e.db.exceptionWorkspaces(), replaceExceptions: (w, rows) => e.db.replaceExceptions(w, rows), putException: row => e.db.putException(row) }
+    e.deps.checkupCache = { ...e.db, readRound: () => undefined, write: () => false, markRecheck: () => false, prune: () => {}, dropRound: () => {}, rounds: () => undefined, retryOpen: () => {}, exceptionWorkspaces: () => e.db.exceptionWorkspaces(), replaceExceptions: (w, rows) => e.db.replaceExceptions(w, rows), putException: row => e.db.putException(row), readAllExceptions: () => e.db.readAllExceptions() }
     const r = text(await e.scan({ llm: stubModel() }))
     expect(r).toContain('还没查 2 条')
     expect(r).not.toContain('从没查过')
