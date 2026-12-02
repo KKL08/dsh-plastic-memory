@@ -213,6 +213,11 @@ export interface DreamsRunDeps extends ChangesetDeps {
   dreams: DreamsStore
   /** 认领这个范围并保持心跳（和体检、整理索引同一个认领）；被接手时调 onLost。 */
   claimScope: (scope: Scope, onLost: () => void) => Promise<{ release: () => Promise<void> } | { busy: Scope }>
+  /**
+   * 记下开始之后、第一步之前调一次（重写体检视图：认领时开始还没记下，视图要到这时才写得出正在运行）。
+   * 走不到记开始的不调；抛错时这次运行按出错收。不给：不通知。
+   */
+  onBegun?: () => Promise<void>
   /** 各进程合起来的活动（ActivityBoard.view）。 */
   activity: (maxAgeMs: number) => Promise<ActivityView>
   resolveLlm: () => Promise<ResolvedLlm>
@@ -561,6 +566,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     const leftover = previous?.entryIds ?? []
     let isLeftoverSettled = leftover.length === 0
     try {
+      await deps.onBegun?.()
       // 4 收尾上次的：撤掉中断留下的半个组，把上次没来得及收的批次条目收掉
       await settleOpenGroups(deps, { by: DREAMS_INITIATOR })
       // 这个范围还有没撤干净的半个组（撤回出错、回执还等着补记）：这次不往下做（同读不全），按出错收，下次运行开头再撤

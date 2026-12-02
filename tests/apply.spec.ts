@@ -35,7 +35,7 @@ import { type MemorySnapshot, type PendingDecision, type ScanCacheEntry } from '
 import { INSTRUCTION_MAX_BYTES, createInstructionReader, instructionPrompt } from '../src/governance/instructions.ts'
 import { EVIDENCE_GUIDANCE, evidenceGuidance } from '../src/evidence-guidance.ts'
 import { DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
-import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, deletedViewSchema, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type LibraryView, type PendingView } from '../src/gui/contract.ts'
+import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, checkupViewSchema, deletedViewSchema, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type LibraryView, type PendingView } from '../src/gui/contract.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { AutoCheckupSettingStore } from '../src/governance/auto-checkups.ts'
@@ -763,6 +763,47 @@ describe('自动体检接线', () => {
       finished.mockRestore()
       stopped.mockRestore()
       requests.mockRestore()
+      await ctx.dispose()
+    }
+  })
+
+  it('立即运行记忆梦境：第一步还没做完时体检视图已写着这次正在运行，运行结束后写着这次的结局', async () => {
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const defs: Array<{ handler(inv: { rawInput: string; agent: unknown }): Promise<{ text?: string }> }> = []
+    const ctx = mockCtx({
+      timer: fakeTimer(), agentDefaultModel: { currentSelection: () => DEFAULT_ROUTE }, agents: { list: () => [] },
+      commands: { register: (def) => { defs.push(def as (typeof defs)[number]); return () => {} } },
+    })
+    await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
+    // 第一步（维护）挂起，等测试读完视图再放行
+    let reached!: () => void
+    const isReached = new Promise<void>(resolve => { reached = resolve })
+    let proceed!: () => void
+    const gate = new Promise<void>(resolve => { proceed = resolve })
+    const maintain = MemoryStore.prototype.maintain
+    const held = vi.spyOn(MemoryStore.prototype, 'maintain').mockImplementation(async function (this: MemoryStore, scope) {
+      reached()
+      await gate
+      return maintain.call(this, scope)
+    })
+    const globalRun = async () => checkupViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE), 'utf8')))
+      .scopes.find(s => s.scope.kind === 'global')?.dreams?.run
+    try {
+      const agent = { session: { header: { id: 'sess-x' }, seq: 1, requestHeader: () => undefined } }
+      const ran = defs[0]!.handler({ rawInput: encodeMemoryCommand({ cmd: 'run-dreams', scope: { kind: 'global' }, force: true }).slice('/memory'.length), agent })
+      await isReached
+      const during = await globalRun()
+      proceed()
+      // 结局取决于替身模型的回复，这里只认它是这次运行收成的那个
+      const out = JSON.parse((await ran).text!) as { ok: boolean; dreams: { kind: string; runId: string } }
+      expect(out.ok).toBe(true)
+      expect(out.dreams.runId).toEqual(expect.any(String))
+      expect(during).toMatchObject({ state: 'running', entryId: out.dreams.runId })
+      expect(await globalRun()).toMatchObject({ state: out.dreams.kind })
+    } finally {
+      // 断言没过时也要放行：卸载插件会等这次运行收尾
+      proceed()
+      held.mockRestore()
       await ctx.dispose()
     }
   })
