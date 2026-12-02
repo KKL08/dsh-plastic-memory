@@ -132,6 +132,62 @@ describe('正常做完', () => {
   })
 })
 
+describe('记下开始的通知', () => {
+  it('记下开始之后、第一步之前通知恰好一次：通知时记录里已是这次没做完的运行', async () => {
+    const order: string[] = []
+    const w = world(() => [{ name: 'first', needsChanges: false, run: async () => { order.push('step') } }])
+    await enable(w)
+    w.deps.onBegun = async () => { order.push(`begun:${(await rec(w)).unfinished?.runId}`) }
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    expect(order).toEqual(['begun:run_1', 'step'])
+  })
+
+  it('走不到记开始（总开关关着、认领不到、不到时候、认领被接手、记开始写不进）：不通知', async () => {
+    const w = world()
+    let begun = 0
+    w.deps.onBegun = async () => { begun++ }
+    // 范围开关关着：自动的不跑
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('disabled')
+    await enable(w)
+    w.state.isEnabled = false
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('disabled')
+    w.state.isEnabled = true
+    const other = (await w.claims.claim('global'))!
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('busy')
+    await other()
+    w.records.isComplete = false
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('not-due')
+    w.records.isComplete = true
+    const claim = w.deps.claimScope
+    w.deps.claimScope = async (scope, onLost) => {
+      const held = await claim(scope, onLost)
+      onLost()
+      return held
+    }
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('lost')
+    w.deps.claimScope = claim
+    const begin = vi.spyOn(w.dreams, 'begin').mockRejectedValue(new Error('disk'))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    begin.mockRestore()
+    expect(begun).toBe(0)
+  })
+
+  it('通知抛错：步骤不做，按出错收，记录停在没做完，认领放掉', async () => {
+    const w = world()
+    await enable(w)
+    const maintain = vi.spyOn(w.store, 'maintain')
+    w.deps.onBegun = async () => { throw new Error('view') }
+    const r = await runDreams(GLOBAL, auto, w.deps)
+    expect(r.kind).toBe('failed')
+    expect(r.steps).toEqual([{ name: 'maintain', state: 'not-run' }])
+    expect(maintain).not.toHaveBeenCalled()
+    const saved = await rec(w)
+    expect(saved.completed).toBeUndefined()
+    expect(saved.unfinished).toMatchObject({ runId: 'run_1', reason: 'failed' })
+    expect(await w.claims.isClaimed('global')).toBe(false)
+  })
+})
+
 describe('不开始', () => {
   it('治理总开关关着：两个入口都不跑，什么都不写', async () => {
     const w = world()
