@@ -1,8 +1,8 @@
 /**
- * KV → 文件一次性导出脚本（P1.5 Task 10）。
+ * KV → 文件一次性导出脚本。
  *
- * 背景：P0/P1 记忆落在 storage-json 的单文件 KV 库（`~/.dsh/storages/plastic_memory.json`），
- * P1.5 起改为「一条记录一个 Markdown 文件」（见 src/storage/file-table.ts）。本脚本把旧 KV 库
+ * 背景：早期版本的记忆落在 storage-json 的单文件 KV 库（`~/.dsh/storages/plastic_memory.json`），
+ * 之后改为「一条记录一个 Markdown 文件」（见 src/storage/file-table.ts）。本脚本把旧 KV 库
  * 里的 `memories` 表迁移成新格式的文件树，只用一次，用完即弃。
  *
  * 旧 KV 文件顶层结构（真机验证过、内嵌于本脚本，不 import dsh 包）：
@@ -10,17 +10,16 @@
  * 其中 tables.memories 的每条记录已经是 memoryRecordSchema 形状（createdAt/updatedAt 等已是
  * epoch ms），无需额外字段变换——需要变换的只是外层信封（拆出 tables.memories）。
  *
- * ⚠️ 数据安全前提（Task 9 评审 Important 1，storage-json 源码已证实）：
- *   ① 本脚本必须只读 JSON 文件本身，绝不经 storageDomain / ctx.storage 打开旧库——新 spec 打开
- *      旧库不报错，但新 build 的任意一次写（含 load 期 sweep 触发的 stats 写）会把 storageDomain
- *      新 build 里未声明的 `memories` 表永久抹掉（serialize() 只写 state.tables）。
+ * ⚠️ 数据安全前提（已对照宿主 storage-json 的源码核实）：
+ *   ① 本脚本必须只读 JSON 文件本身，绝不经 storageDomain / ctx.storage 打开旧库——新版本的存储域
+ *      定义（src/domain-spec.ts）打开旧库不报错，但新 build 的任意一次写（含 load 期 sweep 触发的
+ *      stats 写）会把存储域定义里未声明的 `memories` 表永久抹掉（serialize() 只写 state.tables）。
  *   ② 真机上执行导出，必须发生在新 build 首次运行之前。
- *   ③ 已做备份：`~/.dsh/storages/plastic_memory.json.pre-p15`（2026-08-20）。--from 默认指向
- *      现役文件，也可显式指向该备份。
+ *   ③ 导出前先备份旧库。--from 默认指向现役文件，也可显式指向备份。
  *
  * 用法：
  *   node scripts/export-kv-memories.ts [--from <kv.json 路径>] [--to <目标 memories 根目录>]
- *   （Node ≥23.6 原生执行 .ts，无需 tsx；本机 v24 已实测：4 条真实记录导出成功）
+ *   （Node ≥23.6 原生执行 .ts，无需 tsx）
  *   默认 --from = ~/.dsh/storages/plastic_memory.json
  *   默认 --to   = resolveMemoryRoot('')（即 $DSH_HOME/memories，缺省 ~/.dsh/memories）
  *   ⚠️ 插件配置里设过 memoryRoot 的用户必须显式传 --to——脚本不读插件配置。

@@ -29,7 +29,7 @@ import { writesDuring } from './helpers/fs-writes.ts'
 // FileTable 后端「不重写文件」看 node:fs/promises 的写调用记录（透传，见 helpers/fs-writes.ts），不比 mtime。
 vi.mock('node:fs/promises', async importOriginal => (await import('./helpers/fs-writes.ts')).recordWrites(await importOriginal()))
 
-/** 与 P0/P1 既有测试同一约定：只声明必填字段，可选字段（validTo/supersedes/workspacePath）
+/** 与其余存储测试同一约定：只声明必填字段，可选字段（validTo/supersedes/workspacePath）
  *  只在 partial 里显式传入时才出现——不写成 `key: undefined`，否则 encode/decode 往返后
  *  "键缺失" vs "键存在但值 undefined" 会制造假的不等。 */
 

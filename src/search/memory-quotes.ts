@@ -15,7 +15,7 @@ import {
  * 只吃数据，不碰库和宿主；取数、放行在执行器（tools/memory-quotes）。原话正文原样给，不遮盖、不截断。
  */
 
-/** 只给排名前几条记忆带原话。暂定值，等评测再调。 */
+/** 只给排名前几条记忆带原话。暂定值。 */
 export const MEMORY_QUOTE_LIMIT = 3
 /** 一次检索里附在记忆下面的原话合计最多这么多 token，不占记忆条目的名额。 */
 export const MEMORY_QUOTE_BUDGET_TOKENS = 1000
@@ -215,7 +215,7 @@ export interface QuoteTurnView {
 }
 
 // 查询时补找出处：锚所在轮和记忆正文比字二元组重合，对不上时在同一会话往前找最相关的一轮。三处用同一把尺子（记忆侧覆盖率）。
-// 下面五个数都是暂定值，等中文原话评测集复核。
+// 下面五个数都是暂定值。
 /** 锚所在轮和记忆正文「对得上」的最低重合。 */
 export const GUESS_MATCH_MIN_COVERAGE = 0.3
 /** 候选轮自身的重合至少这么多才给推测出处。 */

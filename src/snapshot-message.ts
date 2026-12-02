@@ -62,7 +62,7 @@ export function shouldSendSnapshot(text: string | undefined, visible: string | u
   return text !== undefined && text !== '' && text !== visible
 }
 
-/** 一条变化通知最多逐条列几条记忆；超出的只给条数。暂定值，收尾复核时按实际长度再定。 */
+/** 一条变化通知最多逐条列几条记忆；超出的只给条数。暂定值。 */
 export const NOTICE_ITEM_LIMIT = 10
 
 /** 通知开头的说明句：和本会话开头带入的快照对不上时以通知为准。 */

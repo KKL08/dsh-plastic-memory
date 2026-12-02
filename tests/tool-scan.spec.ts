@@ -130,7 +130,7 @@ describe('executeScan 单层模式', () => {
     expect(cached.scannedAt).toBe(9000)
     expect(cached.findings).toHaveLength(1)
     expect(r.semanticCachedAt).toBe(9000)
-    // D2：待决项 id 必须透出，否则 memory_confirm resolve 无法定位（decisionId 不可达）
+    // 待决项 id 必须透出，否则 memory_confirm resolve 无法定位（decisionId 不可达）
     expect(r.pendingDecisions.items).toHaveLength(1)
     const item = r.pendingDecisions.items[0]
     expect(item.id).toMatch(/^pd_/)

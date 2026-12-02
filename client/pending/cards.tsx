@@ -1,5 +1,5 @@
 /**
- * 待处理的各类卡（PRD 5.2；建议整理见 spec「建议整理的动作」）与处理后留在原位的结果卡。每张卡动手前写清后果；动作经 useCardAction（命令往返模块）发命令，
+ * 待处理的各类卡与处理后留在原位的结果卡。每张卡动手前写清后果；动作经 useCardAction（命令往返模块）发命令，
  * 成功后把结果（Outcome）交给列表，由列表在原位换成结果卡。
  */
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -418,7 +418,7 @@ export function planMergedOf(result: { isPartial?: true; memoryIds?: string[]; u
 }
 
 /**
- * 横向冲突卡（记忆页）A、B 下面的整块：处理建议块、说明行、按钮行（spec 故事 4–19、23、24）。
+ * 横向冲突卡（记忆页）A、B 下面的整块：处理建议块、说明行、按钮行。
  * - 有建议时「采纳建议」（主按钮）发 apply-proposal，只带条目 id 和建议 id，一次落盘、不加确认——建议内容（融合稿也在）都在卡上，
  *   删掉的一方进最近删除、能撤销。保留一方时要删的那条含高危密钥会彻底删除，先原位确认（融合建议不会碰到：含高危密钥的不生成建议）。
  *   说明行写采纳后哪条去哪；建议回查过两条的出处时，前面先写这一句。
@@ -674,7 +674,7 @@ function rewrittenOf(ops: readonly ProposalOp[], memory: MemoryCardData | null):
 }
 
 /**
- * 垂直冲突卡（记忆页）记忆下面的整块，结构同横向（HorizontalActions）：建议块、说明行、按钮行（spec 故事 5a、32–33）。
+ * 垂直冲突卡（记忆页）记忆下面的整块，结构同横向（HorizontalActions）：建议块、说明行、按钮行。
  * - 建议三种：改写这条记忆（带改写稿，采纳走 apply-proposal、记 plan-applied、可撤销）、以文件为准删除这条（记现有裁决 keep-right）、
  *   都保留（记 keep-both）。采纳只带条目 id 和建议 id；删除时这条含高危密钥会彻底删除，先原位确认。
  *   这三种都不改指令文件；第四种「改指令文件里的这一句」（edit-rule）先发 prepare-rule-edit，原位确认块确认后才发 apply-rule-edit 改那一行。
@@ -1101,7 +1101,7 @@ export function UnreadableCard({ item, session }: CardProps<'unreadable-file'>) 
 type AdviceAction = 'confirm' | 'delete' | 'promote' | 'move' | 'open' | 'modify'
 
 /**
- * 每类建议的标题、动手前的说明和动作行（按 spec 表）。按钮顺序即显示顺序：退一步的幽灵按钮「打开文件」排在最左，
+ * 每类建议的标题、动手前的说明和动作行。按钮顺序即显示顺序：退一步的幽灵按钮「打开文件」排在最左，
  * 推荐的排在最右。「不再提醒」不在动作行，是标题行右上角的叉（IgnoreButton）。
  * 内容重复这里是只有一条（和指令文件重复）的写法，两条以上见 AdviceGroupCard；放错层这里是项目 → 全局，全局那条见 MISPLACED_TO_PROJECT。
  */

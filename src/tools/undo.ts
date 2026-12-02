@@ -698,7 +698,7 @@ async function reflag(entry: UndoableEntry, rule: UndoRule, allow: boolean | und
 }
 
 /**
- * 融合时并入删掉的那条从最近删除恢复（用户 2026-11-11 定）：只恢复这一条，保留方的融合稿不退回；这次融合不能再整条撤销，条目清掉，
+ * 融合时并入删掉的那条从最近删除恢复：只恢复这一条，保留方的融合稿不退回；这次融合不能再整条撤销，条目清掉，
  * 两条仍然矛盾的下次体检重新报。认领条目后重读，期间被撤销、彻底删除过的不再动手；只写回此刻仍在最近删除里的那份。
  */
 async function restoreMergedLoser(

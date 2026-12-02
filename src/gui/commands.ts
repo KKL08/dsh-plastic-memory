@@ -901,7 +901,7 @@ async function dispatch(
     return { ok: true, cmd, decisionId, ...(snapshotId !== undefined ? { snapshotId } : {}) }
   }
 
-  // —— 采纳融合建议（票 06）、按要求融合（票 07）、垂直冲突改写这条记忆（票 10）——
+  // —— 采纳融合建议、按要求融合、垂直冲突改写这条记忆 ——
 
   /**
    * 改写记忆要落盘的方案：结论（融合、垂直改写）、来源、逐条操作、依据版本；按要求的方案带用户对疑似密钥的确认（allowSecret）。

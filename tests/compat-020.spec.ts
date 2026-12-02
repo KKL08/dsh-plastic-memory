@@ -27,7 +27,7 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { candidate } from './helpers/record.ts'
 import { noInstructions } from './helpers/instructions.ts'
 
-// 新旧版本共用一个记忆根：用 0.2.0 发布包对同一个临时记忆根读写，再由新版本读，对照 spec「兼容与迁移」的表。
+// 新旧版本共用一个记忆根：用 0.2.0 发布包对同一个临时记忆根读写，再由新版本读，核对两个版本共用时的兼容行为。
 // 这里覆盖写入、整条更新、删除、提升或移动、拍快照几行，以及降回 0.2.0 之后新版本留下的文件。
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }

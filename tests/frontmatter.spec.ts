@@ -129,7 +129,7 @@ describe('malformed 判定', () => {
     expect(decodeRecord(splitFrontmatter(text), { scope: 'global' }).record.updatedAt).toBe(8.64e15)
   })
 
-  // 0.2.0 契约放宽：日期-only 按 UTC 零点、无时区日期时间按本地时间接受（手写文件最常见的写法）
+  // 手写日期的读法：日期-only 按 UTC 零点、无时区日期时间按本地时间接受（手写文件最常见的写法）
   it('无时区的日期时间：接受并按本地时间解析', () => {
     const text = encodeRecord(record({}), {}).replace(/createdAt: \S+/, 'createdAt: 2026-08-19T10:00:00')
     expect(decodeRecord(splitFrontmatter(text), { scope: 'global' }).record.createdAt).toBe(new Date(2026, 7, 19, 10).getTime())

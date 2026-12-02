@@ -1,7 +1,7 @@
 import { anchorSourceMode, anchorsOf, type ChangeKind, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
 
 /**
- * 定改动性质的三个问题：保存说明和缺改动性质时的引导共用这一份，界线和 spec 二「改动性质」一致。
+ * 定改动性质的三个问题：保存说明和缺改动性质时的引导共用这一份。
  * 每行一个问题，按顺序问，哪一问定下了性质就停。
  */
 export const CHANGE_KIND_QUESTIONS = [

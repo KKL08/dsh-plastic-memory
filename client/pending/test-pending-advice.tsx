@@ -8,7 +8,7 @@ import { PendingTab } from './PendingTab.tsx'
 import { SESSION, config, horizontal, secret, tidy, view, setup } from './test-pending.tsx'
 
 
-// —— 可以整理（spec「可以整理的动作」）：卡片不着色、动作按问题类型；删除走 forget，含密钥改走彻底删除确认 ——
+// —— 可以整理：卡片不着色、动作按问题类型；删除走 forget，含密钥改走彻底删除确认 ——
 
 describe('待处理：可以整理', () => {
   const advice = (type: AdviceType, id: string, overrides: Partial<MemoryCard> = {}): PendingItem => ({

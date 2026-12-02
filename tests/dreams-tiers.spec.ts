@@ -852,7 +852,7 @@ describe('不交给这一步的发现', () => {
   it('指令文件的冲突、例外提示、跨范围的一对都不碰，同一次运行里别的一对照常处理', async () => {
     const [old, neu] = await npmPair()
     const normal = await report([old, neu])
-    // 纵向、跨范围这两条挂在新的一方：状态变化只清旧的一方的未决发现（D68），这里只看「这一步不处理它们」
+    // 纵向、跨范围这两条挂在新的一方：状态变化只清旧的一方的未决发现，这里只看「这一步不处理它们」
     const vertical = await report([neu], { baselineRef: 'AGENTS.md：依赖一律用 npm' })
     const [c, d] = await npmPair({ prefix: 'other' })
     const exception = await report([c, d], { kind: 'exception' })

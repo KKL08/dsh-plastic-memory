@@ -20,7 +20,7 @@ const maskText = (text: string) => maskSecrets(text, { severity: 'suspected' })
 
 /** 一次运行最多下钻几处（配置 brewingDreams.maxDrillDowns 的缺省值）。 */
 export const DRILL_MAX_DEFAULT = 5
-/** 相邻两版的事实时间相差超过这么多天，算中间可能漏了状态（暂定，收尾时复核）。 */
+/** 相邻两版的事实时间相差超过这么多天，算中间可能漏了状态（暂定）。 */
 export const DRILL_FACT_GAP_DAYS = 180
 /** 一次请求最多交给模型几条候选记忆。 */
 export const DRILL_CANDIDATES_MAX = 20

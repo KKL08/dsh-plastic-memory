@@ -28,9 +28,9 @@ import { userTurnLog } from './helpers/session-log.ts'
 import { LINKS_PER_KIND_MAX } from '../src/links.ts'
 
 /**
- * 九个工具绑定层（src/tools/*-tool.ts）的契约测试。绑定层此前从未被测：纯逻辑在
- * src/tools/<x>.ts 有独立单测，但 defineTool 把逻辑接到框架、以及"结果必须是无损 JSON"
- * 这层契约没人守。本文件用真实 defineTool 构造每个工具，喂典型参数，对每个工具独立断言三件事：
+ * 九个工具绑定层（src/tools/*-tool.ts）的契约测试。纯逻辑在 src/tools/<x>.ts 有独立单测；
+ * 这里守的是 defineTool 把逻辑接到框架这一层，以及"结果必须是无损 JSON"这条契约。
+ * 本文件用真实 defineTool 构造每个工具，喂典型参数，对每个工具独立断言三件事：
  *   (a) 参数 DSL 校验——合法参数过、非法（缺必填 / 违枚举 / 错类型）拒；
  *   (b) execute 结果过宿主同款深度校验 snapshotJsonValue(result) !== undefined；
  *   (c) render 返回非空 ContentBlock[]，且每块过 snapshotJsonValue。
@@ -41,8 +41,7 @@ import { LINKS_PER_KIND_MAX } from '../src/links.ts'
  *
  * 契约说明：宿主用 snapshotJsonValue 深校验每个工具结果，任何含 undefined / 非纯对象 /
  * NaN 的值都会被判为不可无损序列化。memory_snapshot 的 show 在被引用记录已从存储硬移除时，
- * diff 条目带 current: undefined——在 toToolOutput 出口收口落地前，(b) 断言在此处为红，
- * 是本文件先于实现写下时暴露的契约缺口；现在它钉住"结果须为无损 JSON"不被回退。
+ * diff 条目会带 current: undefined；toToolOutput 出口把结果收成无损 JSON，(b) 钉住这一点。
  * 其余工具的结果在运行时本就不含 undefined（可选字段用条件展开省略、除法有兜底）。
  */
 
@@ -445,9 +444,8 @@ describe('memory_snapshot 绑定', () => {
     expect(jsonOk(await tool.execute({ action: 'list' }, exec))).toBe(true)
   })
 
-  // 钉住边界：show 的 diff 条目在被引用记录已从存储硬移除时带 current: undefined，
-  // 宿主 snapshotJsonValue 深校验会因此返回 undefined。断言"结果必须是无损 JSON"当前失败，
-  // 出口收口前此例为红（暴露绑定层未把结果钉成无损 JSON），现在锁定该契约不回退。
+  // 边界：show 的 diff 条目在被引用记录已从存储硬移除时带 current: undefined，
+  // 宿主 snapshotJsonValue 深校验会因此返回 undefined；这里断言出口交出的仍是无损 JSON。
   it('(b) show 悬空记录（快照后被移除）结果须为无损 JSON', async () => {
     const table = new InMemoryTable()
     const store = new MemoryStore(table, undefined, new InMemoryBatchKvTable())

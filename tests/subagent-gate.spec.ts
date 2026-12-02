@@ -242,7 +242,7 @@ describe('子 agent 只读门', () => {
   })
 })
 
-/** memory_save 说明里的子 agent 规则段（spec 第 4 条）：能写哪两类、project 只记观察到的状态、配额、存入即待确认、回复里报出来。 */
+/** memory_save 说明里的子 agent 规则段：能写哪两类、project 只记观察到的状态、配额、存入即待确认、回复里报出来。 */
 function expectSubagentRules(description: string) {
   expect(description).toContain('子 agent 会话里')
   expect(description).toMatch(/knowledge.*project/)
