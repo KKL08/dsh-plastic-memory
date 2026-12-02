@@ -21,7 +21,8 @@
  * 无 key 也能比）；有 key 时再在真会话里跑一轮，
  * 模型收到的指令文件正文和宿主函数返回的逐字相同。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
- * 验证无会话的默认模型自动体检落盘、认证错误脱敏、普通 550 记失败，以及 550 带认证类型时仍归 AUTH。
+ * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
+ * 以及 550 带认证类型时仍归 AUTH。
  *
  * 只用可擦除的 TypeScript 语法（engines 要求的 Node 22.19+/24 原生 strip-types 直接加载，不需要构建）。
  */
@@ -51,7 +52,7 @@ import { workspaceDirName } from '../../src/storage/paths.ts'
 import { readIndex } from '../../src/topic-index.ts'
 import { dialogueNote } from '../../src/search/dialogue-format.ts'
 import type { TestModelState } from './test-model.ts'
-import { httpFixture } from './http-fixture.ts'
+import { FIXED_SUGGESTION, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
@@ -262,6 +263,43 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const r = await commands.execute(agent, line, [], new AbortController().signal)
       return r === undefined ? '/memory 命令没有注册' : r.result
     }
+
+    // 处理建议回查出处（H20 真模型、H20b 固定回复）共用的现场：两句用户原话各自说明了适用的目录
+    const saidWeb = 'web/ 目录下的前端单元测试用 vitest，跑测试前不用起 5173 端口的 dev server'
+    const saidScripts = 'scripts/ 目录里的老脚本测试还在用 jest，这批先别迁'
+    /**
+     * 两条项目记忆各在一个真会话里由用户先说一句再保存（出处里带着各自适用的目录），账本里挂一条冲突（同体检挂账：记下两条所属的项目）。
+     * label 同时用作项目目录名和冲突指纹；保存失败时返回原因。
+     */
+    const seedSourcedConflict = async (label: string, model: ModelOpts) => {
+      const ws = mkWs(label)
+      // 两条说法相近，带 force 存，不让新建闸挡住
+      const saveAfterSaying = async (said: string, name: string, content: string): Promise<string | undefined> => {
+        const exec = mkExec(ws, model)
+        const session = exec.agent.session as SessionLike
+        session.append('user/message', createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+        const r = await call('memory_save', { action: 'create', name, summary: content, content, ...MEMORY_BASE, force: true }, exec) as { kind: string; record?: { id: string } }
+        return r.record?.id
+      }
+      const a = await saveAfterSaying(saidWeb, '前端单测框架', '单元测试用 vitest')
+      const b = await saveAfterSaying(saidScripts, '脚本单测框架', '单元测试用 jest')
+      if (a === undefined || b === undefined) return `保存失败 a=${a} b=${b}`
+      const sidecar = new SidecarStore({ root: memoriesRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
+      const ledger = new PendingDecisionsStore(sidecar.pending)
+      const { entry } = await ledger.upsert({ memoryIds: [a, b], summary: '单元测试框架矛盾：一条说用 vitest，一条说用 jest', workspaces: [ws, ws], fingerprint: label }, Date.now())
+      return { ws, ledger, entry }
+    }
+    /**
+     * 建议没生成成时的结论：模型请求没成功（没发出去、传输失败或服务端报错，没拿到模型的输出）和模型回了但输出不合约定分开写，
+     * 其余原因照 kind 写。只用于报告，不改判定。
+     */
+    const suggestionVerdict = (cause: { kind: string; hostCode?: string; stage?: string; fields?: string[] } | undefined): string => {
+      if (cause === undefined) return '条目上没有记下原因'
+      if (cause.kind === 'model-error') return `请求没发成或传输失败，没拿到模型的输出（hostCode=${cause.hostCode ?? '（无）'}）`
+      if (cause.kind === 'unparseable') return `模型回了，但输出不合约定（stage=${cause.stage}${cause.fields !== undefined ? ` fields=${cause.fields.join(',')}` : ''}）`
+      return `没生成建议（${cause.kind}）`
+    }
+
     if (process.env.HOST_CONTRACT_PHASE === 'bad-key') {
       if (httpFixture === undefined || globalThis.fetch !== httpFixture.fetch) throw new Error('HTTP 拦截器没有预加载')
       /**
@@ -379,6 +417,36 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           await disableAutoCheckup(ws)
           llm.stream = stream
           fixture.mode = 'auth'
+        }
+      })
+      // H20b 处理建议回查出处（固定回复）：现场同 H20，宿主真会话、保存工具、出处回查、命令路由、解析和落盘都是真的，
+      // 只有模型的 HTTP 响应换成固定建议。夹具先核对请求里带着两段出处、各含那句说明目录的原话，缺了就不回建议。
+      await attempt('H20b-SUGGESTION-SOURCES-FIXED-REPLY', async () => {
+        const seeded = await seedSourcedConflict('h20b', sel)
+        if (typeof seeded === 'string') return { ok: false, detail: seeded }
+        const { ws, ledger, entry } = seeded
+        fixture.mode = 'suggestion'
+        fixture.expectedSources = [saidWeb, saidScripts]
+        const start = fixture.requests.length
+        const checksStart = fixture.sourceChecks.length
+        try {
+          const r = await runMemoryCommand(ws, `/memory suggest ${JSON.stringify({ decisionId: entry.id })}`, sel)
+          if (typeof r === 'string') return { ok: false, detail: r }
+          const saved = await ledger.get(entry.id)
+          const suggestion = saved?.suggestion
+          const checks = fixture.sourceChecks.slice(checksStart)
+          const hasBothSources = checks.length === 1 && checks[0]!.length === 0
+          const routeMatches = requestsSince(start, 200)
+          const draft = suggestion?.ops.find(op => op.kind === 'edit')
+          const isFixedReply = suggestion?.action === FIXED_SUGGESTION.action && draft !== undefined && draft.content === FIXED_SUGGESTION.draft.content
+          return {
+            ok: r.kind === 'success' && suggestion !== undefined && suggestion.isSourced && isFixedReply && hasBothSources && routeMatches,
+            detail: `suggest → ${r.kind} sourceChecks=${JSON.stringify(checks)} requestsMatch=${routeMatches} | `
+              + (suggestion === undefined ? `结论：${suggestionVerdict(saved?.suggestionFailure?.cause)}` : `action=${suggestion.action} isSourced=${suggestion.isSourced} fixedReply=${isFixedReply}`),
+          }
+        } finally {
+          fixture.mode = 'auth'
+          fixture.expectedSources = undefined
         }
       })
       await attempt('H18-AUTH-ERROR-MASKED', async () => {
@@ -1653,34 +1721,21 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const restored = await lines()
       return { ok: undone.ok && isExactlyOnce(restored), detail: `${summary}；undo ok=${undone.ok} topics=${restored?.topics} undoSkipped=${undone.ok ? undone.undoSkipped ?? 0 : '—'}` }
     })
-    // H20 处理建议回查出处：两条项目记忆各在一个真会话里由用户说过一句（出处里带着各自适用的目录），
-    // 账本里挂一条冲突（同体检挂账：记下两条所属的项目），界面同一条路发 /memory suggest，由真模型给建议。
-    // 两条都回查到出处时建议记 isSourced；输出合格式。
+    // H20 处理建议回查出处（真模型）：现场见 seedSourcedConflict，界面同一条路发 /memory suggest，由真模型给建议。
+    // 两条都回查到出处时建议记 isSourced；输出合格式。固定回复的那条是第三趟的 H20b。
     await attempt('H20-SUGGESTION-SOURCES', async () => {
       const gate = semanticGate(); if (gate) return gate
-      const ws = mkWs('d')
-      // 两条说法相近，带 force 存，不让新建闸挡住
-      const saveAfterSaying = async (said: string, name: string, content: string): Promise<string | undefined> => {
-        const exec = mkExec(ws, sel)
-        const session = exec.agent.session as SessionLike
-        session.append('user/message', createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }), { surfaceOp: 'append' })
-        const r = await call('memory_save', { action: 'create', name, summary: content, content, ...MEMORY_BASE, force: true }, exec) as { kind: string; record?: { id: string } }
-        return r.record?.id
-      }
-      const a = await saveAfterSaying('web/ 目录下的前端单元测试用 vitest，跑测试前不用起 5173 端口的 dev server', '前端单测框架', '单元测试用 vitest')
-      const b = await saveAfterSaying('scripts/ 目录里的老脚本测试还在用 jest，这批先别迁', '脚本单测框架', '单元测试用 jest')
-      if (a === undefined || b === undefined) return { ok: false, detail: `保存失败 a=${a} b=${b}` }
-      const sidecar = new SidecarStore({ root: memoriesRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
-      const ledger = new PendingDecisionsStore(sidecar.pending)
-      const { entry } = await ledger.upsert({ memoryIds: [a, b], summary: '单元测试框架矛盾：一条说用 vitest，一条说用 jest', workspaces: [ws, ws], fingerprint: 'h20' }, Date.now())
-      // 每一次都记进 detail：第几次、命令结果、条目上记的失败原因（读不出时带卡在哪一步；模型判断不了时说的理由不打印）
+      const seeded = await seedSourcedConflict('d', sel)
+      if (typeof seeded === 'string') return { ok: false, detail: seeded }
+      const { ws, ledger, entry } = seeded
+      // 每一次都记进 detail：第几次、命令结果、没生成成时的结论和条目上记的失败原因（读不出时带卡在哪一步；模型判断不了时说的理由不打印）
       const attempts: string[] = []
       const suggest = async () => {
         const r = await runMemoryCommand(ws, `/memory suggest ${JSON.stringify({ decisionId: entry.id })}`, sel)
         if (typeof r === 'string') return { r, saved: undefined }
         const saved = await ledger.get(entry.id)
         const { reason: _reason, ...cause } = saved?.suggestionFailure?.cause ?? { kind: null }
-        attempts.push(`第 ${attempts.length + 1} 次 ${r.kind}：${saved?.suggestion !== undefined ? '有建议' : `没有建议，失败原因=${JSON.stringify(cause)}`}`)
+        attempts.push(`第 ${attempts.length + 1} 次 ${r.kind}：${saved?.suggestion !== undefined ? '有建议' : `没有建议，结论=${suggestionVerdict(saved?.suggestionFailure?.cause)}，失败原因=${JSON.stringify(cause)}`}`)
         return { r, saved }
       }
       let { r, saved } = await suggest()
@@ -1693,7 +1748,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       }
       const suggestion = saved?.suggestion
       const tried = `${attempts.join('；')}${isRetried ? `；重试${suggestion !== undefined ? '救回了（第一次失败过）' : '没救回'}` : ''}`
-      if (suggestion === undefined) return { ok: false, detail: `suggest → ${r.kind}: ${r.text}；${tried}` }
+      if (suggestion === undefined) return { ok: false, detail: `结论：${suggestionVerdict(saved?.suggestionFailure?.cause)}；suggest → ${r.kind}: ${r.text}；${tried}` }
       const draft = suggestion.ops.find(op => op.kind === 'edit')
       return {
         ok: r.kind === 'success' && suggestion.isSourced,

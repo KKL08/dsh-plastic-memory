@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Testing: `pnpm host:contract` also checks a suggestion that cites the
+  sources of two memories without a model key, against a fixed reply sent only
+  when the request carries both sources; the real-model check now reports
+  whether the request failed or the reply did not match the expected
+  format. `pnpm bench:scale` times each write several times per round and
+  alternates the 1,000 and 5,000 tiers, so momentary load no longer decides
+  the ratio.
 - Checkups now flag a global memory that two or more projects override with
   their own rule. A card under "Suggested cleanup" in To do lists those
   projects and their rules, so you can decide whether the memory still fits

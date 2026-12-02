@@ -14,7 +14,7 @@
 #   semantic layer    model-backed checks; they run only when DEEPSEEK_API_KEY
 #                     is set and the host can pick a default model, otherwise
 #                     they are reported as SKIPPED.
-# 第三趟始终运行：只用合成凭据和预加载的 HTTP 响应，验证默认模型自动体检成功落盘、认证脱敏及 550 分类。
+# 第三趟始终运行：只用合成凭据和预加载的 HTTP 响应，验证默认模型自动体检成功落盘、带出处的处理建议、认证脱敏及 550 分类。
 # Model-backed checks can also run on another provider route the host ships
 # (scripts/host-contract/test-model.ts): set TEST_LLM_PROVIDER, TEST_LLM_MODEL
 # and TEST_LLM_API_KEY together. That route then takes precedence over

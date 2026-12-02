@@ -68,7 +68,7 @@ const FIXES: Array<[string, (e: CheckupEnv) => Promise<void>]> = [
   ['决定去掉这条前提', async (e) => { await edit(e, 'mem_d', { premises: [] }) }],
 ]
 
-describe('验收 1：三种修好方式，规则层或全部检查都收掉', () => {
+describe('三种修好方式，规则层或全部检查都收掉', () => {
   for (const [name, fix] of FIXES) {
     for (const layers of ['rule', 'full'] as const) {
       it(`${name}，layers=${layers}：已挂的依据已变收掉`, async () => {
@@ -110,7 +110,7 @@ async function withUnreadableDir(dir: string, fn: () => Promise<void>): Promise<
   }
 }
 
-describe('验收 2：前提在原作用域确实不在了、或已不在用', () => {
+describe('前提在原作用域确实不在了、或已不在用', () => {
   it('前提被彻底删除（目录读得全、没有读不出的文件）：收掉', async () => {
     const e = await env()
     await seedChanged(e)
@@ -129,7 +129,7 @@ describe('验收 2：前提在原作用域确实不在了、或已不在用', ()
   })
 })
 
-describe('验收 3：拿不准的都不收', () => {
+describe('拿不准的都不收', () => {
   it('前提所在的目录读不了：不收', async () => {
     const e = await env()
     const entry = await seedChanged(e, inP, { target: scopeP })
@@ -238,7 +238,7 @@ describe('验收 3：拿不准的都不收', () => {
   })
 })
 
-describe('验收 4：holds 的四项各缺一项都不判 holds', () => {
+describe('holds 的四项各缺一项都不判 holds', () => {
   const premise = premiseOf({ content: '容量 100' })
   const recorded = premiseOf()
   const decision = decisionOf(recorded)
@@ -267,7 +267,7 @@ describe('验收 4：holds 的四项各缺一项都不判 holds', () => {
   })
 })
 
-describe('验收 5：同 id 的决定在两个项目里各有一份，只按条目记下的那份判', () => {
+describe('同 id 的决定在两个项目里各有一份，只按条目记下的那份判', () => {
   const inQ = { scope: 'workspace' as const, workspacePath: Q }
   const scopeQ = { kind: 'scope' as const, scope: { kind: 'workspace' as const, workspacePath: Q } }
 
@@ -349,7 +349,7 @@ async function seedThreeFixed(e: CheckupEnv): Promise<PendingDecision[]> {
   return entries
 }
 
-describe('验收 6：并发停点', () => {
+describe('并发停点', () => {
   it('S1：列完候选、认领之前前提又被改坏：不收', async () => {
     const e = await env()
     const entry = await seedChanged(e)
@@ -410,7 +410,7 @@ describe('验收 6：并发停点', () => {
   })
 })
 
-describe('验收 7：收掉之后前提再改坏', () => {
+describe('收掉之后前提再改坏', () => {
   it('下一轮重新挂出一条新条目', async () => {
     const e = await env()
     const entry = await seedChanged(e)
@@ -426,7 +426,7 @@ describe('验收 7：收掉之后前提再改坏', () => {
   })
 })
 
-describe('验收 8：梦境体检步骤、开了梦境的范围里的手动体检', () => {
+describe('梦境体检步骤、开了梦境的范围里的手动体检', () => {
   it('记忆梦境里的体检步骤会收', async () => {
     const e = await env()
     await seedChanged(e)
@@ -459,7 +459,7 @@ describe('验收 8：梦境体检步骤、开了梦境的范围里的手动体�
   })
 })
 
-describe('验收 10：随机交错', () => {
+describe('随机交错', () => {
   // 两对（决定，前提）：1 是全局决定依据全局前提，2 是项目 P 里的决定依据全局前提。测试自己记一份模型（前提现在的内容、在不在用、
   // 决定记下的是哪个内容的摘要），判定以模型为准，不复用被测代码。用户的改动插在体检读记忆、认领条目的时刻（写锁外：
   // 真实的写入要拿同一把写锁，插不进锁段中间）。
