@@ -5,7 +5,7 @@ import { isUserRaised, type PendingDecisionsStore } from '../governance/decision
 import type { DreamsStore, ResolveCursor } from '../governance/dreams-records.ts'
 import { drillAnchorKey, type DrillAnchor } from '../governance/drill-down.ts'
 import {
-  buildTierPrompt, contentAnchorOf, dispositionOf, isImportant, judgeConfidence, olderBoundNote, pairBasis, parseTierReply,
+  buildTierPrompt, contentAnchorOf, dispositionOf, isImportant, isPairInScope, judgeConfidence, olderBoundNote, pairBasis, parseTierReply,
   resolveTier, tierConclusion, tierPlan, TIER_ATTEMPTS_MAX, TIER_EXCERPT_MAX, TIER_MAX_PER_RUN, TIER_REASON_DEFAULT, TIER_REASON_MAX,
   TIER_WINDOW_MAX_CHARS, TIER_WINDOW_MAX_MESSAGES, TIER_WINDOW_MESSAGE_MAX_CHARS, type EvidenceKind,
 } from '../governance/dreams-tiers.ts'
@@ -402,7 +402,7 @@ function checkFinding(
   scopeLabel: string, basis: string | undefined,
 ): { pair: [MemoryRecord, MemoryRecord]; basis: string } | { reason: 'entry-changed' | 'member-gone' | 'basis-changed' } {
   if (current === undefined || current.settled !== undefined || isUserRaised(current) || kindOf(current) !== kindOf(expected)
-    || current.baselineRef !== undefined || current.workspaces?.length !== 2 || current.workspaces.some(w => w !== scopeLabel)
+    || current.baselineRef !== undefined || !isPairInScope(current, scopeLabel)
     || (kindOf(current) === 'important-pending' && current.dreamsHold?.fromKind !== expected.dreamsHold?.fromKind)
     || !isDeepStrictEqual(current.dreamsReview, expected.dreamsReview)) return { reason: 'entry-changed' }
   if (live.length !== 2 || live.some(r => r?.status !== 'active')) return { reason: 'member-gone' }

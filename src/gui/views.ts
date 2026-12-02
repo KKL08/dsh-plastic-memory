@@ -26,10 +26,10 @@ import {
   type AdviceType, type AutoCheckupFrequency, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
   type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
 } from './contract.ts'
-import { GLOBAL_SCOPE_KEY, isInScope, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { GLOBAL_SCOPE_KEY, isInScope, ledgerLabel, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
-import { pairBasis } from '../governance/dreams-tiers.ts'
+import { isPairInScope, pairBasis } from '../governance/dreams-tiers.ts'
 import { resolveSessionReview } from '../governance/session-review.ts'
 import { isDraftAdoptable } from '../tools/dreams-review.ts'
 import type { DreamsState } from '../governance/dreams-records.ts'
@@ -375,7 +375,7 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
 /**
  * 横向冲突卡上和记忆梦境有关的说明。两条都按条目记下的副本读到了才判：
  * - reviewed：条目带梦境的核实记录，依据和两条此刻的扫描指纹一致（梦境看过、拿不准，依据不变就不会再看）；
- * - pending：不是 reviewed，两条都在用（同梦境核实时的成员资格：状态是 active），条目记下的两条范围相同，
+ * - pending：不是 reviewed，两条都在用（同梦境核实时的成员资格：状态是 active），条目记下的两条范围相同（同梦境核实入口，isPairInScope），
  *   且那个范围是梦境范围（梦境下一轮拿得起它）。
  * 跨层的一对、没记范围的旧条目、有一条已删除或被取代、普通范围、梦境设置读不到时都不带。
  */
@@ -387,9 +387,9 @@ function dreamsNoteOf(input: ViewInput, e: PendingDecision, copies: ReturnType<t
   if (isUserRaised(e)) return {}
   const identity = entryCopies(e)
   if (identity.kind !== 'copies' || a.record.status !== 'active' || b.record.status !== 'active') return {}
-  const [left, right] = identity.members
+  const [left] = identity.members
   const state = input.data.dreamsState
-  if (state === undefined || !sameScope(left!.scope, right!.scope) || !isDreamsScope(checkupDuty(state, left!.scope))) return {}
+  if (state === undefined || !isPairInScope(e, ledgerLabel(left!.scope)) || !isDreamsScope(checkupDuty(state, left!.scope))) return {}
   return { dreamsNote: 'pending' }
 }
 
