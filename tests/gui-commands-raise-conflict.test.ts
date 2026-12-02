@@ -710,7 +710,7 @@ describe('缺作用域的旧条目', () => {
     expect((await pairEntries(e)).map(x => x.id)).toEqual(['pd_legacy'])
   })
 
-  it('归属说不准（同 id 在全局和项目各有一份）：新建一条，旧条目不动；之后体检补齐时按现有收拢留下最早那条', async () => {
+  it('归属说不准（同 id 在全局和项目各有一份）：新建一条，旧条目不动；之后体检补齐时合进手动卡，旧条目收掉', async () => {
     const e = env({ llm: scripted(said('keep-a')).llm })
     const [a, b] = await pair(e)
     await createMemory(e, 'mem_a', { name: '甲', content: '用 pnpm', workspacePath: SESSION_WS, scope: 'workspace' })
@@ -720,13 +720,13 @@ describe('缺作用域的旧条目', () => {
     const body = ok(await raise(e, [a, b], '用户说明'))
     expect(body.decisionId).not.toBe('pd_legacy')
     expect(await e.decisions.get('pd_legacy')).toEqual(old)
-    // 观察现有行为：项目那份彻底删掉、归属变成唯一后体检再报这一对：补齐旧条目，收拢时留下先出现的旧条目，
-    // 手动卡被当重复删掉，标记和用户写的说明随之丢失
+    // 项目那份彻底删掉、归属变成唯一后体检再报这一对：补齐旧条目，合进受保护的手动卡，先出现的旧条目当重复收掉，
+    // 标记和用户写的说明留着
     expect(await e.store.hardDelete({ id: 'mem_a', workspacePath: SESSION_WS }, { at: PROJECT })).toBe(true)
     await e.decisions.upsert({ ...identityOf([a, b]), summary: '体检的说法' }, NOW + 1)
     const open = (await e.decisions.list()).filter(x => x.memoryIds.includes('mem_a'))
     expect(open.map(x => ({ id: x.id, via: x.via, summary: x.summary, workspaces: x.workspaces }))).toEqual([
-      { id: 'pd_legacy', via: undefined, summary: '体检的说法', workspaces: ['global', 'global'] },
+      { id: body.decisionId, via: 'user', summary: '用户说明', workspaces: ['global', 'global'] },
     ])
   })
 })
@@ -1098,7 +1098,7 @@ describe('条目写下之后的故障不改结果', () => {
 })
 
 describe('仍会并存的顺序（观察现有行为，不是承诺）', () => {
-  it('别的种类的「不再提醒」：手动建卡另建一条；撤销那次不再提醒后两张卡并存，没带标记的那张能进梦境；之后体检再报收掉手动卡', async () => {
+  it('别的种类的「不再提醒」：手动建卡另建一条；撤销那次不再提醒后两张卡并存，没带标记的那张能进梦境；之后体检再报合进手动卡、收掉另一张', async () => {
     const e = env({ llm: scripted(said('keep-a')).llm })
     const [a, b] = await pair(e)
     await putEntry(e, 'pd_missed', [a, b], { kind: 'missed-change', ...settled('dismiss') })
@@ -1114,11 +1114,11 @@ describe('仍会并存的顺序（观察现有行为，不是承诺）', () => {
     expect((await e.store.get('mem_a'))?.status).toBe('active')
     await e.decisions.upsert({ ...identityOf([a, b]), summary: '体检' }, NOW + 1)
     expect((await e.decisions.list()).map(x => ({ id: x.id, kind: x.kind, via: x.via, summary: x.summary }))).toEqual([
-      { id: 'pd_missed', kind: undefined, via: undefined, summary: '体检' },
+      { id: manual, kind: undefined, via: 'user', summary: '用户说明' },
     ])
   })
 
-  it('梦境方案（纠错）采纳之后手动建卡另建一条；撤销采纳收掉手动卡，标记和说明丢失', async () => {
+  it('梦境方案（纠错）采纳之后手动建卡另建一条；撤销采纳后两张卡并存，手动卡的标记和说明留着', async () => {
     const e = env({ llm: scripted(said('keep-a')).llm })
     const [older, newer] = await pair(e)
     const ops = tierPlan({ runId: 'run_1', conclusion: 'c1', change: 'correct', newer, older, draft: { content: '用 pnpm（已更正）' } })!
@@ -1132,7 +1132,10 @@ describe('仍会并存的顺序（观察现有行为，不是承诺）', () => {
     expect(manual).not.toBe('pd_held')
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_held' }))
     const open = await e.decisions.list()
-    expect(open.map(x => ({ id: x.id, kind: x.kind, via: x.via }))).toEqual([{ id: 'pd_held', kind: 'important-pending', via: undefined }])
+    expect(open.map(x => ({ id: x.id, kind: x.kind, via: x.via, summary: x.summary }))).toEqual([
+      { id: 'pd_held', kind: 'important-pending', via: undefined, summary: '梦境' },
+      { id: manual, kind: undefined, via: 'user', summary: '用户说明' },
+    ])
     expect((await e.store.get('mem_a'))?.content).toBe('用 pnpm')
   })
 })

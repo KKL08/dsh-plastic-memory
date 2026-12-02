@@ -456,6 +456,20 @@ export function isUserRaised(entry: Pick<PendingDecision, 'via'>): boolean {
 }
 
 /**
+ * 受保护的未决条目：用户手动指出的（isUserRaised），或「重要、等你定」（important-pending，方案成不成立都算）。
+ * 用在两处：挂账选合进哪一条（受保护的排在前面）、收拢重复条目（dropDuplicates 不删它）。
+ * 不看输入种类；成员删除、梦境处理后的连带清账、对规则条的清账不受它拦。
+ */
+export function isProtected(entry: Pick<PendingDecision, 'via' | 'kind'>): boolean {
+  return isUserRaised(entry) || kindOf(entry) === 'important-pending'
+}
+
+/** 挂账选合并对象的顺序：受保护的在前，再按先出现（byFirstSeen）。 */
+function byProtectedFirst(a: PendingDecision, b: PendingDecision): number {
+  return Number(isProtected(b)) - Number(isProtected(a)) || byFirstSeen(a, b)
+}
+
+/**
  * 已结清条目对这次输入的处境（挂账和用户点名建卡共用的分类）：excludes 仍成立的配对排除（excludesPair，不分种类）；
  * holds 同种类同一组副本、不是删一方、结论仍成立（isSettledSame）；deletion 同一对的删一方裁决；rewrite-kept 依据已变、
  * 但是留着撤销回执的改写结清；void 同一对的其余结清（依据已变，结论作废）。未决的、不相干的为 undefined。
@@ -742,8 +756,8 @@ export class PendingDecisionsStore {
     if (!(await this.fillLegacyScopes(input))) return { created: false, isSkipped: true, entry: draft }
     const entries = await this.table.list()
     // 先看已裁决的同一对，再看未决的同一对（垂直冲突的 baselineRef 措辞每次扫描都可能不同，不能按它分开，否则每次重扫都多一条）。
-    // 未决的按先出现排：修复前留下的重复条目里沿用最早的那条
-    const opens = entries.filter(([, e]) => e.settled === undefined && sameOpenPair(e, input)).sort(([, a], [, b]) => byFirstSeen(a, b))
+    // 未决的受保护的在前、再按先出现排：修复前留下的重复条目里沿用最早的那条，用户指出的、「重要、等你定」的不被普通的那条吞掉
+    const opens = entries.filter(([, e]) => e.settled === undefined && sameOpenPair(e, input)).sort(([, a], [, b]) => byProtectedFirst(a, b))
     // 配对排除和挂账共用认领段；裁决中的条目要等下轮再判，避免按旧结论重新挂账。
     if ((PAIR_FINDING_KINDS as readonly PendingKind[]).includes(kindOf(input))) {
       const excludes = (e: PendingDecision) => settledStanding(e, input) === 'excludes'
@@ -847,13 +861,14 @@ export class PendingDecisionsStore {
    * 收拢同一对多出来的未决条目（按冲突身份认领之前，并发挂账会建出几条）：keepId 之外的逐条认领、重读，仍是未决的同一对才删。
    * 留下的是这次挂上的那条，或命中的两边都留结论（结论仍成立，多出来的未决条目不该再裁一次）。
    * 已结清的不动：删一方的裁决记着撤销要用的快照，由重开、sweep 处理。正被认领（正在裁决）的这次不动，下次挂账再收。
+   * 受保护的（isProtected）不删：用户指出的标记和说明、「重要、等你定」的方案不因收拢丢掉，同一对可能因此留几条受保护的未决条目。
    */
   private async dropDuplicates(openIds: readonly string[], keepId: string, input: UpsertInput): Promise<void> {
     for (const id of openIds) {
       if (id === keepId) continue
       await this.withClaim(id, async () => {
         const e = await this.table.get(id)
-        if (e !== undefined && e.settled === undefined && sameOpenPair(e, input)) await this.table.delete(id)
+        if (e !== undefined && e.settled === undefined && !isProtected(e) && sameOpenPair(e, input)) await this.table.delete(id)
       })
     }
   }
