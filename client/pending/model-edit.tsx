@@ -273,8 +273,9 @@ export function DraftCompare({ memories, base, draft, keeper }: {
  * 写要求区：标签、快捷意图（给了才有）、要求框。点快捷意图把模板换进要求框（替换原有内容）、按钮按下，
  * 选中第一个「___」等用户改。单条修改、待处理卡的让模型改、冲突卡的补充要求共用。
  * 没有模板的意图不填要求框，点了交给 onPick（补充要求里的保留 A、B 这类直接处理）。
+ * 给了 selection 时按下状态由调用方定：没有模板的项按 pressed 显示按下，这时带模板的项都不显示按下；点带模板的项先告诉调用方再填模板。
  */
-export function RequestBox({ id, label, value, onChange, intents, intentsLabel, onPick, placeholder, unavailable }: {
+export function RequestBox({ id, label, value, onChange, intents, intentsLabel, onPick, placeholder, unavailable, selection }: {
   /** 要求框的 id 前缀（同一面板里的 useId）。 */
   id: string
   label: string
@@ -287,6 +288,8 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
   placeholder?: string | undefined
   /** 快捷意图暂不可用的原因（冲突卡的裁决命令在途、等确认时）：按钮标不可用、点击被吞掉。 */
   unavailable?: string | undefined
+  /** 由调用方控制的按下状态（整理工作区的「这两条互相矛盾」）；缺省时行为照旧。 */
+  selection?: { pressed: string | undefined; onTemplate: (id: string) => void } | undefined
 }) {
   const t = useT()
   const box = useRef<HTMLTextAreaElement>(null)
@@ -302,7 +305,7 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
   }, [filled])
   return (
     <>
-      <label className="pm-edit-label" htmlFor={`${id}-ask`}>{label}</label>
+      <label className="pm-request-label" htmlFor={`${id}-ask`}>{label}</label>
       {intents !== undefined
         ? (
           <div className="pm-intents" role="group" aria-labelledby={`${id}-intents`}>
@@ -314,10 +317,13 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
                   variant="quiet"
                   className="pm-intent"
                   unavailable={unavailable}
-                  aria-pressed={intent.template === undefined ? undefined : picked === intent.id && value !== ''}
+                  aria-pressed={intent.template === undefined
+                    ? (selection === undefined ? undefined : selection.pressed === intent.id)
+                    : selection?.pressed === undefined && picked === intent.id && value !== ''}
                   onClick={() => {
                     const { template } = intent
                     if (template === undefined) { onPick?.(intent.id); return }
+                    selection?.onTemplate(intent.id)
                     onChange(t(template)); setPicked(intent.id); setFilled(n => n + 1)
                   }}
                 >
@@ -372,6 +378,8 @@ function Diff({ parts, side }: { parts: Change[]; side: 'before' | 'after' }) {
 
 export const modelEditCss = `
 .pm-model-ask { min-height: 58px; resize: vertical; }
+/* 写要求区的提问行：比框下的说明、小标签高一档 */
+.pm-request-label { font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
 .pm-model-ask::placeholder { color: var(--pm-text-2); }
 /* 标签一列、选项一列：窄屏换行时后面几行和第一个选项左对齐，不折到标签下面 */
 .pm-intents { display: flex; align-items: baseline; gap: 6px; }

@@ -1,6 +1,6 @@
 /**
- * 「整理所选」的工作区：记忆查看多选后点「整理所选…」，列表换成这一块（页头、状态条、三段切换照旧）。
- * 标题「整理所选的 N 条」，右上「返回列表」（回到多选，勾选保留），下面步骤条「写要求 / 看计划 / 对照应用」。
+ * 「处理所选」的工作区：记忆查看多选后点「处理所选…」，列表换成这一块（页头、状态条、三段切换照旧）。
+ * 标题「处理所选的 N 条」，右上「返回列表」（回到多选，勾选保留），下面步骤条「选处理方式 / 看计划 / 对照应用」。
  * 工作区拿的是点下那一刻的卡片快照（含作用域和版本），之后视图刷新不改它：各步按快照显示原文，命令带快照里的版本核对。
  * 写要求：已选清单（可移出）+ 要求框（四个多条快捷意图），发 plan-edits（只读）。看计划：模型的理解、每条一个动作和理由，
  * 改动项可取消勾选（取消承接的改写时依赖它的删除一起取消），改写项下的提问可回答；计划不写入任何东西。
@@ -8,8 +8,11 @@
  * 「应用全部」把最终改动交给 onApply；有删除项时先原位换成确认条「其中 a 项会删除「…」，确认应用？」。「停止」只是不再等：之后到达的结果按请求序号认出来丢掉，回到上一步，输入保留。
  * 任一步回 stale、not-found（选中的记忆被别处改过或删了）：顶部提示有几条刚被改过，回到写要求、要求保留；已选清单等视图里这几条的版本
  * 和旧 base 不同（或已不在）再换成最新内容、移出已删的，视图没到时清单显示「正在换成最新内容……」、「生成整理计划」置灰。
+ * 记忆查看里正好选了两条时，常用写法最前面多一项「这两条互相矛盾」：按下后换成「交给模型看」这条路（发 raise-conflict，
+ * 建一张冲突卡），整理要求和补充说明各存一份；步骤条只留第一步，结果留在这一页，「去处理 ›」或这一对已有卡时交给 onOpenDecision。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { LocaleKey } from '../locales.ts'
 import {
   scopeOfMemory, type DraftPlanOp, type EditPlan, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PlanOp, type Scope,
 } from '../../src/gui/contract.ts'
@@ -25,7 +28,7 @@ import { Chip } from '../ui/Chip.tsx'
 import { CrossIcon } from '../ui/CrossIcon.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
-import { BATCH_INTENTS, SINGLE_INTENTS } from './intents.ts'
+import { BATCH_INTENTS, RAISE_CONFLICT_INTENT, SINGLE_INTENTS } from './intents.ts'
 import { useTypeLabel } from './shared.tsx'
 
 /** 选中的一条：卡片快照，和命令里引用它的那一份（作用域、版本）。 */
@@ -40,13 +43,13 @@ export const toBatchItems = (memories: readonly MemoryCard[]): BatchItem[] =>
 export const BATCH_STEPS = ['request', 'plan', 'apply'] as const
 export type BatchStep = typeof BATCH_STEPS[number]
 
-/** 步骤条：当前步加粗，之前的步前加「✓」。 */
-export function BatchSteps({ current }: { current: BatchStep }) {
+/** 步骤条：当前步加粗，之前的步前加「✓」。steps 缺省三步；isDone 时全部打勾（只有一步的那条路交出去之后）。 */
+export function BatchSteps({ current, steps = BATCH_STEPS, isDone = false }: { current: BatchStep; steps?: readonly BatchStep[]; isDone?: boolean }) {
   const t = useT()
-  const at = BATCH_STEPS.indexOf(current)
+  const at = isDone ? steps.length : steps.indexOf(current)
   return (
     <ol className="pm-batch-steps" aria-label={t('library.batch.steps')}>
-      {BATCH_STEPS.map((step, i) => (
+      {steps.map((step, i) => (
         <li
           key={step}
           className={['pm-batch-step', i === at ? 'pm-batch-step--current' : '', i < at ? 'pm-batch-step--done' : ''].filter(Boolean).join(' ')}
@@ -63,6 +66,8 @@ export function BatchSteps({ current }: { current: BatchStep }) {
 type PlanCommand = Extract<MemoryCommand, { cmd: 'plan-edits' }>
 type DraftPlanCommand = Extract<MemoryCommand, { cmd: 'draft-plan' }>
 type DraftCommand = Extract<MemoryCommand, { cmd: 'draft-edit' }>
+type RaiseCommand = Extract<MemoryCommand, { cmd: 'raise-conflict' }>
+type RaiseResult = Extract<MemoryCommandResult, { ok: true }>
 
 /** 看计划时用户的选择，交给对照应用：勾上的改动项（改写、删除）和改写项提问的回答（没填的不在里面，按默认处理）。 */
 export interface PlanChoice {
@@ -148,22 +153,39 @@ const fillDraft = (draft: { content: string; summary: string; name?: string | un
   ({ content: draft.content, summary: draft.summary, name: draft.name ?? fallback.name, tags: draft.tags ?? [...fallback.tags] })
 
 type Stage =
-  | { kind: 'request'; error?: string }
+  /** notice：「交给模型看」停止等待后的说明。 */
+  | { kind: 'request'; error?: string; notice?: string }
   | { kind: 'planning' }
+  | { kind: 'raising' }
+  | { kind: 'raised'; result: RaiseResult }
   /** choice：从出稿退回来时用户的勾选和回答。 */
   | { kind: 'plan'; plan: EditPlan; choice?: PlanChoice; error?: string }
   | { kind: 'drafting'; choice: PlanChoice }
   | { kind: 'apply'; choice: PlanChoice; drafts: Readonly<Record<string, EditDraft>> }
 
-const STEP_OF = { request: 'request', planning: 'plan', plan: 'plan', drafting: 'apply', apply: 'apply' } as const satisfies Record<Stage['kind'], BatchStep>
+const STEP_OF = { request: 'request', planning: 'plan', plan: 'plan', drafting: 'apply', apply: 'apply', raising: 'request', raised: 'request' } as const satisfies Record<Stage['kind'], BatchStep>
 
-export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavailable, applyFeedback, initialRequest = '', titleOf, backLabel }: {
+/** 处理方式：整理（三步），或交给模型看这两条是不是矛盾（只有第一步）。 */
+type Mode = 'tidy' | 'conflict'
+
+/** 建了卡之后的结果行文案；没有 suggestion 的按暂时没有建议说。 */
+function raisedText(result: RaiseResult): LocaleKey {
+  if (result.raise === 'created-gone') return 'library.conflict.gone'
+  switch (result.suggestion) {
+    case 'ready': return 'library.conflict.ready'
+    case 'not-conflict': return 'library.conflict.notConflict'
+    case 'held': return 'library.conflict.held'
+    default: return 'library.conflict.none'
+  }
+}
+
+export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavailable, applyFeedback, initialRequest = '', titleOf, backLabel, canRaiseConflict, onOpenDecision }: {
   items: readonly BatchItem[]
   /** 视图里此刻的记忆（视图没到时缺省）：有记忆刚被别处改过时，等这几条换成新版本再重建清单。 */
   latest?: readonly MemoryCard[] | undefined
   session: BorrowedSession
-  /** 回到多选，勾选保留。 */
-  onBack: () => void
+  /** 回到多选，勾选保留。wasWaiting：离开时「交给模型看」还在等结果（结果不再等，卡仍可能生成）。 */
+  onBack: (wasWaiting?: true) => void
   /**
    * 「应用全部」：对照后的最终改动，和此刻清单里的各条（换成最新内容重建过的话是重建后的版本，结果条按它比版本）。
    * 应用回 stale、not-found 时调用方把对不上的那几条交给 onBehind。
@@ -175,10 +197,14 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
   applyFeedback?: ReactNode
   /** 要求框的预填（待处理里三条以上内容重复的「合并」）；缺省空着。 */
   initialRequest?: string
-  /** 标题（按清单条数）；缺省「整理所选的 N 条」。 */
+  /** 标题（按清单条数）；缺省「处理所选的 N 条」。 */
   titleOf?: (n: number) => string
   /** 右上角回去的按钮；缺省「返回列表」。 */
   backLabel?: string
+  /** 正好两条时可以指出它们互相矛盾（记忆查看给，待处理里的合并不给）。 */
+  canRaiseConflict?: true
+  /** 去处理视图定位那一张卡：建了卡点「去处理 ›」，或这一对已有未处理的卡。 */
+  onOpenDecision?: (decisionId: string) => void
 }) {
   const t = useT()
   const titleId = useId()
@@ -189,14 +215,31 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
   /** 这次要整理的：起初是选中的全部，写要求时可以移出。 */
   const [picked, setPicked] = useState<readonly BatchItem[]>(items)
   const [request, setRequest] = useState(initialRequest)
+  /** 「这两条互相矛盾」的补充说明：和整理要求各存一份。 */
+  const [note, setNote] = useState('')
+  const [mode, setModeState] = useState<Mode>('tidy')
+  /** 点模板时先切回整理、紧接着填模板：填的那一下要按切过之后的模式写，所以模式另记一份同步的。 */
+  const modeNow = useRef<Mode>('tidy')
+  const setMode = (next: Mode) => { modeNow.current = next; setModeState(next) }
+  const canConflict = canRaiseConflict === true && picked.length === 2
+  const isConflict = canConflict && mode === 'conflict'
+  // 清单不再是两条：回到整理，补充说明清空；再回到两条时新项不自动按下
+  useEffect(() => {
+    if (canConflict) return
+    setMode('tidy')
+    setNote('')
+  }, [canConflict])
+  const write = (value: string) => { if (modeNow.current === 'conflict') setNote(value); else setRequest(value) }
   const [stage, setStage] = useState<Stage>({ kind: 'request' })
   /** 正在等的那次请求的序号：停止、离开后序号前进，旧请求的结果对不上号就丢掉。 */
   const seq = useRef(0)
   useEffect(() => () => { seq.current += 1 }, [])
   /** 刚被别处改过或删了的那几条和它们的旧版本：视图里换成新版本（或已不在）之前，清单不重建。 */
   const [refreshing, setRefreshing] = useState<ReadonlyMap<string, BatchRef['base']>>()
-  /** 顶部提示：有几条刚被改过。重新生成计划时收起。 */
-  const [behindCount, setBehindCount] = useState<number>()
+  /** 顶部提示：有几条刚被改过（交给模型看这两条时说这两条刚被改过、或其中一条不在了）。重新生成计划、再交给模型时收起。 */
+  const [behindNote, setBehindNote] = useState<string>()
+  /** 交给模型看时这两条刚被改过或不在了：新视图把它们换好之后才显示的那句（说的是已经换好），在等的时候不显示。 */
+  const noteOnArrival = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (refreshing === undefined || latest === undefined) return
     const fresh = new Map(latest.map(m => [m.id, m]))
@@ -212,19 +255,27 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
       return m !== undefined && isEditable(m) ? toBatchItems([m]) : []
     }))
     setRefreshing(undefined)
+    if (noteOnArrival.current !== undefined) setBehindNote(noteOnArrival.current)
+    noteOnArrival.current = undefined
   }, [latest, refreshing])
   /** 选中的记忆被别处改过或删了：在等的作废，回到写要求（要求保留），等视图把这几条换成最新内容。 */
-  const behind = (memoryIds: readonly string[]) => {
+  const behind = (memoryIds: readonly string[], code?: 'stale' | 'not-found') => {
     seq.current += 1
     const waiting = new Map(picked.filter(item => memoryIds.includes(item.memory.id)).map(item => [item.memory.id, item.ref.base]))
     setRefreshing(waiting.size > 0 ? waiting : undefined)
-    setBehindCount(memoryIds.length)
+    const note = modeNow.current === 'conflict'
+      ? t(code === 'not-found' ? 'library.conflict.notFound' : 'library.conflict.stale')
+      : t('library.batch.behind', { n: memoryIds.length })
+    // 交给模型看的那句说「列表已换成最新内容」：要等的期间只有「正在换成最新内容……」，换好了才说
+    const isDeferred = modeNow.current === 'conflict' && waiting.size > 0
+    noteOnArrival.current = isDeferred ? note : undefined
+    setBehindNote(isDeferred ? undefined : note)
     setStage({ kind: 'request' })
   }
   /** 失败是 stale、not-found 且说得出是哪几条：按 behind 处理。返回是否这样处理了。 */
   const isBehind = (r: Extract<MemoryCommandResult, { ok: false }>) => {
     if ((r.code !== 'stale' && r.code !== 'not-found') || r.memoryIds === undefined || r.memoryIds.length === 0) return false
-    behind(r.memoryIds)
+    behind(r.memoryIds, r.code)
     return true
   }
 
@@ -237,7 +288,7 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
     const refused = refuseBeforeSend(command)
     if (refused !== undefined) { setStage({ kind: 'request', error: refused.isLocalized ? t(refused.detail) : refused.detail }); return }
     const mine = ++seq.current
-    setBehindCount(undefined)
+    setBehindNote(undefined)
     setStage({ kind: 'planning' })
     void gateway.execute(session.sessionId, command).then((r) => {
       if (mine !== seq.current) return
@@ -250,6 +301,35 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
     seq.current += 1
     setStage({ kind: 'request' })
   }
+  /** 交给模型看这两条：建了卡留在这一页给结果行；这一对已有未处理的卡直接去定位它；失败留在这一步。 */
+  const raise = () => {
+    if (session.kind !== 'ready' || refreshing !== undefined || !isConflict) return
+    const text = note.trim()
+    const command: RaiseCommand = { cmd: 'raise-conflict', memories: picked.map(item => item.ref) as RaiseCommand['memories'], ...(text !== '' ? { note: text } : {}) }
+    // 命令文本会进借用会话的日志：补充说明里有高危密钥就不发
+    const refused = refuseBeforeSend(command)
+    if (refused !== undefined) { setStage({ kind: 'request', error: refused.isLocalized ? t(refused.detail) : refused.detail }); return }
+    const mine = ++seq.current
+    setBehindNote(undefined)
+    setStage({ kind: 'raising' })
+    void gateway.execute(session.sessionId, command).then((r) => {
+      if (mine !== seq.current) return
+      if (!r.ok) { if (!isBehind(r)) setStage({ kind: 'request', error: modelFailureOf(command, r, t) }); return }
+      if (r.raise === 'existing' && r.decisionId !== undefined) { onOpenDecision?.(r.decisionId); return }
+      setStage({ kind: 'raised', result: r })
+    })
+  }
+  const stopRaising = () => {
+    seq.current += 1
+    setStage({ kind: 'request', notice: t('library.conflict.stopped') })
+  }
+  const back = () => {
+    const wasWaiting = stage.kind === 'raising'
+    seq.current += 1
+    if (wasWaiting) onBack(true)
+    else onBack()
+  }
+  const isRaisePath = isConflict || stage.kind === 'raising' || stage.kind === 'raised'
   /** 按计划出稿：勾选的改写项一次出稿；全是删除时不调模型，直接进对照。 */
   const draftFromPlan = (choice: PlanChoice) => {
     const ops = draftOpsOf(choice)
@@ -283,10 +363,13 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
     <section className="pm-batch" aria-labelledby={titleId}>
       <div className="pm-batch-head">
         <h3 ref={title} id={titleId} className="pm-batch-title" tabIndex={-1}>{titleOf?.(picked.length) ?? t('library.batch.title', { n: picked.length })}</h3>
-        <Button variant="ghost" unavailable={applyUnavailable} onClick={onBack}>{backLabel ?? t('library.batch.back')}</Button>
+        <Button variant="ghost" unavailable={applyUnavailable} onClick={back}>{backLabel ?? t('library.batch.back')}</Button>
       </div>
-      <BatchSteps current={STEP_OF[stage.kind]} />
-      {behindCount !== undefined ? <p className="pm-notice" role="status">{t('library.batch.behind', { n: behindCount })}</p> : null}
+      <BatchSteps
+        current={STEP_OF[stage.kind]}
+        {...(isRaisePath ? { steps: ['request'] as const, isDone: stage.kind === 'raising' || stage.kind === 'raised' } : {})}
+      />
+      {behindNote !== undefined ? <p className="pm-notice" role="status">{behindNote}</p> : null}
       {stage.kind === 'request'
         ? (
           <RequestStep
@@ -294,15 +377,19 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
             picked={picked}
             isRefreshing={refreshing !== undefined}
             onUnpick={(id) => { setPicked(prev => prev.filter(item => item.memory.id !== id)) }}
-            request={request}
-            onRequest={setRequest}
+            request={isConflict ? note : request}
+            onRequest={write}
             error={stage.error}
-            onCancel={onBack}
-            onGenerate={generate}
+            notice={stage.notice}
+            onCancel={back}
+            onGenerate={isConflict ? raise : generate}
+            conflict={canConflict ? { isOn: isConflict, onToggle: () => { setMode(isConflict ? 'tidy' : 'conflict') }, onTemplate: () => { setMode('tidy') } } : undefined}
           />
         )
-        : stage.kind === 'planning'
-          ? <ModelBusy label={t('library.batch.planning')} onStop={stop} />
+        : stage.kind === 'planning' || stage.kind === 'raising'
+          ? <ModelBusy label={t(stage.kind === 'raising' ? 'library.conflict.busy' : 'library.batch.planning')} onStop={stage.kind === 'raising' ? stopRaising : stop} />
+          : stage.kind === 'raised'
+            ? <RaisedBar result={stage.result} onOpen={onOpenDecision} />
           : stage.kind === 'plan'
             ? (
               <PlanStep
@@ -333,8 +420,11 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
   )
 }
 
-/** 写要求：已选清单（类型 + 单行原文 + 「✕」移出）、要求框、说明、「取消」「生成整理计划」。 */
-function RequestStep({ session, picked, isRefreshing, onUnpick, request, onRequest, error, onCancel, onGenerate }: {
+/**
+ * 选处理方式：已选清单（类型 + 单行原文 + 「✕」移出）、要求框、说明、「取消」「生成整理计划」。
+ * 给了 conflict（正好两条）时常用写法最前面多「这两条互相矛盾」：按下时框里是补充说明（可不填），说明和主按钮换成「交给模型看」。
+ */
+function RequestStep({ session, picked, isRefreshing, onUnpick, request, onRequest, error, notice, onCancel, onGenerate, conflict }: {
   session: BorrowedSession
   picked: readonly BatchItem[]
   /** 有几条刚被别处改过，视图还没把它们换成最新内容。 */
@@ -343,8 +433,12 @@ function RequestStep({ session, picked, isRefreshing, onUnpick, request, onReque
   request: string
   onRequest: (value: string) => void
   error: string | undefined
+  /** 停止等待之后的说明。 */
+  notice?: string | undefined
   onCancel: () => void
   onGenerate: () => void
+  /** 正好两条时的「这两条互相矛盾」：按下没有、点它切换、点模板时切回整理。 */
+  conflict?: { isOn: boolean; onToggle: () => void; onTemplate: () => void } | undefined
 }) {
   const t = useT()
   const id = useId()
@@ -361,7 +455,9 @@ function RequestStep({ session, picked, isRefreshing, onUnpick, request, onReque
     const buttons = list.current?.querySelectorAll<HTMLElement>('.pm-batch-unpick') ?? []
     buttons[Math.min(at, buttons.length - 1)]?.focus()
   }, [picked])
-  const foot = requestFootOf(model, request.trim() === '', t, picked.length < 2 ? t('library.select.tooFew') : undefined)
+  const isConflict = conflict?.isOn === true
+  // 补充说明可不填：这条路不因为空着置灰
+  const foot = requestFootOf(model, !isConflict && request.trim() === '', t, picked.length < 2 ? t('library.select.tooFew') : undefined)
   const blocked = isRefreshing ? t('library.batch.refreshing') : foot.blocked
   return (
     <>
@@ -392,18 +488,41 @@ function RequestStep({ session, picked, isRefreshing, onUnpick, request, onReque
           label={t('library.batch.ask')}
           value={request}
           onChange={onRequest}
-          intents={BATCH_INTENTS}
-          placeholder={t('library.batch.placeholder')}
+          intents={conflict !== undefined ? [RAISE_CONFLICT_INTENT, ...BATCH_INTENTS] : BATCH_INTENTS}
+          onPick={(picked) => { if (picked === RAISE_CONFLICT_INTENT.id) conflict?.onToggle() }}
+          selection={conflict !== undefined ? { pressed: isConflict ? RAISE_CONFLICT_INTENT.id : undefined, onTemplate: conflict.onTemplate } : undefined}
+          placeholder={t(isConflict ? 'library.conflict.placeholder' : 'library.batch.placeholder')}
         />
-        <p className="pm-model-note"><Icon name="info" size={14} /><span>{t('library.batch.note')}</span></p>
+        <p className="pm-model-note"><Icon name="info" size={14} /><span>{t(isConflict ? 'library.conflict.note' : 'library.batch.note')}</span></p>
+        {notice !== undefined ? <p className="pm-notice" role="status">{notice}</p> : null}
         {error !== undefined ? <p className="pm-pending-error" role="alert">{error}</p> : null}
         <div className="pm-edit-foot">
           <span className="pm-edit-hint">{foot.hint}</span>
-          <Button variant="ghost" onClick={onCancel}>{t('pending.cancel')}</Button>
-          <Button variant="primary" unavailable={blocked} onClick={onGenerate}>{t('library.batch.generate')}</Button>
+          {/* 两个按钮一组：窄的时候提示独占一行，按钮一起换到下一行靠右，主按钮不单独落在左边 */}
+          <span className="pm-batch-foot-actions">
+            <Button variant="ghost" onClick={onCancel}>{t('pending.cancel')}</Button>
+            <Button variant="primary" unavailable={blocked} onClick={onGenerate}>{t(isConflict ? 'library.conflict.send' : 'library.batch.generate')}</Button>
+          </span>
         </div>
       </div>
     </>
+  )
+}
+
+/** 建了卡之后的结果行（同记忆查看整理后的结果条）：写明卡现在怎样，卡还在就给「去处理 ›」。 */
+function RaisedBar({ result, onOpen }: { result: RaiseResult; onOpen: ((decisionId: string) => void) | undefined }) {
+  const t = useT()
+  const bar = useRef<HTMLDivElement>(null)
+  // 进度那一行换成结果：焦点接到结果条上
+  useEffect(() => { bar.current?.focus() }, [])
+  const { decisionId } = result
+  return (
+    <div ref={bar} className="pm-lib-result pm-lib-tidied" tabIndex={-1}>
+      <p role="status" className="pm-lib-tidied-title">{t(raisedText(result))}</p>
+      {result.raise === 'created' && decisionId !== undefined && onOpen !== undefined
+        ? <button type="button" className="pm-link pm-batch-open" onClick={() => { onOpen(decisionId) }}>{t('library.conflict.open')}</button>
+        : null}
+    </div>
   )
 }
 
@@ -764,6 +883,7 @@ export const batchEditCss = `
 .pm-batch-picked-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .pm-batch-picked-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 4px 3px 8px; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-batch-picked-text, .pm-plan-op-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pm-batch-foot-actions { display: inline-flex; gap: 8px; margin-left: auto; }
 .pm-batch-picked-count { margin: 0; padding: 2px 8px 4px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); font-variant-numeric: tabular-nums; }
 .pm-plan-understanding { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
 .pm-plan-understanding-title { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }

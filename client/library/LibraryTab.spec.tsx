@@ -1108,7 +1108,7 @@ describe('记忆查看：多选', () => {
   const enter = () => { fireEvent.click(screen.getByRole('button', { name: '选择' })) }
   const check = (...texts: string[]) => { for (const text of texts) fireEvent.click(box(text)) }
   const bar = () => screen.getByRole('group', { name: '多选操作' })
-  const tidy = () => within(bar()).getByRole('button', { name: '整理所选…' })
+  const tidy = () => within(bar()).getByRole('button', { name: '处理所选…' })
 
   beforeEach(() => { localStorage.clear() })
   afterEach(() => { localStorage.clear() })
@@ -1200,11 +1200,11 @@ describe('记忆查看：多选', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(5)
   })
 
-  it('故事 15：勾选的行换选中行底色（--pm-accent-tint，跟随主题色）；底部操作条「已选 N 条 · 全选当前结果 · 取消 · 整理所选…」，不到 2 条时「整理所选…」置灰', () => {
+  it('故事 15：勾选的行换选中行底色（--pm-accent-tint，跟随主题色）；底部操作条「已选 N 条 · 全选当前结果 · 取消 · 处理所选…」，不到 2 条时「处理所选…」置灰', () => {
     setup({ config: { snapshotTokenBudget: 4000, snapshotOverflow: 'relax', governanceEnabled: true, globalPromoteTarget: 'plugin-global', customTypes: {}, accent: 'blue-whale' } })
     enter()
     expect(within(bar()).getByRole('status')).toHaveTextContent('已选 0 条')
-    expect(within(bar()).getAllByRole('button').map(b => b.textContent)).toEqual(['全选当前结果', '取消', '整理所选…'])
+    expect(within(bar()).getAllByRole('button').map(b => b.textContent)).toEqual(['全选当前结果', '取消', '处理所选…'])
     expect(tidy()).toHaveClass('pm-btn--primary')
     expect(tidy()).toHaveAttribute('aria-disabled', 'true')
     check('每周三发版，先跑测试再打包。')
@@ -1238,12 +1238,12 @@ describe('记忆查看：多选', () => {
     expect(box('没有版本的那条')).not.toBeChecked()
   })
 
-  it(`故事 16：超过 ${MAX_BATCH_EDIT} 条时操作条文字换成上限提示，「整理所选…」置灰；回到上限以内恢复`, () => {
+  it(`故事 16：超过 ${MAX_BATCH_EDIT} 条时操作条文字换成上限提示，「处理所选…」置灰；回到上限以内恢复`, () => {
     const many = Array.from({ length: MAX_BATCH_EDIT + 1 }, (_, i) => pick(`k${i + 1}`, `经验 ${i + 1}`))
     setup({ items: many })
     enter()
     fireEvent.click(within(bar()).getByRole('button', { name: '全选当前结果' }))
-    expect(within(bar()).getByRole('status')).toHaveTextContent(`已选 ${MAX_BATCH_EDIT + 1} 条 · 一次最多整理 ${MAX_BATCH_EDIT} 条，先用搜索缩小范围`)
+    expect(within(bar()).getByRole('status')).toHaveTextContent(`已选 ${MAX_BATCH_EDIT + 1} 条 · 一次最多处理 ${MAX_BATCH_EDIT} 条，先用搜索缩小范围`)
     expect(tidy()).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('button', { name: /^展开其余/ }))
     check('经验 1')
@@ -1287,18 +1287,18 @@ describe('记忆查看：多选', () => {
     expect(within(bar()).getByRole('status')).toHaveTextContent('已选 2 条')
   })
 
-  it('故事 18：「整理所选…」换成整理工作区：标题「整理所选的 N 条」、右上「返回列表」、步骤条当前在「写要求」；返回列表回到多选、勾选还在', () => {
+  it('故事 18：「处理所选…」换成整理工作区：标题「处理所选的 N 条」、右上「返回列表」、步骤条当前在「写要求」；返回列表回到多选、勾选还在', () => {
     setup()
     enter()
     check('每周三发版，先跑测试再打包。', '格式化用 prettier')
     fireEvent.click(tidy())
     expect(screen.queryByRole('searchbox')).toBeNull()
     expect(document.querySelector('.pm-memgroups')).toBeNull()
-    const title = screen.getByRole('heading', { name: '整理所选的 2 条' })
+    const title = screen.getByRole('heading', { name: '处理所选的 2 条' })
     expect(title).toHaveFocus()
     const steps = screen.getByRole('list', { name: '步骤' })
-    expect(within(steps).getAllByRole('listitem').map(li => li.textContent)).toEqual(['写要求', '看计划', '对照应用'])
-    expect(within(steps).getByText('写要求').closest('li')).toHaveAttribute('aria-current', 'step')
+    expect(within(steps).getAllByRole('listitem').map(li => li.textContent)).toEqual(['选处理方式', '看计划', '对照应用'])
+    expect(within(steps).getByText('选处理方式').closest('li')).toHaveAttribute('aria-current', 'step')
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }))
     expect(screen.getByRole('button', { name: '完成' })).toHaveAttribute('aria-pressed', 'true')
     expect(tidy()).toHaveFocus()
@@ -1307,13 +1307,13 @@ describe('记忆查看：多选', () => {
     expect(box('提交前跑 typecheck')).not.toBeChecked()
   })
 
-  it('故事 18：工作区拿的是点「整理所选…」那一刻的快照：之后视图变了（已选的一条被删）标题不变，回到列表才按视图去掉勾选', () => {
+  it('故事 18：工作区拿的是点「处理所选…」那一刻的快照：之后视图变了（已选的一条被删）标题不变，回到列表才按视图去掉勾选', () => {
     const { gateway } = setup()
     enter()
     check('每周三发版，先跑测试再打包。', '提交前跑 typecheck', '格式化用 prettier')
     fireEvent.click(tidy())
     act(() => { gateway.setView('library', view([a1, a3, secret, bare])) })
-    expect(screen.getByRole('heading', { name: '整理所选的 3 条' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '处理所选的 3 条' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }))
     expect(within(bar()).getByRole('status')).toHaveTextContent('已选 2 条')
   })
@@ -1367,13 +1367,13 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     return hit
   }
   const hasRow = (text: string) => [...document.querySelectorAll('.pm-list > li .pm-mc-text')].some(p => p.firstChild?.textContent === text)
-  const tidyButton = () => within(screen.getByRole('group', { name: '多选操作' })).getByRole('button', { name: '整理所选…' })
+  const tidyButton = () => within(screen.getByRole('group', { name: '多选操作' })).getByRole('button', { name: '处理所选…' })
   /** 选中三条、写要求、出计划、按计划出稿，停在对照应用。 */
   const toApply = async () => {
     fireEvent.click(screen.getByRole('button', { name: '选择' }))
     for (const m of [p1, c2, b4]) fireEvent.click(within(row(m.content)).getByRole('checkbox'))
     fireEvent.click(tidyButton())
-    fireEvent.change(screen.getByRole('textbox', { name: '想怎么整理这几条？' }), { target: { value: '以 biome 为准' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '想怎么处理这几条？' }), { target: { value: '以 biome 为准' } })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成整理计划' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^(按计划出稿|下一步)$/ })) })
   }
@@ -1433,7 +1433,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     fireEvent.click(toggle)
     fireEvent.click(within(screen.getByRole('group', { name: '多选操作' })).getByRole('button', { name: '全选当前结果' }))
     fireEvent.click(tidyButton())
-    fireEvent.change(screen.getByRole('textbox', { name: '想怎么整理这几条？' }), { target: { value: '以 biome 为准' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '想怎么处理这几条？' }), { target: { value: '以 biome 为准' } })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成整理计划' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按计划出稿' })) })
     await applyAll()
@@ -1455,7 +1455,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(discard).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(back)
     fireEvent.click(discard)
-    expect(screen.getByRole('heading', { name: '整理所选的 3 条' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '处理所选的 3 条' })).toBeInTheDocument()
     await act(async () => { release(applied) })
     expect(screen.queryByRole('heading', { name: /^整理所选的/ })).toBeNull()
     expect(within(resultBar()!).getByRole('status')).toHaveTextContent(/^已整理 3 条/)
@@ -1513,7 +1513,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     const c2New = { ...c2, content: '提交前跑 pnpm check', digest: 'sha1:c2-new', updatedAt: 999 }
     const picked = () => within(screen.getByRole('region', { name: '已选的记忆' }))
     const generateButton = () => screen.getByRole('button', { name: '生成整理计划' })
-    const ask = () => screen.getByRole('textbox', { name: '想怎么整理这几条？' })
+    const ask = () => screen.getByRole('textbox', { name: '想怎么处理这几条？' })
     const toRequest = async () => {
       fireEvent.click(screen.getByRole('button', { name: '选择' }))
       for (const m of [p1, c2, b4]) fireEvent.click(within(row(m.content)).getByRole('checkbox'))
@@ -1529,7 +1529,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
       await toRequest()
       expect(screen.getByText('有 1 条刚被改过，已换成最新内容。计划需要重新生成。')).toHaveAttribute('role', 'status')
       expect(ask()).toHaveValue('以 biome 为准')
-      expect(screen.getByRole('list', { name: '步骤' }).querySelector('[aria-current="step"]')).toHaveTextContent('写要求')
+      expect(screen.getByRole('list', { name: '步骤' }).querySelector('[aria-current="step"]')).toHaveTextContent('选处理方式')
       expect(picked().getByRole('status')).toHaveTextContent('正在换成最新内容……')
       expect(generateButton()).toHaveAttribute('aria-disabled', 'true')
       expect(screen.queryByRole('alert')).toBeNull()
@@ -1577,13 +1577,13 @@ describe('记忆查看：整理所选的应用与撤销', () => {
       const { gateway } = setup({ apply: () => stale('apply-edits', 'not-found', ['p1']) })
       await toApply()
       await applyAll()
-      expect(screen.getByRole('heading', { name: '整理所选的 3 条' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: '处理所选的 3 条' })).toBeInTheDocument()
       expect(screen.getByText('有 1 条刚被改过，已换成最新内容。计划需要重新生成。')).toBeInTheDocument()
       expect(ask()).toHaveValue('以 biome 为准')
       expect(screen.queryByRole('alert')).toBeNull()
       expect(resultBar()).toBeNull()
       act(() => { gateway.setView('library', view([c2, b4])) })
-      expect(screen.getByRole('heading', { name: '整理所选的 2 条' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: '处理所选的 2 条' })).toBeInTheDocument()
       expect(picked().queryByText(p1.content)).toBeNull()
       expect(generateButton()).not.toHaveAttribute('aria-disabled')
     })
@@ -1630,7 +1630,7 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     await toApply()
     await applyAll()
     const confirm = screen.getByRole('group', { name: '仍然保存' })
-    expect(screen.getByRole('heading', { name: '整理所选的 3 条' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '处理所选的 3 条' })).toBeInTheDocument()
     await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: '仍然保存' })) })
     const sent = commands().filter(c => c.cmd === 'apply-edits')
     expect(sent).toHaveLength(2)

@@ -308,11 +308,20 @@ describe('待处理：三条以上内容重复的合并', () => {
     const { commands } = setup([group([...three, dup('d4', { hasSecret: true })])], { respond })
     await click('合并')
     expect(within(cardOf()).getByRole('heading', { name: '合并这 3 条' })).toHaveFocus()
-    expect(screen.getByRole('textbox', { name: '想怎么整理这几条？' })).toHaveValue(PRESET)
+    expect(screen.getByRole('textbox', { name: '想怎么处理这几条？' })).toHaveValue(PRESET)
     // 展开后右上角的叉收起
     expect(within(cardOf()).queryByRole('button', { name: '不再提醒' })).toBeNull()
     await click('生成整理计划')
     expect(commands()).toEqual([{ cmd: 'plan-edits', memories: three.map(refOf), request: PRESET }])
+  })
+
+  it('合并时去掉一条、清单只剩两条：常用写法里没有「这两条互相矛盾」', async () => {
+    setup([group(three)], { respond })
+    await click('合并')
+    await click('不处理「重复 d3」')
+    expect(within(cardOf()).getByRole('heading', { name: '合并这 2 条' })).toBeInTheDocument()
+    expect(within(cardOf()).getByRole('button', { name: '合并重复' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '这两条互相矛盾' })).toBeNull()
   })
 
   it('「取消」收起回到卡片，焦点回到「合并」，不写', async () => {

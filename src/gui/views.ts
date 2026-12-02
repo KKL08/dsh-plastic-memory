@@ -7,7 +7,7 @@ import { hasCriticalSecret, maskSecretSurface, maskSecrets } from '../secrets.ts
 import { editFingerprint } from '../governance/snapshots.ts'
 import { isPlainLine } from '../governance/rule-edit.ts'
 import { FINDING_TYPES, isConflictKind, kindOf, resolveVerdictsOf, snapshotIdFor, verdictLoser, type FindingType, type MemorySnapshot, type PendingDecision } from '../governance/schema.ts'
-import { candidateFingerprint, entryCopies, isBasisCurrent, overflowLevelOf, overflowScopeOf, verticalOwner } from '../governance/decisions.ts'
+import { candidateFingerprint, entryCopies, isBasisCurrent, isUserRaised, overflowLevelOf, overflowScopeOf, verticalOwner } from '../governance/decisions.ts'
 import { asUndoable, isModelChange, undoStateOf } from '../governance/undo-rules.ts'
 import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
 import { runRuleScan } from '../governance/rule-scan.ts'
@@ -234,6 +234,7 @@ export function buildPendingView(input: ViewInput): PendingView {
         ...unlocatedMark(copies),
         ...(e.sourceCheck !== undefined ? { sourceCheck: e.sourceCheck } : {}),
         ...dreamsNoteOf(input, e, copies),
+        ...userRaisedOf(e, cards),
       })
     }
   }
@@ -357,12 +358,27 @@ function dreamsNoteOf(input: ViewInput, e: PendingDecision, copies: ReturnType<t
   const [a, b] = copies
   if (copies.length !== 2 || a === undefined || b === undefined) return {}
   if (e.dreamsReview !== undefined && e.dreamsReview.basis === pairBasis([a.record, b.record])) return { dreamsNote: 'reviewed' }
+  // 梦境跳过用户点名的条目，不会拿起它
+  if (isUserRaised(e)) return {}
   const identity = entryCopies(e)
   if (identity.kind !== 'copies' || a.record.status !== 'active' || b.record.status !== 'active') return {}
   const [left, right] = identity.members
   const state = input.data.dreamsState
   if (state === undefined || !sameScope(left!.scope, right!.scope) || !isDreamsScope(checkupDuty(state, left!.scope))) return {}
   return { dreamsNote: 'pending' }
+}
+
+/**
+ * 用户在记忆查看里手动指出的这一对：标记，和建卡时存下的原因。expired 的名字取条目里那一份副本此刻的名字；
+ * 指向的不是成员、那一份读不到时不带原因。
+ */
+function userRaisedOf(e: PendingDecision, cards: ReadonlyArray<MemoryCard | null>): Pick<Extract<PendingItem, { kind: 'conflict-horizontal' }>, 'isUserRaised' | 'missReason'> {
+  if (!isUserRaised(e)) return {}
+  const reason = e.missReason
+  if (reason === undefined) return { isUserRaised: true }
+  if (reason.kind !== 'expired') return { isUserRaised: true, missReason: reason }
+  const name = cards[e.memoryIds.indexOf(reason.memoryId)]?.name
+  return name === undefined ? { isUserRaised: true } : { isUserRaised: true, missReason: { kind: 'expired', name } }
 }
 
 /** 有一方认不出或读不到：标出来让界面提示重新体检。 */

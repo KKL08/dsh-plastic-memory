@@ -237,6 +237,116 @@ describe('待处理：直达某条记忆', () => {
   })
 })
 
+// 记忆查看「去处理 ›」、这一对已有卡时：按账本条目定位那一张卡，别的入口字段让位。
+describe('待处理：定位到某一张卡', () => {
+  const scrollIntoView = vi.fn()
+  beforeEach(() => { vi.useFakeTimers(); scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
+  afterEach(() => { vi.useRealTimers(); delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
+  const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-pending-row')!
+  /** 同一条记忆 a 也在另一张横向卡上。 */
+  const other: PendingItem = { ...horizontal, decisionId: 'd-other', summary: '另一张卡，也含 a', firstSeenAt: 0 }
+  const top = () => document.querySelector('.pm-pending')
+
+  it('只闪那一张：同一条记忆在另一张卡上不闪；闪的那张滚入视野', () => {
+    setup([other, horizontal, vertical], {}, createNavStore({ view: 'todo', decisionId: 'd-h' }))
+    const row = cardOf('测试里怎么准备数据库，两条记忆互相矛盾')
+    expect(row).toHaveClass('pm-flash')
+    expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(row)
+  })
+
+  it('同时带记忆、组、跳到「新」：只认那一张卡，不定位组、不闪按记忆找到的卡', () => {
+    setup([other, horizontal, vertical], {}, createNavStore({ view: 'todo', decisionId: 'd-v', memoryId: 'a', level: 'must-fix', newItem: 'any' }))
+    const row = cardOf('包管理器和基线矛盾')
+    expect(row).toHaveClass('pm-flash')
+    expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
+    expect(row).toHaveFocus()
+  })
+
+  it('视图晚到：卡来了再闪；卡一直不在时停在处理视图顶部，不闪别的卡', () => {
+    const nav = createNavStore({ view: 'todo', decisionId: 'd-h' })
+    const { gateway } = setup([other], {}, nav)
+    expect(document.querySelector('.pm-flash')).toBeNull()
+    expect(top()).toHaveFocus()
+    act(() => { gateway.setView('pending', view(other, horizontal)) })
+    expect(cardOf('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
+    expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
+  })
+
+  it('闪着时又定位到一张还没出现的卡：旧卡停闪，停在处理视图顶部', () => {
+    const nav = createNavStore({ view: 'todo', decisionId: 'd-h' })
+    setup([other, horizontal, vertical], {}, nav)
+    expect(cardOf('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
+    act(() => { nav.update({ view: 'todo', decisionId: 'd-missing' }) })
+    expect(document.querySelector('.pm-flash')).toBeNull()
+    expect(top()).toHaveFocus()
+  })
+
+  it('闪着时又定位到另一张卡：只闪新的那张，旧卡的计时到点不打断新卡，新卡闪满一整段', () => {
+    const nav = createNavStore({ view: 'todo', decisionId: 'd-h' })
+    setup([other, horizontal, vertical], {}, nav)
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
+    act(() => { nav.update({ view: 'todo', decisionId: 'd-v' }) })
+    const row = cardOf('包管理器和基线矛盾')
+    expect(row).toHaveClass('pm-flash')
+    expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2 + 1) })
+    expect(row).toHaveClass('pm-flash')
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
+    expect(document.querySelector('.pm-flash')).toBeNull()
+  })
+
+  /** 上次体检把 d-h 算作新增：从状态条「跳到新的」进来时闪它。 */
+  const newCheckups: CheckupView = {
+    version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', model: null, scopes: [],
+    allResult: { checkupId: 'ck-new', by: 'manual', completedAt: NOW - 1000, added: { keys: ['decision:d-h'], pending: 1, advice: 0 }, notes: [] },
+  }
+  const fromNewItem = () => {
+    const nav = createNavStore({ view: 'todo', newItem: 'any' })
+    setup([], { views: { pending: view(other, horizontal, vertical), health: scannedHealth(NOW), checkups: newCheckups } }, nav)
+    expect(cardOf('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
+    return nav
+  }
+
+  it('跳到新的那张闪着时又定位到另一张卡：只闪指定的那张', () => {
+    const nav = fromNewItem()
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
+    act(() => { nav.update({ view: 'todo', decisionId: 'd-v' }) })
+    expect(cardOf('包管理器和基线矛盾')).toHaveClass('pm-flash')
+    expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
+  })
+
+  it('跳到新的那张闪着时又定位到另一张卡：旧计时到点不打断，指定的那张闪满自己的时长', () => {
+    const nav = fromNewItem()
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
+    act(() => { nav.update({ view: 'todo', decisionId: 'd-v' }) })
+    const row = cardOf('包管理器和基线矛盾')
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2 + 1) })
+    expect(row).toHaveClass('pm-flash')
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
+    expect(document.querySelector('.pm-flash')).toBeNull()
+  })
+
+  it('跳到新的那张闪着时又定位到一张还没出现的卡：一张都不闪，停在处理视图顶部', () => {
+    const nav = fromNewItem()
+    act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
+    act(() => { nav.update({ view: 'todo', decisionId: 'd-missing' }) })
+    expect(document.querySelector('.pm-flash')).toBeNull()
+    expect(top()).toHaveFocus()
+  })
+
+  it('一次性：之后切视图、切范围回来不再被拉过去', () => {
+    const nav = createNavStore({ view: 'todo', decisionId: 'd-h' })
+    const { gateway } = setup([horizontal, vertical], {}, nav)
+    act(() => { vi.advanceTimersByTime(FLASH_MS) })
+    expect(document.querySelector('.pm-flash')).toBeNull()
+    act(() => { nav.update({ scope: ALL_SCOPE }) })
+    expect(nav.get().decisionId).toBeUndefined()
+    act(() => { gateway.setView('pending', view(vertical, horizontal)) })
+    expect(document.querySelector('.pm-flash')).toBeNull()
+  })
+})
+
 // 健康页「去处理 ›」带组标识进来：焦点落在那一组的标题上并滚入视野；组已经没有了（处理完）就落在待处理顶部。
 describe('待处理：定位到组', () => {
   const scrollIntoView = vi.fn()

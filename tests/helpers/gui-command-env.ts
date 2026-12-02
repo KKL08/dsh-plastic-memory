@@ -49,6 +49,8 @@ interface EnvOpts {
   wrapPending?: (table: PendingTable) => PendingTable
   workspacePath?: string
   delegationDepth?: number
+  /** 读借来的会话时抛这个错（宿主取不到会话）。 */
+  contextError?: Error
   llm?: SemanticLlm | null
   /** 手动体检按体检设置解析出的模型；缺省用 llm，当作没选模型、用的是默认模型。 */
   checkupLlm?: ResolvedLlm
@@ -146,7 +148,7 @@ function env(opts: EnvOpts = {}) {
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    host: { contextOf: async () => ({ workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } }), llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf },
+    host: { contextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf },
     instructions,
     resolveCheckupLlm: async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false },
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),

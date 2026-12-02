@@ -8,9 +8,9 @@ import type { TypeRegistry } from '../type-registry.ts'
 import type { AgentsMdWriter } from '../storage/agents-md.ts'
 import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
-import { detectSecrets, hasCriticalSecret, hasSecret } from '../secrets.ts'
+import { detectSecrets, hasCriticalSecret, hasSecret, logLine, maskSecrets } from '../secrets.ts'
 import {
-  candidateFingerprint, conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, suggestionBasis, verifyRuleEdit, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
+  candidateFingerprint, conflictFingerprint, entryCopies, type RaiseOutcome, type RaisePrepared, isBaselineCurrent, isBasisCurrent, isSideCurrent, suggestionBasis, verifyRuleEdit, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
   proposalDigest, type RuleEditGrant, type RuleEditIo, type RuleEditSource,
 } from '../governance/decisions.ts'
 import { editableRuleLine } from '../governance/rule-edit.ts'
@@ -22,6 +22,7 @@ import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { baselineFor, ruleBasisFor, verticalSideFor, type ReadInstructions } from '../governance/instructions.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
+import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import { listModelChoices, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
@@ -34,7 +35,7 @@ import { applyChangeset, receiptsOfEntry, rollBackEntry } from '../tools/changes
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
 import {
-  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
+  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, readCopyEvidenceForDeletion, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
 } from '../tools/workspace-gate.ts'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, VIEW_BEHIND_CODES, conflictModelActions, isViewRewrittenAfterFailure, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
@@ -42,7 +43,7 @@ import {
 } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
 import { generateDraft } from './model-draft.ts'
-import { generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
+import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { generatePlan } from './model-plan.ts'
@@ -52,7 +53,7 @@ import type { ScanCoreDeps } from '../tools/scan.ts'
 import type { CheckupSuggestions } from './checkup-suggestions.ts'
 import { runOrganize } from './organize-run.ts'
 import { INDEX_MAX_TOPICS_DEFAULT } from '../topic-index.ts'
-import { sameScope, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { ledgerLabel, sameScope, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { UNKNOWN_SESSION_ID, type ContextHost, type HostSession } from '../tools/host-session.ts'
 import { scanOutcome } from './views.ts'
 import { readMemoryDetail, readVersionDetail } from './memory-detail.ts'
@@ -171,7 +172,7 @@ export interface MemoryCommandDefinition {
 // dismiss-overflow 不在此列：超限提醒在体检关闭时照样入账，忽略它不属于治理动作；
 // ignore-advice / unignore-advice 同理：规则类建议在体检关闭时照样列出，忽略只是用户的处置
 const GOVERNANCE_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
-  'resolve', 'apply-proposal', 'undo', 'promote', 'promote-memory', 'move-memory', 'keep-local', 'keep-local-memory', 'scan', 'suggest', 'draft-proposal', 'prepare-rule-edit', 'apply-rule-edit',
+  'resolve', 'apply-proposal', 'undo', 'promote', 'promote-memory', 'move-memory', 'keep-local', 'keep-local-memory', 'scan', 'suggest', 'draft-proposal', 'prepare-rule-edit', 'apply-rule-edit', 'raise-conflict',
 ])
 
 /** 不写任何东西的子命令：成功后也不重写视图。 */
@@ -239,12 +240,22 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   const parsed = parseMemoryCommand(invocation.rawInput)
   if (!parsed.ok) {
     const failed = fail(undefined, 'invalid-args', parsed.detail)
-    if (isViewRewrittenAfterFailure(parsed.cmd, failed.code)) await requestViewsAfterRuleEdit(deps)
+    if (isViewRewrittenAfterFailure(parsed.cmd, failed.code)) await requestViewsSafely(deps)
     return failed
   }
   const command = parsed.command
   const exec = { agent: invocation.agent } as unknown as ToolRunContext
-  const context = await deps.host.contextOf(exec)
+  let context: Awaited<ReturnType<typeof deps.host.contextOf>>
+  try {
+    context = await deps.host.contextOf(exec)
+  } catch (error) {
+    if (command.cmd !== 'raise-conflict') throw error
+    // 同建卡前的其余失败：「这两条互相矛盾」的每个出口都重写视图
+    const message = error instanceof Error ? error.message : String(error)
+    ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${logLine(message)}`)
+    await requestViewsSafely(deps)
+    return fail(command.cmd, 'failed', message)
+  }
   if (command.cmd === 'info') return await info(deps, context.session.id)
   if (command.cmd === 'model-info') {
     const llm = deps.host.llmOf(exec)
@@ -303,10 +314,15 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
       }),
     }
   }
-  if (GOVERNANCE_COMMANDS.has(command.cmd) && deps.isGovernanceEnabled?.() === false && !(await isEditUndo(deps.decisions, command))) {
-    return fail(command.cmd, 'governance-disabled', '体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开')
+  // 「这两条互相矛盾」的每个出口都重写视图（见 isViewRewrittenAfterFailure）；其余命令这两处照旧不重写
+  const refusedEarly = async (refused: Err): Promise<Err> => {
+    if (command.cmd === 'raise-conflict') await requestViewsSafely(deps)
+    return refused
   }
-  if (context.delegationDepth > 0) return fail(command.cmd, 'subagent-readonly', '借用的会话是子 agent，记忆只读')
+  if (GOVERNANCE_COMMANDS.has(command.cmd) && deps.isGovernanceEnabled?.() === false && !(await isEditUndo(deps.decisions, command))) {
+    return await refusedEarly(fail(command.cmd, 'governance-disabled', '体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开'))
+  }
+  if (context.delegationDepth > 0) return await refusedEarly(fail(command.cmd, 'subagent-readonly', '借用的会话是子 agent，记忆只读'))
   const now = deps.now?.() ?? Date.now()
   const gov = { workspacePath: context.workspacePath }
   let result: MemoryCommandResult
@@ -316,12 +332,21 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
     result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待决项 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
   } else if (SECTION_COMMANDS.has(command.cmd)) {
     result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now, grants))
+  } else if (command.cmd === 'raise-conflict') {
+    // 条目建了以后的失败都在 dispatch 里接住了；这里接住的只会在业务写入之前
+    try {
+      result = await dispatch(deps, command, gov, exec, now, grants)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${logLine(message)}`)
+      result = fail(command.cmd, 'failed', message)
+    }
   } else {
     result = await dispatch(deps, command, gov, exec, now, grants)
   }
-  // 改指令文件那一句的结果已经定了：视图重写出错不把它变成失败
-  if (RULE_EDIT_COMMANDS.has(command.cmd) || (command.cmd === 'undo' && command.operationId !== undefined)) {
-    if (result.ok ? command.cmd !== 'prepare-rule-edit' : isViewRewrittenAfterFailure(command.cmd, result.code)) await requestViewsAfterRuleEdit(deps)
+  // 改指令文件那一句、手动指出的矛盾的结果已经定了：视图重写出错不把它变成失败
+  if (RULE_EDIT_COMMANDS.has(command.cmd) || command.cmd === 'raise-conflict' || (command.cmd === 'undo' && command.operationId !== undefined)) {
+    if (result.ok ? command.cmd !== 'prepare-rule-edit' : isViewRewrittenAfterFailure(command.cmd, result.code)) await requestViewsSafely(deps)
     return result
   }
   // scan / refresh-views 自己做全量重写，set-auto-checkup、set-model-selection 只重写体检视图
@@ -331,12 +356,12 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   return result
 }
 
-/** 改指令文件那一句的结果已经定了：视图重写出错只记一笔，不改变结果。 */
-async function requestViewsAfterRuleEdit(deps: MemoryCommandDeps): Promise<void> {
+/** 命令的结果已经定了（改指令文件那一句、手动指出的矛盾）：视图重写出错只记一笔，不改变结果。 */
+async function requestViewsSafely(deps: MemoryCommandDeps): Promise<void> {
   try {
     await deps.views.request()
   } catch (error) {
-    deps.log?.warn(`[plastic-memory] 改指令文件那一句之后视图没能重写：${error instanceof Error ? error.message : String(error)}`)
+    deps.log?.warn(`[plastic-memory] 命令做完之后视图没能重写：${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
@@ -382,6 +407,16 @@ const KEEP_OPS = {
   horizontal: { 'keep-a': ['keep', 'forget'], 'keep-b': ['forget', 'keep'], 'keep-both': ['keep', 'keep'] },
   vertical: { 'delete': ['forget'], 'keep-both': ['keep'] },
 } as const
+
+/** 手动指出矛盾时的说明进摘要前截到多少个码点（截断时最后一个码点换成截断标记）。 */
+const RAISE_SUMMARY_MAX = 120
+const RAISE_SUMMARY_ELLIPSIS = '…'
+
+/** 手动指出矛盾时用户写的说明 → 条目摘要：遮疑似密钥，连续空白（含换行）换成一个空格，超过上限取前 119 个码点加截断标记。 */
+function raiseSummary(note: string): string {
+  const points = [...maskSecrets(note, { severity: 'suspected' }).replace(/\s+/g, ' ')]
+  return points.length > RAISE_SUMMARY_MAX ? `${points.slice(0, RAISE_SUMMARY_MAX - 1).join('')}${RAISE_SUMMARY_ELLIPSIS}` : points.join('')
+}
 
 /**
  * 冲突条目的样子：横向两条记忆，垂直一条记忆加它对应的指令文件；不是这两种（提升候选、超限、不合规的条目）为 undefined。
@@ -668,6 +703,101 @@ async function dispatch(
     const staleIds = refs.filter((ref, i) => isStale(records[i]!, ref.base)).map(ref => ref.memoryId)
     if (staleIds.length > 0) return behind('stale', staleIds, '有记忆刚被改过，界面已换成最新内容。未做任何改动')
     return records
+  }
+
+  /**
+   * 给一条冲突补一次建议（「给出建议」和「这两条互相矛盾」共用）：refused 没调模型（各带失败码、说明、memoryIds）；current 已有当前依据的建议，没调模型；
+   * done 生成过，带生成结果、写入结果和模型名。
+   */
+  type SuggestRun =
+    | { kind: 'refused'; error: Err }
+    | { kind: 'current'; entry: PendingDecision }
+    | { kind: 'done'; entry: PendingDecision; shape: ConflictShape; generated: Awaited<ReturnType<typeof generateSuggestion>> | Awaited<ReturnType<typeof generateVerticalSuggestion>>; written: Awaited<ReturnType<PendingDecisionsStore['writeSuggestion']>>; model: string | undefined }
+  const suggestFor = async (decisionId: string): Promise<SuggestRun> => {
+    const refuse = (error: Err): SuggestRun => ({ kind: 'refused', error })
+    const entry = await deps.decisions.get(decisionId)
+    if (entry === undefined) return refuse(notFound(decisionId))
+    const shape = conflictShape(entry)
+    // 「重要、等你定」不写建议，只能补充要求
+    if (shape === undefined || isHeld(entry)) return refuse(fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`))
+    // 同裁决、采纳的定位口径：按条目记下的副本读（作用域加 id），会话所在项目不能替代成员作用域；写入时按同一口径重读核对。
+    // 成员身份定位不了的旧条目不读成员，要先重新体检
+    const copies = entryCopies(entry)
+    if (copies.kind !== 'copies') return refuse(fail(cmd, 'stale', UNLOCATED_TEXT))
+    const read = (id: string) => locate(id, undefined)
+    const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace))
+    const records = await Promise.all(copies.members.map(m => locateCopy(deps.store, m.memoryId, m.scope)))
+    const gone = entry.memoryIds.filter((_, i) => records[i]?.status !== 'active')
+    if (gone.length > 0) return refuse(behind('not-found', gone, `不存在或已处理：${gone.join('、')}`))
+    const live = records as MemoryRecord[]
+    // 高危密钥的原文不发给模型；确认存下的疑似密钥同注入，照原文发
+    if (live.some(r => hasCriticalSecret(r))) return refuse(fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动'))
+    // 垂直冲突要这条记忆对应的指令文件（项目记忆是它所在项目的，全局记忆是全局层的）：取不到或不存在时不生成，也不记在条目上
+    const vertical = shape === 'vertical' ? await verticalSideFor(deps.instructions, entry, live[0]!) : undefined
+    const side = vertical?.side
+    if (shape === 'vertical' && side === undefined) return refuse(fail(cmd, 'no-baseline', '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。未做任何改动'))
+    const isCurrent = entry.suggestion !== undefined && isBasisCurrent(entry, entry.suggestion.basis, live)
+      && (side === undefined || isSideCurrent(entry.suggestion.basis, side))
+    if (isCurrent) return { kind: 'current', entry }
+    const llm = deps.host.llmOf(exec)
+    if (llm === null) return refuse(fail(cmd, 'llm-unavailable', '借用的会话拿不到模型'))
+    // 依据版本按生成前读到的算：生成在认领之外（模型调用可能超过认领的 60 秒），写入时认领、重读、核对它
+    const basis = suggestionBasis(entry, live, side)
+    // 出处按冲突所属的作用域回查；读不到的那条不带，是否回查过由生成器按实际放进提示词的片段定
+    const sources = await readSuggestionSources({ workspaces: entry.workspaces, records: live }, deps.getReadEvent?.() ?? null)
+    // 那一句此刻能改时多一个改它的结论
+    const ruleLine = shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
+    const summary = contradictionText(entry)
+    const generated = shape === 'vertical'
+      ? await generateVerticalSuggestion({
+        summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], ...(ruleLine !== undefined ? { ruleLine } : {}),
+      }, llm)
+      : await generateSuggestion({ summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]] }, llm)
+    const outcome = generated.ok
+      ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now, ...(generated.ruleEdit !== undefined ? { ruleEdit: generated.ruleEdit } : {}) } }
+      : { failure: { basis, cause: generated.cause, at: now } }
+    const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
+    const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, memberEvidence, { members: entry.workspaces!, readMember, warn: message => deps.log?.warn(`[plastic-memory] ${message}`) })
+    return { kind: 'done', entry, shape, generated, written, model: llm.model }
+  }
+
+  /** 「这两条互相矛盾」没建条目时的失败结果。 */
+  const raiseRefusal = (refused: Extract<RaiseOutcome, { kind: 'refused' }>): Err => {
+    switch (refused.code) {
+      case 'not-found': return behind('not-found', refused.memoryIds, `不存在或已处理：${refused.memoryIds.join('、')}。没有生成卡片`)
+      case 'stale': return behind('stale', refused.memoryIds, '有记忆刚被改过，界面已换成最新内容。没有生成卡片')
+      case 'has-secret': return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。没有生成卡片')
+      case 'llm-unavailable': return fail(cmd, 'llm-unavailable', '借用的会话拿不到模型')
+      case 'ledger-incomplete': return fail(cmd, 'ledger-incomplete', '待处理记录有读不出的条目。没有生成卡片')
+      case 'ledger-ambiguous': return fail(cmd, 'ledger-ambiguous', '这一对以前有几次处理记录，说不准接哪一条。没有生成卡片')
+      case 'claimed': return fail(cmd, 'claimed', '这一对正在被别处处理。没有生成卡片')
+    }
+  }
+
+  /**
+   * 「这两条互相矛盾」建了条目之后的终态，按现读的条目定，不看这次模型答了什么：读不出按 none（不说卡已消失）；
+   * 确认没有、已结清、改判成冲突和「重要、等你定」以外的种类为 created-gone；「重要、等你定」按视图画卡的同一判定（isHeld）为 held，不画的为 created-gone；
+   * 冲突按副本读两条（不在用的当缺失），有当前依据的建议时按结论分 ready、not-conflict，其余（含读取出错）为 none。
+   */
+  const raiseTerminal = async (id: string): Promise<{ raise: 'created'; suggestion: 'ready' | 'not-conflict' | 'none' | 'held' } | { raise: 'created-gone' }> => {
+    const none = { raise: 'created', suggestion: 'none' } as const
+    try {
+      const read = await deps.decisions.getChecked(id)
+      if (read.kind === 'unreadable') return none
+      if (read.kind === 'absent' || read.entry.settled !== undefined) return { raise: 'created-gone' }
+      const { entry } = read
+      if (isHeld(entry)) return { raise: 'created', suggestion: 'held' }
+      if (kindOf(entry) !== 'conflict') return { raise: 'created-gone' }
+      const copies = entryCopies(entry)
+      if (entry.suggestion === undefined || copies.kind !== 'copies') return none
+      const members = await Promise.all(copies.members.map(m => locateCopy(deps.store, m.memoryId, m.scope)))
+      const live = members.map(r => (r?.status === 'active' ? r : undefined))
+      if (live.some(r => r === undefined) || !isBasisCurrent(entry, entry.suggestion.basis, live)) return none
+      return { raise: 'created', suggestion: entry.suggestion.action === 'keep-both' ? 'not-conflict' : 'ready' }
+    } catch (error) {
+      ;(deps.log ?? console).warn(`[plastic-memory] 手动指出的矛盾 ${id} 建好后没读出现状：${logLine(error instanceof Error ? error.message : String(error))}`)
+      return none
+    }
   }
 
   /** 结清这次提升或留下，返回条目 id。 */
@@ -1611,48 +1741,11 @@ async function dispatch(
     }
 
     case 'suggest': {
-      const entry = await deps.decisions.get(command.decisionId)
-      if (entry === undefined) return notFound(command.decisionId)
-      const shape = conflictShape(entry)
-      // 「重要、等你定」不写建议，只能补充要求
-      if (shape === undefined || isHeld(entry)) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`)
-      // 同裁决、采纳的定位口径：按条目记下的副本读（作用域加 id），会话所在项目不能替代成员作用域；写入时按同一口径重读核对。
-      // 成员身份定位不了的旧条目不读成员，要先重新体检
-      const copies = entryCopies(entry)
-      if (copies.kind !== 'copies') return fail(cmd, 'stale', UNLOCATED_TEXT)
-      const read = (id: string) => locate(id, undefined)
-      const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace))
-      const records = await Promise.all(copies.members.map(m => locateCopy(deps.store, m.memoryId, m.scope)))
-      const gone = entry.memoryIds.filter((_, i) => records[i]?.status !== 'active')
-      if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
-      const live = records as MemoryRecord[]
-      // 高危密钥的原文不发给模型；确认存下的疑似密钥同注入，照原文发
-      if (live.some(r => hasCriticalSecret(r))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动')
-      // 垂直冲突要这条记忆对应的指令文件（项目记忆是它所在项目的，全局记忆是全局层的）：取不到或不存在时不生成，也不记在条目上
-      const vertical = shape === 'vertical' ? await verticalSideFor(deps.instructions, entry, live[0]!) : undefined
-      const side = vertical?.side
-      if (shape === 'vertical' && side === undefined) return fail(cmd, 'no-baseline', '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。未做任何改动')
-      const isCurrent = entry.suggestion !== undefined && isBasisCurrent(entry, entry.suggestion.basis, live)
-        && (side === undefined || isSideCurrent(entry.suggestion.basis, side))
-      if (isCurrent) return { ok: true, cmd, decisionId: entry.id }
-      const llm = deps.host.llmOf(exec)
-      if (llm === null) return fail(cmd, 'llm-unavailable', '借用的会话拿不到模型')
-      // 依据版本按生成前读到的算：生成在认领之外（模型调用可能超过认领的 60 秒），写入时认领、重读、核对它
-      const basis = suggestionBasis(entry, live, side)
-      // 出处按冲突所属的作用域回查；读不到的那条不带，是否回查过由生成器按实际放进提示词的片段定
-      const sources = await readSuggestionSources({ workspaces: entry.workspaces, records: live }, deps.getReadEvent?.() ?? null)
-      // 那一句此刻能改时多一个改它的结论
-      const ruleLine = shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
-      const generated = shape === 'vertical'
-        ? await generateVerticalSuggestion({
-          summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], ...(ruleLine !== undefined ? { ruleLine } : {}),
-        }, llm)
-        : await generateSuggestion({ summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]] }, llm)
-      const model = llm.model !== undefined ? { model: llm.model } : {}
-      const outcome = generated.ok
-        ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now, ...(generated.ruleEdit !== undefined ? { ruleEdit: generated.ruleEdit } : {}) } }
-        : { failure: { basis, cause: generated.cause, at: now } }
-      const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, { members: entry.workspaces!, readMember })
+      const r = await suggestFor(command.decisionId)
+      if (r.kind === 'refused') return r.error
+      if (r.kind === 'current') return { ok: true, cmd, decisionId: r.entry.id }
+      const { entry, shape, generated, written } = r
+      const model = r.model !== undefined ? { model: r.model } : {}
       if (written === 'gone') return notFound(entry.id)
       if (written === 'claimed') return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
       if (written === 'stale') return behind('stale', entry.memoryIds, `${shape === 'vertical' ? '这条记忆' : '这两条'}刚被改过，界面已换成最新内容；这次生成的建议没有写入`)
@@ -1663,6 +1756,52 @@ async function dispatch(
       const { cause } = generated
       if (cause.kind === 'model-error') return fail(cmd, 'llm-failed', cause.message ?? cause.hostCode)
       return fail(cmd, 'llm-invalid-output', cause.kind === 'secret-in-draft' ? '模型给的稿里带进了原文没有的密钥，这份建议已丢弃' : '模型的输出不是要求的 JSON 格式')
+    }
+
+    case 'raise-conflict': {
+      // 说明先查后加工：高危密钥按完整原文查，遮盖、折行、截断之后才进摘要
+      const note = (command.note ?? '').trim()
+      if (detectSecrets(note).some(h => h.severity === 'critical')) return fail(cmd, 'secret-critical', '补充说明里有高危密钥，没有生成卡片')
+      const refs = command.memories
+      // 预读只为早失败，锁内按同一份清单重做
+      const seen = await locateBatch(refs)
+      if (isErr(seen)) return seen
+      if (seen.some(r => hasCriticalSecret(r))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。没有生成卡片')
+      const summary = raiseSummary(note)
+      const label = ledgerLabel(refs[0].layer!)
+      const prepare = async (): Promise<RaisePrepared> => {
+        const records = await Promise.all(refs.map(ref => locateCopy(deps.store, ref.memoryId, ref.layer!)))
+        const gone = refs.filter((_, i) => records[i]?.status !== 'active').map(ref => ref.memoryId)
+        if (gone.length > 0) return { kind: 'not-found', memoryIds: gone }
+        const live = records as MemoryRecord[]
+        const staleIds = refs.filter((ref, i) => isStale(live[i]!, ref.base)).map(ref => ref.memoryId)
+        if (staleIds.length > 0) return { kind: 'stale', memoryIds: staleIds }
+        if (live.some(r => hasCriticalSecret(r))) return { kind: 'has-secret' }
+        const sorted = [...live].sort((a, b) => (a.id < b.id ? -1 : 1))
+        return {
+          kind: 'ok', records: sorted,
+          input: {
+            memoryIds: sorted.map(r => r.id), workspaces: [label, label], summary, via: 'user',
+            fingerprint: conflictFingerprint(sorted), memberScanFingerprints: memberScanFingerprints(sorted),
+          },
+        }
+      }
+      const log = deps.log ?? console
+      const raised = await deps.decisions.raiseByUser({ memoryIds: refs.map(ref => ref.memoryId) }, {
+        prepare, isHoldCurrent, hasModel: deps.host.llmOf(exec) !== null, now, log: { warn: message => log.warn(`[plastic-memory] ${logLine(message)}`) },
+      })
+      if (raised.kind === 'refused') return raiseRefusal(raised)
+      if (raised.kind === 'existing') return { ok: true, cmd, decisionId: raised.entry.id, raise: 'existing' }
+      const { id } = raised.entry
+      // 条目已经建了：补建议出什么错都不撤卡，结果按终态现读
+      if (kindOf(raised.entry) === 'conflict') {
+        try {
+          await suggestFor(id)
+        } catch (error) {
+          log.warn(`[plastic-memory] 手动指出的矛盾 ${id} 没能补上建议：${logLine(error instanceof Error ? error.message : String(error))}`)
+        }
+      }
+      return { ok: true, cmd, decisionId: id, ...(await raiseTerminal(id)) }
     }
 
     case 'draft-proposal': {
@@ -1705,10 +1844,10 @@ async function dispatch(
       const ruleLine = shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
       const generated = shape === 'vertical'
         ? await generateVerticalProposal({
-          summary: entry.summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], request, ...(ruleLine !== undefined ? { ruleLine } : {}),
+          summary: contradictionText(entry), baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], request, ...(ruleLine !== undefined ? { ruleLine } : {}),
         }, llm)
         : await generateProposal({
-          summary: entry.summary, records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]], request,
+          summary: contradictionText(entry), records: live as [MemoryRecord, MemoryRecord], sources: [sources[0], sources[1]], request,
           actions: conflictModelActions('horizontal', entry.dreamsHold?.fromKind),
         }, llm)
       if (!generated.ok) {

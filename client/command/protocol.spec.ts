@@ -42,11 +42,31 @@ const EXPECTED: Record<GuiErrorCode, (command: MemoryCommand) => Outcome> = {
   'not-editable': () => local('not-editable', 'pending.ruleEdit.notEditable'),
   'lock-unavailable': () => local('lock-unavailable', 'pending.ruleEdit.lockUnavailable'),
   'write-failed': () => local('write-failed', 'pending.ruleEdit.writeFailed'),
+  'ledger-incomplete': () => raw('ledger-incomplete'),
+  'ledger-ambiguous': () => raw('ledger-ambiguous'),
   'invalid-args': () => raw('invalid-args'),
   'subagent-readonly': () => raw('subagent-readonly'),
   'governance-disabled': () => raw('governance-disabled'),
   'busy': () => raw('busy'),
   'failed': () => raw('failed'),
+}
+
+/**
+ * 「这两条互相矛盾」的失败：这几种换成它自己的本地文案（被别处认领也说没建卡，不当别处已处理；
+ * 说明里有高危密钥用发送前拦截的同一句）；其余同表。
+ */
+const RAISE_KEYS: Partial<Record<GuiErrorCode, LocaleKey>> = {
+  'invalid-args': 'library.conflict.invalidArgs',
+  'secret-critical': 'pending.model.secretCritical',
+  'stale': 'library.conflict.stale',
+  'not-found': 'library.conflict.notFound',
+  'ledger-incomplete': 'library.conflict.ledgerIncomplete',
+  'ledger-ambiguous': 'library.conflict.ledgerAmbiguous',
+  'claimed': 'library.conflict.claimed',
+}
+const expectedOf = (code: GuiErrorCode, command: MemoryCommand): Outcome => {
+  const key = command.cmd === 'raise-conflict' ? RAISE_KEYS[code] : undefined
+  return key !== undefined ? local(code, key) : EXPECTED[code](command)
 }
 
 describe('命令往返协议：命令 × 结果码', () => {
@@ -56,7 +76,7 @@ describe('命令往返协议：命令 × 结果码', () => {
 
   it.each([...GUI_ERROR_CODES])('PA-42 %s：每个命令映射到确定的 Outcome', (code) => {
     for (const command of COMMANDS) {
-      expect({ cmd: command.cmd, outcome: interpret(command, refusal(command, code)) }).toEqual({ cmd: command.cmd, outcome: EXPECTED[code](command) })
+      expect({ cmd: command.cmd, outcome: interpret(command, refusal(command, code)) }).toEqual({ cmd: command.cmd, outcome: expectedOf(code, command) })
     }
   })
 
@@ -138,6 +158,14 @@ describe('发出之前拦下', () => {
       expect(refuseBeforeSend(command)).toEqual(local('secret-critical', 'pending.model.secretCritical'))
     }
     expect(refuseBeforeSend({ ...draft, priorRequests: ['先改短'], previous, planNote: { reason: '过时了', question, answer: '保留' } })).toBeUndefined()
+  })
+
+  it('「这两条互相矛盾」的补充说明含高危密钥：不发，给让模型改的本地文案；疑似的、没写说明的照常发', () => {
+    const raise = SAMPLE_COMMANDS['raise-conflict']
+    expect(refuseBeforeSend({ ...raise, note: `两条在包管理器上矛盾 ${key}` })).toEqual(local('secret-critical', 'pending.model.secretCritical'))
+    expect(refuseBeforeSend({ ...raise, note: '两条矛盾，api_key: abc12345' })).toBeUndefined()
+    const { note: _note, ...bare } = raise
+    expect(refuseBeforeSend(bare)).toBeUndefined()
   })
 
   it('整理计划的要求含高危密钥：不发，给让模型改的本地文案；疑似的照常发', () => {

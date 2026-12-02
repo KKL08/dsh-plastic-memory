@@ -116,7 +116,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const [grouping] = useState<GroupingMemory>(() => ({ current: 'topic' }))
   const scroll = useScrollMemory(
     resolved === undefined ? '' : `${target.view}|${checkupKey(resolved)}`,
-    target.memoryId !== undefined || target.level !== undefined || target.newItem !== undefined,
+    target.memoryId !== undefined || target.level !== undefined || target.newItem !== undefined || target.decisionId !== undefined,
   )
   // 旧目标「全部」带着记忆（改版前的入口）：落到这条记忆自己的范围，查不到的留在「全部」
   const ownScope = resolved?.kind === 'all' && target.view === 'library' && target.memoryId !== undefined
@@ -315,7 +315,7 @@ function useScrollMemory(key: string, isJump: boolean): { ref: RefObject<HTMLEle
 }
 
 /**
- * 从对话进来、只说「去处理」（没带组和记忆）：等范围和待处理视图都到了看一次，范围里既没有待处理也没有可以整理就改落记忆查看。
+ * 从对话进来、只说「去处理」（没带组、记忆和要定位的卡）：等范围和待处理视图都到了看一次，范围里既没有待处理也没有可以整理就改落记忆查看。
  * 只看入口写的那一次，之后用户自己切回处理视图不再改。
  */
 function useChatLanding(
@@ -327,7 +327,7 @@ function useChatLanding(
 ): void {
   useEffect(() => {
     if (entry.current === undefined) return
-    if (entry.current !== target || target.fromChat !== true || target.view !== 'todo' || target.level !== undefined || target.memoryId !== undefined) {
+    if (entry.current !== target || target.fromChat !== true || target.view !== 'todo' || target.level !== undefined || target.memoryId !== undefined || target.decisionId !== undefined) {
       entry.current = undefined
       return
     }

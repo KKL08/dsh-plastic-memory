@@ -459,6 +459,17 @@ export type SessionReviewReport = z.infer<typeof sessionReviewReportSchema>
 
 export { linkIdsSchema, type LinkIds } from '../record-schema.ts'
 
+/**
+ * 用户指出的一对矛盾当初为什么没被体检挂出来（建卡时按 decisions.ts missReasonOf 算一次存下）：ruled-out 这一对有仍成立的排除裁决；
+ * expired memoryId 那条已过有效期，体检不比它；not-flagged 其余。账本能手改，取值认不出时调用方按没有处理（字段级降级）。
+ */
+export const missReasonSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('ruled-out') }),
+  z.object({ kind: z.literal('expired'), memoryId: z.string() }),
+  z.object({ kind: z.literal('not-flagged') }),
+])
+export type MissReason = z.infer<typeof missReasonSchema>
+
 export const pendingDecisionSchema = z.object({
   id: z.string(),
   kind: z.enum(PENDING_KINDS).optional(),
@@ -516,8 +527,14 @@ export const pendingDecisionSchema = z.object({
    * 依据已变（premise-changed）条目是怎么来的：'related' 是沿关联发的复查信号（实验，见 tools/related-recheck.ts），
    * 实验开关关掉后体检按它认出、删掉未结清的；没有这个字段的是体检按前提判的。读的一侧放开取值：不认识的值照读，不据此动手。
    * 上一个发布版不认识 premise-changed 种类，整条跳过。
+   * 'user' 是用户在记忆查看里选出两条、指出它们互相矛盾时建的（判定见 decisions.ts isUserRaised），冲突命名空间里改判种类也保留。
    */
   via: z.string().optional(),
+  /**
+   * 用户指出的矛盾建卡那一刻能确定的分类（只跟着 via 'user' 走，见 missReasonSchema）。不是漏检的确切原因：
+   * not-flagged 包括从没体检过、体检没调到模型、当时没挂上账、比过没判成。
+   */
+  missReason: missReasonSchema.optional().catch(undefined),
   /** 「重要、等你定」：方案的改动性质（有方案时才有）。 */
   change: z.enum(TIER_CHANGE_KINDS).optional(),
   /** 「重要、等你定」：方案依据的会话事件（有方案时才有）。 */

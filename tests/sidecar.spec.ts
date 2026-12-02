@@ -1,6 +1,7 @@
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from 'node:fs/promises'
+import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -747,6 +748,31 @@ describe('带完整性的列举（listChecked）', () => {
     await expect(s.dreams.update('/proj/a', cur => ({ ...cur, id: '/proj/a', enabled: true }))).rejects.toThrow('不覆盖')
     expect(await readFile(fileOf('dreams', '/proj/a'), 'utf8')).toBe(bad)
     expect(await s.dreams.update('usage', cur => ({ ...cur, id: 'usage', runs: [] }))).toBe(true)
+  })
+
+  it('条目文件是指向不存在目标的链接：目录项在、读不出，列举不完整，按键读也是读不出', async () => {
+    const s = new SidecarStore({ root, schemas, log: quietLog })
+    await s.dreams.put('all', { id: 'all', enabled: true })
+    await symlink(join(state, 'nowhere.json'), fileOf('dreams', '/proj/a'))
+    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: false })
+    await mkdir(join(state, 'model-selections'), { recursive: true })
+    await symlink(join(state, 'nowhere.json'), fileOf('model-selections', 'sel'))
+    expect(await s.modelSelections.getChecked('sel')).toEqual({ value: undefined, isReadable: false })
+  })
+
+  it('读不出之后、核对之前文件被删掉：算没有，列举仍完整，按键读是确认没有', async () => {
+    let doomed = ''
+    // 解析失败记日志的那一刻把文件删掉：读完、核对在不在之前
+    const deleting = { info() {}, error() {}, warn(message: string) { if (message.includes('解析失败')) rmSync(doomed, { force: true }) } }
+    const s = new SidecarStore({ root, schemas, log: deleting })
+    await s.dreams.put('all', { id: 'all', enabled: true })
+    doomed = fileOf('dreams', '/proj/a')
+    await writeFile(doomed, '{ 坏的', 'utf8')
+    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: true })
+    await mkdir(join(state, 'model-selections'), { recursive: true })
+    doomed = fileOf('model-selections', 'sel')
+    await writeFile(doomed, '{ 坏的', 'utf8')
+    expect(await s.modelSelections.getChecked('sel')).toEqual({ value: undefined, isReadable: true })
   })
 
   it('在途的临时文件不算条目，也不算读不出', async () => {

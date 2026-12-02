@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { evidenceIn } from './helpers/copy-evidence.ts'
 import { PendingDecisionsStore, suggestionBasis } from '../src/governance/decisions.ts'
 import { kindOf, type PendingDecision, type StoredSuggestion } from '../src/governance/schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
@@ -56,7 +57,7 @@ describe('未决配对发现原地改判', () => {
     const suggestion: StoredSuggestion = { id: 's', action: 'keep-a', reason: '旧建议', ops: [],
       basis: suggestionBasis(first.entry, records), isSourced: false, generatedAt: 100 }
     await decisions.upsert({ ...input, kind: 'missed-change' }, 200)
-    expect(await decisions.writeSuggestion(first.entry.id, { suggestion }, async id => records.find(r => r.id === id))).toBe('gone')
+    expect(await decisions.writeSuggestion(first.entry.id, { suggestion }, async id => records.find(r => r.id === id), evidenceIn(records))).toBe('gone')
     expect(await decisions.get(first.entry.id)).not.toHaveProperty('suggestion')
   })
 

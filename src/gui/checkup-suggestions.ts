@@ -5,18 +5,18 @@ import { sameScope, scopeAt, scopeKey, type Scope } from '../scope.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { isModelUnavailableCode } from '../governance/host-llm.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { entryCopies, isBasisCurrent, isSideCurrent, suggestionBasis, verticalOwner, type BaselineBasis, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { entryCopies, isBasisCurrent, isSideCurrent, isUserRaised, suggestionBasis, verticalOwner, type BaselineBasis, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { cacheInstructions, verticalSideFor, type ReadInstructions } from '../governance/instructions.ts'
 import { genId, isConflictKind, kindOf, type PendingDecision, type SuggestionBasis } from '../governance/schema.ts'
 import { SCOPE_KEYS, checkupKey, type GlobalViewName } from './contract.ts'
 import type { CheckupRunOutcome } from './checkup-run.ts'
-import { generateSuggestion, generateVerticalSuggestion } from './model-suggestion.ts'
+import { contradictionText, generateSuggestion, generateVerticalSuggestion } from './model-suggestion.ts'
 import { editableRuleLine } from '../governance/rule-edit.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { checkupDuty, readCheckupDuties, pairOwner } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
-import { locateCopy } from '../tools/workspace-gate.ts'
+import { locateCopy, readCopyEvidenceForDeletion } from '../tools/workspace-gate.ts'
 import { scopeOfLedger } from '../scope.ts'
 
 /** 自动体检一次最多给这么多条冲突生成建议（待测参数）；手动体检不设上限。 */
@@ -25,7 +25,7 @@ export const AUTO_SUGGESTION_LIMIT = 10
 export const SUGGESTION_ATTEMPT_LIMIT = 2
 
 export interface CheckupSuggestionsDeps {
-  store: Pick<MemoryStore, 'get' | 'locate'>
+  store: Pick<MemoryStore, 'get' | 'locate' | 'readRaw' | 'listWorkspaceDirs'>
   /** 自动体检的后续段段首读一次职责，段内开关切换留到下一段；手动体检的后续段不读。 */
   dreams?: Pick<DreamsStore, 'read'>
   decisions: Pick<PendingDecisionsStore, 'list' | 'get' | 'writeSuggestion'>
@@ -121,20 +121,22 @@ export class CheckupSuggestions {
     const { deps } = this
     const read = (id: string) => deps.store.get(id, input.target.kind === 'workspace' ? { workspacePath: input.target.workspacePath } : {})
     const readMember = (id: string, workspace: string) => locateCopy(deps.store, id, scopeOfLedger(workspace))
+    // 写入时的成员都按条目记下的副本（members 已核对过），作用域一定在
+    const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
     // 成员按条目记下的副本读（同补上建议、采纳）；成员身份定位不了的条目（见 entryCopies）读不到成员，不生成
     const reader = (entry: PendingDecision) => {
       const copies = entryCopies(entry)
       return (id: string, i: number) => copies.kind === 'copies' ? locateCopy(deps.store, id, copies.members[i]!.scope) : Promise.resolve(undefined)
     }
-    const write = (entry: PendingDecision, result: Parameters<typeof deps.decisions.writeSuggestion>[1], isAttempt = false) => isAborted() ? Promise.resolve(undefined) : deps.decisions.writeSuggestion(entry.id, result, read, {
+    const write = (entry: PendingDecision, result: Parameters<typeof deps.decisions.writeSuggestion>[1], isAttempt = false) => isAborted() ? Promise.resolve(undefined) : deps.decisions.writeSuggestion(entry.id, result, read, memberEvidence, {
       ...(isAttempt ? { isAttempt: true } : {}),
-      members: entry.workspaces!, readMember,
+      members: entry.workspaces!, readMember, warn: message => { deps.log.warn(`[plastic-memory] ${message}`) },
     })
-    // 自动体检之后不给归属范围开了梦境的横向冲突补建议，这些对由梦境处理；手动体检照常补
+    // 自动体检之后不给归属范围开了梦境的横向冲突补建议，这些对由梦境处理；手动体检照常补。用户手动指出的梦境跳过，照常补
     const duties = input.by === 'auto' ? await readCheckupDuties(deps.dreams) : undefined
     const needing = async (entry: PendingDecision) => {
       const need = await this.needing(entry, input, reader(entry), instructions)
-      return duties !== undefined && need?.shape === 'horizontal' && checkupDuty(duties, pairOwner(need.records)) === 'dreams' ? undefined : need
+      return duties !== undefined && !isUserRaised(entry) && need?.shape === 'horizontal' && checkupDuty(duties, pairOwner(need.records)) === 'dreams' ? undefined : need
     }
     // 这一段内每个作用域的指令文件只读一次
     const instructions = cacheInstructions(deps.instructions)
@@ -183,8 +185,8 @@ export class CheckupSuggestions {
           // 那一句能不能改按现读的指令文件判（不用这一段的缓存）；能改时建议里可以有改它的结论，这里只生成、不应用
           const ruleLine = need.shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
           const generated = need.shape === 'vertical'
-            ? await generateVerticalSuggestion({ summary: entry.summary, baselineRef: entry.baselineRef!, record: need.records[0], baseline: need.baseline!, isRuleText: entry.baselineTarget !== undefined, source: sources[0], ...(ruleLine !== undefined ? { ruleLine } : {}) }, llm)
-            : await generateSuggestion({ summary: entry.summary, records: need.records, sources: [sources[0], sources[1]] }, llm)
+            ? await generateVerticalSuggestion({ summary: contradictionText(entry), baselineRef: entry.baselineRef!, record: need.records[0], baseline: need.baseline!, isRuleText: entry.baselineTarget !== undefined, source: sources[0], ...(ruleLine !== undefined ? { ruleLine } : {}) }, llm)
+            : await generateSuggestion({ summary: contradictionText(entry), records: need.records, sources: [sources[0], sources[1]] }, llm)
           if (isAborted()) break
           if (!generated.ok && generated.cause.kind === 'model-error' && isModelUnavailableCode(generated.cause.hostCode)) {
             deps.log.warn('[plastic-memory] 模型现在用不了，体检之后的处理建议这次不再生成', generated.cause.hostCode)

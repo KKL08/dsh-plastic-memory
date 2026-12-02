@@ -25,3 +25,6 @@ export const BATCH_INTENTS = [
   { id: 'prune', label: 'library.intent.prune', template: 'library.intent.prune.template' },
   { id: 'unify', label: 'library.intent.unify', template: 'library.intent.unify.template' },
 ] as const satisfies readonly Intent[]
+
+/** 记忆查看里正好选了两条时，排在多条快捷意图最前面的「这两条互相矛盾」：没有模板，按下后整理工作区换成交给模型看矛盾这条路。 */
+export const RAISE_CONFLICT_INTENT = { id: 'conflict', label: 'library.intent.conflict' } as const satisfies Intent

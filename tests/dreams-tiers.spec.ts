@@ -2046,3 +2046,71 @@ describe('一次运行开始读出处的配对数有上限，下一次从上次�
     expect(await dreams.resolveCursor(GLOBAL)).toBeUndefined()
   })
 })
+
+describe('用户手动指出的那一对：这一步跳过', () => {
+  /** 把条目改成用户点名的样子（同「这两条互相矛盾」建卡后的条目）。 */
+  const markUser = async (entry: PendingDecision, extra: Partial<PendingDecision> = {}) => {
+    const marked = { ...(await ledger.get(entry.id))!, via: 'user', missReason: { kind: 'not-flagged' as const }, ...extra }
+    await ledger.put(entry.id, marked)
+    return marked
+  }
+
+  it.each([
+    ['冲突', undefined, {}],
+    ['漏记的变化', 'missed-change' as const, {}],
+    ['锁定通知按冲突重开后的那条', undefined, { missReason: { kind: 'ruled-out' as const } }],
+  ])('%s带标记：不调模型，条目一字不改，别的一对照常处理', async (_label, kind, extra) => {
+    const [old, neu] = await npmPair()
+    const marked = await markUser(await report([old, neu], kind === undefined ? {} : { kind }), extra)
+    const [c, d] = await npmPair({ prefix: 'other' })
+    const normal = await report([c, d])
+    reply = (user) => confident({}, ['other_old', 'other_new'])(user)
+    await run()
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.user).not.toContain('mem_old')
+    expect(await ledger.get(marked.id)).toEqual(marked)
+    expect((await get('mem_old')).status).toBe('active')
+    expect(await openEntry(normal.id)).toBeUndefined()
+  })
+
+  // 观察现有行为，不是承诺：处理掉之后的清账把成员里有被并成历史版本那一份的未决条目一并删掉，带标记的那张和用户写的说明随之消失
+  it('同一对两张卡并存（没带标记的漏记的变化、带标记的冲突）：没带标记的那张照常进这一步处理；处理掉之后带标记的那张随清账一起删掉', async () => {
+    const [old, neu] = await npmPair()
+    const plain = await report([old, neu], { kind: 'missed-change' })
+    const { kind: _kind, ...asConflict } = plain
+    const marked = { ...asConflict, id: 'pd_manual', via: 'user' as const, missReason: { kind: 'not-flagged' as const }, summary: '用户写的说明' }
+    await ledger.put(marked.id, marked)
+    reply = confident()
+    await run()
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.user).toContain('mem_old')
+    expect(await openEntry(plain.id)).toBeUndefined()
+    expect((await get('mem_old')).status).toBe('deleted')
+    expect(await ledger.get(marked.id)).toBeUndefined()
+  })
+
+  it('锁定通知（「重要、等你定」）带标记：解锁后也不碰', async () => {
+    const [old, neu] = await npmPair()
+    const entry = await report([old, neu])
+    const marked = await markUser(entry, { kind: 'important-pending', dreamsHold: { runId: 'run_0', at: 1, cause: 'locked', fromKind: 'conflict', conclusion: tierConclusion([old, neu]) } })
+    reply = confident()
+    await run()
+    expect(prompts).toHaveLength(0)
+    expect(await ledger.get(marked.id)).toEqual(marked)
+  })
+
+  it('入口读到时没有标记、写之前认领里重读时有了：放弃这一对，不写', async () => {
+    const [old, neu] = await npmPair()
+    const entry = await report([old, neu])
+    let marked: PendingDecision | undefined
+    reply = async (user) => {
+      marked = await markUser(entry)
+      return confident()(user)
+    }
+    await run()
+    expect(prompts).toHaveLength(1)
+    expect(await ledger.get(entry.id)).toEqual(marked)
+    expect((await get('mem_old')).status).toBe('active')
+    expect(await skippedItems()).toContainEqual({ step: 'resolve-findings', kind: 'resolve', target: entry.id, reason: 'entry-changed' })
+  })
+})

@@ -74,7 +74,8 @@ const LEVEL_LABEL = {
 } as const satisfies Record<PendingLevel, LocaleKey>
 
 /** 一行：待处理项的卡，或原位的结果卡、没有生效的说明。isItem 的行才算进组标题的条数；isNew 的行带「新」。 */
-interface Row { key: string; node: ReactElement; level: PendingLevel; isItem: boolean; isNew?: boolean; flashing?: boolean }
+/** endFlash：这一行闪完时只结束让它闪的那几个来源，不动别的来源正在闪的卡。 */
+interface Row { key: string; node: ReactElement; level: PendingLevel; isItem: boolean; isNew?: boolean; flashing?: boolean; endFlash?: () => void }
 
 /** 结果行链接跳到的组：等你决定那条链接管先处理和等你决定，可以整理那条只管可以整理。 */
 const JUMP_LEVELS = {
@@ -143,7 +144,12 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
     .flatMap(h => h.ignored.map(item => ({ item, scopeLabel: scope.kind === 'all' ? scopeLabel(h.layer, t) : undefined })))
   const ignoredBlock = ignored.length === 0 ? null : <Ignored entries={ignored} session={session} />
   const typeLabel = useTypeLabel(session)
-  const { flashId, clear } = useFlashTarget(nav, viewItems.flatMap(memoryIdsOf))
+  const decision = useDecisionJump(nav, root, pending.status === 'ready', viewItems.map(pendingItemKey))
+  // 要定位某一张卡时，按记忆找到的别的卡不闪
+  const { flashId: memoryFlashId, clear } = useFlashTarget(nav, decision.isTargeted ? [] : viewItems.flatMap(memoryIdsOf))
+  // 按记忆定位的闪烁也只属于那一次导航：换成定位某一张卡、跳到新的或别的记忆，旧的不再闪
+  const navTarget = useNavTarget(nav)
+  const flashId = navTarget.memoryId === memoryFlashId && navTarget.decisionId === undefined ? memoryFlashId : undefined
   useGroupFocus(nav, root, pending.status === 'ready')
   const jump = useNewItemJump(nav, root, pending.status === 'ready' && checkupState.status !== 'loading', (to) => {
     const levels: readonly PendingLevel[] = JUMP_LEVELS[to]
@@ -185,12 +191,20 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
         return next
       })
     }
+    const byMemory = flashId !== undefined && memoryIdsOf(item).includes(flashId)
+    const byJump = jump.isFlashing && jump.key === key
+    const byDecision = decision.isFlashing && decision.key === key
     return {
       key,
       level: item.level,
       isItem: true,
       isNew: isNewRow,
-      flashing: (flashId !== undefined && memoryIdsOf(item).includes(flashId)) || (jump.isFlashing && jump.key === key),
+      flashing: byMemory || byJump || byDecision,
+      endFlash: () => {
+        if (byMemory) clear()
+        if (byJump) jump.end()
+        if (byDecision) decision.end()
+      },
       node: (
         <ItemSending.Provider value={onSending}>
           <ItemIsNew.Provider value={isNewRow}>
@@ -314,8 +328,8 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
                       as="div"
                       className="pm-pending-row"
                       flashing={row.flashing ?? false}
-                      takesFocus={row.key === jump.key}
-                      onFlashEnd={() => { clear(); jump.end() }}
+                      takesFocus={row.key === jump.key || row.key === decision.key}
+                      onFlashEnd={() => { row.endFlash?.() }}
                     >
                       <Arrival arrivals={arrivals} id={row.key}>{row.node}</Arrival>
                     </FlashRow>
@@ -367,7 +381,7 @@ function useGroupFocus(nav: NavStore, root: RefObject<HTMLDivElement | null>, is
   const target = useNavTarget(nav)
   const handled = useRef<NavTarget | undefined>(undefined)
   useEffect(() => {
-    if (target.level === undefined || !isReady || root.current === null || handled.current === target) return
+    if (target.level === undefined || target.decisionId !== undefined || !isReady || root.current === null || handled.current === target) return
     handled.current = target
     const spot = root.current.querySelector<HTMLElement>(`[data-level="${target.level}"]`) ?? root.current
     spot.focus({ preventScroll: true })
@@ -387,17 +401,58 @@ function useNewItemJump(
 ): { key: string | undefined; isFlashing: boolean; end: () => void } {
   const target = useNavTarget(nav)
   const handled = useRef<NavTarget | undefined>(undefined)
-  const [key, setKey] = useState<string | undefined>(undefined)
-  const [isFlashing, setFlashing] = useState(false)
+  /** 同 useDecisionJump：记着是哪一次导航带来的，导航换了旧卡就不再闪、不再拿焦点。 */
+  const [jump, setJump] = useState<{ target: NavTarget; key: string | undefined; isFlashing: boolean } | undefined>(undefined)
   useEffect(() => {
-    if (target.newItem === undefined || !isReady || handled.current === target) return
+    if (target.newItem === undefined || target.decisionId !== undefined || !isReady || handled.current === target) return
     handled.current = target
     const hit = firstNew(target.newItem)
-    setKey(hit)
-    setFlashing(hit !== undefined)
+    setJump({ target, key: hit, isFlashing: hit !== undefined })
     if (hit === undefined) root.current?.focus({ preventScroll: true })
   })
-  return { key, isFlashing, end: () => { setFlashing(false) } }
+  const current = jump?.target === target ? jump : undefined
+  return {
+    key: current?.key,
+    isFlashing: current?.isFlashing ?? false,
+    end: () => { setJump(prev => (prev === undefined ? prev : { ...prev, isFlashing: false })) },
+  }
+}
+
+/**
+ * 导航目标带 decisionId 时定位那一张卡（按条目键认）：它滚入视野、闪一次并接住焦点；同时给的 memoryId、level、newItem 都让位。
+ * 视图里还没有这张卡就先停在处理视图顶部、不算定位过，等视图带来再闪；按目标对象认「一次」。isTargeted：这次导航要定位某一张卡。
+ */
+function useDecisionJump(
+  nav: NavStore,
+  root: RefObject<HTMLDivElement | null>,
+  isReady: boolean,
+  keys: readonly string[],
+): { isTargeted: boolean; key: string | undefined; isFlashing: boolean; end: () => void } {
+  const target = useNavTarget(nav)
+  const handled = useRef<NavTarget | undefined>(undefined)
+  const waited = useRef<NavTarget | undefined>(undefined)
+  /** 闪的那张卡记着是哪一次定位带来的：定位换了（含换成还没出现的卡），旧卡就不再闪、不再拿焦点。 */
+  const [flash, setFlash] = useState<{ target: NavTarget; key: string; isFlashing: boolean } | undefined>(undefined)
+  const wanted = target.decisionId === undefined ? undefined : `decision:${target.decisionId}`
+  useEffect(() => {
+    if (wanted === undefined || !isReady || handled.current === target) return
+    if (!keys.includes(wanted)) {
+      if (waited.current === target) return
+      waited.current = target
+      root.current?.focus({ preventScroll: true })
+      root.current?.scrollIntoView?.({ block: 'start' })
+      return
+    }
+    handled.current = target
+    setFlash({ target, key: wanted, isFlashing: true })
+  })
+  const current = flash?.target === target ? flash : undefined
+  return {
+    isTargeted: wanted !== undefined,
+    key: current?.key,
+    isFlashing: current?.isFlashing ?? false,
+    end: () => { setFlash(prev => (prev === undefined ? prev : { ...prev, isFlashing: false })) },
+  }
 }
 
 /**

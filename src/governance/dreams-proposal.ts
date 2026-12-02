@@ -1,6 +1,7 @@
-import { copyKey, type ChangeOp } from './changeset.ts'
+import { copyKey, scanFingerprint, scopeKeyOf, type ChangeOp } from './changeset.ts'
 import { entryCopies } from './decisions.ts'
 import type { PendingDecision } from './schema.ts'
+import type { MemoryRecord } from '../record-schema.ts'
 
 /** 纠错方案的补丁里允许出现的字段：正文必有，名称、摘要可选。 */
 const CORRECT_PATCH_FIELDS: ReadonlySet<string> = new Set(['content', 'name', 'summary'])
@@ -38,4 +39,16 @@ export function standardDreamsProposal(entry: Pick<PendingDecision, 'memoryIds' 
     return { change: 'correct', op: op as ChangeOp & { kind: 'edit' } }
   }
   return undefined
+}
+
+/**
+ * 条目上的梦境方案此刻仍成立：方案是标准形状（standardDreamsProposal），方案的每一项依据（作用域 + id）在 records 里都有那一份、
+ * 在用、扫描指纹等于依据里记的。锁定通知（没有方案）、依据已变的都不成立。records 是调用方这次读到的成员（用户点名建卡时是锁内读到的两条）。
+ */
+export function isHoldCurrent(entry: PendingDecision, records: readonly MemoryRecord[]): boolean {
+  const standard = standardDreamsProposal(entry)
+  return standard !== undefined && standard.op.basis.every(basis => {
+    const r = records.find(x => x.id === basis.memoryId && scopeKeyOf(x) === basis.scopeKey)
+    return r?.status === 'active' && scanFingerprint(r) === basis.fingerprint
+  })
 }

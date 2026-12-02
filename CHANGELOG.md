@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- You can now point out two memories that contradict each other. In Memory
+  view, select exactly two, choose "Work on selected…" (previously "Tidy
+  selected…") and then "These two conflict": a conflict card appears in To do,
+  marked "Picked by you", with a line on why the checkup missed the pair. If
+  the pair already has an open card you are taken to it instead.
 - Conflict cards for a memory and an instruction file can now suggest changing
   the outdated line in `AGENTS.md` or `CLAUDE.md`. The card shows the exact
   current and new line, changes the file only after you confirm, keeps every

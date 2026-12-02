@@ -32,7 +32,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 21
+export const GUI_VIEW_VERSION = 22
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -331,6 +331,14 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
      * pending 两条同在一个梦境范围、条目记了两条的范围，梦境下一轮拿得起它。其余缺省；不认识的取值按缺省。只是说明，不影响分组、圆点和件数。
      */
     dreamsNote: z.enum(['reviewed', 'pending']).optional().catch(undefined),
+    /** 用户在记忆查看里手动指出的这一对（条目带标记）。 */
+    isUserRaised: z.literal(true).optional().catch(undefined),
+    /** 手动指出时这一对为什么不在待处理里（建卡时定下的分类）；expired 带那一条此刻的名字。指向的记忆读不到时缺省。 */
+    missReason: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('ruled-out') }),
+      z.object({ kind: z.literal('expired'), name: z.string() }),
+      z.object({ kind: z.literal('not-flagged') }),
+    ]).optional().catch(undefined),
   }),
   z.object({
     kind: z.literal('conflict-vertical'), level: levelOf('conflict-vertical'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
@@ -1470,6 +1478,13 @@ export const MEMORY_RPC_PING = 'ping'
  * `/memory` 子命令的参数。文本编码：`/memory <cmd> <其余字段的 JSON 对象>`，没有其余字段时只写子命令，
  * 如 `/memory info`、`/memory resolve {"decisionId":"pd_x","verdict":"keep-left"}`（见 encodeMemoryCommand）。
  */
+/** 「这两条互相矛盾」的补充说明最多几个码点（去首尾空白后）。 */
+export const RAISE_NOTE_MAX = 500
+/** raise-conflict 的结果：existing 这一对已有未决条目；created 建了（或重开、写回）；created-gone 建了之后被处理、删掉或改判成冲突以外的种类。 */
+export const RAISE_OUTCOMES = ['existing', 'created', 'created-gone'] as const
+/** raise-conflict 建了条目时卡上的建议：ready 有建议；not-conflict 建议是都保留；none 暂时没有；held 按「重要、等你定」放回，卡上是梦境之前的方案。 */
+export const RAISE_SUGGESTIONS = ['ready', 'not-conflict', 'none', 'held'] as const
+
 export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('info') }),
   /**
@@ -1568,6 +1583,19 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * 生成期间两条被改过回 stale；条目正被别处认领回 claimed，这一份丢弃。
    */
   z.object({ cmd: z.literal('suggest'), decisionId: z.string() }),
+  /**
+   * 「这两条互相矛盾」：用户在记忆查看里选出同一作用域的两条，指出它们互相矛盾，建一张带标记的冲突卡（via 'user'）并当场补一次建议。
+   * memories 恰好两项、id 不同、都带 layer 且是同一作用域；note 是可选的补充说明，去首尾空白后最多 500 个码点。
+   * note 含高危密钥回 secret-critical；两条要在用（not-found）、版本对得上（stale，都带 memoryIds）、不含高危密钥（has-secret）；
+   * 账本读不全回 ledger-incomplete，这一对以前的处理记录说不准接哪一条回 ledger-ambiguous，这一对正被别处处理回 claimed；
+   * 已有未决条目回成功，raise 为 existing（拿不到模型也一样）；要新建、重开时拿不到模型回 llm-unavailable。结果见 raise、suggestion。
+   * 不写记忆，不过跨项目门。
+   */
+  z.object({ cmd: z.literal('raise-conflict'), memories: z.tuple([mergeRefSchema, mergeRefSchema]), note: z.string().optional() })
+    .refine(c => c.memories[0].memoryId !== c.memories[1].memoryId, { message: '两项是同一条记忆' })
+    .refine(c => c.memories.every(m => m.layer !== undefined), { message: '每一项都要带 layer' })
+    .refine(c => c.memories[0].layer === undefined || c.memories[1].layer === undefined || sameScope(c.memories[0].layer, c.memories[1].layer), { message: '两条不在同一个作用域' })
+    .refine(c => [...(c.note ?? '').trim()].length <= RAISE_NOTE_MAX, { message: `note 超过 ${RAISE_NOTE_MAX} 个字符` }),
   /**
    * 「补充要求」的生成：给一条未决的冲突（横向两条，或垂直一条记忆和它对应的指令文件），按用户的要求调用借来的会话的模型（选了融合或改写却没给稿时自动再问一次），回一份处理方案（结果的 proposal，带依据版本）
    * 或做不到（结果的 infeasible，只有一句说明）。只读：不写记忆、不入账本，模型调用不在认领里。同 suggest 回查出处。
@@ -1816,6 +1844,8 @@ export const GUI_ERROR_CODES = [
                         // 没认领到时什么都没动；中途被接手的这次不再提交。和待决项的 claimed 是两回事。
                         // 撤销整理索引、记忆梦境的批次：那个范围正在整理、体检或做梦，或这批的索引操作还没记完账，什么都没动
   'target-taken',       // 移到项目：目标项目已有同 id 的记忆；撤销移到项目、提升为全局：全局已有同 id 的记忆（含最近删除）。什么都没动
+  'ledger-incomplete',  // raise-conflict：待处理记录（账本）没读全，不建卡。什么都没动
+  'ledger-ambiguous',   // raise-conflict：这一对以前有几次处理记录，说不准接哪一条，不建卡。什么都没动
   'failed',             // 真失败：执行器或读写报错，detail 带原话。撤销遇到「之后又被改过」不走这里，回 stale；最近删除的普通恢复（不等同撤销）快照后被改过仍回它
 ] as const
 export type GuiErrorCode = (typeof GUI_ERROR_CODES)[number]
@@ -1826,12 +1856,15 @@ export const VIEW_BEHIND_CODES: ReadonlySet<GuiErrorCode> = new Set(['stale', 'n
 /** 改指令文件里一句的两步命令。 */
 export const RULE_EDIT_COMMANDS: ReadonlySet<string> = new Set(['prepare-rule-edit', 'apply-rule-edit'])
 
+/** 任何失败之后都重写视图的命令：改指令文件里一句的两步，「这两条互相矛盾」。 */
+const REWRITE_ON_FAILURE_COMMANDS: ReadonlySet<string> = new Set([...RULE_EDIT_COMMANDS, 'raise-conflict'])
+
 /**
- * 失败之后服务端会重写一次视图、客户端随之重读：界面落后于磁盘的失败码；改指令文件里一句的两步命令的任何失败
- * （条目可能已被别的操作结清，界面不能留成未决卡）。
+ * 失败之后服务端会重写一次视图、客户端随之重读：界面落后于磁盘的失败码；改指令文件里一句的两步命令、「这两条互相矛盾」的任何失败
+ * （条目可能已被别的操作结清或刚建出来，界面不能留着旧样子）。
  */
 export function isViewRewrittenAfterFailure(cmd: string, code: GuiErrorCode): boolean {
-  return VIEW_BEHIND_CODES.has(code) || RULE_EDIT_COMMANDS.has(cmd)
+  return VIEW_BEHIND_CODES.has(code) || REWRITE_ON_FAILURE_COMMANDS.has(cmd)
 }
 
 /** 换作用域时越界去掉的关联和前提，一条记忆一项（只有 id）。 */
@@ -1872,6 +1905,10 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     drafts: z.array(z.object({ memoryId: z.string(), draft: memoryDraftSchema })).optional(),
     /** model-info、draft-edit、plan-edits、draft-plan、suggest、draft-proposal：借来的会话用的模型名；拿不到名字时缺省（suggest 没调用模型时也缺省）。 */
     model: z.string().optional(),
+    /** raise-conflict：这次的结果（见 RAISE_OUTCOMES），成功时都带 decisionId。 */
+    raise: z.enum(RAISE_OUTCOMES).optional(),
+    /** raise-conflict 的 created：卡上的建议此刻怎样（见 RAISE_SUGGESTIONS）。 */
+    suggestion: z.enum(RAISE_SUGGESTIONS).optional(),
     /** scan：体检的说明码（如 baseline-truncated）。 */
     notes: z.array(z.enum(SCAN_NOTE_CODES)).optional(),
     /**

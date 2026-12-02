@@ -1,4 +1,5 @@
 import { instructionFixture } from './helpers/instructions.ts'
+import { storeEvidence } from './helpers/copy-evidence.ts'
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -303,7 +304,7 @@ describe('手动体检之后补上建议', () => {
     const { suggestionBasis } = await import('../src/governance/decisions.ts')
     expect(await e.decisions.writeSuggestion(entry.id, {
       suggestion: { id: 'sg_user', action: 'keep-a', reason: '用户点的', ops: [{ kind: 'keep', memoryId: 'mem_a' }, { kind: 'forget', memoryId: 'mem_b' }], basis: suggestionBasis(entry, pair), isSourced: false, generatedAt: NOW },
-    }, id => e.store.get(id))).toBe('written')
+    }, id => e.store.get(id), storeEvidence(e.store))).toBe('written')
     m.release()
     await followUp
     expect((await e.entryOf('mem_a', 'mem_b'))?.suggestion?.id).toBe('sg_user')
@@ -765,7 +766,7 @@ it('写后成员身份变化撤回自己的建议但保留条目', async () => {
   const b = (await e.store.get('mem_b'))!
   const { entry } = await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
   let reads = 0
-  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), {
+  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), storeEvidence(e.store), {
     members: ['global', 'global'],
     readMember: async id => {
       reads++
@@ -785,7 +786,7 @@ it('写前复读成员期间身份变化不覆盖外部条目', async () => {
   const b = (await e.store.get('mem_b'))!
   const { entry } = await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([a, b]) }, NOW)
   let isChanged = false
-  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), {
+  const result = await e.decisions.writeSuggestion(entry.id, { failure: { at: NOW, cause: { kind: 'undecided', reason: '待定' }, basis: suggestionBasis(entry, [a, b]) } }, id => e.store.get(id), storeEvidence(e.store), {
     members: ['global', 'global'], readMember: async id => {
       if (!isChanged) { isChanged = true; await e.sidecar.pending.update(entry.id, current => ({ ...current!, workspaces: [WS, WS] })) }
       return e.store.get(id)
@@ -926,5 +927,125 @@ describe('对规则条的矛盾的建议', () => {
     expect((await e.decisions.get(other.id))?.suggestion).toBeUndefined()
     await (await e.checkup({ llm: m.llm })).followUp
     expect((await e.decisions.get(other.id))?.suggestion).toMatchObject({ action: 'delete', basis: { baseline: { workspace: OTHER_WS } } })
+  })
+})
+
+describe('用户手动指出的横向冲突：不受「梦境范围自动体检后不补」限制', () => {
+  /** 全局开了梦境：一对带标记（mem_a、mem_b，先出现）、一对不带（mem_c、mem_d）。 */
+  async function seedMarked(e: Env, opts: { markedSummary?: string } = {}) {
+    await seedPair(e, 'mem_a', 'mem_b')
+    await seedPair(e, 'mem_c', 'mem_d')
+    const [a, b, c, d] = await Promise.all(['mem_a', 'mem_b', 'mem_c', 'mem_d'].map(id => e.store.get(id) as Promise<MemoryRecord>))
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: opts.markedSummary ?? '用户写的说明', fingerprint: conflictFingerprint([a!, b!]) }, NOW - 2000)
+    await e.sidecar.pending.put(entry.id, { ...entry, via: 'user', missReason: { kind: 'not-flagged' } })
+    await e.decisions.upsert({ memoryIds: ['mem_c', 'mem_d'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([c!, d!]) }, NOW - 1000)
+    await e.dreams.setEnabled(GLOBAL, true)
+    return entry
+  }
+  const auto = (e: Env, llm: SemanticLlm) => e.suggestions.run({ target: GLOBAL as Scope, by: 'auto', llm, outcome: { kind: 'done', notes: [] } })
+
+  it('自动体检之后：带标记的照常补，不带标记的照旧不补也不记失败', async () => {
+    const e = env()
+    await seedMarked(e)
+    const m = fakeModel([])
+    await auto(e, m.llm)
+    expect(m.suggestCalls).toHaveLength(1)
+    expect(m.suggestCalls[0]).toContain('mem_a')
+    expect((await e.entryOf('mem_a', 'mem_b'))?.suggestion).toBeDefined()
+    const plain = await e.entryOf('mem_c', 'mem_d')
+    expect(plain?.suggestion).toBeUndefined()
+    expect(plain?.suggestionFailure).toBeUndefined()
+  })
+
+  it('排队之后标记变了：轮到时重读、按同一判定再判，去掉标记的这次不补也不记失败', async () => {
+    const e = env()
+    await seedMarked(e)
+    // 第二对也带标记，两对都排进这一段；第一对在问模型时，第二对的标记被去掉
+    const second = (await e.entryOf('mem_c', 'mem_d'))!
+    await e.sidecar.pending.put(second.id, { ...second, via: 'user', missReason: { kind: 'not-flagged' } })
+    const m = fakeModel([], (_user, n) => (n === 1 ? 'wait' : JSON.stringify({ action: 'keep-a', reason: '以 A 为准' })))
+    const run = auto(e, m.llm)
+    await m.started()
+    const { via: _via, missReason: _reason, ...plain } = (await e.decisions.get(second.id))!
+    await e.sidecar.pending.put(second.id, plain)
+    m.release()
+    await run
+    expect(m.suggestCalls).toHaveLength(1)
+    expect(m.suggestCalls[0]).toContain('mem_a')
+    const after = await e.entryOf('mem_c', 'mem_d')
+    expect(after?.suggestion).toBeUndefined()
+    expect(after?.suggestionFailure).toBeUndefined()
+  })
+
+  it('排队之后才加上标记：轮到时重读再判，不在这一段里补（列表时已经按没标记跳过）', async () => {
+    const e = env()
+    await seedMarked(e)
+    const m = fakeModel([], (_user, n) => (n === 1 ? 'wait' : JSON.stringify({ action: 'keep-a', reason: '以 A 为准' })))
+    const run = auto(e, m.llm)
+    await m.started()
+    const second = (await e.entryOf('mem_c', 'mem_d'))!
+    await e.sidecar.pending.put(second.id, { ...second, via: 'user', missReason: { kind: 'not-flagged' } })
+    m.release()
+    await run
+    expect(m.suggestCalls).toHaveLength(1)
+    expect((await e.entryOf('mem_c', 'mem_d'))?.suggestion).toBeUndefined()
+    // 下一次自动体检按新标记补上
+    await auto(e, m.llm)
+    expect(m.suggestCalls).toHaveLength(2)
+    expect(m.suggestCalls[1]).toContain('mem_c')
+  })
+
+  it('用户没写说明：给模型的「矛盾之处」是固定句', async () => {
+    const e = env()
+    await seedMarked(e, { markedSummary: '' })
+    const m = fakeModel([])
+    await auto(e, m.llm)
+    expect(m.suggestCalls[0]).toContain(JSON.stringify('用户认为这两条互相矛盾，没有说明哪里'))
+  })
+
+  it('手动体检之后两对都补', async () => {
+    const e = env()
+    await seedMarked(e)
+    const m = fakeModel([])
+    await e.suggestions.run({ target: GLOBAL as Scope, by: 'manual', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+    expect(m.suggestCalls).toHaveLength(2)
+  })
+
+  it('带标记的条目尝试次数到上限：和普通卡一样不再问', async () => {
+    const e = env()
+    const entry = await seedMarked(e)
+    const current = (await e.decisions.get(entry.id))!
+    await e.sidecar.pending.put(entry.id, { ...current, suggestionAttempts: { fingerprint: current.fingerprint, count: SUGGESTION_ATTEMPT_LIMIT } })
+    const m = fakeModel([])
+    await auto(e, m.llm)
+    expect(m.suggestCalls).toHaveLength(0)
+  })
+
+  it('带标记的条目上次答了拿不准：同样的依据不再问', async () => {
+    const e = env()
+    await seedMarked(e)
+    const m = fakeModel([], () => JSON.stringify({ action: 'unsure', reason: '分不出哪条对' }))
+    await auto(e, m.llm)
+    await auto(e, m.llm)
+    expect(m.suggestCalls).toHaveLength(1)
+  })
+
+  it('自动名额用完：带标记的也记「名额用完」，不调模型', async () => {
+    const e = env({ autoLimit: 1 })
+    await seedPair(e, 'mem_x', 'mem_y')
+    const [x, y] = await Promise.all(['mem_x', 'mem_y'].map(id => e.store.get(id) as Promise<MemoryRecord>))
+    // 一条更早的普通项目外冲突先占掉名额（不在梦境范围：放在一个没开梦境的项目里）
+    await e.store.create(record({ id: 'mem_p', name: 'mem_p 名', content: 'mem_p：用 pnpm', scope: 'workspace', workspacePath: WS }))
+    await e.store.create(record({ id: 'mem_q', name: 'mem_q 名', content: 'mem_q：用 npm', scope: 'workspace', workspacePath: WS }))
+    const [p, q] = await Promise.all(['mem_p', 'mem_q'].map(id => e.store.get(id, { workspacePath: WS }) as Promise<MemoryRecord>))
+    await e.decisions.upsert({ memoryIds: ['mem_p', 'mem_q'], workspaces: [WS, WS], summary: '矛盾', fingerprint: conflictFingerprint([p!, q!]) }, NOW - 5000)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_x', 'mem_y'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint([x!, y!]) }, NOW - 1000)
+    await e.sidecar.pending.put(entry.id, { ...entry, via: 'user' })
+    await e.dreams.setEnabled(GLOBAL, true)
+    const m = fakeModel([])
+    await e.suggestions.run({ target: { kind: 'all' }, by: 'auto', llm: m.llm, outcome: { kind: 'done', notes: [] } })
+    expect(m.suggestCalls).toHaveLength(1)
+    expect(m.suggestCalls[0]).toContain('mem_p')
+    expect((await e.conflictItems()).find(i => i.decisionId === entry.id)?.noSuggestion).toEqual({ code: 'quota-exhausted' })
   })
 })
