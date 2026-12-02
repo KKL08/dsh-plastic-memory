@@ -10,7 +10,8 @@
  *   node scripts/bench-storage.ts --tier all             同一项目的 1 千、5 千、2 万条在用记忆
  *   node scripts/bench-storage.ts --tier 5k --rounds 3    CI：1 千与 5 千同机比较
  *   node scripts/bench-storage.ts --thin-deletes --rounds 3   疏化首轮：100、300、1000 条全局记忆，每条都有一版要删
- * 规模模式：选大档时自动先跑 1 千参照；各项报中位数和 p95。整条更新、补证、状态变化三种写入各自按同机比值判定，
+ * 规模模式：选大档时自动带上 1 千参照，各档先都生成好；各项报中位数和 p95。整条更新、补证、状态变化三种写入各自按同机比值判定，
+ * 新建和这三种写入每轮每档连做 5 次、几档按轮交替计时，抵消单次抖动和机器状态的漂移；
  * 任何一项超门槛退出码非 0；每一档还核对注入的索引区（主题目录和成员行）在严格、放宽两种模式下都不超过绝对上限，
  * 超了同样退出码非 0（项目记忆按 30 个主题加「未整理」写好主题索引）；新建照常计时、算比值，只报告不判定：新建的判重要读整个作用域给候选打分，
  * 随规模增长是已知的，等判重有了索引再加断言。
@@ -278,129 +279,162 @@ async function writeTopicIndex(dir: string, records: readonly MemoryRecord[]): P
   await writeFile(join(root, INDEX_ENTRY_FILE), entry, 'utf8')
 }
 
+/**
+ * 新建和三种判定的写入每轮每档做几次，每次单独计时，中位数取全部样本：单次写入只有几毫秒，每档只计 --rounds 次时
+ * 一两次抖动就能左右中位数。
+ */
+const WRITE_OPS_PER_ROUND = 5
+
+/** 生成并核验一档的数据，装配存储层和工具执行器依赖。step 报当前步骤（失败时说卡在哪一步），关句柄、删临时目录交给 cleanup。 */
+async function buildScaleWorld(name: string, step: (item: string) => void, cleanup: (fn: () => unknown) => void) {
+  const initialWarnings = warnings
+  step('创建临时目录')
+  const temp = await mkdtemp(join(tmpdir(), 'plastic-scale-'))
+  cleanup(() => rm(temp, { recursive: true, force: true }))
+  const root = join(temp, 'memories')
+  const workspacePath = '/bench/project-00'
+  const dir = join(root, workspaceDirName(workspacePath))
+  const count = TIERS[name as keyof typeof TIERS]
+  const now = Date.now()
+  step('生成数据')
+  const records = Array.from({ length: count }, (_, i) => ({
+    ...makeRecord(`mem_scale_${i}`, `scale-${i}`, { scope: 'workspace', workspacePath }, now),
+    status: 'active' as const, deletedAt: undefined,
+  }))
+  for (let i = 0; i < count * LINK_SHARE; i++) {
+    const target = records[(i + 1) % count]
+    records[i].related = [target.id]
+    records[i].premises = [{ id: target.id, digest: computeDigest(target.name, target.summary, target.content) }]
+  }
+  // 分批写文件，避免大档同时打开数万文件耗尽文件描述符。
+  for (let i = 0; i < records.length; i += 100) await writeDir(dir, records.slice(i, i + 100))
+  await writeFile(join(dir, WORKSPACE_MARKER), `${workspacePath}\n`, 'utf8')
+  await writeTopicIndex(dir, records)
+  const globals = Array.from({ length: GLOBAL_COUNT }, (_, i) => ({
+    ...makeRecord(`mem_scale_g_${i}`, `scale-global-${i}`, { scope: 'global' }, now),
+    status: 'active' as const, deletedAt: undefined,
+  }))
+  await writeDir(join(root, GLOBAL_DIR), globals)
+  const history = new FileVersionHistory()
+  const layer = { dir, loc: { scope: 'workspace' as const, workspacePath } }
+  for (const record of records.slice(0, count * HISTORY_SHARE)) {
+    for (let v = 0; v < VERSIONS_PER_MEMORY; v++) {
+      const endedAt = now - (VERSIONS_PER_MEMORY - v) * DAY
+      await history.write(layer, {
+        versionId: newVersionId(endedAt, []), record: { ...record, content: `${record.content} 旧状态 ${v}` },
+        extras: {}, startedAt: endedAt - DAY, endedAt, kind: 'state-change',
+        writes: [{ op: `seed-${record.id}-${v}`, at: endedAt }],
+      })
+    }
+  }
+  const lock = createRootLock({ root, log: quietLog })
+  const sidecar = newSidecar(root, lock)
+  const index = new DerivedIndex({ path: join(temp, DERIVED_INDEX_FILE), log: quietLog })
+  cleanup(() => index.close())
+  const journal = new OpJournal({ path: join(temp, OP_JOURNAL_FILE), log: quietLog })
+  cleanup(() => journal.close())
+  const table = new FileTable({ root, lock, index, journal, stats: sidecar.recallStats, log: quietLog,
+    isStale: (r, at) => stalenessNote(r, registry.get(r.type).decayDays, at) !== '' })
+  const store = new MemoryStore(table, quietLog, sidecar.recallStats)
+  const decisions = new PendingDecisionsStore(sidecar.pending, lock)
+  const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store) })
+  store.registerSteps(ledgerSteps(decisions, quietLog))
+  store.registerSteps(historySteps(store, snapshots, quietLog))
+  await sidecar.recallStats.putMany(records.slice(0, count * STATS_SHARE).map(r =>
+    [r.id, { id: r.id, recallCount: 3, lastRecalledAt: now - DAY }]))
+  // 改前快照也按库规模增长，避免在空侧表上测整表读取。
+  const seedSnapshots = new SnapshotStore(sidecar.snapshots)
+  for (const r of records.slice(0, count * HISTORY_SHARE)) {
+    await seedSnapshots.capture({ operation: 'pre-update', description: '历史状态的改前快照', records: [r] }, now - DAY)
+  }
+  step('核验生成数据')
+  const visible = await table.readScope([dir, join(root, GLOBAL_DIR)])
+  if (visible.records.length !== count + GLOBAL_COUNT) throw new Error('在用记忆数量不符')
+  const historyIds = await history.memoryIds(dir)
+  let versions = 0
+  for (const id of historyIds) versions += (await history.list(layer, id)).versions.length
+  const related = visible.records.filter(r => r.record.related?.length).length
+  const premises = visible.records.filter(r => r.record.premises?.length).length
+  if (historyIds.length !== count * HISTORY_SHARE || versions !== count * HISTORY_SHARE * VERSIONS_PER_MEMORY
+    || related !== count * LINK_SHARE || premises !== count * LINK_SHARE) throw new Error('历史或关联数量不符')
+  if (warnings !== initialWarnings) throw new Error('生成或装配出现存储告警，不能作为正常路径计时')
+  console.log(`${name} 数据核验：项目在用 ${count}，global ${GLOBAL_COUNT}，带历史 ${historyIds.length}，版本文件 ${versions}，related ${related}，premises ${premises}`)
+  await new Promise(resolve => setTimeout(resolve, SETTLE_WAIT_MS))
+  const exec = { signal: new AbortController().signal } as ToolRunContext
+  const contextOf = async () => ({ workspacePath, session: { id: 'scale-session', lastSeq: 10, turnStartSeq: 5 } })
+  const readSessionLog = async () => ({ header: { isSeeded: false }, inheritedEventCount: 0,
+    events: [{ type: 'turn/start', seq: 5, time: 1 }, { type: 'user/message', seq: 6,
+      data: { role: 'user', content: [{ type: 'text', text: '记一下' }], source: { kind: 'user' } } }] })
+  const deps = { store, registry, snapshots, decisions, host: { saveContextOf: contextOf, readSessionLog } }
+  return { name, count, root, lock, workspacePath, records, history, layer, store, snapshots, exec, contextOf, deps }
+}
+type ScaleWorld = Awaited<ReturnType<typeof buildScaleWorld>>
+
 async function runScale(selected: string): Promise<void> {
   const names = selected === 'all' ? ['1k', '5k', '20k'] : selected === '1k' ? ['1k'] : ['1k', selected]
   const rows: ScaleRow[] = []
-  for (const name of names) {
-    const initialWarnings = warnings
-    let item = '创建临时目录'
-    let temp: string | undefined
-    let index: DerivedIndex | undefined
-    let journal: OpJournal | undefined
-    try {
-      temp = await mkdtemp(join(tmpdir(), 'plastic-scale-'))
-      const root = join(temp, 'memories')
-      const workspacePath = '/bench/project-00'
-      const dir = join(root, workspaceDirName(workspacePath))
-      const count = TIERS[name as keyof typeof TIERS]
-      const now = Date.now()
-      item = '生成数据'
-      const records = Array.from({ length: count }, (_, i) => ({
-        ...makeRecord(`mem_scale_${i}`, `scale-${i}`, { scope: 'workspace', workspacePath }, now),
-        status: 'active' as const, deletedAt: undefined,
-      }))
-      for (let i = 0; i < count * LINK_SHARE; i++) {
-        const target = records[(i + 1) % count]
-        records[i].related = [target.id]
-        records[i].premises = [{ id: target.id, digest: computeDigest(target.name, target.summary, target.content) }]
-      }
-      // 分批写文件，避免大档同时打开数万文件耗尽文件描述符。
-      for (let i = 0; i < records.length; i += 100) await writeDir(dir, records.slice(i, i + 100))
-      await writeFile(join(dir, WORKSPACE_MARKER), `${workspacePath}\n`, 'utf8')
-      await writeTopicIndex(dir, records)
-      const globals = Array.from({ length: GLOBAL_COUNT }, (_, i) => ({
-        ...makeRecord(`mem_scale_g_${i}`, `scale-global-${i}`, { scope: 'global' }, now),
-        status: 'active' as const, deletedAt: undefined,
-      }))
-      await writeDir(join(root, GLOBAL_DIR), globals)
-      const history = new FileVersionHistory()
-      const layer = { dir, loc: { scope: 'workspace' as const, workspacePath } }
-      for (const record of records.slice(0, count * HISTORY_SHARE)) {
-        for (let v = 0; v < VERSIONS_PER_MEMORY; v++) {
-          const endedAt = now - (VERSIONS_PER_MEMORY - v) * DAY
-          await history.write(layer, {
-            versionId: newVersionId(endedAt, []), record: { ...record, content: `${record.content} 旧状态 ${v}` },
-            extras: {}, startedAt: endedAt - DAY, endedAt, kind: 'state-change',
-            writes: [{ op: `seed-${record.id}-${v}`, at: endedAt }],
-          })
-        }
-      }
-      const lock = createRootLock({ root, log: quietLog })
-      const sidecar = newSidecar(root, lock)
-      index = new DerivedIndex({ path: join(temp, DERIVED_INDEX_FILE), log: quietLog })
-      journal = new OpJournal({ path: join(temp, OP_JOURNAL_FILE), log: quietLog })
-      const table = new FileTable({ root, lock, index, journal, stats: sidecar.recallStats, log: quietLog,
-        isStale: (r, at) => stalenessNote(r, registry.get(r.type).decayDays, at) !== '' })
-      const store = new MemoryStore(table, quietLog, sidecar.recallStats)
-      const decisions = new PendingDecisionsStore(sidecar.pending, lock)
-      const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store) })
-      store.registerSteps(ledgerSteps(decisions, quietLog))
-      store.registerSteps(historySteps(store, snapshots, quietLog))
-      await sidecar.recallStats.putMany(records.slice(0, count * STATS_SHARE).map(r =>
-        [r.id, { id: r.id, recallCount: 3, lastRecalledAt: now - DAY }]))
-      // 改前快照也按库规模增长，避免在空侧表上测整表读取。
-      const seedSnapshots = new SnapshotStore(sidecar.snapshots)
-      for (const r of records.slice(0, count * HISTORY_SHARE)) {
-        await seedSnapshots.capture({ operation: 'pre-update', description: '历史状态的改前快照', records: [r] }, now - DAY)
-      }
-      item = '核验生成数据'
-      const visible = await table.readScope([dir, join(root, GLOBAL_DIR)])
-      if (visible.records.length !== count + GLOBAL_COUNT) throw new Error('在用记忆数量不符')
-      const historyIds = await history.memoryIds(dir)
-      let versions = 0
-      for (const id of historyIds) versions += (await history.list(layer, id)).versions.length
-      const related = visible.records.filter(r => r.record.related?.length).length
-      const premises = visible.records.filter(r => r.record.premises?.length).length
-      if (historyIds.length !== count * HISTORY_SHARE || versions !== count * HISTORY_SHARE * VERSIONS_PER_MEMORY
-        || related !== count * LINK_SHARE || premises !== count * LINK_SHARE) throw new Error('历史或关联数量不符')
-      if (warnings !== initialWarnings) throw new Error('生成或装配出现存储告警，不能作为正常路径计时')
-      console.log(`${name} 数据核验：项目在用 ${count}，global ${GLOBAL_COUNT}，带历史 ${historyIds.length}，版本文件 ${versions}，related ${related}，premises ${premises}`)
-      await new Promise(resolve => setTimeout(resolve, SETTLE_WAIT_MS))
-      await tokenizerForQuery('预热', searchTokenizer)
-      const exec = { signal: new AbortController().signal } as ToolRunContext
-      const contextOf = async () => ({ workspacePath, session: { id: 'scale-session', lastSeq: 10, turnStartSeq: 5 } })
-      const readSessionLog = async () => ({ header: { isSeeded: false }, inheritedEventCount: 0,
-        events: [{ type: 'turn/start', seq: 5, time: 1 }, { type: 'user/message', seq: 6,
-          data: { role: 'user', content: [{ type: 'text', text: '记一下' }], source: { kind: 'user' } } }] })
-      const deps = { store, registry, snapshots, decisions, host: { saveContextOf: contextOf, readSessionLog } }
-      const measure = async (label: string, fn: (round: number) => Promise<unknown>) => {
-        item = label
-        await fn(-1)
-        const samples: number[] = []
-        for (let r = 0; r < rounds; r++) {
+  const initialWarnings = warnings
+  let failing = `${names[0]} / 创建临时目录`
+  const cleanups: Array<() => unknown> = []
+  /**
+   * 计一项：每档先预热 1 次不计入，之后 rounds 轮、每轮每档连做 perRound 次，每次单独计时。各档按轮交替，先后顺序逐轮正反调换
+   * （1k、5k，5k、1k，……），机器状态的漂移（降频、别的进程抢占）落在各档上大致相同，比值不取决于各档碰上的时段。
+   * 同一档的几次连着做：单次操作紧跟在另一档的操作后面会变快，逐次穿插会把小档量得偏快。
+   */
+  const measure = async (worlds: readonly ScaleWorld[], label: string, perRound: number, fn: (world: ScaleWorld, seq: number) => Promise<unknown>) => {
+    const samples = new Map(worlds.map(world => [world, [] as number[]]))
+    for (const world of worlds) {
+      failing = `${world.name} / ${label}`
+      await fn(world, -1)
+    }
+    for (let r = 0; r < rounds; r++) {
+      for (const world of r % 2 === 0 ? worlds : [...worlds].reverse()) {
+        failing = `${world.name} / ${label}`
+        for (let k = 0; k < perRound; k++) {
           const start = performance.now()
-          await fn(r)
-          samples.push(performance.now() - start)
+          await fn(world, r * perRound + k)
+          samples.get(world)!.push(performance.now() - start)
         }
-        samples.sort((a, b) => a - b)
-        if (warnings !== initialWarnings) throw new Error('计时出现存储告警，不能作为正常路径计时')
-        rows.push({ tier: name, label, ms: median(samples), p95: samples[Math.ceil(samples.length * 0.95) - 1] })
       }
-      await measure(WRITE_LABELS[0], async round => {
-        const words = Array.from({ length: 6 }, () => Math.random().toString(36).slice(2, 10))
-        const r = await executeSave({ action: 'create', name: `scale-save-${round + 1}`, type: 'knowledge',
-          scope: 'workspace', content: words.join(' '), summary: words.slice(0, 2).join(' '), sourceMode: 'user-explicit' }, exec, deps)
-        if (r.kind !== 'saved') throw new Error(`未落盘：${r.kind}`)
+    }
+    if (warnings !== initialWarnings) throw new Error('计时出现存储告警，不能作为正常路径计时')
+    for (const world of worlds) {
+      const sorted = samples.get(world)!.sort((a, b) => a - b)
+      rows.push({ tier: world.name, label, ms: median(sorted), p95: sorted[Math.ceil(sorted.length * 0.95) - 1] })
+    }
+  }
+  try {
+    // 各档先都生成好、同时留着，判定比值的写入才能交替计时
+    const worlds: ScaleWorld[] = []
+    for (const name of names) worlds.push(await buildScaleWorld(name, item => { failing = `${name} / ${item}` }, fn => { cleanups.push(fn) }))
+    await tokenizerForQuery('预热', searchTokenizer)
+    await measure(worlds, WRITE_LABELS[0], WRITE_OPS_PER_ROUND, async ({ exec, deps }, seq) => {
+      const words = Array.from({ length: 6 }, () => Math.random().toString(36).slice(2, 10))
+      const r = await executeSave({ action: 'create', name: `scale-save-${seq + 1}`, type: 'knowledge',
+        scope: 'workspace', content: words.join(' '), summary: words.slice(0, 2).join(' '), sourceMode: 'user-explicit' }, exec, deps)
+      if (r.kind !== 'saved') throw new Error(`未落盘：${r.kind}`)
+    })
+    for (const [i, change] of (['refine', 'corroborate', 'state-change'] as const).entries()) {
+      await measure(worlds, WRITE_LABELS[i + 1], WRITE_OPS_PER_ROUND, async ({ records, count, exec, deps }, seq) => {
+        const target = records[(seq + 1) % Math.floor(count * HISTORY_SHARE)]
+        const r = await executeSave(change === 'corroborate'
+          ? { action: 'update', id: target.id, change, sourceMode: 'user-explicit' }
+          : { action: 'update', id: target.id, change, name: target.name, type: target.type, scope: 'workspace',
+              content: `${target.content} ${change} 第 ${seq + 2} 次变化`, summary: target.summary, sourceMode: 'user-explicit' }, exec, deps)
+        if (r.kind !== 'updated') throw new Error(`未更新：${r.kind}`)
       })
-      for (const [i, change] of (['refine', 'corroborate', 'state-change'] as const).entries()) {
-        await measure(WRITE_LABELS[i + 1], async round => {
-          const target = records[(round + 1) % Math.floor(count * HISTORY_SHARE)]
-          const r = await executeSave(change === 'corroborate'
-            ? { action: 'update', id: target.id, change, sourceMode: 'user-explicit' }
-            : { action: 'update', id: target.id, change, name: target.name, type: target.type, scope: 'workspace',
-                content: `${target.content} ${change} 第 ${round + 2} 次变化`, summary: target.summary, sourceMode: 'user-explicit' }, exec, deps)
-          if (r.kind !== 'updated') throw new Error(`未更新：${r.kind}`)
-        })
-      }
-      item = '核验状态变化留档'
-      // 预热轮改的是 records[0]，计时轮从 records[1] 起：两边各查一条
+    }
+    for (const world of worlds) {
+      const { name, root, lock, workspacePath, records, history, layer, store, snapshots, exec, contextOf } = world
+      failing = `${name} / 核验状态变化留档`
+      // 预热改的是 records[0]，计时从 records[1] 起：两边各查一条
       for (const target of [records[0], records[1]]) {
         if ((await history.list(layer, target.id)).versions.length <= VERSIONS_PER_MEMORY) {
           throw new Error(`状态变化没有给 ${target.id} 留下新历史版本`)
         }
       }
       const cache = new SnapshotCache({ store, registry, budget: 4000, memoryRoot: root, evidenceLookup: 'strict', log: quietLog, snapshots })
-      await measure('快照冻结（当前项目 + global）', async () => {
+      await measure([world], '快照冻结（当前项目 + global）', 1, async () => {
         const session = {}
         cache.setWorkspacePath(session, workspacePath)
         if (!(await cache.assemble(session))?.startsWith('# 长期记忆')) throw new Error('快照未组装')
@@ -408,12 +442,12 @@ async function runScale(selected: string): Promise<void> {
       // 冻结点在维护之后疏化同一范围的历史版本。生成的版本都在全留期内，测的是疏化过之后的常态：逐条列版本、没有要删的
       const thinRule = resolveHistoryRetention(HISTORY_RETENTION_DEFAULTS)
       if (!thinRule.ok) throw new Error(thinRule.problem)
-      await measure('疏化历史版本（当前项目 + global，没有要删的）', async () => {
+      await measure([world], '疏化历史版本（当前项目 + global，没有要删的）', 1, async () => {
         const outcome = await thinHistory({ store, snapshots }, { kind: 'visible', workspacePath }, thinRule.retention, Date.now(), quietLog)
         if (outcome.removed.length > 0 || outcome.deferred.length > 0) throw new Error('疏化删了版本或没做完')
       })
       // 规模不变量：注入的索引区和记忆条数脱钩。冻结已做过维护，这里按冻结的同一套预读和组装量索引区
-      item = '注入索引区上限'
+      failing = `${name} / 注入索引区上限`
       const preread = await prereadSnapshot(store, workspacePath)
       for (const overflow of ['strict', 'relax'] as const) {
         const { indexArea } = assembleSnapshot({ ...preread, registry, budget: 4000, now: Date.now(), workspacePath, memoryRoot: root, overflow })
@@ -421,33 +455,33 @@ async function runScale(selected: string): Promise<void> {
         console.log(`${pass ? 'PASS' : 'FAIL'}：${name} / 注入索引区（${overflow}）约 ${indexArea.tokens} token，上限 ${INDEX_AREA_TOKEN_CAP}`)
         if (!pass) process.exitCode = 1
       }
-      await measure('memory_search', async () => {
+      await measure([world], 'memory_search', 1, async () => {
         const r = await executeSearch({ query: `${WORDS[0]} 部署流程` }, exec, { store, registry, host: { contextOf } })
         if (!r.hits.length) throw new Error('检索没有命中')
       })
       // 主题路径只报告耗时，沿用当前档位和数据，不另设门槛。
-      await measure('按主题列出', async () => {
+      await measure([world], '按主题列出', 1, async () => {
         const r = await executeSearch({ topic: '规模主题 0' }, exec, { store, registry, host: { contextOf } })
         if (!r.browse?.total) throw new Error('主题没有成员')
       })
-      await measure('主题内检索', async () => {
+      await measure([world], '主题内检索', 1, async () => {
         const r = await executeSearch({ topic: '规模主题 0', query: `${WORDS[0]} 部署流程` }, exec, { store, registry, host: { contextOf } })
         if (!r.hits.length) throw new Error('主题内检索没有命中')
       })
       // 每轮新建侧表：同一个侧表反复读会命中按文件签名缓存的解析结果，量不出整表读随条数的增长
-      await measure('扫描整张召回统计表 冷读（stats.list，每轮新侧表）', () => newSidecar(root, lock).recallStats.list())
-      await measure('冻结时整份改前快照清单（SnapshotStore.list）', () => snapshots.list())
-    } catch (error) {
-      console.error(`FAIL：${name} / ${item}：${error instanceof Error ? error.message : String(error)}`)
-      process.exitCode = 1
-      return
-    } finally {
-      index?.close()
-      journal?.close()
-      if (temp !== undefined) await rm(temp, { recursive: true, force: true })
+      await measure([world], '扫描整张召回统计表 冷读（stats.list，每轮新侧表）', 1, () => newSidecar(root, lock).recallStats.list())
+      await measure([world], '冻结时整份改前快照清单（SnapshotStore.list）', 1, () => snapshots.list())
     }
+  } catch (error) {
+    console.error(`FAIL：${failing}：${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 1
+    return
+  } finally {
+    for (const fn of cleanups.reverse()) await fn()
   }
-  console.log(`每项预热 1 轮，计时 ${rounds} 轮；p95 取排序后的第 ceil(轮数 × 0.95) 项`)
+  // 写入交替计时，各档的行混在一起：按档位顺序重排（排序稳定，档内保持计时顺序）
+  rows.sort((a, b) => names.indexOf(a.tier) - names.indexOf(b.tier))
+  console.log(`每项每档预热 1 次；新建和三种写入计 ${rounds} 轮 × 每轮 ${WRITE_OPS_PER_ROUND} 次、各档按轮交替，其余计 ${rounds} 轮；p95 取排序后的第 ceil(样本数 × 0.95) 项`)
   console.log('| 规模 | 操作 | 中位数 ms | p95 ms |')
   console.log('| --- | --- | ---: | ---: |')
   for (const row of rows) console.log(`| ${row.tier} | ${row.label} | ${row.ms.toFixed(2)} | ${row.p95.toFixed(2)} |`)
