@@ -8,7 +8,7 @@ import type { MemoryCommandResult } from '../../src/gui/contract.ts'
 import { useGateway } from '../gateway.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
-import { SettingsItem } from '../ui/Settings.tsx'
+import { SettingsHinted, SettingsItem } from '../ui/Settings.tsx'
 
 type Status = NonNullable<Extract<MemoryCommandResult, { ok: true }>['dialogueRecords']>
 /** 页面上的状态：loading = 还在取，failed = 取不到（库读不出或命令失败）。 */
@@ -134,7 +134,11 @@ export function DialogueRecordsItem({ records, isInUse, deleteId }: {
           {line.detail !== undefined ? <span className="pm-store-detail">{line.detail}</span> : null}
         </p>
         {canDelete
-          ? <Button id={deleteId} size="sm" unavailable={phase === 'checking' ? t('settings.records.loading') : undefined} onClick={() => { void records.requestDelete() }}>{t('settings.records.delete')}</Button>
+          ? (
+            <SettingsHinted>
+              {hintId => <Button id={deleteId} size="sm" aria-describedby={hintId} unavailable={phase === 'checking' ? t('settings.records.loading') : undefined} onClick={() => { void records.requestDelete() }}>{t('settings.records.delete')}</Button>}
+            </SettingsHinted>
+          )
           : null}
       </div>
       {records.isDeleteFailed ? <p className="pm-input-invalid" role="status">{t('settings.records.deleteFailed')}</p> : null}

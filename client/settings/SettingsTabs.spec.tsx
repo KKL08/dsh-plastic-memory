@@ -381,6 +381,12 @@ describe('「怎么管」：体检、记忆梦境、存储', () => {
     expect(sw('状态变了时，提醒复查相关的决定').closest('.pm-setting')).toHaveClass('pm-setting--disabled')
   })
 
+  it('配置文件关掉体检：梦境由我来定的类型那一组带着置灰原因', () => {
+    setup({ value: section({ governance: { enabled: false, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } }) })
+    open('怎么管')
+    expect(within(panel()).getByRole('group', { name: '这些类型的记忆有矛盾时由我来定' })).toHaveAccessibleDescription('体检已在配置文件里关闭')
+  })
+
   it('存储的顺序：对话记录库、删除的记忆、历史版本、记忆文件位置', () => {
     setup()
     open('怎么管')
@@ -418,6 +424,13 @@ describe('对话记录库', () => {
     open('怎么管')
     expect(await within(records()).findByText('现在用不上，不会建。')).toBeInTheDocument()
     expect(within(records()).queryByRole('button', { name: '删除对话记录库…' })).toBeNull()
+  })
+
+  it('删除按钮带着这一项的说明（读屏念完按钮接着念说明）', async () => {
+    setup({ records: [{ status: 'ready' }] })
+    open('怎么管')
+    await within(records()).findByText('可以用了')
+    expect(within(records()).getByRole('button', { name: '删除对话记录库…' })).toHaveAccessibleDescription(/^对话记录库是本机多存的一份对话文本/)
   })
 
   it('状态读不出：写读不到，不显示成没建；照样能点删除', async () => {

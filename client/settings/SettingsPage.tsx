@@ -19,7 +19,7 @@ import { isMac } from '../path.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
-import { SettingsCard, SettingsForm, SettingsItem, SettingsSection, SettingsSwitchItem } from '../ui/Settings.tsx'
+import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
   ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
   PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes,
@@ -293,7 +293,9 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
         <SettingsSection title={t('settings.section.storage')} description={t('settings.section.storageDesc')}>
           <DialogueRecordsItem records={records} isInUse={isRecordsInUse} deleteId={`${id}-records-delete`} />
           <SettingsItem label={t('settings.deleted.label')} hint={t(rules.days === 1 ? 'settings.deleted.hint.one' : 'settings.deleted.hint', { days: rules.days })}>
-            <button type="button" className="pm-link pm-settings-link" onClick={() => { onOpenMemoryPage({ view: 'deleted', scope: ALL_SCOPE }) }}>{t('settings.deleted.open')}</button>
+            <SettingsHinted>
+              {hintId => <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} onClick={() => { onOpenMemoryPage({ view: 'deleted', scope: ALL_SCOPE }) }}>{t('settings.deleted.open')}</button>}
+            </SettingsHinted>
           </SettingsItem>
           <SettingsItem label={t('settings.history.label')} hint={historyHintText(t, f.historyRetention, rules.history)}>
             <SegmentedControl
@@ -746,10 +748,14 @@ function DreamsItems({ id, fields: f, locked, offHint, choices, edit, onOpen }: 
         />
       </SettingsItem>
       <SettingsItem label={t('settings.dreamsFocus.label')} labelId={focusLabel} hint={offHint} disabled={isOff} sub>
-        <div className="pm-dreams-focus" role="group" aria-labelledby={focusLabel}>
-          {pool.map(name => check(name, false))}
-          {extras.map(name => check(name, true))}
-        </div>
+        <SettingsHinted>
+          {hintId => (
+            <div className="pm-dreams-focus" role="group" aria-labelledby={focusLabel} aria-describedby={hintId}>
+              {pool.map(name => check(name, false))}
+              {extras.map(name => check(name, true))}
+            </div>
+          )}
+        </SettingsHinted>
       </SettingsItem>
       <ModelSelectionItem id={`${id}-dreams-model`} selectionKey="dreams" choices={choices} offHint={offHint} />
       <SettingsItem label={t('settings.dreamsUsage.label')} hint={offHint} disabled={isOff}>
@@ -771,12 +777,13 @@ function MemoryRoot({ configured }: { configured: string }) {
   const gateway = useGateway()
   const library = gateway.useView(gateway.useSession(undefined), 'library')
   const [isRefused, setRefused] = useState(false)
+  const hintId = useSettingsHintId()
   const path = library.status === 'ready' ? library.data.memoryRoot : configured
   if (path === '') return <span className="pm-setting-hint">{t('settings.root.unknown')}</span>
   return (
     <span className="pm-settings-root">
       <code className="pm-settings-path">{path}</code>
-      <button type="button" className="pm-link pm-settings-link" onClick={() => { void gateway.openPath(path, 'reveal').then((ok) => { setRefused(!ok) }) }}>
+      <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} onClick={() => { void gateway.openPath(path, 'reveal').then((ok) => { setRefused(!ok) }) }}>
         {t(isMac() ? 'pending.unreadable.revealMac' : 'pending.unreadable.revealOther')}
       </button>
       {isRefused ? <span className="pm-setting-hint" role="status">{t('action.openFailed')}</span> : null}

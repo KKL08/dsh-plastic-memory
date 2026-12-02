@@ -6,6 +6,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useGateway } from '../gateway.ts'
+import { useSettingsHintId } from '../ui/Settings.tsx'
 
 /** 文本输入；`error` 非空时描红并在下方就地写原因（替换说明）。 */
 export function TextField({ id, value, onChange, error, hint, multiline = false, readOnly = false, disabled = false, inputMode }: {
@@ -20,10 +21,11 @@ export function TextField({ id, value, onChange, error, hint, multiline = false,
   inputMode?: 'numeric'
 }) {
   const messageId = `${id}-message`
+  const described = [error !== undefined || hint !== undefined ? messageId : undefined, useSettingsHintId()].filter(Boolean).join(' ')
   const props = {
     id, value, readOnly, disabled,
     className: multiline ? 'pm-input pm-input--multiline' : 'pm-input',
-    'aria-describedby': error !== undefined || hint !== undefined ? messageId : undefined,
+    'aria-describedby': described === '' ? undefined : described,
     ...(error !== undefined ? { 'aria-invalid': true } : {}),
   }
   return (
@@ -46,7 +48,7 @@ export function Switch({ id, checked, onChange, disabled = false }: {
   disabled?: boolean
 }) {
   return (
-    <button id={id} type="button" role="switch" aria-checked={checked} disabled={disabled} className="pm-switch" onClick={() => { onChange(!checked) }}>
+    <button id={id} type="button" role="switch" aria-checked={checked} aria-describedby={useSettingsHintId()} disabled={disabled} className="pm-switch" onClick={() => { onChange(!checked) }}>
       <span className="pm-switch-thumb" aria-hidden="true" />
     </button>
   )
@@ -67,7 +69,7 @@ export function Stepper({ labelledBy, value, lessLabel, moreLabel, canLess, canM
   disabled?: boolean
 }) {
   return (
-    <div role="group" aria-labelledby={labelledBy} className={disabled ? 'pm-stepper pm-stepper--disabled' : 'pm-stepper'}>
+    <div role="group" aria-labelledby={labelledBy} aria-describedby={useSettingsHintId()} className={disabled ? 'pm-stepper pm-stepper--disabled' : 'pm-stepper'}>
       <button type="button" className="pm-stepper-btn" aria-label={lessLabel} disabled={disabled || !canLess} onClick={() => { onStep(-1) }}>−</button>
       <span className="pm-stepper-value" aria-live="polite">{value}</span>
       <button type="button" className="pm-stepper-btn" aria-label={moreLabel} disabled={disabled || !canMore} onClick={() => { onStep(1) }}>+</button>

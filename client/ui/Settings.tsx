@@ -9,12 +9,13 @@
  * - SettingsCard：小节里的那张卡；「记什么」「外观」两页不分小节，直接一张卡。
  * - SettingsItem：卡片里的一项，上下各 14px，项与项之间 0.5px 细线（画在卡的左右内边距里，不通栏）；sub 是跟着上一项的子项，
  *   缩进 16px、和上一项之间不画线。SettingsSwitchItem 是开关一项：标签和说明在左，开关在右（同宿主 Switch 行）。
+ *   说明带 id，项里的控件经 useSettingsHintId 挂上 aria-describedby（读屏念完名字接着念说明）。
  * - 「记什么」的卡片里是两段小卡（.pm-subgroup：场景、记忆类型），段与段之间同样一条细线；每段前一个小标题（.pm-subgroup-title），
  *   小卡排成网格（.pm-tiles，同宿主 Agent 预设的卡片网格），卡身 .pm-tile-main、卡脚 .pm-tile-foot（细线隔开的操作），
  *   单选卡的整个卡身是单选框（.pm-tile-radio 盖满卡身），选中同宿主外观方块：平台底色 + bluish-400 描边；新建是网格最后一张虚线卡（.pm-tile-add）。
  *   小卡套在设置卡里，圆角小一档（12px）、描边浅一级（border-l2），和外框分出层次。
  */
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react'
 import { useT } from '../i18n.tsx'
 import { Button } from './Button.tsx'
 
@@ -104,6 +105,29 @@ interface ItemProps {
   badge?: ReactNode
 }
 
+/** 所在设置项说明的 id；这一项没有说明、或不在设置项里时为 undefined。 */
+const HintIdContext = createContext<string | undefined>(undefined)
+
+/** 所在设置项说明的 id：控件挂到 aria-describedby 上，读屏念完控件的名字接着念说明。 */
+export function useSettingsHintId(): string | undefined {
+  return useContext(HintIdContext)
+}
+
+/** 调用处直接写控件（链接按钮、一组复选框）时用：children 拿到所在设置项说明的 id（同 useSettingsHintId）。 */
+export function SettingsHinted({ children }: { children: (hintId: string | undefined) => ReactNode }) {
+  return <>{children(useSettingsHintId())}</>
+}
+
+/** 一项的说明：带稳定的 id，项里的控件经 HintIdContext 拿到它。 */
+function useItemHint(hint: ReactNode) {
+  const id = useId()
+  const hintId = hint === undefined ? undefined : id
+  return {
+    hint: hintId === undefined ? null : <p className="pm-setting-hint" id={hintId}>{hint}</p>,
+    control: (children: ReactNode) => <HintIdContext.Provider value={hintId}>{children}</HintIdContext.Provider>,
+  }
+}
+
 const itemClass = (base: string, { disabled = false, sub = false }: Pick<ItemProps, 'disabled' | 'sub'>) =>
   [base, disabled && 'pm-setting--disabled', sub && 'pm-setting--sub'].filter(Boolean).join(' ')
 
@@ -114,24 +138,26 @@ function ItemLabel({ label, htmlFor, labelId, badge }: Pick<ItemProps, 'label' |
 
 /** 卡里的一项：标签在上，控件和说明在下。 */
 export function SettingsItem({ children, hint, ...props }: ItemProps & { children: ReactNode }) {
+  const item = useItemHint(hint)
   return (
     <div className={itemClass('pm-setting', props)}>
       <ItemLabel {...props} />
-      {children}
-      {hint !== undefined ? <p className="pm-setting-hint">{hint}</p> : null}
+      {item.control(children)}
+      {item.hint}
     </div>
   )
 }
 
 /** 开关一项：开关是 children（id 给 htmlFor），放在右边。 */
 export function SettingsSwitchItem({ children, hint, ...props }: ItemProps & { children: ReactNode }) {
+  const item = useItemHint(hint)
   return (
     <div className={itemClass('pm-setting pm-setting--switch', props)}>
       <div className="pm-setting-text">
         <ItemLabel {...props} />
-        {hint !== undefined ? <p className="pm-setting-hint">{hint}</p> : null}
+        {item.hint}
       </div>
-      {children}
+      {item.control(children)}
     </div>
   )
 }
