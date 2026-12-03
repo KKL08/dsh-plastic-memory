@@ -6,913 +6,585 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Upgrading from 0.2.0:
+
+- Node.js 24.9 or later is required; Node.js 22 is no longer supported. Every
+  supported DeepSeek Harness version already requires 24.9, so a working
+  install is not affected. DeepSeek Harness v0.2.2-rc.1 or later is still
+  required.
+- Upgrade together every place that opens the same memory folder (the desktop
+  app, `dsh web`, other profiles). 0.2.0 can still read and edit the folder
+  and keeps the keys this version adds, but its edits keep no earlier version,
+  it clears Recently deleted and undo snapshots after 14 days whatever
+  `retention.days` says, and Brewing Dreams cannot see its chats.
+- The first time a chat loads its memories, each memory folder gets a topic
+  index under `_index/` with every memory on the unsorted page, and
+  `MEMORY.md` is regenerated from it. With the default settings, the
+  conversation records used to search past conversations start building in the
+  background.
+- 0.2.0 kept no per-batch checkup results, so the first checkups after
+  upgrading send every memory to the model once, stopping at
+  `governance.scan.tokenCap` and continuing in the next one. Instruction-file
+  conflicts recorded by 0.2.0 do not point at a rule, so checkups do not clear
+  them: dismiss them once they no longer apply.
+- Tool changes the assistant, or anything calling the tools directly, will
+  notice:
+  - `force` on `memory_save` now only skips the near-duplicate check when
+    creating a memory. Saving something that looks like a secret, after the
+    user confirms it is not one, takes the new `allowSecret: true`; sub-agents
+    can use neither.
+  - A `memory_save` update must say what kind of change it is (`change`, see
+    Version history and links under Added). Without it the update is sent
+    back once with the memory's current content; resent without it in the
+    same session, it is saved as a state change. Updates that only add links
+    or move a memory to a topic need no `change`.
+  - In a turn you did not open (a scheduled run, another agent or a
+    sub-agent's task), `sourceMode` must be `environment-observed` or
+    `agent-inferred`; other values are rejected with `not-user-initiated`, so
+    such a turn cannot record a memory as something you said.
+  - `memory_source` leaves out tool calls and results unless called with
+    `include: "all"`.
+
 ### Added
-- Testing: `pnpm host:contract` also checks a suggestion that cites the
-  sources of two memories without a model key, against a fixed reply sent only
-  when the request carries both sources; the real-model check now reports
-  whether the request failed or the reply did not match the expected
-  format. `pnpm bench:scale` times each write several times per round and
-  alternates the 1,000 and 5,000 tiers, so momentary load no longer decides
-  the ratio.
-- Checkups now flag a global memory that two or more projects override with
-  their own rule. A card under "Suggested cleanup" in To do lists those
-  projects and their rules, so you can decide whether the memory still fits
-  as a global default: edit it, or keep it as is (undoable). The card returns
-  when another project overrides it or the memory changes.
-- You can now point out two memories that contradict each other. In Memory
-  view, select exactly two, choose "Work on selected…" (previously "Tidy
-  selected…") and then "These two conflict": a conflict card appears in To do,
-  marked "Picked by you", with a line on why the checkup missed the pair. If
-  the pair already has an open card you are taken to it instead.
-- Conflict cards for a memory and an instruction file can now suggest changing
-  the outdated line in `AGENTS.md` or `CLAUDE.md`. The card shows the exact
-  current and new line, changes the file only after you confirm, keeps every
-  other byte of the file as it was, and offers Undo; when the line can't be
-  changed safely, the options stay as before.
-- Pairs that Brewing Dreams leaves for you now show in the Memory page. When
-  a run holds back a change because it touches an important or locked memory,
-  the to-do view lists the pair under High priority with the plan and the
-  quoted lines behind it. You can adopt the plan, which can be undone, or
-  pick a verdict yourself.
-- Brewing Dreams can review a project's recent chats. With session review
-  turned on for a project (off by default), a run saves what you stated in
-  chat as memories that cite those messages, adds the chat as a source to
-  memories that already say the same thing, and hands anything it only
-  inferred to you as a draft. Chats can be marked so they are never reviewed.
-- The Memory page has a Brewing Dreams view: switches per scope, Run now,
-  drafts to adopt or dismiss, and a history of every run in which each change,
-  or the whole run, can be undone. Settings gain its mode, the memory types
-  whose conflicts you decide yourself, its model and this week's usage.
-- `memory_search` keyword results and type listings page with `offset`, as
-  topic browsing does: the result gives the next page's offset instead of
-  suggesting a larger `limit`, and `limit` takes a positive integer up to 50.
-  Past conversations are not paged; when both are searched, later pages list
-  memories only.
-- When DeepSeek Harness's tool-result pruning threshold leaves `memory_search`
-  less than 6,000 characters per search, `memory_health` lists the threshold
-  and suggests raising `thresholdChars` of
-  `@deepseek-ai/dsh-compaction-tool-result-pruner` to at least 6,316. It does
-  not affect the score.
-- Testing: `pnpm host:contract` checks that search output stays within the
-  pruning threshold on the default setting, at the 3,000-character floor and
-  with the pruner off, and that a long memory looked up by id comes back in
-  full.
-- Experimental: when the assistant saves a memory as a state change or a
-  correction, active decisions that list it under `related` are added to the
-  To do tab on the Memory page for review; the decisions themselves are not
-  changed. Turn it on under Checkups on the settings page, or set
-  `governance.relatedRecheck` in the config file; it works while governance
-  is on (off by default). Turning it off clears the unresolved
-  entries at the next checkup.
-- `memory_confirm` with `action: accept-subagent` takes `memoryIds` to accept a
-  subagent's whole batch of pending memories in one call. The result groups
-  them by the topic of the closest existing memory, marks near-duplicates
-  within a group and overlaps with existing memories, and lists any it could
-  not accept with the reason, while the rest are still accepted. Grouping is
-  only for review: accepted memories go to the unsorted page until the topic
-  index is organized.
-- Testing: `pnpm host:contract` accepts a real subagent's batch through
-  `memoryIds` and checks the grouped result and the files.
-- `memory_save` can record when a fact happened or held true, preserving the
-  precision and time zone supplied by the user.
-- `memory_search` can show a memory's past versions: give its `id` with
-  `history: true` to list them, newest first, with when each ended and why it
-  changed, or with `version` to read one in full, secrets masked as in other
-  results. Search results say how many past versions a memory has, when it has
-  any. `query` is no longer required; a search gives `query`, `types` or `id`,
-  and a combination that does not fit says which parameters conflict. When
-  some past versions cannot be read, the list says so and shows the ones it
-  could read.
-- `memory_search` now searches your past conversations in the current project
-  along with your memories by default, so it also finds what was said but
-  never saved as a memory. Matching messages follow the memories as quoted
-  excerpts with nearby context, up to about 1,500 tokens per search by
-  default on top of the quotes under memories; Other quotes per search on the
-  settings page sets it from 2 to 10 passages of about 300 tokens
-  (`search.dialogueTokenBudget`).
-- To search memories only, set Search in to Memories only on the settings
-  page, or `search.source` to `memory` in the config file; Past conversations
-  only (`dialogue`) searches conversations alone. The assistant can choose
-  `source` for a single search, but cannot search conversations while Search
-  in is Memories only.
+
+#### Brewing Dreams
+- Brewing Dreams, an experimental background pass that tidies memories while
+  no chat is running. It is off by default and turned on per scope (All,
+  Global or a project) in the new Brewing Dreams tab of the Memory page, which
+  also has Run now, drafts to adopt or dismiss, and the list of runs, where
+  each change or a whole run can be undone. Its section under Settings › How
+  to manage sets its mode, the memory types whose conflicts you decide
+  yourself and its model, and shows this week's usage.
+- A run starts once `brewingDreams.minIntervalDays` have passed and enough
+  memories changed or new messages arrived (`minChanges`, `minNewMessages`),
+  while the folders it covers have been idle for `idleMinutes` and the last
+  seven days stay under `weeklyTokenCap`. It stops at its next step when a
+  chat starts, including chats in other windows.
+- Brewing Dreams files unsorted memories into topics, organizes the topic
+  index, refreshes summaries and tags, links related memories and adjusts how
+  each memory is injected, never up to Full text. It changes at most
+  `brewingDreams.maxChangeRatio` (20%) of a scope's active memories per run.
+  Locked memories (`locked: true` in the file, until `lockedUntil` if set)
+  and memories edited after the model read them are left alone. To guide
+  this it counts how often each memory is recalled, read in full, confirmed
+  or corrected soon after recall; the counts stay on this machine outside
+  the memory folder and hold no memory text.
+- Brewing Dreams merges memories that repeat each other or each hold part of
+  the same thing: one is rewritten into the combined text, and the others
+  move to Recently deleted and appear in its history. Merges with a locked
+  memory, a possible secret, a memory edited after the model read it or a
+  combined text over 2,000 characters are skipped. Undoing a merge restores
+  every memory in it, and the same merge is not proposed again until the
+  type, name or text of one of them changes.
+- Brewing Dreams settles conflicts and missed changes between two memories of
+  a scope: it first checks the scope's new and changed memories for
+  conflicts, even with automatic checkups off, reads the conversations both
+  came from, archived ones included, for up to 20 pairs per run, and makes
+  the older memory an earlier version of the newer one, or corrects it, only
+  when your own words or a tool result back the change and the fact times
+  agree. Pairs it is unsure about stay in To do, and conflict cards say
+  whether it already checked a pair or will on its next run.
+- With `brewingDreams.tier` at `gatekeep` (Check with me, the default),
+  changes to memories you stated yourself whose type is in
+  `brewingDreams.focusTypes` (`preference`, `profile`, `decision`) wait for
+  you; `trust` applies them too. Such changes, and changes touching a locked
+  memory, appear under High priority with the plan and quoted lines and are
+  handled like other conflict cards, all undoable; `memory_confirm` can
+  adopt the plan too.
+- Brewing Dreams can read the conversations a memory came from to fill a
+  missing reason, a decision's basis or rejected options, or a past state
+  between versions more than 180 days apart. It writes only what rests
+  entirely on your own words and keeps other drafts in the run's report;
+  `brewingDreams.maxDrillDowns` caps the places read per run (5 by default;
+  0 turns it off).
+- Session review, part of Brewing Dreams, is off by default and set per
+  project. It reads the project's new chats: what you stated is saved as
+  memories citing those messages, chats repeating an existing memory are
+  added to it as sources, and inferences become drafts. Chats can be marked
+  never to be reviewed.
+- Automatic checkups skip scopes with Brewing Dreams on and leave conflicts
+  found there without automatic suggestions; manual checkups and
+  `memory_scan` still check everything. For those scopes the Memory page,
+  checkup results and `memory_health` show when Brewing Dreams last checked
+  and whether that check was complete, and mark it when it is overdue or
+  cannot run (weekly cap reached, no model); until it runs again, only a
+  manual checkup finds new conflicts there.
+
+#### Topic index and loaded memories
+- Each memory folder has a topic index under `_index/`: `index.md` lists the
+  topics with a description, and each page in `_index/topics/` lists one
+  topic's memories. You can edit these files by hand and your edits are kept;
+  when a chat loads its memories, missing memories are added to the unsorted
+  page (未整理), lines for deleted ones removed, and names and summaries brought
+  up to date. The index also follows memories as they are renamed, deleted,
+  restored, promoted or moved; a restored memory goes to the unsorted page,
+  and a sub-agent's memory joins a topic only once accepted. New memories are
+  also checked for duplicates within their topic.
+- `memory_save` takes a `topic`, plus a one-line `topicAbout` for a new topic;
+  names match ignoring case and surrounding spaces, former names included,
+  and a new topic's result names the two closest existing ones. An update
+  with only `topic` moves the memory without touching its file and can be
+  undone. If the name cannot be used or the topics are full
+  (`index.maxTopics`, 30), the memory goes to the unsorted page and the
+  result says why.
+- Organize index on the Memory page has the chat's model propose moving
+  memories between topics, splitting, renaming, merging or reordering topics
+  and rewriting descriptions. Memories themselves are not changed, changes
+  that no longer fit the files are skipped, and renamed or merged topics keep
+  their old name as a former name. Undo next to the result takes back the
+  whole run and is still there after switching tabs or grouping; topics
+  changed since are left as they are. A scope is not organized and checked at
+  the same time.
+- `memory_search` can browse a topic by name or former name (`未整理` for the
+  unsorted page) and search within it with `query`. Keyword results name
+  each memory's topic, a matching topic is named first, and weak results end
+  with the list of topics.
+- Browse groups a project's or the global memories by topic by default, with
+  By type to switch back; the line above the list counts topics and unsorted
+  memories and shows when the index was last organized. When an index cannot
+  be read, Browse, `memory_search` and the memories loaded into a chat say so
+  and fall back to types.
+- In a long chat, when another chat, the Memory page or a background task
+  changes a memory the chat already loaded, the assistant gets a short notice
+  before its next step with the current name and summary, or a line saying it
+  was deleted, replaced or moved. Its own changes and hand edits are not
+  announced, and loaded memories are not resent; a memory that comes back
+  after a deletion or move notice is announced again.
+
+#### Search and sources
+- `memory_search` also searches your past conversations in the current project
+  by default, so it finds what was said but never saved. Matching messages
+  follow the memories as quoted excerpts with nearby context, about 1,500
+  tokens per search by default; Other quotes per search on the settings page
+  sets 2 to 10 passages of about 300 tokens (`search.dialogueTokenBudget`).
+- Search in (`search.source`) chooses Both, Memories only (`memory`) or Past
+  conversations only (`dialogue`); the assistant can pick `source` for one
+  search, but cannot search conversations while Search in is Memories only.
+  After three searches of past conversations in a row, results hold memories
+  only and say so until a new turn or a call to another tool.
 - The top three memories in a search result carry the exchange they were
   saved from, your message and the assistant's reply, up to about 1,000
-  tokens per search. When the exchange cannot be shown, for example because
-  the conversation was deleted or marked as not to be reviewed, the result
-  says so. Turn it off with Attach source quotes to results on the settings
-  page, or `search.memoryQuotes: false`.
-- When the exchange quoted under a memory has little in common with it, the
-  five turns before it are checked: a turn that matches clearly better is
-  quoted too, marked as a guessed source, and otherwise the quote notes that
-  the memory may come from earlier turns. A memory saved with the whole
-  conversation as its source can likewise get the closest of the last 20
-  turns before it was saved, marked as guessed.
-- When memories and conversations are both searched, each exchange appears
-  only once, and a turn that a listed memory was saved from ranks higher. A
-  search of past conversations only also looks for matching memories and
-  moves the turns they came from up.
-- Each quoted message carries a reference: `memory_source` with `messageRef`
-  shows the whole message, up to 8,000 characters with a note when it is cut,
-  together with the turns before and after it.
-- While quotes are attached to results, the guidance loaded into each chat
-  tells the assistant to read them first and to open the conversation with
-  `memory_source` only when they are not enough. Whenever results can include
-  quoted messages, it also says when to expand an excerpt by its reference.
-- The assistant can search past conversations up to three times in a row.
-  From the fourth search on, conversations are skipped and the result says
-  the limit is reached, while memories are still returned; the count starts
-  over at a new turn or when the assistant uses a tool other than
-  `memory_search` and `memory_source`.
-- Searching past conversations finds an identifier however it is written:
-  `getUserName`, `get_user_name` and `GetUserName` find each other,
-  and `user name` finds `getUserName`.
-- When a search of past conversations finds nothing or only partial matches,
-  `memory_search` asks the current chat's model for other words the earlier
-  conversation may have used (synonyms, another language, names from code)
-  and searches again with them. The model sees the search words, your message
-  in the current turn, up to three excerpts from the first search and the
-  names and tags of up to five related memories; if it fails or takes more
-  than about 10 seconds, you get the first search's result with a note. It is
-  on by default: turn off Query expansion on the settings page
-  (`search.queryExpansion: false`) or pick another model for it there, since
-  without a choice it uses the chat's model.
-- Past conversations are searched in a local copy that the settings page
-  calls the conversation records: what you and the assistant said, plus
-  failed and short tool results, matching DeepSeek Harness's conversation
-  logs, for the projects that have memories and the project of the current
-  chat. It stays on this machine outside the memory folder, in
-  `~/.dsh/plastic-memory/<id>/dialogue-records.sqlite` (under `DSH_HOME` when
-  that is set). Setting `search.dialogueToolResults` to `false` in the config
-  file leaves tool results out of conversation search and message references.
-- With the default settings the conversation records start building in the
-  background after you update, and each search first catches up the current
-  chat and, taking turns, the other open ones. Until they are complete,
-  conversation results cover only the chats already added and say so.
-- To stop keeping the conversation records, set Search in to Memories only
-  and turn off Attach source quotes to results (`search.source: memory`,
-  `search.memoryQuotes: false`), then delete them under How to manage ›
-  Storage on the settings page, which shows their status, or with
-  `/memory delete-dialogue-records`; session logs are not affected. While
-  either option is on, deleted records are rebuilt from the logs. The
-  settings page asks before deleting them, and offers to delete them after a
-  save leaves them unused.
-- Testing: `pnpm host:contract` checks on DeepSeek Harness that your message
-  is found in past conversations and opens in full by its reference while a
-  scheduled run's message is not, and that the limit of three searches holds
-  for searches in a row, in parallel and between other tool calls.
-- Testing: `pnpm bench:dialogue` measures the conversation records at scale
-  on synthetic logs, and CI's scale-bench job runs a small tier of it that
-  checks catch-up before a search stays within its time limit and two
-  processes building the records at once end up with the same result. Unit
-  tests also check that a full disk is reported as past conversations being
-  unavailable while memory search works as usual.
-- Groundwork for Brewing Dreams, an experimental background pass that tidies
-  memories while no chat is running. It is off and has no switch yet. Once on
-  for a scope (all memories, or one project), a pass starts only when enough
-  has changed since the last one and the project folders it covers are idle,
-  and it stops at the next step when a chat starts. The start conditions are
-  in the config file under `brewingDreams`.
-- A Brewing Dreams pass now tidies the memories that changed since the last
-  pass: it files unsorted memories into topics and organizes the topic index,
-  refreshes summaries and tags, links related memories and adjusts how each
-  memory is injected, though never to core, the level that injects the full
-  text into every chat.
-  Locked memories are left alone, and a change is skipped when the memory was
-  edited after the model read it. One pass changes at most a share of the
-  scope's active memories (`brewingDreams.maxChangeRatio`, 20% by default);
-  what is left over is picked up by the next pass. Filing
-  memories into topics and reorganizing topics change only the topic index,
-  so they do not count toward that share. The changes of a pass can
-  be undone together or one at a time, also while governance is turned off.
-- A Brewing Dreams pass also merges memories in the same scope that repeat
-  each other or each hold part of the same thing: one memory is rewritten
-  into the combined text, and the others move to Recently deleted and point
-  to it, with their earlier versions listed in its history. A merge is
-  skipped as a whole when one of the memories is locked, contains something
-  that looks like a secret, or was edited after the model read it, and when
-  the combined text would be longer than 2,000 characters. Undoing a merge
-  restores every memory in it, and later passes do not propose the same
-  merge again unless the type, name or text of one of those memories changes.
-- A Brewing Dreams pass also settles conflicts and missed changes that
-  checkups found between two memories of the same scope: after reading the
-  conversations both were saved from, it makes the older memory an earlier
-  version of the newer one, or corrects it. It acts only when your own words
-  or a tool result from outside the memory folder back the change and the
-  newer memory's fact time shows it came later; pairs with a locked memory,
-  something that looks like a secret, or anything less clear are left for
-  you to decide. With `brewingDreams.tier` at `gatekeep`, the default, a change
-  to a memory you stated yourself whose type is in `brewingDreams.focusTypes`
-  (`preference`, `profile` and `decision` by default) waits for you, and
-  `memory_confirm` can adopt it; with `trust`, such changes are applied too.
-  Before settling conflicts, each pass runs an incremental checkup of its
-  scope, so new conflicts are found and settled in the same pass even with
-  automatic checkups off;
-  memories that have not changed are not sent to the model again. Sources in
-  archived conversations count too, and a pass reads the sources of at most
-  20 pairs, starting after the pair where the previous pass stopped.
-- Experimental: when a Brewing Dreams pass refreshes summaries and adjusts
-  how each memory is injected, it also sees how the memory has been used:
-  how often it was recalled, in how many chats it was read in full by its id,
-  how often it was confirmed as still accurate, and how often it was
-  corrected within 24 hours of being recalled. These counts only guide the
-  model and nothing is ranked by them. They are recorded without a setting
-  and kept on this machine outside the memory folder, with no memory text.
-- A Brewing Dreams pass can also go back to the conversations a memory came
-  from to fill gaps such as the reason for a change, a decision's basis or
-  the options it ruled out, or a past state between two versions more than
-  180 days apart. When every message it relies on is your own words, the pass
-  refines the memory or adds the past state to its history; otherwise the
-  draft is kept in the pass's report and nothing is written. A pass reads at
-  most `brewingDreams.maxDrillDowns` places in past conversations (5 by
-  default, 0 turns this off), and what it writes is undone with the pass.
-- The plugin records which project folders have a chat running in
-  `.state/activity/` inside the memory folder, so several DeepSeek Harness
-  windows that share a memory folder can tell when a project is idle. A
-  window running an older version of the plugin is not seen by the others.
-- After an update, `memory_save` lists numbers, dates, names and paths that
-  are no longer in the memory, and points out a refinement that removed a
-  large part of the text. It also suggests combining memories when a single
-  turn creates a third one, and splitting a memory whose text is longer than
-  2,000 characters.
-- `memory_source` lists all sources of a memory and lets you select one, page
-  backward or forward, search its conversation, include tool calls and results,
-  and trace a sub-agent memory to its parent or child conversation. Results
-  include the conversation title, start time and event counts.
-- Each memory folder now has a topic index under `_index/`. `index.md`
-  lists the topics, each with a short description, and every page in
-  `_index/topics/` lists the memories of one topic. Existing memories start
-  on the 未整理 (unsorted) page. You can edit these files by hand: change a
-  description, reorder lines, move a memory to another page. Your edits are
-  kept. When a chat next loads its memories, memories missing from the
-  index are added to the unsorted page, lines for memories that no longer
-  exist are removed, and names and summaries are brought up to date.
-- The topic index of a memory folder can be organized in one pass. The model
-  of the current chat proposes changes: move memories into topics, split,
-  rename or merge topics, reorder them, rewrite a description. Each change
-  is checked against the files as they are at that moment and skipped if it
-  no longer fits; memories themselves are not changed. A renamed or merged
-  topic keeps its old name as a former name, so a chat that still has the
-  old name finds it. One pass can be undone as a whole, and lines added
-  to a topic afterwards stay. A folder holds at most 30 topics by default
-  (`index.maxTopics` in the config file).
-- `memory_save` can link memories. `related` points a memory at others about
-  connected matters, for example a decision and the project status it
-  changes; `premises` records which memories a decision is based on, along
-  with what they said at the time, so a later change to a premise can be
-  noticed. Links are appended and never removed by a later save, with up to
-  10 of each per memory. A memory in a project can point at memories in the
-  same project and global memories; a global memory only at global ones. To
-  add links to an existing memory, an update can carry just the id and the
-  links: its text and modification time stay as they are. When a memory is
-  promoted to global or moved from global into a project, links it can no
-  longer reach are dropped and listed in the result; undoing the promotion
-  or the move brings them back, except those that are still out of reach.
-- A memory that a decision cites as a premise always keeps its old version
-  when its state changes, even within the window where quick successive
-  edits are otherwise combined into one version, so the version the decision
-  was based on stays available.
-- Each memory type's confirmation period can now be changed, the five
-  general types included: every type card on the settings page shows its
-  period, and Edit opens the form where you change it. A memory left
-  unconfirmed for longer shows up as not confirmed in a while, so the
-  reminder can follow how quickly each kind of information goes out of date.
-- Checkups can use a model of your choice: the settings page lists
-  the models available in DeepSeek Harness by provider, with reasoning effort
-  where the model offers it, and the choice applies right away in every
-  window, to automatic checkups and to Check now on the memory page alike.
-  Without a choice, both use the default model. If the chosen model becomes
-  unavailable, the checkup runs on the default model and says so in its
-  result. If the saved choice cannot be read, the settings page and the
-  automatic checkup menu say so instead of showing the default model, a
-  failed automatic checkup gives that reason, and choosing again fixes it.
-- Memory files can hold new optional keys that upcoming features will use:
-  when a fact took effect, which sessions a memory came from and how it last
-  changed, related memories, the memories a decision depends on, a
-  per-memory recall setting and a lock. This version reads and keeps them
-  but does not write them yet.
-- A memory folder can be shared with 0.2.0: 0.2.0 keeps the new keys when
-  it edits a file, and files without them read and write exactly as before.
-- Testing: `pnpm host:contract` also checks the host interfaces upcoming
-  features rely on: session queries, idle and archive state, sessions from
-  an earlier host process, forked sub-agents and messages delivered by the
-  plugin.
-- Testing: the test suite runs the published 0.2.0 package on the same
-  memory folder as this version.
-- Testing: seeded random sequences run several writers over the same memories
-  and check that no write is lost, every write finishes and undoing one write
-  leaves the others as they were.
-- A change to a memory that is cut short, for example when the app quits
-  partway, is finished the next time a memory is written: the record that
-  lets you undo a model rewrite is added, and the old file of a memory that
-  was being moved is removed. Each memory file now carries a `lastWriteOp`
-  line naming the write that last touched it; undoing a change updates it
-  too. The log this uses is kept outside the memory folder, one per machine,
-  and holds no memory text.
-- Testing: each kind of memory write is stopped before every disk call and
-  checked after the next write.
-- When the model updates a memory it now says what kind of change it is
-  (`change`): the same thing came up again, a detail was added, a mistake
-  was corrected, or the situation changed. When the situation changed, the
-  memory as it was is kept as a history version under `.history/` next to
-  the memory file, with when it stopped being current and why; undoing the
-  update removes that version again. Several such changes to one memory
-  from the same conversation within an hour keep one version
-  (`history.mergeWindowMinutes`).
-- A memory's history versions follow it: deleting it for good (including
-  when it held a secret, or when its 14 days in Recently deleted run out)
-  deletes them too, and promoting it or moving it to a project takes them
-  along. History versions of memories that were already deleted, promoted or
-  moved are moved to where the memory now is, or removed if it no longer
-  exists, the next time a chat loads its memories.
-- Each memory file lists the conversations it came from (`sourceTrail`, the
-  eight most recent), and `lastChange` records the last change to its
-  content, with the reason when one was given.
-- Testing: `pnpm host:contract` checks on a real host that an update without
-  `change` is sent back with the memory's current content, and that the
-  earlier content is kept under `.history/` when it is written.
-- Memories saved while nobody was at the keyboard are labelled. When a
-  scheduled run or another agent opens the turn, a memory written in it
-  carries the note `（无人值守时写入）` ("written while unattended") wherever it
-  is injected later, and its source entry records who opened the turn and
-  whether a message from you or a tool result backs it.
-- Testing: `pnpm host:contract` also checks how many events a forked session
-  inherits and that a save in a turn opened by a schedule is rejected.
-- Testing: every regular expression used to detect secrets is checked by
-  static analysis for backtracking that grows faster than the input, and the
-  private key block cases run under a time limit, so a regression fails the
-  test instead of hanging the run.
-- Checkups now keep each batch's result and send a batch to the model again
-  only when the content of one of its memories, the checkup model or the
-  instruction files changed; adding evidence to a memory without changing
-  its content does not resend it. A checkup stops at a token cap
-  (`governance.scan.tokenCap`, 200,000 by default) and the next one
-  continues where it stopped.
-- Checkup results say how much of each scope was covered: memories never
-  checked, changed since their last check, or waiting to be rechecked, and
-  whether some memories could not be read. A scope is reported healthy only
-  when every memory in it has a current result and the instruction files
-  could be read in full; a scope with memories that was never checked counts
-  as not fully checked.
-- A project's coverage includes the global memories. Each project's checkup
-  checks them together with the project's own memories, so that conflicts
-  between the two are found, and keeps those results per project: a global
-  memory can be current in one project and still waiting in another.
-- A Recheck all action next to the checkup button sends every memory to the
-  model again, including those whose result is still current, after asking
-  for confirmation.
-- Testing: seeded random sequences run capped checkups between saves, edits,
-  deletions and conflict decisions, and check that every finding shown comes
-  from a current result or a still-valid earlier one, and that a final full
-  checkup finds the same as one started from an empty cache.
-- Testing: the model-backed checks in `pnpm host:contract` can run on another
-  provider route DeepSeek Harness ships with, set with `TEST_LLM_PROVIDER`,
-  `TEST_LLM_MODEL` and `TEST_LLM_API_KEY`. Setting only some of them stops the
-  run, and checks that only apply to the official provider are reported as
-  skipped.
-- In a long chat, when another chat, the memory page or a background task
-  changes a memory this chat has already loaded, the assistant gets a short
-  notice before its next step: changed memories with their current name and
-  summary, and one line for each that was deleted, replaced or moved. Changes
-  made by the chat itself and edits made by hand to memory files are not
-  announced. A memory that comes back after a deletion or move notice is
-  announced again with its current name and summary.
-- The notice does not resend the loaded memories. After a compaction or a
-  settings change the memories are loaded again as before, and earlier
-  changes are not announced.
-- Testing: `pnpm host:contract` checks that a change made in another chat
-  reaches the next step of a running chat as one notice ahead of the user's
-  message, and is not repeated on the step after.
-- `memory_search` can browse a topic: give `topic` with its name or a
-  former name to list its memories in index order, with name, summary, tags
-  and file path, the total and the `offset` of the next page; `未整理` lists
-  the memories not yet in a topic. Add `query` to search within the topic.
-  The memories loaded into a chat now point to `topic`.
-- When a topic index exists, keyword results name the topic each memory
-  belongs to and how many other memories it holds. When the keywords match a
-  topic's name or description, the result names that topic first; when nothing
-  or little matches, it ends with the current list of topics.
-- When a scope's topic index cannot be read, a search by topic says so
-  instead of reporting that the topic does not exist. Index lines that point
-  to memories that cannot be read are skipped and counted.
-- Testing: `pnpm host:contract` checks that DeepSeek Harness sees `topic` and
-  `offset` as optional parameters of `memory_search`. The scale check also
-  reports how long listing a topic and searching within it take at 5,000
-  memories, without a pass/fail threshold.
-- Checkups now tell apart three cases that used to be reported as conflicts:
-  a narrower exception to a general rule, a change that was never recorded as
-  a new version, and a real conflict. A missed change comes with a plan to
-  merge the two memories into versions of one, with the one the checkup judges
-  current kept as the current version; applying it can be undone. When a
-  later checkup judges a pending pair differently, its entry changes kind
-  instead of a second one being added.
-- Before a conflict between two memories is reported, the checkup reads the
-  conversations each one was saved from and judges the pair again, up to five
-  pairs per checkup. A conflict whose sources cannot be read is still reported
-  and says so.
-- Checkups report when a memory that another memory lists as a premise has
-  changed, without a model call. Duplicates across projects now name the
-  memories in each project and can come with a plan to promote one to global.
-- `memory_confirm` can resolve a pair as not a conflict or as an exception.
-  The pair is not reported again as a conflict, exception or missed change
-  until the content of either memory changes.
-- The memory page has a card for each new kind. Replace old with new asks
-  which memory is current, with the suggested one selected; a changed premise
-  links to the decision to review; a cross-project duplicate offers to promote
-  one to global. On conflict cards, Keep both is split into Keep both, not a
-  conflict and Mark as exception, and conflicts between two memories also
-  offer Replace old with new. Each result can be undone.
-- `memory_save` takes a `topic`, plus a one-line `topicAbout` when the topic
-  is new, and lists the memory first on that topic's page in the topic index;
-  names match regardless of case and surrounding spaces, former names
-  included. A new topic's result names the two closest existing topics, and a
-  name that cannot be used or a full topic list still saves the memory to the
-  unsorted page, with the reason in the result.
-- An `update` with `topic` moves the memory to that topic. An `update` that
-  passes only `topic` leaves the memory file untouched and can be undone.
-- The topic index follows a memory as soon as it changes: a new name, summary
-  or file name updates its line, and deleting, restoring, promoting or moving
-  it to a project updates the indexes involved. A memory restored from
-  Recently deleted goes to the unsorted page; one a subagent saves joins a
-  topic only after it is accepted.
-- A new memory saved under an existing topic is also checked for duplicates
-  against the other memories in that topic.
-- Testing: `pnpm host:contract` checks that DeepSeek Harness sees `topic` and
-  `topicAbout` as optional parameters of `memory_save`.
-- Each memory on the memory page has a Details button. It shows the memory's
-  card and its past versions, newest first: when each applied, why it changed,
-  when the fact held and the session it came from. Versions merged in from
-  another memory name that memory. Clicking a version shows its name and
-  content, and Back to list returns to the row it was opened from.
-- Details also draw a memory's direct links as a graph: memories it points to
-  on the left, memories that point to it on the right, and conflicts waiting
-  for you as dashed lines. Clicking a neighbour makes it the centre, a
-  neighbour in another scope opens in that scope, and a conflict opens in
-  To do. Replaced, deleted and unreadable neighbours are marked, and the
-  graph says when links may be incomplete.
-- The memory page lists a project's or the global memories by topic by
-  default, following the topic index, with unsorted memories last; By type
-  switches back. A line above the list counts topics and unsorted memories,
-  shows when the index was last organized and has an Organize index button.
-  Searching a topic's name, description or former name lists the whole topic;
-  when the index cannot be read, the list falls back to types and says so.
-- A memory's link graph shows the topic it belongs to. Clicking the topic opens
-  the links between memories in that topic and lists the ones not linked yet.
-- Memory version history no longer grows without limit. After upgrading,
-  versions older than 14 days are thinned automatically: the newest version
-  of each 7 days is kept, plus the first version and any version a decision
-  cites. Removed versions cannot be restored; choose Keep all under How to
-  manage > Storage (or set `history.retention: all`) to keep everything.
-- Recently deleted memories and undo snapshots are kept for `retention.days`
-  (14 by default) instead of a fixed 14 days, and Settings, Recently deleted
-  and tool results show the configured period. After lowering it, those older
-  than the new limit can no longer be restored and are cleared at the next
-  cleanup; a 0.2.0 install sharing the same memory folder still clears them
-  after 14 days.
-- Testing: `pnpm bench:storage` also times history thinning on a scaled
-  memory folder.
-- The settings page is organized into four tabs: What to remember, How
-  to use, How to manage and Appearance. One Save button covers all tabs;
-  a tab with unsaved changes shows a dot and the save row names those
-  tabs. The chat-start limit is now called Limit (tokens) and the source
-  check When to check.
-- `memory_search` output stays under DeepSeek Harness's tool-result pruning
-  threshold (95% of it, at least 3,000 characters), so a long result is no
-  longer cut in the middle once the context fills up. When a result does not
-  fit, excerpts from other conversations and optional notes go first, then
-  later memories become excerpts or header lines and the rest moves to the
-  next page; the result says what was left out and how to get it back.
-- A memory looked up by its id in `query` comes back in full even when it was
-  already loaded at the start of the chat or is longer than the output limit;
-  the result says when it goes over the limit.
-- `memory_search` gives a memory's full text once per conversation. When a
-  later search in the same conversation hits it again and it has not changed,
-  the result shows a one-line note instead; looking it up by id returns the
-  full text. The record is cleared when the conversation is compacted.
-- An excerpt of a long memory now shows up to three passages where the query
-  matches, in reading order, instead of one; the total length is unchanged.
-- Testing: `pnpm host:contract` runs the default-model automatic checkup
-  without a model key, using a fixed successful HTTP stream through the real
-  host adapter and scheduler. It checks the request route and saved findings,
-  and reports each checkup stage, the last saved state and read errors on
-  failure.
-- `memory_save` now guides the assistant to keep one topic, state or event
-  per memory and to update the same memory when a project or decision
-  changes, so the earlier state stays as a past version. Decisions are
-  written with their reasons, rejected options and premises and linked to the
-  memory that tracks their project; when something to remember contradicts
-  `AGENTS.md` or `CLAUDE.md`, the assistant tells you on the spot. A decision
-  type you have edited keeps your wording until you restore the preset.
-- Testing: `pnpm host:contract` checks how model errors are reported by
-  answering requests to the model API with fixed responses instead of using
-  a real invalid key, so the check also runs without a model key. A 401 must
-  come out as an authentication error with the response text kept out of
-  scan results and the checkup view; a 550 must count as a server error,
-  unless its body says it is an authentication error.
-- The memories loaded at the start of a chat now follow the topic index.
-  After the memories given in full, each topic gets one line with its
-  description, how many memories it holds and how many have not been
-  confirmed for a while, followed by up to five of its memories in index
-  order. Project topics come first, then global ones, and each scope ends
-  with its unsorted memories, whose count is always shown.
-- The topic list and memory lines loaded into a chat stay within about
-  2,000 tokens in both overflow modes, so they no longer grow with the
-  number of memories; the memories given in full keep following the
-  existing budget settings. When space runs out, memory lines of later
-  topics go first, then topic descriptions, then whole topics, noted as
-  "N more topics".
-- A memory's own injection setting now applies: `core` loads it in full,
-  `unlisted` keeps it out of the list while it still counts toward its topic
-  and stays searchable. If a scope's topic index cannot be read, that scope
-  lists its memories without topics and says so. A type's priority no
-  longer orders the loaded memories; it orders the content checkup, and the
-  memories of a scope listed without topics.
-- Testing: the scale check also asserts that the topic list and memory lines
-  stay within their token cap at 1,000 and 5,000 memories.
-- Refining a memory, recording a state change and other single-memory
-  edits no longer reread every memory in the project to check their
-  snapshot, so these writes slow down much less as a project grows.
-- Testing: a separate CI check compares write medians for 1,000 and 5,000
-  memories in one project, with version history and links, within the same
-  run. It asserts refine, corroborate and state-change writes and only
-  reports creates; it does not block merging, since timing on shared
-  runners is noisy.
-- Memories whose effective time is still in the future no longer enter conversations
-  or search results, and are not reported as expired.
-- Merging two memories now records which memory the removed one went into.
-  The removed memory keeps its earlier versions while it is in recently
-  deleted; when it is deleted for good, they move under the memory that was
-  kept and stay marked as coming from the removed one. Restoring the removed
-  memory, or undoing the merge, brings both back as they were.
-- `memory_save` now refuses a new memory only when it is almost word for
-  word the same as an existing one (ignoring spaces and punctuation); the
-  reply names that memory and the three ways forward. Other new memories
-  are saved, and the reply lists up to five similar ones so the model can
-  update one of them instead.
-- `force` on `memory_save` now only skips the near-duplicate check. Saving
-  something that looks like a secret after you confirm it is not one uses
-  a new parameter, `allowSecret`; sub-agents can use neither. The memory
-  page's "Save anyway" sends `allowSecret` as well.
-- `memory_source` omits tool results by default; pass `include: "all"` to read them.
-- `MEMORY.md` is now generated from the topic index: one section per topic
-  with its description and the number of memories in it, linking to the
-  topic page. It no longer lists every memory on one page, and it is
-  refreshed when a chat loads its memories instead of on every write. A
-  `MEMORY.md` written by an earlier version of the plugin is regenerated
-  the same way.
-- Node.js 24.9 or later is now required; Node.js 22 is no longer supported.
-  Every supported DeepSeek Harness version already requires 24.9, so a
-  working install is not affected. CI no longer runs on Node.js 22.
-- A save made while another session changes the same memory is applied to
-  the memory as it is at that moment, so a recall setting, validity period,
-  related memory or lock changed elsewhere in the meantime is kept. A
-  precise edit is retried once on the latest text and the result shows the
-  merged text; a full rewrite still goes through, with the version it
-  replaced kept for undo. If the memory was deleted, promoted or moved in
-  the meantime, the save is refused so the model reads it again.
-- The recall options of a memory type are renamed after what each chat
-  carries: Always, Search and Passive are now Full text, Summary and Brief
-  index (全文, 摘要 and 简单索引 in Chinese). The settings page, the side
-  panel and the guide use the new names; the values in configuration
-  (`core`, `search`, `passive`) stay the same.
-- Each change to a memory (its snapshot, the memory file and the record
-  that lets you undo it) now runs as one step under the memory folder's
-  write lock. If the lock stays busy, the change fails as a whole and can
-  be retried, instead of stopping partway.
-- A model update to a memory's text no longer counts as confirming it,
-  unless the user stated the new content or the update records that the
-  situation changed. Noting that the same thing came up again does count.
-  The "not confirmed in a while" reminder follows this, and so do the
-  places that order memories by when they were last confirmed.
-- Saving or changing a memory no longer reads every file in the memory
-  folder, so a write no longer slows down as the folder grows. Files edited
-  by hand are picked up, deleted memories are archived and expired ones are
-  removed when a chat in that project next loads its memories, instead of
-  after every write. To
-  find a memory by id the plugin keeps a small lookup file outside the
-  memory folder, one per machine. It holds memory file names (which come
-  from memory names) and ids, no memory content; a permanently deleted
-  memory is removed from it at once, and it is rebuilt from the memory
-  files if it is deleted.
-- Testing: a write in a folder of 5,000 memories is compared with the same
-  write in a folder of 1,000.
-- `memory_save` no longer accepts "the user said so" in a turn you did not
-  open, so a scheduled run or another agent cannot record a memory as
-  something you said. In a turn opened by a scheduled run, another agent or a
-  subagent's task, `sourceMode` must be `environment-observed` or
-  `agent-inferred`; other values are rejected with `not-user-initiated`.
-- Applying a Tidy selected plan, or a merge or rewrite proposed for a
-  conflict, now changes the memories one at a time, each with its own undo
-  snapshot, and records the edit in `lastChange`. If one of them was edited
-  in the meantime, the ones already changed are put back, as before. Undo
-  puts back only the fields the change wrote: a recall setting or links
-  changed elsewhere since then are kept. If an undo stops partway, what was
-  already undone stays undone and undoing again finishes the rest.
-- When the instruction files change, the next checkups recheck the whole
-  scope against them, even if no memory changed.
-- A small memory library is checked as a single batch: a checkup with no
-  memory changed sends nothing to the model, and a change to any one memory
-  rechecks the whole batch.
-- Expired memories are no longer sent to the content check. The rule check
-  still points them out.
-- When a checkup looks at a project, the content check now names that project
-  and says the instruction files it is compared against belong to it, so the
-  model knows which project those files describe. Earlier results are checked
-  again once after the update.
-- Checkups compare memories with instruction files (`AGENTS.md` and the like)
-  rule by rule: a conflict now names the file and the rule it is about instead
-  of a description written by the model. An instruction file that cannot be
-  read or is too long to send in full is reported as an incomplete check
-  rather than treated as absent. The first checkup after upgrading re-checks
-  every memory once.
-- The experimental related-decision recheck (`governance.relatedRecheck`) also
-  reminds you when a memory stops being the current one: replaced through
-  `supersedes`, or kept as a past version of another memory. The reminder
-  points at the memory that is current now; rewrites, merges and tidying on
-  the Memory page still do not raise it.
-- Browse has an experimental Timeline in its grouping switch: topic by topic,
-  it shows when each memory changed, which conversations it came from, and
-  where thinning out history or back-to-back edits left gaps; pick a version to
-  read it. It is on by default and can be turned off under Settings ·
-  Appearance.
+  tokens per search (Attach source quotes to results, `search.memoryQuotes`).
+  When that exchange matches poorly, or the memory came from a whole
+  conversation, a clearly better nearby turn is quoted too, marked as a
+  guessed source; when none can be shown, for example because the
+  conversation was deleted or marked never to be reviewed, the result says
+  so.
+- Each exchange appears once in a result, and turns that listed memories came
+  from rank higher, also in a search of past conversations alone.
+  Identifiers match however they are written: `getUserName`, `get_user_name`
+  and `GetUserName` find each other, and `user name` finds `getUserName`.
+- When a search finds nothing or only partial matches in past conversations,
+  a model suggests other words the conversation may have used (synonyms,
+  another language, names from code) and the search runs again. It sees the
+  search words, your current message, up to three excerpts and the names and
+  tags of up to five related memories, and after about 10 seconds or a
+  failure you get the first result. Query expansion (`search.queryExpansion`)
+  is on by default and can have its own model; otherwise it uses the chat's
+  model.
+- Conversations are searched in the conversation records, a local copy of
+  what you and the assistant said plus failed and short tool results, for
+  the projects that have memories and the current chat's project, kept in
+  `~/.dsh/plastic-memory/<id>/dialogue-records.sqlite` (under `DSH_HOME`
+  when set). Each search first catches up the open chats, and results say
+  when the records are not complete yet; `search.dialogueToolResults: false`
+  leaves tool results out. To stop keeping them, set Search in to Memories only
+  and turn off Attach source quotes to results, then delete them under
+  Settings › How to manage › Storage, which shows their status and asks
+  first, or with `/memory delete-dialogue-records`; session logs are not
+  affected. While either option is on, deleted records are rebuilt.
+- `memory_source` lists every source of a memory and can pick one, page
+  through it, search its conversation, include tool results and follow a
+  sub-agent memory to its parent or child conversation, with the
+  conversation's title, start time and event counts. Each quoted message in a
+  search result carries a reference: `memory_source` with `messageRef` shows
+  the whole message, up to 8,000 characters, with the turns around it.
 
-- In a project's sessions, a global memory that the project settles differently
-  now carries a short note telling the model to follow the project's
-  instruction file or project memory instead. Notes come from conflicts you
-  settle as an exception and from exceptions a checkup reports, and are
-  refreshed at each checkup; when the evidence is incomplete the note is left
-  out rather than risk a wrong one.
+#### Saving
+- `memory_save` can record when a fact happened or held true (`factTime`),
+  keeping the precision and time zone given.
+- Memories saved in a turn opened by a scheduled run or another agent are
+  marked `（无人值守时写入）` ("written while unattended") wherever they are injected,
+  and their source records who opened the turn and what backs them.
+- After an update, `memory_save` lists numbers, dates, names and paths that
+  are no longer in the memory and flags a refinement that removed much of the
+  text. It also suggests combining memories when one turn creates a third, and
+  splitting a memory longer than 2,000 characters.
+- `memory_confirm` with `action: accept-subagent` takes `memoryIds` to accept
+  a sub-agent's batch at once. The result groups them by topic, marks
+  near-duplicates and overlaps, and lists any it could not accept with the
+  reason, such as one moved to another scope meanwhile; accepted memories go
+  to the unsorted page.
+
+#### Version history and links
+- Memories keep earlier versions. A `memory_save` update states its kind of
+  change (`change`): `corroborate` (came up again), `refine` (detail added),
+  `correct` (mistake fixed) or `state-change` (with an optional
+  `changeReason`). On a state change the memory as it was is kept under
+  `.history/` next to the file, with when and why it stopped being current;
+  undoing the update removes that version.
+- State changes from the same conversation within an hour keep one version
+  (`history.mergeWindowMinutes`), except for a memory a decision cites as a
+  premise, which keeps each one. Memory files also list their recent source
+  conversations (`sourceTrail`) and their last content change (`lastChange`,
+  which restoring a snapshot also updates).
+- Versions follow their memory when it is deleted for good, promoted or
+  moved; versions left behind by 0.2.0 doing so are moved or removed the
+  next time a chat loads its memories. A memory merged into another records
+  where it went, and its versions move under the kept memory when it is
+  deleted for good; restoring it or undoing the merge brings both back.
+- History is thinned by default: everything is kept for 14 days, then the
+  newest version of each 7 days, plus the first version and any version a
+  decision cites. Version history under Settings › How to manage › Storage
+  offers Keep all or Recent only (the last 20) instead (`history.retention`,
+  `keepAllDays`, `thinEveryDays`, `keepRecent`); removed versions cannot be
+  restored.
+- `memory_search` with an `id` and `history: true` lists a memory's versions
+  with when each ended and why, and `version` reads one in full with secrets
+  masked; search results say how many versions a memory has.
+- Details on each memory in Browse lists its versions (when each applied,
+  why it changed, the session it came from, the memory a merged-in version
+  came from) and opens any of them. It also draws the memory's direct links
+  as a graph, including replaced, deleted and unreadable neighbours and
+  conflicts waiting for you, and can show the links within the memory's
+  topic.
+- Browse's Group by switch has an experimental Timeline: topic by topic,
+  when each memory changed, which conversations it came from, and where
+  thinning or back-to-back edits left gaps. It is on by default; turn it off
+  with Timeline in Browse under Settings › Appearance (`timelineView`).
+- `memory_save` can link memories: `related` points at memories about
+  connected matters, and `premises` records the memories a decision rests on
+  and what they said, so a later change is noticed. Links are only appended,
+  up to 10 of each, and an update carrying only links leaves the text and
+  modification time alone. A project memory can point at its project's and
+  global memories, a global one only at global ones; links a promotion or move
+  puts out of reach are dropped and listed, and come back when it is undone.
+- Experimental: when a memory is saved as a state change or a correction, or
+  is replaced by another (`supersedes`, Replace old with new, or Brewing
+  Dreams making it an earlier version), active decisions that list it under
+  `related` are added to To do for review, pointing at the memory that is
+  current now; the decisions themselves are not changed. Edits, merges and
+  Work on selected… plans applied on the Memory page count as refinements and
+  do not raise it, nor do undos and restores. Turn it on with Suggest
+  rechecking related decisions when a state changes under Settings › How to
+  manage (`governance.relatedRecheck`, off by default); turning it off clears
+  open entries at the next checkup.
+
+#### Checkups and conflicts
+- Checkups look only at new and changed memories: each batch's result is kept
+  and the batch is resent only when one of its memories, the checkup model or
+  the instruction files changed. The model now also sees each memory's fact
+  time and validity, and a change to either counts as a change. A checkup
+  stops at `governance.scan.tokenCap` (200,000 tokens) and the next continues;
+  Recheck all, next to the checkup button, sends everything again after
+  asking.
+- Checkup results say how much of each scope was covered (never checked,
+  changed, waiting for a recheck, unreadable), and a scope counts as healthy
+  only when every memory has a current result and the instruction files were
+  compared in full. `memory_health` says its coverage figures come from the
+  last checkup.
+- Checkups tell a narrower exception to a general rule (One is an exception
+  to the other) and a change never recorded as a new version (A change went
+  unrecorded) apart from a real conflict. A missed change comes with a plan
+  to make the older memory a version of the current one, and a pair judged
+  differently later changes kind instead of being listed twice.
+  `memory_confirm` can resolve a pair as not a conflict or as an exception,
+  and it is not reported again until either memory changes.
+- Before reporting a conflict between two memories, a checkup reads the
+  conversations both were saved from and judges the pair again, up to five
+  pairs per checkup; a conflict whose sources cannot be read is still
+  reported and says so.
+- Without a model call, checkups report a decision whose premise changed (A
+  decision's basis changed, with Still holds), which clears itself once the
+  premise is put right. Cross-project duplicates name each project's copy
+  and can come with a plan to make one global.
+- A global memory that two or more projects override gets a card under
+  Suggested cleanup listing their rules, to edit or keep the memory; it
+  returns when another project overrides it or the memory changes. In a
+  project's chats, a global memory the project settles differently, as an
+  exception you marked or a checkup found, carries a note telling the model
+  to follow the project; the note is left out when the evidence is
+  incomplete.
+- Model for checkups under Settings › How to manage picks the model and
+  reasoning effort for automatic checkups and Check now, applied in every
+  window at once. If it becomes unavailable, the checkup uses the default
+  model and says so.
+- In Browse, select exactly two memories and choose Work on selected… › These
+  two conflict to report a conflict the checkup missed: a card marked Picked
+  by you appears in To do, or the existing card opens.
+- Conflict cards between a memory and `AGENTS.md` or `CLAUDE.md` can suggest
+  rewriting the outdated line. The card shows the current and new line,
+  changes only that line after you confirm, and offers Undo; when the line
+  cannot be changed safely, the other options stay.
+
+#### Storage, concurrency and undo
+- A memory change cut short, for example when the app quits, is finished the
+  next time a memory is written, even if the file was edited by hand
+  meanwhile: the undo record of a model rewrite is added and the old file of a
+  moved memory removed. Each memory file names the write that last touched it
+  (`lastWriteOp`); the log behind this stays outside the memory folder, one
+  per machine, and holds no memory text.
+- Recently deleted memories and undo snapshots are kept for `retention.days`
+  (14 by default) instead of a fixed 14 days. The settings page, Recently
+  deleted and tool results show the period; after lowering it, older items can
+  no longer be restored and are cleared at the next cleanup.
+
+#### Interface and settings
+- Each memory type's confirmation period, the five general types included, can
+  be changed with Edit on its card on the settings page.
 
 ### Changed
+
+#### Topic index and loaded memories
+- The recall options Always, Search and Passive are renamed Full text, Summary
+  and Brief index (全文, 摘要, 简单索引); the configuration values `core`, `search`
+  and `passive` stay the same.
+- The memories loaded at the start of a chat follow the topic index: after the
+  memories given in full, each topic gets a line with its description, how
+  many memories it holds and how many are not confirmed in a while, then up to
+  five of its memories; project topics come first and unsorted memories end
+  each scope. This list stays within about 2,000 tokens in both overflow
+  modes, dropping later topics' lines, then descriptions, then whole topics
+  ("N more topics"); the memories given in full still follow the budget
+  settings.
+- A memory's own injection setting applies: `core` loads it in full, and
+  `unlisted` keeps it off the list but searchable. A type's priority no longer
+  orders the loaded memories; it orders the content checkup.
+- `MEMORY.md` lists the topics, each with its description, number of memories
+  and a link to its page, instead of every memory, and is refreshed when a
+  chat loads its memories rather than on every write.
+
+#### Search and sources
+- `memory_search` output stays under DeepSeek Harness's tool-result pruning
+  threshold (95% of it, at least 3,000 characters), so a long result is no
+  longer cut in the middle. When a result does not fit, excerpts from other
+  conversations and optional notes go first, then later memories become
+  excerpts or header lines and the rest moves to the next page, and the result
+  says what was left out. When the threshold leaves less than 6,000
+  characters, `memory_health` suggests raising `thresholdChars` of
+  `@deepseek-ai/dsh-compaction-tool-result-pruner` to at least 6,316, without
+  affecting the score.
+- Keyword results, type listings and topic pages of `memory_search` page with
+  `offset` instead of suggesting a larger `limit`, which takes a positive
+  integer up to 50. Past conversations are not paged.
+- `memory_search` gives a memory's full text once per conversation, then a
+  one-line note for repeat hits until the conversation is compacted; a lookup
+  by id always returns it in full, saying so when it goes over the output
+  limit. Excerpts of long memories show up to three matching passages instead
+  of one.
+- `memory_search` no longer requires `query`: a search gives `query`, `types`,
+  `topic` or `id`, and a combination that does not fit says which parameters
+  conflict.
+
+#### Saving
+- `memory_save` refuses a new memory only when it is almost word for word an
+  existing one, ignoring spaces and punctuation, and names that memory and
+  three ways forward; other new memories are saved, with up to five similar
+  ones listed so the model can update one instead.
+- `memory_save` guides the assistant to keep one topic, state or event per
+  memory and to update it when things change, so the earlier state stays as a
+  version. Decisions are saved with reasons, rejected options and premises and
+  linked to the memory that tracks their project, and a memory that
+  contradicts `AGENTS.md` or `CLAUDE.md` is pointed out on the spot; a
+  decision type you edited keeps your wording.
+- A model update to a memory's text no longer counts as confirming it, unless
+  you stated the new content or the situation changed; noting that the same
+  thing came up again does count. The "not confirmed in a while" reminder
+  follows this.
+
+#### Checkups and conflicts
+- Conflict cards share one layout: Adopt suggestion, or Suggest before there
+  is one, plus Say how, which holds the direct verdicts as common choices.
+  Keep both is split into Keep both, not a conflict and Mark as exception, and
+  two memories can be settled with Replace old with new. When a card cannot go
+  to the model, it says why and lists the verdicts in a row.
+- Checkups compare memories with `AGENTS.md` and `CLAUDE.md` rule by rule: a
+  conflict names the file and rule, and a memory contradicting two rules gets
+  one item per rule. Editing other parts of the file no longer reopens a
+  settled conflict, and a project memory's conflict with an instruction file,
+  which 0.2.0 kept until dismissed, is now cleared by the next checkup once
+  the rule or file is gone, the edited memory no longer conflicts, or the
+  project no longer exists.
+- When a scope's instruction files hold more than 16 KB of rules, each batch
+  gets only the rules that share words or literal paths with it, so rules past
+  the old 64 KB cut are compared too; a conflict worded differently from its
+  rule can be missed, and Recheck all sends the rules as before, up to 64 KB
+  each for global and project files. "Instruction files checked in part" now
+  means a file could not be read or not all rules were sent, and such a file
+  counts as an incomplete check rather than as absent.
+- A project's checkup also checks the global memories against the project's
+  memories and instruction files, and lists and scores the results under that
+  project. Global memories are tracked per project, so one can be current in
+  one project and still waiting for a check in another.
+- Checkups check a small library as one batch and leave expired memories out
+  of the content check; the rule check still points them out.
 - Automatic checkups make their first check eight minutes after startup
   instead of three, five minutes after Brewing Dreams, so the two are less
   likely to call the model at the same time.
-- Conflict cards, between two memories or between a memory and an instruction
-  file, and the pairs Brewing Dreams leaves for you now share one layout:
-  "Adopt suggestion" or "Adopt plan" plus "Say how", or "Suggest" plus "Say
-  how" when there is no suggestion yet. The direct verdicts move into the
-  common choices under "Say how". For a pair Brewing Dreams left to you, you
-  can describe what you want, check the generated plan and apply it; the
-  result can be undone as a whole.
+- When a memory in a finding cannot be read, the card asks you to run a
+  checkup instead of saying it may have been deleted.
 
-- When a card cannot go to the model (no model in this session, a secret,
-  version details not read yet, or an instruction file that cannot be read),
-  it says why and lists the direct verdicts in a row.
+#### Storage, concurrency and undo
+- Saving a memory no longer reads every file in the memory folder, so writes
+  stay fast as the folder grows. Hand edits are picked up, deleted memories
+  archived and expired ones removed when a chat next loads its memories, and a
+  lookup file outside the memory folder, one per machine, holding file names
+  and ids but no memory content, finds memories by id and is rebuilt if
+  deleted.
+- Each change to a memory (snapshot, file and undo record) runs as one step
+  under the write lock, and fails as a whole when the lock stays busy. A save
+  that races another session's change applies to the latest version, keeping a
+  recall setting, validity, link or lock changed meanwhile: a precise edit is
+  retried once on the latest text, a full rewrite keeps the replaced version
+  for undo, and a save to a memory deleted, promoted or moved meanwhile is
+  refused.
+- Applying a Work on selected… plan, or a merge or rewrite for a conflict,
+  changes memories one at a time, each with its own undo snapshot. Undo puts
+  back only the fields the change wrote, and an interrupted undo finishes when
+  run again.
 
-- Checkups of a scope whose instruction files hold more than 16 KB of rules
-  now send each batch of memories only the rules that share words or literal
-  paths with them (plus the rules of open rule conflicts and of earlier
-  findings); smaller instruction files are still sent whole. Rules past the
-  old 64 KB cut are compared too. A conflict phrased in different words from
-  its rule can go unreported in such a scope; "Recheck all" sends the rules
-  the way earlier versions did, up to 64 KB for the global files and 64 KB
-  for the project files; rules beyond that are not sent.
+#### Interface and settings
+- The settings page has four tabs, What to remember, How to use, How to manage
+  and Appearance, with one Save button; tabs with unsaved changes show a dot
+  and are named next to it. The chat-start limit is now called Limit (tokens),
+  and the source check When to check.
 
-- The coverage line now says that some instruction files could not be read in
-  full or that rules exceeded the send limit, instead of saying the files were
-  too long.
-
-- Testing: `scripts/eval-conflict.ts` can pad each case with unrelated rules
-  (`CONFLICT_EVAL_PAD`) and turn rule picking off
-  (`CONFLICT_EVAL_ROUTING=off`); it scores contradictions per target and
-  reports tokens.
-
-- Scopes with Brewing Dreams turned on are no longer checked by the automatic checkup: Brewing Dreams finds conflicts between memories there on its own schedule, and those conflicts get no automatic suggestion. Manual checkups and `memory_scan` still check everything, and their results, `memory_health` and the health view now say which scopes Brewing Dreams covers and whether its last check there was complete, failed or out of date. While Brewing Dreams is on but not running for a scope (weekly budget used up, no model available), new conflicts there are only found by a manual checkup.
-
-- In scopes with Brewing Dreams on, the Memory page title row reads "Brewing
-  Dreams on" in place of the auto checkup frequency and explains why. The
-  status bar shows when Brewing Dreams last completed a check there, with a
-  dot when it has not checked for a while, has never checked, or reached its
-  weekly cap.
-- Conflict cards say when Brewing Dreams has already checked a pair and left
-  it to you, or will pick it up on its next run.
-- The All scope's auto checkup menu and status bar list scopes set separately
-  and scopes with Brewing Dreams on as two groups, with long lists shortened.
-- When a memory in a finding could not be read this time, the card asks you to
-  run a checkup instead of saying it may have been deleted.
-
-- Testing: CI unit test runs now also upload per-file phase timings, tests
-  that failed or took over a second, per-worker event-loop and CPU samples and
-  the runner's CPU, IO and memory pressure, so a test that runs past its time
-  limit can be told apart from a stalled runner.
-
-- Checkups now track conflicts and exceptions between a memory and `AGENTS.md` /
-  `CLAUDE.md` rule by rule. Editing other parts of the file no longer reopens a
-  settled conflict; changing that rule's own text does. A memory that
-  contradicts two rules gets one pending item per rule.
-- A global memory is now checked against each project's instruction files
-  during that project's checkup, and the resulting item is listed and scored
-  under that project.
-- "Instruction files checked in part" now means a file could not be read or not
-  all of its rules were sent, whatever DeepSeek Harness trims from what it shows
-  the model. The first checkup after upgrading re-checks every batch.
+#### Testing and CI
+- `pnpm host:contract` covers the new tool behaviour on DeepSeek Harness,
+  including past-conversation search, topic parameters, grouped sub-agent
+  acceptance, updates without `change`, change notices and scheduled turns.
+  Its model checks can run on another provider route (`TEST_LLM_PROVIDER`,
+  `TEST_LLM_MODEL`, `TEST_LLM_API_KEY`), and model errors and the automatic
+  checkup are also checked without a model key, against fixed HTTP
+  responses.
+- The unit tests run the published 0.2.0 package on the same memory folder,
+  stop each kind of write before every disk call, run seeded random
+  sequences of concurrent writers and of capped checkups, and check secret
+  patterns for runaway backtracking.
+- `pnpm bench:dialogue` and `pnpm bench:scale` measure the conversation
+  records and writes at 1,000 and 5,000 memories, and run in a CI check that
+  does not block merging. `pnpm bench:storage` also times history thinning,
+  and `scripts/eval-conflict.ts` can pad cases with unrelated rules
+  (`CONFLICT_EVAL_PAD`) or turn rule picking off
+  (`CONFLICT_EVAL_ROUTING=off`). CI unit-test runs upload per-test timings
+  and runner load, so a test that runs past its time limit can be told apart
+  from a stalled runner.
 
 ### Fixed
-- Looking up where a memory came from (`memory_source` with a memory id) now
-  quotes the past conversation as data, as a lookup by message already did.
-  Text in a message, the memory name or the chat title can no longer pass as
-  a separate message.
-- Tool descriptions and result texts match current behaviour: `memory_confirm`
-  says which memory each verdict deletes, and the cross-project option no
-  longer points at a choice that does not exist.
-- Checkups that read memories, instruction-file lines and past messages now
-  treat that text as data to examine, so text written as an instruction can
-  no longer steer a check. The next checkup rechecks stored results once.
-- Automatic checkups retry on schedule after a failure even when an older
-  checkup finishes later; the retry could slip to the next full cycle.
-- A checkup that finishes late no longer clears the "model unavailable"
-  notice recorded by a newer checkup.
-- Pending counts no longer read as zero when some pending records cannot be
-  read. The To do tab, the scope list, the status bar, the settings status
-  card and the sidebar say the count may be incomplete.
-- Instruction-file conflicts are cleared by the next checkup once the rule is
-  removed, the file is gone, the edited memory was checked against the rule
-  again without the conflict being reported, or the project no longer exists.
-  Earlier, a project memory's conflict stayed until dismissed. Older items
-  that do not point at a rule are no longer cleared automatically; dismiss
-  them when they are no longer relevant.
-- When the same memory files exist in more than one project (for example after
-  copying a memory folder), pending items, verdicts, suggestions, deletions and
-  Brewing Dreams now act only on the copies in the item's own project, and the
-  Memory page's cards show those copies. Before, a checkup or verdict in one
-  project could reopen, overwrite or delete the other project's items or copies
-  with the same ids. Older items that never recorded a project can only be
-  dismissed until the next checkup fills it in.
-- In the same situation, health scores, the pending and overdue counts in
-  `memory_health`, the findings a checkup carries over and the cross-scope
-  conflict list now count each conflict only in the project it was recorded
-  for. Before, a conflict still open in one project kept an already-resolved
-  one counting in the other. A pending item keeps counting while one of its
-  memories cannot be read; older items that never recorded a project stay in
-  the pending list but stop affecting the score until a checkup reports them
-  again.
-- A "premise changed" item in the pending list now goes away on its own after
-  the premise is put right: the next checkup that reads the scope in full
-  removes it, instead of leaving it for you to dismiss. Items are kept whenever
-  part of the scope could not be read, and each removal is noted in the log.
-- In the chat, the collapsed `memory_search` row showed an empty search when
-  the assistant listed memories by type. It now says which types were listed
-  and how many memories came back.
-- A memory you moved into the `.archive/` folder by hand while its file still
-  said it was in use came back into use when it was accepted or rewritten,
-  and restoring it from Recently deleted left it in `.archive/`. Both now
-  treat it as deleted, as reads already did.
-- Accepting a subagent's memory that was moved to another scope after it was
-  looked up accepted the moved copy. It is now reported as missing and the
-  moved copy is left alone.
-- Permanently deleting a memory left its name and summary in the topic index
-  and `MEMORY.md` when another memory file in the same folder could not be
-  read. Its line is now removed; lines for the unreadable files stay.
-- A memory write that was cut short and whose file was then edited by hand
-  or removed was treated as never written, so the record that lets you undo
-  it was not added. It is now added the next time a memory is written.
-- Restoring a snapshot over a memory edited since (`overwriteChanged`) left
-  the memory dated as of the snapshot, earlier than the version it replaced.
-  `lastChange` now records the restore.
-- `memory_source` showed context that DeepSeek Harness adds to a conversation
-  as if you had typed it, and left out what the assistant replied. It now
-  shows assistant replies and leaves the added context out.
-- A deleted memory whose 14 days in Recently deleted had run out could
-  still be restored until the next cleanup removed it. Restoring it is now
-  refused.
-- When the record of interrupted writes was briefly in use by another
-  window at startup, it was replaced with an empty one, so a write cut off
-  by a crash was not finished afterwards. It is now left in place and
-  opened again on the next write.
-- A memory file whose timestamp was a number outside the range of a date was
-  read as normal, and the next change to that memory failed. Such files now go
-  to quarantine, like other malformed files.
+
+#### Topic index and loaded memories
+- A memory whose `validFrom` is still in the future was brought into chats and
+  search results; it is now left out until then, and not reported as expired.
+- The note after the loaded memories told the chat that a memory mentioned in
+  a compacted summary but missing from the list was deleted; it now says the
+  list is partial and to look the memory up.
+- A memory summary spanning several lines could add stray headings to the
+  memory list loaded into a chat; names, summaries and tags now stay on one
+  line.
+
+#### Search and sources
+- `memory_source` with a memory id now quotes the past conversation as data,
+  so text in it can no longer pass as a separate message. It also showed
+  context DeepSeek Harness adds to a conversation as if you had typed it and
+  left out the assistant's replies; it now shows the replies and leaves the
+  added context out.
+- The collapsed `memory_search` row in the chat showed an empty search when
+  memories were listed by type; it now names the types and the number of
+  results.
+
+#### Saving
+- An update to a memory that another one had already replaced was reported as
+  saved but could not be undone; `memory_save` now refuses it and names the
+  replacement.
+- Checking long unbroken strings that repeat `password:` or the start of a JWT
+  could freeze the app for seconds, and masking tens of thousands of
+  secret-like values took quadratic time. Both now take time in step with the
+  text's length.
+
+#### Checkups and conflicts
+- Checkups now treat memories and instruction-file lines as data to examine,
+  so text written as an instruction can no longer steer a check. Tool
+  descriptions and results match current behaviour, including which memory
+  each `memory_confirm` verdict deletes.
+- A checkup finishing late could override what happened meanwhile: an older
+  checkup could push a failed automatic checkup's retry to the next full
+  cycle or clear the "model unavailable" notice a newer one recorded, and a
+  conflict you resolved while a checkup was running could come back as
+  pending. Retries and notices now follow the newest checkup, and checkups
+  reread the memories and instruction file before recording a finding and
+  drop it if they changed.
+- When the same memory files exist in more than one project, for example after
+  copying a memory folder, a checkup, verdict or deletion in one project could
+  reopen, overwrite or delete the other's items and copies, and conflicts
+  counted in both projects' scores. Each now acts on and counts only the
+  copies in its own project; older items that never recorded a project can
+  only be dismissed, and stop affecting the score, until a checkup records it.
+- What could not be read was counted as nothing: pending counts read as zero
+  when some pending records could not be read, and a checkup of all memories,
+  or `memory_health` for all memories, left out or failed on a project whose
+  folder could not be listed or held only unparseable files. Counts now say
+  they may be incomplete, and such a project is reported as not fully read.
+- A project with no memories of its own lost its automatic checkup setting,
+  history and stored results after a checkup and was shown as never checked.
+  It now keeps them until the project folder is gone (a folder on a
+  disconnected drive counts as still there), and the health page says it has
+  no memories of its own yet.
+- A conflict suggestion was discarded when the model's reply had braces around
+  its answer, or came back empty when the model chose to merge or rewrite
+  without the new text. A reply holding exactly one answer is now read, and
+  the model is asked once more for missing text.
+- An unexpected error during an automatic checkup or a settings change closed
+  DeepSeek Harness; it is now logged, and the checkup is retried like other
+  failed ones.
+- Conflict results on the Memory page and in the side panel called the
+  memories A and B, and a merge from a conflict could only be undone from its
+  result card. Results now name the memories ("Kept “…”", "“…” was deleted"),
+  and the merged-away memory in Recently deleted has Undo this merge, which
+  also returns the conflict to Waiting on you.
+
+#### Storage, concurrency and undo
 - A memory folder that could not be read, for example after a permission
-  change, was treated as empty: the chat went without those memories for
-  the rest of the session, `MEMORY.md` was rewritten without them and
-  dismissed over-budget reminders came back. The chat is now told the
-  memories could not be read, nothing is rewritten, and the next message
-  reads the folder again.
-- If a memory folder could not be listed during routine upkeep, a memory in
-  it that also had a deleted copy could be looked up as the deleted copy
-  until the folder changed. The folder now keeps what was known about it.
-- If a memory folder could not be listed during routine upkeep while its
-  archive and topic index still could, upkeep cleared the recall counts of a
-  memory that had an expired deleted copy, and rewrote `MEMORY.md` without
-  its count of memories not confirmed in a while. Upkeep now leaves the
-  archive, recall counts, topic index and `MEMORY.md` alone until every
-  folder involved can be listed.
-- The note after the memories loaded into a chat said that a memory named in
-  a compacted summary but missing from the list had been deleted or
-  rewritten, though the list can leave memories out. The note now says the
-  list is partial, and asks the chat to look such a memory up first and to
-  treat it as unconfirmed if nothing is found.
-- Submitting a memory card on the memory page could undo tags edited in the
-  file while the card was open. A card now asks for a refresh when the
-  memory's name, type, tags, summary or content changed after it opened.
-- After a checkup, a project with no memories of its own was reported as never
-  semantically scanned, and its own automatic checkup setting and checkup
-  history could be removed. The health page now says the project has no
-  memories of its own yet, and the setting and history stay until the project
-  folder is gone. A folder on a drive that is not connected counts as still
-  there.
-- A full checkup no longer clears the stored semantic scan results of a
-  project that has no memories at the moment, for example when they are all
-  in recently deleted. The results stay until the project folder itself is
-  gone.
-- With the desktop app and `dsh web` open on the same memories, promoting
-  memories to `AGENTS.md` in both at the same time could drop some of the
-  promoted memories. Promotions now take turns under the memory folder's
-  write lock.
-- If a project memory was deleted for good while an undo was restoring it,
-  the undo could still write it back, bringing back a deleted secret or
-  removing a global memory with the same id. Restores now check each memory
-  again right before writing it back and skip it once it has been deleted.
-- After merging two conflicting memories into one, the only way to undo the
-  merge was the result card, which went away once you left the view;
-  Recently deleted could bring back only the merged-away memory. Its row
-  there now also has Undo this merge, which puts both memories back as they
-  were and returns the conflict to Waiting on you.
-- Undoing something that had already been undone or had expired showed an
-  internal message with an id, in Chinese even in the English interface. It
-  now says plainly that nothing was undone.
-- Conflict results and their notes on the memory page and in the side panel
-  now name the memories ("Kept “…”", "“…” was deleted") instead of calling
-  them A and B, since the deleted one is no longer on screen. A long name in
-  the result label is cut off with an ellipsis.
-- In the side panel, when the memory a suggestion would delete holds a
-  secret, the note said it would move to Recently deleted. It now says the
-  memory will be deleted permanently, as the memory page already did.
-- If the page reloaded, the connection dropped or the app answered with a
-  temporary error while the memory page was checking its action channel,
-  the following actions ran as `/memory` commands and left rows in the
-  conversation. The page now checks once more and, if that fails too, fails
-  that action and checks again on the next one.
-- When a session could not run a memory page action, for example because it
-  was open in another window, the page said only that the session was
-  unavailable. The message now carries the app's own error code and text.
-- Actions on the memory page, in the side panel and on chat cards that cannot
-  run because the session is open in another window, the session is busy or
-  the connection was interrupted now say so in the interface language,
-  instead of showing an error code.
-- A suggestion for a conflict was discarded as unreadable when the model's
-  reply had braces in the text around its answer. It is now read as long as
-  the reply holds exactly one answer.
-- Text that repeated a password label such as `password:` or the start of a
-  JWT many times in one long unbroken string could take seconds to check
-  for secrets, and the app stopped responding meanwhile. Such text is now
-  checked as quickly as any other text of the same length.
-- Hiding secrets in a memory that held tens of thousands of secret-like
-  values took time that grew with the square of their number. It now grows
-  in step with the length of the text.
-- When the model updated a memory that another memory had already replaced,
-  the change was reported as saved but went to a memory that is no longer
-  used and could not be undone. `memory_save` now refuses it and tells the
-  model which memory replaced it, so the update goes there instead.
-- When the list in the side panel refreshed while deleting a new memory or
-  undoing that delete, the row could vanish and keyboard focus jumped to
-  another control or was lost. The row now stays in place until the action
-  finishes, also when it was the only memory, and focus stays on that row.
-- After a delete in the side panel failed, or the confirmation for a memory
-  with a secret was cancelled, deleting that memory elsewhere made the side
-  panel show it as deleted there, sometimes with the warning meant for
-  secrets. It is now simply removed, like other memories deleted elsewhere.
-- A conflict suggestion, or a plan written from your request, could come back
-  as not generated when the model chose to merge or rewrite but left out the
-  new text, and you had to ask for it again. The model is now asked once more
-  on its own to include the text.
-- A conflict you kept or dismissed was not reported again when only the fact
-  time or validity of one of its memories changed.
-- A checkup of all memories left out a project whose memory folder could not
-  be listed, and cleared earlier results as if everything had been read. The
-  project now stays in the checkup and is reported as not fully read.
-- `memory_health` for all memories failed as a whole when one project could
-  not be read, and left out a project that held only files it could not
-  parse, so their problems went unreported. It now lists the same projects
-  as a checkup of all memories, counts unparseable files against their
-  project, and marks a project it could not read in full instead of scoring
-  it as healthy.
-- `memory_health` presented how many memories the last checkup covered as if
-  it had checked them just now. It now says the figures come from the last
-  checkup.
-- Deleting a memory from a page that had not yet caught up with a promotion
-  or a move made elsewhere said the memory might have been deleted elsewhere,
-  although a copy of it still existed in another scope. It now says the
-  memory was just changed or moved elsewhere and deletes nothing.
-- A memory whose summary spanned several lines, for example with a line
-  starting with `###`, added what looked like extra headings to the memory
-  list loaded into a chat. A memory's name, summary and tags are now kept on
-  its one line there, and angle brackets in them no longer read as tags.
+  change, was treated as empty: the chat went without those memories for the
+  rest of the session, `MEMORY.md` was rewritten without it and dismissed
+  over-budget reminders came back. The chat is now told, the next message
+  reads the folder again, and routine upkeep leaves the archive, recall
+  counts, topic index and `MEMORY.md` alone until every folder can be listed.
+- A memory file with a timestamp outside the range of a date made the next
+  change to it fail, and a memory moved into `.archive/` by hand came back
+  into use when accepted or rewritten. The first now goes to quarantine like
+  other malformed files, and the second is treated as deleted.
+- Promoting memories to `AGENTS.md` from the desktop app and `dsh web` at the
+  same time could drop some of them; promotions now take turns under the write
+  lock.
+- Deleted memories could come back: one past its days in Recently deleted
+  could still be restored until the next cleanup, and an undo restoring a
+  project memory could write it back after it was deleted for good, bringing
+  back a deleted secret. Both are now refused, and restores check each memory
+  right before writing.
+- Undoing something already undone or expired showed an internal message, in
+  Chinese even in the English interface; it now says nothing was undone.
+
+#### Interface and settings
+- Memory page cards acted on what they showed when opened: a card could undo
+  tags edited in the file meanwhile, and deleting a memory just promoted or
+  moved elsewhere said it might have been deleted. A card now asks for a
+  refresh when the memory changed, and the delete says the memory moved and
+  deletes nothing.
+- After a temporary connection error, Memory page actions could run as
+  `/memory` commands and leave rows in the conversation, and actions that
+  could not run said only that the session was unavailable. The page now
+  checks its action channel again first, and a failed action says whether the
+  session is open in another window, busy or disconnected, in the interface
+  language.
 - After Undo on a deleted memory in a chat's saved-memories card, the card
-  showed the memory and its delete button again before the restore had
-  finished. The card now stays deleted, with Undo shown as busy, until the
-  memory is back.
-- An unexpected error during an automatic checkup, or while applying a change
-  to the plugin's settings, closed DeepSeek Harness. The error is now written
-  to the log, and an automatic checkup that hit it counts as failed and is
-  retried like other failed checkups.
-- A conflict you resolved while a checkup was running could come back as
-  pending when that checkup finished, because it recorded what it had read
-  before your change and treated your verdict as out of date. A checkup now
-  reads the memories again before recording a finding, along with the
-  `AGENTS.md` or `CLAUDE.md` a memory conflicts with, and drops the finding if
-  any of them changed since it first read them.
-- Screen readers now read each setting's explanation right after its control
-  on the Settings page; the page looks the same.
+  showed the memory again before the restore had finished; it now shows Undo
+  as busy until the memory is back.
+- In the side panel, a suggestion that would delete a memory holding a secret
+  now says it is deleted permanently, not moved to Recently deleted. Rows stay
+  in place and keep keyboard focus while a delete or undo runs, and a memory
+  deleted elsewhere after a failed or cancelled delete is simply removed
+  instead of showing the secrets warning.
+- Screen readers now read each setting's explanation right after its control.
 
 ## [0.2.0] - 2026-11-21
 
