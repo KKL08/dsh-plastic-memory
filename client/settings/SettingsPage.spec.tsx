@@ -84,9 +84,9 @@ describe('四个标签页的渲染', () => {
     expect(tab('超出上限时', '严格按上限')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText(/自动放宽：超出的照常带入/)).toBeInTheDocument()
     expect(screen.getByText(/严格按上限：超出的不带入/)).toBeInTheDocument()
-    expect(tab('什么时候回去核对', '主动积极')).toHaveAttribute('aria-selected', 'true')
-    expect(tab('什么时候回去核对', '仅你要求时')).toBeInTheDocument()
-    expect(tab('什么时候回去核对', '遇到矛盾或高风险时')).toBeInTheDocument()
+    expect(tab('核对溯源策略', '主动核对')).toHaveAttribute('aria-selected', 'true')
+    expect(tab('核对溯源策略', '只在你要求时')).toBeInTheDocument()
+    expect(tab('核对溯源策略', '遇到矛盾或高风险时')).toBeInTheDocument()
   })
 
   it('怎么管：没有体检开关和自动体检占位；灵敏度说明带数值、AGENTS.md 说明插件不再管理、最近删除入口、memoryRoot 只读', () => {
@@ -97,20 +97,20 @@ describe('四个标签页的渲染', () => {
     expect(screen.queryByText('规划中')).toBeNull()
     expect(screen.queryByRole('tablist', { name: '自动体检' })).toBeNull()
     expect(screen.queryByText('体检已在配置文件里关闭')).toBeNull()
-    expect(screen.getByText('健康分低于 60 分、或冲突等了 14 天以上时提醒你。')).toBeInTheDocument()
+    expect(screen.getByText('健康分低于 60 分，或冲突超过 14 天没处理时，提醒你。')).toBeInTheDocument()
     fireEvent.click(tab('提醒的灵敏度', '积极'))
-    expect(screen.getByText('健康分低于 80 分、或冲突等了 3 天以上时提醒你。')).toBeInTheDocument()
-    expect(screen.getByText(/插件不再管理这些内容/)).toBeInTheDocument()
+    expect(screen.getByText('健康分低于 80 分，或冲突超过 3 天没处理时，提醒你。')).toBeInTheDocument()
+    expect(screen.getByText(/AGENTS.md：由 DeepSeek Harness 直接读取，插件不再管理/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看最近删除 ›' }))
     expect(onOpen).toHaveBeenCalledWith({ view: 'deleted', scope: { kind: 'all' } })
     expect(screen.getByText('/home/me/.dsh/memories')).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: '记忆文件位置' })).toBeNull()
   })
 
-  it('外观：主题色两档，默认艾拉主题色；改成大肥鱼主题色确认后写 accent', async () => {
+  it('其他设置：主题色两档，默认艾拉主题色；改成大肥鱼主题色确认后写 accent', async () => {
     const { form } = setup()
-    open('外观')
-    expect(screen.getByRole('tabpanel', { name: '外观' })).toBeInTheDocument()
+    open('其他设置')
+    expect(screen.getByRole('tabpanel', { name: '其他设置' })).toBeInTheDocument()
     expect(tab('主题色', '艾拉主题色')).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(tab('主题色', '大肥鱼主题色'))
     fireEvent.click(save())
@@ -223,7 +223,7 @@ describe('保存：revision 冻结、冲突、非法值', () => {
   it('编辑中别处改了配置：保存仍带冻结的 revision，被拒后提示冲突、锁住保存；载入最新配置后按新 revision 再改', async () => {
     const { form } = setup()
     open('怎么用')
-    fireEvent.click(tab('什么时候回去核对', '主动积极'))
+    fireEvent.click(tab('核对溯源策略', '主动核对'))
     act(() => { form.externalChange([{ op: 'set', path: ['template'], value: 'office' }]) })
     expect(screen.getByRole('radio', { name: '办公', hidden: true })).toBeChecked()
     await clickSave(form)
@@ -234,8 +234,8 @@ describe('保存：revision 冻结、冲突、非法值', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '载入最新配置' }))
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(tab('什么时候回去核对', '遇到矛盾或高风险时')).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(tab('什么时候回去核对', '主动积极'))
+    expect(tab('核对溯源策略', '遇到矛盾或高风险时')).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(tab('核对溯源策略', '主动核对'))
     await clickSave(form)
     expect(form.calls[1]!.expectedRevision).toBe(2)
     await waitFor(() => { expect(form.value.evidenceLookup).toBe('active') })
@@ -274,11 +274,10 @@ describe('保存：revision 冻结、冲突、非法值', () => {
     expect(screen.getByRole('button', { name: '新建场景' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '新建类型' })).toBeDisabled()
     open('怎么用')
-    expect(screen.getByRole('switch', { name: '检索结果附带原话' })).toBeDisabled()
-    expect(within(screen.getByRole('group', { name: '每次检索带的其他原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: '记忆附带出处原话' })).toBeDisabled()
+    expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
     open('怎么管')
     expect(tab('提醒的灵敏度', '积极')).toBeDisabled()
-    expect(screen.getByRole('switch', { name: '状态变了时，提醒复查相关的决定' })).toBeDisabled()
   })
 })
 
@@ -288,9 +287,9 @@ describe('上限说明：默认值约合多少字', () => {
   it('写明默认 4,000 约合多少字，不展开按字符换算的口径', () => {
     setup()
     const hint = description(screen.getByLabelText('带入上限（token）'))
-    expect(hint).toHaveTextContent('默认 4,000，约合 6,700 个汉字或 13,000 个英文字符。')
+    expect(hint).toHaveTextContent('默认 4,000，约 6,700 个汉字或 13,000 个英文字符。')
     expect(hint).not.toHaveTextContent('0.6 token')
-    expect(hint).toHaveTextContent('对话中检索到的记忆不计入。')
+    expect(hint).toHaveTextContent('对话中检索到的记忆不算在内。')
   })
 
   it('英文文案同一口径', () => {
@@ -316,10 +315,10 @@ describe('用户词典路径', () => {
 describe('配置文件关掉体检时置灰', () => {
   const off = (enabled: boolean) => section({ governance: { enabled, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } })
 
-  it('灵敏度、跨项目去向置灰保留，说明都写「体检已在配置文件里关闭」；界面上没有能打开它的开关', () => {
+  it('灵敏度、适用所有项目的记忆去向置灰保留，说明都写「体检已在配置文件里关闭」；界面上没有能打开它的开关', () => {
     setup({ value: off(false) })
     open('怎么管')
-    for (const group of ['提醒的灵敏度', '跨项目的记忆放到']) {
+    for (const group of ['提醒的灵敏度', '适用所有项目的记忆放到']) {
       const list = screen.getByRole('tablist', { name: group })
       for (const button of within(list).getAllByRole('tab')) expect(button).toBeDisabled()
       const item = list.closest('.pm-setting')!
@@ -337,8 +336,8 @@ describe('配置文件关掉体检时置灰', () => {
     open('怎么管')
     act(() => { form.externalChange([{ op: 'set', path: ['governance', 'enabled'], value: true }]) })
     expect(tab('提醒的灵敏度', '积极')).toBeEnabled()
-    expect(tab('跨项目的记忆放到', 'AGENTS.md')).toBeEnabled()
-    expect(screen.getByText('健康分低于 70 分、或冲突等了 7 天以上时提醒你。')).toBeInTheDocument()
+    expect(tab('适用所有项目的记忆放到', 'AGENTS.md')).toBeEnabled()
+    expect(screen.getByText('健康分低于 70 分，或冲突超过 7 天没处理时，提醒你。')).toBeInTheDocument()
     expect(screen.queryByText('体检已在配置文件里关闭')).toBeNull()
   })
 
@@ -418,7 +417,7 @@ describe('状态卡', () => {
     expect(within(banner).queryByRole('status')).toBeNull()
   })
 
-  it('「打开记忆页 ›」落在「全部」的处理视图，不管有没有等你决定的事', () => {
+  it('「打开记忆页 ›」落在「全部记忆总览」的处理视图，不管有没有等你决定的事', () => {
     const { onOpen, gateway } = setup()
     fireEvent.click(screen.getByRole('button', { name: '打开记忆页 ›' }))
     expect(onOpen).toHaveBeenLastCalledWith({ view: 'todo', scope: { kind: 'all' } })
@@ -439,7 +438,7 @@ describe('状态卡', () => {
 describe('设置项的说明和控件关联', () => {
   afterEach(() => { vi.restoreAllMocks() })
 
-  it.each(['怎么用', '怎么管', '外观'])('%s：带说明的每一项，说明都念在它的控件上', (name) => {
+  it.each(['怎么用', '怎么管', '其他设置'])('%s：带说明的每一项，说明都念在它的控件上', (name) => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
     setup()
     open(name)
@@ -856,5 +855,25 @@ describe('体检用的模型', () => {
     expect(enT('settings.checkupModel.label')).toBe('Model for checkups')
     expect(enT('settings.checkupModel.follow')).toBe('Follow the default model')
     expect(enT('settings.checkupModel.listPartial', { providers: 'Provider X' })).toBe("Couldn't load the models from Provider X. Reopen this page to try again.")
+  })
+})
+
+describe('体检小节的「自动体检」', () => {
+  const item = () => screen.getByText('自动体检', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
+
+  it('说明在记忆页标题行按范围设；点「去记忆页 ›」打开记忆页「全部记忆总览」的处理视图', () => {
+    const { onOpen } = setup()
+    open('怎么管')
+    expect(item()).toHaveTextContent('在记忆页标题行按范围设多久自动体检一次。')
+    fireEvent.click(within(item()).getByRole('button', { name: '去记忆页 ›' }))
+    expect(onOpen).toHaveBeenCalledWith({ view: 'todo', scope: { kind: 'all' } })
+  })
+
+  it('配置文件关掉体检：置灰，说明换成原因', () => {
+    setup({ value: section({ governance: { enabled: false, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } }) })
+    open('怎么管')
+    expect(item()).toHaveClass('pm-setting--disabled')
+    expect(item().querySelector('.pm-setting-hint')).toHaveTextContent(/^体检已在配置文件里关闭$/)
+    expect(within(item()).getByRole('button', { name: '去记忆页 ›' })).toBeDisabled()
   })
 })

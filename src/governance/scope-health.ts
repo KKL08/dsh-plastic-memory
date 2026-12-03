@@ -248,7 +248,7 @@ export function issueSummary(result: ScopeHealthResult): string {
 
 /** 工具输出里「已忽略」那一行（health、scan 共用）：告诉 agent 这些是用户有意保留的，不要主动去改。 */
 export function ignoredNote(count: number): string | undefined {
-  return count > 0 ? `已忽略 ${count} 条（用户可在记忆页「处理」视图的「不再提醒」里恢复）` : undefined
+  return count > 0 ? `已忽略 ${count} 条（用户可在记忆页「待处理」视图的「不再提醒」里恢复）` : undefined
 }
 
 /** 覆盖停下的原因（还有没查到的时候说）。 */

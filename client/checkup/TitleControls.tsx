@@ -1,6 +1,6 @@
 /**
  * 记忆页标题行右边的两个控件，都作用于左栏选中的范围（DESIGN.md Buttons「立即体检」「自动体检按钮」、Auto Checkup Menu）：
- * - 「自动体检 ⌄」写实际生效的频率，点开菜单改。「全部」的值是默认值；全局和项目的第一项是「跟随全部（当前值）」，
+ * - 「自动体检 ⌄」写实际生效的频率，点开菜单改。总览（「全部」）的值是默认值；全局记忆和项目的第一项是「跟随默认（当前值）」，
  *   选具体值就是单独设置（和默认值相同也算）。「全部」的菜单分两节列出不按默认频率走的范围（各带个数、每节先列 3 个，
  *   其余点「还有 N 个」在原处展开）：单独设置了的，每行能「改回跟随」，点了这一行消失、菜单不关；开了记忆梦境的，每行「去看」
  *   切到那个范围的记忆梦境视图。两节只列有记忆的范围，和状态条同一个口径（dreams-duty.ts）。
@@ -475,7 +475,7 @@ function MenuSection({ title, rows, listRef }: {
 
 /**
  * 开了记忆梦境的项目或全局：标题行写「已开启记忆梦境 ⇅」，样式同自动体检按钮。点开一小块说明（关法和焦点回位同「立即体检」的说明弹层）：
- * 为什么不再按频率另跑、原来的频率留着（跟随「全部」的说关掉后按「全部」查），加一项「查看记忆梦境」切到本范围的记忆梦境视图。
+ * 为什么不再按频率另跑、原来的频率留着（跟随默认的说关掉后按默认频率查），加一项「查看记忆梦境」切到本范围的记忆梦境视图。
  */
 function DreamsOn({ scope, nav, view }: { scope: Exclude<PageScope, { kind: 'all' }>; nav: NavStore; view: CheckupView }) {
   const t = useT()
@@ -614,12 +614,11 @@ export function OwnList({ title, rows, onUnfollow }: {
 }
 
 /**
- * 按范围设一个值的菜单外壳（自动体检、记忆梦境、回看补记共用，DESIGN.md Auto Checkup Menu）：透明按钮写名称和当前值，点开菜单；
+ * 按范围设一个值的菜单外壳（自动体检、记忆梦境共用，DESIGN.md Auto Checkup Menu）：透明按钮写名称和当前值，点开菜单；
  * 打开时焦点落在选中项，上下键在项间移动、回车空格当场选中、Esc 关并把焦点放回按钮，点菜单外或焦点离开时收起（先调 onDismiss）。
  * 缺省右对齐，会伸出视口左缘时改左对齐；align 给 start 时一律左对齐（按钮在所在区域左侧时用）。菜单内容由 children 画，拿到关菜单和列出菜单项的函数。
- * dimNote：这个值此刻不生效的原因：按钮变淡、标成不可用，悬停和读屏念出它，菜单打不开。
  */
-export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote, align = 'end', onOpen, onDismiss, onClose, children }: {
+export function ScopeMenu({ label, value, aria, title, foot, failedNote, align = 'end', onOpen, onDismiss, onClose, children }: {
   label: string
   value: string
   aria: string
@@ -627,7 +626,6 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote
   foot: string
   /** 上次保存没成功的提示，按钮旁写一句。 */
   failedNote?: string | undefined
-  dimNote?: string | undefined
   /** 菜单靠按钮哪一边展开。 */
   align?: 'start' | 'end'
   onOpen?: () => void
@@ -674,7 +672,6 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote
   })
 
   const toggle = () => {
-    if (dimNote !== undefined) return
     if (isOpen) { dismiss(); return }
     onOpen?.()
     setStartAligned(align === 'start' || (trigger.current?.getBoundingClientRect().right ?? Infinity) - MENU_WIDTH < EDGE)
@@ -715,10 +712,8 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, dimNote
       <button
         ref={trigger}
         type="button"
-        className={dimNote === undefined ? 'pm-auto-trigger' : 'pm-auto-trigger pm-auto-trigger--dim'}
-        aria-label={dimNote === undefined ? aria : `${aria} ${dimNote}`}
-        title={dimNote}
-        aria-disabled={dimNote === undefined ? undefined : true}
+        className="pm-auto-trigger"
+        aria-label={aria}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
@@ -791,9 +786,6 @@ export const titleControlsCss = `
   background: transparent; font: inherit; font-size: 13px; line-height: 1.5; white-space: nowrap; color: var(--pm-text-2); cursor: pointer;
 }
 .pm-auto-trigger:hover, .pm-auto-trigger[aria-expanded='true'] { background: var(--pm-hover); }
-.pm-auto-trigger--dim { cursor: not-allowed; }
-.pm-auto-trigger--dim:hover { background: transparent; }
-.pm-auto-trigger--dim .pm-auto-value { color: var(--pm-text-2); }
 .pm-auto-value { color: var(--pm-text); }
 .pm-auto-menu { width: 272px; padding: 6px; display: flex; flex-direction: column; }
 /* 菜单长过可视区域时在菜单里滚动（max-height 由打开时按菜单位置量出） */

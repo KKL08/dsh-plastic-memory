@@ -36,7 +36,7 @@ describe('记忆梦境视图', () => {
     await waitFor(() => { expect(tab().querySelector('.pm-tab-count')).toHaveTextContent('2') })
     expect(reports().map(e => e.command)).toEqual([{ cmd: 'dreams-report', scope: APP }])
     expect(within(screen.getByRole('tabpanel')).getByRole('region', { name: '等你看的稿' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: /^处理/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /^待处理/ }))
     expect(tab().querySelector('.pm-tab-count')).toHaveTextContent('2')
   })
 })

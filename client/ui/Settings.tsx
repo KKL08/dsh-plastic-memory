@@ -4,11 +4,12 @@
  *   主按钮没有改动时 .4 置灰）。离开页面丢弃暂存改动由调用方 onDiscard 处理。
  *   和宿主不同：页面长，保存行吸在可视区底部（滚到页尾时回到原位），有改动时按钮后面写还有几项没保存。
  *   bottom 取 -48px：宿主插件页的滚动容器（.page）底部内边距 48px，吸附按内边距内沿算，不抵掉会悬在窗口底上方、下面露出内容。
- * - SettingsSection：设置页每个分页里的一个小节（带入、检索、体检…）：标题和一句「什么时候发生、花多少」在卡外上方，卡下可有一行脚注。
- *   分页本身（「记什么 · 怎么用 · 怎么管 · 外观」）是页内顶部标签，不在这里。
- * - SettingsCard：小节里的那张卡；「记什么」「外观」两页不分小节，直接一张卡。
+ * - SettingsSection：设置页每个分页里的一个小节（带入、检索、体检…）：标题和一句「什么时候发生」在卡外上方，卡下不放东西。
+ *   分页本身（「记什么 · 怎么用 · 怎么管 · 其他设置」）是页内顶部标签，不在这里。
+ * - SettingsCard：小节里的那张卡；「记什么」「其他设置」两页不分小节，直接一张卡。
  * - SettingsItem：卡片里的一项，上下各 14px，项与项之间 0.5px 细线（画在卡的左右内边距里，不通栏）；sub 是跟着上一项的子项，
  *   缩进 16px、和上一项之间不画线。SettingsSwitchItem 是开关一项：标签和说明在左，开关在右（同宿主 Switch 行）。
+ *   项的动作按钮（删除）放在项名那一行的行尾（action）；跳转链接放在项名下面、靠左，由调用方写在控件位置。
  *   说明带 id，项里的控件经 useSettingsHintId 挂上 aria-describedby（读屏念完名字接着念说明）。
  * - 「记什么」的卡片里是两段小卡（.pm-subgroup：场景、记忆类型），段与段之间同样一条细线；每段前一个小标题（.pm-subgroup-title），
  *   小卡排成网格（.pm-tiles，同宿主 Agent 预设的卡片网格），卡身 .pm-tile-main、卡脚 .pm-tile-foot（细线隔开的操作），
@@ -60,15 +61,13 @@ export function SettingsForm({ state, pending, onSave, onDiscard, children }: {
   )
 }
 
-/** 一个小节：标题、说明（和标题后的小标签）在卡外上方，项在卡里，脚注在卡下；整节是一个以标题命名的区域。 */
-export function SettingsSection({ title, description, badge, footnote, children }: {
+/** 一个小节：标题、说明（和标题后的小标签）在卡外上方，项在卡里；整节是一个以标题命名的区域。 */
+export function SettingsSection({ title, description, badge, children }: {
   title: ReactNode
   /** 标题后面同一行的一句说明。 */
   description: ReactNode
   /** 标题后的小标签（如「实验性」），读屏念在标题里。 */
   badge?: ReactNode
-  /** 卡下的一行脚注。 */
-  footnote?: ReactNode
   children: ReactNode
 }) {
   const titleId = useId()
@@ -80,7 +79,6 @@ export function SettingsSection({ title, description, badge, footnote, children 
         <p className="pm-sec-desc">{description}</p>
       </div>
       <SettingsCard>{children}</SettingsCard>
-      {footnote !== undefined ? <p className="pm-sec-foot">{footnote}</p> : null}
     </section>
   )
 }
@@ -103,6 +101,8 @@ interface ItemProps {
   sub?: boolean
   /** 标签后的小标签（如「实验性」），不进控件的名字。 */
   badge?: ReactNode
+  /** 项名那一行行尾的动作按钮（如删除），和控件一样拿得到这一项说明的 id。 */
+  action?: ReactNode
 }
 
 /** 所在设置项说明的 id；这一项没有说明、或不在设置项里时为 undefined。 */
@@ -136,12 +136,12 @@ function ItemLabel({ label, htmlFor, labelId, badge }: Pick<ItemProps, 'label' |
   return badge === undefined ? text : <span className="pm-setting-head">{text}{badge}</span>
 }
 
-/** 卡里的一项：标签在上，控件和说明在下。 */
-export function SettingsItem({ children, hint, ...props }: ItemProps & { children: ReactNode }) {
+/** 卡里的一项：标签在上（有行尾动作时和它排成一行），控件和说明在下。 */
+export function SettingsItem({ children, hint, action, ...props }: ItemProps & { children: ReactNode }) {
   const item = useItemHint(hint)
   return (
     <div className={itemClass('pm-setting', props)}>
-      <ItemLabel {...props} />
+      {action === undefined ? <ItemLabel {...props} /> : <div className="pm-setting-row"><ItemLabel {...props} />{item.control(action)}</div>}
       {item.control(children)}
       {item.hint}
     </div>
@@ -178,7 +178,6 @@ export const settingsCss = `
 .pm-sec-title { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--pm-text); }
 .pm-sec-title .pm-chip { font-weight: 400; }
 .pm-sec-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--pm-text-3); }
-.pm-sec-foot { margin: 8px 0 0; padding: 0 16px; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
 .pm-group-card { padding: 0 16px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px); background: var(--pm-bg); }
 .pm-setting { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px 0; }
 .pm-setting + .pm-setting { border-top: .5px solid var(--pm-line); }
@@ -186,9 +185,12 @@ export const settingsCss = `
 .pm-setting + .pm-setting--sub { border-top: 0; padding-top: 0; }
 .pm-setting--switch { flex-direction: row; justify-content: space-between; gap: 24px; }
 .pm-setting-text { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.pm-setting-row { display: flex; align-self: stretch; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
 .pm-setting-head { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pm-setting-label { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--pm-text); }
 .pm-setting-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
+/* 说明里和上面几行隔开的补充一行（如核对溯源策略的「另外，…」） */
+.pm-setting-hint-gap { display: block; margin-top: 6px; }
 .pm-setting--disabled .pm-setting-label { color: var(--pm-text-3); }
 /* 上 14px 同设置项，下 16px 让网格离外框和分隔线一样远 */
 .pm-subgroup { padding: 14px 0 16px; }

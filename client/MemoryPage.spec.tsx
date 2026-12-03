@@ -85,20 +85,20 @@ function open(target: Parameters<typeof openMemoryPage>[2] = { view: 'todo' }, g
 }
 
 describe('左栏范围', () => {
-  it('依次是「全部」、全局、各项目按显示名的字母序；只剩最近删除的项目也列出', () => {
+  it('依次是「全部记忆总览」「全局记忆」、各项目按显示名的字母序；只剩最近删除的项目也列出', () => {
     open()
     const names = rail().getAllByRole('button').map(b => rowParts(b).name)
-    expect(names).toEqual(['全部', '全局', 'app', 'blog', 'zeta'])
+    expect(names).toEqual(['全部记忆总览', '全局记忆', 'app', 'blog', 'zeta'])
   })
 
-  it('每行副行写条数和分数，有密钥写「暂不打分」；「全部」写「N 个项目和全局」', () => {
+  it('每行副行写条数和分数，有密钥写「暂不打分」；「全部记忆总览」写「N 个项目和全局记忆」', () => {
     open()
     expect(rail().getAllByRole('button').map(b => rowParts(b).sub)).toEqual([
-      '3 个项目和全局', '1 条 · 85 分', '2 条 · 60 分', '0 条', '1 条 · 暂不打分',
+      '3 个项目和全局记忆', '1 条 · 85 分', '2 条 · 60 分', '0 条', '1 条 · 暂不打分',
     ])
   })
 
-  it('一个项目都没有：「全部」的副行、标题行和状态条都写「只有全局」，不写「0 个项目」', () => {
+  it('一个项目都没有：「全部记忆总览」的副行、标题行和状态条都写「只有全局记忆」，不写「0 个项目」', () => {
     const globalOnly = {
       pending: { ...pending, dot: 'none' as const, items: [], levelCounts: levelCountsOf([]) },
       library: { ...library, layers: [{ layer: GLOBAL, items: [g1] }] },
@@ -106,9 +106,9 @@ describe('左栏范围', () => {
       health: { ...health, layers: [healthScope(GLOBAL, 85, 'green')] },
     }
     open({ view: 'todo', scope: { kind: 'all' } }, createFakeGateway({ views: globalOnly }))
-    expect(rowParts(railRow('全部')).sub).toBe('只有全局')
-    expect(document.querySelector('.pm-head-title')!.parentElement).toHaveTextContent('只有全局')
-    expect(screen.getByRole('region', { name: '记忆状况' })).toHaveTextContent('只有全局，共 1 条记忆')
+    expect(rowParts(railRow('全部记忆总览')).sub).toBe('只有全局记忆')
+    expect(document.querySelector('.pm-head-title')!.parentElement).toHaveTextContent('只有全局记忆')
+    expect(screen.getByRole('region', { name: '记忆状况' })).toHaveTextContent('只有全局记忆，共 1 条记忆')
     expect(document.body).not.toHaveTextContent('0 个项目')
   })
 
@@ -117,7 +117,7 @@ describe('左栏范围', () => {
     ['读取失败', { status: 'error' as const, message: 'boom' }],
   ])('记忆%s时副行不写条数，分数照写', (_label, libraryState) => {
     open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, library: libraryState } }))
-    expect(rowParts(railRow('全局')).sub).toBe('85 分')
+    expect(rowParts(railRow('全局记忆')).sub).toBe('85 分')
     expect(rowParts(railRow('app')).sub).toBe('60 分')
     expect(rowParts(railRow('zeta')).sub).toBe('暂不打分')
     expect(rail().getAllByRole('button').map(b => rowParts(b).sub).join('|')).not.toMatch(/\d+ 条/)
@@ -126,7 +126,7 @@ describe('左栏范围', () => {
   it('配置文件关掉体检：副行只写条数，不写分数', () => {
     open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, health: { ...health, governanceEnabled: false } } }))
     expect(rail().getAllByRole('button').map(b => rowParts(b).sub)).toEqual([
-      '3 个项目和全局', '1 条', '2 条', '0 条', '1 条',
+      '3 个项目和全局记忆', '1 条', '2 条', '0 条', '1 条',
     ])
   })
 
@@ -140,13 +140,13 @@ describe('左栏范围', () => {
     expect(within(panel()).queryByRole('button', { name: '撤销本次融合' })).toBeNull()
   })
 
-  it('有事要处理的行带标记和件数：密钥红三角，其余琥珀圆点；读屏念「N 件待处理」，含密钥时说明；「全部」按条目去重', () => {
+  it('有事要处理的行带标记和件数：密钥红三角，其余琥珀圆点；读屏念「N 件待处理」，含密钥时说明；「全部记忆总览」按条目去重', () => {
     open()
     const marker = (name: string) => railRow(name).querySelector('.pm-marker')?.getAttribute('data-pm-marker')
-    expect(rowParts(railRow('全部')).badge).toBe('3，3 件待处理，含密钥')
-    expect(marker('全部')).toBe('secret')
-    expect(rowParts(railRow('全局')).badge).toBe('1，1 件待处理')
-    expect(marker('全局')).toBe('pending')
+    expect(rowParts(railRow('全部记忆总览')).badge).toBe('3，3 件待处理，含密钥')
+    expect(marker('全部记忆总览')).toBe('secret')
+    expect(rowParts(railRow('全局记忆')).badge).toBe('1，1 件待处理')
+    expect(marker('全局记忆')).toBe('pending')
     expect(rowParts(railRow('app')).badge).toBe('2，2 件待处理')
     expect(rowParts(railRow('blog')).badge).toBe('')
     expect(rowParts(railRow('zeta')).badge).toBe('1，1 件待处理，含密钥')
@@ -172,9 +172,9 @@ describe('左栏范围', () => {
     fireEvent.click(railRow('zeta'))
     expect(nav.get().scope).toEqual(ZETA)
     expect(railRow('zeta')).toHaveAttribute('aria-current', 'true')
-    expect(railRow('全部')).not.toHaveAttribute('aria-current')
+    expect(railRow('全部记忆总览')).not.toHaveAttribute('aria-current')
     expect(gateway.sessionRequests.at(-1)).toBe('/w/zeta')
-    fireEvent.click(railRow('全局'))
+    fireEvent.click(railRow('全局记忆'))
     expect(gateway.sessionRequests.at(-1)).toBeUndefined()
   })
 
@@ -191,17 +191,17 @@ describe('左栏范围', () => {
 
   it('上下键在范围间移动并选中，焦点跟着走；只有选中行在 Tab 序列里', () => {
     const { nav } = open()
-    railRow('全部').focus()
-    fireEvent.keyDown(railRow('全部'), { key: 'ArrowDown' })
+    railRow('全部记忆总览').focus()
+    fireEvent.keyDown(railRow('全部记忆总览'), { key: 'ArrowDown' })
     expect(nav.get().scope).toEqual(GLOBAL)
-    expect(railRow('全局')).toHaveFocus()
-    fireEvent.keyDown(railRow('全局'), { key: 'ArrowDown' })
+    expect(railRow('全局记忆')).toHaveFocus()
+    fireEvent.keyDown(railRow('全局记忆'), { key: 'ArrowDown' })
     expect(railRow('app')).toHaveFocus()
     fireEvent.keyDown(railRow('app'), { key: 'ArrowUp' })
-    fireEvent.keyDown(railRow('全局'), { key: 'ArrowUp' })
+    fireEvent.keyDown(railRow('全局记忆'), { key: 'ArrowUp' })
     expect(nav.get().scope).toEqual({ kind: 'all' })
-    fireEvent.keyDown(railRow('全部'), { key: 'ArrowUp' })
-    expect(railRow('全部')).toHaveFocus()
+    fireEvent.keyDown(railRow('全部记忆总览'), { key: 'ArrowUp' })
+    expect(railRow('全部记忆总览')).toHaveFocus()
     expect(rail().getAllByRole('button').map(b => b.tabIndex)).toEqual([0, -1, -1, -1, -1])
   })
 
@@ -218,17 +218,17 @@ describe('标题行与状态条', () => {
   const heading = () => document.querySelector<HTMLElement>('.pm-head-title')!
   const statusBar = () => screen.queryByRole('region', { name: '记忆状况' })
 
-  it('标题行：项目只写名称、不露路径，全局写「所有项目共用」，全部写「N 个项目和全局」', () => {
+  it('标题行：项目只写名称、不露路径，全局写「所有项目共用」，全部记忆总览写「N 个项目和全局记忆」', () => {
     open({ view: 'todo', scope: APP })
     expect(heading()).toHaveTextContent('app')
     expect(heading().parentElement).not.toHaveTextContent('/w/app')
     expect(heading().parentElement!.querySelector('[title="/w/app"]')).toBeNull()
-    fireEvent.click(railRow('全局'))
-    expect(heading()).toHaveTextContent('全局')
+    fireEvent.click(railRow('全局记忆'))
+    expect(heading()).toHaveTextContent('全局记忆')
     expect(heading().parentElement).toHaveTextContent('所有项目共用')
-    fireEvent.click(railRow('全部'))
-    expect(heading()).toHaveTextContent('全部')
-    expect(heading().parentElement).toHaveTextContent('3 个项目和全局')
+    fireEvent.click(railRow('全部记忆总览'))
+    expect(heading()).toHaveTextContent('全部记忆总览')
+    expect(heading().parentElement).toHaveTextContent('3 个项目和全局记忆')
   })
 
   it('分数分档：85 / 60 / 40 分别是绿、琥珀、红圆点，写良好 / 需要留意 / 有问题', () => {
@@ -253,7 +253,7 @@ describe('标题行与状态条', () => {
     expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('先处理')
   })
 
-  it('「全部」的状态条不打总分', () => {
+  it('「全部记忆总览」的状态条不打总分', () => {
     open()
     expect(statusBar()).toBeInTheDocument()
     expect(statusBar()).not.toHaveTextContent(/\d+ 分/)
@@ -261,11 +261,11 @@ describe('标题行与状态条', () => {
 })
 
 describe('视图切换与按范围筛选', () => {
-  it('四个视图依次是处理、记忆梦境、记忆查看、最近删除；计数跟着范围，最近删除为 0 时不写数，没打开过记忆梦境时不写稿数', () => {
+  it('四个视图依次是待处理、记忆梦境、记忆查看、最近删除；计数跟着范围，最近删除为 0 时不写数，没打开过记忆梦境时不写稿数', () => {
     open({ view: 'todo', scope: APP })
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆梦境', '记忆查看2', '最近删除'])
-    fireEvent.click(railRow('全部'))
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理3· 可整理 2', '记忆梦境', '记忆查看4', '最近删除1'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['待处理2· 可整理 1', '记忆梦境', '记忆查看2', '最近删除'])
+    fireEvent.click(railRow('全部记忆总览'))
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['待处理3· 可整理 2', '记忆梦境', '记忆查看4', '最近删除1'])
   })
 
   it('没打开过记忆梦境也写待采纳稿数（取待处理视图按范围带的数），别的窗口处理后跟着变', () => {
@@ -273,7 +273,7 @@ describe('视图切换与按范围筛选', () => {
     const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: withDrafts([{ scope: GLOBAL, count: 1 }, { scope: APP, count: 2 }]) }, respond: respondTopics })
     open({ view: 'todo', scope: APP }, gateway)
     expect(tab(/^记忆梦境/)).toHaveTextContent('记忆梦境2')
-    fireEvent.click(railRow('全部'))
+    fireEvent.click(railRow('全部记忆总览'))
     expect(tab(/^记忆梦境/)).toHaveTextContent('记忆梦境3')
     fireEvent.click(railRow('blog'))
     expect(tab(/^记忆梦境/)).toHaveTextContent(/^记忆梦境$/)
@@ -311,29 +311,29 @@ describe('视图切换与按范围筛选', () => {
 
   it('左栏件数和视图切换里的「处理 N」一致', () => {
     open()
-    for (const name of ['全部', '全局', 'app', 'zeta']) {
+    for (const name of ['全部记忆总览', '全局记忆', 'app', 'zeta']) {
       fireEvent.click(railRow(name))
       const n = rowParts(railRow(name)).badge.split('，')[0]
-      expect(tab(/^处理/).querySelector('.pm-tab-count')?.textContent).toBe(n)
+      expect(tab(/^待处理/).querySelector('.pm-tab-count')?.textContent).toBe(n)
     }
   })
 
-  it('选 app：处理视图只出现和 app 有关的条目；全局和 app 之间的冲突在全局、app 里都出现，在「全部」里只出现一次', () => {
+  it('选 app：处理视图只出现和 app 有关的条目；全局和 app 之间的冲突在全局、app 里都出现，在「全部记忆总览」里只出现一次', () => {
     open({ view: 'todo', scope: APP })
     expect(cardTitles()).toEqual(['全局和 app 说法相反', '这条适合所有项目', '很久没确认'])
-    fireEvent.click(railRow('全局'))
+    fireEvent.click(railRow('全局记忆'))
     expect(cardTitles()).toEqual(['全局和 app 说法相反', '已过有效期'])
-    fireEvent.click(railRow('全部'))
+    fireEvent.click(railRow('全部记忆总览'))
     expect(cardTitles().filter(title => title === '全局和 app 说法相反')).toHaveLength(1)
   })
 
-  it('「全部」里每条带范围胶囊（跨两个范围的带两个），选了具体范围就不带', () => {
+  it('「全部记忆总览」里每条带范围胶囊（跨两个范围的带两个），选了具体范围就不带', () => {
     open()
     const chips = (title: string) => {
       const card = within(panel()).getByRole('heading', { level: 3, name: title }).closest('header')!
       return [...card.querySelectorAll('.pm-pending-scope')].map(c => c.textContent)
     }
-    expect(chips('全局和 app 说法相反')).toEqual(['全局', 'app'])
+    expect(chips('全局和 app 说法相反')).toEqual(['全局记忆', 'app'])
     expect(chips('这条记忆里有密钥')).toEqual(['zeta'])
     fireEvent.click(railRow('app'))
     expect(chips('全局和 app 说法相反')).toEqual([])
@@ -351,8 +351,8 @@ describe('视图切换与按范围筛选', () => {
 
   it('左右键切视图，写回导航', () => {
     const { nav } = open()
-    tab(/^处理/).focus()
-    fireEvent.keyDown(tab(/^处理/), { key: 'ArrowRight' })
+    tab(/^待处理/).focus()
+    fireEvent.keyDown(tab(/^待处理/), { key: 'ArrowRight' })
     expect(nav.get().view).toBe('dreams')
     expect(tab(/^记忆梦境/)).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(tab(/^记忆梦境/), { key: 'ArrowRight' })
@@ -364,23 +364,23 @@ describe('视图切换与按范围筛选', () => {
 
   it('视图切换：右键到头绕回第一个、左键绕回最后一个，Home / End 到首尾，焦点跟着走', () => {
     const { nav } = open()
-    tab(/^处理/).focus()
-    fireEvent.keyDown(tab(/^处理/), { key: 'End' })
+    tab(/^待处理/).focus()
+    fireEvent.keyDown(tab(/^待处理/), { key: 'End' })
     expect(nav.get().view).toBe('deleted')
     expect(tab(/^最近删除/)).toHaveFocus()
     fireEvent.keyDown(tab(/^最近删除/), { key: 'ArrowRight' })
     expect(nav.get().view).toBe('todo')
-    expect(tab(/^处理/)).toHaveFocus()
-    fireEvent.keyDown(tab(/^处理/), { key: 'ArrowLeft' })
+    expect(tab(/^待处理/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^待处理/), { key: 'ArrowLeft' })
     expect(nav.get().view).toBe('deleted')
     expect(tab(/^最近删除/)).toHaveFocus()
     fireEvent.keyDown(tab(/^最近删除/), { key: 'Home' })
     expect(nav.get().view).toBe('todo')
-    expect(tab(/^处理/)).toHaveFocus()
-    fireEvent.keyDown(tab(/^处理/), { key: 'ArrowRight' })
+    expect(tab(/^待处理/)).toHaveFocus()
+    fireEvent.keyDown(tab(/^待处理/), { key: 'ArrowRight' })
     expect(tab(/^记忆梦境/)).toHaveFocus()
     fireEvent.keyDown(tab(/^记忆梦境/), { key: 'ArrowLeft' })
-    expect(tab(/^处理/)).toHaveFocus()
+    expect(tab(/^待处理/)).toHaveFocus()
   })
 
   it('入口直达：先写目标再切面板，页面跟着目标走', () => {
@@ -400,29 +400,29 @@ describe('视图切换与按范围筛选', () => {
 describe('落点与旧导航目标', () => {
   const titleRow = () => document.querySelector<HTMLElement>('.pm-head-main')!
 
-  it('从左栏图标进（没有入口写目标）落在「全部」的处理视图', () => {
+  it('从左栏图标进（没有入口写目标）落在「全部记忆总览」的处理视图', () => {
     const nav = createNavStore({ view: 'library', scope: APP })
     renderInShell(<MemoryPage nav={nav} />, createFakeGateway({ currentWorkspace: '/w/app', views }))
     expect(nav.get()).toEqual({ view: 'todo' })
-    expect(railRow('全部')).toHaveAttribute('aria-current', 'true')
-    expect(tab(/^处理/)).toHaveAttribute('aria-selected', 'true')
+    expect(railRow('全部记忆总览')).toHaveAttribute('aria-current', 'true')
+    expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
   })
 
   it('从对话进来落在那个对话的项目，标题行和左栏都标「当前对话」', () => {
     open({ view: 'todo', fromChat: true })
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')
-    expect(tab(/^处理/)).toHaveAttribute('aria-selected', 'true')
+    expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
     expect(within(titleRow()).getAllByText(/./).map(el => el.textContent)).toEqual(['app', '当前对话'])
     expect(rowParts(railRow('app')).sub).toMatch(/· 当前对话$/)
-    expect(rowParts(railRow('全局')).sub).not.toMatch(/当前对话/)
+    expect(rowParts(railRow('全局记忆')).sub).not.toMatch(/当前对话/)
   })
 
   it('对话的项目路径带末尾分隔符、视图里不带：认成同一个项目，左栏只列一次，件数照算，选它仍写视图里的路径', () => {
     const { nav } = open({ view: 'todo', fromChat: true }, createFakeGateway({ currentWorkspace: '/w/app/', views }))
-    expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部', '全局', 'app', 'blog', 'zeta'])
+    expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部记忆总览', '全局记忆', 'app', 'blog', 'zeta'])
     expect(railRow('app')).toHaveAttribute('aria-current', 'true')
     expect(rowParts(railRow('app')).sub).toMatch(/· 当前对话$/)
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['处理2· 可整理 1', '记忆梦境', '记忆查看2', '最近删除'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['待处理2· 可整理 1', '记忆梦境', '记忆查看2', '最近删除'])
     fireEvent.click(railRow('zeta'))
     fireEvent.click(railRow('app'))
     expect(nav.get().scope).toEqual(APP)
@@ -437,21 +437,21 @@ describe('落点与旧导航目标', () => {
   it('对话的项目没有待处理也没有可整理：落在记忆查看；没有记忆也列进左栏', () => {
     open({ view: 'todo', fromChat: true }, createFakeGateway({ currentWorkspace: '/w/new', views }))
     expect(railRow('new')).toHaveAttribute('aria-current', 'true')
-    expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部', '全局', 'app', 'blog', 'new', 'zeta'])
+    expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部记忆总览', '全局记忆', 'app', 'blog', 'new', 'zeta'])
     expect(tab(/^记忆查看/)).toHaveAttribute('aria-selected', 'true')
     // 落点只改一次：用户自己切回处理视图就停在处理
-    fireEvent.click(tab(/^处理/))
-    expect(tab(/^处理/)).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(tab(/^待处理/))
+    expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
   })
 
   it('从对话进来带了组或记忆：照目标落，不改去记忆查看', () => {
     open({ view: 'todo', fromChat: true, level: 'your-call' }, createFakeGateway({ currentWorkspace: '/w/blog', views }))
-    expect(tab(/^处理/)).toHaveAttribute('aria-selected', 'true')
+    expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
   })
 
   it('对话不在项目里：落在全局', () => {
     open({ view: 'todo', fromChat: true }, createFakeGateway({ currentWorkspace: undefined, views }))
-    expect(railRow('全局')).toHaveAttribute('aria-current', 'true')
+    expect(railRow('全局记忆')).toHaveAttribute('aria-current', 'true')
   })
 
   it('「查看详情」落在那条记忆所在范围的记忆查看，主题读到后高亮那一行', async () => {
@@ -465,12 +465,12 @@ describe('落点与旧导航目标', () => {
   it('旧目标「健康」落在处理视图；带组的焦点落在组标题', async () => {
     const { nav } = open({ tab: 'health', level: 'must-fix' })
     expect(nav.get()).toEqual({ view: 'todo', level: 'must-fix' })
-    expect(tab(/^处理/)).toHaveAttribute('aria-selected', 'true')
+    expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
     await waitFor(() => { expect(within(panel()).getByRole('heading', { level: 2, name: /^先处理/ })).toHaveFocus() })
   })
 
-  it('旧目标「待处理」「全部记忆」「最近删除」分别落在处理、记忆查看、最近删除', () => {
-    for (const [legacy, name] of [['pending', /^处理/], ['library', /^记忆查看/], ['deleted', /^最近删除/]] as const) {
+  it('旧目标「待处理」「全部记忆」「最近删除」分别落在待处理、记忆查看、最近删除', () => {
+    for (const [legacy, name] of [['pending', /^待处理/], ['library', /^记忆查看/], ['deleted', /^最近删除/]] as const) {
       open({ tab: legacy })
       expect(tab(name)).toHaveAttribute('aria-selected', 'true')
       cleanup()
@@ -483,7 +483,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
   const main = () => document.querySelector<HTMLElement>('.pm-main')!
   const scrollTo = (top: number) => { main().scrollTop = top; fireEvent.scroll(main()) }
 
-  it('旧目标「全部」带记忆：落到这条记忆所在的范围，高亮那一行；查不到的留在「全部」', async () => {
+  it('旧目标「全部记忆总览」带记忆：落到这条记忆所在的范围，高亮那一行；查不到的留在「全部记忆总览」', async () => {
     const { nav } = open({ tab: 'library', memoryId: 'a2' })
     await act(async () => {})
     expect(nav.get().scope).toEqual(APP)
@@ -492,7 +492,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
     cleanup()
     const { nav: other } = open({ tab: 'library', memoryId: 'gone' })
     expect(other.get().scope).toBeUndefined()
-    expect(railRow('全部')).toHaveAttribute('aria-current', 'true')
+    expect(railRow('全部记忆总览')).toHaveAttribute('aria-current', 'true')
   })
 
   it('折叠状态和分组方式切到处理再切回来、换范围再回来都还在；换范围清空搜索', async () => {
@@ -500,11 +500,11 @@ describe('记忆查看：落点、折叠与滚动', () => {
     await act(async () => {})
     fireEvent.click(within(panel()).getByRole('tab', { name: '按类型' }))
     fireEvent.click(groupToggle('行为偏好'))
-    fireEvent.click(tab(/^处理/))
+    fireEvent.click(tab(/^待处理/))
     fireEvent.click(tab(/^记忆查看/))
     expect(groupToggle('行为偏好')).toHaveAttribute('aria-expanded', 'false')
     fireEvent.change(within(panel()).getByRole('searchbox', { name: '搜索记忆' }), { target: { value: '没有这种东西' } })
-    fireEvent.click(railRow('全局'))
+    fireEvent.click(railRow('全局记忆'))
     fireEvent.click(railRow('app'))
     expect(within(panel()).getByRole('searchbox', { name: '搜索记忆' })).toHaveValue('')
     expect(within(panel()).getByRole('tab', { name: '按类型' })).toHaveAttribute('aria-selected', 'true')
@@ -514,7 +514,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
   it('换范围、切视图再回来，滚动位置还原；没来过的从顶部开始', () => {
     open({ view: 'library', scope: APP })
     scrollTo(300)
-    fireEvent.click(railRow('全局'))
+    fireEvent.click(railRow('全局记忆'))
     expect(main().scrollTop).toBe(0)
     scrollTo(50)
     fireEvent.click(railRow('app'))
@@ -523,7 +523,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
     expect(main().scrollTop).toBe(0)
     fireEvent.click(tab(/^记忆查看/))
     expect(main().scrollTop).toBe(300)
-    fireEvent.click(railRow('全局'))
+    fireEvent.click(railRow('全局记忆'))
     expect(main().scrollTop).toBe(50)
   })
 
@@ -536,7 +536,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
     const { gateway } = open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: { ...pending, items: withCard, levelCounts: levelCountsOf(withCard) } }, respond: respondTopics }))
     fireEvent.click(within(panel()).getByRole('button', { name: '去改这条记忆' }))
     await act(async () => {})
-    expect(railRow('全局')).toHaveAttribute('aria-current', 'true')
+    expect(railRow('全局记忆')).toHaveAttribute('aria-current', 'true')
     expect(tab(/^记忆查看/)).toHaveAttribute('aria-selected', 'true')
     const flashing = within(panel()).getAllByRole('listitem').filter(li => li.classList.contains('pm-flash'))
     expect(flashing).toHaveLength(1)
@@ -544,11 +544,11 @@ describe('记忆查看：落点、折叠与滚动', () => {
     expect(gateway.executed.map(e => e.command.cmd).filter(cmd => cmd !== 'topic-groups')).toEqual([])
   })
 
-  it('在「全部」点卡片上的范围名：落到那个范围的记忆查看，主题读到后那一行高亮并接住焦点，不还原那个范围上次的滚动；点左栏「全部」回到原处', async () => {
+  it('在「全部记忆总览」点卡片上的范围名：落到那个范围的记忆查看，主题读到后那一行高亮并接住焦点，不还原那个范围上次的滚动；点左栏「全部记忆总览」回到原处', async () => {
     open({ view: 'library', scope: APP })
     await act(async () => {})
     scrollTo(80)
-    fireEvent.click(railRow('全部'))
+    fireEvent.click(railRow('全部记忆总览'))
     fireEvent.click(groupToggle('更早'))
     scrollTo(200)
     fireEvent.click(within(panel()).getAllByRole('button', { name: '到「app」查看这条' })[1]!)
@@ -559,7 +559,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
     expect(flashing).toHaveLength(1)
     expect(flashing[0]).toHaveFocus()
     expect(main().scrollTop).toBe(200)
-    fireEvent.click(railRow('全部'))
+    fireEvent.click(railRow('全部记忆总览'))
     expect(main().scrollTop).toBe(200)
     expect(groupToggle('更早')).toHaveAttribute('aria-expanded', 'true')
   })
@@ -572,8 +572,8 @@ describe('窄屏', () => {
     const openSettings = vi.fn()
     const nav = createNavStore(undefined, { openSettings })
     renderInShell(<MemoryPage nav={nav} />, createFakeGateway({ views }))
-    expect(within(select()).getAllByRole('option').map(o => o.textContent)).toEqual(['全部', '全局', 'app', 'blog', 'zeta'])
-    expect(select()).toHaveDisplayValue('全部')
+    expect(within(select()).getAllByRole('option').map(o => o.textContent)).toEqual(['全部记忆总览', '全局记忆', 'app', 'blog', 'zeta'])
+    expect(select()).toHaveDisplayValue('全部记忆总览')
     fireEvent.change(select(), { target: { value: within(select()).getByRole('option', { name: 'zeta' }).getAttribute('value') } })
     expect(nav.get().scope).toEqual(ZETA)
     expect(document.querySelector('.pm-head-title')).toHaveTextContent('zeta')
@@ -581,7 +581,7 @@ describe('窄屏', () => {
     expect(openSettings).toHaveBeenCalledTimes(1)
   })
 
-  it('别的范围还有待处理时下拉下面一行「其他范围还有 N 件待处理 ›」，带密钥时是红三角；点了回到「全部」', () => {
+  it('别的范围还有待处理时下拉下面一行「其他范围还有 N 件待处理 ›」，带密钥时是红三角；点了回到「全部记忆总览」', () => {
     const { nav } = open({ view: 'todo', scope: APP })
     const others = screen.getByRole('button', { name: /^其他范围还有/ })
     expect(others).toHaveTextContent('其他范围还有 1 件待处理 ›')
@@ -606,12 +606,12 @@ describe('「重要、等你定」与待处理记录读不全', () => {
     const view: PendingView = { ...pending, dot: 'amber', items: heldItems, levelCounts: levelCountsOf(heldItems), ...(isIncomplete ? { isIncomplete: true as const } : {}) }
     return createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: view }, respond: respondTopics })
   }
-  const count = () => tab(/^处理/).querySelector('.pm-tab-count')?.textContent
+  const count = () => tab(/^待处理/).querySelector('.pm-tab-count')?.textContent
 
-  it('跨全局和 app 的一条：「全部」只计一次，全局、app 各计一次，带琥珀圆点', () => {
+  it('跨全局和 app 的一条：「全部记忆总览」只计一次，全局、app 各计一次，带琥珀圆点', () => {
     open({ view: 'todo' }, withPending([held()]))
-    expect(rowParts(railRow('全部')).badge).toBe('1，1 件待处理')
-    expect(rowParts(railRow('全局')).badge).toBe('1，1 件待处理')
+    expect(rowParts(railRow('全部记忆总览')).badge).toBe('1，1 件待处理')
+    expect(rowParts(railRow('全局记忆')).badge).toBe('1，1 件待处理')
     expect(rowParts(railRow('app')).badge).toBe('1，1 件待处理')
     expect(railRow('app').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('pending')
     expect(rowParts(railRow('zeta')).badge).toBe('')
@@ -621,14 +621,14 @@ describe('「重要、等你定」与待处理记录读不全', () => {
   it('两个成员都读不到：仍按账本记下的范围计数', () => {
     open({ view: 'todo' }, withPending([held({ left: null, right: null, scopes: [ZETA] })]))
     expect(rowParts(railRow('zeta')).badge).toBe('1，1 件待处理')
-    expect(rowParts(railRow('全局')).badge).toBe('')
+    expect(rowParts(railRow('全局记忆')).badge).toBe('')
   })
 
   it('读不全、一条都没读到：处理的件数和每个范围行都写「读不到」，不写 0 也不留空', () => {
     open({ view: 'todo' }, withPending([], true))
     expect(count()).toBe('读不到')
-    for (const name of ['全部', '全局', 'app', 'blog', 'zeta']) expect(rowParts(railRow(name)).badge).toBe('读不到，待处理件数读不到')
-    expect(railRow('全局').querySelector('.pm-marker')).toBeNull()
+    for (const name of ['全部记忆总览', '全局记忆', 'app', 'blog', 'zeta']) expect(rowParts(railRow(name)).badge).toBe('读不到，待处理件数读不到')
+    expect(railRow('全局记忆').querySelector('.pm-marker')).toBeNull()
   })
 
   it('读不全、读到了条目：件数仍写「读不到」，有读到的范围照常带圆点；有密钥时是红三角', () => {
@@ -637,10 +637,10 @@ describe('「重要、等你定」与待处理记录读不全', () => {
     expect(rowParts(railRow('app')).badge).toBe('读不到，待处理件数读不到')
     expect(railRow('app').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('pending')
     expect(railRow('zeta').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('secret')
-    expect(railRow('全部').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('secret')
+    expect(railRow('全部记忆总览').querySelector('.pm-marker')?.getAttribute('data-pm-marker')).toBe('secret')
   })
 
-  it('窄屏：读不全时下拉下面一行写其他范围读不到，0 条也出现，点了回到「全部」', () => {
+  it('窄屏：读不全时下拉下面一行写其他范围读不到，0 条也出现，点了回到「全部记忆总览」', () => {
     const { nav } = open({ view: 'todo', scope: APP }, withPending([], true))
     const others = screen.getByRole('button', { name: /^其他范围的待处理/ })
     expect(others).toHaveTextContent('其他范围的待处理件数读不到 ›')
@@ -651,7 +651,7 @@ describe('「重要、等你定」与待处理记录读不全', () => {
 
   it('从对话进来、读不全且一条都没读到：停在处理视图，不改去记忆查看', () => {
     open({ view: 'todo', fromChat: true }, withPending([], true))
-    expect(tab(/^处理/)).toHaveAttribute('aria-selected', 'true')
+    expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
     expect(within(panel()).getByText('待处理记录有读不出的，件数可能不全')).toBeInTheDocument()
   })
 

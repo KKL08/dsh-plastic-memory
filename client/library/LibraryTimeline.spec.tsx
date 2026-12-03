@@ -103,12 +103,12 @@ const laneNames = () => [...document.querySelectorAll('.pm-tl-lane-name')].map(n
 const expand = (title: string) => { fireEvent.click(toggle(title)) }
 
 describe('分组切换', () => {
-  it('第三格「时间线」：选它发 timeline 现取，不再发 topic-groups', async () => {
+  it('第三格「按时间线」：选它发 timeline 现取，不再发 topic-groups', async () => {
     const { gateway } = await setup(answer(timeline()), { grouping: timelineOn('topic') })
-    expect(screen.getAllByRole('tab').map(el => el.textContent)).toEqual(['按主题', '按类型', '时间线'])
-    fireEvent.click(tab('时间线'))
+    expect(screen.getAllByRole('tab').map(el => el.textContent)).toEqual(['按主题', '按类型', '按时间线'])
+    fireEvent.click(tab('按时间线'))
     await act(async () => {})
-    expect(tab('时间线')).toHaveAttribute('aria-selected', 'true')
+    expect(tab('按时间线')).toHaveAttribute('aria-selected', 'true')
     expect(gateway.executed.map(e => e.command).at(-1)).toEqual({ cmd: 'timeline', layer: app })
   })
 

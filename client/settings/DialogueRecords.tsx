@@ -1,5 +1,5 @@
 /**
- * 设置页「存储」里的对话记录库一项：状态一行、删除按钮、原位确认，以及保存后「已不再使用，要删掉吗」的提示。
+ * 设置页「存储」里的对话原文记录库一项：状态一行（「状态：」开头）、项名那一行行尾的删除按钮、原位确认，以及保存后「已不再使用，要删掉吗」的提示。
  * 状态在打开设置页、点删除、删完之后各现取一次（dialogue-records-state，只读）；删除立即执行（delete-dialogue-records），不进保存行。
  * 读不到状态时照写读不到、照样能点删除，不显示成没建。用不用得上按已保存的配置算（isDialogueInUse）。
  */
@@ -34,7 +34,7 @@ export interface DialogueRecords {
 const isPresent = (state: RecordsState) => state.status === 'ready' || state.status === 'building' || state.status === 'rebuilding'
 
 /**
- * 对话记录库的状态和删除流程；打开设置页（有会话）时取一次状态。isInUse 按已保存的配置算。
+ * 对话原文记录库的状态和删除流程；打开设置页（有会话）时取一次状态。isInUse 按已保存的配置算。
  * 换了会话（含断开）时状态、确认、提示都从头来；别的会话发出的查询晚回来不算数。
  */
 export function useDialogueRecords(sessionId: string | undefined, isInUse: boolean): DialogueRecords {
@@ -97,7 +97,7 @@ export function useDialogueRecords(sessionId: string | undefined, isInUse: boole
   }
 }
 
-/** 「存储」里的对话记录库一项。isInUse 按已保存的配置算，决定没建时和确认删除时的说法。 */
+/** 「存储」里的对话原文记录库一项。isInUse 按已保存的配置算，决定没建时和确认删除时的说法。 */
 export function DialogueRecordsItem({ records, isInUse, deleteId }: {
   records: DialogueRecords
   isInUse: boolean
@@ -106,41 +106,47 @@ export function DialogueRecordsItem({ records, isInUse, deleteId }: {
 }) {
   const t = useT()
   const { state, phase } = records
-  const line = (() => {
+  // isStatus：取到的库状态，前面写「状态：」；没会话、在读、在删、问要不要删这几句本身就是一句话，不加
+  const line = ((): { title: string; detail?: string; isBusy?: boolean; isStatus?: boolean } => {
     if (records.sessionId === undefined) return { title: t('settings.records.noSession') }
     if (phase === 'deleting') return { title: t('settings.records.deleting'), isBusy: true }
     // 保存后的提示原位替换状态一行（只在库明确还在时）
     if (records.isOffered) return { title: t('settings.records.unused') }
     switch (state.status) {
       case 'loading': return { title: t('settings.records.loading') }
-      case 'failed': return { title: t('settings.records.failed'), detail: t('settings.records.failedDetail') }
-      case 'none': return { title: t('settings.records.none'), detail: t(isInUse ? 'settings.records.noneInUse' : 'settings.records.noneUnused') }
+      case 'failed': return { title: t('settings.records.failed'), detail: t('settings.records.failedDetail'), isStatus: true }
+      case 'none': return { title: t('settings.records.none'), detail: t(isInUse ? 'settings.records.noneInUse' : 'settings.records.noneUnused'), isStatus: true }
       case 'building': return {
         title: t(state.sessions === 1 ? 'settings.records.building.one' : 'settings.records.building', { n: formatNumber(state.sessions) }),
         detail: t('settings.records.buildingDetail'),
         isBusy: true,
+        isStatus: true,
       }
-      case 'rebuilding': return { title: t('settings.records.rebuilding'), detail: t('settings.records.rebuildingDetail'), isBusy: true }
-      case 'ready': return { title: t('settings.records.ready') }
+      case 'rebuilding': return { title: t('settings.records.rebuilding'), detail: t('settings.records.rebuildingDetail'), isBusy: true, isStatus: true }
+      case 'ready': return { title: t('settings.records.ready'), isStatus: true }
     }
   })()
   const canDelete = records.sessionId !== undefined && (phase === 'idle' || phase === 'checking') && state.status !== 'none' && state.status !== 'loading'
+  const deleteButton = canDelete
+    ? (
+      <SettingsHinted>
+        {hintId => (
+          <Button id={deleteId} size="sm" aria-label={t('settings.records.deleteAria')} aria-describedby={hintId}
+            unavailable={phase === 'checking' ? t('settings.records.loading') : undefined} onClick={() => { void records.requestDelete() }}>
+            {t('settings.records.delete')}
+          </Button>
+        )}
+      </SettingsHinted>
+    )
+    : undefined
   return (
-    <SettingsItem label={t('settings.records.label')} hint={t('settings.records.hint')}>
-      <div className="pm-store">
-        <p className="pm-store-line" role="status">
-          {line.isBusy === true ? <span className="pm-store-spinner" aria-hidden="true" /> : null}
-          <span className="pm-store-title">{line.title}</span>
-          {line.detail !== undefined ? <span className="pm-store-detail">{line.detail}</span> : null}
-        </p>
-        {canDelete
-          ? (
-            <SettingsHinted>
-              {hintId => <Button id={deleteId} size="sm" aria-describedby={hintId} unavailable={phase === 'checking' ? t('settings.records.loading') : undefined} onClick={() => { void records.requestDelete() }}>{t('settings.records.delete')}</Button>}
-            </SettingsHinted>
-          )
-          : null}
-      </div>
+    <SettingsItem label={t('settings.records.label')} hint={t('settings.records.hint')} action={deleteButton}>
+      <p className="pm-store-line" role="status">
+        {line.isStatus === true ? <span>{t('settings.records.statusPrefix')}</span> : null}
+        {line.isBusy === true ? <span className="pm-store-spinner" aria-hidden="true" /> : null}
+        <span className="pm-store-title">{line.title}</span>
+        {line.detail !== undefined ? <span className="pm-store-detail">{line.detail}</span> : null}
+      </p>
       {records.isDeleteFailed ? <p className="pm-input-invalid" role="status">{t('settings.records.deleteFailed')}</p> : null}
       {phase === 'confirming' && records.sessionId !== undefined
         ? (
@@ -158,12 +164,11 @@ export function DialogueRecordsItem({ records, isInUse, deleteId }: {
 }
 
 export const dialogueRecordsCss = `
-.pm-store { display: flex; align-self: stretch; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-.pm-store-line { display: flex; flex: 1 1 240px; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
+.pm-store-line { display: flex; align-self: stretch; flex-wrap: wrap; align-items: center; gap: 2px 0; min-width: 0; margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-store-title { flex: 1 1 0; min-width: 0; }
 .pm-store-detail { flex-basis: 100%; font-size: 12px; color: var(--pm-text-2); }
 .pm-store-spinner {
-  flex: none; width: 12px; height: 12px; border: 1.5px solid var(--pm-line-card); border-top-color: var(--pm-text-2); border-radius: 50%;
+  flex: none; width: 12px; height: 12px; margin-right: 6px; border: 1.5px solid var(--pm-line-card); border-top-color: var(--pm-text-2); border-radius: 50%;
   animation: pm-store-spin 900ms linear infinite;
 }
 @keyframes pm-store-spin { to { transform: rotate(360deg); } }

@@ -1,4 +1,4 @@
-// 设置页「怎么管 › 记忆梦境（Brewing Dreams）」：档位、重点关注、模型、本周用量、入口；体检关了时置灰。
+// 设置页「怎么管 › 记忆梦境（Brewing Dreams）」：入口、模型、改重要记忆前、重要记忆的类型、本周用量；体检关了时置灰。
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { GUI_VIEW_VERSION, type CheckupView, type DreamsOverview, type MemoryCommand, type ModelChoices, type SelectionRead } from '../../src/gui/contract.ts'
@@ -39,41 +39,46 @@ function setup({ value = {}, view = checkups() }: { value?: Record<string, unkno
 }
 
 const part = () => screen.getByRole('heading', { level: 3, name: /^记忆梦境（Brewing Dreams）/ }).closest('section')!
-const tier = (name: string) => within(within(part()).getByRole('tablist', { name: '档位' })).getByRole('tab', { name })
+const tier = (name: string) => within(within(part()).getByRole('tablist', { name: '改重要记忆前' })).getByRole('tab', { name })
 const focus = (name: string) => within(part()).getByRole('checkbox', { name })
+const capGroup = () => within(part()).getByRole('group', { name: '每周用量上限' })
+const capItem = () => capGroup().closest('.pm-setting') as HTMLElement
+const capMore = () => within(capGroup()).getByRole('button', { name: '多 50 万' })
+const capLess = () => within(capGroup()).getByRole('button', { name: '少 50 万' })
 const confirmLines = () => within(screen.getByRole('dialog', { name: '保存这些改动？' })).getAllByRole('listitem').map(el => el.textContent)
 
-describe('档位', () => {
-  it('缺省选中把关，说明随选项', () => {
+describe('改重要记忆前', () => {
+  it('缺省选中先问你；两档和两档共通的一条逐行列全，不随选项换', () => {
     setup()
-    expect(tier('把关')).toHaveAttribute('aria-selected', 'true')
-    expect(part()).toHaveTextContent('改重要的记忆之前先问你，放进「先处理」。')
-    fireEvent.click(tier('信任'))
-    expect(part()).toHaveTextContent('重要的也直接改，结果列在报告最前、标「重要」，可以撤销。')
+    expect(tier('先问你')).toHaveAttribute('aria-selected', 'true')
+    const lines = ['先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。', '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。', '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。']
+    for (const line of lines) expect(part()).toHaveTextContent(line)
+    fireEvent.click(tier('梦境自主优化'))
+    for (const line of lines) expect(part()).toHaveTextContent(line)
   })
 
-  it('改成信任进草稿：保存确认写「档位：把关 → 信任」和「下次运行起生效。」，保存后写 brewingDreams.tier', async () => {
+  it('改成梦境自主优化进草稿：保存确认写「改重要记忆前：先问你 → 梦境自主优化」和生效提示，保存后写 brewingDreams.tier', async () => {
     const { form } = setup()
-    fireEvent.click(tier('信任'))
+    fireEvent.click(tier('梦境自主优化'))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(confirmLines()).toContain('档位：把关 → 信任')
-    expect(screen.getByRole('dialog', { name: '保存这些改动？' })).toHaveTextContent('下次运行起生效。')
+    expect(confirmLines()).toContain('改重要记忆前：先问你 → 梦境自主优化')
+    expect(screen.getByRole('dialog', { name: '保存这些改动？' })).toHaveTextContent('「改重要记忆前」和重要记忆的类型，从下次梦境运行起生效。')
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
     expect((form.getSnapshot().value as { brewingDreams: { tier: string } }).brewingDreams.tier).toBe('trust')
   })
 
-  it('配置文件里的档位认不出：哪一项都不选，说明写按把关处理', () => {
+  it('配置文件里的档位认不出：哪一项都不选，说明写先按先问你处理', () => {
     setup({ value: { brewingDreams: { tier: 'yolo' } } })
-    expect(tier('把关')).toHaveAttribute('aria-selected', 'false')
-    expect(tier('信任')).toHaveAttribute('aria-selected', 'false')
-    expect(part()).toHaveTextContent('配置文件里的档位「yolo」认不出，现在按把关处理。')
+    expect(tier('先问你')).toHaveAttribute('aria-selected', 'false')
+    expect(tier('梦境自主优化')).toHaveAttribute('aria-selected', 'false')
+    expect(part()).toHaveTextContent('配置文件里的「yolo」认不出，先按「先问你」处理。')
   })
 })
 
-describe('重点关注', () => {
-  it('标题写「这些类型的记忆有矛盾时由我来定」；缺省勾偏好、画像、决定；只列当前场景的类型', () => {
+describe('哪些类型算重要记忆', () => {
+  it('标题写「哪些类型算重要记忆」，说明只算出自你亲口说的；缺省勾偏好、画像、决定；只列当前场景的类型', () => {
     setup({ value: { template: 'office' } })
-    expect(within(part()).getByRole('group', { name: '这些类型的记忆有矛盾时由我来定' })).toBeInTheDocument()
+    expect(within(part()).getByRole('group', { name: '哪些类型算重要记忆' })).toHaveAccessibleDescription('勾选的类型里、出自你亲口说的记忆算重要记忆；模型推断出来的不算。')
     const checked = within(part()).getAllByRole('checkbox').filter(c => (c as HTMLInputElement).checked)
     expect(checked).toEqual([focus('用户画像'), focus('行为偏好'), focus('决定')])
     expect(within(part()).queryByRole('checkbox', { name: /已不在当前场景/ })).toBeNull()
@@ -94,7 +99,7 @@ describe('重点关注', () => {
     fireEvent.click(before)
     fireEvent.click(removed)
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(confirmLines().find(l => l?.startsWith('重点关注：'))).toMatch(/^重点关注：加上「.+」；去掉「.+」$/)
+    expect(confirmLines().find(l => l?.startsWith('重要记忆的类型：'))).toMatch(/^重要记忆的类型：加上「.+」；去掉「.+」$/)
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
     const saved = (form.getSnapshot().value as { brewingDreams: { focusTypes: string[] } }).brewingDreams.focusTypes
     expect(saved).toHaveLength(3)
@@ -107,10 +112,10 @@ describe('重点关注', () => {
 })
 
 describe('模型、用量、入口', () => {
-  it('模型用选择键 dreams，跟随项叫跟随自动体检；改了立即发 set-model-selection', () => {
+  it('模型用选择键 dreams，跟随项叫跟随体检用的模型；改了立即发 set-model-selection', () => {
     const { commands } = setup()
     const box = within(part()).getByRole('combobox', { name: '记忆梦境用的模型' }) as HTMLSelectElement
-    expect(box.selectedOptions[0]).toHaveTextContent('跟随自动体检')
+    expect(box.selectedOptions[0]).toHaveTextContent('跟随体检用的模型')
     fireEvent.change(box, { target: { value: box.options[box.options.length - 1]!.value } })
     expect(commands.find(c => c.cmd === 'set-model-selection')).toMatchObject({ key: 'dreams' })
   })
@@ -120,9 +125,10 @@ describe('模型、用量、入口', () => {
     expect(within(part()).getByRole('combobox', { name: '记忆梦境用的模型' })).toBeDisabled()
   })
 
-  it('本周用量只读一行；读不到写「读不到用量记录」，不写 0', () => {
+  it('用量写最近 7 天已用多少；上限在加减器里，不在这一行重复', () => {
     setup()
-    expect(part()).toHaveTextContent('本周已用约 12,000 / 200,000 token')
+    expect(capItem()).toHaveTextContent('最近 7 天已用约 12,000 token')
+    expect(part()).not.toHaveTextContent('/ 200,000 token')
   })
 
   it('用量读不到（视图没有 dreams）', () => {
@@ -137,24 +143,104 @@ describe('模型、用量、入口', () => {
     expect(part()).not.toHaveTextContent('本周已用约 0')
   })
 
-  it('入口落在「全部」的记忆梦境视图', () => {
+  it('入口落在「全部记忆总览」的记忆梦境视图', () => {
     const { onOpenMemoryPage } = setup()
-    fireEvent.click(within(part()).getByRole('button', { name: /在记忆页「记忆梦境」里/ }))
+    fireEvent.click(within(part()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' }))
     expect(onOpenMemoryPage).toHaveBeenCalledWith({ view: 'dreams', scope: { kind: 'all' } })
   })
 
-  it('脚注写只在没有会话运行时进行', () => {
+  it('入口的说明写在那里按范围开启、别的窗口要装这一版插件；卡下没有脚注', () => {
     setup()
-    expect(screen.getByText('只在没有会话运行时进行；别的窗口里运行的会话，只有那个窗口也装了这一版插件才看得到。')).toBeInTheDocument()
+    expect(within(part()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' })).toHaveAccessibleDescription('在那里按范围开启，查看每次的报告。别的窗口里开着的会话，那个窗口也装了这一版插件才能被识别到。')
+    expect(part().lastElementChild).toHaveClass('pm-group-card')
+  })
+})
+
+describe('每周用量上限', () => {
+  it('缺省 2,000,000，减号不可点；每点一次加 50 万，到 10,000,000 加号不可点；说明写按最近 7 天累计、手动运行也停、可调范围', () => {
+    setup()
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
+    expect(capLess()).toBeDisabled()
+    fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('2,500,000 token')
+    for (let i = 0; i < 15; i += 1) fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('10,000,000 token')
+    expect(capMore()).toBeDisabled()
+    expect(capItem()).toHaveTextContent('记忆梦境最近 7 天用的 token 到了上限就暂停，手动运行也一样，等用量回落到上限以下再继续。可调 200 万到 1,000 万。')
+  })
+
+  it('保存确认写「每周用量上限：2,000,000 token → 2,500,000 token」，保存后写 brewingDreams.weeklyTokenCap', async () => {
+    const { form } = setup()
+    fireEvent.click(capMore())
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(confirmLines()).toEqual(['每周用量上限：2,000,000 token → 2,500,000 token'])
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect((form.getSnapshot().value as { brewingDreams: { weeklyTokenCap: number } }).brewingDreams.weeklyTokenCap).toBe(2_500_000)
+  })
+
+  it('配置文件里写 0：显示不设上限，减号不可点，点加号回到 2,000,000', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: 0 } } })
+    expect(capGroup()).toHaveTextContent('不设上限（配置文件里写的 0）')
+    expect(capLess()).toBeDisabled()
+    fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
+  })
+
+  it('配置文件里写范围外或不在 50 万整数倍上的值：照实显示，点一下落到范围里最近的整档', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: 12_300_000 } } })
+    expect(capGroup()).toHaveTextContent('12,300,000 token')
+    expect(capMore()).toBeDisabled()
+    fireEvent.click(capLess())
+    expect(capGroup()).toHaveTextContent('10,000,000 token')
+  })
+
+  it('不在整档上：加号到上一档、减号到下一档', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: 2_300_000 } } })
+    fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('2,500,000 token')
+    fireEvent.click(capLess())
+    fireEvent.click(capLess())
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
+  })
+
+  it('配置文件里写的不是非负数：按缺省 2,000,000 显示（同服务端）', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: -1 } } })
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
   })
 })
 
 describe('体检在配置文件里关了', () => {
   it('四项置灰，说明换成原因', () => {
     setup({ value: { governance: { enabled: false, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } } })
-    expect(tier('信任')).toBeDisabled()
+    expect(tier('梦境自主优化')).toBeDisabled()
     for (const box of within(part()).getAllByRole('checkbox')) expect(box).toBeDisabled()
     expect(within(part()).getByRole('combobox', { name: '记忆梦境用的模型' })).toBeDisabled()
+    expect(capMore()).toBeDisabled()
     expect(within(part()).getAllByText('体检已在配置文件里关闭').length).toBeGreaterThanOrEqual(3)
+  })
+})
+
+describe('开启和查看报告：现在的默认值', () => {
+  const entry = () => within(part()).getByText('开启和查看报告', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
+
+  it('默认开着：写「现在：默认开着」', () => {
+    setup({ view: checkups({ dreams: overview({ defaultEnabled: true }) }) })
+    expect(within(entry()).getByText('现在：默认开着')).toBeInTheDocument()
+    expect(within(entry()).queryByText('现在：默认关着')).toBeNull()
+  })
+
+  it('默认关着：写「现在：默认关着」', () => {
+    setup({ view: checkups({ dreams: overview({ defaultEnabled: false }) }) })
+    expect(within(entry()).getByText('现在：默认关着')).toBeInTheDocument()
+  })
+
+  it('视图里读不到梦境总况：不显示这一行，链接和说明照常', () => {
+    setup({ view: checkups({ dreams: null }) })
+    expect(within(entry()).queryByText(/^现在：/)).toBeNull()
+    expect(within(entry()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' })).toBeInTheDocument()
+  })
+  it('梦境记录读不全（isComplete 假）：同记忆页按读不到处理，不显示这一行', () => {
+    setup({ view: checkups({ dreams: overview({ isComplete: false, defaultEnabled: false }) }) })
+    expect(within(entry()).queryByText(/^现在：/)).toBeNull()
   })
 })

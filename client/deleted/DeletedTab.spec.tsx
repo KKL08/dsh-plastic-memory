@@ -107,7 +107,7 @@ describe('最近删除', () => {
     expect(within(rowOf('用 pnpm 不用 npm')).queryByText('恢复后这条冲突会回到「等你决定」')).toBeNull()
   })
 
-  it('「全部」按删除那天分「今天 / 近 7 天 / 更早」三段，都展开；卡片写范围名；搜索按内容筛', () => {
+  it('「全部记忆总览」按删除那天分「今天 / 近 7 天 / 更早」三段，都展开；卡片写范围名；搜索按内容筛', () => {
     renderInShell(<DeletedTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { deleted } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['今天3', '近 7 天1', '更早1'])
     expect(screen.getAllByRole('listitem')).toHaveLength(5)
@@ -226,11 +226,11 @@ describe('最近删除', () => {
     renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     const row = rowOf('缩进用 tab')
     expect(row.querySelector('.pm-del-meta')).toHaveTextContent(/^被「postgres-in-tests」替换、成为它的历史版本时删除/)
-    expect(row.querySelector('.pm-del-hint')).toHaveTextContent(/^恢复等于撤销这次用新的替换旧的，这一对会回到「处理」里。$/)
+    expect(row.querySelector('.pm-del-hint')).toHaveTextContent(/^恢复等于撤销这次用新的替换旧的，这一对会回到「待处理」里。$/)
     expect(within(row).queryByRole('button', { name: '撤销本次融合' })).toBeNull()
     await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '恢复' })) })
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'restore', memoryId: 'd3', layer: app }])
-    expect(screen.getByRole('status')).toHaveTextContent('已恢复，这次用新的替换旧的已撤销，这一对回到了「处理」。')
+    expect(screen.getByRole('status')).toHaveTextContent('已恢复，这次用新的替换旧的已撤销，这一对回到了「待处理」。')
   })
 
   it('体检关闭时：融合时并入删掉的那一行不给「撤销本次融合」，提示也不提撤销融合，照旧可以单独恢复', () => {

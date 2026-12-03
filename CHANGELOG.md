@@ -20,8 +20,8 @@ Upgrading from 0.2.0:
 - The first time a chat loads its memories, each memory folder gets a topic
   index under `_index/` with every memory on the unsorted page, and
   `MEMORY.md` is regenerated from it. With the default settings, the
-  conversation records used to search past conversations start building in the
-  background.
+  conversation archive used to search past conversations starts building in
+  the background.
 - 0.2.0 kept no per-batch checkup results, so the first checkups after
   upgrading send every memory to the model once, stopping at
   `governance.scan.tokenCap` and continuing in the next one. Instruction-file
@@ -49,12 +49,14 @@ Upgrading from 0.2.0:
 
 #### Brewing Dreams
 - Brewing Dreams, an experimental background pass that tidies memories while
-  no chat is running. It is off by default and turned on per scope (All,
-  Global or a project) in the new Brewing Dreams tab of the Memory page, which
-  also has Run now, drafts to adopt or dismiss, and the list of runs, where
-  each change or a whole run can be undone. Its section under Settings › How
-  to manage sets its mode, the memory types whose conflicts you decide
-  yourself and its model, and shows this week's usage.
+  no chat is running. It is off by default and turned on per scope (Global
+  memories or a project, with a default set under All memories) in the new
+  Brewing Dreams tab of the Memory page, which also has Run now, drafts to
+  adopt or dismiss, and the list of runs, where each change or a whole run can be
+  undone. Its section under Settings › How to manage sets its model, whether
+  it asks you before changing important memories, which memory types count as
+  important and its weekly token cap (2,000,000 to 10,000,000 in steps of
+  500,000), and shows the last seven days' usage.
 - A run starts once `brewingDreams.minIntervalDays` have passed and enough
   memories changed or new messages arrived (`minChanges`, `minNewMessages`),
   while the folders it covers have been idle for `idleMinutes` and the last
@@ -84,13 +86,13 @@ Upgrading from 0.2.0:
   when your own words or a tool result back the change and the fact times
   agree. Pairs it is unsure about stay in To do, and conflict cards say
   whether it already checked a pair or will on its next run.
-- With `brewingDreams.tier` at `gatekeep` (Check with me, the default),
+- With `brewingDreams.tier` at `gatekeep` (Ask me first, the default),
   changes to memories you stated yourself whose type is in
   `brewingDreams.focusTypes` (`preference`, `profile`, `decision`) wait for
-  you; `trust` applies them too. Such changes, and changes touching a locked
-  memory, appear under High priority with the plan and quoted lines and are
-  handled like other conflict cards, all undoable; `memory_confirm` can
-  adopt the plan too.
+  you; `trust` (Let Brewing Dreams handle it) applies them too. Such
+  changes, and changes touching a locked memory, appear under High priority
+  with the plan and quoted lines and are handled like other conflict cards,
+  all undoable; `memory_confirm` can adopt the plan too.
 - Brewing Dreams can read the conversations a memory came from to fill a
   missing reason, a decision's basis or rejected options, or a past state
   between versions more than 180 days apart. It writes only what rests
@@ -98,10 +100,11 @@ Upgrading from 0.2.0:
   `brewingDreams.maxDrillDowns` caps the places read per run (5 by default;
   0 turns it off).
 - Session review, part of Brewing Dreams, is off by default and set per
-  project. It reads the project's new chats: what you stated is saved as
-  memories citing those messages, chats repeating an existing memory are
-  added to it as sources, and inferences become drafts. Chats can be marked
-  never to be reviewed.
+  project in the Brewing Dreams menu, even while Brewing Dreams is off. It
+  reads the project's new chats: what you stated is saved as memories citing
+  those messages, chats repeating an existing memory are added to it as
+  sources, and inferences become drafts. Chats can be marked never to be
+  reviewed from the same menu.
 - Automatic checkups skip scopes with Brewing Dreams on and leave conflicts
   found there without automatic suggestions; manual checkups and
   `memory_scan` still check everything. For those scopes the Memory page,
@@ -155,16 +158,18 @@ Upgrading from 0.2.0:
 - `memory_search` also searches your past conversations in the current project
   by default, so it finds what was said but never saved. Matching messages
   follow the memories as quoted excerpts with nearby context, about 1,500
-  tokens per search by default; Other quotes per search on the settings page
-  sets 2 to 10 passages of about 300 tokens (`search.dialogueTokenBudget`).
-- Search in (`search.source`) chooses Both, Memories only (`memory`) or Past
-  conversations only (`dialogue`); the assistant can pick `source` for one
-  search, but cannot search conversations while Search in is Memories only.
+  tokens per search by default; Past-conversation passages per search on the
+  settings page sets 2 to 10 passages of about 300 tokens
+  (`search.dialogueTokenBudget`).
+- Search strategy (`search.source`) chooses Both, Memories only (`memory`) or
+  Past conversations only (`dialogue`); the assistant can pick `source` for
+  one search, but cannot search conversations while Search strategy is
+  Memories only.
   After three searches of past conversations in a row, results hold memories
   only and say so until a new turn or a call to another tool.
 - The top three memories in a search result carry the exchange they were
   saved from, your message and the assistant's reply, up to about 1,000
-  tokens per search (Attach source quotes to results, `search.memoryQuotes`).
+  tokens per search (Attach source quotes to memories, `search.memoryQuotes`).
   When that exchange matches poorly, or the memory came from a whole
   conversation, a clearly better nearby turn is quoted too, marked as a
   guessed source; when none can be shown, for example because the
@@ -182,17 +187,17 @@ Upgrading from 0.2.0:
   failure you get the first result. Query expansion (`search.queryExpansion`)
   is on by default and can have its own model; otherwise it uses the chat's
   model.
-- Conversations are searched in the conversation records, a local copy of
+- Conversations are searched in the conversation archive, a local copy of
   what you and the assistant said plus failed and short tool results, for
   the projects that have memories and the current chat's project, kept in
   `~/.dsh/plastic-memory/<id>/dialogue-records.sqlite` (under `DSH_HOME`
   when set). Each search first catches up the open chats, and results say
-  when the records are not complete yet; `search.dialogueToolResults: false`
-  leaves tool results out. To stop keeping them, set Search in to Memories only
-  and turn off Attach source quotes to results, then delete them under
-  Settings › How to manage › Storage, which shows their status and asks
-  first, or with `/memory delete-dialogue-records`; session logs are not
-  affected. While either option is on, deleted records are rebuilt.
+  when the archive is not complete yet; `search.dialogueToolResults: false`
+  leaves tool results out. To stop keeping it, set Search strategy to Memories
+  only and turn off Attach source quotes to memories, then delete it under
+  Settings › How to manage › Storage, which shows its status and asks first,
+  or with `/memory delete-dialogue-records`; session logs are not affected.
+  While either option is on, a deleted archive is rebuilt.
 - `memory_source` lists every source of a memory and can pick one, page
   through it, search its conversation, include tool results and follow a
   sub-agent memory to its parent or child conversation, with the
@@ -248,10 +253,11 @@ Upgrading from 0.2.0:
   as a graph, including replaced, deleted and unreadable neighbours and
   conflicts waiting for you, and can show the links within the memory's
   topic.
-- Browse's Group by switch has an experimental Timeline: topic by topic,
+- Browse's Group by switch has an experimental By timeline: topic by topic,
   when each memory changed, which conversations it came from, and where
   thinning or back-to-back edits left gaps. It is on by default; turn it off
-  with Timeline in Browse under Settings › Appearance (`timelineView`).
+  with View memories by timeline under Settings › Other settings
+  (`timelineView`).
 - `memory_save` can link memories: `related` points at memories about
   connected matters, and `premises` records the memories a decision rests on
   and what they said, so a later change is noticed. Links are only appended,
@@ -265,10 +271,9 @@ Upgrading from 0.2.0:
   `related` are added to To do for review, pointing at the memory that is
   current now; the decisions themselves are not changed. Edits, merges and
   Work on selected… plans applied on the Memory page count as refinements and
-  do not raise it, nor do undos and restores. Turn it on with Suggest
-  rechecking related decisions when a state changes under Settings › How to
-  manage (`governance.relatedRecheck`, off by default); turning it off clears
-  open entries at the next checkup.
+  do not raise it, nor do undos and restores. Turn it on with
+  `governance.relatedRecheck` in the config file (off by default); turning it
+  off clears open entries at the next checkup.
 
 #### Checkups and conflicts
 - Checkups look only at new and changed memories: each batch's result is kept
@@ -445,9 +450,17 @@ Upgrading from 0.2.0:
 
 #### Interface and settings
 - The settings page has four tabs, What to remember, How to use, How to manage
-  and Appearance, with one Save button; tabs with unsaved changes show a dot
-  and are named next to it. The chat-start limit is now called Limit (tokens),
-  and the source check When to check.
+  and Other settings, with one Save button; tabs with unsaved changes show a
+  dot and are named next to it. The chat-start limit is now called Limit
+  (tokens), and the source check Source checking.
+- Each option's description says what it does and when it applies, and lists
+  every mode when the modes differ; notes that sat below a section are now in
+  the description of the option they belong to. In each section, entry points
+  and model choices come first.
+- On the Memory page, All is now All memories and Global is Global memories.
+  Menus under All memories set the default that other scopes follow, and say
+  so: Follow All is now Follow default. In Chinese, the first tab is now 待处理
+  (To do) instead of 处理, which read as a verb.
 
 #### Testing and CI
 - `pnpm host:contract` covers the new tool behaviour on DeepSeek Harness,

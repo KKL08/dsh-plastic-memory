@@ -32,7 +32,7 @@ describe('按类型分组', () => {
 })
 
 describe('时间分段', () => {
-  it('「全部」按更新时间滚动分段：不满 24 小时、72 小时、168 小时为界，再往前是更早', () => {
+  it('「全部记忆总览」按更新时间滚动分段：不满 24 小时、72 小时、168 小时为界，再往前是更早', () => {
     expect(recentBucketOf(NOW - 24 * HOUR + 1, NOW)).toBe('day')
     expect(recentBucketOf(NOW - 24 * HOUR, NOW)).toBe('days3')
     expect(recentBucketOf(NOW - 72 * HOUR + 1, NOW)).toBe('days3')

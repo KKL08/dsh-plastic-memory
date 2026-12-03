@@ -30,10 +30,10 @@ const actionsOf = (el: HTMLElement) => [...el.querySelectorAll(':scope .pm-pendi
 const kept = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'resolve' ? { ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } : { ok: true, cmd: command.cmd }) as MemoryCommandResult
 
 describe('默认态', () => {
-  it('标题、「全部」里的「全局」胶囊、标题下一句、全局记忆、项目列表、原话时点、说明和两个按钮；没有「不再提醒」', () => {
+  it('标题、「全部记忆总览」里的「全局记忆」胶囊、标题下一句、全局记忆、项目列表、原话时点、说明和两个按钮；没有「不再提醒」', () => {
     setup([THREE])
     const el = cardEl()
-    expect(within(el).getByText('全局', { selector: '.pm-pending-scope *' })).toBeInTheDocument()
+    expect(within(el).getByText('全局记忆', { selector: '.pm-pending-scope *' })).toBeInTheDocument()
     expect(within(el).getByText('这条全局记忆在 3 个项目里另有规定，看看它是否还适合作为全局默认。')).toBeInTheDocument()
     expect(within(el).getByText('TypeScript 缩进用两个空格。')).toBeInTheDocument()
     expect(within(el).getByText('另有规定的项目 · 3 个')).toBeInTheDocument()
@@ -107,13 +107,13 @@ describe('默认态', () => {
   })
 })
 
-describe('只在全局和「全部」', () => {
+describe('只在全局记忆和「全部记忆总览」', () => {
   const inScope = (scope: PageScope) => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(THREE, tidy), health: scannedHealth(NOW) } })
     renderInShell(<PendingTab nav={createNavStore()} session={SESSION} scope={scope} workspacePath="/w/app" now={NOW} />, gateway)
   }
 
-  it('选了「全局」：卡在，不带范围胶囊', () => {
+  it('选了「全局记忆」：卡在，不带范围胶囊', () => {
     inScope({ kind: 'global' })
     expect(cardEl().querySelector('.pm-pending-scope')).toBeNull()
   })
