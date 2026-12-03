@@ -19,6 +19,16 @@ import { copyKey, scanContentFingerprint, type ChangeReceipt } from './changeset
 import { editFingerprint } from './snapshots.ts'
 import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 
+/** 写后复读只对不在用的成员取严格证据；全部取完再判，读不全不能遮住另一成员已删除的证据。 */
+async function membersAfterWrite(
+  entry: PendingDecision, after: ReadonlyArray<MemoryRecord | undefined>,
+  memberEvidence: (id: string, workspace: string | undefined) => Promise<CopyEvidence>,
+): Promise<'active' | 'gone' | 'unknown'> {
+  const evidence = await Promise.all(entry.memoryIds.map((memoryId, i) => (after[i]?.status === 'active' ? undefined : memberEvidence(memoryId, entry.workspaces?.[i]))))
+  if (evidence.some(e => e?.kind === 'absent' || (e?.kind === 'found' && e.record.status !== 'active'))) return 'gone'
+  return evidence.some(e => e?.kind === 'unknown') ? 'unknown' : 'active'
+}
+
 /** 去重 key：memoryIds 排序拼接 + baselineRef（垂直冲突与横向冲突互不干扰）。 */
 export function dedupKey(memoryIds: string[], baselineRef?: string): string {
   return [...memoryIds].sort().join('|') + (baselineRef ? `#${baselineRef}` : '')
@@ -1289,12 +1299,12 @@ export class PendingDecisionsStore {
         }
         return 'stale' as const
       }
-      const evidence = await Promise.all(entry.memoryIds.map((memoryId, i) => (after[i]?.status === 'active' ? undefined : memberEvidence(memoryId, entry.workspaces?.[i]))))
-      if (evidence.some(e => e?.kind === 'absent' || (e?.kind === 'found' && e.record.status !== 'active'))) {
+      const state = await membersAfterWrite(entry, after, memberEvidence)
+      if (state === 'gone') {
         await this.table.delete(id)
         return 'gone' as const
       }
-      if (evidence.some(e => e?.kind === 'unknown')) opts.warn?.(`条目 ${id} 写完建议后有成员读不全，条目和这次写入都留着`)
+      if (state === 'unknown') opts.warn?.(`条目 ${id} 写完建议后有成员读不全，条目和这次写入都留着`)
       return 'written' as const
     })
     return claimed.isClaimed ? claimed.value : 'claimed'
@@ -1682,11 +1692,13 @@ export class PendingDecisionsStore {
    * 这里照 writeSuggestion 的写法：认领条目、在写锁内重读、核对、写。重读的条目不在、已结清、或种类不是 TIER_FINDING_KINDS
    * 也不是 important-pending → gone，什么都不写。read 按条目的成员逐个读（调用方按作用域精确读那一份）；
    * revise 拿到重读的条目和成员（读不到的为 undefined），返回要写回的那一版，返回 undefined 表示依据已变、放弃 → stale，什么都不写。
-   * revise 不能改 id。写完（仍在认领内）再读一遍成员，任一条已不在用就删掉这次写下的条目 → gone（同 writeSuggestion：
-   * 删一条记忆的路径不认领条目，核对之后、写入之前被清掉的条目会被这次写回来）。正被别处认领 → claimed，什么都不写。
+   * revise 不能改 id。写完仍在认领内复读成员，读不到在用的再按条目记下的作用域取 memberEvidence：
+   * absent 或 found 且不在用才删条目、回 gone；只有读不全（含取证抛错）时保留改写、回 written，经 warn 记一笔。
+   * 删记忆的路径不认领条目，写后取证防止把已清掉的条目写回来。正被别处认领 → claimed，什么都不写。
    */
   async reviseFinding(
     id: string, revise: (entry: PendingDecision, members: ReadonlyArray<MemoryRecord | undefined>) => PendingDecision | undefined, read: ReadMemory,
+    memberEvidence: (id: string, workspace: string | undefined) => Promise<CopyEvidence>, warn: (message: string) => void,
   ): Promise<'written' | 'stale' | 'gone' | 'claimed'> {
     const claimed = await this.withClaim(id, async () => {
       const entry = await this.get(id)
@@ -1696,10 +1708,14 @@ export class PendingDecisionsStore {
       if (updated === undefined) return 'stale' as const
       await this.table.put(id, { ...updated, id })
       const after = await Promise.all(entry.memoryIds.map(read))
-      if (after.some(r => r?.status !== 'active')) {
+      const state = await membersAfterWrite(entry, after, async (memoryId, workspace) => {
+        try { return await memberEvidence(memoryId, workspace) } catch { return { kind: 'unknown' } }
+      })
+      if (state === 'gone') {
         await this.table.delete(id)
         return 'gone' as const
       }
+      if (state === 'unknown') warn(`条目 ${id} 改写后有成员读不全，条目和这次写入都留着`)
       return 'written' as const
     })
     return claimed.isClaimed ? claimed.value : 'claimed'

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { readCopyEvidenceForDeletion } from '../src/tools/workspace-gate.ts'
+import { scopeOfLedger } from '../src/scope.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -50,7 +52,7 @@ describe('梦境方案与证据的输入边界', () => {
     await decisions.reviseFinding(entry.id, current => ({ ...current, kind: 'important-pending', change: 'state-change', dreamsHold: {
       runId: 'run', at: NOW, cause: 'important', fromKind: 'conflict', conclusion: 'conclusion',
       proposal: { ops, newer: newer.id, reason: '状态变化', excerpts: [] },
-    } }), id => store.get(id, GLOBAL))
+    } }), id => store.get(id, GLOBAL), (id, workspace) => readCopyEvidenceForDeletion(store, scopeOfLedger(workspace!), id), console.warn)
     const held = await decisions.get(entry.id)
     await store.updateIfLive({ id: newer.id }, current => ({ ...current, tags: [FAKE_SECRET.github] }))
     expect(await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'adopt' }, { workspacePath: undefined },

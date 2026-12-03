@@ -243,7 +243,7 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     await this.env.ready()
     return this.env.locked(async () => {
       const current = await this.read(path)
-      if (current === undefined && this.keepsUnreadable && await stat(path).then(() => true, err => errnoCode(err) !== 'ENOENT')) {
+      if (current === undefined && this.keepsUnreadable && await hasEntry(path)) {
         throw new Error(`侧表条目读不出，不覆盖：${path}`)
       }
       const next = fn(current)
