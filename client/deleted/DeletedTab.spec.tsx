@@ -107,7 +107,7 @@ describe('最近删除', () => {
     expect(within(rowOf('用 pnpm 不用 npm')).queryByText('恢复后这条冲突会回到「等你决定」')).toBeNull()
   })
 
-  it('「全部」按删除那天分「今天 / 近 7 天 / 更早」三段，都展开；卡片写范围名；搜索按内容筛', () => {
+  it('「全部记忆总览」按删除那天分「今天 / 近 7 天 / 更早」三段，都展开；卡片写范围名；搜索按内容筛', () => {
     renderInShell(<DeletedTab nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { deleted } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['今天3', '近 7 天1', '更早1'])
     expect(screen.getAllByRole('listitem')).toHaveLength(5)

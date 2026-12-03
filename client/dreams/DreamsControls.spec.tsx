@@ -1,18 +1,30 @@
-// 记忆梦境视图的控件行和状态块：两个开关菜单、立即运行、各种运行状态和用量。
+// 记忆梦境视图的控件行和状态块：记忆梦境菜单（回看补记收在里面）、立即运行、各种运行状态和用量。
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { MemoryCommand } from '../../src/gui/contract.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, overview, renderDreams, reportResult, run, scopeDreams } from './test-fixtures.tsx'
 
 const status = () => screen.getByRole('region', { name: '记忆梦境状况' })
-const dreamsButton = () => screen.getByRole('button', { name: /的记忆梦境：/ })
-const reviewButton = () => screen.getByRole('button', { name: /的回看补记：/ })
+const dreamsButton = () => screen.getByRole('button', { name: /(的记忆梦境|记忆梦境的默认设置)：/ })
+const menu = () => screen.getByRole('menu')
+const dreamsGroup = () => within(menu()).getByRole('group', { name: '记忆梦境' })
+const reviewGroup = () => within(menu()).getByRole('group', { name: '回看补记' })
+const radios = (el: HTMLElement) => within(el).getAllByRole('menuitemradio')
+const labels = (el: HTMLElement) => radios(el).map(i => i.getAttribute('aria-label'))
+/** 控件行里能点开菜单的按钮。 */
+const menuTriggers = () => screen.getAllByRole('button').filter(b => b.getAttribute('aria-haspopup') === 'menu')
+const REVIEW_OFF_NOTE = '记忆梦境打开后才会回看。'
 
 describe('读不到', () => {
-  it('上一个发布版写的体检视图（没有 dreams）：两个菜单写「读不到」，状态块说暂时不知道开没开，不当成关', () => {
+  it('上一个发布版写的体检视图（没有 dreams）：菜单写「读不到」，回看补记一节不勾任何项，状态块说暂时不知道开没开，不当成关', () => {
     renderDreams({ view: checkups({ dreams: null }) })
     expect(dreamsButton()).toHaveTextContent('读不到')
-    expect(reviewButton()).toHaveTextContent('读不到')
+    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
+    fireEvent.click(dreamsButton())
+    expect(labels(reviewGroup())).toEqual(['跟随默认（读不到）', '开', '关'])
+    expect(radios(reviewGroup()).every(i => i.getAttribute('aria-checked') === 'false')).toBe(true)
+    expect(reviewGroup()).not.toHaveTextContent(REVIEW_OFF_NOTE)
+    fireEvent.keyDown(menu(), { key: 'Escape' })
     expect(status()).toHaveTextContent('读不到记忆梦境的设置和记录，暂时不知道开没开。')
     expect(status()).not.toHaveTextContent('关着')
     expect(status()).not.toHaveTextContent('本周已用')
@@ -28,7 +40,10 @@ describe('读不到', () => {
   it('视图里还没有这个项目：写读不到，不推成跟随默认、关着', () => {
     renderDreams({ scope: { kind: 'workspace', workspacePath: '/w/new' }, view: checkups({ dreams: overview({ defaultEnabled: false }) }) })
     expect(dreamsButton()).toHaveTextContent('读不到')
-    expect(reviewButton()).toHaveTextContent('读不到')
+    fireEvent.click(dreamsButton())
+    expect(radios(dreamsGroup()).every(i => i.getAttribute('aria-checked') === 'false')).toBe(true)
+    expect(radios(reviewGroup()).every(i => i.getAttribute('aria-checked') === 'false')).toBe(true)
+    fireEvent.keyDown(menu(), { key: 'Escape' })
     expect(status()).toHaveTextContent('读不到记忆梦境的设置和记录，暂时不知道开没开。')
     expect(status()).not.toHaveTextContent('关着')
   })
@@ -36,7 +51,7 @@ describe('读不到', () => {
   it('读不到时菜单照样能打开改', () => {
     const { commands } = renderDreams({ view: checkups({ dreams: null }) })
     fireEvent.click(dreamsButton())
-    fireEvent.click(screen.getByRole('menuitemradio', { name: '开' }))
+    fireEvent.click(within(dreamsGroup()).getByRole('menuitemradio', { name: '开' }))
     expect(commands()).toContainEqual({ cmd: 'set-dreams', scope: APP, enabled: true })
   })
 })
@@ -55,7 +70,7 @@ describe('状态块', () => {
     expect(status()).toHaveTextContent('体检已在配置文件里关闭，记忆梦境也不运行。')
     expect(screen.getByRole('button', { name: '立即运行' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(dreamsButton())
-    expect(screen.getByRole('menuitemradio', { name: '关' })).toBeEnabled()
+    expect(within(dreamsGroup()).getByRole('menuitemradio', { name: '关' })).toBeEnabled()
   })
 
   it('开着、没跑过', () => {
@@ -103,76 +118,144 @@ describe('状态块', () => {
   })
 })
 
-describe('开关菜单', () => {
-  it('项目：第一项是跟随全部（当前默认值），选了发 follow；回看补记的值同样能改', () => {
+describe('记忆梦境菜单', () => {
+  it('项目：只有一个菜单按钮，回看补记收在菜单里，没有单独的回看补记按钮', () => {
+    renderDreams()
+    expect(menuTriggers()).toEqual([dreamsButton()])
+    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：跟随默认，开')
+    expect(screen.queryByRole('button', { name: /回看补记：/ })).toBeNull()
+    fireEvent.click(dreamsButton())
+    expect(within(menu()).getByText('app 的记忆梦境')).toBeInTheDocument()
+    expect(reviewGroup()).toHaveTextContent('记忆梦境每次运行时把这个项目的新对话读一遍，补上你说过、没存成记忆的。')
+  })
+
+  it('项目：两组第一项都是跟随默认（当前默认值）；梦境一组选了发 set-dreams，回看补记一组选了发 set-session-review', () => {
     const { commands } = renderDreams()
     fireEvent.click(dreamsButton())
-    const menu = screen.getByRole('menu')
-    expect(within(menu).getByText('app 的记忆梦境')).toBeInTheDocument()
-    expect(within(menu).getAllByRole('menuitemradio').map(i => i.getAttribute('aria-label'))).toEqual(['跟随全部（开）', '开', '关'])
-    expect(within(menu).getByRole('menuitemradio', { name: '跟随全部（开）' })).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(within(menu).getByRole('menuitemradio', { name: '关' }))
-    fireEvent.click(reviewButton())
-    fireEvent.click(screen.getByRole('menuitemradio', { name: '开' }))
-    expect(commands()).toEqual(expect.arrayContaining<MemoryCommand>([
+    expect(labels(dreamsGroup())).toEqual(['跟随默认（开）', '开', '关'])
+    expect(labels(reviewGroup())).toEqual(['跟随默认（关）', '开', '关'])
+    expect(within(dreamsGroup()).getByRole('menuitemradio', { name: '跟随默认（开）' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(reviewGroup()).getByRole('menuitemradio', { name: '跟随默认（关）' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(within(dreamsGroup()).getByRole('menuitemradio', { name: '关' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(dreamsButton())
+    fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '开' }))
+    expect(commands().filter(c => c.cmd === 'set-dreams' || c.cmd === 'set-session-review')).toEqual<MemoryCommand[]>([
       { cmd: 'set-dreams', scope: APP, enabled: false },
       { cmd: 'set-session-review', scope: APP, enabled: true },
-    ]))
+    ])
   })
 
-  it('全局：只有梦境开关，没有回看补记', () => {
-    renderDreams({ scope: GLOBAL })
-    expect(dreamsButton()).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /的回看补记：/ })).toBeNull()
+  it('项目：补记单独设置了时具体值打勾、跟随默认不勾；选「跟随默认」发 set-session-review follow', () => {
+    const { commands } = renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } }) })
+    fireEvent.click(dreamsButton())
+    expect(within(reviewGroup()).getByRole('menuitemradio', { name: '跟随默认（关）' })).toHaveAttribute('aria-checked', 'false')
+    expect(within(reviewGroup()).getByRole('menuitemradio', { name: '开' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(reviewGroup()).getByRole('menuitemradio', { name: '关' })).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '跟随默认（关）' }))
+    expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: APP, enabled: 'follow' })
+    expect(commands().some(c => c.cmd === 'set-dreams')).toBe(false)
   })
 
-  it('全部：没有跟随项、没有立即运行；单独设置了的范围列出来，点「改回跟随」发 follow', () => {
+  it('梦境和补记都开着：按钮值写「开 · 含回看补记」；补记开着、梦境关着只写「关」', () => {
+    const { unmount } = renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } }) })
+    expect(dreamsButton()).toHaveTextContent('开 · 含回看补记')
+    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：跟随默认，开 · 含回看补记')
+    unmount()
+    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true, sessionReview: { enabled: true, isOwn: true, isEffective: false } }) } }) })
+    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：关')
+    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
+  })
+
+  it('全局记忆：只有梦境一组，没有回看补记一节，按钮值也不带补记', () => {
+    renderDreams({ scope: GLOBAL, view: checkups({ dreams: overview({ defaultSessionReview: true }) }) })
+    expect(menuTriggers()).toEqual([dreamsButton()])
+    expect(dreamsButton()).toHaveAccessibleName('全局记忆的记忆梦境：跟随默认，开')
+    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
+    fireEvent.click(dreamsButton())
+    expect(within(menu()).getByText('全局记忆的记忆梦境')).toBeInTheDocument()
+    expect(labels(dreamsGroup())).toEqual(['跟随默认（开）', '开', '关'])
+    expect(within(menu()).queryByRole('group', { name: '回看补记' })).toBeNull()
+    expect(menu()).not.toHaveTextContent('回看补记')
+  })
+
+  it('总览：没有跟随项、没有立即运行；梦境单独设置了的范围列出来，点「改回跟随」发 set-dreams follow', () => {
     const view = checkups({ scopes: { '/w/blog': scopeDreams(BLOG, { enabled: false, isOwn: true }) } })
     const { commands } = renderDreams({ scope: { kind: 'all' }, view })
     expect(screen.queryByRole('button', { name: '立即运行' })).toBeNull()
+    expect(dreamsButton()).toHaveAccessibleName('记忆梦境的默认设置：开')
     fireEvent.click(dreamsButton())
-    const menu = screen.getByRole('menu')
-    expect(within(menu).getAllByRole('menuitemradio').map(i => i.getAttribute('aria-label'))).toEqual(['开', '关'])
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'blog 改回跟随' }))
+    expect(labels(dreamsGroup())).toEqual(['开', '关'])
+    expect(within(menu()).getByText('没单独设置的项目和全局记忆都按这里的默认值，新项目也一样。没有会话运行时在后台整理记忆，每次运行会消耗 token，每周有上限。')).toBeInTheDocument()
+    expect(within(reviewGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
+    fireEvent.click(within(dreamsGroup()).getByRole('menuitem', { name: 'blog 改回跟随' }))
     expect(commands()).toContainEqual({ cmd: 'set-dreams', scope: BLOG, enabled: 'follow' })
-  })
-
-  it('梦境有效值关着：补记按钮照显示值、变淡，悬停和读屏写只在本项目记忆梦境打开时生效', () => {
-    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true, sessionReview: { enabled: true, isOwn: true, isEffective: false } }) } }) })
-    expect(reviewButton()).toHaveTextContent('开')
-    expect(reviewButton()).toHaveAttribute('title', '只在本项目记忆梦境打开时生效')
-    expect(reviewButton().getAttribute('aria-label')).toContain('只在本项目记忆梦境打开时生效')
-  })
-
-  it('梦境有效值关着：补记菜单打不开、不发命令', () => {
-    const { commands } = renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true, sessionReview: { enabled: true, isOwn: true, isEffective: false } }) } }) })
-    expect(reviewButton()).toHaveAttribute('aria-disabled', 'true')
-    fireEvent.click(reviewButton())
-    expect(screen.queryByRole('menu')).toBeNull()
-    fireEvent.keyDown(reviewButton(), { key: 'Enter' })
-    expect(screen.queryByRole('menu')).toBeNull()
     expect(commands().some(c => c.cmd === 'set-session-review')).toBe(false)
+  })
+
+  it('总览：回看补记一节没有跟随项，补记单独设置了的项目列在这一节，点「改回跟随」发 set-session-review follow', () => {
+    const view = checkups({ scopes: { '/w/blog': scopeDreams(BLOG, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } })
+    const { commands } = renderDreams({ scope: { kind: 'all' }, view })
+    fireEvent.click(dreamsButton())
+    expect(labels(reviewGroup())).toEqual(['开', '关'])
+    expect(within(reviewGroup()).getByRole('menuitemradio', { name: '关' })).toHaveAttribute('aria-checked', 'true')
+    expect(reviewGroup()).toHaveTextContent('记忆梦境每次运行时把项目的新对话读一遍，补上你说过、没存成记忆的。没单独设置的项目都按这里的默认值')
+    expect(within(reviewGroup()).getByRole('group', { name: '单独设置的，不跟这里' })).toHaveTextContent('blog · 开')
+    expect(within(dreamsGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
+    fireEvent.click(within(reviewGroup()).getByRole('menuitem', { name: 'blog 改回跟随' }))
+    expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: BLOG, enabled: 'follow' })
+    expect(commands().some(c => c.cmd === 'set-dreams')).toBe(false)
+  })
+
+  it('梦境有效值关着：补记一节照显示值、照样能选并发 set-session-review，节里写「记忆梦境打开后才会回看。」', () => {
+    const { commands } = renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true, sessionReview: { enabled: true, isOwn: true, isEffective: false } }) } }) })
+    expect(dreamsButton()).not.toHaveAttribute('aria-disabled')
+    expect(dreamsButton()).not.toHaveAttribute('title')
+    fireEvent.click(dreamsButton())
+    expect(reviewGroup()).toHaveTextContent(REVIEW_OFF_NOTE)
+    expect(reviewGroup()).toHaveAccessibleDescription(expect.stringContaining(REVIEW_OFF_NOTE))
+    expect(within(reviewGroup()).getByRole('menuitemradio', { name: '开' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '关' }))
+    expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: APP, enabled: false })
+    fireEvent.click(dreamsButton())
+    fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '跟随默认（关）' }))
+    expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: APP, enabled: 'follow' })
+  })
+
+  it('梦境有效值开着：补记一节不写「记忆梦境打开后才会回看。」；总览的默认值关着时写', () => {
+    const { unmount } = renderDreams()
+    fireEvent.click(dreamsButton())
+    expect(reviewGroup()).not.toHaveTextContent(REVIEW_OFF_NOTE)
+    unmount()
+    renderDreams({ scope: { kind: 'all' }, view: checkups({ dreams: overview({ defaultEnabled: false }) }) })
+    fireEvent.click(dreamsButton())
+    expect(reviewGroup()).toHaveTextContent(REVIEW_OFF_NOTE)
   })
 
   it('没存上：按钮旁写一句，值仍按视图', async () => {
     renderDreams({ respond: c => c.cmd === 'set-dreams' ? { ok: false, code: 'failed', detail: 'x' } : undefined })
     fireEvent.click(dreamsButton())
-    fireEvent.click(screen.getByRole('menuitemradio', { name: '关' }))
+    fireEvent.click(within(dreamsGroup()).getByRole('menuitemradio', { name: '关' }))
     expect(await screen.findByText('没存上，再试一次。')).toBeInTheDocument()
     expect(dreamsButton()).toHaveTextContent('开')
   })
+
+  it('补记没存上：同样写一句', async () => {
+    renderDreams({ respond: c => c.cmd === 'set-session-review' ? { ok: false, code: 'failed', detail: 'x' } : undefined })
+    fireEvent.click(dreamsButton())
+    fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '开' }))
+    expect(await screen.findByText('没存上，再试一次。')).toBeInTheDocument()
+    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
+  })
 })
 
-describe('开关菜单的对齐', () => {
-  it('按钮在主区左侧：两个菜单都靠按钮左边展开，按钮离视口左缘很远时也是', () => {
+describe('记忆梦境菜单的对齐', () => {
+  it('按钮在主区左侧：菜单靠按钮左边展开，按钮离视口左缘很远时也是', () => {
     const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 900, right: 1000, top: 0, bottom: 20, width: 100, height: 20, x: 900, y: 0, toJSON: () => ({}) } as DOMRect)
     try {
       renderDreams({ view: checkups({ dreams: overview({ defaultEnabled: true }) }) })
       fireEvent.click(dreamsButton())
-      expect(screen.getByRole('menu')).toHaveClass('pm-auto-menu--start')
-      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-      fireEvent.click(reviewButton())
-      expect(screen.getByRole('menu')).toHaveClass('pm-auto-menu--start')
+      expect(menu()).toHaveClass('pm-auto-menu--start')
     } finally {
       rect.mockRestore()
     }

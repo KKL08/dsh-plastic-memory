@@ -144,7 +144,7 @@ describe('分组切换', () => {
     expect(gateway.executed).toHaveLength(1)
   })
 
-  it('「全部」不按主题：没有分组切换，不取主题', async () => {
+  it('「全部记忆总览」不按主题：没有分组切换，不取主题', async () => {
     const { gateway } = await setup(answer(topics()), { scope: { kind: 'all' } })
     expect(screen.queryByRole('tablist', { name: '分组方式' })).toBeNull()
     expect(gateway.executed).toEqual([])

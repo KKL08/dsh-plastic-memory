@@ -95,7 +95,7 @@ describe('发起整理的会话换了', () => {
 })
 
 describe('本窗口的体检占着范围时不按整理说', () => {
-  it('这个范围本窗口在体检：不算在整理；「全部」取到这个范围时同样', async () => {
+  it('这个范围本窗口在体检：不算在整理；「全部记忆总览」取到这个范围时同样', async () => {
     const scanning = deferred()
     const organizing = deferred()
     const { runs } = mountRuns(cmd => (cmd === 'scan' ? scanning.promise : organizing.promise))

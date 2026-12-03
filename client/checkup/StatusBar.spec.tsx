@@ -179,19 +179,19 @@ describe('状态条第二行', () => {
   })
 })
 
-describe('「全部」的状态条', () => {
+describe('「全部记忆总览」的状态条', () => {
   it('不打总分；首行写哪些范围要处理，第二行写范围数、总条数、最近一次体检', () => {
     open({ view: 'todo', scope: { kind: 'all' } })
-    expect(lines()[0]).toMatch(/^全局有事等你决定\s*·\s*app 有事等你决定$/)
+    expect(lines()[0]).toMatch(/^全局记忆有事等你决定\s*·\s*app 有事等你决定$/)
     expect(bar()).not.toHaveTextContent(/\d+ 分/)
-    expect(second()).toHaveTextContent(/^2 个项目和全局，共 5 条记忆\s*·\s*上次体检 10 月 16 日$/)
+    expect(second()).toHaveTextContent(/^2 个项目和全局记忆，共 5 条记忆\s*·\s*上次体检 10 月 16 日$/)
     expect(bar().querySelector('.pm-marker')).toHaveClass('pm-marker--pending')
   })
 
   it('有密钥的范围写「有密钥要先处理」，标记取红三角；都没有事时写「没有要你决定的事」、绿圆点', () => {
     const secret: PendingView['items'] = [{ kind: 'secret', level: 'must-fix', memory: b1 }, ...items]
     const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: { ...pending, items: secret, levelCounts: levelCountsOf(secret) } } })
-    expect(lines()[0]).toMatch(/^全局有事等你决定\s*·\s*app 有事等你决定\s*·\s*blog 有密钥要先处理$/)
+    expect(lines()[0]).toMatch(/^全局记忆有事等你决定\s*·\s*app 有事等你决定\s*·\s*blog 有密钥要先处理$/)
     expect(bar().querySelector('.pm-marker')).toHaveAttribute('data-pm-marker', 'secret')
     act(() => { gateway.setView('pending', { ...pending, items: [], levelCounts: levelCountsOf([]) }) })
     expect(lines()[0]).toBe('没有要你决定的事')
@@ -204,9 +204,9 @@ describe('「全部」的状态条', () => {
     act(() => { gateway.setView('checkups', checkups({ all: 7, scopes: { '/w/app': { isOwn: true, frequency: 1 } } })) })
     expect(second()).toHaveTextContent(/·\s*每 7 天自动体检，app 单独设置$/)
     act(() => { gateway.setView('checkups', checkups({ scopes: { global: { isOwn: true, frequency: 1 }, '/w/app': { isOwn: true, frequency: 3 } } })) })
-    expect(second()).toHaveTextContent(/·\s*默认仅手动，全局、app 单独设置$/)
+    expect(second()).toHaveTextContent(/·\s*默认仅手动，全局记忆、app 单独设置$/)
     act(() => { gateway.setView('checkups', checkups()) })
-    expect(second()).toHaveTextContent(/^2 个项目和全局，共 5 条记忆\s*·\s*上次体检 10 月 16 日$/)
+    expect(second()).toHaveTextContent(/^2 个项目和全局记忆，共 5 条记忆\s*·\s*上次体检 10 月 16 日$/)
   })
 
   it('记忆删光的项目（不可体检）不进第二行：不写它的单独设置，也不拿它的体检时间当最近一次', () => {
@@ -216,7 +216,7 @@ describe('「全部」的状态条', () => {
       scopes: [...base.scopes, { ...base.scopes[1]!, scope: OLD, isCheckable: false, isOwn: true, frequency: 1, lastCheckupAt: NOW - HOUR }],
     })
     const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { checkups: withOld(checkups({ all: 7 })) } })
-    expect(second()).toHaveTextContent(/^2 个项目和全局，共 5 条记忆\s*·\s*上次体检 10 月 16 日\s*·\s*每 7 天自动体检全部记忆$/)
+    expect(second()).toHaveTextContent(/^2 个项目和全局记忆，共 5 条记忆\s*·\s*上次体检 10 月 16 日\s*·\s*每 7 天自动体检全部记忆$/)
     expect(second()).not.toHaveTextContent('old')
     // 可体检的项目照常：单独设置写出来，更晚的体检时间当最近一次
     act(() => { gateway.setView('checkups', withOld(checkups({ all: 7, scopes: { '/w/app': { isOwn: true, frequency: 3, lastCheckupAt: NOW - HOUR } } }))) })
@@ -231,9 +231,9 @@ describe('体检在配置文件里关闭', () => {
     expect(lines()).toEqual(['2 条记忆'])
   })
 
-  it('「全部」：只写范围数和总条数', () => {
+  it('「全部记忆总览」：只写范围数和总条数', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { health: health({ governanceEnabled: false }), checkups: checkups({ governanceEnabled: false, all: 7 }) } })
-    expect(lines()).toEqual(['2 个项目和全局，共 5 条记忆'])
+    expect(lines()).toEqual(['2 个项目和全局记忆，共 5 条记忆'])
   })
 })
 
@@ -248,10 +248,10 @@ describe('结果行：进行中', () => {
     expect(live()).not.toHaveTextContent('正在体检')
   })
 
-  it('自动体检或别的窗口在查（视图里进行中）：同样写；「全部」写正在体检谁；本窗口发起「全部」写全部记忆', () => {
+  it('自动体检或别的窗口在查（视图里进行中）：同样写；「全部记忆总览」写正在体检谁；本窗口发起「全部记忆总览」写全部记忆', () => {
     const { gateway } = open(GLOBAL, { views: { checkups: checkups({ scopes: { global: { isInProgress: true } } }) } })
     expect(live()).toHaveTextContent('正在体检全局记忆，可以先做别的')
-    pick('全部')
+    pick('全部记忆总览')
     expect(live()).toHaveTextContent('正在体检全局记忆，可以先做别的')
     act(() => { gateway.setView('checkups', checkups({ scopes: { '/w/app': { isInProgress: true } } })) })
     expect(live()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
@@ -264,7 +264,7 @@ describe('结果行：进行中', () => {
     expect(live()).not.toHaveTextContent('正在体检')
   })
 
-  it('本窗口发起「全部」：写「正在体检全部记忆」', () => {
+  it('本窗口发起「全部记忆总览」：写「正在体检全部记忆」', () => {
     const run = deferred()
     open({ view: 'todo', scope: { kind: 'all' } }, { respond: () => run.promise })
     fireEvent.click(screen.getByRole('button', { name: /立即体检/ }))
@@ -338,7 +338,7 @@ describe('结果行：体检完成', () => {
     const last = result({ added: { keys: [KEY.p1], pending: 1, advice: 0 } })
     const { nav } = open({ view: 'library', scope: APP }, { views: { checkups: checkups({ scopes: { '/w/app': { lastResult: last } } }) } })
     expect(live()).toHaveTextContent('体检完成')
-    pick('全局')
+    pick('全局记忆')
     pick('app')
     expect(live()).toHaveTextContent('体检完成')
     act(() => { nav.update({ view: 'todo' }) })
@@ -348,7 +348,7 @@ describe('结果行：体检完成', () => {
     expect(live()).toHaveTextContent('体检完成')
     fireEvent.click(tab(/处理/))
     expect(live()).toHaveTextContent('体检完成')
-    pick('全局')
+    pick('全局记忆')
     pick('app')
     expect(live()).toHaveTextContent(/^$/)
     expect(second()).toHaveTextContent('上次体检 10 月 16 日')
@@ -370,13 +370,13 @@ describe('「新」', () => {
     fireEvent.click(tab(/处理/))
     expect(isNew(TITLE.p1)).toBe(true)
     expect(groupTitles('等你决定')).toEqual([TITLE.p1, TITLE.c1])
-    pick('全局')
+    pick('全局记忆')
     pick('app')
     expect(isNew(TITLE.p1)).toBe(false)
     expect(groupTitles('等你决定')).toEqual([TITLE.c1, TITLE.p1])
   })
 
-  it('一条新条目在「全部」里也标；在哪里显示过都算', () => {
+  it('一条新条目在「全部记忆总览」里也标；在哪里显示过都算', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, withResult)
     expect(isNew(TITLE.p1)).toBe(true)
     pick('app')
@@ -447,13 +447,13 @@ describe('结果行的链接', () => {
     expect(rowOf(TITLE.p1)).not.toHaveClass('pm-flash-ring')
   })
 
-  it('项目体检顺带发现的全局新增另写「全局新增 N 条 ›」，点了切到全局并看到这条带「新」', () => {
+  it('项目体检顺带发现的全局新增另写「全局记忆新增 N 条 ›」，点了切到全局并看到这条带「新」', () => {
     Element.prototype.scrollIntoView = vi.fn()
     const withGlobal = result({ added: { keys: [], pending: 0, advice: 0 }, globalAdded: { keys: [KEY.c2], pending: 1, advice: 0 } })
     const { nav } = open(APP, { views: { checkups: checkups({ scopes: { '/w/app': { lastResult: withGlobal } } }) } })
-    expect(live()).toHaveTextContent(/^体检完成：全局新增 1 条 ›$/)
+    expect(live()).toHaveTextContent(/^体检完成：全局记忆新增 1 条 ›$/)
     expect(within(panel()).queryByText(TITLE.c2)).toBeNull()
-    fireEvent.click(within(live()).getByRole('button', { name: '全局新增 1 条 ›' }))
+    fireEvent.click(within(live()).getByRole('button', { name: '全局记忆新增 1 条 ›' }))
     expect(nav.get().scope).toEqual(GLOBAL)
     expect(isNew(TITLE.c2)).toBe(true)
     expect(rowOf(TITLE.c2)).toHaveClass('pm-flash')
@@ -555,7 +555,7 @@ describe('结果行：手动体检没做成', () => {
     expect(live()).not.toHaveTextContent('这次没能体检')
   })
 
-  it('「全部」失败之后，视图里出现更晚的「全部」结果：失败行收起', async () => {
+  it('「全部记忆总览」失败之后，视图里出现更晚的「全部记忆总览」结果：失败行收起', async () => {
     const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { respond: () => ({ ok: false, cmd: 'scan', code: 'failed', detail: '磁盘满了' }) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /立即体检/ })) })
     expect(live()).toHaveTextContent('体检没有完成：磁盘满了')
@@ -590,8 +590,8 @@ describe('结果行：手动体检没做成', () => {
   })
 })
 
-describe('「全部」的结果行', () => {
-  it('显示「全部」手动体检的结果；另有没看过的自动体检结果时加一行按范围合计；看过后离开再回来收起', () => {
+describe('「全部记忆总览」的结果行', () => {
+  it('显示「全部记忆总览」手动体检的结果；另有没看过的自动体检结果时加一行按范围合计；看过后离开再回来收起', () => {
     const allResult = result({ checkupId: 'ck-all', added: { keys: [KEY.c1, KEY.p1], pending: 2, advice: 0 } })
     const auto = (id: string, pendingN: number, advice: number) => result({ checkupId: id, by: 'auto', added: { keys: [], pending: pendingN, advice } })
     open({ view: 'todo', scope: { kind: 'all' } }, {
@@ -600,12 +600,12 @@ describe('「全部」的结果行', () => {
     const rows = () => [...live().querySelectorAll('p')].map(p => p.textContent)
     expect(rows()[0]).toMatch(/^体检完成：新增 2 条等你决定 ›$/)
     expect(rows()[1]).toMatch(/^自动体检新增 2 条等你决定 ›\s*·\s*2 条可以整理 ›$/)
-    pick('全局')
-    pick('全部')
+    pick('全局记忆')
+    pick('全部记忆总览')
     expect(rows()).toEqual([])
   })
 
-  it('指令文件被截断：「全部」和单个项目的结果都写同一句', () => {
+  it('指令文件被截断：「全部记忆总览」和单个项目的结果都写同一句', () => {
     const notes: CheckupResult['notes'] = [{ code: 'baseline-truncated' }]
     const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { checkups: checkups({ allResult: result({ checkupId: 'ck-all', notes }) }) } })
     expect([...live().querySelectorAll('p')].map(p => p.textContent).slice(1)).toEqual(['指令文件未读全或规则超过发送上限，只对照了其中一部分。'])
@@ -614,12 +614,12 @@ describe('「全部」的结果行', () => {
     expect([...live().querySelectorAll('p')].map(p => p.textContent).slice(1)).toEqual(['指令文件未读全或规则超过发送上限，只对照了其中一部分。'])
   })
 
-  it('自动体检的结果同样带「新」；在那个范围看过了，「全部」里不再合计', () => {
+  it('自动体检的结果同样带「新」；在那个范围看过了，「全部记忆总览」里不再合计', () => {
     const auto = result({ checkupId: 'ck-a', by: 'auto', added: { keys: [KEY.p1], pending: 1, advice: 0 } })
     open(APP, { views: { checkups: checkups({ scopes: { '/w/app': { lastResult: auto } } }) } })
     expect(live()).toHaveTextContent('自动体检完成：新增 1 条等你决定 ›')
     expect(isNew(TITLE.p1)).toBe(true)
-    pick('全部')
+    pick('全部记忆总览')
     expect(live()).toHaveTextContent(/^$/)
   })
 })
@@ -636,7 +636,7 @@ describe('英文界面', () => {
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
     const status = screen.getByRole('region', { name: 'Memory status' })
     expect(status.querySelector('.pm-status-meta')).toHaveTextContent(/^2 memories\s*·\s*Last checkup Oct 16\s*·\s*Next auto checkup after Oct 23, 10:00\s*·\s*How the score is made$/)
-    expect(status.querySelector('[aria-live]')).toHaveTextContent(/^Checkup finished: 1 new waiting on you ›\s*·\s*1 new in global ›\s*·\s*Used about 900 tokens this time$/)
+    expect(status.querySelector('[aria-live]')).toHaveTextContent(/^Checkup finished: 1 new waiting on you ›\s*·\s*1 new in global memories ›\s*·\s*Used about 900 tokens this time$/)
     expect(within(rowOf('This fits every project')).getByText('New')).toBeInTheDocument()
   })
 })
@@ -726,14 +726,14 @@ describe('待处理记录读不全', () => {
     ...pending, items: heldItems, levelCounts: levelCountsOf(heldItems), ...(isIncomplete ? { isIncomplete: true as const } : {}),
   })
 
-  it('「全部」一条都没读到：首行写读不全的那句，不写「没有要你决定的事」，不用绿圆点', () => {
+  it('「全部记忆总览」一条都没读到：首行写读不全的那句，不写「没有要你决定的事」，不用绿圆点', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: viewOf([], true) } })
     expect(lines()[0]).toBe(INCOMPLETE)
     expect(bar()).not.toHaveTextContent('没有要你决定的事')
     expect(bar().querySelector('.pm-marker--ok')).toBeNull()
   })
 
-  it('「全部」读不全且一条都没读到（首行不画标记）：状态条带 pm-status--plain，第二行不缩进；读到条目、有标记时不带', () => {
+  it('「全部记忆总览」读不全且一条都没读到（首行不画标记）：状态条带 pm-status--plain，第二行不缩进；读到条目、有标记时不带', () => {
     const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: viewOf([], true) } })
     expect(bar()).toHaveClass('pm-status--plain')
     act(() => { gateway.setView('pending', viewOf([held], true)) })
@@ -742,9 +742,9 @@ describe('待处理记录读不全', () => {
     expect(bar()).not.toHaveClass('pm-status--plain')
   })
 
-  it('「全部」读到了条目：照常写哪些范围要处理，后面跟读不全的那句', () => {
+  it('「全部记忆总览」读到了条目：照常写哪些范围要处理，后面跟读不全的那句', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: viewOf([held], true) } })
-    expect(lines()[0]).toMatch(new RegExp(`^全局有事等你决定\\s*·\\s*${INCOMPLETE}$`))
+    expect(lines()[0]).toMatch(new RegExp(`^全局记忆有事等你决定\\s*·\\s*${INCOMPLETE}$`))
   })
 
   it('选了某个范围：状态条多一行读不全的那句；读全时没有', () => {
@@ -764,7 +764,7 @@ describe('待处理记录读不全', () => {
     expect(bar().querySelector('.pm-status-line')).toHaveTextContent(/^90 分\s*·\s*良好$/)
   })
 
-  it('待处理视图没就绪（加载中、出错、没生成、版本过期）：「全部」和单个范围都不画绿点、不写「没有要你决定的事」，也不写读不全那句', () => {
+  it('待处理视图没就绪（加载中、出错、没生成、版本过期）：「全部记忆总览」和单个范围都不画绿点、不写「没有要你决定的事」，也不写读不全那句', () => {
     const states = [{ status: 'loading' }, { status: 'error', message: '读坏了' }, { status: 'missing' }, { status: 'outdated' }] as const
     for (const state of states) {
       open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: state } })
@@ -816,7 +816,7 @@ describe('内容检查覆盖', () => {
   it('部分覆盖：状态条首行不说「良好」，第二行下面另起一行写覆盖；结果行只说查过的部分', () => {
     open(APP, { views: { health: health({ app: { coverage: partial } }), checkups: checkups({ scopes: { '/w/app': { lastResult: result({ coverage: partial }) } } }) } })
     expect(bar().querySelector('.pm-status-line')).toHaveTextContent(/^90 分\s*·\s*查过的部分良好$/)
-    expect(bar().querySelector('.pm-status-coverage')).toHaveTextContent(/^内容检查共 9 条（含全局 2 条）\s*·\s*这次查了 3 条\s*·\s*4 条从没查过\s*·\s*1 条改过还没重查\s*·\s*1 条等着重查\s*·\s*最久一次检查：10 月 14 日$/)
+    expect(bar().querySelector('.pm-status-coverage')).toHaveTextContent(/^内容检查共 9 条（含全局记忆 2 条）\s*·\s*这次查了 3 条\s*·\s*4 条从没查过\s*·\s*1 条改过还没重查\s*·\s*1 条等着重查\s*·\s*最久一次检查：10 月 14 日$/)
     expect(live()).toHaveTextContent(/^体检完成：查过的部分没有发现新问题$/)
   })
 
@@ -835,7 +835,7 @@ describe('内容检查覆盖', () => {
   it('指令文件取不到、范围没读全、库读不了：覆盖一行写出来，统称「还没查」', () => {
     const odd = { ...partial, baseline: 'unavailable', isReadComplete: false, never: 6, changed: 0, awaiting: 0, isHistoryUnknown: true, oldestCheckedAt: null } as const
     open(APP, { views: { health: health({ app: { coverage: odd } }) } })
-    expect(bar().querySelector('.pm-status-coverage')).toHaveTextContent(/^内容检查共 9 条（含全局 2 条）\s*·\s*这次查了 3 条\s*·\s*6 条还没查\s*·\s*指令文件取不到，没对照\s*·\s*有记忆没读出来$/)
+    expect(bar().querySelector('.pm-status-coverage')).toHaveTextContent(/^内容检查共 9 条（含全局记忆 2 条）\s*·\s*这次查了 3 条\s*·\s*6 条还没查\s*·\s*指令文件取不到，没对照\s*·\s*有记忆没读出来$/)
   })
 
   it('从没体检过且没轮到：不显示分数和上次体检，结果行「这次没轮到」；体检过且没轮到：上次体检照旧，结果行同样', () => {
@@ -876,14 +876,14 @@ describe('内容检查覆盖', () => {
     expect(live()).toHaveTextContent('内容检查这次没轮到，下次接着查。')
   })
 
-  it('「全部」体检里有范围没读全：结果行写出有记忆这次没读出来', () => {
+  it('「全部记忆总览」体检里有范围没读全：结果行写出有记忆这次没读出来', () => {
     const all = result({ checkupId: 'ck-all' })
     const unread = { ...full, isReadComplete: false } as const
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { checkups: checkups({ allResult: all, scopes: { '/w/blog': { lastResult: result({ checkupId: 'ck-all', coverage: unread }) } } }) } })
     expect(live()).toHaveTextContent(/^体检完成：查过的部分没有发现新问题有记忆这次没读出来，这次的结果只覆盖读到的部分。$/)
   })
 
-  it('「全部」体检的结果拼不全（有范围的最近结果已换成之后那次体检的）：不说「没有发现新问题」，只说查过的部分', () => {
+  it('「全部记忆总览」体检的结果拼不全（有范围的最近结果已换成之后那次体检的）：不说「没有发现新问题」，只说查过的部分', () => {
     const all = result({ checkupId: 'ck-all' })
     const mine = { lastResult: result({ checkupId: 'ck-all', coverage: full }) }
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { checkups: checkups({ allResult: all, scopes: { 'global': mine, '/w/app': mine, '/w/blog': mine } }) } })
@@ -895,7 +895,7 @@ describe('内容检查覆盖', () => {
     expect(live()).toHaveTextContent(/^体检完成：查过的部分没有发现新问题$/)
   })
 
-  it('「全部」体检里有范围没覆盖全：结果行只说查过的部分', () => {
+  it('「全部记忆总览」体检里有范围没覆盖全：结果行只说查过的部分', () => {
     const all = result({ checkupId: 'ck-all' })
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { checkups: checkups({ allResult: all, scopes: { '/w/blog': { lastResult: result({ checkupId: 'ck-all', coverage: partial }) } } }) } })
     expect(live()).toHaveTextContent(/^体检完成：查过的部分没有发现新问题$/)
@@ -904,7 +904,7 @@ describe('内容检查覆盖', () => {
   it('左栏：没覆盖全的范围写还有几条没查；只有指令文件没对照全时写「没查全」', () => {
     open(APP, { views: { health: { ...health({ app: { coverage: partial } }), layers: [healthScope(GLOBAL, 2, { coverage: { ...full, baseline: 'truncated' } }), healthScope(APP, 2, { coverage: partial }), healthScope(BLOG, 1, { coverage: full })] } } })
     expect(rail().getByRole('button', { name: /^app/ })).toHaveTextContent('6 条没查')
-    expect(rail().getByRole('button', { name: /^全局/ })).toHaveTextContent('没查全')
+    expect(rail().getByRole('button', { name: /^全局记忆/ })).toHaveTextContent('没查全')
     expect(rail().getByRole('button', { name: /^blog/ })).not.toHaveTextContent('没查')
   })
 
@@ -916,7 +916,7 @@ describe('内容检查覆盖', () => {
     expect(panel()).toHaveTextContent('上次体检 10 月 16 日。新的冲突和建议会出现在这里。')
   })
 
-  it('「全部」待处理空态：几个范围没查全（含有记忆、从没体检过的）时说有几个范围，不把各范围含全局的条数相加', () => {
+  it('「全部记忆总览」待处理空态：几个范围没查全（含有记忆、从没体检过的）时说有几个范围，不把各范围含全局的条数相加', () => {
     const layers = [healthScope(GLOBAL, 2, { coverage: partial }), healthScope(APP, 2, { lastCheckupAt: null }), healthScope(BLOG, 1, { coverage: full })]
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: empty, health: { ...health(), layers } } })
     expect(panel()).toHaveTextContent('上次体检 10 月 16 日，有 2 个范围没查全，下次体检接着查。')
@@ -951,7 +951,7 @@ describe('内容检查覆盖', () => {
     const one = { ...partial, total: 1, checkedNow: 0, never: 1, changed: 0, awaiting: 0, oldestCheckedAt: NOW - 10_000 } as const
     const { globalTotal: _, ...own } = one
     expect(coverageParts(own, NOW, createTranslator(en))).toEqual(['Content check covers 1 memory', '0 checked this time', '1 never checked', 'oldest check: Just now'])
-    expect(coverageParts({ ...one, globalTotal: 1 }, NOW, createTranslator(en))[0]).toBe('Content check covers 1 memory (1 global)')
+    expect(coverageParts({ ...one, globalTotal: 1 }, NOW, createTranslator(en))[0]).toBe('Content check covers 1 memory (1 in global memories)')
     expect(coverageParts(own, NOW, createTranslator(zh))).toEqual(['内容检查共 1 条', '这次查了 0 条', '1 条从没查过', '最久一次检查：刚刚'])
   })
 })

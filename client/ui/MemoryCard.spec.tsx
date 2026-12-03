@@ -37,7 +37,7 @@ describe('MemoryCard', () => {
   it('没给类型名时显示类型 id；全局、无出处、刚写的', () => {
     const { container } = renderInShell(<MemoryCard memory={memory({ scope: 'global', sourceMode: undefined, updatedAt: NOW - 5_000 })} now={NOW} />)
     expect(screen.getByText('preference')).toBeInTheDocument()
-    expect(screen.getByText('全局')).toBeInTheDocument()
+    expect(screen.getByText('全局记忆')).toBeInTheDocument()
     expect(screen.getByText('无出处')).toBeInTheDocument()
     expect(screen.getByText('刚刚')).toBeInTheDocument()
     expect(container.querySelector('.pm-mc-item svg')!.innerHTML).not.toBe(

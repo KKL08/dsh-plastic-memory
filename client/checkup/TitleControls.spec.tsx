@@ -77,7 +77,7 @@ const rail = () => within(screen.getByRole('navigation', { name: '范围' }))
 const pick = (name: string) => { fireEvent.click(rail().getByRole('button', { name: new RegExp(`^${name}`) })) }
 const head = () => document.querySelector<HTMLElement>('.pm-head')!
 const runButton = () => within(head()).getByRole('button', { name: /立即体检|体检中…|记忆梦境运行中…/ })
-const autoButton = () => within(head()).getByRole('button', { name: /的自动体检：/ })
+const autoButton = () => within(head()).getByRole('button', { name: /(的自动体检|自动体检的默认频率)：/ })
 const menu = () => screen.getByRole('menu')
 const option = (name: RegExp | string) => within(menu()).getByRole('menuitemradio', { name })
 const checkedOption = () => within(menu()).getAllByRole('menuitemradio').filter(el => el.getAttribute('aria-checked') === 'true')
@@ -93,10 +93,10 @@ function deferred() {
 }
 
 describe('立即体检：按范围发出的 scan 目标', () => {
-  it('「全部」不带参数；全局只查全局层；项目带它的路径', async () => {
+  it('「全部记忆总览」不带参数；全局只查全局层；项目带它的路径', async () => {
     const { gateway } = open()
     await act(async () => { fireEvent.click(runButton()) })
-    pick('全局')
+    pick('全局记忆')
     await act(async () => { fireEvent.click(runButton()) })
     pick('app')
     await act(async () => { fireEvent.click(runButton()) })
@@ -107,27 +107,27 @@ describe('立即体检：按范围发出的 scan 目标', () => {
     ])
   })
 
-  it('悬停提示写清会查谁、记忆越多 token 越多；「全部」写逐个查全局和 N 个项目', () => {
+  it('悬停提示写清会查谁、记忆越多 token 越多；「全部记忆总览」写逐个查全局记忆和 N 个项目', () => {
     open()
-    expect(runButton()).toHaveAttribute('title', '逐个检查全局和 3 个项目的记忆；记忆越多，用的 token 越多')
-    pick('全局')
+    expect(runButton()).toHaveAttribute('title', '逐个检查全局记忆和 3 个项目的记忆；记忆越多，用的 token 越多')
+    pick('全局记忆')
     expect(runButton()).toHaveAttribute('title', '只检查全局记忆；记忆越多，用的 token 越多')
     pick('app')
     expect(runButton()).toHaveAttribute('title', '检查 app 的记忆；记忆越多，用的 token 越多')
   })
 
-  it('「全部」提示里的项目数按会体检的范围算：只剩最近删除的项目列在左栏，不算进去', () => {
+  it('「全部记忆总览」提示里的项目数按会体检的范围算：只剩最近删除的项目列在左栏，不算进去', () => {
     const old = memory({ id: 'o1', name: 'o1', workspacePath: '/w/old' })
     open({ kind: 'all' }, { views: { deleted: { version: GUI_VIEW_VERSION, items: [{ memory: old, deletedAt: NOW - 1000, purgeAt: NOW + 86_400_000 }] } } })
     expect(head()).toHaveTextContent('4 个项目和全局')
-    expect(runButton()).toHaveAttribute('title', '逐个检查全局和 3 个项目的记忆；记忆越多，用的 token 越多')
+    expect(runButton()).toHaveAttribute('title', '逐个检查全局记忆和 3 个项目的记忆；记忆越多，用的 token 越多')
   })
 
   it('健康视图还没到、按体检视图数项目时：记忆删光的项目（不可体检）不算进去', () => {
     const base = checkups()
     const old = { ...base.scopes[1]!, scope: { kind: 'workspace' as const, workspacePath: '/w/old' }, isCheckable: false }
     open({ kind: 'all' }, { views: { health: undefined, checkups: { ...base, scopes: [...base.scopes, old] } } })
-    expect(runButton()).toHaveAttribute('title', '逐个检查全局和 2 个项目的记忆；记忆越多，用的 token 越多')
+    expect(runButton()).toHaveAttribute('title', '逐个检查全局记忆和 2 个项目的记忆；记忆越多，用的 token 越多')
   })
 })
 
@@ -162,11 +162,11 @@ describe('立即体检：范围里还没有记忆', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('全局、「全部」整体为空时各写各的；只剩最近删除的项目同样算没有记忆', () => {
+  it('全局、「全部记忆总览」整体为空时各写各的；只剩最近删除的项目同样算没有记忆', () => {
     const empty = emptyLibrary([{ layer: GLOBAL, items: [] }])
     open(GLOBAL, { views: { library: empty } })
     fireEvent.click(runButton())
-    expect(note()).toHaveTextContent('全局暂时没有记忆，没有可体检的内容。')
+    expect(note()).toHaveTextContent('全局记忆暂时是空的，没有可体检的内容。')
     cleanup()
     const { gateway } = open({ kind: 'all' }, { views: { library: empty } })
     fireEvent.click(runButton())
@@ -199,10 +199,10 @@ describe('全部重查', () => {
     expect(gateway.executed).toEqual([])
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '全部重查' })) })
     expect(screen.queryByRole('dialog')).toBeNull()
-    pick('全局')
+    pick('全局记忆')
     fireEvent.click(recheckButton())
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' })) })
-    pick('全部')
+    pick('全部记忆总览')
     fireEvent.click(recheckButton())
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' })) })
     expect(gateway.executed.map(e => e.command)).toEqual([
@@ -259,9 +259,9 @@ describe('立即体检：体检中…', () => {
     expect(runButton()).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(runButton())
     expect(gateway.executed).toHaveLength(1)
-    pick('全局')
+    pick('全局记忆')
     expect(runButton()).toHaveTextContent('立即体检')
-    pick('全部')
+    pick('全部记忆总览')
     // 「全部」在任一范围进行中时置灰
     expect(runButton()).toHaveAttribute('aria-disabled', 'true')
     expect(runButton()).toHaveAttribute('title', 'app 正在体检，查完再来')
@@ -294,37 +294,37 @@ describe('立即体检：体检中…', () => {
     expect(rail().getByRole('button', { name: /^blog/ })).toHaveAttribute('aria-current', 'true')
   })
 
-  it('本窗口发起「全部」：各范围的按钮也显示「体检中…」', () => {
+  it('本窗口发起「全部记忆总览」：各范围的按钮也显示「体检中…」', () => {
     const run = deferred()
     open({ kind: 'all' }, { respond: () => run.promise })
     fireEvent.click(runButton())
     expect(runButton()).toHaveTextContent('体检中…')
-    pick('全局')
+    pick('全局记忆')
     expect(runButton()).toHaveTextContent('体检中…')
     expect(runButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('视图里这个范围正在体检（别的窗口或自动体检）：显示「体检中…」并禁用，别的范围不受影响；「全部」置灰并写谁在体检', () => {
+  it('视图里这个范围正在体检（别的窗口或自动体检）：显示「体检中…」并禁用，别的范围不受影响；「全部记忆总览」置灰并写谁在体检', () => {
     const { gateway } = open(APP, { views: { checkups: checkups({ inProgress: ['/w/app'] }) } })
     expect(runButton()).toHaveTextContent('体检中…')
     expect(runButton()).toHaveAttribute('aria-disabled', 'true')
     expect(runButton()).toHaveAttribute('title', 'app 正在体检，查完再来')
     fireEvent.click(runButton())
     expect(gateway.executed).toEqual([])
-    pick('全局')
+    pick('全局记忆')
     expect(runButton()).toHaveTextContent('立即体检')
     expect(runButton()).not.toHaveAttribute('aria-disabled')
-    pick('全部')
+    pick('全部记忆总览')
     expect(runButton()).toHaveTextContent('体检中…')
     expect(runButton()).toHaveAttribute('aria-disabled', 'true')
     expect(runButton()).toHaveAttribute('title', 'app 正在体检，查完再来')
     // 体检完、视图重写后恢复
     act(() => { gateway.setView('checkups', checkups()) })
     expect(runButton()).toHaveTextContent('立即体检')
-    expect(runButton()).toHaveAttribute('title', '逐个检查全局和 3 个项目的记忆；记忆越多，用的 token 越多')
+    expect(runButton()).toHaveAttribute('title', '逐个检查全局记忆和 3 个项目的记忆；记忆越多，用的 token 越多')
   })
 
-  it('占着范围的是记忆梦境：标题行写记忆梦境运行中，不写体检中；「全部」的提示也说是记忆梦境', () => {
+  it('占着范围的是记忆梦境：标题行写记忆梦境运行中，不写体检中；「全部记忆总览」的提示也说是记忆梦境', () => {
     const view = checkups({ inProgress: ['/w/app'] })
     const dreaming: CheckupView = {
       ...view,
@@ -337,12 +337,12 @@ describe('立即体检：体检中…', () => {
     expect(runButton()).toHaveTextContent('记忆梦境运行中…')
     expect(runButton()).not.toHaveTextContent('体检中')
     expect(runButton()).toHaveAttribute('title', 'app 正在运行记忆梦境，做完再来')
-    pick('全部')
+    pick('全部记忆总览')
     expect(runButton()).toHaveTextContent('记忆梦境运行中…')
     expect(runButton()).toHaveAttribute('title', 'app 正在运行记忆梦境，做完再来')
   })
 
-  it('全局正在体检时「全部」的提示写「全局记忆正在体检」', () => {
+  it('全局正在体检时「全部记忆总览」的提示写「全局记忆正在体检」', () => {
     open({ kind: 'all' }, { views: { checkups: checkups({ inProgress: ['global'] }) } })
     expect(runButton()).toHaveAttribute('title', '全局记忆正在体检，查完再来')
   })
@@ -357,11 +357,11 @@ describe('立即体检：体检中…', () => {
     expect(runButton()).toHaveTextContent('立即体检')
   })
 
-  it('「全部」回 busy：只有「全部」显示「体检中…」，各范围照常可以体检', async () => {
+  it('「全部记忆总览」回 busy：只有「全部记忆总览」显示「体检中…」，各范围照常可以体检', async () => {
     open({ kind: 'all' }, { respond: () => ({ ok: false, cmd: 'scan', code: 'busy', detail: '/w/blog 正在体检，查完再来' }) })
     await act(async () => { fireEvent.click(runButton()) })
     expect(runButton()).toHaveTextContent('体检中…')
-    pick('全局')
+    pick('全局记忆')
     expect(runButton()).toHaveTextContent('立即体检')
     expect(runButton()).not.toHaveAttribute('aria-disabled')
     pick('app')
@@ -429,11 +429,11 @@ describe('整理索引时的标题行和状态条', () => {
     expect(statusBar()).toHaveTextContent('正在整理 app 的主题索引，可以先做别的')
   })
 
-  it('整理时切到「全部」：标题行、悬停提示和状态条仍按整理说', async () => {
+  it('整理时切到「全部记忆总览」：标题行、悬停提示和状态条仍按整理说', async () => {
     openTopics()
     await act(async () => {})
     await organize()
-    pick('全部')
+    pick('全部记忆总览')
     expect(headButton()).toHaveTextContent('整理中…')
     expect(headButton()).toHaveAttribute('title', 'app 正在整理主题索引，做完再来')
     expect(statusBar()).toHaveTextContent('正在整理 app 的主题索引，可以先做别的')
@@ -529,7 +529,7 @@ describe('整理索引时的标题行和状态条', () => {
     expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
   })
 
-  it('本窗口的体检在跑：「整理一次索引」不可用、点了不发；标题行和状态条照旧按体检说，切到「全部」也一样', async () => {
+  it('本窗口的体检在跑：「整理一次索引」不可用、点了不发；标题行和状态条照旧按体检说，切到「全部记忆总览」也一样', async () => {
     const { gateway } = openTopics()
     await act(async () => {})
     await act(async () => { fireEvent.click(headButton()) })
@@ -538,7 +538,7 @@ describe('整理索引时的标题行和状态条', () => {
     expect(gateway.executed.map(e => e.command.cmd)).not.toContain('organize-index')
     expect(headButton()).toHaveTextContent('体检中…')
     expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
-    pick('全部')
+    pick('全部记忆总览')
     expect(headButton()).toHaveTextContent('体检中…')
     expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
   })
@@ -608,24 +608,24 @@ describe('自动体检按钮与菜单：情况表', () => {
     }
   })
 
-  it('什么都没设：「全部」仅手动；项目仅手动（跟随），菜单第一项「跟随全部（仅手动）」打勾', () => {
+  it('什么都没设：「全部记忆总览」仅手动；项目仅手动（跟随），菜单第一项「跟随默认（仅手动）」打勾', () => {
     open()
     expect(autoButton()).toHaveTextContent('自动体检仅手动')
-    expect(autoButton()).toHaveAccessibleName('全部记忆的自动体检：仅手动')
+    expect(autoButton()).toHaveAccessibleName('自动体检的默认频率：仅手动')
     openMenu()
-    expect(within(menu()).queryByRole('menuitemradio', { name: /跟随全部/ })).toBeNull()
+    expect(within(menu()).queryByRole('menuitemradio', { name: /跟随默认/ })).toBeNull()
     expect(checkedOption().map(el => el.getAttribute('aria-label'))).toEqual(['仅手动'])
     expect(overrides()).toEqual([])
     fireEvent.keyDown(menu(), { key: 'Escape' })
     pick('app')
     expect(autoButton()).toHaveTextContent('自动体检仅手动')
-    expect(autoButton()).toHaveAccessibleName('app 的自动体检：仅手动，跟随全部')
+    expect(autoButton()).toHaveAccessibleName('app 的自动体检：仅手动，跟随默认')
     openMenu()
-    expect(within(menu()).getAllByRole('menuitemradio')[0]).toHaveAccessibleName('跟随全部（仅手动）')
-    expect(checkedOption().map(el => el.getAttribute('aria-label'))).toEqual(['跟随全部（仅手动）'])
+    expect(within(menu()).getAllByRole('menuitemradio')[0]).toHaveAccessibleName('跟随默认（仅手动）')
+    expect(checkedOption().map(el => el.getAttribute('aria-label'))).toEqual(['跟随默认（仅手动）'])
   })
 
-  it('在「全部」改成每 7 天：发 set-auto-checkup；视图更新后「全部」、跟随的项目、新项目都是每 7 天', async () => {
+  it('在「全部记忆总览」改成每 7 天：发 set-auto-checkup；视图更新后「全部记忆总览」、跟随的项目、新项目都是每 7 天', async () => {
     const { gateway } = open()
     openMenu()
     fireEvent.change(daysInput(), { target: { value: '7' } })
@@ -635,12 +635,12 @@ describe('自动体检按钮与菜单：情况表', () => {
     act(() => { gateway.setView('checkups', checkups({ all: 7 })) })
     expect(autoButton()).toHaveTextContent('自动体检每 7 天')
     pick('app')
-    expect(autoButton()).toHaveAccessibleName('app 的自动体检：每 7 天，跟随全部')
+    expect(autoButton()).toHaveAccessibleName('app 的自动体检：每 7 天，跟随默认')
     pick('zeta')
-    expect(autoButton()).toHaveAccessibleName('zeta 的自动体检：每 7 天，跟随全部')
+    expect(autoButton()).toHaveAccessibleName('zeta 的自动体检：每 7 天，跟随默认')
   })
 
-  it('在项目里单独改成每天：项目每天（单独设置），「全部」菜单列出「app · 每天」，其他范围仍每 7 天', async () => {
+  it('在项目里单独改成每天：项目每天（单独设置），「全部记忆总览」菜单列出「app · 每天」，其他范围仍每 7 天', async () => {
     const { gateway } = open(APP, { views: { checkups: checkups({ all: 7 }) } })
     openMenu()
     await act(async () => { fireEvent.click(option('每天')) })
@@ -650,9 +650,9 @@ describe('自动体检按钮与菜单：情况表', () => {
     openMenu()
     expect(checkedOption().map(el => el.getAttribute('aria-label'))).toEqual(['每天'])
     fireEvent.keyDown(menu(), { key: 'Escape' })
-    pick('全局')
-    expect(autoButton()).toHaveAccessibleName('全局记忆的自动体检：每 7 天，跟随全部')
-    pick('全部')
+    pick('全局记忆')
+    expect(autoButton()).toHaveAccessibleName('全局记忆的自动体检：每 7 天，跟随默认')
+    pick('全部记忆总览')
     expect(autoButton()).toHaveTextContent('每 7 天')
     openMenu()
     expect(within(menu()).getByText('单独设置的，不跟这里 · 1 个')).toBeInTheDocument()
@@ -660,7 +660,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     expect(menu()).toHaveTextContent('其余范围和新项目都按这个频率查，各自计时。')
   })
 
-  it('回到「全部」改成仅手动：单独设置的项目不跟，仍每天，列表里仍有它', async () => {
+  it('回到「全部记忆总览」改成仅手动：单独设置的项目不跟，仍每天，列表里仍有它', async () => {
     const { gateway } = open({ kind: 'all' }, { views: { checkups: checkups({ all: 7, own: { '/w/app': 1 } }) } })
     openMenu()
     await act(async () => { fireEvent.click(option('仅手动')) })
@@ -673,10 +673,10 @@ describe('自动体检按钮与菜单：情况表', () => {
     pick('app')
     expect(autoButton()).toHaveAccessibleName('app 的自动体检：每天，单独设置')
     pick('blog')
-    expect(autoButton()).toHaveAccessibleName('blog 的自动体检：仅手动，跟随全部')
+    expect(autoButton()).toHaveAccessibleName('blog 的自动体检：仅手动，跟随默认')
   })
 
-  it('项目记忆删光了（只剩最近删除）：标题行照样显示它自己的设置，不写成跟随全部', () => {
+  it('项目记忆删光了（只剩最近删除）：标题行照样显示它自己的设置，不写成跟随默认', () => {
     const OLD: Scope = { kind: 'workspace', workspacePath: '/w/old' }
     const gone = memory({ id: 'o1', name: 'o1', workspacePath: '/w/old' })
     const base = checkups()
@@ -688,33 +688,33 @@ describe('自动体检按钮与菜单：情况表', () => {
     expect(autoButton()).toHaveAccessibleName('old 的自动体检：每 7 天，单独设置')
   })
 
-  it('项目里选「跟随全部」：发 follow；视图更新后跟随、列表清空', async () => {
+  it('项目里选「跟随默认」：发 follow；视图更新后跟随、列表清空', async () => {
     const { gateway } = open(APP, { views: { checkups: checkups({ own: { '/w/app': 1 } }) } })
     openMenu()
-    await act(async () => { fireEvent.click(option('跟随全部（仅手动）')) })
+    await act(async () => { fireEvent.click(option('跟随默认（仅手动）')) })
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 'follow' }])
     act(() => { gateway.setView('checkups', checkups()) })
-    expect(autoButton()).toHaveAccessibleName('app 的自动体检：仅手动，跟随全部')
-    pick('全部')
+    expect(autoButton()).toHaveAccessibleName('app 的自动体检：仅手动，跟随默认')
+    pick('全部记忆总览')
     openMenu()
     expect(overrides()).toEqual([])
     expect(within(menu()).queryByText(/^单独设置的，不跟这里/)).toBeNull()
   })
 
-  it('在「全部」点「改回跟随」：发 follow，这一行消失，菜单不关，焦点留在菜单里', async () => {
+  it('在「全部记忆总览」点「改回跟随」：发 follow，这一行消失，菜单不关，焦点留在菜单里', async () => {
     const { gateway } = open({ kind: 'all' }, { views: { checkups: checkups({ own: { '/w/app': 1, global: 3 } }) } })
     openMenu()
-    expect(overrides()).toEqual(['全局 · 每 3 天', 'app · 每天'])
+    expect(overrides()).toEqual(['全局记忆 · 每 3 天', 'app · 每天'])
     const back = within(menu()).getByRole('menuitem', { name: 'app 改回跟随' })
     back.focus()
     await act(async () => { fireEvent.click(back) })
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 'follow' }])
     expect(screen.getByRole('menu')).toBeInTheDocument()
-    expect(overrides()).toEqual(['全局 · 每 3 天'])
+    expect(overrides()).toEqual(['全局记忆 · 每 3 天'])
     expect(menu()).toContainElement(document.activeElement as HTMLElement)
     // 视图跟上后仍不出现
     act(() => { gateway.setView('checkups', checkups({ own: { global: 3 } })) })
-    expect(overrides()).toEqual(['全局 · 每 3 天'])
+    expect(overrides()).toEqual(['全局记忆 · 每 3 天'])
   })
 
   it('「改回跟随」失败：这一行回来', async () => {
@@ -766,7 +766,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     expect(within(head()).queryByText('没有保存成功，再试一次。')).toBeNull()
   })
 
-  it('「全部」每 7 天时在项目里手动选每 7 天：算单独设置，之后改「全部」它不跟', async () => {
+  it('「全部记忆总览」每 7 天时在项目里手动选每 7 天：算单独设置，之后改「全部记忆总览」它不跟', async () => {
     const { gateway } = open(APP, { views: { checkups: checkups({ all: 7 }) } })
     openMenu()
     expect(daysInput()).toHaveValue('7')
@@ -779,23 +779,23 @@ describe('自动体检按钮与菜单：情况表', () => {
     fireEvent.keyDown(menu(), { key: 'Escape' })
     act(() => { gateway.setView('checkups', checkups({ all: 'manual', own: { '/w/app': 7 } })) })
     expect(autoButton()).toHaveAccessibleName('app 的自动体检：每 7 天，单独设置')
-    pick('全部')
+    pick('全部记忆总览')
     openMenu()
     expect(overrides()).toEqual(['app · 每 7 天'])
   })
 
-  it('新加的项目（体检视图里还没有）跟随「全部」当前的值', () => {
+  it('新加的项目（体检视图里还没有）跟随当前的默认值', () => {
     open(ZETA, { views: { checkups: checkups({ all: 3, own: { '/w/app': 1 } }) } })
-    expect(autoButton()).toHaveAccessibleName('zeta 的自动体检：每 3 天，跟随全部')
+    expect(autoButton()).toHaveAccessibleName('zeta 的自动体检：每 3 天，跟随默认')
   })
 
   it('菜单标题和底部说明随范围变', () => {
     open()
     fireEvent.click(autoButton())
-    expect(menu()).toHaveAccessibleName('全部记忆的自动体检')
-    expect(menu()).toHaveTextContent('全局和各项目都按这个频率查，各自计时；新项目也一样。用 dsh 当前的默认模型检查内容、给新冲突出处理建议，记忆越多，token 用得越多；dsh 没开时不查，打开后补上。')
+    expect(menu()).toHaveAccessibleName('自动体检的默认频率')
+    expect(menu()).toHaveTextContent('全局记忆和各项目都按这个频率查，各自计时；新项目也一样。用 dsh 当前的默认模型检查内容、给新冲突出处理建议，记忆越多，token 用得越多；dsh 没开时不查，打开后补上。')
     fireEvent.keyDown(menu(), { key: 'Escape' })
-    pick('全局')
+    pick('全局记忆')
     fireEvent.click(autoButton())
     expect(menu()).toHaveAccessibleName('全局记忆的自动体检')
     expect(menu()).toHaveTextContent('只查全局记忆。用 dsh 当前的默认模型检查内容')
@@ -809,14 +809,14 @@ describe('自动体检按钮与菜单：情况表', () => {
   it('设置页选了自动体检用的模型：底部说明写选的模型，不写默认模型', () => {
     open({ kind: 'all' }, { views: { checkups: checkups({ model: { provider: 'provider-x', model: 'model-x', reasoningEffort: 'high' } }) } })
     fireEvent.click(autoButton())
-    expect(menu()).toHaveTextContent('全局和各项目都按这个频率查，各自计时；新项目也一样。用你在设置里选的模型 model-x 检查内容、给新冲突出处理建议，记忆越多，token 用得越多；DeepSeek Harness 没开时不查，打开后补上。')
+    expect(menu()).toHaveTextContent('全局记忆和各项目都按这个频率查，各自计时；新项目也一样。用你在设置里选的模型 model-x 检查内容、给新冲突出处理建议，记忆越多，token 用得越多；DeepSeek Harness 没开时不查，打开后补上。')
     expect(menu()).not.toHaveTextContent('默认模型')
   })
 
   it('设置里存的模型选择读不出：底部说明写体检先停下、去设置页重选，不说用默认模型', () => {
     open({ kind: 'all' }, { views: { checkups: { ...checkups(), selections: { checkup: 'unreadable', expansion: null } } } })
     fireEvent.click(autoButton())
-    expect(menu()).toHaveTextContent('全局和各项目都按这个频率查，各自计时；新项目也一样。设置里保存的模型选择读不出，自动体检先停下；到设置页重新选一次就能恢复。')
+    expect(menu()).toHaveTextContent('全局记忆和各项目都按这个频率查，各自计时；新项目也一样。设置里保存的模型选择读不出，自动体检先停下；到设置页重新选一次就能恢复。')
     expect(menu()).not.toHaveTextContent('默认模型')
   })
 
@@ -913,7 +913,7 @@ describe('自动体检菜单：键盘与读屏', () => {
     expect(autoButton()).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('选中的是每 N 天时焦点落在输入框；项目菜单第一项是「跟随全部」', () => {
+  it('选中的是每 N 天时焦点落在输入框；项目菜单第一项是「跟随默认」', () => {
     open(APP, { views: { checkups: checkups({ all: 1, own: { '/w/app': 14 } }) } })
     fireEvent.click(autoButton())
     expect(daysInput()).toHaveFocus()
@@ -921,7 +921,7 @@ describe('自动体检菜单：键盘与读屏', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
-    expect(option('跟随全部（每天）')).toHaveFocus()
+    expect(option('跟随默认（每天）')).toHaveFocus()
   })
 
   it('每 N 天选中时，焦点在输入框上也念得出「已选中」；没选中时不念', () => {
@@ -930,7 +930,7 @@ describe('自动体检菜单：键盘与读屏', () => {
     expect(daysInput()).toHaveFocus()
     expect(daysInput()).toHaveAccessibleName('天数，已选中')
     fireEvent.keyDown(menu(), { key: 'Escape' })
-    pick('全局')
+    pick('全局记忆')
     fireEvent.click(autoButton())
     expect(daysInput()).toHaveAccessibleName('天数')
   })
@@ -975,11 +975,11 @@ describe('英文界面', () => {
   it('项目：按钮和菜单项用英文译名', () => {
     openEn(APP)
     expect(within(head()).getByRole('button', { name: /^Check now/ })).toBeInTheDocument()
-    const auto = within(head()).getByRole('button', { name: 'Auto checkup for app: Every 7 days, following All' })
+    const auto = within(head()).getByRole('button', { name: 'Auto checkup for app: Every 7 days, following the default' })
     expect(auto).toHaveTextContent('Auto checkupEvery 7 days')
     fireEvent.click(auto)
     const items = within(screen.getByRole('menu')).getAllByRole('menuitemradio').map(el => el.getAttribute('aria-label'))
-    expect(items).toEqual(['Follow All (Every 7 days)', 'Manual only', 'Daily', 'Every 7 days'])
+    expect(items).toEqual(['Follow default (Every 7 days)', 'Manual only', 'Daily', 'Every 7 days'])
   })
 
   it('还没有记忆的范围：提示用英文', () => {
@@ -988,10 +988,10 @@ describe('英文界面', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('This project has no memories yet, so there is nothing to check.')
   })
 
-  it('「全部」：单独设置列表和「改回跟随」', () => {
+  it('「全部记忆总览」：单独设置列表和「改回跟随」', () => {
     openEn({ kind: 'all' })
-    fireEvent.click(within(head()).getByRole('button', { name: /Auto checkup for all memories/ }))
+    fireEvent.click(within(head()).getByRole('button', { name: /Default auto checkup frequency/ }))
     expect(screen.getByRole('menu')).toHaveTextContent('Set separately')
-    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Global: back to following' })).toHaveTextContent('Back to following')
+    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Global memories: back to following' })).toHaveTextContent('Back to following')
   })
 })

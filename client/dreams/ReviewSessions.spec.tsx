@@ -1,11 +1,16 @@
-// 回看补记读哪些会话：清单的各种状态、勾选标「不回看」。
+// 回看补记读哪些会话：从梦境菜单「回看补记」一节打开的弹层；清单的各种状态、勾选标「不回看」。
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult, ReviewSessions } from '../../src/gui/contract.ts'
 import { APP, checkups, renderDreams, scopeDreams } from './test-fixtures.tsx'
 
-const block = () => screen.getByRole('region', { name: '回看补记读哪些会话' })
-const toggle = () => within(block()).getAllByRole('button')[0]!
+const block = () => screen.getByRole('dialog', { name: '回看补记读哪些会话' })
+const menuTrigger = () => screen.getByRole('button', { name: /的记忆梦境：/ })
+/** 打开梦境菜单，点「选择读哪些会话」。 */
+const openDialog = () => {
+  fireEvent.click(menuTrigger())
+  fireEvent.click(screen.getByRole('menuitem', { name: '选择读哪些会话' }))
+}
 
 const listed = (sessions: ReviewSessions['sessions'], state: ReviewSessions['state'] = 'ok'): MemoryCommandResult =>
   ({ ok: true, cmd: 'list-review-sessions', reviewSessions: state === 'ok' ? { state, sessions } : { state } })
@@ -22,11 +27,13 @@ function open(respond: (c: MemoryCommand) => MemoryCommandResult | Promise<Memor
 }
 
 describe('清单', () => {
-  it('默认收起，标题写总数和不回看数；展开后说明、全选行和每个会话一行，没有标题的写未命名加 id 前 8 位', async () => {
-    open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
-    await waitFor(() => { expect(toggle()).toHaveTextContent('回看补记读哪些会话 · 3 个，1 个不回看') })
-    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(toggle())
+  it('视图正文里没有这一块；菜单里点开弹层：写总数和不回看数、说明、全选行和每个会话一行，没有标题的写未命名加 id 前 8 位', async () => {
+    const { commands } = open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
+    expect(screen.queryByText(/回看补记读哪些会话/)).toBeNull()
+    expect(commands().filter(c => c.cmd === 'list-review-sessions')).toHaveLength(0)
+    openDialog()
+    expect(menuTrigger()).toHaveAttribute('aria-expanded', 'false')
+    expect(await within(block()).findByText('3 个会话，1 个不回看')).toBeInTheDocument()
     expect(block()).toHaveTextContent('勾上的会话，回看补记和梦境下钻都不读')
     expect(within(block()).getByRole('checkbox', { name: '不回看「发版」' })).toBeChecked()
     expect(within(block()).getByRole('checkbox', { name: '不回看「重构 runner」' })).not.toBeChecked()
@@ -42,18 +49,17 @@ describe('清单', () => {
   for (const [state, text] of unreadable) {
     it(`${state}：写原因，不画清单和复选框`, async () => {
       open(c => (c.cmd === 'list-review-sessions' ? listed(undefined, state) : undefined))
-      await waitFor(() => { expect(toggle()).toHaveTextContent('回看补记读哪些会话') })
-      fireEvent.click(toggle())
+      openDialog()
       expect(await within(block()).findByText(text)).toBeInTheDocument()
       expect(within(block()).queryAllByRole('checkbox')).toHaveLength(0)
-      expect(toggle()).not.toHaveTextContent('个不回看')
+      expect(block()).not.toHaveTextContent('个不回看')
     })
   }
 
   it('命令失败：同列不出，加「再试一次」，点了重取', async () => {
     let fail = true
     const { commands } = open(c => (c.cmd === 'list-review-sessions' ? (fail ? { ok: false, code: 'failed', detail: 'x' } : listed(SESSIONS)) : undefined))
-    fireEvent.click(toggle())
+    openDialog()
     expect(await within(block()).findByText('读不到这个项目的会话列表，暂时没法勾选。')).toBeInTheDocument()
     fail = false
     fireEvent.click(within(block()).getByRole('button', { name: '再试一次' }))
@@ -64,7 +70,7 @@ describe('清单', () => {
   it('读取中、空', async () => {
     let release!: (r: MemoryCommandResult) => void
     open(c => (c.cmd === 'list-review-sessions' ? new Promise<MemoryCommandResult>((resolve) => { release = resolve }) : undefined))
-    fireEvent.click(toggle())
+    openDialog()
     expect(within(block()).getByText('正在读会话列表…')).toBeInTheDocument()
     release(listed([]))
     expect(await within(block()).findByText('这个项目还没有可回看的会话。')).toBeInTheDocument()
@@ -72,30 +78,47 @@ describe('清单', () => {
 
   it('补记关着：清单照常可勾，说明前加一句', async () => {
     open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
-    fireEvent.click(toggle())
+    openDialog()
     expect(await within(block()).findByText(/^回看补记现在关着。/)).toBeInTheDocument()
     expect(within(block()).getByRole('checkbox', { name: '不回看「重构 runner」' })).toBeEnabled()
   })
 
   it('读不到补记开关（体检视图没有梦境）：不说补记关着', async () => {
     open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined), checkups({ dreams: null }))
-    fireEvent.click(toggle())
+    openDialog()
     expect(await within(block()).findByText(/^勾上的会话/)).toBeInTheDocument()
     expect(block()).not.toHaveTextContent('回看补记现在关着')
   })
 
   it('说明写清取消勾选只能靠还读得到的原始对话日志重新收录，不是撤销删除', async () => {
     open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
-    fireEvent.click(toggle())
-    expect(await within(block()).findByText(/取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的原始对话日志会重新收进来/)).toBeInTheDocument()
+    openDialog()
+    expect(await within(block()).findByText(/也从对话原文记录库里删掉（原话检索搜不到）。取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的会话日志会重新收进来/)).toBeInTheDocument()
   })
 
-  it('全局没有这一块；「全部」写一行去各项目设置', async () => {
+  it('全局和「全部记忆总览」的菜单里没有「选择读哪些会话」，正文也不写', async () => {
     const { unmount } = renderDreams({ scope: { kind: 'global' } })
-    expect(screen.queryByRole('region', { name: '回看补记读哪些会话' })).toBeNull()
+    fireEvent.click(menuTrigger())
+    expect(screen.queryByRole('menuitem', { name: '选择读哪些会话' })).toBeNull()
     unmount()
     renderDreams({ scope: { kind: 'all' } })
-    expect(screen.getByText('回看补记读哪些会话，在各项目里设置。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /记忆梦境的默认设置：/ }))
+    expect(screen.queryByRole('menuitem', { name: '选择读哪些会话' })).toBeNull()
+    expect(screen.queryByText(/回看补记读哪些会话/)).toBeNull()
+  })
+
+  it('「完成」、Esc 关掉弹层，焦点回到菜单按钮；再打开重取清单', async () => {
+    const { commands } = open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
+    openDialog()
+    await within(block()).findByText('3 个会话，1 个不回看')
+    fireEvent.click(within(block()).getByRole('button', { name: '完成' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(menuTrigger()).toHaveFocus()
+    openDialog()
+    await within(block()).findByText('3 个会话，1 个不回看')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(commands().filter(c => c.cmd === 'list-review-sessions')).toHaveLength(2)
   })
 })
 
@@ -107,7 +130,7 @@ describe('勾选', () => {
       if (c.cmd === 'mark-no-review') return new Promise<MemoryCommandResult>((resolve) => { release = resolve })
       return undefined
     }, checkups({ scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } }))
-    fireEvent.click(toggle())
+    openDialog()
     const box = await within(block()).findByRole('checkbox', { name: '不回看「重构 runner」' })
     fireEvent.click(box)
     expect(commands()).toContainEqual({ cmd: 'mark-no-review', sessionIds: ['s1'], isMarked: true })
@@ -125,7 +148,7 @@ describe('勾选', () => {
       if (c.cmd === 'mark-no-review') return { ok: true, cmd: 'mark-no-review', noReview: { changed: ['s1'], failed: ['abcdef1234567'] } }
       return undefined
     })
-    fireEvent.click(toggle())
+    openDialog()
     fireEvent.click(await within(block()).findByRole('checkbox', { name: '全部不回看' }))
     expect(commands()).toContainEqual({ cmd: 'mark-no-review', sessionIds: ['s1', 'abcdef1234567'], isMarked: true })
     expect(await within(block()).findByText('1 个会话没改成，已按实际状态显示。')).toBeInTheDocument()
@@ -144,7 +167,7 @@ describe('勾选', () => {
       }
       return undefined
     })
-    fireEvent.click(toggle())
+    openDialog()
     fireEvent.click(await within(block()).findByRole('checkbox', { name: '全部不回看' }))
     expect(await within(block()).findByText('502 个会话没改成，已按实际状态显示。')).toBeInTheDocument()
     expect(marks.map(m => m.length)).toEqual([500, 500, 1])
@@ -158,7 +181,7 @@ describe('勾选', () => {
       if (c.cmd === 'mark-no-review') return { ok: false, code: 'failed', detail: 'x' }
       return undefined
     })
-    fireEvent.click(toggle())
+    openDialog()
     fireEvent.click(await within(block()).findByRole('checkbox', { name: '不回看「重构 runner」' }))
     expect(await within(block()).findByText('1 个会话没改成，已按实际状态显示。')).toBeInTheDocument()
   })

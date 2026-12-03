@@ -143,7 +143,7 @@ describe('模型、用量、入口', () => {
     expect(part()).not.toHaveTextContent('本周已用约 0')
   })
 
-  it('入口落在「全部」的记忆梦境视图', () => {
+  it('入口落在「全部记忆总览」的记忆梦境视图', () => {
     const { onOpenMemoryPage } = setup()
     fireEvent.click(within(part()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' }))
     expect(onOpenMemoryPage).toHaveBeenCalledWith({ view: 'dreams', scope: { kind: 'all' } })

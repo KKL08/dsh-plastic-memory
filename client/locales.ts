@@ -22,7 +22,7 @@ export const zh = {
   'page.title': '记忆',
   'page.settings': '设置',
 
-  'scope.global': '全局',
+  'scope.global': '全局记忆',
   'scope.workspace': '本项目',
 
   'type.profile': '用户画像',
@@ -37,10 +37,10 @@ export const zh = {
 
   'rail.label': '范围',
   'rail.settings': '插件设置',
-  'scope.all': '全部',
-  'scope.all.sub': '{n} 个项目和全局',
-  'scope.all.sub.one': '{n} 个项目和全局',
-  'scope.all.sub.none': '只有全局',
+  'scope.all': '全部记忆总览',
+  'scope.all.sub': '{n} 个项目和全局记忆',
+  'scope.all.sub.one': '{n} 个项目和全局记忆',
+  'scope.all.sub.none': '只有全局记忆',
   'scope.global.sub': '所有项目共用',
   'scope.currentChat': '当前对话',
   'narrow.others': '其他范围还有 {n} 件待处理 ›',
@@ -157,7 +157,7 @@ export const en: Record<LocaleKey, string> = {
   'page.title': 'Memory',
   'page.settings': 'Settings',
 
-  'scope.global': 'Global',
+  'scope.global': 'Global memories',
   'scope.workspace': 'This project',
 
   'type.profile': 'Profile',
@@ -172,10 +172,10 @@ export const en: Record<LocaleKey, string> = {
 
   'rail.label': 'Scopes',
   'rail.settings': 'Plugin settings',
-  'scope.all': 'All',
-  'scope.all.sub': '{n} projects and global',
-  'scope.all.sub.one': '{n} project and global',
-  'scope.all.sub.none': 'Global only',
+  'scope.all': 'All memories',
+  'scope.all.sub': '{n} projects and global memories',
+  'scope.all.sub.one': '{n} project and global memories',
+  'scope.all.sub.none': 'Global memories only',
   'scope.global.sub': 'Shared by all projects',
   'scope.currentChat': 'Current chat',
   'narrow.others': 'Other scopes have {n} to do ›',

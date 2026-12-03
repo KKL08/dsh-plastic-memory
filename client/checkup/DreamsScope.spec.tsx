@@ -94,11 +94,11 @@ describe('标题行：开了记忆梦境的范围', () => {
     expect(within(note()).getByRole('button', { name: '查看记忆梦境 ›' })).toBeInTheDocument()
   })
 
-  it('全局跟随「全部」：写全局，关掉后按「全部」的频率查', () => {
+  it('全局记忆跟随默认：写全局记忆，关掉后按默认频率查', () => {
     open(GLOBAL, checkups(base.scopes, { entries: { global: DREAMS } }))
     fireEvent.click(dreamsButton())
-    expect(note()).toHaveTextContent('全局开了记忆梦境，它每次运行时会先体检一遍，所以不再按频率另跑自动体检。')
-    expect(note()).toHaveTextContent('关掉记忆梦境后，按「全部」的频率查。')
+    expect(note()).toHaveTextContent('全局记忆开了记忆梦境，它每次运行时会先体检一遍，所以不再按频率另跑自动体检。')
+    expect(note()).toHaveTextContent('关掉记忆梦境后，按默认频率查。')
   })
 
   it('点「查看记忆梦境」切到本范围的记忆梦境视图，浮层收起', () => {
@@ -135,7 +135,7 @@ describe('标题行：开了记忆梦境的范围', () => {
     open(ws('app/'), checkups(base.scopes, { entries: { '/w/app': { ...DREAMS, isOwn: true, frequency: 3 } } }))
     fireEvent.click(dreamsButton())
     expect(note()).toHaveTextContent('原来设的「每 3 天」留着，关掉记忆梦境后恢复。')
-    expect(note()).not.toHaveTextContent('按「全部」的频率查')
+    expect(note()).not.toHaveTextContent('按默认频率查')
   })
 
   it.each([[APP, 'app 的自动体检：已开启记忆梦境'], [GLOBAL, '全局记忆的自动体检：已开启记忆梦境']] as const)('按钮的无障碍名带范围名：%j', (scope, name) => {
@@ -274,7 +274,7 @@ describe('状态条：开了记忆梦境的范围', () => {
   })
 })
 
-describe('「全部」：自动体检菜单', () => {
+describe('「全部记忆总览」：自动体检菜单', () => {
   const NAMES = ['a1', 'a2', 'a3', 'a4', 'a5', 'b1', 'b2', 'c1']
   const many = world(NAMES)
   const own = (f: AutoCheckupFrequency): Partial<Entry> => ({ isOwn: true, frequency: f })
@@ -305,7 +305,7 @@ describe('「全部」：自动体检菜单', () => {
     expect(within(owned).getByRole('menuitem', { name: '收起' })).toHaveAttribute('aria-expanded', 'true')
     expect(menu()).toBeInTheDocument()
     const dreams = section(/^已开启记忆梦境，不按这里的频率 · 4 个$/)
-    expect(rowsOf(dreams)).toEqual(['全局', 'b1', 'b2'])
+    expect(rowsOf(dreams)).toEqual(['全局记忆', 'b1', 'b2'])
     expect(within(dreams).getByRole('menuitem', { name: '还有 1 个' })).toHaveAttribute('aria-expanded', 'false')
   })
 
@@ -405,7 +405,7 @@ describe('「全部」：自动体检菜单', () => {
 
   /** 「全部」的自动体检按钮。 */
   function autoButtonAll() {
-    return within(head()).getByRole('button', { name: /全部记忆的自动体检：/ })
+    return within(head()).getByRole('button', { name: /^自动体检的默认频率：/ })
   }
   /** 另开一页「全部」，返回它的菜单。 */
   function open2(base: ReturnType<typeof world>, entries: Record<string, Partial<Entry>>): HTMLElement {
@@ -416,7 +416,7 @@ describe('「全部」：自动体检菜单', () => {
   }
 })
 
-describe('「全部」：状态条末尾', () => {
+describe('「全部记忆总览」：状态条末尾', () => {
   it('3 个以内写名字', () => {
     const base = world(['app', 'blog', 'notes'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { '/w/blog': { isOwn: true, frequency: 1 }, '/w/app': DREAMS } }), base)
@@ -435,7 +435,7 @@ describe('「全部」：状态条末尾', () => {
   it('全局和各项目都开了记忆梦境：写一句，不逐个列', () => {
     const base = world(['app', 'blog'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { global: DREAMS, '/w/app': DREAMS, '/w/blog': DREAMS } }), base)
-    expect(second()).toHaveTextContent(/全局和各项目都已开启记忆梦境$/)
+    expect(second()).toHaveTextContent(/全局记忆和各项目都已开启记忆梦境$/)
     expect(second()).not.toHaveTextContent('自动体检')
   })
 
@@ -448,17 +448,17 @@ describe('「全部」：状态条末尾', () => {
     expect(second()).not.toHaveTextContent('单独设置')
   })
 
-  it('只有全局有记忆、全局开了记忆梦境：写「全局已开启记忆梦境」', () => {
+  it('只有全局有记忆、全局开了记忆梦境：写「全局记忆已开启记忆梦境」', () => {
     const base = world(['app', 'blog'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { global: DREAMS, '/w/app': { isCheckable: false }, '/w/blog': { isCheckable: false } } }), base)
-    expect(second()).toHaveTextContent(/·\s*全局已开启记忆梦境$/)
+    expect(second()).toHaveTextContent(/·\s*全局记忆已开启记忆梦境$/)
     expect(second()).not.toHaveTextContent('各项目')
   })
 
   it('英文：只有全局有记忆、全局开了记忆梦境', () => {
     const base = world(['app'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { global: DREAMS, '/w/app': { isCheckable: false } } }), base, {}, 'en')
-    expect(second()).toHaveTextContent(/Brewing Dreams is on for global$/)
+    expect(second()).toHaveTextContent(/Brewing Dreams is on for global memories$/)
   })
 
   it('没有梦境范围、没有单独设置：照旧', () => {

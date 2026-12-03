@@ -111,7 +111,7 @@ describe('稿卡', () => {
     expect(cards()).toHaveLength(7)
   })
 
-  it('「全部」里每份稿带范围名', async () => {
+  it('「全部记忆总览」里每份稿带范围名', async () => {
     renderDreams({ scope: { kind: 'all' }, report: reportResult([run({ scope: BLOG, review: reviewOf([draftItem()]) })]) })
     expect(await screen.findByRole('article')).toHaveTextContent('blog')
   })

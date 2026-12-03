@@ -97,7 +97,7 @@ describe('全部记忆', () => {
     expect(screen.queryByText(/MEMORY\.md/)).toBeNull()
   })
 
-  it('全局写全局目录、按类型分组；「全部」不写存储说明，跨范围按更新时间分段，7 天前的收在「更早」里并说一句', () => {
+  it('全局写全局目录、按类型分组；「全部记忆总览」不写存储说明，跨范围按更新时间分段，7 天前的收在「更早」里并说一句', () => {
     const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'global' }} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
     expect(document.querySelector('.pm-lib-storage')).toHaveTextContent(/^每条一个文件\s*·\s*打开目录$/)
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['行为偏好1'])
@@ -143,7 +143,7 @@ describe('全部记忆', () => {
     expect(buttons[1]).toHaveClass('pm-btn--ghost')
   })
 
-  it('类型写显示名（待处理视图的 typeLabels），认不出的类型写 id：单个范围写在组标题上、卡片不再写；「全部」写在卡片上', () => {
+  it('类型写显示名（待处理视图的 typeLabels），认不出的类型写 id：单个范围写在组标题上、卡片不再写；「全部记忆总览」写在卡片上', () => {
     const view = library({
       layers: [{ layer: app, items: [memory({ id: 'a1', updatedAt: NOW - HOUR }), memory({ id: 'a2', type: 'mystery', content: '提交前跑 typecheck', updatedAt: NOW - 2 * HOUR })] }],
       typeOrder: ['preference'],
@@ -628,7 +628,7 @@ describe('全部记忆', () => {
     })
   })
 
-  describe('「全部」跨范围按时间', () => {
+  describe('「全部记忆总览」跨范围按时间', () => {
     it('分「24 小时内 / 近 3 天 / 近 7 天 / 更早」四段，新的在前，都不截断；「更早」默认收起；卡片写类型和范围名', () => {
       renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'all' }} session={session} now={NOW} />, createFakeGateway({ views: { library: recent() } }))
       expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['24 小时内1', '近 3 天1', '近 7 天4', '更早1'])
@@ -639,7 +639,7 @@ describe('全部记忆', () => {
       const row = rowOf('博客 b1')
       expect(row.querySelector('.pm-chip')).toHaveTextContent('行为偏好')
       expect(within(row).getByRole('button', { name: '到「blog」查看这条' })).toHaveTextContent('blog›')
-      expect(within(rowOf('回答用中文')).getByRole('button', { name: '到「全局」查看这条' })).toBeInTheDocument()
+      expect(within(rowOf('回答用中文')).getByRole('button', { name: '到「全局记忆」查看这条' })).toBeInTheDocument()
     })
 
     it('搜索时四段都展开，「更早」也展开', () => {
@@ -793,7 +793,7 @@ describe('记忆查看：单条修改', () => {
     expect(gateway.opened).toEqual([{ path: '/m/app-1/a1.md' }])
   })
 
-  it('含密钥或没有版本（digest）的不显示「修改」；「全部」范围同样有「修改」', () => {
+  it('含密钥或没有版本（digest）的不显示「修改」；「全部记忆总览」范围同样有「修改」', () => {
     const secret = memory({ id: 'a3', content: '部署 token [已隐藏]', digest: 'sha1:a3', hasSecret: true })
     const bare = memory({ id: 'a4', content: '没有版本的那条' })
     const { utils } = setup({ items: [target, secret, bare] })
@@ -1113,7 +1113,7 @@ describe('记忆查看：多选', () => {
   beforeEach(() => { localStorage.clear() })
   afterEach(() => { localStorage.clear() })
 
-  it('项目和全局范围的搜索框右侧有「选择」（次按钮）；「全部」范围没有', () => {
+  it('项目和全局范围的搜索框右侧有「选择」（次按钮）；「全部记忆总览」范围没有', () => {
     const { utils } = setup()
     const search = screen.getByRole('searchbox', { name: '搜索记忆' }).closest('.pm-search')!
     const select = screen.getByRole('button', { name: '选择' })

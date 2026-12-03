@@ -1,8 +1,8 @@
 /**
- * 记忆梦境视图顶部：控件行（梦境开关、回看补记开关两个菜单，立即运行）和状态块。
- * - 菜单同自动体检菜单（TitleControls 的 ScopeMenu）：项目和全局第一项「跟随全部（开 / 关）」，「全部」列出单独设置了的范围、能改回跟随。
+ * 记忆梦境视图顶部：控件行（记忆梦境菜单，回看补记收在里面；立即运行）和状态块。
+ * - 菜单同自动体检菜单（TitleControls 的 ScopeMenu）：项目和全局记忆第一项「跟随默认（开 / 关）」，总览列出单独设置了的范围、能改回跟随。
  *   选了立即发 set-dreams / set-session-review，服务端重写体检视图后各窗口一起变；没存上时按钮旁写一句，值仍按视图。
- *   回看补记只在项目和「全部」上；梦境有效值关着时补记按钮变淡，悬停和读屏写只在梦境打开时生效。
+ *   回看补记只在项目和总览上；梦境有效值关着时照样能设，节里写明梦境打开后才回看。项目里这一节末尾是「选择读哪些会话」，打开 ReviewSessions 弹层。
  * - 立即运行只在项目和全局、梦境没关时有（关着时不给）；体检在配置文件里关了置灰。有会话在跑时服务端不运行、回 sessions-running，
  *   原位问一句，「仍然运行」带 force 重发。
  * - 状态块只放信息：设置读不到时一律写读不到，不当成关、0。
@@ -18,6 +18,8 @@ import { scopeLabel, type PageScope } from '../nav.ts'
 import { MenuOption, OwnList, ScopeMenu } from '../checkup/TitleControls.tsx'
 import { Button } from '../ui/Button.tsx'
 import { isCapped, type DreamsSetting } from './report.ts'
+import { ReviewSessions } from './ReviewSessions.tsx'
+import { Icon } from '../ui/Icon.tsx'
 
 type Switch = 'dreams' | 'review'
 
@@ -34,8 +36,7 @@ export function DreamsControls({ scope, session, view, setting, isGovernanceEnab
   return (
     <>
       <div className="pm-dreams-controls">
-        <SwitchMenu kind="dreams" scope={scope} session={session} view={view} setting={setting} />
-        {scope.kind === 'global' ? null : <SwitchMenu kind="review" scope={scope} session={session} view={view} setting={setting} />}
+        <DreamsMenu scope={scope} session={session} view={view} setting={setting} />
         {scope.kind === 'all' || (setting.kind === 'ready' && !setting.enabled)
           ? null
           : <RunNow key={checkupKey(scope)} scope={scope} session={session} setting={setting} isGovernanceEnabled={isGovernanceEnabled} onRan={onRan} />}
@@ -47,76 +48,113 @@ export function DreamsControls({ scope, session, view, setting, isGovernanceEnab
 
 const valueText = (t: Translate, isOn: boolean) => t(isOn ? 'dreams.value.on' : 'dreams.value.off')
 
-function menuTitle(t: Translate, kind: Switch, scope: PageScope): string {
-  if (kind === 'review') return scope.kind === 'workspace' ? t('dreams.menu.reviewTitle.workspace', { name: baseName(scope.workspacePath) }) : t('dreams.menu.reviewTitle.all')
+function menuTitle(t: Translate, scope: PageScope): string {
   return scope.kind === 'all' ? t('dreams.menu.title.all') : scope.kind === 'global' ? t('dreams.menu.title.global') : t('dreams.menu.title.workspace', { name: baseName(scope.workspacePath) })
 }
 
-function SwitchMenu({ kind, scope, session, view, setting }: { kind: Switch; scope: PageScope; session: BorrowedSession; view: CheckupView | undefined; setting: DreamsSetting }) {
+/**
+ * 记忆梦境菜单：上半是梦境开关，下半「回看补记」一节（补记是梦境运行里的一步，全局记忆没有会话，不给）。
+ * 两节各自「跟随默认 / 开 / 关」；总览里两节各列单独设置了的范围。梦境有效值关着时补记照样能设，节里写明梦境打开后才回看。
+ */
+function DreamsMenu({ scope, session, view, setting }: { scope: PageScope; session: BorrowedSession; view: CheckupView | undefined; setting: DreamsSetting }) {
   const t = useT()
   const gateway = useGateway()
   const menuId = useId()
   const [isFailed, setFailed] = useState(false)
   const isAll = scope.kind === 'all'
+  const hasReview = scope.kind !== 'global'
+  const [isPicking, setPicking] = useState(false)
   const ready = setting.kind === 'ready' ? setting : undefined
-  const current = kind === 'dreams'
+  const current = (kind: Switch) => kind === 'dreams'
     ? (ready === undefined ? undefined : { enabled: ready.enabled, isOwn: ready.isOwn })
     : ready?.review
-  const defaultOn = ready === undefined ? undefined : kind === 'dreams' ? ready.overview.defaultEnabled : ready.overview.defaultSessionReview
-  const value = current === undefined ? t('dreams.value.unreadable') : valueText(t, current.enabled)
-  const title = menuTitle(t, kind, scope)
-  const isFollowing = current !== undefined && !isAll && !current.isOwn
-  const aria = t(isFollowing ? 'dreams.menu.aria.follow' : 'dreams.menu.aria', { title, value })
-  // 回看补记只在梦境也开着时生效（有效值，界面不自己推）
-  const dimNote = kind === 'review' && ready !== undefined && !ready.enabled
-    ? t(isAll ? 'dreams.review.notEffective.all' : 'dreams.review.notEffective')
-    : undefined
-  const owned = !isAll || view === undefined || ready === undefined
+  const dreams = current('dreams')
+  const dreamsValue = dreams === undefined ? t('dreams.value.unreadable') : valueText(t, dreams.enabled)
+  const value = hasReview && dreams?.enabled === true && ready?.review?.enabled === true ? t('dreams.menu.withReview', { value: dreamsValue }) : dreamsValue
+  const title = menuTitle(t, scope)
+  const isFollowing = (kind: Switch) => { const c = current(kind); return c !== undefined && !isAll && !c.isOwn }
+  const aria = t(isFollowing('dreams') ? 'dreams.menu.aria.follow' : 'dreams.menu.aria', { title, value })
+  const owned = (kind: Switch) => !isAll || view === undefined || ready === undefined
     ? []
     : view.scopes.flatMap((s) => {
       const own = kind === 'dreams' ? s.dreams : s.dreams?.sessionReview
       return own?.isOwn === true ? [{ scope: s.scope, label: t('checkup.auto.own.row', { name: scopeLabel(s.scope, t), value: valueText(t, own.enabled) }) }] : []
     })
 
-  const send = (target: PageScope, enabled: boolean | 'follow') => {
+  const send = (kind: Switch, target: PageScope, enabled: boolean | 'follow') => {
     if (session.kind !== 'ready') return
     const command: MemoryCommand = kind === 'dreams'
       ? { cmd: 'set-dreams', scope: target, enabled }
       : { cmd: 'set-session-review', scope: target, enabled }
     void gateway.execute(session.sessionId, command).then((r) => { setFailed(!r.ok) })
   }
-  const isChecked = (choice: boolean | 'follow') => current !== undefined
-    && (choice === 'follow' ? isFollowing : (isAll || current.isOwn) && current.enabled === choice)
+  const isChecked = (kind: Switch, choice: boolean | 'follow') => {
+    const c = current(kind)
+    return c !== undefined && (choice === 'follow' ? isFollowing(kind) : (isAll || c.isOwn) && c.enabled === choice)
+  }
 
+  const reviewState = ready?.review === undefined ? 'unknown' : ready.review.enabled ? 'on' : 'off'
   return (
+    <>
     <ScopeMenu
-      label={t(kind === 'dreams' ? 'dreams.menu.dreams' : 'dreams.menu.review')}
+      label={t('dreams.menu.dreams')}
       value={value}
       aria={aria}
       title={title}
-      foot={t(kind === 'dreams' ? 'dreams.menu.foot' : 'dreams.menu.reviewFoot')}
+      foot={t(isAll ? 'dreams.menu.foot.all' : 'dreams.menu.foot')}
       failedNote={isFailed ? t('dreams.menu.saveFailed') : undefined}
-      dimNote={dimNote}
       align="start"
       onClose={() => { setFailed(false) }}
     >
       {({ close }) => {
-        const choose = (choice: boolean | 'follow') => { close(true); send(scope, choice) }
-        const option = (choice: boolean | 'follow', name: string, hint: string) => (
-          <MenuOption key={String(choice)} id={`${menuId}-${String(choice)}`} name={name} hint={hint} isChecked={isChecked(choice)} onChoose={() => { choose(choice) }} />
-        )
+        const section = (kind: Switch) => {
+          const defaultOn = ready === undefined ? undefined : kind === 'dreams' ? ready.overview.defaultEnabled : ready.overview.defaultSessionReview
+          const option = (choice: boolean | 'follow', name: string, hint: string) => (
+            <MenuOption key={String(choice)} id={`${menuId}-${kind}-${String(choice)}`} name={name} hint={hint} isChecked={isChecked(kind, choice)} onChoose={() => { close(true); send(kind, scope, choice) }} />
+          )
+          const rows = owned(kind)
+          return (
+            <>
+              {isAll ? null : option('follow', t('dreams.menu.follow', { value: defaultOn === undefined ? t('dreams.value.unreadable') : valueText(t, defaultOn) }), t('dreams.menu.follow.hint'))}
+              {option(true, t('dreams.value.on'), t(kind === 'dreams' ? 'dreams.menu.on.hint' : 'dreams.menu.reviewOn.hint'))}
+              {option(false, t('dreams.value.off'), t(kind === 'dreams' ? 'dreams.menu.off.hint' : 'dreams.menu.reviewOff.hint'))}
+              {rows.length > 0
+                ? <OwnList title={t('checkup.auto.own.title')} rows={rows} onUnfollow={(target: Scope) => { close(true); send(kind, target, 'follow') }} />
+                : null}
+            </>
+          )
+        }
         return (
           <>
-            {isAll ? null : option('follow', t('dreams.menu.follow', { value: defaultOn === undefined ? t('dreams.value.unreadable') : valueText(t, defaultOn) }), t('dreams.menu.follow.hint'))}
-            {option(true, t('dreams.value.on'), t(kind === 'dreams' ? 'dreams.menu.on.hint' : 'dreams.menu.reviewOn.hint'))}
-            {option(false, t('dreams.value.off'), t(kind === 'dreams' ? 'dreams.menu.off.hint' : 'dreams.menu.reviewOff.hint'))}
-            {owned.length > 0
-              ? <OwnList title={t('checkup.auto.own.title')} rows={owned} onUnfollow={(target: Scope) => { close(true); send(target, 'follow') }} />
+            <div role="group" aria-label={t('dreams.menu.dreams')}>{section('dreams')}</div>
+            {hasReview
+              ? (
+                <div role="group" aria-labelledby={`${menuId}-review`} aria-describedby={`${menuId}-review-note`} className="pm-dreams-review">
+                  <p id={`${menuId}-review`} className="pm-dreams-review-title">{t('dreams.menu.review')}</p>
+                  <p id={`${menuId}-review-note`} className="pm-dreams-review-note">
+                    {t(isAll ? 'dreams.menu.reviewFoot.all' : 'dreams.menu.reviewFoot')}
+                    {dreams !== undefined && !dreams.enabled ? <strong className="pm-dreams-review-off">{t('dreams.review.notEffective')}</strong> : null}
+                  </p>
+                  {section('review')}
+                  {scope.kind === 'workspace'
+                    ? (
+                      <button type="button" role="menuitem" tabIndex={-1} data-menu-item="" className="pm-dreams-review-pick" onClick={() => { close(true); setPicking(true) }}>
+                        <span>{t('dreams.sessions.open')}</span>
+                        <Icon name="chevronRight" size={14} />
+                      </button>
+                    )
+                    : null}
+                </div>
+              )
               : null}
           </>
         )
       }}
     </ScopeMenu>
+    {isPicking && scope.kind === 'workspace' && session.kind === 'ready'
+      ? <ReviewSessions workspacePath={scope.workspacePath} session={session} reviewState={reviewState} onClose={() => { setPicking(false) }} />
+      : null}
+    </>
   )
 }
 
@@ -238,6 +276,16 @@ export const dreamsControlsCss = `
 .pm-dreams-controls > .pm-auto { flex: none; justify-content: flex-start; }
 .pm-dreams-run { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-left: auto; }
 .pm-dreams-run-confirm { max-width: 360px; }
+.pm-dreams-review { margin-top: 4px; padding-top: 6px; border-top: .5px solid var(--pm-line); }
+.pm-dreams-review-title { margin: 0; padding: 2px 8px; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
+.pm-dreams-review-note { margin: 0; padding: 0 8px 4px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-dreams-review-off { display: block; font-weight: 600; color: var(--pm-text); }
+.pm-dreams-review-pick {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin-top: 2px; padding: 6px 8px; border: 0;
+  border-radius: var(--dsw-radius-sm, 8px); background: transparent; font: inherit; font-size: 13px; line-height: 1.5; text-align: left; color: var(--pm-text); cursor: pointer;
+}
+.pm-dreams-review-pick:hover, .pm-dreams-review-pick:focus-visible { outline: none; background: var(--pm-hover); }
+.pm-dreams-review-pick svg { color: var(--pm-text-2); }
 .pm-dreams-status {
   display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border-radius: var(--dsw-radius-md, 12px);
   background: var(--pm-bg-block);

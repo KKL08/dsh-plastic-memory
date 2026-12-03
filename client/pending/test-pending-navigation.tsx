@@ -139,7 +139,7 @@ describe('待处理：两态与空状态', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it('上次体检按选中的范围取：项目范围只看那个项目，「全部」取最近一次', () => {
+  it('上次体检按选中的范围取：项目范围只看那个项目，「全部记忆总览」取最近一次', () => {
     const layer = (l: HealthView['layers'][number]['layer'], at: number | null): HealthView['layers'][number] => ({
       layer: l, totalMemories: 1, score: 1, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: at, ignored: [],
       deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } },

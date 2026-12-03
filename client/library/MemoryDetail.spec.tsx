@@ -115,7 +115,7 @@ describe('打开详情', () => {
     expect(screen.getByText('提交前跑 typecheck').closest('li')).toHaveClass('pm-flash')
   })
 
-  it('从「全部」打开详情再返回列表：不往导航里写，左栏范围不动；来的那一行照样高亮', async () => {
+  it('从「全部记忆总览」打开详情再返回列表：不往导航里写，左栏范围不动；来的那一行照样高亮', async () => {
     const nav = createNavStore({ view: 'library', scope: ALL_SCOPE })
     const { gateway } = setup(okDetail(detail()), nav, undefined, ALL_SCOPE)
     // 「全部」按最近更新分段，早的那段默认收起：让这一条落在展开的那段里
@@ -278,7 +278,7 @@ describe('关联图', () => {
     expect(within(graph()).getByRole('img', { name: '部署方式，这条' })).toBeInTheDocument()
     expect(node('发布流程，依据')).toBeInTheDocument()
     expect(node('旧部署方式，被这条取代，已被取代')).toBeInTheDocument()
-    expect(node('全局分支约定，相关，全局')).toBeInTheDocument()
+    expect(node('全局分支约定，相关，全局记忆')).toBeInTheDocument()
     expect(node('上线检查，依据这条')).toBeInTheDocument()
     expect(within(graph()).getByRole('img', { name: '删掉的新写法，取代了这条，已删除' })).toBeInTheDocument()
     expect(node('回滚办法，关联到这条')).toBeInTheDocument()
@@ -289,7 +289,7 @@ describe('关联图', () => {
     setup(okDetail(detail({ links: { edges, isComplete: true } })), undefined, conflictWith(memory({ id: 'd1', name: '部署走 main', digest: 'd9' })))
     await openDetail()
     const centerX = xOf(within(graph()).getByRole('img', { name: '部署方式，这条' }))
-    for (const name of ['发布流程，依据', '旧部署方式，被这条取代，已被取代', '全局分支约定，相关，全局']) expect(xOf(node(name))).toBeLessThan(centerX)
+    for (const name of ['发布流程，依据', '旧部署方式，被这条取代，已被取代', '全局分支约定，相关，全局记忆']) expect(xOf(node(name))).toBeLessThan(centerX)
     for (const name of ['上线检查，依据这条', '回滚办法，关联到这条']) expect(xOf(node(name))).toBeGreaterThan(centerX)
     const lines = [...graph().querySelectorAll('.pm-graph-edge')]
     expect(lines).toHaveLength(7)
@@ -400,7 +400,7 @@ describe('关联图', () => {
     const { nav, gateway, unmount } = setup(okDetail(detail({ links: { edges: [edge('related', 'out', { id: 'g1', scope: global, state: 'active', name: '全局分支约定' })], isComplete: true } })))
     await openDetail()
     const sent = gateway.executed.length
-    await act(async () => { fireEvent.click(node('全局分支约定，相关，全局')) })
+    await act(async () => { fireEvent.click(node('全局分支约定，相关，全局记忆')) })
     expect(nav.get()).toMatchObject({ view: 'library', scope: global, memoryId: 'g1', detail: true })
     // 还在原范围的这一页不接别的范围的目标；换到全局范围后新挂载的一页按全局打开它
     expect(gateway.executed).toHaveLength(sent)
@@ -450,7 +450,7 @@ describe('关联图', () => {
       await openDetail()
       expect(graph().querySelector('svg')).toHaveAttribute('width', '360')
       const center = within(graph()).getByRole('img', { name: '部署方式，这条' })
-      const below = ['发布流程，依据', '旧部署方式，被这条取代，已被取代', '全局分支约定，相关，全局', '上线检查，依据这条'].map(node)
+      const below = ['发布流程，依据', '旧部署方式，被这条取代，已被取代', '全局分支约定，相关，全局记忆', '上线检查，依据这条'].map(node)
       for (const el of below) expect(xOf(el)).toBeGreaterThan(xOf(center))
       expect(new Set(below.map(xOf)).size).toBe(1)
       expect(below.map(yOf)).toEqual([...below.map(yOf)].sort((a, b) => a - b))

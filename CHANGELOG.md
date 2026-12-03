@@ -49,14 +49,14 @@ Upgrading from 0.2.0:
 
 #### Brewing Dreams
 - Brewing Dreams, an experimental background pass that tidies memories while
-  no chat is running. It is off by default and turned on per scope (All,
-  Global or a project) in the new Brewing Dreams tab of the Memory page, which
-  also has Run now, drafts to adopt or dismiss, and the list of runs, where
-  each change or a whole run can be undone. Its section under Settings › How
-  to manage sets its model, whether it asks you before changing important
-  memories, which memory types count as important and its weekly token cap
-  (2,000,000 to 10,000,000 in steps of 500,000), and shows the last seven
-  days' usage.
+  no chat is running. It is off by default and turned on per scope (Global
+  memories or a project, with a default set under All memories) in the new
+  Brewing Dreams tab of the Memory page, which also has Run now, drafts to
+  adopt or dismiss, and the list of runs, where each change or a whole run can be
+  undone. Its section under Settings › How to manage sets its model, whether
+  it asks you before changing important memories, which memory types count as
+  important and its weekly token cap (2,000,000 to 10,000,000 in steps of
+  500,000), and shows the last seven days' usage.
 - A run starts once `brewingDreams.minIntervalDays` have passed and enough
   memories changed or new messages arrived (`minChanges`, `minNewMessages`),
   while the folders it covers have been idle for `idleMinutes` and the last
@@ -100,10 +100,11 @@ Upgrading from 0.2.0:
   `brewingDreams.maxDrillDowns` caps the places read per run (5 by default;
   0 turns it off).
 - Session review, part of Brewing Dreams, is off by default and set per
-  project. It reads the project's new chats: what you stated is saved as
-  memories citing those messages, chats repeating an existing memory are
-  added to it as sources, and inferences become drafts. Chats can be marked
-  never to be reviewed.
+  project in the Brewing Dreams menu, even while Brewing Dreams is off. It
+  reads the project's new chats: what you stated is saved as memories citing
+  those messages, chats repeating an existing memory are added to it as
+  sources, and inferences become drafts. Chats can be marked never to be
+  reviewed from the same menu.
 - Automatic checkups skip scopes with Brewing Dreams on and leave conflicts
   found there without automatic suggestions; manual checkups and
   `memory_scan` still check everything. For those scopes the Memory page,
@@ -456,6 +457,9 @@ Upgrading from 0.2.0:
   every mode when the modes differ; notes that sat below a section are now in
   the description of the option they belong to. In each section, entry points
   and model choices come first.
+- On the Memory page, All is now All memories and Global is Global memories.
+  Menus under All memories set the default that other scopes follow, and say
+  so: Follow All is now Follow default.
 
 #### Testing and CI
 - `pnpm host:contract` covers the new tool behaviour on DeepSeek Harness,

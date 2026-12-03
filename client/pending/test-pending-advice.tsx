@@ -369,12 +369,12 @@ describe('可以整理：不再提醒的条目', () => {
     expect(commands()).toEqual([{ cmd: 'unignore-advice', type: 'redundancy', memoryIds: ['i2', 'i3'] }])
   })
 
-  it('「全部」里列所有范围的，每条带范围胶囊', () => {
+  it('「全部记忆总览」里列所有范围的，每条带范围胶囊', () => {
     render([tidy], ALL_SCOPE)
     expect(screen.getByText('不再提醒的 3 条')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看' }))
     const rows = within(ignoredList()).getAllByRole('listitem')
-    expect(rows.map(r => r.querySelector('.pm-chip')?.textContent)).toEqual(['全局', 'app', 'app'])
+    expect(rows.map(r => r.querySelector('.pm-chip')?.textContent)).toEqual(['全局记忆', 'app', 'app'])
   })
 
   it('选了具体范围不带范围胶囊', () => {
