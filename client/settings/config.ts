@@ -410,6 +410,8 @@ export interface SettingsFields {
   dreamsTier: string
   /** 「这些类型的记忆有矛盾时由我来定」（brewingDreams.focusTypes），整段写；只比集合，不比顺序。 */
   dreamsFocusTypes: string[]
+  /** 记忆梦境最近 7 天的用量上限（brewingDreams.weeklyTokenCap，token），已按服务端的口径读：0 是不设上限。 */
+  dreamsWeeklyCap: number
 }
 
 /** 不按单个值比较、写入的几项（见 buildOps）。 */
@@ -432,6 +434,7 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   accent: ['accent'],
   timelineView: ['timelineView'],
   dreamsTier: ['brewingDreams', 'tier'],
+  dreamsWeeklyCap: ['brewingDreams', 'weeklyTokenCap'],
 }
 
 const DREAMS_FOCUS_PATH = ['brewingDreams', 'focusTypes']
@@ -445,6 +448,7 @@ const DEFAULTS: SettingsFields = {
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global', relatedRecheck: false,
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyRetention: HISTORY_RETENTION_DEFAULTS.retention, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: [...DREAMS_FOCUS_DEFAULT],
+  dreamsWeeklyCap: 2_000_000,
 }
 
 /** 每次检索带的其他原话：一段的 token 数、缺省上限（src/search/dialogue-format.ts，镜像测试守一致）。 */
@@ -463,6 +467,24 @@ function dialogueBudgetOf(value: unknown): number {
 /** 步进一段（direction 为 1 或 -1），结果停在设置页的范围里：范围外的值点一下就回到最近的一端。 */
 export function stepDialogueBudget(current: number, direction: 1 | -1): number {
   return Math.min(DIALOGUE_BUDGET_MAX, Math.max(DIALOGUE_BUDGET_MIN, current + direction * DIALOGUE_BUDGET_STEP))
+}
+
+/** 记忆梦境每周用量上限：设置页能调 200 万–1,000 万、每档 50 万（缺省值见 src/governance/dreams-gate.ts，镜像测试守一致）。配置文件里可以写范围外的值（0 是不设上限），服务端照用，界面照实显示。 */
+export const DREAMS_CAP_STEP = 500_000
+export const DREAMS_CAP_MIN = 2_000_000
+export const DREAMS_CAP_MAX = 10_000_000
+
+/** 配置里的用量上限 → 服务端实际用的值（resolveDreamsConfig 的口径：不是非负有限数就按缺省）。 */
+function weeklyCapOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : DEFAULTS.dreamsWeeklyCap
+}
+
+/** 步进一档（direction 为 1 或 -1）：落到上一个或下一个 50 万的整档，结果停在设置页的范围里。 */
+export function stepDreamsCap(current: number, direction: 1 | -1): number {
+  const next = direction === 1
+    ? Math.floor(current / DREAMS_CAP_STEP) * DREAMS_CAP_STEP + DREAMS_CAP_STEP
+    : Math.ceil(current / DREAMS_CAP_STEP) * DREAMS_CAP_STEP - DREAMS_CAP_STEP
+  return Math.min(DREAMS_CAP_MAX, Math.max(DREAMS_CAP_MIN, next))
 }
 
 /** 对话记录库用不用得上：检索来源含原话、或检索结果附带原话开着（同服务端 isDialogueEnabled）。 */
@@ -548,6 +570,7 @@ export function fieldsOf(section: unknown): SettingsFields {
     timelineView: booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView),
     dreamsTier: stringOr(at(section, PATHS.dreamsTier), DEFAULTS.dreamsTier),
     dreamsFocusTypes: focusTypesOf(at(section, DREAMS_FOCUS_PATH)),
+    dreamsWeeklyCap: weeklyCapOf(at(section, PATHS.dreamsWeeklyCap)),
   }
 }
 

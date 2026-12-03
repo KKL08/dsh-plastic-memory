@@ -682,7 +682,7 @@ describe('小节和项的顺序', () => {
     setup()
     open('怎么管')
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['记忆梦境（Brewing Dreams） 实验性', '体检', '存储'])
-    expect(labelsOf(/^记忆梦境/)).toEqual(['开启和查看报告', '记忆梦境用的模型', '改重要记忆前', '哪些类型算重要记忆', '本周用量'])
+    expect(labelsOf(/^记忆梦境/)).toEqual(['开启和查看报告', '记忆梦境用的模型', '改重要记忆前', '哪些类型算重要记忆', '每周用量上限'])
     expect(labelsOf('体检')).toEqual(['体检用的模型', '自动体检', '适用所有项目的记忆放到', '提醒的灵敏度', '记忆状态变了时，提醒复查相关的决定'])
     expect(labelsOf('存储')).toEqual(['记忆文件位置', '对话原文记录库', '历史版本', '删除的记忆'])
   })

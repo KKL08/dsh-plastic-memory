@@ -53,8 +53,10 @@ Upgrading from 0.2.0:
   Global or a project) in the new Brewing Dreams tab of the Memory page, which
   also has Run now, drafts to adopt or dismiss, and the list of runs, where
   each change or a whole run can be undone. Its section under Settings › How
-  to manage sets its mode, the memory types whose conflicts you decide
-  yourself and its model, and shows this week's usage.
+  to manage sets its model, whether it asks you before changing important
+  memories, which memory types count as important and its weekly token cap
+  (2,000,000 to 10,000,000 in steps of 500,000), and shows the last seven
+  days' usage.
 - A run starts once `brewingDreams.minIntervalDays` have passed and enough
   memories changed or new messages arrived (`minChanges`, `minNewMessages`),
   while the folders it covers have been idle for `idleMinutes` and the last

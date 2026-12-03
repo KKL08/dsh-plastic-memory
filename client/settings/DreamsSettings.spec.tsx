@@ -41,6 +41,10 @@ function setup({ value = {}, view = checkups() }: { value?: Record<string, unkno
 const part = () => screen.getByRole('heading', { level: 3, name: /^记忆梦境（Brewing Dreams）/ }).closest('section')!
 const tier = (name: string) => within(within(part()).getByRole('tablist', { name: '改重要记忆前' })).getByRole('tab', { name })
 const focus = (name: string) => within(part()).getByRole('checkbox', { name })
+const capGroup = () => within(part()).getByRole('group', { name: '每周用量上限' })
+const capItem = () => capGroup().closest('.pm-setting') as HTMLElement
+const capMore = () => within(capGroup()).getByRole('button', { name: '多 50 万' })
+const capLess = () => within(capGroup()).getByRole('button', { name: '少 50 万' })
 const confirmLines = () => within(screen.getByRole('dialog', { name: '保存这些改动？' })).getAllByRole('listitem').map(el => el.textContent)
 
 describe('改重要记忆前', () => {
@@ -121,9 +125,10 @@ describe('模型、用量、入口', () => {
     expect(within(part()).getByRole('combobox', { name: '记忆梦境用的模型' })).toBeDisabled()
   })
 
-  it('本周用量只读一行；读不到写「读不到用量记录」，不写 0', () => {
+  it('用量写最近 7 天已用多少；上限在加减器里，不在这一行重复', () => {
     setup()
-    expect(part()).toHaveTextContent('本周已用约 12,000 / 200,000 token')
+    expect(capItem()).toHaveTextContent('最近 7 天已用约 12,000 token')
+    expect(part()).not.toHaveTextContent('/ 200,000 token')
   })
 
   it('用量读不到（视图没有 dreams）', () => {
@@ -151,12 +156,66 @@ describe('模型、用量、入口', () => {
   })
 })
 
+describe('每周用量上限', () => {
+  it('缺省 2,000,000，减号不可点；每点一次加 50 万，到 10,000,000 加号不可点；说明写按最近 7 天累计、手动运行也停、可调范围', () => {
+    setup()
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
+    expect(capLess()).toBeDisabled()
+    fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('2,500,000 token')
+    for (let i = 0; i < 15; i += 1) fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('10,000,000 token')
+    expect(capMore()).toBeDisabled()
+    expect(capItem()).toHaveTextContent('记忆梦境最近 7 天用的 token 到了上限就暂停，手动运行也一样，等用量回落到上限以下再继续。可调 200 万到 1,000 万。')
+  })
+
+  it('保存确认写「每周用量上限：2,000,000 token → 2,500,000 token」，保存后写 brewingDreams.weeklyTokenCap', async () => {
+    const { form } = setup()
+    fireEvent.click(capMore())
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(confirmLines()).toEqual(['每周用量上限：2,000,000 token → 2,500,000 token'])
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect((form.getSnapshot().value as { brewingDreams: { weeklyTokenCap: number } }).brewingDreams.weeklyTokenCap).toBe(2_500_000)
+  })
+
+  it('配置文件里写 0：显示不设上限，减号不可点，点加号回到 2,000,000', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: 0 } } })
+    expect(capGroup()).toHaveTextContent('不设上限（配置文件里写的 0）')
+    expect(capLess()).toBeDisabled()
+    fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
+  })
+
+  it('配置文件里写范围外或不在 50 万整数倍上的值：照实显示，点一下落到范围里最近的整档', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: 12_300_000 } } })
+    expect(capGroup()).toHaveTextContent('12,300,000 token')
+    expect(capMore()).toBeDisabled()
+    fireEvent.click(capLess())
+    expect(capGroup()).toHaveTextContent('10,000,000 token')
+  })
+
+  it('不在整档上：加号到上一档、减号到下一档', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: 2_300_000 } } })
+    fireEvent.click(capMore())
+    expect(capGroup()).toHaveTextContent('2,500,000 token')
+    fireEvent.click(capLess())
+    fireEvent.click(capLess())
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
+  })
+
+  it('配置文件里写的不是非负数：按缺省 2,000,000 显示（同服务端）', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: -1 } } })
+    expect(capGroup()).toHaveTextContent('2,000,000 token')
+  })
+})
+
 describe('体检在配置文件里关了', () => {
   it('四项置灰，说明换成原因', () => {
     setup({ value: { governance: { enabled: false, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } } })
     expect(tier('梦境自主优化')).toBeDisabled()
     for (const box of within(part()).getAllByRole('checkbox')) expect(box).toBeDisabled()
     expect(within(part()).getByRole('combobox', { name: '记忆梦境用的模型' })).toBeDisabled()
+    expect(capMore()).toBeDisabled()
     expect(within(part()).getAllByText('体检已在配置文件里关闭').length).toBeGreaterThanOrEqual(3)
   })
 })

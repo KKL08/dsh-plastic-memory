@@ -8,6 +8,7 @@ import {
   DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS,
 } from '../client/settings/config.ts'
 import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../src/governance/dreams-tiers.ts'
+import { DREAMS_DEFAULTS, resolveDreamsConfig } from '../src/governance/dreams-gate.ts'
 import { DIALOGUE_BUDGET_DEFAULT as SERVER_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP as SERVER_BUDGET_STEP, dialogueBudgetOf } from '../src/search/dialogue-format.ts'
 import { applyOps } from '../client/settings/config-form.fake.ts'
 import { Config } from '../src/index.ts'
@@ -115,6 +116,18 @@ describe('设置页手抄的服务端常量', () => {
     const config = new Config({} as never)
     const fields = fieldsOf({})
     expect({ tier: fields.dreamsTier, focus: fields.dreamsFocusTypes }).toEqual({ tier: config.brewingDreams.tier.get(), focus: config.brewingDreams.focusTypes.get() })
+  })
+
+  it('记忆梦境的每周用量上限：缺省与 Config、服务端一致；坏值同服务端按缺省；写进 Config 原样读回', () => {
+    const config = new Config({} as never)
+    expect(fieldsOf({}).dreamsWeeklyCap).toBe(config.brewingDreams.weeklyTokenCap.get())
+    expect(fieldsOf({}).dreamsWeeklyCap).toBe(DREAMS_DEFAULTS.weeklyTokenCap)
+    for (const raw of [0, 2_300_000, 12_000_000, -1, Number.NaN, '3000000']) {
+      expect(fieldsOf({ brewingDreams: { weeklyTokenCap: raw } }).dreamsWeeklyCap).toBe(resolveDreamsConfig({ weeklyTokenCap: raw }).config.weeklyTokenCap)
+    }
+    const saved = fieldsOf({})
+    const written = applyOps({}, buildOps(saved, { ...saved, dreamsWeeklyCap: 4_500_000 })!)
+    expect(new Config(written as never).brewingDreams.weeklyTokenCap.get()).toBe(4_500_000)
   })
 
   it('记忆梦境的档位、重点关注写进 Config：原样读回；只换顺序不写', () => {

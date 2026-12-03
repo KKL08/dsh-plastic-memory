@@ -14,7 +14,6 @@ import type { MemoryCommand, ModelChoices, ModelSelection, ModelSelectionKey } f
 import { useGateway } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { weekUsageText } from '../dreams/DreamsControls.tsx'
 import { dreamsSetting } from '../dreams/report.ts'
 import { ALL_SCOPE, type NavTarget } from '../nav.ts'
 import { isMac } from '../path.ts'
@@ -23,9 +22,9 @@ import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
 import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
-  ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
+  ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
   PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes,
-  governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes, stepDialogueBudget,
+  governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes, stepDialogueBudget, stepDreamsCap,
   DREAMS_TIERS, type ConfigForm, type HistoryNumbers, type ListFields, type Migrations, type SettingsFields,
 } from './config.ts'
 import { Dialog, Stepper, Switch, TextField } from './controls.tsx'
@@ -45,7 +44,7 @@ type Tab = (typeof TABS)[number]
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays'],
   how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'evidence', 'memoryQuotes'],
-  manage: ['dreamsTier', 'dreamsFocusTypes', 'promoteTarget', 'sensitivity', 'relatedRecheck', 'historyRetention'],
+  manage: ['dreamsTier', 'dreamsFocusTypes', 'dreamsWeeklyCap', 'promoteTarget', 'sensitivity', 'relatedRecheck', 'historyRetention'],
   look: ['accent', 'timelineView'],
 }
 
@@ -497,6 +496,7 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   memoryQuotes: 'settings.quotes.label',
   dreamsTier: 'settings.dreamsTier.label',
   dreamsFocusTypes: 'settings.dreamsFocus.short',
+  dreamsWeeklyCap: 'settings.dreamsCap.label',
   promoteTarget: 'settings.target.label',
   sensitivity: 'settings.sensitivity.label',
   relatedRecheck: 'settings.recheck.label',
@@ -521,8 +521,14 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>,
     case 'historyRetention': return isHistoryMode(fields.historyRetention) ? t(`settings.history.${fields.historyRetention}`) : t('settings.history.unknownValue', { value: fields.historyRetention })
     case 'accent': return t(`settings.accent.${fields.accent}`)
     case 'timelineView': return onOff(t, fields.timelineView)
+    case 'dreamsWeeklyCap': return capText(t, fields.dreamsWeeklyCap)
     case 'dreamsTier': return isTier(fields.dreamsTier) ? t(`settings.dreamsTier.${fields.dreamsTier}`) : t('settings.history.unknownValue', { value: fields.dreamsTier })
   }
+}
+
+/** 用量上限的显示：0 是配置文件里写的不设上限。 */
+function capText(t: Translate, cap: number): string {
+  return cap === 0 ? t('settings.dreamsCap.noCap') : t('settings.dreamsCap.value', { n: formatNumber(cap) })
 }
 
 function isTier(value: string): value is (typeof DREAMS_TIERS)[number] {
@@ -746,7 +752,7 @@ function DreamsItems({ id, fields: f, locked, offHint, choices, edit, onOpen }: 
   const t = useT()
   const gateway = useGateway()
   const view = gateway.useView(gateway.useSession(undefined), 'checkups')
-  // 「全部」上的梦境总况：默认开关和本周用量都读它，读不全时两处都写读不到（同记忆页）
+  // 「全部」上的梦境总况：默认开关和最近 7 天的用量都读它，读不全时两处都写读不到（同记忆页）
   const defaults = dreamsSetting(view.status === 'ready' ? view.data : undefined, ALL_SCOPE)
   const isOff = offHint !== undefined
   const pool = sceneTypes(f, f.template)
@@ -801,8 +807,18 @@ function DreamsItems({ id, fields: f, locked, offHint, choices, edit, onOpen }: 
           )}
         </SettingsHinted>
       </SettingsItem>
-      <SettingsItem label={t('settings.dreamsUsage.label')} hint={offHint} disabled={isOff}>
-        <p className="pm-setting-value">{defaults.kind === 'ready' ? weekUsageText(t, defaults.overview) : t('dreams.status.week.unreadable')}</p>
+      <SettingsItem label={t('settings.dreamsCap.label')} labelId={`${id}-dreams-cap`} hint={offHint ?? t('settings.dreamsCap.hint')} disabled={isOff}>
+        <Stepper
+          labelledBy={`${id}-dreams-cap`}
+          value={capText(t, f.dreamsWeeklyCap)}
+          lessLabel={t('settings.dreamsCap.less')}
+          moreLabel={t('settings.dreamsCap.more')}
+          canLess={f.dreamsWeeklyCap > DREAMS_CAP_MIN}
+          canMore={f.dreamsWeeklyCap < DREAMS_CAP_MAX}
+          disabled={locked || isOff}
+          onStep={(direction) => { edit({ dreamsWeeklyCap: stepDreamsCap(f.dreamsWeeklyCap, direction) }) }}
+        />
+        <p className="pm-setting-value">{defaults.kind === 'ready' ? t('settings.dreamsCap.used', { a: formatNumber(defaults.overview.weekTokens) }) : t('dreams.status.week.unreadable')}</p>
       </SettingsItem>
     </>
   )
