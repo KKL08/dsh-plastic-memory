@@ -41,6 +41,8 @@ const history = () => within(panel()).getByRole('tablist', { name: '历史版本
 const option = (name: string) => within(history()).getByRole('tab', { name })
 const item = (label: string) => within(panel()).getByText(label, { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 const hintOf = (label: string) => item(label).querySelector('.pm-setting-hint')!.textContent
+/** 历史版本各档说明上面固定的一行。 */
+const LEAD = '记忆的状态变了（比如从进行中变成已完成），或几条记忆并成一条时，改之前的样子会另存一版，agent 可以翻看。开了「按时间线查看记忆」后，时间线也靠它画出来。'
 const manageTab = () => within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: /^怎么管/ })
 const save = () => screen.getByRole('button', { name: '保存' })
 const dialog = () => screen.getByRole('dialog', { name: '保存这些改动？' })
@@ -53,21 +55,21 @@ async function clickSave(form: FakeConfigForm) {
 }
 
 describe('存储里的历史版本', () => {
-  it('在存储小节里，排在删除的记忆之后、记忆文件位置之前；三个选项，旧配置没写时默认选定期精简', () => {
+  it('在存储小节里，排在对话原文记录库之后、删除的记忆之前；三个选项，旧配置没写时默认选定期精简', () => {
     setup()
     const storage = within(panel()).getByRole('heading', { name: '存储' }).closest('section')!
-    expect([...storage.querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['对话记录库', '删除的记忆', '历史版本', '记忆文件位置'])
+    expect([...storage.querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['记忆文件位置', '对话原文记录库', '历史版本', '删除的记忆'])
     expect(within(history()).getAllByRole('tab').map(el => el.textContent)).toEqual(['全部保留', '定期精简', '只留最近'])
     expect(option('定期精简')).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('说明写清三种方式各留什么，数值取配置；会清掉版本的方式补一句清掉的找不回来', () => {
+  it('说明先写历史版本是什么，再写所选方式留什么，数值取配置；会清掉版本的方式补一句清掉的找不回来', () => {
     setup(section({ history: { keepAllDays: 10, thinEveryDays: 3, keepRecent: 8 } }))
-    expect(hintOf('历史版本')).toBe('近 10 天的版本全留；更早的每 3 天留最新的一版，第一版和被决定引用的版本一直留着。清掉的版本找不回来，只能顺着记忆的出处回到原来的对话重读。')
+    expect(hintOf('历史版本')).toBe(LEAD + '近 10 天的版本全留；更早的每 3 天只留最新一版。第一版和被「决定」类记忆引用的版本一直保留。清掉的版本找不回来，只能顺着记忆的出处回到原来的对话重读。')
     fireEvent.click(option('只留最近'))
-    expect(hintOf('历史版本')).toBe('只留最近 8 版；被决定引用的版本另外留着。清掉的版本找不回来，只能顺着记忆的出处回到原来的对话重读。')
+    expect(hintOf('历史版本')).toBe(LEAD + '只留最近 8 版；被「决定」类记忆引用的版本另外保留。清掉的版本找不回来，只能顺着记忆的出处回到原来的对话重读。')
     fireEvent.click(option('全部保留'))
-    expect(hintOf('历史版本')).toBe('每一版都留着，历史会一直变长。')
+    expect(hintOf('历史版本')).toBe(LEAD + '每一版都留着，旧版本会越积越多。')
   })
 
   it('选了进草稿：「怎么管」带小圆点；确认框列改了什么和清掉找不回来；保存写 history.retention，别的键不动', async () => {
@@ -119,7 +121,7 @@ describe('存储里的历史版本', () => {
   it('配置文件里手写了认不出的方式：一项都不选，说明写认不出、先不清理；选一项就能改回来', async () => {
     const { form } = setup(section({ history: { retention: 'forever' } }))
     expect(within(history()).getAllByRole('tab').filter(el => el.getAttribute('aria-selected') === 'true')).toEqual([])
-    expect(hintOf('历史版本')).toBe('配置文件里写的「forever」认不出，历史先不清理。选一项就能改回来。')
+    expect(hintOf('历史版本')).toBe(LEAD + '配置文件里写的「forever」认不出，历史先不清理。选一项就能改回来。')
     fireEvent.click(option('全部保留'))
     fireEvent.click(save())
     expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual(['历史版本：「forever」（认不出） → 全部保留'])
@@ -129,7 +131,7 @@ describe('存储里的历史版本', () => {
 
   it('所选方式要用的数在配置文件里写得不对：说明写先不清理', () => {
     setup(section({ history: { retention: 'recent', keepRecent: 0 } }))
-    expect(hintOf('历史版本')).toBe('配置文件里这种方式要用的天数或版数写得不对，历史先不清理，改正后生效。')
+    expect(hintOf('历史版本')).toBe(LEAD + '配置文件里这种方式要用的天数或版数写得不对，历史先不清理，改正后生效。')
     fireEvent.click(option('定期精简'))
     expect(hintOf('历史版本')).toContain('近 14 天的版本全留')
   })
@@ -145,13 +147,13 @@ describe('存储里的历史版本', () => {
 describe('最近删除的保留天数', () => {
   it('删除的记忆一项写配置的保留天数；没写按 14 天；手写了不能用的值同服务端按 14 天', () => {
     const first = setup(section({ retention: { days: 30 } }))
-    expect(hintOf('删除的记忆')).toBe('删除后保留 30 天，期间可以恢复；含密钥的记忆删除时直接彻底删除。在配置文件里调小天数后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉。')
+    expect(hintOf('删除的记忆')).toBe('删掉的记忆留 30 天，期间可以恢复；含密钥的直接彻底删除。天数在配置文件里改，改小后超出的部分在下次清理时删掉，不能恢复。')
     first.unmount()
     const second = setup()
-    expect(hintOf('删除的记忆')).toBe('删除后保留 14 天，期间可以恢复；含密钥的记忆删除时直接彻底删除。在配置文件里调小天数后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉。')
+    expect(hintOf('删除的记忆')).toBe('删掉的记忆留 14 天，期间可以恢复；含密钥的直接彻底删除。天数在配置文件里改，改小后超出的部分在下次清理时删掉，不能恢复。')
     second.unmount()
     setup(section({ retention: { days: 0 } }))
-    expect(hintOf('删除的记忆')).toContain('保留 14 天')
+    expect(hintOf('删除的记忆')).toContain('留 14 天')
   })
 
   it('保留天数不在设置页上改（只读）：存储小节里没有天数输入框', () => {
@@ -169,7 +171,7 @@ describe('英文界面', () => {
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to manage' }))
     const group = within(panel()).getByRole('tablist', { name: 'Version history' })
     expect(within(group).getAllByRole('tab').map(el => el.textContent)).toEqual(['Keep all', 'Thin out', 'Recent only'])
-    expect(item('Deleted memories').querySelector('.pm-setting-hint')!.textContent).toContain('Kept for 21 days')
+    expect(item('Deleted memories').querySelector('.pm-setting-hint')!.textContent).toContain('Deleted memories are kept for 21 days')
     expect(item('Version history').querySelector('.pm-setting-hint')!.textContent).toContain('Versions from the last 14 days are all kept.')
     fireEvent.click(within(group).getByRole('tab', { name: 'Recent only' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -184,15 +186,15 @@ describe('英文界面', () => {
     const view = render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm({ value: ones })} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to manage' }))
     const hint = (label: string) => item(label).querySelector('.pm-setting-hint')!.textContent
-    expect(hint('Deleted memories')).toContain('Kept for 1 day and restorable')
-    expect(hint('Version history')).toContain('Versions from the last day are all kept. Before that, the newest version from every day is kept,')
+    expect(hint('Deleted memories')).toContain('Deleted memories are kept for 1 day and can be restored')
+    expect(hint('Version history')).toContain('Versions from the last day are all kept. Before that, only the newest version from every day is kept.')
     const group = within(panel()).getByRole('tablist', { name: 'Version history' })
     fireEvent.click(within(group).getByRole('tab', { name: 'Recent only' }))
     expect(hint('Version history')).toContain('Only the latest version is kept;')
     view.unmount()
     setup(ones)
-    expect(hintOf('删除的记忆')).toContain('删除后保留 1 天')
-    expect(hintOf('历史版本')).toContain('近 1 天的版本全留；更早的每 1 天留最新的一版')
+    expect(hintOf('删除的记忆')).toContain('删掉的记忆留 1 天')
+    expect(hintOf('历史版本')).toContain('近 1 天的版本全留；更早的每 1 天只留最新一版')
     fireEvent.click(option('只留最近'))
     expect(hintOf('历史版本')).toContain('只留最近 1 版；')
   })
@@ -204,18 +206,18 @@ describe('英文界面', () => {
     const hint = (label: string) => item(label).querySelector('.pm-setting-hint')!.textContent
     expect(hint('Version history')).toContain('Only the latest 2 versions are kept;')
     fireEvent.click(within(within(panel()).getByRole('tablist', { name: 'Version history' })).getByRole('tab', { name: 'Thin out' }))
-    expect(hint('Version history')).toContain('Versions from the last 2 days are all kept. Before that, the newest version from every 3 days is kept,')
+    expect(hint('Version history')).toContain('Versions from the last 2 days are all kept. Before that, only the newest version from every 3 days is kept.')
   })
 })
 
 describe('调小保留天数的后果', () => {
-  it('删除的记忆一项说明：在配置文件里调小天数后，超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉', () => {
+  it('删除的记忆一项说明：天数在配置文件里改，改小后超出的部分在下次清理时删掉、不能恢复', () => {
     setup()
-    expect(hintOf('删除的记忆')).toContain('在配置文件里调小天数后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉。')
+    expect(hintOf('删除的记忆')).toContain('天数在配置文件里改，改小后超出的部分在下次清理时删掉，不能恢复。')
     cleanup()
     const gateway = createFakeGateway({ views: views(), respond: respond as never })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm({ value: section({}) })} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to manage' }))
-    expect(item('Deleted memories').querySelector('.pm-setting-hint')!.textContent).toContain('If you lower the number of days in the config file, deleted memories and undo records older than the new limit can no longer be restored and are cleared at the next cleanup.')
+    expect(item('Deleted memories').querySelector('.pm-setting-hint')!.textContent).toContain("The number of days is set in the config file; if you lower it, anything older is removed at the next cleanup and can't be restored.")
   })
 })

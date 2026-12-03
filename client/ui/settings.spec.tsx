@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen } from '@testing-library/react'
 import { SegmentedControl, SegmentedTabs } from './Segmented.tsx'
-import { SettingsCard, SettingsForm, SettingsItem, SettingsSection, SettingsSwitchItem, type SettingsFormState } from './Settings.tsx'
+import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, settingsCss, type SettingsFormState } from './Settings.tsx'
 import { renderInShell } from '../test-utils.tsx'
 
 const state = (patch: Partial<SettingsFormState> = {}): SettingsFormState => ({
@@ -39,9 +39,9 @@ describe('SettingsForm', () => {
 })
 
 describe('SettingsSection', () => {
-  it('小节标题和一句说明在卡片外，卡片里每项一行，脚注在卡下；标题后的小标签念在标题里', () => {
+  it('小节标题和一句说明在卡片外，卡片里每项一行；标题后的小标签念在标题里；卡下没有脚注', () => {
     const { container } = renderInShell(
-      <SettingsSection title="带入" description="对话开始时给。" badge={<span>实验性</span>} footnote="脚注。">
+      <SettingsSection title="带入" description="对话开始时给。" badge={<span>实验性</span>}>
         <SettingsItem label="上限" hint="默认 4,000。" htmlFor="budget"><input id="budget" /></SettingsItem>
         <SettingsItem label="超出上限时"><span /></SettingsItem>
       </SettingsSection>,
@@ -50,11 +50,26 @@ describe('SettingsSection', () => {
     const card = container.querySelector('.pm-group-card')!
     expect(card.contains(title)).toBe(false)
     expect(card.contains(screen.getByText('对话开始时给。'))).toBe(false)
-    expect(screen.getByRole('region', { name: '带入 实验性' })).toContainElement(screen.getByText('脚注。'))
-    expect(card.contains(screen.getByText('脚注。'))).toBe(false)
+    expect(screen.getByRole('region', { name: '带入 实验性' }).lastElementChild).toBe(card)
+    expect(settingsCss).not.toContain('pm-sec-foot')
     expect(container.querySelectorAll('.pm-group-card > .pm-setting')).toHaveLength(2)
     expect(screen.getByLabelText('上限')).toBeInTheDocument()
     expect(screen.getByText('默认 4,000。')).toHaveClass('pm-setting-hint')
+  })
+
+  it('一项的行尾动作放在项名那一行，带着这一项的说明', () => {
+    renderInShell(
+      <SettingsCard>
+        <SettingsItem label="记录库" hint="本机的一份副本。" action={<SettingsHinted>{hintId => <button type="button" aria-describedby={hintId}>删除…</button>}</SettingsHinted>}>
+          <p>状态：已建好</p>
+        </SettingsItem>
+      </SettingsCard>,
+    )
+    const button = screen.getByRole('button', { name: '删除…' })
+    const row = button.closest('.pm-setting-row')!
+    expect(row).toContainElement(screen.getByText('记录库'))
+    expect(row).not.toContainElement(screen.getByText('状态：已建好'))
+    expect(button).toHaveAccessibleDescription('本机的一份副本。')
   })
 
   it('开关一项：标签和开关关联，标签后的小标签不进开关的名字；子项缩进', () => {

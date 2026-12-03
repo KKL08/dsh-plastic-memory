@@ -468,10 +468,11 @@ describe('「全部」：状态条末尾', () => {
   })
 })
 
-describe('设置页体检小节的底注', () => {
-  it('写在哪里设频率，以及开了记忆梦境的范围不跑自动体检', () => {
+describe('设置页体检小节的说明', () => {
+  it('小节说明写开了记忆梦境的范围不跑自动体检，「自动体检」一项写在哪里设频率', () => {
     const t = createTranslator(en)
-    expect(t('settings.section.checkupFoot')).toBe('How often automatic checkups run is set per scope in the Memory page header. Scopes with Brewing Dreams on skip automatic checkups; Brewing Dreams tidies them regularly.')
+    expect(t('settings.section.checkupDesc')).toBe("Checks memories for conflicts and staleness and reminds you when something's wrong. Scopes with Brewing Dreams on are tidied by it regularly and skip automatic checkups.")
+    expect(t('settings.autoCheckup.hint')).toBe('Set how often automatic checkups run per scope in the Memory page header.')
   })
 })
 
