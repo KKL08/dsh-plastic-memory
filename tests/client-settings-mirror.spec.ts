@@ -100,11 +100,11 @@ describe('设置页手抄的服务端常量', () => {
     expect(toPluginConfig({ snapshotTokenBudget: 4000, snapshotOverflow: 'relax', governance: { enabled: true, globalPromoteTarget: 'plugin-global' } })!.isTimelineEnabled).toBe(config.timelineView.get())
   })
 
-  it('原话检索几项、复查提醒的缺省值与 Config 一致；一段的大小、缺省上限与服务端一致', () => {
+  it('原话检索几项的缺省值与 Config 一致；一段的大小、缺省上限与服务端一致', () => {
     const config = new Config({} as never)
     const fields = fieldsOf({})
-    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get(), budget: config.search.dialogueTokenBudget.get(), expansion: config.search.queryExpansion.get(), recheck: config.governance.relatedRecheck.get() })
-      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes, budget: fields.dialogueBudget, expansion: fields.queryExpansion, recheck: fields.relatedRecheck })
+    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get(), budget: config.search.dialogueTokenBudget.get(), expansion: config.search.queryExpansion.get() })
+      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes, budget: fields.dialogueBudget, expansion: fields.queryExpansion })
     expect([DIALOGUE_BUDGET_STEP, DIALOGUE_BUDGET_DEFAULT]).toEqual([SERVER_BUDGET_STEP, SERVER_BUDGET_DEFAULT])
     expect(dialogueBudgetOf(1650)).toBe(fieldsOf({ search: { dialogueTokenBudget: 1650 } }).dialogueBudget)
     expect(dialogueBudgetOf(100)).toBe(fieldsOf({ search: { dialogueTokenBudget: 100 } }).dialogueBudget)

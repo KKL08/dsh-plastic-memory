@@ -365,16 +365,16 @@ describe('类型表单里的说明跟着注入的样子写', () => {
 })
 
 describe('检索和体检的新设置项', () => {
-  it('旧配置文件没有 search 段、没有 relatedRecheck：按缺省值显示（两者都查、附带原话开、5 段、扩查开、复查提醒关）', () => {
-    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, relatedRecheck: false })
-    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, relatedRecheck: false })
+  it('旧配置文件没有 search 段：按缺省值显示（两者都查、附带原话开、5 段、扩查开）', () => {
+    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true })
+    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true })
   })
 
   it('读配置里写的值；不认识的取值按缺省', () => {
-    expect(fieldsOf({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 2400, queryExpansion: false }, governance: { relatedRecheck: true } }))
-      .toMatchObject({ searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2400, queryExpansion: false, relatedRecheck: true })
-    expect(fieldsOf({ search: { source: 'web', memoryQuotes: 'yes', dialogueTokenBudget: '900', queryExpansion: 1 }, governance: { relatedRecheck: 'on' } }))
-      .toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, relatedRecheck: false })
+    expect(fieldsOf({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 2400, queryExpansion: false } }))
+      .toMatchObject({ searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2400, queryExpansion: false })
+    expect(fieldsOf({ search: { source: 'web', memoryQuotes: 'yes', dialogueTokenBudget: '900', queryExpansion: 1 } }))
+      .toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true })
   })
 
   it('其他原话的上限按服务端的口径显示：不是 300 的倍数向下取整，最少一段', () => {
@@ -394,8 +394,7 @@ describe('检索和体检的新设置项', () => {
 
   it('改了写各自的路径，没改的不写', () => {
     const saved = base()
-    expect(buildOps(saved, { ...saved, searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2100, queryExpansion: false, relatedRecheck: true })).toEqual([
-      { op: 'set', path: ['governance', 'relatedRecheck'], value: true },
+    expect(buildOps(saved, { ...saved, searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2100, queryExpansion: false })).toEqual([
       { op: 'set', path: ['search', 'source'], value: 'memory' },
       { op: 'set', path: ['search', 'memoryQuotes'], value: false },
       { op: 'set', path: ['search', 'dialogueTokenBudget'], value: 2100 },

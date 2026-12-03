@@ -391,8 +391,6 @@ export interface SettingsFields {
   evidence: (typeof EVIDENCE_LEVELS)[number]
   sensitivity: (typeof SENSITIVITIES)[number]
   promoteTarget: (typeof PROMOTE_TARGETS)[number]
-  /** 体检小节：状态变了时提醒复查相关的决定（实验）。 */
-  relatedRecheck: boolean
   /** 检索来源（search.source）。 */
   searchSource: (typeof SEARCH_SOURCES)[number]
   /** 检索结果附带原话（search.memoryQuotes）。 */
@@ -425,7 +423,6 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   evidence: ['evidenceLookup'],
   sensitivity: ['governance', 'health', 'sensitivity'],
   promoteTarget: ['governance', 'globalPromoteTarget'],
-  relatedRecheck: ['governance', 'relatedRecheck'],
   searchSource: ['search', 'source'],
   memoryQuotes: ['search', 'memoryQuotes'],
   dialogueBudget: ['search', 'dialogueTokenBudget'],
@@ -445,7 +442,7 @@ export const DREAMS_FOCUS_DEFAULT: readonly string[] = ['preference', 'profile',
 
 const DEFAULTS: SettingsFields = {
   template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, budget: '4000', overflow: 'relax',
-  evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global', relatedRecheck: false,
+  evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global',
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyRetention: HISTORY_RETENTION_DEFAULTS.retention, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: [...DREAMS_FOCUS_DEFAULT],
   dreamsWeeklyCap: 2_000_000,
@@ -560,7 +557,6 @@ export function fieldsOf(section: unknown): SettingsFields {
     evidence: oneOf(EVIDENCE_LEVELS, at(section, PATHS.evidence), DEFAULTS.evidence),
     sensitivity: oneOf(SENSITIVITIES, at(section, PATHS.sensitivity), DEFAULTS.sensitivity),
     promoteTarget: oneOf(PROMOTE_TARGETS, at(section, PATHS.promoteTarget), DEFAULTS.promoteTarget),
-    relatedRecheck: booleanOr(at(section, PATHS.relatedRecheck), DEFAULTS.relatedRecheck),
     searchSource: oneOf(SEARCH_SOURCES, at(section, PATHS.searchSource), DEFAULTS.searchSource),
     memoryQuotes: booleanOr(at(section, PATHS.memoryQuotes), DEFAULTS.memoryQuotes),
     dialogueBudget: dialogueBudgetOf(at(section, PATHS.dialogueBudget)),

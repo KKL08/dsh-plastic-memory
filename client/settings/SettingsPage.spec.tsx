@@ -278,7 +278,6 @@ describe('保存：revision 冻结、冲突、非法值', () => {
     expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
     open('怎么管')
     expect(tab('提醒的灵敏度', '积极')).toBeDisabled()
-    expect(screen.getByRole('switch', { name: '记忆状态变了时，提醒复查相关的决定' })).toBeDisabled()
   })
 })
 

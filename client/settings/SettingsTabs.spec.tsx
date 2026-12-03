@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type PendingView, type SelectionRead } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
-import { en, zh } from '../locales.ts'
+import { en } from '../locales.ts'
 import { memory, NOW, levelCountsOf, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
@@ -363,22 +363,13 @@ describe('「怎么管」：体检、记忆梦境、存储', () => {
     expect(screen.queryByText('历史版本保留')).toBeNull()
   })
 
-  it('状态变了时提醒复查：开关标「实验性」，缺省关，改了写 governance.relatedRecheck', async () => {
-    const { form } = setup()
+  it('设置页没有「状态变了时提醒复查」开关；配置文件里开着的 governance.relatedRecheck，改别的项保存时原样不动', async () => {
+    const { form } = setup({ value: section({ governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', relatedRecheck: true } }) })
     open('怎么管')
-    const toggle = sw('记忆状态变了时，提醒复查相关的决定')
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(within(toggle.closest('.pm-setting') as HTMLElement).getByText('实验性')).toBeInTheDocument()
-    fireEvent.click(toggle)
+    expect(screen.queryByText(/提醒复查相关的决定/)).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: '积极' }))
     await clickSave(form)
-    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['governance', 'relatedRecheck'], value: true }])
-  })
-
-  it('配置文件关掉体检：复查提醒开关置灰，说明换成原因', () => {
-    setup({ value: section({ governance: { enabled: false, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } }) })
-    open('怎么管')
-    expect(sw('记忆状态变了时，提醒复查相关的决定')).toBeDisabled()
-    expect(sw('记忆状态变了时，提醒复查相关的决定').closest('.pm-setting')).toHaveClass('pm-setting--disabled')
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['governance', 'health', 'sensitivity'], value: 'proactive' }])
   })
 
   it('配置文件关掉体检：梦境由我来定的类型那一组带着置灰原因', () => {
@@ -636,12 +627,6 @@ describe('对话原文记录库', () => {
 })
 
 describe('英文文案', () => {
-  it('复查提醒的说明用记忆页那个标签的实际名字（中英各一）', () => {
-    for (const locale of [zh, en]) {
-      const t = createTranslator(locale)
-      expect(t('settings.recheck.hint')).toContain(t('tab.todo'))
-    }
-  })
 
 
   it('分页、小节、新加的几项都有英文', async () => {
@@ -661,7 +646,6 @@ describe('英文文案', () => {
     fireEvent.click(tabs.getByRole('tab', { name: 'How to manage' }))
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brewing Dreams Experimental', 'Checkups', 'Storage'])
     expect(await screen.findByText('Building in the background: 1 session added')).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: "Suggest rechecking related decisions when a memory's state changes" })).toBeInTheDocument()
   })
 })
 
@@ -683,7 +667,7 @@ describe('小节和项的顺序', () => {
     open('怎么管')
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['记忆梦境（Brewing Dreams） 实验性', '体检', '存储'])
     expect(labelsOf(/^记忆梦境/)).toEqual(['开启和查看报告', '记忆梦境用的模型', '改重要记忆前', '哪些类型算重要记忆', '每周用量上限'])
-    expect(labelsOf('体检')).toEqual(['体检用的模型', '自动体检', '适用所有项目的记忆放到', '提醒的灵敏度', '记忆状态变了时，提醒复查相关的决定'])
+    expect(labelsOf('体检')).toEqual(['体检用的模型', '自动体检', '适用所有项目的记忆放到', '提醒的灵敏度'])
     expect(labelsOf('存储')).toEqual(['记忆文件位置', '对话原文记录库', '历史版本', '删除的记忆'])
   })
 

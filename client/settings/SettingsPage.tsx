@@ -44,7 +44,7 @@ type Tab = (typeof TABS)[number]
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays'],
   how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'evidence', 'memoryQuotes'],
-  manage: ['dreamsTier', 'dreamsFocusTypes', 'dreamsWeeklyCap', 'promoteTarget', 'sensitivity', 'relatedRecheck', 'historyRetention'],
+  manage: ['dreamsTier', 'dreamsFocusTypes', 'dreamsWeeklyCap', 'promoteTarget', 'sensitivity', 'historyRetention'],
   look: ['accent', 'timelineView'],
 }
 
@@ -296,15 +296,6 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
               onChange={(next) => { edit({ sensitivity: next }) }}
             />
           </SettingsItem>
-          <SettingsSwitchItem
-            label={t('settings.recheck.label')}
-            htmlFor={`${id}-recheck`}
-            hint={governanceOn ? t('settings.recheck.hint') : offHint}
-            disabled={!governanceOn}
-            badge={<Chip variant="neutral">{t('settings.experimental')}</Chip>}
-          >
-            <Switch id={`${id}-recheck`} checked={f.relatedRecheck} disabled={locked || !governanceOn} onChange={(relatedRecheck) => { edit({ relatedRecheck }) }} />
-          </SettingsSwitchItem>
         </SettingsSection>
         <SettingsSection title={t('settings.section.storage')} description={t('settings.section.storageDesc')}>
           <SettingsItem label={t('settings.root.label')} hint={t('settings.root.hint')}>
@@ -499,7 +490,6 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   dreamsWeeklyCap: 'settings.dreamsCap.label',
   promoteTarget: 'settings.target.label',
   sensitivity: 'settings.sensitivity.label',
-  relatedRecheck: 'settings.recheck.label',
   historyRetention: 'settings.history.label',
   accent: 'settings.accent.label',
   timelineView: 'settings.timeline.label',
@@ -513,7 +503,6 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>,
     case 'evidence': return t(`settings.evidence.${fields.evidence}`)
     case 'sensitivity': return t(`settings.sensitivity.${fields.sensitivity}`)
     case 'promoteTarget': return t(`settings.target.${fields.promoteTarget}`)
-    case 'relatedRecheck': return onOff(t, fields.relatedRecheck)
     case 'searchSource': return t(`settings.source.${fields.searchSource}`)
     case 'memoryQuotes': return onOff(t, fields.memoryQuotes)
     case 'dialogueBudget': return passagesText(t, fields.dialogueBudget) + t('settings.dialogueBudget.tokens', { tokens: formatNumber(fields.dialogueBudget) })

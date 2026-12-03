@@ -270,10 +270,9 @@ Upgrading from 0.2.0:
   `related` are added to To do for review, pointing at the memory that is
   current now; the decisions themselves are not changed. Edits, merges and
   Work on selected… plans applied on the Memory page count as refinements and
-  do not raise it, nor do undos and restores. Turn it on with Suggest
-  rechecking related decisions when a state changes under Settings › How to
-  manage (`governance.relatedRecheck`, off by default); turning it off clears
-  open entries at the next checkup.
+  do not raise it, nor do undos and restores. Turn it on with
+  `governance.relatedRecheck` in the config file (off by default); turning it
+  off clears open entries at the next checkup.
 
 #### Checkups and conflicts
 - Checkups look only at new and changed memories: each batch's result is kept
