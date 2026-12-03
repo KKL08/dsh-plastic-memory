@@ -189,17 +189,20 @@ export class DreamsStore {
   }
 
   /**
-   * 一次运行做完：先写基线（带运行 id），再在一次写入里记完成、清掉没做完和连续出错。记录里的没做完已经不是这次运行的
+   * 一次运行做完：在同一写入段内核对运行 id、写基线、记完成并清掉没做完和连续出错，接手的新运行等这一段结束。
+   * 写锁不可用时基线仍带运行 id，对不上完成记录时按不可用。记录里的没做完已经不是这次运行的
    * （认领过期后别的进程开始了新的一次）就什么都不写，返回 false。
    */
   async complete(scope: Scope, run: { runId: string; startedAt: number; endedAt: number }, marks: Record<string, string>, lastResult: DreamsLastResult, checkup?: DreamsCheckup): Promise<boolean> {
-    const key = scopeKey(scope)
-    if ((await this.records.get(key))?.unfinished?.runId !== run.runId) return false
-    await this.marks.put(key, { id: key, runId: run.runId, takenAt: run.startedAt, marks })
-    return this.records.update(key, (cur) => {
-      if (cur?.unfinished?.runId !== run.runId) return undefined
-      const { unfinished: _unfinished, failure: _failure, ...rest } = cur
-      return { ...rest, completed: run, lastResult, ...(checkup === undefined ? {} : { checkup: mergeCheckup(cur.checkup, checkup) }) }
+    return this.lock.run(async () => {
+      const key = scopeKey(scope)
+      if ((await this.records.get(key))?.unfinished?.runId !== run.runId) return false
+      await this.marks.put(key, { id: key, runId: run.runId, takenAt: run.startedAt, marks })
+      return this.records.update(key, (cur) => {
+        if (cur?.unfinished?.runId !== run.runId) return undefined
+        const { unfinished: _unfinished, failure: _failure, ...rest } = cur
+        return { ...rest, completed: run, lastResult, ...(checkup === undefined ? {} : { checkup: mergeCheckup(cur.checkup, checkup) }) }
+      })
     })
   }
 

@@ -576,6 +576,10 @@ Upgrading from 0.2.0:
   missing was replaced with a fresh one, dropping that scope's switch and
   the merges you had undone. It is now left alone and reported as unreadable,
   the same as a damaged record.
+- When one Brewing Dreams run took over from another that was still
+  finishing, the earlier run could overwrite the later run's record of what
+  it had processed, causing one extra run. A run's completion and that
+  record are now written together.
 
 #### Interface and settings
 - Memory page cards acted on what they showed when opened: a card could undo
