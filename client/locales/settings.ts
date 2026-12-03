@@ -263,7 +263,7 @@ export const settingsZh = {
   'settings.dreamsTier.label': '改重要记忆前',
   'settings.dreamsTier.gatekeep': '先问你',
   'settings.dreamsTier.trust': '梦境自主优化',
-  'settings.dreamsTier.gatekeep.hint': '先问你：梦境要改重要记忆时，先放进记忆页「处理」里等你确认；不重要的直接改。',
+  'settings.dreamsTier.gatekeep.hint': '先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。',
   'settings.dreamsTier.trust.hint': '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。',
   'settings.dreamsTier.both': '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。',
   'settings.dreamsTier.unknown': '配置文件里的「{value}」认不出，先按「先问你」处理。',

@@ -459,7 +459,8 @@ Upgrading from 0.2.0:
   and model choices come first.
 - On the Memory page, All is now All memories and Global is Global memories.
   Menus under All memories set the default that other scopes follow, and say
-  so: Follow All is now Follow default.
+  so: Follow All is now Follow default. In Chinese, the first tab is now 待处理
+  (To do) instead of 处理, which read as a verb.
 
 #### Testing and CI
 - `pnpm host:contract` covers the new tool behaviour on DeepSeek Harness,

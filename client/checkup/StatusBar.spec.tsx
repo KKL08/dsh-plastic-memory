@@ -443,7 +443,7 @@ describe('结果行的链接', () => {
     act(() => { vi.advanceTimersByTime(FLASH_MS + 100) })
     expect(rowOf(TITLE.p1)).toHaveFocus()
     expect(rowOf(TITLE.p1)).toHaveClass('pm-flash-ring')
-    act(() => { tab(/^处理/).focus() })
+    act(() => { tab(/^待处理/).focus() })
     expect(rowOf(TITLE.p1)).not.toHaveClass('pm-flash-ring')
   })
 

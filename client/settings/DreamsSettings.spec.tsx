@@ -51,7 +51,7 @@ describe('改重要记忆前', () => {
   it('缺省选中先问你；两档和两档共通的一条逐行列全，不随选项换', () => {
     setup()
     expect(tier('先问你')).toHaveAttribute('aria-selected', 'true')
-    const lines = ['先问你：梦境要改重要记忆时，先放进记忆页「处理」里等你确认；不重要的直接改。', '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。', '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。']
+    const lines = ['先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。', '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。', '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。']
     for (const line of lines) expect(part()).toHaveTextContent(line)
     fireEvent.click(tier('梦境自主优化'))
     for (const line of lines) expect(part()).toHaveTextContent(line)

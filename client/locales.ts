@@ -60,7 +60,7 @@ export const zh = {
   'status.secretFirst': '有密钥，先处理',
 
   'tabs.label': '记忆视图',
-  'tab.todo': '处理',
+  'tab.todo': '待处理',
   'tab.todo.advice': '· 可整理 {n}',
   'tab.library': '记忆查看',
   'tab.deleted': '最近删除',
