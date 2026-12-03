@@ -12,7 +12,7 @@ import {
 import { isDeepStrictEqual } from 'node:util'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
 import { isLegacyAnchor, isLocked, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
-import { ledgerLabel } from '../scope.ts'
+import { ledgerLabel, scopeOfLedger } from '../scope.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
 import { oneLine } from '../governance/dreams-tidy.ts'
 import { resolveGroupId } from '../governance/dreams-merge.ts'
@@ -20,7 +20,7 @@ import { numberDialogue, type DialogueSource } from '../governance/session-excer
 import { TIER_FINDING_KINDS, kindOf, type DreamsExcerpt, type DreamsHold, type PendingDecision, type TierFindingKind, type TierOutcome } from '../governance/schema.ts'
 import { resolvedFindingStep } from '../governance/op-steps.ts'
 import { activeMembers, ask, unreadError } from './dreams-tidy.ts'
-import { locateCopy, workspaceLabel } from './workspace-gate.ts'
+import { locateCopy, readCopyEvidenceForDeletion, workspaceLabel } from './workspace-gate.ts'
 import { anchorTimeMatches, excludesPluginEvidence, isOwnEvent, isRealUserMessage, relocateByTime, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import type { DreamsStep } from './dreams-run.ts'
@@ -187,6 +187,8 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
     const entries = [...sorted.slice(start), ...sorted.slice(0, start)]
     const all = await activeMembers(deps.store, ctx)
     const read = (id: string) => locateCopy(deps.store, id, ctx.scope)
+    const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
+    const warn = (message: string) => { console.warn(`[plastic-memory] ${message}`) }
     const scopeLabel = ledgerLabel(ctx.scope)
     let calls = 0
     let attempts = 0
@@ -224,7 +226,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
             const { dreamsHold, change: _change, evidence: _evidence, ...rest } = current
             reopened = { ...rest, kind: dreamsHold.fromKind }
             return reopened
-          }, read)
+          }, read, memberEvidence, warn)
           reviseResult(result)
           if (result !== 'written') continue
           entry = reopened!
@@ -247,7 +249,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
             if ('reason' in checked) return undefined
             if (locked(checked.pair)) return notify(current)
             return { ...current, dreamsReview: { runId: ctx.runId, at: deps.now(), outcome, basis } }
-          }, read))
+          }, read, memberEvidence, warn))
         }
         if (undone.has(conclusion)) { await handOver('undone-before'); continue }
         if (ctx.shouldStop()) return
@@ -255,7 +257,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           reviseResult(await deps.decisions.reviseFinding(entry.id, (current, live) => {
             const checked = recheckPair(current, live)
             return !('reason' in checked) && locked(checked.pair) ? notify(current) : undefined
-          }, read))
+          }, read, memberEvidence, warn))
           continue
         }
         if (ctx.shouldStop()) return
@@ -349,7 +351,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
             if (hasSecretNow(checked.pair)) return undefined
             return { ...notify(current, { ops, newer: newer.id, reason, excerpts, ...boundAt }), change,
               evidence: excerpts.map(({ sessionId, seq }) => ({ sessionId, seq })) }
-          }, read))
+          }, read, memberEvidence, warn))
           continue
         }
         const release = await deps.decisions.hold(entry.id)

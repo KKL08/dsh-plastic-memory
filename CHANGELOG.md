@@ -538,6 +538,10 @@ Upgrading from 0.2.0:
   suggestion, which the card did not show until the next refresh. The request
   now stops, and nothing is sent to the model or saved once the plugin has
   been unloaded.
+- A pending conflict could vanish from the list when Brewing Dreams reviewed
+  it at the moment one of its memories could not be read, for example while
+  the file was being saved in an editor. The entry is now removed only when
+  a memory is confirmed deleted or no longer in use.
 - An unexpected error during an automatic checkup or a settings change closed
   DeepSeek Harness; it is now logged, and the checkup is retried like other
   failed ones.
@@ -568,6 +572,10 @@ Upgrading from 0.2.0:
   right before writing.
 - Undoing something already undone or expired showed an internal message, in
   Chinese even in the English interface; it now says nothing was undone.
+- A Brewing Dreams record reached through a symbolic link whose target was
+  missing was replaced with a fresh one, dropping that scope's switch and
+  the merges you had undone. It is now left alone and reported as unreadable,
+  the same as a damaged record.
 
 #### Interface and settings
 - Memory page cards acted on what they showed when opened: a card could undo

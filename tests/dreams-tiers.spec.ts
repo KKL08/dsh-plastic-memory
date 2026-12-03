@@ -7,6 +7,8 @@ import { FileTable } from '../src/storage/file-table.ts'
 import { OpJournal } from '../src/storage/op-journal.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
 import type { DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
+import { readCopyEvidenceForDeletion } from '../src/tools/workspace-gate.ts'
+import { scopeOfLedger } from '../src/scope.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore, conflictFingerprint, isConflictOpen } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -655,7 +657,7 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
     const reviewed = (await openEntry(entry.id))!.dreamsReview!
     expect(reviewed.basis).toBe(pairBasis(live))
     // 把核实记录换成上一版提示词下记的依据，两条记忆本身不动
-    await decisions.reviseFinding(entry.id, current => ({ ...current, dreamsReview: { ...reviewed, basis: pairBasis(live, TIER_PROMPT_VERSION - 1) } }), id => store.get(id, GLOBAL))
+    await decisions.reviseFinding(entry.id, current => ({ ...current, dreamsReview: { ...reviewed, basis: pairBasis(live, TIER_PROMPT_VERSION - 1) } }), id => store.get(id, GLOBAL), (id, workspace) => readCopyEvidenceForDeletion(store, scopeOfLedger(workspace!), id), console.warn)
     await run()
     expect(prompts).toHaveLength(2)
     expect((await openEntry(entry.id))!.dreamsReview).toMatchObject({ outcome: 'order-unclear', basis: pairBasis(live) })
