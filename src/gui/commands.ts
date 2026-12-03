@@ -104,7 +104,7 @@ export interface MemoryCommandDeps {
   maxTopics?: () => number
   /** scan 做完之后的后续段（给冲突生成处理建议，不等它跑完就回结果）；缺省不生成。 */
   suggestions?: Pick<CheckupSuggestions, 'run'>
-  /** 插件卸载的取消信号：传给 scan 之后的后续段。 */
+  /** 插件卸载的取消信号：停止补建议、整理索引及 scan 之后的后续段。 */
   signal?: AbortSignal
   /** 建议忽略表（ignore-advice / unignore-advice 写它）。 */
   ignores: AdviceIgnoreStore
@@ -748,6 +748,7 @@ async function dispatch(
     // 那一句此刻能改时多一个改它的结论
     const ruleLine = shape === 'vertical' ? await editableRuleLine(deps.instructions, entry) : undefined
     const summary = contradictionText(entry)
+    deps.signal?.throwIfAborted()
     const generated = shape === 'vertical'
       ? await generateVerticalSuggestion({
         summary, baselineRef: entry.baselineRef!, record: live[0]!, baseline: vertical!.texts, isRuleText: entry.baselineTarget !== undefined, source: sources[0], ...(ruleLine !== undefined ? { ruleLine } : {}),
@@ -757,6 +758,7 @@ async function dispatch(
       ? { suggestion: { id: genId('sg'), action: generated.action, reason: generated.reason, ops: generated.ops, basis, isSourced: generated.isSourced, generatedAt: now, ...(generated.ruleEdit !== undefined ? { ruleEdit: generated.ruleEdit } : {}) } }
       : { failure: { basis, cause: generated.cause, at: now } }
     const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
+    deps.signal?.throwIfAborted()
     const written = await deps.decisions.writeSuggestion(entry.id, outcome, read, memberEvidence, { members: entry.workspaces!, readMember, warn: message => deps.log?.warn(`[plastic-memory] ${message}`) })
     return { kind: 'done', entry, shape, generated, written, model: llm.model }
   }

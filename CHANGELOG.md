@@ -533,6 +533,11 @@ Upgrading from 0.2.0:
   its answer, or came back empty when the model chose to merge or rewrite
   without the new text. A reply holding exactly one answer is now read, and
   the model is asked once more for missing text.
+- A suggestion requested from a conflict card kept running after the plugin
+  was disabled, updated or reloaded: it still called the model and saved the
+  suggestion, which the card did not show until the next refresh. The request
+  now stops, and nothing is sent to the model or saved once the plugin has
+  been unloaded.
 - An unexpected error during an automatic checkup or a settings change closed
   DeepSeek Harness; it is now logged, and the checkup is retried like other
   failed ones.
