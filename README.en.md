@@ -140,7 +140,10 @@ The guides are currently available in Chinese only.
 | [Memory files](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/files.md) | Where memories live, what the fields in each file do (validity, locking, links, recall mode), and what to watch for when editing by hand or backing up |
 | [Plugin configuration](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/configuration.md) | Every plugin option in `cordis.patch.yml`, and which settings are adjusted in the interface |
 | [Architecture and tools](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | How memories are written, brought in and maintained, and the nine tools the model can use |
-| Contributing | Docs in progress |
+
+## Feedback
+
+Bug reports and feature suggestions are welcome in [Issues](https://github.com/KKL08/dsh-plastic-memory/issues). At this stage of the project, outside pull requests are not open yet.
 
 ## Data and privacy
 

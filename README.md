@@ -125,7 +125,10 @@ dsh plugin --profile web add dsh-plastic-memory@beta
 | [记忆文件](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/files.md)        | 记忆存在哪，文件里各字段管什么（有效期、锁定、关联、带入方式），手改和备份要注意什么 |
 | [插件配置](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/configuration.md)   | `cordis.patch.yml` 里插件的每个配置项，以及哪些设置在界面上调 |
 | [基本架构和工具](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | 记忆怎么写入、带入、治理，以及模型能用的九个工具           |
-| 参与贡献                                                                                   | 相关文档完善中                            |
+
+## 反馈与建议
+
+欢迎在 [Issues](https://github.com/KKL08/dsh-plastic-memory/issues) 里反馈 bug 与提出新功能想法。目前出于项目阶段考虑，暂时未开放外部 PR。
 
 ## 数据与隐私
 
