@@ -246,7 +246,9 @@ function idNames(): Map<string, string> {
 
 async function walk(dir: string, out: string[]): Promise<void> {
   let entries
-  try { entries = await realFs.readdir(dir, { withFileTypes: true }) } catch { return }
+  try { entries = await realFs.readdir(dir, { withFileTypes: true }) } catch (cause) {
+    throw new Error(`读取盘面目录失败：${dir}`, { cause })
+  }
   for (const e of entries) {
     const p = join(dir, e.name)
     if (e.isDirectory()) await walk(p, out)
@@ -254,14 +256,14 @@ async function walk(dir: string, out: string[]): Promise<void> {
   }
 }
 
-/** 根下全部文件（相对路径，统一用 /）。 */
+/** 根下全部文件（相对路径，统一用 /）。调用方须保证根目录存在；任一目录读失败就抛错并保留路径和原因。 */
 export async function listFiles(root: string): Promise<string[]> {
   const out: string[] = []
   await walk(root, out)
   return out.map(p => relative(root, p).split(sep).join('/')).sort()
 }
 
-/** 残留的原子写临时文件。 */
+/** 残留的原子写临时文件；根目录须存在，读取失败就抛错。 */
 export async function leftoverTmp(root: string): Promise<string[]> {
   return (await listFiles(root)).filter(p => /\.tmp-\d+-[a-z0-9]+$/.test(p))
 }
@@ -269,6 +271,7 @@ export async function leftoverTmp(root: string): Promise<string[]> {
 /**
  * 盘面：每个文件一项 [路径, 原文]（路径和原文都还没归一化，归一化在观测时统一做）。
  * include 决定哪些文件进盘面（缺省全部）。
+ * 根目录须存在；目录或文件读取失败就抛错，避免用不完整盘面判定等价。
  */
 export async function diskState(root: string, include: (path: string) => boolean = () => true): Promise<Array<[string, string]>> {
   const out: Array<[string, string]> = []
