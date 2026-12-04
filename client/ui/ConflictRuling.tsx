@@ -2,15 +2,16 @@
  * 冲突裁决（DESIGN.md「Conflict Ruling」）：琥珀圆点 + 标题，A / B 字母标记（不套圆、不加底）+ 各自的记忆卡。
  * 横向冲突 A、B 下面的整块由调用方给（footer）：记忆页是处理卡的建议块、说明行和按钮行（pending/cards.tsx HorizontalActions），
  * 右侧栏是建议结论一行和「采纳建议」或去记忆页的入口（sidebar/SidebarTab.tsx）。
- * - 宽版（记忆页）：A、B 各一张描边卡并排，卡里只放记忆；按钮靠右，和其它卡的动作行对齐；
- * - 窄版（右侧栏）：A、B 上下排，按钮一行靠左。
- * 记忆和基线（AGENTS.md / CLAUDE.md）冲突用 VerticalConflictRuling：只有一张记忆卡，标题下一句说明指令文件会不会被改（baselineNote，缺省是不会改、处理只针对这条记忆）；
+ * - 宽版（记忆页）：A、B 各一张描边卡并排、等高，栏头是字母和推荐标签（badgeOf），卡里只放记忆；
+ * - 窄版（右侧栏）：A、B 上下排，字母在左，标签跟在原文末尾。
+ * 记忆和基线（AGENTS.md / CLAUDE.md）冲突用 VerticalConflictRuling：标题下一句说明指令文件会不会被改（baselineNote，缺省是不会改、处理只针对这条记忆）。
+ * 宽版给了指令文件那一句（baseline）时排成 A / B 两栏，B 是那一句；没给（旧视图）时只有一张记忆卡，下面一行写出处。
  * 下面的整块同样由调用方给（记忆页是同一张处理卡，右侧栏是建议结论一行和「采纳建议」或去记忆页的入口）。
  */
-import type { ReactNode } from 'react'
-import type { MemoryCard as MemoryCardData } from '../../src/gui/contract.ts'
+import { useRef, type ReactNode } from 'react'
+import type { BaselineLine, MemoryCard as MemoryCardData } from '../../src/gui/contract.ts'
 import { useT } from '../i18n.tsx'
-import { MemoryCard } from './MemoryCard.tsx'
+import { MemoryCard, scrollRegionOf, useScrollOverflow } from './MemoryCard.tsx'
 import { StatusMarker } from './StatusMarker.tsx'
 
 /** 两版共用的参数。 */
@@ -27,6 +28,8 @@ interface RulingSharedProps {
   headExtra?: ReactNode
   /** 视图标出有一方这次没读到（不是被删）：缺的那一方写重新体检后再处理。 */
   isMemberUnlocated?: boolean
+  /** 记忆卡信息行末尾的小控件（记忆页的「打开文件」图标按钮）；缺省不画。 */
+  metaEndOf?: (memory: MemoryCardData) => ReactNode
 }
 
 export interface ConflictRulingProps extends RulingSharedProps {
@@ -44,12 +47,17 @@ export interface ConflictRulingProps extends RulingSharedProps {
 
 export function ConflictRuling(props: ConflictRulingProps) {
   const t = useT()
-  const side = (letter: 'A' | 'B', memory: MemoryCardData | null) => (
-    <section className="pm-conflict-side" aria-label={t('conflict.side', { side: letter })}>
-      <span className="pm-ab" aria-hidden="true">{letter}</span>
-      <div className="pm-conflict-body"><RulingMemory {...props} memory={memory} badge={memory === null ? undefined : props.badgeOf?.(memory)} /></div>
-    </section>
-  )
+  const side = (letter: 'A' | 'B', memory: MemoryCardData | null) => {
+    const badge = memory === null ? undefined : props.badgeOf?.(memory)
+    return props.layout === 'wide'
+      ? <RulingSide letter={letter} label={t('conflict.side', { side: letter })} badge={badge}><RulingMemory {...props} memory={memory} /></RulingSide>
+      : (
+        <section className="pm-conflict-side" aria-label={t('conflict.side', { side: letter })}>
+          <span className="pm-ab" aria-hidden="true">{letter}</span>
+          <div className="pm-conflict-body"><RulingMemory {...props} memory={memory} badge={badge} /></div>
+        </section>
+      )
+  }
   return (
     <RulingShell {...props} title={props.title ?? t('conflict.title')}>
       <div className="pm-conflict-sides">
@@ -64,6 +72,10 @@ export interface VerticalConflictRulingProps extends RulingSharedProps {
   memory: MemoryCardData | null
   /** 基线出处（「AGENTS.md：包管理」）。 */
   baselineRef: string
+  /** 指令文件那一句（服务端拆好的）：宽版给了就排成 A / B 两栏。 */
+  baseline?: BaselineLine | undefined
+  /** B 栏信息行末尾的小控件（记忆页打开指令文件的图标按钮）。 */
+  baselineEnd?: ReactNode
   /** 记忆卡下面的整块：建议、说明和动作。 */
   footer: ReactNode
   /** 标题下那一句：要应用的是改指令文件里一句的建议或方案时由卡片给；缺省是不会改指令文件。 */
@@ -75,10 +87,19 @@ export function VerticalConflictRuling(props: VerticalConflictRulingProps) {
   const t = useT()
   return (
     <RulingShell {...props} title={props.title ?? t('conflict.vertical.title')} note={props.baselineNote ?? t('conflict.vertical.baseline')}>
-      <div className="pm-conflict-single">
-        <RulingMemory {...props} />
-        <p className="pm-conflict-baseline">{t('conflict.vertical.baselineRef', { ref: props.baselineRef })}</p>
-      </div>
+      {props.layout === 'wide' && props.baseline !== undefined
+        ? (
+          <div className="pm-conflict-sides">
+            <RulingSide letter="A" label={t('conflict.side', { side: 'A' })}><RulingMemory {...props} /></RulingSide>
+            <BaselineSide line={props.baseline} end={props.baselineEnd} />
+          </div>
+        )
+        : (
+          <div className="pm-conflict-single">
+            <RulingMemory {...props} />
+            <p className="pm-conflict-baseline">{t('conflict.vertical.baselineRef', { ref: props.baselineRef })}</p>
+          </div>
+        )}
     </RulingShell>
   )
 }
@@ -105,12 +126,52 @@ function RulingShell({ layout, title, headExtra, note, detail, footer, children 
   )
 }
 
+/** 宽版的一栏：描边卡，栏头是字母（三条以上不带）和推荐标签，下面是这一栏的正文。 */
+export function RulingSide({ letter, label, badge, children }: { letter?: 'A' | 'B' | undefined; label: string; badge?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="pm-conflict-side pm-unified-box" aria-label={label}>
+      {letter !== undefined || badge !== undefined
+        ? <div className="pm-unified-head">{letter !== undefined ? <span className="pm-ab" aria-hidden="true">{letter}</span> : null}{badge}</div>
+        : null}
+      <div className="pm-conflict-body">{children}</div>
+    </section>
+  )
+}
+
+/**
+ * 指令文件那一栏（B）：栏头「指令文件」，正文是那一句原文（体检截断过的照原样），信息行是文件名，末尾 end（打开那个文件）。
+ * 正文同记忆卡的描边版：封顶约 12 行，超出在栏内滚。
+ */
+export function BaselineSide({ line, end }: { line: BaselineLine; end?: ReactNode }) {
+  const t = useT()
+  const textRef = useRef<HTMLParagraphElement>(null)
+  const overflow = useScrollOverflow(textRef, true, line.text)
+  return (
+    // 栏的读屏名已经是「指令文件」，栏头那几个字只给眼睛看
+    <RulingSide letter="B" label={t('conflict.baselineSide')} badge={<span className="pm-unified-label" aria-hidden="true">{t('conflict.baselineSide')}</span>}>
+      <div className="pm-mc">
+        <p
+          ref={textRef}
+          className={overflow.isMore ? 'pm-mc-text pm-mc-text--scroll pm-mc-text--more' : 'pm-mc-text pm-mc-text--scroll'}
+          {...(overflow.isOver ? scrollRegionOf(t('memory.scrollText', { name: line.file !== '' ? line.file : t('conflict.baselineSide') })) : {})}
+        >
+          {line.text}
+        </p>
+        <div className="pm-mc-metarow">
+          <div className="pm-mc-meta">{line.file !== '' ? <span className="pm-mc-item">{line.file}</span> : null}</div>
+          {end !== undefined ? <span className="pm-mc-end">{end}</span> : null}
+        </div>
+      </div>
+    </RulingSide>
+  )
+}
+
 /** 一方的记忆卡；定位不到时一句说明（这次没读到和找不到了分开说）。 */
-function RulingMemory({ layout, memory, now, typeLabel, hideScope, projectName, badge, isMemberUnlocated }: RulingSharedProps & { memory: MemoryCardData | null; badge?: ReactNode }) {
+function RulingMemory({ layout, memory, now, typeLabel, hideScope, projectName, badge, isMemberUnlocated, metaEndOf }: RulingSharedProps & { memory: MemoryCardData | null; badge?: ReactNode }) {
   const t = useT()
   return memory === null
     ? <p className="pm-conflict-missing">{t(isMemberUnlocated === true ? 'conflict.unread' : 'conflict.missing')}</p>
-    : <MemoryCard memory={memory} now={now} typeLabel={typeLabel?.(memory.type)} hideScope={hideScope} projectName={projectName?.(memory)} collapsible={layout === 'wide'} badge={badge} />
+    : <MemoryCard memory={memory} now={now} typeLabel={typeLabel?.(memory.type)} hideScope={hideScope} projectName={projectName?.(memory)} scrollable={layout === 'wide'} badge={badge} metaEnd={metaEndOf?.(memory)} />
 }
 
 export const conflictRulingCss = `
@@ -137,7 +198,7 @@ export const conflictRulingCss = `
 @container pm-page (max-width: 720px) { .pm-conflict--wide .pm-conflict-sides { grid-template-columns: minmax(0, 1fr); } }
 @container pm-main (max-width: 640px) { .pm-conflict--wide .pm-conflict-sides { grid-template-columns: minmax(0, 1fr); } }
 .pm-conflict-single { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.pm-conflict--wide .pm-conflict-single { padding-left: 22px; }
+.pm-conflict--wide .pm-conflict-single { margin-left: 22px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px); }
 .pm-conflict-baseline { margin: 0; padding-left: 14px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-conflict-footer { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .pm-conflict--wide .pm-conflict-footer { padding-left: 22px; }

@@ -54,7 +54,7 @@ function failureText(cause: NonNullable<NoSuggestion['cause']>, t: Translate): s
   return causeText({ kind: cause.kind, ...(cause.hostCode !== undefined ? { hostCode: cause.hostCode } : {}) }, t)
 }
 
-export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggestion, isGenerating = false, notice, isDreamsPending = false, session, onRefused, canGenerate = true, isModelGone = false, onUnavailable, onBusyChange, blocked, onRequest, isRequesting = false, requestUnavailable }: {
+export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggestion, isGenerating = false, notice, isDreamsPending = false, session, onRefused, canGenerate = true, isModelGone = false, onUnavailable, onBusyChange, blocked, onRequest, isRequesting = false, requestUnavailable, consequence }: {
   decisionId: string
   /** A、B 两条（视图里的卡片），融合稿写进哪条、对照的原文按它们找；垂直冲突只有这一条（left）。 */
   left: MemoryCard
@@ -70,7 +70,7 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
   session: BorrowedSession
   /** 这一条已在别处处理（条目不在了、正被认领）。 */
   onRefused: () => void
-  /** 卡片能不能交给模型生成（cards.tsx canGenerate）：不能时不给「给出建议」，只写原因。 */
+  /** 卡片能不能交给模型生成（card-edit.ts canHandToModel）：不能时不给「给出建议」，只写原因。 */
   canGenerate?: boolean
   /** 卡片上别的请求回过拿不到模型：原因按拿不到模型写。 */
   isModelGone?: boolean
@@ -81,13 +81,15 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
   /** 卡片不能交给模型时的原因（cards.tsx blockedReasonOf）：没有建议时写在说明行。 */
   blocked?: string | undefined
   /**
-   * 没有建议、能交给模型时，说明行下面一行是「给出建议」「补充要求」（卡片自己的按钮行这时不出）。onRequest 是「补充要求」；
+   * 没有建议、能交给模型时，说明行下面一行是「给出建议」「其他处理」（卡片自己的按钮行这时不出）。onRequest 是「其他处理」；
    * 输入区开着（isRequesting）时这一行不出，免得方案生成中还能点「给出建议」。
    */
   onRequest?: () => void
   isRequesting?: boolean
-  /** 「补充要求」暂不可用的原因（命令在途等）。 */
+  /** 「其他处理」暂不可用的原因（命令在途等）。 */
   requestUnavailable?: string | undefined
+  /** 按建议处理之后会怎样（哪条去哪）：写在「建议：」下面一行。 */
+  consequence?: string | undefined
 }) {
   const t = useT()
   const gateway = useGateway()
@@ -129,7 +131,7 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
     return () => { clearTimeout(timer) }
   }, [isWaiting])
 
-  if (suggestion !== undefined) return <SuggestionView suggestion={suggestion} left={left} right={right} />
+  if (suggestion !== undefined) return <SuggestionView suggestion={suggestion} left={left} right={right} consequence={consequence} />
   if (noSuggestion === undefined) return null
   const isVertical = right === undefined
 
@@ -168,7 +170,7 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
       </div>
     )
   }
-  // 没有建议：说明是一行文字（不放进带底色的建议块），能交给模型时下面一行「给出建议」「补充要求」
+  // 没有建议：说明是一行文字（不放进带底色的建议块），能交给模型时下面一行「给出建议」「其他处理」
   if (noSuggestion.code === 'has-secret') {
     const text = isVertical ? t('pending.suggestion.secretVertical')
       : left.hasSecret === true && right?.hasSecret === true ? t('pending.suggestion.secretBoth')
@@ -211,11 +213,11 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
       {isUnavailable || !canGenerate || isRequesting
         ? null
         : (
-          <div className="pm-conflict-actions">
-            <Button unavailable={session.kind === 'ready' ? undefined : t('session.none.hint')} onClick={generate}>
+          <div className="pm-unified-actions">
+            <Button variant="primary" unavailable={session.kind === 'ready' ? undefined : t('session.none.hint')} onClick={generate}>
               <Icon name="sparkle" size={14} />{t(isRetry ? 'pending.suggestion.retry' : 'pending.suggestion.generate')}
             </Button>
-            {onRequest !== undefined ? <Button unavailable={requestUnavailable} onClick={onRequest}>{t('pending.conflict.request')}</Button> : null}
+            {onRequest !== undefined ? <Button unavailable={requestUnavailable} onClick={onRequest}>{t('pending.unified.other')}</Button> : null}
           </div>
         )}
     </div>
@@ -350,12 +352,12 @@ export function PlanDetail({ children }: { children: ReactNode }) {
  * 有建议：「建议：」加粗的结论，融合、改写时下面一句写进哪条；「理由：」一句理由；之后是稿，「看和原文的对照」原位换成左右对照。
  * 改指令文件里的一句另有样子（rule-edit.tsx）。
  */
-function SuggestionView({ suggestion, left, right }: { suggestion: Suggestion; left: MemoryCard; right: MemoryCard | undefined }) {
+function SuggestionView({ suggestion, left, right, consequence }: { suggestion: Suggestion; left: MemoryCard; right: MemoryCard | undefined; consequence: string | undefined }) {
   if (suggestion.action === 'edit-rule' && suggestion.ruleEdit !== undefined) return <RuleEditPlan ruleEdit={suggestion.ruleEdit} reason={suggestion.reason} />
-  return <MemorySuggestionView suggestion={suggestion} left={left} right={right} />
+  return <MemorySuggestionView suggestion={suggestion} left={left} right={right} consequence={consequence} />
 }
 
-function MemorySuggestionView({ suggestion, left, right }: { suggestion: Suggestion; left: MemoryCard; right: MemoryCard | undefined }) {
+function MemorySuggestionView({ suggestion, left, right, consequence }: { suggestion: Suggestion; left: MemoryCard; right: MemoryCard | undefined; consequence: string | undefined }) {
   const t = useT()
   const [isComparing, setComparing] = useState(false)
   const edit = suggestion.ops.find(op => op.kind === 'edit')
@@ -364,12 +366,20 @@ function MemorySuggestionView({ suggestion, left, right }: { suggestion: Suggest
   const hasDraft = keeper !== undefined && draft !== undefined
   return (
     <div className="pm-suggestion pm-plan">
-      <PlanSection label="pending.plan.suggestion" after={hasDraft
+      {/* 带稿的建议先写稿落到哪条，后果和回查说明另起一行 */}
+      <PlanSection label="pending.plan.suggestion" after={hasDraft || consequence !== undefined
         ? (
-          <p className="pm-suggestion-into">
-            {suggestion.action === 'rewrite' ? t('pending.suggestion.rewriteInto')
-              : t('pending.suggestion.mergeInto', keeper === right ? { keep: 'B', drop: 'A' } : { keep: 'A', drop: 'B' })}
-          </p>
+          <>
+            {hasDraft
+              ? (
+                <p className="pm-suggestion-into">
+                  {suggestion.action === 'rewrite' ? t('pending.suggestion.rewriteInto')
+                    : t('pending.suggestion.mergeInto', keeper === right ? { keep: 'B', drop: 'A' } : { keep: 'A', drop: 'B' })}
+                </p>
+              )
+              : null}
+            {consequence !== undefined ? <p className="pm-suggestion-into">{consequence}</p> : null}
+          </>
         )
         : undefined}
       >
@@ -394,7 +404,7 @@ function MemorySuggestionView({ suggestion, left, right }: { suggestion: Suggest
 
 export const suggestionCss = `
 .pm-suggestion { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-accent-tint); }
-.pm-suggestion-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 1em; row-gap: 2px; margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
+.pm-suggestion-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 1em; row-gap: 2px; margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }
 .pm-suggestion-icon { display: inline-flex; align-self: center; color: var(--pm-accent); }
 .pm-suggestion-line .pm-suggestion-icon { margin-right: -0.5em; }
 .pm-suggestion-title { font-weight: 600; }
@@ -402,7 +412,7 @@ export const suggestionCss = `
 .pm-plan-detail { display: flex; flex-direction: column; gap: 6px; min-width: 0; container-type: inline-size; }
 /* 「看和原文的对照」的字和上面的正文左对齐：抵掉小号按钮的左描边和左内边距，悬停底色仍有留白 */
 .pm-plan-detail > .pm-suggestion-compare { align-self: flex-start; margin-left: -10.5px; }
-.pm-suggestion-into { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-suggestion-into { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-suggestion-none { display: flex; flex-direction: column; gap: 8px; }
 .pm-suggest-all { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-suggest-all .pm-sep { margin: 0; }

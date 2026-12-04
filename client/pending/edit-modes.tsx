@@ -44,6 +44,19 @@ export function useReportEditState(onStateChange: ((state: EditState) => void) |
   useEffect(() => { report.current?.({ phase, isDirty }) }, [phase, isDirty])
 }
 
+/**
+ * 编辑区、「其他处理」展开区的 Esc：挂在区的外层，从区里任一控件冒上来都收起。
+ * 输入法选词时的 Esc 只取消选词；isBlocked（保存中、命令在途或等确认）时不收起。区里的原位确认自己接 Esc，只收起确认。
+ * 里层的编辑区已经收起过的（记忆查看里编辑器套在 EditModes 里）外层不再收一次。
+ */
+export function closeOnEscape(onClose: () => void, isBlocked = false) {
+  return (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || isBlocked) return
+    event.preventDefault()
+    onClose()
+  }
+}
+
 export function EditModes({ isMerge = false, model, manual, onClose, onStateChange }: {
   /** 两条合并：段名写「让模型合并 | 手动合并」。 */
   isMerge?: boolean
@@ -75,13 +88,7 @@ export function EditModes({ isMerge = false, model, manual, onClose, onStateChan
   }, [])
 
   const change = (next: EditMode) => { setMode(next); writeEditMode(next) }
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    // 输入法选词时的 Esc 只取消选词
-    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
-    if (phase === 'saving') return
-    event.preventDefault()
-    onClose()
-  }
+  const onKeyDown = closeOnEscape(onClose, phase === 'saving')
   const options = [
     { value: 'model', label: t(isMerge ? 'pending.model.merge' : 'pending.model.edit') },
     { value: 'manual', label: t(isMerge ? 'pending.edit.merge' : 'pending.edit.edit') },

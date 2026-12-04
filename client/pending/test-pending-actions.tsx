@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { type MemoryCommand, type PendingItem } from '../../src/gui/contract.ts'
 import { memory } from '../test-utils.tsx'
-import { B, horizontal, vertical, promote, secret, overflow, view, setup, ruleConflict, ruleVertical } from './test-pending.tsx'
+import { B, horizontal, vertical, promote, secret, overflow, view, setup, ruleConflict, ruleVertical, cardOfTitle, pickDirect } from './test-pending.tsx'
 
 
 describe('待处理：密钥', () => {
@@ -50,21 +50,21 @@ describe('待处理：裁决后结果留原位、撤销', () => {
     ])
     expect(screen.getByText('已保留「postgres-in-tests」')).toBeInTheDocument()
     expect(screen.getByText('测试用真实 Postgres。')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '保留 B' })).toBeNull()
+    expect(within(cardOfTitle(horizontal.summary)).queryByRole('button', { name: '其他处理' })).toBeNull()
 
     // 视图重写：冲突已不在待处理里，结果卡仍在原位
     act(() => { gateway.setView('pending', view(secret, promote)) })
     expect(screen.getAllByRole('heading', { level: 3 })[1]).toHaveTextContent('测试里怎么准备数据库')
     fireEvent.click(screen.getByRole('button', { name: '撤销' }))
     // 撤销生效、视图还没带回来：原样显示冲突卡，能接着裁决
-    expect(await screen.findByRole('button', { name: '保留 B' })).toBeInTheDocument()
+    await waitFor(() => { expect(within(cardOfTitle(horizontal.summary)).getByRole('button', { name: '其他处理' })).toBeInTheDocument() })
     expect(commands()).toEqual([
       { cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-left' },
       { cmd: 'undo', decisionId: 'd-h' },
     ])
 
     act(() => { gateway.setView('pending', view(secret, horizontal, promote)) })
-    expect(screen.getAllByRole('button', { name: '保留 B' })).toHaveLength(1)
+    expect(within(cardOfTitle(horizontal.summary)).getAllByRole('button', { name: '其他处理' })).toHaveLength(1)
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(3)
   })
 
@@ -78,7 +78,7 @@ describe('待处理：裁决后结果留原位、撤销', () => {
 
   it('败方含密钥被彻底删除（isHardDeleted）：结果写已彻底删除、提醒换凭证，不给撤销', async () => {
     setup([{ ...horizontal, right: { ...B, hasSecret: true } } as PendingItem], { respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h', isHardDeleted: true }) })
-    fireEvent.click(screen.getByRole('button', { name: '保留 A' }))
+    pickDirect('保留 A')
     expect(screen.getByText('保留 A：B 含密钥，将彻底删除、不可恢复。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '彻底删除' }))
     await screen.findByText('按你的选择处理。「mock-db-in-tests」含密钥，已彻底删除。如果它是真的凭证，记得去换一个新的。')
@@ -109,7 +109,7 @@ describe('待处理：别处已经在处理同一条', () => {
 
     // 另一个标签页的裁决写进视图：这条冲突出了待处理
     act(() => { gateway.setView('pending', view(secret, promote)) })
-    expect(screen.queryByRole('button', { name: '保留 B' })).toBeNull()
+    expect(screen.queryByRole('heading', { level: 3, name: horizontal.summary })).toBeNull()
     const notice = screen.getByRole('alert')
     expect(notice).toHaveTextContent(refused)
     // 留在冲突原来的位置：密钥卡之后、提升候选之前
@@ -128,7 +128,7 @@ describe('待处理：别处已经在处理同一条', () => {
   })
 
   it.each([
-    ['提升为全局', 'claimed', '这条适合所有项目'],
+    ['按建议处理', 'claimed', '这条适合所有项目'],
     ['留在本项目', 'not-found', '这条适合所有项目'],
     ['不再提醒', 'claimed', '带入的记忆超出上限'],
     ['以文件为准，删除这条', 'not-found', '包管理器和基线矛盾'],
@@ -137,7 +137,9 @@ describe('待处理：别处已经在处理同一条', () => {
       respond: command => ({ ok: false, cmd: command.cmd, code, detail: `不存在或已处理：${'decisionId' in command ? command.decisionId : ''}` }),
     })
     if (button === '以文件为准，删除这条') ruleVertical(button)
-    else fireEvent.click(screen.getByRole('button', { name: button }))
+    // 提升候选：按建议处理就是提升，「留在本项目」在「其他处理」的「直接处理」里
+    else if (button === '留在本项目') pickDirect(button, cardOfTitle(title))
+    else fireEvent.click(within(cardOfTitle(title)).getByRole('button', { name: button }))
     const text = `你对「${title}」的选择没有生效：它正在别处处理，或者刚在别处处理完。`
     expect(await screen.findByRole('alert')).toHaveTextContent(text)
     act(() => { gateway.setView('pending', view()) })
@@ -152,10 +154,11 @@ describe('待处理：别处已经在处理同一条', () => {
     expect(screen.queryByText(/不存在或已处理/)).toBeNull()
   })
 
-  it('放错层「提升为全局」回 not-found（别处已提升或删掉）：同样提示，不显示原话', async () => {
+  it('放错层「按建议处理」（提升为全局）回 not-found（别处已提升或删掉）：同样提示，不显示原话', async () => {
     const misplaced: PendingItem = { kind: 'advice', level: 'advice', type: 'misplaced', memories: [memory({ id: 'mu', filePath: '/m/app/mu.md', digest: 'sha1:mu' })] }
-    const { gateway } = setup([misplaced], { respond: command => ({ ok: false, cmd: command.cmd, code: 'not-found', detail: '不存在或已处理：mu' }) })
-    fireEvent.click(screen.getByRole('button', { name: '提升为全局' }))
+    const { gateway, commands } = setup([misplaced], { respond: command => ({ ok: false, cmd: command.cmd, code: 'not-found', detail: '不存在或已处理：mu' }) })
+    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
+    expect(commands()).toEqual([{ cmd: 'promote-memory', memoryId: 'mu', layer: { kind: 'workspace', workspacePath: '/w/app' } }])
     const text = '你对「放错层」的选择没有生效：它正在别处处理，或者刚在别处处理完。'
     expect(await screen.findByRole('alert')).toHaveTextContent(text)
     expect(screen.queryByText(/不存在或已处理/)).toBeNull()
@@ -178,7 +181,7 @@ describe('待处理：别处已经在处理同一条', () => {
     setup([horizontal, promote], { respond })
     ruleConflict('保留 A')
     await screen.findByRole('alert')
-    fireEvent.click(screen.getByRole('button', { name: '提升为全局' }))
+    fireEvent.click(within(cardOfTitle('这条适合所有项目')).getByRole('button', { name: '按建议处理' }))
     await screen.findByText('已提升为全局')
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -196,9 +199,9 @@ describe('待处理：跨项目先确认', () => {
     const { commands } = setup([horizontal], { respond })
     ruleConflict('保留 A')
     expect(await screen.findByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '保留 B' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: '其他处理' })).toHaveAttribute('aria-disabled', 'true')
     // 等确认时卡上其它按钮的提示写在等你确认，不写正在处理
-    expect(screen.getByRole('button', { name: '保留 B' })).toHaveAttribute('title', '等你先确认')
+    expect(screen.getByRole('button', { name: '其他处理' })).toHaveAttribute('title', '等你先确认')
     // 确认块里「取消」是幽灵按钮，和「继续处理」分出主次
     expect(screen.getByRole('button', { name: '取消' })).toHaveClass('pm-btn--ghost')
     expect(screen.getByRole('button', { name: '继续处理' })).not.toHaveClass('pm-btn--ghost')

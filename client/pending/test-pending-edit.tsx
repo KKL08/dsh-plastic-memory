@@ -8,10 +8,10 @@ import { PendingTab } from './PendingTab.tsx'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { SESSION, config, secret, view, scannedHealth, setup } from './test-pending.tsx'
+import { SESSION, config, secret, view, scannedHealth, setup, cardOfTitle, directLabels, pickDirect, rowLabels } from './test-pending.tsx'
 
 
-describe('待处理：手动改与手动合并', () => {
+describe('待处理：自己动手改', () => {
   const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
   const long = `发版流程：${'先跑测试再打包，'.repeat(30)}`
   const target = memory({ id: 'b1', name: '发版流程', type: 'project', content: long, summary: '发版的步骤', tags: ['发版', 'npm'], digest: 'sha1:b1', updatedAt: 111, filePath: '/m/app/b1.md' })
@@ -20,19 +20,17 @@ describe('待处理：手动改与手动合并', () => {
   const base = { updatedAt: 111, digest: 'sha1:b1' }
   const edited = { ok: true as const, cmd: 'edit-memory', decisionId: 'pd_e', memoryIds: ['b1'], snapshotId: 'snap_e', filePath: '/m/app/release.md' }
   const respondEdit = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'edit-memory' ? edited : { ok: true, cmd: command.cmd })
-  /** 点「修改」，切到「手动改」。 */
-  const startEdit = () => {
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    fireEvent.click(screen.getByRole('tab', { name: '手动改' }))
-  }
+  /** 「其他处理」里点「自己动手改」。 */
+  const startEdit = () => { pickDirect('自己动手改', cardOfTitle('内容过长')) }
   const save = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '保存' })) }) }
 
-  it('点「修改」切到手动改：正文变成预填的编辑框，原来的按钮行收起；保存发 edit-memory（带层和卡片版本），名称、摘要、标签照原样', async () => {
+  it('「其他处理」里点「自己动手改」：出现预填的编辑框，原来的按钮行收起；保存发 edit-memory（带层和卡片版本），名称、摘要、标签照原样', async () => {
     const { commands } = setup([bloat], { respond: respondEdit })
     startEdit()
     const box = screen.getByRole('textbox', { name: '正文' })
     expect(box).toHaveValue(long)
-    expect(screen.queryByRole('button', { name: '打开文件' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '其他处理' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '按建议处理' })).toBeNull()
     expect(screen.queryByRole('textbox', { name: '名称' })).toBeNull()
     expect(screen.getByRole('button', { name: '取消' })).toHaveClass('pm-btn--ghost')
     expect(screen.getByRole('button', { name: '保存' })).toHaveClass('pm-btn--primary')
@@ -91,7 +89,7 @@ describe('待处理：手动改与手动合并', () => {
     expect(screen.getByRole('button', { name: '保存' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('textbox', { name: '正文' })).toBeNull()
-    expect(screen.getByRole('button', { name: '修改' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '其他处理' })).toBeInTheDocument()
     expect(commands()).toEqual([])
   })
 
@@ -113,7 +111,7 @@ describe('待处理：手动改与手动合并', () => {
     expect(gateway.opened).toEqual([{ path: '/m/app/release.md' }])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'pd_e' })
-    expect(await screen.findByRole('button', { name: '修改' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '其他处理' })).toBeInTheDocument()
   })
 
   it('撤销时这条之后又被改过（stale）：写明没有撤销，不用手动改的提示', async () => {
@@ -125,14 +123,17 @@ describe('待处理：手动改与手动合并', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('这条记忆之后又被改过，撤销会冲掉之后的改动，没有撤销。')
   })
 
-  it('含密钥的记忆不给「修改」「合并」', () => {
+  it('含密钥的记忆不给自己动手改和合并：按建议处理不可用，内容过长没有「其他处理」，内容重复的「其他处理」只有删除', () => {
     const pair: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: [memory({ id: 'x1', digest: 'sha1:x1', hasSecret: true }), memory({ id: 'x2', digest: 'sha1:x2' })] }
     setup([{ ...bloat, memories: [{ ...target, hasSecret: true }] }, pair])
-    // 两张卡确实渲染出来了（各有「打开文件」），否定断言才有意义
-    const cards = ['内容过长', '内容重复'].map(title => screen.getByRole('heading', { level: 3, name: title }).closest('article')!)
-    for (const card of cards) expect(within(card).getAllByRole('button', { name: '打开文件' }).length).toBeGreaterThan(0)
-    expect(screen.queryByRole('button', { name: '修改' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '合并' })).toBeNull()
+    // 两张卡确实渲染出来了（各有打开文件的图标），否定断言才有意义
+    const cards = ['内容过长', '内容重复'].map(title => cardOfTitle(title))
+    for (const card of cards) expect(within(card).getAllByRole('button', { name: /^打开文件「/ }).length).toBeGreaterThan(0)
+    for (const card of cards) expect(within(card).getByRole('button', { name: '按建议处理' })).toHaveAttribute('aria-disabled', 'true')
+    expect(rowLabels(cards[0]!)).toEqual(['按建议处理'])
+    fireEvent.click(within(cards[1]!).getByRole('button', { name: '其他处理' }))
+    expect(directLabels()).toEqual(['删除 A', '删除 B'])
+    expect(screen.queryByRole('textbox')).toBeNull()
   })
 
   it('新内容有高危密钥：卡片里写原因，编辑框留着可以接着改', async () => {
@@ -203,64 +204,50 @@ describe('待处理：手动改与手动合并', () => {
     await save()
     expect(screen.getByRole('button', { name: '保存' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('button', { name: '取消' })).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByRole('button', { name: '仍然有效' })).not.toHaveAttribute('aria-disabled')
+    expect(screen.getByRole('button', { name: '按建议处理' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('同卡别的动作在进行：「修改」置灰', async () => {
+  it('同卡别的动作在进行：「按建议处理」「其他处理」置灰', async () => {
     setup([bloat], { respond: command => (command.cmd === 'ignore-advice' ? new Promise<never>(() => {}) : { ok: true, cmd: command.cmd }) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '不再提醒' })) })
-    expect(screen.getByRole('button', { name: '修改' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: '按建议处理' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: '其他处理' })).toHaveAttribute('aria-disabled', 'true')
   })
+})
 
-  describe('手动合并', () => {
+describe('待处理：两条内容重复的合并按打开时的两条核对', () => {
+  {
     const left = memory({ id: 'r1', name: '翻译腔', content: '避免翻译腔。', summary: '少翻译腔', tags: ['中文'], createdAt: 2, updatedAt: 21, digest: 'sha1:r1' })
     const right = memory({ id: 'r2', name: '被字句', content: '少用被字句。', summary: '少被字句', tags: ['写作', '中文'], createdAt: 1, updatedAt: 22, digest: 'sha1:r2' })
     const pairOf = (...memories: MemoryCard[]): PendingItem => ({ kind: 'advice', level: 'advice', type: 'redundancy', memories })
-    const merged = { ok: true as const, cmd: 'merge-memories', decisionId: 'pd_m', memoryIds: ['r2', 'r1'], snapshotId: 'snap_m', filePath: '/m/app/r2.md' }
-    /** 点「合并」，切到「手动合并」。 */
-    const startMerge = () => {
-      fireEvent.click(screen.getByRole('button', { name: '合并' }))
-      fireEvent.click(screen.getByRole('tab', { name: '手动合并' }))
-    }
+    const draftThen = (rest: (command: MemoryCommand) => MemoryCommandResult) => (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'draft-edit'
+      ? { ok: true, cmd: 'draft-edit', draft: { content: '中文写作避免翻译腔，少用被字句。', summary: '中文写作要自然' } } as MemoryCommandResult
+      : rest(command))
+    /** 「按建议处理」：按内容重复的默认要求出合并稿。 */
+    const startMerge = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) }) }
 
-    it('编辑框预填两条正文（保留的那条在前，空行分隔）；更多里是保留那条的名称、摘要和两条标签的并集；底部写明另一条进最近删除', async () => {
-      const { commands } = setup([pairOf(left, right)], { respond: command => (command.cmd === 'merge-memories' ? merged : { ok: true, cmd: command.cmd }) })
-      startMerge()
-      expect(screen.getByRole('textbox', { name: '正文' })).toHaveValue('少用被字句。\n\n避免翻译腔。')
-      expect(screen.getByText('保存后另一条进最近删除')).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: '删除左边' })).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: '更多' }))
-      expect(screen.getByRole('textbox', { name: '名称' })).toHaveValue('被字句')
-      expect(screen.getByRole('textbox', { name: '摘要' })).toHaveValue('少被字句')
-      await save()
-      expect(commands()).toEqual([{
-        cmd: 'merge-memories',
-        memories: [{ memoryId: 'r1', layer, base: { updatedAt: 21, digest: 'sha1:r1' } }, { memoryId: 'r2', layer, base: { updatedAt: 22, digest: 'sha1:r2' } }],
-        content: '少用被字句。\n\n避免翻译腔。', name: '被字句', summary: '少被字句', tags: ['写作', '中文'],
-      }])
-      expect(screen.getByText('已合并')).toBeInTheDocument()
-      expect(screen.getByText(`被字句 · 12 字 → 14 字`)).toBeInTheDocument()
-    })
+    const apply = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '应用' })) }) }
 
-    it('合并中两条里有一条被别处改了、视图换成新版本：保存仍按打开合并时的两条版本核对，编辑框不变', async () => {
-      const { gateway, commands } = setup([pairOf(left, right)], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale' }) })
-      startMerge()
+    it('合并稿出来后两条里有一条被别处改了、视图换成新版本：应用仍按打开合并时的两条版本核对', async () => {
+      const { gateway, commands } = setup([pairOf(left, right)], { respond: draftThen(command => ({ ok: false, cmd: command.cmd, code: 'stale' })) })
+      await startMerge()
       act(() => { gateway.setView('pending', view(pairOf({ ...left, content: '别处改的', updatedAt: 99, digest: 'sha1:r1x' }, right))) })
-      expect(screen.getByRole('textbox', { name: '正文' })).toHaveValue('少用被字句。\n\n避免翻译腔。')
-      await save()
+      expect(within(screen.getByRole('region', { name: '合并后（保留右边那条的 id）' })).getByText('中文写作避免翻译腔，少用被字句。')).toBeInTheDocument()
+      await apply()
       const sent = commands().at(-1)
       expect(sent?.cmd === 'merge-memories' && sent.memories.map(m => m.base)).toEqual([{ updatedAt: 21, digest: 'sha1:r1' }, { updatedAt: 22, digest: 'sha1:r2' }])
     })
 
-    it('一条全局一条项目：保留全局那条，预填它的名称', () => {
+    it('一条全局一条项目：保留全局那条，应用时名称取它的', async () => {
       const global = { ...left, scope: 'global', workspacePath: undefined } as MemoryCard
-      setup([pairOf(right, global)])
-      startMerge()
-      expect(screen.getByRole('textbox', { name: '正文' })).toHaveValue('避免翻译腔。\n\n少用被字句。')
-      fireEvent.click(screen.getByRole('button', { name: '更多' }))
-      expect(screen.getByRole('textbox', { name: '名称' })).toHaveValue('翻译腔')
+      const { commands } = setup([pairOf(right, global)], { respond: draftThen(command => ({ ok: true, cmd: command.cmd })) })
+      await startMerge()
+      expect(screen.getByRole('region', { name: '合并后（保留右边那条的 id）' })).toBeInTheDocument()
+      await apply()
+      const sent = commands().at(-1)
+      expect(sent?.cmd === 'merge-memories' && sent.name).toBe('翻译腔')
     })
-  })
+  }
 })
 
 describe('待处理：三条以上内容重复的合并', () => {
@@ -291,7 +278,7 @@ describe('待处理：三条以上内容重复的合并', () => {
   it('同一作用域、都能改：说明写可以合并，卡片底部「合并」', () => {
     setup([group(three)])
     expect(screen.getByText('这几条内容有重叠。说的是同一件事，点「合并」让模型合成一条，各自独有的信息都留下；其实是不同的事，点右上角不再提醒。')).toBeInTheDocument()
-    expect(within(cardOf()).getByRole('button', { name: '合并' }).closest('.pm-pending-actions')).not.toBeNull()
+    expect(within(cardOf()).getByRole('button', { name: '合并' }).closest('.pm-unified-actions')).not.toBeNull()
   })
 
   it.each([
@@ -357,9 +344,25 @@ describe('待处理：三条以上内容重复的合并', () => {
     await act(async () => { fireEvent.click(undo) })
     expect(commands()[3]).toEqual({ cmd: 'undo', decisionId: 'pd_b' })
   })
+
+  it('应用只完成一部分：结果卡写「只完成了一部分」，列出停在这次改动的和被别处改过的，不写已合并', async () => {
+    const partly = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'apply-edits'
+      ? { ok: true, cmd: 'apply-edits', decisionId: 'pd_b', isPartial: true, memoryIds: ['d1'], unrecordedIds: ['d2'], snapshotId: 'snap_b' } as MemoryCommandResult
+      : respond(command))
+    setup([group(three)], { respond: partly })
+    await click('合并')
+    await click('生成整理计划')
+    await click('按计划出稿')
+    await click('应用全部')
+    await click('确认应用')
+    expect(await screen.findByText('只完成了一部分')).toBeInTheDocument()
+    expect(screen.queryByText('已合并')).toBeNull()
+    expect(screen.getByText('「重复 d1」退回时写盘出错，仍是这次改的样子，可以撤销。「重复 d2」退回前又被别处改过，停在那边的版本，不在撤销范围。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
+  })
 })
 
-describe('待处理：让模型改与让模型合并', () => {
+describe('待处理：按建议处理与交给模型整理', () => {
   const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
   const target = memory({ id: 'b1', name: '发版流程', type: 'project', content: '先跑测试，再打包，再发版。', summary: '发版的步骤', tags: ['发版'], digest: 'sha1:b1', updatedAt: 111 })
   const bloat: PendingItem = { kind: 'advice', level: 'advice', type: 'bloat', memories: [target] }
@@ -370,53 +373,65 @@ describe('待处理：让模型改与让模型合并', () => {
   /** 生成回给定的稿子，其余命令照常成功。 */
   const respondWith = (draft: object = {}) => (command: MemoryCommand): MemoryCommandResult =>
     command.cmd === 'draft-edit' ? drafted(draft) : command.cmd === 'edit-memory' ? edited : { ok: true, cmd: command.cmd }
-  /** 点「修改」或「合并」：默认停在让模型改那一侧。 */
-  const open = (name = '修改') => { fireEvent.click(screen.getByRole('button', { name })) }
+  /** 「按建议处理」：按建议类型直接生成一稿。 */
+  const adopt = async (scope: HTMLElement = document.body) => { await act(async () => { fireEvent.click(within(scope).getByRole('button', { name: '按建议处理' })) }) }
+  /** 「其他处理」：就地写要求交给模型。 */
+  const other = () => { fireEvent.click(screen.getByRole('button', { name: '其他处理' })) }
+  const ask = (text: string) => { fireEvent.change(screen.getByRole('textbox', { name: /想怎么/ }), { target: { value: text } }) }
+  const handOff = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '交给模型整理' })) }) }
   const generate = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成修改' })) }) }
+  const discard = () => { fireEvent.click(screen.getByRole('button', { name: '放弃' })) }
+  const again = () => { fireEvent.click(screen.getByRole('button', { name: '再改改' })) }
   const textOf = (pane: string, tag: 'del' | 'ins') => [...screen.getByRole('region', { name: pane }).querySelectorAll(tag)].map(e => e.textContent).join('|')
+  const nameOf = (b: HTMLElement) => b.getAttribute('aria-label') ?? b.textContent
 
-  it('点「修改」默认停在让模型改：就地写要求，说明按哪类建议默认处理、用哪个模型；「取消」收起，不发命令', () => {
+  it('卡片底部「按建议处理」「其他处理」；「其他处理」就地写要求、直接处理只有「自己动手改」，写了要求说明用哪个模型；「取消」收起，不发命令', () => {
     const { commands } = setup([bloat], { model: 'deepseek-v4-flash' })
-    expect(within(screen.getByRole('article')).getAllByRole('button').map(b => b.textContent)).toEqual(['不再提醒', '打开文件', '修改'])
-    open()
-    expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「内容过长」默认处理' })).toHaveValue('')
+    expect(within(screen.getByRole('article')).getAllByRole('button').map(nameOf)).toEqual(['不再提醒', '打开文件「发版流程」', '按建议处理', '其他处理'])
+    other()
+    expect(screen.getByRole('textbox', { name: '想怎么处理这条？' })).toHaveValue('')
+    expect(directLabels()).toEqual(['自己动手改'])
     // 改的过程中右上角的叉收起
     expect(screen.queryByRole('button', { name: '不再提醒' })).toBeNull()
+    ask('短一点')
     expect(screen.getByText('用当前模型 deepseek-v4-flash 生成，先给你看结果再决定')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '修改' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '其他处理' })).toBeNull()
     expect(screen.getByRole('button', { name: '取消' })).toHaveClass('pm-btn--ghost')
-    expect(screen.getByRole('button', { name: '生成修改' })).toHaveClass('pm-btn--primary')
+    expect(screen.getByRole('button', { name: '交给模型整理' })).toHaveClass('pm-btn--primary')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.getByRole('button', { name: '修改' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '其他处理' })).toBeInTheDocument()
     expect(commands()).toEqual([])
   })
 
-  it('31：建议卡的让模型改也有「常用写法（可选）」四个快捷意图（同记忆查看），要求照样可以不写；没有记忆查看那句说明', async () => {
+  it('按建议处理的稿放弃后，写要求那一步有「常用写法（可选）」四个快捷意图（同记忆查看），要求照样可以不写；没有记忆查看那句说明', async () => {
     const { commands } = setup([bloat], { respond: respondWith() })
-    open()
+    await adopt()
+    discard()
     const intents = screen.getByRole('group', { name: '常用写法（可选）' })
     expect(within(intents).getAllByRole('button').map(b => b.textContent)).toEqual(['压缩要点', '改清楚', '纠正内容', '补充信息'])
     fireEvent.click(within(intents).getByRole('button', { name: '压缩要点' }))
     expect(screen.getByRole('textbox', { name: /想怎么改？不写也行/ })).toHaveValue('压缩成要点，保留 ___，可以删掉 ___。')
     expect(screen.queryByText(/它只用你写的信息/)).toBeNull()
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: '' } })
+    ask('')
     expect(screen.getByRole('button', { name: '生成修改' })).not.toHaveAttribute('aria-disabled')
     await generate()
-    expect(commands()).toEqual([{ cmd: 'draft-edit', adviceType: 'bloat', memories: [{ memoryId: 'b1', layer }] }])
+    const sent = { cmd: 'draft-edit', adviceType: 'bloat', memories: [{ memoryId: 'b1', layer }] }
+    expect(commands()).toEqual([sent, sent])
   })
 
   it('拿不到模型名：提示只写后半句', () => {
     setup([bloat])
-    open()
+    other()
+    ask('短一点')
     expect(screen.getByText('先给你看结果再决定')).toBeInTheDocument()
   })
 
-  it('生成：发 draft-edit（建议类型、层、要求）；结果左右对照，删掉的划线、新增的高亮，下面一行字数变化；这时什么都没写', async () => {
+  it('交给模型整理：发 draft-edit（层、要求，不带建议类型）；结果左右对照，删掉的划线、新增的高亮，下面一行字数变化；这时什么都没写', async () => {
     const { commands } = setup([bloat], { respond: respondWith() })
-    open()
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: '命令保留原样' } })
-    await generate()
-    expect(commands()).toEqual([{ cmd: 'draft-edit', adviceType: 'bloat', memories: [{ memoryId: 'b1', layer }], request: '命令保留原样' }])
+    other()
+    ask('命令保留原样')
+    await handOff()
+    expect(commands()).toEqual([{ cmd: 'draft-edit', memories: [{ memoryId: 'b1', layer }], request: '命令保留原样' }])
     expect(textOf('原文', 'del')).toContain('打包')
     expect(textOf('改后', 'ins')).toContain('单测')
     expect(textOf('原文', 'ins')).toBe('')
@@ -427,25 +442,24 @@ describe('待处理：让模型改与让模型合并', () => {
 
   it('要求里有高危密钥：本地拦住，不发 draft-edit，就地写明原因', async () => {
     const { commands } = setup([bloat], { respond: respondWith() })
-    open()
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: `把 ${'sk-' + 'TESTONLY'.padEnd(24, 'a')} 删掉` } })
-    await generate()
+    other()
+    ask(`把 ${'sk-' + 'TESTONLY'.padEnd(24, 'a')} 删掉`)
+    await handOff()
     expect(commands()).toEqual([])
     expect(screen.getByRole('alert')).toHaveTextContent('要求里有高危密钥，没有发送。去掉密钥再生成。')
-    expect(screen.getByRole('textbox', { name: /想怎么改/ })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /想怎么/ })).toBeInTheDocument()
   })
 
-  it('没写要求：draft-edit 不带 request', async () => {
+  it('按建议处理：打开就按建议类型生成一稿，draft-edit 不带 request；改的过程中右上角的叉收起', async () => {
     const { commands } = setup([bloat], { respond: respondWith() })
-    open()
-    await generate()
+    await adopt()
+    expect(screen.queryByRole('button', { name: '不再提醒' })).toBeNull()
     expect(commands()).toEqual([{ cmd: 'draft-edit', adviceType: 'bloat', memories: [{ memoryId: 'b1', layer }] }])
   })
 
   it('摘要、名称、标签变了也对照显示；没变的不显示', async () => {
     setup([bloat], { respond: respondWith({ summary: '发版两步', name: '发版步骤' }) })
-    open()
-    await generate()
+    await adopt()
     const after = screen.getByRole('region', { name: '改后' })
     expect(within(after).getByText('摘要')).toBeInTheDocument()
     expect(within(after).getByText('名称')).toBeInTheDocument()
@@ -455,8 +469,7 @@ describe('待处理：让模型改与让模型合并', () => {
 
   it('应用：发 edit-memory（卡片版本 + 改后稿，模型没改的名称、标签沿用原值），之后同手动改：收成一行，可撤销', async () => {
     const { commands } = setup([bloat], { respond: respondWith({ summary: '发版两步' }) })
-    open()
-    await generate()
+    await adopt()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '应用' })) })
     expect(commands().at(-1)).toEqual({ cmd: 'edit-memory', memoryId: 'b1', layer, base, content: '先跑单测，再发版。', name: '发版流程', summary: '发版两步', tags: ['发版'] })
     expect(screen.getByText('已修改')).toBeInTheDocument()
@@ -467,9 +480,8 @@ describe('待处理：让模型改与让模型合并', () => {
 
   it('面板开着时视图换成别处改过的版本：应用仍按打开时的卡片版本核对（服务端回 stale，不冲掉别处的改动）', async () => {
     const { gateway, commands } = setup([bloat], { respond: respondWith() })
-    open()
+    await adopt()
     act(() => { gateway.setView('pending', view({ ...bloat, memories: [{ ...target, content: '别处改的', updatedAt: 222, digest: 'sha1:b1x' }] })) })
-    await generate()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '应用' })) })
     const sent = commands().at(-1)
     expect(sent?.cmd === 'edit-memory' && sent.base).toEqual(base)
@@ -477,24 +489,22 @@ describe('待处理：让模型改与让模型合并', () => {
 
   it('「放弃」只清掉这一稿、回到写要求（要求还在），不写', async () => {
     const { commands } = setup([bloat], { respond: respondWith() })
-    open()
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: '短一点' } })
-    await generate()
-    fireEvent.click(screen.getByRole('button', { name: '放弃' }))
+    other()
+    ask('短一点')
+    await handOff()
+    discard()
     expect(screen.queryByRole('region', { name: '改后' })).toBeNull()
-    expect(screen.getByRole('textbox', { name: /想怎么改/ })).toHaveValue('短一点')
-    expect(screen.queryByRole('button', { name: '修改' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: /想怎么/ })).toHaveValue('短一点')
+    expect(screen.queryByRole('button', { name: '其他处理' })).toBeNull()
     expect(commands().map(c => c.cmd)).toEqual(['draft-edit'])
   })
 
   it('再改改：回到输入框，第二次请求带上一稿与新要求', async () => {
     const { commands } = setup([bloat], { respond: respondWith({ name: '发版步骤' }) })
-    open()
-    await generate()
-    fireEvent.click(screen.getByRole('button', { name: '再改改' }))
-    const box = screen.getByRole('textbox', { name: /想怎么改/ })
-    expect(box).toHaveValue('')
-    fireEvent.change(box, { target: { value: '再短一点' } })
+    await adopt()
+    again()
+    expect(screen.getByRole('textbox', { name: /想怎么改/ })).toHaveValue('')
+    ask('再短一点')
     await generate()
     expect(commands().at(-1)).toEqual({
       cmd: 'draft-edit', adviceType: 'bloat', memories: [{ memoryId: 'b1', layer }], request: '再短一点',
@@ -504,13 +514,11 @@ describe('待处理：让模型改与让模型合并', () => {
 
   it('再改改：此前每一轮写过的要求按先后带在 priorRequests 里（没写要求的那轮不带）', async () => {
     const { commands } = setup([bloat], { respond: respondWith() })
-    open()
-    const ask = (text: string) => { fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: text } }) }
-    await generate()
-    fireEvent.click(screen.getByRole('button', { name: '再改改' }))
+    await adopt()
+    again()
     ask('「打包」改成「构建」')
     await generate()
-    fireEvent.click(screen.getByRole('button', { name: '再改改' }))
+    again()
     ask('再短一点')
     await generate()
     expect(commands().map(c => c.cmd === 'draft-edit' ? [c.request, c.priorRequests] : c.cmd)).toEqual([
@@ -522,10 +530,9 @@ describe('待处理：让模型改与让模型合并', () => {
 
   it('上一稿里有高危密钥：再改改时本地拦住，不发 draft-edit，就地写明原因', async () => {
     const { commands } = setup([bloat], { respond: respondWith({ content: `部署 token ${'sk-' + 'TESTONLY'.padEnd(24, 'a')}` }) })
-    open()
-    await generate()
-    fireEvent.click(screen.getByRole('button', { name: '再改改' }))
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: '去掉 token' } })
+    await adopt()
+    again()
+    ask('去掉 token')
     await generate()
     expect(commands().map(c => c.cmd)).toEqual(['draft-edit'])
     expect(screen.getByRole('alert')).toHaveTextContent('要求里有高危密钥，没有发送。去掉密钥再生成。')
@@ -533,12 +540,11 @@ describe('待处理：让模型改与让模型合并', () => {
 
   it('生成中只锁这张卡：显示「正在生成修改……」和「停止」，别的卡照常可用', async () => {
     setup([bloat, stale], { respond: command => (command.cmd === 'draft-edit' ? new Promise<never>(() => {}) : { ok: true, cmd: command.cmd }) })
-    open()
-    await generate()
+    await adopt(cardOfTitle('内容过长'))
     expect(screen.getByText('正在生成修改……')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '停止' })).toHaveClass('pm-btn--ghost')
     expect(screen.queryByRole('button', { name: '生成修改' })).toBeNull()
-    expect(screen.getByRole('button', { name: '仍然有效' })).not.toHaveAttribute('aria-disabled')
+    expect(within(cardOfTitle('很久没确认')).getByRole('button', { name: '按建议处理' })).not.toHaveAttribute('aria-disabled')
   })
 
   it('停止：回到输入框（写的要求还在），之后到达的结果直接丢弃，不显示、不写', async () => {
@@ -546,14 +552,14 @@ describe('待处理：让模型改与让模型合并', () => {
     const { commands } = setup([bloat], {
       respond: command => (command.cmd === 'draft-edit' ? new Promise<MemoryCommandResult>((r) => { resolve = r }) : { ok: true, cmd: command.cmd }),
     })
-    open()
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: '短一点' } })
-    await generate()
+    other()
+    ask('短一点')
+    await handOff()
     fireEvent.click(screen.getByRole('button', { name: '停止' }))
-    expect(screen.getByRole('textbox', { name: /想怎么改/ })).toHaveValue('短一点')
+    expect(screen.getByRole('textbox', { name: /想怎么/ })).toHaveValue('短一点')
     await act(async () => { resolve(drafted({})) })
     expect(screen.queryByRole('region', { name: '改后' })).toBeNull()
-    expect(screen.getByRole('button', { name: '生成修改' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '交给模型整理' })).toBeInTheDocument()
     expect(commands().map(c => c.cmd)).toEqual(['draft-edit'])
   })
 
@@ -566,8 +572,7 @@ describe('待处理：让模型改与让模型合并', () => {
   ] as const)('生成失败（%s）：卡片写原因，可以重试', async (_label, failure, message) => {
     const replies: MemoryCommandResult[] = [failure as MemoryCommandResult, drafted({})]
     const { commands } = setup([bloat], { respond: command => (command.cmd === 'draft-edit' ? replies.shift()! : { ok: true, cmd: command.cmd }) })
-    open()
-    await generate()
+    await adopt()
     expect(screen.getByRole('alert')).toHaveTextContent(message)
     await generate()
     expect(screen.getByRole('region', { name: '改后' })).toBeInTheDocument()
@@ -575,26 +580,26 @@ describe('待处理：让模型改与让模型合并', () => {
     expect(commands().map(c => c.cmd)).toEqual(['draft-edit', 'draft-edit'])
   })
 
-  it('表述不清也能让模型改，默认按「表述不清」处理', async () => {
+  it('表述不清也能按建议处理，默认按「表述不清」处理', async () => {
     const { commands } = setup([{ ...bloat, type: 'unclear' }], { respond: respondWith() })
-    open()
-    expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「表述不清」默认处理' })).toBeInTheDocument()
-    await generate()
+    await adopt()
     expect(commands()[0]).toMatchObject({ cmd: 'draft-edit', adviceType: 'unclear' })
+    discard()
+    expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「表述不清」默认处理' })).toBeInTheDocument()
   })
 
-  it('页面加载时不问模型，点开「修改」「合并」才问', () => {
+  it('页面加载时不问模型，点「按建议处理」才问', async () => {
     const pair: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: [memory({ id: 'r1', digest: 'sha1:r1' }), memory({ id: 'r2', digest: 'sha1:r2' })] }
     const { gateway } = setup([bloat, pair], { model: 'deepseek-v4-flash' })
     expect(gateway.modelRequests).toEqual([])
-    open()
+    await adopt(cardOfTitle('内容过长'))
     expect(gateway.modelRequests.at(-1)).toBe('s1')
   })
 
   it('模型不可用：按钮照常能点；点开后面板里写原因，「生成修改」不可用，不发请求', async () => {
     const { commands } = setup([bloat], { model: null })
-    expect(screen.getByRole('button', { name: '修改' })).not.toHaveAttribute('aria-disabled')
-    open()
+    expect(screen.getByRole('button', { name: '按建议处理' })).not.toHaveAttribute('aria-disabled')
+    await adopt()
     expect(screen.getByText('拿不到当前会话的模型。')).toBeInTheDocument()
     expect(screen.queryByText('先给你看结果再决定')).toBeNull()
     expect(screen.getByRole('button', { name: '生成修改' })).toHaveAttribute('aria-disabled', 'true')
@@ -602,14 +607,18 @@ describe('待处理：让模型改与让模型合并', () => {
     expect(commands()).toEqual([])
   })
 
-  it('含密钥的记忆：没有「修改」「合并」，也不发请求', () => {
+  it('含密钥的记忆：「按建议处理」不可用，没有「合并」，点了也不发请求', async () => {
     const pair: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: [memory({ id: 'x1', digest: 'sha1:x1', hasSecret: true }), memory({ id: 'x2', digest: 'sha1:x2' })] }
     const { commands } = setup([{ ...bloat, memories: [{ ...target, hasSecret: true }] }, pair])
-    // 两张卡确实渲染出来了（各有「打开文件」），否定断言才有意义
-    const cards = ['内容过长', '内容重复'].map(title => screen.getByRole('heading', { level: 3, name: title }).closest('article')!)
-    for (const card of cards) expect(within(card).getAllByRole('button', { name: '打开文件' }).length).toBeGreaterThan(0)
-    expect(screen.queryByRole('button', { name: '修改' })).toBeNull()
+    // 两张卡确实渲染出来了（各有打开文件的图标），否定断言才有意义
+    const cards = ['内容过长', '内容重复'].map(title => cardOfTitle(title))
+    for (const card of cards) expect(within(card).getAllByRole('button', { name: /^打开文件「/ }).length).toBeGreaterThan(0)
+    for (const card of cards) {
+      expect(within(card).getByRole('button', { name: '按建议处理' })).toHaveAttribute('aria-disabled', 'true')
+      await adopt(card)
+    }
     expect(screen.queryByRole('button', { name: '合并' })).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
     expect(commands()).toEqual([])
   })
 
@@ -622,15 +631,11 @@ describe('待处理：让模型改与让模型合并', () => {
       ? { ok: true, cmd: 'draft-edit', draft: { content: '中文写作避免翻译腔，少用被字句。', summary: '中文写作要自然' } }
       : command.cmd === 'merge-memories' ? merged : { ok: true, cmd: command.cmd })
 
-    it('点「合并」默认停在让模型合并（没有快捷意图）；结果左边两条原文、右边合并稿，标明保留哪条的 id，不高亮', async () => {
+    it('「按建议处理」直接出合并稿；结果左边两条原文、右边合并稿，标明保留哪条的 id，不高亮；放弃后写要求那一步没有快捷意图', async () => {
       const { commands } = setup([pair], { respond })
-      expect(within(screen.getByRole('article')).getAllByRole('button').at(-1)?.textContent).toBe('合并')
-      open('合并')
-      expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「内容重复」默认处理' })).toBeInTheDocument()
-      // 快捷意图只给单条
-      expect(screen.queryByRole('group', { name: '常用写法（可选）' })).toBeNull()
+      expect(within(screen.getByRole('article')).getAllByRole('button').at(-1)?.textContent).toBe('其他处理')
+      await adopt()
       expect(screen.queryByRole('button', { name: '不再提醒' })).toBeNull()
-      await generate()
       expect(commands()).toEqual([{ cmd: 'draft-edit', adviceType: 'redundancy', memories: [{ memoryId: 'r1', layer }, { memoryId: 'r2', layer }] }])
       const before = screen.getByRole('region', { name: '两条原文' })
       expect(within(before).getByText('避免翻译腔。')).toBeInTheDocument()
@@ -640,12 +645,15 @@ describe('待处理：让模型改与让模型合并', () => {
       expect(within(after).getByText('中文写作避免翻译腔，少用被字句。')).toBeInTheDocument()
       expect(document.querySelectorAll('.pm-model-compare del, .pm-model-compare ins')).toHaveLength(0)
       expect(screen.getByText(/应用后左边那条进最近删除，可以恢复/)).toBeInTheDocument()
+      discard()
+      expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「内容重复」默认处理' })).toBeInTheDocument()
+      // 快捷意图只给单条
+      expect(screen.queryByRole('group', { name: '常用写法（可选）' })).toBeNull()
     })
 
     it('应用：发 merge-memories（两条的卡片版本，名称取保留那条、标签取并集），应用后收成「已合并」一行', async () => {
       const { commands } = setup([pair], { respond })
-      open('合并')
-      await generate()
+      await adopt()
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: '应用' })) })
       expect(commands().at(-1)).toEqual({
         cmd: 'merge-memories',
@@ -657,9 +665,9 @@ describe('待处理：让模型改与让模型合并', () => {
   })
 })
 
-// —— 修改面板顶部两段切换：让模型改 | 手动改（合并卡是让模型合并 | 手动合并） ——
+// —— 改写类建议只给「按建议处理」「其他处理」：按建议处理直接出改写稿，自己动手改在其他处理里 ——
 
-describe('待处理：修改方式两段切换', () => {
+describe('待处理：改写类建议的卡底按钮', () => {
   const target = memory({ id: 'b1', name: '发版流程', content: '先跑测试，再打包，再发版。', summary: '发版的步骤', tags: ['发版'], digest: 'sha1:b1', updatedAt: 111 })
   const bloat: PendingItem = { kind: 'advice', level: 'advice', type: 'bloat', memories: [target] }
   const pair: PendingItem = {
@@ -667,130 +675,28 @@ describe('待处理：修改方式两段切换', () => {
     memories: [memory({ id: 'r1', content: '避免翻译腔。', digest: 'sha1:r1', createdAt: 2 }), memory({ id: 'r2', content: '少用被字句。', digest: 'sha1:r2', createdAt: 1 })],
   }
   const drafted: MemoryCommandResult = { ok: true, cmd: 'draft-edit', draft: { content: '先跑单测，再发版。', summary: '发版的步骤' } } as MemoryCommandResult
-  const edited = { ok: true as const, cmd: 'edit-memory', decisionId: 'pd_e', memoryIds: ['b1'], snapshotId: 'snap_e', filePath: '/m/app/b1.md' }
-  const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article')!
-  const tab = (name: string, scope: HTMLElement = document.body) => within(scope).getByRole('tab', { name })
-  const generate = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成修改' })) }) }
-  const save = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '保存' })) }) }
-  const expectLocked = (isLocked: boolean) => {
-    for (const name of ['让模型改', '手动改']) {
-      if (isLocked) expect(tab(name)).toBeDisabled()
-      else expect(tab(name)).toBeEnabled()
-    }
-  }
 
-  it('2a：面板顶部一组 tab「修改方式」，两段「让模型改」「手动改」；第一次打开停在让模型改', () => {
-    setup([bloat])
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    const modes = screen.getByRole('tablist', { name: '修改方式' })
-    expect(within(modes).getAllByRole('tab').map(t => t.textContent)).toEqual(['让模型改', '手动改'])
-    expect(tab('让模型改')).toHaveAttribute('aria-selected', 'true')
-    expect(tab('手动改')).toHaveAttribute('aria-selected', 'false')
-    expect(screen.getByRole('tabpanel', { name: '让模型改' })).toContainElement(screen.getByRole('textbox', { name: /想怎么改/ }))
-  })
-
-  it('2a：记住上次选的方式，下次打开停在那一侧', () => {
-    setup([bloat])
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    fireEvent.click(tab('手动改'))
-    fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    expect(tab('手动改')).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('textbox', { name: '正文' })).toBeInTheDocument()
-    expect(screen.queryByRole('textbox', { name: /想怎么改/ })).toBeNull()
-  })
-
-  it('2b：切换不丢输入，两种方式各自保留已写的内容', () => {
-    setup([bloat])
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: '只留两步' } })
-    fireEvent.click(tab('手动改'))
-    fireEvent.change(screen.getByRole('textbox', { name: '正文' }), { target: { value: '跑测试，发版。' } })
-    fireEvent.click(tab('让模型改'))
-    expect(screen.getByRole('textbox', { name: /想怎么改/ })).toHaveValue('只留两步')
-    fireEvent.click(tab('手动改'))
-    expect(screen.getByRole('textbox', { name: '正文' })).toHaveValue('跑测试，发版。')
-  })
-
-  it('2b：生成中、对照中不能切；模型一侧「放弃」后回到写要求，又能切到手动', async () => {
-    let resolve: (r: MemoryCommandResult) => void = () => {}
-    setup([bloat], { respond: command => (command.cmd === 'draft-edit' ? new Promise<MemoryCommandResult>((r) => { resolve = r }) : { ok: true, cmd: command.cmd }) })
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    expectLocked(false)
-    fireEvent.change(screen.getByRole('textbox', { name: /想怎么改/ }), { target: { value: '短一点' } })
-    await generate()
-    expectLocked(true)
-    await act(async () => { resolve(drafted) })
-    expect(screen.getByRole('region', { name: '改后' })).toBeInTheDocument()
-    expectLocked(true)
-    fireEvent.click(screen.getByRole('button', { name: '放弃' }))
-    expect(screen.getByRole('textbox', { name: /想怎么改/ })).toHaveValue('短一点')
-    expectLocked(false)
-    fireEvent.click(tab('手动改'))
-    expect(screen.getByRole('textbox', { name: '正文' })).toBeInTheDocument()
-  })
-
-  it('2b：手动一侧保存中、等确认（疑似密钥）时不能切；取消确认后又能切', async () => {
-    let resolve: (r: MemoryCommandResult) => void = () => {}
-    setup([bloat], { respond: command => (command.cmd === 'edit-memory' ? new Promise<MemoryCommandResult>((r) => { resolve = r }) : { ok: true, cmd: command.cmd }) })
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    fireEvent.click(tab('手动改'))
-    await save()
-    expectLocked(true)
-    await act(async () => { resolve({ ok: false, cmd: 'edit-memory', code: 'secret-suspected' }) })
-    expect(screen.getByText('内容里有像密钥的片段。确定不是密钥再保存。')).toBeInTheDocument()
-    expectLocked(true)
-    const confirm = screen.getByRole('group', { name: '仍然保存' })
-    fireEvent.click(within(confirm).getByRole('button', { name: '取消' }))
-    expect(screen.queryByText('内容里有像密钥的片段。确定不是密钥再保存。')).toBeNull()
-    expectLocked(false)
-  })
-
-  it('2b：Esc 关闭整个面板，不发命令', () => {
-    const { commands } = setup([bloat])
-    fireEvent.click(screen.getByRole('button', { name: '修改' }))
-    fireEvent.keyDown(screen.getByRole('textbox', { name: /想怎么改/ }), { key: 'Escape' })
-    expect(screen.queryByRole('tablist', { name: '修改方式' })).toBeNull()
-    expect(screen.getByRole('button', { name: '修改' })).toBeInTheDocument()
-    expect(commands()).toEqual([])
-  })
-
-  it('31：篇幅过长、表述含糊只有一个「修改」；让模型改那一侧要求可以不写，按建议类型默认处理', async () => {
+  it('篇幅过长、表述含糊只有「按建议处理」「其他处理」两个按钮；按建议处理不用写要求，按建议类型默认处理', async () => {
     const { commands } = setup([bloat, { ...bloat, type: 'unclear', memories: [{ ...target, id: 'u1', digest: 'sha1:u1' }] }], {
-      respond: command => (command.cmd === 'draft-edit' ? drafted : command.cmd === 'edit-memory' ? edited : { ok: true, cmd: command.cmd }),
+      respond: command => (command.cmd === 'draft-edit' ? drafted : { ok: true, cmd: command.cmd }),
     })
     for (const title of ['内容过长', '表述不清']) {
-      expect(within(cardOf(title)).getAllByRole('button', { name: '修改' })).toHaveLength(1)
-      expect(within(cardOf(title)).queryByRole('button', { name: /直接改|让模型改/ })).toBeNull()
+      expect(rowLabels(cardOfTitle(title))).toEqual(['按建议处理', '其他处理'])
+      expect(within(cardOfTitle(title)).queryByRole('button', { name: /直接改|让模型改|^修改$/ })).toBeNull()
     }
-    fireEvent.click(within(cardOf('表述不清')).getByRole('button', { name: '修改' }))
-    expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「表述不清」默认处理' })).toHaveValue('')
-    await generate()
+    await act(async () => { fireEvent.click(within(cardOfTitle('表述不清')).getByRole('button', { name: '按建议处理' })) })
     expect(commands()).toEqual([{ cmd: 'draft-edit', adviceType: 'unclear', memories: [{ memoryId: 'u1', layer: { kind: 'workspace', workspacePath: '/w/app' } }] }])
+    expect(screen.queryByRole('tablist', { name: '修改方式' })).toBeNull()
   })
 
-  it('32：内容重复两条只有一个「合并」；面板两段「让模型合并」「手动合并」，两侧各是模型合并和合并编辑器', () => {
+  it('内容重复两条只有「按建议处理」「其他处理」；其他处理里直接处理是删除左右两条，没有手动合并的编辑框', () => {
     setup([pair])
-    expect(within(cardOf('内容重复')).queryByRole('button', { name: /直接合并|让模型合并/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '合并' }))
-    expect(within(screen.getByRole('tablist', { name: '修改方式' })).getAllByRole('tab').map(t => t.textContent)).toEqual(['让模型合并', '手动合并'])
-    expect(tab('让模型合并')).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「内容重复」默认处理' })).toBeInTheDocument()
-    fireEvent.click(tab('手动合并'))
-    expect(screen.getByRole('textbox', { name: '正文' })).toHaveValue('少用被字句。\n\n避免翻译腔。')
-    expect(screen.getByText('保存后另一条进最近删除')).toBeInTheDocument()
-  })
-
-  it('33：方式偏好共用：在一张卡选了手动，另一张卡点「合并」也停在手动；开着的面板不受别处改偏好影响', () => {
-    setup([bloat, pair])
-    fireEvent.click(within(cardOf('内容过长')).getByRole('button', { name: '修改' }))
-    fireEvent.click(within(cardOf('内容重复')).getByRole('button', { name: '合并' }))
-    fireEvent.click(tab('手动合并', cardOf('内容重复')))
-    // 内容过长那张是在改偏好之前打开的：仍停在让模型改
-    expect(tab('让模型改', cardOf('内容过长'))).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(within(cardOf('内容过长')).getByRole('button', { name: '取消' }))
-    fireEvent.click(within(cardOf('内容过长')).getByRole('button', { name: '修改' }))
-    expect(tab('手动改', cardOf('内容过长'))).toHaveAttribute('aria-selected', 'true')
+    expect(rowLabels(cardOfTitle('内容重复'))).toEqual(['按建议处理', '其他处理'])
+    expect(within(cardOfTitle('内容重复')).queryByRole('button', { name: /直接合并|让模型合并|^合并$/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
+    expect(directLabels()).toEqual(['删除 A', '删除 B'])
+    expect(screen.queryByRole('tablist', { name: '修改方式' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: '正文' })).toBeNull()
   })
 })
 
@@ -811,25 +717,31 @@ describe('待处理：放错层只给挪层', () => {
     return { gateway, commands: () => gateway.executed.map(e => e.command) }
   }
   const cardOf = () => screen.getByRole('heading', { level: 3, name: '放错层' }).closest('article')!
-  const openPicker = () => { fireEvent.click(within(cardOf()).getByRole('button', { name: '移到项目…' })) }
+  /** 全局 → 项目、已知项目不止一个：「按建议处理」先展开选项目。 */
+  const openPicker = () => { fireEvent.click(within(cardOf()).getByRole('button', { name: '按建议处理' })) }
 
-  it('两个方向都没有「修改」', () => {
+  it('两个方向都没有改写：「其他处理」里直接处理只有「保留，不再提醒」', () => {
     setupMove([toGlobal, toProject])
-    for (const card of screen.getAllByRole('article')) {
-      expect(within(card).queryByRole('button', { name: '修改' })).toBeNull()
+    const cards = screen.getAllByRole('article')
+    expect(cards).toHaveLength(2)
+    for (const card of cards) {
+      expect(within(card).queryByRole('button', { name: /^修改$|自己动手改/ })).toBeNull()
+      fireEvent.click(within(card).getByRole('button', { name: '其他处理' }))
+      expect(directLabels()).toEqual(['保留，不再提醒'])
+      fireEvent.click(within(card).getByRole('button', { name: '取消' }))
     }
   })
 
   it('项目 → 全局：叉「不再提醒」发 ignore-advice，「打开文件」打开那条记忆的文件', async () => {
     const { gateway, commands } = setupMove([toGlobal])
-    fireEvent.click(within(cardOf()).getByRole('button', { name: '打开文件' }))
+    fireEvent.click(within(cardOf()).getByRole('button', { name: '打开文件「记忆 mu」' }))
     expect(gateway.opened).toEqual([{ path: '/m/app/mu.md' }])
     fireEvent.click(within(cardOf()).getByRole('button', { name: '不再提醒' }))
     await screen.findByText('不再扣分；内容改了会重新提醒。')
     expect(commands()).toEqual([{ cmd: 'ignore-advice', type: 'misplaced', memories: [{ memoryId: 'mu', layer: { kind: 'workspace', workspacePath: '/w/app' }, base: { updatedAt: toGlobal.kind === 'advice' ? toGlobal.memories[0]!.updatedAt : 0, digest: 'sha1:mu' } }] }])
   })
 
-  it('全局 → 项目：点「移到项目…」在卡片里展开已知项目，默认选当前页面的项目；「取消」收起，什么都不发', () => {
+  it('全局 → 项目：点「按建议处理」在卡片里展开已知项目，默认选当前页面的项目；「取消」收起，什么都不发', () => {
     const { commands } = setupMove([toProject])
     openPicker()
     const group = within(cardOf()).getByRole('group', { name: '移到哪个项目' })
@@ -840,7 +752,7 @@ describe('待处理：放错层只给挪层', () => {
     expect(within(cardOf()).queryByRole('button', { name: '不再提醒' })).toBeNull()
     fireEvent.click(within(cardOf()).getByRole('button', { name: '取消' }))
     expect(within(cardOf()).queryByRole('group', { name: '移到哪个项目' })).toBeNull()
-    expect(within(cardOf()).getByRole('button', { name: '移到项目…' })).toBeInTheDocument()
+    expect(within(cardOf()).getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
     expect(commands()).toEqual([])
   })
 
@@ -937,7 +849,7 @@ describe('待处理：放错层只给挪层', () => {
     expect(within(cardOf()).getByRole('radio', { name: /^app/ })).toHaveFocus()
   })
 
-  it('一个已知项目都没有：展开时焦点落在「取消」，不随收起的「移到项目…」掉到页面上', () => {
+  it('一个已知项目都没有：展开时焦点落在「取消」，不随收起的「按建议处理」掉到页面上', () => {
     const lonely = { kind: 'ready', sessionId: 's1', cwd: undefined } as const
     const gateway = createFakeGateway({ session: lonely, config, views: { pending: view(toProject), health: scannedHealth(NOW) } })
     renderInShell(<PendingTab nav={createNavStore()} session={lonely} scope={ALL_SCOPE} workspacePath={undefined} now={NOW} />, gateway)

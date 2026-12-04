@@ -1,15 +1,15 @@
 /**
- * 冲突卡的「补充要求」：写一句要求或点常用处理 → 借来的会话的模型按原文和要求出处理方案 → 看结论、说明和对照 → 点「应用」才落盘。
- * 垂直冲突（记忆和指令文件，只有一条记忆 left）同一套：常用处理是「以文件为准，删除这条」「改写这条记忆」（填要求）「都保留，不算冲突」「记成例外」，
+ * 冲突卡的「其他处理」：写一句要求或点「直接处理」里的一项 → 借来的会话的模型按原文和要求出处理方案 → 看结论、说明和对照 → 点「应用」才落盘。
+ * 垂直冲突（记忆和指令文件，只有一条记忆 left）同一套：直接处理是「以文件为准，删除这条」「改写这条记忆」（填要求）「都保留，不算冲突」「记成例外」，
  * 生成时带这一条的卡片版本，服务端按这条记忆对应的指令文件出方案。
- * - 常用处理按卡算（candidatesOf）：卡上能直接执行的裁决（保留 A / 保留 B / 新的替换旧的 / 都保留，不算冲突 / 记成例外，垂直是两个直接处理）不过模型，
+ * - 直接处理按卡算（candidatesOf）：卡上能直接执行的裁决（保留 A / 保留 B / 新的替换旧的 / 都保留，不算冲突 / 记成例外，垂直是两个直接处理）不过模型，
  *   交回卡片走原来的裁决（原位确认，新的替换旧的先选留作当前的那条）；模型能融合时加「两者融合」，把要求填进文本框，可以接着改。
  * - 生成回 llm-unavailable：交给卡片（onUnavailable），卡片按拿不到模型收起输入区；没给的（垂直冲突）照旧在输入区写错误。
  * - 生成发 draft-proposal（只读，方案只在这个组件的内存里），带条目 id、要求、两条的卡片版本；「改要求」后再带此前的要求和上一份方案（只作参照）。
  *   服务端回的方案带依据版本，应用时原样带回，由卡片发 apply-proposal。
  * - 「停止」只是不再等：之后到达的结果按请求序号认出来丢掉。生成中只锁这块，别的卡照常可点。
  * - 两条在看方案或生成时被改了（视图带来新版本，或应用时服务端回 stale）：方案作废，回到写要求并写明原因，写过的要求留着。
- * - 同一时刻只展开一个输入区（RequestSlots，由列表给出）：在别的卡上点「补充要求」，这张写了内容先原位问要不要放弃，没写就直接换过去。
+ * - 同一时刻只展开一个输入区（RequestSlots，由列表给出）：在别的卡上点「其他处理」，这张写了内容先原位问要不要放弃，没写就直接换过去。
  */
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CONFLICT_ACTION_VERDICTS, type ConflictDirectVerdict, type MemoryCard, type MemoryCommand, type ProposalAction, type RequestedProposal } from '../../src/gui/contract.ts'
@@ -23,8 +23,10 @@ import { Button } from '../ui/Button.tsx'
 import { keepFocusInPlace, useReturnFocus } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { baseOf, draftOf } from './card-edit.ts'
+import { closeOnEscape } from './edit-modes.tsx'
 import { DraftCompare, ModelBusy, modelFailureOf, RequestBox, requestFootOf } from './model-edit.tsx'
 import { RuleEditPlan } from './rule-edit.tsx'
+import { askOf, placeholderOf } from './unified.tsx'
 import { ACTION_LABEL, PlanDetail, PlanSection } from './suggestion.tsx'
 
 type DraftCommand = Extract<MemoryCommand, { cmd: 'draft-proposal' }>
@@ -34,7 +36,7 @@ export type DirectVerdict = 'keep-left' | 'keep-right' | 'not-conflict' | 'excep
 
 const { horizontal, vertical } = CONFLICT_ACTION_VERDICTS
 
-/** 横向冲突类卡片直接裁决的按钮名：卡面的按钮排和输入区的常用处理同用。 */
+/** 横向冲突类卡片直接裁决的按钮名：「其他处理」里的直接处理（输入区和不能交给模型时的那一排）同用。 */
 export const DIRECT_LABEL = {
   'keep-left': 'pending.conflict.keepA',
   'keep-right': 'pending.conflict.keepB',
@@ -76,13 +78,15 @@ type Phase =
   | { kind: 'result'; proposal: RequestedProposal }
   | { kind: 'infeasible'; reason: string }
 
-export function ProposalRequest({ decisionId, left, right, candidates, session, unavailable, isHidden, voided, discardAsk, onClose, onPick, onApply, onRefused, onDirtyChange, onUnavailable, onProposalChange, applyBlocked }: {
+export function ProposalRequest({ decisionId, left, right, candidates, example, session, unavailable, isHidden, voided, discardAsk, onClose, onPick, onApply, onRefused, onDirtyChange, onUnavailable, onProposalChange, applyBlocked }: {
   decisionId: string
   /** 垂直冲突只有这一条（right 缺省）。 */
   left: MemoryCard
   right?: MemoryCard | undefined
   /** 常用处理（横向冲突类卡片用 candidatesOf 按卡算，垂直冲突是 VERTICAL_CANDIDATES）。 */
   candidates: readonly Intent[]
+  /** 要求框占位里跟的例子（按卡种）。 */
+  example: LocaleKey
   session: BorrowedSession
   /** 卡片的忙状态（应用中、等确认）。 */
   unavailable: string | undefined
@@ -205,29 +209,30 @@ export function ProposalRequest({ decisionId, left, right, candidates, session, 
   if (phase.kind === 'busy') {
     body = <ModelBusy label={t('pending.proposal.busy')} onStop={stop} />
   } else if (phase.kind === 'ask') {
-    const foot = requestFootOf(model, request.trim() === '', t, undefined, 'pending.proposal.empty')
-    // 上面的说明行已经写了「先给你看结果再决定」：能生成时这里只说用哪个模型，没拿到模型名就不写
-    const hint = foot.blocked !== undefined ? foot.hint : model.status === 'ready' && model.model !== undefined ? t('pending.proposal.hint', { model: model.model }) : ''
+    const foot = requestFootOf(model, request.trim() === '', t, undefined, 'pending.unified.emptyRequest')
+    // 上面的说明行已经写了「先给你看结果再决定」：这里只说用哪个模型（拿不到模型时写原因），没拿到模型名就不写；要求空着不另写提示
+    const hint = model.status === 'unavailable' ? foot.hint : model.status === 'ready' && model.model !== undefined ? t('pending.proposal.hint', { model: model.model }) : ''
     body = (
       <>
         {phase.notice !== undefined ? <p className="pm-proposal-notice" role="status">{phase.notice}</p> : null}
         <RequestBox
           id={id}
-          label={t(isVertical ? 'pending.vertical.ask' : 'pending.proposal.ask')}
+          label={askOf(memories.length, t)}
           value={request}
           onChange={setRequest}
           intents={candidates}
-          intentsLabel={t('pending.proposal.intents')}
+          intentsLabel={t('pending.unified.direct')}
+          templatesLabel={t('pending.unified.commonRequests')}
           onPick={(picked) => { if (isVerdict(picked)) onPick(picked) }}
           unavailable={unavailable}
-          placeholder={t(isVertical ? 'pending.vertical.placeholder' : 'pending.proposal.placeholder')}
+          placeholder={placeholderOf(example, t)}
         />
         <p className="pm-model-note"><Icon name="info" size={14} /><span>{t(isVertical ? 'pending.vertical.note' : 'pending.proposal.note')}</span></p>
         {phase.error !== undefined ? <p className="pm-pending-error" role="alert">{phase.error}</p> : null}
         <div className="pm-edit-foot">
           <span className="pm-edit-hint">{hint}</span>
           <Button variant="ghost" unavailable={unavailable} onClick={onClose}>{t('pending.cancel')}</Button>
-          <Button variant="primary" unavailable={unavailable ?? foot.blocked} onClick={generate}>{t('pending.proposal.generate')}</Button>
+          <Button variant="primary" unavailable={unavailable ?? foot.blocked} onClick={generate}>{t('pending.unified.handOff')}</Button>
         </div>
       </>
     )
@@ -257,7 +262,8 @@ export function ProposalRequest({ decisionId, left, right, candidates, session, 
   return (
     <>
       {isHidden === true ? discardAsk : null}
-      <div ref={root} className={className} hidden={isHidden}>
+      {/* 命令在途或等确认时 Esc 不收起（同「取消」不可用）；生成中照样收起，丢掉这次生成 */}
+      <div ref={root} className={className} hidden={isHidden} onKeyDown={closeOnEscape(onClose, unavailable !== undefined)}>
         {isHidden === true ? null : discardAsk}
         {body}
       </div>
@@ -358,18 +364,23 @@ export const RequestSlotsContext = createContext<RequestSlots | undefined>(undef
 
 /**
  * 这张卡的输入区：开没开、要不要原位问放弃。canRequest 是卡片此刻能不能交给模型：变成不能时输入区随之卸载，
- * 占着的位置一并让出来，之后又能了也不自己弹开。
+ * 占着的位置一并让出来，之后又能了也不自己弹开。输入区开着时变成不能先告诉 onBlocked（卡片在展开时才问到拿不到模型的，
+ * 换成不能交给模型时的那一排直接处理）。
  */
-export function useRequestSlot(decisionId: string, canRequest: boolean) {
+export function useRequestSlot(decisionId: string, canRequest: boolean, onBlocked?: () => void) {
   const shared = useContext(RequestSlotsContext)
   const local = useRequestSlots()
   const slots = shared ?? local
   const latest = useRef(slots)
   latest.current = slots
+  const blocked = useRef(onBlocked)
+  blocked.current = onBlocked
   // 卡片换成结果卡、离开页面：这张占着的位置让出来
   useEffect(() => () => { latest.current.close(decisionId) }, [decisionId])
   useEffect(() => {
-    if (!canRequest) latest.current.close(decisionId)
+    if (canRequest) return
+    if (latest.current.openId === decisionId) blocked.current?.()
+    latest.current.close(decisionId)
   }, [canRequest, decisionId])
   const isOpen = slots.openId === decisionId
   return {

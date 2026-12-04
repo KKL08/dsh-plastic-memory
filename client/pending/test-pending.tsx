@@ -1,4 +1,4 @@
-import { beforeEach } from 'vitest'
+import { beforeEach, expect } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type HealthView, type PendingItem, type PendingView } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
@@ -40,20 +40,45 @@ function setup(items: PendingItem[], init: FakeGatewayInit = {}, nav: NavStore =
   return { ...utils, gateway, commands }
 }
 
-/** Select a horizontal conflict action, then confirm it inline. */
+/** 横向冲突：从「其他处理」的「直接处理」里选一项，再原位确认。 */
 const CONFIRM_OF = { '保留 A': '保留 A', '保留 B': '保留 B', '都保留，不算冲突': '都保留，不算冲突', '记成例外': '记成例外' } as const
-function ruleConflict(label: keyof typeof CONFIRM_OF) {
-  fireEvent.click(screen.getByRole('button', { name: label }))
+function ruleConflict(label: keyof typeof CONFIRM_OF, title: string = horizontal.summary) {
+  pickDirect(label, cardOfTitle(title))
   fireEvent.click(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: CONFIRM_OF[label] }))
 }
 
-/** Select a vertical conflict action, then confirm it inline. */
+/** 垂直冲突：从「其他处理」的「直接处理」里选一项，再原位确认。 */
 const VERTICAL_CONFIRM_OF = { '以文件为准，删除这条': '删除这条', '都保留，不算冲突': '都保留，不算冲突', '记成例外': '记成例外' } as const
-function ruleVertical(label: keyof typeof VERTICAL_CONFIRM_OF) {
-  fireEvent.click(screen.getByRole('button', { name: label }))
+function ruleVertical(label: keyof typeof VERTICAL_CONFIRM_OF, title: string = vertical.summary) {
+  pickDirect(label, cardOfTitle(title))
   fireEvent.click(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: VERTICAL_CONFIRM_OF[label] }))
+}
+
+/** 标题是 title 的那张卡（同页有几张卡时用它圈定按钮）。 */
+const cardOfTitle = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article') as HTMLElement
+/** 卡底一行（「按建议处理」「其他处理」等）的按钮名。 */
+const rowLabels = (el: HTMLElement) => [...el.querySelectorAll('.pm-unified-actions > button')].map(b => b.textContent)
+/** 冲突卡成员读不到：没有按钮行，建议块的位置只写一句原因；除了打开读得到那条的文件，卡上没有可点的。 */
+function expectReasonOnly(el: HTMLElement, hint: string) {
+  expect(el.querySelector('.pm-unified-actions')).toBeNull()
+  expect(el.querySelector('.pm-suggestion, .pm-suggestion-none')).toBeNull()
+  expect(within(el).getByText(hint).closest('.pm-advice')).not.toBeNull()
+  for (const b of el.querySelectorAll('button')) expect(b).toHaveClass('pm-open-file')
+}
+/** 点开卡上的「其他处理」。 */
+function openOther(scope: HTMLElement = document.body) {
+  fireEvent.click(within(scope).getByRole('button', { name: '其他处理' }))
+}
+/** 「其他处理」里「直接处理」那一排。 */
+const directGroup = () => screen.getByRole('group', { name: '直接处理' })
+/** 「直接处理」那一排的按钮名。 */
+const directLabels = () => within(directGroup()).getAllByRole('button').map(b => b.textContent)
+/** 点「其他处理」，再点「直接处理」里的一项。 */
+function pickDirect(label: string, scope: HTMLElement = document.body) {
+  openOther(scope)
+  fireEvent.click(within(within(scope).getByRole('group', { name: '直接处理' })).getByRole('button', { name: label }))
 }
 
 // 修改方式的偏好存在本地存储里（edit-modes.tsx），每个用例从默认「让模型改」开始
 beforeEach(() => { localStorage.clear() })
-export { SESSION, config, A, B, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, CONFIRM_OF, ruleConflict, VERTICAL_CONFIRM_OF, ruleVertical }
+export { SESSION, config, A, B, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, CONFIRM_OF, ruleConflict, rowLabels, expectReasonOnly, cardOfTitle, openOther, directGroup, directLabels, pickDirect, VERTICAL_CONFIRM_OF, ruleVertical }

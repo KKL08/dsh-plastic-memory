@@ -461,6 +461,13 @@ Upgrading from 0.2.0:
   Menus under All memories set the default that other scopes follow, and say
   so: Follow All is now Follow default. In Chinese, the first tab is now 待处理
   (To do) instead of 处理, which read as a verb.
+- To do cards that carry a suggestion now read the same way: the memories
+  side by side as A and B (an instruction-file line is column B), the
+  suggestion with its reason, and two buttons, Apply suggestion and Other
+  options. Other options lists direct choices that run without the model,
+  such as "Delete A" or "Keep it, stop reminding me", and takes a written
+  request for the model. Long memories scroll inside their column, and
+  duplicate, wrong-layer and unclear memories show the checkup's own reason.
 
 #### Testing and CI
 - `pnpm host:contract` covers the new tool behaviour on DeepSeek Harness,

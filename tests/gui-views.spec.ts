@@ -18,8 +18,9 @@ import { executeConfirm } from '../src/tools/confirm.ts'
 import { executeForget } from '../src/tools/forget.ts'
 import { executeHealth } from '../src/tools/health.ts'
 import { RETENTION_MS } from '../src/retention.ts'
-import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, PENDING_ITEM_KINDS, checkupViewSchema, deletedViewSchema, healthViewSchema, checkupKey, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type CheckupView, type GlobalViewName, type PendingItem } from '../src/gui/contract.ts'
-import { GLOBAL_VIEW_NAMES, buildCheckupView, buildSessionView } from '../src/gui/views.ts'
+import { BLOAT_THRESHOLD } from '../src/governance/rule-scan.ts'
+import { BLOAT_LIMIT_CHARS, GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, PENDING_ITEM_KINDS, checkupViewSchema, deletedViewSchema, healthViewSchema, checkupKey, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type CheckupView, type GlobalViewName, type PendingItem } from '../src/gui/contract.ts'
+import { GLOBAL_VIEW_NAMES, buildCheckupView, buildSessionView, splitBaselineRef } from '../src/gui/views.ts'
 import { VIEW_REPLACE_GAP_MS, ViewWriter, collectGlobalViews } from '../src/gui/view-writer.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
@@ -426,6 +427,58 @@ describe('待处理视图：建议整理的语义类', () => {
     await h.store.put({ ...moved, scope: 'global' }, { workspacePath: WS })
     expect((await h.store.get('mem_m'))!.scope).toBe('global')
     expect(adviceOf((await h.views()).pending)).toEqual([['redundancy', ['mem_rb']], ['misplaced', ['mem_gm']]])
+  })
+
+  it('语义类带上命中那条发现的说明作理由；规则类和很久没确认不带', async () => {
+    const h = harness()
+    await seedSemantic(h)
+    await h.store.create(w({ id: 'mem_expired', name: '冻结期', validTo: EXPIRED_AT }))
+    await h.store.create(w({ id: 'mem_bloat', name: '长文', content: 'x'.repeat(2001) }))
+    await cacheScope(h, { kind: 'workspace', workspacePath: WS }, [
+      finding('redundancy', ['mem_r2', 'mem_r1'], { summary: '「R 甲」和「R 乙」都写了测试数据库' }),
+      finding('misplaced', ['mem_m'], { summary: '「该放全局」对所有项目都适用' }),
+      finding('unclear', ['mem_u'], { summary: '没写清「那个超时」指什么' }),
+    ])
+    const { pending } = await h.views()
+    expect(pendingViewSchema.parse(pending)).toEqual(pending)
+    const reasons = pending.items.flatMap(i => (i.kind === 'advice' ? [[i.type, i.memories[0]!.id, i.reason]] : []))
+    expect(reasons).toEqual([
+      ['expired', 'mem_expired', undefined],
+      ['bloat', 'mem_bloat', undefined],
+      ['redundancy', 'mem_r1', '「R 甲」和「R 乙」都写了测试数据库'],
+      ['misplaced', 'mem_gm', '模型的说明'],
+      ['misplaced', 'mem_m', '「该放全局」对所有项目都适用'],
+      ['unclear', 'mem_u', '没写清「那个超时」指什么'],
+    ])
+  })
+
+  it('和指令文件重复的一条带上指令文件那一句（拆好的）；发现里没有出处串时不带', async () => {
+    const h = harness()
+    await seedSemantic(h)
+    await h.store.create(w({ id: 'mem_rb2', name: 'S 基线二' }))
+    await cacheScope(h, { kind: 'workspace', workspacePath: WS }, [
+      finding('redundancy', ['mem_rb'], { baselineRef: 'AGENTS.md：用 pnpm 装依赖', baselineTarget: { layer: WS, file: 'AGENTS.md', ruleId: 'r1' }, memoryScope: WS }),
+      finding('redundancy', ['mem_rb2']),
+      finding('redundancy', ['mem_r2', 'mem_r1']),
+    ])
+    const { pending } = await h.views()
+    expect(pendingViewSchema.parse(pending)).toEqual(pending)
+    const lines = pending.items.flatMap(i => (i.kind === 'advice' ? [[i.memories.map(m => m.id), i.baseline]] : []))
+    expect(lines).toEqual([
+      [['mem_r1', 'mem_r2'], undefined],
+      [['mem_rb'], { file: 'AGENTS.md', text: '用 pnpm 装依赖' }],
+      [['mem_rb2'], undefined],
+      [['mem_gm'], undefined],
+    ])
+  })
+
+  it('同一身份在两层的缓存里都出现：理由取先命中的那条发现', async () => {
+    const h = harness()
+    await seedSemantic(h)
+    await cacheScope(h, { kind: 'global' }, [finding('misplaced', ['mem_gm'], { summary: '全局那次的说明' })])
+    await cacheScope(h, { kind: 'workspace', workspacePath: WS }, [finding('misplaced', ['mem_gm', 'mem_m'], { summary: '项目那次的说明' })])
+    const reasons = (await h.views()).pending.items.flatMap(i => (i.kind === 'advice' ? [[i.memories[0]!.id, i.reason]] : []))
+    expect(reasons).toEqual([['mem_gm', '全局那次的说明'], ['mem_m', '项目那次的说明']])
   })
 
   it('同一身份在两层的缓存里都出现：只出一项', async () => {
@@ -1408,6 +1461,36 @@ describe('待处理视图：冲突的处理建议', () => {
     expect((await horizontal(h)).noSuggestion).toEqual({ code: 'failed', cause })
     await h.store.update({ id: 'mem_a', workspacePath: WS }, r => ({ ...r, content: '用 pnpm 9' }))
     expect((await horizontal(h)).noSuggestion).toEqual({ code: 'not-generated' })
+  })
+
+  it('给界面的内容过长上限和规则检查用的是同一个数', () => {
+    expect(BLOAT_LIMIT_CHARS).toBe(BLOAT_THRESHOLD)
+  })
+
+  describe('指令文件那一句：出处串拆成文件和原文', () => {
+    const target = { layer: WS, file: 'AGENTS.md', ruleId: 'r1' }
+    it('有规则目标、出处以「文件：」开头：前面是文件，后面是原文（原文里的冒号不再拆）', () => {
+      expect(splitBaselineRef('AGENTS.md：包管理：用 pnpm', target)).toEqual({ file: 'AGENTS.md', text: '包管理：用 pnpm' })
+    })
+    it('规则目标带着文件的绝对路径：一并给出，界面按它打开文件', () => {
+      expect(splitBaselineRef('AGENTS.md：用 pnpm', { ...target, path: '/w/app/AGENTS.md' })).toEqual({ file: 'AGENTS.md', text: '用 pnpm', path: '/w/app/AGENTS.md' })
+      expect(splitBaselineRef('CLAUDE.md：用 pnpm', { ...target, path: '/w/app/AGENTS.md' })).toEqual({ file: '', text: 'CLAUDE.md：用 pnpm' })
+    })
+    it('没有规则目标（旧条目）、或开头对不上文件：整串当原文，文件为空', () => {
+      expect(splitBaselineRef('AGENTS.md：包管理', undefined)).toEqual({ file: '', text: 'AGENTS.md：包管理' })
+      expect(splitBaselineRef('CLAUDE.md：包管理', target)).toEqual({ file: '', text: 'CLAUDE.md：包管理' })
+    })
+    it('垂直冲突项带上拆好的那一句；旧条目整串当原文', async () => {
+      const h = harness()
+      await h.store.create(w({ id: 'mem_v', name: 'V', content: '用 npm' }))
+      await h.store.create(w({ id: 'mem_old', name: 'O', content: '用 yarn' }))
+      await h.decisions.upsert({ kind: 'rule-conflict', memoryIds: ['mem_v'], workspaces: [WS], baselineRef: 'AGENTS.md：包管理用 pnpm', baselineTarget: target, summary: '矛盾', fingerprint: 'v' }, 3)
+      await h.decisions.upsert({ memoryIds: ['mem_old'], workspaces: [WS], baselineRef: 'AGENTS.md：包管理', summary: '旧的', fingerprint: 'o' }, 4)
+      const { pending } = await h.views()
+      expect(pendingViewSchema.parse(pending)).toEqual(pending)
+      const lines = pending.items.flatMap(i => (i.kind === 'conflict-vertical' ? [[i.memory?.id, i.baseline]] : []))
+      expect(lines).toEqual([['mem_v', { file: 'AGENTS.md', text: '包管理用 pnpm' }], ['mem_old', { file: '', text: 'AGENTS.md：包管理' }]])
+    })
   })
 
   describe('垂直冲突', () => {

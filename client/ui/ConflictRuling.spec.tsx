@@ -35,10 +35,14 @@ describe('ConflictRuling', () => {
   describe('很长的记忆', () => {
     afterEach(() => { vi.restoreAllMocks() })
 
-    it('宽版（记忆页处理视图）：A、B 各自折叠，各有「展开」', () => {
+    it('宽版（记忆页处理视图）：A、B 各自在栏内滚动，原文区可以聚焦，读屏名称写明是哪一条的原文', () => {
       mockMemoryTextOverflow()
       renderInShell(<ConflictRuling layout="wide" left={left} right={right} now={NOW} footer={footer} />)
-      for (const name of ['记忆 A', '记忆 B']) expect(within(screen.getByRole('region', { name })).getByRole('button', { name: '展开' })).toBeInTheDocument()
+      for (const [side, m] of [['记忆 A', left], ['记忆 B', right]] as const) {
+        const text = within(screen.getByRole('region', { name: side })).getByRole('region', { name: `「${m.name}」的原文，可滚动` })
+        expect(text).toHaveAttribute('tabindex', '0')
+        expect(text).toHaveClass('pm-mc-text--scroll')
+      }
     })
 
     it('窄版（右侧栏）：照旧限 3 行、不出展开按钮', () => {
