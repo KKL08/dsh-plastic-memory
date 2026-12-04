@@ -83,19 +83,21 @@
 
 ## 安装
 
-需要 DeepSeek Harness v0.2.2-rc.1 及以上版本。桌面版和 web 版都支持，目前桌面版的体验最佳。
+需要 DeepSeek Harness v0.2.2-rc.1 及以上版本。插件以 npm 包 `dsh-plastic-memory` 的形式发布，建议通过下方命令安装，方便快捷。桌面版和 web 版都支持，目前桌面版的体验最佳。
 
-**桌面版（推荐）**：打开侧边栏的「插件」页，点「添加插件」，输入 `dsh-plastic-memory`，确认后安装。
+**桌面版（推荐）**：打开侧边栏的「插件」页，点「添加插件」，填入包名 `dsh-plastic-memory`，确认后安装。
 
 **web 版**：同样在「插件」页添加，需要本机装有 pnpm。
 
 **命令行**：把 `web` 换成你要装进的 Profile 名，装完重启。
 
+正式版（当前 0.2.0）：
+
 ```bash
 dsh plugin --profile web add dsh-plastic-memory
 ```
 
-以上装的是正式版。想提前用上测试版，在命令行里把包名写成 `dsh-plastic-memory@beta`：
+测试版（当前 0.2.1-beta.1）：
 
 ```bash
 dsh plugin --profile web add dsh-plastic-memory@beta
@@ -103,6 +105,7 @@ dsh plugin --profile web add dsh-plastic-memory@beta
 
 安装细节和升级说明
 
+- 新版本刚发布的一段时间内，DeepSeek Harness 按 pnpm 的供应链安全策略可能先装上前一个版本。想马上用上新版本，先卸载，再带版本号安装，如 `dsh-plastic-memory@0.2.1`。
 - 如果用命令行装进桌面版（`--profile desktop`）：先打开一次桌面版，完全退出后再运行命令，装完重新打开。其他 Profile 不存在时会自动创建。`dsh` 命令用 npm 装的或桌面版自带的都可以。
 - 运行环境：Node.js `>=24.9.0`。0.2.1 起不再支持 Node.js 22，DeepSeek Harness 本身也要求 24.9 及以上，正常安装不受影响。
 - 从 0.2.0 升级到 0.2.1：共用同一个记忆目录的多个 Profile 请一起升级。升级后第一次体检会把全部记忆重新查一遍，比平时多用一些 token。对话记录库在后台建，建好之前检索原话只覆盖已收进的会话。第一次载入记忆时会建主题索引，已有记忆先放在「未整理」，之后随保存、整理索引或记忆梦境逐步归到主题；`MEMORY.md` 改成按主题生成的总览。
