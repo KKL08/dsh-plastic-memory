@@ -32,6 +32,7 @@ import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREA
 import { isPairInScope, pairBasis } from '../governance/dreams-tiers.ts'
 import { resolveSessionReview } from '../governance/session-review.ts'
 import { isDraftAdoptable } from '../tools/dreams-review.ts'
+import { isDrillProposalAdoptable } from '../tools/dreams-drill.ts'
 import type { DreamsState } from '../governance/dreams-records.ts'
 
 /**
@@ -280,14 +281,14 @@ export function buildPendingView(input: ViewInput): PendingView {
   }
 }
 
-/** 各范围还能采纳的记忆梦境稿数（同运行报告里的「能采纳」判定），没有的范围不列；全局在前，项目按路径排。 */
+/** 各范围还能采纳的记忆梦境稿数（回看补记的稿和下钻稿，同运行报告里的「能采纳」判定），没有的范围不列；全局在前，项目按路径排。 */
 function dreamsDraftCounts(settled: readonly PendingDecision[]): NonNullable<PendingView['dreamsDrafts']> {
   const counts = new Map<string, number>()
   for (const e of settled) {
     const label = e.workspaces?.[0]
-    const review = e.sessionReview
-    if (kindOf(e) !== 'brewing-dreams-run' || label === undefined || review === undefined) continue
-    const n = review.items.filter(i => isDraftAdoptable(i, review)).length
+    if (kindOf(e) !== 'brewing-dreams-run' || label === undefined) continue
+    const n = (e.sessionReview?.items.filter(i => isDraftAdoptable(i, e)).length ?? 0)
+      + (e.drillDown?.proposals.filter(p => isDrillProposalAdoptable(p, e)).length ?? 0)
     if (n > 0) counts.set(label, (counts.get(label) ?? 0) + n)
   }
   return [...counts].map(([label, count]) => ({ scope: scopeOfLedger(label), count }))

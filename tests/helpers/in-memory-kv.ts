@@ -4,12 +4,14 @@ import type { BatchKvTable, CasKvTable, CheckedGetKvTable, CheckedListKvTable, C
 export class InMemoryKvTable<T> implements ClaimKvTable<T>, CasKvTable<T>, RefreshableClaimKvTable<T>, CheckedListKvTable<T>, CheckedGetKvTable<T> {
   /** 测试用：置成 false 模拟有条目读不出。 */
   isComplete = true
-  async listChecked() { return { entries: await this.list(), isComplete: this.isComplete } }
+  /** 测试用：这些键的条目在却读不出（同文件侧表里坏掉的文件：get 读不到，getChecked 报读不出，列表跳过它、标没读全）。 */
+  unreadable = new Set<string>()
+  async listChecked() { return { entries: await this.list(), isComplete: this.isComplete && ![...this.unreadable].some(k => this.map.has(k)) } }
   protected map = new Map<string, T>()
   private claimed = new Map<string, symbol>()
-  async get(key: string) { return this.map.get(key) }
-  async getChecked(key: string) { return { value: this.map.get(key), isReadable: true } }
-  async list() { return [...this.map.entries()] }
+  async get(key: string) { return this.unreadable.has(key) ? undefined : this.map.get(key) }
+  async getChecked(key: string) { return this.unreadable.has(key) && this.map.has(key) ? { value: undefined, isReadable: false } : { value: this.map.get(key), isReadable: true } }
+  async list() { return [...this.map.entries()].filter(([k]) => !this.unreadable.has(k)) }
   async put(key: string, value: T) { this.map.set(key, value) }
   async delete(key: string) { return this.map.delete(key) }
   async deleteIf(key: string, isStill: (current: T) => boolean) {

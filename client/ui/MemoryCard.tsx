@@ -43,6 +43,8 @@ export interface MemoryCardProps {
   badge?: ReactNode
   /** 很长的原文折叠，可展开（记忆查看、最近删除、处理视图）；右侧栏、对话卡不传。 */
   collapsible?: boolean
+  /** collapsible 时折叠到几行，缺省 COLLAPSED_LINES。 */
+  collapsedLines?: number
   /** 信息行末尾的小控件（待处理卡上「打开文件」的纯图标按钮）。 */
   metaEnd?: ReactNode
   /**
@@ -78,7 +80,7 @@ export function useScrollOverflow(ref: RefObject<HTMLElement | null>, isEnabled:
 /** 超出上限的原文区：可聚焦的滚动区域，读屏名称写明是谁的原文。 */
 export const scrollRegionOf = (label: string) => ({ tabIndex: 0, role: 'region', 'aria-label': label }) as const
 
-export function MemoryCard({ memory, now, typeLabel, hideType = false, hideScope = false, scopeSlot, projectName, badge, collapsible: collapsibleProp = false, metaEnd, scrollable = false }: MemoryCardProps) {
+export function MemoryCard({ memory, now, typeLabel, hideType = false, hideScope = false, scopeSlot, projectName, badge, collapsible: collapsibleProp = false, collapsedLines, metaEnd, scrollable = false }: MemoryCardProps) {
   const t = useT()
   const expired = memory.validTo !== undefined && memory.validTo <= now
   const textId = useId()
@@ -103,7 +105,7 @@ export function MemoryCard({ memory, now, typeLabel, hideType = false, hideScope
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => { observer.disconnect() }
-  }, [isClamped, memory.content, hasBadge])
+  }, [isClamped, memory.content, hasBadge, collapsedLines])
   const item = (icon: IconName | undefined, text: string) => (
     <span className="pm-mc-item">{icon === undefined ? null : <Icon name={icon} size={13} />}{text}</span>
   )
@@ -133,6 +135,7 @@ export function MemoryCard({ memory, now, typeLabel, hideType = false, hideScope
         id={textId}
         className={['pm-mc-text', isClamped && 'pm-mc-text--clamped', scrollable && 'pm-mc-text--scroll', scrollable && overflow.isMore && 'pm-mc-text--more'].filter(Boolean).join(' ')}
         {...(scrollable && overflow.isOver ? scrollRegionOf(t('memory.scrollText', { name: memory.name })) : {})}
+        {...(isClamped && collapsedLines !== undefined ? { style: { WebkitLineClamp: collapsedLines } } : {})}
       >
         {memory.content}{hasBadge ? <span className="pm-mc-badge">{badge}</span> : null}
       </p>

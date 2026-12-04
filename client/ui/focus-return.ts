@@ -108,6 +108,19 @@ export function keepFocusInPlace(): void {
   watch(active)
 }
 
+/**
+ * 「展开其余」「展开更早的」之后把焦点落到新露出的第一项：按钮随展开卸载，焦点不落就掉到 body。
+ * 那一项本来不能接焦点时临时给 tabIndex=-1，焦点离开就拿掉（同待处理的展开）。
+ */
+export function focusRevealed(el: HTMLElement | undefined): void {
+  if (el === undefined) return
+  if (!el.hasAttribute('tabindex')) {
+    el.tabIndex = -1
+    el.addEventListener('blur', () => { el.removeAttribute('tabindex') }, { once: true })
+  }
+  el.focus()
+}
+
 function returnFocus(spot: Spot): void {
   if (!isFocusFree(spot.el.ownerDocument)) return
   const target = resolve(spot)

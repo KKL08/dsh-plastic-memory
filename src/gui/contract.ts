@@ -1236,12 +1236,14 @@ export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
 
 /**
  * 记忆梦境一次运行的报告（dreams-report 的结果，打开视图时现取）。各种类、状态、原因是开放取值，界面不认识的走通用文案。
- * - state：running 正在跑，finished 做完了，partial 中途停下（stopReason 是停下的原因），undone 已整批撤销，unknown 读不出记录分不清。
+ * - state：running 正在跑，finished 做完了，partial 中途停下（stopReason 是停下的原因），undone 已整批撤销（一条回执都不剩），unknown 读不出记录分不清。
+ * - undoneAt：整次撤销执行过的时刻（撤没撤完都有）；有它的运行留下的稿不能再采纳。
  * - names：报告里提到的记忆 id → 名称（已遮盖；取在用或最近删除里的那份），找不到的不在里面。
  * - changes：直接做了的，一个回执一项，成组的（合并、「新的替换旧的」）整组一项、op 是组里第一条（按 op 撤时服务端连同整组）；
  *   isUndoable 只作提示，以点下时 undo 的结果为准；blockReason expired：改前版本已过保留期。处理矛盾的组不在这里，在 results。
  * - results：直接处理的矛盾（重要的在前）。op 是这一组还在的回执，撤过了就没有。
- * - indexOps：整理了几处主题索引（整批撤销覆盖它，不逐项列）。
+ * - indexOps：整理了几处主题索引（整批撤销覆盖它，不逐项列）。indexTopics：动到的主题名（按确认过的回执取，改名取新名），
+ *   有一处认不出名字就不给，界面退回只写处数。
  * - drill：下钻报告；review：回看补记报告。review.items 的 isAdoptable 是此刻能采纳（同服务端采纳时的判定），isUndone 是写下的那条已撤。
  */
 /**
@@ -1262,6 +1264,8 @@ export const dreamsRunReportSchema = z.object({
   state: z.string(),
   stopReason: z.string().optional(),
   undoneAt: z.number().optional(),
+  /** 整次撤销执行过但还有回执留着（撤不了的跳过了）：state 不写 undone，剩下的照常能撤；界面写明上次整批撤销没撤完。 */
+  isUndoIncomplete: z.literal(true).optional(),
   usageTokens: z.number().nonnegative().optional(),
   names: z.record(z.string(), z.string()),
   changes: z.array(z.object({
@@ -1282,6 +1286,7 @@ export const dreamsRunReportSchema = z.object({
     ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: z.literal('expired').optional(),
   })),
   indexOps: z.number().int().nonnegative(),
+  indexTopics: z.array(z.string()).optional(),
   drill: z.object({
     drills: z.number(), archivedSessionsRead: z.number(),
     unreadable: z.array(z.object({ memoryId: z.string(), sessionId: z.string(), reason: z.string() })),
@@ -1293,7 +1298,16 @@ export const dreamsRunReportSchema = z.object({
       memoryId: z.string(), kind: z.string(), opId: z.string(), excerpts: z.array(reportExcerptSchema), gap: z.string().optional(),
       receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: z.literal('expired').optional(),
     })),
-    proposals: z.array(z.object({ memoryId: z.string(), kind: z.string(), content: z.string(), reason: z.string().optional(), excerpts: z.array(reportExcerptSchema) })),
+    /**
+     * 交给用户的稿（已遮盖）：id 是采纳、不用时认它的键（上一个发布版写的稿没有，不能采纳）；state 是 open 等你定、adopted 采纳了、
+     * dismissed 不用了（开放取值）；original、type 是目标这条现在的正文和类型；isAdoptable 是此刻能采纳（同服务端采纳时的判定）；
+     * 采纳后 receiptOp 是能按 op 撤的回执，回执已不在时 isUndone，改前快照过了保留期时 blockReason expired。
+     */
+    proposals: z.array(z.object({
+      memoryId: z.string(), kind: z.string(), content: z.string(), reason: z.string().optional(), excerpts: z.array(reportExcerptSchema),
+      id: z.string().optional(), state: z.string().optional(), summary: z.string().optional(), factTime: z.string().optional(), original: z.string().optional(), type: z.string().optional(),
+      isAdoptable: z.boolean().optional(), receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: z.literal('expired').optional(),
+    })),
   }).optional(),
   review: z.object({
     unavailable: z.object({ reason: z.string() }).optional(),
@@ -1774,13 +1788,13 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    */
   z.object({ cmd: z.literal('mark-no-review'), sessionIds: z.array(z.string().min(1)).min(1).max(500), isMarked: z.boolean() }),
   /**
-   * 采纳或忽略回看补记交给用户的稿：按顺序逐份处理，可以跨批次，前面的不因后面的失败回滚；结果在 reviewDrafts，一份一项。
-   * source 留给以后别的来源的稿，现在只有 review（缺省同）。
+   * 采纳或忽略记忆梦境交给用户的稿：按顺序逐份处理，可以跨批次，前面的不因后面的失败回滚；结果在 reviewDrafts，一份一项。
+   * source 是稿的来源：review 回看补记的稿（缺省同，itemId 是报告里的条目 id），drill 下钻推断的补充（itemId 是稿的 id）。
    */
   z.object({
     cmd: z.literal('review-drafts'),
     action: z.enum(['adopt', 'dismiss']),
-    items: z.array(z.object({ decisionId: z.string(), itemId: z.string(), source: z.literal('review').optional() })).min(1).max(100),
+    items: z.array(z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })).min(1).max(100),
   }),
   /** 记忆梦境的运行报告（一个范围或「全部」），结果在 dreamsReport。只读、打开时现取，同 topic-groups。 */
   z.object({ cmd: z.literal('dreams-report'), scope: scopeOrAllSchema }),

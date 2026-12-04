@@ -31,7 +31,7 @@ import { Icon } from './ui/Icon.tsx'
 import { StatusMarker } from './ui/StatusMarker.tsx'
 import { DeletedTab } from './deleted/DeletedTab.tsx'
 import { DreamsTab } from './dreams/DreamsTab.tsx'
-import { openDrafts, useDreamsReport } from './dreams/report.ts'
+import { isActionableDraft, openDrafts, useDreamsReport } from './dreams/report.ts'
 import { LibraryTab } from './library/LibraryTab.tsx'
 import type { FoldMemory, GroupingMemory } from './library/groups.tsx'
 import { SegmentedTabs, type SegmentedTab } from './ui/Segmented.tsx'
@@ -152,7 +152,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   // 这时用打开过的报告里的数，还没打开过记忆梦境视图就不写
   const draftCount = pending?.dreamsDrafts !== undefined
     ? pending.dreamsDrafts.filter(d => isInScope([d.scope], scope)).reduce((n, d) => n + d.count, 0)
-    : dreamsReport.load.kind === 'ready' ? openDrafts(dreamsReport.load.report).length : undefined
+    : dreamsReport.load.kind === 'ready' ? openDrafts(dreamsReport.load.report).filter(isActionableDraft).length : undefined
   const tabLabel = (view: MemoryView): ReactNode => {
     const count = view === 'todo' ? (pending === undefined ? undefined : counts.todo) : view === 'library' ? libraryCount
       : view === 'deleted' ? deletedCount || undefined : draftCount || undefined

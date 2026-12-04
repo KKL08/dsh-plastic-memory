@@ -8,9 +8,11 @@ import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { isRunUnstopped, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'
 import { readCheckupDuties } from '../governance/dreams-gate.ts'
 import { fieldDigest, type ChangeReceipt, type ReceiptField } from '../governance/changeset.ts'
+import type { IndexReceipt } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { hasPendingReceipts } from '../tools/changeset.ts'
-import { isDraftAdoptable } from '../tools/dreams-review.ts'
+import { batchUndoneAt, isDraftAdoptable } from '../tools/dreams-review.ts'
+import { isDrillProposalAdoptable } from '../tools/dreams-drill.ts'
 import type { DreamsReport, DreamsRunReport, ScopeOrAll } from './contract.ts'
 
 /** 拼梦境报告要读的：账本、改前快照（判过没过保留期）、范围认领（判正在跑）、梦境记录（判运行状态）、宿主给的会话标题。 */
@@ -60,10 +62,15 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   const review = entry.sessionReview
   const drill = entry.drillDown
   const recovered = new Set((entry.recoveredVersions ?? []).map(r => r.op))
+  const undoneAt = batchUndoneAt(entry)
+  const isPending = hasPendingReceipts(deps.store, entry.id)
+  // 整次撤销执行过、还有回执留着（撤不了的跳过了，或还有等着补记的）：没撤完，剩下的照常能撤，不标已整批撤销
+  const isUndoIncomplete = undoneAt !== undefined
+    && (changes.length > 0 || (entry.indexRun?.receipts.length ?? 0) > 0 || recovered.size > 0 || isPending)
   // 正在跑：同状态条，这次运行开始了、还没停下，且范围此刻被认领
   const runState = !state.isComplete ? { state: 'unknown' }
     : isRunUnstopped(record, entry.id) && await deps.checkups.isInProgress(scope) ? { state: 'running' }
-      : review?.undoneAt !== undefined ? { state: 'undone' }
+      : undoneAt !== undefined && !isUndoIncomplete ? { state: 'undone' }
         : record?.unfinished?.entryIds?.includes(entry.id) === true
           ? { state: 'partial', ...(record.unfinished.runId === entry.id ? { stopReason: record.unfinished.reason } : {}) }
           : { state: 'finished' }
@@ -75,7 +82,6 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(drill === undefined ? [] : [...drill.unreadable, ...drill.filled, ...drill.proposals].map(d => d.memoryId)),
     ...(review?.items ?? []).flatMap(i => [i.memoryId, i.target?.memoryId, i.draft?.adopt.kind === 'corroborate' ? i.draft.adopt.memoryId : undefined]).filter(id => id !== undefined),
   ])
-  const isPending = hasPendingReceipts(deps.store, entry.id)
   const ops = new Set(changes.map(c => c.op))
   const expired = await expiredOps(changes, deps)
   const filledExcerpts = new Map((drill?.filled ?? []).map(f => [f.opId, f.excerpts]))
@@ -85,7 +91,8 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     scope,
     at: entry.settled!.at,
     ...runState,
-    ...(review?.undoneAt !== undefined ? { undoneAt: review.undoneAt } : {}),
+    ...(undoneAt !== undefined ? { undoneAt } : {}),
+    ...(isUndoIncomplete ? { isUndoIncomplete: true as const } : {}),
     ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens } : {}),
     names: Object.fromEntries([...mentioned].flatMap(id => (names.has(id) ? [[id, names.get(id)!]] : []))),
     changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), expired, filledExcerpts, async (key, id) => (await recordsOf(scopeOfLedger(key), nameCache, deps)).get(id), deps),
@@ -102,6 +109,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
       }
     }),
     indexOps: (entry.indexRun?.receipts ?? []).filter(r => r.isConfirmed === true).length,
+    ...topicsOf(entry.indexRun?.receipts ?? []),
     ...(drill === undefined ? {} : {
       drill: {
         drills: drill.drills, archivedSessionsRead: drill.archivedSessionsRead,
@@ -115,8 +123,19 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             ...(receiptOp !== undefined && expired.has(receiptOp) ? { blockReason: 'expired' as const } : {}),
           }
         }),
-        proposals: drill.proposals.map(p => ({
-          memoryId: p.memoryId, kind: p.kind, content: maskSecrets(p.content), ...(p.reason !== undefined ? { reason: p.reason } : {}), excerpts: p.excerpts,
+        proposals: await Promise.all(drill.proposals.map(async (p) => {
+          const target = (await recordsOf(scope, nameCache, deps)).get(p.memoryId)
+          const isGone = p.receiptOp !== undefined && !ops.has(p.receiptOp) && !recovered.has(p.receiptOp) && !isPending
+          return {
+            memoryId: p.memoryId, kind: p.kind, content: maskSecrets(p.content), ...(p.reason !== undefined ? { reason: p.reason } : {}), excerpts: p.excerpts,
+            ...(p.id !== undefined ? { id: p.id } : {}), ...(p.state !== undefined ? { state: p.state } : {}),
+            ...(p.summary !== undefined ? { summary: maskSecrets(p.summary) } : {}), ...(p.factTime !== undefined ? { factTime: p.factTime } : {}),
+            ...(target !== undefined ? { original: maskSecrets(target.content), type: target.type } : {}),
+            isAdoptable: isDrillProposalAdoptable(p, entry),
+            ...(p.receiptOp !== undefined ? { receiptOp: p.receiptOp } : {}),
+            ...(isGone ? { isUndone: true as const } : {}),
+            ...(p.receiptOp !== undefined && expired.has(p.receiptOp) ? { blockReason: 'expired' as const } : {}),
+          }
         })),
       },
     }),
@@ -148,13 +167,30 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             } : {}),
             ...(i.draft === undefined ? {} : { draft: await draftView(i.draft, nameIn) }),
             ...(i.draftState !== undefined ? { draftState: i.draftState } : {}),
-            isAdoptable: isDraftAdoptable(i, review),
+            isAdoptable: isDraftAdoptable(i, entry),
             excerpts: i.excerpts,
           }
         })),
       },
     }),
   }
+}
+
+/**
+ * 这次整理动到的主题名（indexTopics）：按确认过的回执依次记页面 → 主题名（指派、合并给名字，改名给新名），
+ * 只给页面的（改说明、排成员）按前面的回执认；排主题顺序不指向哪个主题，不算。有一处认不出名字就不给，界面退回只写处数。
+ */
+function topicsOf(receipts: readonly IndexReceipt[]): { indexTopics?: string[] } {
+  const nameOf = new Map<string, string>()
+  const touched: string[] = []
+  for (const { plan, isConfirmed } of receipts) {
+    if (isConfirmed !== true || plan.kind === 'order-topics') continue
+    if (plan.kind === 'assign' || plan.kind === 'merge') nameOf.set(plan.page, plan.name)
+    else if (plan.kind === 'rename') nameOf.set(plan.page, plan.to)
+    else if (!nameOf.has(plan.page)) return {}
+    if (!touched.includes(plan.page)) touched.push(plan.page)
+  }
+  return touched.length === 0 ? {} : { indexTopics: [...new Set(touched.map(page => maskSecrets(nameOf.get(page)!)))] }
 }
 
 /** 稿给界面看的部分：名称、摘要、正文已遮盖；补证的带目标所在的范围和那条的名字。 */

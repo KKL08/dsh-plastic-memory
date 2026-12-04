@@ -8,7 +8,7 @@ import { CREATE_RECEIPT_FIELDS, copyKey, occupiesQuota, scanFingerprint, scopeKe
 import type { PlanWrite } from '../governance/decisions.ts'
 import type { DreamsResult, SessionReviewReport } from '../governance/schema.ts'
 import { CHANGE_RECEIPT_STEP, INDEX_RECEIPT_STEP, changeReceiptStep, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
-import { newWriteOp, type IndexOpOutcome, type OpStep } from '../storage/table.ts'
+import { newWriteOp, type IndexOpOutcome, type LocatedFile, type OpStep } from '../storage/table.ts'
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
 import type { ResolvedLlm } from '../governance/background-llm.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
@@ -165,6 +165,52 @@ export interface RecoverVersionInput {
   endedAt: number
   /** 拿锁内重读到的这一份和定好的版本标识拼出要写的版本（下钻用 recoveredVersion）；写入清单里带着 op。 */
   build: (current: MemoryRecord, versionId: string) => HistoryVersion
+}
+
+/**
+ * 在批次条目 entryId 名下补回一个历史版本（梦境运行里的 ctx.recoverVersion 和用户采纳下钻补回稿共用，在写入段里调用）：
+ * 按 basis 的作用域键和 id 在 scope 里找到这一份，按位置算仍在用、扫描指纹等于 basis、写入许可对 initiator 放行、这一层的历史读全了，
+ * build 拼出的版本记录不含疑似密钥（hasSecret），才先在条目上记回执（appendRecoveredVersion）、再写版本文件。
+ * 读完历史、记回执之前再定位一次、按同一个比较复核（不拿锁的手改可能落在复核和写之间），版本按这次读到的拼。
+ * 条目已不在回 entry-gone（调用方定怎么收）；写版本文件出错原样抛出（回执留着，撤销时找不到那一版照样拿掉回执）。
+ */
+export async function writeRecoveredVersion(
+  entryId: string, scope: Scope, input: RecoverVersionInput, initiator: string,
+  deps: { store: Pick<MemoryStore, 'locate' | 'history'>; decisions: Pick<DreamsRunDeps['decisions'], 'appendRecoveredVersion'>; now: () => number },
+): Promise<RecoverVersionOutcome | { kind: 'entry-gone' }> {
+  const found = await deps.store.locate(input.basis.memoryId, scope)
+  const blocked = recoverBlock(found, input.basis, initiator, deps.now())
+  if (blocked !== undefined) return { kind: 'skipped', reason: blocked }
+  const layer = layerOf(found!)
+  const listing = await deps.store.history.list(layer, found!.record.id)
+  if (!listing.isComplete) return { kind: 'skipped', reason: 'history-unreadable' }
+  const again = await deps.store.locate(input.basis.memoryId, scope)
+  const changed = recoverBlock(again, input.basis, initiator, deps.now())
+  if (changed !== undefined) return { kind: 'skipped', reason: changed }
+  const versionId = newVersionId(input.endedAt, listing.versions.map(v => v.versionId))
+  const version = recoveredVersionAt(again!, versionId, input.build)
+  if (version === undefined) return { kind: 'skipped', reason: 'has-secret' }
+  const isNoted = await deps.decisions.appendRecoveredVersion(entryId, { op: input.op, memoryId: found!.record.id, scopeKey: input.basis.scopeKey, versionId, at: deps.now() })
+  if (!isNoted) return { kind: 'entry-gone' }
+  await deps.store.history.write(layer, version)
+  return { kind: 'applied', versionId }
+}
+
+/**
+ * 补回的那一版还能不能写到这一份上：找到了、作用域键等于 basis、按位置算仍在用、扫描指纹等于 basis、写入许可对 initiator 放行。
+ * 能写回 undefined，否则回跳过的原因。首次补回（writeRecoveredVersion）和采纳补回稿时补写回执里那一版用同一个比较。
+ */
+export function recoverBlock(found: LocatedFile | undefined, basis: OpBasis, initiator: string, now: number): 'gone' | 'basis-changed' | 'locked' | undefined {
+  if (found === undefined || scopeKeyOf(found.record) !== basis.scopeKey || byPosition(found).status !== 'active') return 'gone'
+  if (scanFingerprint(found.record) !== basis.fingerprint) return 'basis-changed'
+  if (writeGate(initiator, found.record, now) === 'locked') return 'locked'
+  return undefined
+}
+
+/** 按定好的版本标识拼出要补回的那一版；含疑似密钥（hasSecret）时不给，不写。 */
+export function recoveredVersionAt(found: LocatedFile, versionId: string, build: RecoverVersionInput['build']): HistoryVersion | undefined {
+  const version = build(found.record, versionId)
+  return hasSecret(version.record) ? undefined : version
 }
 
 /** 后台新建要的：拼好的记录（id 定好）、写入段里的复核、提交后接在回执后面的步骤。 */
@@ -493,20 +539,9 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       async recoverVersion(input) {
         if (shouldStop()) return { kind: 'skipped', reason: 'stopped' }
         const outcome = await withEntry(id => deps.store.writeSection(async (): Promise<RecoverVersionOutcome> => {
-          const found = await deps.store.locate(input.basis.memoryId, scope)
-          if (found === undefined || scopeKeyOf(found.record) !== input.basis.scopeKey || byPosition(found).status !== 'active') return { kind: 'skipped', reason: 'gone' }
-          if (scanFingerprint(found.record) !== input.basis.fingerprint) return { kind: 'skipped', reason: 'basis-changed' }
-          if (writeGate(DREAMS_INITIATOR, found.record, deps.now()) === 'locked') return { kind: 'skipped', reason: 'locked' }
-          const layer = layerOf(found)
-          const listing = await deps.store.history.list(layer, found.record.id)
-          if (!listing.isComplete) return { kind: 'skipped', reason: 'history-unreadable' }
-          const versionId = newVersionId(input.endedAt, listing.versions.map(v => v.versionId))
-          const version = input.build(found.record, versionId)
-          if (hasSecret(version.record)) return { kind: 'skipped', reason: 'has-secret' }
-          const isNoted = await deps.decisions.appendRecoveredVersion(id, { op: input.op, memoryId: found.record.id, scopeKey: input.basis.scopeKey, versionId, at: deps.now() })
-          if (!isNoted) throw new DreamsEntryGone()
-          await deps.store.history.write(layer, version)
-          return { kind: 'applied', versionId }
+          const written = await writeRecoveredVersion(id, scope, input, DREAMS_INITIATOR, deps)
+          if (written.kind === 'entry-gone') throw new DreamsEntryGone()
+          return written
         }))
         if (outcome.kind === 'skipped' && outcome.reason !== 'stopped') noteSkipped('recover-version', input.basis.memoryId, outcome.reason)
         return outcome

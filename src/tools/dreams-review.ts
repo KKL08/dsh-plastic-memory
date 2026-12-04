@@ -16,7 +16,7 @@ import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import { CREATE_RECEIPT_FIELDS, scanFingerprint, scopeKeyOf } from '../governance/changeset.ts'
 import { CHANGE_RECEIPT_STEP, changeReceiptStep, ledgerSteps, reviewConclusionStep, reviewDraftAdoptedStep } from '../governance/op-steps.ts'
-import { genId, type ReviewDraftRecord, type ReviewReportItem, type SessionReviewReport } from '../governance/schema.ts'
+import { genId, type PendingDecision, type ReviewDraftRecord, type ReviewReportItem, type SessionReviewReport } from '../governance/schema.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { numberDialogue, type DialogueRef } from '../governance/session-excerpt.ts'
 import { drillExcerpts } from '../governance/drill-down.ts'
@@ -596,7 +596,7 @@ export interface ReviewDraftDeps {
   store: MemoryStore
   decisions: PendingDecisionsStore
   snapshots: SnapshotStore
-  /** 梦境侧表和范围认领：采纳前在写入段里查这批的运行还在不在跑（见 isRunLive）。 */
+  /** 梦境侧表和范围认领：采纳前在写入段里查这个范围有没有梦境在跑（见 isDreamsRunning）。 */
   dreams: Pick<DreamsStore, 'read'>
   checkups: Pick<CheckupRecordStore, 'isInProgress'>
   log?: MemoryLogger
@@ -607,11 +607,12 @@ export interface ReviewDraftDeps {
  * 采纳一份稿的结果：adopted 写下了（memoryId 是新建或补证的那条，receiptOp 是回执的 op，可单撤）；stale 稿已不是待定的、
  * 或补证的目标已不是交给用户时那一份；gone 条目或稿不在；busy 这批条目正被别处处理。
  */
-export type AdoptReviewResult = { kind: 'adopted'; memoryId: string; receiptOp: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'busy' }
+/** 采纳一份稿的结果：adopted 写下了，receiptOp 是回执的 op（可单撤）；failed 这次运行的条目读不出，什么都没写。 */
+export type AdoptReviewResult = { kind: 'adopted'; memoryId: string; receiptOp: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'busy' } | { kind: 'failed' }
 
 /**
  * 采纳回看补记交给用户的一份稿（界面里用户点的）：占住这批条目，按稿里定好的动作新建这一条，或对目标补证。
- * 这批的运行还在跑时回 busy：在写入段里复核，运行的两次追加之间条目没人占着，不能只看占不占得到条目。
+ * 这个范围有梦境在跑时回 busy（isDreamsRunning）：在写入段里复核，运行的两次追加之间条目没人占着，不能只看占不占得到条目。
  * 回执记进同一条批次条目；稿改成已采纳的那一步和回执在同一个操作日志行里，崩溃后补做，不会采纳两次。
  * 「稿已采纳」步骤的处理器要已登记（接线层启动时登记 reviewSteps）。
  */
@@ -635,39 +636,49 @@ export async function adoptReviewDraft(entryId: string, itemId: string, deps: Re
 }
 
 /**
- * 一份稿此刻能不能采纳：还是待定的，且所在的批次没有整批撤销过（用户撤掉一整次运行，它留下的稿也不再写入）。
- * 采纳在写入段里按它复核，报告里的「能采纳」也用它。
+ * 这次运行整次撤销过的时刻（不管撤没撤干净）：条目上的标记，上一版只在回看补记报告上记。没撤过为 undefined。
+ * 整次撤销过的运行留下的稿（回看补记的、推断补充的）都不能再采纳。
  */
-export function isDraftAdoptable(item: Pick<ReviewReportItem, 'draft' | 'draftState'>, report: Pick<SessionReviewReport, 'undoneAt'>): boolean {
-  return item.draft !== undefined && item.draftState === 'open' && report.undoneAt === undefined
+export function batchUndoneAt(entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>): number | undefined {
+  return entry.batchUndoneAt ?? entry.sessionReview?.undoneAt
 }
 
 /**
- * 这批条目对应的梦境运行此刻还在跑：范围被认领，且记录里这次运行开始了、还没停下（isRunUnstopped）。
- * 认领着时侧表读不全，分不清是不是它，按还在跑算。
+ * 一份稿此刻能不能采纳：还是待定的，且所在的批次没有整次撤销过（用户撤掉一整次运行，它留下的稿也不再写入）。
+ * 采纳在写入段里按它复核，报告里的「能采纳」也用它。
  */
-async function isRunLive(entryId: string, deps: Pick<ReviewDraftDeps, 'decisions' | 'dreams' | 'checkups'>): Promise<boolean> {
-  const label = (await deps.decisions.listSettled()).find(d => d.id === entryId)?.workspaces?.[0]
-  if (label === undefined) return false
-  const scope = scopeOfLedger(label)
-  if (!(await deps.checkups.isInProgress(scope))) return false
-  const state = await deps.dreams.read()
-  return !state.isComplete || isRunUnstopped(state.records.get(scopeKey(scope)), entryId)
+export function isDraftAdoptable(item: Pick<ReviewReportItem, 'draft' | 'draftState'>, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>): boolean {
+  return item.draft !== undefined && item.draftState === 'open' && batchUndoneAt(entry) === undefined
 }
 
-async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord } | { kind: 'stale' } | { kind: 'gone' }> {
-  const report = (await deps.decisions.listSettled()).find(d => d.id === entryId)?.sessionReview
-  const item = report?.items.find(i => i.id === itemId)
-  if (item?.draft === undefined) return { kind: 'gone' }
-  return isDraftAdoptable(item, report!) ? { kind: 'ok', item, draft: item.draft } : { kind: 'stale' }
+/**
+ * 这个范围此刻有记忆梦境在跑（不管是哪一次运行）：范围被认领，且记录里有一次运行开始了、还没停下。
+ * 认领着时侧表读不全，分不清是不是梦境，按在跑算。采纳稿（回看补记的、推断补充的）都在写入段里按它复核，在跑时回 busy。
+ */
+export async function isDreamsRunning(scope: Scope, deps: Pick<ReviewDraftDeps, 'dreams' | 'checkups'>): Promise<boolean> {
+  if (!(await deps.checkups.isInProgress(scope))) return false
+  const state = await deps.dreams.read()
+  const unfinished = state.records.get(scopeKey(scope))?.unfinished
+  return !state.isComplete || (unfinished !== undefined && isRunUnstopped({ unfinished }, unfinished.runId))
+}
+
+/** 一份稿此刻在条目上的样子：failed 条目读不出（不能当成不在）；gone 条目或稿不在；stale 已不能采纳（见 isDraftAdoptable）。 */
+async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord; label: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }> {
+  const checked = await deps.decisions.getChecked(entryId)
+  if (checked.kind === 'unreadable') return { kind: 'failed' }
+  const entry = checked.kind === 'found' ? checked.entry : undefined
+  const item = entry?.sessionReview?.items.find(i => i.id === itemId)
+  const label = entry?.workspaces?.[0]
+  if (item?.draft === undefined || label === undefined) return { kind: 'gone' }
+  return isDraftAdoptable(item, entry!) ? { kind: 'ok', item, draft: item.draft, label } : { kind: 'stale' }
 }
 
 async function adoptAsCreate(entryId: string, itemId: string, draft: ReviewDraftRecord, anchor: ChangeAnchor, deps: ReviewDraftDeps): Promise<AdoptReviewResult> {
   return deps.store.writeSection(async (): Promise<AdoptReviewResult> => {
-    // 段内再看一眼：别的进程刚采纳、忽略过就不写；运行还在往这批追加就等它结束
+    // 段内再看一眼：别的进程刚采纳、忽略过就不写；这个范围有梦境在跑就等它结束
     const again = await draftOf(entryId, itemId, deps)
     if (again.kind !== 'ok') return again
-    if (await isRunLive(entryId, deps)) return { kind: 'busy' }
+    if (await isDreamsRunning(scopeOfLedger(again.label), deps)) return { kind: 'busy' }
     const workspacePath = await workspaceOfEntry(entryId, deps)
     if (workspacePath === undefined) return { kind: 'gone' }
     const at = deps.now()
@@ -699,10 +710,10 @@ async function workspaceOfEntry(entryId: string, deps: Pick<ReviewDraftDeps, 'de
 
 async function adoptAsCorroborate(entryId: string, itemId: string, adopt: Extract<ReviewAdopt, { kind: 'corroborate' }>, anchor: ChangeAnchor, deps: ReviewDraftDeps): Promise<AdoptReviewResult> {
   return deps.store.writeSection(async (): Promise<AdoptReviewResult> => {
-    // 段内（进段时操作日志已补做完）再看一眼：上次采纳已写下、只差把稿改成已采纳时，这里已不是待定的；运行还在跑就等它结束
+    // 段内（进段时操作日志已补做完）再看一眼：上次采纳已写下、只差把稿改成已采纳时，这里已不是待定的；这个范围有梦境在跑就等它结束
     const again = await draftOf(entryId, itemId, deps)
     if (again.kind !== 'ok') return again
-    if (await isRunLive(entryId, deps)) return { kind: 'busy' }
+    if (await isDreamsRunning(scopeOfLedger(again.label), deps)) return { kind: 'busy' }
     const r = await applyChangeset([{
       id: `adopt-${itemId.slice(0, 12)}`, kind: 'corroborate', memoryId: adopt.memoryId, scopeKey: adopt.scopeKey,
       basis: [{ memoryId: adopt.memoryId, scopeKey: adopt.scopeKey, fingerprint: adopt.fingerprint }],

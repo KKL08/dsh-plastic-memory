@@ -1,10 +1,10 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { GLOBAL_SCOPE_KEY } from '../scope.ts'
-import { linkIdsSchema, memoryRecordSchema, optionalInstant } from '../record-schema.ts'
+import { linkIdsSchema, memoryRecordSchema, optionalInstant, sourceAnchorSchema } from '../record-schema.ts'
 import type { IndexPlan } from '../topic-ops.ts'
 import { MODEL_CHANGE_KINDS, PROPOSAL_ACTIONS, PROPOSAL_SOURCES, SUGGESTION_FAILURE_KINDS, SUGGESTION_PARSE_STAGES } from '../contract-codes.ts'
-import { changeOpSchema, changeReceiptSchema, copyKey } from './changeset.ts'
+import { changeOpSchema, changeReceiptSchema, copyKey, fieldPatchSchema, opBasisSchema } from './changeset.ts'
 
 /** 与 mem_ id 同模式（pipeline.ts），不引入 nanoid。 */
 export function genId(prefix: string): string {
@@ -397,7 +397,9 @@ export type DrillExcerpt = z.infer<typeof drillExcerptSchema>
  * drills：实际读了几处（占名额的）；archivedSessionsRead：读了几个存档会话（按会话去重）；
  * unreadable：确认读不到的锚（会话没了、标了不回看、锚失效、锚那段没有可读的消息）；
  * filled：直接补上的（refine 的回执在 changes 里、id 等于 opId；recovered 的回执在 recoveredVersions 里、op 等于 opId）；
- * proposals：依据里有推断的，交给用户的稿（已遮盖）。
+ * proposals：依据里有推断的，交给用户的稿（已遮盖）。采纳要用的几项都可选（上一个发布版写的稿没有，也不能采纳）：
+ * id 是这份稿的身份（同时是采纳时的操作 id），state 是 open 等用户定、adopted 采纳了（receiptOp 随之记上）、dismissed 不用了；
+ * basis 是出稿时读到的那条记忆，expect 是细化稿出稿时正文、摘要的原值，anchor 是补回稿那一版的出处。
  */
 export const drillDownReportSchema = z.object({
   drills: z.number().int().nonnegative(),
@@ -407,6 +409,8 @@ export const drillDownReportSchema = z.object({
   proposals: z.array(z.object({
     memoryId: z.string(), gap: z.string(), kind: z.string(), content: z.string(),
     summary: z.string().optional(), factTime: z.string().optional(), reason: z.string().optional(), excerpts: z.array(drillExcerptSchema),
+    id: z.string().optional(), state: z.string().optional(), receiptOp: z.string().optional(),
+    basis: opBasisSchema.optional(), expect: fieldPatchSchema.optional(), anchor: sourceAnchorSchema.optional(),
   })),
 })
 export type DrillDownReport = z.infer<typeof drillDownReportSchema>
@@ -527,6 +531,11 @@ const pendingDecisionObjectSchema = z.object({
   drillDown: drillDownReportSchema.optional(),
   /** 记忆梦境的一次运行（brewing-dreams-run）：这次的回看补记报告，见 sessionReviewReportSchema。 */
   sessionReview: sessionReviewReportSchema.optional(),
+  /**
+   * 记忆梦境的一次运行（brewing-dreams-run）：整次撤销执行过的时刻（撤没撤干净都记）。有它的运行留下的稿都不能再采纳。
+   * 上一个发布版读到时丢掉它，那时只有回看补记报告上的 undoneAt 挡回看补记的稿。
+   */
+  batchUndoneAt: z.number().optional(),
   /** 只挂关联、前提的保存（link）：这一次新加的 id（已有的不算）。撤销只去掉这些。其余条目没有此字段。 */
   links: linkIdsSchema.optional(),
   /** 模型改写、替代：哪个会话里哪次 memory_save 调用改的（对话卡按 callId、右侧栏按 sessionId 认领）；替代时 by 是替代它的那条。 */
