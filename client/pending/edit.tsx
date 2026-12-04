@@ -9,7 +9,7 @@ import { Button } from '../ui/Button.tsx'
 import { CrossIcon } from '../ui/CrossIcon.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
-import { useReportEditState, type EditState } from './edit-modes.tsx'
+import { closeOnEscape, useReportEditState, type EditState } from './edit-modes.tsx'
 
 export interface EditDraft { content: string; name: string; summary: string; tags: string[] }
 
@@ -64,7 +64,7 @@ export function EditPanel({ initial, original, isMerge, unavailable, onCancel, o
   }
 
   return (
-    <div ref={root} className="pm-edit">
+    <div ref={root} className="pm-edit" onKeyDown={closeOnEscape(onCancel, unavailable !== undefined)}>
       <label className="pm-edit-label" htmlFor={`${id}-content`}>{t('pending.edit.content')}</label>
       <textarea
         id={`${id}-content`}

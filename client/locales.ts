@@ -93,6 +93,7 @@ export const zh = {
   'source.none': '无出处',
   'memory.expired': '不再带入对话',
   'memory.expand': '展开',
+  'memory.scrollText': '「{name}」的原文，可滚动',
   'memory.collapse': '收起',
   'memory.delegated.pending': '子 agent 写入 · 第 {depth} 层 · 待确认',
   'memory.delegated.main': '子 agent 写入 · 第 {depth} 层 · 主会话已接受',
@@ -105,6 +106,7 @@ export const zh = {
 
   'conflict.title': '两条记忆互相矛盾，等你决定',
   'conflict.side': '记忆 {side}',
+  'conflict.baselineSide': '指令文件',
   'conflict.purgedSide': '「{name}」含密钥，已彻底删除。如果它是真的凭证，记得去换一个新的。',
   'conflict.purgedMemory': '这条记忆含密钥，已彻底删除。如果它是真的凭证，记得去换一个新的。',
   'conflict.twoSentences': '{first}{second}',
@@ -228,6 +230,7 @@ export const en: Record<LocaleKey, string> = {
   'source.none': 'No source',
   'memory.expired': 'No longer brought into chats',
   'memory.expand': 'Expand',
+  'memory.scrollText': 'Text of “{name}”, scrollable',
   'memory.collapse': 'Collapse',
   'memory.delegated.pending': 'Written by a subagent · level {depth} · pending review',
   'memory.delegated.main': 'Written by a subagent · level {depth} · accepted by the main session',
@@ -240,6 +243,7 @@ export const en: Record<LocaleKey, string> = {
 
   'conflict.title': 'Two memories contradict each other',
   'conflict.side': 'Memory {side}',
+  'conflict.baselineSide': 'Instruction file',
   'conflict.purgedSide': '“{name}” held a secret and was deleted permanently. If it was a real credential, remember to rotate it.',
   'conflict.purgedMemory': 'This memory held a secret and was deleted permanently. If it was a real credential, remember to rotate it.',
   'conflict.twoSentences': '{first} {second}',

@@ -179,7 +179,7 @@ function raisedText(result: RaiseResult): LocaleKey {
   }
 }
 
-export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavailable, applyFeedback, initialRequest = '', titleOf, backLabel, canRaiseConflict, onOpenDecision }: {
+export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavailable, applyFeedback, initialRequest = '', isAutoPlan = false, titleOf, backLabel, canRaiseConflict, onOpenDecision }: {
   items: readonly BatchItem[]
   /** 视图里此刻的记忆（视图没到时缺省）：有记忆刚被别处改过时，等这几条换成新版本再重建清单。 */
   latest?: readonly MemoryCard[] | undefined
@@ -197,6 +197,8 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
   applyFeedback?: ReactNode
   /** 要求框的预填（待处理里三条以上内容重复的「合并」）；缺省空着。 */
   initialRequest?: string
+  /** 要求已经写好（待处理卡「其他处理」里写的）：展开就按它出计划，不再停在写要求。 */
+  isAutoPlan?: boolean
   /** 标题（按清单条数）；缺省「处理所选的 N 条」。 */
   titleOf?: (n: number) => string
   /** 右上角回去的按钮；缺省「返回列表」。 */
@@ -301,6 +303,13 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
     seq.current += 1
     setStage({ kind: 'request' })
   }
+  // 要求已经写好：挂上就出一次计划
+  const autoOnce = useRef(isAutoPlan)
+  useEffect(() => {
+    if (!autoOnce.current || session.kind !== 'ready') return
+    autoOnce.current = false
+    generate()
+  }, [session.kind])
   /** 交给模型看这两条：建了卡留在这一页给结果行；这一对已有未处理的卡直接去定位它；失败留在这一步。 */
   const raise = () => {
     if (session.kind !== 'ready' || refreshing !== undefined || !isConflict) return

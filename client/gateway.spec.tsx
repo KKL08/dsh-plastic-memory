@@ -1,6 +1,6 @@
 // 宿主网关：它本身就是进程边界的适配层，这里给它一个假的宿主 ctx（远程调用 + 标准 props），断言它发出的命令与读出的视图。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView } from '../src/gui/contract.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, parseView, PROBE_INCOMPLETE, viewPath, type BorrowedSession } from './gateway.ts'
@@ -923,9 +923,9 @@ describe('createHostGateway', () => {
         await new Promise<void>((resolve) => { finishDraft = resolve })
         return reply({ ok: true, cmd: 'draft-edit', draft: { content: '本项目用 pnpm。', summary: '包管理器' }, model: 'deepseek-flash' })
       })
-      fireEvent.click(await screen.findByRole('button', { name: '修改' }))
-      fireEvent.click(screen.getByRole('button', { name: '生成修改' }))
-      expect(screen.getByText('正在生成修改……')).toBeInTheDocument()
+      fireEvent.click(await screen.findByRole('button', { name: '按建议处理' }))
+      // 按建议处理等问到模型后自动生成
+      expect(await screen.findByText('正在生成修改……')).toBeInTheDocument()
       switchSession()
       expect(screen.getByText('正在生成修改……')).toBeInTheDocument()
       await act(async () => { finishDraft!() })
@@ -934,8 +934,8 @@ describe('createHostGateway', () => {
 
     it('手动改到一半：编辑框和改过的正文都还在', async () => {
       const { switchSession } = setup(async (_sid, line) => reply({ ok: true, cmd: line.split(' ')[1] }))
-      fireEvent.click(await screen.findByRole('button', { name: '修改' }))
-      fireEvent.click(screen.getByRole('tab', { name: '手动改' }))
+      fireEvent.click(await screen.findByRole('button', { name: '其他处理' }))
+      fireEvent.click(within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '自己动手改' }))
       fireEvent.change(screen.getByRole('textbox', { name: '正文' }), { target: { value: '本项目用 pnpm。' } })
       switchSession()
       expect(screen.getByRole('textbox', { name: '正文' })).toHaveValue('本项目用 pnpm。')

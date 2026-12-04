@@ -18,7 +18,7 @@ import { Button } from '../ui/Button.tsx'
 import { keepFocusInPlace, useReturnFocus } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import type { EditDraft } from './edit.tsx'
-import { useReportEditState, type EditPhase, type EditState } from './edit-modes.tsx'
+import { closeOnEscape, useReportEditState, type EditPhase, type EditState } from './edit-modes.tsx'
 
 type DraftCommand = Extract<MemoryCommand, { cmd: 'draft-edit' }>
 
@@ -72,7 +72,7 @@ export function ModelBusy({ label, onStop }: { label: string; onStop: () => void
   )
 }
 
-export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, session, unavailable, onClose, onApply, onStateChange }: {
+export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, session, unavailable, onClose, onApply, onStateChange, isAuto = false, other }: {
   /** 一条，或合并时两条（卡片上的左右顺序）。 */
   memories: readonly [MemoryCard] | readonly [MemoryCard, MemoryCard]
   /** 从建议整理卡来时的建议类型（要求可不写，按它的默认要求）；记忆查看里没有，要求必填。 */
@@ -90,6 +90,13 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
   onClose: () => void
   onApply: (draft: EditDraft) => void
   onStateChange?: (state: EditState) => void
+  /** 「按建议处理」打开的：一打开就按建议类型的默认要求生成，不先停在写要求。 */
+  isAuto?: boolean
+  /**
+   * 待处理卡「其他处理」打开的：提问换成卡片的问法，快捷意图换成这张卡的「直接处理」（点了交给卡片，不填要求框），
+   * 占位跟这张卡的例子，要求必填（不带建议类型的默认要求，免得和按建议处理是同一件事），生成按钮是「交给模型整理」。
+   */
+  other?: { ask: string; intents: readonly Intent[]; onPick: (id: string) => void; unavailable: string | undefined; placeholder: string }
 }) {
   const t = useT()
   const id = useId()
@@ -126,6 +133,8 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
 
   const isRequired = adviceType === undefined
   const isSingle = memories.length === 1
+  // 按建议处理：打开就生成一次（只在挂上后第一次知道模型可用时）
+  const autoOnce = useRef(isAuto)
   const generate = () => {
     if (session.kind !== 'ready') return
     const text = request.trim()
@@ -156,35 +165,48 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
     seq.current += 1
     setPhase({ kind: 'ask' })
   }
+  // 等知道模型可不可用再生成：拿不到模型时停在写要求那一步，写明原因，不发请求
+  useEffect(() => {
+    if (!autoOnce.current || session.kind !== 'ready' || model.status === 'unknown') return
+    autoOnce.current = false
+    if (model.status === 'ready') generate()
+  }, [session.kind, model.status])
 
+  // 「其他处理」的展开区自己接 Esc（编辑面板的 Esc 归外壳）：命令在途或等确认时不收起，生成中照样收起
+  const onKeyDown = closeOnEscape(onClose, unavailable !== undefined)
   if (phase.kind === 'busy') {
     return (
-      <div ref={root} className="pm-edit">
+      <div ref={root} className="pm-edit" onKeyDown={onKeyDown}>
         <ModelBusy label={t('pending.model.busy')} onStop={stop} />
       </div>
     )
   }
 
   if (phase.kind === 'ask') {
-    const foot = requestFootOf(model, isRequired && request.trim() === '', t)
+    const foot = requestFootOf(model, isRequired && request.trim() === '', t, undefined, other !== undefined ? 'pending.unified.emptyRequest' : undefined)
+    // 「其他处理」的要求框空着时底栏不另写提示，按钮置灰就够
+    const hint = other !== undefined && model.status !== 'unavailable' && request.trim() === '' ? '' : foot.hint
     return (
-      <div ref={root} className="pm-edit">
+      <div ref={root} className="pm-edit" onKeyDown={onKeyDown}>
         <RequestBox
           id={id}
-          label={isRequired ? t('library.model.ask') : t('pending.model.ask', { type: typeTitle ?? '' })}
+          label={other !== undefined ? other.ask : isRequired ? t('library.model.ask') : t('pending.model.ask', { type: typeTitle ?? '' })}
           value={request}
           onChange={setRequest}
-          intents={isSingle ? SINGLE_INTENTS : undefined}
-          placeholder={isSingle ? t('library.model.placeholder') : undefined}
+          intents={other !== undefined ? (other.intents.length > 0 ? other.intents : undefined) : isSingle ? SINGLE_INTENTS : undefined}
+          intentsLabel={other !== undefined ? t('pending.unified.direct') : undefined}
+          onPick={other?.onPick}
+          unavailable={other?.unavailable}
+          placeholder={other !== undefined ? other.placeholder : isSingle ? t('library.model.placeholder') : undefined}
         />
         {isRequired
           ? <p className="pm-model-note"><Icon name="info" size={14} /><span>{t('library.model.note')}</span></p>
           : null}
         {phase.error !== undefined ? <p className="pm-pending-error" role="alert">{phase.error}</p> : null}
         <div className="pm-edit-foot">
-          <span className="pm-edit-hint">{foot.hint}</span>
+          <span className="pm-edit-hint">{hint}</span>
           <Button variant="ghost" unavailable={unavailable} onClick={onClose}>{t('pending.cancel')}</Button>
-          <Button variant="primary" unavailable={unavailable ?? foot.blocked} onClick={generate}>{t('pending.model.generate')}</Button>
+          <Button variant="primary" unavailable={unavailable ?? foot.blocked} onClick={generate}>{t(other !== undefined ? 'pending.unified.handOff' : 'pending.model.generate')}</Button>
         </div>
       </div>
     )
@@ -192,7 +214,7 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
 
   const { draft } = phase
   return (
-    <div ref={root} className="pm-edit pm-model-result">
+    <div ref={root} className="pm-edit pm-model-result" onKeyDown={onKeyDown}>
       <DraftCompare memories={memories} base={base} draft={draft} keeper={keeper} />
       <div className="pm-edit-foot">
         <span className="pm-edit-hint" />
@@ -271,11 +293,12 @@ export function DraftCompare({ memories, base, draft, keeper }: {
 
 /**
  * 写要求区：标签、快捷意图（给了才有）、要求框。点快捷意图把模板换进要求框（替换原有内容）、按钮按下，
- * 选中第一个「___」等用户改。单条修改、待处理卡的让模型改、冲突卡的补充要求共用。
- * 没有模板的意图不填要求框，点了交给 onPick（补充要求里的保留 A、B 这类直接处理）。
+ * 选中第一个「___」等用户改。单条修改、待处理卡的按建议处理和其他处理、冲突卡的其他处理共用。
+ * 没有模板的意图不填要求框，点了交给 onPick（其他处理里的保留 A、B 这类直接处理）。
  * 给了 selection 时按下状态由调用方定：没有模板的项按 pressed 显示按下，这时带模板的项都不显示按下；点带模板的项先告诉调用方再填模板。
+ * 给了 templatesLabel 时带模板的项单独一组、放在要求框下面（待处理卡的「常用要求」），上面那组只剩直接处理。
  */
-export function RequestBox({ id, label, value, onChange, intents, intentsLabel, onPick, placeholder, unavailable, selection }: {
+export function RequestBox({ id, label, value, onChange, intents, intentsLabel, templatesLabel, onPick, placeholder, unavailable, selection }: {
   /** 要求框的 id 前缀（同一面板里的 useId）。 */
   id: string
   label: string
@@ -284,6 +307,8 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
   intents?: readonly Intent[] | undefined
   /** 快捷意图那一组的标签，缺省「快捷意图」的说法。 */
   intentsLabel?: string | undefined
+  /** 带模板的项另成一组放在要求框下面时，那一组的标签。 */
+  templatesLabel?: string | undefined
   onPick?: ((id: string) => void) | undefined
   placeholder?: string | undefined
   /** 快捷意图暂不可用的原因（冲突卡的裁决命令在途、等确认时）：按钮标不可用、点击被吞掉。 */
@@ -303,37 +328,38 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
     const at = el.value.indexOf(INTENT_BLANK)
     if (at >= 0) el.setSelectionRange(at, at + INTENT_BLANK.length)
   }, [filled])
+  const group = (groupId: string, groupLabel: string, items: readonly Intent[]) => (
+    <div className="pm-intents" role="group" aria-labelledby={groupId}>
+      <span id={groupId} className="pm-intents-label">{groupLabel}</span>
+      <span className="pm-intents-list">
+        {items.map(intent => (
+          <Button
+            key={intent.id}
+            variant="quiet"
+            className="pm-intent"
+            unavailable={unavailable}
+            aria-pressed={intent.template === undefined
+              ? (selection === undefined ? undefined : selection.pressed === intent.id)
+              : selection?.pressed === undefined && picked === intent.id && value !== ''}
+            onClick={() => {
+              const { template } = intent
+              if (template === undefined) { onPick?.(intent.id); return }
+              selection?.onTemplate(intent.id)
+              onChange(t(template)); setPicked(intent.id); setFilled(n => n + 1)
+            }}
+          >
+            {intent.text !== undefined ? intent.text : t(intent.label)}
+          </Button>
+        ))}
+      </span>
+    </div>
+  )
+  const above = templatesLabel === undefined ? intents : intents?.filter(intent => intent.template === undefined)
+  const below = templatesLabel === undefined ? [] : intents?.filter(intent => intent.template !== undefined) ?? []
   return (
     <>
       <label className="pm-request-label" htmlFor={`${id}-ask`}>{label}</label>
-      {intents !== undefined
-        ? (
-          <div className="pm-intents" role="group" aria-labelledby={`${id}-intents`}>
-            <span id={`${id}-intents`} className="pm-intents-label">{intentsLabel ?? t('library.model.intents')}</span>
-            <span className="pm-intents-list">
-              {intents.map(intent => (
-                <Button
-                  key={intent.id}
-                  variant="quiet"
-                  className="pm-intent"
-                  unavailable={unavailable}
-                  aria-pressed={intent.template === undefined
-                    ? (selection === undefined ? undefined : selection.pressed === intent.id)
-                    : selection?.pressed === undefined && picked === intent.id && value !== ''}
-                  onClick={() => {
-                    const { template } = intent
-                    if (template === undefined) { onPick?.(intent.id); return }
-                    selection?.onTemplate(intent.id)
-                    onChange(t(template)); setPicked(intent.id); setFilled(n => n + 1)
-                  }}
-                >
-                  {t(intent.label)}
-                </Button>
-              ))}
-            </span>
-          </div>
-        )
-        : null}
+      {above !== undefined && above.length > 0 ? group(`${id}-intents`, intentsLabel ?? t('library.model.intents'), above) : null}
       <textarea
         ref={box}
         id={`${id}-ask`}
@@ -343,6 +369,7 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
         autoFocus
         onChange={(event) => { onChange(event.target.value) }}
       />
+      {templatesLabel !== undefined && below.length > 0 ? group(`${id}-templates`, templatesLabel, below) : null}
     </>
   )
 }
@@ -386,6 +413,8 @@ export const modelEditCss = `
 .pm-intents-label { flex-shrink: 0; margin-right: 2px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-intents-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .pm-intent[aria-pressed='true'] { background: var(--pm-pressed); color: var(--pm-text); }
+/* 带记忆名、项目名的选项（改留「…」作当前、删除「…」）：名字长时在按钮里折行，不撑出卡片 */
+.pm-btn.pm-intent { white-space: normal; height: auto; min-height: 24px; max-width: 100%; flex-shrink: 1; text-align: start; overflow-wrap: anywhere; }
 .pm-model-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-model-note svg { flex-shrink: 0; margin-top: 2px; }
 .pm-model-busy { display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--pm-text-2); }

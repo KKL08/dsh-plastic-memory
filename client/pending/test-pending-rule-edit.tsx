@@ -30,7 +30,7 @@ const flow = (applyResult: (command: MemoryCommand) => MemoryCommandResult, prep
   (command: MemoryCommand) => (command.cmd === 'prepare-rule-edit' ? prepare(command) : command.cmd === 'apply-rule-edit' ? applyResult(command) : ok(command))
 const applied = (command: MemoryCommand) => ok(command, { ruleEdit: { outcome: 'applied', operationId: 'op_1', fileName: 'AGENTS.md', source: 'suggestion' } })
 const confirmBlock = () => screen.getByRole('group', { name: '要修改 AGENTS.md 吗？' })
-const adopt = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '采纳建议' })) }) }
+const adopt = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) }) }
 const confirm = async () => { await act(async () => { fireEvent.click(within(confirmBlock()).getByRole('button', { name: '修改 AGENTS.md' })) }) }
 
 let clipboard: string[]
@@ -49,7 +49,7 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
     expect(screen.getByText('用 pnpm 安装依赖')).toBeInTheDocument()
     expect(screen.getByText('建议改的是 AGENTS.md 里的一句，改之前会先让你确认。')).toBeInTheDocument()
     expect(screen.queryByText('指令文件不会被改动，处理只针对这条记忆。')).toBeNull()
-    expect(screen.getByText('采纳后会改 AGENTS.md 里的这一句，改之前先让你确认，可以撤销。')).toBeInTheDocument()
+    expect(screen.getByText('会改 AGENTS.md 里的这一句，改之前先让你确认，可以撤销。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '看和原文的对照 ›' }))
     expect(screen.getByRole('region', { name: '生成建议时的这一句' })).toHaveTextContent(BEFORE)
     expect(screen.getByRole('region', { name: '改后' })).toHaveTextContent('用 pnpm 安装依赖')
@@ -112,8 +112,8 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
     expect(within(block).getByRole('region', { name: '现在这一行' }).querySelector('.pm-model-text')?.textContent).toBe(BEFORE)
     expect(within(block).getByRole('region', { name: '改后' }).querySelector('.pm-model-text')?.textContent).toBe(AFTER)
     expect(within(block).getByRole('button', { name: '取消' })).toHaveFocus()
-    expect(screen.queryByRole('button', { name: '采纳建议' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '补充要求' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '按建议处理' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '其他处理' })).toBeNull()
   })
 
   it('真实路径和发现路径相同、没有标题路径时只写路径', async () => {
@@ -130,7 +130,7 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
       act(cancel)
       expect(screen.queryByRole('group', { name: '要修改 AGENTS.md 吗？' })).toBeNull()
       expect(commands().map(c => c.cmd)).toEqual(['prepare-rule-edit'])
-      expect(screen.getByRole('button', { name: '采纳建议' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
     },
   )
 
@@ -180,7 +180,7 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
     expect(await screen.findByText(`AGENTS.md 里这一句已经改了，但没能记下来，这张卡上撤销不了。原来那一句是：${BEFORE}`)).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制原来那一句' })) })
     expect(clipboard).toEqual([BEFORE])
-    expect(screen.queryByRole('button', { name: '采纳建议' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '按建议处理' })).toBeNull()
   })
 
   it.each([
@@ -195,9 +195,9 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
     await adopt()
     if (step === '应用') await confirm()
     expect(await screen.findByRole('alert')).toHaveTextContent(text)
-    expect(screen.queryByRole('button', { name: '采纳建议' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '按建议处理' })).toBeNull()
     expect(screen.getByRole('button', { name: '复制改后的这一句' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '补充要求' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '其他处理' })).toBeInTheDocument()
   })
 
   it.each([
@@ -234,9 +234,9 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
       ? { ok: true, cmd: 'draft-proposal', proposal, model: 'deepseek-v4-flash' } as MemoryCommandResult
       : rest(command))
     const generate = async () => {
-      fireEvent.click(screen.getByRole('button', { name: '补充要求' }))
-      fireEvent.change(screen.getByRole('textbox', { name: '想怎么处理这条记忆？' }), { target: { value: '改指令文件' } })
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成处理方案' })) })
+      fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
+      fireEvent.change(screen.getByRole('textbox', { name: '想怎么处理这条？' }), { target: { value: '改指令文件' } })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '交给模型整理' })) })
     }
 
     it('方案和建议块同样写；标题下一句跟着方案；应用发带方案的准备，确认后结果卡写「按你的要求处理。」', async () => {
@@ -260,8 +260,8 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
       const { commands } = setup([card({ noSuggestion: { code: 'not-generated' } })], { respond: drafted(flow(applied)) })
       await generate()
       fireEvent.click(screen.getByRole('button', { name: '改要求' }))
-      fireEvent.change(screen.getByRole('textbox', { name: '想怎么处理这条记忆？' }), { target: { value: '把「所有」去掉' } })
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成处理方案' })) })
+      fireEvent.change(screen.getByRole('textbox', { name: '想怎么处理这条？' }), { target: { value: '把「所有」去掉' } })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '交给模型整理' })) })
       const second = commands().filter(c => c.cmd === 'draft-proposal').at(-1)
       expect(second).toMatchObject({ request: '把「所有」去掉', priorRequests: ['改指令文件'], previous: { action: 'edit-rule', reason: '照你说的改那一句。', ops: [], ruleEdit: proposal.ruleEdit } })
     })
@@ -282,7 +282,7 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
     expect(screen.getByText('Edit this line in AGENTS.md', { selector: 'strong' })).toBeInTheDocument()
     expect(screen.getByText('The suggestion changes one line in AGENTS.md. You confirm before anything changes.')).toBeInTheDocument()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Adopt suggestion' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply suggestion' })) })
     await waitFor(() => { expect(screen.getByRole('group', { name: 'Edit AGENTS.md?' })).toBeInTheDocument() })
     expect(screen.getByRole('button', { name: 'Edit AGENTS.md' })).toBeInTheDocument()
   })

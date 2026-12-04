@@ -5,7 +5,10 @@
 import type { LocaleKey } from '../locales.ts'
 
 /** template 缺省的是不填要求、交给调用方直接处理的候选项（冲突卡的保留 A、B 这类，见 RequestBox 的 onPick）。 */
-export interface Intent { id: string; label: LocaleKey; template?: LocaleKey }
+export type Intent =
+  | { id: string; label: LocaleKey; template?: LocaleKey; text?: undefined }
+  /** 按卡现算的显示名（「提升 X 里的这条」这类带名称的）：不填模板，点了交给 onPick。 */
+  | { id: string; text: string; label?: undefined; template?: undefined }
 
 /** 模板里等用户填的空。 */
 export const INTENT_BLANK = '___'

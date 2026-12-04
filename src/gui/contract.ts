@@ -322,6 +322,13 @@ export const defaultProjectViewSchema = z.object({
 })
 export type DefaultProjectView = z.infer<typeof defaultProjectViewSchema>
 
+/** 指令文件里的一句：file 是文件的显示路径（拆不出时为空），text 是那一句原文，path 是文件的绝对路径（有才能打开）。 */
+export const baselineLineSchema = z.object({ file: z.string(), text: z.string(), path: z.string().optional() })
+export type BaselineLine = z.infer<typeof baselineLineSchema>
+
+/** 内容过长的上限（字）：同体检规则检查的口径，卡上「理由：」用它；服务端由测试核对两边一致。 */
+export const BLOAT_LIMIT_CHARS = 2000
+
 /** 待处理项。冲突、体检的四种新发现、提升候选、超限来自待决账本（带 decisionId）；密钥、读不出的文件与建议整理从预读数据派生，不入账本。
  *  冲突一方定位不到时为 null（账本悬空引用，裁决会报错）。 */
 export const pendingItemSchema = z.discriminatedUnion('kind', [
@@ -358,6 +365,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('conflict-vertical'), level: levelOf('conflict-vertical'), decisionId: z.string(), firstSeenAt: z.number(), summary: z.string(),
     memory: memoryCardSchema.nullable(), baselineRef: z.string(),
+    /** 指令文件那一句（出处串拆好的；旧条目整串当原文、文件为空）。旧视图没有，卡上退回整串。 */
+    baseline: baselineLineSchema.optional(),
     /** 对规则条的矛盾：这一格归哪个范围（全局记忆对某个项目指令文件的归那个项目）。有它时卡片只属于这个范围；旧形状的条目没有。 */
     ruleOwner: scopeSchema.optional(),
     /** 处理建议（同横向；视图只核对记忆那一半，基线那一半采纳时核对）。和 noSuggestion 恰好有一个；记忆定位不到时两个都缺省。 */
@@ -454,6 +463,10 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('advice'), level: levelOf('advice'), type: z.enum(ADVICE_TYPES),
     memories: z.array(memoryCardSchema).min(1),
+    /** 语义体检来的（内容重复、放错层、表述不清）：命中那条发现的说明，卡上「理由：」照纯文本显示；规则类和很久没确认没有，旧视图也没有。不参与身份。 */
+    reason: z.string().optional(),
+    /** 和指令文件重复的一条：指令文件里重复的那一句（同垂直冲突的 baseline）；发现里没有出处串、旧视图没有。 */
+    baseline: baselineLineSchema.optional(),
   }),
 ])
 export type PendingItem = z.infer<typeof pendingItemSchema>

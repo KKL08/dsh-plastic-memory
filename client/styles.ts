@@ -33,6 +33,7 @@ import { pendingCss } from './pending/PendingTab.tsx'
 import { proposalCss } from './pending/proposal.tsx'
 import { ruleEditCss } from './pending/rule-edit.tsx'
 import { suggestionCss } from './pending/suggestion.tsx'
+import { unifiedCss } from './pending/unified.tsx'
 import { controlsCss } from './settings/controls.tsx'
 import { dialogueRecordsCss } from './settings/DialogueRecords.tsx'
 import { modelPickerCss } from './settings/ModelPicker.tsx'
@@ -46,7 +47,7 @@ import { settingsCss } from './ui/Settings.tsx'
 export const SLOT_STYLES = {
   page: {
     dismissButtonCss, memoryPageCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
-    deletedTabCss, editCss, editModesCss, globalDefaultCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss, ruleEditCss,
+    deletedTabCss, editCss, editModesCss, globalDefaultCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss, unifiedCss, ruleEditCss,
     dreamsTabCss, dreamsControlsCss, draftCardsCss, runReportCss, reviewSessionsCss,
   },
   sidebar: { confirmCss, modelChangeCss, sidebarTabCss },

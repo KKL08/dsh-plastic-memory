@@ -14,7 +14,7 @@
  * 带 newItem 进来时（状态条结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
-import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, scopeOfMemory, type CheckupView, type HealthView, type LibraryView, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
+import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, RETENTION_MS, retentionDays, scopeOfMemory, type CheckupView, type HealthView, type LibraryView, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
 import { isNewItem, markSeen, newItemIndex, readSeen, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
@@ -30,12 +30,13 @@ import { Icon } from '../ui/Icon.tsx'
 import { Arrival, useArrivals } from '../ui/motion.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
 import {
-  AdviceCard, adviceTitle, HorizontalCard, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, useCardAction, VerticalCard, type Outcome,
+  AdviceCard, adviceTitle, HorizontalCard, isPartialOutcome, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, useCardAction, VerticalCard, type Outcome,
 } from './cards.tsx'
 import { CrossDuplicateCard, ExceptionCard, MissedChangeCard, PremiseCard } from './findings.tsx'
 import { GlobalDefaultCard } from './global-default.tsx'
 import { ImportantPendingCard } from './important.tsx'
 import { RequestSlotsContext, useRequestSlots } from './proposal.tsx'
+import { RetentionDays } from './unified.tsx'
 import { BatchSuggesting, isMissingSuggestion, SuggestAll } from './suggestion.tsx'
 
 /** 建议整理先显示的行数，其余收进「展开其余 N 条」；要紧的两组全部显示。 */
@@ -110,6 +111,8 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   // 「移到项目…」默认选当前页面的项目，页面在全局时选借来的会话所在的项目
   const defaultProject = workspacePath ?? (current.status === 'ready' ? current.workspacePath : undefined)
   const projects = knownProjects(defaultProject, session, library.status === 'ready' ? library.data : undefined)
+  // 删除后「N 天内可恢复」的天数：视图里配置的保留期，旧视图没有时按缺省
+  const days = retentionDays((library.status === 'ready' ? library.data.retentionMs : undefined) ?? RETENTION_MS)
   const [recent, setRecent] = useState<Recent | undefined>(undefined)
   /** 此刻手上的待处理视图：撤销生效时记下这一份（点撤销时的那份在命令挂起期间可能已经换过，不能拿它当界线）。 */
   const latestPending = useRef(pending)
@@ -220,10 +223,10 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
       node: (
         <ItemSending.Provider value={onSending}>
           <ItemIsNew.Provider value={isNewRow}>
-            <ItemScopeNames.Provider value={scopeNames(item)}><BatchSuggesting.Provider value={batchCurrent}><RequestSlotsContext.Provider value={requestSlots}>
+            <ItemScopeNames.Provider value={scopeNames(item)}><BatchSuggesting.Provider value={batchCurrent}><RequestSlotsContext.Provider value={requestSlots}><RetentionDays.Provider value={days}>
               {/* 体检改判时同一条目原地换种类（id 不变）：按种类重挂，上一种卡里的本地状态（补充要求的草稿、展开的面板）不带过去 */}
               <Fragment key={item.kind}>{renderCard(item, (outcome) => { done({ item, index, outcome, undone: false }) }, refuse(item, index))}</Fragment>
-            </RequestSlotsContext.Provider></BatchSuggesting.Provider></ItemScopeNames.Provider>
+            </RetentionDays.Provider></RequestSlotsContext.Provider></BatchSuggesting.Provider></ItemScopeNames.Provider>
           </ItemIsNew.Provider>
         </ItemSending.Provider>
       ),
@@ -267,8 +270,10 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   // 「重要、等你定」撤销后还在等视图带回：那张卡马上会回来，不下「没有要处理的事」「都处理完了」的结论
   const isAwaitingHeld = isHeldUndo && !backInView
   const isEmpty = rows.length === 0
+  // 刚处理的那张只完成了一部分：留下的事要用户去看，不下「都处理完了」的结论
+  const isRecentPartial = recent !== undefined && !recent.undone && isPartialOutcome(recent.outcome)
   // 留下的只剩结果卡：这个范围处理完了
-  const isAllDone = !isEmpty && !isIncomplete && !isAwaitingHeld && !rows.some(row => row.isItem)
+  const isAllDone = !isEmpty && !isIncomplete && !isAwaitingHeld && !isRecentPartial && !rows.some(row => row.isItem)
   const refusedRow: Row | undefined = refused === undefined ? undefined : {
     key: `refused:${refused.key}`,
     level: refused.level,

@@ -4,11 +4,11 @@
  * 有方案时记忆下面是方案块：「建议：」会怎么改、「理由：」、「依据：」引用的对话（默认收起）。
  * 卡面按状态排，同横向冲突卡：
  * - 成员读不到：只有文字次操作「忽略这条发现」（服务端给 dismiss 时），先原位确认。
- * - 能交给模型（cards.tsx canGenerate）：有方案是「采纳方案」「补充要求」，没有方案只有「补充要求」；直接裁决收进输入区的常用处理。
- * - 不能交给模型：写原因，不给「补充要求」；有方案时「采纳方案」照常，后面是直接裁决排成一排。
+ * - 能交给模型（card-edit.ts canHandToModel）：有方案是「按建议处理」「其他处理」，没有方案只有「其他处理」；直接裁决收进输入区的「直接处理」。
+ * - 不能交给模型：写原因；「其他处理」展开只有「直接处理」一排和原因，有方案时「按建议处理」照常。
  * 直接裁决按原来那种发现（conflictDirectVerdicts）和服务端给的 verdicts 取交集；按钮的确认沿用原来那种发现的卡：
  * 原是冲突的，保留一方、都保留不算冲突、记成例外先原位确认；原是漏记的变化的，都保留不算冲突直接发；新的替换旧的走选择面板。
- * 「补充要求」的方案由卡片发 apply-proposal（带方案）；融合的结果卡同横向冲突，保留一方、都保留按现有裁决的结果卡。方案和摘录的文字都按纯文本显示。
+ * 「其他处理」里按要求生成的方案由卡片发 apply-proposal（带方案）；融合的结果卡同横向冲突，保留一方、都保留按现有裁决的结果卡。方案和摘录的文字都按纯文本显示。
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
@@ -24,12 +24,14 @@ import { Icon } from '../ui/Icon.tsx'
 import { ConflictRuling } from '../ui/ConflictRuling.tsx'
 import { SecretDeleteConfirm, SoftDeleteConfirm } from '../command/confirm.tsx'
 import {
-  blockedReasonOf, canGenerate, mergeSidesOf, newerOf, planMergedOf, projectNameOf, resolvedTo, ScopeChips, sentKindOf, titleOf, useCardAction,
+  blockedReasonOf, mergeSidesOf, newerOf, planMergedOf, projectNameOf, resolvedTo, ScopeChips, sentKindOf, titleOf, useCardAction, useFailOnOpen, useOpenFailures,
   type CardProps, type SentKind,
 } from './cards.tsx'
 import { ChoicePanel } from './choice.tsx'
 import { candidatesOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, type DirectVerdict } from './proposal.tsx'
 import { PlanSection } from './suggestion.tsx'
+import { canHandToModel } from './card-edit.ts'
+import { ActionRow, askOf, openMemory, OptionsPanel } from './unified.tsx'
 
 type Props = CardProps<'important-pending'>
 type Proposal = NonNullable<Props['item']['proposal']>
@@ -40,6 +42,7 @@ const CAUSE_NOTE = { important: 'pending.held.cause.important', locked: 'pending
 export function ImportantPendingCard({ item, session, now, typeLabel, onDone, onRefused }: Props) {
   const t = useT()
   const newerId = item.proposal?.newerId
+  const [openFailures, bump] = useOpenFailures()
   return (
     <div className="pm-pending-item">
       <ConflictRuling
@@ -55,7 +58,8 @@ export function ImportantPendingCard({ item, session, now, typeLabel, onDone, on
         projectName={projectNameOf(session)}
         headExtra={<ScopeChips />}
         badgeOf={m => (m.id === newerId ? <Chip variant="neutral">{t('pending.held.newer')}</Chip> : undefined)}
-        footer={<HeldActions item={item} session={session} now={now} onDone={onDone} onRefused={onRefused} />}
+        metaEndOf={m => openMemory(m, bump)}
+        footer={<HeldActions item={item} session={session} now={now} onDone={onDone} onRefused={onRefused} openFailures={openFailures} />}
       />
     </div>
   )
@@ -158,7 +162,7 @@ function Evidence({ excerpts, now }: { excerpts: readonly Excerpt[]; now: number
 /** 原位确认在问哪一个裁决。 */
 type Asking = { verdict: Exclude<ResolveVerdict, 'adopt' | 'as-versions' | 'keep-both'> }
 
-function HeldActions({ item, session, now, onDone, onRefused }: Pick<Props, 'item' | 'session' | 'now' | 'onDone' | 'onRefused'>) {
+function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pick<Props, 'item' | 'session' | 'now' | 'onDone' | 'onRefused'> & { openFailures: number }) {
   const t = useT()
   const gateway = useGateway()
   // 只读这个会话已知的模型状态：页面加载时不问（问一次会在借来的会话日志里留一条记录）
@@ -174,8 +178,11 @@ function HeldActions({ item, session, now, onDone, onRefused }: Pick<Props, 'ite
   const sent = useRef<SentKind>('other')
   const { left, right, decisionId, proposal, fromKind } = item
   const isModelUnavailable = model.status === 'unavailable' || isModelGone
-  const canRequest = canGenerate(left, right, isModelUnavailable)
-  const slot = useRequestSlot(decisionId, canRequest)
+  const canRequest = canHandToModel([left, right], isModelUnavailable)
+  /** 不能交给模型时「其他处理」展开的直接处理（不过模型）。 */
+  const [isOptionsOpen, setOptionsOpen] = useState(false)
+  // 展开时才问到拿不到模型：换成直接处理那一排；成员变了（含密钥等）照旧收起
+  const slot = useRequestSlot(decisionId, canRequest, () => { if (isModelUnavailable) setOptionsOpen(true) })
   // 同一条目换了一份方案或能用的裁决变了：开着的原位确认、选版本收起；拿不到模型的记忆、输入区和手上的方案照旧
   const shape = JSON.stringify([proposal ?? null, item.verdicts])
   useEffect(() => {
@@ -198,6 +205,7 @@ function HeldActions({ item, session, now, onDone, onRefused }: Pick<Props, 'ite
       return true
     },
   })
+  useFailOnOpen(openFailures, action)
   const run = (command: MemoryCommand) => {
     sent.current = sentKindOf(command)
     action.run(command)
@@ -229,7 +237,6 @@ function HeldActions({ item, session, now, onDone, onRefused }: Pick<Props, 'ite
   }
   // 不能交给模型时的原因（成员都在时）：含密钥、卡上没有版本、拿不到模型（同横向冲突卡）
   const blocked = isUnreadable || canRequest ? undefined : blockedReasonOf([left, right], isModelUnavailable, t)
-  const adoptButton = hasAdopt ? <Button variant="primary" unavailable={action.unavailable} onClick={() => { resolve('adopt') }}>{t('pending.held.adopt')}</Button> : null
 
   let row: ReactNode = null
   const side = asking === undefined ? undefined : loserOf(asking.verdict)
@@ -246,7 +253,7 @@ function HeldActions({ item, session, now, onDone, onRefused }: Pick<Props, 'ite
   } else if (asking !== undefined) {
     const copy = confirmCopy[asking.verdict]
     row = (
-      <div className="pm-conflict-actions">
+      <div className="pm-unified-actions">
         <SoftDeleteConfirm
           question={side === undefined ? copy?.question : t('pending.conflict.confirmKeep', { keep: side.keep, drop: side.drop })}
           confirmLabel={side === undefined ? copy?.label : t(side.keep === 'A' ? 'pending.conflict.keepA' : 'pending.conflict.keepB')}
@@ -272,29 +279,38 @@ function HeldActions({ item, session, now, onDone, onRefused }: Pick<Props, 'ite
   } else if (isUnreadable) {
     row = allowed.has('dismiss')
       ? (
-        <div className="pm-conflict-actions">
+        <div className="pm-unified-actions">
           <Button variant="ghost" unavailable={action.unavailable} onClick={() => { setAsking({ verdict: 'dismiss' }) }}>{t('pending.held.dismiss')}</Button>
         </div>
       )
       : null
+  } else if (isOptionsOpen && !canRequest) {
+    row = (
+      <OptionsPanel
+        label={askOf(2, t)}
+        options={direct.map(verdict => ({ id: verdict, text: t(DIRECT_LABEL[verdict]), onPick: () => { setOptionsOpen(false); pick(verdict) } }))}
+        note={blocked}
+        unavailable={action.unavailable}
+        onClose={() => { setOptionsOpen(false) }}
+      />
+    )
   } else if (!isRequesting) {
     row = (
-      <div className="pm-conflict-actions">
-        {adoptButton}
-        {canRequest
-          ? <Button unavailable={action.unavailable} onClick={slot.open}>{t('pending.conflict.request')}</Button>
-          : direct.map(verdict => <Button key={verdict} unavailable={action.unavailable} onClick={() => { pick(verdict) }}>{t(DIRECT_LABEL[verdict])}</Button>)}
-      </div>
+      <ActionRow
+        primary={hasAdopt ? { onClick: () => { resolve('adopt') } } : undefined}
+        onOther={canRequest ? slot.open : direct.length > 0 ? () => { setOptionsOpen(true) } : undefined}
+        unavailable={action.unavailable}
+      />
     )
   }
   return (
     <>
       <ProposalBlock proposal={proposal} left={left} right={right} isUnshown={item.hasUnshownProposal === true} now={now} />
-      {blocked !== undefined ? <AdviceNote label="note">{blocked}</AdviceNote> : null}
+      {blocked !== undefined && !isOptionsOpen ? <AdviceNote label="note">{blocked}</AdviceNote> : null}
       {isRequesting && left !== null && right !== null
         ? (
           <ProposalRequest
-            decisionId={decisionId} left={left} right={right} session={session}
+            decisionId={decisionId} left={left} right={right} session={session} example="pending.unified.ex.held"
             candidates={candidatesOf(direct, conflictModelActions('horizontal', fromKind))}
             unavailable={action.unavailable} isHidden={asking !== undefined || isPicking} voided={voided}
             discardAsk={slot.isAskingDiscard

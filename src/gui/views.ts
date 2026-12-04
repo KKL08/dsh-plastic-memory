@@ -23,7 +23,7 @@ import type { ScanNoteCode } from '../contract-codes.ts'
 import {
   ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
-  type AdviceType, type AutoCheckupFrequency, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
+  type AdviceType, type AutoCheckupFrequency, type BaselineLine, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
   type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
 } from './contract.ts'
 import { GLOBAL_SCOPE_KEY, isInScope, ledgerLabel, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
@@ -223,6 +223,7 @@ export function buildPendingView(input: ViewInput): PendingView {
       const memory = copies[0]
       items.push({
         kind: 'conflict-vertical', level: PENDING_LEVEL_OF_KIND['conflict-vertical'], ...base, summary: e.summary, memory: memory === undefined ? null : card(memory.record, data, memory.filePath), baselineRef: e.baselineRef,
+        baseline: splitBaselineRef(e.baselineRef, e.baselineTarget),
         ...ruleOwnerOf(e),
         ...suggestionState(e, copies.map(c => c?.record)),
         ...(input.generatingSuggestions?.has(e.id) === true ? { isGeneratingSuggestion: true as const } : {}),
@@ -460,20 +461,29 @@ const SEMANTIC_ADVICE_TYPES: ReadonlySet<AdviceType> = new Set(['redundancy', 'm
  * 建议整理（现算、不入账本）：与健康分同一次评分（scoreScope）的规则发现、语义缓存发现和超期记忆，所以只出体检清单里各作用域的
  * active 记忆；语义缓存里指向已删、已取代或已不在这个作用域的记忆的发现、用户忽略的建议，评分已经滤掉。规则类与超期不靠模型，体检关闭时照常列出；
  * 语义类和冲突一样，体检关闭时不出（冲突走账本，不在这里）。同一身份（类型 + 排序后的记忆 id）只出一项。
- * 按问题类型排，同类按作用域（global 在前）、再按（第一条记忆的）名称。
+ * 按问题类型排，同类按作用域（global 在前）、再按（第一条记忆的）名称。同一身份去重时留先命中的那项，理由也跟着它。
  */
 function adviceItems(input: ViewInput): PendingItem[] {
   const { data } = input
   const found = input.healthScopes.flatMap((scope, scopeIndex) => {
     const r = scoreScope({ registry: input.registry }, data, scope, input.now)
     const semantic = input.governanceEnabled ? r.semanticFindings : []
-    const groups = (type: AdviceType): string[][] => {
-      if (type === 'stale') return r.staleIds.map(id => [id])
-      if (!SEMANTIC_ADVICE_TYPES.has(type)) return r.ruleFindings.filter(f => f.type === type).flatMap(f => f.memoryIds.map(id => [id]))
+    // 语义类带上那条发现的说明作理由（体检写下时已按疑似级遮过、换成记忆名）；规则类的说明是给开发看的，不带
+    const groups = (type: AdviceType): Array<{ ids: string[]; reason?: string; baseline?: BaselineLine }> => {
+      if (type === 'stale') return r.staleIds.map(id => ({ ids: [id] }))
+      if (!SEMANTIC_ADVICE_TYPES.has(type)) return r.ruleFindings.filter(f => f.type === type).flatMap(f => f.memoryIds.map(id => ({ ids: [id] })))
       const hits = semantic.filter(f => f.type === type)
-      return type === 'redundancy' ? hits.map(f => [...f.memoryIds].sort()) : hits.flatMap(f => f.memoryIds.map(id => [id]))
+      return type === 'redundancy'
+        ? hits.map(f => ({
+          ids: [...f.memoryIds].sort(), reason: f.summary,
+          // 和指令文件重复的一条：带上指令文件里重复的那一句
+          ...(f.memoryIds.length === 1 && f.baselineRef !== undefined ? { baseline: splitBaselineRef(f.baselineRef, f.baselineTarget) } : {}),
+        }))
+        : hits.flatMap(f => f.memoryIds.map(id => ({ ids: [id], reason: f.summary })))
     }
-    return ADVICE_TYPES.flatMap(type => groups(type).map(ids => ({ type, scopeIndex, records: ids.map(id => data.byId.get(id)!) })))
+    return ADVICE_TYPES.flatMap(type => groups(type).map(({ ids, reason, baseline }: { ids: string[]; reason?: string; baseline?: BaselineLine }) => ({
+      type, scopeIndex, reason, baseline, records: ids.map(id => data.byId.get(id)!),
+    })))
   })
   const seen = new Set<string>()
   const unique = found.filter((f) => {
@@ -483,7 +493,20 @@ function adviceItems(input: ViewInput): PendingItem[] {
     return true
   })
   unique.sort((a, b) => ADVICE_TYPES.indexOf(a.type) - ADVICE_TYPES.indexOf(b.type) || a.scopeIndex - b.scopeIndex || byNameThenId(a.records[0]!, b.records[0]!))
-  return unique.map(({ type, records }) => ({ kind: 'advice', level: PENDING_LEVEL_OF_KIND.advice, type, memories: records.map(r => card(r, data)) }))
+  return unique.map(({ type, reason, baseline, records }) => ({
+    kind: 'advice', level: PENDING_LEVEL_OF_KIND.advice, type, memories: records.map(r => card(r, data)),
+    ...(reason !== undefined && reason !== '' ? { reason } : {}),
+    ...(baseline !== undefined ? { baseline } : {}),
+  }))
+}
+
+/**
+ * 指令文件那一句的出处串（体检写下的「{文件}：{原文}」）拆成文件和原文：有规则目标、且出处以「{文件}：」开头才拆；
+ * 否则（旧条目没有规则目标）整串当原文、文件为空。
+ */
+export function splitBaselineRef(ref: string, target: { file: string; path?: string | undefined } | undefined): BaselineLine {
+  if (target === undefined || !ref.startsWith(`${target.file}：`)) return { file: '', text: ref }
+  return { file: target.file, text: ref.slice(target.file.length + 1), ...(target.path !== undefined ? { path: target.path } : {}) }
 }
 
 /**

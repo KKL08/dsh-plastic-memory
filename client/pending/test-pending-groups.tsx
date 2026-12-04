@@ -5,7 +5,7 @@ import { createFakeGateway } from '../gateway.fake.ts'
 import { ALL_SCOPE, createNavStore } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PendingTab } from './PendingTab.tsx'
-import { config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, ruleConflict, ruleVertical } from './test-pending.tsx'
+import { config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, ruleConflict, ruleVertical, cardOfTitle, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
 
 
 describe('待处理：按级别分组', () => {
@@ -22,7 +22,7 @@ describe('待处理：按级别分组', () => {
     const { gateway } = setup([secret], { respond: () => new Promise<never>(() => {}) })
     act(() => { gateway.setView('pending', view(secret, horizontal)) })
     const card = screen.getByRole('heading', { level: 3, name: '测试里怎么准备数据库，两条记忆互相矛盾' }).closest('article')!
-    fireEvent.click(within(card).getByRole('button', { name: '保留 A' }))
+    pickDirect('保留 A', card)
     await act(async () => { fireEvent.click(within(card.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '保留 A' })) })
     act(() => { gateway.setView('pending', view(secret)) })
     const after = screen.getByRole('heading', { level: 3, name: '测试里怎么准备数据库，两条记忆互相矛盾' }).closest('article')!
@@ -110,9 +110,11 @@ describe('待处理：各类卡', () => {
 
   it('横向冲突：没有可采纳的建议、不能交给模型时直接处理一排（同一范围的一对没有记成例外）、不带说明行（后果写在各自的原位确认里），决定前按哪条写在标题下；结果带撤销', async () => {
     const { commands } = setup([horizontal])
-    const row = screen.getByRole('button', { name: '都保留，不算冲突' }).closest('.pm-conflict-actions')!
-    expect([...row.querySelectorAll('button')].map(b => b.textContent)).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'])
-    expect(row.previousElementSibling).toBeNull()
+    // 卡底只有「其他处理」；展开后是「直接处理」一排，上面写不能交给模型的原因
+    expect(rowLabels(cardOfTitle(horizontal.summary))).toEqual(['其他处理'])
+    openOther()
+    expect(directLabels()).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'])
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
     expect(screen.getByText('决定之前，agent 按你明确说过的 A 来做。')).toBeInTheDocument()
     expect(document.querySelector('.pm-keep-line')).toBeNull()
     ruleConflict('都保留，不算冲突')
@@ -136,7 +138,7 @@ describe('待处理：各类卡', () => {
     act(() => { gateway.setView('pending', view(vertical)) })
     fireEvent.click(screen.getByRole('button', { name: '撤销' }))
     await waitFor(() => { expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-v' }) })
-    await screen.findByRole('button', { name: '以文件为准，删除这条' })
+    await waitFor(() => { expect(within(cardOfTitle(vertical.summary)).getByRole('button', { name: '其他处理' })).toBeInTheDocument() })
     ruleVertical('以文件为准，删除这条')
     await screen.findByText('这条记忆已删除，可在「最近删除」恢复。')
     expect(commands()).toEqual([
@@ -146,10 +148,10 @@ describe('待处理：各类卡', () => {
     ])
   })
 
-  it('提升候选：「提升为全局」直接发 promote（不再弹确认），结果可撤销；「留在本项目」发 keep-local', async () => {
+  it('提升候选：「按建议处理」直接发 promote（不再弹确认），结果可撤销；「留在本项目」发 keep-local', async () => {
     const { commands } = setup([promote])
-    expect(screen.getByText('提升后所有项目都会带入它，之后可以撤销。')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '提升为全局' }))
+    expect(screen.getByText('提升为全局，所有项目都会带入它，可以撤销。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     await screen.findByText('已提升为全局')
     expect(screen.getByText('所有项目都会带入它，之后可以撤销。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
@@ -158,7 +160,7 @@ describe('待处理：各类卡', () => {
 
   it('留在本项目：结果写「以后不再提示这条」', async () => {
     const { commands } = setup([promote])
-    fireEvent.click(screen.getByRole('button', { name: '留在本项目' }))
+    pickDirect('留在本项目')
     await screen.findByText('以后不再提示这条。')
     expect(commands()).toEqual([{ cmd: 'keep-local', decisionId: 'd-p' }])
   })
@@ -166,30 +168,31 @@ describe('待处理：各类卡', () => {
   it('候选在本项目里：标题和按钮不写项目名', () => {
     setup([promote])
     expect(screen.getByRole('heading', { name: '这条适合所有项目' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '提升为全局' })).toBeInTheDocument()
+    expect(screen.getByText('提升为全局，所有项目都会带入它，可以撤销。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
   })
 
-  it('提升目标是 AGENTS.md：按钮改「写进 AGENTS.md」并说明插件不再管理；结果不能撤销', async () => {
+  it('提升目标是 AGENTS.md：建议写「写进 AGENTS.md」并说明插件不再管理；结果不能撤销', async () => {
     const { commands } = setup([promote], { config: { ...config, globalPromoteTarget: 'agents-md' } })
-    expect(screen.getByText('之后由你自己维护：插件不再体检它，有效期也不再生效。')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '写进 AGENTS.md' }))
+    expect(screen.getByText('写进 AGENTS.md。之后由你自己维护，插件不再体检它，有效期也不再生效。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     await screen.findByText('已写进 AGENTS.md')
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
     expect(commands()).toEqual([{ cmd: 'promote', decisionId: 'd-p', target: 'agents-md' }])
   })
 
-  it('候选在别的项目里：标题写明项目名，按钮「提升 X 里的这条」；还没读到配置时提升按钮不可用', () => {
+  it('候选在别的项目里：标题写明项目名；还没读到配置时「按建议处理」不可用', () => {
     const other: PendingItem = { ...promote, memory: memory({ id: 'p2', workspacePath: '/w/blog' }) } as PendingItem
     setup([other], { config: undefined })
     expect(screen.getByRole('heading', { name: 'blog 里的这条适合所有项目' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '提升 blog 里的这条' })).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByRole('button', { name: '提升 blog 里的这条' })).toHaveAttribute('title', '正在读取设置…')
+    expect(screen.getByRole('button', { name: '按建议处理' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: '按建议处理' })).toHaveAttribute('title', '正在读取设置…')
   })
 
   it('候选在别的项目里：处理后结果卡的标题仍写项目名，和处理前一致', async () => {
     const other: PendingItem = { ...promote, memory: memory({ id: 'p2', workspacePath: '/w/blog' }) } as PendingItem
     setup([other])
-    fireEvent.click(screen.getByRole('button', { name: '留在本项目' }))
+    pickDirect('留在本项目')
     await screen.findByText('以后不再提示这条。')
     expect(screen.getByRole('heading', { name: 'blog 里的这条适合所有项目' })).toBeInTheDocument()
   })
@@ -297,7 +300,7 @@ describe('待处理：各类卡', () => {
 
   it('命令失败：原话显示在卡片里', async () => {
     setup([promote], { respond: () => ({ ok: false, code: 'governance-disabled', detail: '体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开' }) })
-    fireEvent.click(screen.getByRole('button', { name: '提升为全局' }))
+    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('没有成功：体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开')
   })
 })

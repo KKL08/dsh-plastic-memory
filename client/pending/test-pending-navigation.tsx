@@ -7,7 +7,7 @@ import { FLASH_MS } from '../library/shared.tsx'
 import { ALL_SCOPE, createNavStore } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PendingTab } from './PendingTab.tsx'
-import { SESSION, config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, ruleConflict } from './test-pending.tsx'
+import { SESSION, config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, ruleConflict, directGroup } from './test-pending.tsx'
 
 
 describe('待处理：确认收起后的键盘焦点', () => {
@@ -19,7 +19,7 @@ describe('待处理：确认收起后的键盘焦点', () => {
 
   it('不用确认的动作：卡片换成结果卡后焦点落到结果卡的「撤销」', async () => {
     setup([promote])
-    await press(screen.getByRole('button', { name: '提升为全局' }))
+    await press(screen.getByRole('button', { name: '按建议处理' }))
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
   })
 
@@ -28,7 +28,7 @@ describe('待处理：确认收起后的键盘焦点', () => {
     const { gateway } = setup([promote, vertical], {
       respond: command => new Promise((resolve) => { answer = () => { resolve({ ok: true, cmd: command.cmd }) } }),
     })
-    const button = screen.getByRole('button', { name: '提升为全局' })
+    const button = within(screen.getByRole('heading', { level: 3, name: '这条适合所有项目' }).closest('article')!).getByRole('button', { name: '按建议处理' })
     await press(button)
     act(() => { gateway.setView('pending', view(vertical)) })
     expect(button).toHaveFocus()
@@ -50,18 +50,21 @@ describe('待处理：确认收起后的键盘焦点', () => {
     await waitFor(() => { expect(result).toHaveFocus() })
   })
 
-  it('跨项目确认：「取消」回到裁决按钮；「继续处理」裁决完落到结果卡的「撤销」', async () => {
+  it('跨项目确认：「取消」回到打开「直接处理」的「其他处理」；「继续处理」裁决完落到结果卡的「撤销」', async () => {
     const respond = (command: MemoryCommand) => 'allowCrossWorkspace' in command && command.allowCrossWorkspace
       ? { ok: true as const, cmd: command.cmd }
       : { ok: false as const, cmd: command.cmd, code: 'cross-workspace' as const, rejected: [{ id: 'a', workspacePath: '/w/blog' }] }
     setup([horizontal], { respond })
-    const keepA = () => screen.getByRole('button', { name: '保留 A' })
+    const keepA = () => within(directGroup()).getByRole('button', { name: '保留 A' })
     const confirmKeepA = () => within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '保留 A' })
+    await press(screen.getByRole('button', { name: '其他处理' }))
     await press(keepA())
     await press(confirmKeepA())
     await press(screen.getByRole('button', { name: '取消' }))
-    await waitFor(() => { expect(keepA()).toHaveFocus() })
+    // 「直接处理」那一排点了就收起：取消后回到打开它的「其他处理」
+    await waitFor(() => { expect(screen.getByRole('button', { name: '其他处理' })).toHaveFocus() })
 
+    await press(screen.getByRole('button', { name: '其他处理' }))
     await press(keepA())
     await press(confirmKeepA())
     await press(screen.getByRole('button', { name: '继续处理' }))
@@ -71,16 +74,19 @@ describe('待处理：确认收起后的键盘焦点', () => {
 
   // 裁决 → 视图去掉这条 → 撤销（本地原样画回）→ 视图带回：画回的卡和视图带回的是同一张，不重挂，焦点不动、位置不变
   it.each([
-    { kind: '横向冲突', item: horizontal, action: '保留 A', confirm: '保留 A', landsOn: '保留 A' },
+    { kind: '横向冲突', item: horizontal, action: '保留 A', confirm: '保留 A', landsOn: '打开文件「postgres-in-tests」' },
     { kind: '垂直冲突', item: vertical, action: '都保留，不算冲突', confirm: '都保留，不算冲突', landsOn: undefined },
-    { kind: '提升候选', item: promote, action: '提升为全局', confirm: undefined, landsOn: undefined },
+    { kind: '提升候选', item: promote, action: '按建议处理', confirm: undefined, landsOn: undefined },
     { kind: '超限', item: overflow, action: '不再提醒', confirm: undefined, landsOn: undefined },
     { kind: '可以整理', item: tidy, action: '不再提醒', confirm: undefined, landsOn: undefined },
   ])('$kind：撤销后视图带回这条，卡片不重挂、焦点留在原控件上、列表位置不变', async ({ item, action, confirm, landsOn }) => {
     const { gateway } = setup([secret, item, unreadable])
     const headings = () => screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)
     const before = headings()
-    await press(screen.getByRole('button', { name: action }))
+    // 冲突的裁决收在「其他处理」的「直接处理」里
+    const isDirect = item === horizontal || item === vertical
+    if (isDirect) await press(screen.getByRole('button', { name: '其他处理' }))
+    await press(isDirect ? within(directGroup()).getByRole('button', { name: action }) : screen.getByRole('button', { name: action }))
     if (confirm !== undefined) await press(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: confirm }))
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
     act(() => { gateway.setView('pending', view(secret, unreadable)) })
@@ -403,13 +409,18 @@ describe('待处理：定位到组', () => {
 describe('键盘', () => {
   it('裁决 / 提升 / 删除控件都是原生 button，不在 Tab 序列外', () => {
     setup([secret, horizontal, vertical, promote])
-    const names = ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外', '以文件为准，删除这条', '提升为全局', '留在本项目', '彻底删除…']
-    for (const button of names.flatMap(name => screen.getAllByRole('button', { name }))) {
-      expect(button.tagName).toBe('BUTTON')
-      expect(button).not.toBeDisabled()
-      expect(button.tabIndex).toBe(0)
-      button.focus()
-      expect(document.activeElement).toBe(button)
+    const expectNative = (names: string[]) => {
+      for (const button of names.flatMap(name => screen.getAllByRole('button', { name }))) {
+        expect(button.tagName).toBe('BUTTON')
+        expect(button).not.toBeDisabled()
+        expect(button.tabIndex).toBe(0)
+        button.focus()
+        expect(document.activeElement).toBe(button)
+      }
     }
+    expectNative(['按建议处理', '其他处理', '彻底删除…'])
+    // 冲突的裁决、留在本项目收在各卡「其他处理」的「直接处理」里：全部展开
+    for (const other of screen.getAllByRole('button', { name: '其他处理' })) fireEvent.click(other)
+    expectNative(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外', '以文件为准，删除这条', '留在本项目'])
   })
 })
