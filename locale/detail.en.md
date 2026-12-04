@@ -1,36 +1,18 @@
-## What it does
+## New in 0.2.1
 
-- **Saves on its own**  
-Your habits and preferences, lessons learned, project background and workflows are noted by the model as you chat, each marked as something you said explicitly or something the model observed or inferred. Every memory is a Markdown file stored per project; when one fits every project, the plugin suggests promoting it to a global memory.
-- **Recalls when needed**  
-A new chat starts with the core memories and an index already loaded. During the chat the model searches for more relevant memories as needed, by default together with the text of your past conversations, and the top memories come with the exchange they were saved from. When necessary it goes back to the conversation a memory came from.
-- **Regular checkups**  
-Checkups look for duplicates, contradictions, outdated and overly long memories within a project, and between project memories, global memories and `AGENTS.md`, then give a health score and suggestions. Run one by hand or schedule automatic checkups.
-- **Always visible**  
-When a chat adds or updates memories, a card appears under the reply so you can deal with them on the spot. The whale-tail icon below the input box shows memory usage and counts; the right sidebar shows the memories brought in at the start of this chat and the ones written along the way. Problems found by a checkup light up the Memory entry at the top left, which opens the page for reviewing and handling memories.
-- **Your own setup**  
-General, Coding and Office modes are built in, and you can define your own scenes and memory types, choosing what gets remembered and how. The injection budget, source lookup and health reminder sensitivity are all adjustable on the settings page.
-
-## Design principles
-
-- **Recording matters; upkeep matters more**  
-Saving and searching are only part of long-term memory. Over time, duplicate, conflicting and outdated memories pile up and start to lead the model astray. Checking memory health, resolving contradictions and letting stale information go are just as much part of the job.
-- **You make the key calls**  
-The model proposes how to maintain and improve your memories, and nothing is carried out until you confirm. The model proposes and executes; the key decisions stay with you.
-- **Every bit of your attention counts**  
-Working with an agent comes down to where your attention goes. Most of the time the plugin and the model handle saving, searching and automatic checkups in the background without you. The cards in the chat start folded, and together with the right sidebar and the Memory entry at the top left they keep memory in view without breaking your flow, ready to expand and drill into whenever you want to look or step in. When a checkup finds problems, the items that need you are sorted by priority, so your effort goes to the decisions that matter most. As models get more capable, the plugin will take on more of the work and ask for confirmation less often.
-- **Plastic memories**  
-Everyone works with agents in their own way, and memory shouldn't be a rigid preset template. Beyond the ready-to-use base modes, the plugin lets you adjust how memory runs through custom scenes and types and the options on the settings page. The plugin is still at an early stage and many parts still need work; more combinable modules are planned to make it more freely plastic and help you build the memory that fits you best.
-
-## Getting started
-
-1. **Chat as usual** and the plugin notes what is worth remembering. Each time it saves something, a small card appears under the reply: open it to see what was saved, delete it right there, or jump to the Memory page to edit it further.
-2. **Start a new chat** and click the whale-tail icon below the input box to see how many memories this chat brought in and wrote. Open the Memory tab in the right sidebar to see exactly which memories were injected and which were written along the way.
-3. **Open the Memory entry at the top left** to browse global memories and every project's memories in one place. You can search, edit and delete them, and recover deleted ones within the retention period (14 days by default, adjustable in the config).
-4. **Try a checkup**: click Check now or set up Auto checkup. Issues that need you are collected under To do with carefully analysed suggestions, and the final call is yours.
+- **Brewing Dreams** (experimental): tidies memories on its own in the background while idle. You can turn it on for all memories, for global memories only, or for a single project.
+- **Organized by topic**: when the model saves a memory, it files it under a topic on its own; Brewing Dreams, or Organize index on the Memory page, later reorganizes and merges topics. In a new chat, memories that are not loaded in full are listed by topic in an index.
+- **Links, premises and version history**: memories can link to each other. A decision also records which memories it is based on and what they said at the time; if a premise changes later, a checkup reminds you to revisit the decision. When the situation a memory describes changes, the model updates that memory and keeps the earlier state as a past version, noting when it stopped applying and why. A memory's Details on the Memory page show its link graph and every past version.
+- **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
+- **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Comparisons with `AGENTS.md` and `CLAUDE.md` go rule by rule, and memory conflicts are now split into contradictions, exceptions and missed changes.
+- **More flexible settings**: the settings page now has four tabs: What to remember, How to use, How to manage and Appearance. New options fall into four groups:
+  - **Model choice**: checkups, Brewing Dreams and query expansion can each use their own model and reasoning effort.
+  - **Search sources**: search memory files only, past conversations only, or both.
+  - **Brewing Dreams policy**: before changing an important memory, it can ask for your approval first, or make the change directly and let you undo it; you can also choose which memory types' conflicts are left to you. It can run on all memories, global memories only, or a single project.
+  - **History retention**: keep all versions, thin them out, or keep only recent ones; versions a decision is based on are always kept.
 
 ## More
 
-Guides, configuration and more are on the [GitHub project page](https://github.com/KKL08/dsh-plastic-memory); the guides are in Chinese for now.
+The full introduction and the notes on upgrading from 0.2.0 are on the [project introduction page](https://github.com/KKL08/dsh-plastic-memory/blob/main/README.en.md). For how each feature works, see the [Guides](https://github.com/KKL08/dsh-plastic-memory/blob/main/README.en.md#guides) in the README; the guides are in Chinese for now.
 
 > **If the plugin helps you, a ⭐ on [GitHub](https://github.com/KKL08/dsh-plastic-memory) is much appreciated.**
