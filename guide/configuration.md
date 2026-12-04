@@ -10,14 +10,14 @@
 | `writeMode`                      | `'proactive'`     | 写入模式（目前唯一值，后续会扩展更多模式）                                        |
 | `snapshotTokenBudget`            | `4000`            | 每次对话自动带入记忆的 token 上限，对话中检索到的不计入                  |
 | `snapshotOverflow`               | `'relax'`         | 超出上限时：`relax` 全部带入并按 25% 一档提醒 / `strict` 严格按上限截断并提示漏掉几条          |
-| `evidenceLookup`                 | `'strict'`        | 什么时候溯源记忆出处：`off`（仅你要求时） / `strict`（遇到矛盾或高风险时） / `active`（需要更多背景时也会回查）         |
+| `evidenceLookup`                 | `'strict'`        | 什么时候溯源记忆出处：`off`（只在你要求时） / `strict`（遇到矛盾或高风险时） / `active`（主动核对：需要更多背景时也会回查）         |
 | `template`                       | `'custom'`        | 当前场景：`custom`（通用）/ `coding` / `office` / 自己建的场景 id；指向不存在的场景时按通用运行      |
 | `customTypes`                    | `{}`              | 自定义记忆类型定义字典，进入类型池                                       |
 | `scenes`                         | 编码、办公两项          | 场景定义：`label` 场景名、`types` 包含的类型（1 到 8 类）。通用场景固定，不写在这里 |
 | `removedPresetTypes`             | `[]`              | 删掉的预设类型（`procedure`、`decision`）：不再新增，已有记忆照常读取          |
 | `builtinDecayDays`               | `{}`              | 通用五类的确认周期（天），按类型名写，例如 `project: 30`：超过这么多天没确认的记忆标为可能过时。填 1 到 365 的整数，没写的按出厂周期 |
 | `governance.enabled`             | `true`            | 是否启用主动治理层（体检、健康分、冲突裁决、提权、子 agent 写入等），只能在配置文件里改 |
-| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化或被纠正（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；设置页「怎么管 › 体检」也能改，关掉后下一次体检清掉还没处理的关联复查提醒 |
+| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化或被纠正（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
 | `governance.scan.tokenCap`       | `200000`          | 一次体检最多发给模型多少 token（估算），放不下的部分留给之后的体检接着查；填正数，`0` 或负数按默认（只能在配置文件里改） |
 | `governance.health.sensitivity`  | `'normal'`        | 健康警报灵敏度：`conservative` / `normal` / `proactive`              |
 | `governance.globalPromoteTarget` | `'plugin-global'` | 提权目标：`plugin-global`（插件全局域）或 `agents-md`（`${DSH_HOME:-~/.dsh}/AGENTS.md`） |
@@ -31,21 +31,21 @@
 | `brewingDreams.minChanges`       | `30`              | 记忆梦境：上次做完之后内容变了的记忆不少于这么多条才再运行 |
 | `brewingDreams.minNewMessages`   | `50`              | 记忆梦境：回看补记开着时，上次做完之后没回看过的用户消息不少于这么多条，也算有事可做 |
 | `brewingDreams.idleMinutes`      | `30`              | 记忆梦境：涉及的项目目录都没有会话在跑、并且安静了这么多分钟才开始 |
-| `brewingDreams.weeklyTokenCap`   | `2000000`         | 记忆梦境：最近七天的用量上限（token），到了就不再开始新的一次；`0` 为不限 |
+| `brewingDreams.weeklyTokenCap`   | `2000000`         | 记忆梦境：最近七天的用量上限（token），到了就不再开始新的一次；`0` 为不限。设置页「怎么管 › 记忆梦境 › 每周用量上限」也能改（200 万到 1,000 万） |
 | `brewingDreams.maxChangeRatio`   | `0.2`             | 记忆梦境：一次运行最多改动这个范围在用记忆的比例（0 到 1），剩下的留给下一次 |
-| `brewingDreams.tier`             | `'gatekeep'`      | 记忆梦境处理矛盾的档位：`gatekeep`（把关）改重要记忆前先问你 / `trust`（信任）直接改、在报告里标「重要」；设置页「怎么管 › 记忆梦境 › 档位」也能改 |
-| `brewingDreams.focusTypes`       | `['preference', 'profile', 'decision']` | 把关档下，这些类型里你明说过的记忆有矛盾时由你来定；设置页「这些类型的记忆有矛盾时由我来定」也能改 |
+| `brewingDreams.tier`             | `'gatekeep'`      | 记忆梦境处理矛盾的档位：`gatekeep`（先问你）改重要记忆前先等你确认 / `trust`（梦境自主优化）直接改、在报告里标「重要」；设置页「怎么管 › 记忆梦境 › 改重要记忆前」也能改 |
+| `brewingDreams.focusTypes`       | `['preference', 'profile', 'decision']` | 「先问你」档下，这些类型里你明说过的记忆有矛盾时由你来定；设置页「哪些类型算重要记忆」也能改 |
 | `brewingDreams.maxDrillDowns`    | `5`               | 记忆梦境：一次运行最多回原对话补全几处，`0` 为不回原对话 |
 | `index.maxTopics`                | `30`              | 每个作用域（全局、每个项目各算）最多几个主题，到了上限不再新建主题（只能在配置文件里改） |
 | `subagent.maxSavesPerSession`    | `10`              | 每个子 agent 会话最多新建几条记忆（只能在配置文件里改），改了下一次保存生效 |
 | `accent`                         | `'ella'`          | 界面主题色：`ella`（艾拉主题色）/ `blue-whale`（大肥鱼主题色，跟随 DeepSeek Harness 品牌蓝） |
-| `timelineView`                   | `true`            | 实验：记忆查看的分组切换里有没有「时间线」；设置页「外观 › 记忆查看里的时间线」 |
+| `timelineView`                   | `true`            | 实验：记忆查看的分组方式里有没有「按时间线」；设置页「其他设置 › 按时间线查看记忆」 |
 | `memoryRoot`                     | `''`              | 存储根路径，缺省为 `${DSH_HOME:-~/.dsh}/memories`；改了要重启 DeepSeek Harness 才生效                     |
 | `search.source`                  | `'both'`          | 检索查哪里：`both` 记忆和过往对话的原话 / `memory` 只查记忆 / `dialogue` 只查原话；设置页「检索策略」 |
 | `search.memoryQuotes`            | `true`            | 检索结果里排前三、且含全部关键词的记忆附上出处那一轮的一问一答；设置页「记忆附带出处原话」 |
 | `search.dialogueTokenBudget`     | `1500`            | 每次检索「其他原话」最多多少 token，按 300 一段向下取整、最少 300；设置页「每次检索最多几段原话」可调 2 到 10 段 |
 | `search.queryExpansion`          | `true`            | 原话第一轮没搜到或只搜到一部分时，调一次模型换说法再搜；设置页「原话扩查」 |
-| `search.dialogueToolResults`     | `false`           | 检索原话和按引用看原文时带不带工具输出（对话记录库只收报错和较短的输出），只能在配置文件里改。关着时模型也能明确要求带上工具调用和结果；按引用读工具输出（含接着读）必须这样要求 |
+| `search.dialogueToolResults`     | `false`           | 检索原话和按引用看原文时带不带工具输出（对话原文记录库只收报错和较短的输出），只能在配置文件里改。关着时模型也能明确要求带上工具调用和结果；按引用读工具输出（含接着读）必须这样要求 |
 | `search.userDictionaryPath`      | 不设                | 用户词典路径（只能在配置文件里改）：追加在内置词典之上，改了下一次搜索生效。要填绝对路径；每行「词 词频 词性」，词频必填，不带词频的词条不生效，例如 `插件记忆 10 n`。没装 `@node-rs/jieba` 时不生效 |
 
 除 `memoryRoot` 外，改动都不用重启，已开着的对话下一步就按新设置来。
