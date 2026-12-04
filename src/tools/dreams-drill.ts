@@ -337,7 +337,7 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
       }
       if (outcome.kind === 'unreadable') continue
       const cand = byCandidate.get(request.memoryId)!
-      const numbered = numberDialogue([{ sessionId: outcome.sessionId, events: outcome.events }])
+      const numbered = numberDialogue([{ sessionId: outcome.sessionId, events: outcome.events }], 1, { numberSpeakers: ['user', 'assistant'] })
       const userRefs = new Set([...numbered.refs].filter(([, r]) => outcome.userSeqs.has(r.seq)).map(([n]) => n))
       const reply = await ask(llm, buildDrillFillPrompt({ record: cand.record, versions: cand.versions, gap: request.gap, dialogue: numbered.blocks[0]! }), parseDrillReply, ctx)
       if (ctx.shouldStop()) return
