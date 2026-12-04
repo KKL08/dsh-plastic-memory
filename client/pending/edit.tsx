@@ -127,14 +127,16 @@ export function EditPanel({ initial, original, isMerge, unavailable, onCancel, o
             : <span>{t('pending.edit.note')}</span>}
         </span>
         <span className="pm-edit-count">{t('pending.edit.count', { from: formatNumber(original.chars), to: formatNumber(content.length) })}</span>
-        <Button variant="ghost" unavailable={unavailable} onClick={onCancel}>{t('pending.cancel')}</Button>
-        <Button
-          variant="primary"
-          unavailable={unavailable ?? (isEmpty ? t('pending.edit.empty') : undefined)}
-          onClick={() => { setSaved(true); onSave({ content, name: draft.name.trim(), summary: draft.summary.trim(), tags: draft.tags }) }}
-        >
-          {t('pending.edit.save')}
-        </Button>
+        <div className="pm-edit-actions">
+          <Button variant="ghost" unavailable={unavailable} onClick={onCancel}>{t('pending.cancel')}</Button>
+          <Button
+            variant="primary"
+            unavailable={unavailable ?? (isEmpty ? t('pending.edit.empty') : undefined)}
+            onClick={() => { setSaved(true); onSave({ content, name: draft.name.trim(), summary: draft.summary.trim(), tags: draft.tags }) }}
+          >
+            {t('pending.edit.save')}
+          </Button>
+        </div>
       </div>
     </div>
   )
@@ -169,7 +171,9 @@ export const editCss = `
 .pm-edit-tag button:hover { color: var(--pm-text); }
 .pm-edit-tag-input { flex: 1; min-width: 120px; height: 22px; border: 0; outline: 0; background: none; font: inherit; font-size: 12px; color: var(--pm-text); }
 .pm-edit-tag-input::placeholder { color: var(--pm-text-2); }
-.pm-edit-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+/* 按钮包成一组（.pm-edit-actions）：提示的 margin-right: auto 把同一行的组推到右边；窄的时候整组一起折到下一行，由 justify-content 靠右 */
+.pm-edit-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.pm-edit-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .pm-edit-hint { display: flex; flex-wrap: wrap; gap: 0 12px; margin-right: auto; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-edit-count { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); font-variant-numeric: tabular-nums; }
 .pm-pending-done { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

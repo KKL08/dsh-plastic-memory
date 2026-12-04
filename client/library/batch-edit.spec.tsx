@@ -4,7 +4,7 @@ import { act, fireEvent, screen, within } from '@testing-library/react'
 import type { EditPlan, MemoryCommand, MemoryCommandResult, MemoryDraft } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import type { BorrowedSession } from '../gateway.ts'
-import { memory, renderInShell } from '../test-utils.tsx'
+import { expectFootButtonsGrouped, memory, renderInShell } from '../test-utils.tsx'
 import { applicationOf, BatchEdit, batchEditCss, BatchSteps, toBatchItems, toggleWithDependents, type BatchItem, type PlanChoice } from './batch-edit.tsx'
 
 describe('整理工作区', () => {
@@ -114,16 +114,17 @@ describe('整理所选：写要求与看计划', () => {
     expect(generateButton()).toHaveAttribute('title', '至少选 2 条才能处理')
   })
 
-  it('四个多条快捷意图，点了把模板填进要求框、按钮按下、选中第一个「___」', () => {
+  it('四个多条快捷意图，点了把模板填进要求框、按钮标成选中（样式，不是开关）、选中第一个「___」', () => {
     setup()
-    const group = screen.getByRole('group', { name: '常用写法（可选）' })
+    const group = screen.getByRole('group', { name: '常用要求' })
     expect(within(group).getAllByRole('button').map(b => b.textContent)).toEqual(['解决矛盾', '合并重复', '删过时内容', '统一说法'])
     fireEvent.click(within(group).getByRole('button', { name: '删过时内容' }))
     const el = ask() as HTMLTextAreaElement
     expect(el).toHaveValue('和 ___ 有关的已经过时了，删掉；___ 还有效，保留。')
     expect(el).toHaveFocus()
     expect([el.selectionStart, el.selectionEnd]).toEqual([2, 5])
-    expect(within(group).getByRole('button', { name: '删过时内容' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(group).getByRole('button', { name: '删过时内容' })).toHaveClass('pm-intent--picked')
+    expect(within(group).getByRole('button', { name: '删过时内容' })).not.toHaveAttribute('aria-pressed')
     expect(el).toHaveAttribute('placeholder', '也可以直接输入你的要求，例如：这几条在格式化工具上说法矛盾，以 biome 为准，旧说法都改掉。')
   })
 
@@ -133,7 +134,7 @@ describe('整理所选：写要求与看计划', () => {
     expect(current()).toBe('选处理方式')
     write('  \n')
     expect(generateButton()).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByText('先写要求，或从常用写法开个头')).toBeInTheDocument()
+    expect(screen.getByText('先写要求，或从常用要求开个头')).toBeInTheDocument()
     write('把 ___ 统一叫作 ___。')
     expect(screen.getByText('用当前模型 deepseek-v4-flash 生成，先给你看结果再决定')).toBeInTheDocument()
     await generate()
@@ -228,6 +229,7 @@ describe('整理所选：写要求与看计划', () => {
   it('底部「N 项改动 · M 条不动 · 计划不写入任何东西」随勾选变；全部取消时「按计划出稿」置灰', async () => {
     await toPlan()
     expect(foot()).toHaveTextContent('3 项改动 · 1 条不动 · 计划不写入任何东西')
+    expectFootButtonsGrouped(foot().closest('.pm-edit-foot')!)
     expect(confirmButton()).toHaveTextContent('按计划出稿')
     expect(confirmButton()).toHaveClass('pm-btn--primary')
     fireEvent.click(box('提交前检查'))
@@ -284,6 +286,11 @@ describe('整理所选：写要求与看计划', () => {
     expect(batchEditCss).toMatch(/\.pm-plan-understanding \{[^}]*background: var\(--pm-bg-block\);/)
     expect(batchEditCss).not.toMatch(/--pm-accent|--pm-warn/)
     expect(batchEditCss).toMatch(/\.pm-plan-action \{[^}]*background: var\(--pm-bg-block\);/)
+  })
+
+  it('对照应用的底栏：确认条出来时按钮组不再成组，确认条照旧占满底栏一整行', () => {
+    expect(batchEditCss).toMatch(/\.pm-plan-foot \.pm-edit-actions:has\(> \.pm-soft-confirm\) \{ display: contents; \}/)
+    expect(batchEditCss).toMatch(/\.pm-plan-foot \.pm-soft-confirm \{ flex: 1 1 100%;/)
   })
 
   describe('按计划出稿与逐项对照', () => {
@@ -416,6 +423,7 @@ describe('整理所选：写要求与看计划', () => {
       // 名称变了才列出来
       expect(within(itemOf('编辑器设置')).getByRole('region', { name: '改后' })).toHaveTextContent('名称编辑器格式化')
       expect(applyFoot()).toHaveTextContent('将应用 3 项：删除 1 条、改写 2 条')
+      expectFootButtonsGrouped(applyFoot().closest('.pm-edit-foot')!)
     })
 
     it('放弃的项变淡、按钮换成「恢复这项」；放弃改写项时并进它的删除项一起放弃并提示；恢复改写不自动恢复删除', async () => {
@@ -455,6 +463,7 @@ describe('整理所选：写要求与看计划', () => {
       const again = within(item()).getByRole('textbox', { name: '这一项还想怎么改？' })
       expect(again).toHaveValue('')
       expect(within(item()).getByRole('button', { name: '生成修改' })).toHaveAttribute('aria-disabled', 'true')
+      expectFootButtonsGrouped(item().querySelector('.pm-edit-foot')!)
       fireEvent.change(again, { target: { value: '再短一点' } })
       await act(async () => { fireEvent.click(within(item()).getByRole('button', { name: '生成修改' })) })
       expect(commands()[2]).toEqual({
@@ -576,6 +585,10 @@ describe('整理所选：写要求与看计划', () => {
       const { onApply } = await toApply()
       fireEvent.click(applyAll())
       const bar = screen.getByRole('group', { name: '其中 1 项会删除「格式化用 prettier」，确认应用？' })
+      // 确认条是底栏按钮组的直接子元素：样式靠「按钮组直接含确认条」把组拆开，让确认条占满一整行
+      expect(bar).toHaveClass('pm-soft-confirm')
+      expect(bar.parentElement).toHaveClass('pm-edit-actions')
+      expect(bar.parentElement!.parentElement).toHaveClass('pm-plan-foot')
       expect(screen.queryByRole('button', { name: '应用全部' })).toBeNull()
       expect(within(bar).getAllByRole('button').map(b => b.textContent)).toEqual(['确认应用', '取消'])
       fireEvent.click(within(bar).getByRole('button', { name: '取消' }))

@@ -192,7 +192,10 @@ export function conflictDirectVerdicts(fromKind: string | undefined, isGlobalPro
   return fromKind === 'missed-change' ? ['as-versions', 'not-conflict'] : []
 }
 
-/** 两条记忆恰好一条是全局（作用域标签 global）、另一条不是：记成例外只对这种一对写例外表。 */
+/**
+ * 两边恰好一边是全局（作用域标签 global）、另一边不是：记成例外只对这种组合写例外表。横向传两条记忆的作用域；
+ * 垂直传记忆的作用域和这一格的归属（ruleOwner，全局记忆对项目指令文件时归那个项目，项目记忆时归记忆自己的项目）。
+ */
 export function isGlobalProjectPair(a: string, b: string): boolean {
   return (a === 'global') !== (b === 'global')
 }

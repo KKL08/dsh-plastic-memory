@@ -8,7 +8,7 @@
  * 「应用全部」把最终改动交给 onApply；有删除项时先原位换成确认条「其中 a 项会删除「…」，确认应用？」。「停止」只是不再等：之后到达的结果按请求序号认出来丢掉，回到上一步，输入保留。
  * 任一步回 stale、not-found（选中的记忆被别处改过或删了）：顶部提示有几条刚被改过，回到写要求、要求保留；已选清单等视图里这几条的版本
  * 和旧 base 不同（或已不在）再换成最新内容、移出已删的，视图没到时清单显示「正在换成最新内容……」、「生成整理计划」置灰。
- * 记忆查看里正好选了两条时，常用写法最前面多一项「这两条互相矛盾」：按下后换成「交给模型看」这条路（发 raise-conflict，
+ * 记忆查看里正好选了两条时，常用要求最前面多一项「这两条互相矛盾」：按下后换成「交给模型看」这条路（发 raise-conflict，
  * 建一张冲突卡），整理要求和补充说明各存一份；步骤条只留第一步，结果留在这一页，「去处理 ›」或这一对已有卡时交给 onOpenDecision。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -431,7 +431,7 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
 
 /**
  * 选处理方式：已选清单（类型 + 单行原文 + 「✕」移出）、要求框、说明、「取消」「生成整理计划」。
- * 给了 conflict（正好两条）时常用写法最前面多「这两条互相矛盾」：按下时框里是补充说明（可不填），说明和主按钮换成「交给模型看」。
+ * 给了 conflict（正好两条）时常用要求最前面多「这两条互相矛盾」：按下时框里是补充说明（可不填），说明和主按钮换成「交给模型看」。
  */
 function RequestStep({ session, picked, isRefreshing, onUnpick, request, onRequest, error, notice, onCancel, onGenerate, conflict }: {
   session: BorrowedSession
@@ -508,10 +508,10 @@ function RequestStep({ session, picked, isRefreshing, onUnpick, request, onReque
         <div className="pm-edit-foot">
           <span className="pm-edit-hint">{foot.hint}</span>
           {/* 两个按钮一组：窄的时候提示独占一行，按钮一起换到下一行靠右，主按钮不单独落在左边 */}
-          <span className="pm-batch-foot-actions">
+          <div className="pm-edit-actions">
             <Button variant="ghost" onClick={onCancel}>{t('pending.cancel')}</Button>
             <Button variant="primary" unavailable={blocked} onClick={onGenerate}>{t(isConflict ? 'library.conflict.send' : 'library.batch.generate')}</Button>
-          </span>
+          </div>
         </div>
       </div>
     </>
@@ -627,10 +627,12 @@ function PlanStep({ plan, initial, error, picked, onRevise, onConfirm }: {
       {error !== undefined ? <p className="pm-pending-error" role="alert">{error}</p> : null}
       <div className="pm-edit-foot pm-plan-foot">
         <span className="pm-edit-hint">{t('library.batch.summary', { changes: chosen.length, keeps: plan.ops.length - chosen.length })}</span>
-        <Button variant="ghost" onClick={onRevise}>{t('library.batch.revise')}</Button>
-        <Button variant="primary" unavailable={chosen.length === 0 ? t('library.batch.noChange') : undefined} onClick={confirm}>
-          {t(isDeleteOnly ? 'library.batch.next' : 'library.batch.draft')}
-        </Button>
+        <div className="pm-edit-actions">
+          <Button variant="ghost" onClick={onRevise}>{t('library.batch.revise')}</Button>
+          <Button variant="primary" unavailable={chosen.length === 0 ? t('library.batch.noChange') : undefined} onClick={confirm}>
+            {t(isDeleteOnly ? 'library.batch.next' : 'library.batch.draft')}
+          </Button>
+        </div>
       </div>
     </>
   )
@@ -734,25 +736,27 @@ function ApplyStep({ session, choice, picked, drafts: initialDrafts, onDiscardAl
       </ul>
       <div className="pm-edit-foot pm-plan-foot">
         <span className="pm-edit-hint">{t('library.batch.applySummary', { n: live.length, deletes, rewrites: live.length - deletes })}</span>
-        <Button variant="ghost" unavailable={unavailable} onClick={onDiscardAll}>{t('library.batch.discardAll')}</Button>
-        {isConfirming
-          ? (
-            <SoftDeleteConfirm
-              question={t('library.batch.confirmDelete', { n: deletes, names: deleting.map(op => nameOf(op.memoryId)).join(t('library.batch.nameSep')) })}
-              confirmLabel={t('library.batch.confirmApply')}
-              onCancel={() => { setConfirming(false) }}
-              onConfirm={() => { setConfirming(false); apply() }}
-            />
-          )
-          : (
-            <Button
-              variant="primary"
-              unavailable={live.length === 0 ? t('library.batch.nothing') : busy.size > 0 ? t('library.batch.waitItem') : unavailable}
-              onClick={() => { if (deletes > 0) setConfirming(true); else apply() }}
-            >
-              {t('library.batch.applyAll')}
-            </Button>
-          )}
+        <div className="pm-edit-actions">
+          <Button variant="ghost" unavailable={unavailable} onClick={onDiscardAll}>{t('library.batch.discardAll')}</Button>
+          {isConfirming
+            ? (
+              <SoftDeleteConfirm
+                question={t('library.batch.confirmDelete', { n: deletes, names: deleting.map(op => nameOf(op.memoryId)).join(t('library.batch.nameSep')) })}
+                confirmLabel={t('library.batch.confirmApply')}
+                onCancel={() => { setConfirming(false) }}
+                onConfirm={() => { setConfirming(false); apply() }}
+              />
+            )
+            : (
+              <Button
+                variant="primary"
+                unavailable={live.length === 0 ? t('library.batch.nothing') : busy.size > 0 ? t('library.batch.waitItem') : unavailable}
+                onClick={() => { if (deletes > 0) setConfirming(true); else apply() }}
+              >
+                {t('library.batch.applyAll')}
+              </Button>
+            )}
+        </div>
       </div>
       {feedback}
     </>
@@ -871,8 +875,10 @@ function RewriteItem({ session, op, item, draft, request, answer, absorbs, isDro
               {phase.error !== undefined ? <p className="pm-pending-error" role="alert">{phase.error}</p> : null}
               <div className="pm-edit-foot">
                 <span className="pm-edit-hint">{foot.hint}</span>
-                <Button variant="ghost" onClick={() => { setPhase({ kind: 'idle' }) }}>{t('pending.cancel')}</Button>
-                <Button variant="primary" unavailable={foot.blocked} onClick={() => { generate(phase.text) }}>{t('pending.model.generate')}</Button>
+                <div className="pm-edit-actions">
+                  <Button variant="ghost" onClick={() => { setPhase({ kind: 'idle' }) }}>{t('pending.cancel')}</Button>
+                  <Button variant="primary" unavailable={foot.blocked} onClick={() => { generate(phase.text) }}>{t('pending.model.generate')}</Button>
+                </div>
               </div>
             </div>
           )
@@ -892,7 +898,6 @@ export const batchEditCss = `
 .pm-batch-picked-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .pm-batch-picked-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 4px 3px 8px; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-batch-picked-text, .pm-plan-op-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pm-batch-foot-actions { display: inline-flex; gap: 8px; margin-left: auto; }
 .pm-batch-picked-count { margin: 0; padding: 2px 8px 4px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); font-variant-numeric: tabular-nums; }
 .pm-plan-understanding { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
 .pm-plan-understanding-title { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
@@ -916,6 +921,8 @@ export const batchEditCss = `
 .pm-plan-foot { padding-top: 12px; border-top: .5px solid var(--pm-line); }
 /* 删除确认的问句列出要删的每条名称，可能很长：在底栏里独占一行、问句换行，两个链接不折行 */
 .pm-plan-foot .pm-soft-confirm { flex: 1 1 100%; white-space: normal; }
+/* 应用前的确认条照旧占满底栏一整行：这时按钮组不再成组，确认条直接排进底栏 */
+.pm-plan-foot .pm-edit-actions:has(> .pm-soft-confirm) { display: contents; }
 .pm-plan-foot .pm-soft-confirm > :not(:first-child) { flex: none; white-space: nowrap; }
 .pm-batch-items { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .pm-batch-item { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; }

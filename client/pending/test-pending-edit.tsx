@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { GUI_VIEW_VERSION, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { ALL_SCOPE, createNavStore } from '../nav.ts'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { expectFootButtonsGrouped, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PendingTab } from './PendingTab.tsx'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
@@ -302,7 +302,7 @@ describe('待处理：三条以上内容重复的合并', () => {
     expect(commands()).toEqual([{ cmd: 'plan-edits', memories: three.map(refOf), request: PRESET }])
   })
 
-  it('合并时去掉一条、清单只剩两条：常用写法里没有「这两条互相矛盾」', async () => {
+  it('合并时去掉一条、清单只剩两条：常用要求里没有「这两条互相矛盾」', async () => {
     setup([group(three)], { respond })
     await click('合并')
     await click('不处理「重复 d3」')
@@ -394,7 +394,7 @@ describe('待处理：按建议处理与交给模型整理', () => {
     // 改的过程中右上角的叉收起
     expect(screen.queryByRole('button', { name: '不再提醒' })).toBeNull()
     ask('短一点')
-    expect(screen.getByText('用当前模型 deepseek-v4-flash 生成，先给你看结果再决定')).toBeInTheDocument()
+    expect(document.querySelector('.pm-edit-hint')).toHaveTextContent(/^用当前模型 deepseek-v4-flash 生成$/)
     expect(screen.queryByRole('button', { name: '其他处理' })).toBeNull()
     expect(screen.getByRole('button', { name: '取消' })).toHaveClass('pm-btn--ghost')
     expect(screen.getByRole('button', { name: '交给模型整理' })).toHaveClass('pm-btn--primary')
@@ -403,11 +403,11 @@ describe('待处理：按建议处理与交给模型整理', () => {
     expect(commands()).toEqual([])
   })
 
-  it('按建议处理的稿放弃后，写要求那一步有「常用写法（可选）」四个快捷意图（同记忆查看），要求照样可以不写；没有记忆查看那句说明', async () => {
+  it('按建议处理的稿放弃后，写要求那一步有「常用要求」四个快捷意图（同记忆查看），要求照样可以不写；没有记忆查看那句说明', async () => {
     const { commands } = setup([bloat], { respond: respondWith() })
     await adopt()
     discard()
-    const intents = screen.getByRole('group', { name: '常用写法（可选）' })
+    const intents = screen.getByRole('group', { name: '常用要求' })
     expect(within(intents).getAllByRole('button').map(b => b.textContent)).toEqual(['压缩要点', '改清楚', '纠正内容', '补充信息'])
     fireEvent.click(within(intents).getByRole('button', { name: '压缩要点' }))
     expect(screen.getByRole('textbox', { name: /想怎么改？不写也行/ })).toHaveValue('压缩成要点，保留 ___，可以删掉 ___。')
@@ -419,11 +419,12 @@ describe('待处理：按建议处理与交给模型整理', () => {
     expect(commands()).toEqual([sent, sent])
   })
 
-  it('拿不到模型名：提示只写后半句', () => {
+  it('拿不到模型名：底栏不写提示，先给你看的话由「交给模型处理」的说明交代', () => {
     setup([bloat])
     other()
     ask('短一点')
-    expect(screen.getByText('先给你看结果再决定')).toBeInTheDocument()
+    expect(document.querySelector('.pm-edit-hint')).toHaveTextContent(/^$/)
+    expect(screen.getByRole('group', { name: '交给模型处理' })).toHaveAccessibleDescription('模型按你的要求出改写稿，先给你看对照，确认后才改')
   })
 
   it('交给模型整理：发 draft-edit（层、要求，不带建议类型）；结果左右对照，删掉的划线、新增的高亮，下面一行字数变化；这时什么都没写', async () => {
@@ -438,6 +439,7 @@ describe('待处理：按建议处理与交给模型整理', () => {
     expect(textOf('改后', 'del')).toBe('')
     expect(screen.getByText('13 字 → 9 字')).toBeInTheDocument()
     expect(screen.getAllByRole('button').slice(-3).map(b => b.textContent)).toEqual(['放弃', '再改改', '应用'])
+    expectFootButtonsGrouped(document.querySelector('.pm-model-result > .pm-edit-foot')!)
   })
 
   it('要求里有高危密钥：本地拦住，不发 draft-edit，就地写明原因', async () => {
@@ -648,7 +650,7 @@ describe('待处理：按建议处理与交给模型整理', () => {
       discard()
       expect(screen.getByRole('textbox', { name: '想怎么改？不写也行，会按「内容重复」默认处理' })).toBeInTheDocument()
       // 快捷意图只给单条
-      expect(screen.queryByRole('group', { name: '常用写法（可选）' })).toBeNull()
+      expect(screen.queryByRole('group', { name: '常用要求' })).toBeNull()
     })
 
     it('应用：发 merge-memories（两条的卡片版本，名称取保留那条、标签取并集），应用后收成「已合并」一行', async () => {

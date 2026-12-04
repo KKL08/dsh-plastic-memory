@@ -143,6 +143,22 @@ describe('焦点环', () => {
     expect(themeCss).toContain('--pm-focus: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))')
     for (const css of [themeCss, buttonCss]) expect(css).not.toMatch(/outline:\s*(none|0)/)
   })
+
+  it('不可用的按钮被键盘聚焦时，整颗按钮不再变淡（否则焦点框跟着淡），只把按钮自己的文字、图标调淡，不另盖一层底色', () => {
+    const focused = String.raw`\.pm-btn:is\(:disabled, \[aria-disabled='true'\]\):focus-visible:not\(\.pm-run--busy\)`
+    const rule = (selector: string) => buttonCss.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
+    // 恢复不透明，焦点框完整；文字按各变体自己的文字色调到四成，图标同样调淡
+    expect(rule(focused)).toContain('opacity: 1;')
+    expect(rule(focused)).toContain('-webkit-text-fill-color: color-mix(in srgb, currentColor 40%, transparent);')
+    expect(rule(`${focused} svg`)).toContain('opacity: .4;')
+    // 主按钮的深色底是它最显眼的部分，只把它自己的底色调到四成，和没聚焦时一样淡
+    expect(rule(String.raw`\.pm-btn--primary:is\(:disabled, \[aria-disabled='true'\]\):focus-visible`)).toContain('background: color-mix(in srgb, var(--pm-text) 40%, transparent);')
+    // 不再用伪元素盖色块：任何底色、任何变体上都不会多出一块面板底色
+    expect(buttonCss).not.toMatch(/::after/)
+    expect(buttonCss).not.toMatch(/position: relative/)
+    // 不可用但没聚焦时照旧整体变淡
+    expect(buttonCss).toMatch(/\.pm-btn:disabled, \.pm-btn\[aria-disabled='true'\] \{ opacity: \.4; cursor: default; \}/)
+  })
 })
 
 describe('建议区与结果行', () => {

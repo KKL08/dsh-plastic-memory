@@ -570,10 +570,10 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     expect(directOf()).toEqual(DIRECT)
   })
 
-  it('「直接处理」里点「保留 A」：原位确认「保留 A，B 进最近删除？」，确认后走现有裁决命令；结果写「按你的选择处理。」', async () => {
+  it('「直接处理」里点「保留 A」：原位确认「B 进最近删除。」，确认后走现有裁决命令；结果写「按你的选择处理。」', async () => {
     const { commands } = setup([withState({ noSuggestion: { code: 'not-generated' } })])
     pickDirect('保留 A')
-    const group = screen.getByRole('group', { name: '保留 A，B 进最近删除？' })
+    const group = screen.getByRole('group', { name: 'B 进最近删除。' })
     expect(commands()).toEqual([])
     await press(within(group).getByRole('button', { name: '保留 A' }))
     await waitFor(() => { expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-left' }]) })
@@ -585,26 +585,27 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
   it('有建议时也能不采纳、直接选：「保留 B」确认后发 resolve keep-right，结果写「按你的选择处理。」', async () => {
     const { commands } = setup([withState({ suggestion: keepA })])
     pickDirect('保留 B')
-    fireEvent.click(within(screen.getByRole('group', { name: '保留 B，A 进最近删除？' })).getByRole('button', { name: '保留 B' }))
+    fireEvent.click(within(screen.getByRole('group', { name: 'A 进最近删除。' })).getByRole('button', { name: '保留 B' }))
     expect(await screen.findByText('已保留「mock-db-in-tests」')).toBeInTheDocument()
     expect(screen.getByText('按你的选择处理。「postgres-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-right' }])
   })
 
-  it('「都保留，不算冲突」：确认「都保留，不算冲突？两条都留着，以后体检不再报它们」后发 resolve not-conflict', async () => {
+  it('「都保留，不算冲突」：确认「两条都留着，以后体检不再报它们。」后发 resolve not-conflict', async () => {
     const { commands } = setup([withState({ noSuggestion: { code: 'not-generated' } })])
     pickDirect('都保留，不算冲突')
-    fireEvent.click(within(screen.getByRole('group', { name: '都保留，不算冲突？两条都留着，以后体检不再报它们' })).getByRole('button', { name: '都保留，不算冲突' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '两条都留着，以后体检不再报它们。' })).getByRole('button', { name: '都保留，不算冲突' }))
     expect(await screen.findByText('已标为不冲突')).toBeInTheDocument()
     expect(screen.getByText('按你的选择处理。两条都留着；它们都不变时，体检不再报这一对。')).toBeInTheDocument()
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'not-conflict' }])
   })
 
-  it('原位确认点「取消」：什么都不发，焦点回到「其他处理」', async () => {
+  it('原位确认点「取消」：什么都不发，面板还开着，焦点回到直接处理里的「保留 A」', async () => {
     const { commands } = setup([withState({ noSuggestion: { code: 'not-generated' } })])
-    pickDirect('保留 A')
-    await press(within(screen.getByRole('group', { name: '保留 A，B 进最近删除？' })).getByRole('button', { name: '取消' }))
-    await waitFor(() => { expect(screen.getByRole('button', { name: '其他处理' })).toHaveFocus() })
+    await press(screen.getByRole('button', { name: '其他处理' }))
+    await press(within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '保留 A' }))
+    await press(within(screen.getByRole('group', { name: 'B 进最近删除。' })).getByRole('button', { name: '取消' }))
+    await waitFor(() => { expect(within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '保留 A' })).toHaveFocus() })
     expect(commands()).toEqual([])
   })
 
@@ -639,7 +640,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
   it('另一方含密钥、要删的这条不含：照常软删确认', () => {
     setup([withState({ right: { ...B, hasSecret: true }, noSuggestion: { code: 'has-secret' } })])
     pickDirect('保留 B')
-    expect(screen.getByRole('group', { name: '保留 B，A 进最近删除？' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'A 进最近删除。' })).toBeInTheDocument()
   })
 
   it('采纳时建议已失效（服务端回 stale）：不落盘，卡片退化成没有建议、写明原因，只剩「其他处理」，不报通用错误', async () => {

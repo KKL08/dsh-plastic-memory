@@ -50,7 +50,7 @@ describe('待处理：确认收起后的键盘焦点', () => {
     await waitFor(() => { expect(result).toHaveFocus() })
   })
 
-  it('跨项目确认：「取消」回到打开「直接处理」的「其他处理」；「继续处理」裁决完落到结果卡的「撤销」', async () => {
+  it('跨项目确认：「取消」回到「直接处理」里刚才点的那一项；「继续处理」裁决完落到结果卡的「撤销」', async () => {
     const respond = (command: MemoryCommand) => 'allowCrossWorkspace' in command && command.allowCrossWorkspace
       ? { ok: true as const, cmd: command.cmd }
       : { ok: false as const, cmd: command.cmd, code: 'cross-workspace' as const, rejected: [{ id: 'a', workspacePath: '/w/blog' }] }
@@ -60,11 +60,10 @@ describe('待处理：确认收起后的键盘焦点', () => {
     await press(screen.getByRole('button', { name: '其他处理' }))
     await press(keepA())
     await press(confirmKeepA())
-    await press(screen.getByRole('button', { name: '取消' }))
-    // 「直接处理」那一排点了就收起：取消后回到打开它的「其他处理」
-    await waitFor(() => { expect(screen.getByRole('button', { name: '其他处理' })).toHaveFocus() })
+    await press(within(screen.getByRole('group', { name: '继续处理' })).getByRole('button', { name: '取消' }))
+    // 原位确认留在面板里，面板一直开着：取消后回到刚才点的「保留 A」
+    await waitFor(() => { expect(keepA()).toHaveFocus() })
 
-    await press(screen.getByRole('button', { name: '其他处理' }))
     await press(keepA())
     await press(confirmKeepA())
     await press(screen.getByRole('button', { name: '继续处理' }))
@@ -421,6 +420,6 @@ describe('键盘', () => {
     expectNative(['按建议处理', '其他处理', '彻底删除…'])
     // 冲突的裁决、留在本项目收在各卡「其他处理」的「直接处理」里：全部展开
     for (const other of screen.getAllByRole('button', { name: '其他处理' })) fireEvent.click(other)
-    expectNative(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外', '以文件为准，删除这条', '留在本项目'])
+    expectNative(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '以文件为准，删除这条', '留在本项目'])
   })
 })

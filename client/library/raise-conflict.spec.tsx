@@ -5,7 +5,7 @@ import { GUI_VIEW_VERSION, type LibraryView, type MemoryCard, type MemoryCommand
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createNavStore } from '../nav.ts'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { expectFootButtonsGrouped, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { BatchEdit, toBatchItems } from './batch-edit.tsx'
 import type { GroupingMemory } from './groups.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
@@ -54,6 +54,12 @@ const box = () => screen.getByRole('textbox', { name: '想怎么处理这几条�
 const send = () => screen.getByRole('button', { name: '交给模型看' })
 const steps = () => within(screen.getByRole('list', { name: '步骤' })).getAllByRole('listitem').map(li => li.textContent)
 const intentPressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed')
+// 带模板的项不是开关，不带 aria-pressed；最近填过的那一项只在样式上标出
+const templatePicked = (name: string) => {
+  const b = screen.getByRole('button', { name })
+  expect(b).not.toHaveAttribute('aria-pressed')
+  return b.classList.contains('pm-intent--picked')
+}
 const picked = () => within(screen.getByRole('region', { name: '已选的记忆' }))
 
 describe('处理所选：操作条', () => {
@@ -83,10 +89,10 @@ describe('处理所选：操作条', () => {
 })
 
 describe('处理所选：这两条互相矛盾', () => {
-  it('正好 2 条：常用写法最前面多一项「这两条互相矛盾」，没按下；3 条时不出现', () => {
+  it('正好 2 条：常用要求最前面多一项「这两条互相矛盾」，没按下；3 条时不出现', () => {
     setup()
     open(m1, m2)
-    const intents = within(screen.getByRole('group', { name: '常用写法（可选）' })).getAllByRole('button').map(b => b.textContent)
+    const intents = within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)
     expect(intents).toEqual(['这两条互相矛盾', '解决矛盾', '合并重复', '删过时内容', '统一说法'])
     expect(intentPressed('这两条互相矛盾')).toBe('false')
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }))
@@ -114,14 +120,14 @@ describe('处理所选：这两条互相矛盾', () => {
     open(m1, m2)
     fireEvent.click(screen.getByRole('button', { name: '合并重复' }))
     const template = (box() as HTMLTextAreaElement).value
-    expect(intentPressed('合并重复')).toBe('true')
+    expect(templatePicked('合并重复')).toBe(true)
     fireEvent.click(conflictIntent()!)
-    expect(intentPressed('合并重复')).toBe('false')
+    expect(templatePicked('合并重复')).toBe(false)
     fireEvent.change(box(), { target: { value: '一个说发版前跑，一个说每晚跑' } })
     fireEvent.click(conflictIntent()!)
     expect(intentPressed('这两条互相矛盾')).toBe('false')
     expect(box()).toHaveValue(template)
-    expect(intentPressed('合并重复')).toBe('true')
+    expect(templatePicked('合并重复')).toBe(true)
     expect(screen.getByRole('button', { name: '生成整理计划' })).toBeInTheDocument()
     // 补充说明留着：再切过去还在
     fireEvent.click(conflictIntent()!)
@@ -136,7 +142,7 @@ describe('处理所选：这两条互相矛盾', () => {
     fireEvent.change(box(), { target: { value: '哪里矛盾' } })
     fireEvent.click(screen.getByRole('button', { name: '统一说法' }))
     expect(intentPressed('这两条互相矛盾')).toBe('false')
-    expect(intentPressed('统一说法')).toBe('true')
+    expect(templatePicked('统一说法')).toBe(true)
     expect(box()).not.toHaveValue('旧要求')
     expect(box()).not.toHaveValue('哪里矛盾')
     expect((box() as HTMLTextAreaElement).value).not.toBe('')
@@ -177,6 +183,7 @@ describe('处理所选：这两条互相矛盾', () => {
     fireEvent.click(conflictIntent()!)
     expect(send()).toHaveAttribute('aria-disabled', 'true')
     expect(document.querySelector('.pm-edit-foot .pm-edit-hint')).toHaveTextContent('拿不到当前会话的模型')
+    expectFootButtonsGrouped(document.querySelector('.pm-edit-foot')!)
   })
 
   it('待处理里的合并（不给能力开关）：清单只剩两条时也没有新项', () => {

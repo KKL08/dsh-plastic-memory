@@ -168,13 +168,14 @@ describe('「重要、等你定」：按钮随服务端给的裁决', () => {
     expect(directOf(card)).toEqual(CONFLICT_DIRECT)
   })
 
-  it('同一条目换了一份方案：开着的原位确认收起，回到默认按钮', () => {
+  it('同一条目换了一份方案：开着的原位确认收起，面板里回到直接处理那一排', () => {
     const { gateway } = setup([importantConflict])
     pickDirect('保留 A', cardOf(TITLE.important))
     expect(actionsOf(cardOf(TITLE.important))).toEqual([])
+    expect(document.querySelector('.pm-soft-confirm')).not.toBeNull()
     act(() => { gateway.setView('pending', view({ ...importantConflict, proposal: { ...VERSION_PLAN, reason: '换了一份理由' } })) })
-    expect(actionsOf(cardOf(TITLE.important))).toEqual(['按建议处理', '其他处理'])
     expect(document.querySelector('.pm-soft-confirm')).toBeNull()
+    expect(within(within(cardOf(TITLE.important)).getByRole('group', { name: '直接处理' })).getAllByRole('button').map(b => b.textContent)).toEqual(CONFLICT_DIRECT)
   })
 })
 
@@ -244,7 +245,7 @@ describe('「重要、等你定」：动作与结果', () => {
     // 确认区开着时原动作行收起
     expect(actionsOf(cardOf(TITLE.lockedConflict))).toEqual([])
     const confirm = document.querySelector('.pm-soft-confirm') as HTMLElement
-    expect(confirm.textContent).toContain('保留 A，B 进最近删除？')
+    expect(confirm.textContent).toContain('B 进最近删除。')
     await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: '保留 A' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-l', verdict: 'keep-left' }])
     expect(await screen.findByText('已保留「port-8100」')).toBeInTheDocument()
@@ -265,7 +266,7 @@ describe('「重要、等你定」：动作与结果', () => {
     const { commands } = setup([{ ...lockedConflict, right: { ...NEW, scope: 'global', workspacePath: undefined } }])
     pickDirect('记成例外')
     const confirm = document.querySelector('.pm-soft-confirm') as HTMLElement
-    expect(confirm.textContent).toContain('记成例外？')
+    expect(confirm.textContent).toContain('两条都留着，以后体检不再报它们；以后在这个项目里带入全局那条时，会注明以项目记忆为准。')
     await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: '记成例外' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-l', verdict: 'exception' }])
   })

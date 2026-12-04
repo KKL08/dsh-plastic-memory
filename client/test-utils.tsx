@@ -1,7 +1,7 @@
 // 组件测试的渲染入口：真实的面板外壳 + 内存假网关 + 中文字典，和宿主里组件拿到的上下文同构；另有只假宿主传输的真网关夹具。
 import type { ReactElement } from 'react'
 import { render } from '@testing-library/react'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 import { MEMORY_RPC_PING, PENDING_LEVELS, type MemoryCard, type PendingView } from '../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from './gateway.fake.ts'
 import { createHostGateway, type MemoryGateway } from './gateway.ts'
@@ -102,3 +102,13 @@ export function gatewayViaChannel(ping: RpcCall, run: RpcCall = vi.fn<RpcCall>(a
 
 /** 探活通着。 */
 export const PING_OK: RpcCall = async () => ({ ok: true, value: { ok: true } })
+
+/** 面板底栏的按钮都在同一个 `.pm-edit-actions` 组里、组排在底栏最后：窄的时候一起折到下一行、整组靠右，不会拆开。 */
+export function expectFootButtonsGrouped(foot: Element) {
+  const groups = foot.querySelectorAll(':scope > .pm-edit-actions')
+  expect(groups).toHaveLength(1)
+  expect(foot.lastElementChild).toBe(groups[0])
+  const buttons = [...foot.querySelectorAll('button')]
+  expect(buttons.length).toBeGreaterThan(0)
+  expect(buttons.every(b => groups[0]!.contains(b))).toBe(true)
+}

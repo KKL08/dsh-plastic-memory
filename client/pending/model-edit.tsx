@@ -7,7 +7,7 @@
  * 记忆查看里的修改不是从建议来的，没有建议类型：要求必填，空着时「生成修改」置灰；单条时给快捷意图和说明。
  */
 import { diffWords, type Change } from 'diff'
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { scopeOfMemory, type MemoryCard, type MemoryCommand, type ModelEditAdviceType } from '../../src/gui/contract.ts'
 import { interpret, LLM_FAILURE_KEYS, refuseBeforeSend } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession, type ExecutionResult, type ModelState } from '../gateway.ts'
@@ -18,6 +18,7 @@ import { Button } from '../ui/Button.tsx'
 import { keepFocusInPlace, useReturnFocus } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import type { EditDraft } from './edit.tsx'
+import type { Option } from './unified.tsx'
 import { closeOnEscape, useReportEditState, type EditPhase, type EditState } from './edit-modes.tsx'
 
 type DraftCommand = Extract<MemoryCommand, { cmd: 'draft-edit' }>
@@ -93,10 +94,10 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
   /** 「按建议处理」打开的：一打开就按建议类型的默认要求生成，不先停在写要求。 */
   isAuto?: boolean
   /**
-   * 待处理卡「其他处理」打开的：提问换成卡片的问法，快捷意图换成这张卡的「直接处理」（点了交给卡片，不填要求框），
-   * 占位跟这张卡的例子，要求必填（不带建议类型的默认要求，免得和按建议处理是同一件事），生成按钮是「交给模型整理」。
+   * 待处理卡「其他处理」打开的：写要求这一步换成「其他处理」面板（OtherPanel），带这张卡的提问、直接处理和常用要求，
+   * 要求必填（不带建议类型的默认要求，免得和按建议处理是同一件事）。
    */
-  other?: { ask: string; intents: readonly Intent[]; onPick: (id: string) => void; unavailable: string | undefined; placeholder: string }
+  other?: { ask: string; options: readonly Option[]; requests: readonly Intent[]; confirm?: ReactNode }
 }) {
   const t = useT()
   const id = useId()
@@ -183,30 +184,39 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
   }
 
   if (phase.kind === 'ask') {
-    const foot = requestFootOf(model, isRequired && request.trim() === '', t, undefined, other !== undefined ? 'pending.unified.emptyRequest' : undefined)
-    // 「其他处理」的要求框空着时底栏不另写提示，按钮置灰就够
-    const hint = other !== undefined && model.status !== 'unavailable' && request.trim() === '' ? '' : foot.hint
+    if (other !== undefined) {
+      return (
+        <div ref={root} className="pm-edit" onKeyDown={onKeyDown}>
+          <OtherPanel
+            id={id}
+            ask={other.ask}
+            options={other.options}
+            confirm={other.confirm}
+            unavailable={unavailable}
+            handOff={{ kind: 'edit', requests: other.requests, value: request, onChange: setRequest, model, error: phase.error, onSubmit: generate }}
+            onClose={onClose}
+          />
+        </div>
+      )
+    }
+    const foot = requestFootOf(model, isRequired && request.trim() === '', t)
     return (
       <div ref={root} className="pm-edit" onKeyDown={onKeyDown}>
         <RequestBox
           id={id}
-          label={other !== undefined ? other.ask : isRequired ? t('library.model.ask') : t('pending.model.ask', { type: typeTitle ?? '' })}
+          label={isRequired ? t('library.model.ask') : t('pending.model.ask', { type: typeTitle ?? '' })}
           value={request}
           onChange={setRequest}
-          intents={other !== undefined ? (other.intents.length > 0 ? other.intents : undefined) : isSingle ? SINGLE_INTENTS : undefined}
-          intentsLabel={other !== undefined ? t('pending.unified.direct') : undefined}
-          onPick={other?.onPick}
-          unavailable={other?.unavailable}
-          placeholder={other !== undefined ? other.placeholder : isSingle ? t('library.model.placeholder') : undefined}
+          intents={isSingle ? SINGLE_INTENTS : undefined}
+          placeholder={isSingle ? t('library.model.placeholder') : undefined}
         />
-        {isRequired
-          ? <p className="pm-model-note"><Icon name="info" size={14} /><span>{t('library.model.note')}</span></p>
-          : null}
         {phase.error !== undefined ? <p className="pm-pending-error" role="alert">{phase.error}</p> : null}
         <div className="pm-edit-foot">
-          <span className="pm-edit-hint">{hint}</span>
-          <Button variant="ghost" unavailable={unavailable} onClick={onClose}>{t('pending.cancel')}</Button>
-          <Button variant="primary" unavailable={unavailable ?? foot.blocked} onClick={generate}>{t(other !== undefined ? 'pending.unified.handOff' : 'pending.model.generate')}</Button>
+          <span className="pm-edit-hint">{foot.hint}</span>
+          <div className="pm-edit-actions">
+            <Button variant="ghost" unavailable={unavailable} onClick={onClose}>{t('pending.cancel')}</Button>
+            <Button variant="primary" unavailable={unavailable ?? foot.blocked} onClick={generate}>{t('pending.model.generate')}</Button>
+          </div>
         </div>
       </div>
     )
@@ -218,18 +228,20 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
       <DraftCompare memories={memories} base={base} draft={draft} keeper={keeper} />
       <div className="pm-edit-foot">
         <span className="pm-edit-hint" />
-        <Button variant="ghost" unavailable={unavailable} onClick={() => { setPhase({ kind: 'ask' }) }}>{t('pending.model.discard')}</Button>
-        <Button
-          unavailable={unavailable}
-          onClick={() => {
-            const text = request.trim()
-            if (text !== '') setPriorRequests(prior => [...prior, text])
-            setPrevious(draft); setRequest(''); setPhase({ kind: 'ask' })
-          }}
-        >
-          {t('pending.model.again')}
-        </Button>
-        <Button variant="primary" unavailable={unavailable} onClick={() => { setApplied(true); onApply(draft) }}>{t('pending.model.apply')}</Button>
+        <div className="pm-edit-actions">
+          <Button variant="ghost" unavailable={unavailable} onClick={() => { setPhase({ kind: 'ask' }) }}>{t('pending.model.discard')}</Button>
+          <Button
+            unavailable={unavailable}
+            onClick={() => {
+              const text = request.trim()
+              if (text !== '') setPriorRequests(prior => [...prior, text])
+              setPrevious(draft); setRequest(''); setPhase({ kind: 'ask' })
+            }}
+          >
+            {t('pending.model.again')}
+          </Button>
+          <Button variant="primary" unavailable={unavailable} onClick={() => { setApplied(true); onApply(draft) }}>{t('pending.model.apply')}</Button>
+        </div>
       </div>
     </div>
   )
@@ -292,29 +304,31 @@ export function DraftCompare({ memories, base, draft, keeper }: {
 }
 
 /**
- * 写要求区：标签、快捷意图（给了才有）、要求框。点快捷意图把模板换进要求框（替换原有内容）、按钮按下，
- * 选中第一个「___」等用户改。单条修改、待处理卡的按建议处理和其他处理、冲突卡的其他处理共用。
- * 没有模板的意图不填要求框，点了交给 onPick（其他处理里的保留 A、B 这类直接处理）。
- * 给了 selection 时按下状态由调用方定：没有模板的项按 pressed 显示按下，这时带模板的项都不显示按下；点带模板的项先告诉调用方再填模板。
- * 给了 templatesLabel 时带模板的项单独一组、放在要求框下面（待处理卡的「常用要求」），上面那组只剩直接处理。
+ * 写要求区：标签（给了才有）、快捷意图（给了才有，在要求框上面）、要求框。点带模板的意图把模板换进要求框（替换原有内容）、
+ * 选中第一个「___」等用户改；带模板的意图是带加号的浅底小标签，读屏另读一句「点了把这句填进要求框」。它们不是开关，
+ * 不带按下状态；最近填过的那一项只在样式上标出（pm-intent--picked）。记忆查看的单条修改、整理所选、整理后再改，
+ * 待处理卡的按建议处理、「其他处理」面板（OtherPanel）共用。
+ * 没有模板的意图不填要求框，点了交给 onPick（整理所选的「这两条互相矛盾」）。
+ * 给了 selection 时没有模板的项是真开关，按 pressed 显示按下，这时带模板的项都不标；点带模板的项先告诉调用方再填模板。
  */
-export function RequestBox({ id, label, value, onChange, intents, intentsLabel, templatesLabel, onPick, placeholder, unavailable, selection }: {
-  /** 要求框的 id 前缀（同一面板里的 useId）。 */
+export function RequestBox({ id, label, value, onChange, intents, intentsLabel, onPick, placeholder, unavailable, selection, autoFocus = true }: {
+  /** 要求框的 id 前缀（同一面板里的 useId）：要求框是 `${id}-ask`。 */
   id: string
-  label: string
+  /** 提问；不给时由外面的面板写提问、指向要求框（OtherPanel）。 */
+  label?: string | undefined
   value: string
   onChange: (value: string) => void
   intents?: readonly Intent[] | undefined
-  /** 快捷意图那一组的标签，缺省「快捷意图」的说法。 */
+  /** 快捷意图那一组的标签，缺省「常用要求」的说法。 */
   intentsLabel?: string | undefined
-  /** 带模板的项另成一组放在要求框下面时，那一组的标签。 */
-  templatesLabel?: string | undefined
   onPick?: ((id: string) => void) | undefined
   placeholder?: string | undefined
-  /** 快捷意图暂不可用的原因（冲突卡的裁决命令在途、等确认时）：按钮标不可用、点击被吞掉。 */
+  /** 快捷意图暂不可用的原因（卡上命令在途、等确认时）：按钮标不可用、点击被吞掉。 */
   unavailable?: string | undefined
   /** 由调用方控制的按下状态（整理工作区的「这两条互相矛盾」）；缺省时行为照旧。 */
   selection?: { pressed: string | undefined; onTemplate: (id: string) => void } | undefined
+  /** 打开时焦点进要求框；「其他处理」面板上面还有直接处理时由面板把焦点放在提问上。 */
+  autoFocus?: boolean
 }) {
   const t = useT()
   const box = useRef<HTMLTextAreaElement>(null)
@@ -328,48 +342,166 @@ export function RequestBox({ id, label, value, onChange, intents, intentsLabel, 
     const at = el.value.indexOf(INTENT_BLANK)
     if (at >= 0) el.setSelectionRange(at, at + INTENT_BLANK.length)
   }, [filled])
-  const group = (groupId: string, groupLabel: string, items: readonly Intent[]) => (
-    <div className="pm-intents" role="group" aria-labelledby={groupId}>
-      <span id={groupId} className="pm-intents-label">{groupLabel}</span>
-      <span className="pm-intents-list">
-        {items.map(intent => (
-          <Button
-            key={intent.id}
-            variant="quiet"
-            className="pm-intent"
-            unavailable={unavailable}
-            aria-pressed={intent.template === undefined
-              ? (selection === undefined ? undefined : selection.pressed === intent.id)
-              : selection?.pressed === undefined && picked === intent.id && value !== ''}
-            onClick={() => {
-              const { template } = intent
-              if (template === undefined) { onPick?.(intent.id); return }
-              selection?.onTemplate(intent.id)
-              onChange(t(template)); setPicked(intent.id); setFilled(n => n + 1)
-            }}
-          >
-            {intent.text !== undefined ? intent.text : t(intent.label)}
-          </Button>
-        ))}
-      </span>
-    </div>
-  )
-  const above = templatesLabel === undefined ? intents : intents?.filter(intent => intent.template === undefined)
-  const below = templatesLabel === undefined ? [] : intents?.filter(intent => intent.template !== undefined) ?? []
   return (
     <>
-      <label className="pm-request-label" htmlFor={`${id}-ask`}>{label}</label>
-      {above !== undefined && above.length > 0 ? group(`${id}-intents`, intentsLabel ?? t('library.model.intents'), above) : null}
+      {label !== undefined ? <label className="pm-request-label" htmlFor={`${id}-ask`}>{label}</label> : null}
+      {intents !== undefined && intents.length > 0
+        ? (
+          <div className="pm-intents" role="group" aria-labelledby={`${id}-intents`}>
+            <span id={`${id}-intents`} className="pm-intents-label">{intentsLabel ?? t('library.model.intents')}</span>
+            <span className="pm-intents-list">
+              {intents.map(intent => (
+                <Button
+                  key={intent.id}
+                  variant="quiet"
+                  className={intent.template === undefined ? 'pm-intent'
+                    : selection?.pressed === undefined && picked === intent.id && value !== '' ? 'pm-intent pm-request-chip pm-intent--picked' : 'pm-intent pm-request-chip'}
+                  unavailable={unavailable}
+                  aria-pressed={intent.template === undefined && selection !== undefined ? selection.pressed === intent.id : undefined}
+                  aria-describedby={intent.template === undefined || unavailable !== undefined ? undefined : `${id}-fill`}
+                  onClick={() => {
+                    const { template } = intent
+                    if (template === undefined) { onPick?.(intent.id); return }
+                    selection?.onTemplate(intent.id)
+                    onChange(t(template)); setPicked(intent.id); setFilled(n => n + 1)
+                  }}
+                >
+                  {intent.template !== undefined ? <Icon name="plus" size={12} /> : null}
+                  {intent.text !== undefined ? intent.text : t(intent.label)}
+                </Button>
+              ))}
+            </span>
+            {intents.some(intent => intent.template !== undefined) ? <span id={`${id}-fill`} className="pm-sr-only">{t('pending.unified.req.fillHint')}</span> : null}
+          </div>
+        )
+        : null}
       <textarea
         ref={box}
         id={`${id}-ask`}
         className="pm-edit-input pm-model-ask"
         value={value}
         placeholder={placeholder}
-        autoFocus
+        autoFocus={autoFocus}
         onChange={(event) => { onChange(event.target.value) }}
       />
-      {templatesLabel !== undefined && below.length > 0 ? group(`${id}-templates`, templatesLabel, below) : null}
+    </>
+  )
+}
+
+/**
+ * 「交给模型处理」那一块交给模型后的去向：冲突类出方案（draft-proposal），单条出改写稿（draft-edit），
+ * 几条出整理计划（plan-edits，count 是实际交给模型的条数）。
+ */
+export type HandOff = { kind: 'proposal' } | { kind: 'edit' } | { kind: 'plan'; count: number }
+
+function handOffNoteOf(to: HandOff, t: Translate): string {
+  if (to.kind !== 'plan') return t(to.kind === 'proposal' ? 'pending.unified.model.proposal' : 'pending.unified.model.edit')
+  return to.count === 2 ? t('pending.unified.model.plan.two') : t('pending.unified.model.plan', { n: to.count })
+}
+
+/** 「直接处理」那一块的说明，按选项上的性质：全是自己动手改时说自己改原文；否则说点了就生效，有要第二步的再说会先问你。 */
+export function directNoteOf(options: readonly Option[], t: Translate): string {
+  if (options.every(o => o.nature === 'manual')) return t('pending.unified.direct.manual')
+  return t(options.some(o => o.nature === 'confirm') ? 'pending.unified.direct.nowConfirm' : 'pending.unified.direct.now')
+}
+
+/**
+ * 「其他处理」面板的外壳：待处理卡的四条入口（冲突类的 ProposalRequest、单条的 ModelEditPanel、几条的 BatchRequestPanel、
+ * 不能交给模型时的 OptionsPanel）都经它排，卡种只给内容。从上到下：提问；不能交给模型时一句原因；「直接处理」（卡给了直接选项才有）；
+ * 两块都有时一条细线；「交给模型处理」（给了 handOff 才有：说明按去向写，常用要求在要求框上面）；底栏「取消」和「交给模型整理」。
+ * 外层的容器（焦点、Esc、隐藏）由调用方给。
+ */
+export function OtherPanel({ id, ask, options, confirm, unavailable, blocked, handOff, onClose }: {
+  /** 同一面板里的 useId：要求框、两块的标题按它取 id。 */
+  id: string
+  ask: string
+  options: readonly Option[]
+  /** 点了要确认的直接选项后卡片给的原位确认：换掉直接处理那一排按钮，面板其余部分照旧；取消后那一排回来。 */
+  confirm?: ReactNode
+  /** 卡上暂不可用的原因（命令在途、等确认）：直接处理、常用要求、取消、交给模型整理都标不可用。 */
+  unavailable: string | undefined
+  /** 不能交给模型的原因：写在提问下面，这时没有「交给模型处理」。 */
+  blocked?: string | undefined
+  handOff?: (HandOff & {
+    /** 常用要求（带模板，点了只填要求框）；空着就不出那一行。 */
+    requests: readonly Intent[]
+    value: string
+    onChange: (value: string) => void
+    /** 借来的会话的模型状态：底栏提示和「交给模型整理」的置灰原因按它。 */
+    model: ModelState
+    /** 这次没生成成的原因。 */
+    error?: string | undefined
+    onSubmit: () => void
+  }) | undefined
+  onClose: () => void
+}) {
+  const t = useT()
+  const hasDirect = options.length > 0
+  // 两块都有时焦点先落在提问上，Tab 依次经过直接处理、常用要求、要求框；只有一块时照旧落在那一块的第一个控件
+  const isAskFocused = hasDirect && handOff !== undefined
+  const ask$ = useRef<HTMLLabelElement>(null)
+  useEffect(() => { if (isAskFocused) ask$.current?.focus() }, [isAskFocused])
+  // 打开面板时焦点进第一个直接选项；确认行收起、那一排重新挂上时不抢，焦点由确认行还给刚才点的那一项
+  const isOpening = useRef(true)
+  useEffect(() => { isOpening.current = false }, [])
+  const foot = handOff === undefined ? undefined : requestFootOf(handOff.model, handOff.value.trim() === '', t, undefined, 'pending.unified.emptyRequest')
+  // 底栏只说用哪个模型（拿不到模型时写原因）；去向写在小节说明里，要求空着按钮置灰就够
+  const hint = handOff === undefined ? ''
+    : handOff.model.status === 'unavailable' ? t('pending.model.unavailable')
+      : handOff.model.status === 'ready' && handOff.model.model !== undefined ? t('pending.proposal.hint', { model: handOff.model.model }) : ''
+  const head = (key: 'direct' | 'model', title: string, note: string) => (
+    <div className="pm-other-head">
+      <p id={`${id}-${key}`} className="pm-other-title">{title}</p>
+      <p id={`${id}-${key}-note`} className="pm-other-note">{note}</p>
+    </div>
+  )
+  return (
+    <>
+      {handOff !== undefined
+        // 两块都出时小节标题已经说清，提问只给读屏，焦点照旧先落在它上面
+        ? <label ref={ask$} className={isAskFocused ? 'pm-request-label pm-sr-only' : 'pm-request-label'} htmlFor={`${id}-ask`} tabIndex={isAskFocused ? -1 : undefined}>{ask}</label>
+        : <p className="pm-request-label">{ask}</p>}
+      {blocked !== undefined ? <p className="pm-other-reason">{blocked}</p> : null}
+      {hasDirect
+        ? (
+          <div className="pm-other-block" role="group" aria-labelledby={`${id}-direct`} aria-describedby={`${id}-direct-note`}>
+            {head('direct', t('pending.unified.direct'), directNoteOf(options, t))}
+            <div className="pm-other-options">
+              {confirm ?? options.map(o => (
+                <Button key={o.id} className="pm-direct-option" unavailable={unavailable} autoFocus={isOpening.current && handOff === undefined && o === options[0]} onClick={o.onPick}>{o.text}</Button>
+              ))}
+            </div>
+          </div>
+        )
+        : null}
+      {hasDirect && handOff !== undefined ? <hr className="pm-other-divider" /> : null}
+      {handOff !== undefined
+        ? (
+          <div className="pm-other-block" role="group" aria-labelledby={`${id}-model`} aria-describedby={`${id}-model-note`}>
+            {head('model', t('pending.unified.model'), handOffNoteOf(handOff, t))}
+            <RequestBox
+              id={id}
+              value={handOff.value}
+              onChange={handOff.onChange}
+              intents={handOff.requests}
+              intentsLabel={t('pending.unified.commonRequests')}
+              unavailable={unavailable}
+              placeholder={t('pending.unified.writeRequest')}
+              autoFocus={!hasDirect}
+            />
+            {handOff.error !== undefined ? <p className="pm-pending-error" role="alert">{handOff.error}</p> : null}
+          </div>
+        )
+        : null}
+      <div className="pm-edit-foot">
+        <span className="pm-edit-hint">{hint}</span>
+        <div className="pm-edit-actions">
+          <Button variant="ghost" unavailable={unavailable} onClick={onClose}>{t('pending.cancel')}</Button>
+          {handOff !== undefined && foot !== undefined
+            ? <Button variant="primary" unavailable={unavailable ?? foot.blocked} onClick={handOff.onSubmit}>{t('pending.unified.handOff')}</Button>
+            : null}
+        </div>
+      </div>
     </>
   )
 }
@@ -412,9 +544,29 @@ export const modelEditCss = `
 .pm-intents { display: flex; align-items: baseline; gap: 6px; }
 .pm-intents-label { flex-shrink: 0; margin-right: 2px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-intents-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.pm-intent[aria-pressed='true'] { background: var(--pm-pressed); color: var(--pm-text); }
+.pm-intent[aria-pressed='true'], .pm-intent.pm-intent--picked { background: var(--pm-pressed); color: var(--pm-text); }
+/* 常用要求：浅底圆角、带加号的小标签，和直接处理的描边按钮一眼分开。折成两行时上下留白；圆角取固定值，
+   不随高度变成半圆切到首尾的字；加号不被挤扁 */
+.pm-btn.pm-request-chip { gap: 2px; padding: 3px 10px 3px 6px; border-radius: 12px; }
+.pm-request-chip svg { flex-shrink: 0; }
 /* 带记忆名、项目名的选项（改留「…」作当前、删除「…」）：名字长时在按钮里折行，不撑出卡片 */
 .pm-btn.pm-intent { white-space: normal; height: auto; min-height: 24px; max-width: 100%; flex-shrink: 1; text-align: start; overflow-wrap: anywhere; }
+/* 「其他处理」面板的两块：小节标题（同提问一档 600；Windows 的雅黑、Segoe UI 没有 500）、一句说明、内容；两块之间一条细线 */
+.pm-other-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pm-other-head { display: flex; flex-direction: column; gap: 8px; }
+.pm-other-title { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
+.pm-other-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-other-reason { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-other-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+/* 带记忆名、项目名的选项（改留「…」作当前、删除「…」）：名字长时在按钮里折行，不撑出卡片 */
+.pm-btn.pm-direct-option { white-space: normal; max-width: 100%; flex-shrink: 1; text-align: start; overflow-wrap: anywhere; }
+/* 换掉那一排的原位确认：靠左，窄时确认句换行、两个链接成组跟在后面；句子和链接之间比链接之间多留一点 */
+.pm-other-options .pm-soft-confirm { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; column-gap: 12px; row-gap: 2px; white-space: normal; }
+.pm-other-options .pm-soft-confirm-links { flex: none; white-space: nowrap; }
+/* 彻底删除的确认块已在面板的浅底里：不再加内边距，按钮靠左 */
+.pm-other-options .pm-pending-confirm { flex: 1 1 100%; padding: 0; }
+.pm-other-options .pm-pending-actions { justify-content: flex-start; }
+.pm-other-divider { margin: 8px 0; border: 0; border-top: .5px solid var(--pm-line); }
 .pm-model-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-model-note svg { flex-shrink: 0; margin-top: 2px; }
 .pm-model-busy { display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--pm-text-2); }

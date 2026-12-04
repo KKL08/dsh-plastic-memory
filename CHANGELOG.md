@@ -472,10 +472,15 @@ Upgrading from 0.2.0:
 - To do cards that carry a suggestion now read the same way: the memories
   side by side as A and B (an instruction-file line is column B), the
   suggestion with its reason, and two buttons, Apply suggestion and Other
-  options. Other options lists direct choices that run without the model,
-  such as "Delete A" or "Keep it, stop reminding me", and takes a written
-  request for the model. Long memories scroll inside their column, and
-  duplicate, wrong-layer and unclear memories show the checkup's own reason.
+  options. Other options opens the same panel on every card. Do it now
+  lists choices that apply without the model, such as "Delete A" or "Keep
+  it, stop reminding me"; the ones that delete a memory, keep both or mark
+  an exception ask in the panel first. Let the model handle it takes a
+  written request, with common requests as chips that fill a template into
+  the box. A memory that repeats an instruction file is titled Repeats an
+  instruction file. Long memories scroll inside their column, and
+  duplicate, wrong-layer and unclear memories show the checkup's own
+  reason.
 
 #### Testing and CI
 - `pnpm host:contract` covers the new tool behaviour on DeepSeek Harness,

@@ -1,14 +1,15 @@
 /**
  * 待处理卡统一排法的共用件：正文是一张或左右两张描边卡（两张时带 A、B，栏头是字母和推荐标签），信息行末尾是「打开文件」的纯图标按钮；
  * 下面是主题色浅底的建议块（「建议：」做什么、会怎样，「理由：」为什么）；卡底一行靠右只有两个按钮：主按钮「按建议处理」、次按钮「其他处理」。
- * 「其他处理」展开的输入区：提问、「直接处理」一排（点了当场执行，不经过模型）、要求框（交给模型出方案）。
- * 不能交给模型时（card-edit.ts canHandToModel）没有要求框，只有「直接处理」一排和一句原因（OptionsPanel）。
+ * 「其他处理」展开的面板按处理方式分「直接处理」「交给模型处理」两块，排法由 OtherPanel（model-edit.tsx）统一给；
+ * 卡种只给直接选项（Option，带性质）和常用要求（COMMON_REQUESTS 里挑一份）。
+ * 不能交给模型时（card-edit.ts canHandToModel）没有交给模型那一块，只有一句原因和直接处理（OptionsPanel）。
  */
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from 'react'
-import { RETENTION_MS, retentionDays, type BaselineLine, type MemoryCard as MemoryCardData } from '../../src/gui/contract.ts'
+import { RETENTION_MS, retentionDays, type BaselineLine, type MemoryCard as MemoryCardData, type ProposalAction } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT, type Translate } from '../i18n.tsx'
-import type { Intent } from '../library/intents.ts'
+import { SINGLE_INTENTS, type Intent } from '../library/intents.ts'
 import type { LocaleKey } from '../locales.ts'
 import { Button } from '../ui/Button.tsx'
 import { BaselineSide, RulingSide } from '../ui/ConflictRuling.tsx'
@@ -16,7 +17,7 @@ import { useReturnFocus } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
 import { closeOnEscape } from './edit-modes.tsx'
-import { RequestBox } from './model-edit.tsx'
+import { OtherPanel } from './model-edit.tsx'
 import { PlanSection } from './suggestion.tsx'
 
 /** 信息行末尾的「打开文件」：14px 图标，读屏名称带上文件或记忆的名称。打开失败交给卡片写在底部。 */
@@ -112,53 +113,83 @@ export function ActionRow({ primary, onOther, unavailable }: {
   )
 }
 
-/** 「直接处理」的一项：点了交给卡片（删除类的原位确认由卡片管）。 */
-export interface Option { id: string; text: string; onPick: () => void }
-
-export const optionIntents = (options: readonly Option[]): Intent[] => options.map(o => ({ id: o.id, text: o.text }))
-export const pickOption = (options: readonly Option[]) => (id: string) => { options.find(o => o.id === id)?.onPick() }
+/**
+ * 「直接处理」的一项：点了交给卡片（原位确认、先选当前那条由卡片管）。nature 是它点下去实际怎么走，面板按它写那一块的说明：
+ * 缺省是点了当场发命令；confirm 是还要第二步（删除、都保留、记成例外先原位确认，新的替换旧的先选留作当前的那条）；
+ * manual 是打开手改面板、自己改原文。
+ */
+export interface Option { id: string; text: string; onPick: () => void; nature?: 'confirm' | 'manual' }
 
 /** 输入区的提问：按卡上有几条记忆。 */
 export function askOf(count: number, t: Translate): string {
   return t(count === 1 ? 'pending.unified.ask.one' : count === 2 ? 'pending.unified.ask.pair' : 'pending.unified.ask.many')
 }
 
-/** 要求框的占位：新的说法后面跟这张卡的例子（没有例子的卡只写前半句）。 */
-export function placeholderOf(example: LocaleKey | undefined, t: Translate): string {
-  return example === undefined ? t('pending.unified.placeholderBare') : t('pending.unified.placeholder', { example: t(example) })
+const MERGE = { id: 'merge', label: 'pending.proposal.merge', template: 'pending.proposal.merge.template' } as const
+const DROP_PROJECT = { id: 'drop-project', label: 'pending.unified.req.dropProject', template: 'pending.unified.req.dropProject.template' } as const
+const [COMPRESS, CLARIFY, CORRECT, SUPPLEMENT] = SINGLE_INTENTS
+
+/**
+ * 各卡「交给模型处理」里的常用要求，按显示顺序：点了只把模板填进要求框（替换原有内容），不发命令。
+ * 卡种只在这里挑一份，排法由面板给；没有这一项的卡（放错层的全局→项目、三条以上的重复）不出那一行。
+ */
+export const COMMON_REQUESTS = {
+  horizontal: [MERGE, { id: 'one-wins', label: 'pending.unified.req.oneWins', template: 'pending.unified.req.oneWins.template' }],
+  vertical: [
+    { id: 'rewrite', label: 'pending.vertical.rewrite', template: 'pending.vertical.rewrite.template' },
+    { id: 'as-exception', label: 'pending.unified.req.exception', template: 'pending.unified.req.exception.template' },
+  ],
+  held: [MERGE, { id: 'merge-scopes', label: 'pending.unified.req.mergeScopes', template: 'pending.unified.req.mergeScopes.template' }],
+  missed: [{ id: 'merge-missed', label: 'pending.unified.req.merge', template: 'pending.unified.req.mergeMissed.template' }],
+  promote: [DROP_PROJECT],
+  redundancyPair: [{ id: 'merge-pair', label: 'pending.unified.req.merge', template: 'pending.unified.req.mergePair.template' }],
+  redundancyBaseline: [{ id: 'only-diff', label: 'pending.unified.req.onlyDiff', template: 'pending.unified.req.onlyDiff.template' }],
+  expired: [{ id: 'now-doing', label: 'pending.unified.req.nowDoing', template: 'pending.unified.req.nowDoing.template' }],
+  stale: [CORRECT, SUPPLEMENT],
+  bloat: [COMPRESS],
+  unclear: [CLARIFY, SUPPLEMENT],
+  toGlobal: [DROP_PROJECT],
+} as const satisfies Record<string, readonly Intent[]>
+
+/**
+ * 「交给模型处理」里去掉和建议是同一件事的那项常用要求：卡上的建议本身就是交给模型做的处理时（融合、改写、压缩、改清楚、合成一条），
+ * 按建议处理已经是它，面板里不再重复给。suggested 是建议对应的那项常用要求的 id，建议不是交给模型做的、或没有建议时不给。
+ */
+export function requestsBesideSuggestion(requests: readonly Intent[], suggested: string | undefined): readonly Intent[] {
+  return requests.filter(r => r.id !== suggested)
 }
 
 /**
- * 不能交给模型时的输入区：提问、一句原因、「直接处理」一排，底栏「取消」。
+ * 冲突类卡片的常用要求要模型出哪种结论：融合类（「以一条为准」也要把另一条的一部分留进来）是 merge，改写类是 rewrite。
+ * 卡片按 conflictModelActions 的结论集合去掉出不了的那几项（conflictRequestsOf）。
  */
-export function OptionsPanel({ label, options, note, unavailable, onClose }: {
+export const CONFLICT_REQUEST_ACTION: Readonly<Record<string, ProposalAction>> = {
+  'merge': 'merge',
+  'one-wins': 'merge',
+  'merge-scopes': 'merge',
+  'rewrite': 'rewrite',
+  'as-exception': 'rewrite',
+}
+
+/**
+ * 不能交给模型时的「其他处理」：提问、一句原因、「直接处理」，底栏「取消」。
+ */
+export function OptionsPanel({ label, options, confirm, note, unavailable, onClose }: {
   label: string
   options: readonly Option[]
+  /** 直接处理那一排换成的原位确认（见 OtherPanel）。 */
+  confirm?: ReactNode
   /** 为什么不能交给模型。 */
   note?: string | undefined
   unavailable: string | undefined
   onClose: () => void
 }) {
-  const t = useT()
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   useReturnFocus(root)
   return (
-    <div ref={root} className="pm-edit pm-proposal" onKeyDown={closeOnEscape(onClose)}>
-      <p className="pm-request-label">{label}</p>
-      {note !== undefined ? <p className="pm-model-note"><Icon name="info" size={14} /><span>{note}</span></p> : null}
-      <div className="pm-intents" role="group" aria-labelledby={`${id}-direct`}>
-        <span id={`${id}-direct`} className="pm-intents-label">{t('pending.unified.direct')}</span>
-        <span className="pm-intents-list">
-          {options.map(o => (
-            <Button key={o.id} variant="quiet" className="pm-intent" unavailable={unavailable} autoFocus={o === options[0]} onClick={o.onPick}>{o.text}</Button>
-          ))}
-        </span>
-      </div>
-      <div className="pm-edit-foot">
-        <span className="pm-edit-hint" />
-        <Button variant="ghost" onClick={onClose}>{t('pending.cancel')}</Button>
-      </div>
+    <div ref={root} className="pm-edit pm-proposal" onKeyDown={closeOnEscape(onClose, unavailable !== undefined)}>
+      <OtherPanel id={id} ask={label} options={options} confirm={confirm} blocked={note} unavailable={unavailable} onClose={onClose} />
     </div>
   )
 }
@@ -182,47 +213,40 @@ export function useDaysText(): (key: keyof typeof ONE_DAY, params?: Record<strin
 }
 
 /**
- * 同一范围的几条「其他处理」：提问、「直接处理」、要求框。写了要求点「交给模型整理」，卡片换成整理所选的三步，要求带过去、直接开始出计划。
+ * 同一范围的几条「其他处理」：直接处理、要求框。写了要求点「交给模型整理」，卡片换成整理所选的三步，要求带过去、直接开始出计划。
  * 展开时问借来的会话用哪个模型：问到拿不到时卡片换成不能交给模型的那一排直接处理。
  */
-export function BatchRequestPanel({ session, count, label, options, example, unavailable, onClose, onSubmit }: {
+export function BatchRequestPanel({ session, count, label, options, confirm, requests, unavailable, onClose, onSubmit }: {
   session: BorrowedSession
-  /** 交给模型的条数（说明句里写）。 */
+  /** 实际交给模型的条数（说明里写）。 */
   count: number
   label: string
   options: readonly Option[]
-  example?: LocaleKey | undefined
+  /** 直接处理那一排换成的原位确认（见 OtherPanel）。 */
+  confirm?: ReactNode
+  /** 常用要求（COMMON_REQUESTS 里的一份）。 */
+  requests: readonly Intent[]
   unavailable: string | undefined
   onClose: () => void
   onSubmit: (request: string) => void
 }) {
-  const t = useT()
   const id = useId()
   // 展开时才问（每个会话只问一次）；卡片按问到的结果决定还给不给这块
-  useGateway().useModel(session)
+  const model = useGateway().useModel(session)
   const root = useRef<HTMLDivElement>(null)
   useReturnFocus(root)
   const [request, setRequest] = useState('')
-  const isEmpty = request.trim() === ''
   return (
-    <div ref={root} className="pm-edit pm-proposal" onKeyDown={closeOnEscape(onClose)}>
-      <RequestBox
+    <div ref={root} className="pm-edit pm-proposal" onKeyDown={closeOnEscape(onClose, unavailable !== undefined)}>
+      <OtherPanel
         id={id}
-        label={label}
-        value={request}
-        onChange={setRequest}
-        intents={options.length > 0 ? optionIntents(options) : undefined}
-        intentsLabel={t('pending.unified.direct')}
-        onPick={pickOption(options)}
+        ask={label}
+        options={options}
+        confirm={confirm}
         unavailable={unavailable}
-        placeholder={placeholderOf(example, t)}
+        handOff={{ kind: 'plan', count, requests, value: request, onChange: setRequest, model, onSubmit: () => { onSubmit(request.trim()) } }}
+        onClose={onClose}
       />
-      <p className="pm-model-note"><Icon name="info" size={14} /><span>{count === 2 ? t('pending.unified.batchNote.two') : t('pending.unified.batchNote', { n: count })}</span></p>
-      <div className="pm-edit-foot">
-        <span className="pm-edit-hint" />
-        <Button variant="ghost" onClick={onClose}>{t('pending.cancel')}</Button>
-        <Button variant="primary" unavailable={unavailable ?? (isEmpty ? t('pending.unified.emptyRequest') : undefined)} onClick={() => { onSubmit(request.trim()) }}>{t('pending.unified.handOff')}</Button>
-      </div>
     </div>
   )
 }
