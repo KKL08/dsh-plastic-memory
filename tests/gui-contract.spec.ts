@@ -292,3 +292,29 @@ describe('补充要求：draft-proposal 与按要求应用', () => {
     expect([result({ proposal }), result({ infeasible: { reason: '两条里都没有端口号' } }), result({ infeasible: {} })]).toEqual([true, true, false])
   })
 })
+
+describe('await-job 的完成信封', () => {
+  const envelope = (result: unknown) => memoryCommandResultSchema.safeParse({ ok: true, cmd: 'await-job', result }).success
+
+  it('原结果是原命令的成功、失败、不带 cmd 的兜底失败：照收；原命令自己的结果带 result 字段也照收', () => {
+    expect(envelope({ ok: true, cmd: 'forget' })).toBe(true)
+    expect(envelope({ ok: false, cmd: 'forget', code: 'failed', detail: '磁盘满了' })).toBe(true)
+    expect(envelope({ ok: false, code: 'invalid-args' })).toBe(true)
+    expect(envelope({ ok: true, cmd: 'scan', result: { ok: true, cmd: 'await-job' } })).toBe(true)
+  })
+
+  it('原结果缺省、又是一层完成信封、或带任务协议的码（pending、job-gone、outcome-unknown）：不收', () => {
+    expect(envelope(undefined)).toBe(false)
+    expect(envelope({ ok: true, cmd: 'await-job', result: { ok: true, cmd: 'forget' } })).toBe(false)
+    for (const code of ['pending', 'job-gone', 'outcome-unknown']) {
+      expect(envelope({ ok: false, cmd: 'forget', code, jobId: 'job_1' })).toBe(false)
+      expect(envelope({ ok: false, code, jobId: 'job_1' })).toBe(false)
+    }
+  })
+
+  it('两千层嵌套的完成信封：只看一层就拒绝，不往下递归', () => {
+    let result: object = { ok: false, cmd: 'forget', code: 'failed' }
+    for (let i = 0; i < 2000; i++) result = { ok: true, cmd: 'await-job', result }
+    expect(memoryCommandResultSchema.safeParse(result).success).toBe(false)
+  })
+})

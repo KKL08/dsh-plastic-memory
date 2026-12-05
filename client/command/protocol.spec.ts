@@ -50,6 +50,11 @@ const EXPECTED: Record<GuiErrorCode, (command: MemoryCommand) => Outcome> = {
   'governance-disabled': () => raw('governance-disabled'),
   'busy': () => raw('busy'),
   'failed': () => raw('failed'),
+  // 网关在等结果时就消化掉 pending，不会交到这里；表里按原话显示
+  'pending': () => raw('pending'),
+  'job-gone': () => raw('job-gone'),
+  // 连接断了、结果不明：一句中性说法，不说失败
+  'outcome-unknown': () => local('outcome-unknown', 'command.outcomeUnknown'),
 }
 
 /**

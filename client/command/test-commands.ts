@@ -63,4 +63,5 @@ export const SAMPLE_COMMANDS: { [K in MemoryCommand['cmd']]: Extract<MemoryComma
   'mark-no-review': { cmd: 'mark-no-review', sessionIds: ['s1'], isMarked: true },
   'review-drafts': { cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'd1', itemId: 'i1' }] },
   'dreams-report': { cmd: 'dreams-report', scope: { kind: 'all' } },
+  'await-job': { cmd: 'await-job', jobId: 'job_1' },
 }

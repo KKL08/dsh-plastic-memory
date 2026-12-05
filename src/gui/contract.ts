@@ -1825,6 +1825,12 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('topic-graph'), layer: scopeSchema, topic: z.string() }),
   /** 一个作用域的时间线（记忆查看「时间线」，实验），结果在 timeline。只读，同 topic-groups；主题索引读不出时结果是 unreadable。 */
   z.object({ cmd: z.literal('timeline'), layer: scopeSchema }),
+  /**
+   * 取一条转成任务的命令的结果（见 pending）：jobId 按不透明字符串查表。已落定回 `{ ok: true, cmd: 'await-job', result: <原命令的结果> }`，
+   * 有效期内重复取得到同一份；没落定时最多等一会儿，到时回 pending（同一个 jobId）；查不到回 job-gone。
+   * 自己不转任务、不进业务门禁、不重写视图。
+   */
+  z.object({ cmd: z.literal('await-job'), jobId: z.string() }),
 ])
 export type MemoryCommand = z.infer<typeof memoryCommandSchema>
 
@@ -1908,6 +1914,9 @@ export const GUI_ERROR_CODES = [
   'ledger-incomplete',  // raise-conflict：待处理记录（账本）没读全，不建卡。什么都没动
   'ledger-ambiguous',   // raise-conflict：这一对以前有几次处理记录，说不准接哪一条，不建卡。什么都没动
   'failed',             // 真失败：执行器或读写报错，detail 带原话。撤销遇到「之后又被改过」不走这里，回 stale；最近删除的普通恢复（不等同撤销）快照后被改过仍回它
+  'pending',            // 经插件自己的通道发来的命令一小段时间内没做完：还在做，结果凭 jobId 用 await-job 取。不是失败，界面不显示
+  'job-gone',           // await-job：查不到这个 jobId（结果过了有效期、插件重载过、或从来没有）
+  'outcome-unknown',    // 只由页面给出：连接断了，命令可能已经在服务端做完，结果取不回来，以视图为准
 ] as const
 export type GuiErrorCode = (typeof GUI_ERROR_CODES)[number]
 
@@ -1932,7 +1941,8 @@ export function isViewRewrittenAfterFailure(cmd: string, code: GuiErrorCode): bo
 export const droppedLinksSchema = linkIdsSchema.extend({ id: z.string() })
 export type DroppedLinksEntry = z.infer<typeof droppedLinksSchema>
 
-export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
+/** 命令结果的形状：成功一种、失败一种；外层的完成信封、原结果各加各的检查（见下面两份）。 */
+const commandResultShapes = z.discriminatedUnion('ok', [
   z.object({
     ok: z.literal(true),
     cmd: z.string(),
@@ -2065,6 +2075,8 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
       views: z.object({ pending: z.string(), health: z.string(), library: z.string(), deleted: z.string(), checkups: z.string().optional(), session: z.string().optional() }),
       version: z.number(),
     }).optional(),
+    /** await-job：原命令的结果，原样（成功或失败都在这里，外层的 ok 只说明这次取到了）。 */
+    result: z.unknown().optional(),
   }),
   z.object({
     ok: z.literal(false),
@@ -2087,6 +2099,27 @@ export const memoryCommandResultSchema = z.discriminatedUnion('ok', [
     notEditable: z.enum(RULE_EDIT_BLOCK_REASONS).optional(),
     /** write-failed：没写成的原因。 */
     writeFailure: z.enum(RULE_EDIT_WRITE_FAILURES).optional(),
+    /** pending：取结果的凭据，用 await-job 取。 */
+    jobId: z.string().optional(),
   }),
 ])
+
+/** 任务协议自己的码：只出现在 await-job 的这一层回应里，不是哪条命令的最终结果。 */
+const JOB_PROTOCOL_CODES: ReadonlySet<GuiErrorCode> = new Set(['pending', 'job-gone', 'outcome-unknown'])
+
+/**
+ * await-job 取到的原结果：原命令的成功、失败（含不带 cmd 的兜底失败）。不是又一层完成信封，也不带任务协议的码。
+ * 只看这一层（原结果里的 result 字段不往下校验），嵌套多深都在第一层就拒绝。
+ */
+const originalResultSchema = commandResultShapes.superRefine((r, ctx) => {
+  if (r.ok ? r.cmd === 'await-job' : JOB_PROTOCOL_CODES.has(r.code)) ctx.addIssue({ code: 'custom', message: '不是原命令的最终结果' })
+})
+
+export const memoryCommandResultSchema = commandResultShapes.superRefine((r, ctx) => {
+  // pending 没有凭据就取不了结果；await-job 取到的必须带一份原命令的最终结果：不然按回应不合契约处理
+  if (!r.ok && r.code === 'pending' && (r.jobId ?? '') === '') ctx.addIssue({ code: 'custom', path: ['jobId'], message: 'pending 要带非空 jobId' })
+  if (r.ok && r.cmd === 'await-job' && !originalResultSchema.safeParse(r.result).success) {
+    ctx.addIssue({ code: 'custom', path: ['result'], message: 'await-job 要带原命令的结果' })
+  }
+})
 export type MemoryCommandResult = z.infer<typeof memoryCommandResultSchema>

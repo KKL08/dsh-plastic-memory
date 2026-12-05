@@ -620,6 +620,12 @@ Upgrading from 0.2.0:
   moved elsewhere said it might have been deleted. A card now asks for a
   refresh when the memory changed, and the delete says the memory moved and
   deletes nothing.
+- On the DeepSeek Harness desktop app, a checkup that took longer than five
+  minutes showed a failure on the Memory page although it had finished and
+  saved its results. The page now keeps waiting and shows the result;
+  Brewing Dreams runs and Organize index wait the same way. If the
+  connection drops while an action is running, the page says the action may
+  have finished and shows the current state instead of reporting a failure.
 - After a temporary connection error, Memory page actions could run as
   `/memory` commands and leave rows in the conversation, and actions that
   could not run said only that the session was unavailable. The page now

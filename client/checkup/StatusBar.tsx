@@ -361,6 +361,8 @@ function organizingText(scope: PageScope, t: Translate): string {
 function failureText(failure: RunFailure, t: Translate): string {
   // 什么都没执行的几种：和面板同一句原因，前面写「这次没能体检」，不写错误码和原话
   if (failure.notRun !== undefined) return t('checkup.result.notRun', { reason: t(NOT_RUN_KEYS[failure.notRun]) })
+  // 连接断了、结果不明：体检可能已经做完，和面板同一句中性说法，不写「体检没有完成」
+  if (failure.code === 'outcome-unknown') return t('command.outcomeUnknown')
   return failure.code === 'llm-unavailable' ? t('checkup.result.llmUnavailable')
     : failure.code === 'selection-unreadable' ? t('checkup.result.selectionUnreadable')
       : failure.code === 'governance-disabled' ? t('settings.governanceOff')
@@ -406,9 +408,12 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
     // 本窗口在整理索引、占着范围的是记忆梦境，都照实写
     const text = runs.isOrganizing(busy) ? organizingText(busy, t) : isDreamsHolding(checkups, busy) ? t('dreams.status.runningBar') : runningText(busy, t)
     lines.push(<Line key="running" isSoft>{text}</Line>)
+    // 页面取不回这次体检的结果、范围仍显示在体检（服务端那次可能还在跑）：两件事都写，不让运行中那行盖住页面已经不再等结果
+    const failure = runs.failure(scope)
+    if (failure?.code === 'outcome-unknown') lines.push(<Line key="manual-failed">{failureText(failure, t)}</Line>)
   } else {
     const failure = runs.failure(scope)
-    if (failure !== undefined) lines.push(<Line key="manual-failed" title={failure.notRun === undefined ? failure.detail : undefined}>{failureText(failure, t)}</Line>)
+    if (failure !== undefined) lines.push(<Line key="manual-failed" title={failure.notRun === undefined && failure.code !== 'outcome-unknown' ? failure.detail : undefined}>{failureText(failure, t)}</Line>)
     if (scope.kind === 'all') {
       const all = checkups?.allResult ?? null
       if (all !== null && !isResultSeen(seen, all.checkupId, key)) {

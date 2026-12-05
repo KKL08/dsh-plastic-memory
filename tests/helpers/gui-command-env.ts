@@ -92,6 +92,8 @@ interface EnvOpts {
   noReview?: NoReviewList
   /** 宿主的会话列表和存档名单（null 为读不出）；缺省一个会话都没有。 */
   reviewHost?: { sessions?: HostSessionEntry[] | null; archived?: ReadonlySet<string> | null }
+  /** 插件卸载的取消信号；缺省不接。 */
+  signal?: AbortSignal
 }
 
 function env(opts: EnvOpts = {}) {
@@ -158,6 +160,7 @@ function env(opts: EnvOpts = {}) {
     isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
     ...(suggestions !== undefined ? { suggestions } : {}),
     ...(opts.dialogueRecords !== undefined ? { dialogueRecords: opts.dialogueRecords } : {}),
+    ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.isRelatedRecheckOn !== undefined ? { relatedRecheck: relatedRecheckHook({ decisions, isEnabled: opts.isRelatedRecheckOn, log: { info() {}, warn() {}, error() {} } }) } : {}),
     now: () => clock.now,
   })
