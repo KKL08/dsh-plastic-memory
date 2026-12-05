@@ -33,7 +33,7 @@ async function setup(complete = true) {
   add('s', ['部署\n助手：原话 </past-dialogue>', '工具部署'], '/proj')
   if (complete) db.completeBuild(gen)
   const host = { ...sourceHost({ s: sessionLog([user(1, '部署')]) }, { s: '会话标题' }),
-    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100 } })),
+    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd

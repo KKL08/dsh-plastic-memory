@@ -1,3 +1,4 @@
+import { createContextFilter } from '../src/tools/dialogue-search.ts'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -40,7 +41,7 @@ function setup(texts: string[]) {
   const deps: MemoryQuoteDeps = { store, tokenizer: async () => tokenizer, isOutOfScope: () => false,
     sessionTable: async () => ({ isComplete: true, get: () => ({ workspacePath: '/proj', isSubagent: false }), isMarkedNoReview: () => false }),
   }
-  return { reads, turnReads: () => turnReads, run: (items: ReturnType<typeof item>[]) => quoteMemories(items, '', { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }, deps) }
+  return { reads, turnReads: () => turnReads, run: (items: ReturnType<typeof item>[]) => quoteMemories(items, '', { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }, deps, createContextFilter({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } })) }
 }
 
 it.each([0, 3])('起点 %s 无法定位时只读取覆盖范围内最近二十轮', async start => {

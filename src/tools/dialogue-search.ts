@@ -1,4 +1,4 @@
-import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
+import type { DialogueRecordStore, DialogueSearchOptions } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { DIALOGUE_BM25_WEIGHTS } from '../search/dialogue-tokenizer.ts'
 import { rankSegments, groupHitsByTurn, orderCandidates, fillBudget, fuseLanes, segmentKey, dialogueTerms, compareDialogueTurns } from '../search/dialogue-rank.ts'
@@ -60,13 +60,34 @@ function isVisibleSegment(segment: DialogueSegment, includeTools: boolean): bool
   return includeTools || segment.speaker !== 'tool'
 }
 
+/** 读取不到上下文序号时，说明当前会话的旧消息也未参与。 */
+export const DIALOGUE_CONTEXT_UNAVAILABLE = '这次没查当前会话更早的内容'
+
+/** 一次检索的上下文快照；SQL 排除和内存过滤使用同一组消息身份。 */
+export interface DialogueContextFilter {
+  excludeMessages: DialogueSearchOptions['excludeMessages']
+  isInContext(segment: Pick<DialogueSegment, 'sessionId' | 'seq'>): boolean
+}
+
+/** 在异步读库前记下宿主给的序号；清单不可用时，当前会话整段不参与。 */
+export function createContextFilter(context: SearchContext): DialogueContextFilter {
+  const nodes = (context.session.handle as { surface?: { nodes?: unknown } } | undefined)?.surface?.nodes
+  const seqs = Array.isArray(nodes) && nodes.every(Number.isInteger) ? [...nodes] as number[] : undefined
+  const inContext = new Set(seqs)
+  const sessionId = context.session.id
+  return {
+    excludeMessages: seqs === undefined ? undefined : { sessionId, seqs },
+    isInContext: segment => segment.sessionId === sessionId && (seqs === undefined || inContext.has(segment.seq)),
+  }
+}
+
 /** 按会话和消息缓存可见段；每轮检索新建读取器，扩查不沿用首轮缓存。 */
-export function messageReader(store: DialogueSearchDeps['store'], gen: number, includeTools: boolean): (segment: DialogueSegment) => DialogueSegment[] {
+export function messageReader(store: DialogueSearchDeps['store'], gen: number, includeTools: boolean, isInContext: DialogueContextFilter['isInContext']): (segment: DialogueSegment) => DialogueSegment[] {
   const messages = new Map<string, DialogueSegment[]>()
   return (s: DialogueSegment) => {
     const key = JSON.stringify([s.sessionId, s.seq])
     let rows = messages.get(key)
-    if (!rows) { rows = store.segmentsOf(gen, s.sessionId, s.seq, s.seq).filter(s => isVisibleSegment(s, includeTools)); messages.set(key, rows) }
+    if (!rows) { rows = store.segmentsOf(gen, s.sessionId, s.seq, s.seq).filter(s => isVisibleSegment(s, includeTools) && !isInContext(s)); messages.set(key, rows) }
     return rows
   }
 }
@@ -110,9 +131,9 @@ export function shareDialogueReads(deps: DialogueSearchDeps): DialogueSearchDeps
 }
 
 /** 同一查询口径供首轮和扩查复用，所有读库同步完成。 */
-export function queryAndRank(query: string, tokenizer: DialogueTokenizer, store: DialogueSearchDeps['store'], gen: number, sessionIds: string[], includeTools: boolean) {
+export function queryAndRank(query: string, tokenizer: DialogueTokenizer, store: DialogueSearchDeps['store'], gen: number, sessionIds: string[], includeTools: boolean, excludeMessages: DialogueSearchOptions['excludeMessages']) {
   const match = tokenizer.match(query)
-  const opts = { limit: 60, weights: DIALOGUE_BM25_WEIGHTS, sessionIds, speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'] }
+  const opts = { limit: 60, weights: DIALOGUE_BM25_WEIGHTS, sessionIds, speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages }
   const all = match ? store.search(gen, match.all, opts) : []
   const any = match && match.all !== match.any && new Set(all.map(h => JSON.stringify([h.sessionId, h.turnSeq]))).size < 3 ? store.search(gen, match.any, opts) : []
   const seen = new Set<string>()
@@ -172,6 +193,7 @@ export interface DialogueRetrieval {
   notes: string[]
   isComplete: boolean
   includeTools: boolean
+  contextFilter: DialogueContextFilter
   /** 这次检索现查会话表放行的会话。 */
   allowed: ReadonlySet<string>
   hits: ReturnType<typeof queryAndRank>['hits']
@@ -182,13 +204,13 @@ export interface DialogueRetrieval {
   messageOf(segment: DialogueSegment): DialogueSegment[]
 }
 
-/** 追水位、放行、查库、排序；不从日志取正文，也不改写原文。 */
-export async function retrieveDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps): Promise<DialogueRetrieval | DialogueUnready> {
+/** 追水位、放行、查库、排序；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
+export async function retrieveDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps, contextFilter: DialogueContextFilter): Promise<DialogueRetrieval | DialogueUnready> {
   const readiness = await catchUpFor(context, deps)
   if (readiness.kind === 'off') return { kind: 'off', notes: [], groups: [] }
   if (readiness.kind === 'unavailable') return { kind: 'unavailable', notes: [], groups: [] }
   const tokenizer = await deps.tokenizer()
-  const sessionIds = await allowedSessions(context, deps)
+  let sessionIds = await allowedSessions(context, deps)
   if (!sessionIds) return { kind: 'unavailable', notes: [DIALOGUE_SESSIONS_UNAVAILABLE], groups: [] }
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], groups: [] }
   // 异步等待期间可能删库或切代；复核之后到全部取段结束都不让出。
@@ -200,14 +222,18 @@ export async function retrieveDialogue(args: { query: string }, context: SearchC
   if (current.status !== 'ready') notes.push(dialogueNote('dialogue-index-building', readiness.coverage.sessions))
   if (!isComplete) notes.push(readiness.coverage.coveredUntil === undefined ? DIALOGUE_COVERAGE_PENDING : coverageNote(readiness.coverage.coveredUntil))
   if (tokenizer.degraded) notes.push(dialogueNote('dialogue-tokenizer-basic'))
+  if (sessionIds.includes(context.session.id) && contextFilter.excludeMessages === undefined) {
+    sessionIds = sessionIds.filter(id => id !== context.session.id)
+    notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
+  }
   const includeTools = deps.includeTools?.() ?? false
-  const { hits, ranked, diagnostics } = queryAndRank(args.query, tokenizer, deps.store, gen, sessionIds, includeTools)
+  const { hits, ranked, diagnostics } = queryAndRank(args.query, tokenizer, deps.store, gen, sessionIds, includeTools, contextFilter.excludeMessages)
   const turnTables = new Map<string, ReturnType<DialogueSearchDeps['store']['turnsOf']>>()
   for (const hit of hits) if (!turnTables.has(hit.sessionId)) turnTables.set(hit.sessionId, deps.store.turnsOf(gen, hit.sessionId))
   const candidates = groupHitsByTurn(ranked.map(r => ({ ...r.segment, tier: r.tier })))
   for (const turn of candidates) turn.at = turnTables.get(turn.sessionId)?.find(t => t.turnSeq === turn.turnSeq)?.at
-  const messageOf = messageReader(deps.store, gen, includeTools)
-  return { kind: 'ready', gen, notes, isComplete, includeTools, allowed: new Set(sessionIds), hits, ranked, diagnostics, candidates, turnTables, messageOf }
+  const messageOf = messageReader(deps.store, gen, includeTools, contextFilter.isInContext)
+  return { kind: 'ready', gen, notes, isComplete, includeTools, contextFilter, allowed: new Set(sessionIds), hits, ranked, diagnostics, candidates, turnTables, messageOf }
 }
 
 /** 融合和装填时别的路带来的东西；只查原话时都没有。 */
@@ -283,7 +309,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
       if (index < 0) return []
       return [index - 1, index + 1].flatMap(i => {
         const turn = turns[i]
-        return !turn ? [] : deps.store.segmentsOf(gen, t.sessionId, turn.turnSeq, (turns[i + 1]?.turnSeq ?? Number.MAX_SAFE_INTEGER) - 1).filter(s => isVisibleSegment(s, includeTools) && isOutside(s))
+        return !turn ? [] : deps.store.segmentsOf(gen, t.sessionId, turn.turnSeq, (turns[i + 1]?.turnSeq ?? Number.MAX_SAFE_INTEGER) - 1).filter(s => isVisibleSegment(s, includeTools) && !retrieval.contextFilter.isInContext(s) && isOutside(s))
       })
     },
   }, dialogueBudgetOf(deps.budget?.() ?? NaN), {
@@ -324,7 +350,7 @@ export const DIALOGUE_LANE = 'dialogue'
 
 /** 只查原话：检索、融合（只有原话这一路）、装填。 */
 export async function searchDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps): Promise<DialogueSearchResult> {
-  const retrieval = await retrieveDialogue(args, context, deps)
+  const retrieval = await retrieveDialogue(args, context, deps, createContextFilter(context))
   if (retrieval.kind !== 'ready') return retrieval
   const { merged: _merged, ...result } = await finishDialogue(retrieval, deps)
   return result

@@ -13,7 +13,8 @@ import {
 } from '../search/dialogue-format.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
-import { checkAnchor, quoteReadPolicy, type SessionTable } from './session-access.ts'
+import { checkAnchor, quoteReadPolicy, sessionReadPolicy, type SessionTable } from './session-access.ts'
+import { DIALOGUE_CONTEXT_UNAVAILABLE, type DialogueContextFilter } from './dialogue-search.ts'
 
 /**
  * 记忆带原话的执行器：给 memory_search 排名靠前的记忆取出处那一轮的一问一答。
@@ -138,10 +139,11 @@ type AnchorOutcome =
 /**
  * 给候选里排名靠前的记忆取出处原话。query 是这次检索的查询，和记忆正文一起用来在一轮里挑段。
  * isExcerpt：这条记忆这次只给了节选，不拿它的正文判哪段原话和它相同。
+ * contextFilter：调用方在检索开始时读取的上下文快照，和候选、背景、扩查共用。
  * readGen：原话要和别处已经取好的段对得上时传那些段所在的一代（融合时是原话检索读的那一代）；库没了或已经切到别的一代，这次不附原话。
  */
 export async function quoteMemories(
-  candidates: ReadonlyArray<{ record: MemoryRecord; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, readGen?: number,
+  candidates: ReadonlyArray<{ record: MemoryRecord; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, readGen?: number,
 ): Promise<MemoryQuotes> {
   const top = candidates.slice(0, MEMORY_QUOTE_LIMIT)
   const anchors = top.map(c => anchorsOf(c.record))
@@ -153,7 +155,7 @@ export async function quoteMemories(
   // 等待期间切了代：两代的段号对不上，按段去重会失效
   if (readGen !== undefined && (state.status === 'none' || state.read.gen !== readGen)) return { quotes: [], note: memoryQuoteStatus(QUOTE_PENDING) }
   const read = state.status === 'none' ? undefined : { gen: state.read.gen, isRebuilding: state.status === 'rebuilding' }
-  const reader: Reader = { table, read, tokenizer }
+  const reader: Reader = { table, read, tokenizer, contextFilter }
   const plans: Array<Array<{ key: string; cost: number; view: QuoteTurnView }>> = []
   const statuses: Array<string | undefined> = []
   const mismatches: AnchorMismatch[][] = []
@@ -179,6 +181,7 @@ export async function quoteMemories(
   }
   const items = fillMemoryQuotes(plans.map(turns => ({ turns })), MEMORY_QUOTE_BUDGET_TOKENS)
   return {
+    ...(contextFilter.excludeMessages === undefined && sessionReadPolicy(table, context.session.id, context).ok ? { note: DIALOGUE_CONTEXT_UNAVAILABLE } : {}),
     quotes: items.map((list, i) => {
       const turns = list.flatMap(item => item.kind === 'quote' ? [{ key: plans[i]![item.turn]!.key, view: plans[i]![item.turn]!.view }] : [])
       for (const check of mismatches[i]!) {
@@ -200,6 +203,7 @@ interface Reader {
   table: SessionTable
   read: { gen: number; isRebuilding: boolean } | undefined
   tokenizer: DialogueTokenizer
+  contextFilter: DialogueContextFilter
 }
 
 /** 一个锚：放行 → 库里有没有 → 换成轮 → 每轮挑一问一答。 */
@@ -213,13 +217,23 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
   if (!isLocatableRange(anchor.eventRange) && unlocatedTurns(anchor.eventRange, []) === undefined) return status(QUOTE_UNLOCATED)
   const { read } = reader
   const sessionId = anchor.sessionId
+  if (sessionId === context.session.id && reader.contextFilter.excludeMessages === undefined) return { kind: 'skip' }
   const end = anchor.eventRange[1]
   const coverage = read === undefined ? 'pending' : quoteCoverage(deps.store.session(read.gen, sessionId), {
     isRebuilding: read.isRebuilding, isQueued: deps.store.isQueued(read.gen, sessionId), isOutOfScope: deps.isOutOfScope(sessionId),
   }, end)
   if (coverage === 'pending') return status(QUOTE_PENDING)
   if (coverage === 'not-collected') return status(QUOTE_NOT_COLLECTED)
-  const { located, segmentsUntilNextTurn, turnRows } = locateTurns(anchor, deps.store, read!.gen)
+  const { located, segmentsUntilNextTurn: readSegments, turnRows } = locateTurns(anchor, deps.store, read!.gen)
+  let hasRows = false
+  let hasVisibleRows = false
+  const segmentsUntilNextTurn = (from: number, after: number) => {
+    const rows = readSegments(from, after)
+    const visible = rows.filter(segment => !reader.contextFilter.isInContext(segment))
+    hasRows ||= rows.length > 0
+    hasVisibleRows ||= visible.length > 0
+    return visible
+  }
   const isInProject = context.workspacePath !== undefined && reader.table.get(sessionId)?.workspacePath === context.workspacePath
   const readTurns = (seqs: readonly number[]) => seqs.map(turnSeq => ({ turnSeq, segments: segmentsUntilNextTurn(turnSeq, turnSeq) }))
   const ranked = located.kind === 'turns'
@@ -243,7 +257,7 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
   }
   const quoted = ranked.turns.flatMap(turn => quote(turn))
   // 锚所在的轮都还没有可展示的内容：如实说，不落到上一轮去
-  if (quoted.length === 0) return status(TURN_NOT_INDEXED_NOTE)
+  if (quoted.length === 0) return hasRows && !hasVisibleRows ? { kind: 'skip' } : status(TURN_NOT_INDEXED_NOTE)
   if (judgeGuess({ memory: record.content, anchorTurns: ranked.turns, candidates: [], tokenizer: reader.tokenizer }).kind === 'keep') return { kind: 'turns', turns: quoted }
   const candidates = readTurns(lookbackTurns(turnRows, Math.min(...located.turnSeqs)))
   const verdict = judgeGuess({ memory: record.content, anchorTurns: ranked.turns, candidates, tokenizer: reader.tokenizer })

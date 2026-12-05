@@ -166,7 +166,7 @@ async function setup(opts: SetupOptions = {}) {
   const listed = opts.sessions ?? ['a', 'b', 'c', 'e', 'd', 'cur', 'other', 'hidden']
   const live = new Set(opts.live ?? ['cur'])
   const entry = (id: string) => ({ id, cwd: id === 'other' ? '/other' : '/proj', isSubagent: id === 'sub', isLive: live.has(id) })
-  const context: SearchContext = { workspacePath: '/proj', ...opts.context, session: { id: 'cur', lastSeq: 102, turnStartSeq: 100, ...opts.context?.session } }
+  const context: SearchContext = { workspacePath: '/proj', ...opts.context, session: { id: 'cur', lastSeq: 102, turnStartSeq: 100, handle: { surface: { nodes: [] } }, ...opts.context?.session } }
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
@@ -1118,4 +1118,22 @@ describe('失败与超时', () => {
     expect(text).not.toContain('第四轮很晚的新话')
     expect(text).not.toContain(EXPANSION_FAILED_NOTE)
   })
+})
+
+it('扩查组在 SQL 查询中排除首轮上下文消息，等待模型期间清单变化不影响本次过滤', async () => {
+  const nodes = [103]
+  const { deps, logs, calls } = await setup({
+    source: 'dialogue', context: { session: { id: 'cur', lastSeq: 103, handle: { surface: { nodes } } } },
+    reply: () => { nodes.length = 0; return textReply('限流 阈值')({} as GenerateOptions) },
+  })
+  logs.cur!.events.push(user(103, '限流 阈值 当前消息'))
+  const query = vi.spyOn(db, 'search')
+  const result = await executeSearch({ query: '写锁 部署', source: 'dialogue' }, mainExec(), deps)
+  expect(calls).toHaveLength(1)
+  const tokenizer = await deps.dialogue!.tokenizer()
+  const index = query.mock.calls.findIndex(call => call[1] === tokenizer.match('限流 阈值')!.all)
+  expect(index).toBeGreaterThanOrEqual(0)
+  expect(query.mock.results[index]!.value.some((hit: { sessionId: string; seq: number }) => hit.sessionId === 'cur' && hit.seq === 103)).toBe(false)
+  expect(renderSearchResult(result)).not.toContain('当前消息')
+  expect(renderSearchResult(result)).toContain(EXPANSION_ONLY)
 })

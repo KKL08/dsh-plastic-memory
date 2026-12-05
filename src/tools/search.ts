@@ -7,7 +7,7 @@ import { dirname } from 'node:path'
 import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import type { SearchSource } from '../contract-codes.ts'
-import { retrieveDialogue, finishDialogue, renderDialogueSearch, runPath, catchUpFor, listSessionTable, shareDialogueReads, DIALOGUE_PATH_BUDGET_MS, type DialogueSearchDeps, type FinishedDialogue, type DialogueRetrieval, type DialogueFusionInput, fusedCandidates, queryAndRank, messageReader } from './dialogue-search.ts'
+import { createContextFilter, retrieveDialogue, finishDialogue, renderDialogueSearch, runPath, catchUpFor, listSessionTable, shareDialogueReads, DIALOGUE_PATH_BUDGET_MS, type DialogueSearchDeps, type FinishedDialogue, type DialogueRetrieval, type DialogueFusionInput, fusedCandidates, queryAndRank, messageReader } from './dialogue-search.ts'
 import { dialogueNote, renderSearchSections, DIALOGUE_QUERY_REQUIRED, MEMORY_QUOTES_UNAVAILABLE } from '../search/dialogue-format.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { MemoryStore, QueryScope } from '../store.ts'
@@ -620,7 +620,7 @@ type SearchOutcome = Awaited<ReturnType<typeof executeMemorySearch>> & { dialogu
  * 库这次用不了、这一路超时或出故障都只说明一次，记忆照常返回。
  * 带原话开不开在检索开头读一次，整次检索照它给；追库回来说功能关了，就当没开过。只查记忆时走这里；两者都查时附原话和原话检索一起做。
  */
-async function withMemoryQuotes(outcome: SearchOutcome, listing: MemoryListing, query: string, deps: SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline: number): Promise<SearchOutcome> {
+async function withMemoryQuotes(outcome: SearchOutcome, listing: MemoryListing, query: string, deps: SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline: number, contextFilter: ReturnType<typeof createContextFilter>): Promise<SearchOutcome> {
   const now = deps.now ?? Date.now
   const { dialogue } = deps
   const remaining = deadline - now()
@@ -628,7 +628,7 @@ async function withMemoryQuotes(outcome: SearchOutcome, listing: MemoryListing, 
     const readiness = await catchUpFor(listing.context, dialogue)
     // 库这次用不了或功能关了：不查会话表、不加载分词器、不读库
     if (readiness.kind !== 'ready') return { kind: readiness.kind }
-    return { kind: 'ready' as const, ...await quoteMemories(shownOf(listing.top, outcome.hits), query, listing.context, quoteDepsOf(dialogue)) }
+    return { kind: 'ready' as const, ...await quoteMemories(shownOf(listing.top, outcome.hits), query, listing.context, quoteDepsOf(dialogue), contextFilter) }
   }, remaining, now)
   if (!path.ok) return { ...outcome, quoteNote: MEMORY_QUOTES_UNAVAILABLE }
   if (path.value.kind !== 'ready') return path.value.kind === 'off' ? outcome : { ...outcome, quoteNote: MEMORY_QUOTES_UNAVAILABLE }
@@ -690,6 +690,15 @@ async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: Searc
  * 记忆段和不开这些功能时一样，说明一次。两者都查时，记忆一路照常算；附原话、记忆按名次记到出处轮、和原话检索融合、按预算装填都在原话这一路里做。
  */
 async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, deadline: number, run: SearchRun): Promise<SearchOutcome> {
+  let context: Promise<SearchContext> | undefined
+  let contextFilter!: ReturnType<typeof createContextFilter>
+  const host = deps.host
+  // 上下文一到就保存序号；读记忆、追库和等待扩查都可能让宿主推进可见历史。
+  const contextOf = () => context ??= host.contextOf(exec).then(ctx => {
+    contextFilter = createContextFilter(ctx)
+    return ctx
+  })
+  deps = { ...deps, host: { ...host, contextOf } }
   const now = deps.now ?? Date.now
   const configured = deps.searchSource?.() ?? 'memory'
   const asked = args.source ?? configured
@@ -708,7 +717,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     const memories = laterPage === undefined ? found : { ...found, page: laterPage, moreNote: memoryPageNote(laterPage, found.hits.length) }
     const outcome = configured === 'memory' && source !== 'memory' ? { ...memories, pathNote: dialogueNote('dialogue-source-off') } : memories
     // 记忆一条都没命中：没有要附原话的，结果照常（含「没有匹配的记忆。」）
-    return listing === undefined || listing.top.length === 0 ? outcome : withMemoryQuotes(outcome, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline)
+    return listing === undefined || listing.top.length === 0 ? outcome : withMemoryQuotes(outcome, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter)
   }
   if (!hasQuery) return source === 'dialogue' ? { hits: [], dialogueText: DIALOGUE_QUERY_REQUIRED, onlyDialogue: true } : executeMemorySearch(args, exec, deps, run)
   // 含原话的调用在任何异步读取之前占名额，失败也不退还。
@@ -717,13 +726,10 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     if (source === 'dialogue') return { hits: [], dialogueText, onlyDialogue: true }
     let listing: MemoryListing | undefined
     const memories = await executeMemorySearch(args, exec, deps, run, isQuoting ? listed => { listing = listed } : undefined)
-    const outcome = listing === undefined || listing.top.length === 0 ? memories : await withMemoryQuotes(memories, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline)
+    const outcome = listing === undefined || listing.top.length === 0 ? memories : await withMemoryQuotes(memories, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter)
     return { ...outcome, dialogueText, onlyDialogue: false }
   }
-  // 两路共享同一次宿主快照；记忆执行器仍按原来的接口读取上下文。
-  let context: Promise<SearchContext> | undefined
-  const contextOf = () => context ??= deps.host.contextOf(exec)
-  const sharedDeps = { ...deps, host: { contextOf } }
+  const sharedDeps = deps
   let listing: MemoryListing | undefined
   let memoryTask: ReturnType<typeof executeMemorySearch> | undefined
   const memories = () => memoryTask ??= executeMemorySearch(args, exec, sharedDeps, run, listed => { listing = listed })
@@ -732,7 +738,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     if (!deps.dialogue) throw new Error('缺少原话依赖')
     const dialogue = { ...deps.dialogue, isEnabled: () => deps.searchSource?.() !== 'memory' }
     const ctx = await contextOf()
-    const retrieval = await retrieveDialogue({ query }, ctx, dialogue)
+    const retrieval = await retrieveDialogue({ query }, ctx, dialogue, contextFilter)
     if (retrieval.kind !== 'ready') return { result: retrieval }
     const tokenizer = await dialogue.tokenizer()
     if (source === 'dialogue') {
@@ -758,7 +764,8 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     const memoryHits = (await memories()).hits
     const top = listing?.top ?? []
     const shown = shownOf(top, memoryHits)
-    const quotes = wantsQuotes && top.length > 0 ? await quoteMemories(shown, query, ctx, quoteDepsOf(dialogue), retrieval.gen) : undefined
+    const quotes = wantsQuotes && top.length > 0 ? await quoteMemories(shown, query, ctx, quoteDepsOf(dialogue), retrieval.contextFilter, retrieval.gen) : undefined
+    if (quotes?.note !== undefined && retrieval.notes.includes(quotes.note)) delete quotes.note
     const blocks = quotes?.quotes ?? []
     const { lane, related } = memoryLane(top, query, { store: dialogue.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
     // 已附在记忆下面的轮对应附它的那条记忆
@@ -841,7 +848,7 @@ async function expansionRequest(query: string, state: ExpansionState, first: Fin
 }
 function expandedRetrieval(groups: string[], state: ExpansionState, shown: DialogueTurnCandidate[]) {
   const { retrieval, dialogue, tokenizer, input } = state
-  const rounds = groups.map(q => queryAndRank(q, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools))
+  const rounds = groups.map(q => queryAndRank(q, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages))
   if (rounds.every(r => r.hits.length === 0)) return undefined
   const original = new Map(retrieval.candidates.map(t => [quoteTurnKey(t.sessionId, t.turnSeq), t]))
   const hits = new Map(retrieval.candidates.flatMap(t => t.hits.map(h => [segmentKey(h), h] as const)))
@@ -860,7 +867,7 @@ function expandedRetrieval(groups: string[], state: ExpansionState, shown: Dialo
     t.at = turnTables.get(t.sessionId)!.find(row => row.turnSeq === t.turnSeq)?.at
   }
   // 扩查读取新段和邻居时用现查轮表，不污染首轮的缓存和失败退回结果。
-  const merged: DialogueRetrieval = { ...retrieval, candidates, turnTables, hits: [...retrieval.hits, ...rounds.flatMap(r => r.hits)], messageOf: messageReader(dialogue.store, retrieval.gen, retrieval.includeTools) }
+  const merged: DialogueRetrieval = { ...retrieval, candidates, turnTables, hits: [...retrieval.hits, ...rounds.flatMap(r => r.hits)], messageOf: messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext) }
   const lanes = [...input.lanes ?? [], ...rounds.map((r, i) => ({ name: `expansion-${i}`, weight: EXPANSION_LANE_WEIGHT, items: r.ranked.map((row, j) => ({ id: segmentKey(row.segment), turn: quoteTurnKey(row.segment.sessionId, row.segment.turnSeq), rank: j + 1 })) }))]
   const fused = fusedCandidates(merged, lanes)
   const pinned = shown.slice(0, EXPANSION_PINNED_TURNS)

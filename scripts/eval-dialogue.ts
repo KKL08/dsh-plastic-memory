@@ -52,7 +52,7 @@ const missingJieba = {
 async function setup(root: string) {
   const tokenizer = await dialogueTokenizer({ log })
   const db = new DialogueRecordStore({ path: join(root, 'dialogue.sqlite'), log })
-  const context = { workspacePath: root, session: { id: sessions[0]!.log.header.id!, lastSeq: sessions[0]!.log.events.at(-1)!.seq! } }
+  const context = { workspacePath: root, session: { id: sessions[0]!.log.header.id!, lastSeq: sessions[0]!.log.events.at(-1)!.seq!, handle: { surface: { nodes: [] } } } }
   const host = {
     contextOf: async () => context,
     readSessionLog: async (id: string) => sessions.find(s => s.log.header.id === id)?.log ?? null,

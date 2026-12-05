@@ -25,7 +25,7 @@ afterEach(async () => { vi.useRealTimers(); db.close(); await rm(dir, { recursiv
 async function setup() {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const host = { ...sourceHost({ s: sessionLog([user(1, 'needle')]) }, { s: '会话标题' }),
-    contextOf: vi.fn(async () => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100 } })),
+    contextOf: vi.fn(async () => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd

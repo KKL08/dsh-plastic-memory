@@ -129,6 +129,8 @@ export interface DialogueSearchOptions {
   cwds?: readonly string[]
   /** 不要这些会话的段。 */
   excludeSessionIds?: readonly string[]
+  /** 当前会话中已在模型上下文里的消息，在 LIMIT 前排除。 */
+  excludeMessages?: { sessionId: string; seqs: readonly number[] }
 }
 
 /** 已收了多少：sessions 是收过且不在待建队列里的会话数，queued 是还在排队的，coveredUntil 是库里最晚一段的时刻。 */
@@ -438,6 +440,10 @@ export class DialogueRecordStore {
       if (opts.speakers !== undefined) among('s.speaker', opts.speakers)
       if (opts.cwds !== undefined) among('se.cwd', opts.cwds)
       if (opts.excludeSessionIds !== undefined && opts.excludeSessionIds.length > 0) among('s.session_id', opts.excludeSessionIds, true)
+      if (opts.excludeMessages !== undefined) {
+        where.push('NOT (s.session_id = ? AND s.seq IN (SELECT value FROM json_each(?)))')
+        args.push(opts.excludeMessages.sessionId, JSON.stringify(opts.excludeMessages.seqs))
+      }
       // 两步共用只读快照；全文索引放在最外层，避免逐段重复计算查询式。
       db.exec('BEGIN')
       const ranked = db.prepare(`SELECT s.id,
