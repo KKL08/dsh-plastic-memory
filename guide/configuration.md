@@ -33,7 +33,7 @@
 | `search.memoryQuotes`            | `true`            | 检索结果里排前三的记忆附上出处那一轮的一问一答；设置页「检索结果附带原话」 |
 | `search.dialogueTokenBudget`     | `1500`            | 每次检索「其他原话」最多多少 token，按 300 一段向下取整、最少 300；设置页「每次检索带的其他原话」可调 2 到 10 段 |
 | `search.queryExpansion`          | `true`            | 原话第一轮没搜到或只搜到一部分时，调一次模型换说法再搜；设置页「扩查」 |
-| `search.dialogueToolResults`     | `true`            | 检索原话和按引用看原文时带不带工具输出（对话记录库只收报错和较短的输出），只能在配置文件里改 |
+| `search.dialogueToolResults`     | `false`           | 检索原话和按引用看原文时带不带工具输出（对话记录库只收报错和较短的输出），只能在配置文件里改 |
 | `search.userDictionaryPath`      | 不设                | 用户词典路径（只能在配置文件里改）：追加在内置词典之上，改了下一次搜索生效。要填绝对路径；每行「词 词频 词性」，词频必填，不带词频的词条不生效，例如 `插件记忆 10 n`。没装 `@node-rs/jieba` 时不生效 |
 
 除 `memoryRoot` 外，改动都不用重启，已开着的对话下一步就按新设置来。
