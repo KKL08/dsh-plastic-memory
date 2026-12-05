@@ -1,5 +1,5 @@
 // 记忆梦境视图的控件行和状态块：记忆梦境菜单（回看补记收在里面）、立即运行、各种运行状态和用量。
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { MemoryCommand } from '../../src/gui/contract.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, overview, renderDreams, reportResult, run, scopeDreams } from './test-fixtures.tsx'
@@ -320,5 +320,19 @@ describe('立即运行', () => {
     code = 'governance-disabled'
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     await waitFor(() => { expect(screen.getByRole('alert')).toHaveTextContent('体检已在配置文件里关闭，记忆梦境也不运行。') })
+  })
+
+  it('连接断了、结果不明：中文、英文各写一句中性说法，不说没有成功，不带原话', async () => {
+    const unknown = { ok: false, cmd: 'run-dreams', code: 'outcome-unknown', detail: 'thrown: TypeError: Failed to fetch' } as const
+    for (const [locale, button, text] of [
+      ['zh', '立即运行', '连接中断，这次操作可能已经完成，以页面上显示的为准。'],
+      ['en', 'Run now', 'The connection was interrupted. This action may have finished; the page shows the current state.'],
+    ] as const) {
+      renderDreams({ locale, respond: c => c.cmd === 'run-dreams' ? unknown : undefined })
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      const line = await screen.findByText(text)
+      for (const raw of ['没有成功', 'Did not work', 'thrown', 'Failed to fetch']) expect(line.parentElement).not.toHaveTextContent(raw)
+      cleanup()
+    }
   })
 })

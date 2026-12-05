@@ -53,6 +53,6 @@ export function createMemoryRpcHandler(deps: MemoryRpcDeps): MemoryRpcHandler {
       return fail('no-session', `session ${args.sessionId} cannot run commands: ${String(err)}`)
     }
     if (agent === undefined) return fail('no-session', `session ${args.sessionId} cannot run commands`)
-    return { ok: true, value: { result: await command({ rawInput: args.input, agent }) } }
+    return { ok: true, value: { result: await command({ rawInput: args.input, agent, isOwnChannel: true }) } }
   }
 }

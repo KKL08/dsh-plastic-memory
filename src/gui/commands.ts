@@ -42,6 +42,7 @@ import {
   type ApplyEditOp, type DraftPlanOp, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
 } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
+import { createCommandJobs, type CommandJobs } from './command-jobs.ts'
 import { generateDraft } from './model-draft.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
@@ -105,7 +106,7 @@ export interface MemoryCommandDeps {
   maxTopics?: () => number
   /** scan 做完之后的后续段（给冲突生成处理建议，不等它跑完就回结果）；缺省不生成。 */
   suggestions?: Pick<CheckupSuggestions, 'run'>
-  /** 插件卸载的取消信号：停止补建议、整理索引及 scan 之后的后续段。 */
+  /** 插件卸载的取消信号：停止补建议、整理索引及 scan 之后的后续段，清空转成任务的命令结果。 */
   signal?: AbortSignal
   /** 建议忽略表（ignore-advice / unignore-advice 写它）。 */
   ignores: AdviceIgnoreStore
@@ -156,6 +157,8 @@ export interface DreamsRunner {
 export interface MemoryCommandInvocation {
   rawInput: string
   agent?: unknown
+  /** 经插件自己的通道来的（rpc.ts 设置）：做得久的转成任务。缺省按借会话执行命令处理，同步等到做完。 */
+  isOwnChannel?: boolean
 }
 
 /** 宿主 CommandResult 的结构子集。 */
@@ -222,29 +225,33 @@ type RuleEditGrants = Map<string, { grant: RuleEditGrant; expiresAt: number }>
 
 export function createMemoryCommand(deps: MemoryCommandDeps): MemoryCommandDefinition {
   const grants: RuleEditGrants = new Map()
+  const jobs = createCommandJobs()
+  deps.signal?.addEventListener('abort', () => { jobs.dispose() }, { once: true })
   return {
     name: MEMORY_COMMAND_NAME,
     description: 'Plastic Memory GUI actions',
     handler: async invocation => {
-      let result: MemoryCommandResult
-      try {
-        result = await run(deps, invocation, grants)
-      } catch (error) {
-        result = fail(undefined, 'failed', error instanceof Error ? error.message : String(error))
-      }
+      const parsed = parseMemoryCommand(invocation.rawInput)
+      const settled = run(deps, invocation, parsed, grants, jobs)
+        .catch((error: unknown) => fail(undefined, 'failed', error instanceof Error ? error.message : String(error)))
+      // 包在完整的 run 外面：提前回 pending 不让写入段、认领提前释放，运行照常做完。
+      // 借会话执行命令的那条路每次请求都在对话里留一行，不能轮询，照旧同步等；取结果的 await-job 自己不转任务
+      const cmd = parsed.ok ? parsed.command.cmd : parsed.cmd
+      const result = invocation.isOwnChannel === true && cmd !== 'await-job' ? await jobs.track(cmd, settled) : await settled
       return { kind: result.ok ? 'success' : 'error', text: JSON.stringify(result) }
     },
   }
 }
 
-async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation, grants: RuleEditGrants): Promise<MemoryCommandResult> {
-  const parsed = parseMemoryCommand(invocation.rawInput)
+async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation, parsed: ReturnType<typeof parseMemoryCommand>, grants: RuleEditGrants, jobs: CommandJobs): Promise<MemoryCommandResult> {
   if (!parsed.ok) {
     const failed = fail(undefined, 'invalid-args', parsed.detail)
     if (isViewRewrittenAfterFailure(parsed.cmd, failed.code)) await requestViewsSafely(deps)
     return failed
   }
   const command = parsed.command
+  // 取任务的结果：在业务门禁、写入段和视图处理之前分流
+  if (command.cmd === 'await-job') return await jobs.await(command.jobId)
   const exec = { agent: invocation.agent } as unknown as ToolRunContext
   let context: Awaited<ReturnType<typeof deps.host.contextOf>>
   try {
@@ -647,7 +654,7 @@ async function info(deps: MemoryCommandDeps, sessionId: string): Promise<Ok> {
 
 async function dispatch(
   deps: MemoryCommandDeps,
-  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' }>,
+  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' | 'await-job' }>,
   gov: GovernanceContext,
   exec: ToolRunContext,
   now: number,

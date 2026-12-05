@@ -22,7 +22,7 @@ describe('记忆面板的 RPC 通道', () => {
   it('run：按会话 id 找到 agent，交给命令处理器，结果按命令执行结果的形状返回', async () => {
     const { run, handler } = subject()
     const result = await handler(MEMORY_RPC_RUN, { sessionId: 'session-1', input: 'info' }, signal, owner)
-    expect(run).toHaveBeenCalledWith({ rawInput: 'info', agent: { id: 'agent-1' } })
+    expect(run).toHaveBeenCalledWith({ rawInput: 'info', agent: { id: 'agent-1' }, isOwnChannel: true })
     expect(result).toEqual({ ok: true, value: { result: { kind: 'success', text: 'ran info' } } })
   })
 

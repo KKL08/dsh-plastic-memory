@@ -95,6 +95,7 @@ if (hasBundle) {
   const handoffs: Handoff[] = []
   runInNewContext(readFileSync(clientPath, 'utf8'), {
     window: { __ModuleLoader__: { load: (h: Handoff) => { handoffs.push(h) } } },
+    AbortController,
   })
   check(handoffs.length === 1, 'bundle registers exactly once via __ModuleLoader__.load', `${handoffs.length} registration(s)`)
   const handoff = handoffs[0]

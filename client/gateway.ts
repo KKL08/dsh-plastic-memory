@@ -111,6 +111,12 @@ export function useGateway(): MemoryGateway {
 /** 通道探活连着两次没走完时，这一次失败用的错误码（客户端自己给的，宿主不会回）。 */
 export const PROBE_INCOMPLETE = 'client/probe-incomplete'
 
+/**
+ * 请求发出之后连接断了（抛错），或转成任务的命令结果取不回来时用的错误码（客户端自己给的）：命令可能已经在服务端做完，
+ * 解码成 outcome-unknown。探活没走完不算（那时什么都还没发出去，见 PROBE_INCOMPLETE）。
+ */
+export const CONNECTION_LOST = 'thrown'
+
 /** 什么都没执行的几种失败：会话在别的窗口打开着、会话正忙（宿主拒绝时带的错误码），通道探活没走完。界面换成本地说法。 */
 export type NotRunReason = 'writer-held' | 'agent-busy' | 'probe-incomplete'
 
@@ -133,6 +139,7 @@ function failed(detail: string, cmd?: string): FailedResult {
 /** 宿主执行结果 → 契约结果。命令处理器成功、失败都回契约 JSON；不是契约 JSON 的原文进 detail。 */
 export function decodeExecution(cmd: string, r: RemoteResult<CommandExecution | undefined>): ExecutionResult {
   if (!r.ok) {
+    if (r.error.code === CONNECTION_LOST) return { ok: false, cmd, code: 'outcome-unknown' }
     const notRun = NOT_RUN_CODES.get(r.error.code)
     return { ...failed(`${r.error.code}: ${r.error.message}`, cmd), ...(notRun === undefined ? {} : { notRun }) }
   }
@@ -216,6 +223,74 @@ function decodeRpc(r: RemoteResult<unknown>): RemoteResult<CommandExecution | un
     return { ok: false, error: { code: 'bad-response', message: 'unexpected response from the memory channel' } }
   }
   return { ok: true, value: { commandId: '', result: result as CommandExecution['result'] } }
+}
+
+/** 领取失败之后隔多久再取：给断线、宿主正在重启留一点时间。 */
+const CLAIM_RETRY_MS = 2_000
+/** 连续几次领取没成就放弃（中间收到有效的 pending 清零）。 */
+const CLAIM_ATTEMPTS = 3
+
+const connectionLost = (message: string): RemoteResult<CommandExecution | undefined> => ({ ok: false, error: { code: CONNECTION_LOST, message } })
+
+/** 命令处理器回应的正文按 JSON 解开；不是 JSON 为 undefined。 */
+function jsonOf(r: RemoteResult<CommandExecution | undefined>): unknown {
+  if (!r.ok || r.value === undefined) return undefined
+  try { return JSON.parse(r.value.result.text ?? '') } catch { return undefined }
+}
+
+/** 命令处理器的回应 → 契约结果；不是契约 JSON 为 undefined。 */
+const resultOf = (r: RemoteResult<CommandExecution | undefined>): MemoryCommandResult | undefined => memoryCommandResultSchema.safeParse(jsonOf(r)).data
+
+/** 首个回应是不是「还在做」：是就给凭据，码是 pending 却没带凭据为 null，不是为 undefined。 */
+function pendingJobOf(r: RemoteResult<CommandExecution | undefined>): string | null | undefined {
+  const json = jsonOf(r)
+  if ((json as { code?: unknown } | undefined)?.code !== 'pending') return undefined
+  const result = memoryCommandResultSchema.safeParse(json).data
+  return result !== undefined && !result.ok ? result.jobId! : null
+}
+
+/** 等 work 落定，连接撤下（网关卸载）就提前结束；卸载监听只挂这一轮，结束就摘掉。 */
+async function untilUnloaded<T>(work: Promise<T>, unloaded: AbortSignal): Promise<T | 'unloaded'> {
+  if (unloaded.aborted) return 'unloaded'
+  let onUnload = () => {}
+  const unloading = new Promise<'unloaded'>((resolve) => { onUnload = () => { resolve('unloaded') } })
+  unloaded.addEventListener('abort', onUnload, { once: true })
+  try {
+    return await Promise.race([work, unloading])
+  } finally {
+    unloaded.removeEventListener('abort', onUnload)
+  }
+}
+
+/**
+ * 转成任务的命令：用发首个请求的那个通道接着发 await-job，直到拿到原命令的结果。拿到了就包成命令执行结果的形状交回，
+ * 之后和普通命令走同一套解码；凭据查不到、连续 CLAIM_ATTEMPTS 次领取没成、或者连接撤下（网关卸载），回 CONNECTION_LOST。
+ * 领取没成（调用抛错、宿主入口回失败、回应解不开或不合契约、回的 pending 不是这个凭据）只说明这次领取，不拿来判断原命令。
+ */
+async function awaitJob(caller: RpcCaller, unloaded: AbortSignal, sessionId: string, jobId: string): Promise<RemoteResult<CommandExecution | undefined>> {
+  const input = encodeMemoryCommand({ cmd: 'await-job', jobId }).slice(COMMAND_PREFIX.length).trimStart()
+  // 调用、解码、按契约校验都算这次领取：哪一步抛错都是领取没成
+  const claim = async () => resultOf(decodeRpc(await caller.call(MEMORY_RPC_CHANNEL, MEMORY_RPC_RUN, { sessionId, input })))
+  const lost = () => connectionLost(`job ${jobId}: the memory channel was unloaded`)
+  let failures = 0
+  while (!unloaded.aborted) {
+    const result = await untilUnloaded(claim().catch(() => undefined), unloaded)
+    if (result === 'unloaded') return lost()
+    if (result?.ok === true && result.cmd === 'await-job') {
+      const original = result.result as MemoryCommandResult
+      return { ok: true, value: { commandId: '', result: { kind: original.ok ? 'success' : 'error', text: JSON.stringify(original) } } }
+    }
+    if (result?.ok === false && result.code === 'job-gone') return connectionLost(`job ${jobId} is gone`)
+    if (result?.ok === false && result.code === 'pending' && result.jobId === jobId) {
+      failures = 0
+      continue
+    }
+    if (++failures >= CLAIM_ATTEMPTS) return connectionLost(`job ${jobId} could not be fetched`)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await untilUnloaded(new Promise((resolve) => { timer = setTimeout(resolve, CLAIM_RETRY_MS) }), unloaded)
+    clearTimeout(timer)
+  }
+  return lost()
 }
 
 /**
@@ -365,13 +440,15 @@ export function createHostGateway(ctx: HostContext): BindGateway {
     try {
       return await ctx.remote.commands.execute(sessionId, line, [])
     } catch (err) {
-      return { ok: false, error: { code: 'thrown', message: String(err) } }
+      return connectionLost(String(err))
     }
   }
   // 连接服务是可选的：就位时记下，离开时清掉（同下面的 configForms）。每个连接探一次通道通不通，探出结论才记住：
   // 宿主那一半没注册上时请求得到 404 或 405、调用抛错，和回了失败一样算探不通，这个连接之后都借会话执行命令；
   // 请求被中断、没发出去（页面正在卸载、断线）、回了别的状态码或回应解不开，说明不了通不通：当场再探一次，还是没走完就不记、也不改走命令，下一次动作重新探
   let rpc: RpcCaller | undefined
+  /** 当前连接撤下时 abort：在等任务结果的领取跟着停。 */
+  let rpcUnloaded: AbortSignal | undefined
   let reachable: Promise<'up' | 'down' | 'unknown'> | undefined
   const ping = (caller: RpcCaller) => caller.call(MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, {}).then(
     r => r.ok ? 'up' as const : 'down' as const,
@@ -384,18 +461,21 @@ export function createHostGateway(ctx: HostContext): BindGateway {
   ctx.inject(['connection'], (scope) => {
     scope.effect(() => {
       const caller = scope.connection.rpc
+      const unload = new AbortController()
       rpc = caller
+      rpcUnloaded = unload.signal
       reachable = undefined
-      return () => { if (rpc !== caller) return; rpc = undefined; reachable = undefined }
+      return () => { unload.abort(); if (rpc !== caller) return; rpc = undefined; rpcUnloaded = undefined; reachable = undefined }
     })
   })
   /**
    * 面板的动作走插件自己的通道：不经过会话，对话里不留命令记录。宿主没有连接服务、或通道探不通时才借会话执行命令。
    * 通道通着之后的失败不改走命令：那一次可能已经在服务端执行了。
    */
-  const run: RunLine = async (sessionId, line) => {
+  const route: RunLine = async (sessionId, line) => {
     const caller = rpc
-    if (caller === undefined) return await viaCommand(sessionId, line)
+    const unloaded = rpcUnloaded
+    if (caller === undefined || unloaded === undefined) return await viaCommand(sessionId, line)
     const probing = reachable ??= probe(caller)
     const channel = await probing
     if (channel === 'unknown') {
@@ -403,25 +483,39 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       return { ok: false, error: { code: PROBE_INCOMPLETE, message: 'memory channel probe did not complete' } }
     }
     if (channel === 'down') return await viaCommand(sessionId, line)
+    let first: RemoteResult<CommandExecution | undefined>
     try {
-      return decodeRpc(await caller.call(MEMORY_RPC_CHANNEL, MEMORY_RPC_RUN, { sessionId, input: line.slice(COMMAND_PREFIX.length).trimStart() }))
+      first = decodeRpc(await caller.call(MEMORY_RPC_CHANNEL, MEMORY_RPC_RUN, { sessionId, input: line.slice(COMMAND_PREFIX.length).trimStart() }))
     } catch (err) {
-      return { ok: false, error: { code: 'thrown', message: String(err) } }
+      return connectionLost(String(err))
     }
+    // 跑得久的命令先回 pending：接着等它的结果，当作这次的结果交回
+    const jobId = pendingJobOf(first)
+    if (jobId === undefined) return first
+    return jobId === null ? connectionLost('pending without a job id') : await awaitJob(caller, unloaded, sessionId, jobId)
+  }
+  /** 结果不明（连接断了）：挂着的视图都重读一次已有的文件，以视图为准；不请服务端重写，也不重发命令。 */
+  const run: RunLine = async (sessionId, line) => {
+    const r = await route(sessionId, line)
+    if (!r.ok && r.error.code === CONNECTION_LOST) notifyReads()
+    return r
   }
   const deletions = createDeletionStore()
   /**
-   * 本页成功执行的命令次数（含因界面落后于磁盘而失败的、改指令文件里一句的两步命令失败的：服务端同样重写了视图）。命令回结果前服务端已写好视图，
+   * 本页成功执行的命令次数（含因界面落后于磁盘而失败的、改指令文件里一句的两步命令失败的：服务端同样重写了视图；
+   * 也含连接断了、结果不明的：命令可能已经做完，以视图为准）。命令回结果前服务端已写好视图，
    * 但宿主的文件观察会漏掉紧挨着的第二次替换、版本停在上一版，所以它也算进读视图的触发：本页的命令一成功，挂着的视图都重读一次。
    */
   let succeeded = 0
   const succeededListeners = new Set<() => void>()
   const subscribeSucceeded = (fn: () => void) => { succeededListeners.add(fn); return () => { succeededListeners.delete(fn) } }
   const getSucceeded = () => succeeded
+  const notifyReads = () => { succeeded++; for (const fn of succeededListeners) fn() }
   const execute: MemoryGateway['execute'] = async (sessionId, command) => {
     const result = decodeExecution(command.cmd, await run(sessionId, encodeMemoryCommand(command)))
     deletions.record(command, result)
-    if (result.ok || isViewRewrittenAfterFailure(command.cmd, result.code)) { succeeded++; for (const fn of succeededListeners) fn() }
+    // 结果不明时 run 已经通知过（见上面的 run），这里不再算一次
+    if (result.ok || (result.code !== 'outcome-unknown' && isViewRewrittenAfterFailure(command.cmd, result.code))) notifyReads()
     return result
   }
   const root = createRootStore(run)

@@ -7,6 +7,7 @@
  * - 服务端原话只有中文的几种（stale、not-found、secret-critical、target-taken、缺基线、拿不到模型、模型输出不合格式、改指令文件那一句的几种）换本地文案，其余显示原话；
  *   stale、not-found 分单条、整理所选两种口径，失败结果里的 memoryIds、undoBlock 照传；
  * - 什么都没执行的几种（会话在别的窗口打开着、会话正忙、通道探活没走完，见网关的 notRun）换本地文案，不显示错误码和原话。
+ * - 连接断了、结果不明（outcome-unknown，见网关）：换一句中性的本地文案，不说成功也不说失败。
  * 确认类 Outcome 自带要重发的命令，面板不碰命令形状。
  */
 import {
@@ -106,6 +107,8 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | und
     case 'lock-unavailable': return 'pending.ruleEdit.lockUnavailable'
     case 'claimed': return 'pending.ruleEdit.claimed'
     case 'write-failed': return 'pending.ruleEdit.writeFailed'
+    // 连接断了、结果不明：一句中性说法，不带原话
+    case 'outcome-unknown': return 'command.outcomeUnknown'
     // 模型报错的原话照常显示
     default: return undefined
   }

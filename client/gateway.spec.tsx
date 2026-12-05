@@ -49,6 +49,8 @@ describe('decodeExecution', () => {
       .toMatchObject({ ok: false, code: 'failed', notRun: 'probe-incomplete' })
     // 只认错误码，原话再像也不算
     expect(decodeExecution('forget', { ok: false, error: { code: 'thrown', message: 'memory channel probe did not complete' } })).not.toHaveProperty('notRun')
+    // 请求发出后断开：结果不明，码一路留给调用方
+    expect(decodeExecution('forget', { ok: false, error: { code: 'thrown', message: 'memory channel probe did not complete' } })).toEqual({ ok: false, cmd: 'forget', code: 'outcome-unknown' })
     expect(decodeExecution('forget', { ok: false, error: { code: 'constructor', message: 'x' } })).not.toHaveProperty('notRun')
   })
 })
@@ -1099,7 +1101,8 @@ describe('面板动作的通道', () => {
     const gateway = createHostGateway(fakeHostContext({ remote: { commands: { execute } }, connection: { rpc: { call } } }))(props)
     expect(await gateway.execute('s1', { cmd: 'forget', memoryId: 'm1', layer })).toMatchObject({ ok: false, code: 'failed', detail: 'plastic-memory/no-session: gone' })
     const thrown = createHostGateway(fakeHostContext({ remote: { commands: { execute } }, connection: { rpc: { call: rpcOf(() => { throw new Error('offline') }) } } }))(props)
-    expect(await thrown.execute('s1', { cmd: 'forget', memoryId: 'm1', layer })).toMatchObject({ ok: false, code: 'failed' })
+    // 通道探通之后请求抛错：命令可能已经执行，结果不明
+    expect(await thrown.execute('s1', { cmd: 'forget', memoryId: 'm1', layer })).toMatchObject({ ok: false, code: 'outcome-unknown' })
     const odd = createHostGateway(fakeHostContext({ remote: { commands: { execute } }, connection: { rpc: { call: rpcOf(() => ({ ok: true, value: 'what' })) } } }))(props)
     expect(await odd.execute('s1', { cmd: 'forget', memoryId: 'm1', layer })).toMatchObject({ ok: false, code: 'failed' })
     expect(execute).not.toHaveBeenCalled()

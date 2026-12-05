@@ -694,6 +694,12 @@ describe('结果行：手动体检什么都没执行（真网关，只假宿主�
       en: 'Could not run the checkup. The connection was interrupted before anything was sent. Try again.',
       raw: [PROBE_INCOMPLETE, 'probe did not complete'],
     },
+    {
+      name: '请求发出后连接断了、结果不明', gateway: () => gatewayViaChannel(PING_OK, async () => { throw new TypeError('Failed to fetch') }),
+      zh: '连接中断，这次操作可能已经完成，以页面上显示的为准。',
+      en: 'The connection was interrupted. This action may have finished; the page shows the current state.',
+      raw: ['thrown', 'Failed to fetch', '体检没有完成', 'did not finish', '没能体检', 'Could not run'],
+    },
   ]
 
   for (const c of cases) {
@@ -713,6 +719,57 @@ describe('结果行：手动体检什么都没执行（真网关，只假宿主�
     const line = await lineOf(gatewayViaChannel(PING_OK, async () => ({ ok: false, error: { code: 'plastic-memory/no-session', message: 'session s1 cannot run commands' } })), zh)
     expect(line.textContent).toBe('体检没有完成：plastic-memory/no-session: session s1 cannot run commands')
     expect(line).toHaveAttribute('title', 'plastic-memory/no-session: session s1 cannot run commands')
+  })
+
+  const RUNNING = '正在体检 app 的记忆，可以先做别的'
+  const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+
+  /** 发起体检、首个请求回 pending；等结果时视图改成这个范围还在体检，再让领取回 claim。返回结果行和换视图的办法。 */
+  async function busyWhileClaiming(claim: object) {
+    const asReply = (r: object) => ({ ok: true as const, value: { result: { kind: 'error', text: JSON.stringify(r) } } })
+    let releaseClaim!: () => void
+    const claimed = new Promise<void>((resolve) => { releaseClaim = resolve })
+    const gateway = gatewayViaChannel(PING_OK, async (_channel, _endpoint, payload) => {
+      if (!(payload as { input: string }).input.startsWith('await-job')) return asReply({ ok: false, cmd: 'scan', code: 'pending', jobId: 'job_1' })
+      await claimed
+      return asReply(claim)
+    })
+    function BarOver({ view }: { view: CheckupView }) {
+      const runs = useCheckupRuns({ kind: 'ready', sessionId: 's1', cwd: '/w/app' }, view)
+      return (
+        <>
+          <button type="button" onClick={() => { runs.run(APP) }}>立即体检</button>
+          <StatusBar
+            scope={APP} view="todo" nav={createNavStore()} runs={runs} seen={{ checkups: [] }} health={health()} checkups={view}
+            isGovernanceEnabled memoryCount={2} projectCount={2} needs={[]}
+          />
+        </>
+      )
+    }
+    const shell = (view: CheckupView) => <PanelShell gateway={gateway} t={createTranslator(zh)}><BarOver view={view} /></PanelShell>
+    const { container, rerender } = render(shell(checkups()))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '立即体检' })) })
+    rerender(shell(checkups({ scopes: { '/w/app': { isInProgress: true } } })))
+    await act(async () => { releaseClaim() })
+    await act(async () => {})
+    return {
+      resultLines: () => [...container.querySelectorAll<HTMLElement>('.pm-status [aria-live] p')].map(p => p.textContent),
+      viewDone: async () => { rerender(shell(checkups())); await act(async () => {}) },
+    }
+  }
+
+  it('等结果时视图说这个范围还在体检、页面取不回结果：运行中和结果不明两行都写；视图不再说在体检后，结果不明那行还在', async () => {
+    const bar = await busyWhileClaiming({ ok: false, cmd: 'await-job', code: 'job-gone' })
+    expect(bar.resultLines()).toEqual([RUNNING, UNKNOWN])
+    await bar.viewDone()
+    expect(bar.resultLines()).toEqual([UNKNOWN])
+  })
+
+  it('等结果时视图说还在体检、原命令回的是别的失败：仍只写运行中，视图不再说在体检后才写失败', async () => {
+    const bar = await busyWhileClaiming({ ok: true, cmd: 'await-job', result: { ok: false, cmd: 'scan', code: 'failed', detail: '磁盘满了' } })
+    expect(bar.resultLines()).toEqual([RUNNING])
+    await bar.viewDone()
+    expect(bar.resultLines()).toEqual(['体检没有完成：磁盘满了'])
   })
 })
 

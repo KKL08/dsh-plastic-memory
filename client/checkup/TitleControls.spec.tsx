@@ -492,6 +492,16 @@ describe('整理索引时的标题行和状态条', () => {
     expect(statusBar()).toHaveTextContent('正在体检 app 的记忆，可以先做别的')
   })
 
+  it('整理时连接断了、结果不明：写一句中性说法，不说没有成功，不带原话；不再写整理中', async () => {
+    const { organizing } = openTopics()
+    await act(async () => {})
+    await organize()
+    await act(async () => { organizing.resolve({ ok: false, cmd: 'organize-index', code: 'outcome-unknown', detail: 'thrown: TypeError: Failed to fetch' }) })
+    const line = screen.getByText('连接中断，这次操作可能已经完成，以页面上显示的为准。')
+    for (const raw of ['没有成功', 'thrown', 'Failed to fetch']) expect(line.parentElement).not.toHaveTextContent(raw)
+    expect(statusBar()).not.toHaveTextContent('正在整理')
+  })
+
   it('整理回「别处已处理」、或命令抛错没回结果：同样不再写整理中，「整理一次索引」恢复可用', async () => {
     const claimed = openTopics()
     await act(async () => {})
@@ -591,6 +601,22 @@ describe('整理索引时的标题行和状态条', () => {
     const button = within(head()).getByRole('button', { name: /^Organizing…/ })
     expect(button).toHaveAttribute('title', 'The topic index of app is being organized; try again when it finishes')
     expect(screen.getByRole('region', { name: 'Memory status' })).toHaveTextContent('Organizing the topic index of app; you can do something else meanwhile')
+  })
+
+  it('英文：整理时连接断了、结果不明，写同一句中性说法，不带原话', async () => {
+    const organizing = deferred()
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'library', scope: APP })
+    const gateway = createFakeGateway({
+      currentWorkspace: '/w/app', views,
+      respond: c => (c.cmd === 'organize-index' ? organizing.promise : c.cmd === 'topic-groups' ? topicsOf(c) : { ok: true, cmd: c.cmd }),
+    })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Organize index' })) })
+    await act(async () => { organizing.resolve({ ok: false, cmd: 'organize-index', code: 'outcome-unknown', detail: 'thrown: TypeError: Failed to fetch' }) })
+    const line = screen.getByText('The connection was interrupted. This action may have finished; the page shows the current state.')
+    for (const raw of ['Did not work', 'thrown', 'Failed to fetch']) expect(line.parentElement).not.toHaveTextContent(raw)
   })
 })
 
