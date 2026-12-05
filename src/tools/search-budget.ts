@@ -1,7 +1,7 @@
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { MemoryRecord } from '../record-schema.ts'
 import { formatIndexLine } from '../index-line.ts'
-import { memoryQuoteStatus } from '../search/dialogue-format.ts'
+import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '../search/dialogue-format.ts'
 import { finalQuoteBlock, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
 import { renderDialogueSearch, type FinishedDialogue } from './dialogue-search.ts'
 import type { HistoryListing, HistoryVersionInfo } from './search-history.ts'
@@ -343,6 +343,11 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
       ? optional('moreNote', o.history.total > o.history.versions.length ? `limit 选入了最新的 ${o.history.versions.length} 版，更早的 ${o.history.total - o.history.versions.length} 版没选入。` : undefined) : {}),
     ...(o.browse !== undefined ? browseOut(o.browse, st) : {}),
   }
+  // 每次收尾都按留下的标签定位，说明随第一块原话一起参与预算。
+  const tag = `<${DIALOGUE_QUOTE_TAG}>`
+  const firstQuote = result.hits.find(hit => hit.quote?.includes(tag))
+  if (firstQuote) firstQuote.quote = firstQuote.quote!.replace(tag, DIALOGUE_AS_DATA_NOTE + '\n' + tag)
+  else if (result.dialogueText?.includes(tag)) result.dialogueText = result.dialogueText.replace(tag, DIALOGUE_AS_DATA_NOTE + '\n' + tag)
   const line = budget === undefined ? undefined : budgetLine(o, st, budget, hits)
   if (line !== undefined) result.budgetNote = line
   // 删掉值为 undefined 的键：结果按 JSON 交给宿主，没有的字段不出现
@@ -382,7 +387,7 @@ function shortenHead(hit: SearchHit, level: number): void {
   if (level >= 7) hit.summary = ''
 }
 
-/** 独立原话按保留的段重新组装、重渲染；一段都没留时排序提示和逐词计数跟着不出。 */
+/** 独立原话按保留的段重新组装、重渲染；一段都没留时仍保留检索说明和逐词条数。 */
 function dialogueTextOf(dialogue: FinishedDialogue, st: FitState, isFullShown: (memory: { content: string }) => boolean): string {
   const refit = dialogue.refit
   if (refit === undefined) return renderDialogueSearch(dialogue)

@@ -1,3 +1,4 @@
+import type { SearchTier } from '../search/ranking.ts'
 import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
@@ -143,10 +144,10 @@ type AnchorOutcome =
  * readGen：原话要和别处已经取好的段对得上时传那些段所在的一代（融合时是原话检索读的那一代）；库没了或已经切到别的一代，这次不附原话。
  */
 export async function quoteMemories(
-  candidates: ReadonlyArray<{ record: MemoryRecord; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, readGen?: number,
+  candidates: ReadonlyArray<{ record: MemoryRecord; tier: SearchTier; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, readGen?: number,
 ): Promise<MemoryQuotes> {
   const top = candidates.slice(0, MEMORY_QUOTE_LIMIT)
-  const anchors = top.map(c => anchorsOf(c.record))
+  const anchors = top.map(c => c.tier === 'all' ? anchorsOf(c.record) : [])
   if (anchors.every(list => list.length === 0)) return { quotes: [] }
   const [table, tokenizer] = await Promise.all([deps.sessionTable(), deps.tokenizer()])
   if (!table.isComplete) return { quotes: [], note: memoryQuoteStatus(QUOTE_SESSIONS_UNAVAILABLE) }

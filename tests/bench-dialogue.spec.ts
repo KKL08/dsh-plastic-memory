@@ -152,6 +152,16 @@ describe('小规模跑一遍基准', () => {
     expect(numberOf(rows, 'custom', SESSION_TIER_ITEMS.rebuildFilesPeak)).toBeGreaterThanOrEqual(numberOf(rows, 'custom', SESSION_TIER_ITEMS.dbSize))
   })
 
+  it('计数查询单独报告中位数和 p95，两项都来自实际查询', () => {
+    const rows = tableOf(run)
+    for (const label of ['计数查询中位数', '计数查询 p95']) {
+      const found = rows.filter(row => row.label === label)
+      expect(found).toHaveLength(1)
+      expect(found[0]!.unit).toBe('ms')
+      expect(Number(found[0]!.value)).toBeGreaterThanOrEqual(0)
+    }
+  })
+
   it('检索前追赶的判定：预算取检索前追赶的时间上限，判 PASS 当且仅当实测不超过预算加单个会话最长耗时加收尾统计', () => {
     const rows = tableOf(run)
     const lines = verdictLines(run, FOCUS_VERDICT)

@@ -81,7 +81,7 @@ function variant(deps: SearchToolDeps, weights: Weights, budget = 1500): SearchT
   const d = deps.dialogue!
   const store = d.store
   return { ...deps, dialogue: { ...d, budget: () => budget, store: {
-    state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
+    countMessages: store.countMessages.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
     segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store),
     search: (gen, match, opts) => store.search(gen, match, { ...opts, weights }),
   } } }

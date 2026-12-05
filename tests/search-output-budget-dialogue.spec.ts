@@ -13,7 +13,7 @@ import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
-import { SAME_AS_MEMORY_NOTE } from '../src/search/dialogue-format.ts'
+import { DIALOGUE_AS_DATA_NOTE, SAME_AS_MEMORY_NOTE } from '../src/search/dialogue-format.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { SOURCE_TIME, event, user } from './helpers/source-host.ts'
@@ -218,5 +218,42 @@ describe('会话说明句的原话', () => {
     const quote = quotes ? second.result.hits[0]!.quote : second.result.dialogueText
     expect(quote).toContain('卯'.repeat(440))
     expect(second.text).not.toContain(SAME_AS_MEMORY_NOTE)
+  })
+})
+
+
+describe('最终形态中的引用说明', () => {
+  it.each(['memory', 'both'] as const)('来源为 %s 时多条附原话只在第一条记忆写一次引用说明', async source => {
+    const memories = [anchored('src', [10, 11], { id: 'mem_one', name: '写锁一', content: '写锁提交前' }), anchored('same', [10, 11], { id: 'mem_two', name: '写锁二', content: '写锁配置' })]
+    const { search } = await setup(memories, ['src', 'same', 'many'])
+    const { result, text } = await search({ query: '写锁', source })
+    expect(result.hits.filter(h => h.quote?.includes('<past-dialogue>'))).toHaveLength(2)
+    expect(text.split(DIALOGUE_AS_DATA_NOTE)).toHaveLength(2)
+    const first = result.hits.find(h => h.quote?.includes('<past-dialogue>'))!
+    expect(first.quote).toContain(DIALOGUE_AS_DATA_NOTE + '\n<past-dialogue>')
+    expect(result.hits.filter(h => h !== first).every(h => !h.quote?.includes(DIALOGUE_AS_DATA_NOTE))).toBe(true)
+    if (source === 'both') {
+      expect(result.dialogueText).toContain('<past-dialogue>')
+      expect(result.dialogueText).not.toContain(DIALOGUE_AS_DATA_NOTE)
+    }
+  })
+
+  it('收尾删光独立原话后说明仍只在保留下来的附原话处出现', async () => {
+    const m = anchored('src', [10, 11], { id: 'mem_long', name: '写锁', content: '写锁 ' + '文'.repeat(1800) })
+    const { search, setting } = await setup([m], ['src', 'many'])
+    const memory = await search({ query: '写锁', source: 'memory' })
+    setting.threshold = Math.ceil((points(memory.text) + 150) / 0.95)
+    const { result, text } = await search({ query: '写锁', source: 'both' })
+    expect(result.dialogueText).not.toContain('<past-dialogue>')
+    expect(result.hits[0]!.quote).toContain('<past-dialogue>')
+    expect(text.split(DIALOGUE_AS_DATA_NOTE)).toHaveLength(2)
+  })
+
+  it('收尾删光所有原话标签后没有引用说明', async () => {
+    const memories = [0, 1, 2].map(i => record({ id: `mem_drop${i}`, scope: 'workspace', workspacePath: '/proj', name: `写锁${i}`, content: '写锁 ' + '文'.repeat(1200) }))
+    const { search } = await setup(memories, ['many'], { threshold: 3000, quotes: false })
+    const { text } = await search({ query: '写锁' })
+    expect(text).not.toContain('<past-dialogue>')
+    expect(text).not.toContain(DIALOGUE_AS_DATA_NOTE)
   })
 })

@@ -14,7 +14,7 @@ import { record } from './helpers/record.ts'
 const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
 const memory = '部署脚本先跑数据库迁移再重启服务'
 const anchor = (start: number, end = start + 2): SourceAnchor => ({ sessionId: 's', eventRange: [start, end], at: 1000 + start, change: 'create', sourceMode: 'user-explicit' })
-const item = (id: string, anchors: SourceAnchor[], content = memory) => ({ record: record({ id, content, scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: anchors[0]!.eventRange, sourceMode: 'user-explicit' }, sourceTrail: anchors }) })
+const item = (id: string, anchors: SourceAnchor[], content = memory) => ({ tier: 'all' as const, record: record({ id, content, scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: anchors[0]!.eventRange, sourceMode: 'user-explicit' }, sourceTrail: anchors }) })
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => {

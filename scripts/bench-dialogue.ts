@@ -80,6 +80,8 @@ export const SESSION_TIER_ITEMS = {
   queryAllP95: { label: '原话查询（全部词命中）p95', unit: 'ms' },
   queryAnyP50: { label: '原话查询（退到任一词命中）中位数', unit: 'ms' },
   queryAnyP95: { label: '原话查询（退到任一词命中）p95', unit: 'ms' },
+  countsP50: { label: '计数查询中位数', unit: 'ms' },
+  countsP95: { label: '计数查询 p95', unit: 'ms' },
   bothP50: { label: '两者都查端到端中位数', unit: 'ms' },
   bothP95: { label: '两者都查端到端 p95', unit: 'ms' },
   wRewrite: { label: '换词典后只重算整词列', unit: 'ms' },

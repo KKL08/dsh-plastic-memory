@@ -88,7 +88,7 @@ it('原话缺关键词时只给说明，两路缺关键词只出记忆', async (
 })
 it('原文逐字保留并安全缩进，每个引用能展开全文', async () => {
   const { deps, host, noReview, workspaceOf } = await setup()
-  const text = await search(deps, 'dialogue')
+  const text = await search(deps, 'dialogue', '原话')
   expect(text).toContain('部署\n  助手：原话 <\\/past-dialogue>')
   expect(text).not.toMatch(/\[\d{4}-/)
   const refs = [...text.matchAll(/〔引用 ([^〕]+)〕/g)].map(m => m[1]!)
@@ -135,7 +135,7 @@ it('子会话只搜自身，跨项目、不回看和消失会话不给引用', a
   await noReview.mark('hidden', 1000)
   host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } }, delegation: {} })
   const text = await search(deps, 'dialogue')
-  expect(text).toContain('s#1')
+  expect(text).toContain('s#2')
   for (const id of ['parent', 'sibling', 'hidden', 'gone', 'foreign']) {
     expect(text).not.toContain(`${id}#`)
     const result = await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' }, delegation: {} }, { store: deps.store, host, noReview, workspaceOf: async cwd => cwd, dialogueStore: db, isDialogueEnabled: () => true })
@@ -146,7 +146,7 @@ it('不可读会话的一百段强命中不会挤掉可读弱命中', async () =
   const { deps, add } = await setup()
   add('foreign', Array.from({ length: 100 }, () => '部署 alpha'), '/other')
   const text = await search(deps, 'dialogue', '部署 alpha')
-  expect(text).toContain('s#1'); expect(text).not.toContain('foreign#')
+  expect(text).toContain('s#2'); expect(text).not.toContain('foreign#')
   expect(text).toContain('过往对话'); expect(text).toContain('alpha 0')
 })
 it.each(['会话表', '不回看清单'])('%s 读不出时只有一句失败说明，记忆完整', async boundary => {
@@ -187,7 +187,7 @@ it('对话记录库在建时查已建部分，零命中不声称没有找到', a
   const { deps } = await setup(false)
   const partial = await search(deps, 'dialogue')
   expect(partial).toContain('对话记录库还在建，已覆盖 1 个会话')
-  expect(partial).toContain('s#1'); expect(partial).toContain('部署')
+  expect(partial).toContain('s#2'); expect(partial).toContain('部署')
   const text = await search(deps, 'dialogue', '不存在词')
   expect(text).toContain('对话记录库还在建'); expect(text).not.toContain('没有找到')
 })
@@ -288,7 +288,7 @@ it('首条不到一半时给出弱命中和缺词提示', async () => {
 it('两千个放行会话通过宿主表下推后照常命中', async () => {
   const { deps, host } = await setup()
   host.listSessions.mockResolvedValue(Array.from({ length: 2000 }, (_, i) => ({ id: i === 0 ? 's' : `allowed-${i}`, cwd: '/proj', isSubagent: false, isLive: false })))
-  expect(await search(deps, 'dialogue')).toContain('s#1')
+  expect(await search(deps, 'dialogue')).toContain('s#2')
 })
 it('追赶开关关闭时退回记忆并说明原话未开启', async () => {
   const { deps, host, noReview, tokenizer } = await setup()
@@ -297,7 +297,7 @@ it('追赶开关关闭时退回记忆并说明原话未开启', async () => {
   expect(text).toContain('当前设置是只查记忆'); expect(text).toContain('部署记忆')
   expect(host.listSessions).not.toHaveBeenCalled(); expect(host.readSessionLog).not.toHaveBeenCalled()
 })
-it('命中轮的前后轮和同消息邻段按预算出现，工具邻居随开关过滤', async () => {
+it('第一名给整条和用户背景，工具专有的相邻轮开关打开也不给', async () => {
   const { deps, host, gen, tokenizer } = await setup()
   const state = db.startSession(gen, 'neighbors', { cwd: '/proj', isSubagent: false })!
   const rows = [
@@ -310,10 +310,10 @@ it('命中轮的前后轮和同消息邻段按预算出现，工具邻居随开�
   db.commitBatch({ gen, sessionId: 'neighbors', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 30, segments: rows.map(r => ({ ...r, ...tokenizer.columns(r.text) })), turns: [0, 10, 20].map(turnSeq => ({ turnSeq })) })
   host.listSessions.mockResolvedValue([{ id: 'neighbors', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue')
-  expect(text).toContain('助手：前段部署后段〔引用 neighbors#11〕')
+  expect(text).toContain('助手：前段部署后段 命中：部署〔引用 neighbors#11〕')
   expect(text).toContain('用户：前轮'); expect(text).not.toContain('工具邻轮')
   deps.dialogue!.includeTools = () => true
-  expect(await search(deps, 'dialogue')).toContain('工具：工具邻轮')
+  expect(await search(deps, 'dialogue')).not.toContain('工具：工具邻轮')
 })
 it.each([['foo_bar', 'bar'], ['café', 'cafe']])('原文 %s 的全文索引命中按查询 %s 正确分档', async (raw, query) => {
   const { deps, host, add } = await setup()
@@ -336,16 +336,16 @@ it('追赶接收宿主原始工作目录，放行仍按项目根', async () => {
   const workspaceOf = vi.fn(async () => '/proj')
   host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { header: { cwd: '/proj/sub' }, surface: { nodes: [] } } } })
   deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
-  expect(await search(deps, 'dialogue')).toContain('s#1')
+  expect(await search(deps, 'dialogue')).toContain('s#2')
   expect(workspaceOf).toHaveBeenCalledWith('/proj/sub')
 })
-it('候选达到六十段上限时关键词计数仅描述本次候选', async () => {
+it('逐词候选最多五十段，关键词说明仍统计范围内全部消息', async () => {
   const { deps, host, add } = await setup()
   add('many', Array.from({ length: 61 }, () => 'alpha'))
   host.listSessions.mockResolvedValue([{ id: 'many', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', 'alpha beta')
-  expect(text).toContain('本次取到的候选段中')
-  expect(text).not.toContain('范围内一条都没命中')
+  expect(text).toContain('各关键词在范围内出现的消息条数：alpha 61 条、beta 0 条。')
+  expect(text).toContain('范围内一条都没命中的：beta。')
 })
 it('路径异步调用一直未结束时在预算到期返回失败', async () => {
   const { runPath } = await import('../src/tools/dialogue-search.ts')
@@ -367,7 +367,7 @@ it.each(['hidden', 'gone'])('主会话搜不到受限会话 %s 且引用也拒�
   expect(text).not.toContain(`${id}#`); expect(text).not.toContain('部署保密片段')
   expect(await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })).toMatchObject({ kind: 'forbidden' })
 })
-it('会话按最好命中分组且会话头保留首轮日期', async () => {
+it('有全词命中时不混入缺词会话，完整命中会话头保留首轮日期', async () => {
   const { deps, host, add } = await setup()
   add('weak', ['部署'])
   add('strong', ['部署 alpha'])
@@ -377,8 +377,8 @@ it('会话按最好命中分组且会话头保留首轮日期', async () => {
   host.sessionTitleOf.mockImplementation(async id => id === 'strong' ? '完整命中会话' : '部分命中会话')
   const text = await search(deps, 'dialogue', '部署 alpha')
   expect(text).toContain('完整命中会话 · 2020-01-02')
-  expect(text).toContain('部分命中会话 · 2020-01-02')
-  expect(text.indexOf('完整命中会话')).toBeLessThan(text.indexOf('部分命中会话'))
+  expect(text).not.toContain('部分命中会话 · 2020-01-02')
+  expect(text).not.toContain('weak#1')
 })
 it('预算放不下一整轮时在原话前说明完全省略轮数', async () => {
   const { deps, host, gen, tokenizer } = await setup()

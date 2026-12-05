@@ -79,7 +79,7 @@ describe('对话卡解析的文本格式与服务端渲染器一致', () => {
 
   it('memory_search：记忆和原话分两段时只数记忆条目段', () => {
     const hit = (id: string) => ({ id, type: 'fact', summary: `摘要 ${id}`, content: '正文\n第二行', sourceNote: '', stalenessNote: '', matchNote: '', path: `/m/global/${id}.md` })
-    const message = (seq: number, text: string) => ({ seq, speaker: 'user' as const, at: Date.UTC(2026, 10, 20, 2, seq), text, segmentCount: 1, givenSegments: 1, ref: `s${seq}#${seq}` })
+    const message = (seq: number, text: string) => ({ turnSeq: 1, seq, speaker: 'user' as const, at: Date.UTC(2026, 10, 20, 2, seq), text, segmentCount: 1, givenSegments: 1, matched: [], isClipped: false, ref: `s${seq}#${seq}` })
     // 两个会话：第二个的标题长得像命中段首，原话段整段都不算
     const dialogueText = renderDialogueSearch({
       kind: 'ready', notes: [],
@@ -103,7 +103,7 @@ describe('对话卡解析的文本格式与服务端渲染器一致', () => {
     const only = (dialogueText: string) => renderSearchResult({ hits: [], dialogueText, onlyDialogue: true })
     const quoted = renderDialogueSearch({
       kind: 'ready', notes: [],
-      groups: [{ sessionId: 's1', title: '[mem_t] 部署｜排查', turns: [{ turnSeq: 1, at: Date.UTC(2026, 10, 20), messages: [{ seq: 3, speaker: 'user', at: Date.UTC(2026, 10, 20, 2), text: '数据库连不上', segmentCount: 1, givenSegments: 1, ref: 's1#3' }] }] }],
+      groups: [{ sessionId: 's1', title: '[mem_t] 部署｜排查', turns: [{ turnSeq: 1, at: Date.UTC(2026, 10, 20), messages: [{ turnSeq: 1, seq: 3, speaker: 'user', at: Date.UTC(2026, 10, 20, 2), text: '数据库连不上', segmentCount: 1, givenSegments: 1, matched: [], isClipped: false, ref: 's1#3' }] }] }],
     })
     expect(toolSummary('memory_search', args, only(quoted))).toEqual({ key: 'chat.tool.search.dialogue.done', params: { query: '数据库' } })
     for (const notes of [[DIALOGUE_NO_HIT], [dialogueNote('dialogue-tokenizer-basic'), DIALOGUE_NO_HIT]]) {

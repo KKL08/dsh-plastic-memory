@@ -13,8 +13,8 @@ import { interleaveParams } from './helpers/interleave.ts'
 import { readsFullText, readsSegmentText, sqliteProbe } from './helpers/sqlite-probe.ts'
 
 // 原话查询分两步（先按相关度取前 N 个段的行号和分数，再按行号取正文）之后：
-// 结果和原来一条查询的写法逐项相同；正文只取前 N 段；两步之间别的连接改不了这次看到的库。
-// 「原来的写法」是下面 searchInOneStatement 里那条查询的原样，在同一个库文件上另开一个连接执行，当对照。
+// 结果和单条查询按同一排序规则逐项相同；正文只取前 N 段；两步之间别的连接改不了这次看到的库。
+// 「单条查询对照」是下面 searchInOneStatement 里那条查询的原样，在同一个库文件上另开一个连接执行，当对照。
 
 let dir: string
 let opened: DialogueRecordStore[] = []
@@ -45,7 +45,7 @@ function rawOf(path: string) {
 
 interface HitRow { session_id: string; turn_seq: number; seq: number; segment: number; at: number | null; speaker: string; text: Uint8Array; cwd: string | null; is_subagent: number; score: number }
 
-/** 对照：原来的写法，一条查询里连上正文和会话表、按相关度排、取前 limit 条。 */
+/** 对照：单条查询对照，一条查询里连上正文和会话表、按相关度排、取前 limit 条。 */
 function searchInOneStatement(raw: DatabaseSync, gen: number, match: string, opts: DialogueSearchOptions): DialogueHit[] {
   if (opts.sessionIds?.length === 0) return []
   const where: string[] = ['segments_fts MATCH ?', 's.gen = ?']
@@ -65,7 +65,7 @@ function searchInOneStatement(raw: DatabaseSync, gen: number, match: string, opt
       bm25(segments_fts, ?, ?, ?) AS score
     FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
     JOIN sessions se ON se.gen = s.gen AND se.session_id = s.session_id
-    WHERE ${where.join(' AND ')} ORDER BY score, s.id LIMIT ?`).all(...opts.weights, ...args, opts.limit) as unknown as HitRow[]
+    WHERE ${where.join(' AND ')} ORDER BY score, s.at DESC NULLS LAST, s.session_id, s.seq DESC, s.segment LIMIT ?`).all(...opts.weights, ...args, opts.limit) as unknown as HitRow[]
   return rows.map(r => ({
     sessionId: r.session_id, turnSeq: r.turn_seq, seq: r.seq, segment: r.segment, at: r.at ?? undefined, speaker: r.speaker,
     text: Buffer.from(r.text).toString('utf8'), cwd: r.cwd ?? undefined, isSubagent: r.is_subagent === 1, score: r.score,
@@ -117,7 +117,7 @@ const queryArb = fc.record({
   mode: fc.constantFrom('all', 'any'),
 })
 
-describe('两步查询和原来一条查询的写法逐项相同', () => {
+describe('两步查询和单条查询按同一排序规则逐项相同', () => {
   // 种子：缺省固定（helpers/interleave.ts），PM_INTERLEAVE_SEED 覆盖；轮数缺省 30，PM_INTERLEAVE_RUNS 覆盖。每轮一个库、六组查询和筛选
   it('随机生成的库和查询：全部词命中、任一词回退，各种筛选组合下返回的段、分数和顺序都相同；正在重建时新旧两代各查各的', async () => {
     let nonEmpty = 0
@@ -170,7 +170,7 @@ describe('两步查询和原来一条查询的写法逐项相同', () => {
     expect(fromWriteGen).toBeGreaterThan(0)
   })
 
-  it('分数相同的段按行号先后排：前 N 名的边界落在一串同分段中间时，取到的和原来一样', () => {
+  it('分数相同的段按消息新旧排：前 N 名截在同时间的两个会话之间，和单条查询相同', () => {
     const path = join(dir, 'ties.sqlite')
     const store = open(path)
     const state = store.prepare(V1, 'dict-1', HOME)
@@ -180,9 +180,10 @@ describe('两步查询和原来一条查询的写法逐项相同', () => {
     addSession(store, gen, 's1', { cwd: '/w/b', isSubagent: true }, Array.from({ length: 20 }, (_, i) => seg(i, 'alpha beta', { speaker: 'assistant' })))
     const options = { limit: 25, weights: DIALOGUE_BM25_WEIGHTS }
     const expected = searchInOneStatement(rawOf(path), gen, allOf(['alpha', 'beta']), options)
-    // 前提：确实全部同分，第 25 名落在第二个会话中间
+    // 前提：确实全部同分，每个时间点两个会话交替，第 25 名是 s0 的第十三条
     expect(new Set(expected.map(h => h.score)).size).toBe(1)
-    expect(expected.filter(h => h.sessionId === 's1')).toHaveLength(5)
+    expect(expected.filter(h => h.sessionId === 's1')).toHaveLength(12)
+    expect(expected.map(h => [h.sessionId, h.seq])).toEqual(Array.from({ length: 25 }, (_, i) => [i % 2 === 0 ? 's0' : 's1', 19 - Math.floor(i / 2)]))
     expect(store.search(gen, allOf(['alpha', 'beta']), options)).toEqual(expected)
   })
 })

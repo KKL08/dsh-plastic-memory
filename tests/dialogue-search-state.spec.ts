@@ -98,7 +98,7 @@ it('只含非整词命中时提示承认关键词出现且不附缺词计数', a
   expect(text).not.toContain('命中弱')
   expect(text).not.toContain('「写锁」')
 })
-it('同消息不相邻的段只在缺口加省略标记', async () => {
+it('第一名整条消息超预算时遇到装不下的段立即停止，不再装后面的短段', async () => {
   const { deps, host, gen, tokenizer } = await setup()
   const state = db.startSession(gen, 'gap', { cwd: '/proj', isSubagent: false })!
   const texts = ['部署甲', '中'.repeat(2000), '部署乙', '部署丙']
@@ -107,20 +107,20 @@ it('同消息不相邻的段只在缺口加省略标记', async () => {
   host.listSessions.mockResolvedValue([{ id: 'gap', cwd: '/proj', isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => 600
   const result = await searchDialogue({ query: '部署' }, await host.contextOf(), deps.dialogue!)
-  expect(result.groups[0]?.turns[0]?.messages[0]?.text).toBe('部署甲\n……\n部署乙部署丙')
+  expect(result.groups.flatMap(group => group.turns.flatMap(turn => turn.messages.map(message => message.text)))).toEqual(['部署甲'])
 })
-it('长句查询首段没有缺关键词时不附逐词计数', async () => {
+it('长句查询放宽时也列范围消息条数', async () => {
   const { deps, host, add } = await setup()
   add('long', ['部署数据库连接失败排查'])
   host.listSessions.mockResolvedValue([{ id: 'long', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', '部署数据库连接失败排查详细过程')
   expect(text).toContain('部署数据库连接失败排查')
-  expect(text).not.toContain('各关键词命中')
+  expect(text).toContain('各关键词在范围内出现的消息条数：')
 })
-it('首段缺词但其他段分别命中时仍列逐词段数', async () => {
+it('首条缺词但其他消息分别命中时仍列消息条数', async () => {
   const { deps, host, add } = await setup()
   add('terms', ['alpha', 'beta'])
   host.listSessions.mockResolvedValue([{ id: 'terms', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', 'alpha beta')
-  expect(text).toContain('各关键词命中的原话段数')
+  expect(text).toContain('各关键词在范围内出现的消息条数')
 })

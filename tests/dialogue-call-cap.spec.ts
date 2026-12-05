@@ -348,7 +348,7 @@ describe('memory_search 的连续调用上限', () => {
     const session = openSession(cap)
     const query = vi.spyOn(db, 'search')
     // 没有一轮同时含两个词：每次调用先查全中、再查部分命中，至少两轮
-    for (let i = 0; i < 3; i++) expect(await text(start(deps, session, { query: '部署 不存在词' }))).toContain('部署前先跑一遍测试')
+    for (let i = 0; i < 3; i++) expect(await text(start(deps, session, { query: '部署 不存在词' }))).toContain('好的，部署脚本已经改好')
     expect(query.mock.calls.length).toBeGreaterThan(3)
     expect(await text(start(deps, session, { query: '部署 不存在词' }))).toBe(LIMIT)
   })

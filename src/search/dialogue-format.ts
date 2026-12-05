@@ -56,7 +56,7 @@ const QUOTE_TAG_IN_BODY = new RegExp(`<(/?)${DIALOGUE_QUOTE_TAG}`, 'gi')
  */
 export function wrapDialogueQuote(body: string, note: string = DIALOGUE_AS_DATA_NOTE): string {
   const safe = body.replace(QUOTE_TAG_IN_BODY, (_, slash: string) => `<\\${slash}${DIALOGUE_QUOTE_TAG}`)
-  return `${note}\n<${DIALOGUE_QUOTE_TAG}>\n${safe}\n</${DIALOGUE_QUOTE_TAG}>`
+  return `${note ? note + '\n' : ''}<${DIALOGUE_QUOTE_TAG}>\n${safe}\n</${DIALOGUE_QUOTE_TAG}>`
 }
 
 /** 结果两段的标题。 */
@@ -195,7 +195,9 @@ export function dialogueSessionHeading(title: string | undefined, at: number | u
   return [title, at === undefined ? undefined : formatValidity(at).slice(0, 10)].filter(x => x !== undefined).join(' · ')
 }
 /** 部分命中时只陈述覆盖情况，是否重搜由调用方判断。 */
-export const DIALOGUE_OR_FALLBACK_NOTE = '没有原话段同时含全部关键词，以下按相关性排序。'
+export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，以下按含词多少排。'
+/** 全部词分布在同一消息的不同段里，明确它与单段全中的区别。 */
+export const DIALOGUE_ASSEMBLED_NOTE = '没有一段原话同时含全部关键词，排第一的那条消息在不同段里含全部关键词，其余按含词多少排。'
 /** 首段覆盖不到一半时提示调整查询，避免把弱结果当定论。 */
 export const DIALOGUE_RETRY_HINT = '命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。'
 /** 只有覆盖不到一半才判弱，子串命中不套用此提示。 */
@@ -207,12 +209,12 @@ export const DIALOGUE_SEGMENT_GAP = '\n……\n'
 
 // 最多列八个词，避免说明本身挤占正文篇幅。
 const DIALOGUE_TERM_NOTE_MAX = 8
-/** 按候选原话段计数；截断时明确范围，没有可列的词就省略。 */
-export function dialogueTermHitNote(counts: readonly TermHitCount[], isLimited = false): string | undefined {
+/** 列出范围内消息条数，并点名零命中和未参与放宽的常见词。 */
+export function dialogueTermHitNote(counts: readonly TermHitCount[], commonTerms: readonly string[] = [], includesCurrent = false): string | undefined {
   if (counts.length === 0) return undefined
   const list = (items: readonly string[]) => items.length > DIALOGUE_TERM_NOTE_MAX
     ? `${items.slice(0, DIALOGUE_TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
-  const head = `${isLimited ? '本次取到的候选段中，' : ''}各关键词命中的原话段数：${list(counts.map(c => `${c.label} ${c.count} 段`))}。`
+  const head = `各关键词在范围内出现的消息条数：${list(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（含这次对话）' : ''}。`
   const zero = counts.filter(c => c.count === 0).map(c => c.label)
-  return zero.length === 0 ? head : `${head}${isLimited ? '这些段里' : '范围内'}一段都没命中的：${list(zero)}。`
+  return head + (zero.length === 0 ? '' : `范围内一条都没命中的：${list(zero)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${list(commonTerms)}。`)
 }

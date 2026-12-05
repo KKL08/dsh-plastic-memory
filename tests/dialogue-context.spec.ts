@@ -92,6 +92,7 @@ it('七十段当前上下文命中在全词查询的 LIMIT 前排除，另一会
   if (result.kind !== 'ready') throw new Error('未检索')
   expect(result.candidates).toMatchObject([{ sessionId: 'other', tier: 'all' }])
   expect(result.candidates).toHaveLength(1)
+  expect(query).toHaveBeenCalledTimes(1)
 })
 
 it.each([

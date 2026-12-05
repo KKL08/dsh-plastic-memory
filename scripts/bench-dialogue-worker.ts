@@ -10,6 +10,7 @@ import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { searchDialogue } from '../src/tools/dialogue-search.ts'
+import { MAX_PARTIAL_TURNS } from '../src/search/dialogue-rank.ts'
 import { executeSearch } from '../src/tools/search.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -24,6 +25,8 @@ const log = { warn() {}, info() {}, error() {} }
 class MeasuredStore extends DialogueRecordStore {
   commits = 0
   searches = 0
+  turnScores = 0
+  counts = 0
   superseded = 0
   measuring = false
   sessionStart: number | undefined
@@ -50,7 +53,12 @@ class MeasuredStore extends DialogueRecordStore {
   }
   override search(...args: Parameters<DialogueRecordStore['search']>) {
     this.searches++
+    if (args[2]?.onlySegments && args[2].sessionIds?.length === 1) this.turnScores++
     return super.search(...args)
+  }
+  override countMessages(...args: Parameters<DialogueRecordStore['countMessages']>) {
+    this.counts++
+    return super.countMessages(...args)
   }
 }
 
@@ -62,7 +70,7 @@ async function run(job: Job) {
     if (job.mode === 'rebuild' || job.mode === 'measure') tokenizer = { ...tokenizer, tokenizerVersion: tokenizer.tokenizerVersion + 1 }
     let readMs = 0, readMax = 0, reads = 0
     const live = job.mode === 'huge' ? 0 : Math.min(job.count, FOCUS_LIVE_SESSIONS)
-    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0 } }
+    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, handle: { surface: { nodes: [] } } } }
     const current = { sessionId: 's0', cwd: job.root, isSubagent: false }
     const host = {
       contextOf: async () => context,
@@ -169,14 +177,26 @@ async function run(job: Job) {
         values[`${key}P50`] = samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2
         values[`${key}P95`] = samples[Math.ceil(samples.length * .95) - 1]
       }
-      for (const [key, query, calls] of [['queryAll', 'alpha beta', 1], ['queryAny', 'alpha absentword', 2]] as const) {
+      // 检索本身：全词一次；放宽时逐词召回加重算分共三次。截回答时仅对最高命中数并列的段取分，
+      // 未出现并列可不取分，最多不超过缺词轮上限。
+      for (const [key, query, calls] of [['queryAll', 'alpha beta', 1], ['queryAny', 'alpha absentword', 3]] as const) {
         await measure(key, async () => {
           db.searches = 0
+          db.turnScores = 0
+          db.counts = 0
           const result = await searchDialogue({ query }, context, dialogue)
           assert.equal(result.kind, 'ready')
-          assert.equal(db.searches, calls, '应走指定的 AND 或 OR 路径')
+          assert.equal(db.searches - db.turnScores, calls, '应走全词查询或逐词召回再重算分的路径')
+          if (key === 'queryAny') assert.ok(db.turnScores >= 0 && db.turnScores <= MAX_PARTIAL_TURNS, `轮内取分 ${db.turnScores} 次，应在 0 到 ${MAX_PARTIAL_TURNS} 次之间`)
+          else assert.equal(db.turnScores, 0, '全词命中不截回答')
+          assert.equal(db.counts, key === 'queryAny' ? 1 : 0, '全词命中不计数，需要放宽时只统计一次')
+          assert.equal(result.relaxation?.isRelaxed, key === 'queryAny')
         })
       }
+      const state = db.state()
+      assert(state.status !== 'none')
+      const scope = { sessionIds: Array.from({ length: job.count }, (_, i) => `s${i}`), speakers: ['user', 'assistant', 'tool'] }
+      await measure('counts', async () => { db.countMessages(state.read.gen, tokenizer.match('alpha beta')!.all.split(' AND '), scope) })
       item = '准备记忆'
       const store = new MemoryStore(new FileTable({ root: join(job.root, 'memories'), stats: new InMemoryKvTable() }), undefined, new InMemoryBatchKvTable())
       for (let i = 0; i < 200; i++) await store.put(record({ id: `bench-${i}`, name: `索引配置 ${i}`, summary: 'alpha beta', content: 'alpha beta 缓存 队列', scope: 'workspace', workspacePath: job.root,

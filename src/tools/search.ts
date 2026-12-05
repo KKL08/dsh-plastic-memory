@@ -637,7 +637,7 @@ async function withMemoryQuotes(outcome: SearchOutcome, listing: MemoryListing, 
 
 /** 候选连同这次给出的形态：只给了节选的，判「和记忆正文相同」时不拿它的正文比。 */
 function shownOf(top: readonly MemoryCandidate[], hits: readonly SearchHit[]): Array<MemoryCandidate & { isExcerpt: boolean }> {
-  return top.map((c, i) => ({ ...c, isExcerpt: hits[i]?.isExcerpt === true }))
+  return top.map((c, i) => ({ ...c, tier: hits[i]?.draft?.isPinned ? 'all' : c.tier, isExcerpt: hits[i]?.isExcerpt === true }))
 }
 
 /** 取原话要用的边界：会话表和原话检索共用这次检索查到的那一份。 */
@@ -836,7 +836,7 @@ async function expansionRequest(query: string, state: ExpansionState, first: Fin
     }
   }
   const keys = new Set(shown.slice(0, EXPANSION_EXCERPT_TURNS).map(t => quoteTurnKey(t.sessionId, t.turnSeq)))
-  const lines = first.groups.flatMap(g => g.turns.filter(t => keys.has(quoteTurnKey(g.sessionId, t.turnSeq))).flatMap(t => t.messages.map(renderDialogueLine)))
+  const lines = first.groups.flatMap(g => g.turns.filter(t => keys.has(quoteTurnKey(g.sessionId, t.turnSeq))).flatMap(t => t.messages.filter(m => keys.has(quoteTurnKey(g.sessionId, m.turnSeq))).map(renderDialogueLine)))
   if (lines.length) parts.push(EXPANSION_EXCERPTS_LEAD + '\n' + wrapDialogueQuote(lines.join('\n')))
   const hints = state.top.slice(0, EXPANSION_MEMORY_HINTS).map(c => {
     const record = maskSecretSurface(c.record)
@@ -848,7 +848,7 @@ async function expansionRequest(query: string, state: ExpansionState, first: Fin
 }
 function expandedRetrieval(groups: string[], state: ExpansionState, shown: DialogueTurnCandidate[]) {
   const { retrieval, dialogue, tokenizer, input } = state
-  const rounds = groups.map(q => queryAndRank(q, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages))
+  const rounds = groups.map(q => queryAndRank(q, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages, messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext)))
   if (rounds.every(r => r.hits.length === 0)) return undefined
   const original = new Map(retrieval.candidates.map(t => [quoteTurnKey(t.sessionId, t.turnSeq), t]))
   const hits = new Map(retrieval.candidates.flatMap(t => t.hits.map(h => [segmentKey(h), h] as const)))
@@ -873,7 +873,7 @@ function expandedRetrieval(groups: string[], state: ExpansionState, shown: Dialo
   const pinned = shown.slice(0, EXPANSION_PINNED_TURNS)
   const keys = pinned.map(t => quoteTurnKey(t.sessionId, t.turnSeq))
   const ordered = [...keys.map(key => fused.find(t => quoteTurnKey(t.sessionId, t.turnSeq) === key)!), ...fused.filter(t => !keys.includes(quoteTurnKey(t.sessionId, t.turnSeq)))].map((t, rank) => ({ ...t, rank }))
-  return { retrieval: merged, input: { ...input, candidates: ordered, pinned: ordered.slice(0, keys.length) } }
+  return { retrieval: merged, input: { ...input, candidates: ordered } }
 }
 async function expandDialogue(query: string, exec: ToolRunContext, deps: ExpansionDeps, state: ExpansionState, first: FinishedDialogue, candidates: DialogueTurnCandidate[]): Promise<{ result: FinishedDialogue; usageTokens?: number }> {
   exec.signal?.throwIfAborted()

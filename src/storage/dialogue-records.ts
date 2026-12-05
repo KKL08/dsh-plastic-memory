@@ -131,7 +131,12 @@ export interface DialogueSearchOptions {
   excludeSessionIds?: readonly string[]
   /** 当前会话中已在模型上下文里的消息，在 LIMIT 前排除。 */
   excludeMessages?: { sessionId: string; seqs: readonly number[] }
+  /** 只在这些段内重算分数；空清单不查库。 */
+  onlySegments?: readonly Pick<DialogueHit, 'sessionId' | 'seq' | 'segment'>[]
 }
+
+/** 放行范围内的消息总数和逐检索项消息数；同消息多段只计一次。 */
+export interface DialogueMessageCounts { total: number; terms: number[] }
 
 /** 已收了多少：sessions 是收过且不在待建队列里的会话数，queued 是还在排队的，coveredUntil 是库里最晚一段的时刻。 */
 export interface DialogueCoverage {
@@ -424,7 +429,7 @@ export class DialogueRecordStore {
 
   /** 全文检索：match 是调用方用同一套分词拼好的查询式。按相关度从高到低。 */
   search(gen: number, match: string, opts: DialogueSearchOptions): DialogueHit[] {
-    if (opts.sessionIds?.length === 0) return []
+    if (opts.sessionIds?.length === 0 || opts.onlySegments?.length === 0) return []
     return this.run(db => {
       const where: string[] = ['segments_fts MATCH ?', 's.gen = ?']
       const args: Array<string | number> = [match, gen]
@@ -444,13 +449,19 @@ export class DialogueRecordStore {
         where.push('NOT (s.session_id = ? AND s.seq IN (SELECT value FROM json_each(?)))')
         args.push(opts.excludeMessages.sessionId, JSON.stringify(opts.excludeMessages.seqs))
       }
+      if (opts.onlySegments !== undefined) {
+        // 先用现有唯一索引定位候选行；+rowid 保持全文查询只扫一次，避免逐个候选重算词频。
+        where.push("+segments_fts.rowid IN (SELECT id FROM segments WHERE gen = ? AND (session_id, seq, segment) IN (SELECT json_extract(value, '$.sessionId'), json_extract(value, '$.seq'), json_extract(value, '$.segment') FROM json_each(?)))")
+        args.push(gen, JSON.stringify(opts.onlySegments))
+      }
       // 两步共用只读快照；全文索引放在最外层，避免逐段重复计算查询式。
+      // 只有工作目录筛选需要在排名前连会话表；其余会话信息等取正文时一起读。
       db.exec('BEGIN')
       const ranked = db.prepare(`SELECT s.id,
           bm25(segments_fts, ?, ?, ?) AS score
         FROM segments_fts CROSS JOIN segments s ON s.id = segments_fts.rowid
-        JOIN sessions se ON se.gen = s.gen AND se.session_id = s.session_id
-        WHERE ${where.join(' AND ')} ORDER BY score, s.id LIMIT ?`).all(...opts.weights, ...args, opts.limit) as Array<{ id: number; score: number }>
+        ${opts.cwds !== undefined ? 'JOIN sessions se ON se.gen = s.gen AND se.session_id = s.session_id' : ''}
+        WHERE ${where.join(' AND ')} ORDER BY score, s.at DESC NULLS LAST, s.session_id, s.seq DESC, s.segment LIMIT ?`).all(...opts.weights, ...args, opts.limit) as Array<{ id: number; score: number }>
       const rows = db.prepare(`SELECT s.id, s.session_id, s.turn_seq, s.seq, s.segment, s.at, s.speaker, CAST(s.text AS BLOB) AS text, se.cwd, se.is_subagent
         FROM segments s JOIN sessions se ON se.gen = s.gen AND se.session_id = s.session_id
         WHERE s.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ranked.map(r => r.id))) as unknown as HitRow[]
@@ -461,6 +472,21 @@ export class DialogueRecordStore {
         const r = byId.get(id)!
         return { ...toSegment(r), cwd: r.cwd ?? undefined, isSubagent: r.is_subagent === 1, score }
       })
+    })
+  }
+
+  /** 计数只按放行会话和说话人限定，包含当前上下文消息；与其他检索读取不承诺同一快照。 */
+  countMessages(gen: number, matches: readonly string[], scope: { sessionIds: readonly string[]; speakers: readonly string[] }): DialogueMessageCounts {
+    if (scope.sessionIds.length === 0) return { total: 0, terms: matches.map(() => 0) }
+    return this.run(db => {
+      const where = 's.gen = ? AND s.session_id IN (SELECT value FROM json_each(?)) AND s.speaker IN (SELECT value FROM json_each(?))'
+      // 同一遍消息聚合同时计总数和各词，利用消息唯一索引的次序，省去逐词分组排序。
+      const flags = matches.map((_, i) => `MAX(s.id IN (SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?)) AS term${i}`)
+      const counts = ['COUNT(*) AS total', ...matches.map((_, i) => `COUNT(CASE WHEN term${i} THEN 1 END) AS term${i}`)]
+      const row = db.prepare(`SELECT ${counts.join(', ')} FROM (
+        SELECT ${['s.session_id', 's.seq', ...flags].join(', ')} FROM segments s WHERE ${where} GROUP BY s.session_id, s.seq
+      )`).get(...matches, gen, JSON.stringify(scope.sessionIds), JSON.stringify(scope.speakers)) as Record<string, number>
+      return { total: row.total!, terms: matches.map((_, i) => row[`term${i}`]!) }
     })
   }
 

@@ -341,6 +341,6 @@ export function renderMemoryQuote(input: { memoryId: string; turns: readonly Quo
     if (turn.provenance === 'anchor-mismatch') return body + '\n' + ANCHOR_TURN_MISMATCH_NOTE
     return body
   }).filter(t => t !== '').join('\n\n')
-  if (body !== '') lines.push(wrapDialogueQuote(body))
+  if (body !== '') lines.push(wrapDialogueQuote(body, ''))
   return lines.length === 0 ? undefined : lines.join('\n')
 }

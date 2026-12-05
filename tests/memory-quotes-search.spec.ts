@@ -259,7 +259,7 @@ describe('长消息和引用', () => {
 })
 
 describe('去重', () => {
-  const follower = () => withAnchors([anchor('s1', [10, 14])], { id: 'mem_b', content: '写锁' })
+  const follower = () => withAnchors([anchor('s1', [10, 14])], { id: 'mem_b', content: '写锁 提交前' })
 
   it('几条记忆锚着同一轮：原话只附在排名最靠前的那条下面，其余写出处同「名称」，名称折成一行', async () => {
     const a = withAnchors([anchor('s1', [10, 14])], { id: 'mem_a', name: '写锁\n## 时机', content: '写锁在提交前拿' })

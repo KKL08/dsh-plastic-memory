@@ -2,11 +2,19 @@ import type { DialogueHit } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { SearchTier } from './ranking.ts'
 import { estimateTokens } from '../snapshot.ts'
+import { groupQueryTerms, judgeTopHit } from './coverage.ts'
 
 /** 原话段的稳定身份；不能靠正文去重，相同的话可能说过多次。 */
 export const segmentKey = (s: Pick<DialogueSegment, 'sessionId' | 'seq' | 'segment'>): string => JSON.stringify([s.sessionId, s.seq, s.segment])
 /** 装填所需的原文及定位信息，不包含库查询分数。 */
 export type DialogueSegment = Omit<DialogueHit, 'score' | 'cwd' | 'isSubagent'>
+/** 候选段的档位与命中信息；放宽时 matched 是整条消息的并集。 */
+export interface DialogueRankedHit extends DialogueHit {
+  tier: SearchTier
+  matched: string[]
+  matchedTermCount: number
+  isAssembled: boolean
+}
 /** 一轮只取最好段的分数，不因长消息段多而加分。 */
 export interface DialogueTurnCandidate {
   sessionId: string
@@ -14,23 +22,55 @@ export interface DialogueTurnCandidate {
   at: number | undefined
   tier: SearchTier
   score: number
-  hits: Array<DialogueHit & { tier: SearchTier }>
+  hits: DialogueRankedHit[]
   via: string[]
   /** 融合后的名次（0 起）：有它时排序按它，不再比档位和分数。 */
   rank?: number
 }
-/** 会话内按轮序号排列，best 单独保留供首轮配额使用。 */
+/** 会话内按轮序号排列，best 用于会话分组排序。 */
 export interface DialogueSessionGroup { sessionId: string; turns: DialogueTurnCandidate[]; best: DialogueTurnCandidate }
-/** 邻居由执行器读取；纯装填函数只消费已放行的段。 */
-export interface NeighborSource {
-  adjacent(hit: DialogueSegment): readonly DialogueSegment[]
-  turns(turn: DialogueTurnCandidate): readonly DialogueSegment[]
+/** 装填读取器只交回已放行的消息和背景；背景读取失败由执行器终止后续背景。 */
+export interface FillSource {
+  messageOf(hit: DialogueSegment): readonly DialogueSegment[]
+  snippetOf(turn: DialogueTurnCandidate): { hit: DialogueSegment & { matched: string[] }; question: string | undefined }
+  background(turn: DialogueTurnCandidate, includeAdjacent: boolean): Iterable<DialogueSegment>
 }
-/** 装填结果按原文段计费，省略数只统计命中轮。 */
-export interface DialogueFill { segments: DialogueSegment[]; usedTokens: number; omittedTurns: number; partialTurns: number }
+/** 输出段的原始身份保留，hitTurnSeq 指向它为哪一轮命中服务。 */
+export interface FilledDialogueSegment extends DialogueSegment {
+  hitTurnSeq: number
+  isHit: boolean
+  matched: string[]
+  isClipped: boolean
+  /** 与片段一起计费、一起去留，渲染时作为本轮提问行。 */
+  questionLine?: string
+}
+/** 装填结果按实际文本计费；required 保留全词轮应给的命中段，供收尾重算省略数。 */
+export interface DialogueFill {
+  segments: FilledDialogueSegment[]
+  usedTokens: number
+  omittedTurns: number
+  partialTurns: number
+  required: string[][]
+}
 // 与记忆一路 TIER_ORDER 不同：原话的 substring 表示词都出现，只是未按整词命中，应优先于缺词。
 const DIALOGUE_TIER_ORDER: Record<SearchTier, number> = { all: 0, substring: 1, partial: 2 }
 const compare = (a: { tier: SearchTier; score: number }, b: { tier: SearchTier; score: number }) => DIALOGUE_TIER_ORDER[a.tier] - DIALOGUE_TIER_ORDER[b.tier] || a.score - b.score
+/** 含全部检索项：整词命中、子串命中及跨段凑齐都算。 */
+export const hasAllTerms = (tier: SearchTier): boolean => tier === 'all' || tier === 'substring'
+
+/** 原话候选先比档位，缺词档先比命中词数，再比库分数和消息新旧。 */
+export function compareDialogueHits(
+  a: Pick<DialogueRankedHit, 'tier' | 'matchedTermCount' | 'score' | 'at' | 'sessionId' | 'seq' | 'segment'>,
+  b: Pick<DialogueRankedHit, 'tier' | 'matchedTermCount' | 'score' | 'at' | 'sessionId' | 'seq' | 'segment'>,
+): number {
+  const tier = DIALOGUE_TIER_ORDER[a.tier] - DIALOGUE_TIER_ORDER[b.tier]
+  if (tier) return tier
+  if (a.tier === 'partial' && a.matchedTermCount !== b.matchedTermCount) return b.matchedTermCount - a.matchedTermCount
+  if (a.score !== b.score) return a.score - b.score
+  if (a.at !== b.at) return a.at === undefined ? 1 : b.at === undefined ? -1 : b.at - a.at
+  if (a.sessionId !== b.sessionId) return a.sessionId < b.sessionId ? -1 : 1
+  return b.seq - a.seq || a.segment - b.segment
+}
 // unicode61 把下划线当分隔符，并折叠带单个变音符的拉丁字母。
 const words = (text: string) => [...text].map(ch => {
   const decomposed = ch.normalize('NFD')
@@ -65,16 +105,15 @@ export function rankSegments<T extends { text: string }>(segments: readonly T[],
 }
 
 /** 按会话和轮聚合，取最好段，不累加；调用方须先为每段分档。 */
-export function groupHitsByTurn(hits: readonly (DialogueHit & { tier: SearchTier })[]): DialogueTurnCandidate[] {
+export function groupHitsByTurn(hits: readonly DialogueRankedHit[]): DialogueTurnCandidate[] {
   const turns = new Map<string, DialogueTurnCandidate>()
-  for (const hit of hits) {
+  for (const hit of [...hits].sort(compareDialogueHits)) {
     const key = JSON.stringify([hit.sessionId, hit.turnSeq])
     const tier = hit.tier
     const previous = turns.get(key)
     if (!previous) turns.set(key, { sessionId: hit.sessionId, turnSeq: hit.turnSeq, at: hit.at, tier, score: hit.score, hits: [hit], via: ['dialogue-fts'] })
     else {
       if (!previous.hits.some(h => segmentKey(h) === segmentKey(hit))) previous.hits.push(hit)
-      if (compare({ tier, score: hit.score }, previous) < 0) { previous.tier = tier; previous.score = hit.score }
     }
   }
   return [...turns.values()]
@@ -82,8 +121,8 @@ export function groupHitsByTurn(hits: readonly (DialogueHit & { tier: SearchTier
 /** 轮序号反映原始对话顺序，避免缺失或倒退的时刻打乱上下文。 */
 export const compareDialogueTurns = (a: { turnSeq: number }, b: { turnSeq: number }): number => a.turnSeq - b.turnSeq
 
-/** 两轮谁在前：都有融合名次时按名次，否则按档位和分数。 */
-export const compareTurns = (a: DialogueTurnCandidate, b: DialogueTurnCandidate) => a.rank !== undefined && b.rank !== undefined ? a.rank - b.rank : compare(a, b)
+/** 两轮谁在前：都有融合名次时按名次，否则按代表段的原话排序。 */
+export const compareTurns = (a: DialogueTurnCandidate, b: DialogueTurnCandidate) => a.rank !== undefined && b.rank !== undefined ? a.rank - b.rank : compareDialogueHits(a.hits[0]!, b.hits[0]!)
 
 /** 组间按最好轮，组内统一按轮序号；不做预算取舍。 */
 export function orderCandidates(turns: readonly DialogueTurnCandidate[]): DialogueSessionGroup[] {
@@ -135,57 +174,123 @@ export function fuseLanes(lanes: readonly FusionLane[], pinned?: { lane: string;
   return ordered.map(({ turn, score, sources }) => ({ turn, score, sources }))
 }
 
-/** 装填时别处带来的东西。 */
-export interface FillContext {
-  /** 别处已经给出的段：不再给、不计费。 */
-  given?: ReadonlySet<string>
-  /** 已附在别处（记忆下面）的轮：不分组、不占首轮名额、不计入省略数；其余命中和别的命中一起按名次装，邻段照带。 */
-  attached?: readonly DialogueTurnCandidate[]
-  /** 一段占多少预算；缺省按原文估算。输出时从略的段按输出的长度算。 */
-  costOf?(segment: DialogueSegment): number
-  /**
-   * 位置固定的轮（都在 groups 里）：按给的先后，各装它最好的一段（同各组首段的比法），再走每个会话保底一段和其余步骤。
-   * 不给时和没有这一项逐字节一样。
-   */
-  pinned?: readonly DialogueTurnCandidate[]
+/** 缺词只保留前三轮，给最相关的结果留足内容。 */
+export const MAX_PARTIAL_TURNS = 3
+/** 片段保留命中前一百码点，补足句首语境。 */
+export const SNIPPET_BEFORE = 100
+/** 片段保留从命中位置起二百码点，让后文有解释空间。 */
+export const SNIPPET_AFTER = 200
+/** 每条背景只占一百 token，给命中正文保留预算。 */
+export const BACKGROUND_MAX_TOKENS = 100
+/** 提问只带开头六十码点，给回答片段留足预算。 */
+export const QUESTION_LINE_MAX = 60
+const ELLIPSIS = '…'
+
+/** 原查询判弱；首轮用代表消息的命中并集，扩查新增轮只重新检查代表段。 */
+export function isWeakTurn(turn: DialogueTurnCandidate, query: string, tokenizer: DialogueTokenizer, isFirstRound: boolean): boolean {
+  const terms = [...new Set(dialogueTerms(query, tokenizer))]
+  const matched = isFirstRound ? turn.hits[0]!.matched : rankSegments([turn.hits[0]!], query, tokenizer)[0]!.matched
+  return judgeTopHit(groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer)), terms, terms.map(term => matched.includes(term))).weak
 }
 
-/** 先各组最好轮的最好段，再其余命中，最后邻段和邻轮；放不下的整段跳过。 */
-export function fillBudget(groups: readonly DialogueSessionGroup[], neighbors: NeighborSource, budgetTokens: number, context: FillContext = {}): DialogueFill {
-  const result: DialogueFill = { segments: [], usedTokens: 0, omittedTurns: 0, partialTurns: 0 }
-  const selected = new Set<string>(context.given)
-  const attached = context.attached ?? []
-  const add = (s: DialogueSegment) => {
-    const key = segmentKey(s)
-    const cost = context.costOf?.(s) ?? estimateTokens(s.text)
-    if (selected.has(key) || result.usedTokens + cost > budgetTokens) return
-    selected.add(key); result.segments.push(s); result.usedTokens += cost
+/** 装填时别处已给的内容和原查询的判弱口径。 */
+export interface FillContext {
+  /** 别处给过的完整段，不再给、不计费。 */
+  given?: ReadonlySet<string>
+  /** 已附在记忆下面的轮不占独立第一名或缺词名额。 */
+  attached?: ReadonlySet<string>
+  costOf?(segment: DialogueSegment): number
+  isWeakTurn(turn: DialogueTurnCandidate): boolean
+  /** 窗口定位的检索项顺序；放宽时先试范围内较少见的参与词。 */
+  snippetTerms: readonly string[]
+}
+
+/** 省略只数全词轮应给的命中内容；完整背景和别处给过的段也算已给。 */
+export function countOmittedTurns(required: readonly (readonly string[])[], selected: ReadonlySet<string>): Pick<DialogueFill, 'omittedTurns' | 'partialTurns'> {
+  let omittedTurns = 0, partialTurns = 0
+  for (const keys of required) {
+    const count = keys.filter(key => selected.has(key)).length
+    if (count === 0) omittedTurns++
+    else if (count < keys.length) partialTurns++
   }
-  const turns = groups.flatMap(g => g.turns)
-  const priority = [...groups.map(g => g.best), ...groups.flatMap(g => g.turns.filter(t => t !== g.best))]
-  for (const turn of context.pinned ?? []) {
-    const best = [...turn.hits].sort(compare)[0]
-    if (best) add(best)
+  return { omittedTurns, partialTurns }
+}
+
+function snippet(hit: Pick<DialogueRankedHit, 'text' | 'matched'>, terms: readonly string[]): string {
+  let position = 0
+  const lower = hit.text.toLowerCase()
+  for (const term of hit.matched.toSorted((a, b) => terms.indexOf(a) - terms.indexOf(b))) {
+    let index = lower.indexOf(term.toLowerCase())
+    if (index < 0) index = lower.indexOf(term.replace(/\s/g, '').toLowerCase())
+    if (index >= 0) { position = [...hit.text.slice(0, index)].length; break }
   }
-  for (const group of groups) {
-    const best = [...group.best.hits].sort(compare)[0]
-    if (best) add(best)
+  const points = [...hit.text]
+  const start = Math.max(0, position - SNIPPET_BEFORE), end = position + SNIPPET_AFTER
+  return (start > 0 ? ELLIPSIS : '') + points.slice(start, end).join('').trim() + (end < points.length ? ELLIPSIS : '')
+}
+function backgroundText(text: string): string {
+  if (estimateTokens(text) <= BACKGROUND_MAX_TOKENS) return text
+  const points = [...text]
+  let end = 0
+  while (end < points.length && estimateTokens(points.slice(0, end + 1).join('') + ELLIPSIS) <= BACKGROUND_MAX_TOKENS) end++
+  return points.slice(0, end).join('') + ELLIPSIS
+}
+const turnKey = (turn: { sessionId: string; turnSeq: number }) => JSON.stringify([turn.sessionId, turn.turnSeq])
+
+/** 按最终名次逐轮装命中和背景；任何应装内容放不下就停止。 */
+export function fillBudget(turns: readonly DialogueTurnCandidate[], source: FillSource, budgetTokens: number, context: FillContext): DialogueFill {
+  const attached = context.attached ?? new Set<string>()
+  const first = turns.find(turn => !attached.has(turnKey(turn)))
+  const fullFirst = first !== undefined && (hasAllTerms(first.tier) || !context.isWeakTurn(first))
+  const whole = fullFirst ? source.messageOf(first!.hits[0]!) : []
+  const required = turns.filter(turn => !attached.has(turnKey(turn)) && hasAllTerms(turn.tier)).map(turn => (turn === first && fullFirst ? whole : [turn.hits[0]!]).map(segmentKey))
+  const result: DialogueFill = { segments: [], usedTokens: 0, omittedTurns: 0, partialTurns: 0, required }
+  const selected = new Set(context.given)
+  const backgroundTurns = new Set<string>()
+  const costOf = (segment: DialogueSegment) => selected.has(segmentKey(segment)) ? 0 : context.costOf?.(segment) ?? estimateTokens(segment.text)
+  const add = (segment: DialogueSegment & { questionLine?: string }, turn: DialogueTurnCandidate, isHit: boolean, isClipped: boolean, matched: string[]): boolean => {
+    const key = segmentKey(segment)
+    if (selected.has(key)) return true
+    // 正文沿用与已展示记忆相同即免计的规则，提问行只增加合并文本的差额。
+    const cost = costOf(segment) + (segment.questionLine === undefined ? 0 : estimateTokens(segment.questionLine + '\n' + segment.text) - estimateTokens(segment.text))
+    if (result.usedTokens + cost > budgetTokens) return false
+    result.segments.push({ ...segment, hitTurnSeq: turn.turnSeq, isHit, matched, isClipped })
+    result.usedTokens += cost
+    if (!isClipped) selected.add(key)
+    if (!isHit) backgroundTurns.add(turnKey(segment))
+    return true
   }
-  // 其余命中：融合过的按所属轮的融合名次、同一轮里按段分数；没融合过的先比档位再比分数
-  const pool = [...turns, ...attached]
-  const rankOf = new Map(pool.flatMap(t => t.hits.map(h => [segmentKey(h), t.rank] as const)))
-  const byRank = (a: DialogueHit & { tier: SearchTier }, b: DialogueHit & { tier: SearchTier }) => {
-    const [ra, rb] = [rankOf.get(segmentKey(a)), rankOf.get(segmentKey(b))]
-    return ra !== undefined && rb !== undefined ? ra - rb || a.score - b.score : compare(a, b)
-  }
-  for (const hit of pool.flatMap(turn => turn.hits).sort(byRank)) add(hit)
-  const included = [...priority, ...attached].filter(t => t.hits.some(h => selected.has(segmentKey(h))))
-  for (const turn of included) for (const hit of turn.hits) if (result.usedTokens < budgetTokens && selected.has(segmentKey(hit))) for (const s of neighbors.adjacent(hit)) add(s)
-  for (const turn of included) if (result.usedTokens < budgetTokens) for (const s of neighbors.turns(turn)) add(s)
+  let partial = 0
   for (const turn of turns) {
-    const count = turn.hits.filter(h => selected.has(segmentKey(h))).length
-    if (count === 0) result.omittedTurns++
-    else if (count < turn.hits.length) result.partialTurns++
+    const hit = turn.hits[0]!
+    const isAttached = attached.has(turnKey(turn))
+    const all = hasAllTerms(turn.tier)
+    if (isAttached && !all) continue
+    const occupiesPartial = !isAttached && !all && !backgroundTurns.has(turnKey(turn))
+    if (occupiesPartial && partial === MAX_PARTIAL_TURNS) continue
+    if (occupiesPartial) partial++
+    const isWhole = turn === first && fullFirst
+    if (isWhole && whole.reduce((sum, segment) => sum + costOf(segment), 0) > budgetTokens - result.usedTokens) {
+      const index = whole.findIndex(segment => segmentKey(segment) === segmentKey(hit))
+      const ordered = [whole[index]!, ...Array.from({ length: whole.length }, (_, i) => [whole[index + i + 1], whole[index - i - 1]]).flat().filter((segment): segment is DialogueSegment => segment !== undefined)]
+      for (const segment of ordered) if (!add(segment, turn, true, false, hit.matched)) break
+      break
+    }
+    const clipped = !isWhole && !all
+    const picked = clipped ? source.snippetOf(turn) : { hit, question: undefined }
+    const question = picked.question === undefined ? undefined : [...picked.question]
+    const questionLine = question === undefined ? undefined : '问：' + question.slice(0, QUESTION_LINE_MAX).join('') + (question.length > QUESTION_LINE_MAX ? ELLIPSIS : '')
+    const content = isWhole ? whole : [clipped ? { ...picked.hit, text: snippet(picked.hit, context.snippetTerms), ...(questionLine === undefined ? {} : { questionLine }) } : hit]
+    let fits = true
+    for (const segment of content) if (!add(segment, turn, true, clipped, picked.hit.matched)) { fits = false; break }
+    if (!fits) break
+    if (isAttached || clipped || result.usedTokens >= budgetTokens) continue
+    for (const segment of source.background(turn, isWhole)) {
+      const text = backgroundText(segment.text)
+      if (!add({ ...segment, text }, turn, false, text !== segment.text, [])) { fits = false; break }
+    }
+    if (!fits) break
   }
+  Object.assign(result, countOmittedTurns(required, selected))
   return result
 }
