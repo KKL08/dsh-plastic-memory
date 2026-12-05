@@ -42,8 +42,8 @@ Upgrading from 0.2.0:
     sub-agent's task), `sourceMode` must be `environment-observed` or
     `agent-inferred`; other values are rejected with `not-user-initiated`, so
     such a turn cannot record a memory as something you said.
-  - `memory_source` leaves out tool calls and results unless called with
-    `include: "all"`.
+  - When reading a memory's source, `memory_source` leaves out tool calls and
+    results unless called with `include: "all"`.
 
 ### Added
 
@@ -164,37 +164,60 @@ Upgrading from 0.2.0:
 
 #### Search and sources
 - `memory_search` also searches your past conversations in the current project
-  by default, so it finds what was said but never saved. Matching messages
-  follow the memories as quoted excerpts with nearby context, about 1,500
-  tokens per search by default; Past-conversation passages per search on the
-  settings page sets 2 to 10 passages of about 300 tokens
-  (`search.dialogueTokenBudget`).
+  by default, so it finds what was said but never saved; messages still in
+  the chat's context are left out. Matches follow the memories in up to five
+  groups: when there is room, each match comes with the start of the message
+  before it and of the one after it, neighbouring matches share a group, and a
+  long message usually shows only the passages with the search words. The
+  setting Past-conversation passages per search (`search.dialogueTokenBudget`)
+  lets you choose 2 to 10 passages of about 300 tokens; the default is about
+  1,500 tokens.
+- A message is a full match when it holds every search word, even in different
+  paragraphs; words in different messages are not combined. If no message is
+  a full match and the search has more than one word, it is widened to
+  messages holding some of the words, leaving out words that are too common.
+  The result says it was widened, gives the number of messages each word
+  appears in and names the words that were left out.
+- Only about the first 6,000 tokens of a very long message are searched; the
+  rest can be read through the message's reference.
 - Search strategy (`search.source`) chooses Both, Memories only (`memory`) or
   Past conversations only (`dialogue`); the assistant can pick `source` for
   one search, but cannot search conversations while Search strategy is
   Memories only.
   After three searches of past conversations in a row, results hold memories
   only and say so until a new turn or a call to another tool.
-- The top three memories in a search result carry the exchange they were
-  saved from, your message and the assistant's reply, up to about 1,000
-  tokens per search (Attach source quotes to memories, `search.memoryQuotes`).
-  When that exchange matches poorly, or the memory came from a whole
-  conversation, a clearly better nearby turn is quoted too, marked as a
-  guessed source; when none can be shown, for example because the
-  conversation was deleted or marked never to be reviewed, the result says
-  so.
-- Each exchange appears once in a result, and turns that listed memories came
-  from rank higher, also in a search of past conversations alone.
-  Identifiers match however they are written: `getUserName`, `get_user_name`
-  and `GetUserName` find each other, and `user name` finds `getUserName`.
-- When a search finds nothing or only partial matches in past conversations,
-  a model suggests other words the conversation may have used (synonyms,
-  another language, names from code) and the search runs again. It sees the
-  search words, your current message, up to three excerpts and the names and
-  tags of up to five related memories, and after about 10 seconds or a
-  failure you get the first result. Query expansion (`search.queryExpansion`)
-  is on by default and can have its own model; otherwise it uses the chat's
-  model.
+- A memory asked for by id and the top three memories in a search result that
+  match every search word carry the exchange they were saved from, your
+  message and the assistant's reply, up to about 1,000 tokens per search
+  (Attach source quotes to memories, `search.memoryQuotes`). When that
+  exchange matches poorly, or the memory came from a whole conversation, a
+  clearly better nearby turn is quoted too, marked as a guessed source. When
+  no source can be shown, for example because the conversation was deleted or
+  marked never to be reviewed, the result says so.
+- Each message appears once in a result: a message holding every search word
+  that belongs to an exchange already quoted under a memory joins that quote,
+  and one holding only some of the words is not listed separately. Messages
+  from the turns the listed memories were saved from rank higher, also when
+  only past conversations are searched; related memories and query expansion
+  also affect the order.
+- Identifiers are found by any of their spellings, also inside code without
+  spaces: `getUserName`, `get_user_name` and `getusername` find each other.
+  A single part such as `user` finds spellings that mark word breaks with
+  case or underscores, such as `getUserName` and `get_user_name`, but not
+  `getusername`.
+- Within a conversation, passages already shown in full and unchanged are not
+  repeated until the conversation is compacted: the result lists up to five of
+  their references on one line with the number of further ones, and a quote
+  under a memory is marked as already given.
+- When no past message holds every search word as a whole word, a model
+  suggests other words the conversation may have used (synonyms, another
+  language, names from code) and the search runs again; the best three
+  matches of the first search keep their place. The model sees the search
+  words, your current message, up to three matches of the first search and
+  the names and tags of up to five related memories. If it fails or takes
+  about 10 seconds, you get the first result.
+- Query expansion (`search.queryExpansion`) is on by default and can have its
+  own model; otherwise it uses the chat's model.
 - Conversations are searched in the conversation archive, a local copy of
   what you and the assistant said plus failed and short tool results, for
   the projects that have memories and the current chat's project, kept in
@@ -202,23 +225,31 @@ Upgrading from 0.2.0:
   when set). Each search first catches up the open chats (chats that
   another DeepSeek Harness process is writing are checked in the
   background about once a minute), and results say when the archive is not
-  complete yet; `search.dialogueToolResults: false` leaves tool results
-  out. To stop keeping it, set Search strategy to Memories only and turn
+  complete yet; tool results are left out unless `search.dialogueToolResults`
+  is set to `true`.
+- To stop keeping the archive, set Search strategy to Memories only and turn
   off Attach source quotes to memories, then delete it under Settings › How
   to manage › Storage, which shows its status and asks first, or with
   `/memory delete-dialogue-records`; session logs are not affected. While
-  either option is on, a deleted archive is rebuilt.
+  past-conversation search or Attach source quotes to memories is on, a
+  deleted archive is rebuilt.
 - `memory_source` lists every source of a memory and can pick one, page
   through it, search its conversation, include tool results and follow a
   sub-agent memory to its parent or child conversation, with the
-  conversation's title, start time and event counts. Each quoted message in a
-  search result carries a reference: `memory_source` with `messageRef` shows
-  the whole message, up to 8,000 characters, with the turns around it, and
-  ends with cursors for reading further in either direction. Adding `window`,
-  `mode`, `cursor`, `query` or `include: all` to the reference reads the
-  conversation's events instead, with a window of up to 24 events around the
-  message, paging in both directions, keyword search, and tool calls with
-  their results; each entry is cut at 400 characters.
+  conversation's title, start time and event counts.
+- Each message in the past-conversation part of a search result carries a
+  reference. `memory_source` with `messageRef` shows the message's turn with
+  the turn before and the turn after it, with cursors for paging; a message
+  longer than 8,000 characters is read on with the `offset` the result gives.
+- Adding `window`, `mode: page` with a cursor, `mode: find` with `query`, or
+  `include: all` to a reference reads the conversation's events instead: a
+  window of up to 24 events around the message, paging in both directions,
+  text search, and tool calls with their results (a window around a tool
+  message always includes them). In a window the referenced message still
+  gets up to 8,000 characters; other entries, and every entry when paging or
+  searching, are cut at 400 characters.
+- `memoryId` and `messageRef` cannot be given together, and references return
+  nothing while both past-conversation search and source quotes are off.
 
 #### Saving
 - `memory_save` can record when a fact happened or held true (`factTime`),
@@ -509,6 +540,12 @@ Upgrading from 0.2.0:
   (`CONFLICT_EVAL_ROUTING=off`). CI unit-test runs upload per-test timings
   and runner load, so a test that runs past its time limit can be told apart
   from a stalled runner.
+- The past-conversation eval (`scripts/eval-dialogue.ts`) scores search on
+  recorded model queries and replays recorded query expansions, so it runs
+  without a model key, and reports whether each answer reaches the final
+  result text, with and without the output limit.
+  `pnpm bench:dialogue --corpus shaped` times searches on a corpus with long
+  multi-paragraph replies and a stress case.
 
 ### Fixed
 

@@ -171,9 +171,9 @@ describe('memory_search 绑定', () => {
     expect(d).toContain('代码和项目文件用 grep 搜；找记忆统一用这个工具：记忆目录里还存着已删除和其他项目的记忆，grep 的结果也不排序。')
     expect(d).toContain('\n查询写法：\n- 查询是空格分隔的关键词，中英文均可，版本号、路径这类原样文字可以直接搜。')
     expect(d).not.toMatch(/\d 到 \d 个/)
-    expect(d).toContain('开头记忆索引里的说法、用户的原话，以及你判断意思相近或相关的写法，都可以拿来搜。')
+    expect(d).toContain('- 几种说法分开搜，每种一次：记忆和原话里的说法可能和用户的不同，开头记忆索引里的说法、用户的原话、你判断意思相近的写法，各用一次查询。')
     expect(d).toContain('中文和英文写法分开匹配')
-    expect(d).toContain('想从几个角度找，可以分几次搜，每次一个角度。搜几次、什么时候停，由你根据结果是否已经回答了问题来判断。\n\n怎么读结果：\n')
+    expect(d).toContain('想从几个角度找，可以分几次搜，每次一个角度。搜几次、什么时候停，由你根据结果是否已经回答了问题来判断。\n\n记忆结果：\n')
     // 说明只陈述事实：逐条命中标注、各词命中条数、覆盖不到一半时的命中弱；是否再搜以读到的内容为准
     expect(d).toContain('- 不是全命中的结果，头行会注明命中情况：完整对上了哪些关键词，或只对上一部分、只以子串出现；全命中的不标。')
     expect(d).toContain('- 没有记忆同时含全部关键词时，开头会说明；排第一的有关键词没完整对上时，还会列出各关键词在范围内命中几条。')
@@ -185,9 +185,9 @@ describe('memory_search 绑定', () => {
     expect(query.description).not.toMatch(/\d 到 \d 个/)
     expect(query.description).not.toContain('/')
     expect(query.description).not.toContain('点名')
-    // 命中情况怎么标只在工具说明「怎么读结果」里讲一遍，参数说明指过去；参数说明讲清关键词比对哪些字段、也比对主题
+    // 命中情况怎么标只在工具说明「记忆结果」里讲一遍，参数说明指过去；参数说明讲清关键词比对哪些字段、也比对主题
     expect(query.description).toContain('比对记忆的名称、摘要、标签和正文，不传 topic 时也比对主题名、曾用名和主题说明，对上的主题列在结果开头。')
-    expect(query.description).toContain('结果里命中情况的标注见工具说明「怎么读结果」')
+    expect(query.description).toContain('结果里命中情况的标注见工具说明「记忆结果」')
   })
 
   describe('types 参数说明从类型表生成', () => {
@@ -257,7 +257,7 @@ describe('memory_search 绑定', () => {
     expect(match.description).toContain('同时含全部关键词')
     expect((schema as { required?: string[] }).required ?? []).not.toContain('match')
     const d = tool.description
-    const section = d.slice(d.indexOf('查询写法：'), d.indexOf('怎么读结果：'))
+    const section = d.slice(d.indexOf('查询写法：'), d.indexOf('记忆结果：'))
     expect(section).toContain('- match 缺省为 any，返回按档位排好的全部命中；设为 all 只返回同时含全部关键词的记忆')
   })
 

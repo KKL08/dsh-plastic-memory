@@ -110,7 +110,7 @@ The guides are currently available in Chinese only.
 ## Data and privacy
 
 - Memories are stored as local files on your device, by default under `~/.dsh/memories`.
-- Search also covers the text of your past conversations by default, so the plugin keeps a second copy of it on this machine (the conversation records), matching DeepSeek Harness's session logs, by default under `~/.dsh/plastic-memory/` and outside the memory folder. If you don't need it, set Search in to Memories only and turn off Attach source quotes to results on the settings page, then delete it there.
+- Search also covers the text of your past conversations by default, so the plugin keeps a second copy of it on this machine (the conversation archive), matching DeepSeek Harness's session logs, by default under `~/.dsh/plastic-memory/` and outside the memory folder. If you don't need it, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then delete it there.
 - Memories brought into a chat, conversation text quoted in search results, and memories examined during a checkup are sent to the model service you use in DeepSeek Harness.
 - The plugin blocks secrets (such as `sk-…`) from being written; content that looks like a secret is saved only after you confirm. Secrets already in your memories, or written by accident, are masked when brought into a chat or shown in the interface, and checkups flag them as the highest-priority risk.
 

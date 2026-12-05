@@ -104,7 +104,7 @@ const WINDOW_CAP = 24
  */
 export const TEXT_CAP = 400
 /** 搜索一次给八处，留出每处节选的空间。 */
-const FIND_HIT_CAP = 8
+export const FIND_HIT_CAP = 8
 
 const unknownReason = '这个会话分不清哪些内容是它自己的，只能围绕出处读'
 

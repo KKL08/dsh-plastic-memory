@@ -292,6 +292,19 @@ it('引用工具结果时自动带上工具消息并完整显示三千字符的�
   expect(deps.host.readSessionLog).toHaveBeenCalledTimes(1)
 })
 
+it('引用开窗时明确传 include: text、引用指向工具消息：整个窗口照样带上工具调用和结果，并说明', async () => {
+  build()
+  const deps = await setup()
+  deps.host.readSessionLog.mockResolvedValue(sessionLog([
+    event(10, 'tool/call', { name: 'read', arguments: '{}' }),
+    event(11, 'tool/result', { message: { content: [{ type: 'text', text: '工具结果' }] } }),
+    user(12, '后文'),
+  ]))
+  const result = referenceOk(await executeSource({ messageRef: ref(), mode: 'window', include: 'text' }, ctx, deps))
+  expect(result.lines).toEqual(['- [10] tool-call: read {}', `${MESSAGE_REF_MARK}- [11] tool: 工具结果`, '- [12] user: 后文'])
+  expect(result.notes).toEqual(['（引用指向工具消息，已带上工具调用和结果）'])
+})
+
 it.each([
   ['引用翻页', { messageRef: ref(1), mode: 'page', cursor: 'after:0' }],
   ['记忆出处', { memoryId: 'mem_a' }],
@@ -783,9 +796,9 @@ it('工具说明写明按事件开窗是没带 offset 时的行为，接着读�
   const deps = await setup()
   const tool = createSourceTool({ ...deps, host: { ...deps.host, contextOf: async () => ctx } })
   const schema = tool.parameters as { properties: Record<string, { description?: string }> }
-  expect(tool.description).toContain('没带 offset 时，引用再带上 window、mode、cursor、query 之一或 include: all，改按会话事件开窗、前后翻页、按关键词找、带上工具调用和结果；')
-  expect(schema.properties.offset!.description).toContain('可以同时带 include，它不影响接着读的结果：接着读总是给这条消息的全部文字，引用指向工具消息时包括工具结果')
-  expect(schema.properties.include!.description).toBe('text 只读对话文字（缺省），all 带上工具调用和结果；带 offset 接着读时总是给这条消息的全部文字')
+  expect(tool.description).toContain('没带 offset 时，引用还可以改按会话事件读：配 window 或 mode: window 围绕这条消息开窗；配 mode: page 和结果里给的 cursor 前后翻页；配 mode: find 和 query 按关键词找，接着找时再带上返回的 cursor。这三种都可以加 include: all 带上工具调用和结果，只加 include: all 时按事件开窗。')
+  expect(schema.properties.offset!.description).toContain('可以同时带 include，它不影响接着读的结果：引用指向工具消息时也读得到工具结果')
+  expect(schema.properties.include!.description).toBe('按会话事件读时，text 只读对话文字（缺省），all 带上工具调用和结果；引用开窗时如果引用指向工具消息，整个窗口都带上工具调用和结果。只带引用读前后各一轮时（配 include: text 也一样），工具消息给不给随用户设置；带 offset 接着读时不看这个参数')
 })
 
 it('带 offset 接着读的正文里有伪造的消息行和标签：多行缩进、标签转义，仍留在引用内', async () => {
