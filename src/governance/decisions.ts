@@ -1513,11 +1513,21 @@ export class PendingDecisionsStore {
     return 'dismissed'
   }
 
-  /** 整批撤销之后：回看补记报告和稿留着，标上撤销的时刻。没有报告时什么都不做。在写入段里调用。 */
-  async markReviewUndone(id: string, at: number): Promise<void> {
-    const entry = await this.table.get(id)
-    if (entry?.sessionReview === undefined) return
-    await this.table.put(id, { ...entry, sessionReview: { ...entry.sessionReview, undoneAt: at } })
+  /**
+   * 记忆梦境的一次运行整次撤销执行过（撤没撤干净都调）：标上撤销的时刻（batchUndoneAt，已标过的不改），回看补记报告也标上（undoneAt）。
+   * 报告和稿留着，只是不能再采纳。条目已不在时什么都不做；读不出时报错。在写入段里调用。
+   */
+  async markBatchUndone(id: string, at: number): Promise<void> {
+    const entry = await this.readForWrite(id)
+    if (entry === undefined || entry.batchUndoneAt !== undefined) return
+    await this.table.put(id, { ...entry, batchUndoneAt: at, ...(entry.sessionReview === undefined ? {} : { sessionReview: { ...entry.sessionReview, undoneAt: at } }) })
+  }
+
+  /** 写之前读一条条目：文件在却读不出时报错（不能当成条目不在，否则调用方以为没东西可记、照常往下做）。 */
+  private async readForWrite(id: string): Promise<PendingDecision | undefined> {
+    const checked = await this.table.getChecked?.(id)
+    if (checked?.isReadable === false) throw new Error(`pending decision ${id} is unreadable`)
+    return checked === undefined ? this.table.get(id) : checked.value
   }
 
   /** 一条回执对应的操作撤掉了：拿掉这条回执。在写入段里调用。 */
@@ -1557,9 +1567,9 @@ export class PendingDecisionsStore {
     return this.addSettled({ kind: 'brewing-dreams-run', memoryIds: [], summary: input.summary, workspaces: [input.workspace], changes: [], indexRun: { receipts: [] } }, 'batch-edited', now, { id })
   }
 
-  /** 一个操作提交了：把它的回执记到条目上（同一次写入只记一次）。条目已不在返回 false。在写入段里调用。 */
+  /** 一个操作提交了：把它的回执记到条目上（同一次写入只记一次）。条目已不在返回 false，读不出时报错。在写入段里调用。 */
   async appendChange(id: string, receipt: ChangeReceipt): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined) return false
     const changes = entry.changes ?? []
     if (changes.some(r => r.op === receipt.op)) return true
@@ -1568,11 +1578,11 @@ export class PendingDecisionsStore {
   }
 
   /**
-   * 记忆梦境补回一个历史版本：写版本文件之前先在批次条目上记下回执（同一个 op 只记一次）。条目已不在、不是 brewing-dreams-run 返回 false。
-   * 在写入段里调用。
+   * 记忆梦境补回一个历史版本：写版本文件之前先在批次条目上记下回执（同一个 op 只记一次）。条目已不在、不是 brewing-dreams-run 返回 false，
+   * 读不出时报错。在写入段里调用。
    */
   async appendRecoveredVersion(id: string, receipt: RecoveredVersionReceipt): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined || entry.kind !== 'brewing-dreams-run') return false
     const list = entry.recoveredVersions ?? []
     if (list.some(r => r.op === receipt.op)) return true
@@ -1587,12 +1597,43 @@ export class PendingDecisionsStore {
     await this.table.put(id, { ...entry, recoveredVersions: entry.recoveredVersions.filter(r => r.op !== op) })
   }
 
+  /** 补回回执里的版本标识要换（原来的标识被别的版本占了，见 dreams-drill 的 finishRecovered）：按 op 换成给的这条。条目或回执不在时什么都不做，读不出时报错。在写入段里调用。 */
+  async updateRecoveredVersion(id: string, receipt: RecoveredVersionReceipt): Promise<void> {
+    const entry = await this.readForWrite(id)
+    if (entry?.recoveredVersions === undefined || !entry.recoveredVersions.some(r => r.op === receipt.op)) return
+    await this.table.put(id, { ...entry, recoveredVersions: entry.recoveredVersions.map(r => (r.op === receipt.op ? receipt : r)) })
+  }
+
   /** 记下这次运行的下钻报告（整份换掉 drillDown）。条目已不在、不是 brewing-dreams-run 返回 false。在写入段里调用。 */
   async recordDrillReport(id: string, report: DrillDownReport): Promise<boolean> {
     const entry = await this.table.get(id)
     if (entry === undefined || entry.kind !== 'brewing-dreams-run') return false
     await this.table.put(id, { ...entry, drillDown: report })
     return true
+  }
+
+  /**
+   * 交给用户的一份下钻稿采纳了（采纳写成之后，细化稿是同一个操作日志行里的一步）：状态改成 adopted，记上回执 op。
+   * 条目或稿已不在、稿已不是 open 时什么都不做；条目读不出时报错。在写入段里调用。
+   */
+  async markDrillProposalAdopted(id: string, proposalId: string, receiptOp: string): Promise<void> {
+    const entry = await this.readForWrite(id)
+    const drill = entry?.drillDown
+    if (drill === undefined || drill.proposals.find(p => p.id === proposalId)?.state !== 'open') return
+    const proposals = drill.proposals.map(p => (p.id === proposalId ? { ...p, state: 'adopted', receiptOp } : p))
+    await this.table.put(id, { ...entry!, drillDown: { ...drill, proposals } })
+  }
+
+  /** 不用交给用户的一份下钻稿：只改稿的状态。稿不在为 gone，已不是 open 为 stale。在写入段里调用。 */
+  async dismissDrillProposal(id: string, proposalId: string): Promise<'dismissed' | 'stale' | 'gone'> {
+    const entry = await this.table.get(id)
+    const drill = entry?.drillDown
+    const proposal = drill?.proposals.find(p => p.id === proposalId)
+    if (proposal === undefined) return 'gone'
+    if (proposal.state !== 'open') return 'stale'
+    const proposals = drill!.proposals.map(p => (p.id === proposalId ? { ...p, state: 'dismissed' } : p))
+    await this.table.put(id, { ...entry!, drillDown: { ...drill!, proposals } })
+    return 'dismissed'
   }
 
   /** 一条回执对应的操作撤掉了：拿掉这条回执。在写入段里调用。 */

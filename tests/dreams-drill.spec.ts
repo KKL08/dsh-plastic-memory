@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -14,7 +14,7 @@ import { HISTORY_DIR, STATE_DIR } from '../src/storage/paths.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
-import { ledgerSteps } from '../src/governance/op-steps.ts'
+import { ledgerSteps, reviewSteps } from '../src/governance/op-steps.ts'
 import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { DREAMS_DEFAULTS } from '../src/governance/dreams-gate.ts'
@@ -22,12 +22,12 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { undoRuleOf } from '../src/governance/undo-rules.ts'
 import {
   DRILL_CANDIDATES_MAX, DRILL_FILL_SYSTEM_PROMPT, DRILL_FIND_HITS, DRILL_READ_MAX_CHARS, DRILL_REQUEST_SYSTEM_PROMPT, DRILL_WINDOW_MESSAGES,
-  drillAnchorKey, newDrillLog, type DrillAnchor, type DrillRequest,
+  drillAnchorKey, drillReportOf, newDrillLog, type DrillAnchor, type DrillRequest,
 } from '../src/governance/drill-down.ts'
 import type { Scope } from '../src/scope.ts'
 import { DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
 import { maintainStep, runDreams, type DreamsRunDeps, type DreamsStep } from '../src/tools/dreams-run.ts'
-import { drillDownStep, drillRead, type DrillSourceDeps } from '../src/tools/dreams-drill.ts'
+import { adoptDrillProposal, dismissDrillProposal, drillDownStep, drillRead, isDrillProposalAdoptable, type DrillSourceDeps } from '../src/tools/dreams-drill.ts'
 import { executeUndo } from '../src/tools/undo.ts'
 import type { HostSession, HostSessionEntry } from '../src/tools/host-session.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
@@ -124,6 +124,8 @@ let lock: ReturnType<typeof createRootLock>
 let journal: OpJournal
 let store: MemoryStore
 let decisions: PendingDecisionsStore
+/** 账本的表：测试里拿它模拟条目读不出。 */
+let decisionTable: InMemoryKvTable<PendingDecision>
 let snapshots: SnapshotStore
 let dreams: DreamsStore
 let noReview: NoReviewList
@@ -131,6 +133,8 @@ let maxDrills: unknown
 let runSeq = 0
 /** 运行计划里排在下钻之前的步骤（缺省没有）。 */
 let beforeDrill: DreamsStep[]
+/** 运行计划里排在下钻之后的步骤（缺省没有）。 */
+let afterDrill: DreamsStep[]
 /** 改动量上限的比例（缺省放开）。 */
 let changeRatio: number
 /** 活动表报这个范围有会话在跑（梦境要让路）。 */
@@ -143,11 +147,13 @@ async function setup() {
   journal = new OpJournal({ path: join(root, '.state', 'op-journal.sqlite'), log: quiet })
   lock = createRootLock({ root, log: quiet })
   const stats = new InMemoryBatchKvTable<RecallStats>()
-  decisions = new PendingDecisionsStore(new InMemoryKvTable<PendingDecision>(), lock)
+  decisionTable = new InMemoryKvTable<PendingDecision>()
+  decisions = new PendingDecisionsStore(decisionTable, lock)
   snapshots = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())
   dreams = new DreamsStore(new InMemoryKvTable<DreamsRecord>(), new InMemoryKvTable<DreamMarks>())
   store = new MemoryStore(new FileTable({ root, stats, log: quiet, lock, journal, now: () => NOW }), quiet, stats)
   store.registerSteps(ledgerSteps(decisions, quiet))
+  store.registerSteps(reviewSteps(dreams, decisions))
   noReview = new NoReviewList(root)
   sessions = new Map([['s1', S1()]])
   listed = new Set(['s1'])
@@ -156,6 +162,7 @@ async function setup() {
   readCalls = []
   listCalls = 0
   beforeDrill = []
+  afterDrill = []
   changeRatio = 1
   isBusy = false
   polls = []
@@ -186,7 +193,7 @@ function deps(): DreamsRunDeps {
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: changeRatio }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(store), ...beforeDrill, step()],
+    plan: [maintainStep(store), ...beforeDrill, step(), ...afterDrill],
     interval: (callback) => {
       polls.push(callback)
       return () => { polls.splice(polls.indexOf(callback), 1) }
@@ -248,8 +255,8 @@ const REFINED = '项目改用 pnpm。依据：CI 里缓存快、装得快。'
 const requestOf = (id: string, gap: string, extra: Record<string, unknown> = {}) => ({ id, gap, anchor: 1, purpose: 'fill-gap', ...extra })
 /** 细化：依据是 s1 第一轮用户那句（编号 1）。 */
 const REFINE_FROM_USER = { result: 'refine', content: REFINED, evidence: [1] }
-/** 补回：依据是 s1 第二轮用户那句（开窗 [0,6] 时编号 4）。 */
-const RECOVER_FROM_USER = { result: 'recover', content: '用 npm', summary: '那时用 npm', factTime: '2024-03', reason: '后来换成 pnpm', evidence: [4] }
+/** 补回：依据是 s1 第二轮用户那句（开窗 [0,6] 时编号 3：工具结果不编号）。 */
+const RECOVER_FROM_USER = { result: 'recover', content: '用 npm', summary: '那时用 npm', factTime: '2024-03', reason: '后来换成 pnpm', evidence: [3] }
 
 describe('补缺口：依据是用户原话的直接写', () => {
   it('决定缺依据：读锚指向的那一段，按用户原话细化正文；回执和报告记在这次运行的批次条目上', async () => {
@@ -322,10 +329,24 @@ describe('补缺口：依据是用户原话的直接写', () => {
 })
 
 describe('推断的交给用户', () => {
-  it('依据里有助手的话或工具结果：不写，稿和依据节选进报告（已遮盖）', async () => {
+  it('只给用户和助手的话编号：工具结果照样给模型看，但不带编号、不能当依据引用', async () => {
+    await seed([DECISION])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 3] }]
+    await dream()
+    const lines = fillPrompts[0]!.split('\n')
+    expect(lines.find(l => l.includes(USER_REASON))!.startsWith('[#1] ')).toBe(true)
+    expect(lines.find(l => l.includes(ASSISTANT_REPLY))!.startsWith('[#2] ')).toBe(true)
+    expect(lines.find(l => l.includes(TOOL_OUTPUT))!.includes('[#')).toBe(false)
+    expect(fillPrompts[0]).not.toContain('[#3]')
+    expect((await entryOf('run_1'))?.drillDown?.proposals ?? []).toEqual([])
+    expect(await skippedOf()).toContainEqual(expect.objectContaining({ target: 'mem_d', reason: 'unknown-ref' }))
+  })
+
+  it('依据里有助手的话：不写，稿和依据节选进报告（已遮盖）', async () => {
     const [d] = await seed([DECISION])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
-    fillReplies = [{ result: 'refine', content: `${REFINED}版本见 ${FAKE_SECRET.sk}`, evidence: [1, 3] }]
+    fillReplies = [{ result: 'refine', content: `${REFINED}版本见 ${FAKE_SECRET.sk}`, evidence: [1, 2] }]
     expect((await dream()).kind).toBe('completed')
     expect(stable(await get('mem_d'))).toEqual(stable(d!))
     const entry = (await entryOf('run_1'))!
@@ -333,7 +354,7 @@ describe('推断的交给用户', () => {
     const [proposal] = entry.drillDown!.proposals
     expect(proposal).toMatchObject({ memoryId: 'mem_d', gap: 'missing-basis', kind: 'refine' })
     expect(proposal!.content).not.toContain(FAKE_SECRET.sk)
-    expect(proposal!.excerpts.map(e => [e.seq, e.speaker])).toEqual([[1, 'user'], [3, 'tool']])
+    expect(proposal!.excerpts.map(e => [e.seq, e.speaker])).toEqual([[1, 'user'], [2, 'assistant']])
     expect(JSON.stringify(proposal!.excerpts)).not.toContain(FAKE_SECRET.sk)
     expect(entry.drillDown!.filled).toEqual([])
   })
@@ -341,7 +362,7 @@ describe('推断的交给用户', () => {
   it('没给依据：交给用户；引用了没读到的编号：拒收，不写也不交给用户', async () => {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
-    fillReplies = [{ result: 'refine', content: REFINED }, { ...RECOVER_FROM_USER, evidence: [4, 99] }]
+    fillReplies = [{ result: 'refine', content: REFINED }, { ...RECOVER_FROM_USER, evidence: [3, 99] }]
     expect((await dream()).kind).toBe('completed')
     const entry = (await entryOf('run_1'))!
     expect(entry.drillDown!.proposals.map(p => p.memoryId)).toEqual(['mem_d'])
@@ -669,6 +690,294 @@ describe('存档会话', () => {
     const tight = { ...pairDeps(), limit: 1 }
     expect((await drillRead(req(live, 'fill-gap'), log, tight)).kind).toBe('read')
     expect(await drillRead(req(live, 'fill-gap'), log, tight)).toEqual({ kind: 'refused', reason: 'over-limit' })
+  })
+})
+
+describe('推断补充的采纳', () => {
+  /** 范围此刻有没有被认领（运行中为真）。 */
+  let isClaimed = false
+  const adoptDeps = () => ({ store, decisions, snapshots, dreams, checkups: { isInProgress: async () => isClaimed }, log: quiet, now: () => NOW })
+  /** 跑一次，交给用户一份细化稿（依据里有助手的话）、一份补回稿（同样有助手的话）。 */
+  async function handOver() {
+    await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
+    fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 2] }, { ...RECOVER_FROM_USER, evidence: [3, 4] }]
+    await dream()
+    const [refine, recovered] = (await entryOf('run_1'))!.drillDown!.proposals
+    return { refine: refine!, recovered: recovered! }
+  }
+  beforeEach(() => { isClaimed = false })
+
+  it('交给用户的稿带稳定的 id、待定状态和采纳要用的依据', async () => {
+    const { refine, recovered } = await handOver()
+    expect(refine).toMatchObject({ state: 'open', basis: { memoryId: 'mem_d', scopeKey: 'global' }, expect: { content: DECISION.content } })
+    expect(recovered).toMatchObject({ state: 'open', basis: { memoryId: 'mem_p', scopeKey: 'global' }, anchor: { sessionId: 's1' } })
+    expect(refine.id).toMatch(/^run_1:/)
+    expect(new Set([refine.id, recovered.id]).size).toBe(2)
+  })
+
+  it('采纳细化稿：正文换成稿里的，回执记进这次运行的条目、稿标已采纳；撤销后恢复原样', async () => {
+    const { refine } = await handOver()
+    const r = await adoptDrillProposal('run_1', refine.id!, adoptDeps())
+    expect(r).toMatchObject({ kind: 'adopted', memoryId: 'mem_d' })
+    expect((await get('mem_d')).content).toBe(REFINED)
+    const entry = (await entryOf('run_1'))!
+    const receipt = entry.changes!.find(c => c.memoryId === 'mem_d')!
+    expect(r).toMatchObject({ receiptOp: receipt.op })
+    expect(entry.drillDown!.proposals[0]).toMatchObject({ state: 'adopted', receiptOp: receipt.op })
+    expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'stale' })
+    expect(await undo('run_1', receipt.op)).toMatchObject({ kind: 'undone' })
+    expect((await get('mem_d')).content).toBe(DECISION.content)
+  })
+
+  it('采纳补回稿：写成这条记忆名下的历史版本，回执记进条目；能单撤', async () => {
+    const { recovered } = await handOver()
+    const r = await adoptDrillProposal('run_1', recovered.id!, adoptDeps())
+    expect(r).toMatchObject({ kind: 'adopted', memoryId: 'mem_p' })
+    const [v] = await versionsOf('mem_p')
+    expect(v).toMatchObject({ kind: RECOVERED_VERSION, record: { content: '用 npm', factTime: '2024-03' } })
+    const entry = (await entryOf('run_1'))!
+    expect(entry.recoveredVersions!.map(x => x.op)).toEqual([v!.writes[0]!.op])
+    expect(entry.drillDown!.proposals[1]).toMatchObject({ state: 'adopted', receiptOp: v!.writes[0]!.op })
+    expect(r).toMatchObject({ receiptOp: v!.writes[0]!.op })
+    expect(await undo('run_1', v!.writes[0]!.op)).toMatchObject({ kind: 'undone' })
+    expect(await versionsOf('mem_p')).toEqual([])
+  })
+
+  it('采纳补回稿时标已采纳写失败：重试不再写第二份版本，只补标已采纳；撤销能拿掉那一份', async () => {
+    const { recovered } = await handOver()
+    const mark = decisions.markDrillProposalAdopted.bind(decisions)
+    decisions.markDrillProposalAdopted = async () => { throw new Error('账本写不进') }
+    await expect(adoptDrillProposal('run_1', recovered.id!, adoptDeps())).rejects.toThrow('账本写不进')
+    decisions.markDrillProposalAdopted = mark
+    expect((await entryOf('run_1'))!.drillDown!.proposals[1]).toMatchObject({ state: 'open' })
+    expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toMatchObject({ kind: 'adopted', memoryId: 'mem_p', receiptOp: recovered.id })
+    const versions = await versionsOf('mem_p')
+    expect(versions).toHaveLength(1)
+    expect((await entryOf('run_1'))!.drillDown!.proposals[1]).toMatchObject({ state: 'adopted', receiptOp: recovered.id })
+    expect(await undo('run_1', recovered.id!)).toMatchObject({ kind: 'undone' })
+    expect(await versionsOf('mem_p')).toEqual([])
+  })
+
+  /** 第一次采纳补回稿时版本文件写不进：回执已先记下、版本没落盘、稿还待定。 */
+  async function adoptWithFailedWrite(id: string) {
+    const history = store.history
+    const write = history.write.bind(history)
+    history.write = async () => { throw new Error('写不进') }
+    await expect(adoptDrillProposal('run_1', id, adoptDeps())).rejects.toThrow('写不进')
+    history.write = write
+    expect(await versionsOf('mem_p')).toEqual([])
+    expect((await entryOf('run_1'))!.drillDown!.proposals[1]).toMatchObject({ state: 'open' })
+    return (await entryOf('run_1'))!.recoveredVersions!.find(x => x.op === id)!
+  }
+
+  it('采纳补回稿时版本文件写不进：重试按回执里的版本标识写上，只有一份、不新记回执，稿标已采纳；撤销能拿掉', async () => {
+    const { recovered } = await handOver()
+    const receipt = await adoptWithFailedWrite(recovered.id!)
+    expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toMatchObject({ kind: 'adopted', memoryId: 'mem_p', receiptOp: recovered.id })
+    const versions = await versionsOf('mem_p')
+    expect(versions.map(v => v.versionId)).toEqual([receipt.versionId])
+    expect(versions[0]).toMatchObject({ kind: RECOVERED_VERSION, record: { content: '用 npm', factTime: '2024-03' } })
+    const entry = (await entryOf('run_1'))!
+    expect(entry.recoveredVersions).toEqual([receipt])
+    expect(entry.drillDown!.proposals[1]).toMatchObject({ state: 'adopted', receiptOp: recovered.id })
+    expect(await undo('run_1', recovered.id!)).toMatchObject({ kind: 'undone' })
+    expect(await versionsOf('mem_p')).toEqual([])
+  })
+
+  it('采纳补回稿重试时历史读不全：回 failed，不写版本、不标已采纳', async () => {
+    const { recovered } = await handOver()
+    await adoptWithFailedWrite(recovered.id!)
+    const history = store.history
+    const list = history.list.bind(history)
+    history.list = async () => ({ versions: [], isComplete: false })
+    const r = await adoptDrillProposal('run_1', recovered.id!, adoptDeps())
+    history.list = list
+    expect(r).toEqual({ kind: 'failed' })
+    expect(await versionsOf('mem_p')).toEqual([])
+    expect((await entryOf('run_1'))!.drillDown!.proposals[1]).toMatchObject({ state: 'open' })
+  })
+
+  it('出稿后手改了目标：采纳回 stale，不写', async () => {
+    const { refine, recovered } = await handOver()
+    await store.updateIfLive({ id: 'mem_d' }, cur => ({ ...cur, content: '我自己改的', updatedAt: NOW + 5 }))
+    await store.updateIfLive({ id: 'mem_p' }, cur => ({ ...cur, content: '我也改了', updatedAt: NOW + 5 }))
+    expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'stale' })
+    expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toEqual({ kind: 'stale' })
+    expect((await get('mem_d')).content).toBe('我自己改的')
+    expect(await versionsOf('mem_p')).toEqual([])
+    expect((await entryOf('run_1'))!.drillDown!.proposals.map(p => p.state)).toEqual(['open', 'open'])
+  })
+
+  it('目标不在了：采纳回 gone；稿不在回 gone', async () => {
+    const { refine } = await handOver()
+    await store.softDelete({ id: 'mem_d' })
+    expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'gone' })
+    expect(await adoptDrillProposal('run_1', 'no-such', adoptDeps())).toEqual({ kind: 'gone' })
+    expect(await adoptDrillProposal('run_x', refine.id!, adoptDeps())).toEqual({ kind: 'gone' })
+  })
+
+  it('不用：稿标已不用，之后采纳回 stale；再点不用也回 stale', async () => {
+    const { refine } = await handOver()
+    expect(await dismissDrillProposal('run_1', refine.id!, adoptDeps())).toBe('dismissed')
+    expect((await entryOf('run_1'))!.drillDown!.proposals[0]).toMatchObject({ state: 'dismissed' })
+    expect(await dismissDrillProposal('run_1', refine.id!, adoptDeps())).toBe('stale')
+    expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'stale' })
+    expect((await get('mem_d')).content).toBe(DECISION.content)
+  })
+
+  it('目标改过或不在了：不用照常做成，稿标已不用，不碰记忆', async () => {
+    const { refine, recovered } = await handOver()
+    await store.updateIfLive({ id: 'mem_p' }, cur => ({ ...cur, content: '我自己改的', updatedAt: NOW + 5 }))
+    await store.softDelete({ id: 'mem_d' })
+    expect(await dismissDrillProposal('run_1', refine.id!, adoptDeps())).toBe('dismissed')
+    expect(await dismissDrillProposal('run_1', recovered.id!, adoptDeps())).toBe('dismissed')
+    expect((await entryOf('run_1'))!.drillDown!.proposals.map(p => p.state)).toEqual(['dismissed', 'dismissed'])
+    expect((await get('mem_p')).content).toBe('我自己改的')
+    expect(await versionsOf('mem_p')).toEqual([])
+  })
+
+  it('这次运行还在跑：采纳回 busy，不写', async () => {
+    const during: unknown[] = []
+    afterDrill = [{
+      name: 'probe', needsChanges: false,
+      run: async (ctx) => {
+        // 运行收尾之前稿已在条目上（模拟收尾记报告和运行停下之间的那一刻）
+        isClaimed = true
+        await ctx.recordReview({ sessions: [], items: [] })
+        const id = ctx.entryId()!
+        await store.writeSection(() => decisions.recordDrillReport(id, drillReportOf(ctx.drillLog)))
+        const [p] = ctx.drillLog.proposals
+        during.push(await adoptDrillProposal(id, p!.id!, adoptDeps()))
+      },
+    }]
+    await handOver()
+    expect(during).toEqual([{ kind: 'busy' }])
+    expect((await get('mem_d')).content).toBe(DECISION.content)
+  })
+
+  it('这次运行的条目读不出：采纳回 failed，什么都不写，稿还待定', async () => {
+    const { refine, recovered } = await handOver()
+    decisionTable.unreadable.add('run_1')
+    expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'failed' })
+    expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toEqual({ kind: 'failed' })
+    decisionTable.unreadable.delete('run_1')
+    expect((await get('mem_d')).content).toBe(DECISION.content)
+    expect(await versionsOf('mem_p')).toEqual([])
+    const entry = (await entryOf('run_1'))!
+    expect(entry.changes ?? []).toEqual([])
+    expect(entry.drillDown!.proposals.map(p => p.state)).toEqual(['open', 'open'])
+  })
+
+  it('条目在却读不出时，记回执、补回回执、标已采纳都报错，不当成功', async () => {
+    const { refine } = await handOver()
+    const receipt = { id: 'x', op: 'op_x', kind: 'edit', memoryId: 'mem_d', scopeKey: 'global', fields: [], at: NOW } as unknown as Parameters<typeof decisions.appendChange>[1]
+    decisionTable.unreadable.add('run_1')
+    await expect(decisions.appendChange('run_1', receipt)).rejects.toThrow()
+    await expect(decisions.appendRecoveredVersion('run_1', { op: 'op_y', memoryId: 'mem_p', scopeKey: 'global', versionId: 'v1', at: NOW })).rejects.toThrow()
+    await expect(decisions.markDrillProposalAdopted('run_1', refine.id!, 'op_z')).rejects.toThrow()
+    decisionTable.unreadable.delete('run_1')
+    expect(await decisions.appendChange('run_gone', receipt)).toBe(false)
+  })
+
+  it('两份补回稿取到同一个版本标识：重试先前那份时不把另一份的版本当成自己的，换一个标识写上、回执跟着改；撤销各拿各的', async () => {
+    const { recovered } = await handOver()
+    const label = (await entryOf('run_1'))!.workspaces![0]!
+    await decisions.addDreamsRun('run_2', { summary: '记忆梦境整理 0 条', workspace: label }, NOW)
+    await decisions.recordDrillReport('run_2', {
+      drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [],
+      proposals: [{ ...recovered, id: 'run_2:drill:1', content: '用 yarn' }],
+    })
+    const first = await adoptWithFailedWrite(recovered.id!)
+    expect(await adoptDrillProposal('run_2', 'run_2:drill:1', adoptDeps())).toMatchObject({ kind: 'adopted' })
+    // 另一份稿刚好拿到了先前那份回执里的标识
+    expect((await versionsOf('mem_p')).map(v => [v.versionId, v.writes[0]!.op])).toEqual([[first.versionId, 'run_2:drill:1']])
+    expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toMatchObject({ kind: 'adopted', receiptOp: recovered.id })
+    const versions = await versionsOf('mem_p')
+    const mine = versions.find(v => v.writes[0]!.op === recovered.id)!
+    expect(mine).toMatchObject({ record: { content: '用 npm' } })
+    expect(mine.versionId).not.toBe(first.versionId)
+    expect((await entryOf('run_1'))!.recoveredVersions).toEqual([{ ...first, versionId: mine.versionId }])
+    expect(await undo('run_1', recovered.id!)).toMatchObject({ kind: 'undone' })
+    expect((await versionsOf('mem_p')).map(v => v.writes[0]!.op)).toEqual(['run_2:drill:1'])
+  })
+
+  it('整次撤销没撤干净：这次运行剩下的稿不能再采纳', async () => {
+    const { refine, recovered } = await handOver()
+    expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toMatchObject({ kind: 'adopted' })
+    // 补回的那一版读不清：整次撤销撤不掉它，条目留着
+    const loc = await located('mem_p')
+    const [v] = await versionsOf('mem_p')
+    await store.history.remove(layerOf(loc), 'mem_p', v!.versionId)
+    await writeFile(join(loc.dir, HISTORY_DIR, 'mem_p', 'v-bad.md'), '读不出的版本文件')
+    expect(await undo('run_1')).toMatchObject({ kind: 'undone', skipped: 1 })
+    const entry = (await entryOf('run_1'))!
+    expect(isDrillProposalAdoptable(entry.drillDown!.proposals[0]!, entry)).toBe(false)
+    expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'stale' })
+    expect((await get('mem_d')).content).toBe(DECISION.content)
+  })
+
+  it('稿不完整或对不上：不能采纳，命令回 failed，什么都不写', async () => {
+    const { refine, recovered } = await handOver()
+    const entry = (await entryOf('run_1'))!
+    const broken = [
+      // 卡上写的是另一条，依据指着这条
+      { ...refine, memoryId: 'mem_p' },
+      { ...refine, kind: 'future-kind' },
+      { ...refine, expect: undefined },
+      { ...refine, basis: undefined },
+      { ...recovered, summary: undefined },
+      { ...recovered, factTime: undefined },
+      { ...recovered, anchor: undefined },
+      { ...recovered, basis: { ...recovered.basis!, scopeKey: '/proj/other' } },
+    ]
+    for (const bad of broken) {
+      const proposal = { ...bad, id: 'run_1:drill:bad' }
+      await decisionTable.put('run_1', { ...entry, drillDown: { ...entry.drillDown!, proposals: [proposal] } })
+      expect(isDrillProposalAdoptable(proposal, entry)).toBe(false)
+      expect(await adoptDrillProposal('run_1', proposal.id, adoptDeps())).toEqual({ kind: 'failed' })
+    }
+    expect((await get('mem_d')).content).toBe(DECISION.content)
+    expect(await versionsOf('mem_p')).toEqual([])
+    expect(await versionsOf('mem_d')).toEqual([])
+  })
+
+  it('同范围另一次梦境正在跑：采纳之前那次运行的稿回 busy，不写', async () => {
+    const { refine } = await handOver()
+    isClaimed = true
+    await dreams.begin(GLOBAL, 'run_new', NOW)
+    expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'busy' })
+    expect((await get('mem_d')).content).toBe(DECISION.content)
+  })
+
+  it('补回稿复核之后、写版本之前目标被直接手改：不记回执、不写版本，回 stale', async () => {
+    const { recovered } = await handOver()
+    const loc = await located('mem_p')
+    const text = await readFile(loc.filePath, 'utf8')
+    const history = store.history
+    const list = history.list.bind(history)
+    history.list = async (...args) => {
+      const listing = await list(...args)
+      await writeFile(loc.filePath, text.replace(PAGE.content, '我直接改的'))
+      return listing
+    }
+    const r = await adoptDrillProposal('run_1', recovered.id!, adoptDeps())
+    history.list = list
+    expect(r).toEqual({ kind: 'stale' })
+    expect(await versionsOf('mem_p')).toEqual([])
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
+  })
+
+  it('首次采纳补回稿时历史读不全：回 failed，稿还待定，之后能再采纳', async () => {
+    const { recovered } = await handOver()
+    const history = store.history
+    const list = history.list.bind(history)
+    history.list = async () => ({ versions: [], isComplete: false })
+    const r = await adoptDrillProposal('run_1', recovered.id!, adoptDeps())
+    history.list = list
+    expect(r).toEqual({ kind: 'failed' })
+    expect((await entryOf('run_1'))!.drillDown!.proposals[1]).toMatchObject({ state: 'open' })
+    expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toMatchObject({ kind: 'adopted' })
   })
 })
 
@@ -1153,7 +1462,7 @@ describe('报告和跳过清单里的密钥', () => {
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
     fillReplies = [
       { result: 'refine', content: `${REFINED}账号 ${SUSPECTED}`, summary: `用 pnpm ${SUSPECTED}`, evidence: [1, 2] },
-      { result: 'recover', content: `用 npm ${SUSPECTED}`, summary: `那时用 npm ${SUSPECTED}`, factTime: '2024-03', reason: `后来换了 ${SUSPECTED}`, evidence: [4, 5] },
+      { result: 'recover', content: `用 npm ${SUSPECTED}`, summary: `那时用 npm ${SUSPECTED}`, factTime: '2024-03', reason: `后来换了 ${SUSPECTED}`, evidence: [3, 4] },
     ]
     await dream()
     const [refine, recovered] = (await entryOf('run_1'))!.drillDown!.proposals
@@ -1281,7 +1590,7 @@ describe('补回版本的写入顺序与撤销', () => {
   it('单撤补回的那一版后，条目上还有交给用户的稿：条目留着', async () => {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
-    fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 3] }, RECOVER_FROM_USER]
+    fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 2] }, RECOVER_FROM_USER]
     await dream()
     const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op
     expect(await undo('run_1', op)).toMatchObject({ kind: 'undone' })

@@ -123,6 +123,24 @@ describe('采纳', () => {
     expect(await adoptReviewDraft(r.entryId!, item!.id, draftDeps(w))).toMatchObject({ kind: 'adopted' })
   })
 
+  it('同范围另一次梦境正在跑：采纳之前那次运行的稿回 busy、不写', async () => {
+    const { entryId, itemId } = await handed()
+    const release = (await w.claims.claim('/proj/a'))!
+    await w.dreams.begin(W, 'run_new', NOW + 10)
+    expect(await adoptReviewDraft(entryId, itemId, draftDeps(w))).toEqual({ kind: 'busy' })
+    await release()
+    expect(await activeOf(w)).toEqual([])
+  })
+
+  it('这次运行的条目读不出：采纳回 failed、不写，稿还待定', async () => {
+    const { entryId, itemId } = await handed()
+    w.ledgerTable.unreadable.add(entryId)
+    expect(await adoptReviewDraft(entryId, itemId, draftDeps(w))).toEqual({ kind: 'failed' })
+    w.ledgerTable.unreadable.delete(entryId)
+    expect(await activeOf(w)).toEqual([])
+    expect((await reportOf(w, entryId))!.items.find(i => i.id === itemId)).toMatchObject({ draftState: 'open' })
+  })
+
   it('运行中途停下、记下了停止（之后范围被体检占着）：不算还在跑，照常能采纳', async () => {
     const { entryId, itemId } = await handed()
     await w.dreams.begin(W, entryId, NOW)

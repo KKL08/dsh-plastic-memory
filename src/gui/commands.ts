@@ -67,6 +67,7 @@ import { readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, DREAMS_ALL_KEY, 
 import { isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
 import type { DreamsRunResult } from '../tools/dreams-run.ts'
 import { adoptReviewDraft, dismissReviewDraft, listReviewSessions, type SessionReviewDeps } from '../tools/dreams-review.ts'
+import { adoptDrillProposal, dismissDrillProposal } from '../tools/dreams-drill.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { readDreamsReport } from './dreams-report.ts'
 
@@ -1696,13 +1697,14 @@ async function dispatch(
         now: () => deps.now?.() ?? Date.now(), ...(deps.log !== undefined ? { log: deps.log } : {}),
       }
       const results: NonNullable<Ok['reviewDrafts']> = []
-      for (const { decisionId, itemId } of command.items) {
+      for (const { decisionId, itemId, source } of command.items) {
+        const isDrill = source === 'drill'
         try {
           if (command.action === 'dismiss') {
-            results.push({ decisionId, itemId, outcome: await dismissReviewDraft(decisionId, itemId, draftDeps) })
+            results.push({ decisionId, itemId, outcome: await (isDrill ? dismissDrillProposal : dismissReviewDraft)(decisionId, itemId, draftDeps) })
             continue
           }
-          const r = await adoptReviewDraft(decisionId, itemId, draftDeps)
+          const r = await (isDrill ? adoptDrillProposal : adoptReviewDraft)(decisionId, itemId, draftDeps)
           results.push(r.kind === 'adopted' ? { decisionId, itemId, outcome: 'adopted', memoryId: r.memoryId, receiptOp: r.receiptOp } : { decisionId, itemId, outcome: r.kind })
         } catch (error) {
           deps.log?.warn(`[plastic-memory] 稿 ${decisionId}/${itemId} 没处理成`, error)

@@ -130,9 +130,13 @@ export const REVIEW_CONCLUSION_STEP = 'review-conclusion'
 /** 回看补记交给用户的稿采纳了：采纳写成之后，把稿的状态改成 adopted（同一个操作日志行，崩溃后补做，不会重复采纳）。 */
 export const REVIEW_DRAFT_ADOPTED_STEP = 'review-draft-adopted'
 
+/** 交给用户的下钻细化稿采纳了：采纳写成之后，把稿的状态改成 adopted（同一个操作日志行，崩溃后补做，不会重复采纳）。 */
+export const DRILL_PROPOSAL_ADOPTED_STEP = 'drill-proposal-adopted'
+
 /** 步骤里不放记忆的文字（同别的步骤）：结论的归一正文在侧表里先存下的那条（staged）上，按键引用。 */
 interface ReviewConclusionStep extends OpStep { kind: typeof REVIEW_CONCLUSION_STEP; scopeKey: string; sessionId: string; conclusion: Omit<ReviewConclusion, 'text' | 'memoryId'> }
 interface ReviewDraftAdoptedStep extends OpStep { kind: typeof REVIEW_DRAFT_ADOPTED_STEP; entryId: string; itemId: string }
+interface DrillProposalAdoptedStep extends OpStep { kind: typeof DRILL_PROPOSAL_ADOPTED_STEP; entryId: string; proposalId: string }
 
 export function reviewConclusionStep(input: { scopeKey: string; sessionId: string; conclusion: ReviewConclusion }): ReviewConclusionStep {
   const { text: _text, memoryId: _memoryId, ...conclusion } = input.conclusion
@@ -143,12 +147,16 @@ export function reviewDraftAdoptedStep(input: { entryId: string; itemId: string 
   return { kind: REVIEW_DRAFT_ADOPTED_STEP, ...input }
 }
 
+export function drillProposalAdoptedStep(input: { entryId: string; proposalId: string }): DrillProposalAdoptedStep {
+  return { kind: DRILL_PROPOSAL_ADOPTED_STEP, ...input }
+}
+
 /**
  * 回看补记的提交后步骤。结论身份在文件已不是这次写下的原样（之后被改过）时照样记：身份只用来不重复写，和撤销入口无关。
  * 归一正文用写之前先存下的结论原文（见 DreamsStore.commitReviewConclusion），补证时也不取目标的正文；文件已不在时不记记忆 id。
- * 稿的采纳记这次写入的操作 id（回执按它认）和写下的那条；文件已不在时不记（稿留在 open，可以重新采纳）。
+ * 稿的采纳记这次写入的操作 id（回执按它认）和写下的那条；文件已不在时不记（稿留在 open，可以重新采纳）。下钻细化稿的采纳同样只记操作 id。
  */
-export function reviewSteps(dreams: Pick<DreamsStore, 'commitReviewConclusion'>, decisions: Pick<PendingDecisionsStore, 'markReviewDraftAdopted'>): Record<string, OpStepHandler> {
+export function reviewSteps(dreams: Pick<DreamsStore, 'commitReviewConclusion'>, decisions: Pick<PendingDecisionsStore, 'markReviewDraftAdopted' | 'markDrillProposalAdopted'>): Record<string, OpStepHandler> {
   return {
     [REVIEW_CONCLUSION_STEP]: async (raw, { record }) => {
       const step = raw as ReviewConclusionStep
@@ -158,6 +166,11 @@ export function reviewSteps(dreams: Pick<DreamsStore, 'commitReviewConclusion'>,
       const step = raw as ReviewDraftAdoptedStep
       if (record === undefined) return
       await decisions.markReviewDraftAdopted(step.entryId, step.itemId, op, record.id)
+    },
+    [DRILL_PROPOSAL_ADOPTED_STEP]: async (raw, { op, record }) => {
+      const step = raw as DrillProposalAdoptedStep
+      if (record === undefined) return
+      await decisions.markDrillProposalAdopted(step.entryId, step.proposalId, op)
     },
   }
 }

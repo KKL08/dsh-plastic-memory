@@ -34,7 +34,7 @@ describe('清单', () => {
     openDialog()
     expect(menuTrigger()).toHaveAttribute('aria-expanded', 'false')
     expect(await within(block()).findByText('3 个会话，1 个不回看')).toBeInTheDocument()
-    expect(block()).toHaveTextContent('勾上的会话，回看补记和梦境下钻都不读')
+    expect(block()).toHaveTextContent('勾上的会话，回看补记不读，梦境补上缺的内容、补回历史版本时也不读')
     expect(within(block()).getByRole('checkbox', { name: '不回看「发版」' })).toBeChecked()
     expect(within(block()).getByRole('checkbox', { name: '不回看「重构 runner」' })).not.toBeChecked()
     expect(within(block()).getByRole('checkbox', { name: '不回看「未命名会话 abcdef12」' })).toBeInTheDocument()
@@ -93,7 +93,7 @@ describe('清单', () => {
   it('说明写清取消勾选只能靠还读得到的原始对话日志重新收录，不是撤销删除', async () => {
     open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
     openDialog()
-    expect(await within(block()).findByText(/也从对话原文记录库里删掉（原话检索搜不到）。取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的会话日志会重新收进来/)).toBeInTheDocument()
+    expect(await within(block()).findByText(/这些会话还会从对话原文记录库里删掉（原话检索搜不到）。取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的会话日志会重新收进来/)).toBeInTheDocument()
   })
 
   it('全局和「全部记忆总览」的菜单里没有「选择读哪些会话」，正文也不写', async () => {

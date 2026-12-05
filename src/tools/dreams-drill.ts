@@ -7,17 +7,21 @@ import {
   type DrillAnchor, type DrillCandidate, type DrillDraft, type DrillGapKind, type DrillGateRefusal, type DrillLog, type DrillRequest,
 } from '../governance/drill-down.ts'
 import { anchorSourceMode, anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
-import { RECOVERED_VERSION, STATE_CHANGE_VERSION, byVersionEnd, layerOf, versionReason, type HistoryVersion } from '../storage/history.ts'
+import { RECOVERED_VERSION, STATE_CHANGE_VERSION, byVersionEnd, layerOf, newVersionId, versionReason, type HistoryVersion } from '../storage/history.ts'
 import { anchorTimeMatches, isOwnEvent, isRealUserMessage, messageText, relocateByTime, type RawEvent, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import type { LocatedRecord } from '../storage/table.ts'
 import { numberDialogue } from '../governance/session-excerpt.ts'
-import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
+import { basisOf, scopeKeyOf, type ChangeOp, type FieldPatch, type OpBasis } from '../governance/changeset.ts'
 import { droppedText, oneLine } from '../governance/dreams-tidy.ts'
-import { ledgerLabel } from '../scope.ts'
+import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import { clipText } from '../save-signals.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
-import { isCompleteRead, type DreamsStep } from './dreams-run.ts'
+import { isCompleteRead, recoverBlock, recoveredVersionAt, writeRecoveredVersion, type DreamsStep, type RecoverVersionInput } from './dreams-run.ts'
+import { batchUndoneAt, isDreamsRunning, type ReviewDraftDeps } from './dreams-review.ts'
+import { applyChangeset } from './changeset.ts'
+import { CHANGE_RECEIPT_STEP, drillProposalAdoptedStep, ledgerSteps } from '../governance/op-steps.ts'
+import type { DrillDownReport, PendingDecision, RecoveredVersionReceipt } from '../governance/schema.ts'
 import { ask } from './dreams-tidy.ts'
 import type { HostSession } from './host-session.ts'
 
@@ -337,7 +341,7 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
       }
       if (outcome.kind === 'unreadable') continue
       const cand = byCandidate.get(request.memoryId)!
-      const numbered = numberDialogue([{ sessionId: outcome.sessionId, events: outcome.events }])
+      const numbered = numberDialogue([{ sessionId: outcome.sessionId, events: outcome.events }], 1, { numberSpeakers: ['user', 'assistant'] })
       const userRefs = new Set([...numbered.refs].filter(([, r]) => outcome.userSeqs.has(r.seq)).map(([n]) => n))
       const reply = await ask(llm, buildDrillFillPrompt({ record: cand.record, versions: cand.versions, gap: request.gap, dialogue: numbered.blocks[0]! }), parseDrillReply, ctx)
       if (ctx.shouldStop()) return
@@ -351,22 +355,24 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
       const refs = judged.refs.map(n => numbered.refs.get(n)!)
       const excerpts = drillExcerpts(refs)
       const { draft } = judged
+      const opId = `${ctx.runId}:drill:${++seq}`
+      const r = cand.record
       if (judged.kind === 'hand-over') {
+        // 采纳时照自动补写的同一条路写：细化按出稿时的正文、摘要核对，补回按出稿时的扫描指纹核对，操作 id 就是稿的 id
         ctx.drillLog.proposals.push({
-          memoryId: request.memoryId, gap: request.gap, kind: draft.kind, content: mask(draft.content),
+          id: opId, state: 'open', memoryId: request.memoryId, gap: request.gap, kind: draft.kind, content: mask(draft.content),
           ...(draft.summary !== undefined ? { summary: mask(draft.summary) } : {}),
           ...(draft.kind === 'recovered' ? { factTime: draft.factTime, ...(draft.reason !== undefined ? { reason: mask(draft.reason) } : {}) } : {}),
-          excerpts,
+          excerpts, basis: basisOf(r),
+          ...(draft.kind === 'refine' ? { expect: refineExpect(r, draft.summary !== undefined) } : { anchor: recoveredAnchor(refs, r.updatedAt) }),
         })
         continue
       }
-      const opId = `${ctx.runId}:drill:${++seq}`
-      const r = cand.record
       if (draft.kind === 'refine') {
         const op: ChangeOp = {
           id: opId, kind: 'edit', memoryId: r.id, scopeKey: scopeKeyOf(r), basis: [basisOf(r)], change: 'refine',
           patch: { content: draft.content, ...(draft.summary !== undefined ? { summary: draft.summary } : {}) },
-          expect: { content: r.content, ...(draft.summary !== undefined ? { summary: r.summary } : {}) },
+          expect: refineExpect(r, draft.summary !== undefined),
         }
         const o = (await ctx.apply([op])).outcomes.find(x => x.opId === opId)
         if (o?.kind === 'applied') ctx.drillLog.filled.push({ memoryId: r.id, gap: request.gap, kind: 'refine', opId, excerpts })
@@ -380,3 +386,154 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
     }
   },
 })
+
+/** 细化要核对的原值：正文，稿带摘要时连同摘要。 */
+const refineExpect = (r: MemoryRecord, hasSummary: boolean): FieldPatch => ({ content: r.content, ...(hasSummary ? { summary: r.summary } : {}) })
+
+/**
+ * 采纳一份下钻稿的结果（同回看补记稿的采纳）：adopted 写下了，receiptOp 是回执的 op（可单撤）；
+ * failed 什么都没写、稿还待定：这次运行的条目读不出、补回稿要读的历史读不全，或稿本身不完整（见 isDrillProposalWellFormed）。
+ */
+export type AdoptDrillResult = { kind: 'adopted'; memoryId: string; receiptOp: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'busy' } | { kind: 'failed' }
+
+type DrillProposal = DrillDownReport['proposals'][number]
+
+/**
+ * 一份下钻稿此刻能不能采纳：有 id（上一个发布版写的稿没有）、还是待定的、稿本身完整（isDrillProposalWellFormed），
+ * 且所在的运行没有整次撤销过（batchUndoneAt，撤没撤干净都算）。报告里的按钮和稿数用它；采纳在写入段里按它复核。
+ */
+export function isDrillProposalAdoptable(proposal: DrillProposal, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview' | 'workspaces'>): boolean {
+  return isDrillProposalOpen(proposal, entry) && isDrillProposalWellFormed(proposal, entry)
+}
+
+/** 稿还待定、有 id，所在的运行没有整次撤销过。 */
+function isDrillProposalOpen(proposal: Pick<DrillProposal, 'id' | 'state'>, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>): boolean {
+  return proposal.id !== undefined && proposal.state === 'open' && batchUndoneAt(entry) === undefined
+}
+
+/**
+ * 稿本身完整、对得上：种类是细化或补回；依据（basis）指着卡上那条记忆，作用域是这次运行的范围或全局；
+ * 细化带出稿时的原值（expect）；补回带摘要、事实时间和那一版的出处（自动补写写版本时用的几项）。
+ */
+function isDrillProposalWellFormed(p: DrillProposal, entry: Pick<PendingDecision, 'workspaces'>): boolean {
+  const label = entry.workspaces?.[0]
+  const basis = p.basis
+  if (label === undefined || basis === undefined || basis.memoryId !== p.memoryId) return false
+  if (basis.scopeKey !== GLOBAL_SCOPE_KEY && basis.scopeKey !== scopeKey(scopeOfLedger(label))) return false
+  if (p.kind === 'refine') return p.expect !== undefined
+  return p.kind === 'recovered' && p.summary !== undefined && p.factTime !== undefined && p.anchor !== undefined
+}
+
+/**
+ * 交给用户的一份下钻稿此刻在条目上的样子：failed 条目读不出（不能当成不在），或稿不完整（isDrillProposalWellFormed）；
+ * gone 条目或稿不在（没有 id 的旧稿认不出）；stale 已不是待定的，或运行整次撤销过。
+ * receipt：条目上已有的这份稿的补回回执（op 就是稿的 id），上次采纳记下了、没走完时才有。
+ */
+async function proposalOf(entryId: string, proposalId: string, deps: Pick<ReviewDraftDeps, 'decisions'>): Promise<
+  { kind: 'ok'; proposal: DrillProposal & Required<Pick<DrillProposal, 'basis'>>; label: string; receipt: RecoveredVersionReceipt | undefined } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }
+> {
+  const checked = await deps.decisions.getChecked(entryId)
+  if (checked.kind === 'unreadable') return { kind: 'failed' }
+  const entry = checked.kind === 'found' ? checked.entry : undefined
+  const proposal = entry?.drillDown?.proposals.find(p => p.id === proposalId)
+  const label = entry?.workspaces?.[0]
+  if (proposal === undefined || label === undefined) return { kind: 'gone' }
+  if (!isDrillProposalOpen(proposal, entry!)) return { kind: 'stale' }
+  if (!isDrillProposalWellFormed(proposal, entry!)) return { kind: 'failed' }
+  return { kind: 'ok', proposal: { ...proposal, basis: proposal.basis! }, label, receipt: entry!.recoveredVersions?.find(r => r.op === proposalId) }
+}
+
+/**
+ * 采纳交给用户的一份下钻稿（界面里用户点的）：占住这批条目，在写入段里复核稿还待定、这次运行已结束，再照自动补写的同一条路写：
+ * 细化是带 expect 的 edit 操作（经变更集，回执记进同一条目，稿改成已采纳是同一个操作日志行里的一步），
+ * 补回是 writeRecoveredVersion（回执先记、再写版本，写成后把稿改成已采纳）；条目上已有这份稿的补回回执时（上次没走完）
+ * 不再记回执、不另取版本标识，见 finishRecovered。目标出稿后改过回 stale、不在了回 gone，什么都不写。
+ * 「稿已采纳」步骤的处理器要已登记（reviewSteps）。
+ */
+export async function adoptDrillProposal(entryId: string, proposalId: string, deps: ReviewDraftDeps): Promise<AdoptDrillResult> {
+  const release = await deps.decisions.hold(entryId)
+  if (release === undefined) return { kind: 'busy' }
+  try {
+    if (!deps.store.hasStep(CHANGE_RECEIPT_STEP)) deps.store.registerSteps(ledgerSteps(deps.decisions, deps.log))
+    return await deps.store.writeSection(async (): Promise<AdoptDrillResult> => {
+      const found = await proposalOf(entryId, proposalId, deps)
+      if (found.kind !== 'ok') return found
+      const scope = scopeOfLedger(found.label)
+      if (await isDreamsRunning(scope, deps)) return { kind: 'busy' }
+      const { proposal: p } = found
+      const { basis } = p
+      if (p.kind === 'refine') {
+        const op: ChangeOp = {
+          id: proposalId, kind: 'edit', memoryId: basis.memoryId, scopeKey: basis.scopeKey, basis: [basis], change: 'refine',
+          patch: { content: p.content, ...(p.summary !== undefined ? { summary: p.summary } : {}) }, expect: p.expect!,
+        }
+        const r = await applyChangeset([op], {
+          entryId, by: 'gui', at: deps.now(), isSecretChecked: false, isUserConfirmed: true,
+          afterCommit: () => [drillProposalAdoptedStep({ entryId, proposalId })],
+        }, { store: deps.store, snapshots: deps.snapshots, decisions: deps.decisions, ...(deps.log !== undefined ? { log: deps.log } : {}) })
+        const o = r.outcomes[0]!
+        if (o.kind === 'applied') return { kind: 'adopted', memoryId: o.memoryId, receiptOp: o.writeOp }
+        return o.kind === 'skipped' && (o.reason === 'gone' || o.reason === 'moved') ? { kind: 'gone' } : { kind: 'stale' }
+      }
+      const anchor = p.anchor!
+      const draft = { kind: 'recovered' as const, content: p.content, summary: p.summary!, factTime: p.factTime!, ...(p.reason !== undefined ? { reason: p.reason } : {}) }
+      const input = {
+        op: proposalId, basis, endedAt: anchor.at,
+        build: (current: MemoryRecord, versionId: string) => recoveredVersion(current, { draft, anchor, versionId, op: proposalId, at: deps.now() }),
+      }
+      if (found.receipt === undefined) {
+        const written = await writeRecoveredVersion(entryId, scope, input, 'gui', deps)
+        if (written.kind !== 'applied') {
+          return written.kind === 'entry-gone' || written.reason === 'gone' ? { kind: 'gone' }
+            : written.reason === 'history-unreadable' ? { kind: 'failed' } : { kind: 'stale' }
+        }
+      } else {
+        const finished = await finishRecovered(entryId, found.receipt, scope, input, deps)
+        if (finished !== 'written') return { kind: finished }
+      }
+      await deps.decisions.markDrillProposalAdopted(entryId, proposalId, proposalId)
+      return { kind: 'adopted', memoryId: basis.memoryId, receiptOp: proposalId }
+    })
+  } finally {
+    await release().catch(() => {})
+  }
+}
+
+/**
+ * 上次采纳补回稿已记下回执、没走完（版本写失败，或标已采纳没写成）：这一层已有这份稿写的版本（writes 里的 op 是稿的 id）就不再写；
+ * 没有就按首次采纳同一个比较（recoverBlock）复核再写。回执里的版本标识已被别的版本占了（另一份稿刚好取到同一个），
+ * 换一个没人用的标识、先把回执改成它再写，撤销按回执找到的就是这份稿写的那一版。这一层历史读不全回 failed，什么都不写。
+ * written 之后由调用方标已采纳。
+ */
+async function finishRecovered(
+  entryId: string, receipt: RecoveredVersionReceipt, scope: Scope, input: { basis: OpBasis; endedAt: number; build: RecoverVersionInput['build'] }, deps: ReviewDraftDeps,
+): Promise<'written' | 'failed' | 'gone' | 'stale'> {
+  const found = await deps.store.locate(receipt.memoryId, scope)
+  if (found === undefined || scopeKeyOf(found.record) !== receipt.scopeKey) return 'gone'
+  const layer = layerOf(found)
+  const listing = await deps.store.history.list(layer, found.record.id)
+  if (!listing.isComplete) return 'failed'
+  if (listing.versions.some(v => v.writes.some(w => w.op === receipt.op))) return 'written'
+  // 读完历史再定位一次复核（同 writeRecoveredVersion），版本按这次读到的拼
+  const again = await deps.store.locate(receipt.memoryId, scope)
+  const blocked = recoverBlock(again, input.basis, 'gui', deps.now())
+  if (blocked !== undefined) return blocked === 'gone' ? 'gone' : 'stale'
+  const taken = listing.versions.map(v => v.versionId)
+  const versionId = taken.includes(receipt.versionId) ? newVersionId(input.endedAt, taken) : receipt.versionId
+  const version = recoveredVersionAt(again!, versionId, input.build)
+  if (version === undefined) return 'stale'
+  if (versionId !== receipt.versionId) await deps.decisions.updateRecoveredVersion(entryId, { ...receipt, versionId })
+  await deps.store.history.write(layer, version)
+  return 'written'
+}
+
+/** 不用交给用户的一份下钻稿：只改稿的状态。dismissed 改了；stale 已不是待定的；gone 条目或稿不在；busy 这批条目正被别处处理。 */
+export async function dismissDrillProposal(entryId: string, proposalId: string, deps: Pick<ReviewDraftDeps, 'store' | 'decisions'>): Promise<'dismissed' | 'stale' | 'gone' | 'busy'> {
+  const release = await deps.decisions.hold(entryId)
+  if (release === undefined) return 'busy'
+  try {
+    return await deps.store.writeSection(() => deps.decisions.dismissDrillProposal(entryId, proposalId))
+  } finally {
+    await release().catch(() => {})
+  }
+}

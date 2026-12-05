@@ -1,15 +1,19 @@
 /**
- * 运行记录：每次运行一行可折叠的标题「时间 · 状态」，行尾「撤销这次全部」；展开后一行计数，再按组逐项：
- * 直接做了的、直接处理的矛盾、整理索引、下钻、回看补记（按会话分小段）。最近一次展开，其余收起，超过 5 次的收进「展开更早的」。
+ * 运行记录：每次运行一行可折叠的标题「时间 · 状态」，行尾「撤销这次全部」。最近一次展开，其余收起，超过 5 次的收进「展开更早的」。
+ * 展开后依次是：一行概要（改了几条记忆、整理了几个主题、几份稿等你看）→「改了哪些记忆」，一条改动一行
+ * （处理矛盾、补上的内容、采纳过的稿、回看补记写下的都在这里），先露 5 行 → 主题名 → 「有 N 份稿等你看」→「看了哪些对话」（默认收起）。
+ * - 一行写记忆名和一句白话：标签写加了、去掉了哪些（只有一侧读得到时那一侧照列标签）；时间类字段、召回档位直接写改前改后，
+ *   有效期按日期写；名称、摘要、正文的改前改后收在「看改前改后」里。不放依据引文。
  * - 撤销按钮能不能点只作提示，以点下时 undo 的结果为准；正在运行的那次显示、不能撤；改前快照过了保留期的不给按钮，写过期。
- *   直接做了的、矛盾处理组、补记写下的、采纳过的稿、下钻补上的都按报告里的回执 op 给单撤。
- * - 整批撤销先原位确认；全有或全无，被挡住时写卡在哪一项（失败结果的 undoBlock），名称点了展开这次运行、把焦点放到那一项。
+ *   每行按报告里的回执 op 给单撤。
+ * - 整批撤销先原位确认；全有或全无，被挡住时写卡在哪一项（失败结果的 undoBlock），名称点了展开这次运行和整份清单、把焦点放到那一项。
  *   要动别的项目时同其他命令原位确认，确认后带 allowCrossWorkspace 重发。
- * - 直接做了的每项写一句后果，展开写依据（没有时写明没有）和逐字段的改前改后。
- *   没有补记报告的运行撤完后条目就没了，这次停留期间仍按上一次见到的列着、标已整批撤销。
- * - 模型写的理由、节选、会话标题按纯文本显示；不认识的种类、状态、原因走通用文案并带原文代码。
+ *   没有补记报告的运行撤完后条目就没了，这次停留期间仍按上一次见到的列着、标已整批撤销。整批撤销过的运行只在标题写一次，各行不再挂已撤销。
+ *   整批撤销有没撤成的（这次停留里跳过了几处，或报告说没撤完）不标已整批撤销：剩下的照常能逐项撤、能再撤一次全部，写一句没撤完。
+ * - 「展开其余 N 条」「展开更早的 N 次」之后焦点落到新露出的第一项。
+ * - 模型写的理由、会话标题、记忆名按纯文本显示；不认识的种类、状态、原因走通用文案并带原文代码。
  */
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { DreamsRunReport } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
@@ -18,21 +22,29 @@ import type { BorrowedSession } from '../gateway.ts'
 import { formatCalendarDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
+import { RECALL_MODES } from '../settings/config.ts'
 import { FlashRow } from '../library/shared.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
+import { focusRevealed } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
 import { nameOf, scopedName, sessionTitle } from './DraftCards.tsx'
-import type { ReportLoad, ReviewItem } from './report.ts'
+import { draftsOf, isActionableDraft, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
 
 /** 先列几次。 */
 const SHOWN = 5
+/** 一次运行的改动先露几行。 */
+const SHOWN_ROWS = 5
+/** 主题名先列几个。 */
+const SHOWN_TOPICS = 3
+/** 行里直接写的改前改后，值超过这么长截断。 */
+const INLINE_MAX = 60
 
 /** 整批撤销的结果：做成（没撤的处数）或被挡住。 */
 type WholeUndo = { kind: 'undone'; skipped: number } | { kind: 'blocked'; block: UndoBlock | undefined }
 
-export function RunReport({ scope, session, load, isOff, retentionDays, focus, now, onChanged }: {
+export function RunReport({ scope, session, load, isOff, retentionDays, focus, now, onChanged, onShowDrafts }: {
   scope: PageScope
   session: BorrowedSession
   load: ReportLoad
@@ -44,11 +56,20 @@ export function RunReport({ scope, session, load, isOff, retentionDays, focus, n
   focus?: { entryId: string; nonce: number } | undefined
   now: number
   onChanged: () => void
+  /** 点了「有 N 份稿等你看」：滚到等你看的稿、聚焦第一份。 */
+  onShowDrafts: () => void
 }) {
   const t = useT()
   const runner = useCommandRunner(session)
   const [isMore, setMore] = useState(false)
   const [whole, setWhole] = useState<ReadonlyMap<string, WholeUndo>>(new Map())
+  const root = useRef<HTMLElement>(null)
+  const isRevealingRun = useRef(false)
+  useLayoutEffect(() => {
+    if (!isRevealingRun.current) return
+    isRevealingRun.current = false
+    focusRevealed(root.current?.querySelectorAll<HTMLElement>('.pm-dreams-run-item')[SHOWN])
+  })
   const seen = useRef(new Map<string, DreamsRunReport>())
   const runs = load.kind === 'ready' ? load.report.runs : []
   for (const r of runs) seen.current.set(r.entryId, r)
@@ -82,18 +103,19 @@ export function RunReport({ scope, session, load, isOff, retentionDays, focus, n
                   now={now}
                   onWhole={(w) => { setWhole(prev => new Map(prev).set(r.entryId, w)); if (w.kind === 'undone') onChanged() }}
                   onChanged={onChanged}
+                  onShowDrafts={onShowDrafts}
                 />
               ))}
             </ul>
           )}
         {!isMore && list.length > SHOWN
-          ? <button type="button" className="pm-link pm-dreams-more" onClick={() => { setMore(true) }}>{t('dreams.runs.more', { n: formatNumber(list.length - SHOWN) })}</button>
+          ? <button type="button" className="pm-link pm-dreams-more" onClick={() => { isRevealingRun.current = true; setMore(true) }}>{t('dreams.runs.more', { n: formatNumber(list.length - SHOWN) })}</button>
           : null}
       </>
     )
   }
   return (
-    <section className="pm-dreams-block" aria-label={t('dreams.runs.title')}>
+    <section ref={root} className="pm-dreams-block" aria-label={t('dreams.runs.title')}>
       <div className="pm-dreams-block-head"><h2 className="pm-dreams-block-title">{t('dreams.runs.title')}</h2></div>
       {body}
     </section>
@@ -107,8 +129,15 @@ const STOP_REASONS: Record<string, LocaleKey> = {
   'model-unavailable': 'dreams.runs.stop.modelUnavailable',
 }
 
+/**
+ * 这次运行已整批撤销、一处不剩：报告说 undone，或这次停留里整批撤销做成且没有跳过的。
+ * 整批撤销跳过了几处（或刷新后报告说没撤完）时剩下的照常能撤，不算。
+ */
+const isWhollyUndone = (run: DreamsRunReport, whole: WholeUndo | undefined) =>
+  run.state === 'undone' || (whole?.kind === 'undone' && whole.skipped === 0)
+
 function stateText(t: Translate, run: DreamsRunReport, whole: WholeUndo | undefined): string {
-  if (whole?.kind === 'undone' || run.state === 'undone') return t('dreams.runs.state.undone')
+  if (isWhollyUndone(run, whole)) return t('dreams.runs.state.undone')
   switch (run.state) {
     case 'running': return t('dreams.runs.state.running')
     case 'finished': return t('dreams.runs.state.finished')
@@ -123,10 +152,29 @@ function stateText(t: Translate, run: DreamsRunReport, whole: WholeUndo | undefi
   }
 }
 
+type Change = DreamsRunReport['changes'][number]
+type Detail = NonNullable<Change['details']>[number]
+type Filled = NonNullable<DreamsRunReport['drill']>['filled'][number]
+
+/** 认得的改动种类：徽标和后果句都按它取文案。 */
 const CHANGE_KINDS = ['create', 'edit', 'forget', 'keep', 'corroborate', 'set-validity', 'set-recall', 'link'] as const
-const changeChip = (t: Translate, change: DreamsRunReport['changes'][number]) =>
-  t(change.group !== undefined ? 'dreams.change.group'
-    : (CHANGE_KINDS as readonly string[]).includes(change.kind) ? `dreams.change.${change.kind as (typeof CHANGE_KINDS)[number]}` : 'dreams.change.other')
+/** 改前改后要展开看的字段（可能很长）；其余字段直接写在行里。 */
+const FOLD_FIELDS: readonly string[] = ['name', 'summary', 'content']
+/** 写得出改了什么字段的种类；其余种类只写一句后果。 */
+const FIELD_KINDS: readonly string[] = ['edit', 'set-validity', 'set-recall']
+
+/** 「只改了标签」：这条改动的 details 字段集合只有 tags。 */
+const isTagsOnly = (change: Change) => {
+  const fields = new Set(change.details?.flatMap(d => d.fields) ?? [])
+  return fields.size === 1 && fields.has('tags')
+}
+
+/** 徽标按实际动作写：成组的写合并；只改了标签写已改标签；不认识的种类写已改动。 */
+function changeChip(t: Translate, change: Change): string {
+  if (change.group !== undefined) return t('dreams.change.group')
+  if (change.kind === 'edit' && isTagsOnly(change)) return t('dreams.change.tags')
+  return (CHANGE_KINDS as readonly string[]).includes(change.kind) ? t(`dreams.change.${change.kind as (typeof CHANGE_KINDS)[number]}`) : t('dreams.change.other')
+}
 
 /** 一段文案里嵌一段原文代码（等宽字）：文案用 {code} 占位。 */
 function withCode(text: string, code: string): ReactNode {
@@ -134,7 +182,21 @@ function withCode(text: string, code: string): ReactNode {
   return <>{before}<code className="pm-dreams-code">{code}</code>{after}</>
 }
 
-function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, now, onWhole, onChanged }: {
+/** 清单里的一行：头（徽标和名字，或一整句）、下面的白话句、可展开的改前改后、撤销位。 */
+type Row = {
+  key: string
+  /** 这一行代表的回执 op：整批撤销被其中任一条挡住时按它找到这一行。 */
+  ops: readonly string[]
+  /** 这一行改到的记忆：概要按它数改了几条记忆（同一条的几行只算一次）。 */
+  memoryIds: readonly string[]
+  head: ReactNode
+  lines: readonly ReactNode[]
+  details: readonly Detail[]
+  undo: ReactNode
+  feedbackId: string | undefined
+}
+
+function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, now, onWhole, onChanged, onShowDrafts }: {
   run: DreamsRunReport
   scope: PageScope
   isFirst: boolean
@@ -145,17 +207,27 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   now: number
   onWhole: (w: WholeUndo) => void
   onChanged: () => void
+  onShowDrafts: () => void
 }) {
   const t = useT()
   const [isOpen, setOpen] = useState(isFirst)
+  const [isAllRows, setAllRows] = useState(false)
   const [isConfirming, setConfirming] = useState(false)
   const [flashOp, setFlashOp] = useState<string>()
   // 这次停留里单撤做成的：重取的报告里那一项没了（矛盾组没了 op），仍按上一次见到的列着、写已撤销，名字也用那时显示的
   const [undoneKeys, setUndoneKeys] = useState<ReadonlySet<string>>(new Set())
-  const seenChanges = useRef(new Map<string, { change: DreamsRunReport['changes'][number]; name: string | undefined }>())
+  const seenChanges = useRef(new Map<string, { change: Change; name: string | undefined }>())
   for (const c of run.changes) seenChanges.current.set(c.op, { change: c, name: run.names[c.memoryId] })
+  const claimed = useRef(new Set<string>())
   const root = useRef<HTMLLIElement>(null)
+  const bodyId = useId()
   const isFocusingUndo = useRef(false)
+  const isRevealingRow = useRef(false)
+  useLayoutEffect(() => {
+    if (!isRevealingRow.current) return
+    isRevealingRow.current = false
+    focusRevealed(root.current?.querySelectorAll<HTMLElement>('.pm-dreams-rows > .pm-dreams-row')[SHOWN_ROWS])
+  })
   useEffect(() => {
     if (!isFocusingUndo.current || isConfirming) return
     isFocusingUndo.current = false
@@ -167,18 +239,12 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
     setOpen(true)
     root.current?.scrollIntoView?.({ block: 'start' })
   }, [focusNonce])
-  const isUndone = whole?.kind === 'undone' || run.state === 'undone'
+  const isUndone = isWhollyUndone(run, whole)
   const isRunning = run.state === 'running'
   const review = run.review
   const filled = run.drill?.filled ?? []
-  // 补记写下的回执在回看补记那一段列，不在「直接做了的」里重复
-  const reviewOps = new Set((review?.items ?? []).flatMap(i => (i.receiptOp !== undefined ? [i.receiptOp] : [])))
-  const gone = [...seenChanges.current.values()].map(s => s.change).filter(c => undoneKeys.has(opKey(run.entryId, c.op)) && !run.changes.some(x => x.op === c.op))
-  const changes = [...run.changes, ...gone].filter(c => !reviewOps.has(c.op))
-  // 下钻补写的回执也在「直接做了的」里：那里给撤销，下钻那一行只列内容
-  const listedOps = new Set(changes.flatMap(c => c.ops ?? [c.op]))
   const hasUndoable = run.changes.length > 0 || run.indexOps > 0 || run.results.some(r => r.op !== undefined)
-    || filled.some(f => f.receiptOp !== undefined && f.isUndone !== true)
+    || [...filled, ...(run.drill?.proposals ?? [])].some(f => f.receiptOp !== undefined && f.isUndone !== true)
   const created = run.changes.filter(c => c.kind === 'create').length
   const wholeKey = `whole|${run.entryId}`
 
@@ -212,25 +278,92 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const doneChip = <Chip variant="result">{t('dreams.runs.undone')}</Chip>
   const doneText = (key: string) => (undoneKeys.has(key) ? doneChip : null)
   const expiredNote = <span className="pm-dreams-row-note">{t('dreams.runs.expired', { n: formatNumber(retentionDays) })}</span>
-  /** 一个回执的撤销位：做成了写已撤销，过了保留期写过期，否则给按钮。 */
+  /** 一个回执的撤销位：整批撤销过的不写（标题已写），做成了写已撤销，过了保留期写过期，否则给按钮。 */
   const undoSlot = (op: string, memoryId: string | undefined, blockReason: string | undefined) => {
+    if (isUndone) return null
     const key = opKey(run.entryId, op)
     return doneText(key) ?? (blockReason === 'expired' ? expiredNote : undoButton(key, op, memoryId))
   }
+  /** 补上的、采纳的稿、回看补记写下的这一行的撤销位：报告说回执已撤的写已撤销（整批撤销过的不写），其余同 undoSlot。 */
+  const receiptUndo = (isRowUndone: boolean, op: string | undefined, memoryId: string | undefined, blockReason: string | undefined) =>
+    (isUndone ? null : isRowUndone ? doneChip : op === undefined ? null : undoSlot(op, memoryId, blockReason))
+
+  // 补上的、采纳的稿、回看补记写下的各自成一行；同一回执的改动并进那一行（带它的改前改后），不再单列
+  const receiptItems = (review?.items ?? []).filter(i => i.receiptOp !== undefined)
+  const adopted = (run.drill?.proposals ?? []).filter(p => p.receiptOp !== undefined)
+  // 这次停留里被这几种行认领过的回执 op：撤完后报告里没了回执，也不再当成一条单独的改动列出来
+  for (const op of [...receiptItems.map(i => i.receiptOp!), ...filled.flatMap(f => (f.receiptOp === undefined ? [] : [f.receiptOp])), ...adopted.map(p => p.receiptOp!)]) claimed.current.add(op)
+  const gone = [...seenChanges.current.values()].map(s => s.change).filter(c => undoneKeys.has(opKey(run.entryId, c.op)) && !run.changes.some(x => x.op === c.op))
+  const allChanges = [...run.changes, ...gone]
+  const detailsOf = (op: string | undefined) => (op === undefined ? [] : allChanges.find(c => (c.ops ?? [c.op]).includes(op) && c.kind === 'edit')?.details ?? [])
+  const receiptRow = (key: string, op: string | undefined, memoryId: string | undefined, head: ReactNode, lines: readonly ReactNode[], details: readonly Detail[], undo: ReactNode): Row => ({
+    key, ops: op === undefined ? [] : [op], memoryIds: memoryId === undefined ? [] : [memoryId], head: <span className="pm-dreams-row-text">{head}</span>, lines, details, undo,
+    feedbackId: op === undefined ? undefined : opKey(run.entryId, op),
+  })
+  const rows: Row[] = [
+    ...allChanges.filter(c => !(c.ops ?? [c.op]).some(op => claimed.current.has(op))).map((c): Row => ({
+      key: `c|${c.op}`, ops: c.ops ?? [c.op], memoryIds: [c.memoryId],
+      head: (
+        <>
+          <Chip variant="result">{changeChip(t, c)}</Chip>
+          <span className="pm-dreams-row-text">{t('dreams.quoted', { text: seenChanges.current.get(c.op)?.name ?? t('dreams.runs.gone') })}</span>
+        </>
+      ),
+      lines: changeLines(t, c, now), details: c.kind === 'edit' ? foldDetails(c.details ?? []) : [],
+      undo: undoSlot(c.op, c.memoryId, c.blockReason), feedbackId: opKey(run.entryId, c.op),
+    })),
+    ...run.results.map((r): Row => {
+      // 按组记：撤过的组重取后没有 op
+      const key = `group|${run.entryId}|${r.group}`
+      return {
+        key, ops: r.ops ?? (r.op === undefined ? [] : [r.op]), memoryIds: [r.newer, r.older],
+        head: (
+          <>
+            {r.isImportant === true ? <Chip variant="neutral">{t('dreams.result.important')}</Chip> : null}
+            <span className="pm-dreams-row-text">{t('dreams.result.replaced', { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
+          </>
+        ),
+        lines: [
+          <span key="reason" className="pm-dreams-oneline" title={r.reason}>{r.reason}</span>,
+          // 有上限的时刻就按界面语言拼句；旧报告只有服务端存的整句，照原样显示
+          ...(r.olderBoundAt !== undefined ? [t('dreams.result.olderBound', { date: formatCalendarDay(r.olderBoundAt, now, t) })]
+            : r.olderBoundNote !== undefined ? [r.olderBoundNote] : []),
+        ],
+        details: [],
+        undo: r.op === undefined ? (isUndone ? null : doneChip)
+          : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, r.newer)),
+        feedbackId: key,
+      }
+    }),
+    ...filled.map(f => receiptRow(
+      `f|${f.opId}`, f.receiptOp, f.memoryId, filledText(t, run, f), [], foldDetails(detailsOf(f.receiptOp)),
+      receiptUndo(f.isUndone === true, f.receiptOp, f.memoryId, f.blockReason),
+    )),
+    ...adopted.map(p => receiptRow(
+      `p|${p.receiptOp!}`, p.receiptOp, p.memoryId, filledText(t, run, p), [], foldDetails(detailsOf(p.receiptOp)),
+      receiptUndo(p.isUndone === true, p.receiptOp, p.memoryId, p.blockReason),
+    )),
+    ...receiptItems.map(item => receiptRow(
+      `r|${item.id}`, item.receiptOp, item.memoryId, reviewItemText(t, run, item),
+      item.action === 'handed' && item.draftState !== 'open' ? [handedState(t, item)] : [], [],
+      // 交给你的稿采纳后又撤：状态行已写，不再挂已撤销
+      item.isUndone === true && item.action === 'handed' ? null : receiptUndo(item.isUndone === true, item.receiptOp, item.memoryId, item.blockReason),
+    )),
+  ]
+  const shownRows = isAllRows ? rows : rows.slice(0, SHOWN_ROWS)
   const flashProps = (ops: readonly string[]) => {
     const isFlashing = flashOp !== undefined && ops.includes(flashOp)
-    return { flashing: isFlashing, takesFocus: isFlashing, onFlashEnd: () => { setFlashOp(undefined) } }
+    // 一直能接焦点：闪完拿掉 tabIndex 会让焦点掉到页面上；展开其余之后焦点也落在行上
+    return { flashing: isFlashing, takesFocus: true, onFlashEnd: () => { setFlashOp(undefined) } }
   }
 
-  const corroborated = review?.items.filter(i => i.action === 'corroborated').length ?? 0
-  const counts = [
-    changes.length > 0 ? t('dreams.runs.count.changes', { n: formatNumber(changes.length) }) : '',
-    run.results.length > 0 ? t('dreams.runs.count.results', { n: formatNumber(run.results.length) }) : '',
-    run.indexOps > 0 ? t('dreams.runs.count.index', { n: formatNumber(run.indexOps) }) : '',
-    filled.length > 0 ? t('dreams.runs.count.filled', { n: formatNumber(filled.length) }) : '',
-    (review?.items.filter(i => i.action === 'created').length ?? 0) > 0 ? t('dreams.runs.count.review', { n: formatNumber(review!.items.filter(i => i.action === 'created').length) }) : '',
-    corroborated > 0 ? t('dreams.runs.count.corroborated', { n: formatNumber(corroborated) }) : '',
-    (review?.items.filter(i => i.action === 'handed').length ?? 0) > 0 ? t('dreams.runs.count.handed', { n: formatNumber(review!.items.filter(i => i.action === 'handed').length) }) : '',
+  const topics = run.indexTopics ?? []
+  const drafts = draftsOf(run).filter(isActionableDraft).length
+  const changedMemories = new Set(rows.flatMap(r => r.memoryIds)).size
+  const summary = [
+    changedMemories > 0 ? t('dreams.runs.summary.changes', { n: formatNumber(changedMemories) }) : '',
+    topics.length > 0 ? t('dreams.runs.summary.topics', { n: formatNumber(topics.length) }) : run.indexOps > 0 ? t('dreams.index.line', { n: formatNumber(run.indexOps) }) : '',
+    drafts > 0 ? t('dreams.runs.summary.drafts', { n: formatNumber(drafts) }) : '',
   ].filter(s => s !== '')
   const block = whole?.kind === 'blocked' ? whole.block : undefined
   const isBlocked = whole?.kind === 'blocked'
@@ -239,7 +372,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   return (
     <li ref={root} className="pm-dreams-run-item">
       <div className="pm-dreams-run-head">
-        <button type="button" className="pm-dreams-run-toggle" aria-expanded={isOpen} onClick={() => { setOpen(!isOpen) }}>
+        <button type="button" className="pm-dreams-run-toggle" aria-expanded={isOpen} aria-controls={bodyId} onClick={() => { setOpen(!isOpen) }}>
           {t('dreams.runs.head', { time: formatDayTime(run.at, now, t), state: stateText(t, run, whole) })}
           {scope.kind === 'all' ? <Chip variant="neutral">{scopeLabel(run.scope, t)}</Chip> : null}
         </button>
@@ -262,7 +395,9 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
           </div>
         )
         : null}
-      {whole?.kind === 'undone' && whole.skipped > 0 ? <p className="pm-dreams-note">{t('dreams.runs.undoAll.skipped', { n: formatNumber(whole.skipped) })}</p> : null}
+      {whole?.kind === 'undone' && whole.skipped > 0
+        ? <p className="pm-dreams-note">{t('dreams.runs.undoAll.skipped', { n: formatNumber(whole.skipped) })}</p>
+        : run.isUndoIncomplete === true && !isUndone ? <p className="pm-dreams-note">{t('dreams.runs.undoAll.incomplete')}</p> : null}
       {isBlocked && !wholeBusy
         ? (
           <p className="pm-pending-error pm-dreams-blocked" role="alert">
@@ -272,6 +407,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
                 ? t('dreams.runs.undoAll.blocked.unknown')
                 : blockedText(t, block, nameOf(t, run, block.memoryId), retentionDays, () => {
                   setOpen(true)
+                  setAllRows(true)
                   setFlashOp(block.op)
                 })}
             </span>
@@ -281,83 +417,34 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
       <CommandFeedback runner={runner} id={wholeKey} />
       {isOpen
         ? (
-          <div className="pm-dreams-run-body">
-            <p className="pm-dreams-note">{counts.length > 0 ? counts.join(t('dreams.runs.count.sep')) : t('dreams.runs.nothing')}</p>
-            {changes.length > 0
+          <div id={bodyId} className="pm-dreams-run-body">
+            <p className="pm-dreams-note">{summary.length > 0 ? summary.join(t('dreams.runs.summary.sep')) : t('dreams.runs.nothing')}</p>
+            {isUndone && review?.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}
+            {rows.length > 0
               ? (
-                <Group title={t('dreams.runs.group.changes')}>
-                  {changes.map(c => (
-                    <FlashRow key={c.op} className="pm-dreams-row" {...flashProps(c.ops ?? [c.op])}>
+                <ul className="pm-dreams-rows" aria-label={t('dreams.runs.changes')}>
+                  {shownRows.map(row => (
+                    <FlashRow key={row.key} className="pm-dreams-row" {...flashProps(row.ops)}>
                       <div className="pm-dreams-row-main">
-                        <Chip variant="result">{changeChip(t, c)}</Chip>
-                        <span className="pm-dreams-row-text">{`「${seenChanges.current.get(c.op)?.name ?? t('dreams.runs.gone')}」`}</span>
-                        {undoSlot(c.op, c.memoryId, c.blockReason)}
+                        {row.head}
+                        {row.undo}
                       </div>
-                      <p className="pm-dreams-row-sub">{effectText(t, c)}</p>
-                      {c.details !== undefined || c.excerpts !== undefined ? <ChangeDetails change={c} /> : null}
-                      <CommandFeedback runner={runner} id={opKey(run.entryId, c.op)} />
+                      {row.lines.map((line, i) => <p key={i} className="pm-dreams-row-sub">{line}</p>)}
+                      {row.details.length > 0 ? <ChangeDetails details={row.details} /> : null}
+                      {row.feedbackId === undefined ? null : <CommandFeedback runner={runner} id={row.feedbackId} />}
                     </FlashRow>
                   ))}
-                </Group>
+                </ul>
               )
               : null}
-            {run.results.length > 0
-              ? (
-                <Group title={t('dreams.runs.group.results')}>
-                  {run.results.map((r) => {
-                    // 按组记：撤过的组重取后没有 op
-                    const key = `group|${run.entryId}|${r.group}`
-                    return (
-                      <FlashRow key={r.group} className="pm-dreams-row" {...flashProps(r.ops ?? (r.op === undefined ? [] : [r.op]))}>
-                        <div className="pm-dreams-row-main">
-                          {r.isImportant === true ? <Chip variant="neutral">{t('dreams.result.important')}</Chip> : null}
-                          <span className="pm-dreams-row-text">{t('dreams.result.replaced', { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
-                          {r.op === undefined ? (isUndone ? null : doneChip)
-                            : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, r.newer))}
-                        </div>
-                        <p className="pm-dreams-row-sub">{r.reason}</p>
-                        {r.excerpts.map(e => <p key={`${e.sessionId}|${e.seq}`} className="pm-dreams-evidence">{`「${e.text}」`}</p>)}
-                        {/* 有上限的时刻就按界面语言拼句；旧报告只有服务端存的整句，照原样显示 */}
-                        {r.olderBoundAt !== undefined ? <p className="pm-dreams-row-sub">{t('dreams.result.olderBound', { date: formatCalendarDay(r.olderBoundAt, now, t) })}</p>
-                          : r.olderBoundNote !== undefined ? <p className="pm-dreams-row-sub">{r.olderBoundNote}</p> : null}
-                        <CommandFeedback runner={runner} id={key} />
-                      </FlashRow>
-                    )
-                  })}
-                </Group>
-              )
+            {!isAllRows && rows.length > SHOWN_ROWS
+              ? <button type="button" className="pm-link pm-dreams-more" onClick={() => { isRevealingRow.current = true; setAllRows(true) }}>{t('dreams.runs.moreRows', { n: formatNumber(rows.length - SHOWN_ROWS) })}</button>
               : null}
-            {run.indexOps > 0 ? <p className="pm-dreams-row-sub">{t('dreams.index.line', { n: formatNumber(run.indexOps) })}</p> : null}
-            {run.drill !== undefined
-              ? (
-                <Drill
-                  run={run}
-                  renderFilled={(f) => {
-                    const op = f.receiptOp
-                    const isListed = op !== undefined && listedOps.has(op)
-                    return {
-                      flash: flashProps(op === undefined || isListed ? [] : [op]),
-                      undo: f.isUndone === true ? doneChip : op === undefined || isListed ? null : undoSlot(op, f.memoryId, f.blockReason),
-                      feedback: op === undefined || isListed ? null : <CommandFeedback runner={runner} id={opKey(run.entryId, op)} />,
-                    }
-                  }}
-                />
-              )
+            {topics.length > 0 ? <p className="pm-dreams-row-sub">{topicsText(t, topics)}</p> : null}
+            {drafts > 0
+              ? <button type="button" className="pm-link pm-dreams-more" onClick={onShowDrafts}>{t(drafts === 1 ? 'dreams.runs.drafts.one' : 'dreams.runs.drafts', { n: formatNumber(drafts) })}</button>
               : null}
-            {review !== undefined
-              ? (
-                <ReviewPart
-                  run={run}
-                  isUndone={isUndone}
-                  flashOf={item => flashProps(item.receiptOp === undefined ? [] : [item.receiptOp])}
-                  renderUndo={(item) => {
-                    if (item.receiptOp === undefined || item.isUndone === true) return null
-                    return undoSlot(item.receiptOp, item.memoryId, item.blockReason)
-                  }}
-                  renderFeedback={item => item.receiptOp === undefined ? null : <CommandFeedback runner={runner} id={opKey(run.entryId, item.receiptOp)} />}
-                />
-              )
-              : null}
+            {review !== undefined ? <Sessions run={run} receipts={new Set(receiptItems.map(i => i.id))} /> : null}
           </div>
         )
         : null}
@@ -371,59 +458,145 @@ function confirmText(t: Translate, created: number, retentionDays: number): stri
     : t('dreams.runs.undoAll.confirm')
 }
 
-const EFFECT_KINDS = ['create', 'edit', 'forget', 'keep', 'corroborate', 'set-validity', 'set-recall', 'link'] as const
 const FIELDS = ['name', 'summary', 'content', 'tags', 'factTime', 'validFrom', 'validTo', 'recall'] as const
 const fieldName = (t: Translate, field: string) => ((FIELDS as readonly string[]).includes(field) ? t(`dreams.field.${field as (typeof FIELDS)[number]}`) : field)
+/** 句首的字段名：首字母大写（英文的字段名在句中小写）。 */
+const fieldTitle = (t: Translate, field: string) => {
+  const name = fieldName(t, field)
+  return name.charAt(0).toLocaleUpperCase() + name.slice(1)
+}
+/** 有效期两个字段：报告里存的是毫秒数（早于 1970 年的是负数），按日期写。 */
+const DATE_FIELDS: readonly string[] = ['validFrom', 'validTo']
+/** 有效期字段的值读成毫秒数；不是整数的（读不成）返回 undefined，照原样写。 */
+const msOf = (field: string, text: string | undefined) => (text !== undefined && DATE_FIELDS.includes(field) && /^-?\d+$/.test(text) ? Number(text) : undefined)
 
-/** 直接做了的一项的后果：成组的说一起撤；改写说改了哪些字段；不认识的种类写通用说明带原文代码。 */
-function effectText(t: Translate, change: DreamsRunReport['changes'][number]): string {
-  if (change.group !== undefined) return t('dreams.effect.group', { n: formatNumber(change.ops?.length ?? 1) })
-  if (change.kind === 'edit') {
-    const fields = change.details?.flatMap(d => d.fields) ?? []
-    return fields.length === 0 ? t('dreams.effect.edit.unknown') : t('dreams.effect.edit', { fields: fields.map(f => fieldName(t, f)).join(t('dreams.effect.sep')) })
+/**
+ * 一条改动下面写的白话：成组的说一起撤；改写说改了名称、摘要、正文里的哪些（改前改后在折叠里）；
+ * 标签写加了、去掉了哪些；时间类字段、召回档位直接写改前改后；其余种类沿用一句后果，不认识的带原文代码。
+ */
+function changeLines(t: Translate, change: Change, now: number): string[] {
+  if (change.group !== undefined) return [t('dreams.effect.group', { n: formatNumber(change.ops?.length ?? 1) })]
+  const details = change.details ?? []
+  const inline = FIELD_KINDS.includes(change.kind) ? details.flatMap(d => d.fields.filter(f => !FOLD_FIELDS.includes(f)).flatMap(f => inlineLines(t, d, f, now))) : []
+  if (change.kind !== 'edit') {
+    // 调有效期、调档位写得出改前改后时就只写那一句
+    if (inline.length > 0) return inline
+    return [(CHANGE_KINDS as readonly string[]).includes(change.kind)
+      ? t(`dreams.effect.${change.kind as Exclude<(typeof CHANGE_KINDS)[number], 'edit'>}`)
+      : t('dreams.effect.other', { code: change.kind })]
   }
-  return (EFFECT_KINDS as readonly string[]).includes(change.kind)
-    ? t(`dreams.effect.${change.kind as Exclude<(typeof EFFECT_KINDS)[number], 'edit'>}`)
-    : t('dreams.effect.other', { code: change.kind })
+  const folded = [...new Set(details.flatMap(d => d.fields.filter(f => FOLD_FIELDS.includes(f))))]
+  if (folded.length === 0 && inline.length === 0) return [t('dreams.effect.edit.unknown')]
+  return [...(folded.length > 0 ? [t('dreams.effect.edit', { fields: folded.map(f => fieldName(t, f)).join(t('dreams.effect.sep')) })] : []), ...inline]
 }
 
-/** 「依据和改前改后」：展开写依据节选（没有时写明没有），再逐条逐字段写改前 → 改后。 */
-function ChangeDetails({ change }: { change: DreamsRunReport['changes'][number] }) {
-  const t = useT()
-  const [isOpen, setOpen] = useState(false)
-  const excerpts = change.excerpts ?? []
-  // 没有值的字段按服务端写的原因说；原因不认识或没写（上一个发布版的进程）写读不到
-  const value = (text: string | undefined, state: string | undefined) => text !== undefined ? t('dreams.details.value', { text })
+/** 一个字段的值怎么写：有值加引号；没有值按服务端写的原因说，原因不认识或没写（上一个发布版的进程）写读不到。 */
+function valueText(t: Translate, text: string | undefined, state: string | undefined): string {
+  return text !== undefined ? t('dreams.details.value', { text })
     : state === 'empty' ? t('dreams.details.empty')
       : state === 'changed' ? t('dreams.details.afterChanged')
         : state === 'unreadable' ? t('dreams.details.afterUnreadable')
           : t('dreams.details.unknown')
+}
+
+const clip = (text: string | undefined) => (text === undefined || text.length <= INLINE_MAX ? text : `${text.slice(0, INLINE_MAX)}…`)
+
+/** 标签值读成字符串数组；没有值（空）是空数组；不是合法的字符串数组返回 undefined。 */
+function tagsOf(text: string | undefined, state: string | undefined): string[] | undefined {
+  if (text === undefined) return state === 'empty' ? [] : undefined
+  try {
+    const value: unknown = JSON.parse(text)
+    return Array.isArray(value) && value.every(v => typeof v === 'string') ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 直接写在行里的一个字段：标签两侧都读得成数组时算出加了、去掉了哪些，否则每一侧单独写（读得成数组的按标签列，读不成的退回原字符串）；
+ * 有效期按日期写（不是数字的照原样；改前改后同一天、值不同时带上时刻，不然看不出改了什么）；其余写改前 → 改后，值过长截断。
+ */
+function inlineLines(t: Translate, d: Detail, field: string, now: number): string[] {
+  const sep = t('dreams.effect.sep')
+  if (field === 'tags') {
+    const before = d.before === undefined ? undefined : tagsOf(d.before.tags, d.beforeStates?.tags)
+    const after = tagsOf(d.after.tags, d.afterStates?.tags)
+    if (before !== undefined && after !== undefined) {
+      const added = after.filter(tag => !before.includes(tag))
+      const removed = before.filter(tag => !after.includes(tag))
+      return [
+        ...(added.length > 0 ? [t('dreams.effect.tagsAdded', { tags: added.join(sep) })] : []),
+        ...(removed.length > 0 ? [t('dreams.effect.tagsRemoved', { tags: removed.join(sep) })] : []),
+      ]
+    }
+  }
+  const beforeMs = msOf(field, d.before?.[field])
+  const afterMs = msOf(field, d.after[field])
+  const withTime = beforeMs !== undefined && afterMs !== undefined && beforeMs !== afterMs
+    && formatCalendarDay(beforeMs, now, t) === formatCalendarDay(afterMs, now, t)
+  const side = (text: string | undefined, state: string | undefined) => {
+    const tags = field === 'tags' && text !== undefined ? tagsOf(text, state) : undefined
+    if (tags !== undefined) return tags.length === 0 ? t('dreams.details.empty') : t('dreams.details.value', { text: tags.join(sep) })
+    const ms = msOf(field, text)
+    const shown = text === undefined ? undefined
+      : field === 'recall' ? recallName(t, text)
+        : ms !== undefined ? (withTime ? formatDayTime : formatCalendarDay)(ms, now, t)
+          : text
+    return valueText(t, clip(shown), state)
+  }
+  return [t('dreams.details.row', {
+    field: fieldTitle(t, field),
+    before: d.before === undefined ? t('dreams.details.beforeGone') : side(d.before[field], d.beforeStates?.[field]),
+    after: side(d.after[field], d.afterStates?.[field]),
+  })]
+}
+
+/** 召回档位写设置页上的名字；不认识的取值照原样。 */
+function recallName(t: Translate, value: string): string {
+  if (value === 'unlisted') return t('dreams.recall.unlisted')
+  return (RECALL_MODES as readonly string[]).includes(value) ? t(`settings.type.recall.${value as (typeof RECALL_MODES)[number]}`) : value
+}
+
+/** 只留要展开看的字段（名称、摘要、正文）。 */
+const foldDetails = (details: readonly Detail[]) =>
+  details.flatMap(d => (d.fields.some(f => FOLD_FIELDS.includes(f)) ? [{ ...d, fields: d.fields.filter(f => FOLD_FIELDS.includes(f)) }] : []))
+
+/** 「看改前改后」：逐条逐字段写改前、改后，全文不截断。 */
+function ChangeDetails({ details }: { details: readonly Detail[] }) {
+  const t = useT()
+  const [isOpen, setOpen] = useState(false)
+  const id = useId()
   return (
     <>
-      <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} onClick={() => { setOpen(!isOpen) }}>
+      <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} aria-controls={id} onClick={() => { setOpen(!isOpen) }}>
         {t('dreams.details.toggle')}
         <Icon name="chevronDownMedium" size={12} />
       </button>
       {isOpen
         ? (
-          <div className="pm-dreams-details">
-            {excerpts.length === 0
-              ? <p className="pm-dreams-row-sub">{t('dreams.details.noEvidence')}</p>
-              : excerpts.map(e => <p key={`${e.sessionId}|${e.seq}`} className="pm-dreams-evidence">{`「${e.text}」`}</p>)}
-            {(change.details ?? []).flatMap(d => d.fields.map(field => (
-              <p key={`${d.memoryId}|${field}`} className="pm-dreams-row-sub">
-                {t('dreams.details.row', {
-                  field: fieldName(t, field),
-                  before: d.before === undefined ? t('dreams.details.beforeGone') : value(d.before[field], d.beforeStates?.[field]),
-                  after: value(d.after[field], d.afterStates?.[field]),
-                })}
-              </p>
+          <div id={id} className="pm-dreams-details">
+            {details.flatMap(d => d.fields.map(field => (
+              <div key={`${d.memoryId}|${field}`} className="pm-dreams-diff">
+                <p className="pm-dreams-diff-field">{fieldTitle(t, field)}</p>
+                <p className="pm-dreams-row-sub">
+                  {t('dreams.details.before', { value: d.before === undefined ? t('dreams.details.beforeGone') : valueText(t, d.before[field], d.beforeStates?.[field]) })}
+                </p>
+                <p className="pm-dreams-row-sub">{t('dreams.details.after', { value: valueText(t, d.after[field], d.afterStates?.[field]) })}</p>
+              </div>
             )))}
           </div>
         )
         : null}
     </>
   )
+}
+
+/** 主题一行：列出名字，超过 3 个写另有几个。 */
+function topicsText(t: Translate, topics: readonly string[]): string {
+  const names = topics.slice(0, SHOWN_TOPICS).join(t('dreams.effect.sep'))
+  return topics.length > SHOWN_TOPICS
+    ? t('dreams.index.topicsMore', { names, n: formatNumber(topics.length - SHOWN_TOPICS) })
+    : t('dreams.index.topics', { names })
 }
 
 const opKey = (entryId: string, op: string) => `op|${entryId}|${op}`
@@ -441,102 +614,12 @@ function blockedText(t: Translate, block: UndoBlock, name: string, retentionDays
   )
 }
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="pm-dreams-group">
-      <h3 className="pm-dreams-group-title">{title}</h3>
-      <ul className="pm-dreams-rows">{children}</ul>
-    </div>
-  )
-}
-
-const DRILL_REASONS = ['session-gone', 'no-review', 'anchor-lost', 'empty'] as const
-
-type Filled = NonNullable<DreamsRunReport['drill']>['filled'][number]
-type FlashProps = { flashing: boolean; takesFocus: boolean; onFlashEnd: () => void }
-
-/** 下钻补上的一项写什么：补回历史版本、补写内容；不认识的种类写通用说明带原文代码。 */
-function filledText(t: Translate, run: DreamsRunReport, f: Filled): string {
+/** 补上的一项写什么：补回历史版本、补上缺的内容；不认识的种类写通用说明带原文代码。 */
+function filledText(t: Translate, run: DreamsRunReport, f: Filled | Proposal): string {
   const name = nameOf(t, run, f.memoryId)
   return f.kind === 'recovered' ? t('dreams.drill.recovered', { name })
     : f.kind === 'refine' ? t('dreams.drill.refine', { name })
       : t('dreams.drill.filledOther', { name, code: f.kind })
-}
-
-function Drill({ run, renderFilled }: {
-  run: DreamsRunReport
-  renderFilled: (f: Filled) => { flash: FlashProps; undo: ReactNode; feedback: ReactNode }
-}) {
-  const t = useT()
-  const [isOpen, setOpen] = useState(false)
-  const drill = run.drill!
-  return (
-    <div className="pm-dreams-group">
-      <h3 className="pm-dreams-group-title">{t('dreams.runs.group.drill')}</h3>
-      {drill.filled.length > 0
-        ? (
-          <ul className="pm-dreams-rows">
-            {drill.filled.map((f) => {
-              const { flash, undo, feedback } = renderFilled(f)
-              return (
-                <FlashRow key={f.opId} className="pm-dreams-row" {...flash}>
-                  <div className="pm-dreams-row-main">
-                    <span className="pm-dreams-row-text">{filledText(t, run, f)}</span>
-                    {undo}
-                  </div>
-                  {f.excerpts.map(e => <p key={`${e.sessionId}|${e.seq}`} className="pm-dreams-evidence">{`「${e.text}」`}</p>)}
-                  {feedback}
-                </FlashRow>
-              )
-            })}
-          </ul>
-        )
-        : null}
-      {drill.archivedSessionsRead > 0 ? <p className="pm-dreams-row-sub">{t('dreams.drill.archived', { n: formatNumber(drill.archivedSessionsRead) })}</p> : null}
-      {drill.unreadable.length > 0
-        ? (
-          <>
-            <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} onClick={() => { setOpen(!isOpen) }}>
-              {t('dreams.drill.unreadable', { n: formatNumber(drill.unreadable.length) })}
-              <Icon name="chevronDownMedium" size={12} />
-            </button>
-            {isOpen
-              ? (
-                <ul className="pm-dreams-rows">
-                  {drill.unreadable.map((u, i) => (
-                    <li key={i} className="pm-dreams-row-sub">
-                      {t('dreams.drill.unreadableRow', {
-                        name: nameOf(t, run, u.memoryId),
-                        reason: (DRILL_REASONS as readonly string[]).includes(u.reason)
-                          ? t(`dreams.drill.reason.${u.reason as (typeof DRILL_REASONS)[number]}`)
-                          : t('dreams.drill.reason.other', { code: u.reason }),
-                      })}
-                    </li>
-                  ))}
-                </ul>
-              )
-              : null}
-          </>
-        )
-        : null}
-      {drill.proposals.length > 0
-        ? (
-          <>
-            <p className="pm-dreams-row-sub">{t('dreams.drill.proposals')}</p>
-            <ul className="pm-dreams-rows">
-              {drill.proposals.map((p, i) => (
-                <li key={i} className="pm-dreams-row">
-                  <span className="pm-dreams-row-text pm-dreams-plain">{p.content}</span>
-                  {p.reason !== undefined ? <p className="pm-dreams-row-sub">{p.reason}</p> : null}
-                  {p.excerpts.map(e => <p key={`${e.sessionId}|${e.seq}`} className="pm-dreams-evidence">{`「${e.text}」`}</p>)}
-                </li>
-              ))}
-            </ul>
-          </>
-        )
-        : null}
-    </div>
-  )
 }
 
 /** 会话结果 → 文案；不认识的写「没读完」带原文代码。 */
@@ -564,48 +647,55 @@ function sessionStateText(t: Translate, s: NonNullable<DreamsRunReport['review']
 
 const UNAVAILABLE = ['sessions-unlisted', 'archive-unknown', 'no-review-unknown'] as const
 
-function ReviewPart({ run, isUndone, flashOf, renderUndo, renderFeedback }: {
-  run: DreamsRunReport
-  isUndone: boolean
-  flashOf: (item: ReviewItem) => FlashProps
-  renderUndo: (item: ReviewItem) => ReactNode
-  renderFeedback: (item: ReviewItem) => ReactNode
-}) {
+/** 「看了哪些对话」：回看补记每个会话读到哪，以及没进改动清单的条目（跳过的、已有出处的、交给你的稿）。默认收起。 */
+function Sessions({ run, receipts }: { run: DreamsRunReport; receipts: ReadonlySet<string> }) {
   const t = useT()
+  const [isOpen, setOpen] = useState(false)
+  const id = useId()
   const review = run.review!
   const reason = review.unavailable?.reason
   return (
-    <div className="pm-dreams-group">
-      <h3 className="pm-dreams-group-title">{t('dreams.runs.group.review')}</h3>
-      {reason !== undefined
-        ? <p className="pm-dreams-row-sub">{t((UNAVAILABLE as readonly string[]).includes(reason) ? `dreams.review.unavailable.${reason as (typeof UNAVAILABLE)[number]}` : 'dreams.review.unavailable.other')}</p>
+    <div className="pm-dreams-sessions">
+      <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} aria-controls={id} onClick={() => { setOpen(!isOpen) }}>
+        {t('dreams.runs.sessions')}
+        <Icon name="chevronDownMedium" size={12} />
+      </button>
+      {isOpen
+        ? (
+          <div id={id} className="pm-dreams-details">
+            {reason !== undefined
+              ? <p className="pm-dreams-row-sub">{t((UNAVAILABLE as readonly string[]).includes(reason) ? `dreams.review.unavailable.${reason as (typeof UNAVAILABLE)[number]}` : 'dreams.review.unavailable.other')}</p>
+              : null}
+            {review.sessions.map((s) => {
+              const items = review.items.filter(i => i.sessionId === s.sessionId && !receipts.has(i.id))
+              return (
+                <Fragment key={s.sessionId}>
+                  <p className="pm-dreams-session">
+                    <span className="pm-dreams-row-text pm-dreams-run-session-title">{t('dreams.review.session', { title: sessionTitle(t, run, s.sessionId) })}</span>
+                    <span className="pm-dreams-row-sub">{sessionStateText(t, s, review.items)}</span>
+                  </p>
+                  {items.length > 0
+                    ? (
+                      <ul className="pm-dreams-rows pm-dreams-session-items">
+                        {items.map(item => (
+                          <li key={item.id} className="pm-dreams-row">
+                            <span className="pm-dreams-row-text">{reviewItemText(t, run, item)}</span>
+                            {item.action === 'handed' && item.draftState !== 'open' ? <p className="pm-dreams-row-sub">{handedState(t, item)}</p> : null}
+                            {/* 等你看的稿那一块已有正文；处理过的、状态读不懂的在这里照列 */}
+                            {item.action === 'handed' && item.draft !== undefined && !item.isAdoptable
+                              ? <p className="pm-dreams-row-sub pm-dreams-plain">{item.draft.content}</p>
+                              : null}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                    : null}
+                </Fragment>
+              )
+            })}
+          </div>
+        )
         : null}
-      {isUndone && review.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}
-      {review.sessions.map(s => (
-        <Fragment key={s.sessionId}>
-          <p className="pm-dreams-session">
-            <span className="pm-dreams-row-text">{t('dreams.review.session', { title: sessionTitle(t, run, s.sessionId) })}</span>
-            <span className="pm-dreams-row-sub">{sessionStateText(t, s, review.items)}</span>
-          </p>
-          <ul className="pm-dreams-rows">
-            {review.items.filter(i => i.sessionId === s.sessionId).map(item => (
-              <FlashRow key={item.id} className="pm-dreams-row" {...flashOf(item)}>
-                <div className="pm-dreams-row-main">
-                  <span className="pm-dreams-row-text">{reviewItemText(t, run, item)}</span>
-                  {item.isUndone === true && item.action !== 'handed' ? <Chip variant="result">{t('dreams.runs.undone')}</Chip> : renderUndo(item)}
-                </div>
-                {item.action === 'handed' && item.draftState !== 'open' ? <p className="pm-dreams-row-sub">{handedState(t, item)}</p> : null}
-                {/* 等你看的稿那一块已有正文；处理过的、状态读不懂的在这里照列 */}
-                {item.action === 'handed' && item.draft !== undefined && !item.isAdoptable
-                  ? <p className="pm-dreams-row-sub pm-dreams-plain">{item.draft.content}</p>
-                  : null}
-                {item.excerpts.slice(0, 1).map(e => <p key={`${e.sessionId}|${e.seq}`} className="pm-dreams-evidence">{`「${e.text}」`}</p>)}
-                {renderFeedback(item)}
-              </FlashRow>
-            ))}
-          </ul>
-        </Fragment>
-      ))}
     </div>
   )
 }
@@ -640,14 +730,17 @@ export const runReportCss = `
   font: inherit; font-size: 13px; font-weight: 600; line-height: 1.5; text-align: left; color: var(--pm-text); cursor: pointer;
 }
 .pm-dreams-run-body { display: flex; flex-direction: column; gap: 12px; padding-left: 12px; }
-.pm-dreams-group { display: flex; flex-direction: column; gap: 6px; }
-.pm-dreams-group-title { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-dreams-row { position: relative; display: flex; flex-direction: column; gap: 4px; border-radius: 8px; }
-.pm-dreams-row-main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.pm-dreams-row-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .pm-dreams-row-text { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }
+.pm-dreams-row-main > .pm-dreams-row-text { flex: 1 1 10em; }
 .pm-dreams-row-sub, .pm-dreams-row-note, .pm-dreams-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pm-dreams-oneline { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pm-dreams-plain { white-space: pre-wrap; }
 .pm-dreams-session { display: flex; flex-direction: column; margin: 4px 0 0; }
+.pm-dreams-run-session-title { font-weight: 600; }
+.pm-dreams-session-items { padding-left: 12px; }
+.pm-dreams-sessions { display: flex; flex-direction: column; gap: 6px; }
 .pm-dreams-fold {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none;
   font: inherit; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); cursor: pointer;
@@ -658,6 +751,8 @@ export const runReportCss = `
 @media (prefers-reduced-motion: reduce) { .pm-dreams-fold svg { transition: none; } }
 .pm-dreams-blocked { display: flex; align-items: flex-start; gap: 8px; padding-left: 12px; }
 .pm-dreams-blocked .pm-marker { margin-top: 5px; }
-.pm-dreams-details { display: flex; flex-direction: column; gap: 4px; padding-left: 12px; }
+.pm-dreams-details { display: flex; flex-direction: column; gap: 6px; padding-left: 12px; }
+.pm-dreams-diff { display: flex; flex-direction: column; gap: 2px; }
+.pm-dreams-diff-field { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-dreams-code { font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; }
 `

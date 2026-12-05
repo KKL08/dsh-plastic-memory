@@ -128,7 +128,7 @@ describe('批次条目和报告', () => {
     const open = (await reportOf(w, entryId))!.items.find(i => i.draftState === 'open')!
     expect(await adoptReviewDraft(entryId, open.id, draftDeps(w))).toEqual({ kind: 'stale' })
     expect(await activeOf(w)).toEqual([])
-    expect(isDraftAdoptable(open, (await reportOf(w, entryId))!)).toBe(false)
+    expect(isDraftAdoptable(open, (await ledgerEntry(w, entryId))!)).toBe(false)
   })
 
   it('依据节选遮盖疑似密钥、折成一行', async () => {

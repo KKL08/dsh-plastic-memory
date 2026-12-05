@@ -145,9 +145,9 @@ const undo = (decisionId: string, op?: string, context: { workspacePath: string 
 
 /** 决定的出处会话已经不在宿主的会话列表里：这个锚进报告的读不到清单。 */
 const GONE_DECISION = { id: 'mem_d', type: 'decision', name: '包管理器', content: '项目改用 pnpm。', summary: '用 pnpm', sourceTrail: [anchor('s_gone', [0, 3], sec(0))] }
-/** 状态页：补回一个过去的状态（依据是 s1 第二轮用户那句，开窗 [0,6] 时编号 4）。 */
+/** 状态页：补回一个过去的状态（依据是 s1 第二轮用户那句，开窗 [0,6] 时编号 3：工具结果不编号）。 */
 const PAGE = { id: 'mem_p', type: 'project', name: '包管理现状', content: '现在用 pnpm', summary: '用 pnpm', factTime: '2025-09', sourceTrail: [anchor('s1', [0, 6], sec(0))] }
-const RECOVER_FROM_USER = { result: 'recover', content: '用 npm', summary: '那时用 npm', factTime: '2024-03', evidence: [4] }
+const RECOVER_FROM_USER = { result: 'recover', content: '用 npm', summary: '那时用 npm', factTime: '2024-03', evidence: [3] }
 
 /** 一次运行：状态页补回一版（有回执），决定的锚读不到（报告里只有 unreadable，没有交给用户的稿）。 */
 async function recoveredWithUnreadable() {

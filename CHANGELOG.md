@@ -52,11 +52,15 @@ Upgrading from 0.2.0:
   no chat is running. It is off by default and turned on per scope (Global
   memories or a project, with a default set under All memories) in the new
   Brewing Dreams tab of the Memory page, which also has Run now, drafts to
-  adopt or dismiss, and the list of runs, where each change or a whole run can be
-  undone. Its section under Settings › How to manage sets its model, whether
-  it asks you before changing important memories, which memory types count as
-  important and its weekly token cap (2,000,000 to 10,000,000 in steps of
-  500,000), and shows the last seven days' usage.
+  adopt or dismiss, and the list of runs. Each run lists the memories it
+  changed, one line per memory in plain words (tags added or removed, before
+  and after for dates or the recall level, with names, summaries and text
+  shown on demand), and each change or the whole run can be undone.
+  If undoing a whole run leaves some changes in place, the run says so and
+  the rest can still be undone. Its section under Settings › How to manage
+  sets its model, whether it asks you before changing important memories,
+  which memory types count as important and its weekly token cap (2,000,000
+  to 10,000,000 in steps of 500,000), and shows the last seven days' usage.
 - A run starts once `brewingDreams.minIntervalDays` have passed and enough
   memories changed or new messages arrived (`minChanges`, `minNewMessages`),
   while the folders it covers have been idle for `idleMinutes` and the last
@@ -96,7 +100,11 @@ Upgrading from 0.2.0:
 - Brewing Dreams can read the conversations a memory came from to fill a
   missing reason, a decision's basis or rejected options, or a past state
   between versions more than 180 days apart. It writes only what rests
-  entirely on your own words and keeps other drafts in the run's report;
+  entirely on your own words. Only user and assistant messages are read
+  as evidence, never tool output. Other additions become drafts in the
+  Brewing Dreams tab next to session review's drafts: adopting one writes
+  it the way an automatic addition is written and can be undone, and it is
+  refused if the memory changed after the draft was written;
   `brewingDreams.maxDrillDowns` caps the places read per run (5 by default;
   0 turns it off).
 - Session review, part of Brewing Dreams, is off by default and set per

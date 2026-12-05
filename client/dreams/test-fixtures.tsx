@@ -68,6 +68,19 @@ export const reviewOf = (items: ReviewItem[], o: Partial<NonNullable<DreamsRunRe
   sessions: [{ sessionId: 's1', title: '重构 runner', state: 'reviewed', throughSeq: 214 }], items, ...o,
 })
 
+export type Proposal = NonNullable<DreamsRunReport['drill']>['proposals'][number]
+
+/** 梦境推断出、交给用户的补充（补内容，能采纳）。 */
+export const proposal = (o: Partial<Proposal> = {}): Proposal => ({
+  memoryId: 'm1', kind: 'refine', content: '用 pnpm，锁文件要提交。', reason: '对话里说过锁文件要进仓库。', excerpts: [],
+  id: 'pd_run1:drill:1', state: 'open', original: '用 pnpm。', isAdoptable: true, ...o,
+})
+
+/** 一次运行的补充部分：缺省什么都没有。 */
+export const drillOf = (o: Partial<NonNullable<DreamsRunReport['drill']>> = {}): NonNullable<DreamsRunReport['drill']> => ({
+  drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [], proposals: [], ...o,
+})
+
 /** 报告命令的回复：runs 给 ready；'unreadable' 给账本读不出；'failed' 给命令失败。 */
 export const reportResult = (runs: DreamsRunReport[] | 'unreadable' | 'failed', isComplete = true): MemoryCommandResult =>
   runs === 'failed' ? { ok: false, code: 'failed', detail: '记忆梦境还没准备好' }
@@ -88,7 +101,7 @@ function Harness({ scope, session, nav, view, isGovernanceEnabled, refreshKey }:
 
 /**
  * 渲染记忆梦境视图：report 是报告命令的回复（缺省空记录），respond 处理其余命令（缺省成功）。
- * rerender(view) 换一份体检视图并触发重取（等同视图重写）；nav 是视图里跳转用的导航。
+ * rerender(view) 换一份体检视图并触发重取（等同视图重写）；setSession 换借来的会话（不重取）；nav 是视图里跳转用的导航。
  */
 export function renderDreams({ scope = APP, view = checkups(), report = reportResult([]), respond, init = {}, locale = 'zh' }: {
   scope?: PageScope
@@ -107,7 +120,8 @@ export function renderDreams({ scope = APP, view = checkups(), report = reportRe
       return respond?.(command) ?? { ok: true, cmd: command.cmd }
     },
   })
-  const session: BorrowedSession = { kind: 'ready', sessionId: 'fake-session', cwd: '/w/app' }
+  let session: BorrowedSession = { kind: 'ready', sessionId: 'fake-session', cwd: '/w/app' }
+  let shown: CheckupView | undefined = view
   let refresh = 0
   const nav = createNavStore()
   const t = createTranslator(locale === 'en' ? en : zh)
@@ -121,7 +135,8 @@ export function renderDreams({ scope = APP, view = checkups(), report = reportRe
     ...rendered,
     gateway,
     nav,
-    rerender: (v: CheckupView | undefined) => { refresh++; rendered.rerender(element(v)) },
+    rerender: (v: CheckupView | undefined) => { refresh++; shown = v; rendered.rerender(element(v)) },
+    setSession: (s: BorrowedSession) => { session = s; rendered.rerender(element(shown)) },
     commands: () => gateway.executed.map(e => e.command),
   }
 }

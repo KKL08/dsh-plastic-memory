@@ -1,8 +1,8 @@
 // 等你看的稿：稿卡的写法、各种结果、选择模式。
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult } from '../../src/gui/contract.ts'
-import { APP, BLOG, GLOBAL, checkups, draftItem, renderDreams, reportResult, reviewOf, run } from './test-fixtures.tsx'
+import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, drillOf, proposal, renderDreams, reportResult, reviewOf, run, type Proposal } from './test-fixtures.tsx'
 
 const block = () => screen.getByRole('region', { name: '等你看的稿' })
 const cards = () => within(block()).getAllByRole('article')
@@ -286,5 +286,396 @@ describe('选择模式', () => {
     fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
     fireEvent.click(within(bar()).getByRole('button', { name: '取消' }))
     expect(within(block()).queryAllByRole('checkbox')).toHaveLength(0)
+  })
+})
+
+describe('推断补充的稿', () => {
+  const names = { m1: '包管理', m2: '提交信息', m3: '缩进' }
+  const withProposals = (...proposals: Proposal[]) => reportResult([run({ names, drill: drillOf({ proposals }) })])
+
+  it('卡上写给哪条记忆、补上后的内容；建议区写补什么和理由；原文收在「对照原文」里；按钮是忽略、采纳；没有引文', async () => {
+    renderDreams({ report: withProposals(proposal({ excerpts: [{ sessionId: 's1', seq: 2, speaker: 'user', text: '锁文件进仓库' }] })) })
+    const card = await screen.findByRole('article', { name: '包管理' })
+    expect(within(card).getByRole('heading', { name: '包管理' })).toBeVisible()
+    expect(card).toHaveTextContent('用 pnpm，锁文件要提交。')
+    expect(card).toHaveTextContent('给「包管理」补上缺的内容。对话里说过锁文件要进仓库。')
+    expect(card).not.toHaveTextContent('锁文件进仓库')
+    const fold = within(card).getByRole('button', { name: '对照原文' })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    expect(card).not.toHaveTextContent('用 pnpm。')
+    fireEvent.click(fold)
+    expect(card).toHaveTextContent('用 pnpm。')
+    expect(within(card).getByRole('button', { name: '忽略' })).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: '采纳' })).toBeInTheDocument()
+  })
+
+  it('稿带摘要：卡上写出采纳后的摘要；没带不写', async () => {
+    renderDreams({ report: withProposals(proposal({ summary: '包管理用 pnpm' }), proposal({ id: 'pd_run1:drill:2', memoryId: 'm2', kind: 'recovered', summary: '以前用 npm' }), proposal({ id: 'pd_run1:drill:3', memoryId: 'm3' })) })
+    expect(await screen.findByRole('article', { name: '包管理' })).toHaveTextContent('摘要改成：包管理用 pnpm')
+    expect(screen.getByRole('article', { name: '提交信息' })).toHaveTextContent('那一版的摘要：以前用 npm')
+    expect(screen.getByRole('article', { name: '缩进' })).not.toHaveTextContent('摘要')
+  })
+
+  it('补回历史版本的稿：建议区写补回一个历史版本', async () => {
+    renderDreams({ report: withProposals(proposal({ kind: 'recovered', reason: undefined })) })
+    expect(await screen.findByRole('article')).toHaveTextContent('补回「包管理」的一个历史版本。')
+  })
+
+  it('采纳：按来源发 review-drafts，成功写结果行，撤销按回执发 undo', async () => {
+    const { commands } = renderDreams({ report: withProposals(proposal()), respond: drafts(() => 'adopted', { memoryId: 'm1', receiptOp: 'pd_run1:drill:1' }) })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    expect(commands()).toContainEqual({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill' }] })
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('已给「包管理」补上内容。') })
+    fireEvent.click(within(screen.getByRole('article')).getByRole('button', { name: '撤销' }))
+    expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'pd_run1:drill:1' })
+  })
+
+  it('目标在出稿后改过：写那条之后改过，没有写入', async () => {
+    renderDreams({ report: withProposals(proposal()), respond: drafts(() => 'stale') })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('「包管理」在这份稿之后改过，或这份稿刚在别处处理过，没有写入。') })
+  })
+
+  it('忽略：发 dismiss，结果写已忽略', async () => {
+    const { commands } = renderDreams({ report: withProposals(proposal()), respond: drafts(() => 'dismissed') })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '忽略' }))
+    expect(commands()).toContainEqual({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill' }] })
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('已忽略') })
+  })
+
+  it('上一个发布版写的补充（没有 id）：只显示内容，没有按钮，也不能选', async () => {
+    renderDreams({ report: withProposals({ memoryId: 'm1', kind: 'refine', content: '旧稿内容', excerpts: [] }) })
+    const card = await screen.findByRole('article')
+    expect(card).toHaveTextContent('旧稿内容')
+    expect(within(card).queryByRole('button', { name: '采纳' })).toBeNull()
+    expect(within(block()).queryByRole('button', { name: '选择' })).toBeNull()
+    expect(within(card).queryByRole('checkbox')).toBeNull()
+  })
+
+  it('不再能采纳的补充（已忽略、整批撤销过）不进这一块', async () => {
+    renderDreams({ report: withProposals(proposal({ state: 'dismissed', isAdoptable: false })) })
+    await waitFor(() => { expect(screen.getByRole('region', { name: '运行记录' })).toBeInTheDocument() })
+    await waitFor(() => { expect(screen.queryByRole('region', { name: '等你看的稿' })).toBeNull() })
+  })
+
+  it('和回看补记的稿同一列表：按运行从新到旧，同一次运行里按记忆名排', async () => {
+    renderDreams({
+      report: reportResult([
+        run({ entryId: 'pd_new', at: NOW, names, review: reviewOf([draftItem({ id: 'h', draft: { ...draftItem().draft!, name: '乙稿' } })]), drill: drillOf({ proposals: [proposal({ id: 'pd_new:drill:1', memoryId: 'm2' })] }) }),
+        run({ entryId: 'pd_old', at: NOW - 86_400_000, names, drill: drillOf({ proposals: [proposal({ id: 'pd_old:drill:1', memoryId: 'm3' }), proposal({ id: 'pd_old:drill:2', memoryId: 'm1' })] }) }),
+      ]),
+    })
+    await screen.findAllByRole('article')
+    const order = [...'乙稿,提交信息,包管理,缩进'.split(',')].sort((a, b) => a.localeCompare(b))
+    const newer = order.filter(n => n === '乙稿' || n === '提交信息')
+    const older = order.filter(n => n === '包管理' || n === '缩进')
+    expect(cards().map(c => c.getAttribute('aria-label'))).toEqual([...newer, ...older])
+  })
+
+  it('重取后多了一次更新的运行：它的稿排在前面，不排到最后', async () => {
+    let hasNewer = false
+    const older = run({ entryId: 'pd_old', at: NOW - 86_400_000, names, drill: drillOf({ proposals: [proposal({ id: 'pd_old:drill:1', memoryId: 'm1' })] }) })
+    const newer = run({ entryId: 'pd_new', at: NOW, names, drill: drillOf({ proposals: [proposal({ id: 'pd_new:drill:1', memoryId: 'm3' })] }) })
+    const { rerender } = renderDreams({ report: () => reportResult(hasNewer ? [newer, older] : [older]) })
+    await screen.findByRole('article', { name: '包管理' })
+    hasNewer = true
+    rerender(checkups())
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    expect(cards().map(c => c.getAttribute('aria-label'))).toEqual(['缩进', '包管理'])
+  })
+
+  it('选择模式里两种稿都能选，批量采纳一条命令里各带来源', async () => {
+    const { commands } = renderDreams({
+      report: reportResult([run({ names, review: reviewOf([draftItem({ id: 'h' })]), drill: drillOf({ proposals: [proposal()] }) })]),
+      respond: drafts(() => 'adopted', { receiptOp: 'op_1', memoryId: 'm1' }),
+    })
+    await screen.findAllByRole('article')
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '稿的批量操作' })).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '稿的批量操作' })).getByRole('button', { name: '采纳所选' }))
+    const sent = commands().find(c => c.cmd === 'review-drafts')
+    expect(sent).toMatchObject({ action: 'adopt' })
+    expect(sent?.cmd === 'review-drafts' ? sent.items : []).toEqual(expect.arrayContaining([
+      { decisionId: 'pd_run1', itemId: 'h' }, { decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill' },
+    ]))
+    await waitFor(() => { expect(block()).toHaveTextContent('采纳了 2 份，忽略了 0 份。') })
+  })
+
+  it('「全部记忆总览」里带范围名', async () => {
+    renderDreams({ scope: { kind: 'all' }, report: reportResult([run({ scope: BLOG, names, drill: drillOf({ proposals: [proposal()] }) })]) })
+    expect(await screen.findByRole('article')).toHaveTextContent('blog')
+  })
+})
+
+describe('稿卡的状态、批量和提示', () => {
+  const names = { m1: '包管理', m2: '提交信息', m3: '缩进' }
+  const withProposals = (...proposals: Proposal[]) => reportResult([run({ names, drill: drillOf({ proposals }) })])
+  const many = (n: number) => withDrafts(...Array.from({ length: n }, (_, i) => draftItem({ id: `i${i}`, draft: { ...draftItem().draft!, name: `稿 ${i}`, content: `稿 ${i}` } })))
+  const bar = () => screen.getByRole('group', { name: '稿的批量操作' })
+  const runsBlock = () => screen.getByRole('region', { name: '运行记录' })
+
+  it('推断补充的目标读不到：写那条记忆不在了；只停用采纳，忽略照常能点', async () => {
+    const { commands } = renderDreams({ report: withProposals(proposal()), respond: c => (c.cmd === 'review-drafts' && c.action === 'adopt' ? drafts(() => 'gone')(c) : drafts(() => 'dismissed')(c)) })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('「包管理」已经不在了，没有写入。') })
+    expect(within(screen.getByRole('article')).queryByRole('button', { name: '采纳' })).toBeNull()
+    fireEvent.click(within(screen.getByRole('article')).getByRole('button', { name: '忽略' }))
+    expect(commands()).toContainEqual({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill' }] })
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('已忽略') })
+  })
+
+  it('推断补充的目标改过：采纳停用，忽略照常能点', async () => {
+    renderDreams({ report: withProposals(proposal()), respond: drafts(() => 'stale') })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('「包管理」在这份稿之后改过') })
+    expect(within(screen.getByRole('article')).queryByRole('button', { name: '采纳' })).toBeNull()
+    expect(within(screen.getByRole('article')).getByRole('button', { name: '忽略' })).toBeInTheDocument()
+  })
+
+  it('忽略回 stale：按忽略写，不说没有写入', async () => {
+    renderDreams({ report: withProposals(proposal()), respond: drafts(() => 'stale') })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '忽略' }))
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('这份稿刚在别处处理过，这里没有改动。') })
+    expect(screen.getByRole('article')).not.toHaveTextContent('没有写入')
+  })
+
+  it('同一帧点两下采纳：只发一次', async () => {
+    const { commands } = renderDreams({ report: withDrafts(draftItem()), respond: c => (c.cmd === 'review-drafts' ? new Promise<MemoryCommandResult>(() => {}) : undefined) })
+    const adopt = within(await screen.findByRole('article')).getByRole('button', { name: '采纳' })
+    act(() => { adopt.click(); adopt.click() })
+    expect(commands().filter(c => c.cmd === 'review-drafts')).toHaveLength(1)
+  })
+
+  it('请求被拒：卡片回到没处理成，按钮回来', async () => {
+    renderDreams({ report: withDrafts(draftItem()), respond: c => (c.cmd === 'review-drafts' ? Promise.reject(new Error('断开')) : undefined) })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('没处理成，再试一次。') })
+    expect(screen.getByRole('article')).not.toHaveTextContent('正在采纳…')
+    expect(within(screen.getByRole('article')).getByRole('button', { name: '采纳' })).toBeInTheDocument()
+  })
+
+  it('没处理成后重试：旧的错误句先收起，只显示正在采纳', async () => {
+    let calls = 0
+    renderDreams({ report: withDrafts(draftItem()), respond: c => (c.cmd !== 'review-drafts' ? undefined : ++calls === 1 ? drafts(() => 'failed')(c) : new Promise<MemoryCommandResult>(() => {})) })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('没处理成，再试一次。') })
+    fireEvent.click(within(screen.getByRole('article')).getByRole('button', { name: '采纳' }))
+    expect(screen.getByRole('article')).toHaveTextContent('正在采纳…')
+    expect(screen.getByRole('article')).not.toHaveTextContent('没处理成')
+  })
+
+  it('会话没就绪：单卡和批量按钮都显示不可用，点了不发', async () => {
+    const { commands, setSession } = renderDreams({ report: withDrafts(draftItem()) })
+    await screen.findByRole('article')
+    setSession({ kind: 'none' })
+    const adopt = within(screen.getByRole('article')).getByRole('button', { name: '采纳' })
+    expect(adopt).toHaveAttribute('aria-disabled', 'true')
+    expect(within(screen.getByRole('article')).getByRole('button', { name: '忽略' })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(adopt)
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(bar()).getByRole('button', { name: '全选' }))
+    expect(within(bar()).getByRole('button', { name: '采纳所选' })).toHaveAttribute('aria-disabled', 'true')
+    expect(commands().some(c => c.cmd === 'review-drafts')).toBe(false)
+  })
+
+  it('没有 id 的旧补充不计数；全是这种稿时不出「选择」', async () => {
+    const legacy = { memoryId: 'm1', kind: 'refine', content: '旧稿内容', excerpts: [] }
+    const { unmount } = renderDreams({ report: reportResult([run({ names, review: reviewOf([draftItem()]), drill: drillOf({ proposals: [legacy] }) })]) })
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    expect(block().querySelector('.pm-tab-count')).toHaveTextContent('1')
+    expect(runsBlock()).toHaveTextContent('有 1 份稿等你看')
+    unmount()
+    renderDreams({ report: withProposals(legacy) })
+    await screen.findByRole('article')
+    expect(within(block()).queryByRole('button', { name: '选择' })).toBeNull()
+    expect(block().querySelector('.pm-tab-count')).toBeNull()
+  })
+
+  it('「有 N 份稿等你看」：焦点落到第一份还在等的稿，处理过的跳过', async () => {
+    renderDreams({ report: many(2), respond: drafts(() => 'dismissed') })
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    fireEvent.click(within(cards()[0]!).getByRole('button', { name: '忽略' }))
+    await waitFor(() => { expect(cards()[0]).toHaveTextContent('已忽略') })
+    fireEvent.click(within(runsBlock()).getByRole('button', { name: /份稿等你看/ }))
+    expect(cards()[1]).toHaveFocus()
+  })
+
+  it('「有 N 份稿等你看」：第一份还在等的稿在折叠里就先展开', async () => {
+    renderDreams({ report: many(6), respond: drafts(() => 'dismissed') })
+    await waitFor(() => { expect(cards()).toHaveLength(5) })
+    for (let i = 0; i < 5; i++) {
+      fireEvent.click(within(cards()[i]!).getByRole('button', { name: '忽略' }))
+      await waitFor(() => { expect(cards()[i]).toHaveTextContent('已忽略') })
+    }
+    fireEvent.click(within(runsBlock()).getByRole('button', { name: /份稿等你看/ }))
+    await waitFor(() => { expect(cards()).toHaveLength(6) })
+    expect(cards()[5]).toHaveFocus()
+  })
+
+  it('焦点：「展开其余 N 份」落到新露出的第一份；采纳发出后不掉到页面上', async () => {
+    renderDreams({ report: many(6), respond: c => (c.cmd === 'review-drafts' ? new Promise<MemoryCommandResult>(() => {}) : undefined) })
+    await screen.findAllByRole('article')
+    fireEvent.click(within(block()).getByRole('button', { name: '展开其余 1 份' }))
+    expect(cards()[5]).toHaveFocus()
+    const adopt = within(cards()[0]!).getByRole('button', { name: '采纳' })
+    adopt.focus()
+    fireEvent.click(adopt)
+    expect(cards()[0]).toHaveTextContent('正在采纳…')
+    await waitFor(() => { expect(document.activeElement).not.toBe(document.body) })
+  })
+
+  it('焦点：「选择」落到浮条第一个控件，浮条「取消」回到「选择」；批量忽略做完不掉到页面上', async () => {
+    renderDreams({ report: many(2), respond: drafts(() => 'dismissed') })
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    expect(within(bar()).getByRole('button', { name: '全选' })).toHaveFocus()
+    fireEvent.click(within(bar()).getByRole('button', { name: '取消' }))
+    expect(within(block()).getByRole('button', { name: '选择' })).toHaveFocus()
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(bar()).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(bar()).getByRole('button', { name: '忽略所选' }))
+    fireEvent.click(within(screen.getByRole('group', { name: /忽略这 2 份稿/ })).getByRole('button', { name: '忽略' }))
+    await waitFor(() => { expect(block()).toHaveTextContent('采纳了 0 份，忽略了 2 份。') })
+    await waitFor(() => { expect(document.activeElement).not.toBe(document.body) })
+  })
+
+  it('批量忽略的确认开着时：勾选锁住，不会变成忽略 0 份', async () => {
+    renderDreams({ report: many(2) })
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(bar()).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(bar()).getByRole('button', { name: '忽略所选' }))
+    for (const box of within(block()).getAllByRole('checkbox')) expect(box).toBeDisabled()
+  })
+
+  it('英文界面：只选 1 份时确认用单数', async () => {
+    renderDreams({ locale: 'en', report: withDrafts(draftItem()) })
+    const region = await screen.findByRole('region', { name: 'Drafts for you' })
+    fireEvent.click(within(region).getByRole('button', { name: 'Select' }))
+    const enBar = screen.getByRole('group', { name: 'Bulk actions for drafts' })
+    fireEvent.click(within(enBar).getByRole('button', { name: 'Select all' }))
+    fireEvent.click(within(enBar).getByRole('button', { name: 'Dismiss selected' }))
+    expect(screen.getByRole('group', { name: "Dismiss this draft? It can't be brought back." })).toBeInTheDocument()
+  })
+
+  it('采纳后又撤销：结果句改成撤销后的说法，不再说已补上', async () => {
+    const { commands } = renderDreams({ report: withProposals(proposal()), respond: c => (c.cmd === 'undo' ? { ok: true, cmd: 'undo' } : drafts(() => 'adopted', { receiptOp: 'op_9', memoryId: 'm1' })(c)) })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    fireEvent.click(await within(screen.getByRole('article')).findByRole('button', { name: '撤销' }))
+    expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op_9' })
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('这次采纳已撤销。') })
+    expect(screen.getByRole('article')).not.toHaveTextContent('已给「包管理」补上内容。')
+  })
+
+  it('依据行的引号走界面语言', async () => {
+    renderDreams({ locale: 'en', report: withDrafts(draftItem()) })
+    const card = await screen.findByRole('article')
+    expect(card).toHaveTextContent('Based on your words: "以后 commit 都用英文"')
+    expect(card).not.toHaveTextContent('「')
+  })
+})
+
+describe('稿卡的焦点和按钮', () => {
+  const names = { m1: '包管理', m2: '提交信息', m3: '缩进' }
+  const withProposals = (...proposals: Proposal[]) => reportResult([run({ names, drill: drillOf({ proposals }) })])
+
+  for (const refused of ['stale', 'gone'] as const) {
+    it(`推断补充采纳回 ${refused} 之后忽略没处理成：采纳不再出现，忽略还能再点`, async () => {
+      const { commands } = renderDreams({ report: withProposals(proposal()), respond: c => (c.cmd !== 'review-drafts' ? undefined : drafts(() => (c.action === 'adopt' ? refused : 'busy'))(c)) })
+      fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+      await waitFor(() => { expect(within(screen.getByRole('article')).queryByRole('button', { name: '采纳' })).toBeNull() })
+      fireEvent.click(within(screen.getByRole('article')).getByRole('button', { name: '忽略' }))
+      await waitFor(() => { expect(commands().filter(c => c.cmd === 'review-drafts')).toHaveLength(2) })
+      await waitFor(() => { expect(within(screen.getByRole('article')).getByRole('button', { name: '忽略' })).toBeInTheDocument() })
+      expect(within(screen.getByRole('article')).queryByRole('button', { name: '采纳' })).toBeNull()
+    })
+  }
+
+  it('批量忽略的确认开着时会话断了：最后的「忽略」不可用，点了不发、不清空所选', async () => {
+    const { commands, setSession } = renderDreams({ report: withDrafts(draftItem({ id: 'a' }), draftItem({ id: 'b', draft: { ...draftItem().draft!, content: '第二份' } })) })
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    const bar = () => screen.getByRole('group', { name: '稿的批量操作' })
+    fireEvent.click(within(bar()).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(bar()).getByRole('button', { name: '忽略所选' }))
+    setSession({ kind: 'none' })
+    const ok = within(screen.getByRole('group', { name: /忽略这 2 份稿/ })).getByRole('button', { name: '忽略' })
+    expect(ok).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(ok)
+    expect(commands().some(c => c.cmd === 'review-drafts')).toBe(false)
+    expect(bar()).not.toHaveTextContent('采纳了 0 份')
+    expect(screen.getByRole('group', { name: /忽略这 2 份稿/ })).toBeInTheDocument()
+  })
+
+  it('焦点：「采纳所选」提交后留在「采纳所选」，不跳到「忽略所选」', async () => {
+    renderDreams({ report: withDrafts(draftItem({ id: 'a' }), draftItem({ id: 'b', draft: { ...draftItem().draft!, content: '第二份' } })), respond: drafts(() => 'adopted') })
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    const bar = () => screen.getByRole('group', { name: '稿的批量操作' })
+    fireEvent.click(within(bar()).getByRole('button', { name: '全选' }))
+    const adopt = within(bar()).getByRole('button', { name: '采纳所选' })
+    adopt.focus()
+    fireEvent.click(adopt)
+    await waitFor(() => { expect(bar()).toHaveTextContent('采纳了 2 份，忽略了 0 份。') })
+    expect(within(bar()).getByRole('button', { name: '采纳所选' })).toHaveFocus()
+  })
+
+  for (const [action, outcome] of [['采纳', 'adopted'], ['忽略', 'dismissed']] as const) {
+    it(`焦点：带「对照原文」的推断补充点${action}，发送中和结算后焦点都落在这张卡上，不掉到页面上`, async () => {
+      let settle: (r: MemoryCommandResult) => void = () => {}
+      renderDreams({ report: withProposals(proposal()), respond: c => (c.cmd === 'review-drafts' ? new Promise<MemoryCommandResult>((resolve) => { settle = resolve }) : undefined) })
+      const card = await screen.findByRole('article')
+      expect(within(card).getByRole('button', { name: '对照原文' })).toBeInTheDocument()
+      const button = within(card).getByRole('button', { name: action })
+      button.focus()
+      fireEvent.click(button)
+      await waitFor(() => { expect(card).toHaveTextContent(action === '采纳' ? '正在采纳…' : '正在忽略…') })
+      expect(card).toHaveFocus()
+      await act(async () => { settle(drafts(() => outcome)({ cmd: 'review-drafts', action: outcome === 'adopted' ? 'adopt' : 'dismiss', items: [{ decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill' }] })!) })
+      await waitFor(() => { expect(within(card).queryByRole('button', { name: '对照原文' })).toBeNull() })
+      expect(card).toHaveFocus()
+    })
+  }
+
+  it('焦点：选择模式里把稿全处理完再点「取消」，「选择」已不在：焦点落到这一块的标题', async () => {
+    renderDreams({ report: withDrafts(draftItem({ id: 'a' }), draftItem({ id: 'b', draft: { ...draftItem().draft!, content: '第二份' } })), respond: drafts(() => 'dismissed') })
+    await waitFor(() => { expect(cards()).toHaveLength(2) })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    const bar = () => screen.getByRole('group', { name: '稿的批量操作' })
+    fireEvent.click(within(bar()).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(bar()).getByRole('button', { name: '忽略所选' }))
+    fireEvent.click(within(screen.getByRole('group', { name: /忽略这 2 份稿/ })).getByRole('button', { name: '忽略' }))
+    await waitFor(() => { expect(bar()).toHaveTextContent('采纳了 0 份，忽略了 2 份。') })
+    fireEvent.click(within(bar()).getByRole('button', { name: '取消' }))
+    expect(within(block()).queryByRole('button', { name: '选择' })).toBeNull()
+    expect(within(block()).getByRole('heading', { name: '等你看的稿' })).toHaveFocus()
+  })
+
+  it('「有 N 份稿等你看」：跳过排在前面、没有 id 的旧补充，落到能处理的那份，它在折叠里就先展开', async () => {
+    const legacy = (i: number) => ({ memoryId: `old${i}`, kind: 'refine', content: `旧稿 ${i}`, excerpts: [] })
+    const oldNames = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`old${i}`, `a${i}`]))
+    renderDreams({ report: reportResult([run({ names: { ...oldNames, m9: 'b' }, drill: drillOf({ proposals: [...Array.from({ length: 5 }, (_, i) => legacy(i)), proposal({ memoryId: 'm9' })] }) })]) })
+    await waitFor(() => { expect(cards()).toHaveLength(5) })
+    fireEvent.click(within(screen.getByRole('region', { name: '运行记录' })).getByRole('button', { name: '有 1 份稿等你看' }))
+    await waitFor(() => { expect(cards()).toHaveLength(6) })
+    expect(cards()[5]).toHaveAccessibleName('b')
+    expect(cards()[5]).toHaveFocus()
+  })
+
+  it('点过「有 N 份稿等你看」之后报告重取失败又恢复：这一块重新出现时不再抢焦点', async () => {
+    let isFailing = false
+    const { rerender } = renderDreams({ report: () => (isFailing ? reportResult('failed') : withDrafts(draftItem())) })
+    await waitFor(() => { expect(cards()).toHaveLength(1) })
+    fireEvent.click(within(screen.getByRole('region', { name: '运行记录' })).getByRole('button', { name: '有 1 份稿等你看' }))
+    expect(cards()[0]).toHaveFocus()
+    isFailing = true
+    rerender(checkups())
+    await waitFor(() => { expect(screen.queryByRole('region', { name: '等你看的稿' })).toBeNull() })
+    const elsewhere = screen.getAllByRole('button')[0]!
+    elsewhere.focus()
+    isFailing = false
+    rerender(checkups())
+    await waitFor(() => { expect(cards()).toHaveLength(1) })
+    expect(elsewhere).toHaveFocus()
   })
 })

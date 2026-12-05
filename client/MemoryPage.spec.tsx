@@ -283,6 +283,18 @@ describe('视图切换与按范围筛选', () => {
     expect(gateway.executed.some(e => e.command.cmd === 'dreams-report')).toBe(false)
   })
 
+  it('待处理视图没带稿数、按报告数时：没有 id 的旧补充不算（同块标题和运行记录）', async () => {
+    const legacy = { memoryId: 'a1', kind: 'refine', content: '旧补充的内容', excerpts: [] }
+    const report = {
+      status: 'ready' as const, isComplete: true,
+      runs: [{ entryId: 'pd_1', scope: APP, at: NOW - 1000, state: 'finished', names: {}, changes: [], results: [], indexOps: 0, drill: { drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [], proposals: [legacy] } }],
+    }
+    const gateway = createFakeGateway({ currentWorkspace: '/w/app', views, respond: c => (c.cmd === 'dreams-report' ? { ok: true, cmd: 'dreams-report', dreamsReport: report } : respondTopics(c)) })
+    open({ view: 'dreams', scope: APP }, gateway)
+    await screen.findByText('旧补充的内容')
+    expect(tab(/^记忆梦境/)).toHaveTextContent(/^记忆梦境$/)
+  })
+
   it('记忆梦境开着时，待处理、记忆查看视图重写也重取报告（采纳、撤销会改这两份）', async () => {
     const { gateway } = open({ view: 'dreams', scope: APP })
     const reports = () => gateway.executed.filter(e => e.command.cmd === 'dreams-report').length

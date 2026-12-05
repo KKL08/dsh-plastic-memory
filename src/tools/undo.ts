@@ -224,7 +224,7 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
   if (changes.length === 0 && indexReceipts.length === 0 && recovered.length === 0) {
     // 只剩回看补记的报告和稿：整批撤销照样标上已撤销（报告和稿留着）
     if (op === undefined && current.sessionReview !== undefined) {
-      await deps.store.writeSection(() => deps.decisions.markReviewUndone(entry.id, deps.now?.() ?? Date.now()))
+      await deps.store.writeSection(() => deps.decisions.markBatchUndone(entry.id, deps.now?.() ?? Date.now()))
       return { kind: 'undone', decisionId: entry.id, restored: [] }
     }
     return notFound(`${entry.id}（没有可撤的）`, 'no-entry')
@@ -262,9 +262,9 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
     const hasReceipts = (found?.changes?.length ?? 0) > 0 || (found?.indexRun?.receipts.length ?? 0) > 0 || (found?.recoveredVersions?.length ?? 0) > 0
     // 单撤之后，还没给用户看的下钻报告（交给用户的稿、读不到的锚）跟着条目留着；整批撤销连同报告一起拿掉
     const hasNotes = (found?.drillDown?.proposals.length ?? 0) > 0 || (found?.drillDown?.unreadable.length ?? 0) > 0
-    // 回看补记的报告和稿不随撤销拿掉：整批撤销时标上已撤销
+    // 整批撤销执行过就标上（撤没撤干净都标）：这次运行剩下的稿不能再采纳。回看补记的报告和稿不随撤销拿掉
     const hasReview = found?.sessionReview !== undefined
-    if (hasReview && op === undefined) await deps.decisions.markReviewUndone(entry.id, deps.now?.() ?? Date.now())
+    if (found !== undefined && op === undefined) await deps.decisions.markBatchUndone(entry.id, deps.now?.() ?? Date.now())
     const isEmpty = found !== undefined && !hasReceipts && !hasReview && (op === undefined || !hasNotes)
     const pending = isEmpty && hasPendingReceipts(deps.store, entry.id)
     if (isEmpty && !pending) await deps.decisions.remove(entry.id)
