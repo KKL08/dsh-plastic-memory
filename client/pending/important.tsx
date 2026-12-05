@@ -28,10 +28,10 @@ import {
   type CardProps, type SentKind,
 } from './cards.tsx'
 import { ChoicePanel } from './choice.tsx'
-import { candidatesOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, type DirectVerdict } from './proposal.tsx'
+import { conflictRequestsOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, verdictOption, type DirectVerdict } from './proposal.tsx'
 import { PlanSection } from './suggestion.tsx'
 import { canHandToModel } from './card-edit.ts'
-import { ActionRow, askOf, openMemory, OptionsPanel } from './unified.tsx'
+import { ActionRow, askOf, COMMON_REQUESTS, openMemory, OptionsPanel } from './unified.tsx'
 
 type Props = CardProps<'important-pending'>
 type Proposal = NonNullable<Props['item']['proposal']>
@@ -218,6 +218,14 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
   const isConflict = fromKind === 'conflict'
   const isUnreadable = left === null || right === null
   const isRequesting = canRequest && slot.isOpen
+  /** 「其他处理」面板此刻画没画：画面板、原位确认放面板里还是卡底，都按它。成员读不到时不画，卡底只有「忽略这条发现」。 */
+  const isOptionsPanel = isOptionsOpen && !canRequest && !isUnreadable
+  const isPanelShown = (isRequesting && !isUnreadable) || isOptionsPanel
+  // 同横向：面板不再画时展开记号复位、面板里的原位确认一起清掉；「忽略这条发现」的确认在卡底，不受影响
+  useEffect(() => {
+    if (isOptionsOpen && (canRequest || isUnreadable)) setOptionsOpen(false)
+    if (!isPanelShown) setAsking(ask => (ask !== undefined && ask.verdict !== 'dismiss' ? undefined : ask))
+  }, [isOptionsOpen, canRequest, isUnreadable, isPanelShown])
   const direct = left === null || right === null ? []
     : conflictDirectVerdicts(fromKind, isGlobalProjectPair(left.scope, right.scope)).filter(v => allowed.has(v))
   /** 保留一方时被删的那条和它的字母；两边都留的裁决为 undefined。 */
@@ -228,6 +236,8 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
     else if (verdict === 'not-conflict' && !isConflict) resolve(verdict)
     else setAsking({ verdict })
   }
+  /** 直接处理里这一项点下去怎么走（同 pick）：只有原是漏记的变化的「都保留，不算冲突」当场发，其余先选当前或原位确认。 */
+  const natureOf = (verdict: DirectVerdict) => (verdict === 'not-conflict' && !isConflict ? undefined : 'confirm' as const)
   const send = (verdict: ResolveVerdict) => { setAsking(undefined); resolve(verdict) }
   const giveUp = () => { setModelGoneIn(session.kind === 'ready' ? session.sessionId : undefined); slot.close() }
   const confirmCopy: Partial<Record<ResolveVerdict, { question: string; label: string }>> = {
@@ -238,10 +248,11 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
   // 不能交给模型时的原因（成员都在时）：含密钥、卡上没有版本、拿不到模型（同横向冲突卡）
   const blocked = isUnreadable || canRequest ? undefined : blockedReasonOf([left, right], isModelUnavailable, t)
 
-  let row: ReactNode = null
+  // 原位确认：直接处理里点的换掉面板里那一排，成员读不到时的「忽略这条发现」在卡底。
+  let confirm: ReactNode = null
   const side = asking === undefined ? undefined : loserOf(asking.verdict)
   if (asking !== undefined && side?.loser?.hasSecret === true) {
-    row = (
+    confirm = (
       <SecretDeleteConfirm
         showTitle={false}
         body={t('pending.conflict.confirmPurge', { keep: side.keep, drop: side.drop })}
@@ -252,16 +263,20 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
     )
   } else if (asking !== undefined) {
     const copy = confirmCopy[asking.verdict]
-    row = (
-      <div className="pm-unified-actions">
-        <SoftDeleteConfirm
-          question={side === undefined ? copy?.question : t('pending.conflict.confirmKeep', { keep: side.keep, drop: side.drop })}
-          confirmLabel={side === undefined ? copy?.label : t(side.keep === 'A' ? 'pending.conflict.keepA' : 'pending.conflict.keepB')}
-          onCancel={() => { setAsking(undefined) }}
-          onConfirm={() => { send(asking.verdict) }}
-        />
-      </div>
+    confirm = (
+      <SoftDeleteConfirm
+        question={side === undefined ? copy?.question : t('pending.conflict.confirmKeep', { drop: side.drop })}
+        confirmLabel={side === undefined ? copy?.label : t(side.keep === 'A' ? 'pending.conflict.keepA' : 'pending.conflict.keepB')}
+        onCancel={() => { setAsking(undefined) }}
+        onConfirm={() => { send(asking.verdict) }}
+      />
     )
+  }
+  // 直接处理里点的只在面板里；卡底只放成员读不到时的「忽略这条发现」
+  const isAskInPanel = asking !== undefined && asking.verdict !== 'dismiss' && isPanelShown
+  let row: ReactNode = null
+  if (asking?.verdict === 'dismiss') {
+    row = <div className="pm-unified-actions">{confirm}</div>
   } else if (isPicking && left !== null && right !== null) {
     const label = (letter: 'A' | 'B', m: MemoryCardData) => (isConflict ? t('pending.versions.side', { side: letter, name: m.name }) : m.name)
     row = (
@@ -284,11 +299,15 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
         </div>
       )
       : null
-  } else if (isOptionsOpen && !canRequest) {
+  } else if (isOptionsPanel) {
     row = (
       <OptionsPanel
         label={askOf(2, t)}
-        options={direct.map(verdict => ({ id: verdict, text: t(DIRECT_LABEL[verdict]), onPick: () => { setOptionsOpen(false); pick(verdict) } }))}
+        options={direct.map(verdict => verdictOption(verdict, t(DIRECT_LABEL[verdict]), natureOf(verdict), () => {
+          if (verdict === 'as-versions') setOptionsOpen(false)
+          pick(verdict)
+        }))}
+        confirm={isAskInPanel ? confirm : undefined}
         note={blocked}
         unavailable={action.unavailable}
         onClose={() => { setOptionsOpen(false) }}
@@ -310,14 +329,15 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
       {isRequesting && left !== null && right !== null
         ? (
           <ProposalRequest
-            decisionId={decisionId} left={left} right={right} session={session} example="pending.unified.ex.held"
-            candidates={candidatesOf(direct, conflictModelActions('horizontal', fromKind))}
-            unavailable={action.unavailable} isHidden={asking !== undefined || isPicking} voided={voided}
+            decisionId={decisionId} left={left} right={right} session={session}
+            options={direct.map(verdict => verdictOption(verdict, t(DIRECT_LABEL[verdict]), natureOf(verdict), () => { pick(verdict) }))}
+            confirm={isAskInPanel ? confirm : undefined}
+            requests={conflictRequestsOf(COMMON_REQUESTS.held, conflictModelActions('horizontal', fromKind))}
+            unavailable={action.unavailable} isHidden={isPicking} voided={voided}
             discardAsk={slot.isAskingDiscard
               ? <SoftDeleteConfirm question={t('library.edit.discard')} confirmLabel={t('library.edit.discardConfirm')} onCancel={slot.keep} onConfirm={slot.discard} />
               : undefined}
             onClose={slot.close}
-            onPick={pick}
             onApply={(requested) => { run({ cmd: 'apply-proposal', decisionId, proposal: requested }) }}
             onRefused={onRefused}
             onDirtyChange={slot.report}

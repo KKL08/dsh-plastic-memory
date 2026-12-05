@@ -7,7 +7,7 @@ import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createNavStore, type PageScope } from '../nav.ts'
 import { EDIT_MODE_STORAGE_KEY } from '../pending/edit-modes.tsx'
-import { memory, mockMemoryTextOverflow, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
+import { expectFootButtonsGrouped, memory, mockMemoryTextOverflow, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
 import { LibraryTab, libraryTabCss } from './LibraryTab.tsx'
 import type { FoldMemory, GroupingMemory } from './groups.tsx'
 import { FLASH_MS } from './shared.tsx'
@@ -813,6 +813,8 @@ describe('记忆查看：单条修改', () => {
     expect(within(li).queryByRole('button', { name: '删除' })).toBeNull()
     expect(within(li).queryByRole('button', { name: '打开文件' })).toBeNull()
     expect(within(li).getByRole('textbox', { name: '想怎么改这条？' })).toBeInTheDocument()
+    // 写要求这一步的底栏：取消、生成包成一组，窄的时候一起折行
+    expectFootButtonsGrouped(within(li).getByRole('textbox', { name: '想怎么改这条？' }).closest('.pm-edit')!.querySelector(':scope > .pm-edit-foot')!)
     // 别的行照常
     expect(within(row('提交前跑 typecheck')).getByRole('button', { name: '修改' })).toBeInTheDocument()
     fireEvent.click(within(li).getByRole('button', { name: '取消' }))
@@ -907,30 +909,36 @@ describe('记忆查看：单条修改', () => {
     expect(within(li).getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
-  it('标签「想怎么改这条？」，下面「常用写法（可选）」跟四个快捷意图，文本框有占位例句', () => {
+  it('标签「想怎么改这条？」，要求框上面「常用要求」跟四个带加号的小标签，文本框有占位例句', () => {
     setup()
     open()
-    const intents = screen.getByRole('group', { name: '常用写法（可选）' })
+    const intents = screen.getByRole('group', { name: '常用要求' })
     expect(within(intents).getAllByRole('button').map(b => b.textContent)).toEqual(['压缩要点', '改清楚', '纠正内容', '补充信息'])
+    expect(intents.compareDocumentPosition(ask()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const chip of within(intents).getAllByRole('button')) {
+      expect(chip).toHaveClass('pm-request-chip')
+      expect(chip.querySelector('svg')).not.toBeNull()
+    }
     expect(ask()).toHaveAttribute('placeholder', '也可以直接输入你的要求，例如：「每周三发版」已经不对了，现在改成每周四，以这个为准。')
   })
 
-  it('点快捷意图把模板填进文本框（替换原有内容），按钮按下，选中第一个「___」', () => {
+  it('点快捷意图把模板填进文本框（替换原有内容），按钮标成选中（样式，不是开关），选中第一个「___」', () => {
     setup()
     open()
     write('原来写的')
-    const intents = screen.getByRole('group', { name: '常用写法（可选）' })
+    const intents = screen.getByRole('group', { name: '常用要求' })
     fireEvent.click(within(intents).getByRole('button', { name: '纠正内容' }))
     const box = ask() as HTMLTextAreaElement
     expect(box).toHaveValue('「___」已经不对了，现在是「___」，以这个为准。')
-    expect(within(intents).getByRole('button', { name: '纠正内容' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(intents).getByRole('button', { name: '纠正内容' })).toHaveClass('pm-intent--picked')
+    expect(within(intents).getByRole('button', { name: '纠正内容' })).not.toHaveAttribute('aria-pressed')
     expect(box).toHaveFocus()
     expect([box.selectionStart, box.selectionEnd]).toEqual([1, 4])
     fireEvent.click(within(intents).getByRole('button', { name: '压缩要点' }))
     expect(box).toHaveValue('压缩成要点，保留 ___，可以删掉 ___。')
     expect([box.selectionStart, box.selectionEnd]).toEqual([9, 12])
-    expect(within(intents).getByRole('button', { name: '纠正内容' })).toHaveAttribute('aria-pressed', 'false')
-    expect(within(intents).getByRole('button', { name: '压缩要点' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(intents).getByRole('button', { name: '纠正内容' })).not.toHaveClass('pm-intent--picked')
+    expect(within(intents).getByRole('button', { name: '压缩要点' })).toHaveClass('pm-intent--picked')
     fireEvent.click(within(intents).getByRole('button', { name: '改清楚' }))
     expect(box).toHaveValue('「___」写得含糊，指的是 ___。')
     fireEvent.click(within(intents).getByRole('button', { name: '补充信息' }))
@@ -942,7 +950,7 @@ describe('记忆查看：单条修改', () => {
     open()
     const button = () => screen.getByRole('button', { name: '生成修改' })
     expect(button()).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByText('先写要求，或从常用写法开个头')).toBeInTheDocument()
+    expect(screen.getByText('先写要求，或从常用要求开个头')).toBeInTheDocument()
     write('   ')
     expect(button()).toHaveAttribute('aria-disabled', 'true')
     await generate()
@@ -954,11 +962,12 @@ describe('记忆查看：单条修改', () => {
     expect(commands()).toEqual([{ cmd: 'draft-edit', memories: [{ memoryId: 'a1', layer: app }], request: '补上：___（原文没有，按我写的加）。' }])
   })
 
-  it('面板说明写清模型只用原文和你写的信息', () => {
+  it('要求框下面不再有带图标的说明脚注', () => {
     setup()
     open()
-    const note = screen.getByText('模型按原文和你的要求改写这条记忆，格式由它保持，比手动改文件稳妥。它只用你写的信息，不会自己补充。会消耗少量 token。')
-    expect(note.closest('.pm-model-note')?.querySelector('svg')).not.toBeNull()
+    const panel = ask().closest('.pm-edit') as HTMLElement
+    expect(panel.querySelector('.pm-model-note')).toBeNull()
+    for (const phrase of ['格式由它保持', '比手动改文件稳妥', '不会自己补充']) expect(panel.textContent).not.toContain(phrase)
   })
 
   it('生成中只锁这一行（别的行照常能点）；「停止」回到写要求，输入保留', async () => {

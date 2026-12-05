@@ -12,6 +12,7 @@ import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { belongsTo } from '../session-pick.ts'
 import { baseName, formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
+import type { Intent } from '../library/intents.ts'
 import { isMac } from '../path.ts'
 import { AdviceNote, ResultLine } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -29,10 +30,10 @@ import { useReturnFocus } from '../ui/focus-return.ts'
 import { baseOf, canHandToModel, draftOf, isEditable } from './card-edit.ts'
 import { ModelEditPanel } from './model-edit.tsx'
 import { MovePanel } from './move.tsx'
-import { candidatesOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, VERTICAL_CANDIDATES, type DirectVerdict } from './proposal.tsx'
+import { conflictRequestsOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, verdictOption, type DirectVerdict } from './proposal.tsx'
 import { ChoicePanel } from './choice.tsx'
 import { BatchSuggesting, SuggestionBlock } from './suggestion.tsx'
-import { ActionRow, askOf, BatchRequestPanel, openBaseline, openMemory, OptionsPanel, optionIntents, PairBox, pickOption, placeholderOf, PlanBlock, SingleBox, useDaysText, type Option } from './unified.tsx'
+import { ActionRow, askOf, BatchRequestPanel, COMMON_REQUESTS, openBaseline, openMemory, OptionsPanel, PairBox, PlanBlock, requestsBesideSuggestion, SingleBox, useDaysText, type Option } from './unified.tsx'
 import { CopyButton, RuleEditConfirm, type RuleEditPrepared } from './rule-edit.tsx'
 
 type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
@@ -245,7 +246,7 @@ export function titleOf(item: PendingItem, t: Translate, session: BorrowedSessio
     }
     case 'overflow': return t('pending.overflow.title')
     case 'unreadable-file': return t('pending.unreadable.title')
-    case 'advice': return t(ADVICE_COPY[item.type].title)
+    case 'advice': return adviceTitle(item.type, item.memories.length, t)
     case 'missed-change': return t('pending.missed.title')
     case 'exception': return t(item.baselineRef !== undefined ? 'pending.exception.titleBaseline' : 'pending.exception.title')
     case 'premise-changed': return t('pending.premise.title')
@@ -547,7 +548,17 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
     action.run(command)
   }
   const reason = action.unavailable
+  const isUnreadable = left === null || right === null
   const isRequesting = canRequest && slot.isOpen
+  /** 「其他处理」面板此刻画没画：画面板、原位确认放面板里还是卡底，都按它。成员读不到时不画。 */
+  const isOptionsPanel = isOptionsOpen && !canRequest && !isUnreadable
+  const isPanelShown = (isRequesting && !isUnreadable) || isOptionsPanel
+  // 能交给模型了、或成员读不到了，就不再画直接处理那块面板，展开记号复位，之后条件变回来也不自己弹开；
+  // 面板收起（点「取消」、输入区关掉、条件变了）时，面板里的原位确认一起清掉
+  useEffect(() => {
+    if (isOptionsOpen && (canRequest || isUnreadable)) setOptionsOpen(false)
+    if (!isPanelShown) setAsking(ask => (ask?.kind === 'rule' ? undefined : ask))
+  }, [isOptionsOpen, canRequest, isUnreadable, isPanelShown])
   const blocked = canRequest ? undefined : blockedReasonOf([left, right], isModelUnavailable, t)
   const noSuggestion = item.noSuggestion ?? (isStale ? { code: 'not-generated' as const } : undefined)
   /** 没有建议、能交给模型时，「给出建议」「其他处理」那一行由建议块画在说明行下面。 */
@@ -595,10 +606,11 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
   if (left === null || right === null) return <><AdviceNote label="note">{missingHintOf(item, t)}</AdviceNote>{action.feedback}</>
   // 记成例外只给一条全局、一条项目的一对
   const directVerdicts = conflictDirectVerdicts(undefined, isGlobalProjectPair(left.scope, right.scope))
-  let row: ReactNode = null
+  // 原位确认：直接处理里点的（rule）换掉面板里那一排，按建议处理要彻底删除的（adopt）在卡底。
+  let confirm: ReactNode = null
   if (asking !== undefined && isPurge(asking.verdict)) {
     const { keep, drop } = sides(asking.verdict)!
-    row = (
+    confirm = (
       <SecretDeleteConfirm
         showTitle={false}
         body={t('pending.conflict.confirmPurge', { keep, drop })}
@@ -610,16 +622,20 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
   } else if (asking !== undefined) {
     const side = sides(asking.verdict)
     const pair = keepPair[asking.verdict]
-    row = (
-      <div className="pm-unified-actions">
-        <SoftDeleteConfirm
-          question={side === undefined ? pair?.question : t('pending.conflict.confirmKeep', { keep: side.keep, drop: side.drop })}
-          confirmLabel={side === undefined ? pair?.label : t(side.keep === 'A' ? 'pending.conflict.keepA' : 'pending.conflict.keepB')}
-          onCancel={() => { setAsking(undefined) }}
-          onConfirm={() => { send(asking) }}
-        />
-      </div>
+    confirm = (
+      <SoftDeleteConfirm
+        question={side === undefined ? pair?.question : t('pending.conflict.confirmKeep', { drop: side.drop })}
+        confirmLabel={side === undefined ? pair?.label : t(side.keep === 'A' ? 'pending.conflict.keepA' : 'pending.conflict.keepB')}
+        onCancel={() => { setAsking(undefined) }}
+        onConfirm={() => { send(asking) }}
+      />
     )
+  }
+  // 直接处理里点的只在面板里；面板没画时它已不算数（随后清掉），卡底只放按建议处理要彻底删除的那个
+  const isAskInPanel = asking?.kind === 'rule' && isPanelShown
+  let row: ReactNode = null
+  if (asking?.kind === 'adopt') {
+    row = confirm
   } else if (isPickingVersions) {
     row = (
       <ChoicePanel
@@ -639,11 +655,15 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
         }}
       />
     )
-  } else if (isOptionsOpen && !canRequest) {
+  } else if (isOptionsPanel) {
     row = (
       <OptionsPanel
         label={askOf(2, t)}
-        options={directVerdicts.filter(v => v !== asDirect).map(verdict => ({ id: verdict, text: t(DIRECT_LABEL[verdict]), onPick: () => { setOptionsOpen(false); pick(verdict) } }))}
+        options={directVerdicts.filter(v => v !== asDirect).map(verdict => verdictOption(verdict, t(DIRECT_LABEL[verdict]), 'confirm', () => {
+          if (verdict === horizontal.asVersions) setOptionsOpen(false)
+          pick(verdict)
+        }))}
+        confirm={isAskInPanel ? confirm : undefined}
         note={blocked}
         unavailable={reason}
         onClose={() => { setOptionsOpen(false) }}
@@ -676,15 +696,17 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
       {isRequesting
         ? (
           <ProposalRequest
-            decisionId={item.decisionId} left={left} right={right} session={session} example="pending.unified.ex.horizontal"
-            candidates={candidatesOf(directVerdicts.filter(v => v !== asDirect), conflictModelActions('horizontal')).filter(c => !(c.id === 'merge' && merging !== undefined))}
+            decisionId={item.decisionId} left={left} right={right} session={session}
+            options={directVerdicts.filter(v => v !== asDirect).map(verdict => verdictOption(verdict, t(DIRECT_LABEL[verdict]), 'confirm', () => { pick(verdict) }))}
+            confirm={isAskInPanel ? confirm : undefined}
+            // 建议已是融合时不再给「两者融合」
+            requests={requestsBesideSuggestion(conflictRequestsOf(COMMON_REQUESTS.horizontal, conflictModelActions('horizontal')), merging !== undefined ? 'merge' : undefined)}
             // 生成建议期间（单卡、「全部补上」轮到、后台生成）输入区收起但不卸载：写了一半的要求等生成结束后还在
-            unavailable={action.unavailable} isHidden={asking !== undefined || isPickingVersions || isGenerating} voided={voided}
+            unavailable={action.unavailable} isHidden={isPickingVersions || isGenerating} voided={voided}
             discardAsk={slot.isAskingDiscard
               ? <SoftDeleteConfirm question={t('library.edit.discard')} confirmLabel={t('library.edit.discardConfirm')} onCancel={slot.keep} onConfirm={slot.discard} />
               : undefined}
             onClose={slot.close}
-            onPick={pick}
             onApply={(proposal) => { run({ cmd: 'apply-proposal', decisionId: item.decisionId, proposal }) }}
             onRefused={onRefused}
             onDirtyChange={slot.report}
@@ -885,7 +907,17 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
   }
   // 确认块开着时这张卡不发别的命令
   const reason = action.unavailable ?? (confirming !== undefined ? t('pending.awaitingConfirm') : undefined)
+  const isUnreadable = memory === null
   const isRequesting = canRequest && slot.isOpen
+  /** 「其他处理」面板此刻画没画：画面板、原位确认放面板里还是卡底，都按它。成员读不到时不画。 */
+  const isOptionsPanel = isOptionsOpen && !canRequest && !isUnreadable
+  const isPanelShown = (isRequesting && !isUnreadable) || isOptionsPanel
+  // 能交给模型了、或成员读不到了，就不再画直接处理那块面板，展开记号复位，之后条件变回来也不自己弹开；
+  // 面板收起（点「取消」、输入区关掉、条件变了）时，面板里的原位确认一起清掉
+  useEffect(() => {
+    if (isOptionsOpen && (canRequest || isUnreadable)) setOptionsOpen(false)
+    if (!isPanelShown) setAsking(ask => (ask?.kind === 'rule' ? undefined : ask))
+  }, [isOptionsOpen, canRequest, isUnreadable, isPanelShown])
   const blocked = canRequest ? undefined : blockedReasonOf([memory], isModelUnavailable, t, isNoBaseline ? t('pending.suggestion.noBaseline') : undefined)
   const noSuggestion = item.noSuggestion ?? (isStale ? { code: 'not-generated' as const } : undefined)
   const isRowInSuggestion = canRequest && suggestion === undefined && noSuggestion !== undefined
@@ -911,28 +943,22 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
   const sourced = suggestion?.isSourced === true ? t('pending.vertical.sourced') : undefined
   // 输入区开着时不写按建议处理的后果，免得和方案的去向混在一起
   const note = isRequesting ? undefined : sourced === undefined ? adoptNote : adoptNote === undefined ? sourced : t('conflict.twoSentences', { first: adoptNote, second: sourced })
-  // 两边都留的处理分成「都保留，不算冲突」和记成例外（同横向）；只有一条记忆，没有「新的替换旧的」
-  const direct = [
+  // 两边都留的处理分成「都保留，不算冲突」和记成例外（同横向）；只有一条记忆，没有「新的替换旧的」。
+  // 记成例外和横向同一个判定：只有全局记忆对某个项目的指令文件（这一格归那个项目）时才有效果，其余组合不给
+  const isGlobalProject = memory !== null && item.ruleOwner !== undefined && isGlobalProjectPair(memory.scope, item.ruleOwner.kind)
+  const direct = ([
     [vertical.keepBaseline, t('pending.vertical.delete')],
     [vertical.notConflict, t('pending.conflict.notConflict')],
     [vertical.exception, t('pending.conflict.exception')],
-  ] as const
+  ] as const).filter(([verdict]) => verdict !== vertical.exception || isGlobalProject)
   const hasAdopt = adopted !== undefined || rewriting !== undefined || ruleEdit !== undefined
 
   // 同横向：成员读不到时只写一句原因
   if (memory === null) return <><AdviceNote label="note">{missingHintOf(item, t)}</AdviceNote>{action.feedback}</>
-  let row: ReactNode = null
-  if (confirming !== undefined) {
-    row = (
-      <RuleEditConfirm
-        prepared={confirming}
-        unavailable={action.unavailable}
-        onCancel={() => { setConfirming(undefined) }}
-        onConfirm={() => { run({ cmd: 'apply-rule-edit', credentialId: confirming.credentialId }) }}
-      />
-    )
-  } else if (asking !== undefined && isPurge(asking.verdict)) {
-    row = (
+  // 同横向：直接处理里点的换掉面板里那一排，按建议处理要彻底删除的在卡底。
+  let confirm: ReactNode = null
+  if (asking !== undefined && isPurge(asking.verdict)) {
+    confirm = (
       <SecretDeleteConfirm
         showTitle={false}
         body={t('pending.vertical.confirmPurge')}
@@ -944,21 +970,35 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
   } else if (asking !== undefined) {
     const isDelete = asking.verdict === vertical.keepBaseline
     const isException = asking.verdict === vertical.exception
-    row = (
-      <div className="pm-unified-actions">
-        <SoftDeleteConfirm
-          question={t(isDelete ? 'pending.vertical.confirmDelete' : isException ? 'pending.vertical.confirmException' : 'pending.vertical.confirmNotConflict')}
-          confirmLabel={t(isDelete ? 'pending.vertical.confirmDeleteLabel' : isException ? 'pending.conflict.exception' : 'pending.conflict.notConflict')}
-          onCancel={() => { setAsking(undefined) }}
-          onConfirm={() => { send(asking) }}
-        />
-      </div>
+    confirm = (
+      <SoftDeleteConfirm
+        question={t(isDelete ? 'pending.vertical.confirmDelete' : isException ? 'pending.vertical.confirmException' : 'pending.vertical.confirmNotConflict')}
+        confirmLabel={t(isDelete ? 'pending.vertical.confirmDeleteLabel' : isException ? 'pending.conflict.exception' : 'pending.conflict.notConflict')}
+        onCancel={() => { setAsking(undefined) }}
+        onConfirm={() => { send(asking) }}
+      />
     )
-  } else if (isOptionsOpen && !canRequest) {
+  }
+  // 同横向：直接处理里点的只在面板里，卡底只放按建议处理要彻底删除的那个
+  const isAskInPanel = asking?.kind === 'rule' && isPanelShown
+  let row: ReactNode = null
+  if (confirming !== undefined) {
+    row = (
+      <RuleEditConfirm
+        prepared={confirming}
+        unavailable={action.unavailable}
+        onCancel={() => { setConfirming(undefined) }}
+        onConfirm={() => { run({ cmd: 'apply-rule-edit', credentialId: confirming.credentialId }) }}
+      />
+    )
+  } else if (asking?.kind === 'adopt') {
+    row = confirm
+  } else if (isOptionsPanel) {
     row = (
       <OptionsPanel
         label={askOf(1, t)}
-        options={direct.filter(([verdict]) => verdict !== asDirect).map(([verdict, label]) => ({ id: verdict, text: label, onPick: () => { setOptionsOpen(false); setAsking({ kind: 'rule', verdict }) } }))}
+        options={direct.filter(([verdict]) => verdict !== asDirect).map(([verdict, label]) => verdictOption(verdict, label, 'confirm', () => { setAsking({ kind: 'rule', verdict }) }))}
+        confirm={isAskInPanel ? confirm : undefined}
         note={blocked}
         unavailable={reason}
         onClose={() => { setOptionsOpen(false) }}
@@ -998,13 +1038,16 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
       {isRequesting
         ? (
           <ProposalRequest
-            decisionId={item.decisionId} left={memory} session={session} example="pending.unified.ex.vertical" candidates={VERTICAL_CANDIDATES.filter(c => c.id !== asDirect && !(c.id === 'rewrite' && rewriting !== undefined))}
-            unavailable={action.unavailable} isHidden={asking !== undefined || isGenerating || confirming !== undefined} voided={voided}
+            decisionId={item.decisionId} left={memory} session={session}
+            options={direct.filter(([verdict]) => verdict !== asDirect).map(([verdict, label]) => verdictOption(verdict, label, 'confirm', () => { setAsking({ kind: 'rule', verdict }) }))}
+            confirm={isAskInPanel ? confirm : undefined}
+            // 建议已是改写时不再给「改写这条记忆」
+            requests={requestsBesideSuggestion(COMMON_REQUESTS.vertical, rewriting !== undefined ? 'rewrite' : undefined)}
+            unavailable={action.unavailable} isHidden={isGenerating || confirming !== undefined} voided={voided}
             discardAsk={slot.isAskingDiscard
               ? <SoftDeleteConfirm question={t('library.edit.discard')} confirmLabel={t('library.edit.discardConfirm')} onCancel={slot.keep} onConfirm={slot.discard} />
               : undefined}
             onClose={slot.close}
-            onPick={(verdict) => { setAsking({ kind: 'rule', verdict }) }}
             onApply={(applied) => {
               if (applied.action === 'edit-rule') prepareRuleEdit({ kind: 'request', proposal: applied })
               else run({ cmd: 'apply-proposal', decisionId: item.decisionId, proposal: applied })
@@ -1059,7 +1102,7 @@ export function PromoteCard({ item, session, now, typeLabel, onDone, onRefused, 
       ? (
         <ModelEditPanel
           memories={[memory]} base={draftOf(memory)} session={session} unavailable={action.unavailable}
-          other={{ ask: askOf(1, t), intents: optionIntents(options), onPick: pickOption(options), unavailable, placeholder: placeholderOf('pending.unified.ex.promote', t) }}
+          other={{ ask: askOf(1, t), options, requests: COMMON_REQUESTS.promote }}
           onClose={() => { setOther(false) }}
           onApply={(draft) => { action.run(editCommandOf(memory, draft)) }}
         />
@@ -1201,9 +1244,12 @@ const ADVICE_COPY = {
   unclear: { title: 'pending.advice.unclear.title' },
 } as const satisfies Record<AdviceType, { title: LocaleKey }>
 
-/** 问题类型的显示名（卡片标题、不再提醒的列表）。 */
-export function adviceTitle(type: AdviceType, t: Translate): string {
-  return t(ADVICE_COPY[type].title)
+/**
+ * 问题类型的显示名（卡片标题、结果卡、不再提醒的列表）。内容重复只涉及一条记忆时是这条和指令文件重复（两条以上是记忆之间重复），
+ * 单独叫「和指令文件重复」。
+ */
+export function adviceTitle(type: AdviceType, memoryCount: number, t: Translate): string {
+  return t(type === 'redundancy' && memoryCount === 1 ? 'pending.advice.redundancyBaseline.title' : ADVICE_COPY[type].title)
 }
 
 /**
@@ -1345,34 +1391,38 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
   const onlyProject = projects.length === 1 ? projects[0] : undefined
 
   let plan: string
+  /** 建议是交给模型做的时，结论后面那半句后果（先出稿、确认后才改）：展开「其他处理」时收起，面板的说明已经写了同一件事。 */
+  let planAfter: string | undefined
   let why: string
   let primary: { onClick: () => void; unavailable?: string | undefined } | undefined
   let options: Option[] = []
-  let example: LocaleKey | undefined
+  let requests: readonly Intent[] = []
   switch (item.type) {
     case 'expired':
       plan = daysText('pending.unified.expired.plan')
       why = memory.validTo === undefined ? t('pending.unified.expired.whyNoDate') : t('pending.unified.expired.why', { date: formatCalendarDay(memory.validTo, now, t) })
       primary = { onClick: remove }
       options = [keepQuiet]
-      example = 'pending.unified.ex.expired'
+      requests = COMMON_REQUESTS.expired
       break
     case 'stale':
       plan = t('pending.unified.stale.plan')
       why = t('pending.unified.stale.why', { date: formatDay(memory.lastConfirmedAt, now, t) })
       primary = { onClick: confirm }
-      options = [{ id: 'delete', text: t('pending.unified.deleteOne'), onPick: remove }]
-      example = 'pending.unified.ex.stale'
+      options = [{ id: 'delete', text: t('pending.unified.deleteOne'), onPick: () => { setAskingDelete(true) }, nature: 'confirm' }]
+      requests = COMMON_REQUESTS.stale
       break
     case 'bloat':
     case 'unclear':
       plan = t(item.type === 'bloat' ? 'pending.unified.bloat.plan' : 'pending.unified.unclear.plan')
+      planAfter = t('pending.unified.plan.draftFirst')
       why = item.type === 'bloat'
         ? t('pending.unified.bloat.why', { n: formatNumber(memory.content.length), limit: formatNumber(BLOAT_LIMIT_CHARS) })
         : reasonOr(item.reason, t('pending.unified.unclear.why'))
       primary = { onClick: () => { enter('auto') }, unavailable: blocked }
-      options = isEditable(memory) ? [{ id: 'manual', text: t('pending.unified.manualEdit'), onPick: () => { enter('manual') } }] : []
-      example = item.type === 'bloat' ? 'pending.unified.ex.bloat' : 'pending.unified.ex.unclear'
+      options = isEditable(memory) ? [{ id: 'manual', text: t('pending.unified.manualEdit'), onPick: () => { enter('manual') }, nature: 'manual' }] : []
+      // 建议就是压缩、改清楚：那一项不再列进常用要求
+      requests = item.type === 'bloat' ? requestsBesideSuggestion(COMMON_REQUESTS.bloat, 'compress') : requestsBesideSuggestion(COMMON_REQUESTS.unclear, 'clarify')
       break
     case 'misplaced':
       options = [keepQuiet]
@@ -1389,7 +1439,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
         plan = t('pending.unified.misplaced.toGlobalPlan')
         why = reasonOr(item.reason, t('pending.unified.misplaced.toGlobalWhy', { project: project ?? '' }))
         primary = { onClick: () => { action.run({ cmd: 'promote-memory', memoryId: memory.id, layer: scope }) } }
-        example = 'pending.unified.ex.promote'
+        requests = COMMON_REQUESTS.toGlobal
       }
       break
     case 'redundancy':
@@ -1397,7 +1447,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
       why = reasonOr(item.reason, t('pending.unified.redundancy.baselineWhy'))
       primary = { onClick: remove }
       options = [keepQuiet]
-      example = 'pending.unified.ex.redundancyBaseline'
+      requests = COMMON_REQUESTS.redundancyBaseline
       break
     default:
       plan = ''
@@ -1406,14 +1456,15 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
   const busy = mode !== 'idle' && mode !== 'other'
   const shown = busy ? snapshot : memory
   const onOpenFail = () => { action.fail(t('pending.openFailed')) }
+  // 「其他处理」里点的删除换掉面板里那一排；按建议处理的删除在卡底
+  const isDeleteInPanel = mode === 'other'
   const deleteConfirm = isAskingDelete
     ? (
-      <div className="pm-unified-actions">
-        <SoftDeleteConfirm
-          onCancel={() => { setAskingDelete(false) }}
-          onConfirm={() => { setAskingDelete(false); action.run({ cmd: 'forget', memoryId: memory.id, layer: scope }) }}
-        />
-      </div>
+      <SoftDeleteConfirm
+        question={isDeleteInPanel ? t('pending.unified.confirmDeleteOne') : undefined}
+        onCancel={() => { setAskingDelete(false) }}
+        onConfirm={() => { setAskingDelete(false); action.run({ cmd: 'forget', memoryId: memory.id, layer: scope }) }}
+      />
     )
     : null
   let other: ReactNode = null
@@ -1422,24 +1473,24 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
       ? (
         <ModelEditPanel
           memories={[snapshot]} base={draftOf(snapshot)} session={session} unavailable={action.unavailable}
-          other={{ ask: askOf(1, t), intents: optionIntents(options), onPick: pickOption(options), unavailable: action.unavailable, placeholder: placeholderOf(example, t) }}
+          other={{ ask: askOf(1, t), options, requests, confirm: deleteConfirm }}
           onClose={() => { setMode('idle') }}
           onApply={(draft) => { action.run(editCommandOf(snapshot, draft)) }}
         />
       )
-      : <OptionsPanel label={askOf(1, t)} options={options} note={blocked} unavailable={action.unavailable} onClose={() => { setMode('idle') }} />
+      : <OptionsPanel label={askOf(1, t)} options={options} confirm={deleteConfirm} note={blocked} unavailable={action.unavailable} onClose={() => { setMode('idle') }} />
   }
   return (
-    <Card title={t(ADVICE_COPY[item.type].title)} aside={item.type === 'stale' || mode !== 'idle' ? undefined : <IgnoreButton item={item} action={action} />}>
+    <Card title={adviceTitle(item.type, item.memories.length, t)} aside={item.type === 'stale' || mode !== 'idle' ? undefined : <IgnoreButton item={item} action={action} />}>
       {item.baseline !== undefined
         ? <PairBox left={shown} missing={t('conflict.missing')} baseline={item.baseline} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} onBaselineOpenFail={onOpenFail} />
         : <SingleBox memory={shown} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} />}
-      {busy ? null : <PlanBlock suggestion={plan} reason={why} />}
+      {busy ? null : <PlanBlock suggestion={planAfter === undefined || mode === 'other' ? plan : t('conflict.twoSentences', { first: plan, second: planAfter })} reason={why} />}
       {mode === 'idle' && !isAskingDelete && primary?.unavailable !== undefined ? <AdviceNote label="note">{primary.unavailable}</AdviceNote> : null}
       {mode === 'auto' && modelType !== undefined
         ? (
           <ModelEditPanel
-            memories={[snapshot]} adviceType={modelType} typeTitle={t(ADVICE_COPY[item.type].title)} base={draftOf(snapshot)} session={session}
+            memories={[snapshot]} adviceType={modelType} typeTitle={adviceTitle(item.type, item.memories.length, t)} base={draftOf(snapshot)} session={session}
             unavailable={action.unavailable} isAuto
             onClose={() => { setMode('idle') }}
             onApply={(draft) => { action.run(editCommandOf(snapshot, draft)) }}
@@ -1470,7 +1521,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
         )
         : null}
       {other}
-      {deleteConfirm}
+      {deleteConfirm !== null && !isDeleteInPanel ? <div className="pm-unified-actions">{deleteConfirm}</div> : null}
       {mode === 'idle' && !isAskingDelete
         ? <ActionRow primary={primary} onOther={canAsk || options.length > 0 ? () => { enter('other') } : undefined} unavailable={action.unavailable} />
         : null}
@@ -1532,6 +1583,8 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
   /** 正在原位确认删哪一条。 */
   const [deleting, setDeleting] = useState<MemoryCardData>()
   const onOpenFail = () => { action.fail(t('pending.openFailed')) }
+  // 删除只能在面板里点，面板怎么收起都把没答的确认一起清掉
+  const closeOther = () => { setOther(false); setDeleting(undefined) }
   if (mergingMany !== undefined) {
     return (
       <Card title={t('pending.advice.redundancy.title')}>
@@ -1554,21 +1607,21 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
     action.run({ cmd: 'merge-memories', memories: [memories[0]!, memories[1]!], ...draft })
   }
   const nameOfMember = (m: MemoryCardData) => (isPair ? (m === item.memories[0] ? 'A' : 'B') : m.name)
-  const deleteRow = deleting !== undefined
+  // 删除只从「其他处理」的直接处理里点：确认换掉面板里那一排
+  const deleteConfirm = deleting !== undefined
     ? (
-      <div className="pm-unified-actions">
-        <SoftDeleteConfirm
-          question={isPair ? t('pending.unified.confirmDelete', { side: nameOfMember(deleting) }) : t('pending.unified.confirmDeleteNamed', { name: deleting.name })}
-          onCancel={() => { setDeleting(undefined) }}
-          onConfirm={() => { const m = deleting; setDeleting(undefined); action.run({ cmd: 'forget', memoryId: m.id, layer: scopeOfMemory(m) }) }}
-        />
-      </div>
+      <SoftDeleteConfirm
+        question={isPair ? t('pending.unified.confirmDelete', { side: nameOfMember(deleting) }) : t('pending.unified.confirmDeleteNamed', { name: deleting.name })}
+        onCancel={() => { setDeleting(undefined) }}
+        onConfirm={() => { const m = deleting; setDeleting(undefined); action.run({ cmd: 'forget', memoryId: m.id, layer: scopeOfMemory(m) }) }}
+      />
     )
-    : null
+    : undefined
   const options: Option[] = item.memories.map((m, i) => ({
     id: `delete-${m.id}`,
     text: isPair ? t(i === 0 ? 'pending.unified.deleteA' : 'pending.unified.deleteB') : t('pending.unified.deleteNamed', { name: m.name }),
-    onPick: () => { setOther(false); setDeleting(m) },
+    onPick: () => { setDeleting(m) },
+    nature: 'confirm' as const,
   }))
   // 写要求走整理所选：要同一作用域（canHandToModel 的整理所选口径），交过去的是能整理的那几条
   const canBatch = many !== undefined && canHandToModel(many, isModelUnavailable, true)
@@ -1586,9 +1639,11 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
         count={many.length}
         label={askOf(item.memories.length, t)}
         options={options}
-        example={isPair ? 'pending.unified.ex.redundancyPair' : undefined}
+        confirm={deleteConfirm}
+        // 两条时建议就是合成一条：那一项不再列进常用要求
+        requests={isPair ? requestsBesideSuggestion(COMMON_REQUESTS.redundancyPair, 'merge-pair') : []}
         unavailable={action.unavailable}
-        onClose={() => { setOther(false) }}
+        onClose={closeOther}
         onSubmit={(request) => {
           setOther(false)
           setManyRequest({ text: request, isAuto: true })
@@ -1600,9 +1655,10 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
       <OptionsPanel
         label={askOf(item.memories.length, t)}
         options={options}
+        confirm={deleteConfirm}
         note={batchBlocked}
         unavailable={action.unavailable}
-        onClose={() => { setOther(false) }}
+        onClose={closeOther}
       />
     )
   const isBusy = merging !== undefined
@@ -1617,7 +1673,13 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
         )}
       {pair === undefined
         ? <AdviceNote>{t(many !== undefined ? 'pending.advice.redundancy.manyBody' : 'pending.advice.redundancy.manyBodyNoMerge')}</AdviceNote>
-        : isBusy ? null : <PlanBlock suggestion={t('pending.unified.redundancy.pairPlan')} reason={reasonOr(item.reason, t('pending.unified.redundancy.pairWhy'))} />}
+        : isBusy ? null : (
+          <PlanBlock
+            // 展开「其他处理」时收起后果那半句，同单条（SingleAdviceCard 的 planAfter）
+            suggestion={t('conflict.twoSentences', { first: t('pending.unified.redundancy.pairPlan'), second: t(isOther ? 'pending.unified.redundancy.mergedAway' : 'pending.unified.redundancy.pairAfter') })}
+            reason={reasonOr(item.reason, t('pending.unified.redundancy.pairWhy'))}
+          />
+        )}
       {merging !== undefined
         ? (
           <ModelEditPanel
@@ -1634,10 +1696,9 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
           />
         )
         : null}
-      {pairBlocked !== undefined && !isBusy && !isOther && deleting === undefined ? <AdviceNote label="note">{pairBlocked}</AdviceNote> : null}
+      {pairBlocked !== undefined && !isBusy && !isOther ? <AdviceNote label="note">{pairBlocked}</AdviceNote> : null}
       {isOther && !isBusy ? otherPanel : null}
-      {deleteRow}
-      {!isBusy && !isOther && deleting === undefined
+      {!isBusy && !isOther
         ? pair !== undefined
           ? (
             <ActionRow

@@ -13,10 +13,30 @@ import type { CommandRunner } from './useCommandRunner.ts'
  * 行内确认的外壳：说明文字 + 按钮组，role=group。收起时把焦点还给打开它的控件，控件没了就落到附近（useReturnFocus）。
  * 跨项目确认、彻底删除确认、疑似密钥确认都用它，各处不再自己管焦点。
  */
-function ConfirmGroup({ label, children }: { label: string; children: ReactNode }) {
+function ConfirmGroup({ label, onEscape, children }: {
+  label: string
+  /** Esc 只收起这一块（同 SoftDeleteConfirm）：不再往外传，外面的面板不跟着关。缺省不拦。 */
+  onEscape?: () => void
+  children: ReactNode
+}) {
   const ref = useRef<HTMLDivElement>(null)
   useReturnFocus(ref)
-  return <div ref={ref} className="pm-pending-confirm" role="group" aria-label={label}>{children}</div>
+  return (
+    <div
+      ref={ref}
+      className="pm-pending-confirm"
+      role="group"
+      aria-label={label}
+      onKeyDown={onEscape === undefined ? undefined : (event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        onEscape()
+      }}
+    >
+      {children}
+    </div>
+  )
 }
 
 /** 跨项目确认行：写明记忆属于哪个项目，「取消」或「继续处理」。 */
@@ -57,7 +77,7 @@ export function SecretDeleteConfirm({ onCancel, onConfirm, unavailable, showTitl
 }) {
   const t = useT()
   return (
-    <ConfirmGroup label={t('pending.secret.confirmDelete')}>
+    <ConfirmGroup label={t('pending.secret.confirmDelete')} onEscape={onCancel}>
       {showTitle ? <p className="pm-pending-text pm-pending-confirm-title">{t('pending.secret.title')}</p> : null}
       <p className="pm-pending-text">{body ?? t('pending.secret.confirmBody')}</p>
       <div className="pm-pending-actions">

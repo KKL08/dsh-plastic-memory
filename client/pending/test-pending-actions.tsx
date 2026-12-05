@@ -199,17 +199,21 @@ describe('待处理：跨项目先确认', () => {
     const { commands } = setup([horizontal], { respond })
     ruleConflict('保留 A')
     expect(await screen.findByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '其他处理' })).toHaveAttribute('aria-disabled', 'true')
+    // 原位确认留在「其他处理」面板里：确认过后面板还开着，等跨项目确认时直接处理那一排不可用
+    const keepA = within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '保留 A' })
+    expect(keepA).toHaveAttribute('aria-disabled', 'true')
     // 等确认时卡上其它按钮的提示写在等你确认，不写正在处理
-    expect(screen.getByRole('button', { name: '其他处理' })).toHaveAttribute('title', '等你先确认')
+    expect(keepA).toHaveAttribute('title', '等你先确认')
     // 确认块里「取消」是幽灵按钮，和「继续处理」分出主次
-    expect(screen.getByRole('button', { name: '取消' })).toHaveClass('pm-btn--ghost')
-    expect(screen.getByRole('button', { name: '继续处理' })).not.toHaveClass('pm-btn--ghost')
-    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    const cross = screen.getByRole('group', { name: '继续处理' })
+    expect(within(cross).getByRole('button', { name: '取消' })).toHaveClass('pm-btn--ghost')
+    expect(within(cross).getByRole('button', { name: '继续处理' })).not.toHaveClass('pm-btn--ghost')
+    fireEvent.click(within(cross).getByRole('button', { name: '取消' }))
     expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
     expect(commands()).toHaveLength(1)
 
-    ruleConflict('保留 A')
+    fireEvent.click(within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '保留 A' }))
+    fireEvent.click(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '保留 A' }))
     fireEvent.click(await screen.findByRole('button', { name: '继续处理' }))
     await screen.findByText('已保留「postgres-in-tests」')
     expect(commands()).toEqual([

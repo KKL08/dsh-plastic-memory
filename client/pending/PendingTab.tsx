@@ -520,7 +520,7 @@ function IgnoredRow({ item, scopeLabel, session }: { item: IgnoredItem; scopeLab
   const action = useCardAction(session, {})
   return (
     <li className="pm-ignored-row">
-      <span className="pm-ignored-text">{[adviceTitle(item.type, t), ...item.memories.map(m => m.name)].join(' · ')}</span>
+      <span className="pm-ignored-text">{[adviceTitle(item.type, item.memories.length, t), ...item.memories.map(m => m.name)].join(' · ')}</span>
       {scopeLabel !== undefined ? <Chip variant="neutral">{scopeLabel}</Chip> : null}
       <Button
         variant="ghost"

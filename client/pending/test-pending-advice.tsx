@@ -31,7 +31,12 @@ describe('待处理：可以整理', () => {
   const groupOf = () => screen.getByRole('region', { name: /^可以整理/ })
   const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article')!
   /** 原位确认里的「删除」。 */
-  const confirmIn = (scope: HTMLElement) => within(within(scope).getByRole('group', { name: '删除这条？' })).getByRole('button', { name: '删除' })
+  const confirmIn = (scope: HTMLElement, question = '删除这条？') => within(within(scope).getByRole('group', { name: question })).getByRole('button', { name: '删除' })
+  /** 「其他处理」没展开就先展开，再点「直接处理」里的一项。 */
+  const pickInPanel = (label: string, scope: HTMLElement) => {
+    if (within(scope).queryByRole('group', { name: '直接处理' }) === null) fireEvent.click(within(scope).getByRole('button', { name: '其他处理' }))
+    fireEvent.click(within(within(scope).getByRole('group', { name: '直接处理' })).getByRole('button', { name: label }))
+  }
 
   it('可以整理组排在最后，组名带条数；卡片不着色、不带状态标记', () => {
     setup([secret, horizontal, expired, stale, bloat, orphan])
@@ -51,7 +56,7 @@ describe('待处理：可以整理', () => {
     ['已过有效期', expired, true, ['保留，不再提醒']],
     ['很久没确认', stale, false, ['删除这条']],
     ['内容过长', bloat, true, ['自己动手改']],
-    ['内容重复', baselineDup, true, ['保留，不再提醒']],
+    ['和指令文件重复', baselineDup, true, ['保留，不再提醒']],
     ['放错层', toGlobal, true, ['保留，不再提醒']],
     ['放错层', toProject, true, ['保留，不再提醒']],
     ['表述不清', unclear, true, ['自己动手改']],
@@ -124,7 +129,7 @@ describe('待处理：可以整理', () => {
   it('建议块按情形写建议和理由：和指令文件重复、该放全局、只和项目有关、表述不清、内容过长', () => {
     setup([baselineDup, toGlobal, toProject, unclear, bloat])
     const planOf = (title: string, n = 0) => [...screen.getAllByRole('heading', { level: 3, name: title })[n]!.closest('article')!.querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)
-    expect(planOf('内容重复')).toEqual(['建议：删除这条。删掉的 14 天内可在「最近删除」恢复。', '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'])
+    expect(planOf('和指令文件重复')).toEqual(['建议：删除这条。删掉的 14 天内可在「最近删除」恢复。', '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'])
     expect(planOf('放错层', 0)).toEqual(['建议：提升为全局，所有项目都会带入它，可以撤销。', '理由：它看起来对所有项目都适用，现在只放在 app 里。'])
     expect(planOf('放错层', 1)).toEqual(['建议：移到 app，以后只在这个项目里带入，可以撤销。', '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'])
     expect(planOf('表述不清')).toEqual(['建议：让模型把缺的背景、对象或条件写清楚。会先出稿给你看对照，确认后才改。', '理由：换一个没有上下文的新对话，agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'])
@@ -147,7 +152,7 @@ describe('待处理：可以整理', () => {
     expect(gateway.opened).toEqual([{ path: '/m/app/r2.md' }])
     pickDirect('删除 B', card)
     expect(commands()).toEqual([])
-    fireEvent.click(within(within(card).getByRole('group', { name: '删除 B？' })).getByRole('button', { name: '删除' }))
+    fireEvent.click(within(within(card).getByRole('group', { name: 'B 进最近删除。' })).getByRole('button', { name: '删除' }))
     await screen.findByText('已删除')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'r2', layer }])
     // 结果卡写明删的是哪一条
@@ -163,7 +168,7 @@ describe('待处理：可以整理', () => {
     expect(rowLabels(card)).toEqual(['其他处理'])
     expect(within(card).getByRole('region', { name: '第三条' })).toBeInTheDocument()
     pickDirect('删除「第三条」', card)
-    fireEvent.click(within(within(card).getByRole('group', { name: '删除「第三条」？' })).getByRole('button', { name: '删除' }))
+    fireEvent.click(within(within(card).getByRole('group', { name: '「第三条」进最近删除。' })).getByRole('button', { name: '删除' }))
     await screen.findByText('已删除')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'r3', layer: { kind: 'global' } }])
   })
@@ -175,7 +180,7 @@ describe('待处理：可以整理', () => {
         : { ok: true, cmd: command.cmd, memoryIds: ['r1'] },
     })
     pickDirect('删除 A', cardOf('内容重复'))
-    await act(async () => { fireEvent.click(within(within(cardOf('内容重复')).getByRole('group', { name: '删除 A？' })).getByRole('button', { name: '删除' })) })
+    await act(async () => { fireEvent.click(within(within(cardOf('内容重复')).getByRole('group', { name: 'A 进最近删除。' })).getByRole('button', { name: '删除' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '彻底删除' })) })
     await screen.findByText('已彻底删除')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'r1', layer }, { cmd: 'hard-delete', memoryId: 'r1', layer }])
@@ -223,7 +228,7 @@ describe('待处理：可以整理', () => {
     expect(within(cardOf('已过有效期')).getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
     // 成对的那张删 B：撤销恢复的是 B 那条
     pickDirect('删除 B', cardOf('内容重复'))
-    fireEvent.click(within(within(cardOf('内容重复')).getByRole('group', { name: '删除 B？' })).getByRole('button', { name: '删除' }))
+    fireEvent.click(within(within(cardOf('内容重复')).getByRole('group', { name: 'B 进最近删除。' })).getByRole('button', { name: '删除' }))
     await screen.findByText('已删除')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands()).toEqual([
@@ -241,17 +246,18 @@ describe('待处理：可以整理', () => {
         : { ok: true, cmd: command.cmd, memoryIds: ['s1'] },
     })
     pickDirect('删除这条', cardOf('很久没确认'))
-    await act(async () => { fireEvent.click(confirmIn(cardOf('很久没确认'))) })
+    await act(async () => { fireEvent.click(confirmIn(cardOf('很久没确认'), '这条进最近删除。')) })
     const card = cardOf('很久没确认')
     expect(within(card).getByText('这条记忆里有密钥')).toBeInTheDocument()
     expect(within(card).getByText('彻底删除后不进最近删除、不能恢复，以前快照里的副本也会抹掉。')).toBeInTheDocument()
-    expect(within(card).getByRole('button', { name: '其他处理' })).toHaveAttribute('aria-disabled', 'true')
+    // 面板还开着：等彻底删除的确认时，直接处理那一排不可用
+    expect(within(card).getByRole('button', { name: '删除这条' })).toHaveAttribute('aria-disabled', 'true')
     expect(within(card).queryByText(/记忆 s1 含密钥/)).toBeNull()
-    fireEvent.click(within(card).getByRole('button', { name: '取消' }))
+    fireEvent.click(within(within(card).getByRole('group', { name: '彻底删除' })).getByRole('button', { name: '取消' }))
     expect(within(card).queryByText('这条记忆里有密钥')).toBeNull()
 
-    pickDirect('删除这条', card)
-    await act(async () => { fireEvent.click(confirmIn(card)) })
+    pickInPanel('删除这条', card)
+    await act(async () => { fireEvent.click(confirmIn(card, '这条进最近删除。')) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '彻底删除' })) })
     await screen.findByText('已彻底删除')
     expect(commands()).toEqual([
@@ -264,8 +270,9 @@ describe('待处理：可以整理', () => {
   // 三个场景各自一例：合在一个用例里单例耗时贴着 5 秒上限
   it.each([
     ['已过有效期的「按建议处理」', '已过有效期', (scope: HTMLElement) => { fireEvent.click(within(scope).getByRole('button', { name: '按建议处理' })) }, '删除这条？', '按建议处理'],
-    ['一对重复的「删除 A」', '内容重复', (scope: HTMLElement) => { pickDirect('删除 A', scope) }, '删除 A？', '其他处理'],
-    ['一对重复的「删除 B」', '内容重复', (scope: HTMLElement) => { pickDirect('删除 B', scope) }, '删除 B？', '其他处理'],
+    // 「其他处理」里点的删除：确认留在面板里，收起后面板还开着，再点同一项不用重新展开
+    ['一对重复的「删除 A」', '内容重复', (scope: HTMLElement) => { pickInPanel('删除 A', scope) }, 'A 进最近删除。', '删除 A'],
+    ['一对重复的「删除 B」', '内容重复', (scope: HTMLElement) => { pickInPanel('删除 B', scope) }, 'B 进最近删除。', '删除 B'],
   ] as const)('建议卡的%s：第一下不发命令，原位换成「删除？ 删除 · 取消」；「取消」、Esc 都收起，什么都不发', (_label, title, open, question, entry) => {
     const { commands } = setup([expired, pair])
     const scope = cardOf(title)
@@ -276,7 +283,7 @@ describe('待处理：可以整理', () => {
     fireEvent.click(confirm.getByRole('button', { name: '取消' }))
     expect(within(scope).queryByRole('group', { name: question })).toBeNull()
     open(scope)
-    fireEvent.keyDown(within(scope).getByRole('button', { name: '取消' }), { key: 'Escape' })
+    fireEvent.keyDown(within(within(scope).getByRole('group', { name: question })).getByRole('button', { name: '取消' }), { key: 'Escape' })
     expect(within(scope).queryByRole('group', { name: question })).toBeNull()
     expect(within(scope).getByRole('button', { name: entry })).toBeInTheDocument()
     expect(commands()).toEqual([])

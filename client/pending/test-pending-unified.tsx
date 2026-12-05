@@ -167,12 +167,12 @@ describe('横向冲突卡：按状态排卡面', () => {
     const first = setup([card({ suggestion: keepA })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
     expect(intents()).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突'])
-    expect(commons()).toEqual(['两者融合'])
+    expect(commons()).toEqual(['两者融合', '以一条为准'])
     first.unmount()
     setup([card({ right: GLOBAL_B, suggestion: keepA })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
     expect(intents()).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外'])
-    expect(commons()).toEqual(['两者融合'])
+    expect(commons()).toEqual(['两者融合', '以一条为准'])
   })
 })
 
@@ -246,17 +246,17 @@ describe('「重要、等你定」：按状态排卡面', () => {
     const first = setup([heldConflict], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
     expect(intents()).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'])
-    expect(commons()).toEqual(['两者融合'])
+    expect(commons()).toEqual(['两者融合', '分情形合成一条'])
     first.unmount()
     const second = setup([{ ...heldConflict, verdicts: ['adopt', 'keep-right', 'dismiss'] }], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
     expect(intents()).toEqual(['保留 B'])
-    expect(commons()).toEqual(['两者融合'])
+    expect(commons()).toEqual(['两者融合', '分情形合成一条'])
     second.unmount()
     setup([heldMissed], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
     expect(intents()).toEqual(['新的替换旧的', '都保留，不算冲突'])
-    expect(commons()).toEqual(['两者融合'])
+    expect(commons()).toEqual(['两者融合', '分情形合成一条'])
   })
 
   it('常用处理里的直接裁决：保留 A 原位确认后发 resolve，新的替换旧的先选现在的那条', async () => {
@@ -424,7 +424,8 @@ const rewriteV: Suggestion = { id: 'sg_v', action: 'rewrite', reason: '按文件
 const verticalCard = (extra: Partial<Vertical> = {}): PendingItem => ({
   kind: 'conflict-vertical', level: 'your-call', decisionId: 'd-v', firstSeenAt: 2, summary: '包管理器和基线矛盾', memory: V, baselineRef: 'AGENTS.md：用 pnpm', ...extra,
 }) as PendingItem
-const VDIRECT = ['以文件为准，删除这条', '都保留，不算冲突', '记成例外']
+// 项目记忆对指令文件：没有记成例外（只有全局记忆对项目指令文件时才有）
+const VDIRECT = ['以文件为准，删除这条', '都保留，不算冲突']
 const UNAVAILABLE = '拿不到当前会话的模型。'
 const NO_DIGEST = '这条记忆的版本信息还没读到，暂时不能交给模型。'
 
@@ -592,16 +593,16 @@ describe('不能生成的原因', () => {
 })
 
 describe('垂直冲突卡并入统一排法', () => {
-  it('直接处理：以文件为准删除这条、都保留不算冲突、记成例外，顺序不变，改写这条记忆在常用要求，建议是改写时不再列改写；删除先原位确认再发 resolve', async () => {
+  it('直接处理（项目记忆）：以文件为准删除这条、都保留不算冲突，顺序不变，改写这条记忆在常用要求，建议是改写时不再列改写；删除先原位确认再发 resolve', async () => {
     const first = setup([verticalCard({ noSuggestion: { code: 'not-generated' } })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['以文件为准，删除这条', '都保留，不算冲突', '记成例外'])
-    expect(commons()).toEqual(['改写这条记忆'])
+    expect(intents()).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
+    expect(commons()).toEqual(['改写这条记忆', '限定适用范围'])
     first.unmount()
     const { commands } = setup([verticalCard({ suggestion: rewriteV })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['以文件为准，删除这条', '都保留，不算冲突', '记成例外'])
-    expect(screen.queryByRole('group', { name: '常用要求' })).toBeNull()
+    expect(intents()).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
+    expect(commons()).toEqual(['限定适用范围'])
     fireEvent.click(screen.getByRole('button', { name: '以文件为准，删除这条' }))
     expect(commands()).toEqual([])
     await act(async () => { fireEvent.click(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '删除这条' })) })
@@ -653,7 +654,7 @@ describe('出处上限的说明', () => {
 describe('常用处理在裁决命令在途时不可用', () => {
   it.each([
     ['横向', () => card({ suggestion: keepA }), horizontal.summary, '保留 B', '保留 B', '都保留，不算冲突'],
-    ['垂直', () => verticalCard({ suggestion: rewriteV }), '包管理器和基线矛盾', '都保留，不算冲突', '都保留，不算冲突', '记成例外'],
+    ['垂直', () => verticalCard({ suggestion: rewriteV }), '包管理器和基线矛盾', '都保留，不算冲突', '都保留，不算冲突', '以文件为准，删除这条'],
   ] as const)('%s：确认后命令在途，常用处理都标不可用，再点别的不出确认、不发第二条', (_label, make, summary, pick, confirm, other) => {
     const { commands } = setup([make()], { ...MODEL, respond: () => new Promise(() => {}) })
     const el = itemOf(summary)

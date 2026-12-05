@@ -17,7 +17,7 @@ import { blockedReasonOf, Card, MemoryOf, missingHintOf, newerOf, projectNameOf,
 import { canHandToModel } from './card-edit.ts'
 import { ChoicePanel } from './choice.tsx'
 import { BatchEdit, toBatchItems } from '../library/batch-edit.tsx'
-import { ActionRow, askOf, BatchRequestPanel, OptionsPanel, PairBox, PlanBlock, SingleBox, type Option } from './unified.tsx'
+import { ActionRow, askOf, BatchRequestPanel, COMMON_REQUESTS, OptionsPanel, PairBox, PlanBlock, SingleBox, type Option } from './unified.tsx'
 
 /**
  * 处理这四种的动作：resolve 结清（带裁决和留作当前的那条），跨项目重复的提升走按记忆提升，撤销按它带回的账本条目。
@@ -163,7 +163,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
           count={2}
           label={askOf(2, t)}
           options={options}
-          example="pending.unified.ex.missed"
+          requests={COMMON_REQUESTS.missed}
           unavailable={action.unavailable}
           onClose={() => { setOther(false) }}
           onSubmit={(request) => { setOther(false); setBatch({ request, memories: [left, right] }) }}

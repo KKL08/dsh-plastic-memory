@@ -52,6 +52,13 @@ export const buttonCss = `
 .pm-btn.pm-btn--icon { width: 24px; height: 24px; padding: 0; border-color: transparent; border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-text-2); }
 .pm-btn--icon:hover:not(:disabled):not([aria-disabled='true']) { color: var(--pm-text); }
 .pm-btn:disabled, .pm-btn[aria-disabled='true'] { opacity: .4; cursor: default; }
+/* 键盘聚焦到不可用的按钮：整颗变淡会把焦点框一起淡掉。这时按钮恢复不透明，文字、图标按各自的颜色调到四成，
+   主按钮的深色底也调到四成；不另盖底色。「体检中…」本来就不变淡，不跟着改 */
+.pm-btn:is(:disabled, [aria-disabled='true']):focus-visible:not(.pm-run--busy) {
+  opacity: 1; -webkit-text-fill-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+.pm-btn:is(:disabled, [aria-disabled='true']):focus-visible:not(.pm-run--busy) svg { opacity: .4; }
+.pm-btn--primary:is(:disabled, [aria-disabled='true']):focus-visible { background: color-mix(in srgb, var(--pm-text) 40%, transparent); }
 /* 按下：主按钮轻轻一缩（减少动态效果时不缩），其余按钮底色加深 */
 @media (prefers-reduced-motion: no-preference) {
   .pm-btn--primary { transition: transform 160ms ease-out; }

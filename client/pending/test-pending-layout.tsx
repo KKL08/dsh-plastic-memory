@@ -5,11 +5,12 @@ import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { ALL_SCOPE, createNavStore } from '../nav.ts'
-import { memory, mockMemoryTextOverflow, NOW } from '../test-utils.tsx'
+import { expectFootButtonsGrouped, memory, mockMemoryTextOverflow, NOW } from '../test-utils.tsx'
 import { memoryCardCss } from '../ui/MemoryCard.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { unifiedCss } from './unified.tsx'
 import { modelEditCss } from './model-edit.tsx'
+import { editCss } from './edit.tsx'
 import { suggestionCss } from './suggestion.tsx'
 import { PendingTab } from './PendingTab.tsx'
 import { SESSION, config, expectReasonOnly, horizontal, overflow, scannedHealth, secret, setup, unreadable, view } from './test-pending.tsx'
@@ -63,6 +64,7 @@ const rowOf = (card: HTMLElement) => [...card.querySelectorAll('.pm-unified-acti
 /** 卡上除了右上角的叉和信息行的打开文件图标以外的按钮。 */
 const actionButtons = (card: HTMLElement) => within(card).getAllByRole('button').filter(b => !b.classList.contains('pm-open-file') && b.textContent !== '不再提醒').map(b => b.textContent)
 const directOf = () => within(screen.getByRole('group', { name: '直接处理' })).getAllByRole('button').map(b => b.textContent)
+const commonsOf = () => within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)
 const click = async (name: string | RegExp, scope: HTMLElement = document.body) => { await act(async () => { fireEvent.click(within(scope).getByRole('button', { name })) }) }
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -126,7 +128,7 @@ describe('统一排法：两条对照的卡面', () => {
     await click('其他处理', card)
     expect(directOf()).toEqual(['删除「记忆 d1」', '删除「记忆 d2」', '删除「记忆 d3」'])
     await click('删除「记忆 d2」')
-    await click('删除', within(card).getByRole('group', { name: '删除「记忆 d2」？' }))
+    await click('删除', within(card).getByRole('group', { name: '「记忆 d2」进最近删除。' }))
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'd2', layer: LAYER }])
   })
 })
@@ -142,7 +144,7 @@ describe('统一排法：卡底只有两个按钮', () => {
     ['跨项目重复', '几个项目各记了同一件事', crossDup, {}, ['按建议处理', '其他处理']],
     ['提升候选', '这条适合所有项目', promote, {}, ['按建议处理', '其他处理']],
     ['两条重复', '内容重复', pair, {}, ['按建议处理', '其他处理']],
-    ['和指令文件重复', '内容重复', baselineDup, {}, ['按建议处理', '其他处理']],
+    ['和指令文件重复', '和指令文件重复', baselineDup, {}, ['按建议处理', '其他处理']],
     ['已过有效期', '已过有效期', expired, {}, ['按建议处理', '其他处理']],
     ['很久没确认', '很久没确认', stale, {}, ['按建议处理', '其他处理']],
     ['内容过长', '内容过长', bloat, {}, ['按建议处理', '其他处理']],
@@ -184,40 +186,42 @@ describe('保持原样的卡：不套统一的按钮行', () => {
 
 describe('统一排法：「其他处理」的输入区', () => {
   it.each([
-    ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), '想怎么处理这两条？', ['保留 B', '新的替换旧的', '都保留，不算冲突'], '以 B 为准，但把 A 里的 X 留下'],
-    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '想怎么处理这条？', ['都保留，不算冲突', '记成例外'], '以指令文件为准，这条改成例外'],
-    ['重要、等你定', '重要记忆有变化，等你定', held, '想怎么处理这两条？', ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'], '两条都留，但标清各自适用的情形'],
-    ['漏记的变化', '漏记了一次变化', missed, '想怎么处理这两条？', ['都保留，不算冲突', '改留「port-8100」作当前'], '两条合成一条，写明哪年换的'],
-    ['提升候选', '这条适合所有项目', promote, '想怎么处理这条？', ['留在本项目'], '提升前先去掉项目名'],
-    ['两条重复', '内容重复', pair, '想怎么处理这两条？', ['删除 A', '删除 B'], '合成一条，保留 B 的例子'],
-    ['和指令文件重复', '内容重复', baselineDup, '想怎么处理这条？', ['保留，不再提醒'], '只留指令文件里没有的那半句'],
-    ['已过有效期', '已过有效期', expired, '想怎么处理这条？', ['保留，不再提醒'], '改成写明到期后的新做法'],
-    ['很久没确认', '很久没确认', stale, '想怎么处理这条？', ['删除这条'], '版本号更新到现在用的'],
-    ['内容过长', '内容过长', bloat, '想怎么处理这条？', ['自己动手改'], '只留命令和路径'],
-    ['表述不清', '表述不清', unclear, '想怎么处理这条？', ['自己动手改'], '「那个超时」指的是支付回调'],
-    ['放错层（项目→全局）', '放错层', toGlobal, '想怎么处理这条？', ['保留，不再提醒'], '提升前先去掉项目名'],
-  ] as const)('%s：提问、「直接处理」一排、要求框的占位带这种卡的例子；要求空着时「交给模型整理」不可点，底部没有提示句', async (_label, title, item, ask, direct, example) => {
+    ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), '想怎么处理这两条？', ['保留 B', '新的替换旧的', '都保留，不算冲突'], ['两者融合', '以一条为准']],
+    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '想怎么处理这条？', ['都保留，不算冲突'], ['改写这条记忆', '限定适用范围']],
+    ['重要、等你定', '重要记忆有变化，等你定', held, '想怎么处理这两条？', ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'], ['两者融合', '分情形合成一条']],
+    ['漏记的变化', '漏记了一次变化', missed, '想怎么处理这两条？', ['都保留，不算冲突', '改留「port-8100」作当前'], ['合成一条']],
+    ['提升候选', '这条适合所有项目', promote, '想怎么处理这条？', ['留在本项目'], ['去掉项目名']],
+    ['两条重复', '内容重复', pair, '想怎么处理这两条？', ['删除 A', '删除 B'], []],
+    ['和指令文件重复', '和指令文件重复', baselineDup, '想怎么处理这条？', ['保留，不再提醒'], ['只留差异']],
+    ['已过有效期', '已过有效期', expired, '想怎么处理这条？', ['保留，不再提醒'], ['改成现在的做法']],
+    ['很久没确认', '很久没确认', stale, '想怎么处理这条？', ['删除这条'], ['纠正内容', '补充信息']],
+    ['内容过长', '内容过长', bloat, '想怎么处理这条？', ['自己动手改'], []],
+    ['表述不清', '表述不清', unclear, '想怎么处理这条？', ['自己动手改'], ['补充信息']],
+    ['放错层（项目→全局）', '放错层', toGlobal, '想怎么处理这条？', ['保留，不再提醒'], ['去掉项目名']],
+  ] as const)('%s：提问、「直接处理」一排、「常用要求」是这种卡的几项（建议本身交给模型做的那项不重复列，一项不剩就不出这一行），要求框只有通用占位；要求空着时「交给模型整理」不可点，底部没有提示句', async (_label, title, item, ask, direct, requests) => {
     setup([item])
     await click('其他处理', cardOf(title))
     const box = screen.getByRole('textbox', { name: ask })
-    expect(box).toHaveAttribute('placeholder', `或者写下你的要求，交给模型出方案。例如：${example}`)
+    expect(box).toHaveAttribute('placeholder', '写下你的要求')
     expect(directOf()).toEqual(direct)
+    expect(screen.queryByRole('group', { name: '常用要求' }) ? commonsOf() : []).toEqual(requests)
     expect(screen.getByRole('button', { name: '交给模型整理' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByText('先写要求，或从常用处理里选一个')).toBeNull()
-    expect(screen.queryByText('先写要求，或从常用写法开个头')).toBeNull()
+    expect(screen.queryByText('先写要求，或从常用要求开个头')).toBeNull()
     fireEvent.change(box, { target: { value: '照我说的改' } })
     expect(screen.getByRole('button', { name: '交给模型整理' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('放错层（全局→项目）：没有例子，占位只写前半句', async () => {
+  it('放错层（全局→项目）：没有常用要求，要求框只有通用占位', async () => {
     setup([toProject])
     await click('其他处理', cardOf('放错层'))
-    expect(screen.getByRole('textbox', { name: '想怎么处理这条？' })).toHaveAttribute('placeholder', '或者写下你的要求，交给模型出方案')
+    expect(screen.getByRole('textbox', { name: '想怎么处理这条？' })).toHaveAttribute('placeholder', '写下你的要求')
+    expect(screen.queryByRole('group', { name: '常用要求' })).toBeNull()
     expect(directOf()).toEqual(['保留，不再提醒'])
   })
 
   it.each([
-    ['跨项目', '几个项目各记了同一件事', crossDup, {}, ['留在各自项目', '提升 web 里的这条'], '这几条在不同项目里，不能交给模型一起处理，可以直接选下面的处理方式。'],
+    ['跨项目', '几个项目各记了同一件事', crossDup, {}, ['留在各自项目', '提升 web 里的这条'], '这几条在不同项目里，不能交给模型一起处理。'],
     ['含密钥', horizontal.summary, conflict({ left: mem('a', { hasSecret: true }), suggestion: keepA }), {}, ['保留 B', '新的替换旧的', '都保留，不算冲突'], 'A 里有密钥，不会发给模型。'],
     ['模型不可用', '这条适合所有项目', promote, { model: null }, ['留在本项目'], '拿不到当前会话的模型。'],
   ] as const)('不能交给模型（%s）：没有要求框，只有「直接处理」一排和一句原因', async (_label, title, item, init: FakeGatewayInit, direct, note) => {
@@ -259,11 +263,11 @@ describe('统一排法：直接处理当场执行，不经过模型', () => {
     await click('其他处理', cardOf('内容重复'))
     await click('删除 B')
     expect(commands()).toEqual([])
-    await click('删除', within(cardOf('内容重复')).getByRole('group', { name: '删除 B？' }))
+    await click('删除', within(cardOf('内容重复')).getByRole('group', { name: 'B 进最近删除。' }))
     await click('其他处理', cardOf('很久没确认'))
     await click('删除这条')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'r2', layer: LAYER }])
-    await click('删除', within(cardOf('很久没确认')).getByRole('group', { name: '删除这条？' }))
+    await click('删除', within(cardOf('很久没确认')).getByRole('group', { name: '这条进最近删除。' }))
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'r2', layer: LAYER }, { cmd: 'forget', memoryId: 's1', layer: LAYER }])
   })
 
@@ -280,7 +284,7 @@ describe('统一排法：「保留，不再提醒」', () => {
   const ignoreOf = (type: string, m: MemoryCard) => ({ cmd: 'ignore-advice', type, memories: [{ memoryId: m.id, layer: m.scope === 'global' ? { kind: 'global' } : LAYER, base: { updatedAt: UPDATED, digest: m.digest } }] })
   it.each([
     ['已过有效期', '已过有效期', expired],
-    ['和指令文件重复', '内容重复', baselineDup],
+    ['和指令文件重复', '和指令文件重复', baselineDup],
     ['放错层（项目→全局）', '放错层', toGlobal],
     ['放错层（全局→项目）', '放错层', toProject],
   ] as const)('%s：直接处理里有它，发的命令、结果卡、撤销和右上角的叉一样', async (_label, title, item) => {
@@ -344,7 +348,7 @@ describe('统一排法：指令文件那一栏', () => {
 
   it('和指令文件重复：带了那一句时 A 是记忆、B 是指令文件；没带时退回一栏，理由照常', () => {
     setup([baselineDup, advice('unclear', [mem('u9')]), advice('redundancy', [mem('rc')])])
-    const [withLine, without] = screen.getAllByRole('heading', { level: 3, name: '内容重复' }).map(h => h.closest('article')!)
+    const [withLine, without] = screen.getAllByRole('heading', { level: 3, name: '和指令文件重复' }).map(h => h.closest('article')!)
     expect(within(withLine!).getByRole('region', { name: '记忆 A' })).toBeInTheDocument()
     expect(within(withLine!).getByRole('region', { name: '指令文件' }).querySelector('.pm-mc-text')?.textContent).toBe('用 pnpm 装依赖')
     expect(within(without!).queryByRole('region', { name: '指令文件' })).toBeNull()
@@ -356,7 +360,7 @@ describe('统一排法：理由', () => {
   const whyOf = (card: HTMLElement) => [...card.querySelectorAll('.pm-plan-sec')].find(s => s.textContent?.startsWith('理由：'))?.textContent
   it.each([
     ['两条重复', '内容重复', pair, '理由：「记忆 r1」和「记忆 r2」都写了测试数据库'],
-    ['和指令文件重复', '内容重复', baselineDup, '理由：指令文件里写过同样的话'],
+    ['和指令文件重复', '和指令文件重复', baselineDup, '理由：指令文件里写过同样的话'],
     ['表述不清', '表述不清', unclear, '理由：没写清「那个超时」指什么'],
     ['放错层（项目→全局）', '放错层', toGlobal, '理由：「记忆 mg」对所有项目都适用'],
     ['放错层（全局→项目）', '放错层', toProject, '理由：只和 app 项目有关'],
@@ -367,7 +371,7 @@ describe('统一排法：理由', () => {
 
   it.each([
     ['两条重复', '内容重复', advice('redundancy', [mem('r1'), mem('r2')]), '理由：这两条说的是同一件事，内容有重叠。'],
-    ['和指令文件重复', '内容重复', advice('redundancy', [mem('rb')]), '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'],
+    ['和指令文件重复', '和指令文件重复', advice('redundancy', [mem('rb')]), '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'],
     ['表述不清', '表述不清', advice('unclear', [mem('u1')]), '理由：换一个没有上下文的新对话，agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'],
     ['放错层（项目→全局）', '放错层', advice('misplaced', [mem('mg')]), '理由：它看起来对所有项目都适用，现在只放在 app 里。'],
     ['放错层（全局→项目）', '放错层', advice('misplaced', [mem('mp', { scope: 'global', workspacePath: undefined })]), '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'],
@@ -637,7 +641,7 @@ describe('统一排法：「直接处理」只放当场执行的，带模板的�
     ['跨项目重复', '几个项目各记了同一件事', crossDup],
     ['提升候选', '这条适合所有项目', promote],
     ['两条重复', '内容重复', pair],
-    ['和指令文件重复', '内容重复', baselineDup],
+    ['和指令文件重复', '和指令文件重复', baselineDup],
     ['已过有效期', '已过有效期', expired],
     ['很久没确认', '很久没确认', stale],
     ['内容过长', '内容过长', bloat],
@@ -665,18 +669,18 @@ describe('统一排法：「直接处理」只放当场执行的，带模板的�
   })
 
   it.each([
-    ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), ['保留 B', '新的替换旧的', '都保留，不算冲突'], ['两者融合'], '把两条融合成一条'],
-    ['重要、等你定', '重要记忆有变化，等你定', held, ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'], ['两者融合'], '把两条融合成一条'],
-    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), ['都保留，不算冲突', '记成例外'], ['改写这条记忆'], '改写这条记忆，写清'],
-  ] as const)('%s：「两者融合」「改写这条记忆」在要求框下面的「常用要求」，点了只填要求，提交才交给模型', async (_label, title, item, direct, common, filled) => {
+    ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), ['保留 B', '新的替换旧的', '都保留，不算冲突'], ['两者融合', '以一条为准'], '把两条融合成一条'],
+    ['重要、等你定', '重要记忆有变化，等你定', held, ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'], ['两者融合', '分情形合成一条'], '把两条融合成一条'],
+    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), ['都保留，不算冲突'], ['改写这条记忆', '限定适用范围'], '改写这条记忆，写清'],
+  ] as const)('%s：「两者融合」「改写这条记忆」在要求框上面的「常用要求」，点了只填要求，提交才交给模型', async (_label, title, item, direct, common, filled) => {
     const { commands } = setup([item], MODEL)
     await click('其他处理', cardOf(title))
     expect(directOf()).toEqual(direct)
     const group = screen.getByRole('group', { name: '常用要求' })
     expect(within(group).getAllByRole('button').map(b => b.textContent)).toEqual(common)
     const box = screen.getByRole('textbox') as HTMLTextAreaElement
-    // 「常用要求」排在要求框后面
-    expect(box.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // 「常用要求」排在要求框前面
+    expect(box.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
     await click(common[0]!, group)
     expect(box.value.startsWith(filled)).toBe(true)
     expect(commands()).toEqual([])
@@ -685,13 +689,21 @@ describe('统一排法：「直接处理」只放当场执行的，带模板的�
   })
 
   it.each([
-    ['漏记的变化', '漏记了一次变化', missed],
-    ['两条重复', '内容重复', pair],
-    ['内容过长', '内容过长', bloat],
-    ['提升候选', '这条适合所有项目', promote],
-  ] as const)('%s：没有带模板的项，不出「常用要求」', async (_label, title, item) => {
-    setup([item], MODEL)
+    ['漏记的变化', '漏记了一次变化', missed, ['合成一条']],
+    ['表述不清', '表述不清', unclear, ['补充信息']],
+    ['提升候选', '这条适合所有项目', promote, ['去掉项目名']],
+  ] as const)('%s：也有自己的「常用要求」，点了只填要求、不发命令', async (_label, title, item, common) => {
+    const { commands } = setup([item], MODEL)
     await click('其他处理', cardOf(title))
+    expect(commonsOf()).toEqual(common)
+    await click(common[0]!, screen.getByRole('group', { name: '常用要求' }))
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).not.toBe('')
+    expect(commands()).toEqual([])
+  })
+
+  it('放错层（全局→项目）：没有配常用要求，不出「常用要求」', async () => {
+    setup([toProject], MODEL)
+    await click('其他处理', cardOf('放错层'))
     expect(screen.queryByRole('group', { name: '常用要求' })).toBeNull()
   })
 })
@@ -800,7 +812,7 @@ describe('统一排法：说明是空字符串时用固定说法', () => {
     ['表述不清', '表述不清', advice('unclear', [mem('u1')], { reason: '' }), '换一个没有上下文的新对话'],
     ['放错层（项目→全局）', '放错层', advice('misplaced', [mem('mg')], { reason: '  ' }), '它看起来对所有项目都适用'],
     ['放错层（全局→项目）', '放错层', advice('misplaced', [mem('mp', { scope: 'global', workspacePath: undefined, filePath: '/m/global/mp.md' })], { reason: '' }), '它看起来只和某个项目有关'],
-    ['和指令文件重复', '内容重复', advice('redundancy', [mem('rb')], { reason: '', baseline: { file: 'AGENTS.md', text: '用 pnpm 装依赖', path: '/w/app/AGENTS.md' } }), '指令文件（AGENTS.md 等）里已经写了同样的内容'],
+    ['和指令文件重复', '和指令文件重复', advice('redundancy', [mem('rb')], { reason: '', baseline: { file: 'AGENTS.md', text: '用 pnpm 装依赖', path: '/w/app/AGENTS.md' } }), '指令文件（AGENTS.md 等）里已经写了同样的内容'],
     ['两条重复', '内容重复', advice('redundancy', [mem('r1'), mem('r2')], { reason: '' }), '这两条说的是同一件事'],
   ] as const)('%s', (_label, title, item, fallback) => {
     setup([item])
@@ -817,7 +829,7 @@ describe('统一排法：删除后的保留天数按设置写', () => {
     ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), '「mock-db-in-tests」进最近删除，30 天内可恢复。'],
     ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '这条记忆进最近删除，30 天内可恢复。'],
     ['已过有效期', '已过有效期', expired, '删除这条。删掉的 30 天内可在「最近删除」恢复。'],
-    ['和指令文件重复', '内容重复', baselineDup, '删除这条。删掉的 30 天内可在「最近删除」恢复。'],
+    ['和指令文件重复', '和指令文件重复', baselineDup, '删除这条。删掉的 30 天内可在「最近删除」恢复。'],
   ] as const)('%s：保留期设成 30 天时写 30 天', (_label, title, item, text) => {
     withRetention(item, 30)
     expect(within(cardOf(title)).getByText(text)).toBeInTheDocument()
@@ -831,25 +843,63 @@ describe('统一排法：删除后的保留天数按设置写', () => {
   })
 })
 
-describe('统一排法：写了要求走「处理所选」的说明', () => {
+describe('统一排法：写了要求出整理计划的说明', () => {
   it.each([
-    ['漏记的变化', '漏记了一次变化', missed, '写了要求后会换成「处理所选」：模型按这两条原文和你的要求出计划，先给你看，确认后才改。'],
-    ['两条重复', '内容重复', pair, '写了要求后会换成「处理所选」：模型按这两条原文和你的要求出计划，先给你看，确认后才改。'],
-    ['三条重复', '内容重复', advice('redundancy', [mem('t1'), mem('t2'), mem('t3')]), '写了要求后会换成「处理所选」：模型按这 3 条原文和你的要求出计划，先给你看，确认后才改。'],
-  ] as const)('%s：用现在的功能名，条数按这张卡', async (_label, title, item, note) => {
+    ['漏记的变化', '漏记了一次变化', missed, '模型按你的要求为这两条出整理计划，先给你看，确认后才改'],
+    ['两条重复', '内容重复', pair, '模型按你的要求为这两条出整理计划，先给你看，确认后才改'],
+    ['三条重复', '内容重复', advice('redundancy', [mem('t1'), mem('t2'), mem('t3')]), '模型按你的要求为这 3 条出整理计划，先给你看，确认后才改'],
+  ] as const)('%s：「交给模型处理」的说明写明为这几条出整理计划、先给你看，条数按这张卡，不再单独一行讲「处理所选」', async (_label, title, item, note) => {
     setup([item], MODEL)
     await click('其他处理', cardOf(title))
-    expect(within(cardOf(title)).getByText(note)).toBeInTheDocument()
+    expect(within(cardOf(title)).getByRole('group', { name: '交给模型处理' })).toHaveAccessibleDescription(note)
+    expect(within(cardOf(title)).queryByText(/写了要求后会换成「处理所选」/)).toBeNull()
   })
 })
 
 describe('统一排法：长名称折行，不撑出卡片', () => {
-  it('「直接处理」里带名称的按钮（改留「…」作当前、删除「…」、提升 … 里的这条）可以折行、不超出一行的宽度', () => {
+  it('「直接处理」里带名称的按钮（改留「…」作当前、删除「…」、提升 … 里的这条）可以折行、不超出一行的宽度', async () => {
+    setup([missed])
+    await click('其他处理', cardOf('漏记了一次变化'))
+    for (const b of within(screen.getByRole('group', { name: '直接处理' })).getAllByRole('button')) {
+      expect(b).toHaveClass('pm-direct-option')
+      expect(b).not.toHaveClass('pm-btn--quiet')
+    }
+    const rule = modelEditCss.match(/\.pm-btn\.pm-direct-option \{([^}]*)\}/)?.[1] ?? ''
+    expect(rule).toMatch(/white-space: normal/)
+    expect(rule).not.toMatch(/(^|[ ;])height:/)
+    expect(rule).toMatch(/max-width: 100%/)
+    expect(rule).toMatch(/overflow-wrap: anywhere/)
+  })
+
+  it('「常用要求」里的项同样可以折行、不超出一行的宽度', () => {
     const rule = modelEditCss.match(/\.pm-btn\.pm-intent \{([^}]*)\}/)?.[1] ?? ''
     expect(rule).toMatch(/white-space: normal/)
     expect(rule).toMatch(/height: auto/)
     expect(rule).toMatch(/max-width: 100%/)
     expect(rule).toMatch(/overflow-wrap: anywhere/)
+  })
+
+  it('面板底栏：宽时提示靠左、按钮靠右；按钮包成一组，窄到折行时整组一起靠右，不拆开', async () => {
+    setup([missed], MODEL)
+    await click('其他处理', cardOf('漏记了一次变化'))
+    const foot = document.querySelector('.pm-edit .pm-edit-foot') as HTMLElement
+    // 提示在最前，靠它的 margin-right: auto 把同一行的按钮组推到右边；折到下一行的按钮组由 justify-content 推到右边
+    expect(foot.firstElementChild).toHaveClass('pm-edit-hint')
+    expectFootButtonsGrouped(foot)
+    expect(within(foot.querySelector('.pm-edit-actions') as HTMLElement).getAllByRole('button').map(b => b.textContent)).toEqual(['取消', '交给模型整理'])
+    expect(editCss).toMatch(/\.pm-edit-hint \{[^}]*margin-right: auto/)
+    expect(editCss).toMatch(/\.pm-edit-foot \{[^}]*justify-content: flex-end/)
+    expect(editCss).toMatch(/\.pm-edit-actions \{[^}]*display: flex;[^}]*gap: 8px/)
+  })
+
+  it('自己动手改的底栏：提示在左，字数紧挨在按钮组前面，按钮组里只有按钮', async () => {
+    setup([bloat])
+    await click('其他处理', cardOf('内容过长'))
+    await click('自己动手改', screen.getByRole('group', { name: '直接处理' }))
+    const foot = document.querySelector('.pm-edit .pm-edit-foot') as HTMLElement
+    expectFootButtonsGrouped(foot)
+    expect([...foot.children].map(c => c.className)).toEqual(['pm-edit-hint', 'pm-edit-count', 'pm-edit-actions'])
+    expect([...foot.querySelector('.pm-edit-actions')!.children].every(c => c.tagName === 'BUTTON')).toBe(true)
   })
 
   it('栏里的长原文封顶约 12 行、在栏内滚，没滚到底时底边渐隐', () => {
@@ -894,16 +944,23 @@ describe('统一排法：直接处理点下去后输入区收起', () => {
   })
 })
 
-describe('统一排法：原位确认和按钮行同一边对齐', () => {
+describe('统一排法：「直接处理」点出的原位确认留在面板里、靠左', () => {
   it.each([
     ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), '保留 B'],
     ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '都保留，不算冲突'],
     ['重要、等你定', '重要记忆有变化，等你定', held, '保留 A'],
-  ] as const)('%s：「直接处理」点出的确认放在右对齐的按钮行里', async (_label, title, item, option) => {
+  ] as const)('%s：确认放在直接处理那一排的位置上，不进右对齐的卡底按钮行', async (_label, title, item, option) => {
     setup([item], MODEL)
     await click('其他处理', cardOf(title))
     await click(option, screen.getByRole('group', { name: '直接处理' }))
     const confirm = cardOf(title).querySelector('.pm-soft-confirm')
-    expect(confirm?.parentElement).toHaveClass('pm-unified-actions')
+    expect(confirm?.parentElement).toHaveClass('pm-other-options')
+    expect(confirm?.closest('.pm-unified-actions')).toBeNull()
+  })
+
+  it('面板里那一排从左排起，确认句和链接之间比两个链接之间多留一点', () => {
+    const rule = (selector: string) => modelEditCss.match(new RegExp(`${selector.replace(/\./g, '\\.')} \\{([^}]*)\\}`))?.[1] ?? ''
+    expect(rule('.pm-other-options')).not.toContain('justify-content')
+    expect(rule('.pm-other-options .pm-soft-confirm')).toContain('column-gap: 12px')
   })
 })

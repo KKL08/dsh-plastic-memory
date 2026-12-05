@@ -289,8 +289,8 @@ describe('冲突：回查标记与新裁决', () => {
   })
 
   it.each([
-    ['都保留，不算冲突', '都保留，不算冲突？两条都留着，以后体检不再报它们', 'not-conflict', '已标为不冲突'],
-    ['记成例外', '记成例外？两条都留着，以后体检不再报它们', 'exception', '已记成例外'],
+    ['都保留，不算冲突', '两条都留着，以后体检不再报它们。', 'not-conflict', '已标为不冲突'],
+    ['记成例外', '两条都留着，以后体检不再报它们；以后在这个项目里带入全局那条时，会注明以项目记忆为准。', 'exception', '已记成例外'],
   ] as const)('「%s」原位确认后发对应裁决；结果带撤销', async (label, question, verdict, chip) => {
     const { commands } = setup([crossPair])
     fireEvent.click(within(conflictRow()).getByRole('button', { name: label }))
@@ -334,15 +334,17 @@ describe('冲突：回查标记与新裁决', () => {
     openOther()
     const candidates = screen.getByRole('group', { name: '直接处理' })
     expect(within(candidates).getAllByRole('button').map(b => b.textContent)).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外'])
-    expect(within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)).toEqual(['两者融合'])
+    expect(within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)).toEqual(['两者融合', '以一条为准'])
     fireEvent.click(within(candidates).getByRole('button', { name: '记成例外' }))
-    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '记成例外？两条都留着，以后体检不再报它们' })).getByRole('button', { name: '记成例外' })) })
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '两条都留着，以后体检不再报它们；以后在这个项目里带入全局那条时，会注明以项目记忆为准。' })).getByRole('button', { name: '记成例外' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'exception' }])
   })
 })
 
 describe('垂直冲突：「都保留」拆成「都保留，不算冲突」和「记成例外」', () => {
   const V = memory({ id: 'v', content: '用 npm。', digest: 'sha1:v', updatedAt: 333 })
+  // 全局记忆对某个项目的指令文件：只有这种组合记成例外才有效果（同横向的一条全局一条项目）
+  const globalVertical = { ...vertical, memory: memory({ id: 'v', content: '用 npm。', scope: 'global', workspacePath: undefined, filePath: '/m/global/v.md' }), ruleOwner: { kind: 'workspace', workspacePath: '/w/app' } } as PendingItem
   const verticalCard = () => (screen.getByText(vertical.summary).closest('.pm-pending-item') as HTMLElement)
   /** 展开垂直冲突卡的「其他处理」，返回「直接处理」那一排。 */
   const verticalRow = () => {
@@ -350,17 +352,27 @@ describe('垂直冲突：「都保留」拆成「都保留，不算冲突」和�
     return within(verticalCard()).getByRole('group', { name: '直接处理' })
   }
 
-  it('直接处理一排：以文件为准，删除这条、都保留，不算冲突、记成例外；没有「新的替换旧的」', () => {
+  it('直接处理一排（项目记忆）：以文件为准，删除这条、都保留，不算冲突；没有「记成例外」「新的替换旧的」', () => {
     setup([vertical])
-    expect(labelsOf(verticalRow())).toEqual(['以文件为准，删除这条', '都保留，不算冲突', '记成例外'])
-    for (const label of ['新的替换旧的']) expect(within(verticalCard()).queryByRole('button', { name: label })).toBeNull()
+    expect(labelsOf(verticalRow())).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
+    for (const label of ['记成例外', '新的替换旧的']) expect(within(verticalCard()).queryByRole('button', { name: label })).toBeNull()
   })
 
   it.each([
-    ['都保留，不算冲突', '都保留，不算冲突？这条记忆和指令文件都留着，以后体检不再报它们', 'not-conflict', '已标为不冲突'],
-    ['记成例外', '记成例外？这条记忆和指令文件都留着，以后体检不再报它们', 'exception', '已记成例外'],
-  ] as const)('「%s」原位确认后发对应裁决；问句和结果写这条记忆和指令文件，带撤销', async (label, question, verdict, chip) => {
-    const { commands } = setup([vertical])
+    ['全局记忆对项目指令文件', globalVertical, ['以文件为准，删除这条', '都保留，不算冲突', '记成例外']],
+    ['全局记忆对全局指令文件', { ...globalVertical, ruleOwner: { kind: 'global' } } as PendingItem, ['以文件为准，删除这条', '都保留，不算冲突']],
+    ['项目记忆对项目指令文件', { ...vertical, ruleOwner: { kind: 'workspace', workspacePath: '/w/app' } } as PendingItem, ['以文件为准，删除这条', '都保留，不算冲突']],
+    ['全局记忆、旧条目没有归属', { ...globalVertical, ruleOwner: undefined } as PendingItem, ['以文件为准，删除这条', '都保留，不算冲突']],
+  ] as const)('直接处理一排（%s）：只有全局记忆对项目指令文件时末尾多「记成例外」', (_label, item, labels) => {
+    setup([item])
+    expect(labelsOf(verticalRow())).toEqual(labels)
+  })
+
+  it.each([
+    ['都保留，不算冲突', vertical, '这条记忆和指令文件都留着，以后体检不再报它们。', 'not-conflict', '已标为不冲突'],
+    ['记成例外', globalVertical, '这条记忆和指令文件都留着，以后体检不再报它们；以后在这个项目里带入这条记忆时，会注明以指令文件为准。', 'exception', '已记成例外'],
+  ] as const)('「%s」原位确认后发对应裁决；问句和结果写这条记忆和指令文件，带撤销', async (label, item, question, verdict, chip) => {
+    const { commands } = setup([item])
     fireEvent.click(within(verticalRow()).getByRole('button', { name: label }))
     expect(commands()).toEqual([])
     await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: question })).getByRole('button', { name: label })) })
@@ -372,14 +384,14 @@ describe('垂直冲突：「都保留」拆成「都保留，不算冲突」和�
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-v' })
   })
 
-  it('能交给模型时「其他处理」的直接处理：以文件为准，删除这条、都保留，不算冲突、记成例外，改写这条记忆在常用要求；「都保留，不算冲突」交回卡片原位确认', async () => {
+  it('能交给模型时「其他处理」的直接处理（项目记忆）：以文件为准，删除这条、都保留，不算冲突，改写这条记忆、限定适用范围在常用要求；「都保留，不算冲突」交回卡片原位确认', async () => {
     const { commands } = setup([{ ...vertical, memory: V, noSuggestion: { code: 'not-generated' } } as PendingItem])
     openOther()
     const candidates = screen.getByRole('group', { name: '直接处理' })
-    expect(within(candidates).getAllByRole('button').map(b => b.textContent)).toEqual(['以文件为准，删除这条', '都保留，不算冲突', '记成例外'])
-    expect(within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)).toEqual(['改写这条记忆'])
+    expect(within(candidates).getAllByRole('button').map(b => b.textContent)).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
+    expect(within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)).toEqual(['改写这条记忆', '限定适用范围'])
     fireEvent.click(within(candidates).getByRole('button', { name: '都保留，不算冲突' }))
-    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '都保留，不算冲突？这条记忆和指令文件都留着，以后体检不再报它们' })).getByRole('button', { name: '都保留，不算冲突' })) })
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '这条记忆和指令文件都留着，以后体检不再报它们。' })).getByRole('button', { name: '都保留，不算冲突' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-v', verdict: 'not-conflict' }])
   })
 })
