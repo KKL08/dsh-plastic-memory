@@ -1,11 +1,11 @@
 // 设置页的分页和检索、对话原文记录库、模型选择读不出：页内顶部标签、每页的小节、新加的几项设置的读写和说明。
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type PendingView, type SelectionRead } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
-import { en } from '../locales.ts'
-import { memory, NOW, levelCountsOf, renderInShell } from '../test-utils.tsx'
+import { en, zh } from '../locales.ts'
+import { gatewayWithViews, memory, NOW, levelCountsOf, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { SettingsPage, settingsPageCss } from './SettingsPage.tsx'
@@ -740,5 +740,55 @@ describe('对话原文记录库的布局', () => {
     const label = within(records()).getByText('对话原文记录库', { selector: '.pm-setting-label' })
     expect(button.closest('.pm-setting-row')).toBe(label.closest('.pm-setting-row'))
     expect(button.closest('.pm-setting-row')).not.toBeNull()
+  })
+})
+
+describe('删除对话原文记录库时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+  afterEach(() => { localStorage.clear() })
+  const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+
+  /** 库已建好；delete-dialogue-records 发出后，isDone 时库变成没建，然后抛错。 */
+  async function openReal({ isDone = false, dict = zh }: { isDone?: boolean; dict?: typeof zh | typeof en } = {}) {
+    let state: NonNullable<Records> = { status: 'ready' }
+    const real = gatewayWithViews((command) => {
+      if (command.cmd === 'dialogue-records-state') return { ok: true, cmd: command.cmd, dialogueRecords: state }
+      if (command.cmd !== 'delete-dialogue-records') return { ok: true, cmd: command.cmd }
+      if (isDone) state = { status: 'none' }
+      throw new TypeError('Failed to fetch')
+    }, { pending: pending(), health: health(), library: library(), checkups: checkups({ checkup: null, expansion: null }) })
+    const form = createFakeConfigForm({ value: structuredClone(DEFAULT_SECTION) })
+    render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: dict === zh ? '怎么管' : 'How to manage' }))
+    const label = dict === zh ? '删除对话原文记录库' : 'Delete conversation archive'
+    const records = () => within(screen.getByRole('tabpanel')).getByText(dict === zh ? '对话原文记录库' : 'Conversation archive', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
+    await act(async () => {})
+    await act(async () => { fireEvent.click(within(records()).getByRole('button', { name: label })) })
+    const ask = within(records()).getByRole('group', { name: label })
+    await act(async () => { fireEvent.click(within(ask).getByRole('button', { name: dict === zh ? '删除' : 'Delete' })) })
+    for (let i = 0; i < 3; i++) await act(async () => {})
+    return { records, sent: (cmd: string) => real.sent.filter(c => c.cmd === cmd) }
+  }
+
+  it('其实删掉了：写中性说法，不说没删掉；照删完那样重取一次状态，写还没建；删除只发一次', async () => {
+    const { records, sent } = await openReal({ isDone: true })
+    expect(within(records()).getByText(UNKNOWN)).toBeInTheDocument()
+    expect(records()).not.toHaveTextContent('没删掉')
+    expect(sent('dialogue-records-state')).toHaveLength(3)
+    expect(within(records()).getByText('还没建')).toBeInTheDocument()
+    expect(sent('delete-dialogue-records')).toHaveLength(1)
+  })
+
+  it('其实没删：写中性说法；重取的状态仍是已建好', async () => {
+    const { records, sent } = await openReal()
+    expect(within(records()).getByText(UNKNOWN)).toBeInTheDocument()
+    expect(records()).not.toHaveTextContent('没删掉')
+    expect(sent('dialogue-records-state')).toHaveLength(3)
+    expect(within(records()).getByText('已建好')).toBeInTheDocument()
+  })
+
+  it('英文界面写同一句中性说法', async () => {
+    const { records } = await openReal({ dict: en })
+    expect(within(records()).getByText('The connection was interrupted. This action may have finished; the page shows the current state.')).toBeInTheDocument()
+    expect(records()).not.toHaveTextContent("Couldn't delete")
   })
 })

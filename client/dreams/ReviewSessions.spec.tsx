@@ -1,7 +1,13 @@
 // 回看补记读哪些会话：从梦境菜单「回看补记」一节打开的弹层；清单的各种状态、勾选标「不回看」。
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult, ReviewSessions } from '../../src/gui/contract.ts'
+import { useGateway } from '../gateway.ts'
+import { createTranslator } from '../i18n.tsx'
+import { en, zh } from '../locales.ts'
+import { gatewayWithViews } from '../test-utils.tsx'
+import { PanelShell } from '../ui/PanelShell.tsx'
+import { ReviewSessions as ReviewSessionsDialog } from './ReviewSessions.tsx'
 import { APP, checkups, renderDreams, scopeDreams } from './test-fixtures.tsx'
 
 const block = () => screen.getByRole('dialog', { name: '回看补记读哪些会话' })
@@ -184,5 +190,105 @@ describe('勾选', () => {
     openDialog()
     fireEvent.click(await within(block()).findByRole('checkbox', { name: '不回看「重构 runner」' }))
     expect(await within(block()).findByText('1 个会话没改成，已按实际状态显示。')).toBeInTheDocument()
+  })
+})
+
+describe('勾选时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+  afterEach(() => { localStorage.clear() })
+  const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+
+  function Dialog() {
+    const gateway = useGateway()
+    return <ReviewSessionsDialog workspacePath="/w/app" session={gateway.useSession(undefined)} reviewState="on" onClose={() => {}} />
+  }
+
+  /** 清单按 sessions 回；mark-no-review 交给 onMark：回结果，或改清单后抛错。 */
+  async function openReal(sessions: Array<{ sessionId: string; title?: string; isMarked: boolean }>, onMark: (c: Extract<MemoryCommand, { cmd: 'mark-no-review' }>, list: typeof sessions) => MemoryCommandResult | Promise<MemoryCommandResult>, dict: typeof zh | typeof en = zh) {
+    const real = gatewayWithViews((command) => {
+      if (command.cmd === 'list-review-sessions') return listed(sessions.map(x => ({ ...x })))
+      if (command.cmd === 'mark-no-review') return onMark(command, sessions)
+      return { ok: true, cmd: command.cmd }
+    })
+    render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><Dialog /></PanelShell>)
+    await act(async () => {})
+    return { sent: (cmd: string) => real.sent.filter(c => c.cmd === cmd) }
+  }
+  const lost = (): never => { throw new TypeError('Failed to fetch') }
+  const dialog = () => screen.getByRole('dialog')
+
+  it('其实标上了：写中性说法，不写没改成；清单照常重取，按重取的打勾；命令只发一次', async () => {
+    const { sent } = await openReal(SESSIONS.map(x => ({ ...x })), (c, list) => {
+      for (const x of list) if (c.sessionIds.includes(x.sessionId)) x.isMarked = c.isMarked
+      return lost()
+    })
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('checkbox', { name: '不回看「重构 runner」' })) })
+    await waitFor(() => { expect(sent('list-review-sessions')).toHaveLength(2) })
+    expect(await within(dialog()).findByText(UNKNOWN)).toBeInTheDocument()
+    expect(dialog()).not.toHaveTextContent('没改成')
+    expect(within(dialog()).getByRole('checkbox', { name: '不回看「重构 runner」' })).toBeChecked()
+    expect(sent('mark-no-review')).toHaveLength(1)
+  })
+
+  it('其实没标上：写中性说法；按重取的清单不打勾', async () => {
+    const { sent } = await openReal(SESSIONS.map(x => ({ ...x })), lost)
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('checkbox', { name: '不回看「重构 runner」' })) })
+    await waitFor(() => { expect(sent('list-review-sessions')).toHaveLength(2) })
+    expect(await within(dialog()).findByText(UNKNOWN)).toBeInTheDocument()
+    expect(dialog()).not.toHaveTextContent('没改成')
+    expect(within(dialog()).getByRole('checkbox', { name: '不回看「重构 runner」' })).not.toBeChecked()
+  })
+
+  it('分批发时中间一批结果不明：这一批不算进没改成的个数，另写中性说法；其余批照发', async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => ({ sessionId: `s${i}`, isMarked: false }))
+    let batch = 0
+    const { sent } = await openReal(many, (c) => {
+      batch++
+      return batch === 2 ? lost() : { ok: true, cmd: 'mark-no-review', noReview: { changed: c.sessionIds.slice(1), failed: c.sessionIds.slice(0, 1) } }
+    })
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('checkbox', { name: '全部不回看' })) })
+    expect(await within(dialog()).findByText('2 个会话没改成，已按实际状态显示。')).toBeInTheDocument()
+    expect(within(dialog()).getByText(UNKNOWN)).toBeInTheDocument()
+    expect(sent('mark-no-review').map(c => (c as { sessionIds: string[] }).sessionIds.length)).toEqual([500, 500, 1])
+  })
+
+  it('之后重取清单失败：照旧写读不出和「再试一次」，中性说法也留着', async () => {
+    let hasMarked = false
+    const real = gatewayWithViews((command) => {
+      if (command.cmd === 'list-review-sessions') return hasMarked ? { ok: false, code: 'failed', detail: 'x' } : listed(SESSIONS.map(x => ({ ...x })))
+      if (command.cmd !== 'mark-no-review') return { ok: true, cmd: command.cmd }
+      hasMarked = true
+      return lost()
+    })
+    render(<PanelShell gateway={real.gateway} t={createTranslator(zh)}><Dialog /></PanelShell>)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('checkbox', { name: '不回看「重构 runner」' })) })
+    expect(await within(dialog()).findByText('读不到这个项目的会话列表，暂时没法勾选。')).toBeInTheDocument()
+    expect(within(dialog()).getByRole('button', { name: '再试一次' })).toBeInTheDocument()
+    expect(within(dialog()).queryByRole('checkbox')).toBeNull()
+    expect(within(dialog()).getByText(UNKNOWN)).toBeInTheDocument()
+  })
+
+  it('下一次勾选一发出，上一次的中性说法就收起', async () => {
+    let release: (() => void) | undefined
+    let marks = 0
+    const { sent } = await openReal(SESSIONS.map(x => ({ ...x })), () => {
+      if (++marks === 1) return lost()
+      return new Promise<MemoryCommandResult>((_, reject) => { release = () => { reject(new TypeError('Failed to fetch')) } })
+    })
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('checkbox', { name: '不回看「重构 runner」' })) })
+    expect(await within(dialog()).findByText(UNKNOWN)).toBeInTheDocument()
+    await waitFor(() => { expect(sent('list-review-sessions')).toHaveLength(2) })
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('checkbox', { name: '不回看「重构 runner」' })) })
+    await waitFor(() => { expect(sent('mark-no-review')).toHaveLength(2) })
+    expect(within(dialog()).queryByText(UNKNOWN)).toBeNull()
+    await act(async () => { release!() })
+  })
+
+  it('英文界面写同一句中性说法', async () => {
+    const { sent } = await openReal(SESSIONS.map(x => ({ ...x })), lost, en)
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('checkbox', { name: 'Skip "重构 runner"' })) })
+    await waitFor(() => { expect(sent('list-review-sessions')).toHaveLength(2) })
+    expect(await within(dialog()).findByText('The connection was interrupted. This action may have finished; the page shows the current state.')).toBeInTheDocument()
+    expect(dialog()).not.toHaveTextContent("couldn't be changed")
   })
 })

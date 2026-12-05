@@ -6,7 +6,7 @@ import { createFakeGateway } from '../gateway.fake.ts'
 import type { ViewState } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
-import { memory, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
+import { gatewayWithViews, memory, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
@@ -848,6 +848,90 @@ describe('体检用的模型', () => {
       act(() => { gateway.setSession({ kind: 'none' }) })
       expect(screen.queryByText('没存上，再选一次试试。')).toBeNull()
     })
+  })
+
+  describe('存选择时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+    afterEach(() => { localStorage.clear() })
+    const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+    const X = { provider: 'provider-x', model: 'model-x' }
+
+    /** 体检视图里存的是跟随；set-model-selection 发出后先跑 onSend（改视图文件），再抛错。 */
+    async function openReal(onSend: (setView: ReturnType<typeof gatewayWithViews>['setView']) => void = () => {}, dict: typeof zh | typeof en = zh) {
+      const real = gatewayWithViews((command) => {
+        if (command.cmd === 'list-models') return { ok: true, cmd: command.cmd, providers: CHOICES }
+        if (command.cmd !== 'set-model-selection') return { ok: true, cmd: command.cmd }
+        onSend(real.setView)
+        throw new TypeError('Failed to fetch')
+      }, { pending: pending(), health: health(NOW), library: library(3), checkups: checkups(null) })
+      const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), search: { source: 'memory' } } })
+      render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+      fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: dict === zh ? '怎么管' : 'How to manage' }))
+      const picker = () => screen.getByRole('combobox', { name: dict === zh ? '体检用的模型' : 'Model for checkups' })
+      await waitFor(() => { expect(picker().querySelectorAll('optgroup')).toHaveLength(2) })
+      await act(async () => { fireEvent.change(picker(), { target: { value: optionOf(picker(), 'Model X').value } }) })
+      for (let i = 0; i < 3; i++) await act(async () => {})
+      return { picker, sent: () => real.sent.filter(c => c.cmd === 'set-model-selection') }
+    }
+
+    it('其实存好了：写中性说法，不说没存上；选择显示重读后的 Model X；只发一次', async () => {
+      const { picker, sent } = await openReal(setView => setView('checkups', checkups(X)))
+      expect(within(checkupItem()).getByText(UNKNOWN)).toBeInTheDocument()
+      expect(screen.queryByText('没存上，再选一次试试。')).toBeNull()
+      expect(selected(picker())).toHaveTextContent('Model X')
+      expect(sent()).toHaveLength(1)
+    })
+
+    it('其实没存上：写中性说法；选择显示重读后的跟随默认模型，不停在刚选的', async () => {
+      const { picker } = await openReal()
+      expect(within(checkupItem()).getByText(UNKNOWN)).toBeInTheDocument()
+      expect(screen.queryByText('没存上，再选一次试试。')).toBeNull()
+      expect(selected(picker())).toHaveTextContent('跟随默认模型')
+    })
+
+    it('英文界面写同一句中性说法', async () => {
+      await openReal(() => {}, en)
+      expect(screen.getByText('The connection was interrupted. This action may have finished; the page shows the current state.')).toBeInTheDocument()
+      expect(screen.queryByText("Couldn't save. Try choosing again.")).toBeNull()
+    })
+
+    it('在途时又选了一次、前一次结果不明：排着的那次照发，存好后不写中性说法', async () => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      let n = 0
+      const real = gatewayWithViews(async (command) => {
+        if (command.cmd === 'list-models') return { ok: true, cmd: command.cmd, providers: CHOICES }
+        if (command.cmd !== 'set-model-selection') return { ok: true, cmd: command.cmd }
+        if (++n === 1) { await held; throw new TypeError('Failed to fetch') }
+        return { ok: true, cmd: command.cmd }
+      }, { pending: pending(), health: health(NOW), library: library(3), checkups: checkups(null) })
+      const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), search: { source: 'memory' } } })
+      render(<PanelShell gateway={real.gateway} t={createTranslator(zh)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+      fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: '怎么管' }))
+      const picker = () => screen.getByRole('combobox', { name: '体检用的模型' })
+      await waitFor(() => { expect(picker().querySelectorAll('optgroup')).toHaveLength(2) })
+      await act(async () => { fireEvent.change(picker(), { target: { value: optionOf(picker(), 'Model X').value } }) })
+      await act(async () => { fireEvent.change(picker(), { target: { value: optionOf(picker(), 'DeepSeek Pro').value } }) })
+      await act(async () => { release() })
+      for (let i = 0; i < 3; i++) await act(async () => {})
+      const saves = real.sent.filter(c => c.cmd === 'set-model-selection')
+      expect(saves).toHaveLength(2)
+      expect(saves[1]).toEqual({ cmd: 'set-model-selection', key: 'checkup', selection: { provider: 'deepseek-official', model: 'deepseek-pro' } })
+      expect(within(checkupItem()).queryByText(UNKNOWN)).toBeNull()
+    })
+  })
+
+  it('请求被拒不算结果不明：照旧写没存上', async () => {
+    const { picker } = setupModel({
+      respond: (command) => {
+        if (command.cmd === 'list-models') return { ok: true, cmd: command.cmd, providers: CHOICES }
+        if (command.cmd === 'set-model-selection') throw new Error('rejected')
+        return { ok: true, cmd: command.cmd }
+      },
+    })
+    await waitFor(() => { expect(picker().querySelectorAll('optgroup')).toHaveLength(2) })
+    await act(async () => { fireEvent.change(picker(), { target: { value: optionOf(picker(), 'Model X').value } }) })
+    expect(within(checkupItem()).getByText('没存上，再选一次试试。')).toBeInTheDocument()
+    expect(screen.queryByText('连接中断，这次操作可能已经完成，以页面上显示的为准。')).toBeNull()
   })
 
   it('英文文案同一口径', () => {

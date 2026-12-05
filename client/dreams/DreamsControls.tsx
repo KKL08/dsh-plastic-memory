@@ -1,7 +1,7 @@
 /**
  * 记忆梦境视图顶部：控件行（记忆梦境菜单，回看补记收在里面；立即运行）和状态块。
  * - 菜单同自动体检菜单（TitleControls 的 ScopeMenu）：项目和全局记忆第一项「跟随默认（开 / 关）」，总览列出单独设置了的范围、能改回跟随。
- *   选了立即发 set-dreams / set-session-review，服务端重写体检视图后各窗口一起变；没存上时按钮旁写一句，值仍按视图。
+ *   选了立即发 set-dreams / set-session-review，服务端重写体检视图后各窗口一起变；没存上、连接断了结果不明时按钮旁各写一句，值仍按视图。
  *   回看补记只在项目和总览上；梦境有效值关着时照样能设，节里写明梦境打开后才回看。项目里这一节末尾是「选择读哪些会话」，打开 ReviewSessions 弹层。
  * - 立即运行只在项目和全局、梦境没关时有（关着时不给）；体检在配置文件里关了置灰。有会话在跑时服务端不运行、回 sessions-running，
  *   原位问一句，「仍然运行」带 force 重发。
@@ -10,6 +10,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { checkupKey, type CheckupView, type DreamsOverview, type MemoryCommand, type Scope } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
+import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useCommandRunner } from '../command/useCommandRunner.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -60,7 +61,8 @@ function DreamsMenu({ scope, session, view, setting }: { scope: PageScope; sessi
   const t = useT()
   const gateway = useGateway()
   const menuId = useId()
-  const [isFailed, setFailed] = useState(false)
+  /** 上次保存没成功时按钮旁那一句（没存上，或连接断了、结果不明）。 */
+  const [note, setNote] = useState<LocaleKey>()
   const isAll = scope.kind === 'all'
   const hasReview = scope.kind !== 'global'
   const [isPicking, setPicking] = useState(false)
@@ -86,7 +88,7 @@ function DreamsMenu({ scope, session, view, setting }: { scope: PageScope; sessi
     const command: MemoryCommand = kind === 'dreams'
       ? { cmd: 'set-dreams', scope: target, enabled }
       : { cmd: 'set-session-review', scope: target, enabled }
-    void gateway.execute(session.sessionId, command).then((r) => { setFailed(!r.ok) })
+    void gateway.execute(session.sessionId, command).then((r) => { setNote(r.ok ? undefined : isOutcomeUnknown(r) ? 'command.outcomeUnknown' : 'dreams.menu.saveFailed') })
   }
   const isChecked = (kind: Switch, choice: boolean | 'follow') => {
     const c = current(kind)
@@ -102,9 +104,9 @@ function DreamsMenu({ scope, session, view, setting }: { scope: PageScope; sessi
       aria={aria}
       title={title}
       foot={t(isAll ? 'dreams.menu.foot.all' : 'dreams.menu.foot')}
-      failedNote={isFailed ? t('dreams.menu.saveFailed') : undefined}
+      failedNote={note === undefined ? undefined : t(note)}
       align="start"
-      onClose={() => { setFailed(false) }}
+      onClose={() => { setNote(undefined) }}
     >
       {({ close }) => {
         const section = (kind: Switch) => {
@@ -273,7 +275,8 @@ export function weekUsageText(t: Translate, overview: DreamsOverview): string {
 
 export const dreamsControlsCss = `
 .pm-dreams-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
-.pm-dreams-controls > .pm-auto { flex: none; justify-content: flex-start; }
+/* 按钮旁的提示长（连接中断的说明）时这一块收窄、提示折到按钮下面，不撑出横向滚动 */
+.pm-dreams-controls > .pm-auto { flex: 0 1 auto; min-width: 0; max-width: 100%; justify-content: flex-start; }
 .pm-dreams-run { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-left: auto; }
 .pm-dreams-run-confirm { max-width: 360px; }
 .pm-dreams-review { margin-top: 4px; padding-top: 6px; border-top: .5px solid var(--pm-line); }

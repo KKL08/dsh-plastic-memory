@@ -2,9 +2,11 @@
  * 设置页「存储」里的对话原文记录库一项：状态一行（「状态：」开头）、项名那一行行尾的删除按钮、原位确认，以及保存后「已不再使用，要删掉吗」的提示。
  * 状态在打开设置页、点删除、删完之后各现取一次（dialogue-records-state，只读）；删除立即执行（delete-dialogue-records），不进保存行。
  * 读不到状态时照写读不到、照样能点删除，不显示成没建。用不用得上按已保存的配置算（isDialogueInUse）。
+ * 删除时连接断了、结果不明：写一句中性说法，照删完那样重取一次状态，按取到的显示。
  */
 import { useEffect, useRef, useState } from 'react'
 import type { MemoryCommandResult } from '../../src/gui/contract.ts'
+import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway } from '../gateway.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -20,7 +22,8 @@ export interface DialogueRecords {
   state: RecordsState
   /** checking = 点了删除、正在现查。 */
   phase: 'idle' | 'checking' | 'confirming' | 'deleting'
-  isDeleteFailed: boolean
+  /** 上一次删除没成功：没删掉，或连接断了、结果不明。 */
+  deleteFailure: 'failed' | 'unknown' | undefined
   /** 保存后用不上了、现查库明确还在：问要不要删。读不到、没建、又用得上、换了会话都不问。 */
   isOffered: boolean
   /** 点删除：先现查一次状态，库还在（或读不到）才展开确认。 */
@@ -41,7 +44,7 @@ export function useDialogueRecords(sessionId: string | undefined, isInUse: boole
   const gateway = useGateway()
   const [state, setState] = useState<RecordsState>({ status: 'loading' })
   const [phase, setPhase] = useState<DialogueRecords['phase']>('idle')
-  const [isDeleteFailed, setDeleteFailed] = useState(false)
+  const [deleteFailure, setDeleteFailure] = useState<DialogueRecords['deleteFailure']>()
   const [isOffered, setOffered] = useState(false)
   // 现在的会话；卸载后为 undefined。查询回来时对不上就丢掉
   const current = useRef<string | undefined>(sessionId)
@@ -57,7 +60,7 @@ export function useDialogueRecords(sessionId: string | undefined, isInUse: boole
     current.current = sessionId
     setState({ status: 'loading' })
     setPhase('idle')
-    setDeleteFailed(false)
+    setDeleteFailure(undefined)
     setOffered(false)
     if (sessionId !== undefined) void fetchState(sessionId)
     return () => { current.current = undefined }
@@ -68,11 +71,11 @@ export function useDialogueRecords(sessionId: string | undefined, isInUse: boole
     sessionId,
     state,
     phase,
-    isDeleteFailed,
+    deleteFailure,
     isOffered: isOffered && !isInUse && phase === 'idle' && isPresent(state),
     async requestDelete() {
       if (sessionId === undefined || phase !== 'idle') return
-      setDeleteFailed(false)
+      setDeleteFailure(undefined)
       setPhase('checking')
       const next = await fetchState(sessionId)
       if (next === undefined) return
@@ -86,7 +89,10 @@ export function useDialogueRecords(sessionId: string | undefined, isInUse: boole
       const result = await gateway.execute(sessionId, { cmd: 'delete-dialogue-records' })
       if (current.current !== sessionId) return
       setPhase('idle')
-      if (!result.ok) { setDeleteFailed(true); return }
+      if (!result.ok) {
+        if (!isOutcomeUnknown(result)) { setDeleteFailure('failed'); return }
+        setDeleteFailure('unknown')
+      }
       setOffered(false)
       await fetchState(sessionId)
     },
@@ -147,7 +153,8 @@ export function DialogueRecordsItem({ records, isInUse, deleteId }: {
         <span className="pm-store-title">{line.title}</span>
         {line.detail !== undefined ? <span className="pm-store-detail">{line.detail}</span> : null}
       </p>
-      {records.isDeleteFailed ? <p className="pm-input-invalid" role="status">{t('settings.records.deleteFailed')}</p> : null}
+      {records.deleteFailure === 'failed' ? <p className="pm-input-invalid" role="status">{t('settings.records.deleteFailed')}</p> : null}
+      {records.deleteFailure === 'unknown' ? <p className="pm-setting-note" role="status">{t('command.outcomeUnknown')}</p> : null}
       {phase === 'confirming' && records.sessionId !== undefined
         ? (
           <div className="pm-store-confirm" role="group" aria-label={t('settings.records.confirmLabel')}>

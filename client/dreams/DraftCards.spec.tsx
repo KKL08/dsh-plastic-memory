@@ -1,7 +1,15 @@
 // 等你看的稿：稿卡的写法、各种结果、选择模式。
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult } from '../../src/gui/contract.ts'
+import { useGateway } from '../gateway.ts'
+import { createTranslator } from '../i18n.tsx'
+import { en, zh } from '../locales.ts'
+import { createNavStore } from '../nav.ts'
+import { gatewayWithViews } from '../test-utils.tsx'
+import { PanelShell } from '../ui/PanelShell.tsx'
+import { DraftCards } from './DraftCards.tsx'
+import { useDreamsReport } from './report.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, drillOf, proposal, renderDreams, reportResult, reviewOf, run, type Proposal } from './test-fixtures.tsx'
 
 const block = () => screen.getByRole('region', { name: '等你看的稿' })
@@ -677,5 +685,214 @@ describe('稿卡的焦点和按钮', () => {
     rerender(checkups())
     await waitFor(() => { expect(cards()).toHaveLength(1) })
     expect(elsewhere).toHaveFocus()
+  })
+})
+
+describe('采纳、忽略时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+  afterEach(() => { localStorage.clear() })
+  const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+  const two = [draftItem({ id: 'a' }), draftItem({ id: 'b', draft: { ...draftItem().draft!, content: '第二份' } })]
+
+  /** 同记忆页：体检视图重写（generatedAt 变了）就重取报告。onChanged 另记次数。 */
+  function Drafts({ onChanged }: { onChanged: () => void }) {
+    const gateway = useGateway()
+    const session = gateway.useSession(undefined)
+    const view = gateway.useView(session, 'checkups')
+    const report = useDreamsReport(session, APP, String(view.status === 'ready' ? view.data.generatedAt : undefined))
+    return report.load.kind === 'ready'
+      ? <DraftCards scope={APP} session={session} nav={createNavStore()} report={report.load.report} now={NOW} revealNonce={0} onChanged={() => { onChanged(); report.reload() }} />
+      : null
+  }
+
+  /**
+   * review-drafts 发出后：先等 hold（有的话）；isDone 时报告里这几份稿改成已忽略、体检视图重写；然后抛错。
+   * 给了 answer 的那一次按它回、不抛错。
+   */
+  async function openReal({ isDone = false, dict = zh, hold, answer }: {
+    isDone?: boolean
+    dict?: typeof zh | typeof en
+    hold?: (n: number) => Promise<void> | undefined
+    answer?: (n: number, command: Extract<MemoryCommand, { cmd: 'review-drafts' }>) => MemoryCommandResult | undefined
+  } = {}) {
+    let report = withDrafts(...two)
+    let n = 0
+    let changed = 0
+    const real = gatewayWithViews(async (command) => {
+      if (command.cmd === 'dreams-report') return report
+      if (command.cmd !== 'review-drafts') return { ok: true, cmd: command.cmd }
+      const i = ++n
+      await hold?.(i)
+      const answered = answer?.(i, command)
+      if (answered !== undefined) return answered
+      if (isDone) {
+        const ids = new Set(command.items.map(x => x.itemId))
+        report = withDrafts(...two.map(d => (ids.has(d.id) ? { ...d, draftState: 'dismissed' as const, isAdoptable: false } : d)))
+        real.setView('checkups', { ...checkups(), generatedAt: 2 + i })
+      }
+      throw new TypeError('Failed to fetch')
+    }, { checkups: { ...checkups(), generatedAt: 1 } })
+    render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><Drafts onChanged={() => { changed++ }} /></PanelShell>)
+    await screen.findAllByRole('article')
+    return { sent: () => real.sent.filter(c => c.cmd === 'review-drafts'), changed: () => changed }
+  }
+  const bar = () => screen.queryByRole('group', { name: '稿的批量操作' })
+  /** 一个能放行的闸。 */
+  const gate = () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    return { held, release }
+  }
+  const settle = async () => { for (let i = 0; i < 3; i++) await act(async () => {}) }
+
+  it('单份忽略、服务端其实做成了：这一块写一句中性说法，不写没处理成；稿按重取的报告拿掉；命令只发一次', async () => {
+    const { sent } = await openReal({ isDone: true })
+    await act(async () => { fireEvent.click(within(cardOf('用户要求')).getByRole('button', { name: '忽略' })) })
+    await settle()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+    expect(block()).not.toHaveTextContent('没处理成')
+    expect(cards()).toHaveLength(1)
+    expect(cards()[0]).toHaveTextContent('第二份')
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('单份采纳、服务端没做成：写一句中性说法；稿还在、按钮回来', async () => {
+    await openReal()
+    await act(async () => { fireEvent.click(within(cardOf('用户要求')).getByRole('button', { name: '采纳' })) })
+    await settle()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+    expect(block()).not.toHaveTextContent('没处理成')
+    expect(cards()).toHaveLength(2)
+    expect(within(cardOf('用户要求')).getByRole('button', { name: '采纳' })).toBeInTheDocument()
+  })
+
+  it('批量采纳两份：整批只写一句中性说法，不是每份一句；两份都还在；命令只发一次', async () => {
+    const { sent } = await openReal()
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(cardOf('用户要求')).getByRole('checkbox'))
+    fireEvent.click(within(cardOf('第二份')).getByRole('checkbox'))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '稿的批量操作' })).getByRole('button', { name: '采纳所选' })) })
+    await settle()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+    expect(block()).not.toHaveTextContent('没处理成')
+    expect(block()).not.toHaveTextContent('采纳了 0 份')
+    expect(cards()).toHaveLength(2)
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('批量忽略、服务端其实做成了：一句中性说法，两份稿都按重取的报告拿掉，这一块留着那句话', async () => {
+    await openReal({ isDone: true })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(bar()!).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(bar()!).getByRole('button', { name: '忽略所选' }))
+    await act(async () => { fireEvent.click(within(bar()!).getByRole('button', { name: '忽略' })) })
+    await settle()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+    expect(within(block()).queryAllByRole('article')).toEqual([])
+  })
+
+  it('批量在途时退出了选择：中性说法照样写在这一块标题下', async () => {
+    const g = gate()
+    const { sent } = await openReal({ hold: () => g.held })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(cardOf('用户要求')).getByRole('checkbox'))
+    await act(async () => { fireEvent.click(within(bar()!).getByRole('button', { name: '采纳所选' })) })
+    fireEvent.click(within(bar()!).getByRole('button', { name: '取消' }))
+    expect(bar()).toBeNull()
+    await act(async () => { g.release() })
+    await settle()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('单卡和批量同时在途、都结果不明：这一块里中性说法只出现一次', async () => {
+    const g = gate()
+    await openReal({ hold: () => g.held })
+    await act(async () => { fireEvent.click(within(cardOf('用户要求')).getByRole('button', { name: '采纳' })) })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(cardOf('第二份')).getByRole('checkbox'))
+    await act(async () => { fireEvent.click(within(bar()!).getByRole('button', { name: '采纳所选' })) })
+    await act(async () => { g.release() })
+    await settle()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+  })
+
+  it('批量结果不明：退出选择，浮条收起，中性说法写在标题下；焦点从浮条落到这一块的标题', async () => {
+    await openReal()
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(cardOf('用户要求')).getByRole('checkbox'))
+    const adopt = within(bar()!).getByRole('button', { name: '采纳所选' })
+    adopt.focus()
+    await act(async () => { fireEvent.click(adopt) })
+    await settle()
+    expect(bar()).toBeNull()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+    expect(within(block()).getByRole('heading', { name: '等你看的稿' })).toHaveFocus()
+  })
+
+  it('批量结果不明、稿都按重取的报告拿掉：浮条不留着，焦点落到这一块的标题', async () => {
+    await openReal({ isDone: true })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(bar()!).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(bar()!).getByRole('button', { name: '忽略所选' }))
+    await act(async () => { fireEvent.click(within(bar()!).getByRole('button', { name: '忽略' })) })
+    await settle()
+    expect(within(block()).queryAllByRole('article')).toEqual([])
+    expect(bar()).toBeNull()
+    expect(within(block()).getAllByText(UNKNOWN)).toHaveLength(1)
+    expect(within(block()).getByRole('heading', { name: '等你看的稿' })).toHaveFocus()
+  })
+
+  it('单份忽略、服务端其实做成了、卡按重取的报告拿掉：焦点就近落到下一张卡，不掉到页面', async () => {
+    await openReal({ isDone: true })
+    const dismiss = within(cardOf('用户要求')).getByRole('button', { name: '忽略' })
+    dismiss.focus()
+    await act(async () => { fireEvent.click(dismiss) })
+    await settle()
+    expect(cards()).toHaveLength(1)
+    expect(document.activeElement).not.toBe(document.body)
+    expect(cardOf('第二份').contains(document.activeElement)).toBe(true)
+  })
+
+  it('结果不明后能再点：同一份再采纳会照发；不走成功回调', async () => {
+    const { sent, changed } = await openReal()
+    await act(async () => { fireEvent.click(within(cardOf('用户要求')).getByRole('button', { name: '采纳' })) })
+    await settle()
+    await act(async () => { fireEvent.click(within(cardOf('用户要求')).getByRole('button', { name: '采纳' })) })
+    await settle()
+    expect(sent()).toHaveLength(2)
+    expect(changed()).toBe(0)
+  })
+
+  it('批量结果不明也不走成功回调', async () => {
+    const { changed } = await openReal({ isDone: true })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(bar()!).getByRole('button', { name: '全选' }))
+    await act(async () => { fireEvent.click(within(bar()!).getByRole('button', { name: '采纳所选' })) })
+    await settle()
+    expect(changed()).toBe(0)
+  })
+
+  it('下一次发送一开始，上一次的中性说法就收起；那一次做成后也不再出现', async () => {
+    const second = gate()
+    await openReal({
+      hold: n => (n === 2 ? second.held : undefined),
+      answer: (n, c) => (n === 2 ? { ok: true, cmd: 'review-drafts', reviewDrafts: c.items.map(x => ({ decisionId: x.decisionId, itemId: x.itemId, outcome: 'adopted' as const })) } : undefined),
+    })
+    await act(async () => { fireEvent.click(within(cardOf('用户要求')).getByRole('button', { name: '采纳' })) })
+    await settle()
+    expect(within(block()).getByText(UNKNOWN)).toBeInTheDocument()
+    await act(async () => { fireEvent.click(within(cardOf('第二份')).getByRole('button', { name: '采纳' })) })
+    expect(within(block()).queryByText(UNKNOWN)).toBeNull()
+    await act(async () => { second.release() })
+    await settle()
+    expect(within(block()).queryByText(UNKNOWN)).toBeNull()
+  })
+
+  it('英文界面写同一句中性说法', async () => {
+    await openReal({ dict: en })
+    await act(async () => { fireEvent.click(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: 'Adopt' })) })
+    await settle()
+    expect(screen.getAllByText('The connection was interrupted. This action may have finished; the page shows the current state.')).toHaveLength(1)
+    expect(document.body).not.toHaveTextContent("Couldn't handle it")
   })
 })

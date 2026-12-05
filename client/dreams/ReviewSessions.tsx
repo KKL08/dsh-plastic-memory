@@ -4,9 +4,11 @@
  * 清单读不出（会话列表、存档状态、「不回看」清单任一读不到，或命令没做成）时只写原因，不画清单和复选框。
  * 勾一个立即发 mark-no-review，回来后重取清单、以清单为准；有没改成的写几个。补记关着时照常能勾（标记同样管下钻和对话原文记录库）。
  * 「全部不回看」按命令上限一批一批顺序发，没改成的累计，全部发完再重取清单。
+ * 连接断了、结果不明的那一批不算没改成，另写一句中性说法；重取的清单读不出时这句照写，下一次勾选发出时收起。
  */
 import { useEffect, useState } from 'react'
 import type { ReviewSessions as ReviewSessionsData } from '../../src/gui/contract.ts'
+import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -38,6 +40,7 @@ export function ReviewSessions({ workspacePath, session, reviewState, onClose }:
   const [nonce, setNonce] = useState(0)
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set())
   const [failedCount, setFailedCount] = useState(0)
+  const [isUnknown, setUnknown] = useState(false)
   const sessionId = session.kind === 'ready' ? session.sessionId : undefined
   useEffect(() => {
     if (sessionId === undefined) return
@@ -53,13 +56,17 @@ export function ReviewSessions({ workspacePath, session, reviewState, onClose }:
   const mark = async (ids: readonly string[], isMarked: boolean) => {
     if (sessionId === undefined || ids.length === 0) return
     setSending(prev => new Set([...prev, ...ids]))
+    setUnknown(false)
     let failed = 0
+    let hasUnknown = false
     for (let i = 0; i < ids.length; i += MAX_BATCH) {
       const batch = ids.slice(i, i + MAX_BATCH)
       const r = await gateway.execute(sessionId, { cmd: 'mark-no-review', sessionIds: batch, isMarked })
-      failed += r.ok ? r.noReview?.failed.length ?? 0 : batch.length
+      if (isOutcomeUnknown(r)) hasUnknown = true
+      else failed += r.ok ? r.noReview?.failed.length ?? 0 : batch.length
     }
     setFailedCount(failed)
+    setUnknown(hasUnknown)
     setSending((prev) => { const next = new Set(prev); for (const id of ids) next.delete(id); return next })
     setNonce(n => n + 1)
   }
@@ -68,6 +75,7 @@ export function ReviewSessions({ workspacePath, session, reviewState, onClose }:
   const marked = sessions.filter(s => s.isMarked).length
   const unmarked = sessions.filter(s => !s.isMarked).map(s => s.sessionId)
   const title = (s: (typeof sessions)[number]) => s.title ?? t('dreams.review.untitled', { id: s.sessionId.slice(0, 8) })
+  const unknownLine = isUnknown ? <p className="pm-pending-error" role="status">{t('command.outcomeUnknown')}</p> : null
   return (
     <Dialog
       title={t('dreams.sessions.title')}
@@ -81,6 +89,7 @@ export function ReviewSessions({ workspacePath, session, reviewState, onClose }:
           <div className="pm-dreams-sessions-off">
             <p className="pm-dreams-note">{t(UNREADABLE_TEXT[load.state])}</p>
             {load.state === 'failed' ? <Button variant="ghost" size="sm" onClick={() => { setLoad({ kind: 'loading' }); setNonce(n => n + 1) }}>{t('dreams.sessions.retry')}</Button> : null}
+            {unknownLine}
           </div>
         )
         : null}
@@ -92,6 +101,7 @@ export function ReviewSessions({ workspacePath, session, reviewState, onClose }:
               <p className="pm-dreams-note">{reviewState === 'off' ? `${t('dreams.sessions.reviewOff')}${t('dreams.sessions.note')}` : t('dreams.sessions.note')}</p>
             </div>
             {failedCount > 0 ? <p className="pm-pending-error" role="status">{t('dreams.sessions.partial', { n: formatNumber(failedCount) })}</p> : null}
+            {unknownLine}
             {sessions.length === 0
               ? <p className="pm-tab-message">{t('dreams.sessions.empty')}</p>
               : (

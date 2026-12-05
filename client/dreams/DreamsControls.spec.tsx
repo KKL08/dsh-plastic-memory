@@ -1,7 +1,15 @@
 // 记忆梦境视图的控件行和状态块：记忆梦境菜单（回看补记收在里面）、立即运行、各种运行状态和用量。
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryCommand } from '../../src/gui/contract.ts'
+import { useGateway } from '../gateway.ts'
+import { createTranslator } from '../i18n.tsx'
+import { en, zh } from '../locales.ts'
+import { gatewayWithViews } from '../test-utils.tsx'
+import { slotCss } from '../styles.ts'
+import { PanelShell } from '../ui/PanelShell.tsx'
+import { DreamsControls } from './DreamsControls.tsx'
+import { dreamsSetting } from './report.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, overview, renderDreams, reportResult, run, scopeDreams } from './test-fixtures.tsx'
 
 const status = () => screen.getByRole('region', { name: '记忆梦境状况' })
@@ -260,6 +268,16 @@ describe('记忆梦境菜单的对齐', () => {
       rect.mockRestore()
     }
   })
+
+  it('窄窗口里按钮旁的长提示能折行：菜单那一块可以收窄、不超过控件行宽，不撑出横向滚动', () => {
+    /** 选择器正好是 selector 的那条规则的声明。 */
+    const rule = (selector: string) => slotCss('page').match(new RegExp(`(?:^|\\n)${selector.replace(/[.>-]/g, '\\$&')} \\{([^}]*)\\}`))?.[1] ?? ''
+    const auto = rule('.pm-dreams-controls > .pm-auto')
+    expect(auto).not.toBe('')
+    expect(auto).not.toMatch(/flex: none|flex-shrink: 0/)
+    expect(auto).toMatch(/min-width: 0/)
+    expect(auto).toMatch(/max-width: 100%/)
+  })
 })
 
 describe('立即运行', () => {
@@ -334,5 +352,74 @@ describe('立即运行', () => {
       for (const raw of ['没有成功', 'Did not work', 'thrown', 'Failed to fetch']) expect(line.parentElement).not.toHaveTextContent(raw)
       cleanup()
     }
+  })
+})
+
+describe('记忆梦境菜单：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+  afterEach(() => { localStorage.clear() })
+  const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+  const FAILED = '没存上，再试一次。'
+
+  /** 控件行读真网关的体检视图（app 梦境开着、补记关着）。 */
+  function Controls() {
+    const gateway = useGateway()
+    const session = gateway.useSession(undefined)
+    const view = gateway.useView(session, 'checkups')
+    const data = view.status === 'ready' ? view.data : undefined
+    return <DreamsControls scope={APP} session={session} view={data} setting={dreamsSetting(data, APP)} isGovernanceEnabled now={NOW} onRan={() => {}} />
+  }
+
+  /** set-dreams、set-session-review 发出后先跑 onSend（改视图文件），再抛错。 */
+  async function openReal(onSend: (setView: ReturnType<typeof gatewayWithViews>['setView']) => void = () => {}, dict: typeof zh | typeof en = zh) {
+    const real = gatewayWithViews((command) => {
+      if (command.cmd !== 'set-dreams' && command.cmd !== 'set-session-review') return { ok: true, cmd: command.cmd }
+      onSend(real.setView)
+      throw new TypeError('Failed to fetch')
+    }, { checkups: checkups() })
+    render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><Controls /></PanelShell>)
+    await act(async () => {})
+    return { sent: (cmd: string) => real.sent.filter(c => c.cmd === cmd) }
+  }
+  const pickIn = async (group: () => HTMLElement, name: string) => {
+    fireEvent.click(dreamsButton())
+    await act(async () => { fireEvent.click(within(group()).getByRole('menuitemradio', { name })) })
+    await act(async () => {})
+  }
+
+  it('梦境开关其实存好了：写中性说法、不说没存上；按钮显示重读后的关；命令只发一次', async () => {
+    const { sent } = await openReal(setView => setView('checkups', checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true }) } })))
+    await pickIn(dreamsGroup, '关')
+    expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN)
+    expect(document.body).not.toHaveTextContent(FAILED)
+    expect(dreamsButton()).toHaveTextContent('关')
+    expect(sent('set-dreams')).toHaveLength(1)
+  })
+
+  it('梦境开关没存上：仍写中性说法，按钮显示重读后的开', async () => {
+    await openReal()
+    await pickIn(dreamsGroup, '关')
+    expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN)
+    expect(document.body).not.toHaveTextContent(FAILED)
+    expect(dreamsButton()).toHaveTextContent('开')
+  })
+
+  it('补记开关其实存好了：写中性说法；按钮显示重读后的含回看补记；命令只发一次', async () => {
+    const { sent } = await openReal(setView => setView('checkups', checkups({
+      scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) },
+    })))
+    await pickIn(reviewGroup, '开')
+    expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN)
+    expect(document.body).not.toHaveTextContent(FAILED)
+    expect(dreamsButton()).toHaveTextContent('含回看补记')
+    expect(sent('set-session-review')).toHaveLength(1)
+  })
+
+  it('英文界面写同一句中性说法', async () => {
+    await openReal(() => {}, en)
+    fireEvent.click(screen.getByRole('button', { name: /^Brewing Dreams for app: / }))
+    await act(async () => { fireEvent.click(within(within(menu()).getByRole('group', { name: 'Brewing Dreams' })).getByRole('menuitemradio', { name: 'Off' })) })
+    await act(async () => {})
+    expect(screen.getByRole('status')).toHaveTextContent('The connection was interrupted. This action may have finished; the page shows the current state.')
+    expect(document.body).not.toHaveTextContent("Couldn't save. Try again.")
   })
 })
