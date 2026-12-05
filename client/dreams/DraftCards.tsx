@@ -6,16 +6,20 @@
  * 没有 id 的旧补充只显示内容、没有按钮，也不计数。推断补充采纳时目标改过或读不到：只停用「采纳」，「忽略」照常（忽略不写记忆）。
  * 模型写的正文、节选一律按纯文本显示。采纳、忽略发 review-drafts，逐份的结果原位换成结果行；处理过的卡这次停留期间留在原处，
  * 离开视图后从这一块消失（运行记录里照列）。单份忽略不确认，批量忽略先原位确认。
+ * 连接断了、结果不明：不写逐份的结果，在这一块标题下写一句中性说法（单卡、批量同一处，同时只有一句），下一次发送时收起；
+ * 批量的同时退出选择模式。稿在不在以重取的报告为准。
  * 卡的状态每次都以最新的报告为准（别的窗口采纳、撤销、忽略后跟着变；报告里稿不在了卡就拿掉）；报告还说等着定时才看本地的结果。
  * 本地只记卡的位置和内容、自己命令的结果。采纳之后给「去修改 ›」跳到记忆查看那一条。
  * 「选择」进入选择模式：卡片左边复选框，底部浮条一次处理所选（服务端逐份处理、不整批回滚），完成后浮条写结果汇总。
  * 运行记录里点「有 N 份稿等你看」（revealNonce 换新）：焦点落到第一份还在等的稿，它在折叠里就先展开。
  * 焦点：展开后落到新露出的第一份；卡上点采纳、忽略时落到这张卡本身（按钮行随之换掉）；批量的留在原位；
- * 进出选择模式落到浮条第一个控件、回到「选择」（稿都处理完、「选择」不在了就落到这一块的标题）。
+ * 进出选择模式落到浮条第一个控件、回到「选择」（稿都处理完、「选择」不在了就落到这一块的标题）；批量结果不明退出选择时，焦点在浮条上就落到标题。
+ * 单卡结果不明、重取后这张卡拿掉了：焦点就近接住。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { REVIEW_DRAFT_OUTCOMES, sameScope, type DreamsRunReport, type MemoryCard as MemoryCardData, type ReviewDraftOutcome, type Scope } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
+import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useCommandRunner } from '../command/useCommandRunner.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -81,6 +85,8 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [isConfirming, setConfirming] = useState(false)
   const [summary, setSummary] = useState<string>()
+  /** 上一次发送（单卡或批量）结果不明：标题下写一句中性说法，下一次发送时收起。 */
+  const [isUnknown, setUnknown] = useState(false)
   const titleId = useId()
   const root = useRef<HTMLElement>(null)
   const bar = useRef<HTMLDivElement>(null)
@@ -143,14 +149,18 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
     focusAfter.current = reveal
     setExpanded(true)
   }, [revealNonce])
-  if (list.length === 0) return null
+  // 结果不明后稿都按重取的报告拿掉了：这一块留着那句中性说法，不整块消失
+  if (list.length === 0 && !isUnknown) return null
   const shown = isExpanded || isSelecting ? list : list.slice(0, SHOWN)
   const isPickable = (d: (typeof list)[number]) => d.state.kind === 'open' && isActionable(d.state.local) && !sending.has(d.key) && isActionableDraft(d)
   const selectable = list.filter(isPickable)
   const noSession = session.kind === 'ready' ? undefined : t('session.none.hint')
 
-  /** 发 review-drafts。card 是点了卡上按钮的那张：按钮行随发送卸载，焦点先落到卡本身（卡一直能接焦点），结算后也还在。 */
-  const send = (action: Action, drafts: readonly Draft[], card?: string) => {
+  /**
+   * 发 review-drafts。card 是点了卡上按钮的那张：按钮行随发送卸载，焦点先落到卡本身（卡一直能接焦点），结算后也还在。
+   * 回来的是逐份的结果；结果不明时为 undefined，什么都不记。
+   */
+  const send = (action: Action, drafts: readonly Draft[], card?: string): Promise<ReadonlyMap<string, Outcome> | undefined> => {
     const fresh = drafts.filter(d => !inFlight.current.has(d.key))
     if (session.kind !== 'ready' || fresh.length === 0) return Promise.resolve(new Map<string, Outcome>())
     const cardRoot = card === undefined ? undefined : cardEl(card)
@@ -160,8 +170,18 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
     // 重试前收起上一次的结果句，免得和「正在采纳…」同时出现
     setOutcomes((prev) => { const next = new Map(prev); for (const d of fresh) next.delete(d.key); return next })
     setSending(prev => new Map([...prev, ...fresh.map(d => [d.key, action] as const)]))
-    // 请求被拒（连接断了）和命令没做成一样：每份都按没处理成写
-    return gateway.execute(session.sessionId, { cmd: 'review-drafts', action, items: fresh.map(commandItem) }).then(r => (r.ok ? r.reviewDrafts : undefined), () => undefined).then((results) => {
+    setUnknown(false)
+    // 请求被拒和命令没做成一样：每份都按没处理成写
+    return gateway.execute(session.sessionId, { cmd: 'review-drafts', action, items: fresh.map(commandItem) }).catch(() => undefined).then((r) => {
+      if (r !== undefined && isOutcomeUnknown(r)) {
+        for (const d of fresh) inFlight.current.delete(d.key)
+        setSending((prev) => { const next = new Map(prev); for (const d of fresh) next.delete(d.key); return next })
+        setUnknown(true)
+        // 焦点还在卡上时盯住它：重取后这张卡拿掉了就近接住
+        if (card !== undefined) keepFocusInPlace()
+        return undefined
+      }
+      const results = r?.ok === true ? r.reviewDrafts : undefined
       const got = new Map<string, Outcome>()
       for (const d of fresh) {
         inFlight.current.delete(d.key)
@@ -184,7 +204,16 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
     setConfirming(false)
     const drafts = selectable.filter(d => picked.has(d.key))
     setPicked(new Set())
-    void send(action, drafts).then((got) => { setSummary(summaryText(t, [...got.values()])) })
+    void send(action, drafts).then((got) => {
+      if (got !== undefined) { setSummary(summaryText(t, [...got.values()])); return }
+      // 结果不明：退出选择，那句话写在标题下。焦点还在浮条上就落到标题（稿可能随重取拿掉，「选择」跟着不在）
+      if (bar.current?.contains(document.activeElement) === true) {
+        focusAfter.current = () => { focusRevealed(root.current?.querySelector<HTMLElement>('.pm-dreams-block-title') ?? undefined) }
+      }
+      setSelecting(false)
+      setPicked(new Set())
+      setSummary(undefined)
+    })
   }
   const toggle = (key: string) => {
     setSummary(undefined)
@@ -214,6 +243,7 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
             </Button>
           )}
       </div>
+      {isUnknown ? <p className="pm-pending-error" role="status">{t('command.outcomeUnknown')}</p> : null}
       <div className="pm-dreams-drafts">
         {shown.map((d) => {
           const { key, run, state } = d

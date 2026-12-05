@@ -2,9 +2,11 @@
 import type { ReactElement } from 'react'
 import { render } from '@testing-library/react'
 import { expect, vi } from 'vitest'
-import { MEMORY_RPC_PING, PENDING_LEVELS, type MemoryCard, type PendingView } from '../src/gui/contract.ts'
+import {
+  MEMORY_RPC_PING, PENDING_LEVELS, parseMemoryCommand, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingView,
+} from '../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from './gateway.fake.ts'
-import { createHostGateway, type MemoryGateway } from './gateway.ts'
+import { createHostGateway, MEMORY_ROOT_KEY, viewPath, type MemoryGateway, type ViewName } from './gateway.ts'
 import type { HostContext, RemoteResult, SessionListState, SidebarHost } from './host.ts'
 import { createTranslator } from './i18n.tsx'
 import { zh } from './locales.ts'
@@ -102,6 +104,45 @@ export function gatewayViaChannel(ping: RpcCall, run: RpcCall = vi.fn<RpcCall>(a
 
 /** 探活通着。 */
 export const PING_OK: RpcCall = async () => ({ ok: true, value: { ok: true } })
+
+/** 带视图文件的真网关夹具用的记忆根。 */
+const VIEW_ROOT = '/h/memories'
+
+/**
+ * 真网关，只假宿主的传输，视图文件可读可改：记忆根预先记进本地存储（不发 info），视图文件按 views 读，资源版本固定，
+ * 挂着的视图只因读取触发（命令做成、结果不明）重读；setView 改文件内容，下一次触发时读到。
+ * 探活通着；每条命令交给 respond，回契约结果，或抛错（请求发出后连接断了）。sent 按到达顺序记下命令。会话 s1 在 /w/app。
+ * 本地存储由调用方清。
+ */
+export function gatewayWithViews(
+  respond: (command: MemoryCommand) => MemoryCommandResult | Promise<MemoryCommandResult>,
+  views: Partial<Record<ViewName, unknown>> = {},
+) {
+  localStorage.setItem(MEMORY_ROOT_KEY, VIEW_ROOT)
+  const files = new Map<string, string>()
+  const setView = (name: ViewName, data: unknown) => { files.set(viewPath(VIEW_ROOT, name, 's1'), JSON.stringify(data)) }
+  for (const [name, data] of Object.entries(views)) setView(name as ViewName, data)
+  const sent: MemoryCommand[] = []
+  const read = vi.fn(async (_sid: string, path: string) => {
+    const text = files.get(path)
+    return text === undefined
+      ? { ok: false as const, error: { code: 'workspace-file/not-found', message: path } }
+      : { ok: true as const, value: { absolutePath: path, version: 'v1', text } }
+  })
+  const call = vi.fn<RpcCall>(async (_channel, endpoint, payload) => {
+    if (endpoint === MEMORY_RPC_PING) return { ok: true, value: { ok: true } }
+    const parsed = parseMemoryCommand((payload as { input: string }).input)
+    if (!parsed.ok) throw new Error(parsed.detail)
+    sent.push(parsed.command)
+    const result = await respond(parsed.command)
+    return { ok: true, value: { result: { kind: result.ok ? 'success' : 'error', text: JSON.stringify(result) } } }
+  })
+  const gateway = createHostGateway(fakeHostContext({ connection: { rpc: { call } }, remote: { workspaceFiles: { read } } }))({
+    useSessions: HOST_PROPS.useSessions,
+    useResource: () => ({ status: 'live' as const, value: { absolutePath: '', version: 'v1' }, failure: undefined }),
+  })
+  return { gateway, sent, setView }
+}
 
 /** 面板底栏的按钮都在同一个 `.pm-edit-actions` 组里、组排在底栏最后：窄的时候一起折到下一行、整组靠右，不会拆开。 */
 export function expectFootButtonsGrouped(foot: Element) {

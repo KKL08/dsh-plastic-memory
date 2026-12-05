@@ -11,6 +11,7 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { MemoryCommand, ModelChoices, ModelSelection, ModelSelectionKey } from '../../src/gui/contract.ts'
+import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
@@ -64,7 +65,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
     ? async (from, m) => {
       const command: MemoryCommand = m.action === 'retype' ? { cmd: 'migrate-type', from, action: 'retype', to: m.to } : { cmd: 'migrate-type', from, action: 'forget' }
       const result = await gateway.execute(sessionId, command)
-      return result.ok ? { ok: true, skippedSecrets: result.skippedSecrets ?? 0 } : { ok: false }
+      return result.ok ? { ok: true, skippedSecrets: result.skippedSecrets ?? 0 } : { ok: false, isOutcomeUnknown: isOutcomeUnknown(result) }
     }
     : undefined
   const draft = useSettingsDraft(form, migrate)
@@ -603,7 +604,7 @@ function useMemoryCounts(session: ReturnType<ReturnType<typeof useGateway>['useS
   return counts
 }
 
-/** 保存后迁移已有记忆的状态：执行中、失败可重试、含密钥没移走的条数。 */
+/** 保存后迁移已有记忆的状态：执行中、失败可重试、结果不明（中性说法，同样可重试）、含密钥没移走的条数。 */
 function MigrationNote({ draft }: { draft: ReturnType<typeof useSettingsDraft> }) {
   const t = useT()
   const { migration } = draft
@@ -612,6 +613,14 @@ function MigrationNote({ draft }: { draft: ReturnType<typeof useSettingsDraft> }
     return (
       <div className="pm-settings-conflict" role="alert">
         <p>{t('settings.migration.failed')}</p>
+        <Button onClick={() => { void draft.retryMigrations() }}>{t('settings.migration.retry')}</Button>
+      </div>
+    )
+  }
+  if (migration.status === 'unknown') {
+    return (
+      <div className="pm-settings-conflict" role="status">
+        <p>{t('command.outcomeUnknown')}</p>
         <Button onClick={() => { void draft.retryMigrations() }}>{t('settings.migration.retry')}</Button>
       </div>
     )
@@ -637,8 +646,8 @@ const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: Loca
  * 能选的模型由页面问一次后传进来。没有会话、用不上（offHint 给原因）时置灰，说明换成原因。
  *
  * 连续选时保存一个接一个发：同一时刻只有一个在途，在途时再选的只记最后一次，等在途的回来再发，服务端收到的顺序就是选的顺序。
- * 刚选的值先显示出来，直到以视图为准：最后一次保存没存上时退回视图里的值并提示；存好之后视图再变一次
- * （这里存好后重写、或别的窗口改了）就以视图为准。在途或排着的保存回来之前，视图怎么变都先显示刚选的。
+ * 刚选的值先显示出来，直到以视图为准：最后一次保存没存上时退回视图里的值并提示；连接断了、结果不明时同样以视图为准，写一句中性说法；
+ * 存好之后视图再变一次（这里存好后重写、或别的窗口改了）就以视图为准。在途或排着的保存回来之前，视图怎么变都先显示刚选的。
  */
 function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = false, sub = false }: {
   id: string
@@ -658,7 +667,8 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
   const text = SELECTION_TEXT[selectionKey]
   // 刚选、还没以视图为准时显示的值；isSaved = 最后一次保存已经存好
   const [chosen, setChosen] = useState<{ value: ModelSelection | null; isSaved: boolean } | undefined>()
-  const [isFailed, setFailed] = useState(false)
+  /** 最后一次保存没成功：没存上，或连接断了、结果不明。 */
+  const [failure, setFailure] = useState<'failed' | 'unknown'>()
   // 有保存在途时不为 undefined；next 是在途时又选的最后一次，等在途的回来再发
   const saving = useRef<{ next?: { sessionId: string; value: ModelSelection | null } } | undefined>(undefined)
   const data = view.status === 'ready' ? view.data : undefined
@@ -674,20 +684,21 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
 
   const save = (target: string, value: ModelSelection | null) => {
     saving.current = {}
-    void gateway.execute(target, { cmd: 'set-model-selection', key: selectionKey, selection: value }).then(result => result.ok, () => false).then((isOk) => {
-      // 在途时又选了：接着发最后选的那个，这次的结果不再算数（成败都不改显示、不提示）。
-      // 这时已经不知道存的是什么：排着的那次不发，按没存上提示
-      const next = saving.current?.next
-      if (next !== undefined && isKnownNow.current) { save(next.sessionId, next.value); return }
-      saving.current = undefined
-      if (next !== undefined) { setChosen(undefined); setFailed(true); return }
-      if (isOk) setChosen(c => (c === undefined ? c : { ...c, isSaved: true }))
-      else { setChosen(undefined); setFailed(true) }
-    })
+    void gateway.execute(target, { cmd: 'set-model-selection', key: selectionKey, selection: value })
+      .then(result => (result.ok ? 'ok' : isOutcomeUnknown(result) ? 'unknown' : 'failed'), () => 'failed' as const).then((outcome) => {
+        // 在途时又选了：接着发最后选的那个，这次的结果不再算数（成败都不改显示、不提示）。
+        // 这时已经不知道存的是什么：排着的那次不发，按没存上提示
+        const next = saving.current?.next
+        if (next !== undefined && isKnownNow.current) { save(next.sessionId, next.value); return }
+        saving.current = undefined
+        if (next !== undefined) { setChosen(undefined); setFailure('failed'); return }
+        if (outcome === 'ok') setChosen(c => (c === undefined ? c : { ...c, isSaved: true }))
+        else { setChosen(undefined); setFailure(outcome) }
+      })
   }
   const onChange = (next: ModelSelection | null) => {
     if (sessionId === undefined || !isKnownNow.current) return
-    setFailed(false)
+    setFailure(undefined)
     setChosen({ value: next, isSaved: false })
     if (saving.current !== undefined) saving.current.next = { sessionId, value: next }
     else save(sessionId, next)
@@ -718,7 +729,8 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
       {!isListFailed && unread.length > 0 && isNoted
         ? <p className="pm-setting-hint" role="status">{t('settings.checkupModel.listPartial', { providers: unread.map(p => p.name).join(t('settings.scene.listSep')) })}</p>
         : null}
-      {isFailed && isNoted ? <p className="pm-input-invalid" role="status">{t('settings.checkupModel.failed')}</p> : null}
+      {failure === 'failed' && isNoted ? <p className="pm-input-invalid" role="status">{t('settings.checkupModel.failed')}</p> : null}
+      {failure === 'unknown' && isNoted ? <p className="pm-setting-note" role="status">{t('command.outcomeUnknown')}</p> : null}
     </SettingsItem>
   )
 }

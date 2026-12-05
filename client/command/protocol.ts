@@ -114,6 +114,13 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | und
   }
 }
 
+/**
+ * 结果不明：请求发出后连接断了，命令可能已经在服务端做完（网关已触发一次视图重读）。
+ * 只留成败的写操作据此换成中性说法 `command.outcomeUnknown`：不重发、不说失败、不走成功回调，控件的值以重读后的视图为准。
+ * 请求 Promise 被拒不算在内。
+ */
+export const isOutcomeUnknown = (result: ExecutionResult): boolean => !result.ok && result.code === 'outcome-unknown'
+
 const isCrossWorkspace = (command: MemoryCommand): command is CrossWorkspaceCommand => CROSS_WORKSPACE_COMMANDS.has(command.cmd as CrossWorkspaceCommand['cmd'])
 
 export function interpret(command: MemoryCommand, result: ExecutionResult): Outcome {

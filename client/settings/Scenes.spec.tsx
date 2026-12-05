@@ -1,14 +1,14 @@
 // 设置页「记什么」：场景列表、记忆类型列表、场景弹层、类型表单、改名与删除的迁移。
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryCommand, type MemoryCommandResult } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { nextSceneId, TYPE_DEFINITIONS } from './config.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 import { createTranslator } from '../i18n.tsx'
-import { en } from '../locales.ts'
+import { en, zh } from '../locales.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 const term = { label: '术语', description: 'd', whenToSave: 'w', recall: 'search', decayDays: null, governancePriority: 'medium' }
@@ -705,6 +705,23 @@ describe('改名与删除：已有记忆怎么办', () => {
     ])
   })
 
+  it('迁移的请求被拒不算结果不明：写原来的失败句', async () => {
+    const { form } = setup({
+      value: pool, memories: ['domain-term'],
+      respond: (command) => {
+        if (command.cmd === 'migrate-type') throw new Error('rejected')
+        return { ok: true, cmd: command.cmd }
+      },
+    })
+    fireEvent.click(button('编辑 术语'))
+    fireEvent.change(within(dialog('编辑类型')).getByLabelText('英文名'), { target: { value: 'glossary' } })
+    fireEvent.click(button('确定', dialog('编辑类型')))
+    fireEvent.click(button('跟着改名', dialog('编辑类型')))
+    await clickSave(form)
+    expect(await screen.findByText('配置已保存，有记忆没迁过去。')).toBeInTheDocument()
+    expect(screen.queryByText('连接中断，这次操作可能已经完成，以页面上显示的为准。')).toBeNull()
+  })
+
   it('有会话但条数还没读到：按存过记忆处理，选跟着改名照样记下迁移、保存后执行', async () => {
     const { form, gateway } = setup({ value: pool, isLibraryLoading: true })
     fireEvent.click(button('编辑 术语'))
@@ -999,5 +1016,94 @@ describe('类型显示名', () => {
     const region = screen.getByRole('region', { name: 'Memory types' })
     const titles = [...region.querySelectorAll('.pm-tile-title')].map(el => el.textContent)
     expect(titles).toEqual(['Profile', 'Preference', 'Facts & lessons', 'Project', 'Reference', 'Procedure', 'Decision'])
+  })
+})
+
+describe('迁移已有记忆时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+  afterEach(() => { localStorage.clear() })
+  const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+  const FAILED = '配置已保存，有记忆没迁过去。'
+  const pool = { customTypes: { 'domain-term': term, client }, scenes: { coding: { label: '编码', types: [...GENERAL, 'domain-term'] }, office: { label: '办公', types: [...GENERAL, 'client'] } } }
+
+  /** 「术语」存过 1 条记忆；migrate-type 发出后先跑 onSend（改视图文件），再抛错。 */
+  async function openReal(onSend: (setView: ReturnType<typeof gatewayWithViews>['setView']) => void = () => {}, dict: typeof zh | typeof en = zh) {
+    const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), ...pool } })
+    const real = gatewayWithViews((command) => {
+      if (command.cmd !== 'migrate-type') return { ok: true, cmd: command.cmd }
+      onSend(real.setView)
+      throw new TypeError('Failed to fetch')
+    }, { library: library(['domain-term']), deleted: deleted([]) })
+    render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    return { form, sent: () => real.sent.filter(c => c.cmd === 'migrate-type') }
+  }
+  /** 「术语」改英文名为 glossary、记忆跟着改名，保存。 */
+  async function renameAndSave(form: FakeConfigForm, labels = { edit: '编辑 术语', dialog: '编辑类型', name: '英文名', ok: '确定', follow: '跟着改名', save: '保存', confirm: '保存这些改动？' }) {
+    fireEvent.click(button(labels.edit))
+    fireEvent.change(within(dialog(labels.dialog)).getByLabelText(labels.name), { target: { value: 'glossary' } })
+    fireEvent.click(button(labels.ok, dialog(labels.dialog)))
+    fireEvent.click(button(labels.follow, dialog(labels.dialog)))
+    fireEvent.click(button(labels.save))
+    await act(async () => { fireEvent.click(button(labels.save, dialog(labels.confirm))) })
+    await waitFor(() => { expect(form.calls).toHaveLength(1) })
+    for (let i = 0; i < 3; i++) await act(async () => {})
+  }
+
+  it('服务端其实迁完了：写中性说法，不说有记忆没迁过去；条数按重读的视图；迁移只发一次', async () => {
+    const { form, sent } = await openReal(setView => setView('library', library(['glossary', 'glossary'])))
+    await renameAndSave(form)
+    expect(screen.getByText(UNKNOWN)).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(FAILED)
+    expect(typeRow('术语')).toHaveTextContent('2 条记忆')
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('服务端没迁：同样写中性说法；条数按没变的视图', async () => {
+    const { form } = await openReal()
+    await renameAndSave(form)
+    expect(screen.getByText(UNKNOWN)).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(FAILED)
+    expect(typeRow('术语')).toHaveTextContent('1 条记忆')
+  })
+
+  it('结果不明的迁移留着：点「重试」再执行一次', async () => {
+    const { form, sent } = await openReal()
+    await renameAndSave(form)
+    await act(async () => { fireEvent.click(button('重试')) })
+    expect(sent()).toEqual([
+      { cmd: 'migrate-type', from: 'domain-term', action: 'retype', to: 'glossary' },
+      { cmd: 'migrate-type', from: 'domain-term', action: 'retype', to: 'glossary' },
+    ])
+  })
+
+  it('同一批里一类结果不明、一类明确没迁成：写原来的失败句，不写中性说法', async () => {
+    const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), ...pool } })
+    const real = gatewayWithViews((command) => {
+      if (command.cmd !== 'migrate-type') return { ok: true, cmd: command.cmd }
+      if (command.from === 'domain-term') throw new TypeError('Failed to fetch')
+      return { ok: false, cmd: command.cmd, code: 'failed', detail: 'x' }
+    }, { library: library(['domain-term', 'client']), deleted: deleted([]) })
+    render(<PanelShell gateway={real.gateway} t={createTranslator(zh)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    for (const [label, name] of [['术语', 'glossary'], ['客户名', 'customer']] as const) {
+      fireEvent.click(button(`编辑 ${label}`))
+      fireEvent.change(within(dialog('编辑类型')).getByLabelText('英文名'), { target: { value: name } })
+      fireEvent.click(button('确定', dialog('编辑类型')))
+      fireEvent.click(button('跟着改名', dialog('编辑类型')))
+    }
+    fireEvent.click(button('保存'))
+    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await waitFor(() => { expect(form.calls).toHaveLength(1) })
+    for (let i = 0; i < 3; i++) await act(async () => {})
+    expect(real.sent.filter(c => c.cmd === 'migrate-type').map(c => (c as { from: string }).from).sort()).toEqual(['client', 'domain-term'])
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    expect(screen.queryByText(UNKNOWN)).toBeNull()
+  })
+
+  it('英文界面写同一句中性说法', async () => {
+    const { form } = await openReal(() => {}, en)
+    await renameAndSave(form, { edit: 'Edit 术语', dialog: 'Edit type', name: 'Identifier', ok: 'OK', follow: 'Rename them too', save: 'Save', confirm: 'Save these changes?' })
+    expect(screen.getByText('The connection was interrupted. This action may have finished; the page shows the current state.')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent('Settings saved, but some memories were not updated.')
   })
 })

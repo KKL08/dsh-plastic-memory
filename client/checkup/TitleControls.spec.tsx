@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION,
@@ -6,11 +6,11 @@ import {
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
-import { en } from '../locales.ts'
+import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage } from '../nav.ts'
 import { slotCss } from '../styles.ts'
-import { levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { gatewayWithViews, levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
@@ -1020,5 +1020,57 @@ describe('英文界面', () => {
     fireEvent.click(within(head()).getByRole('button', { name: /Default auto checkup frequency/ }))
     expect(screen.getByRole('menu')).toHaveTextContent('Set separately')
     expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Global memories: back to following' })).toHaveTextContent('Back to following')
+  })
+})
+
+describe('自动体检：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+  afterEach(() => { localStorage.clear() })
+  const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
+  const FAILED = '没有保存成功，再试一次。'
+
+  /** 打开「全部记忆总览」：set-auto-checkup 发出后先跑 onSend（改视图文件），再抛错；其余命令都成功。 */
+  function openReal(onSend: (setView: ReturnType<typeof gatewayWithViews>['setView']) => void = () => {}, dict: typeof zh | typeof en = zh) {
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'todo', scope: { kind: 'all' } })
+    const real = gatewayWithViews((command) => {
+      if (command.cmd !== 'set-auto-checkup') return { ok: true, cmd: command.cmd }
+      onSend(real.setView)
+      throw new TypeError('Failed to fetch')
+    }, views)
+    render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><MemoryPage nav={nav} /></PanelShell>)
+    return { sent: () => real.sent.filter(c => c.cmd === 'set-auto-checkup') }
+  }
+  const choose = async (name: string) => {
+    await act(async () => {})
+    fireEvent.click(autoButton())
+    await act(async () => { fireEvent.click(option(name)) })
+    await act(async () => {})
+  }
+
+  it('服务端其实存好了：按钮旁写中性说法、不说没保存成功；按钮显示重读后的每天；命令只发一次', async () => {
+    const { sent } = openReal(setView => setView('checkups', checkups({ all: 1 })))
+    await choose('每天')
+    expect(within(head()).getByRole('status')).toHaveTextContent(UNKNOWN)
+    expect(head()).not.toHaveTextContent(FAILED)
+    expect(autoButton()).toHaveTextContent('自动体检每天')
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('服务端没存上：仍写中性说法，按钮显示重读后的仅手动', async () => {
+    openReal()
+    await choose('每天')
+    expect(within(head()).getByRole('status')).toHaveTextContent(UNKNOWN)
+    expect(head()).not.toHaveTextContent(FAILED)
+    expect(autoButton()).toHaveTextContent('自动体检仅手动')
+  })
+
+  it('英文界面写同一句中性说法', async () => {
+    openReal(() => {}, en)
+    await act(async () => {})
+    fireEvent.click(within(head()).getByRole('button', { name: /Default auto checkup frequency/ }))
+    await act(async () => { fireEvent.click(within(menu()).getByRole('menuitemradio', { name: 'Daily' })) })
+    await act(async () => {})
+    expect(within(head()).getByRole('status')).toHaveTextContent('The connection was interrupted. This action may have finished; the page shows the current state.')
+    expect(head()).not.toHaveTextContent('Could not save. Try again.')
   })
 })

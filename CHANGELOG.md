@@ -626,6 +626,13 @@ Upgrading from 0.2.0:
   Brewing Dreams runs and Organize index wait the same way. If the
   connection drops while an action is running, the page says the action may
   have finished and shows the current state instead of reporting a failure.
+- If the connection dropped after you changed the auto checkup frequency, a
+  Brewing Dreams or session review switch or a model choice, marked chats to
+  skip in session review, adopted or dismissed drafts, renamed or removed a
+  memory type that had memories, or deleted the conversation archive, the
+  page said the change failed although it may have gone through. It now says
+  the connection was interrupted and shows the current state, as checkups
+  and Brewing Dreams runs already do.
 - After a temporary connection error, Memory page actions could run as
   `/memory` commands and leave rows in the conversation, and actions that
   could not run said only that the session was unavailable. The page now

@@ -3,7 +3,7 @@
  * 第一次改动时冻结表单 revision，保存用 `mutate(ops, 冻结的 revision)` 一次提交。
  * 宿主拒绝时它已重读最新配置：revision 变了 = 别处（另一个标签页、agent、手改 yaml）先改过 → 冲突，
  * 草稿保留、保存锁住，等用户「载入最新配置」后再改；revision 没变 = 宿主校验不过 → 保存失败。
- * 草稿里的类型迁移（改名、删除自建类型时对已有记忆的处理）在配置写进去之后逐条执行；失败的留着，可以重试，
+ * 草稿里的类型迁移（改名、删除自建类型时对已有记忆的处理）在配置写进去之后逐条执行；失败的、连接断了结果不明的都留着，可以重试，
  * 重试只处理还是旧类型的记忆，重复执行无害。
  */
 import { useCallback, useState, useSyncExternalStore } from 'react'
@@ -11,14 +11,18 @@ import { buildOps, fieldsOf, type ConfigForm, type ConfigFormSnapshot, type Migr
 
 export type SaveOutcome = 'idle' | 'failed' | 'conflict'
 
-/** 执行一条类型迁移；ok 为 false 时整条留着重试。 */
-export type MigrateType = (from: string, migration: MigrationAction) => Promise<{ ok: boolean; skippedSecrets?: number }>
+/** 执行一条类型迁移；ok 为 false 时整条留着重试，isOutcomeUnknown：连接断了、不知道迁没迁。 */
+export type MigrateType = (from: string, migration: MigrationAction) => Promise<{ ok: boolean; skippedSecrets?: number; isOutcomeUnknown?: boolean }>
 
-/** 保存后的迁移：执行中、有失败（remaining 留着重试）、做完（含密钥没移走的条数）。 */
+/**
+ * 保存后的迁移：执行中、有失败（remaining 留着重试）、没做完的都是结果不明（remaining 同样留着，界面写中性说法）、
+ * 做完（含密钥没移走的条数）。失败和结果不明都有时算有失败。
+ */
 export type MigrationState =
   | { status: 'idle' }
   | { status: 'running' }
   | { status: 'failed'; remaining: Migrations }
+  | { status: 'unknown'; remaining: Migrations }
   | { status: 'done'; skippedSecrets: number }
 
 export interface SettingsDraft {
@@ -86,6 +90,7 @@ export function useSettingsDraft(form: ConfigForm, migrate?: MigrateType): Setti
     setMigration({ status: 'running' })
     const remaining: Record<string, MigrationAction> = {}
     let skippedSecrets = 0
+    let hasFailed = false
     for (const [from, m] of Object.entries(pending)) {
       let result: Awaited<ReturnType<MigrateType>> = { ok: false }
       try {
@@ -94,18 +99,21 @@ export function useSettingsDraft(form: ConfigForm, migrate?: MigrateType): Setti
         result = { ok: false }
       }
       if (result.ok) skippedSecrets += result.skippedSecrets ?? 0
-      else remaining[from] = m
+      else {
+        remaining[from] = m
+        if (result.isOutcomeUnknown !== true) hasFailed = true
+      }
     }
-    setMigration(Object.keys(remaining).length > 0 ? { status: 'failed', remaining } : { status: 'done', skippedSecrets })
+    setMigration(Object.keys(remaining).length === 0 ? { status: 'done', skippedSecrets } : { status: hasFailed ? 'failed' : 'unknown', remaining })
   }
 
   const retryMigrations = async () => {
-    if (migration.status === 'failed') await runMigrations(migration.remaining)
+    if (migration.status === 'failed' || migration.status === 'unknown') await runMigrations(migration.remaining)
   }
 
   const isDirty = ops === undefined || ops.length > 0 || Object.keys(state.migrations).length > 0
   // 上次没迁完的并进草稿的迁移：弹层在它们之上合并，下次保存一起执行（同一个原名以草稿为准）
-  const migrations: Migrations = migration.status === 'failed' ? { ...migration.remaining, ...state.migrations } : state.migrations
+  const migrations: Migrations = migration.status === 'failed' || migration.status === 'unknown' ? { ...migration.remaining, ...state.migrations } : state.migrations
 
   const save = async () => {
     if (ops === undefined || !isDirty || state.saving || state.outcome === 'conflict' || !snapshot.writable) return false

@@ -17,8 +17,10 @@ import {
   AUTO_CHECKUP_FOLLOW, AUTO_CHECKUP_MAX_DAYS, checkupKey, resolveAutoCheckup, sameScope, SCOPE_KEYS,
   type AutoCheckupFrequency, type CheckupView, type Scope,
 } from '../../src/gui/contract.ts'
+import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
+import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
 import { parsePositiveInt } from '../settings/config.ts'
 import { Button } from '../ui/Button.tsx'
@@ -261,10 +263,10 @@ function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; nav: Nav
   const menuId = useId()
   const [draft, setDraft] = useState('')
   const [isDirty, setDirty] = useState(false)
-  /** 刚点了「改回跟随」的范围键：视图跟上之前先藏起来，命令失败再放回。 */
+  /** 刚点了「改回跟随」的范围键：视图跟上之前先藏起来，命令没成功（含结果不明）再放回，按视图显示。 */
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
-  /** 最近一次 set-auto-checkup 没成功：按钮旁写一句，下一次成功或关菜单后收起。 */
-  const [isFailed, setFailed] = useState(false)
+  /** 最近一次 set-auto-checkup 没成功时按钮旁那一句（没存上，或连接断了、结果不明）；下一次成功或关菜单后收起。 */
+  const [note, setNote] = useState<LocaleKey>()
   /** 刚点了「改回跟随」的那一行在「单独设置的」里排第几、在哪个菜单里：这一行藏掉之后据此挪焦点。 */
   const refocus = useRef<{ index: number; menu: HTMLElement } | null>(null)
   const ownList = useRef<HTMLUListElement>(null)
@@ -300,7 +302,7 @@ function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; nav: Nav
   const send = (target: PageScope, choice: Choice) => {
     if (session.kind !== 'ready') return Promise.resolve(false)
     return gateway.execute(session.sessionId, { cmd: 'set-auto-checkup', scope: target, frequency: choice }).then((r) => {
-      setFailed(!r.ok)
+      setNote(r.ok ? undefined : isOutcomeUnknown(r) ? 'command.outcomeUnknown' : 'checkup.auto.saveFailed')
       return r.ok
     })
   }
@@ -317,14 +319,14 @@ function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; nav: Nav
       aria={aria}
       title={title}
       foot={t('checkup.auto.foot', { scope: foot, model: modelFootText(t, view) })}
-      failedNote={isFailed ? t('checkup.auto.saveFailed') : undefined}
+      failedNote={note === undefined ? undefined : t(note)}
       onOpen={() => {
         setDraft(typeof frequency === 'number' && frequency > 1 ? String(frequency) : String(DEFAULT_DAYS))
         setDirty(false)
       }}
       // 点菜单外、焦点离开菜单：改过的合法天数生效（失焦生效）
       onDismiss={() => { if (isDirty && days !== undefined) void send(scope, days) }}
-      onClose={() => { setFailed(false) }}
+      onClose={() => { setNote(undefined) }}
     >
       {({ close }) => {
         const choose = (choice: Choice) => {
@@ -624,7 +626,7 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, align =
   aria: string
   title: string
   foot: string
-  /** 上次保存没成功的提示，按钮旁写一句。 */
+  /** 上次保存没成功的提示（没存上，或结果不明的中性说法），按钮旁写一句。 */
   failedNote?: string | undefined
   /** 菜单靠按钮哪一边展开。 */
   align?: 'start' | 'end'
