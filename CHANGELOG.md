@@ -199,13 +199,15 @@ Upgrading from 0.2.0:
   what you and the assistant said plus failed and short tool results, for
   the projects that have memories and the current chat's project, kept in
   `~/.dsh/plastic-memory/<id>/dialogue-records.sqlite` (under `DSH_HOME`
-  when set). Each search first catches up the open chats, and results say
-  when the archive is not complete yet; `search.dialogueToolResults: false`
-  leaves tool results out. To stop keeping it, set Search strategy to Memories
-  only and turn off Attach source quotes to memories, then delete it under
-  Settings › How to manage › Storage, which shows its status and asks first,
-  or with `/memory delete-dialogue-records`; session logs are not affected.
-  While either option is on, a deleted archive is rebuilt.
+  when set). Each search first catches up the open chats (chats that
+  another DeepSeek Harness process is writing are checked in the
+  background about once a minute), and results say when the archive is not
+  complete yet; `search.dialogueToolResults: false` leaves tool results
+  out. To stop keeping it, set Search strategy to Memories only and turn
+  off Attach source quotes to memories, then delete it under Settings › How
+  to manage › Storage, which shows its status and asks first, or with
+  `/memory delete-dialogue-records`; session logs are not affected. While
+  either option is on, a deleted archive is rebuilt.
 - `memory_source` lists every source of a memory and can pick one, page
   through it, search its conversation, include tool results and follow a
   sub-agent memory to its parent or child conversation, with the

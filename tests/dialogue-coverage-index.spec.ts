@@ -75,7 +75,7 @@ function addSession(store: DialogueRecordStore, gen: number, sessionId: string, 
 const PREVIOUS_SCHEMA = [
   'CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
   'CREATE TABLE generations(gen INTEGER PRIMARY KEY, segment_rule INTEGER NOT NULL, tokenizer INTEGER NOT NULL, intake INTEGER NOT NULL, dictionary TEXT NOT NULL, is_read INTEGER NOT NULL, is_complete INTEGER NOT NULL, w_rewrite_after INTEGER)',
-  'CREATE TABLE sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, is_open INTEGER NOT NULL DEFAULT 0, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))',
+  'CREATE TABLE sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, log_size INTEGER, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))',
   'CREATE TABLE segments(id INTEGER PRIMARY KEY AUTOINCREMENT, gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, seq INTEGER NOT NULL, segment INTEGER NOT NULL, at REAL, speaker TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(gen, session_id, seq, segment))',
   "CREATE VIRTUAL TABLE segments_fts USING fts5(w, b, c, tokenize = 'unicode61')",
   'CREATE TABLE turns(gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, at REAL, PRIMARY KEY(gen, session_id, turn_seq))',
@@ -90,7 +90,7 @@ function previousVersionStore(segmentCount: number): void {
   raw.exec('PRAGMA user_version = 1')
   raw.prepare("INSERT INTO meta(key, value) VALUES ('session_store', ?), ('last_gen', '1')").run(HOME)
   raw.exec("INSERT INTO generations(gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete) VALUES (1, 1, 1, 1, 'dict-1', 1, 1)")
-  raw.exec("INSERT INTO sessions(gen, session_id, watermark, revision, cwd, is_subagent, is_open, is_removed) VALUES (1, 's1', 0, 7, '/w/app', 0, 0, 0)")
+  raw.exec("INSERT INTO sessions(gen, session_id, watermark, revision, cwd, is_subagent, log_size, is_removed) VALUES (1, 's1', 0, 7, '/w/app', 0, NULL, 0)")
   const segment = raw.prepare("INSERT INTO segments(gen, session_id, turn_seq, seq, segment, at, speaker, text) VALUES (1, 's1', 0, ?, 0, ?, 'user', ?)")
   const fts = raw.prepare('INSERT INTO segments_fts(rowid, w, b, c) VALUES (?, ?, ?, ?)')
   raw.exec('BEGIN')

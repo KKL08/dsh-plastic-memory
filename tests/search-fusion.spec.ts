@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
-import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
+import { DialogueCatchup, RECONCILE_INTERVAL_MS } from '../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, type SearchContext, type SearchToolDeps } from '../src/tools/search.ts'
 import { Config } from '../src/index.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
@@ -241,17 +241,81 @@ describe('每次检索前的追库', () => {
     expect(await writeTransactions(() => run(deps))).toBe(0)
   })
 
-  it('当前会话上次收的时候没开着：这次照常写一次记下开着，之后再检索不再写', async () => {
+  it('大小变了只记一次，大小不变时对账检索不写库、提交新消息不重记大小', async () => {
     const { deps, host } = await setup([])
-    // 先检索一次进入稳态：后台建库时会话 a 没开着
-    await run(deps)
     const state = db.state()
     if (state.status === 'none') throw new Error('应当已有库')
-    expect(db.openSessionIds(state.write.gen)).not.toContain('a')
+    let now = 1000
+    const hostWithSizes = { ...host, sessionLogSizes: async () => new Map([['a', 100]]) }
+    const tokenizer = await dialogueTokenizer({ log: LOG })
+    const catchup = new DialogueCatchup({
+      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspaceOf: async cwd => cwd,
+      tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true,
+      sessionStore: '/sessions', log: LOG, now: () => now,
+    })
+    host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'b', lastSeq: 12 } })
+    deps.dialogue!.catchup = catchup
+    expect(db.session(state.write.gen, 'a')!.logSize).toBeNull()
+    const writes = vi.spyOn(db, 'recordLogSize')
+    const observer = new DatabaseSync(join(dir, 'db'))
+    const reads = () => host.readSessionLog.mock.calls.filter(([id]) => id === 'a').length
+    try {
+      await catchup.advance(1000)
+      expect(reads()).toBe(1)
+      expect(writes.mock.calls).toEqual([[state.write.gen, 'a', db.session(state.write.gen, 'a')!.revision, 100]])
+      expect(db.session(state.write.gen, 'a')!.logSize).toBe(100)
+      await run(deps)
+      expect(reads()).toBe(1)
+      const version = observer.prepare('PRAGMA data_version').get()
+      now += RECONCILE_INTERVAL_MS + 1
+      expect.soft(await writeTransactions(() => run(deps))).toBe(0)
+      expect.soft(observer.prepare('PRAGMA data_version').get()).toEqual(version)
+      now += RECONCILE_INTERVAL_MS + 1
+      expect.soft(await writeTransactions(() => catchup.advance(1000))).toBe(0)
+      expect.soft(observer.prepare('PRAGMA data_version').get()).toEqual(version)
+      expect(reads()).toBe(1)
+      expect(writes).toHaveBeenCalledTimes(1)
+
+      // 内存里有新消息、落盘大小还没变时，提交新消息也不必重记大小。
+      host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: id === 'a' })))
+      const all = logs()
+      all.a!.events.push(turn(50), user(51, '写锁新增消息'))
+      host.readSessionLog.mockImplementation(async id => all[id] ?? null)
+      now += RECONCILE_INTERVAL_MS + 1
+      await catchup.advance(1000)
+      expect(reads()).toBe(2)
+      expect(db.session(state.write.gen, 'a')!.watermark).toBe(51)
+      expect(db.segmentsOf(state.write.gen, 'a', 50, 51).map(row => row.text)).toEqual(['写锁新增消息'])
+      expect(writes).toHaveBeenCalledTimes(1)
+    } finally {
+      observer.close()
+      writes.mockRestore()
+    }
+  })
+
+  it('当前会话大小由空变为已知时只记一次，后续检索和推进不开写事务', async () => {
+    const { deps, host } = await setup([])
+    const state = db.state()
+    if (state.status === 'none') throw new Error('应当已有库')
+    const hostWithSizes = { ...host, sessionLogSizes: async () => new Map([['a', 100]]) }
+    const tokenizer = await dialogueTokenizer({ log: LOG })
+    const catchup = new DialogueCatchup({
+      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspaceOf: async cwd => cwd,
+      tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true,
+      sessionStore: '/sessions', log: LOG, now: () => 1000,
+    })
+    expect(db.session(state.write.gen, 'a')!.logSize).toBeNull()
+    const writes = vi.spyOn(db, 'recordLogSize')
+    await catchup.advance(1000)
+    expect(writes.mock.calls).toEqual([[state.write.gen, 'a', db.session(state.write.gen, 'a')!.revision, 100]])
+    expect(db.session(state.write.gen, 'a')!.logSize).toBe(100)
     host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'a', lastSeq: 42 } })
-    expect(await writeTransactions(() => run(deps))).toBe(1)
-    expect(db.openSessionIds(state.write.gen)).toContain('a')
+    deps.dialogue!.catchup = catchup
+    await run(deps)
     expect(await writeTransactions(() => run(deps))).toBe(0)
+    expect(await writeTransactions(() => catchup.advance(1000))).toBe(0)
+    expect(writes).toHaveBeenCalledTimes(1)
+    writes.mockRestore()
   })
 
   it('这次要对账时，对账和原话放行共用同一次会话清单', async () => {

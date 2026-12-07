@@ -291,3 +291,39 @@ describe('读一个会话的整份日志', () => {
     expect(warnings).toEqual([])
   })
 })
+
+describe('持久化日志大小', () => {
+  it('一条快照缺少会话头时只忽略这一条，保留前后有效大小且不警告', async () => {
+    const snapshots = [
+      { header: { id: 'first' }, sizeBytes: 100 },
+      { sizeBytes: 200 },
+      { header: { id: 'last' }, sizeBytes: 300 },
+    ]
+    const { host, warnings } = boot({ sessionPersistence: { list: async () => snapshots } })
+    expect(await host.sessionLogSizes()).toEqual(new Map([['first', 100], ['last', 300]]))
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ['服务缺席', {}], ['缺少列举方法', { sessionPersistence: {} }],
+    ['查找抛错', { sessionPersistence: throwing }], ['列举抛错', { sessionPersistence: { list: throwing } }],
+  ])('%s时返回未知，重复读取只警告一次', async (_label, services) => {
+    const { host, warnings } = boot(services as Record<string, unknown>)
+    expect(await host.sessionLogSizes()).toBeNull()
+    expect(await host.sessionLogSizes()).toBeNull()
+    expect(warnings).toHaveLength(1)
+  })
+
+  it('按会话标识返回非负安全整数大小，忽略无效项，每次重新读取', async () => {
+    const snapshots = [
+      { header: { id: 'empty' }, sizeBytes: 0 }, { header: { id: 'full' }, sizeBytes: 123 },
+      ...[-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '20', undefined].map((sizeBytes, i) => ({ header: { id: `bad${i}` }, sizeBytes })),
+      { header: { id: 9 }, sizeBytes: 20 },
+    ]
+    const { host, warnings } = boot({ sessionPersistence: { list: async () => snapshots } })
+    expect(await host.sessionLogSizes()).toEqual(new Map([['empty', 0], ['full', 123]]))
+    snapshots[1]!.sizeBytes = 456
+    expect(await host.sessionLogSizes()).toEqual(new Map([['empty', 0], ['full', 456]]))
+    expect(warnings).toEqual([])
+  })
+})

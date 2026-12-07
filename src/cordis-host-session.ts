@@ -245,6 +245,31 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): HostSessio
     }
   }
 
+  let warnedSizes = false
+  const sessionLogSizes = async (): Promise<ReadonlyMap<string, number> | null> => {
+    let reason: string
+    try {
+      const persistence = probe<{ list?(): Promise<Array<{ header: { id: unknown }; sizeBytes?: unknown }>> }>('sessionPersistence')
+      if (typeof persistence?.list !== 'function') reason = 'sessionPersistence.list is unavailable'
+      else {
+        const sizes = new Map<string, number>()
+        for (const snapshot of await persistence.list()) {
+          if (typeof snapshot.header?.id === 'string' && typeof snapshot.sizeBytes === 'number' && Number.isSafeInteger(snapshot.sizeBytes) && snapshot.sizeBytes >= 0) {
+            sizes.set(snapshot.header.id, snapshot.sizeBytes)
+          }
+        }
+        return sizes
+      }
+    } catch (error) {
+      reason = `sessionPersistence.list threw: ${String(error)}`
+    }
+    if (!warnedSizes) {
+      warnedSizes = true
+      logger.warn(`[plastic-memory] 读不到会话日志大小：${reason}`)
+    }
+    return null
+  }
+
   // 存档状态在宿主的 workspaceRegistry 服务上（archivedSessionIds，字符串数组）
   const archivedSessionIds = async (): Promise<ReadonlySet<string> | null> => {
     try {
@@ -263,5 +288,5 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): HostSessio
     return scoped ?? deps.lookup('toolResultPruner')
   }
 
-  return { toolResultPrunerOf, archivedSessionIds, listSessions, sessionTitleOf, contextOf, saveContextOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, ownSessionIdOf, workspaceOf, readSessionLog }
+  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, saveContextOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, ownSessionIdOf, workspaceOf, readSessionLog }
 }

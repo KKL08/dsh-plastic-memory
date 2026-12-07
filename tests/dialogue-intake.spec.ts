@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { interruptedTurnClosers, TOOL_OUTCOME_UNKNOWN, TOOL_NOT_STARTED, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { readFile } from 'node:fs/promises'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import { messageText } from '../src/session-log.ts'
-import { DIALOGUE_INTAKE_VERSION, intakeOf } from '../src/search/dialogue-intake.ts'
+import { DIALOGUE_INTAKE_VERSION, intakeOf, pendingTailStart, UNKNOWN_TOOL_OUTCOME, UNSTARTED_TOOL } from '../src/search/dialogue-intake.ts'
 import { SEGMENT_MAX_TOKENS } from '../src/search/segments.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 
@@ -161,5 +162,107 @@ describe('对话记录收录', () => {
     const source = await readFile(new URL('../src/search/dialogue-intake.ts', import.meta.url), 'utf8')
     const imports = [...source.matchAll(/(?:from\s*|import\s*\(\s*|import\s*)['"]([^'"]+)['"]/g)].map(match => match[1]!)
     expect(imports.filter(path => /stor|sqlite|node:|@deepseek-ai/.test(path))).toEqual([])
+  })
+})
+
+/** 截断日志的收尾由宿主生成，保留其序号、错误码和正文。 */
+const repaired = (events: RawEvent[]) => [...events, ...interruptedTurnClosers(events as SessionEvent[])]
+const openTurn = (calls = 0): RawEvent[] => [
+  at(0, 'turn/start', { turn: 1 }), at(1, 'step/start', { turn: 1, step: 1 }), user(2, '问题'),
+  at(3, 'assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [
+    ...text('开始处理'), ...Array.from({ length: calls }, (_, i) => ({ type: 'tool-call', id: `call${i}`, name: 'read', arguments: '{}' })),
+  ] } }),
+  ...(calls > 0 ? [at(4, 'tool/call', { callId: 'call0', turn: 1, step: 1 })] : []),
+]
+
+describe('待确认尾部', () => {
+  it('错误码与宿主导出的值相同', () => {
+    expect(UNKNOWN_TOOL_OUTCOME).toBe(TOOL_OUTCOME_UNKNOWN)
+    expect(UNSTARTED_TOOL).toBe(TOOL_NOT_STARTED)
+  })
+
+  it.each([
+    ['只有轮收尾', [at(0, 'turn/start', { turn: 1 })]],
+    ['步收尾和轮收尾', openTurn()],
+    ['一条工具结果和收尾', openTurn(1)],
+    ['两条工具结果和收尾', openTurn(2)],
+  ] as const)('%s从第一条补出事件开始', (_name, events) => {
+    expect(pendingTailStart(log(repaired([...events])))).toBe(events.at(-1)!.seq! + 1)
+  })
+
+  it('尾部前的其他报错保留，同码真实结果延后到后续事件到来再收', () => {
+    const events = openTurn(2)
+    const closers = interruptedTurnClosers(events as SessionEvent[])
+    const real = { ...closers[0]!, data: { ...closers[0]!.data, error: { code: 'READ_FAILED' } } }
+    expect(pendingTailStart(log([...events, real, ...closers.slice(1)]))).toBe(real.seq + 1)
+    expect(pendingTailStart(log([...events, ...closers]))).toBe(real.seq)
+    const before = rowsOf(log([...events, ...closers]))
+    const after = rowsOf(log([...events, ...closers, at(closers.at(-1)!.seq + 1, 'turn/start')]), before.watermark)
+    expect(after.rows.filter(r => r.speaker === 'tool')).toHaveLength(2)
+  })
+
+  it('正常结束、中断请求、尾部之后有事件和继承收尾都不算待确认尾部', () => {
+    for (const reason of [{ kind: 'aborted' }, { kind: 'completed' }, undefined, null, 'interrupted']) {
+      expect(pendingTailStart(log([...openTurn(), at(4, 'turn/end', { reason })]))).toBeUndefined()
+    }
+    const events = repaired(openTurn())
+    expect(pendingTailStart(log([...events, at(events.at(-1)!.seq! + 1, 'turn/start')]))).toBeUndefined()
+    expect(pendingTailStart(log(events, { id: 'child', isSeeded: true }, events.length))).toBeUndefined()
+    expect(pendingTailStart({ ...log(events), inheritedEventCount: undefined, header: { id: 's1', isSeeded: true } })).toBeUndefined()
+    expect(intakeOf({ ...log(events), inheritedEventCount: undefined, header: { id: 's1', isSeeded: true } }, -1)).toEqual({ kind: 'skipped', reason: 'unknown-boundary' })
+  })
+
+  it('错误字段缺失或错误码不同的工具结果不并入尾部', () => {
+    const events = openTurn(1)
+    const closers = interruptedTurnClosers(events as SessionEvent[])
+    for (const error of [undefined, null, {}, { code: 'OTHER' }]) {
+      const result = { ...closers[0]!, data: { ...closers[0]!.data, error } }
+      expect(pendingTailStart(log([...events, result, ...closers.slice(1)]))).toBe(result.seq + 1)
+    }
+  })
+
+  it('尾部不产出正文和轮边界，水位只到真实事件', () => {
+    const events = openTurn(2)
+    expect(rowsOf(log(repaired(events)))).toEqual(rowsOf(log(events)))
+    const full = repaired(events)
+    for (const watermark of [events.at(-1)!.seq! + 1, full.at(-1)!.seq!, full.at(-1)!.seq! + 10]) {
+      expect(rowsOf(log(full), watermark)).toEqual({ kind: 'rows', rows: [], turns: [], watermark })
+    }
+  })
+
+  it.each([0, 1])('先读补出收尾再读真实日志时助手和工具正文不重不漏，工具调用数为 %i', calls => {
+    const events = openTurn(calls)
+    const first = rowsOf(log(repaired(events)))
+    const seq = events.at(-1)!.seq! + 1
+    const result: RawEvent = at(seq, 'tool/result', { turn: 1, step: 1, message: { role: 'tool', source: { callId: 'call0' }, content: text('实际结果') } })
+    const full = [...events, ...(calls ? [result] : []), assistant(seq + calls, '真实回答'), at(seq + calls + 1, 'step/end'), at(seq + calls + 2, 'turn/end', { reason: { kind: 'completed' } })]
+    const second = rowsOf(log(full), first.watermark)
+    expect([...first.rows, ...second.rows]).toEqual(rowsOf(log(full)).rows)
+    expect([...first.turns, ...second.turns]).toEqual(rowsOf(log(full)).turns)
+    expect(second.rows.map(r => r.text)).toEqual(calls ? ['实际结果', '真实回答'] : ['真实回答'])
+  })
+
+  it.each([1, 2, 3, 4, 5])('随机截断后补收与整份收录相同，种子为 %i', seed => {
+    let state = seed
+    const random = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n }
+    for (let sample = 0; sample < 200; sample += 1) {
+      const events: RawEvent[] = [at(0, 'turn/start', { turn: 1 }), at(1, 'step/start', { turn: 1, step: 1 }), user(2, `问题${sample}`)]
+      for (let i = 0, count = 1 + random(5); i < count; i += 1) {
+        events.push(assistant(events.length, `正文${random(1000)}${'长文'.repeat(random(800))}`))
+        if (random(2)) {
+          const callId = `c${i}`
+          events.push(at(events.length, 'assistant/message', { turn: 1, step: 1, message: { content: [{ type: 'tool-call', id: callId, name: 'read', arguments: '{}' }] } }))
+          events.push(at(events.length, 'tool/call', { callId, turn: 1, step: 1 }))
+          events.push({ ...at(events.length, 'tool/result', { turn: 1, step: 1, message: { source: { callId }, content: text(`结果${random(1000)}`) } }), surfaceOp: 'append' } as RawEvent)
+        }
+      }
+      events.push(at(events.length, 'step/end'), at(events.length + 1, 'turn/end', { reason: { kind: 'completed' } }))
+      const first = rowsOf(log(repaired(events.slice(0, random(events.length + 1)))))
+      const second = rowsOf(log(events), first.watermark)
+      const whole = rowsOf(log(events))
+      const project = (rows: typeof whole.rows) => rows.map(({ seq, segment, text }) => ({ seq, segment, text }))
+      expect(project([...first.rows, ...second.rows]), `样本${sample}`).toEqual(project(whole.rows))
+      expect([...first.turns, ...second.turns], `样本${sample}`).toEqual(whole.turns)
+    }
   })
 })
