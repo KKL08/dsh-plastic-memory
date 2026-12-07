@@ -14,6 +14,7 @@ import { DIALOGUE_LOW_COVERAGE_NOTE, SAME_AS_MEMORY_NOTE, omittedNote } from '..
 import { quoteTurnKey } from '../src/search/memory-quotes.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { sqliteProbe, type SqliteProbe } from './helpers/sqlite-probe.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
 let db: DialogueRecordStore
@@ -29,7 +30,7 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const add = (id: string, data: Row[]) => {
     const session = db.startSession(gen, id, { cwd: '/proj', isSubagent: false })!
     db.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 10000,
-      segments: data.map(row => ({ segment: 0, speaker: 'assistant', ...row, ...tokenizer.columns(row.text) })), turns: [...new Set(data.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
+      ...messageBatch(data.map(row => ({ segment: 0, speaker: 'assistant', ...row })), tokenizer), turns: [...new Set(data.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
   }
   add('s', rows)
   add('filler', Array.from({ length: 100 }, (_, i) => ({ seq: i, turnSeq: i, text: '无关内容' })))
@@ -142,10 +143,19 @@ it('长消息只给命中的段，段数仍包括未匹配的段', async () => {
   expect(result.fill!.omitted).toBe(0)
 })
 
-it('已附全中消息合并所有新增命中段，已附缺词消息隐藏', async () => {
-  const { finish } = await setup([row(0, 1, 'alpha'), row(0, 1, 'beta', { segment: 1 }), row(10, 11, 'alpha'), row(20, 21, 'alpha'), row(20, 21, '独立后半', { segment: 1 })])
+it('已附全中消息合并所有新增命中段', async () => {
+  const { finish } = await setup([row(0, 1, 'alpha '), row(0, 1, 'beta', { segment: 1 }), row(10, 11, 'alpha'), row(20, 21, 'alpha beta'), row(20, 21, '独立后半', { segment: 1 })])
   const result = await finish(1500, { attached: new Set([quoteTurnKey('s', 0), quoteTurnKey('s', 10)]) })
   expect(result.merged.map(s => `${s.seq}:${s.segment}`).toSorted()).toEqual(['1:0', '1:1'])
+  expect(ids(result)).toEqual(['21:0'])
+  expect(messages(result)[0]).toMatchObject({ isHit: true, givenSegments: 1, segmentCount: 2 })
+})
+
+it('放宽时已附缺词消息隐藏，未附的缺词消息照给', async () => {
+  const { finish, retrieval } = await setup([row(0, 1, 'alpha'), row(10, 11, 'alpha'), row(20, 21, 'alpha'), row(20, 21, '独立后半', { segment: 1 })])
+  expect(retrieval.relaxation.isRelaxed).toBe(true)
+  const result = await finish(1500, { attached: new Set([quoteTurnKey('s', 0), quoteTurnKey('s', 10)]) })
+  expect(result.merged).toEqual([])
   expect(ids(result)).toEqual(['21:0'])
   expect(messages(result)[0]).toMatchObject({ isHit: true, givenSegments: 1, segmentCount: 2 })
 })
@@ -164,24 +174,24 @@ it('批量读邻居首次抛错后保留所有命中，扩查阶段也不再读�
 
 it('补读整条消息抛错沿原话失败路径返回', async () => {
   const { retrieve } = await setup([row(0, 1, 'alpha beta')])
-  const read = vi.spyOn(db, 'segmentsOf').mockImplementation(() => { throw new Error('消息不可读') })
+  const read = vi.spyOn(db, 'indexedSegmentsOf').mockImplementation(() => { throw new Error('消息不可读') })
   expect(await runPath('dialogue', retrieve, 2000, () => 0)).toEqual({ ok: false, name: 'dialogue' })
   expect(read).toHaveBeenCalledOnce()
 })
 
 it('收尾时还留一段的命中算节选，只有完全省掉的命中计入省略', async () => {
-  const { finish } = await setup([row(0, 1, 'alpha beta'), row(0, 1, 'alpha beta', { segment: 1 }), row(20, 21, 'alpha beta', { at: 1 })])
+  const { finish } = await setup([row(0, 1, 'alpha beta '), row(0, 1, 'alpha beta', { segment: 1 }), row(20, 21, 'alpha beta', { at: 1 })])
   const result = await finish()
   const refit = result.refit!
-  const keep = result.fill!.units.findIndex(segment => segment.seq === 1) + 1
-  const partial = refit.reassemble(keep, () => true, new Set())
+  expect(result.fill!.units.map(segment => `${segment.seq}:${segment.segment}`)).toEqual(['1:0', '1:1', '21:0'])
+  const partial = refit.reassemble(1, () => true, new Set())
   expect(partial.windows.flatMap(window => window.messages).find(message => message.seq === 1)).toMatchObject({ givenSegments: 1, segmentCount: 2 })
-  expect(partial.omitted).toBeUndefined()
+  expect(partial.omitted).toBe(omittedNote(1))
   expect(refit.reassemble(0, () => true, new Set()).omitted).toBe(omittedNote(2))
 })
 
 it('消息命中并集供原查询说明使用，没有整词全中的顺序会触发扩查', async () => {
-  const { retrieval, finish } = await setup([row(0, 1, 'alpha'), row(0, 1, 'beta', { segment: 1 })], 'alpha beta gamma')
+  const { retrieval, finish } = await setup([row(0, 1, 'alpha '), row(0, 1, 'beta', { segment: 1 })], 'alpha beta gamma')
   expect(retrieval.messages[0]).toMatchObject({ tier: 'partial', matched: ['alpha', 'beta'] })
   expect(isWeakOrder(retrieval.messages)).toBe(true)
   expect((await finish()).notes).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)

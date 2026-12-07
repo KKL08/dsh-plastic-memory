@@ -21,6 +21,7 @@ import type { SearchArgs, SearchContext, SearchToolDeps } from '../src/tools/sea
 import { apply, Config } from '../src/index.ts'
 import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 const LIMIT = dialogueNote('dialogue-search-limit')
 const LOG = { info() {}, warn() {}, error() {} }
@@ -37,10 +38,10 @@ async function world(opts: { source?: SearchSource } = {}) {
   const gen = state.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
   db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    segments: [
-      { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试', ...tokenizer.columns('部署前先跑一遍测试') },
-      { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好', ...tokenizer.columns('好的，部署脚本已经改好') },
-    ], turns: [{ turnSeq: 1 }] })
+    ...messageBatch([
+      { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试' },
+      { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好' },
+    ], tokenizer), turns: [{ turnSeq: 1 }] })
   db.completeBuild(gen)
   const library = db
   const host = { ...sourceHost({ s: sessionLog([user(2, '部署前先跑一遍测试')]) }, { s: '会话标题' }),

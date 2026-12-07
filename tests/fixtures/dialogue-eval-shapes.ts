@@ -92,7 +92,7 @@ for (const [n, item] of tails.entries()) {
     answers: [{ sessionId, seq: seqs[0]!.assistant[0]!, answerText: item.answer }] })
 }
 
-// 检索项分散在同一条消息的不同段；有的库里别处另有一段全中（预期按现有做法给不出答案消息）。
+// 检索项分散在同一条消息的不同段；有的库里别处另有一段全中。全中按整条消息算，两种都预期给得出答案消息。
 const spreads = [
   { scene: 'work' as const, first: '续费提醒要提前两周发出。', second: '域名的款由财务统一付，发票寄到行政。', query: '续费 发票', elsewhere: undefined, bodies: [
     '公司名下现在有七个域名，到期日分散在一年里的不同月份，之前就出过一次快到期才发现、差点影响官网访问的情况。所以先把这七个域名的到期日、注册商、登录账号整理成一张表，放在共享盘里，每个月月初由值班的同事打开看一眼，把下个月要到期的标出来。提醒同时发给两个人：域名的技术负责人和部门主管，免得一个人休假时没人跟进。邮件标题统一写上域名和到期日，方便在收件箱里搜索。表里再加一列备注，写清楚每个域名是做什么用的，哪些可以考虑不再保留。有两个早年做活动时注册的域名，现在已经没有访问量，可以在这次整理时一并列出来，让主管决定要不要放弃。放弃之前先查一下这些域名有没有被写在旧的宣传物料或者合同里，确认没有地方还在引用再停掉。',
@@ -125,7 +125,7 @@ for (const [n, item] of spreads.entries()) {
     mark(elsewhere.sessionId, elsewhere.seqs[0]!.assistant[0]!, item.elsewhere)
   }
   queries.push({ id: `spread-in-message-${n + 1}`, category: 'spread-in-message', scene: item.scene, query: item.query,
-    answers: [{ sessionId, seq: seqs[0]!.assistant[0]!, answerText: item.second }], ...(item.elsewhere === undefined ? {} : { expectAbsent: true }) })
+    answers: [{ sessionId, seq: seqs[0]!.assistant[0]!, answerText: item.second }] })
 }
 
 // 命中的是提问，答案在后面那条长回答的中部、不含检索项：按现有做法给不出，只能按引用展开。

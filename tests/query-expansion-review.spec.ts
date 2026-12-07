@@ -251,14 +251,14 @@ describe('扩查的说明、取消与语义桥边界', () => {
     const reads: unknown[][] = []
     vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
       const statement = prepare.call(this, sql)
-      if (calls.length > 0 && sql.includes('FROM segments WHERE gen = ? AND session_id = ? AND seq >= ? AND seq <= ?')) {
+      if (calls.length > 0 && sql.includes('FROM segments WHERE gen = ?1 AND session_id = ?2 AND seq = ?3 ORDER BY segment LIMIT ?4')) {
         const all = statement.all.bind(statement)
         statement.all = (...args) => { reads.push(args); return Reflect.apply(all, undefined, args) }
       }
       return statement
     })
     expect(renderSearchResult(await run(deps))).toContain(EXPANDED)
-    const messageReads = reads.filter(args => args[2] === 11 && args[3] === 11)
+    const messageReads = reads.filter(args => args[2] === 11)
     expect(messageReads.length).toBeGreaterThan(0)
     expect(messageReads.map(args => JSON.stringify(args))).toEqual([...new Set(messageReads.map(args => JSON.stringify(args)))])
   })

@@ -10,6 +10,7 @@ import { ANCHOR_TURN_MISMATCH_NOTE, GUESSED_SOURCE_MARK } from '../src/search/di
 import { quoteMemories, type MemoryQuoteDeps } from '../src/tools/memory-quotes.ts'
 import type { SourceAnchor } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
 const memory = '部署脚本先跑数据库迁移再重启服务'
@@ -28,7 +29,7 @@ function setup(texts: string[]) {
   const started = db.startSession(1, 's', { cwd: '/proj', isSubagent: false })!
   const turns = texts.map((_, i) => ({ turnSeq: (i + 1) * 10, at: 1000 + (i + 1) * 10 }))
   expect(db.commitBatch({ gen: 1, sessionId: 's', revision: started.revision, dictionary: 'dict', fromWatermark: started.watermark, watermark: texts.length * 10 + 2,
-    turns, segments: texts.map((text, i) => ({ turnSeq: turns[i]!.turnSeq, seq: turns[i]!.turnSeq + 1, segment: 0, at: turns[i]!.at + 1, speaker: 'user', text, ...tokenizer.columns(text) })),
+    turns, ...messageBatch(texts.map((text, i) => ({ turnSeq: turns[i]!.turnSeq, seq: turns[i]!.turnSeq + 1, segment: 0, at: turns[i]!.at + 1, speaker: 'user', text })), tokenizer),
   })).toBe(true)
   db.completeBuild(1)
   const reads: number[][] = []

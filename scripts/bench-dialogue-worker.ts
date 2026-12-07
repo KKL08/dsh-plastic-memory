@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { DialogueRecordStore, type DialogueHit } from '../src/storage/dialogue-records.ts'
+import { DialogueRecordStore, type DialogueMessageHit } from '../src/storage/dialogue-records.ts'
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
@@ -56,8 +56,8 @@ class MeasuredStore extends DialogueRecordStore {
   }
   /** 按库方法累计的调用次数和耗时，shaped 语料的分阶段读数用。 */
   phases = new Map<string, { calls: number; ms: number }>()
-  /** 每次 search 的全文表达式和返回的段，候选统计用。 */
-  returned: Array<{ match: string; hits: DialogueHit[] }> = []
+  /** 每次 search 的全文表达式和返回的消息，候选统计用。 */
+  returned: Array<{ match: string; hits: DialogueMessageHit[] }> = []
   timed<T>(method: string, fn: () => T): T {
     const start = performance.now()
     try { return fn() }
@@ -77,6 +77,12 @@ class MeasuredStore extends DialogueRecordStore {
   override countMessages(...args: Parameters<DialogueRecordStore['countMessages']>) {
     this.counts++
     return this.timed('countMessages', () => super.countMessages(...args))
+  }
+  override termHits(...args: Parameters<DialogueRecordStore['termHits']>) {
+    return this.timed('termHits', () => super.termHits(...args))
+  }
+  override indexedSegmentsOf(...args: Parameters<DialogueRecordStore['indexedSegmentsOf']>) {
+    return this.timed('indexedSegmentsOf', () => super.indexedSegmentsOf(...args))
   }
   override segmentsOf(...args: Parameters<DialogueRecordStore['segmentsOf']>) {
     return this.timed('segmentsOf', () => super.segmentsOf(...args))
@@ -274,7 +280,7 @@ async function run(job: Job) {
             ORDER BY session_id, seq LIMIT 300`).all(state.read.gen) as Array<{ sessionId: string; seq: number }>
           const windowMessages: FusedDialogueMessage[] = longMessages.map((target, rank) => {
             const rows = db.segmentsOf(state.read.gen, target.sessionId, target.seq, target.seq)
-            const segments = rows.slice(0, 4).map(row => ({ ...row, matched: [row.text.split(/\s/u)[0]!], isCandidate: true }))
+            const segments = rows.slice(0, 4).map(row => ({ ...row, matched: [row.text.split(/\s/u)[0]!] }))
             const first = rows[0]!
             const matched = [...new Set(segments.flatMap(segment => segment.matched))]
             return { sessionId: first.sessionId, seq: first.seq, turnSeq: first.turnSeq, at: first.at, speaker: first.speaker,
@@ -290,7 +296,7 @@ async function run(job: Job) {
             budgetTokens: Infinity, attachedTurns: new Set<string>(), given: new Set<string>(), alreadyGiven: new Set<string>(),
             costOf: (segment: { text: string }) => estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS }
           await measure('windows', async () => { buildWindows(windowInput) })
-          const count = fts.prepare('SELECT COUNT(*) AS n FROM segments_fts CROSS JOIN segments s ON s.id = segments_fts.rowid WHERE segments_fts MATCH ? AND s.gen = ?')
+          const count = fts.prepare('SELECT COUNT(*) AS n FROM messages_fts CROSS JOIN segments s ON s.id = messages_fts.rowid WHERE messages_fts MATCH ? AND s.gen = ?')
           for (const [kind, query] of Object.entries(SHAPED_QUERIES)) {
             item = `原话查询（${kind}）`
             const samples: number[] = []
@@ -311,14 +317,10 @@ async function run(job: Job) {
               inside += phase.ms
             }
             values[`${kind}OutsideMs`] = (samples.reduce((a, b) => a + b, 0) - inside) / job.rounds
-            // 候选统计取最后一轮：同一查询每轮读到的段相同。
+            // 候选统计取最后一轮：同一查询每轮读到的消息相同。
             const hits = db.returned.flatMap(r => r.hits)
-            const perMessage = new Map<string, Set<number>>()
-            for (const hit of hits) {
-              const message = JSON.stringify([hit.sessionId, hit.seq])
-              perMessage.set(message, (perMessage.get(message) ?? new Set()).add(hit.segment))
-            }
-            Object.assign(values, { [`${kind}Segments`]: hits.length, [`${kind}Messages`]: perMessage.size, [`${kind}MaxPerMessage`]: Math.max(0, ...[...perMessage.values()].map(segments => segments.size)),
+            const messages = new Set(hits.map(hit => JSON.stringify([hit.sessionId, hit.seq])))
+            Object.assign(values, { [`${kind}Hits`]: hits.length, [`${kind}Messages`]: messages.size,
               [`${kind}MatchRows`]: db.returned.reduce((n, r) => n + (count.get(r.match, state.read.gen) as { n: number }).n, 0) })
           }
         } finally { fts.close() }

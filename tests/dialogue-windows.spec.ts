@@ -7,7 +7,7 @@ import type { DialogueNeighbor, DialogueNeighbors } from '../src/storage/dialogu
 
 const messageKey = (row: { sessionId: string; seq: number }) => JSON.stringify([row.sessionId, row.seq])
 const turnKey = (row: { sessionId: string; turnSeq: number }) => JSON.stringify([row.sessionId, row.turnSeq])
-const part = (seq: number, segment = 0, text = '甲', sessionId = 's', matched = ['甲']): DialogueMessageSegment => ({ sessionId, seq, turnSeq: seq, segment, text, speaker: 'user', at: undefined, matched, isCandidate: true })
+const part = (seq: number, segment = 0, text = '甲', sessionId = 's', matched = ['甲']): DialogueMessageSegment => ({ sessionId, seq, turnSeq: seq, segment, text, speaker: 'user', at: undefined, matched })
 const message = (seq: number, rank = 0, sessionId = 's', overrides: Partial<FusedDialogueMessage> = {}): FusedDialogueMessage => ({ sessionId, seq, rank, turnSeq: seq, at: undefined, speaker: 'user', tier: 'all', matched: ['甲'], matchedTermCount: 1, score: -1, segments: [part(seq, 0, '甲', sessionId)], segmentCount: 1, via: ['original'], originalMatched: ['甲'], ...overrides })
 const neighbor = (seq: number, sessionId = 's', text = '旁'): DialogueNeighbor => ({ ...part(seq, 0, text, sessionId), segmentCount: 1 })
 function neighborsFor(messages: readonly FusedDialogueMessage[], sequences: Record<string, number[]>): Map<string, DialogueNeighbors> {

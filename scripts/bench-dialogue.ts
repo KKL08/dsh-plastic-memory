@@ -116,7 +116,7 @@ export type DialogueBenchCorpus = (typeof DIALOGUE_BENCH_CORPORA)[number]
 const SHAPED_QUERY_LABELS = { q2: '2 个词', q5: '5 个词', q20: '20 个词', pressure: '压力样例 3 个词' } as const
 type ShapedQueryKind = keyof typeof SHAPED_QUERY_LABELS
 /** 分阶段包含查库和装填；端到端减去这些阶段的耗时，余量沿用库外统计列。 */
-export const PHASE_METHODS = ['search', 'countMessages', 'segmentsOf', 'turnsOf', 'neighborsOf', 'buildWindows'] as const
+export const PHASE_METHODS = ['search', 'countMessages', 'termHits', 'indexedSegmentsOf', 'segmentsOf', 'turnsOf', 'neighborsOf', 'buildWindows'] as const
 const queryItems = (kind: ShapedQueryKind) => {
   const label = `原话查询（${SHAPED_QUERY_LABELS[kind]}）`
   return {
@@ -130,9 +130,8 @@ const queryItems = (kind: ShapedQueryKind) => {
       ]
     })),
     [`${kind}OutsideMs`]: { label: `${label}每次库外耗时`, unit: 'ms' },
-    [`${kind}Segments`]: { label: `${label}search 返回的段数（各次合计）`, unit: '段' },
+    [`${kind}Hits`]: { label: `${label}search 返回的消息数（各次合计）`, unit: '条' },
     [`${kind}Messages`]: { label: `${label}search 返回的不同消息数`, unit: '条' },
-    [`${kind}MaxPerMessage`]: { label: `${label}单条消息占的最多不同段数`, unit: '段' },
     [`${kind}MatchRows`]: { label: `${label}全文匹配行数（不带 LIMIT，各次 search 合计）`, unit: '行' },
   } as Record<string, DialogueBenchItem>
 }

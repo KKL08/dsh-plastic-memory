@@ -18,13 +18,14 @@ import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import { MEMORY_QUOTE_BUDGET_TOKENS } from '../src/search/memory-quotes.ts'
 import {
-  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_ASSEMBLED_NOTE, DIALOGUE_QUOTE_TAG, QUOTE_PENDING, SAME_AS_MEMORY_NOTE, DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING, dialogueNote, memoryQuoteStatus, omittedNote,
+  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_QUOTE_TAG, QUOTE_PENDING, SAME_AS_MEMORY_NOTE, DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING, dialogueNote, memoryQuoteStatus, omittedNote,
 } from '../src/search/dialogue-format.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 // 检索来源是「两者」时记忆和原话在一次检索里融合：原话段按名次合并排序，同一轮只在一处输出，两份原话预算分开记账。
 
@@ -64,10 +65,10 @@ function logs(): Record<string, SessionLog> {
     many: logOf('many', [10, 20, 30, 40, 50, 60, 70, 80].flatMap(n => [turn(n), user(n + 1, `写锁${'丙'.repeat(450)}`)])),
     // 各约 270 token：第 10、20 轮两个词都有，第 40 轮只有「写锁」
     q: logOf('q', [turn(10), user(11, `写锁 事务 ${'丁'.repeat(440)}`), turn(20), user(21, `写锁 事务 ${'戊'.repeat(440)}`), turn(40), user(41, `写锁 ${'己'.repeat(440)}`)]),
-    // 第 10 轮的回答切成强、弱两段，第 20 轮一段居中；三段各约 250 token
+    // 第 10 轮的回答切成两段、各含两个词，第 20 轮一段、两个词各一次，整条比第 10 轮弱；三段各约 250 token
     r: logOf('r', [
       turn(10), user(11, '说说'), assistant(12, [`写锁 事务 写锁 事务 写锁 事务 ${'子'.repeat(400)}`, `写锁 事务 ${'丑'.repeat(410)}`].join('\n\n')),
-      turn(20), user(21, `写锁 事务 写锁 事务 ${'寅'.repeat(405)}`),
+      turn(20), user(21, `写锁 事务 ${'寅'.repeat(405)}`),
     ]),
     // sa 的第 10 轮短、是记忆的出处，第 20 轮只提一次；sb 两轮都提两次。长的各约 270 token
     sa: logOf('sa', [turn(10), user(11, '写锁要拿'), assistant(12, '拿了'), turn(20), user(21, `写锁 ${'辛'.repeat(440)}`)]),
@@ -419,7 +420,6 @@ describe('去重', () => {
     expect(result.hits[0]!.quote).toContain('用户：写锁要拿')
     expect(result.dialogueText).not.toContain(DIALOGUE_OR_FALLBACK_NOTE)
     expect(result.dialogueText).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
-    expect(result.dialogueText).not.toContain(DIALOGUE_ASSEMBLED_NOTE)
     expect(result.dialogueText).toContain('写锁 1 条、事务 0 条')
     expect(result.dialogueText).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
   })
@@ -572,11 +572,10 @@ describe('检索途中重建切代', () => {
       const parts = seq === 22 && segment === 0 ? [text.slice(0, 100), text.slice(100)] : [text]
       return parts.map((part, i) => ({
         turnSeq, seq, segment: seq !== 22 ? segment : segment === 0 ? i : segment + 1, ...(time === undefined ? {} : { at: time }), speaker, text: part,
-        ...tokenizer.columns(part),
       }))
     })
     expect(segments.map(s => s.text).join('')).toBe(old.map(s => s.text).join(''))
-    expect(db.commitBatch({ gen, sessionId: 'a', revision: session.revision, dictionary, fromWatermark: -1, watermark: 22, turns: [{ turnSeq: 20, at: at(20) }], segments })).toBe(true)
+    expect(db.commitBatch({ gen, sessionId: 'a', revision: session.revision, dictionary, fromWatermark: -1, watermark: 22, turns: [{ turnSeq: 20, at: at(20) }], ...messageBatch(segments, tokenizer) })).toBe(true)
     expect(db.completeBuild(gen)).toBe(true)
     return { from: before.read.gen, to: gen }
   }
@@ -614,10 +613,10 @@ describe('原话这一路用不了', () => {
   it('原话这一路取段时出故障：同样退回只查记忆，说明一次', async () => {
     const { deps } = await setup([anchored('a', [10, 12], { id: 'mem_a', name: '写锁时机', content: '写锁在提交前拿' })])
     const baseline = renderSearchResult(await memoryOnly(deps))
-    const segmentsOf = db.segmentsOf.bind(db)
-    vi.spyOn(db, 'segmentsOf').mockImplementation((gen, id, from, to) => {
-      if (id === 'a' && from === 11 && to === 11) throw new Error('disk')
-      return segmentsOf(gen, id, from, to)
+    const indexedSegmentsOf = db.indexedSegmentsOf.bind(db)
+    vi.spyOn(db, 'indexedSegmentsOf').mockImplementation((gen, id, seq, rule) => {
+      if (id === 'a' && seq === 11) throw new Error('disk')
+      return indexedSegmentsOf(gen, id, seq, rule)
     })
     const { text } = await run(deps)
     expect(text).toBe(`${MEMORY_SECTION_HEADING}\n${baseline}\n\n${DIALOGUE_SECTION_HEADING}\n${dialogueNote('dialogue-unavailable')}`)

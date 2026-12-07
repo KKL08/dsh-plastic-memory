@@ -22,7 +22,7 @@ function built() {
     const started = store.startSession(gen, sessionId, { cwd: '/w/app', isSubagent: false })!
     store.commitBatch({
       gen, sessionId, revision: started.revision, dictionary: '', fromWatermark: started.watermark, watermark: 1,
-      segments: [{ turnSeq: 0, seq: 1, segment: 0, at: 1, speaker: 'user', text: 'alpha', w: 'alpha', b: 'alpha', c: '' }], turns: [{ turnSeq: 0, at: 1 }],
+      segments: [{ turnSeq: 0, seq: 1, segment: 0, at: 1, speaker: 'user', text: 'alpha' }], index: [{ seq: 1, w: 'alpha', b: 'alpha', c: '' }], turns: [{ turnSeq: 0, at: 1 }],
     })
     store.dequeue(gen, sessionId)
   }

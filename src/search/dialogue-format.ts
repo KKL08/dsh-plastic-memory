@@ -176,6 +176,8 @@ export const DIALOGUE_QUERY_REQUIRED = '搜原话要给关键词。'
 export const DIALOGUE_SESSIONS_UNAVAILABLE = '这次读不到会话信息，过往对话的原话没查。'
 /** 仅在索引与追赶都完整时使用。 */
 export const DIALOGUE_NO_HIT = '过往对话里没有找到。'
+/** 找到过候选、补读时一条都没读到（期间会话被移出或重收）：库里有过命中，不下「没有」的结论。 */
+export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出，可以再搜一次。'
 /** 无时刻的未追完状态也要有说明，不编造覆盖日期。 */
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
 /** 整条消息的引用标注，与节选标注互斥。 */
@@ -186,8 +188,6 @@ export function dialogueSessionHeading(title: string | undefined, at: number | u
 }
 /** 部分命中时只陈述覆盖情况，是否重搜由调用方判断。 */
 export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，以下按含词多少排。'
-/** 全部词分布在同一消息的不同段里，明确它与单段全中的区别。 */
-export const DIALOGUE_ASSEMBLED_NOTE = '没有一段原话同时含全部关键词，排第一的那条消息在不同段里含全部关键词，其余按含词多少排。'
 /** 首段覆盖不到一半时提示调整查询，避免把弱结果当定论。 */
 export const DIALOGUE_RETRY_HINT = '命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。'
 /** 只有覆盖不到一半才判弱，子串命中不套用此提示。 */

@@ -21,9 +21,12 @@ import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import { messageText } from '../src/session-log.ts'
 import {
-  DIALOGUE_AS_DATA_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_QUOTE_TAG, MEMORY_SECTION_HEADING, dialogueNote, relatedMemoryNote,
+  DIALOGUE_AS_DATA_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_QUOTE_TAG, DIALOGUE_REREAD_EMPTY_NOTE, MEMORY_SECTION_HEADING, dialogueNote, relatedMemoryNote,
 } from '../src/search/dialogue-format.ts'
 import { DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
+import { indexedSegmentCount } from '../src/search/segments.ts'
+import { tokenTenths } from '../src/snapshot.ts'
+import { DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS } from '../src/tools/dialogue-search.ts'
 import {
   EXPANSION_EXCERPTS_LEAD, EXPANSION_EXCERPT_MESSAGES, EXPANSION_FAILED_NOTE, EXPANSION_MEMORIES_LEAD, EXPANSION_MEMORY_HINTS, EXPANSION_MODEL_FALLBACK_NOTE,
   EXPANSION_PINNED_MESSAGES, EXPANSION_QUERY_LEAD, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_TIMEOUT_MS,
@@ -59,6 +62,8 @@ const LONG = (ch: string) => ch.repeat(400)
 const NEIGHBOR_20 = '闲聊 二十轮的旁话'
 const WEAK_MANY = Array.from({ length: 20 }, (_, i) => `k${i + 1}`)
 const BIG_TEXT = `限流 阈值 ${'丙'.repeat(461)}`
+const HUGE_TURNS = 14
+const HUGE_TEXT = `${'汉'.repeat(2600)} qzexpand ${'汉'.repeat(7300)}`
 
 function logs(): Record<string, SessionLog> {
   return {
@@ -105,6 +110,8 @@ function logs(): Record<string, SessionLog> {
     // 二十个弱命中，每段约 280 token；big 只有扩查的词搜得到，也是约 280 token
     ...Object.fromEntries(WEAK_MANY.map(id => [id, logOf(id, [turn(10), user(11, `写锁 ${'甲'.repeat(464)}`)])])),
     big: logOf('big', [turn(10), user(11, BIG_TEXT)]),
+    // 十四轮约 6000 token 的长消息，只有扩查的词搜得到，词在中间偏前
+    huge: logOf('huge', Array.from({ length: HUGE_TURNS }, (_, i) => [turn(i * 10), user(i * 10 + 1, HUGE_TEXT)]).flat()),
   }
 }
 
@@ -1077,10 +1084,10 @@ describe('失败与超时', () => {
     if (where !== '读选择表出错') {
       await vi.waitFor(() => expect(calls).toHaveLength(1))
       if (where === '扩查取命中消息时读库出错') {
-        const segmentsOf = db.segmentsOf.bind(db)
-        vi.spyOn(db, 'segmentsOf').mockImplementation((gen, id, from, to) => {
-          if (id === 'd' && from === 11 && to === 11) throw new DialogueStoreUnavailable('测试故障')
-          return segmentsOf(gen, id, from, to)
+        const indexedSegmentsOf = db.indexedSegmentsOf.bind(db)
+        vi.spyOn(db, 'indexedSegmentsOf').mockImplementation((gen, id, seq, rule) => {
+          if (id === 'd' && seq === 11) throw new DialogueStoreUnavailable('测试故障')
+          return indexedSegmentsOf(gen, id, seq, rule)
         })
       }
       else host.sessionTitleOf.mockRejectedValue(new Error('读不到会话标题'))
@@ -1230,7 +1237,7 @@ it('扩查补读命中消息时抛错，保留首轮结果并给扩查失败说�
   const library = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG, loadSqlite: () => probe.module })
   let didInject = false
   probe.beforeExecute = ({ sql }) => {
-    if (isExpansion && sql.includes('seq >= ? AND seq <= ?')) { didInject = true; throw new Error('整条消息读取失败') }
+    if (isExpansion && sql.includes('ORDER BY segment LIMIT ?4')) { didInject = true; throw new Error('整条消息读取失败') }
   }
   try {
     const { text } = await run({ ...deps, dialogue: { ...deps.dialogue!, store: library } }, WEAK)
@@ -1248,3 +1255,123 @@ it('首轮零命中，扩查词全中也仍按原查询判弱，逐词条数保�
   expect(text).toContain('mars 0 条、venus 0 条、jupiter 0 条')
   expect(text).toContain(EXPANSION_ONLY)
 })
+
+describe('候选补读时全部消失', () => {
+  /** 每次全文查询交回之后、补读之前，移出命中的会话。 */
+  function removeAfterSearch() {
+    const search = db.search.bind(db)
+    vi.spyOn(db, 'search').mockImplementation((...args) => {
+      const hits = search(...args)
+      for (const id of new Set(hits.map(hit => hit.sessionId))) db.removeSession(id)
+      return hits
+    })
+  }
+
+  it('首轮的候选全部补读不到：说明原话读取时有变动，不说没有找到', async () => {
+    const { deps } = await setup({ source: 'dialogue' })
+    removeAfterSearch()
+    const { text } = await firstRound(deps, '写锁')
+    expect(text).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+    expect(text).not.toContain(DIALOGUE_NO_HIT)
+  })
+
+  it('首轮零命中、扩查搜到的会话补读前被移出：说明原话读取时有变动，不说没有找到，逐词条数照旧', async () => {
+    const { deps, calls } = await setup({ source: 'dialogue', reply: textReply('限流 阈值') })
+    removeAfterSearch()
+    const { text } = await run(deps, 'missingqz')
+    expect(calls).toHaveLength(1)
+    expect(text).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+    expect(text).not.toContain(DIALOGUE_NO_HIT)
+    expect(text).not.toContain(EXPANSION_ONLY)
+    expect(text).toContain('missingqz 0 条')
+  })
+
+  it('扩查那一路补读不到、首轮有原话给出：不出这句', async () => {
+    const { deps } = await setup({ source: 'dialogue', reply: textReply('限流 阈值') })
+    const search = db.search.bind(db)
+    vi.spyOn(db, 'search').mockImplementation((...args) => {
+      const hits = search(...args)
+      if (hits.some(hit => hit.sessionId === 'd')) db.removeSession('d')
+      return hits
+    })
+    const { text } = await run(deps, WEAK)
+    expect(text).toContain('部署前先跑测试')
+    expect(text).not.toContain(EXPANSION_ONLY)
+    expect(text).not.toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+  })
+
+  it('首轮的候选全部补读不到、命中的记忆下面附了读得到的原话：不出这句，也不说没有找到', async () => {
+    const records = [anchored('b', [10, 11], { id: 'mem_deploy', name: '写锁和部署目录', content: '写锁 部署目录的约定' })]
+    const { deps } = await setup({ quotes: true, records })
+    removeAfterSearch()
+    const { text } = await firstRound(deps, '写锁')
+    expect(text).toContain('部署脚本放在 ops 目录')
+    expect(text).not.toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+    expect(text).not.toContain(DIALOGUE_NO_HIT)
+  })
+
+  /** 宿主阈值 3300 字符、十四条长记忆：输出预算先把独立原话全部省掉。 */
+  async function tightSetup(reply: string) {
+    const records = Array.from({ length: 14 }, (_, i) => record({ id: `mem_long${i}`, name: `写锁部署长约定${i}`, content: `写锁 部署 ${'约'.repeat(400)}${i}`, scope: 'workspace', workspacePath: '/proj' }))
+    const { deps } = await setup({ records, reply: textReply(reply) })
+    return { ...deps, host: { ...deps.host, toolResultPrunerOf: () => ({ config: { thresholdChars: 3300 } }) } }
+  }
+  /** 补读前移出全文查询命中的 d 会话（只有扩查的词搜得到它）；交回每次查询命中的会话。 */
+  function removeExpansionOnlyAfterSearch(): string[][] {
+    const searched: string[][] = []
+    const search = db.search.bind(db)
+    vi.spyOn(db, 'search').mockImplementation((...args) => {
+      const hits = search(...args)
+      searched.push([...new Set(hits.map(hit => hit.sessionId))].sort())
+      if (hits.some(hit => hit.sessionId === 'd')) db.removeSession('d')
+      return hits
+    })
+    return searched
+  }
+
+  it('扩查一路补读全空、另一路有消息，最终预算把原话全部裁掉：出这句', async () => {
+    const deps = await tightSetup('限流 阈值\n测试')
+    const searched = removeExpansionOnlyAfterSearch()
+    const { text } = await run(deps, WEAK)
+    // 扩查一路只搜到 d、另一路搜到 e
+    expect(searched).toContainEqual(['d'])
+    expect(searched).toContainEqual(['e'])
+    expect(text).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
+    expect(text).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+    expect(text).not.toContain(DIALOGUE_NO_HIT)
+  })
+
+  it('首轮有候选、扩查各路补读全空，最终预算把首轮原话裁掉：出这句', async () => {
+    const deps = await tightSetup('限流 阈值')
+    const searched = removeExpansionOnlyAfterSearch()
+    const { text } = await run(deps, WEAK)
+    expect(searched.at(-1)).toEqual(['d'])
+    expect(text).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
+    expect(text).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+    expect(text).not.toContain(DIALOGUE_NO_HIT)
+  })
+
+  it('同样的预算、没有补读变动：原话被裁掉也不出这句', async () => {
+    const deps = await tightSetup('限流 阈值')
+    const { text } = await run(deps, WEAK)
+    expect(text).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
+    expect(text).not.toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+  })
+})
+
+it('扩查那一路挑段按扩查的文字量上限算：14 条约 6000 token 的消息，前 12 条给出命中段，其余给第 0 段', async () => {
+  const { deps } = await setup({ sessions: ['huge', 'cur'], source: 'dialogue', reply: textReply('qzexpand'), budget: 30_000 })
+  const state = db.state()
+  if (state.status === 'none') throw new Error('未建库')
+  const texts = db.segmentsOf(state.read.gen, 'huge', 1, 1).map(segment => segment.text)
+  expect(indexedSegmentCount(texts)).toBe(texts.length)
+  const tokens = texts.reduce((sum, text) => sum + tokenTenths(text), 0) / 10
+  // 扩查上限在第 12 条读完时用尽，首轮上限够读完全部 14 条
+  expect(tokens).toBeGreaterThan(DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS / 12)
+  expect(tokens).toBeLessThan(DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS / 11)
+  expect(tokens * HUGE_TURNS).toBeLessThan(DIALOGUE_EVIDENCE_MAX_TOKENS)
+  const { text } = await run(deps, 'qzmissing')
+  expect(occurrences(text, '引用 huge#')).toBe(HUGE_TURNS)
+  expect(occurrences(text, '命中：qzexpand')).toBe(12)
+})
+

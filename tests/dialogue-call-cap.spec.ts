@@ -20,6 +20,7 @@ import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import { interleaveParams } from './helpers/interleave.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 /** 用完名额时工具给的说明（原话检索说明码 dialogue-search-limit 的文案）。 */
 const LIMIT = dialogueNote('dialogue-search-limit')
@@ -197,10 +198,10 @@ async function world(opts: { source?: SearchSource; quotes?: boolean; isBroken?:
   const gen = state.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
   db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    segments: [
-      { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试', ...tokenizer.columns('部署前先跑一遍测试') },
-      { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好', ...tokenizer.columns('好的，部署脚本已经改好') },
-    ], turns: [{ turnSeq: 1 }] })
+    ...messageBatch([
+      { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试' },
+      { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好' },
+    ], tokenizer), turns: [{ turnSeq: 1 }] })
   db.completeBuild(gen)
   // 库打不开：拿不到 node:sqlite
   const library = opts.isBroken ? new DialogueRecordStore({ path: join(dir, 'broken'), log: LOG, loadSqlite: () => undefined }) : db

@@ -75,7 +75,8 @@ for (const { mode, loader } of [{ mode: '有词典', loader: fakeLoader }, { mod
       const expression = tokenizer.degraded
         ? '(b : "get user name" OR b : "getusername")'
         : '(w : "get user name" OR w : "getusername" OR b : "get user name" OR b : "getusername")'
-      expect(tokenizer.match('getUserName')).toEqual({ all: expression, any: expression })
+      const whole = '(w : "get user name" OR w : "getusername")'
+      expect(tokenizer.match('getUserName')).toEqual({ all: expression, any: expression, terms: [expression], ...tokenizer.degraded ? {} : { whole } })
     })
 
     it('原样不同于拼合词时保留三种写法且拆分在前', async () => {
@@ -83,7 +84,8 @@ for (const { mode, loader } of [{ mode: '有词典', loader: fakeLoader }, { mod
       const expression = tokenizer.degraded
         ? '(b : "base 64 encode" OR b : "base64encode" OR b : "base64_encode")'
         : '(w : "base 64 encode" OR w : "base64encode" OR w : "base64_encode" OR b : "base 64 encode" OR b : "base64encode" OR b : "base64_encode")'
-      expect(tokenizer.match('base64_encode')).toEqual({ all: expression, any: expression })
+      const whole = '(w : "base 64 encode" OR w : "base64encode" OR w : "base64_encode")'
+      expect(tokenizer.match('base64_encode')).toEqual({ all: expression, any: expression, terms: [expression], ...tokenizer.degraded ? {} : { whole } })
     })
 
     it.each([...OLD, ...OLD_PATHS])('旧代查询 %s 命中 %s 时，新查询也命中', async (query, raw) => {

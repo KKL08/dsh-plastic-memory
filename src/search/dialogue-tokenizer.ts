@@ -51,12 +51,19 @@ export interface DialogueColumns {
   c: string
 }
 
-/** 同一批查询词的两种组合，all 不足时可退回 any。 */
+/** 同一批查询词的几种组合，都从同一份去过停用词、按查询先后排的检索项生成。 */
 export interface DialogueMatch {
   /** 各查询词之间 AND。 */
   all: string
   /** 各查询词之间 OR；单词时与 all 相同。 */
   any: string
+  /**
+   * 整词匹配式：每项只留 w 列的形式（标识符的拆分、拼合、原样都留），只能查 c 列的汉字单字改查 w 列同一个字；项内 OR、项间 AND。
+   * 命中它的行每个检索项都是整词。分词器降级（w 列为空）时没有。
+   */
+  whole?: string
+  /** 每个检索项各自的表达式，和检索项逐项对齐，重复项保留；all 就是它们用 AND 连起来。 */
+  terms: string[]
 }
 
 /** 一次加载的分词器快照；索引和查询共用归一化及词典。 */
@@ -120,8 +127,11 @@ function quote(token: string): string {
   return `"${token.replaceAll('"', '""')}"`
 }
 
-function withoutStopWords<T>(terms: [string, T][]): [string, T][] {
-  const filtered = terms.filter(([word]) => !STOP_WORDS.has(word))
+/** 一个检索项：查询词（只用来去停用词）、三列表达式、整词表达式。 */
+interface MatchTerm { word: string; expression: string; whole: string }
+
+function withoutStopWords(terms: MatchTerm[]): MatchTerm[] {
+  const filtered = terms.filter(({ word }) => !STOP_WORDS.has(word))
   return filtered.length === 0 ? terms : filtered
 }
 
@@ -164,8 +174,8 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
       }
     },
     match(query) {
-      // 每项是「查询词, 表达式」，查询词只用来去停用词
-      const terms: [string, string][] = []
+      const terms: MatchTerm[] = []
+      const columnsOf = (forms: readonly string[], columns: readonly string[]) => `(${columns.flatMap(column => forms.map(form => `${column} : ${form}`)).join(' OR ')})`
       for (const { text: original, kind } of segments(normalize(query))) {
         const forms = kind === 'other' ? identifierForms(original) : undefined
         const seg = original.toLowerCase()
@@ -182,27 +192,30 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
             seen.add(key)
             return true
           }).map(quote)
-          const columns = jieba === undefined ? ['b'] : ['w', 'b']
-          terms.push([seg, `(${columns.flatMap(column => phrases.map(phrase => `${column} : ${phrase}`)).join(' OR ')})`])
+          terms.push({ word: seg, expression: columnsOf(phrases, jieba === undefined ? ['b'] : ['w', 'b']), whole: columnsOf(phrases, ['w']) })
           continue
         }
         if (kind !== 'han') {
           // 假名谚文段在 w、b 两列都是同样的二元组，查 w 不改变命中集合，只让正常写入的行多得 w 列权重，和其他段一致
           const phrase = quote(kind === 'other' ? seg : bigramSegmenter.segment(seg).join(' '))
-          terms.push([seg, jieba === undefined ? `(b : ${phrase})` : `(w : ${phrase} OR b : ${phrase})`])
+          terms.push({ word: seg, expression: columnsOf([phrase], jieba === undefined ? ['b'] : ['w', 'b']), whole: columnsOf([phrase], ['w']) })
           continue
         }
         // 降级时汉字段的每个二元组各成一组（组间 AND）
         for (const word of jieba === undefined ? bigramSegmenter.segment(seg) : jieba.cut(seg, true)) {
-          // 单字在 b 列会和邻字连成二元组，只能查 c 列
-          if ([...word].length === 1) terms.push([word, `c : ${quote(word)}`])
-          else if (jieba === undefined) terms.push([word, `(b : ${quote(word)})`])
-          else terms.push([word, `(w : ${quote(word)} OR b : ${quote(bigramSegmenter.segment(word).join(' '))})`])
+          // 单字在 b 列会和邻字连成二元组，只能查 c 列；它是不是独立成词要看 w 列
+          if ([...word].length === 1) terms.push({ word, expression: `c : ${quote(word)}`, whole: `w : ${quote(word)}` })
+          else if (jieba === undefined) terms.push({ word, expression: `(b : ${quote(word)})`, whole: '' })
+          else terms.push({ word, expression: `(w : ${quote(word)} OR b : ${quote(bigramSegmenter.segment(word).join(' '))})`, whole: `(w : ${quote(word)})` })
         }
       }
-      const groups = withoutStopWords(terms).map(([, expression]) => expression)
-      if (groups.length === 0) return undefined
-      return { all: groups.join(' AND '), any: groups.join(' OR ') }
+      const kept = withoutStopWords(terms)
+      if (kept.length === 0) return undefined
+      const expressions = kept.map(term => term.expression)
+      return {
+        all: expressions.join(' AND '), any: expressions.join(' OR '), terms: expressions,
+        ...jieba === undefined ? {} : { whole: kept.map(term => term.whole).join(' AND ') },
+      }
     },
   }
 }

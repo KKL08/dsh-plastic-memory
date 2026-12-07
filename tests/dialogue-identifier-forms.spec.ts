@@ -176,7 +176,8 @@ for (const { mode, loader } of modes) {
       // 固定短语取自改动前分词器的实际输出，不用当前拆分函数生成期望。
       const columns = tokenizer.degraded ? ['b'] : ['w', 'b']
       const expression = `(${columns.flatMap(column => phrases.map(phrase => `${column} : "${phrase}"`)).join(' OR ')})`
-      expect(tokenizer.match(raw)).toEqual({ all: expression, any: expression })
+      const whole = `(${phrases.map(phrase => `w : "${phrase}"`).join(' OR ')})`
+      expect(tokenizer.match(raw)).toEqual({ all: expression, any: expression, terms: [expression], ...tokenizer.degraded ? {} : { whole } })
     })
 
     it.each(CROSS)('查询 %s 命中原文 %s', async (query, raw) => {

@@ -8,7 +8,7 @@ import { dirname } from 'node:path'
 import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import type { SearchSource } from '../contract-codes.ts'
-import { createContextFilter, retrieveDialogue, finishDialogue, renderDialogueSearch, runPath, catchUpFor, listSessionTable, shareDialogueReads, DIALOGUE_PATH_BUDGET_MS, type DialogueSearchDeps, type FinishedDialogue, type DialogueRetrieval, type DialogueFusionInput, queryAndRank, messageReader } from './dialogue-search.ts'
+import { createContextFilter, retrieveDialogue, finishDialogue, renderDialogueSearch, runPath, catchUpFor, listSessionTable, shareDialogueReads, DIALOGUE_PATH_BUDGET_MS, DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS, type DialogueSearchDeps, type FinishedDialogue, type DialogueRetrieval, type DialogueFusionInput, queryAndRank, messageReader } from './dialogue-search.ts'
 import { dialogueNote, renderSearchSections, DIALOGUE_QUERY_REQUIRED, MEMORY_QUOTES_UNAVAILABLE } from '../search/dialogue-format.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { MemoryStore, QueryScope } from '../store.ts'
@@ -848,12 +848,14 @@ async function expansionRequest(query: string, state: ExpansionState, first: Fin
   if (hints.length) parts.push(EXPANSION_MEMORIES_LEAD + '\n' + hints.join('\n'))
   return parts.join('\n\n')
 }
-function expandedRetrieval(groups: string[], state: ExpansionState) {
+export function expandedRetrieval(groups: string[], state: ExpansionState) {
   const { retrieval, dialogue, tokenizer, input } = state
   const rounds = groups.map(query => queryAndRank(query, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages,
-    messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext)))
-  if (rounds.every(round => round.messages.length === 0)) return undefined
-  return { retrieval, input: { ...input, expansions: rounds.map((round, i) => ({ name: `expansion-${i}`, order: round.messages })) } }
+    messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext), DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS))
+  // 补读后一条不剩的状态各路取「或」带到最终收尾；各路都没给出消息时按首轮的输入重做，只多带这个状态
+  const isRereadEmpty = retrieval.isRereadEmpty || rounds.some(round => round.isRereadEmpty)
+  if (rounds.every(round => round.messages.length === 0)) return isRereadEmpty && !retrieval.isRereadEmpty ? { retrieval: { ...retrieval, isRereadEmpty }, input } : undefined
+  return { retrieval: { ...retrieval, isRereadEmpty }, input: { ...input, expansions: rounds.map((round, i) => ({ name: `expansion-${i}`, order: round.messages })) } }
 }
 async function expandDialogue(query: string, exec: ToolRunContext, deps: ExpansionDeps, state: ExpansionState, first: FinishedDialogue): Promise<{ result: FinishedDialogue; usageTokens?: number }> {
   exec.signal?.throwIfAborted()

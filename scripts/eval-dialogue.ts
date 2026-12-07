@@ -46,12 +46,12 @@ import type { MemoryRecord } from '../src/record-schema.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
-import { executeSearch, renderSearchResult, type SearchToolDeps } from '../src/tools/search.ts'
+import { executeSearch, expandedRetrieval, renderSearchResult, type SearchToolDeps } from '../src/tools/search.ts'
 import { executeSource, MESSAGE_REF_TEXT_CAP } from '../src/tools/source.ts'
-import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, listSessionTable, queryAndRank, messageReader, type DialogueFusionInput, type FinishedDialogue } from '../src/tools/dialogue-search.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, listSessionTable, type DialogueFusionInput, type FinishedDialogue } from '../src/tools/dialogue-search.ts'
 import { memoryBridgeCandidates, parseExpansionGroups, EXPANSION_LANE_WEIGHT, EXPANSION_PINNED_MESSAGES, EXPANSION_FAILED_NOTE } from '../src/tools/query-expansion.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
-import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
+import { findMemoryCandidates, type MemoryCandidate } from '../src/search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from '../src/tools/memory-quotes.ts'
 import { finalizeSearch } from '../src/tools/search-budget.ts'
 import { segmentKey, fuseMessages, createSegmentRanker } from '../src/search/dialogue-rank.ts'
@@ -274,6 +274,7 @@ function variant(deps: EvalDeps, weights: Weights, budget = 1500): EvalDeps {
   return { ...deps, dialogue: { ...d, budget: () => budget, store: {
     countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
     segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
+    termHits: store.termHits.bind(store), indexedSegmentsOf: store.indexedSegmentsOf.bind(store),
     search: (gen, match, opts) => store.search(gen, match, { ...opts, weights }),
   } } }
 }
@@ -288,6 +289,7 @@ async function queryDeps(q: EvalQuery, deps: EvalDeps): Promise<EvalDeps> {
   return { ...deps, ...(expansion ? { expansion } : {}), dialogue: { ...d, includeTools: () => includesTools(q), store: allOnly ? {
     countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
     segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
+    termHits: store.termHits.bind(store), indexedSegmentsOf: store.indexedSegmentsOf.bind(store),
     search: (gen, match, opts) => match === all ? store.search(gen, match, opts) : [],
   } : store } }
 }
@@ -310,13 +312,14 @@ export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Prom
   let input: DialogueFusionInput = {}
   let quotes: MemoryQuotes = { quotes: [] }
   let shown: Array<{ record: MemoryRecord; isExcerpt: boolean }> = []
+  let top: readonly MemoryCandidate[]
   if (source === 'dialogue') {
-    const top = await memoryBridgeCandidates({ query: q.query }, context.workspacePath, deps)
+    top = await memoryBridgeCandidates({ query: q.query }, context.workspacePath, deps)
     const { lane } = memoryLane(top, q.query, { store: d.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
     if (lane.items.length > 0) input = { memory: lane }
   } else {
     const found = await findMemoryCandidates({ query: q.query, scope: { kind: 'visible', workspacePath: context.workspacePath } }, deps)
-    const top = result.hits.map(hit => {
+    top = result.hits.map(hit => {
       const candidate = found.candidates.find(c => c.record.id === hit.id)
       assert(candidate, '展示的记忆应来自同一次候选口径')
       return candidate
@@ -336,10 +339,11 @@ export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Prom
     }
   }
   const groups = expansionText === undefined ? undefined : parseExpansionGroups(expansionText)
-  const rounds = (groups ?? []).map(group => queryAndRank(group, tokenizer, d.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages,
-    messageReader(d.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext)))
-  if (rounds.some(round => round.messages.length > 0)) input = { ...input, expansions: rounds.map((round, i) => ({ name: `expansion-${i}`, order: round.messages })) }
-  let finished: FinishedDialogue = await finishDialogue(retrieval, d, input)
+  // 补搜走产品的同一个函数；各路都没给出消息时它不带 expansions，每组的候选按空算。
+  const expanded = groups?.length ? expandedRetrieval(groups, { retrieval, dialogue: d, ctx: context, tokenizer, input, top }) : undefined
+  if (expanded) input = expanded.input
+  const rounds = (groups ?? []).map((_, i) => ({ messages: input.expansions?.[i]?.order ?? [] }))
+  let finished: FinishedDialogue = await finishDialogue(expanded?.retrieval ?? retrieval, d, input)
   if (groups?.length === 0) finished = { ...finished, notes: [...finished.notes, EXPANSION_FAILED_NOTE] }
   const blocks = quotes.quotes.map(block => block === undefined ? undefined : withDialogueSegments(block, finished.merged, undefined))
   const reconstructed = finalizeSearch({ ...result, dialogue: finished, hits: result.hits.map((hit, i) => {
@@ -371,7 +375,7 @@ export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Prom
   })
   const capped = candidates.filter((message, index) => message.tier !== 'partial' || index < 3)
   // 记忆和扩查各路都已融进 candidates，只留三条后按一路原话装填。
-  const cappedDialogue = await finishDialogue({ ...retrieval, messages: capped }, d, { ...input, memory: undefined, expansions: undefined })
+  const cappedDialogue = await finishDialogue({ ...expanded?.retrieval ?? retrieval, messages: capped }, d, { ...input, memory: undefined, expansions: undefined })
   const cappedBlocks = quotes.quotes.map(block => block === undefined ? undefined : withDialogueSegments(block, cappedDialogue.merged, undefined))
   const cappedResult = finalizeSearch({ ...result, dialogue: cappedDialogue, hits: result.hits.map((hit, i) => ({ ...hit,
     draft: { record: shown[i]!.record, label: memoryLabelOf(shown[i]!.record), form: shown[i]!.isExcerpt ? 'excerpt' as const : 'full' as const,

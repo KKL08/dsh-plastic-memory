@@ -359,7 +359,7 @@ describe('原话评测的形状样例', () => {
     }
   })
 
-  it('检索项分散在同一条消息的不同段：没有哪段全中；库里别处有没有全中段和是否预期给不出一致，两种都有', () => {
+  it('检索项分散在同一条消息的不同段：没有哪段全中，都预期给得出；库里别处有全中段和没有的两种都有', () => {
     const kinds = new Set<boolean>()
     for (const query of ofCategory('spread-in-message')) {
       const answer = query.answers[0]!
@@ -369,8 +369,8 @@ describe('原话评测的形状样例', () => {
       const union = new Set(segments.flatMap(s => matchedOf(s, query.query).matched))
       expect([...union].sort()).toEqual([...dialogueTerms(query.query, tokenizer)].sort())
       const elsewhere = rows.filter(row => !isSame(row, answer) && hasAllTerms(matchedOf(row, query.query).tier))
-      expect(elsewhere.length > 0).toBe(query.expectAbsent === true)
-      kinds.add(query.expectAbsent === true)
+      expect(query.expectAbsent).toBeUndefined()
+      kinds.add(elsewhere.length > 0)
     }
     expect([...kinds].sort()).toEqual([false, true])
   })
@@ -528,9 +528,10 @@ describe('评测里的扩查替身', () => {
       const replay = expansionReplay([], async () => '校验失败 保留 输入\n表单 提交 失败\n输入 内容 保留')
       const row = await runOne(q, source, withExpansion(env.deps, replay))
       expect(row.expansionGroups).toEqual(['校验失败 保留 输入', '表单 提交 失败', '输入 内容 保留'])
-      // 名次按各组自己的补搜算，不是融合后的名次（融合后是第一）。
+      // 名次按各组自己的补搜算，不是融合后的名次（融合后是第二）。
+      // 融合后排第一的那条消息，第一、三组的词分在它不同的段里，按消息索引两组都全中。
       expect(row.answers[0]!.expansion!.rounds.map(round => round.rank)).toEqual([1, 24, 0])
-      expect(row.shape[0]!.rank).toBe(1)
+      expect(row.shape[0]!.rank).toBe(2)
       expect(row.answers[0]!.expansion!.fate).toBe('given')
       expect(row.shape[0]!.isGiven).toBe(true)
       expect(replay.used().map(entry => entry.query)).toEqual([q.query])

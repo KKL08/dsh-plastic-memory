@@ -1,7 +1,8 @@
 import { DIALOGUE_INTAKE_VERSION, intakeOf, type DialogueRow, type DialogueTurn } from '../search/dialogue-intake.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
-import { SEGMENT_RULE_VERSION } from '../search/segments.ts'
+import { MESSAGE_INDEX_RULE, SEGMENT_RULE_VERSION, indexedSegmentCount } from '../search/segments.ts'
 import type { SessionLog } from '../session-log.ts'
+import { estimateTokens } from '../snapshot.ts'
 import {
   DialogueStoreUnavailable, type DialogueCoverage, type DialogueRecordStore, type DialogueStoreState, type DialogueVersions,
 } from '../storage/dialogue-records.ts'
@@ -28,8 +29,12 @@ import type { HostSession, HostSessionEntry } from './host-session.ts'
 
 /** 一批最多几条消息。 */
 export const CATCHUP_BATCH_MESSAGES = 40
-/** 换词典后重算 w 列，一批几段。 */
-const REWRITE_BATCH_SEGMENTS = 200
+/**
+ * 换词典后重算 w 列，一批最多几条消息、累计多少 token（先到为准，至少一条）：一批在一个同步的事务里算完写完。
+ * 200 条短消息、或十条进索引装满的消息（各 6000 token）为一批，单批的分词量有界，不长时间占住事件循环。
+ */
+const REWRITE_BATCH_MESSAGES = 200
+const REWRITE_BATCH_TOKENS = 60_000
 /**
  * 后台推进的节奏：每隔一段跑一小段，不和前台抢时间。数值先取保守的，等基准测出来再调。
  * 没有后台计时器时，检索自己花 CATCHUP_QUEUE_BUDGET_MS 推进队列。
@@ -99,7 +104,8 @@ type CatchupEntry = HostSessionEntry & { logSize?: number }
 
 type SessionOutcome = 'done' | 'partial' | 'superseded' | 'unreadable' | 'removed' | 'stopped'
 
-type Batch = { rows: DialogueRow[]; watermark: number; isLast: boolean }
+/** 一批：按消息分好组的行，每组是一条消息的全部段。 */
+type Batch = { messages: DialogueRow[][]; watermark: number; isLast: boolean }
 
 /**
  * 一个会话整份读过一次、切好但还没提交完的批。键是（代、会话 id、修订号）；next 之前的批都已提交成功，
@@ -151,7 +157,7 @@ export class DialogueCatchup {
   private readonly hung = new Map<string, number>()
 
   /** 共享同一个对话记录库，只向读取入口提供查询方法。 */
-  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'turnsOf' | 'queued' | 'isQueued' | 'session' | 'neighborsOf'> {
+  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'indexedSegmentsOf' | 'turnsOf' | 'queued' | 'isQueued' | 'session' | 'neighborsOf'> {
     return this.deps.store
   }
 
@@ -380,7 +386,7 @@ export class DialogueCatchup {
     return listed
   }
 
-  /** 整词列要重算的段（换了词典，或分词器降级时收的）分批重算。进度记在库里，到点没算完下次、别的进程接着算。 */
+  /** 整词列要重算的消息（换了词典，或分词器降级时收的）分批重算。进度记在库里，到点没算完下次、别的进程接着算。 */
   private async rewriteDictionary(prepared: Prepared, isOver: () => boolean, alive: () => boolean): Promise<void> {
     const { store } = this.deps
     const { tokenizer } = prepared
@@ -394,7 +400,14 @@ export class DialogueCatchup {
       if (state.status === 'none' || state.write.gen !== gen || state.write.dictionary !== dictionary) return
       const after = state.write.wRewriteAfter
       if (after === undefined) return
-      const rows = store.segmentsAfter(gen, after, REWRITE_BATCH_SEGMENTS)
+      let messages = 0
+      let tokens = 0
+      const rows = store.messagesAfter(gen, after, MESSAGE_INDEX_RULE, text => {
+        if (messages >= REWRITE_BATCH_MESSAGES || tokens >= REWRITE_BATCH_TOKENS) return false
+        messages += 1
+        tokens += estimateTokens(text)
+        return true
+      })
       if (rows.length === 0) {
         store.rewriteW(gen, dictionary, [])
         return
@@ -583,14 +596,18 @@ export class DialogueCatchup {
       const batch = pending.batches[pending.next]!
       const from = pending.from
       const watermark = batch.isLast ? pending.end : batch.watermark
-      const segments = batch.rows.map(r => ({
+      const segments = batch.messages.flat().map(r => ({
         turnSeq: r.turnSeq, seq: r.seq, segment: r.segment, ...(r.at === undefined ? {} : { at: r.at }), speaker: r.speaker, text: r.text,
-        ...prepared.tokenizer.columns(r.text),
       }))
+      // 索引列按进索引的段原样拼起来的文字算一次：分段算再拼会在硬切处造出原文没有的词，也找不回被切开的词
+      const index = batch.messages.map(rows => {
+        const texts = rows.map(r => r.text)
+        return { seq: rows[0]!.seq, ...prepared.tokenizer.columns(texts.slice(0, indexedSegmentCount(texts)).join('')) }
+      })
       const turns = pending.turns.filter(t => t.turnSeq > from && t.turnSeq <= watermark).map(t => ({ turnSeq: t.turnSeq, ...(t.at === undefined ? {} : { at: t.at }) }))
       // 检查和提交之间不让出：本进程里删库、关功能之后不会再写进去
       if (!alive()) return 'stopped'
-      if (!store.commitBatch({ gen: pending.gen, sessionId: pending.sessionId, revision: pending.revision, dictionary: dictionaryOf(prepared.tokenizer), fromWatermark: from, watermark, segments, turns })) return 'superseded'
+      if (!store.commitBatch({ gen: pending.gen, sessionId: pending.sessionId, revision: pending.revision, dictionary: dictionaryOf(prepared.tokenizer), fromWatermark: from, watermark, segments, index, turns })) return 'superseded'
       pending.from = watermark
       pending.next += 1
       if (!batch.isLast) await this.pause()
@@ -605,26 +622,18 @@ const TIMED_OUT = Symbol('timed out')
 const dictionaryOf = (tokenizer: DialogueTokenizer) => tokenizer.degraded ? '' : tokenizer.dictionaryVersion ?? ''
 
 /**
- * 把一个会话待收的行切成批：一条消息的全部段在同一批里，一批最多 size 条消息。
+ * 把一个会话待收的行按消息分组、切成批：一条消息的全部段在同一批里，一批最多 size 条消息。
  * 没有行也给一批空的：水位和没有文本的空轮照样要提交。
  */
 function batchesOf(rows: readonly DialogueRow[], size: number): Batch[] {
-  const batches: Batch[] = []
-  let current: DialogueRow[] = []
-  let messages = 0
-  let lastSeq: number | undefined
+  const messages: DialogueRow[][] = []
   for (const row of rows) {
-    if (row.seq !== lastSeq) {
-      if (messages === size) {
-        batches.push({ rows: current, watermark: lastSeq!, isLast: false })
-        current = []
-        messages = 0
-      }
-      messages += 1
-      lastSeq = row.seq
-    }
-    current.push(row)
+    if (row.seq === messages.at(-1)?.[0]!.seq) messages.at(-1)!.push(row)
+    else messages.push([row])
   }
-  batches.push({ rows: current, watermark: lastSeq ?? -1, isLast: true })
+  const batches: Batch[] = []
+  for (let i = size; i < messages.length; i += size) batches.push({ messages: messages.slice(i - size, i), watermark: messages[i - 1]![0]!.seq, isLast: false })
+  const last = messages.slice(Math.max(0, batches.length * size))
+  batches.push({ messages: last, watermark: messages.at(-1)?.[0]!.seq ?? -1, isLast: true })
   return batches
 }

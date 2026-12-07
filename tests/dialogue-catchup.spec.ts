@@ -115,7 +115,8 @@ const ready = (r: DialogueReadiness) => {
   return r
 }
 const find = (store: DialogueRecordStore, gen: number, query: string) =>
-  store.search(gen, tokenizer.match(query)!.all, { limit: 50, weights: WEIGHTS }).map(h => `${h.sessionId}#${h.seq}:${h.text}`)
+  store.search(gen, tokenizer.match(query)!.all, { limit: 50, weights: WEIGHTS })
+    .map(h => `${h.sessionId}#${h.seq}:${store.segmentsOf(gen, h.sessionId, h.seq, h.seq).map(s => s.text).join('')}`)
 /** 一个会话在库里的全部段，拼成可比的字符串。 */
 const dump = (store: DialogueRecordStore, gen: number, sessionId: string) =>
   store.segmentsOf(gen, sessionId, 0, Number.MAX_SAFE_INTEGER).map(s => `${s.turnSeq}/${s.seq}/${s.segment}/${s.speaker}/${s.text}`)

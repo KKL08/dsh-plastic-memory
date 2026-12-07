@@ -51,6 +51,7 @@ import { readIndexFiles } from '../../src/storage/index-store.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { readIndex } from '../../src/topic-index.ts'
 import { dialogueNote } from '../../src/search/dialogue-format.ts'
+import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
@@ -1322,6 +1323,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const hits = records.search(readiness.gen, tokenizer.match('dialoguereferenceprobe')!.all, { limit: 10, weights: DIALOGUE_BM25_WEIGHTS })
         const fromSchedule = records.search(readiness.gen, tokenizer.match('定时任务')!.all, { limit: 10, weights: DIALOGUE_BM25_WEIGHTS })
         const hit = hits.find(h => h.sessionId === pid)
+        const hitText = hit === undefined ? undefined : records.indexedSegmentsOf(readiness.gen, hit.sessionId, hit.seq, MESSAGE_INDEX_RULE).segments.map(s => s.text).join('')
         const sidecar = new SidecarStore({ root: probeRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
         const memoryStore = new MemoryStore(new FileTable({ root: probeRoot, stats: sidecar.recallStats }), quiet, sidecar.recallStats)
         const noReview = { sessionIds: async () => new Set<string>() }
@@ -1337,8 +1339,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         })
         const expanded = source !== undefined && source.kind === 'ok' && renderSourceResult(source).includes('H22 用户本人发的消息 dialoguereferenceprobe')
         return {
-          ok: hit?.text === 'H22 用户本人发的消息 dialoguereferenceprobe' && hit.speaker === 'user' && fromSchedule.length === 0 && readiness.isCaughtUp && builtStatus === 'ready' && expanded,
-          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hit?.text)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded}`,
+          ok: hitText === 'H22 用户本人发的消息 dialoguereferenceprobe' && hit?.speaker === 'user' && fromSchedule.length === 0 && readiness.isCaughtUp && builtStatus === 'ready' && expanded,
+          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hitText)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded}`,
         }
       } finally {
         catchup.stop()

@@ -220,7 +220,7 @@ describe('小规模跑一遍 shaped 语料的基准', () => {
     expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS.pressureSingle)).toBe(100)
     for (const kind of ['q2', 'q5', 'q20', 'pressure'] as const) {
       expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}SearchCalls`])).toBeGreaterThanOrEqual(1)
-      expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}MatchRows`])).toBeGreaterThanOrEqual(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}Segments`]))
+      expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}MatchRows`])).toBeGreaterThanOrEqual(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}Hits`]))
     }
     const outcomes = ['bothPrunedOk', 'bothPrunedDegraded', 'bothPrunedTimeout'] as const
     expect(outcomes.reduce((n, key) => n + numberOf(rows, 'custom', SHAPED_TIER_ITEMS[key]), 0)).toBe(2)

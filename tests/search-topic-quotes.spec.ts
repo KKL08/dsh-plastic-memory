@@ -16,6 +16,7 @@ import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 // 给了 topic 的调用只走记忆这一路（source 定为 memory）：记忆带原话照设置走，按主题列出没有查询词、自然不带；
 // 两种都不进原话检索、不占原话的连续调用名额。记忆表是内存表（没有主题索引），记录都在「未整理」里。
@@ -35,10 +36,10 @@ async function world() {
   const gen = state.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
   db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    segments: [
-      { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试', ...tokenizer.columns('部署前先跑一遍测试') },
-      { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好', ...tokenizer.columns('好的，部署脚本已经改好') },
-    ], turns: [{ turnSeq: 1 }] })
+    ...messageBatch([
+      { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试' },
+      { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好' },
+    ], tokenizer), turns: [{ turnSeq: 1 }] })
   db.completeBuild(gen)
   const host = { ...sourceHost({ s: sessionLog([user(2, '部署前先跑一遍测试')]) }, { s: '会话标题' }),
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 100 } })),

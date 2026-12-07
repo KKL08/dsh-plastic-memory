@@ -15,6 +15,7 @@ import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const NOTE = '这次没查当前会话更早的内容'
@@ -36,7 +37,7 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
     entries.push({ id, cwd: '/proj', isSubagent, isLive: false })
     const session = db.startSession(gen, id, { cwd: '/proj', isSubagent })!
     db.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 1000,
-      segments: rows.map(row => ({ segment: 0, speaker: 'user', ...row, ...tokenizer.columns(row.text) })),
+      ...messageBatch(rows.map(row => ({ segment: 0, speaker: 'user', ...row })), tokenizer),
       turns: [...new Set(rows.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })),
     })
   }
@@ -211,9 +212,9 @@ it('放宽后的排除计数只用保留词的 OR 查询，扩查不重复计数
   const result = await searchDialogue({ query: 'alpha beta absentword' }, context, dialogue)
   expect(result.notes).toContain('当前对话里还有 2 条消息也含这些词，它们还在上下文里，没有列出。')
   expect(count.mock.calls[0]!.slice(0, 2)).toEqual([gen, ['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR ')])
-  const { queryAndRank, messageReader } = await import('../src/tools/dialogue-search.ts')
+  const { queryAndRank, messageReader, DIALOGUE_EVIDENCE_MAX_TOKENS } = await import('../src/tools/dialogue-search.ts')
   const filter = createContextFilter(context)
-  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext))
+  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS)
   expect(count).toHaveBeenCalledTimes(1)
 })
 
