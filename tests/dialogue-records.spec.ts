@@ -155,7 +155,7 @@ describe('按批提交', () => {
     const long = ' 第一段\n\n'
     expect(commit([seg(1, 'hello world'), seg(3, long, { segment: 0, speaker: 'assistant', turnSeq: 2 }), seg(3, '第二段 ', { segment: 1, speaker: 'assistant', turnSeq: 2 })], 3,
       { turns: [{ turnSeq: 0, at: 1000 }, { turnSeq: 2 }] })).toBe(true)
-    expect(store.session(gen, 's1')).toMatchObject({ watermark: 3, isRemoved: false })
+    expect(store.session(gen, 's1')).toMatchObject({ watermark: 3, isRemoved: false, logSize: null })
     expect(store.segmentsOf(gen, 's1', 0, 9).map(s => [s.seq, s.segment, s.speaker, s.turnSeq, s.text])).toEqual([
       [1, 0, 'user', 0, 'hello world'], [3, 0, 'assistant', 2, long], [3, 1, 'assistant', 2, '第二段 '],
     ])
@@ -228,7 +228,7 @@ describe('把会话移出库', () => {
     commit([seg(1, 'alpha')], 1)
     store.removeSession('s1')
     const again = store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })!
-    expect(again).toMatchObject({ watermark: -1, isRemoved: false })
+    expect(again).toMatchObject({ watermark: -1, isRemoved: false, logSize: null })
     expect(again.revision).not.toBe(revision)
     expect(store.commitBatch({ gen, sessionId: 's1', revision: again.revision, dictionary: 'dict-1', fromWatermark: -1, watermark: 1, segments: [seg(1, 'alpha')], turns: [] })).toBe(true)
     expect(texts(store, gen, 'alpha')).toEqual(['alpha'])
@@ -240,7 +240,7 @@ describe('把会话移出库', () => {
     store.markSkipped(gen, 's1', revision + 1)
     expect(store.session(gen, 's1')).toMatchObject({ watermark: -1 })
     store.markSkipped(gen, 's1', revision)
-    expect(store.session(gen, 's1')).toMatchObject({ watermark: SKIPPED_WATERMARK, isRemoved: false })
+    expect(store.session(gen, 's1')).toMatchObject({ watermark: SKIPPED_WATERMARK, isRemoved: false, logSize: null })
     expect(store.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: SKIPPED_WATERMARK, watermark: 1, segments: [seg(1, 'alpha')], turns: [] })).toBe(true)
     store.markSkipped(gen, 's1', revision)
     expect(store.session(gen, 's1')).toMatchObject({ watermark: 1 })
@@ -326,16 +326,17 @@ describe('待建队列和覆盖情况', () => {
     expect(again.queued(gen, 10)).toEqual(['s1', 's2'])
   })
 
-  it('记下会话收的时候是不是开着：再收一次时按新的状态改，移出的不算', () => {
+  it('记下会话日志大小，再收时保留大小，移出的不在大小清单里', () => {
     const { store } = open()
-    const { gen } = begin(store)
-    expect(store.openSessionIds(gen)).toEqual([])
-    store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false, isOpen: true })
-    store.startSession(gen, 's2', { cwd: '/w/app', isSubagent: false, isOpen: true })
-    expect(store.openSessionIds(gen)).toEqual(['s1', 's2'])
+    const { gen, revision } = begin(store)
+    expect(store.sessionLogSizes(gen)).toEqual(new Map([['s1', null]]))
+    store.recordLogSize(gen, 's1', revision, 100)
+    const second = store.startSession(gen, 's2', { cwd: '/w/app', isSubagent: false })!
+    store.recordLogSize(gen, 's2', second.revision, 200)
+    expect(store.sessionLogSizes(gen)).toEqual(new Map([['s1', 100], ['s2', 200]]))
     store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })
     store.removeSession('s2')
-    expect(store.openSessionIds(gen)).toEqual([])
+    expect(store.sessionLogSizes(gen)).toEqual(new Map([['s1', 100]]))
   })
 
   it('覆盖情况：收过且不在排队的会话数、还在排队的个数、库里最晚一段的时刻', () => {
@@ -364,7 +365,7 @@ describe('没变就不写', () => {
   function sessionRow(gen: number, sessionId: string) {
     const raw = new DatabaseSync(storePath())
     try {
-      return raw.prepare('SELECT revision, cwd, is_subagent, is_open, is_removed FROM sessions WHERE gen = ? AND session_id = ?').get(gen, sessionId)
+      return raw.prepare('SELECT revision, cwd, is_subagent, log_size, is_removed FROM sessions WHERE gen = ? AND session_id = ?').get(gen, sessionId)
     } finally {
       raw.close()
     }
@@ -395,14 +396,14 @@ describe('没变就不写', () => {
     expect(moved.result).toMatchObject({ status: 'building', read: { gen: 3 }, write: { gen: 3 } })
   })
 
-  it('开始收会话：已有这个会话、工作目录和是不是子代理、开没开都没变，不开写事务，返回已有进度', () => {
+  it('开始收会话：已有这个会话、工作目录和是不是子代理都没变，不开写事务，返回已有进度', () => {
     const { store } = open()
     const { gen, revision, commit } = begin(store)
     commit([seg(1, 'alpha')], 1)
-    store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false, isOpen: true })
-    const { result, transactions } = counted(() => store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false, isOpen: true }))
+    store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })
+    const { result, transactions } = counted(() => store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false }))
     expect(transactions).toBe(0)
-    expect(result).toEqual({ watermark: 1, revision, isRemoved: false })
+    expect(result).toEqual({ watermark: 1, revision, isRemoved: false, logSize: null })
   })
 
   it('别的连接正拿着写锁：没变的会话照常返回进度，不报忙', () => {
@@ -412,7 +413,7 @@ describe('没变就不写', () => {
     other.exec('BEGIN IMMEDIATE')
     try {
       expect(store.prepare(V1, 'dict-1', HOME)).toMatchObject({ write: { gen } })
-      expect(store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })).toEqual({ watermark: -1, revision, isRemoved: false })
+      expect(store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })).toEqual({ watermark: -1, revision, isRemoved: false, logSize: null })
     } finally {
       other.exec('ROLLBACK')
       other.close()
@@ -420,17 +421,29 @@ describe('没变就不写', () => {
   })
 
   it.each([
-    ['工作目录', { cwd: '/w/other', isSubagent: false }, { cwd: '/w/other', is_subagent: 0, is_open: 0 }],
-    ['是不是子代理', { cwd: '/w/app', isSubagent: true }, { cwd: '/w/app', is_subagent: 1, is_open: 0 }],
-    ['开没开', { cwd: '/w/app', isSubagent: false, isOpen: true }, { cwd: '/w/app', is_subagent: 0, is_open: 1 }],
+    ['工作目录', { cwd: '/w/other', isSubagent: false }, { cwd: '/w/other', is_subagent: 0, log_size: null }],
+    ['是不是子代理', { cwd: '/w/app', isSubagent: true }, { cwd: '/w/app', is_subagent: 1, log_size: null }],
   ] as const)('开始收会话：%s变了，照常写一次，进度不变', (_what, info, row) => {
     const { store } = open()
     const { gen, revision, commit } = begin(store)
     commit([seg(1, 'alpha')], 1)
     const { result, transactions } = counted(() => store.startSession(gen, 's1', info))
     expect(transactions).toBe(1)
-    expect(result).toEqual({ watermark: 1, revision, isRemoved: false })
+    expect(result).toEqual({ watermark: 1, revision, isRemoved: false, logSize: null })
     expect(sessionRow(gen, 's1')).toMatchObject({ ...row, revision, is_removed: 0 })
+  })
+
+  it('日志大小变了只写一次，水位和修订号保持不变', () => {
+    const { store } = open()
+    const { gen, revision, commit } = begin(store)
+    commit([seg(1, 'alpha')], 1)
+    const raw = new DatabaseSync(storePath())
+    const before = raw.prepare('PRAGMA data_version').get()!.data_version
+    store.recordLogSize(gen, 's1', revision, 100)
+    expect(raw.prepare('PRAGMA data_version').get()!.data_version).toBe(Number(before) + 1)
+    raw.close()
+    expect(store.session(gen, 's1')).toEqual({ watermark: 1, revision, isRemoved: false, logSize: 100 })
+    expect(sessionRow(gen, 's1')).toMatchObject({ cwd: '/w/app', is_subagent: 0, log_size: 100, revision, is_removed: 0 })
   })
 
   it('开始收会话：没收过的、移出过的，照常在写事务里从头收', () => {
@@ -438,11 +451,11 @@ describe('没变就不写', () => {
     const { gen, revision } = begin(store)
     const added = counted(() => store.startSession(gen, 's2', { cwd: '/w/app', isSubagent: false }))
     expect(added.transactions).toBe(1)
-    expect(added.result).toMatchObject({ watermark: -1, isRemoved: false })
+    expect(added.result).toMatchObject({ watermark: -1, isRemoved: false, logSize: null })
     store.removeSession('s1')
     const back = counted(() => store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false }))
     expect(back.transactions).toBe(1)
-    expect(back.result).toMatchObject({ watermark: -1, isRemoved: false })
+    expect(back.result).toMatchObject({ watermark: -1, isRemoved: false, logSize: null })
     expect(back.result!.revision).not.toBe(revision)
     expect(sessionRow(gen, 's1')).toMatchObject({ is_removed: 0 })
   })
@@ -635,4 +648,39 @@ it('放行集合下推查询，空集合不打开库，两千个会话不超参�
   expect(store.search(a.gen, 'needle', { weights: WEIGHTS, limit: 60, sessionIds: ids })).toHaveLength(1)
   const unavailable = open({ loadSqlite: () => { throw new Error('不该打开库') } }).store
   expect(unavailable.search(a.gen, 'needle', { weights: WEIGHTS, limit: 60, sessionIds: [] })).toEqual([])
+})
+
+describe('日志大小进度', () => {
+  it('新会话大小为空，只按当前修订号写入，移出后旧修订号不能写回', () => {
+    const { store } = open()
+    const { gen, revision } = begin(store)
+    expect(store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })!.logSize).toBeNull()
+    expect(store.sessionLogSizes(gen)).toEqual(new Map([['s1', null]]))
+    store.recordLogSize(gen, 's1', revision + 1, 10)
+    expect(store.session(gen, 's1')!.logSize).toBeNull()
+    store.recordLogSize(gen, 's1', revision, 20)
+    expect(store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })!.logSize).toBe(20)
+    store.removeSession('s1')
+    store.recordLogSize(gen, 's1', revision, 30)
+    expect(store.sessionLogSizes(gen)).toEqual(new Map())
+    expect(store.session(gen, 's1')!.logSize).toBe(20)
+    const restarted = store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })!
+    expect(restarted.logSize).toBeNull()
+    store.recordLogSize(gen, 's1', revision, 40)
+    expect(store.session(gen, 's1')!.logSize).toBeNull()
+    store.recordLogSize(gen, 's1', restarted.revision, 50)
+    expect(store.sessionLogSizes(gen)).toEqual(new Map([['s1', 50]]))
+    store.prepare({ ...V1, intake: 2 }, 'dict-1', HOME)
+    expect(store.startSession(gen + 1, 's1', { cwd: '/w/app', isSubagent: false })!.logSize).toBeNull()
+  })
+
+  it('写大小遇到写锁时沿库不可用路径抛错，原大小保留', () => {
+    const { store } = open()
+    const { gen, revision } = begin(store)
+    const other = new DatabaseSync(storePath())
+    other.exec('BEGIN IMMEDIATE')
+    try { expect(() => store.recordLogSize(gen, 's1', revision, 30)).toThrow(DialogueStoreUnavailable) }
+    finally { other.exec('ROLLBACK'); other.close() }
+    expect(store.session(gen, 's1')!.logSize).toBeNull()
+  })
 })

@@ -191,7 +191,7 @@ describe('扩查的说明、取消与语义桥边界', () => {
     let failures = 0
     const prepare = DatabaseSync.prototype.prepare
     vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
-      if (bridgeReading && sql.includes('SELECT watermark, revision, is_removed FROM sessions')) {
+      if (bridgeReading && sql.includes('SELECT watermark, revision, log_size, is_removed FROM sessions')) {
         failures++
         throw Object.assign(new Error('database is busy'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
       }

@@ -30,7 +30,7 @@ import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, realpath
 import { isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
-import { createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { memoryCommandResultSchema } from '../../src/gui/contract.ts'
 import { executeSearch } from '../../src/tools/search.ts'
@@ -601,6 +601,13 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
             + ` lastTime=${events.at(-1)?.time}/${cold.lastEventTime} liveInThisProcess=${isLiveHere}`,
         }
       })
+      let logSizeBefore: number | undefined
+      await attempt('SESSION-LOG-SIZE-COLD', async () => {
+        const persistence = ctx.get('sessionPersistence') as { list(): Promise<Array<{ header: { id: string }; sizeBytes?: number }>> } | undefined
+        if (persistence === undefined || handoff.cold === undefined) return { ok: false, detail: '缺少持久化服务或跨进程会话' }
+        logSizeBefore = (await persistence.list()).find(item => item.header.id === handoff.cold!.sessionId)?.sizeBytes
+        return { ok: Number.isSafeInteger(logSizeBefore) && logSizeBefore! > 0, detail: `sizeBytes=${logSizeBefore}` }
+      })
       // H30b 没有会话在跑时投递：把上一个进程留下、本进程从没打开过的会话经 agents.resume 续上，
       // 插件自有来源的 user 消息经 followup 开一轮并落进它的日志。agents.create 对已落盘的 id 报 SessionAlreadyExistsError，这里一并锁住。
       await attempt('H30b-HANDOFF-RESUMED-SESSION', async () => {
@@ -629,6 +636,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         } finally {
           await handle.dispose()
         }
+      })
+      await attempt('SESSION-LOG-SIZE-GROWS', async () => {
+        const persistence = ctx.get('sessionPersistence') as { list(): Promise<Array<{ header: { id: string }; sizeBytes?: number }>> } | undefined
+        if (persistence === undefined || handoff.cold === undefined) return { ok: false, detail: '缺少持久化服务或跨进程会话' }
+        const after = (await persistence.list()).find(item => item.header.id === handoff.cold!.sessionId)?.sizeBytes
+        return { ok: Number.isSafeInteger(after) && logSizeBefore !== undefined && after! > logSizeBefore, detail: `before=${logSizeBefore} after=${after}` }
       })
       finish()
       return
@@ -1424,6 +1437,43 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         detail: `before=${before} afterArchive=${archived} afterUnarchive=${after} keptForRestart=${archivedSessionId === kept}`,
       }
     })
+
+    // 未结束的日志必须先卸下，再从持久化日志冷读，才能检验宿主补出的收尾。
+    for (const isStarted of [false, true]) {
+      await attempt(isStarted ? 'INTERRUPTED-STARTED-TOOL' : 'INTERRUPTED-UNSTARTED-TOOL', async () => {
+        if (!sq || !agentFactory) return { ok: false, detail: '缺少会话查询或创建服务' }
+        const id = `interrupted-${rand()}`
+        const handle = await agentFactory.create({ sessionId: id, meta: { cwd: mkWs('interrupted') } })
+        const session = handle.agent.session
+        let lastSeq: number
+        let flushed: boolean
+        try {
+          session.append('turn/start', { turn: 1 })
+          session.append('step/start', { turn: 1, step: 1 })
+          const message = createAssistantMessage({
+            source: { provider: 'contract', model: 'contract' },
+            content: [{ type: 'tool-call', id: 'pending-call' as never, name: 'read', arguments: '{}' }],
+          })
+          session.append('assistant/message', { turn: 1, step: 1, message, stream: [] }, { surfaceOp: 'append' })
+          if (isStarted) session.append('tool/call', { turn: 1, step: 1, callId: 'pending-call', name: 'read', arguments: '{}' })
+          lastSeq = session.seq - 1
+          flushed = await store.flush(session)
+        } finally {
+          await handle.dispose()
+        }
+        const isDetached = store.get(id) === undefined && agentFactory.get(id) === undefined
+        const events = (await sq.readSession(id)).events
+        const tail = events.filter(e => e.seq > lastSeq)
+        const tool = tail[0]?.data as { message?: { isError?: boolean }; error?: { code?: string } } | undefined
+        const end = tail[2]?.data as { reason?: { kind?: string } } | undefined
+        const expectedCode = isStarted ? 'TOOL_OUTCOME_UNKNOWN' : 'TOOL_NOT_STARTED'
+        const lastTime = events.find(e => e.seq === lastSeq)?.time
+        const isShapeValid = tail.map(e => e.type).join(',') === 'tool/result,step/end,turn/end'
+          && tool?.message?.isError === true && tool.error?.code === expectedCode && end?.reason?.kind === 'interrupted'
+          && tail.every((e, i) => e.seq === lastSeq + i + 1 && e.time === lastTime)
+        return { ok: flushed && isDetached && isShapeValid, detail: `flushed=${flushed} detached=${isDetached} tail=${tail.map(e => e.type).join(',')} code=${tool?.error?.code} reason=${end?.reason?.kind}` }
+      })
+    }
 
     // H28 会话没打开时读事件：经 agents.create 建会话、写一轮、刷盘、卸下；不在 sessions 里之后，sessionQuery 从落盘日志读回
     // 记录（live=false、persisted=true）、事件和来源。卸下的会话交接给第二趟（H27：另一个进程写下的会话）。

@@ -146,27 +146,27 @@ describe('库里有没有这一轮', () => {
   const library = (over: Partial<{ isRebuilding: boolean; isQueued: boolean; isOutOfScope: boolean }> = {}) => ({ isRebuilding: false, isQueued: false, isOutOfScope: false, ...over })
 
   it('收过且水位过了锚终点：有；水位没到、库里没有这个会话的行：还在整理', () => {
-    expect(quoteCoverage({ watermark: 30, revision: 1, isRemoved: false }, library(), 25)).toBe('covered')
-    expect(quoteCoverage({ watermark: 20, revision: 1, isRemoved: false }, library(), 25)).toBe('pending')
+    expect(quoteCoverage({ watermark: 30, revision: 1, logSize: null, isRemoved: false }, library(), 25)).toBe('covered')
+    expect(quoteCoverage({ watermark: 20, revision: 1, logSize: null, isRemoved: false }, library(), 25)).toBe('pending')
     expect(quoteCoverage(undefined, library(), 25)).toBe('pending')
     expect(quoteCoverage(undefined, library({ isRebuilding: true }), 25)).toBe('pending')
   })
 
   it('会话的行标了移出库、也不在待建队列里：没有收录；已重新排进队（取消了不回看）、库在重建：还在整理', () => {
-    expect(quoteCoverage({ watermark: -1, revision: 2, isRemoved: true }, library(), 25)).toBe('not-collected')
-    expect(quoteCoverage({ watermark: -1, revision: 2, isRemoved: true }, library({ isQueued: true }), 25)).toBe('pending')
-    expect(quoteCoverage({ watermark: -1, revision: 2, isRemoved: true }, library({ isRebuilding: true }), 25)).toBe('pending')
+    expect(quoteCoverage({ watermark: -1, revision: 2, logSize: null, isRemoved: true }, library(), 25)).toBe('not-collected')
+    expect(quoteCoverage({ watermark: -1, revision: 2, logSize: null, isRemoved: true }, library({ isQueued: true }), 25)).toBe('pending')
+    expect(quoteCoverage({ watermark: -1, revision: 2, logSize: null, isRemoved: true }, library({ isRebuilding: true }), 25)).toBe('pending')
   })
 
   it('记了整个跳过的会话：没有收录；库在重建时不下这个结论', () => {
-    const skipped = { watermark: SKIPPED_WATERMARK, revision: 1, isRemoved: false }
+    const skipped = { watermark: SKIPPED_WATERMARK, revision: 1, logSize: null, isRemoved: false }
     expect(quoteCoverage(skipped, library(), 25)).toBe('not-collected')
     expect(quoteCoverage(skipped, library({ isRebuilding: true }), 25)).toBe('pending')
   })
 
   it('还一条没收到（没读到日志、还没有自己的事件）：还在整理，在不在队里都一样', () => {
-    expect(quoteCoverage({ watermark: -1, revision: 1, isRemoved: false }, library(), 25)).toBe('pending')
-    expect(quoteCoverage({ watermark: -1, revision: 1, isRemoved: false }, library({ isQueued: true }), 25)).toBe('pending')
+    expect(quoteCoverage({ watermark: -1, revision: 1, logSize: null, isRemoved: false }, library(), 25)).toBe('pending')
+    expect(quoteCoverage({ watermark: -1, revision: 1, logSize: null, isRemoved: false }, library({ isQueued: true }), 25)).toBe('pending')
   })
 
   it('库里没有这个会话的行：上次对账时它就不在收录范围、也没人排它进队，才算没有收录', () => {

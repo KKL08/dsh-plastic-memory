@@ -35,6 +35,34 @@ export type DialogueIntake =
   | { kind: 'rows'; rows: DialogueRow[]; turns: DialogueTurn[]; watermark: number }
   | { kind: 'skipped'; reason: 'unknown-boundary' | 'no-session-id' }
 
+/** 宿主在调用已开始但结果未落盘时使用的错误码。 */
+export const UNKNOWN_TOOL_OUTCOME = 'TOOL_OUTCOME_UNKNOWN'
+/** 宿主在工具调用尚未开始时使用的错误码。 */
+export const UNSTARTED_TOOL = 'TOOL_NOT_STARTED'
+
+/** 自有事件末尾待确认收尾的起点；归属不明时不判，由收录入口整份跳过。 */
+export function pendingTailStart(log: SessionLog): number | undefined {
+  const own = []
+  for (const event of log.events) {
+    if (!Number.isSafeInteger(event.seq)) continue
+    const ownership = isOwnEvent(log, event)
+    if (ownership === 'unknown') return undefined
+    if (ownership) own.push(event)
+  }
+  let index = own.length - 1
+  const last = own[index]
+  const reason = (last?.data as { reason?: { kind?: unknown } } | undefined)?.reason
+  if (last?.type !== 'turn/end' || reason?.kind !== 'interrupted') return undefined
+  if (own[index - 1]?.type === 'step/end') index -= 1
+  while (index > 0) {
+    const event = own[index - 1]!
+    const code = (event.data as { error?: { code?: unknown } } | undefined)?.error?.code
+    if (event.type !== 'tool/result' || (code !== UNKNOWN_TOOL_OUTCOME && code !== UNSTARTED_TOOL)) break
+    index -= 1
+  }
+  return own[index]!.seq
+}
+
 /** 水位之后该收的行；日志按事件顺序传入、序号递增，watermark 首次传 -1，之后传上次处理到的序号。 */
 export function intakeOf(log: SessionLog, watermark: number): DialogueIntake {
   const sessionId = log.header.id
@@ -43,12 +71,14 @@ export function intakeOf(log: SessionLog, watermark: number): DialogueIntake {
   const turns: DialogueTurn[] = []
   let turnSeq: number | undefined
   let nextWatermark = watermark
+  const pending = pendingTailStart(log)
   for (const event of log.events) {
     const seq = event.seq
     if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) continue
     const own = isOwnEvent(log, event)
     if (own === 'unknown') return { kind: 'skipped', reason: 'unknown-boundary' }
     if (!own) continue
+    if (pending !== undefined && seq >= pending) continue
     nextWatermark = Math.max(nextWatermark, seq)
     const time = Number.isFinite(event.time) ? { at: event.time } : {}
     // 水位之前的轮起点也要保留，后半轮的新消息仍归到这一轮。

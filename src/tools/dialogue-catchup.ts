@@ -11,7 +11,7 @@ import type { HostSession, HostSessionEntry } from './host-session.ts'
 /**
  * 对话记录库的追赶编排：把宿主会话日志里的消息收进库。
  *
- * - 一次「追」分四步：按当前规则备好库 → 对账（库里有、现在不该有的会话移出；该有、还没收的排队）→ 追点名的会话
+ * - 一次「追」分四步：按当前规则备好库 → 对账（库里有、现在不该有的会话移出；该有、还没收或日志变了的排队）→ 追点名的会话
  *   （检索前是当前会话和开着的会话）→ 在剩下的时间里推进待建队列。每一步都看时限，到点就停，剩下的留给下一次。
  * - 一个会话的日志整份读一次，按消息条数切批提交；批与批之间让出事件循环。每批提交前都看一眼：功能还开着、
  *   库没被删。同步检查之后紧接着同步提交，中间不让出，所以本进程里删库之后不会再写进去。
@@ -19,8 +19,8 @@ import type { HostSession, HostSessionEntry } from './host-session.ts'
  *   照常整份读一次，收期间新增的事件、没有新事件就出队。库里的代、修订号和水位对不上就不用它，照常整份读。
  * - 几个进程、几次调用同时追同一个会话不加锁：提交时库核对代、修订号和起算水位，对不上的那一批作废，这次不再追它。
  * - 读不到日志的会话留在队尾，不当成会话没了；会话没了只由对账（宿主列得出会话清单时）认定。队里只剩读不到的，这一代照样算建完。
- * - 宿主读日志、列会话清单最多等 CATCHUP_LOG_READ_TIMEOUT_MS，超时按读不到、列不出处理：检索和后台推进都不会被一次挂住的读取卡住；
- *   超时的调用底层没结束前，同一个会话的日志、会话清单不再重新请求。
+ * - 宿主读日志、列会话清单和日志大小最多等 CATCHUP_LOG_READ_TIMEOUT_MS，超时按读不到、列不出处理：检索和后台推进都不会被一次挂住的读取卡住；
+ *   超时的调用底层没结束前，同一个会话的日志、会话清单和日志大小不再重新请求。
  * - 换了词典：库记下新词典和整词列重算到哪，之后只收按新词典算的批；重算的进度在库里，换进程接着算。
  * - 范围只管收不收：对账只移出宿主那边已经没有的和标了不回看的会话。别的进程按它自己的当前项目收进来的会话，这里不删。
  * - 重建期间新消息写进新的一代，查询读旧的一代，建完才切过去。
@@ -77,7 +77,7 @@ export interface SessionCoverage {
 
 export interface DialogueCatchupDeps {
   store: DialogueRecordStore
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions'>
+  host: Pick<HostSession, 'readSessionLog' | 'listSessions'> & Partial<Pick<HostSession, 'sessionLogSizes'>>
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   tokenizer(): Promise<DialogueTokenizer>
   /** 会话的工作目录属于哪个项目；没有工作目录或解析不出为 undefined。 */
@@ -94,6 +94,8 @@ export interface DialogueCatchupDeps {
   pause?: () => Promise<void>
   batchMessages?: number
 }
+
+type CatchupEntry = HostSessionEntry & { logSize?: number }
 
 type SessionOutcome = 'done' | 'partial' | 'superseded' | 'unreadable' | 'removed' | 'stopped'
 
@@ -124,9 +126,9 @@ export class DialogueCatchup {
   /** 删库、停用一次加一：在途的追赶据此知道自己该停了。 */
   private epoch = 0
   /** 上次对账列到的、范围里该收的会话。 */
-  private eligible = new Map<string, HostSessionEntry>()
+  private eligible = new Map<string, CatchupEntry>()
   /** 上次对账时宿主列得出、没标不回看的全部会话：队里别的进程按它的范围排进来的会话，据此知道还在不在。 */
-  private present = new Map<string, HostSessionEntry>()
+  private present = new Map<string, CatchupEntry>()
   private reconciledAt: number | undefined
   private reconciledGen: number | undefined
   /** 本进程里当过当前会话的项目：它们还没有记忆时也在范围里。 */
@@ -143,7 +145,7 @@ export class DialogueCatchup {
    */
   private snapshot: Pending | undefined
   /**
-   * 超时之后底层还没结束的宿主调用有几笔，键是会话日志（按会话 id，与代无关）或会话清单。宿主不能取消调用：
+   * 超时之后底层还没结束的宿主调用有几笔，键是会话日志（按会话 id，与代无关）、会话清单或日志大小。宿主不能取消调用：
    * 有挂着的就不再发起新的，直接按超时处理；每笔底层调用结束（成功或失败）减一，归零才放行。
    */
   private readonly hung = new Map<string, number>()
@@ -186,7 +188,7 @@ export class DialogueCatchup {
         // 当前会话不等对账：对账这一次没做成时，它也要能搜到自己的原话
         // 当前会话认不出属于哪个项目（没有工作目录）时不在范围里，不收；结果里如实说没追到
         // 其余开着的会话按上次开始追的时刻从早到晚排，没追过的最前，同一时刻按宿主清单的顺序
-        const focus = new Map<string, HostSessionEntry>()
+        const focus = new Map<string, CatchupEntry>()
         if (workspace !== undefined) focus.set(current.sessionId, { id: current.sessionId, cwd: workspace, isSubagent: current.isSubagent, isLive: true })
         const live = [...this.eligible.values()].filter(e => e.isLive && !focus.has(e.id))
         const focusedAt = (id: string) => this.focusedAt.get(id) ?? Number.MIN_SAFE_INTEGER
@@ -329,7 +331,7 @@ export class DialogueCatchup {
   }
 
   /**
-   * 对账：按宿主此刻的会话清单，把宿主那边已经没有的、标了不回看的会话移出，范围里还没收的排进待建队列。
+   * 对账：按宿主此刻的会话清单，把宿主那边已经没有的、标了不回看的会话移出，范围里没收过、开着或日志大小变了的排进待建队列。
    * 范围是记忆根见过的项目加上本进程里当过当前会话的项目。宿主列不出清单、或超时没列出来时这一次不对账。返回这次对账列到的会话清单。
    */
   private async reconcile(prepared: Prepared, alive: () => boolean): Promise<HostSessionEntry[] | undefined> {
@@ -337,7 +339,10 @@ export class DialogueCatchup {
     const gen = prepared.state.write.gen
     const isDue = this.reconciledGen !== gen || this.reconciledAt === undefined || this.now() - this.reconciledAt >= RECONCILE_INTERVAL_MS
     if (!isDue) return undefined
-    const [listed, known, marked] = await Promise.all([this.bounded('list', () => this.deps.host.listSessions()), this.deps.knownWorkspaces(), this.deps.noReview.sessionIds()])
+    const [listed, known, marked, sizes] = await Promise.all([
+      this.bounded('list', () => this.deps.host.listSessions()), this.deps.knownWorkspaces(), this.deps.noReview.sessionIds(),
+      this.bounded('sizes', () => this.deps.host.sessionLogSizes?.() ?? Promise.resolve(null)),
+    ])
     if (listed === null || listed === TIMED_OUT) return undefined
     const scope = new Set([...known, ...this.currentWorkspaces])
     const workspaces = new Map<string | undefined, Promise<string | undefined>>()
@@ -346,26 +351,28 @@ export class DialogueCatchup {
       if (found === undefined) workspaces.set(cwd, found = this.deps.workspaceOf(cwd))
       return found
     }
-    const eligible = new Map<string, HostSessionEntry>()
-    const present = new Map<string, HostSessionEntry>()
+    const eligible = new Map<string, CatchupEntry>()
+    const present = new Map<string, CatchupEntry>()
     for (const entry of listed) {
       if (marked.has(entry.id)) continue
       const workspace = await workspaceOf(entry.cwd)
-      present.set(entry.id, { ...entry, cwd: workspace })
-      if (workspace !== undefined && scope.has(workspace)) eligible.set(entry.id, { ...entry, cwd: workspace })
+      // 每次对账另建条目，在途读取仍用它开始之前观察到的大小。
+      const current = { ...entry, cwd: workspace, logSize: sizes === null || sizes === TIMED_OUT ? undefined : sizes.get(entry.id) }
+      present.set(entry.id, current)
+      if (workspace !== undefined && scope.has(workspace)) eligible.set(entry.id, current)
     }
     if (!alive()) return undefined
-    const stored = new Set(store.sessionIds(gen))
-    const everStored = new Set([...stored, ...(prepared.state.read.gen === gen ? [] : store.sessionIds(prepared.state.read.gen))])
+    const stored = store.sessionLogSizes(gen)
+    const everStored = new Set([...stored.keys(), ...(prepared.state.read.gen === gen ? [] : store.sessionIds(prepared.state.read.gen))])
     const removed = [...everStored].filter(id => !present.has(id))
     for (const id of removed) {
       store.removeSession(id)
       this.forget(id)
     }
-    // 没收过的要建；现在开着的后面还有新消息；上次收的时候开着、现在关了的要收一次尾巴
-    const wasOpen = store.openSessionIds(gen)
-    const toQueue = [...eligible.values()].filter(e => !stored.has(e.id) || e.isLive).map(e => e.id)
-    store.enqueue(gen, [...new Set([...toQueue, ...wasOpen.filter(id => eligible.has(id))])])
+    const toQueue = [...eligible.values()].filter(e => !stored.has(e.id) || e.isLive
+      || (e.logSize !== undefined && e.logSize !== stored.get(e.id))
+      || (e.logSize === undefined && !e.isLive && this.eligible.get(e.id)?.isLive)).map(e => e.id)
+    if (toQueue.length > 0) store.enqueue(gen, toQueue)
     this.eligible = eligible
     this.present = present
     this.reconciledAt = this.now()
@@ -445,13 +452,13 @@ export class DialogueCatchup {
    * 没交完的留给下一次；交完上次的批返回 partial、不出队，下一次推进再整份读一次。
    */
   private async catchUpSession(
-    prepared: Prepared, entry: HostSessionEntry, isOver: () => boolean, alive: () => boolean, isFromQueue: boolean,
+    prepared: Prepared, entry: CatchupEntry, isOver: () => boolean, alive: () => boolean, isFromQueue: boolean,
   ): Promise<SessionOutcome> {
     const { store } = this.deps
     const gen = prepared.state.write.gen
     // 先拿修订号，再看有没有标不回看，最后才读日志。拿到修订号之后会话被移出（标了不回看、宿主那边删了），
     // 修订号就换了，后面的提交对不上，不会把它写回来；在那之前标的，下面这一查查得到
-    const session = store.startSession(gen, entry.id, { cwd: entry.cwd, isSubagent: entry.isSubagent, isOpen: entry.isLive })
+    const session = store.startSession(gen, entry.id, { cwd: entry.cwd, isSubagent: entry.isSubagent })
     if (session === undefined) return 'superseded'
     if (await this.deps.noReview.isMarkedNoReview(entry.id)) {
       if (!alive()) return 'stopped'
@@ -475,12 +482,14 @@ export class DialogueCatchup {
     if (intake.kind === 'skipped') {
       // 分不清哪些消息是它自己的：整个会话不收，记下来（检索据此说没有收录），也不再排队
       if (!alive()) return 'stopped'
+      if (entry.logSize !== undefined && entry.logSize !== session.logSize) store.recordLogSize(gen, entry.id, session.revision, entry.logSize)
       store.markSkipped(gen, entry.id, session.revision)
       store.dequeue(gen, entry.id)
       return 'done'
     }
     if (intake.rows.length === 0 && intake.turns.length === 0 && intake.watermark === session.watermark) {
-      // 这次没有新事件：不写库；在队里的照常出队
+      // 这次没有新事件：只记读前大小，在队里的照常出队
+      if (entry.logSize !== undefined && entry.logSize !== session.logSize) store.recordLogSize(gen, entry.id, session.revision, entry.logSize)
       if (store.isQueued(gen, entry.id)) store.dequeue(gen, entry.id)
       return 'done'
     }
@@ -493,6 +502,7 @@ export class DialogueCatchup {
     if (outcome === 'partial' && isFromQueue) this.keep(pending, alive)
     if (outcome !== 'done') return outcome
     if (!alive()) return 'stopped'
+    if (entry.logSize !== undefined && entry.logSize !== session.logSize) store.recordLogSize(gen, entry.id, session.revision, entry.logSize)
     // 开着的会话留在队里的事由对账管：这里追完就出队，下次对账见它还开着会再排进来
     store.dequeue(gen, entry.id)
     return 'done'

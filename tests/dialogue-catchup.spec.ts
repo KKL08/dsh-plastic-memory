@@ -298,11 +298,12 @@ describe('有界批次和待建队列', () => {
     expect(dump(r.store, done.gen, 'old')).toHaveLength(12)
   })
 
-  it('上次收的时候还开着的会话，关了之后再收一次尾巴', async () => {
+  it('会话关闭前日志增长，下一次对账收到尾部', async () => {
     const w = world()
     w.host.add('cur', turn(0, '当前', '好'), { isLive: true })
     w.host.add('peer', turn(0, '另一个窗口的第一轮', '好'), { isLive: true })
-    const { catchup, store } = rig(w)
+    const sizes = () => new Map([...w.host.sessions].map(([id, s]) => [id, Buffer.byteLength(JSON.stringify(s.events))]))
+    const { catchup, store } = rig(w, { host: { ...w.host, sessionLogSizes: async () => sizes() } })
     await catchup.beforeSearch(CURRENT, 1_000, 1_000)
     const peer = w.host.sessions.get('peer')!
     peer.events.push(...turn(4, '关窗前的最后一轮', '好'))
@@ -310,7 +311,7 @@ describe('有界批次和待建队列', () => {
     w.clock.now += RECONCILE_INTERVAL_MS
     const r = ready(await catchup.advance(1_000))
     expect(find(store, r.gen, '最后一轮')).toEqual(['peer#5:关窗前的最后一轮'])
-    expect(store.openSessionIds(r.gen)).toEqual(['cur'])
+    expect(store.sessionLogSizes(r.gen)).toEqual(sizes())
   })
 
   it('检索前追赶超过时限：先用已有的，报没追完和覆盖情况', async () => {

@@ -95,6 +95,8 @@ export interface DialogueSessionState {
   watermark: number
   revision: number
   isRemoved: boolean
+  /** 最近一次完整读取之前观察到的日志字节数；尚未记过为 null。 */
+  logSize: number | null
 }
 
 /** 会话自己的两样属性，查询时用来筛。 */
@@ -288,10 +290,10 @@ export class DialogueRecordStore {
   }
 
   /**
-   * 开始（或接着）收一个会话，返回它的水位和修订号。isOpen 记下这个会话此刻是不是开着。没收过的从 -1 起；移出过的换一个修订号从头收。
+   * 开始（或接着）收一个会话，返回它的水位、修订号和日志大小。没收过的从 -1 起；移出过的换一个修订号从头收。
    * 这一代不在了返回 undefined。
    */
-  startSession(gen: number, sessionId: string, info: DialogueSessionInfo & { isOpen?: boolean }): DialogueSessionState | undefined {
+  startSession(gen: number, sessionId: string, info: DialogueSessionInfo): DialogueSessionState | undefined {
     // 先只读看一眼：不用写就不拿写锁。要写时进事务再看一次，期间别人可能已经改了
     return this.run(db => sessionWithoutWrite(db, gen, sessionId, info) ?? inTransaction(db, () => {
       if (!hasGeneration(db, gen)) return undefined
@@ -300,15 +302,14 @@ export class DialogueRecordStore {
       const existing = sessionOf(db, gen, sessionId)
       const cwd = info.cwd ?? null
       const isSubagent = info.isSubagent ? 1 : 0
-      const isOpen = info.isOpen === true ? 1 : 0
       if (existing !== undefined && !existing.isRemoved) {
-        db.prepare('UPDATE sessions SET cwd = ?, is_subagent = ?, is_open = ? WHERE gen = ? AND session_id = ?').run(cwd, isSubagent, isOpen, gen, sessionId)
+        db.prepare('UPDATE sessions SET cwd = ?, is_subagent = ? WHERE gen = ? AND session_id = ?').run(cwd, isSubagent, gen, sessionId)
         return existing
       }
       const revision = newRevision()
-      db.prepare('INSERT OR REPLACE INTO sessions(gen, session_id, watermark, revision, cwd, is_subagent, is_open, is_removed) VALUES (?, ?, -1, ?, ?, ?, ?, 0)')
-        .run(gen, sessionId, revision, cwd, isSubagent, isOpen)
-      return { watermark: -1, revision, isRemoved: false }
+      db.prepare('INSERT OR REPLACE INTO sessions(gen, session_id, watermark, revision, cwd, is_subagent, is_removed) VALUES (?, ?, -1, ?, ?, ?, 0)')
+        .run(gen, sessionId, revision, cwd, isSubagent)
+      return { watermark: -1, revision, isRemoved: false, logSize: null }
     }))
   }
 
@@ -372,9 +373,17 @@ export class DialogueRecordStore {
     }))
   }
 
-  /** 上次收的时候还开着的会话：开着的会话后面还会有新消息，关了之后要再收一次尾巴。 */
-  openSessionIds(gen: number): string[] {
-    return this.run(db => (db.prepare('SELECT session_id FROM sessions WHERE gen = ? AND is_removed = 0 AND is_open = 1 ORDER BY session_id').all(gen) as Array<{ session_id: string }>).map(r => r.session_id))
+  /** 这一代未移出的会话及其日志大小；null 表示还没有完整读取的大小记录。 */
+  sessionLogSizes(gen: number): Map<string, number | null> {
+    return this.run(db => new Map((db.prepare('SELECT session_id, log_size FROM sessions WHERE gen = ? AND is_removed = 0 ORDER BY session_id').all(gen) as Array<{ session_id: string; log_size: number | null }>).map(r => [r.session_id, r.log_size])))
+  }
+
+  /** 完整读取后记下读前的大小；修订号变了或会话移出后不写。调用方先排除大小未变的情况，免拿写锁。 */
+  recordLogSize(gen: number, sessionId: string, revision: number, size: number): void {
+    this.run(db => {
+      db.prepare('UPDATE sessions SET log_size = ? WHERE gen = ? AND session_id = ? AND revision = ? AND is_removed = 0')
+        .run(size, gen, sessionId, revision)
+    })
   }
 
   /** 把会话排进这一代的待建队列，已经在队里的不重复排。 */
@@ -615,22 +624,22 @@ function preparedWithoutWrite(db: DatabaseSync, versions: DialogueVersions, sess
 }
 
 /**
- * 开始收会话这一步不用写：这一代在，已有这个会话的行、没被移出，工作目录、是不是子代理、开没开三项都和这次相同。
+ * 开始收会话这一步不用写：这一代在，已有这个会话的行、没被移出，工作目录、是不是子代理都和这次相同。
  * 不用写时返回已有进度，要写返回 undefined。
  */
-function sessionWithoutWrite(db: DatabaseSync, gen: number, sessionId: string, info: DialogueSessionInfo & { isOpen?: boolean }): DialogueSessionState | undefined {
+function sessionWithoutWrite(db: DatabaseSync, gen: number, sessionId: string, info: DialogueSessionInfo): DialogueSessionState | undefined {
   if (!hasGeneration(db, gen)) return undefined
-  const row = db.prepare('SELECT watermark, revision, cwd, is_subagent, is_open, is_removed FROM sessions WHERE gen = ? AND session_id = ?').get(gen, sessionId) as
-    { watermark: number; revision: number; cwd: string | null; is_subagent: number; is_open: number; is_removed: number } | undefined
+  const row = db.prepare('SELECT watermark, revision, cwd, is_subagent, log_size, is_removed FROM sessions WHERE gen = ? AND session_id = ?').get(gen, sessionId) as
+    { watermark: number; revision: number; cwd: string | null; is_subagent: number; log_size: number | null; is_removed: number } | undefined
   if (row === undefined || row.is_removed === 1) return undefined
-  const isSame = row.cwd === (info.cwd ?? null) && row.is_subagent === (info.isSubagent ? 1 : 0) && row.is_open === (info.isOpen === true ? 1 : 0)
-  return isSame ? { watermark: row.watermark, revision: row.revision, isRemoved: false } : undefined
+  const isSame = row.cwd === (info.cwd ?? null) && row.is_subagent === (info.isSubagent ? 1 : 0)
+  return isSame ? { watermark: row.watermark, revision: row.revision, isRemoved: false, logSize: row.log_size } : undefined
 }
 
 function sessionOf(db: DatabaseSync, gen: number, sessionId: string): DialogueSessionState | undefined {
-  const row = db.prepare('SELECT watermark, revision, is_removed FROM sessions WHERE gen = ? AND session_id = ?').get(gen, sessionId) as
-    { watermark: number; revision: number; is_removed: number } | undefined
-  return row === undefined ? undefined : { watermark: row.watermark, revision: row.revision, isRemoved: row.is_removed === 1 }
+  const row = db.prepare('SELECT watermark, revision, log_size, is_removed FROM sessions WHERE gen = ? AND session_id = ?').get(gen, sessionId) as
+    { watermark: number; revision: number; log_size: number | null; is_removed: number } | undefined
+  return row === undefined ? undefined : { watermark: row.watermark, revision: row.revision, isRemoved: row.is_removed === 1, logSize: row.log_size }
 }
 
 /** 删一个会话在各代里的行（会话表那一行留给调用方处理）。 */
@@ -659,7 +668,7 @@ function openStore(sqlite: SqliteModule, path: string): DatabaseSync {
       inTransaction(db, () => {
         db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         db.exec('CREATE TABLE IF NOT EXISTS generations(gen INTEGER PRIMARY KEY, segment_rule INTEGER NOT NULL, tokenizer INTEGER NOT NULL, intake INTEGER NOT NULL, dictionary TEXT NOT NULL, is_read INTEGER NOT NULL, is_complete INTEGER NOT NULL, w_rewrite_after INTEGER)')
-        db.exec('CREATE TABLE IF NOT EXISTS sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, is_open INTEGER NOT NULL DEFAULT 0, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))')
+        db.exec('CREATE TABLE IF NOT EXISTS sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, log_size INTEGER, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))')
         db.exec('CREATE TABLE IF NOT EXISTS segments(id INTEGER PRIMARY KEY AUTOINCREMENT, gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, seq INTEGER NOT NULL, segment INTEGER NOT NULL, at REAL, speaker TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(gen, session_id, seq, segment))')
         db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(w, b, c, tokenize = 'unicode61')")
         db.exec('CREATE TABLE IF NOT EXISTS turns(gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, at REAL, PRIMARY KEY(gen, session_id, turn_seq))')
@@ -669,7 +678,7 @@ function openStore(sqlite: SqliteModule, path: string): DatabaseSync {
     }
     try {
       db.prepare('SELECT gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete, w_rewrite_after FROM generations LIMIT 1').get()
-      db.prepare('SELECT gen, session_id, watermark, revision, cwd, is_subagent, is_open, is_removed FROM sessions LIMIT 1').get()
+      db.prepare('SELECT gen, session_id, watermark, revision, cwd, is_subagent, log_size, is_removed FROM sessions LIMIT 1').get()
       db.prepare('SELECT id, gen, session_id, turn_seq, seq, segment, at, speaker, text FROM segments LIMIT 1').get()
       db.prepare('SELECT rowid, w, b, c FROM segments_fts LIMIT 1').get()
       db.prepare('SELECT gen, session_id, turn_seq, at FROM turns LIMIT 1').get()
