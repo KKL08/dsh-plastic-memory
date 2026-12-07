@@ -211,7 +211,12 @@ Upgrading from 0.2.0:
   sub-agent memory to its parent or child conversation, with the
   conversation's title, start time and event counts. Each quoted message in a
   search result carries a reference: `memory_source` with `messageRef` shows
-  the whole message, up to 8,000 characters, with the turns around it.
+  the whole message, up to 8,000 characters, with the turns around it, and
+  ends with cursors for reading further in either direction. Adding `window`,
+  `mode`, `cursor`, `query` or `include: all` to the reference reads the
+  conversation's events instead, with a window of up to 24 events around the
+  message, paging in both directions, keyword search, and tool calls with
+  their results; each entry is cut at 400 characters.
 
 #### Saving
 - `memory_save` can record when a fact happened or held true (`factTime`),
