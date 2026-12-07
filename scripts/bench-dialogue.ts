@@ -115,8 +115,8 @@ export type DialogueBenchCorpus = (typeof DIALOGUE_BENCH_CORPORA)[number]
 /** shaped 语料四种查询的名字和说法；耗时、分阶段、候选统计按查询各出一组行。 */
 const SHAPED_QUERY_LABELS = { q2: '2 个词', q5: '5 个词', q20: '20 个词', pressure: '压力样例 3 个词' } as const
 type ShapedQueryKind = keyof typeof SHAPED_QUERY_LABELS
-/** 分阶段计时包的库方法；端到端减去它们的耗时之和记作库外。 */
-export const PHASE_METHODS = ['search', 'countMessages', 'segmentsOf', 'turnsOf'] as const
+/** 分阶段包含查库和装填；端到端减去这些阶段的耗时，余量沿用库外统计列。 */
+export const PHASE_METHODS = ['search', 'countMessages', 'segmentsOf', 'turnsOf', 'neighborsOf', 'buildWindows'] as const
 const queryItems = (kind: ShapedQueryKind) => {
   const label = `原话查询（${SHAPED_QUERY_LABELS[kind]}）`
   return {
@@ -136,11 +136,17 @@ const queryItems = (kind: ShapedQueryKind) => {
     [`${kind}MatchRows`]: { label: `${label}全文匹配行数（不带 LIMIT，各次 search 合计）`, unit: '行' },
   } as Record<string, DialogueBenchItem>
 }
-/** 压力样例目标消息不在候选里时，名次一栏写它。 */
-export const NOT_IN_CANDIDATES = '未进候选'
 /** shaped 语料会话档多出的行。 */
 export const SHAPED_TIER_ITEMS = {
   ...queryItems('q2'), ...queryItems('q5'), ...queryItems('q20'), ...queryItems('pressure'),
+  expandedP50: { label: '原查询加三组固定扩查词端到端中位数', unit: 'ms' },
+  expandedP95: { label: '原查询加三组固定扩查词端到端 p95', unit: 'ms' },
+  neighbors300P50: { label: '取邻居（最多 300 个目标）中位数', unit: 'ms' },
+  neighbors300P95: { label: '取邻居（最多 300 个目标）p95', unit: 'ms' },
+  neighbors1200P50: { label: '取邻居（最多 1200 个目标）中位数', unit: 'ms' },
+  neighbors1200P95: { label: '取邻居（最多 1200 个目标）p95', unit: 'ms' },
+  windowsP50: { label: '窗口装填（最多 300 条四段消息）中位数', unit: 'ms' },
+  windowsP95: { label: '窗口装填（最多 300 条四段消息）p95', unit: 'ms' },
   pressureRare: { label: '压力样例：只含罕见标识符的短消息', unit: '条' },
   pressureSingle: { label: '压力样例：另两个词各自单独出现的短消息（每个词）', unit: '条' },
   pressureTargetRank: { label: '压力样例：目标消息在候选消息里的名次', unit: '名' },
@@ -149,7 +155,7 @@ export const SHAPED_TIER_ITEMS = {
   bothPrunedOk: { label: '两者都查（带已知裁剪阈值）：成功', unit: '次' },
   bothPrunedDegraded: { label: '两者都查（带已知裁剪阈值）：降级', unit: '次' },
   bothPrunedTimeout: { label: '两者都查（带已知裁剪阈值）：超时', unit: '次' },
-} as Record<string, DialogueBenchItem> & Record<`${ShapedQueryKind}${'P50' | 'P95' | 'OutsideMs' | 'Segments' | 'Messages' | 'MaxPerMessage' | 'MatchRows'}` | `${ShapedQueryKind}${Capitalize<(typeof PHASE_METHODS)[number]>}${'Calls' | 'Ms'}` | 'pressureRare' | 'pressureSingle' | 'pressureTargetRank' | `bothPruned${'P50' | 'P95' | 'Ok' | 'Degraded' | 'Timeout'}`, DialogueBenchItem>
+} as Record<string, DialogueBenchItem>
 /** 带已知裁剪阈值那一项用的阈值：取宿主缺省阈值 8192 的整数量级，和原话评测用的相同。 */
 export const BENCH_PRUNER_THRESHOLD_CHARS = 8000
 
@@ -328,6 +334,22 @@ function options() {
 
 async function main() {
   const { tiers, rounds, corpus } = options()
+  // 只在基准子进程计时真实调用，业务代码保持原样；钩子在模块加载前安装。
+  const timingHook = `import { registerHooks } from 'node:module';
+registerHooks({ load(url, context, nextLoad) {
+  const result = nextLoad(url, context);
+  if (!url.endsWith('/src/search/dialogue-windows.ts')) return result;
+  const source = typeof result.source === 'string' ? result.source : new TextDecoder().decode(result.source);
+  const measured = source.replace('export function buildWindows(', 'function measuredBuildWindows(');
+  if (measured === source) throw new Error('buildWindows 计时替换未命中');
+  return { ...result, source: measured + \`
+export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
+  const start = performance.now();
+  try { return measuredBuildWindows(input) }
+  finally { Reflect.get(globalThis, Symbol.for('dialogue.bench.windowTime'))?.(performance.now() - start) }
+}
+\` };
+} });`
   const rows: string[] = [], verdicts: string[] = []
   let failed = false
   for (const [tier, scale] of tiers) {
@@ -345,7 +367,7 @@ async function main() {
     const concurrentReady: Array<ReturnType<typeof fork>> = []
     let concurrentStart = 0, concurrentElapsed = 0
     const worker = (mode: string, db: string, count: number) => new Promise<Record<string, number | string>>((resolve, reject) => {
-      const child = fork(fileURLToPath(new URL('./bench-dialogue-worker.ts', import.meta.url)), [], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+      const child = fork(fileURLToPath(new URL('./bench-dialogue-worker.ts', import.meta.url)), [], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], execArgv: [...process.execArgv, '--import', 'data:text/javascript,' + encodeURIComponent(timingHook)] })
       workers.add(child)
       let stderr = '', result: Record<string, number | string>
       child.stderr!.on('data', chunk => { stderr += chunk })

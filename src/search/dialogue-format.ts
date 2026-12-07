@@ -131,19 +131,9 @@ export function coverageNote(coveredUntil: number): string {
   return `对话记录库覆盖到 ${formatValidity(coveredUntil)}`
 }
 
-/** 预算装不下时结果末尾的说明；两个数都是 0 时没有这一行。 */
-export function omittedNote(omittedTurns: number, partialTurns: number): string | undefined {
-  const parts = [
-    omittedTurns > 0 ? `${omittedTurns} 轮完全没放进来` : undefined,
-    partialTurns > 0 ? `${partialTurns} 轮只放了一部分` : undefined,
-  ].filter(x => x !== undefined)
-  if (parts.length === 0) return undefined
-  return `还有 ${parts.join('、')}。要接着看：换更具体的关键词再搜，或用 memory_source 带上引用看某条消息的更多内容。`
-}
-
-/** 输出长度到了上限、按装填顺序从后往前省掉独立原话段时，接在省略说明后面。原话不按 offset 翻页。 */
-export function droppedSegmentsNote(count: number): string {
-  return `因输出长度另省掉 ${count} 段原话；原话不支持 offset 翻页，可以换更具体的关键词再搜，或用 memory_source 带上引用看某条消息。`
+/** 最终没有给出命中段的消息数，供继续检索或按引用展开。 */
+export function omittedNote(omitted: number): string | undefined {
+  return omitted > 0 ? `另有 ${omitted} 条命中没有列出，换更具体的词再搜，或用 memory_source 按引用展开已列出的消息。` : undefined
 }
 
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {
@@ -218,3 +208,6 @@ export function dialogueTermHitNote(counts: readonly TermHitCount[], commonTerms
   const zero = counts.filter(c => c.count === 0).map(c => c.label)
   return head + (zero.length === 0 ? '' : `范围内一条都没命中的：${list(zero)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${list(commonTerms)}。`)
 }
+
+/** 在上下文里的命中省略正文，只告知消息条数。 */
+export const excludedMessagesNote = (n: number): string => `当前对话里还有 ${n} 条消息也含这些词，它们还在上下文里，没有列出。`

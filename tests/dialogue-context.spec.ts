@@ -71,12 +71,12 @@ it('上下文里的同消息各段不当候选或背景，同会话旧消息和�
   const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
   expect(retrieval.kind).toBe('ready')
   if (retrieval.kind !== 'ready') throw new Error('未检索')
-  expect(retrieval.hits.map(hit => [hit.sessionId, hit.seq])).toEqual(expect.arrayContaining([['cur', 1], ['cur', 12], ['other', 11]]))
-  expect(retrieval.hits.filter(hit => hit.sessionId === 'cur' && hit.seq === 11)).toEqual([])
+  expect(retrieval.messages.map(hit => [hit.sessionId, hit.seq])).toEqual(expect.arrayContaining([['cur', 1], ['cur', 12], ['other', 11]]))
+  expect(retrieval.messages.filter(hit => hit.sessionId === 'cur' && hit.seq === 11)).toEqual([])
   const result = await finishDialogue(retrieval, dialogue)
-  expect(result.groups.flatMap(group => group.turns.flatMap(turn => turn.messages.map(message => [group.sessionId, message.seq]))))
+  expect(result.windows.flatMap(window => window.messages.map(message => [window.sessionId, message.seq])))
     .toEqual(expect.arrayContaining([['cur', 1], ['cur', 12], ['other', 11]]))
-  expect(result.groups.find(group => group.sessionId === 'cur')!.turns.flatMap(turn => turn.messages.map(message => message.seq))).toEqual([1, 12])
+  expect(result.windows.find(group => group.sessionId === 'cur')!.messages.map(message => message.seq)).toEqual([1, 12])
 })
 
 it('七十段当前上下文命中在全词查询的 LIMIT 前排除，另一会话的全词段直接入选', async () => {
@@ -90,8 +90,8 @@ it('七十段当前上下文命中在全词查询的 LIMIT 前排除，另一会
   expect(query.mock.results[0]!.value).toMatchObject([{ sessionId: 'other', seq: 11 }])
   expect(result.kind).toBe('ready')
   if (result.kind !== 'ready') throw new Error('未检索')
-  expect(result.candidates).toMatchObject([{ sessionId: 'other', tier: 'all' }])
-  expect(result.candidates).toHaveLength(1)
+  expect(result.messages).toMatchObject([{ sessionId: 'other', tier: 'all' }])
+  expect(result.messages).toHaveLength(1)
   expect(query).toHaveBeenCalledTimes(1)
 })
 
@@ -107,7 +107,7 @@ it.each([
   expect(result.kind).toBe('ready')
   if (result.kind !== 'ready') throw new Error('未检索')
   expect([...result.allowed]).toEqual(['other'])
-  expect(result.hits.map(hit => hit.sessionId)).toEqual(['other'])
+  expect(result.messages.map(hit => hit.sessionId)).toEqual(['other'])
   expect(result.notes).toContain(NOTE)
 })
 
@@ -116,7 +116,7 @@ it('当前会话不在放行范围时不加未查当前会话的说明', async (
   context.session.handle = undefined
   entries[0]!.cwd = '/other'
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
-  expect(result.groups.map(group => group.sessionId)).toEqual(['other'])
+  expect(result.windows.map(group => group.sessionId)).toEqual(['other'])
   expect(result.notes).not.toContain(NOTE)
 })
 
@@ -125,8 +125,8 @@ it('子 agent 只搜自己的旧消息，当前上下文和父会话都不参与
   context.delegation = { parentSessionId: 'other', agentName: 'helper', task: '查原话' }
   entries[0]!.isSubagent = true
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
-  expect(result.groups.map(group => group.sessionId)).toEqual(['cur'])
-  expect(result.groups[0]!.turns.flatMap(turn => turn.messages.map(message => message.seq))).toEqual([1, 12])
+  expect(result.windows.map(group => group.sessionId)).toEqual(['cur'])
+  expect(result.windows[0]!.messages.map(message => message.seq)).toEqual([1, 12])
 })
 
 it.each(['both', 'memory'] as const)('%s 路径附原话时排除上下文，保留同轮已移出上下文的回答', async source => {
@@ -152,7 +152,7 @@ it('列会话期间上下文变化时仍按检索开始的序号过滤', async (
   const { context, dialogue, host, entries } = await setup({ surface: { nodes } })
   host.listSessions.mockImplementation(async () => { nodes.push(12); return entries })
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
-  expect(result.groups.find(group => group.sessionId === 'cur')!.turns.flatMap(turn => turn.messages.map(message => message.seq))).toEqual([1, 12])
+  expect(result.windows.find(group => group.sessionId === 'cur')!.messages.map(message => message.seq)).toEqual([1, 12])
 })
 
 it('只查记忆时读取记忆期间上下文变化，附原话仍使用请求开始的清单', async () => {
@@ -173,4 +173,55 @@ it.each(['both', 'memory'] as const)('%s 路径拿不到上下文时不附当前
   const result = await executeSearch({ query: 'alpha beta', source }, fakeExec(), deps)
   expect(result.hits[0]!.quote).toBeUndefined()
   expect(renderSearchResult(result).split(NOTE)).toHaveLength(2)
+})
+
+it.each([false, true])('上下文里的命中按消息去重计数，工具结果开关为 %s', async includeTools => {
+  const { context, dialogue, add } = await setup({ surface: { nodes: [11, 12, 21] } })
+  db.removeSession('cur')
+  add('cur', [
+    { seq: 11, turnSeq: 10, text: 'alpha beta' },
+    { seq: 11, turnSeq: 10, segment: 1, text: 'alpha beta' },
+    { seq: 12, turnSeq: 10, speaker: 'assistant', text: 'alpha beta' },
+    { seq: 21, turnSeq: 20, speaker: 'tool', text: 'alpha beta' },
+  ])
+  const count = vi.spyOn(db, 'countExcluded')
+  const result = await searchDialogue({ query: 'alpha beta' }, context, { ...dialogue, includeTools: () => includeTools })
+  expect(result.notes).toContain(`当前对话里还有 ${includeTools ? 3 : 2} 条消息也含这些词，它们还在上下文里，没有列出。`)
+  expect(count).toHaveBeenCalledTimes(1)
+})
+
+it('上下文没有匹配消息时不加排除说明，读不到上下文时不做排除计数', async () => {
+  const { context, dialogue } = await setup({ surface: { nodes: [21] } })
+  const count = vi.spyOn(db, 'countExcluded')
+  const empty = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
+  expect(count).toHaveBeenCalledTimes(1)
+  expect(empty.notes.join('')).not.toContain('条消息也含这些词')
+  count.mockClear()
+  const unknown = await searchDialogue({ query: 'alpha beta' }, { ...context, session: { ...context.session, handle: {} } }, dialogue)
+  expect(count).not.toHaveBeenCalled()
+  expect(unknown.notes.join('')).toContain(NOTE)
+})
+
+it('放宽后的排除计数只用保留词的 OR 查询，扩查不重复计数', async () => {
+  const { context, dialogue, add, tokenizer, gen } = await setup({ surface: { nodes: [11, 12] } })
+  db.removeSession('cur'); db.removeSession('other')
+  add('cur', [{ seq: 11, turnSeq: 10, text: 'alpha' }, { seq: 12, turnSeq: 10, text: 'beta' }])
+  add('other', [{ seq: 1, turnSeq: 0, text: 'alpha' }, ...Array.from({ length: 20 }, (_, i) => ({ seq: i + 2, turnSeq: 0, text: 'unrelated' }))])
+  const count = vi.spyOn(db, 'countExcluded')
+  const result = await searchDialogue({ query: 'alpha beta absentword' }, context, dialogue)
+  expect(result.notes).toContain('当前对话里还有 2 条消息也含这些词，它们还在上下文里，没有列出。')
+  expect(count.mock.calls[0]!.slice(0, 2)).toEqual([gen, ['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR ')])
+  const { queryAndRank, messageReader } = await import('../src/tools/dialogue-search.ts')
+  const filter = createContextFilter(context)
+  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext))
+  expect(count).toHaveBeenCalledTimes(1)
+})
+
+it('当前会话不在放行范围时不计数，也不透露上下文命中条数', async () => {
+  const { context, dialogue, host } = await setup()
+  host.listSessions.mockResolvedValue([{ id: 'other', cwd: '/proj', isSubagent: false, isLive: false }])
+  const count = vi.spyOn(db, 'countExcluded')
+  const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
+  expect(count).not.toHaveBeenCalled()
+  expect(result.notes.join('')).not.toContain('条消息也含这些词')
 })

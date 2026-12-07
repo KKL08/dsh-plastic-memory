@@ -9,15 +9,13 @@ import { createContextFilter, finishDialogue, retrieveDialogue, renderDialogueSe
 import type { DialogueFusionInput, DialogueSearchDeps } from '../src/tools/dialogue-search.ts'
 import { renderSearchResult, type SearchContext } from '../src/tools/search.ts'
 import { finalizeSearch } from '../src/tools/search-budget.ts'
-import { DIALOGUE_AS_DATA_NOTE } from '../src/search/dialogue-format.ts'
+import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_ASSEMBLED_NOTE, DIALOGUE_SEGMENT_GAP, omittedNote } from '../src/search/dialogue-format.ts'
 import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
 import { quoteTurnKey } from '../src/search/memory-quotes.ts'
-import { sqliteProbe, type SqliteProbe } from './helpers/sqlite-probe.ts'
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
 let db: DialogueRecordStore
-let probe: SqliteProbe
-beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-fill-')); probe = sqliteProbe(); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG, loadSqlite: () => probe.module }) })
+beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-output-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
 afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
 type Row = Pick<DialogueSegmentInput, 'seq' | 'turnSeq' | 'text'> & Partial<DialogueSegmentInput> & { sessionId?: string }
 async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], includeTools = false) {
@@ -41,30 +39,31 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const deps: DialogueSearchDeps = { store: db, host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, handle: { surface: { nodes } } } }
   const retrieval = await retrieveDialogue({ query }, context, deps, createContextFilter(context))
-  if (retrieval.kind !== 'ready' || !('candidates' in retrieval)) throw new Error('未就绪')
-  const ordered = [...retrieval.candidates].sort((a, b) => a.turnSeq - b.turnSeq).map((turn, rank) => ({ ...turn, rank }))
-  const finish = (budget = 1500, input: DialogueFusionInput = {}) => finishDialogue(retrieval, { ...deps, budget: () => budget }, { candidates: ordered, ...input })
-  return { finish, retrieval, ordered, deps, tokenizer, context }
+  if (retrieval.kind !== 'ready') throw new Error('未就绪')
+  const finish = (budget = 1500, input: DialogueFusionInput = {}) => finishDialogue(retrieval, { ...deps, budget: () => budget }, input)
+  return { finish, retrieval, deps, context }
 }
 const row = (turnSeq: number, seq: number, text: string, extra: Partial<Row> = {}): Row => ({ turnSeq, seq, text, ...extra })
 
-it('名次跨会话交替时按甲乙甲输出，只合并名次相邻的同会话标题', async () => {
-  const { finish, ordered } = await setup([
-    row(0, 1, 'alpha beta', { sessionId: 'a' }), row(10, 11, '隔开的背景', { sessionId: 'a', speaker: 'user' }), row(20, 21, 'alpha beta', { sessionId: 'a' }),
-    row(10, 11, 'alpha beta', { sessionId: 'b' }), row(30, 31, 'alpha beta', { sessionId: 'a' }),
+it('不同会话的窗口按名次交替，只有连续的同会话窗口共用标题', async () => {
+  const { finish } = await setup([
+    row(0, 1, 'alpha beta', { sessionId: 'a', at: 400 }),
+    row(10, 11, 'alpha beta', { sessionId: 'b', at: 300 }),
+    row(20, 21, 'alpha beta', { sessionId: 'a', at: 200 }),
+    row(30, 31, 'alpha beta', { sessionId: 'a', at: 100 }),
+    ...[2, 3, 4, 5, 22, 23, 24, 25].map(seq => row(0, seq, '隔开的原话', { sessionId: 'a', speaker: 'user' })),
   ])
-  const order = [['a', 0], ['b', 10], ['a', 20], ['a', 30]]
-  const candidates = order.map(([id, seq], rank) => ({ ...ordered.find(t => t.sessionId === id && t.turnSeq === seq)!, rank }))
-  const result = await finish(1500, { candidates })
-  expect(result.groups.map(g => g.sessionId)).toEqual(['a', 'b', 'a'])
+  const result = await finish()
+  expect(result.windows.map(window => window.sessionId)).toEqual(['a', 'b', 'a', 'a'])
   const text = renderDialogueSearch(result)
   expect(text.match(/标题a/g)).toHaveLength(2)
-  expect(text.indexOf('a#1')).toBeLessThan(text.indexOf('b#11'))
-  expect(text.indexOf('b#11')).toBeLessThan(text.indexOf('a#21'))
-  expect(text.indexOf('a#21')).toBeLessThan(text.indexOf('a#31'))
+  expect(text.indexOf('a#1〕')).toBeLessThan(text.indexOf('b#11'))
+  expect(text.indexOf('b#11')).toBeLessThan(text.indexOf('a#21〕'))
+  expect(text.indexOf('a#21〕')).toBeLessThan(text.indexOf('a#31〕'))
+  expect(text.slice(text.indexOf('a#21〕'), text.indexOf('a#31〕'))).toContain(DIALOGUE_SEGMENT_GAP)
 })
 
-it('一轮内按序号显示背景和命中，只有命中消息在引用前列词', async () => {
+it('同窗按序号显示邻居和命中，只有命中消息在引用前列词', async () => {
   const { finish } = await setup([row(0, 1, '先问', { speaker: 'user' }), row(0, 2, 'beta alpha')])
   const text = renderDialogueSearch(await finish())
   expect(text).toContain('用户：先问〔引用 s#1〕')
@@ -73,32 +72,38 @@ it('一轮内按序号显示背景和命中，只有命中消息在引用前列�
   expect(text.match(/命中：/g)).toHaveLength(1)
 })
 
-it('完整背景同时是后面轮的命中时仍标出命中词', async () => {
+it('邻居本身同时命中时按命中标词且只出现一次', async () => {
   const { finish } = await setup([row(0, 1, 'alpha beta'), row(10, 11, 'alpha beta', { speaker: 'user' })])
   const text = renderDialogueSearch(await finish())
   expect(text).toContain('用户：alpha beta 命中：alpha、beta〔引用 s#11〕')
   expect(text.match(/s#11/g)).toHaveLength(1)
 })
 
-it('一小截及截断背景都带节选引用，提问行紧挨片段前且没有单独标注', async () => {
-  const { finish } = await setup([row(0, 1, '背景'.repeat(300), { speaker: 'user' }), row(0, 2, 'alpha beta'), row(10, 11, '隔轮'), row(20, 21, '后面的提问', { speaker: 'user' }), row(20, 22, 'alpha ' + '答'.repeat(400))], 'alpha beta gamma')
+it('多段命中和截断邻居带自己的节选引用，邻近用户原话单独成行', async () => {
+  const { finish } = await setup([
+    row(0, 1, '背'.repeat(300), { speaker: 'user' }), row(0, 1, '邻居第二段', { speaker: 'user', segment: 1 }),
+    row(0, 2, 'alpha beta'), row(10, 11, '隔轮'), row(20, 21, '后面的提问', { speaker: 'user' }),
+    row(20, 22, 'alpha ' + '答'.repeat(400)), row(20, 22, '没有命中的后半', { segment: 1 }),
+  ], 'alpha beta gamma')
   const text = renderDialogueSearch(await finish())
-  expect(text).toContain('可用 memory_source 带上引用 s#1 看更多内容）')
-  expect(text).toContain('问：后面的提问\n助手：alpha ')
-  expect(text).toContain('命中：alpha（节选，这条消息共 1 段，可用 memory_source 带上引用 s#22 看更多内容）')
-  expect(text.split('\n').find(line => line.startsWith('问：'))).toBe('问：后面的提问')
+  expect(text).toContain('背'.repeat(200) + '…（节选，这条消息共 2 段，可用 memory_source 带上引用 s#1 看更多内容）')
+  expect(text).toContain('用户：后面的提问〔引用 s#21〕\n助手：alpha ' + '答'.repeat(400))
+  expect(text).toContain('命中：alpha（节选，这条消息共 2 段，可用 memory_source 带上引用 s#22 看更多内容）')
+  expect(text).not.toContain('问：')
 })
 
-it('没有助手命中的片段不加提问行，但仍标节选', async () => {
+it('单段用户命中给全文，无关助手消息作为邻居照常引用', async () => {
   const { finish } = await setup([row(0, 1, 'alpha', { speaker: 'user' }), row(0, 2, '没有命中的回答')], 'alpha beta gamma')
   const text = renderDialogueSearch(await finish())
+  expect(text).toContain('用户：alpha 命中：alpha〔引用 s#1〕')
+  expect(text).toContain('助手：没有命中的回答〔引用 s#2〕')
   expect(text).not.toContain('问：')
-  expect(text).toContain('命中：alpha（节选，这条消息共 1 段，可用 memory_source 带上引用 s#1 看更多内容）')
+  expect(text).not.toContain('节选')
 })
 
 it('放宽计数来自范围内消息，候选之外的命中也计入并点名常见词', async () => {
   const { finish, retrieval } = await setup(Array.from({ length: 80 }, (_, i) => row(i * 10, i * 10 + 1, i === 0 ? 'alpha beta' : 'alpha')), 'alpha beta gamma')
-  expect(retrieval.hits.length).toBeLessThan(80)
+  expect(retrieval.messages).toHaveLength(1)
   const text = renderDialogueSearch(await finish())
   expect(text).toContain('没有一条消息含全部关键词，以下按含词多少排。')
   expect(text).toContain('各关键词在范围内出现的消息条数：alpha 80 条、beta 1 条、gamma 0 条（含这次对话）。')
@@ -107,27 +112,34 @@ it('放宽计数来自范围内消息，候选之外的命中也计入并点名�
   expect(text).toContain('命中：alpha、beta')
 })
 
-it.each([5, 70])('首轮有 %s 个缺词轮时说明总数，候选截过则写至少', async count => {
+it.each([5, 70, 301])('首轮有 %s 条缺词消息时保留候选池上限，不加缺词条数说明', async count => {
   const { finish, retrieval } = await setup(Array.from({ length: count }, (_, i) => row(i * 10, i * 10 + 1, 'alpha')), 'alpha beta gamma')
   const text = renderDialogueSearch(await finish())
-  expect(text).toContain(count === 5 ? '共 5 轮只含部分关键词，下面只列前 3 轮。' : '至少 50 轮只含部分关键词，下面只列前 3 轮。')
-  expect(retrieval.candidates).toHaveLength(count === 5 ? 5 : 50)
+  expect(text).not.toContain('只含部分关键词')
+  expect(text).not.toContain('下面只列前')
+  expect(retrieval.messages).toHaveLength(Math.min(count, 300))
+  expect(retrieval.relaxation.partialMessages).toBe(Math.min(count, 300))
+  expect(retrieval.relaxation.isLimited).toBe(count > 300)
 })
 
-it('第一名跨段凑齐时用凑齐说明，命中词并集按原查询顺序显示', async () => {
-  const { finish } = await setup([row(0, 1, 'beta'), row(0, 1, 'alpha', { segment: 1 })])
-  const text = renderDialogueSearch(await finish())
+it('第一名跨段凑齐时用凑齐说明，候选按查询顺序、展示按给出的段序合并命中词', async () => {
+  const { finish, retrieval } = await setup([row(0, 1, 'beta'), row(0, 1, 'alpha', { segment: 1 })])
+  expect(retrieval.messages[0]!.matched).toEqual(['alpha', 'beta'])
+  const result = await finish()
+  expect(result.windows[0]!.messages[0]!.matched).toEqual(['beta', 'alpha'])
+  const text = renderDialogueSearch(result)
   expect(text).toContain('没有一段原话同时含全部关键词，排第一的那条消息在不同段里含全部关键词，其余按含词多少排。')
   expect(text).not.toContain('有的不是完整的词')
-  expect(text).toContain('命中：alpha、beta')
+  expect(text).toContain('命中：beta、alpha〔引用 s#1〕')
 })
 
 it('放宽说明和消息条数在命中全附到记忆时仍然显示', async () => {
-  const { finish, ordered } = await setup([row(0, 1, 'alpha'), row(0, 1, 'beta', { segment: 1 })])
-  const result = await finish(1500, { attached: new Set(ordered.map(t => quoteTurnKey(t.sessionId, t.turnSeq))) })
-  expect(result.groups).toEqual([])
+  const { finish, retrieval } = await setup([row(0, 1, 'alpha'), row(0, 1, 'beta', { segment: 1 })])
+  const result = await finish(1500, { attached: new Set(retrieval.messages.map(message => quoteTurnKey(message.sessionId, message.turnSeq))) })
+  expect(result.windows).toEqual([])
+  expect(result.merged.map(segment => segment.segment).toSorted()).toEqual([0, 1])
   const text = renderDialogueSearch(result)
-  expect(text).toContain('没有一条消息含全部关键词，以下按含词多少排。')
+  expect(text).toContain(DIALOGUE_ASSEMBLED_NOTE)
   expect(text).toContain('alpha 1 条、beta 1 条')
 })
 
@@ -135,7 +147,7 @@ it.each([false, true])('当前会话上下文可读为 %s 时，只有参与范�
   const { deps, context } = await setup([row(0, 1, 'alpha')], 'alpha beta')
   context.session.handle = readable ? { surface: { nodes: [] } } : {}
   const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, deps, createContextFilter(context))
-  if (!('candidates' in retrieval)) throw new Error('未就绪')
+  if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const text = renderDialogueSearch(await finishDialogue(retrieval, deps))
   expect(text.includes('（含这次对话）')).toBe(readable)
   expect(text.includes('这次没查当前会话更早的内容')).toBe(!readable)
@@ -159,19 +171,26 @@ it('没追平且零命中时保留覆盖说明而不说没有找到', async () =
   expect(text).not.toContain('过往对话里没有找到。')
 })
 
-it('开头按覆盖与分词及上下文说明、排序、条数、省略的顺序输出', async () => {
+it('窗口前按覆盖、分词、上下文、排序和条数说明，结尾单列完全省略的消息数', async () => {
   const { finish, retrieval } = await setup([row(0, 1, 'alpha'), row(0, 1, 'beta ' + '余'.repeat(600), { segment: 1 }), row(20, 21, 'alpha')], 'alpha beta')
   retrieval.notes = ['覆盖说明', '分词说明', '这次没查当前会话更早的内容']
   const result = await finish(300)
   const text = renderDialogueSearch(result)
-  const lines = ['覆盖说明', '分词说明', '这次没查当前会话更早的内容', '没有一段原话同时含全部关键词', '各关键词在范围内出现的消息条数', '轮只放了一部分']
+  const lines = ['覆盖说明', '分词说明', '这次没查当前会话更早的内容', '没有一段原话同时含全部关键词', '各关键词在范围内出现的消息条数', '<past-dialogue>', '</past-dialogue>', omittedNote(1)!]
+  for (const line of lines) expect(text).toContain(line)
   for (let i = 1; i < lines.length; i++) expect(text.indexOf(lines[i - 1]!)).toBeLessThan(text.indexOf(lines[i]!))
 })
 
-it('被截的助手段命中词取整条消息并集，含未截到的另一段和常见词', async () => {
+it('一部分命中段因预算被收尾去掉时，命中词只来自留下的段', async () => {
   const { finish } = await setup([row(0, 1, 'beta'), row(0, 1, 'alpha', { segment: 1 })], 'alpha beta gamma delta epsilon')
-  const text = renderDialogueSearch(await finish())
-  expect(text).toContain('命中：alpha、beta（节选')
+  const result = await finish()
+  expect(result.windows[0]!.messages[0]).toMatchObject({ isHit: true, givenSegments: 2, segmentCount: 2 })
+  const refit = result.refit!.reassemble(1, () => true, new Set())
+  const words = result.fill!.units[0]!.segment === 0 ? 'beta' : 'alpha'
+  const text = renderDialogueSearch({ ...result, ...refit })
+  expect(text).toContain(`命中：${words}（节选，这条消息共 2 段`)
+  expect(text).not.toContain('命中：alpha、beta')
+  expect(text).not.toContain('命中：beta、alpha')
 })
 
 it('只有独立原话时渲染层不写引用说明，由输出收尾写一次', async () => {
@@ -183,12 +202,12 @@ it('只有独立原话时渲染层不写引用说明，由输出收尾写一次'
   expect(text).toContain(DIALOGUE_AS_DATA_NOTE + '\n<past-dialogue>')
 })
 
-it('同轮背景虽也含检索词，但没有作为另一轮代表命中时不加命中标注', async () => {
+it('同轮的两条消息都命中时分别按自己的命中词标注', async () => {
   const { finish } = await setup([row(0, 1, 'alpha', { speaker: 'user' }), row(0, 2, 'alpha beta')], 'alpha beta gamma')
   const text = renderDialogueSearch(await finish())
-  expect(text).toContain('用户：alpha〔引用 s#1〕')
+  expect(text).toContain('用户：alpha 命中：alpha〔引用 s#1〕')
   expect(text).toContain('助手：alpha beta 命中：alpha、beta〔引用 s#2〕')
-  expect(text.match(/命中：/g)).toHaveLength(1)
+  expect(text.match(/命中：/g)).toHaveLength(2)
 })
 
 it('没有放宽的全词结果不加排序、条数或缺词轮数说明', async () => {
@@ -211,7 +230,7 @@ it('没追平且两个检索项都未命中时只给覆盖说明，不断言零�
   retrieval.isComplete = false
   retrieval.notes = ['对话记录库还没追完，覆盖时间暂不可用。']
   expect(retrieval.relaxation.isRelaxed).toBe(true)
-  expect(retrieval.hits).toEqual([])
+  expect(retrieval.messages).toEqual([])
   const text = renderDialogueSearch(await finish())
   expect(text).not.toContain('0 条')
   expect(text).not.toContain('一条都没命中')

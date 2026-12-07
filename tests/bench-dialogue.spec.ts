@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   BENCH_SKIPPED, BENCH_TABLE_HEADER, CONCURRENT_VERDICT, FOCUS_VERDICT, HUGE_TIER_ITEMS, SESSION_TIER_ITEMS, syntheticSessionLog,
-  SHAPED_TIER_ITEMS, SHAPED_QUERIES, PRESSURE_WORDS, PRESSURE_RARE_MESSAGES, NOT_IN_CANDIDATES, pressureLayout, pressureTargetOf, shapedSessionLog,
+  SHAPED_TIER_ITEMS, SHAPED_QUERIES, PRESSURE_WORDS, PRESSURE_RARE_MESSAGES, pressureLayout, pressureTargetOf, shapedSessionLog,
 } from '../scripts/bench-dialogue.ts'
 import { intakeOf } from '../src/search/dialogue-intake.ts'
 import { dialogueTerms, hasAllTerms, rankSegments } from '../src/search/dialogue-rank.ts'
@@ -195,16 +195,27 @@ describe('小规模跑一遍 shaped 语料的基准', () => {
     if (run !== undefined) await rm(run.tmp, { recursive: true, force: true })
   })
 
+  it('取邻居的两种目标规模和窗口装填各报告中位数与 p95', () => {
+    const rows = tableOf(run)
+    for (const label of ['取邻居（最多 300 个目标）', '取邻居（最多 1200 个目标）', '窗口装填（最多 300 条四段消息）']) {
+      const median = numberOf(rows, 'custom', { label: `${label}中位数` })
+      const p95 = numberOf(rows, 'custom', { label: `${label}p95` })
+      expect(Number.isFinite(median)).toBe(true)
+      expect(median).toBeGreaterThanOrEqual(0)
+      expect(p95).toBeGreaterThanOrEqual(median)
+    }
+  })
+
   it('原有各项照常出行，新增的耗时、分阶段、候选统计、压力样例和带阈值的两者都查各有一行', () => {
     const rows = tableOf(run)
     for (const item of Object.values(SESSION_TIER_ITEMS)) valueOf(rows, 'custom', item)
     for (const item of Object.values(SHAPED_TIER_ITEMS)) {
       const raw = valueOf(rows, 'custom', item)
       expect(rows.find(r => r.tier === 'custom' && r.label === item.label)!.unit).toBe(item.unit)
-      if (item === SHAPED_TIER_ITEMS.pressureTargetRank && raw === NOT_IN_CANDIDATES) continue
       expect(Number.isFinite(Number(raw)), `${item.label}：${raw}`).toBe(true)
       expect(Number(raw)).toBeGreaterThanOrEqual(0)
     }
+    expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS.pressureTargetRank)).toBeGreaterThan(0)
     expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS.pressureRare)).toBe(PRESSURE_RARE_MESSAGES)
     expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS.pressureSingle)).toBe(100)
     for (const kind of ['q2', 'q5', 'q20', 'pressure'] as const) {

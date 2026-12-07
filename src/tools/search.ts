@@ -1,13 +1,14 @@
+import type { DialogueSpeaker } from '../contract-codes.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { resolveSelection } from '../governance/background-llm.ts'
 import { turnOpenerOf, isRealUserMessage, messageText } from '../session-log.ts'
-import { quoteTurnKey } from '../search/memory-quotes.ts'
+import { quoteTurnKey, isSameAsMemory } from '../search/memory-quotes.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { dirname } from 'node:path'
 import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import type { SearchSource } from '../contract-codes.ts'
-import { createContextFilter, retrieveDialogue, finishDialogue, renderDialogueSearch, runPath, catchUpFor, listSessionTable, shareDialogueReads, DIALOGUE_PATH_BUDGET_MS, type DialogueSearchDeps, type FinishedDialogue, type DialogueRetrieval, type DialogueFusionInput, fusedCandidates, queryAndRank, messageReader } from './dialogue-search.ts'
+import { createContextFilter, retrieveDialogue, finishDialogue, renderDialogueSearch, runPath, catchUpFor, listSessionTable, shareDialogueReads, DIALOGUE_PATH_BUDGET_MS, type DialogueSearchDeps, type FinishedDialogue, type DialogueRetrieval, type DialogueFusionInput, queryAndRank, messageReader } from './dialogue-search.ts'
 import { dialogueNote, renderSearchSections, DIALOGUE_QUERY_REQUIRED, MEMORY_QUOTES_UNAVAILABLE } from '../search/dialogue-format.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { MemoryStore, QueryScope } from '../store.ts'
@@ -16,7 +17,7 @@ import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import type { SearchTier } from '../search/ranking.ts'
 import type { MemoryCandidate } from '../search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from './memory-quotes.ts'
-import { segmentKey, groupHitsByTurn, compareTurns, type DialogueTurnCandidate } from '../search/dialogue-rank.ts'
+import { segmentKey, isWeakOrder } from '../search/dialogue-rank.ts'
 import { memoryLabelOf } from '../search/memory-quotes.ts'
 import type { FullTextLedger } from '../search/full-text-ledger.ts'
 import { matchWindows } from '../search/window.ts'
@@ -24,8 +25,8 @@ import { judgeTopHit, matchedTerms, type TermHitCount } from '../search/coverage
 import type { TypeRegistry } from '../type-registry.ts'
 import type { ContextHost } from './host-session.ts'
 import type { DialogueCallCap } from './dialogue-call-cap.ts'
-import { type ExpansionDeps, isWeakRound, parseExpansionGroups, memoryBridgeCandidates, MEMORY_BRIDGE_DEADLINE_MS, EXPANSION_TIMEOUT_MS, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_QUERY_LEAD, EXPANSION_USER_MESSAGE_LEAD, EXPANSION_EXCERPTS_LEAD, EXPANSION_MEMORIES_LEAD, EXPANSION_MEMORY_HINTS, EXPANSION_EXCERPT_TURNS, EXPANSION_PINNED_TURNS, EXPANSION_USER_MESSAGE_MAX_CHARS, EXPANSION_LANE_WEIGHT, EXPANSION_FAILED_NOTE, EXPANSION_MODEL_FALLBACK_NOTE } from './query-expansion.ts'
-import { foldToLine, wrapDialogueQuote, renderDialogueLine, DIALOGUE_SEGMENT_GAP } from '../search/dialogue-format.ts'
+import { type ExpansionDeps, parseExpansionGroups, memoryBridgeCandidates, MEMORY_BRIDGE_DEADLINE_MS, EXPANSION_TIMEOUT_MS, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_QUERY_LEAD, EXPANSION_USER_MESSAGE_LEAD, EXPANSION_EXCERPTS_LEAD, EXPANSION_MEMORIES_LEAD, EXPANSION_MEMORY_HINTS, EXPANSION_EXCERPT_MESSAGES, EXPANSION_USER_MESSAGE_MAX_CHARS, EXPANSION_FAILED_NOTE, EXPANSION_MODEL_FALLBACK_NOTE } from './query-expansion.ts'
+import { foldToLine, wrapDialogueQuote, renderDialogueLine, DIALOGUE_SEGMENT_GAP, SAME_AS_MEMORY_NOTE } from '../search/dialogue-format.ts'
 import { sourceNote, formatIndexLine, injectionText } from '../index-line.ts'
 import { stalenessNote } from '../record-freshness.ts'
 import { exposedPath, maskSecretSurface, maskSecrets } from '../secrets.ts'
@@ -754,10 +755,10 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
         }, remainingMs, now) : undefined
       // 隔离单元返回也会让出；装填前复核，保持首轮库不可用的返回形状。
       const current = dialogue.store.state()
-      if (current.status === 'none' || current.read.gen !== retrieval.gen) return { result: { kind: 'unavailable' as const, notes: [], groups: [] } }
+      if (current.status === 'none' || current.read.gen !== retrieval.gen) return { result: { kind: 'unavailable' as const, notes: [], windows: [] } }
       const top = bridge?.ok ? bridge.value?.top ?? [] : []
       const lane = bridge?.ok ? bridge.value?.lane : undefined
-      const input: DialogueFusionInput = lane !== undefined && lane.items.length > 0 ? { lanes: [lane] } : {}
+      const input: DialogueFusionInput = lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}
       return { result: await finishDialogue(retrieval, dialogue, input), expansionInput: { retrieval, dialogue, ctx, tokenizer, input, top } }
     }
     // 两路候选都出自这一次检索：记忆取自这次读盘，原话取自这次追到的库；融合时不再读记忆
@@ -771,7 +772,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     // 已附在记忆下面的轮对应附它的那条记忆
     for (const [i, block] of blocks.entries()) for (const t of block?.turns ?? []) related.set(t.key, top[i]!.record)
     const input: DialogueFusionInput = {
-      lanes: [lane],
+      memory: lane,
       attached: new Set(blocks.flatMap(b => b?.turns.map(t => t.key) ?? [])),
       given: new Set(blocks.flatMap(b => b?.turns.flatMap(t => t.view.messages.map(m => segmentKey({ sessionId: t.view.sessionId, seq: m.seq, segment: m.segment }))) ?? [])),
       related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: shown.some(c => c.record === record && c.isExcerpt) ? undefined : record.content, memory: record }])),
@@ -791,8 +792,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   let usageTokens: number | undefined
   const state = path.value.expansionInput
   if (state && deps.expansion?.isEnabled() && state.retrieval.allowed.size > 0) {
-    const candidates = firstCandidates(state)
-    const expanded = isWeakRound(candidates) ? await expandDialogue(query, exec, deps.expansion, state, result, candidates) : { result }
+    const expanded = isWeakOrder(state.retrieval.messages) ? await expandDialogue(query, exec, deps.expansion, state, result) : { result }
     result = expanded.result
     usageTokens = expanded.usageTokens
     if (result.kind === 'off') return { ...await memories(), pathNote: dialogueNote('dialogue-source-off'), ...(usageTokens === undefined ? {} : { usageTokens }) }
@@ -814,15 +814,7 @@ interface ExpansionState {
   input: DialogueFusionInput
   top: readonly MemoryCandidate[]
 }
-function firstCandidates(state: ExpansionState): DialogueTurnCandidate[] {
-  return state.input.lanes === undefined ? state.retrieval.candidates : fusedCandidates(state.retrieval, state.input.lanes)
-}
-function shownCandidates(state: ExpansionState, first: FinishedDialogue, candidates: DialogueTurnCandidate[]): DialogueTurnCandidate[] {
-  const shown = new Set(first.groups.flatMap(g => g.turns.map(t => quoteTurnKey(g.sessionId, t.turnSeq))))
-  return candidates.filter(t => shown.has(quoteTurnKey(t.sessionId, t.turnSeq)) && !state.input.attached?.has(quoteTurnKey(t.sessionId, t.turnSeq)))
-    .sort(compareTurns)
-}
-async function expansionRequest(query: string, state: ExpansionState, first: FinishedDialogue, deps: ExpansionDeps, shown: DialogueTurnCandidate[]): Promise<string> {
+async function expansionRequest(query: string, state: ExpansionState, first: FinishedDialogue, deps: ExpansionDeps): Promise<string> {
   const parts = [EXPANSION_QUERY_LEAD + '\n' + foldToLine(query)]
   const { ctx, retrieval } = state
   if (retrieval.allowed.has(ctx.session.id)) {
@@ -835,8 +827,18 @@ async function expansionRequest(query: string, state: ExpansionState, first: Fin
       parts.push(EXPANSION_USER_MESSAGE_LEAD + '\n' + wrapDialogueQuote(renderDialogueLine({ speaker: 'user', at: opener.time, text })))
     }
   }
-  const keys = new Set(shown.slice(0, EXPANSION_EXCERPT_TURNS).map(t => quoteTurnKey(t.sessionId, t.turnSeq)))
-  const lines = first.groups.flatMap(g => g.turns.filter(t => keys.has(quoteTurnKey(g.sessionId, t.turnSeq))).flatMap(t => t.messages.filter(m => keys.has(quoteTurnKey(g.sessionId, m.turnSeq))).map(renderDialogueLine)))
+  const messages: Array<{ sessionId: string; seq: number; speaker: string; at: number | undefined; rank: number; text: string }> = first.windows.flatMap(window => window.messages.filter(message => message.isHit).map(message => ({ ...message,
+    text: message.segments.map(segment => (segment.gapBefore ? DIALOGUE_SEGMENT_GAP : '') + segment.text).join(''),
+  })))
+  const attached = first.fill!.attachedHits.toSorted((a, b) => a.sessionId.localeCompare(b.sessionId) || a.seq - b.seq || a.segment - b.segment)
+  for (const [i, segment] of attached.entries()) {
+    const content = state.input.related?.get(quoteTurnKey(segment.sessionId, segment.turnSeq))?.content
+    const text = isSameAsMemory(segment.text, content) ? SAME_AS_MEMORY_NOTE : segment.text
+    const previous = messages.find(message => message.sessionId === segment.sessionId && message.seq === segment.seq)
+    if (previous) previous.text += (segment.segment !== attached[i - 1]!.segment + 1 ? DIALOGUE_SEGMENT_GAP : '') + text
+    else messages.push({ ...segment, text })
+  }
+  const lines = messages.sort((a, b) => a.rank - b.rank).slice(0, EXPANSION_EXCERPT_MESSAGES).map(message => renderDialogueLine({ ...message, speaker: message.speaker as DialogueSpeaker }))
   if (lines.length) parts.push(EXPANSION_EXCERPTS_LEAD + '\n' + wrapDialogueQuote(lines.join('\n')))
   const hints = state.top.slice(0, EXPANSION_MEMORY_HINTS).map(c => {
     const record = maskSecretSurface(c.record)
@@ -846,36 +848,14 @@ async function expansionRequest(query: string, state: ExpansionState, first: Fin
   if (hints.length) parts.push(EXPANSION_MEMORIES_LEAD + '\n' + hints.join('\n'))
   return parts.join('\n\n')
 }
-function expandedRetrieval(groups: string[], state: ExpansionState, shown: DialogueTurnCandidate[]) {
+function expandedRetrieval(groups: string[], state: ExpansionState) {
   const { retrieval, dialogue, tokenizer, input } = state
-  const rounds = groups.map(q => queryAndRank(q, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages, messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext)))
-  if (rounds.every(r => r.hits.length === 0)) return undefined
-  const original = new Map(retrieval.candidates.map(t => [quoteTurnKey(t.sessionId, t.turnSeq), t]))
-  const hits = new Map(retrieval.candidates.flatMap(t => t.hits.map(h => [segmentKey(h), h] as const)))
-  const added = new Map<string, { hit: DialogueTurnCandidate['hits'][number]; rank: number }>()
-  for (const round of rounds) for (const [i, row] of round.ranked.entries()) {
-    const key = segmentKey(row.segment)
-    if (hits.has(key) || (added.get(key)?.rank ?? Infinity) <= i + 1) continue
-    const turn = original.get(quoteTurnKey(row.segment.sessionId, row.segment.turnSeq))
-    const hit = turn ? { ...row.segment, tier: 'partial' as const, score: Math.max(...turn.hits.map(h => h.score)) + i + 1 } : { ...row.segment, tier: row.tier }
-    added.set(key, { hit, rank: i + 1 })
-  }
-  const candidates = groupHitsByTurn([...hits.values(), ...[...added.values()].map(a => a.hit)])
-  const turnTables: DialogueRetrieval['turnTables'] = new Map()
-  for (const t of candidates) {
-    if (!turnTables.has(t.sessionId)) turnTables.set(t.sessionId, dialogue.store.turnsOf(retrieval.gen, t.sessionId))
-    t.at = turnTables.get(t.sessionId)!.find(row => row.turnSeq === t.turnSeq)?.at
-  }
-  // 扩查读取新段和邻居时用现查轮表，不污染首轮的缓存和失败退回结果。
-  const merged: DialogueRetrieval = { ...retrieval, candidates, turnTables, hits: [...retrieval.hits, ...rounds.flatMap(r => r.hits)], messageOf: messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext) }
-  const lanes = [...input.lanes ?? [], ...rounds.map((r, i) => ({ name: `expansion-${i}`, weight: EXPANSION_LANE_WEIGHT, items: r.ranked.map((row, j) => ({ id: segmentKey(row.segment), turn: quoteTurnKey(row.segment.sessionId, row.segment.turnSeq), rank: j + 1 })) }))]
-  const fused = fusedCandidates(merged, lanes)
-  const pinned = shown.slice(0, EXPANSION_PINNED_TURNS)
-  const keys = pinned.map(t => quoteTurnKey(t.sessionId, t.turnSeq))
-  const ordered = [...keys.map(key => fused.find(t => quoteTurnKey(t.sessionId, t.turnSeq) === key)!), ...fused.filter(t => !keys.includes(quoteTurnKey(t.sessionId, t.turnSeq)))].map((t, rank) => ({ ...t, rank }))
-  return { retrieval: merged, input: { ...input, candidates: ordered } }
+  const rounds = groups.map(query => queryAndRank(query, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages,
+    messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext)))
+  if (rounds.every(round => round.messages.length === 0)) return undefined
+  return { retrieval, input: { ...input, expansions: rounds.map((round, i) => ({ name: `expansion-${i}`, order: round.messages })) } }
 }
-async function expandDialogue(query: string, exec: ToolRunContext, deps: ExpansionDeps, state: ExpansionState, first: FinishedDialogue, candidates: DialogueTurnCandidate[]): Promise<{ result: FinishedDialogue; usageTokens?: number }> {
+async function expandDialogue(query: string, exec: ToolRunContext, deps: ExpansionDeps, state: ExpansionState, first: FinishedDialogue): Promise<{ result: FinishedDialogue; usageTokens?: number }> {
   exec.signal?.throwIfAborted()
   let result = first
   let usageTokens: number | undefined
@@ -892,14 +872,13 @@ async function expandDialogue(query: string, exec: ToolRunContext, deps: Expansi
     signal.addEventListener('abort', onAbort, { once: true })
   })
   const race = <T>(task: Promise<T>) => Promise.race([task, aborted])
-  const off = (): FinishedDialogue => ({ kind: 'off', notes: [], groups: [], merged: [] })
+  const off = (): FinishedDialogue => ({ kind: 'off', notes: [], windows: [], merged: [] })
   try {
     const selected = await race(resolveSelection([EXPANSION_SELECTION_KEY], { selections: deps.selections, catalog: () => deps.host.modelCatalog(), llmFor: s => deps.host.llmForRoute(s) }, () => deps.host.llmOf(exec)))
     signal.throwIfAborted()
     if (selected.llm !== null) {
       fellBack = selected.fellBack
-      const shown = shownCandidates(state, first, candidates)
-      const user = await race(expansionRequest(query, state, first, deps, shown))
+      const user = await race(expansionRequest(query, state, first, deps))
       signal.throwIfAborted()
       const text = await selected.llm.complete({ system: EXPANSION_SYSTEM_PROMPT, user }, signal, t => { usageTokens = (usageTokens ?? 0) + t })
       timer.abort()
@@ -911,7 +890,7 @@ async function expandDialogue(query: string, exec: ToolRunContext, deps: Expansi
         if (!groups.length) throw new Error('扩查没有关键词')
         const current = state.dialogue.store.state()
         if (current.status === 'none' || current.read.gen !== state.retrieval.gen) throw new Error('原话库已变更')
-        const expanded = expandedRetrieval(groups, state, shown)
+        const expanded = expandedRetrieval(groups, state)
         // 碰库前已复核；读标题之后不再增加第三次开关复核。
         if (expanded) result = await finishDialogue(expanded.retrieval, { ...state.dialogue, isEnabled: undefined }, expanded.input)
       }

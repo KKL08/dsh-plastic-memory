@@ -120,6 +120,8 @@ export interface DialogueHit extends DialogueSessionInfo {
 export interface DialogueSearchOptions {
   /** 只搜放行的会话；空数组不打开库。 */
   sessionIds?: readonly string[]
+  /** 各检索项的查询串；按通过过滤的命中段合算消息命中项数，优先取命中项多的消息。 */
+  coverage?: readonly string[]
   limit: number
   /** w、b、c 三列的权重。 */
   weights: readonly [number, number, number]
@@ -131,8 +133,17 @@ export interface DialogueSearchOptions {
   excludeSessionIds?: readonly string[]
   /** 当前会话中已在模型上下文里的消息，在 LIMIT 前排除。 */
   excludeMessages?: { sessionId: string; seqs: readonly number[] }
-  /** 只在这些段内重算分数；空清单不查库。 */
-  onlySegments?: readonly Pick<DialogueHit, 'sessionId' | 'seq' | 'segment'>[]
+}
+
+/** 邻居的第零段和它所属消息的总段数。 */
+export type DialogueNeighbor = Omit<DialogueHit, 'score' | 'cwd' | 'isSubagent'> & { segmentCount: number }
+
+/** 目标两侧最近的消息及再外一条的序号；查不到的项省略。 */
+export interface DialogueNeighbors {
+  before?: DialogueNeighbor
+  beforeBeyond?: number
+  after?: DialogueNeighbor
+  afterBeyond?: number
 }
 
 /** 放行范围内的消息总数和逐检索项消息数；同消息多段只计一次。 */
@@ -429,7 +440,7 @@ export class DialogueRecordStore {
 
   /** 全文检索：match 是调用方用同一套分词拼好的查询式。按相关度从高到低。 */
   search(gen: number, match: string, opts: DialogueSearchOptions): DialogueHit[] {
-    if (opts.sessionIds?.length === 0 || opts.onlySegments?.length === 0) return []
+    if (opts.sessionIds?.length === 0) return []
     return this.run(db => {
       const where: string[] = ['segments_fts MATCH ?', 's.gen = ?']
       const args: Array<string | number> = [match, gen]
@@ -449,19 +460,21 @@ export class DialogueRecordStore {
         where.push('NOT (s.session_id = ? AND s.seq IN (SELECT value FROM json_each(?)))')
         args.push(opts.excludeMessages.sessionId, JSON.stringify(opts.excludeMessages.seqs))
       }
-      if (opts.onlySegments !== undefined) {
-        // 先用现有唯一索引定位候选行；+rowid 保持全文查询只扫一次，避免逐个候选重算词频。
-        where.push("+segments_fts.rowid IN (SELECT id FROM segments WHERE gen = ? AND (session_id, seq, segment) IN (SELECT json_extract(value, '$.sessionId'), json_extract(value, '$.seq'), json_extract(value, '$.segment') FROM json_each(?)))")
-        args.push(gen, JSON.stringify(opts.onlySegments))
-      }
       // 两步共用只读快照；全文索引放在最外层，避免逐段重复计算查询式。
       // 只有工作目录筛选需要在排名前连会话表；其余会话信息等取正文时一起读。
       db.exec('BEGIN')
-      const ranked = db.prepare(`SELECT s.id,
-          bm25(segments_fts, ?, ?, ?) AS score
+      const coverage = opts.coverage
+      const select = `SELECT s.id, s.session_id, s.seq, s.segment, s.at,
+          bm25(segments_fts, ?, ?, ?) AS score${coverage === undefined ? '' : ', ' + coverage.map((_, i) => `(segments_fts.rowid IN (SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?)) AS m${i}`).join(', ')}
         FROM segments_fts CROSS JOIN segments s ON s.id = segments_fts.rowid
         ${opts.cwds !== undefined ? 'JOIN sessions se ON se.gen = s.gen AND se.session_id = s.session_id' : ''}
-        WHERE ${where.join(' AND ')} ORDER BY score, s.at DESC NULLS LAST, s.session_id, s.seq DESC, s.segment LIMIT ?`).all(...opts.weights, ...args, opts.limit) as Array<{ id: number; score: number }>
+        WHERE ${where.join(' AND ')}`
+      // 窗口只聚合通过过滤的命中段，跨段出现的检索项在同一条消息里只计一次。
+      const sql = coverage === undefined
+        ? `${select} ORDER BY score, s.at DESC NULLS LAST, s.session_id, s.seq DESC, s.segment LIMIT ?`
+        : `SELECT id, score FROM (${select}) WINDOW w AS (PARTITION BY session_id, seq)
+          ORDER BY ${coverage.map((_, i) => `MAX(m${i}) OVER w`).join(' + ')} DESC, score, at DESC NULLS LAST, session_id, seq DESC, segment LIMIT ?`
+      const ranked = db.prepare(sql).all(...opts.weights, ...coverage ?? [], ...args, opts.limit) as Array<{ id: number; score: number }>
       const rows = db.prepare(`SELECT s.id, s.session_id, s.turn_seq, s.seq, s.segment, s.at, s.speaker, CAST(s.text AS BLOB) AS text, se.cwd, se.is_subagent
         FROM segments s JOIN sessions se ON se.gen = s.gen AND se.session_id = s.session_id
         WHERE s.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ranked.map(r => r.id))) as unknown as HitRow[]
@@ -480,20 +493,78 @@ export class DialogueRecordStore {
     if (scope.sessionIds.length === 0) return { total: 0, terms: matches.map(() => 0) }
     return this.run(db => {
       const where = 's.gen = ? AND s.session_id IN (SELECT value FROM json_each(?)) AND s.speaker IN (SELECT value FROM json_each(?))'
-      // 同一遍消息聚合同时计总数和各词，利用消息唯一索引的次序，省去逐词分组排序。
-      const flags = matches.map((_, i) => `MAX(s.id IN (SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?)) AS term${i}`)
-      const counts = ['COUNT(*) AS total', ...matches.map((_, i) => `COUNT(CASE WHEN term${i} THEN 1 END) AS term${i}`)]
-      const row = db.prepare(`SELECT ${counts.join(', ')} FROM (
-        SELECT ${['s.session_id', 's.seq', ...flags].join(', ')} FROM segments s WHERE ${where} GROUP BY s.session_id, s.seq
-      )`).get(...matches, gen, JSON.stringify(scope.sessionIds), JSON.stringify(scope.speakers)) as Record<string, number>
-      return { total: row.total!, terms: matches.map((_, i) => row[`term${i}`]!) }
+      const args = [gen, JSON.stringify(scope.sessionIds), JSON.stringify(scope.speakers)]
+      const total = (db.prepare(`SELECT COUNT(*) AS total FROM (
+        SELECT 1 FROM segments s WHERE ${where} GROUP BY s.session_id, s.seq
+      )`).get(...args) as { total: number }).total
+      // 逐项沿命中集合计数，避免把检索项展开成结果列触及列数上限。
+      const count = db.prepare(`SELECT COUNT(*) AS n FROM (
+        SELECT 1 FROM segments_fts CROSS JOIN segments s ON s.id = segments_fts.rowid
+        WHERE segments_fts MATCH ? AND ${where} GROUP BY s.session_id, s.seq
+      )`)
+      const terms = matches.map(match => (count.get(match, ...args) as { n: number }).n)
+      return { total, terms }
     })
+  }
+
+  /** 当前会话仍在上下文里的匹配消息数；同消息多段只计一次，工具结果按说话人范围过滤。 */
+  countExcluded(gen: number, match: string, scope: { speakers: readonly string[]; excludeMessages: NonNullable<DialogueSearchOptions['excludeMessages']> }): number {
+    return this.run(db => (db.prepare(`SELECT COUNT(*) AS n FROM (
+      SELECT s.seq FROM segments_fts CROSS JOIN segments s ON s.id = segments_fts.rowid
+      WHERE segments_fts MATCH ? AND s.gen = ? AND s.session_id = ?
+        AND s.seq IN (SELECT value FROM json_each(?)) AND s.speaker IN (SELECT value FROM json_each(?))
+      GROUP BY s.seq
+    )`).get(match, gen, scope.excludeMessages.sessionId, JSON.stringify(scope.excludeMessages.seqs), JSON.stringify(scope.speakers)) as { n: number }).n)
   }
 
   /** 一个会话里序号在 [fromSeq, toSeq] 的段，按序号、段序号排。拼前后文、按引用展开时用。 */
   segmentsOf(gen: number, sessionId: string, fromSeq: number, toSeq: number): Array<Omit<DialogueHit, 'score' | 'cwd' | 'isSubagent'>> {
     return this.run(db => (db.prepare('SELECT session_id, turn_seq, seq, segment, at, speaker, CAST(text AS BLOB) AS text FROM segments WHERE gen = ? AND session_id = ? AND seq >= ? AND seq <= ? ORDER BY seq, segment')
       .all(gen, sessionId, fromSeq, toSeq) as unknown as SegmentRow[]).map(toSegment))
+  }
+
+  /** 按序号找目标两侧的用户或助手消息。键为 JSON.stringify([sessionId, seq])，没有邻居的目标对应空对象。 */
+  neighborsOf(gen: number, targets: readonly { sessionId: string; seq: number }[], opts: Pick<DialogueSearchOptions, 'excludeMessages'>): Map<string, DialogueNeighbors> {
+    const result = new Map<string, DialogueNeighbors>(targets.map(({ sessionId, seq }) => [JSON.stringify([sessionId, seq]), {}]))
+    if (result.size === 0) return result
+    return this.run(db => {
+      const args: Record<string, number | string> = { $gen: gen, $targets: JSON.stringify(targets) }
+      const { excludeMessages } = opts
+      const exclude = excludeMessages === undefined ? '' : 'AND NOT (s.session_id = $excludeSession AND s.seq IN (SELECT value FROM json_each($excludeSeqs)))'
+      if (excludeMessages !== undefined) {
+        args.$excludeSession = excludeMessages.sessionId
+        args.$excludeSeqs = JSON.stringify(excludeMessages.seqs)
+      }
+      // 每次沿会话内的序号范围取一两行，只读取最近邻居的正文和段数。
+      const selectSide = (side: 'before' | 'after') => {
+        const comparison = side === 'before' ? '<' : '>'
+        const order = side === 'before' ? 'DESC' : 'ASC'
+        const nearest = (column: 'id' | 'seq') => `SELECT s.${column} FROM segments s
+          WHERE s.gen = $gen AND s.session_id = t.session_id AND s.seq ${comparison} t.seq
+            AND s.segment = 0 AND s.speaker IN ('user', 'assistant') ${exclude}
+          ORDER BY s.seq ${order} LIMIT 1`
+        return `SELECT t.seq AS target_seq, '${side}' AS side,
+          (${nearest('id')}) AS neighbor_id, (${nearest('seq')} OFFSET 1) AS beyond
+          FROM targets t`
+      }
+      const rows = db.prepare(`WITH targets AS (
+          SELECT json_extract(value, '$.sessionId') AS session_id, json_extract(value, '$.seq') AS seq FROM json_each($targets)
+        ), neighbors AS (
+          ${selectSide('before')} UNION ALL ${selectSide('after')}
+        )
+        SELECT n.target_seq, n.side, n.beyond, s.session_id, s.turn_seq, s.seq, s.segment, s.at, s.speaker,
+          CAST(s.text AS BLOB) AS text,
+          (SELECT COUNT(*) FROM segments WHERE gen = s.gen AND session_id = s.session_id AND seq = s.seq) AS segment_count
+        FROM neighbors n JOIN segments s ON s.id = n.neighbor_id`).all(args) as unknown as Array<SegmentRow & {
+          target_seq: number; side: 'before' | 'after'; beyond: number | null; segment_count: number
+        }>
+      for (const row of rows) {
+        const neighbors = result.get(JSON.stringify([row.session_id, row.target_seq]))!
+        neighbors[row.side] = { ...toSegment(row), segmentCount: row.segment_count }
+        if (row.beyond !== null) neighbors[row.side === 'before' ? 'beforeBeyond' : 'afterBeyond'] = row.beyond
+      }
+      return result
+    })
   }
 
   /** 一个会话的轮次边界，按先后；没有文本的空轮也在。 */

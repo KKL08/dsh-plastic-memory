@@ -110,6 +110,12 @@ function append(out: string[], tokens: string[]): void {
   for (const tok of tokens) out.push(tok)
 }
 
+/** 按 unicode61 切词，符号作分隔，并折叠带单个变音符的拉丁字母。 */
+export const words = (text: string) => [...text].map(ch => {
+  const decomposed = ch.normalize('NFD')
+  return /^\p{Script=Latin}\p{M}$/u.test(decomposed) ? decomposed[0]! : ch
+}).join('').match(/[\p{L}\p{N}\p{Co}]+/gu) ?? []
+
 function quote(token: string): string {
   return `"${token.replaceAll('"', '""')}"`
 }
@@ -165,9 +171,17 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
         const seg = original.toLowerCase()
         if (forms !== undefined) {
           // 分档从第一个引号取查询词，所以拆分短语必须排在拼合词前面。
-          const phrases = [quote(forms.parts.join(' ')), quote(forms.joined)]
-          // 原样与拼合相同时只计一次，避免重复短语额外累加 bm25。
-          if (seg !== forms.joined) phrases.push(quote(seg))
+          const rawPhrases = [forms.parts.join(' '), forms.joined, seg]
+          // words 对非 ASCII 只是近似切词，保留原样短语才能继续命中旧列中的组合重音。
+          const isAscii = rawPhrases.every(phrase => [...phrase].every(char => char.charCodeAt(0) <= 0x7f))
+          const seen = new Set<string>()
+          const phrases = rawPhrases.filter((phrase, i) => {
+            if (!isAscii) return i < 2 || seg !== forms.joined
+            const key = words(phrase).join(' ')
+            if (seen.has(key)) return false
+            seen.add(key)
+            return true
+          }).map(quote)
           const columns = jieba === undefined ? ['b'] : ['w', 'b']
           terms.push([seg, `(${columns.flatMap(column => phrases.map(phrase => `${column} : ${phrase}`)).join(' OR ')})`])
           continue

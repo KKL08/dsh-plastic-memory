@@ -235,25 +235,25 @@ it.each([[undefined, 6], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] a
   const parts = Array.from({ length: 12 }, (_, i) => `部署${i}` + '甲'.repeat(398))
   const state = db.startSession(gen, id, { cwd: '/proj', isSubagent: false })!
   db.commitBatch({ gen, sessionId: id, revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 12,
-    segments: parts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', text, ...tokenizer.columns(text) })), turns: [{ turnSeq: 0, at: 1000 }] })
+    segments: parts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', at: 1000, text, ...tokenizer.columns(text) })), turns: [{ turnSeq: 0, at: 1000 }] })
   host.listSessions.mockResolvedValue([{ id, cwd: '/proj', isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => configured ?? NaN
   const { searchDialogue } = await import('../src/tools/dialogue-search.ts')
   const result = await searchDialogue({ query: '部署' }, { workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } }, deps.dialogue!)
   expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? 1500)
-  const message = result.groups[0]!.turns[0]!.messages[0]!
-  expect(result.groups[0]!.turns[0]!.at).toBe(1000)
+  const message = result.windows[0]!.messages[0]!
+  expect(message.at).toBe(1000)
   expect(message.segmentCount).toBe(12)
   expect(message.givenSegments).toBe(expectedSegments)
-  expect(message.text).toBe(parts.slice(0, message.givenSegments).join(''))
-  expect(result.fill!.partialTurns).toBe(configured === 3000 ? 0 : 1)
+  expect(message.segments.map(segment => segment.text).join('')).toBe(parts.slice(0, message.givenSegments).join(''))
+  expect(message.givenSegments < message.segmentCount).toBe(configured !== 3000)
   const text = await search(deps, 'dialogue')
   if (configured === 3000) { expect(text).not.toContain('节选'); expect(text).not.toContain('没放进来'); expect(text).not.toContain('只放了一部分') }
   else {
     expect(text).toContain('节选，这条消息共 12 段')
-    expect(text.indexOf('只放了一部分')).toBeLessThan(text.indexOf('<past-dialogue>'))
+    expect(text).not.toContain('另有')
   }
-  const expanded = await executeSource({ messageRef: message.ref }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
+  const expanded = await executeSource({ messageRef: `${message.sessionId}#${message.seq}` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
   expect(renderSourceResult(expanded)).toContain(parts.join(''))
 })
 it('超过八千字符的检索引用仍读得到且明确说明截断', async () => {
@@ -297,7 +297,7 @@ it('追赶开关关闭时退回记忆并说明原话未开启', async () => {
   expect(text).toContain('当前设置是只查记忆'); expect(text).toContain('部署记忆')
   expect(host.listSessions).not.toHaveBeenCalled(); expect(host.readSessionLog).not.toHaveBeenCalled()
 })
-it('第一名给整条和用户背景，工具专有的相邻轮开关打开也不给', async () => {
+it('命中只给匹配段和相邻用户消息，工具邻居不随工具命中开关出现', async () => {
   const { deps, host, gen, tokenizer } = await setup()
   const state = db.startSession(gen, 'neighbors', { cwd: '/proj', isSubagent: false })!
   const rows = [
@@ -310,7 +310,7 @@ it('第一名给整条和用户背景，工具专有的相邻轮开关打开也�
   db.commitBatch({ gen, sessionId: 'neighbors', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 30, segments: rows.map(r => ({ ...r, ...tokenizer.columns(r.text) })), turns: [0, 10, 20].map(turnSeq => ({ turnSeq })) })
   host.listSessions.mockResolvedValue([{ id: 'neighbors', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue')
-  expect(text).toContain('助手：前段部署后段 命中：部署〔引用 neighbors#11〕')
+  expect(text).toContain('助手：部署 命中：部署（节选，这条消息共 3 段，可用 memory_source 带上引用 neighbors#11 看更多内容）')
   expect(text).toContain('用户：前轮'); expect(text).not.toContain('工具邻轮')
   deps.dialogue!.includeTools = () => true
   expect(await search(deps, 'dialogue')).not.toContain('工具：工具邻轮')
@@ -339,12 +339,12 @@ it('追赶接收宿主原始工作目录，放行仍按项目根', async () => {
   expect(await search(deps, 'dialogue')).toContain('s#2')
   expect(workspaceOf).toHaveBeenCalledWith('/proj/sub')
 })
-it('逐词候选最多五十段，关键词说明仍统计范围内全部消息', async () => {
+it('候选最多三百段，关键词说明仍统计范围内全部消息', async () => {
   const { deps, host, add } = await setup()
-  add('many', Array.from({ length: 61 }, () => 'alpha'))
+  add('many', Array.from({ length: 301 }, () => 'alpha'))
   host.listSessions.mockResolvedValue([{ id: 'many', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', 'alpha beta')
-  expect(text).toContain('各关键词在范围内出现的消息条数：alpha 61 条、beta 0 条。')
+  expect(text).toContain('各关键词在范围内出现的消息条数：alpha 301 条、beta 0 条。')
   expect(text).toContain('范围内一条都没命中的：beta。')
 })
 it('路径异步调用一直未结束时在预算到期返回失败', async () => {
@@ -367,12 +367,12 @@ it.each(['hidden', 'gone'])('主会话搜不到受限会话 %s 且引用也拒�
   expect(text).not.toContain(`${id}#`); expect(text).not.toContain('部署保密片段')
   expect(await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })).toMatchObject({ kind: 'forbidden' })
 })
-it('有全词命中时不混入缺词会话，完整命中会话头保留首轮日期', async () => {
+it('有全词命中时不混入缺词会话，完整命中会话头使用首条消息日期', async () => {
   const { deps, host, add } = await setup()
   add('weak', ['部署'])
   add('strong', ['部署 alpha'])
   const connection = new DatabaseSync(join(dir, 'db'))
-  connection.prepare('UPDATE turns SET at = ?').run(Date.UTC(2020, 0, 2)); connection.close()
+  connection.prepare('UPDATE segments SET at = ?').run(Date.UTC(2020, 0, 2)); connection.close()
   host.listSessions.mockResolvedValue(['weak', 'strong'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })))
   host.sessionTitleOf.mockImplementation(async id => id === 'strong' ? '完整命中会话' : '部分命中会话')
   const text = await search(deps, 'dialogue', '部署 alpha')
@@ -380,7 +380,7 @@ it('有全词命中时不混入缺词会话，完整命中会话头保留首轮�
   expect(text).not.toContain('部分命中会话 · 2020-01-02')
   expect(text).not.toContain('weak#1')
 })
-it('预算放不下一整轮时在原话前说明完全省略轮数', async () => {
+it('预算放不下命中消息时在原话末尾说明省略条数', async () => {
   const { deps, host, gen, tokenizer } = await setup()
   const state = db.startSession(gen, 'omitted', { cwd: '/proj', isSubagent: false })!
   const texts = Array.from({ length: 3 }, (_, i) => `部署${i}` + '甲'.repeat(498))
@@ -389,6 +389,46 @@ it('预算放不下一整轮时在原话前说明完全省略轮数', async () =
   host.listSessions.mockResolvedValue([{ id: 'omitted', cwd: '/proj', isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => 600
   const text = await search(deps, 'dialogue')
-  expect(text).toContain('2 轮完全没放进来')
-  expect(text.indexOf('2 轮完全没放进来')).toBeLessThan(text.indexOf('<past-dialogue>'))
+  expect(text).toContain('另有 2 条命中没有列出')
+  expect(text.indexOf('另有 2 条命中没有列出')).toBeGreaterThan(text.indexOf('<past-dialogue>'))
+})
+
+it('两千零四十八个不同单字走完整原话检索后仍能查库', async () => {
+  const { deps, host } = await setup()
+  const { searchDialogue } = await import('../src/tools/dialogue-search.ts')
+  const query = Array.from({ length: 2048 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')
+  const context = await host.contextOf()
+  const result = await searchDialogue({ query }, context, deps.dialogue!)
+  expect(result.kind).toBe('ready')
+  expect(db.state().status).toBe('ready')
+  expect((await searchDialogue({ query: '部署' }, context, deps.dialogue!)).windows).not.toEqual([])
+})
+
+it('三千码点的查询先截断再检索和计数，输出与前两千零四十八码点一致且带说明', async () => {
+  const { deps, host } = await setup()
+  const { searchDialogue, queryAndRank, messageReader, createContextFilter } = await import('../src/tools/dialogue-search.ts')
+  const prefix = `部署 ${'𠀀 '.repeat(1022)}a`
+  expect([...prefix]).toHaveLength(2048)
+  const query = prefix + 'z'.repeat(952)
+  const context = await host.contextOf()
+  const searches = vi.spyOn(db, 'search')
+  const counts = vi.spyOn(db, 'countMessages')
+  const direct = await searchDialogue({ query: prefix }, context, deps.dialogue!)
+  const directSearches = searches.mock.calls.map(call => call[1])
+  const directCounts = counts.mock.calls.map(call => call[1])
+  searches.mockClear(); counts.mockClear()
+  const truncated = await searchDialogue({ query }, context, deps.dialogue!)
+  expect(searches.mock.calls.map(call => call[1])).toEqual(directSearches)
+  expect(counts.mock.calls.map(call => call[1])).toEqual(directCounts)
+  const note = '检索词超过 2048 字符，原话只按前 2048 字符查。'
+  expect(truncated.notes).toContain(note)
+  const { renderDialogueSearch } = await import('../src/tools/dialogue-search.ts')
+  expect(renderDialogueSearch({ ...truncated, notes: truncated.notes.filter(n => n !== note) })).toBe(renderDialogueSearch(direct))
+  expect(truncated.windows).toEqual(direct.windows)
+  expect(truncated.fill).toEqual(direct.fill)
+  expect(truncated.relaxation).toEqual(direct.relaxation)
+  const filter = createContextFilter(context)
+  const tokenizer = await deps.dialogue!.tokenizer()
+  const run = (text: string) => queryAndRank(text, tokenizer, db, 1, ['s'], false, filter.excludeMessages, messageReader(db, 1, false, filter.isInContext))
+  expect(run(query)).toEqual(run(prefix))
 })

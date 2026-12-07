@@ -34,16 +34,17 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, type SearchToolDeps } from '../src/tools/search.ts'
 import { executeSource, MESSAGE_REF_TEXT_CAP } from '../src/tools/source.ts'
-import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, fusedCandidates, listSessionTable, type DialogueFusionInput } from '../src/tools/dialogue-search.ts'
-import { memoryBridgeCandidates } from '../src/tools/query-expansion.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, listSessionTable, type DialogueFusionInput } from '../src/tools/dialogue-search.ts'
+import { memoryBridgeCandidates, EXPANSION_LANE_WEIGHT, EXPANSION_PINNED_MESSAGES } from '../src/tools/query-expansion.ts'
 import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
-import { memoryLane, quoteMemories, withDialogueSegments, finalQuoteBlock, renderQuoteBlock, type MemoryQuotes } from '../src/tools/memory-quotes.ts'
+import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from '../src/tools/memory-quotes.ts'
 import { finalizeSearch } from '../src/tools/search-budget.ts'
-import { segmentKey } from '../src/search/dialogue-rank.ts'
+import { segmentKey, fuseMessages } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, DIALOGUE_BM25_WEIGHTS } from '../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
 import { dialogueBudgetOf, formatMessageRef } from '../src/search/dialogue-format.ts'
 import { isSameAsMemory, memoryLabelOf, MEMORY_QUOTE_LIMIT, MEMORY_QUOTE_BUDGET_TOKENS } from '../src/search/memory-quotes.ts'
+import { estimateTokens } from '../src/snapshot.ts'
 import { messageText } from '../src/session-log.ts'
 import { DIALOGUE_EVAL_QUERIES as queries, DIALOGUE_EVAL_SESSIONS as sessions, DIALOGUE_EVAL_MEMORIES as memories, DIALOGUE_EVAL_CATEGORIES as categories, type DialogueEvalQuery, type EvalMemory, type EvalSession } from '../tests/fixtures/dialogue-eval.ts'
 import { DIALOGUE_SHAPE_QUERIES as shapeQueries, DIALOGUE_SHAPE_SESSIONS as shapeSessions, DIALOGUE_SHAPE_CATEGORIES as shapeCategories } from '../tests/fixtures/dialogue-eval-shapes.ts'
@@ -52,7 +53,7 @@ import { record } from '../tests/helpers/record.ts'
 
 type Source = 'dialogue' | 'both'
 type Weights = readonly [number, number, number]
-type Row = { text: string; refs: string[]; backgroundRefs: string[]; attachedRefs: string[]; memoryIds: string[]; answers: Array<{ ref: string; candidateTurnRank: number; representative?: { ref: string; text: string; tier: string }; matched: string[]; hitRank: number; background: boolean; attached: boolean }>; shape: AnswerShape[] }
+type Row = { relaxed: boolean; partialThree: { tokens: number; given: number }; text: string; refs: string[]; backgroundRefs: string[]; attachedRefs: string[]; memoryIds: string[]; answers: Array<{ ref: string; candidateMessageRank: number; message?: { ref: string; text: string; tier: string }; matched: string[]; hitRank: number; background: boolean; attached: boolean }>; shape: AnswerShape[] }
 type Results = Map<string, Row>
 /** 主题目和形状样例共用的题目外形。 */
 type EvalQuery = Pick<DialogueEvalQuery, 'id' | 'query' | 'answers' | 'distractors'> & { category: string; expectAbsent?: boolean }
@@ -61,8 +62,8 @@ type AnswerShape = { ref: string; isCandidate: boolean; rank: number; position: 
 
 /** 评测用的已知裁剪阈值：取宿主缺省阈值 8192 的整数量级，检索按它算出的输出上限是 7600 字（不带阈值时是 8000 字）。 */
 const EVAL_PRUNER_THRESHOLD_CHARS = 8000
-/** 名次的单位：当前实现的排序单位是轮，换成消息名次时只换 runOne 里取名次这一处。 */
-const RANK_UNIT = 'turn'
+/** 名次的单位：按融合后的消息名次统计。 */
+const RANK_UNIT = 'message'
 const RANK_TOP = 3
 // 按引用展开的提示都以这半句引出（节选、省略、因长度省掉三种说明）。
 const EXPAND_HINT = /memory_source 带上引用/u
@@ -131,8 +132,8 @@ function variant(deps: SearchToolDeps, weights: Weights, budget = 1500): SearchT
   const d = deps.dialogue!
   const store = d.store
   return { ...deps, dialogue: { ...d, budget: () => budget, store: {
-    countMessages: store.countMessages.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
-    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store),
+    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
+    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
     search: (gen, match, opts) => store.search(gen, match, { ...opts, weights }),
   } } }
 }
@@ -142,8 +143,8 @@ async function queryDeps(q: EvalQuery, deps: SearchToolDeps): Promise<SearchTool
   const store = d.store
   const all = (await d.tokenizer()).match(q.query)?.all
   return { ...deps, dialogue: { ...d, includeTools: () => includesTools(q), store: allOnly ? {
-    countMessages: store.countMessages.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
-    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store),
+    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
+    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
     search: (gen, match, opts) => match === all ? store.search(gen, match, opts) : [],
   } : store } }
 }
@@ -156,7 +157,7 @@ async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps): Promi
   const d = deps.dialogue!
   const context = await deps.host.contextOf(exec)
   const retrieval = await retrieveDialogue({ query: q.query }, context, d, createContextFilter(context))
-  assert('candidates' in retrieval, '结构化检索必须成功')
+  assert(retrieval.kind === 'ready', '结构化检索必须成功')
   const tokenizer = await d.tokenizer()
   let input: DialogueFusionInput = {}
   let quotes: MemoryQuotes = { quotes: [] }
@@ -164,7 +165,7 @@ async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps): Promi
   if (source === 'dialogue') {
     const top = await memoryBridgeCandidates({ query: q.query }, context.workspacePath, deps)
     const { lane } = memoryLane(top, q.query, { store: d.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
-    if (lane.items.length > 0) input = { lanes: [lane] }
+    if (lane.items.length > 0) input = { memory: lane }
   } else {
     const found = await findMemoryCandidates({ query: q.query, scope: { kind: 'visible', workspacePath: context.workspacePath } }, deps)
     const top = result.hits.map(hit => {
@@ -181,40 +182,47 @@ async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps): Promi
     const { lane, related } = memoryLane(top, q.query, { store: d.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
     for (const [i, block] of blocks.entries()) for (const turn of block?.turns ?? []) related.set(turn.key, top[i]!.record)
     input = {
-      lanes: [lane], attached: new Set(blocks.flatMap(block => block?.turns.map(turn => turn.key) ?? [])),
+      memory: lane, attached: new Set(blocks.flatMap(block => block?.turns.map(turn => turn.key) ?? [])),
       given: new Set(blocks.flatMap(block => block?.turns.flatMap(turn => turn.view.messages.map(message => segmentKey({ sessionId: turn.view.sessionId, seq: message.seq, segment: message.segment }))) ?? [])),
-      related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: display.some(c => c.record === record && c.isExcerpt) ? undefined : record.content }])),
+      related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: display.some(c => c.record === record && c.isExcerpt) ? undefined : record.content, memory: record }])),
     }
   }
   const finished = await finishDialogue(retrieval, d, input)
   const blocks = quotes.quotes.map(block => block === undefined ? undefined : withDialogueSegments(block, finished.merged, undefined))
-  const labels = new Set(blocks.flatMap((block, i) => block && block.turns.length > 0 ? [memoryLabelOf(shown[i]!.record)] : []))
   const reconstructed = finalizeSearch({ ...result, dialogue: finished, hits: result.hits.map((hit, i) => {
     const { quote: _quote, ...plain } = hit
     const block = blocks[i]
-    const quote = block === undefined ? undefined : renderQuoteBlock(finalQuoteBlock(block, shown[i]!.isExcerpt ? undefined : shown[i]!.record.content, labels))
-    return { ...plain, ...(quote === undefined ? {} : { quote }) }
+    const record = shown[i]!.record
+    return { ...plain, draft: { record, label: memoryLabelOf(record), form: shown[i]!.isExcerpt ? 'excerpt' as const : 'full' as const, full: hit.content, excerpt: hit.content, note: '', isPinned: false, ...(block === undefined ? {} : { quote: block }) } }
   }) }, undefined, renderSearchResult)
   assert.equal(renderSearchResult(reconstructed), text, `${q.id}/${source} 结构化路径必须与完整工具输出一致`)
-  const messages = finished.groups.flatMap(group => group.turns.flatMap(turn => turn.messages.map(message => ({ ...message, sessionId: group.sessionId }))))
+  const messages = finished.windows.flatMap(window => window.messages.map(message => ({ ...message, text: message.segments.map(segment => segment.text).join('') })))
   const refs = [...new Set(messages.filter(message => message.matched.length > 0).map(key))]
   const backgroundRefs = [...new Set(messages.filter(message => message.matched.length === 0).map(key))]
   const attachedRefs = [...new Set(blocks.flatMap(block => block?.turns.flatMap(turn => turn.view.messages.map(message => key({ sessionId: turn.view.sessionId, seq: message.seq }))) ?? []))]
-  const candidates = input.lanes === undefined ? retrieval.candidates : fusedCandidates(retrieval, input.lanes)
+  const candidates = fuseMessages({ original: retrieval.messages, memory: input.memory, originalQuery: retrieval.query, tokenizer, expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: EXPANSION_PINNED_MESSAGES })
   const quoted = blocks.flatMap(block => block?.turns.flatMap(turn => turn.view.messages.filter(message => !message.isSameAsMemory).map(message => message.text)) ?? [])
   const shape = q.answers.map(answer => {
-    const rank = candidates.findIndex(turn => turn.sessionId === answer.sessionId && turn.hits.some(hit => hit.seq === answer.seq)) + 1
-    const isCandidate = retrieval.hits.some(hit => key(hit) === key(answer))
+    const rank = candidates.findIndex(turn => turn.sessionId === answer.sessionId && turn.seq === answer.seq) + 1
+    const isCandidate = retrieval.messages.some(hit => key(hit) === key(answer))
     assert(rank === 0 || isCandidate, `${q.id}/${source} 有名次的答案必须在候选里`)
     return { ref: key(answer), isCandidate, rank, position: answerPosition(answer.answerText, { messages, quoted, output: text }), isGiven: isAnswerGiven(text, answer.answerText) }
   })
-  return { text, refs, backgroundRefs, attachedRefs, memoryIds: result.hits.map(hit => hit.id), shape, answers: q.answers.map(answer => {
-    const index = candidates.findIndex(turn => turn.sessionId === answer.sessionId && turn.hits.some(hit => hit.seq === answer.seq))
+  const capped = candidates.filter((message, index) => message.tier !== 'partial' || index < 3)
+  const cappedDialogue = await finishDialogue({ ...retrieval, messages: capped }, d, { ...input, memory: undefined })
+  const cappedBlocks = quotes.quotes.map(block => block === undefined ? undefined : withDialogueSegments(block, cappedDialogue.merged, undefined))
+  const cappedResult = finalizeSearch({ ...result, dialogue: cappedDialogue, hits: result.hits.map((hit, i) => ({ ...hit,
+    draft: { record: shown[i]!.record, label: memoryLabelOf(shown[i]!.record), form: shown[i]!.isExcerpt ? 'excerpt' as const : 'full' as const,
+      full: hit.content, excerpt: hit.content, note: '', isPinned: false, quote: cappedBlocks[i] },
+  })) }, undefined, renderSearchResult)
+  const cappedText = renderSearchResult(cappedResult)
+  return { relaxed: retrieval.relaxation.isRelaxed, partialThree: { tokens: estimateTokens(cappedText), given: q.answers.filter(answer => isAnswerGiven(cappedText, answer.answerText)).length }, text, refs, backgroundRefs, attachedRefs, memoryIds: result.hits.map(hit => hit.id), shape, answers: q.answers.map(answer => {
+    const index = candidates.findIndex(turn => turn.sessionId === answer.sessionId && turn.seq === answer.seq)
     const turn = candidates[index]
     return {
-      ref: key(answer), candidateTurnRank: index + 1,
-      ...(turn === undefined ? {} : { representative: { ref: key(turn.hits[0]!), text: turn.hits[0]!.text, tier: turn.tier } }),
-      matched: [...new Set(retrieval.ranked.filter(row => key(row.segment) === key(answer)).flatMap(row => row.matched))],
+      ref: key(answer), candidateMessageRank: index + 1,
+      ...(turn === undefined ? {} : { message: { ref: key(turn), text: turn.segments.map(segment => segment.text).join(''), tier: turn.tier } }),
+      matched: [...new Set(retrieval.messages.filter(row => key(row) === key(answer)).flatMap(row => row.matched))],
       hitRank: refs.indexOf(key(answer)) + 1, background: backgroundRefs.includes(key(answer)), attached: attachedRefs.includes(key(answer)),
     }
   }) }
@@ -327,7 +335,7 @@ async function main() {
   const { values } = parseArgs({ options: { rerank: { type: 'boolean', default: false }, 'recall-only': { type: 'boolean', default: false }, 'all-only': { type: 'boolean', default: false } } })
   allOnly = values['all-only']
   console.log('统计口径', JSON.stringify({ allOnly, defaultTools: false, toolQuestions: queries.filter(includesTools).map(q => q.id), top: 5, hitIdentity: 'DialogueMessage.matched', attached: 'separate', background: 'excluded' }))
-  console.log('新增指标口径', JSON.stringify({ unit: 'answer', candidate: 'retrieval.hits 里有答案消息的段', rankUnit: RANK_UNIT, rankTop: RANK_TOP,
+  console.log('新增指标口径', JSON.stringify({ unit: 'answer', candidate: 'retrieval.messages 里有答案消息', rankUnit: RANK_UNIT, rankTop: RANK_TOP,
     given: 'NFKC、去全部空白后最终文字包含 answerText', prunerThresholdChars: EVAL_PRUNER_THRESHOLD_CHARS, positions: ANSWER_POSITIONS, expectAbsent: 'separate' }))
   for (const mode of ['dictionary', 'fallback'] as const) {
     resetJieba(mode === 'fallback' ? missingJieba : undefined)
@@ -355,6 +363,10 @@ async function main() {
         }
         console.log('两者相对只查原话', JSON.stringify(metrics(baseline, gated, baselines.get('dialogue')!)))
         await printShapes(`${mode} ${source}`, deps, source, queries, categories, baseline)
+        const relaxed = queries.filter(q => baseline.get(q.id)!.relaxed)
+        for (const rule of ['windows', 'partial-three']) console.log('放宽两种读数', JSON.stringify({ mode, source, rule, relaxed: relaxed.length, total: queries.length,
+          tokens: relaxed.reduce((n, q) => n + (rule === 'windows' ? estimateTokens(baseline.get(q.id)!.text) : baseline.get(q.id)!.partialThree.tokens), 0),
+          answers: relaxed.reduce((n, q) => n + q.answers.length, 0), given: relaxed.reduce((n, q) => n + (rule === 'windows' ? baseline.get(q.id)!.shape.filter(a => a.isGiven).length : baseline.get(q.id)!.partialThree.given), 0) }))
         if (values['recall-only']) continue
         for (const b of [1, 2, 3]) for (const c of [0.5, 1, 2]) {
           const rows = await run(variant(deps, [4, b, c]), source, [...weightQueries, ...guards])
@@ -372,7 +384,7 @@ async function main() {
           assert.equal(result.kind, 'ready')
           assert((result.fill?.usedTokens ?? 0) <= dialogueBudgetOf(budget))
           maxUsed = Math.max(maxUsed, result.fill?.usedTokens ?? 0)
-          const messages = result.groups.flatMap(g => g.turns.flatMap(t => t.messages.map(m => ({ ...m, sessionId: g.sessionId }))))
+          const messages = result.windows.flatMap(window => window.messages.map(message => ({ ...message, text: message.segments.map(segment => segment.text).join('') })))
           if (q.category !== 'paraphrase' && q.answers.some(a => messages.some(m => m.matched.length > 0 && key(a) === key(m) && m.text.includes(messageText(sessions.find(s => s.log.header.id === a.sessionId)!.log.events.find(e => e.seq === a.seq)!)!.text.split('\n').at(-1)!)))) evidence++
           for (const m of messages) {
             const out = await executeSource({ messageRef: formatMessageRef(m) }, context, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true, dialogueToolResults: () => includesTools(q) })

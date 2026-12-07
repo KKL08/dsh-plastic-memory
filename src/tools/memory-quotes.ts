@@ -3,6 +3,7 @@ import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schem
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
+import { segmentKey } from '../search/dialogue-rank.ts'
 import type { DialogueSegment, FusionLane } from '../search/dialogue-rank.ts'
 import {
   MEMORY_QUOTE_BUDGET_TOKENS, MEMORY_QUOTE_LIMIT, fillMemoryQuotes, isLocatableRange, isSameAsMemory, judgeGuess, keywordRanker, lookbackTurns, memoryLabelOf, orderTurnsByRelevance,
@@ -78,6 +79,13 @@ export function finalQuoteBlock(block: MemoryQuoteBlock, memoryContent: string |
   }
 }
 
+/** 从最终附原话结构读取段身份与原文，从略状态由收尾判定。 */
+export function quoteSegments(block: MemoryQuoteBlock): Array<{ key: string; text: string; isSameAsMemory: boolean }> {
+  return block.turns.flatMap(({ view }) => view.messages.map(message => ({
+    key: segmentKey({ sessionId: view.sessionId, seq: message.seq, segment: message.segment }), text: message.text, isSameAsMemory: message.isSameAsMemory,
+  })))
+}
+
 /** 融合里记忆这一路的名字。 */
 export const MEMORY_LANE = 'memory'
 
@@ -92,7 +100,7 @@ export function memoryLane(
   candidates: ReadonlyArray<{ record: MemoryRecord }>, query: string, reader: MemoryLaneReader,
 ): { lane: FusionLane; related: Map<string, MemoryRecord> } {
   const { store, gen } = reader
-  const items: Array<{ id: string; turn: string; rank: number }> = []
+  const items: Array<{ id: string; target: string; rank: number }> = []
   const related = new Map<string, MemoryRecord>()
   for (const [i, { record }] of candidates.entries()) {
     const anchor = anchorsOf(record)[0]
@@ -102,7 +110,7 @@ export function memoryLane(
     const { located, segmentsUntilNextTurn } = locateTurns(anchor, store, gen)
     if (located.kind !== 'turns') continue
     const turn = quoteTurnKey(anchor.sessionId, relevantTurns(record, query, reader.tokenizer, located.turnSeqs, segmentsUntilNextTurn).turns[0]!.turnSeq)
-    items.push({ id: JSON.stringify([record.scope, record.workspacePath ?? '', record.id]), turn, rank: i + 1 })
+    items.push({ id: JSON.stringify([record.scope, record.workspacePath ?? '', record.id]), target: turn, rank: i + 1 })
     if (!related.has(turn)) related.set(turn, record)
   }
   return { lane: { name: MEMORY_LANE, items }, related }

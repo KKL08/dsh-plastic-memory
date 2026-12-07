@@ -19,12 +19,14 @@ import { MODEL_UNAVAILABLE_HOST_CODES } from '../src/governance/host-llm.ts'
 import type { ModelSelection } from '../src/gui/contract.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
+import { messageText } from '../src/session-log.ts'
 import {
-  DIALOGUE_AS_DATA_NOTE, DIALOGUE_NO_HIT, DIALOGUE_QUOTE_TAG, MEMORY_SECTION_HEADING, dialogueNote, relatedMemoryNote,
+  DIALOGUE_AS_DATA_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_QUOTE_TAG, MEMORY_SECTION_HEADING, dialogueNote, relatedMemoryNote,
 } from '../src/search/dialogue-format.ts'
+import { DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
 import {
-  EXPANSION_EXCERPTS_LEAD, EXPANSION_EXCERPT_TURNS, EXPANSION_FAILED_NOTE, EXPANSION_MEMORIES_LEAD, EXPANSION_MEMORY_HINTS, EXPANSION_MODEL_FALLBACK_NOTE,
-  EXPANSION_PINNED_TURNS, EXPANSION_QUERY_LEAD, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_TIMEOUT_MS,
+  EXPANSION_EXCERPTS_LEAD, EXPANSION_EXCERPT_MESSAGES, EXPANSION_FAILED_NOTE, EXPANSION_MEMORIES_LEAD, EXPANSION_MEMORY_HINTS, EXPANSION_MODEL_FALLBACK_NOTE,
+  EXPANSION_PINNED_MESSAGES, EXPANSION_QUERY_LEAD, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_TIMEOUT_MS,
   EXPANSION_USER_MESSAGE_LEAD, EXPANSION_USER_MESSAGE_MAX_CHARS, MEMORY_BRIDGE_DEADLINE_MS, memoryBridgeCandidates, type ExpansionDeps,
 } from '../src/tools/query-expansion.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
@@ -53,7 +55,7 @@ const INJECTED = '宿主注入的运行上下文：审批模式已切换'
 /** 只有扩查的词才搜得到的一轮。 */
 const EXPANSION_ONLY = '限流阈值设成每秒五十次'
 const LONG = (ch: string) => ch.repeat(400)
-/** 一个会话里夹在两轮命中之间、自己不命中的那一轮。 */
+/** 夹在两条命中消息之间、自己不命中的邻居。 */
 const NEIGHBOR_20 = '闲聊 二十轮的旁话'
 const WEAK_MANY = Array.from({ length: 20 }, (_, i) => `k${i + 1}`)
 const BIG_TEXT = `限流 阈值 ${'丙'.repeat(461)}`
@@ -90,7 +92,7 @@ function logs(): Record<string, SessionLog> {
     // 同一个会话两轮都在第一轮的头部；扩查带来两个新会话
     w: logOf('w', [turn(10), user(11, `写锁 ${LONG('己')}`), turn(20), user(21, `写锁 ${LONG('庚')}`)]),
     x: logOf('x', [turn(10), user(11, `部署 ${LONG('辛')}`)]),
-    // 同一个会话两轮排第一轮的第 1、2 名，预算只够两段时第一轮按每个会话保底只给它的第 1 名和 v2
+    // 同一个会话的两条消息排在最前，预算只够两段时只给这两条
     u: logOf('u', [turn(10), user(11, `部署 部署 ${LONG('卯')}`), turn(20), user(21, `部署 部署 ${LONG('辰')}`)]),
     v1: logOf('v1', [turn(10), user(11, `写锁 ${LONG('巳')}`)]),
     v2: logOf('v2', [turn(10), user(11, `写锁 ${LONG('午')}`)]),
@@ -256,8 +258,8 @@ const withoutFailedNote = (text: string) => text.split('\n').filter(line => line
 const occurrences = (text: string, needle: string) => text.split(needle).length - 1
 /** 去掉整行等于某几句说明的行。 */
 const withoutLines = (text: string, ...notes: string[]) => text.split('\n').filter(line => !notes.includes(line)).join('\n')
-/** 结果里说有几轮完全没放进来。 */
-const omittedOf = (text: string) => Number(/还有 (\d+) 轮完全没放进来/.exec(text)?.[1] ?? 0)
+/** 结果里说有几条命中没有列出。 */
+const omittedOf = (text: string) => Number(/另有 (\d+) 条命中没有列出/.exec(text)?.[1] ?? 0)
 /** 把当前会话这一轮用户的话换成 text，扩查读日志时读到这一份。 */
 function askWith(deps: SearchToolDeps, text: string): void {
   const cur = logs().cur!
@@ -378,8 +380,9 @@ describe('什么时候扩查', () => {
 })
 
 describe('发给模型的内容', () => {
-  it('请求带查询词、当前这一轮用户的话、第一轮给主模型的原话；每一行原话都原样出现在这次结果里', async () => {
+  it('请求带查询词、当前这一轮用户的话、第一轮实际给出的命中原话', async () => {
     const { deps, calls } = await setup()
+    const neighbors = vi.spyOn(db, 'neighborsOf')
     const base = await firstRound(deps, WEAK)
     const { text } = await run(deps, WEAK)
     expect(calls).toHaveLength(1)
@@ -393,10 +396,9 @@ describe('发给模型的内容', () => {
     expect(excerpts).toContain(DIALOGUE_AS_DATA_NOTE)
     const lines = quotedLines(excerpts)
     expect(lines.length).toBeGreaterThan(0)
-    // 节选按第一轮的相关度取前几个命中轮，第一轮排第一的那一轮一定在里面
-    const firstSession = sessionOrder(base.text, ['a', 'b', 'c', 'e'])[0]!
-    const firstLine = logs()[firstSession]!.events.find(e => e.type === 'user/message')!
-    expect(lines.some(line => line.includes((firstLine.data as { content: Array<{ text: string }> }).content[0]!.text))).toBe(true)
+    const { sessionId, seq } = neighbors.mock.calls[0]![1][0]!
+    const firstLine = logs()[sessionId]!.events.find(e => e.seq === seq)!
+    expect(lines[0]).toContain(messageText(firstLine)!.text)
     for (const line of lines) {
       expect(base.text).toContain(line)
       expect(text).toContain(line)
@@ -406,14 +408,20 @@ describe('发给模型的内容', () => {
     for (const words of [EARLIER_ASK, EARLIER_REPLY, INJECTED, EXPANSION_ONLY]) expect(body).not.toContain(words)
   })
 
-  it('节选最多取第一轮结果的前几轮', async () => {
-    const { deps, calls } = await setup()
+  it('节选按融合名次取前三条消息，同一轮的两条命中分别计数', async () => {
+    const { deps, calls } = await setup({ sessions: ['a', 'p', 'q', 'cur', 'filler'] })
+    const neighbors = vi.spyOn(db, 'neighborsOf')
     await run(deps, WEAK)
     expect(calls).toHaveLength(1)
     const lines = quotedLines(sectionOf(requestText(calls[0]!), EXPANSION_EXCERPTS_LEAD)!)
-    const sessions = ['a', 'b', 'c', 'e'].filter(id => lines.some(line => line.includes((logs()[id]!.events[1]!.data as { content: Array<{ text: string }> }).content[0]!.text)))
-    expect(sessions.length).toBeGreaterThan(0)
-    expect(sessions.length).toBeLessThanOrEqual(EXPANSION_EXCERPT_TURNS)
+    const candidates = neighbors.mock.calls[0]![1]
+    expect(candidates.length).toBeGreaterThan(EXPANSION_EXCERPT_MESSAGES)
+    expect(candidates.slice(0, EXPANSION_EXCERPT_MESSAGES).filter(candidate => candidate.sessionId === 'a')).toHaveLength(2)
+    expect(lines).toHaveLength(EXPANSION_EXCERPT_MESSAGES)
+    for (const [i, { sessionId, seq }] of candidates.slice(0, EXPANSION_EXCERPT_MESSAGES).entries()) {
+      const event = logs()[sessionId]!.events.find(event => event.seq === seq)!
+      expect(lines[i]).toContain(messageText(event)!.text)
+    }
   })
 
   it('原话和用户的话里的保留结构：标签插反斜杠、换行后缩进两格，冒充不了说话人或关掉引用', async () => {
@@ -526,14 +534,13 @@ describe('发给模型的内容', () => {
     expect(occurrences(ask, '瀚')).toBeLessThanOrEqual(EXPANSION_USER_MESSAGE_MAX_CHARS)
   })
 
-  it('节选按第一轮的相关度挑命中的轮：只是夹在中间的邻居轮不带，排在会话最后的命中轮也带上', async () => {
+  it('节选按名次挑第一轮的命中消息，跳过邻居并保留会话末尾的高分命中', async () => {
     const { deps, calls } = await setup({ sessions: ['h', 'cur', 'filler'] })
     const base = await firstRound(deps, WEAK)
-    // 邻居轮在第一轮结果里，按输出先后它排在最后那轮命中之前
-    expect(base.text).not.toContain(NEIGHBOR_20)
+    expect(base.text).toContain(NEIGHBOR_20)
+    expect(base.text).toContain('四十轮的旁话')
     expect(base.text.indexOf('四十轮的旁话')).toBeLessThan(base.text.indexOf('用户：写锁'))
-    // 缺词只给前三轮，只有第一名的相邻轮成为背景。
-    expect(base.text).not.toContain('寅'.repeat(160))
+    expect(base.text).toContain('寅'.repeat(160))
     expect(base.text).toContain('子'.repeat(80))
     await run(deps, WEAK)
     expect(calls).toHaveLength(1)
@@ -543,7 +550,7 @@ describe('发给模型的内容', () => {
     expect(excerpts.join('\n')).toContain('丑'.repeat(80))
     expect(excerpts.join('\n')).not.toContain(NEIGHBOR_20)
     expect(excerpts.join('\n')).not.toContain('四十轮的旁话')
-    // 命中轮多于名额时按相关度挑：最不相关的那一轮不带
+    // 首轮仍给出这条命中，但它排在节选名额以外。
     expect(excerpts.join('\n')).not.toContain('寅'.repeat(160))
   })
 
@@ -569,112 +576,135 @@ describe('发给模型的内容', () => {
 })
 
 describe('分路融合、头部固定', () => {
-  it('扩查的几组都指向同一轮：它排在第一轮的前几条之后，前几条的先后不变', async () => {
+  it('扩查的几组都命中同一条消息，它紧跟固定的首轮命中', async () => {
     const { deps, calls } = await setup({ sessions: ['a', 'b', 'c', 'e', 'd', 'cur', 'filler'], reply: textReply('限流 阈值\n每秒 限流\n阈值 每秒') })
-    const base = await firstRound(deps, WEAK)
-    const before = sessionOrder(base.text, ['a', 'b', 'c', 'e'])
-    expect(before.length).toBe(EXPANSION_PINNED_TURNS)
+    const neighbors = vi.spyOn(db, 'neighborsOf')
+    await firstRound(deps, WEAK)
+    const before = neighbors.mock.lastCall![1]
+    expect(before.length).toBeGreaterThan(EXPANSION_PINNED_MESSAGES)
     const { text } = await run(deps, WEAK)
     expect(calls).toHaveLength(1)
-    const after = sessionOrder(text, ['a', 'b', 'c', 'e', 'd'])
-    expect(after).toContain('d')
-    expect(after.slice(0, EXPANSION_PINNED_TURNS)).toEqual(before.slice(0, EXPANSION_PINNED_TURNS))
-    // 三组都命中它，分数比第一轮剩下的都高：紧跟在固定的几轮后面
-    expect(after[EXPANSION_PINNED_TURNS]).toBe('d')
+    expect(occurrences(text, EXPANSION_ONLY)).toBe(1)
+    const after = neighbors.mock.lastCall![1]
+    expect(after.slice(0, EXPANSION_PINNED_MESSAGES)).toEqual(before.slice(0, EXPANSION_PINNED_MESSAGES))
+    expect(after[EXPANSION_PINNED_MESSAGES]).toEqual({ sessionId: 'd', seq: 11 })
   })
 
-  it('扩查补来的轮和第一轮共用「其他原话」那份预算：预算只够第一轮的头一条时，补来的轮记进没放进来的轮数', async () => {
+  it('扩查补来的消息和首轮共用预算，没装下的计入省略条数', async () => {
     const { deps, calls } = await setup({ sessions: ['p', 'q', 'r', 'cur'], budget: 300 })
     const roomy = await run({ ...deps, dialogue: { ...deps.dialogue!, budget: () => 3000 } }, WEAK)
     expect(roomy.text).toContain(LONG('丙'))
     const base = await firstRound(deps, WEAK)
-    const omittedOf = (text: string) => Number(/还有 (\d+) 轮完全没放进来/.exec(text)?.[1] ?? 0)
     const { text } = await run(deps, WEAK)
     expect(calls).toHaveLength(2)
     expect(text).not.toContain(LONG('丙'))
     expect(omittedOf(text)).toBe(omittedOf(base.text) + 1)
   })
 
-  it('原查询缺词很多时只给三轮，扩查全词轮排在固定三轮之后且缺词不计省略', async () => {
-    const { deps, calls } = await setup({ sessions: [...WEAK_MANY, 'big', 'cur'], budget: 3000 })
+  it('缺词消息按窗口限制给出全文，扩查全词消息紧跟固定头部，未给的缺词也计入省略', async () => {
+    const { deps, calls } = await setup({ sessions: [...WEAK_MANY, 'big', 'cur'], budget: 3000, reply: textReply('限流 阈值\n限流\n阈值') })
     const base = await firstRound(deps, WEAK)
-    expect(omittedOf(base.text)).toBe(0)
+    expect(sessionOrder(base.text, WEAK_MANY)).toHaveLength(DIALOGUE_MAX_WINDOWS)
+    expect(occurrences(base.text, '甲'.repeat(464))).toBe(DIALOGUE_MAX_WINDOWS)
+    expect(omittedOf(base.text)).toBe(WEAK_MANY.length - DIALOGUE_MAX_WINDOWS)
     expect(base.text).not.toContain(BIG_TEXT)
     const { text } = await run(deps, WEAK)
     expect(calls).toHaveLength(1)
     expect(text).toContain(BIG_TEXT)
-    expect(omittedOf(text)).toBe(0)
+    expect(occurrences(text, '甲'.repeat(464))).toBe(DIALOGUE_MAX_WINDOWS - 1)
+    expect(omittedOf(text)).toBe(WEAK_MANY.length + 1 - DIALOGUE_MAX_WINDOWS)
     const before = sessionOrder(base.text, WEAK_MANY)
-    expect(sessionOrder(text, WEAK_MANY).slice(0, EXPANSION_PINNED_TURNS)).toEqual(before.slice(0, EXPANSION_PINNED_TURNS))
-    // 未给出的缺词轮不占输出位置，扩查全词轮紧跟固定的三轮。
-    expect(sessionOrder(text, [...WEAK_MANY, 'big']).indexOf('big')).toBe(EXPANSION_PINNED_TURNS)
+    expect(sessionOrder(text, WEAK_MANY).slice(0, EXPANSION_PINNED_MESSAGES)).toEqual(before.slice(0, EXPANSION_PINNED_MESSAGES))
+    expect(sessionOrder(text, [...WEAK_MANY, 'big']).indexOf('big')).toBe(EXPANSION_PINNED_MESSAGES)
   })
 
-  it('默认设置下记忆带原话：固定的是「其他原话」里的前几轮，附在记忆下面的轮不占名额', async () => {
+  it('记忆改变首轮融合和节选顺序，扩查仍固定原话顺序的前三条消息', async () => {
     const records = ['m1', 'm2', 'm3'].map((id, i) => anchored(id, [10, 11], { id: `mem_${id}`, name: `写锁约定${i + 1}`, content: `写锁 部署 约定${i + 1}` }))
     // 第四条记忆排在带原话的名额之外，不附原话，但记忆一路把它的出处轮 c 顶到其他原话的最前面
     records.push(anchored('c', [10, 11], { id: 'mem_c', name: '写锁约定4', content: '写锁 约定4' }))
     const { deps, calls } = await setup({ sessions: ['a', 'b', 'c', 'e', 'd', 'm1', 'm2', 'm3', 'cur', 'filler'], quotes: true, records, reply: textReply('限流 阈值\n每秒 限流\n阈值 每秒') })
+    const neighbors = vi.spyOn(db, 'neighborsOf')
+    const noMemory = { ...deps, store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()) }
+    await firstRound(noMemory, WEAK)
+    const original = neighbors.mock.lastCall![1].slice(0, EXPANSION_PINNED_MESSAGES)
     const base = await firstRound(deps, WEAK)
-    // 前三条记忆的出处轮附在记忆下面，不在其他原话里
     expect(base.result.hits.filter(h => h.quote !== undefined)).toHaveLength(3)
     expect(base.result.hits.find(h => h.id === 'mem_c')?.quote).toBeUndefined()
     expect(sessionOrder(base.result.dialogueText!, ['m1', 'm2', 'm3'])).toEqual([])
-    const before = sessionOrder(base.result.dialogueText!, ['a', 'b', 'c', 'e'])
-    expect(before.length).toBe(EXPANSION_PINNED_TURNS)
-    // 没有记忆可借时 c 在这几轮里排最后；记忆一路融合进来后排第一。固定的是融合后的顺序，不是原话一路自己的
-    const noMemory = { ...deps, store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()) }
-    expect(sessionOrder((await firstRound(noMemory, WEAK)).text, ['a', 'b', 'c', 'e'])).not.toContain('c')
-    expect(before[0]).toBe('c')
+    expect(sessionOrder(base.result.dialogueText!, ['a', 'b', 'c', 'e'])[0]).toBe('c')
+    const fused = neighbors.mock.lastCall![1]
+    expect(fused.slice(0, EXPANSION_PINNED_MESSAGES)).not.toEqual(original)
+    expect(fused.slice(0, EXPANSION_EXCERPT_MESSAGES).some(message => ['m1', 'm2', 'm3'].includes(message.sessionId))).toBe(true)
     const { result } = await run(deps, WEAK)
     expect(calls).toHaveLength(1)
-    const after = sessionOrder(result.dialogueText!, ['a', 'b', 'c', 'e', 'd'])
-    expect(after.slice(0, EXPANSION_PINNED_TURNS)).toEqual(before.slice(0, EXPANSION_PINNED_TURNS))
-    expect(after[EXPANSION_PINNED_TURNS]).toBe('d')
+    const excerpts = quotedLines(sectionOf(requestText(calls[0]!), EXPANSION_EXCERPTS_LEAD)!)
+    expect(excerpts).toHaveLength(EXPANSION_EXCERPT_MESSAGES)
+    // 已附轮的缺词消息没有合并去向，不参与节选名额；其余消息仍按融合名次取。
+    const excerptOrder = fused.filter(message => !['m1', 'm2', 'm3'].includes(message.sessionId))
+    for (const sessionId of ['m1', 'm2', 'm3']) {
+      const event = logs()[sessionId]!.events.find(event => event.seq === 11)!
+      expect(excerpts.join('\n')).not.toContain(messageText(event)!.text)
+    }
+    for (const [i, { sessionId, seq }] of excerptOrder.slice(0, EXPANSION_EXCERPT_MESSAGES).entries()) {
+      const event = logs()[sessionId]!.events.find(event => event.seq === seq)!
+      expect(excerpts[i]).toContain(messageText(event)!.text)
+    }
+    const after = neighbors.mock.lastCall![1]
+    expect(after.slice(0, EXPANSION_PINNED_MESSAGES)).toEqual(original)
+    expect(after[EXPANSION_PINNED_MESSAGES]).toEqual({ sessionId: 'd', seq: 11 })
+    expect(result.dialogueText).toContain(EXPANSION_ONLY)
   })
 
-  it('扩查命中已有轮后按合并的代表段装填，不另预装旧代表段', async () => {
+  it('扩查命中同轮另一条消息，两条各给全文，预算只够一条时保留固定的命中', async () => {
     const { deps, calls } = await setup({ sessions: ['s', 'cur'], budget: 300 })
     const roomy = { ...deps, dialogue: { ...deps.dialogue!, budget: () => 3000 } }
-    // 合并后的代表段命中词数更高；它对原查询弱，只给片段，不再预装旧段。
     expect((await run({ ...roomy, expansion: undefined }, WEAK)).text).not.toContain(LONG('戊'))
-    expect((await run(roomy, WEAK)).text).toContain('助手：限流 阈值 ' + '戊'.repeat(194) + '…')
+    const expanded = await run(roomy, WEAK)
+    expect(expanded.text).toContain(`用户：写锁 ${LONG('丁')} 命中：写锁`)
+    expect(expanded.text).toContain(`助手：限流 阈值 ${LONG('戊')} 命中：限流、阈值`)
     const { text } = await run(deps, WEAK)
     expect(calls).toHaveLength(2)
-    expect(text).not.toContain(LONG('丁'))
-    expect(text).toContain('助手：限流 阈值 ' + '戊'.repeat(194) + '…')
-    expect(text).not.toContain(LONG('戊'))
+    expect(text).toContain(LONG('丁'))
+    expect(text).not.toContain('助手：限流 阈值')
+    expect(omittedOf(text)).toBe(1)
   })
 
-  it('固定的几轮里同一个会话占两轮：预算紧时也都装进来，不被扩查带来的新会话的保底挤掉', async () => {
+  it('固定头部有同会话的两条命中，预算紧时仍完整保留这两条及另一条固定命中', async () => {
     const { deps, calls } = await setup({ sessions: ['w', 'x', 'y', 'z', 'cur'], budget: 900, reply: textReply('限流 阈值\n每秒 限流\n阈值 每秒') })
     const base = await firstRound(deps, WEAK)
     expect(base.text).toContain(LONG('辛'))
-    for (const ch of ['己', '庚']) expect(base.text).toContain(ch.repeat(197) + '…')
+    for (const ch of ['己', '庚']) expect(base.text).toContain(LONG(ch))
     // 预算够时扩查带来的新会话进得来
     expect((await run({ ...deps, dialogue: { ...deps.dialogue!, budget: () => 3000 } }, WEAK)).text).toContain(LONG('壬'))
     const { text } = await run(deps, WEAK)
     expect(calls).toHaveLength(2)
     expect(text).toContain(LONG('辛'))
-    for (const ch of ['己', '庚']) expect(text).toContain(ch.repeat(197) + '…')
+    for (const ch of ['己', '庚']) expect(text).toContain(LONG(ch))
+    for (const ch of ['壬', '癸']) expect(text).not.toContain(LONG(ch))
+    expect(omittedOf(text)).toBe(2)
   })
 
-  it('第一轮给过的三轮按名次固定，后面的缺词轮不占预算', async () => {
-    const { deps, calls } = await setup({ sessions: ['u', 'v1', 'v2', 'y', 'cur'], budget: 600 })
+  it('首轮预算只够两条时节选只取实际给出的两条，扩查仍固定未展示的第三条', async () => {
+    const { deps, calls } = await setup({ sessions: ['u', 'v1', 'v2', 'y', 'cur'], budget: 600, reply: textReply('限流 阈值\n限流\n阈值') })
+    const neighbors = vi.spyOn(db, 'neighborsOf')
     const base = await firstRound(deps, WEAK)
-    // 第一名给全，另一轮和 v2 给片段；未给的 v1 不计入固定头部。
-    expect(base.text).toContain(LONG('辰'))
-    expect(base.text).toContain('午'.repeat(197) + '…')
-    expect(base.text).toContain('卯'.repeat(194) + '…')
+    const original = neighbors.mock.lastCall![1]
+    for (const ch of ['卯', '辰']) expect(base.text).toContain(LONG(ch))
     expect(base.text).not.toContain('v1#')
-    expect(base.text).not.toContain(LONG('卯'))
+    expect(base.text).not.toContain('v2#')
+    expect(omittedOf(base.text)).toBe(2)
     // 预算够时扩查补得到 y
     expect((await run({ ...deps, dialogue: { ...deps.dialogue!, budget: () => 3000 } }, WEAK)).text).toContain(LONG('壬'))
     const { text } = await run(deps, WEAK)
     expect(calls).toHaveLength(2)
-    expect(text).toContain(LONG('辰'))
-    expect(text).toContain('午'.repeat(197) + '…')
-    expect(sessionOrder(text, ['u', 'v2'])).toEqual(sessionOrder(base.text, ['u', 'v2']))
+    const excerpts = quotedLines(sectionOf(requestText(calls[1]!), EXPANSION_EXCERPTS_LEAD)!)
+    expect(excerpts).toHaveLength(2)
+    expect(excerpts[0]).toContain(LONG('辰'))
+    expect(excerpts[1]).toContain(LONG('卯'))
+    expect(neighbors.mock.lastCall![1].slice(0, EXPANSION_PINNED_MESSAGES)).toEqual(original.slice(0, EXPANSION_PINNED_MESSAGES))
+    for (const ch of ['卯', '辰']) expect(text).toContain(LONG(ch))
+    expect(sessionOrder(text, ['u', 'v1', 'v2', 'y'])).toEqual(['u'])
+    expect(omittedOf(text)).toBe(3)
   })
 })
 
@@ -1037,7 +1067,7 @@ describe('失败与超时', () => {
     expect(withoutFailedNote(text)).toBe(base.text)
   })
 
-  it.each(['读选择表出错', '重新装填时读库出错', '重新装填时读会话标题出错'] as const)('扩查过程中%s：退回第一轮结果、说明一句，记忆段不变，不报错', async where => {
+  it.each(['读选择表出错', '扩查取命中消息时读库出错', '重新装填时读会话标题出错'] as const)('扩查过程中%s：退回第一轮结果、说明一句，记忆段不变，不报错', async where => {
     const records = [record({ id: 'mem_lock', name: '写锁约定', content: '写锁要在提交前拿', scope: 'workspace', workspacePath: '/proj' })]
     const gate = gatedReply('限流 阈值')
     const { deps, calls, expansion, host } = await setup({ records, reply: gate.reply })
@@ -1046,7 +1076,13 @@ describe('失败与超时', () => {
     const pending = run(deps, WEAK)
     if (where !== '读选择表出错') {
       await vi.waitFor(() => expect(calls).toHaveLength(1))
-      if (where === '重新装填时读库出错') vi.spyOn(db, 'turnsOf').mockImplementation(() => { throw new DialogueStoreUnavailable('测试故障') })
+      if (where === '扩查取命中消息时读库出错') {
+        const segmentsOf = db.segmentsOf.bind(db)
+        vi.spyOn(db, 'segmentsOf').mockImplementation((gen, id, from, to) => {
+          if (id === 'd' && from === 11 && to === 11) throw new DialogueStoreUnavailable('测试故障')
+          return segmentsOf(gen, id, from, to)
+        })
+      }
       else host.sessionTitleOf.mockRejectedValue(new Error('读不到会话标题'))
     }
     gate.open()
@@ -1107,7 +1143,7 @@ describe('失败与超时', () => {
     expect(text).not.toContain(EXPANSION_FAILED_NOTE)
   })
 
-  it('等模型期间开着的会话追进新的轮：装填按现查的轮表，新追进的轮不被当成旁边那一轮的内容带进来', async () => {
+  it('等模型期间开着的会话追进新的轮：仍只带命中的相邻消息', async () => {
     const gate = gatedReply('限流 阈值')
     const { deps, calls, catchup, logs: hostLogs } = await setup({ sessions: ['n', 'd', 'cur'], live: ['n', 'cur'], reply: gate.reply })
     expect((await firstRound(deps, WEAK)).text).toContain('第二轮旁话')
@@ -1149,10 +1185,18 @@ it('扩查组独立计数并剔常见词，结果说明沿用首轮的放宽信�
   const { deps, calls } = await setup({ sessions: ['a', 'b', 'd'], source: 'dialogue', reply: textReply('写锁 限流 absentword') })
   const first = await executeSearch({ query: '部署 absentfirst', source: 'dialogue' }, mainExec(), { ...deps, expansion: undefined })
   const search = vi.spyOn(db, 'search')
+  const count = vi.spyOn(db, 'countMessages')
   const result = await executeSearch({ query: '部署 absentfirst', source: 'dialogue' }, mainExec(), deps)
   expect(calls).toHaveLength(1)
   const tokenizer = await deps.dialogue!.tokenizer()
-  expect(search.mock.calls.some(call => call[1] === tokenizer.match('限流')!.all && call[2].limit === 50)).toBe(true)
+  expect(count.mock.calls).toHaveLength(2)
+  expect(count.mock.calls[0]![1]).toEqual(['部署', 'absentfirst'].map(term => tokenizer.match(term)!.all))
+  expect(count.mock.calls[1]![1]).toEqual(['写锁', '限流', 'absentword'].map(term => tokenizer.match(term)!.all))
+  expect(search.mock.calls).toHaveLength(4)
+  expect(search.mock.calls.slice(2).map(call => ({ match: call[1], limit: call[2].limit }))).toEqual([
+    { match: tokenizer.match('写锁 限流 absentword')!.all, limit: 300 },
+    { match: tokenizer.match('限流')!.all, limit: 300 },
+  ])
   expect(search.mock.calls.some(call => call[1] === tokenizer.match('写锁')!.all)).toBe(false)
   expect(result.dialogueText).toContain('部署 1 条')
   expect(result.dialogueText!.split('<past-dialogue>')[0]).toEqual(first.dialogueText!.split('<past-dialogue>')[0])
@@ -1178,7 +1222,7 @@ it('扩查计数的 SQLite 读取抛错时保留首轮结果并说明补搜失�
   } finally { library.close() }
 })
 
-it('扩查装填时读第一名整条消息抛错，保留首轮结果并给扩查失败说明', async () => {
+it('扩查补读命中消息时抛错，保留首轮结果并给扩查失败说明', async () => {
   const probe = sqliteProbe()
   let isExpansion = false
   const { deps } = await setup({ reply: () => { isExpansion = true; return textReply('限流 阈值')({} as GenerateOptions) } })
@@ -1196,11 +1240,11 @@ it('扩查装填时读第一名整条消息抛错，保留首轮结果并给扩�
   } finally { library.close() }
 })
 
-it('首轮零命中经扩查找到结果后按新第一名判弱，条数仍是首轮零条', async () => {
+it('首轮零命中，扩查词全中也仍按原查询判弱，逐词条数保留首轮结果', async () => {
   const { deps } = await setup({ sessions: ['d'], source: 'dialogue', reply: textReply('限流 阈值') })
   const { text } = await run(deps, 'mars venus jupiter')
   expect(text).not.toContain(DIALOGUE_NO_HIT)
-  expect(text).toContain('排第一的对上的查询内容不到一半')
+  expect(text).toContain(DIALOGUE_LOW_COVERAGE_NOTE)
   expect(text).toContain('mars 0 条、venus 0 条、jupiter 0 条')
   expect(text).toContain(EXPANSION_ONLY)
 })

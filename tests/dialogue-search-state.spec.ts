@@ -80,7 +80,7 @@ it('库不可用时不再列会话且只留默认说明', async () => {
   deps.dialogue!.catchup = { beforeSearch: async () => ({ kind: 'unavailable', isBusy: false }), isOutOfScope: () => false }
   const result = await searchDialogue({ query: '部署' }, await host.contextOf(), deps.dialogue!)
   expect(host.listSessions).not.toHaveBeenCalled()
-  expect(result).toEqual({ kind: 'unavailable', notes: [], groups: [] })
+  expect(result).toEqual({ kind: 'unavailable', notes: [], windows: [], merged: [] })
 })
 it('单个查询式只查询一次全文索引', async () => {
   const { deps } = await setup()
@@ -98,16 +98,18 @@ it('只含非整词命中时提示承认关键词出现且不附缺词计数', a
   expect(text).not.toContain('命中弱')
   expect(text).not.toContain('「写锁」')
 })
-it('第一名整条消息超预算时遇到装不下的段立即停止，不再装后面的短段', async () => {
+it('命中段按相关性装入，长段装不下时保留已装的短段', async () => {
   const { deps, host, gen, tokenizer } = await setup()
   const state = db.startSession(gen, 'gap', { cwd: '/proj', isSubagent: false })!
-  const texts = ['部署甲', '中'.repeat(2000), '部署乙', '部署丙']
+  const texts = ['部署甲', '部署' + '中'.repeat(2000), '部署乙', '部署丙']
   db.commitBatch({ gen, sessionId: 'gap', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
     segments: texts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', text, ...tokenizer.columns(text) })), turns: [{ turnSeq: 0 }] })
   host.listSessions.mockResolvedValue([{ id: 'gap', cwd: '/proj', isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => 600
   const result = await searchDialogue({ query: '部署' }, await host.contextOf(), deps.dialogue!)
-  expect(result.groups.flatMap(group => group.turns.flatMap(turn => turn.messages.map(message => message.text)))).toEqual(['部署甲'])
+  expect(result.windows.flatMap(window => window.messages.map(message => message.segments.map(segment => segment.text).join('')))).toEqual(['部署甲部署乙部署丙'])
+  expect(result.windows[0]!.messages[0]!.segments.map(segment => segment.segment)).toEqual([0, 2, 3])
+  expect(result.windows[0]!.messages[0]!.segmentCount).toBe(4)
 })
 it('长句查询放宽时也列范围消息条数', async () => {
   const { deps, host, add } = await setup()

@@ -684,3 +684,101 @@ describe('日志大小进度', () => {
     expect(store.session(gen, 's1')!.logSize).toBeNull()
   })
 })
+
+it.each([1999, 2000, 2047])('计数接收 %s 个检索项后仍能继续查库', n => {
+  const { store } = open()
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha'), seg(1, 'alpha beta', { segment: 1 }), seg(2, 'beta')], 2)
+  const matches = Array.from({ length: n }, (_, i) => i % 2 ? 'beta' : 'alpha')
+  expect(store.countMessages(gen, matches, { sessionIds: ['s1'], speakers: ['user'] })).toEqual({ total: 2, terms: matches.map(term => term === 'alpha' ? 1 : 2) })
+  expect(texts(store, gen, 'alpha')).toHaveLength(2)
+})
+
+/** 保留按列聚合的参照式，核对消息去重、范围和逐项顺序。 */
+function columnCounts(db: DatabaseSync, gen: number, matches: readonly string[], scope: { sessionIds: readonly string[]; speakers: readonly string[] }) {
+  const flags = matches.map((_, i) => `MAX(s.id IN (SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?)) AS term${i}`)
+  const counts = ['COUNT(*) AS total', ...matches.map((_, i) => `COUNT(CASE WHEN term${i} THEN 1 END) AS term${i}`)]
+  const row = db.prepare(`SELECT ${counts.join(', ')} FROM (
+    SELECT ${['s.session_id', 's.seq', ...flags].join(', ')} FROM segments s
+    WHERE s.gen = ? AND s.session_id IN (SELECT value FROM json_each(?)) AND s.speaker IN (SELECT value FROM json_each(?))
+    GROUP BY s.session_id, s.seq)`).get(...matches, gen, JSON.stringify(scope.sessionIds), JSON.stringify(scope.speakers)) as Record<string, number>
+  return { total: row.total!, terms: matches.map((_, i) => row[`term${i}`]!) }
+}
+
+/** 同一参照式分批执行；小批量也能在随机小库里覆盖跨批拼接。 */
+function batchedCounts(db: DatabaseSync, gen: number, matches: readonly string[], scope: { sessionIds: readonly string[]; speakers: readonly string[] }, batchSize: number) {
+  const batches = Array.from({ length: Math.ceil(matches.length / batchSize) }, (_, i) => columnCounts(db, gen, matches.slice(i * batchSize, (i + 1) * batchSize), scope))
+  return { total: batches[0]!.total, terms: batches.flatMap(batch => batch.terms) }
+}
+
+it.each([1, 2, 3])('固定种子 %s 的两百条多段消息在五十组查询下三种计数逐项相同', seed => {
+  const { store } = open()
+  let state = seed
+  const random = (max: number) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return Math.floor(state / 2 ** 32 * max)
+  }
+  const vocabulary = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'absent']
+  for (const sessionId of ['s1', 's2']) {
+    const { commit } = begin(store, sessionId)
+    const rows = Array.from({ length: 100 }, (_, seq) => {
+      const speaker = ['user', 'assistant', 'tool'][random(3)]!
+      return Array.from({ length: 1 + random(3) }, (_, segment) => seg(seq, Array.from({ length: 1 + random(4) }, () => vocabulary[random(11)]!).join(' '), { segment, speaker }))
+    }).flat()
+    expect(commit(rows, 100)).toBe(true)
+  }
+  const connection = new DatabaseSync(storePath())
+  try {
+    for (let i = 0; i < 50; i++) {
+      const matches = Array.from({ length: 1 + random(12) }, () => vocabulary[random(12)]!)
+      const scope = { sessionIds: i % 2 ? ['s1'] : ['s1', 's2'], speakers: i % 3 ? ['user', 'assistant'] : ['user', 'assistant', 'tool'] }
+      const expected = columnCounts(connection, 1, matches, scope)
+      expect(batchedCounts(connection, 1, matches, scope, 500)).toEqual(expected)
+      expect(batchedCounts(connection, 1, matches, scope, 5)).toEqual(expected)
+      expect(store.countMessages(1, matches, scope)).toEqual(expected)
+    }
+  } finally { connection.close() }
+})
+
+it('排除计数仅统计指定代、会话、序号和说话人的匹配消息', () => {
+  const { store } = open()
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha'), seg(1, 'alpha', { segment: 1 }), seg(2, 'alpha', { speaker: 'assistant' }), seg(3, 'alpha', { speaker: 'tool' }), seg(4, 'beta'), seg(5, 'alpha')], 5)
+  begin(store, 's2').commit([seg(1, 'alpha')], 1)
+  const scope = { speakers: ['user', 'assistant'], excludeMessages: { sessionId: 's1', seqs: [1, 2, 3, 4] } }
+  expect(store.countExcluded(gen, 'alpha', scope)).toBe(2)
+  expect(store.countExcluded(gen, 'alpha', { ...scope, speakers: ['user', 'assistant', 'tool'] })).toBe(3)
+  expect(store.countExcluded(gen + 1, 'alpha', scope)).toBe(0)
+  expect(store.countExcluded(gen, 'absent', scope)).toBe(0)
+})
+
+it('消息命中项数在范围、说话人、工作目录和上下文过滤后计算，再截候选', () => {
+  const { store } = open()
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha'), seg(1, 'beta', { segment: 1, speaker: 'tool' }), seg(2, 'alpha beta'), seg(3, 'alpha beta'), seg(4, 'alpha')], 4)
+  begin(store, 's2').commit([seg(1, 'alpha beta')], 1)
+  begin(store, 's3', '/elsewhere').commit([seg(1, 'alpha beta')], 1)
+  const opts = { limit: 2, weights: WEIGHTS, coverage: ['alpha', 'beta'], sessionIds: ['s1', 's2', 's3'], speakers: ['user'], cwds: ['/w/app'], excludeSessionIds: ['s2'], excludeMessages: { sessionId: 's1', seqs: [2] } }
+  const result = store.search(gen, 'alpha OR beta', opts)
+  expect(result.map(row => [row.sessionId, row.seq, row.segment])).toEqual([['s1', 3, 0], ['s1', 4, 0]])
+  const tools = store.search(gen, 'alpha OR beta', { ...opts, limit: 4, speakers: ['user', 'tool'] })
+  expect(tools.map(row => row.seq)).toEqual([3, 1, 1, 4])
+  expect(tools.every(row => !Object.hasOwn(row, 'coverage'))).toBe(true)
+})
+
+it.each(['计数中途', '排除计数'])('%s 读库抛错时关闭连接并抛出不可用，不返回部分计数', stage => {
+  const probe = sqliteProbe()
+  const { store } = open({ loadSqlite: () => probe.module })
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha beta')], 1)
+  let queries = 0
+  probe.beforeExecute = ({ sql }) => {
+    if (sql.startsWith('SELECT COUNT') && ++queries === (stage === '计数中途' ? 3 : 1)) throw new Error('存档读取失败')
+  }
+  expect(() => stage === '计数中途'
+    ? store.countMessages(gen, ['alpha', 'beta'], { sessionIds: ['s1'], speakers: ['user'] })
+    : store.countExcluded(gen, 'alpha', { speakers: ['user'], excludeMessages: { sessionId: 's1', seqs: [1] } })).toThrow(DialogueStoreUnavailable)
+  expect(queries).toBe(stage === '计数中途' ? 3 : 1)
+  probe.beforeExecute = undefined
+  expect(texts(store, gen, 'alpha')).toEqual(['alpha beta'])
+})

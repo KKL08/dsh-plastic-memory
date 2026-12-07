@@ -2,8 +2,8 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { MemoryRecord } from '../record-schema.ts'
 import { formatIndexLine } from '../index-line.ts'
 import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '../search/dialogue-format.ts'
-import { finalQuoteBlock, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
-import { renderDialogueSearch, type FinishedDialogue } from './dialogue-search.ts'
+import { finalQuoteBlock, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
+import { renderDialogueSearch, type FinishedDialogue, type FullDialogueSegment } from './dialogue-search.ts'
 import type { HistoryListing, HistoryVersionInfo } from './search-history.ts'
 import { memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
 
@@ -184,7 +184,7 @@ const ROW_LEVELS = 6
  * 步数有限，一定终止。没有上限（纯逻辑测试）时只把形态和附原话落成文字。返回的结果不带收尾用的草稿字段；
  * onFullText 仅在定稿后、总输出未超过已知裁剪阈值时收到当前版本全文及整次输出的码点数。历史版本由调用方省去回调。
  */
-export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: SearchBudget | undefined, render: (result: DraftOutcome) => string, onFullText?: (records: readonly MemoryRecord[], outputChars: number) => void): Omit<T, keyof SearchDraft> {
+export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: SearchBudget | undefined, render: (result: DraftOutcome) => string, onFullText?: (records: readonly MemoryRecord[], outputChars: number, fullSegments: readonly FullDialogueSegment[]) => void): Omit<T, keyof SearchDraft> {
   const state: FitState = {
     forms: outcome.hits.map(h => h.draft?.form ?? 'full'),
     quoteDropped: outcome.hits.map(() => false),
@@ -199,7 +199,7 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
     isChanged: false, isOver: false, isOverThreshold: false,
   }
   if (budget !== undefined) {
-    const measure = () => codePointLength(render(materialize(outcome, state, budget)))
+    const measure = () => codePointLength(render(materialize(outcome, state, budget).result))
     if (measure() > budget.chars) {
       for (const _ of ladder(outcome, state)) {
         state.isChanged = true
@@ -210,13 +210,14 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
       state.isOverThreshold = budget.threshold.kind === 'known' && measure() > budget.threshold.chars
     }
   }
-  const result = materialize(outcome, state, budget)
+  const { result, dialogue, quotes } = materialize(outcome, state, budget)
   if (onFullText !== undefined) {
     const outputChars = codePointLength(render(result))
     // 超过已知阈值的全文会被宿主裁掉；不能等阈值调高后再当成完整给过。
     if (budget?.threshold.kind !== 'known' || outputChars <= budget.threshold.chars) {
       const full = outcome.hits.slice(0, state.shown).flatMap((h, i) => h.draft !== undefined && state.forms[i] === 'full' ? [h.draft.record] : [])
-      onFullText(full, outputChars)
+      const fullSegments = [...dialogue?.fullSegments ?? [], ...quotes.flatMap(quoteSegments).filter(segment => !segment.isSameAsMemory).map(({ key, text }) => ({ key, text }))]
+      onFullText(full, outputChars, fullSegments)
     }
   }
   return result
@@ -314,17 +315,23 @@ function stepDown(hit: SearchHit, st: FitState, i: number): boolean {
 }
 
 /** 按降级标记生成这一次的结果：附原话的从略、「出处同」、独立原话的从略都按这里的最终形态判。 */
-function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchBudget | undefined): Omit<T, keyof SearchDraft> {
+function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchBudget | undefined): {
+  result: Omit<T, keyof SearchDraft>; quotes: MemoryQuoteBlock[]; dialogue: ReturnType<NonNullable<FinishedDialogue['refit']>['reassemble']> | undefined
+} {
   const { page, termLine, dialogue, ...rest } = o
   const kept = o.hits.slice(0, st.shown)
   const isShown = (i: number) => i < st.shown
   // 附原话还在输出里、带着原话轮的那些记忆：「出处同」只指向它们
   const keptLabels = new Set(kept.flatMap((h, i) => h.draft?.quote !== undefined && !st.quoteDropped[i] && h.draft.quote.turns.length > 0 ? [h.draft.label] : []))
-  const hits = kept.map((h, i) => hitOut(h, st, i, keptLabels))
+  const quoteBlocks = kept.map((hit, i) => hit.draft?.quote === undefined || st.quoteDropped[i] ? undefined :
+    finalQuoteBlock(hit.draft.quote, st.forms[i] === 'full' ? hit.draft.record.content : undefined, keptLabels))
+  const quotes = quoteBlocks.filter(block => block !== undefined)
+  const hits = kept.map((h, i) => hitOut(h, st, i, quoteBlocks[i]))
   // 被截掉的命中附的状态说明（读不到、读不全）带着 id 挪到说明区
   const moved = o.hits.flatMap((h, i) => !isShown(i) && h.draft?.quote?.status !== undefined ? [`${h.id} ${memoryQuoteStatus(h.draft.quote.status)}`] : [])
   const quoteNote = [o.quoteNote, ...moved].filter(x => x !== undefined).join('\n')
   const isFullShown = (memory: { content: string }) => kept.some((h, i) => h.draft?.record === memory && st.forms[i] === 'full')
+  const finalDialogue = dialogue?.refit?.reassemble(st.dialogueKept, isFullShown, new Set(quotes.flatMap(quoteSegments).map(segment => segment.key)))
   let note = o.note
   if (note !== undefined && st.isTermDropped && termLine !== undefined) note = note.split('\n').filter(line => line !== termLine).join('\n')
   if (note !== undefined && st.isNoteClipped) note = clipped(note, ZERO_RESULT_NOTE_CHARS)
@@ -336,7 +343,7 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
     ...(quoteNote !== '' ? { quoteNote } : {}),
     ...(st.isMatchedDropped ? { matchedTopics: undefined } : {}),
     ...(o.catalog !== undefined ? { catalog: st.catalogKept > 0 ? o.catalog.slice(0, st.catalogKept) : undefined } : {}),
-    ...(dialogue !== undefined ? { dialogueText: dialogueTextOf(dialogue, st, isFullShown) } : {}),
+    ...(dialogue !== undefined ? { dialogueText: renderDialogueSearch(finalDialogue === undefined ? dialogue : { ...dialogue, ...finalDialogue, notes: [...finalDialogue.notes, ...dialogue.notes.slice(dialogue.refit!.noteCount)] }) } : {}),
     ...(o.history !== undefined ? { history: historyOut(o.history, st) } : {}),
     // 因长度省掉了行：原来的 limit 说明（只列出最新几版、可以调大 limit）对不上了，改成只交代 limit 没选入的那几版
     ...(o.history !== undefined && st.historyKept < o.history.versions.length
@@ -352,13 +359,13 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
   if (line !== undefined) result.budgetNote = line
   // 删掉值为 undefined 的键：结果按 JSON 交给宿主，没有的字段不出现
   for (const key of Object.keys(result) as Array<keyof DraftOutcome>) if (result[key] === undefined) delete result[key]
-  return result as Omit<T, keyof SearchDraft>
+  return { result: result as Omit<T, keyof SearchDraft>, quotes, dialogue: finalDialogue }
 }
 
 const optional = <K extends string>(key: K, value: string | undefined) => (value === undefined ? { [key]: undefined } : { [key]: value }) as Partial<Record<K, string>>
 
 /** 一条命中按最终形态落成文字。 */
-function hitOut(h: SearchHit, st: FitState, i: number, keptLabels: ReadonlySet<string>): SearchHit {
+function hitOut(h: SearchHit, st: FitState, i: number, block: MemoryQuoteBlock | undefined): SearchHit {
   const { draft: d, ...base } = h
   if (d === undefined) return base
   const form = st.forms[i]!
@@ -366,7 +373,7 @@ function hitOut(h: SearchHit, st: FitState, i: number, keptLabels: ReadonlySet<s
   const out: SearchHit = { ...plain, content: form === 'full' ? d.full : form === 'excerpt' ? d.excerpt : form === 'note' ? d.note : '' }
   if (form === 'excerpt') Object.assign(out, { isExcerpt: true, contentChars: d.full.length })
   if (form === 'head') out.isHeadOnly = true
-  const quote = d.quote === undefined || st.quoteDropped[i] ? undefined : renderQuoteBlock(finalQuoteBlock(d.quote, form === 'full' ? d.record.content : undefined, keptLabels))
+  const quote = renderQuoteBlock(block)
   if (quote !== undefined) out.quote = quote
   else delete out.quote
   if (st.shown === 1 && i === 0) shortenHead(out, st.headLevel)
@@ -385,16 +392,6 @@ function shortenHead(hit: SearchHit, level: number): void {
     hit.stalenessNote = ''
   }
   if (level >= 7) hit.summary = ''
-}
-
-/** 独立原话按保留的段重新组装、重渲染；一段都没留时仍保留检索说明和逐词条数。 */
-function dialogueTextOf(dialogue: FinishedDialogue, st: FitState, isFullShown: (memory: { content: string }) => boolean): string {
-  const refit = dialogue.refit
-  if (refit === undefined) return renderDialogueSearch(dialogue)
-  const { groups, omitted } = refit.reassemble(st.dialogueKept, isFullShown)
-  const notes = [...dialogue.notes]
-  notes.splice(refit.omittedAt, refit.hasOmitted ? 1 : 0, ...(omitted !== undefined ? [omitted] : []))
-  return renderDialogueSearch({ ...dialogue, notes, groups })
 }
 
 /** 历史列表：省掉原因的行、只留版本标识的最后一行、留下的行数。 */

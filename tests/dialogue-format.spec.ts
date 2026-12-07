@@ -84,12 +84,10 @@ describe('标注的固定写法', () => {
     expect(coverageNote(AT)).toBe('对话记录库覆盖到 2026-11-24 09:05')
   })
 
-  it('预算装不下：写明几轮没放、几轮只放了一部分，以及怎么接着看', () => {
-    const how = '。要接着看：换更具体的关键词再搜，或用 memory_source 带上引用看某条消息的更多内容。'
-    expect(omittedNote(3, 2)).toBe(`还有 3 轮完全没放进来、2 轮只放了一部分${how}`)
-    expect(omittedNote(3, 0)).toBe(`还有 3 轮完全没放进来${how}`)
-    expect(omittedNote(0, 1)).toBe(`还有 1 轮只放了一部分${how}`)
-    expect(omittedNote(0, 0)).toBeUndefined()
+  it('预算装不下时按消息说明完全省略数，并给出继续检索的方法', () => {
+    expect(omittedNote(3)).toBe('另有 3 条命中没有列出，换更具体的词再搜，或用 memory_source 按引用展开已列出的消息。')
+    expect(omittedNote(1)).toBe('另有 1 条命中没有列出，换更具体的词再搜，或用 memory_source 按引用展开已列出的消息。')
+    expect(omittedNote(0)).toBeUndefined()
   })
 
   it('每个说明码都有文案', () => {

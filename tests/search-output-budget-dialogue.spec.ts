@@ -116,12 +116,12 @@ describe('记忆和原话一起检索', () => {
     expect(outcomes).toContain('memory')
   })
 
-  it('省掉的原话段：说明里写省了几段、原话不翻页、怎么取回', async () => {
+  it('省掉的命中按消息计数，在结尾给出继续检索的方法', async () => {
     const memories = [record({ id: 'mem_w', scope: 'workspace', workspacePath: '/proj', name: '写锁', content: `写锁 ${'正'.repeat(1500)}` })]
     const { search } = await setup(memories, ['many'], { threshold: 3000, quotes: false })
     const { result, text } = await search({ query: '写锁' })
     expect(points(text)).toBeLessThanOrEqual(3000)
-    expect(result.dialogueText).toMatch(/因输出长度另省掉 \d+ 段原话；原话不支持 offset 翻页，可以换更具体的关键词再搜，或用 memory_source 带上引用看某条消息。/)
+    expect(result.dialogueText!.split('\n').at(-1)).toMatch(/^另有 [1-9]\d* 条命中没有列出，换更具体的词再搜，或用 memory_source 按引用展开已列出的消息。$/)
   })
 
   it('offset > 0：这一页只翻记忆，不出其他原话，说明里写一句', async () => {
