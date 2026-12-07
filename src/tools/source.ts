@@ -50,6 +50,8 @@ export interface SourceArgs {
   query?: string
   include?: 'text' | 'all'
   hop?: 'parent' | 'child'
+  /** 接着读引用的那条消息：从这个字符位置起再给一段，按字符串 length 计数，只和 messageRef 一起用。 */
+  offset?: number
 }
 
 /** 历史标识只在锚确实来自历史版本时提供。 */
@@ -131,6 +133,11 @@ export function sourceWindow(
 const invalid = (memoryId: string, reason: string): SourceFailure => ({ kind: 'rejected', memoryId, code: 'invalid-args', reason })
 
 function invalidArgs(args: SourceArgs): string | undefined {
+  // offset 来自模型：先于其他组合检查，接着读时给出的说明只讲 offset 怎么用
+  if (args.offset !== undefined) {
+    if (!Number.isInteger(args.offset) || args.offset <= 0) return 'offset 填上次结果里给的数字'
+    if (args.messageRef === undefined || args.window !== undefined || args.mode !== undefined || args.cursor !== undefined || args.query !== undefined) return 'offset 只和 messageRef 一起用，接着读一条消息时不带别的参数'
+  }
   const mode = args.mode ?? 'window'
   if (args.hop !== undefined && (mode !== 'window' || args.cursor !== undefined || args.query !== undefined || args.window !== undefined)) return 'hop 单独用，不和开窗、翻页、关键词一起'
   if (mode === 'find' && (!args.query?.trim() || args.query.trim().length > 200)) return '按关键词找要给 query（1–200 个字符）'
@@ -246,9 +253,23 @@ function selectPage(loaded: LoadedSession, options: {
   return { selected, requested, find: { query, hits: selected.length, remaining: matches.length - selected.length } }
 }
 
+/** 引用的那条消息没给完时，告诉模型下一次从哪里接着读。 */
+const continueHint = (offset: number) => `接着读带上同一个 messageRef 和 offset: ${offset}`
+
+/**
+ * 切到 end 为止的实际终点：end 落在一对代理码元中间（表情、扩展区汉字）时退一位。
+ * 每一段都不带半个字，下一段从完整的字开始；半个字交给模型会变成替换符。
+ */
+function cutEnd(text: string, end: number): number {
+  const isSplit = /[\uD800-\uDBFF]/.test(text.charAt(end - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(end))
+  return isSplit ? end - 1 : end
+}
+
 function truncateSourceText(text: string, isSelected: boolean): string {
   const cap = isSelected ? MESSAGE_REF_TEXT_CAP : TEXT_CAP
-  return text.length <= cap ? text : text.slice(0, cap) + (isSelected ? `（已截断，共 ${text.length} 字）` : '…')
+  if (text.length <= cap) return text
+  const end = cutEnd(text, cap)
+  return text.slice(0, end) + (isSelected ? `（已截断，共 ${text.length} 字；${continueHint(end)}）` : '…')
 }
 
 function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], requested: [number, number], options: {
@@ -444,11 +465,28 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
       const { ok: _ok, ...failure } = policy
       return { ...failure, messageRef }
     }
-    // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，读日志、读库两条路都以这次为准。
+    // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，接着读、读日志、读库三条路都以这次为准。
     // 读库那条从这里到取完段都不再让出，用的就是这里取到的这一代
     if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
     const current = store.state()
     if (current.status === 'none') return unavailable('原话暂不可用')
+    if (args.offset !== undefined) {
+      // 只给这一条消息的一段：按带工具结果的口径取文字，引用指向工具消息时也读得到
+      const loaded = await loadSessionEvents(target.sessionId, 'all', deps.host)
+      if (!loaded) return unavailable('原始会话读不到（可能已删除）')
+      if (loaded.unknown) return unavailable(unknownReason)
+      const message = loaded.events.find(e => e.seq === target.seq)?.text
+      if (!message) return missing()
+      const total = message.text.length
+      if (args.offset >= total) return { kind: 'rejected', messageRef, code: 'invalid-args', reason: `offset 超过了这条消息的长度（共 ${total} 字）` }
+      const end = cutEnd(message.text, Math.min(args.offset + MESSAGE_REF_TEXT_CAP, total))
+      const position = `这条消息共 ${total} 字，这次给的是第 ${args.offset}–${end} 字`
+      const note = end < total ? `（${position}；${continueHint(end)}）` : `（${position}，已到末尾）`
+      return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId,
+        session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
+        range: [target.seq, target.seq], counts: { total: 1, given: 1, skipped: 0 },
+        lines: [`${MESSAGE_REF_MARK}- [${target.seq}] ${message.role}: ${message.text.slice(args.offset, end)}${note}`] }
+    }
     if (args.window !== undefined || args.mode !== undefined || args.cursor !== undefined || args.query !== undefined || args.include === 'all') {
       const loaded = await loadSessionEvents(target.sessionId, args.include, deps.host)
       if (!loaded) return unavailable('原始会话读不到（可能已删除）')
