@@ -95,7 +95,11 @@ export const MESSAGE_REF_TEXT_CAP = 8000
 
 /** 单页限制上下文体积，与已有窗口上限一致。 */
 const WINDOW_CAP = 24
-/** 单条原文最多展示四百字符。 */
+/**
+ * 单条消息正文最多四百字符，控制单页上下文体积：按记忆出处回查（开窗、翻页、追溯父子会话）的每条消息、
+ * 按引用读时引用之外的消息（库路径的前后轮、开窗、翻页），以及按关键词找的命中节选都用它。
+ * 按引用指定的那条消息另用 MESSAGE_REF_TEXT_CAP。
+ */
 export const TEXT_CAP = 400
 /** 搜索一次给八处，留出每处节选的空间。 */
 const FIND_HIT_CAP = 8
@@ -242,6 +246,11 @@ function selectPage(loaded: LoadedSession, options: {
   return { selected, requested, find: { query, hits: selected.length, remaining: matches.length - selected.length } }
 }
 
+function truncateSourceText(text: string, isSelected: boolean): string {
+  const cap = isSelected ? MESSAGE_REF_TEXT_CAP : TEXT_CAP
+  return text.length <= cap ? text : text.slice(0, cap) + (isSelected ? `（已截断，共 ${text.length} 字）` : '…')
+}
+
 function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], requested: [number, number], options: {
   find?: FindResult; withCursors: boolean; countMode: 'selected' | 'range'; markSeq?: number
 }) {
@@ -259,7 +268,7 @@ function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], re
       const start = Math.max(0, hit - Math.floor((TEXT_CAP - find.query.length - 2) / 2))
       const end = Math.min(text.length, start + TEXT_CAP - 2)
       text = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-    } else if (text.length > TEXT_CAP) text = text.slice(0, TEXT_CAP) + '…'
+    } else text = truncateSourceText(text, e.seq === markSeq)
     return `${e.seq === markSeq ? MESSAGE_REF_MARK : ''}- [${e.seq}] ${e.text!.role}: ${text}`
   })
   const cursors: { before?: string; after?: string } = {}
@@ -417,7 +426,7 @@ function renderSourceSuccess(result: Extract<SourceResult, { kind: 'ok' }>): str
 
 /**
  * 按消息引用读原话：先凭会话放行，再按参数读日志或库。
- * 库路径取前后各一轮，指定消息上限 MESSAGE_REF_TEXT_CAP；日志路径复用开窗、翻页和查找的短上限。
+ * 库路径取前后各一轮，日志路径按事件开窗、翻页或查找；库和日志开窗中的指定消息共用长上限。
  */
 async function readReference(target: Extract<SourceTarget, { via: 'reference' }>, args: SourceArgs & { messageRef: string }, context: SourceContext, deps: SourceToolDeps): Promise<ReferenceSourceResult> {
   const { messageRef } = args
@@ -497,8 +506,7 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
     }
     const lines = [...messages.values()].map(message => {
       const isSelected = message.seq === target.seq
-      const cap = isSelected ? MESSAGE_REF_TEXT_CAP : TEXT_CAP
-      const text = message.text.length <= cap ? message.text : message.text.slice(0, cap) + (isSelected ? `（已截断，共 ${message.text.length} 字）` : '…')
+      const text = truncateSourceText(message.text, isSelected)
       return (isSelected ? MESSAGE_REF_MARK : '') + renderDialogueLine({ speaker: message.speaker as DialogueSpeaker, at: message.at, text })
     })
     const cursors: { before?: string; after?: string } = {}

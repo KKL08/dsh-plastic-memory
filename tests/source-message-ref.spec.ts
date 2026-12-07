@@ -3,14 +3,14 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DialogueRecordStore, type DialogueSegmentInput } from '../src/storage/dialogue-records.ts'
-import { executeSource, renderSourceResult, type SourceArgs, SOURCE_AS_DATA_NOTE } from '../src/tools/source.ts'
+import { executeSource, renderSourceResult, type SourceArgs, SOURCE_AS_DATA_NOTE, MESSAGE_REF_TEXT_CAP, TEXT_CAP } from '../src/tools/source.ts'
 import { createSourceTool } from '../src/tools/source-tool.ts'
 import { formatMessageRef, MESSAGE_REF_MARK, DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { MemoryStore } from '../src/store.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
-import { sourceHost, sessionLog, user, event, SOURCE_TIME } from './helpers/source-host.ts'
+import { sourceHost, sessionLog, user, assistant, event, SOURCE_TIME } from './helpers/source-host.ts'
 import { intakeOf } from '../src/search/dialogue-intake.ts'
 import { record } from './helpers/record.ts'
 
@@ -232,6 +232,65 @@ function referenceOk(result: Awaited<ReturnType<typeof executeSource>>) {
 }
 
 it.each([
+  ['带上全部内容', { include: 'all' }],
+  ['指定窗口宽度', { window: 24 }],
+  ['显式开窗', { mode: 'window' }],
+] as Array<[string, SourceArgs]>)('引用%s时完整显示三千字符的助手消息，相邻消息仍截到四百字符', async (_label, args) => {
+  build()
+  const deps = await setup()
+  const text = '正文'.repeat(1500)
+  deps.host.readSessionLog.mockResolvedValue(sessionLog([user(10, '前'.repeat(500)), assistant(11, text), user(12, '后'.repeat(500))]))
+  const result = referenceOk(await executeSource({ messageRef: ref(), ...args }, ctx, deps))
+  expect(result.lines).toEqual([
+    `- [10] user: ${'前'.repeat(400)}…`,
+    `${MESSAGE_REF_MARK}- [11] assistant: ${text}`,
+    `- [12] user: ${'后'.repeat(400)}…`,
+  ])
+})
+
+it('引用窗口里的九千字符消息保留前八千字符并标明总长度', async () => {
+  build()
+  const deps = await setup()
+  const text = '甲'.repeat(8000) + '乙'.repeat(1000)
+  deps.host.readSessionLog.mockResolvedValue(sessionLog([assistant(11, text)]))
+  const result = referenceOk(await executeSource({ messageRef: ref(), window: 24 }, ctx, deps))
+  expect(result.lines).toEqual([`${MESSAGE_REF_MARK}- [11] assistant: ${text.slice(0, 8000)}（已截断，共 9000 字）`])
+})
+
+it('引用工具结果时自动带上工具消息并完整显示三千字符的目标结果', async () => {
+  build()
+  const deps = await setup()
+  const text = '结果'.repeat(1500)
+  deps.host.readSessionLog.mockResolvedValue(sessionLog([
+    event(10, 'tool/call', { name: 'read', arguments: '{}' }),
+    event(11, 'tool/result', { message: { content: [{ type: 'text', text }] } }),
+    user(12, '后文'),
+  ]))
+  const result = referenceOk(await executeSource({ messageRef: ref(), window: 24 }, ctx, deps))
+  expect(result.lines).toEqual(['- [10] tool-call: read {}', `${MESSAGE_REF_MARK}- [11] tool: ${text}`, '- [12] user: 后文'])
+  expect(result.notes).toEqual(['（引用指向工具消息，已带上工具调用和结果）'])
+  expect(deps.host.readSessionLog).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['引用翻页', { messageRef: ref(1), mode: 'page', cursor: 'after:0' }],
+  ['记忆出处', { memoryId: 'mem_a' }],
+] as Array<[string, SourceArgs]>)('%s中的长消息仍只给四百字符并加省略号', async (_label, args) => {
+  build()
+  const deps = await setup()
+  deps.host.readSessionLog.mockResolvedValue(sessionLog([assistant(1, '长'.repeat(3000))]))
+  const result = await executeSource(args, ctx, deps)
+  if (result.kind !== 'ok') throw new Error(JSON.stringify(result))
+  expect(result.lines).toEqual([`- [1] assistant: ${'长'.repeat(400)}…`])
+})
+
+it('工具说明区分引用开窗的目标和其他消息并使用各自的字符上限', async () => {
+  const deps = await setup()
+  const tool = createSourceTool({ ...deps, host: { ...deps.host, contextOf: async () => ctx } })
+  expect(tool.description).toContain(`按会话事件开窗时，引用的那条消息仍最多给 ${MESSAGE_REF_TEXT_CAP} 字符，超出会标明截断，其余每条最多给 ${TEXT_CAP} 字符。`)
+})
+
+it.each([
   [1, {}, [1]],
   [1, { after: 'after:11' }, [1, 11, 21, 31, 41]],
   [41, { before: 'before:31' }, [1, 11, 21, 31, 41]],
@@ -393,7 +452,7 @@ it('引用默认窗口按序号截取，不补注入上下文也不按时间移�
   const result = referenceOk(await executeSource({ messageRef: ref(30), mode: 'window' }, ctx, deps))
   expect(result.range).toEqual([18, 41])
   expect(result.counts).toEqual({ total: 24, given: 23, skipped: 1 })
-  expect(result.lines).toEqual(events.slice(18, 42).filter(e => e.seq !== 29).map(e => `${e.seq === 30 ? MESSAGE_REF_MARK : ''}- [${e.seq}] user: ${'长'.repeat(400)}…`))
+  expect(result.lines).toEqual(events.slice(18, 42).filter(e => e.seq !== 29).map(e => `${e.seq === 30 ? MESSAGE_REF_MARK : ''}- [${e.seq}] user: ${e.seq === 30 ? '长'.repeat(500) : '长'.repeat(400) + '…'}`))
   expect(result.session).toEqual({ title: '标题', startedAt: SOURCE_TIME })
   expect(renderSourceResult(result)).toContain('会话「标题」（s，')
 })
