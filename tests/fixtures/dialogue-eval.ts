@@ -14,7 +14,7 @@ export interface EvalMemory {
 /** 每类至少五题，另含标识符换写法和近原文临界负例；换说法题只用于观察基线，不参与参数选择。 */
 export const DIALOGUE_EVAL_CATEGORIES = [
   'bigram', 'single-char', 'mixed', 'identifier', 'fullwidth', 'cross-word',
-  'before-anchor', 'near-verbatim', 'long-message', 'tool-result', 'paraphrase', 'no-answer',
+  'before-anchor', 'near-verbatim', 'long-message', 'tool-result', 'paraphrase', 'no-answer', 'missing-term',
 ] as const
 /** 答案按消息标注；同一消息切成多段后仍只算一道题命中。 */
 export interface DialogueEvalQuery {
@@ -22,6 +22,8 @@ export interface DialogueEvalQuery {
   category: (typeof DIALOGUE_EVAL_CATEGORIES)[number]
   scene: 'work' | 'daily'
   query: string
+  /** 用户的原问题：只有整句两类（before-anchor、paraphrase）有，和 query 相同；query 保留作手写整句对照，评测主读数改用录下的模型查询。 */
+  question?: string
   /** answerText 是能判定「答案给出来了」的那句话，取自答案消息正文。 */
   answers: readonly { sessionId: string; seq: number; answerText: string }[]
   distractors?: readonly { sessionId: string; seq: number }[]
@@ -337,6 +339,7 @@ for (const [index, scene] of scenes.entries()) {
       answers: category === 'no-answer' ? [] : [{ sessionId, seq: refs.get(slot)!, answerText: item.answer }],
     }
     if (category === 'cross-word') query.distractors = [{ sessionId, seq: distractorSeq! }]
+    if (category === 'before-anchor' || category === 'paraphrase') query.question = item.query
     if (category === 'before-anchor' || category === 'near-verbatim') {
       const anchorTurn = category === 'before-anchor' ? 7 + index % 4 : 10
       const id = `memory-${index + 1}-${slot}`
@@ -389,9 +392,23 @@ for (const [i, item] of boundaries.entries()) {
   queries.push({ id: `near-verbatim-boundary-${i + 1}`, category: 'near-verbatim', scene: session.scene, query: item.query, answers: [{ sessionId, seq: start + 2, answerText: item.text }], anchorMemoryId: id })
 }
 
+// 缺词题：几个关键词里有一个整个库都没有，其余的都在答案消息里、不在别的同一条消息里一起出现，
+// 所以没有消息含全部关键词，检索要放宽才找得到。答案沿用原题的答案消息，不新增会话。
+const MISSING_TERM: readonly { base: string; query: string }[] = [
+  { base: 'mixed-1', query: '连接池 耗尽 释放 熔断' },
+  { base: 'bigram-2', query: '回滚 只读 副本 灰度' },
+  { base: 'bigram-3', query: '排期 周四 版式 审校' },
+  { base: 'bigram-4', query: '雨伞 背包 雨衣' },
+  { base: 'bigram-5', query: '燕麦 无糖 牛奶 酸奶' },
+]
+for (const [n, { base, query }] of MISSING_TERM.entries()) {
+  const source = queries.find(item => item.id === base)!
+  queries.push({ id: `missing-term-${n + 1}`, category: 'missing-term', scene: source.scene, query, answers: source.answers })
+}
+
 /** 十五份十二到十三轮会话，办公占六成；不收录材料与真实候选放在同一日志里。 */
 export const DIALOGUE_EVAL_SESSIONS: readonly EvalSession[] = sessions
 /** 五个补找锚和九条近原文记忆，出处均落在对应会话自己的事件内。 */
 export const DIALOGUE_EVAL_MEMORIES: readonly EvalMemory[] = memories
-/** 六十道人工指定答案的题，另加四道标识符换写法和四道去重临界负例；空答案只表示该库无依据，不生成否定事实。 */
+/** 六十道人工指定答案的题，另加四道标识符换写法、四道去重临界负例和五道缺词题；空答案只表示该库无依据，不生成否定事实。 */
 export const DIALOGUE_EVAL_QUERIES: readonly DialogueEvalQuery[] = queries

@@ -1,5 +1,9 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { isSameAsMemory } from '../src/search/memory-quotes.ts'
+import { EXPANSION_FAILED_NOTE } from '../src/tools/query-expansion.ts'
 import { intakeOf, type DialogueRow } from '../src/search/dialogue-intake.ts'
 import { dialogueTerms, hasAllTerms, rankSegments } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
@@ -8,7 +12,9 @@ import { estimateTokens } from '../src/snapshot.ts'
 import * as fixture from './fixtures/dialogue-eval.ts'
 import type { EvalSession } from './fixtures/dialogue-eval.ts'
 import * as shapes from './fixtures/dialogue-eval-shapes.ts'
-import { answerPosition, isAnswerGiven } from '../scripts/eval-dialogue.ts'
+import * as recorded from './fixtures/dialogue-eval-recorded.ts'
+import * as expansions from './fixtures/dialogue-eval-expansions.ts'
+import { answerPosition, expansionFateOf, expansionReplay, isAnswerGiven, mainSet, runOne, setup, skipTier, withExpansion } from '../scripts/eval-dialogue.ts'
 
 const { DIALOGUE_EVAL_SESSIONS: sessions, DIALOGUE_EVAL_MEMORIES: memories,
   DIALOGUE_EVAL_QUERIES: queries, DIALOGUE_EVAL_CATEGORIES: categories } = fixture
@@ -60,7 +66,7 @@ describe('中文原话评测夹具', () => {
 
   it('每类至少五题且总量合规，答案和干扰项都指向收录消息', () => {
     const rows = collected()
-    expect(queries.length).toBe(68)
+    expect(queries.length).toBe(73)
     expect(queries.length).toBeLessThanOrEqual(80)
     expect(new Set(queries.map(query => query.id)).size).toBe(queries.length)
     for (const category of categories) expect(queries.filter(query => query.category === category).length).toBeGreaterThanOrEqual(5)
@@ -213,9 +219,95 @@ describe('中文原话评测夹具', () => {
     const strings = (value: unknown): string[] => typeof value === 'string' ? [value]
       : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)]) : []
     const forbidden = new RegExp(['/' + 'Users/', '/' + 'home/', 's' + 'k-'].join('|'))
-    for (const value of strings(fixture)) expect(value).not.toMatch(forbidden)
+    for (const value of [...strings(fixture), ...strings(recorded), ...strings(expansions)]) expect(value).not.toMatch(forbidden)
   })
 
+  it('录下的扩查每条请求摘要是 16 位十六进制且互不重复，同一请求不会有两份回答', () => {
+    const requests = expansions.DIALOGUE_EVAL_EXPANSIONS.map(entry => entry.request)
+    expect(requests.length).toBeGreaterThan(0)
+    for (const request of requests) expect(request).toMatch(/^[0-9a-f]{16}$/)
+    expect(new Set(requests).size).toBe(requests.length)
+  })
+
+  it('录下的调用恰好六十条，整句两类的十道题各六条，查询非空、来源只取三种或不写', () => {
+    const calls = recorded.DIALOGUE_EVAL_RECORDED_CALLS
+    const ids = queries.filter(q => q.category === 'before-anchor' || q.category === 'paraphrase').map(q => q.id)
+    expect(ids).toHaveLength(10)
+    expect(calls).toHaveLength(60)
+    for (const id of ids) expect(calls.filter(call => call.questionId === id)).toHaveLength(6)
+    for (const call of calls) {
+      expect(ids).toContain(call.questionId)
+      for (const search of call.searches) {
+        expect(search.query.trim().length).toBeGreaterThan(0)
+        expect([undefined, 'memory', 'dialogue', 'both']).toContain(search.source)
+      }
+    }
+  })
+
+  it('整句两类的题带用户原问题且与手写整句相同，其余题不带', () => {
+    for (const query of queries) {
+      if (query.category === 'before-anchor' || query.category === 'paraphrase') expect(query.question).toBe(query.query)
+      else expect(query).not.toHaveProperty('question')
+    }
+  })
+
+  it('主集合是五十八道关键词题加 before-anchor 三十八条、paraphrase 四十一条录下的查询，手写整句和缺词题一道都不在里面', () => {
+    const main = mainSet
+    expect(main).toHaveLength(137)
+    expect(main.filter(q => !recorded.isSentenceQuestion(q))).toEqual(queries.filter(q => !recorded.isSentenceQuestion(q) && q.category !== 'missing-term'))
+    expect(main.filter(q => q.category === 'before-anchor')).toHaveLength(38)
+    expect(main.filter(q => q.category === 'paraphrase')).toHaveLength(41)
+    const ids = main.map(q => q.id)
+    for (const control of queries.filter(recorded.isSentenceQuestion)) {
+      expect(ids).not.toContain(control.id)
+      const own = ids.filter(id => id.startsWith(`${control.id}/`))
+      expect(own.length).toBeGreaterThan(0)
+      expect(own).toEqual(own.map((_, i) => `${control.id}/r${i + 1}`))
+    }
+  })
+
+  it('按次统计：没调检索的和只查记忆的不进分母，一次调用里任一条查询给出就算给出，只查记忆的查询不拿去判', () => {
+    const calls: recorded.RecordedCall[] = [
+      { questionId: 'q', searches: [{ query: '甲', source: 'both' }] },
+      { questionId: 'q', searches: [] },
+      { questionId: 'q', searches: [{ query: '丙', source: 'memory' }] },
+      { questionId: 'q', searches: [{ query: '丁' }, { query: '戊', source: 'dialogue' }] },
+      { questionId: 'other', searches: [{ query: '甲' }] },
+    ]
+    const asked: string[] = []
+    const counts = recorded.perCallOf(calls, 'q', query => {
+      asked.push(query)
+      return query === '甲' || query === '戊'
+    })
+    expect(counts).toEqual({ calls: 4, noSearch: 1, memoryOnly: 1, denominator: 2, given: 2 })
+    expect(asked).not.toContain('丙')
+  })
+
+  it('缺词题五道：三到四个关键词里有一个在库里零命中，其余词都命中答案消息，没有另一条消息含其余全部词', async () => {
+    const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
+    expect(tokenizer.degraded).toBe(false)
+    const rows = collected()
+    const isHit = (text: string, word: string) => rankSegments([{ text }], word, tokenizer)[0]!.matched.length > 0
+    const messageOf = (ref: { sessionId: string; seq: number }) => JSON.stringify([ref.sessionId, ref.seq])
+    const missing = queries.filter(q => q.category === 'missing-term')
+    expect(missing).toHaveLength(5)
+    for (const query of missing) {
+      const words = query.query.split(' ')
+      expect(words.length).toBeGreaterThanOrEqual(3)
+      expect(words.length).toBeLessThanOrEqual(4)
+      expect(dialogueTerms(query.query, tokenizer)).toHaveLength(words.length)
+      const absent = words.filter(word => !rows.some(row => isHit(row.text, word)))
+      expect(absent).toHaveLength(1)
+      // 回退分词按二元组查，字面上也不能出现。
+      expect(rows.some(row => row.text.normalize('NFKC').toLowerCase().includes(absent[0]!.normalize('NFKC').toLowerCase()))).toBe(false)
+      const present = words.filter(word => word !== absent[0])
+      expect(query.answers).toHaveLength(1)
+      const answer = messageOf(query.answers[0]!)
+      const hasAll = (message: string) => present.every(word => rows.some(row => messageOf(row) === message && isHit(row.text, word)))
+      expect(hasAll(answer)).toBe(true)
+      expect([...new Set(rows.map(messageOf))].filter(message => message !== answer && hasAll(message))).toEqual([])
+    }
+  })
 })
 
 describe('原话评测的形状样例', () => {
@@ -392,6 +484,92 @@ describe('原话评测的形状样例', () => {
       const only = rows.filter(row => !isSame(row, answer) && hasAllTerms(matchedOf(row, identifier).tier) && matchedOf(row, query.query).matched.length === 1)
       expect(only.length).toBeGreaterThan(0)
     }
+  })
+})
+
+describe('评测里的扩查替身', () => {
+  let root: string
+  let env: Awaited<ReturnType<typeof setup>>
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'dialogue-eval-expansion-'))
+    env = await setup(root)
+  })
+  afterAll(async () => {
+    env.db.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const pick = (id: string) => [...mainSet, ...queries].find(q => q.id === id)!
+
+  it('回放时夹具里查不到这次请求，评测直接报错并写明要补录，不当成扩查没成接着跑', async () => {
+    await expect(runOne(pick('paraphrase-1/r1'), 'both', withExpansion(env.deps, expansionReplay([])))).rejects.toThrow(/--record-expansions 补录/)
+  })
+
+  it('替身恒回空文字时，带扩查的读数退回不带扩查的读数，最终文字只多一句扩查没成的说明', async () => {
+    for (const id of ['paraphrase-1/r1', 'missing-term-1']) for (const source of ['dialogue', 'both'] as const) {
+      const plain = await runOne(pick(id), source, env.deps)
+      const replay = expansionReplay([], async () => '')
+      const { text, ...expanded } = await runOne(pick(id), source, withExpansion(env.deps, replay))
+      expect(replay.used()).toHaveLength(1)
+      const { text: plainText, ...rest } = plain
+      expect({ ...expanded, answers: expanded.answers.map(({ expansion: _expansion, ...a }) => a) }).toEqual({ ...rest, expansionGroups: [] })
+      for (const [i, a] of expanded.answers.entries()) {
+        const shape = expanded.shape[i]!
+        expect(a.expansion).toEqual({ fate: shape.isGiven ? 'given' : shape.isCandidate ? 'candidate-not-given' : 'no-keywords', rounds: [] })
+      }
+      expect(plainText).not.toContain(EXPANSION_FAILED_NOTE)
+      expect(text.split('\n').filter(line => !line.includes(EXPANSION_FAILED_NOTE))).toEqual(plainText.split('\n'))
+    }
+  })
+
+  it('替身回的关键词碰到答案消息时，补搜把答案带进最终文字，读数记下扩查词、答案在每组补搜里的名次和去向', async () => {
+    const q = pick('paraphrase-3/r1')
+    for (const source of ['dialogue', 'both'] as const) {
+      expect((await runOne(q, source, env.deps)).shape[0]!.isGiven).toBe(false)
+      const replay = expansionReplay([], async () => '校验失败 保留 输入\n表单 提交 失败\n输入 内容 保留')
+      const row = await runOne(q, source, withExpansion(env.deps, replay))
+      expect(row.expansionGroups).toEqual(['校验失败 保留 输入', '表单 提交 失败', '输入 内容 保留'])
+      // 名次按各组自己的补搜算，不是融合后的名次（融合后是第一）。
+      expect(row.answers[0]!.expansion!.rounds.map(round => round.rank)).toEqual([1, 24, 0])
+      expect(row.shape[0]!.rank).toBe(1)
+      expect(row.answers[0]!.expansion!.fate).toBe('given')
+      expect(row.shape[0]!.isGiven).toBe(true)
+      expect(replay.used().map(entry => entry.query)).toEqual([q.query])
+    }
+  })
+
+  it('扩查词按产品分词出现在答案消息里、答案却不在任何一组补搜候选里，没给出的原因记成没进候选，附各组候选数', async () => {
+    const q = pick('paraphrase-3/r3')
+    const replay = expansionReplay([], async () => '填错 重新填写 提交\n提交失败 无效字段 保留\n错误提示 修正 重新校验')
+    const row = await runOne(q, 'both', withExpansion(env.deps, replay))
+    expect(row.shape[0]!.isGiven).toBe(false)
+    const { fate, rounds } = row.answers[0]!.expansion!
+    expect(fate).toBe('not-candidate')
+    expect(rounds.map(round => round.group)).toEqual(row.expansionGroups)
+    expect(rounds.map(round => round.rank)).toEqual([0, 0, 0])
+    expect(rounds.map(round => round.candidates)).toEqual([15, 1, 1])
+    // 按产品分词判：「提交失败」拆出的「失败」在答案消息里，字面的「提交失败」不在。
+    expect(rounds.map(round => round.termsInAnswer)).toEqual([[], ['失败', '保留'], ['修正', '校验']])
+  })
+})
+
+describe('扩查后答案没给出的原因', () => {
+  const round = (over: Partial<{ candidates: number; rank: number; termsInAnswer: string[] }> = {}) => ({ candidates: 3, rank: 0, termsInAnswer: [], ...over })
+  it('按给出、进了候选、没返回关键词、补搜零候选、词不在答案消息里、词在但没进候选的先后取第一个成立的', () => {
+    expect(expansionFateOf({ isGiven: true, isCandidate: false }, [])).toBe('given')
+    expect(expansionFateOf({ isGiven: false, isCandidate: true }, [round()])).toBe('candidate-not-given')
+    expect(expansionFateOf({ isGiven: false, isCandidate: true }, [])).toBe('candidate-not-given')
+    expect(expansionFateOf({ isGiven: false, isCandidate: false }, [])).toBe('no-keywords')
+    expect(expansionFateOf({ isGiven: false, isCandidate: false }, [round({ candidates: 0, termsInAnswer: ['保留'] }), round({ candidates: 0 })])).toBe('zero-candidates')
+    expect(expansionFateOf({ isGiven: false, isCandidate: false }, [round({ candidates: 0 }), round({ candidates: 0 })])).toBe('zero-candidates')
+    expect(expansionFateOf({ isGiven: false, isCandidate: false }, [round(), round({ candidates: 0 })])).toBe('terms-absent')
+    expect(expansionFateOf({ isGiven: false, isCandidate: false }, [round(), round({ termsInAnswer: ['保留'] })])).toBe('not-candidate')
+  })
+})
+
+describe('录制扩查时有一档没跑', () => {
+  it('回放时只打印说明接着跑；录制时报错退出，不拿没跑全的结果写回夹具', () => {
+    expect(() => skipTier('词典不可用，跳过词典档', false)).not.toThrow()
+    expect(() => skipTier('词典不可用，跳过词典档', true)).toThrow(/词典不可用.*不写回/)
   })
 })
 
