@@ -209,6 +209,24 @@ it('等会话表的时候原话功能关了：不给原话', async () => {
   deps.host.listSessions.mockImplementationOnce(async () => { isEnabled = false; return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] })
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ kind: 'unavailable' })
 })
+it.each([
+  ['原话功能关了', { window: 24 }],
+  ['库被删了', { window: 24 }],
+] as Array<[string, SourceArgs]>)('等会话表的时候%s：带 %j 读日志也不给原话', async (scenario, args) => {
+  build()
+  let isEnabled = true
+  const deps = { ...await setup(), isDialogueEnabled: () => isEnabled }
+  deps.host.readSessionLog.mockResolvedValue(sessionLog([assistant(11, LONG)]))
+  deps.host.listSessions.mockImplementationOnce(async () => {
+    if (scenario === '库被删了') db.destroy()
+    else isEnabled = false
+    return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]
+  })
+  const result = await executeSource({ messageRef: ref(), ...args }, ctx, deps)
+  expect(result).toMatchObject({ kind: 'unavailable' })
+  expect(renderSourceResult(result)).not.toMatch(/[甲乙丙]/)
+  expect(deps.host.readSessionLog).not.toHaveBeenCalled()
+})
 it('标了不回看的会话：子 agent 问到的回答和不存在的会话一样', async () => {
   build()
   const deps = await setup()
@@ -558,3 +576,6 @@ it('引用查找回显的多行关键词成不了新的消息行或标签', asyn
   expect(text.split('\n').some(line => line.startsWith('- [99]'))).toBe(false)
   expect(text.split('</past-dialogue>')).toHaveLength(2)
 })
+
+// 每段可辨认的两万字符消息：前八千「甲」、中间八千「乙」、最后四千「丙」
+const LONG = '甲'.repeat(8000) + '乙'.repeat(8000) + '丙'.repeat(4000)

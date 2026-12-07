@@ -444,6 +444,11 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
       const { ok: _ok, ...failure } = policy
       return { ...failure, messageRef }
     }
+    // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，读日志、读库两条路都以这次为准。
+    // 读库那条从这里到取完段都不再让出，用的就是这里取到的这一代
+    if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
+    const current = store.state()
+    if (current.status === 'none') return unavailable('原话暂不可用')
     if (args.window !== undefined || args.mode !== undefined || args.cursor !== undefined || args.query !== undefined || args.include === 'all') {
       const loaded = await loadSessionEvents(target.sessionId, args.include, deps.host)
       if (!loaded) return unavailable('原始会话读不到（可能已删除）')
@@ -474,10 +479,6 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
         session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
         ...page, notes, ...(find ? { find } : {}) }
     }
-    // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，之后到取完段都不再让出
-    if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
-    const current = store.state()
-    if (current.status === 'none') return unavailable('原话暂不可用')
     const { gen } = current.read
     const includeTools = deps.dialogueToolResults?.() ?? false
     const rows = store.segmentsOf(gen, target.sessionId, target.seq, target.seq)
