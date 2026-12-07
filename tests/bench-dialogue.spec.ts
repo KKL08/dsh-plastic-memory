@@ -7,11 +7,13 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   BENCH_SKIPPED, BENCH_TABLE_HEADER, CONCURRENT_VERDICT, FOCUS_VERDICT, HUGE_TIER_ITEMS, SESSION_TIER_ITEMS, syntheticSessionLog,
+  SHAPED_TIER_ITEMS, SHAPED_QUERIES, PRESSURE_WORDS, PRESSURE_RARE_MESSAGES, NOT_IN_CANDIDATES, pressureLayout, pressureTargetOf, shapedSessionLog,
 } from '../scripts/bench-dialogue.ts'
 import { intakeOf } from '../src/search/dialogue-intake.ts'
+import { dialogueTerms, hasAllTerms, rankSegments } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { SEGMENT_MAX_TOKENS } from '../src/search/segments.ts'
-import { isRealUserMessage, messageText } from '../src/session-log.ts'
+import { isRealUserMessage, messageText, type SessionLog } from '../src/session-log.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 
@@ -116,6 +118,110 @@ describe('合成会话日志', () => {
   })
 })
 
+describe('shaped 语料', () => {
+  const scale = { sessions: 3, turns: 20 }
+  const corpus = () => Array.from({ length: scale.sessions }, (_, i) => shapedSessionLog(scale, i))
+  const textOf = (e: SessionLog['events'][number]) => messageText(e)?.text ?? ''
+
+  it('同样的规模生成两次逐字节相同；多生成几轮时前面的事件不变', () => {
+    expect(JSON.stringify(corpus())).toBe(JSON.stringify(corpus()))
+    const short = shapedSessionLog(scale, 1)
+    const long = shapedSessionLog(scale, 1, scale.turns + 15)
+    expect(long.events.length).toBeGreaterThan(short.events.length)
+    expect(JSON.stringify(long.events.slice(0, short.events.length))).toBe(JSON.stringify(short.events))
+    expect(long.events.filter(e => e.type === 'turn/start')).toHaveLength(scale.turns + 15)
+  })
+
+  it('词表两千个词按名次长尾分布：排第一的词出现的次数远多于排第一百的词', () => {
+    const counts = new Map<string, number>()
+    for (const log of corpus()) for (const e of log.events) for (const word of textOf(e).split(/\s+/u)) counts.set(word, (counts.get(word) ?? 0) + 1)
+    const ranked = [...counts.entries()].filter(([word]) => /^[a-z]+q$/u.test(word)).sort((a, b) => b[1] - a[1])
+    expect(ranked.length).toBeGreaterThan(300)
+    expect(ranked.length).toBeLessThanOrEqual(2000)
+    expect(ranked[0]![1]).toBeGreaterThan(ranked[99]![1] * 10)
+  })
+
+  it('每十条助手消息里有一条切成四段以上，其中某个查询的检索词分散在不同段、没有哪段全中', async () => {
+    const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
+    for (const log of corpus()) {
+      const intake = intakeOf(log, -1)
+      if (intake.kind !== 'rows') throw new Error('合成日志整份没收')
+      const assistants = log.events.filter(e => e.type === 'assistant/message').map(e => e.seq!)
+      for (let start = 0; start < assistants.length; start += 10) {
+        const long = assistants.slice(start, start + 10).filter(seq => intake.rows.filter(r => r.seq === seq).length >= 4)
+        expect(long.length).toBeGreaterThanOrEqual(1)
+        const spread = long.some(seq => {
+          const segments = intake.rows.filter(r => r.seq === seq)
+          return Object.values(SHAPED_QUERIES).some(query => {
+            const ranked = rankSegments(segments, query, tokenizer)
+            const union = new Set(ranked.flatMap(r => r.matched))
+            return union.size === dialogueTerms(query, tokenizer).length && ranked.every(r => !hasAllTerms(r.tier)) && ranked.filter(r => r.matched.length > 0).length >= 2
+          })
+        })
+        expect(spread).toBe(true)
+      }
+    }
+  })
+
+  it('压力样例：罕见标识符的短消息、另两个词各自单独出现的短消息按会话数缩放且至少 100 条，两个词只在目标长回答里同时出现', () => {
+    expect(pressureLayout({ sessions: 5_000, turns: 20 }).single).toBe(3_000)
+    expect(pressureLayout({ sessions: 1_000, turns: 20 }).single).toBe(1_000)
+    expect(pressureLayout({ sessions: 40, turns: 20 }).single).toBe(100)
+    const layout = pressureLayout(scale)
+    expect(layout.rare).toBe(PRESSURE_RARE_MESSAGES)
+    const messages = corpus().flatMap(log => log.events.filter(e => messageText(e) !== null).map(e => ({ sessionId: log.header.id!, seq: e.seq!, text: textOf(e) })))
+    const containing = (word: string) => messages.filter(m => m.text.split(/\s+/u).includes(word))
+    expect(containing(PRESSURE_WORDS.rare)).toHaveLength(layout.rare)
+    for (const m of containing(PRESSURE_WORDS.rare)) expect(m.text).toBe(PRESSURE_WORDS.rare)
+    const target = pressureTargetOf(scale)
+    for (const word of [PRESSURE_WORDS.one, PRESSURE_WORDS.two]) {
+      expect(containing(word)).toHaveLength(layout.single + 1)
+      expect(containing(word).filter(m => m.sessionId !== target.sessionId || m.seq !== target.seq).every(m => m.text.split(/\s+/u).length <= 3)).toBe(true)
+    }
+    const both = containing(PRESSURE_WORDS.one).filter(m => m.text.split(/\s+/u).includes(PRESSURE_WORDS.two))
+    expect(both.map(m => [m.sessionId, m.seq])).toEqual([[target.sessionId, target.seq]])
+    const intake = intakeOf(corpus().find(log => log.header.id === target.sessionId)!, -1)
+    if (intake.kind !== 'rows') throw new Error('合成日志整份没收')
+    expect(intake.rows.filter(r => r.seq === target.seq).length).toBeGreaterThanOrEqual(4)
+  })
+})
+
+describe('小规模跑一遍 shaped 语料的基准', () => {
+  let run: Run
+  beforeAll(async () => {
+    run = await runBench(['--sessions', '3', '--turns', '6', '--rounds', '2', '--corpus', 'shaped'])
+  }, 300_000)
+  afterAll(async () => {
+    if (run !== undefined) await rm(run.tmp, { recursive: true, force: true })
+  })
+
+  it('原有各项照常出行，新增的耗时、分阶段、候选统计、压力样例和带阈值的两者都查各有一行', () => {
+    const rows = tableOf(run)
+    for (const item of Object.values(SESSION_TIER_ITEMS)) valueOf(rows, 'custom', item)
+    for (const item of Object.values(SHAPED_TIER_ITEMS)) {
+      const raw = valueOf(rows, 'custom', item)
+      expect(rows.find(r => r.tier === 'custom' && r.label === item.label)!.unit).toBe(item.unit)
+      if (item === SHAPED_TIER_ITEMS.pressureTargetRank && raw === NOT_IN_CANDIDATES) continue
+      expect(Number.isFinite(Number(raw)), `${item.label}：${raw}`).toBe(true)
+      expect(Number(raw)).toBeGreaterThanOrEqual(0)
+    }
+    expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS.pressureRare)).toBe(PRESSURE_RARE_MESSAGES)
+    expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS.pressureSingle)).toBe(100)
+    for (const kind of ['q2', 'q5', 'q20', 'pressure'] as const) {
+      expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}SearchCalls`])).toBeGreaterThanOrEqual(1)
+      expect(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}MatchRows`])).toBeGreaterThanOrEqual(numberOf(rows, 'custom', SHAPED_TIER_ITEMS[`${kind}Segments`]))
+    }
+    const outcomes = ['bothPrunedOk', 'bothPrunedDegraded', 'bothPrunedTimeout'] as const
+    expect(outcomes.reduce((n, key) => n + numberOf(rows, 'custom', SHAPED_TIER_ITEMS[key]), 0)).toBe(2)
+  })
+
+  it('退出码为 0，跑完临时目录删干净', async () => {
+    expect(tableOf(run).length).toBeGreaterThan(0)
+    expect(run.code).toBe(0)
+    expect(await readdir(run.tmp)).toEqual([])
+  })
+})
+
 describe('小规模跑一遍基准', () => {
   let run: Run
   beforeAll(async () => {
@@ -196,6 +302,18 @@ describe('小规模跑一遍基准', () => {
 })
 
 describe('命令行参数', () => {
+  it('--corpus 只认 default 和 shaped：别的值开跑前就拒绝，说明是哪个参数，不打印结果表、不留临时目录', async () => {
+    const r = await runBench(['--corpus', 'long-tail', '--sessions', '3', '--turns', '2'])
+    try {
+      expect(r.code).not.toBe(0)
+      expect(r.stderr).toContain('--corpus')
+      expect(r.stdout).not.toContain(BENCH_TABLE_HEADER)
+      expect(await readdir(r.tmp)).toEqual([])
+    } finally {
+      await rm(r.tmp, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   it.each([
     { args: ['--tier', '10k'], flag: '--tier' },
     { args: ['--tier', 'ci', '--sessions', '3', '--turns', '2'], flag: '--sessions' },

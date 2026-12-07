@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { isSameAsMemory } from '../src/search/memory-quotes.ts'
-import { intakeOf } from '../src/search/dialogue-intake.ts'
+import { intakeOf, type DialogueRow } from '../src/search/dialogue-intake.ts'
+import { dialogueTerms, hasAllTerms, rankSegments } from '../src/search/dialogue-rank.ts'
+import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { isOwnEvent, messageText, sourceKindOf, turnOf } from '../src/session-log.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import * as fixture from './fixtures/dialogue-eval.ts'
+import type { EvalSession } from './fixtures/dialogue-eval.ts'
+import * as shapes from './fixtures/dialogue-eval-shapes.ts'
+import { answerPosition, isAnswerGiven } from '../scripts/eval-dialogue.ts'
 
 const { DIALOGUE_EVAL_SESSIONS: sessions, DIALOGUE_EVAL_MEMORIES: memories,
   DIALOGUE_EVAL_QUERIES: queries, DIALOGUE_EVAL_CATEGORIES: categories } = fixture
@@ -197,10 +202,216 @@ describe('中文原话评测夹具', () => {
     }
   })
 
+  it('每个答案都带能判定答案已给出的一句话，且这句话出自答案消息正文', () => {
+    for (const query of queries) for (const answer of query.answers) {
+      expect(answer.answerText.trim().length).toBeGreaterThan(0)
+      expect(messageText(sessionOf(answer.sessionId).events.find(event => event.seq === answer.seq)!)!.text).toContain(answer.answerText)
+    }
+  })
+
   it('全部导出字符串不含本机路径或密钥前缀', () => {
     const strings = (value: unknown): string[] => typeof value === 'string' ? [value]
       : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)]) : []
     const forbidden = new RegExp(['/' + 'Users/', '/' + 'home/', 's' + 'k-'].join('|'))
     for (const value of strings(fixture)) expect(value).not.toMatch(forbidden)
+  })
+
+})
+
+describe('原话评测的形状样例', () => {
+  const { DIALOGUE_SHAPE_SESSIONS: shapeSessions, DIALOGUE_SHAPE_QUERIES: shapeQueries, DIALOGUE_SHAPE_CATEGORIES: shapeCategories } = shapes
+  let tokenizer: DialogueTokenizer
+  let rows: DialogueRow[]
+  beforeAll(async () => {
+    tokenizer = await dialogueTokenizer({ log: { warn() {} } })
+    rows = shapeSessions.flatMap(({ log }) => {
+      const result = intakeOf(log, -1)
+      if (result.kind !== 'rows') throw new Error('形状样例的会话应整份收录')
+      return result.rows
+    })
+  })
+  const isSame = (a: { sessionId: string; seq: number }, b: { sessionId: string; seq: number }) => a.sessionId === b.sessionId && a.seq === b.seq
+  const segmentsOf = (ref: { sessionId: string; seq: number }) => rows.filter(row => isSame(row, ref)).sort((a, b) => a.segment - b.segment)
+  const matchedOf = (segment: DialogueRow, query: string) => rankSegments([segment], query, tokenizer)[0]!
+  /** 单个检索项在这一段里是整词命中（all）、只靠二元组拼出（substring）还是没出现（partial）。 */
+  const termTier = (segment: DialogueRow, term: string) => matchedOf(segment, term).tier
+  const ofCategory = (category: (typeof shapeCategories)[number]) => shapeQueries.filter(q => q.category === category)
+
+  it('用的是带词典的分词器，整词和二元组命中分得开', () => {
+    expect(tokenizer.degraded).toBe(false)
+  })
+
+  it('每类至少三题、办公和日常都有，答案消息都收录了且答案句出自答案消息正文', () => {
+    expect(new Set(shapeQueries.map(q => q.id)).size).toBe(shapeQueries.length)
+    for (const category of shapeCategories) expect(ofCategory(category).length).toBeGreaterThanOrEqual(3)
+    expect(new Set(shapeQueries.map(q => q.scene))).toEqual(new Set(['work', 'daily']))
+    expect(new Set(shapeSessions.map(({ log }) => log.header.id)).size).toBe(shapeSessions.length)
+    for (const query of shapeQueries) {
+      expect(query.answers.length).toBeGreaterThan(0)
+      for (const answer of query.answers) {
+        const event = shapeSessions.find(({ log }) => log.header.id === answer.sessionId)!.log.events.find(e => e.seq === answer.seq)!
+        expect(messageText(event)!.text).toContain(answer.answerText)
+        expect(segmentsOf(answer).length).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('答案在命中消息内部：第一段含全部检索项，答案句所在的后面那段一个检索项都不含', () => {
+    for (const query of ofCategory('tail-in-message')) {
+      const segments = segmentsOf(query.answers[0]!)
+      expect(segments.length).toBeGreaterThanOrEqual(3)
+      expect(hasAllTerms(matchedOf(segments[0]!, query.query).tier)).toBe(true)
+      const at = segments.findIndex(s => s.text.includes(query.answers[0]!.answerText))
+      expect(at).toBeGreaterThanOrEqual(1)
+      expect(matchedOf(segments[at]!, query.query).matched).toEqual([])
+    }
+  })
+
+  it('检索项分散在同一条消息的不同段：没有哪段全中；库里别处有没有全中段和是否预期给不出一致，两种都有', () => {
+    const kinds = new Set<boolean>()
+    for (const query of ofCategory('spread-in-message')) {
+      const answer = query.answers[0]!
+      const segments = segmentsOf(answer)
+      expect(segments.length).toBeGreaterThanOrEqual(2)
+      for (const segment of segments) expect(hasAllTerms(matchedOf(segment, query.query).tier)).toBe(false)
+      const union = new Set(segments.flatMap(s => matchedOf(s, query.query).matched))
+      expect([...union].sort()).toEqual([...dialogueTerms(query.query, tokenizer)].sort())
+      const elsewhere = rows.filter(row => !isSame(row, answer) && hasAllTerms(matchedOf(row, query.query).tier))
+      expect(elsewhere.length > 0).toBe(query.expectAbsent === true)
+      kinds.add(query.expectAbsent === true)
+    }
+    expect([...kinds].sort()).toEqual([false, true])
+  })
+
+  it('答案在命中消息后面那条长回答的中部，答案消息一个检索项都不含，预期给不出', () => {
+    for (const query of ofCategory('neighbor-far')) {
+      expect(query.expectAbsent).toBe(true)
+      const answer = query.answers[0]!
+      const segments = segmentsOf(answer)
+      expect(segments.length).toBeGreaterThanOrEqual(3)
+      for (const segment of segments) expect(matchedOf(segment, query.query).matched).toEqual([])
+      const at = segments.findIndex(s => s.text.includes(answer.answerText))
+      expect(at).toBeGreaterThan(0)
+      expect(at).toBeLessThan(segments.length - 1)
+      const previous = rows.filter(row => row.sessionId === answer.sessionId && row.seq < answer.seq).map(row => row.seq).reduce((a, b) => Math.max(a, b))
+      expect(segmentsOf({ sessionId: answer.sessionId, seq: previous }).some(s => hasAllTerms(matchedOf(s, query.query).tier))).toBe(true)
+    }
+  })
+
+  it('命中连成一串：同一会话连着至少五条消息全中，另一个会话另有一条全中的消息，两条都是答案', () => {
+    for (const query of ofCategory('chain')) {
+      const [first, other] = query.answers
+      expect(query.answers).toHaveLength(2)
+      expect(other!.sessionId).not.toBe(first!.sessionId)
+      const isFull = (ref: { sessionId: string; seq: number }) => segmentsOf(ref).some(s => hasAllTerms(matchedOf(s, query.query).tier))
+      expect(isFull(other!)).toBe(true)
+      const seqs = [...new Set(rows.filter(row => row.sessionId === first!.sessionId).map(row => row.seq))].sort((a, b) => a - b)
+      let run = 0
+      let longest = 0
+      let includesFirst = false
+      for (const seq of seqs) {
+        run = isFull({ sessionId: first!.sessionId, seq }) ? run + 1 : 0
+        if (seq === first!.seq) includesFirst = run > 0
+        longest = Math.max(longest, run)
+      }
+      expect(longest).toBeGreaterThanOrEqual(5)
+      expect(includesFirst).toBe(true)
+    }
+  })
+
+  it('一条消息里一段整词命中一个检索项、另一段只靠二元组命中另一个，没有哪段两个都有', () => {
+    for (const query of ofCategory('mixed-match')) {
+      const [whole, part] = dialogueTerms(query.query, tokenizer)
+      const segments = segmentsOf(query.answers[0]!)
+      expect(segments.some(s => termTier(s, whole!) === 'all' && termTier(s, part!) === 'partial')).toBe(true)
+      expect(segments.some(s => termTier(s, part!) === 'substring' && termTier(s, whole!) === 'partial')).toBe(true)
+      for (const segment of segments) expect(hasAllTerms(matchedOf(segment, query.query).tier)).toBe(false)
+    }
+  })
+
+  /**
+   * 每条消息只去掉指定给它的句子、每句只去一次，再列出仍含某道题检索项的消息，每条写成「会话/序号 题号 命中的检索项」。
+   * 同一句出现在别的消息、别的会话，或在本消息里多出现一次，都留在其余文字里被查出来。
+   */
+  const leaksOf = (sessions: readonly EvalSession[]) => {
+    const keys = shapes.DIALOGUE_SHAPE_TERM_SENTENCES
+    return sessions.flatMap(({ log }) => log.events.flatMap(event => {
+      const text = messageText(event)?.text
+      if (text === undefined) return []
+      const own = keys.filter(key => key.sessionId === log.header.id && key.seq === event.seq)
+      // 换成换行而不是直接删掉，免得前后两句接上后凭空拼出二元组。
+      const rest = own.reduce((value, key) => value.replace(key.text, '\n'), text)
+      return shapeQueries.flatMap(query => {
+        const { matched } = rankSegments([{ text: rest }], query.query, tokenizer)[0]!
+        return matched.length === 0 ? [] : [`${log.header.id}/${event.seq} ${query.id} ${matched.join(' ')}`]
+      })
+    }))
+  }
+  /** 拷一份形状会话，改写其中一条消息的正文；只用来构造注入，不碰夹具本身。 */
+  const withEdited = (ref: { sessionId: string; seq: number }, edit: (text: string) => string) => {
+    const copy = structuredClone(shapeSessions)
+    const event = copy.find(({ log }) => log.header.id === ref.sessionId)!.log.events.find(e => e.seq === ref.seq)!
+    const data = event.data as { content?: Array<{ text: string }>; message?: { content: Array<{ text: string }> } }
+    const part = (data.message?.content ?? data.content)![0]!
+    part.text = edit(part.text)
+    return copy
+  }
+  const answerOf = (id: string) => shapeQueries.find(q => q.id === id)!.answers[0]!
+  const leakAt = (ref: { sessionId: string; seq: number }, id: string) => expect.stringMatching(new RegExp(`^${ref.sessionId}/${ref.seq} ${id} `))
+
+  it('除了各题指定放检索项的那几句，任何消息的其余文字都不含任何一道题的检索项，也拼不出它们的二元组', () => {
+    expect(shapes.DIALOGUE_SHAPE_TERM_SENTENCES.length).toBeGreaterThan(0)
+    expect(leaksOf(shapeSessions)).toEqual([])
+  })
+
+  it('指定句抄进闲聊的助手消息，自检报出这条消息', () => {
+    const chat = shapeSessions[0]!.log
+    const ref = { sessionId: chat.header.id!, seq: chat.events.find(e => e.type === 'assistant/message')!.seq! }
+    expect(leaksOf(withEdited(ref, text => text + '周末的行程如下，按天说明。'))).toContainEqual(leakAt(ref, 'tail-in-message-1'))
+  })
+
+  it('一道题的指定句插进另一道题的长回复正文，自检报出这条消息', () => {
+    const ref = answerOf('tail-in-message-1')
+    const sentence = answerOf('chain-1').answerText
+    expect(leaksOf(withEdited(ref, text => text.replace('\n\n', `\n\n${sentence}`)))).toContainEqual(leakAt(ref, 'chain-1'))
+  })
+
+  it('指定句在本消息里多出现一次，只豁免一次，多出来的那次报出来', () => {
+    const ref = answerOf('tail-in-message-1')
+    expect(leaksOf(withEdited(ref, text => text.replace('\n\n', '\n\n周末的行程如下，按天说明。')))).toContainEqual(leakAt(ref, 'tail-in-message-1'))
+  })
+
+  it('带分隔符的标识符加两个中文词：答案消息全中，库里另有只含这个标识符的消息', () => {
+    for (const query of ofCategory('identifier')) {
+      const identifier = query.query.split(' ')[0]!
+      expect(identifier).toMatch(/[_.-]/)
+      const terms = dialogueTerms(query.query, tokenizer)
+      expect(terms).toHaveLength(3)
+      const answer = query.answers[0]!
+      expect(segmentsOf(answer).some(s => hasAllTerms(matchedOf(s, query.query).tier))).toBe(true)
+      const only = rows.filter(row => !isSame(row, answer) && hasAllTerms(matchedOf(row, identifier).tier) && matchedOf(row, query.query).matched.length === 1)
+      expect(only.length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('评测判定答案是否给出', () => {
+  it('两边都做兼容规范化、去掉全部空白，渲染时消息折行的缩进先还原', () => {
+    expect(isAnswerGiven('前文\n  兼容入口写成\n  ＡＰＩ Ｖ２，后文', '兼容入口写成 API V2')).toBe(true)
+    expect(isAnswerGiven('周日傍晚 坐七点的渡轮返回', '周日傍晚坐七点的渡轮返回')).toBe(true)
+    expect(isAnswerGiven('周日傍晚坐八点的渡轮返回', '周日傍晚坐七点的渡轮返回')).toBe(false)
+  })
+
+  it('答案位置按独立命中、独立背景、记忆附的原话、记忆正文的先后取第一个成立的', () => {
+    const answer = '周日傍晚坐七点的渡轮返回。'
+    const hit = { text: `行程如下。${answer}`, matched: ['行程'] }
+    const neighbor = { text: answer, matched: [] }
+    const other = { text: '别的内容。', matched: ['行程'] }
+    const output = `记忆正文里也写了：${answer}`
+    expect(answerPosition(answer, { messages: [neighbor, hit], quoted: [answer], output })).toBe('independent-hit')
+    expect(answerPosition(answer, { messages: [other, neighbor], quoted: [answer], output })).toBe('independent-neighbor')
+    expect(answerPosition(answer, { messages: [other], quoted: ['无关', answer], output })).toBe('memory-quote')
+    expect(answerPosition(answer, { messages: [other], quoted: [], output })).toBe('memory-body')
+    expect(answerPosition(answer, { messages: [other], quoted: [], output: '没有' })).toBe('none')
   })
 })

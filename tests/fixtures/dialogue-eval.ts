@@ -22,7 +22,8 @@ export interface DialogueEvalQuery {
   category: (typeof DIALOGUE_EVAL_CATEGORIES)[number]
   scene: 'work' | 'daily'
   query: string
-  answers: readonly { sessionId: string; seq: number }[]
+  /** answerText 是能判定「答案给出来了」的那句话，取自答案消息正文。 */
+  answers: readonly { sessionId: string; seq: number; answerText: string }[]
   distractors?: readonly { sessionId: string; seq: number }[]
   anchorMemoryId?: string
 }
@@ -333,7 +334,7 @@ for (const [index, scene] of scenes.entries()) {
     const category = DIALOGUE_EVAL_CATEGORIES[Math.floor(index / 5) * 4 + slot]
     const query: DialogueEvalQuery = {
       id: `${category}-${index % 5 + 1}`, category, scene: kind, query: item.query,
-      answers: category === 'no-answer' ? [] : [{ sessionId, seq: refs.get(slot)! }],
+      answers: category === 'no-answer' ? [] : [{ sessionId, seq: refs.get(slot)!, answerText: item.answer }],
     }
     if (category === 'cross-word') query.distractors = [{ sessionId, seq: distractorSeq! }]
     if (category === 'before-anchor' || category === 'near-verbatim') {
@@ -385,7 +386,7 @@ for (const [i, item] of boundaries.entries()) {
   )
   const id = `memory-boundary-${i + 1}`
   memories.push({ id, name: item.query, summary: item.query, body: item.text.replace(item.from, item.to), sessionId, eventRange: [start, start + 3] })
-  queries.push({ id: `near-verbatim-boundary-${i + 1}`, category: 'near-verbatim', scene: session.scene, query: item.query, answers: [{ sessionId, seq: start + 2 }], anchorMemoryId: id })
+  queries.push({ id: `near-verbatim-boundary-${i + 1}`, category: 'near-verbatim', scene: session.scene, query: item.query, answers: [{ sessionId, seq: start + 2, answerText: item.text }], anchorMemoryId: id })
 }
 
 /** 十五份十二到十三轮会话，办公占六成；不收录材料与真实候选放在同一日志里。 */

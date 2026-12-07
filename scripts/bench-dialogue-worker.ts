@@ -2,14 +2,15 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { statSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
+import { DialogueRecordStore, type DialogueHit } from '../src/storage/dialogue-records.ts'
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
-import { searchDialogue } from '../src/tools/dialogue-search.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
 import { MAX_PARTIAL_TURNS } from '../src/search/dialogue-rank.ts'
 import { executeSearch } from '../src/tools/search.ts'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -17,9 +18,10 @@ import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
-import { syntheticSessionLog, FOCUS_LIVE_SESSIONS, FOCUS_NEW_TURNS, FOREGROUND_INTERVAL_MS, BENCH_SKIPPED } from './bench-dialogue.ts'
+import { syntheticSessionLog, shapedSessionLog, pressureLayout, pressureTargetOf, FOCUS_LIVE_SESSIONS, FOCUS_NEW_TURNS, FOREGROUND_INTERVAL_MS, BENCH_SKIPPED,
+  SHAPED_QUERIES, PHASE_METHODS, NOT_IN_CANDIDATES, BENCH_PRUNER_THRESHOLD_CHARS, type DialogueBenchCorpus } from './bench-dialogue.ts'
 
-interface Job { mode: string; root: string; logs: string; db: string; count: number; turns: number; rounds: number }
+interface Job { mode: string; root: string; logs: string; db: string; count: number; turns: number; rounds: number; corpus: DialogueBenchCorpus }
 const log = { warn() {}, info() {}, error() {} }
 
 class MeasuredStore extends DialogueRecordStore {
@@ -51,15 +53,44 @@ class MeasuredStore extends DialogueRecordStore {
     if (this.measuring) { this.finishSession(); this.tailStart = performance.now() }
     return super.coverage(...args)
   }
+  /** 按库方法累计的调用次数和耗时，shaped 语料的分阶段读数用。 */
+  phases = new Map<string, { calls: number; ms: number }>()
+  /** 每次 search 的全文表达式和返回的段，候选统计用。 */
+  returned: Array<{ match: string; hits: DialogueHit[] }> = []
+  timed<T>(method: string, fn: () => T): T {
+    const start = performance.now()
+    try { return fn() }
+    finally {
+      const phase = this.phases.get(method) ?? { calls: 0, ms: 0 }
+      phase.calls++
+      phase.ms += performance.now() - start
+      this.phases.set(method, phase)
+    }
+  }
   override search(...args: Parameters<DialogueRecordStore['search']>) {
     this.searches++
     if (args[2]?.onlySegments && args[2].sessionIds?.length === 1) this.turnScores++
-    return super.search(...args)
+    const hits = this.timed('search', () => super.search(...args))
+    this.returned.push({ match: args[1], hits })
+    return hits
   }
   override countMessages(...args: Parameters<DialogueRecordStore['countMessages']>) {
     this.counts++
-    return super.countMessages(...args)
+    return this.timed('countMessages', () => super.countMessages(...args))
   }
+  override segmentsOf(...args: Parameters<DialogueRecordStore['segmentsOf']>) {
+    return this.timed('segmentsOf', () => super.segmentsOf(...args))
+  }
+  override turnsOf(...args: Parameters<DialogueRecordStore['turnsOf']>) {
+    return this.timed('turnsOf', () => super.turnsOf(...args))
+  }
+}
+
+/** 中位数和 p95，口径同会话档原有各项。 */
+function percentiles(samples: number[]) {
+  const sorted = [...samples].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return { p50: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2, p95: sorted[Math.ceil(sorted.length * .95) - 1]! }
 }
 
 async function run(job: Job) {
@@ -157,7 +188,7 @@ async function run(job: Job) {
       }
       const append = async (extra: number) => {
         for (let i = 0; i < live; i++) {
-          const session = syntheticSessionLog({ sessionId: `s${i}`, turns: job.turns + extra, seed: i + 1 })
+          const session = job.corpus === 'shaped' ? shapedSessionLog({ sessions: job.count, turns: job.turns }, i, job.turns + extra) : syntheticSessionLog({ sessionId: `s${i}`, turns: job.turns + extra, seed: i + 1 })
           await writeFile(join(job.logs, `s${i}.jsonl`), session.events.map(e => JSON.stringify(e)).join('\n'))
         }
       }
@@ -209,6 +240,65 @@ async function run(job: Job) {
         if (!included) values.bothDegraded = Number(values.bothDegraded) + 1
         return included
       })
+      if (job.corpus === 'shaped') {
+        const searchDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both' as const, memoryQuotes: () => true }
+        const exec = { signal: new AbortController().signal } as ToolRunContext
+        // 全文匹配规模另开只读连接数，不带 LIMIT，也不计入耗时。
+        const fts = new DatabaseSync(job.db, { readOnly: true })
+        try {
+          const count = fts.prepare('SELECT COUNT(*) AS n FROM segments_fts CROSS JOIN segments s ON s.id = segments_fts.rowid WHERE segments_fts MATCH ? AND s.gen = ?')
+          for (const [kind, query] of Object.entries(SHAPED_QUERIES)) {
+            item = `原话查询（${kind}）`
+            const samples: number[] = []
+            db.phases.clear()
+            for (let i = 0; i < job.rounds; i++) {
+              db.returned = []
+              const t = performance.now()
+              await executeSearch({ query, source: 'dialogue' }, exec, searchDeps)
+              samples.push(performance.now() - t)
+            }
+            const { p50, p95 } = percentiles(samples)
+            Object.assign(values, { [`${kind}P50`]: p50, [`${kind}P95`]: p95 })
+            let inside = 0
+            for (const method of PHASE_METHODS) {
+              const phase = db.phases.get(method) ?? { calls: 0, ms: 0 }
+              const name = method[0]!.toUpperCase() + method.slice(1)
+              Object.assign(values, { [`${kind}${name}Calls`]: phase.calls / job.rounds, [`${kind}${name}Ms`]: phase.ms / job.rounds })
+              inside += phase.ms
+            }
+            values[`${kind}OutsideMs`] = (samples.reduce((a, b) => a + b, 0) - inside) / job.rounds
+            // 候选统计取最后一轮：同一查询每轮读到的段相同。
+            const hits = db.returned.flatMap(r => r.hits)
+            const perMessage = new Map<string, Set<number>>()
+            for (const hit of hits) {
+              const message = JSON.stringify([hit.sessionId, hit.seq])
+              perMessage.set(message, (perMessage.get(message) ?? new Set()).add(hit.segment))
+            }
+            Object.assign(values, { [`${kind}Segments`]: hits.length, [`${kind}Messages`]: perMessage.size, [`${kind}MaxPerMessage`]: Math.max(0, ...[...perMessage.values()].map(segments => segments.size)),
+              [`${kind}MatchRows`]: db.returned.reduce((n, r) => n + (count.get(r.match, state.read.gen) as { n: number }).n, 0) })
+          }
+        } finally { fts.close() }
+        item = '压力样例目标消息的名次'
+        const layout = pressureLayout({ sessions: job.count, turns: job.turns })
+        const target = pressureTargetOf({ sessions: job.count, turns: job.turns })
+        const retrieval = await retrieveDialogue({ query: SHAPED_QUERIES.pressure }, context, dialogue, createContextFilter(context))
+        assert(retrieval.kind === 'ready')
+        const messages = [...new Set(retrieval.hits.map(hit => JSON.stringify([hit.sessionId, hit.seq])))]
+        const rank = messages.indexOf(JSON.stringify([target.sessionId, target.seq])) + 1
+        Object.assign(values, { pressureRare: layout.rare, pressureSingle: layout.single, pressureTargetRank: rank === 0 ? NOT_IN_CANDIDATES : rank })
+        // 同一组两者都查，宿主给出已知裁剪阈值：输出经过真实的预算收尾。成功、降级、超时分开数，延迟只算成功的。
+        const pruned = { ...searchDeps, host: { ...host, toolResultPrunerOf: () => ({ config: { thresholdChars: BENCH_PRUNER_THRESHOLD_CHARS } }) } }
+        Object.assign(values, { bothPrunedOk: 0, bothPrunedDegraded: 0, bothPrunedTimeout: 0 })
+        item = '两者都查（带已知裁剪阈值）'
+        await measure('bothPruned', async () => {
+          const t = performance.now()
+          const result = await executeSearch({ query: 'alpha beta', source: 'both' }, exec, pruned)
+          const outcome = result.dialogueText?.includes('<past-dialogue>') === true && result.quoteNote === undefined ? 'bothPrunedOk'
+            : performance.now() - t >= DIALOGUE_PATH_BUDGET_MS ? 'bothPrunedTimeout' : 'bothPrunedDegraded'
+          values[outcome] = Number(values[outcome]) + 1
+          return outcome === 'bothPrunedOk'
+        })
+      }
       item = '换词典后只重算整词列'
       if (tokenizer.degraded) values.wRewrite = BENCH_SKIPPED
       else {
