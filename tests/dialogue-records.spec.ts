@@ -586,7 +586,7 @@ describe('用不了的时候', () => {
     expect(store.prepare(V1, '', HOME)).toMatchObject({ status: 'building' })
   })
 
-  it('库的结构版本和本插件的不一样：删库重建', () => {
+  it('库的结构版本和本插件的不一样：在原文件里清空重建', () => {
     const first = open().store
     const { gen, commit } = begin(first)
     commit([seg(1, 'alpha')], 1)

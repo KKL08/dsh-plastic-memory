@@ -360,7 +360,7 @@ describe('旧库', () => {
     db.close()
   }
 
-  it('结构版本 1 的库打开后删掉重建', () => {
+  it('结构版本 1 的库打开后在原文件里重建', () => {
     oldStore()
     const store = open()
     expect(store.state()).toEqual({ status: 'none' })

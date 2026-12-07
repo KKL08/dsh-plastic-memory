@@ -17,8 +17,8 @@ import type { MemoryLogger } from './table.ts'
  * - 批次：一批里的段、全文索引行、轮次边界和水位在同一个事务里；提交时核对这一代还在、修订号没变、水位就是这一批起算的那个，
  *   对不上整批不要。水位因此只往前走，两个进程同时追同一个会话也不会写出重复的段。
  * - 库里是对话原文：删掉的行当场抹掉（secure_delete），不用 WAL，免得删掉的对话留在日志文件里。
- * - 库打不开、被占着、坏了、盘满了，都抛 DialogueStoreUnavailable，调用方这一次只查记忆。坏了或结构不对的库删掉，下次重建；
- *   被占着的不删。
+ * - 库打不开、被占着、坏了、盘满了，都抛 DialogueStoreUnavailable，调用方这一次只查记忆。坏了的库删掉，下次重建；
+ *   结构不对的库在原文件里用一个事务清空重建（事务里再核对一遍，别的进程已经建好就不动）；被占着的不动。
  */
 
 const SCHEMA_VERSION = 2
@@ -714,10 +714,8 @@ export class DialogueRecordStore {
       try {
         this.db = openStore(sqlite, this.path)
       } catch (err) {
-        // 结构版本不同、库文件损坏：库里的东西都能从会话日志重算，换新库。被占着或别的原因（权限、磁盘）不删
-        if (!(err instanceof SchemaMismatchError) && !isSqliteCorrupt(err)) throw err
-        // 结构不对的库可能正被用它的那一版插件写着：拿得到写锁才换，拿不到这一次不用
-        if (err instanceof SchemaMismatchError) assertNotInUse(sqlite, this.path)
+        // 库文件损坏：库里的东西都能从会话日志重算，换新库。被占着或别的原因（权限、磁盘）不删
+        if (!isSqliteCorrupt(err)) throw err
         this.removeFiles()
         this.db = openStore(sqlite, this.path)
       }
@@ -834,38 +832,14 @@ function openStore(sqlite: SqliteModule, path: string): DatabaseSync {
   const db = new sqlite.DatabaseSync(path)
   try {
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
-    const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-    if (version !== 0 && version !== SCHEMA_VERSION) throw new SchemaMismatchError(version)
-    // 丢了能重算：不逐次刷盘。回滚日志提交后截成空文件，删掉的行当场抹掉
+    // 丢了能重算：不逐次刷盘。回滚日志提交后截成空文件，删掉的行当场抹掉（清旧表之前就要开着）
     db.exec('PRAGMA journal_mode = TRUNCATE')
     db.exec('PRAGMA synchronous = OFF')
     db.exec('PRAGMA secure_delete = ON')
-    if (version === 0) {
-      inTransaction(db, () => {
-        db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
-        db.exec('CREATE TABLE IF NOT EXISTS generations(gen INTEGER PRIMARY KEY, segment_rule INTEGER NOT NULL, tokenizer INTEGER NOT NULL, intake INTEGER NOT NULL, dictionary TEXT NOT NULL, is_read INTEGER NOT NULL, is_complete INTEGER NOT NULL, w_rewrite_after INTEGER)')
-        db.exec('CREATE TABLE IF NOT EXISTS sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, log_size INTEGER, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))')
-        db.exec('CREATE TABLE IF NOT EXISTS segments(id INTEGER PRIMARY KEY AUTOINCREMENT, gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, seq INTEGER NOT NULL, segment INTEGER NOT NULL, at REAL, speaker TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(gen, session_id, seq, segment))')
-        db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(w, b, c, tokenize = 'unicode61')")
-        db.exec('CREATE TABLE IF NOT EXISTS turns(gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, at REAL, PRIMARY KEY(gen, session_id, turn_seq))')
-        db.exec('CREATE TABLE IF NOT EXISTS queue(position INTEGER PRIMARY KEY, gen INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(gen, session_id))')
-        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
-      })
-    }
-    try {
-      db.prepare('SELECT gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete, w_rewrite_after FROM generations LIMIT 1').get()
-      db.prepare('SELECT gen, session_id, watermark, revision, cwd, is_subagent, log_size, is_removed FROM sessions LIMIT 1').get()
-      db.prepare('SELECT id, gen, session_id, turn_seq, seq, segment, at, speaker, text FROM segments LIMIT 1').get()
-      db.prepare('SELECT rowid, w, b, c FROM messages_fts LIMIT 1').get()
-      db.prepare('SELECT gen, session_id, turn_seq, at FROM turns LIMIT 1').get()
-      db.prepare('SELECT position, gen, session_id FROM queue LIMIT 1').get()
-      db.prepare('SELECT key, value FROM meta LIMIT 1').get()
-    } catch (err) {
-      // 版本号对、表的样子不对（开发中的旧库）：同样换新库。只认「没有这张表、这一列」；读写出错、盘满这些不是结构问题，库不动
-      if (!/no such (table|column)/i.test(describeError(err))) throw err
-      throw new SchemaMismatchError(version)
-    }
-    // 旧库也补索引，让最晚时刻按代定位；先核对结构，缺列时才能按原路径重建。
+    // 结构不对（新文件、版本号不同、表和列对不上）：拿写锁、在锁里再核对一遍，别的进程刚建好就不动，不然在原文件里清空重建。
+    // 拿不到写锁抛「忙」，库不动；中途出错整个回滚，旧库原样，下次打开再试
+    if (!isCurrentSchema(db)) inTransaction(db, () => { if (!isCurrentSchema(db)) rebuildSchema(db) })
+    // 旧库也补索引，让最晚时刻按代定位。
     db.exec('CREATE INDEX IF NOT EXISTS segments_gen_at ON segments(gen, at)')
     // 全文索引自己的删除也当场抹掉词。设不上（库忙、SQLite 太老）这一次就不用：不能在删掉的词还留在文件里的状态下收对话
     db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 1)")
@@ -876,15 +850,39 @@ function openStore(sqlite: SqliteModule, path: string): DatabaseSync {
   }
 }
 
-function assertNotInUse(sqlite: SqliteModule, path: string): void {
-  const db = new sqlite.DatabaseSync(path)
+/** 版本号是当前的，各表各列都在。只认「没有这张表、这一列」是结构不对；读写出错、盘满这些照常抛，库不动。 */
+function isCurrentSchema(db: DatabaseSync): boolean {
+  if ((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version !== SCHEMA_VERSION) return false
   try {
-    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
-    db.exec('BEGIN IMMEDIATE')
-    db.exec('ROLLBACK')
-  } finally {
-    closeQuietly(db)
+    db.prepare('SELECT gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete, w_rewrite_after FROM generations LIMIT 1').get()
+    db.prepare('SELECT gen, session_id, watermark, revision, cwd, is_subagent, log_size, is_removed FROM sessions LIMIT 1').get()
+    db.prepare('SELECT id, gen, session_id, turn_seq, seq, segment, at, speaker, text FROM segments LIMIT 1').get()
+    db.prepare('SELECT rowid, w, b, c FROM messages_fts LIMIT 1').get()
+    db.prepare('SELECT gen, session_id, turn_seq, at FROM turns LIMIT 1').get()
+    db.prepare('SELECT position, gen, session_id FROM queue LIMIT 1').get()
+    db.prepare('SELECT key, value FROM meta LIMIT 1').get()
+    return true
+  } catch (err) {
+    if (!/no such (table|column)/i.test(describeError(err))) throw err
+    return false
   }
+}
+
+/** 在调用方的事务里清掉库里现有的全部视图和表，建当前结构、写版本号。先删视图（连带它的触发器），再删虚表（连带它的影子表），最后删剩下的表。 */
+function rebuildSchema(db: DatabaseSync): void {
+  const names = (type: 'view' | 'table', where = '') => (db.prepare(`SELECT name FROM sqlite_master WHERE type = '${type}' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ${where}`).all() as Array<{ name: string }>).map(r => r.name)
+  const drop = (type: 'VIEW' | 'TABLE', name: string) => db.exec(`DROP ${type} "${name.replaceAll('"', '""')}"`)
+  for (const name of names('view')) drop('VIEW', name)
+  for (const name of names('table', "AND sql LIKE 'CREATE VIRTUAL TABLE%'")) drop('TABLE', name)
+  for (const name of names('table')) drop('TABLE', name)
+  db.exec('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+  db.exec('CREATE TABLE generations(gen INTEGER PRIMARY KEY, segment_rule INTEGER NOT NULL, tokenizer INTEGER NOT NULL, intake INTEGER NOT NULL, dictionary TEXT NOT NULL, is_read INTEGER NOT NULL, is_complete INTEGER NOT NULL, w_rewrite_after INTEGER)')
+  db.exec('CREATE TABLE sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, log_size INTEGER, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))')
+  db.exec('CREATE TABLE segments(id INTEGER PRIMARY KEY AUTOINCREMENT, gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, seq INTEGER NOT NULL, segment INTEGER NOT NULL, at REAL, speaker TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(gen, session_id, seq, segment))')
+  db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(w, b, c, tokenize = 'unicode61')")
+  db.exec('CREATE TABLE turns(gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, at REAL, PRIMARY KEY(gen, session_id, turn_seq))')
+  db.exec('CREATE TABLE queue(position INTEGER PRIMARY KEY, gen INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(gen, session_id))')
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
 }
 
 function closeQuietly(db: DatabaseSync): void {
