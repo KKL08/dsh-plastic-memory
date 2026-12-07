@@ -28,7 +28,7 @@ export interface ReadEventFn {
   }>
 }
 
-/** 记忆锚经宿主读日志；消息引用只读库，宿主仅提供会话表和标题。 */
+/** 记忆锚经宿主读日志；消息引用先凭会话放行，再按参数读取库或日志。 */
 export interface SourceToolDeps {
   store: MemoryStore
   host: Pick<HostSession, 'readSessionLog' | 'sessionTitleOf'> & Partial<Pick<HostSession, 'listSessions'>>
@@ -78,7 +78,8 @@ type AnchorSourceResult =
 
 /** 引用路径不借用记忆编号；失败时保留调用方的引用。 */
 export type ReferenceSourceResult =
-  | { kind: 'ok'; via: 'reference'; messageRef: string; sessionId: string; session: { title?: string }; counts: { total: number; given: number; skipped: number }; lines: string[] }
+  | { kind: 'ok'; via: 'reference'; messageRef: string; sessionId: string; session: { title?: string; startedAt?: number }; counts: { total: number; given: number; skipped: number }; lines: string[]
+      range?: [number, number]; cursors?: { before?: string; after?: string }; find?: FindResult; notes?: string[] }
   | { kind: 'forbidden'; messageRef: string }
   | { kind: 'rejected'; messageRef: string; code: SourceRejectCode; reason: string }
   | { kind: 'unavailable'; messageRef: string; reason: string }
@@ -95,9 +96,11 @@ export const MESSAGE_REF_TEXT_CAP = 8000
 /** 单页限制上下文体积，与已有窗口上限一致。 */
 const WINDOW_CAP = 24
 /** 单条原文最多展示四百字符。 */
-const TEXT_CAP = 400
+export const TEXT_CAP = 400
 /** 搜索一次给八处，留出每处节选的空间。 */
 const FIND_HIT_CAP = 8
+
+const unknownReason = '这个会话分不清哪些内容是它自己的，只能围绕出处读'
 
 /**
  * 按记忆的出处锚开窗（memory_source 和处理建议的出处回查共用）。
@@ -142,9 +145,11 @@ export async function locateSource(args: SourceArgs, context: SourceContext, dep
   if (args.messageRef !== undefined) {
     const reject = (reason: string): SourceFailure => ({ kind: 'rejected', messageRef: args.messageRef!, code: 'invalid-args', reason })
     if (args.memoryId !== undefined) return reject('memoryId 和 messageRef 只给一个')
-    for (const key of ['anchor', 'mode', 'cursor', 'query', 'include', 'hop', 'window'] as const) {
+    for (const key of ['anchor', 'hop'] as const) {
       if (args[key] !== undefined) return reject(`${key} 只和 memoryId 一起用`)
     }
+    const reason = invalidArgs(args)
+    if (reason) return reject(reason)
     const ref = typeof args.messageRef === 'string' ? parseMessageRef(args.messageRef) : undefined
     return ref ? { via: 'reference', ...ref } : reject('messageRef 取原话检索结果里给出的引用')
   }
@@ -200,32 +205,80 @@ function eventText(event: RawEvent, include: SourceArgs['include']) {
   return messageText(event)
 }
 
+async function loadSessionEvents(id: string, include: SourceArgs['include'], host: SourceToolDeps['host']) {
+  const { log } = await sessionFacts(id, host)
+  if (!log) return null
+  let unknown = false
+  let startedAt: number | undefined
+  const events = []
+  for (const event of log.events) {
+    if (typeof event.seq !== 'number') continue
+    const own = isOwnEvent(log, event)
+    if (own === true && startedAt === undefined && typeof event.time === 'number') startedAt = event.time
+    if (own === 'unknown') unknown = true
+    if (own !== false) {
+      const text = eventText(event, include)
+      events.push({ event, seq: event.seq, text, injected: event.type === 'user/message' && text === null })
+    }
+  }
+  return { events, unknown, startedAt }
+}
+
+type LoadedSession = NonNullable<Awaited<ReturnType<typeof loadSessionEvents>>>
+type FindResult = Extract<AnchorSourceResult, { kind: 'ok' }>['find']
+
+function selectPage(loaded: LoadedSession, options: {
+  mode: 'page' | 'find'; cursorSeq: number | undefined; before: boolean; query: string | undefined; requested: [number, number]
+}): { selected: LoadedSession['events']; requested: [number, number]; find?: FindResult } {
+  const { mode, cursorSeq, before, requested } = options
+  const readable = loaded.events.filter(e => e.text !== null)
+  if (mode === 'page') {
+    const selected = before ? readable.filter(e => e.seq < cursorSeq!).slice(-WINDOW_CAP) : readable.filter(e => e.seq > cursorSeq!).slice(0, WINDOW_CAP)
+    return { selected, requested: [cursorSeq!, cursorSeq!] }
+  }
+  const query = options.query!.trim()
+  const matches = readable.filter(e => (cursorSeq === undefined || e.seq > cursorSeq) && e.text!.text.toLowerCase().includes(query.toLowerCase()))
+  const selected = matches.slice(0, FIND_HIT_CAP)
+  return { selected, requested, find: { query, hits: selected.length, remaining: matches.length - selected.length } }
+}
+
+function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], requested: [number, number], options: {
+  find?: FindResult; withCursors: boolean; countMode: 'selected' | 'range'; markSeq?: number
+}) {
+  const { find, withCursors, countMode, markSeq } = options
+  const { events } = loaded
+  const readable = events.filter(e => e.text !== null)
+  const given = selected.filter(e => e.text !== null)
+  const range: [number, number] = given.length ? [given[0]!.seq, given.at(-1)!.seq] : requested
+  // 翻页和追溯按可读条数截取，计数仍包含首尾之间略过的结构事件。
+  const total = selected.length === 0 || countMode === 'selected' ? selected.length : events.filter(e => e.seq >= range[0] && e.seq <= range[1]).length
+  const lines = given.map(e => {
+    let text = e.text!.text
+    if (find && text.length > TEXT_CAP) {
+      const hit = text.toLowerCase().indexOf(find.query.toLowerCase())
+      const start = Math.max(0, hit - Math.floor((TEXT_CAP - find.query.length - 2) / 2))
+      const end = Math.min(text.length, start + TEXT_CAP - 2)
+      text = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+    } else if (text.length > TEXT_CAP) text = text.slice(0, TEXT_CAP) + '…'
+    return `${e.seq === markSeq ? MESSAGE_REF_MARK : ''}- [${e.seq}] ${e.text!.role}: ${text}`
+  })
+  const cursors: { before?: string; after?: string } = {}
+  if (find) {
+    if (find.remaining > 0) cursors.after = `after:${range[1]}`
+  } else if (withCursors) {
+    if (readable.some(e => e.seq < range[0])) cursors.before = `before:${range[0]}`
+    if (readable.some(e => e.seq > range[1])) cursors.after = `after:${range[1]}`
+  }
+  return { range, counts: { total, given: given.length, skipped: total - given.length }, lines, cursors }
+}
+
 /** 读取、筛选与渲染只用一次读取所得的日志；同一调用内复用父子会话的读取结果。 */
 export async function readSource(target: Extract<SourceTarget, { via: 'anchor' }>, args: SourceArgs & { memoryId: string }, deps: SourceToolDeps): Promise<SourceResult> {
   const { record } = target
   const unavailable = (reason: string): SourceFailure => ({ kind: 'unavailable', memoryId: args.memoryId, reason })
-  const unknownReason = '这个会话分不清哪些内容是它自己的，只能围绕出处读'
-  const cache = new Map<string, Promise<Awaited<ReturnType<typeof load>>>>()
-  async function load(id: string) {
-    const { log } = await sessionFacts(id, deps.host)
-    if (!log) return null
-    let unknown = false
-    let startedAt: number | undefined
-    const events = []
-    for (const event of log.events) {
-      if (typeof event.seq !== 'number') continue
-      const own = isOwnEvent(log, event)
-      if (own === true && startedAt === undefined && typeof event.time === 'number') startedAt = event.time
-      if (own === 'unknown') unknown = true
-      if (own !== false) {
-        const text = eventText(event, args.include)
-        events.push({ event, seq: event.seq, text, injected: event.type === 'user/message' && text === null })
-      }
-    }
-    return { events, unknown, startedAt }
-  }
+  const cache = new Map<string, Promise<Awaited<ReturnType<typeof loadSessionEvents>>>>()
   const get = (id: string) => {
-    if (!cache.has(id)) cache.set(id, load(id))
+    if (!cache.has(id)) cache.set(id, loadSessionEvents(id, args.include, deps.host))
     return cache.get(id)!
   }
   let sessionId = target.sessionId
@@ -258,14 +311,8 @@ export async function readSource(target: Extract<SourceTarget, { via: 'anchor' }
     const start = relocateByTime({ at: parentAt! }, events.map(e => e.event)) ?? events[0]?.seq ?? 0
     requested = [start, events.at(-1)?.seq ?? start]
     selected = readable.filter(e => e.seq >= start).slice(0, WINDOW_CAP)
-  } else if (mode === 'page') {
-    selected = args.cursor!.startsWith('before:') ? readable.filter(e => e.seq < cursorSeq!).slice(-WINDOW_CAP) : readable.filter(e => e.seq > cursorSeq!).slice(0, WINDOW_CAP)
-    requested = [cursorSeq!, cursorSeq!]
-  } else if (mode === 'find') {
-    const query = args.query!.trim()
-    const matches = readable.filter(e => (cursorSeq === undefined || e.seq > cursorSeq) && e.text!.text.toLowerCase().includes(query.toLowerCase()))
-    selected = matches.slice(0, FIND_HIT_CAP)
-    find = { query, hits: selected.length, remaining: matches.length - selected.length }
+  } else if (mode === 'page' || mode === 'find') {
+    ({ selected, requested, find } = selectPage(loaded, { mode, cursorSeq, before: args.cursor?.startsWith('before:') ?? false, query: args.query, requested }))
   } else {
     let [start, end] = target.range
     const anchor = target.anchors[target.anchorIndex]!.anchor
@@ -297,32 +344,11 @@ export async function readSource(target: Extract<SourceTarget, { via: 'anchor' }
     requested = [low, high]
     selected = events.filter(e => e.seq >= low && e.seq <= high)
   }
-  const given = selected.filter(e => e.text !== null)
-  const range: [number, number] = given.length ? [given[0]!.seq, given.at(-1)!.seq] : requested
-  // 翻页和追溯按可读条数截取，计数仍包含首尾之间略过的结构事件。
-  const total = selected.length === 0 || mode === 'find' ? selected.length : (mode === 'window' && !args.hop ? selected.length : events.filter(e => e.seq >= range[0] && e.seq <= range[1]).length)
-  const lines = given.map(e => {
-    let text = e.text!.text
-    if (find && text.length > TEXT_CAP) {
-      const hit = text.toLowerCase().indexOf(find.query.toLowerCase())
-      const start = Math.max(0, hit - Math.floor((TEXT_CAP - find.query.length - 2) / 2))
-      const end = Math.min(text.length, start + TEXT_CAP - 2)
-      text = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-    } else if (text.length > TEXT_CAP) text = text.slice(0, TEXT_CAP) + '…'
-    return `- [${e.seq}] ${e.text!.role}: ${text}`
-  })
-  const cursors: { before?: string; after?: string } = {}
-  if (find) {
-    if (find.remaining > 0) cursors.after = `after:${range[1]}`
-  } else if (!args.hop && !loaded.unknown) {
-    // 普通游标只指向锚会话，追溯结果不给会跳回另一会话的提示。
-    if (readable.some(e => e.seq < range[0])) cursors.before = `before:${range[0]}`
-    if (readable.some(e => e.seq > range[1])) cursors.after = `after:${range[1]}`
-  }
+  const page = renderPage(loaded, selected, requested, { find, withCursors: !args.hop && !loaded.unknown, countMode: mode === 'find' || (mode === 'window' && !args.hop) ? 'selected' : 'range' })
   return { kind: 'ok', via: 'anchor', memoryId: args.memoryId, name: maskSecretSurface(record).name, sessionId,
     session: { title: await deps.host.sessionTitleOf(sessionId), startedAt: loaded.startedAt },
     anchors: target.anchors.map(({ anchor, fromVersion }, i) => ({ index: i + 1, at: anchor.at, change: anchor.change, by: anchor.by, sessionId: anchor.sessionId, isFromHistory: fromVersion !== undefined, isSelected: i === target.anchorIndex })),
-    range, counts: { total, given: given.length, skipped: total - given.length }, lines, notes, cursors, ...(find ? { find } : {}) }
+    ...page, notes, ...(find ? { find } : {}) }
 }
 
 /** 定位和放行成功才读取原文。 */
@@ -331,7 +357,7 @@ export async function executeSource(args: SourceArgs, context: SourceContext, de
 export async function executeSource(args: SourceArgs, context: SourceContext, deps: SourceToolDeps): Promise<SourceResult> {
   const target = await locateSource(args, context, deps)
   if (!('via' in target)) return target
-  return target.via === 'reference' ? readReference(target, args.messageRef!, context, deps) : readSource(target, args as SourceArgs & { memoryId: string }, deps)
+  return target.via === 'reference' ? readReference(target, args as SourceArgs & { messageRef: string }, context, deps) : readSource(target, args as SourceArgs & { memoryId: string }, deps)
 }
 
 /** 返回开头的会话行：标题、时间、这一段的事件计数。 */
@@ -347,7 +373,7 @@ export function renderSourceResult(result: SourceResult): string {
     if (result.kind === 'forbidden') return '这个会话不可回看。'
     if (result.kind === 'rejected') return `未回查：${result.reason}`
     if (result.kind === 'unavailable') return `原话不可用（${result.reason}）。`
-    return [renderSessionHead({ sessionId: result.sessionId, ...result.session }, result.counts), wrapDialogueQuote(result.lines.join('\n'), SOURCE_AS_DATA_NOTE)].join('\n')
+    return renderSourceSuccess(result)
   }
   switch (result.kind) {
     case 'not-found':
@@ -360,35 +386,41 @@ export function renderSourceResult(result: SourceResult): string {
       return `未回查：${result.reason}`
     case 'unavailable':
       return `原始出处这次读不到（${result.reason}），这条记忆现在没法回到原对话核对。`
-    case 'ok': {
-      const anchors = result.anchors.length > 1 ? result.anchors.map(a => `  ${a.index}. ${injectionText([formatValidity(a.at), a.change, a.by, `会话 ${a.sessionId}`].filter(Boolean).join(' '))}${a.isFromHistory ? '（历史版本）' : ''}${a.isSelected ? ' ← 这次读的' : ''}`) : []
-      const tail: string[] = []
-      if (result.find) {
-        if (result.find.remaining > 0) tail.push(`还有 ${result.find.remaining} 处，接着找：cursor=${result.cursors.after}`)
-        if (result.find.hits > 0) {
-          const seq = result.range[0]
-          tail.push(`看某一处的前后文：mode=page，cursor=before:${seq + 1}${seq > 0 ? ` 或 after:${seq - 1}` : ''}`)
-        }
-      } else {
-        const directions = [result.cursors.before && `往前：cursor=${result.cursors.before}`, result.cursors.after && `往后：cursor=${result.cursors.after}`].filter(Boolean)
-        if (directions.length) tail.push(`${directions.join('　')}（mode=page）`)
-      }
-      // 名称、标题、回显的查询词都是外部写的文字：折成一行、尖括号换成全角，成不了消息行或标签
-      const empty = result.find ? `（这个会话里没有找到「${injectionText(result.find.query)}」）` : '（这一段没有可读的对话文本）'
-      // 原话包进引用、多行正文从第二行起缩进：同按消息引用看原话，正文里的标签或「- [n] user:」开头的行冒充不了消息
-      const body = result.lines.length ? result.lines.map(line => line.replace(/\r\n|\r|\n/g, br => `${br}  `)) : [empty]
-      return [`记忆 ${result.memoryId}（${injectionText(result.name)}）的出处：`, ...anchors,
-        renderSessionHead({ sessionId: result.sessionId, ...result.session }, result.counts), ...result.notes,
-        wrapDialogueQuote(body.join('\n'), SOURCE_AS_DATA_NOTE), ...tail].join('\n')
-    }
+    case 'ok': return renderSourceSuccess(result)
   }
 }
 
+function renderSourceSuccess(result: Extract<SourceResult, { kind: 'ok' }>): string {
+  const anchors = result.via === 'anchor' && result.anchors.length > 1 ? result.anchors.map(a => `  ${a.index}. ${injectionText([formatValidity(a.at), a.change, a.by, `会话 ${a.sessionId}`].filter(Boolean).join(' '))}${a.isFromHistory ? '（历史版本）' : ''}${a.isSelected ? ' ← 这次读的' : ''}`) : []
+  const tail: string[] = []
+  const cursors = result.cursors
+  const referenceHint = result.via === 'reference' ? '，带上同一个 messageRef' : ''
+  if (result.find) {
+    if (result.find.remaining > 0) tail.push(`还有 ${result.find.remaining} 处，接着找：cursor=${cursors?.after}${referenceHint}`)
+    if (result.find.hits > 0) {
+      const seq = result.range![0]
+      tail.push(`看某一处的前后文：mode=page，cursor=before:${seq + 1}${seq > 0 ? ` 或 after:${seq - 1}` : ''}${referenceHint}`)
+    }
+  } else {
+    const directions = [cursors?.before && `往前：cursor=${cursors?.before}`, cursors?.after && `往后：cursor=${cursors?.after}`].filter(Boolean)
+    if (directions.length) tail.push(`${directions.join('　')}（mode=page${referenceHint}）`)
+  }
+  // 名称、标题、回显的查询词都是外部写的文字：折成一行、尖括号换成全角，成不了消息行或标签
+  const empty = result.find ? `（这个会话里没有找到「${injectionText(result.find.query)}」）` : '（这一段没有可读的对话文本）'
+  // 原话包进引用、多行正文从第二行起缩进：同按消息引用看原话，正文里的标签或「- [n] user:」开头的行冒充不了消息
+  const body = result.lines.length ? (result.via === 'reference' && result.range === undefined ? result.lines : result.lines.map(line => line.replace(/\r\n|\r|\n/g, br => `${br}  `))) : [empty]
+  const heading = result.via === 'anchor' ? [`记忆 ${result.memoryId}（${injectionText(result.name)}）的出处：`, ...anchors] : []
+  return [...heading,
+    renderSessionHead({ sessionId: result.sessionId, ...result.session }, result.counts), ...(result.via === 'anchor' ? result.notes : []),
+    wrapDialogueQuote(body.join('\n'), SOURCE_AS_DATA_NOTE), ...tail, ...(result.via === 'reference' ? result.notes ?? [] : [])].join('\n')
+}
+
 /**
- * 按消息引用读原话：放行（只凭会话）→ 对上库里的行 → 取这一轮和前后各一轮。只读对话记录库，不读日志。
- * 被指定的那条整条给（上限 MESSAGE_REF_TEXT_CAP），其余按短上限。
+ * 按消息引用读原话：先凭会话放行，再按参数读日志或库。
+ * 库路径取前后各一轮，指定消息上限 MESSAGE_REF_TEXT_CAP；日志路径复用开窗、翻页和查找的短上限。
  */
-async function readReference(target: Extract<SourceTarget, { via: 'reference' }>, messageRef: string, context: SourceContext, deps: SourceToolDeps): Promise<ReferenceSourceResult> {
+async function readReference(target: Extract<SourceTarget, { via: 'reference' }>, args: SourceArgs & { messageRef: string }, context: SourceContext, deps: SourceToolDeps): Promise<ReferenceSourceResult> {
+  const { messageRef } = args
   const unavailable = (reason: string): ReferenceSourceResult => ({ kind: 'unavailable', messageRef, reason })
   const missing = (): ReferenceSourceResult => ({ kind: 'rejected', messageRef, code: 'reference-not-found', reason: '引用对不上现有的原话' })
   if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
@@ -402,6 +434,36 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
     if (!policy.ok) {
       const { ok: _ok, ...failure } = policy
       return { ...failure, messageRef }
+    }
+    if (args.window !== undefined || args.mode !== undefined || args.cursor !== undefined || args.query !== undefined || args.include === 'all') {
+      const loaded = await loadSessionEvents(target.sessionId, args.include, deps.host)
+      if (!loaded) return unavailable('原始会话读不到（可能已删除）')
+      if (loaded.unknown) return unavailable(unknownReason)
+      const mode = args.mode ?? 'window'
+      const notes: string[] = []
+      let requested: [number, number] = [target.seq, target.seq]
+      let selected: LoadedSession['events']
+      let find: FindResult
+      const cursorSeq = args.cursor === undefined ? undefined : Number(args.cursor.split(':')[1])
+      if (mode === 'window') {
+        const message = loaded.events.find(e => e.seq === target.seq)
+        if (!message) return missing()
+        if (message.text === null) {
+          if (args.include === 'all' || eventText(message.event, 'all') === null) return missing()
+          // 用同一份日志切换可读内容，保证目标和周边来自同一次读取。
+          loaded.events = loaded.events.map(e => ({ ...e, text: eventText(e.event, 'all') }))
+          notes.push('（引用指向工具消息，已带上工具调用和结果）')
+        }
+        const width = Math.min(Math.max(args.window ?? WINDOW_CAP, 1), WINDOW_CAP)
+        requested = [target.seq - Math.floor(width / 2), target.seq + Math.ceil(width / 2) - 1]
+        selected = loaded.events.filter(e => e.seq >= requested[0] && e.seq <= requested[1])
+      } else {
+        ({ selected, requested, find } = selectPage(loaded, { mode, cursorSeq, before: args.cursor?.startsWith('before:') ?? false, query: args.query, requested }))
+      }
+      const page = renderPage(loaded, selected, requested, { find, withCursors: true, countMode: mode === 'page' ? 'range' : 'selected', markSeq: mode === 'window' ? target.seq : undefined })
+      return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId,
+        session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
+        ...page, notes, ...(find ? { find } : {}) }
     }
     // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，之后到取完段都不再让出
     if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
@@ -439,7 +501,10 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
       const text = message.text.length <= cap ? message.text : message.text.slice(0, cap) + (isSelected ? `（已截断，共 ${message.text.length} 字）` : '…')
       return (isSelected ? MESSAGE_REF_MARK : '') + renderDialogueLine({ speaker: message.speaker as DialogueSpeaker, at: message.at, text })
     })
-    return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId, session: { title: await deps.host.sessionTitleOf(target.sessionId) }, counts: { total: lines.length + skipped, given: lines.length, skipped }, lines }
+    const cursors: { before?: string; after?: string } = {}
+    if (turns[index - 2]) cursors.before = `before:${segments[0]!.seq}`
+    if (turns[index + 2]) cursors.after = `after:${segments.at(-1)!.seq}`
+    return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId, session: { title: await deps.host.sessionTitleOf(target.sessionId) }, counts: { total: lines.length + skipped, given: lines.length, skipped }, lines, cursors }
   } catch (err) {
     if (err instanceof DialogueStoreUnavailable) return unavailable('原话暂不可用')
     throw err

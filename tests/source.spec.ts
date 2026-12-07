@@ -28,6 +28,18 @@ function ok(result: Awaited<ReturnType<typeof executeSource>>) {
   return result
 }
 
+it.each([
+  [{ hop: 'child' as const }, 5],
+  [{ mode: 'page' as const, cursor: 'after:0' }, 5],
+  [{ mode: 'find' as const, query: '命中' }, 2],
+])('追溯开窗、翻页和查找按各自范围计数：%j', async (request, total) => {
+  const events = [event(0, 'turn/start'), user(1, '命中甲'), event(2, 'turn/end'), user(3, '其他'), event(4, 'turn/start'), user(5, '命中乙'), event(6, 'turn/end')]
+  const store = await storeWith(record({ delegation: { sessionId: 'c', parentSessionId: 'p', depth: 1 } }))
+  const host = sourceHost({ s: sessionLog(events), c: sessionLog(events) })
+  const result = ok(await executeSource({ ...args, ...request }, ctx, { store, host }))
+  expect(result.counts).toEqual({ total, given: total === 2 ? 2 : 3, skipped: total === 2 ? 0 : 2 })
+})
+
 describe('出处下钻', () => {
   it('窗口能读到宿主助手消息里的正文', async () => {
     const host = sourceHost({ s: sessionLog([event(0, 'turn/start'), user(1, '问题'), assistant(2, '助手正文')]) })
