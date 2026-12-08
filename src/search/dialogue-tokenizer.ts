@@ -3,7 +3,7 @@ import type { QueryTokenizerOptions } from './jieba-segmenter.ts'
 import { bigramSegmenter, CJK } from './tokenizer.ts'
 
 /** 分词器版本：切法加归一化规则。三列的内容会变的改动都要加一。 */
-export const DIALOGUE_TOKENIZER_VERSION = 2
+export const DIALOGUE_TOKENIZER_VERSION = 3
 
 /** 一段最多拆成几段才追加；再多的多半是哈希、编码串，拆开只会撑大索引。 */
 export const IDENTIFIER_MAX_PARTS = 8
@@ -36,6 +36,49 @@ export function identifierForms(segment: string): IdentifierForms | undefined {
     .map(part => part.toLowerCase())
   if (parts.length < 2 || parts.length > IDENTIFIER_MAX_PARTS) return undefined
   return { parts, joined: parts.join('') }
+}
+
+/**
+ * 追加在列末尾的每组标识符形式前面放的 token。unicode61 把私用区字符当 token 字符，它单独成一个 token，
+ * 短语跨不过它：相邻两组、旧列最后一个 token 和第一组之间都接不成原文没有的短语。
+ */
+export const IDENTIFIER_GROUP_SEPARATOR = '\uE000'
+
+// 字母、数字、下划线、$ 连成的一截，中间可以用连字符连起来。两个量词之间隔着必须出现的连字符，没有回溯的嵌套。
+const IDENTIFIER_RUN = /[\p{L}\p{N}_$]+(?:-+[\p{L}\p{N}_$]+)*/gu
+
+// UUID 按连字符拆开后五个子串的长度
+const UUID_PART_LENGTHS = [8, 4, 4, 4, 12]
+const HEX = /^[0-9a-f]+$/i
+
+/** 连字符拆开的子串里，落在 UUID 上的下标：连续五个依次 8、4、4、4、12 位、都只含十六进制字符。 */
+function uuidIndexes(subs: string[]): Set<number> {
+  const hit = new Set<number>()
+  for (let start = 0; start + UUID_PART_LENGTHS.length <= subs.length; start++) {
+    const isUuid = UUID_PART_LENGTHS.every((length, i) => {
+      const sub = subs[start + i] as string
+      return sub.length === length && HEX.test(sub)
+    })
+    if (isUuid) for (let i = 0; i < UUID_PART_LENGTHS.length; i++) hit.add(start + i)
+  }
+  return hit
+}
+
+/**
+ * 一个非 CJK 段（不含空白，NFKC 之后、转小写之前）里的标识符候选，按出现顺序。
+ * 带连字符的一截按连字符拆开的每个子串各是一个候选（减法两边的名字），整截再排在它们后面算一个（--dry-run、.user-name 这类名字）。
+ * 落在 UUID 上的五个子串不作候选，同一截的其余子串和整截照旧。等于整段本身的候选不给：整段自己的形式已经写过。
+ */
+export function identifierCandidates(run: string): string[] {
+  const out: string[] = []
+  for (const [piece] of run.matchAll(IDENTIFIER_RUN)) {
+    const subs = piece.split(/-+/)
+    const uuid = uuidIndexes(subs)
+    const kept = subs.filter((_, i) => !uuid.has(i))
+    const candidates = subs.length > 1 ? [...kept, piece] : kept
+    for (const candidate of candidates) if (candidate !== run) out.push(candidate)
+  }
+  return out
 }
 
 /** bm25 的列权重，顺序 w、b、c。先用保守值。 */
@@ -147,6 +190,10 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
       const normalized = normalize(text)
       const w: string[] = []
       const b: string[] = []
+      // 整条消息里已经写过的名字，按有序的拆分各段认：先收齐整段的，段里的候选再按它去重，同一个名字只追加一份。
+      // 拼合相同、拆法不同的名字（parseHttpurl、parseHttpUrl）各算一个
+      const written = new Set<string>()
+      const candidates: string[] = []
       // 每段各自切，不跨文字连成二元组；整词和子词都是单个 unicode61 token，不会首尾相接造出假短语
       for (const { text: original, kind } of segments(normalized)) {
         const forms = kind === 'other' ? identifierForms(original) : undefined
@@ -160,12 +207,25 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
             b.push(forms.joined)
             append(w, forms.parts)
             append(b, forms.parts)
+            written.add(forms.parts.join(' '))
           }
+          append(candidates, identifierCandidates(original))
           continue
         }
         const bigrams = bigramSegmenter.segment(seg)
         append(b, bigrams)
         if (jieba !== undefined) append(w, kind === 'han' ? jieba.cutForSearch(seg, true) : bigrams)
+      }
+      // 段里各个标识符的形式整体接在旧列末尾，不插进两段之间：旧列里相邻的短语原样保留
+      for (const candidate of candidates) {
+        const forms = identifierForms(candidate)
+        if (forms === undefined) continue
+        const identity = forms.parts.join(' ')
+        if (written.has(identity)) continue
+        written.add(identity)
+        const group = [IDENTIFIER_GROUP_SEPARATOR, forms.joined, ...forms.parts]
+        append(w, group)
+        append(b, group)
       }
       return {
         w: jieba === undefined ? '' : w.join(' '),

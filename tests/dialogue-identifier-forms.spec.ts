@@ -83,7 +83,7 @@ const SAMPLES: ReadonlyArray<readonly [string, IdentifierForms | undefined, stri
 
 describe('标识符的拆分形式和拼合形式', () => {
   it.each(SAMPLES)('固定样例 %s 的拆分结果和 w、b 两列保持一致，缺 jieba 时 b 列照样追加', async (input, expected, column) => {
-    expect(DIALOGUE_TOKENIZER_VERSION).toBe(2)
+    expect(DIALOGUE_TOKENIZER_VERSION).toBe(3)
     expect(identifierForms(input)).toEqual(expected)
     const normal = await tokenizerOf(fakeLoader)
     expect(normal.tokenizerVersion).toBe(DIALOGUE_TOKENIZER_VERSION)

@@ -3,7 +3,7 @@ import { anchorTimeMatches, relocateByTime, turnOf } from '../session-log.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { SKIPPED_WATERMARK, type DialogueSessionState } from '../storage/dialogue-records.ts'
 import { rankSegments, type DialogueSegment } from './dialogue-rank.ts'
-import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
+import { IDENTIFIER_GROUP_SEPARATOR, type DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import {
   ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_SEGMENT_GAP, GUESSED_SOURCE_MARK, SAME_AS_MEMORY_NOTE, excerptByMemoryNote, excerptNote, foldToLine, formatMessageRef, memoryQuoteStatus, messageReferenceNote,
@@ -231,9 +231,14 @@ export const GUESS_UNLOCATED_MAX_TURNS = 20
 export interface GuessThresholds { matchMin: number; candidateMin: number; marginMin: number }
 export const GUESS_THRESHOLDS: GuessThresholds = { matchMin: GUESS_MATCH_MIN_COVERAGE, candidateMin: GUESS_CANDIDATE_MIN_COVERAGE, marginMin: GUESS_MIN_MARGIN }
 
-/** 一段文字的字二元组集合：切法同对话记录库分词的 b 列（columns(text).b 按空格拆开）。 */
+/**
+ * 一段文字的字二元组集合：切法同对话记录库分词的 b 列（columns(text).b 按空格拆开）。
+ * 列末尾追加的标识符形式不算，只取第一个分隔 token 之前的部分，结果和分词器版本 2 相同。
+ */
 export function bigramSet(text: string, tokenizer: Pick<DialogueTokenizer, 'columns'>): Set<string> {
-  return new Set(tokenizer.columns(text).b.split(' ').filter(word => word !== ''))
+  const words = tokenizer.columns(text).b.split(' ')
+  const end = words.indexOf(IDENTIFIER_GROUP_SEPARATOR)
+  return new Set((end === -1 ? words : words.slice(0, end)).filter(word => word !== ''))
 }
 
 /** 记忆侧覆盖率 |M∩T| / |M|，M 是记忆正文的字二元组集合，T 是一轮原话的。M 为空（记忆正文切不出二元组）时返回 undefined。 */
