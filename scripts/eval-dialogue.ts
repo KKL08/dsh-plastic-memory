@@ -57,7 +57,7 @@ import { finalizeSearch } from '../src/tools/search-budget.ts'
 import { segmentKey, fuseMessages, createSegmentRanker } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, DIALOGUE_BM25_WEIGHTS } from '../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
-import { dialogueBudgetOf, formatMessageRef } from '../src/search/dialogue-format.ts'
+import { dialogueBudgetOf, dialogueNote, formatMessageRef } from '../src/search/dialogue-format.ts'
 import { isSameAsMemory, memoryLabelOf, MEMORY_QUOTE_LIMIT, MEMORY_QUOTE_BUDGET_TOKENS } from '../src/search/memory-quotes.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { messageText, type SessionLog } from '../src/session-log.ts'
@@ -302,7 +302,8 @@ export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Prom
   const deps = await queryDeps(q, base)
   const result = await executeSearch({ query: q.query, source, limit: 5 }, exec, deps)
   const expansionText = deps.replay?.take()
-  assert(result.dialogueText !== undefined && !result.pathNote && !result.dialogueText.includes('过往对话的原话暂时查不了'), '原话路径必须成功')
+  const dialogueText = result.dialogueText
+  assert(dialogueText !== undefined && !result.pathNote && !(['dialogue-unavailable', 'dialogue-timeout'] as const).some(code => dialogueText.includes(dialogueNote(code))), '原话路径必须成功')
   const text = renderSearchResult(result)
   const d = deps.dialogue!
   const context = await deps.host.contextOf(exec)

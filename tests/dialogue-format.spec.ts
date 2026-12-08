@@ -3,7 +3,7 @@ import { DIALOGUE_NOTE_CODES, DIALOGUE_SPEAKERS, SEARCH_SOURCES } from '../src/c
 import { SEARCH_SOURCE_PARAMETER } from '../src/tools/search-tool.ts'
 import {
   DIALOGUE_AS_DATA_NOTE, DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DIALOGUE_QUOTE_TAG, DIALOGUE_SECTION_HEADING,
-  DIALOGUE_STORE_FILE, MEMORY_SECTION_HEADING, TURN_NOT_INDEXED_NOTE,
+  DIALOGUE_STORE_FILE, MEMORY_SECTION_HEADING, SAME_AS_MEMORY_NOTE, TURN_NOT_INDEXED_NOTE,
   coverageNote, dialogueBudgetOf, dialogueNote, excerptNote, omittedNote, relatedMemoryNote, renderDialogueLine,
   formatMessageRef, parseMessageRef, renderSearchSections, sameSourceNote, wrapDialogueQuote,
 } from '../src/search/dialogue-format.ts'
@@ -72,6 +72,10 @@ describe('标注的固定写法', () => {
     expect(sameSourceNote('数据库选型')).toBe('出处同「数据库选型」')
   })
 
+  it('原话从略时写明比较口径：不计大小写、空白和全半角', () => {
+    expect(SAME_AS_MEMORY_NOTE).toBe('（和记忆正文相同，不计大小写、空白和全半角，从略）')
+  })
+
   it('节选：写明这条消息共几段，并带上看更多内容要用的引用', () => {
     expect(excerptNote(4, 'ref-1')).toBe('（节选，这条消息共 4 段，可用 memory_source 带上引用 ref-1 看更多内容）')
   })
@@ -93,6 +97,7 @@ describe('标注的固定写法', () => {
   it('每个说明码都有文案', () => {
     expect(dialogueNote('dialogue-source-off')).toBe('当前设置是只查记忆，这次没有查过往对话的原话。')
     expect(dialogueNote('dialogue-unavailable')).toBe('过往对话的原话暂时查不了，这次只查了记忆。')
+    expect(dialogueNote('dialogue-timeout')).toBe('过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。')
     expect(dialogueNote('dialogue-index-building', 12)).toBe('对话记录库还在建，已覆盖 12 个会话。')
     expect(dialogueNote('dialogue-tokenizer-basic')).toBe('分词组件没装上，原话按相邻两字匹配，长词可能匹配得偏宽。')
     expect(dialogueNote('dialogue-search-limit')).toBe('连续检索次数已用完，请根据已有结果回答，或先做别的再搜。')
@@ -133,9 +138,9 @@ describe('契约标识符', () => {
     expect(DIALOGUE_STORE_FILE).toBe('dialogue-records.sqlite')
   })
 
-  it('说话人三种，说明码五个', () => {
+  it('说话人三种，说明码六个', () => {
     expect(DIALOGUE_SPEAKERS).toEqual(['user', 'assistant', 'tool'])
-    expect(DIALOGUE_NOTE_CODES).toEqual(['dialogue-source-off', 'dialogue-unavailable', 'dialogue-index-building', 'dialogue-tokenizer-basic', 'dialogue-search-limit'])
+    expect(DIALOGUE_NOTE_CODES).toEqual(['dialogue-source-off', 'dialogue-unavailable', 'dialogue-timeout', 'dialogue-index-building', 'dialogue-tokenizer-basic', 'dialogue-search-limit'])
   })
 })
 

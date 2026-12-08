@@ -62,7 +62,7 @@ export function isGlobalConfirmPending(text: string): boolean {
 }
 
 /** 原话没查成、改查了记忆时，结果开头单独一行的说明（`renderSearchResult` 的 pathNote），后面紧跟记忆检索结果。 */
-const PATH_NOTES = ['当前设置是只查记忆，这次没有查过往对话的原话。', '过往对话的原话暂时查不了，这次只查了记忆。', '这次读不到会话信息，过往对话的原话没查。']
+const PATH_NOTES = ['当前设置是只查记忆，这次没有查过往对话的原话。', '过往对话的原话暂时查不了，这次只查了记忆。', '过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。', '这次读不到会话信息，过往对话的原话没查。']
 
 function pathNoteOf(text: string): string | undefined {
   return PATH_NOTES.find(note => text.startsWith(`${note}\n`))

@@ -116,7 +116,7 @@ describe('对话卡解析的文本格式与服务端渲染器一致', () => {
 
   it('memory_search：原话没查成、改查记忆时，结果开头的路径说明不吞掉第一条命中', () => {
     const hit = (id: string) => ({ id, type: 'fact', summary: `摘要 ${id}`, content: '正文\n第二行', sourceNote: '', stalenessNote: '', matchNote: '', path: `/m/global/${id}.md` })
-    for (const pathNote of [dialogueNote('dialogue-source-off'), dialogueNote('dialogue-unavailable'), DIALOGUE_SESSIONS_UNAVAILABLE]) {
+    for (const pathNote of [dialogueNote('dialogue-source-off'), dialogueNote('dialogue-unavailable'), dialogueNote('dialogue-timeout'), DIALOGUE_SESSIONS_UNAVAILABLE]) {
       const one = renderSearchResult({ hits: [hit('a')], pathNote })
       expect(one.startsWith(`${pathNote}\n[a] fact｜`)).toBe(true)
       expect(countSearchHits(one)).toBe(1)

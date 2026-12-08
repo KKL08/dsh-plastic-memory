@@ -59,7 +59,7 @@ it('原话等待宿主时记忆查询已启动，两秒后返回记忆和一句�
   await vi.advanceTimersByTimeAsync(2000)
   const text = renderSearchResult(await pending)
   expect(text).toContain('needle 记忆全文')
-  expect(text.match(/暂时查不了/g)).toHaveLength(1)
+  expect(text.match(/没在时限内查完/g)).toHaveLength(1)
   expect(text).toContain('【记忆条目】')
   expect(text).toContain('【其他原话】')
   expect(host.contextOf).toHaveBeenCalledTimes(1)

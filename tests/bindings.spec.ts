@@ -175,10 +175,13 @@ describe('memory_search 绑定', () => {
     expect(d).toContain('中文和英文写法分开匹配')
     expect(d).toContain('想从几个角度找，可以分几次搜，每次一个角度。搜几次、什么时候停，由你根据结果是否已经回答了问题来判断。\n\n记忆结果：\n')
     // 说明只陈述事实：逐条命中标注、各词命中条数、覆盖不到一半时的命中弱；是否再搜以读到的内容为准
-    expect(d).toContain('- 不是全命中的结果，头行会注明命中情况：完整对上了哪些关键词，或只对上一部分、只以子串出现；全命中的不标。')
+    // 词中间的命中也算命中；排最后、标「仅子串命中」的是一个关键词都没命中、只按查询原文片段字面对上的
+    expect(d).toContain('- 记忆条目里，同时命中全部关键词的排在最前，其次是命中部分关键词的，最后是一个关键词都没命中、只按查询原文的片段字面对上的（比如只在记忆 id 里）。关键词是某个词的一部分也算命中（deploy 能命中 deployment）。')
+    expect(d).toContain('- 不是全命中的结果，头行会注明命中情况：完整对上了哪些关键词，或只对上一部分；排在最后的那种标「仅子串命中」；全命中的不标。')
+    expect(d).not.toContain('只以子串出现')
     expect(d).toContain('- 没有记忆同时含全部关键词时，开头会说明；排第一的有关键词没完整对上时，还会列出各关键词在范围内命中几条。')
     expect(d).not.toContain('点名')
-    expect(d).toContain('排第一的对上的查询内容不到一半、或只有子串命中时，开头会提示命中弱，并列出各关键词命中几条。')
+    expect(d).toContain('排第一的对上的查询内容不到一半、或结果都是「仅子串命中」时，开头会提示命中弱，并列出各关键词命中几条。')
     expect(d).toContain('这些说明是参考信号，结果是否已经回答了问题，以你读到的内容为准。')
     const query = (schemaOf(tool) as { properties: Record<string, { description?: string }> }).properties.query!
     expect(query.description).toContain('空格分隔的关键词，中英文均可')

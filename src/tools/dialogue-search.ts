@@ -55,15 +55,19 @@ export interface DialogueSearchResult {
   fill?: DialogueWindowFill
   relaxation?: DialogueRelaxation
 }
-/** 一路失败不污染别路；既检查墙钟，也让未结束的异步读取在预算到期后让出。 */
-export async function runPath<T>(name: string, fn: () => Promise<T>, budgetMs: number, now: () => number): Promise<{ ok: true; value: T } | { ok: false; name: string }> {
+/**
+ * 一路失败不污染别路；既检查墙钟，也让未结束的异步读取在预算到期后让出。
+ * 失败时 timedOut 区分两种：预算到期（计时器先到，或返回时墙钟已超）和这一路自己抛错。
+ */
+export async function runPath<T>(name: string, fn: () => Promise<T>, budgetMs: number, now: () => number): Promise<{ ok: true; value: T } | { ok: false; name: string; timedOut: boolean }> {
   const start = now()
+  const expired = new Error(name)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(name)), budgetMs) })
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(expired), budgetMs) })
     const value = await Promise.race([fn(), timeout])
-    return now() - start > budgetMs ? { ok: false, name } : { ok: true, value }
-  } catch { return { ok: false, name } }
+    return now() - start > budgetMs ? { ok: false, name, timedOut: true } : { ok: true, value }
+  } catch (error) { return { ok: false, name, timedOut: error === expired } }
   finally { clearTimeout(timer) }
 }
 function isVisibleSegment(segment: DialogueSegment, includeTools: boolean): boolean {

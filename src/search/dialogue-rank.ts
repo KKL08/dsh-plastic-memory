@@ -34,6 +34,8 @@ export function createSegmentRanker(query: string, tokenizer: DialogueTokenizer)
   const expressions = match?.terms ?? []
   const terms = expressions.map(group => group.match(/"([^"]+)"/)?.[1] ?? '').filter(Boolean)
   const phrases = new Map<string, { phrase: string; isSingleChar: boolean }>()
+  // 切词后为空的短语（部首补充区如 ⺀ 这类算汉字却不算字母的字符）在索引里一行都不中，这里也去掉：
+  // 它规整后只剩两个空格，而切不出词的列规整后也是两个空格，留着会把这一项判成命中
   const groups = expressions.map(group => [...group.matchAll(/([wbc]) : "([^"]+)"/g)].map(match => {
     const raw = match[2]!
     let normalized = phrases.get(raw)
@@ -43,7 +45,7 @@ export function createSegmentRanker(query: string, tokenizer: DialogueTokenizer)
       phrases.set(raw, normalized)
     }
     return { column: match[1]!, ...normalized }
-  }))
+  }).filter(({ phrase }) => phrase.trim() !== ''))
   const uniqueTerms = [...new Set(terms)]
   const termGroups = uniqueTerms.map(term => groups[terms.indexOf(term)]!)
   const termIndices = terms.map(term => uniqueTerms.indexOf(term))

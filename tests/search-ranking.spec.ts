@@ -67,6 +67,21 @@ describe('三档一张表', () => {
     expect(await ids(store, 'deploy hook rollback')).toEqual(['mem_full', 'mem_partial', 'mem_fieldsub', 'mem_rollback_x'])
   })
 
+  it.each([
+    ['一个关键词是另一个的一部分，只在别的词里出现', 'alpha alphabet', '只提到 alpha', 'alphanumeric 编码'],
+    ['汉字查询只有跨词的两个字对上', '部署脚本', '部署流程', '署脚'],
+  ])('%s：落在最后一档，标仅子串命中', async (_case, query, partialContent, lastContent) => {
+    const store = await seeded([
+      record({ id: 'mem_last', name: '最后', content: lastContent }),
+      record({ id: 'mem_partial', name: '部分', content: partialContent }),
+    ])
+    const r = await search(store, query)
+    // 部分命中的那条在前；只靠查询原文片段对上的那条在后
+    expect(r.hits.map(h => h.id)).toEqual(['mem_partial', 'mem_last'])
+    expect(r.hits[0]!.matchNote).not.toBe(' · 仅子串命中')
+    expect(r.hits[1]!.matchNote).toBe(' · 仅子串命中')
+  })
+
   it('旧逻辑（全部词项子串命中）唯一会返回的记录：默认 limit 下仍返回，且排在只命中一个 token 的记录之前', async () => {
     const store = await seeded([
       ...Array.from({ length: 10 }, (_, i) => record({ id: `mem_deploy${i}`, name: `部署条目${i}`, content: `deploy 第 ${i} 次`, confidence: 0.9 })),

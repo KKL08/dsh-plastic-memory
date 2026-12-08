@@ -2,7 +2,7 @@ import { effectiveRecall, isPendingDelegated, type MemoryRecord, type RecallTier
 import type { TypeRegistry } from './type-registry.ts'
 import { sourceNote, formatIndexLine, unattendedNote } from './index-line.ts'
 import { workspaceDirName, GLOBAL_DIR, INDEX_FILE, ARCHIVE_DIR } from './storage/paths.ts'
-import { evidenceGuidance, type EvidenceLookupLevel } from './evidence-guidance.ts'
+import { evidenceGuidance, hasDialogueSource, type EvidenceLookupLevel } from './evidence-guidance.ts'
 import { stalenessNote, withinValidity } from './record-freshness.ts'
 import { exposedPath, maskSecretSurface } from './secrets.ts'
 import type { IndexFiles } from './topic-index.ts'
@@ -16,6 +16,8 @@ import { SNAPSHOT_MESSAGE_PREFIX } from './snapshot-message.ts'
 export type { OverflowMode }
 
 export const COLD_START_TEXT = `记忆库当前为空。时机合适时，可以问一句用户愿不愿意介绍自己的背景（角色、常用工具、工作习惯），愿意就用 memory_save 记下来；用户不想说，就在后续任务里自然积累。`
+/** 检索来源含原话时接在冷启动文案后面：记忆库空着，过往对话里仍可能有要找的内容，下钻引导只在有记忆时才拼，这里单独提一句。 */
+const COLD_START_DIALOGUE_NOTE = '本项目过往对话的原话可以用 memory_search 搜，能找到没记成记忆的内容。'
 export const UNREADABLE_MEMORY_TEXT = '本次记忆目录读取失败，请依据当前对话继续，待目录恢复可读后再查阅记忆。'
 export const PARTIAL_MEMORY_TEXT = '本次部分记忆目录读取失败，以下仅包含可读取的记忆。'
 
@@ -148,7 +150,7 @@ export function assembleSnapshot(deps: {
   evidenceLookup?: EvidenceLookupLevel
   /** 记忆带原话（search.memoryQuotes）：决定下钻引导用哪套文案。没传时按关。 */
   memoryQuotes?: boolean
-  /** 检索来源（search.source）：含原话或记忆带原话开着时，下钻引导补一句按消息引用看更多内容。没传时按只查记忆。 */
+  /** 检索来源（search.source）：含原话或记忆带原话开着时，下钻引导补一句按消息引用看更多内容；含原话时冷启动文案也补一句。没传时按只查记忆。 */
   searchSource?: SearchSource
   /** 宿主的会话搜索工具已启用：尾部说明补一句。缺省不提（宿主目前不告诉插件这个工具是否启用，先不提）。 */
   sessionSearch?: boolean
@@ -166,7 +168,8 @@ export function assembleSnapshot(deps: {
   const visible = deps.records.filter(r => !isPendingDelegated(r) || r.delegation!.sessionId === deps.ownSessionId)
   if (visible.length === 0) {
     const broken = deps.quarantinedCount ?? 0
-    const text = deps.unreadable ? UNREADABLE_MEMORY_TEXT : broken > 0 ? coldStartUnparseableText(broken) : COLD_START_TEXT
+    const coldStart = hasDialogueSource(deps.searchSource ?? 'memory') ? COLD_START_TEXT + COLD_START_DIALOGUE_NOTE : COLD_START_TEXT
+    const text = deps.unreadable ? UNREADABLE_MEMORY_TEXT : broken > 0 ? coldStartUnparseableText(broken) : coldStart
     const fixed = estimateTokens(text) + estimateTokens(SNAPSHOT_MESSAGE_PREFIX)
     return { text, coreIds: [], indexArea: { tokens: 0, limit: 0 }, tokens: { workspace: 0, global: 0, fixed }, usedTokens: 0, injectedIds: [], titleOnlyIds: [], omittedCount: 0 }
   }

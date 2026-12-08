@@ -103,8 +103,8 @@ export const MEMORY_QUOTES_UNAVAILABLE = '出处原话这次取不到，记忆�
 export const GUESSED_SOURCE_MARK = '【推测出处】下面这一轮是按内容相近补找的，供参考'
 /** 保存时记下的轮与记忆内容重合少、又没给推测出处时，跟在这一轮后面说明出处待确认。 */
 export const ANCHOR_TURN_MISMATCH_NOTE = '【出处待确认】上面这一轮是保存时记下的，和记忆内容重合少，内容可能出自更早几轮'
-/** 一条消息和记忆正文相同（只差空白和换行）：正文从略，只留日期和位置。 */
-export const SAME_AS_MEMORY_NOTE = '（和记忆正文相同，从略）'
+/** 一段原话和记忆正文相同（比较口径见 memory-quotes.ts 的 isSameAsMemory）：正文从略，只留日期和位置。 */
+export const SAME_AS_MEMORY_NOTE = '（和记忆正文相同，不计大小写、空白和全半角，从略）'
 
 /** 附在记忆下面的一段本会话前面已经给过全文（内容没变）：正文从略，只留日期和位置。 */
 export const GIVEN_BEFORE_NOTE = '（本会话里已给过，从略）'
@@ -156,6 +156,7 @@ export function omittedNote(omitted: number): string | undefined {
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {
   'dialogue-source-off': '当前设置是只查记忆，这次没有查过往对话的原话。',
   'dialogue-unavailable': '过往对话的原话暂时查不了，这次只查了记忆。',
+  'dialogue-timeout': '过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。',
   'dialogue-tokenizer-basic': '分词组件没装上，原话按相邻两字匹配，长词可能匹配得偏宽。',
   'dialogue-search-limit': '连续检索次数已用完，请根据已有结果回答，或先做别的再搜。',
 }
