@@ -659,17 +659,36 @@ export class DialogueRecordStore {
    * 换掉这些消息的整词列（id 是 messagesAfter 交回的行号），并记下算到了哪（upTo 是这一批最后一个行号）。不给 upTo 表示后面没有了：
    * 在同一个事务里再看一眼后面还有没有消息（只看第 0 段），确实没有才记成算完（别的进程可能刚好又收了没有整词列的消息）。
    * 这一代不在了、或提交时它记的词典已经不是 dictionary（别人又换了），什么都不做，返回 false。期间被删掉的消息跳过。
+   * 库里的整词列和新算的逐字相同就不写：全文索引改一行要在提交时到旧段里抹掉旧词条，同值改写也一样付这个代价。
    */
   rewriteW(gen: number, dictionary: string, rows: ReadonlyArray<{ id: number; w: string }>, upTo?: number): boolean {
     return this.run(db => inTransaction(db, () => {
       const row = db.prepare('SELECT dictionary FROM generations WHERE gen = ?').get(gen) as { dictionary: string } | undefined
       if (row === undefined || row.dictionary !== dictionary) return false
+      // 读和写用同一个行号加代的条件：读不到（期间被删、不属于这一代）就不写
+      const current = db.prepare('SELECT w FROM messages_fts WHERE rowid = (SELECT id FROM segments WHERE id = ? AND gen = ?)')
       const update = db.prepare('UPDATE messages_fts SET w = ? WHERE rowid = (SELECT id FROM segments WHERE id = ? AND gen = ?)')
-      for (const r of rows) update.run(r.w, r.id, gen)
+      for (const r of rows) {
+        const existing = current.get(r.id, gen) as { w: string } | undefined
+        if (existing !== undefined && existing.w !== r.w) update.run(r.w, r.id, gen)
+      }
       if (upTo !== undefined) db.prepare('UPDATE generations SET w_rewrite_after = ? WHERE gen = ?').run(upTo, gen)
       else db.prepare('UPDATE generations SET w_rewrite_after = NULL WHERE gen = ? AND NOT EXISTS (SELECT 1 FROM segments WHERE gen = ? AND segment = 0 AND id > w_rewrite_after)').run(gen, gen)
       return true
     }))
+  }
+
+  /**
+   * 换掉这条连接的页缓存大小（PRAGMA cache_size 的取值：负数是 KiB，正数是页数），返回原来的值。只管这一条连接，
+   * 别的进程、别的连接不受影响；连接关掉重开就回到默认。连接没开着时什么都不做、返回 undefined：库可能刚被删，不为改个设置把它建回来。
+   */
+  setCacheSize(size: number): number | undefined {
+    if (this.db === undefined) return undefined
+    return this.run(db => {
+      const { cache_size: before } = db.prepare('PRAGMA cache_size').get() as { cache_size: number }
+      db.exec(`PRAGMA cache_size = ${size}`)
+      return before
+    })
   }
 
   /** 关连接、删库文件。之后再用会从空库开始。删不掉会抛：用户要删的东西不能悄悄留着。 */

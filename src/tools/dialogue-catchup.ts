@@ -36,6 +36,12 @@ export const CATCHUP_BATCH_MESSAGES = 40
 const REWRITE_BATCH_MESSAGES = 200
 const REWRITE_BATCH_TOKENS = 60_000
 /**
+ * 补算整词列期间这条连接的页缓存（KiB），停下就换回原值，平时不多占内存。整词列变了的行，提交时要到全文索引的旧段里
+ * 抹掉旧词条；索引一条消息一行、行长，要碰的页装不进默认缓存（约 2 MB）时，每次提交都大量读盘。
+ * 取值是在「每行都要改写」的补算上量出来的：总耗时和单次推进最长都不再被读盘拖长的最小一档。
+ */
+const REWRITE_CACHE_KIB = 64 * 1024
+/**
  * 后台推进的节奏：每隔一段跑一小段，不和前台抢时间。数值先取保守的，等基准测出来再调。
  * 没有后台计时器时，检索自己花 CATCHUP_QUEUE_BUDGET_MS 推进队列。
  */
@@ -141,6 +147,11 @@ export class DialogueCatchup {
   private readonly currentWorkspaces = new Set<string>()
   /** 正在等结果的检索有几个：有的话后台让路。 */
   private foreground = 0
+  /**
+   * 这个实例里有一处正在补算整词列。同一时刻只让一处补算：两处交错会把同一批消息各算一遍，
+   * 后进的还会把先进的调大后的页缓存当成原值，退出时恢复成调大的值。
+   */
+  private isRewriting = false
   /** 已经警告过的故障：后台每几秒跑一次，同一个故障只记一条。 */
   private readonly warned = new Set<string>()
   /** 检索前追赶上次开始追各个会话的时刻：开着的会话按它从早到晚轮，时限内追不完的下次接着排在前面。 */
@@ -393,27 +404,51 @@ export class DialogueCatchup {
     const gen = prepared.state.write.gen
     // 分词器降级时算不出整词列：留给词典加载得起来的时候
     if (tokenizer.degraded) return
+    // 这个实例里已经有一处在补算：这一次不读、不算、不碰页缓存
+    if (this.isRewriting) return
+    this.isRewriting = true
     const dictionary = dictionaryOf(tokenizer)
-    // 每次碰库之前都看一眼还该不该做：让出的时候库可能已经被删了，再碰会把空库建回来
-    while (alive() && !isOver()) {
-      const state = store.state()
-      if (state.status === 'none' || state.write.gen !== gen || state.write.dictionary !== dictionary) return
-      const after = state.write.wRewriteAfter
-      if (after === undefined) return
-      let messages = 0
-      let tokens = 0
-      const rows = store.messagesAfter(gen, after, MESSAGE_INDEX_RULE, text => {
-        if (messages >= REWRITE_BATCH_MESSAGES || tokens >= REWRITE_BATCH_TOKENS) return false
-        messages += 1
-        tokens += estimateTokens(text)
-        return true
-      })
-      if (rows.length === 0) {
-        store.rewriteW(gen, dictionary, [])
-        return
+    let cacheBefore: number | undefined
+    try {
+      cacheBefore = this.setCacheSize(-REWRITE_CACHE_KIB)
+      // 每次碰库之前都看一眼还该不该做：让出的时候库可能已经被删了，再碰会把空库建回来
+      while (alive() && !isOver()) {
+        const state = store.state()
+        if (state.status === 'none' || state.write.gen !== gen || state.write.dictionary !== dictionary) return
+        const after = state.write.wRewriteAfter
+        if (after === undefined) return
+        let messages = 0
+        let tokens = 0
+        const rows = store.messagesAfter(gen, after, MESSAGE_INDEX_RULE, text => {
+          if (messages >= REWRITE_BATCH_MESSAGES || tokens >= REWRITE_BATCH_TOKENS) return false
+          messages += 1
+          tokens += estimateTokens(text)
+          return true
+        })
+        if (rows.length === 0) {
+          store.rewriteW(gen, dictionary, [])
+          return
+        }
+        if (!store.rewriteW(gen, dictionary, rows.map(r => ({ id: r.id, w: tokenizer.columns(r.text).w })), rows[rows.length - 1]!.id)) return
+        await this.pause()
       }
-      if (!store.rewriteW(gen, dictionary, rows.map(r => ({ id: r.id, w: tokenizer.columns(r.text).w })), rows[rows.length - 1]!.id)) return
-      await this.pause()
+    } finally {
+      // 每个出口都放开标记、换回进入前的值。连接这时没开着（出错、删库、停用时关掉了）就什么都不做，不为恢复设置把删掉的库建回来
+      this.isRewriting = false
+      if (cacheBefore !== undefined) this.setCacheSize(cacheBefore)
+    }
+  }
+
+  /**
+   * 换这条连接的页缓存，返回原值。库出错设不上时返回 undefined，不改变补算的结果：出错的连接存储层已经关掉，
+   * 重开的连接本来就是默认值，没有要补救的。
+   */
+  private setCacheSize(size: number): number | undefined {
+    try {
+      return this.deps.store.setCacheSize(size)
+    } catch (err) {
+      if (!(err instanceof DialogueStoreUnavailable)) throw err
+      return undefined
     }
   }
 
