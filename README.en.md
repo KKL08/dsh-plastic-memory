@@ -10,7 +10,7 @@
 
 [简体中文](README.md) · **English**
 
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.2.1--beta.1-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20%E2%89%A5v0.2.2--rc.1-4D6BFF)
 
@@ -144,10 +144,10 @@ The guides are currently available in Chinese only.
 | Guide | Contents |
 | --- | --- |
 | [Using the interface](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/interface.md) | The Memory page, right sidebar, chat cards and settings page, and what each can do |
+| [Plugin architecture](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | How the plugin is built: how it writes, injects, searches and tidies memories, and the tools the model can call |
 | [Memory types and scenes](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/memory-types.md) | The five base types, scenes, how memories are brought in, custom types, rules for subagent memories |
 | [Memory file settings](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/files.md) | Where memories live, what the fields in each file do (validity, locking, links, recall mode), and what to watch for when editing by hand or backing up |
 | [Plugin configuration](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/configuration.md) | Every plugin option in `cordis.patch.yml`, and which settings are adjusted in the interface |
-| [Plugin architecture](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | How the plugin is built: how it writes, injects, searches and tidies memories, and the tools the model can call |
 
 ## Feedback
 
