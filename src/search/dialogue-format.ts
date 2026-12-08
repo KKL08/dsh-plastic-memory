@@ -113,12 +113,14 @@ export const GIVEN_BEFORE_NOTE = '（本会话里已给过，从略）'
 export const GIVEN_BEFORE_MAX_REFS = 5
 
 /**
- * 原话段末尾的一行：这些命中本会话前面已经给过全文，这次不再给正文。refs 按名次排，条数按 refs 的长度写；
- * 引用只列前 GIVEN_BEFORE_MAX_REFS 个，多的写「等」。
+ * 原话段末尾的一行：这些消息命中的段本会话前面已经给过全文，这次不再给正文。refs 按名次排，条数按 refs 的长度写；
+ * 引用只列前 GIVEN_BEFORE_MAX_REFS 个，多的写明还有几个没列。
  */
 export function givenBeforeNote(refs: readonly string[]): string {
-  const listed = refs.slice(0, GIVEN_BEFORE_MAX_REFS).join('、') + (refs.length > GIVEN_BEFORE_MAX_REFS ? ' 等' : '')
-  return `另有 ${refs.length} 条命中在本会话里已经给过全文，不再重复：${listed}（按引用用 memory_source 再取）`
+  const listed = refs.slice(0, GIVEN_BEFORE_MAX_REFS).join('、')
+  const rest = refs.length - GIVEN_BEFORE_MAX_REFS
+  return `有 ${refs.length} 条消息命中的段在本会话里已经给过全文，不再重复。可用 memory_source 带上引用再看：${listed}` +
+    (rest > 0 ? `（只列前 ${GIVEN_BEFORE_MAX_REFS} 个，其余 ${rest} 个没有列出）` : '')
 }
 
 /** 附在记忆下面的一行状态说明。 */
@@ -146,9 +148,9 @@ export function coverageNote(coveredUntil: number): string {
   return `对话记录库覆盖到 ${formatValidity(coveredUntil)}`
 }
 
-/** 最终没有给出命中段的消息数，供继续检索或按引用展开。 */
+/** 最终没有给出命中段的消息数。原话不翻页，这些消息这次取不到。 */
 export function omittedNote(omitted: number): string | undefined {
-  return omitted > 0 ? `另有 ${omitted} 条命中没有列出，换更具体的词再搜，或用 memory_source 按引用展开已列出的消息。` : undefined
+  return omitted > 0 ? `另有 ${omitted} 条命中没有列出，原话不翻页。` : undefined
 }
 
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {
@@ -192,7 +194,7 @@ export const DIALOGUE_SESSIONS_UNAVAILABLE = '这次读不到会话信息，过�
 /** 仅在索引与追赶都完整时使用。 */
 export const DIALOGUE_NO_HIT = '过往对话里没有找到。'
 /** 找到过候选、补读时一条都没读到（期间会话被移出或重收）：库里有过命中，不下「没有」的结论。 */
-export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出，可以再搜一次。'
+export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出。'
 /** 无时刻的未追完状态也要有说明，不编造覆盖日期。 */
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
 /** 整条消息的引用标注，与节选标注互斥。 */
@@ -202,11 +204,11 @@ export function dialogueSessionHeading(title: string | undefined, at: number | u
   return [title, at === undefined ? undefined : formatValidity(at).slice(0, 10)].filter(x => x !== undefined).join(' · ')
 }
 /** 部分命中时只陈述覆盖情况，是否重搜由调用方判断。 */
-export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，以下按含词多少排。'
+export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，已放宽成找含部分关键词的消息。'
 /** 首段覆盖不到一半时提示调整查询，避免把弱结果当定论。 */
 export const DIALOGUE_RETRY_HINT = '命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。'
 /** 只有覆盖不到一半才判弱，子串命中不套用此提示。 */
-export const DIALOGUE_LOW_COVERAGE_NOTE = `没有原话段同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${DIALOGUE_RETRY_HINT}`
+export const DIALOGUE_LOW_COVERAGE_NOTE = `没有一条消息同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${DIALOGUE_RETRY_HINT}`
 /** 所有词都出现但部分未按整词命中，仍保留命中事实。 */
 export const DIALOGUE_SUBSTRING_FALLBACK_NOTE = '关键词都出现了，但有的不是完整的词，以下按相关性排序。'
 /** 同一消息中遗漏的段用独占一行的标记隔开，避免把不连续原文拼成连续引文。 */
@@ -219,7 +221,7 @@ export function dialogueTermHitNote(counts: readonly TermHitCount[], commonTerms
   if (counts.length === 0) return undefined
   const list = (items: readonly string[]) => items.length > DIALOGUE_TERM_NOTE_MAX
     ? `${items.slice(0, DIALOGUE_TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
-  const head = `各关键词在范围内出现的消息条数：${list(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（含这次对话）' : ''}。`
+  const head = `各关键词在范围内出现的消息条数：${list(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（计数包含当前上下文里的消息）' : ''}。`
   const zero = counts.filter(c => c.count === 0).map(c => c.label)
   return head + (zero.length === 0 ? '' : `范围内一条都没命中的：${list(zero)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${list(commonTerms)}。`)
 }

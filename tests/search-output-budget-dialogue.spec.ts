@@ -121,7 +121,7 @@ describe('记忆和原话一起检索', () => {
     const { search } = await setup(memories, ['many'], { threshold: 3000, quotes: false })
     const { result, text } = await search({ query: '写锁' })
     expect(points(text)).toBeLessThanOrEqual(3000)
-    expect(result.dialogueText!.split('\n').at(-1)).toMatch(/^另有 [1-9]\d* 条命中没有列出，换更具体的词再搜，或用 memory_source 按引用展开已列出的消息。$/)
+    expect(result.dialogueText!.split('\n').at(-1)).toMatch(/^另有 [1-9]\d* 条命中没有列出，原话不翻页。$/)
   })
 
   it('offset > 0：这一页只翻记忆，不出其他原话，说明里写一句', async () => {

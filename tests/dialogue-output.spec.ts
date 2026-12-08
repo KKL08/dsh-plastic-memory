@@ -106,8 +106,8 @@ it('放宽计数来自范围内消息，候选之外的命中也计入并点名�
   const { finish, retrieval } = await setup(Array.from({ length: 80 }, (_, i) => row(i * 10, i * 10 + 1, i === 0 ? 'alpha beta' : 'alpha')), 'alpha beta gamma')
   expect(retrieval.messages).toHaveLength(1)
   const text = renderDialogueSearch(await finish())
-  expect(text).toContain('没有一条消息含全部关键词，以下按含词多少排。')
-  expect(text).toContain('各关键词在范围内出现的消息条数：alpha 80 条、beta 1 条、gamma 0 条（含这次对话）。')
+  expect(text).toContain('没有一条消息含全部关键词，已放宽成找含部分关键词的消息。')
+  expect(text).toContain('各关键词在范围内出现的消息条数：alpha 80 条、beta 1 条、gamma 0 条（计数包含当前上下文里的消息）。')
   expect(text).toContain('范围内一条都没命中的：gamma。')
   expect(text).toContain('太常见、没有用来放宽的：alpha。')
   expect(text).toContain('命中：alpha、beta')
@@ -146,13 +146,13 @@ it('放宽后命中全附到记忆时消息条数仍然显示，已附的缺词�
   expect(text).toContain('alpha 1 条、beta 1 条')
 })
 
-it.each([false, true])('当前会话上下文可读为 %s 时，只有参与范围统计才说明含这次对话', async readable => {
+it.each([false, true])('当前会话上下文可读为 %s 时，只有参与范围统计才说明计数包含当前上下文里的消息', async readable => {
   const { deps, context } = await setup([row(0, 1, 'alpha')], 'alpha beta')
   context.session.handle = readable ? { surface: { nodes: [] } } : {}
   const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, deps, createContextFilter(context))
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const text = renderDialogueSearch(await finishDialogue(retrieval, deps))
-  expect(text.includes('（含这次对话）')).toBe(readable)
+  expect(text.includes('（计数包含当前上下文里的消息）')).toBe(readable)
   expect(text.includes('这次没查当前会话更早的内容')).toBe(!readable)
 })
 
@@ -221,11 +221,11 @@ it('没有放宽的全词结果不加排序、条数或缺词轮数说明', asyn
   expect(text).not.toContain('下面只列前')
 })
 
-it('当前会话在范围内时，含这次对话的括注放在消息条数句号前', async () => {
+it('当前会话在范围内时，计数范围的括注放在消息条数句号前', async () => {
   const { finish } = await setup([row(0, 1, 'alpha')], 'alpha beta gamma')
   const text = renderDialogueSearch(await finish())
-  expect(text).toContain('各关键词在范围内出现的消息条数：alpha 1 条、beta 0 条、gamma 0 条（含这次对话）。范围内一条都没命中的：beta、gamma。')
-  expect(text).not.toContain('。（含这次对话）')
+  expect(text).toContain('各关键词在范围内出现的消息条数：alpha 1 条、beta 0 条、gamma 0 条（计数包含当前上下文里的消息）。范围内一条都没命中的：beta、gamma。')
+  expect(text).not.toContain('。（计数包含当前上下文里的消息）')
 })
 
 it('没追平且两个检索项都未命中时只给覆盖说明，不断言零条或不存在', async () => {

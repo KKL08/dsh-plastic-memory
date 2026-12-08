@@ -337,7 +337,7 @@ describe('窗口和名额', () => {
   /** 结果里出现的会话（按会话头）。 */
   const sessionsIn = (text: string) => MANY.filter(id => text.includes(`会话${id} ·`))
 
-  it('前几个窗口的命中都给过、后面还有新的命中：后面的补上来；说明行最多列五个引用、多的写等', async () => {
+  it('前几个窗口的命中都给过、后面还有新的命中：后面的补上来；说明行最多列五个引用、多的写明几个没列', async () => {
     const { search } = await setup({ sessions: MANY, source: 'dialogue' })
     const first = await search('写锁')
     const firstShown = sessionsIn(first.dialogueText)
@@ -348,15 +348,15 @@ describe('窗口和名额', () => {
     expect(secondShown).toEqual(MANY.filter(id => !firstShown.includes(id)))
     expect(omittedOf(second.dialogueText)).toBe(0)
     const line = givenBeforeLine(second.dialogueText)!
-    expect(line).toContain(`另有 ${DIALOGUE_MAX_WINDOWS} 条命中在本会话里已经给过全文`)
+    expect(line).toContain(`有 ${DIALOGUE_MAX_WINDOWS} 条消息命中的段在本会话里已经给过全文`)
     expect(firstShown.every(id => line.includes(`${id}#11`))).toBe(true)
-    expect(line).not.toContain(' 等')
+    expect(line).not.toContain('没有列出')
     const third = await search('写锁')
     expect(sessionsIn(third.dialogueText)).toEqual([])
     const all = givenBeforeLine(third.dialogueText)!
-    expect(all).toContain(`另有 ${MANY.length} 条命中在本会话里已经给过全文`)
+    expect(all).toContain(`有 ${MANY.length} 条消息命中的段在本会话里已经给过全文`)
     expect(occurrences(all, '#11')).toBe(GIVEN_BEFORE_MAX_REFS)
-    expect(all).toContain(' 等（按引用用 memory_source 再取）')
+    expect(all).toContain(`（只列前 ${GIVEN_BEFORE_MAX_REFS} 个，其余 ${MANY.length - GIVEN_BEFORE_MAX_REFS} 个没有列出）`)
     // 引用按名次：第一次排在前面的五条
     expect(firstShown.every(id => all.includes(`${id}#11`))).toBe(true)
   })

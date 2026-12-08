@@ -167,7 +167,7 @@ it('子串提示说明关键词都出现且不判命中弱', () => {
 })
 it('逐词计数以消息为单位并列出常见词和当前会话范围', () => {
   expect(format.dialogueTermHitNote([{ label: '部署', count: 2 }, { label: '写锁', count: 0 }])).toBe('各关键词在范围内出现的消息条数：部署 2 条、写锁 0 条。范围内一条都没命中的：写锁。')
-  expect(format.dialogueTermHitNote([{ label: '部署', count: 2 }], ['部署'], true)).toBe('各关键词在范围内出现的消息条数：部署 2 条（含这次对话）。太常见、没有用来放宽的：部署。')
+  expect(format.dialogueTermHitNote([{ label: '部署', count: 2 }], ['部署'], true)).toBe('各关键词在范围内出现的消息条数：部署 2 条（计数包含当前上下文里的消息）。太常见、没有用来放宽的：部署。')
   expect(format.dialogueTermHitNote([])).toBeUndefined()
 })
 it('缺口标记独占一行以区分原文连续段', () => {
