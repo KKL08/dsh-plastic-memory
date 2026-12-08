@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { assembleSnapshot, estimateTokens, COLD_START_TEXT, coldStartUnparseableText, MEMORY_AS_DATA_NOTE, COMPACTION_ENGINE_NOTE, TYPE_USAGE_HEADING } from '../src/snapshot.ts'
-import { SNAPSHOT_SUPERSEDE_NOTE } from '../src/snapshot-message.ts'
+import { SNAPSHOT_MESSAGE_PREFIX, SNAPSHOT_SUPERSEDE_NOTE } from '../src/snapshot-message.ts'
 import { EVIDENCE_GUIDANCE, evidenceGuidance } from '../src/evidence-guidance.ts'
 import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
@@ -31,6 +31,17 @@ describe('assembleSnapshot', () => {
   it('记忆库为空输出冷启动文案，coreIds 为空数组', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     expect(assembleSnapshot({ ...base, records: await visible(store) })).toMatchObject({ text: COLD_START_TEXT, coreIds: [] })
+  })
+
+  it('记忆库为空、原话检索开着时，冷启动文案后面接一句可以用 memory_search 搜过往对话的原话；只查记忆时不接', () => {
+    const dialogueHint = '本项目过往对话的原话可以用 memory_search 搜，能找到没记成记忆的内容。'
+    for (const searchSource of ['dialogue', 'both'] as const) {
+      const r = assembleSnapshot({ ...base, records: [], searchSource })
+      expect(r.text).toBe(`${COLD_START_TEXT}${dialogueHint}`)
+      expect(r.tokens.fixed).toBe(estimateTokens(r.text) + estimateTokens(SNAPSHOT_MESSAGE_PREFIX))
+    }
+    expect(assembleSnapshot({ ...base, records: [], searchSource: 'memory' }).text).toBe(COLD_START_TEXT)
+    expect(assembleSnapshot({ ...base, records: [] }).text).toBe(COLD_START_TEXT)
   })
 
   it('core 类型正文出现在 core 区（带 id），且不在索引区重复；passive 只显示 name', async () => {
