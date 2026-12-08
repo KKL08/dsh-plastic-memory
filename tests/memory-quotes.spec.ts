@@ -256,7 +256,7 @@ describe('记忆名称和渲染', () => {
     const text = renderMemoryQuote({ memoryId: 'mem_a', sameSource: [], turns: [{ sessionId: 's', isInProject: true, messages: [
       { seq: 11, segment: 0, speaker: 'user', at: new Date(2026, 10, 24, 9, 5).getTime(), text: '记住数据库用 PostgreSQL', segmentCount: 1, isSameAsMemory: true },
     ] }] })!
-    expect(text).toContain('[2026-11-24 09:05] 用户：（和记忆正文相同，从略）〔引用 s#11〕')
+    expect(text).toContain('[2026-11-24 09:05] 用户：（和记忆正文相同，不计大小写、空白和全半角，从略）〔引用 s#11〕')
     expect(text).not.toContain('记住数据库用 PostgreSQL')
   })
 
@@ -264,7 +264,7 @@ describe('记忆名称和渲染', () => {
     const text = renderMemoryQuote({ memoryId: 'mem_a', sameSource: [], turns: [{ sessionId: 's', isInProject: true, messages: [
       { seq: 12, segment: 1, speaker: 'assistant', at: undefined, text: '数据库用 PostgreSQL', segmentCount: 3, isSameAsMemory: true },
     ] }] })!
-    expect(text).toContain('助手：（和记忆正文相同，从略）（节选，这条消息共 3 段，可用 memory_source 带上引用 s#12 看更多内容）')
+    expect(text).toContain('助手：（和记忆正文相同，不计大小写、空白和全半角，从略）（节选，这条消息共 3 段，可用 memory_source 带上引用 s#12 看更多内容）')
   })
 
   it('只有说明、没有原话时不出标签；什么都没有时不出东西', () => {

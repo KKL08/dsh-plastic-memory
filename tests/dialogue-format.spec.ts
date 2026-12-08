@@ -3,7 +3,7 @@ import { DIALOGUE_NOTE_CODES, DIALOGUE_SPEAKERS, SEARCH_SOURCES } from '../src/c
 import { SEARCH_SOURCE_PARAMETER } from '../src/tools/search-tool.ts'
 import {
   DIALOGUE_AS_DATA_NOTE, DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DIALOGUE_QUOTE_TAG, DIALOGUE_SECTION_HEADING,
-  DIALOGUE_STORE_FILE, MEMORY_SECTION_HEADING, TURN_NOT_INDEXED_NOTE,
+  DIALOGUE_STORE_FILE, MEMORY_SECTION_HEADING, SAME_AS_MEMORY_NOTE, TURN_NOT_INDEXED_NOTE,
   coverageNote, dialogueBudgetOf, dialogueNote, excerptNote, omittedNote, relatedMemoryNote, renderDialogueLine,
   formatMessageRef, parseMessageRef, renderSearchSections, sameSourceNote, wrapDialogueQuote,
 } from '../src/search/dialogue-format.ts'
@@ -70,6 +70,10 @@ describe('标注的固定写法', () => {
   it('出处的两种标注', () => {
     expect(TURN_NOT_INDEXED_NOTE).toBe('这一轮暂无原话')
     expect(sameSourceNote('数据库选型')).toBe('出处同「数据库选型」')
+  })
+
+  it('原话从略时写明比较口径：不计大小写、空白和全半角', () => {
+    expect(SAME_AS_MEMORY_NOTE).toBe('（和记忆正文相同，不计大小写、空白和全半角，从略）')
   })
 
   it('节选：写明这条消息共几段，并带上看更多内容要用的引用', () => {

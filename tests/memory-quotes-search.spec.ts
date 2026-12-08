@@ -282,7 +282,7 @@ describe('去重', () => {
     const r = withAnchors([anchor('s1', [50, 52])], { id: 'mem_v', content: '读锁也要\n处理' })
     const { deps } = await setup([r])
     const block = quoteOf((await run(deps, '读锁')).result, 'mem_v')
-    expect(block).toContain('用户：（和记忆正文相同，从略）〔引用 s1#51〕')
+    expect(block).toContain('用户：（和记忆正文相同，不计大小写、空白和全半角，从略）〔引用 s1#51〕')
     expect(block).not.toContain('用户：读锁也要处理')
   })
 })

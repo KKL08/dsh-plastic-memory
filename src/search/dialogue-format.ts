@@ -103,8 +103,8 @@ export const MEMORY_QUOTES_UNAVAILABLE = '出处原话这次取不到，记忆�
 export const GUESSED_SOURCE_MARK = '【推测出处】下面这一轮是按内容相近补找的，供参考'
 /** 保存时记下的轮与记忆内容重合少、又没给推测出处时，跟在这一轮后面说明出处待确认。 */
 export const ANCHOR_TURN_MISMATCH_NOTE = '【出处待确认】上面这一轮是保存时记下的，和记忆内容重合少，内容可能出自更早几轮'
-/** 一条消息和记忆正文相同（只差空白和换行）：正文从略，只留日期和位置。 */
-export const SAME_AS_MEMORY_NOTE = '（和记忆正文相同，从略）'
+/** 一段原话和记忆正文相同（比较口径见 memory-quotes.ts 的 isSameAsMemory）：正文从略，只留日期和位置。 */
+export const SAME_AS_MEMORY_NOTE = '（和记忆正文相同，不计大小写、空白和全半角，从略）'
 
 /** 附在记忆下面的一段本会话前面已经给过全文（内容没变）：正文从略，只留日期和位置。 */
 export const GIVEN_BEFORE_NOTE = '（本会话里已给过，从略）'
