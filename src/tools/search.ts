@@ -275,7 +275,7 @@ export const RETRY_HINT = '命中弱，可以换同义词、换成另一种语�
  */
 export const OR_FALLBACK_NOTE = '没有记忆同时含全部关键词，以下按相关性排序。'
 export const LOW_COVERAGE_NOTE = `没有记忆同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${RETRY_HINT}`
-export const SUBSTRING_FALLBACK_NOTE = `没有命中关键词的记忆，以下只是关键词以子串出现的结果。${RETRY_HINT}`
+export const SUBSTRING_FALLBACK_NOTE = `没有记忆命中关键词，以下只是查询原文的片段字面对上的结果。${RETRY_HINT}`
 
 /**
  * 逐条命中说明，接在头行陈旧说明之后：每条各对上了什么，扫头行就能比较各条的成色。全命中不加。

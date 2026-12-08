@@ -41,7 +41,10 @@ export interface RankingParams {
  * 三档：全部查询 token 命中 → 部分命中 → 一个都没命中但旧子串匹配（matchScore）命中。
  * 「token 命中」= 某字段分词后含该 token，或某字段的小写原文以子串含该 token（如 deploy 之于 deployment；
  * 自身是别的查询 token 子串的子词除外，见 substringEligible）。
- * 第三档于是只剩 id 这类不打分字段的命中，以及全是噪声词项（单字母、纯数字）的查询。
+ * 第三档于是只剩旧词项对得上、查询 token 一个都对不上的记录，常见的有这几种：
+ * 只在 id 这类不打分字段里对上；查询只有噪声词项（单字母、纯数字）；
+ * 查询词是另一个查询词的一部分、只出现在别的词里（查 alpha alphabet，正文只有 alphanumeric）；
+ * 汉字查询只有跨词的两个字对上（查「部署脚本」，正文只有「署脚」）。
  */
 export type SearchTier = 'all' | 'partial' | 'substring'
 /** 档位的排序序号，小的在前。 */

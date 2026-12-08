@@ -320,6 +320,15 @@ describe('逐条命中标注', () => {
     expect('matchedTerms' in byId.get('mem_xalpha')!).toBe(false)
   })
 
+  it('关键词出现在词中间也算命中：deploy 命中正文里的 deployment，按全命中给出，不标命中情况也不出说明', async () => {
+    const store = await memStore([{ id: 'mem_dep', summary: '发布', content: 'deployment 走灰度' }])
+    for (const match of ['any', 'all'] as const) {
+      const r = await run(store, 'deploy', { match })
+      expect(r.hits.map(h => [h.id, h.matchNote])).toEqual([['mem_dep', '']])
+      expect(r.noteCode).toBeUndefined()
+    }
+  })
+
   it('渲染：头行在陈旧说明之后、文件路径之前接命中说明；全命中不加东西', async () => {
     const r = await run(await store4(), 'alpha beta foo-bar')
     const text = renderSearchResult(r)
