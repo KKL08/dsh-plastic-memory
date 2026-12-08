@@ -117,6 +117,8 @@ export interface CommitChangeInput<Stop = never> {
   prepare?: (current: MemoryRecord) => Prepared<Stop> | Promise<Prepared<Stop>>
   /** 这次写入的出处；没有会话可指的后台写入不给。 */
   anchor?: ChangeAnchor
+  /** 原话出处（见 Change.quote）；只有前台保存带 messageRef 时给。 */
+  quote?: ChangeAnchor
   /** 谁写的：记进锚、最近一次内容改动和操作日志。 */
   by: string
   /** 状态变化的原因，随历史版本留着。 */
@@ -222,7 +224,7 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
     const op = newWriteOp({ initiator: input.by, steps, topic: input.topic })
     const reason = kind === 'state-change' ? input.reason?.trim().slice(0, CHANGE_REASON_LIMIT) : undefined
     const change: Change = {
-      kind: kind === 'meta' ? 'refine' : kind, fields: prepared.fields, anchor: input.anchor, by: input.by, op: op.id, at,
+      kind: kind === 'meta' ? 'refine' : kind, fields: prepared.fields, anchor: input.anchor, quote: input.quote, by: input.by, op: op.id, at,
       ...(reason !== undefined && reason !== '' ? { reason } : {}),
       isMergedIntoLastVersion: history?.mode === 'append',
     }

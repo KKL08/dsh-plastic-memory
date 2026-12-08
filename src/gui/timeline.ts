@@ -1,7 +1,7 @@
 import { stateStartOf } from '../change.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import { historyWithMerged } from '../merged-history.ts'
-import { anchorsOf, type MemoryRecord } from '../record-schema.ts'
+import { anchorsOf, isQuoteAnchor, type MemoryRecord } from '../record-schema.ts'
 import type { Scope } from '../scope.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { byVersionEnd, RECOVERED_VERSION, versionReason, type HistoryVersion, type VersionListing } from '../storage/history.ts'
@@ -78,9 +78,15 @@ export async function readTimeline(
       if (member.isUnreadable === true) continue
       const found = topics.located.get(member.id)!
       const { record } = found
-      for (const a of anchorsOf(record)) rawSessions.add(a.sessionId)
+      for (const a of timelineAnchorsOf(record)) rawSessions.add(a.sessionId)
       const listing = await historyWithMerged(shared, found)
-      for (const v of listing.versions) if (v.mergedFrom === undefined) for (const a of anchorsOf(v.record)) rawSessions.add(a.sessionId)
+      for (const v of listing.versions) {
+        if (v.mergedFrom !== undefined) continue
+        for (const a of timelineAnchorsOf(v.record)) rawSessions.add(a.sessionId)
+        // 补回的版本在详情里写着出自哪个会话（sourceOf 取第一个锚）：从原话出处锚补回的，那个会话不在上面收的锚里，标题另外查
+        const head = anchorsOf(v.record)[0]
+        if (v.kind === RECOVERED_VERSION && head !== undefined) rawSessions.add(head.sessionId)
+      }
       lanes.push(timelineLane(record, listing))
     }
     timelineTopics.push({ fileName: group.fileName, name: group.name, isUnsorted: group.isUnsorted, lanes, unreadable: group.members.filter(m => m.isUnreadable === true).length })
@@ -103,13 +109,16 @@ function sourceOf(record: MemoryRecord): { source?: TimelineSource } {
   return head === undefined ? {} : { source: { session: maskedLine(head.sessionId), at: head.at } }
 }
 
+/** 时间线画的锚：原话出处锚这次不上时间线（点、范围、会话标题都只按写入处锚算）。 */
+const timelineAnchorsOf = (record: MemoryRecord) => anchorsOf(record).filter(a => !isQuoteAnchor(a))
+
 /** 泳道上的锚：当前版的、各版（新的在前）的，按会话 + 事件范围去重（留先看到的那份），再按时间先后排。 */
 function laneAnchors(record: MemoryRecord, own: readonly HistoryVersion[]): TimelineAnchor[] {
   const seen = new Set<string>()
   const out: TimelineAnchor[] = []
   const sources: Array<{ record: MemoryRecord; versionId?: string }> = [{ record }, ...[...own].reverse().map(v => ({ record: v.record, versionId: v.versionId }))]
   for (const source of sources) {
-    for (const a of anchorsOf(source.record)) {
+    for (const a of timelineAnchorsOf(source.record)) {
       const key = JSON.stringify([a.sessionId, a.eventRange])
       if (seen.has(key)) continue
       seen.add(key)

@@ -40,7 +40,7 @@ export function drillAnchorsOf(record: MemoryRecord, versions: readonly HistoryV
   const out: DrillAnchor[] = []
   const seen = new Set<string>()
   const push = (a: SourceAnchor, fromVersion?: string) => {
-    const d: DrillAnchor = { sessionId: a.sessionId, eventRange: [a.eventRange[0], a.eventRange[1]], at: a.at, ...(a.change !== undefined ? { change: a.change } : {}), ...(fromVersion !== undefined ? { fromVersion } : {}) }
+    const d: DrillAnchor = { sessionId: a.sessionId, eventRange: [a.eventRange[0], a.eventRange[1]], at: a.at, ...(a.change !== undefined ? { change: a.change } : {}), ...(a.kind !== undefined ? { kind: a.kind } : {}), ...(fromVersion !== undefined ? { fromVersion } : {}) }
     const key = drillAnchorKey(d)
     if (seen.has(key)) return
     seen.add(key)
@@ -364,7 +364,7 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
           ...(draft.summary !== undefined ? { summary: mask(draft.summary) } : {}),
           ...(draft.kind === 'recovered' ? { factTime: draft.factTime, ...(draft.reason !== undefined ? { reason: mask(draft.reason) } : {}) } : {}),
           excerpts, basis: basisOf(r),
-          ...(draft.kind === 'refine' ? { expect: refineExpect(r, draft.summary !== undefined) } : { anchor: recoveredAnchor(refs, r.updatedAt) }),
+          ...(draft.kind === 'refine' ? { expect: refineExpect(r, draft.summary !== undefined) } : { anchor: recoveredAnchor(refs, r.updatedAt, request.anchor) }),
         })
         continue
       }
@@ -378,7 +378,7 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
         if (o?.kind === 'applied') ctx.drillLog.filled.push({ memoryId: r.id, gap: request.gap, kind: 'refine', opId, excerpts })
         else if (o?.kind === 'skipped' && o.reason === 'quota') ctx.markUnprocessed([r.id])
       } else {
-        const anchor = recoveredAnchor(refs, r.updatedAt)
+        const anchor = recoveredAnchor(refs, r.updatedAt, request.anchor)
         const done = await ctx.recoverVersion({ op: opId, basis: basisOf(r), endedAt: anchor.at, build: (current, versionId) => recoveredVersion(current, { draft, anchor, versionId, op: opId, at: deps.now() }) })
         if (done.kind === 'applied') ctx.drillLog.filled.push({ memoryId: r.id, gap: request.gap, kind: 'recovered', opId, excerpts })
         else if (done.reason === 'history-unreadable') ctx.markUnprocessed([r.id])

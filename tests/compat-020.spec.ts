@@ -95,6 +95,19 @@ describe('新旧版本共用一个记忆根（0.2.0 发布包）', () => {
     expect(anchors.slice(1)).toEqual(rec.sourceTrail)
   })
 
+  it('0.2.0 整条更新一条带原话出处的记忆：新版本再读，原话出处锚还在清单里', async () => {
+    const quote = { sessionId: 's7', eventRange: [40, 47] as [number, number], sourceMode: 'user-explicit', at: Date.UTC(2026, 9, 20), initiator: 'user', evidence: { user: true, tool: false }, change: 'create', by: 'main', kind: 'quote' }
+    const rec = { ...withNewKeys(), sourceTrail: [withNewKeys().sourceTrail![0]!, quote] }
+    await current().create(rec)
+    const old = await openRelease020Table({ root, stats })
+    const seen = (await old.locate(rec.id, global))!.record
+    const replaced = { sessionId: 's9', eventRange: [20, 22] as [number, number], sourceMode: 'agent-inferred' as const }
+    await old.put({ ...seen, content: '旧版本整条替换的正文', source: replaced, updatedAt: Date.UTC(2026, 10, 3) }, global)
+    const after = (await current().locate(rec.id, global))!.record
+    expect(after.content).toBe('旧版本整条替换的正文')
+    expect(anchorsOf(after)).toEqual([{ ...replaced, at: Date.UTC(2026, 10, 3) }, ...rec.sourceTrail])
+  })
+
   it('0.2.0 写入一条记忆：新版本照读，不带新键', async () => {
     const old = await openRelease020Table({ root, stats })
     const rec = record({ name: '旧版本写的', createdAt: 5, updatedAt: 5, lastConfirmedAt: 5 })

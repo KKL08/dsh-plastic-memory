@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { chmod, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { commitChange } from '../src/commit-change.ts'
+import { recoveredVersion } from '../src/tools/dreams-drill.ts'
 import { readTimeline } from '../src/gui/timeline.ts'
 import type { Timeline } from '../src/gui/contract.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import { RETENTION_MS } from '../src/retention.ts'
 import { scopeAt, type Scope } from '../src/scope.ts'
-import { layerOf } from '../src/storage/history.ts'
+import { layerOf, newVersionId } from '../src/storage/history.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import { GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { env, ok, root, SESSION_WS } from './helpers/gui-command-env.ts'
@@ -136,6 +137,33 @@ describe('timeline', () => {
     } finally {
       await chmod(historyDir, 0o755)
     }
+  })
+
+  it('原话出处锚不上时间线：泳道上的点、时间范围、会话标题都只按写入处锚算，当前版和历史版本都一样', async () => {
+    const e = env({ sessionTitles: { 'sess-write': '写入那次', 'sess-quote': '原话那次' } })
+    const t0 = e.clock.now
+    const trail = [anchorAt('sess-write', t0), anchorAt('sess-quote', t0 - 30 * MINUTE, { kind: 'quote', eventRange: [40, 47] })]
+    await e.store.create(ws({ id: 'mem_q', updatedAt: t0, source: { sessionId: 'sess-write', eventRange: [0, 1], sourceMode: 'user-explicit' }, sourceTrail: trail }))
+    await changeState(e, { id: 'mem_q', scope: 'workspace', workspacePath: WS }, '换了', '换了部署方式')
+    const t = await timelineOf(e, scopeAt(WS))
+    expect(t.sessionTitles).toEqual({ 'sess-write': '写入那次' })
+    expect(laneOf(t, 'mem_q').anchors).toEqual([{ at: t0, session: 'sess-write', change: 'create', isDreams: false }])
+  })
+
+  it('从原话出处锚补回的版本：详情里那一版的出处会话带标题，泳道上的点仍只有写入处', async () => {
+    const e = env({ sessionTitles: { 'sess-write': '写入那次', 'sess-quote': '原话那次' } })
+    const t0 = e.clock.now
+    await e.store.create(ws({ id: 'mem_r', updatedAt: t0, source: { sessionId: 'sess-write', eventRange: [0, 1], sourceMode: 'user-explicit' }, sourceTrail: [anchorAt('sess-write', t0)] }))
+    const found = (await e.store.locate('mem_r', scopeAt(WS)))!
+    const versionId = newVersionId(t0 - 30 * MINUTE, [])
+    const quote = anchorAt('sess-quote', t0 - 30 * MINUTE, { kind: 'quote', eventRange: [40, 41], change: 'state-change', by: 'dreams' })
+    await e.store.history.write(layerOf(found), recoveredVersion(found.record, {
+      draft: { kind: 'recovered', content: '以前用 npm', summary: '以前用 npm', factTime: '2024-03' }, anchor: quote, versionId, op: 'op_r', at: t0,
+    }))
+    const t = await timelineOf(e, scopeAt(WS))
+    expect(laneOf(t, 'mem_r').recovered).toEqual([expect.objectContaining({ versionId, source: { session: 'sess-quote', at: t0 - 30 * MINUTE } })])
+    expect(t.sessionTitles).toEqual({ 'sess-write': '写入那次', 'sess-quote': '原话那次' })
+    expect(laneOf(t, 'mem_r').anchors).toEqual([{ at: t0, session: 'sess-write', change: 'create', isDreams: false }])
   })
 
   it('出处锚：宿主给得出标题的会话带标题，给不出的不带（界面只写日期）；记忆梦境补的锚标出来', async () => {

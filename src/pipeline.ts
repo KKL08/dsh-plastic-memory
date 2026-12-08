@@ -65,7 +65,21 @@ export interface SaveCandidate {
   topic?: string
   /** 新建主题时的一句说明；topic 指向现有主题、或没给 topic 时不生效。 */
   topicAbout?: string
+  /**
+   * 这次写入的内容提炼自哪条过往原话：原话检索结果里给的消息引用（会话 id#序号）。核对过后在写入处锚后面多记一个原话出处锚。
+   * 能配 create、带内容参数的 update、补证。
+   */
+  messageRef?: string
 }
+
+/**
+ * 保存时核对 messageRef 的结果（核对由绑定层接进来，见 tools/quote-ref.ts）。same-turn：引用落在这次写入处锚的范围里，不另记；
+ * quote：原话出处锚除来源方式之外的部分，来源方式按这次声明的填。
+ */
+export type MessageRefCheck =
+  | { kind: 'same-turn' }
+  | { kind: 'quote'; quote: Omit<ChangeAnchor, 'sourceMode'> }
+  | { kind: 'rejected'; code: Extract<RejectCode, 'message-ref-invalid' | 'message-ref-unavailable' | 'subagent-restricted'>; reason: string }
 
 export type { SaveEdit } from './edits.ts'
 
@@ -97,6 +111,7 @@ export type PipelineResult =
  * changed-after-read：update 读到目标之后、写入之前，目标被别处改过或删掉了，这次没写。
  * target-superseded：update 的目标已被取代（回 target-missing），原因指出取代它的那条。
  * subagent-*：子 agent 写入约束的各条（都回 subagent-restricted），见 checkSubagentWrite。
+ * subagent-message-ref：子 agent 的 messageRef 引用了别的会话（核对见 tools/quote-ref.ts）：带回主会话，不提示重发。
  */
 export type SaveRejectSubcode =
   | 'changed-after-read'
@@ -109,6 +124,7 @@ export type SaveRejectSubcode =
   | 'subagent-target-gone'
   | 'subagent-not-own'
   | 'subagent-quota'
+  | 'subagent-message-ref'
 
 /** 保存成功但要提醒模型/用户的事：code 稳定、text 可改。 */
 export type SaveWarning = CodedNote<WarningCode>
@@ -708,14 +724,21 @@ export async function runSavePipeline(
      * 不给时不记、不限（没有会话日志可读的调用方，如纯管线测试）；宿主给不出发起方要传 isUserInitiated: false。
      */
     turn?: AnchorFacts
+    /** 核对 messageRef（只在写入段外调一次）；不给时带 messageRef 的保存回核对不了、不写。 */
+    checkMessageRef?: (messageRef: string) => Promise<MessageRefCheck>
   },
 ): Promise<PipelineResult> {
   const { store, registry, session } = deps
   const now = deps.now?.() ?? Date.now()
   // 关联和前提的每一项先按记忆 id 的形状校验，各条路径（新建、改内容、补证、只挂关联）都过这一道
-  input = { ...input, ...(input.topic !== undefined ? { topic: maskSecrets(input.topic.trim()) } : {}), topicAbout: input.topicAbout?.trim() ? maskSecrets(input.topicAbout.trim()).replace(/\s+/g, ' ') : undefined }
+  // messageRef 给 null 和没带一样（参数表管不住模型传什么）
+  input = { ...input, ...((input.messageRef as unknown) === null ? { messageRef: undefined } : {}), ...(input.topic !== undefined ? { topic: maskSecrets(input.topic.trim()) } : {}), topicAbout: input.topicAbout?.trim() ? maskSecrets(input.topicAbout.trim()).replace(/\s+/g, ' ') : undefined }
   const badLinks = linkShapeProblem(input)
   if (badLinks !== undefined) return linkRejection(badLinks)
+  // 原话出处跟着内容走：update 既不改内容也不是补证（只改主题、只挂关联、只带 change）时没有可记的写入，排在两条快捷路径之前
+  if (input.messageRef !== undefined && input.action === 'update' && input.change !== 'corroborate' && CONTENT_KEYS.every(k => input[k] === undefined)) {
+    return { kind: 'rejected', code: 'message-ref-invalid', reason: 'messageRef 要配改内容或补证；只补原话出处、内容不动时用 change=corroborate' }
+  }
   if (input.action === 'update' && input.topic !== undefined && input.change !== 'corroborate' && CONTENT_KEYS.every(k => input[k] === undefined) && !hasLinks(input)) return runTopicOnly(input, deps, now)
   if (isLinkOnly(input)) return runLinkOnly(input, deps, now)
 
@@ -859,9 +882,22 @@ export async function runSavePipeline(
     similar = gate.similar
   }
 
+  // 3. 原话出处：核对只在这里做一次（写入段外），核不过整次不写
+  let quote: ChangeAnchor | undefined
+  if (input.messageRef !== undefined) {
+    const checked: MessageRefCheck = deps.checkMessageRef === undefined
+      ? { kind: 'rejected', code: 'message-ref-invalid', reason: '这次核对不了 messageRef，不带 messageRef 保存' }
+      : await deps.checkMessageRef(input.messageRef)
+    if (checked.kind === 'rejected') {
+      return { kind: 'rejected', code: checked.code, reason: checked.reason, ...(checked.code === 'subagent-restricted' ? { subcode: 'subagent-message-ref' as const } : {}) }
+    }
+    if (checked.kind === 'quote') quote = { ...checked.quote, sourceMode: candidate.sourceMode }
+  }
+
   // 4. 持久化（写入前必须过 schema——KvTable.put 不校验，脏记录会让下次 domain open 整库拒载）
   // 证据锚（这条记忆出自会话的哪段事件）：eventRange = [当轮 turn/start, save 时刻]，两个数都是机械事实。
-  // 模型上下文里没有 seq 标注，任何模型填的区间都是编造——锚只能由绑定层填。
+  // 模型上下文里没有 seq 标注，任何模型填的区间都是编造——锚只能由绑定层填。原话出处锚的地址取自模型给的消息引用，
+  // 但要先对上对话记录库里现有的一行，区间、时间仍由插件按日志算。
   const turn = deps.turn
   const anchor: ChangeAnchor = {
     sessionId: session.id, eventRange: anchorRangeOf(session), sourceMode: candidate.sourceMode,
@@ -897,14 +933,14 @@ export async function runSavePipeline(
   if (candidate.action === 'update') {
     // scope/workspacePath 从 target 原样继承（见上方 scope 决议），不吃当前会话上下文。
     // 先按预读的那一版拼一遍，过格式校验；真正落盘的那条在写入段里按最新版、带着操作 id 再拼
-    record = applyChange(target!, { kind: change!, fields: fieldsOn(target!, candidate.content, validity), anchor, by, op: 'op_preview', at: now })
+    record = applyChange(target!, { kind: change!, fields: fieldsOn(target!, candidate.content, validity), anchor, quote, by, op: 'op_preview', at: now })
   } else {
     record = {
       id: `mem_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       name: candidate.name, type: candidate.type, scope,
       workspacePath: scope === 'workspace' ? deps.workspacePath : undefined,
       tags: candidate.tags, content: candidate.content, summary: candidate.summary,
-      ...initialProvenance(anchor, by, now),
+      ...initialProvenance(anchor, by, now, quote),
       createdAt: now, updatedAt: now, lastConfirmedAt: now,
       lastRecalledAt: null, recallCount: 0,
       validFrom: validity.validFrom, validTo: validity.validTo,
@@ -1004,7 +1040,7 @@ export async function runSavePipeline(
       // 有效期先后和密钥检测按合并后的记录在锁内重做，过不了就不写
       let isRebased = false
       const committed = await commitChange<PipelineResult>({
-        target: target!, kind: change!, anchor, by, at: now, topic: topicIntent(input, deps),
+        target: target!, kind: change!, anchor, quote, by, at: now, topic: topicIntent(input, deps),
         prepare: (current) => {
           let content = candidate.content
           if (resolved.edits !== undefined && current.content !== target!.content) {

@@ -280,6 +280,15 @@ Upgrading from 0.2.0:
   near-duplicates and overlaps, and lists any it could not accept with the
   reason, such as one moved to another scope meanwhile; accepted memories go
   to the unsorted page.
+- `memory_save` takes an optional `messageRef`: when a memory is drawn from a
+  message found in past conversations, passing that message's reference
+  records its turn as one more source, which `memory_source` lists and
+  opens. It goes with a new memory, an update that changes content, or
+  `change: corroborate`; a reference to a conversation in another project, a
+  deleted one, one marked never to be reviewed, or a message that is not in
+  the conversation archive stops the save, and the reply says what to send
+  instead. Such a source is read back only while its conversation may still
+  be reviewed, and is not shown on the memory timeline.
 
 #### Version history and links
 - Memories keep earlier versions. A `memory_save` update states its kind of

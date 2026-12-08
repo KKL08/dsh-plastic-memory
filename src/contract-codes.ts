@@ -24,6 +24,9 @@ export type RejectCode =
   | 'subagent-restricted'  // 子 agent 会话（delegationDepth ≥ 1）越过写入约束：依据、类型、替代、force、allowSecret、改写归属、新建配额，原因按条区分
   | 'link-invalid'         // related、premises 指向的记忆不存在、不在用、越过作用域（全局只能指向全局，项目只能指向本项目和全局）、指向自己，或追加后超过上限
   | 'not-user-initiated'   // 这一轮不是用户本人开的（定时任务、别的 agent，或宿主给不出发起方），sourceMode 只能填 environment-observed、agent-inferred
+  | 'message-ref-invalid'      // messageRef 这条引用不能用：原话检索没开、格式不对、指向还不存在的消息、会话不在能引用的范围里、对不上对话记录库里的原话、
+                               // 指向记忆工具自己或认不出来源的工具结果、那一轮没有时间记录；也包括 update 带了它却既不改内容也不是补证。改了再发或去掉它
+  | 'message-ref-unavailable'  // messageRef 这次核对不了：会话信息、对话记录库或那个会话的日志这次读不全，或库还在整理那个会话。原样稍后重发
 
 /** 本插件注册的工具名：它们的结果来自记忆本身，不算保存时的工具证据。 */
 export const MEMORY_TOOL_NAMES = [

@@ -1,0 +1,134 @@
+== proj-d6f74551/.history/mem_mup8vwiom8yzrx/20261001T080500000Z.md ==
+---
+id: mem_mup8vwiom8yzrx
+name: 端口
+type: project
+tags:
+  - port
+status: active
+confidence: 0.9
+source:
+  sessionId: A
+  eventRange:
+    - 8
+    - 9
+  sourceMode: user-explicit
+createdAt: 2026-10-01T08:01:00.000Z
+updatedAt: 2026-10-01T08:03:00.000Z
+lastConfirmedAt: 2026-10-01T08:04:00.000Z
+summary: 端口用 3000
+digest: d1:99d0a7b81faa5008
+sourceTrail:
+  - sessionId: A
+    eventRange:
+      - 8
+      - 9
+    sourceMode: user-explicit
+    at: 2026-10-01T08:00:00.008Z
+    initiator: user
+    evidence:
+      user: true
+      tool: false
+    change: corroborate
+    by: main
+  - sessionId: A
+    eventRange:
+      - 6
+      - 7
+    sourceMode: user-explicit
+    at: 2026-10-01T08:00:00.006Z
+    initiator: user
+    evidence:
+      user: true
+      tool: false
+    change: correct
+    by: main
+  - sessionId: A
+    eventRange:
+      - 4
+      - 5
+    sourceMode: user-explicit
+    at: 2026-10-01T08:00:00.004Z
+    initiator: user
+    evidence:
+      user: true
+      tool: false
+    change: refine
+    by: main
+  - sessionId: A
+    eventRange:
+      - 2
+      - 3
+    sourceMode: user-explicit
+    at: 2026-10-01T08:00:00.002Z
+    initiator: user
+    evidence:
+      user: true
+      tool: false
+    change: create
+    by: main
+stateSince: 2026-10-01T08:01:00.000Z
+lastChange:
+  kind: correct
+  at: 2026-10-01T08:03:00.000Z
+  op: op_mup8yh404hhvyvnf
+  by: main
+versionOf: mem_mup8vwiom8yzrx
+versionStartedAt: 2026-10-01T08:01:00.000Z
+versionEndedAt: 2026-10-01T08:05:00.000Z
+versionKind: state-change
+versionReason: 换了部署方式
+versionSessionId: A
+versionWrites:
+  - op: op_mup911pc2h9u6dpu
+    at: 2026-10-01T08:05:00.000Z
+    snapshot: snap_mup911pc7qcuuk
+    reason: 换了部署方式
+---
+
+项目定了端口用 3000，原因：和反向代理一致。
+
+== proj-d6f74551/端口.md ==
+---
+id: mem_mup8vwiom8yzrx
+name: 端口
+type: project
+tags:
+  - port
+status: active
+confidence: 0.9
+source:
+  sessionId: A
+  eventRange:
+    - 10
+    - 11
+  sourceMode: user-explicit
+createdAt: 2026-10-01T08:01:00.000Z
+updatedAt: 2026-10-01T08:05:00.000Z
+lastConfirmedAt: 2026-10-01T08:05:00.000Z
+summary: 端口用 3000
+digest: d1:5d68bce730a003ca
+sourceTrail:
+  - sessionId: A
+    eventRange:
+      - 10
+      - 11
+    sourceMode: user-explicit
+    at: 2026-10-01T08:00:00.010Z
+    initiator: user
+    evidence:
+      user: true
+      tool: false
+    change: state-change
+    by: main
+stateSince: 2026-10-01T08:05:00.000Z
+lastChange:
+  kind: state-change
+  at: 2026-10-01T08:05:00.000Z
+  op: op_mup911pc2h9u6dpu
+  by: main
+  reason: 换了部署方式
+lastWriteOp: op_mup911pc2h9u6dpu
+---
+
+项目定了端口用 8080，原因：和反向代理一致。

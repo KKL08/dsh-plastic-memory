@@ -1,4 +1,4 @@
-import { isFactTime, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
+import { isFactTime, isQuoteAnchor, QUOTE_ANCHOR_KIND, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
 import type { HistoryVersion } from '../storage/history.ts'
 import { clipText, isContentLong } from '../save-signals.ts'
 import { SECRET_MASK, maskSecrets, maskSecretSurface } from '../secrets.ts'
@@ -65,6 +65,8 @@ export interface DrillAnchor {
   eventRange: [number, number]
   at: number
   change?: string
+  /** 锚的种类原样带着：原话出处锚（kind 'quote'）补回的版本，锚同样标成原话出处。 */
+  kind?: string
   /** 来自哪个历史版本；当前出处没有这一项。 */
   fromVersion?: string
 }
@@ -355,13 +357,15 @@ export function judgeDrillReply(reply: DrillReply, input: {
 /**
  * 补回版本的出处锚：指向引用的那几条消息（都在同一个会话里）。eventRange 是最小到最大的序号，at 是其中最早的时间
  * （都没有时间时取 fallbackAt），sourceMode user-explicit，evidence { user: true, tool: false }，change state-change，by dreams。
+ * 读的是一个原话出处锚时（from 带 kind 'quote'），新锚同样标成原话出处：之后按记忆回查照样重过会话可访问性检查，也不上时间线。
  */
-export function recoveredAnchor(refs: readonly DialogueRef[], fallbackAt: number): SourceAnchor {
+export function recoveredAnchor(refs: readonly DialogueRef[], fallbackAt: number, from: Pick<DrillAnchor, 'kind'>): SourceAnchor {
   const seqs = refs.map(r => r.seq)
   const times = refs.flatMap(r => (r.at !== undefined ? [r.at] : []))
   return {
     sessionId: refs[0]!.sessionId, eventRange: [Math.min(...seqs), Math.max(...seqs)], sourceMode: 'user-explicit',
     at: times.length > 0 ? Math.min(...times) : fallbackAt, evidence: { user: true, tool: false }, change: 'state-change', by: 'dreams',
+    ...(isQuoteAnchor(from) ? { kind: QUOTE_ANCHOR_KIND } : {}),
   }
 }
 

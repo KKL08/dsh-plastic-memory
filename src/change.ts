@@ -1,11 +1,11 @@
-import { anchorSourceMode, anchorsOf, type ChangeKind, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
+import { anchorSourceMode, anchorsOf, isQuoteAnchor, QUOTE_ANCHOR_KIND, type ChangeKind, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
 
 /**
  * 定改动性质的三个问题：保存说明和缺改动性质时的引导共用这一份。
  * 每行一个问题，按顺序问，哪一问定下了性质就停。
  */
 export const CHANGE_KIND_QUESTIONS = [
-  '1. 正文要不要改？不用改，只是同一件事又被提到：change=corroborate，只传 id 和 sourceMode。',
+  '1. 正文要不要改？不用改，只是同一件事又被提到：change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',
   '2. 旧内容现在是否仍全部成立？成立，只是补条件、原因、步骤、例外：change=refine，只增不删。',
   '3. 旧内容当时成立吗？当时成立、现在变了：change=state-change，旧内容留成历史版本，changeReason 写变化的原因；当时就不对：change=correct。拿不准当时成不成立，按 state-change。',
 ].join('\n')
@@ -36,6 +36,8 @@ export interface Change {
   fields: ChangeFields
   /** 不给时出处清单和 source 原样不动（没有会话可指的后台写入）。 */
   anchor?: ChangeAnchor
+  /** 原话出处：这次写入的内容提炼自哪段过往原话（保存时带 messageRef 并核对过）。只和 anchor 一起生效，记在写入处锚后面。 */
+  quote?: ChangeAnchor
   /** 谁写的：前台主会话、子 agent、界面、记忆梦境。取值和操作日志的发起方同一套。 */
   by: string
   /** 这次写入的操作 id：记进最近一次内容改动，撤销时据此认「现在的内容是哪一次写下的」。 */
@@ -47,25 +49,34 @@ export interface Change {
   isMergedIntoLastVersion?: boolean
 }
 
-function stampAnchor(anchor: ChangeAnchor, change: string, by: string, at: number): SourceAnchor {
+function stampAnchor(anchor: ChangeAnchor, change: string, by: string, at: number, isQuote = false): SourceAnchor {
   return {
     sessionId: anchor.sessionId, eventRange: anchor.eventRange, sourceMode: anchor.sourceMode, at: anchor.at ?? at,
     ...(anchor.initiator !== undefined ? { initiator: anchor.initiator } : {}),
     ...(anchor.evidence !== undefined ? { evidence: anchor.evidence } : {}),
     change, by,
+    ...(isQuote ? { kind: QUOTE_ANCHOR_KIND } : {}),
   }
 }
 
+/** 这次写入落到出处清单最前的锚：写入处在前，有原话出处时接在它后面。 */
+function stampedAnchors(change: Pick<Change, 'anchor' | 'quote' | 'by' | 'at'>, kind: string): SourceAnchor[] {
+  if (change.anchor === undefined) return []
+  const anchor = stampAnchor(change.anchor, kind, change.by, change.at)
+  return change.quote === undefined ? [anchor] : [anchor, stampAnchor(change.quote, kind, change.by, change.at, true)]
+}
+
 /**
- * 出处清单封顶（新的在前）。截掉的部分里有写下内容的锚（不是补证）、留下的部分里却一个都没有时，
- * 把截掉的里面最近的那个放回末位、挤掉最旧的补证锚：注入的无人值守标注看的就是最近一次写下内容的锚，补证多了不能把它挤没。
+ * 出处清单封顶（新的在前），保住两种锚：最近一个写下内容的锚（不是补证），最近一个原话出处锚。
+ * 注入的无人值守标注看的是最近一次写下内容的锚，原话出处是回到原对话的唯一入口，补证多了两者都不能被挤没。
+ * 截取前几个之后，受保护的锚落在截掉的部分里，就按新旧顺序放回末尾，挤掉留下部分里最旧的不受保护的锚。
  */
 function cappedTrail(trail: readonly SourceAnchor[]): SourceAnchor[] {
   const kept = trail.slice(0, SOURCE_TRAIL_CAP)
-  const isContent = (a: SourceAnchor) => a.change !== 'corroborate'
-  if (kept.some(isContent)) return kept
-  const lastContent = trail.slice(SOURCE_TRAIL_CAP).find(isContent)
-  return lastContent === undefined ? kept : [...kept.slice(0, SOURCE_TRAIL_CAP - 1), lastContent]
+  const guarded = new Set([trail.find(a => a.change !== 'corroborate'), trail.find(isQuoteAnchor)].filter(a => a !== undefined))
+  const restored = trail.filter(a => guarded.has(a) && !kept.includes(a))
+  for (let i = 0; i < restored.length; i++) kept.splice(kept.findLastIndex(a => !guarded.has(a)), 1)
+  return [...kept, ...restored]
 }
 
 /** 记录顶层的 source：旧版本只认它，来源方式只能是旧版本认得的那几种，认不出的按最弱一档写。 */
@@ -82,15 +93,15 @@ function sourceOf(anchor: SourceAnchor): NonNullable<MemoryRecord['source']> {
  * | 纠错     | 按 fields  | 同上                   | 加锚                     | 记这一次         |
  * | 状态变化 | 按 fields  | 刷新                   | 只留这次的锚（旧锚随历史版本走） | 记这一次，状态起点改成这一刻 |
  *
- * source 始终等于最新一个锚的会话、事件范围、来源方式。
+ * 带原话出处时，它接在这次的写入处锚后面（状态变化只留这两个）。source 始终等于这次写入处锚的会话、事件范围、来源方式。
  */
 export function applyChange(current: MemoryRecord, change: Change): MemoryRecord {
   const { kind, at } = change
-  const anchor = change.anchor === undefined ? undefined : stampAnchor(change.anchor, kind, change.by, at)
+  const stamped = stampedAnchors(change, kind)
   const isFreshTrail = kind === 'state-change' && change.isMergedIntoLastVersion !== true
-  const provenance = anchor === undefined
+  const provenance = stamped.length === 0
     ? {}
-    : { source: sourceOf(anchor), sourceTrail: isFreshTrail ? [anchor] : cappedTrail([anchor, ...anchorsOf(current)]) }
+    : { source: sourceOf(stamped[0]!), sourceTrail: isFreshTrail ? stamped : cappedTrail([...stamped, ...anchorsOf(current)]) }
 
   if (kind === 'corroborate') {
     // 多了一处佐证：把握只升不降
@@ -118,10 +129,10 @@ export function applyMeta(current: MemoryRecord, fields: ChangeFields): MemoryRe
   return { ...current, ...fields }
 }
 
-/** 新建时的出处：一个锚，状态起点等于创建时刻。新建不算内容改动，不写最近一次内容改动。 */
-export function initialProvenance(anchor: ChangeAnchor, by: string, at: number): Pick<MemoryRecord, 'source' | 'sourceTrail' | 'stateSince'> {
-  const stamped = stampAnchor(anchor, 'create', by, at)
-  return { source: sourceOf(stamped), sourceTrail: [stamped], stateSince: at }
+/** 新建时的出处：写入处一个锚，给了原话出处再接一个；状态起点等于创建时刻。新建不算内容改动，不写最近一次内容改动。 */
+export function initialProvenance(anchor: ChangeAnchor, by: string, at: number, quote?: ChangeAnchor): Pick<MemoryRecord, 'source' | 'sourceTrail' | 'stateSince'> {
+  const stamped = stampedAnchors({ anchor, quote, by, at }, 'create')
+  return { source: sourceOf(stamped[0]!), sourceTrail: stamped, stateSince: at }
 }
 
 /**
