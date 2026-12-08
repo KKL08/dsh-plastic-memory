@@ -190,7 +190,8 @@
 
 <table>
   <tr>
-    <td align="center"><img src="../assets/screenshots/settings-usage.png" alt="怎么用和怎么管" width="600"><br>带入上限、溯源和提醒灵敏度</td>
+    <td align="center"><img src="../assets/screenshots/settings-search.png" alt="怎么用：检索和记忆溯源" width="380"><br>怎么用：检索和溯源配置</td>
+    <td align="center"><img src="../assets/screenshots/settings-dreams.png" alt="怎么管：记忆梦境" width="380"><br>怎么管：记忆梦境的运行策略，模型配置和预算</td>
   </tr>
 </table>
 

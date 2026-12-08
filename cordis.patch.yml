@@ -2,7 +2,7 @@
 # `dsh plugin add` 把这段 insert 写进该 profile 自己的 cordis.patch.yml，
 # 交给 dsh 的 patch 合成流程按 id 装配。config 显式钉住两项核心运行模式（当前取值即默认值），
 # 其余项（snapshotTokenBudget / evidenceLookup / customTypes / governance 等）
-# 沿用 src/index.ts 里 Config 的默认值，见 README 配置项一节。
+# 沿用 src/index.ts 里 Config 的默认值，见 guide/configuration.md。
 - insert:
     - id: plastic-memory
       name: dsh-plastic-memory
