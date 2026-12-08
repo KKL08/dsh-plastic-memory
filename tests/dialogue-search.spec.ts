@@ -220,7 +220,10 @@ it.each(['加载失败', '查询失败', '任意异常', '超时'])('%s 丢弃�
   } else if (fault === '任意异常') host.sessionTitleOf.mockRejectedValue(new Error('宿主出错'))
   else { let now = 1000; deps.now = () => now; host.sessionTitleOf.mockImplementation(async () => { now += 2001; return '标题' }) }
   const text = await search(deps, 'dialogue')
-  expect(text.match(/原话暂时查不了/g)).toHaveLength(1)
+  // 超时单独说明：这次查询没在时限内查完，和故障的「暂时查不了」不混用
+  const [expected, absent] = fault === '超时' ? [/原话这次没在时限内查完/g, '暂时查不了'] : [/原话暂时查不了/g, '没在时限内查完']
+  expect(text.match(expected)).toHaveLength(1)
+  expect(text).not.toContain(absent)
   expect(text).toContain('部署记忆'); expect(text).not.toContain('<past-dialogue>')
   broken?.close()
 })
@@ -354,7 +357,7 @@ it('路径异步调用一直未结束时在预算到期返回失败', async () =
   try {
     const pending = runPath('dialogue', () => new Promise<string>(() => {}), 2000, Date.now)
     await vi.advanceTimersByTimeAsync(2000)
-    expect(await pending).toEqual({ ok: false, name: 'dialogue' })
+    expect(await pending).toEqual({ ok: false, name: 'dialogue', timedOut: true })
   } finally { vi.useRealTimers() }
 })
 it.each(['hidden', 'gone'])('主会话搜不到受限会话 %s 且引用也拒绝', async id => {

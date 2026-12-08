@@ -336,6 +336,7 @@ export type DialogueSpeaker = (typeof DIALOGUE_SPEAKERS)[number]
 export const DIALOGUE_NOTE_CODES = [
   'dialogue-source-off',      // 设置是只查记忆，这次要了原话：照常查记忆，不读对话记录库
   'dialogue-unavailable',     // 原话这一路出了故障，这次只查了记忆
+  'dialogue-timeout',         // 原话这一路没在时限内查完，这次只查了记忆
   'dialogue-index-building',  // 对话记录库还在建，结果只覆盖已建好的会话
   'dialogue-tokenizer-basic', // 分词组件缺失，原话按基础切法匹配
   'dialogue-search-limit',    // 连续检索次数已用完

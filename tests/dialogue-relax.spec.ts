@@ -316,7 +316,7 @@ it.each(['总数', '逐词计数', '放宽查询', '全中查询', '整条消息
   }
   const result = await runPath('dialogue', async () => run('alpha beta absentword'), 2000, () => 0)
   expect(didInject).toBe(true)
-  expect(result).toEqual({ ok: false, name: 'dialogue' })
+  expect(result).toEqual({ ok: false, name: 'dialogue', timedOut: false })
 })
 
 it('全中查询保留三百段候选，超过六十段的命中仍可返回', async () => {

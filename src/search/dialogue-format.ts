@@ -156,6 +156,7 @@ export function omittedNote(omitted: number): string | undefined {
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {
   'dialogue-source-off': '当前设置是只查记忆，这次没有查过往对话的原话。',
   'dialogue-unavailable': '过往对话的原话暂时查不了，这次只查了记忆。',
+  'dialogue-timeout': '过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。',
   'dialogue-tokenizer-basic': '分词组件没装上，原话按相邻两字匹配，长词可能匹配得偏宽。',
   'dialogue-search-limit': '连续检索次数已用完，请根据已有结果回答，或先做别的再搜。',
 }

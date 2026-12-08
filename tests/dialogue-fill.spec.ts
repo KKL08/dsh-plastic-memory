@@ -175,7 +175,7 @@ it('批量读邻居首次抛错后保留所有命中，扩查阶段也不再读�
 it('补读整条消息抛错沿原话失败路径返回', async () => {
   const { retrieve } = await setup([row(0, 1, 'alpha beta')])
   const read = vi.spyOn(db, 'indexedSegmentsOf').mockImplementation(() => { throw new Error('消息不可读') })
-  expect(await runPath('dialogue', retrieve, 2000, () => 0)).toEqual({ ok: false, name: 'dialogue' })
+  expect(await runPath('dialogue', retrieve, 2000, () => 0)).toEqual({ ok: false, name: 'dialogue', timedOut: false })
   expect(read).toHaveBeenCalledOnce()
 })
 

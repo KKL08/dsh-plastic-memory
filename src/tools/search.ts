@@ -806,7 +806,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   const [path] = await Promise.all([dialogueTask, source === 'both' ? memories() : undefined])
   if (deps.searchSource?.() === 'memory') return { ...await memories(), pathNote: dialogueNote('dialogue-source-off') }
   if (!path.ok || path.value.result.kind !== 'ready') {
-    const code = path.ok && path.value.result.kind === 'off' ? 'dialogue-source-off' : 'dialogue-unavailable'
+    const code = !path.ok && path.timedOut ? 'dialogue-timeout' : path.ok && path.value.result.kind === 'off' ? 'dialogue-source-off' : 'dialogue-unavailable'
     const note = path.ok && path.value.result.notes.length > 0 ? path.value.result.notes.join('\n') : dialogueNote(code)
     return { ...await memories(), ...(source === 'both' ? { dialogueText: note } : { pathNote: note }) }
   }

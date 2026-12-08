@@ -454,7 +454,7 @@ describe('时限', () => {
     const { result, tableCalls } = await timedSearch(2100)
     expect(tableCalls).toBe(1)
     expect(result.quoteNote).toBeUndefined()
-    expect(result.dialogueText).toBe(dialogueNote('dialogue-unavailable'))
+    expect(result.dialogueText).toBe(dialogueNote('dialogue-timeout'))
     expect(quoteOf(result, 'mem_a')).toBe('')
     expect(result.hits.map(h => h.id)).toEqual(['mem_a'])
   })
