@@ -22,7 +22,7 @@ import { maskSecrets, detectSecrets, maskSecretSurface } from './secrets.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { runCreateGate, type SimilarMemory } from './create-gate.ts'
 import type { QueryTokenizerOptions } from './search/jieba-segmenter.ts'
-import { lostFacts, refineRemoval, factsDroppedText, refineShrankText, turnThirdSaveText, contentLongText, TURN_CREATE_HINT_AT, isContentLong, type SaveHints } from './save-signals.ts'
+import { lostFacts, refineRemoval, factsDroppedText, refineShrankText, contentLongText, isContentLong, type SaveHints } from './save-signals.ts'
 import { toToolOutput } from './output.ts'
 import { VALIDITY_DATE_FORMAT, VALIDITY_FORMAT, formatValidity, parseValidityInput, roundValidity } from './validity.ts'
 import * as topicText from './save-signals.ts'
@@ -689,7 +689,7 @@ export async function runSavePipeline(
   deps: {
     /** 新建闸取候选时使用的分词器配置。 */
     tokenizer?: QueryTokenizerOptions
-    /** 本会话的提示记账；不给时不出粒度和长度提示。 */
+    /** 本会话的提示记账；不给时不出长度提示。 */
     hints?: SaveHints
     store: MemoryStore
     registry: TypeRegistry
@@ -806,7 +806,7 @@ export async function runSavePipeline(
     }
     if (resolved.ignored !== undefined && resolved.ignored.length > 0) {
       const isLinkIgnored = resolved.ignored.some(k => k === 'related' || k === 'premises')
-      const linkHint = isLinkIgnored ? '；要挂关联、前提，对这条记忆再调一次 update，不带 change，只传 id 和 related、premises' : ''
+      const linkHint = isLinkIgnored ? '；要挂关联、前提，对这条记忆再调一次 update，不带 change，只传 id、sourceMode 和 related、premises' : ''
       scopeWarnings.push({ code: 'corroborate-fields-ignored', text: `补证只刷新确认时间、记下出处，${resolved.ignored.join('、')} 没有生效；要改内容，按改动的性质用 refine、correct 或 state-change 重发${linkHint}` })
     }
     if (candidate.scope === 'global' && target.scope === 'workspace') {
@@ -1124,14 +1124,8 @@ export async function runSavePipeline(
     // 取代算旧页的状态变化，沿关联发复查信号。全部翻完再发：同一次保存里一起被取代的决定已不在用，不给它发
     for (const { written, op } of superseded) await deps.relatedRecheck?.(written, store, { by: clean, op, at: now })
 
-    if (deps.hints) {
-      if (candidate.action === 'create' && session.id !== UNKNOWN_SESSION_ID && session.turnStartSeq !== undefined
-        && deps.hints.noteCreate(session.turnStartSeq) === TURN_CREATE_HINT_AT) {
-        scopeWarnings.push({ code: 'turn-third-save', text: turnThirdSaveText() })
-      }
-      if (!isCorroboration && isContentLong(clean.content) && deps.hints.claimLengthHint(clean.id)) {
-        scopeWarnings.push({ code: 'content-long', text: contentLongText(clean.content.length) })
-      }
+    if (deps.hints && !isCorroboration && isContentLong(clean.content) && deps.hints.claimLengthHint(clean.id)) {
+      scopeWarnings.push({ code: 'content-long', text: contentLongText(clean.content.length) })
     }
     const baseResult = candidate.action === 'update'
       ? { kind: 'updated' as const, record: clean }

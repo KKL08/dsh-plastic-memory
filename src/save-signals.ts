@@ -10,8 +10,6 @@ export const LOST_FACT_TEXT_LIMIT = 80
 export const REFINE_REMOVED_MIN_CHARS = 100
 /** 同时要求删掉改前正文三成，避免长正文的小修触发。 */
 export const REFINE_REMOVED_RATIO = 0.3
-/** 同一轮新建第三条时提醒粒度，每轮只提示一次。 */
-export const TURN_CREATE_HINT_AT = 3
 /** 正文超过两千字符时建议检查主题粒度，按字符串长度计。 */
 export const CONTENT_LENGTH_HINT = 2000
 
@@ -58,34 +56,21 @@ export function refineShrankText(removal: { removed: number; ratio: number }, sn
   return `声明的是细化（只增不删），这次正文去掉了约 ${removal.removed} 个字符的原句（改前正文的 ${Math.round(removal.ratio * 100)}%）。${snapshotId ? `改前的全文在快照 ${snapshotId} 里，要恢复用 memory_snapshot 恢复这份快照。` : ''}`
 }
 
-/** 第三次新建成功后提醒按同一件事合并，并先检索已有记录。 */
-export function turnThirdSaveText(): string {
-  return '这一轮已新建 3 条记忆。讲同一件事前因后果的内容并成一条；新建前先用 memory_search 找已有的，能并进去的用 action=update。'
-}
-
 /** 长正文提示按会独立变化的状态或事件拆分。 */
 export function contentLongText(length: number): string {
-  return `正文有 ${length} 个字符。一条记忆写一个主题下的一个状态或一件事；会各自变化、在不同场景下用到的部分，分成几条存更好找、更好改。`
+  return `正文有 ${length} 个字符。一条记忆只写一个状态或一件事；会各自变化、在不同场景下用到的部分，分成几条存更好找、更好改。`
 }
 
 /** 本会话里保存提示的记账：进程内存，接线层按会话建，不落盘。 */
 export interface SaveHints {
-  /** 记下这一轮（按当轮起点的事件序号）新建成功了一条，返回这一轮至今新建的条数。 */
-  noteCreate(turnStartSeq: number): number
   /** 这条记忆的长度提示在本会话里还没给过：记下并返回 true；给过返回 false。 */
   claimLengthHint(memoryId: string): boolean
 }
 
-/** 为一个会话创建独立提示记账；成功写入后同步调用，避免并行写入领到相同序号。 */
+/** 为一个会话创建独立提示记账；成功写入后同步调用，避免并行写入重复领到同一条记忆的长度提示。 */
 export function createSaveHints(): SaveHints {
-  const creates = new Map<number, number>()
   const lengthHints = new Set<string>()
   return {
-    noteCreate(turnStartSeq) {
-      const count = (creates.get(turnStartSeq) ?? 0) + 1
-      creates.set(turnStartSeq, count)
-      return count
-    },
     claimLengthHint(memoryId) {
       if (lengthHints.has(memoryId)) return false
       lengthHints.add(memoryId)

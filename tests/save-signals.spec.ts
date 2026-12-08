@@ -1,5 +1,4 @@
 import { basename } from 'node:path'
-import { UNKNOWN_SESSION_ID } from '../src/session-id.ts'
 import { runSavePipeline } from '../src/pipeline.ts'
 import type { PipelineResult } from '../src/pipeline.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -96,10 +95,8 @@ describe('保存信号', () => {
     expect(refineRemoval('短短一句话。保留这一句。', '保留这一句。')).toBeUndefined()
     expect(refineRemoval(before, before)).toBeUndefined()
   })
-  it('提示记账按轮计新建次数并按记忆去重长度提示', () => {
+  it('提示记账按记忆去重长度提示', () => {
     const hints = createSaveHints()
-    expect([hints.noteCreate(1), hints.noteCreate(1), hints.noteCreate(1), hints.noteCreate(1)]).toEqual([1, 2, 3, 4])
-    expect(hints.noteCreate(2)).toBe(1)
     expect(hints.claimLengthHint('a')).toBe(true)
     expect(hints.claimLengthHint('a')).toBe(false)
     expect(hints.claimLengthHint('b')).toBe(true)
@@ -203,24 +200,13 @@ describe('管线保存信号', () => {
     for (const secret of [FAKE_SECRET.sk, suspected]) for (let i = 0; i <= secret.length - 8; i++) expect(text).not.toContain(secret.slice(i, i + 8))
   })
 
-  it('每轮仅第三次成功新建提示且拦下不计数', async () => {
+  it('同一轮连续新建多条，结果里不出现数量提示', async () => {
     const deps = signalDeps()
-    const save = (force = true) => runSavePipeline(candidate({ force }), deps)
-    expect(warning(await save(), 'turn-third-save')).toBeUndefined()
-    expect((await save(false)).kind).toBe('duplicate-suspected')
-    expect(warning(await save(), 'turn-third-save')).toBeUndefined()
-    expect(warning(await save(), 'turn-third-save')).toContain('已新建 3 条')
-    expect(warning(await save(), 'turn-third-save')).toBeUndefined()
-    deps.session.turnStartSeq = 20
-    expect(warning(await save(), 'turn-third-save')).toBeUndefined()
-    expect(warning(await save(), 'turn-third-save')).toBeUndefined()
-    expect(warning(await save(), 'turn-third-save')).toBeDefined()
-    deps.session.id = UNKNOWN_SESSION_ID
-    deps.session.turnStartSeq = 30
-    for (let i = 0; i < 4; i++) expect(warning(await save(), 'turn-third-save')).toBeUndefined()
-    deps.session.id = 'signal-session'
-    deps.session.turnStartSeq = undefined
-    for (let i = 0; i < 4; i++) expect(warning(await save(), 'turn-third-save')).toBeUndefined()
+    for (let i = 0; i < 5; i++) {
+      const result = await runSavePipeline(candidate({ force: true }), deps)
+      if (result.kind !== 'saved') throw new Error(result.kind)
+      expect(result.warnings ?? []).toEqual([])
+    }
   })
 
   it('长度提示超过两千字符才出现且同会话同记录仅一次', async () => {
@@ -236,6 +222,5 @@ describe('管线保存信号', () => {
     expect(warning(another, 'content-long')).toBeDefined()
     const withoutHints = await runSavePipeline(candidate({ force: true, content: '字'.repeat(2001) }), { ...deps, hints: undefined })
     expect(warning(withoutHints, 'content-long')).toBeUndefined()
-    expect(warning(withoutHints, 'turn-third-save')).toBeUndefined()
   })
 })
