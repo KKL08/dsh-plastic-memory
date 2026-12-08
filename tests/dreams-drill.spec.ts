@@ -29,6 +29,8 @@ import { DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
 import { maintainStep, runDreams, type DreamsRunDeps, type DreamsStep } from '../src/tools/dreams-run.ts'
 import { adoptDrillProposal, dismissDrillProposal, drillDownStep, drillRead, isDrillProposalAdoptable, type DrillSourceDeps } from '../src/tools/dreams-drill.ts'
 import { executeUndo } from '../src/tools/undo.ts'
+import { executeSource, renderSourceResult } from '../src/tools/source.ts'
+import { timelineLane } from '../src/gui/timeline.ts'
 import type { HostSession, HostSessionEntry } from '../src/tools/host-session.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
@@ -690,6 +692,52 @@ describe('存档会话', () => {
     const tight = { ...pairDeps(), limit: 1 }
     expect((await drillRead(req(live, 'fill-gap'), log, tight)).kind).toBe('read')
     expect(await drillRead(req(live, 'fill-gap'), log, tight)).toEqual({ kind: 'refused', reason: 'over-limit' })
+  })
+})
+
+describe('从原话出处锚下钻补回的版本', () => {
+  /** 状态页：写入处在 s0，原话出处是 s1 的两轮；请求读第 2 个锚（原话出处）。 */
+  async function fromQuote(fill: unknown) {
+    await seed([{ ...PAGE, sourceTrail: [anchor('s0', [0, 1], sec(0), { change: 'create' }), anchor('s1', [0, 6], sec(0), { kind: 'quote' })] }])
+    requestReplies = [{ requests: [requestOf('mem_p', 'fact-gap', { anchor: 2 })] }]
+    fillReplies = [fill]
+    expect((await dream()).kind).toBe('completed')
+  }
+  /** 在项目 /proj/a 的会话里按记忆回查（宿主会话列表里的会话都在这个项目下）。 */
+  const sourceOf = (anchorIndex: number) => executeSource({ memoryId: 'mem_p', anchor: anchorIndex }, { workspacePath: '/proj/a', session: { id: 'cur' } }, {
+    store, noReview, workspaceOf: async cwd => cwd,
+    host: { ...host, sessionTitleOf: async () => undefined, listSessions: async () => [...listed!].map(id => ({ id, cwd: '/proj/a', isSubagent: false, isLive: false })) },
+  })
+
+  it('直接写：锚标成原话出处，不上时间线；那个会话标了不回看后，按记忆回查这个锚被拒', async () => {
+    await fromQuote(RECOVER_FROM_USER)
+    const versions = await versionsOf('mem_p')
+    expect(versions[0]!.record.sourceTrail).toEqual([{
+      sessionId: 's1', eventRange: [5, 5], sourceMode: 'user-explicit', at: sec(11), evidence: { user: true, tool: false }, change: 'state-change', by: 'dreams', kind: 'quote',
+    }])
+    expect(timelineLane(await get('mem_p'), { versions, isComplete: true }).anchors.map(a => a.session)).toEqual(['s0'])
+    expect(await sourceOf(3)).toMatchObject({ kind: 'ok', sessionId: 's1' })
+    await noReview.mark('s1', NOW)
+    expect(renderSourceResult(await sourceOf(3))).toBe('这个会话不可回看。')
+  })
+
+  it('交给用户的补回稿：稿里的锚标成原话出处，采纳后写下的版本同样标着', async () => {
+    await fromQuote({ ...RECOVER_FROM_USER, evidence: [3, 4] })
+    const [proposal] = (await entryOf('run_1'))!.drillDown!.proposals
+    expect(proposal!.anchor).toMatchObject({ sessionId: 's1', kind: 'quote' })
+    const adoptDeps = { store, decisions, snapshots, dreams, checkups: { isInProgress: async () => false }, log: quiet, now: () => NOW }
+    expect(await adoptDrillProposal('run_1', proposal!.id!, adoptDeps)).toMatchObject({ kind: 'adopted' })
+    expect((await versionsOf('mem_p'))[0]!.record.sourceTrail).toEqual([expect.objectContaining({ sessionId: 's1', kind: 'quote' })])
+  })
+
+  it('从写入处锚补回的：锚和原来一样，不带原话出处标记', async () => {
+    await seed([{ ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
+    requestReplies = [{ requests: [requestOf('mem_p', 'fact-gap')] }]
+    fillReplies = [RECOVER_FROM_USER]
+    expect((await dream()).kind).toBe('completed')
+    expect((await versionsOf('mem_p'))[0]!.record.sourceTrail).toEqual([{
+      sessionId: 's1', eventRange: [5, 5], sourceMode: 'user-explicit', at: sec(11), evidence: { user: true, tool: false }, change: 'state-change', by: 'dreams',
+    }])
   })
 })
 

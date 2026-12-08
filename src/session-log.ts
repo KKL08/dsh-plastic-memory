@@ -258,29 +258,51 @@ export interface ToolCallInfo {
 export interface Evidence { user: boolean; tool: boolean }
 
 /**
- * 锚范围里有没有用户本人的消息、有没有工具结果。只算确定是这个会话自己的事件：继承来的、归属分不清的都不算。
- * 失败的工具调用、isExcluded 认出的调用（本插件自己的工具、读记忆的）不算：那些结果来自记忆本身，拿来佐证记忆就成了自证。
- * 按日志顺序扫到范围终点为止，工具结果配它之前最近的同 id 调用：宿主不保证整个会话里调用 id 不重复。
+ * 工具结果配调用：按日志顺序把事件逐条交给返回的函数，工具结果配它之前最近的同 id 调用（宿主不保证整个会话里调用 id 不重复）。
+ * 它对 tool/call 记下调用并返回 undefined；对 tool/result 返回配到的调用和结果是否失败，配不到时 call 缺省；其余事件返回 undefined。
  */
-export function evidenceOf(log: SessionLog, range: readonly [number, number], isExcluded: (call: ToolCallInfo) => boolean): Evidence {
+function toolCallPairing(): (e: RawEvent) => { call?: ToolCallInfo; isError: boolean } | undefined {
   const calls = new Map<string, ToolCallInfo>()
-  const evidence: Evidence = { user: false, tool: false }
-  for (const e of log.events) {
-    if (typeof e.seq === 'number' && e.seq > range[1]) break
+  return e => {
     if (e.type === 'tool/call') {
       const d = asObject(e.data)
       if (typeof d?.callId === 'string' && typeof d.name === 'string') {
         calls.set(d.callId, { name: d.name, arguments: typeof d.arguments === 'string' ? d.arguments : '' })
       }
-      continue
+      return undefined
     }
+    if (e.type !== 'tool/result') return undefined
+    const message = asObject(asObject(e.data)?.message) as MessageData | undefined
+    const call = message?.toolCallId === undefined ? undefined : calls.get(message.toolCallId)
+    return { ...(call !== undefined ? { call } : {}), isError: message?.isError === true }
+  }
+}
+
+/** 序号 seq 那条工具结果配到的调用；不是工具结果、配不到调用时为 undefined。 */
+export function toolCallOf(log: SessionLog, seq: number): ToolCallInfo | undefined {
+  const pair = toolCallPairing()
+  for (const e of log.events) {
+    const paired = pair(e)
+    if (e.seq === seq) return paired?.call
+  }
+  return undefined
+}
+
+/**
+ * 锚范围里有没有用户本人的消息、有没有工具结果。只算确定是这个会话自己的事件：继承来的、归属分不清的都不算。
+ * 失败的工具调用、配不到调用的结果、isExcluded 认出的调用（本插件自己的工具、读记忆的）不算：那些结果来自记忆本身，拿来佐证记忆就成了自证。
+ * 按日志顺序扫到范围终点为止，工具结果按 toolCallPairing 配调用。
+ */
+export function evidenceOf(log: SessionLog, range: readonly [number, number], isExcluded: (call: ToolCallInfo) => boolean): Evidence {
+  const pair = toolCallPairing()
+  const evidence: Evidence = { user: false, tool: false }
+  for (const e of log.events) {
+    if (typeof e.seq === 'number' && e.seq > range[1]) break
+    const paired = pair(e)
+    if (e.type === 'tool/call') continue
     if (typeof e.seq !== 'number' || e.seq < range[0] || isOwnEvent(log, e) !== true) continue
     if (isRealUserMessage(log, e)) evidence.user = true
-    if (e.type === 'tool/result') {
-      const message = asObject(asObject(e.data)?.message) as MessageData | undefined
-      const call = message?.toolCallId === undefined ? undefined : calls.get(message.toolCallId)
-      if (call !== undefined && message?.isError !== true && !isExcluded(call)) evidence.tool = true
-    }
+    if (paired?.call !== undefined && !paired.isError && !isExcluded(paired.call)) evidence.tool = true
   }
   return evidence
 }

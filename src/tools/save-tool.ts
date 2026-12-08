@@ -21,6 +21,9 @@ const SUBAGENT_RULES = `子 agent 会话里：能新建当前场景里的 knowle
 /** topic 参数的说明：参数表里登记成可选字符串，不必填。 */
 export const SAVE_TOPIC_DESCRIPTION = `这条记忆归哪个主题，填主题名。和现有主题（含曾用名）同名就归进去，比较时去掉首尾空白、不分大小写；没有就新建这个主题。新建和 update 都能带：update 带它就把这条挪到该主题。只改主题时，action=update 只传 id、sourceMode 和 topic，不用填 change，记忆内容不动。主题名最多 ${TOPIC_NAME_MAX} 个字，不含换行、顿号、逗号，不以 # 开头。主题数到上限或名字不能用时照常保存，结果里说明原因并列出名字最相近的现有主题。`
 
+/** messageRef 参数的说明：参数表里登记成可选字符串，不必填。 */
+export const SAVE_MESSAGE_REF_DESCRIPTION = '这条记忆提炼自哪条过往原话：填原话检索结果里给的消息引用（会话 id#序号）。插件把那条原话所在的一轮记成这条记忆的又一个出处，以后用 memory_source 能回到那里。新建、改内容的 update、补证都能带；只给已有记忆补上原话出处、内容不动时，用 change=corroborate。内容来自同一轮的几条消息时，填最后一条。'
+
 /** topicAbout 参数的说明：参数表里登记成可选字符串，不必填。 */
 export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新建主题时这个主题的一句说明，和 topic 一起传；topic 是现有主题时不生效。现有主题的说明由整理索引维护（记忆页的「整理索引」或记忆梦境），这里改不了。'
 
@@ -40,7 +43,7 @@ export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: bo
       topic: { type: 'string', description: SAVE_TOPIC_DESCRIPTION },
       topicAbout: { type: 'string', description: SAVE_TOPIC_ABOUT_DESCRIPTION },
       id: { type: 'string', description: 'action=update 时必填，目标记忆 id' },
-      change: { type: 'string', enum: [...CHANGE_KINDS], description: 'action=update 时必填（只补挂 related、premises 或只改 topic 的除外）：这次改动的性质，决定旧内容怎么处置。corroborate（补证）：同一件事又被提到，内容不用改；只刷新确认时间、记下这次的出处，正文等内容参数不生效，只传 id 和 sourceMode。refine（细化）：旧内容仍全部成立，补上条件、原因、步骤、例外；只增不删。correct（纠错）：旧内容当时就不对，直接改掉，不留历史。state-change（状态变化）：旧内容当时成立、现在变了；旧内容整条留成历史版本，这条记忆换成现在的状态，changeReason 写为什么变。拿不准旧内容当时成不成立，填 state-change。' },
+      change: { type: 'string', enum: [...CHANGE_KINDS], description: 'action=update 时必填（只补挂 related、premises 或只改 topic 的除外）：这次改动的性质，决定旧内容怎么处置。corroborate（补证）：同一件事又被提到，内容不用改；只刷新确认时间、记下这次的出处，正文等内容参数不生效，只传 id 和 sourceMode（有原话出处时加上 messageRef）。refine（细化）：旧内容仍全部成立，补上条件、原因、步骤、例外；只增不删。correct（纠错）：旧内容当时就不对，直接改掉，不留历史。state-change（状态变化）：旧内容当时成立、现在变了；旧内容整条留成历史版本，这条记忆换成现在的状态，changeReason 写为什么变。拿不准旧内容当时成不成立，填 state-change。' },
       changeReason: { type: 'string', description: '可选，change=state-change 时填：一句话说明为什么变了，随历史版本留着；说不出原因可以不填。' },
       name: { type: 'string', description: `简短标题（2-16 字）。${WHOLE_WRITE}` },
       type: { type: 'string', enum: typeNames, description: WHOLE_WRITE },
@@ -71,11 +74,12 @@ export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: bo
       force: { type: 'boolean', description: '只用于 create，只跳过重复检查：新内容和某条已有记忆几乎一样时会被拦下，结果里给出那条的 id。确认是另一件事（比如主体不同）后，带 true 重发这次 create。' },
       related: { type: 'array', items: { type: 'string' }, description: `相关记忆的 id：这条记忆和它们说的是相关的事，以后查到其中一条能顺着找到另一条；不能指向这条自己。决定、查明的事实、资料入口属于某个事项时，在这里填那个事项状态页的 id。追加在已有的后面，已有的保留；每条最多 ${LINKS_PER_KIND_MAX} 个。项目记忆能指向本项目和全局的在用记忆，全局记忆只能指向全局记忆。新建、改内容的 update（整条或 edits）时可一起传；给已有记忆补挂时，action=update 只传 id、sourceMode 和 related，不用填 change，内容保持原样。` },
       premises: { type: 'array', items: { type: 'string' }, description: `决定的「前提」引用的记忆 id：插件记下每条前提当时内容的指纹，前提以后变了能看出来。追加规则、作用域和补挂方式同 related，每条最多 ${LINKS_PER_KIND_MAX} 个。` },
+      messageRef: { type: 'string', description: SAVE_MESSAGE_REF_DESCRIPTION },
       confirmGlobal: { type: 'string', description: '确认改写全局记忆时用：原样填这条记忆最近一次未保存提示里给的确认码；第一次调用不填。' },
     },
     output: {
       schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: renderSaveResult(value as unknown as PipelineResult) }],
+      render: (args, value) => [{ type: 'text', text: renderSaveResult(value as unknown as PipelineResult, args) }],
     },
     execute: async (args, exec) => toToolOutput(await executeSave(args, exec, deps)),
   })

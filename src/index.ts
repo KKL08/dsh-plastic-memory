@@ -520,6 +520,8 @@ export async function apply(ctx: Context, config: Config) {
       maxSubagentSaves: () => config.subagent.maxSavesPerSession.get(),
       saveHintsIn, tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       guidedIn, mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
+      // 核对 messageRef：和 memory_source 按引用读接同一组
+      noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), dialogueStore: dialogueCatchup.readStore, isDialogueEnabled,
     }, { allowSubagent: allowSubagentSave() }),
     allowSubagentSave,
   )

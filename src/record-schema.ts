@@ -33,6 +33,8 @@ export const sourceAnchorSchema = z.object({
   change: z.string().optional(),
   /** 谁写下这个锚，取值同操作日志的发起方；开放取值 */
   by: z.string().optional(),
+  /** 锚的种类：缺省是写入处；quote 是模型保存时引用的过往原话所在的那一轮。开放取值，不认识的按写入处读 */
+  kind: z.string().optional(),
 }).catchall(openValue)
 export type SourceAnchor = z.infer<typeof sourceAnchorSchema>
 
@@ -217,6 +219,14 @@ export function isLocked(record: Pick<MemoryRecord, 'locked' | 'lockedUntil'>, n
  */
 export function isLegacyAnchor(_anchor: Pick<SourceAnchor, 'change'>): boolean {
   return _anchor.change === undefined
+}
+
+/** 原话出处锚的 kind 取值：写进用户的记忆文件，以后的版本都要认。 */
+export const QUOTE_ANCHOR_KIND = 'quote'
+
+/** 原话出处锚：模型保存时用 messageRef 引用的过往原话所在的那一轮。出处清单封顶、回查放行、时间线取锚都只调这一处。 */
+export function isQuoteAnchor(anchor: Pick<SourceAnchor, 'kind'>): boolean {
+  return anchor.kind === QUOTE_ANCHOR_KIND
 }
 
 /**

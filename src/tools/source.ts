@@ -1,5 +1,5 @@
 import type { MemoryStore } from '../store.ts'
-import { anchorsOf, anchorSourceMode, isLegacyAnchor } from '../record-schema.ts'
+import { anchorsOf, anchorSourceMode, isLegacyAnchor, isQuoteAnchor } from '../record-schema.ts'
 import type { MemoryRecord, SourceAnchor } from '../record-schema.ts'
 import type { DialogueSpeaker, SourceRejectCode } from '../contract-codes.ts'
 import { maskSecretSurface } from '../secrets.ts'
@@ -10,8 +10,8 @@ import { byPosition } from '../storage/table.ts'
 import { layerOf, byVersionEnd } from '../storage/history.ts'
 import { formatValidity } from '../validity.ts'
 import type { HostSession } from './host-session.ts'
-import { DialogueStoreUnavailable, type DialogueRecordStore } from '../storage/dialogue-records.ts'
-import { parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK } from '../search/dialogue-format.ts'
+import { DialogueStoreUnavailable, type DialogueGeneration, type DialogueRecordStore, type DialogueSegmentRecord } from '../storage/dialogue-records.ts'
+import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK, type MessageRef } from '../search/dialogue-format.ts'
 import { injectionText } from '../index-line.ts'
 import { anchorReadPolicy, sessionFacts, sessionTable, sessionReadPolicy } from './session-access.ts'
 
@@ -34,7 +34,7 @@ export interface SourceToolDeps {
   host: Pick<HostSession, 'readSessionLog' | 'sessionTitleOf'> & Partial<Pick<HostSession, 'listSessions'>>
   noReview?: { sessionIds(): Promise<Set<string>> }
   workspaceOf?: (cwd: string | undefined) => Promise<string | undefined>
-  dialogueStore?: Pick<DialogueRecordStore, 'state' | 'segmentsOf' | 'turnsOf' | 'queued'>
+  dialogueStore?: Pick<DialogueRecordStore, 'state' | 'segmentsOf' | 'turnsOf' | 'isQueued'>
   isDialogueEnabled?: () => boolean
   dialogueToolResults?: () => boolean
 }
@@ -68,13 +68,15 @@ type SourceContext = { workspacePath: string | undefined; session?: { id: string
 type AnchorSourceResult =
   | { kind: 'ok'; via: 'anchor'; memoryId: string; name: string; sessionId: string
       session: { title?: string; startedAt?: number }
-      anchors: Array<{ index: number; at: number; change?: string; by?: string; sessionId: string; isFromHistory: boolean; isSelected: boolean }>
+      /** quoteRef：原话出处锚指向的那条原话的引用（会话 id#范围终点），写入处锚没有。 */
+      anchors: Array<{ index: number; at: number; change?: string; by?: string; sessionId: string; quoteRef?: string; isFromHistory: boolean; isSelected: boolean }>
       range: [number, number]; counts: { total: number; given: number; skipped: number }
       lines: string[]; notes: string[]; cursors: { before?: string; after?: string }
       find?: { query: string; hits: number; remaining: number } }
   | { kind: 'not-found'; memoryId: string }
   | { kind: 'no-source'; memoryId: string }
-  | { kind: 'forbidden'; memoryId: string }
+  /** isQuoteSession：选中的原话出处锚所在的会话不放行（别的项目、已删除、标了不回看），不是记忆本身不属于当前项目。 */
+  | { kind: 'forbidden'; memoryId: string; isQuoteSession?: true }
   | { kind: 'rejected'; memoryId: string; code: SourceRejectCode; reason: string }
   | { kind: 'unavailable'; memoryId: string; reason: string }
 
@@ -239,7 +241,27 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   if (!Number.isInteger(anchorIndex) || anchorIndex < 0 || !selected) return invalid(args.memoryId, `这条记忆只有 ${unique.length} 个出处，anchor 取 1–${unique.length}`)
   if (args.hop && !record.delegation) return invalid(args.memoryId, '这条记忆不是子 agent 写的，没有父子会话可追溯')
   if (args.hop === 'child' && selected.sessionId === record.delegation?.sessionId) return invalid(args.memoryId, '这个出处就在子会话里，直接读即可')
+  // 原话出处指向模型引用的过往原话：按原话检索的口径再过一道会话放行（当前项目、没标不回看、子 agent 只读自己的）。
+  // 写入处锚、旧锚照旧只看记忆本身；hop 不读选中的锚，不过这一道
+  if (!args.hop && isQuoteAnchor(selected)) {
+    const blocked = await quoteSessionProblem(selected.sessionId, context, deps)
+    if (blocked !== undefined) return { ...blocked, memoryId: args.memoryId }
+  }
   return { via: 'anchor', record, anchors: unique, anchorIndex, sessionId: selected.sessionId, range: selected.eventRange, anchorTime: selected.at }
+}
+
+/** 原话出处锚所在会话不放行的原因；放行返回 undefined。会话表这次读不全时不放行，也不说会话没了。 */
+async function quoteSessionProblem(sessionId: string, context: SourceContext, deps: SourceToolDeps): Promise<
+  { kind: 'unavailable'; reason: string } | { kind: 'forbidden'; isQuoteSession: true } | { kind: 'rejected'; code: SourceRejectCode; reason: string } | undefined
+> {
+  const { listSessions } = deps.host
+  const unavailable = { kind: 'unavailable' as const, reason: '这次读不到会话信息，稍后再试' }
+  if (listSessions === undefined || deps.noReview === undefined || deps.workspaceOf === undefined) return unavailable
+  const policy = sessionReadPolicy(await sessionTable({ listSessions: () => listSessions() }, deps.noReview, deps.workspaceOf), sessionId, context)
+  if (policy.ok) return undefined
+  if (policy.kind === 'unavailable') return unavailable
+  if (policy.kind === 'forbidden') return { kind: 'forbidden', isQuoteSession: true }
+  return { kind: 'rejected', code: policy.code, reason: policy.reason }
 }
 
 function eventText(event: RawEvent, include: SourceArgs['include']) {
@@ -414,7 +436,11 @@ export async function readSource(target: Extract<SourceTarget, { via: 'anchor' }
   const page = renderPage(loaded, selected, requested, { find, withCursors: !args.hop && !loaded.unknown, countMode: reading === 'find' || (reading === 'window' && !args.hop) ? 'selected' : 'range' })
   return { kind: 'ok', via: 'anchor', memoryId: args.memoryId, name: maskSecretSurface(record).name, sessionId,
     session: { title: await deps.host.sessionTitleOf(sessionId), startedAt: loaded.startedAt },
-    anchors: target.anchors.map(({ anchor, fromVersion }, i) => ({ index: i + 1, at: anchor.at, change: anchor.change, by: anchor.by, sessionId: anchor.sessionId, isFromHistory: fromVersion !== undefined, isSelected: i === target.anchorIndex })),
+    anchors: target.anchors.map(({ anchor, fromVersion }, i) => ({
+      index: i + 1, at: anchor.at, change: anchor.change, by: anchor.by, sessionId: anchor.sessionId,
+      ...(isQuoteAnchor(anchor) ? { quoteRef: formatMessageRef({ sessionId: anchor.sessionId, seq: anchor.eventRange[1] }) } : {}),
+      isFromHistory: fromVersion !== undefined, isSelected: i === target.anchorIndex,
+    })),
     ...page, notes, ...(find ? { find } : {}) }
 }
 
@@ -448,7 +474,7 @@ export function renderSourceResult(result: SourceResult): string {
     case 'no-source':
       return `记忆 ${result.memoryId} 没有可用的出处信息，这次无法回查原始对话。`
     case 'forbidden':
-      return `记忆 ${result.memoryId} 不属于当前项目，不能回查其他项目的会话轨迹。`
+      return result.isQuoteSession === true ? '这个会话不可回看。' : `记忆 ${result.memoryId} 不属于当前项目，不能回查其他项目的会话轨迹。`
     case 'rejected':
       return `未回查：${result.reason}`
     case 'unavailable':
@@ -458,7 +484,7 @@ export function renderSourceResult(result: SourceResult): string {
 }
 
 function renderSourceSuccess(result: Extract<SourceResult, { kind: 'ok' }>): string {
-  const anchors = result.via === 'anchor' && result.anchors.length > 1 ? result.anchors.map(a => `  ${a.index}. ${injectionText([formatValidity(a.at), a.change, a.by, `会话 ${a.sessionId}`].filter(Boolean).join(' '))}${a.isFromHistory ? '（历史版本）' : ''}${a.isSelected ? ' ← 这次读的' : ''}`) : []
+  const anchors = result.via === 'anchor' && result.anchors.length > 1 ? result.anchors.map(a => `  ${a.index}. ${injectionText([formatValidity(a.at), a.change, a.by, `会话 ${a.sessionId}`, a.quoteRef && `原话出处 ${a.quoteRef}`].filter(Boolean).join(' '))}${a.isFromHistory ? '（历史版本）' : ''}${a.isSelected ? ' ← 这次读的' : ''}`) : []
   const tail: string[] = []
   const cursors = result.cursors
   // 提示都让模型把新值带到上一次的参数上：点名目标参数，anchor、include 由「其余参数照这次的带上」带过去；
@@ -483,6 +509,21 @@ function renderSourceSuccess(result: Extract<SourceResult, { kind: 'ok' }>): str
   return [...heading,
     renderSessionHead({ sessionId: result.sessionId, ...result.session }, result.counts), ...(result.via === 'anchor' ? result.notes : []),
     wrapDialogueQuote(body.join('\n'), SOURCE_AS_DATA_NOTE), ...tail, ...(result.via === 'reference' ? result.notes ?? [] : [])].join('\n')
+}
+
+/**
+ * 按引用在对话记录库读的这一代里查那条消息（按引用读和保存时核对 messageRef 共用）：查到给出它的各段（同一条消息切成的几段，至少一段）。
+ * 没查到时，这一代还没建完、或那个会话还在待建队列里，算还在整理（pending），不下「没有」的结论；否则对不上（missing）。
+ * 保存时核对另看那个会话的收录水位，再把一部分 missing 归成还在整理（见 tools/quote-ref.ts）；按引用读不看水位。
+ * 库是能引用的范围：不看「原话里带工具结果」这个开关，工具消息照样查得到，给不给由调用方定。
+ */
+export function dialogueRowOf(
+  store: Pick<DialogueRecordStore, 'segmentsOf' | 'isQueued'>, read: DialogueGeneration, ref: MessageRef,
+): { kind: 'found'; rows: DialogueSegmentRecord[] } | { kind: 'pending' } | { kind: 'missing' } {
+  const rows = store.segmentsOf(read.gen, ref.sessionId, ref.seq, ref.seq)
+  if (rows.length > 0) return { kind: 'found', rows }
+  if (!read.isComplete || store.isQueued(read.gen, ref.sessionId)) return { kind: 'pending' }
+  return { kind: 'missing' }
 }
 
 /**
@@ -566,14 +607,12 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
     }
     const { gen } = current.read
     const includeTools = deps.dialogueToolResults?.() ?? false
-    const rows = store.segmentsOf(gen, target.sessionId, target.seq, target.seq)
-    const selected = rows.find(row => includeTools || row.speaker !== 'tool')
-    if (!selected) {
-      // 库里有这条却一段也没选中：只会是设置关着时被滤掉的工具消息，和开窗、接着读给同一句
-      if (rows.length > 0) return toolRefRejected
-      if (!current.read.isComplete || store.queued(gen, Number.MAX_SAFE_INTEGER).includes(target.sessionId)) return unavailable('这个会话的原话还在整理，稍后再试')
-      return missing()
-    }
+    const found = dialogueRowOf(store, current.read, target)
+    if (found.kind === 'pending') return unavailable('这个会话的原话还在整理，稍后再试')
+    if (found.kind === 'missing') return missing()
+    const selected = found.rows.find(row => includeTools || row.speaker !== 'tool')
+    // 库里有这条却一段也没选中：只会是设置关着时被滤掉的工具消息，和开窗、接着读给同一句
+    if (!selected) return toolRefRejected
     const turns = store.turnsOf(gen, target.sessionId)
     const index = turns.findIndex(turn => turn.turnSeq === selected.turnSeq)
     if (index < 0) return missing()

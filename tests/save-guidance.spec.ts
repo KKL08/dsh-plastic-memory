@@ -5,7 +5,7 @@ import { CHANGE_KIND_QUESTIONS } from '../src/change.ts'
 import { changeKindGuide } from '../src/pipeline.ts'
 import { CHANGE_KINDS } from '../src/record-schema.ts'
 import { CONTENT_LENGTH_HINT, TURN_CREATE_HINT_AT } from '../src/save-signals.ts'
-import { createSaveTool } from '../src/tools/save-tool.ts'
+import { createSaveTool, SAVE_MESSAGE_REF_DESCRIPTION } from '../src/tools/save-tool.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import type { MemorySnapshot } from '../src/governance/schema.ts'
@@ -55,9 +55,14 @@ describe('保存说明的结构', () => {
   it('「先读当前内容」只写一次；补证的调用写全；只增不删和时间不明各有一句界定', () => {
     const text = guide(office.renderSaveDescription())
     expect(text.split('先读').length - 1).toBe(1)
-    expect(text).toContain('补证只传 action=update、id、sourceMode 和 change=corroborate')
+    expect(text).toContain('补证只传 action=update、id、sourceMode 和 change=corroborate，有原话出处时加上 messageRef。')
+    expect(CHANGE_KIND_QUESTIONS).toContain('change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。')
     expect(text).toMatch(/只增不删指[^；]+/)
     expect(text).toMatch(/分不清新旧先后的信息不算更新[^；]*；确认当前状态已经变了[^；]*照常更新/)
+  })
+
+  it('从检索到的过往原话里提炼记忆时，先判断背景是否完整，并把引用填进 messageRef', () => {
+    expect(guide(office.renderSaveDescription())).toContain('新建前先用 memory_search 找已有的，能并进去的就更新那条。从检索到的过往原话里提炼记忆、打算保存时，先分析原话的背景是否完整（例如谁、在什么情况下、定了什么），再考虑作为新记忆写入，并把那条原话的引用填进 messageRef，留下原文出处指引。')
   })
 
   it('粒度提示的条数和字符数取自保存时提示用的常量', () => {
@@ -129,6 +134,7 @@ describe('memory_save 的参数说明', () => {
     const { properties } = parameters()
     for (const kind of CHANGE_KINDS) expect(properties.change!.description).toContain(kind)
     expect(properties.change!.description).toMatch(/related、premises[^。]*除外/)
+    expect(properties.change!.description).toContain('正文等内容参数不生效，只传 id 和 sourceMode（有原话出处时加上 messageRef）。')
     expect(properties.force!.description).toMatch(/create[^。]*重复检查/)
     expect(saveTool({ allowSubagent: true }).description).toMatch(/supersedes、force、allowSecret 只供主会话/)
   })
@@ -144,6 +150,13 @@ describe('memory_save 的参数说明', () => {
     const subagent = saveTool({ allowSubagent: true }).description
     expect(subagent).toMatch(/能更新本子会话存下、还没被接受的记录/)
     expect(subagent).toMatch(/指令文件矛盾时报给委派方/)
+  })
+
+  it('messageRef 可选，说明讲清填什么、记下什么、哪些写入能带、只补出处用补证', () => {
+    const { properties, required = [] } = parameters()
+    expect(required).not.toContain('messageRef')
+    expect(properties.messageRef).toMatchObject({ type: 'string', description: SAVE_MESSAGE_REF_DESCRIPTION })
+    expect(SAVE_MESSAGE_REF_DESCRIPTION).toBe('这条记忆提炼自哪条过往原话：填原话检索结果里给的消息引用（会话 id#序号）。插件把那条原话所在的一轮记成这条记忆的又一个出处，以后用 memory_source 能回到那里。新建、改内容的 update、补证都能带；只给已有记忆补上原话出处、内容不动时，用 change=corroborate。内容来自同一轮的几条消息时，填最后一条。')
   })
 
   it('每个参数都有说明', () => {

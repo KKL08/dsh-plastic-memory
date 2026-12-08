@@ -15,6 +15,7 @@ import { runSavePipeline, type PipelineResult, type SaveDelegation, type SaveInp
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
 import { anchorFactsOf, excludesPluginEvidence } from '../session-log.ts'
 import type { HostSession } from './host-session.ts'
+import { checkMessageRef, type QuoteRefDeps } from './quote-ref.ts'
 
 /** memory_save 运行时需要的会话上下文，由宿主会话适配器的 saveContextOf 提供。 */
 export interface SaveContext {
@@ -36,7 +37,13 @@ export interface SaveToolDeps {
   saveHintsIn?: (sessionId: string) => SaveHints
   store: MemoryStore
   registry: TypeRegistry
-  host: { saveContextOf(exec: ToolRunContext): Promise<SaveContext>; readSessionLog: HostSession['readSessionLog'] }
+  /** listSessions 只在核对 messageRef 时用（现查会话表），缺了按这次读不到会话信息处理。 */
+  host: { saveContextOf(exec: ToolRunContext): Promise<SaveContext>; readSessionLog: HostSession['readSessionLog'] } & Partial<Pick<HostSession, 'listSessions'>>
+  /** 核对 messageRef 用：「不回看」清单、会话目录到项目的解析、对话记录库、原话检索开关，和 memory_source 接的是同一组。 */
+  noReview?: QuoteRefDeps['noReview']
+  workspaceOf?: QuoteRefDeps['workspaceOf']
+  dialogueStore?: QuoteRefDeps['dialogueStore']
+  isDialogueEnabled?: QuoteRefDeps['isDialogueEnabled']
   /** 记忆文件根目录：参数里提到它的工具调用（读记忆文件）不算工具证据。缺省时只排除本插件的工具。 */
   memoryRoot?: string
   /** 家目录：认出记忆根目录的 ~ 写法。 */
@@ -72,7 +79,10 @@ const summaryClause = (summary: string): string => summary.replace(/[。.]$/u, '
 /** 已更新里的名称：按整条记录判密钥（跨字段的疑似密钥也算），遮掉后折成一行，对话卡按首行解析。 */
 const shownName = (record: MemoryRecord): string => maskSecretSurface(record, { severity: 'suspected' }).name.replace(/\s+/g, ' ').trim()
 
-export function renderSaveResult(result: PipelineResult): string {
+/** 带了 messageRef 却要重发的结果（疑似重复、除 messageRef 本身之外的拒绝）末尾加的一行：重发时漏了它，原话出处就丢了。 */
+const MESSAGE_REF_RESEND_NOTE = '重发时带上同一个 messageRef。'
+
+export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, 'messageRef'>): string {
   let text: string
   const futureValidityNote = (result.kind === 'saved' || result.kind === 'updated') && !isInEffect(result.record, Date.now())
     ? `从 ${formatValidity(result.record.validFrom!)} 起才带入对话并可检索。`
@@ -97,7 +107,7 @@ export function renderSaveResult(result: PipelineResult): string {
       const listed = `和已有记忆「${e.name}」（${e.id}）几乎一样，未保存。那条的摘要：${e.summary}`
       text = result.isFromSubagent
         ? `${listed}\n子 agent 改不了这条；有新内容或看法不同，在回复里向委派方说明（带上 ${e.id}），由它决定。`
-        : `${listed}\n按情况选一条路：\n- 同一件事又被提到：对 ${e.id} 用 action=update、change=corroborate，只传 id 和 sourceMode。\n- 多了细节或值变了：对 ${e.id} 用 action=update，按改动性质填 change（值变了填 state-change）。\n- 确实是另一件事：在这次 create 上加 force: true 重发。`
+        : `${listed}\n按情况选一条路：\n- 同一件事又被提到：对 ${e.id} 用 action=update、change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。\n- 多了细节或值变了：对 ${e.id} 用 action=update，按改动性质填 change（值变了填 state-change）。\n- 确实是另一件事：在这次 create 上加 force: true 重发。`
       break
     }
     case 'rejected':
@@ -114,6 +124,10 @@ export function renderSaveResult(result: PipelineResult): string {
   if (result.kind === 'saved' && result.similar?.length) {
     text += `\n相近的已有记忆：\n${result.similar.map(e => `- ${e.id}「${e.name}」${e.scope === 'global' ? '（全局）' : ''}：${e.summary}`).join('\n')}\n${similarGuide(isPendingDelegated(result.record))}`
   }
+  // 子 agent 撞上重复、引用了别的会话时不重发，带回委派方
+  const isResend = (result.kind === 'duplicate-suspected' && result.isFromSubagent !== true)
+    || (result.kind === 'rejected' && result.code !== 'message-ref-invalid' && result.code !== 'message-ref-unavailable' && result.subcode !== 'subagent-message-ref')
+  if ((args?.messageRef ?? undefined) !== undefined && isResend) text += `\n${MESSAGE_REF_RESEND_NOTE}`
   return text
 }
 
@@ -137,6 +151,9 @@ export async function executeSave(
   const { turnStartSeq, lastSeq } = context.session
   const isExcluded = excludesPluginEvidence({ toolNames: MEMORY_TOOL_NAMES, memoryRoot: deps.memoryRoot ?? '', homeDir: deps.homeDir })
   const turn = anchorFactsOf(await deps.host.readSessionLog(context.session.id), { turnStartSeq, lastSeq }, isExcluded)
+  const quoteDeps: QuoteRefDeps = {
+    host: deps.host, noReview: deps.noReview, workspaceOf: deps.workspaceOf, dialogueStore: deps.dialogueStore, isDialogueEnabled: deps.isDialogueEnabled, isExcluded,
+  }
   const result = await runSavePipeline(args, {
     store: deps.store,
     tokenizer: deps.tokenizer,
@@ -157,6 +174,7 @@ export async function executeSave(
     mergeWindowMs: mergeWindowMs(deps.mergeWindowMinutes?.()),
     maxTopics: deps.maxTopics?.(),
     turn,
+    checkMessageRef: messageRef => checkMessageRef(messageRef, context, quoteDeps),
   })
   if (result.kind === 'saved') deps.onSaved?.(context.session.id, result.record.id)
   return result

@@ -392,10 +392,16 @@ describe('补写的判定', () => {
 describe('补回的版本', () => {
   it('出处锚指向引用的几条消息：范围从最小到最大序号，时间取最早的，用户明说、梦境写下', () => {
     const refs = [ref(4, 'user', 'b', 7, T + 7000)[1], ref(2, 'user', 'a', 3, T + 3000)[1]]
-    expect(recoveredAnchor(refs, T + DAY)).toEqual({
+    expect(recoveredAnchor(refs, T + DAY, {})).toEqual({
       sessionId: 's1', eventRange: [3, 7], sourceMode: 'user-explicit', at: T + 3000, evidence: { user: true, tool: false }, change: 'state-change', by: 'dreams',
     })
-    expect(recoveredAnchor([{ sessionId: 's1', seq: 5, speaker: 'user', text: 'a' }], T + DAY).at).toBe(T + DAY)
+    expect(recoveredAnchor([{ sessionId: 's1', seq: 5, speaker: 'user', text: 'a' }], T + DAY, {}).at).toBe(T + DAY)
+  })
+
+  it('读的是原话出处锚：补回版本的锚同样标成原话出处；别的种类不带', () => {
+    const refs = [ref(2, 'user', 'a', 3, T + 3000)[1]]
+    expect(recoveredAnchor(refs, T, { kind: 'quote' })).toMatchObject({ sessionId: 's1', eventRange: [3, 3], kind: 'quote' })
+    expect(recoveredAnchor(refs, T, { kind: 'other' })).not.toHaveProperty('kind')
   })
 
   it('版本记录取当前这条，换上稿里的内容和出处，去掉最近一次内容改动和状态起点；起止都是出处时间', () => {
@@ -418,7 +424,7 @@ describe('补回的版本', () => {
   })
 
   it('稿里没有原因：写入清单那一项不带原因', () => {
-    const v = recoveredVersion(record({ id: 'mem_p' }), { draft: { kind: 'recovered', content: 'c', summary: 's', factTime: '2024' }, anchor: recoveredAnchor([ref(1, 'user', 'x')[1]], T), versionId: 'v', op: 'o', at: T })
+    const v = recoveredVersion(record({ id: 'mem_p' }), { draft: { kind: 'recovered', content: 'c', summary: 's', factTime: '2024' }, anchor: recoveredAnchor([ref(1, 'user', 'x')[1]], T, {}), versionId: 'v', op: 'o', at: T })
     expect(v.writes).toEqual([{ op: 'o', at: T }])
   })
 })

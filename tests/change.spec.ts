@@ -109,6 +109,37 @@ describe('出处清单', () => {
     expect(r.sourceTrail!.map(a => a.sessionId)).toEqual(Array.from({ length: SOURCE_TRAIL_CAP }, (_, i) => `s${SOURCE_TRAIL_CAP - i}`))
   })
 
+  it('带原话出处：接在写入处锚后面、标成原话出处；source 仍是写入处锚', () => {
+    const r = applyChange(base(), change('refine', { quote: anchor(9) }))
+    expect(r.sourceTrail!.map(a => [a.sessionId, a.change, a.kind])).toEqual([['s1', 'refine', undefined], ['s9', 'refine', 'quote'], ['s0', 'create', undefined]])
+    expect(r.source).toEqual(anchor(1))
+    const fresh = applyChange(base(), change('state-change', { quote: anchor(9) }))
+    expect(fresh.sourceTrail!.map(a => a.sessionId)).toEqual(['s1', 's9'])
+  })
+
+  it('封顶：最近一个原话出处锚落在截掉的部分时放回末尾，挤掉最旧的补证锚', () => {
+    let r = { ...base(), ...initialProvenance(anchor(0), 'main', T0, anchor(9)) }
+    for (let i = 1; i <= SOURCE_TRAIL_CAP; i++) r = applyChange(r, change('corroborate', { anchor: anchor(i), at: NOW + i }))
+    // 9 个补证锚 + 写入处 + 原话出处，留 8 个：最新的 6 个补证、新建的写入处、原话出处
+    expect(r.sourceTrail!.map(a => a.sessionId)).toEqual(['s8', 's7', 's6', 's5', 's4', 's3', 's0', 's9'])
+    expect(r.sourceTrail!.at(-1)).toMatchObject({ kind: 'quote' })
+  })
+
+  it('封顶：写下内容的锚和原话出处锚都被截掉时，按新旧顺序都放回末尾', () => {
+    let r = applyChange(base(), change('refine', { anchor: anchor(1), quote: anchor(9), at: NOW + 1 }))
+    for (let i = 2; i <= SOURCE_TRAIL_CAP + 2; i++) r = applyChange(r, change('corroborate', { anchor: anchor(i), at: NOW + i }))
+    expect(r.sourceTrail!.map(a => [a.sessionId, a.change, a.kind])).toEqual([
+      ...Array.from({ length: SOURCE_TRAIL_CAP - 2 }, (_, i) => [`s${SOURCE_TRAIL_CAP + 2 - i}`, 'corroborate', undefined]),
+      ['s1', 'refine', undefined], ['s9', 'refine', 'quote'],
+    ])
+  })
+
+  it('封顶：留下的部分里已有原话出处锚时不挪它，只放回写下内容的锚', () => {
+    let r = base()
+    for (let i = 1; i <= SOURCE_TRAIL_CAP; i++) r = applyChange(r, change('corroborate', { anchor: anchor(i), at: NOW + i, ...(i === SOURCE_TRAIL_CAP ? { quote: anchor(9) } : {}) }))
+    expect(r.sourceTrail!.map(a => a.sessionId)).toEqual(['s8', 's9', 's7', 's6', 's5', 's4', 's3', 's0'])
+  })
+
   it('旧文件只有 source 没有清单：source 当成第一个锚，再加上这次的', () => {
     const old = record({ id: 'mem_old', updatedAt: T0, source: { sessionId: 'legacy', eventRange: [3, 9], sourceMode: 'user-explicit' } })
     const after = applyChange(old, change('corroborate'))
