@@ -6,7 +6,7 @@ import { rankSegments, type DialogueSegment } from './dialogue-rank.ts'
 import { IDENTIFIER_GROUP_SEPARATOR, type DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import {
-  ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_SEGMENT_GAP, GUESSED_SOURCE_MARK, SAME_AS_MEMORY_NOTE, excerptByMemoryNote, excerptNote, foldToLine, formatMessageRef, memoryQuoteStatus, messageReferenceNote,
+  ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_SEGMENT_GAP, GIVEN_BEFORE_NOTE, GUESSED_SOURCE_MARK, SAME_AS_MEMORY_NOTE, excerptByMemoryNote, excerptNote, foldToLine, formatMessageRef, memoryQuoteStatus, messageReferenceNote,
   renderDialogueLine, sameSourceNote, wrapDialogueQuote,
 } from './dialogue-format.ts'
 
@@ -204,13 +204,14 @@ export function memoryLabelOf(record: Pick<MemoryRecord, 'id' | 'name' | 'conten
 }
 
 /**
- * 渲染用的一轮。isInProject：出处会话在当前项目里，消息引用用得上。messages 是这一轮给出的各段，同一条消息的几段渲染时拼成一条。
+ * 渲染用的一轮。isInProject：出处会话在当前项目里，消息引用用得上。messages 是这一轮给出的各段，同一条消息的几段渲染时拼成一条；
+ * 段上的 isGivenBefore：本会话前面给过这一段的全文，正文从略（同时和记忆正文相同时按相同写）。
  * provenance：guessed 是查询时补找给的推测出处；anchor-mismatch 是锚所在轮和记忆正文对不上、这条记忆下面又没给出推测出处。缺省是锚所在的轮，照常渲染。
  */
 export interface QuoteTurnView {
   sessionId: string
   isInProject: boolean
-  messages: ReadonlyArray<QuotedMessage & { isSameAsMemory: boolean }>
+  messages: ReadonlyArray<QuotedMessage & { isSameAsMemory: boolean; isGivenBefore?: boolean }>
   provenance?: 'guessed' | 'anchor-mismatch'
 }
 
@@ -325,7 +326,7 @@ function groupBySeq<T extends { seq: number; segment: number }>(parts: readonly 
 
 /**
  * 附在一条记忆下面的文字：「出处同」各一行、状态说明一行，原话包进标签（几轮之间空一行）。没有可写的返回 undefined。
- * 同一条消息给了几段时拼成一条，不相邻的段之间加缺段标记；和记忆正文相同的段从略。没给全的消息标节选，从略的段也一样：模型要知道还有其余段。
+ * 同一条消息给了几段时拼成一条，不相邻的段之间加缺段标记；和记忆正文相同、本会话已给过的段从略。没给全的消息标节选，从略的段也一样：模型要知道还有其余段。
  * 本项目的会话：整条给的带引用，节选的带节选说明（引用写在说明里）；别的项目的会话不带引用，节选说明改成传记忆 id 回查。
  */
 export function renderMemoryQuote(input: { memoryId: string; turns: readonly QuoteTurnView[]; sameSource: readonly string[]; status?: string }): string | undefined {
@@ -334,7 +335,7 @@ export function renderMemoryQuote(input: { memoryId: string; turns: readonly Quo
   const body = input.turns.map(turn => {
     const body = groupBySeq(turn.messages).map(parts => {
       const m = parts[0]!
-      const text = parts.map((p, i) => (i > 0 && p.segment !== parts[i - 1]!.segment + 1 ? DIALOGUE_SEGMENT_GAP : '') + (p.isSameAsMemory ? SAME_AS_MEMORY_NOTE : p.text)).join('')
+      const text = parts.map((p, i) => (i > 0 && p.segment !== parts[i - 1]!.segment + 1 ? DIALOGUE_SEGMENT_GAP : '') + (p.isSameAsMemory ? SAME_AS_MEMORY_NOTE : p.isGivenBefore ? GIVEN_BEFORE_NOTE : p.text)).join('')
       const line = renderDialogueLine({ speaker: m.speaker, at: m.at, text })
       const isExcerpt = parts.length < m.segmentCount
       if (!turn.isInProject) return line + (isExcerpt ? excerptByMemoryNote(m.segmentCount, input.memoryId) : '')

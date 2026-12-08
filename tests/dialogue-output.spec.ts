@@ -188,7 +188,7 @@ it('一部分命中段因预算被收尾去掉时，命中词只来自留下的�
   const { finish } = await setup([row(0, 1, 'beta '), row(0, 1, 'alpha', { segment: 1 })], 'alpha beta gamma delta epsilon')
   const result = await finish()
   expect(result.windows[0]!.messages[0]).toMatchObject({ isHit: true, givenSegments: 2, segmentCount: 2 })
-  const refit = result.refit!.reassemble(1, () => true, new Set())
+  const refit = result.refit!.reassemble(1, () => true, new Set(), false)
   const words = result.fill!.units[0]!.segment === 0 ? 'beta' : 'alpha'
   const text = renderDialogueSearch({ ...result, ...refit })
   expect(text).toContain(`命中：${words}（节选，这条消息共 2 段`)

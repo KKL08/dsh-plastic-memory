@@ -11,7 +11,8 @@ import { DialogueRecordStore, type DialogueMessageHit } from '../src/storage/dia
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
-import type { FusedDialogueMessage } from '../src/search/dialogue-rank.ts'
+import { segmentKey, type FusedDialogueMessage } from '../src/search/dialogue-rank.ts'
+import { FullTextLedger } from '../src/search/full-text-ledger.ts'
 import { buildWindows, DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { executeSearch } from '../src/tools/search.ts'
@@ -249,6 +250,48 @@ async function run(job: Job) {
         if (!included) values.bothDegraded = Number(values.bothDegraded) + 1
         return included
       })
+      // 同一会话连续检索时账本的三种状态：空的、给过一部分候选、候选和邻居全给过。每轮换一个会话句柄并先登记好，登记不计入耗时。
+      // 候选不足两条时造不出「给过一部分」，这一项记样本不足；原话一路降级的轮不计时，和两者都查一样另数降级次数。
+      item = '原话段账本三种状态'
+      const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
+      assert(retrieval.kind === 'ready')
+      const neighbors = [...db.neighborsOf(retrieval.gen, retrieval.messages, { excludeMessages: retrieval.contextFilter.excludeMessages }).values()]
+        .flatMap(n => [n.before, n.after]).filter(segment => segment !== undefined)
+      const entries = (segments: ReadonlyArray<{ sessionId: string; seq: number; segment: number; text: string }>) => segments.map(segment => ({ key: segmentKey(segment), text: segment.text }))
+      const ledgerStates = {
+        ledgerEmpty: { given: [], expected: [true, false] },
+        ledgerPartial: retrieval.messages.length < 2 ? undefined
+          : { given: entries(retrieval.messages.filter((_, i) => i % 2 === 0).flatMap(message => message.segments)), expected: [true, true] },
+        ledgerAll: { given: entries([...retrieval.messages.flatMap(message => message.segments), ...neighbors]), expected: [false, true] },
+      }
+      const ledger = new FullTextLedger()
+      Object.assign(values, { ledgerDegraded: 0, ledgerRounds: 0 })
+      for (const [key, state] of Object.entries(ledgerStates)) {
+        if (state === undefined) {
+          values[`${key}P50`] = '样本不足'
+          values[`${key}P95`] = '样本不足'
+          continue
+        }
+        values.ledgerRounds = Number(values.ledgerRounds) + job.rounds
+        const handles = Array.from({ length: job.rounds }, () => {
+          const handle = { surface: { nodes: [] } }
+          ledger.recordSegments(handle, state.given, 0)
+          return handle
+        })
+        await measure(key, async () => {
+          const handle = handles.pop()!
+          const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, { signal: new AbortController().signal } as ToolRunContext,
+            { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both', fullTextLedger: ledger,
+              host: { ...host, contextOf: async () => ({ ...context, session: { ...context.session, handle } }) } })
+          // 只查原话时，原话一路降级会交回降级说明而不是原话；只有这种轮记为降级，成功的检索都核对形态
+          if (result.pathNote !== undefined) {
+            values.ledgerDegraded = Number(values.ledgerDegraded) + 1
+            return false
+          }
+          const shape = [result.dialogueText?.includes('<past-dialogue>') === true, result.dialogueText?.includes('在本会话里已经给过全文') === true]
+          assert.deepEqual(shape, state.expected, '账本状态应反映在输出里')
+        })
+      }
       if (job.corpus === 'shaped') {
         const searchDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both' as const, memoryQuotes: () => true }
         const exec = { signal: new AbortController().signal } as ToolRunContext

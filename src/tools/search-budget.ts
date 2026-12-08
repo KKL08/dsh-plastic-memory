@@ -216,7 +216,8 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
     // 超过已知阈值的全文会被宿主裁掉；不能等阈值调高后再当成完整给过。
     if (budget?.threshold.kind !== 'known' || outputChars <= budget.threshold.chars) {
       const full = outcome.hits.slice(0, state.shown).flatMap((h, i) => h.draft !== undefined && state.forms[i] === 'full' ? [h.draft.record] : [])
-      const fullSegments = [...dialogue?.fullSegments ?? [], ...quotes.flatMap(quoteSegments).filter(segment => !segment.isSameAsMemory).map(({ key, text }) => ({ key, text }))]
+      // 从略的附原话段（和记忆正文相同、本会话已给过）这次没给正文，不算给了全文
+      const fullSegments = [...dialogue?.fullSegments ?? [], ...quotes.flatMap(quoteSegments).filter(segment => !segment.isSameAsMemory && !segment.isGivenBefore).map(({ key, text }) => ({ key, text }))]
       onFullText(full, outputChars, fullSegments)
     }
   }
@@ -331,7 +332,10 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
   const moved = o.hits.flatMap((h, i) => !isShown(i) && h.draft?.quote?.status !== undefined ? [`${h.id} ${memoryQuoteStatus(h.draft.quote.status)}`] : [])
   const quoteNote = [o.quoteNote, ...moved].filter(x => x !== undefined).join('\n')
   const isFullShown = (memory: { content: string }) => kept.some((h, i) => h.draft?.record === memory && st.forms[i] === 'full')
-  const finalDialogue = dialogue?.refit?.reassemble(st.dialogueKept, isFullShown, new Set(quotes.flatMap(quoteSegments).map(segment => segment.key)))
+  const shownQuotes = quotes.flatMap(quoteSegments)
+  // 本会话已给过、从略的附原话段仍显示着（带引用），但没给正文：不算这次给出了原话
+  const finalDialogue = dialogue?.refit?.reassemble(st.dialogueKept, isFullShown, new Set(shownQuotes.map(segment => segment.key)),
+    shownQuotes.some(segment => !segment.isGivenBefore))
   let note = o.note
   if (note !== undefined && st.isTermDropped && termLine !== undefined) note = note.split('\n').filter(line => line !== termLine).join('\n')
   if (note !== undefined && st.isNoteClipped) note = clipped(note, ZERO_RESULT_NOTE_CHARS)

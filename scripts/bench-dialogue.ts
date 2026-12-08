@@ -90,6 +90,12 @@ export const SESSION_TIER_ITEMS = {
   countsP95: { label: '计数查询 p95', unit: 'ms' },
   bothP50: { label: '两者都查端到端中位数', unit: 'ms' },
   bothP95: { label: '两者都查端到端 p95', unit: 'ms' },
+  ledgerEmptyP50: { label: '连续检索：账本为空时原话查询中位数', unit: 'ms' },
+  ledgerEmptyP95: { label: '连续检索：账本为空时原话查询 p95', unit: 'ms' },
+  ledgerPartialP50: { label: '连续检索：候选给过一部分时原话查询中位数', unit: 'ms' },
+  ledgerPartialP95: { label: '连续检索：候选给过一部分时原话查询 p95', unit: 'ms' },
+  ledgerAllP50: { label: '连续检索：候选和邻居全给过时原话查询中位数', unit: 'ms' },
+  ledgerAllP95: { label: '连续检索：候选和邻居全给过时原话查询 p95', unit: 'ms' },
   wRewrite: { label: '换词典后只重算整词列', unit: 'ms' },
   concurrent: { label: '两个进程同时建库（两边都建完）', unit: 'ms' },
   concurrentSuperseded: { label: '两个进程同时建库作废的批', unit: '次' },
@@ -451,6 +457,7 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
         failed ||= !pass
         addRows(SESSION_TIER_ITEMS, values)
         rows.push(`| ${tier} | 两者都查：降级 | ${values.bothDegraded}/${rounds} | 次 |`)
+        rows.push(`| ${tier} | 连续检索（账本各状态合计）：降级 | ${values.ledgerDegraded}/${values.ledgerRounds} | 次 |`)
         if (corpus === 'shaped') addRows(SHAPED_TIER_ITEMS, values)
       }
       if (scale.hugeTurns !== undefined) {

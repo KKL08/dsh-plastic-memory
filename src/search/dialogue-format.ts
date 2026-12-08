@@ -106,6 +106,21 @@ export const ANCHOR_TURN_MISMATCH_NOTE = '【出处待确认】上面这一轮�
 /** 一条消息和记忆正文相同（只差空白和换行）：正文从略，只留日期和位置。 */
 export const SAME_AS_MEMORY_NOTE = '（和记忆正文相同，从略）'
 
+/** 附在记忆下面的一段本会话前面已经给过全文（内容没变）：正文从略，只留日期和位置。 */
+export const GIVEN_BEFORE_NOTE = '（本会话里已给过，从略）'
+
+/** 已给过的命中在说明行里最多列几个引用；和默认最多给几个原话窗口取同一个数。 */
+export const GIVEN_BEFORE_MAX_REFS = 5
+
+/**
+ * 原话段末尾的一行：这些命中本会话前面已经给过全文，这次不再给正文。refs 按名次排，条数按 refs 的长度写；
+ * 引用只列前 GIVEN_BEFORE_MAX_REFS 个，多的写「等」。
+ */
+export function givenBeforeNote(refs: readonly string[]): string {
+  const listed = refs.slice(0, GIVEN_BEFORE_MAX_REFS).join('、') + (refs.length > GIVEN_BEFORE_MAX_REFS ? ' 等' : '')
+  return `另有 ${refs.length} 条命中在本会话里已经给过全文，不再重复：${listed}（按引用用 memory_source 再取）`
+}
+
 /** 附在记忆下面的一行状态说明。 */
 export function memoryQuoteStatus(note: string): string {
   return `出处原话：${note}`

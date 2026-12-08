@@ -6,7 +6,7 @@ import { rankMessages, fuseMessages, segmentKey, dialogueTerms } from '../search
 import type { DialogueSegment, DialogueMessageCandidate, DialogueQueryCandidate, FusionLane } from '../search/dialogue-rank.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { isSameAsMemory, quoteTurnKey } from '../search/memory-quotes.ts'
-import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING } from '../search/dialogue-format.ts'
+import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill } from '../search/dialogue-windows.ts'
 import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
@@ -17,6 +17,7 @@ import type { HostSession, HostSessionEntry } from './host-session.ts'
 import { sessionTable, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-catchup.ts'
 import type { DialogueCatchup, DialogueReadiness } from './dialogue-catchup.ts'
+import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
 /** 原话检索和附原话合计最多占两秒，从检索开始算；到点丢弃结果，不拖累记忆一路。 */
 export const DIALOGUE_PATH_BUDGET_MS = 2000
@@ -49,6 +50,8 @@ export interface DialogueSearchResult {
   notes: string[]
   windows: DialogueSearchWindow[]
   omitted?: string
+  /** 命中段本会话里都给过全文、这次不再给正文的消息：一行带引用的说明，排在原话之后、没列出的那句之前。 */
+  givenBefore?: string
   fill?: DialogueWindowFill
   relaxation?: DialogueRelaxation
 }
@@ -310,6 +313,8 @@ export interface DialogueFusionInput {
    * 记忆这次只给了节选时正文是 undefined，不判从略。
    */
   related?: ReadonlyMap<string, RelatedMemory>
+  /** 这一段原话本会话里给过全文（内容没变）：不再给正文。整次检索同一个判定，首轮和扩查重组用同一个；没传时都算没给过。 */
+  wasGiven?: SegmentGiven
 }
 
 /**
@@ -326,8 +331,13 @@ export interface DialogueRefit {
   /** 草稿说明条数，收尾保留调用方随后追加的扩查说明。 */
   noteCount: number
   fill: DialogueWindowFill
-  reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean, shownQuotes: ReadonlySet<string>): {
-    windows: DialogueSearchResult['windows']; notes: string[]; omitted?: string; fullSegments: FullDialogueSegment[]
+  /**
+   * shownQuotes：最终还显示着的附原话段（含从略的），「第一条」和没列出的条数按它算。
+   * hasQuoteInFull：其中有没有给了正文的段（本会话已给过、从略的不算）；判这次一条原话都没给出时按它。
+   * 交回的 givenBefore 是已给过说明行：分窗定下的，加上附原话最终没显示、全部命中段都给过的并入消息，按名次排。
+   */
+  reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean, shownQuotes: ReadonlySet<string>, hasQuoteInFull: boolean): {
+    windows: DialogueSearchResult['windows']; notes: string[]; omitted?: string; givenBefore?: string; fullSegments: FullDialogueSegment[]
   }
 }
 /** 原话一路的输出，附带要并入记忆的段和收尾入口。 */
@@ -344,12 +354,16 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
       neighbors = deps.store.neighborsOf(retrieval.gen, messages.map(({ sessionId, seq }) => ({ sessionId, seq })), { excludeMessages: retrieval.contextFilter.excludeMessages })
     } catch { retrieval.backgroundRead.failed = true }
   }
+  // 命中段和邻居里本会话给过全文的：在分窗之前筛掉，不进窗口、不占名额
+  const wasGiven = input.wasGiven ?? (() => false)
+  const alreadyGiven = new Set([...messages.flatMap(message => message.segments), ...[...neighbors.values()].flatMap(n => [n.before, n.after])]
+    .flatMap(segment => segment !== undefined && wasGiven(segment) ? [segmentKey(segment)] : []))
   const fill = buildWindows({ messages, neighbors, budgetTokens: dialogueBudgetOf(deps.budget?.() ?? NaN),
-    attachedTurns: input.attached ?? new Set(), given: input.given ?? new Set(), alreadyGiven: new Set(),
+    attachedTurns: input.attached ?? new Set(), given: input.given ?? new Set(), alreadyGiven,
     costOf: segment => isSameAsRelated(segment, related) ? 0 : estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS })
   const titles = new Map(await Promise.all([...new Set(fill.windows.map(window => window.sessionId))].map(async id => [id, await deps.host.sessionTitleOf(id)] as const)))
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [], merged: [] }
-  const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes) => {
+  const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull) => {
     const trimmed = trimWindows(fill, keep)
     const finalRelated = new Map([...related].map(([turn, memory]) => [turn, memory.memory === undefined ? memory : {
       label: memory.label, content: isShownInFull(memory.memory) ? memory.memory.content : undefined,
@@ -374,7 +388,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     }
     // 找到过候选、补读后一路不剩：库里有过命中，不下「没有」的结论；最终一条原话都没给出（独立的和附在记忆下面的）时说明原因
     if (retrieval.isRereadEmpty) {
-      if (windows.length === 0 && shownQuotes.size === 0) notes.push(DIALOGUE_REREAD_EMPTY_NOTE)
+      if (windows.length === 0 && !hasQuoteInFull) notes.push(DIALOGUE_REREAD_EMPTY_NOTE)
     } else if (messages.length === 0 && retrieval.isComplete) notes.push(DIALOGUE_NO_HIT)
     if (relaxation.counts && (retrieval.isComplete || messages.length > 0) && (relaxation.isRelaxed || messages.length === 0)) {
       const termNote = dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
@@ -382,12 +396,20 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     }
     const shownMessages = new Set([...trimmed.units, ...mergedHits].map(segment => JSON.stringify([segment.sessionId, segment.seq])))
     const droppedMerged = new Set(trimmed.attachedHits.filter(segment => !shownMessages.has(JSON.stringify([segment.sessionId, segment.seq]))).map(segment => JSON.stringify([segment.sessionId, segment.seq])))
-    const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key)).length)
+    // 附原话最终没显示的并入消息，全部命中段本会话都给过全文的：改列进已给过说明，不算没有列出
+    const droppedGiven = new Set(messages.filter(message => droppedMerged.has(JSON.stringify([message.sessionId, message.seq])) &&
+      message.segments.every(segment => alreadyGiven.has(segmentKey(segment)))).map(message => JSON.stringify([message.sessionId, message.seq])))
+    const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length)
+    const givenKeys = new Set([...trimmed.givenBefore.map(row => JSON.stringify([row.sessionId, row.seq])), ...droppedGiven])
+    const givenRefs = messages.filter(message => givenKeys.has(JSON.stringify([message.sessionId, message.seq]))).map(formatMessageRef)
+    const givenBefore = givenRefs.length > 0 ? givenBeforeNote(givenRefs) : undefined
     const fullSegments = trimmed.units.filter(unit => unit.isFull && !isSameAsRelated(unit, finalRelated)).map(unit => ({ key: segmentKey(unit), text: unit.text }))
-    return { windows, notes, omitted, fullSegments }
+    return { windows, notes, omitted, givenBefore, fullSegments }
   }
-  const initial = reassemble(fill.units.length, memory => [...related.values()].some(r => r.memory === memory && r.content !== undefined), new Set([...input.given ?? [], ...fill.merged.map(segmentKey)]))
-  return { kind: 'ready', notes: initial.notes, windows: initial.windows, omitted: initial.omitted, fill, relaxation: retrieval.relaxation,
+  // 草稿：收尾时按最终的附原话重组，那时才分得出附原话里哪些段从略
+  const drafted = new Set([...input.given ?? [], ...fill.merged.map(segmentKey)])
+  const initial = reassemble(fill.units.length, memory => [...related.values()].some(r => r.memory === memory && r.content !== undefined), drafted, drafted.size > 0)
+  return { kind: 'ready', notes: initial.notes, windows: initial.windows, omitted: initial.omitted, ...(initial.givenBefore === undefined ? {} : { givenBefore: initial.givenBefore }), fill, relaxation: retrieval.relaxation,
     merged: fill.merged, refit: { segments: fill.units.length, noteCount: initial.notes.length, fill, reassemble } }
 }
 
@@ -410,5 +432,5 @@ export function renderDialogueSearch(result: DialogueSearchResult): string {
     })
     return [heading, ...lines].filter(Boolean).join('\n')
   }).join('\n\n')
-  return [...result.notes, ...(body ? [wrapDialogueQuote(body, '')] : []), ...(result.omitted === undefined ? [] : [result.omitted])].join('\n')
+  return [...result.notes, ...(body ? [wrapDialogueQuote(body, '')] : []), ...[result.givenBefore, result.omitted].filter(line => line !== undefined)].join('\n')
 }

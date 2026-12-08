@@ -97,7 +97,8 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
     const pending = remaining.filter(segment => !input.alreadyGiven.has(segmentKey(segment)))
     let destination: Destination
     if (isAttached && !hasAllTerms(message.tier)) destination = 'hidden'
-    else if (remaining.length > 0 && pending.length === 0) destination = 'given'
+    // 这次附出了命中段的按并到记忆下面走：附原话可能在收尾被去掉，那时由重组再判列进说明行还是计入没有列出
+    else if (remaining.length === message.segments.length && pending.length === 0) destination = 'given'
     else if (isAttached) destination = 'merged'
     else destination = 'independent'
     return { message, destination, pending, neighbors: input.neighbors.get(messageKey(message)), window: undefined, loaded: false }

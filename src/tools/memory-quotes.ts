@@ -17,6 +17,7 @@ import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
 import { checkAnchor, quoteReadPolicy, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { DIALOGUE_CONTEXT_UNAVAILABLE, type DialogueContextFilter } from './dialogue-search.ts'
+import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
 /**
  * 记忆带原话的执行器：给 memory_search 排名靠前的记忆取出处那一轮的一问一答。
@@ -31,6 +32,8 @@ export interface MemoryQuoteDeps {
   tokenizer(): Promise<DialogueTokenizer>
   /** 上次对账时这个会话在会话清单里、但不在收录范围。 */
   isOutOfScope(sessionId: string): boolean
+  /** 这一段原话本会话里给过全文（内容没变）：附原话照附这一轮，这一段从略、不计费。没传时都算没给过。 */
+  wasGiven?: SegmentGiven
 }
 
 /** 附在一条记忆下面的内容，渲染前还能并进原话检索命中的段。turns 里每轮带去重用的键（会话 + 这一轮的开始序号）。 */
@@ -79,10 +82,11 @@ export function finalQuoteBlock(block: MemoryQuoteBlock, memoryContent: string |
   }
 }
 
-/** 从最终附原话结构读取段身份与原文，从略状态由收尾判定。 */
-export function quoteSegments(block: MemoryQuoteBlock): Array<{ key: string; text: string; isSameAsMemory: boolean }> {
+/** 从最终附原话结构读取段身份与原文，和记忆正文相同的从略状态由收尾判定；本会话已给过的在取原话时就定了。 */
+export function quoteSegments(block: MemoryQuoteBlock): Array<{ key: string; text: string; isSameAsMemory: boolean; isGivenBefore: boolean }> {
   return block.turns.flatMap(({ view }) => view.messages.map(message => ({
     key: segmentKey({ sessionId: view.sessionId, seq: message.seq, segment: message.segment }), text: message.text, isSameAsMemory: message.isSameAsMemory,
+    isGivenBefore: message.isGivenBefore === true,
   })))
 }
 
@@ -249,9 +253,12 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
     ? relevantTurns(record, query, reader.tokenizer, located.turnSeqs, segmentsUntilNextTurn)
     : { rankers: [keywordRanker(`${record.content} ${query}`, reader.tokenizer)], turns: [] }
   const quote = (turn: GuessTurn, provenance?: 'guessed') => {
-    const messages = pickTurnMessages(turn.segments, ranked.rankers).map(m => ({ ...m, isSameAsMemory: isSameAsMemory(m.text, isExcerpt ? undefined : record.content) }))
+    const messages = pickTurnMessages(turn.segments, ranked.rankers).map(m => ({
+      ...m, isSameAsMemory: isSameAsMemory(m.text, isExcerpt ? undefined : record.content),
+      isGivenBefore: deps.wasGiven?.({ sessionId, seq: m.seq, segment: m.segment, text: m.text }) === true,
+    }))
     if (messages.length === 0) return []
-    const cost = messages.reduce((n, m) => n + (m.isSameAsMemory ? 0 : estimateTokens(m.text)), 0)
+    const cost = messages.reduce((n, m) => n + (m.isSameAsMemory || m.isGivenBefore ? 0 : estimateTokens(m.text)), 0)
     return [{ key: quoteTurnKey(sessionId, turn.turnSeq), cost, view: { sessionId, isInProject, messages, ...(provenance === undefined ? {} : { provenance }) } }]
   }
   if (located.kind === 'unlocated') {

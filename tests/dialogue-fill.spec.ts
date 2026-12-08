@@ -184,10 +184,10 @@ it('收尾时还留一段的命中算节选，只有完全省掉的命中计入�
   const result = await finish()
   const refit = result.refit!
   expect(result.fill!.units.map(segment => `${segment.seq}:${segment.segment}`)).toEqual(['1:0', '1:1', '21:0'])
-  const partial = refit.reassemble(1, () => true, new Set())
+  const partial = refit.reassemble(1, () => true, new Set(), false)
   expect(partial.windows.flatMap(window => window.messages).find(message => message.seq === 1)).toMatchObject({ givenSegments: 1, segmentCount: 2 })
   expect(partial.omitted).toBe(omittedNote(1))
-  expect(refit.reassemble(0, () => true, new Set()).omitted).toBe(omittedNote(2))
+  expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(2))
 })
 
 it('消息命中并集供原查询说明使用，没有整词全中的顺序会触发扩查', async () => {
@@ -296,7 +296,7 @@ it('已附命中随附原话去留计省略，独立回收只删独立段', asyn
   expect(result.fill!.units.filter(segment => segment.isHit).map(s => s.seq).toSorted()).toEqual([21, 21, 41])
   const attachedKeys = new Set(result.merged.map(segmentKey))
   const refit = result.refit!
-  expect(refit.reassemble(1, () => true, attachedKeys).omitted).toBe(omittedNote(1))
-  expect(refit.reassemble(0, () => true, attachedKeys).omitted).toBe(omittedNote(2))
-  expect(refit.reassemble(0, () => true, new Set()).omitted).toBe(omittedNote(3))
+  expect(refit.reassemble(1, () => true, attachedKeys, true).omitted).toBe(omittedNote(1))
+  expect(refit.reassemble(0, () => true, attachedKeys, true).omitted).toBe(omittedNote(2))
+  expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(3))
 })
