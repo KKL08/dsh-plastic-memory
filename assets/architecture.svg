@@ -1,83 +1,108 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 554" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
-<rect width="860" height="554" fill="#F5F7FA"/>
-<defs>
-<marker id="n" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-<path d="M2 1.5L8 5L2 8.5" fill="none" stroke="#8A93A2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-</marker>
-<marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-<path d="M2 1.5L8 5L2 8.5" fill="none" stroke="#B4832F" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-</marker>
-</defs>
-
-<!-- Conversation surface (external, neutral gray) -->
-<rect x="60" y="24" width="740" height="48" rx="12" fill="#EAECF0" stroke="#C2C8D2" stroke-width="1.5"/>
-<text x="430" y="43" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#232833">对话交互</text>
-<text x="430" y="60" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#5A6472">用户与 Agent 的会话轨迹 · 模型自主判断沉淀价值</text>
-
-<!-- ingest / recall short arrows -->
-<line x1="250" y1="72" x2="250" y2="102" stroke="#8A93A2" stroke-width="1.6" marker-end="url(#n)"/>
-<text x="260" y="88" dominant-baseline="central" font-size="11" fill="#5A6472">memory_save</text>
-<line x1="610" y1="102" x2="610" y2="72" stroke="#8A93A2" stroke-width="1.6" marker-end="url(#n)"/>
-<text x="600" y="88" text-anchor="end" dominant-baseline="central" font-size="11" fill="#5A6472">快照注入</text>
-
-<!-- Write pipeline -->
-<rect x="100" y="104" width="320" height="62" rx="8" fill="#FFFFFF" stroke="#CBD2DC" stroke-width="1"/>
-<text x="260" y="127" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#232833">写入安全管线</text>
-<text x="260" y="149" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#5A6472">结构去重 · 密钥泄露拦截</text>
-
-<!-- Context snapshot -->
-<rect x="490" y="104" width="320" height="62" rx="8" fill="#FFFFFF" stroke="#CBD2DC" stroke-width="1"/>
-<text x="650" y="127" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#232833">上下文快照 · 只读</text>
-<text x="650" y="149" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#5A6472">会话启动 / 上下文压缩时注入</text>
-
-<!-- write -> store / store -> read -->
-<line x1="250" y1="166" x2="250" y2="204" stroke="#8A93A2" stroke-width="1.6" marker-end="url(#n)"/>
-<line x1="610" y1="204" x2="610" y2="166" stroke="#8A93A2" stroke-width="1.6" marker-end="url(#n)"/>
-
-<!-- ===== Memory store (data plane / hub) ===== -->
-<rect x="60" y="204" width="740" height="200" rx="14" fill="#E9F1FB" stroke="#3F72AD" stroke-width="1.5"/>
-<text x="82" y="230" dominant-baseline="central" font-size="14" font-weight="500" fill="#1C3E63">记忆存储层</text>
-<text x="778" y="230" text-anchor="end" dominant-baseline="central" font-size="12" fill="#3C6494">文件即记忆 · 每条 = 一个 Markdown 文件</text>
-
-<rect x="90" y="252" width="330" height="66" rx="8" fill="#FFFFFF" stroke="#A9C6E6" stroke-width="1"/>
-<text x="255" y="276" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#1C3E63">Workspace · 项目记忆</text>
-<text x="255" y="296" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#3C6494">按项目隔离，工作区互不可见</text>
-
-<rect x="440" y="252" width="330" height="66" rx="8" fill="#FFFFFF" stroke="#A9C6E6" stroke-width="1"/>
-<text x="605" y="276" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#1C3E63">Global · 全局记忆</text>
-<text x="605" y="296" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#3C6494">跨项目共享 · 新增须经你确认提升</text>
-
-<!-- memory type chips (same category -> same hue) -->
-<text x="90" y="341" dominant-baseline="central" font-size="12" fill="#3C6494">记忆分类</text>
-<rect x="150" y="330" width="62" height="22" rx="11" fill="#DBE7F6"/><text x="181" y="341" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#1C3E63">profile</text>
-<rect x="220" y="330" width="86" height="22" rx="11" fill="#DBE7F6"/><text x="263" y="341" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#1C3E63">preference</text>
-<rect x="314" y="330" width="84" height="22" rx="11" fill="#DBE7F6"/><text x="356" y="341" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#1C3E63">knowledge</text>
-<rect x="406" y="330" width="64" height="22" rx="11" fill="#DBE7F6"/><text x="438" y="341" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#1C3E63">project</text>
-<rect x="478" y="330" width="80" height="22" rx="11" fill="#DBE7F6"/><text x="518" y="341" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#1C3E63">reference</text>
-<rect x="566" y="330" width="66" height="22" rx="11" fill="#EEF1F5"/><text x="599" y="341" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#5A6472">+ 自定义</text>
-
-<rect x="90" y="360" width="680" height="32" rx="8" fill="#D8E6F6" stroke="#8FB4DD" stroke-width="1"/>
-<text x="430" y="376" text-anchor="middle" dominant-baseline="central" font-size="13" fill="#1C3E63">MEMORY.md 生成的索引 · 供浏览</text>
-
-<!-- ===== store <-> governance ===== -->
-<line x1="430" y1="404" x2="430" y2="442" stroke="#B4832F" stroke-width="2" marker-start="url(#g)" marker-end="url(#g)"/>
-<text x="444" y="423" dominant-baseline="central" font-size="12" fill="#B4832F">监控 · 处置（读取并回写）</text>
-
-<!-- ===== Governance (control plane) ===== -->
-<rect x="60" y="442" width="740" height="96" rx="14" fill="#FBF2E0" stroke="#C79A45" stroke-width="1.5"/>
-<text x="82" y="468" dominant-baseline="central" font-size="14" font-weight="500" fill="#6E4E14">记忆治理层</text>
-<text x="778" y="468" text-anchor="end" dominant-baseline="central" font-size="12" fill="#8F6A22">作用于存储层的所有记忆</text>
-
-<rect x="82" y="486" width="165" height="46" rx="8" fill="#FFFFFF" stroke="#E0C288" stroke-width="1"/>
-<text x="164" y="509" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#6E4E14">scan · 全库体检</text>
-
-<rect x="259" y="486" width="165" height="46" rx="8" fill="#FFFFFF" stroke="#E0C288" stroke-width="1"/>
-<text x="341" y="509" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#6E4E14">health · 健康评分</text>
-
-<rect x="436" y="486" width="165" height="46" rx="8" fill="#FFFFFF" stroke="#E0C288" stroke-width="1"/>
-<text x="518" y="509" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#6E4E14">confirm · 确认裁决</text>
-
-<rect x="613" y="486" width="165" height="46" rx="8" fill="#FFFFFF" stroke="#E0C288" stroke-width="1"/>
-<text x="695" y="509" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#6E4E14">promote · 层级提权</text>
-
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 716" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+<rect width="1000" height="716" fill="#F6F7F9"/>
+<defs><marker id="n" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1.5L8 5L2 8.5" fill="none" stroke="#7D8693" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1.5L8 5L2 8.5" fill="none" stroke="#7D74A3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1.5L8 5L2 8.5" fill="none" stroke="#4E8E6A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1.5L8 5L2 8.5" fill="none" stroke="#3F72AD" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="24" y="20" width="952" height="112" rx="14" fill="#EDEFF3" stroke="#C3C9D2" stroke-width="1.2"/>
+<text x="44" y="40" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#3D4552">DeepSeek Harness</text>
+<rect x="44" y="56" width="430" height="62" rx="10" fill="#FFFFFF" stroke="#C9CFD8" stroke-width="1"/>
+<text x="259" y="76" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="600" fill="#1F242C">对话 · 模型</text>
+<text x="259" y="98" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#4E5866">对话任务中自主记录有价值的信息</text>
+<rect x="526" y="56" width="430" height="62" rx="10" fill="#FFFFFF" stroke="#C9CFD8" stroke-width="1"/>
+<text x="741" y="76" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="600" fill="#1F242C">UI 界面 · 用户</text>
+<text x="741" y="98" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#4E5866">对话卡片 · 右侧栏 · 记忆页 · 设置页</text>
+<rect x="24" y="184" width="290" height="150" rx="12" fill="#E9F5EE" stroke="#5C9C78" stroke-width="1.2"/>
+<text x="169" y="206" text-anchor="middle" dominant-baseline="central" font-size="15" font-weight="600" fill="#1D4A33">写入</text>
+<text x="44" y="236" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#1D4A33">筛查</text>
+<text x="86" y="236" dominant-baseline="central" font-size="12.5" fill="#2C5A41">去掉重复，拦截密钥</text>
+<text x="44" y="262" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#1D4A33">留痕</text>
+<text x="86" y="262" dominant-baseline="central" font-size="12.5" fill="#2C5A41">记录改动类型，保留历史版本</text>
+<text x="44" y="288" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#1D4A33">关联</text>
+<text x="86" y="288" dominant-baseline="central" font-size="12.5" fill="#2C5A41">挂上相关记忆和决定依据</text>
+<text x="44" y="314" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#1D4A33">落盘</text>
+<text x="86" y="314" dominant-baseline="central" font-size="12.5" fill="#2C5A41">写入不丢失、不残缺，中断也能补齐</text>
+<rect x="330" y="184" width="290" height="150" rx="12" fill="#E8F0FB" stroke="#3F72AD" stroke-width="1.2"/>
+<text x="475" y="206" text-anchor="middle" dominant-baseline="central" font-size="15" font-weight="600" fill="#1C3E63">读取</text>
+<text x="350" y="238" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#1C3E63">带入</text>
+<text x="392" y="238" dominant-baseline="central" font-size="12.5" fill="#35618F">按类型带入全文、摘要或索引</text>
+<text x="350" y="270" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#1C3E63">检索</text>
+<text x="392" y="270" dominant-baseline="central" font-size="12.5" fill="#35618F">灵活查找记忆和过往对话记录</text>
+<text x="350" y="302" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#1C3E63">溯源</text>
+<text x="392" y="302" dominant-baseline="central" font-size="12.5" fill="#35618F">需要时回看原对话的上下文背景</text>
+<rect x="636" y="184" width="340" height="150" rx="12" fill="#F2F0F9" stroke="#887FA8" stroke-width="1.2"/>
+<text x="806" y="206" text-anchor="middle" dominant-baseline="central" font-size="15" font-weight="600" fill="#3A3263">治理</text>
+<rect x="650" y="222" width="152" height="100" rx="4" fill="#FFFFFF" stroke="#887FA8" stroke-width="1.4"/>
+<text x="726" y="240" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="600" fill="#3A3263">体检</text>
+<text x="726" y="264" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#4A416F">找出重复、矛盾、过期</text>
+<text x="726" y="284" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#4A416F">给出评分和建议</text>
+<text x="726" y="304" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#4A416F">手动或定期</text>
+<rect x="810" y="222" width="152" height="100" rx="16" fill="#DCD7EA" stroke="none" stroke-width="0"/>
+<text x="886" y="240" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="600" fill="#3A3263">记忆梦境</text>
+<text x="886" y="264" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#4A416F">空闲时在后台整理</text>
+<text x="886" y="284" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#4A416F">归类主题、合并、处理矛盾</text>
+<text x="886" y="304" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#4A416F">按范围开启（实验性）</text>
+<line x1="169" y1="118" x2="169" y2="182" stroke="#7D8693" stroke-width="1.6" marker-end="url(#n)"/>
+<text x="179" y="151" dominant-baseline="central" font-size="11.5" fill="#5F6875">保存、更新记忆</text>
+<line x1="420" y1="182" x2="420" y2="118" stroke="#7D8693" stroke-width="1.6" marker-end="url(#n)"/>
+<text x="430" y="151" dominant-baseline="central" font-size="11.5" fill="#5F6875">带入的记忆、检索结果</text>
+<line x1="806" y1="118" x2="806" y2="182" stroke="#7D8693" stroke-width="1.6" marker-start="url(#n)" marker-end="url(#n)"/>
+<text x="816" y="151" dominant-baseline="central" font-size="11.5" fill="#5F6875">待处理 · 裁决 · 撤销</text>
+<rect x="24" y="400" width="952" height="268" rx="14" fill="#FBF6EC" stroke="#B08A4E" stroke-width="1.5"/>
+<text x="44" y="422" dominant-baseline="central" font-size="15" font-weight="600" fill="#3A2C14">存储</text>
+<rect x="40" y="440" width="636" height="214" rx="12" fill="#FFFFFF" stroke="#DCC9A6" stroke-width="1"/>
+<text x="58" y="460" dominant-baseline="central" font-size="13.5" font-weight="600" fill="#3A2C14">记忆文件</text>
+<text x="130" y="460" dominant-baseline="central" font-size="12" fill="#6B5631">从对话里提炼的信息，每条一个 Markdown 文件</text>
+<rect x="58" y="476" width="296" height="48" rx="9" fill="#F6EEDD" stroke="none" stroke-width="0"/>
+<text x="206" y="492" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="600" fill="#3A2C14">项目记忆</text>
+<text x="206" y="511" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#6B5631">按项目隔离</text>
+<rect x="362" y="476" width="296" height="48" rx="9" fill="#F6EEDD" stroke="none" stroke-width="0"/>
+<text x="510" y="492" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="600" fill="#3A2C14">全局记忆</text>
+<text x="510" y="511" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#6B5631">跨项目共享，经用户确认提升</text>
+<text x="58" y="550" dominant-baseline="central" font-size="12" font-weight="600" fill="#3A2C14">场景</text>
+<rect x="104" y="539" width="44" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="126.0" y="550.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">通用</text>
+<rect x="154" y="539" width="44" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="176.0" y="550.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">编码</text>
+<rect x="204" y="539" width="44" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="226.0" y="550.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">办公</text>
+<rect x="254" y="539" width="83" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="295.5" y="550.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">+ 自定义</text>
+<text x="372" y="550" dominant-baseline="central" font-size="11.5" fill="#6B5631">场景里可自由配置类型</text>
+<text x="58" y="582" dominant-baseline="central" font-size="12" font-weight="600" fill="#3A2C14">类型</text>
+<rect x="104" y="571" width="60.199999999999996" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="134.1" y="582.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">profile</text>
+<rect x="170.2" y="571" width="80.0" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="210.2" y="582.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">preference</text>
+<rect x="256.2" y="571" width="73.4" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="292.9" y="582.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">knowledge</text>
+<rect x="335.6" y="571" width="60.199999999999996" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="365.70000000000005" y="582.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">project</text>
+<rect x="401.8" y="571" width="73.4" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="438.5" y="582.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">reference</text>
+<rect x="481.20000000000005" y="571" width="118" height="22" rx="11.0" fill="#FAF4E8" stroke="none" stroke-width="0"/>
+<text x="540.2" y="582.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#6B5631">+ 预设和自定义</text>
+<text x="58" y="626" dominant-baseline="central" font-size="12" font-weight="600" fill="#3A2C14">组织方式</text>
+<rect x="130" y="615" width="68" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="164.0" y="626.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">主题索引</text>
+<rect x="204" y="615" width="68" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="238.0" y="626.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">历史版本</text>
+<rect x="278" y="615" width="81" height="22" rx="11.0" fill="#F2E7D1" stroke="none" stroke-width="0"/>
+<text x="318.5" y="626.0" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="#3A2C14">关联和依据</text>
+<rect x="692" y="440" width="268" height="214" rx="12" fill="#FDFAF4" stroke="#BFA67C" stroke-width="1.2" stroke-dasharray="6 4"/>
+<text x="826" y="460" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="600" fill="#3A2C14">过往对话记录库</text>
+<text x="826" y="482" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#6B5631">为检索原话而建，按段存原话并建索引</text>
+<text x="716" y="524" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#3A2C14">来源</text>
+<text x="760" y="524" dominant-baseline="central" font-size="12.5" fill="#6B5631">由会话日志生成，存于本机</text>
+<text x="716" y="554" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#3A2C14">检索</text>
+<text x="760" y="554" dominant-baseline="central" font-size="12.5" fill="#6B5631">找回当时说的原话</text>
+<text x="716" y="584" dominant-baseline="central" font-size="12.5" font-weight="600" fill="#3A2C14">溯源</text>
+<text x="760" y="584" dominant-baseline="central" font-size="12.5" fill="#6B5631">记忆出自哪段对话</text>
+<line x1="169" y1="336" x2="169" y2="436" stroke="#4E8E6A" stroke-width="1.6" marker-end="url(#w)"/>
+<text x="179" y="356" dominant-baseline="central" font-size="11.5" fill="#3E7458">写入</text>
+<path d="M470 438 L470 338" fill="none" stroke="#3F72AD" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#r)"/>
+<path d="M760 438 L760 418 L470 418" fill="none" stroke="#3F72AD" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="470" cy="418" r="3" fill="#3F72AD"/>
+<text x="480" y="356" dominant-baseline="central" font-size="11.5" fill="#35618F">读取</text>
+<path d="M806 336 L684 398" fill="none" stroke="#7D74A3" stroke-width="2" stroke-linejoin="round" marker-end="url(#b)" marker-start="url(#b)"/>
+<text x="784" y="370" dominant-baseline="central" font-size="11.5" fill="#5E5687">检查 · 整理</text>
+<rect x="24" y="688" width="14" height="10" rx="2" fill="#F8F9FB" stroke="#9AA3AF" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="44" y="693" dominant-baseline="central" font-size="11.5" fill="#5F6875">虚线框：由会话日志生成的检索库</text>
 </svg>
