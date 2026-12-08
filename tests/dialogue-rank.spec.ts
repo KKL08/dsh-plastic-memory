@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
+import { resetJieba } from '../src/search/jieba-segmenter.ts'
 import type { DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { buildWindows, DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
 import { estimateTokens } from '../src/snapshot.ts'
@@ -128,6 +129,20 @@ it('中文跨词二元组命中按子串档，完整词命中排在前面', asyn
   const tokenizer = await dialogueTokenizer()
   const result = rankSegments([{ text: '抄写锁定' }, { text: '写锁' }], '写锁', tokenizer)
   expect(result.map(r => r.tier)).toEqual(['all', 'substring'])
+})
+
+it.each([['正常分词', false], ['降级分词', true]] as const)('检索项切词后为空（部首补充区如 ⺀ 这类字符）时不算命中任何段（%s）', async (_mode, isDegraded) => {
+  if (isDegraded) resetJieba({ async importJieba() { throw new Error('词典不可用') }, readMainDictionary() { return Buffer.from('') } })
+  try {
+    const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
+    expect(tokenizer.degraded).toBe(isDegraded)
+    // ⺀ 照样出一个 c 列短语，短语里却切不出词；索引那边这样的短语一行都不中，挑段这边也不能把它当命中
+    const texts = ['alpha', '部署 alpha', '!!!', '⺀']
+    expect(texts.map(text => termMatchesOf(text, '⺀ alpha', tokenizer)[0])).toEqual(['none', 'none', 'none', 'none'])
+    expect(rankSegments(texts.map(text => ({ text })), '⺀ alpha', tokenizer).map(r => [r.segment.text, r.tier, r.matched])).toEqual([
+      ['alpha', 'partial', ['alpha']], ['部署 alpha', 'partial', ['alpha']], ['!!!', 'partial', []], ['⺀', 'partial', []],
+    ])
+  } finally { resetJieba() }
 })
 
 it('第一名的八个命中段超预算时只给装得下的命中，后续会话没有保留预算', async () => {
