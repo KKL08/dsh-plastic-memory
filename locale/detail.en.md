@@ -5,10 +5,10 @@
 - **Links, premises and version history**: memories can link to each other. A decision also records which memories it is based on and what they said at the time; if a premise changes later, a checkup reminds you to revisit the decision. When the situation a memory describes changes, the model updates that memory and keeps the earlier state as a past version, noting when it stopped applying and why. A memory's Details on the Memory page show its link graph and every past version.
 - **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
 - **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Comparisons with `AGENTS.md` and `CLAUDE.md` go rule by rule, and memory conflicts are now split into contradictions, exceptions and missed changes.
-- **More flexible settings**: the settings page now has four tabs: What to remember, How to use, How to manage and Appearance. New options fall into four groups:
+- **More flexible settings**: the settings page now has four tabs: What to remember, How to use, How to manage and Other settings. New options fall into four groups:
   - **Model choice**: checkups, Brewing Dreams and query expansion can each use their own model and reasoning effort.
-  - **Search sources**: search memory files only, past conversations only, or both.
-  - **Brewing Dreams policy**: before changing an important memory, it can ask for your approval first, or make the change directly and let you undo it; you can also choose which memory types' conflicts are left to you. It can run on all memories, global memories only, or a single project.
+  - **Search strategy**: search memory files only, past conversations only, or both.
+  - **Brewing Dreams policy**: before changing an important memory, it asks for your approval first by default, or you can have it make the change directly and let you undo it; you can also choose which memory types' conflicts are left to you. It can run on all memories, global memories only, or a single project.
   - **History retention**: keep all versions, thin them out, or keep only recent ones; versions a decision is based on are always kept.
 
 ## More
