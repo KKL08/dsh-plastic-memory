@@ -23,6 +23,10 @@ async function storeWith(r = record()) {
   return store
 }
 const args = { memoryId: 'mem_a' }
+// 每种读法完整该带什么：目标照这次给的写
+const FIND_GUIDE = (target: string) => `按关键词找带 ${target}、mode: find 和 query，include 可以照带；接着找时再带上次结果给的 after: cursor`
+const PAGE_GUIDE = (target: string) => `翻页带 ${target} 和结果里给的 cursor，window、include 可以照带`
+const WINDOW_GUIDE = (target: string) => `开窗带 ${target}，window、include 可以照带`
 function ok(result: Awaited<ReturnType<typeof executeSource>>) {
   if (result.kind !== 'ok' || result.via !== 'anchor') throw new Error(JSON.stringify(result))
   return result
@@ -68,17 +72,18 @@ describe('出处清单与定位', () => {
   })
 
   const invalid: Array<[Parameters<typeof executeSource>[0], string]> = [
-    [{ ...args, mode: 'find' }, '按关键词找要给 query（1–200 个字符）'],
-    [{ ...args, mode: 'find', query: '  ' }, '按关键词找要给 query（1–200 个字符）'],
-    [{ ...args, mode: 'find', query: 'x'.repeat(201) }, '按关键词找要给 query（1–200 个字符）'],
-    [{ ...args, query: 'x' }, 'query 只在 mode=find 时用'],
-    [{ ...args, mode: 'page' }, '接着翻要给上一次返回末尾的 cursor'],
+    [{ ...args, mode: 'find' }, `按关键词找要给 query（1–200 个字符）。${FIND_GUIDE('memoryId')}`],
+    [{ ...args, mode: 'find', query: '  ' }, `按关键词找要给 query（1–200 个字符）。${FIND_GUIDE('memoryId')}`],
+    [{ ...args, mode: 'find', query: 'x'.repeat(201) }, `按关键词找要给 query（1–200 个字符）。${FIND_GUIDE('memoryId')}`],
+    [{ ...args, query: 'x' }, `query 是按关键词找用的。${FIND_GUIDE('memoryId')}；${WINDOW_GUIDE('memoryId')}`],
+    [{ ...args, mode: 'window', window: 3, query: 'x' }, `query 是按关键词找用的。${FIND_GUIDE('memoryId')}；${WINDOW_GUIDE('memoryId')}`],
+    [{ ...args, cursor: 'after:1', query: 'x' }, `query 是按关键词找用的。${FIND_GUIDE('memoryId')}；${PAGE_GUIDE('memoryId')}`],
+    [{ ...args, anchor: 1, mode: 'page', cursor: 'after:1', query: 'x' }, `query 是按关键词找用的。${FIND_GUIDE('memoryId、anchor')}；${PAGE_GUIDE('memoryId、anchor')}`],
+    [{ ...args, mode: 'find', query: 'x', window: 3 }, `按关键词找不用 window，一次最多给 8 处。${FIND_GUIDE('memoryId')}`],
+    [{ ...args, mode: 'page' }, PAGE_GUIDE('memoryId')],
     [{ ...args, mode: 'page', cursor: 'after:-1' }, 'cursor 取上一次返回末尾给出的值'],
-    [{ ...args, cursor: 'after:1' }, 'cursor 只在 mode=page 或 find 时用'],
-    [{ ...args, mode: 'page', cursor: 'after:1', window: 2 }, 'window 只在围绕出处开窗时用'],
-    [{ ...args, hop: 'parent', mode: 'page', cursor: 'after:1' }, 'hop 单独用，不和开窗、翻页、关键词一起'],
-    [{ ...args, hop: 'child', window: 2 }, 'hop 单独用，不和开窗、翻页、关键词一起'],
-    [{ ...args, mode: 'find', query: 'x', cursor: 'before:1' }, '按关键词找只能往后接着找（after:）'],
+    ...([{ mode: 'page', cursor: 'after:1' }, { cursor: 'after:1' }, { window: 2 }, { query: 'x' }, { mode: 'find', query: 'x' }] as const).map(extra => [{ ...args, hop: 'parent' as const, ...extra }, 'hop 只配 memoryId（可带 anchor、include），去掉 cursor、window、query、mode 再发'] as [Parameters<typeof executeSource>[0], string]),
+    [{ ...args, mode: 'find', query: 'x', cursor: 'before:1' }, `按关键词找只能往后接着找。${FIND_GUIDE('memoryId')}`],
     [{ ...args, anchor: 0 }, '这条记忆只有 1 个出处，anchor 取 1–1'],
     [{ ...args, anchor: 1.5 }, '这条记忆只有 1 个出处，anchor 取 1–1'],
     [{ ...args, anchor: 2 }, '这条记忆只有 1 个出处，anchor 取 1–1'],
@@ -176,7 +181,7 @@ describe('连续翻页与关键词', () => {
     const last = ok(await executeSource({ ...args, mode: 'page', cursor: second.cursors.after }, ctx, deps))
     expect([...first.lines, ...second.lines, ...last.lines]).toEqual(events.slice(1).map(e => `- [${e.seq}] user: Needle ${e.seq}`))
     expect(last.cursors.after).toBeUndefined()
-    expect(renderSourceResult(first)).toContain('mode=page')
+    expect(renderSourceResult(first).split('\n').at(-1)).toBe('往前：cursor=before:1　往后：cursor=after:24（memoryId 和其余参数照这次的带上）')
   })
   it('向前翻页保持升序并在会话开头停止', async () => {
     const deps = { store: await storeWith(), host: sourceHost({ s: sessionLog(events) }) }
@@ -196,7 +201,7 @@ describe('连续翻页与关键词', () => {
     expect([...first.lines, ...second.lines, ...last.lines]).toHaveLength(19)
     expect(new Set([...first.lines, ...second.lines, ...last.lines]).size).toBe(19)
     expect(last.cursors.after).toBeUndefined()
-    expect(renderSourceResult(first)).toContain('还有 11 处')
+    expect(renderSourceResult(first).split('\n')).toContain('还有 11 处，接着找：cursor=after:7（memoryId 和其余参数照这次的带上）')
     expect(renderSourceResult(first)).toContain('看某一处的前后文')
   })
   it('关键词无命中时渲染明确文字且长命中节选保留中间关键词', async () => {
@@ -419,7 +424,7 @@ it.each(['parent', 'child'] as const)('追溯到%s会话后不给会跳回原锚
   expect(result.lines).toHaveLength(24)
   expect(result.cursors).toEqual({})
   expect(renderSourceResult(result)).not.toContain('cursor=')
-  expect(renderSourceResult(result)).not.toContain('mode=page')
+  expect(renderSourceResult(result)).not.toContain('和memoryId 和其余参数照这次的带上')
 })
 
 describe('异常日志与出处时间', () => {
@@ -470,7 +475,7 @@ describe('异常日志与出处时间', () => {
     log.inheritedEventCount = undefined
     const result = ok(await executeSource(args, ctx, { store: await storeWith(), host: sourceHost({ s: log }) }))
     expect(result.cursors).toEqual({})
-    expect(renderSourceResult(result)).not.toContain('mode=page')
+    expect(renderSourceResult(result)).not.toContain('cursor=')
     expect(result.session.startedAt).toBeUndefined()
   })
 
@@ -521,7 +526,7 @@ describe('异常日志与出处时间', () => {
     const host = sourceHost({ s: sessionLog([user(0, 'needle')]) })
     const result = ok(await executeSource({ ...args, mode: 'find', query: 'needle' }, ctx, { store: await storeWith(), host }))
     const tail = renderSourceResult(result).split('\n').at(-1)
-    expect(tail).toBe('看某一处的前后文：mode=page，cursor=before:1')
+    expect(tail).toBe('看某一处的前后文：去掉 mode 和 query，带上 cursor=before:1，memoryId 和其余参数照这次的带上')
   })
 
   it('读取当前记忆和历史锚只定位一次存储位置', async () => {
@@ -533,4 +538,95 @@ describe('异常日志与出处时间', () => {
     expect(target).toMatchObject({ via: 'anchor', sessionId: 's' })
     expect(locate).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('位置加条数：按记忆出处翻页', () => {
+  const events = Array.from({ length: 60 }, (_, seq) => user(seq, `正文${seq}`))
+  const lineOf = (seq: number) => `- [${seq}] user: 正文${seq}`
+  it('只带 cursor 不写 mode 就按翻页读，和写 mode: page 的结果相同；window 定条数', async () => {
+    const deps = { store: await storeWith(), host: sourceHost({ s: sessionLog(events) }) }
+    const result = ok(await executeSource({ ...args, cursor: 'after:0' }, ctx, deps))
+    expect(await executeSource({ ...args, mode: 'page', cursor: 'after:0' }, ctx, deps)).toEqual(result)
+    expect(result.lines).toEqual(Array.from({ length: 24 }, (_, i) => lineOf(i + 1)))
+    const two = ok(await executeSource({ ...args, mode: 'page', cursor: 'after:0', window: 2 }, ctx, deps))
+    expect(two.lines).toEqual([lineOf(1), lineOf(2)])
+    expect(two.cursors.after).toBe('after:2')
+    expect(await executeSource({ ...args, cursor: 'after:0', window: 2 }, ctx, deps)).toEqual(two)
+  })
+
+  it('上一次显式写了 mode: window，这次带上 cursor：按翻页读，和写 mode: page 的结果逐字相同', async () => {
+    const deps = { store: await storeWith(), host: sourceHost({ s: sessionLog(events) }) }
+    const result = ok(await executeSource({ ...args, mode: 'window', cursor: 'before:30', window: 4 }, ctx, deps))
+    expect(await executeSource({ ...args, mode: 'page', cursor: 'before:30', window: 4 }, ctx, deps)).toEqual(result)
+    expect(result.lines).toEqual([26, 27, 28, 29].map(lineOf))
+  })
+
+  it.each(['after', 'before'] as const)('夹着结构事件的日志用 window: 5 连续往%s翻：拼起来等于全部可读条目，不重不漏，到头不再给游标', async direction => {
+    const mixed = Array.from({ length: 90 }, (_, seq) => seq % 3 === 2 ? event(seq, 'turn/start') : user(seq, `正文${seq}`))
+    const deps = { store: await storeWith(), host: sourceHost({ s: sessionLog(mixed) }) }
+    const seen: number[][] = []
+    let cursor: string | undefined = direction === 'after' ? 'after:0' : 'before:90'
+    while (cursor) {
+      const page = ok(await executeSource({ ...args, window: 5, cursor }, ctx, deps))
+      const seqs = page.lines.map(line => Number(line.match(/\[(\d+)\]/)![1]))
+      expect(seqs.length).toBeLessThanOrEqual(5)
+      if (page.cursors[direction]) expect(seqs).toHaveLength(5)
+      expect(page.counts.total).toBe(mixed.filter(e => e.seq! >= seqs[0]! && e.seq! <= seqs.at(-1)!).length)
+      seen.push(seqs)
+      cursor = page.cursors[direction]
+    }
+    const all = direction === 'after' ? seen.flat() : seen.reverse().flat()
+    const readable = mixed.filter(e => e.type === 'user/message').map(e => e.seq!)
+    expect(all).toEqual(readable.filter(seq => direction === 'after' ? seq > 0 : true))
+  })
+
+  it('有两个出处时带 anchor: 2 翻页，照提示把下一页的 cursor 带到这次的参数上，翻的仍是第二个出处的会话', async () => {
+    const store = await storeWith(record({ sourceTrail: [anchor('s'), anchor('t')] }))
+    const host = sourceHost({ s: sessionLog(events), t: sessionLog(Array.from({ length: 10 }, (_, seq) => user(seq, `第二处${seq}`))) })
+    const first = ok(await executeSource({ ...args, anchor: 2, cursor: 'after:0', window: 3 }, ctx, { store, host }))
+    expect(first.sessionId).toBe('t')
+    expect(first.lines).toEqual([1, 2, 3].map(seq => `- [${seq}] user: 第二处${seq}`))
+    expect(renderSourceResult(first).split('\n').at(-1)).toBe('往前：cursor=before:1　往后：cursor=after:3（memoryId 和其余参数照这次的带上）')
+    const next = ok(await executeSource({ ...args, anchor: 2, cursor: first.cursors.after, window: 3 }, ctx, { store, host }))
+    expect(next.sessionId).toBe('t')
+    expect(next.lines).toEqual([4, 5, 6].map(seq => `- [${seq}] user: 第二处${seq}`))
+  })
+
+  it('会话归属不明时只带 cursor 翻页：返回不可用，只读一次日志', async () => {
+    const log = sessionLog(events)
+    log.inheritedEventCount = undefined
+    const host = sourceHost({ s: log })
+    expect(await executeSource({ ...args, cursor: 'after:0' }, ctx, { store: await storeWith(), host })).toEqual({ kind: 'unavailable', memoryId: 'mem_a', reason: '这个会话分不清哪些内容是它自己的，只能围绕出处读' })
+    expect(host.readSessionLog).toHaveBeenCalledTimes(1)
+  })
+})
+
+it.each([
+  [1, 's'],
+  [2, 't'],
+] as const)('按出处 %i 找到命中后照「看前后文」提示发（其余参数照带，含 anchor）：读的是同一个出处的会话，那页含命中那条', async (anchorNumber, sessionId) => {
+  const store = await storeWith(record({ sourceTrail: [anchor('s'), anchor('t')] }))
+  const log = (name: string) => sessionLog(Array.from({ length: 10 }, (_, seq) => user(seq, seq === 5 ? `${name} needle` : `${name}${seq}`)))
+  const host = sourceHost({ s: log('第一处'), t: log('第二处') })
+  const request = anchorNumber === 1 ? args : { ...args, anchor: anchorNumber }
+  const found = renderSourceResult(await executeSource({ ...request, mode: 'find', query: 'needle' }, ctx, { store, host })).split('\n').at(-1)!
+  expect(found).toBe('看某一处的前后文：去掉 mode 和 query，带上 cursor=before:6（或 after:4），memoryId 和其余参数照这次的带上')
+  for (const cursor of found.match(/(before|after):\d+/g)!) {
+    const page = ok(await executeSource({ ...request, cursor }, ctx, { store, host }))
+    expect(page.sessionId).toBe(sessionId)
+    expect(page.lines).toContain(`- [5] user: ${sessionId === 's' ? '第一处' : '第二处'} needle`)
+  }
+})
+
+it('按记忆出处翻页带了 query 被拒后，照说明里按关键词找那句带 memoryId、mode: find 和 query 重发一次就通过', async () => {
+  const deps = { store: await storeWith(), host: sourceHost({ s: sessionLog([user(1, 'x 正文')]) }) }
+  expect(await executeSource({ ...args, cursor: 'before:5', window: 3, query: 'x' }, ctx, deps)).toMatchObject({ kind: 'rejected', reason: `query 是按关键词找用的。${FIND_GUIDE('memoryId')}；${PAGE_GUIDE('memoryId')}` })
+  expect(ok(await executeSource({ ...args, mode: 'find', query: 'x' }, ctx, deps)).lines).toEqual(['- [1] user: x 正文'])
+})
+
+it('按记忆出处开窗配 query 又带着 anchor 和 include: all：照说明里按关键词找那句发（anchor、include 照带），读到工具里的那处命中', async () => {
+  const host = sourceHost({ s: sessionLog([user(1, '问'), event(2, 'tool/call', { name: 'read', arguments: '{}' }), event(3, 'tool/result', { message: { content: [{ type: 'text', text: '工具里的词' }] } })]) })
+  const deps = { store: await storeWith(), host }
+  expect(await executeSource({ ...args, anchor: 1, query: '词', include: 'all', window: 6 }, ctx, deps)).toMatchObject({ kind: 'rejected', reason: `query 是按关键词找用的。${FIND_GUIDE('memoryId、anchor')}；${WINDOW_GUIDE('memoryId、anchor')}` })
+  expect(ok(await executeSource({ ...args, anchor: 1, mode: 'find', query: '词', include: 'all' }, ctx, deps)).lines).toEqual(['- [3] tool: 工具里的词'])
 })
