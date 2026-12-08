@@ -241,13 +241,19 @@ Upgrading from 0.2.0:
   reference. `memory_source` with `messageRef` shows the message's turn with
   the turn before and the turn after it, with cursors for paging; a message
   longer than 8,000 characters is read on with the `offset` the result gives.
-- Adding `window`, `mode: page` with a cursor, `mode: find` with `query`, or
-  `include: all` to a reference reads the conversation's events instead: a
-  window of up to 24 events around the message, paging in both directions,
-  text search, and tool calls with their results (a window around a tool
-  message always includes them). In a window the referenced message still
-  gets up to 8,000 characters; other entries, and every entry when paging or
-  searching, are cut at 400 characters.
+  To page or read on, add the `cursor` or `offset` a result gives to the
+  previous call; a leftover `window`, `mode: window` or `include` is
+  accepted, and combinations that ask for two things at once (such as
+  `offset` with `query`) are refused with a note on what to send.
+- Adding `window`, a cursor, `mode: find` with `query`, or `include: all` to
+  a reference reads the conversation's events instead: a window of up to 24
+  events around the message, paging in both directions with `window` setting
+  the page size (24 by default), text search, and tool calls with their
+  results. A reference to a tool call or result is read only with
+  `include: all` or with `search.dialogueToolResults` on; otherwise the call
+  is refused with a note to add `include: all`. In a window the referenced
+  message still gets up to 8,000 characters; other entries, and every entry
+  when paging or searching, are cut at 400 characters.
 - `memoryId` and `messageRef` cannot be given together, and references return
   nothing while both past-conversation search and source quotes are off.
 
