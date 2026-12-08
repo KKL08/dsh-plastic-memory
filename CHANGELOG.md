@@ -186,6 +186,12 @@ Upgrading from 0.2.0:
   Memories only.
   After three searches of past conversations in a row, results hold memories
   only and say so until a new turn or a call to another tool.
+- When the past-conversation part of a search does not finish within its
+  time limit, the result holds memories only and says that searching again
+  can bring the quotes back.
+- While no memory has been saved yet and Search strategy includes past
+  conversations, the note a chat gets at its start says that `memory_search`
+  can search them.
 - A memory asked for by id and the top three memories in a search result that
   match every search word carry the exchange they were saved from, your
   message and the assistant's reply, up to about 1,000 tokens per search
@@ -193,7 +199,9 @@ Upgrading from 0.2.0:
   exchange matches poorly, or the memory came from a whole conversation, a
   clearly better nearby turn is quoted too, marked as a guessed source. When
   no source can be shown, for example because the conversation was deleted or
-  marked never to be reviewed, the result says so.
+  marked never to be reviewed, the result says so. A quoted message that
+  only repeats the memory's text, ignoring case, whitespace and full- or
+  half-width forms, is replaced by a short note.
 - Each message appears once in a result: a message holding every search word
   that belongs to an exchange already quoted under a memory joins that quote,
   and one holding only some of the words is not listed separately. Messages
@@ -432,6 +440,11 @@ Upgrading from 0.2.0:
 - `memory_search` no longer requires `query`: a search gives `query`, `types`,
   `topic` or `id`, and a combination that does not fit says which parameters
   conflict.
+- The `memory_search` description and result notes say that a search word
+  found inside a longer word counts as a match (`deploy` matches
+  `deployment`), and that memories listed last, marked 仅子串命中, are ones
+  where no search word matched and only fragments of the query text matched
+  literally, for example in the memory id.
 
 #### Saving
 - `memory_save` refuses a new memory only when it is almost word for word an
