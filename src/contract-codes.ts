@@ -70,7 +70,6 @@ export type GroupAcceptSkipCode =
 export type WarningCode =
   | 'facts-dropped'          // 更新后正文里消失的数字、日期、专名、路径（遮盖后列出），只提示不拦
   | 'refine-shrank'          // 声明细化却删掉了一大段原文，附改前快照
-  | 'turn-third-save'        // 同一轮新建到第三条，提示并成一条、先找已有的
   | 'content-long'           // 正文超过 2000 字符，提示按状态或事件拆开
   | 'update-global-candidate' // update 填 global：scope 不变，标记为提升候选
   | 'update-scope-kept'       // update 填了与目标不同的 scope：保持原 scope

@@ -4,7 +4,8 @@ import { buildTypeRegistry, BUILTIN_TYPES, PRESET_TYPES } from '../src/type-regi
 import { CHANGE_KIND_QUESTIONS } from '../src/change.ts'
 import { changeKindGuide } from '../src/pipeline.ts'
 import { CHANGE_KINDS } from '../src/record-schema.ts'
-import { CONTENT_LENGTH_HINT, TURN_CREATE_HINT_AT } from '../src/save-signals.ts'
+import { CONTENT_LENGTH_HINT, contentLongText } from '../src/save-signals.ts'
+import { similarGuide } from '../src/create-gate.ts'
 import { createSaveTool, SAVE_MESSAGE_REF_DESCRIPTION } from '../src/tools/save-tool.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -33,7 +34,7 @@ const parameters = () => saveTool().parameters as unknown as { properties: Recor
 describe('保存说明的结构', () => {
   it('依次有：记什么和留在会话里的、粒度、状态页与关联、决定四项、更新先分流再问三个问题、作用域与指令文件', () => {
     const text = guide(office.renderSaveDescription())
-    const order = ['守门一问', '步骤级进度', '一条记忆写一个主题下的一个状态或一件事', '状态页', '记一项决定时', '只补挂关联、前提或只改主题时', '先确认目标记忆和改动性质', CHANGE_KIND_QUESTIONS, 'scope 默认填 workspace', 'AGENTS.md、CLAUDE.md 这类指令文件']
+    const order = ['守门一问', '步骤级进度', '一条记忆只写一个状态或一件事', '状态页', '记一项决定时', '只补挂关联、前提或只改主题时', '先确认目标记忆和改动性质', CHANGE_KIND_QUESTIONS, 'scope 默认填 workspace', 'AGENTS.md、CLAUDE.md 这类指令文件']
     const at = order.map(anchor => text.indexOf(anchor))
     expect(at.every(i => i >= 0), JSON.stringify(at)).toBe(true)
     expect([...at].sort((a, b) => a - b)).toEqual(at)
@@ -61,14 +62,27 @@ describe('保存说明的结构', () => {
     expect(text).toMatch(/分不清新旧先后的信息不算更新[^；]*；确认当前状态已经变了[^；]*照常更新/)
   })
 
-  it('从检索到的过往原话里提炼记忆时，先判断背景是否完整，并把引用填进 messageRef', () => {
-    expect(guide(office.renderSaveDescription())).toContain('新建前先用 memory_search 找已有的，能并进去的就更新那条。从检索到的过往原话里提炼记忆、打算保存时，先分析原话的背景是否完整（例如谁、在什么情况下、定了什么），再考虑作为新记忆写入，并把那条原话的引用填进 messageRef，留下原文出处指引。')
+  it('已有记忆的更新补充就更新；相关但另一件事新建并归到相关主题；从过往原话提炼时先判断背景是否完整，并把引用填进 messageRef', () => {
+    expect(guide(office.renderSaveDescription())).toContain('要记的内容如果是某条已有记忆的更新补充（状态变化、细节等）时，更新已有记忆。和已有记忆相关、但是属于另一件事，可以在新建记忆时候 topic 填那条记忆所在的主题，让它们归在一类。拿不准有没有已有的，先用 memory_search 查一下。如果在使用原话检索时候打算从过往原话里提炼记忆，先分析原话的背景是否完整（例如：谁、在什么情况下、定了什么），再按上面的判断新建或更新，并把那条原话的引用填进 messageRef，留下原文出处指引。')
   })
 
-  it('粒度提示的条数和字符数取自保存时提示用的常量', () => {
+  it('正文过长的提示和保存说明说法一致：一条记忆只写一个状态或一件事', () => {
+    expect(contentLongText(2001)).toContain('一条记忆只写一个状态或一件事；')
+  })
+
+  it('粒度：同一次要记的内容按场景和变化拆分；提示只说正文过长，字符数取自保存时提示用的常量，不再提同一轮新建的条数', () => {
     const text = guide(office.renderSaveDescription())
-    expect(text).toContain(`第 ${TURN_CREATE_HINT_AT} 条`)
-    expect(text).toContain(`${CONTENT_LENGTH_HINT} 字符`)
+    expect(text).toContain('一条记忆只写一个状态或一件事。同一次要记的内容，两部分会在不同场景下用到、或会各自变化时分成两条，拿不准就并成一条；')
+    expect(text).toContain(`正文超过 ${CONTENT_LENGTH_HINT} 字符时，结果里会提示，看到提示就按这几条检查要不要拆。`)
+    expect(text).not.toContain('同一轮新建到')
+  })
+
+  it('新建后列出相近记忆：相关的另一件事可以挂关联或归到那条的主题，两种调用的参数和参数说明一致', () => {
+    const { properties } = parameters()
+    expect(properties.related!.description).toContain('只传 id、sourceMode 和 related')
+    expect(properties.topic!.description).toContain('只传 id、sourceMode 和 topic')
+    expect(similarGuide(false)).toContain('是相关的另一件事（比如这条决定改变了某个项目的现状），对新记忆再调一次 update：只传 id、sourceMode 和 related 挂上去，或只传 id、sourceMode 和 topic 归到那条所在的主题；无关的不用处理。')
+    expect(similarGuide(true)).toBe('和其中某条是同一件事时，在回复里向委派方说明（带上 id）。')
   })
 
   it('用户说「这个仓库」「这个项目」时存项目记忆；和指令文件矛盾时当场告诉用户，由主模型改文件', () => {

@@ -273,8 +273,7 @@ Upgrading from 0.2.0:
   and their source records who opened the turn and what backs them.
 - After an update, `memory_save` lists numbers, dates, names and paths that
   are no longer in the memory and flags a refinement that removed much of the
-  text. It also suggests combining memories when one turn creates a third, and
-  splitting a memory longer than 2,000 characters.
+  text. It also suggests splitting a memory longer than 2,000 characters.
 - `memory_confirm` with `action: accept-subagent` takes `memoryIds` to accept
   a sub-agent's batch at once. The result groups them by topic, marks
   near-duplicates and overlaps, and lists any it could not accept with the
@@ -460,12 +459,14 @@ Upgrading from 0.2.0:
   existing one, ignoring spaces and punctuation, and names that memory and
   three ways forward; other new memories are saved, with up to five similar
   ones listed so the model can update one instead.
-- `memory_save` guides the assistant to keep one topic, state or event per
-  memory and to update it when things change, so the earlier state stays as a
-  version. Decisions are saved with reasons, rejected options and premises and
-  linked to the memory that tracks their project, and a memory that
-  contradicts `AGENTS.md` or `CLAUDE.md` is pointed out on the spot; a
-  decision type you edited keeps your wording.
+- `memory_save` guides the assistant to keep one state or event per memory
+  and to update it when things change, so the earlier state stays as a
+  version; something related but separate is saved as a new memory, which
+  can go under the related memory's topic. Decisions are saved with
+  reasons, rejected options and premises and linked to the memory that
+  tracks their project, and a memory that contradicts `AGENTS.md` or
+  `CLAUDE.md` is pointed out on the spot; a decision type you edited keeps
+  your wording.
 - A model update to a memory's text no longer counts as confirming it, unless
   you stated the new content or the situation changed; noting that the same
   thing came up again does count. The "not confirmed in a while" reminder
