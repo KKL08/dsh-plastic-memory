@@ -382,7 +382,8 @@ it('命中项数相同时，标识符不靠重复短语计分排到分数更好�
   const score = (phrases: string[]) => db.search(gen, columns.flatMap(column => phrases.map(phrase => `${column} : "${phrase}"`)).join(' OR '), { sessionIds: sessions, limit: 10, weights: DIALOGUE_BM25_WEIGHTS })[0]!.score
   const identifierScore = score(['retry delay ms', 'retrydelayms'])
   const duplicatedScore = score(['retry delay ms', 'retrydelayms', 'retry_delay_ms'])
-  expect(result.messages[1]!.score).toBe(identifierScore)
+  // 查询式里短语的先后不影响命中，只会让 bm25 的浮点和差在最后一位；比到小数点后十位，仍区分得出多算一个重复短语的分数
+  expect(result.messages[1]!.score).toBeCloseTo(identifierScore, 10)
   expect(result.messages[0]!.score).toBeLessThan(identifierScore)
   expect(result.messages[0]!.score).toBeGreaterThan(duplicatedScore)
 })
