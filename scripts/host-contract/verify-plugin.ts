@@ -51,6 +51,7 @@ import { readIndexFiles } from '../../src/storage/index-store.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { readIndex } from '../../src/topic-index.ts'
 import { dialogueNote } from '../../src/search/dialogue-format.ts'
+import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
@@ -922,6 +923,20 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       return { ok: s.kind === 'ok' && s.memoryId === r.record.id && readOriginal && snapshotJsonValue(s) !== undefined, detail: `kind=${s.kind} sessionId=${s.sessionId} readOriginal=${readOriginal} lines=${JSON.stringify(s.lines)}` }
     })
 
+    await attempt('DIALOGUE-CONTEXT-NODES', async () => {
+      const exec = mkExec(wsA)
+      const session = exec.agent.session as SessionLike
+      session.append('turn/start', { turn: 1 })
+      const message = session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '检索时这句已经在当前上下文里' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      const host = createCordisHostSession({ lookup: key => ctx.get(key), logger: { warn() {} }, resolveCwd: async cwd => cwd })
+      const context = await host.contextOf(exec as never)
+      const nodes = context.session.handle?.surface.nodes
+      return {
+        ok: Array.isArray(nodes) && nodes.every(Number.isInteger) && nodes.includes(message.seq),
+        detail: `userSeq=${message.seq} nodes=${JSON.stringify(nodes)}`,
+      }
+    })
+
     // H13 证据锚起点来自宿主 turnBoundary 投影：先开一轮并结束，再开第二轮，起点必须落在第二个
     // turn/start（seq > 0，区分「投影正常」与「服务缺席退回 0」）；终点是 save 时刻的 session.seq - 1；
     // 下钻从起点向后开窗，命中当轮用户原话。
@@ -1308,10 +1323,13 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const hits = records.search(readiness.gen, tokenizer.match('dialoguereferenceprobe')!.all, { limit: 10, weights: DIALOGUE_BM25_WEIGHTS })
         const fromSchedule = records.search(readiness.gen, tokenizer.match('定时任务')!.all, { limit: 10, weights: DIALOGUE_BM25_WEIGHTS })
         const hit = hits.find(h => h.sessionId === pid)
+        const hitText = hit === undefined ? undefined : records.indexedSegmentsOf(readiness.gen, hit.sessionId, hit.seq, MESSAGE_INDEX_RULE).segments.map(s => s.text).join('')
         const sidecar = new SidecarStore({ root: probeRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
         const memoryStore = new MemoryStore(new FileTable({ root: probeRoot, stats: sidecar.recallStats }), quiet, sidecar.recallStats)
         const noReview = { sessionIds: async () => new Set<string>() }
-        const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: probeParent, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
+        // 从同项目的另一会话检索，目标消息不在本次调用的上下文中。
+        const searchSession = sessions.create(undefined, { meta: { cwd } })
+        const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: searchSession, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
           store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
           dialogue: { store: records, catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
         })
@@ -1321,8 +1339,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         })
         const expanded = source !== undefined && source.kind === 'ok' && renderSourceResult(source).includes('H22 用户本人发的消息 dialoguereferenceprobe')
         return {
-          ok: hit?.text === 'H22 用户本人发的消息 dialoguereferenceprobe' && hit.speaker === 'user' && fromSchedule.length === 0 && readiness.isCaughtUp && builtStatus === 'ready' && expanded,
-          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hit?.text)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded}`,
+          ok: hitText === 'H22 用户本人发的消息 dialoguereferenceprobe' && hit?.speaker === 'user' && fromSchedule.length === 0 && readiness.isCaughtUp && builtStatus === 'ready' && expanded,
+          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hitText)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded}`,
         }
       } finally {
         catchup.stop()

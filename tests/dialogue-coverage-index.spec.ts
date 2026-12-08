@@ -12,7 +12,7 @@ import { sqliteProbe } from './helpers/sqlite-probe.ts'
 
 // 检索前追赶收尾的覆盖情况（coverage）：结果和原来的算法逐项相同；查「库里最晚一段的时刻」不扫这一代的全部段。
 // 「原来的算法」是下面 coverageByScan 里的三条查询原样，在同一个库文件上另开一个连接执行，当对照。
-// 「上一版留下的库」按上一版建库的语句在临时目录里现建，结构版本号同样是 1。
+// 「补索引之前留下的库」按补索引之前的建库语句在临时目录里现建，结构版本号和现在相同。
 
 let dir: string
 let opened: DialogueRecordStore[] = []
@@ -62,37 +62,37 @@ function segmentIndexes(raw: DatabaseSync): Array<{ name: string; columns: strin
 const isGenAtIndex = (index: { columns: string[] }) => index.columns[0] === 'gen' && index.columns[1] === 'at'
 
 const seg = (seq: number, at: number | undefined, text = `alpha ${seq}`): DialogueSegmentInput =>
-  ({ turnSeq: 0, seq, segment: 0, ...(at !== undefined ? { at } : {}), speaker: 'user', text, w: text, b: text, c: '' })
+  ({ turnSeq: 0, seq, segment: 0, ...(at !== undefined ? { at } : {}), speaker: 'user', text })
 
 function addSession(store: DialogueRecordStore, gen: number, sessionId: string, segments: DialogueSegmentInput[]) {
   const started = store.startSession(gen, sessionId, { cwd: '/w/app', isSubagent: false })
   if (started === undefined) throw new Error('夹具：这一代不在')
-  const ok = store.commitBatch({ gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: started.watermark, watermark: segments.length, segments, turns: [{ turnSeq: 0 }] })
+  const ok = store.commitBatch({ gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: started.watermark, watermark: segments.length, segments, index: segments.map(s => ({ seq: s.seq, w: s.text, b: s.text, c: '' })), turns: [{ turnSeq: 0 }] })
   if (!ok) throw new Error('夹具：提交没进去')
 }
 
-/** 上一版建库的语句：表和列与现在相同，段表上只有唯一约束带的那个索引。 */
+/** 补这个索引之前建库的语句：表和列与现在相同、结构版本号也相同，段表上只有唯一约束带的那个索引。 */
 const PREVIOUS_SCHEMA = [
   'CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
   'CREATE TABLE generations(gen INTEGER PRIMARY KEY, segment_rule INTEGER NOT NULL, tokenizer INTEGER NOT NULL, intake INTEGER NOT NULL, dictionary TEXT NOT NULL, is_read INTEGER NOT NULL, is_complete INTEGER NOT NULL, w_rewrite_after INTEGER)',
   'CREATE TABLE sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, log_size INTEGER, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))',
   'CREATE TABLE segments(id INTEGER PRIMARY KEY AUTOINCREMENT, gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, seq INTEGER NOT NULL, segment INTEGER NOT NULL, at REAL, speaker TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(gen, session_id, seq, segment))',
-  "CREATE VIRTUAL TABLE segments_fts USING fts5(w, b, c, tokenize = 'unicode61')",
+  "CREATE VIRTUAL TABLE messages_fts USING fts5(w, b, c, tokenize = 'unicode61')",
   'CREATE TABLE turns(gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, at REAL, PRIMARY KEY(gen, session_id, turn_seq))',
   'CREATE TABLE queue(position INTEGER PRIMARY KEY, gen INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(gen, session_id))',
 ]
 
-/** 上一版留下的库：建好的一代，一个会话、segmentCount 段，最晚一段在 segmentCount * 10。 */
+/** 补索引之前留下的库：建好的一代，一个会话、segmentCount 条单段消息，最晚一段在 segmentCount * 10。 */
 function previousVersionStore(segmentCount: number): void {
   const raw = new DatabaseSync(storePath())
   raw.exec('PRAGMA journal_mode = TRUNCATE')
   for (const sql of PREVIOUS_SCHEMA) raw.exec(sql)
-  raw.exec('PRAGMA user_version = 1')
+  raw.exec('PRAGMA user_version = 2')
   raw.prepare("INSERT INTO meta(key, value) VALUES ('session_store', ?), ('last_gen', '1')").run(HOME)
   raw.exec("INSERT INTO generations(gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete) VALUES (1, 1, 1, 1, 'dict-1', 1, 1)")
   raw.exec("INSERT INTO sessions(gen, session_id, watermark, revision, cwd, is_subagent, log_size, is_removed) VALUES (1, 's1', 0, 7, '/w/app', 0, NULL, 0)")
   const segment = raw.prepare("INSERT INTO segments(gen, session_id, turn_seq, seq, segment, at, speaker, text) VALUES (1, 's1', 0, ?, 0, ?, 'user', ?)")
-  const fts = raw.prepare('INSERT INTO segments_fts(rowid, w, b, c) VALUES (?, ?, ?, ?)')
+  const fts = raw.prepare('INSERT INTO messages_fts(rowid, w, b, c) VALUES (?, ?, ?, ?)')
   raw.exec('BEGIN')
   for (let i = 1; i <= segmentCount; i++) {
     const { lastInsertRowid } = segment.run(i, i * 10, `alpha ${i}`)
@@ -170,8 +170,8 @@ describe('覆盖情况和原来的算法逐项相同', () => {
   })
 })
 
-describe('上一版留下的库', () => {
-  it('打开时补上按代、时刻排的索引：结构版本号还是 1，原有的段一行不少，覆盖情况和检索都照旧', () => {
+describe('补索引之前留下的库', () => {
+  it('打开时补上按代、时刻排的索引：结构版本号不变，原有的段一行不少，覆盖情况和检索都照旧', () => {
     previousVersionStore(200)
     const store = open()
     expect(store.state()).toMatchObject({ status: 'ready', read: { gen: 1 } })
@@ -179,15 +179,15 @@ describe('上一版留下的库', () => {
     expect(store.search(1, 'alpha', { limit: 500, weights: [4, 2, 1] })).toHaveLength(200)
     const raw = rawOf()
     expect(segmentIndexes(raw).some(isGenAtIndex)).toBe(true)
-    expect((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(1)
+    expect((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2)
     expect((raw.prepare('SELECT COUNT(*) AS n FROM segments').get() as { n: number }).n).toBe(200)
   })
 
-  it('上一版的进程接着往同一个库里写段、删段：覆盖情况跟着变，和原来的算法相同', () => {
+  it('不知道这个索引的进程接着往同一个库里写段、删段：覆盖情况跟着变，和原来的算法相同', () => {
     previousVersionStore(20)
     const store = open()
     expect(store.coverage(1).coveredUntil).toBe(200)
-    // 上一版不知道这个索引：它照自己的语句写，索引由 SQLite 跟着维护
+    // 那个进程不知道这个索引：它照自己的语句写，索引由 SQLite 跟着维护
     const raw = rawOf()
     raw.prepare("INSERT INTO segments(gen, session_id, turn_seq, seq, segment, at, speaker, text) VALUES (1, 's1', 0, 21, 0, 50000, 'user', 'alpha 21')").run()
     expect(store.coverage(1)).toEqual(coverageByScan(raw, 1))

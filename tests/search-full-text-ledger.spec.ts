@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { FullTextLedger } from '../src/search/full-text-ledger.ts'
+import { segmentKey } from '../src/search/dialogue-rank.ts'
 import { executeSearch, renderSearchResult, IN_SNAPSHOT_NOTE, type SearchArgs, type SearchToolDeps } from '../src/tools/search.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotCache } from '../src/runtime.ts'
@@ -234,5 +235,67 @@ describe('会话内全文账本', () => {
     expect((await e.search({ query: 'needle' })).hits[0]!.content).toBe(m.content)
     e.state.service = { config: { thresholdChars: length } }
     expect((await e.search({ query: 'needle' })).hits[0]!.content).toBe(NOTE)
+  })
+})
+
+describe('原话段账本', () => {
+  const segment = { sessionId: 'past', seq: 11, segment: 0, text: '写锁要在提交前拿' }
+  const entry = { key: segmentKey(segment), text: segment.text }
+
+  it('登记过、正文相同、当时输出不超过这次的阈值才算给过', () => {
+    const ledger = new FullTextLedger()
+    const session = {}
+    expect(ledger.hasSegment(session, segment, Infinity)).toBe(false)
+    ledger.recordSegments(session, [entry], 500)
+    expect(ledger.hasSegment(session, segment, 500)).toBe(true)
+    expect(ledger.hasSegment(session, segment, Infinity)).toBe(true)
+    // 阈值调小到当时的输出放不下：那份输出会被裁，不算给过
+    expect(ledger.hasSegment(session, segment, 499)).toBe(false)
+  })
+
+  it('同一段的正文变了算没给过，身份相同正文不同的覆盖旧项', () => {
+    const ledger = new FullTextLedger()
+    const session = {}
+    ledger.recordSegments(session, [entry], 100)
+    expect(ledger.hasSegment(session, { ...segment, text: '写锁要在提交后拿' }, Infinity)).toBe(false)
+    ledger.recordSegments(session, [{ key: entry.key, text: '写锁要在提交后拿' }], 100)
+    expect(ledger.hasSegment(session, { ...segment, text: '写锁要在提交后拿' }, Infinity)).toBe(true)
+    expect(ledger.hasSegment(session, segment, Infinity)).toBe(false)
+  })
+
+  it('身份按会话、序号、段号区分，正文相同的别的段不算给过', () => {
+    const ledger = new FullTextLedger()
+    const session = {}
+    ledger.recordSegments(session, [entry], 100)
+    for (const other of [{ ...segment, segment: 1 }, { ...segment, seq: 12 }, { ...segment, sessionId: 'other' }]) {
+      expect(ledger.hasSegment(session, other, Infinity)).toBe(false)
+    }
+  })
+
+  it('清空时记忆条目和原话段两张表一起清，别的会话不受影响', () => {
+    const ledger = new FullTextLedger()
+    const session = {}
+    const other = {}
+    const m = record({ id: 'mem_a', content: 'needle 正文' })
+    for (const s of [session, other]) {
+      ledger.record(s, [m], 100)
+      ledger.recordSegments(s, [entry], 100)
+    }
+    ledger.clear(session)
+    expect(ledger.has(session, m, Infinity)).toBe(false)
+    expect(ledger.hasSegment(session, segment, Infinity)).toBe(false)
+    expect(ledger.has(other, m, Infinity)).toBe(true)
+    expect(ledger.hasSegment(other, segment, Infinity)).toBe(true)
+  })
+
+  it('只登记原话段不影响记忆条目的判定，反之亦然', () => {
+    const ledger = new FullTextLedger()
+    const session = {}
+    const m = record({ id: 'mem_a', content: 'needle 正文' })
+    ledger.recordSegments(session, [entry], 100)
+    expect(ledger.has(session, m, Infinity)).toBe(false)
+    const fresh = {}
+    ledger.record(fresh, [m], 100)
+    expect(ledger.hasSegment(fresh, segment, Infinity)).toBe(false)
   })
 })

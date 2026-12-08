@@ -1,3 +1,4 @@
+import { createContextFilter } from '../src/tools/dialogue-search.ts'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,11 +10,12 @@ import { ANCHOR_TURN_MISMATCH_NOTE, GUESSED_SOURCE_MARK } from '../src/search/di
 import { quoteMemories, type MemoryQuoteDeps } from '../src/tools/memory-quotes.ts'
 import type { SourceAnchor } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
 const memory = '部署脚本先跑数据库迁移再重启服务'
 const anchor = (start: number, end = start + 2): SourceAnchor => ({ sessionId: 's', eventRange: [start, end], at: 1000 + start, change: 'create', sourceMode: 'user-explicit' })
-const item = (id: string, anchors: SourceAnchor[], content = memory) => ({ record: record({ id, content, scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: anchors[0]!.eventRange, sourceMode: 'user-explicit' }, sourceTrail: anchors }) })
+const item = (id: string, anchors: SourceAnchor[], content = memory) => ({ tier: 'all' as const, record: record({ id, content, scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: anchors[0]!.eventRange, sourceMode: 'user-explicit' }, sourceTrail: anchors }) })
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => {
@@ -27,7 +29,7 @@ function setup(texts: string[]) {
   const started = db.startSession(1, 's', { cwd: '/proj', isSubagent: false })!
   const turns = texts.map((_, i) => ({ turnSeq: (i + 1) * 10, at: 1000 + (i + 1) * 10 }))
   expect(db.commitBatch({ gen: 1, sessionId: 's', revision: started.revision, dictionary: 'dict', fromWatermark: started.watermark, watermark: texts.length * 10 + 2,
-    turns, segments: texts.map((text, i) => ({ turnSeq: turns[i]!.turnSeq, seq: turns[i]!.turnSeq + 1, segment: 0, at: turns[i]!.at + 1, speaker: 'user', text, ...tokenizer.columns(text) })),
+    turns, ...messageBatch(texts.map((text, i) => ({ turnSeq: turns[i]!.turnSeq, seq: turns[i]!.turnSeq + 1, segment: 0, at: turns[i]!.at + 1, speaker: 'user', text })), tokenizer),
   })).toBe(true)
   db.completeBuild(1)
   const reads: number[][] = []
@@ -40,7 +42,7 @@ function setup(texts: string[]) {
   const deps: MemoryQuoteDeps = { store, tokenizer: async () => tokenizer, isOutOfScope: () => false,
     sessionTable: async () => ({ isComplete: true, get: () => ({ workspacePath: '/proj', isSubagent: false }), isMarkedNoReview: () => false }),
   }
-  return { reads, turnReads: () => turnReads, run: (items: ReturnType<typeof item>[]) => quoteMemories(items, '', { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }, deps) }
+  return { reads, turnReads: () => turnReads, run: (items: ReturnType<typeof item>[]) => quoteMemories(items, '', { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }, deps, createContextFilter({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } })) }
 }
 
 it.each([0, 3])('起点 %s 无法定位时只读取覆盖范围内最近二十轮', async start => {

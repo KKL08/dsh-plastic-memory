@@ -83,7 +83,7 @@ const SAMPLES: ReadonlyArray<readonly [string, IdentifierForms | undefined, stri
 
 describe('标识符的拆分形式和拼合形式', () => {
   it.each(SAMPLES)('固定样例 %s 的拆分结果和 w、b 两列保持一致，缺 jieba 时 b 列照样追加', async (input, expected, column) => {
-    expect(DIALOGUE_TOKENIZER_VERSION).toBe(2)
+    expect(DIALOGUE_TOKENIZER_VERSION).toBe(3)
     expect(identifierForms(input)).toEqual(expected)
     const normal = await tokenizerOf(fakeLoader)
     expect(normal.tokenizerVersion).toBe(DIALOGUE_TOKENIZER_VERSION)
@@ -133,6 +133,53 @@ const CROSS: ReadonlyArray<readonly [string, string]> = [
 
 for (const { mode, loader } of modes) {
   describe(`${mode}：跨写法互搜`, () => {
+    it('种子 173 的 240 个 ASCII 标识符去重前后在 unicode61 表中逐行命中相同', async () => {
+      const tokenizer = await tokenizerOf(loader)
+      let seed = 173
+      const random = (max: number) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        return Math.floor(seed / 4294967296 * max)
+      }
+      const identifiers = new Set<string>()
+      while (identifiers.size < 240) {
+        const parts = Array.from({ length: 2 + random(2) }, () => {
+          const letters = Array.from({ length: 2 + random(4) }, () => String.fromCharCode(97 + random(26))).join('')
+          return (random(2) ? letters[0]!.toUpperCase() + letters.slice(1) : letters) + (random(2) ? String(random(100)) : '')
+        })
+        identifiers.add(parts.join(['_', '.', '-'][random(3)]!))
+      }
+      for (const pattern of [/[a-z]/, /[A-Z]/, /[0-9]/, /_/, /\./, /-/]) expect([...identifiers].join('')).toMatch(pattern)
+      const samples = [...identifiers].map(raw => {
+        const split = identifierForms(raw)!
+        expect(split).toBeDefined()
+        return { raw, phrases: [split.parts.join(' '), split.joined, raw.toLowerCase()] }
+      })
+      // 每列分别放原样、拆分、拼合及倒序干扰行，不依赖新入库的追加规则来掩盖旧列漏召回。
+      const search = table(samples.flatMap(({ raw, phrases }) => [...phrases, phrases[0]!.split(' ').reverse().join(' ')].flatMap((text, i) =>
+        ['w', 'b'].map(column => ({ raw: `${raw}:${i}:${column}`, columns: { w: '', b: '', c: '', [column]: text } })))))
+      for (const { raw, phrases } of samples) {
+        const columns = tokenizer.degraded ? ['b'] : ['w', 'b']
+        const before = `(${columns.flatMap(column => phrases.map(phrase => `${column} : "${phrase}"`)).join(' OR ')})`
+        const expected = search(before)
+        expect(expected.length).toBeGreaterThan(0)
+        expect(search(tokenizer.match(raw)!.all)).toEqual(expected)
+      }
+    })
+
+    it.each([
+      ['foo_q\u0301bar', ['foo q bar', 'fooqbar', 'foo_q\u0301bar']],
+      ['café_name', ['café name', 'caféname', 'café_name']],
+      ['Привет_Мир2', ['привет мир 2', 'приветмир2', 'привет_мир2']],
+      ['foo\uE000bar', ['foo bar', 'foobar', 'foo\uE000bar']],
+    ] as const)('含非 ASCII 的 %s 查询式与旧式逐字相同', async (raw, phrases) => {
+      const tokenizer = await tokenizerOf(loader)
+      // 固定短语取自改动前分词器的实际输出，不用当前拆分函数生成期望。
+      const columns = tokenizer.degraded ? ['b'] : ['w', 'b']
+      const expression = `(${columns.flatMap(column => phrases.map(phrase => `${column} : "${phrase}"`)).join(' OR ')})`
+      const whole = `(${phrases.map(phrase => `w : "${phrase}"`).join(' OR ')})`
+      expect(tokenizer.match(raw)).toEqual({ all: expression, any: expression, terms: [expression], ...tokenizer.degraded ? {} : { whole } })
+    })
+
     it.each(CROSS)('查询 %s 命中原文 %s', async (query, raw) => {
       expect(identifierForms('getUserName')).toEqual(forms('get', 'user', 'name'))
       const tokenizer = await tokenizerOf(loader)
@@ -239,3 +286,15 @@ for (const { mode, loader } of modes) {
     expect(hits).toEqual(Object.fromEntries(OLD_GENERATION.map(([query, , after]) => [query, after])))
   })
 }
+
+it.each([
+  ['retry_delay_ms', ['retry delay ms', 'retrydelayms']],
+  ['a.b', ['a b', 'ab']],
+  ['fooBar.baz', ['foo bar baz', 'foobarbaz', 'foobar.baz']],
+] as const)('标识符 %s 的查询短语按索引切词去重，拆分短语在前', async (query, phrases) => {
+  for (const loader of [fakeLoader, missingLoader]) {
+    const tokenizer = await tokenizerOf(loader)
+    const columns = tokenizer.degraded ? ['b'] : ['w', 'b']
+    expect(tokenizer.match(query)!.all).toBe(`(${columns.flatMap(column => phrases.map(phrase => `${column} : "${phrase}"`)).join(' OR ')})`)
+  }
+})

@@ -14,6 +14,7 @@ import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 let dir: string
 let db: DialogueRecordStore
@@ -25,7 +26,7 @@ afterEach(async () => { vi.useRealTimers(); db.close(); await rm(dir, { recursiv
 async function setup() {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const host = { ...sourceHost({ s: sessionLog([user(1, 'needle')]) }, { s: '会话标题' }),
-    contextOf: vi.fn(async () => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100 } })),
+    contextOf: vi.fn(async () => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
@@ -35,7 +36,7 @@ async function setup() {
   const gen = state.write.gen
   const session = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
   db.commitBatch({ gen, sessionId: 's', revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    segments: [{ seq: 1, turnSeq: 0, segment: 0, speaker: 'user', text: 'needle', ...tokenizer.columns('needle') }], turns: [{ turnSeq: 0 }] })
+    ...messageBatch([{ seq: 1, turnSeq: 0, segment: 0, speaker: 'user', text: 'needle' }], tokenizer), turns: [{ turnSeq: 0 }] })
   db.completeBuild(gen)
   const table = new InMemoryTable()
   const store = new MemoryStore(table, undefined, new InMemoryBatchKvTable())

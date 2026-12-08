@@ -1,191 +1,275 @@
-import type { DialogueHit } from '../storage/dialogue-records.ts'
+import type { DialogueSegmentRecord } from '../storage/dialogue-records.ts'
+import { words } from './dialogue-tokenizer.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { SearchTier } from './ranking.ts'
-import { estimateTokens } from '../snapshot.ts'
+import { estimateTokens, tokenTenths } from '../snapshot.ts'
 
 /** 原话段的稳定身份；不能靠正文去重，相同的话可能说过多次。 */
 export const segmentKey = (s: Pick<DialogueSegment, 'sessionId' | 'seq' | 'segment'>): string => JSON.stringify([s.sessionId, s.seq, s.segment])
-/** 装填所需的原文及定位信息，不包含库查询分数。 */
-export type DialogueSegment = Omit<DialogueHit, 'score' | 'cwd' | 'isSubagent'>
-/** 一轮只取最好段的分数，不因长消息段多而加分。 */
-export interface DialogueTurnCandidate {
-  sessionId: string
-  turnSeq: number
-  at: number | undefined
-  tier: SearchTier
-  score: number
-  hits: Array<DialogueHit & { tier: SearchTier }>
-  via: string[]
-  /** 融合后的名次（0 起）：有它时排序按它，不再比档位和分数。 */
-  rank?: number
+/** 装填所需的原文及定位信息。 */
+export type DialogueSegment = DialogueSegmentRecord
+/** 输出段的原始身份保留，hitTurnSeq 指向它为哪一轮命中服务。 */
+export interface FilledDialogueSegment extends DialogueSegment {
+  hitTurnSeq: number
+  isHit: boolean
+  matched: string[]
+  isClipped: boolean
 }
-/** 会话内按轮序号排列，best 单独保留供首轮配额使用。 */
-export interface DialogueSessionGroup { sessionId: string; turns: DialogueTurnCandidate[]; best: DialogueTurnCandidate }
-/** 邻居由执行器读取；纯装填函数只消费已放行的段。 */
-export interface NeighborSource {
-  adjacent(hit: DialogueSegment): readonly DialogueSegment[]
-  turns(turn: DialogueTurnCandidate): readonly DialogueSegment[]
-}
-/** 装填结果按原文段计费，省略数只统计命中轮。 */
-export interface DialogueFill { segments: DialogueSegment[]; usedTokens: number; omittedTurns: number; partialTurns: number }
 // 与记忆一路 TIER_ORDER 不同：原话的 substring 表示词都出现，只是未按整词命中，应优先于缺词。
 const DIALOGUE_TIER_ORDER: Record<SearchTier, number> = { all: 0, substring: 1, partial: 2 }
 const compare = (a: { tier: SearchTier; score: number }, b: { tier: SearchTier; score: number }) => DIALOGUE_TIER_ORDER[a.tier] - DIALOGUE_TIER_ORDER[b.tier] || a.score - b.score
-// unicode61 把下划线当分隔符，并折叠带单个变音符的拉丁字母。
-const words = (text: string) => [...text].map(ch => {
-  const decomposed = ch.normalize('NFD')
-  return /^\p{Script=Latin}\p{M}$/u.test(decomposed) ? decomposed[0]! : ch
-}).join('').match(/[\p{L}\p{N}\p{Co}]+/gu) ?? []
-const phraseIn = (column: string, phrase: string) => ` ${words(column).join(' ')} `.includes(` ${words(phrase).join(' ')} `)
+/** 含全部检索项：整词命中、子串命中及跨段凑齐都算。 */
+export const hasAllTerms = (tier: SearchTier): boolean => tier === 'all' || tier === 'substring'
 
 /** 查询词来自实际 FTS 表达式，保留分词器的停用词与降级口径。 */
 export function dialogueTerms(query: string, tokenizer: DialogueTokenizer): string[] {
   return (tokenizer.match(query)?.all.split(' AND ') ?? []).map(group => group.match(/"([^"]+)"/)?.[1] ?? '').filter(Boolean)
 }
-// 与 dialogueTerms 按同样的 AND 边界切组，保留短语所属列，避免把二元组短语当作整词命中。
-function dialogueTermForms(query: string, tokenizer: DialogueTokenizer) {
-  return (tokenizer.match(query)?.all.split(' AND ') ?? []).map(group =>
-    [...group.matchAll(/([wbc]) : "([^"]+)"/g)].map(match => ({ column: match[1]!, phrase: match[2]! })))
-}
-
-/** 给一组原文段分档；库命中用 bm25，同档的独立段用覆盖词数及短段优先。 */
-export function rankSegments<T extends { text: string }>(segments: readonly T[], query: string, tokenizer: DialogueTokenizer): Array<{ segment: T; tier: SearchTier; matched: string[] }> {
-  const terms = dialogueTerms(query, tokenizer)
-  const groups = dialogueTermForms(query, tokenizer)
-  return segments.map(segment => {
-    const columns = tokenizer.columns(segment.text)
-    // 单字组只有 c 列一项，它在 w 列里单独成词同样算整词命中；b 列的二元组短语不拿来比 w 列
-    const whole = groups.map(forms => forms.some(({ column, phrase }) => column !== 'b' && phraseIn(columns.w, phrase)))
-    const present = groups.map((forms, i) => whole[i] || forms.some(({ column, phrase }) => (column === 'b' && phraseIn(columns.b, phrase)) || (column === 'c' && words(phrase).length === 1 && [...phrase].length === 1 && phraseIn(columns.c, phrase))))
-    const tier: SearchTier = terms.length > 0 && present.every(Boolean) ? (tokenizer.degraded || whole.every(Boolean) ? 'all' : 'substring') : 'partial'
-    const matched = terms.filter((_, i) => present[i])
-    const score = 'score' in segment && typeof segment.score === 'number' ? segment.score : -matched.length + estimateTokens(segment.text) / (estimateTokens(segment.text) + 1)
+/**
+ * 为同一查询预处理一次短语，rank 可分批接收原文段，各批独立分档和排序。
+ * terms 保留查询里的重复项；termMatches 按去重项的首次出现顺序返回匹配类型。
+ */
+export function createSegmentRanker(query: string, tokenizer: DialogueTokenizer) {
+  const match = tokenizer.match(query)
+  const expressions = match?.terms ?? []
+  const terms = expressions.map(group => group.match(/"([^"]+)"/)?.[1] ?? '').filter(Boolean)
+  const phrases = new Map<string, { phrase: string; isSingleChar: boolean }>()
+  const groups = expressions.map(group => [...group.matchAll(/([wbc]) : "([^"]+)"/g)].map(match => {
+    const raw = match[2]!
+    let normalized = phrases.get(raw)
+    if (!normalized) {
+      const tokens = words(raw)
+      normalized = { phrase: ` ${tokens.join(' ')} `, isSingleChar: tokens.length === 1 && [...raw].length === 1 }
+      phrases.set(raw, normalized)
+    }
+    return { column: match[1]!, ...normalized }
+  }))
+  const uniqueTerms = [...new Set(terms)]
+  const termGroups = uniqueTerms.map(term => groups[terms.indexOf(term)]!)
+  const termIndices = terms.map(term => uniqueTerms.indexOf(term))
+  const termMatches = (text: string): TermMatch[] => {
+    const columns = tokenizer.columns(text)
+    const w = ` ${words(columns.w).join(' ')} `
+    const b = ` ${words(columns.b).join(' ')} `
+    const c = ` ${words(columns.c).join(' ')} `
+    // 单字组可在 w 列独立成词；二元组短语只在 b 列判断。
+    return termGroups.map(forms => {
+      const whole = forms.some(({ column, phrase }) => column !== 'b' && w.includes(phrase))
+      const present = whole || forms.some(({ column, phrase, isSingleChar }) => (column === 'b' && b.includes(phrase)) || (column === 'c' && isSingleChar && c.includes(phrase)))
+      return whole ? 'whole' : present ? 'part' : 'none'
+    })
+  }
+  const rank = <T extends { text: string }>(segments: readonly T[]): Array<{ segment: T; tier: SearchTier; matched: string[] }> => segments.map(segment => {
+    const matches = termMatches(segment.text)
+    const tier = tierOf(matches, tokenizer.degraded)
+    // 段接口保留查询里的重复项，消息接口按去重后的项聚合。
+    const matched = terms.filter((_, i) => matches[termIndices[i]!] !== 'none')
+    const score = -matched.length + estimateTokens(segment.text) / (estimateTokens(segment.text) + 1)
     return { segment, tier, matched, score }
   }).sort(compare).map(({ score: _score, ...row }) => row)
+  return { match, terms, rank, termMatches }
 }
 
-/** 按会话和轮聚合，取最好段，不累加；调用方须先为每段分档。 */
-export function groupHitsByTurn(hits: readonly (DialogueHit & { tier: SearchTier })[]): DialogueTurnCandidate[] {
-  const turns = new Map<string, DialogueTurnCandidate>()
-  for (const hit of hits) {
-    const key = JSON.stringify([hit.sessionId, hit.turnSeq])
-    const tier = hit.tier
-    const previous = turns.get(key)
-    if (!previous) turns.set(key, { sessionId: hit.sessionId, turnSeq: hit.turnSeq, at: hit.at, tier, score: hit.score, hits: [hit], via: ['dialogue-fts'] })
-    else {
-      if (!previous.hits.some(h => segmentKey(h) === segmentKey(hit))) previous.hits.push(hit)
-      if (compare({ tier, score: hit.score }, previous) < 0) { previous.tier = tier; previous.score = hit.score }
-    }
-  }
-  return [...turns.values()]
-}
-/** 轮序号反映原始对话顺序，避免缺失或倒退的时刻打乱上下文。 */
-export const compareDialogueTurns = (a: { turnSeq: number }, b: { turnSeq: number }): number => a.turnSeq - b.turnSeq
-
-/** 两轮谁在前：都有融合名次时按名次，否则按档位和分数。 */
-export const compareTurns = (a: DialogueTurnCandidate, b: DialogueTurnCandidate) => a.rank !== undefined && b.rank !== undefined ? a.rank - b.rank : compare(a, b)
-
-/** 组间按最好轮，组内统一按轮序号；不做预算取舍。 */
-export function orderCandidates(turns: readonly DialogueTurnCandidate[]): DialogueSessionGroup[] {
-  const groups = new Map<string, DialogueSessionGroup>()
-  for (const turn of turns) {
-    const group = groups.get(turn.sessionId)
-    if (!group) groups.set(turn.sessionId, { sessionId: turn.sessionId, turns: [turn], best: turn })
-    else { group.turns.push(turn); if (compareTurns(turn, group.best) < 0) group.best = turn }
-  }
-  for (const group of groups.values()) group.turns.sort(compareDialogueTurns)
-  return [...groups.values()].sort((a, b) => compareTurns(a.best, b.best))
+/** 给一组原文段分档；同档的段按覆盖词数、再按短段优先。 */
+export function rankSegments<T extends { text: string }>(segments: readonly T[], query: string, tokenizer: DialogueTokenizer): Array<{ segment: T; tier: SearchTier; matched: string[] }> {
+  return createSegmentRanker(query, tokenizer).rank(segments)
 }
 
 /** 融合的参数 k：名次差在头部影响大、往后变平。 */
 export const RRF_K = 60
 /**
- * 融合的一路：每个候选给稳定身份、所属的轮、这一路里的名次（1 起，可以并列）。原始分数留在各路内部。
+ * 融合的一路：每个候选给稳定身份、融合目标、这一路里的名次（1 起，可以并列）。原始分数留在各路内部。
  * weight：这一路的 1/(k+名次) 乘的系数，缺省 1；扩查的各路比原查询低。
  */
-export interface FusionLane { name: string; items: ReadonlyArray<{ id: string; turn: string; rank: number }>; weight?: number }
-/** 融合结果的一轮：合并后的分数，和来自哪几路的哪些候选（按各自的名次）。 */
-export interface FusedTurn { turn: string; score: number; sources: Array<{ lane: string; id: string }> }
+export interface FusionLane { name: string; items: ReadonlyArray<{ id: string; target: string; rank: number }>; weight?: number }
+/** 融合结果的一个目标：合并后的分数，和来自哪几路的哪些候选（按各自的名次）。 */
+export interface FusedTarget { target: string; score: number; sources: Array<{ lane: string; id: string }> }
 
 /**
- * 多路按名次合并（RRF）：每一路里一轮取它最好的候选的名次，各路的 weight/(k+名次) 相加（weight 缺省 1），不比原始分数；名次用候选给的值，并列的同分。
- * pinned 指定一路的前几轮固定在最前、按那一路的顺序，其余按合并分数排；分数相同时先出现的在前。
+ * 多路按名次合并（RRF）：每一路里每个目标取它最好的候选的名次，各路的 weight/(k+名次) 相加（weight 缺省 1），不比原始分数；名次用候选给的值，并列的同分。
+ * pinned 指定一路的前几个目标固定在最前、按那一路的顺序，其余按合并分数排；分数相同时先出现的在前。
  */
-export function fuseLanes(lanes: readonly FusionLane[], pinned?: { lane: string; count: number }): FusedTurn[] {
-  const fused = new Map<string, FusedTurn & { order: number }>()
+export function fuseLanes(lanes: readonly FusionLane[], pinned?: { lane: string; count: number }): FusedTarget[] {
+  const fused = new Map<string, FusedTarget & { order: number }>()
   const laneOrders = new Map<string, string[]>()
   for (const lane of lanes) {
     const best = new Map<string, number>()
-    for (const item of lane.items) if (!best.has(item.turn) || item.rank < best.get(item.turn)!) best.set(item.turn, item.rank)
+    for (const item of lane.items) if (!best.has(item.target) || item.rank < best.get(item.target)!) best.set(item.target, item.rank)
     const order = [...best.entries()].sort((a, b) => a[1] - b[1])
-    laneOrders.set(lane.name, order.map(([turn]) => turn))
-    for (const [turn, rank] of order) {
-      let entry = fused.get(turn)
-      if (!entry) fused.set(turn, entry = { turn, score: 0, sources: [], order: fused.size })
+    laneOrders.set(lane.name, order.map(([target]) => target))
+    for (const [target, rank] of order) {
+      let entry = fused.get(target)
+      if (!entry) fused.set(target, entry = { target, score: 0, sources: [], order: fused.size })
       entry.score += (lane.weight ?? 1) / (RRF_K + rank)
     }
   }
   const ranked = [...fused.values()].sort((a, b) => b.score - a.score || a.order - b.order)
   for (const entry of ranked) {
-    const items = lanes.flatMap(lane => lane.items.filter(item => item.turn === entry.turn).map(item => ({ lane: lane.name, id: item.id, rank: item.rank })))
+    const items = lanes.flatMap(lane => lane.items.filter(item => item.target === entry.target).map(item => ({ lane: lane.name, id: item.id, rank: item.rank })))
     entry.sources = items.sort((a, b) => a.rank - b.rank).map(({ lane, id }) => ({ lane, id }))
   }
   const head = pinned === undefined ? [] : (laneOrders.get(pinned.lane) ?? []).slice(0, Math.max(0, pinned.count))
-  const ordered = [...head.map(turn => fused.get(turn)!), ...ranked.filter(entry => !head.includes(entry.turn))]
-  return ordered.map(({ turn, score, sources }) => ({ turn, score, sources }))
+  const ordered = [...head.map(target => fused.get(target)!), ...ranked.filter(entry => !head.includes(entry.target))]
+  return ordered.map(({ target, score, sources }) => ({ target, score, sources }))
 }
 
-/** 装填时别处带来的东西。 */
-export interface FillContext {
-  /** 别处已经给出的段：不再给、不计费。 */
-  given?: ReadonlySet<string>
-  /** 已附在别处（记忆下面）的轮：不分组、不占首轮名额、不计入省略数；其余命中和别的命中一起按名次装，邻段照带。 */
-  attached?: readonly DialogueTurnCandidate[]
-  /** 一段占多少预算；缺省按原文估算。输出时从略的段按输出的长度算。 */
-  costOf?(segment: DialogueSegment): number
-  /**
-   * 位置固定的轮（都在 groups 里）：按给的先后，各装它最好的一段（同各组首段的比法），再走每个会话保底一段和其余步骤。
-   * 不给时和没有这一项逐字节一样。
-   */
-  pinned?: readonly DialogueTurnCandidate[]
+const turnKey = (turn: { sessionId: string; turnSeq: number }) => JSON.stringify([turn.sessionId, turn.turnSeq])
+
+/** 一个去重检索项在段内的匹配强度，顺序与查询一致。 */
+export type TermMatch = 'whole' | 'part' | 'none'
+/** 给出的一段和它上面的命中项：逐项匹配对得上、且在这条消息命中项里的项，可以为空。 */
+export interface DialogueMessageSegment extends DialogueSegment { matched: string[] }
+/** 查询定好档的一条候选消息：档位、命中项、分数都来自全文索引，挑段不改它们。 */
+export interface DialogueQueryCandidate {
+  sessionId: string
+  seq: number
+  turnSeq: number
+  at: number | undefined
+  speaker: DialogueSegment['speaker']
+  tier: SearchTier
+  /** 原查询去重检索项里这条消息实际命中的，按查询先后。 */
+  matched: string[]
+  /** 缺词档里 matched 属于放宽保留项的个数；其余档是全部检索项数。 */
+  matchedTermCount: number
+  /** 这条消息在全文索引里的 bm25。 */
+  score: number
+}
+/** 挑好段的候选消息。 */
+export interface DialogueMessageCandidate extends DialogueQueryCandidate {
+  segments: DialogueMessageSegment[]
+  /** 这条消息的总段数，不是进索引的段数。 */
+  segmentCount: number
+}
+/** 补读只接收调用方已放行的消息，异常原样抛出。 */
+export interface RankMessagesInput {
+  /** 已按查询排好序的候选，挑段保持这个顺序。 */
+  candidates: readonly DialogueQueryCandidate[]
+  /** 这条消息进索引的段（已按可见性和上下文过滤）和总段数；读不到时段为空。 */
+  messageOf(message: Pick<DialogueQueryCandidate, 'sessionId' | 'seq'>): { segments: readonly DialogueSegment[]; segmentCount: number }
+  query: string
+  tokenizer: DialogueTokenizer
+  relaxedTerms?: readonly string[]
+  /** 挑段时重新分词的文字量上限（token）：累计到了就不再给下一条挑段，改给第 0 段。 */
+  evidenceMaxTokens: number
+}
+/** 各路先按自己的查询排序；记忆路的键仍是轮。 */
+export interface FuseMessagesInput {
+  original: readonly DialogueMessageCandidate[]
+  expansions?: Array<{ name: string; order: DialogueMessageCandidate[] }>
+  memory?: FusionLane
+  expansionWeight: number
+  pinnedCount: number
+  originalQuery: string
+  tokenizer: DialogueTokenizer
+}
+/** 融合保留归属路的判档，另列相对首轮查询的命中词。 */
+export interface FusedDialogueMessage extends DialogueMessageCandidate { rank: number; via: string[]; originalMatched: string[] }
+const messageKey = (message: Pick<DialogueMessageCandidate, 'sessionId' | 'seq'>) => JSON.stringify([message.sessionId, message.seq])
+function tierOf(matches: readonly TermMatch[], degraded: boolean): SearchTier {
+  return matches.length > 0 && matches.every(match => match !== 'none')
+    ? degraded || matches.every(match => match === 'whole') ? 'all' : 'substring'
+    : 'partial'
 }
 
-/** 先各组最好轮的最好段，再其余命中，最后邻段和邻轮；放不下的整段跳过。 */
-export function fillBudget(groups: readonly DialogueSessionGroup[], neighbors: NeighborSource, budgetTokens: number, context: FillContext = {}): DialogueFill {
-  const result: DialogueFill = { segments: [], usedTokens: 0, omittedTurns: 0, partialTurns: 0 }
-  const selected = new Set<string>(context.given)
-  const attached = context.attached ?? []
-  const add = (s: DialogueSegment) => {
-    const key = segmentKey(s)
-    const cost = context.costOf?.(s) ?? estimateTokens(s.text)
-    if (selected.has(key) || result.usedTokens + cost > budgetTokens) return
-    selected.add(key); result.segments.push(s); result.usedTokens += cost
-  }
-  const turns = groups.flatMap(g => g.turns)
-  const priority = [...groups.map(g => g.best), ...groups.flatMap(g => g.turns.filter(t => t !== g.best))]
-  for (const turn of context.pinned ?? []) {
-    const best = [...turn.hits].sort(compare)[0]
-    if (best) add(best)
-  }
-  for (const group of groups) {
-    const best = [...group.best.hits].sort(compare)[0]
-    if (best) add(best)
-  }
-  // 其余命中：融合过的按所属轮的融合名次、同一轮里按段分数；没融合过的先比档位再比分数
-  const pool = [...turns, ...attached]
-  const rankOf = new Map(pool.flatMap(t => t.hits.map(h => [segmentKey(h), t.rank] as const)))
-  const byRank = (a: DialogueHit & { tier: SearchTier }, b: DialogueHit & { tier: SearchTier }) => {
-    const [ra, rb] = [rankOf.get(segmentKey(a)), rankOf.get(segmentKey(b))]
-    return ra !== undefined && rb !== undefined ? ra - rb || a.score - b.score : compare(a, b)
-  }
-  for (const hit of pool.flatMap(turn => turn.hits).sort(byRank)) add(hit)
-  const included = [...priority, ...attached].filter(t => t.hits.some(h => selected.has(segmentKey(h))))
-  for (const turn of included) for (const hit of turn.hits) if (result.usedTokens < budgetTokens && selected.has(segmentKey(hit))) for (const s of neighbors.adjacent(hit)) add(s)
-  for (const turn of included) if (result.usedTokens < budgetTokens) for (const s of neighbors.turns(turn)) add(s)
-  for (const turn of turns) {
-    const count = turn.hits.filter(h => selected.has(segmentKey(h))).length
-    if (count === 0) result.omittedTurns++
-    else if (count < turn.hits.length) result.partialTurns++
+/** 单段逐项匹配；多段应共用同一个分档器。 */
+export function termMatchesOf(text: string, query: string, tokenizer: DialogueTokenizer): TermMatch[] {
+  return createSegmentRanker(query, tokenizer).termMatches(text)
+}
+/**
+ * 给每条候选消息挑段，档位、命中项和分数原样保留，顺序也不变；补读不到的消息丢掉。
+ * 每段先逐项匹配，再和消息的命中项取交集（硬切造出来、消息并不含的假词不算证据），只留交集非空的段：
+ * 交集项数多的在前（放宽时只数保留项），再按段号。一段都对不上时给第 0 段，段的命中项为空。
+ * 挑段要把文字重新分词：累计文字量到 evidenceMaxTokens 之后不再开始下一条的挑段，后面的直接给第 0 段，一条不丢。
+ */
+export function rankMessages(input: RankMessagesInput): DialogueMessageCandidate[] {
+  const { candidates, messageOf, query, tokenizer, relaxedTerms, evidenceMaxTokens } = input
+  const ranker = createSegmentRanker(query, tokenizer)
+  const terms = [...new Set(ranker.terms)]
+  const weightOf = (segment: DialogueMessageSegment) => relaxedTerms === undefined ? segment.matched.length : segment.matched.filter(term => relaxedTerms.includes(term)).length
+  const result: DialogueMessageCandidate[] = []
+  let usedTenths = 0
+  for (const candidate of candidates) {
+    const { segments, segmentCount } = messageOf(candidate)
+    if (segments.length === 0) continue
+    const picked: DialogueMessageSegment[] = []
+    if (usedTenths < evidenceMaxTokens * 10) {
+      for (const segment of segments) {
+        usedTenths += tokenTenths(segment.text)
+        const matches = ranker.termMatches(segment.text)
+        const matched = terms.filter((term, i) => matches[i] !== 'none' && candidate.matched.includes(term))
+        if (matched.length > 0) picked.push({ ...segment, matched })
+      }
+      picked.sort((a, b) => weightOf(b) - weightOf(a) || a.segment - b.segment)
+    }
+    result.push({ ...candidate, segments: picked.length > 0 ? picked : [{ ...segments[0]!, matched: [] }], segmentCount })
   }
   return result
+}
+/** 没有整词全中消息时首轮为弱，空顺序也算弱。 */
+export function isWeakOrder(messages: ReadonlyArray<Pick<DialogueMessageCandidate, 'tier'>>): boolean {
+  return !messages.some(message => message.tier === 'all')
+}
+/** 原话顺序转换为消息名次，从一开始，不并列。 */
+export function dialogueLaneOf(order: readonly DialogueMessageCandidate[], name: string, weight?: number): FusionLane {
+  return { name, weight, items: order.map((message, i) => ({ id: messageKey(message), target: messageKey(message), rank: i + 1 })) }
+}
+/** 记忆投给同轮排序最前的消息，保留各项身份和名次。 */
+export function projectMemoryLane(lane: FusionLane, order: readonly DialogueMessageCandidate[]): FusionLane {
+  const firstByTurn = new Map<string, string>()
+  for (const message of order) {
+    const turn = turnKey(message)
+    if (!firstByTurn.has(turn)) firstByTurn.set(turn, messageKey(message))
+  }
+  return { ...lane, items: lane.items.flatMap(item => {
+    const turn = firstByTurn.get(item.target)
+    return turn === undefined ? [] : [{ ...item, target: turn }]
+  }) }
+}
+/** 先合原话各路，再投影记忆；有扩查时固定首轮头部。 */
+export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
+  const { original, expansions = [], memory, expansionWeight, pinnedCount, originalQuery, tokenizer } = input
+  const ranker = createSegmentRanker(originalQuery, tokenizer)
+  const terms = [...new Set(ranker.terms)]
+  const originalKeys = new Set(original.map(messageKey))
+  const merged = new Map<string, DialogueMessageCandidate>()
+  for (const order of [original, ...expansions.map(expansion => expansion.order)]) {
+    for (const message of order) {
+      const key = messageKey(message)
+      let owner = merged.get(key)
+      if (!owner) {
+        owner = { ...message, segments: [] }
+        merged.set(key, owner)
+      }
+      const segments = new Map(owner.segments.map(segment => [segmentKey(segment), segment]))
+      for (const segment of message.segments) {
+        const previous = segments.get(segmentKey(segment))
+        if (previous) {
+          previous.matched = [...new Set([...previous.matched, ...segment.matched])]
+        } else {
+          const added = { ...segment, matched: [...segment.matched] }
+          owner.segments.push(added)
+          segments.set(segmentKey(segment), added)
+        }
+      }
+    }
+  }
+  const lanes = [dialogueLaneOf(original, 'original'), ...expansions.map(expansion => dialogueLaneOf(expansion.order, expansion.name, expansionWeight))]
+  const pinned = expansions.length > 0 ? { lane: 'original', count: pinnedCount } : undefined
+  let fused = fuseLanes(lanes, pinned)
+  if (memory) {
+    const order = fused.map(entry => merged.get(entry.target)!)
+    const projected = projectMemoryLane(memory, order)
+    fused = fuseLanes([...lanes, { ...projected, weight: 1 }], pinned)
+  }
+  return fused.map((entry, rank) => {
+    const message = merged.get(entry.target)!
+    const present = new Set<string>()
+    if (!originalKeys.has(entry.target)) {
+      for (const segment of message.segments) {
+        const matches = ranker.termMatches(segment.text)
+        for (let i = 0; i < terms.length; i++) if (matches[i] !== 'none') present.add(terms[i]!)
+      }
+    }
+    return { ...message, rank, via: [...new Set(entry.sources.map(source => source.lane))], originalMatched: originalKeys.has(entry.target) ? message.matched : terms.filter(term => present.has(term)) }
+  })
 }

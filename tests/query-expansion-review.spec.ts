@@ -16,7 +16,7 @@ import { createCordisHostSession } from '../src/cordis-host-session.ts'
 import { ModelSelectionStore } from '../src/governance/background-llm.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import type { SessionLog } from '../src/session-log.ts'
-import { DIALOGUE_NO_HIT, dialogueNote } from '../src/search/dialogue-format.ts'
+import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_NO_HIT, dialogueNote, omittedNote } from '../src/search/dialogue-format.ts'
 import { EXPANSION_FAILED_NOTE, EXPANSION_MODEL_FALLBACK_NOTE, EXPANSION_MEMORIES_LEAD, EXPANSION_TIMEOUT_MS, type ExpansionDeps } from '../src/tools/query-expansion.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
@@ -93,7 +93,7 @@ async function setup(opts: { source?: 'both' | 'dialogue'; fallback?: boolean; l
 const exec = (signal?: AbortSignal) => fakeExec({ agent: { session: { header: { id: 'cur' }, requestHeader: () => ({ config: { provider: 'p1', model: 'm1' } }) }, options: {} } as never, ...(signal ? { signal } : {}) })
 const run = (deps: SearchToolDeps, query = WEAK, signal?: AbortSignal) => executeSearch({ query }, exec(signal), deps)
 const withoutFallback = (text: string) => text.split('\n').filter(line => line !== EXPANSION_MODEL_FALLBACK_NOTE).join('\n')
-const omitted = (text: string) => Number(/还有 (\d+) 轮完全没放进来/.exec(text)?.[1] ?? 0)
+const omitted = (text: string) => Number(/另有 (\d+) 条命中没有列出/.exec(text)?.[1] ?? 0)
 const bridgeRecord = () => record({ id: 'mem_bridge', name: '写锁 部署', content: '写锁的记忆', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 'a', eventRange: [10, 11], sourceMode: 'user-explicit' } })
 
 describe('扩查的说明、取消与语义桥边界', () => {
@@ -107,7 +107,7 @@ describe('扩查的说明、取消与语义桥边界', () => {
     expect(text).not.toContain(DIALOGUE_NO_HIT)
   })
 
-  it('回退主模型且扩查改变省略轮数时保留新的说明并在末尾追加回退说明', async () => {
+  it('回退主模型时说明追加在引用前，扩查重算的省略说明留在结尾', async () => {
     const { deps, selections } = await setup({ large: true, budget: 300 })
     const first = renderSearchResult(await run({ ...deps, expansion: undefined }))
     const normal = renderSearchResult(await run(deps))
@@ -115,7 +115,8 @@ describe('扩查的说明、取消与语义桥边界', () => {
     await selections.set('expansion', { provider: 'p1', model: 'gone' })
     const text = renderSearchResult(await run(deps))
     expect(withoutFallback(text)).toBe(normal)
-    expect(text.indexOf(EXPANSION_MODEL_FALLBACK_NOTE)).toBeGreaterThan(text.indexOf('轮完全没放进来'))
+    expect(text).toContain(`\n${EXPANSION_MODEL_FALLBACK_NOTE}\n${DIALOGUE_AS_DATA_NOTE}\n<past-dialogue>`)
+    expect(text.split('\n').at(-1)).toBe(omittedNote(omitted(normal)))
   })
 
   it('超时前宿主已经报出用量时失败结果仍带实际用量', async () => {
@@ -250,14 +251,14 @@ describe('扩查的说明、取消与语义桥边界', () => {
     const reads: unknown[][] = []
     vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
       const statement = prepare.call(this, sql)
-      if (calls.length > 0 && sql.includes('FROM segments WHERE gen = ? AND session_id = ? AND seq >= ? AND seq <= ?')) {
+      if (calls.length > 0 && sql.includes('FROM segments WHERE gen = ?1 AND session_id = ?2 AND seq = ?3 ORDER BY segment LIMIT ?4')) {
         const all = statement.all.bind(statement)
         statement.all = (...args) => { reads.push(args); return Reflect.apply(all, undefined, args) }
       }
       return statement
     })
     expect(renderSearchResult(await run(deps))).toContain(EXPANDED)
-    const messageReads = reads.filter(args => args[2] === 11 && args[3] === 11)
+    const messageReads = reads.filter(args => args[2] === 11)
     expect(messageReads.length).toBeGreaterThan(0)
     expect(messageReads.map(args => JSON.stringify(args))).toEqual([...new Set(messageReads.map(args => JSON.stringify(args)))])
   })

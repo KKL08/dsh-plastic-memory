@@ -2,28 +2,35 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { statSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
+import { DialogueRecordStore, type DialogueMessageHit } from '../src/storage/dialogue-records.ts'
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
-import { searchDialogue } from '../src/tools/dialogue-search.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
+import { segmentKey, type FusedDialogueMessage } from '../src/search/dialogue-rank.ts'
+import { FullTextLedger } from '../src/search/full-text-ledger.ts'
+import { buildWindows, DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
+import { estimateTokens } from '../src/snapshot.ts'
 import { executeSearch } from '../src/tools/search.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
-import { syntheticSessionLog, FOCUS_LIVE_SESSIONS, FOCUS_NEW_TURNS, FOREGROUND_INTERVAL_MS, BENCH_SKIPPED } from './bench-dialogue.ts'
+import { syntheticSessionLog, shapedSessionLog, pressureLayout, pressureTargetOf, FOCUS_LIVE_SESSIONS, FOCUS_NEW_TURNS, FOREGROUND_INTERVAL_MS, BENCH_SKIPPED,
+  SHAPED_QUERIES, PHASE_METHODS, BENCH_PRUNER_THRESHOLD_CHARS, type DialogueBenchCorpus } from './bench-dialogue.ts'
 
-interface Job { mode: string; root: string; logs: string; db: string; count: number; turns: number; rounds: number }
+interface Job { mode: string; root: string; logs: string; db: string; count: number; turns: number; rounds: number; corpus: DialogueBenchCorpus }
 const log = { warn() {}, info() {}, error() {} }
 
 class MeasuredStore extends DialogueRecordStore {
   commits = 0
   searches = 0
+  counts = 0
   superseded = 0
   measuring = false
   sessionStart: number | undefined
@@ -48,21 +55,67 @@ class MeasuredStore extends DialogueRecordStore {
     if (this.measuring) { this.finishSession(); this.tailStart = performance.now() }
     return super.coverage(...args)
   }
+  /** 按库方法累计的调用次数和耗时，shaped 语料的分阶段读数用。 */
+  phases = new Map<string, { calls: number; ms: number }>()
+  /** 每次 search 的全文表达式和返回的消息，候选统计用。 */
+  returned: Array<{ match: string; hits: DialogueMessageHit[] }> = []
+  timed<T>(method: string, fn: () => T): T {
+    const start = performance.now()
+    try { return fn() }
+    finally {
+      const phase = this.phases.get(method) ?? { calls: 0, ms: 0 }
+      phase.calls++
+      phase.ms += performance.now() - start
+      this.phases.set(method, phase)
+    }
+  }
   override search(...args: Parameters<DialogueRecordStore['search']>) {
     this.searches++
-    return super.search(...args)
+    const hits = this.timed('search', () => super.search(...args))
+    this.returned.push({ match: args[1], hits })
+    return hits
   }
+  override countMessages(...args: Parameters<DialogueRecordStore['countMessages']>) {
+    this.counts++
+    return this.timed('countMessages', () => super.countMessages(...args))
+  }
+  override termHits(...args: Parameters<DialogueRecordStore['termHits']>) {
+    return this.timed('termHits', () => super.termHits(...args))
+  }
+  override indexedSegmentsOf(...args: Parameters<DialogueRecordStore['indexedSegmentsOf']>) {
+    return this.timed('indexedSegmentsOf', () => super.indexedSegmentsOf(...args))
+  }
+  override segmentsOf(...args: Parameters<DialogueRecordStore['segmentsOf']>) {
+    return this.timed('segmentsOf', () => super.segmentsOf(...args))
+  }
+  override neighborsOf(...args: Parameters<DialogueRecordStore['neighborsOf']>) {
+    return this.timed('neighborsOf', () => super.neighborsOf(...args))
+  }
+  override turnsOf(...args: Parameters<DialogueRecordStore['turnsOf']>) {
+    return this.timed('turnsOf', () => super.turnsOf(...args))
+  }
+}
+
+/** 中位数和 p95，口径同会话档原有各项。 */
+function percentiles(samples: number[]) {
+  const sorted = [...samples].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return { p50: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2, p95: sorted[Math.ceil(sorted.length * .95) - 1]! }
 }
 
 async function run(job: Job) {
   let item = '准备分词器'
   const db = new MeasuredStore({ path: job.db, log })
+  Reflect.set(globalThis, Symbol.for('dialogue.bench.windowTime'), (ms: number) => {
+    const phase = db.phases.get('buildWindows') ?? { calls: 0, ms: 0 }
+    phase.calls++; phase.ms += ms; db.phases.set('buildWindows', phase)
+  })
   try {
     let tokenizer = await dialogueTokenizer({ log })
     if (job.mode === 'rebuild' || job.mode === 'measure') tokenizer = { ...tokenizer, tokenizerVersion: tokenizer.tokenizerVersion + 1 }
     let readMs = 0, readMax = 0, reads = 0
     const live = job.mode === 'huge' ? 0 : Math.min(job.count, FOCUS_LIVE_SESSIONS)
-    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0 } }
+    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, handle: { surface: { nodes: [] } } } }
     const current = { sessionId: 's0', cwd: job.root, isSubagent: false }
     const host = {
       contextOf: async () => context,
@@ -149,7 +202,7 @@ async function run(job: Job) {
       }
       const append = async (extra: number) => {
         for (let i = 0; i < live; i++) {
-          const session = syntheticSessionLog({ sessionId: `s${i}`, turns: job.turns + extra, seed: i + 1 })
+          const session = job.corpus === 'shaped' ? shapedSessionLog({ sessions: job.count, turns: job.turns }, i, job.turns + extra) : syntheticSessionLog({ sessionId: `s${i}`, turns: job.turns + extra, seed: i + 1 })
           await writeFile(join(job.logs, `s${i}.jsonl`), session.events.map(e => JSON.stringify(e)).join('\n'))
         }
       }
@@ -169,14 +222,22 @@ async function run(job: Job) {
         values[`${key}P50`] = samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2
         values[`${key}P95`] = samples[Math.ceil(samples.length * .95) - 1]
       }
+      // 检索本身：全词一次；放宽时全词与 OR 共两次，融合后不再查分。
       for (const [key, query, calls] of [['queryAll', 'alpha beta', 1], ['queryAny', 'alpha absentword', 2]] as const) {
         await measure(key, async () => {
           db.searches = 0
+          db.counts = 0
           const result = await searchDialogue({ query }, context, dialogue)
           assert.equal(result.kind, 'ready')
-          assert.equal(db.searches, calls, '应走指定的 AND 或 OR 路径')
+          assert.equal(db.searches, calls, '应走全词查询或全词后接一条 OR 的路径')
+          assert.equal(db.counts, key === 'queryAny' ? 1 : 0, '全词命中不计数，需要放宽时只统计一次')
+          assert.equal(result.relaxation?.isRelaxed, key === 'queryAny')
         })
       }
+      const state = db.state()
+      assert(state.status !== 'none')
+      const scope = { sessionIds: Array.from({ length: job.count }, (_, i) => `s${i}`), speakers: ['user', 'assistant', 'tool'] }
+      await measure('counts', async () => { db.countMessages(state.read.gen, tokenizer.match('alpha beta')!.all.split(' AND '), scope) })
       item = '准备记忆'
       const store = new MemoryStore(new FileTable({ root: join(job.root, 'memories'), stats: new InMemoryKvTable() }), undefined, new InMemoryBatchKvTable())
       for (let i = 0; i < 200; i++) await store.put(record({ id: `bench-${i}`, name: `索引配置 ${i}`, summary: 'alpha beta', content: 'alpha beta 缓存 队列', scope: 'workspace', workspacePath: job.root,
@@ -189,6 +250,145 @@ async function run(job: Job) {
         if (!included) values.bothDegraded = Number(values.bothDegraded) + 1
         return included
       })
+      // 同一会话连续检索时账本的三种状态：空的、给过一部分候选、候选和邻居全给过。每轮换一个会话句柄并先登记好，登记不计入耗时。
+      // 候选不足两条时造不出「给过一部分」，这一项记样本不足；原话一路降级的轮不计时，和两者都查一样另数降级次数。
+      item = '原话段账本三种状态'
+      const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
+      assert(retrieval.kind === 'ready')
+      const neighbors = [...db.neighborsOf(retrieval.gen, retrieval.messages, { excludeMessages: retrieval.contextFilter.excludeMessages }).values()]
+        .flatMap(n => [n.before, n.after]).filter(segment => segment !== undefined)
+      const entries = (segments: ReadonlyArray<{ sessionId: string; seq: number; segment: number; text: string }>) => segments.map(segment => ({ key: segmentKey(segment), text: segment.text }))
+      const ledgerStates = {
+        ledgerEmpty: { given: [], expected: [true, false] },
+        ledgerPartial: retrieval.messages.length < 2 ? undefined
+          : { given: entries(retrieval.messages.filter((_, i) => i % 2 === 0).flatMap(message => message.segments)), expected: [true, true] },
+        ledgerAll: { given: entries([...retrieval.messages.flatMap(message => message.segments), ...neighbors]), expected: [false, true] },
+      }
+      const ledger = new FullTextLedger()
+      Object.assign(values, { ledgerDegraded: 0, ledgerRounds: 0 })
+      for (const [key, state] of Object.entries(ledgerStates)) {
+        if (state === undefined) {
+          values[`${key}P50`] = '样本不足'
+          values[`${key}P95`] = '样本不足'
+          continue
+        }
+        values.ledgerRounds = Number(values.ledgerRounds) + job.rounds
+        const handles = Array.from({ length: job.rounds }, () => {
+          const handle = { surface: { nodes: [] } }
+          ledger.recordSegments(handle, state.given, 0)
+          return handle
+        })
+        await measure(key, async () => {
+          const handle = handles.pop()!
+          const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, { signal: new AbortController().signal } as ToolRunContext,
+            { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both', fullTextLedger: ledger,
+              host: { ...host, contextOf: async () => ({ ...context, session: { ...context.session, handle } }) } })
+          // 只查原话时，原话一路降级会交回降级说明而不是原话；只有这种轮记为降级，成功的检索都核对形态
+          if (result.pathNote !== undefined) {
+            values.ledgerDegraded = Number(values.ledgerDegraded) + 1
+            return false
+          }
+          const shape = [result.dialogueText?.includes('<past-dialogue>') === true, result.dialogueText?.includes('在本会话里已经给过全文') === true]
+          assert.deepEqual(shape, state.expected, '账本状态应反映在输出里')
+        })
+      }
+      if (job.corpus === 'shaped') {
+        const searchDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both' as const, memoryQuotes: () => true }
+        const exec = { signal: new AbortController().signal } as ToolRunContext
+        const { ModelSelectionStore } = await import('../src/governance/background-llm.ts')
+        let expansionCalls = 0
+        const expansion = { isEnabled: () => true, selections: new ModelSelectionStore(new InMemoryKvTable()), wait: () => new Promise<void>(() => {}), host: {
+          llmOf: () => ({ complete: async () => { expansionCalls++; return [SHAPED_QUERIES.q2, SHAPED_QUERIES.q5, SHAPED_QUERIES.pressure].join('\n') } }),
+          llmForRoute: () => null, modelCatalog: () => undefined, readSessionLog: host.readSessionLog,
+        } }
+        await measure('expanded', async () => {
+          expansionCalls = 0
+          const result = await executeSearch({ query: 'absentword', source: 'dialogue' }, exec, { ...searchDeps, expansion })
+          assert.equal(expansionCalls, 1, '完整扩查链调用一次关键词生成')
+          assert(result.dialogueText?.includes('<past-dialogue>'), '三组固定词应补到原话')
+          assert(!result.dialogueText!.includes('这次没能按相关的词补搜'), '扩查应完成')
+        })
+        // 全文匹配规模另开只读连接数，不带 LIMIT，也不计入耗时。
+        const fts = new DatabaseSync(job.db, { readOnly: true })
+        try {
+          // 小档只取实际存在的目标；大档按会话、序号稳定取满，准备输入不计入耗时。
+          const targets = fts.prepare(`SELECT session_id AS sessionId, seq FROM segments
+            WHERE gen = ? AND segment = 0 ORDER BY session_id, seq LIMIT 1200`).all(state.read.gen) as Array<{ sessionId: string; seq: number }>
+          for (const size of [300, 1200]) {
+            const selected = targets.slice(0, size)
+            await measure(`neighbors${size}`, async () => { db.neighborsOf(state.read.gen, selected, {}) })
+          }
+          const longMessages = fts.prepare(`SELECT session_id AS sessionId, seq FROM segments
+            WHERE gen = ? GROUP BY session_id, seq HAVING COUNT(*) >= 4
+            ORDER BY session_id, seq LIMIT 300`).all(state.read.gen) as Array<{ sessionId: string; seq: number }>
+          const windowMessages: FusedDialogueMessage[] = longMessages.map((target, rank) => {
+            const rows = db.segmentsOf(state.read.gen, target.sessionId, target.seq, target.seq)
+            const segments = rows.slice(0, 4).map(row => ({ ...row, matched: [row.text.split(/\s/u)[0]!] }))
+            const first = rows[0]!
+            const matched = [...new Set(segments.flatMap(segment => segment.matched))]
+            return { sessionId: first.sessionId, seq: first.seq, turnSeq: first.turnSeq, at: first.at, speaker: first.speaker,
+              tier: 'all', matched, matchedTermCount: matched.length, score: -1, segments, segmentCount: rows.length,
+              rank, via: ['original'], originalMatched: matched }
+          })
+          if (job.count >= 5_000) {
+            assert.equal(targets.length, 1200, '大档应取满邻居目标')
+            assert.equal(windowMessages.length, 300, '大档应取满窗口消息')
+            assert.equal(windowMessages.reduce((n, message) => n + message.segments.length, 0), 1200, '窗口输入应有四段消息')
+          }
+          const windowInput = { messages: windowMessages, neighbors: db.neighborsOf(state.read.gen, longMessages, {}),
+            budgetTokens: Infinity, attachedTurns: new Set<string>(), given: new Set<string>(), alreadyGiven: new Set<string>(),
+            costOf: (segment: { text: string }) => estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS }
+          await measure('windows', async () => { buildWindows(windowInput) })
+          const count = fts.prepare('SELECT COUNT(*) AS n FROM messages_fts CROSS JOIN segments s ON s.id = messages_fts.rowid WHERE messages_fts MATCH ? AND s.gen = ?')
+          for (const [kind, query] of Object.entries(SHAPED_QUERIES)) {
+            item = `原话查询（${kind}）`
+            const samples: number[] = []
+            db.phases.clear()
+            for (let i = 0; i < job.rounds; i++) {
+              db.returned = []
+              const t = performance.now()
+              await executeSearch({ query, source: 'dialogue' }, exec, searchDeps)
+              samples.push(performance.now() - t)
+            }
+            const { p50, p95 } = percentiles(samples)
+            Object.assign(values, { [`${kind}P50`]: p50, [`${kind}P95`]: p95 })
+            let inside = 0
+            for (const method of PHASE_METHODS) {
+              const phase = db.phases.get(method) ?? { calls: 0, ms: 0 }
+              const name = method[0]!.toUpperCase() + method.slice(1)
+              Object.assign(values, { [`${kind}${name}Calls`]: phase.calls / job.rounds, [`${kind}${name}Ms`]: phase.ms / job.rounds })
+              inside += phase.ms
+            }
+            values[`${kind}OutsideMs`] = (samples.reduce((a, b) => a + b, 0) - inside) / job.rounds
+            // 候选统计取最后一轮：同一查询每轮读到的消息相同。
+            const hits = db.returned.flatMap(r => r.hits)
+            const messages = new Set(hits.map(hit => JSON.stringify([hit.sessionId, hit.seq])))
+            Object.assign(values, { [`${kind}Hits`]: hits.length, [`${kind}Messages`]: messages.size,
+              [`${kind}MatchRows`]: db.returned.reduce((n, r) => n + (count.get(r.match, state.read.gen) as { n: number }).n, 0) })
+          }
+        } finally { fts.close() }
+        item = '压力样例目标消息的名次'
+        const layout = pressureLayout({ sessions: job.count, turns: job.turns })
+        const target = pressureTargetOf({ sessions: job.count, turns: job.turns })
+        const retrieval = await retrieveDialogue({ query: SHAPED_QUERIES.pressure }, context, dialogue, createContextFilter(context))
+        assert(retrieval.kind === 'ready')
+        const messages = [...new Set(retrieval.messages.map(hit => JSON.stringify([hit.sessionId, hit.seq])))]
+        const rank = messages.indexOf(JSON.stringify([target.sessionId, target.seq])) + 1
+        assert(rank > 0, '压力样例目标必须进入候选')
+        Object.assign(values, { pressureRare: layout.rare, pressureSingle: layout.single, pressureTargetRank: rank })
+        // 同一组两者都查，宿主给出已知裁剪阈值：输出经过真实的预算收尾。成功、降级、超时分开数，延迟只算成功的。
+        const pruned = { ...searchDeps, host: { ...host, toolResultPrunerOf: () => ({ config: { thresholdChars: BENCH_PRUNER_THRESHOLD_CHARS } }) } }
+        Object.assign(values, { bothPrunedOk: 0, bothPrunedDegraded: 0, bothPrunedTimeout: 0 })
+        item = '两者都查（带已知裁剪阈值）'
+        await measure('bothPruned', async () => {
+          const t = performance.now()
+          const result = await executeSearch({ query: 'alpha beta', source: 'both' }, exec, pruned)
+          const outcome = result.dialogueText?.includes('<past-dialogue>') === true && result.quoteNote === undefined ? 'bothPrunedOk'
+            : performance.now() - t >= DIALOGUE_PATH_BUDGET_MS ? 'bothPrunedTimeout' : 'bothPrunedDegraded'
+          values[outcome] = Number(values[outcome]) + 1
+          return outcome === 'bothPrunedOk'
+        })
+      }
       item = '换词典后只重算整词列'
       if (tokenizer.degraded) values.wRewrite = BENCH_SKIPPED
       else {

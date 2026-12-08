@@ -287,3 +287,31 @@ it('并发创建共享词典读取，返回实例后切换词典不改旧版本'
   expect(next.dictionaryVersion).not.toBe(a.dictionaryVersion)
   expect(a.dictionaryVersion).toBe(b.dictionaryVersion)
 })
+
+it('匹配式另交回整词式和逐项表达式：整词式每项只留 w 列形式、单字改查 w 列，逐项表达式和检索项对齐、重复项保留', async () => {
+  const tokenizer = await dialogueTokenizer(quiet)
+  const cases: Array<[string, string[], string]> = [
+    ['数据库', ['(w : "数据库" OR b : "数据 据库")'], '(w : "数据库")'],
+    ['锁', ['c : "锁"'], 'w : "锁"'],
+    ['カタカナ', ['(w : "カタ タカ カナ" OR b : "カタ タカ カナ")'], '(w : "カタ タカ カナ")'],
+    ['한국어', ['(w : "한국 국어" OR b : "한국 국어")'], '(w : "한국 국어")'],
+    ['getUserName', ['(w : "get user name" OR w : "getusername" OR b : "get user name" OR b : "getusername")'], '(w : "get user name" OR w : "getusername")'],
+    ['café-bar', ['(w : "café bar" OR w : "cafébar" OR w : "café-bar" OR b : "café bar" OR b : "cafébar" OR b : "café-bar")'], '(w : "café bar" OR w : "cafébar" OR w : "café-bar")'],
+    ['ＡＰＩ', ['(w : "api" OR b : "api")'], '(w : "api")'],
+    ['写锁timeout', ['(w : "写锁" OR b : "写锁")', '(w : "timeout" OR b : "timeout")'], '(w : "写锁") AND (w : "timeout")'],
+    ['的 了', ['c : "的"', 'c : "了"'], 'w : "的" AND w : "了"'],
+    ['写锁 timeout 写锁', ['(w : "写锁" OR b : "写锁")', '(w : "timeout" OR b : "timeout")', '(w : "写锁" OR b : "写锁")'], '(w : "写锁") AND (w : "timeout") AND (w : "写锁")'],
+  ]
+  for (const [query, terms, whole] of cases) {
+    const match = tokenizer.match(query)!
+    expect(match.terms, query).toEqual(terms)
+    expect(match.whole, query).toBe(whole)
+    expect(match.all, query).toBe(terms.join(' AND '))
+    expect(match.any, query).toBe(terms.join(' OR '))
+  }
+  resetJieba(missingLoader)
+  const degraded = await dialogueTokenizer(quiet)
+  const match = degraded.match('写锁 timeout')!
+  expect(match.whole).toBeUndefined()
+  expect(match.terms).toEqual(['(b : "写锁")', '(b : "timeout")'])
+})

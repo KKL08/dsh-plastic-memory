@@ -3,7 +3,7 @@ import type { QueryTokenizerOptions } from './jieba-segmenter.ts'
 import { bigramSegmenter, CJK } from './tokenizer.ts'
 
 /** 分词器版本：切法加归一化规则。三列的内容会变的改动都要加一。 */
-export const DIALOGUE_TOKENIZER_VERSION = 2
+export const DIALOGUE_TOKENIZER_VERSION = 3
 
 /** 一段最多拆成几段才追加；再多的多半是哈希、编码串，拆开只会撑大索引。 */
 export const IDENTIFIER_MAX_PARTS = 8
@@ -38,6 +38,49 @@ export function identifierForms(segment: string): IdentifierForms | undefined {
   return { parts, joined: parts.join('') }
 }
 
+/**
+ * 追加在列末尾的每组标识符形式前面放的 token。unicode61 把私用区字符当 token 字符，它单独成一个 token，
+ * 短语跨不过它：相邻两组、旧列最后一个 token 和第一组之间都接不成原文没有的短语。
+ */
+export const IDENTIFIER_GROUP_SEPARATOR = '\uE000'
+
+// 字母、数字、下划线、$ 连成的一截，中间可以用连字符连起来。两个量词之间隔着必须出现的连字符，没有回溯的嵌套。
+const IDENTIFIER_RUN = /[\p{L}\p{N}_$]+(?:-+[\p{L}\p{N}_$]+)*/gu
+
+// UUID 按连字符拆开后五个子串的长度
+const UUID_PART_LENGTHS = [8, 4, 4, 4, 12]
+const HEX = /^[0-9a-f]+$/i
+
+/** 连字符拆开的子串里，落在 UUID 上的下标：连续五个依次 8、4、4、4、12 位、都只含十六进制字符。 */
+function uuidIndexes(subs: string[]): Set<number> {
+  const hit = new Set<number>()
+  for (let start = 0; start + UUID_PART_LENGTHS.length <= subs.length; start++) {
+    const isUuid = UUID_PART_LENGTHS.every((length, i) => {
+      const sub = subs[start + i] as string
+      return sub.length === length && HEX.test(sub)
+    })
+    if (isUuid) for (let i = 0; i < UUID_PART_LENGTHS.length; i++) hit.add(start + i)
+  }
+  return hit
+}
+
+/**
+ * 一个非 CJK 段（不含空白，NFKC 之后、转小写之前）里的标识符候选，按出现顺序。
+ * 带连字符的一截按连字符拆开的每个子串各是一个候选（减法两边的名字），整截再排在它们后面算一个（--dry-run、.user-name 这类名字）。
+ * 落在 UUID 上的五个子串不作候选，同一截的其余子串和整截照旧。等于整段本身的候选不给：整段自己的形式已经写过。
+ */
+export function identifierCandidates(run: string): string[] {
+  const out: string[] = []
+  for (const [piece] of run.matchAll(IDENTIFIER_RUN)) {
+    const subs = piece.split(/-+/)
+    const uuid = uuidIndexes(subs)
+    const kept = subs.filter((_, i) => !uuid.has(i))
+    const candidates = subs.length > 1 ? [...kept, piece] : kept
+    for (const candidate of candidates) if (candidate !== run) out.push(candidate)
+  }
+  return out
+}
+
 /** bm25 的列权重，顺序 w、b、c。先用保守值。 */
 export const DIALOGUE_BM25_WEIGHTS = [4, 2, 1] as const
 
@@ -51,12 +94,19 @@ export interface DialogueColumns {
   c: string
 }
 
-/** 同一批查询词的两种组合，all 不足时可退回 any。 */
+/** 同一批查询词的几种组合，都从同一份去过停用词、按查询先后排的检索项生成。 */
 export interface DialogueMatch {
   /** 各查询词之间 AND。 */
   all: string
   /** 各查询词之间 OR；单词时与 all 相同。 */
   any: string
+  /**
+   * 整词匹配式：每项只留 w 列的形式（标识符的拆分、拼合、原样都留），只能查 c 列的汉字单字改查 w 列同一个字；项内 OR、项间 AND。
+   * 命中它的行每个检索项都是整词。分词器降级（w 列为空）时没有。
+   */
+  whole?: string
+  /** 每个检索项各自的表达式，和检索项逐项对齐，重复项保留；all 就是它们用 AND 连起来。 */
+  terms: string[]
 }
 
 /** 一次加载的分词器快照；索引和查询共用归一化及词典。 */
@@ -110,12 +160,21 @@ function append(out: string[], tokens: string[]): void {
   for (const tok of tokens) out.push(tok)
 }
 
+/** 按 unicode61 切词，符号作分隔，并折叠带单个变音符的拉丁字母。 */
+export const words = (text: string) => [...text].map(ch => {
+  const decomposed = ch.normalize('NFD')
+  return /^\p{Script=Latin}\p{M}$/u.test(decomposed) ? decomposed[0]! : ch
+}).join('').match(/[\p{L}\p{N}\p{Co}]+/gu) ?? []
+
 function quote(token: string): string {
   return `"${token.replaceAll('"', '""')}"`
 }
 
-function withoutStopWords<T>(terms: [string, T][]): [string, T][] {
-  const filtered = terms.filter(([word]) => !STOP_WORDS.has(word))
+/** 一个检索项：查询词（只用来去停用词）、三列表达式、整词表达式。 */
+interface MatchTerm { word: string; expression: string; whole: string }
+
+function withoutStopWords(terms: MatchTerm[]): MatchTerm[] {
+  const filtered = terms.filter(({ word }) => !STOP_WORDS.has(word))
   return filtered.length === 0 ? terms : filtered
 }
 
@@ -131,6 +190,10 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
       const normalized = normalize(text)
       const w: string[] = []
       const b: string[] = []
+      // 整条消息里已经写过的名字，按有序的拆分各段认：先收齐整段的，段里的候选再按它去重，同一个名字只追加一份。
+      // 拼合相同、拆法不同的名字（parseHttpurl、parseHttpUrl）各算一个
+      const written = new Set<string>()
+      const candidates: string[] = []
       // 每段各自切，不跨文字连成二元组；整词和子词都是单个 unicode61 token，不会首尾相接造出假短语
       for (const { text: original, kind } of segments(normalized)) {
         const forms = kind === 'other' ? identifierForms(original) : undefined
@@ -144,12 +207,25 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
             b.push(forms.joined)
             append(w, forms.parts)
             append(b, forms.parts)
+            written.add(forms.parts.join(' '))
           }
+          append(candidates, identifierCandidates(original))
           continue
         }
         const bigrams = bigramSegmenter.segment(seg)
         append(b, bigrams)
         if (jieba !== undefined) append(w, kind === 'han' ? jieba.cutForSearch(seg, true) : bigrams)
+      }
+      // 段里各个标识符的形式整体接在旧列末尾，不插进两段之间：旧列里相邻的短语原样保留
+      for (const candidate of candidates) {
+        const forms = identifierForms(candidate)
+        if (forms === undefined) continue
+        const identity = forms.parts.join(' ')
+        if (written.has(identity)) continue
+        written.add(identity)
+        const group = [IDENTIFIER_GROUP_SEPARATOR, forms.joined, ...forms.parts]
+        append(w, group)
+        append(b, group)
       }
       return {
         w: jieba === undefined ? '' : w.join(' '),
@@ -158,37 +234,48 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
       }
     },
     match(query) {
-      // 每项是「查询词, 表达式」，查询词只用来去停用词
-      const terms: [string, string][] = []
+      const terms: MatchTerm[] = []
+      const columnsOf = (forms: readonly string[], columns: readonly string[]) => `(${columns.flatMap(column => forms.map(form => `${column} : ${form}`)).join(' OR ')})`
       for (const { text: original, kind } of segments(normalize(query))) {
         const forms = kind === 'other' ? identifierForms(original) : undefined
         const seg = original.toLowerCase()
         if (forms !== undefined) {
           // 分档从第一个引号取查询词，所以拆分短语必须排在拼合词前面。
-          const phrases = [quote(forms.parts.join(' ')), quote(forms.joined)]
-          // 原样与拼合相同时只计一次，避免重复短语额外累加 bm25。
-          if (seg !== forms.joined) phrases.push(quote(seg))
-          const columns = jieba === undefined ? ['b'] : ['w', 'b']
-          terms.push([seg, `(${columns.flatMap(column => phrases.map(phrase => `${column} : ${phrase}`)).join(' OR ')})`])
+          const rawPhrases = [forms.parts.join(' '), forms.joined, seg]
+          // words 对非 ASCII 只是近似切词，保留原样短语才能继续命中旧列中的组合重音。
+          const isAscii = rawPhrases.every(phrase => [...phrase].every(char => char.charCodeAt(0) <= 0x7f))
+          const seen = new Set<string>()
+          const phrases = rawPhrases.filter((phrase, i) => {
+            if (!isAscii) return i < 2 || seg !== forms.joined
+            const key = words(phrase).join(' ')
+            if (seen.has(key)) return false
+            seen.add(key)
+            return true
+          }).map(quote)
+          terms.push({ word: seg, expression: columnsOf(phrases, jieba === undefined ? ['b'] : ['w', 'b']), whole: columnsOf(phrases, ['w']) })
           continue
         }
         if (kind !== 'han') {
           // 假名谚文段在 w、b 两列都是同样的二元组，查 w 不改变命中集合，只让正常写入的行多得 w 列权重，和其他段一致
           const phrase = quote(kind === 'other' ? seg : bigramSegmenter.segment(seg).join(' '))
-          terms.push([seg, jieba === undefined ? `(b : ${phrase})` : `(w : ${phrase} OR b : ${phrase})`])
+          terms.push({ word: seg, expression: columnsOf([phrase], jieba === undefined ? ['b'] : ['w', 'b']), whole: columnsOf([phrase], ['w']) })
           continue
         }
         // 降级时汉字段的每个二元组各成一组（组间 AND）
         for (const word of jieba === undefined ? bigramSegmenter.segment(seg) : jieba.cut(seg, true)) {
-          // 单字在 b 列会和邻字连成二元组，只能查 c 列
-          if ([...word].length === 1) terms.push([word, `c : ${quote(word)}`])
-          else if (jieba === undefined) terms.push([word, `(b : ${quote(word)})`])
-          else terms.push([word, `(w : ${quote(word)} OR b : ${quote(bigramSegmenter.segment(word).join(' '))})`])
+          // 单字在 b 列会和邻字连成二元组，只能查 c 列；它是不是独立成词要看 w 列
+          if ([...word].length === 1) terms.push({ word, expression: `c : ${quote(word)}`, whole: `w : ${quote(word)}` })
+          else if (jieba === undefined) terms.push({ word, expression: `(b : ${quote(word)})`, whole: '' })
+          else terms.push({ word, expression: `(w : ${quote(word)} OR b : ${quote(bigramSegmenter.segment(word).join(' '))})`, whole: `(w : ${quote(word)})` })
         }
       }
-      const groups = withoutStopWords(terms).map(([, expression]) => expression)
-      if (groups.length === 0) return undefined
-      return { all: groups.join(' AND '), any: groups.join(' OR ') }
+      const kept = withoutStopWords(terms)
+      if (kept.length === 0) return undefined
+      const expressions = kept.map(term => term.expression)
+      return {
+        all: expressions.join(' AND '), any: expressions.join(' OR '), terms: expressions,
+        ...jieba === undefined ? {} : { whole: kept.map(term => term.whole).join(' AND ') },
+      }
     },
   }
 }

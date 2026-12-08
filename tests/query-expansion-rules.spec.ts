@@ -1,25 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { fuseLanes, RRF_K } from '../src/search/dialogue-rank.ts'
+import { fuseLanes, isWeakOrder, RRF_K } from '../src/search/dialogue-rank.ts'
 import { memoryCommandSchema } from '../src/gui/contract.ts'
 import {
   EXPANSION_EXCERPTS_LEAD, EXPANSION_FAILED_NOTE, EXPANSION_LANE_WEIGHT, EXPANSION_MAX_GROUPS, EXPANSION_MAX_TERMS, EXPANSION_MEMORIES_LEAD, EXPANSION_MODEL_FALLBACK_NOTE,
   EXPANSION_QUERY_LEAD, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_TERM_MAX_CHARS, EXPANSION_USER_MESSAGE_LEAD,
-  isWeakRound, parseExpansionGroups,
+  parseExpansionGroups,
 } from '../src/tools/query-expansion.ts'
 
 // 扩查的几条纯规则：第一轮弱不弱、模型回的文字怎么取词、融合时各路的权重。
 
 describe('第一轮弱不弱', () => {
-  it('一轮都没有：弱', () => {
-    expect(isWeakRound([])).toBe(true)
+  it('一条消息都没有：弱', () => {
+    expect(isWeakOrder([])).toBe(true)
   })
   it('只有二元组命中、部分命中：弱', () => {
-    expect(isWeakRound([{ tier: 'substring' }])).toBe(true)
-    expect(isWeakRound([{ tier: 'partial' }, { tier: 'substring' }])).toBe(true)
+    expect(isWeakOrder([{ tier: 'substring' }])).toBe(true)
+    expect(isWeakOrder([{ tier: 'partial' }, { tier: 'substring' }])).toBe(true)
   })
-  it('有一轮全命中：不弱，排在哪都算', () => {
-    expect(isWeakRound([{ tier: 'all' }])).toBe(false)
-    expect(isWeakRound([{ tier: 'partial' }, { tier: 'all' }])).toBe(false)
+  it('有一条消息全命中：不弱，排在哪都算', () => {
+    expect(isWeakOrder([{ tier: 'all' }])).toBe(false)
+    expect(isWeakOrder([{ tier: 'partial' }, { tier: 'all' }])).toBe(false)
   })
 })
 
@@ -76,26 +76,26 @@ describe('模型回的文字怎么取词', () => {
 
 describe('融合时各路的权重', () => {
   const lanes = (weight?: number) => [
-    { name: 'dialogue', items: [{ id: 's1', turn: 't1', rank: 2 }] },
-    { name: 'expansion-1', items: [{ id: 's2', turn: 't2', rank: 1 }], ...(weight === undefined ? {} : { weight }) },
+    { name: 'dialogue', items: [{ id: 's1', target: 't1', rank: 2 }] },
+    { name: 'expansion-1', items: [{ id: 's2', target: 't2', rank: 1 }], ...(weight === undefined ? {} : { weight }) },
   ]
   it('权重低的一路名次再靠前，也排在原查询那一路后面', () => {
     const fused = fuseLanes(lanes(0.5))
-    expect(fused.map(f => f.turn)).toEqual(['t1', 't2'])
+    expect(fused.map(f => f.target)).toEqual(['t1', 't2'])
     expect(fused[1]!.score).toBeCloseTo(0.5 / (RRF_K + 1), 12)
     expect(fused[0]!.score).toBeCloseTo(1 / (RRF_K + 2), 12)
   })
-  it('扩查路的权重：只被一组命中的轮，该组第 1 名排进原查询前 10 名，仍在原查询第 1 名之后', () => {
-    const dialogue = { name: 'dialogue', items: Array.from({ length: 20 }, (_, i) => ({ id: `s${i + 1}`, turn: `t${i + 1}`, rank: i + 1 })) }
-    const fused = fuseLanes([dialogue, { name: 'expansion-1', items: [{ id: 'x', turn: 'tx', rank: 1 }], weight: EXPANSION_LANE_WEIGHT }])
-    const at = fused.findIndex(f => f.turn === 'tx')
+  it('扩查路的权重：只被一组命中的消息，该组第 1 名排进原查询前 10 名，仍在原查询第 1 名之后', () => {
+    const dialogue = { name: 'dialogue', items: Array.from({ length: 20 }, (_, i) => ({ id: `s${i + 1}`, target: `t${i + 1}`, rank: i + 1 })) }
+    const fused = fuseLanes([dialogue, { name: 'expansion-1', items: [{ id: 'x', target: 'tx', rank: 1 }], weight: EXPANSION_LANE_WEIGHT }])
+    const at = fused.findIndex(f => f.target === 'tx')
     expect(fused[at]!.score).toBeCloseTo(EXPANSION_LANE_WEIGHT / (RRF_K + 1), 12)
     expect(at).toBeGreaterThan(0)
-    expect(fused.map(f => f.turn).indexOf('t10')).toBeGreaterThan(at)
+    expect(fused.map(f => f.target).indexOf('t10')).toBeGreaterThan(at)
   })
   it('不给权重和给 1 一样', () => {
     expect(fuseLanes(lanes())).toEqual(fuseLanes(lanes(1)))
-    expect(fuseLanes(lanes()).map(f => f.turn)).toEqual(['t2', 't1'])
+    expect(fuseLanes(lanes()).map(f => f.target)).toEqual(['t2', 't1'])
   })
 })
 

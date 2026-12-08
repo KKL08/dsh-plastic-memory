@@ -18,13 +18,14 @@ import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import { MEMORY_QUOTE_BUDGET_TOKENS } from '../src/search/memory-quotes.ts'
 import {
-  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_QUOTE_TAG, QUOTE_PENDING, SAME_AS_MEMORY_NOTE, DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING, dialogueNote, memoryQuoteStatus,
+  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_QUOTE_TAG, QUOTE_PENDING, SAME_AS_MEMORY_NOTE, DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING, dialogueNote, memoryQuoteStatus, omittedNote,
 } from '../src/search/dialogue-format.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 // 检索来源是「两者」时记忆和原话在一次检索里融合：原话段按名次合并排序，同一轮只在一处输出，两份原话预算分开记账。
 
@@ -64,10 +65,10 @@ function logs(): Record<string, SessionLog> {
     many: logOf('many', [10, 20, 30, 40, 50, 60, 70, 80].flatMap(n => [turn(n), user(n + 1, `写锁${'丙'.repeat(450)}`)])),
     // 各约 270 token：第 10、20 轮两个词都有，第 40 轮只有「写锁」
     q: logOf('q', [turn(10), user(11, `写锁 事务 ${'丁'.repeat(440)}`), turn(20), user(21, `写锁 事务 ${'戊'.repeat(440)}`), turn(40), user(41, `写锁 ${'己'.repeat(440)}`)]),
-    // 第 10 轮的回答切成强、弱两段，第 20 轮一段居中；三段各约 250 token
+    // 第 10 轮的回答切成两段、各含两个词，第 20 轮一段、两个词各一次，整条比第 10 轮弱；三段各约 250 token
     r: logOf('r', [
       turn(10), user(11, '说说'), assistant(12, [`写锁 事务 写锁 事务 写锁 事务 ${'子'.repeat(400)}`, `写锁 事务 ${'丑'.repeat(410)}`].join('\n\n')),
-      turn(20), user(21, `写锁 事务 写锁 事务 ${'寅'.repeat(405)}`),
+      turn(20), user(21, `写锁 事务 ${'寅'.repeat(405)}`),
     ]),
     // sa 的第 10 轮短、是记忆的出处，第 20 轮只提一次；sb 两轮都提两次。长的各约 270 token
     sa: logOf('sa', [turn(10), user(11, '写锁要拿'), assistant(12, '拿了'), turn(20), user(21, `写锁 ${'辛'.repeat(440)}`)]),
@@ -336,13 +337,13 @@ describe('去重', () => {
     expect(occurrences(text, '写锁的超时设多少')).toBe(1)
   })
 
-  it('已附在记忆下面的一轮被原话检索命中另一段：并到那条记忆下面、按原文顺序，同一段不重复', async () => {
+  it('已附轮合并同一消息的命中段，每段只在记忆下面出现一次', async () => {
     const { deps } = await setup([anchored('a', [20, 22], { id: 'mem_l', name: '写锁讲解', content: '写锁 提交前' })])
     const { result, text } = await run(deps)
     const quote = result.hits[0]!.quote!
     expect(quote).toContain('丙段写锁 提交前')
     expect(quote).toContain('甲段写锁')
-    expect(quote.indexOf('甲段写锁')).toBeLessThan(quote.indexOf('丙段写锁'))
+    expect(quote.indexOf('讲讲写锁')).toBeLessThan(quote.indexOf('丙段写锁'))
     expect(result.dialogueText).not.toContain('段写锁')
     for (const part of ['甲段写锁', '丙段写锁', '讲讲写锁']) expect(occurrences(text, part)).toBe(1)
   })
@@ -387,7 +388,7 @@ describe('去重', () => {
     expect(dialogue.indexOf('收尾时写锁和日志一起看')).toBeLessThan(dialogue.indexOf('写锁 日志 写锁 日志'))
   })
 
-  it('多条记忆锚着同一轮：原话只出现一次，其余写出处同', async () => {
+  it('全词和缺词记忆锚着同一轮时只给全词记忆附原话', async () => {
     const records = [
       anchored('a', [10, 12], { id: 'mem_a', name: '写锁时机', content: '写锁 提交前拿' }),
       anchored('a', [10, 12], { id: 'mem_b', name: '写锁', content: '写锁' }),
@@ -395,7 +396,8 @@ describe('去重', () => {
     const { deps } = await setup(records)
     const { result, text } = await run(deps, '写锁 提交前')
     expect(result.hits.map(h => h.id)).toEqual(['mem_a', 'mem_b'])
-    expect(result.hits[1]!.quote).toBe('出处同「写锁时机」')
+    expect(result.hits[1]!.quote).toBeUndefined()
+    expect(result.hits[1]!.matchNote).toContain('匹配：写锁')
     expect(occurrences(text, '写锁要在提交前拿')).toBe(1)
   })
 
@@ -412,19 +414,24 @@ describe('去重', () => {
     expect(occurrences(second.text, '写锁要在提交前拿')).toBe(1)
   })
 
-  it('原话命中的轮全都附在记忆下面：其他原话这段不出排序提示和逐词计数', async () => {
+  it('唯一命中是已附轮里的缺词消息时，只给逐词计数，不加放宽说明、不另起窗口', async () => {
     const { deps } = await setup([anchored('se', [10, 12], { id: 'mem_e', name: '写锁事务', content: '写锁 事务 要先拿' })], { sessions: ['se'] })
     const { result } = await run(deps, '写锁 事务')
     expect(result.hits[0]!.quote).toContain('用户：写锁要拿')
-    expect(result.dialogueText).not.toContain('以下按相关性排序')
-    expect(result.dialogueText).not.toContain('原话段数')
+    expect(result.dialogueText).not.toContain(DIALOGUE_OR_FALLBACK_NOTE)
+    expect(result.dialogueText).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
+    expect(result.dialogueText).toContain('写锁 1 条、事务 0 条')
+    expect(result.dialogueText).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
   })
 
-  it('会话最相关的一轮已附在记忆下面：这个会话在其他原话里仍有首轮名额', async () => {
+  it('最相关消息已经附在记忆下面时不挤占独立结果的预算', async () => {
     const { deps } = await setup([anchored('sa', [10, 12], { id: 'mem_a', name: '写锁要拿', content: '写锁要先拿' })], { sessions: ['sa', 'sb'], budget: 600 })
     const { result } = await run(deps)
     expect(result.hits[0]!.quote).toContain('用户：写锁要拿')
-    expect(result.dialogueText).toContain('辛辛辛')
+    expect(result.dialogueText).toContain('壬'.repeat(440))
+    expect(result.dialogueText).not.toContain('辛辛辛')
+    expect(result.dialogueText).toContain('癸'.repeat(440))
+    expect(result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1))
   })
 
   it('会话之间的先后只看在其他原话里输出的轮，不看已附在记忆下面的那轮', async () => {
@@ -449,6 +456,10 @@ describe('记忆这一路', () => {
     const { deps } = await setup([memory], { quotes: false, budget: 3000 })
     const dialogue = (await run(deps)).result.dialogueText!
     expect(dialogue).toMatch(/对应记忆：写锁超时\n[^\n]*写锁的超时设多少/)
+    expect(dialogue).toMatch(/对应记忆：写锁超时\n[^\n]*写锁超时设三十秒/)
+    expect(dialogue).toContain('读锁也要处理')
+    expect(dialogue).toContain('读锁照写锁的办法')
+    expect(dialogue).not.toMatch(/对应记忆：写锁超时\n[^\n]*读锁/)
     expect(dialogue).not.toMatch(/对应记忆：写锁超时\n[^\n]*写锁要在提交前拿/)
     const quoted = (await run({ ...deps, memoryQuotes: () => true })).result.hits[0]!.quote!
     expect(quoted).toContain('写锁的超时设多少')
@@ -486,12 +497,12 @@ describe('两份预算', () => {
     expect(quoted).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
     expect(dialogue).toBeLessThanOrEqual(limit)
     expect(quoted + dialogue).toBeLessThanOrEqual(2500)
-    expect(result.dialogueText).toContain('轮完全没放进来')
+    expect(result.dialogueText!.split('\n').at(-1)).toMatch(/^另有 [1-9]\d* 条命中没有列出/)
   })
 
   it('并到记忆下面的命中段记在其他原话那份里', async () => {
-    const { deps } = await setup([anchored('a', [20, 22], { id: 'mem_l', name: '写锁讲解', content: '写锁 提交前' })], { sessions: ['a', 'many'], budget: 600 })
-    const { result } = await run(deps)
+    const { deps } = await setup([anchored('a', [20, 22], { id: 'mem_l', name: '甲段写锁讲解', content: '丙段写锁 提交前' })], { sessions: ['a', 'many'], budget: 600 })
+    const { result } = await run(deps, '甲段')
     const quoteBodies = bodiesOf(result.hits[0]!.quote)
     const merged = quoteBodies.filter(body => body.startsWith('甲段') || body.startsWith('乙段'))
     expect(merged.length).toBeGreaterThan(0)
@@ -501,33 +512,38 @@ describe('两份预算', () => {
 })
 
 describe('装填顺序', () => {
-  it('两者：记忆印证、只含部分关键词的一轮按融合名次装进预算，排在只有原话命中的轮前面', async () => {
+  it('两者都查且有全词命中时，记忆印证也不把缺词消息带入原话候选', async () => {
     const records = [
       anchored('q', [10, 11], { id: 'mem_top', name: '写锁事务起点', content: '写锁 事务 起点' }),
       anchored('q', [40, 41], { id: 'mem_bridge', name: '写锁事务桥', content: '写锁 桥' }),
     ]
     const { deps } = await setup(records, { sessions: ['q'], quotes: false, budget: 600 })
+    const neighbors = vi.spyOn(db, 'neighborsOf')
     const dialogue = (await run(deps, '写锁 事务')).result.dialogueText!
-    expect(dialogue).toContain('己己己')
-    expect(dialogue).not.toContain('戊戊戊')
+    expect(neighbors.mock.lastCall![1].toSorted((a, b) => a.seq - b.seq)).toEqual([{ sessionId: 'q', seq: 11 }, { sessionId: 'q', seq: 21 }])
+    expect(dialogue).not.toContain('己己己')
+    expect(dialogue).toContain('戊戊戊')
   })
 
-  it('只查原话：其余命中先比档位再比段分数，同一轮的弱段不抢别轮强段的预算', async () => {
+  it('只查原话时第一名的命中段优先，后面的全词消息装不下就停止', async () => {
     const { deps } = await setup([], { sessions: ['r'], source: 'dialogue', budget: 600 })
     const dialogue = (await run(deps, '写锁 事务')).result.dialogueText!
     expect(dialogue).toContain('子子子')
-    expect(dialogue).toContain('寅寅寅')
-    expect(dialogue).not.toContain('丑丑丑')
+    expect(dialogue).not.toContain('寅寅寅')
+    expect(dialogue).toContain('丑丑丑')
   })
 })
 
 describe('和记忆正文相同的原话段', () => {
-  it('在其他原话里写成从略，按输出的长度记账：不挤掉后面真正命中的轮', async () => {
+  it('相同正文从略不计费，预算够另外两条命中都给全文', async () => {
     const { deps } = await setup([anchored('sc', [10, 11], { id: 'mem_c', name: '长写锁', content: SAME_AS_NOTE_TEXT })], { sessions: ['sc'], quotes: false, budget: 600 })
     const dialogue = (await run(deps)).result.dialogueText!
     expect(dialogue).toContain(SAME_AS_MEMORY_NOTE)
-    expect(dialogue).toContain('辰辰辰'); expect(dialogue).toContain('巳巳巳')
-    expect(dialogue).not.toContain('轮完全没放进来')
+    expect(dialogue).toContain('辰'.repeat(440))
+    expect(dialogue).toContain('巳'.repeat(440))
+    expect(dialogue).not.toContain('条命中没有列出')
+    const noMemory = { ...deps, store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()) }
+    expect((await run(noMemory)).result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1))
   })
 
   it('这次记忆条目只给了节选：不拿它判从略，节选外的尾句至少出现一处', async () => {
@@ -556,11 +572,10 @@ describe('检索途中重建切代', () => {
       const parts = seq === 22 && segment === 0 ? [text.slice(0, 100), text.slice(100)] : [text]
       return parts.map((part, i) => ({
         turnSeq, seq, segment: seq !== 22 ? segment : segment === 0 ? i : segment + 1, ...(time === undefined ? {} : { at: time }), speaker, text: part,
-        ...tokenizer.columns(part),
       }))
     })
     expect(segments.map(s => s.text).join('')).toBe(old.map(s => s.text).join(''))
-    expect(db.commitBatch({ gen, sessionId: 'a', revision: session.revision, dictionary, fromWatermark: -1, watermark: 22, turns: [{ turnSeq: 20, at: at(20) }], segments })).toBe(true)
+    expect(db.commitBatch({ gen, sessionId: 'a', revision: session.revision, dictionary, fromWatermark: -1, watermark: 22, turns: [{ turnSeq: 20, at: at(20) }], ...messageBatch(segments, tokenizer) })).toBe(true)
     expect(db.completeBuild(gen)).toBe(true)
     return { from: before.read.gen, to: gen }
   }
@@ -598,8 +613,30 @@ describe('原话这一路用不了', () => {
   it('原话这一路取段时出故障：同样退回只查记忆，说明一次', async () => {
     const { deps } = await setup([anchored('a', [10, 12], { id: 'mem_a', name: '写锁时机', content: '写锁在提交前拿' })])
     const baseline = renderSearchResult(await memoryOnly(deps))
-    vi.spyOn(db, 'turnsOf').mockImplementation(() => { throw new Error('disk') })
+    const indexedSegmentsOf = db.indexedSegmentsOf.bind(db)
+    vi.spyOn(db, 'indexedSegmentsOf').mockImplementation((gen, id, seq, rule) => {
+      if (id === 'a' && seq === 11) throw new Error('disk')
+      return indexedSegmentsOf(gen, id, seq, rule)
+    })
     const { text } = await run(deps)
     expect(text).toBe(`${MEMORY_SECTION_HEADING}\n${baseline}\n\n${DIALOGUE_SECTION_HEADING}\n${dialogueNote('dialogue-unavailable')}`)
   })
+})
+
+it.each(['memory', 'both'] as const)('来源 %s 的 substring 记忆不附原话，按 id 直达仍附', async source => {
+  const m = anchored('a', [10, 12], { id: 'mem_substring', name: 'redblue', summary: 'redblue', content: 'redblue' })
+  const { deps } = await setup([m], { source })
+  const substring = await executeSearch({ query: 'substring' }, fakeExec(), deps)
+  expect(substring.hits[0]!.matchNote).toContain('仅子串命中')
+  expect(substring.hits[0]!.quote).toBeUndefined()
+  const direct = await executeSearch({ query: 'mem_substring' }, fakeExec(), deps)
+  expect(direct.hits[0]!.matchNote).toBe('')
+  expect(direct.hits[0]!.quote).toContain('<past-dialogue>')
+})
+it.each(['memory', 'both'] as const)('来源 %s 的 partial 记忆不附原话', async source => {
+  const m = anchored('a', [10, 12], { id: 'mem_partial', name: 'redblue', summary: 'redblue', content: 'redblue' })
+  const { deps } = await setup([m], { source })
+  const partial = await executeSearch({ query: 'redblue absent' }, fakeExec(), deps)
+  expect(partial.hits[0]!.matchNote).toContain('匹配：')
+  expect(partial.hits[0]!.quote).toBeUndefined()
 })

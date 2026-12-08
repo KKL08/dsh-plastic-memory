@@ -1,11 +1,52 @@
 import { describe, expect, it } from 'vitest'
-import { rankSegments, groupHitsByTurn, orderCandidates, fillBudget, fuseLanes, RRF_K } from '../src/search/dialogue-rank.ts'
+import { rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
+import type { DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
+import { buildWindows, DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
 import { estimateTokens } from '../src/snapshot.ts'
-import type { DialogueHit } from '../src/storage/dialogue-records.ts'
-import type { SearchTier } from '../src/search/ranking.ts'
+import type { DialogueNeighbors, DialogueSegmentRecord } from '../src/storage/dialogue-records.ts'
 import * as format from '../src/search/dialogue-format.ts'
-const hit = (sessionId: string, turnSeq: number, text: string, score = -1, segment = 0): DialogueHit & { tier: SearchTier } => ({ tier: 'all', sessionId, turnSeq, seq: turnSeq + 1, segment, text, score, speaker: 'user', at: undefined, cwd: '/p', isSubagent: false })
+
+type Hit = DialogueSegmentRecord & { score: number }
+const hit = (sessionId: string, seq: number, text: string, score = -1, segment = 0): Hit => ({
+  sessionId, turnSeq: seq - 1, seq, segment, text, score, speaker: 'user', at: undefined,
+})
+const segmentOf = ({ score: _score, ...segment }: Hit): DialogueSegmentRecord => segment
+const sameMessage = (a: { sessionId: string; seq: number }, b: { sessionId: string; seq: number }) => a.sessionId === b.sessionId && a.seq === b.seq
+const EVIDENCE = 200_000
+
+/** 查询那一步交回的消息顺序（夹具）：全中在前，缺词的命中项多的在前，再按分数、时间倒序（缺时间排最后）、会话、序号倒序。 */
+const queryOrder = (a: DialogueQueryCandidate, b: DialogueQueryCandidate) => Number(a.tier !== 'all') - Number(b.tier !== 'all') ||
+  b.matchedTermCount - a.matchedTermCount || a.score - b.score || (b.at ?? -Infinity) - (a.at ?? -Infinity) || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0) || b.seq - a.seq
+/** 按查询那一步的口径造候选（夹具，不是被测代码）：同一消息的段归成一条，分数取最好的段，含全部检索项的算全中，按查询的顺序排；再交给挑段。 */
+function rank(hits: Hit[], tokenizer: DialogueTokenizer, query = 'alpha beta', all = hits) {
+  const terms = [...new Set(dialogueTerms(query, tokenizer))]
+  const firsts = hits.filter((h, i) => hits.findIndex(other => sameMessage(other, h)) === i)
+  const candidates = firsts.map((first): DialogueQueryCandidate => {
+    const rows = all.filter(row => sameMessage(row, first))
+    const matches = termMatchesOf(rows.map(row => row.text).join(' '), query, tokenizer)
+    const matched = terms.filter((_, i) => matches[i] !== 'none')
+    return { sessionId: first.sessionId, seq: first.seq, turnSeq: first.turnSeq, at: first.at, speaker: first.speaker,
+      tier: matched.length === terms.length ? 'all' : 'partial', matched, matchedTermCount: matched.length,
+      score: Math.min(...hits.filter(row => sameMessage(row, first)).map(row => row.score)) }
+  }).sort(queryOrder)
+  return rankMessages({
+    candidates, tokenizer, query, evidenceMaxTokens: EVIDENCE,
+    messageOf: target => {
+      const segments = all.filter(row => sameMessage(row, target)).sort((a, b) => a.segment - b.segment).map(segmentOf)
+      return { segments, segmentCount: segments.length }
+    },
+  })
+}
+
+function fill(order: ReturnType<typeof rank>, budgetTokens: number, neighbors = new Map<string, DialogueNeighbors>()) {
+  return buildWindows({
+    messages: order.map((message, rank) => ({ ...message, rank, via: ['original'], originalMatched: message.matched })),
+    neighbors, budgetTokens, attachedTurns: new Set(), given: new Set(), alreadyGiven: new Set(),
+    costOf: segment => estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS,
+  })
+}
+
 it('六段按档位和相关度排列，强命中排在弱命中前', async () => {
   const tokenizer = await dialogueTokenizer()
   const rows = ['alpha', 'alpha beta', 'beta', 'other', 'alpha beta alpha', 'neither'].map(text => ({ text }))
@@ -13,84 +54,120 @@ it('六段按档位和相关度排列，强命中排在弱命中前', async () =
   expect(ranked.map(r => r.segment.text)).toEqual(['alpha beta', 'alpha beta alpha', 'alpha', 'beta', 'other', 'neither'])
   expect(ranked[0]!.matched).toEqual(['alpha', 'beta'])
 })
-it('轮分数取最好段而不累加，会话分组后按轮序号排列', () => {
-  const groups = orderCandidates(groupHitsByTurn([hit('a', 20, 'a', -2), hit('a', 10, 'b', -1), hit('b', 10, 'c', -3), hit('a', 20, 'd', -2, 1)]))
-  expect(groups.map(g => g.sessionId)).toEqual(['b', 'a'])
-  expect(groups[1]!.turns.map(t => t.turnSeq)).toEqual([10, 20])
-  expect(groups[1]!.turns[1]!.score).toBe(-2)
-})
-it('先每个会话给一轮，跳过超长段，命中装完才装邻居并去重', () => {
-  const hits = [hit('a', 10, '甲', -3), hit('a', 20, '乙', -2), hit('b', 10, '丙', -1)]
-  const groups = orderCandidates(groupHitsByTurn(hits))
-  const fill = fillBudget(groups, { adjacent: () => [hits[0]!, hit('a', 10, '长'.repeat(100), -1, 1)], turns: () => [hits[0]!] }, 2 * estimateTokens('甲'))
-  expect(fill.segments.map(s => s.text)).toEqual(['甲', '丙'])
-  expect(fill.omittedTurns).toBe(1)
-  expect(fill.partialTurns).toBe(0)
-})
-it('装不下的段不截断，后面短段仍能装入并统计部分轮', () => {
-  const groups = orderCandidates(groupHitsByTurn([hit('a', 10, '长'.repeat(100)), hit('a', 10, '短', -1, 1)]))
-  const fill = fillBudget(groups, { adjacent: () => [], turns: () => [] }, 2)
-  expect(fill.segments.map(s => s.text)).toEqual(['短'])
-  expect(fill.partialTurns).toBe(1)
-})
-it('同消息邻段优先于邻轮，重叠邻居只计一次且预算不挤掉命中', () => {
-  const h = hit('s', 10, '命', -2, 1)
-  const before = hit('s', 10, '前', -1, 0)
-  const after = hit('s', 10, '后', -1, 2)
-  const neighbor = hit('s', 20, '邻')
-  const groups = orderCandidates(groupHitsByTurn([h]))
-  const neighbors = { adjacent: () => [before, after, before, h], turns: () => [neighbor, after] }
-  expect(fillBudget(groups, neighbors, 2).segments.map(s => s.text)).toEqual(['命', '前'])
-  expect(fillBudget(groups, neighbors, 4).segments.map(s => s.text)).toEqual(['命', '前', '后', '邻'])
-  expect(fillBudget(groups, neighbors, 4).omittedTurns).toBe(0)
-})
-it('长消息三段弱命中不压过另一轮的强命中', async () => {
+it('挑段保持查询给的消息顺序和分数，同消息多段都挑出', async () => {
   const tokenizer = await dialogueTokenizer()
-  const rows = [hit('weak', 0, 'alpha', -100, 0), hit('weak', 0, 'alpha', -100, 1), hit('weak', 0, 'alpha', -100, 2), hit('strong', 0, 'alpha beta', -1)]
-  const groups = orderCandidates(groupHitsByTurn(rankSegments(rows, 'alpha beta', tokenizer).map(r => ({ ...r.segment, tier: r.tier }))))
-  expect(groups[0]!.sessionId).toBe('strong')
+  const rows = [hit('a', 20, 'alpha beta'), hit('a', 20, 'alpha beta', -1, 1), hit('a', 10, 'alpha beta'), hit('b', 10, 'alpha beta')]
+  const given = (sessionId: string, seq: number, score: number): DialogueQueryCandidate =>
+    ({ sessionId, seq, turnSeq: seq - 1, at: undefined, speaker: 'user', tier: 'all', matched: ['alpha', 'beta'], matchedTermCount: 2, score })
+  const order = rankMessages({ candidates: [given('a', 10, -1), given('b', 10, -3), given('a', 20, -2)], tokenizer, query: 'alpha beta', evidenceMaxTokens: EVIDENCE,
+    messageOf: target => { const segments = rows.filter(row => sameMessage(row, target)).map(segmentOf); return { segments, segmentCount: segments.length } } })
+  expect(order.map(m => [m.sessionId, m.seq, m.score])).toEqual([['a', 10, -1], ['b', 10, -3], ['a', 20, -2]])
+  expect(order[2]!.segments.map(segment => segment.segment)).toEqual([0, 1])
 })
-it('会话轮次不受时间倒序影响，统一按轮序号排列', () => {
-  const groups = orderCandidates(groupHitsByTurn([{ ...hit('s', 10, '晚'), at: 2000 }, { ...hit('s', 20, '早'), at: 1000 }]))
-  expect(groups[0]!.turns.map(t => t.turnSeq)).toEqual([10, 20])
+
+it('第一名的下一段装不下时保留已装命中，后续消息全计省略', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const first = hit('a', 10, 'alpha beta', -3)
+  const rows = [first, hit('a', 10, 'alpha beta ' + '长'.repeat(100), -2, 1), hit('a', 20, 'alpha beta', -2), hit('b', 10, 'alpha beta')]
+  const result = fill(rank(rows, tokenizer), 2 * estimateTokens(first.text))
+  expect(result.units.map(row => [row.seq, row.segment, row.text])).toEqual([[10, 0, first.text]])
+  expect(result.windows[0]!.messages[0]).toMatchObject({ givenSegments: 1, segmentCount: 2 })
+  expect(result.omitted).toBe(2)
 })
-it('命中用完预算时不再读取邻居', () => {
-  const groups = orderCandidates(groupHitsByTurn([hit('s', 0, '甲')]))
-  const never = () => { throw new Error('预算已满不该读邻居') }
-  expect(fillBudget(groups, { adjacent: never, turns: never }, estimateTokens('甲')).segments).toHaveLength(1)
+
+it('第一名首个命中段装不下时不跳到短段，消息计为未装入', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const result = fill(rank([hit('a', 10, 'alpha beta ' + '长'.repeat(100), -2), hit('a', 10, 'alpha beta', -1, 1)], tokenizer), estimateTokens('alpha beta'))
+  expect(result.units).toEqual([])
+  expect(result.windows).toEqual([])
+  expect(result.omitted).toBe(1)
 })
+
+it('命中段按命中项数、再按段号争预算，窗口里再按段号排列', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const rows = [hit('s', 10, 'alpha beta', -3, 2), hit('s', 10, 'alpha', -2, 0), hit('s', 10, '无关段', -1, 1)]
+  const order = rank(rows.slice(0, 2), tokenizer, 'alpha beta', rows)
+  const budget = estimateTokens('alpha beta')
+  expect(fill(order, budget).windows[0]!.messages[0]).toMatchObject({ givenSegments: 1, segmentCount: 3, segments: [{ segment: 2 }] })
+  const result = fill(order, 2 * budget)
+  expect(result.units.map(segment => segment.segment)).toEqual([2, 0])
+  expect(result.windows[0]!.messages[0]!.segments.map(segment => [segment.segment, segment.gapBefore])).toEqual([[0, false], [2, true]])
+  expect(result.omitted).toBe(0)
+})
+
+it('挑段不按段数重排：三段命中的消息排在后面时仍在后面', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const rows = [hit('strong', 1, 'alpha beta', -1), hit('weak', 1, 'alpha', -100), hit('weak', 1, 'alpha', -100, 1), hit('weak', 1, 'alpha', -100, 2)]
+  const given = (sessionId: string, tier: DialogueQueryCandidate['tier'], matched: string[]): DialogueQueryCandidate =>
+    ({ sessionId, seq: 1, turnSeq: 0, at: undefined, speaker: 'user', tier, matched, matchedTermCount: matched.length, score: -1 })
+  const order = rankMessages({ candidates: [given('strong', 'all', ['alpha', 'beta']), given('weak', 'partial', ['alpha'])], tokenizer, query: 'alpha beta', evidenceMaxTokens: EVIDENCE,
+    messageOf: target => { const segments = rows.filter(row => sameMessage(row, target)).map(segmentOf); return { segments, segmentCount: segments.length } } })
+  expect(order.map(message => [message.sessionId, message.segments.length])).toEqual([['strong', 1], ['weak', 3]])
+})
+
+it('窗口消息按序号呈现，时间倒序不改变对话顺序', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const earlier = { ...hit('s', 10, 'alpha beta'), at: 2000 }
+  const later = { ...hit('s', 20, 'alpha beta', -2), at: 1000 }
+  const result = fill(rank([earlier, later], tokenizer), 20, new Map([
+    [JSON.stringify(['s', 20]), { before: { ...earlier, segmentCount: 1 } }],
+    [JSON.stringify(['s', 10]), { after: { ...later, segmentCount: 1 } }],
+  ]))
+  expect(result.units.map(segment => segment.seq)).toEqual([20, 10])
+  expect(result.windows[0]!.messages.map(message => message.seq)).toEqual([10, 20])
+})
+
+it('命中用完预算时不给邻居', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const result = fill(rank([hit('s', 1, 'alpha beta')], tokenizer), estimateTokens('alpha beta'),
+    new Map([[JSON.stringify(['s', 1]), { after: { ...hit('s', 2, '邻'), segmentCount: 1 } }]]))
+  expect(result.units.map(segment => [segment.seq, segment.isHit])).toEqual([[1, true]])
+})
+
 it('中文跨词二元组命中按子串档，完整词命中排在前面', async () => {
   const tokenizer = await dialogueTokenizer()
   const result = rankSegments([{ text: '抄写锁定' }, { text: '写锁' }], '写锁', tokenizer)
   expect(result.map(r => r.tier)).toEqual(['all', 'substring'])
 })
 
-it('长消息有八个命中段时先给其他会话留出最好一段', () => {
-  const hits = [...Array.from({ length: 8 }, (_, i) => hit('a', 10, '甲'.repeat(480), -10, i)), hit('b', 10, '乙'.repeat(480), -1)]
-  const filled = fillBudget(orderCandidates(groupHitsByTurn(hits)), { adjacent: () => [], turns: () => [] }, 1500)
-  expect(filled.segments.slice(0, 2).map(s => s.sessionId)).toEqual(['a', 'b'])
+it('第一名的八个命中段超预算时只给装得下的命中，后续会话没有保留预算', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const text = 'alpha beta ' + '甲'.repeat(480)
+  const rows = [...Array.from({ length: 8 }, (_, i) => hit('a', 10, text, -10 + i, i)), hit('b', 10, text)]
+  const result = fill(rank(rows, tokenizer), 5 * estimateTokens(text))
+  expect(result.units.map(s => [s.sessionId, s.segment])).toEqual([['a', 0], ['a', 1], ['a', 2], ['a', 3], ['a', 4]])
+  expect(result.windows[0]!.messages[0]).toMatchObject({ givenSegments: 5, segmentCount: 8 })
+  expect(result.omitted).toBe(1)
 })
-it('首段配额之后其余段先比档位再比分数', () => {
-  const hits = [hit('a', 10, '甲', -10), { ...hit('a', 10, '乙', -100, 1), tier: 'partial' as const }, hit('b', 10, '丙', -2), hit('b', 20, '丁', -1)]
-  const filled = fillBudget(orderCandidates(groupHitsByTurn(hits)), { adjacent: () => [], turns: () => [] }, 3)
-  expect(filled.segments.map(s => s.text)).toEqual(['甲', '丙', '丁'])
+
+it('不自动补入第一名未匹配的段，后续按名次继续装命中', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const rows = [hit('a', 10, 'alpha beta', -10), hit('a', 10, '乙', -100, 1), hit('b', 10, 'alpha beta', -2), hit('b', 20, 'alpha beta')]
+  const order = rank(rows.filter(row => row.segment === 0), tokenizer, 'alpha beta', rows)
+  const result = fill(order, 3 * estimateTokens('alpha beta'))
+  expect(result.units.map(s => [s.sessionId, s.seq, s.segment])).toEqual([['a', 10, 0], ['b', 10, 0], ['b', 20, 0]])
 })
-it('开启邻居不会减少预算内的命中轮数', () => {
-  const hits = [hit('a', 10, '甲'), hit('a', 20, '乙'), hit('b', 10, '丙')]
-  const groups = orderCandidates(groupHitsByTurn(hits))
-  const plain = fillBudget(groups, { adjacent: () => [], turns: () => [] }, 4)
-  const expanded = fillBudget(groups, { adjacent: () => [hit('a', 10, '邻', -1, 1)], turns: () => [hit('a', 30, '邻')] }, 4)
-  const matched = (rows: typeof plain.segments) => new Set(rows.filter(s => hits.some(h => h.sessionId === s.sessionId && h.seq === s.seq && h.segment === s.segment)).map(s => JSON.stringify([s.sessionId, s.turnSeq]))).size
-  expect(matched(expanded.segments)).toBeGreaterThanOrEqual(matched(plain.segments))
+
+it('装入邻居不会抢占后续命中的预算', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const rows = [hit('a', 10, 'alpha beta', -3), hit('a', 20, 'alpha beta'), hit('b', 10, 'alpha beta')]
+  const order = rank(rows, tokenizer)
+  const budget = 3 * estimateTokens('alpha beta')
+  const plain = fill(order, budget)
+  const withNeighbor = fill(order, budget, new Map([
+    [JSON.stringify(['a', 10]), { before: { ...hit('a', 5, '邻'), segmentCount: 1 } }],
+  ]))
+  expect(plain.units.map(unit => [unit.sessionId, unit.seq, unit.isHit])).toEqual([['a', 10, true], ['a', 20, true], ['b', 10, true]])
+  expect(withNeighbor.units).toEqual(plain.units)
 })
 
 it('子串提示说明关键词都出现且不判命中弱', () => {
   expect(format.DIALOGUE_SUBSTRING_FALLBACK_NOTE).toContain('关键词都出现了，但有的不是完整的词')
   expect(format.DIALOGUE_SUBSTRING_FALLBACK_NOTE).not.toContain('命中弱')
 })
-it('逐词计数以段为单位且候选截断时限定统计范围', () => {
-  expect(format.dialogueTermHitNote([{ label: '部署', count: 2 }, { label: '写锁', count: 0 }])).toBe('各关键词命中的原话段数：部署 2 段、写锁 0 段。范围内一段都没命中的：写锁。')
-  expect(format.dialogueTermHitNote([{ label: '部署', count: 2 }], true)).toBe('本次取到的候选段中，各关键词命中的原话段数：部署 2 段。')
+it('逐词计数以消息为单位并列出常见词和当前会话范围', () => {
+  expect(format.dialogueTermHitNote([{ label: '部署', count: 2 }, { label: '写锁', count: 0 }])).toBe('各关键词在范围内出现的消息条数：部署 2 条、写锁 0 条。范围内一条都没命中的：写锁。')
+  expect(format.dialogueTermHitNote([{ label: '部署', count: 2 }], ['部署'], true)).toBe('各关键词在范围内出现的消息条数：部署 2 条（计数包含当前上下文里的消息）。太常见、没有用来放宽的：部署。')
   expect(format.dialogueTermHitNote([])).toBeUndefined()
 })
 it('缺口标记独占一行以区分原文连续段', () => {
@@ -98,39 +175,39 @@ it('缺口标记独占一行以区分原文连续段', () => {
 })
 
 describe('多路按名次融合', () => {
-  const lane = (name: string, turns: string[]) => ({ name, items: turns.map((turn, i) => ({ id: `${name}-${i}`, turn, rank: i + 1 })) })
+  const lane = (name: string, targets: string[]) => ({ name, items: targets.map((target, i) => ({ id: `${name}-${i}`, target, rank: i + 1 })) })
 
-  it('只用名次合并（k=60）：两路都命中的轮排在只有一路命中的前面', () => {
+  it('只用名次合并（k=60）：两路都命中的消息排在只有一路命中的前面', () => {
     expect(RRF_K).toBe(60)
     const fused = fuseLanes([lane('dialogue', ['a', 'b', 'c']), lane('memory', ['c'])])
-    expect(fused.map(f => f.turn)).toEqual(['c', 'a', 'b'])
+    expect(fused.map(f => f.target)).toEqual(['c', 'a', 'b'])
     expect(fused[0]!.score).toBeCloseTo(1 / 63 + 1 / 61)
     expect(fused[0]!.sources).toEqual([{ lane: 'memory', id: 'memory-0' }, { lane: 'dialogue', id: 'dialogue-2' }])
   })
 
-  it('一路里同一轮有几个候选：按最好的那个算一次名次，不累加', () => {
-    const dialogue = { name: 'dialogue', items: [{ id: 'x0', turn: 'a', rank: 1 }, { id: 'x1', turn: 'a', rank: 2 }, { id: 'y', turn: 'b', rank: 3 }] }
+  it('一路里同一目标有几个候选：按最好的那个算一次名次，不累加', () => {
+    const dialogue = { name: 'dialogue', items: [{ id: 'x0', target: 'a', rank: 1 }, { id: 'x1', target: 'a', rank: 2 }, { id: 'y', target: 'b', rank: 3 }] }
     const fused = fuseLanes([dialogue])
-    expect(fused.map(f => [f.turn, f.score])).toEqual([['a', 1 / 61], ['b', 1 / 63]])
+    expect(fused.map(f => [f.target, f.score])).toEqual([['a', 1 / 61], ['b', 1 / 63]])
   })
 
   it('按候选给的名次算分：并列的分数相同，名次有空缺时不往前挪', () => {
-    const tied = fuseLanes([{ name: 'memory', items: [{ id: 'x', turn: 'a', rank: 1 }, { id: 'y', turn: 'b', rank: 1 }] }])
+    const tied = fuseLanes([{ name: 'memory', items: [{ id: 'x', target: 'a', rank: 1 }, { id: 'y', target: 'b', rank: 1 }] }])
     expect(tied.map(f => f.score)).toEqual([1 / 61, 1 / 61])
-    const sparse = fuseLanes([{ name: 'memory', items: [{ id: 'z', turn: 'c', rank: 10 }] }])
+    const sparse = fuseLanes([{ name: 'memory', items: [{ id: 'z', target: 'c', rank: 10 }] }])
     expect(sparse[0]!.score).toBe(1 / 70)
   })
 
   it('三路以上照样合并，原始分数不参与', () => {
     const fused = fuseLanes([lane('dialogue', ['a', 'b']), lane('memory', ['b', 'c']), lane('expansion', ['c', 'b'])])
-    expect(fused.map(f => f.turn)).toEqual(['b', 'c', 'a'])
-    expect(fused.find(f => f.turn === 'b')!.sources.map(s => s.lane)).toEqual(['memory', 'dialogue', 'expansion'])
+    expect(fused.map(f => f.target)).toEqual(['b', 'c', 'a'])
+    expect(fused.find(f => f.target === 'b')!.sources.map(s => s.lane)).toEqual(['memory', 'dialogue', 'expansion'])
   })
 
   it('哪一路的前几名固定是参数：换固定的那一路，头部跟着变', () => {
     const lanes = [lane('dialogue', ['a', 'b', 'c']), lane('memory', ['c', 'b'])]
-    expect(fuseLanes(lanes).map(f => f.turn)).toEqual(['c', 'b', 'a'])
-    expect(fuseLanes(lanes, { lane: 'dialogue', count: 1 }).map(f => f.turn)).toEqual(['a', 'c', 'b'])
-    expect(fuseLanes(lanes, { lane: 'memory', count: 1 }).map(f => f.turn)).toEqual(['c', 'b', 'a'])
+    expect(fuseLanes(lanes).map(f => f.target)).toEqual(['c', 'b', 'a'])
+    expect(fuseLanes(lanes, { lane: 'dialogue', count: 1 }).map(f => f.target)).toEqual(['a', 'c', 'b'])
+    expect(fuseLanes(lanes, { lane: 'memory', count: 1 }).map(f => f.target)).toEqual(['c', 'b', 'a'])
   })
 })

@@ -79,13 +79,14 @@ describe('对话卡解析的文本格式与服务端渲染器一致', () => {
 
   it('memory_search：记忆和原话分两段时只数记忆条目段', () => {
     const hit = (id: string) => ({ id, type: 'fact', summary: `摘要 ${id}`, content: '正文\n第二行', sourceNote: '', stalenessNote: '', matchNote: '', path: `/m/global/${id}.md` })
-    const message = (seq: number, text: string) => ({ seq, speaker: 'user' as const, at: Date.UTC(2026, 10, 20, 2, seq), text, segmentCount: 1, givenSegments: 1, ref: `s${seq}#${seq}` })
+    const message = (seq: number, text: string) => ({ sessionId: `s${seq}`, turnSeq: 1, seq, speaker: 'user' as const, at: Date.UTC(2026, 10, 20, 2, seq), segmentCount: 1, givenSegments: 1, matched: [], gapBefore: false, adjacentSeqs: [], isHit: false as const,
+      segments: [{ sessionId: `s${seq}`, turnSeq: 1, seq, speaker: 'user', at: Date.UTC(2026, 10, 20, 2, seq), segment: 0, text, originalText: text, isClipped: false, matched: [], gapBefore: false }] })
     // 两个会话：第二个的标题长得像命中段首，原话段整段都不算
     const dialogueText = renderDialogueSearch({
       kind: 'ready', notes: [],
-      groups: [
-        { sessionId: 's1', title: '数据库排查', turns: [{ turnSeq: 1, at: Date.UTC(2026, 10, 19), messages: [message(1, '数据库超时')] }] },
-        { sessionId: 's2', title: '[mem_t] 部署｜排查', turns: [{ turnSeq: 1, at: Date.UTC(2026, 10, 20), messages: [message(2, '数据库连不上')], relatedMemory: '部署' }] },
+      windows: [
+        { sessionId: 's1', title: '数据库排查', rank: 0, messages: [message(1, '数据库超时')] },
+        { sessionId: 's2', title: '[mem_t] 部署｜排查', rank: 1, messages: [{ ...message(2, '数据库连不上'), relatedMemory: '部署' }] },
       ],
     })
     const both = (hits: ReturnType<typeof hit>[]) => renderSearchResult({ hits, dialogueText, onlyDialogue: false })
@@ -103,11 +104,11 @@ describe('对话卡解析的文本格式与服务端渲染器一致', () => {
     const only = (dialogueText: string) => renderSearchResult({ hits: [], dialogueText, onlyDialogue: true })
     const quoted = renderDialogueSearch({
       kind: 'ready', notes: [],
-      groups: [{ sessionId: 's1', title: '[mem_t] 部署｜排查', turns: [{ turnSeq: 1, at: Date.UTC(2026, 10, 20), messages: [{ seq: 3, speaker: 'user', at: Date.UTC(2026, 10, 20, 2), text: '数据库连不上', segmentCount: 1, givenSegments: 1, ref: 's1#3' }] }] }],
+      windows: [{ sessionId: 's1', title: '[mem_t] 部署｜排查', rank: 0, messages: [{ sessionId: 's1', turnSeq: 1, seq: 3, speaker: 'user', at: Date.UTC(2026, 10, 20, 2), segmentCount: 1, givenSegments: 1, matched: [], isHit: false, gapBefore: false, adjacentSeqs: [], segments: [{ sessionId: 's1', turnSeq: 1, seq: 3, speaker: 'user', at: Date.UTC(2026, 10, 20, 2), segment: 0, text: '数据库连不上', originalText: '数据库连不上', matched: [], isClipped: false, gapBefore: false }] }] }],
     })
     expect(toolSummary('memory_search', args, only(quoted))).toEqual({ key: 'chat.tool.search.dialogue.done', params: { query: '数据库' } })
     for (const notes of [[DIALOGUE_NO_HIT], [dialogueNote('dialogue-tokenizer-basic'), DIALOGUE_NO_HIT]]) {
-      expect(toolSummary('memory_search', args, only(renderDialogueSearch({ kind: 'ready', notes, groups: [] })))).toEqual({ key: 'chat.tool.search.dialogue.none', params: { query: '数据库' } })
+      expect(toolSummary('memory_search', args, only(renderDialogueSearch({ kind: 'ready', notes, windows: [] })))).toEqual({ key: 'chat.tool.search.dialogue.none', params: { query: '数据库' } })
     }
     expect(toolSummary('memory_search', { source: 'dialogue' }, only(DIALOGUE_QUERY_REQUIRED))).toEqual({ key: 'chat.tool.search.dialogue.done', params: { query: '' } })
     expect(toolSummary('memory_search', args, only(dialogueNote('dialogue-search-limit')))).toEqual({ key: 'chat.tool.search.dialogue.done', params: { query: '数据库' } })

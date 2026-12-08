@@ -50,6 +50,8 @@ export interface SourceArgs {
   query?: string
   include?: 'text' | 'all'
   hop?: 'parent' | 'child'
+  /** 接着读引用的那条消息：从这个字符位置起再给一段，按字符串 length 计数，只和 messageRef 一起用。 */
+  offset?: number
 }
 
 /** 历史标识只在锚确实来自历史版本时提供。 */
@@ -95,10 +97,14 @@ export const MESSAGE_REF_TEXT_CAP = 8000
 
 /** 单页限制上下文体积，与已有窗口上限一致。 */
 const WINDOW_CAP = 24
-/** 单条原文最多展示四百字符。 */
+/**
+ * 单条消息正文最多四百字符，控制单页上下文体积：按记忆出处回查（开窗、翻页、追溯父子会话）的每条消息、
+ * 按引用读时引用之外的消息（库路径的前后轮、开窗、翻页），以及按关键词找的命中节选都用它。
+ * 按引用指定的那条消息另用 MESSAGE_REF_TEXT_CAP。
+ */
 export const TEXT_CAP = 400
 /** 搜索一次给八处，留出每处节选的空间。 */
-const FIND_HIT_CAP = 8
+export const FIND_HIT_CAP = 8
 
 const unknownReason = '这个会话分不清哪些内容是它自己的，只能围绕出处读'
 
@@ -127,6 +133,11 @@ export function sourceWindow(
 const invalid = (memoryId: string, reason: string): SourceFailure => ({ kind: 'rejected', memoryId, code: 'invalid-args', reason })
 
 function invalidArgs(args: SourceArgs): string | undefined {
+  // offset 来自模型：先于其他组合检查，接着读时给出的说明只讲 offset 怎么用
+  if (args.offset !== undefined) {
+    if (!Number.isInteger(args.offset) || args.offset <= 0) return 'offset 填上次结果里给的数字'
+    if (args.messageRef === undefined || args.window !== undefined || args.mode !== undefined || args.cursor !== undefined || args.query !== undefined) return 'offset 只和 messageRef 一起用，接着读一条消息时不带别的参数'
+  }
   const mode = args.mode ?? 'window'
   if (args.hop !== undefined && (mode !== 'window' || args.cursor !== undefined || args.query !== undefined || args.window !== undefined)) return 'hop 单独用，不和开窗、翻页、关键词一起'
   if (mode === 'find' && (!args.query?.trim() || args.query.trim().length > 200)) return '按关键词找要给 query（1–200 个字符）'
@@ -242,6 +253,25 @@ function selectPage(loaded: LoadedSession, options: {
   return { selected, requested, find: { query, hits: selected.length, remaining: matches.length - selected.length } }
 }
 
+/** 引用的那条消息没给完时，告诉模型下一次从哪里接着读。 */
+const continueHint = (offset: number) => `接着读带上同一个 messageRef 和 offset: ${offset}`
+
+/**
+ * 切到 end 为止的实际终点：end 落在一对代理码元中间（表情、扩展区汉字）时退一位。
+ * 每一段都不带半个字，下一段从完整的字开始；半个字交给模型会变成替换符。
+ */
+function cutEnd(text: string, end: number): number {
+  const isSplit = /[\uD800-\uDBFF]/.test(text.charAt(end - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(end))
+  return isSplit ? end - 1 : end
+}
+
+function truncateSourceText(text: string, isSelected: boolean): string {
+  const cap = isSelected ? MESSAGE_REF_TEXT_CAP : TEXT_CAP
+  if (text.length <= cap) return text
+  const end = cutEnd(text, cap)
+  return text.slice(0, end) + (isSelected ? `（已截断，共 ${text.length} 字；${continueHint(end)}）` : '…')
+}
+
 function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], requested: [number, number], options: {
   find?: FindResult; withCursors: boolean; countMode: 'selected' | 'range'; markSeq?: number
 }) {
@@ -259,7 +289,7 @@ function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], re
       const start = Math.max(0, hit - Math.floor((TEXT_CAP - find.query.length - 2) / 2))
       const end = Math.min(text.length, start + TEXT_CAP - 2)
       text = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-    } else if (text.length > TEXT_CAP) text = text.slice(0, TEXT_CAP) + '…'
+    } else text = truncateSourceText(text, e.seq === markSeq)
     return `${e.seq === markSeq ? MESSAGE_REF_MARK : ''}- [${e.seq}] ${e.text!.role}: ${text}`
   })
   const cursors: { before?: string; after?: string } = {}
@@ -417,7 +447,7 @@ function renderSourceSuccess(result: Extract<SourceResult, { kind: 'ok' }>): str
 
 /**
  * 按消息引用读原话：先凭会话放行，再按参数读日志或库。
- * 库路径取前后各一轮，指定消息上限 MESSAGE_REF_TEXT_CAP；日志路径复用开窗、翻页和查找的短上限。
+ * 库路径取前后各一轮，日志路径按事件开窗、翻页或查找；库和日志开窗中的指定消息共用长上限。
  */
 async function readReference(target: Extract<SourceTarget, { via: 'reference' }>, args: SourceArgs & { messageRef: string }, context: SourceContext, deps: SourceToolDeps): Promise<ReferenceSourceResult> {
   const { messageRef } = args
@@ -434,6 +464,28 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
     if (!policy.ok) {
       const { ok: _ok, ...failure } = policy
       return { ...failure, messageRef }
+    }
+    // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，接着读、读日志、读库三条路都以这次为准。
+    // 读库那条从这里到取完段都不再让出，用的就是这里取到的这一代
+    if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
+    const current = store.state()
+    if (current.status === 'none') return unavailable('原话暂不可用')
+    if (args.offset !== undefined) {
+      // 只给这一条消息的一段：按带工具结果的口径取文字，引用指向工具消息时也读得到
+      const loaded = await loadSessionEvents(target.sessionId, 'all', deps.host)
+      if (!loaded) return unavailable('原始会话读不到（可能已删除）')
+      if (loaded.unknown) return unavailable(unknownReason)
+      const message = loaded.events.find(e => e.seq === target.seq)?.text
+      if (!message) return missing()
+      const total = message.text.length
+      if (args.offset >= total) return { kind: 'rejected', messageRef, code: 'invalid-args', reason: `offset 超过了这条消息的长度（共 ${total} 字）` }
+      const end = cutEnd(message.text, Math.min(args.offset + MESSAGE_REF_TEXT_CAP, total))
+      const position = `这条消息共 ${total} 字，这次给的是第 ${args.offset}–${end} 字`
+      const note = end < total ? `（${position}；${continueHint(end)}）` : `（${position}，已到末尾）`
+      return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId,
+        session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
+        range: [target.seq, target.seq], counts: { total: 1, given: 1, skipped: 0 },
+        lines: [`${MESSAGE_REF_MARK}- [${target.seq}] ${message.role}: ${message.text.slice(args.offset, end)}${note}`] }
     }
     if (args.window !== undefined || args.mode !== undefined || args.cursor !== undefined || args.query !== undefined || args.include === 'all') {
       const loaded = await loadSessionEvents(target.sessionId, args.include, deps.host)
@@ -465,10 +517,6 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
         session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
         ...page, notes, ...(find ? { find } : {}) }
     }
-    // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，之后到取完段都不再让出
-    if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
-    const current = store.state()
-    if (current.status === 'none') return unavailable('原话暂不可用')
     const { gen } = current.read
     const includeTools = deps.dialogueToolResults?.() ?? false
     const rows = store.segmentsOf(gen, target.sessionId, target.seq, target.seq)
@@ -497,8 +545,7 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
     }
     const lines = [...messages.values()].map(message => {
       const isSelected = message.seq === target.seq
-      const cap = isSelected ? MESSAGE_REF_TEXT_CAP : TEXT_CAP
-      const text = message.text.length <= cap ? message.text : message.text.slice(0, cap) + (isSelected ? `（已截断，共 ${message.text.length} 字）` : '…')
+      const text = truncateSourceText(message.text, isSelected)
       return (isSelected ? MESSAGE_REF_MARK : '') + renderDialogueLine({ speaker: message.speaker as DialogueSpeaker, at: message.at, text })
     })
     const cursors: { before?: string; after?: string } = {}

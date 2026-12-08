@@ -1,24 +1,29 @@
-import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
+import type { DialogueSpeaker } from '../contract-codes.ts'
+import type { DialogueRecordStore, DialogueSearchOptions, DialogueMessageCounts, DialogueMessageHit } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { DIALOGUE_BM25_WEIGHTS } from '../search/dialogue-tokenizer.ts'
-import { rankSegments, groupHitsByTurn, orderCandidates, fillBudget, fuseLanes, segmentKey, dialogueTerms, compareDialogueTurns } from '../search/dialogue-rank.ts'
-import type { DialogueSegment, DialogueFill, DialogueTurnCandidate, FusionLane } from '../search/dialogue-rank.ts'
+import { rankMessages, fuseMessages, segmentKey, dialogueTerms } from '../search/dialogue-rank.ts'
+import type { DialogueSegment, DialogueMessageCandidate, DialogueQueryCandidate, FusionLane } from '../search/dialogue-rank.ts'
+import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { isSameAsMemory, quoteTurnKey } from '../search/memory-quotes.ts'
-import { groupQueryTerms, judgeTopHit, termHitCounts, type TermHitCount } from '../search/coverage.ts'
-import { dialogueBudgetOf, dialogueNote, coverageNote, omittedNote, droppedSegmentsNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_COVERAGE_PENDING } from '../search/dialogue-format.ts'
-import type { DialogueSpeaker } from '../contract-codes.ts'
+import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
+import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
+import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill } from '../search/dialogue-windows.ts'
+import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
+import { EXPANSION_LANE_WEIGHT, EXPANSION_PINNED_MESSAGES } from './query-expansion.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
 import type { HostSession, HostSessionEntry } from './host-session.ts'
 import { sessionTable, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-catchup.ts'
 import type { DialogueCatchup, DialogueReadiness } from './dialogue-catchup.ts'
+import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
 /** 原话检索和附原话合计最多占两秒，从检索开始算；到点丢弃结果，不拖累记忆一路。 */
 export const DIALOGUE_PATH_BUDGET_MS = 2000
 /** 原话执行器的边界，配置均在每次请求时读取。 */
 export interface DialogueSearchDeps {
-  store: Pick<DialogueRecordStore, 'state' | 'search' | 'segmentsOf' | 'turnsOf' | 'session' | 'isQueued'>
+  store: Pick<DialogueRecordStore, 'state' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'indexedSegmentsOf' | 'turnsOf' | 'session' | 'isQueued' | 'neighborsOf'>
   catchup: Pick<DialogueCatchup, 'beforeSearch' | 'isOutOfScope'>
   host: Pick<HostSession, 'listSessions' | 'sessionTitleOf'>
   noReview: { sessionIds(): Promise<Set<string>> }
@@ -34,16 +39,21 @@ export interface DialogueSearchDeps {
 }
 /** 现查的会话表，连同宿主列出的会话清单。 */
 export interface ListedSessions { table: SessionTable; entries: HostSessionEntry[] }
-/** 一条输出消息保留原文段数，渲染时判定完整还是节选。 */
-export interface DialogueMessage { seq: number; speaker: DialogueSpeaker; at: number | undefined; text: string; segmentCount: number; givenSegments: number; ref: string }
-/** 会话、轮、消息三级结构；说明与引用正文分开。 */
+/** 渲染用窗口保留装填信息，标题与对应记忆由执行器补齐。 */
+export interface DialogueSearchWindow extends Omit<DialogueWindow, 'messages'> {
+  title?: string
+  messages: Array<DialogueWindowMessage & { relatedMemory?: string }>
+}
+/** 原话窗口与说明分开保存，收尾按结构重新计算。 */
 export interface DialogueSearchResult {
   kind: 'ready' | 'off' | 'unavailable'
   notes: string[]
-  /** relatedMemory：这一轮是某条记忆的出处、记忆下面没附它时，那条记忆的名称。 */
-  groups: Array<{ sessionId: string; title?: string; turns: Array<{ turnSeq: number; at: number | undefined; messages: DialogueMessage[]; relatedMemory?: string }> }>
-  fill?: DialogueFill
-  diagnostics?: { kind: 'or' | 'low' | 'substring'; counts: TermHitCount[]; isLimited: boolean }
+  windows: DialogueSearchWindow[]
+  omitted?: string
+  /** 命中段本会话里都给过全文、这次不再给正文的消息：一行带引用的说明，排在原话之后、没列出的那句之前。 */
+  givenBefore?: string
+  fill?: DialogueWindowFill
+  relaxation?: DialogueRelaxation
 }
 /** 一路失败不污染别路；既检查墙钟，也让未结束的异步读取在预算到期后让出。 */
 export async function runPath<T>(name: string, fn: () => Promise<T>, budgetMs: number, now: () => number): Promise<{ ok: true; value: T } | { ok: false; name: string }> {
@@ -60,14 +70,42 @@ function isVisibleSegment(segment: DialogueSegment, includeTools: boolean): bool
   return includeTools || segment.speaker !== 'tool'
 }
 
-/** 按会话和消息缓存可见段；每轮检索新建读取器，扩查不沿用首轮缓存。 */
-export function messageReader(store: DialogueSearchDeps['store'], gen: number, includeTools: boolean): (segment: DialogueSegment) => DialogueSegment[] {
-  const messages = new Map<string, DialogueSegment[]>()
-  return (s: DialogueSegment) => {
-    const key = JSON.stringify([s.sessionId, s.seq])
-    let rows = messages.get(key)
-    if (!rows) { rows = store.segmentsOf(gen, s.sessionId, s.seq, s.seq).filter(s => isVisibleSegment(s, includeTools)); messages.set(key, rows) }
-    return rows
+/** 读取不到上下文序号时，说明当前会话的旧消息也未参与。 */
+export const DIALOGUE_CONTEXT_UNAVAILABLE = '这次没查当前会话更早的内容'
+
+/** 一次检索的上下文快照；SQL 排除和内存过滤使用同一组消息身份。 */
+export interface DialogueContextFilter {
+  excludeMessages: DialogueSearchOptions['excludeMessages']
+  isInContext(segment: Pick<DialogueSegment, 'sessionId' | 'seq'>): boolean
+}
+
+/** 在异步读库前记下宿主给的序号；清单不可用时，当前会话整段不参与。 */
+export function createContextFilter(context: SearchContext): DialogueContextFilter {
+  const nodes = (context.session.handle as { surface?: { nodes?: unknown } } | undefined)?.surface?.nodes
+  const seqs = Array.isArray(nodes) && nodes.every(Number.isInteger) ? [...nodes] as number[] : undefined
+  const inContext = new Set(seqs)
+  const sessionId = context.session.id
+  return {
+    excludeMessages: seqs === undefined ? undefined : { sessionId, seqs },
+    isInContext: segment => segment.sessionId === sessionId && (seqs === undefined || inContext.has(segment.seq)),
+  }
+}
+
+/** 一条消息进索引的可见段和总段数。 */
+export type MessageOf = (message: Pick<DialogueSegment, 'sessionId' | 'seq'>) => { segments: DialogueSegment[]; segmentCount: number }
+
+/** 按会话和消息缓存进索引的可见段；每轮检索新建读取器，扩查不沿用首轮缓存。 */
+export function messageReader(store: DialogueSearchDeps['store'], gen: number, includeTools: boolean, isInContext: DialogueContextFilter['isInContext']): MessageOf {
+  const messages = new Map<string, ReturnType<MessageOf>>()
+  return message => {
+    const key = JSON.stringify([message.sessionId, message.seq])
+    let read = messages.get(key)
+    if (!read) {
+      const { segments, segmentCount } = store.indexedSegmentsOf(gen, message.sessionId, message.seq, MESSAGE_INDEX_RULE)
+      read = { segments: segments.filter(s => isVisibleSegment(s, includeTools) && !isInContext(s)), segmentCount }
+      messages.set(key, read)
+    }
+    return read
   }
 }
 
@@ -109,51 +147,89 @@ export function shareDialogueReads(deps: DialogueSearchDeps): DialogueSearchDeps
   }
 }
 
-/** 同一查询口径供首轮和扩查复用，所有读库同步完成。 */
-export function queryAndRank(query: string, tokenizer: DialogueTokenizer, store: DialogueSearchDeps['store'], gen: number, sessionIds: string[], includeTools: boolean) {
-  const match = tokenizer.match(query)
-  const opts = { limit: 60, weights: DIALOGUE_BM25_WEIGHTS, sessionIds, speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'] }
-  const all = match ? store.search(gen, match.all, opts) : []
-  const any = match && match.all !== match.any && new Set(all.map(h => JSON.stringify([h.sessionId, h.turnSeq]))).size < 3 ? store.search(gen, match.any, opts) : []
-  const seen = new Set<string>()
-  const hits = [...all, ...any].filter(h => { const key = segmentKey(h); if (seen.has(key)) return false; seen.add(key); return true }).slice(0, 60)
-  const ranked = rankSegments(hits, query, tokenizer)
-  const terms = dialogueTerms(query, tokenizer)
-  const termGroups = groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer))
-  const tokenHits = ranked.map(row => terms.map(term => row.matched.includes(term)))
-  let diagnostics: DialogueSearchResult['diagnostics']
-  if (ranked.length > 0 && !ranked.some(r => r.tier === 'all')) {
-    const verdict = judgeTopHit(termGroups, terms, tokenHits[0]!)
-    diagnostics = { kind: ranked[0]!.tier === 'substring' ? 'substring' : verdict.weak ? 'low' : 'or', counts: verdict.missingKeywords.length > 0 ? termHitCounts(termGroups, terms, tokenHits) : [], isLimited: hits.length === 60 }
-  }
-  return { hits, ranked, diagnostics }
+/** 放宽时剔除覆盖三成消息的常见词，避免常见单字占满候选。 */
+export const COMMON_TERM_RATIO = 0.3
+/** 全中查询和放宽查询各取最多这么多条消息。 */
+export const DIALOGUE_CANDIDATE_LIMIT = 300
+/** 消息命中项数排序的项数上限，由基准定。 */
+export const COVERAGE_ORDER_MAX_TERMS = 8
+/** 按码点限制原话查询长度，控制计数和全文表达式的大小。 */
+export const DIALOGUE_QUERY_MAX_CHARS = 2048
+/**
+ * 首轮挑段时重新分词的文字量上限（token），扩查每一路是它的三分之一。挑段的耗时和文字量成正比，平常的候选池碰不到它，
+ * 只防 300 条都是长消息这种极端情况。只限挑段；融合时按原查询给扩查消息算命中项的分词另计。
+ */
+export const DIALOGUE_EVIDENCE_MAX_TOKENS = 200_000
+/** 扩查每一路挑段的文字量上限：几路扩查加起来和首轮同一个量级。 */
+export const DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS = Math.floor(DIALOGUE_EVIDENCE_MAX_TOKENS / 3)
+
+/** 首轮放宽信息供输出说明使用；全词命中或空查询不计数，counts 为 undefined。 */
+export interface DialogueRelaxation {
+  isRelaxed: boolean
+  /** 实际参与放宽的检索项，按原查询顺序。 */
+  terms: string[]
+  /** 没有用于放宽的常见词，不含剔光后加回的那一项。 */
+  commonTerms: string[]
+  /** 条数顺序对应原查询去重后的检索项。 */
+  counts: DialogueMessageCounts | undefined
+  isLimited: boolean
+  /** 首轮候选中的缺词消息数，扩查说明沿用这一数量。 */
+  partialMessages: number
 }
 
-function assembleOutput(
-  groups: ReturnType<typeof orderCandidates>, segments: readonly DialogueSegment[],
-  turnTables: Map<string, ReturnType<DialogueSearchDeps['store']['turnsOf']>>,
-  messageOf: (segment: DialogueSegment) => DialogueSegment[],
-  related: ReadonlyMap<string, Pick<RelatedMemory, 'label' | 'content'>>,
-): DialogueSearchResult['groups'] {
-  const output: DialogueSearchResult['groups'] = []
-  for (const group of groups) {
-    const selected = segments.filter(s => s.sessionId === group.sessionId)
-    if (selected.length === 0) continue
-    const turns = [...new Set(selected.map(s => s.turnSeq))].map(turnSeq => {
-      const memory = related.get(quoteTurnKey(group.sessionId, turnSeq))
-      const rows = selected.filter(s => s.turnSeq === turnSeq).sort((a, b) => a.seq - b.seq || a.segment - b.segment)
-      const outputMessages = [...new Set(rows.map(s => s.seq))].map(seq => {
-        const parts = rows.filter(s => s.seq === seq)
-        const first = parts[0]!
-        // 和对应记忆的正文相同的段从略：记忆条目里已经有这段话
-        const textOf = (s: DialogueSegment) => isSameAsRelated(s, related) ? SAME_AS_MEMORY_NOTE : s.text
-        return { seq, speaker: first.speaker as DialogueSpeaker, at: first.at, text: parts.map((s, i) => (i > 0 && s.segment !== parts[i - 1]!.segment + 1 ? DIALOGUE_SEGMENT_GAP : '') + textOf(s)).join(''), segmentCount: messageOf(first).length, givenSegments: parts.length, ref: formatMessageRef(first) }
-      })
-      return { turnSeq, at: turnTables.get(group.sessionId)?.find(t => t.turnSeq === turnSeq)?.at, messages: outputMessages, ...(memory !== undefined ? { relatedMemory: memory.label } : {}) }
-    }).sort(compareDialogueTurns)
-    output.push({ sessionId: group.sessionId, turns })
+/**
+ * 同一查询口径供首轮和扩查复用，所有读库同步完成。档位由查询定：全中查询交回的消息，整词式也命中的是全中、其余是仅子串；
+ * 放宽查询交回的是缺词。之后挑段不改档位。isRereadEmpty：找到过候选、补读之后一条都不剩，说明里不能下「没有命中」的结论。
+ */
+export function queryAndRank(
+  query: string, tokenizer: DialogueTokenizer, store: DialogueSearchDeps['store'], gen: number, sessionIds: string[], includeTools: boolean,
+  excludeMessages: DialogueSearchOptions['excludeMessages'], messageOf: MessageOf, evidenceMaxTokens: number,
+) {
+  query = [...query].slice(0, DIALOGUE_QUERY_MAX_CHARS).join('')
+  const match = tokenizer.match(query)
+  const originalTerms = dialogueTerms(query, tokenizer)
+  const terms = [...new Set(originalTerms)]
+  // 去重后的项取它第一次出现时的表达式
+  const expressions = terms.map(term => match!.terms[originalTerms.indexOf(term)]!)
+  const opts = { limit: DIALOGUE_CANDIDATE_LIMIT, weights: DIALOGUE_BM25_WEIGHTS, sessionIds, speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages }
+  const toCandidate = (hit: DialogueMessageHit, rest: Pick<DialogueQueryCandidate, 'tier' | 'matched' | 'matchedTermCount'>): DialogueQueryCandidate =>
+    ({ sessionId: hit.sessionId, seq: hit.seq, turnSeq: hit.turnSeq, at: hit.at, speaker: hit.speaker, score: hit.score, ...rest })
+  // 分词器降级时没有整词式，全中查询交回的都算全中
+  const all = match ? store.search(gen, match.all, { ...opts, ...match.whole === undefined ? {} : { whole: match.whole } }) : []
+  let candidates = all.map(hit => toCandidate(hit, { tier: hit.isWhole === false ? 'substring' : 'all', matched: terms, matchedTermCount: terms.length }))
+  const counts = match && all.length === 0 ? store.countMessages(gen, expressions, opts) : undefined
+  const relaxation: DialogueRelaxation = {
+    isRelaxed: terms.length >= 2 && all.length === 0,
+    terms: [], commonTerms: [], counts, isLimited: false, partialMessages: 0,
   }
-  return output
+  let actualMatch = match?.all
+  if (relaxation.isRelaxed) {
+    const threshold = Math.max(Math.ceil(counts!.total * COMMON_TERM_RATIO), 2)
+    const common = terms.map((_, i) => i).filter(i => counts!.terms[i]! >= threshold)
+    const kept = terms.map((_, i) => i).filter(i => counts!.terms[i]! > 0 && counts!.terms[i]! < threshold)
+    if (kept.length === 0 && common.length > 0) kept.push(common.reduce((best, i) => counts!.terms[i]! < counts!.terms[best]! ? i : best))
+    relaxation.terms = kept.map(i => terms[i]!)
+    relaxation.commonTerms = common.filter(i => !kept.includes(i)).map(i => terms[i]!)
+    const coverage = kept.map(i => expressions[i]!)
+    actualMatch = kept.length === 0 ? undefined : coverage.join(' OR ')
+    const isCoverageOrder = kept.length <= COVERAGE_ORDER_MAX_TERMS
+    const rows = actualMatch === undefined ? [] : store.search(gen, actualMatch, { ...opts, ...isCoverageOrder ? { coverage } : {} })
+    relaxation.isLimited = rows.length === DIALOGUE_CANDIDATE_LIMIT
+    // 消息的命中项按原查询全部去重项算：计数不为 0 的项里，带 coverage 时保留项读每行的布尔，其余项在候选行号上补齐
+    const present = terms.map((_, i) => i).filter(i => counts!.terms[i]! > 0)
+    const looked = present.filter(i => !isCoverageOrder || !kept.includes(i))
+    const hits = store.termHits(gen, looked.map(i => expressions[i]!), rows.map(row => row.rowId))
+    candidates = rows.map(row => {
+      const isHit = (i: number) => isCoverageOrder && kept.includes(i) ? row.coverage![kept.indexOf(i)]! : looked.includes(i) && hits.get(row.rowId)![looked.indexOf(i)]!
+      const matched = terms.filter((_, i) => isHit(i))
+      return toCandidate(row, { tier: 'partial', matched, matchedTermCount: kept.filter(isHit).length })
+    })
+    // 保留项太多时 SQL 只按 bm25 取回，在这 300 条里按保留项命中数重排，同数保持 bm25 的顺序
+    if (!isCoverageOrder) candidates.sort((a, b) => b.matchedTermCount - a.matchedTermCount)
+  }
+  const messages = rankMessages({ candidates, messageOf, query, tokenizer, relaxedTerms: relaxation.isRelaxed ? relaxation.terms : undefined, evidenceMaxTokens })
+  relaxation.partialMessages = messages.filter(message => message.tier === 'partial').length
+  return { messages, relaxation, actualMatch, query, isRereadEmpty: candidates.length > 0 && messages.length === 0 }
 }
 
 /** 这一段和它那一轮对应的记忆正文相同：输出时从略，不占预算。 */
@@ -168,56 +244,66 @@ export type DialogueUnready = DialogueSearchResult & { kind: 'off' | 'unavailabl
 /** 查库、排好分档的一次原话检索：融合和装填之前的那一半，都出自同一次读库。 */
 export interface DialogueRetrieval {
   kind: 'ready'
+  /** 首轮原查询和分词器，扩查选片段仍沿用它们。 */
+  query: string
+  tokenizer: DialogueTokenizer
   gen: number
   notes: string[]
   isComplete: boolean
   includeTools: boolean
+  contextFilter: DialogueContextFilter
   /** 这次检索现查会话表放行的会话。 */
   allowed: ReadonlySet<string>
-  hits: ReturnType<typeof queryAndRank>['hits']
-  ranked: ReturnType<typeof queryAndRank>['ranked']
-  diagnostics: DialogueSearchResult['diagnostics']
-  candidates: DialogueTurnCandidate[]
-  turnTables: Map<string, ReturnType<DialogueSearchDeps['store']['turnsOf']>>
-  messageOf(segment: DialogueSegment): DialogueSegment[]
+  messages: DialogueMessageCandidate[]
+  /** 首轮或某一路扩查找到过候选，补读之后一条都不剩（期间会话被移出或重收）。 */
+  isRereadEmpty: boolean
+  /** 当前会话在统计范围内，含已在上下文中的消息。 */
+  includesCurrent: boolean
+  relaxation: DialogueRelaxation
+  messageOf: MessageOf
+  /** 首轮和扩查共用，首次邻居读取失败后本次检索不再读邻居。 */
+  backgroundRead: { failed: boolean }
 }
 
-/** 追水位、放行、查库、排序；不从日志取正文，也不改写原文。 */
-export async function retrieveDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps): Promise<DialogueRetrieval | DialogueUnready> {
+/** 追水位、放行、查库、排序；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
+export async function retrieveDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps, contextFilter: DialogueContextFilter): Promise<DialogueRetrieval | DialogueUnready> {
   const readiness = await catchUpFor(context, deps)
-  if (readiness.kind === 'off') return { kind: 'off', notes: [], groups: [] }
-  if (readiness.kind === 'unavailable') return { kind: 'unavailable', notes: [], groups: [] }
+  if (readiness.kind === 'off') return { kind: 'off', notes: [], windows: [] }
+  if (readiness.kind === 'unavailable') return { kind: 'unavailable', notes: [], windows: [] }
   const tokenizer = await deps.tokenizer()
-  const sessionIds = await allowedSessions(context, deps)
-  if (!sessionIds) return { kind: 'unavailable', notes: [DIALOGUE_SESSIONS_UNAVAILABLE], groups: [] }
-  if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], groups: [] }
+  let sessionIds = await allowedSessions(context, deps)
+  if (!sessionIds) return { kind: 'unavailable', notes: [DIALOGUE_SESSIONS_UNAVAILABLE], windows: [] }
+  if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [] }
   // 异步等待期间可能删库或切代；复核之后到全部取段结束都不让出。
   const current = deps.store.state()
-  if (current.status === 'none') return { kind: 'unavailable', notes: [], groups: [] }
+  if (current.status === 'none') return { kind: 'unavailable', notes: [], windows: [] }
   const gen = current.read.gen
   const notes: string[] = []
   const isComplete = current.status === 'ready' && readiness.isCaughtUp && readiness.coverage.queued === 0 && gen === readiness.gen
   if (current.status !== 'ready') notes.push(dialogueNote('dialogue-index-building', readiness.coverage.sessions))
   if (!isComplete) notes.push(readiness.coverage.coveredUntil === undefined ? DIALOGUE_COVERAGE_PENDING : coverageNote(readiness.coverage.coveredUntil))
   if (tokenizer.degraded) notes.push(dialogueNote('dialogue-tokenizer-basic'))
+  if (sessionIds.includes(context.session.id) && contextFilter.excludeMessages === undefined) {
+    sessionIds = sessionIds.filter(id => id !== context.session.id)
+    notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
+  }
   const includeTools = deps.includeTools?.() ?? false
-  const { hits, ranked, diagnostics } = queryAndRank(args.query, tokenizer, deps.store, gen, sessionIds, includeTools)
-  const turnTables = new Map<string, ReturnType<DialogueSearchDeps['store']['turnsOf']>>()
-  for (const hit of hits) if (!turnTables.has(hit.sessionId)) turnTables.set(hit.sessionId, deps.store.turnsOf(gen, hit.sessionId))
-  const candidates = groupHitsByTurn(ranked.map(r => ({ ...r.segment, tier: r.tier })))
-  for (const turn of candidates) turn.at = turnTables.get(turn.sessionId)?.find(t => t.turnSeq === turn.turnSeq)?.at
-  const messageOf = messageReader(deps.store, gen, includeTools)
-  return { kind: 'ready', gen, notes, isComplete, includeTools, allowed: new Set(sessionIds), hits, ranked, diagnostics, candidates, turnTables, messageOf }
+  const messageOf = messageReader(deps.store, gen, includeTools, contextFilter.isInContext)
+  const { messages, relaxation, actualMatch, query, isRereadEmpty } = queryAndRank(args.query, tokenizer, deps.store, gen, sessionIds, includeTools, contextFilter.excludeMessages, messageOf, DIALOGUE_EVIDENCE_MAX_TOKENS)
+  if (query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
+  if (actualMatch !== undefined && contextFilter.excludeMessages !== undefined && sessionIds.includes(context.session.id)) {
+    const excluded = deps.store.countExcluded(gen, actualMatch, { speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages: contextFilter.excludeMessages })
+    if (excluded > 0) notes.push(excludedMessagesNote(excluded))
+  }
+  return { kind: 'ready', query, tokenizer, gen, notes, isComplete, includeTools, contextFilter, allowed: new Set(sessionIds), messages, isRereadEmpty, relaxation, includesCurrent: sessionIds.includes(context.session.id), messageOf, backgroundRead: { failed: false } }
 }
 
 /** 融合和装填时别的路带来的东西；只查原话时都没有。 */
 export interface DialogueFusionInput {
-  /** 原话之外参与排序的路，如记忆一路。不给就不融合：只查原话时按档位和分数排。 */
-  lanes?: readonly FusionLane[]
-  /** 扩查合并并排好序的候选；不给时沿用首轮融合。 */
-  candidates?: DialogueTurnCandidate[]
-  /** 已给出的头部轮先装，避免新会话占掉预算。 */
-  pinned?: readonly DialogueTurnCandidate[]
+  /** 记忆的名次仍按轮传入，融合时投到该轮最靠前的命中消息。 */
+  memory?: FusionLane
+  /** 每路扩查按自己的查询判档，首轮原话顺序保持不变。 */
+  expansions?: Array<{ name: string; order: DialogueMessageCandidate[] }>
   /** 别处已经给出的段（附在记忆下面的原话）：不再给、不计费。 */
   given?: ReadonlySet<string>
   /** 已附在记忆下面的轮：这些轮里装进来的段并到记忆下面，不在原话段里出现，也不再带前后轮。 */
@@ -227,6 +313,8 @@ export interface DialogueFusionInput {
    * 记忆这次只给了节选时正文是 undefined，不判从略。
    */
   related?: ReadonlyMap<string, RelatedMemory>
+  /** 这一段原话本会话里给过全文（内容没变）：不再给正文。整次检索同一个判定，首轮和扩查重组用同一个；没传时都算没给过。 */
+  wasGiven?: SegmentGiven
 }
 
 /**
@@ -235,115 +323,114 @@ export interface DialogueFusionInput {
  */
 export interface RelatedMemory { label: string; content: string | undefined; memory?: { content: string } }
 
-/**
- * 输出收尾的降级要用的重组：独立原话按装填顺序只留前 keep 段，和记忆正文相同的段按最终给了全文的记忆判从略。
- * omitted 是按保留的段重算的省略说明，没有要说的为 undefined。
- */
+/** 最终实际给出全文的原话段；text 保留原文，不含输出标记。 */
+export interface FullDialogueSegment { key: string; text: string }
+/** 收尾只缩减独立段，并按最终附原话重算说明和全文段。 */
 export interface DialogueRefit {
-  /** 装填进来、在独立原话里输出的段数。 */
   segments: number
-  /** notes 里省略说明的位置；原来没有这一句时是它该插入的位置。 */
-  omittedAt: number
-  hasOmitted: boolean
-  reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean): { groups: DialogueSearchResult['groups']; omitted?: string }
+  /** 草稿说明条数，收尾保留调用方随后追加的扩查说明。 */
+  noteCount: number
+  fill: DialogueWindowFill
+  /**
+   * shownQuotes：最终还显示着的附原话段（含从略的），「第一条」和没列出的条数按它算。
+   * hasQuoteInFull：其中有没有给了正文的段（本会话已给过、从略的不算）；判这次一条原话都没给出时按它。
+   * 交回的 givenBefore 是已给过说明行：分窗定下的，加上附原话最终没显示、全部命中段都给过的并入消息，按名次排。
+   */
+  reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean, shownQuotes: ReadonlySet<string>, hasQuoteInFull: boolean): {
+    windows: DialogueSearchResult['windows']; notes: string[]; omitted?: string; givenBefore?: string; fullSegments: FullDialogueSegment[]
+  }
 }
+/** 原话一路的输出，附带要并入记忆的段和收尾入口。 */
+export type FinishedDialogue = DialogueSearchResult & { merged: DialogueWindowFill['merged']; refit?: DialogueRefit }
 
-/** 原话一路和别的路按名次融合，给原话命中的轮标上融合后的名次；别的路单独带来的轮没有可给的段，不进来。 */
-export function fusedCandidates(retrieval: DialogueRetrieval, lanes: readonly FusionLane[]): DialogueTurnCandidate[] {
-  const dialogueLane: FusionLane = { name: DIALOGUE_LANE, items: retrieval.ranked.map((r, i) => ({ id: segmentKey(r.segment), turn: quoteTurnKey(r.segment.sessionId, r.segment.turnSeq), rank: i + 1 })) }
-  const byTurn = new Map(retrieval.candidates.map(t => [quoteTurnKey(t.sessionId, t.turnSeq), t]))
-  return fuseLanes([dialogueLane, ...lanes]).flatMap((f, rank) => {
-    const turn = byTurn.get(f.turn)
-    return turn === undefined ? [] : [{ ...turn, rank, via: [...new Set(f.sources.map(s => s.lane))] }]
-  })
-}
-
-/** 原话检索的结果，加上装进来、要并到记忆下面的段。 */
-export type FinishedDialogue = DialogueSearchResult & { merged: Array<DialogueSegment & { segmentCount: number }>; refit?: DialogueRefit }
-
-/**
- * 先融合排序、再按预算装填，两步分开：融合交出排好的轮，装填只管按这个顺序装。
- * 融合只用各路名次（原话这一路按段的名次，其余路由调用方投影好）；装进来的段按所属的轮决定在哪里输出。
- */
+/** 按消息融合、一次取邻居，再分窗装填；取邻居失败只舍弃邻居。 */
 export async function finishDialogue(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, input: DialogueFusionInput = {}): Promise<FinishedDialogue> {
-  const { gen, turnTables, messageOf, includeTools } = retrieval
-  const attached = input.attached ?? new Set<string>()
-  const related = input.related ?? new Map()
-  const notes = [...retrieval.notes]
-  const candidates = input.candidates ?? (input.lanes === undefined ? retrieval.candidates : fusedCandidates(retrieval, input.lanes))
-  const isOutside = (s: { sessionId: string; turnSeq: number }) => !attached.has(quoteTurnKey(s.sessionId, s.turnSeq))
-  // 已附在记忆下面的轮不在原话段里输出：会话的先后和首轮名额只看要输出的轮
-  const groups = orderCandidates(candidates.filter(isOutside))
-  const fill = fillBudget(groups, {
-    adjacent: s => messageOf(s).filter(row => Math.abs(row.segment - s.segment) === 1),
-    turns: t => {
-      if (attached.has(quoteTurnKey(t.sessionId, t.turnSeq))) return []
-      const turns = turnTables.get(t.sessionId)!
-      const index = turns.findIndex(row => row.turnSeq === t.turnSeq)
-      if (index < 0) return []
-      return [index - 1, index + 1].flatMap(i => {
-        const turn = turns[i]
-        return !turn ? [] : deps.store.segmentsOf(gen, t.sessionId, turn.turnSeq, (turns[i + 1]?.turnSeq ?? Number.MAX_SAFE_INTEGER) - 1).filter(s => isVisibleSegment(s, includeTools) && isOutside(s))
-      })
-    },
-  }, dialogueBudgetOf(deps.budget?.() ?? NaN), {
-    pinned: input.pinned, given: input.given, attached: candidates.filter(t => !isOutside(t)), costOf: s => isSameAsRelated(s, related) ? 0 : estimateTokens(s.text),
-  })
-  const omittedAt = notes.length
-  const omitted = omittedNote(fill.omittedTurns, fill.partialTurns)
-  if (omitted) notes.push(omitted)
-  if (retrieval.hits.length === 0 && retrieval.isComplete) notes.push(DIALOGUE_NO_HIT)
-  const outside = fill.segments.filter(isOutside)
-  const output = assembleOutput(groups, outside, turnTables, messageOf, related)
-  const merged = fill.segments.filter(s => !isOutside(s)).map(s => ({ ...s, segmentCount: messageOf(s).length }))
-  await Promise.all(output.map(async group => { group.title = await deps.host.sessionTitleOf(group.sessionId) }))
-  if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], groups: [], merged: [] }
-  const titles = new Map(output.map(g => [g.sessionId, g.title]))
-  const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull) => {
-    const kept = outside.slice(0, keep)
-    const finalRelated = new Map([...related].map(([turn, r]) => [turn, r.memory === undefined ? r : { label: r.label, content: isShownInFull(r.memory) ? r.memory.content : undefined }]))
-    const regrouped = assembleOutput(groups, kept, turnTables, messageOf, finalRelated)
-    for (const group of regrouped) group.title = titles.get(group.sessionId)
-    // 省略计数按最终留下的段重算，口径同装填：别处给过的段、并到记忆下面的段、留下的段都算放进来了
-    const selected = new Set([...input.given ?? [], ...merged.map(segmentKey), ...kept.map(segmentKey)])
-    let omittedTurns = 0
-    let partialTurns = 0
-    for (const turn of groups.flatMap(g => g.turns)) {
-      const count = turn.hits.filter(h => selected.has(segmentKey(h))).length
-      if (count === 0) omittedTurns++
-      else if (count < turn.hits.length) partialTurns++
+  const related = input.related ?? new Map<string, RelatedMemory>()
+  const messages = fuseMessages({ original: retrieval.messages, expansions: input.expansions, memory: input.memory,
+    expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: EXPANSION_PINNED_MESSAGES, originalQuery: retrieval.query, tokenizer: retrieval.tokenizer })
+  let neighbors: ReturnType<DialogueSearchDeps['store']['neighborsOf']> = new Map()
+  if (!retrieval.backgroundRead.failed) {
+    try {
+      neighbors = deps.store.neighborsOf(retrieval.gen, messages.map(({ sessionId, seq }) => ({ sessionId, seq })), { excludeMessages: retrieval.contextFilter.excludeMessages })
+    } catch { retrieval.backgroundRead.failed = true }
+  }
+  // 命中段和邻居里本会话给过全文的：在分窗之前筛掉，不进窗口、不占名额
+  const wasGiven = input.wasGiven ?? (() => false)
+  const alreadyGiven = new Set([...messages.flatMap(message => message.segments), ...[...neighbors.values()].flatMap(n => [n.before, n.after])]
+    .flatMap(segment => segment !== undefined && wasGiven(segment) ? [segmentKey(segment)] : []))
+  const fill = buildWindows({ messages, neighbors, budgetTokens: dialogueBudgetOf(deps.budget?.() ?? NaN),
+    attachedTurns: input.attached ?? new Set(), given: input.given ?? new Set(), alreadyGiven,
+    costOf: segment => isSameAsRelated(segment, related) ? 0 : estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS })
+  const titles = new Map(await Promise.all([...new Set(fill.windows.map(window => window.sessionId))].map(async id => [id, await deps.host.sessionTitleOf(id)] as const)))
+  if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [], merged: [] }
+  const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull) => {
+    const trimmed = trimWindows(fill, keep)
+    const finalRelated = new Map([...related].map(([turn, memory]) => [turn, memory.memory === undefined ? memory : {
+      label: memory.label, content: isShownInFull(memory.memory) ? memory.memory.content : undefined,
+    }]))
+    const windows = trimmed.windows.map(window => ({ ...window, title: titles.get(window.sessionId), messages: window.messages.map(message => ({
+      ...message,
+      relatedMemory: finalRelated.get(quoteTurnKey(message.sessionId, message.turnSeq))?.label,
+      segments: message.segments.map(segment => ({ ...segment, text: isSameAsRelated(segment, finalRelated) ? SAME_AS_MEMORY_NOTE : segment.text })),
+    })) }))
+    const hits = windows.flatMap(window => window.messages.filter(message => message.isHit))
+    const mergedHits = trimmed.attachedHits.filter(segment => shownQuotes.has(segmentKey(segment)))
+    const first = [...hits, ...mergedHits].sort((a, b) => a.rank - b.rank)[0]
+    const notes = [...retrieval.notes]
+    const { relaxation, tokenizer, query } = retrieval
+    const terms = [...new Set(dialogueTerms(query, tokenizer))]
+    if (first !== undefined) {
+      if (!relaxation.isRelaxed && first.via.includes('original') && first.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
+      if (relaxation.isRelaxed && messages.length > 0) {
+        const weak = judgeTopHit(groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer)), terms, terms.map(term => first.originalMatched.includes(term))).weak
+        notes.push(weak ? DIALOGUE_LOW_COVERAGE_NOTE : DIALOGUE_OR_FALLBACK_NOTE)
+      }
     }
-    const lines = [omittedNote(omittedTurns, partialTurns), keep < outside.length ? droppedSegmentsNote(outside.length - keep) : undefined].filter(x => x !== undefined)
-    return { groups: regrouped, ...(lines.length > 0 ? { omitted: lines.join('') } : {}) }
+    // 找到过候选、补读后一路不剩：库里有过命中，不下「没有」的结论；最终一条原话都没给出（独立的和附在记忆下面的）时说明原因
+    if (retrieval.isRereadEmpty) {
+      if (windows.length === 0 && !hasQuoteInFull) notes.push(DIALOGUE_REREAD_EMPTY_NOTE)
+    } else if (messages.length === 0 && retrieval.isComplete) notes.push(DIALOGUE_NO_HIT)
+    if (relaxation.counts && (retrieval.isComplete || messages.length > 0) && (relaxation.isRelaxed || messages.length === 0)) {
+      const termNote = dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
+      if (termNote) notes.push(termNote)
+    }
+    const shownMessages = new Set([...trimmed.units, ...mergedHits].map(segment => JSON.stringify([segment.sessionId, segment.seq])))
+    const droppedMerged = new Set(trimmed.attachedHits.filter(segment => !shownMessages.has(JSON.stringify([segment.sessionId, segment.seq]))).map(segment => JSON.stringify([segment.sessionId, segment.seq])))
+    // 附原话最终没显示的并入消息，全部命中段本会话都给过全文的：改列进已给过说明，不算没有列出
+    const droppedGiven = new Set(messages.filter(message => droppedMerged.has(JSON.stringify([message.sessionId, message.seq])) &&
+      message.segments.every(segment => alreadyGiven.has(segmentKey(segment)))).map(message => JSON.stringify([message.sessionId, message.seq])))
+    const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length)
+    const givenKeys = new Set([...trimmed.givenBefore.map(row => JSON.stringify([row.sessionId, row.seq])), ...droppedGiven])
+    const givenRefs = messages.filter(message => givenKeys.has(JSON.stringify([message.sessionId, message.seq]))).map(formatMessageRef)
+    const givenBefore = givenRefs.length > 0 ? givenBeforeNote(givenRefs) : undefined
+    const fullSegments = trimmed.units.filter(unit => unit.isFull && !isSameAsRelated(unit, finalRelated)).map(unit => ({ key: segmentKey(unit), text: unit.text }))
+    return { windows, notes, omitted, givenBefore, fullSegments }
   }
-  return { kind: 'ready', notes, groups: output, fill, diagnostics: retrieval.diagnostics, merged, refit: { segments: outside.length, omittedAt, hasOmitted: omitted !== undefined, reassemble } }
+  // 草稿：收尾时按最终的附原话重组，那时才分得出附原话里哪些段从略
+  const drafted = new Set([...input.given ?? [], ...fill.merged.map(segmentKey)])
+  const initial = reassemble(fill.units.length, memory => [...related.values()].some(r => r.memory === memory && r.content !== undefined), drafted, drafted.size > 0)
+  return { kind: 'ready', notes: initial.notes, windows: initial.windows, omitted: initial.omitted, ...(initial.givenBefore === undefined ? {} : { givenBefore: initial.givenBefore }), fill, relaxation: retrieval.relaxation,
+    merged: fill.merged, refit: { segments: fill.units.length, noteCount: initial.notes.length, fill, reassemble } }
 }
 
-/** 融合里原话这一路的名字。 */
-export const DIALOGUE_LANE = 'dialogue'
-
-/** 只查原话：检索、融合（只有原话这一路）、装填。 */
-export async function searchDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps): Promise<DialogueSearchResult> {
-  const retrieval = await retrieveDialogue(args, context, deps)
-  if (retrieval.kind !== 'ready') return retrieval
-  const { merged: _merged, ...result } = await finishDialogue(retrieval, deps)
-  return result
+/** 只查原话也走消息融合和窗口装填。 */
+export async function searchDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps): Promise<FinishedDialogue> {
+  const retrieval = await retrieveDialogue(args, context, deps, createContextFilter(context))
+  if (retrieval.kind !== 'ready') return { ...retrieval, merged: [] }
+  return finishDialogue(retrieval, deps)
 }
-/** 说明全部先出，原话只包一次；消息内只在缺段处添加省略标记。 */
+/** 窗口按融合名次排列，紧邻同会话窗口共用标题，间断处明确标记。 */
 export function renderDialogueSearch(result: DialogueSearchResult): string {
-  const notes = [...result.notes]
-  // 排序提示和逐词计数说的是下面的原话：一段都没输出（都附在记忆下面了）就不出
-  if (result.diagnostics && result.groups.length > 0) {
-    const { kind, counts, isLimited } = result.diagnostics
-    const hints = { or: DIALOGUE_OR_FALLBACK_NOTE, low: DIALOGUE_LOW_COVERAGE_NOTE, substring: DIALOGUE_SUBSTRING_FALLBACK_NOTE }
-    notes.push(hints[kind])
-    const termNote = dialogueTermHitNote(counts, isLimited)
-    if (termNote) notes.push(termNote)
-  }
-  const renderMessage = (message: DialogueMessage) => renderDialogueLine(message) + (message.givenSegments < message.segmentCount ? excerptNote(message.segmentCount, message.ref) : messageReferenceNote(message.ref))
-  const body = result.groups.map(group => {
-    const turns = group.turns.map(turn => [...turn.relatedMemory !== undefined ? [relatedMemoryNote(turn.relatedMemory)] : [], ...turn.messages.map(renderMessage)].join('\n'))
-    return [dialogueSessionHeading(group.title, group.turns[0]?.at), ...turns].filter(Boolean).join('\n\n')
+  const body = result.windows.map((window, i) => {
+    const heading = result.windows[i - 1]?.sessionId === window.sessionId ? DIALOGUE_SEGMENT_GAP : dialogueSessionHeading(window.title, window.messages[0]?.at)
+    const lines = window.messages.map(message => {
+      const text = message.segments.map(segment => (segment.gapBefore ? DIALOGUE_SEGMENT_GAP : '') + segment.text).join('')
+      const ref = formatMessageRef(message)
+      const line = renderDialogueLine({ ...message, speaker: message.speaker as DialogueSpeaker, text }) + (message.matched.length > 0 ? ` 命中：${message.matched.join('、')}` : '') +
+        (message.segments.some(segment => segment.isClipped) || message.givenSegments < message.segmentCount ? excerptNote(message.segmentCount, ref) : messageReferenceNote(ref))
+      return (message.gapBefore ? DIALOGUE_SEGMENT_GAP : '') + (message.relatedMemory === undefined ? '' : relatedMemoryNote(message.relatedMemory) + '\n') + line
+    })
+    return [heading, ...lines].filter(Boolean).join('\n')
   }).join('\n\n')
-  return [...notes, ...(body ? [wrapDialogueQuote(body)] : [])].join('\n')
+  return [...result.notes, ...(body ? [wrapDialogueQuote(body, '')] : []), ...[result.givenBefore, result.omitted].filter(line => line !== undefined)].join('\n')
 }

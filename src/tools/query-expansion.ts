@@ -1,4 +1,3 @@
-import type { DialogueTurnCandidate } from '../search/dialogue-rank.ts'
 import { findMemoryCandidates, type MemoryCandidate, type MemoryCandidateDeps } from '../search/memory-candidates.ts'
 import type { ModelSelectionStore } from '../governance/background-llm.ts'
 import type { ModelSelectionKey } from '../gui/contract.ts'
@@ -27,10 +26,10 @@ export const EXPANSION_MAX_TERMS = 5
 export const EXPANSION_TERM_MAX_CHARS = 32
 
 /**
- * 扩查后位置固定的轮数：从第一轮给出来的命中轮里挑（不含附在记忆下面的轮，第一轮因预算没给的也不算），按第一轮的装填顺序取前几个；
- * 扩查只往这几轮后面补。暂定值，按「其他原话」默认约五段的预算取。
+ * 扩查固定首轮原话顺序的前三条消息，保留原查询最靠前的结果。
+ * 固定集合与记忆重排、是否装入输出无关。
  */
-export const EXPANSION_PINNED_TURNS = 3
+export const EXPANSION_PINNED_MESSAGES = 3
 /**
  * 扩查各路在融合里的权重；第一轮的各路（原查询、记忆）是 1。按融合的 k = 60 算，只被一组命中的轮：
  * 该组第 1 名得 0.9/61，落在原查询第 7、8 名之间；第 5 名落在第 12、13 名之间；第 10 名落在第 17、18 名之间。
@@ -38,8 +37,8 @@ export const EXPANSION_PINNED_TURNS = 3
  * 两组以上命中同一轮时分数相加，会排到头部固定的几轮之后的最前面。暂定值。
  */
 export const EXPANSION_LANE_WEIGHT = 0.9
-/** 请求里带第一轮的几轮原话：和位置固定的轮同一个挑法，从第一轮给出来的命中轮里按第一轮的装填顺序取前几个。 */
-export const EXPANSION_EXCERPT_TURNS = 3
+/** 请求带首轮实际给出的前三条命中消息，独立窗口与附原话一起按融合名次取。 */
+export const EXPANSION_EXCERPT_MESSAGES = 3
 /** 请求里带前几条命中记忆的名称和标签（按记忆检索的名次）。 */
 export const EXPANSION_MEMORY_HINTS = 5
 /** 只查原话时，语义桥取几条记忆候选（同记忆检索缺省返回的条数）。 */
@@ -89,14 +88,6 @@ export interface ExpansionDeps {
    * 缺省用 node:timers/promises 的 setTimeout；测试注入可控的计时。
    */
   wait?(ms: number, signal: AbortSignal): Promise<void>
-}
-
-/**
- * 第一轮结果弱不弱：按融合后的候选轮判（只查原话时就是原话一路的候选）。
- * 一轮都没有，或没有一轮是全命中档（`all`）时为弱；只有二元组命中（`substring`）、部分命中（`partial`）都算弱。
- */
-export function isWeakRound(turns: ReadonlyArray<Pick<DialogueTurnCandidate, 'tier'>>): boolean {
-  return !turns.some(turn => turn.tier === 'all')
 }
 
 /**

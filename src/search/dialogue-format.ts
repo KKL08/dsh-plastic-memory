@@ -56,7 +56,7 @@ const QUOTE_TAG_IN_BODY = new RegExp(`<(/?)${DIALOGUE_QUOTE_TAG}`, 'gi')
  */
 export function wrapDialogueQuote(body: string, note: string = DIALOGUE_AS_DATA_NOTE): string {
   const safe = body.replace(QUOTE_TAG_IN_BODY, (_, slash: string) => `<\\${slash}${DIALOGUE_QUOTE_TAG}`)
-  return `${note}\n<${DIALOGUE_QUOTE_TAG}>\n${safe}\n</${DIALOGUE_QUOTE_TAG}>`
+  return `${note ? note + '\n' : ''}<${DIALOGUE_QUOTE_TAG}>\n${safe}\n</${DIALOGUE_QUOTE_TAG}>`
 }
 
 /** 结果两段的标题。 */
@@ -106,6 +106,23 @@ export const ANCHOR_TURN_MISMATCH_NOTE = '【出处待确认】上面这一轮�
 /** 一条消息和记忆正文相同（只差空白和换行）：正文从略，只留日期和位置。 */
 export const SAME_AS_MEMORY_NOTE = '（和记忆正文相同，从略）'
 
+/** 附在记忆下面的一段本会话前面已经给过全文（内容没变）：正文从略，只留日期和位置。 */
+export const GIVEN_BEFORE_NOTE = '（本会话里已给过，从略）'
+
+/** 已给过的命中在说明行里最多列几个引用；和默认最多给几个原话窗口取同一个数。 */
+export const GIVEN_BEFORE_MAX_REFS = 5
+
+/**
+ * 原话段末尾的一行：这些消息命中的段本会话前面已经给过全文，这次不再给正文。refs 按名次排，条数按 refs 的长度写；
+ * 引用只列前 GIVEN_BEFORE_MAX_REFS 个，多的写明还有几个没列。
+ */
+export function givenBeforeNote(refs: readonly string[]): string {
+  const listed = refs.slice(0, GIVEN_BEFORE_MAX_REFS).join('、')
+  const rest = refs.length - GIVEN_BEFORE_MAX_REFS
+  return `有 ${refs.length} 条消息命中的段在本会话里已经给过全文，不再重复。可用 memory_source 带上引用再看：${listed}` +
+    (rest > 0 ? `（只列前 ${GIVEN_BEFORE_MAX_REFS} 个，其余 ${rest} 个没有列出）` : '')
+}
+
 /** 附在记忆下面的一行状态说明。 */
 export function memoryQuoteStatus(note: string): string {
   return `出处原话：${note}`
@@ -131,19 +148,9 @@ export function coverageNote(coveredUntil: number): string {
   return `对话记录库覆盖到 ${formatValidity(coveredUntil)}`
 }
 
-/** 预算装不下时结果末尾的说明；两个数都是 0 时没有这一行。 */
-export function omittedNote(omittedTurns: number, partialTurns: number): string | undefined {
-  const parts = [
-    omittedTurns > 0 ? `${omittedTurns} 轮完全没放进来` : undefined,
-    partialTurns > 0 ? `${partialTurns} 轮只放了一部分` : undefined,
-  ].filter(x => x !== undefined)
-  if (parts.length === 0) return undefined
-  return `还有 ${parts.join('、')}。要接着看：换更具体的关键词再搜，或用 memory_source 带上引用看某条消息的更多内容。`
-}
-
-/** 输出长度到了上限、按装填顺序从后往前省掉独立原话段时，接在省略说明后面。原话不按 offset 翻页。 */
-export function droppedSegmentsNote(count: number): string {
-  return `因输出长度另省掉 ${count} 段原话；原话不支持 offset 翻页，可以换更具体的关键词再搜，或用 memory_source 带上引用看某条消息。`
+/** 最终没有给出命中段的消息数。原话不翻页，这些消息这次取不到。 */
+export function omittedNote(omitted: number): string | undefined {
+  return omitted > 0 ? `另有 ${omitted} 条命中没有列出，原话不翻页。` : undefined
 }
 
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {
@@ -186,6 +193,8 @@ export const DIALOGUE_QUERY_REQUIRED = '搜原话要给关键词。'
 export const DIALOGUE_SESSIONS_UNAVAILABLE = '这次读不到会话信息，过往对话的原话没查。'
 /** 仅在索引与追赶都完整时使用。 */
 export const DIALOGUE_NO_HIT = '过往对话里没有找到。'
+/** 找到过候选、补读时一条都没读到（期间会话被移出或重收）：库里有过命中，不下「没有」的结论。 */
+export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出。'
 /** 无时刻的未追完状态也要有说明，不编造覆盖日期。 */
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
 /** 整条消息的引用标注，与节选标注互斥。 */
@@ -195,11 +204,11 @@ export function dialogueSessionHeading(title: string | undefined, at: number | u
   return [title, at === undefined ? undefined : formatValidity(at).slice(0, 10)].filter(x => x !== undefined).join(' · ')
 }
 /** 部分命中时只陈述覆盖情况，是否重搜由调用方判断。 */
-export const DIALOGUE_OR_FALLBACK_NOTE = '没有原话段同时含全部关键词，以下按相关性排序。'
+export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，已放宽成找含部分关键词的消息。'
 /** 首段覆盖不到一半时提示调整查询，避免把弱结果当定论。 */
 export const DIALOGUE_RETRY_HINT = '命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。'
 /** 只有覆盖不到一半才判弱，子串命中不套用此提示。 */
-export const DIALOGUE_LOW_COVERAGE_NOTE = `没有原话段同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${DIALOGUE_RETRY_HINT}`
+export const DIALOGUE_LOW_COVERAGE_NOTE = `没有一条消息同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${DIALOGUE_RETRY_HINT}`
 /** 所有词都出现但部分未按整词命中，仍保留命中事实。 */
 export const DIALOGUE_SUBSTRING_FALLBACK_NOTE = '关键词都出现了，但有的不是完整的词，以下按相关性排序。'
 /** 同一消息中遗漏的段用独占一行的标记隔开，避免把不连续原文拼成连续引文。 */
@@ -207,12 +216,15 @@ export const DIALOGUE_SEGMENT_GAP = '\n……\n'
 
 // 最多列八个词，避免说明本身挤占正文篇幅。
 const DIALOGUE_TERM_NOTE_MAX = 8
-/** 按候选原话段计数；截断时明确范围，没有可列的词就省略。 */
-export function dialogueTermHitNote(counts: readonly TermHitCount[], isLimited = false): string | undefined {
+/** 列出范围内消息条数，并点名零命中和未参与放宽的常见词。 */
+export function dialogueTermHitNote(counts: readonly TermHitCount[], commonTerms: readonly string[] = [], includesCurrent = false): string | undefined {
   if (counts.length === 0) return undefined
   const list = (items: readonly string[]) => items.length > DIALOGUE_TERM_NOTE_MAX
     ? `${items.slice(0, DIALOGUE_TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
-  const head = `${isLimited ? '本次取到的候选段中，' : ''}各关键词命中的原话段数：${list(counts.map(c => `${c.label} ${c.count} 段`))}。`
+  const head = `各关键词在范围内出现的消息条数：${list(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（计数包含当前上下文里的消息）' : ''}。`
   const zero = counts.filter(c => c.count === 0).map(c => c.label)
-  return zero.length === 0 ? head : `${head}${isLimited ? '这些段里' : '范围内'}一段都没命中的：${list(zero)}。`
+  return head + (zero.length === 0 ? '' : `范围内一条都没命中的：${list(zero)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${list(commonTerms)}。`)
 }
+
+/** 在上下文里的命中省略正文，只告知消息条数。 */
+export const excludedMessagesNote = (n: number): string => `当前对话里还有 ${n} 条消息也含这些词，它们还在上下文里，没有列出。`

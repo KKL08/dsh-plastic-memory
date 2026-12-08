@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DialogueRecordStore, DialogueStoreUnavailable } from '../src/storage/dialogue-records.ts'
 import { readsSegmentText, sqliteProbe } from './helpers/sqlite-probe.ts'
+import { MESSAGE_INDEX_RULE } from '../src/search/segments.ts'
 
 let dir: string
 const opened: DialogueRecordStore[] = []
@@ -66,22 +67,23 @@ it('没有待恢复的告警时不查写入计数，准备不写和删除零行�
   expect(warnings).toHaveLength(2)
 })
 
-it('第二步读正文出错后关闭连接释放事务，下次检索仍返回完整正文', () => {
+it('补读正文出错后关闭连接释放事务，下次补读仍返回完整正文', () => {
   const { store, probe, path, gen, warnings } = rig()
   const session = store.startSession(gen, 's1', { cwd: '/w', isSubagent: false })!
   expect(store.commitBatch({ gen, sessionId: 's1', revision: session.revision, dictionary: 'dict',
     fromWatermark: session.watermark, watermark: 1, turns: [{ turnSeq: 0 }],
-    segments: [{ turnSeq: 0, seq: 1, segment: 0, speaker: 'user', text: 'alpha\0正文', w: 'alpha', b: '', c: '' }] })).toBe(true)
+    segments: [{ turnSeq: 0, seq: 1, segment: 0, speaker: 'user', text: 'alpha\0正文' }], index: [{ seq: 1, w: 'alpha', b: '', c: '' }] })).toBe(true)
   probe.beforeExecute = statement => {
     if (!readsSegmentText(statement)) return
     probe.beforeExecute = undefined
     throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR', errcode: 10 })
   }
-  const search = () => store.search(gen, 'alpha', { limit: 1, weights: [4, 2, 1] })
-  expect(search).toThrow(DialogueStoreUnavailable)
+  expect(store.search(gen, 'alpha', { limit: 1, weights: [4, 2, 1] })).toMatchObject([{ sessionId: 's1', seq: 1 }])
+  const read = () => store.indexedSegmentsOf(gen, 's1', 1, MESSAGE_INDEX_RULE).segments
+  expect(read).toThrow(DialogueStoreUnavailable)
   const raw = new DatabaseSync(path)
   try { raw.exec('BEGIN EXCLUSIVE'); raw.exec('ROLLBACK') } finally { raw.close() }
-  expect(search()).toMatchObject([{ text: 'alpha\0正文' }])
+  expect(read()).toMatchObject([{ text: 'alpha\0正文' }])
   expect(warnings).toHaveLength(1)
 })
 
@@ -95,6 +97,6 @@ it('结构版本为一但缺时刻列时先重建库，再补覆盖索引', () =
   const fresh = new DatabaseSync(path)
   try {
     expect(fresh.prepare('PRAGMA index_info(segments_gen_at)').all().map(row => row.name)).toEqual(['gen', 'at'])
-    expect(fresh.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 1 })
+    expect(fresh.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 2 })
   } finally { fresh.close() }
 })

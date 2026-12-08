@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   DialogueRecordStore, DialogueStoreUnavailable, SKIPPED_WATERMARK,
-  type DialogueBatch, type DialogueRecordStoreOptions, type DialogueSegmentInput, type DialogueVersions,
+  type DialogueBatch, type DialogueMessageIndexInput, type DialogueRecordStoreOptions, type DialogueSegmentInput, type DialogueVersions,
 } from '../src/storage/dialogue-records.ts'
+import { MESSAGE_INDEX_RULE } from '../src/search/segments.ts'
 import { sqliteProbe } from './helpers/sqlite-probe.ts'
 
 // 对话记录库的存储层：真 node:sqlite、临时目录。「另一个进程」用同一路径上的第二个实例模拟（各有自己的连接）。
-// 三列索引词在这里手写（空格分开的词），分词器另有自己的测试。
+// 三列索引词在这里手写：每条消息的各段正文用空格拼起来放进 w、b 两列，分词器另有自己的测试。
 
 let dir: string
 let opened: DialogueRecordStore[] = []
@@ -34,9 +35,16 @@ function open(extra: Partial<DialogueRecordStoreOptions> = {}) {
   return { store, warnings }
 }
 
-/** 一段：正文按空格切成词放进 w、b 两列，c 列留空。 */
+/** 一段。 */
 const seg = (seq: number, text: string, extra: Partial<DialogueSegmentInput> = {}): DialogueSegmentInput =>
-  ({ turnSeq: 0, seq, segment: 0, at: 1000 + seq, speaker: 'user', text, w: text, b: text, c: '', ...extra })
+  ({ turnSeq: 0, seq, segment: 0, at: 1000 + seq, speaker: 'user', text, ...extra })
+/** 每条消息一行索引：各段正文用空格拼起来放进 w、b 两列，c 列留空。 */
+const indexOf = (segments: readonly DialogueSegmentInput[]): DialogueMessageIndexInput[] => [...new Set(segments.map(s => s.seq))].map(seq => {
+  const text = segments.filter(s => s.seq === seq).sort((a, b) => a.segment - b.segment).map(s => s.text).join(' ')
+  return { seq, w: text, b: text, c: '' }
+})
+/** 补算整词列时按行号往后取消息；最多取 n 条。 */
+const upTo = (n: number) => { let taken = 0; return () => taken++ < n }
 
 /** 准备好库并开始收一个会话，返回提交一批的函数（水位自己接着上一批）。 */
 function begin(store: DialogueRecordStore, sessionId = 's1', cwd = '/w/app') {
@@ -46,13 +54,15 @@ function begin(store: DialogueRecordStore, sessionId = 's1', cwd = '/w/app') {
   const started = store.startSession(gen, sessionId, { cwd, isSubagent: false })!
   let watermark = started.watermark
   const commit = (segments: DialogueSegmentInput[], to: number, extra: Partial<DialogueBatch> = {}) => {
-    const ok = store.commitBatch({ gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: to, segments, turns: [{ turnSeq: 0, at: 1000 }], ...extra })
+    const ok = store.commitBatch({ gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: to, segments, index: indexOf(segments), turns: [{ turnSeq: 0, at: 1000 }], ...extra })
     if (ok) watermark = to
     return ok
   }
   return { gen, revision: started.revision, commit }
 }
-const texts = (store: DialogueRecordStore, gen: number, match: string) => store.search(gen, match, { limit: 20, weights: WEIGHTS }).map(h => h.text)
+/** 命中消息的正文（按段拼起）。 */
+const textOf = (store: DialogueRecordStore, gen: number, hit: { sessionId: string; seq: number }) => store.segmentsOf(gen, hit.sessionId, hit.seq, hit.seq).map(s => s.text).join('')
+const texts = (store: DialogueRecordStore, gen: number, match: string) => store.search(gen, match, { limit: 20, weights: WEIGHTS }).map(h => textOf(store, gen, h))
 
 describe('状态', () => {
   it('没用过时不建库文件，状态是还没建', () => {
@@ -83,7 +93,7 @@ describe('状态', () => {
       expect(texts(store, 1, 'alpha')).toEqual(['alpha'])
       const next = store.startSession(2, 's1', { cwd: '/w/app', isSubagent: false })!
       expect(next.watermark).toBe(-1)
-      store.commitBatch({ gen: 2, sessionId: 's1', revision: next.revision, dictionary: 'dict-1', fromWatermark: -1, watermark: 1, segments: [seg(1, 'alpha beta')], turns: [] })
+      store.commitBatch({ gen: 2, sessionId: 's1', revision: next.revision, dictionary: 'dict-1', fromWatermark: -1, watermark: 1, segments: [seg(1, 'alpha beta')], index: indexOf([seg(1, 'alpha beta')]), turns: [] })
       expect(store.completeBuild(2)).toBe(true)
       expect(store.state()).toMatchObject({ status: 'ready', read: { gen: 2 }, write: { gen: 2 } })
       expect(texts(store, 2, 'alpha')).toEqual(['alpha beta'])
@@ -119,7 +129,7 @@ describe('状态', () => {
     const state = store.prepare(V1, 'dict-1', '/sessions/other')
     if (state.status === 'none') throw new Error('unreachable')
     expect(state.write.gen).toBeGreaterThan(gen)
-    expect(store.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 1, watermark: 2, segments: [seg(2, 'beta')], turns: [] })).toBe(false)
+    expect(store.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 1, watermark: 2, segments: [seg(2, 'beta')], index: indexOf([seg(2, 'beta')]), turns: [] })).toBe(false)
   })
 
   it('建完时队里还有别人刚排进来的会话：不算建完；只剩点了名的那些（这一趟读不到日志的）才算', () => {
@@ -188,7 +198,7 @@ describe('按批提交', () => {
     const a = open().store
     const b = open().store
     const { gen, revision } = begin(a)
-    const batch = (watermark: number, text: string): DialogueBatch => ({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: -1, watermark, segments: [seg(1, text)], turns: [] })
+    const batch = (watermark: number, text: string): DialogueBatch => ({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: -1, watermark, segments: [seg(1, text)], index: indexOf([seg(1, text)]), turns: [] })
     expect(b.commitBatch(batch(2, 'from b'))).toBe(true)
     expect(a.commitBatch(batch(1, 'from a'))).toBe(false)
     expect(a.session(gen, 's1')!.watermark).toBe(2)
@@ -199,7 +209,7 @@ describe('按批提交', () => {
     const { store } = open()
     const { gen, revision, commit } = begin(store)
     commit([seg(5, 'alpha')], 5)
-    expect(store.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 5, watermark: 3, segments: [], turns: [] })).toBe(false)
+    expect(store.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 5, watermark: 3, segments: [], index: [], turns: [] })).toBe(false)
     expect(store.session(gen, 's1')!.watermark).toBe(5)
   })
 })
@@ -212,8 +222,8 @@ describe('把会话移出库', () => {
     commit([seg(1, 'alpha')], 1)
     a.enqueue(gen, ['s1'])
     b.removeSession('s1')
-    expect(a.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 1, watermark: 2, segments: [seg(2, 'beta')], turns: [] })).toBe(false)
-    expect(a.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: -1, watermark: 2, segments: [seg(2, 'beta')], turns: [] })).toBe(false)
+    expect(a.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 1, watermark: 2, segments: [seg(2, 'beta')], index: indexOf([seg(2, 'beta')]), turns: [] })).toBe(false)
+    expect(a.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: -1, watermark: 2, segments: [seg(2, 'beta')], index: indexOf([seg(2, 'beta')]), turns: [] })).toBe(false)
     expect(texts(a, gen, 'alpha OR beta')).toEqual([])
     expect(a.segmentsOf(gen, 's1', 0, 9)).toEqual([])
     expect(a.turnsOf(gen, 's1')).toEqual([])
@@ -230,7 +240,7 @@ describe('把会话移出库', () => {
     const again = store.startSession(gen, 's1', { cwd: '/w/app', isSubagent: false })!
     expect(again).toMatchObject({ watermark: -1, isRemoved: false, logSize: null })
     expect(again.revision).not.toBe(revision)
-    expect(store.commitBatch({ gen, sessionId: 's1', revision: again.revision, dictionary: 'dict-1', fromWatermark: -1, watermark: 1, segments: [seg(1, 'alpha')], turns: [] })).toBe(true)
+    expect(store.commitBatch({ gen, sessionId: 's1', revision: again.revision, dictionary: 'dict-1', fromWatermark: -1, watermark: 1, segments: [seg(1, 'alpha')], index: indexOf([seg(1, 'alpha')]), turns: [] })).toBe(true)
     expect(texts(store, gen, 'alpha')).toEqual(['alpha'])
   })
 
@@ -241,7 +251,7 @@ describe('把会话移出库', () => {
     expect(store.session(gen, 's1')).toMatchObject({ watermark: -1 })
     store.markSkipped(gen, 's1', revision)
     expect(store.session(gen, 's1')).toMatchObject({ watermark: SKIPPED_WATERMARK, isRemoved: false, logSize: null })
-    expect(store.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: SKIPPED_WATERMARK, watermark: 1, segments: [seg(1, 'alpha')], turns: [] })).toBe(true)
+    expect(store.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: SKIPPED_WATERMARK, watermark: 1, segments: [seg(1, 'alpha')], index: indexOf([seg(1, 'alpha')]), turns: [] })).toBe(true)
     store.markSkipped(gen, 's1', revision)
     expect(store.session(gen, 's1')).toMatchObject({ watermark: 1 })
   })
@@ -250,7 +260,7 @@ describe('把会话移出库', () => {
     const { store } = open()
     const { gen, commit } = begin(store)
     const secret = 'zq9-unique-phrase-in-dialogue'
-    commit([seg(1, secret, { w: 'zq9uniq', b: 'zq9uniq' })], 1)
+    commit([seg(1, secret)], 1, { index: [{ seq: 1, w: 'zq9uniq', b: 'zq9uniq', c: '' }] })
     store.removeSession('s1')
     store.close()
     for (const suffix of ['', '-journal', '-wal']) {
@@ -265,26 +275,27 @@ describe('把会话移出库', () => {
     const { store } = open()
     const { gen, commit } = begin(store)
     commit([seg(1, 'alpha'), seg(2, 'beta')], 2)
-    const last = store.segmentsAfter(gen, 0, 10).at(-1)!.id
+    const last = store.messagesAfter(gen, 0, MESSAGE_INDEX_RULE, upTo(10)).at(-1)!.id
     store.removeSession('s1')
     const again = begin(store, 's2')
     again.commit([seg(1, 'gamma')], 1)
-    expect(store.segmentsAfter(gen, last, 10).map(r => r.text)).toEqual(['gamma'])
+    expect(store.messagesAfter(gen, last, MESSAGE_INDEX_RULE, upTo(10)).map(r => r.text)).toEqual(['gamma'])
   })
 
-  it('按行号往后取段时沿行号范围扫，不按代取出整代再排序', () => {
+  it('按行号往后取消息时沿行号范围扫，不按代取出整代再排序', () => {
     const probe = sqliteProbe()
     const { store } = open({ loadSqlite: () => probe.module })
     const { gen, commit } = begin(store)
     commit(Array.from({ length: 30 }, (_, i) => seg(i + 1, `alpha ${i}`)), 30)
-    const { result, statements } = probe.record(() => store.segmentsAfter(gen, 10, 5))
+    const { result, statements } = probe.record(() => store.messagesAfter(gen, 10, MESSAGE_INDEX_RULE, upTo(5)))
     expect(result.map(r => r.text)).toEqual(['alpha 10', 'alpha 11', 'alpha 12', 'alpha 13', 'alpha 14'])
     const raw = new DatabaseSync(storePath())
     try {
-      const plans = statements.filter(st => [...st.reads].some(r => r.startsWith('segments.')))
-        .map(st => (raw.prepare(`EXPLAIN QUERY PLAN ${st.sql}`).all() as Array<{ detail: string }>).map(p => p.detail))
-      expect(plans).toHaveLength(1)
-      expect(plans[0]).toEqual(['SEARCH segments USING INTEGER PRIMARY KEY (rowid>?)'])
+      const plans = new Map(statements.filter(st => [...st.reads].some(r => r.startsWith('segments.')))
+        .map(st => [st.sql, (raw.prepare(`EXPLAIN QUERY PLAN ${st.sql}`).all() as Array<{ detail: string }>).map(p => p.detail)]))
+      const scans = [...plans.values()].filter(plan => plan.some(detail => detail.includes('rowid>?')))
+      expect(scans).toEqual([['SEARCH segments USING INTEGER PRIMARY KEY (rowid>?)']])
+      expect([...plans.values()].flat().filter(detail => detail.startsWith('SCAN') || detail.includes('TEMP B-TREE'))).toEqual([])
     } finally {
       raw.close()
     }
@@ -307,7 +318,7 @@ describe('把会话移出库', () => {
     a.completeBuild(gen)
     b.prepare({ ...V1, intake: 2 }, 'dict-1', HOME)
     b.completeBuild(2)
-    expect(a.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 1, watermark: 2, segments: [seg(2, 'beta')], turns: [] })).toBe(false)
+    expect(a.commitBatch({ gen, sessionId: 's1', revision, dictionary: 'dict-1', fromWatermark: 1, watermark: 2, segments: [seg(2, 'beta')], index: indexOf([seg(2, 'beta')]), turns: [] })).toBe(false)
     expect(a.state()).toMatchObject({ status: 'ready', read: { gen: 2 } })
     expect(texts(a, 2, 'beta')).toEqual([])
   })
@@ -474,14 +485,14 @@ describe('查询', () => {
   it('按相关度排，带回会话的工作目录和是否子 agent 会话', () => {
     const { store, gen } = seeded()
     const hits = store.search(gen, 'w : "deploy"', { limit: 10, weights: WEIGHTS })
-    expect(hits.map(h => h.text).sort()).toEqual(['deploy deploy checklist', 'deploy elsewhere', 'deploy error log', 'deploy steps'])
+    expect(hits.map(h => textOf(store, gen, h)).sort()).toEqual(['deploy deploy checklist', 'deploy elsewhere', 'deploy error log', 'deploy steps'])
     expect(hits.every((h, i) => i === 0 || hits[i - 1]!.score <= h.score)).toBe(true)
-    expect(hits.find(h => h.sessionId === 's2')).toMatchObject({ cwd: '/w/other', isSubagent: false, seq: 1, segment: 0, turnSeq: 0 })
+    expect(hits.find(h => h.sessionId === 's2')).toMatchObject({ cwd: '/w/other', isSubagent: false, seq: 1, turnSeq: 0 })
   })
 
   it('可以只要某些说话人、某些工作目录，可以排除会话，可以限条数', () => {
     const { store, gen } = seeded()
-    const search = (extra: object) => store.search(gen, 'deploy', { limit: 10, weights: WEIGHTS, ...extra }).map(h => h.text).sort()
+    const search = (extra: object) => store.search(gen, 'deploy', { limit: 10, weights: WEIGHTS, ...extra }).map(h => textOf(store, gen, h)).sort()
     expect(search({ speakers: ['user', 'assistant'] })).toEqual(['deploy deploy checklist', 'deploy elsewhere', 'deploy steps'])
     expect(search({ cwds: ['/w/other'] })).toEqual(['deploy elsewhere'])
     expect(search({ cwds: [] })).toEqual([])
@@ -493,7 +504,7 @@ describe('查询', () => {
     const { store, gen } = seeded()
     expect(store.beginDictionary(gen, 'dict-2')).toBe(true)
     expect(store.state()).toMatchObject({ read: { dictionary: 'dict-2', wRewriteAfter: 0 } })
-    const rows = store.segmentsAfter(gen, 0, 2)
+    const rows = store.messagesAfter(gen, 0, MESSAGE_INDEX_RULE, upTo(2))
     expect(rows.map(r => r.text)).toEqual(['deploy steps', 'deploy deploy checklist'])
     expect(store.rewriteW(gen, 'dict-2', rows.map(r => ({ id: r.id, w: 'rollout' })), rows.at(-1)!.id)).toBe(true)
     store.close()
@@ -501,10 +512,10 @@ describe('查询', () => {
     const state = again.state()
     if (state.status === 'none') throw new Error('unreachable')
     expect(state.read.wRewriteAfter).toBe(rows.at(-1)!.id)
-    const rest = again.segmentsAfter(gen, state.read.wRewriteAfter!, 10)
+    const rest = again.messagesAfter(gen, state.read.wRewriteAfter!, MESSAGE_INDEX_RULE, upTo(10))
     expect(rest.map(r => r.text)).toEqual(['deploy error log', 'deploy elsewhere'])
-    expect(again.search(gen, 'w : "rollout"', { limit: 10, weights: WEIGHTS }).map(h => h.text).sort()).toEqual(['deploy deploy checklist', 'deploy steps'])
-    expect(again.search(gen, 'w : "deploy"', { limit: 10, weights: WEIGHTS }).map(h => h.text).sort()).toEqual(['deploy elsewhere', 'deploy error log'])
+    expect(again.search(gen, 'w : "rollout"', { limit: 10, weights: WEIGHTS }).map(h => textOf(again, gen, h)).sort()).toEqual(['deploy deploy checklist', 'deploy steps'])
+    expect(again.search(gen, 'w : "deploy"', { limit: 10, weights: WEIGHTS }).map(h => textOf(again, gen, h)).sort()).toEqual(['deploy elsewhere', 'deploy error log'])
     expect(again.search(gen, 'b : "deploy"', { limit: 10, weights: WEIGHTS })).toHaveLength(4)
     expect(again.rewriteW(gen, 'dict-2', rest.map(r => ({ id: r.id, w: 'rollout' })), rest.at(-1)!.id)).toBe(true)
     expect(again.rewriteW(gen, 'dict-2', [])).toBe(true)
@@ -516,10 +527,10 @@ describe('查询', () => {
     const { store, gen } = seeded()
     const stale = store.startSession(gen, 's3', { cwd: '/w/app', isSubagent: false })!
     store.beginDictionary(gen, 'dict-2')
-    const batch = (dictionary: string): DialogueBatch => ({ gen, sessionId: 's3', revision: stale.revision, dictionary, fromWatermark: -1, watermark: 1, segments: [seg(1, 'late words')], turns: [] })
+    const batch = (dictionary: string): DialogueBatch => ({ gen, sessionId: 's3', revision: stale.revision, dictionary, fromWatermark: -1, watermark: 1, segments: [seg(1, 'late words')], index: indexOf([seg(1, 'late words')]), turns: [] })
     expect(store.commitBatch(batch('dict-1'))).toBe(false)
     expect(store.session(gen, 's3')!.watermark).toBe(-1)
-    const rows = store.segmentsAfter(gen, 0, 10)
+    const rows = store.messagesAfter(gen, 0, MESSAGE_INDEX_RULE, upTo(10))
     store.beginDictionary(gen, 'dict-3')
     expect(store.rewriteW(gen, 'dict-2', rows.map(r => ({ id: r.id, w: 'rollout' })), rows.at(-1)!.id)).toBe(false)
     expect(store.search(gen, 'w : "rollout"', { limit: 10, weights: WEIGHTS })).toEqual([])
@@ -531,21 +542,21 @@ describe('查询', () => {
     expect(store.state()).toMatchObject({ read: { wRewriteAfter: undefined } })
     const s3 = store.startSession(gen, 's3', { cwd: '/w/app', isSubagent: false })!
     const batch = (from: number, to: number): DialogueBatch => ({
-      gen, sessionId: 's3', revision: s3.revision, dictionary: '', fromWatermark: from, watermark: to, segments: [seg(to, `plain ${to}`, { w: '' })], turns: [],
+      gen, sessionId: 's3', revision: s3.revision, dictionary: '', fromWatermark: from, watermark: to, segments: [seg(to, `plain ${to}`)], index: [{ seq: to, w: '', b: `plain ${to}`, c: '' }], turns: [],
     })
     expect(store.commitBatch(batch(-1, 1))).toBe(true)
     const state = store.state()
     if (state.status === 'none') throw new Error('unreachable')
     const after = state.read.wRewriteAfter!
-    expect(store.segmentsAfter(gen, after, 10).map(r => r.text)).toEqual(['plain 1'])
-    // 另一个连接读完要补的段、正要收尾时，又进来一批没有整词列的
-    const rows = store.segmentsAfter(gen, after, 10)
+    expect(store.messagesAfter(gen, after, MESSAGE_INDEX_RULE, upTo(10)).map(r => r.text)).toEqual(['plain 1'])
+    // 另一个连接读完要补的消息、正要收尾时，又进来一批没有整词列的
+    const rows = store.messagesAfter(gen, after, MESSAGE_INDEX_RULE, upTo(10))
     expect(store.rewriteW(gen, 'dict-1', rows.map(r => ({ id: r.id, w: 'plain' })), rows.at(-1)!.id)).toBe(true)
     expect(open().store.commitBatch(batch(1, 2))).toBe(true)
     expect(store.rewriteW(gen, 'dict-1', [])).toBe(true)
     const left = store.state()
     if (left.status === 'none') throw new Error('unreachable')
-    expect(store.segmentsAfter(gen, left.read.wRewriteAfter!, 10).map(r => r.text)).toEqual(['plain 2'])
+    expect(store.messagesAfter(gen, left.read.wRewriteAfter!, MESSAGE_INDEX_RULE, upTo(10)).map(r => r.text)).toEqual(['plain 2'])
   })
 
   it('正文里的 NUL 字符原样取得回来', () => {
@@ -555,7 +566,7 @@ describe('查询', () => {
     commit([seg(1, text)], 1)
     expect(store.segmentsOf(gen, 's1', 0, 9).map(s => s.text)).toEqual([text])
     expect(texts(store, gen, 'alpha')).toEqual([text])
-    expect(store.segmentsAfter(gen, 0, 10).map(r => r.text)).toEqual([text])
+    expect(store.messagesAfter(gen, 0, MESSAGE_INDEX_RULE, upTo(10)).map(r => r.text)).toEqual([text])
   })
 })
 
@@ -575,7 +586,7 @@ describe('用不了的时候', () => {
     expect(store.prepare(V1, '', HOME)).toMatchObject({ status: 'building' })
   })
 
-  it('库的结构版本和本插件的不一样：删库重建', () => {
+  it('库的结构版本和本插件的不一样：在原文件里清空重建', () => {
     const first = open().store
     const { gen, commit } = begin(first)
     commit([seg(1, 'alpha')], 1)
@@ -683,4 +694,102 @@ describe('日志大小进度', () => {
     finally { other.exec('ROLLBACK'); other.close() }
     expect(store.session(gen, 's1')!.logSize).toBeNull()
   })
+})
+
+it.each([1999, 2000, 2047])('计数接收 %s 个检索项后仍能继续查库', n => {
+  const { store } = open()
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha'), seg(1, 'alpha beta', { segment: 1 }), seg(2, 'beta')], 2)
+  const matches = Array.from({ length: n }, (_, i) => i % 2 ? 'beta' : 'alpha')
+  expect(store.countMessages(gen, matches, { sessionIds: ['s1'], speakers: ['user'] })).toEqual({ total: 2, terms: matches.map(term => term === 'alpha' ? 1 : 2) })
+  expect(texts(store, gen, 'alpha')).toHaveLength(1)
+})
+
+/** 保留按列聚合的参照式，核对消息去重、范围和逐项顺序。 */
+function columnCounts(db: DatabaseSync, gen: number, matches: readonly string[], scope: { sessionIds: readonly string[]; speakers: readonly string[] }) {
+  const flags = matches.map((_, i) => `MAX(s.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)) AS term${i}`)
+  const counts = ['COUNT(*) AS total', ...matches.map((_, i) => `COUNT(CASE WHEN term${i} THEN 1 END) AS term${i}`)]
+  const row = db.prepare(`SELECT ${counts.join(', ')} FROM (
+    SELECT ${['s.session_id', 's.seq', ...flags].join(', ')} FROM segments s
+    WHERE s.gen = ? AND s.session_id IN (SELECT value FROM json_each(?)) AND s.speaker IN (SELECT value FROM json_each(?))
+    GROUP BY s.session_id, s.seq)`).get(...matches, gen, JSON.stringify(scope.sessionIds), JSON.stringify(scope.speakers)) as Record<string, number>
+  return { total: row.total!, terms: matches.map((_, i) => row[`term${i}`]!) }
+}
+
+/** 同一参照式分批执行；小批量也能在随机小库里覆盖跨批拼接。 */
+function batchedCounts(db: DatabaseSync, gen: number, matches: readonly string[], scope: { sessionIds: readonly string[]; speakers: readonly string[] }, batchSize: number) {
+  const batches = Array.from({ length: Math.ceil(matches.length / batchSize) }, (_, i) => columnCounts(db, gen, matches.slice(i * batchSize, (i + 1) * batchSize), scope))
+  return { total: batches[0]!.total, terms: batches.flatMap(batch => batch.terms) }
+}
+
+it.each([1, 2, 3])('固定种子 %s 的两百条多段消息在五十组查询下三种计数逐项相同', seed => {
+  const { store } = open()
+  let state = seed
+  const random = (max: number) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return Math.floor(state / 2 ** 32 * max)
+  }
+  const vocabulary = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'absent']
+  for (const sessionId of ['s1', 's2']) {
+    const { commit } = begin(store, sessionId)
+    const rows = Array.from({ length: 100 }, (_, seq) => {
+      const speaker = ['user', 'assistant', 'tool'][random(3)]!
+      return Array.from({ length: 1 + random(3) }, (_, segment) => seg(seq, Array.from({ length: 1 + random(4) }, () => vocabulary[random(11)]!).join(' '), { segment, speaker }))
+    }).flat()
+    expect(commit(rows, 100)).toBe(true)
+  }
+  const connection = new DatabaseSync(storePath())
+  try {
+    for (let i = 0; i < 50; i++) {
+      const matches = Array.from({ length: 1 + random(12) }, () => vocabulary[random(12)]!)
+      const scope = { sessionIds: i % 2 ? ['s1'] : ['s1', 's2'], speakers: i % 3 ? ['user', 'assistant'] : ['user', 'assistant', 'tool'] }
+      const expected = columnCounts(connection, 1, matches, scope)
+      expect(batchedCounts(connection, 1, matches, scope, 500)).toEqual(expected)
+      expect(batchedCounts(connection, 1, matches, scope, 5)).toEqual(expected)
+      expect(store.countMessages(1, matches, scope)).toEqual(expected)
+    }
+  } finally { connection.close() }
+})
+
+it('排除计数仅统计指定代、会话、序号和说话人的匹配消息', () => {
+  const { store } = open()
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha'), seg(1, 'alpha', { segment: 1 }), seg(2, 'alpha', { speaker: 'assistant' }), seg(3, 'alpha', { speaker: 'tool' }), seg(4, 'beta'), seg(5, 'alpha')], 5)
+  begin(store, 's2').commit([seg(1, 'alpha')], 1)
+  const scope = { speakers: ['user', 'assistant'], excludeMessages: { sessionId: 's1', seqs: [1, 2, 3, 4] } }
+  expect(store.countExcluded(gen, 'alpha', scope)).toBe(2)
+  expect(store.countExcluded(gen, 'alpha', { ...scope, speakers: ['user', 'assistant', 'tool'] })).toBe(3)
+  expect(store.countExcluded(gen + 1, 'alpha', scope)).toBe(0)
+  expect(store.countExcluded(gen, 'absent', scope)).toBe(0)
+})
+
+it('消息命中项数在范围、说话人、工作目录和上下文过滤后计算，再截候选', () => {
+  const { store } = open()
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha'), seg(2, 'alpha beta'), seg(3, 'alpha beta'), seg(4, 'alpha'), seg(5, 'beta', { speaker: 'tool' })], 5)
+  begin(store, 's2').commit([seg(1, 'alpha beta')], 1)
+  begin(store, 's3', '/elsewhere').commit([seg(1, 'alpha beta')], 1)
+  const opts = { limit: 2, weights: WEIGHTS, coverage: ['alpha', 'beta'], sessionIds: ['s1', 's2', 's3'], speakers: ['user'], cwds: ['/w/app'], excludeSessionIds: ['s2'], excludeMessages: { sessionId: 's1', seqs: [2] } }
+  const result = store.search(gen, 'alpha OR beta', opts)
+  expect(result.map(row => [row.sessionId, row.seq])).toEqual([['s1', 3], ['s1', 4]])
+  const tools = store.search(gen, 'alpha OR beta', { ...opts, limit: 4, speakers: ['user', 'tool'] })
+  expect(tools.map(row => row.seq)).toEqual([3, 5, 4, 1])
+  expect(tools.map(row => row.coverage)).toEqual([[true, true], [false, true], [true, false], [true, false]])
+})
+
+it.each(['计数中途', '排除计数'])('%s 读库抛错时关闭连接并抛出不可用，不返回部分计数', stage => {
+  const probe = sqliteProbe()
+  const { store } = open({ loadSqlite: () => probe.module })
+  const { gen, commit } = begin(store)
+  commit([seg(1, 'alpha beta')], 1)
+  let queries = 0
+  probe.beforeExecute = ({ sql }) => {
+    if (sql.startsWith('SELECT COUNT') && ++queries === (stage === '计数中途' ? 3 : 1)) throw new Error('存档读取失败')
+  }
+  expect(() => stage === '计数中途'
+    ? store.countMessages(gen, ['alpha', 'beta'], { sessionIds: ['s1'], speakers: ['user'] })
+    : store.countExcluded(gen, 'alpha', { speakers: ['user'], excludeMessages: { sessionId: 's1', seqs: [1] } })).toThrow(DialogueStoreUnavailable)
+  expect(queries).toBe(stage === '计数中途' ? 3 : 1)
+  probe.beforeExecute = undefined
+  expect(texts(store, gen, 'alpha')).toEqual(['alpha beta'])
 })

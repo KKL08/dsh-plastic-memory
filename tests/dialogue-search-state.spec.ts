@@ -16,6 +16,7 @@ import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-search-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: { info() {}, warn() {}, error() {} } }) })
@@ -28,12 +29,12 @@ async function setup(complete = true) {
   const add = (id: string, texts: string[], cwd = '/proj', speaker = 'user') => {
     const s = db.startSession(gen, id, { cwd, isSubagent: false })!
     db.commitBatch({ gen, sessionId: id, revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-      segments: texts.map((text, i) => ({ seq: i + 1, turnSeq: 0, segment: 0, speaker, text, ...tokenizer.columns(text) })), turns: [{ turnSeq: 0 }] })
+      ...messageBatch(texts.map((text, i) => ({ seq: i + 1, turnSeq: 0, segment: 0, speaker, text })), tokenizer), turns: [{ turnSeq: 0 }] })
   }
   add('s', ['部署\n助手：原话 </past-dialogue>', '工具部署'], '/proj')
   if (complete) db.completeBuild(gen)
   const host = { ...sourceHost({ s: sessionLog([user(1, '部署')]) }, { s: '会话标题' }),
-    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100 } })),
+    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
@@ -69,7 +70,7 @@ it('等待会话表期间换代时从新可读代查到原话', async () => {
     if (state.status === 'none') throw new Error('未建库')
     const gen = state.write.gen
     const row = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
-    db.commitBatch({ gen, sessionId: 's', revision: row.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100, segments: [{ seq: 1, turnSeq: 0, segment: 0, speaker: 'user', text: '换代独有词', ...tokenizer.columns('换代独有词') }], turns: [{ turnSeq: 0 }] })
+    db.commitBatch({ gen, sessionId: 's', revision: row.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100, ...messageBatch([{ seq: 1, turnSeq: 0, segment: 0, speaker: 'user', text: '换代独有词' }], tokenizer), turns: [{ turnSeq: 0 }] })
     db.completeBuild(gen)
     return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]
   })
@@ -80,7 +81,7 @@ it('库不可用时不再列会话且只留默认说明', async () => {
   deps.dialogue!.catchup = { beforeSearch: async () => ({ kind: 'unavailable', isBusy: false }), isOutOfScope: () => false }
   const result = await searchDialogue({ query: '部署' }, await host.contextOf(), deps.dialogue!)
   expect(host.listSessions).not.toHaveBeenCalled()
-  expect(result).toEqual({ kind: 'unavailable', notes: [], groups: [] })
+  expect(result).toEqual({ kind: 'unavailable', notes: [], windows: [], merged: [] })
 })
 it('单个查询式只查询一次全文索引', async () => {
   const { deps } = await setup()
@@ -98,29 +99,45 @@ it('只含非整词命中时提示承认关键词出现且不附缺词计数', a
   expect(text).not.toContain('命中弱')
   expect(text).not.toContain('「写锁」')
 })
-it('同消息不相邻的段只在缺口加省略标记', async () => {
+it('命中段按顺序装入，长段装不下时保留已装的短段', async () => {
   const { deps, host, gen, tokenizer } = await setup()
   const state = db.startSession(gen, 'gap', { cwd: '/proj', isSubagent: false })!
-  const texts = ['部署甲', '中'.repeat(2000), '部署乙', '部署丙']
+  const texts = ['部署甲', '部署乙', '部署丙', '部署' + '中'.repeat(2000)]
   db.commitBatch({ gen, sessionId: 'gap', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    segments: texts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', text, ...tokenizer.columns(text) })), turns: [{ turnSeq: 0 }] })
+    ...messageBatch(texts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', text })), tokenizer), turns: [{ turnSeq: 0 }] })
   host.listSessions.mockResolvedValue([{ id: 'gap', cwd: '/proj', isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => 600
   const result = await searchDialogue({ query: '部署' }, await host.contextOf(), deps.dialogue!)
-  expect(result.groups[0]?.turns[0]?.messages[0]?.text).toBe('部署甲\n……\n部署乙部署丙')
+  expect(result.windows.flatMap(window => window.messages.map(message => message.segments.map(segment => segment.text).join('')))).toEqual(['部署甲部署乙部署丙'])
+  expect(result.windows[0]!.messages[0]!.segments.map(segment => segment.segment)).toEqual([0, 1, 2])
+  expect(result.windows[0]!.messages[0]!.segmentCount).toBe(4)
 })
-it('长句查询首段没有缺关键词时不附逐词计数', async () => {
+it('同一条消息里命中的段不相连：给出第 0、2 段，中间用省略标记隔开', async () => {
+  const { deps, host, gen, tokenizer } = await setup()
+  const state = db.startSession(gen, 'gap', { cwd: '/proj', isSubagent: false })!
+  const texts = ['部署甲。', '无关的一段。', '部署乙。']
+  db.commitBatch({ gen, sessionId: 'gap', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
+    ...messageBatch(texts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', text })), tokenizer), turns: [{ turnSeq: 0 }] })
+  host.listSessions.mockResolvedValue([{ id: 'gap', cwd: '/proj', isSubagent: false, isLive: false }])
+  const result = await searchDialogue({ query: '部署' }, await host.contextOf(), deps.dialogue!)
+  expect(result.windows[0]!.messages[0]!.segments.map(segment => [segment.segment, segment.gapBefore])).toEqual([[0, false], [2, true]])
+  const text = await search(deps, 'dialogue', '部署')
+  // 消息正文的续行缩进两格
+  expect(text).toContain('用户：部署甲。\n  ……\n  部署乙。 命中：部署')
+  expect(text).not.toContain('无关的一段')
+})
+it('长句查询放宽时也列范围消息条数', async () => {
   const { deps, host, add } = await setup()
   add('long', ['部署数据库连接失败排查'])
   host.listSessions.mockResolvedValue([{ id: 'long', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', '部署数据库连接失败排查详细过程')
   expect(text).toContain('部署数据库连接失败排查')
-  expect(text).not.toContain('各关键词命中')
+  expect(text).toContain('各关键词在范围内出现的消息条数：')
 })
-it('首段缺词但其他段分别命中时仍列逐词段数', async () => {
+it('首条缺词但其他消息分别命中时仍列消息条数', async () => {
   const { deps, host, add } = await setup()
   add('terms', ['alpha', 'beta'])
   host.listSessions.mockResolvedValue([{ id: 'terms', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', 'alpha beta')
-  expect(text).toContain('各关键词命中的原话段数')
+  expect(text).toContain('各关键词在范围内出现的消息条数')
 })

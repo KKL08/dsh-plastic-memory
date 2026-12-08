@@ -8,6 +8,12 @@
  *   node scripts/bench-dialogue.ts --tier ci               CI：小规模会话档加一个较小的巨大日志
  *   node scripts/bench-dialogue.ts --sessions 3 --turns 6 --huge-turns 60 --rounds 3
  *                                                          自定规模（档名记作 custom），不能和 --tier 同传
+ *   node scripts/bench-dialogue.ts --tier all --corpus shaped
+ *                                                          换成 shaped 语料（缺省 default），和 --tier、自定规模都能同传
+ *
+ * shaped 语料：同样的会话数和轮数，词表两千个词按 1/名次 抽；每十条助手消息里一条是四段以上、检索词分散在各段的长消息；
+ * 另加压力样例。会话档多出 2、5、20 个词和压力样例四种查询的耗时、分阶段、候选统计，以及带已知裁剪阈值的两者都查。
+ * 巨大日志一档沿用 default 语料。新读数都只报告，不加判定。
  *
  * 判定（任何一行 FAIL 退出码为 1）：
  *   - 检索前追赶不超过时间上限：实测 ≤ 预算（CATCHUP_FOCUS_BUDGET_MS）+ 单个会话最长耗时 + 收尾统计。
@@ -58,7 +64,7 @@ export const FOREGROUND_INTERVAL_MS = 50
 /** 查询延迟每项计几轮（--rounds 的缺省）。 */
 export const DEFAULT_ROUNDS = 20
 
-export type DialogueBenchUnit = 'ms' | 'MB' | '次'
+export type DialogueBenchUnit = 'ms' | 'MB' | '次' | '段' | '条' | '行' | '名'
 export interface DialogueBenchItem { label: string; unit: DialogueBenchUnit }
 
 /** 会话档每一档都出的行。 */
@@ -80,8 +86,16 @@ export const SESSION_TIER_ITEMS = {
   queryAllP95: { label: '原话查询（全部词命中）p95', unit: 'ms' },
   queryAnyP50: { label: '原话查询（退到任一词命中）中位数', unit: 'ms' },
   queryAnyP95: { label: '原话查询（退到任一词命中）p95', unit: 'ms' },
+  countsP50: { label: '计数查询中位数', unit: 'ms' },
+  countsP95: { label: '计数查询 p95', unit: 'ms' },
   bothP50: { label: '两者都查端到端中位数', unit: 'ms' },
   bothP95: { label: '两者都查端到端 p95', unit: 'ms' },
+  ledgerEmptyP50: { label: '连续检索：账本为空时原话查询中位数', unit: 'ms' },
+  ledgerEmptyP95: { label: '连续检索：账本为空时原话查询 p95', unit: 'ms' },
+  ledgerPartialP50: { label: '连续检索：候选给过一部分时原话查询中位数', unit: 'ms' },
+  ledgerPartialP95: { label: '连续检索：候选给过一部分时原话查询 p95', unit: 'ms' },
+  ledgerAllP50: { label: '连续检索：候选和邻居全给过时原话查询中位数', unit: 'ms' },
+  ledgerAllP95: { label: '连续检索：候选和邻居全给过时原话查询 p95', unit: 'ms' },
   wRewrite: { label: '换词典后只重算整词列', unit: 'ms' },
   concurrent: { label: '两个进程同时建库（两边都建完）', unit: 'ms' },
   concurrentSuperseded: { label: '两个进程同时建库作废的批', unit: '次' },
@@ -99,6 +113,56 @@ export const HUGE_TIER_ITEMS = {
   hugeForegroundP95: { label: '巨大日志建库期间前台检索延迟 p95', unit: 'ms' },
   hugeLoopDelayMax: { label: '巨大日志建库期间事件循环最长停顿', unit: 'ms' },
 } as const satisfies Record<string, DialogueBenchItem>
+
+/** 两种语料档；缺省 default。 */
+export const DIALOGUE_BENCH_CORPORA = ['default', 'shaped'] as const
+export type DialogueBenchCorpus = (typeof DIALOGUE_BENCH_CORPORA)[number]
+
+/** shaped 语料四种查询的名字和说法；耗时、分阶段、候选统计按查询各出一组行。 */
+const SHAPED_QUERY_LABELS = { q2: '2 个词', q5: '5 个词', q20: '20 个词', pressure: '压力样例 3 个词' } as const
+type ShapedQueryKind = keyof typeof SHAPED_QUERY_LABELS
+/** 分阶段包含查库和装填；端到端减去这些阶段的耗时，余量沿用库外统计列。 */
+export const PHASE_METHODS = ['search', 'countMessages', 'termHits', 'indexedSegmentsOf', 'segmentsOf', 'turnsOf', 'neighborsOf', 'buildWindows'] as const
+const queryItems = (kind: ShapedQueryKind) => {
+  const label = `原话查询（${SHAPED_QUERY_LABELS[kind]}）`
+  return {
+    [`${kind}P50`]: { label: `${label}端到端中位数`, unit: 'ms' },
+    [`${kind}P95`]: { label: `${label}端到端 p95`, unit: 'ms' },
+    ...Object.fromEntries(PHASE_METHODS.flatMap(method => {
+      const name = method[0]!.toUpperCase() + method.slice(1)
+      return [
+        [`${kind}${name}Calls`, { label: `${label}每次 ${method} 调用次数`, unit: '次' }],
+        [`${kind}${name}Ms`, { label: `${label}每次 ${method} 耗时`, unit: 'ms' }],
+      ]
+    })),
+    [`${kind}OutsideMs`]: { label: `${label}每次库外耗时`, unit: 'ms' },
+    [`${kind}Hits`]: { label: `${label}search 返回的消息数（各次合计）`, unit: '条' },
+    [`${kind}Messages`]: { label: `${label}search 返回的不同消息数`, unit: '条' },
+    [`${kind}MatchRows`]: { label: `${label}全文匹配行数（不带 LIMIT，各次 search 合计）`, unit: '行' },
+  } as Record<string, DialogueBenchItem>
+}
+/** shaped 语料会话档多出的行。 */
+export const SHAPED_TIER_ITEMS = {
+  ...queryItems('q2'), ...queryItems('q5'), ...queryItems('q20'), ...queryItems('pressure'),
+  expandedP50: { label: '原查询加三组固定扩查词端到端中位数', unit: 'ms' },
+  expandedP95: { label: '原查询加三组固定扩查词端到端 p95', unit: 'ms' },
+  neighbors300P50: { label: '取邻居（最多 300 个目标）中位数', unit: 'ms' },
+  neighbors300P95: { label: '取邻居（最多 300 个目标）p95', unit: 'ms' },
+  neighbors1200P50: { label: '取邻居（最多 1200 个目标）中位数', unit: 'ms' },
+  neighbors1200P95: { label: '取邻居（最多 1200 个目标）p95', unit: 'ms' },
+  windowsP50: { label: '窗口装填（最多 300 条四段消息）中位数', unit: 'ms' },
+  windowsP95: { label: '窗口装填（最多 300 条四段消息）p95', unit: 'ms' },
+  pressureRare: { label: '压力样例：只含罕见标识符的短消息', unit: '条' },
+  pressureSingle: { label: '压力样例：另两个词各自单独出现的短消息（每个词）', unit: '条' },
+  pressureTargetRank: { label: '压力样例：目标消息在候选消息里的名次', unit: '名' },
+  bothPrunedP50: { label: '两者都查（带已知裁剪阈值）端到端中位数', unit: 'ms' },
+  bothPrunedP95: { label: '两者都查（带已知裁剪阈值）端到端 p95', unit: 'ms' },
+  bothPrunedOk: { label: '两者都查（带已知裁剪阈值）：成功', unit: '次' },
+  bothPrunedDegraded: { label: '两者都查（带已知裁剪阈值）：降级', unit: '次' },
+  bothPrunedTimeout: { label: '两者都查（带已知裁剪阈值）：超时', unit: '次' },
+} as Record<string, DialogueBenchItem>
+/** 带已知裁剪阈值那一项用的阈值：取宿主缺省阈值 8192 的整数量级，和原话评测用的相同。 */
+export const BENCH_PRUNER_THRESHOLD_CHARS = 8000
 
 /** 结果表的表头。 */
 export const BENCH_TABLE_HEADER = '| 档 | 项目 | 数值 | 单位 |'
@@ -147,8 +211,112 @@ export function syntheticSessionLog(_opts: SyntheticLogOptions): SessionLog {
   return { header: { id: _opts.sessionId, isSeeded: false }, inheritedEventCount: 0, events }
 }
 
+// 音节拼出的假词，末尾统一加 q：不和英文停用词、真实单词撞上，分词时各自是一个整词。
+const SYLLABLES = 'bdfghjklmnprstvw'.split('').flatMap(c => 'aeiou'.split('').map(v => c + v))
+/** shaped 语料的词表大小。 */
+export const SHAPED_VOCABULARY_SIZE = 2000
+const VOCABULARY = Array.from({ length: SHAPED_VOCABULARY_SIZE }, (_, i) => `${SYLLABLES[Math.floor(i / SYLLABLES.length)]}${SYLLABLES[i % SYLLABLES.length]}q`)
+// 第 r 名（从 1 起）被抽中的概率正比于 1/r；累计权重表配二分查找。
+const CUMULATIVE = VOCABULARY.reduce<number[]>((acc, _, i) => { acc.push((acc.at(-1) ?? 0) + 1 / (i + 1)); return acc }, [])
+const zipf = (r: number) => {
+  const target = r * CUMULATIVE.at(-1)!
+  let lo = 0, hi = CUMULATIVE.length - 1
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (CUMULATIVE[mid]! < target) lo = mid + 1; else hi = mid }
+  return VOCABULARY[lo]!
+}
+/** shaped 语料的三种查询各用词表里哪几个词：高频、中频、低频都有，长消息把其中一组分散写进各段。 */
+const QUERY_WORDS = {
+  q2: [VOCABULARY[119]!, VOCABULARY[699]!],
+  q5: [3, 40, 150, 600, 1500].map(i => VOCABULARY[i]!),
+  q20: Array.from({ length: 20 }, (_, i) => VOCABULARY[i < 10 ? i * 3 + 1 : 500 + (i - 10) * 97]!),
+} as const
+/** 压力样例的三个词都不在词表里：一个罕见标识符，另两个只在目标长回答里同时出现。 */
+export const PRESSURE_WORDS = { rare: 'qzrareident', one: 'qztgtone', two: 'qztgttwo' } as const
+/** shaped 语料四种查询的原文。 */
+export const SHAPED_QUERIES: Record<ShapedQueryKind, string> = {
+  q2: QUERY_WORDS.q2.join(' '), q5: QUERY_WORDS.q5.join(' '), q20: QUERY_WORDS.q20.join(' '),
+  pressure: [PRESSURE_WORDS.rare, PRESSURE_WORDS.one, PRESSURE_WORDS.two].join(' '),
+}
+/** 只含罕见标识符的短消息条数。 */
+export const PRESSURE_RARE_MESSAGES = 305
+/** 另两个词各自单独出现的短消息条数：会话数够 3000 取 3000，不够按会话数缩，最少 100。 */
+const PRESSURE_SINGLE_MAX = 3000
+const PRESSURE_SINGLE_MIN = 100
+/** 一段长消息里的词数：约 250 token，两段合起来超过切段上限，每段各自成一段。 */
+const PARAGRAPH_WORDS = 150
+
+/**
+ * 压力样例在这个规模下的布局：各类短消息的条数，目标长回答放在哪个会话的哪一轮。
+ * 第 j 条短消息（罕见标识符在前，再是两个词各自的）放进第 j % sessions 个会话、第 ⌊j / sessions⌋ % turns 轮，
+ * 跟在那一轮的用户消息后面；布局只看规模，同一会话多生成几轮时不变。
+ */
+export function pressureLayout(scale: { sessions: number; turns: number }) {
+  const single = Math.max(PRESSURE_SINGLE_MIN, Math.min(PRESSURE_SINGLE_MAX, scale.sessions))
+  return { rare: PRESSURE_RARE_MESSAGES, single, targetSession: Math.floor(scale.sessions / 2), targetTurn: scale.turns > 1 ? 1 : 0 }
+}
+
+const mulberry = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+
+/**
+ * shaped 语料里第 index 个会话（id 为 s<index>，种子 index + 1）的日志，形状同 syntheticSessionLog：每轮 turn/start、
+ * 一条用户消息（开头带 alpha beta，原有各项照常能查）、一条助手正文、一次工具调用和结果、turn/end。
+ * 第 0、10、20… 轮的助手正文是四段的长消息，某一组查询词分散写进各段；压力样例的短消息按 pressureLayout 插在用户消息后面。
+ * turns 缺省取规模的轮数；多生成几轮时，前面的事件和少生成时逐字节相同。
+ */
+export function shapedSessionLog(scale: { sessions: number; turns: number }, index: number, turns = scale.turns): SessionLog {
+  const rand = mulberry(index + 1)
+  const words = (n: number) => Array.from({ length: n }, () => zipf(rand()))
+  const layout = pressureLayout(scale)
+  const extras = new Map<number, string[]>()
+  for (let j = index; j < layout.rare + 2 * layout.single; j += scale.sessions) {
+    const turn = Math.floor(j / scale.sessions) % scale.turns
+    const text = j < layout.rare ? PRESSURE_WORDS.rare : `${j < layout.rare + layout.single ? PRESSURE_WORDS.one : PRESSURE_WORDS.two} ${words(2).join(' ')}`
+    extras.set(turn, [...extras.get(turn) ?? [], text])
+  }
+  // 填充词里去掉要分散写进各段的词，保证没有哪一段凑巧含全。
+  const paragraphs = (inserts: ReadonlyArray<readonly string[]>) => inserts.map(extra => {
+    const body = words(PARAGRAPH_WORDS).filter(word => !inserts.some(words => words.includes(word)))
+    for (const word of extra) body.splice(Math.floor(rand() * body.length), 0, word)
+    return body.join(' ')
+  }).join('\n\n')
+  const events: SessionLog['events'] = []
+  const add = (type: string, data: unknown) => events.push({ type, seq: events.length, time: 1_700_000_000_000 + events.length, data })
+  const content = (text: string) => [{ type: 'text', text }]
+  for (let turn = 0; turn < turns; turn++) {
+    add('turn/start', {})
+    add('user/message', { content: content(`alpha beta ${words(8).join(' ')}`), source: { kind: 'user' } })
+    for (const text of extras.get(turn) ?? []) add('user/message', { content: content(text), source: { kind: 'user' } })
+    let answer: string
+    if (index === layout.targetSession && turn === layout.targetTurn) answer = paragraphs([[PRESSURE_WORDS.one], [], [PRESSURE_WORDS.two], []])
+    else if (turn % 10 === 0) {
+      const query = Object.values(QUERY_WORDS)[Math.floor(rand() * 3)]!
+      answer = paragraphs([0, 1, 2, 3].map(p => query.filter((_, k) => k % 4 === p)))
+    } else answer = words(12).join(' ')
+    add('assistant/message', { message: { content: content(answer) } })
+    const text = words(8).join(' ')
+    add('tool/call', { callId: `call-${turn}`, name: 'inspect' })
+    add('tool/result', { message: { toolCallId: `call-${turn}`, isError: turn % 10 === 1, content: content(turn % 10 === 2 ? text.repeat(60) : text) } })
+    add('turn/end', {})
+  }
+  return { header: { id: `s${index}`, isSeeded: false }, inheritedEventCount: 0, events }
+}
+
+/** 压力样例目标长回答的位置。 */
+export function pressureTargetOf(scale: { sessions: number; turns: number }): { sessionId: string; seq: number } {
+  const layout = pressureLayout(scale)
+  const log = shapedSessionLog(scale, layout.targetSession)
+  const has = (text: string, word: string) => text.split(/\s+/u).includes(word)
+  const event = log.events.find(e => e.type === 'assistant/message' && [PRESSURE_WORDS.one, PRESSURE_WORDS.two].every(word => has((e.data as { message: { content: Array<{ text: string }> } }).message.content[0]!.text, word)))!
+  return { sessionId: log.header.id!, seq: event.seq! }
+}
+
 function options() {
-  const { values } = parseArgs({ options: Object.fromEntries(['tier', 'sessions', 'turns', 'huge-turns', 'rounds'].map(k => [k, { type: 'string' as const }])) })
+  const { values } = parseArgs({ options: Object.fromEntries(['tier', 'sessions', 'turns', 'huge-turns', 'rounds', 'corpus'].map(k => [k, { type: 'string' as const }])) })
   const number = (key: string, fallback?: number) => {
     if (values[key] === undefined) return fallback
     const n = Number(values[key])
@@ -160,15 +328,33 @@ function options() {
   const custom = sessions !== undefined || turns !== undefined || hugeTurns !== undefined
   if (values.tier !== undefined && custom) throw new Error('--tier 与 --sessions、--turns、--huge-turns 互斥')
   if ((sessions === undefined) !== (turns === undefined)) throw new Error('--sessions 和 --turns 应成对给出')
+  const corpus = (values.corpus ?? 'default') as DialogueBenchCorpus
+  if (!DIALOGUE_BENCH_CORPORA.includes(corpus)) throw new Error('--corpus 只能是 default 或 shaped')
   const tier = values.tier ?? 'all'
   if (tier !== 'all' && !Object.hasOwn(DIALOGUE_BENCH_TIERS, tier)) throw new Error('--tier 取值不认识')
   const tiers: Array<[string, DialogueBenchScale]> = custom ? [['custom', { sessions, turns, hugeTurns }]]
     : (tier === 'all' ? DIALOGUE_BENCH_ALL : [tier]).map(t => [t, DIALOGUE_BENCH_TIERS[t as keyof typeof DIALOGUE_BENCH_TIERS]])
-  return { tiers, rounds }
+  return { tiers, rounds, corpus }
 }
 
 async function main() {
-  const { tiers, rounds } = options()
+  const { tiers, rounds, corpus } = options()
+  // 只在基准子进程计时真实调用，业务代码保持原样；钩子在模块加载前安装。
+  const timingHook = `import { registerHooks } from 'node:module';
+registerHooks({ load(url, context, nextLoad) {
+  const result = nextLoad(url, context);
+  if (!url.endsWith('/src/search/dialogue-windows.ts')) return result;
+  const source = typeof result.source === 'string' ? result.source : new TextDecoder().decode(result.source);
+  const measured = source.replace('export function buildWindows(', 'function measuredBuildWindows(');
+  if (measured === source) throw new Error('buildWindows 计时替换未命中');
+  return { ...result, source: measured + \`
+export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
+  const start = performance.now();
+  try { return measuredBuildWindows(input) }
+  finally { Reflect.get(globalThis, Symbol.for('dialogue.bench.windowTime'))?.(performance.now() - start) }
+}
+\` };
+} });`
   const rows: string[] = [], verdicts: string[] = []
   let failed = false
   for (const [tier, scale] of tiers) {
@@ -178,14 +364,15 @@ async function main() {
     const addRows = (items: Record<string, DialogueBenchItem>, values: Record<string, number | string>) => {
       for (const [key, meta] of Object.entries(items)) {
         const value = values[key]
-        rows.push(`| ${tier} | ${meta.label} | ${typeof value === 'number' ? (meta.unit === '次' ? value : value.toFixed(2)) : value} | ${value === BENCH_SKIPPED ? '分词器降级，没有整词列' : meta.unit} |`)
+        const shown = typeof value !== 'number' ? value : meta.unit === 'ms' || meta.unit === 'MB' || !Number.isInteger(value) ? value.toFixed(2) : value
+        rows.push(`| ${tier} | ${meta.label} | ${shown} | ${value === BENCH_SKIPPED ? '分词器降级，没有整词列' : meta.unit} |`)
       }
     }
     const workers = new Set<ReturnType<typeof fork>>()
     const concurrentReady: Array<ReturnType<typeof fork>> = []
     let concurrentStart = 0, concurrentElapsed = 0
     const worker = (mode: string, db: string, count: number) => new Promise<Record<string, number | string>>((resolve, reject) => {
-      const child = fork(fileURLToPath(new URL('./bench-dialogue-worker.ts', import.meta.url)), [], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+      const child = fork(fileURLToPath(new URL('./bench-dialogue-worker.ts', import.meta.url)), [], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], execArgv: [...process.execArgv, '--import', 'data:text/javascript,' + encodeURIComponent(timingHook)] })
       workers.add(child)
       let stderr = '', result: Record<string, number | string>
       child.stderr!.on('data', chunk => { stderr += chunk })
@@ -207,12 +394,12 @@ async function main() {
         if (code === 0) resolve(result)
         else reject(new Error(`子进程退出：code=${code}，signal=${signal}；${stderr}`))
       })
-      child.send({ mode, root, logs, db, count, turns: scale.turns, rounds })
+      child.send({ mode, root, logs, db, count, turns: scale.turns, rounds, corpus })
     })
-    const writeLogs = async (count: number, turns: number) => {
+    const writeLogs = async (count: number, turns: number, kind = corpus) => {
       await mkdir(logs, { recursive: true })
       for (let i = 0; i < count; i++) {
-        const log = syntheticSessionLog({ sessionId: `s${i}`, turns, seed: i + 1 })
+        const log = kind === 'shaped' ? shapedSessionLog({ sessions: count, turns }, i) : syntheticSessionLog({ sessionId: `s${i}`, turns, seed: i + 1 })
         await writeFile(join(logs, `s${i}.jsonl`), log.events.map(e => JSON.stringify(e)).join('\n'))
       }
     }
@@ -270,11 +457,13 @@ async function main() {
         failed ||= !pass
         addRows(SESSION_TIER_ITEMS, values)
         rows.push(`| ${tier} | 两者都查：降级 | ${values.bothDegraded}/${rounds} | 次 |`)
+        rows.push(`| ${tier} | 连续检索（账本各状态合计）：降级 | ${values.ledgerDegraded}/${values.ledgerRounds} | 次 |`)
+        if (corpus === 'shaped') addRows(SHAPED_TIER_ITEMS, values)
       }
       if (scale.hugeTurns !== undefined) {
         item = HUGE_TIER_ITEMS.hugeBuild.label
         await rm(logs, { recursive: true, force: true })
-        await writeLogs(1, 1)
+        await writeLogs(1, 1, 'default')
         const huge = syntheticSessionLog({ sessionId: 's1', turns: scale.hugeTurns, seed: 2 })
         await writeFile(join(logs, 's1.jsonl'), huge.events.map(e => JSON.stringify(e)).join('\n'))
         addRows(HUGE_TIER_ITEMS, await worker('huge', join(root, 'huge.sqlite'), 2))
@@ -286,6 +475,7 @@ async function main() {
     }
   }
   console.log(`Node ${process.version} · ${platform()} ${arch()} · ${cpus()[0]?.model}`)
+  if (corpus === 'shaped') console.log('语料：shaped（巨大日志一档沿用 default 语料）')
   console.log([BENCH_TABLE_HEADER, '| --- | --- | ---: | --- |', ...rows, ...verdicts].join('\n'))
   if (failed) process.exitCode = 1
 }

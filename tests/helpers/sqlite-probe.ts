@@ -4,9 +4,10 @@ import type { SqliteModule } from '../../src/storage/root-lock.ts'
 /**
  * 记下存储层执行过哪些 SQL 的 node:sqlite 替身：在加载 node:sqlite 这道进程边界上换进去（存储层的 loadSqlite 选项）。
  *
- * - 每条语句编译时用 SQLite 的授权回调记下它读哪些表的哪些列（`表.列`，全文索引表的 MATCH 记作 `segments_fts.segments_fts`）。
+ * - 每条语句编译时用 SQLite 的授权回调记下它读哪些表的哪些列（`表.列`，全文索引表的 MATCH 记作 `messages_fts.messages_fts`）。
  * - 在 record 的回调里执行的语句逐条记下：SQL、读的列、取回几行。
  * - beforeExecute 给了的话，每条语句执行前先调它一次（判断要不要在这一刻插进别的连接的动作）。
+ * - beforeExec 给了的话，每次直接执行 SQL 文字（exec：事务开始和结束、PRAGMA、建表）前先调它一次。
  *
  * 只看存储层自己编译的语句：全文索引内部对影子表的读不记。
  */
@@ -22,6 +23,8 @@ export interface SqliteProbe {
   record<T>(fn: () => T): { result: T; statements: ExecutedStatement[] }
   /** 每条语句执行前调；返回 undefined 的回调等于不设。 */
   beforeExecute: ((statement: Omit<ExecutedStatement, 'rows'>) => void) | undefined
+  /** 每次 exec 前调。 */
+  beforeExec: ((sql: string) => void) | undefined
 }
 
 type Statement = ReturnType<sqlite.DatabaseSync['prepare']>
@@ -33,6 +36,7 @@ export function sqliteProbe(): SqliteProbe {
   const probe: SqliteProbe = {
     module: undefined as unknown as SqliteModule,
     beforeExecute: undefined,
+    beforeExec: undefined,
     record<T>(fn: () => T) {
       const statements: ExecutedStatement[] = []
       executed = statements
@@ -84,6 +88,11 @@ export function sqliteProbe(): SqliteProbe {
       })
     }
 
+    override exec(sql: string): void {
+      probe.beforeExec?.(sql)
+      super.exec(sql)
+    }
+
     override prepare(...args: Parameters<sqlite.DatabaseSync['prepare']>): Statement {
       const reads = new Set<string>()
       compiling = reads
@@ -103,7 +112,7 @@ export function sqliteProbe(): SqliteProbe {
 }
 
 /** 语句读了全文索引（MATCH 或取它的列）。 */
-export const readsFullText = (s: Pick<ExecutedStatement, 'reads'>) => [...s.reads].some(r => r.startsWith('segments_fts.'))
+export const readsFullText = (s: Pick<ExecutedStatement, 'reads'>) => [...s.reads].some(r => r.startsWith('messages_fts.'))
 
 /** 语句读了段的正文列。 */
 export const readsSegmentText = (s: Pick<ExecutedStatement, 'reads'>) => s.reads.has('segments.text')

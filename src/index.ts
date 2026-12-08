@@ -231,7 +231,7 @@ export const Config = z.object({
     dialogueTokenBudget: z.number().default(DIALOGUE_BUDGET_DEFAULT).volatile(),
     memoryQuotes: z.boolean().default(true).volatile(),
     queryExpansion: z.boolean().default(true).volatile(),
-    dialogueToolResults: z.boolean().default(true).volatile(),
+    dialogueToolResults: z.boolean().default(false).volatile(),
   }),
   retention: z.object({
     days: z.natural().min(1).default(RETENTION_DAYS_DEFAULT).volatile(),

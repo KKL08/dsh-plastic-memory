@@ -1,9 +1,23 @@
-import { readFile } from 'node:fs/promises'
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
 import { Config } from '../src/index.ts'
 import { PRESET_SCENES } from '../src/type-registry.ts'
+import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
+import { NoReviewList } from '../src/storage/no-review.ts'
+import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
+import { formatMessageRef } from '../src/search/dialogue-format.ts'
+import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
+import { searchDialogue, renderDialogueSearch } from '../src/tools/dialogue-search.ts'
+import { executeSource, renderSourceResult } from '../src/tools/source.ts'
+import { MemoryStore } from '../src/store.ts'
+import { InMemoryTable } from './helpers/in-memory-table.ts'
+import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
+import { sourceHost, sessionLog, user, assistant } from './helpers/source-host.ts'
+import { messageBatch } from './helpers/dialogue-batch.ts'
 
 describe('Config schema', () => {
   it('空对象得到全部默认值', () => {
@@ -35,7 +49,7 @@ describe('Config schema', () => {
       removedPresetTypes: [],
       builtinDecayDays: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false },
-      search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: true },
+      search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false },
       retention: { days: 14 },
       history: { mergeWindowMinutes: 60, retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5 },
@@ -164,7 +178,7 @@ describe('Config schema', () => {
       expect(config.search.dialogueTokenBudget.get()).toBe(1500)
       expect(config.search.memoryQuotes.get()).toBe(true)
       expect(config.search.queryExpansion.get()).toBe(true)
-      expect(config.search.dialogueToolResults.get()).toBe(true)
+      expect(config.search.dialogueToolResults.get()).toBe(false)
     }
   })
 
@@ -184,6 +198,69 @@ describe('Config schema', () => {
   it('附在记忆下面的原话上限、带原话的条数、切段大小不是配置项', () => {
     const keys = Object.keys(new Config({} as never).search).sort()
     expect(keys).toEqual(['dialogueTokenBudget', 'dialogueToolResults', 'memoryQuotes', 'queryExpansion', 'source', 'userDictionaryPath'])
+  })
+})
+
+describe('原话工具共用解析后的工具结果配置', () => {
+  let dir: string
+  let db: DialogueRecordStore
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'config-dialogue-'))
+    db = new DialogueRecordStore({ path: join(dir, 'records.sqlite'), log: { info() {}, warn() {}, error() {} } })
+  })
+  afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+
+  async function setup(raw: object) {
+    const config = new Config(raw as never)
+    const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
+    const state = db.prepare({ segmentRule: 1, tokenizer: tokenizer.tokenizerVersion, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
+    if (state.status === 'none') throw new Error('未建库')
+    const gen = state.write.gen
+    const session = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
+    const texts = ['备用路线用户问题', '备用路线助手回答', '备用路线工具输出']
+    db.commitBatch({ gen, sessionId: 's', revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
+      ...messageBatch(texts.map((text, i) => ({ seq: i + 1, turnSeq: 0, segment: 0, speaker: ['user', 'assistant', 'tool'][i]!, text })), tokenizer), turns: [{ turnSeq: 0 }] })
+    db.completeBuild(gen)
+    const host = { ...sourceHost({ s: sessionLog([user(1, texts[0]!), assistant(2, texts[1]!)]) }),
+      listSessions: async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] }
+    const noReview = new NoReviewList(dir)
+    const workspaceOf = async (cwd: string | undefined) => cwd
+    const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
+    const context = { workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } }
+    return { config, context,
+      dialogue: { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+        budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get() },
+      source: { store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), host, noReview, workspaceOf, dialogueStore: db,
+        isDialogueEnabled: () => true, dialogueToolResults: () => config.search.dialogueToolResults.get() },
+    }
+  }
+
+  describe.each([
+    { label: '没设过配置', raw: {}, enabled: false },
+    { label: '显式开启工具结果', raw: { search: { dialogueToolResults: true } }, enabled: true },
+  ])('$label', ({ raw, enabled }) => {
+    it('原话检索按配置包含工具命中，用户和助手命中分别给出', async () => {
+      const { context, dialogue } = await setup(raw)
+      const result = await searchDialogue({ query: '备用路线' }, context, dialogue)
+      expect(result.kind).toBe('ready')
+      const messages = result.windows.flatMap(window => window.messages)
+      expect(messages.map(message => message.seq).sort()).toEqual(enabled ? [1, 2, 3] : [1, 2])
+      const text = renderDialogueSearch(result)
+      expect(text).toContain('备用路线用户问题')
+      expect(text).toContain('备用路线助手回答')
+      expect(text.includes('备用路线工具输出')).toBe(enabled)
+    })
+
+    it('引用展开按配置保留用户和助手消息并决定是否带工具消息', async () => {
+      const { config, context, source } = await setup(raw)
+      const result = await executeSource({ messageRef: formatMessageRef({ sessionId: 's', seq: 2 }) }, context, source)
+      expect(result).toMatchObject({ kind: 'ok', via: 'reference', counts: { total: 3, given: enabled ? 3 : 2, skipped: enabled ? 0 : 1 } })
+      const text = renderSourceResult(result)
+      expect(text).toContain('备用路线用户问题')
+      expect(text).toContain('备用路线助手回答')
+      expect(text.includes('备用路线工具输出')).toBe(enabled)
+      expect(config.search.dialogueToolResults.get()).toBe(enabled)
+    })
   })
 })
 

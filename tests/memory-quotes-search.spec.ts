@@ -81,7 +81,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
     readSessionLog: vi.fn(async (id: string): Promise<SessionLog | null> => all[id] ?? null),
     sessionTitleOf: vi.fn(async () => undefined),
     listSessions: vi.fn(async () => listed.map(entry)),
-    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's1', lastSeq: 100 }, ...opts.context })),
+    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's1', lastSeq: 100, handle: { surface: { nodes: [] } } }, ...opts.context })),
   }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
@@ -259,7 +259,7 @@ describe('长消息和引用', () => {
 })
 
 describe('去重', () => {
-  const follower = () => withAnchors([anchor('s1', [10, 14])], { id: 'mem_b', content: '写锁' })
+  const follower = () => withAnchors([anchor('s1', [10, 14])], { id: 'mem_b', content: '写锁 提交前' })
 
   it('几条记忆锚着同一轮：原话只附在排名最靠前的那条下面，其余写出处同「名称」，名称折成一行', async () => {
     const a = withAnchors([anchor('s1', [10, 14])], { id: 'mem_a', name: '写锁\n## 时机', content: '写锁在提交前拿' })
@@ -368,7 +368,7 @@ describe('取不到', () => {
     // 先检索一次进入稳态：当前项目已在范围里，下次对账还没到
     await run(deps)
     host.listSessions.mockResolvedValue(['s1', 'cur2'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: true })))
-    host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'cur2', lastSeq: 100 } })
+    host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'cur2', lastSeq: 100, handle: { surface: { nodes: [] } } } })
     expect(quoteOf((await run(deps)).result, 'mem_c2')).toContain(QUOTE_PENDING)
   })
 

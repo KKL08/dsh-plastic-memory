@@ -75,7 +75,7 @@ const isReadOnly = (m: string) => /readonly/i.test(m)
 /** 一大段：每一批都要给库加页。 */
 const big = (seq: number): DialogueSegmentInput => {
   const text = `deploy ${seq} ${'记下的排查过程很长'.repeat(200)}`
-  return { turnSeq: seq, seq, segment: 0, at: 1000 + seq, speaker: 'user', text, w: text, b: text, c: '' }
+  return { turnSeq: seq, seq, segment: 0, at: 1000 + seq, speaker: 'user', text }
 }
 
 /** 准备好库、开始收 s1，返回提交下一批的函数：成功才推进水位。 */
@@ -87,7 +87,7 @@ function begin(store: DialogueRecordStore) {
   let watermark = started.watermark
   const next = (): DialogueBatch => {
     const segments = Array.from({ length: 10 }, (_, i) => big(watermark + 1 + i))
-    return { gen, sessionId: 's1', revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: watermark + 10, segments, turns: segments.map(s => ({ turnSeq: s.turnSeq })) }
+    return { gen, sessionId: 's1', revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: watermark + 10, segments, index: segments.map(s => ({ seq: s.seq, w: s.text, b: s.text, c: '' })), turns: segments.map(s => ({ turnSeq: s.turnSeq })) }
   }
   const commit = () => {
     const batch = next()

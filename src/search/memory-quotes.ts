@@ -3,10 +3,10 @@ import { anchorTimeMatches, relocateByTime, turnOf } from '../session-log.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { SKIPPED_WATERMARK, type DialogueSessionState } from '../storage/dialogue-records.ts'
 import { rankSegments, type DialogueSegment } from './dialogue-rank.ts'
-import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
+import { IDENTIFIER_GROUP_SEPARATOR, type DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import {
-  ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_SEGMENT_GAP, GUESSED_SOURCE_MARK, SAME_AS_MEMORY_NOTE, excerptByMemoryNote, excerptNote, foldToLine, formatMessageRef, memoryQuoteStatus, messageReferenceNote,
+  ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_SEGMENT_GAP, GIVEN_BEFORE_NOTE, GUESSED_SOURCE_MARK, SAME_AS_MEMORY_NOTE, excerptByMemoryNote, excerptNote, foldToLine, formatMessageRef, memoryQuoteStatus, messageReferenceNote,
   renderDialogueLine, sameSourceNote, wrapDialogueQuote,
 } from './dialogue-format.ts'
 
@@ -204,13 +204,14 @@ export function memoryLabelOf(record: Pick<MemoryRecord, 'id' | 'name' | 'conten
 }
 
 /**
- * 渲染用的一轮。isInProject：出处会话在当前项目里，消息引用用得上。messages 是这一轮给出的各段，同一条消息的几段渲染时拼成一条。
+ * 渲染用的一轮。isInProject：出处会话在当前项目里，消息引用用得上。messages 是这一轮给出的各段，同一条消息的几段渲染时拼成一条；
+ * 段上的 isGivenBefore：本会话前面给过这一段的全文，正文从略（同时和记忆正文相同时按相同写）。
  * provenance：guessed 是查询时补找给的推测出处；anchor-mismatch 是锚所在轮和记忆正文对不上、这条记忆下面又没给出推测出处。缺省是锚所在的轮，照常渲染。
  */
 export interface QuoteTurnView {
   sessionId: string
   isInProject: boolean
-  messages: ReadonlyArray<QuotedMessage & { isSameAsMemory: boolean }>
+  messages: ReadonlyArray<QuotedMessage & { isSameAsMemory: boolean; isGivenBefore?: boolean }>
   provenance?: 'guessed' | 'anchor-mismatch'
 }
 
@@ -231,9 +232,14 @@ export const GUESS_UNLOCATED_MAX_TURNS = 20
 export interface GuessThresholds { matchMin: number; candidateMin: number; marginMin: number }
 export const GUESS_THRESHOLDS: GuessThresholds = { matchMin: GUESS_MATCH_MIN_COVERAGE, candidateMin: GUESS_CANDIDATE_MIN_COVERAGE, marginMin: GUESS_MIN_MARGIN }
 
-/** 一段文字的字二元组集合：切法同对话记录库分词的 b 列（columns(text).b 按空格拆开）。 */
+/**
+ * 一段文字的字二元组集合：切法同对话记录库分词的 b 列（columns(text).b 按空格拆开）。
+ * 列末尾追加的标识符形式不算，只取第一个分隔 token 之前的部分，结果和分词器版本 2 相同。
+ */
 export function bigramSet(text: string, tokenizer: Pick<DialogueTokenizer, 'columns'>): Set<string> {
-  return new Set(tokenizer.columns(text).b.split(' ').filter(word => word !== ''))
+  const words = tokenizer.columns(text).b.split(' ')
+  const end = words.indexOf(IDENTIFIER_GROUP_SEPARATOR)
+  return new Set((end === -1 ? words : words.slice(0, end)).filter(word => word !== ''))
 }
 
 /** 记忆侧覆盖率 |M∩T| / |M|，M 是记忆正文的字二元组集合，T 是一轮原话的。M 为空（记忆正文切不出二元组）时返回 undefined。 */
@@ -320,7 +326,7 @@ function groupBySeq<T extends { seq: number; segment: number }>(parts: readonly 
 
 /**
  * 附在一条记忆下面的文字：「出处同」各一行、状态说明一行，原话包进标签（几轮之间空一行）。没有可写的返回 undefined。
- * 同一条消息给了几段时拼成一条，不相邻的段之间加缺段标记；和记忆正文相同的段从略。没给全的消息标节选，从略的段也一样：模型要知道还有其余段。
+ * 同一条消息给了几段时拼成一条，不相邻的段之间加缺段标记；和记忆正文相同、本会话已给过的段从略。没给全的消息标节选，从略的段也一样：模型要知道还有其余段。
  * 本项目的会话：整条给的带引用，节选的带节选说明（引用写在说明里）；别的项目的会话不带引用，节选说明改成传记忆 id 回查。
  */
 export function renderMemoryQuote(input: { memoryId: string; turns: readonly QuoteTurnView[]; sameSource: readonly string[]; status?: string }): string | undefined {
@@ -329,7 +335,7 @@ export function renderMemoryQuote(input: { memoryId: string; turns: readonly Quo
   const body = input.turns.map(turn => {
     const body = groupBySeq(turn.messages).map(parts => {
       const m = parts[0]!
-      const text = parts.map((p, i) => (i > 0 && p.segment !== parts[i - 1]!.segment + 1 ? DIALOGUE_SEGMENT_GAP : '') + (p.isSameAsMemory ? SAME_AS_MEMORY_NOTE : p.text)).join('')
+      const text = parts.map((p, i) => (i > 0 && p.segment !== parts[i - 1]!.segment + 1 ? DIALOGUE_SEGMENT_GAP : '') + (p.isSameAsMemory ? SAME_AS_MEMORY_NOTE : p.isGivenBefore ? GIVEN_BEFORE_NOTE : p.text)).join('')
       const line = renderDialogueLine({ speaker: m.speaker, at: m.at, text })
       const isExcerpt = parts.length < m.segmentCount
       if (!turn.isInProject) return line + (isExcerpt ? excerptByMemoryNote(m.segmentCount, input.memoryId) : '')
@@ -341,6 +347,6 @@ export function renderMemoryQuote(input: { memoryId: string; turns: readonly Quo
     if (turn.provenance === 'anchor-mismatch') return body + '\n' + ANCHOR_TURN_MISMATCH_NOTE
     return body
   }).filter(t => t !== '').join('\n\n')
-  if (body !== '') lines.push(wrapDialogueQuote(body))
+  if (body !== '') lines.push(wrapDialogueQuote(body, ''))
   return lines.length === 0 ? undefined : lines.join('\n')
 }
