@@ -1,8 +1,8 @@
-import { mkdirSync, rmSync } from 'node:fs'
+import { accessSync, constants, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { inTransaction, isSqliteBusy, loadSqliteQuietly, type SqliteModule } from './root-lock.ts'
-import { describeError } from './state-files.ts'
+import { describeError, errnoCode } from './state-files.ts'
 import type { MemoryLogger, OpStep } from './table.ts'
 import { RECENT_CHANGES_PER_SCOPE } from './recent-changes.ts'
 import type { RecentChangeRow, RecentChangeInput, RecentChangeLog, RecentChangeRead } from './recent-changes.ts'
@@ -18,9 +18,13 @@ import { USAGE_SIGNAL_KINDS, type UsageSignalCounts, type UsageSignalInput, type
  * - 使用信号（见 usage-signals.ts）单独一张表 usage_signals，锁外记、锁外读，打开方式同最近改动的读（不删库、不换新库）。
  * - 库丢了、损坏、是更新的版本建的，或 node:sqlite 加载不到：什么都不记，写入照常进行，只剩顺序保护。
  *   只承诺进程中途退出时能恢复，不承诺断电。
+ * - 库文件或附属文件本进程读写不了：不打开、不删库，这一次不记，下次再试；写锁内跳过过的，恢复后先作废旧的待完成操作（见 settleSkipped）。
  */
 
 const SCHEMA_VERSION = 1
+
+/** 把一个作用域的清理序号提到给定值（只增不减）。 */
+const RAISE_FLOOR_SQL = 'INSERT INTO recent_change_floors(scope, pruned_through) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET pruned_through = MAX(pruned_through, excluded.pruned_through)'
 
 /** 这次写入动哪个文件、恢复时怎么判它提交了没有。 */
 export type OpTarget =
@@ -89,9 +93,14 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
   private readonly log: MemoryLogger
   private readonly loadSqlite: () => SqliteModule | undefined
   private db: DatabaseSync | undefined
-  /** 打开失败过：本实例此后什么都不记。 */
+  /** 放弃过（node:sqlite 不可用、库是更新的版本建的、建目录或换新库失败）：本实例此后什么都不记。 */
   private isBroken = false
-  private readonly readOpenFailures = new Set<string>()
+  /** 打开失败的告警去重，两条打开路径共用：同一段故障里同一个原因只告警一次，任一路径打开成功就清空。 */
+  private readonly openFailures = new Set<string>()
+  /** 写锁内的打开因读写不了跳过过，恢复后的清理还没做（见 settleSkipped）。锁外的打开跳过不算：那时本进程没有漏记写入。 */
+  private hasSkippedOpen = false
+  /** 跳过打开期间没记进去改动的作用域。 */
+  private readonly missedScopes = new Set<string>()
 
   constructor(opts: OpJournalOptions) {
     // 懒打开：构造不做 I/O
@@ -129,9 +138,14 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
     return this.exec(db => db.prepare('SELECT 1 FROM ops LIMIT 1').get() !== undefined) ?? false
   }
 
-  /** 待完成的行，按插入先后。读不懂的行（更新的版本写的）跳过、留着。 */
+  /**
+   * 待完成的行，按插入先后。读不懂的行（更新的版本写的）跳过、留着。
+   * 写锁内的打开跳过过、恢复清理还没做时回空，不触发清理：界面读梦境报告时会在写锁外问到这里；写锁内的补做先问 hasPending，由它完成清理。
+   * 这里打开跳过不记成写入过程里跳过过：锁外的查询没有漏记写入，库里的待完成行恢复后照常补做。
+   */
   pending(): PendingOp[] {
-    const rows = this.exec(db => db.prepare('SELECT op, at, body FROM ops ORDER BY seq').all() as Array<{ op: string; at: number; body: string }>) ?? []
+    if (this.hasSkippedOpen) return []
+    const rows = this.exec(db => db.prepare('SELECT op, at, body FROM ops ORDER BY seq').all() as Array<{ op: string; at: number; body: string }>, false) ?? []
     return rows.flatMap((row) => {
       try {
         return [{ op: row.op, at: row.at, ...(JSON.parse(row.body) as Omit<PendingOp, 'op' | 'at'>) }]
@@ -145,8 +159,13 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
    * 最近改动记录（见 recent-changes.ts）：记一行；同一个 op 已经记过就什么都不做；记完把这个作用域裁到
    * RECENT_CHANGES_PER_SCOPE 行，挤掉的最大序号记进这个作用域的那一笔。插入、裁行、记序号必须在一个写事务里
    * （inTransaction），中途失败整段不留。库不可用或写失败只记日志。只在写锁内调用，打开失败时照现有规则换新库。
+   * 因读写不了跳过了打开时记下这个作用域漏记过改动，恢复时补上「另有改动未列出」（见 settleSkipped）。
    */
   recordChange(change: RecentChangeInput): void {
+    if (this.open() === undefined) {
+      if (this.hasSkippedOpen) this.missedScopes.add(change.scope)
+      return
+    }
     this.exec(db => inTransaction(db, () => {
       const inserted = db.prepare('INSERT OR IGNORE INTO recent_changes(op, scope, memory_id, change, moved_to, session, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(change.op, change.scope, change.memoryId, change.change, change.movedTo ?? null, change.session ?? null, change.at)
@@ -154,7 +173,7 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
       const pruned = db.prepare('SELECT MAX(seq) AS seq FROM (SELECT seq FROM recent_changes WHERE scope = ? ORDER BY seq DESC LIMIT -1 OFFSET ?)').get(change.scope, RECENT_CHANGES_PER_SCOPE) as { seq: number | null }
       if (pruned.seq === null) return
       db.prepare('DELETE FROM recent_changes WHERE scope = ? AND seq <= ?').run(change.scope, pruned.seq)
-      db.prepare('INSERT INTO recent_change_floors(scope, pruned_through) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET pruned_through = MAX(pruned_through, excluded.pruned_through)').run(change.scope, pruned.seq)
+      db.prepare(RAISE_FLOOR_SQL).run(change.scope, pruned.seq)
     }))
   }
 
@@ -200,7 +219,6 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
       } finally {
         db.exec('PRAGMA busy_timeout = 1000')
       }
-      this.readOpenFailures.clear()
     } catch (err) {
       // 库忙只说明别的进程正占着写锁，连接没坏，不必告警也不必重开
       if (isSqliteBusy(err)) return
@@ -237,19 +255,32 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
       let sqlite: SqliteModule | undefined
       try { sqlite = this.loadSqlite() } catch { sqlite = undefined }
       if (sqlite === undefined) return this.giveUp('node:sqlite 不可用')
+      if (this.skipIfUnwritable()) return undefined
       try {
         mkdirSync(dirname(this.path), { recursive: true })
         this.db = openJournal(sqlite, this.path)
       } catch (err) {
-        const reason = describeError(err)
-        if (!this.readOpenFailures.has(reason)) {
-          this.readOpenFailures.add(reason)
-          this.log.warn(`[plastic-memory] 操作日志库读取失败：${reason}`)
-        }
+        this.warnOpenFailure('操作日志库读取失败', describeError(err))
         return undefined
       }
+      this.openFailures.clear()
     }
     return this.db
+  }
+
+  /** 打开前检查（两条打开路径共用，排在 SQLite 打开和一切错误分类之前）：有文件读写不了就不打开、不删库，这一次不记，下次再试。 */
+  private skipIfUnwritable(): boolean {
+    const files = unwritableFiles(this.path)
+    if (files.length === 0) return false
+    this.warnOpenFailure('操作日志库暂时打不开，库没有动，这一次不记，之后会再试', `${files.join('、')} 本进程读写不了`)
+    return true
+  }
+
+  /** 打开失败的告警：同一个原因在下一次打开成功之前只说一次。 */
+  private warnOpenFailure(message: string, reason: string): void {
+    if (this.openFailures.has(reason)) return
+    this.openFailures.add(reason)
+    this.log.warn(`[plastic-memory] ${message}：${reason}`)
   }
 
   /** 延迟式事务保持几次查询一致；打开失败不走写路径的换库逻辑。 */
@@ -261,7 +292,6 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
       try {
         const result = fn(db)
         db.exec('COMMIT')
-        this.readOpenFailures.clear()
         return result
       } catch (err) {
         try { db.exec('ROLLBACK') } catch { /* 事务已不在 */ }
@@ -280,9 +310,12 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
     if (db !== undefined) closeQuietly(db)
   }
 
-  /** 在库上执行；库不可用返回 undefined。执行中出错（库被删、损坏）关掉连接，下次重新打开。 */
-  private exec<T>(fn: (db: DatabaseSync) => T): T | undefined {
-    const db = this.open()
+  /**
+   * 在库上执行；库不可用返回 undefined。执行中出错（库被删、损坏）关掉连接，下次重新打开。
+   * isWriting：这次是写入过程里用到库，打开因读写不了跳过时记成漏记过写入（见 settleSkipped）。
+   */
+  private exec<T>(fn: (db: DatabaseSync) => T, isWriting = true): T | undefined {
+    const db = this.open(isWriting)
     if (db === undefined) return undefined
     try {
       return fn(db)
@@ -293,8 +326,9 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
     }
   }
 
-  private open(): DatabaseSync | undefined {
-    if (this.db !== undefined || this.isBroken) return this.db
+  private open(isWriting = true): DatabaseSync | undefined {
+    if (this.isBroken) return undefined
+    if (this.db !== undefined) return this.settleSkipped(this.db)
     let sqlite: SqliteModule | undefined
     try {
       sqlite = this.loadSqlite()
@@ -302,6 +336,11 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
       sqlite = undefined
     }
     if (sqlite === undefined) return this.giveUp('node:sqlite 不可用')
+    // 只有写入过程里的打开跳过才算漏记了写入；只在锁外跳过过时，库里的待完成行照常留给补做
+    if (this.skipIfUnwritable()) {
+      if (isWriting) this.hasSkippedOpen = true
+      return undefined
+    }
     try {
       mkdirSync(dirname(this.path), { recursive: true })
       try {
@@ -321,7 +360,42 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
     } catch (err) {
       return this.giveUp(describeError(err))
     }
-    return this.db
+    this.openFailures.clear()
+    return this.settleSkipped(this.db)
+  }
+
+  /**
+   * 写锁内的打开因读写不了跳过过之后，写锁内第一次用到库时先做完这一步，再放行别的操作（两件事在一个写事务里）：
+   * - 库里已有的待完成操作全部销账并告警条数。它们跨过了一段没记账的时间，补做会把旧的安排套到这段时间里改过的状态上；
+   *   换新库的做法在同样情形下连库删掉，这些操作本来也不会补做。
+   * - 漏记过改动的作用域，清理序号提到一个新占的序号（同时是库里新的最大序号）。对话的起点通常已追到跳过前的最大序号，
+   *   发送点按「清理序号大于起点」提示另有改动未列出，所以要占一个新号，只提到原来的最大序号提示不出来。
+   * 放在换新库的打开上，不放在锁外读写的打开上：锁外的打开可能先接上连接，而别的进程正在做的写入也有待完成行，锁外销账会把它一起销掉。
+   * 换新库的打开有一处入口不在写锁内（界面读梦境报告时问「有没有待补做」，走 pending），清理没做之前 pending 直接回空，不会从那里触发清理。
+   * 出错关掉连接，下次再做。
+   */
+  private settleSkipped(db: DatabaseSync): DatabaseSync | undefined {
+    if (!this.hasSkippedOpen) return db
+    let voided: number
+    try {
+      voided = inTransaction(db, () => {
+        const count = Number(db.prepare('DELETE FROM ops').run().changes)
+        if (this.missedScopes.size === 0) return count
+        const seq = this.latestSeq(db) + 1
+        const reserved = db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'recent_changes'").run(seq)
+        if (Number(reserved.changes) === 0) db.prepare("INSERT INTO sqlite_sequence(name, seq) VALUES ('recent_changes', ?)").run(seq)
+        for (const scope of this.missedScopes) db.prepare(RAISE_FLOOR_SQL).run(scope, seq)
+        return count
+      })
+    } catch (err) {
+      this.log.warn(`[plastic-memory] 操作日志库恢复后的清理没做成，这一次不记，下次再试：${this.path}（${describeError(err)}）`)
+      this.close()
+      return undefined
+    }
+    this.hasSkippedOpen = false
+    this.missedScopes.clear()
+    if (voided > 0) this.log.warn(`[plastic-memory] 操作日志库恢复可用；读写不了期间留下的 ${voided} 条待完成操作已作废，不再补做：${this.path}`)
+    return db
   }
 
   private giveUp(reason: string): undefined {
@@ -359,6 +433,25 @@ function openJournal(sqlite: SqliteModule, path: string): DatabaseSync {
     closeQuietly(db)
     throw err
   }
+}
+
+/** 读写不了的错误码：没有权限（EACCES）、系统不许（EPERM，含加了不可改标记的文件）、只读文件系统（EROFS）。 */
+const PERMISSION_ERRORS = new Set(['EACCES', 'EPERM', 'EROFS'])
+
+/**
+ * 打开前检查：主库文件和两个附属文件里凡是存在的，本进程都要可读可写；返回读写不了的那几个，都行时为空。
+ * 不交给 SQLite 去试：主文件只读时 SQLite 会以只读方式打开，并照主文件的权限建出只读的附属文件，之后只改回主文件也写不进。
+ * 只认权限类的错误码；不存在、路径走不通（中间一段是文件、链接成环、名字太长）不算，交给原来的打开流程。
+ */
+function unwritableFiles(path: string): string[] {
+  return ['', '-wal', '-shm'].map(suffix => path + suffix).filter((file) => {
+    try {
+      accessSync(file, constants.R_OK | constants.W_OK)
+      return false
+    } catch (err) {
+      return PERMISSION_ERRORS.has(errnoCode(err) ?? '')
+    }
+  })
 }
 
 function closeQuietly(db: DatabaseSync): void {
