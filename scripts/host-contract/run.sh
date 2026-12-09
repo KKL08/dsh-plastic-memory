@@ -20,7 +20,9 @@
 # and TEST_LLM_API_KEY together. That route then takes precedence over
 # DEEPSEEK_API_KEY, and the default model points at it.
 # 第三趟独立指定官方路由，不继承替代路由或真实凭据。
-# Never touches ~/.dsh.
+# Never touches ~/.dsh: the host gets an isolated DSH_HOME and an empty fake
+# HOME that must stay empty (scripts/host-common.sh); the first boot reports the
+# home it saw, which must be that fake home.
 #
 #   scripts/host-contract/run.sh              run (temp dir removed on exit)
 #   HOST_SMOKE_KEEP=1 ...                     keep the temp dir (logs, DSH_HOME) — with a key set,
@@ -28,6 +30,8 @@
 #   DEEPSEEK_API_KEY=... ...                  enable the real-model semantic-layer cases
 #   TEST_LLM_PROVIDER=... TEST_LLM_MODEL=... TEST_LLM_API_KEY=... ...
 #                                             same cases on another provider route
+#   HOST_ISOLATION_STRICT=1 ...               changes under the real ~/.dsh fail the run locally too
+#                                             (the default on CI); quit dsh first
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # Schema version of $DSH_HOME/.credentials.yaml understood by the pinned host
@@ -45,10 +49,10 @@ STEP=model-config
 node "$REPO/scripts/host-contract/test-model.ts" check | sed "s/^/$HOST_TAG: /"
 echo "$HOST_TAG: pinned dsh host = @deepseek-ai/dsh@$PINNED"
 echo "$HOST_TAG: temp root       = $TMP"
+host_mark_real_home
 
 host_stage_and_pack
 host_ensure
-MARKER="$TMP/.marker"; : > "$MARKER"
 # Which model the model-backed checks use: the state file tells the verify
 # plugin; on the alternate route a second overlay adds that route and points
 # the default model at it. The alternate route's key stays in the environment
@@ -61,10 +65,10 @@ MODEL_KIND="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSyn
 # On the alternate route the official key never reaches the host (plugin
 # install included), so nothing can quietly fall back to it through the
 # inherited environment; the default command line stays as it was.
-HOST_ENV=(env)
+HOST_ENV=(env "${HOST_ISOLATION_ENV[@]}")
 MODEL_ARGS=()
 if [ "$MODEL_KIND" = alternate ]; then
-  HOST_ENV=(env -u DEEPSEEK_API_KEY)
+  HOST_ENV=(env -u DEEPSEEK_API_KEY "${HOST_ISOLATION_ENV[@]}")
   MODEL_ARGS=(--patch "$MODEL_PATCH")
 fi
 # host_install_plugin with the same environment as the boots below
@@ -79,13 +83,11 @@ if [ "$MODEL_KIND" = official ]; then
   ( umask 077; printf 'version: %s\nrefs:\n  DEEPSEEK_API_KEY: "%s"\nrecords: {}\n' "$CREDENTIALS_SCHEMA_VERSION" "$DEEPSEEK_API_KEY" > "$HOMEDIR/.credentials.yaml" )
   chmod 600 "$HOMEDIR/.credentials.yaml"  # the host refuses a credentials file readable beyond its owner
 fi
-# The shared agents root (global AGENTS.md / skills) also points into the temp
-# dir, so the host and the plugin never read the real ~/.agents.
-AGENTS_HOME="$TMP/agents"
 RESULTS="$TMP/results.json"
 HANDOFF="$TMP/handoff.json"
+HOME_SEEN="$TMP/home-seen.txt"
 set +e
-"${HOST_ENV[@]}" DSH_HOME="$HOMEDIR" DSH_AGENTS_HOME="$AGENTS_HOME" HOST_CONTRACT_OUT="$RESULTS" HOST_CONTRACT_HANDOFF="$HANDOFF" HOST_CONTRACT_MODEL_STATE="$MODEL_STATE" "$DSH" --profile host --patch "$PATCH" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} >"$LOGS/boot.log" 2>&1
+"${HOST_ENV[@]}" DSH_HOME="$HOMEDIR" HOST_CONTRACT_HOME_OUT="$HOME_SEEN" HOST_CONTRACT_OUT="$RESULTS" HOST_CONTRACT_HANDOFF="$HANDOFF" HOST_CONTRACT_MODEL_STATE="$MODEL_STATE" "$DSH" --profile host --patch "$PATCH" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} >"$LOGS/boot.log" 2>&1
 code=$?
 set -e
 STEP=boot
@@ -94,6 +96,7 @@ if [ ! -f "$RESULTS" ]; then
   grep -iE "error|fatal" "$LOGS/boot.log" | head -n 10 >&2 || true
   exit 1
 fi
+host_assert_home_seen "$HOME_SEEN"
 # Second boot of the same isolated home (H12): the record restored in H7 must come
 # back from disk in a fresh host process, and its snapshot must survive the restart.
 RESULTS2="$TMP/results-restart.json"
@@ -104,7 +107,7 @@ if [ ! -f "$HANDOFF" ]; then
 fi
 STEP=restart
 set +e
-"${HOST_ENV[@]}" DSH_HOME="$HOMEDIR" DSH_AGENTS_HOME="$AGENTS_HOME" HOST_CONTRACT_OUT="$RESULTS2" HOST_CONTRACT_HANDOFF="$HANDOFF" HOST_CONTRACT_MODEL_STATE="$MODEL_STATE" HOST_CONTRACT_PHASE=restart "$DSH" --profile host --patch "$PATCH" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} >"$LOGS/restart.log" 2>&1
+"${HOST_ENV[@]}" DSH_HOME="$HOMEDIR" HOST_CONTRACT_OUT="$RESULTS2" HOST_CONTRACT_HANDOFF="$HANDOFF" HOST_CONTRACT_MODEL_STATE="$MODEL_STATE" HOST_CONTRACT_PHASE=restart "$DSH" --profile host --patch "$PATCH" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} >"$LOGS/restart.log" 2>&1
 code2=$?
 set -e
 if [ ! -f "$RESULTS2" ]; then
@@ -122,8 +125,8 @@ node "$REPO/scripts/host-contract/http-fixture.ts" "$HOMEDIR" "$CREDENTIALS_SCHE
 # file URL 可包含空格；NODE_OPTIONS 仅作用于这一趟，不传给前两趟或安装步骤。
 HTTP_IMPORT="$(node -e 'process.stdout.write(require("node:url").pathToFileURL(process.argv[1]).href)' "$REPO/scripts/host-contract/http-fixture.ts")"
 set +e
-env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY -u HOST_CONTRACT_HTTP_KEY \
-  DSH_HOME="$HOMEDIR" DSH_AGENTS_HOME="$AGENTS_HOME" HOST_CONTRACT_OUT="$RESULTS3" \
+env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY -u HOST_CONTRACT_HTTP_KEY "${HOST_ISOLATION_ENV[@]}" \
+  DSH_HOME="$HOMEDIR" HOST_CONTRACT_OUT="$RESULTS3" \
   HOST_CONTRACT_MODEL_STATE="$HTTP_MODEL_STATE" HOST_CONTRACT_PHASE=bad-key \
   HOST_CONTRACT_HTTP_FIXTURE="$HTTP_FIXTURE" NODE_OPTIONS="--import=$HTTP_IMPORT" \
   "$DSH" --profile host --patch "$PATCH" --patch "$HTTP_PATCH" >"$LOGS/bad-key.log" 2>&1
@@ -147,7 +150,7 @@ boot_search_phase() {
   local phase="$1" results="$2" patch="$3"
   STEP="$phase"
   set +e
-  "${HOST_ENV[@]}" DSH_HOME="$HOMEDIR" DSH_AGENTS_HOME="$AGENTS_HOME" HOST_CONTRACT_OUT="$results" HOST_CONTRACT_MODEL_STATE="$MODEL_STATE" HOST_CONTRACT_PHASE="$phase" "$DSH" --profile host --patch "$PATCH" --patch "$patch" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} >"$LOGS/$phase.log" 2>&1
+  "${HOST_ENV[@]}" DSH_HOME="$HOMEDIR" HOST_CONTRACT_OUT="$results" HOST_CONTRACT_MODEL_STATE="$MODEL_STATE" HOST_CONTRACT_PHASE="$phase" "$DSH" --profile host --patch "$PATCH" --patch "$patch" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} >"$LOGS/$phase.log" 2>&1
   local exit_code=$?
   set -e
   if [ ! -f "$results" ]; then
@@ -199,4 +202,4 @@ if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -
   exit 1
 fi
 host_assert_isolated
-echo "$HOST_TAG: PASS in ${SECONDS}s — host @$PINNED, ~/.dsh untouched"
+echo "$HOST_TAG: PASS in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"

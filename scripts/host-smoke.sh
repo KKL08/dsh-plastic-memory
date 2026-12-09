@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # R0 install smoke: prove the PUBLISHED-shape package installs and loads in a
 # fresh, real DeepSeek Harness (dsh) host, with no API key and no writes to the
-# user's ~/.dsh. Everything runs under an isolated DSH_HOME in a temp dir.
+# user's ~/.dsh. Everything runs under an isolated DSH_HOME in a temp dir, and
+# the host's HOME is an empty fake home that must stay empty (host-common.sh);
+# the probe reports the home it saw, which must be that fake home.
 #
 # Steps: build lib -> stage the published shape -> npm pack -> pinned dsh host
 # (cached per version) -> `dsh plugin --profile smoke add <tgz>` -> --dump-config
@@ -34,6 +36,8 @@
 #   HOST_SMOKE_KEEP=1 scripts/...  keep the temp dir for debugging
 #   HOST_SMOKE_CACHE=<dir>         where the pinned host install is cached between runs
 #                                  (default ~/.cache/dsh-plastic-memory)
+#   HOST_ISOLATION_STRICT=1        changes under the real ~/.dsh fail the run locally too
+#                                  (the default on CI); quit dsh first
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HOST_TAG="host-smoke"
@@ -44,9 +48,9 @@ trap host_cleanup EXIT
 SECONDS=0
 echo "$HOST_TAG: pinned dsh host = @deepseek-ai/dsh@$PINNED"
 echo "$HOST_TAG: temp root       = $TMP"
+host_mark_real_home
 
 host_ensure
-MARKER="$TMP/.marker"; : > "$MARKER"
 RUN_ROOT="$TMP"
 
 # Is @node-rs/jieba resolvable from the installed plugin (the optional dependency
@@ -110,7 +114,7 @@ smoke_stage() {
   fi
   echo "$HOST_TAG: step optional-deps ok (@node-rs/jieba: $status)"
 
-  host_run dump-config env DSH_HOME="$HOMEDIR" "$DSH" --profile smoke --dump-config
+  host_run dump-config env "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$HOMEDIR" "$DSH" --profile smoke --dump-config
   if ! grep -Eq 'name:[[:space:]]*dsh-plastic-memory' "$LOGS/dump-config.log"; then
     STEP=dump-config
     echo "$HOST_TAG: dump-config has no 'name: dsh-plastic-memory' layer" >&2
@@ -127,8 +131,9 @@ smoke_stage() {
   PATCH="$RUN_ROOT/$variant/smoke.cordis.patch.yml"
   sed "s#__PROBE_URL__#file://$REPO/scripts/host-smoke-probe.ts#" "$REPO/scripts/host-smoke-probe.cordis.patch.yml" > "$PATCH"
   PROBE_OUT="$RUN_ROOT/$variant/probe.txt"
+  PROBE_HOME="$RUN_ROOT/$variant/probe-home.txt"
   BOOT_T0=$SECONDS
-  env DSH_HOME="$HOMEDIR" HOST_SMOKE_OUT="$PROBE_OUT" "$DSH" --profile smoke --patch "$PATCH" >"$LOGS/boot.log" 2>&1 &
+  env "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$HOMEDIR" HOST_SMOKE_OUT="$PROBE_OUT" HOST_SMOKE_HOME_OUT="$PROBE_HOME" "$DSH" --profile smoke --patch "$PATCH" >"$LOGS/boot.log" 2>&1 &
   BOOT_PID=$!
   disown "$BOOT_PID" 2>/dev/null || true   # we reap it by signal; keep job control quiet
   for _ in $(seq 1 300); do          # up to ~30s for plugin apply + probe
@@ -144,6 +149,7 @@ smoke_stage() {
     return 1
   fi
   echo "$HOST_TAG: step boot ok ($((SECONDS - BOOT_T0))s)"
+  host_assert_home_seen "$PROBE_HOME"
 
   IDX="$(find "$HOMEDIR" -type f -path '*dsh-plastic-memory/lib/index.js' 2>/dev/null | head -n 1)"
   [ -n "$IDX" ] || { STEP=syntax; echo "$HOST_TAG: installed lib/index.js not found under $HOMEDIR" >&2; return 1; }
@@ -156,4 +162,4 @@ smoke_stage no-optional --without-optional
 HOST_TAG="host-smoke"
 
 host_assert_isolated
-echo "$HOST_TAG: PASS in ${SECONDS}s — host @$PINNED, tgz installed, dump-config layer present, smoke boot registered the plugin's tools in the real host (tool behavior is host:contract's job), installed lib/ parses with no .ts relative imports, client bundle loads in the factory format, ~/.dsh untouched"
+echo "$HOST_TAG: PASS in ${SECONDS}s — host @$PINNED, tgz installed, dump-config layer present, smoke boot registered the plugin's tools in the real host (tool behavior is host:contract's job), installed lib/ parses with no .ts relative imports, client bundle loads in the factory format, $ISOLATION_NOTE"
