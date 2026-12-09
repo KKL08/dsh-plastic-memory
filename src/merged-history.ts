@@ -1,7 +1,7 @@
 import { mergedIntoOf, type MergedInto } from './record-schema.ts'
 import { GLOBAL_SCOPE_KEY, scopeOfLedger } from './scope.ts'
 import { byVersionEnd, freeVersionId, layerOf, versionOfMerged, type HistoryVersion, type VersionListing } from './storage/history.ts'
-import type { LocatedRecord } from './storage/table.ts'
+import { isCompleteRead, type LocatedRecord } from './storage/table.ts'
 import type { MemoryStore } from './store.ts'
 
 
@@ -25,7 +25,7 @@ export async function historyWithMerged(store: Pick<MemoryStore, 'history' | 're
     || (ownKey === GLOBAL_SCOPE_KEY && (await store.get(into.id, scopeOfLedger(into.scopeKey))) === undefined))
   const pending: LocatedRecord[] = []
   const read = await store.readRaw(undefined, { includeArchive: true })
-  let isComplete = own.isComplete && read.quarantined.length === 0 && !read.directoryNotes.some(n => n.code === 'dir-unreadable')
+  let isComplete = own.isComplete && isCompleteRead(read)
   for (const r of read.records) {
     const into = r.record.status === 'deleted' ? mergedIntoOf(r.record) : undefined
     if (into !== undefined && await isHere(into)) pending.push(r)

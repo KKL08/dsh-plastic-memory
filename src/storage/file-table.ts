@@ -6,7 +6,7 @@ import { basename, dirname, join, relative } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
-  byPosition, resolveDuplicates, pickLiveFirst, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
+  byPosition, resolveDuplicates, pickLiveFirst, isCompleteRead, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
   type LinkQuery, type LinkRef, type MemoryTable, type WriteOp, type TopicIntent, type OpStep, type OpStepHandler, type MemoryLogger, type DirectoryNote, type QuarantineEntry, type LocatedFile, type LocatedRecord,
   type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type WorkspaceDirListing, type KeywordMatch,
 } from './table.ts'
@@ -1000,11 +1000,12 @@ export class FileTable implements MemoryTable {
       const scannedAt = Date.now()
       const priorRevs = [sd.dir, archive].map(level => this.index?.levelScan(level)?.rev)
       const levelStats = await Promise.all([sd.dir, archive].map(level => stat(level).then(s => ({ mtimeMs: s.mtimeMs, ino: s.ino }), () => undefined)))
-      const { slots, quarantined, directoryNotes } = await this.readDirs([sd], { includeArchive: true }, seen)
+      const layerRead = await this.readDirs([sd], { includeArchive: true }, seen)
+      const { slots, directoryNotes } = layerRead
       // 这一层（顶层和 .archive/）列不出来时，清归档、删召回统计、核对索引都不做：没读到的不能当没有
       const isLayerListed = isListed(directoryNotes)
       // 这一层每个文件都读出来了：没读到某个 id 才能说明这一层没有它
-      const isLayerComplete = isLayerListed && quarantined.length === 0
+      const isLayerComplete = isCompleteRead(layerRead)
       const isExpired = (slot: Slot) => dirname(slot.filePath) === archive && slot.record.status !== 'superseded'
         && (slot.record.deletedAt ?? slot.mtimeMs) < cutoff
       // 到期清扫之后这一层还留着的 id：同 id 还有别的副本，历史是那一份的
@@ -1097,7 +1098,7 @@ export class FileTable implements MemoryTable {
         signature = signatureOf(fresh)
         located = reread.slots.filter(s => s.record.status === 'active')
         isTopListed = isListed(reread.directoryNotes)
-        isComplete = isTopListed && reread.quarantined.length === 0
+        isComplete = isCompleteRead(reread)
       }
       for (const level of [sd.dir, archive, join(sd.dir, INDEX_DIR), join(sd.dir, INDEX_DIR, INDEX_TOPICS_DIR)]) await this.cleanStaleTmp(level)
     }
@@ -1144,7 +1145,7 @@ export class FileTable implements MemoryTable {
     const dirs = new Map<string, ScopeDir>([[own.dir, own], [this.globalDir, { dir: this.globalDir, loc: { scope: 'global' } }]])
     for (const e of listing.entries) dirs.set(e.dir, { dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } })
     const read = await this.readDirs([...dirs.values()], { includeArchive: true })
-    if (read.quarantined.length > 0 || read.directoryNotes.some(isIncompleteNote)) return undefined
+    if (!isCompleteRead(read)) return undefined
     const layers = new Map<string, Set<string>>()
     for (const slot of read.slots) layers.set(slot.record.id, (layers.get(slot.record.id) ?? new Set<string>()).add(slot.dir))
     return layers
@@ -1156,7 +1157,7 @@ export class FileTable implements MemoryTable {
     if (directoryNotes.length > 0) return undefined
     if (scopeDirs.length === 0) return false   // 目录已经不在
     const read = await this.readDirs(scopeDirs, { includeArchive: true })
-    if (read.quarantined.length > 0 || read.directoryNotes.some(isIncompleteNote)) return undefined
+    if (!isCompleteRead(read)) return undefined
     return read.slots.some(slot => slot.record.id === id)
   }
 
@@ -1587,7 +1588,7 @@ export class FileTable implements MemoryTable {
           if (!isListed(read.directoryNotes)) throw new Error('记忆目录读不出')
           const result = await this.syncTopicIndex(
             dir, read.slots.filter(s => s.record.status === 'active'),
-            this.now(), read.quarantined.length === 0, step.memoryId,
+            this.now(), isCompleteRead(read), step.memoryId,
           )
           if (result !== 'retry') { done = true; break }
           continue

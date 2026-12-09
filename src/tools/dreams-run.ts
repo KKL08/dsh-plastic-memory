@@ -8,7 +8,7 @@ import { CREATE_RECEIPT_FIELDS, copyKey, occupiesQuota, scanFingerprint, scopeKe
 import type { PlanWrite } from '../governance/decisions.ts'
 import type { DreamsResult, SessionReviewReport } from '../governance/schema.ts'
 import { CHANGE_RECEIPT_STEP, INDEX_RECEIPT_STEP, changeReceiptStep, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
-import { newWriteOp, type IndexOpOutcome, type LocatedFile, type OpStep } from '../storage/table.ts'
+import { isCompleteRead, newWriteOp, type IndexOpOutcome, type LocatedFile, type OpStep } from '../storage/table.ts'
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
 import type { ResolvedLlm } from '../governance/background-llm.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
@@ -21,7 +21,7 @@ import { drillReportOf, isDrillLogEmpty, newDrillLog, type DrillLog } from '../g
 import { writeGate } from '../governance/write-gate.ts'
 import { byPosition } from '../storage/table.ts'
 import { layerOf, newVersionId, type HistoryVersion } from '../storage/history.ts'
-import { hasSecret } from '../secrets.ts'
+import { hasSecret, maskDiagnostic } from '../secrets.ts'
 
 /**
  * 记忆梦境的一次运行：认领范围 → 认领后确认 → 记开始 → 收尾上次留下的 → 读基线 → 按运行计划逐步做 → 记结果 → 放认领。
@@ -283,13 +283,17 @@ export interface DreamsRunDeps extends ChangesetDeps {
 }
 
 /**
- * 这个范围在用记忆的内容指纹（记忆 id → 指纹），只读这一层（项目范围不带全局）。读不全（有文件解析不了、
- * 目录读不了或缺标记）返回 undefined：不知道少了哪些，不能拿它当基线、也不能拿它数变化。
+ * 这个范围在用记忆的内容指纹（记忆 id → 指纹），只读这一层（项目范围不带全局）。读不全（见 isCompleteRead）
+ * 返回 undefined：不知道少了哪些，不能拿它当基线、也不能拿它数变化。
  * 一层里同一个 id 有几份在用副本时，几份的指纹排序后拼在一起。
  */
 export async function readDreamMarks(store: Pick<MemoryStore, 'readRaw'>, scope: Scope): Promise<Record<string, string> | undefined> {
   const read = await store.readRaw(scope)
-  if (!isCompleteRead(read)) return undefined
+  return isCompleteRead(read) ? marksOf(read) : undefined
+}
+
+/** 一次读全了的读取里在用记忆的内容指纹（见 readDreamMarks）。 */
+function marksOf(read: Pick<ScopeReadResult, 'records'>): Record<string, string> {
   const byId = new Map<string, string[]>()
   for (const { record } of read.records) {
     if (record.status !== 'active') continue
@@ -298,9 +302,13 @@ export async function readDreamMarks(store: Pick<MemoryStore, 'readRaw'>, scope:
   return Object.fromEntries([...byId].map(([id, prints]) => [id, prints.sort().join('+')]))
 }
 
-/** 这一层读全了：没有解析不了的文件，目录读得了、标记在。 */
-export function isCompleteRead(read: Pick<ScopeReadResult, 'quarantined' | 'directoryNotes'>): boolean {
-  return read.quarantined.length === 0 && !read.directoryNotes.some(note => note.code === 'dir-unreadable' || note.code === 'marker-missing')
+/**
+ * 这个范围读不全时抛的错。列得出、读不到的文件（失效符号链接这类）带上路径，只进日志，用户和维护者据此找到是哪个文件。
+ * 文件名取自记忆名，可能带密钥：每条路径先遮过。
+ */
+export function incompleteScopeError(read: Pick<ScopeReadResult, 'listedUnread'>): Error {
+  const unread = read.listedUnread ?? []
+  return new Error(unread.length === 0 ? '这个范围的记忆读不全' : `这个范围的记忆读不全，读不到：${unread.map(maskDiagnostic).join('、')}`)
 }
 
 /**
@@ -617,9 +625,10 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       }
 
       // 5 读基线
-      startMarks = await readDreamMarks(deps.store, scope)
+      const startRead = await deps.store.readRaw(scope)
       // 读不全：在用条数（改动量上限的分母）也不准，这次不跑，下次重试
-      if (startMarks === undefined) throw new Error('这个范围的记忆读不全')
+      if (!isCompleteRead(startRead)) throw incompleteScopeError(startRead)
+      startMarks = marksOf(startRead)
       quotaLimit = changeQuota(Object.keys(startMarks).length, deps.config().maxChangeRatio)
       initialMarks = { ...startMarks }
       const baseline = await deps.dreams.baseline(scope, record?.completed?.runId)

@@ -5,7 +5,7 @@ import { resolveHistoryRetention, versionsToThin, type HistoryRetention, type Ra
 import { GLOBAL_SCOPE_KEY, scopeKey, scopeOfMemory } from './scope.ts'
 import { isDigestShaped } from './storage/frontmatter.ts'
 import { layerOf, type HistoryLayer, type HistoryVersion } from './storage/history.ts'
-import { isIncompleteNote, type LocatedRecord, type ScopeReadResult } from './storage/table.ts'
+import { isCompleteRead, isIncompleteNote, type LocatedRecord, type ScopeReadResult } from './storage/table.ts'
 import type { MemoryLogger, MemoryStore, QueryScope } from './store.ts'
 
 /**
@@ -123,8 +123,11 @@ async function plansOf(store: ThinStore, read: ScopeReadResult, retention: Histo
   const plans: Plan[] = []
   for (const [dir, located] of [...byDir].sort(([a], [b]) => (a < b ? -1 : 1))) {
     // 这一层读不全：读不出的那份可能就是同 id 还在用的副本，或者就是引用某一版的决定
-    const isLayerComplete = !read.quarantined.some(q => isUnder(q.path, dir))
-      && !read.directoryNotes.some(n => isIncompleteNote(n) && isUnder(n.path, dir))
+    const isLayerComplete = isCompleteRead({
+      quarantined: read.quarantined.filter(q => isUnder(q.path, dir)),
+      directoryNotes: read.directoryNotes.filter(n => isUnder(n.path, dir)),
+      listedUnread: read.listedUnread?.filter(path => isUnder(path, dir)),
+    })
     const ids = isLayerComplete ? await store.history.memoryIds(dir).catch(() => undefined) : undefined
     if (ids === undefined) {
       outcome.deferred.push({ dir, reason: 'layer-incomplete' })
@@ -181,6 +184,7 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   }
   for (const q of everything.quarantined) markBad(q.path)
   for (const n of everything.directoryNotes) if (isIncompleteNote(n)) markBad(n.path)
+  for (const path of everything.listedUnread ?? []) markBad(path)
   for (const path of before?.unverified ?? []) markBad(path)
   // 伴生文件形态、却像记忆的文件，读取层读不出、解析不了时不报（当它不是记忆）：没被读成记忆的，就算没读全
   const readPaths = new Set(everything.records.map(l => l.filePath))

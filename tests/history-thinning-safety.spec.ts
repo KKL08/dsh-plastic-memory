@@ -190,6 +190,24 @@ describe('读不全：认不出是不是项目目录的条目', () => {
     expect(thinWarns()).toHaveLength(1)
   })
 
+  it.each([
+    ['同一层', () => globalDir(), 'layer-incomplete'],
+    ['项目里', () => wsDir(), 'links-incomplete'],
+  ] as const)('引用旧版的决定文件变成断掉的符号链接（%s）：这次不疏化，被引用的版本留着', async (_label, dirOf, reason) => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const path = await placeDecision(dirOf())
+    const target = join(outside, 'decision.md')
+    await rename(path, target)
+    await symlink(target, path)
+    await rm(target)
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual([reason])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
   it('根目录下的普通文件（不是目录）不挡疏化', async () => {
     const e = env()
     await withChain(e, 'mem_s')

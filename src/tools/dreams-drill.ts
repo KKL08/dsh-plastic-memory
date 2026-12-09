@@ -10,14 +10,14 @@ import { anchorSourceMode, anchorsOf, type MemoryRecord, type SourceAnchor } fro
 import { RECOVERED_VERSION, STATE_CHANGE_VERSION, byVersionEnd, layerOf, newVersionId, versionReason, type HistoryVersion } from '../storage/history.ts'
 import { anchorTimeMatches, isOwnEvent, isRealUserMessage, messageText, relocateByTime, type RawEvent, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
-import type { LocatedRecord } from '../storage/table.ts'
+import { isCompleteRead, type LocatedRecord } from '../storage/table.ts'
 import { numberDialogue } from '../governance/session-excerpt.ts'
 import { basisOf, scopeKeyOf, type ChangeOp, type FieldPatch, type OpBasis } from '../governance/changeset.ts'
 import { droppedText, oneLine } from '../governance/dreams-tidy.ts'
 import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import { clipText } from '../save-signals.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
-import { isCompleteRead, recoverBlock, recoveredVersionAt, writeRecoveredVersion, type DreamsStep, type RecoverVersionInput } from './dreams-run.ts'
+import { incompleteScopeError, recoverBlock, recoveredVersionAt, writeRecoveredVersion, type DreamsStep, type RecoverVersionInput } from './dreams-run.ts'
 import { batchUndoneAt, isDreamsRunning, type ReviewDraftDeps } from './dreams-review.ts'
 import { applyChangeset } from './changeset.ts'
 import { CHANGE_RECEIPT_STEP, drillProposalAdoptedStep, ledgerSteps } from '../governance/op-steps.ts'
@@ -277,7 +277,7 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
     const limit = resolveMaxDrillDowns(deps.maxDrillDowns())
     if (limit === 0) return
     const read = await deps.store.readRaw(ctx.scope)
-    if (!isCompleteRead(read)) throw new Error('这个范围的记忆读不全')
+    if (!isCompleteRead(read)) throw incompleteScopeError(read)
     const byId = new Map<string, LocatedRecord>()
     const doubled = new Set<string>()
     for (const found of read.records) {

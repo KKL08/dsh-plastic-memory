@@ -6,7 +6,8 @@ import { buildOrganizePrompt, organizeBatches, organizeDirectory, organizeGroups
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { JSON_RETRY_HINT } from '../json-reply.ts'
 import type { IndexFiles } from '../topic-index.ts'
-import { DREAMS_APPLY_MAX_OPS, isCompleteRead, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
+import { isCompleteRead } from '../storage/table.ts'
+import { DREAMS_APPLY_MAX_OPS, incompleteScopeError, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
 /**
  * 记忆梦境的整理步骤：整理主题索引（归主题、改名、合并、调顺序、改说明，和手动「整理一次索引」同一套提示词和操作），
@@ -41,11 +42,11 @@ export async function ask<T>(llm: SemanticLlm, prompt: { system: string; user: s
 
 /**
  * 这个范围这一层在用的记忆，一个 id 一份；同一层里同 id 有几份在用的，分不清该动哪一份，不交给模型。
- * 读不全（有文件解析不了、目录读不了或缺标记）抛错：不知道少了哪些，不能当成没有。
+ * 读不全（见 isCompleteRead）抛错：不知道少了哪些，不能当成没有。
  */
 export async function activeMembers(store: Pick<MemoryStore, 'readRaw'>, ctx: DreamsStepContext): Promise<Map<string, MemoryRecord>> {
   const read = await store.readRaw(ctx.scope)
-  if (!isCompleteRead(read)) throw new Error('这个范围的记忆读不全')
+  if (!isCompleteRead(read)) throw incompleteScopeError(read)
   const byId = new Map<string, MemoryRecord>()
   const doubled = new Set<string>()
   for (const { record } of read.records) {

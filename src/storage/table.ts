@@ -81,6 +81,14 @@ export function isIncompleteNote(note: DirectoryNote): boolean {
   return note.code === 'dir-unreadable' || note.code === 'marker-missing'
 }
 
+/**
+ * 这次读取读全了：没有解析不了的文件，没有列得出、读不到的文件（失效符号链接这类），目录读得了、标记在。
+ * 要拿「没读到」当「没有」用的地方（删文件、删历史、脱敏、判不存在、自动新建）都看它，读不全就留到下一轮。
+ */
+export function isCompleteRead(read: Pick<ScopeReadResult, 'quarantined' | 'directoryNotes' | 'listedUnread'>): boolean {
+  return read.quarantined.length === 0 && (read.listedUnread?.length ?? 0) === 0 && !read.directoryNotes.some(isIncompleteNote)
+}
+
 /** 一次按范围读取里的一条记录：带实际文件路径与所在目录，索引行与注入尾注用它，不再从 name 重算。 */
 export interface LocatedRecord { record: MemoryRecord; filePath: string; dir: string }
 /** 定位结果：比 LocatedRecord 多带 extras（未知 frontmatter 键，写回时保留）。 */

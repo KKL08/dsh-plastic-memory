@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { chmod, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { STATE_CHANGE_VERSION, type HistoryLayer, type HistoryVersion } from '../src/storage/history.ts'
 import type { LegacyKvTables } from '../src/storage/legacy-kv-import.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
@@ -791,5 +792,45 @@ describe('最近删除里彻底删除', () => {
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_far', layer: other, allowCrossWorkspace: true }))
     expect(await e.store.get('mem_far')).toBeUndefined()
     expect(await snapshotIds(e, 'mem_far')).toEqual([])
+  })
+})
+
+describe('彻底删除碰到别层的断链', () => {
+  const P = OTHER_WS
+  const pDir = () => join(root, workspaceDirName(P))
+  const layer = (dir: string, workspacePath?: string): HistoryLayer =>
+    ({ dir, loc: workspacePath === undefined ? { scope: 'global' } : { scope: 'workspace', workspacePath } })
+  const versionOf = (id: string, content: string): HistoryVersion => ({
+    versionId: '20231114T221400000Z', record: record({ id, content }), extras: {}, startedAt: 1, endedAt: 2, kind: STATE_CHANGE_VERSION, writes: [],
+  })
+  const versionsIn = async (e: ReturnType<typeof env>, l: HistoryLayer, id: string) => (await e.store.history.list(l, id)).versions.length
+
+  /** 全局一条记忆带一版历史；项目 P 的历史目录里也有这个 id 的一版（P 里没有它的文件），P 里另有一个断掉的符号链接。返回链接目标。 */
+  async function seedBrokenElsewhere(e: ReturnType<typeof env>, m: ReturnType<typeof record>) {
+    await e.store.create(m)
+    await e.store.create(record({ id: 'mem_in_p', name: 'P 里的', scope: 'workspace', workspacePath: P }))
+    await e.store.history.write(layer(join(root, GLOBAL_DIR)), versionOf(m.id, '全局那份的旧版'))
+    await e.store.history.write(layer(pDir(), P), versionOf(m.id, '以前住在 P 时的旧版'))
+    const target = join(root, 'link-target.md')
+    await symlink(target, join(pDir(), 'broken.md'))
+    return target
+  }
+
+  it.each([
+    ['在用的含高危密钥的全局记忆', `token ${FAKE_SECRET.sk}`, false],
+    ['最近删除里的一条普通记忆', '普通内容', true],
+  ] as const)('%s：先报失败，记忆文件和 P 里那份历史都在、全局那份历史已删；修好断链后再删成功', async (_label, content, isSoftDeletedFirst) => {
+    const e = env()
+    const m = record({ id: 'mem_m', name: '要删的', content })
+    const target = await seedBrokenElsewhere(e, m)
+    if (isSoftDeletedFirst) ok(await e.run({ cmd: 'forget', memoryId: m.id, layer: { kind: 'global' } }))
+    expect(err(await e.run({ cmd: 'hard-delete', memoryId: m.id, layer: { kind: 'global' } })).code).toBe('failed')
+    expect(await e.store.get(m.id, { kind: 'global' })).toBeDefined()
+    expect(await versionsIn(e, layer(pDir(), P), m.id)).toBe(1)
+    expect(await versionsIn(e, layer(join(root, GLOBAL_DIR)), m.id)).toBe(0)
+    await writeFile(target, encodeRecord(record({ id: 'mem_other', name: '链接那头的', scope: 'workspace', workspacePath: P }), {}))
+    ok(await e.run({ cmd: 'hard-delete', memoryId: m.id, layer: { kind: 'global' } }))
+    expect(await e.store.get(m.id, { kind: 'global' })).toBeUndefined()
+    expect(await versionsIn(e, layer(pDir(), P), m.id)).toBe(0)
   })
 })

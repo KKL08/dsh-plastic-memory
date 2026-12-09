@@ -239,6 +239,23 @@ describe('一轮检查', () => {
     expect((await w.records.get('global'))?.failure?.count).toBe(1)
   })
 
+  it('这个范围有列得出、读不到的文件（断掉的符号链接）：同样按出错记下，没到重试时间不再试，过了重试间隔再跑、再出错', async () => {
+    const w = world()
+    await fill(w)
+    await w.dreams.setEnabled('all', true)
+    const read = w.store.readRaw.bind(w.store)
+    vi.spyOn(w.store, 'readRaw').mockImplementation(async (scope, o) => ({ ...(await read(scope, o)), listedUnread: ['/x/broken.md'] }))
+    await w.scheduler.recheck()
+    expect(w.ran).toEqual([])
+    expect((await w.records.get('global'))?.failure?.count).toBe(1)
+    await w.scheduler.recheck()
+    expect((await w.records.get('global'))?.failure?.count).toBe(1)
+    w.state.now += 2 * 60 * MINUTE
+    await w.scheduler.recheck()
+    expect(w.ran).toEqual([])
+    expect((await w.records.get('global'))?.failure?.count).toBe(2)
+  })
+
   it('正在查的时候又叫查：不另起一轮，这一轮做完再查一遍', async () => {
     const w = world()
     await fill(w)

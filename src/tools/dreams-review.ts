@@ -1,6 +1,6 @@
 import type { MemoryStore } from '../store.ts'
 import type { MemoryLogger } from '../storage/table.ts'
-import { isIncompleteNote, newWriteOp } from '../storage/table.ts'
+import { isCompleteRead, newWriteOp } from '../storage/table.ts'
 import { anchorsOf, type MemoryRecord } from '../record-schema.ts'
 import { initialProvenance, type ChangeAnchor } from '../change.ts'
 import type { MemoryTypeDefinition } from '../types.ts'
@@ -384,7 +384,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
       const store = {
         readRaw: async (...args: Parameters<MemoryStore['readRaw']>) => {
           const r = await deps.store.readRaw(...args)
-          if (r.quarantined.length > 0 || r.directoryNotes.some(isIncompleteNote)) isComplete = false
+          if (!isCompleteRead(r)) isComplete = false
           return r
         },
       }

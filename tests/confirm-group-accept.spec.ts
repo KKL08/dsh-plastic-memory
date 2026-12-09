@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -296,6 +296,15 @@ describe('读不到与不存在', () => {
       expect(r.ungrouped).toEqual([{ memoryId: 'mem_ghost', outcome: { kind: 'skipped', code: 'unreadable', reason: GROUP_ACCEPT_REASONS.unreadable } }])
       expect(r.acceptedIds).toEqual(['mem_a'])
       expect(r.message).not.toContain(GROUP_ACCEPT_REASONS['not-found'])
+    })
+
+    it('要接受的那条记忆文件是断掉的符号链接：写「读不到」，不写「不存在」，其余照常', async () => {
+      const deps = await fileDeps()
+      await seed(deps.wsDir, pending('mem_a', 'whiskey'))
+      await symlink(join(root, '已经不在的目标.md'), join(deps.wsDir, 'mem_link.md'))
+      const r = asGroup(await acceptIds(deps, ['mem_link', 'mem_a']))
+      expect(r.ungrouped).toEqual([{ memoryId: 'mem_link', outcome: { kind: 'skipped', code: 'unreadable', reason: GROUP_ACCEPT_REASONS.unreadable } }])
+      expect(r.acceptedIds).toEqual(['mem_a'])
     })
 
     it('两次成组接受同时跑、id 有交叉：每条只接受一次，另一次写「已经被接受了」', async () => {

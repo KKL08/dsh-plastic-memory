@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable, type FileTableOptions } from '../src/storage/file-table.ts'
@@ -181,6 +181,34 @@ describe('索引文件是用户的东西', () => {
     await table.maintain([dir()])
     expect(await read(pagePath('发版.md'))).toBe(`# 发版\n\n${line('mem_a', 'alpha', 'a.md')}\n`)
     expect(await read(pagePath(UNSORTED_PAGE))).not.toContain('"mem_a"')
+  })
+
+  it('记忆文件是断掉的符号链接：维护和彻底删除同层另一条时它的行都留在原主题，修好之后不落回「未整理」', async () => {
+    const away = await mkdtemp(join(tmpdir(), 'pm-topic-index-away-'))
+    try {
+      await writeMem('a.md', record({ id: 'mem_a', name: 'alpha' }))
+      await writeMem('b.md', record({ id: 'mem_b', name: 'beta' }))
+      await writeMem('c.md', record({ id: 'mem_c', name: 'gamma' }))
+      const table = open()
+      await table.maintain([dir()])
+      await writeFile(entryPath(), `# ${ENTRY_TITLE}\n\n## 发版\n`)
+      await writeFile(pagePath('发版.md'), `# 发版\n\n${line('mem_a', 'alpha', 'a.md')}\n`)
+      await writeFile(pagePath(UNSORTED_PAGE), `# ${UNSORTED_TITLE}\n\n${line('mem_b', 'beta', 'b.md')}\n${line('mem_c', 'gamma', 'c.md')}\n`)
+      const target = join(away, 'a.md')
+      await rename(join(dir(), 'a.md'), target)
+      await symlink(target, join(dir(), 'a.md'))
+      await rename(target, `${target}.away`)
+      await table.maintain([dir()])
+      expect(await read(pagePath('发版.md'))).toContain('"mem_a"')
+      expect(await table.delete('mem_c', { kind: 'global' })).toBe(true)
+      expect(await read(pagePath('发版.md'))).toContain('"mem_a"')
+      await rename(`${target}.away`, target)
+      await table.maintain([dir()])
+      expect(await read(pagePath('发版.md'))).toBe(`# 发版\n\n${line('mem_a', 'alpha', 'a.md')}\n`)
+      expect(await read(pagePath(UNSORTED_PAGE))).not.toContain('"mem_a"')
+    } finally {
+      await rm(away, { recursive: true, force: true })
+    }
   })
 
   it('手建的记忆名称、摘要里带密钥：进主题页的那一行是遮过的，核对两遍不漂', async () => {
