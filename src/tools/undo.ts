@@ -279,10 +279,16 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
 
 /**
  * 补回版本回执对应的那一版在哪份副本（含已删）的历史里：回执作用域那份先找，找不到再找这个 id 在别的作用域里的各份
- * （之后换了作用域，原处又可能新建了同 id 的）。都没找到时，isGone 只在定位到了副本、且各份的历史都读全了时为真：
- * 一份都定位不到分不出是真没了还是记忆文件读不出，不算确认没有。
+ * （之后换了作用域，原处又可能新建了同 id 的）。都没找到时，isGone 只在副本清单读全（completeCopiesOf）、至少有一份、
+ * 每份都定位到了、历史都读全了且都没有那一版时为真：清单读不全、或一份副本都没有（没有历史可查），都不算确认没有。
+ * 确认时某份里又找到了那一版（找的时候读不出、之后读得出了），照样返回它。
  */
 async function recoveredTarget(receipt: RecoveredVersionReceipt, store: MemoryStore): Promise<{ target?: { found: LocatedRecord; versionId: string }; isGone: boolean }> {
+  const search = async (found: LocatedRecord) => {
+    const listing = await store.history.list(layerOf(found), receipt.memoryId)
+    const version = listing.versions.find(v => v.writes.some(w => w.op === receipt.op))
+    return { target: version === undefined ? undefined : { found, versionId: version.versionId }, isComplete: listing.isComplete }
+  }
   const home = scopeOfLedger(receipt.scopeKey)
   const own = await store.locate(receipt.memoryId, home)
   const copies = own === undefined ? [] : [own]
@@ -291,14 +297,21 @@ async function recoveredTarget(receipt: RecoveredVersionReceipt, store: MemorySt
     const found = await store.locate(receipt.memoryId, scope)
     if (found !== undefined) copies.push(found)
   }
-  let isComplete = copies.length > 0
   for (const found of copies) {
-    const listing = await store.history.list(layerOf(found), receipt.memoryId)
-    const version = listing.versions.find(v => v.writes.some(w => w.op === receipt.op))
-    if (version !== undefined) return { target: { found, versionId: version.versionId }, isGone: false }
-    if (!listing.isComplete) isComplete = false
+    const { target } = await search(found)
+    if (target !== undefined) return { target, isGone: false }
   }
-  return { isGone: isComplete }
+  // 上面的枚举略过读不出的文件：确认已不在要按读全的副本清单，逐份定位、历史读全
+  const scopes = (await store.completeCopiesOf([receipt.memoryId]))?.get(receipt.memoryId) ?? []
+  if (scopes.length === 0) return { isGone: false }
+  for (const scope of scopes) {
+    const found = await store.locate(receipt.memoryId, scope)
+    if (found === undefined) return { isGone: false }
+    const { target, isComplete } = await search(found)
+    if (target !== undefined) return { target, isGone: false }
+    if (!isComplete) return { isGone: false }
+  }
+  return { isGone: true }
 }
 
 /** 删掉一个补回的历史版本（按写入清单里的 op 找）、再拿掉回执；没过跨项目门、或没找到那一版又确认不了它已不在时留着回执，返回 false。 */
