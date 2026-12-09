@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FileTable } from '../src/storage/file-table.ts'
+import { FileTable, type FileTableOptions } from '../src/storage/file-table.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { GLOBAL_DIR, INDEX_FILE, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
@@ -37,7 +37,7 @@ const dir = () => join(root, GLOBAL_DIR)
 const entryPath = () => join(dir(), INDEX_DIR, INDEX_ENTRY_FILE)
 const pagePath = (name: string) => join(dir(), INDEX_DIR, INDEX_TOPICS_DIR, name)
 const read = (path: string) => readFile(path, 'utf8')
-const open = () => new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), index: derived })
+const open = (opts: Partial<FileTableOptions> = {}) => new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), index: derived, ...opts })
 async function writeMem(fileName: string, r: MemoryRecord) {
   await mkdir(dir(), { recursive: true })
   await writeFile(join(dir(), fileName), encodeRecord(r, {}))
@@ -197,15 +197,17 @@ describe('索引文件是用户的东西', () => {
 
   it('索引目录里写到一半留下的临时文件：自己进程的和放久了的清掉，别的进程刚写的不动', async () => {
     await writeMem('a.md', record({ id: 'mem_a', name: 'alpha' }))
-    const table = open()
-    await table.maintain([dir()])
+    await open().maintain([dir()])
     const topics = join(dir(), INDEX_DIR, INDEX_TOPICS_DIR)
     const own = join(topics, `${UNSORTED_PAGE}.tmp-${process.pid}-abc123`)
     const stale = join(dir(), INDEX_DIR, `${INDEX_ENTRY_FILE}.tmp-1-abc123`)
     const fresh = join(topics, `${UNSORTED_PAGE}.tmp-1-def456`)
     for (const path of [own, stale, fresh]) await writeFile(path, 'alpha 的旧内容')
     await utimes(stale, 1, 1)
-    await table.maintain([dir()])
+    // 新鲜、陈旧都相对文件系统记下的 mtime 算：维护的时钟拨到刚写那份的 mtime 之后 30 秒（陈旧线是 60 秒），
+    // 不假定 Date.now() 与文件系统时钟一致，也不让「刚写的」年龄恰好为 0
+    const at = (await stat(fresh)).mtimeMs + 30_000
+    await open({ now: () => at }).maintain([dir()])
     expect((await readdir(topics)).sort()).toEqual([UNSORTED_PAGE, `${UNSORTED_PAGE}.tmp-1-def456`])
     expect(await readdir(join(dir(), INDEX_DIR))).not.toContain(`${INDEX_ENTRY_FILE}.tmp-1-abc123`)
   })

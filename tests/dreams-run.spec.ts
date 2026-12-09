@@ -985,7 +985,7 @@ describe('单条撤销一组', () => {
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     const receipts = await receiptsOfEntry(w.decisions, 'run_1')
     expect(receipts).toHaveLength(2)
-    const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false } }
+    const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false }, now: w.deps.now }
     expect(await executeUndo({ decisionId: 'run_1', op: receipts[1]!.op }, { workspacePath: undefined }, undoDeps)).toMatchObject({ kind: 'undone' })
     expect(await w.store.get('mem_a', {})).toMatchObject({ content: '旧正文', status: 'active' })
     expect(await w.store.get('mem_b', {})).toMatchObject({ status: 'active' })
