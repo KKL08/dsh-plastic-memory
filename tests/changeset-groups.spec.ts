@@ -350,19 +350,18 @@ describe('并成版本', () => {
   }
   const shape = ({ versions }: Awaited<ReturnType<typeof historyWithMerged>>) => versions.map(v => [v.kind, v.mergedFrom ?? null, v.record.content, v.endedAt])
 
-  it('旧状态那条软删并记下去向，当前页不写；读当前页的历史能看到它和它自己的历史，标着并入自它', async () => {
+  it('旧状态那条软删并记下去向，当前页不写；读当前页的历史只多出它自己那一版，标着并入自它，它更早的历史不列', async () => {
     const w = world()
     const { current, old } = await versioned(w)
     expect(stable(await now(w, current))).toEqual(stable(current))
     expect(mergedIntoOf(await now(w, old))).toEqual({ id: 'mem_c', scopeKey: 'global', as: 'version', endedAt: T0 + 500 })
     const history = await historyWithMerged(w.store, (await w.store.locate(current.id, at(current)))!)
     expect(shape(history)).toEqual([
-      [STATE_CHANGE_VERSION, 'mem_o', '更早的方案', T0 - 9000],
       ['merged', 'mem_o', '以前用方案 A', T0 + 500],
     ])
   })
 
-  it('旧状态那条到期清掉之后，历史搬到当前页名下，读出来和清之前一样；再清一遍不多出版本', async () => {
+  it('旧状态那条到期清掉之后，它那一版放到当前页名下，读出来和清之前一样；再清一遍不多出版本', async () => {
     const w = world()
     const { current, old } = await versioned(w)
     const before = shape(await historyWithMerged(w.store, (await w.store.locate(current.id, at(current)))!))

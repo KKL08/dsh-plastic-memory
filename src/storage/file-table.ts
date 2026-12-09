@@ -24,6 +24,7 @@ import {
   isMemoryFileName, isCompanionLikeFileName, isWorkspaceDirName, deriveFileId,
 } from './paths.ts'
 import { linkExclusive } from './exclusive-link.ts'
+import { probePath } from './path-probe.ts'
 import { FileVersionHistory, carryMergedHistory, layerOf, type VersionHistory } from './history.ts'
 import { maskDiagnostic, maskSecrets } from '../secrets.ts'
 import { isPendingDelegated } from '../record-schema.ts'
@@ -202,6 +203,15 @@ function errnoCode(err: unknown): string | undefined {
  */
 function isListed(notes: readonly DirectoryNote[]): boolean {
   return !notes.some(isIncompleteNote)
+}
+
+/**
+ * 项目目录清单对这个项目读全了：读得不全的目录说明只来自标记读得到、标着别的项目、只是列不出的目录时，不挡这个项目。
+ * 缺标记、标记读不了、记忆根列不出这些分不出属于哪个项目的，照旧算没读全。
+ */
+function isListedFor(listing: WorkspaceDirListing, workspacePath: string): boolean {
+  const others = new Set((listing.unreadable ?? []).filter(u => u.workspacePath !== workspacePath).map(u => u.dir))
+  return listing.directoryNotes.every(n => !isIncompleteNote(n) || (n.code === 'dir-unreadable' && others.has(n.path)))
 }
 
 /** 一层（顶层或 .archive/）所属的记忆目录。 */
@@ -1034,10 +1044,10 @@ export class FileTable implements MemoryTable {
         if (isExpired(slot)) {
           if (!isLayerListed || !(await this.unchangedSince(slot))) continue
           // 历史先删、删干净了才删记忆文件，不留记忆没了、历史还在的样子；删不掉或拿不准就这条这次不清，下次维护再试
-          // 并进了另一条的：历史先搬到那条名下，搬不成这条这次不清
+          // 并成了另一条的版本的：先把它自己那一版放到那条名下，放不成或分不出那条在不在，这条这次不清；它更早的历史随它删
           // 这一层读不全、又有它的历史时两样都不做：坏掉的可能就是同 id 还在用的那份，历史是那份的
           if (!staying.has(record.id) && !(await this.isHistoryOwnerKnown(record.id, sd.dir, isLayerComplete))) continue
-          if (!staying.has(record.id) && !(await this.carryHistory(record, sd.dir))) continue
+          if (!staying.has(record.id) && !(await this.carryHistory(record))) continue
           if (!staying.has(record.id) && !(await this.removeExpiredHistory(record.id, sd.dir, isLayerComplete))) continue
           await this.removeFile(slot.filePath)
           purged.add(slot)
@@ -1161,20 +1171,37 @@ export class FileTable implements MemoryTable {
     return read.slots.some(slot => slot.record.id === id)
   }
 
-  /** 物理删除前把带去向的记忆的历史并过去（见 carryMergedHistory）。搬不成记一笔、返回 false。 */
-  private async carryHistory(record: MemoryRecord, dir: string): Promise<boolean> {
+  /**
+   * 物理删除前把并成版本的那一版放到去向那条名下（见 carryMergedHistory）。放不成、或分不出去向那条在不在，记一笔、返回 false，这条这次不清。
+   * 「没有」只在找的地方确实读全、确实没有时成立：去向那条可能就是读不出的那个文件、不认得的那个目录，当它不在就把那一版永久删了。
+   * 探测路径时抛的错（ELOOP、ENOTDIR、EACCES 等）不在回调里接，一并落到这里。
+   */
+  private async carryHistory(record: MemoryRecord): Promise<boolean> {
     try {
-      await carryMergedHistory(this.history, record, dir, async (id, scope) => {
+      await carryMergedHistory(this.history, record, async (id, scope) => {
         const slot = await this.locateSlot(id, scope)
         if (slot !== undefined) return layerOf(this.toLocated(slot))
-        // 没找到：确认那一层读得全才算没有。读不全时去向那条可能就是读不出的那个文件，不能当它不在把历史删了
-        const layer = scope.kind === 'global' ? this.globalDir : (await this.hintDirs(scope.workspacePath))[0]?.dir
-        if (layer !== undefined && (await this.holdsCopy(layer, id)) !== false) throw new Error(`${layer} 读不全，分不出记忆 ${id} 还在不在`)
+        const unsure = (where: string) => new Error(`${where}拿不准，分不出记忆 ${id} 还在不在`)
+        if (scope.kind === 'global') {
+          const probe = await probePath(this.globalDir)
+          if (probe.kind === 'broken-link' || (probe.kind === 'present' && (await this.holdsCopy(this.globalDir, id)) !== false)) throw unsure(`${this.globalDir} `)
+        } else {
+          let listing: WorkspaceDirListing | undefined
+          const dirs = await this.hintDirs(scope.workspacePath, undefined, read => { listing = read })
+          for (const { dir } of dirs) if ((await this.holdsCopy(dir, id)) !== false) throw unsure(`${dir} `)
+          // 标准目录的标记没对上、经清单找的：清单对这个项目要读全（列不出的目录不在 dirs 里，去向那条可能就在那里），
+          // 标准目录名那里还要确实什么都没有：清单认不出的三种要靠按路径查（标记改成别的路径、断链、点开头的丢了标记）
+          if (listing !== undefined && (!isListedFor(listing, scope.workspacePath) || (await probePath(join(this.opts.root, workspaceDirName(scope.workspacePath)))).kind !== 'missing')) {
+            throw unsure(`项目 ${scope.workspacePath} 的目录`)
+          }
+        }
+        // 最后确认记忆根还在：根是断链时，根下的全局目录、标准目录都探测成「不存在」；放在最后，查的途中被换掉也认得出
+        if ((await probePath(this.opts.root)).kind !== 'present') throw unsure(`记忆根 ${this.opts.root} `)
         return undefined
       })
       return true
     } catch (err) {
-      this.log.warn(`[plastic-memory] 一条并进别的记忆的历史版本没搬成，这条这次先不清（${describeError(err)}）`)
+      this.log.warn(`[plastic-memory] 记忆 ${record.id} 已并成另一条记忆的历史版本，这一版没能放到那条名下，这条这次先不清（${describeError(err)}）`)
       return false
     }
   }
@@ -2162,7 +2189,7 @@ export class FileTable implements MemoryTable {
       // 历史版本先于记忆文件删：中途断掉最多是记忆还在、历史没了，不会留下记忆已删、旧内容（可能带密钥）还在的历史。
       // 要删的是这一层和（按会话定位时）全局里这个 id 的全部副本，这几层的历史直接删；它以前住过的层也删。
       // 有哪一层删不掉或拿不准就在这里报错，记忆文件不动
-      if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record, slot.dir))) throw new Error(`记忆 ${id} 的历史版本没能并到它并入的那条名下，未删除`)
+      if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record))) throw new Error(`记忆 ${id} 并成的那一版没能放到它并入的那条名下，未删除`)
       await this.removeOwnedHistory(id, new Set(isScopeTarget(at) ? [slot.dir] : [slot.dir, this.globalDir]), true)
       await this.removeFile(slot.filePath)
       if (recent !== undefined && this.isJournaling()) {

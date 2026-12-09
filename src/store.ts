@@ -44,7 +44,7 @@ export interface DeleteOptions {
   at?: Scope
   /** 软删的时刻（updatedAt、deletedAt）：调用方有注入的时钟时传它，缺省取当前时间。 */
   now?: number
-  /** 物理删除带去向的记忆时，历史先并到去向那条名下（最近删除里的彻底删除）。密钥硬删不给。 */
+  /** 物理删除带去向的记忆时，并成版本的先把它那一版放到去向那条名下（最近删除里的彻底删除）。密钥硬删不给。 */
   isHistoryCarried?: boolean
 }
 

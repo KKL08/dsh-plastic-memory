@@ -136,7 +136,7 @@ export const memoryRecordSchema = z.object({
   lockedUntil: openValue.optional(),
   /**
    * 软删时记的去向：这条并进了哪条记忆（合并、并成版本）。开放取值，读取用 mergedIntoOf，形状不对的当没有。
-   * 它的历史版本在它物理删除时搬到去向那条名下；恢复时去掉这个字段。
+   * 它物理删除时，并成版本的只把它自己这一版放到去向那条名下（含密钥的不放），它的历史随它删；恢复时去掉这个字段。
    */
   mergedInto: openValue.optional(),
 })

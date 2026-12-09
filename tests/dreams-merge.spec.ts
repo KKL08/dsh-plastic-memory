@@ -189,7 +189,7 @@ describe('合并', () => {
     expect(prompt.user.split('\n')).toHaveLength(2)
   })
 
-  it('被合并方的历史版本并到存活那条名下、记着原 id；清扫之后搬到存活那条的历史里，读出来一样', async () => {
+  it('被合并方的历史不并过去：清扫前后存活那条都只有自己的历史，清扫后被合并方的历史随它删', async () => {
     await seed(THREE)
     const located = (await store.locate('mem_b', GLOBAL))!
     const b = located.record
@@ -197,13 +197,27 @@ describe('合并', () => {
     replies = [[MERGE_AB]]
     expect((await dream()).kind).toBe('completed')
     const shape = ({ versions }: Awaited<ReturnType<typeof historyWithMerged>>) => versions.map(v => [v.mergedFrom ?? null, v.record.content])
-    const before = shape(await historyWithMerged(store, (await store.locate('mem_a', GLOBAL))!))
-    expect(before).toEqual([['mem_b', '更早的说法']])
+    expect(shape(await historyWithMerged(store, (await store.locate('mem_a', GLOBAL))!))).toEqual([])
     clock = NOW + RETENTION_MS + 60_000
     await store.maintain(GLOBAL)
     expect(await store.get('mem_b', GLOBAL)).toBeUndefined()
+    expect((await store.history.list(layerOf(located), 'mem_b')).versions).toEqual([])
     const keeper = (await store.locate('mem_a', GLOBAL))!
-    expect(shape(await store.history.list(layerOf(keeper), 'mem_a'))).toEqual(before)
+    expect(shape(await store.history.list(layerOf(keeper), 'mem_a'))).toEqual([])
+  })
+
+  it('单撤梦境的合并组：被合并方回到在用、历史原样，存活那条的历史只有自己的', async () => {
+    const [, b] = await seed(THREE)
+    const located = (await store.locate('mem_b', GLOBAL))!
+    await store.history.write(layerOf(located), { versionId: 'v-early', record: { ...b!, content: '更早的说法' }, extras: {}, startedAt: NOW - 20_000, endedAt: NOW - 9_000, kind: STATE_CHANGE_VERSION, writes: [] })
+    const own = (await store.history.list(layerOf(located), 'mem_b')).versions
+    replies = [[MERGE_AB]]
+    expect((await dream()).kind).toBe('completed')
+    const forget = (await entryOf('run_1'))!.changes!.find(c => c.kind === 'forget')!
+    expect(await undo('run_1', forget.op)).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_b']) })
+    expect((await get('mem_b')).status).toBe('active')
+    expect((await store.history.list(layerOf(located), 'mem_b')).versions).toEqual(own)
+    expect((await historyWithMerged(store, (await store.locate('mem_a', GLOBAL))!)).versions.filter(v => v.mergedFrom !== undefined)).toEqual([])
   })
 
   it('这次运行合并过的存活那条不进后面的逐条整理；单撤这个合并组照样能撤，下次运行再整理它', async () => {

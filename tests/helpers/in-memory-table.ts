@@ -157,7 +157,7 @@ export class InMemoryTable implements MemoryTable {
       if (inArchive && record.status === 'active') record = { ...record, status: 'deleted' }
       if (record.status === 'deleted' && record.deletedAt === undefined) record = { ...record, deletedAt: now }
       if (inArchive && record.status === 'deleted' && record.deletedAt! < now - RETENTION_MS) {
-        await this.carryHistory(record, s.dir)
+        await this.carryHistory(record)
         this.slots.delete(s.filePath)
         continue
       }
@@ -193,8 +193,8 @@ export class InMemoryTable implements MemoryTable {
     if (!current) throw new RecordNotFoundError(id)
     return this.place(current, fn(byPosition(current)), isScopeTarget(from), removedCopies)
   }
-  private carryHistory(record: MemoryRecord, dir: string) {
-    return carryMergedHistory(this.history, record, dir, async (id, scope) => {
+  private carryHistory(record: MemoryRecord) {
+    return carryMergedHistory(this.history, record, async (id, scope) => {
       const found = await this.locate(id, scope)
       return found === undefined ? undefined : layerOf(found)
     })
@@ -203,7 +203,7 @@ export class InMemoryTable implements MemoryTable {
   async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, _op?: unknown, opts: { isHistoryCarried?: boolean; removedCopies?: Scope[] } = {}) {
     const current = await this.locate(id, at)
     if (!current || skipIf?.(current)) return false
-    if (opts.isHistoryCarried === true) await this.carryHistory(current.record, current.dir)
+    if (opts.isHistoryCarried === true) await this.carryHistory(current.record)
     // 与 FileTable 同语义：可见集合（global + 该记录目录）里同 id 的其余副本一并删除；给作用域时只删该目录里的
     for (const s of this.slots.values()) {
       if (s.record.id === id && ((!isScopeTarget(at) && s.dir === this.globalDir) || s.dir === current.dir)) {

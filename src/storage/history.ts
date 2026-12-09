@@ -1,7 +1,8 @@
 import type { Dirent } from 'node:fs'
 import { mkdir, readdir, readFile, rm, rmdir, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { isDateMs, mergedIntoOf, type MemoryRecord } from '../record-schema.ts'
+import { isDateMs, mergedIntoOf, type MemoryRecord, type MergedInto } from '../record-schema.ts'
+import { hasSecret } from '../secrets.ts'
 import { GLOBAL_SCOPE_KEY, scopeOfLedger, type Scope } from '../scope.ts'
 import { linkExclusive } from './exclusive-link.ts'
 import { decodeFile, encodeRecord, type FileLocation } from './frontmatter.ts'
@@ -33,8 +34,8 @@ export interface HistoryVersion {
   sessionId?: string
   writes: VersionWrite[]
   /**
-   * 并进来的版本：原来那条记忆的 id 和作用域键（版本里的记录还是它）。自己的版本没有这两项。搬进来时写进文件；
-   * 没写的（解析不了、原样搬来的）读出时按记录 id 和所在目录对不上来认。
+   * 并进来的版本：原来那条记忆的 id 和作用域键（版本里的记录还是它）。自己的版本没有这两项。放进来时写进文件；
+   * 没写的（解析不了、以前原样搬来的）读出时按记录 id 和所在目录对不上来认。
    */
   mergedFrom?: string
   mergedFromScope?: string
@@ -55,21 +56,31 @@ export function layerOf(found: Pick<LocatedRecord, 'dir' | 'record'>): HistoryLa
 }
 
 /**
- * 物理删除一条带去向的记忆之前，把它的历史并到去向那条名下；并成版本的，它自己先成一版。locate 给出去向那条所在的层：
- * 按记下的作用域找，确定那里没有再到全局找一次（期间被提升）；都确定没有就什么都不搬，历史随它一起删。能重复执行。
+ * 物理删除一条并成了别的记忆的版本的记忆之前，把它自己这一版放到去向那条名下；它更早的历史不搬，随它一起删。
+ * 去向是「合并」的、含密钥的什么都不放（versionToPlace，判的是调用方读到的这份当前内容）。
+ * locate 给出去向那条所在的层：按记下的作用域找，确定那里没有再到全局找一次（期间被提升）；都确定没有就不放。能重复执行。
  * locate 分不出「没有」和「读不出」时要抛错：读不出不能当成没有，这条这次不清。
  */
 export async function carryMergedHistory(
-  history: VersionHistory, record: MemoryRecord, fromDir: string, locate: (id: string, scope: Scope) => Promise<HistoryLayer | undefined>,
+  history: VersionHistory, record: MemoryRecord, locate: (id: string, scope: Scope) => Promise<HistoryLayer | undefined>,
 ): Promise<void> {
-  const into = mergedIntoOf(record)
+  // 在找去向那条之前判：含密钥的不留这一版，也就不必等去向那条读得出
+  const into = versionToPlace(record)
   if (into === undefined) return
   const exact = scopeOfLedger(into.scopeKey)
   const home = (await locate(into.id, exact)) ?? (exact.kind === 'global' ? undefined : await locate(into.id, { kind: 'global' }))
   if (home === undefined) return
-  // 并成版本的：它自己先成一版。排他地放，上次搬到一半留下的同一版不会多出来
-  if (into.as === 'version') await history.place(home, into.id, versionOfMerged(record))
-  await history.absorb({ dir: fromDir, memoryId: record.id, scopeKey: scopeKeyOfRecord(record) }, { dir: home.dir, memoryId: into.id })
+  // 排他地放，上次放到一半留下的同一版不会多出来
+  await history.place(home, into.id, versionOfMerged(record))
+}
+
+/**
+ * 这条记忆物理删除时会不会把它自己这一版放到去向那条名下：去向是「并成版本」、内容不含密钥（疑似、高危两级都算）时给出去向，否则 undefined。
+ * 物理删除（carryMergedHistory）和读历史时虚拟列出（historyWithMerged）共用这一个判定，列出来的就是会放过去的。
+ */
+export function versionToPlace(record: MemoryRecord): MergedInto | undefined {
+  const into = mergedIntoOf(record)
+  return into?.as === 'version' && !hasSecret(record) ? into : undefined
 }
 
 const scopeKeyOfRecord = (r: Pick<MemoryRecord, 'scope' | 'workspacePath'>) => (r.scope === 'global' ? GLOBAL_SCOPE_KEY : r.workspacePath ?? '')
@@ -126,11 +137,6 @@ export interface VersionHistory {
    * 同名且内容相同的去掉源头那份，同名不同内容的换一个版本 id。能重复执行：源头已经没有就什么都不做。
    */
   move(fromDir: string, toDir: string, memoryId: string): Promise<void>
-  /**
-   * 把一条记忆的全部历史版本并到另一条名下（合并进另一条，被合并方物理删除时做）。读得出的版本写上来源（原记忆的 id 和作用域键）再放过去，
-   * 读不出的文件原样搬。占名规则同 place；能重复执行，源头已经没有就什么都不做。
-   */
-  absorb(from: { dir: string; memoryId: string; scopeKey: string }, to: { dir: string; memoryId: string }): Promise<void>
   /** 这一层里有历史版本的记忆 id。 */
   memoryIds(dir: string): Promise<string[]>
 }
@@ -347,35 +353,6 @@ export class FileVersionHistory implements VersionHistory {
     const tmp = join(dir, `${version.versionId}.md.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`)
     await writeFile(tmp, encodeVersion(version), 'utf8')
     await this.transfer(tmp, dir, version.versionId)
-  }
-
-  async absorb(from: { dir: string; memoryId: string; scopeKey: string }, to: { dir: string; memoryId: string }): Promise<void> {
-    const source = this.dirOf(from, from.memoryId)
-    const target = this.dirOf(to, to.memoryId)
-    if (source === target) return
-    let names: string[]
-    try {
-      names = await readdir(source)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw err
-    }
-    await mkdir(target, { recursive: true })
-    const loc: FileLocation = from.scopeKey === GLOBAL_SCOPE_KEY ? { scope: 'global' } : { scope: 'workspace', workspacePath: from.scopeKey }
-    for (const name of names) {
-      const versionId = VERSION_FILE_RE.exec(name)?.[1]
-      // 不是版本文件的（写到一半的临时文件）不搬，留给删除清掉
-      if (versionId === undefined) continue
-      const path = join(source, name)
-      const version = await readFile(path, 'utf8').then(raw => decodeVersion(raw, path, versionId, loc), () => undefined)
-      // 读不出、解不开的原样搬；读得出的写上来源：同 id 的另一份副本并进来时，凭记录 id 认不出它是并进来的
-      if (version === undefined) await this.transfer(path, target, versionId)
-      else {
-        await this.place({ dir: to.dir, loc }, to.memoryId, { ...version, mergedFrom: version.mergedFrom ?? from.memoryId, mergedFromScope: version.mergedFromScope ?? from.scopeKey })
-        await rm(path, { force: true })
-      }
-    }
-    await rmdir(source).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY') throw err })
   }
 
   /**

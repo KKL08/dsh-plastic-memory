@@ -82,9 +82,9 @@ async function blockHistoryDir(dir: string, id: string) {
   await writeFile(historyDir(dir, id), '不是目录')
 }
 
-async function mergedAway(e: Env, from: MemoryRecord, into: MemoryRecord) {
-  const mergedInto = { id: into.id, scopeKey: into.workspacePath ?? 'global', as: 'merge' as const }
-  expect(await e.store.softDeleteUnlessSecret(from, { at: scopeAt(from.workspacePath), now: e.now(), mergedInto })).toBe('deleted')
+async function mergedAway(e: Env, from: MemoryRecord, into: MemoryRecord, as: 'merge' | 'version' = 'merge') {
+  const mergedInto = { id: into.id, scopeKey: into.workspacePath ?? 'global', as, ...(as === 'version' ? { endedAt: e.now() } : {}) }
+  expect(await e.store.softDeleteUnlessSecret(from, { at: scopeAt(from.workspacePath), now: e.now(), mergedInto, isSecret: () => false })).toBe('deleted')
 }
 
 const linesOf = (text: string) => text.split('\n')
@@ -193,7 +193,7 @@ describe('按 id 列历史版本', () => {
     expect((await search(e, { id: m.id, history: true, scope: 'workspace' })).noteCode).toBe('no-workspace')
   })
 
-  it('合并过别的记忆：被合并方软删期间和物理删除之后列出的版本一样，并进来的标出原记忆 id', async () => {
+  it('合并过别的记忆：被合并方软删期间和物理删除之后都只列保留方自己的版本', async () => {
     const e = env()
     const keeper = await made(e, { name: '留下的', content: '甲一' })
     await changeState(e, keeper, '甲二', '甲换了')
@@ -202,12 +202,26 @@ describe('按 id 列历史版本', () => {
     await mergedAway(e, gone, keeper)
     const shape = async () => (await search(e, { id: keeper.id, history: true })).history!.versions.map(v => [v.versionId, v.endedAt, v.reason, v.mergedFrom ?? null])
     const during = await shape()
-    expect(during.map(([, , reason, from]) => [reason, from])).toEqual([['乙换了', gone.id], ['甲换了', null]])
-    expect(renderSearchResult(await search(e, { id: keeper.id, history: true }))).toContain(gone.id)
+    expect(during.map(([, , reason, from]) => [reason, from])).toEqual([['甲换了', null]])
+    expect(renderSearchResult(await search(e, { id: keeper.id, history: true }))).not.toContain(gone.id)
     e.clock.now += RETENTION_MS + MINUTE
     await e.store.maintain(scopeAt(WS))
     expect(await e.store.get(gone.id, scopeAt(WS))).toBeUndefined()
     expect(await shape()).toEqual(during)
+  })
+
+  it('并成版本的被替代方含疑似密钥：历史模式不列它那一版，也读不到；不含的对照照列', async () => {
+    const e = env()
+    const keeper = await made(e, { name: '留下的', content: '甲一' })
+    const plainKeeper = await made(e, { name: '留下的对照', content: '丙一' })
+    const secret = await made(e, { name: '含密钥的', content: 'api_key = TESTONLYqwertyuiop1234' })
+    const plain = await made(e, { name: '不含的', content: '丁一' })
+    await mergedAway(e, secret, keeper, 'version')
+    await mergedAway(e, plain, plainKeeper, 'version')
+    expect((await search(e, { id: keeper.id, history: true })).history!.versions).toEqual([])
+    expect((await search(e, { id: plainKeeper.id, history: true })).history!.versions.map(v => v.mergedFrom)).toEqual([plain.id])
+    const versionId = (await search(e, { id: plainKeeper.id, history: true })).history!.versions[0]!.versionId
+    expect((await search(e, { id: keeper.id, version: versionId })).noteCode).toBe('version-not-found')
   })
 
   it('变化原因带换行、标题行和代码围栏：每版仍是一行，不改变外层结构', async () => {
@@ -308,20 +322,20 @@ describe('按版本标识读一版', () => {
     expect((await search(e, { id: m.id, version: listed!.versionId })).noteCode).toBe('version-not-found')
   })
 
-  it('读并进来的那一版：被合并方软删期间和物理删除之后读到的一样', async () => {
+  it('读并进来的那一版：被替代方软删期间和物理删除之后读到的一样，是它软删前的样子', async () => {
     const e = env()
     const keeper = await made(e, { name: '留下的', content: '甲一' })
     await changeState(e, keeper, '甲二', '甲换了')
     const gone = await made(e, { name: '并进去的', content: '乙一', scope: 'workspace', workspacePath: WS })
     await changeState(e, gone, '乙二', '乙换了')
-    await mergedAway(e, gone, keeper)
+    await mergedAway(e, gone, keeper, 'version')
     const merged = (await search(e, { id: keeper.id, history: true })).history!.versions.find(v => v.mergedFrom === gone.id)!
     const read = async () => {
       const r = await search(e, { id: keeper.id, version: merged.versionId })
       return [r.hits.map(h => h.content), r.version?.mergedFrom]
     }
     const during = await read()
-    expect(during).toEqual([['乙一'], gone.id])
+    expect(during).toEqual([['乙二'], gone.id])
     e.clock.now += RETENTION_MS + MINUTE
     await e.store.maintain(scopeAt(WS))
     expect(await read()).toEqual(during)
@@ -485,7 +499,7 @@ describe('普通检索结果标历史版本数', () => {
     await changeState(e, keeper, '部署方式甲二', '甲换了')
     const gone = await made(e, { name: '并进去的', content: '乙一', scope: 'workspace', workspacePath: WS })
     await changeState(e, gone, '乙二', '乙换了')
-    await mergedAway(e, gone, keeper)
+    await mergedAway(e, gone, keeper, 'version')
     expect((await search(e, { query: '部署方式' })).hits.find(h => h.id === keeper.id)!.versionCount).toBe(1)
     expect((await search(e, { id: keeper.id, history: true })).history!.total).toBe(2)
   })

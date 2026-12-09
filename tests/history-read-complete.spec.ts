@@ -146,7 +146,7 @@ describe('连同并进来的一起读：读没读全', () => {
     expect(await e.store.softDeleteUnlessSecret(from, { at: scopeAt(from.workspacePath), now: e.now(), mergedInto })).toBe('deleted')
   }
 
-  it('自己和并进来的都读得全时为真；并进来的那条的历史里有解析不了的文件时整体读不全，读得出的照常给出', async () => {
+  it('被合并方的历史不列、不读：它的历史里有解析不了的文件时，保留方的历史仍读全，只有自己那一版', async () => {
     const e = env()
     const keeper = await withVersion(e, { name: '留下的' })
     const gone = await withVersion(e, { name: '并进去的', scope: 'workspace', workspacePath: WS })
@@ -154,11 +154,11 @@ describe('连同并进来的一起读：读没读全', () => {
     const located = () => e.store.locate(keeper.id, { kind: 'global' }).then(f => f!)
     const whole = await historyWithMerged(e.store, await located())
     expect(whole.isComplete).toBe(true)
-    expect(whole.versions).toHaveLength(2)
+    expect(whole.versions).toHaveLength(1)
     await putGarbage(wsDir(), gone.id)
-    const partial = await historyWithMerged(e.store, await located())
-    expect(partial.isComplete).toBe(false)
-    expect(partial.versions).toHaveLength(2)
+    const after = await historyWithMerged(e.store, await located())
+    expect(after.isComplete).toBe(true)
+    expect(after.versions).toHaveLength(1)
   })
 
   it('自己这份历史读不全：整体读不全', async () => {

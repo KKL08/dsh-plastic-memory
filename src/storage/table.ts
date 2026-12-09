@@ -286,7 +286,7 @@ export interface MemoryTable {
   /** 物理删除（含 .archive/ 里的文件）；at 同 update，清副本见 LocateTarget。
    *  召回统计行只在哪个作用域都没有这个 id 了才清。skipIf：对锁内定位到的当前文件求值，为真就不删、返回 false。 */
   delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, op?: WriteOp, opts?: {
-    /** 带去向的记忆：历史先并到去向那条名下再删（最近删除里的彻底删除）。密钥硬删不给。 */
+    /** 带去向的记忆：并成版本的先把它那一版放到去向那条名下再删（最近删除里的彻底删除）。密钥硬删不给。 */
     isHistoryCarried?: boolean
     /** 给了就记进这次连带物理删掉的同 id 其余副本所在的作用域（同 update 的 removedCopies）。 */
     removedCopies?: Scope[]
