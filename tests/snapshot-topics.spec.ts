@@ -159,7 +159,7 @@ describe('类型的「怎么用」跟着注入的样子写', () => {
   })
 })
 
-describe('索引里的名字和解析不了的文件', () => {
+describe('索引里的名字和读不出来的文件', () => {
   it('手改的主题起名「未整理」：注入里加「（同名主题）」区分，固定在最后的「未整理」不变', () => {
     const recs = [record({ id: 'n_a' }), record({ id: 'n_b' })]
     const { text } = assembleSnapshot({ ...base, records: recs, workspacePath: undefined, indexes: { global: index([['未整理', '手改的', ['n_a']]], ['n_b']) } })
@@ -167,19 +167,19 @@ describe('索引里的名字和解析不了的文件', () => {
     expect(heads).toEqual(['### 未整理（同名主题）（1 条）：手改的', '### 未整理（1 条）'])
   })
 
-  it('有解析不了的记忆文件时，索引区开头说明条数可能偏少；没有时不出', () => {
+  it('有读不出来的记忆文件时，索引区开头说明条数可能偏少；没有时不出', () => {
     const recs = [record({ id: 'q_a' })]
-    const note = '有 2 个记忆文件这次解析不了，下面的条数可能偏少。'
+    const note = '有 2 个记忆文件这次读不出来，下面的条数可能偏少。'
     const r = assembleSnapshot({ ...base, records: recs, workspacePath: undefined, quarantinedCount: 2 })
     const at = lines(r.text).indexOf(note)
     expect(at).toBeGreaterThan(-1)
     expect(at).toBeLessThan(lines(r.text).indexOf('## 全局记忆 · 主题目录'))
-    expect(assembleSnapshot({ ...base, records: recs, workspacePath: undefined }).text).not.toContain('解析不了')
+    expect(assembleSnapshot({ ...base, records: recs, workspacePath: undefined }).text).not.toContain('读不出来')
   })
 
   it('这句说明是必留行：严格模式上限为 0 时也在', () => {
     const r = assembleSnapshot({ ...base, records: [record({ id: 'q_a' })], workspacePath: undefined, quarantinedCount: 1, budget: 0, overflow: 'strict' })
-    expect(r.text).toContain('有 1 个记忆文件这次解析不了，下面的条数可能偏少。')
+    expect(r.text).toContain('有 1 个记忆文件这次读不出来，下面的条数可能偏少。')
   })
 })
 

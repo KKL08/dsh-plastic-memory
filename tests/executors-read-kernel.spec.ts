@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -8,7 +8,7 @@ import { SidecarStore } from '../src/storage/sidecar.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, INDEX_FILE, STATE_DIR, WORKSPACE_MARKER, deriveFileId, workspaceDirName } from '../src/storage/paths.ts'
 import { MemoryStore } from '../src/store.ts'
-import { SnapshotCache } from '../src/runtime.ts'
+import { SnapshotCache, prereadSnapshot } from '../src/runtime.ts'
 import { COLD_START_TEXT, coldStartUnparseableText } from '../src/snapshot.ts'
 import { executeSearch, renderSearchResult } from '../src/tools/search.ts'
 import { executeHealth, renderHealthResult, type HealthToolDeps } from '../src/tools/health.ts'
@@ -349,7 +349,7 @@ describe('执行器走按范围读取与两级定位', () => {
     expect(scanAll.directoryNotes.map(n => n.code)).toEqual(expect.arrayContaining([MARKER_MISSING, DIR_UNREADABLE]))
   })
 
-  it('冷启动文案：可见集合为空且无隔离文件才说记忆库为空；有隔离文件说「有 N 个文件无法解析」', async () => {
+  it('冷启动文案：可见集合为空且无隔离文件才说记忆库为空；有隔离文件说「有 N 个文件读不出来」，用户要求时帮着修', async () => {
     const h = harness()
     await writeRaw(wsDir(OTHER), 'obad.md', '没有 frontmatter\n', OTHER)   // 别的项目的坏文件不在可见集合
     expect(await h.assemble()).toBe(COLD_START_TEXT)
@@ -358,8 +358,52 @@ describe('执行器走按范围读取与两级定位', () => {
     await writeRaw(globalDir(), 'bad2.md', '没有 frontmatter\n')
     const text = await h.assemble()
     expect(text).toBe(coldStartUnparseableText(2))
-    expect(text).toContain('有 2 个文件无法解析')
+    expect(text).toContain('记忆目录里有 2 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因；用户要求处理时就帮着修，用户没提起时在合适的时机提醒一次。')
     expect(text).not.toContain('记忆库当前为空')
+  })
+
+  it('项目里唯一的记忆文件是断掉的链接：注入说有 1 个文件读不出来，不说记忆库为空', async () => {
+    const h = harness()
+    await ensureDir(wsDir(WS), WS)
+    await symlink(join(root, 'offline.md'), join(wsDir(WS), 'linked.md'))
+    const text = await h.assemble()
+    expect(text).toBe(coldStartUnparseableText(1))
+    expect(text).toContain('记忆目录里有 1 个文件读不出来')
+    expect(text).not.toContain('记忆库当前为空')
+  })
+
+  it('有可用记忆、另有一个断掉的链接：索引区开头说有 1 个记忆文件这次读不出来', async () => {
+    const h = harness()
+    await writeMem(wsDir(WS), 'ok.md', wsRec({ id: 'mem_ok', name: '可用的一条' }), WS)
+    await symlink(join(root, 'offline.md'), join(wsDir(WS), 'linked.md'))
+    expect((await h.assemble())!.split('\n')).toContain('有 1 个记忆文件这次读不出来，下面的条数可能偏少。')
+  })
+
+  it.each([
+    ['被删掉', (link: string) => rm(link)],
+    ['换回正常的记忆文件', async (link: string) => {
+      await rm(link)
+      await writeFile(link, encodeRecord(wsRec({ id: 'mem_back', name: '换回来的' }), {}))
+    }],
+  ])('断链在读取之后、注入计数之前%s：不计，和待处理卡同一口径', async (_name, change) => {
+    const h = harness()
+    await writeMem(wsDir(WS), 'ok.md', wsRec({ id: 'mem_ok', name: '可用的一条' }), WS)
+    const link = join(wsDir(WS), 'linked.md')
+    await symlink(join(root, 'offline.md'), link)
+    const readRaw = h.store.readRaw.bind(h.store)
+    let isChanged = false
+    h.store.readRaw = async (scope, opts) => {
+      const read = await readRaw(scope, opts)
+      if (!isChanged && read.listedUnread?.includes(link) === true) {
+        isChanged = true
+        await change(link)
+      }
+      return read
+    }
+    const { quarantinedCount } = await prereadSnapshot(h.store, WS)
+    // 前提：读取时确实列出了它、没读成，返回之前才变
+    expect(isChanged).toBe(true)
+    expect(quarantinedCount).toBe(0)
   })
 
   it('过期（validTo 已过）的 active 文件留在顶层、不注入不检索；expired finding 建议文案同时给出「延长 validTo」和「memory_forget」', async () => {

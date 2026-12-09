@@ -9,6 +9,7 @@ import { scopeCacheKey, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { dirname, join } from 'node:path'
 import { SECRET_MASK, exposedPath, maskSecrets } from '../secrets.ts'
+import { classifyListedUnread } from '../storage/listed-unread.ts'
 import { byPosition, resolveDuplicates, resolveLiveFirst, type DirectoryNote, type LocatedRecord, type QuarantineEntry, type WorkspaceDirListing } from '../storage/table.ts'
 import { readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
@@ -45,8 +46,9 @@ export async function prereadScopes(
       continue
     }
     read.push(...r.records)
-    quarantined.set(scopeCacheKey(scope), r.quarantined)
-    // 有读不了的目录：这个作用域这次没读全。读不出的文件（坏文件）规则层另有提示，不算没读全，否则这个范围永远查不全
+    // 列得出、没读成的（断掉的链接、不是普通文件）和坏文件走同一套提示：待处理卡、扣分、体检的保守判断
+    quarantined.set(scopeCacheKey(scope), [...r.quarantined, ...await classifyListedUnread(r.listedUnread ?? [])])
+    // 有读不了的目录：这个作用域这次没读全。读不出的文件（坏文件、断链）规则层另有提示，不算没读全，否则这个范围永远查不全
     if (r.directoryNotes.some(n => n.code === 'dir-unreadable')) unread.add(scopeCacheKey(scope))
     const byPath = new Map(r.records.map(l => [l.filePath, l]))
     directoryNotes.push(...r.directoryNotes.map(n => maskNote(n, byPath.get(n.path))))

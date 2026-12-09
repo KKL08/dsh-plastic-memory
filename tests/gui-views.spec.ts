@@ -1,9 +1,10 @@
 import { sidecarSchemas, createPluginEnv } from './helpers/plugin-env.ts'
 import { storeEvidence } from './helpers/copy-evidence.ts'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { defaultRootLock } from '../src/storage/root-lock.ts'
@@ -244,6 +245,99 @@ describe('待处理视图：体检关闭', () => {
     const calm = await collectGlobalViews({ ...h.sourceDeps, isGovernanceEnabled: () => false })
     expect(calm.pending.items.map(i => i.kind)).toEqual(['unreadable-file'])
     expect(calm.pending.dot).toBe('none')
+  })
+})
+
+describe('待处理视图：断掉的链接、不是普通文件的路径', () => {
+  /** 项目目录里放一个记忆文件链接，指向记忆根外面一个现在不在的文件（相对目标）。返回链接路径和目标的绝对路径。 */
+  async function brokenLink(h: ReturnType<typeof harness>) {
+    await h.store.create(w({ id: 'mem_a', name: 'A' }))
+    const link = join(wsDir(), 'linked.md')
+    await symlink(`../../${basename(root)}-outside/linked.md`, link)
+    // 原因里的目标按链接所在目录的真实位置算（临时目录本身可能经过符号链接）
+    const outside = `${await realpath(root)}-outside`
+    return { link, outside, target: join(outside, 'linked.md') }
+  }
+  const unreadableItems = (pending: { items: PendingItem[] }) => pending.items.filter(i => i.kind === 'unreadable-file')
+
+  it('记忆文件是断链：出一张读不出的文件卡，原因写完整路径和目标；视图标出有读不出的文件；链接修好后卡消失', async () => {
+    const h = harness()
+    const { link, outside, target } = await brokenLink(h)
+    const { pending, library } = await h.views()
+    expect(unreadableItems(pending)).toEqual([{
+      kind: 'unreadable-file', level: 'must-fix', layer: { kind: 'workspace', workspacePath: WS }, filePath: link,
+      relativePath: `${workspaceDirName(WS)}/linked.md`,
+      error: `符号链接指向的文件不在 / Symbolic link target is missing：${link} → ${target}`,
+    }])
+    expect(library.hasUnreadFiles).toBe(true)
+
+    await mkdir(outside)
+    try {
+      await writeFile(target, encodeRecord(w({ id: 'mem_linked', name: '链接那头' }), {}))
+      const fixed = await h.views()
+      expect(unreadableItems(fixed.pending)).toEqual([])
+      expect(fixed.library.hasUnreadFiles).toBe(false)
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('体检关闭时断链的卡照样出', async () => {
+    const h = harness()
+    const { link } = await brokenLink(h)
+    const off = await collectGlobalViews({ ...h.sourceDeps, isGovernanceEnabled: () => false })
+    expect(unreadableItems(off.pending).map(i => i.kind === 'unreadable-file' && i.filePath)).toEqual([link])
+  })
+
+  it('命名管道、指向命名管道的链接：各出一张卡，原因是「不是普通文件」', async () => {
+    const h = harness()
+    await h.store.create(w({ id: 'mem_a', name: 'A' }))
+    const pipe = join(wsDir(), 'pipe.md')
+    const pipeLink = join(wsDir(), 'pipe-link.md')
+    execFileSync('mkfifo', [pipe])
+    await symlink('pipe.md', pipeLink)
+    const { pending } = await h.views()
+    // 卡的先后跟读目录的次序走，不是要比的东西：按路径排好再比
+    expect(unreadableItems(pending).map(i => i.kind === 'unreadable-file' && [i.filePath, i.error]).sort()).toEqual([
+      [pipeLink, `不是普通文件 / Not a regular file：${pipeLink}`],
+      [pipe, `不是普通文件 / Not a regular file：${pipe}`],
+    ])
+  })
+
+  it.each([
+    ['列出之后、预读复查之前被删掉', (link: string) => rm(link)],
+    ['列出之后、预读复查之前换回正常的记忆文件', async (link: string) => {
+      await rm(link)
+      await writeFile(link, encodeRecord(w({ id: 'mem_back', name: '换回来的' }), {}))
+    }],
+  ])('断链%s：不出卡，视图不标读不出的文件', async (_name, change) => {
+    const h = harness()
+    const { link } = await brokenLink(h)
+    const readRaw = h.store.readRaw.bind(h.store)
+    let isChanged = false
+    h.store.readRaw = async (scope, opts) => {
+      const read = await readRaw(scope, opts)
+      if (!isChanged && read.listedUnread?.includes(link) === true) {
+        isChanged = true
+        await change(link)
+      }
+      return read
+    }
+    const { pending, library } = await h.views()
+    // 前提：读取时确实列出了它、没读成，返回之前才变
+    expect(isChanged).toBe(true)
+    expect(unreadableItems(pending)).toEqual([])
+    expect(library.hasUnreadFiles).toBe(false)
+  })
+
+  it('链接成环：读文件时就报错，照旧是一张读不出的文件卡，原因是系统原话', async () => {
+    const h = harness()
+    await h.store.create(w({ id: 'mem_a', name: 'A' }))
+    const loop = join(wsDir(), 'loop.md')
+    await symlink('loop.md', loop)
+    const [item] = unreadableItems((await h.views()).pending)
+    expect(item).toMatchObject({ kind: 'unreadable-file', filePath: loop })
+    expect(item!.kind === 'unreadable-file' && item!.error).toMatch(/^ELOOP: /)
   })
 })
 

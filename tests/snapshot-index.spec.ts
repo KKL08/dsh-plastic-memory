@@ -96,7 +96,7 @@ describe('注入索引区的两轮预算', () => {
 
   it('开头的说明行必留、排在最前，计入用量，挤掉的是后面主题的成员行', () => {
     const scopes = [scope('## 全局', topic('甲', 2), pinned(1))]
-    const preface = '有 1 个记忆文件这次解析不了'
+    const preface = '有 1 个记忆文件这次读不出来'
     const without = planIndexArea(scopes, 10_000, opts)
     const limit = Math.ceil(without.tenths / 10)
     const plan = planIndexArea(scopes, limit, { ...opts, preface })

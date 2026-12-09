@@ -191,7 +191,7 @@ export const pendingZh = {
   'pending.overflow.saveFailed': '没有保存成功，再试一次。',
 
   'pending.unreadable.title': '有个文件读不出来',
-  'pending.unreadable.body': '这个文件现在读不出来，里面的记忆不会带入对话。打开文件改好格式后，下次打开记忆页时这条提醒会消失，记忆恢复带入。',
+  'pending.unreadable.body': '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。这个范围开着记忆梦境的话，梦境也可能暂停到修好为止。',
   'pending.unreadable.open': '打开文件',
   'pending.unreadable.revealMac': '在访达中显示',
   'pending.unreadable.revealOther': '在文件夹中显示',
@@ -705,7 +705,7 @@ export const pendingEn: Record<keyof typeof pendingZh, string> = {
   'pending.overflow.saveFailed': 'Could not save. Try again.',
 
   'pending.unreadable.title': 'A file could not be read',
-  'pending.unreadable.body': 'This file cannot be read right now, so the memories in it are not brought into conversations. Open the file and fix its format; the next time you open the memory page, this reminder goes away and the memories are brought in again.',
+  'pending.unreadable.body': 'This file cannot be read, so the memories in it are not brought into conversations for now. The reason is shown above. You can fix it yourself based on the reason, or ask the agent to fix it in a chat; it may ask for your permission first, and only makes the change after you approve. Once it is fixed, reopen the memory page and this reminder goes away. If Brewing Dreams is on for this scope, it may also pause until this is fixed.',
   'pending.unreadable.open': 'Open file',
   'pending.unreadable.revealMac': 'Show in Finder',
   'pending.unreadable.revealOther': 'Show in folder',

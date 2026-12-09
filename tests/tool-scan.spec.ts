@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -194,6 +194,19 @@ describe('executeScan 单层模式', () => {
     // malformed 无对应记录，memoryIds 为空，不进 problemIds——mem_ok 仍算 clean
     expect(r.stats.clean).toBe(1)
     expect(r.stats.issues).toBe(1)
+  })
+
+  it('规则层扫描对断掉的记忆文件链接写出 malformed 发现：说明带完整路径和原因，建议是用户要求时帮着处理、删除前先确认', async () => {
+    const { root, store } = await fileBackedStore({})
+    await mkdir(join(root, GLOBAL_DIR), { recursive: true })
+    const link = join(root, GLOBAL_DIR, 'linked.md')
+    await symlink(join(root, 'gone.md'), link)
+    const r = await scanSingle({ layers: 'rule' }, makeDeps({ store }))
+    const malformed = r.findings.filter(f => f.type === 'malformed')
+    expect(malformed.map(f => f.summary)).toEqual([`记忆文件读不出：符号链接指向的文件不在 / Symbolic link target is missing：${link} → ${join(root, 'gone.md')}`])
+    expect(malformed[0]!.suggestedAction).toContain('用户要求处理时')
+    expect(malformed[0]!.suggestedAction).toContain('先向用户确认')
+    expect(malformed[0]!.suggestedAction).toContain('提醒一次')
   })
 
   it('手建文件的 supersedes 里写着密钥：孤儿说明遮盖它，扫描结果和渲染文字里都没有明文', async () => {

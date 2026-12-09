@@ -5,7 +5,7 @@ import { scopeCacheKey, type Scope } from '../src/scope.ts'
 import { MemoryStore } from '../src/store.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
@@ -15,6 +15,8 @@ import type { PendingDecision, ScanCacheEntry, Finding } from '../src/governance
 import { record } from './helpers/record.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
+import { FAKE_SECRET } from './helpers/secrets.ts'
+import { maskDiagnostic } from '../src/secrets.ts'
 
 function semantic(type: Finding['type'], memoryIds: string[]): Finding {
   return { type, layer: 'semantic', severity: 'info', memoryIds, summary: '', suggestedAction: '' }
@@ -130,6 +132,71 @@ describe('scoreScope 归属规则', () => {
       expect((await score(deps, { kind: 'global' }, 200)).health.counts.malformed).toBe(1)
       // 项目的预读同时读了 global，global 的坏文件不算进本项目（不跨作用域重复扣分）
       expect((await score(deps, { kind: 'workspace', workspacePath: '/p' }, 200)).health.counts.malformed).toBe(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('全局里一个断掉的记忆文件链接：malformed 计 1、分数和只有一个坏文件时相同；说明写一次路径和原因，建议是用户要求时帮着处理、删除前先确认', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-scope-'))
+    try {
+      await mkdir(join(root, GLOBAL_DIR), { recursive: true })
+      const fileBacked = (): Fixture => ({ ...makeDeps(), store: new MemoryStore(new FileTable({ root, stats: new InMemoryKvTable<RecallStats>() }), undefined, new InMemoryBatchKvTable()) })
+      const bad = join(root, GLOBAL_DIR, 'bad.md')
+      await writeFile(bad, '没有 frontmatter\n')
+      const withBadFile = await score(fileBacked(), { kind: 'global' }, 200)
+      await rm(bad)
+      const link = join(root, GLOBAL_DIR, 'linked.md')
+      await symlink(join(root, 'gone.md'), link)
+      const r = await score(fileBacked(), { kind: 'global' }, 200)
+      expect(r.health.counts.malformed).toBe(1)
+      // 前提：坏文件确实扣了分
+      expect(withBadFile.health.score).toBeLessThan(100)
+      expect(r.health.score).toBe(withBadFile.health.score)
+      const [finding] = r.ruleFindings.filter(f => f.type === 'malformed')
+      expect(finding!.summary).toBe(`记忆文件读不出：符号链接指向的文件不在 / Symbolic link target is missing：${link} → ${join(root, 'gone.md')}`)
+      expect(finding!.suggestedAction).toContain('用户要求处理时')
+      expect(finding!.suggestedAction).toContain('或用 memory_save 重建这条记忆（重建后原来那个文件还在，要删掉它，删除前先向用户确认）')
+      expect(finding!.suggestedAction).toContain('先向用户确认')
+      expect(finding!.suggestedAction).toContain('提醒一次')
+      expect(finding!.suggestedAction).not.toContain('请用户处理')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['形似 API key 的串', `deploy-${FAKE_SECRET.sk}.md`],
+    ['api_key=…', 'api_key=abcd1234efgh5678ijkl.md'],
+    ['password=…', 'password=hunter2hunter2.md'],
+  ])('断链的文件名里带疑似密钥（%s）：说明里遮过的路径只出现一次，没有原样的密钥', async (_shape, name) => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-scope-'))
+    try {
+      await mkdir(join(root, GLOBAL_DIR), { recursive: true })
+      const link = join(root, GLOBAL_DIR, name)
+      await symlink(join(root, 'gone.md'), link)
+      const deps: Fixture = { ...makeDeps(), store: new MemoryStore(new FileTable({ root, stats: new InMemoryKvTable<RecallStats>() }), undefined, new InMemoryBatchKvTable()) }
+      const [finding] = (await score(deps, { kind: 'global' }, 200)).ruleFindings.filter(f => f.type === 'malformed')
+      const secret = name.replace(/\.md$/, '').replace(/^deploy-/, '')
+      expect(finding!.summary).not.toContain(secret)
+      expect(finding!.summary.split(maskDiagnostic(link)).length - 1).toBe(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('解析失败的文件：原因里没有路径，说明写「记忆文件读不出：路径（原因）」', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-scope-'))
+    try {
+      await mkdir(join(root, GLOBAL_DIR), { recursive: true })
+      const bad = join(root, GLOBAL_DIR, 'bad.md')
+      await writeFile(bad, '没有 frontmatter\n')
+      const deps: Fixture = { ...makeDeps(), store: new MemoryStore(new FileTable({ root, stats: new InMemoryKvTable<RecallStats>() }), undefined, new InMemoryBatchKvTable()) }
+      const data = await prereadScopes(deps, [{ kind: 'global' }])
+      const [entry] = data.quarantined.get(GLOBAL_CACHE_KEY)!
+      expect(entry!.error).not.toContain(bad)
+      const [finding] = scoreScope(deps, data, { kind: 'global' }, 200).ruleFindings.filter(f => f.type === 'malformed')
+      expect(finding!.summary).toBe(`记忆文件读不出：${bad}（${entry!.error}）`)
     } finally {
       await rm(root, { recursive: true, force: true })
     }

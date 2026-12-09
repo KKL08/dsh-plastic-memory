@@ -4,6 +4,7 @@ import type { MemoryLogger, MemoryStore } from './store.ts'
 import type { MemoryRecord } from './record-schema.ts'
 import { logLine, maskDiagnostic } from './secrets.ts'
 import { resolveLiveFirst, type DirectoryNote } from './storage/table.ts'
+import { classifyListedUnread } from './storage/listed-unread.ts'
 import { memoryRelativePath } from './storage/paths.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import { thinHistory, type ThinSnapshots } from './history-thinning.ts'
@@ -22,7 +23,7 @@ const SNAPSHOT_SWEEP_BATCH = 50
 /**
  * 快照的预读：global + 当前 workspace 顶层的 active 记录（同 id 按取舍规则留一份，口径同 queryScope 的默认查询），
  * 外加 id → 文件路径（相对记忆根目录：`<目录名>/<文件名>`），索引行末尾用它。走 readRaw 是为了拿到文件路径——
- * queryScope 只回记录。同一次读取的隔离文件数给冷启动文案用；读不出的目录（unreadableNotes）给注入说明和日志用。
+ * queryScope 只回记录。同一次读取的读不出的文件数（坏文件加断链等，见 classifyListedUnread）给冷启动文案用；读不出的目录（unreadableNotes）给注入说明和日志用。
  * 再读两个作用域的主题索引（只读，不核对、不写）：读不出的那一层记下原因，注入里这一层不按主题分组。
  */
 export async function prereadSnapshot(store: MemoryStore, workspacePath: string | undefined): Promise<{
@@ -48,7 +49,9 @@ export async function prereadSnapshot(store: MemoryStore, workspacePath: string 
   return {
     records: located.map(l => l.record),
     files: new Map(located.map(l => [l.record.id, memoryRelativePath(l.dir, l.filePath)])),
-    quarantinedCount: read.quarantined.length, unreadable: unreadableNotes.length > 0, unreadableNotes, indexes, indexErrors,
+    // 读不出的文件数和待处理卡同一口径：坏文件，加上分类后留下的断链、不是普通文件的
+    quarantinedCount: read.quarantined.length + (await classifyListedUnread(read.listedUnread ?? [])).length,
+    unreadable: unreadableNotes.length > 0, unreadableNotes, indexes, indexErrors,
   }
 }
 
