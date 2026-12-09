@@ -203,6 +203,8 @@ const ONE_DAY = {
   'pending.unified.vertical.delete': 'pending.unified.vertical.delete.one',
   'pending.unified.expired.plan': 'pending.unified.expired.plan.one',
   'pending.unified.redundancy.baselinePlan': 'pending.unified.redundancy.baselinePlan.one',
+  'pending.result.asVersionsBody': 'pending.result.asVersionsBody.one',
+  'pending.result.asVersionsBodyUnnamed': 'pending.result.asVersionsBodyUnnamed.one',
 } as const satisfies Partial<Record<LocaleKey, LocaleKey>>
 
 /** 按保留天数写这几句。 */

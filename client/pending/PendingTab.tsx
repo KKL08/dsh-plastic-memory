@@ -247,7 +247,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
         level: recent.item.level,
         isItem: false,
         node: (
-          <ItemScopeNames.Provider value={scopeNames(recent.item)}>
+          <ItemScopeNames.Provider value={scopeNames(recent.item)}><RetentionDays.Provider value={days}>
             <ResultCard
               item={recent.item}
               outcome={recent.outcome}
@@ -260,7 +260,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
               }}
               onRefused={refuse(recent.item, recent.index)}
             />
-          </ItemScopeNames.Provider>
+          </RetentionDays.Provider></ItemScopeNames.Provider>
         ),
       })
   }

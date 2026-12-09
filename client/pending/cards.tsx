@@ -1766,8 +1766,11 @@ interface ResultCopy { memory?: MemoryCardData | null; memories?: readonly Memor
 /** 结果卡的来由：按模型建议、按你的要求、你直接选的。 */
 const byKeyOf = (source: ProposalSource | undefined): LocaleKey => (source === 'suggestion' ? 'pending.result.bySuggestion' : source === 'request' ? 'pending.result.byRequest' : 'pending.result.byChoice')
 
-function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCopy {
-  if (outcome.kind === 'resolved' && item.kind === 'important-pending') return heldResultCopy(item, outcome, t)
+/** 按保留天数写的几句（useDaysText）：结果卡在组件里取到，传给下面几个纯函数。 */
+type DaysText = ReturnType<typeof useDaysText>
+
+function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText: DaysText): ResultCopy {
+  if (outcome.kind === 'resolved' && item.kind === 'important-pending') return heldResultCopy(item, outcome, t, daysText)
   if (outcome.kind === 'resolved' && item.kind === 'conflict-horizontal') {
     // 来由（按模型建议 / 你直接选的）在前，去向在后
     const by = (second: string) => t('conflict.twoSentences', { first: t(byKeyOf(outcome.source)), second })
@@ -1776,7 +1779,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCo
     const [a, b] = [nameOf(item.left, 'A'), nameOf(item.right, 'B')]
     if (outcome.verdict === 'as-versions') {
       const versions = versionsOf(item.left, item.right, outcome.current)
-      return { memory: versions?.current, chip: t('pending.result.asVersions'), body: by(versions === undefined ? t('pending.versions.hint') : t('pending.result.asVersionsBody', versions.names)), undoable: true }
+      return { memory: versions?.current, chip: t('pending.result.asVersions'), body: by(versions === undefined ? daysText('pending.result.asVersionsBodyUnnamed') : daysText('pending.result.asVersionsBody', versions.names)), undoable: true }
     }
     if (outcome.verdict === 'not-conflict' || outcome.verdict === 'exception') return keptPairCopy(outcome, by, t, 'pending.result.keptPairBody')
     if (outcome.verdict === 'keep-left') return { memory: item.left, chip: t('pending.result.kept', { name: a }), body: deleted(b), undoable: outcome.isHardDeleted !== true }
@@ -1795,7 +1798,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCo
     if (outcome.verdict === 'not-conflict' || outcome.verdict === 'exception') return keptPairCopy(outcome, by, t, 'pending.result.keptWithBaselineBody')
     return { memory: item.memory, chip: t('pending.result.keptMemory'), body: by(t(outcome.isUnrecorded ? 'pending.result.unrecordedBody' : 'pending.result.keptMemoryBody')), undoable: outcome.isUnrecorded !== true }
   }
-  const finding = findingResultCopy(item, outcome, t)
+  const finding = findingResultCopy(item, outcome, t, daysText)
   if (finding !== undefined) return finding
   const memory = 'memory' in item ? item.memory : item.kind === 'advice' ? item.memories[0] : undefined
   switch (outcome.kind) {
@@ -1877,7 +1880,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCo
  * 「重要、等你定」处理后的结果：采纳、忽略各有一句；其余裁决按原来是哪种发现，沿用横向冲突、漏记的变化的写法。
  * 彻底删除了、结论没记下时不给撤销。
  */
-function heldResultCopy(item: Item<'important-pending'>, outcome: Extract<Outcome, { kind: 'resolved' }>, t: Translate): ResultCopy {
+function heldResultCopy(item: Item<'important-pending'>, outcome: Extract<Outcome, { kind: 'resolved' }>, t: Translate, daysText: DaysText): ResultCopy {
   const { decisionId, firstSeenAt, summary, left, right, proposal } = item
   if (outcome.verdict === 'adopt') {
     const versions = proposal?.change === 'state-change' ? versionsOf(left, right, proposal.newerId) : undefined
@@ -1887,14 +1890,14 @@ function heldResultCopy(item: Item<'important-pending'>, outcome: Extract<Outcom
     const rewritten = target === undefined ? undefined : { ...target, ...fields }
     return {
       memory: versions?.current ?? rewritten, chip: t('pending.held.adopted'), undoable: true,
-      body: versions !== undefined ? t('pending.result.asVersionsBody', versions.names) : t('pending.held.adoptedBody'),
+      body: versions !== undefined ? daysText('pending.result.asVersionsBody', versions.names) : t('pending.held.adoptedBody'),
     }
   }
   if (outcome.verdict === 'dismiss') return { chip: t('pending.held.dismissed'), body: t('pending.finding.dismissedBody'), undoable: outcome.isUnrecorded !== true }
   const as: PendingItem = item.fromKind === 'conflict'
     ? { kind: 'conflict-horizontal', level: PENDING_LEVEL_OF_KIND['conflict-horizontal'], decisionId, firstSeenAt, summary, left, right }
     : { kind: 'missed-change', level: PENDING_LEVEL_OF_KIND['missed-change'], decisionId, firstSeenAt, summary, left, right }
-  const copy = resultCopy(as, outcome, t)
+  const copy = resultCopy(as, outcome, t, daysText)
   return { ...copy, undoable: copy.undoable && outcome.isHardDeleted !== true && outcome.isUnrecorded !== true }
 }
 
@@ -1914,14 +1917,14 @@ function versionsOf(left: MemoryCardData | null, right: MemoryCardData | null, c
 }
 
 /** 体检的四种新发现处理后的结果；不是这四种时为 undefined。 */
-function findingResultCopy(item: PendingItem, outcome: Outcome, t: Translate): ResultCopy | undefined {
+function findingResultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText: DaysText): ResultCopy | undefined {
   const dismissed = (chip: string): ResultCopy => ({ chip, body: t('pending.finding.dismissedBody'), undoable: true })
   if (outcome.kind === 'resolved') {
     switch (item.kind) {
       case 'missed-change':
         if (outcome.verdict === 'as-versions') {
           const versions = versionsOf(item.left, item.right, outcome.current)
-          return { memory: versions?.current, chip: t('pending.result.asVersions'), body: versions === undefined ? t('pending.versions.hint') : t('pending.result.asVersionsBody', versions.names), undoable: true }
+          return { memory: versions?.current, chip: t('pending.result.asVersions'), body: versions === undefined ? daysText('pending.result.asVersionsBodyUnnamed') : daysText('pending.result.asVersionsBody', versions.names), undoable: true }
         }
         if (outcome.verdict === 'not-conflict') return { chip: t('pending.result.notConflict'), body: t('pending.result.keptPairBody'), undoable: true }
         return dismissed(t('pending.result.ignored'))
@@ -1954,6 +1957,7 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
   onRefused: () => void
 }) {
   const t = useT()
+  const daysText = useDaysText()
   /** 撤销改那一句时那一句已改回、条目没能回到未决：卡上写明，不再给撤销。 */
   const [isRevertedUnrecorded, setRevertedUnrecorded] = useState(false)
   const action = useCardAction(session, {
@@ -1965,7 +1969,7 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
     ...(outcome.kind === 'kept-default' ? { onFailed: keepStaleAs } : {}),
   })
   if (outcome.kind === 'edited' || outcome.kind === 'merged') return <EditedRow item={item} outcome={outcome} action={action} />
-  const resolved = resultCopy(item, outcome, t)
+  const resolved = resultCopy(item, outcome, t, daysText)
   const copy = isRevertedUnrecorded ? { ...resolved, body: t('pending.ruleEdit.revertedUnrecorded'), undoable: false } : resolved
   // 融合只完成一部分时可撤的是另记的那一笔，不是冲突条目；跨项目重复按记忆提升时撤的是提升那一笔；漏记的变化走整理所选时撤的是整理那一笔
   const undoId = outcome.kind === 'plan-merged' || outcome.kind === 'plan-rewritten' || outcome.kind === 'tidied' ? outcome.decisionId

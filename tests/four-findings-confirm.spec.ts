@@ -259,6 +259,32 @@ describe('并成版本', () => {
     expect(await resolve(secret, entry.id, 'as-versions', 'mem_b')).toMatchObject({ kind: 'error', message: '旧状态那条含高危密钥，无法用新的替换旧的；要删除请用 memory_forget。' })
   })
 
+  it('旧状态那条含疑似密钥：照样替换，回执写明只放进最近删除、保留期满后连同内容删除，不留作历史版本', async () => {
+    const w = world()
+    const entry = await report(w, 'missed-change', [await seed(w, 'mem_a', { content: '连接串 password=Abc12345xyz' }), await seed(w, 'mem_b')])
+    const r = await resolve(w, entry.id, 'as-versions', 'mem_b')
+    const action = '用 mem_b 的名称 替换 mem_a 的名称，旧的那条含疑似密钥，只放进最近删除，保留期满后连同内容删除，不留作历史版本；保留期内不带入对话，可以撤销'
+    expect(r).toMatchObject({ kind: 'resolved', verdict: 'as-versions', actions: [action], message: `已用新的替换旧的：${action}。` })
+    expect((await w.deps.store.get('mem_a', GLOBAL))!.status).toBe('deleted')
+  })
+
+  it('读过两条之后、替换落盘之前，别处只给旧的那条加了含疑似密钥的标签：照样替换，回执按实际写下的那份说不留作历史版本', async () => {
+    const w = world()
+    const entry = await report(w, 'missed-change', [await seed(w, 'mem_a'), await seed(w, 'mem_b')])
+    const store = w.deps.store
+    const get = store.get.bind(store)
+    // 第一次读旧的那条是裁决入口核对成员，第二次是变更集读依据：标签不在依据指纹里，夹在这两次之间改不会被当成依据已变
+    let reads = 0
+    store.get = (async (id: string, ...rest: unknown[]) => {
+      if (id === 'mem_a' && ++reads === 2) await store.update((await get(id, GLOBAL))!, cur => ({ ...cur, tags: [...cur.tags, 'password=Abc12345xyz'] }))
+      return (get as (...args: unknown[]) => Promise<unknown>)(id, ...rest)
+    }) as never
+    const r = await resolve(w, entry.id, 'as-versions', 'mem_b')
+    const action = '用 mem_b 的名称 替换 mem_a 的名称，旧的那条含疑似密钥，只放进最近删除，保留期满后连同内容删除，不留作历史版本；保留期内不带入对话，可以撤销'
+    expect(r).toMatchObject({ kind: 'resolved', verdict: 'as-versions', actions: [action] })
+    expect((await w.deps.store.get('mem_a', GLOBAL))!.tags).toContain('password=Abc12345xyz')
+  })
+
   it('这一对正被别处处理（认领着）：回 claimed，什么都不动', async () => {
     const w = world()
     const { entry } = await missed(w)

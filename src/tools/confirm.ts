@@ -22,7 +22,7 @@ import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, ty
 import { scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { executeForget } from './forget.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
-import { hasCriticalSecret, logLine, maskSecretSurface } from '../secrets.ts'
+import { hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
 import { versionPlan } from '../governance/changeset-plans.ts'
 import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
@@ -565,7 +565,12 @@ async function resolveVersions(
   }
   await deps.decisions.settle(entry.id, 'as-versions', now)
   const alsoCleared = await clearDeleted([copyRefOf(old)], entry.id, deps)
-  const actions = [`用 ${current.name} 替换 ${old.name}，旧的那条成为它的历史版本，不再带入对话，可以撤销`]
+  // 含疑似密钥的旧条目只进最近删除、物理删除时那一版不留（高危的上面已拒绝）：回执照实说，模型转告用户时不说成历史版本。
+  // 判实际软删下的那份：入口读过之后别处改了依据指纹不含的字段（如标签），变更集照样应用
+  const forgotten = result.outcomes.find(o => o.kind === 'applied')!
+  const actions = [hasSecret(forgotten.written)
+    ? `用 ${current.name} 替换 ${old.name}，旧的那条含疑似密钥，只放进最近删除，保留期满后连同内容删除，不留作历史版本；保留期内不带入对话，可以撤销`
+    : `用 ${current.name} 替换 ${old.name}，旧的那条成为它的历史版本，不再带入对话，可以撤销`]
   return {
     kind: 'resolved', decisionId: entry.id, verdict: 'as-versions', actions, alsoCleared, otherWorkspaces,
     message: `已用新的替换旧的：${actions.join('；')}。${crossWorkspaceNote([], otherWorkspaces)}`,
