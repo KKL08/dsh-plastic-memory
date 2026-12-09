@@ -295,25 +295,25 @@ async function awaitJob(caller: RpcCaller, unloaded: AbortSignal, sessionId: str
 }
 
 /**
- * info 因会话被占用、正忙而没执行（宿主刚重启时页面和左栏图标同时恢复同一个会话，抢输的一方被拒）：
- * 隔 INFO_RETRY_MS 对同一会话再问，最多再问 INFO_RETRIES 次，期间仍是读取中；问完仍不行，视图显示 INFO_RETRY_TEXT 的说法。
+ * info、refresh-views 因会话被占用、正忙而没执行（宿主刚重启时页面和左栏图标同时恢复同一个会话，抢输的一方被拒）：
+ * 隔 SESSION_RETRY_MS 对同一会话再发，最多再发 SESSION_RETRIES 次，期间视图仍是读取中；info 发完仍不行，视图显示 SESSION_RETRY_TEXT 的说法。
  * 取值是推断：抢的窗口是宿主恢复一个冷会话的时间（百毫秒量级），一秒够；三次给慢机器留余量。
  */
-const INFO_RETRY_TEXT = {
+const SESSION_RETRY_TEXT = {
   'writer-held': 'view.error.writerHeld',
   'agent-busy': 'view.error.agentBusy',
 } as const satisfies Partial<Record<NotRunReason, LocaleKey>>
-type InfoRetryReason = keyof typeof INFO_RETRY_TEXT
-const isInfoRetryReason = (reason: NotRunReason | undefined): reason is InfoRetryReason => reason !== undefined && reason in INFO_RETRY_TEXT
-const INFO_RETRY_MS = 1_000
-const INFO_RETRIES = 3
+type SessionRetryReason = keyof typeof SESSION_RETRY_TEXT
+const isSessionRetryReason = (reason: NotRunReason | undefined): reason is SessionRetryReason => reason !== undefined && reason in SESSION_RETRY_TEXT
+const SESSION_RETRY_MS = 1_000
+const SESSION_RETRIES = 3
 
 /**
  * memoryRoot：localStorage 有就用；没有就借会话发一次 info（并发请求合并成一条），再发一次 refresh-views。
  * info 失败后同一会话不再重试（两个挂着不同会话的视图不能来回触发），换了会话可以试一次；会话被占用、正忙的先按上面再问几次，问完仍不行才算失败，错误换成本地说法。
  * 缓存的根在刷新后仍读不到视图时，由 revalidate 再问一次。
  */
-function createRootStore(run: RunLine, notRunText: (reason: InfoRetryReason) => string, isDisposed: () => boolean) {
+function createRootStore(run: RunLine, notRunText: (reason: SessionRetryReason) => string, isDisposed: () => boolean) {
   let state: RootState = { refreshes: 0 }
   let isCached = false
   /** 缓存的根对应的配置值；undefined = 不知道（旧缓存没记，或拿到根时配置还没到）。 */
@@ -332,6 +332,8 @@ function createRootStore(run: RunLine, notRunText: (reason: InfoRetryReason) => 
   const failedSessions = new Set<string>()
   let refreshed = false
   let refreshing = false
+  /** syncConfig 丢掉根的次数：之前发出的 refresh-views 回来时对不上就不算数，等着的重发也不再发。 */
+  let rootResets = 0
   const set = (next: RootState) => { state = next; for (const fn of listeners) fn() }
   const rememberConfig = (configured: string | undefined) => {
     cachedConfig = configured
@@ -346,16 +348,29 @@ function createRootStore(run: RunLine, notRunText: (reason: InfoRetryReason) => 
     isFresh = true
     set({ ...state, memoryRoot, error: undefined })
   }
-  /** 发一次 refresh-views：成功后刷新次数加一（挂着的视图据此重读），失败了 ensureViews 下次再试。 */
+  /**
+   * 发一次 refresh-views：成功后刷新次数加一（挂着的视图据此重读），失败了 ensureViews 下次再试。
+   * 会话被占用、正忙时按 SESSION_RETRY_MS 对同一会话再发，期间 refreshed、refreshing 保持为真，别处不另发，过旧的视图仍是读取中。
+   * 发出之后根被 syncConfig 丢掉：回来的结果是旧根的，不改新根的状态，也不再发。
+   */
   const refresh = (sessionId: string) => {
     refreshed = true
     refreshing = true
     if (state.isRefreshFailed === true) set({ ...state, isRefreshFailed: false })
-    void run(sessionId, encodeMemoryCommand({ cmd: 'refresh-views' })).then((r) => {
+    const resets = rootResets
+    const send = (retriesLeft: number) => void run(sessionId, encodeMemoryCommand({ cmd: 'refresh-views' })).then((r) => {
+      if (resets !== rootResets) return
+      const result = decodeExecution('refresh-views', r)
+      if (!result.ok && isSessionRetryReason(result.notRun) && retriesLeft > 0) {
+        // 等的时候根被丢掉，或插件已卸载（通道撤了，再发会借会话执行、在对话里留下命令）：不再发
+        setTimeout(() => { if (resets === rootResets && !isDisposed()) send(retriesLeft - 1) }, SESSION_RETRY_MS)
+        return
+      }
       refreshing = false
-      if (decodeExecution('refresh-views', r).ok) set({ ...state, refreshes: state.refreshes + 1 })
+      if (result.ok) set({ ...state, refreshes: state.refreshes + 1 })
       else { refreshed = false; set({ ...state, isRefreshFailed: true }) }
     })
+    send(SESSION_RETRIES)
   }
   const store = {
     get: () => state,
@@ -370,6 +385,10 @@ function createRootStore(run: RunLine, notRunText: (reason: InfoRetryReason) => 
       isCached = false
       isFresh = false
       refreshed = false
+      // 旧根那条 refresh-views（在途或等着再发）作废，回来时不再清 refreshing：在这里清，
+      // 新根若由缓存根的复核拿到（不经 ensureViews），之后打开记忆页照常能发
+      refreshing = false
+      rootResets++
       failedSessions.clear()
       try { localStorage.removeItem(MEMORY_ROOT_KEY) } catch { /* 只在本页生效 */ }
       rememberConfig(undefined)
@@ -380,10 +399,10 @@ function createRootStore(run: RunLine, notRunText: (reason: InfoRetryReason) => 
       infoInflight = true
       const ask = (retriesLeft: number) => void run(sessionId, encodeMemoryCommand({ cmd: 'info' })).then((r) => {
         const result = decodeExecution('info', r)
-        const retryReason = !result.ok && isInfoRetryReason(result.notRun) ? result.notRun : undefined
+        const retryReason = !result.ok && isSessionRetryReason(result.notRun) ? result.notRun : undefined
         if (retryReason !== undefined && retriesLeft > 0) {
           // 等的时候根已经从别处拿到（缓存的根复核回来了），或插件已卸载（通道撤了，再问会借会话执行、在对话里留下命令）：不再问
-          setTimeout(() => { if (state.memoryRoot === undefined && !isDisposed()) ask(retriesLeft - 1); else infoInflight = false }, INFO_RETRY_MS)
+          setTimeout(() => { if (state.memoryRoot === undefined && !isDisposed()) ask(retriesLeft - 1); else infoInflight = false }, SESSION_RETRY_MS)
           return
         }
         infoInflight = false
@@ -395,7 +414,7 @@ function createRootStore(run: RunLine, notRunText: (reason: InfoRetryReason) => 
           set({ ...state, error: result.ok ? 'info returned no paths' : retryReason !== undefined ? notRunText(retryReason) : (result.detail ?? result.code) })
         }
       })
-      ask(INFO_RETRIES)
+      ask(SESSION_RETRIES)
     },
     /** 缓存的根刷新后仍读不到视图：再发一次 info（每个页面生命周期一次），根变了就换掉缓存，视图跟着换路径。 */
     revalidate(sessionId: string) {
@@ -543,7 +562,7 @@ export function createHostGateway(ctx: HostContext): BindGateway {
   }
   let isDisposed = false
   ctx.effect(() => () => { isDisposed = true }, 'plastic-memory: gateway root retries')
-  const root = createRootStore(run, reason => ctx.locale.bind(NS)(INFO_RETRY_TEXT[reason]), () => isDisposed)
+  const root = createRootStore(run, reason => ctx.locale.bind(NS)(SESSION_RETRY_TEXT[reason]), () => isDisposed)
   const models = createModelStore(run)
   /**
    * 同一份视图文件、同一次触发（版本 + 刷新次数）只读一次、解析一次：几处同时挂着同一视图（每张对话交付卡一个）时共用结果。

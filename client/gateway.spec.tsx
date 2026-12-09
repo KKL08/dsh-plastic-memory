@@ -7,7 +7,7 @@ import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
 import { ENTRY_ID } from './settings/config.ts'
 import { createTranslator } from './i18n.tsx'
-import { zh } from './locales.ts'
+import { en, zh } from './locales.ts'
 import { ALL_SCOPE, createNavStore } from './nav.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
 import { fakeHostContext, levelCountsOf, memory } from './test-utils.tsx'
@@ -505,7 +505,7 @@ describe('createHostGateway', () => {
       execute.mockImplementation(async (sid: string, line: string) => {
         if (line !== '/memory refresh-views' || refresh === 'current') return ok(sid, line)
         executed.push(line)
-        if (refresh === 'fail') return { ok: false as const, error: { code: 'session/writer-held', message: 'busy' } }
+        if (refresh === 'fail') return { ok: false as const, error: { code: 'plastic-memory/no-session', message: 'gone' } }
         files[pendingPath] = outdatedText // 服务端自己也是旧版本：重写后还是不认识
         return { ok: true as const, value: { commandId: 'c', result: { kind: 'success' as const, text: JSON.stringify({ ok: true, cmd: 'refresh-views' }) } } }
       })
@@ -902,7 +902,7 @@ describe('createHostGateway', () => {
     const libraryPath = '/h/memories/.state/gui/library.json'
     const missing = { status: 'failed' as const, value: undefined, failure: { code: 'workspace-file/not-found', message: '' } }
 
-    /** 缓存了根、library 视图缺失；refresh-views 的前 failures 次被会话拒绝。 */
+    /** 缓存了根、library 视图缺失；refresh-views 的前 failures 次失败（不是会话被占用、正忙，不会自动再发）。 */
     function setup(failures: number) {
       localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
       resources[fileAddress('s1', libraryPath)] = missing
@@ -914,7 +914,7 @@ describe('createHostGateway', () => {
         if (line === '/memory refresh-views' && left > 0) {
           left -= 1
           executed.push(line)
-          return { ok: false as const, error: { code: 'session/writer-held', message: 'busy' } }
+          return { ok: false as const, error: { code: 'plastic-memory/no-session', message: 'gone' } }
         }
         if (line === '/memory refresh-views') files[libraryPath] = JSON.stringify({ version: GUI_VIEW_VERSION + 1 })
         return ok(sid, line)
@@ -956,6 +956,284 @@ describe('createHostGateway', () => {
       await settle()
       expect(executed).toEqual(['/memory refresh-views'])
       expect(result.current.every(v => v.status === 'missing')).toBe(true)
+    })
+  })
+
+  describe('refresh-views 被会话占用拒绝（宿主重启后另一处同时在恢复这个会话）：隔一秒对同一会话再发，最多再发三次', () => {
+    const outdatedText = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION - 1 })
+    // 要逐秒推进、看清每一次重发，手动推假时钟
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+    /**
+     * 缓存了根、待处理视图是旧版本写的；refresh-views 的前几次按 refusals 里的错误码拒绝，之后正常（写出当前版本）。
+     * refreshSessions 记下每次 refresh-views 发给哪个会话，seen 记下视图出现过的每个状态。
+     */
+    function setup(refusals: string[], overrides: Parameters<typeof fakeCtx>[0] = {}) {
+      vi.useFakeTimers()
+      localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+      resources[fileAddress('s1', pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
+      files[pendingPath] = outdatedText
+      const ctx = fakeCtx(overrides)
+      const execute = ctx.remote.commands.execute as ReturnType<typeof vi.fn>
+      const ok = execute.getMockImplementation()!
+      const refreshSessions: string[] = []
+      const left = [...refusals]
+      execute.mockImplementation(async (sid: string, line: string) => {
+        if (line !== '/memory refresh-views') return ok(sid, line)
+        refreshSessions.push(sid)
+        const code = left.shift()
+        return code === undefined ? ok(sid, line) : { ok: false as const, error: { code, message: 'refused' } }
+      })
+      const gateway = createHostGateway(ctx)(props)
+      const seen: string[] = []
+      const hook = renderHook(() => {
+        const view = gateway.useView(gateway.useSession('/w/app'), 'pending')
+        seen.push(view.status)
+        return view
+      })
+      return { ...hook, gateway, refreshSessions, seen }
+    }
+
+    it.each(['session/writer-held', 'session/agent-busy'])('第一次回 %s、第二次正常：同一会话再发一次就读到新版本，中间一直是读取中、不显示过时', async (code) => {
+      const { result, refreshSessions, seen } = setup([code])
+      await tick(0)
+      expect(refreshSessions).toEqual(['s1'])
+      expect(result.current).toEqual({ status: 'loading' })
+      await tick(1_000)
+      expect(refreshSessions).toEqual(['s1', 's1'])
+      expect(result.current).toEqual({ status: 'ready', data: pending })
+      expect(seen).not.toContain('outdated')
+    })
+
+    it.each(['session/writer-held', 'session/agent-busy'])('连续四次都回 %s：一共发四次，之后显示过时，不再发', async (code) => {
+      const { result, refreshSessions, seen } = setup([code, code, code, code])
+      await tick(0)
+      for (let i = 0; i < 2; i++) await tick(1_000)
+      expect(refreshSessions).toEqual(['s1', 's1', 's1'])
+      expect(seen).not.toContain('outdated')
+      await tick(1_000)
+      expect(refreshSessions).toEqual(['s1', 's1', 's1', 's1'])
+      expect(result.current).toEqual({ status: 'outdated' })
+      await tick(10_000)
+      expect(refreshSessions).toEqual(['s1', 's1', 's1', 's1'])
+    })
+
+    it('四次都回 session/writer-held、显示过时之后，再进入一次记忆页：照常再发，读到新版本', async () => {
+      const code = 'session/writer-held'
+      const { result, gateway, refreshSessions } = setup([code, code, code, code])
+      await tick(0)
+      for (let i = 0; i < 3; i++) await tick(1_000)
+      expect(result.current).toEqual({ status: 'outdated' })
+      expect(refreshSessions).toEqual(['s1', 's1', 's1', 's1'])
+      const again = renderHook(() => gateway.useView(gateway.useSession('/w/app'), 'pending'))
+      await tick(0)
+      expect(refreshSessions).toEqual(['s1', 's1', 's1', 's1', 's1'])
+      expect(again.result.current).toEqual({ status: 'ready', data: pending })
+    })
+
+    it.each(['boom', 'client/probe-incomplete'])('别的错误码（%s）：只发一次，立刻显示过时', async (code) => {
+      const { result, refreshSessions } = setup([code])
+      await tick(0)
+      expect(result.current).toEqual({ status: 'outdated' })
+      await tick(10_000)
+      expect(refreshSessions).toEqual(['s1'])
+    })
+
+    it.each([['中文', zh], ['英文', en]] as const)('打开记忆页，视图过旧、前两次被拒第三次成功（%s界面）：每一步页面上都没有「需要刷新」，最后显示数据', async (_name, dict) => {
+      const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'unclear', memories: [memory({ id: 'm1', content: '全局都用 pnpm。', digest: 'sha1:m1' })] }
+      const current: PendingView = { ...pending, items: [advice], levelCounts: levelCountsOf([advice]) }
+      vi.useFakeTimers()
+      localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+      resources[fileAddress('s1', pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
+      files[pendingPath] = outdatedText
+      const ctx = fakeCtx()
+      const execute = ctx.remote.commands.execute as ReturnType<typeof vi.fn>
+      const ok = execute.getMockImplementation()!
+      const left = ['session/writer-held', 'session/agent-busy']
+      execute.mockImplementation(async (sid: string, line: string) => {
+        if (line !== '/memory refresh-views') return ok(sid, line)
+        executed.push(line)
+        const code = left.shift()
+        if (code !== undefined) return { ok: false as const, error: { code, message: 'refused' } }
+        files[pendingPath] = JSON.stringify(current)
+        return { ok: true as const, value: { commandId: 'c', result: { kind: 'success' as const, text: JSON.stringify({ ok: true, cmd: 'refresh-views' }) } } }
+      })
+      const gateway = createHostGateway(ctx)(props)
+      function Page() {
+        const session = gateway.useSession('/w/app')
+        gateway.useFreshViews(session)
+        return <PendingTab nav={createNavStore()} session={session} scope={ALL_SCOPE} workspacePath="/w/app" />
+      }
+      render(<PanelShell gateway={gateway} t={createTranslator(dict)}><Page /></PanelShell>)
+      const expectNoOutdated = () => { expect(document.body.textContent).not.toContain(dict['view.outdated']) }
+      await tick(0)
+      expectNoOutdated()
+      expect(executed).toEqual(['/memory refresh-views'])
+      for (let i = 0; i < 4; i++) { await tick(250); expectNoOutdated() }
+      expect(executed).toEqual(['/memory refresh-views', '/memory refresh-views'])
+      for (let i = 0; i < 4; i++) { await tick(250); expectNoOutdated() }
+      expect(executed).toEqual(['/memory refresh-views', '/memory refresh-views', '/memory refresh-views'])
+      expect(screen.getByText('全局都用 pnpm。')).toBeInTheDocument()
+      expectNoOutdated()
+    })
+
+    it('等着再发时又打开记忆页、又挂上一份版本不认识的视图：不另发，只有到点那一次', async () => {
+      const { gateway, refreshSessions } = setup(['session/writer-held'])
+      await tick(0)
+      expect(refreshSessions).toEqual(['s1'])
+      const libraryPath = viewPath('/h/memories', 'library', 's1')
+      files[libraryPath] = JSON.stringify({ version: GUI_VIEW_VERSION - 1 })
+      resources[fileAddress('s1', libraryPath)] = { status: 'live', value: { absolutePath: libraryPath, version: 'v1' }, failure: undefined }
+      const page = renderHook(() => {
+        const session = gateway.useSession('/w/app')
+        gateway.useFreshViews(session)
+        return gateway.useView(session, 'library')
+      })
+      await tick(0)
+      expect(page.result.current).toEqual({ status: 'loading' })
+      expect(refreshSessions).toEqual(['s1'])
+      await tick(1_000)
+      expect(refreshSessions).toEqual(['s1', 's1'])
+      await tick(10_000)
+      expect(refreshSessions).toEqual(['s1', 's1'])
+    })
+
+    it('等着再发时插件卸载了：到点不再发（通道已撤，再发会借会话执行、在对话里留下命令）', async () => {
+      const disposers: (() => void)[] = []
+      const { refreshSessions } = setup(['session/writer-held'], { effect: (execute: () => () => void) => { disposers.push(execute()) } })
+      await tick(0)
+      expect(refreshSessions).toEqual(['s1'])
+      for (const dispose of disposers) dispose()
+      await tick(10_000)
+      expect(refreshSessions).toEqual(['s1'])
+    })
+
+    /**
+     * 缓存的旧根下待处理视图是旧版本写的，打开就请服务端重写；之后配置换到新根，新根下的待处理视图由 newRoot 给出。
+     * 每条 refresh-views 都挂着，由 reply(i, code) 回第 i 条：code 是错误码就拒绝，'ok' 是成功（不写文件，要写由用例自己写）。
+     */
+    function rootChange(newRoot: string) {
+      vi.useFakeTimers()
+      const oldPath = '/old/memories/.state/gui/pending.json'
+      localStorage.setItem(MEMORY_ROOT_KEY, '/old/memories')
+      localStorage.setItem(MEMORY_ROOT_CONFIG_KEY, '')
+      files[oldPath] = outdatedText
+      resources[fileAddress('s1', oldPath)] = { status: 'live', value: { absolutePath: oldPath, version: 'v1' }, failure: undefined }
+      files[pendingPath] = newRoot
+      resources[fileAddress('s1', pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
+      const form = createFakeConfigForm()
+      const ctx = fakeCtx({ configForms: { get: () => form } })
+      const execute = ctx.remote.commands.execute as ReturnType<typeof vi.fn>
+      const ok = execute.getMockImplementation()!
+      const replies: ((code: string) => void)[] = []
+      execute.mockImplementation(async (sid: string, line: string) => {
+        if (line !== '/memory refresh-views') return ok(sid, line)
+        const code = await new Promise<string>((resolve) => { replies.push(resolve) })
+        return code === 'ok'
+          ? { ok: true as const, value: { commandId: 'c', result: { kind: 'success' as const, text: JSON.stringify({ ok: true, cmd: 'refresh-views' }) } } }
+          : { ok: false as const, error: { code, message: 'refused' } }
+      })
+      const gateway = createHostGateway(ctx)(props)
+      const seen: string[] = []
+      const { result } = renderHook(() => {
+        const view = gateway.useView(gateway.useSession('/w/app'), 'pending')
+        seen.push(view.status)
+        return view
+      })
+      return {
+        gateway, result, seen,
+        sent: () => replies.length,
+        reply: (i: number, code: string) => act(async () => { replies[i]!(code) }),
+        changeRoot: () => act(() => { form.externalChange([{ op: 'set', path: ['memoryRoot'], value: '/h/memories' }]) }),
+      }
+    }
+
+    it('等着再发时配置换了根：剩下的重发取消，新根照常读', async () => {
+      const race = rootChange(JSON.stringify(pending))
+      await tick(0)
+      expect(race.sent()).toBe(1)
+      await race.reply(0, 'session/writer-held')
+      race.changeRoot()
+      await tick(0)
+      // 拿到新根后照常为新根发一条
+      expect(race.sent()).toBe(2)
+      await race.reply(1, 'ok')
+      expect(race.result.current).toEqual({ status: 'ready', data: pending })
+      await tick(10_000)
+      expect(race.sent()).toBe(2)
+    })
+
+    it.each(['ok', 'session/writer-held', 'boom'])('换根前已发出的那条换根后才回来（%s）：不算新根刷新过或失败过，不再发，新根自己那条照常', async (code) => {
+      const race = rootChange(outdatedText)
+      await tick(0)
+      race.changeRoot()
+      await tick(0)
+      // 拿到新根后照常为新根发一条
+      expect(race.sent()).toBe(2)
+      await race.reply(0, code)
+      await tick(10_000)
+      expect(race.sent()).toBe(2)
+      expect(race.result.current).toEqual({ status: 'loading' })
+      // 新根那条还在途：再挂上一份版本不认识的视图也不另发
+      const libraryPath = viewPath('/h/memories', 'library', 's1')
+      files[libraryPath] = JSON.stringify({ version: GUI_VIEW_VERSION - 1 })
+      resources[fileAddress('s1', libraryPath)] = { status: 'live', value: { absolutePath: libraryPath, version: 'v1' }, failure: undefined }
+      renderHook(() => race.gateway.useView(race.gateway.useSession('/w/app'), 'library'))
+      await tick(0)
+      expect(race.sent()).toBe(2)
+      files[pendingPath] = JSON.stringify(pending)
+      await race.reply(1, 'ok')
+      expect(race.result.current).toEqual({ status: 'ready', data: pending })
+      expect(race.seen).not.toContain('outdated')
+    })
+
+    it('换根时旧根那条还在途、新根由缓存根的复核拿到（没有为新根发刷新）：之后再打开记忆页照常发', async () => {
+      vi.useFakeTimers()
+      localStorage.setItem(MEMORY_ROOT_KEY, '/old/memories')
+      localStorage.setItem(MEMORY_ROOT_CONFIG_KEY, '')
+      resources[fileAddress('s1', '/old/memories/.state/gui/pending.json')] = { status: 'failed', value: undefined, failure: { code: 'workspace-file/not-found', message: '' } }
+      files[pendingPath] = JSON.stringify(pending)
+      resources[fileAddress('s1', pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
+      const form = createFakeConfigForm()
+      const ctx = fakeCtx({ configForms: { get: () => form } })
+      const execute = ctx.remote.commands.execute as ReturnType<typeof vi.fn>
+      const ok = execute.getMockImplementation()!
+      // refresh-views、info 都挂着，由用例逐条回：'ok' 照常，否则按错误码拒绝
+      const replies: Record<string, ((code: string) => void)[]> = { '/memory refresh-views': [], '/memory info': [] }
+      execute.mockImplementation(async (sid: string, line: string) => {
+        const queue = replies[line]
+        if (queue === undefined) return ok(sid, line)
+        const code = await new Promise<string>((resolve) => { queue.push(resolve) })
+        return code === 'ok' ? ok(sid, line) : { ok: false as const, error: { code, message: 'refused' } }
+      })
+      const reply = (line: string, i: number, code: string) => act(async () => { replies[line]![i]!(code) })
+      const gateway = createHostGateway(ctx)(props)
+      const open = () => renderHook(() => {
+        const session = gateway.useSession('/w/app')
+        gateway.useFreshViews(session)
+        return gateway.useView(session, 'pending')
+      })
+      const page = open()
+      await tick(0)
+      // 打开时的刷新成功，旧根下仍读不到：复核缓存的根（这条 info 挂着）
+      await reply('/memory refresh-views', 0, 'ok')
+      await tick(0)
+      expect(replies['/memory info']).toHaveLength(1)
+      page.unmount()
+      open() // 再打开一次：旧根再刷新一次（挂着）
+      await tick(0)
+      expect(replies['/memory refresh-views']).toHaveLength(2)
+      act(() => { form.externalChange([{ op: 'set', path: ['memoryRoot'], value: '/h/memories' }]) })
+      await tick(0)
+      // 丢掉根后问新根的 info 被会话占用，等着再问；这时复核那条回来，带回新根
+      await reply('/memory info', 1, 'session/writer-held')
+      await reply('/memory info', 0, 'ok')
+      await tick(1_000)
+      await reply('/memory refresh-views', 1, 'ok')
+      expect(replies['/memory refresh-views']).toHaveLength(2)
+      open()
+      await tick(0)
+      expect(replies['/memory refresh-views']).toHaveLength(3)
     })
   })
 
