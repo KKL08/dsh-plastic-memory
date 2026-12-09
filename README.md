@@ -10,7 +10,7 @@
 
 **简体中文** · [English](README.en.md)
 
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.2.1--beta.1-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20%E2%89%A5v0.2.2--rc.1-4D6BFF)
 
@@ -131,10 +131,10 @@ dsh plugin --profile web add dsh-plastic-memory@beta
 | 文档                                                                                     | 内容                                 |
 | -------------------------------------------------------------------------------------- | ---------------------------------- |
 | [常用界面指南](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/interface.md)       | 记忆页、右侧栏、对话里的卡片、设置页，每处能做什么          |
+| [插件基本架构](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | 插件的架构：记忆的写入、注入、检索和整理各自怎么运作，以及模型可以调用的工具           |
 | [记忆类型与场景](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/memory-types.md) | 五类基础记忆、场景、带入方式、自定义类型、子 agent 的记忆规则 |
 | [记忆文件设置](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/files.md)        | 记忆存在哪，文件里各字段管什么（有效期、锁定、关联、带入方式），手改和备份要注意什么 |
 | [插件配置](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/configuration.md)   | `cordis.patch.yml` 里插件的每个配置项，以及哪些设置在界面上调 |
-| [插件基本架构](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | 插件的架构：记忆的写入、注入、检索和整理各自怎么运作，以及模型可以调用的工具           |
 
 ## 反馈与建议
 
