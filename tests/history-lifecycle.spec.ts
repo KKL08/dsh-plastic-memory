@@ -674,6 +674,29 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     expect(await exists(historyDir(globalDir(), keeper.id))).toBe(false)
   })
 
+  it('保留方在最近删除里、它那一层的 .archive 是断链：被替代方到期不清、保留方名下没有那一版；修好后清掉、那一版放进保留方名下', async () => {
+    const e = env()
+    const keeper = await withVersion(e, { name: '留下的', content: '甲一' })
+    const gone = await withVersion(e, { ...inWs, name: '被替代的', content: '乙一' })
+    await mergedAway(e, gone, keeper, 'version')
+    const goneAt = e.now()
+    e.clock.now += 2 * MINUTE
+    expect(await e.store.softDelete(keeper, { at: GLOBAL, now: e.now() })).toBe(true)
+    const archive = join(globalDir(), ARCHIVE_DIR)
+    const parked = join(await outsideDir(), ARCHIVE_DIR)
+    await rename(archive, parked)
+    await symlink(parked, archive)
+    await rename(parked, `${parked}.away`)
+    e.clock.now = goneAt + RETENTION_MS + MINUTE
+    await e.table.maintain([wsDir()])
+    expect((await e.store.get(gone.id, scopeAt(WS)))?.status).toBe('deleted')
+    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION]])
+    await rename(`${parked}.away`, parked)
+    await e.table.maintain([wsDir()])
+    expect(await e.store.get(gone.id, scopeAt(WS))).toBeUndefined()
+    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['乙一（新）', gone.id, MERGED_VERSION]])
+  })
+
   it('保留方被取代：那一版放进它名下，之后多次维护都还在', async () => {
     const e = env()
     const keeper = await withVersion(e, { name: '留下的', content: '甲一' })

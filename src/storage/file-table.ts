@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/p
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
 import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
@@ -24,7 +24,7 @@ import {
   isMemoryFileName, isCompanionLikeFileName, isWorkspaceDirName, deriveFileId,
 } from './paths.ts'
 import { linkExclusive } from './exclusive-link.ts'
-import { probePath } from './path-probe.ts'
+import { probePath, type PathProbe } from './path-probe.ts'
 import { FileVersionHistory, carryMergedHistory, layerOf, type VersionHistory } from './history.ts'
 import { maskDiagnostic, maskSecrets } from '../secrets.ts'
 import { isPendingDelegated } from '../record-schema.ts'
@@ -391,14 +391,37 @@ export class FileTable implements MemoryTable {
     }
   }
 
-  /** 列目录里的记忆文件名；ENOENT 计空（目录还没建）；其他错误返回 note。 */
+  /**
+   * 列目录里的记忆文件名；其他错误返回 note。ENOENT 时按路径探测：这个目录是断链记 dir-unreadable；
+   * 确实不存在还要看记忆根，探测的「不存在」只说明最后一段不在，根是断链时根下的目录也探测成不存在，这时记在记忆根上；
+   * 其余（目录还没建、刚建好）计空。
+   */
   private async listMemoryFiles(dir: string): Promise<{ names: string[] } | { note: DirectoryNote }> {
     try {
       return { names: (await readdir(dir)).filter(isMemoryFileName) }
     } catch (err) {
-      if (errnoCode(err) === 'ENOENT') return { names: [] }
-      return { note: this.note('dir-unreadable', dir, `目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`) }
+      if (errnoCode(err) !== 'ENOENT') return { note: this.note('dir-unreadable', dir, `目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`) }
     }
+    const probe = await this.probeDir(dir)
+    if ('note' in probe) return probe
+    const root = probe.kind === 'missing' ? await this.probeDir(this.opts.root) : undefined
+    return root !== undefined && 'note' in root ? root : { names: [] }
+  }
+
+  /**
+   * 按路径探测一个记忆目录：是断链、或探测本身出错（ELOOP、ENOTDIR、EACCES 等）时给一条 dir-unreadable，这一层按读不全处理、
+   * 不让整次读取失败；不存在、存在交回调用方判断。断链的目标只是 readlink 读到的第一跳，相对路径按链接所在目录换成绝对路径，读不出写「?」。
+   */
+  private async probeDir(dir: string): Promise<{ note: DirectoryNote } | { kind: Exclude<PathProbe['kind'], 'broken-link'> }> {
+    let probe: PathProbe
+    try {
+      probe = await probePath(dir)
+    } catch (err) {
+      return { note: this.note('dir-unreadable', dir, maskDiagnostic(`目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`)) }
+    }
+    if (probe.kind !== 'broken-link') return { kind: probe.kind }
+    const target = probe.target === undefined ? '?' : resolve(dirname(dir), probe.target)
+    return { note: this.note('dir-unreadable', dir, maskDiagnostic(`目录是断掉的符号链接：${dir} → ${target}`)) }
   }
 
   private passesPrefilter(raw: string, filePath: string, { terms, match }: Prefilter): boolean {
@@ -553,6 +576,11 @@ export class FileTable implements MemoryTable {
       names = (await readdir(this.opts.root, { withFileTypes: true })).filter(e => e.isDirectory()).map(e => e.name)
     } catch (err) {
       if (errnoCode(err) !== 'ENOENT') directoryNotes.push(this.note('dir-unreadable', this.opts.root, `记忆根目录读取失败：${this.opts.root}`))
+      else {
+        // 记忆根不在：是断链（或探测出错）时记一条，根下各项不探测
+        const probe = await this.probeDir(this.opts.root)
+        if ('note' in probe) directoryNotes.push(probe.note)
+      }
       return { entries, directoryNotes }
     }
     for (const name of names.filter(isWorkspaceDirName).sort()) {
@@ -597,7 +625,13 @@ export class FileTable implements MemoryTable {
   async workspaceDirs(workspacePath: string): Promise<{ dirs: string[]; directoryNotes: DirectoryNote[] }> {
     let listing: WorkspaceDirListing | undefined
     const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
-    return { dirs: dirs.map(d => d.dir), directoryNotes: listing?.directoryNotes.filter(n => n.code === 'dir-unreadable') ?? [] }
+    if (listing === undefined) return { dirs: dirs.map(d => d.dir), directoryNotes: [] }
+    // 标准目录的标记没对上、走了清单：标准目录名可能是断链（或探测出错）。清单不收链接，光看根下认不出是哪个项目的，
+    // 只有按这个项目的目录名探测才知道，说明只记给这个项目。清单已经报了记忆根读不出时不探测：根是普通文件或指向自己的链接，
+    // 根下的路径一律探测出错，再记一条只是同一个原因
+    const unreadable = listing.directoryNotes.filter(n => n.code === 'dir-unreadable')
+    const own = unreadable.some(n => n.path === this.opts.root) ? undefined : await this.probeDir(join(this.opts.root, workspaceDirName(workspacePath)))
+    return { dirs: dirs.map(d => d.dir), directoryNotes: [...unreadable, ...(own !== undefined && 'note' in own ? [own.note] : [])] }
   }
 
   /** 文件里的 id：frontmatter 的 id 行；没有 id 行的手建文件按路径派生。读不出返回 null。 */
@@ -1096,8 +1130,9 @@ export class FileTable implements MemoryTable {
       let located: readonly LocatedRecord[] = kept
       // 这一层有读不出来的文件时，索引里对不上清单的行先留着（见 reconcileIndex）
       let isComplete = isLayerComplete
-      // 顶层列不出来时读到的在用记忆是空的：按它核对会把索引和 MEMORY.md 写成缺了的样子，这一层不核对
-      let isTopListed = isLayerListed
+      // 顶层列不出来时读到的在用记忆是空的：按它核对会把索引和 MEMORY.md 写成缺了的样子，这一层不核对。
+      // 只看顶层：索引只收顶层的在用记忆，.archive/ 列不出不影响它，由 isComplete 留住对不上的行
+      let isTopListed = isListed(directoryNotes.filter(n => n.path !== archive))
       for (let round = 1; isTopListed && round <= INDEX_ROUNDS; round++) {
         const outcome = await this.syncTopicIndex(sd.dir, located, now, isComplete)
         if (outcome === 'unchanged' || round === INDEX_ROUNDS) break

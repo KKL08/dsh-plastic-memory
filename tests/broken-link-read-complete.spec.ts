@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -8,6 +8,8 @@ import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { STATE_CHANGE_VERSION, type HistoryLayer, type HistoryVersion } from '../src/storage/history.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../src/storage/paths.ts'
+import { INDEX_DIR, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
+import { UNSORTED_PAGE } from '../src/topic-index.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { commitChange } from '../src/commit-change.ts'
@@ -20,6 +22,15 @@ import { createAgentsMdWriter } from '../src/storage/agents-md.ts'
 import { historyWithMerged } from '../src/merged-history.ts'
 import { scopeAt } from '../src/scope.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
+import { PendingDecisionsStore } from '../src/governance/decisions.ts'
+import { resolveHealthThresholds } from '../src/governance/health-presets.ts'
+import { collectGlobalViews } from '../src/gui/view-writer.ts'
+import { SnapshotCache } from '../src/runtime.ts'
+import { COLD_START_TEXT, PARTIAL_MEMORY_TEXT, UNREADABLE_MEMORY_TEXT } from '../src/snapshot.ts'
+import { executeHealth, renderHealthResult, type HealthArgs, type HealthToolDeps } from '../src/tools/health.ts'
+import { readDreamMarks } from '../src/tools/dreams-run.ts'
+import { buildTypeRegistry } from '../src/type-registry.ts'
+import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import {
@@ -278,5 +289,224 @@ describe('记忆梦境碰到断链', () => {
     await seed(w, [{ type: 'knowledge', name: '项目里的', summary: '项目里的一条', content: '项目里的一条记忆。' }])
     await danglingIn(join(w.root, workspaceDirName(WS_A), ARCHIVE_DIR))
     expect((await dream(w)).kind).toBe('completed')
+  })
+})
+
+describe('记忆目录本身是断链', () => {
+  const P = '/proj/broken-dir'
+  const Q = '/proj/healthy'
+  const R = '/proj/never-saved'
+  const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
+
+  /** 记忆根放在 root 下一层、侧表另放：记忆根本身也能换成链接。 */
+  function world() {
+    const memRoot = join(root, 'memories')
+    const sidecar = new SidecarStore({ root: join(root, 'sidecar'), log: quiet, now: () => T0, schemas: sidecarSchemas })
+    const store = new MemoryStore(new FileTable({ root: memRoot, stats: sidecar.recallStats, log: quiet, now: () => T0 }), quiet, sidecar.recallStats)
+    const decisions = new PendingDecisionsStore(sidecar.pending, sidecar.lock)
+    const views = async () => (await collectGlobalViews({ store, decisions, cache: sidecar.scanCache, registry, memoryRoot: memRoot, now: () => T0 })).library
+    /** 新开一个会话组装一次注入（workspacePath 缺省为无项目）。 */
+    const inject = async (workspacePath?: string) => {
+      const cache = new SnapshotCache({ store, registry, budget: 4000, now: () => T0, log: quiet })
+      const session = {}
+      cache.setWorkspacePath(session, workspacePath)
+      return (await cache.assemble(session))!
+    }
+    const healthDeps: HealthToolDeps = {
+      store, registry, decisions, cache: sidecar.scanCache, thresholds: resolveHealthThresholds('normal'),
+      host: { contextOf: async () => ({ workspacePath: undefined }) }, now: () => T0,
+    }
+    const health = (args: HealthArgs) => executeHealth(args, healthDeps, fakeExec())
+    const healthRows = async () => {
+      const r = await health({ scope: 'all' })
+      if (r.kind !== 'checkup') throw new Error(r.kind)
+      return r.rows
+    }
+    const dir = (workspacePath?: string) => join(memRoot, workspacePath === undefined ? GLOBAL_DIR : workspaceDirName(workspacePath))
+    const unreadable = async (scope: Parameters<MemoryStore['readRaw']>[0]) =>
+      (await store.readRaw(scope, { includeArchive: true })).directoryNotes.filter(n => n.code === 'dir-unreadable')
+    return { memRoot, store, views, inject, health, healthRows, dir, unreadable }
+  }
+  type World = ReturnType<typeof world>
+
+  const globalMemory = (content: string) => record({ type: 'preference', content, createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 })
+  const projectMemory = (workspacePath: string, content: string) => ({ ...globalMemory(content), scope: 'workspace' as const, workspacePath })
+  const issuesOf = async (w: World) => (await w.views()).directoryIssues.filter(i => i.code === 'dir-unreadable').map(i => i.path)
+
+  it('全局目录是断链：读取、目录问题、注入、体检、梦境都按读不全；修好后都恢复', async () => {
+    const w = world()
+    await w.store.create(globalMemory('全局回答约定'))
+    const link = await linkOut(w.dir())
+    await link.cut()
+    const notes = await w.unreadable(GLOBAL)
+    expect(notes.map(n => n.path)).toEqual([w.dir()])
+    expect(notes[0]!.text).toBe(`目录是断掉的符号链接：${w.dir()} → ${join(outside, `${parked}-${GLOBAL_DIR}`)}`)
+    expect(await issuesOf(w)).toEqual([w.dir()])
+    expect((await w.views()).hasUnreadFiles).toBe(true)
+    expect(await w.inject()).toBe(UNREADABLE_MEMORY_TEXT)
+    expect((await w.healthRows()).find(r => r.layer === 'global')!.isReadComplete).toBe(false)
+    expect(await readDreamMarks(w.store, GLOBAL)).toBeUndefined()
+
+    await link.mend()
+    expect(await w.unreadable(GLOBAL)).toEqual([])
+    expect(await issuesOf(w)).toEqual([])
+    expect((await w.views()).hasUnreadFiles).toBe(false)
+    expect(await w.inject()).toContain('全局回答约定')
+    expect((await w.healthRows()).find(r => r.layer === 'global')!.isReadComplete).toBeUndefined()
+    expect(await readDreamMarks(w.store, GLOBAL)).toBeDefined()
+  })
+
+  it('链接目标是相对路径：说明里换成按链接所在目录算出的绝对路径', async () => {
+    const w = world()
+    await mkdir(w.memRoot, { recursive: true })
+    await symlink('gone-elsewhere', w.dir())
+    expect((await w.unreadable(GLOBAL)).map(n => n.text)).toEqual([`目录是断掉的符号链接：${w.dir()} → ${join(w.memRoot, 'gone-elsewhere')}`])
+  })
+
+  it('项目 P 的标准目录是断链：只有 P 的读取带说明、注入说部分读取失败；正常的 Q、没存过记忆的 R 不带', async () => {
+    const w = world()
+    await w.store.create(globalMemory('全局回答约定'))
+    await w.store.create(projectMemory(P, 'P 的约定'))
+    await w.store.create(projectMemory(Q, 'Q 的约定'))
+    await (await linkOut(w.dir(P))).cut()
+    expect((await w.unreadable(scopeAt(P))).map(n => n.path)).toEqual([w.dir(P)])
+    expect((await w.unreadable({ kind: 'visible', workspacePath: P })).map(n => n.path)).toEqual([w.dir(P)])
+    expect((await w.inject(P)).split('\n')).toContain(PARTIAL_MEMORY_TEXT)
+    for (const other of [Q, R]) {
+      expect(await w.unreadable(scopeAt(other))).toEqual([])
+      expect(await w.unreadable({ kind: 'visible', workspacePath: other })).toEqual([])
+      expect((await w.inject(other)).split('\n')).not.toContain(PARTIAL_MEMORY_TEXT)
+    }
+    expect(await w.unreadable(GLOBAL)).toEqual([])
+  })
+
+  it.each([
+    ['指向自己（ELOOP）', 'ELOOP', async (w: World) => { await mkdir(w.memRoot, { recursive: true }); await symlink(w.dir(P), w.dir(P)) }],
+    ['指向普通文件下的路径（ENOTDIR）', 'ENOTDIR', async (w: World) => {
+      await mkdir(w.memRoot, { recursive: true })
+      await writeFile(join(outside, 'file'), '')
+      await symlink(join(outside, 'file', 'x'), w.dir(P))
+    }],
+  ] as const)('P 的标准目录名是%s的链接：P 的读取不报错、带一条读取失败的说明（含系统原话）；Q 照常', async (_name, code, make) => {
+    const w = world()
+    await w.store.create(projectMemory(Q, 'Q 的约定'))
+    await make(w)
+    const notes = await w.unreadable(scopeAt(P))
+    expect(notes.map(n => n.path)).toEqual([w.dir(P)])
+    expect(notes[0]!.text).toMatch(new RegExp(`^目录读取失败：${w.dir(P).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}（${code}: `))
+    expect(await w.unreadable(scopeAt(Q))).toEqual([])
+    expect((await w.store.readRaw(scopeAt(Q))).records.map(l => l.record.content)).toEqual(['Q 的约定'])
+  })
+
+  it('项目的 .archive 是断链：这一层带说明，最近删除里那条的历史不当孤儿清；梦境照常读基线', async () => {
+    const w = world()
+    const kept = projectMemory(P, '还在用的')
+    const deleted = projectMemory(P, '删掉的')
+    await w.store.create(kept)
+    await w.store.create(deleted)
+    expect(await w.store.softDelete(deleted, { at: scopeAt(P), now: T0 })).toBe(true)
+    await w.store.history.write({ dir: w.dir(P), loc: { scope: 'workspace', workspacePath: P } }, versionOf(deleted.id, '删掉前的'))
+    const archive = join(w.dir(P), ARCHIVE_DIR)
+    const link = await linkOut(archive)
+    await link.cut()
+    expect((await w.unreadable(scopeAt(P))).map(n => n.path)).toEqual([archive])
+    expect(await issuesOf(w)).toEqual([archive])
+    await w.store.maintain(scopeAt(P))
+    expect(await exists(historyDir(w.dir(P), deleted.id))).toBe(true)
+    expect(await readDreamMarks(w.store, scopeAt(P))).toEqual(expect.objectContaining({ [kept.id]: expect.any(String) }))
+    await link.mend()
+    expect((await w.store.get(deleted.id, scopeAt(P)))?.status).toBe('deleted')
+  })
+
+  it('项目的 .archive 是断链：顶层手工加的记忆照样补进「未整理」，主题索引照样核对', async () => {
+    const w = world()
+    await w.store.create(projectMemory(P, '还在用的'))
+    await symlink(join(outside, 'gone-archive'), join(w.dir(P), ARCHIVE_DIR))
+    const handMade = projectMemory(P, '手工加的')
+    await writeFile(join(w.dir(P), 'hand-made.md'), encodeRecord(handMade, {}))
+    await w.store.maintain(scopeAt(P))
+    expect(await readFile(join(w.dir(P), INDEX_DIR, INDEX_TOPICS_DIR, UNSORTED_PAGE), 'utf8')).toContain(`"${handMade.id}"`)
+  })
+
+  it('记忆根是断链：全局和项目的读取都带一条路径是记忆根的说明，目录问题列表里只出现一次', async () => {
+    const w = world()
+    await w.store.create(globalMemory('全局回答约定'))
+    await w.store.create(projectMemory(P, 'P 的约定'))
+    await (await linkOut(w.memRoot)).cut()
+    // 顶层和 .archive/ 各探测到一次记忆根：路径都是记忆根
+    expect([...new Set((await w.unreadable(GLOBAL)).map(n => n.path))]).toEqual([w.memRoot])
+    expect([...new Set((await w.unreadable(scopeAt(P))).map(n => n.path))]).toEqual([w.memRoot])
+    expect(await issuesOf(w)).toEqual([w.memRoot])
+    expect(await w.inject(P)).toBe(UNREADABLE_MEMORY_TEXT)
+  })
+
+  it('链接目标里带换行：体检给模型的目录说明还是一行，伪造不出新的列表项', async () => {
+    const w = world()
+    await mkdir(w.memRoot, { recursive: true })
+    await symlink(join(outside, 'gone\r\n- 伪造的一行'), w.dir())
+    const r = await w.health({})
+    if (r.kind === 'error') throw new Error(r.message)
+    const lines = renderHealthResult(r).split('\n')
+    expect(lines.filter(l => l.includes('伪造的一行'))).toEqual([`- 目录是断掉的符号链接：${w.dir()} → ${join(outside, 'gone')} - 伪造的一行`])
+  })
+
+  it.each([
+    ['普通文件', async (w: World) => { await writeFile(w.memRoot, '') }],
+    ['指向自己的链接', async (w: World) => { await symlink(w.memRoot, w.memRoot) }],
+  ] as const)('记忆根是%s：项目的读取只带记忆根那一条说明，没有标准目录读取失败的那条', async (_name, make) => {
+    const w = world()
+    await make(w)
+    expect((await w.unreadable(scopeAt(P))).map(n => n.path)).toEqual([w.memRoot])
+  })
+
+  it.each([
+    ['全库体检', { scope: 'all' }],
+    ['全局体检', {}],
+  ] as const)('记忆根是断链：%s的目录说明里，记忆根那条只出现一次', async (_name, args) => {
+    const w = world()
+    await w.store.create(globalMemory('全局回答约定'))
+    await w.store.create(projectMemory(P, 'P 的约定'))
+    await (await linkOut(w.memRoot)).cut()
+    const r = await w.health(args)
+    if (r.kind === 'error') throw new Error(r.message)
+    expect(r.directoryNotes.filter(n => n.path === w.memRoot)).toHaveLength(1)
+  })
+
+  describe('对照：不该出说明', () => {
+    it('记忆根和全局目录都在、项目目录在但没有 .archive：不出说明，照常读出', async () => {
+      const w = world()
+      await w.store.create(globalMemory('全局回答约定'))
+      await w.store.create(projectMemory(P, 'P 的约定'))
+      expect(await w.unreadable({ kind: 'visible', workspacePath: P })).toEqual([])
+      expect((await w.store.readRaw({ kind: 'visible', workspacePath: P })).records.map(l => l.record.content).sort()).toEqual(['P 的约定', '全局回答约定'])
+    })
+
+    it('记忆根是指向存在目录的可用链接：不出说明，读得出里面的记忆', async () => {
+      const w = world()
+      await w.store.create(globalMemory('全局回答约定'))
+      await linkOut(w.memRoot)
+      expect(await w.unreadable(GLOBAL)).toEqual([])
+      expect((await w.store.readRaw(GLOBAL)).records.map(l => l.record.content)).toEqual(['全局回答约定'])
+    })
+
+    it('根下有一个改过名、指向存在目录的可用链接：不出说明', async () => {
+      const w = world()
+      await w.store.create(projectMemory(P, 'P 的约定'))
+      await symlink(w.dir(P), join(w.memRoot, 'renamed-link'))
+      expect(await w.unreadable(scopeAt(P))).toEqual([])
+      expect(await w.unreadable(undefined)).toEqual([])
+      expect(await issuesOf(w)).toEqual([])
+    })
+
+    it('全新项目、根下另有一个无关名字的断链：注入、梦境、体检和目录问题列表都不受影响', async () => {
+      const w = world()
+      await mkdir(w.memRoot, { recursive: true })
+      await symlink(join(outside, 'nowhere'), join(w.memRoot, 'stray-link'))
+      expect(await w.unreadable({ kind: 'visible', workspacePath: R })).toEqual([])
+      expect(await w.inject(R)).toContain(COLD_START_TEXT)
+      expect(await readDreamMarks(w.store, scopeAt(R))).toBeDefined()
+      expect((await w.healthRows()).every(r => r.isReadComplete === undefined)).toBe(true)
+      expect(await issuesOf(w)).toEqual([])
+    })
   })
 })
