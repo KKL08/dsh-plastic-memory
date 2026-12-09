@@ -1,7 +1,7 @@
 // 左栏图标的圆点：读待处理视图的 dot（服务端已按「读不出的文件不亮点、密钥盖过琥珀」算好），处理完视图更新就撤掉。
 import { describe, expect, it } from 'vitest'
 import { act, render } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type PendingView } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
 import { createFakeGateway } from './gateway.fake.ts'
 import { GatewayProvider } from './gateway.ts'
 import { NavIcon } from './NavIcon.tsx'
@@ -9,7 +9,7 @@ import { memory, levelCountsOf } from './test-utils.tsx'
 
 const promote = { kind: 'promote-candidate', level: 'your-call', decisionId: 'd1', firstSeenAt: 1, memory: memory() } as const
 const pending = (dot: PendingView['dot'], items: PendingView['items'] = dot === 'none' ? [] : [promote]): PendingView =>
-  ({ version: GUI_VIEW_VERSION, dot, items, levelCounts: levelCountsOf(items), typeLabels: {} })
+  ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot, items, levelCounts: levelCountsOf(items), typeLabels: {} })
 
 function setup(view: PendingView | undefined, session: 'ready' | 'none' = 'ready') {
   const gateway = createFakeGateway({

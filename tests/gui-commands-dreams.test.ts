@@ -11,7 +11,7 @@ import type { ActivityView } from '../src/governance/session-activity.ts'
 import type { DreamsRunResult } from '../src/tools/dreams-run.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
 import type { DreamsRunner } from '../src/gui/commands.ts'
-import { pendingViewSchema, type ScopeOrAll } from '../src/gui/contract.ts'
+import { pendingViewSchema, RETENTION_MS, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { env, err, ok, root, NOW } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
@@ -770,7 +770,7 @@ describe('dreams-report', () => {
 
   it('子 agent 会话也能读，体检关着也能读', async () => {
     const e = env({ withDreams: true, workspacePath: WS, delegationDepth: 1, governanceEnabled: false })
-    expect(ok(await e.run({ cmd: 'dreams-report', scope: { kind: 'all' } })).dreamsReport).toEqual({ status: 'ready', isComplete: true, runs: [] })
+    expect(ok(await e.run({ cmd: 'dreams-report', scope: { kind: 'all' } })).dreamsReport).toEqual({ status: 'ready', isComplete: true, runs: [], retentionMs: RETENTION_MS })
   })
 })
 

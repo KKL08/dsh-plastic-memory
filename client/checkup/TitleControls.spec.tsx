@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION,
-  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope,
+  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope, RETENTION_MS,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
@@ -27,7 +27,7 @@ const z1 = memory({ id: 'z1', name: 'z1', workspacePath: '/w/zeta' })
 const conflictItems: PendingView['items'] = [
   { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c1', firstSeenAt: 1, summary: '全局和 app 说法相反', left: g1, right: a1 },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'amber', typeLabels: {}, items: conflictItems, levelCounts: levelCountsOf(conflictItems) }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items: conflictItems, levelCounts: levelCountsOf(conflictItems) }
 const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
   layers: [{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [a1, a2] }, { layer: BLOG, items: [b1] }, { layer: ZETA, items: [z1] }],

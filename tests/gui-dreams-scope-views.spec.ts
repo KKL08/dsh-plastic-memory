@@ -8,7 +8,7 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { pairBasis } from '../src/governance/dreams-tiers.ts'
 import { conflictFingerprint } from '../src/governance/decisions.ts'
 import { collectCheckupView, collectGlobalViews } from '../src/gui/view-writer.ts'
-import { checkupViewSchema, GUI_VIEW_VERSION, healthViewSchema, pendingViewSchema, type PendingItem } from '../src/gui/contract.ts'
+import { checkupViewSchema, GUI_VIEW_VERSION, healthViewSchema, pendingViewSchema, RETENTION_MS, type PendingItem } from '../src/gui/contract.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { createPluginEnv, sidecarSchemas } from './helpers/plugin-env.ts'
@@ -145,7 +145,7 @@ describe('视图读端对新字段的容错', () => {
     const item = {
       kind: 'conflict-horizontal', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null, dreamsNote: 'from-the-future',
     }
-    const view = { version: GUI_VIEW_VERSION, dot: 'amber', items: [item], levelCounts: { 'must-fix': 0, 'your-call': 1, advice: 0 }, typeLabels: {} }
+    const view = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [item], levelCounts: { 'must-fix': 0, 'your-call': 1, advice: 0 }, typeLabels: {} }
     const parsed = pendingViewSchema.parse(view)
     expect(parsed.items[0]?.kind === 'conflict-horizontal' ? parsed.items[0].dreamsNote : 'other').toBeUndefined()
   })

@@ -1,7 +1,7 @@
 // 插件设置页：四个标签页各自的渲染、revision 冻结与冲突提示、非法值、配置文件关掉体检时置灰、状态卡。场景与类型见 Scenes.spec.tsx。
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type ModelSelection, type PendingView } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type ModelSelection, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import type { ViewState } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
@@ -23,7 +23,7 @@ const health = (lastCheckupAt: number | null): HealthView => ({
   governanceEnabled: true,
   layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
 })
-const pending = (items: PendingView['items'] = []): PendingView => ({ version: GUI_VIEW_VERSION, dot: 'none', items, levelCounts: levelCountsOf(items), typeLabels: {} })
+const pending = (items: PendingView['items'] = []): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items, levelCounts: levelCountsOf(items), typeLabels: {} })
 
 function setup(opts: { value?: Record<string, unknown>; views?: boolean; writable?: boolean } = {}) {
   const form = createFakeConfigForm({ ...(opts.value ? { value: opts.value } : {}), ...(opts.writable === false ? { writable: false } : {}) })

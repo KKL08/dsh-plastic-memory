@@ -2,7 +2,7 @@
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, MAX_BATCH_EDIT, checkupKey, type EditPlan, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingView } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, MAX_BATCH_EDIT, checkupKey, type EditPlan, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createNavStore, type PageScope } from '../nav.ts'
@@ -148,7 +148,7 @@ describe('全部记忆', () => {
       layers: [{ layer: app, items: [memory({ id: 'a1', updatedAt: NOW - HOUR }), memory({ id: 'a2', type: 'mystery', content: '提交前跑 typecheck', updatedAt: NOW - 2 * HOUR })] }],
       typeOrder: ['preference'],
     })
-    const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } }
+    const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } }
     const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['行为偏好1', 'mystery1'])
     expect(document.querySelector('.pm-mc-meta .pm-chip')).toBeNull()
@@ -159,7 +159,7 @@ describe('全部记忆', () => {
 
   it('待处理视图没有这个类型时，用全部记忆视图自带的 typeLabels', () => {
     const view = library({ layers: [{ layer: app, items: [memory({ id: 'a1', type: 'domain-term' })] }], typeLabels: { 'domain-term': '术语' } })
-    const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
+    const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
     renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
     expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('术语1')
   })

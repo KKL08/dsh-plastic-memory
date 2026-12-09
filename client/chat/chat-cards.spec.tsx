@@ -962,7 +962,7 @@ describe('交付卡', () => {
   })
 
   it('记忆卡的类型写显示名（待处理视图的 typeLabels）', () => {
-    const gateway = createFakeGateway({ views: { pending: { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } } } })
+    const gateway = createFakeGateway({ views: { pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } } } })
     const { container } = renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '原文')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     expect(container.querySelector('.pm-mc-meta')).toHaveTextContent(/^行为偏好/)
@@ -970,7 +970,7 @@ describe('交付卡', () => {
 
   it('待处理视图没有这个类型时，类型显示名取全部记忆视图的 typeLabels', () => {
     const library: LibraryView = { version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [], directoryIssues: [], typeLabels: { preference: '行为偏好' } }
-    const gateway = createFakeGateway({ views: { library, pending: { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} } } })
+    const gateway = createFakeGateway({ views: { library, pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} } } })
     const { container } = renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '原文')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     expect(container.querySelector('.pm-mc-meta')).toHaveTextContent(/^行为偏好/)

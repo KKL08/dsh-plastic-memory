@@ -7,7 +7,7 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { conflictFingerprint } from '../src/governance/decisions.ts'
 import type { PendingDecision } from '../src/governance/schema.ts'
 import { collectGlobalViews } from '../src/gui/view-writer.ts'
-import { GUI_VIEW_VERSION, pendingViewSchema, type PendingItem } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, pendingViewSchema, RETENTION_MS, type PendingItem } from '../src/gui/contract.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { createPluginEnv, sidecarSchemas } from './helpers/plugin-env.ts'
@@ -46,8 +46,8 @@ async function horizontal(e: World): Promise<Extract<PendingItem, { kind: 'confl
 }
 
 describe('手动指出的那一对在处理视图里', () => {
-  it('视图版本是 23', () => {
-    expect(GUI_VIEW_VERSION).toBe(23)
+  it('视图版本是 24', () => {
+    expect(GUI_VIEW_VERSION).toBe(24)
   })
 
   it.each([
@@ -109,7 +109,7 @@ describe('手动指出的那一对在处理视图里', () => {
 
   it('原因取值认不出：卡片照常读出，这个字段为空', () => {
     const view = pendingViewSchema.parse({
-      version: GUI_VIEW_VERSION, dot: 'amber', levelCounts: { 'must-fix': 0, 'your-call': 1, advice: 0 }, typeLabels: {}, items: [{
+      version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', levelCounts: { 'must-fix': 0, 'your-call': 1, advice: 0 }, typeLabels: {}, items: [{
         kind: 'conflict-horizontal', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
         isUserRaised: true, missReason: { kind: 'from-the-future' },
       }],

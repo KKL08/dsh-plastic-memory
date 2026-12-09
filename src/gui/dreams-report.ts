@@ -15,11 +15,11 @@ import { batchUndoneAt, isDraftAdoptable } from '../tools/dreams-review.ts'
 import { isDrillProposalAdoptable } from '../tools/dreams-drill.ts'
 import type { DreamsReport, DreamsRunReport, ScopeOrAll } from './contract.ts'
 
-/** 拼梦境报告要读的：账本、改前快照（判过没过保留期）、范围认领（判正在跑）、梦境记录（判运行状态）、宿主给的会话标题。 */
+/** 拼梦境报告要读的：账本、改前快照（判过没过保留期，报告带上它的保留期）、范围认领（判正在跑）、梦境记录（判运行状态）、宿主给的会话标题。 */
 export interface DreamsReportDeps {
   store: Pick<MemoryStore, 'readRaw' | 'hasPendingStep'>
   decisions: Pick<PendingDecisionsStore, 'listSettledChecked'>
-  snapshots: Pick<SnapshotStore, 'get'>
+  snapshots: Pick<SnapshotStore, 'get' | 'retentionMs'>
   checkups: Pick<CheckupRecordStore, 'isInProgress'>
   /** 梦境记录；缺省或读不全时运行状态写 unknown。 */
   dreams?: Pick<DreamsStore, 'read'>
@@ -45,7 +45,7 @@ export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps
   const runs: DreamsRunReport[] = []
   for (const entry of entries) runs.push(await runReport(entry, state, records, deps))
   runs.sort((a, b) => b.at - a.at)
-  return { status: 'ready', isComplete: listing.isComplete, runs }
+  return { status: 'ready', isComplete: listing.isComplete, runs, retentionMs: deps.snapshots.retentionMs() }
 }
 
 /** 账本里记范围的写法（同 scopeOfLedger 的反方向）：全局是范围键，项目是项目路径。 */

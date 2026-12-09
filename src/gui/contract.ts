@@ -8,7 +8,8 @@ import {
 } from '../contract-codes.ts'
 
 /**
- * 保留期和历史保留规则（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期，视图里的 retentionMs 是配置的值，旧视图没有时按它；
+ * 保留期和历史保留规则（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期。视图和运行报告里的 retentionMs 是配置的值：待处理视图、运行报告的 ready 分支必带；
+ * 全部记忆视图、最近删除视图可缺省，没有时按 RETENTION_MS；
  * 设置页按同一套校验（resolveRetentionMs、resolveHistoryRetention）写保留天数和历史保留的说明。
  */
 export {
@@ -32,7 +33,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 23
+export const GUI_VIEW_VERSION = 24
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -535,6 +536,8 @@ export const pendingViewSchema = z.object({
    * 读全时没有这个键。不知道坏的是哪个范围，所以对所有范围都算。
    */
   isIncomplete: z.literal(true).optional(),
+  /** 保留期（毫秒，配置 retention.days 折算）：卡上写「N 天内可恢复」按它算，界面不另取别的视图。 */
+  retentionMs: z.number(),
 })
 export type PendingView = z.infer<typeof pendingViewSchema>
 
@@ -1333,9 +1336,12 @@ export const dreamsRunReportSchema = z.object({
 })
 export type DreamsRunReport = z.infer<typeof dreamsRunReportSchema>
 
-/** dreams-report 的结果：ready 时按开始时间倒序；isComplete 为假：账本有条目读不出，没列出。unreadable：账本读不出。 */
+/**
+ * dreams-report 的结果：ready 时按开始时间倒序；isComplete 为假：账本有条目读不出，没列出。unreadable：账本读不出。
+ * retentionMs：读报告那一刻的保留期（毫秒），撤销确认句、「已过保留期」写的天数按它算。
+ */
 export const dreamsReportSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('ready'), isComplete: z.boolean(), runs: z.array(dreamsRunReportSchema) }),
+  z.object({ status: z.literal('ready'), isComplete: z.boolean(), runs: z.array(dreamsRunReportSchema), retentionMs: z.number() }),
   z.object({ status: z.literal('unreadable') }),
 ])
 export type DreamsReport = z.infer<typeof dreamsReportSchema>

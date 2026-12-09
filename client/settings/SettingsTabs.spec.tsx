@@ -1,7 +1,7 @@
 // 设置页的分页和检索、对话原文记录库、模型选择读不出：页内顶部标签、每页的小节、新加的几项设置的读写和说明。
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type PendingView, type SelectionRead } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type PendingView, type SelectionRead, RETENTION_MS } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
@@ -22,7 +22,7 @@ const health = (): HealthView => ({
   version: GUI_VIEW_VERSION, governanceEnabled: true,
   layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
 })
-const pending = (): PendingView => ({ version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} })
+const pending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} })
 const checkups = (selections?: { checkup: SelectionRead; expansion: SelectionRead }, model: CheckupView['model'] = null): CheckupView => ({
   version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model, scopes: [], ...(selections !== undefined ? { selections } : {}),
 })

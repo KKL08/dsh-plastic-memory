@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import {
-  GUI_VIEW_VERSION, type LibraryView, type LinkEdge, type MemoryCommand, type MemoryCommandResult, type MemoryDetail, type PendingView, type TopicGraph, type TopicGroups,
+  GUI_VIEW_VERSION, type LibraryView, type LinkEdge, type MemoryCommand, type MemoryCommandResult, type MemoryDetail, type PendingView, type TopicGraph, type TopicGroups, RETENTION_MS,
 } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
@@ -23,7 +23,7 @@ const cards = names.map((content, i) => memory({ id: `r${i + 1}`, name: `发版$
 function library(): LibraryView {
   return { version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items: cards }], directoryIssues: [] }
 }
-const noPending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', typeLabels: {}, items: [], levelCounts: levelCountsOf([]) }
+const noPending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [], levelCounts: levelCountsOf([]) }
 
 const TOPIC = { status: 'member', fileName: 'release.md', name: '发版', count: 8 } as const
 const detail = (id: string, patch: Partial<MemoryDetail> = {}): MemoryDetail => ({

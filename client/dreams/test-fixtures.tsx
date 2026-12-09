@@ -1,5 +1,5 @@
 // 记忆梦境视图组件测试的夹具：体检视图、运行报告、稿，以及接上真报告取数的渲染入口。
-import { GUI_VIEW_VERSION, type CheckupView, type DreamsOverview, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type Scope, type ScopeDreams } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, RETENTION_MS, type CheckupView, type DreamsOverview, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type Scope, type ScopeDreams } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createNavStore, type NavStore, type PageScope } from '../nav.ts'
 import { render } from '@testing-library/react'
@@ -81,11 +81,11 @@ export const drillOf = (o: Partial<NonNullable<DreamsRunReport['drill']>> = {}):
   drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [], proposals: [], ...o,
 })
 
-/** 报告命令的回复：runs 给 ready；'unreadable' 给账本读不出；'failed' 给命令失败。 */
-export const reportResult = (runs: DreamsRunReport[] | 'unreadable' | 'failed', isComplete = true): MemoryCommandResult =>
+/** 报告命令的回复：runs 给 ready（带保留期 retentionMs，缺省 14 天）；'unreadable' 给账本读不出；'failed' 给命令失败。 */
+export const reportResult = (runs: DreamsRunReport[] | 'unreadable' | 'failed', isComplete = true, retentionMs = RETENTION_MS): MemoryCommandResult =>
   runs === 'failed' ? { ok: false, code: 'failed', detail: '记忆梦境还没准备好' }
     : runs === 'unreadable' ? { ok: true, cmd: 'dreams-report', dreamsReport: { status: 'unreadable' } }
-      : { ok: true, cmd: 'dreams-report', dreamsReport: { status: 'ready', isComplete, runs } }
+      : { ok: true, cmd: 'dreams-report', dreamsReport: { status: 'ready', isComplete, runs, retentionMs } }
 
 function Harness({ scope, session, nav, view, isGovernanceEnabled, refreshKey }: {
   scope: PageScope

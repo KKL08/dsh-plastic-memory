@@ -5,7 +5,7 @@
  * 运行记录里点「有 N 份稿等你看」：滚到等你看的稿，焦点落到第一份还在等的（见 DraftCards）。
  */
 import { useState } from 'react'
-import { RETENTION_MS, retentionDays, type CheckupView } from '../../src/gui/contract.ts'
+import type { CheckupView } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import type { NavStore, PageScope } from '../nav.ts'
 import { DreamsControls } from './DreamsControls.tsx'
@@ -13,19 +13,16 @@ import { DraftCards } from './DraftCards.tsx'
 import { RunReport } from './RunReport.tsx'
 import { dreamsSetting, type DreamsReportHandle } from './report.ts'
 
-export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, report, retentionMs, now = Date.now() }: {
+export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, report, now = Date.now() }: {
   scope: PageScope
   session: BorrowedSession
   nav: NavStore
   checkups: CheckupView | undefined
   isGovernanceEnabled: boolean
   report: DreamsReportHandle
-  /** 配置的保留期（记忆查看视图带的；旧视图没有时按缺省）。 */
-  retentionMs?: number | undefined
   now?: number
 }) {
   const setting = dreamsSetting(checkups, scope)
-  const days = retentionDays(retentionMs ?? RETENTION_MS)
   // 立即运行做完的那次：运行记录展开并滚到它
   const [focus, setFocus] = useState<{ entryId: string; nonce: number }>()
   // 点「有 N 份稿等你看」的次数：稿那一块据此落焦点
@@ -45,7 +42,7 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
         }}
       />
       {report.load.kind === 'ready' ? <DraftCards scope={scope} session={session} nav={nav} report={report.load.report} now={now} revealNonce={reveal} onChanged={report.reload} /> : null}
-      <RunReport scope={scope} session={session} load={report.load} isOff={setting.kind === 'ready' && !setting.enabled} retentionDays={days} focus={focus} now={now} onChanged={report.reload} onShowDrafts={() => { setReveal(n => n + 1) }} />
+      <RunReport scope={scope} session={session} load={report.load} isOff={setting.kind === 'ready' && !setting.enabled} focus={focus} now={now} onChanged={report.reload} onShowDrafts={() => { setReveal(n => n + 1) }} />
     </div>
   )
 }

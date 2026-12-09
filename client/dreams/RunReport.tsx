@@ -14,7 +14,7 @@
  * - 模型写的理由、会话标题、记忆名按纯文本显示；不认识的种类、状态、原因走通用文案并带原文代码。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { DreamsRunReport } from '../../src/gui/contract.ts'
+import { retentionDays, type DreamsRunReport } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import type { UndoBlock } from '../command/protocol.ts'
@@ -44,14 +44,12 @@ const INLINE_MAX = 60
 /** 整批撤销的结果：做成（没撤的处数）或被挡住。 */
 type WholeUndo = { kind: 'undone'; skipped: number } | { kind: 'blocked'; block: UndoBlock | undefined }
 
-export function RunReport({ scope, session, load, isOff, retentionDays, focus, now, onChanged, onShowDrafts }: {
+export function RunReport({ scope, session, load, isOff, focus, now, onChanged, onShowDrafts }: {
   scope: PageScope
   session: BorrowedSession
   load: ReportLoad
   /** 这个范围的梦境关着（有记录时上方写一句）。 */
   isOff: boolean
-  /** 改前版本、最近删除的保留天数（取配置）。 */
-  retentionDays: number
   /** 立即运行刚做完的那次：展开并滚到它（nonce 每次运行换新，同一批次再跑一次也展开）。 */
   focus?: { entryId: string; nonce: number } | undefined
   now: number
@@ -82,6 +80,8 @@ export function RunReport({ scope, session, load, isOff, retentionDays, focus, n
   if (load.kind === 'loading') body = <p className="pm-tab-message" role="status">{t('dreams.runs.loading')}</p>
   else if (load.kind !== 'ready') body = <p className="pm-tab-message" role="status">{t('dreams.runs.unreadable')}</p>
   else {
+    // 改前版本过期、撤销后最近删除里留几天：都按这份报告读到时的保留期写
+    const days = retentionDays(load.report.retentionMs)
     body = (
       <>
         {!load.report.isComplete ? <p className="pm-dreams-note">{t('dreams.runs.partial')}</p> : null}
@@ -98,7 +98,7 @@ export function RunReport({ scope, session, load, isOff, retentionDays, focus, n
                   isFirst={i === 0}
                   runner={runner}
                   whole={whole.get(r.entryId)}
-                  retentionDays={retentionDays}
+                  retentionDays={days}
                   focusNonce={focus?.entryId === r.entryId ? focus.nonce : undefined}
                   now={now}
                   onWhole={(w) => { setWhole(prev => new Map(prev).set(r.entryId, w)); if (w.kind === 'undone') onChanged() }}

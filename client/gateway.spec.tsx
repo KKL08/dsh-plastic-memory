@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
-import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, parseView, PROBE_INCOMPLETE, viewPath, type BorrowedSession } from './gateway.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
 import { ENTRY_ID } from './settings/config.ts'
@@ -56,7 +56,7 @@ describe('decodeExecution', () => {
 })
 
 describe('parseView', () => {
-  const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
+  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
   it('合法视图 → ready；版本号不认识 → outdated；结构不对 → error', () => {
     expect(parseView('pending', JSON.stringify(pending))).toEqual({ status: 'ready', data: pending })
     expect(parseView('pending', JSON.stringify({ ...pending, version: GUI_VIEW_VERSION + 1 }))).toEqual({ status: 'outdated' })
@@ -64,19 +64,19 @@ describe('parseView', () => {
     expect(parseView('pending', '{').status).toBe('error')
   })
 
-  it('带「重要、等你定」的待处理视图：这一版（23）的读端读上一版（22）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
+  it('带「重要、等你定」的待处理视图：这一版（24）的读端读上一版（23）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
     const held = {
       kind: 'important-pending', level: 'must-fix', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const view = { ...pending, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 }, isIncomplete: true }
-    expect(GUI_VIEW_VERSION).toBe(23)
-    expect(parseView('pending', JSON.stringify({ ...view, version: 22 }))).toEqual({ status: 'outdated' })
+    expect(GUI_VIEW_VERSION).toBe(24)
+    expect(parseView('pending', JSON.stringify({ ...view, version: 23 }))).toEqual({ status: 'outdated' })
     expect(parseView('pending', JSON.stringify({ ...view, items: [{ ...held, kind: 'from-the-future' }] })).status).toBe('error')
     expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
   })
 
-  it('上一版的读端（版本常量 22）读这一版写的、带「重要、等你定」的视图：按版本比较判为过期，不去解析不认识的种类', () => {
+  it('上一版的读端（版本常量 23）读这一版写的、带「重要、等你定」的视图：按版本比较判为过期，不去解析不认识的种类', () => {
     // 照 parseView 的版本比较：版本号和读端常量不等就是过期，等不到结构校验
     const readAs = (readerVersion: number, text: string): 'outdated' | 'parse' =>
       (JSON.parse(text) as { version?: unknown }).version !== readerVersion ? 'outdated' : 'parse'
@@ -85,8 +85,8 @@ describe('parseView', () => {
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 } })
-    expect(GUI_VIEW_VERSION).toBe(23)
-    expect(readAs(22, written)).toBe('outdated')
+    expect(GUI_VIEW_VERSION).toBe(24)
+    expect(readAs(23, written)).toBe('outdated')
     expect(readAs(GUI_VIEW_VERSION, written)).toBe('parse')
   })
 
@@ -116,7 +116,7 @@ describe('parseView', () => {
 })
 
 describe('createHostGateway', () => {
-  const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'amber', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
+  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
   const sessions = list(summary('s1', { cwd: '/w/app', retainedBy: { mainView: 1 } }))
   let executed: string[]
   let resources: Record<string, ResourceSnapshot<WorkspaceFileStat>>

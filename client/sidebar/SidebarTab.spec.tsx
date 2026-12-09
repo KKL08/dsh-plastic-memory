@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION,
-  type HealthView, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type ProposalAction, type ProposalOp, type SessionView,
+  type HealthView, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type ProposalAction, type ProposalOp, type SessionView, RETENTION_MS,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import type { PluginConfig } from '../gateway.ts'
@@ -52,7 +52,7 @@ function health(bootedAt: number | null = BOOTED): HealthView {
 }
 
 function pending(...items: PendingItem[]): PendingView {
-  return { version: GUI_VIEW_VERSION, dot: items.length > 0 ? 'amber' : 'none', items, levelCounts: levelCountsOf(items), typeLabels: {} }
+  return { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: items.length > 0 ? 'amber' : 'none', items, levelCounts: levelCountsOf(items), typeLabels: {} }
 }
 
 const conflict: PendingItem = { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'pd_1', firstSeenAt: 1, summary: '', left: pref, right: pref2 }
