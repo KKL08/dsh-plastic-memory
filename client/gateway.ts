@@ -21,6 +21,7 @@ import type {
   CommandExecution, ConfigForm, ConfigFormSnapshot, HostContext, RemoteResult, RootStandardProps,
 } from './host.ts'
 import { createDeletionStore, type Deletions } from './deletions.ts'
+import { NS, type LocaleKey } from './locales.ts'
 import { pickSession, selectedSessionId, workspaceOf, type BorrowedSession, type WorkspaceMap } from './session-pick.ts'
 import { configuredRoot, ENTRY_ID, toPluginConfig, type PluginConfig } from './settings/config.ts'
 
@@ -294,10 +295,25 @@ async function awaitJob(caller: RpcCaller, unloaded: AbortSignal, sessionId: str
 }
 
 /**
- * memoryRoot：localStorage 有就用；没有就借会话发一次 info（并发请求合并成一条），再发一次 refresh-views。
- * info 失败后同一会话不再重试（两个挂着不同会话的视图不能来回触发），换了会话可以试一次；缓存的根在刷新后仍读不到视图时，由 revalidate 再问一次。
+ * info 因会话被占用、正忙而没执行（宿主刚重启时页面和左栏图标同时恢复同一个会话，抢输的一方被拒）：
+ * 隔 INFO_RETRY_MS 对同一会话再问，最多再问 INFO_RETRIES 次，期间仍是读取中；问完仍不行，视图显示 INFO_RETRY_TEXT 的说法。
+ * 取值是推断：抢的窗口是宿主恢复一个冷会话的时间（百毫秒量级），一秒够；三次给慢机器留余量。
  */
-function createRootStore(run: RunLine) {
+const INFO_RETRY_TEXT = {
+  'writer-held': 'view.error.writerHeld',
+  'agent-busy': 'view.error.agentBusy',
+} as const satisfies Partial<Record<NotRunReason, LocaleKey>>
+type InfoRetryReason = keyof typeof INFO_RETRY_TEXT
+const isInfoRetryReason = (reason: NotRunReason | undefined): reason is InfoRetryReason => reason !== undefined && reason in INFO_RETRY_TEXT
+const INFO_RETRY_MS = 1_000
+const INFO_RETRIES = 3
+
+/**
+ * memoryRoot：localStorage 有就用；没有就借会话发一次 info（并发请求合并成一条），再发一次 refresh-views。
+ * info 失败后同一会话不再重试（两个挂着不同会话的视图不能来回触发），换了会话可以试一次；会话被占用、正忙的先按上面再问几次，问完仍不行才算失败，错误换成本地说法。
+ * 缓存的根在刷新后仍读不到视图时，由 revalidate 再问一次。
+ */
+function createRootStore(run: RunLine, notRunText: (reason: InfoRetryReason) => string, isDisposed: () => boolean) {
   let state: RootState = { refreshes: 0 }
   let isCached = false
   /** 缓存的根对应的配置值；undefined = 不知道（旧缓存没记，或拿到根时配置还没到）。 */
@@ -362,17 +378,24 @@ function createRootStore(run: RunLine) {
     ensureRoot(sessionId: string) {
       if (state.memoryRoot !== undefined || infoInflight || failedSessions.has(sessionId)) return
       infoInflight = true
-      void run(sessionId, encodeMemoryCommand({ cmd: 'info' })).then((r) => {
-        infoInflight = false
+      const ask = (retriesLeft: number) => void run(sessionId, encodeMemoryCommand({ cmd: 'info' })).then((r) => {
         const result = decodeExecution('info', r)
+        const retryReason = !result.ok && isInfoRetryReason(result.notRun) ? result.notRun : undefined
+        if (retryReason !== undefined && retriesLeft > 0) {
+          // 等的时候根已经从别处拿到（缓存的根复核回来了），或插件已卸载（通道撤了，再问会借会话执行、在对话里留下命令）：不再问
+          setTimeout(() => { if (state.memoryRoot === undefined && !isDisposed()) ask(retriesLeft - 1); else infoInflight = false }, INFO_RETRY_MS)
+          return
+        }
+        infoInflight = false
         if (result.ok && result.info !== undefined) {
           remember(result.info.memoryRoot)
           store.ensureViews(sessionId)
-        } else {
+        } else if (state.memoryRoot === undefined) { // 问的时候根已经从别处拿到：这次失败不盖掉它
           failedSessions.add(sessionId)
-          set({ ...state, error: result.ok ? 'info returned no paths' : (result.detail ?? result.code) })
+          set({ ...state, error: result.ok ? 'info returned no paths' : retryReason !== undefined ? notRunText(retryReason) : (result.detail ?? result.code) })
         }
       })
+      ask(INFO_RETRIES)
     },
     /** 缓存的根刷新后仍读不到视图：再发一次 info（每个页面生命周期一次），根变了就换掉缓存，视图跟着换路径。 */
     revalidate(sessionId: string) {
@@ -518,7 +541,9 @@ export function createHostGateway(ctx: HostContext): BindGateway {
     if (result.ok || (result.code !== 'outcome-unknown' && isViewRewrittenAfterFailure(command.cmd, result.code))) notifyReads()
     return result
   }
-  const root = createRootStore(run)
+  let isDisposed = false
+  ctx.effect(() => () => { isDisposed = true }, 'plastic-memory: gateway root retries')
+  const root = createRootStore(run, reason => ctx.locale.bind(NS)(INFO_RETRY_TEXT[reason]), () => isDisposed)
   const models = createModelStore(run)
   /**
    * 同一份视图文件、同一次触发（版本 + 刷新次数）只读一次、解析一次：几处同时挂着同一视图（每张对话交付卡一个）时共用结果。

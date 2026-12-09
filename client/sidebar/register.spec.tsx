@@ -25,7 +25,9 @@ function setup() {
     sidebarRightTabs: { register: vi.fn((definition: SidebarTabDefinition) => { definitions.push(definition); return () => {} }) },
   })
   const nav = createNavStore()
-  registerSidebarTab(ctx, nav, createHostGateway(ctx), () => t)
+  const gateway = createHostGateway(ctx)
+  effects.length = 0 // 只记 registerSidebarTab 自己登记的，网关的不算
+  registerSidebarTab(ctx, nav, gateway, () => t)
   return { ctx, nav, slots, definitions, effects }
 }
 

@@ -732,6 +732,172 @@ describe('createHostGateway', () => {
     expect(executed).toEqual(['/memory info', '/memory info'])
   })
 
+  describe('info 被会话占用拒绝（另一处同时在恢复这个会话）：隔一秒对同一会话再问，最多再问三次', () => {
+    const two = list(summary('s1', { cwd: '/w/a', updatedAt: 1 }), summary('s2', { cwd: '/w/b', updatedAt: 2 }))
+    // 要逐秒推进、看清每一次再问，所以不用跟着真实时间走的 useFakeClock，手动推假时钟
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+    /** info 的前几次按 refusals 里的错误码拒绝，之后正常；infoSessions 记下每次 info 发给哪个会话，seen 记下视图出现过的每个状态。 */
+    function setup(refusals: string[], overrides: Parameters<typeof fakeCtx>[0] = {}) {
+      vi.useFakeTimers()
+      for (const sid of ['s1', 's2']) resources[fileAddress(sid, pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
+      files[pendingPath] = JSON.stringify(pending)
+      const ctx = fakeCtx(overrides)
+      const execute = ctx.remote.commands.execute as ReturnType<typeof vi.fn>
+      const ok = execute.getMockImplementation()!
+      const infoSessions: string[] = []
+      const left = [...refusals]
+      execute.mockImplementation(async (sid: string, line: string) => {
+        if (line !== '/memory info') return ok(sid, line)
+        infoSessions.push(sid)
+        const code = left.shift()
+        return code === undefined ? ok(sid, line) : { ok: false as const, error: { code, message: 'refused' } }
+      })
+      const gateway = createHostGateway(ctx)({ ...props, useSessions: <S,>(selector: (s: SessionListState) => S) => selector(two) })
+      const seen: string[] = []
+      const hook = renderHook(({ ws }) => {
+        const view = gateway.useView(gateway.useSession(ws), 'pending')
+        seen.push(view.status)
+        return view
+      }, { initialProps: { ws: '/w/a' } })
+      return { ...hook, infoSessions, seen }
+    }
+
+    it.each(['session/writer-held', 'session/agent-busy'])('第一次 info 回 %s、第二次正常：同一会话再问一次就 ready，中间一直是读取中、不出 error', async (code) => {
+      const { result, infoSessions, seen } = setup([code])
+      await tick(0)
+      expect(result.current).toEqual({ status: 'loading' })
+      expect(infoSessions).toEqual(['s1'])
+      await tick(1_000)
+      expect(result.current).toEqual({ status: 'ready', data: pending })
+      expect(infoSessions).toEqual(['s1', 's1'])
+      expect(seen).not.toContain('error')
+    })
+
+    it.each([
+      ['session/writer-held', zh['view.error.writerHeld']],
+      ['session/agent-busy', zh['view.error.agentBusy']],
+    ])('连续四次都回 %s：一共问四次，之后是 error、用本地说法不带原话，同一会话不再问；换了会话再试', async (code, text) => {
+      const { result, rerender, infoSessions, seen } = setup([code, code, code, code])
+      await tick(0)
+      for (let i = 0; i < 2; i++) await tick(1_000)
+      expect(infoSessions).toEqual(['s1', 's1', 's1'])
+      expect(seen).not.toContain('error')
+      await tick(1_000)
+      expect(infoSessions).toEqual(['s1', 's1', 's1', 's1'])
+      expect(result.current).toEqual({ status: 'error', message: text })
+      await tick(10_000)
+      rerender({ ws: '/w/a' })
+      await tick(10_000)
+      expect(infoSessions).toEqual(['s1', 's1', 's1', 's1'])
+
+      rerender({ ws: '/w/b' })
+      await tick(0)
+      expect(infoSessions).toEqual(['s1', 's1', 's1', 's1', 's2'])
+      expect(result.current).toEqual({ status: 'ready', data: pending })
+    })
+
+    it('等着再问时插件卸载了：到点不再问（通道已撤，再问会借会话执行、在对话里留下命令）', async () => {
+      const disposers: (() => void)[] = []
+      const { infoSessions } = setup(['session/writer-held'], { effect: (execute: () => () => void) => { disposers.push(execute()) } })
+      await tick(0)
+      expect(infoSessions).toEqual(['s1'])
+      for (const dispose of disposers) dispose()
+      await tick(10_000)
+      expect(infoSessions).toEqual(['s1'])
+    })
+
+    it('等着再问时换了会话：不另发 info，还是等原会话那次再问', async () => {
+      const { result, rerender, infoSessions } = setup(['session/writer-held'])
+      await tick(0)
+      rerender({ ws: '/w/b' })
+      await tick(0)
+      expect(infoSessions).toEqual(['s1'])
+      await tick(1_000)
+      expect(infoSessions).toEqual(['s1', 's1'])
+      expect(result.current).toEqual({ status: 'ready', data: pending })
+    })
+
+    /**
+     * 缓存的旧根下视图缺失：刷新后仍读不到就复核一次 info（第 1 次 info，挂着不回，release 后回新根）；
+     * 复核还没回时配置换了根，ensureRoot 接着问。第 2 次起的 info 由 refuse 决定：回 true 就是会话被占用。
+     */
+    function revalidateRace(refuse: (n: number) => Promise<boolean>) {
+      vi.useFakeTimers()
+      localStorage.setItem(MEMORY_ROOT_KEY, '/old/memories')
+      localStorage.setItem(MEMORY_ROOT_CONFIG_KEY, '')
+      resources[fileAddress('s1', '/old/memories/.state/gui/pending.json')] = { status: 'failed', value: undefined, failure: { code: 'workspace-file/not-found', message: '' } }
+      resources[fileAddress('s1', pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
+      files[pendingPath] = JSON.stringify(pending)
+      const form = createFakeConfigForm()
+      const ctx = fakeCtx({ configForms: { get: () => form } })
+      const execute = ctx.remote.commands.execute as ReturnType<typeof vi.fn>
+      const ok = execute.getMockImplementation()!
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      let infos = 0
+      execute.mockImplementation(async (sid: string, line: string) => {
+        if (line !== '/memory info') return ok(sid, line)
+        const n = ++infos
+        if (n === 1) { await held; return ok(sid, line) }
+        return await refuse(n) ? { ok: false as const, error: { code: 'session/writer-held', message: 'held' } } : ok(sid, line)
+      })
+      const gateway = createHostGateway(ctx)(props)
+      const seen: string[] = []
+      const { result } = renderHook(() => {
+        const view = gateway.useView(gateway.useSession('/w/app'), 'pending')
+        seen.push(view.status)
+        return view
+      })
+      const changeRoot = (value: string) => act(() => { form.externalChange([{ op: 'set', path: ['memoryRoot'], value }]) })
+      return { result, seen, changeRoot, infos: () => infos, releaseRevalidate: () => act(async () => { release() }) }
+    }
+
+    it('等着再问时根已经从别处拿到（缓存的根复核那条 info 回来了）：不再问，不覆盖拿到的根', async () => {
+      const race = revalidateRace(async n => n === 2)
+      for (let i = 0; i < 5; i++) await tick(0)
+      expect(race.infos()).toBe(1)
+      race.changeRoot('/h/memories')
+      await tick(0)
+      expect(race.infos()).toBe(2)
+      await race.releaseRevalidate()
+      await tick(0)
+      await tick(10_000)
+      expect(race.infos()).toBe(2)
+      expect(race.result.current).toEqual({ status: 'ready', data: pending })
+      // 取消的等待不挡之后的 info：配置再换根，照常再问
+      race.changeRoot('/x/memories')
+      await tick(0)
+      expect(race.infos()).toBe(3)
+    })
+
+    it('最后一次再问还没回时根已经从别处拿到：这次被拒不当失败，不出 error', async () => {
+      let releaseLast!: () => void
+      const last = new Promise<void>((resolve) => { releaseLast = resolve })
+      const race = revalidateRace(async (n) => { if (n === 5) await last; return true })
+      for (let i = 0; i < 5; i++) await tick(0)
+      race.changeRoot('/h/memories')
+      await tick(0)
+      for (let i = 0; i < 3; i++) await tick(1_000)
+      expect(race.infos()).toBe(5)
+      await race.releaseRevalidate()
+      await tick(0)
+      await act(async () => { releaseLast() })
+      await tick(10_000)
+      expect(race.infos()).toBe(5)
+      expect(race.result.current).toEqual({ status: 'ready', data: pending })
+      expect(race.seen).not.toContain('error')
+    })
+
+    it.each(['boom', 'client/probe-incomplete'])('别的错误码（%s）：只问一次，立刻是 error（原话）', async (code) => {
+      const { result, infoSessions } = setup([code])
+      await tick(0)
+      expect(result.current).toEqual({ status: 'error', message: `${code}: refused` })
+      await tick(10_000)
+      expect(infoSessions).toEqual(['s1'])
+    })
+  })
+
   describe('refresh-views 失败后可重试', () => {
     const libraryPath = '/h/memories/.state/gui/library.json'
     const missing = { status: 'failed' as const, value: undefined, failure: { code: 'workspace-file/not-found', message: '' } }
