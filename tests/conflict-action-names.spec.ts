@@ -25,11 +25,12 @@ describe('冲突动作的旧名', () => {
     expect(hitsIn(code)).toEqual([])
   })
 
-  it('CHANGELOG 未发布一段、配置说明里没有旧名', () => {
+  it('CHANGELOG 最上面一段（未发布或刚发的这一版）、配置说明里没有旧名', () => {
     const changelog = read('CHANGELOG.md')
-    const unreleased = changelog.slice(changelog.indexOf('## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1))
-    expect(unreleased.length).toBeGreaterThan(100)
-    expect(hitsIn(unreleased)).toEqual([])
+    const start = changelog.indexOf('## [')
+    const top = changelog.slice(start, changelog.indexOf('\n## [', start))
+    expect(top.length).toBeGreaterThan(100)
+    expect(hitsIn(top)).toEqual([])
     expect(hitsIn(read('guide/configuration.md'))).toEqual([])
   })
 })
