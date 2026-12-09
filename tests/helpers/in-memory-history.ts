@@ -62,6 +62,9 @@ export class InMemoryVersionHistory implements VersionHistory {
     this.versions.set(key, [...kept, structuredClone({ ...version, versionId: freeVersionId(version.versionId, kept.map(v => v.versionId)) })])
   }
 
+  /** 内存里没有临时文件，也就没有只剩临时文件的目录：什么都不做。 */
+  async dropAbandonedTmp(): Promise<void> {}
+
   async memoryIds(dir: string): Promise<string[]> {
     return [...this.versions].filter(([key, list]) => key.startsWith(`${dir}\n`) && list.length > 0).map(([key]) => key.slice(dir.length + 1))
   }

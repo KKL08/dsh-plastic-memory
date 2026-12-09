@@ -610,6 +610,27 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
   })
 })
 
+describe('搬历史带过来的不认识的文件', () => {
+  it('不认识的 .md 随搬历史到了全局：全局记忆这次不疏化，那个文件不被删', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const from: HistoryLayer = { dir: join(outside, 'from'), loc: { scope: 'global' } }
+    const versionOf = (n: number, endedAt: number) => ({ versionId: newVersionId(endedAt, []), record: pageAt('mem_other', n), extras: {}, startedAt: endedAt - HOUR, endedAt, kind: STATE_CHANGE_VERSION, writes: [] })
+    await e.store.history.write(globalLayer(), versionOf(1, at(990)))
+    await e.store.history.write(from, versionOf(2, at(995)))
+    await writeFile(join(from.dir, HISTORY_DIR, 'mem_other', 'not a version.md'), '用户放的')
+    // 这里没有临时文件：判定一律不删
+    await e.store.history.move(from.dir, globalDir(), 'mem_other', () => false)
+    const unknown = join(globalDir(), HISTORY_DIR, 'mem_other', 'not a version.md')
+    expect(await readFile(unknown, 'utf8')).toBe('用户放的')
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(await readFile(unknown, 'utf8')).toBe('用户放的')
+  })
+})
+
 describe('保护集合：引用扫描里没有被吞掉的失败', () => {
   it.each(['._decision.md', '.#decision.md'])('伴生文件形态的决定字段损坏（%s，前提还在）：这次不疏化', async name => {
     const e = env()

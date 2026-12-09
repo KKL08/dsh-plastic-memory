@@ -86,6 +86,8 @@ async function withVersion(e: Env, partial: Partial<MemoryRecord> = {}): Promise
 }
 
 const inWs = { scope: 'workspace', workspacePath: WS } as const
+/** 直接调搬移时给的临时文件判定：这些用例里没有临时文件，一律不删。 */
+const noTmp = () => false
 
 /** 模拟旧版本搬家只搬记忆文件：把已经跟过去的历史目录挪回原来那一层。 */
 async function leaveBehind(fromDir: string, toDir: string, id: string) {
@@ -319,7 +321,7 @@ describe('记忆 id 的边界', () => {
     const history = new FileVersionHistory()
     const dir = join(root, 'a')
     await expect(history.removeAll(dir, '')).rejects.toThrow()
-    await expect(history.move(dir, join(root, 'b'), '')).rejects.toThrow()
+    await expect(history.move(dir, join(root, 'b'), '', noTmp)).rejects.toThrow()
     await expect(new InMemoryTable('/in-memory', () => T0).history.removeAll(dir, '')).rejects.toThrow()
   })
 
@@ -520,11 +522,11 @@ describe('历史目录的搬移', () => {
     const version = (content: string): HistoryVersion => ({ versionId: '20261124T000000000Z', record: { ...base, content }, extras: {}, startedAt: 1, endedAt: 2, kind: STATE_CHANGE_VERSION, writes: [] })
     await history.write(a, version('一'))
     await history.write(b, version('一'))
-    await history.move(a.dir, b.dir, 'mem_x')
+    await history.move(a.dir, b.dir, 'mem_x', noTmp)
     expect((await history.list(b, 'mem_x')).versions.map(v => v.record.content)).toEqual(['一'])
     await history.write(a, version('二'))
-    await history.move(a.dir, b.dir, 'mem_x')
-    await history.move(a.dir, b.dir, 'mem_x')
+    await history.move(a.dir, b.dir, 'mem_x', noTmp)
+    await history.move(a.dir, b.dir, 'mem_x', noTmp)
     expect((await history.list(b, 'mem_x')).versions.map(v => [v.versionId, v.record.content])).toEqual([['20261124T000000000Z', '一'], ['20261124T000000000Z-02', '二']])
     expect(await exists(historyDir(a.dir, 'mem_x'))).toBe(false)
     expect(await history.memoryIds(b.dir)).toEqual(['mem_x'])

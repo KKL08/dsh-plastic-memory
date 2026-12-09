@@ -14,6 +14,7 @@ import type { MemoryRecord } from '../src/record-schema.ts'
 import { record as baseRecord } from './helpers/record.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { indexedIds } from './helpers/topic-index.ts'
+import { exitedPid } from './helpers/pids.ts'
 
 // 主题索引在真实目录上的整份核对：第一次建立、手改留得住、和旧版本共用目录、落盘前遮盖、派生库的成员表。
 // 纯函数的各种情形在 topic-index.spec.ts；这里只看维护点接起来之后磁盘上的结果。
@@ -223,21 +224,23 @@ describe('索引文件是用户的东西', () => {
     expect(await read(pagePath(UNSORTED_PAGE))).toBe(text)
   })
 
-  it('索引目录里写到一半留下的临时文件：自己进程的和放久了的清掉，别的进程刚写的不动', async () => {
+  it('索引目录里写到一半留下的临时文件：写入进程已退出又放久了的清掉，自己进程的和刚写的不动', async () => {
+    const gone = exitedPid()
     await writeMem('a.md', record({ id: 'mem_a', name: 'alpha' }))
     await open().maintain([dir()])
     const topics = join(dir(), INDEX_DIR, INDEX_TOPICS_DIR)
     const own = join(topics, `${UNSORTED_PAGE}.tmp-${process.pid}-abc123`)
-    const stale = join(dir(), INDEX_DIR, `${INDEX_ENTRY_FILE}.tmp-1-abc123`)
-    const fresh = join(topics, `${UNSORTED_PAGE}.tmp-1-def456`)
+    const stale = join(dir(), INDEX_DIR, `${INDEX_ENTRY_FILE}.tmp-${gone}-abc123`)
+    const fresh = join(topics, `${UNSORTED_PAGE}.tmp-${gone}-def456`)
     for (const path of [own, stale, fresh]) await writeFile(path, 'alpha 的旧内容')
-    await utimes(stale, 1, 1)
+    // 本进程的也放旧：本进程活着，放多久都不删
+    for (const path of [stale, own]) await utimes(path, 1, 1)
     // 新鲜、陈旧都相对文件系统记下的 mtime 算：维护的时钟拨到刚写那份的 mtime 之后 30 秒（陈旧线是 60 秒），
     // 不假定 Date.now() 与文件系统时钟一致，也不让「刚写的」年龄恰好为 0
     const at = (await stat(fresh)).mtimeMs + 30_000
     await open({ now: () => at }).maintain([dir()])
-    expect((await readdir(topics)).sort()).toEqual([UNSORTED_PAGE, `${UNSORTED_PAGE}.tmp-1-def456`])
-    expect(await readdir(join(dir(), INDEX_DIR))).not.toContain(`${INDEX_ENTRY_FILE}.tmp-1-abc123`)
+    expect((await readdir(topics)).sort()).toEqual([UNSORTED_PAGE, `${UNSORTED_PAGE}.tmp-${gone}-def456`, `${UNSORTED_PAGE}.tmp-${process.pid}-abc123`].sort())
+    expect(await readdir(join(dir(), INDEX_DIR))).not.toContain(`${INDEX_ENTRY_FILE}.tmp-${gone}-abc123`)
   })
 
   it('记忆换了作用域再彻底删除：原来那个目录的索引和派生库里都不留它', async () => {

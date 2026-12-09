@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
 import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
@@ -32,16 +32,10 @@ import { UNSORTED_PAGE, UNSORTED_TITLE, resolveTopic, scan, MEMBER_RE, memberKey
 import { applyPlan, ensureTopicPage, insertMembers, isAbout, planForReplay, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan } from '../topic-ops.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR, IndexChangedError, indexFilePath, readIndexFile, readIndexFiles, replaceIndexFile, writeIndexFiles } from './index-store.ts'
 import { RETENTION_MS } from '../retention.ts'
+import { TMP_SUFFIX_RE, isAbandonedTmp, type AbandonedTmpCheck } from './stale-tmp.ts'
 
 /** 软删记录清扫窗口的缺省值：与快照保留共用 retention.ts 的单一来源（两者必须一致）；运行时按 FileTableOptions.retentionMs。 */
 export const DELETED_RETENTION_MS = RETENTION_MS
-
-/** tmp 残留清理的陈旧阈值：写入-rename 窗口是毫秒级，60 秒足够排除任何在途文件。 */
-const TMP_STALE_MS = 60_000
-
-/** 原子写临时文件的完整后缀（与 atomicWrite 生成规则一致，锚定结尾）。合法记忆名可以含 ".tmp-"
- *  子串（如 cache.tmp-notes.md），只看子串会把正式 .md 当残留删掉；正式文件永远以 .md 结尾。 */
-const TMP_SUFFIX_RE = /\.tmp-(\d+)-[a-z0-9]+$/
 
 /** 写路径 locate 到写盘之间文件被别处改动时，重读重算的总次数上限；到上限仍在变就报错不写。 */
 const WRITE_ATTEMPTS = 3
@@ -1029,7 +1023,7 @@ export class FileTable implements MemoryTable {
    *  - ② 顶层非 active 的搬进 .archive/（撞名追加 id 片段）；已过期的 active 文件不动
    *  - ① 核对主题索引（_index/）：没进索引的在用记忆补进「未整理」，已不在的条目去掉，名称和摘要按记忆同步；
    *    再按索引重写 MEMORY.md。已过期的在用记忆照列。内容不变不写；写之前文件被别人改过就重读重算
-   *  - ⑤ 陈旧 tmp 清理
+   *  - ⑤ 清遗弃的原子写临时文件（锁跨进程有效、写入进程已不在、放了超过 60 秒，见 isAbandonedTmp）
    * 同 id 副本不在这里删（只在写该 id 时清理，见 persist）。
    * 读完顺手把派生库里这两层的提示按读到的记录重记一遍：没改目录修改时间的手编（原地改了 id）靠这里补上。
    * 写锁挡不住用户手编、git，写锁不可用时也挡不住别的进程：回写、搬家、过期删除动手前都复核磁盘原文，读后被改过的文件本轮跳过，下次维护再处理。
@@ -1145,7 +1139,8 @@ export class FileTable implements MemoryTable {
         isTopListed = isListed(reread.directoryNotes)
         isComplete = isCompleteRead(reread)
       }
-      for (const level of [sd.dir, archive, join(sd.dir, INDEX_DIR), join(sd.dir, INDEX_DIR, INDEX_TOPICS_DIR)]) await this.cleanStaleTmp(level)
+      const isAbandoned = this.abandonedTmpCheck()
+      for (const level of [sd.dir, archive, join(sd.dir, INDEX_DIR), join(sd.dir, INDEX_DIR, INDEX_TOPICS_DIR)]) await this.cleanStaleTmp(level, isAbandoned)
     }
   }
 
@@ -1155,13 +1150,30 @@ export class FileTable implements MemoryTable {
    * 都靠这里收拾。拿不准的时候不动：有目录读不了、缺标记，有记忆文件读不出、解析不了（可能就是这条），或几层都有这个 id；
    * 写锁不跨进程互斥时也不动（另一个进程可能正把这条记忆搬进搬出，两次读目录都看不到它）。
    * 拿不准的这个进程里记下不再查，一个目录出错只跳过它。present：这一层此刻有的记忆 id。
+   * 没有版本文件的历史目录（搬历史时留下临时文件、不认识的文件）不找归属，只清遗弃的临时文件、删空目录。
    */
   private async reconcileHistory(own: ScopeDir, present: ReadonlySet<string>): Promise<void> {
     if (this.lock.isExclusive?.() === false) return
     const { dir } = own
     const memo = (id: string) => `${dir}\n${id}`
     try {
-      const orphans = (await this.history.memoryIds(dir)).filter(id => !present.has(id) && !this.unresolvedOrphans.has(memo(id)))
+      const orphans: string[] = []
+      const isAbandoned = this.abandonedTmpCheck()
+      for (const id of await this.history.memoryIds(dir)) {
+        if (present.has(id) || this.unresolvedOrphans.has(memo(id))) continue
+        if ((await this.history.countVersions(dir, id)) !== 0) {
+          orphans.push(id)
+          continue
+        }
+        // 没有版本文件的目录（搬历史时留下的临时文件、不认识的文件）不必找它归谁：只清遗弃的临时文件，不为它把全库读一遍。
+        // 清好了不记进 unresolvedOrphans：写入方之后在里面写成了版本，下一次维护照常把它搬走
+        try {
+          await this.history.dropAbandonedTmp(dir, id, isAbandoned)
+        } catch (err) {
+          this.unresolvedOrphans.add(memo(id))
+          this.log.warn(`[plastic-memory] 核对历史版本时 ${dir} 里的一个历史目录没处理成，这个进程里先不管它（${describeError(err)}）`)
+        }
+      }
       if (orphans.length === 0) return
       const layers = await this.idLayers(own)
       for (const id of orphans) {
@@ -1169,7 +1181,7 @@ export class FileTable implements MemoryTable {
           const homes = layers?.get(id)
           if (layers === undefined || homes?.has(dir) === true || (homes?.size ?? 0) > 1) this.unresolvedOrphans.add(memo(id))
           else if (homes === undefined) await this.history.removeAll(dir, id)
-          else await this.history.move(dir, [...homes][0]!, id)
+          else await this.history.move(dir, [...homes][0]!, id, isAbandoned)
         } catch (err) {
           this.unresolvedOrphans.add(memo(id))
           this.log.warn(`[plastic-memory] 核对历史版本时 ${dir} 里的一个历史目录没处理成，这个进程里先不管它（${describeError(err)}）`)
@@ -1303,7 +1315,7 @@ export class FileTable implements MemoryTable {
       this.log.warn(`[plastic-memory] ${step.from} 里还有同 id 的记忆，历史版本先不搬，留给整份核对`)
       return
     }
-    await this.history.move(step.from, step.to, step.memoryId)
+    await this.history.move(step.from, step.to, step.memoryId, this.abandonedTmpCheck())
   }
 
   /** 动手前的复核（维护点与写路径共用）：磁盘原文仍等于读到的那份。读不出（已删、不可读）也算变了。
@@ -1755,17 +1767,29 @@ export class FileTable implements MemoryTable {
     }
   }
 
-  /** 只删两类原子写残留：① pid 段是本进程（自家崩溃）② mtime 超 60 秒的陈旧文件。多进程共用 memoryRoot 时，
-   *  别的进程在途 tmp（毫秒级窗口）绝不能碰，否则会让对方 rename 落空。stat 失败＝竞态已消失，静默跳过。 */
-  private async cleanStaleTmp(dir: string): Promise<void> {
+  /**
+   * 遗弃临时文件的判定（isAbandonedTmp），锁状态和当前时间在调用这一刻取：要在写入段里调，清临时文件和搬历史共用它。
+   */
+  private abandonedTmpCheck(): AbandonedTmpCheck {
+    const isExclusive = this.isExclusive()
+    const now = this.now()
+    return (name, mtimeMs) => isAbandonedTmp(name, mtimeMs, isExclusive, now)
+  }
+
+  /**
+   * 只删判为遗弃的原子写残留（isAbandoned）：别的进程、或同进程里另一个锁降级的实例可能正写到改名之前，删掉它的临时文件会让那次写入失败。
+   * 本进程自己的残留留到本进程退出后由下一个进程清。不是普通文件的（名字像临时文件的符号链接、目录）不删：链接按自己算，不跟到目标去看年龄。
+   * 列不出目录、lstat 失败（文件已被改名走）静默跳过。
+   */
+  private async cleanStaleTmp(dir: string, isAbandoned: AbandonedTmpCheck): Promise<void> {
     let names: string[]
     try { names = await readdir(dir) } catch { return }
     for (const name of names) {
-      const m = TMP_SUFFIX_RE.exec(name)
-      if (!m) continue
+      if (!TMP_SUFFIX_RE.test(name)) continue
       const path = join(dir, name)
       try {
-        if (Number(m[1]) === process.pid || this.now() - (await stat(path)).mtimeMs > TMP_STALE_MS) await rm(path, { force: true })
+        const info = await lstat(path)
+        if (info.isFile() && isAbandoned(name, info.mtimeMs)) await rm(path, { force: true })
       } catch { /* 竞态消失 */ }
     }
   }

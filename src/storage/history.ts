@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs'
-import { mkdir, readdir, readFile, rm, rmdir, rename, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, rmdir, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isDateMs, mergedIntoOf, type MemoryRecord, type MergedInto } from '../record-schema.ts'
 import { hasSecret } from '../secrets.ts'
@@ -7,6 +7,7 @@ import { GLOBAL_SCOPE_KEY, scopeOfLedger, type Scope } from '../scope.ts'
 import { linkExclusive } from './exclusive-link.ts'
 import { decodeFile, encodeRecord, type FileLocation } from './frontmatter.ts'
 import { HISTORY_DIR } from './paths.ts'
+import { TMP_SUFFIX_RE, type AbandonedTmpCheck } from './stale-tmp.ts'
 import type { LocatedRecord } from './table.ts'
 
 /** 一个历史版本由哪几次写入形成：第一项是留档的那次，后面是合并窗口里并进来的。撤销按快照 id 认是哪一次。 */
@@ -134,9 +135,17 @@ export interface VersionHistory {
   removeAll(dir: string, memoryId: string): Promise<void>
   /**
    * 把一条记忆的历史版本从一层搬到另一层。目标层已有这条记忆的历史时逐个并进去，排他地占名、不盖掉已有的版本：
-   * 同名且内容相同的去掉源头那份，同名不同内容的换一个版本 id。能重复执行：源头已经没有就什么都不做。
+   * 同名且内容相同的去掉源头那份，同名不同内容的换一个版本 id。临时文件只删 isAbandoned 判为遗弃的，其余留在源目录；
+   * 既不是版本也不是临时文件的名字搬到目标或留在源目录，不删内容不同的。源目录里还留着东西时源目录留着。
+   * 能重复执行：源头已经没有就什么都不做；源目录列不出（不存在以外的错误）就抛错，不当成搬完。
+   * isAbandoned 由文件表在本次写入段里构造（带着锁状态和时钟）。
    */
-  move(fromDir: string, toDir: string, memoryId: string): Promise<void>
+  move(fromDir: string, toDir: string, memoryId: string, isAbandoned: AbandonedTmpCheck): Promise<void>
+  /**
+   * 清一个没有版本文件的历史目录（搬历史留下的）：删掉 isAbandoned 判为遗弃的临时文件，删完是空的就删目录；判不出的、不认识的文件照留。
+   * 目录不在就什么都不做；列不出（不存在以外的错误）就抛错。
+   */
+  dropAbandonedTmp(dir: string, memoryId: string, isAbandoned: AbandonedTmpCheck): Promise<void>
   /** 这一层里有历史版本的记忆 id。 */
   memoryIds(dir: string): Promise<string[]>
 }
@@ -245,6 +254,12 @@ export function isVersionFileName(name: string): boolean {
   return VERSION_FILE_RE.test(name)
 }
 
+/** 文件已经不在了（ENOENT）就得到 undefined，别的错误照旧抛出。 */
+function ignoreMissing(err: NodeJS.ErrnoException): undefined {
+  if (err.code !== 'ENOENT') throw err
+  return undefined
+}
+
 /** 历史版本落在磁盘上：`<层目录>/.history/<记忆 id>/<版本 id>.md`，内容是改前的整个记忆文件加版本自己的几个键。 */
 export class FileVersionHistory implements VersionHistory {
   private dirOf(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): string {
@@ -317,7 +332,7 @@ export class FileVersionHistory implements VersionHistory {
     await rm(this.dirOf({ dir }, memoryId), { recursive: true, force: true })
   }
 
-  async move(fromDir: string, toDir: string, memoryId: string): Promise<void> {
+  async move(fromDir: string, toDir: string, memoryId: string, isAbandoned: AbandonedTmpCheck): Promise<void> {
     const from = this.dirOf({ dir: fromDir }, memoryId)
     const to = this.dirOf({ dir: toDir }, memoryId)
     if (from === to) return
@@ -339,11 +354,59 @@ export class FileVersionHistory implements VersionHistory {
     }
     for (const name of names) {
       const versionId = VERSION_FILE_RE.exec(name)?.[1]
-      if (versionId === undefined) await rm(join(from, name), { force: true })   // 写到一半的临时文件
-      else await this.transfer(join(from, name), to, versionId)
+      if (versionId !== undefined) await this.transfer(join(from, name), to, versionId)
+      // 临时文件可能是别的进程正写到改名之前的那份：搬走、删掉都会让它的改名落空
+      else if (TMP_SUFFIX_RE.test(name)) await this.dropIfAbandoned(join(from, name), name, isAbandoned)
+      else await this.carryUnknown(join(from, name), join(to, name))
     }
-    // 只删这时已经空了的源目录：列目录之后才写进来的版本留着，下次再搬
+    // 只删这时已经空了的源目录：列目录之后才写进来的版本、留下的临时文件和不认识的文件都留着，下次再搬
     await rmdir(from).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY') throw err })
+  }
+
+  async dropAbandonedTmp(dir: string, memoryId: string, isAbandoned: AbandonedTmpCheck): Promise<void> {
+    const at = this.dirOf({ dir }, memoryId)
+    let names: string[]
+    try {
+      names = await readdir(at)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw err
+    }
+    for (const name of names) if (TMP_SUFFIX_RE.test(name)) await this.dropIfAbandoned(join(at, name), name, isAbandoned)
+    await rmdir(at).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY') throw err })
+  }
+
+  /** 临时文件判为遗弃才删。已经不在了（写入方刚改名走）不算错；不是普通文件的不按临时文件删。 */
+  private async dropIfAbandoned(path: string, name: string, isAbandoned: AbandonedTmpCheck): Promise<void> {
+    const info = await lstat(path).catch(ignoreMissing)
+    if (info?.isFile() === true && isAbandoned(name, info.mtimeMs)) await rm(path, { force: true })
+  }
+
+  /**
+   * 历史目录里不认识的名字（用户或别的工具放的）：内容不知道是什么，不删。普通文件排他地放到目标同名处，放成了再删源；
+   * 目标已有同名的，逐字节相同才删源，不同就两份都留。子目录整个改名过去，目标同名处有东西（ENOTEMPTY、EEXIST、ENOTDIR）就留在源；
+   * 目标同名处是空目录时会被替换，没有内容损失。其余种类（符号链接等）一律留在源。都不先查再搬：查和搬之间有窗口。
+   * 列出来之后、处理之前源那份没了（用户删了、系统删了 .DS_Store 之类）就当它已经不在，不挡后面的版本。
+   */
+  private async carryUnknown(source: string, target: string): Promise<void> {
+    const info = await lstat(source).catch(ignoreMissing)
+    if (info === undefined) return
+    if (info.isDirectory()) {
+      await rename(source, target).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST' && err.code !== 'ENOTDIR') throw err
+      })
+      return
+    }
+    if (!info.isFile()) return
+    try {
+      await linkExclusive(source, target)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+      // 目标同名处读不出（是目录、没权限）就认不出是同一份：两份都留
+      const [mine, theirs] = await Promise.all([readFile(source).catch(ignoreMissing), readFile(target).catch(() => undefined)])
+      if (mine === undefined || theirs === undefined || !mine.equals(theirs)) return
+    }
+    await rm(source, { force: true })
   }
 
   async place(layer: HistoryLayer, ownerId: string, version: HistoryVersion): Promise<void> {
