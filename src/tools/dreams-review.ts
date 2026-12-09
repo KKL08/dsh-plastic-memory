@@ -172,6 +172,7 @@ async function askOnce<T>(llm: SemanticLlm, prompt: { system: string; user: stri
  * 3. 一个会话最多 REVIEW_BATCHES_PER_SESSION 批，一批一次模型调用；和已有记忆有近似、相近的，一批合起来再问一次关系。每次外发前复核许可；
  *    两次调用都不重问，回复读不出这一批失败。
  * 4. 逐条处置：自动新建（ctx.create）、自动补证（写入段里复核后 ctx.apply）、交给用户（报告里的稿），各有一次运行的上限，超出的延后。
+ *    补证的目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时同样延后，不占名额：补证会让这次写下它的那一步单撤不了。
  *    自动写之前先把结论身份（完整正文）存成 staged，写成后由提交后步骤改成 committed。
  * 5. 一个会话处理完：报告段（含稿）记进批次条目，再记交给用户的结论身份，再推水位（核对运行 id 和开关代次），推成了在报告里记推到哪。
  *    批次中途失败（回复读不出、抛错）：已处理的批照样按这个顺序落盘，水位推到它们处理完、不越过延后项的位置。
@@ -494,7 +495,8 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           continue
         }
 
-        // 自动写：新建或补证
+        // 自动写：新建或补证。补证的目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时延后，见上方第 4 点
+        if (disposition.action === 'corroborate' && ctx.isHeldForNextRun(disposition.target!.id)) { settled.push({ deferredAt: p.blocker }); continue }
         if (counters.auto >= REVIEW_AUTO_WRITES_PER_RUN) { isTailed = true; settled.push({ deferredAt: p.blocker }); continue }
         if (ctx.shouldStop()) return { kind: 'stopped', reason: 'stopped' }
         const pre = await recheck(sessionId)

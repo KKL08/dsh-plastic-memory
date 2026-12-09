@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { memoryRecordSchema, anchorsOf } from '../src/record-schema.ts'
+import { readFile } from 'node:fs/promises'
+import { memoryRecordSchema, anchorsOf, type MemoryRecord } from '../src/record-schema.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { REVIEW_AUTO_WRITES_PER_RUN, REVIEW_HANDED_PER_RUN } from '../src/governance/session-review.ts'
+import { maintainStep, runDreams, type DreamsStep } from '../src/tools/dreams-run.ts'
+import { mergeFragmentsStep } from '../src/tools/dreams-merge.ts'
+import { sessionReviewStep } from '../src/tools/dreams-review.ts'
 import {
   ENGLISH, GLOBAL, PNPM, SAY_ENGLISH, W, activeOf, dream, dropWorld, enableReview, entry, entryOf, intercept, ledgerEntry, logOf, markOf,
-  newWorld, relate, reportOf, sec, seed, turn, user, type ReviewWorld,
+  newWorld, relate, reportOf, reviewDeps, runDeps, sec, seed, turn, undo, user, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 
@@ -381,3 +385,127 @@ describe('不占改动量', () => {
   })
 })
 
+describe('同一次运行里刚合并的保留方', () => {
+  // 两条同义记忆：A 和回看要补证的结论说的是同一件事，B 是 A 的零碎重复
+  const KEEPER = { id: 'mem_a', type: 'preference', name: '提交信息语言', summary: ENGLISH.summary, content: ENGLISH.content }
+  const PIECE = { id: 'mem_b', type: 'preference', name: '提交说明用英文', summary: '提交说明写英文', content: '提交说明也要写英文。' }
+  const FUSED = { name: KEEPER.name, summary: KEEPER.summary, tags: ['commit'], content: '用户要求提交信息一律用英文写，提交说明也一样。' }
+  /** 合并的模型替身：第一次把 B 并进 A，之后不再合并；其余提示词照回看补记的替身回。 */
+  function mergeOnce() {
+    const base = w.llm
+    let merges: unknown[] = [{ keep: KEEPER.id, merge: [PIECE.id], ...FUSED }]
+    w.llm = {
+      model: base.model,
+      complete: async (prompt, signal, onUsage) => {
+        if (!prompt.system.includes('合并成一条')) return base.complete(prompt, signal, onUsage)
+        const reply = JSON.stringify({ merges })
+        merges = []
+        return reply
+      },
+    }
+  }
+  /** 计划：维护 → 合并零碎记忆 → 回看补记（插件计划里的先后），合并做完时记下 A 的文件原文。 */
+  async function dreamWithMerge(onMerged: (text: string) => void = () => {}) {
+    const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams })
+    const watched: DreamsStep = { ...merge, async run(ctx) { await merge.run(ctx); onMerged(await fileOf(KEEPER.id)) } }
+    return runDreams(W, { by: 'manual' }, { ...runDeps(w), plan: [maintainStep(w.store), watched, sessionReviewStep(reviewDeps(w))] })
+  }
+  const fileOf = async (id: string) => readFile((await w.store.locate(id, W))!.filePath, 'utf8')
+  const onKeeper = relate((_item, memories) => {
+    const hit = memories.find(m => m.name === KEEPER.name)
+    return hit === undefined ? { relation: 'new' } : { relation: 'same-holds', target: hit.index }
+  })
+  const fromS1 = async (id: string) => anchorsOf((await w.store.get(id, W))!).filter(a => a.sessionId === 's1')
+  const stable = ({ lastWriteOp: _op, recallCount: _c, lastRecalledAt: _a, ...rest }: MemoryRecord) => rest
+
+  it('回看读到重复 A 的聊天：这次运行不改 A 的文件，结论延后、水位停在它之前；运行结束后单撤合并成功', async () => {
+    const [a, b] = await seed(w, [KEEPER, PIECE])
+    mergeOnce()
+    w.reviewReplies.push({ items: [ENGLISH] })
+    w.relationReplies.push(onKeeper)
+    let merged: string | undefined
+    const r = await dreamWithMerge(text => { merged = text })
+    expect(r.kind).toBe('completed')
+    expect(merged).toContain(FUSED.content)
+    expect(await fileOf(KEEPER.id)).toBe(merged)
+    expect(await fromS1(KEEPER.id)).toEqual([])
+    expect((await reviewOf(r.entryId)).items).toEqual([])
+    // 依据是 #1：水位停在它前面那条事件上
+    expect((await markOf(w))?.seq).toBe(0)
+    // 按延后收，不列进这次运行跳过的操作
+    expect((await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped?.items ?? []).toEqual([])
+    const forget = (await ledgerEntry(w, r.entryId!))!.changes!.find(c => c.kind === 'forget')!
+    expect(await undo(w, r.entryId!, forget.op)).toMatchObject({ kind: 'undone' })
+    expect(stable((await w.store.get(KEEPER.id, W))!)).toEqual(stable(a!))
+    expect(stable((await w.store.get(PIECE.id, W))!)).toEqual(stable(b!))
+  })
+
+  it('下一次运行：A 不再留给下次，补证照常写上', async () => {
+    await seed(w, [KEEPER, PIECE])
+    mergeOnce()
+    w.reviewReplies.push({ items: [ENGLISH] })
+    w.relationReplies.push(onKeeper)
+    await dreamWithMerge()
+    expect(await fromS1(KEEPER.id)).toEqual([])
+    w.reviewReplies.push({ items: [ENGLISH] })
+    w.relationReplies.push(onKeeper)
+    const r = await dreamWithMerge()
+    expect(await fromS1(KEEPER.id)).toEqual([expect.objectContaining({ eventRange: [1, 1], change: 'corroborate' })])
+    expect((await w.store.get(KEEPER.id, W))!.content).toBe(FUSED.content)
+    expect((await reviewOf(r.entryId)).items).toEqual([expect.objectContaining({ action: 'corroborated', memoryId: KEEPER.id })])
+    expect((await markOf(w))?.seq).toBe(6)
+  })
+})
+
+describe('同一次运行里刚新建的记忆', () => {
+  // 两个会话说同一件事：s1 那句在 #1，s2 先说了句别的，那句在 seq 2
+  const SAID = /\[#(\d+)\][^\n]*以后提交信息一律用英文写/
+  /** 补记的模型替身：按提示词里那句话的编号给结论（每次运行里谁先被问都一样）。 */
+  const sayEnglish = (user: string) => {
+    const hit = SAID.exec(user)
+    return { items: hit === null ? [] : [{ ...ENGLISH, evidence: [Number(hit[1])] }] }
+  }
+  const onCreated = relate((_item, memories) => {
+    const hit = memories.find(m => m.name === ENGLISH.name)
+    return hit === undefined ? { relation: 'new' } : { relation: 'same-holds', target: hit.index }
+  })
+  /** 跑一次：两个会话各问一次补记，有近似时问一次关系。 */
+  async function dreamTwoSessions() {
+    w.reviewReplies.push(sayEnglish, sayEnglish)
+    w.relationReplies.push(onCreated)
+    return dream(w)
+  }
+  beforeEach(() => {
+    w.sessions.set('s2', logOf('s2', [turn(0, sec(20)), user(1, '先看一下构建日志', sec(21)), user(2, SAY_ENGLISH, sec(22))]))
+    w.entries = [entry('s1'), entry('s2')]
+  })
+  const anchorsBy = (r: MemoryRecord, sessionId: string) => anchorsOf(r).filter(a => a.sessionId === sessionId)
+
+  it('第一个会话新建，第二个会话说同一件事：补证延后，新建的那条不变、不进报告、不记跳过，第二个会话水位不越过它；新建能单独撤销', async () => {
+    const r = await dreamTwoSessions()
+    expect(r.kind).toBe('completed')
+    const [created] = await activeOf(w)
+    const receipt = (await ledgerEntry(w, r.entryId!))!.changes!.find(c => c.kind === 'create')!
+    expect(receipt.memoryId).toBe(created!.id)
+    // 新建之后没有别的写入：文件的提交标记还是新建那一次
+    expect((await w.store.locate(created!.id, W))!.writeOp).toBe(receipt.op)
+    expect(anchorsBy(created!, 's2')).toEqual([])
+    expect((await reviewOf(r.entryId)).items).toEqual([expect.objectContaining({ action: 'created', memoryId: created!.id })])
+    expect((await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped?.items ?? []).toEqual([])
+    expect((await markOf(w, 's1'))?.seq).toBe(6)
+    expect((await markOf(w, 's2'))?.seq).toBe(1)
+    expect(await undo(w, r.entryId!, receipt.op)).toMatchObject({ kind: 'undone' })
+    expect(await activeOf(w)).toEqual([])
+  })
+
+  it('下一次运行：新建的那条不再留给下次，第二个会话的补证照常写上', async () => {
+    await dreamTwoSessions()
+    const [created] = await activeOf(w)
+    expect(anchorsBy(created!, 's2')).toEqual([])
+    const r = await dreamTwoSessions()
+    const after = (await w.store.get(created!.id, W))!
+    expect(anchorsBy(after, 's2')).toEqual([expect.objectContaining({ eventRange: [2, 2], change: 'corroborate' })])
+    expect((await reviewOf(r.entryId)).items).toEqual([expect.objectContaining({ action: 'corroborated', memoryId: created!.id })])
+    expect((await markOf(w, 's2'))?.seq).toBe(2)
+  })
+})

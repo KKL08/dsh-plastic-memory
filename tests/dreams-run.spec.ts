@@ -24,6 +24,11 @@ import type { Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
+import { dreamsPlan } from '../src/tools/dreams-plan.ts'
+import { buildTypeRegistry } from '../src/type-registry.ts'
+import type { ScanCacheEntry } from '../src/governance/schema.ts'
+import { noInstructions } from './helpers/instructions.ts'
+import { ENGLISH, NOW, W, dropWorld, enableReview, newWorld, relate, reviewDeps, runDeps, seed as seedReview } from './helpers/session-review-world.ts'
 
 // 记忆梦境的一次运行：认领、认领后确认、记开始、收尾上次的、读基线、逐步做、记结果、放认领
 
@@ -990,5 +995,77 @@ describe('单条撤销一组', () => {
     expect(await w.store.get('mem_a', {})).toMatchObject({ content: '旧正文', status: 'active' })
     expect(await w.store.get('mem_b', {})).toMatchObject({ status: 'active' })
     expect((await w.decisions.listSettled()).find(d => d.id === 'run_1')).toBeUndefined()
+  })
+})
+
+describe('合并之后的步骤不碰留给下次的保留方', () => {
+  it('整条运行计划跑一次：合并写下之后到运行结束，留下的那条记忆文件原文不变', async () => {
+    const r = await newWorld()
+    try {
+      await enableReview(r)
+      const keeper = { id: 'mem_a', type: 'preference', name: '提交信息语言', summary: ENGLISH.summary, content: ENGLISH.content }
+      const piece = { id: 'mem_b', type: 'preference', name: '提交说明用英文', summary: '提交说明写英文', content: '提交说明也要写英文。' }
+      await seedReview(r, [keeper, piece])
+      const fused = { keep: keeper.id, merge: [piece.id], name: keeper.name, summary: keeper.summary, tags: ['commit'], content: '用户要求提交信息一律用英文写，提交说明也一样。' }
+      // 合并把 B 并进 A；逐条整理、回看补记的替身都去改 A（改摘要、补证）；别的步骤按缺省回复，各步照常跑完
+      r.reviewReplies.push({ items: [ENGLISH] })
+      r.relationReplies.push(relate((_item, memories) => {
+        const hit = memories.find(m => m.name === keeper.name)
+        return hit === undefined ? { relation: 'new' } : { relation: 'same-holds', target: hit.index }
+      }))
+      const base = r.llm
+      r.llm = {
+        model: base.model,
+        complete: async (prompt, signal, onUsage) => {
+          if (prompt.system.includes('合并成一条')) return JSON.stringify({ merges: [fused] })
+          if (prompt.system.includes('"operations"')) return JSON.stringify({ operations: [{ op: 'refresh', id: keeper.id, summary: '整理写的摘要' }] })
+          return base.complete(prompt, signal, onUsage)
+        },
+      }
+      const host = r.host
+      const plan = dreamsPlan({
+        tidy: { store: r.store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
+        merge: { store: r.store, dreams: r.dreams },
+        checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
+        drill: { store: r.store, decisions: r.decisions, host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
+        resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW },
+        thin: { store: r.store, snapshots: r.snapshots, historyRetention: () => ({ retention: 'all', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 }), now: () => NOW, log: quiet },
+        review: reviewDeps(r),
+      })
+      const fileOf = async () => readFile((await r.store.locate(keeper.id, W))!.filePath, 'utf8')
+      // 合并写下之后，每一步做完记下保留方的文件原文
+      const seen: Array<[string, string]> = []
+      let isMerged = false
+      const watched = plan.map((step): DreamsStep => ({
+        ...step,
+        async run(ctx) {
+          await step.run(ctx)
+          if (step.name === 'merge-fragments') isMerged = ctx.isHeldForNextRun(keeper.id)
+          if (isMerged) seen.push([step.name, await fileOf()])
+        },
+      }))
+      const result = await runDreams(W, { by: 'manual' }, { ...runDeps(r), plan: watched })
+      expect(result.kind).toBe('completed')
+      // 回看补记确实走到了问关系这一步（补证在它之后）
+      expect(r.relationPrompts).toHaveLength(1)
+      // 合并起的各步，和各自不改留给下次的那条记忆由什么保证。新增或调整步骤时这里会失败：先确认新步骤不改留给下次的记忆、
+      // 配上测试，再更新名单。
+      const after = [
+        'merge-fragments', // 合并写下保留方之后才留给下次；本测试从它做完起记原文
+        'checkup', // 只写账本和缓存，不写记忆文件：靠本测试
+        'drill-down', // dreams-drill.spec.ts「留给下次运行的记忆这次不交给模型」
+        'resolve-findings', // dreams-tiers.spec.ts「这次运行前面的步骤把一条留给下次」、dreams-checkup.spec.ts「体检查出的矛盾牵涉这次留给下次的那条」
+        'session-review', // session-review-write.spec.ts「同一次运行里刚合并的保留方」两条，和本测试
+        'tidy-memories', // dreams-merge.spec.ts「这次运行合并过的存活那条不进后面的逐条整理」、dreams-tiers.spec.ts「纠错：改写旧的一方」，和本测试
+        'thin-history', // 只删历史版本文件，不写记忆文件：靠本测试
+      ]
+      expect(plan.slice(plan.findIndex(s => s.name === 'merge-fragments')).map(s => s.name)).toEqual(after)
+      expect(seen.map(([name]) => name)).toEqual(after)
+      const [, merged] = seen[0]!
+      expect(merged).toContain(fused.content)
+      expect(seen.filter(([, text]) => text !== merged).map(([name]) => name)).toEqual([])
+    } finally {
+      await dropWorld(r)
+    }
   })
 })
