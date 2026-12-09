@@ -174,7 +174,7 @@ describe('读不全：认不出是不是记忆的条目', () => {
 })
 
 describe('读不全：认不出是不是项目目录的条目', () => {
-  it('项目目录换成符号链接（按项目读得到引用旧版的决定）：全局记忆这次不疏化', async () => {
+  it('项目目录换成标准名的有效符号链接（链接里的决定引用旧版）：照常核对、不推迟，沿链接认出引用，被引用的版本留着', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await withProject(e)
@@ -183,6 +183,21 @@ describe('读不全：认不出是不是项目目录的条目', () => {
     await rename(wsDir(), moved)
     await symlink(moved, wsDir(), 'dir')
     expect((await e.store.get('mem_dec', IN_WS))?.premises).toEqual([citedPremise()])
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toEqual([])
+  })
+
+  it('项目目录换成标准名的断链：全局记忆这次不疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    await placeDecision(wsDir())
+    const moved = join(outside, 'project')
+    await rename(wsDir(), moved)
+    await symlink(join(outside, 'project-away'), wsDir(), 'dir')
     const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(deferredReasons(outcome)).toEqual(['links-incomplete'])

@@ -242,7 +242,7 @@ export interface WorkspaceDirListing {
 export interface RootCensus {
   fingerprint: string
   /**
-   * 核实不了的路径：根目录读不了；根下既不是普通目录也不是普通文件的条目（符号链接等，可能就是一个项目目录）；
+   * 核实不了的路径：根目录读不了；根下核实不了的条目（断链、跟随出错、不是文件夹、链接指向的文件夹没有标记，见 storage/root-entries.ts）；
    * 没有标记却放着记忆文件或历史的目录（含点开头的）；层目录、历史目录读不了；取不到签名的条目；
    * 伴生文件形态的名字读不出内容的文件；解码不了的历史目录名；历史目录里不是版本 id 的 .md 文件。
    */
@@ -296,7 +296,7 @@ export interface MemoryTable {
   /**
    * 同 copiesOf，一次回答一批 id（每个 id 都有一项，没有副本的为空），但只在读全时回答：全局和每个有标记的项目目录（含 .archive/）
    * 都列得出、列出的记忆文件都读成了记录，名单快照（census）也没有核实不了的路径、像记忆的伴生文件形态的名字都读成了记忆。
-   * 有目录列不出、缺标记、是符号链接，有文件解析失败或列出后没读成，返回 undefined（不知道别处还有没有这些 id）。
+   * 有目录列不出、缺标记、是核实不了的符号链接，有文件解析失败或列出后没读成，返回 undefined（不知道别处还有没有这些 id）。
    * 要据「只有这几处有它」做决定的调用方用它（账本旧条目认归属、按 id 清账）。整个记忆库逐份读一遍，一批 id 只调一次。
    */
   completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined>

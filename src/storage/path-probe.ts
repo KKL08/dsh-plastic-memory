@@ -1,5 +1,6 @@
 import type { Stats } from 'node:fs'
-import { lstat, readlink, stat } from 'node:fs/promises'
+import { lstat, readlink, realpath, stat } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { errnoCode } from './state-files.ts'
 
 /**
@@ -35,4 +36,12 @@ export async function probePath(path: string): Promise<PathProbe> {
     if (errnoCode(err) === 'ENOENT') return { kind: 'broken-link', target: await readlink(entryPath).catch(() => undefined) }
     throw err
   }
+}
+
+/**
+ * readlink 读到的链接目标换成绝对路径。相对目标由系统按链接所在目录的真实位置解析：目录本身经过符号链接时，按字面拼会指错地方。
+ * 真实位置取不到时按字面拼。
+ */
+export async function absoluteLinkTarget(link: string, target: string): Promise<string> {
+  return resolve(await realpath(dirname(link)).catch(() => dirname(link)), target)
 }

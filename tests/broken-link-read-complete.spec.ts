@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -356,11 +356,11 @@ describe('记忆目录本身是断链', () => {
     expect(await readDreamMarks(w.store, GLOBAL)).toBeDefined()
   })
 
-  it('链接目标是相对路径：说明里换成按链接所在目录算出的绝对路径', async () => {
+  it('链接目标是相对路径：说明里换成按链接所在目录的真实位置算出的绝对路径', async () => {
     const w = world()
     await mkdir(w.memRoot, { recursive: true })
     await symlink('gone-elsewhere', w.dir())
-    expect((await w.unreadable(GLOBAL)).map(n => n.text)).toEqual([`目录是断掉的符号链接：${w.dir()} → ${join(w.memRoot, 'gone-elsewhere')}`])
+    expect((await w.unreadable(GLOBAL)).map(n => n.text)).toEqual([`目录是断掉的符号链接：${w.dir()} → ${join(await realpath(w.memRoot), 'gone-elsewhere')}`])
   })
 
   it('项目 P 的标准目录是断链：只有 P 的读取带说明、注入说部分读取失败；正常的 Q、没存过记忆的 R 不带', async () => {

@@ -1,7 +1,5 @@
-import { realpath } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
 import { maskDiagnostic } from '../secrets.ts'
-import { probePath, type PathProbe } from './path-probe.ts'
+import { absoluteLinkTarget, probePath, type PathProbe } from './path-probe.ts'
 import type { QuarantineEntry } from './table.ts'
 
 /**
@@ -24,8 +22,7 @@ export async function classifyListedUnread(paths: readonly string[]): Promise<Qu
       continue
     }
     if (probe.kind === 'broken-link') {
-      // 相对目标由系统按链接所在目录的真实位置解析：目录本身经过符号链接时，按字面拼会指错地方。真实位置取不到时按字面拼
-      const target = probe.target === undefined ? '?' : resolve(await realpath(dirname(path)).catch(() => dirname(path)), probe.target)
+      const target = probe.target === undefined ? '?' : await absoluteLinkTarget(path, probe.target)
       entries.push({ path, error: maskDiagnostic(`符号链接指向的文件不在 / Symbolic link target is missing：${path} → ${target}`) })
     } else if (probe.kind === 'present' && !probe.stats.isFile() && !probe.stats.isDirectory()) {
       entries.push({ path, error: maskDiagnostic(`不是普通文件 / Not a regular file：${path}`) })

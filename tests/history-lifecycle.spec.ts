@@ -1142,7 +1142,30 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
           return join(out, 'file', 'x')
         }),
       },
+      {
+        name: '保留方的项目只在一个改名的链接里，链接断开', breakIt: async ({ dir }) => {
+          const { link, parked } = await behindRenamedLink(dir)
+          await rename(parked, `${parked}-away`)
+          return { home: link, fix: () => rename(`${parked}-away`, parked) }
+        },
+      },
+      {
+        name: '保留方的项目只在一个改名的链接里，链接里的标记读不了', isChmod: true, breakIt: async ({ dir }) => {
+          const { link, parked } = await behindRenamedLink(dir)
+          await chmod(marker(parked), 0)
+          return { home: link, fix: () => chmod(marker(parked), 0o600) }
+        },
+      },
     ]
+
+    /** 把项目目录挪到记忆根之外，记忆根下只留一个改了名、指向它的链接。 */
+    async function behindRenamedLink(dir: string): Promise<{ link: string; parked: string }> {
+      const parked = join(await outsideDir(), 'parked')
+      await rename(dir, parked)
+      const link = join(root, 'renamed-link')
+      await symlink(parked, link)
+      return { link, parked }
+    }
 
     /** 被替代方 B 在保留方 A 所在的范围之外，B 并成 A 的版本后到期。 */
     async function crossVersioned(e: Env, fx: Pick<Fixture, 'ws' | 'keeperGlobal'>) {
@@ -1193,6 +1216,15 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
         },
       }))
     it.each(withCleanRenamed)('$name', stillThere)
+
+    it('对照：保留方的项目只在一个改名的链接里、链接健康：被替代方照常清掉，那一版放进保留方名下', async () => {
+      const e = env()
+      const { keeper, gone, keeperDir } = await crossVersioned(e, {})
+      const { link } = await behindRenamedLink(keeperDir)
+      await e.table.maintain([globalDir()])
+      expect(await e.store.get(gone.id, GLOBAL)).toBeUndefined()
+      expect(await mergedIn(link, keeper.id)).toEqual([[gone.id, '乙一（新）']])
+    })
 
     it('分不出属于哪个项目的目录照旧挡：保留方的项目只剩一个改名目录、保留方已彻底删除，记忆根下另有一个缺标记的目录时这次不清；删掉它之后清掉', async () => {
       const warns: string[] = []

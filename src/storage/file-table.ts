@@ -2,7 +2,7 @@ import { lstat, mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'no
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
 import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
@@ -24,7 +24,8 @@ import {
   isMemoryFileName, isCompanionLikeFileName, isWorkspaceDirName, deriveFileId,
 } from './paths.ts'
 import { linkExclusive } from './exclusive-link.ts'
-import { probePath, type PathProbe } from './path-probe.ts'
+import { absoluteLinkTarget, probePath, type PathProbe } from './path-probe.ts'
+import { classifyRootEntries, type RootEntry } from './root-entries.ts'
 import { FileVersionHistory, carryMergedHistory, layerOf, type VersionHistory } from './history.ts'
 import { maskDiagnostic, maskSecrets } from '../secrets.ts'
 import { isPendingDelegated } from '../record-schema.ts'
@@ -404,7 +405,7 @@ export class FileTable implements MemoryTable {
 
   /**
    * 按路径探测一个记忆目录：是断链、或探测本身出错（ELOOP、ENOTDIR、EACCES 等）时给一条 dir-unreadable，这一层按读不全处理、
-   * 不让整次读取失败；不存在、存在交回调用方判断。断链的目标只是 readlink 读到的第一跳，相对路径按链接所在目录换成绝对路径，读不出写「?」。
+   * 不让整次读取失败；不存在、存在交回调用方判断。断链的目标只是 readlink 读到的第一跳，相对路径按链接所在目录的真实位置换成绝对路径，读不出写「?」。
    */
   private async probeDir(dir: string): Promise<{ note: DirectoryNote } | { kind: Exclude<PathProbe['kind'], 'broken-link'> }> {
     let probe: PathProbe
@@ -414,7 +415,7 @@ export class FileTable implements MemoryTable {
       return { note: this.note('dir-unreadable', dir, maskDiagnostic(`目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`)) }
     }
     if (probe.kind !== 'broken-link') return { kind: probe.kind }
-    const target = probe.target === undefined ? '?' : resolve(dirname(dir), probe.target)
+    const target = probe.target === undefined ? '?' : await absoluteLinkTarget(dir, probe.target)
     return { note: this.note('dir-unreadable', dir, maskDiagnostic(`目录是断掉的符号链接：${dir} → ${target}`)) }
   }
 
@@ -565,9 +566,9 @@ export class FileTable implements MemoryTable {
     const entries: WorkspaceDirListing['entries'] = []
     const directoryNotes: DirectoryNote[] = []
     const unreadable: NonNullable<WorkspaceDirListing['unreadable']> = []
-    let names: string[]
+    let rootEntries: RootEntry[]
     try {
-      names = (await readdir(this.opts.root, { withFileTypes: true })).filter(e => e.isDirectory()).map(e => e.name)
+      rootEntries = await classifyRootEntries(this.opts.root)
     } catch (err) {
       if (errnoCode(err) !== 'ENOENT') directoryNotes.push(this.note('dir-unreadable', this.opts.root, `记忆根目录读取失败：${this.opts.root}`))
       else {
@@ -577,14 +578,22 @@ export class FileTable implements MemoryTable {
       }
       return { entries, directoryNotes }
     }
-    for (const name of names.filter(isWorkspaceDirName).sort()) {
-      const dir = join(this.opts.root, name)
-      const loc = await this.locationOf(dir)
-      if (loc === undefined) continue   // readdir 之后被删：竞态
-      if ('note' in loc) {
-        // 点开头又没有标记的目录（.git 之类）不是插件建的，不报缺标记
-        if (!(name.startsWith('.') && loc.note.code === 'marker-missing')) directoryNotes.push(loc.note)
-        continue
+    for (const entry of rootEntries) {
+      // 核实不了的条目不进清单、不出说明（名单快照记它没核实）；global、.state、.archive 照旧不是项目目录
+      if (entry.kind === 'unverified' || !isWorkspaceDirName(entry.name)) continue
+      const { name } = entry
+      const dir = entry.path   // 链接也用链接路径本身，不换成真实位置：读取、派生 id 和按项目读时一致
+      let loc: { loc: FileLocation }
+      if (entry.kind === 'linked-project') loc = { loc: { scope: 'workspace', workspacePath: entry.workspacePath } }
+      else {
+        const found = await this.locationOf(dir)
+        if (found === undefined) continue   // readdir 之后被删：竞态
+        if ('note' in found) {
+          // 点开头又没有标记的目录（.git 之类）不是插件建的，不报缺标记
+          if (!(name.startsWith('.') && found.note.code === 'marker-missing')) directoryNotes.push(found.note)
+          continue
+        }
+        loc = found
       }
       if (loc.loc.scope !== 'workspace') continue   // 只有 global 目录会落到这支，已被 isWorkspaceDirName 排除
       const listed = await this.listMemoryFiles(dir)
@@ -620,7 +629,7 @@ export class FileTable implements MemoryTable {
     let listing: WorkspaceDirListing | undefined
     const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
     if (listing === undefined) return { dirs: dirs.map(d => d.dir), directoryNotes: [] }
-    // 标准目录的标记没对上、走了清单：标准目录名可能是断链（或探测出错）。清单不收链接，光看根下认不出是哪个项目的，
+    // 标准目录的标记没对上、走了清单：标准目录名可能是断链（或探测出错）。清单不收核实不了的链接，光看根下认不出是哪个项目的，
     // 只有按这个项目的目录名探测才知道，说明只记给这个项目。清单已经报了记忆根读不出时不探测：根是普通文件或指向自己的链接，
     // 根下的路径一律探测出错，再记一条只是同一个原因
     const unreadable = listing.directoryNotes.filter(n => n.code === 'dir-unreadable')
@@ -859,7 +868,7 @@ export class FileTable implements MemoryTable {
 
   async completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined> {
     // 锁内（理由同 copiesOf）。每个文件都解析、不走按 id 的提示：id 行写坏了的文件认不出是哪个 id，只有整份读一遍才知道读没读全。
-    // 普通清单静默略过的也要算进来（见 RootCensus）：根下的符号链接（可能就是一个项目目录）、缺标记却放着记忆的目录（含点开头的）、
+    // 普通清单略过的也要算进来（见 RootCensus）：根下核实不了的条目（断链之类，可能就是一个项目目录）、缺标记却放着记忆的目录（含点开头的）、
     // 读不出内容的伴生文件形态的名字；以 frontmatter 开围栏起头的伴生文件形态的名字（旧版本按名字生成过）没读成记忆也算没读全
     return this.locked(async () => {
       const census = await this.census()
@@ -1237,8 +1246,11 @@ export class FileTable implements MemoryTable {
           const dirs = await this.hintDirs(scope.workspacePath, undefined, read => { listing = read })
           for (const { dir } of dirs) if ((await this.holdsCopy(dir, id)) !== false) throw unsure(`${dir} `)
           // 标准目录的标记没对上、经清单找的：清单对这个项目要读全（列不出的目录不在 dirs 里，去向那条可能就在那里），
-          // 标准目录名那里还要确实什么都没有：清单认不出的三种要靠按路径查（标记改成别的路径、断链、点开头的丢了标记）
-          if (listing !== undefined && (!isListedFor(listing, scope.workspacePath) || (await probePath(join(this.opts.root, workspaceDirName(scope.workspacePath)))).kind !== 'missing')) {
+          // 标准目录名那里还要确实什么都没有：清单认不出的三种要靠按路径查（标记改成别的路径、断链、点开头的丢了标记）。
+          // 根下核实不了的条目（断链、打不开、标记读不出或没有标记的链接、不是文件夹的条目，见 classifyRootEntries）清单不列也不出说明，
+          // 去向那条可能就在里面，有就拿不准（口径同 completeCopiesOf）。
+          // 只看根下条目的归类，不看整份名单快照：别的项目列不出的目录照 isListedFor 不挡
+          if (listing !== undefined && (!isListedFor(listing, scope.workspacePath) || (await probePath(join(this.opts.root, workspaceDirName(scope.workspacePath)))).kind !== 'missing' || (await classifyRootEntries(this.opts.root)).some(e => e.kind === 'unverified'))) {
             throw unsure(`项目 ${scope.workspacePath} 的目录`)
           }
         }
