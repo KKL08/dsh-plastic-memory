@@ -19,6 +19,7 @@ import { scopeLabel, type PageScope } from '../nav.ts'
 import { MenuOption, OwnList, ScopeMenu } from '../checkup/TitleControls.tsx'
 import { Button } from '../ui/Button.tsx'
 import { isCapped, type DreamsSetting } from './report.ts'
+import { dreamsCauseText } from './cause-text.ts'
 import { ReviewSessions } from './ReviewSessions.tsx'
 import { Icon } from '../ui/Icon.tsx'
 
@@ -231,6 +232,8 @@ function RunNow({ scope, session, setting, isGovernanceEnabled, onRan }: {
 function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: PageScope; setting: DreamsSetting; isGovernanceEnabled: boolean; now: number }) {
   const t = useT()
   const lines: string[] = []
+  // 第一行的悬停：没做完、模型用不了时的原话（已遮盖），没有原话时是原因码
+  let title: string | undefined
   if (setting.kind === 'unreadable') {
     lines.push(t('dreams.status.unreadable'))
   } else {
@@ -249,9 +252,17 @@ function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: Page
           lines.push(t('dreams.status.completed', { time }) + (run?.usageTokens === undefined ? '' : t('dreams.status.usage', { n: formatNumber(run.usageTokens) })))
           break
         case 'yielded': lines.push(t('dreams.status.yielded', { time })); break
-        case 'failed': lines.push(t('dreams.status.failed', { time, n: formatNumber(run?.failureCount ?? 1) })); break
+        case 'failed': {
+          const n = formatNumber(run?.failureCount ?? 1)
+          lines.push(run?.cause === undefined ? t('dreams.status.failed', { time, n }) : t('dreams.status.failed.cause', { time, n, cause: dreamsCauseText(run.cause, t) }))
+          title = run?.cause?.message ?? run?.cause?.code
+          break
+        }
         case 'lost': lines.push(t('dreams.status.lost', { time })); break
-        case 'model-unavailable': lines.push(t('dreams.status.modelUnavailable')); break
+        case 'model-unavailable':
+          lines.push(run?.cause === undefined ? t('dreams.status.modelUnavailable') : t('dreams.status.modelUnavailable.cause', { cause: dreamsCauseText(run.cause, t) }))
+          title = run?.cause?.message ?? run?.cause?.code
+          break
         default: lines.push(t('dreams.status.unknown'))
       }
       if (run?.modelFallback !== undefined) lines.push(t(run.modelFallback.to === 'checkup' ? 'dreams.status.fallback.checkup' : 'dreams.status.fallback.default'))
@@ -261,7 +272,7 @@ function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: Page
   }
   return (
     <section className="pm-dreams-status" aria-label={t('dreams.status.label')}>
-      {lines.map((line, i) => <p key={i} className={i === 0 ? 'pm-dreams-status-line' : 'pm-dreams-status-line pm-dreams-status-soft'}>{line}</p>)}
+      {lines.map((line, i) => <p key={i} className={i === 0 ? 'pm-dreams-status-line' : 'pm-dreams-status-line pm-dreams-status-soft'} title={i === 0 ? title : undefined}>{line}</p>)}
     </section>
   )
 }

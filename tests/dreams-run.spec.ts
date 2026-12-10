@@ -19,6 +19,8 @@ import { SidecarStore } from '../src/storage/sidecar.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { breakModelSelection } from './helpers/model-selection-file.ts'
 import type { DreamMarks, DreamsRecord } from '../src/storage/schema.ts'
+import { RootLockTimeoutError } from '../src/errors.ts'
+import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import type { Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
@@ -1249,5 +1251,174 @@ describe('维护这一步：主题数快到上限时去掉空主题', () => {
     expect(reborn.about).toBe('')
     expect(files.entry).not.toContain('乙原来的说明')
     w.index.close()
+  })
+})
+
+describe('没做完的原因', () => {
+  /** 宿主模型调用抛的错：错误码挂在 code 上。 */
+  const hostError = (code: string, message = `宿主报 ${code}`) => Object.assign(new Error(message), { code })
+  /** 调一次模型的步骤；模型由 state.resolved 给。 */
+  const asking = (name = 'ask'): DreamsStep => ({ name, needsChanges: false, run: async (ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }) } })
+  const failingModel = (err: unknown): ResolvedLlm => ({ llm: { complete: async () => { throw err } }, isSelected: true, fellBack: false })
+  const cause = async (w: World) => (await rec(w)).lastResult?.cause
+
+  it('模型调用报 API key 无效（AUTH）：按出错收、连续出错加一，原因带宿主错误码、不留原话；补好凭据后立即运行当场恢复', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('AUTH', `401 key ${FAKE_SECRET.sk}`))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = await rec(w)
+    expect(saved.failure?.count).toBe(1)
+    expect(saved.unfinished?.reason).toBe('failed')
+    expect(saved.lastResult?.cause).toEqual({ step: 'ask', kind: 'model-error', hostCode: 'AUTH' })
+    w.state.resolved = { llm: { complete: async () => 'ok' }, isSelected: true, fellBack: false }
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+  })
+
+  it('模型调用被限流、原话里带密钥：按出错收、连续出错加一，原因带宿主错误码，原话已遮盖并截到 200 字', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('RATE_LIMIT', `429 too many requests for ${FAKE_SECRET.sk} ${'x'.repeat(400)}`))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect((await rec(w)).failure?.count).toBe(1)
+    const saved = (await cause(w))!
+    expect(saved).toMatchObject({ step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT' })
+    expect(saved.message).toMatch(/^429 too many requests for \[已隐藏\] x+$/)
+    expect(saved.message).toHaveLength(200)
+    expect(saved.message).not.toContain(FAKE_SECRET.sk)
+  })
+
+  it('第一步之前插件自己出错（范围读不全）：原因记成运行出错，原话已遮盖，不带步骤', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    const read = w.store.readRaw.bind(w.store)
+    vi.spyOn(w.store, 'readRaw').mockImplementation(async (scope, opts) => ({ ...(await read(scope, opts)), listedUnread: [`/m/${FAKE_SECRET.sk}.md`], quarantined: [{ path: '/x.md', reason: 'bad' }] as never }))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = (await cause(w))!
+    expect(saved).toEqual({ kind: 'error', message: '这个范围的记忆读不全，读不到：/m/[已隐藏].md' })
+  })
+
+  it('步骤报了没做成、之后没有异常：原因是第一处没做成，带步骤名', async () => {
+    const w = world(() => [
+      { name: 'session-review', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed'); ctx.fail('second') } },
+      { name: 'later', needsChanges: false, run: async (ctx) => { ctx.fail('third') } },
+    ])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'session-review', kind: 'error', code: 'review-failed' })
+  })
+
+  it('步骤先报没做成、后抛普通错误：原因是后抛的那个错误', async () => {
+    const w = world(() => [
+      { name: 'first', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed') } },
+      { name: 'boom', needsChanges: false, run: async () => { throw new Error('写坏了') } },
+    ])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'boom', kind: 'error', message: '写坏了' })
+  })
+
+  it('步骤先报没做成、后在模型调用里报 AUTH：按出错收，原因是 AUTH', async () => {
+    const w = world(() => [
+      { name: 'first', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed') } },
+      asking('second'),
+    ])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('AUTH'))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'second', kind: 'model-error', hostCode: 'AUTH' })
+  })
+
+  it('步骤先报没做成、之后让路：按让路收，不带原因', async () => {
+    let w!: World
+    w = world(() => [
+      { name: 'first', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed'); w.state.activity.set('/proj/b', running(w.state.now)) } },
+      { name: 'second', needsChanges: false, run: async () => {} },
+    ])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('yielded')
+    const saved = await rec(w)
+    expect(saved.lastResult?.kind).toBe('yielded')
+    expect(saved.lastResult).not.toHaveProperty('cause')
+  })
+
+  it('没选过模型、宿主也没有默认模型：按模型用不了收，原因是没有模型，不带 code，不计连续出错', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = { llm: null, isSelected: false, fellBack: false }
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('model-unavailable')
+    expect((await rec(w)).failure).toBeUndefined()
+    expect(await cause(w)).toEqual({ step: 'ask', kind: 'no-model' })
+  })
+
+  it.each([
+    ['写锁等超时', () => new RootLockTimeoutError(10_000)],
+    ['磁盘满了', () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })],
+  ])('步骤里（不在模型调用里）%s：原因记成运行出错，不带宿主错误码，按出错收', async (_name, make) => {
+    const w = world(() => [{ name: 'write', needsChanges: false, run: async (ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }); throw make() } }])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = (await cause(w))!
+    expect(saved).toMatchObject({ step: 'write', kind: 'error' })
+    expect(saved).not.toHaveProperty('hostCode')
+    expect(saved.message).toBeDefined()
+  })
+
+  it('前一步吞掉了模型调用的 AUTH、后一步抛同一个码的另一个错误：后者不在模型调用里，按出错收', async () => {
+    const w = world(() => [
+      { name: 'swallow', needsChanges: false, run: async (ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }).catch(() => undefined) } },
+      { name: 'boom', needsChanges: false, run: async () => { throw hostError('AUTH', '不是模型调用') } },
+    ])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('AUTH'))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'boom', kind: 'error', message: '不是模型调用' })
+  })
+
+  it('插件自己的错误原话很长：已遮盖并截到 200 字', async () => {
+    const w = world(() => [{ name: 'boom', needsChanges: false, run: async () => { throw new Error(`写坏了 ${FAKE_SECRET.sk} ${'y'.repeat(400)}`) } }])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = (await cause(w))!
+    expect(saved).toMatchObject({ step: 'boom', kind: 'error' })
+    expect(saved.message).toMatch(/^写坏了 \[已隐藏\] y+$/)
+    expect(saved.message).toHaveLength(200)
+  })
+
+  it('模型调用抛的错不带错误码（宿主报 aborted 这类）：仍记成模型调用出错，带原话，按出错收', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = failingModel(new Error('aborted'))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'ask', kind: 'model-error', message: 'aborted' })
+  })
+
+  it('写进真实的梦境表后读回：原因还在，形状没被读端丢掉', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-dreams-cause-'))
+    try {
+      const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+      const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+      const w = world(() => [asking()])
+      w.deps.dreams = dreams
+      await dreams.setEnabled('all', true)
+      w.state.resolved = failingModel(hostError('RATE_LIMIT', '429 too many requests'))
+      expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+      expect((await dreams.read()).records.get('global')?.lastResult?.cause).toEqual({ step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' })
+      w.state.now += 3_600_000
+      w.state.resolved = { llm: null, isSelected: false, fellBack: true, reason: 'provider-gone' }
+      expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('model-unavailable')
+      const state = await dreams.read()
+      expect(state.isComplete).toBe(true)
+      expect(state.records.get('global')?.lastResult?.cause).toEqual({ step: 'ask', kind: 'no-model' })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('做完的运行不带原因', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    expect((await rec(w)).lastResult).not.toHaveProperty('cause')
   })
 })

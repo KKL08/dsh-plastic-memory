@@ -279,6 +279,7 @@ describe('体检这一步没做成：记一条跳过，后面的步骤照常处�
     // 不是这次运行叫停的取消（模型或宿主自己抛的）：照出错记，不当让路
     ['模型自己报取消', 'failed', () => { checkupModel.fail = () => new DOMException('上游取消了这次请求', 'AbortError') }],
     ['宿主报模型用不了', 'model-unavailable', () => { checkupModel.fail = () => Object.assign(new Error('请先登录'), { code: 'ACCOUNT_SIGN_IN_REQUIRED' }) }],
+    ['宿主报 API key 无效', 'model-unavailable', () => { checkupModel.fail = () => Object.assign(new Error('401'), { code: 'AUTH' }) }],
     ['拿不到模型', 'model-unavailable', () => { resolveCheckupLlm = async () => ({ llm: null, isSelected: false, fellBack: true }) }],
     ['取模型出错', 'failed', () => { resolveCheckupLlm = async () => { throw new Error('选择表读不出') } }],
     ['体检核心出错', 'failed', () => {
@@ -295,6 +296,12 @@ describe('体检这一步没做成：记一条跳过，后面的步骤照常处�
     expect(await checkupSkips()).toEqual([reason])
     expect(tierCalls).toBe(unavailable ? 0 : 1)
     expect((await get('mem_old')).status).toBe(unavailable ? 'active' : 'deleted')
+    // 体检吞掉的模型错误不算这次运行的原因：后面要调模型的步骤照常做，运行做完、不带原因
+    if (!unavailable) {
+      const saved = (await dreams.read()).records.get('global')
+      expect(saved?.failure).toBeUndefined()
+      expect(saved?.lastResult).not.toHaveProperty('cause')
+    }
   })
 
   it('这个范围读不全：记 read-incomplete，账本里已有的那对照常交给处理矛盾（把关档的重要一对改成「重要、等你定」）', async () => {

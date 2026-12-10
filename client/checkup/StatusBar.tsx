@@ -61,7 +61,7 @@ const ISSUE_LABEL: Readonly<Record<string, LocaleKey>> = {
 }
 
 /** 宿主错误码 → 原因（模型用不了的六个码见 governance/host-llm.ts，其余是宿主模型调用的稳定错误码）。 */
-const HOST_CODE_CAUSE: Readonly<Record<string, LocaleKey>> = {
+export const HOST_CODE_CAUSE: Readonly<Record<string, LocaleKey>> = {
   ACCOUNT_SIGN_IN_REQUIRED: 'checkup.cause.signIn',
   ACCOUNT_TOKEN_INVALID: 'checkup.cause.tokenInvalid',
   MISSING_CREDENTIAL: 'checkup.cause.missingCredential',

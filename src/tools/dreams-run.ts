@@ -11,7 +11,8 @@ import { CHANGE_RECEIPT_STEP, INDEX_RECEIPT_STEP, changeReceiptStep, indexReceip
 import { isCompleteRead, newWriteOp, type IndexOpOutcome, type LocatedFile, type OpStep } from '../storage/table.ts'
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
 import type { ResolvedLlm } from '../governance/background-llm.ts'
-import type { SemanticLlm } from '../governance/semantic-scan.ts'
+import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
+import type { DreamsCause } from '../gui/contract.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import { changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsEnabled, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsLastResult, DreamsState, DreamsStore } from '../governance/dreams-records.ts'
@@ -34,6 +35,9 @@ export const DREAMS_APPLY_MAX_OPS = 20
 export const DREAMS_YIELD_POLL_MS = 2_000
 /** 运行结果里最多列这么多条跳过的操作（总数另记）。 */
 export const DREAMS_SKIPPED_MAX = 50
+
+/** 原因里原话的上限：和处理矛盾的理由同一个长度（governance/dreams-tiers.ts TIER_REASON_MAX），状态块悬停读得完。 */
+const DREAMS_CAUSE_MESSAGE_MAX = 200
 
 /** 拿不到可用的模型：这次运行按没做完收，不计连续出错。 */
 export class DreamsModelUnavailable extends Error {
@@ -422,6 +426,13 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     // 当前这一步声明过没做完（notDone、fail）；有步骤 fail 过：整次运行按出错收
     let isStepNotDone = false
     let hasFailedStep = false
+    // 没做完的原因：failCause 是第一处 fail；cause 是让运行停下的那个异常，有它时盖过 failCause
+    let failCause: DreamsCause | undefined
+    let cause: DreamsCause | undefined
+    // 模型调用（complete）最近抛出的错误：catch 里只有接到的正是它，才按模型出错归类。步骤自己的写锁超时、磁盘满这类错误
+    // 也带字符串 code，按错误形状认会被说成模型的问题
+    let lastModelError: unknown
+    const atStep = () => (stepName === '' ? {} : { step: stepName })
     /** 占住这次运行的条目做 fn：头一次用时建条目，之后条目不在了（被撤销）抛 DreamsEntryGone。 */
     const withEntry = async <T>(fn: (id: string) => Promise<T>): Promise<T> => {
       // 占住条目：别的进程收尾半个组时占不到就不碰它
@@ -533,6 +544,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       fail(reason) {
         isStepNotDone = true
         hasFailedStep = true
+        failCause ??= { ...atStep(), kind: 'error', code: reason }
         noteSkipped('step', stepName, reason)
       },
       async recordResult(result) {
@@ -583,7 +595,19 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         llm ??= deps.resolveLlm().then((resolved) => {
           if (resolved.fellBack) result.modelFallback = { to: resolved.isSelected ? 'checkup' : 'default', reason: resolved.reason ?? 'provider-gone' }
           if (resolved.llm === null) throw new DreamsModelUnavailable()
-          return resolved.llm
+          const model = resolved.llm
+          // 抛出的错误原样往上抛（不包装，取消的判断看的是错误本身），只记下是哪一个
+          return {
+            ...model,
+            complete: async (...args: Parameters<SemanticLlm['complete']>) => {
+              try {
+                return await model.complete(...args)
+              } catch (err) {
+                lastModelError = err
+                throw err
+              }
+            },
+          }
         })
         return llm
       },
@@ -661,12 +685,15 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     } catch (err) {
       if (isGone() || err instanceof DreamsRunTakenOver) {
         result.kind = 'lost'
-      } else if (err instanceof DreamsModelUnavailable) {
-        result.kind = 'model-unavailable'
-        log.warn('[plastic-memory] 记忆梦境没有可用的模型，这次没做完')
       } else {
-        result.kind = 'failed'
-        log.warn('[plastic-memory] 记忆梦境这次运行出错', err)
+        cause = { ...atStep(), ...thrownCause(err, err === lastModelError) }
+        if (err instanceof DreamsModelUnavailable) {
+          result.kind = 'model-unavailable'
+          log.warn('[plastic-memory] 记忆梦境没有可用的模型，这次没做完')
+        } else {
+          result.kind = 'failed'
+          log.warn('[plastic-memory] 记忆梦境这次运行出错', err)
+        }
       }
     }
     stopPolling()
@@ -698,12 +725,15 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       log.warn('[plastic-memory] 记忆梦境的批次条目没收尾，这次按出错收，下次运行再收', err)
       if (result.kind === 'completed') result.kind = 'failed'
     }
+    // 原因只跟着出错和模型用不了走：让路、被接手不是出了问题，先 fail 后让路的那一处也不留
+    const endCause = result.kind === 'failed' || result.kind === 'model-unavailable' ? cause ?? failCause : undefined
     const endedAt = deps.now()
     const lastResult: DreamsLastResult = {
       runId, kind: result.kind, by: opts.by, endedAt, steps: result.steps, usageTokens: result.usageTokens,
       ...(result.modelFallback !== undefined ? { modelFallback: result.modelFallback } : {}),
       ...(entryId !== undefined ? { entryId } : {}),
       ...(skippedTotal > 0 ? { skipped: { items: skipped, total: skippedTotal } } : {}),
+      ...(endCause !== undefined ? { cause: endCause } : {}),
     }
     const quotaUsed = carried + used.size
     try {
@@ -723,6 +753,23 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     // 8 放认领
     await claim.release()
   }
+}
+
+/**
+ * 让运行停下的异常换成原因（不含 step，由调用方加）。isModelCall：这个错误正是模型调用抛出的，按体检的口径
+ * （semantic-scan.ts modelError：AUTH 不留原话，其余遮盖）记宿主错误码；其余一律是运行出错，原话遮盖。原话截到 DREAMS_CAUSE_MESSAGE_MAX。
+ */
+function thrownCause(err: unknown, isModelCall: boolean): DreamsCause {
+  if (isModelCall) {
+    const failure: { kind: string; hostCode?: string; message?: string } = modelError(err)
+    return { ...failure, ...(failure.message !== undefined ? { message: clipped(failure.message) } : {}) }
+  }
+  if (err instanceof DreamsModelUnavailable) return { kind: 'no-model' }
+  return { kind: 'error', message: clipped(maskDiagnostic(err instanceof Error ? err.message : String(err))) }
+}
+
+function clipped(message: string): string {
+  return message.slice(0, DREAMS_CAUSE_MESSAGE_MAX)
 }
 
 /** 账本里还有这个范围的条目带着没做完的组（条目没写范围的也算，宁可这次不跑）。 */

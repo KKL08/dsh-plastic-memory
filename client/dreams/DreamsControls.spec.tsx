@@ -116,6 +116,52 @@ describe('状态块', () => {
     })
   }
 
+  describe('没做完、模型用不了的原因', () => {
+    const line = () => within(status()).getAllByText(/./, { selector: 'p' })[0]!
+    const causeCases: Array<[string, Parameters<typeof scopeDreams>[1], string, string | undefined]> = [
+      ['被限流：写原因和连续次数，悬停是原话',
+        { run: { state: 'failed', at, failureCount: 2, cause: { step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } } },
+        '上次运行 10 月 17 日 08:00 没做完：请求太频繁，被限流了（连续 2 次）。下次满足条件时再试。', '429 too many requests'],
+      ['模型调用出错、没有宿主错误码',
+        { run: { state: 'failed', at, failureCount: 1, cause: { kind: 'model-error', message: 'socket hang up' } } },
+        '上次运行 10 月 17 日 08:00 没做完：模型调用出错（连续 1 次）。', 'socket hang up'],
+      ['写锁超时这类插件自己的错误：写运行出错，不说成模型的问题',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'tidy', kind: 'error', message: '等待记忆根写锁 10 秒仍未拿到' } } },
+        '上次运行 10 月 17 日 08:00 没做完：运行出错（连续 1 次）。', '等待记忆根写锁 10 秒仍未拿到'],
+      ['步骤报了没做成：悬停是原因码',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'session-review', kind: 'error', code: 'review-failed' } } },
+        '没做完：运行出错（连续 1 次）。', 'review-failed'],
+      ['API key 无效：按没做完写明原因，没有原话就不带悬停',
+        { run: { state: 'failed', at, failureCount: 3, cause: { step: 'ask', kind: 'model-error', hostCode: 'AUTH' } } },
+        '上次运行 10 月 17 日 08:00 没做完：API key 无效或没有权限（连续 3 次）。下次满足条件时再试。', undefined],
+      ['没选过模型、也没有默认模型',
+        { run: { state: 'model-unavailable', at, cause: { kind: 'no-model' } } },
+        '模型现在用不了（dsh 还没有可用的默认模型），记忆梦境先暂停。', undefined],
+      ['以后版本写下的原因：按运行出错写',
+        { run: { state: 'failed', at, failureCount: 1, cause: { kind: 'future-kind', hostCode: 'FUTURE_CODE' } } },
+        '没做完：运行出错（连续 1 次）。', undefined],
+    ]
+    for (const [name, dreams, text, title] of causeCases) {
+      it(name, () => {
+        renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, dreams) } }) })
+        expect(line()).toHaveTextContent(text)
+        if (title === undefined) expect(line()).not.toHaveAttribute('title')
+        else expect(line()).toHaveAttribute('title', title)
+      })
+    }
+
+    it('没有原因（升级前的记录）：照旧的写法，不带悬停', () => {
+      renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'failed', at, failureCount: 3 } }) } }) })
+      expect(line()).toHaveTextContent('上次运行 10 月 17 日 08:00 没做完，连续 3 次。下次满足条件时再试。')
+      expect(line()).not.toHaveAttribute('title')
+    })
+
+    it('英文界面：原因嵌在句中', () => {
+      renderDreams({ locale: 'en', view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'failed', at, failureCount: 2, cause: { kind: 'model-error', hostCode: 'RATE_LIMIT' } } }) } }) })
+      expect(screen.getByText(/didn't finish/)).toHaveTextContent("didn't finish: rate limited (2 in a row). It retries when conditions are met.")
+    })
+  })
+
   it('用量：正常写已用和上限；上限 0 写不设上限；到顶换成到上限那句', () => {
     const { rerender } = renderDreams()
     expect(status()).toHaveTextContent('本周已用约 48,000 / 2,000,000 token')

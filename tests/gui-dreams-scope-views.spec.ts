@@ -105,6 +105,44 @@ describe('体检视图和健康视图写出每个范围的职责', () => {
   })
 })
 
+describe('体检视图里梦境上次运行的原因', () => {
+  const CAUSE = { step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' }
+  const lastResult = (kind: string, extra: object = {}) => ({ runId: 'run_1', kind, by: 'auto' as const, endedAt: NOW - DAY, steps: [], usageTokens: 0, ...extra })
+  const globalRun = async (e: World) => (await collectCheckupView(e)).scopes.find(s => s.scope.kind === 'global')?.dreams?.run
+
+  it('上次没做完带原因：状态、连续次数和原因一起写出', async () => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    await e.sidecar.dreams.update('global', cur => ({ ...cur!, failure: { count: 2, failedAt: NOW - DAY }, lastResult: lastResult('failed', { cause: CAUSE }) }))
+    expect(await globalRun(e)).toEqual({ state: 'failed', at: NOW - DAY, usageTokens: 0, failureCount: 2, cause: CAUSE })
+  })
+
+  it('模型用不了带原因：照样写出原因', async () => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    const cause = { step: 'ask', kind: 'no-model' }
+    await e.sidecar.dreams.update('global', cur => ({ ...cur!, lastResult: lastResult('model-unavailable', { cause }) }))
+    expect(await globalRun(e)).toEqual({ state: 'model-unavailable', at: NOW - DAY, usageTokens: 0, cause })
+  })
+
+  it('升级前写的结果没有原因：不带原因', async () => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    await e.sidecar.dreams.update('global', cur => ({ ...cur!, failure: { count: 1, failedAt: NOW - DAY }, lastResult: lastResult('failed') }))
+    expect(await globalRun(e)).toEqual({ state: 'failed', at: NOW - DAY, usageTokens: 0, failureCount: 1 })
+  })
+
+  it('留着没收尾、又不是上次结果的那次运行（中途停了）：不带上次结果的原因', async () => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    await e.sidecar.dreams.update('global', cur => ({
+      ...cur!, lastResult: lastResult('failed', { cause: CAUSE }),
+      unfinished: { runId: 'run_2', startedAt: NOW - 60_000, stoppedAt: NOW - 30_000, reason: 'lost', entryIds: [] },
+    }))
+    expect(await globalRun(e)).toEqual({ state: 'lost', at: NOW - 30_000, entryId: 'run_2' })
+  })
+})
+
 describe('视图读端对新字段的容错', () => {
   it('上次查成的时间是坏值时按没有处理，整份视图照常读出', () => {
     const view = {
