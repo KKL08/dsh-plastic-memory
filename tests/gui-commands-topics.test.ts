@@ -56,6 +56,18 @@ describe('topic-groups', () => {
     expect(topics.groups.at(-1)!.fileName).toBe(UNSORTED_PAGE)
   })
 
+  it('空主题（主题页里一行都没有）照样列出，成员为空', async () => {
+    const e = env()
+    await seedGlobal(e)
+    await op(e, GLOBAL, { kind: 'assign', memoryIds: ['mem_steps', 'mem_tag'], from: '发版', to: '上线' })
+    const topics = await groupsOf(e, GLOBAL)
+    expect(topics.groups.map(gr => [gr.name, gr.isUnsorted, gr.members])).toEqual([
+      ['发版', false, []],
+      ['上线', false, [{ id: 'mem_steps' }, { id: 'mem_tag' }]],
+      ['未整理', true, [{ id: 'mem_lang' }]],
+    ])
+  })
+
   it('整理过一次后带上次整理的时间', async () => {
     const e = env()
     await seedGlobal(e)
