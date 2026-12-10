@@ -3,7 +3,8 @@
  * 改写：记忆卡下方一行开头写「已改写」，改的是全局记忆时（对话卡按改前那份判断）后接次文字「全局记忆，影响所有项目」，
  * 再后面「改前 / 改后」展开对照；替代：一行「替代了「旧名」」。两种都带「撤销修改」，
  * 按这次改动的 decisionId 发 undo，服务端按改前快照恢复（替代的是让旧记忆回到在用，替代它的那条不动）。撤销不删任何记忆，不用原位确认。
- * 之后又被改过（手改、模型再改、删除）的不覆盖：视图标 changed、或撤销回 stale（命令往返的显式选项：不当失败显示），按钮换成「之后又改过，没法直接撤销」；
+ * 之后又被改过（手改、模型再改、彻底删除）的不覆盖：视图标 changed、或撤销回 stale（命令往返的显式选项：不当失败显示），按钮换成「之后又改过，没法直接撤销」；
+ * 视图标 deleted（在最近删除里）的按钮换成「在最近删除里，恢复后才能撤销」；
  * 改前快照过了保留期（视图里已不列、调用时刻超出保留窗口）换成「改前版本已过保留期，无法恢复」；撤销过的写「已撤销」。
  * 这里撤销的结果只顶到视图下一次变化为止，之后跟着视图走。
  */
@@ -19,6 +20,11 @@ import { Button } from '../ui/Button.tsx'
 type Shown = ModelChangeState | 'expired'
 
 const UNDO = 'undo'
+
+/** 撤不了时按钮位置写的说明。在最近删除里的不带主语：替代行里在最近删除里的是被替代的旧记忆，不是卡片上这条。 */
+const NOTE_KEYS = {
+  undone: 'chat.change.undone', changed: 'chat.change.changed', deleted: 'chat.change.deleted', expired: 'chat.change.expired',
+} as const satisfies Record<Exclude<Shown, 'undoable'>, string>
 
 /**
  * 一次改动的就地说明与撤销。change 为 'expired' 时只写过期说明（对话卡认不出自己那次改动、调用时刻已超出保留窗口）。
@@ -67,7 +73,7 @@ export function ModelChangeLine({ session, change, kind, after, bySubject, count
         {t('chat.change.undo')}
       </Button>
     )
-    : <span className="pm-change-note" role="status">{t(shown === 'undone' ? 'chat.change.undone' : shown === 'changed' ? 'chat.change.changed' : 'chat.change.expired')}</span>
+    : <span className="pm-change-note" role="status">{t(NOTE_KEYS[shown])}</span>
   const subject = before === undefined ? t(count === 1 ? 'chat.change.supersededOlder.one' : 'chat.change.supersededOlder', { count })
     : bySubject === undefined ? t('chat.change.superseded', { name: before.name }) : t('chat.change.supersededBy', { by: bySubject, name: before.name })
   return (

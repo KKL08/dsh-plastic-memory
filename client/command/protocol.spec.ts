@@ -118,6 +118,15 @@ describe('命令往返协议：命令 × 结果码', () => {
     expect(interpret(plan, refusal(plan, 'not-found', { memoryIds: ['m2'] }))).toEqual({ ...local('not-found', 'library.batch.stale'), memoryIds: ['m2'] })
   })
 
+  it('撤销被挡住时按原因选文案：在最近删除里说「恢复后才能撤销」，其余原因照旧说「之后又被改过」；非梦境的回执不带 op 也一样', () => {
+    const undo: MemoryCommand = { cmd: 'undo', decisionId: 'd1' }
+    const blocked = (reason: 'deleted' | 'changed' | 'kept-third-party') => refusal(undo, 'stale', { undoBlock: { memoryId: 'm1', reason } })
+    expect(interpret(undo, blocked('deleted'))).toEqual({ ...local('stale', 'pending.undo.deleted'), undoBlock: { memoryId: 'm1', reason: 'deleted' } })
+    expect(interpret(undo, blocked('changed'))).toMatchObject(local('stale', 'pending.undo.stale'))
+    expect(interpret(undo, blocked('kept-third-party'))).toMatchObject(local('stale', 'pending.undo.stale'))
+    expect(interpret(undo, refusal(undo, 'stale'))).toEqual(local('stale', 'pending.undo.stale'))
+  })
+
   it('服务端没给原话：失败写结果码', () => {
     const forget = SAMPLE_COMMANDS.forget
     expect(interpret(forget, { ok: false, cmd: 'forget', code: 'failed' })).toEqual({ kind: 'failed', code: 'failed', detail: 'failed', isLocalized: false })

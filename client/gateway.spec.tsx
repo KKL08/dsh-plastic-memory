@@ -2,11 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
+import { z } from 'zod'
 import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, parseView, PROBE_INCOMPLETE, viewPath, type BorrowedSession } from './gateway.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
 import { ENTRY_ID } from './settings/config.ts'
 import { createTranslator } from './i18n.tsx'
+import { interpret } from './command/protocol.ts'
 import { en, zh } from './locales.ts'
 import { ALL_SCOPE, createNavStore } from './nav.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
@@ -30,6 +32,28 @@ describe('decodeExecution', () => {
     // 范围正在体检：busy 是契约里的码，不折成 failed
     const busy = decodeExecution('scan', { ok: true, value: { commandId: 'c', result: { kind: 'error', text: '{"ok":false,"cmd":"scan","code":"busy","detail":"全局 正在体检，查完再来"}' } } })
     expect(busy).toEqual({ ok: false, cmd: 'scan', code: 'busy', detail: '全局 正在体检，查完再来' })
+  })
+
+  it('没刷新的旧页面收到带新撤销原因、或不带 op 的回执：对不上它的 undoBlock schema（整段原文进 detail，见非契约文本那条）；这一版都解得出', () => {
+    // 视图 24 那一版页面的 undoBlock：op 必带，原因只认这三个
+    const undoBlock24 = z.object({ op: z.string(), memoryId: z.string(), reason: z.enum(['changed', 'expired', 'kept-third-party']) })
+    const decode = (body: object) => decodeExecution('undo', { ok: true, value: { commandId: 'c', result: { kind: 'error', text: JSON.stringify(body) } } })
+    const dreams = { ok: false, cmd: 'undo', code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'deleted' } }
+    const nonDreams = { ok: false, cmd: 'undo', code: 'stale', detail: 'x', undoBlock: { memoryId: 'm1', reason: 'changed' } }
+    expect(undoBlock24.safeParse(dreams.undoBlock).success).toBe(false)
+    expect(undoBlock24.safeParse(nonDreams.undoBlock).success).toBe(false)
+    expect(undoBlock24.safeParse({ op: 'op1', memoryId: 'm1', reason: 'changed' }).success).toBe(true)
+    expect(decode(dreams)).toEqual(dreams)
+    expect(decode(nonDreams)).toEqual(nonDreams)
+  })
+
+  it('非梦境撤销的回执不带 op：这一版页面解得出，按原因显示「在最近删除里」的文案', () => {
+    const body = { ok: false, cmd: 'undo', code: 'stale', detail: '记忆 m1 在最近删除里，恢复后才能撤销，未做任何改动', undoBlock: { memoryId: 'm1', reason: 'deleted' } }
+    const result = decodeExecution('undo', { ok: true, value: { commandId: 'c', result: { kind: 'error', text: JSON.stringify(body) } } })
+    expect(result).toEqual(body)
+    const outcome = interpret({ cmd: 'undo', decisionId: 'd1' }, result)
+    expect(outcome).toMatchObject({ kind: 'failed', isLocalized: true, detail: 'pending.undo.deleted' })
+    expect(createTranslator(zh)((outcome as { detail: 'pending.undo.deleted' }).detail)).toBe('这条记忆在最近删除里，恢复后才能撤销，没有撤销。')
   })
 
   it('宿主失败、无结果、非契约文本都折成 failed，原话进 detail', () => {
@@ -64,19 +88,19 @@ describe('parseView', () => {
     expect(parseView('pending', '{').status).toBe('error')
   })
 
-  it('带「重要、等你定」的待处理视图：这一版（24）的读端读上一版（23）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
+  it('带「重要、等你定」的待处理视图：这一版（25）的读端读上一版（24）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
     const held = {
       kind: 'important-pending', level: 'must-fix', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const view = { ...pending, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 }, isIncomplete: true }
-    expect(GUI_VIEW_VERSION).toBe(24)
-    expect(parseView('pending', JSON.stringify({ ...view, version: 23 }))).toEqual({ status: 'outdated' })
+    expect(GUI_VIEW_VERSION).toBe(25)
+    expect(parseView('pending', JSON.stringify({ ...view, version: 24 }))).toEqual({ status: 'outdated' })
     expect(parseView('pending', JSON.stringify({ ...view, items: [{ ...held, kind: 'from-the-future' }] })).status).toBe('error')
     expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
   })
 
-  it('上一版的读端（版本常量 23）读这一版写的、带「重要、等你定」的视图：按版本比较判为过期，不去解析不认识的种类', () => {
+  it('上一版的读端（版本常量 24）读这一版写的、带「重要、等你定」的视图：按版本比较判为过期，不去解析不认识的种类', () => {
     // 照 parseView 的版本比较：版本号和读端常量不等就是过期，等不到结构校验
     const readAs = (readerVersion: number, text: string): 'outdated' | 'parse' =>
       (JSON.parse(text) as { version?: unknown }).version !== readerVersion ? 'outdated' : 'parse'
@@ -85,8 +109,8 @@ describe('parseView', () => {
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 } })
-    expect(GUI_VIEW_VERSION).toBe(24)
-    expect(readAs(23, written)).toBe('outdated')
+    expect(GUI_VIEW_VERSION).toBe(25)
+    expect(readAs(24, written)).toBe('outdated')
     expect(readAs(GUI_VIEW_VERSION, written)).toBe('parse')
   })
 

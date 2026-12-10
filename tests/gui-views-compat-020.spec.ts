@@ -57,9 +57,9 @@ const every = (value: unknown) => Object.fromEntries(VIEWS.map(([name]) => [name
 const cwdsOf = async () => (JSON.parse(await viewText(GUI_WORKSPACE_MAP_FILE)) as { cwds: Record<string, string> }).cwds
 
 describe('界面视图文件与 0.2.0', () => {
-  it('两边的视图版本号：0.2.0 是 16，新版本是 24', async () => {
+  it('两边的视图版本号：0.2.0 是 16，新版本是 25', async () => {
     expect((await openRelease020Runtime({ root, now: () => NOW })).viewVersion).toBe(16)
-    expect(GUI_VIEW_VERSION).toBe(24)
+    expect(GUI_VIEW_VERSION).toBe(25)
   })
 
   it('两边轮流写同一组视图文件三轮：各自读到对方写的都是「需要刷新」，重写后读到自己的；盘上 0.2.0 那份生成得更晚也照样重写；归属对照两边记的都留着；没有一方报错', async () => {
@@ -93,7 +93,7 @@ describe('界面视图文件与 0.2.0', () => {
       await fresh.writer.rewriteAll()
       await fresh.writer.requestWorkspace(`/new-cwd-${round}`, WS)
       cwds[`/new-cwd-${round}`] = WS
-      expect(await versions(), `第 ${round} 轮新版本写完`).toEqual(every(24))
+      expect(await versions(), `第 ${round} 轮新版本写完`).toEqual(every(25))
       expect(await readAll(parseView)).toEqual(every('ready'))
       expect(await readAll(oldRead)).toEqual(every('outdated'))
       expect(await cwdsOf()).toEqual(cwds)

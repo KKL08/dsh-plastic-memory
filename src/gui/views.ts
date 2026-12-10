@@ -848,6 +848,7 @@ export function buildLibraryView(input: ViewInput): LibraryView {
 /**
  * 保留窗口内模型改写、替代的改动（对话卡、右侧栏「这次新写入的」）：改前那份取快照，快照已清或只剩脱敏副本的不列。
  * 能不能撤问撤销规则（undoStateOf），现状取改前那份所在作用域里的那一份：别的作用域里同 id 的副本不算，与撤销命令核对的是同一份。
+ * 撤不了时那一份在最近删除里的标 deleted，与撤销命令回的原因一致。
  */
 function modelChangesOf(input: ViewInput, snapshots: ReadonlyMap<string, MemorySnapshot>): ModelChange[] {
   const cutoff = input.now - (input.retentionMs ?? RETENTION_MS)
@@ -859,8 +860,11 @@ function modelChangesOf(input: ViewInput, snapshots: ReadonlyMap<string, MemoryS
     const before = snapshots.get(settled.snapshotId)?.data.find(r => r.id === memoryId)
     if (before === undefined || before.redacted === true) return []
     const at = scopeOfMemory(before)
-    const state = undoStateOf(entry, before, at === undefined ? undefined : copyIn(input, entry.id, memoryId, at))
-    if (state === 'expired') return []
+    const current = at === undefined ? undefined : copyIn(input, entry.id, memoryId, at)
+    const ruled = undoStateOf(entry, before, current)
+    if (ruled === 'expired') return []
+    // 撤不了且现状在最近删除里报 deleted，同撤销命令（blockedOn）：改写期望在用、替代期望已取代，都不会把已删当成那次写下的样子
+    const state = ruled === 'changed' && current?.status === 'deleted' ? 'deleted' : ruled
     return [{
       decisionId: entry.id, kind: entry.kind === 'rewrite' ? 'rewrite' : 'supersede', memoryId,
       ...(entry.origin.by !== undefined ? { by: entry.origin.by } : {}),

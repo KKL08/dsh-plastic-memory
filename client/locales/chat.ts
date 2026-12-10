@@ -152,6 +152,7 @@ export const chatZh = {
   'chat.change.undo': '撤销修改',
   'chat.change.undone': '已撤销',
   'chat.change.changed': '之后又改过，没法直接撤销',
+  'chat.change.deleted': '在最近删除里，恢复后才能撤销',
   'chat.change.expired': '改前版本已过保留期，无法恢复',
 } as const
 
@@ -304,5 +305,6 @@ export const chatEn: Record<keyof typeof chatZh, string> = {
   'chat.change.undo': 'Undo change',
   'chat.change.undone': 'Undone',
   'chat.change.changed': 'Changed again since, so it can’t be undone directly',
+  'chat.change.deleted': 'In Recently deleted; restore it to undo',
   'chat.change.expired': 'The earlier version is past the retention period and can’t be restored',
 }

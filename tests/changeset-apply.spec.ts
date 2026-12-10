@@ -187,7 +187,7 @@ describe('撤销的资格', () => {
     const w = world()
     const { receipt } = await edited(w)
     await w.store.softDelete(await now(w))
-    expect(await revertChange(ENTRY, receipt, { by: 'gui' }, w.deps)).toEqual({ kind: 'blocked', block: 'status' })
+    expect(await revertChange(ENTRY, receipt, { by: 'gui' }, w.deps)).toEqual({ kind: 'blocked', block: 'deleted' })
     expect((await now(w)).content).toBe('新正文')
   })
 

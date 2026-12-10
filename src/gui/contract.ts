@@ -33,7 +33,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 24
+export const GUI_VIEW_VERSION = 25
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -703,8 +703,11 @@ export { MODEL_CHANGE_KINDS, type ModelChangeKind } from '../contract-codes.ts'
 /** 场景：通用场景 id、每个场景的类型上限、通用以外的场景个数上限（设置页用）。 */
 export { DECAY_DAYS_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES } from '../contract-codes.ts'
 
-/** 模型改写、替代此刻能不能撤：undoable 能；changed 之后又被改过（手改、模型再改、删除），不覆盖；undone 已撤销。 */
-export const MODEL_CHANGE_STATES = ['undoable', 'changed', 'undone'] as const
+/**
+ * 模型改写、替代此刻能不能撤：undoable 能；changed 之后又被改过（手改、模型再改、彻底删除、搬走），不覆盖；
+ * deleted 在最近删除里，恢复后才能撤（与撤销命令此时回的原因一致）；undone 已撤销。
+ */
+export const MODEL_CHANGE_STATES = ['undoable', 'changed', 'deleted', 'undone'] as const
 export type ModelChangeState = (typeof MODEL_CHANGE_STATES)[number]
 
 /**
@@ -1243,9 +1246,9 @@ export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
  * - undoneAt：整次撤销执行过的时刻（撤没撤完都有）；有它的运行留下的稿不能再采纳。
  * - names：报告里提到的记忆 id → 名称（已遮盖；取在用或最近删除里的那份），找不到的不在里面。
  * - changes：直接做了的，一个回执一项，成组的（合并、「新的替换旧的」）整组一项、op 是组里第一条（按 op 撤时服务端连同整组）；
- *   isUndoable 只作提示，以点下时 undo 的结果为准；blockReason expired：改前版本已过保留期。处理矛盾的组不在这里，在 results。
+ *   isUndoable 只作提示，以点下时 undo 的结果为准；blockReason 见 RUN_BLOCK_REASONS。处理矛盾的组不在这里，在 results。
  * - results：直接处理的矛盾（重要的在前）。op 是这一组还在的回执，撤过了就没有。
- * - indexOps：整理了几处主题索引（整批撤销覆盖它，不逐项列）。indexTopics：动到的主题名（按确认过的回执取，改名取新名），
+ * - indexOps：整理了几处主题索引（不随撤销还原，不逐项列）。indexTopics：动到的主题名（按确认过的回执取，改名取新名），
  *   有一处认不出名字就不给，界面退回只写处数。
  * - drill：下钻报告；review：回看补记报告。review.items 的 isAdoptable 是此刻能采纳（同服务端采纳时的判定），isUndone 是写下的那条已撤。
  */
@@ -1260,6 +1263,14 @@ const changeDetailSchema = z.object({
   after: z.record(z.string(), z.string()), afterStates: z.record(z.string(), z.string()).optional(),
 })
 
+/**
+ * 运行报告里一项撤不了的原因（打开视图时预先算，以点下时 undo 的结果为准）：expired 改前版本已过保留期；changed 之后又改过，
+ * 单撤会冲掉之后的改动；deleted 有一条此刻在最近删除里，恢复后才能撤；member-deleted 这一组有记忆已经彻底删除。前提不预先算，点下时才判。
+ */
+export const RUN_BLOCK_REASONS = ['expired', 'changed', 'deleted', 'member-deleted'] as const
+export type RunBlockReason = (typeof RUN_BLOCK_REASONS)[number]
+const runBlockReasonSchema = z.enum(RUN_BLOCK_REASONS)
+
 export const dreamsRunReportSchema = z.object({
   entryId: z.string(),
   scope: scopeSchema,
@@ -1272,7 +1283,7 @@ export const dreamsRunReportSchema = z.object({
   usageTokens: z.number().nonnegative().optional(),
   names: z.record(z.string(), z.string()),
   changes: z.array(z.object({
-    op: z.string(), memoryId: z.string(), kind: z.string(), group: z.string().optional(), isUndoable: z.boolean(), blockReason: z.literal('expired').optional(),
+    op: z.string(), memoryId: z.string(), kind: z.string(), group: z.string().optional(), isUndoable: z.boolean(), blockReason: runBlockReasonSchema.optional(),
     /** 这一项（成组的整组）全部回执的 op：整批撤销被其中任一条挡住时按它找到这一项。 */
     ops: z.array(z.string()).optional(),
     /** 逐条改了什么：改了哪些字段、改前（取自改前快照，快照不在时没有）、改后（取自回执），已遮盖。 */
@@ -1285,8 +1296,8 @@ export const dreamsRunReportSchema = z.object({
     isImportant: z.literal(true).optional(), reason: z.string(), excerpts: z.array(reportExcerptSchema), olderBoundNote: z.string().optional(),
     /** 旧的一方用出处时间当上限时上限那一刻：界面有它就按语言写成说明，没有（旧报告）才显示 olderBoundNote 整句。 */
     olderBoundAt: z.number().optional(),
-    /** 和直接做了的同一套撤销资格：组里有改前快照过了保留期的，不能撤、原因 expired。 */
-    ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: z.literal('expired').optional(),
+    /** 和直接做了的同一套撤销资格（见 RUN_BLOCK_REASONS）。 */
+    ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: runBlockReasonSchema.optional(),
   })),
   indexOps: z.number().int().nonnegative(),
   indexTopics: z.array(z.string()).optional(),
@@ -1295,21 +1306,21 @@ export const dreamsRunReportSchema = z.object({
     unreadable: z.array(z.object({ memoryId: z.string(), sessionId: z.string(), reason: z.string() })),
     /**
      * 直接补上的：gap 是补的哪种缺口（开放取值）；receiptOp 是能按 op 撤的回执（补回的历史版本、补写的内容），
-     * 回执已不在时 isUndone；改前快照过了保留期时 blockReason expired。
+     * 回执已不在时 isUndone；撤不了时带 blockReason（见 RUN_BLOCK_REASONS）。
      */
     filled: z.array(z.object({
       memoryId: z.string(), kind: z.string(), opId: z.string(), excerpts: z.array(reportExcerptSchema), gap: z.string().optional(),
-      receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: z.literal('expired').optional(),
+      receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: runBlockReasonSchema.optional(),
     })),
     /**
      * 交给用户的稿（已遮盖）：id 是采纳、不用时认它的键（上一个发布版写的稿没有，不能采纳）；state 是 open 等你定、adopted 采纳了、
      * dismissed 不用了（开放取值）；original、type 是目标这条现在的正文和类型；isAdoptable 是此刻能采纳（同服务端采纳时的判定）；
-     * 采纳后 receiptOp 是能按 op 撤的回执，回执已不在时 isUndone，改前快照过了保留期时 blockReason expired。
+     * 采纳后 receiptOp 是能按 op 撤的回执，回执已不在时 isUndone，撤不了时带 blockReason（见 RUN_BLOCK_REASONS）。
      */
     proposals: z.array(z.object({
       memoryId: z.string(), kind: z.string(), content: z.string(), reason: z.string().optional(), excerpts: z.array(reportExcerptSchema),
       id: z.string().optional(), state: z.string().optional(), summary: z.string().optional(), factTime: z.string().optional(), original: z.string().optional(), type: z.string().optional(),
-      isAdoptable: z.boolean().optional(), receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: z.literal('expired').optional(),
+      isAdoptable: z.boolean().optional(), receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: runBlockReasonSchema.optional(),
     })),
   }).optional(),
   review: z.object({
@@ -1318,8 +1329,8 @@ export const dreamsRunReportSchema = z.object({
     items: z.array(z.object({
       id: z.string(), sessionId: z.string(), kind: z.string(), action: z.string(), reason: z.string().optional(),
       receiptOp: z.string().optional(), memoryId: z.string().optional(), isUndone: z.literal(true).optional(),
-      /** 写下的那条改前快照过了保留期：不能撤。 */
-      blockReason: z.literal('expired').optional(),
+      /** 写下的那条撤不了的原因（见 RUN_BLOCK_REASONS）。 */
+      blockReason: runBlockReasonSchema.optional(),
       /** memoryId 那条所在的范围和名字（按它所在的范围取，可能是全局）；找不到时没有 name。 */
       scope: scopeSchema.optional(), name: z.string().optional(),
       target: z.object({ memoryId: z.string(), relation: z.string(), scope: scopeSchema.optional(), name: z.string().optional() }).optional(),
@@ -2095,10 +2106,12 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     /** stale、not-found：对不上或找不到的那几条（整理所选的三条命令、让模型改），界面据此等视图换成最新内容、移出清单。 */
     memoryIds: z.array(z.string()).optional(),
     /**
-     * undo 整批撤销记忆梦境的一次运行被挡住（一条撤不了整批不动）：挡在哪一条回执。changed 之后又改过，expired 改前版本过了保留期，
-     * kept-third-party 逐条还原到它时被别处抢先改了。界面据此说明卡在哪一项、可以先逐项撤其余的。
+     * undo 被挡住时挡在哪条记忆、为什么（所有撤销入口都带，界面按 reason 选说法）。changed 之后又改过，expired 改前版本过了保留期，
+     * kept-third-party 逐条还原到它时被别处抢先改了，deleted 这条此刻在最近删除里（恢复后才能撤），member-deleted 记忆梦境的这一组
+     * 有记忆已彻底删除（整批撤销时是剩下的组都这样，一组都撤不了）。op 是挡住的那条回执，按回执撤的（记忆梦境、变更集）才有：
+     * 记忆梦境的界面据此说明卡在哪一项、可以先逐项撤其余的。
      */
-    undoBlock: z.object({ op: z.string(), memoryId: z.string(), reason: z.enum(['changed', 'expired', 'kept-third-party']) }).optional(),
+    undoBlock: z.object({ op: z.string().optional(), memoryId: z.string(), reason: z.enum(['changed', 'expired', 'kept-third-party', 'member-deleted', 'deleted']) }).optional(),
     /** apply-rule-edit 的 stale：凭据不存在、过期或用过（含换了执行实例），界面可以重新准备；不带时是内容、来源或依据失效。 */
     isCredentialLost: z.literal(true).optional(),
     /** not-editable：那一句不能改的原因。 */

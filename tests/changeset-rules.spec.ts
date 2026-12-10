@@ -263,7 +263,8 @@ describe('回执与撤销', () => {
   })
 
   it('期间被软删、被补证过、内容又被别的操作改过、换了作用域、快照没了：都不撤', () => {
-    expect(revertBlock(receipt, { ...written, status: 'deleted' }, before)).toBe('status')
+    expect(revertBlock(receipt, { ...written, status: 'deleted' }, before)).toBe('deleted')
+    expect(revertBlock(receipt, { ...written, status: 'superseded' }, before)).toBe('status')
     const corroborated = applyChange(written, { kind: 'corroborate', fields: {}, anchor: { sessionId: 's9', eventRange: [1, 2], sourceMode: 'user-explicit' }, by: 'main', op: 'op_2', at: T0 + 2 })
     expect(revertBlock(receipt, corroborated, before)).toBe('corroborated')
     expect(revertBlock(receipt, { ...written, content: '别处的' }, before)).toBe('field-changed')
@@ -271,6 +272,10 @@ describe('回执与撤销', () => {
     expect(revertBlock(receipt, { ...written, scope: 'workspace', workspacePath: '/p' }, before)).toBe('moved')
     expect(revertBlock(receipt, written, undefined)).toBe('expired')
     expect(revertBlock(receipt, undefined, before)).toBe('gone')
+  })
+
+  it('在最近删除里、快照又已过期：回 expired（恢复了也撤不了，不让用户先去恢复）', () => {
+    expect(revertBlock(receipt, { ...written, status: 'deleted' }, undefined)).toBe('expired')
   })
 
   it('后来改的有效期不挡内容的撤销', () => {

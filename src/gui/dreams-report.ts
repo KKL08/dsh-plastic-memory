@@ -7,17 +7,23 @@ import type { SnapshotStore } from '../governance/snapshots.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { isRunUnstopped, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'
 import { readCheckupDuties } from '../governance/dreams-gate.ts'
-import { fieldDigest, type ChangeReceipt, type ReceiptField } from '../governance/changeset.ts'
+import { fieldDigest, firstRevertBlock, type ChangeReceipt, type ReceiptField } from '../governance/changeset.ts'
+import { relationCheckAmong } from '../governance/touched-rule.ts'
 import type { IndexReceipt } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
+import { isCompleteRead } from '../storage/table.ts'
 import { hasPendingReceipts } from '../tools/changeset.ts'
 import { batchUndoneAt, isDraftAdoptable } from '../tools/dreams-review.ts'
 import { isDrillProposalAdoptable } from '../tools/dreams-drill.ts'
-import type { DreamsReport, DreamsRunReport, ScopeOrAll } from './contract.ts'
+import { memberDeletedOps } from '../tools/undo.ts'
+import type { DreamsReport, DreamsRunReport, RunBlockReason, ScopeOrAll } from './contract.ts'
 
-/** 拼梦境报告要读的：账本、改前快照（判过没过保留期，报告带上它的保留期）、范围认领（判正在跑）、梦境记录（判运行状态）、宿主给的会话标题。 */
+/**
+ * 拼梦境报告要读的：账本、记忆（按作用域整读，判每项能不能撤；不进写锁）、改前快照（判过没过保留期，报告带上它的保留期）、范围认领（判正在跑）、
+ * 梦境记录（判运行状态）、宿主给的会话标题。
+ */
 export interface DreamsReportDeps {
-  store: Pick<MemoryStore, 'readRaw' | 'hasPendingStep'>
+  store: Pick<MemoryStore, 'readRaw' | 'hasPendingStep' | 'census'>
   decisions: Pick<PendingDecisionsStore, 'listSettledChecked'>
   snapshots: Pick<SnapshotStore, 'get' | 'retentionMs'>
   checkups: Pick<CheckupRecordStore, 'isInProgress'>
@@ -42,8 +48,12 @@ export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps
     && (scope.kind === 'all' || e.workspaces[0] === ledgerLabel(scope)))
   const state = await readCheckupDuties(deps.dreams)
   const records: RecordCache = new Map()
+  // 已彻底删除的记忆整份报告只确认一次：只问在回执的作用域里找不到的
+  const missing = new Set<string>()
+  for (const r of entries.flatMap(e => e.changes ?? [])) if (!(await recordsOf(scopeOfLedger(r.scopeKey), records, deps)).has(r.memoryId)) missing.add(r.memoryId)
+  const gone = await goneEverywhere(missing, deps)
   const runs: DreamsRunReport[] = []
-  for (const entry of entries) runs.push(await runReport(entry, state, records, deps))
+  for (const entry of entries) runs.push(await runReport(entry, state, records, gone, deps))
   runs.sort((a, b) => b.at - a.at)
   return { status: 'ready', isComplete: listing.isComplete, runs, retentionMs: deps.snapshots.retentionMs() }
 }
@@ -53,7 +63,7 @@ function ledgerLabel(scope: Scope): string {
   return scope.kind === 'workspace' ? scope.workspacePath : scopeKey(scope)
 }
 
-async function runReport(entry: PendingDecision, state: DreamsState, nameCache: RecordCache, deps: DreamsReportDeps): Promise<DreamsRunReport> {
+async function runReport(entry: PendingDecision, state: DreamsState, nameCache: RecordCache, gone: ReadonlySet<string>, deps: DreamsReportDeps): Promise<DreamsRunReport> {
   const scope = scopeOfLedger(entry.workspaces![0]!)
   const record = state.records.get(scopeKey(scope))
   const changes = entry.changes ?? []
@@ -64,9 +74,12 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   const recovered = new Set((entry.recoveredVersions ?? []).map(r => r.op))
   const undoneAt = batchUndoneAt(entry)
   const isPending = hasPendingReceipts(deps.store, entry.id)
-  // 整次撤销执行过、还有回执留着（撤不了的跳过了，或还有等着补记的）：没撤完，剩下的照常能撤，不标已整批撤销
+  const current: CurrentOf = async (key, id) => (await recordsOf(scopeOfLedger(key), nameCache, deps)).get(id)
+  const blocks = await blockReasons(changes, gone, current, deps)
+  // 整次撤销执行过、还有能撤的回执留着（撤不了的跳过了，或还有等着补记的）：没撤完，剩下的照常能撤，不标已整批撤销。
+  // 主题整理不随撤销还原、有成员已彻底删除的组撤不了，它们的回执留着不算没撤完
   const isUndoIncomplete = undoneAt !== undefined
-    && (changes.length > 0 || (entry.indexRun?.receipts.length ?? 0) > 0 || recovered.size > 0 || isPending)
+    && (changes.some(c => blocks.get(c.op) !== 'member-deleted') || recovered.size > 0 || isPending)
   // 正在跑：同状态条，这次运行开始了、还没停下，且范围此刻被认领
   const runState = !state.isComplete ? { state: 'unknown' }
     : isRunUnstopped(record, entry.id) && await deps.checkups.isInProgress(scope) ? { state: 'running' }
@@ -83,7 +96,6 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(review?.items ?? []).flatMap(i => [i.memoryId, i.target?.memoryId, i.draft?.adopt.kind === 'corroborate' ? i.draft.adopt.memoryId : undefined]).filter(id => id !== undefined),
   ])
   const ops = new Set(changes.map(c => c.op))
-  const expired = await expiredOps(changes, deps)
   const filledExcerpts = new Map((drill?.filled ?? []).map(f => [f.opId, f.excerpts]))
   const groupOps = (group: string) => changes.filter(c => c.group === group).map(c => c.op)
   return {
@@ -95,13 +107,13 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(isUndoIncomplete ? { isUndoIncomplete: true as const } : {}),
     ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens } : {}),
     names: Object.fromEntries([...mentioned].flatMap(id => (names.has(id) ? [[id, names.get(id)!]] : []))),
-    changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), expired, filledExcerpts, async (key, id) => (await recordsOf(scopeOfLedger(key), nameCache, deps)).get(id), deps),
+    changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), blocks, filledExcerpts, current, deps),
     results: results.map(r => {
       const group = groupOps(r.group)
       const op = group[0]
-      const isExpired = op !== undefined && expired.has(op)
+      const block = op === undefined ? undefined : blocks.get(op)
       return {
-        group: r.group, ...(op !== undefined ? { op, ops: group, isUndoable: !isExpired } : {}), ...(isExpired ? { blockReason: 'expired' as const } : {}),
+        group: r.group, ...(op !== undefined ? { op, ops: group, isUndoable: block === undefined } : {}), ...(block !== undefined ? { blockReason: block } : {}),
         fromKind: r.fromKind, change: r.change, newer: r.newer, older: r.older,
         ...(r.isImportant === true ? { isImportant: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
         ...(r.olderBoundNote !== undefined ? { olderBoundNote: r.olderBoundNote } : {}),
@@ -120,7 +132,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
           return {
             memoryId: f.memoryId, kind: f.kind, opId: f.opId, gap: f.gap, excerpts: f.excerpts,
             ...(receiptOp !== undefined ? { receiptOp } : isPending ? {} : { isUndone: true as const }),
-            ...(receiptOp !== undefined && expired.has(receiptOp) ? { blockReason: 'expired' as const } : {}),
+            ...blockOf(blocks, receiptOp),
           }
         }),
         proposals: await Promise.all(drill.proposals.map(async (p) => {
@@ -134,7 +146,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             isAdoptable: isDrillProposalAdoptable(p, entry),
             ...(p.receiptOp !== undefined ? { receiptOp: p.receiptOp } : {}),
             ...(isGone ? { isUndone: true as const } : {}),
-            ...(p.receiptOp !== undefined && expired.has(p.receiptOp) ? { blockReason: 'expired' as const } : {}),
+            ...blockOf(blocks, p.receiptOp),
           }
         })),
       },
@@ -161,7 +173,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             ...(name !== undefined ? { name } : {}),
             // 写下的那条撤过了：回执已不在条目上，也不在等着补记的回执里
             ...(i.receiptOp !== undefined && !ops.has(i.receiptOp) && !isPending ? { isUndone: true as const } : {}),
-            ...(i.receiptOp !== undefined && expired.has(i.receiptOp) ? { blockReason: 'expired' as const } : {}),
+            ...blockOf(blocks, i.receiptOp),
             ...(i.target !== undefined ? {
               target: { memoryId: i.target.memoryId, relation: i.target.relation, scope: scopeOfLedger(i.target.scopeKey), ...(targetName !== undefined ? { name: targetName } : {}) },
             } : {}),
@@ -207,26 +219,47 @@ async function draftView(draft: ReviewDraftRecord, nameIn: (key: string, id: str
 }
 
 /**
- * 撤销资格（直接做了的、矛盾处理组、补记、下钻补上的共用）：一条回执或它所在的组里有改前快照过了保留期（或只剩遮盖过的一份），
- * 这组每条回执的 op 都算 expired。
+ * 撤销资格（直接做了的、矛盾处理组、补记、下钻补上的共用）：每个撤不了的 op → 原因，能撤的不在里面。按项判（成组的整组一项，
+ * 不成组的回执自成一项），一项里每条回执的 op 同一个原因，先到先得：
+ * member-deleted 这一组有记忆已彻底删除（快照里那条也跟着抹了，所以排在 expired 前面）；expired 有改前快照过了保留期（或只剩遮盖过的一份）；
+ * deleted、changed 单撤这一项会被挡住（同点下撤销时的推演）：挡住它的那条此刻在最近删除里是 deleted，其余是 changed。前提要进写锁才查得了，不在这里判。
  */
-async function expiredOps(receipts: readonly ChangeReceipt[], deps: Pick<DreamsReportDeps, 'snapshots'>): Promise<Set<string>> {
-  const expired = new Set<string>()
+async function blockReasons(
+  receipts: readonly ChangeReceipt[], gone: ReadonlySet<string>, current: CurrentOf, deps: Pick<DreamsReportDeps, 'snapshots'>,
+): Promise<Map<string, RunBlockReason>> {
+  const blocks = new Map<string, RunBlockReason>()
+  const deleted = memberDeletedOps(receipts, gone)
+  const befores = new Map<string, MemoryRecord | undefined>()
   for (const r of receipts) {
-    if (r.snapshotId === undefined) continue
-    const snapshot = await deps.snapshots.get(r.snapshotId)
-    if (snapshot?.data.some(m => m.id === r.memoryId && m.redacted !== true) === true) continue
-    for (const x of receipts) if (x === r || (r.group !== undefined && x.group === r.group)) expired.add(x.op)
+    const snapshot = r.snapshotId === undefined ? undefined : await deps.snapshots.get(r.snapshotId)
+    befores.set(r.op, snapshot?.data.find(m => m.id === r.memoryId && m.redacted !== true))
   }
-  return expired
+  const currents = new Map<string, MemoryRecord | undefined>()
+  for (const r of receipts) currents.set(r.op, await current(r.scopeKey, r.memoryId))
+  for (const r of receipts) {
+    if (blocks.has(r.op)) continue
+    const unit = r.group === undefined ? [r] : receipts.filter(x => x.group === r.group)
+    const isExpired = unit.some(x => x.snapshotId !== undefined && befores.get(x.op) === undefined)
+    const reverting = deleted.has(r.op) || isExpired ? undefined : firstRevertBlock(unit, x => currents.get(x.op), x => befores.get(x.op), relationCheckAmong(receipts, unit))?.block
+    const block: RunBlockReason | undefined = deleted.has(r.op) ? 'member-deleted' : isExpired ? 'expired'
+      : reverting === 'deleted' ? 'deleted' : reverting !== undefined ? 'changed' : undefined
+    if (block !== undefined) for (const x of unit) blocks.set(x.op, block)
+  }
+  return blocks
+}
+
+/** 一条回执撤不了时给报告项带上的原因。 */
+const blockOf = (blocks: ReadonlyMap<string, RunBlockReason>, op: string | undefined) => {
+  const block = op === undefined ? undefined : blocks.get(op)
+  return block === undefined ? {} : { blockReason: block }
 }
 
 /**
- * 直接做了的：成组的整组一项（取组里第一条回执的 op，按 op 撤时服务端连同整组）。改前快照过了保留期的标 expired。
+ * 直接做了的：成组的整组一项（取组里第一条回执的 op，按 op 撤时服务端连同整组）。撤不了的带原因（见 blockReasons）。
  * 每条回执带改了哪些字段、改前（取自快照）和改后（取自回执），依据取下钻补上时读到的那段。
  */
 async function changeItems(
-  receipts: readonly ChangeReceipt[], expired: ReadonlySet<string>, filledExcerpts: ReadonlyMap<string, DreamsRunReport['changes'][number]['excerpts']>,
+  receipts: readonly ChangeReceipt[], blocks: ReadonlyMap<string, RunBlockReason>, filledExcerpts: ReadonlyMap<string, DreamsRunReport['changes'][number]['excerpts']>,
   current: CurrentOf, deps: Pick<DreamsReportDeps, 'snapshots'>,
 ): Promise<DreamsRunReport['changes']> {
   const items: DreamsRunReport['changes'] = []
@@ -237,10 +270,10 @@ async function changeItems(
       seenGroups.add(receipt.group)
     }
     const group = receipt.group === undefined ? [receipt] : receipts.filter(r => r.group === receipt.group)
-    const isExpired = expired.has(receipt.op)
+    const block = blocks.get(receipt.op)
     items.push({
       op: receipt.op, memoryId: receipt.memoryId, kind: receipt.kind, ...(receipt.group !== undefined ? { group: receipt.group } : {}),
-      isUndoable: !isExpired, ...(isExpired ? { blockReason: 'expired' as const } : {}),
+      isUndoable: block === undefined, ...blockOf(blocks, receipt.op),
       ops: group.map(r => r.op),
       details: await Promise.all(group.map(r => changeDetail(r, current, deps))),
       excerpts: group.flatMap(r => filledExcerpts.get(r.id) ?? []),
@@ -309,6 +342,24 @@ async function recordsOf(scope: Scope, cache: RecordCache, deps: Pick<DreamsRepo
 }
 
 type RecordCache = Map<string, Map<string, MemoryRecord>>
+
+/**
+ * 报告里算「已彻底删除」：这几个 id 在全局和清单里的每个目录（含归档、含同一项目手工改名的目录）都没有的。
+ * 读法和判读全的口径同认领里的副本清单（file-table.ts completeCopiesOf）：根下的名单快照没有核实不了的条目、
+ * 整读没有读不出的文件和读不全的目录、伴生文件形态的名字都读成了记忆，任一处不满足就一个都不算。不同的只是不进写锁：
+ * 名单快照和整读都是只读的，报告和认领之间别处写了什么，点撤销时在认领里再判一次。
+ */
+async function goneEverywhere(ids: ReadonlySet<string>, deps: Pick<DreamsReportDeps, 'store'>): Promise<Set<string>> {
+  if (ids.size === 0) return new Set()
+  const census = await deps.store.census()
+  if (census === undefined || census.unverified.length > 0) return new Set()
+  const read = await deps.store.readRaw(undefined, { includeArchive: true })
+  if (!isCompleteRead(read)) return new Set()
+  const readPaths = new Set(read.records.map(l => l.filePath))
+  if (census.fencedCompanions.some(path => !readPaths.has(path))) return new Set()
+  const present = new Set(read.records.map(l => l.record.id))
+  return new Set([...ids].filter(id => !present.has(id)))
+}
 
 /** 一个范围里记忆 id → 名称（已遮盖）。 */
 async function namesOf(scope: Scope, cache: RecordCache, deps: Pick<DreamsReportDeps, 'store'>): Promise<Map<string, string>> {

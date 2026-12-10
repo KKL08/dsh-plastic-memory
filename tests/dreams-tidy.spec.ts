@@ -479,19 +479,31 @@ describe('改动量上限：没做完的留给下次', () => {
 })
 
 describe('撤销', () => {
-  it('整批撤销：记忆字段和索引都回到改前，条目移出账本', async () => {
+  it('整批撤销：记忆字段回到改前，主题整理不随撤销还原；索引回执留着，条目留在账本里', async () => {
     await seed(FOUR)
     const before = await Promise.all(FOUR.map(([id]) => get(id)))
     replies.organize = [ASSIGN]
     replies.tidy = [TIDY]
     await dream()
+    const organized = await layout()
+    expect(organized).not.toEqual(allUnsorted)
     expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_a', 'mem_c']) })
-    expect(await layout()).toEqual(allUnsorted)
+    expect(await layout()).toEqual(organized)
     for (const [i, [id]] of FOUR.entries()) {
       const now = await get(id)
       expect([now.summary, now.tags, now.related, now.recall]).toEqual([before[i]!.summary, before[i]!.tags, before[i]!.related, before[i]!.recall])
     }
-    expect(await entryOf('run_1')).toBeUndefined()
+    const left = (await entryOf('run_1'))!
+    expect([left.changes, left.indexRun?.receipts.length]).toEqual([[], 2])
+  })
+
+  it('只剩索引回执的批次：撤销全部回不存在，主题不动', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    await dream()
+    const organized = await layout()
+    expect(await undo('run_1')).toMatchObject({ kind: 'error', code: 'not-found' })
+    expect(await layout()).toEqual(organized)
   })
 
   it('单条撤销：只撤那一条；之后整批撤销只撤剩下的', async () => {
@@ -501,36 +513,35 @@ describe('撤销', () => {
     await dream()
     const entry = (await entryOf('run_1'))!
     const recall = entry.changes!.find(x => x.kind === 'set-recall')!
-    const convention = entry.indexRun!.receipts[1]!
+    const organized = await layout()
     expect(await undo('run_1', recall.op)).toMatchObject({ kind: 'undone', restored: ['mem_c'] })
-    expect(await undo('run_1', convention.op)).toMatchObject({ kind: 'undone', restored: [] })
     expect((await get('mem_c')).recall).toBeUndefined()
-    // 撤回的那条回到它原来在「未整理」里的位置
-    expect(await layout()).toEqual({ 发版: ['mem_a', 'mem_b'], [UNSORTED_TITLE]: ['mem_d', 'mem_c'] })
+    expect(await layout()).toEqual(organized)
     expect((await get('mem_a')).summary).toBe('发版前先跑全套 再打 tag')
     const left = (await entryOf('run_1'))!
     expect(left.changes?.map(x => x.kind)).toEqual(['edit', 'link'])
-    expect(left.indexRun?.receipts).toHaveLength(1)
+    expect(left.indexRun?.receipts).toHaveLength(2)
     // 撤过的那条再撤：不在了
     expect(await undo('run_1', recall.op)).toMatchObject({ kind: 'error', code: 'not-found' })
     expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
-    expect(await layout()).toEqual(allUnsorted)
+    expect(await layout()).toEqual(organized)
     const a = await get('mem_a')
     expect([a.summary, a.related]).toEqual(['发版步骤的摘要', undefined])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))?.changes).toEqual([])
   })
 
-  it('单撤一条索引回执：同一批里排在它后面的索引回执一并撤，顺序和改前一样，新主题不留', async () => {
+  it('单撤一条索引回执：主题整理不随撤销还原，回参数不合法，什么都不动', async () => {
     await seed(FOUR)
     replies.organize = [[
       { op: 'assign', memoryIds: ['mem_d'], from: UNSORTED_TITLE, to: '新主题', about: '新建的。' },
       { op: 'assign', memoryIds: ['mem_a'], from: UNSORTED_TITLE, to: '新主题' },
     ]]
     expect((await dream()).kind).toBe('completed')
+    const organized = await layout()
     const [first] = (await entryOf('run_1'))!.indexRun!.receipts
-    expect(await undo('run_1', first!.op)).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [], alsoUndone: 1 })
-    expect(await layout()).toEqual(allUnsorted)
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect(await undo('run_1', first!.op)).toMatchObject({ kind: 'error', code: 'invalid-args' })
+    expect(await layout()).toEqual(organized)
+    expect((await entryOf('run_1'))?.indexRun?.receipts).toHaveLength(2)
   })
 
   it('同一条先刷新摘要再建关联：只单撤刷新摘要那条，关联留着', async () => {
@@ -545,40 +556,19 @@ describe('撤销', () => {
 
   it('批次里还有记忆回执等着补记：撤完别的回执也不删条目，结果里说还有没撤完的；补记之后能接着撤', async () => {
     await seed(FOUR)
-    replies.organize = [ASSIGN.slice(0, 1)]
-    replies.tidy = [[{ op: 'refresh', id: 'mem_a', summary: '梦境写的甲' }]]
-    failLedgerPut = value => (value.changes?.length ?? 0) > 0
+    replies.tidy = [[{ op: 'refresh', id: 'mem_a', summary: '梦境写的甲' }, { op: 'refresh', id: 'mem_b', summary: '梦境写的乙' }]]
+    // 第二条回执记不进账本：它等着补记
+    failLedgerPut = value => (value.changes?.length ?? 0) > 1
     expect((await dream()).kind).toBe('failed')
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'], skipped: 1 })
+    expect((await get('mem_a')).summary).toBe('发版步骤的摘要')
     expect(await entryOf('run_1')).toBeDefined()
     // 故障解除、重启之后补记做成：那条改动照样能撤
     failLedgerPut = undefined
     openStore()
     await store.writeSection(async () => {})
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
-    expect((await get('mem_a')).summary).toBe('发版步骤的摘要')
-    expect(await layout()).toEqual(allUnsorted)
-  })
-
-  it('单撤一条索引回执、它后面还有没确认的：回忙，什么都不动；确认之后照严格逆序撤', async () => {
-    await seed(FOUR)
-    replies.organize = [[
-      { op: 'assign', memoryIds: ['mem_d'], from: UNSORTED_TITLE, to: '新主题', about: '新建的。' },
-      { op: 'assign', memoryIds: ['mem_a'], from: UNSORTED_TITLE, to: '新主题' },
-    ]]
-    // 第二个归组提交了，确认它回执的那次账本写入失败
-    failLedgerPut = value => value.indexRun?.receipts.length === 2 && value.indexRun.receipts[1]?.isConfirmed === true
-    await dream()
-    const receipts = (await entryOf('run_1'))!.indexRun!.receipts
-    expect(receipts.map(r => r.isConfirmed === true)).toEqual([true, false])
-    const moved = await layout()
-    expect(await undo('run_1', receipts[0]!.op)).toMatchObject({ kind: 'error', code: 'busy' })
-    expect(await layout()).toEqual(moved)
-    failLedgerPut = undefined
-    openStore()
-    await store.writeSection(async () => {})
-    expect(await undo('run_1', receipts[0]!.op)).toMatchObject({ kind: 'undone', alsoUndone: 1 })
-    expect(await layout()).toEqual(allUnsorted)
+    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_b'] })
+    expect((await get('mem_b')).summary).toBe('打 tag的摘要')
   })
 
   it('批次里没有可撤的回执：回不存在，不当成撤销成功', async () => {
@@ -615,9 +605,11 @@ describe('中途退出与失败', () => {
     expect(entry.receipts).toBeDefined()
     expect(entry.indexRun?.receipts).toHaveLength(1)
     expect(entry.changes?.map(x => x.memoryId)).toEqual(['mem_d'])
+    const organized = await layout()
     expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
     expect((await get('mem_d')).summary).toBe('写锁设计的摘要')
-    expect(await layout()).toEqual(allUnsorted)
+    // 主题整理不随撤销还原
+    expect(await layout()).toEqual(organized)
   })
 
   it('记忆回执一直没补记上：收尾不删批次、运行按出错收；补记做成之后下次运行把它收好，照样能撤', async () => {

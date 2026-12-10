@@ -441,12 +441,12 @@ export function receiptOf(
 }
 
 /**
- * 撤不了的原因。gone：记忆不在了；status：状态已不是这次操作后的样子（期间被软删、被恢复、被取代）；moved：换了作用域；
+ * 撤不了的原因。gone：记忆不在了；deleted：此刻在最近删除里（这次操作后它不是已删的），恢复后才能撤；status：状态已不是这次操作后的样子（期间被恢复、被取代，或删除时刻变了）；moved：换了作用域；
  * field-changed：补丁里的字段已不是这次写下的值；overwritten：内容之后又被别的操作改过；corroborated：期间出处清单变了（被补证过）；
  * expired：改前的值已不在快照里；unsupported：更新的版本记的回执，种类或字段这一版不认识。
  * relation-changed：之后关系或锁被改过（touched-rule.ts 的 relationBlock），只有撤销路径判，revertBlock 不返回它。
  */
-export type RevertBlock = 'gone' | 'status' | 'moved' | 'field-changed' | 'overwritten' | 'corroborated' | 'expired' | 'unsupported' | 'relation-changed'
+export type RevertBlock = 'gone' | 'deleted' | 'status' | 'moved' | 'field-changed' | 'overwritten' | 'corroborated' | 'expired' | 'unsupported' | 'relation-changed'
 
 /**
  * 这条回执此刻撤不撤得了：返回 undefined 是能撤。current 是写入段里刚读到的那一版，before 是改前快照里的。
@@ -455,6 +455,8 @@ export type RevertBlock = 'gone' | 'status' | 'moved' | 'field-changed' | 'overw
 export function revertBlock(receipt: ChangeReceipt, current: MemoryRecord | undefined, before: MemoryRecord | undefined): RevertBlock | undefined {
   if (!(CHANGE_OP_KINDS as readonly string[]).includes(receipt.kind) || receipt.fields.some(field => !(RECEIPT_FIELDS as readonly string[]).includes(field))) return 'unsupported'
   if (current === undefined) return 'gone'
+  // 在最近删除里、改前快照又已过期：恢复了也撤不了，回 expired，不让用户先去恢复
+  if (current.status === 'deleted' && receipt.status !== 'deleted') return receipt.snapshotId !== undefined && before === undefined ? 'expired' : 'deleted'
   if (current.status !== receipt.status) return 'status'
   if (scopeKeyOf(current) !== receipt.scopeKey) return 'moved'
   if (receipt.kind === 'forget') {

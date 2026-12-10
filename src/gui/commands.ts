@@ -592,9 +592,14 @@ async function runBatch(
 /** 成员身份定位不了的冲突条目（缺 workspaces、或 workspaces 坏了）只能忽略：裁决、生成方案、「给出建议」都先要重新体检补齐。 */
 const UNLOCATED_TEXT = '成员身份无法定位，请重新体检后再处理'
 
-/** 删掉这些副本之后清账（keep 里的条目留着）：同 forget，缺作用域的旧条目只在这个 id 别处没有副本时按 id 清。 */
-async function clearDeleted(deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>, deleted: readonly CopyRef[], keep?: string | readonly string[]): Promise<void> {
-  await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), ...(keep !== undefined ? { keep } : {}) })
+/**
+ * 删掉这些副本之后清账（keep 里的条目留着）：同 forget，缺作用域的旧条目只在这个 id 别处没有副本时按 id 清。
+ * isSoftDelete：删的进了最近删除，已结清的撤销记录留着（见 removeByCopies）。
+ */
+async function clearDeleted(
+  deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>, deleted: readonly CopyRef[], keep?: string | readonly string[], isSoftDelete = false,
+): Promise<void> {
+  await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), ...(keep !== undefined ? { keep } : {}), isSoftDelete })
 }
 
 /**
@@ -606,7 +611,7 @@ async function settleBatch(
 ): Promise<PendingDecision | undefined> {
   try {
     const forgotten = writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written))
-    if (forgotten.length > 0) await clearDeleted(deps, forgotten, keepId === undefined ? runId : [runId, keepId])
+    if (forgotten.length > 0) await clearDeleted(deps, forgotten, keepId === undefined ? runId : [runId, keepId], true)
     return await deps.decisions.finishChangeRun(runId, { writes, summary: `整理所选 ${writes.length} 条`, workspaces: writes.map(w => workspaceLabel(w.written)) })
   } catch (error) {
     // 收尾抛错时重读账本：整理记录在、回执也在，就算记上了（撤销按回执做，不靠收尾补的那几项）
@@ -1044,14 +1049,19 @@ async function dispatch(
           await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
         }
       }
-      await clearDeleted(deps, writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written)), entry.id)
-      // 改写的那条同理：结清的读写之间被别处删掉，删除的连带清理已经跑过，这条结清（连同建议稿）是被写回来的，照删除的规矩清掉
+      await clearDeleted(deps, writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written)), entry.id, true)
+      // 改写的那条同理：结清的读写之间被别处删掉，删除的连带清理已经跑过，这条结清（连同建议稿）是被写回来的，照删除的规矩清掉：
+      // 进了最近删除的按软删（刚结清的这条留作撤销），不在了的、被取代的整条清
       const dropped: CopyRef[] = []
+      const softDropped: CopyRef[] = []
       for (const w of writes.filter(w => w.op === 'edit')) {
         const scope = scopeOfMemory(w.written)
-        if (scope !== undefined && (await locateCopy(deps.store, w.memoryId, scope))?.status !== 'active') dropped.push(copyRefOf(w.written))
+        const status = scope === undefined ? 'active' : (await locateCopy(deps.store, w.memoryId, scope))?.status
+        if (status === 'deleted') softDropped.push(copyRefOf(w.written))
+        else if (status !== 'active') dropped.push(copyRefOf(w.written))
       }
       if (dropped.length > 0) await clearDeleted(deps, dropped)
+      if (softDropped.length > 0) await clearDeleted(deps, softDropped, undefined, true)
       return undefined
     } catch (error) {
       const recorded = (await deps.decisions.listSettled().catch(() => []))
@@ -1395,7 +1405,7 @@ async function dispatch(
         return stale()
       }
       const isRemoved = outcome !== 'has-secret'
-      if (removed !== undefined && isRemoved) await clearDeleted(deps, [copyRefOf(removed.record)])
+      if (removed !== undefined && isRemoved) await clearDeleted(deps, [copyRefOf(removed.record)], undefined, true)
       const memoryIds = removed !== undefined && isRemoved ? [kept.record.id, removed.record.id] : [kept.record.id]
       const entry = await deps.decisions.addEdit(committed!, {
         memoryIds, summary: command.name, workspaces: memoryIds.map(id => workspaceLabel(targets.find(t => t.record.id === id)!.record)),

@@ -1014,7 +1014,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     expect(await listedFrom()).toEqual([])
   })
 
-  it('那一版放好之后撤销：撤销那次并成版本因被替代方已不在什么都不动、那一版留着；撤销保留方之后的一次状态变化只撤回它自己那一版', async () => {
+  it('那一版放好之后撤销：撤销那次并成版本因改前快照已过保留期什么都不动、那一版留着；撤销保留方之后的一次状态变化只撤回它自己那一版', async () => {
     const e = env()
     const ctx = { workspacePath: WS }
     const undoDeps = { store: e.store, decisions: e.decisions, snapshots: e.snapshots, ignores: e.ignores, now: e.now, instructions: noInstructions }
@@ -1030,9 +1030,8 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     const placed = async () => (await e.store.history.list(layer, keeper.id)).versions.filter(v => v.mergedFrom === old.id).map(v => v.versionId)
     expect(await placed()).toHaveLength(1)
     const undone = await executeUndo({ decisionId: entry.id }, ctx, undoDeps)
-    // 被替代方已物理删除：撤销按回执判它不在了，什么都不动（对外报 stale）
-    expect(undone).toMatchObject({ kind: 'error', code: 'stale' })
-    expect(undone.kind === 'error' ? undone.message : '').toContain(old.id)
+    // 过了保留期：被替代方已物理删除，它的改前快照也清掉了。过期优先（同运行报告），什么都不动，点名被替代方
+    expect(undone).toMatchObject({ kind: 'error', code: 'not-found', undoBlock: { memoryId: old.id, reason: 'expired' } })
     expect(await e.store.get(old.id, scopeAt(WS))).toBeUndefined()
     const kept = await placed()
     expect(kept).toHaveLength(1)

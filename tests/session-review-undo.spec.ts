@@ -51,11 +51,11 @@ describe('新建的撤销', () => {
     })
   }
 
-  it('整批撤销被之后改过的一条挡住：结果指出挡在哪一项、原因是改过；单撤同一项不带这个说明', async () => {
+  it('整批撤销被之后改过的一条挡住：结果指出挡在哪一项、原因是改过；单撤同一项同样带上', async () => {
     const { entryId, op, memory } = await created()
     await w.store.update(memory, r => ({ ...r, content: '改过的正文。' }))
     expect(await undo(w, entryId)).toMatchObject({ kind: 'error', code: 'stale', undoBlock: { op, memoryId: memory.id, reason: 'changed' } })
-    expect(await undo(w, entryId, op)).not.toHaveProperty('undoBlock')
+    expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error', code: 'stale', undoBlock: { op, memoryId: memory.id, reason: 'changed' } })
   })
 
   it('之后改过又改回原样：撤不了', async () => {

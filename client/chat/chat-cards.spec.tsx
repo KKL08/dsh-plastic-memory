@@ -1857,6 +1857,14 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     expect(row('mem_r').queryByText(/又改过$/)).toBeNull()
   })
 
+  it('视图标 deleted（这条在最近删除里）：写「在最近删除里，恢复后才能撤销」，不说之后又改过、不给按钮', () => {
+    card([rewrite()], [change({ state: 'deleted' })])
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(row('mem_r').getByText('在最近删除里，恢复后才能撤销')).toBeInTheDocument()
+    expect(row('mem_r').queryByText('之后又改过，没法直接撤销')).toBeNull()
+    expect(row('mem_r').queryByRole('button', { name: '撤销修改' })).toBeNull()
+  })
+
   it('别处撤销过（视图标 undone）：写「已撤销」', () => {
     card([rewrite()], [change({ state: 'undone' })])
     fireEvent.click(screen.getByRole('button', { expanded: false }))

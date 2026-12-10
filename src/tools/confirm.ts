@@ -577,9 +577,9 @@ async function resolveVersions(
   }
 }
 
-/** 删掉这些副本之后清账（裁决刚记下的 keepId 那条留着），返回清掉的未决条目数。 */
+/** 软删这些副本之后清账（裁决刚记下的 keepId 那条留着，已结清的撤销记录留着），返回清掉的未决条目数。 */
 async function clearDeleted(deleted: readonly CopyRef[], keepId: string, deps: ConfirmToolDeps): Promise<number> {
-  return deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), keep: keepId })
+  return deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), keep: keepId, isSoftDelete: true })
 }
 
 /** 成员身份定位不了的条目（缺 workspaces、或 workspaces 坏了）只能忽略：不读成员、不过跨项目门、不改记忆，只记下裁决。 */
