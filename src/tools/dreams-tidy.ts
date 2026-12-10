@@ -1,5 +1,6 @@
 import type { MemoryRecord, RecallTier } from '../record-schema.ts'
 import type { MemoryStore } from '../store.ts'
+import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { scanFingerprint, type ChangeOp } from '../governance/changeset.ts'
 import { buildTidyPrompt, parseTidyOutput, tidyBatches } from '../governance/dreams-tidy.ts'
 import { buildOrganizePrompt, organizeBatches, organizeDirectory, organizeGroups, parseOrganizeOutput, type OrganizeMember } from '../governance/index-organize.ts'
@@ -28,6 +29,9 @@ export interface TidyStepDeps {
   /** 类型默认的注入档位。 */
   typeRecall: (type: string) => RecallTier
 }
+
+/** 整理主题索引一步的依赖：走完全部批次后记一次「整理过」，主题页的「上次整理」读它。 */
+export type OrganizeIndexStepDeps = TidyStepDeps & { checkups: Pick<CheckupRecordStore, 'recordOrganized'> }
 
 /** 问一批：回复读不出时重问一次；还读不出返回 undefined。模型出错原样抛出。用量随回调记进这次运行。 */
 export async function ask<T>(llm: SemanticLlm, prompt: { system: string; user: string }, parse: (raw: string) => T | undefined, ctx: DreamsStepContext): Promise<T | undefined> {
@@ -60,8 +64,11 @@ export async function activeMembers(store: Pick<MemoryStore, 'readRaw'>, ctx: Dr
 
 export const unreadError = (count: number) => new Error(`有 ${count} 批模型的回复读不出，这一批没有整理`)
 
-/** 整理主题索引：先看主题目录（已有主题时），再按批看成员怎么归。只挪索引行，不受改动量上限约束。 */
-export const organizeIndexStep = (deps: TidyStepDeps): DreamsStep => ({
+/**
+ * 整理主题索引：先看主题目录（已有主题时），再按批看成员怎么归。只挪索引行，不受改动量上限约束。
+ * 全部批次走完（有批读不出也算，同手动整理）记下整理过的时刻；中途要停、模型出错、没有在用的记忆都走不到那里，不记。
+ */
+export const organizeIndexStep = (deps: OrganizeIndexStepDeps): DreamsStep => ({
   name: 'organize-index',
   needsChanges: true,
   async run(ctx) {
@@ -111,6 +118,8 @@ export const organizeIndexStep = (deps: TidyStepDeps): DreamsStep => ({
       // 入口投影（MEMORY.md）跟着索引重新生成
       if (applied > 0) await deps.store.maintain(ctx.scope)
     }
+    // 记之前不查 ctx.shouldStop()：查到叫停会把这一步记成让路，而这一步已经走完了
+    await deps.checkups.recordOrganized(ctx.scope, deps.now())
     if (unread > 0) throw unreadError(unread)
   },
 })

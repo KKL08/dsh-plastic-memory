@@ -1,6 +1,6 @@
 import { maintainStep, type DreamsStep } from './dreams-run.ts'
 import { mergeFragmentsStep, type MergeStepDeps } from './dreams-merge.ts'
-import { organizeIndexStep, tidyMemoriesStep, type TidyStepDeps } from './dreams-tidy.ts'
+import { organizeIndexStep, tidyMemoriesStep, type OrganizeIndexStepDeps } from './dreams-tidy.ts'
 import { drillDownStep, type DrillDownStepDeps } from './dreams-drill.ts'
 import { resolveFindingsStep, type ResolveFindingsDeps } from './dreams-tiers.ts'
 import { checkupStep, type CheckupStepDeps } from './dreams-checkup.ts'
@@ -9,7 +9,8 @@ import { sessionReviewStep, type SessionReviewDeps } from './dreams-review.ts'
 
 /** 记忆梦境一次运行要用到的各步依赖（接线层组好传进来）。 */
 export interface DreamsPlanDeps {
-  tidy: TidyStepDeps
+  /** 整理索引、逐条整理两步共用；整理索引多要 checkups。 */
+  tidy: OrganizeIndexStepDeps
   merge: MergeStepDeps
   checkup: CheckupStepDeps
   drill: DrillDownStepDeps

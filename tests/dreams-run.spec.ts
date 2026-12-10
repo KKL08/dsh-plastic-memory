@@ -18,7 +18,7 @@ import { ModelSelectionStore, createBackgroundLlmResolver, type ResolvedLlm } fr
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { breakModelSelection } from './helpers/model-selection-file.ts'
-import type { DreamMarks, DreamsRecord } from '../src/storage/schema.ts'
+import type { CheckupRecord, DreamMarks, DreamsRecord } from '../src/storage/schema.ts'
 import { RootLockTimeoutError } from '../src/errors.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -34,7 +34,7 @@ import { FileTable } from '../src/storage/file-table.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
 import { GLOBAL_DIR, INDEX_FILE } from '../src/storage/paths.ts'
 import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
-import type { CheckupRecord, RecallStats } from '../src/storage/schema.ts'
+import type { RecallStats } from '../src/storage/schema.ts'
 import { organizeIndexStep } from '../src/tools/dreams-tidy.ts'
 import { readScopeTopics } from '../src/gui/topic-groups.ts'
 import { runOrganize } from '../src/gui/organize-run.ts'
@@ -1041,7 +1041,7 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
       }
       const host = r.host
       const plan = dreamsPlan({
-        tidy: { store: r.store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
+        tidy: { store: r.store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
         merge: { store: r.store, dreams: r.dreams },
         checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
         drill: { store: r.store, decisions: r.decisions, host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
@@ -1099,7 +1099,7 @@ describe('维护这一步：主题数快到上限时去掉空主题', () => {
     const index = new DerivedIndex({ path: join(root, '.state', 'derived.sqlite'), log: quiet })
     const store = new MemoryStore(new FileTable({ root, stats, index, log: quiet, now: () => T0 }), quiet, stats)
     const limit = { maxTopics: 30 }
-    const tidy = { store, maxTopics: () => limit.maxTopics, now: () => T0, typeRecall: () => 'search' as const }
+    const tidy = { store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => limit.maxTopics, now: () => T0, typeRecall: () => 'search' as const }
     w.state.resolved = { llm: { complete: async () => JSON.stringify({ operations: [] }) }, isSelected: true, fellBack: false } as ResolvedLlm
     const deps: DreamsRunDeps = { ...w.deps, store, plan: [maintainStep(tidy), organizeIndexStep(tidy)] }
     const dir = join(root, GLOBAL_DIR)

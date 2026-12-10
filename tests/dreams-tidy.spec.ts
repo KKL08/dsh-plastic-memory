@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
 import { OpJournal } from '../src/storage/op-journal.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
-import type { DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
+import type { CheckupRecord, DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
+import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { ledgerSteps } from '../src/governance/op-steps.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
@@ -23,6 +24,7 @@ import { executeUndo } from '../src/tools/undo.ts'
 import { UNSORTED_TITLE, readIndex } from '../src/topic-index.ts'
 import type { MemoryRecord, RecallTier } from '../src/record-schema.ts'
 import { GLOBAL_DIR } from '../src/storage/paths.ts'
+import { DAY } from './helpers/clock.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
@@ -58,6 +60,7 @@ let store: MemoryStore
 let decisions: PendingDecisionsStore
 let snapshots: SnapshotStore
 let dreams: DreamsStore
+let checkups: CheckupRecordStore
 let lose: (() => void) | undefined
 let ratio: number
 let runSeq = 0
@@ -97,6 +100,7 @@ beforeEach(async () => {
   decisions = new PendingDecisionsStore(new FaultyLedger(), lock)
   snapshots = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())
   dreams = new DreamsStore(new InMemoryKvTable<DreamsRecord>(), new InMemoryKvTable<DreamMarks>())
+  checkups = new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>())
   openStore()
   replies.organize = []
   replies.tidy = []
@@ -117,7 +121,7 @@ const typeRecall = (): RecallTier => 'search'
 
 function deps(): DreamsRunDeps {
   const claims = new InMemoryKvTable<{ id: string }>()
-  const stepDeps = { store, maxTopics: () => 30, now: () => NOW, typeRecall }
+  const stepDeps = { store, checkups, maxTopics: () => 30, now: () => NOW, typeRecall }
   return {
     store, snapshots, decisions, dreams, log: quiet,
     claimScope: async (scope, onLost) => {
@@ -155,6 +159,10 @@ const layout = async () => {
 const entryOf = async (id: string) => (await decisions.listSettled()).find(d => d.id === id)
 const undo = (decisionId: string, op?: string) =>
   executeUndo({ decisionId, ...(op !== undefined ? { op } : {}) }, { workspacePath: undefined }, { store, decisions, snapshots, ignores: { unignoreIfSame: async () => false }, now: () => NOW })
+/** 这次运行里整理主题索引那一步。 */
+const organizeStep = (r: Awaited<ReturnType<typeof runDreams>>) => r.steps.find(s => s.name === 'organize-index')
+/** 主题页状态行读的「上次整理」时刻。 */
+const organizedAt = async () => (await checkups.list()).find(c => c.id === 'global')?.organizedAt
 const lastResult = async () => (await dreams.read()).records.get('global')?.lastResult
 const marksOf = async () => {
   const b = await dreams.baseline(GLOBAL, (await dreams.read()).records.get('global')?.completed?.runId)
@@ -212,6 +220,104 @@ describe('归主题与直接处理', () => {
     expect(r.kind).toBe('completed')
     expect(await layout()).toMatchObject({ 约定: ['mem_c'] })
     expect((await lastResult())?.skipped?.items).toEqual([expect.objectContaining({ step: 'organize-index', kind: 'assign', reason: expect.any(String) })])
+  })
+})
+
+describe('记下整理过（主题页的「上次整理」）', () => {
+  it('整理主题索引走完全部批次：记下这一步的 now，这一步算做完', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    const r = await dream()
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(await organizedAt()).toBe(NOW)
+  })
+
+  it.each([
+    ['一个操作都没给', []],
+    ['给的都被丢掉', [{ op: 'assign', memoryIds: ['mem_x'], from: UNSORTED_TITLE, to: '不认识的记忆' }]],
+  ])('走完了但模型%s：照样记下整理过', async (_, reply) => {
+    await seed(FOUR)
+    replies.organize = [reply]
+    const r = await dream()
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(await layout()).toEqual(allUnsorted)
+    expect(await organizedAt()).toBe(NOW)
+  })
+
+  it('有一批回复读不出、其余批走完：照样记下整理过（同手动整理），这一步照旧按没做完收', async () => {
+    await seed(FOUR)
+    await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '已有主题', memoryIds: ['mem_b'] }, { maxTopics: 30 })
+    // 先看主题目录的那一批重问一次仍读不出；接着看成员的那一批照常给出归组
+    replies.organize = ['不是 JSON', '还不是', [{ op: 'assign', memoryIds: ['mem_a'], from: UNSORTED_TITLE, to: '发版' }]]
+    const r = await dream()
+    expect(r.kind).toBe('failed')
+    expect(organizeStep(r)?.state).not.toBe('done')
+    expect(await layout()).toMatchObject({ 发版: ['mem_a'] })
+    expect(await organizedAt()).toBe(NOW)
+  })
+
+  it('整理到一半认领被接手：不记，上次整理的时刻不变', async () => {
+    await seed(FOUR)
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    replies.organize = [() => { lose?.(); return ASSIGN }]
+    const r = await dream()
+    expect(r.kind).toBe('lost')
+    expect(await organizedAt()).toBe(NOW - DAY)
+  })
+
+  it('最后一个操作写索引时认领被接手：这一步已经走完，照样记下整理过', async () => {
+    await seed(FOUR)
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    replies.organize = [ASSIGN]
+    let fired = false
+    // 第二个操作（归「约定」）写索引文件时接手：它已经过了操作前的叫停检查
+    failWrite = (path, text) => { if (!fired && path.endsWith('.md') && text.includes('约定')) { fired = true; lose?.() } return false }
+    const r = await dream()
+    expect(fired).toBe(true)
+    expect(r.kind).toBe('lost')
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(await organizedAt()).toBe(NOW)
+  })
+
+  it('整理到一半取消了这次运行：不记，上次整理的时刻不变', async () => {
+    await seed(FOUR)
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    const controller = new AbortController()
+    replies.organize = [() => { controller.abort(); return ASSIGN }]
+    const r = await dream(controller.signal)
+    expect(r.kind).toBe('lost')
+    expect(await organizedAt()).toBe(NOW - DAY)
+  })
+
+  it('调模型出错：不记，上次整理的时刻不变', async () => {
+    await seed(FOUR)
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    replies.organize = [new Error('网络断了')]
+    expect((await dream()).kind).toBe('failed')
+    expect(await organizedAt()).toBe(NOW - DAY)
+  })
+
+  it('这个范围没有在用的记忆：这一步照常走过，不调模型，不记，上次整理的时刻不变', async () => {
+    await seed(FOUR)
+    expect((await dream()).kind).toBe('completed')
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    prompts.organize = []
+    // 删光之后算有变化，整理一步照常进去，只是没有在用的记忆
+    for (const [id] of FOUR) await store.softDelete({ id })
+    const r = await dream()
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(prompts.organize).toHaveLength(0)
+    expect(await organizedAt()).toBe(NOW - DAY)
+  })
+
+  it('这次没有新变化、整理一步被跳过：不记，上次整理的时刻不变', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    expect((await dream()).kind).toBe('completed')
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    const r = await dream()
+    expect(organizeStep(r)).toMatchObject({ state: 'skipped' })
+    expect(await organizedAt()).toBe(NOW - DAY)
   })
 })
 
