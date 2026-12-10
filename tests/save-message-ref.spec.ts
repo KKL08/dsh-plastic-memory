@@ -368,12 +368,14 @@ describe('核对 messageRef：按顺序，前一步不过就停，核不过整�
     await expectRejected(setup({ logs: { B: shifted } }), create({ messageRef: 'B#47' }), 'message-ref-invalid', NOT_MATCHING)
   })
 
-  it.each([
-    ['本插件工具的结果', 'B#45'],
-    ['配不到调用的工具结果', 'B#46'],
-  ])('引用%s：拒绝，原因说换成对话里的原话', async (_, messageRef) => {
+  it('引用本插件工具的结果：对话记录库不收它，按对不上拒绝', async () => {
     ingest([logA(), logB()])
-    await expectRejected(setup(), create({ messageRef }), 'message-ref-invalid', '这条工具结果来自记忆工具本身或认不出来源，换成对话里的原话')
+    await expectRejected(setup(), create({ messageRef: 'B#45' }), 'message-ref-invalid', NOT_MATCHING)
+  })
+
+  it('引用配不到调用的工具结果：拒绝，原因说换成对话里的原话', async () => {
+    ingest([logA(), logB()])
+    await expectRejected(setup(), create({ messageRef: 'B#46' }), 'message-ref-invalid', '这条工具结果来自记忆工具本身或认不出来源，换成对话里的原话')
   })
 
   it.each([
