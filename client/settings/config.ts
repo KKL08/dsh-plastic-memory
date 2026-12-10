@@ -406,8 +406,11 @@ export interface SettingsFields {
   timelineView: boolean
   /** 记忆梦境处理矛盾的档位（brewingDreams.tier），配置里写的原样：不是 DREAMS_TIERS 之一时界面一项都不选，服务端按把关跑。 */
   dreamsTier: string
-  /** 「这些类型的记忆有矛盾时由我来定」（brewingDreams.focusTypes），整段写；只比集合，不比顺序。 */
-  dreamsFocusTypes: string[]
+  /**
+   * 「这些类型的记忆有矛盾时由我来定」（brewingDreams.focusTypes），整段写；只比集合，不比顺序。
+   * undefined 是用户没存过（宿主用户层里没有这一项），界面显示的类型取 focusTypesIn。
+   */
+  dreamsFocusTypes: string[] | undefined
   /** 记忆梦境最近 7 天的用量上限（brewingDreams.weeklyTokenCap，token），已按服务端的口径读：0 是不设上限。 */
   dreamsWeeklyCap: number
 }
@@ -444,8 +447,46 @@ const DEFAULTS: SettingsFields = {
   template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, budget: '4000', overflow: 'relax',
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global',
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyRetention: HISTORY_RETENTION_DEFAULTS.retention, accent: 'ella',
-  timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: [...DREAMS_FOCUS_DEFAULT],
+  timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
+}
+
+/** 各类型名下的记忆条数（全库：全部记忆加最近删除，只含有记忆的类型）；还没读到时 undefined。 */
+export type MemoryCounts = ReadonlyMap<string, number> | undefined
+
+/**
+ * 重要记忆的类型，界面显示和保存都从这里取：用户存过的原样（含已不在当前场景的类型）；
+ * 没存过时取缺省，只去掉当前场景没有、库里（全部记忆加最近删除）也没有这类记忆的类型。
+ * 没存过时服务端照样按整份缺省判重要：换过场景的用户库里可能还留着别的场景建的这类记忆，
+ * 列出来、勾掉别的类时随整段写进配置，这批记忆才不会悄悄失去「改之前先问」。条数还没读到时照样列出。
+ */
+export function focusTypesIn(fields: Pick<SettingsFields, 'dreamsFocusTypes' | 'template' | 'scenes' | 'customTypes' | 'removedPresets'>, counts: MemoryCounts): string[] {
+  if (fields.dreamsFocusTypes !== undefined) return fields.dreamsFocusTypes
+  const types = sceneTypes(fields, fields.template)
+  return DREAMS_FOCUS_DEFAULT.filter(name => types.includes(name) || counts === undefined || counts.has(name))
+}
+
+/**
+ * 保存前的重要记忆类型，按草稿的场景算：用户存过的原样，没存过时是草稿场景的缺省（同 focusTypesIn）。
+ * 没存过的缺省跟着场景走，换了场景再勾选时要和新场景的缺省比，保存、确认框、改动标记都用这一份。
+ */
+export function focusTypesBefore(saved: Pick<SettingsFields, 'dreamsFocusTypes'>, draft: SettingsFields, counts: MemoryCounts): string[] {
+  return focusTypesIn({ ...draft, dreamsFocusTypes: saved.dreamsFocusTypes }, counts)
+}
+
+/**
+ * 勾上或去掉一类后草稿里的重要记忆类型。结果和保存前的那份（focusTypesBefore）集合相同时，撤回成已存的值：
+ * 没存过的用户勾掉又勾回，草稿就回到「没存过」，缺省继续跟着场景走，不会被定在勾选那一刻的场景上。
+ */
+export function toggleFocusType(saved: SettingsFields, draft: SettingsFields, name: string, counts: MemoryCounts): string[] | undefined {
+  const current = focusTypesIn(draft, counts)
+  const next = current.includes(name) ? current.filter(n => n !== name) : [...current, name]
+  return sameSet(next, focusTypesBefore(saved, draft, counts)) ? saved.dreamsFocusTypes : next
+}
+
+/** 重要记忆的类型要不要写：草稿里改过、且和保存前的那份（focusTypesBefore）集合不同。没存过的缺省不会因为换了场景、存了别的项而落盘。 */
+export function isFocusTypesChanged(saved: SettingsFields, draft: SettingsFields, counts: MemoryCounts): boolean {
+  return draft.dreamsFocusTypes !== undefined && !sameSet(draft.dreamsFocusTypes, focusTypesBefore(saved, draft, counts))
 }
 
 /** 每次检索带的其他原话：一段的 token 数、缺省上限（src/search/dialogue-format.ts，镜像测试守一致）。 */
@@ -539,8 +580,9 @@ function builtinDecayDaysOf(value: unknown): Record<string, number> {
 /**
  * 配置段 → 表单字段。宿主给的是解析过的值，取不到时回落到 schema 默认值。
  * 当前场景指向不存在的场景时服务端按通用运行，这里也显示通用。
+ * @param user 宿主快照的用户层：重要记忆的类型只有在这里出现才算用户存过，解析值里的那一份可能只是 schema 默认值。
  */
-export function fieldsOf(section: unknown): SettingsFields {
+export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
   const budget = at(section, PATHS.budget)
   const types = at(section, ['customTypes'])
   const template = at(section, PATHS.template)
@@ -565,14 +607,14 @@ export function fieldsOf(section: unknown): SettingsFields {
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
     timelineView: booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView),
     dreamsTier: stringOr(at(section, PATHS.dreamsTier), DEFAULTS.dreamsTier),
-    dreamsFocusTypes: focusTypesOf(at(section, DREAMS_FOCUS_PATH)),
+    dreamsFocusTypes: at(user, DREAMS_FOCUS_PATH) === undefined ? undefined : focusTypesOf(at(section, DREAMS_FOCUS_PATH)),
     dreamsWeeklyCap: weeklyCapOf(at(section, PATHS.dreamsWeeklyCap)),
   }
 }
 
-/** 配置里的 focusTypes：不是数组时按缺省，数组里只收字符串（同服务端 schema）。 */
-function focusTypesOf(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : [...DREAMS_FOCUS_DEFAULT]
+/** 配置里的 focusTypes：不是数组时按缺省（undefined），数组里只收字符串（同服务端 schema）。 */
+function focusTypesOf(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : undefined
 }
 
 function stringOr(value: unknown, fallback: string): string {
@@ -684,8 +726,9 @@ function sameType(a: CustomType | undefined, b: CustomType | undefined): boolean
  * 草稿 → 一次提交的操作。只写和已存值不同的字段；scenes、customTypes 按键 set / unset，不整段覆盖
  * （宿主 unset 字典里的键时从 schema 默认值起算再删，删掉的出厂场景不会被补回）。
  * 上限草稿不合法时返回 undefined（调用方不提交）。
+ * @param counts 各类型的记忆条数，只用来算没存过时重要记忆类型的缺省（focusTypesIn）；不给按还没读到。
  */
-export function buildOps(saved: SettingsFields, draft: SettingsFields): ConfigPathOp[] | undefined {
+export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: MemoryCounts): ConfigPathOp[] | undefined {
   const ops: ConfigPathOp[] = []
   for (const key of Object.keys(PATHS) as (keyof typeof PATHS)[]) {
     if (draft[key] === saved[key]) continue
@@ -709,7 +752,7 @@ export function buildOps(saved: SettingsFields, draft: SettingsFields): ConfigPa
   for (const name of Object.keys(saved.builtinDecayDays)) {
     if (!Object.hasOwn(draft.builtinDecayDays, name)) ops.push({ op: 'unset', path: ['builtinDecayDays', name] })
   }
-  if (!sameSet(saved.dreamsFocusTypes, draft.dreamsFocusTypes)) ops.push({ op: 'set', path: DREAMS_FOCUS_PATH, value: [...draft.dreamsFocusTypes] })
+  if (isFocusTypesChanged(saved, draft, counts)) ops.push({ op: 'set', path: DREAMS_FOCUS_PATH, value: [...focusTypesIn(draft, counts)] })
   if (!sameSet(saved.removedPresets, draft.removedPresets)) {
     ops.push({ op: 'set', path: ['removedPresetTypes'], value: PRESET_TYPE_NAMES.filter(name => draft.removedPresets.includes(name)) })
   }

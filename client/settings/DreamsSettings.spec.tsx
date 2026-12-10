@@ -1,9 +1,10 @@
 // 设置页「怎么管 › 记忆梦境（Brewing Dreams）」：入口、模型、改重要记忆前、重要记忆的类型、本周用量；体检关了时置灰。
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { GUI_VIEW_VERSION, type CheckupView, type DreamsOverview, type MemoryCommand, type ModelChoices, type SelectionRead } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type CheckupView, type DeletedView, type DreamsOverview, type LibraryView, type MemoryCommand, type ModelChoices, type SelectionRead } from '../../src/gui/contract.ts'
+import type { ViewState } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
-import { NOW, renderInShell } from '../test-utils.tsx'
+import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 
@@ -20,10 +21,33 @@ function checkups({ dreams = overview(), selection = null }: { dreams?: DreamsOv
   }
 }
 
-function setup({ value = {}, view = checkups() }: { value?: Record<string, unknown>; view?: CheckupView } = {}) {
+/** 全部记忆视图：每个类型名一条记忆（全局层）。 */
+const library = (types: string[]): LibraryView => ({
+  version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
+  layers: [{ layer: { kind: 'global' }, items: types.map((type, i) => memory({ id: `m${i}`, type })) }],
+})
+/** 最近删除视图：每个类型名一条。 */
+const deleted = (types: string[]): DeletedView => ({
+  version: GUI_VIEW_VERSION,
+  items: types.map((type, i) => ({ memory: memory({ id: `d${i}`, type }), deletedAt: NOW, purgeAt: NOW + 1 })),
+})
+
+/**
+ * @param value 宿主解析好的配置段里要改的几项（其余取 DEFAULT_SECTION）。
+ * @param user 用户层：用户存过的几项；不给时宿主快照里没有用户层。
+ * @param memories 全部记忆视图；缺省是空库（各类型都没有记忆），传 ViewState 模拟还在读。
+ * @param deletedMemories 最近删除里的记忆类型；不给时最近删除视图还没生成。
+ */
+function setup({ value = {}, user, view = checkups(), memories = library([]), deletedMemories }: {
+  value?: Record<string, unknown>
+  user?: Record<string, unknown>
+  view?: CheckupView
+  memories?: LibraryView | ViewState<LibraryView>
+  deletedMemories?: string[]
+} = {}) {
   const commands: MemoryCommand[] = []
   const gateway = createFakeGateway({
-    views: { checkups: view },
+    views: { checkups: view, library: memories, ...(deletedMemories === undefined ? {} : { deleted: deleted(deletedMemories) }) },
     respond: (command) => {
       commands.push(command)
       if (command.cmd === 'list-models') return { ok: true, cmd: command.cmd, providers: CHOICES }
@@ -31,7 +55,7 @@ function setup({ value = {}, view = checkups() }: { value?: Record<string, unkno
       return { ok: true, cmd: command.cmd }
     },
   })
-  const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), ...value } })
+  const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), ...value }, ...(user === undefined ? {} : { user }) })
   const onOpenMemoryPage = vi.fn()
   renderInShell(<SettingsPage form={form} onOpenMemoryPage={onOpenMemoryPage} now={NOW} />, gateway)
   fireEvent.click(within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: /^怎么管/ }))
@@ -41,6 +65,19 @@ function setup({ value = {}, view = checkups() }: { value?: Record<string, unkno
 const part = () => screen.getByRole('heading', { level: 3, name: /^记忆梦境（Brewing Dreams）/ }).closest('section')!
 const tier = (name: string) => within(within(part()).getByRole('tablist', { name: '改重要记忆前' })).getByRole('tab', { name })
 const focus = (name: string) => within(part()).getByRole('checkbox', { name })
+const group = (name: string) => within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: new RegExp(`^${name}`) })
+/** 到「记什么」选当前场景，再回「怎么管」。 */
+const pickScene = (name: string) => {
+  fireEvent.click(group('记什么'))
+  fireEvent.click(screen.getByRole('radio', { name }))
+  fireEvent.click(group('怎么管'))
+}
+const checkedFocus = () => within(part()).getAllByRole('checkbox').filter(c => (c as HTMLInputElement).checked)
+/** 用户存过的重要记忆类型：解析值和用户层里都有这一份（other 是一起存过的其他项）。 */
+const savedFocus = (focusTypes: string[], other: Record<string, unknown> = {}) => ({
+  value: { ...other, brewingDreams: { ...DEFAULT_SECTION.brewingDreams, focusTypes } },
+  user: { ...other, brewingDreams: { focusTypes } },
+})
 const capGroup = () => within(part()).getByRole('group', { name: '每周用量上限' })
 const capItem = () => capGroup().closest('.pm-setting') as HTMLElement
 const capMore = () => within(capGroup()).getByRole('button', { name: '多 50 万' })
@@ -84,8 +121,146 @@ describe('哪些类型算重要记忆', () => {
     expect(within(part()).queryByRole('checkbox', { name: /已不在当前场景/ })).toBeNull()
   })
 
+  it('编码场景、没存过：不列决定，也没有已不在当前场景的一行', () => {
+    setup({ value: { template: 'coding' } })
+    expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
+    expect(within(part()).queryByRole('checkbox', { name: /已不在当前场景/ })).toBeNull()
+    expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好')])
+  })
+
+  it('自建场景里没有决定、没存过：不列决定，也没有已不在当前场景的一行', () => {
+    const scenes = { ...DEFAULT_SECTION.scenes, 'scene-writing': { label: '写作', types: ['profile', 'preference', 'reference'] } }
+    setup({ value: { template: 'scene-writing', scenes } })
+    expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
+    expect(within(part()).queryByRole('checkbox', { name: /已不在当前场景/ })).toBeNull()
+    expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好')])
+  })
+
+  it('办公时存过含决定的列表、换到编码：决定列在末尾标已不在当前场景、已勾选，取消后保存写回去掉它的列表', async () => {
+    const { form } = setup(savedFocus(['preference', 'profile', 'decision'], { template: 'coding' }))
+    const box = focus('决定（已不在当前场景）')
+    expect(box).toBeChecked()
+    const boxes = within(part()).getAllByRole('checkbox')
+    expect(boxes[boxes.length - 1]).toBe(box)
+    fireEvent.click(box)
+    expect(box).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(confirmLines()).toContain('重要记忆的类型：去掉「决定」')
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect((form.getSnapshot().user as { brewingDreams: { focusTypes: string[] } }).brewingDreams.focusTypes).toEqual(['preference', 'profile'])
+  })
+
+  it('编码场景、没存过时只改了别的梦境设置并保存：不写重要记忆的类型，保存后仍不列决定', async () => {
+    const { form } = setup({ value: { template: 'coding' } })
+    fireEvent.click(tier('梦境自主优化'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(confirmLines().some(l => l?.startsWith('重要记忆的类型：'))).toBe(false)
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect(form.getSnapshot().user).toEqual({ brewingDreams: { tier: 'trust' } })
+    expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
+  })
+
+  it('没存过时在草稿里从编码换到办公、再去掉决定：确认框写去掉「决定」和生效提示，保存后写去掉它的列表', async () => {
+    const { form } = setup({ value: { template: 'coding' } })
+    pickScene('办公')
+    expect(focus('决定')).toBeChecked()
+    fireEvent.click(focus('决定'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(confirmLines()).toContain('重要记忆的类型：去掉「决定」')
+    expect(screen.getByRole('dialog', { name: '保存这些改动？' })).toHaveTextContent('「改重要记忆前」和重要记忆的类型，从下次梦境运行起生效。')
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect(form.getSnapshot().user).toEqual({ template: 'office', brewingDreams: { focusTypes: ['preference', 'profile'] } })
+  })
+
+  it('通用场景（新装默认）、没存过：不列决定，只勾当前场景里有的缺省类型', () => {
+    setup()
+    expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
+    expect(within(part()).queryByRole('checkbox', { name: /已不在当前场景/ })).toBeNull()
+    expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好')])
+  })
+
+  it('办公时存过含决定的列表、在草稿里换到编码：决定列在末尾标已不在当前场景、已勾选', () => {
+    setup(savedFocus(['preference', 'profile', 'decision'], { template: 'office' }))
+    pickScene('编码')
+    const box = focus('决定（已不在当前场景）')
+    expect(box).toBeChecked()
+    const boxes = within(part()).getAllByRole('checkbox')
+    expect(boxes[boxes.length - 1]).toBe(box)
+  })
+
+  it('没存过时在编码场景勾掉一类又勾回、再换到办公：显示跟着办公的缺省走，保存不写这一项', async () => {
+    const { form } = setup({ value: { template: 'coding' } })
+    fireEvent.click(focus('用户画像'))
+    fireEvent.click(focus('用户画像'))
+    pickScene('办公')
+    expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好'), focus('决定')])
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(confirmLines().some(l => l?.startsWith('重要记忆的类型：'))).toBe(false)
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect(form.getSnapshot().user).toEqual({ template: 'office' })
+    expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好'), focus('决定')])
+  })
+
+  it('宿主解析值带着缺省三项、用户层里没有这一项：编码场景下不列决定，只勾当前场景里有的缺省类型', () => {
+    setup({ value: { template: 'coding' }, user: { template: 'coding', brewingDreams: { tier: 'gatekeep' } } })
+    expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
+    expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好')])
+  })
+
+  describe('没存过时缺省里当前场景没有的类型：按库里有没有这类记忆决定列不列', () => {
+    const saveAndRead = async (form: ReturnType<typeof setup>['form']) => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+      await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+      return (form.getSnapshot().user as { brewingDreams?: { focusTypes?: string[] } }).brewingDreams?.focusTypes
+    }
+
+    it('库里有决定类记忆、编码场景：决定（已不在当前场景）照常列出、已勾选；勾掉用户画像后写偏好和决定', async () => {
+      const { form } = setup({ value: { template: 'coding' }, memories: library(['decision', 'preference']) })
+      const box = focus('决定（已不在当前场景）')
+      expect(box).toBeChecked()
+      expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好'), box])
+      fireEvent.click(focus('用户画像'))
+      expect(await saveAndRead(form)).toEqual(['preference', 'decision'])
+    })
+
+    it('决定类记忆只在最近删除里：同样算库里有，照常列出、已勾选', () => {
+      setup({ value: { template: 'coding' }, deletedMemories: ['decision'] })
+      expect(focus('决定（已不在当前场景）')).toBeChecked()
+    })
+
+    it('库里没有决定类记忆、编码场景：不列决定；勾掉用户画像后只写偏好', async () => {
+      const { form } = setup({ value: { template: 'coding' }, memories: library(['preference', 'knowledge']), deletedMemories: ['profile'] })
+      expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
+      fireEvent.click(focus('用户画像'))
+      expect(await saveAndRead(form)).toEqual(['preference'])
+    })
+
+    it('全部记忆还没读到：照常列出决定、已勾选；勾掉用户画像后写偏好和决定', async () => {
+      const { form } = setup({ value: { template: 'coding' }, memories: { status: 'loading' } })
+      expect(focus('决定（已不在当前场景）')).toBeChecked()
+      fireEvent.click(focus('用户画像'))
+      expect(await saveAndRead(form)).toEqual(['preference', 'decision'])
+    })
+
+    it('库里没有决定类记忆、没存过时在办公去掉决定再换到编码：和编码的缺省相同，确认框不提、保存不写这一项', async () => {
+      const { form } = setup({ value: { template: 'office' } })
+      fireEvent.click(focus('决定'))
+      pickScene('编码')
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+      expect(confirmLines().some(l => l?.startsWith('重要记忆的类型：'))).toBe(false)
+      await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+      expect(form.getSnapshot().user).toEqual({ template: 'coding' })
+    })
+
+    it('存过的列表原样显示：库里有决定类记忆、存过的列表里没有决定，编码场景下不列决定', () => {
+      setup({ ...savedFocus(['preference', 'profile'], { template: 'coding' }), memories: library(['decision']) })
+      expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
+      expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好')])
+    })
+  })
+
   it('配置里有、池里没有的类型列在末尾、标已不在当前场景，可以取消勾选', () => {
-    setup({ value: { brewingDreams: { focusTypes: ['preference', 'gone-type'] } } })
+    setup(savedFocus(['preference', 'gone-type']))
     const box = focus('gone-type（已不在当前场景）')
     expect(box).toBeChecked()
     const boxes = within(part()).getAllByRole('checkbox')
@@ -102,11 +277,11 @@ describe('哪些类型算重要记忆', () => {
     expect(confirmLines().find(l => l?.startsWith('重要记忆的类型：'))).toMatch(/^重要记忆的类型：加上「.+」；去掉「.+」$/)
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
     const saved = (form.getSnapshot().value as { brewingDreams: { focusTypes: string[] } }).brewingDreams.focusTypes
-    expect(saved).toHaveLength(3)
+    expect(saved).toEqual(['preference', 'knowledge'])
   })
 
   it('只换了顺序不算改动', () => {
-    setup({ value: { brewingDreams: { focusTypes: ['decision', 'preference', 'profile'] } } })
+    setup(savedFocus(['decision', 'preference', 'profile']))
     expect(screen.queryByRole('button', { name: '保存' })).toBeDisabled()
   })
 })

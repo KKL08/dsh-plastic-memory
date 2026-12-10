@@ -90,7 +90,7 @@ describe('场景列表', () => {
   })
 
   it('选中另一个场景并保存，写 template；页面上不写说明，少掉的类型在确认框里写明', async () => {
-    const { form } = setup()
+    const { form } = setup({ value: { template: 'coding' } })
     fireEvent.click(radio('通用'))
     fireEvent.click(radio('办公'))
     expect(screen.queryByText(/不再新增/)).toBeNull()
@@ -126,7 +126,7 @@ describe('场景列表', () => {
   })
 
   it('删除走原位确认；删掉当前场景时换回通用，确认弹窗写明', async () => {
-    const { form } = setup()
+    const { form } = setup({ value: { template: 'coding' } })
     fireEvent.click(button('删除场景 编码'))
     expect(screen.getByText('删除「编码」？当前场景会换回通用。')).toBeInTheDocument()
     fireEvent.click(button('取消'))
@@ -647,11 +647,11 @@ describe('改名与删除：已有记忆怎么办', () => {
       fireEvent.click(button(choice, typeRow('术语')))
       fireEvent.click(button('保存'))
     }
-    const first = setup({ value: pool, memories: ['domain-term'] })
+    const first = setup({ value: { ...pool, template: 'coding' }, memories: ['domain-term'] })
     removeTerm('移到最近删除')
     expect(within(dialog('保存这些改动？')).queryByText(/不再新增「术语」/)).toBeNull()
     first.unmount()
-    setup({ value: pool, memories: ['domain-term'] })
+    setup({ value: { ...pool, template: 'coding' }, memories: ['domain-term'] })
     removeTerm('保留记忆')
     expect(within(dialog('保存这些改动？')).getByText('保存后不再新增「术语」类记忆，已有的仍会带入、能搜到。')).toBeInTheDocument()
   })

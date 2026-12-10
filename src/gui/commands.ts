@@ -1685,6 +1685,8 @@ async function dispatch(
         : await deps.dreamsSwitches.setSessionReview(target, command.enabled)
       if (outcome === 'unknown') return fail(cmd, 'failed', '记忆梦境的开关记录读不全，没有改；稍后再试')
       await deps.views.requestCheckups()
+      // 梦境开关还决定横向冲突卡上的梦境说明、健康视图各层的职责；这条命令不走命令后的全量重写，在这里补写这两份
+      if (command.cmd === 'set-dreams') await deps.views.request(['pending', 'health'])
       deps.onDreamsChanged?.()
       return { ok: true, cmd }
     }

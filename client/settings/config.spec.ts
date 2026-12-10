@@ -4,7 +4,7 @@ import {
   BUILTIN_TYPE_NAMES, EMPTY_TYPE_DRAFT, GENERAL_SCENE, PRESET_SCENES, TYPE_DEFINITIONS, buildOps, customTypeChanges, droppedTypes, fieldsOf,
   forgetMigrations, isPresetEdited, isPresetTypeEdited, keepMigrations, memoryCountOf, nextSceneId, pendingNames, presetSceneTypes, presetTypeChanges,
   removeType, renameMigrations, renameType, restorePresetType, sceneChanges, sceneTypes, typePool, validateSceneDraft, validateTypeDraft,
-  OVERFLOW_MODES, PROMOTE_TARGETS, toPluginConfig, type CustomType, type SettingsFields,
+  OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
   DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf, historyHint,
 } from './config.ts'
 import { DEFAULT_SECTION } from './config-form.fake.ts'
@@ -445,5 +445,63 @@ describe('存储里的保留设置', () => {
     // 只看所选模式用得到的数：只留最近时全留期写坏了不算
     expect(historyHint('recent', { ...rules, keepAllDays: 'x' })).toEqual({ kind: 'recent', keepRecent: 5 })
     expect(historyHint('forever', rules)).toEqual({ kind: 'unknown', value: 'forever' })
+  })
+})
+
+describe('重要记忆的类型：没存过时按当前场景和库里有没有取缺省', () => {
+  const focusOps = (ops: ReturnType<typeof buildOps>) => ops!.filter(op => op.path.join('.') === 'brewingDreams.focusTypes')
+  /** 库里一条记忆都没有（条数已读到）。 */
+  const EMPTY = new Map<string, number>()
+
+  it('用户层里存过空列表算用户的设置，不按缺省补', () => {
+    const layer = { template: 'office', brewingDreams: { focusTypes: [] } }
+    const fields = fieldsOf(layer, layer)
+    expect(fields.dreamsFocusTypes).toEqual([])
+    expect(focusTypesIn(fields, new Map([['decision', 3]]))).toEqual([])
+  })
+
+  it('没存过时只在草稿里换了场景：显示跟着新场景的缺省走，保存不写这一项', () => {
+    const saved = fieldsOf({ ...DEFAULT_SECTION, template: 'coding' })
+    expect(focusTypesIn(saved, EMPTY)).toEqual(['preference', 'profile'])
+    const draft = { ...saved, template: 'office' }
+    expect(focusTypesIn(draft, EMPTY)).toEqual(['preference', 'profile', 'decision'])
+    expect(focusOps(buildOps(saved, draft, EMPTY))).toEqual([])
+  })
+
+  it('没存过时勾掉又勾回、和草稿场景的缺省相同：不写；和缺省不同才整段写', () => {
+    const saved = fieldsOf({ ...DEFAULT_SECTION, template: 'coding' })
+    expect(focusOps(buildOps(saved, { ...saved, dreamsFocusTypes: ['profile', 'preference'] }, EMPTY))).toEqual([])
+    expect(focusOps(buildOps(saved, { ...saved, dreamsFocusTypes: ['profile'] }, EMPTY)))
+      .toEqual([{ op: 'set', path: ['brewingDreams', 'focusTypes'], value: ['profile'] }])
+  })
+
+  it('没存过、当前场景没有决定、库里有决定类记忆：缺省照常含决定，勾掉用户画像写偏好和决定', () => {
+    const saved = fieldsOf({ ...DEFAULT_SECTION, template: 'coding' })
+    const counts = new Map([['decision', 1]])
+    expect(focusTypesIn(saved, counts)).toEqual(['preference', 'profile', 'decision'])
+    const draft = { ...saved, dreamsFocusTypes: toggleFocusType(saved, saved, 'profile', counts) }
+    expect(focusOps(buildOps(saved, draft, counts))).toEqual([{ op: 'set', path: ['brewingDreams', 'focusTypes'], value: ['preference', 'decision'] }])
+  })
+
+  it('没存过、当前场景没有决定、库里没有决定类记忆：缺省不含决定，勾掉用户画像只写偏好', () => {
+    const saved = fieldsOf({ ...DEFAULT_SECTION, template: 'coding' })
+    const counts = new Map([['preference', 2], ['knowledge', 1]])
+    expect(focusTypesIn(saved, counts)).toEqual(['preference', 'profile'])
+    const draft = { ...saved, dreamsFocusTypes: toggleFocusType(saved, saved, 'profile', counts) }
+    expect(focusOps(buildOps(saved, draft, counts))).toEqual([{ op: 'set', path: ['brewingDreams', 'focusTypes'], value: ['preference'] }])
+  })
+
+  it('条数还没读到：缺省照常含决定，勾掉用户画像写偏好和决定', () => {
+    const saved = fieldsOf({ ...DEFAULT_SECTION, template: 'coding' })
+    expect(focusTypesIn(saved, undefined)).toEqual(['preference', 'profile', 'decision'])
+    const draft = { ...saved, dreamsFocusTypes: toggleFocusType(saved, saved, 'profile', undefined) }
+    expect(focusOps(buildOps(saved, draft))).toEqual([{ op: 'set', path: ['brewingDreams', 'focusTypes'], value: ['preference', 'decision'] }])
+  })
+
+  it('存过的列表原样用，库里有没有都不影响', () => {
+    const layer = { template: 'coding', brewingDreams: { focusTypes: ['preference', 'profile'] } }
+    const fields = fieldsOf(layer, layer)
+    expect(focusTypesIn(fields, new Map([['decision', 1]]))).toEqual(['preference', 'profile'])
+    expect(focusTypesIn(fields, undefined)).toEqual(['preference', 'profile'])
   })
 })

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { STATE_DIR } from '../src/storage/paths.ts'
+import { sameScope } from '../src/scope.ts'
 import { basisOf, scanFingerprint, scopeKeyOf } from '../src/governance/changeset.ts'
 import type { ReviewReportItem } from '../src/governance/schema.ts'
 import type { IndexPlan } from '../src/topic-ops.ts'
@@ -11,9 +12,9 @@ import type { ActivityView } from '../src/governance/session-activity.ts'
 import type { DreamsRunResult } from '../src/tools/dreams-run.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
 import type { DreamsRunner } from '../src/gui/commands.ts'
-import { pendingViewSchema, RETENTION_MS, type ScopeOrAll } from '../src/gui/contract.ts'
+import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, healthViewSchema, pendingViewSchema, RETENTION_MS, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
-import { env, err, ok, root, NOW } from './helpers/gui-command-env.ts'
+import { env, err, ok, root, seedPair, NOW } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
 
 // 记忆梦境的界面命令：真实临时目录和侧表，只把调度器的立即运行、活动表、宿主的会话列表换成桩。
@@ -258,6 +259,60 @@ describe('set-dreams、set-session-review', () => {
     const state = await e.dreams!.read()
     expect(state.settings.has(scopeKeyOf({ scope: 'workspace', workspacePath: WS }))).toBe(false)
     expect(state.reviewSettings?.size ?? 0).toBe(0)
+  })
+
+  /** 待处理视图里的横向冲突卡。 */
+  const horizontalCard = async (e: ReturnType<typeof env>) => {
+    const card = pendingViewSchema.parse(await e.readView('pending')).items.find(i => i.kind === 'conflict-horizontal')
+    if (card?.kind !== 'conflict-horizontal') throw new Error('待处理视图里没有横向冲突卡')
+    return card
+  }
+  /** 健康视图里这个范围的体检职责。 */
+  const healthDuty = async (e: ReturnType<typeof env>, layer: typeof W | typeof GLOBAL) =>
+    healthViewSchema.parse(await e.readView('health')).layers.find(l => sameScope(l.layer, layer))?.checkupDuty
+
+  describe.each([
+    ['全部', { kind: 'all' } as const, undefined, GLOBAL],
+    ['单个项目', W, WS, W],
+  ] as const)('set-dreams 改%s的开关：待处理视图和健康视图跟着重写', (_label, scope, ws, layer) => {
+    it('开着时卡上写梦境下一轮会处理；关掉后不经别的命令，卡上不再写，健康视图里这个范围改回普通体检', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      ok(await e.run({ cmd: 'set-dreams', scope, enabled: true }))
+      await seedPair(e, ws)
+      ok(await e.run({ cmd: 'refresh-views' }))
+      expect((await horizontalCard(e)).dreamsNote).toBe('pending')
+      expect(await healthDuty(e, layer)).toBe('dreams')
+      ok(await e.run({ cmd: 'set-dreams', scope, enabled: false }))
+      expect((await horizontalCard(e)).dreamsNote).toBeUndefined()
+      expect(await healthDuty(e, layer)).toBe('full')
+    })
+
+    it('关着时卡上不写；打开后不经别的命令，卡上写梦境下一轮会处理，健康视图里这个范围归梦境', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      ok(await e.run({ cmd: 'set-dreams', scope, enabled: false }))
+      await seedPair(e, ws)
+      ok(await e.run({ cmd: 'refresh-views' }))
+      expect((await horizontalCard(e)).dreamsNote).toBeUndefined()
+      expect(await healthDuty(e, layer)).toBe('full')
+      ok(await e.run({ cmd: 'set-dreams', scope, enabled: true }))
+      expect((await horizontalCard(e)).dreamsNote).toBe('pending')
+      expect(await healthDuty(e, layer)).toBe('dreams')
+    })
+  })
+
+  it('开关表读不全时 set-dreams 回 failed：待处理、健康、体检视图都不重写', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    ok(await e.run({ cmd: 'set-dreams', scope: GLOBAL, enabled: true }))
+    await seedPair(e)
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const files = [GUI_VIEW_FILES.pending, GUI_VIEW_FILES.health, GUI_CHECKUP_VIEW_FILE]
+    const readAll = () => Promise.all(files.map(f => readFile(join(root, GUI_VIEW_DIR, f), 'utf8')))
+    const before = await readAll()
+    // 开关表坏了、时钟往后走：此时若重写，三份视图的内容（生成时刻、梦境说明、开关总况）都会变
+    await writeFile(join(root, STATE_DIR, 'dreams', 'broken.json'), '{坏的')
+    e.clock.now += 60_000
+    expect(err(await e.run({ cmd: 'set-dreams', scope: GLOBAL, enabled: false }))).toMatchObject({ code: 'failed', detail: expect.stringContaining('读不全') })
+    expect(await readAll()).toEqual(before)
   })
 
   it('没接梦境侧表：回 failed；子 agent 会话：只读', async () => {

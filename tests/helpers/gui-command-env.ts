@@ -109,17 +109,20 @@ function env(opts: EnvOpts = {}) {
   const selections = new ModelSelectionStore(sidecar.modelSelections)
   const dreamsStore = opts.withDreams === true ? new DreamsStore(sidecar.dreams, sidecar.dreamMarks, undefined, sidecar.lock) : undefined
   if (dreamsStore !== undefined) store.registerSteps(reviewSteps(dreamsStore, decisions))
+  const dreamsSource = dreamsStore ?? opts.dreams
   const sessionTitleOf = async (id: string) => opts.sessionTitles?.[id]
   let suggestions: CheckupSuggestions | undefined
   const views = new ViewWriter({
     memoryRoot: root,
+    // 两份收集和命令接的是同一份梦境侧表（同接线层）：待处理卡的梦境说明、健康视图和体检视图各范围的职责都读它
     collect: () => collectGlobalViews({
       store, decisions, snapshots, cache, checkups, autoCheckups, registry, memoryRoot: root, now: () => clock.now,
+      ...(dreamsSource !== undefined ? { dreams: dreamsSource } : {}),
       ...(suggestions !== undefined ? { generatingSuggestions: () => suggestions!.generatingIds() } : {}),
     }),
     collectCheckups: () => collectCheckupView({
       store, checkups, autoCheckups, selections, cache, now: () => clock.now, ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),
-      ...(dreamsStore !== undefined ? { dreams: dreamsStore } : {}),
+      ...(dreamsSource !== undefined ? { dreams: dreamsSource } : {}),
     }),
     // 替换间隔按测试时钟算、不真等：节流本身由视图测试单独覆盖
     now: () => clock.now, sleep: async () => {}, lock: sidecar.lock,
