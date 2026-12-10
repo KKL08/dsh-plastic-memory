@@ -160,6 +160,29 @@ All notable changes to this project are documented here. The format follows
   only while some memory, in use or in Recently deleted, has the Decision
   type; a list you saved is shown as saved.
 
+#### Checkups
+- When two projects, or a project and Global memories, held a memory with the
+  same id, a full-library checkup and the memory page judged both by whichever
+  copy was newest: a project's own conflicts could go unchecked, its health
+  score counted the other copy, and a key in its own copy got no To do card.
+  Each is now judged by the copy it sees when checked alone.
+- Ignoring an advice card for such a memory now holds for every copy of it, as
+  long as the copy shown on the card is unchanged. Before, the card could come
+  back on the next refresh.
+- Disabling or reloading the plugin during a checkup let it keep running and
+  write its results afterwards. Manual and automatic checkups now stop without
+  writing, and the memory page says the plugin was disabled or reloaded.
+
+#### Permanently deleting memories
+- Permanently deleting a memory in one project erased or masked the history of
+  a memory with the same id in another project if that one's file couldn't be
+  read at that moment, so its earlier versions were lost even after the file
+  was fixed. That history is now kept unless the other project was read in
+  full and no longer has the memory.
+- A memory in Recently deleted whose saved versions had all been masked could
+  not be restored and was reported as no longer there. Restoring it now brings
+  back its archived file.
+
 #### Tests and tooling
 - `pnpm host:smoke` and `pnpm host:contract` now run DeepSeek Harness with an
   empty home folder that must stay empty, so a running desktop app no longer
