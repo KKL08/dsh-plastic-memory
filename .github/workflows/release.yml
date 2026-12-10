@@ -1,22 +1,43 @@
 name: release
 
-# Checks every pushed v* tag against package.json and the CHANGELOG, and
-# publishes the GitHub Release for stable versions only. A version with a
-# pre-release suffix (-beta, -rc) gets no Release unless one is created by
-# hand. Notes come from the matching CHANGELOG section. npm publishing stays
-# manual.
+# Runs on every pushed v* tag:
+#   verify   the tag matches package.json, the CHANGELOG has its section and
+#            the tagged commit is on main
+#   build    pnpm builds and packs the plugin (pnpm applies publishConfig at
+#            pack time) and the tarball goes through the package whitelist
+#   publish  stages that tarball on npm through trusted publishing (OIDC, no
+#            stored token); it goes live only once a maintainer approves it
+#            on npmjs.com with two-factor authentication
+#   release  creates the GitHub Release for stable versions only, with notes
+#            from the matching CHANGELOG section
+# A stable version is staged under the latest dist-tag. A version with a
+# pre-release suffix (-beta, -rc) is staged under beta, leaving latest where
+# it is (moving it is a manual step after approval), and gets no Release
+# unless one is created by hand.
 on:
   push:
     tags: ['v*']
 
+# Jobs inherit read-only access; publish and release add what they need.
 permissions:
-  contents: write
+  contents: read
+
+# Two runs for the same tag queue instead of racing for the same version.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Derive the version from the tag
         id: v
         run: |
@@ -33,6 +54,15 @@ jobs:
             echo "tag ${{ steps.v.outputs.version }} does not match package.json $pkg"
             exit 1
           fi
+      # The publish path runs no unit tests and relies on ci.yml for main, so
+      # this only checks that the tagged commit is in main's history. Whether
+      # CI went green on it is checked by hand before approving the release.
+      - name: The tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "$GITHUB_REF_NAME points to a commit that is not on main"
+            exit 1
+          fi
       - name: Extract the CHANGELOG section
         run: |
           awk -v head="## [${{ steps.v.outputs.version }}]" '
@@ -44,12 +74,99 @@ jobs:
             echo "no CHANGELOG entry for ${{ steps.v.outputs.version }}"
             exit 1
           fi
+      # overwrite lets "Re-run all jobs" upload under the same name again.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      # No dependency cache on the release path: what gets published is built
+      # from a fresh install, not from a cache other runs can write to.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Pack and check the tarball
+        run: scripts/check-pack-whitelist.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: dist/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  # Only this job can mint an OIDC token. It checks out nothing and installs
+  # no dependencies, so no package script ever runs next to the token.
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later and staged publishing
+      # 11.15.0 or later; the npm bundled with Node 24 depends on the minor.
+      - name: Install npm 11.21.3
+        run: |
+          npm install -g npm@11.21.3
+          npm -v
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: package
+      # The dist-tag is fixed at staging time and a pre-release has to name
+      # one; without --tag npm stages under latest. When OIDC yields no token,
+      # the registry answers E404 (possibly 401 or 403); the reason is in the
+      # log lines that start with "npm verbose oidc".
+      - name: Stage the package on npm
+        env:
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          tag=()
+          if [ "$PRERELEASE" = true ]; then tag=(--tag beta); fi
+          npm stage publish ./package/*.tgz "${tag[@]}" --loglevel verbose
+
+  release:
+    needs: [verify, publish]
+    if: needs.verify.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+      # The Release can already exist when a version is staged again, after
+      # its first stage was rejected or a later job of the first run failed.
       - name: Create the GitHub Release
-        if: steps.v.outputs.prerelease == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists, skipping"
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" \
-            --title "${{ steps.v.outputs.version }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$VERSION" \
             --notes-file notes.md \
             --verify-tag
