@@ -651,3 +651,76 @@ describe('静态检查：调起宿主的地方都带那组环境', () => {
     expect(init).toBeGreaterThan(keyCheck)
   })
 })
+
+describe('静态检查：测试脚本不读写宿主凭据文件', () => {
+  /** 宿主凭据文件名和指向另一份凭据文件的环境变量。拼接写出，本文件自己也在扫描范围里。 */
+  const NAMES = ['.credentials' + '.yaml', 'DSH_CREDENTIALS' + '_FILE']
+  const NAME = new RegExp(NAMES.map(name => name.replace(/[.]/g, '\\.')).join('|'), 'g')
+  /** 合成凭据夹具按命中数豁免：里面只有随机 UUID 造的假值，测宿主从文件解析凭据这条路；多一处就要回来核。
+   *  http-fixture.ts 1 处是合成凭据的写入路径；host-contract-http.spec.ts 3 处是断言它的内容、权限和写出的文件清单。 */
+  const QUOTA: Record<string, number> = {
+    'scripts/host-contract/http-fixture.ts': 1,
+    'tests/host-contract-http.spec.ts': 3,
+  }
+  /** 脚本和宿主补丁：补丁 YAML 能给凭据服务配文件路径，也算读凭据。 */
+  const CODE = /\.(ts|mts|cts|sh|mjs|cjs|js|yml|yaml)$/
+
+  /** root 下 scripts/、tests/ 里的代码文件逐个扫，返回违规位置（空数组即通过）。 */
+  function credentialProblems(root: string): string[] {
+    const found: string[] = []
+    for (const dir of ['scripts', 'tests']) {
+      const files = readdirSync(join(root, dir), { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile() && CODE.test(entry.name))
+        .map(entry => relative(root, join(entry.parentPath, entry.name)))
+        .sort()
+      for (const path of files) {
+        const hits = readFileSync(join(root, path), 'utf8').split('\n')
+          .flatMap((line, i) => [...line.matchAll(NAME)].map(() => `${path}:${i + 1}`))
+        const quota = QUOTA[path] ?? 0
+        if (hits.length > quota) found.push(...(quota > 0 ? hits.map(hit => `${hit}（定额 ${quota} 处，超了要去核）`) : hits))
+      }
+    }
+    return found
+  }
+
+  /** 临时根，按给的路径和内容建好 scripts/、tests/。 */
+  function fakeRoot(files: Record<string, string>): string {
+    const root = tempDir()
+    for (const dir of ['scripts', 'tests']) mkdirSync(join(root, dir))
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(root, path, '..'), { recursive: true })
+      writeFileSync(join(root, path), text)
+    }
+    return root
+  }
+
+  it('scripts/、tests/ 里只有定额表里的合成凭据夹具提到凭据文件，且不超过定额', () => {
+    expect(credentialProblems(process.cwd())).toEqual([])
+  })
+
+  it('白名单外的代码文件提到凭据文件名或变量名，逐处列出文件和行号；子目录也扫，非代码文件不扫', () => {
+    const root = fakeRoot({
+      'scripts/a/run.sh': `#!/usr/bin/env bash\necho ok\nprintf x > "$HOMEDIR/${NAMES[0]}"\n`,
+      'tests/deep/b.spec.ts': `const file = process.env.${NAMES[1]}\n`,
+      'scripts/notes.md': `${NAMES[0]} ${NAMES[1]}\n`,
+    })
+    expect(credentialProblems(root)).toEqual(['scripts/a/run.sh:3', 'tests/deep/b.spec.ts:1'])
+  })
+
+  it('宿主补丁 YAML 给凭据服务配了凭据文件路径，也逐处列出', () => {
+    const root = fakeRoot({
+      'scripts/host-contract/creds.cordis.patch.yml': `- id: credentials\n  config:\n    path: /home/me/.dsh/${NAMES[0]}\n`,
+      'tests/fixtures/creds.yaml': `file: ${NAMES[0]}\n`,
+      'scripts/b.mts': `process.env.${NAMES[1]}\n`,
+      'tests/c.cts': `'${NAMES[0]}'\n`,
+    })
+    expect(credentialProblems(root)).toEqual(['scripts/b.mts:1', 'scripts/host-contract/creds.cordis.patch.yml:3', 'tests/c.cts:1', 'tests/fixtures/creds.yaml:1'])
+  })
+
+  it('合成凭据夹具在定额内放行，多一处就失败，列出它的全部位置并注明超了定额', () => {
+    const fixture = 'scripts/host-contract/http-fixture.ts'
+    expect(credentialProblems(fakeRoot({ [fixture]: `join(home, '${NAMES[0]}')\n` }))).toEqual([])
+    const extra = fakeRoot({ [fixture]: `join(home, '${NAMES[0]}')\nconst again = '${NAMES[0]}'\n` })
+    expect(credentialProblems(extra)).toEqual([`${fixture}:1（定额 1 处，超了要去核）`, `${fixture}:2（定额 1 处，超了要去核）`])
+  })
+})

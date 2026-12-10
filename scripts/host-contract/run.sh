@@ -25,8 +25,8 @@
 # home it saw, which must be that fake home.
 #
 #   scripts/host-contract/run.sh              run (temp dir removed on exit)
-#   HOST_SMOKE_KEEP=1 ...                     keep the temp dir (logs, DSH_HOME) — with a key set,
-#                                             the kept dir holds an owner-only .credentials.yaml
+#   HOST_SMOKE_KEEP=1 ...                     keep the temp dir (logs, DSH_HOME); the real key
+#                                             reaches the host only through its environment, never on disk
 #   DEEPSEEK_API_KEY=... ...                  enable the real-model semantic-layer cases
 #   TEST_LLM_PROVIDER=... TEST_LLM_MODEL=... TEST_LLM_API_KEY=... ...
 #                                             same cases on another provider route
@@ -34,8 +34,9 @@
 #                                             (the default on CI); quit dsh first
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-# Schema version of $DSH_HOME/.credentials.yaml understood by the pinned host
-# (refs.<NAME> holds the secret); bump alongside the pinned host if it changes.
+# Schema version of the host's credentials file understood by the pinned host
+# (refs.<NAME> holds the secret), used by the synthetic credential of the third
+# boot; bump alongside the pinned host if it changes.
 CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG="host-contract"
 . "$REPO/scripts/host-common.sh"
@@ -77,12 +78,6 @@ host_verify_client
 
 PATCH="$TMP/verify.cordis.patch.yml"
 sed "s#__VERIFY_URL__#file://$REPO/scripts/host-contract/verify-plugin.ts#" "$REPO/scripts/host-contract/verify.cordis.patch.yml" > "$PATCH"
-if [ "$MODEL_KIND" = official ]; then
-  # rc.2's credentials service does not fall back to the environment; give the
-  # isolated home its own credentials file (never copied from the real ~/.dsh).
-  ( umask 077; printf 'version: %s\nrefs:\n  DEEPSEEK_API_KEY: "%s"\nrecords: {}\n' "$CREDENTIALS_SCHEMA_VERSION" "$DEEPSEEK_API_KEY" > "$HOMEDIR/.credentials.yaml" )
-  chmod 600 "$HOMEDIR/.credentials.yaml"  # the host refuses a credentials file readable beyond its owner
-fi
 RESULTS="$TMP/results.json"
 HANDOFF="$TMP/handoff.json"
 HOME_SEEN="$TMP/home-seen.txt"

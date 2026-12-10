@@ -2,8 +2,6 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 test -n "${DEEPSEEK_API_KEY:-}" || { echo 'DEEPSEEK_API_KEY is required' >&2; exit 1; }
-# Same credentials schema as scripts/host-contract/run.sh; bump both with the pinned host.
-CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG=conflict-eval
 . "$REPO/scripts/host-common.sh"
 # After the key check above: the fake home and the exit-time check that it
@@ -13,12 +11,6 @@ trap host_cleanup EXIT
 host_stage_and_pack
 host_ensure
 host_install_plugin host
-# Serialize instead of interpolating a credential into configuration syntax.
-(umask 077; node --input-type=module - "$HOMEDIR/.credentials.yaml" "$CREDENTIALS_SCHEMA_VERSION" <<'JS'
-import { writeFileSync } from 'node:fs'
-writeFileSync(process.argv[2], JSON.stringify({ version: Number(process.argv[3]), refs: { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY }, records: {} }), { mode: 0o600 })
-JS
-)
 REPORT="$(node -e 'console.log(require("node:crypto").randomUUID() + ".json")')"
 PATCH="$TMP/eval.patch.yml"
 node --input-type=module - "$PATCH" "$REPO/scripts/conflict-eval/plugin.ts" <<'JS'
