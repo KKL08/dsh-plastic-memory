@@ -4,7 +4,7 @@ import type { KvTable } from '../kv-table.ts'
 import { isConflictKind, kindOf, type PendingDecision, type ScanCacheEntry } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import type { ScopePreread } from '../governance/scope-health.ts'
+import type { ScopeCopies, ScopePreread } from '../governance/scope-health.ts'
 import { scopeCacheKey, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { dirname, join } from 'node:path'
@@ -33,6 +33,7 @@ export async function prereadScopes(
   opts: { isReadErrorTolerated?: boolean; openDecisions?: readonly PendingDecision[] } = {},
 ): Promise<ScopePreread> {
   const read: LocatedRecord[] = []
+  const byScope = new Map<string, readonly LocatedRecord[]>()
   const quarantined = new Map<string, QuarantineEntry[]>()
   const directoryNotes: DirectoryNote[] = []
   const unread = new Set<string>()
@@ -46,6 +47,7 @@ export async function prereadScopes(
       continue
     }
     read.push(...r.records)
+    byScope.set(scopeCacheKey(scope), r.records)
     // 列得出、没读成的（断掉的链接、不是普通文件）和坏文件走同一套提示：待处理卡、扣分、体检的保守判断
     quarantined.set(scopeCacheKey(scope), [...r.quarantined, ...await classifyListedUnread(r.listedUnread ?? [])])
     // 有读不了的目录：这个作用域这次没读全。读不出的文件（坏文件、断链）规则层另有提示，不算没读全，否则这个范围永远查不全
@@ -70,8 +72,24 @@ export async function prereadScopes(
   const pending = (opts.openDecisions ?? await deps.decisions.list()).filter(e => isConflictKind(kindOf(e))
     || (kindOf(e) === 'important-pending' && e.dreamsHold?.fromKind === 'conflict'))
 
+  // 按作用域取副本：取法同单查这个作用域时的预读（可见集合内 resolveLiveFirst，以它自己的路径为提示），用时现算、每个作用域只算一次
+  const copies = new Map<string, ScopeCopies>()
+  const copiesIn = (scope: Scope): ScopeCopies => {
+    const key = scopeCacheKey(scope)
+    const hit = copies.get(key)
+    if (hit !== undefined) return hit
+    const at = { workspacePath: scope.kind === 'workspace' ? scope.workspacePath : undefined }
+    const own = byScope.get(key)
+    const visible = [...own ?? [], ...scope.kind === 'workspace' ? byScope.get(scopeCacheKey({ kind: 'global' })) ?? [] : []]
+    const pick = (records: readonly LocatedRecord[]) => new Map(resolveLiveFirst(records, at).map(l => [l.record.id, l]))
+    const made = { isRead: own !== undefined, own: pick(own ?? []), visible: pick(visible) }
+    copies.set(key, made)
+    return made
+  }
+
+  // 取代链引用从每个作用域各自那份在用记录收集：同 id 在别处还有一份、折叠时留下的是别处那份时，这个作用域自己那份的引用也要定位到
   const refs = new Set<string>()
-  for (const r of byId.values()) if (r.status === 'active') for (const id of r.supersedes ?? []) refs.add(id)
+  for (const scope of scopes) for (const l of copiesIn(scope).own.values()) if (l.record.status === 'active') for (const id of l.record.supersedes ?? []) refs.add(id)
   for (const scope of scopes) for (const f of cache.get(scopeCacheKey(scope))?.findings ?? []) for (const id of f.memoryIds) refs.add(id)
   // 待决条目的另一方可能只剩归档（目录不进体检清单，预读不到）：触及本次作用域的条目，其成员也按 id 定位，跨作用域冲突聚合才不漏
   for (const e of pending) if (e.memoryIds.some(id => byId.has(id))) for (const id of e.memoryIds) refs.add(id)
@@ -84,10 +102,19 @@ export async function prereadScopes(
     }
   }
 
+  // 这次读到的全部副本（同作用域的多份都在），加上按 id 定位到的作用域外引用
+  const readById = new Map<string, MemoryRecord[]>()
+  for (const l of read) readById.set(l.record.id, [...readById.get(l.record.id) ?? [], l.record])
+  const copiesOf = (id: string): readonly MemoryRecord[] => {
+    const own = readById.get(id) ?? []
+    const r = byId.get(id)
+    return r !== undefined && !own.includes(r) ? [...own, r] : own
+  }
+
   const ignores = (await deps.ignores?.list()) ?? []
   const checkups = new Map(((await deps.checkups?.list()) ?? []).map(r => [r.id, r]))
   const dreams = deps.dreams === undefined ? {} : { dreamsState: await readCheckupDuties(deps.dreams), dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS }
-  return { ...dreams, byId, filePaths, pending, cache, quarantined, directoryNotes, shadowedDeleted, ignores, checkups, unreadScopes: unread }
+  return { ...dreams, byId, filePaths, copiesIn, copiesOf, pending, cache, quarantined, directoryNotes, shadowedDeleted, ignores, checkups, unreadScopes: unread }
 }
 
 /** 记忆文件路径与注入同口径（exposedPath）：name 含密钥的那份只给所在目录、文件名换成占位，其余路径遮一遍。 */

@@ -38,12 +38,18 @@ export interface IgnoredAdvice {
   memoryIds: string[]
 }
 
-/** 这条记录此刻还算数：每条记忆都在用、指纹与忽略时一致。 */
-function isStillMatching(entry: AdviceIgnore, byId: ReadonlyMap<string, MemoryRecord>): boolean {
-  return entry.memoryIds.every((id, i) => {
-    const r = byId.get(id)
-    return r?.status === 'active' && adviceFingerprint(r) === entry.fingerprints[i]
-  })
+/**
+ * 一条记忆这次读到的全部副本（同 id 在几个作用域各有一份、同一作用域有几份时都在里面）。忽略记录不带作用域，只记卡上那一份的指纹
+ * （指纹带着它所在的作用域），按任一份认：记下的那份这次读到了、没改过，同 id 别处那份的同一项建议跟着压住，不会换一份重新冒出来。
+ */
+export type CopiesOf = (id: string) => readonly MemoryRecord[]
+
+/** 这份副本和忽略时记下的指纹对得上：在用，指纹一致。 */
+const isSameAsIgnored = (r: MemoryRecord, fingerprint: string | undefined) => r.status === 'active' && adviceFingerprint(r) === fingerprint
+
+/** 这条记录此刻还算数：每条记忆都有一份在用、指纹与忽略时一致的副本。 */
+function isStillMatching(entry: AdviceIgnore, copiesOf: CopiesOf): boolean {
+  return entry.memoryIds.every((id, i) => copiesOf(id).some(r => isSameAsIgnored(r, entry.fingerprints[i])))
 }
 
 /**
@@ -53,10 +59,10 @@ function isStillMatching(entry: AdviceIgnore, byId: ReadonlyMap<string, MemoryRe
 export function applyIgnores(
   findings: readonly Finding[],
   ignores: readonly AdviceIgnore[],
-  byId: ReadonlyMap<string, MemoryRecord>,
+  copiesOf: CopiesOf,
 ): { kept: Finding[]; ignored: IgnoredAdvice[] } {
   if (ignores.length === 0) return { kept: [...findings], ignored: [] }
-  const live = new Map(ignores.filter(e => isStillMatching(e, byId)).map(e => [e.id, e]))
+  const live = new Map(ignores.filter(e => isStillMatching(e, copiesOf)).map(e => [e.id, e]))
   const ignored = new Map<string, IgnoredAdvice>()
   const kept: Finding[] = []
   for (const f of findings) {
@@ -73,20 +79,17 @@ export function applyIgnores(
 }
 
 /**
- * 清理点要删的记录：引用的记忆已不在用（删除、归档、彻底删除）或内容变了。
- * isComplete：这次读全了（没有读不出的文件、目录），byId 里没有的 id 才算真的没了；没读全时只按读到的判断。
+ * 清理点要删的记录：引用的记忆读到的副本里没有一份还在用、内容没变（同 applyIgnores 的口径）。
+ * isComplete：这次读全了（没有读不出的文件、目录）才清；没读全时记下的那份可能就在没读到的地方，一条都不清。
  * before：只清不晚于这个时刻（读记忆之前取）记下的：读的过程中别处刚按新内容忽略的，不会因为这次读到的是旧内容被清掉。
  */
 export function staleIgnores(
   ignores: readonly AdviceIgnore[],
-  byId: ReadonlyMap<string, MemoryRecord>,
+  copiesOf: CopiesOf,
   opts: { isComplete: boolean; before: number },
 ): AdviceIgnore[] {
-  return ignores.filter(e => e.ignoredAt <= opts.before && e.memoryIds.some((id, i) => {
-    const r = byId.get(id)
-    if (r === undefined) return opts.isComplete
-    return r.status !== 'active' || adviceFingerprint(r) !== e.fingerprints[i]
-  }))
+  if (!opts.isComplete) return []
+  return ignores.filter(e => e.ignoredAt <= opts.before && e.memoryIds.some((id, i) => !copiesOf(id).some(r => isSameAsIgnored(r, e.fingerprints[i]))))
 }
 
 /** 建议忽略表：治理侧只经 KvTable 一类接口读写（清理要条件删除，用 CasKvTable），不碰文件细节。 */

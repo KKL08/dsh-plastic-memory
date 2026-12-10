@@ -19,6 +19,7 @@ import { BLOAT_THRESHOLD } from '../src/governance/rule-scan.ts'
 import { type AdviceIgnore, type Finding } from '../src/governance/schema.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { RETENTION_MS } from '../src/retention.ts'
+import { adviceFingerprint } from '../src/governance/advice-ignores.ts'
 import { editFingerprint } from '../src/governance/snapshots.ts'
 import { ViewWriter, collectGlobalViews } from '../src/gui/view-writer.ts'
 import { createMemoryCommand } from '../src/gui/commands.ts'
@@ -264,6 +265,21 @@ describe('忽略与取消忽略', () => {
     ok(await e.run({ cmd: 'refresh-views' }))
     expect(await adviceOf(e)).toEqual([])
     expect(await ignoreFiles()).toHaveLength(1)
+  })
+
+  it('同 id 在两个项目都出建议卡：卡上显示的、打开的文件、忽略时记下的指纹是同一份（较新那份，体检清单里排在后面的项目也一样）', async () => {
+    const e = env()
+    // 体检清单按路径排，OTHER_WS 在前；较新的放在后面的 WS
+    await e.store.create(record({ id: 'mem_dup', name: '较旧那份', content: LONG, scope: 'workspace', workspacePath: OTHER_WS, updatedAt: 1 }))
+    await e.store.create(record({ id: 'mem_dup', name: '较新那份', content: `${LONG}z`, scope: 'workspace', workspacePath: WS, updatedAt: 2 }))
+    const newer = (await e.store.locate('mem_dup', { kind: 'workspace', workspacePath: WS }))!
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const item = (await e.pending()).items.find(i => i.kind === 'advice' && i.type === 'bloat')
+    if (item?.kind !== 'advice') throw new Error('待处理里没有 bloat:mem_dup')
+    const [shown] = item.memories
+    expect({ name: shown!.name, workspacePath: shown!.workspacePath, filePath: shown!.filePath }).toEqual({ name: '较新那份', workspacePath: WS, filePath: newer.filePath })
+    ok(await e.ignore('bloat', ['mem_dup']))
+    expect((await e.ignores.list()).map(x => x.fingerprints)).toEqual([[adviceFingerprint(newer.record)]])
   })
 
   it('卡片加载后记忆被改过（比如 agent 刚改）：回 stale，什么都不记', async () => {

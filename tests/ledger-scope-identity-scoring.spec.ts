@@ -28,6 +28,9 @@ const GLOBAL: Scope = { kind: 'global' }
 
 const inWs = (id: string, ws: string, extra: Partial<MemoryRecord> = {}) => record({ id, scope: 'workspace', workspacePath: ws, name: `${ws} ${id}`, content: `${ws} ${id}`, ...extra })
 const byIdOf = (...records: MemoryRecord[]) => new Map(records.map(r => [r.id, r]))
+/** 只有折叠 byId 的预读（成员所在的作用域都算这次没读）：跨作用域冲突聚合按 id 认成员。 */
+const prereadOf = (byId: ReadonlyMap<string, MemoryRecord>, pending: readonly PendingDecision[]) =>
+  ({ byId, filePaths: new Map<string, string>(), copiesIn: () => ({ isRead: false, own: new Map(), visible: new Map() }), pending, quarantined: new Map() })
 const conflict = (memoryIds: string[], extra: Partial<Finding> = {}): Finding =>
   ({ type: 'conflict', layer: 'semantic', severity: 'warning', memoryIds, summary: '说法对不上', suggestedAction: '裁决', ...extra })
 const entry = (memoryIds: string[], workspaces: string[] | undefined, extra: Partial<PendingDecision> = {}): PendingDecision =>
@@ -155,7 +158,7 @@ describe('P 自己的那一对裁决过、Q 同 id 那一对还没裁', () => {
 })
 
 describe('全库预读每个 id 只留一份', () => {
-  it('留下的 mem_x 是 Q 的：P 这条冲突在全库计分里身份不明、不计；P 单独体检照常计', async () => {
+  it('折叠留下的 mem_x 是 Q 的：P 这条冲突在全库计分里按 P 自己那份照计，和 P 单独体检一样', async () => {
     const e = await env()
     await e.store.create(inWs('mem_x', P))
     await e.store.create(inWs('mem_y', P))
@@ -164,8 +167,8 @@ describe('全库预读每个 id 只留一份', () => {
     await hang(e, ['mem_x', 'mem_y'], [P, P])
     const all = await prereadScopes(e.deps, [GLOBAL, AT_P, AT_Q], undefined, { isReadErrorTolerated: true })
     expect(all.byId.get('mem_x')!.workspacePath).toBe(Q)
-    expect(scoreScope(e.deps, all, AT_P, e.clock.now).semanticFindings).toEqual([])
-    expect((await healthAll(e)).rows.find(r => r.workspacePath === P)!.issueSummary).not.toContain('conflict')
+    expect(scoreScope(e.deps, all, AT_P, e.clock.now).semanticFindings.map(f => f.memoryIds)).toEqual([['mem_x', 'mem_y']])
+    expect((await healthAll(e)).rows.find(r => r.workspacePath === P)!.issueSummary).toContain('conflict 1')
     expect((await healthIn(e, P)).breakdown.semanticLayer.conflict).toBe(1)
   })
 })
@@ -241,11 +244,11 @@ describe('跨作用域冲突聚合按条目记下的两方认', () => {
     expect((await healthAll(e)).crossLayerConflicts).toEqual([{ globalId: 'mem_g', workspaces: [P, Q], decisionIds: [p.id, q.id] }])
   })
 
-  it('预读里读不到 mem_x：它不算一方，两条都不进聚合', () => {
+  it('成员所在的项目这次都没读、按 id 认：预读里读不到 mem_x 时它不算一方，两条都不进聚合', () => {
     const memoryIds = ['mem_g', 'mem_x']
     const pending = [entry(memoryIds, ['global', P]), entry(memoryIds, ['global', Q])]
-    expect(crossScopeConflicts(byIdOf(record({ id: 'mem_g' })), pending)).toEqual([])
-    expect(crossScopeConflicts(byIdOf(record({ id: 'mem_g' }), inWs('mem_x', P)), pending)).toEqual([{ globalId: 'mem_g', workspaces: [P, Q], decisionIds: pending.map(d => d.id) }])
+    expect(crossScopeConflicts(prereadOf(byIdOf(record({ id: 'mem_g' })), pending))).toEqual([])
+    expect(crossScopeConflicts(prereadOf(byIdOf(record({ id: 'mem_g' }), inWs('mem_x', P)), pending))).toEqual([{ globalId: 'mem_g', workspaces: [P, Q], decisionIds: pending.map(d => d.id) }])
   })
 })
 
@@ -256,7 +259,7 @@ describe('「几个项目另有规定」卡不进跨作用域冲突聚合', () =
       memberScanFingerprints: { [copyKey({ scopeKey: 'global', memoryId: 'mem_g' })]: 'fp' }, defaultProjects: [P, Q].map(workspace => ({ workspace, counterparts: [{ kind: 'memory' as const, quote: '' }], moreCount: 0 })),
     }
     const pending = [card, entry(['mem_g', 'mem_x'], ['global', P])]
-    expect(crossScopeConflicts(byIdOf(record({ id: 'mem_g' }), inWs('mem_x', P)), pending)).toEqual([])
+    expect(crossScopeConflicts(prereadOf(byIdOf(record({ id: 'mem_g' }), inWs('mem_x', P)), pending))).toEqual([])
   })
 })
 

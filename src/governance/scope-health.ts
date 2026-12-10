@@ -6,13 +6,13 @@ import type { AdviceIgnore, Finding, PendingDecision, ScanCacheEntry } from './s
 import { FINDING_TYPES } from './schema.ts'
 import { runRuleScan, buildMalformedFindings } from './rule-scan.ts'
 import { computeHealth, type HealthScore } from './scoring.ts'
-import { adviceFingerprint, applyIgnores, type IgnoredAdvice } from './advice-ignores.ts'
+import { adviceFingerprint, applyIgnores, type CopiesOf, type IgnoredAdvice } from './advice-ignores.ts'
 import type { DirectoryNote, LocatedRecord, QuarantineEntry } from '../storage/table.ts'
 import type { CheckupRecord } from '../storage/schema.ts'
 import { scopeKey } from '../scope.ts'
 import { lastCheckupAt } from './checkup-records.ts'
 import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
-import { scopeCacheKey, scopeOfMemory, type Scope } from '../scope.ts'
+import { sameScope, scopeCacheKey, scopeOfMemory, type Scope } from '../scope.ts'
 import { dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from './dreams-gate.ts'
 import type { DreamsState } from './dreams-records.ts'
 
@@ -80,6 +80,13 @@ export interface ScopePreread {
   byId: ReadonlyMap<string, MemoryRecord>
   /** byId 里各记录实际读到的文件（绝对路径），评分不用，GUI 视图的「打开文件」用。 */
   filePaths: ReadonlyMap<string, string>
+  /**
+   * 一个作用域这次读到的副本（见 ScopeCopies；prereadScopes 用时现算，每个作用域只算一次）。byId 每个 id 只留一份，
+   * 可能是别的作用域的同 id 副本；按作用域的计分、体检输入、视图从这里取（见 scopeView、copyAt）。
+   */
+  copiesIn: (scope: Scope) => ScopeCopies
+  /** 一条记忆这次读到的全部副本（任何状态，同作用域的多份都在），加上按 id 定位到的作用域外引用。认建议忽略用（见 CopiesOf）。 */
+  copiesOf: CopiesOf
   /** 待决账本（按 firstSeenAt 升序）。 */
   pending: readonly PendingDecision[]
   /** 语义扫描缓存，按缓存键索引。 */
@@ -96,6 +103,16 @@ export interface ScopePreread {
   checkups: ReadonlyMap<string, CheckupRecord>
   /** 这次没读全的作用域（键为 scopeCacheKey）：有读不出的文件、读不了的目录，或读取抛错（体检容忍时）。缺省都读全了。 */
   unreadScopes?: ReadonlySet<string>
+}
+
+/** 预读对一个作用域 S 读到的副本，取法同单查 S 时的预读（resolveLiveFirst，以 S 的路径为提示）。 */
+export interface ScopeCopies {
+  /** S 这次读到了（读取抛错、不在这次读取之列的没有读到）。 */
+  isRead: boolean
+  /** S 自己读到的记录，每个 id 一份（任何状态；同作用域多份取一份）。 */
+  own: ReadonlyMap<string, LocatedRecord>
+  /** S 的可见集合（项目是它自己加全局，全局只有全局）读到的记录，每个 id 一份。 */
+  visible: ReadonlyMap<string, LocatedRecord>
 }
 
 export interface ScopeHealthResult {
@@ -119,6 +136,85 @@ export interface ScopeHealthResult {
   promoteCandidates: number
 }
 
+/** 一个作用域看到的记录：每个 id 一份，和单查这个作用域时预读出的 byId、filePaths 一致（见 scopeView）。 */
+export interface ScopeView {
+  byId: ReadonlyMap<string, MemoryRecord>
+  filePaths: ReadonlyMap<string, string>
+}
+
+/** 先查本作用域取的那份（own，取出值用 pick），没有再查全库折叠的那份（rest）；只读，不拷贝底下的 Map。 */
+class OverlayMap<L, V> implements ReadonlyMap<string, V> {
+  private readonly own: ReadonlyMap<string, L>
+  private readonly pick: (l: L) => V
+  private readonly rest: ReadonlyMap<string, V>
+
+  constructor(own: ReadonlyMap<string, L>, pick: (l: L) => V, rest: ReadonlyMap<string, V>) {
+    this.own = own
+    this.pick = pick
+    this.rest = rest
+  }
+
+  get(key: string): V | undefined {
+    const l = this.own.get(key)
+    return l !== undefined ? this.pick(l) : this.rest.get(key)
+  }
+
+  has(key: string): boolean {
+    return this.own.has(key) || this.rest.has(key)
+  }
+
+  get size(): number {
+    let n = this.own.size
+    for (const key of this.rest.keys()) if (!this.own.has(key)) n++
+    return n
+  }
+
+  * entries(): MapIterator<[string, V]> {
+    for (const [key, l] of this.own) yield [key, this.pick(l)]
+    for (const e of this.rest.entries()) if (!this.own.has(e[0])) yield e
+  }
+
+  * keys(): MapIterator<string> {
+    for (const [key] of this.entries()) yield key
+  }
+
+  * values(): MapIterator<V> {
+    for (const [, value] of this.entries()) yield value
+  }
+
+  forEach(fn: (value: V, key: string, map: ReadonlyMap<string, V>) => void): void {
+    for (const [key, value] of this.entries()) fn(value, key, this)
+  }
+
+  [Symbol.iterator](): MapIterator<[string, V]> {
+    return this.entries()
+  }
+}
+
+/**
+ * 作用域 S 的视图：可见集合每个 id 取的那份（ScopeCopies.visible，取法和单查 S 时的预读相同，全库体检和单查对 S 的看法因此一致）；
+ * 可见集合里没有的 id（作用域外的引用、别的项目的记忆）退回全库折叠的 byId、filePaths。
+ */
+export function scopeView(data: Pick<ScopePreread, 'byId' | 'filePaths' | 'copiesIn'>, scope: Scope): ScopeView {
+  const { visible } = data.copiesIn(scope)
+  return {
+    byId: new OverlayMap(visible, l => l.record, data.byId),
+    filePaths: new OverlayMap(visible, l => l.filePath, data.filePaths),
+  }
+}
+
+/**
+ * 这个作用域这次读到的、这个 id 的那份（任何状态；同作用域多份取一份），按 id 定位到的作用域外引用正好记在这个作用域的也算。
+ * 没有为 undefined。给带着作用域身份的条目认成员用。
+ */
+export function copyAt(data: Pick<ScopePreread, 'byId' | 'filePaths' | 'copiesIn'>, scope: Scope, id: string): { record: MemoryRecord; filePath: string } | undefined {
+  const own = data.copiesIn(scope).own.get(id)
+  if (own !== undefined) return { record: own.record, filePath: own.filePath }
+  const r = data.byId.get(id)
+  const at = r === undefined ? undefined : scopeOfMemory(r)
+  return r !== undefined && at !== undefined && sameScope(at, scope) ? { record: r, filePath: data.filePaths.get(id)! } : undefined
+}
+
 /**
  * 按作用域健康评分的公共装配：health（单个作用域/体检表）与 scan（体检行）共用，
  * 保证两个工具对同一作用域永远算出同一个分数。
@@ -135,21 +231,23 @@ export interface ScopeHealthResult {
  * 最后剔除用户忽略的建议（指纹仍对得上的），评分公式不动；新鲜度不可忽略。
  */
 export function scoreScope(deps: ScopeHealthDeps, data: ScopePreread, scope: Scope, now: number): ScopeHealthResult {
-  const records = [...data.byId.values()].filter(r => r.status === 'active' && (scope.kind === 'global'
+  // 全程用本作用域的视图：同 id 在别的作用域也有一份时，评的是这个作用域自己那份
+  const { byId } = scopeView(data, scope)
+  const records = [...byId.values()].filter(r => r.status === 'active' && (scope.kind === 'global'
     ? r.scope === 'global'
     : r.scope === 'workspace' && r.workspacePath === scope.workspacePath))
   const liveIds = new Set(records.map(r => r.id))
 
-  const ruleScan = runRuleScan(records, id => data.byId.get(id), now)
+  const ruleScan = runRuleScan(records, id => byId.get(id), now)
   ruleScan.push(...buildMalformedFindings(data.quarantined.get(scopeCacheKey(scope)) ?? []))
 
   const cached = data.cache.get(scopeCacheKey(scope))
-  const isOpen = isConflictOpen(data.pending, scope, data.byId)
-  const alive = (id: string) => data.byId.get(id)?.status === 'active'
+  const isOpen = isConflictOpen(data.pending, scope, byId)
+  const alive = (id: string) => byId.get(id)?.status === 'active'
   // 体检之后改过的记忆，缓存里关于它的结论（重复、放错层、表述不清）已不作数，下次体检再说；冲突走账本指纹，不在此列。
   // 手改文件不动 updatedAt，靠体检时记下的指纹认出；旧缓存没有指纹，只看 updatedAt
   const editedSinceScan = (id: string) => {
-    const r = data.byId.get(id)
+    const r = byId.get(id)
     if (cached === undefined || r === undefined) return false
     const scannedFingerprint = cached.fingerprints?.[id]
     return r.updatedAt > cached.scannedAt || (scannedFingerprint !== undefined && adviceFingerprint(r) !== scannedFingerprint)
@@ -164,8 +262,8 @@ export function scoreScope(deps: ScopeHealthDeps, data: ScopePreread, scope: Sco
     if (f.type === 'conflict') return isOpen(f)
     return !f.memoryIds.some(editedSinceScan)
   })
-  const rule = applyIgnores(ruleScan, data.ignores, data.byId)
-  const semantic = applyIgnores(semanticScan, data.ignores, data.byId)
+  const rule = applyIgnores(ruleScan, data.ignores, data.copiesOf)
+  const semantic = applyIgnores(semanticScan, data.ignores, data.copiesOf)
   const ruleFindings = rule.kept
   const semanticFindings = semantic.kept
 
@@ -207,20 +305,26 @@ export function findingFingerprints(findings: readonly Finding[], byId: Readonly
  * 跨作用域冲突聚合：待决账本里 global 记忆 + workspace 记忆配对的条目，按 global id 分组，
  * 命中 ≥2 个不同 workspace 的说明该全局规则被多数项目反对，优先裁定。
  * memory_scan 体检与 memory_health 体检共用，两个工具对同一账本永远给出同一结果。
- * 两方只算在 byId 里读得到的成员（按 id 查）。认得出成员副本的条目，全局方、项目方和项目路径取条目记下的作用域：
- * 全库预读每个 id 只留一份，可能是别的项目的同 id 副本，按它认会把两个项目算成一个。缺作用域、作用域坏了的条目按 byId 里那一份认。
+ * 认得出成员副本的条目，全局方、项目方和项目路径取条目记下的作用域，成员按那个作用域这次读到的那份认（copyAt）：
+ * 全库预读每个 id 只留一份，可能是别的项目的同 id 副本，按它认会把两个项目算成一个。成员所在的作用域这次没读全
+ * （没读、读取出错、目录读不了，或有读不出的文件）时缺的那份可能就在里面，退回按 id 认。缺作用域、作用域坏了的条目按 byId 里那一份认。
  */
 export function crossScopeConflicts(
-  byId: ReadonlyMap<string, MemoryRecord>,
-  pending: readonly PendingDecision[],
+  data: Pick<ScopePreread, 'byId' | 'filePaths' | 'copiesIn' | 'pending' | 'quarantined' | 'unreadScopes'>,
 ): Array<{ globalId: string; workspaces: string[]; decisionIds: string[] }> {
+  const isReadComplete = (scope: Scope) => {
+    const key = scopeCacheKey(scope)
+    return data.copiesIn(scope).isRead && !(data.unreadScopes?.has(key) ?? false) && (data.quarantined.get(key) ?? []).length === 0
+  }
+  const isMemberRead = (m: { memoryId: string; scope: Scope }) =>
+    isReadComplete(m.scope) ? copyAt(data, m.scope, m.memoryId) !== undefined : data.byId.has(m.memoryId)
   const byGlobalId = new Map<string, { workspaces: Set<string>; decisionIds: string[] }>()
-  for (const e of pending) {
+  for (const e of data.pending) {
     const copies = entryCopies(e)
     const sides: Array<{ memoryId: string; scope: Scope | undefined }> = copies.kind === 'copies'
-      ? copies.members.filter(m => byId.has(m.memoryId)).map(m => ({ memoryId: m.memoryId, scope: m.scope }))
+      ? copies.members.filter(isMemberRead).map(m => ({ memoryId: m.memoryId, scope: m.scope }))
       : e.memoryIds.flatMap(id => {
-        const r = byId.get(id)
+        const r = data.byId.get(id)
         return r === undefined ? [] : [{ memoryId: id, scope: scopeOfMemory(r) }]
       })
     const globalSide = sides.find(s => s.scope?.kind === 'global')
