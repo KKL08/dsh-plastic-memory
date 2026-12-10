@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CROSS_WORKSPACE_COMMANDS, GUI_ERROR_CODES, OPEN_ITEM_COMMANDS, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type RequestedProposal } from '../../src/gui/contract.ts'
 import type { LocaleKey } from '../locales.ts'
-import { interpret, refuseBeforeSend, type Outcome } from './protocol.ts'
+import { hasOwnUndoText, interpret, refuseBeforeSend, type Failure, type Outcome, type UndoBlock } from './protocol.ts'
 import { SAMPLE_COMMANDS } from './test-commands.ts'
 
 const COMMANDS = Object.values(SAMPLE_COMMANDS) as MemoryCommand[]
@@ -125,6 +125,28 @@ describe('命令往返协议：命令 × 结果码', () => {
     expect(interpret(undo, blocked('changed'))).toMatchObject(local('stale', 'pending.undo.stale'))
     expect(interpret(undo, blocked('kept-third-party'))).toMatchObject(local('stale', 'pending.undo.stale'))
     expect(interpret(undo, refusal(undo, 'stale'))).toEqual(local('stale', 'pending.undo.stale'))
+  })
+
+  it('撤销被别的记忆当作依据、有记忆文件读不出：各说各的原因，点名依赖方（不止一条带总数）、说出读不出的位置，不说「之后又被改过」', () => {
+    const undo: MemoryCommand = { cmd: 'undo', decisionId: 'd1' }
+    const blocked = (undoBlock: UndoBlock) => interpret(undo, refusal(undo, 'stale', { undoBlock }))
+    const one = { memoryId: 'm1', reason: 'premise' as const, dependents: [{ id: 'm2', name: '依赖它的决定' }], dependentCount: 1 }
+    expect(blocked(one)).toEqual({ ...local('stale', 'pending.undo.premise'), params: { name: '依赖它的决定', n: 1, more: 0 }, undoBlock: one })
+    const many = { ...one, dependentCount: 4 }
+    expect(blocked(many)).toMatchObject({ detail: 'pending.undo.premiseMany', params: { name: '依赖它的决定', n: 4, more: 3 } })
+    // 只多一条：英文要用单数
+    expect(blocked({ ...one, dependentCount: 2 })).toMatchObject({ detail: 'pending.undo.premiseMany.one', params: { more: 1 } })
+    const at = { memoryId: 'm1', reason: 'unreadable' as const, path: '/root/proj' }
+    expect(blocked(at)).toEqual({ ...local('stale', 'pending.undo.unreadableAt'), params: { path: '/root/proj' }, undoBlock: at })
+    expect(blocked({ memoryId: 'm1', reason: 'unreadable' })).toEqual({ ...local('stale', 'pending.undo.unreadable'), undoBlock: { memoryId: 'm1', reason: 'unreadable' } })
+  })
+
+  it('撤销时有成员已经彻底删除：说这一条已彻底删除、撤不回来，不说「之后又被改过」，各入口也不把它换回「之后又改过」', () => {
+    const undo: MemoryCommand = { cmd: 'undo', decisionId: 'd1', op: 'op_9' }
+    const block = { op: 'op_9', memoryId: 'm1', reason: 'member-deleted' as const }
+    const failure = interpret(undo, refusal(undo, 'stale', { undoBlock: block }))
+    expect(failure).toEqual({ ...local('stale', 'pending.undo.memberDeleted'), undoBlock: block })
+    expect(hasOwnUndoText(failure as Failure)).toBe(true)
   })
 
   it('服务端没给原话：失败写结果码', () => {

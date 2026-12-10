@@ -11,6 +11,7 @@
 import { useId, useState } from 'react'
 import type { MemoryCard, ModelChange, ModelChangeState } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
+import { hasOwnUndoText } from '../command/protocol.ts'
 import { useCommandRunner } from '../command/useCommandRunner.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
@@ -60,7 +61,7 @@ export function ModelChangeLine({ session, change, kind, after, bySubject, count
     runner.run(UNDO, { cmd: 'undo', decisionId: change.decisionId }, {
       onOk() { setLocal('undone') },
       onFailed(failure) {
-        if (failure.code !== 'stale') return false
+        if (failure.code !== 'stale' || hasOwnUndoText(failure)) return false
         setLocal('changed')
         return true
       },

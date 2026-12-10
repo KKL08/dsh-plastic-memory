@@ -512,6 +512,16 @@ export function reverted(receipt: ChangeReceipt, current: MemoryRecord, before: 
   return next as MemoryRecord
 }
 
+/**
+ * 同一份记忆的这几条回执（按做的先后）整批撤完后的样子：从 current 起逆序逐个 reverted（同 firstRevertBlock 的推演），只推不核。
+ * 新建的回执推成软删。撤销路径据此按整批撤完后的样子问前提挡不挡（undo-premise.ts），不按单条回执的中间态问。
+ */
+export function revertedAll(receipts: readonly ChangeReceipt[], current: MemoryRecord, before: (receipt: ChangeReceipt) => MemoryRecord | undefined): MemoryRecord {
+  let state = current
+  for (const receipt of [...receipts].reverse()) state = reverted(receipt, state, before(receipt))
+  return state
+}
+
 /** 撤销路径在 revertBlock 之外另加的判定（「动过」口径的关系和锁，见 touched-rule.ts）：current 是推演到这一条时的现状。 */
 export type UndoRevertCheck = (receipt: ChangeReceipt, current: MemoryRecord, before: MemoryRecord | undefined) => RevertBlock | undefined
 

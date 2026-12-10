@@ -146,7 +146,7 @@ export function commandLine(args: string | null, outcome: CommandOutcome): Comma
     case 'confirm-suspected': return { state: 'ok', action, note: 'awaiting' }
     case 'handled-elsewhere': return { state: 'ok', action, note: 'elsewhere' }
     case 'ok': return { state: 'ok', action }
-    case 'failed': return { state: 'error', action, reason: handled.isLocalized ? { key: handled.detail } : firstLine(handled.detail) }
+    case 'failed': return { state: 'error', action, reason: handled.isLocalized ? { key: handled.detail, ...(handled.params !== undefined ? { params: handled.params } : {}) } : firstLine(handled.detail) }
   }
 }
 

@@ -15,6 +15,7 @@ import { Button } from '../ui/Button.tsx'
 import { EmptyState } from '../ui/EmptyState.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
 import { SecretDeleteConfirm } from '../command/confirm.tsx'
+import { hasOwnUndoText } from '../command/protocol.ts'
 import { bucketize, DELETED_BUCKETS, deletedBucketOf, MemoryGroup, useFold, type FoldMemory } from '../library/groups.tsx'
 import { FlashRow, matchesQuery, SearchBox, useFlashTarget, useRowActions, useTypeLabel, ViewMessage } from '../library/shared.tsx'
 
@@ -133,10 +134,13 @@ export function DeletedTab({ nav, scope, session, fold, isGovernanceEnabled = tr
                   size="sm"
                   unavailable={unavailable}
                   onClick={() => {
-                    // stale 是保留的那条之后又被改过、或冲突已重新处理：点名保留的那条，不沿用「这条记忆之后又被改过」
-                    actions.run(memory.id, { cmd: 'undo', decisionId: cause.decisionId, snapshotId: cause.snapshotId }, () => t('deleted.mergeUndone'), undefined, failure => (failure.code === 'stale'
-                      ? { kind: 'failed', code: 'stale', detail: t('deleted.undoMergeStale', { name: counterpartName(cause, names) }), isLocalized: false }
-                      : false))
+                    // stale 是保留的那条之后又被改过、或冲突已重新处理：点名保留的那条，不沿用「这条记忆之后又被改过」。
+                    // 保留的那条也在最近删除里：这一行本身就是删掉的那条，通用说法「这条记忆在最近删除里」会被读成这一行，另写一句点名保留的那条；
+                    // 其余自带说法的原因（被别的记忆当作依据、有记忆读不出）照通用失败写
+                    actions.run(memory.id, { cmd: 'undo', decisionId: cause.decisionId, snapshotId: cause.snapshotId }, () => t('deleted.mergeUndone'), undefined, failure => (failure.code !== 'stale' ? false
+                      : failure.undoBlock?.reason === 'deleted' ? { kind: 'failed', code: 'stale', detail: t('deleted.undoMergeKeeperDeleted', { name: counterpartName(cause, names) }), isLocalized: false }
+                      : hasOwnUndoText(failure) ? false
+                      : { kind: 'failed', code: 'stale', detail: t('deleted.undoMergeStale', { name: counterpartName(cause, names) }), isLocalized: false }))
                   }}
                 >
                   {t('deleted.undoMerge')}

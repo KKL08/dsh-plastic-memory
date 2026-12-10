@@ -1507,6 +1507,24 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     expect(hasRow(DRAFT.content)).toBe(false)
   })
 
+  const blockedUndo = (undoBlock: Record<string, unknown>) => () => ({ ok: false, cmd: 'undo', code: 'stale', detail: 'x', undoBlock }) as MemoryCommandResult
+  const blockedCases: Array<[string, Record<string, unknown>, string]> = [
+    ['被别的记忆当作依据', { memoryId: 'c2', reason: 'premise', dependents: [{ id: 'm9', name: '依赖它的决定' }], dependentCount: 1 }, '「依赖它的决定」把这条记忆现在的内容当作依据，撤销会让它的依据对不上，没有撤销。'],
+    ['有记忆读不出', { memoryId: 'c2', reason: 'unreadable', path: '/root/proj' }, '有记忆读不出（/root/proj），查不全哪些记忆把这条当作依据，没有撤销。把读不出的地方修好后再撤。'],
+    ['改写的那条在最近删除里', { memoryId: 'c2', reason: 'deleted' }, '「提交前检查」在最近删除里，恢复后才能撤销这次整理，没有撤销。'],
+  ]
+  for (const [label, undoBlock, text] of blockedCases) {
+    it(`撤销全部被挡住（${label}）：不说之后又被改过，原位写明原因，结果条和「撤销全部」都留着`, async () => {
+      setup({ undo: blockedUndo(undoBlock) })
+      await toApply()
+      await applyAll()
+      await act(async () => { fireEvent.click(within(resultBar()!).getByRole('button', { name: '撤销全部' })) })
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+      expect(within(resultBar()!).queryByText('有记忆之后又被改过，没法一起撤销')).toBeNull()
+      expect(within(resultBar()!).getByRole('button', { name: '撤销全部' })).toBeInTheDocument()
+    })
+  }
+
   it('有记忆之后又被改过（stale）：整批不动，结果条写明「没法一起撤销」，不再给撤销', async () => {
     setup({ undo: () => ({ ok: false, cmd: 'undo', code: 'stale', detail: '有记忆之后又被改过' }) })
     await toApply()

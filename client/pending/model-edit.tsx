@@ -40,7 +40,7 @@ export function modelFailureOf(command: MemoryCommand, r: Extract<ExecutionResul
   if (r.code === 'llm-failed') return t(LLM_FAILURE_KEYS[r.code], { detail: r.detail ?? '' })
   const outcome = interpret(command, r)
   if (outcome.kind !== 'failed') return t('command.failed', { detail: r.detail ?? r.code })
-  return outcome.isLocalized ? t(outcome.detail) : t('command.failed', { detail: outcome.detail })
+  return outcome.isLocalized ? t(outcome.detail, outcome.params) : t('command.failed', { detail: outcome.detail })
 }
 
 /** 拿到模型名写全句；会话没有模型写原因；还在问或没给名字只写后半句。 */

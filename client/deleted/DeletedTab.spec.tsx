@@ -220,6 +220,26 @@ describe('最近删除', () => {
     expect(within(row).getByRole('button', { name: '恢复' })).not.toHaveAttribute('aria-disabled')
   })
 
+  it('撤销融合时保留的那条也在最近删除里：点名保留的那条，说先恢复它，不说之后又被改过', async () => {
+    const view: DeletedView = { version: GUI_VIEW_VERSION, items: [{ ...ruledB, cause: { decisionId: 'pd2', verdict: 'plan-applied', counterpartId: 'm9', snapshotId: 'snap2' } }] }
+    const gateway = createFakeGateway({ views: { deleted: view, library }, respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: 'x', undoBlock: { memoryId: 'm9', reason: 'deleted' } }) })
+    renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    const row = rowOf('缩进用 tab')
+    await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '撤销本次融合' })) })
+    expect(screen.getByRole('alert')).toHaveTextContent('「postgres-in-tests」也在最近删除里，先恢复它才能撤销本次融合。')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('之后又被改过')
+  })
+
+  it('撤销融合时有文件读不出：照通用失败说出读不出的位置，不说保留的那条之后又被改过', async () => {
+    const view: DeletedView = { version: GUI_VIEW_VERSION, items: [{ ...ruledB, cause: { decisionId: 'pd2', verdict: 'plan-applied', counterpartId: 'm9', snapshotId: 'snap2' } }] }
+    const gateway = createFakeGateway({ views: { deleted: view, library }, respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: 'x', undoBlock: { memoryId: 'm9', reason: 'unreadable', path: '/root/proj' } }) })
+    renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    const row = rowOf('缩进用 tab')
+    await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '撤销本次融合' })) })
+    expect(screen.getByRole('alert')).toHaveTextContent('有记忆读不出（/root/proj），查不全哪些记忆把这条当作依据，没有撤销。把读不出的地方修好后再撤。')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('postgres-in-tests')
+  })
+
   it('新的替换旧的时删掉的旧那条：来源写被哪条替换，提示恢复等于撤销整次新的替换旧的、这一对回到处理；不给「撤销本次融合」；恢复成功照这个说', async () => {
     const view: DeletedView = { version: GUI_VIEW_VERSION, items: [{ ...ruledB, cause: { decisionId: 'pd3', verdict: 'as-versions', counterpartId: 'm9' } }] }
     const gateway = createFakeGateway({ views: { deleted: view, library }, respond: command => ({ ok: true, cmd: command.cmd, memoryIds: ['d3'], decisionId: 'pd3' }) })

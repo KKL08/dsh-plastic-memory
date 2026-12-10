@@ -254,7 +254,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
     runner.run(key, { cmd: 'undo', decisionId: run.entryId, op }, {
       onOk: () => { setUndoneKeys(prev => new Set(prev).add(key)); onChanged() },
       onFailed: (failure) => failure.code === 'stale'
-        ? { kind: 'failed', code: 'stale', detail: staleText(t, failure.undoBlock?.reason, nameOf(t, run, memoryId)), isLocalized: false }
+        ? { kind: 'failed', code: 'stale', detail: staleText(t, failure.undoBlock, nameOf(t, run, memoryId)), isLocalized: false }
         : failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'dreams.runs.undo.busy', isLocalized: true } : false,
     })
   }
@@ -615,17 +615,46 @@ function topicsText(t: Translate, topics: readonly string[]): string {
 
 const opKey = (entryId: string, op: string) => `op|${entryId}|${op}`
 
-/** 逐项撤销回 stale 时的说法：挡住它的原因（服务端带了的话）在最近删除里、有记忆已彻底删除另写，其余说之后又改过。 */
-function staleText(t: Translate, reason: UndoBlock['reason'] | undefined, name: string): string {
-  return reason === 'deleted' ? t('dreams.runs.undo.deleted', { name }) : reason === 'member-deleted' ? t('dreams.runs.memberDeleted')
-    : t('dreams.runs.undo.stale', { name })
+/**
+ * 逐项撤销回 stale 时的说法：挡住它的原因（服务端带了的话）在最近删除里、有记忆已彻底删除、被别的记忆当作依据、有文件读不出另写，
+ * 其余说之后又改过。
+ */
+function staleText(t: Translate, block: UndoBlock | undefined, name: string): string {
+  switch (block?.reason) {
+    case 'deleted': return t('dreams.runs.undo.deleted', { name })
+    case 'member-deleted': return t('dreams.runs.memberDeleted')
+    case 'premise': return t('dreams.runs.undo.premise', { name, who: dependentsText(t, block) })
+    case 'unreadable': return t('dreams.runs.undo.unreadable', { name, where: unreadableAt(t, block) })
+    default: return t('dreams.runs.undo.stale', { name })
+  }
 }
 
+/** 把它当作依据的记忆：点名第一条，不止一条时带总数。 */
+function dependentsText(t: Translate, block: UndoBlock): string {
+  const name = block.dependents![0]!.name
+  const n = block.dependentCount!
+  if (n === 1) return t('dreams.runs.dependents.one', { name })
+  // 只多一条另用一句：英文要用单数
+  return t(n === 2 ? 'dreams.runs.dependents.many.one' : 'dreams.runs.dependents.many', { name, n: formatNumber(n), more: formatNumber(n - 1) })
+}
+
+/** 读不出的位置（服务端查到了才有）。 */
+const unreadableAt = (t: Translate, block: UndoBlock) => (block.path === undefined ? '' : t('dreams.runs.unreadableAt', { path: block.path }))
+
+const BLOCKED_KEYS = {
+  'changed': 'dreams.runs.undoAll.blocked.changed',
+  'expired': 'dreams.runs.undoAll.blocked.expired',
+  'kept-third-party': 'dreams.runs.undoAll.blocked.kept',
+  'deleted': 'dreams.runs.undoAll.blocked.deleted',
+  'premise': 'dreams.runs.undoAll.blocked.premise',
+  'unreadable': 'dreams.runs.undoAll.blocked.unreadable',
+  'member-deleted': 'dreams.runs.undoAll.blocked.memberDeleted',
+} as const satisfies Record<UndoBlock['reason'], LocaleKey>
+
 function blockedText(t: Translate, block: UndoBlock, name: string, retentionDays: number, onPick: () => void): ReactNode {
-  const key: LocaleKey = block.reason === 'changed' ? 'dreams.runs.undoAll.blocked.changed'
-    : block.reason === 'expired' ? 'dreams.runs.undoAll.blocked.expired'
-      : block.reason === 'deleted' ? 'dreams.runs.undoAll.blocked.deleted' : 'dreams.runs.undoAll.blocked.kept'
-  const [before, after] = t(key, { name: '\u0000', n: formatNumber(retentionDays) }).split('\u0000')
+  const key: LocaleKey = BLOCKED_KEYS[block.reason]
+  const extra: Record<string, string> = block.reason === 'premise' ? { who: dependentsText(t, block) } : block.reason === 'unreadable' ? { where: unreadableAt(t, block) } : {}
+  const [before, after] = t(key, { name: '\u0000', n: formatNumber(retentionDays), ...extra }).split('\u0000')
   return (
     <>
       {before}

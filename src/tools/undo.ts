@@ -19,7 +19,8 @@ import { layerOf } from '../storage/history.ts'
 import type { RecoveredVersionReceipt } from '../governance/schema.ts'
 import { hasDropped, linksOutside, restoreLinks, withoutLinks, type DroppedLinks } from '../links.ts'
 import { hasPendingReceipts, receiptsOfEntry, revertChange, settleOpenGroups, withdrawVersion } from './changeset.ts'
-import { firstRevertBlock, type ChangeReceipt } from '../governance/changeset.ts'
+import { copyKey, firstRevertBlock, revertedAll, type ChangeReceipt } from '../governance/changeset.ts'
+import { premiseBlockOf, type PremiseBlock } from './undo-premise.ts'
 import { crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
 
 export interface UndoDeps {
@@ -46,17 +47,26 @@ export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale
  * resettled：条目撤销后又重新结清过，已不是调用方看到的那次（改前快照对不上）；expired：改前快照已过保留窗口；
  * changed：目标之后被改过、删掉或搬走，什么都没动；redacted：目标之后含密钥被物理删除；kept-third-party：合并撤销写了一条之后停下，
  * 那一条已被第三方改过，没有写回，停在第三方的版本；member-deleted：记忆梦境的这一组有记忆已彻底删除，撤不了，什么都没动；
- * deleted：目标此刻在最近删除里（期望状态本来就是已删的不算），恢复后才能撤，什么都没动。
+ * deleted：目标此刻在最近删除里（期望状态本来就是已删的不算），恢复后才能撤，什么都没动；premise：有在用的记忆把目标现在这一版记成了依据，
+ * 撤销会让它对不上或够不着，什么都没动；unreadable：有记忆文件读不出，查不全有没有这样的依赖方，什么都没动（见 undo-premise.ts）。
  */
-export type UndoReason = 'no-entry' | 'undone' | 'resettled' | 'expired' | 'changed' | 'redacted' | 'kept-third-party' | 'member-deleted' | 'deleted'
+export type UndoReason = 'no-entry' | 'undone' | 'resettled' | 'expired' | 'changed' | 'redacted' | 'kept-third-party' | 'member-deleted' | 'deleted' | 'premise' | 'unreadable'
 
 /**
  * 撤销被挡在哪条记忆、为什么（所有撤销入口的失败都带，界面按 reason 选说法）：memoryId 是挡住的那条；op 是挡住的那条回执，
  * 按回执撤的（记忆梦境、变更集）才有。reason 里 changed 是之后又改过、删掉或搬走，expired 是改前快照已过保留期，
  * kept-third-party 是逐条还原到它时被别处抢先改了（已还原的停在那里），member-deleted 是记忆梦境的这一组有记忆已彻底删除，
- * deleted 是它此刻在最近删除里。
+ * deleted 是它此刻在最近删除里，premise 是有在用的记忆把它现在这一版记成了依据（dependents 点名前几条、dependentCount 是总数），
+ * unreadable 是有记忆文件读不出、查不全依赖方（path 是读不出的目录或文件）。
  */
-export interface UndoBlock { op?: string; memoryId: string; reason: 'changed' | 'expired' | 'kept-third-party' | 'member-deleted' | 'deleted' }
+export interface UndoBlock {
+  op?: string
+  memoryId: string
+  reason: 'changed' | 'expired' | 'kept-third-party' | 'member-deleted' | 'deleted' | 'premise' | 'unreadable'
+  dependents?: Array<{ id: string; name: string }>
+  dependentCount?: number
+  path?: string
+}
 
 export type UndoError = { kind: 'error'; code: UndoErrorCode; reason?: UndoReason; rejected?: CrossWorkspaceRejection[]; undoBlock?: UndoBlock; writeFailure?: RuleEditWriteFailure; message: string }
 /** skipped：整理索引的撤销里，之后又被改过、没撤的操作数；它们的回执留在条目上。 */
@@ -82,6 +92,30 @@ const inRecentlyDeleted = (id: string): UndoError => ({ ...error('stale', `记�
 /** 撤不了时按目标此刻的样子给原因：在最近删除里（期望状态不是已删的）回 deleted，其余回 changed。 */
 const blockedOn = (id: string, current: MemoryRecord | undefined, expected?: MemoryRecord['status']) =>
   (current?.status === 'deleted' && expected !== 'deleted' ? inRecentlyDeleted(id) : changed(id))
+/** 撤销会让依赖方的依据对不上，或查不全依赖方（见 premiseBlockOf）；op 是按回执撤时挡住的那条回执。 */
+function premiseBlocked(block: PremiseBlock, op?: string): UndoError {
+  const at = { ...(op !== undefined ? { op } : {}), memoryId: block.memoryId }
+  if (block.reason === 'unreadable') {
+    const where = block.path === undefined ? '' : `（${block.path}）`
+    return { ...error('stale', `有记忆文件读不出${where}，查不全哪些记忆把 ${block.memoryId} 当作依据，修好之前不能撤销，未做任何改动`, 'unreadable'), undoBlock: { ...at, reason: 'unreadable', ...(block.path !== undefined ? { path: block.path } : {}) } }
+  }
+  const names = block.dependents.map(d => `「${d.name}」`).join('、')
+  const more = block.dependentCount > block.dependents.length ? `等 ${block.dependentCount} 条记忆` : ''
+  return {
+    ...error('stale', `${names}${more}把记忆 ${block.memoryId} 现在这一版当作依据，撤销会让${block.dependentCount > 1 ? '它们' : '它'}的依据对不上，未做任何改动`, 'premise'),
+    undoBlock: { ...at, reason: 'premise', dependents: block.dependents, dependentCount: block.dependentCount },
+  }
+}
+
+/** 按快照写回的几条：逐条问前提挡不挡（now 是此刻的样子，after 是写回的那份），挡住就返回错误。 */
+async function premiseGuard(store: MemoryStore, pairs: ReadonlyArray<readonly [MemoryRecord | undefined, MemoryRecord]>): Promise<UndoError | undefined> {
+  for (const [now, after] of pairs) {
+    const block = await premiseBlockOf(store, now, after)
+    if (block !== undefined) return premiseBlocked(block)
+  }
+  return undefined
+}
+
 const crossWorkspace = (rejected: CrossWorkspaceRejection[]): UndoError => ({ kind: 'error', code: 'cross-workspace', rejected, message: crossWorkspaceNote(rejected, []) })
 
 const GLOBAL: Scope = { kind: 'global' }
@@ -458,13 +492,29 @@ async function revertReceipts(
   }
   const reopenBlock = await afterPrecheck?.()
   if (reopenBlock !== undefined) return reopenBlock
+  // 前提按整批撤完后的样子算：每份记忆从它此刻的样子推到这批撤完，问一次；挡住时报这份记忆在这批里的最后一条回执
+  const byCopy = new Map<string, ChangeReceipt[]>()
+  for (const receipt of receipts) {
+    const key = copyKey(receipt)
+    byCopy.set(key, [...(byCopy.get(key) ?? []), receipt])
+  }
+  const afterAll = (own: readonly ChangeReceipt[], current: MemoryRecord) => revertedAll(own, current, r => befores.get(r.op))
+  for (const own of byCopy.values()) {
+    const current = currents.get(keyOf(own[0]!))!
+    const premise = await premiseBlockOf(deps.store, current, afterAll(own, current))
+    if (premise !== undefined) return premiseBlocked(premise, own.at(-1)!.op)
+  }
   const restored: string[] = []
   const reverted = new Set<ChangeReceipt>()
   for (const receipt of [...receipts].reverse()) {
-    const r = await revertChange(entry.id, receipt, { undoCheck: touched }, deps)
+    // 段内只复核这份记忆的最后一条回执（逆序第一条）：拿段内读到的现状推到整批撤完
+    const own = byCopy.get(copyKey(receipt))!
+    const premiseCheck = own.at(-1) === receipt ? (current: MemoryRecord) => premiseBlockOf(deps.store, current, afterAll(own, current)) : undefined
+    const r = await revertChange(entry.id, receipt, { undoCheck: touched, ...(premiseCheck !== undefined ? { premiseCheck } : {}) }, deps)
     if (r.kind !== 'reverted') {
-      // 段内复核时撞上刚被软删的：什么都还没写就照实说在最近删除里
-      const blocked = restored.length > 0 ? changed(receipt.memoryId, 'kept-third-party') : r.block === 'deleted' ? inRecentlyDeleted(receipt.memoryId) : changed(receipt.memoryId)
+      // 段内复核时撞上刚被软删的、刚被记成依据的：什么都还没写就照实说原因
+      const blocked = restored.length > 0 ? changed(receipt.memoryId, 'kept-third-party')
+        : r.block === 'premise' ? premiseBlocked(r.premise) : r.block === 'deleted' ? inRecentlyDeleted(receipt.memoryId) : changed(receipt.memoryId)
       return { ...blocked, undoBlock: { ...blocked.undoBlock!, op: receipt.op } }
     }
     reverted.add(receipt)
@@ -540,6 +590,8 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
     const current = copies.get(rec.id)?.current
     if (current !== undefined && matchOwnWrite(current, expected.get(rec.id), rec) === undefined) return changed(rec.id)
   }
+  const premise = await premiseGuard(deps.store, records.map(rec => [copies.get(rec.id)?.current, rec] as const))
+  if (premise !== undefined) return premise
   const now = deps.now ?? Date.now
   // 写入那一刻锁内看到的现状：补偿退回它，而不是预检读到的那份（其间别处原样恢复、软删的不被冲掉）
   const seen = new Map<string, MemoryRecord | undefined>()
@@ -563,8 +615,10 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
   try {
     for (const rec of order) {
       inFlight = rec
-      // 主条的历史版本和记忆文件在同一个写入段里动：别的写入插不进两步中间
+      // 主条的历史版本和记忆文件在同一个写入段里动：别的写入插不进两步中间。前提在同一段里再核一次，预检之后才记下的依据也挡得住
       const r = await deps.store.writeSection(async () => {
+        const premise = await premiseGuard(deps.store, [[await locateCopy(deps.store, rec.id, scopeAt(rec.workspacePath)), rec]])
+        if (premise !== undefined) return premise
         if (rec === main) putVersionBack = await withdrawVersion(deps.store, rec, snapshot.id, deps.log)
         const restored = await deps.snapshots.restore(snapshot, [rec.id], deps.store, { target: 'exact', overwrite: isOwn(rec), asWritten, now })
         // 没恢复成：版本在同一段里放回去，别的写入看不到缺了它的那一刻
@@ -574,6 +628,10 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
         }
         return restored
       })
+      if ('kind' in r) {
+        const isAnyKept = await withdraw(written, seen, deps.store)
+        return isAnyKept ? changed(rec.id, 'kept-third-party') : r
+      }
       if (r.restored.length === 0) {
         const isAnyKept = await withdraw(written, seen, deps.store)
         return changed(rec.id, r.redacted.length > 0 ? 'redacted' : isAnyKept ? 'kept-third-party' : 'changed')
@@ -657,6 +715,11 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
       if (promoted?.status !== 'active' || promotedMatch(promoted) === undefined) return blockedOn(id, promoted)
     }
   }
+  // 恢复前各条此刻的样子：撤销提升是全局那份，其余是快照里那个作用域的
+  const nowOf = (rec: SnapshotRecord) => locateCopy(deps.store, rec.id, isPromote ? GLOBAL : scopeAt(rec.workspacePath))
+  const premiseOf = async () => premiseGuard(deps.store, await Promise.all(records.map(async rec => [await nowOf(rec), rec] as const)))
+  const premise = await premiseOf()
+  if (premise !== undefined) return premise
   let restored: string[] = []
   const stillOutside: Array<{ id: string } & DroppedLinks> = []
   if (snapshot !== undefined) {
@@ -667,6 +730,9 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
     // 提升之后只改了不算动过的字段（档位）的：写回原位、这几个字段保留现状的
     const asWritten = isPromote ? (rec: SnapshotRecord, cur: MemoryRecord) => writtenBack(rec, cur, promotedMatch(cur)) : undefined
     const r = await deps.store.writeSection(async () => {
+      // 前提在写回的同一段里再核一次：预检之后才记下的依据也挡得住
+      const premise = await premiseOf()
+      if (premise !== undefined) return premise
       // 撤销提升：快照里的关联和前提随作用域回到原项目，按原项目重验一次。期间被指向的记忆搬去了别的项目，这条就够不着了，去掉并列出
       const back = isPromote ? { ...snapshot, data: await Promise.all(snapshot.data.map(async (rec) => {
         const home = targets.includes(rec.id) ? scopeOfMemory(rec) : undefined
@@ -678,6 +744,7 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
       })) } : snapshot
       return deps.snapshots.restore(back, targets, deps.store, { target, overwrite, ...(asWritten !== undefined ? { asWritten } : {}), now: deps.now ?? Date.now })
     })
+    if ('kind' in r) return r
     if (r.skipped.length > 0) return changed(r.skipped[0]!, r.redacted.length > 0 ? 'redacted' : 'changed')
     restored = r.restored
   }

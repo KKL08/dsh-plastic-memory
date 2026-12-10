@@ -2108,10 +2108,18 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     /**
      * undo 被挡住时挡在哪条记忆、为什么（所有撤销入口都带，界面按 reason 选说法）。changed 之后又改过，expired 改前版本过了保留期，
      * kept-third-party 逐条还原到它时被别处抢先改了，deleted 这条此刻在最近删除里（恢复后才能撤），member-deleted 记忆梦境的这一组
-     * 有记忆已彻底删除（整批撤销时是剩下的组都这样，一组都撤不了）。op 是挡住的那条回执，按回执撤的（记忆梦境、变更集）才有：
-     * 记忆梦境的界面据此说明卡在哪一项、可以先逐项撤其余的。
+     * 有记忆已彻底删除（整批撤销时是剩下的组都这样，一组都撤不了），premise 有在用的记忆把它现在这一版记成了依据、撤销会让那些记忆的依据对不上
+     * （dependents 点名前几条、dependentCount 是总数），unreadable 有记忆文件读不出、查不全有没有这样的记忆（path 是读不出的目录或文件）。
+     * op 是挡住的那条回执，按回执撤的（记忆梦境、变更集）才有：记忆梦境的界面据此说明卡在哪一项、可以先逐项撤其余的。
      */
-    undoBlock: z.object({ op: z.string().optional(), memoryId: z.string(), reason: z.enum(['changed', 'expired', 'kept-third-party', 'member-deleted', 'deleted']) }).optional(),
+    undoBlock: z.object({
+      op: z.string().optional(),
+      memoryId: z.string(),
+      reason: z.enum(['changed', 'expired', 'kept-third-party', 'member-deleted', 'deleted', 'premise', 'unreadable']),
+      dependents: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
+      dependentCount: z.number().optional(),
+      path: z.string().optional(),
+    }).optional(),
     /** apply-rule-edit 的 stale：凭据不存在、过期或用过（含换了执行实例），界面可以重新准备；不带时是内容、来源或依据失效。 */
     isCredentialLost: z.literal(true).optional(),
     /** not-editable：那一句不能改的原因。 */

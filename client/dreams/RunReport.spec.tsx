@@ -96,6 +96,18 @@ describe('每次运行的状态', () => {
     expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op1' })
   })
 
+  it('英文界面：依赖方只多一条时用单数，多条时用复数', async () => {
+    const premise = (dependentCount: number): MemoryCommandResult => ({ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'premise', dependents: [{ id: 'm9', name: 'Deploy plan' }], dependentCount } })
+    const cases: Array<[number, string]> = [[2, '"Deploy plan" and 1 other memory,'], [4, '"Deploy plan" and 3 other memories,']]
+    for (const [n, text] of cases) {
+      const { unmount } = renderDreams({ locale: 'en', report: reportResult([run({ changes: [change()], names })]), respond: c => c.cmd === 'undo' ? premise(n) : undefined })
+      const region = await screen.findByRole('region', { name: 'Runs' })
+      fireEvent.click(await within(region).findByRole('button', { name: 'Undo' }))
+      expect(await within(region).findByRole('alert')).toHaveTextContent(text)
+      unmount()
+    }
+  })
+
   it('整批撤销没撤完：英文界面同样写明', async () => {
     renderDreams({ locale: 'en', report: reportResult([run({ state: 'finished', undoneAt: NOW, isUndoIncomplete: true, changes: [change()], names })]) })
     const region = await screen.findByRole('region', { name: 'Runs' })
@@ -215,6 +227,12 @@ describe('逐项', () => {
     const cases: Array<[MemoryCommandResult, string]> = [
       [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'deleted' } }, '「包管理」在最近删除里，恢复后才能撤销，没有撤。'],
       [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'member-deleted' } }, '其中一条记忆已经彻底删除，这组不能撤销。'],
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'premise', dependents: [{ id: 'm9', name: '依赖它的决定' }], dependentCount: 1 } },
+        '「依赖它的决定」把「包管理」现在的内容当作依据，撤销会让依据对不上，没有撤。'],
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'premise', dependents: [{ id: 'm9', name: '依赖它的决定' }], dependentCount: 4 } },
+        '「依赖它的决定」等 4 条记忆把「包管理」现在的内容当作依据，撤销会让依据对不上，没有撤。'],
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'unreadable', path: '/root/proj' } },
+        '有记忆读不出（/root/proj），查不全哪些记忆把「包管理」当作依据，没有撤。把读不出的地方修好后再撤。'],
     ]
     for (const [result, text] of cases) {
       const { unmount } = renderDreams({ report: reportResult([run({ changes: [change()], names })]), respond: c => c.cmd === 'undo' ? result : undefined })
@@ -568,10 +586,15 @@ describe('整批撤销', () => {
     ['expired', '没有撤：「提交信息」的改前版本已超过 14 天。可以先逐项撤其余的。'],
     ['kept-third-party', '没有撤：「提交信息」刚在别处又改过。可以先逐项撤其余的。'],
     ['deleted', '没有撤：「提交信息」在最近删除里，恢复后才能撤销。可以先逐项撤其余的。'],
+    ['premise', '没有撤：「依赖它的决定」把「提交信息」现在的内容当作依据，撤销会让依据对不上。可以先逐项撤其余的。'],
+    ['unreadable', '没有撤：有记忆读不出（/root/proj），查不全哪些记忆把「提交信息」当作依据。把读不出的地方修好后再撤。'],
   ]
+  /** 前提、读不全另带依赖方和读不出的位置。 */
+  const blockExtras = (reason: UndoBlock['reason']) => (reason === 'premise' ? { dependents: [{ id: 'm9', name: '依赖它的决定' }], dependentCount: 1 }
+    : reason === 'unreadable' ? { path: '/root/proj' } : {})
   for (const [reason, text] of blocks) {
     it(`被挡住（${reason}）：说卡在哪一项，名称点了把焦点放到那一项`, async () => {
-      const blocked: MemoryCommandResult = { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op2', memoryId: 'm2', reason } }
+      const blocked: MemoryCommandResult = { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op2', memoryId: 'm2', reason, ...blockExtras(reason) } }
       renderDreams({ report: withCreate(), respond: c => c.cmd === 'undo' ? blocked : undefined })
       await waitFor(() => { expect(runs()).toHaveLength(1) })
       fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
