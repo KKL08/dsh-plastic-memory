@@ -109,7 +109,7 @@ describe('历史列表按预算收尾', () => {
     const memoryId = `mem_${'h'.repeat(2600)}`
     const versions = Array.from({ length: 15 }, (_, i) => ({ versionId: `v${String(20 - i).padStart(3, '0')}`, endedAt: new Date(T0 + (20 - i) * MINUTE).toISOString(), reason: `原因${20 - i}：${'因'.repeat(500)}` }))
     const listing = { hits: [], history: { memoryId, versions, total: 20, isComplete: true }, moreNote: '只列出最新的 15 版，要看更早的版本可以调大 limit（最多 50 版）。' }
-    const finalized = finalizeSearch(listing, { chars: 3000, threshold: { kind: 'known', chars: 3000 } }, renderSearchResult)
+    const finalized = finalizeSearch(listing, { chars: 3000, threshold: { kind: 'known', chars: 3000 }, configuredChars: 8000 }, renderSearchResult)
     const text = renderSearchResult(finalized)
     const kept = finalized.history!.versions
     expect(kept.length).toBeLessThan(15)
@@ -122,7 +122,7 @@ describe('历史列表按预算收尾', () => {
 
   it('只剩一行、只留版本标识：说明里写出来，不留空的冒号', () => {
     const memoryId = `mem_${'k'.repeat(7790)}`
-    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions: [{ versionId: 'v001', endedAt: new Date(T0).toISOString(), reason: '' }], total: 1, isComplete: true } }, { chars: 7782, threshold: { kind: 'known', chars: 8192 } }, renderSearchResult)
+    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions: [{ versionId: 'v001', endedAt: new Date(T0).toISOString(), reason: '' }], total: 1, isComplete: true } }, { chars: 7782, threshold: { kind: 'known', chars: 8192 }, configuredChars: 8000 }, renderSearchResult)
     expect(renderSearchResult(finalized).split('\n')[1]).toBe('本次输出上限 7782 字：1 个版本只留版本标识。')
   })
 
@@ -130,7 +130,7 @@ describe('历史列表按预算收尾', () => {
     // 50 版真走一遍保存要几秒：直接给收尾一个列表结果，接线由下一条真实读历史的用例验
     const memoryId = 'mem_h50'
     const versions = Array.from({ length: 50 }, (_, i) => ({ versionId: `v${String(50 - i).padStart(3, '0')}`, endedAt: new Date(T0 + (50 - i) * MINUTE).toISOString(), reason: `原因${50 - i}：${'因'.repeat(500)}` }))
-    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions, total: 50, isComplete: true } }, { chars: 7782, threshold: { kind: 'known', chars: 8192 } }, renderSearchResult)
+    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions, total: 50, isComplete: true } }, { chars: 7782, threshold: { kind: 'known', chars: 8192 }, configuredChars: 8000 }, renderSearchResult)
     const text = renderSearchResult(finalized)
     expect(points(text)).toBeLessThanOrEqual(7782)
     const kept = finalized.history!.versions
@@ -163,7 +163,7 @@ describe('历史列表按预算收尾', () => {
     // 文件名有长度上限，造不出标题行这么长的记忆：直接给收尾一个列表结果
     const memoryId = `mem_${'h'.repeat(2000)}`
     const versions = Array.from({ length: 50 }, (_, i) => ({ versionId: `v${String(50 - i).padStart(3, '0')}`, endedAt: new Date(T0 + (50 - i) * MINUTE).toISOString(), reason: `原因${50 - i}` }))
-    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions, total: 50, isComplete: true } }, { chars: 3000, threshold: { kind: 'known', chars: 3000 } }, renderSearchResult)
+    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions, total: 50, isComplete: true } }, { chars: 3000, threshold: { kind: 'known', chars: 3000 }, configuredChars: 8000 }, renderSearchResult)
     const text = renderSearchResult(finalized)
     expect(points(text)).toBeLessThanOrEqual(3000)
     const kept = finalized.history!.versions
@@ -179,7 +179,7 @@ describe('历史列表按预算收尾', () => {
     // 文件名有长度上限，造不出标题行本身就占满预算的记忆：直接给收尾一个列表结果
     const memoryId = `mem_${'q'.repeat(2950)}`
     const versions = [3, 2, 1].map(n => ({ versionId: `2026010${n}T000000000Z`, endedAt: new Date(T0 + n * MINUTE).toISOString(), reason: `原因${n}` }))
-    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions, total: 3, isComplete: true } }, { chars: 3000, threshold: { kind: 'known', chars: 3000 } }, renderSearchResult)
+    const finalized = finalizeSearch({ hits: [], history: { memoryId, versions, total: 3, isComplete: true } }, { chars: 3000, threshold: { kind: 'known', chars: 3000 }, configuredChars: 8000 }, renderSearchResult)
     const text = renderSearchResult(finalized)
     expect(finalized.history!.versions).toHaveLength(1)
     expect(text.split('\n')[0]).toBe(`记忆 ${memoryId} 的历史：共读到 3 版，给出 1 版。`)

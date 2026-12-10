@@ -83,6 +83,7 @@ import { buildSessionView } from './gui/views.ts'
 import { ACCENTS, type Accent, type SessionView } from './gui/contract.ts'
 import { SEARCH_SOURCES, type SearchSource } from './contract-codes.ts'
 import { DIALOGUE_BUDGET_DEFAULT } from './search/dialogue-format.ts'
+import { SEARCH_OUTPUT_DEFAULT_CHARS } from './tools/search-budget.ts'
 
 /**
  * 进 GUI 的字段标 `.volatile()`：插件页或 yaml 改了它们，宿主 Loader 把新值写进运行中的引用、发 `loader/volatile-update`，
@@ -132,6 +133,11 @@ export interface Config {
     queryExpansion: Volatile<boolean>
     /** 原话检索是否包含工具结果（库里只收报错和短输出）。只在查询时过滤，切换不重建对话记录库。 */
     dialogueToolResults: Volatile<boolean>
+    /**
+     * memory_search 每次输出最多多少字（码点），和宿主裁剪阈值推出的上限取较小，不低于 3000；规范化见 outputCharBudgetOf。
+     * 设置页可调 3000 到 8000，配置文件可写更大；每次检索现读，改了下一次检索生效。
+     */
+    outputCharBudget: Volatile<number>
   }
   retention: {
     /**
@@ -154,7 +160,7 @@ export interface Config {
     keepRecent: Volatile<number>
   }
   brewingDreams: {
-    /** 记忆梦境（实验）的启动条件，设置页不露，配置文件可改；改了下一轮检查生效。范围开关不在这里，在记忆根的侧表里（几个进程共用）。 */
+    /** 记忆梦境（实验）的启动条件，设置页和配置文件都可改；改了下一轮检查生效。范围开关不在这里，在记忆根的侧表里（几个进程共用）。 */
     /** 距上次做完至少隔这么多天。 */
     minIntervalDays: Volatile<number>
     /** 上次做完之后内容变了的记忆不少于这么多条才再做。 */
@@ -232,6 +238,7 @@ export const Config = z.object({
     memoryQuotes: z.boolean().default(true).volatile(),
     queryExpansion: z.boolean().default(true).volatile(),
     dialogueToolResults: z.boolean().default(false).volatile(),
+    outputCharBudget: z.number().default(SEARCH_OUTPUT_DEFAULT_CHARS).volatile(),
   }),
   retention: z.object({
     days: z.natural().min(1).default(RETENTION_DAYS_DEFAULT).volatile(),
@@ -534,6 +541,7 @@ export async function apply(ctx: Context, config: Config) {
     expansion: { isEnabled: () => config.search.queryExpansion.get(), host, selections },
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
+    outputBudget: () => config.search.outputCharBudget.get(),
     dialogue: {
       store: dialogueCatchup.readStore, catchup: dialogueCatchup, host, noReview,
       workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
@@ -588,7 +596,7 @@ export async function apply(ctx: Context, config: Config) {
         dreams, dreamsConfig: () => dreamsConfig().config,
         store, registry, decisions, cache: scanCache, ignores, checkups, autoCheckups,
         get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
-        host,
+        host, outputBudget: () => config.search.outputCharBudget.get(),
       })),
       // memory_promote：把用户确认的候选提升 global。确认由模型先调 ask_user_question 完成
       // （工具内部弹 userQuestions 会被 web 会话拒绝 "requires agent-owned session"），本工具纯执行。
