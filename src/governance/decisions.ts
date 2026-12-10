@@ -5,7 +5,7 @@ import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
 import {
-  PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
+  PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsResult, type DreamsUndoneChange, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
   type Finding, type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
   type RuleEditReceipt, type MissReason, type DefaultProject, pendingDecisionSchema,
 } from './schema.ts'
@@ -1641,6 +1641,19 @@ export class PendingDecisionsStore {
     const entry = await this.table.get(id)
     if (entry?.changes === undefined || !entry.changes.some(r => r.op === op)) return
     await this.table.put(id, { ...entry, changes: entry.changes.filter(r => r.op !== op) })
+  }
+
+  /**
+   * 记忆梦境的批次条目上记下经梦境撤销撤成的回执（一个单位一次：成组的整组，不成组的一条），按给的顺序追加；同一个回执 id 已记过的跳过。
+   * 条目已不在、不是 brewing-dreams-run 时什么都不做；读不出时报错。在写入段里调用。
+   */
+  async noteUndoneChanges(id: string, items: readonly DreamsUndoneChange[]): Promise<void> {
+    const entry = await this.readForWrite(id)
+    if (entry === undefined || entry.kind !== 'brewing-dreams-run') return
+    const list = entry.undoneChanges ?? []
+    const fresh = items.filter(item => !list.some(u => u.id === item.id))
+    if (fresh.length === 0) return
+    await this.table.put(id, { ...entry, undoneChanges: [...list, ...fresh] })
   }
 
   /** 一个组开始做之前记上（重复记不多一条）。条目已不在返回 false。在写入段里调用。 */

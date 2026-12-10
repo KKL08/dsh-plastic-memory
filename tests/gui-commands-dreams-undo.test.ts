@@ -3,10 +3,11 @@ import { chmod, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { ARCHIVE_DIR, GLOBAL_DIR, WORKSPACE_MARKER } from '../src/storage/paths.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
-import { applyChangeset } from '../src/tools/changeset.ts'
+import { applyChangeset, rollBackEntry, settleOpenGroups } from '../src/tools/changeset.ts'
 import { basisOf } from '../src/governance/changeset.ts'
 import { mergePlan, splitPlan } from '../src/governance/changeset-plans.ts'
 import type { PendingDecision } from '../src/governance/schema.ts'
+import type { PendingTable } from '../src/governance/decisions.ts'
 import { premiseDigest } from '../src/links.ts'
 import { readIndex, UNSORTED_TITLE } from '../src/topic-index.ts'
 import { allEntries, env, err, ok, NOW, root, SESSION_WS } from './helpers/gui-command-env.ts'
@@ -398,3 +399,199 @@ describe('报告预先算能不能撤', () => {
     expect(await resultOf(e, 'g1')).toMatchObject({ isUndoable: true })
   })
 })
+
+describe('撤过的项留在运行记录里', () => {
+  /**
+   * 一次梦境运行（全局）：把甲改名（不成组，o_rename），再把丙丁合并（g1）。
+   * openGroup 为真时再做半个合并组 g2（戊←己，做完第一步就断了，组的标记留在条目上）。
+   */
+  async function seedRename(e: Env, opts: { openGroup?: boolean } = {}): Promise<PendingDecision> {
+    for (const [id, name] of [['mem_a', '甲'], ['mem_c', '丙'], ['mem_d', '丁'], ['mem_e', '戊'], ['mem_f', '己']] as const) {
+      await e.store.create(record({ id, name, summary: `${name}的摘要`, content: `${name}的正文。` }))
+    }
+    const get = async (id: string) => (await e.store.get(id, {}))!
+    await e.decisions.addDreamsRun('pd_run', { summary: '记忆梦境', workspace: 'global' }, NOW)
+    const a = await get('mem_a')
+    const ops = [
+      { id: 'o_rename', kind: 'edit' as const, memoryId: 'mem_a', scopeKey: 'global', basis: [basisOf(a)], patch: { name: '甲（梦境改名）' }, expect: { name: '甲' } },
+      ...mergePlan({ group: 'g1', keeper: await get('mem_c'), merged: [await get('mem_d')], fused: { content: '丙丁合并稿。' } }),
+    ]
+    const deps = { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet }
+    await applyChangeset(ops, { entryId: 'pd_run', by: 'dreams', at: NOW, isSecretChecked: false }, deps)
+    if (opts.openGroup === true) {
+      const [first] = mergePlan({ group: 'g2', keeper: await get('mem_e'), merged: [await get('mem_f')], fused: { content: '戊己合并稿。' } })
+      const closeGroup = e.decisions.closeGroup.bind(e.decisions)
+      e.decisions.closeGroup = async () => {}
+      await applyChangeset([first!], { entryId: 'pd_run', by: 'dreams', at: NOW, isSecretChecked: false }, deps)
+      e.decisions.closeGroup = closeGroup
+      expect((await e.decisions.withOpenGroups()).find(d => d.id === 'pd_run')?.openGroups).toEqual(['g2'])
+    } else {
+      await e.store.writeSection(() => e.decisions.finishChangeRun('pd_run', { writes: [] }))
+    }
+    return (await entryOf(e))!
+  }
+  const renameOp = (entry: PendingDecision) => entry.changes!.find(c => c.id === 'o_rename')!.op
+  const name = async (e: Env, id: string) => (await e.store.get(id, {}))?.name
+
+  it('单撤一条改了名称的回执后重取报告：这一项列在撤过的项里、名字是撤后的名字，不再列在直接做了的里；账本条目上这一笔读回来字段都在', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRename(e)
+    const op = renameOp(entry)
+    expect((await runOf(e))!.names.mem_a).toBe('甲（梦境改名）')
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op }))
+    const run = (await runOf(e))!
+    expect(run.changes.map(c => c.memoryId)).toEqual(['mem_c'])
+    expect(run.undoneChanges).toEqual([{ op, ops: [op], memoryId: 'mem_a', kind: 'edit' }])
+    expect(run.names.mem_a).toBe('甲')
+    expect((await entryOf(e))!.undoneChanges).toEqual([{ id: 'o_rename', op, memoryId: 'mem_a', scopeKey: 'global', kind: 'edit', at: NOW }])
+  })
+
+  it('合并组单撤：撤过的项合成一项，ops 是整组；账本上按回执各记一笔', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRename(e)
+    const group = entry.changes!.filter(c => c.group === 'g1')
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: group[0]!.op }))
+    expect((await runOf(e))!.undoneChanges).toEqual([{ op: group[0]!.op, ops: group.map(c => c.op), memoryId: 'mem_c', kind: group[0]!.kind, group: 'g1' }])
+    expect((await entryOf(e))!.undoneChanges?.map(u => [u.op, u.group])).toEqual(group.map(c => [c.op, 'g1']))
+  })
+
+  it('条目还留着（有回看补记报告）时整批撤销：撤过的项都列出来，回看补记写下的那一组不重复列；运行标已整批撤销', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRun(e, { review: true })
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    const run = (await runOf(e))!
+    expect(run.state).toBe('undone')
+    expect(run.changes).toEqual([])
+    const g2 = entry.changes!.filter(c => c.group === 'g2')
+    expect(run.undoneChanges).toEqual([{ op: g2[0]!.op, ops: g2.map(c => c.op), memoryId: 'mem_c', kind: g2[0]!.kind, group: 'g2' }])
+    // 回看补记写下的那一行自己写已撤销
+    expect(run.review?.items[0]).toMatchObject({ id: 'r1', isUndone: true })
+  })
+
+  it('自动回滚不记：整批写入失败退回、下次运行开头撤掉半个组，条目上都没有撤过的项', async () => {
+    const e = env({ withDreams: true })
+    await seedRename(e, { openGroup: true })
+    await settleOpenGroups({ store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet }, { by: 'dreams' })
+    expect(await content(e, 'mem_e')).toBe('戊的正文。')
+    await rollBackEntry('pd_run', { by: 'dreams' }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+    expect([await name(e, 'mem_a'), await content(e, 'mem_c')]).toEqual(['甲', '丙的正文。'])
+    expect((await entryOf(e))?.undoneChanges).toBeUndefined()
+  })
+
+  it('条目带着没做完的组时用户单撤另一项：开头顺手撤掉的半个组不记，只记用户撤的那一项', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRename(e, { openGroup: true })
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
+    expect(await content(e, 'mem_e')).toBe('戊的正文。')
+    expect((await entryOf(e))!.undoneChanges?.map(u => u.id)).toEqual(['o_rename'])
+    expect((await runOf(e))!.undoneChanges?.map(u => u.memoryId)).toEqual(['mem_a'])
+  })
+
+  it('处理矛盾的组单撤后：不进撤过的项，计进这一组的 targets，改动只算旧条', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRename(e)
+    const group = entry.changes!.filter(c => c.group === 'g1')
+    await e.decisions.appendDreamsResult('pd_run', { group: 'g1', fromKind: 'conflict', change: 'state-change', newer: 'mem_c', older: 'mem_d', reason: '丙更晚', excerpts: [], at: NOW })
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: group[0]!.op }))
+    const run = (await runOf(e))!
+    expect(run.undoneChanges ?? []).toEqual([])
+    expect(run.results[0]).not.toHaveProperty('op')
+    expect(run.results[0]!.targets).toEqual([...new Set(group.map(c => c.memoryId))])
+  })
+
+  it('记撤过的那一笔写不进去：撤销照样成功，重取后这一项不再列出，日志有一条 warn', async () => {
+    const warns: unknown[][] = []
+    const log = { info() {}, warn: (...args: unknown[]) => { warns.push(args) }, error() {} }
+    const e = env({ withDreams: true, log, wrapPending: failingUndoneNotes(() => true) })
+    const entry = await seedRename(e)
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
+    expect(await name(e, 'mem_a')).toBe('甲')
+    const run = (await runOf(e))!
+    expect(run.changes.map(c => c.memoryId)).toEqual(['mem_c'])
+    expect(run.undoneChanges ?? []).toEqual([])
+    expect(warns.filter(w => String(w[0]).includes('撤过'))).toHaveLength(1)
+  })
+
+  it('整批撤销时第一笔就写不进去：其余回执照样全部撤完', async () => {
+    let failures = 1
+    const e = env({ withDreams: true, log: quiet, wrapPending: failingUndoneNotes(() => failures-- > 0) })
+    await seedRename(e)
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    expect([await name(e, 'mem_a'), await content(e, 'mem_c'), await statusOf(e, 'mem_d')]).toEqual(['甲', '丙的正文。', 'active'])
+    expect(failures).toBeLessThan(1)
+  })
+
+  it('撤过的那条记忆后来被彻底删除：这一项照列，名字表里没有它', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRename(e)
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_a', layer: G }))
+    ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_a', layer: G }))
+    const run = (await runOf(e))!
+    expect(run.undoneChanges?.map(u => u.memoryId)).toEqual(['mem_a'])
+    expect(run.names).not.toHaveProperty('mem_a')
+  })
+
+  it('下钻补写的一条单撤后重取：只由下钻那一行写已撤销，不进撤过的项', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRename(e)
+    await e.decisions.recordDrillReport('pd_run', {
+      drills: 1, archivedSessionsRead: 0, unreadable: [], proposals: [],
+      filled: [{ memoryId: 'mem_a', gap: 'missing-basis', kind: 'refine', opId: 'o_rename', excerpts: [] }],
+    })
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
+    const run = (await runOf(e))!
+    expect(run.drill?.filled[0]).toMatchObject({ opId: 'o_rename', isUndone: true })
+    expect(run.undoneChanges ?? []).toEqual([])
+    expect(run.changes.map(c => c.memoryId)).toEqual(['mem_c'])
+  })
+
+  it('回看补记写下的一条单撤后重取：只由补记那一行写已撤销，不进撤过的项', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRun(e, { review: true })
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
+    const run = (await runOf(e))!
+    expect(run.review?.items[0]).toMatchObject({ id: 'r1', isUndone: true })
+    expect(run.undoneChanges ?? []).toEqual([])
+  })
+
+  it('采纳过的下钻稿单撤后重取：只由稿那一行写已撤销，不进撤过的项', async () => {
+    const e = env({ withDreams: true })
+    await seedRename(e)
+    const a = (await e.store.get('mem_a', {}))!
+    await e.decisions.recordDrillReport('pd_run', {
+      drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [],
+      proposals: [{
+        id: 'pd_run:drill:1', state: 'open', memoryId: 'mem_a', gap: 'missing-basis', kind: 'refine', content: '甲的正文。依据：对话里说过。', reason: '对话里说过',
+        excerpts: [], basis: basisOf(a), expect: { content: a.content },
+      }],
+    })
+    const [out] = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_run', itemId: 'pd_run:drill:1', source: 'drill' }] })).reviewDrafts!
+    expect(out?.outcome).toBe('adopted')
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: out!.receiptOp! }))
+    const run = (await runOf(e))!
+    expect(run.drill?.proposals[0]).toMatchObject({ receiptOp: out!.receiptOp, isUndone: true })
+    expect(run.undoneChanges ?? []).toEqual([])
+  })
+})
+
+/** 账本表：往条目上多记撤过的项的那次写入，shouldFail 为真时抛错（模拟写入段里写不进去）。 */
+function failingUndoneNotes(shouldFail: () => boolean): (table: PendingTable) => PendingTable {
+  return failingPuts((prev, next) => (next.undoneChanges?.length ?? 0) > (prev?.undoneChanges?.length ?? 0) && shouldFail())
+}
+
+/** 账本表的其余方法原样转给真表，只拦 isFailing 为真的那几次 put。 */
+function failingPuts(isFailing: (prev: PendingDecision | undefined, next: PendingDecision) => boolean): (table: PendingTable) => PendingTable {
+  return table => new Proxy(table, {
+    get(target, key, receiver) {
+      if (key !== 'put') {
+        const value: unknown = Reflect.get(target, key, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+      return async (id: string, value: PendingDecision) => {
+        if (isFailing(await target.get(id), value)) throw new Error('账本写不进去')
+        return target.put(id, value)
+      }
+    },
+  })
+}

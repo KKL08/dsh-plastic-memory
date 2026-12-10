@@ -153,6 +153,8 @@ function stateText(t: Translate, run: DreamsRunReport, whole: WholeUndo | undefi
 }
 
 type Change = DreamsRunReport['changes'][number]
+/** 徽标和后果句要看的部分：直接做了的和撤过的项（没有撤销资格、没有改前改后）都有。 */
+type ChangeShape = Pick<Change, 'kind' | 'group' | 'ops' | 'details'>
 type Detail = NonNullable<Change['details']>[number]
 type Filled = NonNullable<DreamsRunReport['drill']>['filled'][number]
 
@@ -164,13 +166,13 @@ const FOLD_FIELDS: readonly string[] = ['name', 'summary', 'content']
 const FIELD_KINDS: readonly string[] = ['edit', 'set-validity', 'set-recall']
 
 /** 「只改了标签」：这条改动的 details 字段集合只有 tags。 */
-const isTagsOnly = (change: Change) => {
+const isTagsOnly = (change: ChangeShape) => {
   const fields = new Set(change.details?.flatMap(d => d.fields) ?? [])
   return fields.size === 1 && fields.has('tags')
 }
 
 /** 徽标按实际动作写：成组的写合并；只改了标签写已改标签；不认识的种类写已改动。 */
-function changeChip(t: Translate, change: Change): string {
+function changeChip(t: Translate, change: ChangeShape): string {
   if (change.group !== undefined) return t('dreams.change.group')
   if (change.kind === 'edit' && isTagsOnly(change)) return t('dreams.change.tags')
   return (CHANGE_KINDS as readonly string[]).includes(change.kind) ? t(`dreams.change.${change.kind as (typeof CHANGE_KINDS)[number]}`) : t('dreams.change.other')
@@ -214,10 +216,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const [isAllRows, setAllRows] = useState(false)
   const [isConfirming, setConfirming] = useState(false)
   const [flashOp, setFlashOp] = useState<string>()
-  // 这次停留里单撤做成的：重取的报告里那一项没了（矛盾组没了 op），仍按上一次见到的列着、写已撤销，名字也用那时显示的
+  // 这次停留里单撤做成的：重取前这一行先写已撤销；重取后撤过的项由报告给出（undoneChanges，矛盾组没了 op）
   const [undoneKeys, setUndoneKeys] = useState<ReadonlySet<string>>(new Set())
-  const seenChanges = useRef(new Map<string, { change: Change; name: string | undefined }>())
-  for (const c of run.changes) seenChanges.current.set(c.op, { change: c, name: run.names[c.memoryId] })
   const claimed = useRef(new Set<string>())
   const root = useRef<HTMLLIElement>(null)
   const bodyId = useId()
@@ -304,29 +304,42 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const adopted = (run.drill?.proposals ?? []).filter(p => p.receiptOp !== undefined)
   // 这次停留里被这几种行认领过的回执 op：撤完后报告里没了回执，也不再当成一条单独的改动列出来
   for (const op of [...receiptItems.map(i => i.receiptOp!), ...filled.flatMap(f => (f.receiptOp === undefined ? [] : [f.receiptOp])), ...adopted.map(p => p.receiptOp!)]) claimed.current.add(op)
-  const gone = [...seenChanges.current.values()].map(s => s.change).filter(c => undoneKeys.has(opKey(run.entryId, c.op)) && !run.changes.some(x => x.op === c.op))
-  const allChanges = [...run.changes, ...gone]
-  const detailsOf = (op: string | undefined) => (op === undefined ? [] : allChanges.find(c => (c.ops ?? [c.op]).includes(op) && c.kind === 'edit')?.details ?? [])
+  // 撤过的项：按报告列（重取后、离开再回来都在）
+  const served = run.undoneChanges ?? []
+  const detailsOf = (op: string | undefined) => (op === undefined ? [] : run.changes.find(c => (c.ops ?? [c.op]).includes(op) && c.kind === 'edit')?.details ?? [])
   const receiptRow = (key: string, op: string | undefined, memoryId: string | undefined, head: ReactNode, lines: readonly ReactNode[], details: readonly Detail[], undo: ReactNode): Row => ({
     key, ops: op === undefined ? [] : [op], memoryIds: memoryId === undefined ? [] : [memoryId], head: <span className="pm-dreams-row-text">{head}</span>, lines, details, undo,
     feedbackId: op === undefined ? undefined : opKey(run.entryId, op),
   })
   const rows: Row[] = [
-    ...allChanges.filter(c => !(c.ops ?? [c.op]).some(op => claimed.current.has(op))).map((c): Row => ({
+    ...run.changes.filter(c => !(c.ops ?? [c.op]).some(op => claimed.current.has(op))).map((c): Row => ({
       key: `c|${c.op}`, ops: c.ops ?? [c.op], memoryIds: [c.memoryId],
       head: (
         <>
           <Chip variant="result">{changeChip(t, c)}</Chip>
-          <span className="pm-dreams-row-text">{t('dreams.quoted', { text: seenChanges.current.get(c.op)?.name ?? t('dreams.runs.gone') })}</span>
+          <span className="pm-dreams-row-text">{t('dreams.quoted', { text: run.names[c.memoryId] ?? t('dreams.runs.gone') })}</span>
         </>
       ),
       lines: changeLines(t, c, now), details: c.kind === 'edit' ? foldDetails(c.details ?? []) : [],
       undo: undoSlot(c.op, c.memoryId, c.blockReason), feedbackId: opKey(run.entryId, c.op),
     })),
+    // 撤过的不进能撤的判断、整批撤销的新建条数，只进清单和概要的计数：这一行说的是这次运行做过什么
+    ...served.map((u): Row => ({
+      key: `c|${u.op}`, ops: u.ops, memoryIds: [u.memoryId],
+      head: (
+        <>
+          <Chip variant="result">{changeChip(t, u)}</Chip>
+          <span className="pm-dreams-row-text">{t('dreams.quoted', { text: run.names[u.memoryId] ?? t('dreams.runs.gone') })}</span>
+        </>
+      ),
+      lines: changeLines(t, u, now), details: [],
+      // 整批撤销过的只在标题写一次
+      undo: isUndone ? null : doneChip, feedbackId: opKey(run.entryId, u.op),
+    })),
     ...run.results.map((r): Row => {
       // 按组记：撤过的组重取后没有 op
       const key = `group|${run.entryId}|${r.group}`
-      // 实际改到的记忆：服务端按回执给
+      // 实际改到的记忆：服务端按回执给（组撤完了按记下的撤过的给）
       const targets = r.targets ?? []
       return {
         key, ops: r.ops ?? (r.op === undefined ? [] : [r.op]), memoryIds: targets,
@@ -375,7 +388,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const drafts = draftsOf(run).filter(isActionableDraft).length
   const changedMemories = new Set(rows.flatMap(r => r.memoryIds)).size
   const summary = [
-    changedMemories > 0 ? t('dreams.runs.summary.changes', { n: formatNumber(changedMemories) }) : '',
+    // 整批撤销过的运行：改动都撤了，写撤销了几条，不写改了几条（读起来像改动还在）
+    changedMemories > 0 ? t(isUndone ? 'dreams.runs.summary.undoneChanges' : 'dreams.runs.summary.changes', { n: formatNumber(changedMemories) }) : '',
     topics.length > 0 ? t('dreams.runs.summary.topics', { n: formatNumber(topics.length) }) : run.indexOps > 0 ? t('dreams.index.line', { n: formatNumber(run.indexOps) }) : '',
     drafts > 0 ? t('dreams.runs.summary.drafts', { n: formatNumber(drafts) }) : '',
   ].filter(s => s !== '')
@@ -491,7 +505,7 @@ const msOf = (field: string, text: string | undefined) => (text !== undefined &&
  * 一条改动下面写的白话：成组的说一起撤；改写说改了名称、摘要、正文里的哪些（改前改后在折叠里）；
  * 标签写加了、去掉了哪些；时间类字段、召回档位直接写改前改后；其余种类沿用一句后果，不认识的带原文代码。
  */
-function changeLines(t: Translate, change: Change, now: number): string[] {
+function changeLines(t: Translate, change: ChangeShape, now: number): string[] {
   if (change.group !== undefined) return [t('dreams.effect.group', { n: formatNumber(change.ops?.length ?? 1) })]
   const details = change.details ?? []
   const inline = FIELD_KINDS.includes(change.kind) ? details.flatMap(d => d.fields.filter(f => !FOLD_FIELDS.includes(f)).flatMap(f => inlineLines(t, d, f, now))) : []

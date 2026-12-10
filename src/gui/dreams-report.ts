@@ -1,7 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import { maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
-import { kindOf, type PendingDecision, type ReviewDraftRecord } from '../governance/schema.ts'
+import { kindOf, type DreamsUndoneChange, type PendingDecision, type ReviewDraftRecord } from '../governance/schema.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
@@ -89,13 +89,22 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
           : { state: 'finished' }
   const names = await namesOf(scope, nameCache, deps)
   const nameIn = async (key: string, id: string) => (await namesOf(scopeOfLedger(key), nameCache, deps)).get(id)
+  const ops = new Set(changes.map(c => c.op))
+  const undone = entry.undoneChanges ?? []
+  // 下钻补上的认回执 id（撤过之后没有 receiptOp 了），稿和回看补记写下的认 op：这几种行撤过后自己写已撤销
+  const filledIds = new Set((drill?.filled ?? []).map(f => f.opId))
+  const ownRowOps = new Set([...(drill?.proposals ?? []), ...(review?.items ?? [])].flatMap(x => (x.receiptOp === undefined ? [] : [x.receiptOp])))
+  const undoneChanges = undoneItems(
+    undone.filter(u => u.group === undefined || !resultGroups.has(u.group)),
+    u => filledIds.has(u.id) || ownRowOps.has(u.op),
+  )
   const mentioned = new Set<string>([
     ...changes.map(c => c.memoryId),
+    ...undoneChanges.map(u => u.memoryId),
     ...results.flatMap(r => [r.newer, r.older]),
     ...(drill === undefined ? [] : [...drill.unreadable, ...drill.filled, ...drill.proposals].map(d => d.memoryId)),
     ...(review?.items ?? []).flatMap(i => [i.memoryId, i.target?.memoryId, i.draft?.adopt.kind === 'corroborate' ? i.draft.adopt.memoryId : undefined]).filter(id => id !== undefined),
   ])
-  const ops = new Set(changes.map(c => c.op))
   const filledExcerpts = new Map((drill?.filled ?? []).map(f => [f.opId, f.excerpts]))
   return {
     entryId: entry.id,
@@ -107,18 +116,19 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens } : {}),
     names: Object.fromEntries([...mentioned].flatMap(id => (names.has(id) ? [[id, names.get(id)!]] : []))),
     changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), blocks, filledExcerpts, current, deps),
+    ...(undoneChanges.length > 0 ? { undoneChanges } : {}),
     results: await Promise.all(results.map(async (r) => {
       const receipts = changes.filter(c => c.group === r.group)
       const group = receipts.map(c => c.op)
       const op = group[0]
       const block = op === undefined ? undefined : blocks.get(op)
+      // 实际改到的是回执里的那几条（纠正、并成版本都只动旧条），不是 newer、older 两条：还在的回执加上撤过的。
+      // details 只给还在的回执；组撤完、又没记下撤过的（旧版改写过条目）时两项都不给
+      const targets = [...new Set([...receipts, ...undone.filter(u => u.group === r.group)].map(c => c.memoryId))]
       return {
         group: r.group, ...(op !== undefined ? { op, ops: group, isUndoable: block === undefined } : {}), ...(block !== undefined ? { blockReason: block } : {}),
-        // 实际改到的是回执里的那几条（纠正、并成版本都只动旧条），不是 newer、older 两条；组撤完了没有回执，两项都不给
-        ...(receipts.length > 0 ? {
-          details: await Promise.all(receipts.map(c => changeDetail(c, current, deps))),
-          targets: [...new Set(receipts.map(c => c.memoryId))],
-        } : {}),
+        ...(receipts.length > 0 ? { details: await Promise.all(receipts.map(c => changeDetail(c, current, deps))) } : {}),
+        ...(targets.length > 0 ? { targets } : {}),
         fromKind: r.fromKind, change: r.change, newer: r.newer, older: r.older,
         ...(r.isImportant === true ? { isImportant: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
         ...(r.olderBoundNote !== undefined ? { olderBoundNote: r.olderBoundNote } : {}),
@@ -283,6 +293,25 @@ async function changeItems(
       details: await Promise.all(group.map(r => changeDetail(r, current, deps))),
       excerpts: group.flatMap(r => filledExcerpts.get(r.id) ?? []),
     })
+  }
+  return items
+}
+
+/**
+ * 撤过的项：按组合并，写法同 changeItems（成组的整组一项、op 取组里第一条、ops 是这一项的全部回执）。
+ * 一项里有一条 isShownElsewhere 为真就整项不列：那几种行自己写已撤销。
+ */
+function undoneItems(undone: readonly DreamsUndoneChange[], isShownElsewhere: (u: DreamsUndoneChange) => boolean): NonNullable<DreamsRunReport['undoneChanges']> {
+  const items: NonNullable<DreamsRunReport['undoneChanges']> = []
+  const seenGroups = new Set<string>()
+  for (const u of undone) {
+    if (u.group !== undefined) {
+      if (seenGroups.has(u.group)) continue
+      seenGroups.add(u.group)
+    }
+    const unit = u.group === undefined ? [u] : undone.filter(x => x.group === u.group)
+    if (unit.some(isShownElsewhere)) continue
+    items.push({ op: u.op, ops: unit.map(x => x.op), memoryId: u.memoryId, kind: u.kind, ...(u.group !== undefined ? { group: u.group } : {}) })
   }
   return items
 }

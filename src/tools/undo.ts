@@ -299,10 +299,12 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
   }
   const restored: string[] = []
   if (changes.length > 0) {
-    // 每一组撤完就记它的结论：后面的回执撤不成时，已撤完的组照样记下（它们的回执已拿掉，重试时补不回来）。
-    // 这一组还有回执等着补记的，手里的回执不全、组没撤完，不记
-    const r = await revertReceipts(entry, changes, allow, context, deps, async (groupReceipts) => {
-      if (!hasPendingReceipts(deps.store, entry.id, groupReceipts[0]!.group)) await noteUndoneMerges(groupReceipts, deps)
+    // 每撤完一个单位就记下：后面的回执撤不成时，已撤完的照样记下（它们的回执已拿掉，重试时补不回来）。
+    // 合并组的结论：这一组还有回执等着补记的，手里的回执不全、组没撤完，不记
+    const r = await revertReceipts(entry, changes, allow, context, deps, async (unit) => {
+      const { group } = unit[0]!
+      if (group !== undefined && !hasPendingReceipts(deps.store, entry.id, group)) await noteUndoneMerges(unit, deps)
+      await noteUndoneChanges(entry.id, unit, deps)
     })
     if (!Array.isArray(r)) return r
     restored.push(...r)
@@ -440,6 +442,20 @@ async function noteUndoneMerges(receipts: readonly ChangeReceipt[], deps: UndoDe
 }
 
 /**
+ * 在批次条目上记下用户经梦境撤销撤成的这几条回执（一个单位），运行记录据此把它们列成已撤销。
+ * 记不上（写入段里写不进）只记日志，撤销照样算成，后面的回执照样撤；这几项重取报告后不再列出。
+ */
+async function noteUndoneChanges(entryId: string, receipts: readonly ChangeReceipt[], deps: UndoDeps): Promise<void> {
+  const at = deps.now?.() ?? Date.now()
+  const items = receipts.map(({ id, op, memoryId, scopeKey, kind, group }) => ({ id, op, memoryId, scopeKey, kind, ...(group !== undefined ? { group } : {}), at }))
+  try {
+    await deps.store.writeSection(() => deps.decisions.noteUndoneChanges(entryId, items))
+  } catch (err) {
+    (deps.log ?? console).warn('[plastic-memory] 撤过的梦境改动没记上，运行记录重取后不再列出这几项', err)
+  }
+}
+
+/**
  * 按变更集应用的条目：按回执逆序逐个还原（只把那次改的字段改回去；期间别处只改了档位的照样能撤、档位留着，
  * 改了关联、前提、取代或上了锁的算动过，见 touched-rule.ts）。先整批推演一遍，有一条撤不了就整批不动；动手时每条在自己的写入段里再核对一次，中途被别处抢先改了就停在那里，撤掉的回执已拿掉、剩下的留着可再撤。
  */
@@ -459,11 +475,12 @@ async function revertChanges(entry: UndoableEntry, rule: UndoRule, allow: boolea
 /**
  * 按这几条回执逆序还原（见 revertChanges）。成了返回还原过的记忆 id，撤不了返回错误，带上挡住的那条回执（undoBlock）。
  * afterPrecheck：整批推演都过了、动手之前再判一次（回到待处理的条目看撤销目标之外的成员），挡住就原样返回它。
- * onGroupReverted：这几条里属于同一组的回执全部还原了（还原已落盘、收尾出错的也算），交回这一组的回执；在后面的回执动手之前调用。
+ * onUnitReverted：一个单位的回执全部还原了（还原已落盘、收尾出错的也算），交回这个单位的回执，按回执顺序：成组的整组一次，不成组的每条一次；
+ * 在后面的回执动手之前、收尾出错往外抛之前调用。
  */
 async function revertReceipts(
   entry: UndoableEntry, receipts: readonly ChangeReceipt[], allow: boolean | undefined, context: GovernanceContext, deps: UndoDeps,
-  onGroupReverted?: (groupReceipts: readonly ChangeReceipt[]) => Promise<void>,
+  onUnitReverted?: (unit: readonly ChangeReceipt[]) => Promise<void>,
   afterPrecheck?: () => Promise<UndoError | undefined>,
 ): Promise<string[] | UndoError> {
   await deps.snapshots.sweep(deps.now?.() ?? Date.now())
@@ -518,8 +535,8 @@ async function revertReceipts(
       return { ...blocked, undoBlock: { ...blocked.undoBlock!, op: receipt.op } }
     }
     reverted.add(receipt)
-    const group = receipts.filter(other => receipt.group !== undefined && other.group === receipt.group)
-    if (onGroupReverted !== undefined && group.length > 0 && group.every(other => reverted.has(other))) await onGroupReverted(group)
+    const unit = receipt.group === undefined ? [receipt] : receipts.filter(other => other.group === receipt.group)
+    if (onUnitReverted !== undefined && unit.every(other => reverted.has(other))) await onUnitReverted(unit)
     // 这一条已经还原、回执也拿掉了，只是收尾出了错：照实报出去，剩下的回执留着，修好后再撤
     if (r.error !== undefined) throw r.error
     if (!restored.includes(receipt.memoryId)) restored.push(receipt.memoryId)

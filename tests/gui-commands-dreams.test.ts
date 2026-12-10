@@ -724,7 +724,7 @@ describe('dreams-report', () => {
     expect(out).toMatchObject({ code: 'stale', undoBlock: { op: result!.op, memoryId: 'mem_old' } })
   })
 
-  it('并成历史版本：details 只有旧条一项（forget，改后为空），targets 只有旧条；组撤完后没有 details、没有 targets', async () => {
+  it('并成历史版本：details 只有旧条一项（forget，改后为空），targets 只有旧条；组撤完后没有 details，targets 仍是旧条（取自撤过的项），也不另列成撤过的项', async () => {
     const e = env({ withDreams: true, workspacePath: WS })
     const [newer, older] = await seedConflict(e)
     await resolveConflict(e, 'pd_v', 'state-change', newer, older)
@@ -741,7 +741,8 @@ describe('dreams-report', () => {
     expect(after).toMatchObject({ group: result!.group, change: 'state-change' })
     expect(after).not.toHaveProperty('op')
     expect(after).not.toHaveProperty('details')
-    expect(after).not.toHaveProperty('targets')
+    expect(after!.targets).toEqual(['mem_old'])
+    expect((await report(e)).runs[0]!.undoneChanges).toBeUndefined()
   })
 
   it('合并组被并进去的那条之后被恢复了：单撤挡在那一条上，不是保留的那条', async () => {

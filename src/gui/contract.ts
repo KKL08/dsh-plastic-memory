@@ -1320,7 +1320,7 @@ export const dreamsRunReportSchema = z.object({
     ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: runBlockReasonSchema.optional(),
     /** 这一组还在的回执逐条改了什么，按回执顺序，写法同 changes[].details；组撤完了没有。 */
     details: z.array(changeDetailSchema).optional(),
-    /** 这一组回执实际改动的记忆 id（还在的和撤过的都算），按顺序去重；改动数按它算。 */
+    /** 这一组回执实际改动的记忆 id（还在的回执和账本上记下的撤过的都算），按顺序去重；改动数按它算。组撤完、又没记下撤过的（旧版改写过条目）时没有。 */
     targets: z.array(z.string()).optional(),
   })),
   /**
