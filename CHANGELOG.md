@@ -150,6 +150,16 @@ All notable changes to this project are documented here. The format follows
   behind Browse failed to load. Each now takes the period from the data it
   shows.
 
+#### Brewing Dreams settings
+- Turning Brewing Dreams on or off left the conflict cards in To do and the
+  health view describing the old setting until something else refreshed
+  them. Both now update right away.
+- If you never saved the "Which types count as important" list, the coding
+  scene and custom scenes without Decision showed a checked "Decision (no
+  longer in the current scene)" row you never chose. That row now appears
+  only while some memory, in use or in Recently deleted, has the Decision
+  type; a list you saved is shown as saved.
+
 #### Tests and tooling
 - `pnpm host:smoke` and `pnpm host:contract` now run DeepSeek Harness with an
   empty home folder that must stay empty, so a running desktop app no longer
