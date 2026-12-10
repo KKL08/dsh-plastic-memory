@@ -418,6 +418,19 @@ describe('合并撤销不留半截（锁内复核被拒时）', () => {
     expect(undoStateOf(entry, snapshot.data.find(r => r.id === 'mem_k'), await copy(e, 'mem_k'))).toBe('changed')
   })
 
+  it('删掉的那条之后只改了档位、恢复时保留了现状档位，保留的那条随后被拒：按实际写下的那份认出是自己写的，退回最近删除，不当成第三方的版本', async () => {
+    const e = env()
+    const { id } = await seedMerge(e)
+    await e.store.update({ id: 'mem_r' }, r => ({ ...r, recall: 'unlisted' }), GLOBAL)
+    const removed = (await copy(e, 'mem_r'))!
+    interleave(e, 'mem_r', 'after', async () => {
+      await e.store.update({ id: 'mem_k' }, r => ({ ...r, content: '别处改的保留那条' }), GLOBAL)
+    })
+    expect(errorOf(await e.undo(id))).toMatchObject({ code: 'stale', reason: 'changed' })
+    expect(await copy(e, 'mem_r')).toEqual(removed)
+    expect(await contentOf(e, 'mem_k')).toBe('别处改的保留那条')
+  })
+
   it('删掉的那条已恢复之后被第三方改过，保留的那条随后被拒：不写回，停在第三方的版本，stale，条目还在', async () => {
     const e = env()
     const { id } = await seedMerge(e)

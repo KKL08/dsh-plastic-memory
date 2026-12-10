@@ -16,6 +16,11 @@ export interface RestoreOptions {
   target: 'exact' | 'hint'
   /** 给函数时对锁内现状求值（定位不到时传 undefined），为真才写。 */
   overwrite: boolean | ((current: MemoryRecord | undefined) => boolean)
+  /**
+   * 给了时在写入段里先读现状，按它定实际写回的那一份（定位不到的照写快照记录）。撤销用：之后只改了不算动过的字段（档位）时，
+   * 写回的记录保留现状的值，不盖掉之后定的。
+   */
+  asWritten?: (rec: SnapshotRecord, current: MemoryRecord) => SnapshotRecord
   now?: () => number
 }
 
@@ -279,7 +284,7 @@ export class SnapshotStore {
     snapshot: MemorySnapshot,
     ids: string[] | undefined,
     store: Pick<MemoryStore, 'get' | 'put' | 'newOp' | 'finishOp' | 'hardDelete' | 'writeSection'>,
-    { target, overwrite, now = Date.now }: RestoreOptions,
+    { target, overwrite, asWritten, now = Date.now }: RestoreOptions,
   ): Promise<{ restored: string[]; skipped: string[]; redacted: string[] }> {
     const targets = ids ? snapshot.data.filter(r => ids.includes(r.id)) : snapshot.data
     const blocks = (cur: MemoryRecord | undefined, rec: MemoryRecord) => (typeof overwrite === 'function'
@@ -318,15 +323,18 @@ export class SnapshotStore {
           // 强制覆盖一条快照之后又被改过、还在用的记录：内容取快照的，但这是现在发生的一次内容改动，状态起点和最近一次内容改动
           // 连同修改时间按现在记，不拿快照里那几项盖回去（那样时间线上这一版会比被它盖掉的版本还早）。其余情况（现状就是要撤的那次写入、
           // 已删除、已不在）回到快照里的值
-          const seen = overwrite === true && latest !== undefined ? await store.get(rec.id, from) : undefined
+          const present = latest !== undefined && (overwrite === true || asWritten !== undefined) ? await store.get(rec.id, from) : undefined
+          const seen = overwrite === true ? present : undefined
           const op = isConflicting(seen, rec) ? store.newOp({ initiator: RESTORE_INITIATOR }) : undefined
           const at = now()
-          const next = op === undefined ? rec : { ...rec, updatedAt: at, stateSince: at, lastChange: { kind: 'correct', at, op: op.id, by: RESTORE_INITIATOR } }
+          // 按段内现状定写回的那一份：下面判「已经是这样」也按它比，不按快照记录比
+          const back = present !== undefined && asWritten !== undefined ? asWritten(rec, present) : rec
+          const next = op === undefined ? back : { ...back, updatedAt: at, stateSince: at, lastChange: { kind: 'correct', at, op: op.id, by: RESTORE_INITIATOR } }
           const put = latest === undefined ? undefined
             : await store.put(next, from, cur => {
               isAlreadyThere = false
               if (overwrite !== true && blocks(cur, rec)) return true
-              isAlreadyThere = isSameRecord(cur, rec)
+              isAlreadyThere = isSameRecord(cur, back)
               return isAlreadyThere
             }, op)
           if (op !== undefined && put !== undefined) await store.finishOp(op, put)

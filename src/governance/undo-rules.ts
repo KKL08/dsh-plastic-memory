@@ -3,6 +3,7 @@ import { MODEL_CHANGE_KINDS } from '../contract-codes.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { kindOf, verdictLoser, type BatchReceipt, type PendingDecision, type PendingKind } from './schema.ts'
 import { editFingerprint } from './snapshots.ts'
+import { matchOwnWrite, type OwnWriteMatch } from './touched-rule.ts'
 
 // 撤销的判据只有这一份：视图显示能不能撤、撤销命令动手前核对、账本清理过期条目，都问这里。
 
@@ -80,18 +81,22 @@ export function undoRuleOf(entry: UndoableEntry): UndoRule {
 }
 
 /**
- * 这条记忆此刻还是那次写下的：状态是种类期望的状态，内容指纹对得上（editFingerprint）。有回执的种类按它自己那条回执比，
- * 回执里没有它就不算。不按指纹判的种类一律不算。
+ * 这条记忆此刻还是那次写下的：状态是种类期望的状态，内容按「动过」口径对得上（matchOwnWrite，before 是改前快照里这条）。
+ * 有回执的种类按它自己那条回执比，回执里没有它就不算。不按指纹判的种类一律不算，返回 undefined。
  */
-export function isStillOwnWrite(entry: UndoableEntry, current: MemoryRecord | undefined): boolean {
+export function ownWriteMatchOf(entry: UndoableEntry, current: MemoryRecord | undefined, before: MemoryRecord | undefined): OwnWriteMatch | undefined {
   const { expectedStatus, receipts } = undoRuleOf(entry)
-  if (current === undefined) return false
+  if (current === undefined) return undefined
   if (receipts !== undefined) {
     const receipt = receipts.find(r => r.memoryId === current.id)
-    return receipt !== undefined && current.status === receipt.expectedStatus && editFingerprint(current) === receipt.fingerprint
+    return receipt !== undefined && current.status === receipt.expectedStatus ? matchOwnWrite(current, receipt.fingerprint, before) : undefined
   }
-  return expectedStatus !== undefined && current.status === expectedStatus
-    && entry.fingerprint !== undefined && editFingerprint(current) === entry.fingerprint
+  return expectedStatus !== undefined && current.status === expectedStatus ? matchOwnWrite(current, entry.fingerprint, before) : undefined
+}
+
+/** ownWriteMatchOf 的是非版：两式任一成立就算没动过。 */
+export function isStillOwnWrite(entry: UndoableEntry, current: MemoryRecord | undefined, before: MemoryRecord | undefined): boolean {
+  return ownWriteMatchOf(entry, current, before) !== undefined
 }
 
 /** 每个目标期望的指纹：有回执的按回执；否则主条（memoryIds[0]）是那次写下的，其余（合并删掉的那条）是改前快照里的。 */
@@ -119,7 +124,7 @@ export function undoStateOf(entry: UndoableEntry, before: MemoryRecord | undefin
   const rule = undoRuleOf(entry)
   if (rule.mechanism === 'restore-snapshot' && rule.targets.length > 0 && before === undefined) return 'expired'
   if (rule.expectedStatus === undefined && rule.receipts === undefined) return 'undoable'
-  return isStillOwnWrite(entry, current) ? 'undoable' : 'changed'
+  return isStillOwnWrite(entry, current, before) ? 'undoable' : 'changed'
 }
 
 /** 一个撤销目标的两份：改前快照里的（快照已清或缺这一项为 undefined）、此刻在它自己作用域里的（哪都没有为 undefined）。 */

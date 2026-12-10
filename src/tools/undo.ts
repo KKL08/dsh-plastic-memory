@@ -5,9 +5,10 @@ import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { ReadInstructions } from '../governance/instructions.ts'
 import type { RuleEditWriteFailure } from '../contract-codes.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
-import { editFingerprint, isConflicting, type SnapshotStore } from '../governance/snapshots.ts'
+import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
+import { matchOwnWrite, relationCheckAmong, writtenBack, type OwnWriteMatch } from '../governance/touched-rule.ts'
 import { retentionDays } from '../retention.ts'
-import { asUndoable, expectedFingerprints, isStillOwnWrite, undoRuleOf, undoStateOf, undoStateOfAll, type TargetCopies, type UndoableEntry, type UndoRule } from '../governance/undo-rules.ts'
+import { asUndoable, expectedFingerprints, isStillOwnWrite, ownWriteMatchOf, undoRuleOf, undoStateOf, undoStateOfAll, type TargetCopies, type UndoableEntry, type UndoRule } from '../governance/undo-rules.ts'
 import { kindOf, snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnapshot, type PendingDecision, type SnapshotRecord } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
@@ -352,8 +353,8 @@ async function noteUndoneMerges(receipts: readonly ChangeReceipt[], deps: UndoDe
 }
 
 /**
- * 按变更集应用的条目：按回执逆序逐个还原（只把那次改的字段改回去，期间别处改的档位、锁、关联留着）。先整批推演一遍，
- * 有一条撤不了就整批不动；动手时每条在自己的写入段里再核对一次，中途被别处抢先改了就停在那里，撤掉的回执已拿掉、剩下的留着可再撤。
+ * 按变更集应用的条目：按回执逆序逐个还原（只把那次改的字段改回去；期间别处只改了档位的照样能撤、档位留着，
+ * 改了关联、前提、取代或上了锁的算动过，见 touched-rule.ts）。先整批推演一遍，有一条撤不了就整批不动；动手时每条在自己的写入段里再核对一次，中途被别处抢先改了就停在那里，撤掉的回执已拿掉、剩下的留着可再撤。
  */
 async function revertChanges(entry: UndoableEntry, rule: UndoRule, allow: boolean | undefined, context: GovernanceContext, deps: UndoDeps): Promise<UndoResult> {
   // 中断留下的半个组先撤掉：它的几步本来就不该留着，撤完再按剩下的回执算
@@ -392,7 +393,9 @@ async function revertReceipts(
   }
   const rejected = gateRecords([...currents.values()].filter(r => r !== undefined), context, allow).rejected
   if (rejected.length > 0) return crossWorkspace(rejected)
-  const blocked = firstRevertBlock(receipts, r => currents.get(keyOf(r)), r => befores.get(r.op))
+  // 「动过」口径的关系和锁只在撤销路径上判：推演时和动手时段内各判一次。条目此刻的全部回执在认领里读，只撤一项时据此认出同一次处理写的
+  const touched = relationCheckAmong(await receiptsOfEntry(deps.decisions, entry.id), receipts)
+  const blocked = firstRevertBlock(receipts, r => currents.get(keyOf(r)), r => befores.get(r.op), touched)
   if (blocked !== undefined) {
     const { op, memoryId } = blocked.receipt
     return blocked.block === 'expired'
@@ -402,7 +405,7 @@ async function revertReceipts(
   const restored: string[] = []
   const reverted = new Set<ChangeReceipt>()
   for (const receipt of [...receipts].reverse()) {
-    const r = await revertChange(entry.id, receipt, {}, deps)
+    const r = await revertChange(entry.id, receipt, { undoCheck: touched }, deps)
     if (r.kind !== 'reverted') {
       const reason = restored.length > 0 ? 'kept-third-party' : 'changed'
       return { ...changed(receipt.memoryId, reason), undoBlock: { op: receipt.op, memoryId: receipt.memoryId, reason } }
@@ -478,17 +481,22 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
   const others = records.filter(r => r.id !== main.id)
   for (const rec of others) {
     const current = copies.get(rec.id)?.current
-    if (current !== undefined && editFingerprint(current) !== expected.get(rec.id)) return changed(rec.id)
+    if (current !== undefined && matchOwnWrite(current, expected.get(rec.id), rec) === undefined) return changed(rec.id)
   }
   const now = deps.now ?? Date.now
   // 写入那一刻锁内看到的现状：补偿退回它，而不是预检读到的那份（其间别处原样恢复、软删的不被冲掉）
   const seen = new Map<string, MemoryRecord | undefined>()
+  const matchOf = (rec: SnapshotRecord, cur: MemoryRecord): OwnWriteMatch | undefined =>
+    (rec === main || isByReceipt ? ownWriteMatchOf(entry, cur, rec) : matchOwnWrite(cur, expected.get(rec.id), rec))
   const isOwn = (rec: SnapshotRecord) => (cur: MemoryRecord | undefined) => {
     seen.set(rec.id, cur)
-    if (rec === main || isByReceipt) return cur !== undefined && isStillOwnWrite(entry, cur)
     // 定位不到的只在预检时就不在才写：预检之后被搬走、物理删除的不在原处重建
-    return cur === undefined ? copies.get(rec.id)?.current === undefined : editFingerprint(cur) === expected.get(rec.id)
+    if (cur === undefined) return !(rec === main || isByReceipt) && copies.get(rec.id)?.current === undefined
+    return matchOf(rec, cur) !== undefined
   }
+  // 实际写回的那一份：之后只改了不算动过的字段（档位）的，写回快照、这几个字段保留现状的
+  const asWritten = (rec: SnapshotRecord, cur: MemoryRecord | undefined): SnapshotRecord =>
+    (cur === undefined ? rec : writtenBack(rec, cur, matchOf(rec, cur)))
   // 整理所选：删掉的那几条先写（在最近删除里，最容易被单独恢复），再写改写的；其余按「合并删掉的在前、保留的在后」
   const isDeleted = (rec: SnapshotRecord) => rule.receipts?.find(r => r.memoryId === rec.id)?.expectedStatus === 'deleted'
   const order = isByReceipt ? [...records.filter(isDeleted), ...records.filter(r => !isDeleted(r))] : [...others, main]
@@ -501,7 +509,7 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
       // 主条的历史版本和记忆文件在同一个写入段里动：别的写入插不进两步中间
       const r = await deps.store.writeSection(async () => {
         if (rec === main) putVersionBack = await withdrawVersion(deps.store, rec, snapshot.id, deps.log)
-        const restored = await deps.snapshots.restore(snapshot, [rec.id], deps.store, { target: 'exact', overwrite: isOwn(rec), now })
+        const restored = await deps.snapshots.restore(snapshot, [rec.id], deps.store, { target: 'exact', overwrite: isOwn(rec), asWritten, now })
         // 没恢复成：版本在同一段里放回去，别的写入看不到缺了它的那一刻
         if (rec === main && restored.restored.length === 0) {
           await putVersionBack()
@@ -513,7 +521,8 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
         const isAnyKept = await withdraw(written, seen, deps.store)
         return changed(rec.id, r.redacted.length > 0 ? 'redacted' : isAnyKept ? 'kept-third-party' : 'changed')
       }
-      written.push(rec)
+      // 退回时按实际写下的那一份认「刚写回的那一版」
+      written.push(asWritten(rec, seen.get(rec.id)))
       inFlight = undefined
     }
   } catch (err) {
@@ -521,15 +530,15 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
     // 一并交给 withdraw：它只退仍是刚写回那一版的，没写成的原样不动
     // 放回版本自己出错不盖掉原来的错
     await putVersionBack().catch(() => {})
-    await withdraw(inFlight === undefined ? written : [...written, inFlight], seen, deps.store)
+    await withdraw(inFlight === undefined ? written : [...written, asWritten(inFlight, seen.get(inFlight.id))], seen, deps.store)
     throw err
   }
   return settleUndo(entry, rule, deps, entry.memoryIds.filter(id => written.some(r => r.id === id)))
 }
 
 /**
- * 把已写回的记录退回写入那一刻的样子（那时不在的删掉）。只退仍是刚写回那一版的：恢复写的就是快照里这条
- * （召回统计不算内容），状态与内容指纹都对得上才算；对不上是第三方的版本，留着。返回有没有留下的。
+ * 把已写回的记录退回写入那一刻的样子（那时不在的删掉）。written 是实际写下的那一份（保留了现状档位的按换过档位的算），
+ * 只退仍是刚写回那一版的：状态与内容指纹都对得上才算（召回统计不算内容）；对不上是第三方的版本，留着。返回有没有留下的。
  */
 async function withdraw(written: readonly SnapshotRecord[], seen: ReadonlyMap<string, MemoryRecord | undefined>, store: MemoryStore): Promise<boolean> {
   let isAnyKept = false
@@ -578,11 +587,15 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
   // 提升时越界去掉的关联和前提：全局那份按「快照去掉这些」比，快照恢复时它们随作用域一起回来
   const dropped = entry.settled.droppedLinks
   const asPromoted = (r: SnapshotRecord): SnapshotRecord => (isPromote && dropped !== undefined ? withoutLinks(r, dropped) : r)
+  // 全局那份还是提升写下的：按「动过」口径比（之后只改了档位不算动过），对照快照去掉越界链接的样子
+  const promotedMatch = (cur: MemoryRecord) => {
+    const before = records.find(r => r.id === cur.id)
+    return before === undefined ? undefined : matchOwnWrite(cur, editFingerprint(asPromoted(before)), before)
+  }
   if (isPromote) {
     for (const id of targets) {
       const promoted = await locateCopy(deps.store, id, GLOBAL)
-      const before = records.find(r => r.id === id)
-      if (promoted?.status !== 'active' || before === undefined || isConflicting(promoted, asPromoted(before))) return changed(id)
+      if (promoted?.status !== 'active' || promotedMatch(promoted) === undefined) return changed(id)
     }
   }
   let restored: string[] = []
@@ -590,8 +603,10 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
   if (snapshot !== undefined) {
     // 撤销提升：上面的核对在锁外，写回那一刻再按锁内现状核一次，核对之后才被删掉、改过的不复活
     const overwrite = isPromote
-      ? (cur: MemoryRecord | undefined) => cur?.status === 'active' && records.some(r => r.id === cur.id && !isConflicting(cur, asPromoted(r)))
+      ? (cur: MemoryRecord | undefined) => cur?.status === 'active' && promotedMatch(cur) !== undefined
       : false
+    // 提升之后只改了不算动过的字段（档位）的：写回原位、这几个字段保留现状的
+    const asWritten = isPromote ? (rec: SnapshotRecord, cur: MemoryRecord) => writtenBack(rec, cur, promotedMatch(cur)) : undefined
     const r = await deps.store.writeSection(async () => {
       // 撤销提升：快照里的关联和前提随作用域回到原项目，按原项目重验一次。期间被指向的记忆搬去了别的项目，这条就够不着了，去掉并列出
       const back = isPromote ? { ...snapshot, data: await Promise.all(snapshot.data.map(async (rec) => {
@@ -602,7 +617,7 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
         stillOutside.push({ id: rec.id, ...outside })
         return withoutLinks(rec, outside)
       })) } : snapshot
-      return deps.snapshots.restore(back, targets, deps.store, { target, overwrite, now: deps.now ?? Date.now })
+      return deps.snapshots.restore(back, targets, deps.store, { target, overwrite, ...(asWritten !== undefined ? { asWritten } : {}), now: deps.now ?? Date.now })
     })
     if (r.skipped.length > 0) return changed(r.skipped[0]!, r.redacted.length > 0 ? 'redacted' : 'changed')
     restored = r.restored
@@ -662,15 +677,15 @@ async function relocate(entry: UndoableEntry, rule: UndoRule, allow: boolean | u
   const current = workspacePath === undefined ? undefined : await locateCopy(deps.store, memoryId, { kind: 'workspace', workspacePath })
   const { rejected } = gateRecords(current === undefined ? [] : [current], context, allow)
   if (rejected.length > 0) return crossWorkspace(rejected)
-  if (undoStateOf(entry, undefined, current) !== 'undoable') return changed(memoryId)
+  // 改前快照：判动过时换回它的档位（之后只改了档位不算动过），移过去时去掉的关联和前提也从它放回去（快照过期了就放不回，照原样搬回）
+  const before = (await snapshotOf(entry, deps))?.data.find(r => r.id === memoryId)
+  if (undoStateOf(entry, before, current) !== 'undoable') return changed(memoryId)
   if ((await locateCopy(deps.store, memoryId, GLOBAL)) !== undefined) {
     return error('target-taken', `全局已有记忆 ${memoryId}，搬回去会盖掉它，未做任何改动`)
   }
   let isMoved = false
   let dropped: DroppedLinks = { related: [], premises: [] }
-  // 移过去时去掉的关联和前提从改前快照放回去（快照过期了就放不回，照原样搬回）
   const droppedAtMove = entry.settled.droppedLinks
-  const before = droppedAtMove === undefined ? undefined : (await snapshotOf(entry, deps))?.data.find(r => r.id === memoryId)
   const withBack = (r: MemoryRecord): MemoryRecord => (before !== undefined && droppedAtMove !== undefined ? restoreLinks(r, before, droppedAtMove) : r)
   try {
     // 搬回全局前在写入段里按全局重验关联和前提（含放回来的）：越界的（指向项目记忆的）去掉
@@ -678,7 +693,7 @@ async function relocate(entry: UndoableEntry, rule: UndoRule, allow: boolean | u
       dropped = await linksOutside(deps.store, withBack(current!), GLOBAL)
       await deps.store.update(current!, (cur) => {
         // 锁内按磁盘上的现状再核对一次
-        isMoved = isStillOwnWrite(entry, cur)
+        isMoved = isStillOwnWrite(entry, cur, before)
         if (!isMoved) return cur
         const { workspacePath: _workspacePath, ...rest } = withoutLinks(withBack(cur), dropped)
         return { ...rest, scope: 'global' }

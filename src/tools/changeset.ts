@@ -14,7 +14,7 @@ import { CHANGE_RECEIPT_STEP, changeReceiptStep, changeUndoneStep, ledgerSteps }
 import { writeGate } from '../governance/write-gate.ts'
 import {
   CREATE_RECEIPT_FIELDS, advance, changeKindOf, checkOp, copyKey, createdFrom, newProgress, receiptOf, revertBlock, reverted,
-  type BatchProgress, type ChangeOp, type ChangeOpKind, type ChangeReceipt, type PatchField, type ReceiptField, type RevertBlock, type SkipReason,
+  type BatchProgress, type ChangeOp, type ChangeOpKind, type ChangeReceipt, type UndoRevertCheck, type PatchField, type ReceiptField, type RevertBlock, type SkipReason,
 } from '../governance/changeset.ts'
 import { locateCopy } from './workspace-gate.ts'
 import { withdrawRelatedRechecks } from './related-recheck.ts'
@@ -585,8 +585,9 @@ export type RevertResult = { kind: 'reverted'; record: MemoryRecord; error?: unk
  * （同一个操作里的提交后步骤，中断后补上）。不够资格什么都不动。撤销本身照常写新的提交标记。
  * 回执要是调用方刚拿到的：这次运行自己写下的，或在条目的认领里从账本读的。撤过的回执不能留着再用（建关联的回执只看它加的 id 在不在，
  * 撤过之后别人重新挂上的同一个 id 会被它去掉）。
+ * undoCheck 是撤销路径另加的判定（firstRevertBlock 同一个），和读现状、写回在同一个写入段里；收拾中断的半个组不传，照旧撤回去。
  */
-export async function revertChange(entryId: string, receipt: ChangeReceipt, opts: { by?: string; at?: number }, deps: ChangesetDeps): Promise<RevertResult> {
+export async function revertChange(entryId: string, receipt: ChangeReceipt, opts: { by?: string; at?: number; undoCheck?: UndoRevertCheck }, deps: ChangesetDeps): Promise<RevertResult> {
   ensureSteps(deps)
   const { store } = deps
   return store.writeSection(async (): Promise<RevertResult> => {
@@ -594,7 +595,7 @@ export async function revertChange(entryId: string, receipt: ChangeReceipt, opts
     const current = await locateCopy(store, receipt.memoryId, scope)
     const snapshot = receipt.snapshotId === undefined ? undefined : await deps.snapshots.get(receipt.snapshotId)
     const before = snapshot?.data.find(r => r.id === receipt.memoryId && r.redacted !== true)
-    const block = revertBlock(receipt, current, before)
+    const block = revertBlock(receipt, current, before) ?? (current === undefined ? undefined : opts.undoCheck?.(receipt, current, before))
     if (block !== undefined || current === undefined) return { kind: 'blocked', block: block ?? 'gone' }
     // 这次写入留过历史版本的（状态变化）：先撤版本，再改回记忆，同一个写入段里别的写入插不进两步中间
     const putVersionBack = receipt.isContent && before !== undefined && receipt.snapshotId !== undefined
