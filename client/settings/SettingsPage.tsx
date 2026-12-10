@@ -24,9 +24,9 @@ import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmen
 import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
   ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
-  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes,
+  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes, focusTypesBefore, focusTypesIn, toggleFocusType,
   governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes, stepDialogueBudget, stepDreamsCap,
-  DREAMS_TIERS, type ConfigForm, type HistoryNumbers, type ListFields, type Migrations, type SettingsFields,
+  DREAMS_TIERS, type ConfigForm, type HistoryNumbers, type ListFields, type MemoryCounts, type Migrations, type SettingsFields,
 } from './config.ts'
 import { Dialog, Stepper, Switch, TextField } from './controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
@@ -68,7 +68,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
       return result.ok ? { ok: true, skippedSecrets: result.skippedSecrets ?? 0 } : { ok: false, isOutcomeUnknown: isOutcomeUnknown(result) }
     }
     : undefined
-  const draft = useSettingsDraft(form, migrate)
+  const draft = useSettingsDraft(form, migrate, counts)
   const { snapshot, fields: f, saved, edit } = draft
   const [tab, setTab] = useState<Tab>('what')
   const [isConfirming, setConfirming] = useState(false)
@@ -249,7 +249,9 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
         >
           <DreamsItems
             id={id}
+            saved={saved}
             fields={f}
+            counts={counts}
             locked={locked}
             offHint={governanceOn ? undefined : offHint}
             choices={choices}
@@ -538,7 +540,7 @@ function partsText(t: Translate, parts: Partial<Record<'added' | 'edited' | 'res
 }
 
 function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields, changed: ReadonlySet<keyof SettingsFields>,
-  migrations: Migrations, counts: ReadonlyMap<string, number> | undefined): string[] {
+  migrations: Migrations, counts: MemoryCounts): string[] {
   // 改过的预设存在 customTypes 里，所以 customTypes 变了也要看预设那一行
   const isChanged = (key: keyof SettingsFields) => changed.has(key) || (key === 'removedPresets' && changed.has('customTypes'))
   const lines = (Object.keys(FIELD_LABELS) as (keyof SettingsFields)[]).filter(isChanged).map((key) => {
@@ -563,8 +565,10 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
         .join(t('settings.confirm.partSep'))
     } else if (key === 'dreamsFocusTypes') {
       const names = (list: readonly string[]) => typeNames(t, list.map(n => typeLabel(t, n, { customTypes: fields.customTypes })))
-      const added = fields.dreamsFocusTypes.filter(n => !saved.dreamsFocusTypes.includes(n))
-      const removed = saved.dreamsFocusTypes.filter(n => !fields.dreamsFocusTypes.includes(n))
+      const before = focusTypesBefore(saved, fields, counts)
+      const after = focusTypesIn(fields, counts)
+      const added = after.filter(n => !before.includes(n))
+      const removed = before.filter(n => !after.includes(n))
       change = [
         ...(added.length > 0 ? [t('settings.dreamsFocus.added', { names: names(added) })] : []),
         ...(removed.length > 0 ? [t('settings.dreamsFocus.removed', { names: names(removed) })] : []),
@@ -592,7 +596,7 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
 }
 
 /** 各类型名下的记忆条数（全库：全部记忆加最近删除）。全部记忆视图读不到时 undefined；最近删除还没生成按没有。 */
-function useMemoryCounts(session: ReturnType<ReturnType<typeof useGateway>['useSession']>): ReadonlyMap<string, number> | undefined {
+function useMemoryCounts(session: ReturnType<ReturnType<typeof useGateway>['useSession']>): MemoryCounts {
   const gateway = useGateway()
   const library = gateway.useView(session, 'library')
   const deleted = gateway.useView(session, 'deleted')
@@ -739,11 +743,15 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
  * 「怎么管 › 记忆梦境」的几项：入口落在「全部」的记忆梦境视图，带「全部」上的默认开关（读法同记忆页，读不到不写）；
  * 模型立即生效；改重要记忆前、重要记忆的类型（它的子项）进草稿、随保存行一起存；本周用量只读，取体检视图。
  * 按范围的开关在记忆页，这里不放。体检关了时入口以外都置灰、说明换成原因。
- * 重要记忆的类型只列当前场景的类型；配置里有、场景里没有的列在末尾、标「已不在当前场景」，可以取消。
+ * 重要记忆的类型只列当前场景的类型；生效的（focusTypesIn）里有、场景里没有的列在末尾、标「已不在当前场景」，可以取消。
  */
-function DreamsItems({ id, fields: f, locked, offHint, choices, edit, onOpen }: {
+function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, edit, onOpen }: {
   id: string
+  /** 已存的字段：勾回到保存前的那份时撤回改动用（toggleFocusType）。 */
+  saved: SettingsFields
   fields: SettingsFields
+  /** 各类型的记忆条数：没存过时缺省里哪几类要列出来（focusTypesIn）。 */
+  counts: MemoryCounts
   locked: boolean
   offHint: string | undefined
   choices: ModelChoices | 'failed' | undefined
@@ -757,10 +765,9 @@ function DreamsItems({ id, fields: f, locked, offHint, choices, edit, onOpen }: 
   const defaults = dreamsSetting(view.status === 'ready' ? view.data : undefined, ALL_SCOPE)
   const isOff = offHint !== undefined
   const pool = sceneTypes(f, f.template)
-  const extras = f.dreamsFocusTypes.filter(name => !pool.includes(name))
-  const toggle = (name: string) => {
-    edit({ dreamsFocusTypes: f.dreamsFocusTypes.includes(name) ? f.dreamsFocusTypes.filter(n => n !== name) : [...f.dreamsFocusTypes, name] })
-  }
+  const focusTypes = focusTypesIn(f, counts)
+  const extras = focusTypes.filter(name => !pool.includes(name))
+  const toggle = (name: string) => { edit({ dreamsFocusTypes: toggleFocusType(saved, f, name, counts) }) }
   // 两档性质不同，逐行列全；档位认不出时先说按哪档处理
   const tierHint = (
     <>
@@ -774,7 +781,7 @@ function DreamsItems({ id, fields: f, locked, offHint, choices, edit, onOpen }: 
     const label = typeLabel(t, name, { customTypes: f.customTypes })
     return (
       <div key={name} className="pm-scene-check">
-        <input type="checkbox" id={checkId} checked={f.dreamsFocusTypes.includes(name)} disabled={locked || isOff} onChange={() => { toggle(name) }} />
+        <input type="checkbox" id={checkId} checked={focusTypes.includes(name)} disabled={locked || isOff} onChange={() => { toggle(name) }} />
         <label className="pm-scene-check-label" htmlFor={checkId}>{isExtra ? t('settings.dreamsFocus.extra', { name: label }) : label}</label>
       </div>
     )

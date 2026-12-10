@@ -5,12 +5,12 @@ import { parse } from 'yaml'
 import {
   BUILTIN_TYPE_NAMES, ENTRY_ID, OVERFLOW_MODES, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES, PRESET_TYPE_NAMES, PROMOTE_TARGETS,
   RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, fieldsOf, removeType, toPluginConfig, withDecayDays,
-  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS,
+  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, focusTypesIn,
 } from '../client/settings/config.ts'
 import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../src/governance/dreams-tiers.ts'
 import { DREAMS_DEFAULTS, resolveDreamsConfig } from '../src/governance/dreams-gate.ts'
 import { DIALOGUE_BUDGET_DEFAULT as SERVER_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP as SERVER_BUDGET_STEP, dialogueBudgetOf } from '../src/search/dialogue-format.ts'
-import { applyOps } from '../client/settings/config-form.fake.ts'
+import { applyOps, DEFAULT_SECTION } from '../client/settings/config-form.fake.ts'
 import { Config } from '../src/index.ts'
 import { SENSITIVITY_PRESETS } from '../src/governance/health-presets.ts'
 import { BUILTIN_TYPES, PRESET_SCENES, PRESET_TYPES, RETIRED_TYPES, buildTypeRegistry } from '../src/type-registry.ts'
@@ -33,6 +33,17 @@ describe('设置页手抄的服务端常量', () => {
   it('编码、办公的出厂组成与 PRESET_SCENES 一致，也是 Config 里 scenes 的默认值', () => {
     expect(CLIENT_PRESET_SCENES).toEqual(PRESET_SCENES)
     expect(fieldsOf({ scenes: new Config({} as never).scenes.get() }).scenes).toEqual(PRESET_SCENES)
+  })
+
+  it('设置页测试用的假配置段和 Config 对空配置解析出的整份默认值一致', () => {
+    // 宿主发给设置页的是解析后的普通值；Config 在进程内给的是可变包装，逐层取出原值再比
+    const plain = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(plain)
+      if (typeof value !== 'object' || value === null) return value
+      if (typeof (value as { get?: unknown }).get === 'function') return plain((value as { get: () => unknown }).get())
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)]))
+    }
+    expect(DEFAULT_SECTION).toEqual(plain(new Config({} as never)))
   })
 
   it('超限处理、提升去处的取值与 Config 里的可选值一致', () => {
@@ -114,8 +125,9 @@ describe('设置页手抄的服务端常量', () => {
     expect([...DREAMS_TIERS]).toEqual([...SERVER_DREAMS_TIERS])
     expect([...DREAMS_FOCUS_DEFAULT]).toEqual([...FOCUS_TYPES_DEFAULT])
     const config = new Config({} as never)
-    const fields = fieldsOf({})
-    expect({ tier: fields.dreamsTier, focus: fields.dreamsFocusTypes }).toEqual({ tier: config.brewingDreams.tier.get(), focus: config.brewingDreams.focusTypes.get() })
+    // 没存过时界面取缺省里当前场景有、或库里有记忆的类型；办公场景三类都有，空库下也和服务端缺省相同
+    const fields = fieldsOf({ template: 'office' })
+    expect({ tier: fields.dreamsTier, focus: focusTypesIn(fields, new Map()) }).toEqual({ tier: config.brewingDreams.tier.get(), focus: config.brewingDreams.focusTypes.get() })
   })
 
   it('记忆梦境的每周用量上限：缺省与 Config、服务端一致；坏值同服务端按缺省；写进 Config 原样读回', () => {
@@ -136,7 +148,9 @@ describe('设置页手抄的服务端常量', () => {
     const config = new Config(written as never)
     expect(config.brewingDreams.tier.get()).toBe('trust')
     expect(config.brewingDreams.focusTypes.get()).toEqual(['preference', 'knowledge'])
-    expect(fieldsOf(written).dreamsFocusTypes).toEqual(['preference', 'knowledge'])
-    expect(buildOps(saved, { ...saved, dreamsFocusTypes: ['decision', 'profile', 'preference'] })).toEqual([])
+    expect(fieldsOf(written, written).dreamsFocusTypes).toEqual(['preference', 'knowledge'])
+    const layer = { brewingDreams: { focusTypes: ['preference', 'profile', 'decision'] } }
+    const stored = fieldsOf(layer, layer)
+    expect(buildOps(stored, { ...stored, dreamsFocusTypes: ['decision', 'profile', 'preference'] })).toEqual([])
   })
 })

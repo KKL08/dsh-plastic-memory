@@ -142,7 +142,7 @@ describe('四个标签页的渲染', () => {
 
 describe('保存：revision 冻结、冲突、非法值', () => {
   it('点保存先弹窗列出改了哪几项（名称：旧值 → 新值），取消不提交、草稿保留', () => {
-    const { form } = setup()
+    const { form } = setup({ value: { ...structuredClone(DEFAULT_SECTION), template: 'coding' } })
     fireEvent.click(radio('办公'))
     fireEvent.change(screen.getByLabelText('带入上限（token）'), { target: { value: '5000' } })
     open('怎么管')

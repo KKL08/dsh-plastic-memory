@@ -118,6 +118,11 @@ export interface ConfigFormSnapshot {
   status: 'loading' | 'ready' | 'unavailable'
   /** 按 schema 解析后的配置段（含默认值）；首次接受前为 undefined。 */
   value: unknown
+  /**
+   * 用户层：配置文件里用户存下的原样，没有用户层时宿主不给。某一项在这里出现才算用户设过；
+   * value 里已经填上了默认值，靠比值分不出「没设」和「设成了默认值」。
+   */
+  user?: unknown
   /** 下一次写入用来防冲突的版本号。 */
   revision: number | undefined
   writable: boolean

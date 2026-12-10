@@ -115,7 +115,7 @@ describe('存储里的历史版本', () => {
     await clickSave(form)
     expect(await screen.findByText('没有保存成功，再试一次。')).toBeInTheDocument()
     expect(option('只留最近')).toHaveAttribute('aria-selected', 'true')
-    expect(form.value.history).toBeUndefined()
+    expect(form.value.history).toEqual(DEFAULT_SECTION.history)
   })
 
   it('配置文件里手写了认不出的方式：一项都不选，说明写认不出、先不清理；选一项就能改回来', async () => {

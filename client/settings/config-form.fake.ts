@@ -30,14 +30,49 @@ export function applyOps(value: Record<string, unknown>, ops: readonly ConfigPat
   return next
 }
 
+/**
+ * 宿主发给设置页的配置段：没写过任何设置时，按插件 schema（src/index.ts 的 Config）解析出的整份默认值。
+ * 客户端测试不能 import src/index.ts，这里手抄；镜像测试（tests/client-settings-mirror.spec.ts）守它和 schema 解析结果一致。
+ */
 export const DEFAULT_SECTION = {
-  writeMode: 'proactive', snapshotTokenBudget: 4000, snapshotOverflow: 'relax', evidenceLookup: 'strict', template: 'coding',
-  customTypes: {}, governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' }, search: {}, accent: 'ella', memoryRoot: '',
+  writeMode: 'proactive', snapshotTokenBudget: 4000, snapshotOverflow: 'relax', evidenceLookup: 'strict', template: 'custom',
+  customTypes: {},
+  scenes: {
+    coding: { label: '编码', types: ['profile', 'preference', 'knowledge', 'project', 'reference', 'procedure'] },
+    office: { label: '办公', types: ['profile', 'preference', 'knowledge', 'project', 'reference', 'decision'] },
+  },
+  removedPresetTypes: [], builtinDecayDays: {},
+  governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200000 }, relatedRecheck: false },
+  search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false },
+  retention: { days: 14 },
+  history: { mergeWindowMinutes: 60, retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 },
+  brewingDreams: {
+    minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2000000, maxChangeRatio: 0.2,
+    tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5,
+  },
+  index: { maxTopics: 30 },
+  subagent: { maxSavesPerSession: 10 },
+  accent: 'ella', timelineView: true, memoryRoot: '',
 }
 
-export function createFakeConfigForm(init: Partial<ConfigFormSnapshot> & { value?: Record<string, unknown> } = {}): FakeConfigForm {
+/** 一次写入后的快照：ops 落到解析值和用户层上，revision + 1。 */
+function afterWrite(snapshot: ConfigFormSnapshot, ops: readonly ConfigPathOp[]): ConfigFormSnapshot {
+  return {
+    ...snapshot,
+    value: applyOps(snapshot.value as Record<string, unknown>, ops),
+    user: applyOps((snapshot.user ?? {}) as Record<string, unknown>, ops),
+    revision: (snapshot.revision ?? 0) + 1,
+  }
+}
+
+/**
+ * @param init.value 宿主解析好的配置段（含默认值），缺省为 DEFAULT_SECTION。
+ * @param init.user 用户层：用户存过的那几项（宿主只在有用户层时给）。写入时 ops 同时落到 value 和 user 上，同宿主写用户层再重新解析。
+ */
+export function createFakeConfigForm(init: Partial<ConfigFormSnapshot> & { value?: Record<string, unknown>; user?: Record<string, unknown> } = {}): FakeConfigForm {
   let snapshot: ConfigFormSnapshot = {
     status: init.status ?? 'ready', value: init.value ?? structuredClone(DEFAULT_SECTION), revision: init.revision ?? 1, writable: init.writable ?? true,
+    ...(init.user === undefined ? {} : { user: init.user }),
   }
   const listeners = new Set<() => void>()
   const publish = (next: ConfigFormSnapshot) => { snapshot = next; for (const fn of listeners) fn() }
@@ -53,11 +88,11 @@ export function createFakeConfigForm(init: Partial<ConfigFormSnapshot> & { value
       calls.push({ ops: structuredClone([...ops]), expectedRevision })
       if (reject) { reject = false; return false }
       if (expectedRevision !== undefined && expectedRevision !== snapshot.revision) return false
-      publish({ ...snapshot, value: applyOps(snapshot.value as Record<string, unknown>, ops), revision: (snapshot.revision ?? 0) + 1 })
+      publish(afterWrite(snapshot, ops))
       return true
     },
     externalChange(ops) {
-      publish({ ...snapshot, value: applyOps(snapshot.value as Record<string, unknown>, ops), revision: (snapshot.revision ?? 0) + 1 })
+      publish(afterWrite(snapshot, ops))
     },
     rejectNext() { reject = true },
   }
