@@ -172,7 +172,7 @@ describe('逐项', () => {
     expect(within(item('包管理')).queryByRole('button', { name: '撤销' })).toBeNull()
     expect(item('提交信息')).toBeDefined()
     // 矛盾组的 op 没了：撤过了
-    expect(item('替换了')).toHaveTextContent('已撤销')
+    expect(item('历史版本')).toHaveTextContent('已撤销')
   })
 
   it('单撤做成后重取的报告不再带这一项的名字：这一行仍写当时显示的名字', async () => {
@@ -243,7 +243,7 @@ describe('逐项', () => {
     }
   })
 
-  it('直接处理的矛盾：重要的带胶囊，写替换了谁、理由和没填事实时间的说明，不写依据，撤销按组的 op', async () => {
+  it('直接处理的矛盾：重要的带胶囊，写把旧的并为新的历史版本、理由和没填事实时间的说明，不写依据，撤销按组的 op', async () => {
     const { commands } = renderDreams({
       report: reportResult([run({
         names,
@@ -254,9 +254,9 @@ describe('逐项', () => {
       })]),
     })
     await waitFor(() => { expect(runs()).toHaveLength(1) })
-    const item = within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes('替换了'))!
+    const item = within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes('历史版本'))!
     expect(item).toHaveTextContent('重要')
-    expect(item).toHaveTextContent('用「新说法」替换了「旧说法」')
+    expect(item).toHaveTextContent('把「旧说法」并为「新说法」的历史版本')
     expect(item).toHaveTextContent('新说法更晚')
     expect(item).not.toHaveTextContent('改成两个空格')
     expect(item).toHaveTextContent('没填事实时间，出处显示最晚2026-09-01已经说过')
@@ -466,9 +466,9 @@ describe('撤销入口', () => {
         review: reviewOf([created]),
       })]),
     })
-    await waitFor(() => { expect(runs()[0]).toHaveTextContent('替换了') })
-    expect(within(item('替换了')).queryByRole('button', { name: '撤销' })).toBeNull()
-    expect(item('替换了')).toHaveTextContent('改前版本已超过 14 天，撤不了')
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('历史版本') })
+    expect(within(item('历史版本')).queryByRole('button', { name: '撤销' })).toBeNull()
+    expect(item('历史版本')).toHaveTextContent('改前版本已超过 14 天，撤不了')
     expect(within(item('给「包管理」补上出处')).queryByRole('button', { name: '撤销' })).toBeNull()
     expect(item('给「包管理」补上出处')).toHaveTextContent('改前版本已超过 14 天，撤不了')
   })
@@ -509,7 +509,7 @@ describe('撤销入口', () => {
 
   const blockedOn = (op: string): MemoryCommandResult => ({ ok: false, code: 'stale', detail: 'x', undoBlock: { op, memoryId: 'm2', reason: 'changed' } })
   const cases: Array<[string, Partial<DreamsRunReport>, string]> = [
-    ['矛盾处理组', { results: [{ group: 'g1', op: 'op7', ops: ['op7', 'op8'], isUndoable: true, fromKind: 'conflict', change: 'state-change', newer: 'm2', older: 'm3', reason: '新说法更晚', excerpts: [] }] }, '替换了'],
+    ['矛盾处理组', { results: [{ group: 'g1', op: 'op7', ops: ['op7', 'op8'], isUndoable: true, fromKind: 'conflict', change: 'state-change', newer: 'm2', older: 'm3', reason: '新说法更晚', excerpts: [] }] }, '历史版本'],
     ['成组改动的第二条回执', { changes: [change({ op: 'op7', memoryId: 'm2', kind: 'merge', group: 'g2', ops: ['op7', 'op8'] })] }, '已合并'],
     ['回看补记写下的', { changes: [change({ op: 'op8', memoryId: 'm2', kind: 'create' })], review: reviewOf([draftItem({ id: 'c', action: 'created', receiptOp: 'op8', memoryId: 'm2', draft: undefined, draftState: undefined, isAdoptable: false })]) }, '已补记'],
     ['下钻补回的', { drill: { drills: 1, archivedSessionsRead: 0, unreadable: [], proposals: [], filled: [{ memoryId: 'm2', kind: 'recovered', opId: 'op8', receiptOp: 'op8', excerpts: [] }] } }, '补回了'],
@@ -841,15 +841,15 @@ describe('按记忆列的改动清单', () => {
     expect(runs()[0]!.querySelector('h3')).toBeNull()
   })
 
-  it('处理矛盾进同一份清单：写谁替换了谁和一行理由，能撤', async () => {
+  it('处理矛盾进同一份清单：写把哪条并为哪条的历史版本和一行理由，能撤', async () => {
     const { commands } = renderDreams({
       report: reportResult([run({ names, changes: [change()], results: [{ group: 'g1', op: 'op7', fromKind: 'conflict', change: 'state-change', newer: 'm4', older: 'm3', reason: '新说法更晚', excerpts: [] }] })]),
     })
-    await waitFor(() => { expect(runs()[0]).toHaveTextContent('用「新说法」替换了「旧说法」') })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('把「旧说法」并为「新说法」的历史版本') })
     const list = within(runs()[0]!).getByRole('list', { name: '改了哪些记忆' })
     expect(within(list).getAllByRole('listitem')).toHaveLength(2)
-    expect(row('替换了')).toHaveTextContent('新说法更晚')
-    fireEvent.click(within(row('替换了')).getByRole('button', { name: '撤销' }))
+    expect(row('历史版本')).toHaveTextContent('新说法更晚')
+    fireEvent.click(within(row('历史版本')).getByRole('button', { name: '撤销' }))
     expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op7' })
   })
 
@@ -1113,5 +1113,70 @@ describe('按记忆列的改动清单', () => {
     expect(region).toHaveTextContent('Tags changed')
     expect(region).toHaveTextContent('Memories changed: 1 · Topics tidied: 1')
     expect(region).toHaveTextContent('Tidied topics: deploy')
+  })
+})
+
+describe('处理矛盾的结果行按实际改动写', () => {
+  type Result = DreamsRunReport['results'][number]
+  const result = (o: Partial<Result> = {}): Result => ({
+    group: 'g1', op: 'op7', ops: ['op7'], isUndoable: true, fromKind: 'conflict', change: 'correct', newer: 'm4', older: 'm3', reason: '用户说过改用新说法', excerpts: [], ...o,
+  })
+  const corrected = result({
+    details: [{ memoryId: 'm3', kind: 'edit', fields: ['content'], before: { content: '团队用 npm' }, after: { content: '团队统一用 pnpm 9' } }], targets: ['m3'],
+  })
+  const versioned = result({
+    change: 'state-change', details: [{ memoryId: 'm3', kind: 'forget', fields: [], before: {}, after: {} }], targets: ['m3'],
+  })
+  const row = (text: string) => within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes(text))!
+
+  it('纠正：写按新的纠正了旧的，带看改前改后（旧条的改前改后），摘要只算被改的那一条', async () => {
+    renderDreams({ report: reportResult([run({ names, results: [corrected] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('按「新说法」纠正了「旧说法」') })
+    expect(runs()[0]).toHaveTextContent('改了 1 条记忆')
+    expect(runs()[0]).not.toHaveTextContent('替换')
+    fireEvent.click(within(row('纠正了')).getByRole('button', { name: '看改前改后' }))
+    expect(row('纠正了')).toHaveTextContent('团队用 npm')
+    expect(row('纠正了')).toHaveTextContent('团队统一用 pnpm 9')
+  })
+
+  it('并成历史版本：写把旧的并为新的历史版本，没有看改前改后，摘要算 1 条', async () => {
+    renderDreams({ report: reportResult([run({ names, results: [versioned] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('把「旧说法」并为「新说法」的历史版本') })
+    expect(runs()[0]).toHaveTextContent('改了 1 条记忆')
+    expect(runs()[0]).not.toHaveTextContent('替换')
+    expect(within(row('历史版本')).queryByRole('button', { name: '看改前改后' })).toBeNull()
+  })
+
+  it('不认识的处理方式：用通用句，不写替换', async () => {
+    renderDreams({ report: reportResult([run({ names, results: [result({ change: 'split-later', targets: ['m3'] })] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('处理了「新说法」和「旧说法」这一对矛盾') })
+    expect(runs()[0]).not.toHaveTextContent('替换')
+  })
+
+  it('纠正行单撤被挡：提示点名被改的旧条；服务端回了 undoBlock 时用它点名，没回时也点名旧条', async () => {
+    const cases: MemoryCommandResult[] = [
+      { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op7', memoryId: 'm3', reason: 'changed' } },
+      { ok: false, code: 'stale', detail: 'x' },
+    ]
+    for (const answer of cases) {
+      const { unmount } = renderDreams({ report: reportResult([run({ names, results: [corrected] })]), respond: c => (c.cmd === 'undo' ? answer : undefined) })
+      await waitFor(() => { expect(runs()).toHaveLength(1) })
+      fireEvent.click(within(row('纠正了')).getByRole('button', { name: '撤销' }))
+      expect(await within(runs()[0]!).findByRole('alert')).toHaveTextContent('「旧说法」之后又改过，撤销会冲掉之后的改动，没有撤。')
+      unmount()
+    }
+  })
+
+  it('合并组单撤挡在被并进去的那条上：提示点名那一条，不点名保留的那条', async () => {
+    const { commands } = renderDreams({
+      report: reportResult([run({ names, changes: [change({ op: 'op7', memoryId: 'm4', kind: 'merge', group: 'g2', ops: ['op7', 'op8'] })] })]),
+      respond: c => (c.cmd === 'undo' ? { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op8', memoryId: 'm3', reason: 'changed' } } : undefined),
+    })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销' }))
+    expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op7' })
+    const alert = await within(runs()[0]!).findByRole('alert')
+    expect(alert).toHaveTextContent('「旧说法」之后又改过，撤销会冲掉之后的改动，没有撤。')
+    expect(alert).not.toHaveTextContent('新说法')
   })
 })

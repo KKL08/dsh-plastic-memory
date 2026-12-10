@@ -11,6 +11,8 @@ import type { IndexPlan } from '../src/topic-ops.ts'
 import type { ActivityView } from '../src/governance/session-activity.ts'
 import type { DreamsRunResult } from '../src/tools/dreams-run.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
+import { mergePlan } from '../src/governance/changeset-plans.ts'
+import { tierConclusion, tierPlan } from '../src/governance/dreams-tiers.ts'
 import type { DreamsRunner } from '../src/gui/commands.ts'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, healthViewSchema, pendingViewSchema, RETENTION_MS, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -81,6 +83,22 @@ async function dreamsBatchWithProposal(e: ReturnType<typeof env>, id: string, me
       excerpts: [], basis: basisOf(memory), expect: { content: memory.content }, ...extra,
     }],
   })
+}
+
+/** 一对矛盾的两条，都在项目里：新的说 pnpm 9，旧的说 npm。 */
+async function seedConflict(e: ReturnType<typeof env>): Promise<[MemoryRecord, MemoryRecord]> {
+  const at = { scope: 'workspace' as const, workspacePath: WS }
+  await e.store.create(record({ id: 'mem_new', name: '包管理（新）', content: '团队用 pnpm 9', ...at }))
+  await e.store.create(record({ id: 'mem_old', name: '包管理（旧）', content: '团队用 npm', ...at }))
+  return [(await e.store.get('mem_new', { workspacePath: WS }))!, (await e.store.get('mem_old', { workspacePath: WS }))!]
+}
+
+/** 梦境按真实的分级方案直接处理这一对：纠正时按稿改旧条，并成版本时把旧条并进新条；回执和结果记在批次条目上。 */
+async function resolveConflict(e: ReturnType<typeof env>, id: string, change: 'correct' | 'state-change', newer: MemoryRecord, older: MemoryRecord) {
+  await e.decisions.addDreamsRun(id, { summary: '记忆梦境整理 1 条', workspace: WS }, NOW)
+  const ops = tierPlan({ runId: id, conclusion: tierConclusion([newer, older]), change, newer, older, draft: { content: '团队统一用 pnpm 9' } })!
+  await applyChangeset(ops, { entryId: id, by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+  await e.decisions.appendDreamsResult(id, { group: ops[0]!.group!, fromKind: 'conflict', change, newer: newer.id, older: older.id, reason: '用户说过改用 pnpm 9', excerpts: [], at: NOW })
 }
 
 const activeIds = async (e: ReturnType<typeof env>) => (await e.store.readRaw(W)).records.filter(l => l.record.status === 'active').map(l => l.record.id)
@@ -692,6 +710,53 @@ describe('dreams-report', () => {
     expect(bounded).toMatchObject({ group: 'g1', olderBoundAt: 1_700_000_000_000 })
     expect(legacy).toMatchObject({ group: 'g2', olderBoundNote: '没填事实时间，出处显示最晚2025-03-01已经说过' })
     expect(legacy).not.toHaveProperty('olderBoundAt')
+  })
+
+  it('纠正一对矛盾：结果组的 details 只有旧条一项（edit，带改前改后），targets 只有旧条；旧条之后被手改，单撤挡在旧条上', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const [newer, older] = await seedConflict(e)
+    await resolveConflict(e, 'pd_c', 'correct', newer, older)
+    const [result] = (await report(e)).runs[0]!.results
+    expect(result!.details).toEqual([{ memoryId: 'mem_old', kind: 'edit', fields: ['content'], before: { content: '团队用 npm' }, after: { content: '团队统一用 pnpm 9' } }])
+    expect(result!.targets).toEqual(['mem_old'])
+    await e.store.update((await e.store.get('mem_old', { workspacePath: WS }))!, r => ({ ...r, content: '用户之后又改过' }))
+    const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_c', op: result!.op! }))
+    expect(out).toMatchObject({ code: 'stale', undoBlock: { op: result!.op, memoryId: 'mem_old' } })
+  })
+
+  it('并成历史版本：details 只有旧条一项（forget，改后为空），targets 只有旧条；组撤完后没有 details、没有 targets', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const [newer, older] = await seedConflict(e)
+    await resolveConflict(e, 'pd_v', 'state-change', newer, older)
+    // 同一次运行另改了一条：单撤这一组后条目还在
+    const other = await seedWorkspace(e)
+    await applyChangeset([{
+      id: 'o1', kind: 'edit', memoryId: other.id, scopeKey: scopeKeyOf(other), basis: [basisOf(other)], patch: { summary: '梦境改过的摘要' }, expect: { summary: other.summary },
+    }], { entryId: 'pd_v', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+    const [result] = (await report(e)).runs[0]!.results
+    expect(result!.details).toEqual([expect.objectContaining({ memoryId: 'mem_old', kind: 'forget', fields: [], after: {} })])
+    expect(result!.targets).toEqual(['mem_old'])
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_v', op: result!.op! }))
+    const after = (await report(e)).runs[0]!.results[0]
+    expect(after).toMatchObject({ group: result!.group, change: 'state-change' })
+    expect(after).not.toHaveProperty('op')
+    expect(after).not.toHaveProperty('details')
+    expect(after).not.toHaveProperty('targets')
+  })
+
+  it('合并组被并进去的那条之后被恢复了：单撤挡在那一条上，不是保留的那条', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const [keeper, member] = await seedConflict(e)
+    await e.decisions.addDreamsRun('pd_m', { summary: '记忆梦境整理 2 条', workspace: WS }, NOW)
+    const ops = mergePlan({ group: 'g_m', keeper, merged: [member], fused: { content: '团队用 pnpm 9，以前用 npm' } })
+    await applyChangeset(ops, { entryId: 'pd_m', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+    const { deletedAt: _d, mergedInto: _m, ...merged } = (await e.store.readRaw(W, { includeArchive: true })).records.find(l => l.record.id === 'mem_old')!.record
+    await e.store.put({ ...merged, status: 'active' })
+    // 这一行按保留的那条列，单撤的提示要靠 undoBlock 才点名得对
+    const [row] = (await report(e)).runs[0]!.changes
+    expect(row).toMatchObject({ memoryId: 'mem_new', group: 'g_m' })
+    const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_m', op: row!.op }))
+    expect(out).toMatchObject({ code: 'stale', undoBlock: { memoryId: 'mem_old' } })
   })
 
   it('只补回历史版本：下钻逐项带回执 op 能撤；回执拿掉之后写已撤', async () => {

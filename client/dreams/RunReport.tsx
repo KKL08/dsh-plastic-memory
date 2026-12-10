@@ -254,7 +254,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
     runner.run(key, { cmd: 'undo', decisionId: run.entryId, op }, {
       onOk: () => { setUndoneKeys(prev => new Set(prev).add(key)); onChanged() },
       onFailed: (failure) => failure.code === 'stale'
-        ? { kind: 'failed', code: 'stale', detail: staleText(t, failure.undoBlock, nameOf(t, run, memoryId)), isLocalized: false }
+        // 点名挡住的那条：成组的可能挡在组里另一条上（合并组被并进去的那条），服务端回的 undoBlock 指得准
+        ? { kind: 'failed', code: 'stale', detail: staleText(t, failure.undoBlock, nameOf(t, run, failure.undoBlock?.memoryId ?? memoryId)), isLocalized: false }
         : failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'dreams.runs.undo.busy', isLocalized: true } : false,
     })
   }
@@ -325,12 +326,14 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
     ...run.results.map((r): Row => {
       // 按组记：撤过的组重取后没有 op
       const key = `group|${run.entryId}|${r.group}`
+      // 实际改到的记忆：服务端按回执给
+      const targets = r.targets ?? []
       return {
-        key, ops: r.ops ?? (r.op === undefined ? [] : [r.op]), memoryIds: [r.newer, r.older],
+        key, ops: r.ops ?? (r.op === undefined ? [] : [r.op]), memoryIds: targets,
         head: (
           <>
             {r.isImportant === true ? <Chip variant="neutral">{t('dreams.result.important')}</Chip> : null}
-            <span className="pm-dreams-row-text">{t('dreams.result.replaced', { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
+            <span className="pm-dreams-row-text">{t(resultKey(r.change), { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
           </>
         ),
         lines: [
@@ -339,10 +342,10 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
           ...(r.olderBoundAt !== undefined ? [t('dreams.result.olderBound', { date: formatCalendarDay(r.olderBoundAt, now, t) })]
             : r.olderBoundNote !== undefined ? [r.olderBoundNote] : []),
         ],
-        details: [],
+        details: foldDetails((r.details ?? []).filter(d => d.kind === 'edit')),
         undo: r.op === undefined ? (isUndone ? null : doneChip)
           : r.blockReason === 'member-deleted' ? deletedNote
-            : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, r.newer, changedHint(r.blockReason))),
+            : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, targets[0], changedHint(r.blockReason))),
         feedbackId: key,
       }
     }),
@@ -569,6 +572,13 @@ function inlineLines(t: Translate, d: Detail, field: string, now: number): strin
 function recallName(t: Translate, value: string): string {
   if (value === 'unlisted') return t('dreams.recall.unlisted')
   return (RECALL_MODES as readonly string[]).includes(value) ? t(`settings.type.recall.${value as (typeof RECALL_MODES)[number]}`) : value
+}
+
+/** 处理矛盾这一行的说法：按处理方式分，不认识的写通用句。 */
+function resultKey(change: string): LocaleKey {
+  if (change === 'correct') return 'dreams.result.corrected'
+  if (change === 'state-change') return 'dreams.result.versioned'
+  return 'dreams.result.resolved'
 }
 
 /** 只留要展开看的字段（名称、摘要、正文）。 */

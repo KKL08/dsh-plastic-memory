@@ -97,7 +97,6 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   ])
   const ops = new Set(changes.map(c => c.op))
   const filledExcerpts = new Map((drill?.filled ?? []).map(f => [f.opId, f.excerpts]))
-  const groupOps = (group: string) => changes.filter(c => c.group === group).map(c => c.op)
   return {
     entryId: entry.id,
     scope,
@@ -108,18 +107,24 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens } : {}),
     names: Object.fromEntries([...mentioned].flatMap(id => (names.has(id) ? [[id, names.get(id)!]] : []))),
     changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), blocks, filledExcerpts, current, deps),
-    results: results.map(r => {
-      const group = groupOps(r.group)
+    results: await Promise.all(results.map(async (r) => {
+      const receipts = changes.filter(c => c.group === r.group)
+      const group = receipts.map(c => c.op)
       const op = group[0]
       const block = op === undefined ? undefined : blocks.get(op)
       return {
         group: r.group, ...(op !== undefined ? { op, ops: group, isUndoable: block === undefined } : {}), ...(block !== undefined ? { blockReason: block } : {}),
+        // 实际改到的是回执里的那几条（纠正、并成版本都只动旧条），不是 newer、older 两条；组撤完了没有回执，两项都不给
+        ...(receipts.length > 0 ? {
+          details: await Promise.all(receipts.map(c => changeDetail(c, current, deps))),
+          targets: [...new Set(receipts.map(c => c.memoryId))],
+        } : {}),
         fromKind: r.fromKind, change: r.change, newer: r.newer, older: r.older,
         ...(r.isImportant === true ? { isImportant: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
         ...(r.olderBoundNote !== undefined ? { olderBoundNote: r.olderBoundNote } : {}),
         ...(r.olderBoundAt !== undefined ? { olderBoundAt: r.olderBoundAt } : {}),
       }
-    }),
+    })),
     indexOps: (entry.indexRun?.receipts ?? []).filter(r => r.isConfirmed === true).length,
     ...topicsOf(entry.indexRun?.receipts ?? []),
     ...(drill === undefined ? {} : {
