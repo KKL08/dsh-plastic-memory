@@ -41,6 +41,7 @@ import { runOrganize } from '../src/gui/organize-run.ts'
 import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { readIndex } from '../src/topic-index.ts'
 import { breakTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
+import { readDreamsReport } from '../src/gui/dreams-report.ts'
 import { ENGLISH, NOW, W, dropWorld, enableReview, newWorld, relate, reviewDeps, runDeps, seed as seedReview } from './helpers/session-review-world.ts'
 
 // 记忆梦境的一次运行：认领、认领后确认、记开始、收尾上次的、读基线、逐步做、记结果、放认领
@@ -107,6 +108,9 @@ const editOp = (read: MemoryRecord, id: string, content: string, extra: Partial<
   ({ id, memoryId: read.id, scopeKey: scopeKeyOf(read), basis: [basisOf(read)], kind: 'edit', patch: { content }, expect: { content: read.content }, ...extra })
 const rec = async (w: World, key = 'global') => (await w.records.get(key))!
 const running = (lastStartedAt: number): WorkspaceActivity => ({ isRunning: true, lastActiveAt: lastStartedAt, lastStartedAt })
+/** 宿主模型调用抛的错：错误码挂在 code 上。 */
+const hostError = (code: string, message = `宿主报 ${code}`) => Object.assign(new Error(message), { code })
+const failingModel = (err: unknown): ResolvedLlm => ({ llm: { complete: async () => { throw err } }, isSelected: true, fellBack: false })
 
 describe('正常做完', () => {
   it('只做维护：记完成、写基线、清掉没做完；不调模型，账本里不留条目，认领放掉', async () => {
@@ -1255,11 +1259,8 @@ describe('维护这一步：主题数快到上限时去掉空主题', () => {
 })
 
 describe('没做完的原因', () => {
-  /** 宿主模型调用抛的错：错误码挂在 code 上。 */
-  const hostError = (code: string, message = `宿主报 ${code}`) => Object.assign(new Error(message), { code })
   /** 调一次模型的步骤；模型由 state.resolved 给。 */
   const asking = (name = 'ask'): DreamsStep => ({ name, needsChanges: false, run: async (ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }) } })
-  const failingModel = (err: unknown): ResolvedLlm => ({ llm: { complete: async () => { throw err } }, isSelected: true, fellBack: false })
   const cause = async (w: World) => (await rec(w)).lastResult?.cause
 
   it('模型调用报 API key 无效（AUTH）：按出错收、连续出错加一，原因带宿主错误码、不留原话；补好凭据后立即运行当场恢复', async () => {
@@ -1420,5 +1421,251 @@ describe('没做完的原因', () => {
     await enable(w)
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     expect((await rec(w)).lastResult).not.toHaveProperty('cause')
+  })
+})
+
+describe('每次运行的结局记在它自己的批次条目上', () => {
+  const manual: DreamsRunOptions = { by: 'manual' }
+  type Ctx = Parameters<DreamsStep['run']>[0]
+  /**
+   * 两步的运行：第一步先改一下 mem_a（条目因此建起来；isEditing 为假时不改），再做 afterEdit（缺省什么都不做）；
+   * 第二步什么都不做，第一步里有会话开始跑时在它之前让路。
+   */
+  function staged() {
+    const holder = { seq: 0, isEditing: true, afterEdit: async (_ctx: Ctx) => {} }
+    let w!: World
+    w = world(() => [{
+      name: 'edit', needsChanges: false,
+      run: async (ctx) => {
+        if (holder.isEditing) {
+          const a = (await w.store.get('mem_a', {}))!
+          await ctx.apply([editOp(a, `o${++holder.seq}`, `第 ${holder.seq} 次改的`)])
+        }
+        await holder.afterEdit(ctx)
+      },
+    }, { name: 'after', needsChanges: false, run: async () => {} }])
+    // 没做完的几次接着扣名额：这里每次都要改得下
+    w.state.maxChangeRatio = 10
+    return { w, holder }
+  }
+  const asksModel = async (ctx: Ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }) }
+  const runOf = async (w: World, id: string) => {
+    const r = await readDreamsReport({ kind: 'all' }, { store: w.store, decisions: w.deps.decisions, snapshots: w.snapshots, checkups: { isInProgress: async () => false }, dreams: w.dreams })
+    if (r.status !== 'ready') throw new Error('报告应当读得出')
+    return r.runs.find(run => run.entryId === id)
+  }
+  const endOf = async (w: World, id: string) => (await w.deps.decisions.listSettled()).find(d => d.id === id)?.dreamsEnd
+
+  it('中途出错、下一次做完：前一次仍是中途停下、原因是出错，带具体原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    w.state.resolved = failingModel(hostError('RATE_LIMIT', '429 too many requests'))
+    holder.afterEdit = asksModel
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    const first = await runOf(w, 'run_1')
+    expect(first).toMatchObject({ state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } })
+    expect(await runOf(w, 'run_2')).toMatchObject({ state: 'finished' })
+    expect(await runOf(w, 'run_2')).not.toHaveProperty('stopReason')
+  })
+
+  it('中途出错、下一次也出错且没建条目：前一次仍是中途停下、原因是出错', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => { throw new Error('写坏了') }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    holder.isEditing = false
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    expect((await rec(w)).unfinished?.entryIds).toEqual([])
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'error', message: '写坏了' } })
+  })
+
+  it('让路后下一次做完：前一次是中途停下、原因是让路，不带具体原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => { w.state.activity.set('/proj/b', running(w.state.now)) }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('yielded')
+    w.state.activity.clear()
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    const first = await runOf(w, 'run_1')
+    expect(first).toMatchObject({ state: 'partial', stopReason: 'yielded' })
+    expect(first).not.toHaveProperty('stopCause')
+  })
+
+  it('一步先报没做成、之后让路：结局是让路，条目上的结局和上次结果都不带原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async (ctx) => { ctx.fail('review-failed'); w.state.activity.set('/proj/b', running(w.state.now)) }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('yielded')
+    const end = await endOf(w, 'run_1')
+    expect(end).toMatchObject({ state: 'partial', reason: 'yielded' })
+    expect(end).not.toHaveProperty('cause')
+    expect((await rec(w)).lastResult).not.toHaveProperty('cause')
+  })
+
+  it('进程中途退出（只记了开始）：下一次收尾时补记成中途停下、原因是进程退出，时刻取上次停下的时刻', async () => {
+    const { w } = staged()
+    await enable(w)
+    await seed(w)
+    // 模拟进程退出：条目收尾和结果记录都没发生
+    vi.spyOn(w.decisions, 'finishChangeRun').mockRejectedValue(new Error('进程没了'))
+    vi.spyOn(w.dreams, 'stop').mockResolvedValue(false)
+    await runDreams(GLOBAL, manual, w.deps)
+    vi.restoreAllMocks()
+    const stopped = (await rec(w)).unfinished!
+    expect(stopped).toMatchObject({ runId: 'run_1', reason: 'lost' })
+    expect(await endOf(w, 'run_1')).toBeUndefined()
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await endOf(w, 'run_1')).toEqual({ state: 'partial', reason: 'lost', at: stopped.stoppedAt })
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'lost' })
+  })
+
+  it('更早留下、一路带过来的条目：补记成中途停下，不带原因（真实原因已被后来的盖掉）', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => w.state.lose?.()
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('lost')
+    // 又一次记了开始就没了：上一次的条目带进这一次的记录
+    await w.dreams.begin(GLOBAL, 'restart', w.state.now)
+    expect((await rec(w)).unfinished?.entryIds).toEqual(['run_1', 'restart'])
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    const end = await endOf(w, 'run_1')
+    expect(end).toEqual({ state: 'partial', at: expect.any(Number) })
+    const first = await runOf(w, 'run_1')
+    expect(first).toMatchObject({ state: 'partial' })
+    expect(first).not.toHaveProperty('stopReason')
+  })
+
+  it('中途出错写下了结局，之后单撤其中一项：结局还在，报告仍是中途停下', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    await seed(w, { id: 'mem_b' })
+    holder.afterEdit = async (ctx) => {
+      await ctx.apply([editOp((await w.store.get('mem_b', {}))!, 'ob', '梦境改的 b')])
+      throw new Error('写坏了')
+    }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    const end = await endOf(w, 'run_1')
+    expect(end).toMatchObject({ state: 'partial', reason: 'failed' })
+    const receipts = await receiptsOfEntry(w.decisions, 'run_1')
+    const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false }, now: w.deps.now }
+    expect(await executeUndo({ decisionId: 'run_1', op: receipts[1]!.op }, { workspacePath: undefined }, undoDeps)).toMatchObject({ kind: 'undone' })
+    expect(await endOf(w, 'run_1')).toEqual(end)
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed' })
+  })
+
+  it('旧条目（没有结局）：按梦境记录推，和升级前一样（下一次做完后变成做完了）', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => { throw new Error('写坏了') }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    const { dreamsEnd: _end, ...old } = (await w.pending.get('run_1'))!
+    await w.pending.put('run_1', old)
+    const before = await runOf(w, 'run_1')
+    expect(before).toMatchObject({ state: 'partial', stopReason: 'failed' })
+    expect(before).not.toHaveProperty('stopCause')
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'finished' })
+  })
+
+  it('做完的运行：条目上记做完了，不带原因，报告写做完了', async () => {
+    const { w } = staged()
+    await enable(w)
+    await seed(w)
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await endOf(w, 'run_1')).toEqual({ state: 'finished', at: (await rec(w)).lastResult!.endedAt })
+    const run = await runOf(w, 'run_1')
+    expect(run).toMatchObject({ state: 'finished' })
+    expect(run).not.toHaveProperty('stopReason')
+  })
+
+  it('下钻报告记不上：条目上记中途停下（出错），报告同样', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async (ctx) => { ctx.drillLog.used = 1 }
+    vi.spyOn(w.decisions, 'recordDrillReport').mockRejectedValue(new Error('disk'))
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    expect(await endOf(w, 'run_1')).toMatchObject({ state: 'partial', reason: 'failed' })
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed' })
+  })
+
+  it('还有没做完的组、收尾原样返回不写：条目没有结局，报告按记录推；下次收尾时整条移出账本', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => {
+      // 一组的第一步撤回了、组的标记还留着（拿掉标记那一步没做成）：条目上没有回执，只剩没做完的组
+      const entry = (await w.pending.get('run_1'))!
+      await w.pending.put('run_1', { ...entry, changes: [], openGroups: ['g1'] })
+      throw new Error('写坏了')
+    }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    const entry = (await w.decisions.listSettled()).find(d => d.id === 'run_1')!
+    expect(entry).toMatchObject({ changes: [], openGroups: ['g1'] })
+    expect(entry.receipts).toBeUndefined()
+    expect(entry.dreamsEnd).toBeUndefined()
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed' })
+    // 下一次撤空这个组、关组，条目随之移出账本，不留下没有结局的条目
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await w.pending.get('run_1')).toBeUndefined()
+  })
+
+  it('模型调用报 AUTH（之前改过一条）：报告里这次是中途停下、原因是出错，带具体原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    w.state.resolved = failingModel(hostError('AUTH'))
+    holder.afterEdit = asksModel
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'model-error', hostCode: 'AUTH' } })
+  })
+
+  it('解析不出模型、没选过模型（之前改过一条）：报告里这次是中途停下、原因是模型用不了，原因是没有模型', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    w.state.resolved = { llm: null, isSelected: false, fellBack: false }
+    holder.afterEdit = asksModel
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('model-unavailable')
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'model-unavailable', stopCause: { step: 'edit', kind: 'no-model' } })
+  })
+
+  it('写进真实的账本后读回：本次写的（做完、中途停下带原因）和补记的结局都还在', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-dreams-end-'))
+    try {
+      const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+      const { w, holder } = staged()
+      w.deps.decisions = new PendingDecisionsStore(sidecar.pending)
+      await enable(w)
+      await seed(w)
+      w.state.resolved = failingModel(hostError('RATE_LIMIT', '429 too many requests'))
+      holder.afterEdit = asksModel
+      expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+      holder.afterEdit = async () => w.state.lose?.()
+      expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('lost')
+      holder.afterEdit = async () => {}
+      expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+      const listing = await w.deps.decisions.listSettledChecked()
+      expect(listing.isComplete).toBe(true)
+      const endIn = (id: string) => listing.entries.find(d => d.id === id)?.dreamsEnd
+      expect(endIn('run_1')).toEqual({ state: 'partial', reason: 'failed', at: expect.any(Number), cause: { step: 'edit', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } })
+      expect(endIn('run_2')).toEqual({ state: 'partial', reason: 'lost', at: expect.any(Number) })
+      expect(endIn('run_3')).toEqual({ state: 'finished', at: expect.any(Number) })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

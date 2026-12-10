@@ -6,7 +6,7 @@ import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
 import { applyChangeset, hasPendingReceipts, isOnDisk, settleOpenGroups, type ApplyOptions, type ApplyResult, type ChangesetDeps, type OpOutcome } from './changeset.ts'
 import { CREATE_RECEIPT_FIELDS, copyKey, occupiesQuota, scanFingerprint, scopeKeyOf, type ChangeOp, type OpBasis } from '../governance/changeset.ts'
 import type { PlanWrite } from '../governance/decisions.ts'
-import type { DreamsResult, SessionReviewReport } from '../governance/schema.ts'
+import type { DreamsEnd, DreamsResult, SessionReviewReport } from '../governance/schema.ts'
 import { CHANGE_RECEIPT_STEP, INDEX_RECEIPT_STEP, changeReceiptStep, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
 import { isCompleteRead, newWriteOp, type IndexOpOutcome, type LocatedFile, type OpStep } from '../storage/table.ts'
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
@@ -644,7 +644,13 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         // 账本读不全：不在列表里的条目可能只是这次读不出，不能当成收过了，引用留着，这次按出错收
         if (!open.isComplete) throw new Error('账本读不全，上次留下的批次条目没法收尾')
         const unfinished = new Set(open.ids)
-        for (const id of leftover) if (unfinished.has(id)) await deps.store.writeSection(() => deps.decisions.finishChangeRun(id, { writes: [] }, op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id)))
+        // 收尾时补记那次运行的结局：记录里只留着最近一次的停止原因和时刻，更早带过来的已被后来的盖掉，查不到就不写原因
+        const settledAt = deps.now()
+        for (const id of leftover) {
+          if (!unfinished.has(id)) continue
+          const dreamsEnd: DreamsEnd = id === previous?.runId ? { state: 'partial', at: previous.stoppedAt, reason: previous.reason } : { state: 'partial', at: settledAt }
+          await deps.store.writeSection(() => deps.decisions.finishChangeRun(id, { writes: [], dreamsEnd }, op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id)))
+        }
         isLeftoverSettled = true
       }
 
@@ -713,11 +719,18 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         if (result.kind === 'completed') result.kind = 'failed'
       }
     }
+    // 原因只跟着出错和模型用不了走：让路、被接手不是出了问题，先 fail 后让路的那一处也不留。
+    // 写成函数现取：下面条目收尾没写成的 catch 会把做完改成出错，记进梦境记录时要按改过的结果算
+    const causeNow = () => (result.kind === 'failed' || result.kind === 'model-unavailable' ? cause ?? failCause : undefined)
+    const endedAt = deps.now()
     try {
       const id = entryId
       if (id !== undefined) {
+        // 结局和回执同一次写入：下钻报告没记上的上面已改成出错，这里的 completed 就是做完了
+        const dreamsEnd = runEnd(result.kind, endedAt, causeNow())
         await deps.store.writeSection(() => deps.decisions.finishChangeRun(
-          id, { writes, ...(writes.length > 0 || isDrillLogEmpty(drillLog) ? { summary: `记忆梦境整理 ${writes.length} 条` } : {}) }, op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id),
+          id, { writes, ...(writes.length > 0 || isDrillLogEmpty(drillLog) ? { summary: `记忆梦境整理 ${writes.length} 条` } : {}), dreamsEnd },
+          op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id),
         ))
       }
     } catch (err) {
@@ -725,9 +738,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       log.warn('[plastic-memory] 记忆梦境的批次条目没收尾，这次按出错收，下次运行再收', err)
       if (result.kind === 'completed') result.kind = 'failed'
     }
-    // 原因只跟着出错和模型用不了走：让路、被接手不是出了问题，先 fail 后让路的那一处也不留
-    const endCause = result.kind === 'failed' || result.kind === 'model-unavailable' ? cause ?? failCause : undefined
-    const endedAt = deps.now()
+    const endCause = causeNow()
     const lastResult: DreamsLastResult = {
       runId, kind: result.kind, by: opts.by, endedAt, steps: result.steps, usageTokens: result.usageTokens,
       ...(result.modelFallback !== undefined ? { modelFallback: result.modelFallback } : {}),
@@ -753,6 +764,11 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     // 8 放认领
     await claim.release()
   }
+}
+
+/** 一次运行的结局（记在它的批次条目上）：做完记 finished；其余记 partial，原因是运行结果，cause 只在出错和模型用不了时有。 */
+function runEnd(kind: DreamsRunKind, at: number, cause: DreamsCause | undefined): DreamsEnd {
+  return kind === 'completed' ? { state: 'finished', at } : { state: 'partial', at, reason: kind, ...(cause !== undefined ? { cause } : {}) }
 }
 
 /**

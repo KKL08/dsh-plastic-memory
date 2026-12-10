@@ -6,7 +6,7 @@ import { NoReviewList } from '../src/storage/no-review.ts'
 import { STATE_DIR } from '../src/storage/paths.ts'
 import { sameScope } from '../src/scope.ts'
 import { basisOf, scanFingerprint, scopeKeyOf } from '../src/governance/changeset.ts'
-import type { ReviewReportItem } from '../src/governance/schema.ts'
+import type { DreamsEnd, ReviewReportItem } from '../src/governance/schema.ts'
 import type { IndexPlan } from '../src/topic-ops.ts'
 import type { ActivityView } from '../src/governance/session-activity.ts'
 import type { DreamsRunResult } from '../src/tools/dreams-run.ts'
@@ -637,6 +637,72 @@ describe('dreams-report', () => {
     const held = await e.checkups.claim([W])
     expect((await report(e)).runs[0]).toMatchObject({ state: 'partial', stopReason: 'failed' })
     if ('claims' in held) for (const c of held.claims) await c.release()
+  })
+
+  describe('条目上记着的结局', () => {
+    const settle = (e: ReturnType<typeof env>, id: string, dreamsEnd: DreamsEnd) =>
+      e.store.writeSection(() => e.decisions.finishChangeRun(id, { writes: [], dreamsEnd }))
+    const stopFailed = (e: ReturnType<typeof env>, id: string) =>
+      e.dreams!.stop(W, id, { stoppedAt: NOW + 10, reason: 'failed', entryIds: [id] }, { runId: id, entryId: id, kind: 'failed', by: 'manual', endedAt: NOW + 10, usageTokens: 0, steps: [] })
+
+    it('中途停下：按结局写停下的原因和具体原因，记录里推出来是做完了也不改', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      const memory = await seedWorkspace(e)
+      await dreamsBatchWithEdit(e, 'pd_run', memory)
+      const cause = { step: 'edit', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' }
+      await settle(e, 'pd_run', { state: 'partial', at: NOW + 10, reason: 'failed', cause })
+      expect((await report(e)).runs[0]).toMatchObject({ state: 'partial', stopReason: 'failed', stopCause: cause })
+    })
+
+    it('做完了：盖过记录里还挂着的没做完，不带停下的原因', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      const memory = await seedWorkspace(e)
+      await e.dreams!.begin(W, 'pd_run', NOW)
+      await dreamsBatchWithEdit(e, 'pd_run', memory)
+      await stopFailed(e, 'pd_run')
+      await settle(e, 'pd_run', { state: 'finished', at: NOW + 10 })
+      const [run] = (await report(e)).runs
+      expect(run!.state).toBe('finished')
+      expect(run).not.toHaveProperty('stopReason')
+      expect(run).not.toHaveProperty('stopCause')
+    })
+
+    it('中途停下、没记原因：只写中途停下', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      const memory = await seedWorkspace(e)
+      await dreamsBatchWithEdit(e, 'pd_run', memory)
+      await settle(e, 'pd_run', { state: 'partial', at: NOW + 10 })
+      const [run] = (await report(e)).runs
+      expect(run!.state).toBe('partial')
+      expect(run).not.toHaveProperty('stopReason')
+    })
+
+    it('正在跑的照旧是 running，不被条目上的结局盖掉', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      await e.dreams!.begin(W, 'pd_live', NOW)
+      await dreamsBatchWithDrafts(e, 'pd_live', [draftItem('d1')])
+      await settle(e, 'pd_live', { state: 'partial', at: NOW, reason: 'failed' })
+      const held = await e.checkups.claim([W])
+      expect((await report(e)).runs[0]!.state).toBe('running')
+      if ('claims' in held) for (const c of held.claims) await c.release()
+    })
+
+    it('整批撤完的照旧是 undone，不被条目上的结局盖掉', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+      await settle(e, 'pd_r', { state: 'partial', at: NOW, reason: 'failed' })
+      ok(await e.run({ cmd: 'undo', decisionId: 'pd_r' }))
+      expect((await report(e)).runs[0]).toMatchObject({ state: 'undone' })
+    })
+
+    it('读不全梦境记录时照旧是 unknown', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
+      await settle(e, 'pd_r', { state: 'finished', at: NOW })
+      await mkdir(join(root, STATE_DIR, 'dreams'), { recursive: true })
+      await writeFile(join(root, STATE_DIR, 'dreams', 'broken.json'), '{坏的')
+      expect((await report(e)).runs[0]!.state).toBe('unknown')
+    })
   })
 
   it('直接做了的每项带改了哪些字段、改前（取自快照）和改后，没有依据时依据为空', async () => {

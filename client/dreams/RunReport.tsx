@@ -29,6 +29,7 @@ import { Chip } from '../ui/Chip.tsx'
 import { focusRevealed } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
+import { dreamsCauseText } from './cause-text.ts'
 import { nameOf, scopedName, sessionTitle } from './DraftCards.tsx'
 import { draftsOf, isActionableDraft, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
 
@@ -142,11 +143,12 @@ function stateText(t: Translate, run: DreamsRunReport, whole: WholeUndo | undefi
     case 'running': return t('dreams.runs.state.running')
     case 'finished': return t('dreams.runs.state.finished')
     case 'partial': {
-      // 认不出的停止原因写通用说明，带上原文代码
+      // 认不出的停止原因写通用说明，带上原文代码；记下了具体原因的括在后面
       const known = STOP_REASONS[run.stopReason ?? '']
       const reason = known !== undefined ? t(known)
         : run.stopReason === undefined ? t('dreams.runs.stop.other') : t('dreams.runs.stop.otherCode', { code: run.stopReason })
-      return t('dreams.runs.state.partial', { reason })
+      const withCause = run.stopCause === undefined ? reason : t('dreams.runs.stop.withCause', { reason, cause: dreamsCauseText(run.stopCause, t) })
+      return t('dreams.runs.state.partial', { reason: withCause })
     }
     default: return t('dreams.runs.state.unknown')
   }

@@ -62,6 +62,8 @@ describe('每次运行的状态', () => {
     ['进行中', { state: 'running' }, '正在运行'],
     ['中途停下', { state: 'partial', stopReason: 'yielded' }, '中途停下：有会话开始了，已做的照样可撤'],
     ['中途停下、原因不认识：带原文代码', { state: 'partial', stopReason: 'mystery' }, '中途停下：没做完（mystery），已做的照样可撤'],
+    ['中途停下、带具体原因：停下的原因后面括上具体原因', { state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429' } }, '中途停下：出错（请求太频繁，被限流了），已做的照样可撤'],
+    ['模型用不了、没有可用的模型', { state: 'partial', stopReason: 'model-unavailable', stopCause: { kind: 'no-model' } }, '中途停下：模型用不了（dsh 还没有可用的默认模型），已做的照样可撤'],
     ['读不出状态', { state: 'unknown' }, '读不出状态'],
   ]
   for (const [name, o, text] of states) {

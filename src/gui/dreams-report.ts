@@ -80,10 +80,14 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   // 主题整理不随撤销还原、有成员已彻底删除的组撤不了，它们的回执留着不算没撤完
   const isUndoIncomplete = undoneAt !== undefined
     && (changes.some(c => blocks.get(c.op) !== 'member-deleted') || recovered.size > 0 || isPending)
-  // 正在跑：同状态条，这次运行开始了、还没停下，且范围此刻被认领
+  // 正在跑：同状态条，这次运行开始了、还没停下，且范围此刻被认领。条目上记着结局的按结局写；没有的（旧版写的、收尾没写成的）
+  // 按梦境记录推：还等着收尾的是中途停下，其余是做完了
+  const end = entry.dreamsEnd
   const runState = !state.isComplete ? { state: 'unknown' }
     : isRunUnstopped(record, entry.id) && await deps.checkups.isInProgress(scope) ? { state: 'running' }
       : undoneAt !== undefined && !isUndoIncomplete ? { state: 'undone' }
+        : end !== undefined
+          ? { state: end.state, ...(end.reason !== undefined ? { stopReason: end.reason } : {}), ...(end.cause !== undefined ? { stopCause: end.cause } : {}) }
         : record?.unfinished?.entryIds?.includes(entry.id) === true
           ? { state: 'partial', ...(record.unfinished.runId === entry.id ? { stopReason: record.unfinished.reason } : {}) }
           : { state: 'finished' }
