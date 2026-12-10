@@ -859,9 +859,13 @@ describe('撤销模型改写、替代（对话卡片、右侧栏「这次新写�
   const seedMemory = (e: ReturnType<typeof env>, id: string, content: string) =>
     e.store.create(record({ id, name: `名-${id}`, content, scope: 'workspace', workspacePath: SESSION_WS }))
   /** 模型在借来的会话里调 memory_save（与生产同一条管线，带快照与账本）。 */
-  const save = (e: ReturnType<typeof env>, partial: object) => runSavePipeline(
+  /** isOnTestClock：按测试时钟（e.clock）记时刻和拍快照，缺省按真实时间。 */
+  const save = (e: ReturnType<typeof env>, partial: object, isOnTestClock = false) => runSavePipeline(
     candidate({ scope: 'workspace', force: true, ...partial }),
-    { store: e.store, registry, workspacePath: SESSION_WS, session: { id: 'sess-1', lastSeq: 1 }, snapshots: e.snapshots, decisions: e.decisions, callId: 'call-1' },
+    {
+      store: e.store, registry, workspacePath: SESSION_WS, session: { id: 'sess-1', lastSeq: 1 }, snapshots: e.snapshots, decisions: e.decisions, callId: 'call-1',
+      ...(isOnTestClock ? { now: () => e.clock.now } : {}),
+    },
   )
   const changeOf = async (e: ReturnType<typeof env>) => (await e.decisions.listSettled()).find(d => d.kind === 'rewrite' || d.kind === 'supersede')!
   const modelChanges = async (e: ReturnType<typeof env>) => {
@@ -922,6 +926,24 @@ describe('撤销模型改写、替代（对话卡片、右侧栏「这次新写�
     expect((await modelChanges(e))?.find(c => c.decisionId === entry.id)?.state).toBe('changed')
   })
 
+  it.each([
+    ['改写', async (e: ReturnType<typeof env>) => { await seedMemory(e, 'mem_x', '改前的内容'); await save(e, { action: 'update', change: 'correct', id: 'mem_x', name: '名-mem_x', content: '模型改写后的' }, true) }],
+    ['替代', async (e: ReturnType<typeof env>) => { await seedMemory(e, 'mem_x', '旧说法'); await save(e, { name: '新说法', content: '完全不同的新说法', supersedes: ['mem_x'] }, true) }],
+  ] as const)('%s的那条进了最近删除：视图标 deleted（不说之后又改过），和点撤销给的原因一致；恢复后回到 undoable、能撤', async (_label, write) => {
+    const e = env()
+    await write(e)
+    const entry = await changeOf(e)
+    // 删除晚于改写：恢复取最近一份快照，同一时刻分不出先后
+    e.clock.now = NOW + 1000
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_x', layer: scopeAt(SESSION_WS) }))
+    expect((await modelChanges(e))?.find(c => c.decisionId === entry.id)?.state).toBe('deleted')
+    expect(err(await e.run({ cmd: 'undo', decisionId: entry.id })).undoBlock).toMatchObject({ memoryId: 'mem_x', reason: 'deleted' })
+
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_x', layer: scopeAt(SESSION_WS) }))
+    expect((await modelChanges(e))?.find(c => c.decisionId === entry.id)?.state).toBe('undoable')
+    ok(await e.run({ cmd: 'undo', decisionId: entry.id }))
+  })
+
   it('撤销替代：旧记忆恢复成有效，新的那条保留', async () => {
     const e = env()
     await seedMemory(e, 'mem_old', '旧说法')
@@ -977,7 +999,7 @@ describe('撤销模型改写、替代（对话卡片、右侧栏「这次新写�
     expect((await modelChanges(e))?.[0]?.state).toBe('changed')
   })
 
-  it('别层有同 id 的在用副本，改写的那层文件被手工挪进 .archive/（仍写着 active）：视图按位置算已删、判 changed，撤销回 stale', async () => {
+  it('别层有同 id 的在用副本，改写的那层文件被手工挪进 .archive/（仍写着 active）：视图按位置算已删、判 deleted，撤销回 stale、原因同样是在最近删除里', async () => {
     const e = env()
     await seedMemory(e, 'mem_r', '改前的内容')
     await save(e, { action: 'update', change: 'correct', id: 'mem_r', name: '名-mem_r', content: '模型改写后的' })
@@ -988,8 +1010,10 @@ describe('撤销模型改写、替代（对话卡片、右侧栏「这次新写�
     await mkdir(join(dir, ARCHIVE_DIR), { recursive: true })
     await writeFile(join(dir, ARCHIVE_DIR, name), await readFile(join(dir, name), 'utf8'))
     await rm(join(dir, name))
-    expect((await modelChanges(e))?.map(c => c.state)).toEqual(['changed'])
-    expect(err(await e.run({ cmd: 'undo', decisionId: entry.id })).code).toBe('stale')
+    expect((await modelChanges(e))?.map(c => c.state)).toEqual(['deleted'])
+    const blocked = err(await e.run({ cmd: 'undo', decisionId: entry.id }))
+    expect(blocked.code).toBe('stale')
+    expect(blocked.undoBlock).toMatchObject({ memoryId: 'mem_r', reason: 'deleted' })
   })
 
   it('改前快照已过保留窗口：撤销回 not-found，视图不再列它', async () => {

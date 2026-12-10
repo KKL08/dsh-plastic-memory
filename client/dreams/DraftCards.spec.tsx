@@ -148,6 +148,19 @@ describe('采纳、忽略', () => {
     await waitFor(() => { expect(cardOf('用户要求')).toHaveTextContent('已撤销') })
   })
 
+  it('采纳后撤销时有成员已经彻底删除：说那一条已彻底删除、撤不回来，不说之后又被改过', async () => {
+    renderDreams({
+      report: withDrafts(draftItem()),
+      respond: c => (c.cmd === 'undo'
+        ? { ok: false, cmd: 'undo', code: 'stale', detail: 'x', undoBlock: { op: 'op_9', memoryId: 'm_new', reason: 'member-deleted' } }
+        : drafts(() => 'adopted', { memoryId: 'm_new', receiptOp: 'op_9' })(c)),
+    })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    fireEvent.click(await within(screen.getByRole('article')).findByRole('button', { name: '撤销' }))
+    await waitFor(() => { expect(screen.getByRole('article')).toHaveTextContent('其中一条记忆已经彻底删除，撤不回来，没有撤销。') })
+    expect(screen.getByRole('article')).not.toHaveTextContent('之后又被改过')
+  })
+
   it('采纳后给「去修改」：跳到记忆查看打开那一条（补全局那条的跳到全局）', async () => {
     const { nav, unmount } = renderDreams({ report: withDrafts(draftItem()), respond: drafts(() => 'adopted', { memoryId: 'm_new', receiptOp: 'op_1' }) })
     fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))

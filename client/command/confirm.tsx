@@ -126,7 +126,7 @@ export function OutcomeLine({ outcome }: { outcome: Failure | { kind: 'handled-e
   // 连接断了、结果不明：不套「没有成功」，单独一句中性说法
   if (outcome.kind === 'failed' && outcome.code === 'outcome-unknown') return <p className="pm-pending-error" role="status">{t('command.outcomeUnknown')}</p>
   return outcome.kind === 'failed'
-    ? <p className="pm-pending-error" role="alert">{t('command.failed', { detail: outcome.isLocalized ? t(outcome.detail) : outcome.detail })}</p>
+    ? <p className="pm-pending-error" role="alert">{t('command.failed', { detail: outcome.isLocalized ? t(outcome.detail, outcome.params) : outcome.detail })}</p>
     : <p className="pm-pending-error" role="status">{t('command.handledElsewhere')}</p>
 }
 

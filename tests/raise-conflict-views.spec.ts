@@ -46,8 +46,8 @@ async function horizontal(e: World): Promise<Extract<PendingItem, { kind: 'confl
 }
 
 describe('手动指出的那一对在处理视图里', () => {
-  it('视图版本是 24', () => {
-    expect(GUI_VIEW_VERSION).toBe(24)
+  it('视图版本是 25', () => {
+    expect(GUI_VIEW_VERSION).toBe(25)
   })
 
   it.each([

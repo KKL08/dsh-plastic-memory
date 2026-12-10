@@ -11,7 +11,7 @@ import {
 } from './schema.ts'
 import { composeRuleEdit, locateRuleLine, locateUndoLine, replaceRuleLine, type RuleEdit } from './rule-edit.ts'
 import type { ReadInstructions } from './instructions.ts'
-import { isUndoExpired } from './undo-rules.ts'
+import { isUndoable, isUndoExpired } from './undo-rules.ts'
 import { isExpired } from '../record-freshness.ts'
 import type { CopyEvidence } from './premise-check.ts'
 import { RETENTION_MS } from '../retention.ts'
@@ -1856,9 +1856,11 @@ export class PendingDecisionsStore {
   /**
    * 彻底删除前清依赖条目：撤销要靠的那份快照副本马上就没了（snapshotIds 是含被抹那条的快照），指向它们、涉及这条记忆的条目清掉，
    * 之后恢复不再说冲突会回到待处理。同一份快照里别的记忆的副本还在，只涉及它们的撤销条目留着。
+   * 记忆梦境的运行条目不动：运行记录、回看补记的稿都挂在它上面，撤不了的组由撤销和报告按现状推出（见 undo.ts memberDeletedOps）。
    */
   async dropDependingOn(snapshotIds: ReadonlySet<string>, memoryId: string): Promise<void> {
     for (const [key, e] of await this.table.list()) {
+      if (e.kind === 'brewing-dreams-run') continue
       const snapshotId = snapshotIdFor(e, memoryId)
       if (snapshotId !== undefined && snapshotIds.has(snapshotId) && e.memoryIds.includes(memoryId)) await this.table.delete(key)
     }
@@ -1868,13 +1870,16 @@ export class PendingDecisionsStore {
    * 删掉记忆之后清账：deleted 是实际删掉的副本（作用域加 id）。成员认得出副本的条目（entryCopies 为 copies），有成员副本在 deleted 里就整条移除；
    * 其余条目（缺作用域、damaged）只按 legacyIdsAmong 答的 id 清：问的是这些条目里出现的被删 id（没有这样的条目就不问），
    * 调用方按「这个 id 的副本都在被删的那个作用域里」答（见 workspace-gate.ts legacyIdsOf）。不给就不按 id 清。
-   * 含已裁决条目，keep 里的除外。返回移除的未决条目数。
+   * 含已裁决条目，keep 里的除外。记忆梦境的运行条目不动（理由同 dropDependingOn）。isSoftDelete：这次删的进了最近删除，
+   * 只清未决条目（最近删除里的记忆不该还挂着卡），留作撤销的已结清条目留着，恢复之后还能撤；彻底删除不给，整条清。返回移除的未决条目数。
    */
   async removeByCopies(
-    deleted: readonly CopyRef[], opts: { legacyIdsAmong?: (ids: string[]) => Promise<readonly string[]>; keep?: string | readonly string[] } = {},
+    deleted: readonly CopyRef[],
+    opts: { legacyIdsAmong?: (ids: string[]) => Promise<readonly string[]>; keep?: string | readonly string[]; isSoftDelete?: boolean } = {},
   ): Promise<number> {
     const kept = opts.keep === undefined ? [] : typeof opts.keep === 'string' ? [opts.keep] : opts.keep
-    const entries = (await this.table.list()).filter(([key]) => !kept.includes(key))
+    const entries = (await this.table.list())
+      .filter(([key, e]) => !kept.includes(key) && e.kind !== 'brewing-dreams-run' && !(opts.isSoftDelete === true && isUndoable(e)))
     const isLegacy = (e: PendingDecision) => entryCopies(e).kind !== 'copies'
     const asked = [...new Set(deleted.map(d => d.memoryId))].filter(id => entries.some(([, e]) => isLegacy(e) && e.memoryIds.includes(id)))
     const legacyIds = asked.length === 0 || opts.legacyIdsAmong === undefined ? [] : await opts.legacyIdsAmong(asked)

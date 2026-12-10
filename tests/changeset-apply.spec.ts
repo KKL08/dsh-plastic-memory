@@ -187,7 +187,7 @@ describe('撤销的资格', () => {
     const w = world()
     const { receipt } = await edited(w)
     await w.store.softDelete(await now(w))
-    expect(await revertChange(ENTRY, receipt, { by: 'gui' }, w.deps)).toEqual({ kind: 'blocked', block: 'status' })
+    expect(await revertChange(ENTRY, receipt, { by: 'gui' }, w.deps)).toEqual({ kind: 'blocked', block: 'deleted' })
     expect((await now(w)).content).toBe('新正文')
   })
 
@@ -238,15 +238,25 @@ describe('整条撤销（统一的撤销入口）', () => {
     expect(await w.decisions.listSettled()).toEqual([])
   })
 
-  it('期间别处改了档位和关联：照常能撤，别处的改动留着', async () => {
+  it('期间别处只改了档位：照常能撤，别处改的档位留着', async () => {
+    const w = world()
+    const read = await seed(w)
+    await run(w, [op(read, 'o1', { kind: 'edit', patch: { content: '新正文' }, expect: { content: '旧正文' } })])
+    await finish(w)
+    await w.store.update(read, cur => ({ ...cur, recall: 'never' }))
+    expect(await undo(w)).toMatchObject({ kind: 'undone' })
+    expect(await now(w)).toMatchObject({ content: '旧正文', recall: 'never' })
+  })
+
+  it('期间别处挂了关联：算动过，整批不动，回 stale，别处的改动留着', async () => {
     const w = world()
     const read = await seed(w)
     await seed(w, { id: 'mem_b', name: '乙' })
     await run(w, [op(read, 'o1', { kind: 'edit', patch: { content: '新正文' }, expect: { content: '旧正文' } })])
     await finish(w)
     await w.store.update(read, cur => ({ ...cur, recall: 'never', related: ['mem_b'] }))
-    expect(await undo(w)).toMatchObject({ kind: 'undone' })
-    expect(await now(w)).toMatchObject({ content: '旧正文', recall: 'never', related: ['mem_b'] })
+    expect(await undo(w)).toMatchObject({ kind: 'error', code: 'stale' })
+    expect(await now(w)).toMatchObject({ content: '新正文', recall: 'never', related: ['mem_b'] })
   })
 
   it('有一条撤不了：整批不动，回 stale，条目留着', async () => {

@@ -6,6 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Undo
+- Undo is now refused when another memory in use records the current version
+  as its basis and undoing would change the name, summary or content, take the
+  memory out of use, or move it where that memory can't reach. The message
+  names one such memory and, if there are more, how many. Before, the undo
+  went through and that memory then showed its basis had changed.
+- If some memory files can't be read, such an undo is refused too, since it
+  can't tell what relies on the memory; the message names the folder or file
+  where it can. For a global memory, any unreadable project folder holds back
+  such undos until it is fixed.
+- Undoing a whole Brewing Dreams run no longer reverts its topic tidying, and
+  the run report says so under its topics. Before, it also put the topic index
+  back as it was before the run.
+- A run counts as undone once its memory changes are, and a run that only
+  tidied topics no longer offers Undo this run. Items that changed afterwards
+  or are in Recently deleted show a greyed-out Undo with the reason.
+- Changing only a memory's recall level no longer blocks undoing an earlier
+  edit, merge, move or promotion of it, and the undo keeps the level you set.
+- Undoing a Brewing Dreams run, a Work on selected… plan, an adopted Brewing
+  Dreams proposal, a conflict resolved with a suggested or requested plan
+  (including Undo this merge in Recently deleted) or a replacement of an old
+  memory by a newer one now also stops when a memory it changed later got
+  different links, basis or replacements, or was locked, as other undos
+  already did. Before, these went ahead.
+
 ### Fixed
 
 #### Symbolic links and unreadable folders
@@ -63,6 +90,21 @@ All notable changes to this project are documented here. The format follows
   session review then added a source to that memory in the same run, undoing
   that change on its own was refused and only undoing the whole run worked.
   Session review now leaves that source for the next run.
+
+#### Undo
+- Deleting a memory, even to Recently deleted, removed the Brewing Dreams run
+  that had changed it from the Brewing Dreams tab, along with its undo and its
+  session review drafts. Runs now stay: a group with a permanently deleted
+  memory says it can't be undone, Undo this run skips such groups and undoes
+  the rest, and a group whose memory is in Recently deleted can be undone once
+  it is restored.
+- Moving a memory to Recently deleted dropped the undo for its earlier edits,
+  merges, Work on selected… plans, conflict decisions, promotions and moves,
+  so restoring it did not bring the undo back. Where an undo stayed, for
+  example after Brewing Dreams merged the memory away, it said the memory had
+  changed afterwards. These undos now stay, and chat cards, To do, the Memory
+  page, Recently deleted and run reports say to restore the memory first;
+  deleting it permanently still removes them.
 
 #### Replacing a memory
 - Replacing an old memory with a newer one said the old one became an earlier

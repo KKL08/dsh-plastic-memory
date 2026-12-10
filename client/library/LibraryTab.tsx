@@ -29,6 +29,7 @@ import { EmptyState } from '../ui/EmptyState.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
 import { DeleteWithConfirm, SoftDeleteConfirm } from '../command/confirm.tsx'
+import { hasOwnUndoText } from '../command/protocol.ts'
 import { baseOf, draftOf, isEditable } from '../pending/cards.tsx'
 import { EditPanel, type EditDraft } from '../pending/edit.tsx'
 import { EditModes, type EditState } from '../pending/edit-modes.tsx'
@@ -612,6 +613,11 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
       })
     }, (failure) => {
       if (failure.code !== 'stale') return false
+      // 改写的那条在最近删除里：点名它（结果条只认得这次改写的几条）
+      const rewrittenName = failure.undoBlock?.reason === 'deleted' ? result.rewritten.get(failure.undoBlock.memoryId)?.draft.name : undefined
+      if (rewrittenName !== undefined) return { kind: 'failed', code: 'stale', detail: t('library.batch.undoDeleted', { name: rewrittenName }), isLocalized: false }
+      // 原因自带说法的（被别的记忆当作依据、有记忆读不出等）原位照写，结果条和「撤销全部」留着：挡住的原因消除后还能撤
+      if (hasOwnUndoText(failure)) return false
       setTidied({ ...result, isStale: true })
       return true
     })

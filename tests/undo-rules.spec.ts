@@ -125,10 +125,10 @@ describe('undoStateOf：按快照恢复、不比指纹的种类', () => {
 describe('isStillOwnWrite', () => {
   it('状态是种类期望的、指纹对得上才算；不按指纹判的种类一律不算', async () => {
     const after = await written({ content: '那次写下的' })
-    expect(isStillOwnWrite(settled('edit', [after.id], { fingerprint: editFingerprint(after) }), after)).toBe(true)
-    expect(isStillOwnWrite(settled('edit', [after.id], { fingerprint: editFingerprint(after) }), undefined)).toBe(false)
-    expect(isStillOwnWrite(settled('supersede', [after.id], { fingerprint: editFingerprint(after) }), after)).toBe(false)
-    expect(isStillOwnWrite(settled('conflict', ['a', 'b'], { verdict: 'keep-left', fingerprint: editFingerprint(after) }), after)).toBe(false)
+    expect(isStillOwnWrite(settled('edit', [after.id], { fingerprint: editFingerprint(after) }), after, undefined)).toBe(true)
+    expect(isStillOwnWrite(settled('edit', [after.id], { fingerprint: editFingerprint(after) }), undefined, undefined)).toBe(false)
+    expect(isStillOwnWrite(settled('supersede', [after.id], { fingerprint: editFingerprint(after) }), after, undefined)).toBe(false)
+    expect(isStillOwnWrite(settled('conflict', ['a', 'b'], { verdict: 'keep-left', fingerprint: editFingerprint(after) }), after, undefined)).toBe(false)
   })
 })
 
@@ -192,10 +192,10 @@ describe('整理所选（batch-edited）：按回执逐项比', () => {
     const deleted = await written({ id: 'mem_d', content: '删掉的', status: 'deleted', deletedAt: NOW })
     const entry = batch([receipt(deleted, 'forget'), receipt(edited, 'edit')])
     const before = (r: MemoryRecord) => ({ ...r, content: '改前', status: 'active' as const })
-    expect([isStillOwnWrite(entry, edited), isStillOwnWrite(entry, deleted)]).toEqual([true, true])
+    expect([isStillOwnWrite(entry, edited, undefined), isStillOwnWrite(entry, deleted, undefined)]).toEqual([true, true])
     expect([undoStateOf(entry, before(edited), edited), undoStateOf(entry, before(deleted), deleted)]).toEqual(['undoable', 'undoable'])
     // 回执里没有的记忆、此刻哪都没有：都不算那次写下的
-    expect(isStillOwnWrite(entry, await written({ id: 'mem_x' }))).toBe(false)
+    expect(isStillOwnWrite(entry, await written({ id: 'mem_x' }), undefined)).toBe(false)
     expect(undoStateOf(entry, before(edited), undefined)).toBe('changed')
 
     await store.update(edited, r => ({ ...r, content: '之后又改的' }), scopeAt(WS))
@@ -265,7 +265,7 @@ describe('冲突按处理方案落盘（plan-applied）：回执在结清信息�
       { memoryId: 'mem_b', op: 'forget', fingerprint: editFingerprint(b), expectedStatus: 'deleted' },
     ]
     const entry = applied(own)
-    expect([isStillOwnWrite(entry, a), isStillOwnWrite(entry, b)]).toEqual([true, true])
+    expect([isStillOwnWrite(entry, a, undefined), isStillOwnWrite(entry, b, undefined)]).toEqual([true, true])
     const copies = (patch: Partial<Record<string, MemoryRecord>> = {}) => new Map([
       ['mem_a', { before: a, current: patch.mem_a ?? a }],
       ['mem_b', { before: b, current: patch.mem_b ?? b }],

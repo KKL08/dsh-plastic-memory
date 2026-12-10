@@ -3,6 +3,8 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { conflictFingerprint } from '../src/governance/decisions.ts'
 import { versionPlan } from '../src/governance/changeset-plans.ts'
+import { basisOf } from '../src/governance/changeset.ts'
+import { applyChangeset } from '../src/tools/changeset.ts'
 import { tierPlan } from '../src/governance/dreams-tiers.ts'
 import { SEVERITY_BY_TYPE, resolveVerdictsOf, type DreamsHold, type PendingDecision } from '../src/governance/schema.ts'
 import { GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, healthViewSchema, isAwaitingDecision, libraryViewSchema, pendingItemScopes, pendingViewSchema, type MemoryCommandResult, type PendingItem, type PendingView } from '../src/gui/contract.ts'
@@ -329,11 +331,11 @@ describe('处理视图：「重要、等你定」出卡', () => {
     expect(heldOf(await pendingView(e))!.proposal!.excerpts[0]).toEqual({ speaker: 'user', text: '端口改成 8200 了', sessionIndex: 0 })
   })
 
-  it('视图版本是 24，同一份视图里多出的可选键被忽略', async () => {
-    expect(GUI_VIEW_VERSION).toBe(24)
+  it('视图版本是 25，同一份视图里多出的可选键被忽略', async () => {
+    expect(GUI_VIEW_VERSION).toBe(25)
     const e = env()
     const view = await pendingView(e)
-    expect(view.version).toBe(24)
+    expect(view.version).toBe(25)
     expect(pendingViewSchema.parse({ ...view, someFutureKey: 1 })).toEqual(view)
   })
 })
@@ -463,6 +465,21 @@ describe('resolve 命令：采纳记忆梦境的方案', () => {
     expect((await e.store.get('mem_old'))?.status).toBe('active')
     expect(await e.decisions.get(entry.id)).toMatchObject({ kind: 'important-pending', dreamsHold: entry.dreamsHold })
     expect(heldOf(await pendingView(e))).toMatchObject({ proposal: { change: 'state-change' } })
+  })
+
+  it('并成版本的方案：旧的一条是软删（进最近删除），之前改过它的已结清撤销记录留着', async () => {
+    const e = env()
+    const [o] = await pair(e)
+    // 先有一次整理所选改过旧的那条（带逐操作回执，留作撤销）
+    await e.decisions.addChangeRun('pd_x', { kind: 'edit', summary: '一条', workspaces: ['global'], memoryIds: [o.id] }, 'batch-edited', e.clock.now)
+    const op = { id: 'o-x', kind: 'edit' as const, memoryId: o.id, scopeKey: 'global', basis: [basisOf(o)], patch: { summary: '改过的摘要' }, expect: { summary: o.summary } }
+    await applyChangeset([op], { entryId: 'pd_x', by: 'user', at: e.clock.now, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: { info() {}, warn() {}, error() {} } })
+    await e.store.writeSection(() => e.decisions.finishChangeRun('pd_x', { writes: [], workspaces: ['global'] }))
+    const [older, newer] = [(await e.store.get('mem_old'))!, (await e.store.get('mem_new'))!]
+    const entry = await hold(e, older, newer, { change: 'state-change' })
+    ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'adopt' }))
+    expect((await e.store.get('mem_old'))?.status).toBe('deleted')
+    expect((await e.decisions.listSettled()).map(d => d.id)).toContain('pd_x')
   })
 
   it('纠错的方案：采纳后旧的一条改写成方案里的内容', async () => {

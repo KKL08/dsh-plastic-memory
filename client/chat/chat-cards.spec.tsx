@@ -461,6 +461,9 @@ describe('命令行：面板发的 /memory 命令在对话里画成一句话', (
     expect(failed.summaryClass).toBe('pm-tr-summary')
     expect(line(node(' undo {"decisionId":"pd_1"}', done({ ok: false, cmd: 'undo', code: 'stale' }))).summary)
       .toBe(`撤销一次处理：没有成功，${zh['pending.undo.stale']}`)
+    const premise = { memoryId: 'm1', reason: 'premise' as const, dependents: [{ id: 'm2', name: '依赖它的决定' }], dependentCount: 3 }
+    expect(line(node(' undo {"decisionId":"pd_1"}', done({ ok: false, cmd: 'undo', code: 'stale', undoBlock: premise }))).summary)
+      .toBe('撤销一次处理：没有成功，「依赖它的决定」等 3 条记忆把这条记忆现在的内容当作依据，撤销会让它们的依据对不上，没有撤销。')
   })
 
   it('等确认、别处已处理不算失败', () => {
@@ -1855,6 +1858,31 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     expect(row('mem_r').getByText('之后又改过，没法直接撤销')).toBeInTheDocument()
     expect(row('mem_r').queryByRole('alert')).toBeNull()
     expect(row('mem_r').queryByText(/又改过$/)).toBeNull()
+  })
+
+  it('视图标 deleted（这条在最近删除里）：写「在最近删除里，恢复后才能撤销」，不说之后又改过、不给按钮', () => {
+    card([rewrite()], [change({ state: 'deleted' })])
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(row('mem_r').getByText('在最近删除里，恢复后才能撤销')).toBeInTheDocument()
+    expect(row('mem_r').queryByText('之后又改过，没法直接撤销')).toBeNull()
+    expect(row('mem_r').queryByRole('button', { name: '撤销修改' })).toBeNull()
+  })
+
+  it('撤销被别的记忆当作依据：不当成之后又改过，原位写没有成功、点名依赖方，撤销按钮照旧在', async () => {
+    card([rewrite()], [change()], c => ({ ok: false, cmd: c.cmd, code: 'stale', detail: 'x', undoBlock: { memoryId: 'mem_r', reason: 'premise', dependents: [{ id: 'mem_y', name: '依赖它的决定' }], dependentCount: 1 } }))
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    await act(async () => { fireEvent.click(row('mem_r').getByRole('button', { name: '撤销修改' })) })
+    expect(row('mem_r').getByRole('alert')).toHaveTextContent('「依赖它的决定」把这条记忆现在的内容当作依据，撤销会让它的依据对不上，没有撤销。')
+    expect(row('mem_r').queryByText('之后又改过，没法直接撤销')).toBeNull()
+  })
+
+  it('撤销时这条在最近删除里：不当成之后又改过，原位写恢复后才能撤销，撤销按钮照旧在', async () => {
+    card([rewrite()], [change()], c => ({ ok: false, cmd: c.cmd, code: 'stale', detail: 'x', undoBlock: { memoryId: 'mem_r', reason: 'deleted' } }))
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    await act(async () => { fireEvent.click(row('mem_r').getByRole('button', { name: '撤销修改' })) })
+    expect(row('mem_r').getByRole('alert')).toHaveTextContent('这条记忆在最近删除里，恢复后才能撤销，没有撤销。')
+    expect(row('mem_r').queryByText('之后又改过，没法直接撤销')).toBeNull()
+    expect(row('mem_r').getByRole('button', { name: '撤销修改' })).toBeInTheDocument()
   })
 
   it('别处撤销过（视图标 undone）：写「已撤销」', () => {

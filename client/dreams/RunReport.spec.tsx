@@ -2,6 +2,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { DreamsRunReport, MemoryCommand, MemoryCommandResult } from '../../src/gui/contract.ts'
+import type { UndoBlock } from '../command/protocol.ts'
 import { formatCalendarDay, createTranslator } from '../i18n.tsx'
 import { zh } from '../locales.ts'
 import { APP, GLOBAL, NOW, checkups, draftItem, drillOf, proposal, renderDreams, reportResult, reviewOf, run, scopeDreams } from './test-fixtures.tsx'
@@ -93,6 +94,18 @@ describe('每次运行的状态', () => {
     const item = within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes('包管理'))!
     fireEvent.click(within(item).getByRole('button', { name: '撤销' }))
     expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op1' })
+  })
+
+  it('英文界面：依赖方只多一条时用单数，多条时用复数', async () => {
+    const premise = (dependentCount: number): MemoryCommandResult => ({ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'premise', dependents: [{ id: 'm9', name: 'Deploy plan' }], dependentCount } })
+    const cases: Array<[number, string]> = [[2, '"Deploy plan" and 1 other memory,'], [4, '"Deploy plan" and 3 other memories,']]
+    for (const [n, text] of cases) {
+      const { unmount } = renderDreams({ locale: 'en', report: reportResult([run({ changes: [change()], names })]), respond: c => c.cmd === 'undo' ? premise(n) : undefined })
+      const region = await screen.findByRole('region', { name: 'Runs' })
+      fireEvent.click(await within(region).findByRole('button', { name: 'Undo' }))
+      expect(await within(region).findByRole('alert')).toHaveTextContent(text)
+      unmount()
+    }
   })
 
   it('整批撤销没撤完：英文界面同样写明', async () => {
@@ -210,6 +223,26 @@ describe('逐项', () => {
     expect(await within(runs()[0]!).findByRole('alert')).toHaveTextContent('「包管理」之后又改过，撤销会冲掉之后的改动，没有撤。')
   })
 
+  it('点下时那条在最近删除里、有成员已彻底删除：原位分别写明，不说之后又改过', async () => {
+    const cases: Array<[MemoryCommandResult, string]> = [
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'deleted' } }, '「包管理」在最近删除里，恢复后才能撤销，没有撤。'],
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'member-deleted' } }, '其中一条记忆已经彻底删除，这组不能撤销。'],
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'premise', dependents: [{ id: 'm9', name: '依赖它的决定' }], dependentCount: 1 } },
+        '「依赖它的决定」把「包管理」现在的内容当作依据，撤销会让依据对不上，没有撤。'],
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'premise', dependents: [{ id: 'm9', name: '依赖它的决定' }], dependentCount: 4 } },
+        '「依赖它的决定」等 4 条记忆把「包管理」现在的内容当作依据，撤销会让依据对不上，没有撤。'],
+      [{ ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op1', memoryId: 'm1', reason: 'unreadable', path: '/root/proj' } },
+        '有记忆读不出（/root/proj），查不全哪些记忆把「包管理」当作依据，没有撤。把读不出的地方修好后再撤。'],
+    ]
+    for (const [result, text] of cases) {
+      const { unmount } = renderDreams({ report: reportResult([run({ changes: [change()], names })]), respond: c => c.cmd === 'undo' ? result : undefined })
+      await waitFor(() => { expect(runs()).toHaveLength(1) })
+      fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销' }))
+      expect(await within(runs()[0]!).findByRole('alert')).toHaveTextContent(text)
+      unmount()
+    }
+  })
+
   it('直接处理的矛盾：重要的带胶囊，写替换了谁、理由和没填事实时间的说明，不写依据，撤销按组的 op', async () => {
     const { commands } = renderDreams({
       report: reportResult([run({
@@ -249,6 +282,69 @@ describe('逐项', () => {
     expect(runs()[0]).not.toHaveTextContent('会话没了')
     expect(runs()[0]).not.toHaveTextContent('缩进用两个空格')
     expect(within(runs()[0]!).queryByRole('button', { name: '采纳' })).toBeNull()
+  })
+})
+
+describe('撤不了的原因和主题整理', () => {
+  it('之后又改过（报告预先算）：撤销按钮灰着，悬停说之后又改过，点了不发 undo', async () => {
+    const { commands } = renderDreams({ report: reportResult([run({ changes: [change({ isUndoable: false, blockReason: 'changed' })], names })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    const button = within(runs()[0]!).getByRole('button', { name: '撤销' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAttribute('title', '之后又改过，撤销会冲掉之后的改动')
+    fireEvent.click(button)
+    expect(commands().filter(c => c.cmd === 'undo')).toEqual([])
+  })
+
+  it('有一条在最近删除里（报告预先算）：撤销按钮灰着，悬停说恢复后才能撤', async () => {
+    renderDreams({ report: reportResult([run({ changes: [change({ isUndoable: false, blockReason: 'deleted' })], names })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    const button = within(runs()[0]!).getByRole('button', { name: '撤销' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAttribute('title', '这条记忆在最近删除里，恢复后才能撤销')
+  })
+
+  it('有成员已彻底删除的组：不给撤销，写明这组不能撤销；只剩这种组时不出「撤销这次全部」', async () => {
+    renderDreams({ report: reportResult([run({ changes: [change({ group: 'g1', isUndoable: false, blockReason: 'member-deleted' })], names })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('其中一条记忆已经彻底删除，这组不能撤销。') })
+    expect(within(runs()[0]!).queryByRole('button', { name: '撤销' })).toBeNull()
+    expect(within(runs()[0]!).queryByRole('button', { name: '撤销这次全部' })).toBeNull()
+  })
+
+  it('整批撤销之后（已撤销）：有成员已彻底删除的那一组照旧标着，没有撤销按钮', async () => {
+    renderDreams({ report: reportResult([run({ state: 'undone', undoneAt: NOW, changes: [change({ group: 'g1', isUndoable: false, blockReason: 'member-deleted' })], names })]) })
+    await waitFor(() => { expect(head(runs()[0]!)).toHaveTextContent('已整批撤销') })
+    expect(runs()[0]).toHaveTextContent('其中一条记忆已经彻底删除，这组不能撤销。')
+    expect(within(runs()[0]!).queryByRole('button', { name: /^撤销/ })).toBeNull()
+  })
+
+  it('有成员已彻底删除的矛盾处理组：不给撤销，写明这组不能撤销', async () => {
+    renderDreams({
+      report: reportResult([run({
+        names,
+        results: [{ group: 'g1', op: 'op7', ops: ['op7'], isUndoable: false, blockReason: 'member-deleted', fromKind: 'conflict', change: 'state-change', newer: 'm4', older: 'm3', reason: '新说法更晚', excerpts: [] }],
+      })]),
+    })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('其中一条记忆已经彻底删除，这组不能撤销。') })
+    expect(within(runs()[0]!).queryByRole('button', { name: /^撤销/ })).toBeNull()
+  })
+
+  it('只做了主题整理的运行：不出「撤销这次全部」，写明主题整理不随撤销还原', async () => {
+    renderDreams({ report: reportResult([run({ names, indexOps: 2, indexTopics: ['发版'] })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(within(runs()[0]!).queryByRole('button', { name: '撤销这次全部' })).toBeNull()
+    expect(runs()[0]).toHaveTextContent('主题整理不随撤销还原。')
+  })
+
+  it('英文界面：几种说明都有对应说法', async () => {
+    renderDreams({
+      locale: 'en',
+      report: reportResult([run({ names, indexOps: 1, changes: [change({ group: 'g1', isUndoable: false, blockReason: 'member-deleted' }), change({ op: 'op2', memoryId: 'm2', isUndoable: false, blockReason: 'changed' })] })]),
+    })
+    const region = await screen.findByRole('region', { name: 'Runs' })
+    await waitFor(() => { expect(region).toHaveTextContent("One of these memories was permanently deleted, so this group can't be undone.") })
+    expect(region).toHaveTextContent("Topic tidying isn't reverted when you undo.")
+    expect(within(region).getByRole('button', { name: 'Undo' })).toHaveAttribute('title', 'Changed after this run; undoing would overwrite the later edits')
   })
 })
 
@@ -485,14 +581,20 @@ describe('整批撤销', () => {
     await waitFor(() => { expect(head(runs()[0]!)).toHaveTextContent('已整批撤销') })
   })
 
-  const blocks: Array<['changed' | 'expired' | 'kept-third-party', string]> = [
+  const blocks: Array<[UndoBlock['reason'], string]> = [
     ['changed', '没有撤：「提交信息」在这次运行之后又改过。可以先逐项撤其余的。'],
     ['expired', '没有撤：「提交信息」的改前版本已超过 14 天。可以先逐项撤其余的。'],
     ['kept-third-party', '没有撤：「提交信息」刚在别处又改过。可以先逐项撤其余的。'],
+    ['deleted', '没有撤：「提交信息」在最近删除里，恢复后才能撤销。可以先逐项撤其余的。'],
+    ['premise', '没有撤：「依赖它的决定」把「提交信息」现在的内容当作依据，撤销会让依据对不上。可以先逐项撤其余的。'],
+    ['unreadable', '没有撤：有记忆读不出（/root/proj），查不全哪些记忆把「提交信息」当作依据。把读不出的地方修好后再撤。'],
   ]
+  /** 前提、读不全另带依赖方和读不出的位置。 */
+  const blockExtras = (reason: UndoBlock['reason']) => (reason === 'premise' ? { dependents: [{ id: 'm9', name: '依赖它的决定' }], dependentCount: 1 }
+    : reason === 'unreadable' ? { path: '/root/proj' } : {})
   for (const [reason, text] of blocks) {
     it(`被挡住（${reason}）：说卡在哪一项，名称点了把焦点放到那一项`, async () => {
-      const blocked: MemoryCommandResult = { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op2', memoryId: 'm2', reason } }
+      const blocked: MemoryCommandResult = { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op2', memoryId: 'm2', reason, ...blockExtras(reason) } }
       renderDreams({ report: withCreate(), respond: c => c.cmd === 'undo' ? blocked : undefined })
       await waitFor(() => { expect(runs()).toHaveLength(1) })
       fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
@@ -507,6 +609,18 @@ describe('整批撤销', () => {
       expect(target).toHaveFocus()
     })
   }
+
+  it('被挡住（member-deleted）：彻底删除的记忆没有名称可写，整句不带名称、也没有可点的名称', async () => {
+    const blocked: MemoryCommandResult = { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op2', memoryId: 'gone', reason: 'member-deleted' } }
+    renderDreams({ report: withCreate(), respond: c => c.cmd === 'undo' ? blocked : undefined })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
+    fireEvent.click(within(screen.getByRole('group', { name: /撤销这次运行的全部改动/ })).getByRole('button', { name: '撤销' }))
+    const note = await within(runs()[0]!).findByRole('alert')
+    expect(note).toHaveTextContent('没有撤：剩下的几组都有记忆已经彻底删除，不能撤销。')
+    expect(note).not.toHaveTextContent('已不在')
+    expect(within(note).queryByRole('button')).toBeNull()
+  })
 })
 
 describe('回看补记', () => {

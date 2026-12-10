@@ -5,7 +5,7 @@
  * - 直接改、直接合并、整理所选、按要求应用的新内容像密钥（secret-suspected，什么都没动）：确认不是密钥后带 allowSecret 重发；
  * - 条目正被别处认领（claimed），或待决项已不在（契约 OPEN_ITEM_COMMANDS 的 not-found）：别处已处理；「这两条互相矛盾」的 claimed 例外，说没建卡；
  * - 服务端原话只有中文的几种（stale、not-found、secret-critical、target-taken、缺基线、拿不到模型、模型输出不合格式、改指令文件那一句的几种）换本地文案，其余显示原话；
- *   stale、not-found 分单条、整理所选两种口径，失败结果里的 memoryIds、undoBlock 照传；
+ *   stale、not-found 分单条、整理所选两种口径，撤销的 stale 按 undoBlock 的原因选说法，失败结果里的 memoryIds、undoBlock 照传；
  * - 什么都没执行的几种（会话在别的窗口打开着、会话正忙、通道探活没走完，见网关的 notRun）换本地文案，不显示错误码和原话。
  * - 连接断了、结果不明（outcome-unknown，见网关）：换一句中性的本地文案，不说成功也不说失败。
  * 确认类 Outcome 自带要重发的命令，面板不碰命令形状。
@@ -24,18 +24,18 @@ type HardDeleteCommand = Extract<MemoryCommand, { cmd: 'hard-delete' }>
 type AllowSecretCommand = EditCommand | Extract<MemoryCommand, { cmd: 'apply-edits' | 'apply-proposal' }>
 
 /**
- * 失败：isLocalized 时 detail 是文案键，否则是服务端原话（没有原话时是结果码）。
+ * 失败：isLocalized 时 detail 是文案键（params 是它要填的名称、条数、位置），否则是服务端原话（没有原话时是结果码）。
  * code 缺省 = 不是服务端回的（发出前拦下、命令以外的失败）。memoryIds：stale、not-found 时服务端列出的对不上或找不到的那几条；
- * undoBlock：整批撤销被挡住时卡在哪一项。
+ * undoBlock：撤销被挡住时挡在哪条记忆、为什么（记忆梦境的还带卡在哪一项 op）。
  */
 export type Failure =
-  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; memoryIds?: string[]; undoBlock?: UndoBlock } & RuleEditFailure
+  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; params?: Record<string, string | number>; memoryIds?: string[]; undoBlock?: UndoBlock } & RuleEditFailure
   | { kind: 'failed'; code?: GuiErrorCode; detail: string; isLocalized: false; memoryIds?: string[]; undoBlock?: UndoBlock } & RuleEditFailure
 
 /** 改指令文件里一句的失败结果照传的几项：凭据失效、不能改的原因、没写成的原因。 */
 type RuleEditFailure = Pick<Extract<MemoryCommandResult, { ok: false }>, 'isCredentialLost' | 'notEditable' | 'writeFailure'>
 
-/** 整批撤销被挡住时卡在哪一项（失败结果里照传）。 */
+/** 撤销被挡住时挡在哪条记忆、为什么（失败结果里照传）。 */
 export type UndoBlock = NonNullable<Extract<MemoryCommandResult, { ok: false }>['undoBlock']>
 
 export type Outcome =
@@ -78,14 +78,46 @@ const local = (code: GuiErrorCode | undefined, detail: LocaleKey): Failure => ({
 /** 整理所选的三条命令：stale、not-found 都说「计划要重新生成」。 */
 const isTidyCommand = (command: MemoryCommand) => command.cmd === 'plan-edits' || command.cmd === 'draft-plan' || command.cmd === 'apply-edits'
 
-function localKeyOf(command: MemoryCommand, code: GuiErrorCode): LocaleKey | undefined {
+/**
+ * 撤销被挡住时按原因选的说法：在最近删除里说恢复后才能撤；被别的记忆当作依据的点名第一条、不止一条带总数；有文件读不出的说出位置（服务端查到了的话）；
+ * 有成员已彻底删除的说撤不回来。其余（之后又改过、改前版本过期、刚被别处抢先改）说「之后又被改过」。
+ */
+function undoBlockedKeyOf(block: UndoBlock | undefined): LocaleKey {
+  switch (block?.reason) {
+    case 'deleted': return 'pending.undo.deleted'
+    // 只多一条另用一句：英文要用单数
+    case 'premise': return block.dependentCount === 1 ? 'pending.undo.premise' : block.dependentCount === 2 ? 'pending.undo.premiseMany.one' : 'pending.undo.premiseMany'
+    case 'unreadable': return block.path !== undefined ? 'pending.undo.unreadableAt' : 'pending.undo.unreadable'
+    case 'member-deleted': return 'pending.undo.memberDeleted'
+    default: return 'pending.undo.stale'
+  }
+}
+
+/** 撤销被挡住的说法要填的依赖方名称和条数、读不出的位置。 */
+function undoBlockedParamsOf(block: UndoBlock): Record<string, string | number> | undefined {
+  if (block.reason === 'premise') return { name: block.dependents![0]!.name, n: block.dependentCount!, more: block.dependentCount! - 1 }
+  return block.reason === 'unreadable' && block.path !== undefined ? { path: block.path } : undefined
+}
+
+/** 撤销被挡住、原因自带说法的：在最近删除里、被别的记忆当作依据、有记忆读不出、有成员已彻底删除。 */
+const OWN_TEXT_REASONS: ReadonlySet<UndoBlock['reason']> = new Set(['deleted', 'premise', 'unreadable', 'member-deleted'])
+
+/**
+ * 撤销被挡住、原因自带说法的：各入口原本把 stale 换成自己那句「之后又改过」的，遇到这几种照通用失败显示（或换成本入口点名的说法），
+ * 不说之后又改过。
+ */
+export const hasOwnUndoText = (failure: Failure) => failure.undoBlock !== undefined && OWN_TEXT_REASONS.has(failure.undoBlock.reason)
+
+/** undoBlock：撤销被挡住的原因（失败结果里带的），撤销的 stale 按它选文案。 */
+function localKeyOf(command: MemoryCommand, code: GuiErrorCode, undoBlock?: UndoBlock): LocaleKey | undefined {
   if (command.cmd === 'raise-conflict' && code in RAISE_FAILURE_KEYS) return RAISE_FAILURE_KEYS[code as keyof typeof RAISE_FAILURE_KEYS]
   if ((code === 'stale' || code === 'not-found') && isTidyCommand(command)) return 'library.batch.stale'
   switch (code) {
     case 'stale':
       return command.cmd === 'undo' && command.operationId !== undefined ? 'pending.ruleEdit.undoStale'
         : command.cmd === 'prepare-rule-edit' || command.cmd === 'apply-rule-edit' ? 'pending.ruleEdit.stale'
-        : command.cmd === 'undo' || command.cmd === 'restore' ? 'pending.undo.stale'
+        : command.cmd === 'undo' ? undoBlockedKeyOf(undoBlock)
+        : command.cmd === 'restore' ? 'pending.undo.stale'
         : command.cmd === 'ignore-advice' ? 'pending.ignore.stale'
         : command.cmd === 'forget' || command.cmd === 'hard-delete' ? 'pending.delete.stale'
         // 采纳记忆梦境的方案：服务端那句话（方案依据已失效、条目留着）原样显示
@@ -140,7 +172,8 @@ export function interpret(command: MemoryCommand, result: ExecutionResult): Outc
   // 改指令文件那一句的应用认领不到：凭据已用掉，卡上自己关掉确认块、写这次没有修改，可以重新准备
   // 「这两条互相矛盾」认领不到：没有建卡，说明原因、可以再试
   if ((code === 'claimed' && !RULE_EDIT_COMMANDS.has(command.cmd) && command.cmd !== 'raise-conflict') || (code === 'not-found' && OPEN_ITEM_COMMANDS.has(command.cmd))) return { kind: 'handled-elsewhere' }
-  const key = localKeyOf(command, code)
+  const key = localKeyOf(command, code, result.undoBlock)
+  const params = command.cmd === 'undo' && code === 'stale' && result.undoBlock !== undefined ? undoBlockedParamsOf(result.undoBlock) : undefined
   const ids = {
     ...(result.memoryIds !== undefined ? { memoryIds: result.memoryIds } : {}),
     ...(result.undoBlock !== undefined ? { undoBlock: result.undoBlock } : {}),
@@ -148,7 +181,7 @@ export function interpret(command: MemoryCommand, result: ExecutionResult): Outc
     ...(result.notEditable !== undefined ? { notEditable: result.notEditable } : {}),
     ...(result.writeFailure !== undefined ? { writeFailure: result.writeFailure } : {}),
   }
-  return key !== undefined ? { ...local(code, key), ...ids } : { kind: 'failed', code, detail: result.detail ?? code, isLocalized: false, ...ids }
+  return key !== undefined ? { ...local(code, key), ...(params !== undefined ? { params } : {}), ...ids } : { kind: 'failed', code, detail: result.detail ?? code, isLocalized: false, ...ids }
 }
 
 const hasCritical = (texts: readonly string[]) => detectSecrets(texts.join('\n')).some(h => h.severity === 'critical')

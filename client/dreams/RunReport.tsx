@@ -14,7 +14,7 @@
  * - 模型写的理由、会话标题、记忆名按纯文本显示；不认识的种类、状态、原因走通用文案并带原文代码。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { retentionDays, type DreamsRunReport } from '../../src/gui/contract.ts'
+import { retentionDays, type DreamsRunReport, type RunBlockReason } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import type { UndoBlock } from '../command/protocol.ts'
@@ -243,8 +243,10 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const isRunning = run.state === 'running'
   const review = run.review
   const filled = run.drill?.filled ?? []
-  const hasUndoable = run.changes.length > 0 || run.indexOps > 0 || run.results.some(r => r.op !== undefined)
-    || [...filled, ...(run.drill?.proposals ?? [])].some(f => f.receiptOp !== undefined && f.isUndone !== true)
+  // 主题整理不随撤销还原、有成员已彻底删除的组撤不了：都不算能撤的
+  const isMemberDeleted = (item: { blockReason?: RunBlockReason | undefined }) => item.blockReason === 'member-deleted'
+  const hasUndoable = run.changes.some(c => !isMemberDeleted(c)) || run.results.some(r => r.op !== undefined && !isMemberDeleted(r))
+    || [...filled, ...(run.drill?.proposals ?? [])].some(f => f.receiptOp !== undefined && f.isUndone !== true && !isMemberDeleted(f))
   const created = run.changes.filter(c => c.kind === 'create').length
   const wholeKey = `whole|${run.entryId}`
 
@@ -252,7 +254,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
     runner.run(key, { cmd: 'undo', decisionId: run.entryId, op }, {
       onOk: () => { setUndoneKeys(prev => new Set(prev).add(key)); onChanged() },
       onFailed: (failure) => failure.code === 'stale'
-        ? { kind: 'failed', code: 'stale', detail: t('dreams.runs.undo.stale', { name: nameOf(t, run, memoryId) }), isLocalized: false }
+        ? { kind: 'failed', code: 'stale', detail: staleText(t, failure.undoBlock, nameOf(t, run, memoryId)), isLocalized: false }
         : failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'dreams.runs.undo.busy', isLocalized: true } : false,
     })
   }
@@ -267,10 +269,11 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
       },
     })
   }
-  const undoButton = (key: string, op: string, memoryId: string | undefined) => {
+  /** blocked：报告预先算出撤不了的原因（之后又改过、在最近删除里），按钮灰着、悬停说原因。 */
+  const undoButton = (key: string, op: string, memoryId: string | undefined, blocked?: string) => {
     if (isUndone) return null
     return (
-      <Button variant="ghost" size="sm" unavailable={isRunning ? t('dreams.runs.runningHint') : runner.unavailable(key)} onClick={() => { undoOne(key, op, memoryId) }}>
+      <Button variant="ghost" size="sm" unavailable={isRunning ? t('dreams.runs.runningHint') : blocked ?? runner.unavailable(key)} onClick={() => { undoOne(key, op, memoryId) }}>
         {t('dreams.runs.undo')}
       </Button>
     )
@@ -278,15 +281,22 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const doneChip = <Chip variant="result">{t('dreams.runs.undone')}</Chip>
   const doneText = (key: string) => (undoneKeys.has(key) ? doneChip : null)
   const expiredNote = <span className="pm-dreams-row-note">{t('dreams.runs.expired', { n: formatNumber(retentionDays) })}</span>
-  /** 一个回执的撤销位：整批撤销过的不写（标题已写），做成了写已撤销，过了保留期写过期，否则给按钮。 */
-  const undoSlot = (op: string, memoryId: string | undefined, blockReason: string | undefined) => {
+  const deletedNote = <span className="pm-dreams-row-note">{t('dreams.runs.memberDeleted')}</span>
+  const changedHint = (blockReason: RunBlockReason | undefined) =>
+    (blockReason === 'changed' ? t('dreams.runs.changed') : blockReason === 'deleted' ? t('dreams.runs.deleted') : undefined)
+  /**
+   * 一个回执的撤销位：有成员已彻底删除的组写明撤不了（整批撤销过也照旧写，它没被撤）；整批撤销过的其余不写（标题已写），
+   * 做成了写已撤销，过了保留期写过期，之后又改过、在最近删除里的按钮灰着，否则给按钮。
+   */
+  const undoSlot = (op: string, memoryId: string | undefined, blockReason: RunBlockReason | undefined) => {
+    if (blockReason === 'member-deleted') return deletedNote
     if (isUndone) return null
     const key = opKey(run.entryId, op)
-    return doneText(key) ?? (blockReason === 'expired' ? expiredNote : undoButton(key, op, memoryId))
+    return doneText(key) ?? (blockReason === 'expired' ? expiredNote : undoButton(key, op, memoryId, changedHint(blockReason)))
   }
   /** 补上的、采纳的稿、回看补记写下的这一行的撤销位：报告说回执已撤的写已撤销（整批撤销过的不写），其余同 undoSlot。 */
-  const receiptUndo = (isRowUndone: boolean, op: string | undefined, memoryId: string | undefined, blockReason: string | undefined) =>
-    (isUndone ? null : isRowUndone ? doneChip : op === undefined ? null : undoSlot(op, memoryId, blockReason))
+  const receiptUndo = (isRowUndone: boolean, op: string | undefined, memoryId: string | undefined, blockReason: RunBlockReason | undefined) =>
+    (isRowUndone ? (isUndone ? null : doneChip) : op === undefined ? null : undoSlot(op, memoryId, blockReason))
 
   // 补上的、采纳的稿、回看补记写下的各自成一行；同一回执的改动并进那一行（带它的改前改后），不再单列
   const receiptItems = (review?.items ?? []).filter(i => i.receiptOp !== undefined)
@@ -331,7 +341,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
         ],
         details: [],
         undo: r.op === undefined ? (isUndone ? null : doneChip)
-          : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, r.newer)),
+          : r.blockReason === 'member-deleted' ? deletedNote
+            : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, r.newer, changedHint(r.blockReason))),
         feedbackId: key,
       }
     }),
@@ -405,11 +416,13 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
             <span>
               {block === undefined
                 ? t('dreams.runs.undoAll.blocked.unknown')
-                : blockedText(t, block, nameOf(t, run, block.memoryId), retentionDays, () => {
-                  setOpen(true)
-                  setAllRows(true)
-                  setFlashOp(block.op)
-                })}
+                // 彻底删除的记忆没有名称可写：整句不带名称
+                : block.reason === 'member-deleted' ? t('dreams.runs.undoAll.blocked.memberDeleted')
+                  : blockedText(t, block, nameOf(t, run, block.memoryId), retentionDays, () => {
+                    setOpen(true)
+                    setAllRows(true)
+                    setFlashOp(block.op)
+                  })}
             </span>
           </p>
         )
@@ -441,6 +454,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
               ? <button type="button" className="pm-link pm-dreams-more" onClick={() => { isRevealingRow.current = true; setAllRows(true) }}>{t('dreams.runs.moreRows', { n: formatNumber(rows.length - SHOWN_ROWS) })}</button>
               : null}
             {topics.length > 0 ? <p className="pm-dreams-row-sub">{topicsText(t, topics)}</p> : null}
+            {run.indexOps > 0 ? <p className="pm-dreams-row-sub">{t('dreams.index.kept')}</p> : null}
             {drafts > 0
               ? <button type="button" className="pm-link pm-dreams-more" onClick={onShowDrafts}>{t(drafts === 1 ? 'dreams.runs.drafts.one' : 'dreams.runs.drafts', { n: formatNumber(drafts) })}</button>
               : null}
@@ -601,10 +615,46 @@ function topicsText(t: Translate, topics: readonly string[]): string {
 
 const opKey = (entryId: string, op: string) => `op|${entryId}|${op}`
 
+/**
+ * 逐项撤销回 stale 时的说法：挡住它的原因（服务端带了的话）在最近删除里、有记忆已彻底删除、被别的记忆当作依据、有文件读不出另写，
+ * 其余说之后又改过。
+ */
+function staleText(t: Translate, block: UndoBlock | undefined, name: string): string {
+  switch (block?.reason) {
+    case 'deleted': return t('dreams.runs.undo.deleted', { name })
+    case 'member-deleted': return t('dreams.runs.memberDeleted')
+    case 'premise': return t('dreams.runs.undo.premise', { name, who: dependentsText(t, block) })
+    case 'unreadable': return t('dreams.runs.undo.unreadable', { name, where: unreadableAt(t, block) })
+    default: return t('dreams.runs.undo.stale', { name })
+  }
+}
+
+/** 把它当作依据的记忆：点名第一条，不止一条时带总数。 */
+function dependentsText(t: Translate, block: UndoBlock): string {
+  const name = block.dependents![0]!.name
+  const n = block.dependentCount!
+  if (n === 1) return t('dreams.runs.dependents.one', { name })
+  // 只多一条另用一句：英文要用单数
+  return t(n === 2 ? 'dreams.runs.dependents.many.one' : 'dreams.runs.dependents.many', { name, n: formatNumber(n), more: formatNumber(n - 1) })
+}
+
+/** 读不出的位置（服务端查到了才有）。 */
+const unreadableAt = (t: Translate, block: UndoBlock) => (block.path === undefined ? '' : t('dreams.runs.unreadableAt', { path: block.path }))
+
+const BLOCKED_KEYS = {
+  'changed': 'dreams.runs.undoAll.blocked.changed',
+  'expired': 'dreams.runs.undoAll.blocked.expired',
+  'kept-third-party': 'dreams.runs.undoAll.blocked.kept',
+  'deleted': 'dreams.runs.undoAll.blocked.deleted',
+  'premise': 'dreams.runs.undoAll.blocked.premise',
+  'unreadable': 'dreams.runs.undoAll.blocked.unreadable',
+  'member-deleted': 'dreams.runs.undoAll.blocked.memberDeleted',
+} as const satisfies Record<UndoBlock['reason'], LocaleKey>
+
 function blockedText(t: Translate, block: UndoBlock, name: string, retentionDays: number, onPick: () => void): ReactNode {
-  const key: LocaleKey = block.reason === 'changed' ? 'dreams.runs.undoAll.blocked.changed'
-    : block.reason === 'expired' ? 'dreams.runs.undoAll.blocked.expired' : 'dreams.runs.undoAll.blocked.kept'
-  const [before, after] = t(key, { name: '\u0000', n: formatNumber(retentionDays) }).split('\u0000')
+  const key: LocaleKey = BLOCKED_KEYS[block.reason]
+  const extra: Record<string, string> = block.reason === 'premise' ? { who: dependentsText(t, block) } : block.reason === 'unreadable' ? { where: unreadableAt(t, block) } : {}
+  const [before, after] = t(key, { name: '\u0000', n: formatNumber(retentionDays), ...extra }).split('\u0000')
   return (
     <>
       {before}

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { UNSORTED_TITLE, readIndex } from '../src/topic-index.ts'
-import { env, ok, err, SESSION_WS } from './helpers/gui-command-env.ts'
+import { env, ok, err, NOW, SESSION_WS } from './helpers/gui-command-env.ts'
 import { indexReceiptStep, ledgerSteps } from '../src/governance/op-steps.ts'
 import { record } from './helpers/record.ts'
+import { applyChangeset } from '../src/tools/changeset.ts'
+import { basisOf } from '../src/governance/changeset.ts'
 
 // organize-index 命令：借会话的模型整理一个范围的主题索引，结果交给 undo 整批撤销。模型换成按顺序回复的桩，其余是真的。
 
@@ -90,10 +92,13 @@ describe('organize-index', () => {
 })
 
 describe('撤销记忆梦境的批次', () => {
-  /** 记一条梦境批次：把甲归进「发版」，回执记在批次上。 */
+  /** 记一条梦境批次：刷新乙的摘要、把甲归进「发版」，回执记在批次上。 */
   async function dreamEntry(e: ReturnType<typeof env>) {
     e.store.registerSteps(ledgerSteps(e.decisions))
     await e.decisions.addDreamsRun('run_1', { summary: '记忆梦境', workspace: 'global' }, 1)
+    const b = (await e.store.get('mem_b', {}))!
+    await applyChangeset([{ id: 'o1', kind: 'edit', memoryId: 'mem_b', scopeKey: 'global', basis: [basisOf(b)], patch: { summary: '梦境写的摘要' }, expect: { summary: b.summary } }],
+      { entryId: 'run_1', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: { info() {}, warn() {}, error() {} } })
     const r = await e.store.writeSection(() => e.store.applyIndexOp(global, { kind: 'assign', memoryIds: ['mem_a'], from: UNSORTED_TITLE, to: '发版', about: '发版的步骤。' }, {
       maxTopics: 30,
       prepare: async (op, plan) => { await e.decisions.appendIndexReceipt('run_1', { op, plan }); return [indexReceiptStep('run_1')] },
@@ -108,7 +113,9 @@ describe('撤销记忆梦境的批次', () => {
     await e.store.maintain(global)
     await dreamEntry(e)
     ok(await e.run({ cmd: 'undo', decisionId: 'run_1' }))
-    expect(await topics(e)).toEqual({ [UNSORTED_TITLE]: ['mem_a', 'mem_b'] })
+    expect((await e.store.get('mem_b', {}))?.summary).toBe('用中文回复')
+    // 主题整理不随撤销还原
+    expect(await topics(e)).toEqual({ 发版: ['mem_a'], [UNSORTED_TITLE]: ['mem_b'] })
   })
 
   it('这个范围正在整理、体检或做梦：回忙，什么都不动；放开之后能撤', async () => {
@@ -118,8 +125,9 @@ describe('撤销记忆梦境的批次', () => {
     await dreamEntry(e)
     const held = await e.checkups.claim([global])
     expect(err(await e.run({ cmd: 'undo', decisionId: 'run_1' })).code).toBe('busy')
-    expect(await topics(e)).toMatchObject({ 发版: ['mem_a'] })
+    expect((await e.store.get('mem_b', {}))?.summary).toBe('梦境写的摘要')
     if ('claims' in held) for (const c of held.claims) await c.release()
     ok(await e.run({ cmd: 'undo', decisionId: 'run_1' }))
+    expect((await e.store.get('mem_b', {}))?.summary).toBe('用中文回复')
   })
 })

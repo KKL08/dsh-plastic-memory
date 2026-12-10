@@ -341,9 +341,12 @@ export class MemoryStore {
   /** 表不提供反向查询时逐个读目录算。 */
   private async readLinksTo(id: string, dirs: string[]): Promise<LinkQuery> {
     const read = await this.table.readScope(dirs, { includeArchive: true })
-    const refs = sortLinkRefs(read.records.flatMap(({ record, dir }) => outgoingLinks(record)
+    const refs = sortLinkRefs(read.records.flatMap(({ record, dir, filePath }) => outgoingLinks(record)
       .filter(link => link.targetId === id)
-      .map(link => ({ sourceId: record.id, kind: link.kind, ...(link.digest !== undefined ? { digest: link.digest } : {}), sourceDir: dir }))))
+      .map(link => ({
+        sourceId: record.id, kind: link.kind, ...(link.digest !== undefined ? { digest: link.digest } : {}), sourceDir: dir,
+        ...(dirname(filePath) !== dir ? { isArchived: true as const } : {}),
+      }))))
     return { refs, isComplete: read.quarantined.length === 0 && !read.directoryNotes.some(isIncompleteNote) }
   }
 

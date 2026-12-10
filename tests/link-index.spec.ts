@@ -110,12 +110,14 @@ describe('链接反向索引', () => {
       'mem_new→supersedes:mem_old', 'mem_old→premise:mem_page',
     ])
     const toPage = (await store.linksTo('mem_page', scopeAt(WS))).refs
-    // 每条带来源所在的记忆目录（归档里的也记作用域目录本身）
-    expect(toPage).toEqual([
+    // 每条带来源所在的记忆目录（归档里的也记作用域目录本身），归档里的另标来自归档
+    const expected = [
       { sourceId: 'mem_decision', kind: 'premise', digest: 'dg_1', sourceDir: wsDir() },
       { sourceId: 'mem_fact', kind: 'related', sourceDir: wsDir() },
-      { sourceId: 'mem_old', kind: 'premise', digest: 'dg_0', sourceDir: wsDir() },
-    ])
+      { sourceId: 'mem_old', kind: 'premise', digest: 'dg_0', sourceDir: wsDir(), isArchived: true },
+    ]
+    expect(toPage).toEqual(expected)
+    expect((await store.indexedLinksTo('mem_page', scopeAt(WS))).refs).toEqual(expected)
     expect((await store.linksTo('mem_old', scopeAt(WS))).refs).toEqual([{ sourceId: 'mem_new', kind: 'supersedes', sourceDir: wsDir() }])
     // 全局记忆能被全局和各项目的记忆指向
     expect((await store.linksTo('mem_global', { kind: 'global' })).refs).toEqual([{ sourceId: 'mem_fact', kind: 'related', sourceDir: wsDir() }])
@@ -214,13 +216,19 @@ describe('链接反向索引', () => {
     }
   })
 
-  it('表不提供反向查询时逐个读目录算：同样带来源目录', async () => {
+  it('表不提供反向查询时逐个读目录算：同样带来源目录，归档里的同样标来自归档', async () => {
     const table = new InMemoryTable('/in-memory', () => NOW)
     const stats = new InMemoryBatchKvTable<RecallStats>()
     const store = new MemoryStore(table, quietLog, stats)
     await store.create(record({ id: 'mem_page', name: '状态页' }))
     await store.create(record({ id: 'mem_fact', name: '事实', related: ['mem_page'] }))
-    expect((await store.linksTo('mem_page', scopeAt(WS))).refs).toEqual([{ sourceId: 'mem_fact', kind: 'related', sourceDir: join('/in-memory', workspaceDirName(WS)) }])
+    await store.create(record({ id: 'mem_old', name: '旧决定', type: 'decision', premises: [{ id: 'mem_page', digest: 'dg_0' }] }))
+    await store.update({ id: 'mem_old', workspacePath: WS }, r => ({ ...r, status: 'superseded' }), scopeAt(WS))
+    const dir = join('/in-memory', workspaceDirName(WS))
+    expect((await store.linksTo('mem_page', scopeAt(WS))).refs).toEqual([
+      { sourceId: 'mem_fact', kind: 'related', sourceDir: dir },
+      { sourceId: 'mem_old', kind: 'premise', digest: 'dg_0', sourceDir: dir, isArchived: true },
+    ])
   })
 
   it('同 id 的两份决定各引一版：合并窗口里接着做状态变化，被引的那一版留档', async () => {
@@ -258,6 +266,13 @@ describe('反向查询结果的排序与去重', () => {
       { sourceId: 'mem_a', kind: 'related' },
       { sourceId: 'mem_b', kind: 'related', sourceDir: '/r/ws' },
     ])
+  })
+
+  it('一层和它的归档里各有一份、记的是同一版：留在用那一层的，不管哪份先到', () => {
+    const archived = { sourceId: 'mem_a', kind: 'premise', digest: 'dg', sourceDir: '/r/ws', isArchived: true } as const
+    const live = { sourceId: 'mem_a', kind: 'premise', digest: 'dg', sourceDir: '/r/ws' } as const
+    expect(sortLinkRefs([archived, live])).toEqual([live])
+    expect(sortLinkRefs([live, archived])).toEqual([live])
   })
 })
 

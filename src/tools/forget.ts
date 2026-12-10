@@ -178,12 +178,15 @@ export async function executeForget(
     const purged = new Set(hardDeleted)
     await deps.snapshots.redact(purged, await historyOf(purged))
   }
-  // 清账按实际删掉的副本：删掉的那一份，加上存储报告连带删掉的；别的作用域里同 id 那一份的条目留着
-  const deleted = [...found.filter(r => forgotten.includes(r.id)).map(copyRefOf), ...alsoRemoved]
-  const clearedDecisions = await deps.decisions.removeByCopies(deleted, {
+  // 清账按实际删掉的副本：删掉的那一份，加上存储报告连带删掉的；别的作用域里同 id 那一份的条目留着。
+  // 软删的（进了最近删除）留下已结清的撤销记录；硬删的和连带物理删掉的整条清
+  const clear = (deleted: CopyRef[], isSoftDelete: boolean) => deps.decisions.removeByCopies(deleted, {
     legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))),
-    ...(options.keepDecisionId !== undefined ? { keep: options.keepDecisionId } : {}),
+    ...(options.keepDecisionId !== undefined ? { keep: options.keepDecisionId } : {}), isSoftDelete,
   })
+  const removed = found.filter(r => forgotten.includes(r.id))
+  const clearedDecisions = await clear([...removed.filter(r => hardDeleted.includes(r.id)).map(copyRefOf), ...alsoRemoved], false)
+    + await clear(removed.filter(r => !hardDeleted.includes(r.id)).map(copyRefOf), true)
 
   ;(deps.log ?? console).info(`[plastic-memory] 遗忘 ${forgotten.length} 条记忆（${forgotten.join('、')}），其中硬删 ${hardDeleted.length} 条，原因：${reason}`)
   const missingNote = missing.length > 0 ? `；未找到：${missing.join('、')}` : ''

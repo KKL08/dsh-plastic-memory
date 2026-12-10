@@ -229,7 +229,7 @@ describe('原样可撤：按种类的机制与撤后去向', () => {
   })
 })
 
-describe('之后又被改过：六种撤销一律 stale，什么都不动、条目留着', () => {
+describe('之后又被改过：六种撤销一律 stale，什么都不动、条目留着（在最近删除里的原因是 deleted）', () => {
   it.each([
     ['冲突删一方：败方从最近删除恢复后又改过', async (e: Env) => {
       const id = await seedConflict(e)
@@ -245,7 +245,7 @@ describe('之后又被改过：六种撤销一律 stale，什么都不动、条�
     ['留在本项目：之后被删进最近删除', async (e: Env) => {
       const id = await seedKeepLocal(e)
       await e.store.softDelete({ id: 'mem_c', workspacePath: WS }, { at: scopeAt(WS), now: NOW })
-      return { id, check: async () => expect([(await copy(e, 'mem_c', WS))!.status, (await copy(e, 'mem_c', WS))!.globalCandidate === true]).toEqual(['deleted', false]) }
+      return { id, reason: 'deleted', check: async () => expect([(await copy(e, 'mem_c', WS))!.status, (await copy(e, 'mem_c', WS))!.globalCandidate === true]).toEqual(['deleted', false]) }
     }],
     ['直接改：之后又改过', async (e: Env) => {
       const id = await seedEdit(e)
@@ -269,9 +269,10 @@ describe('之后又被改过：六种撤销一律 stale，什么都不动、条�
     }],
   ] as const)('%s', async (_label, arrange) => {
     const e = env()
-    const { id, check } = await arrange(e)
+    const arranged: { id: string; check: () => Promise<void>; reason?: string } = await arrange(e)
+    const { id, check } = arranged
     const before = await settledOf(e, id)
-    expect(errorOf(await e.undo(id))).toMatchObject({ code: 'stale', reason: 'changed' })
+    expect(errorOf(await e.undo(id))).toMatchObject({ code: 'stale', reason: arranged.reason ?? 'changed' })
     await check()
     expect(await settledOf(e, id)).toEqual(before)
   })
@@ -416,6 +417,19 @@ describe('合并撤销不留半截（锁内复核被拒时）', () => {
     const entry = asUndoable((await settledOf(e, id))!)!
     const snapshot = (await e.snapshots.get(entry.settled.snapshotId!))!
     expect(undoStateOf(entry, snapshot.data.find(r => r.id === 'mem_k'), await copy(e, 'mem_k'))).toBe('changed')
+  })
+
+  it('删掉的那条之后只改了档位、恢复时保留了现状档位，保留的那条随后被拒：按实际写下的那份认出是自己写的，退回最近删除，不当成第三方的版本', async () => {
+    const e = env()
+    const { id } = await seedMerge(e)
+    await e.store.update({ id: 'mem_r' }, r => ({ ...r, recall: 'unlisted' }), GLOBAL)
+    const removed = (await copy(e, 'mem_r'))!
+    interleave(e, 'mem_r', 'after', async () => {
+      await e.store.update({ id: 'mem_k' }, r => ({ ...r, content: '别处改的保留那条' }), GLOBAL)
+    })
+    expect(errorOf(await e.undo(id))).toMatchObject({ code: 'stale', reason: 'changed' })
+    expect(await copy(e, 'mem_r')).toEqual(removed)
+    expect(await contentOf(e, 'mem_k')).toBe('别处改的保留那条')
   })
 
   it('删掉的那条已恢复之后被第三方改过，保留的那条随后被拒：不写回，停在第三方的版本，stale，条目还在', async () => {

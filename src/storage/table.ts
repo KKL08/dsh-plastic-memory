@@ -113,8 +113,9 @@ export interface OutgoingLink { kind: LinkKind; targetId: string; digest?: strin
 /**
  * 指向某条记忆的一条链接：谁指过来、哪一种；前提带当时的内容摘要。sourceDir 是来源所在的记忆目录（作用域目录本身，归档里的也记它）：
  * 同 id 在几个作用域各有一份时，靠它认是哪一份指过来的。反向查询的几种实现都带上；只看引用在不在的调用方可以不看它。
+ * isArchived：来源在归档里（已删、被取代），不在用。只在内存里，不落盘；只看在用依赖方的调用方（撤销的前提检查）据此滤掉。
  */
-export interface LinkRef { sourceId: string; kind: LinkKind; digest?: string; sourceDir?: string }
+export interface LinkRef { sourceId: string; kind: LinkKind; digest?: string; sourceDir?: string; isArchived?: true }
 
 /** 一条记忆指出去的全部链接，按前提、相关、取代的顺序，各自保持文件里的先后、去重。 */
 export function outgoingLinks(record: Pick<MemoryRecord, 'premises' | 'related' | 'supersedes'>): OutgoingLink[] {
@@ -140,13 +141,15 @@ export interface LinkQuery { refs: LinkRef[]; isComplete: boolean }
 
 /**
  * 反向查询的结果排好序、同一来源目录里的同一来源、同一种、同一摘要只留一条（一层和它的归档里各有一份、记的又是同一版时）。
+ * 留的是在用那一层的（不带 isArchived）：只算在用依赖方的调用方不能因为留了归档那份就漏掉它。
  * 摘要不同的都留着：同 id 的两份决定各引了这条记忆的不同版本，两版都算被引用。来源目录不同的也都留着：那是同 id 在两个作用域的两份副本。
  */
 export function sortLinkRefs(refs: readonly LinkRef[]): LinkRef[] {
   const byKey = new Map<string, LinkRef>()
   for (const ref of refs) {
     const key = `${ref.sourceId}\u0000${ref.kind}\u0000${ref.digest ?? ''}\u0000${ref.sourceDir ?? ''}`
-    if (!byKey.has(key)) byKey.set(key, ref)
+    const kept = byKey.get(key)
+    if (kept === undefined || (kept.isArchived === true && ref.isArchived !== true)) byKey.set(key, ref)
   }
   const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
   return [...byKey.values()].sort((a, b) => byText(a.sourceId, b.sourceId) || LINK_KINDS.indexOf(a.kind) - LINK_KINDS.indexOf(b.kind)

@@ -441,19 +441,22 @@ export function receiptOf(
 }
 
 /**
- * 撤不了的原因。gone：记忆不在了；status：状态已不是这次操作后的样子（期间被软删、被恢复、被取代）；moved：换了作用域；
+ * 撤不了的原因。gone：记忆不在了；deleted：此刻在最近删除里（这次操作后它不是已删的），恢复后才能撤；status：状态已不是这次操作后的样子（期间被恢复、被取代，或删除时刻变了）；moved：换了作用域；
  * field-changed：补丁里的字段已不是这次写下的值；overwritten：内容之后又被别的操作改过；corroborated：期间出处清单变了（被补证过）；
  * expired：改前的值已不在快照里；unsupported：更新的版本记的回执，种类或字段这一版不认识。
+ * relation-changed：之后关系或锁被改过（touched-rule.ts 的 relationBlock），只有撤销路径判，revertBlock 不返回它。
  */
-export type RevertBlock = 'gone' | 'status' | 'moved' | 'field-changed' | 'overwritten' | 'corroborated' | 'expired' | 'unsupported'
+export type RevertBlock = 'gone' | 'deleted' | 'status' | 'moved' | 'field-changed' | 'overwritten' | 'corroborated' | 'expired' | 'unsupported' | 'relation-changed'
 
 /**
  * 这条回执此刻撤不撤得了：返回 undefined 是能撤。current 是写入段里刚读到的那一版，before 是改前快照里的。
- * 确认时间不参与；关联和前提按增量撤，期间别人加的不挡它。删除的回执只看状态。
+ * 确认时间不参与；关联和前提按增量撤，期间别人加的不挡它（撤销路径另由 touched-rule.ts 判关系和锁）。删除的回执只看状态。
  */
 export function revertBlock(receipt: ChangeReceipt, current: MemoryRecord | undefined, before: MemoryRecord | undefined): RevertBlock | undefined {
   if (!(CHANGE_OP_KINDS as readonly string[]).includes(receipt.kind) || receipt.fields.some(field => !(RECEIPT_FIELDS as readonly string[]).includes(field))) return 'unsupported'
   if (current === undefined) return 'gone'
+  // 在最近删除里、改前快照又已过期：恢复了也撤不了，回 expired，不让用户先去恢复
+  if (current.status === 'deleted' && receipt.status !== 'deleted') return receipt.snapshotId !== undefined && before === undefined ? 'expired' : 'deleted'
   if (current.status !== receipt.status) return 'status'
   if (scopeKeyOf(current) !== receipt.scopeKey) return 'moved'
   if (receipt.kind === 'forget') {
@@ -476,7 +479,7 @@ const without = (ids: readonly string[] | undefined, drop: readonly string[]) =>
 /**
  * 撤销还原成什么：刚读到的那一版，只把这次改的字段改回改前的值。改了内容的把最近一次内容改动、修改时间、状态起点、出处清单
  * 一起还原成快照里那份；确认时间还是这次写下的值才改回。关联和前提按增量：它加的还在就去掉，它去掉的还没回来就加回。
- * 期间别处改的注入档位、锁、关联原样留着。删除的撤销把状态放回在用、修改时间改回删之前的、去掉并入的去向。
+ * 期间别处改的注入档位、锁、关联原样留着（撤销路径上关系和锁被改过的先由 touched-rule.ts 拦下，到不了这里）。删除的撤销把状态放回在用、修改时间改回删之前的、去掉并入的去向。
  * 新建的撤销是把那条软删（删除时刻由执行器补）。
  */
 export function reverted(receipt: ChangeReceipt, current: MemoryRecord, before: MemoryRecord | undefined): MemoryRecord {
@@ -510,20 +513,35 @@ export function reverted(receipt: ChangeReceipt, current: MemoryRecord, before: 
 }
 
 /**
+ * 同一份记忆的这几条回执（按做的先后）整批撤完后的样子：从 current 起逆序逐个 reverted（同 firstRevertBlock 的推演），只推不核。
+ * 新建的回执推成软删。撤销路径据此按整批撤完后的样子问前提挡不挡（undo-premise.ts），不按单条回执的中间态问。
+ */
+export function revertedAll(receipts: readonly ChangeReceipt[], current: MemoryRecord, before: (receipt: ChangeReceipt) => MemoryRecord | undefined): MemoryRecord {
+  let state = current
+  for (const receipt of [...receipts].reverse()) state = reverted(receipt, state, before(receipt))
+  return state
+}
+
+/** 撤销路径在 revertBlock 之外另加的判定（「动过」口径的关系和锁，见 touched-rule.ts）：current 是推演到这一条时的现状。 */
+export type UndoRevertCheck = (receipt: ChangeReceipt, current: MemoryRecord, before: MemoryRecord | undefined) => RevertBlock | undefined
+
+/**
  * 一组回执逆序整批撤之前先推演一遍：每条记忆从现状起，按回执从后往前逐个核对、还原，后一个撤完前一个才对得上。
  * 任何一条撤不了就返回它和原因，调用方据此整批不动；都撤得了返回 undefined。current、before 由调用方读好给进来。
+ * undoCheck 是撤销路径另加的判定，按推演出的现状判，和动手时段内复核的是同一个样子。
  */
 export function firstRevertBlock(
   receipts: readonly ChangeReceipt[],
   current: (receipt: ChangeReceipt) => MemoryRecord | undefined,
   before: (receipt: ChangeReceipt) => MemoryRecord | undefined,
+  undoCheck: UndoRevertCheck,
 ): { receipt: ChangeReceipt; block: RevertBlock } | undefined {
   const state = new Map<string, MemoryRecord | undefined>()
   for (const receipt of [...receipts].reverse()) {
     const key = copyKey(receipt)
     const now = state.has(key) ? state.get(key) : current(receipt)
     const prior = before(receipt)
-    const block = revertBlock(receipt, now, prior)
+    const block = revertBlock(receipt, now, prior) ?? (now === undefined ? undefined : undoCheck(receipt, now, prior))
     if (block !== undefined || now === undefined) return { receipt, block: block ?? 'gone' }
     state.set(key, reverted(receipt, now, prior))
   }

@@ -79,8 +79,8 @@ describe('画卡', () => {
     expect(cardIn(await pendingView(e))).toBeDefined()
   })
 
-  it('视图版本是 24', () => {
-    expect(GUI_VIEW_VERSION).toBe(24)
+  it('视图版本是 25', () => {
+    expect(GUI_VIEW_VERSION).toBe(25)
   })
 })
 
