@@ -133,7 +133,16 @@ describe('状态块', () => {
         '没做完：运行出错（连续 1 次）。', 'review-failed'],
       ['API key 无效：按没做完写明原因，没有原话就不带悬停',
         { run: { state: 'failed', at, failureCount: 3, cause: { step: 'ask', kind: 'model-error', hostCode: 'AUTH' } } },
-        '上次运行 10 月 17 日 08:00 没做完：API key 无效或没有权限（连续 3 次）。下次满足条件时再试。', undefined],
+        '上次运行 10 月 17 日 08:00 没做完：API key 无效或没有权限（连续 3 次）。补好凭据后点「立即运行」就能恢复。', undefined],
+      ['登录已失效：凭据类，提示补好凭据后立即运行',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'ask', kind: 'model-error', hostCode: 'ACCOUNT_TOKEN_INVALID' } } },
+        '上次运行 10 月 17 日 08:00 没做完：登录已失效（连续 1 次）。补好凭据后点「立即运行」就能恢复。', undefined],
+      ['提供方已不在：提示重新配提供方或换模型，不说补凭据',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'ask', kind: 'model-error', hostCode: 'NO_ADAPTER' } } },
+        '上次运行 10 月 17 日 08:00 没做完：提供方已不在（连续 1 次）。在 DeepSeek Harness 里重新配好模型提供方，或在设置里换一个记忆梦境用的模型后，点「立即运行」就能恢复。', undefined],
+      ['模型响应超时：网络类照旧说下次满足条件时再试',
+        { run: { state: 'failed', at, failureCount: 2, cause: { step: 'ask', kind: 'model-error', hostCode: 'TIMEOUT' } } },
+        '上次运行 10 月 17 日 08:00 没做完：模型响应超时（连续 2 次）。下次满足条件时再试。', undefined],
       ['没选过模型、也没有默认模型',
         { run: { state: 'model-unavailable', at, cause: { kind: 'no-model' } } },
         '模型现在用不了（dsh 还没有可用的默认模型），记忆梦境先暂停。', undefined],
@@ -149,6 +158,12 @@ describe('状态块', () => {
         else expect(line()).toHaveAttribute('title', title)
       })
     }
+
+    it('提供方已不在：补凭据没用，状态块不出现「补好凭据」', () => {
+      const dreams = { run: { state: 'failed', at, failureCount: 1, cause: { step: 'ask', kind: 'model-error', hostCode: 'NO_ADAPTER' } } } as const
+      renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, dreams) } }) })
+      expect(line()).not.toHaveTextContent('补好凭据')
+    })
 
     it('没有原因（升级前的记录）：照旧的写法，不带悬停', () => {
       renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'failed', at, failureCount: 3 } }) } }) })

@@ -1228,6 +1228,34 @@ export const dreamsCauseSchema = z.object({
 })
 export type DreamsCause = z.infer<typeof dreamsCauseSchema>
 
+/**
+ * 宿主报「模型用不了」的错误码（宿主 0.2.1-rc.2 的模型适配层）：账号路由没登录（ACCOUNT_SIGN_IN_REQUIRED）、
+ * 账号的 token 被服务端拒掉（ACCOUNT_TOKEN_INVALID，宿主随即删掉它，之后就是没登录）；API key 路由没有 key（MISSING_CREDENTIAL）、
+ * key 格式不对（INVALID_CREDENTIAL）、key 被服务端拒掉（AUTH，401/403，填错或已吊销）。这几类要用户去登录或补凭据，
+ * 重试没用，体检记「模型用不了」、不算失败。提供方已从宿主里删掉（NO_ADAPTER：没有适配器认这个路由名）同样算模型用不了。
+ * 其余错误码（限流、超时、额度、上下文超限、网络……）照旧算失败。
+ * 记忆梦境不同：这六个码在梦境里算凭据类失败，照计失败，只是重试隔得更久（见 dreamsFailureClass、dreamsRetryAt）。
+ */
+export const MODEL_UNAVAILABLE_HOST_CODES = ['ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'NO_ADAPTER'] as const
+
+/** 宿主错误码是不是上面六个「模型用不了」的码之一；没有错误码为 false。 */
+export function isModelUnavailableCode(hostCode: string | undefined): boolean {
+  return hostCode !== undefined && (MODEL_UNAVAILABLE_HOST_CODES as readonly string[]).includes(hostCode)
+}
+
+/** 宿主报「连不上模型服务」的错误码：超时（TIMEOUT）、请求发不出去或连接断了（TRANSPORT）。限流、断流、服务出错不在内：请求已经送到服务商。 */
+export const NETWORK_HOST_CODES = ['TIMEOUT', 'TRANSPORT'] as const
+
+/**
+ * 梦境一次失败属于哪类，决定下次重试隔多久（dreamsRetryAt）：只有模型调用抛出的错误（kind 为 model-error）按宿主错误码分，
+ * 六个模型用不了的码是凭据类，超时和连不上是网络类；插件自己的错、没有错误码、没有原因的一律算其他。
+ */
+export function dreamsFailureClass(cause: DreamsCause | undefined): 'credential' | 'network' | 'other' {
+  if (cause?.kind !== 'model-error') return 'other'
+  if (isModelUnavailableCode(cause.hostCode)) return 'credential'
+  return cause.hostCode !== undefined && (NETWORK_HOST_CODES as readonly string[]).includes(cause.hostCode) ? 'network' : 'other'
+}
+
 /** 模型回退：选的模型用不了，这次改用自动体检的模型（checkup）或宿主默认模型（default）。 */
 const modelFallbackSchema = z.object({ to: z.enum(['checkup', 'default']), reason: z.string() })
 

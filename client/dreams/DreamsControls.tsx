@@ -8,7 +8,7 @@
  * - 状态块只放信息：设置读不到时一律写读不到，不当成关、0。
  */
 import { useEffect, useId, useRef, useState } from 'react'
-import { checkupKey, type CheckupView, type DreamsOverview, type MemoryCommand, type Scope } from '../../src/gui/contract.ts'
+import { checkupKey, dreamsFailureClass, type CheckupView, type DreamsCause, type DreamsOverview, type MemoryCommand, type Scope } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useCommandRunner } from '../command/useCommandRunner.ts'
@@ -229,6 +229,12 @@ function RunNow({ scope, session, setting, isGovernanceEnabled, onRan }: {
   )
 }
 
+/** 没做完时状态块用哪一句：凭据类告诉用户补好凭据再立即运行，提供方已不在的要重新配提供方或换模型；其余照旧等下次自动重试。 */
+function failedKey(cause: DreamsCause): LocaleKey {
+  if (dreamsFailureClass(cause) !== 'credential') return 'dreams.status.failed.cause'
+  return cause.hostCode === 'NO_ADAPTER' ? 'dreams.status.failed.noAdapter' : 'dreams.status.failed.credential'
+}
+
 function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: PageScope; setting: DreamsSetting; isGovernanceEnabled: boolean; now: number }) {
   const t = useT()
   const lines: string[] = []
@@ -254,7 +260,7 @@ function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: Page
         case 'yielded': lines.push(t('dreams.status.yielded', { time })); break
         case 'failed': {
           const n = formatNumber(run?.failureCount ?? 1)
-          lines.push(run?.cause === undefined ? t('dreams.status.failed', { time, n }) : t('dreams.status.failed.cause', { time, n, cause: dreamsCauseText(run.cause, t) }))
+          lines.push(run?.cause === undefined ? t('dreams.status.failed', { time, n }) : t(failedKey(run.cause), { time, n, cause: dreamsCauseText(run.cause, t) }))
           title = run?.cause?.message ?? run?.cause?.code
           break
         }

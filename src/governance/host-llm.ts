@@ -15,18 +15,7 @@ export interface HostModelRoute {
   sessionId?: string
 }
 
-/**
- * 宿主报「模型用不了」的错误码（宿主 0.2.1-rc.2 的模型适配层）：账号路由没登录（ACCOUNT_SIGN_IN_REQUIRED）、
- * 账号的 token 被服务端拒掉（ACCOUNT_TOKEN_INVALID，宿主随即删掉它，之后就是没登录）；API key 路由没有 key（MISSING_CREDENTIAL）、
- * key 格式不对（INVALID_CREDENTIAL）、key 被服务端拒掉（AUTH，401/403，填错或已吊销）。这几类要用户去登录或补凭据，
- * 重试没用，体检记「模型用不了」、不算失败。提供方已从宿主里删掉（NO_ADAPTER：没有适配器认这个路由名）同样算模型用不了。
- * 其余错误码（限流、超时、额度、上下文超限、网络……）照旧算失败。
- */
-export const MODEL_UNAVAILABLE_HOST_CODES = ['ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'NO_ADAPTER'] as const
-
-export function isModelUnavailableCode(hostCode: string | undefined): boolean {
-  return hostCode !== undefined && (MODEL_UNAVAILABLE_HOST_CODES as readonly string[]).includes(hostCode)
-}
+export { MODEL_UNAVAILABLE_HOST_CODES, isModelUnavailableCode } from '../gui/contract.ts'
 
 /**
  * 宿主 llm 服务 → 语义层用的模型调用。provider、model 由调用方解析好（借用会话的模型，或无会话时宿主的默认模型），

@@ -100,7 +100,7 @@ export const SCAN_NOTE_CODES = [
   'no-layer-executed',       // layers=semantic 且拿不到 LLM，什么都没跑
   'semantic-batched',        // 记忆超出一次调用的 token 预算，语义层分批检查，跨批的成对问题可能漏
   'semantic-failed',         // LLM 抛异常或两次输出无法解析，未更新语义缓存
-  'model-unavailable',       // 模型用不了：宿主报未登录或缺凭据（governance/host-llm.ts MODEL_UNAVAILABLE_HOST_CODES），未更新语义缓存；不算失败
+  'model-unavailable',       // 模型用不了：宿主报未登录或缺凭据（gui/contract.ts MODEL_UNAVAILABLE_HOST_CODES），未更新语义缓存；不算失败
   'baseline-missing',        // 指令文件（AGENTS.md / CLAUDE.md）取不到，这个作用域的垂直冲突检测未执行
   'baseline-truncated',      // 指令文件超过长度上限被截断，垂直冲突只对照了其中一部分
   'cross-ws-failed',         // 跨项目重复分析失败，退用实体聚类保底

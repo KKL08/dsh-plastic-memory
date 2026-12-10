@@ -3,6 +3,7 @@ import {
   DREAMS_DEFAULTS, changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsConfig, resolveDreamsEnabled, usageWithin,
   type DreamsGateInput,
 } from '../src/governance/dreams-gate.ts'
+import { dreamsFailureClass } from '../src/gui/contract.ts'
 import { record } from './helpers/record.ts'
 
 // 记忆梦境什么时候可以开始：范围开关的取值和四道门槛，都是纯函数，时钟由调用方给
@@ -116,6 +117,56 @@ describe('四道门槛', () => {
     expect(failed(3, 7 * DAY)).toEqual({ pass: true })
   })
 
+  describe('凭据类和网络类失败：1 小时、24 小时、等一个周期', () => {
+    const HOUR = 3_600_000
+    const MINUTE = 60_000
+    const unfinished = { runId: 'r2', startedAt: NOW - 100, stoppedAt: NOW - 100, reason: 'failed' }
+    const modelError = (hostCode: string) => ({ step: 'ask', kind: 'model-error', hostCode })
+    /** 第 count 次连续失败、ago 之前失败、最近一次原因是 cause 时门槛的结果。 */
+    const failed = (count: number, ago: number, cause: { kind: string; hostCode?: string } | undefined, minIntervalDays = DREAMS_DEFAULTS.minIntervalDays) => gate({
+      config: { ...DREAMS_DEFAULTS, minIntervalDays },
+      record: { ...ok.record, unfinished, failure: { count, failedAt: NOW - ago }, lastResult: { cause } },
+    })
+    const expectRetryAt = (count: number, wait: number, cause: { kind: string; hostCode?: string } | undefined, minIntervalDays?: number) => {
+      const label = `${JSON.stringify(cause)} 第 ${count} 次`
+      expect(failed(count, wait - MINUTE, cause, minIntervalDays), label).toMatchObject({ pass: false, gate: 1, reason: 'retry-later' })
+      expect(failed(count, wait, cause, minIntervalDays), label).toEqual({ pass: true })
+    }
+
+    it('凭据类（AUTH）连续三次：第 1 次后 1 小时，第 2 次后 24 小时，第 3 次后等满设定的间隔天数', () => {
+      const auth = modelError('AUTH')
+      expectRetryAt(1, HOUR, auth)
+      expectRetryAt(2, 24 * HOUR, auth)
+      expectRetryAt(3, DREAMS_DEFAULTS.minIntervalDays * DAY, auth)
+      expectRetryAt(3, 3 * DAY, auth, 3)
+      expectRetryAt(2, 24 * HOUR, modelError('ACCOUNT_SIGN_IN_REQUIRED'))
+      expectRetryAt(2, 24 * HOUR, modelError('NO_ADAPTER'))
+    })
+
+    it('网络类（TIMEOUT、TRANSPORT）同样是 1 小时、24 小时、等一个周期', () => {
+      const timeout = modelError('TIMEOUT')
+      expectRetryAt(1, HOUR, timeout)
+      expectRetryAt(2, 24 * HOUR, timeout)
+      expectRetryAt(3, DREAMS_DEFAULTS.minIntervalDays * DAY, timeout)
+      expectRetryAt(2, 24 * HOUR, modelError('TRANSPORT'))
+    })
+
+    it('其他原因照旧：限流、额度、插件自己的错、没有错误码的模型错误、没有原因，第 2 次 1 小时，第 3 次等一个周期', () => {
+      const others = [modelError('RATE_LIMIT'), modelError('QUOTA'), { step: 'ask', kind: 'error', message: 'x' }, { step: 'ask', kind: 'model-error', message: 'socket hang up' }, undefined]
+      for (const cause of others) {
+        expectRetryAt(2, HOUR, cause)
+        expectRetryAt(3, DREAMS_DEFAULTS.minIntervalDays * DAY, cause)
+      }
+    })
+
+    it('原因交替时只看最近一次：第 2 次是凭据类 24 小时、是其他原因 1 小时；第 5 次网络类 24 小时；第 4 次凭据类 1 小时', () => {
+      expectRetryAt(2, 24 * HOUR, modelError('AUTH'))
+      expectRetryAt(2, HOUR, modelError('RATE_LIMIT'))
+      expectRetryAt(5, 24 * HOUR, modelError('TIMEOUT'))
+      expectRetryAt(4, HOUR, modelError('AUTH'))
+    })
+  })
+
   it('第 4 道：七天用量到了上限不过；上限为 0 不限', () => {
     const usageRuns = [{ at: NOW - DAY, tokens: DREAMS_DEFAULTS.weeklyTokenCap }]
     expect(gate({ usageRuns })).toMatchObject({ pass: false, gate: 4, reason: 'over-budget' })
@@ -155,5 +206,21 @@ describe('一次运行的改动量上限', () => {
     for (const bad of [0, -0.1, 1.5, Number.NaN, '0.3']) {
       expect(resolveDreamsConfig({ maxChangeRatio: bad })).toEqual({ config: DREAMS_DEFAULTS, badKeys: ['maxChangeRatio'] })
     }
+  })
+})
+
+describe('梦境失败的原因分类', () => {
+  const modelError = (hostCode?: string) => ({ step: 'ask', kind: 'model-error', ...(hostCode === undefined ? {} : { hostCode }) })
+
+  it('六个凭据码是凭据类，超时和连不上是网络类，其余（限流、断流、插件自己的错、没有原因）是其他', () => {
+    for (const code of ['AUTH', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'NO_ADAPTER']) {
+      expect(dreamsFailureClass(modelError(code)), code).toBe('credential')
+    }
+    expect(dreamsFailureClass(modelError('TIMEOUT'))).toBe('network')
+    expect(dreamsFailureClass(modelError('TRANSPORT'))).toBe('network')
+    expect(dreamsFailureClass(modelError('RATE_LIMIT'))).toBe('other')
+    expect(dreamsFailureClass(modelError('STREAM_CLOSED'))).toBe('other')
+    expect(dreamsFailureClass({ kind: 'error', hostCode: 'AUTH' })).toBe('other')
+    expect(dreamsFailureClass(undefined)).toBe('other')
   })
 })

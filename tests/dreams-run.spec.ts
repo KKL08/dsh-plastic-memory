@@ -1274,6 +1274,45 @@ describe('没做完的原因', () => {
     expect(saved.lastResult?.cause).toEqual({ step: 'ask', kind: 'model-error', hostCode: 'AUTH' })
     w.state.resolved = { llm: { complete: async () => 'ok' }, isSelected: true, fellBack: false }
     expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    const recovered = await rec(w)
+    expect(recovered.failure).toBeUndefined()
+    expect(recovered.lastResult?.cause).toBeUndefined()
+  })
+
+  describe('凭据类和网络类失败后的自动重试：1 小时、24 小时、等一个周期', () => {
+    const HOUR = 3_600_000
+    /** 把时钟拨到最近一次失败之后 offset 毫秒，自动跑一次。 */
+    const autoAfter = async (w: World, offset: number) => {
+      w.state.now = (await rec(w)).failure!.failedAt + offset
+      return (await runDreams(GLOBAL, auto, w.deps)).kind
+    }
+
+    for (const code of ['AUTH', 'TRANSPORT']) {
+      it(`模型连续报 ${code}：第 1 次失败后 1 小时再试，第 2 次失败后 23 小时还不到、24 小时再试，第 3 次失败后 24 小时还不到`, async () => {
+        const w = world(() => [asking()])
+        await enable(w)
+        w.state.resolved = failingModel(hostError(code))
+        expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+        expect(await autoAfter(w, HOUR)).toBe('failed')
+        expect((await rec(w)).failure?.count).toBe(2)
+        expect(await autoAfter(w, 23 * HOUR)).toBe('not-due')
+        expect(await autoAfter(w, 24 * HOUR)).toBe('failed')
+        expect((await rec(w)).failure?.count).toBe(3)
+        // 第 3 次之后等一个周期（默认 7 天），24 小时还不到
+        expect(await autoAfter(w, 24 * HOUR)).toBe('not-due')
+      })
+    }
+
+    it('对照：模型连续被限流（RATE_LIMIT），第 2 次失败后照旧 1 小时再试', async () => {
+      const w = world(() => [asking()])
+      await enable(w)
+      w.state.resolved = failingModel(hostError('RATE_LIMIT'))
+      expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+      expect(await autoAfter(w, HOUR)).toBe('failed')
+      expect((await rec(w)).failure?.count).toBe(2)
+      expect(await autoAfter(w, HOUR)).toBe('failed')
+      expect((await rec(w)).failure?.count).toBe(3)
+    })
   })
 
   it('模型调用被限流、原话里带密钥：按出错收、连续出错加一，原因带宿主错误码，原话已遮盖并截到 200 字', async () => {
