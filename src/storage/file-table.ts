@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
 import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
@@ -6,7 +6,7 @@ import { basename, dirname, join, relative } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
-  byPosition, resolveDuplicates, pickLiveFirst, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
+  byPosition, resolveDuplicates, pickLiveFirst, isCompleteRead, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
   type LinkQuery, type LinkRef, type MemoryTable, type WriteOp, type TopicIntent, type OpStep, type OpStepHandler, type MemoryLogger, type DirectoryNote, type QuarantineEntry, type LocatedFile, type LocatedRecord,
   type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type WorkspaceDirListing, type KeywordMatch,
 } from './table.ts'
@@ -24,6 +24,8 @@ import {
   isMemoryFileName, isCompanionLikeFileName, isWorkspaceDirName, deriveFileId,
 } from './paths.ts'
 import { linkExclusive } from './exclusive-link.ts'
+import { absoluteLinkTarget, probePath, type PathProbe } from './path-probe.ts'
+import { classifyRootEntries, type RootEntry } from './root-entries.ts'
 import { FileVersionHistory, carryMergedHistory, layerOf, type VersionHistory } from './history.ts'
 import { maskDiagnostic, maskSecrets } from '../secrets.ts'
 import { isPendingDelegated } from '../record-schema.ts'
@@ -31,16 +33,10 @@ import { UNSORTED_PAGE, UNSORTED_TITLE, resolveTopic, scan, MEMBER_RE, memberKey
 import { applyPlan, ensureTopicPage, insertMembers, isAbout, planForReplay, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan } from '../topic-ops.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR, IndexChangedError, indexFilePath, readIndexFile, readIndexFiles, replaceIndexFile, writeIndexFiles } from './index-store.ts'
 import { RETENTION_MS } from '../retention.ts'
+import { TMP_SUFFIX_RE, isAbandonedTmp, type AbandonedTmpCheck } from './stale-tmp.ts'
 
 /** 软删记录清扫窗口的缺省值：与快照保留共用 retention.ts 的单一来源（两者必须一致）；运行时按 FileTableOptions.retentionMs。 */
 export const DELETED_RETENTION_MS = RETENTION_MS
-
-/** tmp 残留清理的陈旧阈值：写入-rename 窗口是毫秒级，60 秒足够排除任何在途文件。 */
-const TMP_STALE_MS = 60_000
-
-/** 原子写临时文件的完整后缀（与 atomicWrite 生成规则一致，锚定结尾）。合法记忆名可以含 ".tmp-"
- *  子串（如 cache.tmp-notes.md），只看子串会把正式 .md 当残留删掉；正式文件永远以 .md 结尾。 */
-const TMP_SUFFIX_RE = /\.tmp-(\d+)-[a-z0-9]+$/
 
 /** 写路径 locate 到写盘之间文件被别处改动时，重读重算的总次数上限；到上限仍在变就报错不写。 */
 const WRITE_ATTEMPTS = 3
@@ -202,6 +198,15 @@ function errnoCode(err: unknown): string | undefined {
  */
 function isListed(notes: readonly DirectoryNote[]): boolean {
   return !notes.some(isIncompleteNote)
+}
+
+/**
+ * 项目目录清单对这个项目读全了：读得不全的目录说明只来自标记读得到、标着别的项目、只是列不出的目录时，不挡这个项目。
+ * 缺标记、标记读不了、记忆根列不出这些分不出属于哪个项目的，照旧算没读全。
+ */
+function isListedFor(listing: WorkspaceDirListing, workspacePath: string): boolean {
+  const others = new Set((listing.unreadable ?? []).filter(u => u.workspacePath !== workspacePath).map(u => u.dir))
+  return listing.directoryNotes.every(n => !isIncompleteNote(n) || (n.code === 'dir-unreadable' && others.has(n.path)))
 }
 
 /** 一层（顶层或 .archive/）所属的记忆目录。 */
@@ -381,14 +386,37 @@ export class FileTable implements MemoryTable {
     }
   }
 
-  /** 列目录里的记忆文件名；ENOENT 计空（目录还没建）；其他错误返回 note。 */
+  /**
+   * 列目录里的记忆文件名；其他错误返回 note。ENOENT 时按路径探测：这个目录是断链记 dir-unreadable；
+   * 确实不存在还要看记忆根，探测的「不存在」只说明最后一段不在，根是断链时根下的目录也探测成不存在，这时记在记忆根上；
+   * 其余（目录还没建、刚建好）计空。
+   */
   private async listMemoryFiles(dir: string): Promise<{ names: string[] } | { note: DirectoryNote }> {
     try {
       return { names: (await readdir(dir)).filter(isMemoryFileName) }
     } catch (err) {
-      if (errnoCode(err) === 'ENOENT') return { names: [] }
-      return { note: this.note('dir-unreadable', dir, `目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`) }
+      if (errnoCode(err) !== 'ENOENT') return { note: this.note('dir-unreadable', dir, `目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`) }
     }
+    const probe = await this.probeDir(dir)
+    if ('note' in probe) return probe
+    const root = probe.kind === 'missing' ? await this.probeDir(this.opts.root) : undefined
+    return root !== undefined && 'note' in root ? root : { names: [] }
+  }
+
+  /**
+   * 按路径探测一个记忆目录：是断链、或探测本身出错（ELOOP、ENOTDIR、EACCES 等）时给一条 dir-unreadable，这一层按读不全处理、
+   * 不让整次读取失败；不存在、存在交回调用方判断。断链的目标只是 readlink 读到的第一跳，相对路径按链接所在目录的真实位置换成绝对路径，读不出写「?」。
+   */
+  private async probeDir(dir: string): Promise<{ note: DirectoryNote } | { kind: Exclude<PathProbe['kind'], 'broken-link'> }> {
+    let probe: PathProbe
+    try {
+      probe = await probePath(dir)
+    } catch (err) {
+      return { note: this.note('dir-unreadable', dir, maskDiagnostic(`目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`)) }
+    }
+    if (probe.kind !== 'broken-link') return { kind: probe.kind }
+    const target = probe.target === undefined ? '?' : await absoluteLinkTarget(dir, probe.target)
+    return { note: this.note('dir-unreadable', dir, maskDiagnostic(`目录是断掉的符号链接：${dir} → ${target}`)) }
   }
 
   private passesPrefilter(raw: string, filePath: string, { terms, match }: Prefilter): boolean {
@@ -538,21 +566,34 @@ export class FileTable implements MemoryTable {
     const entries: WorkspaceDirListing['entries'] = []
     const directoryNotes: DirectoryNote[] = []
     const unreadable: NonNullable<WorkspaceDirListing['unreadable']> = []
-    let names: string[]
+    let rootEntries: RootEntry[]
     try {
-      names = (await readdir(this.opts.root, { withFileTypes: true })).filter(e => e.isDirectory()).map(e => e.name)
+      rootEntries = await classifyRootEntries(this.opts.root)
     } catch (err) {
       if (errnoCode(err) !== 'ENOENT') directoryNotes.push(this.note('dir-unreadable', this.opts.root, `记忆根目录读取失败：${this.opts.root}`))
+      else {
+        // 记忆根不在：是断链（或探测出错）时记一条，根下各项不探测
+        const probe = await this.probeDir(this.opts.root)
+        if ('note' in probe) directoryNotes.push(probe.note)
+      }
       return { entries, directoryNotes }
     }
-    for (const name of names.filter(isWorkspaceDirName).sort()) {
-      const dir = join(this.opts.root, name)
-      const loc = await this.locationOf(dir)
-      if (loc === undefined) continue   // readdir 之后被删：竞态
-      if ('note' in loc) {
-        // 点开头又没有标记的目录（.git 之类）不是插件建的，不报缺标记
-        if (!(name.startsWith('.') && loc.note.code === 'marker-missing')) directoryNotes.push(loc.note)
-        continue
+    for (const entry of rootEntries) {
+      // 核实不了的条目不进清单、不出说明（名单快照记它没核实）；global、.state、.archive 照旧不是项目目录
+      if (entry.kind === 'unverified' || !isWorkspaceDirName(entry.name)) continue
+      const { name } = entry
+      const dir = entry.path   // 链接也用链接路径本身，不换成真实位置：读取、派生 id 和按项目读时一致
+      let loc: { loc: FileLocation }
+      if (entry.kind === 'linked-project') loc = { loc: { scope: 'workspace', workspacePath: entry.workspacePath } }
+      else {
+        const found = await this.locationOf(dir)
+        if (found === undefined) continue   // readdir 之后被删：竞态
+        if ('note' in found) {
+          // 点开头又没有标记的目录（.git 之类）不是插件建的，不报缺标记
+          if (!(name.startsWith('.') && found.note.code === 'marker-missing')) directoryNotes.push(found.note)
+          continue
+        }
+        loc = found
       }
       if (loc.loc.scope !== 'workspace') continue   // 只有 global 目录会落到这支，已被 isWorkspaceDirName 排除
       const listed = await this.listMemoryFiles(dir)
@@ -587,7 +628,13 @@ export class FileTable implements MemoryTable {
   async workspaceDirs(workspacePath: string): Promise<{ dirs: string[]; directoryNotes: DirectoryNote[] }> {
     let listing: WorkspaceDirListing | undefined
     const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
-    return { dirs: dirs.map(d => d.dir), directoryNotes: listing?.directoryNotes.filter(n => n.code === 'dir-unreadable') ?? [] }
+    if (listing === undefined) return { dirs: dirs.map(d => d.dir), directoryNotes: [] }
+    // 标准目录的标记没对上、走了清单：标准目录名可能是断链（或探测出错）。清单不收核实不了的链接，光看根下认不出是哪个项目的，
+    // 只有按这个项目的目录名探测才知道，说明只记给这个项目。清单已经报了记忆根读不出时不探测：根是普通文件或指向自己的链接，
+    // 根下的路径一律探测出错，再记一条只是同一个原因
+    const unreadable = listing.directoryNotes.filter(n => n.code === 'dir-unreadable')
+    const own = unreadable.some(n => n.path === this.opts.root) ? undefined : await this.probeDir(join(this.opts.root, workspaceDirName(workspacePath)))
+    return { dirs: dirs.map(d => d.dir), directoryNotes: [...unreadable, ...(own !== undefined && 'note' in own ? [own.note] : [])] }
   }
 
   /** 文件里的 id：frontmatter 的 id 行；没有 id 行的手建文件按路径派生。读不出返回 null。 */
@@ -821,7 +868,7 @@ export class FileTable implements MemoryTable {
 
   async completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined> {
     // 锁内（理由同 copiesOf）。每个文件都解析、不走按 id 的提示：id 行写坏了的文件认不出是哪个 id，只有整份读一遍才知道读没读全。
-    // 普通清单静默略过的也要算进来（见 RootCensus）：根下的符号链接（可能就是一个项目目录）、缺标记却放着记忆的目录（含点开头的）、
+    // 普通清单略过的也要算进来（见 RootCensus）：根下核实不了的条目（断链之类，可能就是一个项目目录）、缺标记却放着记忆的目录（含点开头的）、
     // 读不出内容的伴生文件形态的名字；以 frontmatter 开围栏起头的伴生文件形态的名字（旧版本按名字生成过）没读成记忆也算没读全
     return this.locked(async () => {
       const census = await this.census()
@@ -985,7 +1032,7 @@ export class FileTable implements MemoryTable {
    *  - ② 顶层非 active 的搬进 .archive/（撞名追加 id 片段）；已过期的 active 文件不动
    *  - ① 核对主题索引（_index/）：没进索引的在用记忆补进「未整理」，已不在的条目去掉，名称和摘要按记忆同步；
    *    再按索引重写 MEMORY.md。已过期的在用记忆照列。内容不变不写；写之前文件被别人改过就重读重算
-   *  - ⑤ 陈旧 tmp 清理
+   *  - ⑤ 清遗弃的原子写临时文件（锁跨进程有效、写入进程已不在、放了超过 60 秒，见 isAbandonedTmp）
    * 同 id 副本不在这里删（只在写该 id 时清理，见 persist）。
    * 读完顺手把派生库里这两层的提示按读到的记录重记一遍：没改目录修改时间的手编（原地改了 id）靠这里补上。
    * 写锁挡不住用户手编、git，写锁不可用时也挡不住别的进程：回写、搬家、过期删除动手前都复核磁盘原文，读后被改过的文件本轮跳过，下次维护再处理。
@@ -1000,11 +1047,12 @@ export class FileTable implements MemoryTable {
       const scannedAt = Date.now()
       const priorRevs = [sd.dir, archive].map(level => this.index?.levelScan(level)?.rev)
       const levelStats = await Promise.all([sd.dir, archive].map(level => stat(level).then(s => ({ mtimeMs: s.mtimeMs, ino: s.ino }), () => undefined)))
-      const { slots, quarantined, directoryNotes } = await this.readDirs([sd], { includeArchive: true }, seen)
+      const layerRead = await this.readDirs([sd], { includeArchive: true }, seen)
+      const { slots, directoryNotes } = layerRead
       // 这一层（顶层和 .archive/）列不出来时，清归档、删召回统计、核对索引都不做：没读到的不能当没有
       const isLayerListed = isListed(directoryNotes)
       // 这一层每个文件都读出来了：没读到某个 id 才能说明这一层没有它
-      const isLayerComplete = isLayerListed && quarantined.length === 0
+      const isLayerComplete = isCompleteRead(layerRead)
       const isExpired = (slot: Slot) => dirname(slot.filePath) === archive && slot.record.status !== 'superseded'
         && (slot.record.deletedAt ?? slot.mtimeMs) < cutoff
       // 到期清扫之后这一层还留着的 id：同 id 还有别的副本，历史是那一份的
@@ -1033,10 +1081,10 @@ export class FileTable implements MemoryTable {
         if (isExpired(slot)) {
           if (!isLayerListed || !(await this.unchangedSince(slot))) continue
           // 历史先删、删干净了才删记忆文件，不留记忆没了、历史还在的样子；删不掉或拿不准就这条这次不清，下次维护再试
-          // 并进了另一条的：历史先搬到那条名下，搬不成这条这次不清
+          // 并成了另一条的版本的：先把它自己那一版放到那条名下，放不成或分不出那条在不在，这条这次不清；它更早的历史随它删
           // 这一层读不全、又有它的历史时两样都不做：坏掉的可能就是同 id 还在用的那份，历史是那份的
           if (!staying.has(record.id) && !(await this.isHistoryOwnerKnown(record.id, sd.dir, isLayerComplete))) continue
-          if (!staying.has(record.id) && !(await this.carryHistory(record, sd.dir))) continue
+          if (!staying.has(record.id) && !(await this.carryHistory(record))) continue
           if (!staying.has(record.id) && !(await this.removeExpiredHistory(record.id, sd.dir, isLayerComplete))) continue
           await this.removeFile(slot.filePath)
           purged.add(slot)
@@ -1085,8 +1133,9 @@ export class FileTable implements MemoryTable {
       let located: readonly LocatedRecord[] = kept
       // 这一层有读不出来的文件时，索引里对不上清单的行先留着（见 reconcileIndex）
       let isComplete = isLayerComplete
-      // 顶层列不出来时读到的在用记忆是空的：按它核对会把索引和 MEMORY.md 写成缺了的样子，这一层不核对
-      let isTopListed = isLayerListed
+      // 顶层列不出来时读到的在用记忆是空的：按它核对会把索引和 MEMORY.md 写成缺了的样子，这一层不核对。
+      // 只看顶层：索引只收顶层的在用记忆，.archive/ 列不出不影响它，由 isComplete 留住对不上的行
+      let isTopListed = isListed(directoryNotes.filter(n => n.path !== archive))
       for (let round = 1; isTopListed && round <= INDEX_ROUNDS; round++) {
         const outcome = await this.syncTopicIndex(sd.dir, located, now, isComplete)
         if (outcome === 'unchanged' || round === INDEX_ROUNDS) break
@@ -1097,9 +1146,10 @@ export class FileTable implements MemoryTable {
         signature = signatureOf(fresh)
         located = reread.slots.filter(s => s.record.status === 'active')
         isTopListed = isListed(reread.directoryNotes)
-        isComplete = isTopListed && reread.quarantined.length === 0
+        isComplete = isCompleteRead(reread)
       }
-      for (const level of [sd.dir, archive, join(sd.dir, INDEX_DIR), join(sd.dir, INDEX_DIR, INDEX_TOPICS_DIR)]) await this.cleanStaleTmp(level)
+      const isAbandoned = this.abandonedTmpCheck()
+      for (const level of [sd.dir, archive, join(sd.dir, INDEX_DIR), join(sd.dir, INDEX_DIR, INDEX_TOPICS_DIR)]) await this.cleanStaleTmp(level, isAbandoned)
     }
   }
 
@@ -1109,13 +1159,30 @@ export class FileTable implements MemoryTable {
    * 都靠这里收拾。拿不准的时候不动：有目录读不了、缺标记，有记忆文件读不出、解析不了（可能就是这条），或几层都有这个 id；
    * 写锁不跨进程互斥时也不动（另一个进程可能正把这条记忆搬进搬出，两次读目录都看不到它）。
    * 拿不准的这个进程里记下不再查，一个目录出错只跳过它。present：这一层此刻有的记忆 id。
+   * 没有版本文件的历史目录（搬历史时留下临时文件、不认识的文件）不找归属，只清遗弃的临时文件、删空目录。
    */
   private async reconcileHistory(own: ScopeDir, present: ReadonlySet<string>): Promise<void> {
     if (this.lock.isExclusive?.() === false) return
     const { dir } = own
     const memo = (id: string) => `${dir}\n${id}`
     try {
-      const orphans = (await this.history.memoryIds(dir)).filter(id => !present.has(id) && !this.unresolvedOrphans.has(memo(id)))
+      const orphans: string[] = []
+      const isAbandoned = this.abandonedTmpCheck()
+      for (const id of await this.history.memoryIds(dir)) {
+        if (present.has(id) || this.unresolvedOrphans.has(memo(id))) continue
+        if ((await this.history.countVersions(dir, id)) !== 0) {
+          orphans.push(id)
+          continue
+        }
+        // 没有版本文件的目录（搬历史时留下的临时文件、不认识的文件）不必找它归谁：只清遗弃的临时文件，不为它把全库读一遍。
+        // 清好了不记进 unresolvedOrphans：写入方之后在里面写成了版本，下一次维护照常把它搬走
+        try {
+          await this.history.dropAbandonedTmp(dir, id, isAbandoned)
+        } catch (err) {
+          this.unresolvedOrphans.add(memo(id))
+          this.log.warn(`[plastic-memory] 核对历史版本时 ${dir} 里的一个历史目录没处理成，这个进程里先不管它（${describeError(err)}）`)
+        }
+      }
       if (orphans.length === 0) return
       const layers = await this.idLayers(own)
       for (const id of orphans) {
@@ -1123,7 +1190,7 @@ export class FileTable implements MemoryTable {
           const homes = layers?.get(id)
           if (layers === undefined || homes?.has(dir) === true || (homes?.size ?? 0) > 1) this.unresolvedOrphans.add(memo(id))
           else if (homes === undefined) await this.history.removeAll(dir, id)
-          else await this.history.move(dir, [...homes][0]!, id)
+          else await this.history.move(dir, [...homes][0]!, id, isAbandoned)
         } catch (err) {
           this.unresolvedOrphans.add(memo(id))
           this.log.warn(`[plastic-memory] 核对历史版本时 ${dir} 里的一个历史目录没处理成，这个进程里先不管它（${describeError(err)}）`)
@@ -1144,7 +1211,7 @@ export class FileTable implements MemoryTable {
     const dirs = new Map<string, ScopeDir>([[own.dir, own], [this.globalDir, { dir: this.globalDir, loc: { scope: 'global' } }]])
     for (const e of listing.entries) dirs.set(e.dir, { dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } })
     const read = await this.readDirs([...dirs.values()], { includeArchive: true })
-    if (read.quarantined.length > 0 || read.directoryNotes.some(isIncompleteNote)) return undefined
+    if (!isCompleteRead(read)) return undefined
     const layers = new Map<string, Set<string>>()
     for (const slot of read.slots) layers.set(slot.record.id, (layers.get(slot.record.id) ?? new Set<string>()).add(slot.dir))
     return layers
@@ -1156,24 +1223,44 @@ export class FileTable implements MemoryTable {
     if (directoryNotes.length > 0) return undefined
     if (scopeDirs.length === 0) return false   // 目录已经不在
     const read = await this.readDirs(scopeDirs, { includeArchive: true })
-    if (read.quarantined.length > 0 || read.directoryNotes.some(isIncompleteNote)) return undefined
+    if (!isCompleteRead(read)) return undefined
     return read.slots.some(slot => slot.record.id === id)
   }
 
-  /** 物理删除前把带去向的记忆的历史并过去（见 carryMergedHistory）。搬不成记一笔、返回 false。 */
-  private async carryHistory(record: MemoryRecord, dir: string): Promise<boolean> {
+  /**
+   * 物理删除前把并成版本的那一版放到去向那条名下（见 carryMergedHistory）。放不成、或分不出去向那条在不在，记一笔、返回 false，这条这次不清。
+   * 「没有」只在找的地方确实读全、确实没有时成立：去向那条可能就是读不出的那个文件、不认得的那个目录，当它不在就把那一版永久删了。
+   * 探测路径时抛的错（ELOOP、ENOTDIR、EACCES 等）不在回调里接，一并落到这里。
+   */
+  private async carryHistory(record: MemoryRecord): Promise<boolean> {
     try {
-      await carryMergedHistory(this.history, record, dir, async (id, scope) => {
+      await carryMergedHistory(this.history, record, async (id, scope) => {
         const slot = await this.locateSlot(id, scope)
         if (slot !== undefined) return layerOf(this.toLocated(slot))
-        // 没找到：确认那一层读得全才算没有。读不全时去向那条可能就是读不出的那个文件，不能当它不在把历史删了
-        const layer = scope.kind === 'global' ? this.globalDir : (await this.hintDirs(scope.workspacePath))[0]?.dir
-        if (layer !== undefined && (await this.holdsCopy(layer, id)) !== false) throw new Error(`${layer} 读不全，分不出记忆 ${id} 还在不在`)
+        const unsure = (where: string) => new Error(`${where}拿不准，分不出记忆 ${id} 还在不在`)
+        if (scope.kind === 'global') {
+          const probe = await probePath(this.globalDir)
+          if (probe.kind === 'broken-link' || (probe.kind === 'present' && (await this.holdsCopy(this.globalDir, id)) !== false)) throw unsure(`${this.globalDir} `)
+        } else {
+          let listing: WorkspaceDirListing | undefined
+          const dirs = await this.hintDirs(scope.workspacePath, undefined, read => { listing = read })
+          for (const { dir } of dirs) if ((await this.holdsCopy(dir, id)) !== false) throw unsure(`${dir} `)
+          // 标准目录的标记没对上、经清单找的：清单对这个项目要读全（列不出的目录不在 dirs 里，去向那条可能就在那里），
+          // 标准目录名那里还要确实什么都没有：清单认不出的三种要靠按路径查（标记改成别的路径、断链、点开头的丢了标记）。
+          // 根下核实不了的条目（断链、打不开、标记读不出或没有标记的链接、不是文件夹的条目，见 classifyRootEntries）清单不列也不出说明，
+          // 去向那条可能就在里面，有就拿不准（口径同 completeCopiesOf）。
+          // 只看根下条目的归类，不看整份名单快照：别的项目列不出的目录照 isListedFor 不挡
+          if (listing !== undefined && (!isListedFor(listing, scope.workspacePath) || (await probePath(join(this.opts.root, workspaceDirName(scope.workspacePath)))).kind !== 'missing' || (await classifyRootEntries(this.opts.root)).some(e => e.kind === 'unverified'))) {
+            throw unsure(`项目 ${scope.workspacePath} 的目录`)
+          }
+        }
+        // 最后确认记忆根还在：根是断链时，根下的全局目录、标准目录都探测成「不存在」；放在最后，查的途中被换掉也认得出
+        if ((await probePath(this.opts.root)).kind !== 'present') throw unsure(`记忆根 ${this.opts.root} `)
         return undefined
       })
       return true
     } catch (err) {
-      this.log.warn(`[plastic-memory] 一条并进别的记忆的历史版本没搬成，这条这次先不清（${describeError(err)}）`)
+      this.log.warn(`[plastic-memory] 记忆 ${record.id} 已并成另一条记忆的历史版本，这一版没能放到那条名下，这条这次先不清（${describeError(err)}）`)
       return false
     }
   }
@@ -1240,7 +1327,7 @@ export class FileTable implements MemoryTable {
       this.log.warn(`[plastic-memory] ${step.from} 里还有同 id 的记忆，历史版本先不搬，留给整份核对`)
       return
     }
-    await this.history.move(step.from, step.to, step.memoryId)
+    await this.history.move(step.from, step.to, step.memoryId, this.abandonedTmpCheck())
   }
 
   /** 动手前的复核（维护点与写路径共用）：磁盘原文仍等于读到的那份。读不出（已删、不可读）也算变了。
@@ -1587,7 +1674,7 @@ export class FileTable implements MemoryTable {
           if (!isListed(read.directoryNotes)) throw new Error('记忆目录读不出')
           const result = await this.syncTopicIndex(
             dir, read.slots.filter(s => s.record.status === 'active'),
-            this.now(), read.quarantined.length === 0, step.memoryId,
+            this.now(), isCompleteRead(read), step.memoryId,
           )
           if (result !== 'retry') { done = true; break }
           continue
@@ -1692,17 +1779,29 @@ export class FileTable implements MemoryTable {
     }
   }
 
-  /** 只删两类原子写残留：① pid 段是本进程（自家崩溃）② mtime 超 60 秒的陈旧文件。多进程共用 memoryRoot 时，
-   *  别的进程在途 tmp（毫秒级窗口）绝不能碰，否则会让对方 rename 落空。stat 失败＝竞态已消失，静默跳过。 */
-  private async cleanStaleTmp(dir: string): Promise<void> {
+  /**
+   * 遗弃临时文件的判定（isAbandonedTmp），锁状态和当前时间在调用这一刻取：要在写入段里调，清临时文件和搬历史共用它。
+   */
+  private abandonedTmpCheck(): AbandonedTmpCheck {
+    const isExclusive = this.isExclusive()
+    const now = this.now()
+    return (name, mtimeMs) => isAbandonedTmp(name, mtimeMs, isExclusive, now)
+  }
+
+  /**
+   * 只删判为遗弃的原子写残留（isAbandoned）：别的进程、或同进程里另一个锁降级的实例可能正写到改名之前，删掉它的临时文件会让那次写入失败。
+   * 本进程自己的残留留到本进程退出后由下一个进程清。不是普通文件的（名字像临时文件的符号链接、目录）不删：链接按自己算，不跟到目标去看年龄。
+   * 列不出目录、lstat 失败（文件已被改名走）静默跳过。
+   */
+  private async cleanStaleTmp(dir: string, isAbandoned: AbandonedTmpCheck): Promise<void> {
     let names: string[]
     try { names = await readdir(dir) } catch { return }
     for (const name of names) {
-      const m = TMP_SUFFIX_RE.exec(name)
-      if (!m) continue
+      if (!TMP_SUFFIX_RE.test(name)) continue
       const path = join(dir, name)
       try {
-        if (Number(m[1]) === process.pid || this.now() - (await stat(path)).mtimeMs > TMP_STALE_MS) await rm(path, { force: true })
+        const info = await lstat(path)
+        if (info.isFile() && isAbandoned(name, info.mtimeMs)) await rm(path, { force: true })
       } catch { /* 竞态消失 */ }
     }
   }
@@ -2161,7 +2260,7 @@ export class FileTable implements MemoryTable {
       // 历史版本先于记忆文件删：中途断掉最多是记忆还在、历史没了，不会留下记忆已删、旧内容（可能带密钥）还在的历史。
       // 要删的是这一层和（按会话定位时）全局里这个 id 的全部副本，这几层的历史直接删；它以前住过的层也删。
       // 有哪一层删不掉或拿不准就在这里报错，记忆文件不动
-      if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record, slot.dir))) throw new Error(`记忆 ${id} 的历史版本没能并到它并入的那条名下，未删除`)
+      if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record))) throw new Error(`记忆 ${id} 并成的那一版没能放到它并入的那条名下，未删除`)
       await this.removeOwnedHistory(id, new Set(isScopeTarget(at) ? [slot.dir] : [slot.dir, this.globalDir]), true)
       await this.removeFile(slot.filePath)
       if (recent !== undefined && this.isJournaling()) {

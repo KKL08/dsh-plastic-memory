@@ -4,6 +4,119 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+#### Symbolic links and unreadable folders
+- A memory file that is a symbolic link to a missing target, for example on a
+  drive that is not connected, counted as deleted: routine upkeep erased its
+  history and dropped it from its topic, Brewing Dreams could save a duplicate
+  of it, an undo snapshot could have its text masked for good, and
+  `memory_confirm` said it did not exist. Such a file now counts as not read,
+  so nothing is removed, masked or concluded from it until the link works
+  again.
+- Such a file also showed no warning anywhere: the To do tab had no card, the
+  health score did not count it, and a chat with no other memories was told
+  the memory store was empty. It now gets the same "A file could not be read"
+  card as a damaged file, naming the link and its missing target, counts
+  against the health score, and chats are told a file could not be read; the
+  card also says you can ask the agent in a chat to fix it.
+- A Global memories folder, a project folder, an archive folder or the memory
+  folder itself that was a symbolic link to a missing target read as empty:
+  chats were told there were no memories, and Brewing Dreams and cleanup ran
+  as usual. Browse now lists it as a folder that could not be read, chats are
+  told so, and cleanup and Brewing Dreams leave that scope alone until it is
+  fixed (a broken archive folder holds back only cleanup).
+- A project whose folder under the memory folder is a symbolic link with a
+  different name was missing from the Memory page, checkups, chats and Brewing
+  Dreams, and any symbolic link there, even a working one, held back history
+  thinning for every memory. A link to a folder with a project marker is now
+  read like an ordinary project folder. Upkeep now covers these projects too,
+  so the first one after upgrading removes their memories already past their
+  days in Recently deleted and thins versions the links had held back.
+
+#### History of merged and replaced memories
+- When a memory merged into another was deleted for good, its whole history
+  moved under the memory it was merged into, so Details for the kept memory
+  filled up with another memory's old versions, and what moved could depend on
+  the order of cleanup. A merge now carries no versions over, and a memory
+  replaced by a newer one leaves exactly one earlier version of it, its last
+  content, or none if it holds something that looks like a secret. Details
+  lists only the versions that will stay.
+- When the newer memory could not be found for sure, because its project
+  folder had a missing or unreadable project marker or was reached only
+  through a renamed symbolic link, it counted as gone, and the replaced
+  memory's version was lost once that memory was deleted for good. A working
+  link is now followed, and when that folder or a link under the memory folder
+  cannot be checked (a broken link, or a marker that cannot be read), the
+  deletion waits until it can; a permanent delete says the memory was not
+  deleted.
+
+#### Brewing Dreams and undo
+- Undoing a Brewing Dreams run that had brought back a past version of a
+  memory could report it undone and drop its undo entry while the version was
+  still there, when another copy of the memory could not be read. The entry
+  now stays and that change counts as skipped until every copy reads again, so
+  it can still be undone.
+- When a Brewing Dreams run merged, corrected or created a memory and its
+  session review then added a source to that memory in the same run, undoing
+  that change on its own was refused and only undoing the whole run worked.
+  Session review now leaves that source for the next run.
+
+#### Replacing a memory
+- Replacing an old memory with a newer one said the old one became an earlier
+  version of it, even when the old one looked like it held a secret and only
+  goes to Recently deleted. The result now says which memory replaced which
+  and for how many days the old one can be restored, the hint before replacing
+  says it is kept as an earlier version only when it holds nothing that looks
+  like a secret, and `memory_confirm` tells the assistant which case applied.
+
+#### Storage
+- If the operation log the plugin keeps on this machine for a memory folder
+  became read-only or unreadable, for example after a permission change, the
+  next write deleted it and started a new one, losing the notices long chats
+  get about memories changed elsewhere and the recall counts Brewing Dreams
+  uses. The log is now left as it is and picks up again once it can be read
+  and written; a long chat is then told that changes made in between may be
+  missing from its notices.
+- When a memory's history moved to a scope that already had history for it,
+  any other file in its history folder, such as one you or another tool put
+  there, was deleted, and a folder inside it kept the move from finishing.
+  Such files and folders now move along, or stay where they are when a
+  different one with the same name is already there. History moves also
+  deleted any temporary file, and upkeep deleted those over a minute old, even
+  while the program writing one was still running, so a save in another
+  window, such as the desktop app and `dsh web` open together, could fail; a
+  temporary file is now deleted only once the program that wrote it has
+  exited and it is over a minute old.
+
+#### Memory page
+- After DeepSeek Harness restarted, the first visit to the Memory page could
+  show "Could not read: session/writer-held: …" in every tab until the page
+  was reloaded, when the browser had not saved where the memory folder is
+  (first use, or after clearing site data or changing the memory folder
+  setting). The page now asks again a few times while showing loading, and a
+  session that stays busy is reported in the interface language with what to
+  do.
+- After a restart, opening the Memory page could briefly show "The data format
+  changed and needs a refresh." when the session turned down the request to
+  rewrite the page's data. The page now retries a few times and keeps showing
+  loading meanwhile.
+- To do cards and Brewing Dreams run reports said removed memories could be
+  restored for 14 days, whatever `retention.days` was, whenever the data
+  behind Browse failed to load. Each now takes the period from the data it
+  shows.
+
+#### Tests and tooling
+- `pnpm host:smoke` and `pnpm host:contract` now run DeepSeek Harness with an
+  empty home folder that must stay empty, so a running desktop app no longer
+  fails them; changes to the real `~/.dsh` warn locally and fail on CI or with
+  `HOST_ISOLATION_STRICT=1`.
+- The test suite now runs under a throwaway home folder and fails if anything
+  lands in its `.dsh` or `.agents`, so tests cannot write to your real home
+  folder.
+
 ## [0.2.1-beta.1] - 2026-12-09
 
 Upgrading from 0.2.0:

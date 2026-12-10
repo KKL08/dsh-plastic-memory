@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import {
   checkupViewSchema, GUI_VIEW_VERSION,
-  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type PendingView, type Scope,
+  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type PendingView, type Scope, RETENTION_MS,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
@@ -29,7 +29,7 @@ function world(names: readonly string[]) {
   const scopes = [GLOBAL, ...names.map(ws)]
   const items = scopes.map(s => memory({ id: `m-${keyOf(s)}`, name: `m-${keyOf(s)}`, ...(s.kind === 'global' ? { scope: 'global' as const, workspacePath: undefined } : { workspacePath: s.workspacePath }) }))
   const library: LibraryView = { version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [], layers: scopes.map((s, i) => ({ layer: s, items: [items[i]!] })) }
-  const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', typeLabels: {}, items: [], levelCounts: levelCountsOf([]) }
+  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [], levelCounts: levelCountsOf([]) }
   const healthOf = (s: Scope, extra: Partial<Health> = {}): Health => ({
     layer: s, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW - DAY, ignored: [],
     deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } }, ...extra,

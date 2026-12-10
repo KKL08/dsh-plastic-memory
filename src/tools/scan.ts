@@ -38,7 +38,7 @@ import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type Check
 import { scoreScope, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes } from './scope-preread.ts'
+import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
 import { isWorkspaceGone } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
@@ -1524,17 +1524,6 @@ function issuesText(issues: number, coverage: CheckupCoverage | undefined): stri
 function partialNote(results: Iterable<ScanRoundResult>): string {
   const partial = [...results].filter(r => !isFullyCovered(r.coverage)).length
   return partial > 0 ? `，其中 ${partial} 个范围的内容检查没覆盖全（见各行）` : ''
-}
-
-/** 目录说明去重：同一个目录在枚举和读取时各报一次的，只留一条。 */
-function uniqueNotes(notes: readonly DirectoryNote[]): DirectoryNote[] {
-  const seen = new Set<string>()
-  return notes.filter((n) => {
-    const key = `${n.code}\n${n.path}\n${n.text}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
 }
 
 /** 这份副本这次读到了（任何状态）：同 id 读到的是别的作用域里的那份，不算。 */

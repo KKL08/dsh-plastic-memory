@@ -14,7 +14,7 @@
  * 带 newItem 进来时（状态条结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
-import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, RETENTION_MS, retentionDays, scopeOfMemory, type CheckupView, type HealthView, type LibraryView, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
+import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, retentionDays, scopeOfMemory, type CheckupView, type HealthView, type LibraryView, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
 import { isNewItem, markSeen, newItemIndex, readSeen, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
@@ -111,8 +111,11 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   // 「移到项目…」默认选当前页面的项目，页面在全局时选借来的会话所在的项目
   const defaultProject = workspacePath ?? (current.status === 'ready' ? current.workspacePath : undefined)
   const projects = knownProjects(defaultProject, session, library.status === 'ready' ? library.data : undefined)
-  // 删除后「N 天内可恢复」的天数：视图里配置的保留期，旧视图没有时按缺省
-  const days = retentionDays((library.status === 'ready' ? library.data.retentionMs : undefined) ?? RETENTION_MS)
+  // 删除后「N 天内可恢复」的天数：取卡片所在的待处理视图带的保留期，和别的视图读没读到无关。
+  // 结果卡、命令进行中的卡在视图变成不就绪后还留着（见下面提前返回的条件），它们都出自之前就绪过的一份，按最近那份写
+  const lastRetentionMs = useRef<number | undefined>(undefined)
+  if (pending.status === 'ready') lastRetentionMs.current = pending.data.retentionMs
+  const days = lastRetentionMs.current === undefined ? undefined : retentionDays(lastRetentionMs.current)
   const [recent, setRecent] = useState<Recent | undefined>(undefined)
   /** 此刻手上的待处理视图：撤销生效时记下这一份（点撤销时的那份在命令挂起期间可能已经换过，不能拿它当界线）。 */
   const latestPending = useRef(pending)
@@ -247,7 +250,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
         level: recent.item.level,
         isItem: false,
         node: (
-          <ItemScopeNames.Provider value={scopeNames(recent.item)}>
+          <ItemScopeNames.Provider value={scopeNames(recent.item)}><RetentionDays.Provider value={days}>
             <ResultCard
               item={recent.item}
               outcome={recent.outcome}
@@ -260,7 +263,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
               }}
               onRefused={refuse(recent.item, recent.index)}
             />
-          </ItemScopeNames.Provider>
+          </RetentionDays.Provider></ItemScopeNames.Provider>
         ),
       })
   }

@@ -1,7 +1,7 @@
 // 「最近删除」tab：对假网关断言每行的清除时刻、裁决来源、恢复与彻底删除命令、空状态。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryCommandResult, type PendingView } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryCommandResult, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createNavStore } from '../nav.ts'
@@ -32,7 +32,7 @@ const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
   layers: [{ layer: app, items: [memory({ id: 'm9', name: 'postgres-in-tests', content: '测试用真实 Postgres' })] }],
 }
-const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } }
 
 function rowOf(text: string): HTMLElement {
   return screen.getByText(text).closest('li')!
@@ -220,12 +220,12 @@ describe('最近删除', () => {
     expect(within(row).getByRole('button', { name: '恢复' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('新的替换旧的时删掉的旧那条：来源写并进了哪条的历史版本，提示恢复等于撤销整次新的替换旧的、这一对回到处理；不给「撤销本次融合」；恢复成功照这个说', async () => {
+  it('新的替换旧的时删掉的旧那条：来源写被哪条替换，提示恢复等于撤销整次新的替换旧的、这一对回到处理；不给「撤销本次融合」；恢复成功照这个说', async () => {
     const view: DeletedView = { version: GUI_VIEW_VERSION, items: [{ ...ruledB, cause: { decisionId: 'pd3', verdict: 'as-versions', counterpartId: 'm9' } }] }
     const gateway = createFakeGateway({ views: { deleted: view, library }, respond: command => ({ ok: true, cmd: command.cmd, memoryIds: ['d3'], decisionId: 'pd3' }) })
     renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     const row = rowOf('缩进用 tab')
-    expect(row.querySelector('.pm-del-meta')).toHaveTextContent(/^被「postgres-in-tests」替换、成为它的历史版本时删除/)
+    expect(row.querySelector('.pm-del-meta')).toHaveTextContent(/^被「postgres-in-tests」替换时删除/)
     expect(row.querySelector('.pm-del-hint')).toHaveTextContent(/^恢复等于撤销这次用新的替换旧的，这一对会回到「待处理」里。$/)
     expect(within(row).queryByRole('button', { name: '撤销本次融合' })).toBeNull()
     await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '恢复' })) })

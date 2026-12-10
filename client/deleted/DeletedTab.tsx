@@ -29,7 +29,7 @@ function inScope(item: DeletedItem, scope: PageScope): boolean {
 
 /**
  * 来源：垂直冲突（有基线出处）是「以基线为准」；横向写胜方（counterpartId）的名字，在全部记忆和最近删除里都找不到时写 id；
- * 融合时并入删掉的（plan-applied）写并进了哪条；「新的替换旧的」时删掉的旧状态那条（as-versions）写成了哪条的历史版本。
+ * 融合时并入删掉的（plan-applied）写并进了哪条；「新的替换旧的」时删掉的旧状态那条（as-versions）写被哪条替换（含疑似密钥的不留作历史版本，所以不说成了历史版本）。
  * 旧条目没记对方：keep-left 删的是 B（以 A 为准），keep-right 删的是 A。
  */
 function causeLabel(cause: NonNullable<DeletedItem['cause']>, names: ReadonlyMap<string, string>, t: Translate): string {

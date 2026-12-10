@@ -1,6 +1,6 @@
 import { beforeEach, expect } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type HealthView, type PendingItem, type PendingView } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type HealthView, type PendingItem, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { type PluginConfig } from '../gateway.ts'
 import { ALL_SCOPE, createNavStore, type NavStore } from '../nav.ts'
@@ -26,7 +26,7 @@ const unreadable: PendingItem = {
 
 const tidy: Extract<PendingItem, { kind: 'advice' }> = { kind: 'advice', level: 'advice', type: 'bloat', memories: [memory({ id: 't1', name: '很长的一条', digest: 'sha1:t1', filePath: '/m/app/t1.md' })] }
 
-const view = (...items: PendingItem[]): PendingView => ({ version: GUI_VIEW_VERSION, dot: 'amber', items, levelCounts: levelCountsOf(items), typeLabels: { preference: '行为偏好' } })
+const view = (...items: PendingItem[]): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items, levelCounts: levelCountsOf(items), typeLabels: { preference: '行为偏好' } })
 const scannedHealth = (at: number | null): HealthView => ({
   version: GUI_VIEW_VERSION,
   governanceEnabled: true,

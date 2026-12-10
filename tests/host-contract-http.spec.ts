@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -83,7 +83,8 @@ describe('宿主契约的 HTTP 替身', () => {
       const state = join(dir, 'state.json')
       const patch = join(dir, 'patch.yml')
       const configPath = join(dir, 'fixture.json')
-      const prepared = spawnSync(process.execPath, [fileURLToPath(moduleUrl), dir, '1', state, patch, configPath], { env: {}, encoding: 'utf8' })
+      // 子进程的系统临时目录要和这里建 dir 的一致：夹具只往系统临时目录里写，空环境下 macOS 的 os.tmpdir() 会回落到 /tmp
+      const prepared = spawnSync(process.execPath, [fileURLToPath(moduleUrl), dir, '1', state, patch, configPath], { env: { TMPDIR: tmpdir() }, encoding: 'utf8' })
       expect(prepared.status, prepared.stderr).toBe(0)
       const config = JSON.parse(readFileSync(configPath, 'utf8'))
       expect(parse(readFileSync(join(dir, '.credentials.yaml'), 'utf8'))).toEqual({ version: 1, refs: { HOST_CONTRACT_HTTP_KEY: config.credential }, records: {} })
@@ -104,6 +105,74 @@ describe('宿主契约的 HTTP 替身', () => {
       expect(JSON.parse(loaded.stdout)).toEqual({ status: 401, count: 1 })
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('HTTP 夹具命令行写前自检', () => {
+  const script = fileURLToPath(new URL('../scripts/host-contract/http-fixture.ts', import.meta.url))
+  /**
+   * 子进程的系统临时目录指到 base/tmp，「外面」取 base/outside：写前自检没生效时写穿也只落在这次的临时目录里，
+   * 不碰真实家目录。返回四个默认目标都在 tmp 里，用例改其中一项。
+   */
+  function sandbox() {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'pm-http-fixture-guard-')))
+    const tmp = join(base, 'tmp')
+    const outside = join(base, 'outside')
+    mkdirSync(tmp)
+    mkdirSync(outside)
+    const targets = { home: join(tmp, 'home'), state: join(tmp, 'state.json'), patch: join(tmp, 'patch.yml'), config: join(tmp, 'fixture.json') }
+    mkdirSync(targets.home)
+    const prepare = (t: typeof targets) => spawnSync(process.execPath, [script, t.home, '1', t.state, t.patch, t.config], { env: { TMPDIR: tmp }, encoding: 'utf8' })
+    /** 四个目标文件里实际写出来的（按 lstat 看叶子本身，链接目标另查）。 */
+    const written = (t: typeof targets) => [t.config, t.state, join(t.home, '.credentials.yaml'), t.patch].filter(path => existsSync(path) && !lstatSync(path).isSymbolicLink())
+    return { base, tmp, outside, targets, prepare, written }
+  }
+
+  it('目标在系统临时目录外：非零退出，一个文件都不写', () => {
+    const box = sandbox()
+    try {
+      for (const t of [{ ...box.targets, home: box.outside }, { ...box.targets, home: '/nonexistent-root/x' }, { ...box.targets, patch: join(box.outside, 'patch.yml') }]) {
+        const run = box.prepare(t)
+        expect(run.status, run.stderr).not.toBe(0)
+        expect(run.stderr).toContain('不在系统临时目录')
+        expect(box.written(t)).toEqual([])
+        expect(readdirSync(box.outside)).toEqual([])
+      }
+    } finally {
+      rmSync(box.base, { recursive: true, force: true })
+    }
+  })
+
+  it('叶子是指向外面的符号链接：非零退出，一个文件都不写，链接目标不变', () => {
+    const box = sandbox()
+    try {
+      const target = join(box.outside, 'state.json')
+      writeFileSync(target, 'original')
+      symlinkSync(target, box.targets.state)
+      const run = box.prepare(box.targets)
+      expect(run.status, run.stderr).not.toBe(0)
+      expect(run.stderr).toContain('符号链接')
+      expect(box.written(box.targets)).toEqual([])
+      expect(readFileSync(target, 'utf8')).toBe('original')
+    } finally {
+      rmSync(box.base, { recursive: true, force: true })
+    }
+  })
+
+  it('父目录是逃到外面的符号链接：非零退出，一个文件都不写', () => {
+    const box = sandbox()
+    try {
+      const escape = join(box.tmp, 'escape')
+      symlinkSync(box.outside, escape)
+      const t = { ...box.targets, home: escape }
+      const run = box.prepare(t)
+      expect(run.status, run.stderr).not.toBe(0)
+      expect(run.stderr).toContain('不在系统临时目录')
+      expect(box.written(box.targets)).toEqual([])
+      expect(readdirSync(box.outside)).toEqual([])
+    } finally {
+      rmSync(box.base, { recursive: true, force: true })
     }
   })
 })

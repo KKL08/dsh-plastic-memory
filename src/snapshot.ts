@@ -21,9 +21,9 @@ const COLD_START_DIALOGUE_NOTE = '本项目过往对话的原话可以用 memory
 export const UNREADABLE_MEMORY_TEXT = '本次记忆目录读取失败，请依据当前对话继续，待目录恢复可读后再查阅记忆。'
 export const PARTIAL_MEMORY_TEXT = '本次部分记忆目录读取失败，以下仅包含可读取的记忆。'
 
-/** 可见集合为空、但两个目录里有解析失败的文件：不能说「记忆库为空」，否则模型会反过来向用户索要背景。 */
+/** 可见集合为空、但两个目录里有读不出来的文件（解析失败、断掉的链接等）：不能说「记忆库为空」，否则模型会反过来向用户索要背景。 */
 export function coldStartUnparseableText(count: number): string {
-  return `记忆目录里有 ${count} 个文件无法解析，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景；可以用 memory_health 列出这些文件，提醒用户修复。`
+  return `记忆目录里有 ${count} 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因；用户要求处理时就帮着修，用户没提起时在合适的时机提醒一次。`
 }
 
 /**
@@ -102,8 +102,8 @@ export const USAGE_PRIORITY_NOTE = '信息有出入时依次以这些为准：�
 export const INDEX_NAV_NOTE = '要看某个主题下的全部记忆，用 memory_search 的 topic 参数传主题名。要找具体内容，用 memory_search 按关键词查。'
 /** 使用指引一句。 */
 export const INDEX_USAGE_NOTE = '摘要够回答就直接用；细节会改变做法时，再读相关那几条的全文。'
-/** 有解析不了的记忆文件时，索引区开头的说明：主题里的条数是按解析得出的记忆数的。 */
-export const unparseableIndexNote = (n: number) => `有 ${n} 个记忆文件这次解析不了，下面的条数可能偏少。`
+/** 有读不出来的记忆文件时，索引区开头的说明：主题里的条数是按读得出的记忆数的。 */
+export const unparseableIndexNote = (n: number) => `有 ${n} 个记忆文件这次读不出来，下面的条数可能偏少。`
 /** 宿主的会话搜索工具启用时补的一句。 */
 export const SESSION_SEARCH_NOTE = '记忆里没有、要找过去会话里说过的话时，可以接着用会话搜索工具查。'
 
@@ -229,7 +229,7 @@ export function assembleSnapshot(deps: {
 
   // 索引区：两个作用域（项目在前、全局在后），各自按主题分组；同名主题不合并，两个「未整理」分开列
   const scopeKeys: ScopeKey[] = deps.workspacePath !== undefined || visible.some(r => scopeOf(r) === 'workspace') ? ['workspace', 'global'] : ['global']
-  // 有解析不了的记忆文件：主题里的条数可能偏少，索引区开头说一句（必留）
+  // 有读不出来的记忆文件（解析失败、断掉的链接等）：主题里的条数可能偏少，索引区开头说一句（必留）
   const broken = deps.quarantinedCount ?? 0
   const planOpts = { memberLimit: TOPIC_MEMBER_LIMIT, moreMembers: moreMembersLine, moreTopics: moreTopicsLine, ...(broken > 0 ? { preface: `\n${unparseableIndexNote(broken)}` } : {}) }
   /** 给出已给全文的 id 和索引区上限，排出主题目录，连同发出去的成员行和它们的记录（按发的先后）。 */

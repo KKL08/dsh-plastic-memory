@@ -22,6 +22,7 @@ import { record as baseRecord } from './helpers/record.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
+import { exitedPid } from './helpers/pids.ts'
 import { indexText, indexedIds, isIndexPath, projectedCount } from './helpers/topic-index.ts'
 import { INDEX_DIR } from '../src/storage/index-store.ts'
 import { PROJECTION_NOTE, UNSORTED_PAGE, memberLine } from '../src/topic-index.ts'
@@ -542,18 +543,21 @@ describe.each(['Asia/Shanghai', 'UTC', 'America/New_York', 'Africa/Monrovia'])('
 })
 
 describe('维护点动作 ⑤：陈旧 tmp 清理', () => {
-  it('本进程 pid 的残留与超 60 秒的残留被删，他进程的新鲜残留不动', async () => {
+  it('写入进程已退出、超 60 秒的残留被删；本进程的残留与写入进程已退出的新鲜残留不动', async () => {
+    const gone = exitedPid()
     await writeMem(globalDir(), 'a.md', record({ id: 'mem_a' }))
-    await writeRaw(globalDir(), `a.md.tmp-${process.pid}-mine`, '自家残留')
-    const fresh = await writeRaw(archiveOf(globalDir()), `b.md.tmp-${process.pid + 1}-fresh`, '他人在途')
+    const own = await writeRaw(globalDir(), `a.md.tmp-${process.pid}-mine`, '自家残留')
+    const fresh = await writeRaw(archiveOf(globalDir()), `b.md.tmp-${gone}-fresh`, '他人刚写')
     // 新鲜、陈旧都相对文件系统记下的 mtime 算，不假定 Date.now() 与文件系统时钟一致
     const at = (await stat(fresh)).mtimeMs
-    const stale = await writeRaw(globalDir(), `c.md.tmp-${process.pid + 1}-stale`, '他人陈旧')
+    const stale = await writeRaw(globalDir(), `c.md.tmp-${gone}-stale`, '他人陈旧')
     await touch(stale, at - 120_000)
+    // 本进程的残留也放旧：本进程活着，放多久都不删
+    await touch(own, at - 120_000)
     const { table } = open({ now: () => at })
     await table.maintain([globalDir()])
-    expect((await readdir(globalDir())).filter(n => n.includes('.tmp-'))).toEqual([])
-    expect((await readdir(archiveOf(globalDir()))).filter(n => n.includes('.tmp-'))).toEqual([`b.md.tmp-${process.pid + 1}-fresh`])
+    expect((await readdir(globalDir())).filter(n => n.includes('.tmp-'))).toEqual([`a.md.tmp-${process.pid}-mine`])
+    expect((await readdir(archiveOf(globalDir()))).filter(n => n.includes('.tmp-'))).toEqual([`b.md.tmp-${gone}-fresh`])
   })
 })
 

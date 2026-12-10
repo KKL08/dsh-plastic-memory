@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve, sep } from 'node:path'
 import { stringify } from 'yaml'
 
 /** 每趟宿主的合成输入；URL 保持官方路由，使真实的模型列表加载路径仍会执行。 */
@@ -135,12 +136,48 @@ const fixturePath = process.env.HOST_CONTRACT_HTTP_FIXTURE
 export const httpFixture = fixturePath === undefined ? undefined : createHttpFixture(JSON.parse(readFileSync(fixturePath, 'utf8')) as HttpFixtureConfig)
 if (httpFixture !== undefined) globalThis.fetch = httpFixture.fetch
 
+/** 路径最近一个已存在的父目录的 realpath。 */
+function realParentOf(path: string): string {
+  for (let dir = dirname(resolve(path)); ; dir = dirname(dir)) {
+    try {
+      return realpathSync(dir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+}
+
+const isInside = (path: string, dir: string) => path === dir || path.startsWith(dir + sep)
+
+/**
+ * 命令行写入目标的自检：最近已存在的父目录 realpath 在系统临时目录之内，叶子不是符号链接。
+ * 返回每个不合格目标的说明。夹具会整份覆写凭据文件，参数错指真实目录时一个文件都不能写。
+ */
+function unsafeTargets(paths: string[]): string[] {
+  const temp = realpathSync(tmpdir())
+  return paths.flatMap(path => {
+    if (!isInside(realParentOf(path), temp)) return [`${path}：不在系统临时目录 ${temp} 之内`]
+    let isLink = false
+    try {
+      isLink = lstatSync(path).isSymbolicLink()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    return isLink ? [`${path}：是符号链接`] : []
+  })
+}
+
 if (import.meta.main) {
   const [home, schemaVersion, statePath, patchPath, configPath] = process.argv.slice(2)
+  const credentialsPath = join(home, '.credentials.yaml')
+  const problems = unsafeTargets([configPath, statePath, credentialsPath, patchPath])
+  if (problems.length > 0) {
+    process.stderr.write(`HTTP 夹具拒绝写入，一个文件都没写：\n${problems.join('\n')}\n`)
+    process.exit(1)
+  }
   const config = createHttpFixtureConfig()
   writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 })
   writeFileSync(statePath, JSON.stringify({ kind: 'official' }))
-  const credentialsPath = join(home, '.credentials.yaml')
   writeFileSync(credentialsPath, stringify({ version: Number(schemaVersion), refs: { HOST_CONTRACT_HTTP_KEY: config.credential }, records: {} }), { mode: 0o600 })
   chmodSync(credentialsPath, 0o600)
   writeFileSync(patchPath, stringify([

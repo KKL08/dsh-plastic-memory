@@ -10,6 +10,7 @@ import type { MemoryRecord } from '../src/record-schema.ts'
 import { record as baseRecord } from './helpers/record.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
+import { exitedPid } from './helpers/pids.ts'
 import { indexedIds, isIndexPath } from './helpers/topic-index.ts'
 
 // 从磁盘读记忆目录的行为（0.2.0 起没有加载期：每个读方法直接读目录；清扫、索引核对、tmp 清理只在维护点）。
@@ -172,11 +173,12 @@ it('单个 workspace 目录不可读 → 该目录记录缺失，其余目录记
 })
 
 describe('tmp 残留只在维护点清理', () => {
-  it('本进程 pid 的 tmp 残留在维护该目录时被删（自家崩溃残留）', async () => {
+  it('写入进程已退出的陈旧 tmp 残留只在维护该目录时被删（崩溃残留）', async () => {
     await seedGlobal('a.md', record({ id: 'mem_a' }))
-    const tmp = join(root, GLOBAL_DIR, `a.md.tmp-${process.pid}-abc123`)
+    const tmp = join(root, GLOBAL_DIR, `a.md.tmp-${exitedPid()}-abc123`)
     await writeFile(tmp, '残留')
-    const t = open()
+    const mtime = (await stat(tmp)).mtimeMs
+    const t = open({ now: () => mtime + 61_000 })
     await t.locate('mem_a', {})
     expect((await stat(tmp)).isFile()).toBe(true)   // 纯读不清
     await t.put(record({ id: 'mem_b', name: 'b' }), {})
@@ -187,7 +189,8 @@ describe('tmp 残留只在维护点清理', () => {
 
   it('他进程 pid 的新鲜 tmp 不被删（并发在途文件不能误删）', async () => {
     await seedGlobal('a.md', record({ id: 'mem_a' }))
-    const tmp = join(root, GLOBAL_DIR, `a.md.tmp-${process.pid + 1}-abc123`)
+    // 写入进程已退出也不删：新鲜就留着，不只靠 pid 判
+    const tmp = join(root, GLOBAL_DIR, `a.md.tmp-${exitedPid()}-abc123`)
     await writeFile(tmp, '别的进程在途')
     const mtime = (await stat(tmp)).mtimeMs
     const t = open({ now: () => mtime })   // 新鲜相对文件系统记下的 mtime 算，不假定 Date.now() 与文件系统时钟一致
@@ -196,9 +199,9 @@ describe('tmp 残留只在维护点清理', () => {
     expect((await stat(tmp)).isFile()).toBe(true)
   })
 
-  it('超龄 tmp 残留被删（mtime 超 60 秒，不论出自哪个进程）', async () => {
+  it('超龄且写入进程已退出的 tmp 残留被删（mtime 超 60 秒）', async () => {
     await seedGlobal('a.md', record({ id: 'mem_a' }))
-    const tmp = join(root, GLOBAL_DIR, `a.md.tmp-${process.pid + 1}-abc123`)
+    const tmp = join(root, GLOBAL_DIR, `a.md.tmp-${exitedPid()}-abc123`)
     await writeFile(tmp, '陈旧残留')
     const mtime = (await stat(tmp)).mtimeMs
     const t = open({ now: () => mtime + 61_000 })

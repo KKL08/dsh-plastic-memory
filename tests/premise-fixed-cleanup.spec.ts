@@ -202,6 +202,16 @@ describe('拿不准的都不收', () => {
     expect(await premiseOpen(e)).toEqual([entry])
   })
 
+  it('项目这一轮里全局有一个断掉的记忆文件链接（决定和前提都在项目里、已修好）：不收', async () => {
+    const e = await env()
+    const entry = await seedChanged(e, inP, { target: scopeP })
+    await edit(e, 'mem_p', { content: '容量 10' }, inP)
+    await mkdir(join(e.memoryRoot, GLOBAL_DIR), { recursive: true })
+    await symlink(join(e.root, 'offline-global.md'), join(e.memoryRoot, GLOBAL_DIR, 'linked.md'))
+    await e.scan({ llm: null, layers: 'rule', target: scopeP })
+    expect(await premiseOpen(e)).toEqual([entry])
+  })
+
   it.each([
     ['缺 workspaces', undefined],
     ['前提的标签是「(未知)」', ['global', '(未知)']],

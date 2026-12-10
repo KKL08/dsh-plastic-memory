@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, sameScope, type DeletedView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, sameScope, type DeletedView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope, RETENTION_MS } from '../src/gui/contract.ts'
 import { createFakeGateway } from './gateway.fake.ts'
 import { createTranslator } from './i18n.tsx'
 import { en } from './locales.ts'
@@ -9,6 +9,7 @@ import { createNavStore, openMemoryPage, PANEL_ID } from './nav.ts'
 import { slotCss } from './styles.ts'
 import { levelCountsOf, memory, NOW, renderInShell } from './test-utils.tsx'
 import { PanelShell } from './ui/PanelShell.tsx'
+import { reportResult, run } from './dreams/test-fixtures.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
 const APP: Scope = { kind: 'workspace', workspacePath: '/w/app' }
@@ -28,7 +29,7 @@ const items: PendingView['items'] = [
   { kind: 'advice', level: 'advice', type: 'stale', memories: [a1] },
   { kind: 'advice', level: 'advice', type: 'expired', memories: [g1] },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, dot: 'red', typeLabels: {}, items, levelCounts: levelCountsOf(items) }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'red', typeLabels: {}, items, levelCounts: levelCountsOf(items) }
 const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
   layers: [
@@ -286,13 +287,26 @@ describe('视图切换与按范围筛选', () => {
   it('待处理视图没带稿数、按报告数时：没有 id 的旧补充不算（同块标题和运行记录）', async () => {
     const legacy = { memoryId: 'a1', kind: 'refine', content: '旧补充的内容', excerpts: [] }
     const report = {
-      status: 'ready' as const, isComplete: true,
+      status: 'ready' as const, isComplete: true, retentionMs: RETENTION_MS,
       runs: [{ entryId: 'pd_1', scope: APP, at: NOW - 1000, state: 'finished', names: {}, changes: [], results: [], indexOps: 0, drill: { drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [], proposals: [legacy] } }],
     }
     const gateway = createFakeGateway({ currentWorkspace: '/w/app', views, respond: c => (c.cmd === 'dreams-report' ? { ok: true, cmd: 'dreams-report', dreamsReport: report } : respondTopics(c)) })
     open({ view: 'dreams', scope: APP }, gateway)
     await screen.findByText('旧补充的内容')
     expect(tab(/^记忆梦境/)).toHaveTextContent(/^记忆梦境$/)
+  })
+
+  it.each([
+    ['读取出错', { status: 'error', message: '读不出' }],
+    ['缺失', { status: 'missing' }],
+    ['版本过旧', { status: 'outdated' }],
+    ['就绪、没带保留期', { status: 'ready', data: library }],
+  ] as const)('撤销这次运行全部的确认句按运行报告带的保留期写（报告带 7 天），和记忆查看视图%s无关', async (_state, libraryState) => {
+    const report = reportResult([run({ changes: [{ op: 'op1', memoryId: 'm1', kind: 'create', isUndoable: true }], names: { m1: '包管理' } })], true, 7 * 86_400_000)
+    const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, library: libraryState }, respond: c => (c.cmd === 'dreams-report' ? report : respondTopics(c)) })
+    open({ view: 'dreams', scope: APP }, gateway)
+    fireEvent.click(await screen.findByRole('button', { name: '撤销这次全部' }))
+    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？新建的 1 条会删掉，7 天内可在最近删除找回。' })).toBeInTheDocument()
   })
 
   it('记忆梦境开着时，待处理、记忆查看视图重写也重取报告（采纳、撤销会改这两份）', async () => {

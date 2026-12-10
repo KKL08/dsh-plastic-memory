@@ -9,6 +9,7 @@ import { scopeCacheKey, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { dirname, join } from 'node:path'
 import { SECRET_MASK, exposedPath, maskSecrets } from '../secrets.ts'
+import { classifyListedUnread } from '../storage/listed-unread.ts'
 import { byPosition, resolveDuplicates, resolveLiveFirst, type DirectoryNote, type LocatedRecord, type QuarantineEntry, type WorkspaceDirListing } from '../storage/table.ts'
 import { readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
@@ -45,8 +46,9 @@ export async function prereadScopes(
       continue
     }
     read.push(...r.records)
-    quarantined.set(scopeCacheKey(scope), r.quarantined)
-    // 有读不了的目录：这个作用域这次没读全。读不出的文件（坏文件）规则层另有提示，不算没读全，否则这个范围永远查不全
+    // 列得出、没读成的（断掉的链接、不是普通文件）和坏文件走同一套提示：待处理卡、扣分、体检的保守判断
+    quarantined.set(scopeCacheKey(scope), [...r.quarantined, ...await classifyListedUnread(r.listedUnread ?? [])])
+    // 有读不了的目录：这个作用域这次没读全。读不出的文件（坏文件、断链）规则层另有提示，不算没读全，否则这个范围永远查不全
     if (r.directoryNotes.some(n => n.code === 'dir-unreadable')) unread.add(scopeCacheKey(scope))
     const byPath = new Map(r.records.map(l => [l.filePath, l]))
     directoryNotes.push(...r.directoryNotes.map(n => maskNote(n, byPath.get(n.path))))
@@ -136,8 +138,22 @@ export function isScopeUnread(data: Pick<ScopePreread, 'unreadScopes'>, listing:
     || (scope.kind === 'workspace' && (listing.unreadable ?? []).some(e => e.workspacePath === scope.workspacePath))
 }
 
-/** 目录级说明的渲染：health / scan 共用。 */
+/** 目录说明去重：同一个目录在枚举和读取时各报一次的（如记忆根是断链，清单和每一层的读取各报一次），只留一条。health / scan 共用。 */
+export function uniqueNotes(notes: readonly DirectoryNote[]): DirectoryNote[] {
+  const seen = new Set<string>()
+  return notes.filter((n) => {
+    const key = `${n.code}\n${n.path}\n${n.text}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/**
+ * 目录级说明的渲染：health / scan 共用。路径、链接目标来自磁盘上的名字，可能带换行：每条按 logLine 的规则把换行折成空格，
+ * 伪造不出新的列表项。只折行、不再遮：说明在 maskNote 里已按注入的口径遮过，这里再按诊断口径遮会和别处显示的路径对不上。
+ */
 export function renderDirectoryNotes(notes: readonly DirectoryNote[]): string[] {
   if (notes.length === 0) return []
-  return ['目录说明：', ...notes.map(n => `- ${n.text.includes(n.path) ? n.text : `${n.text}：${n.path}`}`)]
+  return ['目录说明：', ...notes.map(n => `- ${(n.text.includes(n.path) ? n.text : `${n.text}：${n.path}`).replace(/[\r\n]+/g, ' ')}`)]
 }

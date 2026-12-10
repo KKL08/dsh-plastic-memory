@@ -12,7 +12,9 @@ import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { isUndoExpired } from '../src/governance/undo-rules.ts'
 import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
 import { collectGlobalViews } from '../src/gui/view-writer.ts'
-import { deletedViewSchema, libraryViewSchema } from '../src/gui/contract.ts'
+import { deletedViewSchema, dreamsReportSchema, libraryViewSchema, pendingViewSchema } from '../src/gui/contract.ts'
+import { readDreamsReport } from '../src/gui/dreams-report.ts'
+import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { executeForget } from '../src/tools/forget.ts'
 import { executeSnapshotTool } from '../src/tools/snapshot.ts'
@@ -136,6 +138,22 @@ describe('最近删除视图按配置的保留期', () => {
     const plain = await collectGlobalViews(deps)
     expect('retentionMs' in plain.library).toBe(false)
     expect('retentionMs' in plain.deleted).toBe(false)
+  })
+})
+
+describe('待处理视图和梦境运行报告带上保留期（写「N 天内可恢复」的界面按它写）', () => {
+  it('待处理视图带配置的保留期，过视图 schema；不给保留期时带缺省的 14 天', async () => {
+    const e = env(THIRTY_DAYS)
+    const deps = { store: e.store, decisions: e.decisions, cache: e.sidecar.scanCache, registry, memoryRoot: root, now: e.now }
+    expect(pendingViewSchema.parse((await collectGlobalViews({ ...deps, retentionMs: () => THIRTY_DAYS })).pending).retentionMs).toBe(THIRTY_DAYS)
+    expect(pendingViewSchema.parse((await collectGlobalViews(deps)).pending).retentionMs).toBe(14 * DAY_MS)
+  })
+
+  it('梦境运行报告读到时带改前快照所用的保留期（配置的值），过报告 schema', async () => {
+    const e = env(THIRTY_DAYS)
+    const report = await readDreamsReport({ kind: 'all' }, { store: e.store, decisions: e.decisions, snapshots: e.snapshots, checkups: new CheckupRecordStore(e.sidecar.checkups) })
+    const parsed = dreamsReportSchema.parse(report)
+    expect(parsed.status === 'ready' ? parsed.retentionMs : undefined).toBe(THIRTY_DAYS)
   })
 })
 

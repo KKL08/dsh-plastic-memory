@@ -28,7 +28,7 @@
  */
 import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
@@ -1981,6 +1981,9 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 export function apply(ctx: Context): void {
   const exit = ctx.get('appExit') as ((code: number) => void) | undefined
   if (exit === undefined) throw new Error('host-contract: launcher must provide ctx.appExit')
+  // 宿主进程看到的家目录：run.sh 拿它和假家目录比，证明假家目录确实交给了宿主
+  const homeOut = process.env.HOST_CONTRACT_HOME_OUT
+  if (homeOut) writeFileSync(homeOut, homedir())
   void run(ctx, exit).catch((e: unknown) => {
     process.stderr.write(`host-contract fatal: ${e instanceof Error ? e.stack : String(e)}\n`)
     exit(1)

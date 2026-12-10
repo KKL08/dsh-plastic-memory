@@ -79,8 +79,8 @@ describe('画卡', () => {
     expect(cardIn(await pendingView(e))).toBeDefined()
   })
 
-  it('视图版本是 23（比加这张卡之前大 1）', () => {
-    expect(GUI_VIEW_VERSION).toBe(23)
+  it('视图版本是 24', () => {
+    expect(GUI_VIEW_VERSION).toBe(24)
   })
 })
 

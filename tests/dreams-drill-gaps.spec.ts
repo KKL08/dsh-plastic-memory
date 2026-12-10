@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -8,6 +8,7 @@ import { createRootLock } from '../src/storage/root-lock.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import type { DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
 import { RECOVERED_VERSION, layerOf } from '../src/storage/history.ts'
+import { HISTORY_DIR } from '../src/storage/paths.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -246,6 +247,137 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
     expect(await recoveredIn(GLOBAL)).toEqual([])
     expect(await entryOf('run_1')).toBeUndefined()
+  })
+
+  /** 补回版本 → 提升到全局 → 原项目新建同 id；返回带着那一版的全局文件路径和原文。 */
+  const promotedThenRecreated = async () => {
+    await recoverPage(W)
+    const { workspacePath: _w, ...rest } = (await store.get('mem_p', W))!
+    await store.put({ ...rest, scope: 'global' }, W)
+    await seed([{ ...PAGE, name: '另起的一条' }], W)
+    const { filePath } = (await store.locate('mem_p', GLOBAL))!
+    return { filePath, original: await readFile(filePath, 'utf8') }
+  }
+  /** 坏着时撤：回执和条目留着、算进没撤的；修好后再撤：那一版删掉、条目移除。 */
+  const expectKeptThenUndone = async (repair: () => Promise<void>) => {
+    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
+    await repair()
+    expect(await recoveredIn(GLOBAL)).toHaveLength(1)
+    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
+    expect(await recoveredIn(GLOBAL)).toEqual([])
+    expect(await entryOf('run_1')).toBeUndefined()
+  }
+
+  it('提升到全局、原项目又新建同 id，全局那份写坏了：原项目那份里没有这一版也不算已不在，回执留着；修好后再撤才删掉', async () => {
+    const { filePath, original } = await promotedThenRecreated()
+    await writeFile(filePath, '---\nid: [\n---\n读不出')
+    await expectKeptThenUndone(() => writeFile(filePath, original))
+  })
+
+  it('提升到全局、原项目又新建同 id，全局那份成了断链：回执留着；换回文件后再撤才删掉', async () => {
+    const { filePath, original } = await promotedThenRecreated()
+    await rm(filePath)
+    await symlink(join(root, 'nowhere.md'), filePath)
+    await expectKeptThenUndone(async () => {
+      await rm(filePath)
+      await writeFile(filePath, original)
+    })
+  })
+
+  it('提升到全局、原项目又新建同 id，各份都读得全、那一版已被别处删掉：确认已不在，回执拿掉、条目移除', async () => {
+    await promotedThenRecreated()
+    const global = (await store.locate('mem_p', GLOBAL))!
+    const [version] = await recoveredIn(GLOBAL)
+    await store.history.remove(layerOf(global), 'mem_p', version!.versionId)
+    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
+    expect(await entryOf('run_1')).toBeUndefined()
+  })
+
+  it('那一版在读得出的副本里、同 id 的另一份写坏了：照样找到删掉，回执拿掉、条目移除', async () => {
+    await recoverPage(W)
+    await seed([{ ...PAGE, name: '全局另有一条' }], GLOBAL)
+    await writeFile((await store.locate('mem_p', GLOBAL))!.filePath, '---\nid: [\n---\n读不出')
+    expect(await recoveredIn(W)).toHaveLength(1)
+    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
+    expect(await recoveredIn(W)).toEqual([])
+    expect(await entryOf('run_1')).toBeUndefined()
+  })
+
+  /** 写入段里第一次核对副本清单之前（或之后）改动磁盘：模拟找那一版、核对清单、逐份确认之间文件被外部改动。段外的核对（撤销前的跨项目门）不触发。 */
+  const atCensusInSection = async <T>(change: () => Promise<void>, fn: () => Promise<T>, isAfter = false): Promise<T> => {
+    const section = store.writeSection.bind(store)
+    const census = store.completeCopiesOf.bind(store)
+    let isInSection = false
+    let isChanged = false
+    store.writeSection = async <U>(inner: () => Promise<U>): Promise<U> => section(async () => {
+      isInSection = true
+      try {
+        return await inner()
+      } finally {
+        isInSection = false
+      }
+    })
+    store.completeCopiesOf = async (ids) => {
+      const isDue = isInSection && !isChanged
+      if (isDue) isChanged = true
+      if (isDue && !isAfter) await change()
+      const copies = await census(ids)
+      if (isDue && isAfter) await change()
+      return copies
+    }
+    let result: T
+    try {
+      result = await fn()
+    } finally {
+      store.writeSection = section
+      store.completeCopiesOf = census
+    }
+    expect(isChanged).toBe(true)
+    return result
+  }
+
+  it('找那一版时全局那份读不出、确认之前又读得出了：确认时看到那一版还在，照样找到删掉，回执拿掉', async () => {
+    const { filePath, original } = await promotedThenRecreated()
+    await writeFile(filePath, '---\nid: [\n---\n读不出')
+    const result = await atCensusInSection(() => writeFile(filePath, original), () => undo('run_1', undefined, { workspacePath: '/proj/a' }))
+    expect(result).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
+    expect(await recoveredIn(GLOBAL)).toEqual([])
+    expect(await entryOf('run_1')).toBeUndefined()
+  })
+
+  it('找那一版时版本文件读不了、确认之前又读得了：照样找到删掉，回执拿掉', async () => {
+    await recoverPage()
+    const loc = (await store.locate('mem_p', GLOBAL))!
+    const [version] = await recoveredIn(GLOBAL)
+    const versionFile = join(loc.dir, HISTORY_DIR, 'mem_p', `${version!.versionId}.md`)
+    await chmod(versionFile, 0o000)
+    try {
+      const result = await atCensusInSection(() => chmod(versionFile, 0o600), () => undo('run_1'))
+      expect(result).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
+    } finally {
+      await chmod(versionFile, 0o600).catch(() => {})
+    }
+    expect(await recoveredIn(GLOBAL)).toEqual([])
+    expect(await entryOf('run_1')).toBeUndefined()
+  })
+
+  it('副本清单列出的那份在逐份确认时定位不到了（清单之后被删掉）：不算确认已不在，回执留着、算进没撤的', async () => {
+    await recoverPage()
+    const loc = (await store.locate('mem_p', GLOBAL))!
+    const [version] = await recoveredIn(GLOBAL)
+    await store.history.remove(layerOf(loc), 'mem_p', version!.versionId)
+    const result = await atCensusInSection(() => rm(loc.filePath), () => undo('run_1'), true)
+    expect(result).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
+  })
+
+  it('记忆在各处都被彻底删掉、记忆根读得全（一份副本都没有）：不算确认已不在，回执留着、算进没撤的', async () => {
+    await recoverPage()
+    await rm((await store.locate('mem_p', GLOBAL))!.filePath)
+    expect(await store.completeCopiesOf(['mem_p'])).toEqual(new Map([['mem_p', []]]))
+    expect(await undo('run_1')).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
   })
 
   it('预检放行之后、进写入段之前，带着那一版的记忆被迁到了别的项目：写入段里再过一次门，不删那一版，回执留着、算进没撤的', async () => {

@@ -61,16 +61,20 @@ export function runRuleScan(
   return findings
 }
 
+/** 读不出的记忆文件的建议：用户界面引导用户来找 agent，这里给出「用户要求时就帮着修、动手删之前先确认」的信号。 */
+const MALFORMED_ACTION = '用户要求处理时就帮着处理：格式有错的，修好 frontmatter，或用 memory_save 重建这条记忆（重建后原来那个文件还在，要删掉它，删除前先向用户确认）；断掉的链接、没有读取权限等其他原因，向用户说明原因和可选做法。删除任何链接或文件之前，先向用户确认。用户没提起时，在合适的时机提醒一次即可。'
+
 /**
- * 隔离区（FileTable.quarantined，解析失败被隔离的记忆文件）→ malformed finding。
- * 无解析成功的记录，memoryIds 留空；路径与错误信息进 summary。
+ * 读不出的记忆文件（预读里的 quarantined：解析失败的，加上断掉的链接、不是普通文件的）→ malformed finding。
+ * 无解析成功的记录，memoryIds 留空；路径与原因进 summary。原因里已带这条路径时（断链、不是普通文件的说明，系统报错原话也常带）只写一次。
  */
 export function buildMalformedFindings(quarantined: readonly { path: string; error: string }[]): Finding[] {
   return quarantined.map(({ path, error }) => ({
     type: 'malformed', layer: 'rule', severity: SEVERITY_BY_TYPE.malformed,
     memoryIds: [],
     // 报错在隔离时已遮过；路径里的文件名取自记忆名，也可能带密钥
-    summary: maskDiagnostic(`记忆文件无法解析：${path}（${error}）`),
-    suggestedAction: '手工修复该文件的 frontmatter，或删除后用 memory_save 重建',
+    // 原因在隔离时整句遮过：路径里带疑似密钥时，原因里出现的是遮过的路径
+    summary: maskDiagnostic(error.includes(path) || error.includes(maskDiagnostic(path)) ? `记忆文件读不出：${error}` : `记忆文件读不出：${path}（${error}）`),
+    suggestedAction: MALFORMED_ACTION,
   }))
 }

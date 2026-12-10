@@ -24,6 +24,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return { ...actual, link: before('link'), rename: before('rename') }
 })
 
+/** 这里没有临时文件：判定一律不删。 */
+const noTmp = () => false
+
 let root: string
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-history-collision-')) })
 afterEach(async () => {
@@ -43,7 +46,7 @@ it('并进目标层时另一个写者正好写下同一个版本 id：三版都�
   // 源头那版同名不同内容，要换成 -02 放进去；就在这时另一个写者先写下了 -02
   race.target = join(b.dir, '.history', 'mem_x', `${VERSION}-02.md`)
   race.write = () => history.write(b, version(`${VERSION}-02`, '另一个写者刚写的'))
-  await history.move(a.dir, b.dir, 'mem_x')
+  await history.move(a.dir, b.dir, 'mem_x', noTmp)
   expect(race.write).toBeUndefined()
   expect((await history.list(b, 'mem_x')).versions.map(v => v.record.content).sort()).toEqual(['另一个写者刚写的', '源头那版', '目标层原有的'].sort())
   expect(await history.memoryIds(a.dir)).toEqual([])

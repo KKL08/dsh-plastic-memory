@@ -90,7 +90,7 @@ it.skipIf(process.getuid?.() === 0)('并入来源所在项目目录不可读时�
   const gone = await made(e, OTHER)
   await version(e, gone)
   const from = (await e.store.locate(gone.id, scopeAt(OTHER)))!
-  expect(await e.store.softDeleteUnlessSecret(gone, { at: scopeAt(OTHER), now: T0, mergedInto: { id: keeper.id, scopeKey: 'global', as: 'merge' } })).toBe('deleted')
+  expect(await e.store.softDeleteUnlessSecret(gone, { at: scopeAt(OTHER), now: T0, mergedInto: { id: keeper.id, scopeKey: 'global', as: 'version', endedAt: T0 } })).toBe('deleted')
   const found = (await e.store.locate(keeper.id, scopeAt(undefined)))!
   expect((await historyWithMerged(e.store, found)).versions).toHaveLength(1)
   await chmod(from.dir, 0)

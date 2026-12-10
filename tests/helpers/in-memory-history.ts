@@ -62,15 +62,8 @@ export class InMemoryVersionHistory implements VersionHistory {
     this.versions.set(key, [...kept, structuredClone({ ...version, versionId: freeVersionId(version.versionId, kept.map(v => v.versionId)) })])
   }
 
-  async absorb(from: { dir: string; memoryId: string; scopeKey: string }, to: { dir: string; memoryId: string }): Promise<void> {
-    const source = this.key(from, from.memoryId)
-    const moving = this.versions.get(source)
-    if (source === this.key(to, to.memoryId) || moving === undefined) return
-    for (const version of moving) {
-      await this.place({ dir: to.dir, loc: { scope: 'global' } }, to.memoryId, { ...version, mergedFrom: version.mergedFrom ?? from.memoryId, mergedFromScope: version.mergedFromScope ?? from.scopeKey })
-    }
-    this.versions.delete(source)
-  }
+  /** 内存里没有临时文件，也就没有只剩临时文件的目录：什么都不做。 */
+  async dropAbandonedTmp(): Promise<void> {}
 
   async memoryIds(dir: string): Promise<string[]> {
     return [...this.versions].filter(([key, list]) => key.startsWith(`${dir}\n`) && list.length > 0).map(([key]) => key.slice(dir.length + 1))

@@ -6,7 +6,7 @@
  * 不能交给模型时（card-edit.ts canHandToModel）没有交给模型那一块，只有一句原因和直接处理（OptionsPanel）。
  */
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from 'react'
-import { RETENTION_MS, retentionDays, type BaselineLine, type MemoryCard as MemoryCardData, type ProposalAction } from '../../src/gui/contract.ts'
+import type { BaselineLine, MemoryCard as MemoryCardData, ProposalAction } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT, type Translate } from '../i18n.tsx'
 import { SINGLE_INTENTS, type Intent } from '../library/intents.ts'
@@ -194,8 +194,11 @@ export function OptionsPanel({ label, options, confirm, note, unavailable, onClo
   )
 }
 
-/** 最近删除的保留天数（视图里配置的保留期，旧视图没有时按缺省）：由列表给出。 */
-export const RetentionDays = createContext(retentionDays(RETENTION_MS))
+/**
+ * 删掉的记忆在最近删除里留几天：由待处理列表按它正在显示的那份待处理视图给出。
+ * 没有缺省值：漏接提供点的卡在 useDaysText 里直接报错，不按缺省天数写出和设置不符的天数。
+ */
+export const RetentionDays = createContext<number | undefined>(undefined)
 
 /** 写了保留天数的几句，保留 1 天时换单数那一条。 */
 const ONE_DAY = {
@@ -203,12 +206,16 @@ const ONE_DAY = {
   'pending.unified.vertical.delete': 'pending.unified.vertical.delete.one',
   'pending.unified.expired.plan': 'pending.unified.expired.plan.one',
   'pending.unified.redundancy.baselinePlan': 'pending.unified.redundancy.baselinePlan.one',
+  'pending.result.asVersionsBody': 'pending.result.asVersionsBody.one',
+  'pending.result.asVersionsBodyUnnamed': 'pending.result.asVersionsBodyUnnamed.one',
 } as const satisfies Partial<Record<LocaleKey, LocaleKey>>
 
 /** 按保留天数写这几句。 */
 export function useDaysText(): (key: keyof typeof ONE_DAY, params?: Record<string, string | number>) => string {
   const t = useT()
   const days = useContext(RetentionDays)
+  // 上下文在类型上强制不了提供者，漏接（或提供点还没有天数）只能在渲染时暴露
+  if (days === undefined) throw new Error('plastic-memory: useDaysText needs a RetentionDays provider with a value')
   return (key, params = {}) => t(days === 1 ? ONE_DAY[key] : key, { ...params, days })
 }
 

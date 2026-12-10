@@ -1,5 +1,5 @@
 import type { MemoryRecord } from '../record-schema.ts'
-import { pickLiveFirst } from '../storage/table.ts'
+import { isCompleteRead, pickLiveFirst } from '../storage/table.ts'
 import type { GovernanceRejectCode } from '../contract-codes.ts'
 import type { LocateOptions, MemoryStore } from '../store.ts'
 import { ledgerLabel, scopeAt, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
@@ -154,7 +154,7 @@ export const goneCopies = (store: Pick<MemoryStore, 'get' | 'readRaw' | 'copiesO
     let read = present.get(label)
     if (read === undefined) {
       const raw = await store.readRaw(scope, { includeArchive: true })
-      read = { ids: new Set(raw.records.map(l => l.record.id)), isPartial: raw.quarantined.length > 0 || raw.directoryNotes.some(n => n.code === 'dir-unreadable') }
+      read = { ids: new Set(raw.records.map(l => l.record.id)), isPartial: !isCompleteRead(raw) }
       present.set(label, read)
     }
     if (read.ids.has(r.id)) continue

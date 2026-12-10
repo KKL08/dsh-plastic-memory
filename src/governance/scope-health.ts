@@ -84,7 +84,7 @@ export interface ScopePreread {
   pending: readonly PendingDecision[]
   /** 语义扫描缓存，按缓存键索引。 */
   cache: ReadonlyMap<string, ScanCacheEntry>
-  /** 解析失败的记忆文件，按读到它的作用域归档（键为 scopeCacheKey）。 */
+  /** 读不出的记忆文件（解析失败的，加上断掉的链接、不是普通文件的），按读到它的作用域归档（键为 scopeCacheKey）。 */
   quarantined: ReadonlyMap<string, readonly QuarantineEntry[]>
   /** 本次读取的目录级说明（保留键、不可读目录、同 id 副本）。 */
   directoryNotes: readonly DirectoryNote[]

@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { act, fireEvent, screen, within } from '@testing-library/react'
-import { type MemoryCommand, type MemoryCommandResult, type PendingItem, type Suggestion } from '../../src/gui/contract.ts'
-import { createNavStore } from '../nav.ts'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import type { LibraryView, MemoryCommand, MemoryCommandResult, PendingItem, Suggestion } from '../../src/gui/contract.ts'
+import { createFakeGateway } from '../gateway.fake.ts'
+import { useGateway, type ViewState } from '../gateway.ts'
+import { createTranslator } from '../i18n.tsx'
+import { en, zh, type LocaleKey } from '../locales.ts'
+import { ALL_SCOPE, createNavStore } from '../nav.ts'
 import { memory, NOW } from '../test-utils.tsx'
-import { A, B, horizontal, vertical, view, setup, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
+import { PanelShell } from '../ui/PanelShell.tsx'
+import { PendingTab } from './PendingTab.tsx'
+import { ResultCard } from './cards.tsx'
+import { RetentionDays } from './unified.tsx'
+import { A, B, SESSION, config, horizontal, scannedHealth, vertical, view, setup, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
 
 // 体检的四种新发现（漏记的变化、例外提示、依据已变、跨项目重复）的卡，冲突卡的回查标记和新裁决（都保留，不算冲突、记成例外、新的替换旧的）。
 // 断言卡上显示什么、每个按钮发出的命令和参数；每种卡只给自己能用的裁决（VERDICTS_BY_KIND），表外的组合不出按钮。
@@ -68,7 +76,7 @@ describe('漏记的变化', () => {
     expect(current.closest('section')).toBe(within(card).getByRole('region', { name: '记忆 B' }))
     expect(within(card).getAllByText('建议留作当前')).toHaveLength(1)
     expect([...card.querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)).toEqual([
-      '建议：用「port-8200」替换「port-8100」。「port-8100」成为它的历史版本，不再带入对话，可以撤销。', '理由：端口从 8100 改成了 8200。',
+      '建议：用「port-8200」替换「port-8100」。「port-8100」进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作「port-8200」的历史版本。', '理由：端口从 8100 改成了 8200。',
     ])
     expect(actionsOf(card)).toEqual([])
     expect(rowLabels(card)).toEqual(['按建议处理', '其他处理'])
@@ -78,13 +86,13 @@ describe('漏记的变化', () => {
     for (const label of ['保留 A', '保留 B', '记成例外']) expect(within(card).queryByRole('button', { name: label })).toBeNull()
   })
 
-  it('有建议留作当前的那条：「按建议处理」直接发 resolve as-versions 带 current（建议的那条）；结果写明谁并进了谁，带撤销', async () => {
+  it('有建议留作当前的那条：「按建议处理」直接发 resolve as-versions 带 current（建议的那条）；结果写明谁替换了谁、旧的在最近删除里能恢复几天，带撤销', async () => {
     const { commands } = setup([missed])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(screen.queryByRole('group', { name: '哪条是现在的状态？' })).toBeNull()
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-m', verdict: 'as-versions', current: 'new' }])
     expect(await screen.findByText('已用新的替换旧的')).toBeInTheDocument()
-    expect(screen.getByText('「port-8100」成了「port-8200」的历史版本，不再带入对话。')).toBeInTheDocument()
+    expect(screen.getByText('「port-8200」替换了「port-8100」。「port-8100」不再带入对话，14 天内可在「最近删除」恢复。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-m' })
   })
@@ -313,7 +321,7 @@ describe('冲突：回查标记与新裁决', () => {
     await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: '新的替换旧的' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'as-versions', current: 'a' }])
     expect(await screen.findByText('已用新的替换旧的')).toBeInTheDocument()
-    expect(screen.getByText('按你的选择处理。「mock-db-in-tests」成了「postgres-in-tests」的历史版本，不再带入对话。')).toBeInTheDocument()
+    expect(screen.getByText('按你的选择处理。「postgres-in-tests」替换了「mock-db-in-tests」。「mock-db-in-tests」不再带入对话，14 天内可在「最近删除」恢复。')).toBeInTheDocument()
   })
 
   it('有建议时直接用新的替换旧的回 stale：说明这次没处理、下次体检会重新判断；建议照旧在，不当成建议失效', async () => {
@@ -451,5 +459,158 @@ describe('同一条目换了种类', () => {
     expect(rowLabels(conflictCard())).toEqual(['按建议处理', '其他处理'])
     expect(screen.queryByRole('textbox', { name: '想怎么处理这两条？' })).toBeNull()
     expect(screen.queryByDisplayValue('写了一半的要求')).toBeNull()
+  })
+})
+
+describe('用新的替换旧的：说法对含密钥的旧条目也成立', () => {
+  const DAY = 86_400_000
+  const held: Item<'important-pending'> = {
+    kind: 'important-pending', level: 'must-fix', decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW,
+    scopes: [{ kind: 'workspace', workspacePath: '/w/app' }], fromKind: 'conflict', cause: 'important', verdicts: ['adopt', 'as-versions'],
+    proposal: { change: 'state-change', newerId: 'new', reason: '后一条是改端口之后记的', excerpts: [] },
+  }
+  const conflict = { ...horizontal, left: { ...A, createdAt: NOW - 5 * DAY }, right: { ...B, createdAt: NOW - DAY } } as PendingItem
+  type Labels = Record<LocaleKey, string>
+  /** 按建议处理：漏记的变化带了建议留作当前的那条、梦境方案是并成版本，都一步做完。 */
+  const apply = (l: Labels) => act(async () => { fireEvent.click(screen.getByRole('button', { name: l['pending.unified.apply'] })) })
+  /** 冲突卡：其他处理 › 直接处理 › 新的替换旧的，再在选哪条的面板里确认（默认后记下的那条）。 */
+  const replaceInConflict = async (l: Labels) => {
+    fireEvent.click(screen.getByRole('button', { name: l['pending.unified.other'] }))
+    fireEvent.click(within(screen.getByRole('group', { name: l['pending.unified.direct'] })).getByRole('button', { name: l['pending.conflict.asVersions'] }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: l['pending.versions.pick'] })).getByRole('button', { name: l['pending.conflict.asVersions'] })) })
+  }
+  /** 保留期只放在待处理视图上；全部记忆视图按 library 给（缺省缺失），结果卡的天数不能跟着它变。 */
+  function withRetention(item: PendingItem, days: number, locale: Labels, library: ViewState<LibraryView> = { status: 'missing' }) {
+    const gateway = createFakeGateway({
+      session: SESSION, config,
+      views: { pending: { ...view(item), retentionMs: days * DAY }, health: scannedHealth(NOW), library },
+    })
+    render(<PanelShell gateway={gateway} t={createTranslator(locale)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
+  }
+
+  describe.each([
+    ['读取出错', { status: 'error', message: '读不出' }],
+    ['缺失', { status: 'missing' }],
+    ['版本过旧', { status: 'outdated' }],
+  ] as const)('全部记忆视图%s、待处理视图带的保留期是 7 天', (_state, library) => {
+    it.each([
+      ['漏记的变化', missed, apply, '「port-8200」替换了「port-8100」。「port-8100」不再带入对话，7 天内可在「最近删除」恢复。'],
+      ['矛盾', conflict, replaceInConflict, '按你的选择处理。「mock-db-in-tests」替换了「postgres-in-tests」。「postgres-in-tests」不再带入对话，7 天内可在「最近删除」恢复。'],
+      ['梦境方案', held, apply, '「port-8200」替换了「port-8100」。「port-8100」不再带入对话，7 天内可在「最近删除」恢复。'],
+    ] as const)('%s卡用新的替换旧的：结果说明写谁替换了谁、旧的不再带入对话、7 天内可在最近删除恢复', async (_label, item, replace, body) => {
+      withRetention(item, 7, zh, library)
+      await replace(zh)
+      expect(await screen.findByText(body)).toBeInTheDocument()
+      expect(screen.queryByText(/历史版本/)).toBeNull()
+    })
+  })
+
+  it.each([
+    ['漏记的变化', missed, apply, '“port-8200” replaced “port-8100”. “port-8100” is no longer brought into conversations and can be restored from Recently deleted for 1 day.'],
+    ['矛盾', conflict, replaceInConflict, 'Done as you chose. “mock-db-in-tests” replaced “postgres-in-tests”. “postgres-in-tests” is no longer brought into conversations and can be restored from Recently deleted for 1 day.'],
+    ['梦境方案', held, apply, '“port-8200” replaced “port-8100”. “port-8100” is no longer brought into conversations and can be restored from Recently deleted for 1 day.'],
+  ] as const)('英文界面、待处理视图带的保留期是 1 天：%s卡的结果说明用单数 for 1 day', async (_label, item, replace, body) => {
+    withRetention(item, 1, en)
+    await replace(en)
+    expect(await screen.findByText(body)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['漏记的变化', { ...missed, left: null, isMemberUnlocated: true }, 'new', zh, 7, '旧的那条不再带入对话，7 天内可在「最近删除」恢复。'],
+    ['矛盾', { ...conflict, left: null, isMemberUnlocated: true }, 'b', zh, 7, '按你的选择处理。旧的那条不再带入对话，7 天内可在「最近删除」恢复。'],
+    ['漏记的变化（英文、保留 1 天）', { ...missed, left: null, isMemberUnlocated: true }, 'new', en, 1, 'The old one is no longer brought into conversations and can be restored from Recently deleted for 1 day.'],
+    ['矛盾（英文、保留 1 天）', { ...conflict, left: null, isMemberUnlocated: true }, 'b', en, 1, 'Done as you chose. The old one is no longer brought into conversations and can be restored from Recently deleted for 1 day.'],
+  ] as const)('%s卡的结果卡上其中一条读不到：结果说明不带名称，写旧的那条不再带入对话、按保留期写几天内可恢复', (_label, item, current, locale, days, body) => {
+    const gateway = createFakeGateway({ session: SESSION, config })
+    render(
+      <PanelShell gateway={gateway} t={createTranslator(locale)}>
+        <RetentionDays.Provider value={days}>
+          <ResultCard item={item as PendingItem} outcome={{ kind: 'resolved', verdict: 'as-versions', current }} session={SESSION} now={NOW} typeLabel={type => type} onUndone={() => {}} onRefused={() => {}} />
+        </RetentionDays.Provider>
+      </PanelShell>,
+    )
+    expect(screen.getByText(body)).toBeInTheDocument()
+  })
+
+  it('处理完一张卡后会话没了、待处理视图变成没有会话：结果卡照常显示，天数按上一份就绪的待处理视图写（7 天，不是缺省的 14 天）', async () => {
+    function Tab() {
+      return <PendingTab nav={createNavStore()} session={useGateway().useSession('/w/app')} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} />
+    }
+    const gateway = createFakeGateway({ session: SESSION, config, views: { pending: { ...view(conflict), retentionMs: 7 * DAY }, health: scannedHealth(NOW) } })
+    render(<PanelShell gateway={gateway} t={createTranslator(zh)}><Tab /></PanelShell>)
+    await replaceInConflict(zh)
+    const body = '按你的选择处理。「mock-db-in-tests」替换了「postgres-in-tests」。「postgres-in-tests」不再带入对话，7 天内可在「最近删除」恢复。'
+    expect(await screen.findByText(body)).toBeInTheDocument()
+    act(() => { gateway.setSession({ kind: 'none' }) })
+    expect(screen.getByText(body)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '撤销' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('处理完一张卡后来了新的一份就绪视图、保留期改成 30 天：结果卡上的天数跟着写 30 天', async () => {
+    const gateway = createFakeGateway({ session: SESSION, config, views: { pending: { ...view(conflict), retentionMs: 7 * DAY }, health: scannedHealth(NOW) } })
+    render(<PanelShell gateway={gateway} t={createTranslator(zh)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
+    await replaceInConflict(zh)
+    await screen.findByText(/7 天内可在「最近删除」恢复/)
+    act(() => { gateway.setView('pending', { ...view(), retentionMs: 30 * DAY }) })
+    expect(screen.getByText('按你的选择处理。「mock-db-in-tests」替换了「postgres-in-tests」。「postgres-in-tests」不再带入对话，30 天内可在「最近删除」恢复。')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['读取出错', (gateway: ReturnType<typeof createFakeGateway>) => { gateway.setView('pending', { status: 'error', message: '读不出' }) }],
+    ['没有会话', (gateway: ReturnType<typeof createFakeGateway>) => { gateway.setSession({ kind: 'none' }) }],
+  ] as const)('处理完一张卡、另一张的命令还在进行中，待处理视图变成%s：结果卡和进行中的卡都照写上一份就绪视图的 7 天，页面不报错', async (_state, breakView) => {
+    function Tab() {
+      return <PendingTab nav={createNavStore()} session={useGateway().useSession('/w/app')} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} />
+    }
+    const deleting = { ...vertical, suggestion: { id: 'sg_v', action: 'delete', reason: '指令文件是团队约定。', isSourced: false, ops: [{ kind: 'forget', memoryId: 'v' }] } } as PendingItem
+    const gateway = createFakeGateway({
+      session: SESSION, config,
+      views: { pending: { ...view(conflict, deleting), retentionMs: 7 * DAY }, health: scannedHealth(NOW) },
+      respond: c => (c.cmd === 'apply-proposal' ? new Promise<never>(() => {}) : { ok: true, cmd: c.cmd }),
+    })
+    render(<PanelShell gateway={gateway} t={createTranslator(zh)}><Tab /></PanelShell>)
+    const inFlight = screen.getByRole('heading', { level: 3, name: vertical.summary }).closest('article') as HTMLElement
+    fireEvent.click(within(inFlight).getByRole('button', { name: '按建议处理' }))
+    const pair = screen.getByRole('heading', { level: 3, name: horizontal.summary }).closest('article') as HTMLElement
+    fireEvent.click(within(pair).getByRole('button', { name: '其他处理' }))
+    fireEvent.click(within(within(pair).getByRole('group', { name: '直接处理' })).getByRole('button', { name: '新的替换旧的' }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByRole('button', { name: '新的替换旧的' })) })
+    const body = '按你的选择处理。「mock-db-in-tests」替换了「postgres-in-tests」。「postgres-in-tests」不再带入对话，7 天内可在「最近删除」恢复。'
+    expect(await screen.findByText(body)).toBeInTheDocument()
+    act(() => { breakView(gateway) })
+    expect(screen.getByText(body)).toBeInTheDocument()
+    const stillSending = screen.getByRole('heading', { level: 3, name: vertical.summary }).closest('article') as HTMLElement
+    expect(within(stillSending).getByText('这条记忆进最近删除，7 天内可恢复。')).toBeInTheDocument()
+  })
+
+  it('写保留天数的卡渲染在保留天数的提供点之外：渲染直接报错，不按缺省天数写', () => {
+    const gateway = createFakeGateway({ session: SESSION, config })
+    const outside = () => render(
+      <PanelShell gateway={gateway} t={createTranslator(zh)}>
+        <ResultCard item={missed} outcome={{ kind: 'resolved', verdict: 'as-versions', current: 'new' }} session={SESSION} now={NOW} typeLabel={type => type} onUndone={() => {}} onRefused={() => {}} />
+      </PanelShell>,
+    )
+    expect(outside).toThrow(/RetentionDays/)
+    expect(screen.queryByText(/天内可在「最近删除」恢复/)).toBeNull()
+  })
+
+  it('漏记的变化没有建议时：建议块写另一条进最近删除、能撤销，没有密钥或像密钥的内容时才留作历史版本；选哪条的面板说明同样是条件句', () => {
+    setup([{ ...missed, current: undefined } as PendingItem])
+    const card = screen.getByRole('heading', { level: 3, name: '漏记了一次变化' }).closest('article') as HTMLElement
+    expect(card.querySelector('.pm-plan-sec')?.textContent).toBe('建议：选出哪条是现在的状态，另一条进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作现在那条的历史版本。')
+    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
+    expect(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByText('旧的那条进「最近删除」，不再带入对话，可以撤销。它里面没有密钥或像密钥的内容时，会留作新的那条的历史版本。')).toBeInTheDocument()
+  })
+
+  it('中英文案里只有梦境方案那句（两边都不含密钥时才出）无条件说并成历史版本，其余提到历史版本的都带着条件', () => {
+    const unconditional = /成为它的历史版本|成了「[^」]*」的历史版本|is now an earlier version|becomes an earlier version|kept as its earlier version/
+    for (const locale of [zh, en]) {
+      expect(Object.entries(locale).filter(([key, text]) => key !== 'pending.held.versionLead' && unconditional.test(text)).map(([key]) => key)).toEqual([])
+    }
+    expect(zh['pending.versions.hint']).toContain('没有密钥或像密钥的内容时')
+    expect(en['pending.versions.hint']).toBe('The old one moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of the new one.')
+    expect(en['pending.unified.missed.plan']).toBe('Replace “{old}” with “{current}”. “{old}” moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of “{current}”.')
+    expect(en['deleted.cause.versions']).toBe('Deleted when replaced by “{name}”')
+    expect(en['pending.unified.missed.noPlan']).toBe('Pick the one that reflects things now. The other moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of the current one.')
   })
 })

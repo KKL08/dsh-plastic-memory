@@ -174,7 +174,7 @@ describe('读不全：认不出是不是记忆的条目', () => {
 })
 
 describe('读不全：认不出是不是项目目录的条目', () => {
-  it('项目目录换成符号链接（按项目读得到引用旧版的决定）：全局记忆这次不疏化', async () => {
+  it('项目目录换成标准名的有效符号链接（链接里的决定引用旧版）：照常核对、不推迟，沿链接认出引用，被引用的版本留着', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await withProject(e)
@@ -185,9 +185,42 @@ describe('读不全：认不出是不是项目目录的条目', () => {
     expect((await e.store.get('mem_dec', IN_WS))?.premises).toEqual([citedPremise()])
     const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
     expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toEqual([])
+  })
+
+  it('项目目录换成标准名的断链：全局记忆这次不疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    await placeDecision(wsDir())
+    const moved = join(outside, 'project')
+    await rename(wsDir(), moved)
+    await symlink(join(outside, 'project-away'), wsDir(), 'dir')
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
     expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
     expect(thinWarns()).toHaveLength(1)
+  })
+
+  it.each([
+    ['同一层', () => globalDir(), 'layer-incomplete'],
+    ['项目里', () => wsDir(), 'links-incomplete'],
+  ] as const)('引用旧版的决定文件变成断掉的符号链接（%s）：这次不疏化，被引用的版本留着', async (_label, dirOf, reason) => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const path = await placeDecision(dirOf())
+    const target = join(outside, 'decision.md')
+    await rename(path, target)
+    await symlink(target, path)
+    await rm(target)
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual([reason])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
 
   it('根目录下的普通文件（不是目录）不挡疏化', async () => {
@@ -589,6 +622,27 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
     const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+})
+
+describe('搬历史带过来的不认识的文件', () => {
+  it('不认识的 .md 随搬历史到了全局：全局记忆这次不疏化，那个文件不被删', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const from: HistoryLayer = { dir: join(outside, 'from'), loc: { scope: 'global' } }
+    const versionOf = (n: number, endedAt: number) => ({ versionId: newVersionId(endedAt, []), record: pageAt('mem_other', n), extras: {}, startedAt: endedAt - HOUR, endedAt, kind: STATE_CHANGE_VERSION, writes: [] })
+    await e.store.history.write(globalLayer(), versionOf(1, at(990)))
+    await e.store.history.write(from, versionOf(2, at(995)))
+    await writeFile(join(from.dir, HISTORY_DIR, 'mem_other', 'not a version.md'), '用户放的')
+    // 这里没有临时文件：判定一律不删
+    await e.store.history.move(from.dir, globalDir(), 'mem_other', () => false)
+    const unknown = join(globalDir(), HISTORY_DIR, 'mem_other', 'not a version.md')
+    expect(await readFile(unknown, 'utf8')).toBe('用户放的')
+    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(await readFile(unknown, 'utf8')).toBe('用户放的')
   })
 })
 

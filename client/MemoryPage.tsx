@@ -272,7 +272,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                   ? <LibraryTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} grouping={grouping} runs={runs} />
                   : target.view === 'deleted'
                     ? <DeletedTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} isGovernanceEnabled={isGovernanceEnabled} />
-                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkups={checkups} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} retentionMs={library?.retentionMs} />}
+                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkups={checkups} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} />}
           </div>
         </main>
       </div>

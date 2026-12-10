@@ -16,7 +16,7 @@ import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import { isCoverageClear, resolveAutoCheckup, type CheckupCoverage } from '../gui/contract.ts'
 import type { DirectoryNote } from '../storage/table.ts'
-import { prereadScopes, listingNotes, checkupWorkspaces, checkupScanWorkspaces, isScopeUnread, renderDirectoryNotes } from './scope-preread.ts'
+import { prereadScopes, listingNotes, checkupWorkspaces, checkupScanWorkspaces, isScopeUnread, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import { decisionWorkspaces, decisionWorkspacesNote } from './workspace-gate.ts'
 import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
@@ -247,7 +247,7 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
       crossLayerConflicts: crossScopeConflicts(data.byId, data.pending),
       promoteCandidates,
       pendingTotal: data.pending.length,
-      directoryNotes: [...listingNotes(listing, { includeEmpty: true }), ...data.directoryNotes],
+      directoryNotes: uniqueNotes([...listingNotes(listing, { includeEmpty: true }), ...data.directoryNotes]),
       ...lowSearchBudget,
       message: `全库健康体检：global + ${wsCount} 个 workspace，各层独立计分（分母为该层自身规模）。`,
     }
@@ -401,7 +401,7 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
     overflow,
     recommendation,
     recommendationKinds,
-    directoryNotes: [...listingNotes(listing, { includeEmpty: false }), ...data.directoryNotes],
+    directoryNotes: uniqueNotes([...listingNotes(listing, { includeEmpty: false }), ...data.directoryNotes]),
     ...lowSearchBudget,
     message: `${scopeLabel}健康分 ${Math.floor(health.score)}/100（${TIER_LABEL[health.tier]}）${gateNote}${semanticNote}。${recommendation}。`,
   }

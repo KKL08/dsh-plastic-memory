@@ -6,6 +6,8 @@ test -n "${DEEPSEEK_API_KEY:-}" || { echo 'DEEPSEEK_API_KEY is required' >&2; ex
 CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG=conflict-eval
 . "$REPO/scripts/host-common.sh"
+# After the key check above: the fake home and the exit-time check that it
+# stayed empty come from host_init and host_cleanup.
 host_init conflict-eval
 trap host_cleanup EXIT
 host_stage_and_pack
@@ -26,7 +28,7 @@ writeFileSync(process.argv[2], JSON.stringify([{ insert: [{ id: 'memory-conflict
 JS
 # Keep host diagnostics local; model responses are saved in the ignored report.
 code=0
-env CONFLICT_EVAL_REPORT="$REPORT" DSH_HOME="$HOMEDIR" DSH_AGENTS_HOME="$TMP/agents" "$DSH" --profile host --patch "$PATCH" >"$LOGS/eval.log" 2>&1 || code=$?
+env "${HOST_ISOLATION_ENV[@]}" CONFLICT_EVAL_REPORT="$REPORT" DSH_HOME="$HOMEDIR" "$DSH" --profile host --patch "$PATCH" >"$LOGS/eval.log" 2>&1 || code=$?
 if [ ! -f "$REPO/output/conflict-eval/$REPORT" ]; then
   echo 'Host exited without an evaluation report.' >&2
   exit 1

@@ -2,7 +2,7 @@
 // 宿主是假的（连接通道、借会话执行命令、文件读取），网关是真的；要等重试间隔的用例用假计时器推进。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { GUI_VIEW_VERSION, MEMORY_RPC_PING, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingView } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, MEMORY_RPC_PING, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
 import * as deletionsModule from './deletions.ts'
 import { createHostGateway, fileAddress, MEMORY_ROOT_KEY, type MemoryGateway } from './gateway.ts'
 import type { CommandExecution, RemoteResult, ResourceSnapshot, SessionListState, WorkspaceFileStat } from './host.ts'
@@ -24,7 +24,7 @@ type Call = (channel: string, endpoint: string, payload: unknown) => Promise<Rem
 const SESSIONS: SessionListState = { ids: ['s1'], byId: { s1: { id: 's1', displayTitle: 's1', running: false, cwd: '/w/app', updatedAt: 0, retainedBy: { mainView: 1 } } }, phase: 'ready' }
 const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
 const pendingPath = '/h/memories/.state/gui/pending.json'
-const pendingView: PendingView = { version: GUI_VIEW_VERSION, dot: 'amber', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
+const pendingView: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
 const CLAIM = 'await-job {"jobId":"job_1"}'
 
 /** 一次通道回应：命令处理器的结果。 */

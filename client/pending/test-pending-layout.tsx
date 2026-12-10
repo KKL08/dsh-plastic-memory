@@ -820,26 +820,33 @@ describe('统一排法：说明是空字符串时用固定说法', () => {
   })
 })
 
-describe('统一排法：删除后的保留天数按设置写', () => {
-  const withRetention = (item: PendingItem, days: number, extra: FakeGatewayInit = {}) => setup([item], {
-    views: { pending: view(item), health: scannedHealth(NOW), library: { version: GUI_VIEW_VERSION, layers: [{ layer: LAYER, items: [] }], retentionMs: days * DAY } as never },
-    ...extra,
-  })
-  it.each([
-    ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), '「mock-db-in-tests」进最近删除，30 天内可恢复。'],
-    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '这条记忆进最近删除，30 天内可恢复。'],
-    ['已过有效期', '已过有效期', expired, '删除这条。删掉的 30 天内可在「最近删除」恢复。'],
-    ['和指令文件重复', '和指令文件重复', baselineDup, '删除这条。删掉的 30 天内可在「最近删除」恢复。'],
-  ] as const)('%s：保留期设成 30 天时写 30 天', (_label, title, item, text) => {
-    withRetention(item, 30)
-    expect(within(cardOf(title)).getByText(text)).toBeInTheDocument()
+describe('统一排法：删除后的保留天数取待处理视图带的保留期，全部记忆视图读不到也照写', () => {
+  /** 全部记忆视图读不到的几种样子：待处理视图照常，卡上的天数不能跟着它变。 */
+  const LIBRARY_DOWN = [
+    ['读取出错', { status: 'error', message: '读不出' }],
+    ['缺失', { status: 'missing' }],
+    ['版本过旧', { status: 'outdated' }],
+  ] as const
+  /** 卡、它写天数的那句（中文 7 天、英文 1 天）。 */
+  const DAY_CARDS = [
+    ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), '「mock-db-in-tests」进最近删除，7 天内可恢复。', '“mock-db-in-tests” moves to Recently deleted and can be restored for 1 day.'],
+    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '这条记忆进最近删除，7 天内可恢复。', 'This memory moves to Recently deleted and can be restored for 1 day.'],
+    ['已过有效期', '已过有效期', expired, '删除这条。删掉的 7 天内可在「最近删除」恢复。', 'Delete it. You can restore it from Recently deleted for 1 day.'],
+    ['和指令文件重复', '和指令文件重复', baselineDup, '删除这条。删掉的 7 天内可在「最近删除」恢复。', 'Delete it. You can restore it from Recently deleted for 1 day.'],
+  ] as const
+  const pendingWith = (item: PendingItem, days: number) => ({ ...view(item), retentionMs: days * DAY })
+
+  describe.each(LIBRARY_DOWN)('全部记忆视图%s', (_state, library) => {
+    it.each(DAY_CARDS.map(([label, title, item, zh7]) => [label, title, item, zh7] as const))('%s：待处理视图带的保留期是 7 天，卡上写 7 天', (_label, title, item, text) => {
+      setup([item], { views: { pending: pendingWith(item, 7), health: scannedHealth(NOW), library } })
+      expect(within(cardOf(title)).getByText(text)).toBeInTheDocument()
+    })
   })
 
-  it('英文界面、保留期 1 天：写 for 1 day', () => {
-    const item = conflict({ suggestion: keepA })
-    const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(item), health: scannedHealth(NOW), library: { version: GUI_VIEW_VERSION, layers: [{ layer: LAYER, items: [] }], retentionMs: DAY } as never } })
+  it.each(DAY_CARDS.map(([label, , item, , en1]) => [label, item, en1] as const))('英文界面、待处理视图带的保留期是 1 天、全部记忆视图缺失：%s卡写单数 for 1 day', (_label, item, text) => {
+    const gateway = createFakeGateway({ session: SESSION, config, views: { pending: pendingWith(item, 1), health: scannedHealth(NOW) } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
-    expect(screen.getByText('“mock-db-in-tests” moves to Recently deleted and can be restored for 1 day.')).toBeInTheDocument()
+    expect(screen.getByText(text)).toBeInTheDocument()
   })
 })
 

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FileTable } from '../src/storage/file-table.ts'
+import { FileTable, type FileTableOptions } from '../src/storage/file-table.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { GLOBAL_DIR, INDEX_FILE, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
@@ -14,6 +14,7 @@ import type { MemoryRecord } from '../src/record-schema.ts'
 import { record as baseRecord } from './helpers/record.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { indexedIds } from './helpers/topic-index.ts'
+import { exitedPid } from './helpers/pids.ts'
 
 // 主题索引在真实目录上的整份核对：第一次建立、手改留得住、和旧版本共用目录、落盘前遮盖、派生库的成员表。
 // 纯函数的各种情形在 topic-index.spec.ts；这里只看维护点接起来之后磁盘上的结果。
@@ -37,7 +38,7 @@ const dir = () => join(root, GLOBAL_DIR)
 const entryPath = () => join(dir(), INDEX_DIR, INDEX_ENTRY_FILE)
 const pagePath = (name: string) => join(dir(), INDEX_DIR, INDEX_TOPICS_DIR, name)
 const read = (path: string) => readFile(path, 'utf8')
-const open = () => new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), index: derived })
+const open = (opts: Partial<FileTableOptions> = {}) => new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), index: derived, ...opts })
 async function writeMem(fileName: string, r: MemoryRecord) {
   await mkdir(dir(), { recursive: true })
   await writeFile(join(dir(), fileName), encodeRecord(r, {}))
@@ -183,6 +184,34 @@ describe('索引文件是用户的东西', () => {
     expect(await read(pagePath(UNSORTED_PAGE))).not.toContain('"mem_a"')
   })
 
+  it('记忆文件是断掉的符号链接：维护和彻底删除同层另一条时它的行都留在原主题，修好之后不落回「未整理」', async () => {
+    const away = await mkdtemp(join(tmpdir(), 'pm-topic-index-away-'))
+    try {
+      await writeMem('a.md', record({ id: 'mem_a', name: 'alpha' }))
+      await writeMem('b.md', record({ id: 'mem_b', name: 'beta' }))
+      await writeMem('c.md', record({ id: 'mem_c', name: 'gamma' }))
+      const table = open()
+      await table.maintain([dir()])
+      await writeFile(entryPath(), `# ${ENTRY_TITLE}\n\n## 发版\n`)
+      await writeFile(pagePath('发版.md'), `# 发版\n\n${line('mem_a', 'alpha', 'a.md')}\n`)
+      await writeFile(pagePath(UNSORTED_PAGE), `# ${UNSORTED_TITLE}\n\n${line('mem_b', 'beta', 'b.md')}\n${line('mem_c', 'gamma', 'c.md')}\n`)
+      const target = join(away, 'a.md')
+      await rename(join(dir(), 'a.md'), target)
+      await symlink(target, join(dir(), 'a.md'))
+      await rename(target, `${target}.away`)
+      await table.maintain([dir()])
+      expect(await read(pagePath('发版.md'))).toContain('"mem_a"')
+      expect(await table.delete('mem_c', { kind: 'global' })).toBe(true)
+      expect(await read(pagePath('发版.md'))).toContain('"mem_a"')
+      await rename(`${target}.away`, target)
+      await table.maintain([dir()])
+      expect(await read(pagePath('发版.md'))).toBe(`# 发版\n\n${line('mem_a', 'alpha', 'a.md')}\n`)
+      expect(await read(pagePath(UNSORTED_PAGE))).not.toContain('"mem_a"')
+    } finally {
+      await rm(away, { recursive: true, force: true })
+    }
+  })
+
   it('手建的记忆名称、摘要里带密钥：进主题页的那一行是遮过的，核对两遍不漂', async () => {
     const secret = `sk-ant-api03-${'S'.repeat(40)}`
     await writeMem('a.md', record({ id: 'mem_a', name: `key ${secret}`, summary: `用 ${secret} 部署` }))
@@ -195,19 +224,23 @@ describe('索引文件是用户的东西', () => {
     expect(await read(pagePath(UNSORTED_PAGE))).toBe(text)
   })
 
-  it('索引目录里写到一半留下的临时文件：自己进程的和放久了的清掉，别的进程刚写的不动', async () => {
+  it('索引目录里写到一半留下的临时文件：写入进程已退出又放久了的清掉，自己进程的和刚写的不动', async () => {
+    const gone = exitedPid()
     await writeMem('a.md', record({ id: 'mem_a', name: 'alpha' }))
-    const table = open()
-    await table.maintain([dir()])
+    await open().maintain([dir()])
     const topics = join(dir(), INDEX_DIR, INDEX_TOPICS_DIR)
     const own = join(topics, `${UNSORTED_PAGE}.tmp-${process.pid}-abc123`)
-    const stale = join(dir(), INDEX_DIR, `${INDEX_ENTRY_FILE}.tmp-1-abc123`)
-    const fresh = join(topics, `${UNSORTED_PAGE}.tmp-1-def456`)
+    const stale = join(dir(), INDEX_DIR, `${INDEX_ENTRY_FILE}.tmp-${gone}-abc123`)
+    const fresh = join(topics, `${UNSORTED_PAGE}.tmp-${gone}-def456`)
     for (const path of [own, stale, fresh]) await writeFile(path, 'alpha 的旧内容')
-    await utimes(stale, 1, 1)
-    await table.maintain([dir()])
-    expect((await readdir(topics)).sort()).toEqual([UNSORTED_PAGE, `${UNSORTED_PAGE}.tmp-1-def456`])
-    expect(await readdir(join(dir(), INDEX_DIR))).not.toContain(`${INDEX_ENTRY_FILE}.tmp-1-abc123`)
+    // 本进程的也放旧：本进程活着，放多久都不删
+    for (const path of [stale, own]) await utimes(path, 1, 1)
+    // 新鲜、陈旧都相对文件系统记下的 mtime 算：维护的时钟拨到刚写那份的 mtime 之后 30 秒（陈旧线是 60 秒），
+    // 不假定 Date.now() 与文件系统时钟一致，也不让「刚写的」年龄恰好为 0
+    const at = (await stat(fresh)).mtimeMs + 30_000
+    await open({ now: () => at }).maintain([dir()])
+    expect((await readdir(topics)).sort()).toEqual([UNSORTED_PAGE, `${UNSORTED_PAGE}.tmp-${gone}-def456`, `${UNSORTED_PAGE}.tmp-${process.pid}-abc123`].sort())
+    expect(await readdir(join(dir(), INDEX_DIR))).not.toContain(`${INDEX_ENTRY_FILE}.tmp-${gone}-abc123`)
   })
 
   it('记忆换了作用域再彻底删除：原来那个目录的索引和派生库里都不留它', async () => {

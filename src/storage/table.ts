@@ -81,6 +81,14 @@ export function isIncompleteNote(note: DirectoryNote): boolean {
   return note.code === 'dir-unreadable' || note.code === 'marker-missing'
 }
 
+/**
+ * 这次读取读全了：没有解析不了的文件，没有列得出、读不到的文件（失效符号链接这类），目录读得了、标记在。
+ * 要拿「没读到」当「没有」用的地方（删文件、删历史、脱敏、判不存在、自动新建）都看它，读不全就留到下一轮。
+ */
+export function isCompleteRead(read: Pick<ScopeReadResult, 'quarantined' | 'directoryNotes' | 'listedUnread'>): boolean {
+  return read.quarantined.length === 0 && (read.listedUnread?.length ?? 0) === 0 && !read.directoryNotes.some(isIncompleteNote)
+}
+
 /** 一次按范围读取里的一条记录：带实际文件路径与所在目录，索引行与注入尾注用它，不再从 name 重算。 */
 export interface LocatedRecord { record: MemoryRecord; filePath: string; dir: string }
 /** 定位结果：比 LocatedRecord 多带 extras（未知 frontmatter 键，写回时保留）。 */
@@ -234,7 +242,7 @@ export interface WorkspaceDirListing {
 export interface RootCensus {
   fingerprint: string
   /**
-   * 核实不了的路径：根目录读不了；根下既不是普通目录也不是普通文件的条目（符号链接等，可能就是一个项目目录）；
+   * 核实不了的路径：根目录读不了；根下核实不了的条目（断链、跟随出错、不是文件夹、链接指向的文件夹没有标记，见 storage/root-entries.ts）；
    * 没有标记却放着记忆文件或历史的目录（含点开头的）；层目录、历史目录读不了；取不到签名的条目；
    * 伴生文件形态的名字读不出内容的文件；解码不了的历史目录名；历史目录里不是版本 id 的 .md 文件。
    */
@@ -278,7 +286,7 @@ export interface MemoryTable {
   /** 物理删除（含 .archive/ 里的文件）；at 同 update，清副本见 LocateTarget。
    *  召回统计行只在哪个作用域都没有这个 id 了才清。skipIf：对锁内定位到的当前文件求值，为真就不删、返回 false。 */
   delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, op?: WriteOp, opts?: {
-    /** 带去向的记忆：历史先并到去向那条名下再删（最近删除里的彻底删除）。密钥硬删不给。 */
+    /** 带去向的记忆：并成版本的先把它那一版放到去向那条名下再删（最近删除里的彻底删除）。密钥硬删不给。 */
     isHistoryCarried?: boolean
     /** 给了就记进这次连带物理删掉的同 id 其余副本所在的作用域（同 update 的 removedCopies）。 */
     removedCopies?: Scope[]
@@ -288,7 +296,7 @@ export interface MemoryTable {
   /**
    * 同 copiesOf，一次回答一批 id（每个 id 都有一项，没有副本的为空），但只在读全时回答：全局和每个有标记的项目目录（含 .archive/）
    * 都列得出、列出的记忆文件都读成了记录，名单快照（census）也没有核实不了的路径、像记忆的伴生文件形态的名字都读成了记忆。
-   * 有目录列不出、缺标记、是符号链接，有文件解析失败或列出后没读成，返回 undefined（不知道别处还有没有这些 id）。
+   * 有目录列不出、缺标记、是核实不了的符号链接，有文件解析失败或列出后没读成，返回 undefined（不知道别处还有没有这些 id）。
    * 要据「只有这几处有它」做决定的调用方用它（账本旧条目认归属、按 id 清账）。整个记忆库逐份读一遍，一批 id 只调一次。
    */
   completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined>

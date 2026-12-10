@@ -73,6 +73,8 @@ export const zh = {
   'view.missing': '还没有生成这份数据。',
   'view.outdated': '数据格式已更新，需要刷新。',
   'view.error': '读取失败：{message}',
+  'view.error.writerHeld': '会话正在别的窗口使用。关掉那个窗口后，刷新页面再试。',
+  'view.error.agentBusy': '会话正忙。等这一轮结束后，刷新页面再试。',
 
   'command.failed': '没有成功：{detail}',
   'command.notRun.writerHeld': '会话正在别的窗口使用，到那个窗口操作，或关掉那个窗口再试。',
@@ -211,6 +213,8 @@ export const en: Record<LocaleKey, string> = {
   'view.missing': 'This data has not been generated yet.',
   'view.outdated': 'The data format changed and needs a refresh.',
   'view.error': 'Could not read: {message}',
+  'view.error.writerHeld': 'The session is open in another window. Close that window, then reload this page.',
+  'view.error.agentBusy': 'The session is busy. Reload this page when the current turn finishes.',
 
   'command.failed': 'Did not work: {detail}',
   'command.notRun.writerHeld': 'The session is open in another window. Use that window, or close it and try again.',

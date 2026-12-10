@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { access, chmod, mkdir, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { commitChange } from '../src/commit-change.ts'
+import { conflictFingerprint } from '../src/governance/decisions.ts'
 import { GUI_VIEW_DIR, type LinkEdge } from '../src/gui/contract.ts'
 import { premiseDigest } from '../src/links.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -9,9 +10,12 @@ import { scopeAt, type Scope } from '../src/scope.ts'
 import { RETENTION_MS } from '../src/retention.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { HISTORY_DIR, workspaceDirName, GLOBAL_DIR } from '../src/storage/paths.ts'
+import { MERGED_VERSION, STATE_CHANGE_VERSION, layerOf, newVersionId } from '../src/storage/history.ts'
+import { executeConfirm } from '../src/tools/confirm.ts'
 import { allEntries, env, err, memoryTree, ok, root, SESSION_WS } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { noInstructions } from './helpers/instructions.ts'
 
 // 记忆详情的两条只读命令：memory-detail 读这条记忆的历史版本和一层链接，read-version 读一版。
 // 真实临时目录上的文件表和侧表，宿主那一侧（借来的会话）换成测试桩。
@@ -33,6 +37,9 @@ async function changeState(e: Env, m: Pick<MemoryRecord, 'id' | 'workspacePath'>
 }
 
 const detailOf = async (e: Env, memoryId: string, layer: Scope) => ok(await e.run({ cmd: 'memory-detail', memoryId, layer })).detail!
+const historyDirOf = (id: string) => join(root, workspaceDirName(WS), HISTORY_DIR, encodeURIComponent(id))
+/** 项目层里这条记忆的历史版本文件名（排好序）；目录不在为空。 */
+const historyFiles = async (id: string) => (await readdir(historyDirOf(id)).catch(() => [] as string[])).sort()
 const edgeKey = (edge: LinkEdge) => `${edge.direction}:${edge.kind}:${edge.node.id}`
 
 describe('memory-detail：历史版本', () => {
@@ -52,7 +59,7 @@ describe('memory-detail：历史版本', () => {
     expect(first!.mergedFrom).toBeUndefined()
   })
 
-  it('合并过别的记忆：被合并方软删期间和物理删除之后列出的版本一样，并进来的带原记忆的 id 和名称', async () => {
+  it('合并过别的记忆：被合并方软删期间详情和时间线只列保留方自己的版本；按被合并方那一版的号读回找不到；它的历史里有坏文件也不算没读全', async () => {
     const e = env()
     const keeper = ws({ id: 'mem_keeper', name: '留下的', content: '甲一' })
     const gone = ws({ id: 'mem_gone', name: `并进去的 ${FAKE_SECRET.github}`, content: '乙一' })
@@ -60,16 +67,169 @@ describe('memory-detail：历史版本', () => {
     await e.store.create(gone)
     await changeState(e, keeper, '甲二', '甲换了')
     await changeState(e, gone, '乙二', '乙换了')
+    const [goneVersion] = await historyFiles(gone.id)
     const mergedInto = { id: keeper.id, scopeKey: WS, as: 'merge' as const }
     expect(await e.store.softDeleteUnlessSecret(gone, { at: scopeAt(WS), now: e.clock.now, mergedInto, isSecret: () => false })).toBe('deleted')
     const during = (await detailOf(e, keeper.id, scopeAt(WS))).history
-    expect(during.versions.map(v => [v.reason, v.mergedFrom?.id ?? null])).toEqual([['乙换了', gone.id], ['甲换了', null]])
-    expect(during.versions[0]!.mergedFrom!.name).toBe(`并进去的 ${SECRET_MASK}`)
-    // 过了保留期，清扫时物理删除被合并方，它的历史搬到留下的那条名下
+    expect(during.versions.map(v => [v.reason, v.mergedFrom?.id ?? null])).toEqual([['甲换了', null]])
+    expect(during.isComplete).toBe(true)
+    // 升级前的详情给被合并方那一版编的号就是它的文件名（不撞号时）
+    expect(ok(await e.run({ cmd: 'read-version', memoryId: keeper.id, layer: scopeAt(WS), versionId: goneVersion!.replace(/\.md$/, '') })).version).toEqual({ status: 'missing', isComplete: true })
+    const lane = async () => {
+      const timeline = ok(await e.run({ cmd: 'timeline', layer: scopeAt(WS) })).timeline!
+      if (timeline.status !== 'ready') throw new Error(JSON.stringify(timeline))
+      const found = timeline.topics.flatMap(topic => topic.lanes).find(l => l.id === keeper.id)!
+      return { segments: found.segments.map(seg => seg.reason ?? null), isHistoryComplete: found.isHistoryComplete }
+    }
+    expect(await lane()).toEqual({ segments: ['甲换了', null], isHistoryComplete: true })
+    await writeFile(join(historyDirOf(gone.id), '19990101T000000000Z.md'), '这不是一个版本文件\n')
+    expect((await detailOf(e, keeper.id, scopeAt(WS))).history).toEqual(during)
+    expect(await lane()).toEqual({ segments: ['甲换了', null], isHistoryComplete: true })
+  })
+
+  it('合并过别的记忆：被合并方到期清扫或在最近删除里彻底删除后，它的文件和历史都不在，保留方的历史文件和详情不变', async () => {
+    for (const via of ['maintain', 'hard-delete'] as const) {
+      const e = env()
+      const keeper = ws({ id: `mem_keeper_${via}`, name: `留下的 ${via}`, content: '甲一' })
+      const gone = ws({ id: `mem_gone_${via}`, name: `并进去的 ${via}`, content: '乙一' })
+      await e.store.create(keeper)
+      await e.store.create(gone)
+      await changeState(e, keeper, '甲二', '甲换了')
+      await changeState(e, gone, '乙二', '乙换了')
+      expect(await e.store.softDeleteUnlessSecret(gone, { at: scopeAt(WS), now: e.clock.now, mergedInto: { id: keeper.id, scopeKey: WS, as: 'merge' } })).toBe('deleted')
+      const before = { files: await historyFiles(keeper.id), detail: (await detailOf(e, keeper.id, scopeAt(WS))).history }
+      if (via === 'maintain') {
+        e.clock.now += RETENTION_MS + MINUTE
+        await e.store.maintain(scopeAt(WS))
+      } else ok(await e.run({ cmd: 'hard-delete', memoryId: gone.id, layer: scopeAt(WS) }))
+      expect(await e.store.get(gone.id, scopeAt(WS)), via).toBeUndefined()
+      expect(await historyFiles(gone.id), via).toEqual([])
+      expect({ files: await historyFiles(keeper.id), detail: (await detailOf(e, keeper.id, scopeAt(WS))).history }, via).toEqual(before)
+    }
+  })
+
+  it('已放过来的并入版本：「并入自」的名称遮盖过密钥', async () => {
+    const e = env()
+    const keeper = ws({ id: 'mem_keeper', name: '留下的', content: '甲一' })
+    await e.store.create(keeper)
+    const layer = layerOf((await e.store.locate(keeper.id, scopeAt(WS)))!)
+    const old = ws({ id: 'mem_old', name: `旧的 ${FAKE_SECRET.github}`, content: '乙一' })
+    await e.store.history.place(layer, keeper.id, { versionId: newVersionId(e.clock.now - MINUTE, []), record: old, extras: {}, startedAt: e.clock.now - 2 * MINUTE, endedAt: e.clock.now - MINUTE, kind: MERGED_VERSION, writes: [], mergedFrom: old.id, mergedFromScope: WS })
+    const [placed] = (await detailOf(e, keeper.id, scopeAt(WS))).history.versions
+    expect(placed!.mergedFrom).toEqual({ id: old.id, name: `旧的 ${SECRET_MASK}` })
+  })
+
+  it('并成版本：被替代方软删期间详情只多一版，并入自它、内容是它软删前的样子、结束时刻是去向记下的；它自己的历史不列', async () => {
+    const e = env()
+    const keeper = ws({ id: 'mem_keeper', name: '留下的', content: '甲一' })
+    const old = ws({ id: 'mem_old', name: '旧状态', content: '乙一' })
+    await e.store.create(keeper)
+    await e.store.create(old)
+    await changeState(e, keeper, '甲二', '甲换了')
+    await changeState(e, old, '乙二', '乙换了')
+    await changeState(e, old, '乙三', '乙又换了')
+    expect(await historyFiles(old.id)).toHaveLength(2)
+    const endedAt = e.clock.now - 30_000
+    expect(await e.store.softDeleteUnlessSecret(old, { at: scopeAt(WS), now: e.clock.now, mergedInto: { id: keeper.id, scopeKey: WS, as: 'version', endedAt } })).toBe('deleted')
+    const { versions } = (await detailOf(e, keeper.id, scopeAt(WS))).history
+    expect(versions.map(v => [v.reason, v.mergedFrom?.id ?? null])).toEqual([['', old.id], ['甲换了', null]])
+    expect(versions[0]!.endedAt).toBe(endedAt)
+    expect(ok(await e.run({ cmd: 'read-version', memoryId: keeper.id, layer: scopeAt(WS), versionId: versions[0]!.versionId })).version).toMatchObject({ status: 'found', content: '乙三' })
+  })
+
+  it('并成版本撞号：保留方上一版和那一版结束时刻相同、被替代方自己有一版恰好占着那个号；清扫前列出的号和读回的正文与清扫后的文件一致，再维护不多出文件', async () => {
+    const e = env()
+    const keeper = ws({ id: 'mem_keeper', name: '留下的', content: '甲一' })
+    const old = ws({ id: 'mem_old', name: '旧状态', content: '乙一' })
+    await e.store.create(keeper)
+    await e.store.create(old)
+    await changeState(e, keeper, '甲二', '甲换了')
+    const stateSince = (await e.store.get(keeper.id, scopeAt(WS)))!.stateSince!
+    const baseId = newVersionId(stateSince, [])
+    const oldLocated = (await e.store.locate(old.id, scopeAt(WS)))!
+    await e.store.history.write(layerOf(oldLocated), { versionId: baseId, record: { ...old, content: '乙更早' }, extras: {}, startedAt: stateSince - MINUTE, endedAt: stateSince, kind: STATE_CHANGE_VERSION, writes: [] })
+    expect(await historyFiles(old.id)).toEqual([`${baseId}.md`])
+    expect(await e.store.softDeleteUnlessSecret(old, { at: scopeAt(WS), now: e.clock.now, mergedInto: { id: keeper.id, scopeKey: WS, as: 'version', endedAt: stateSince } })).toBe('deleted')
+    const listed = async () => {
+      const { versions } = (await detailOf(e, keeper.id, scopeAt(WS))).history
+      return Promise.all(versions.map(async v => {
+        const read = ok(await e.run({ cmd: 'read-version', memoryId: keeper.id, layer: scopeAt(WS), versionId: v.versionId })).version!
+        return [v.versionId, v.mergedFrom?.id ?? null, read.status === 'found' ? read.content : read.status]
+      }))
+    }
+    const before = await listed()
+    expect(before.map(([, from, content]) => [from, content]).sort()).toEqual([[null, '甲一'], [old.id, '乙一']].sort())
     e.clock.now += RETENTION_MS + MINUTE
     await e.store.maintain(scopeAt(WS))
-    expect(await e.store.get(gone.id, scopeAt(WS))).toBeUndefined()
-    expect((await detailOf(e, keeper.id, scopeAt(WS))).history).toEqual(during)
+    expect(await e.store.get(old.id, scopeAt(WS))).toBeUndefined()
+    expect(await historyFiles(keeper.id)).toEqual(before.map(([id]) => `${id}.md`).sort())
+    expect(await listed()).toEqual(before)
+    await e.store.maintain(scopeAt(WS))
+    expect(await historyFiles(keeper.id)).toEqual(before.map(([id]) => `${id}.md`).sort())
+  })
+
+  it('并成版本：被替代方在最近删除里彻底删除，保留方的历史恰好多出它那一版，它的文件和历史都不在', async () => {
+    const e = env()
+    const keeper = ws({ id: 'mem_keeper', name: '留下的', content: '甲一' })
+    const old = ws({ id: 'mem_old', name: '旧状态', content: '乙一' })
+    await e.store.create(keeper)
+    await e.store.create(old)
+    await changeState(e, keeper, '甲二', '甲换了')
+    await changeState(e, old, '乙二', '乙换了')
+    expect(await e.store.softDeleteUnlessSecret(old, { at: scopeAt(WS), now: e.clock.now, mergedInto: { id: keeper.id, scopeKey: WS, as: 'version', endedAt: e.clock.now } })).toBe('deleted')
+    const before = await historyFiles(keeper.id)
+    ok(await e.run({ cmd: 'hard-delete', memoryId: old.id, layer: scopeAt(WS) }))
+    expect(await e.store.get(old.id, scopeAt(WS))).toBeUndefined()
+    expect(await historyFiles(old.id)).toEqual([])
+    const after = await historyFiles(keeper.id)
+    expect(after).toHaveLength(before.length + 1)
+    const { versions } = (await detailOf(e, keeper.id, scopeAt(WS))).history
+    expect(versions.filter(v => v.mergedFrom !== undefined).map(v => [`${v.versionId}.md`, v.mergedFrom!.id])).toEqual([[after.find(f => !before.includes(f)), old.id]])
+  })
+
+  it('并成版本后保留方从全局移到项目：项目里那份的详情不列那一版，到期后随被替代方删；清扫前撤销这次移动，又列出来，清扫后在全局那份名下', async () => {
+    for (const isUndone of [false, true]) {
+      const e = env()
+      const keeper = record({ id: `mem_keeper_${isUndone}`, name: `留下的 ${isUndone}`, content: '甲一' })
+      const old = record({ id: `mem_old_${isUndone}`, name: `旧状态 ${isUndone}`, content: '乙一' })
+      await e.store.create(keeper)
+      await e.store.create(old)
+      await changeState(e, keeper, '甲二', '甲换了')
+      expect(await e.store.softDeleteUnlessSecret(old, { at: GLOBAL, now: e.clock.now, mergedInto: { id: keeper.id, scopeKey: 'global', as: 'version', endedAt: e.clock.now } })).toBe('deleted')
+      const moved = ok(await e.run({ cmd: 'move-memory', memoryId: keeper.id, workspacePath: WS }))
+      const mergedOf = async (layer: Scope) => (await detailOf(e, keeper.id, layer)).history.versions.filter(v => v.mergedFrom !== undefined).map(v => v.mergedFrom!.id)
+      expect(await mergedOf(scopeAt(WS))).toEqual([])
+      if (isUndone) {
+        ok(await e.run({ cmd: 'undo', decisionId: moved.decisionId! }))
+        expect(await mergedOf(GLOBAL)).toEqual([old.id])
+      }
+      e.clock.now += RETENTION_MS + MINUTE
+      await e.store.maintain({ kind: 'visible', workspacePath: WS })
+      expect(await e.store.get(old.id, GLOBAL), String(isUndone)).toBeUndefined()
+      const placed = async (dir: string) => (await e.store.history.list({ dir, loc: { scope: 'global' } }, keeper.id)).versions.filter(v => v.mergedFrom !== undefined).map(v => v.mergedFrom)
+      expect(await placed(join(root, GLOBAL_DIR)), String(isUndone)).toEqual(isUndone ? [old.id] : [])
+      expect(await placed(join(root, workspaceDirName(WS))), String(isUndone)).toEqual([])
+    }
+  })
+
+  it('含疑似密钥的旧条目经「用新的替换旧的」并成版本后在最近删除里彻底删除：成功，不放那一版，它的文件、历史和快照里的副本都不在', async () => {
+    const e = env()
+    const suspected = 'api_key = TESTONLYqwertyuiop1234'
+    const keeper = ws({ id: 'mem_keeper', name: '留下的', content: '甲一' })
+    const old = ws({ id: 'mem_old', name: '旧状态', content: `连接用 ${suspected}` })
+    await e.store.create(keeper)
+    await e.store.create(old)
+    await changeState(e, old, `连接用 ${suspected}（新）`, '换了')
+    const [current, previous] = [(await e.store.get(keeper.id, scopeAt(WS)))!, (await e.store.get(old.id, scopeAt(WS)))!]
+    const { entry } = await e.decisions.upsert({ kind: 'missed-change', memoryIds: [old.id, keeper.id], summary: '体检报的', workspaces: [WS, WS], fingerprint: conflictFingerprint([previous, current]) }, e.clock.now)
+    const deps = { store: e.store, decisions: e.decisions, snapshots: e.snapshots, now: () => e.clock.now, instructions: noInstructions }
+    expect(await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'as-versions', current: keeper.id }, { workspacePath: WS }, deps)).toMatchObject({ kind: 'resolved' })
+    const before = await historyFiles(keeper.id)
+    ok(await e.run({ cmd: 'hard-delete', memoryId: old.id, layer: scopeAt(WS) }))
+    expect(await e.store.get(old.id, scopeAt(WS))).toBeUndefined()
+    expect(await historyFiles(old.id)).toEqual([])
+    expect(await historyFiles(keeper.id)).toEqual(before)
+    expect(JSON.stringify(await e.snapshots.list())).not.toContain(suspected)
   })
 
   it('保留方有过状态变化后把另一条并成版本：两版的号不同，各读回各自的正文；物理删除前后列出的和读回的都一样', async () => {
@@ -202,16 +362,16 @@ describe('read-version', () => {
     expect(ok(await fresh.run({ cmd: 'read-version', memoryId: 'mem_none', layer: scopeAt(WS), versionId: '20260101T000000000Z' })).version).toEqual({ status: 'missing', isComplete: true })
   })
 
-  it('读并进来的一版：被合并方软删期间读得到', async () => {
+  it('读并进来的一版：被替代方软删期间读得到它软删前的样子', async () => {
     const e = env()
     const keeper = ws({ id: 'mem_keeper' })
     const gone = ws({ id: 'mem_gone', content: '乙一' })
     await e.store.create(keeper)
     await e.store.create(gone)
     await changeState(e, gone, '乙二', '乙换了')
-    await e.store.softDeleteUnlessSecret(gone, { at: scopeAt(WS), now: e.clock.now, mergedInto: { id: keeper.id, scopeKey: WS, as: 'merge' } })
+    await e.store.softDeleteUnlessSecret(gone, { at: scopeAt(WS), now: e.clock.now, mergedInto: { id: keeper.id, scopeKey: WS, as: 'version', endedAt: e.clock.now } })
     const [merged] = (await detailOf(e, keeper.id, scopeAt(WS))).history.versions
-    expect(ok(await e.run({ cmd: 'read-version', memoryId: keeper.id, layer: scopeAt(WS), versionId: merged!.versionId })).version).toMatchObject({ status: 'found', content: '乙一' })
+    expect(ok(await e.run({ cmd: 'read-version', memoryId: keeper.id, layer: scopeAt(WS), versionId: merged!.versionId })).version).toMatchObject({ status: 'found', content: '乙二' })
   })
 
   it('版本标识不合写法：invalid-args；这一条不在：not-found', async () => {

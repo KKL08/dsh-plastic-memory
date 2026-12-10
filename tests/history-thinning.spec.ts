@@ -11,7 +11,7 @@ import { DAY_MS, type HistoryRetention } from '../src/retention.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
-import { STATE_CHANGE_VERSION, newVersionId, type HistoryLayer, type HistoryVersion } from '../src/storage/history.ts'
+import { STATE_CHANGE_VERSION, newVersionId, versionOfMerged, type HistoryLayer, type HistoryVersion } from '../src/storage/history.ts'
 import { GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -189,6 +189,48 @@ describe('疏化规则落到文件上（固定时钟）', () => {
     const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
     expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
     expect(await left(e, 'mem_s')).toEqual(['第 并入 0 版', ...all(1, 3), '第 并入 1 版', ...all(5, 7, 8, 9)])
+  })
+
+  it('放过来的那一版不删、不算第一版；recent 只留一版时它和最新的一版都在', async () => {
+    for (const retention of [THINNED, { mode: 'recent', keepRecent: 1 }] as const) {
+      const e = env()
+      const id = `mem_s_${retention.mode}`
+      await withChain(e, id)
+      const gone = pageAt('mem_old', '并成的', { status: 'deleted', deletedAt: at(950), stateSince: at(940), mergedInto: { id, scopeKey: 'global', as: 'version', endedAt: at(945) } })
+      await e.store.history.place(globalLayer(), id, versionOfMerged(gone))
+      await thinHistory(e.deps, GLOBAL, retention, NOW, log)
+      const kept = await left(e, id)
+      expect(kept, retention.mode).toContain('第 并成的 版')
+      expect(kept.at(-1), retention.mode).toBe('第 9 版')
+      // 它比第一版还早；不算第一版，第一版照常留着
+      if (retention.mode === 'thinned') expect(kept, retention.mode).toEqual(['第 并成的 版', ...all(1, 3, 5, 7, 8, 9)])
+      else expect(kept, retention.mode).toEqual(['第 并成的 版', '第 9 版'])
+    }
+  })
+
+  it('旧版本已搬过来的版本：详情原样列出、来源是原记忆、号就是文件名，疏化不删；之后另一条并成版本的撞号时换序号，清扫前后号一致', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const ended = at(945)
+    // 一份写了来源，一份没写来源（原样搬来的形态，记录 id 是原记忆的）
+    await e.store.history.place(globalLayer(), 'mem_s', version(pageAt('mem_old', '搬来甲'), ended, { mergedFrom: 'mem_old', mergedFromScope: 'global' }))
+    await e.store.history.place(globalLayer(), 'mem_s', version(pageAt('mem_old', '搬来乙'), at(944)))
+    const files = await versionFiles(globalDir(), 'mem_s')
+    const carried = async () => (await historyWithMerged(e.store, (await e.store.locate('mem_s', GLOBAL))!)).versions.filter(v => v.mergedFrom !== undefined).map(v => [`${v.versionId}.md`, v.mergedFrom, v.record.content])
+    expect((await carried()).sort()).toEqual([[`${newVersionId(at(944), [])}.md`, 'mem_old', '第 搬来乙 版'], [`${newVersionId(ended, [])}.md`, 'mem_old', '第 搬来甲 版']])
+    for (const retention of [THINNED, { mode: 'recent', keepRecent: 1 }] as const) {
+      await thinHistory(e.deps, GLOBAL, retention, NOW, log)
+      expect((await versionFiles(globalDir(), 'mem_s')).filter(f => files.includes(f) && (f.startsWith(newVersionId(ended, [])) || f.startsWith(newVersionId(at(944), []))))).toHaveLength(2)
+    }
+    // 另一条并成它的版本，结束时刻和搬来的那份撞号
+    await e.store.create(pageAt('mem_c', '并成的', { status: 'deleted', deletedAt: at(980), stateSince: at(940), mergedInto: { id: 'mem_s', scopeKey: 'global', as: 'version', endedAt: ended } }))
+    await e.store.maintain(GLOBAL)
+    const before = (await carried()).find(([, from]) => from === 'mem_c')!
+    expect(before[0]).toBe(`${newVersionId(ended, [])}-02.md`)
+    await e.store.maintain(GLOBAL)
+    expect(await e.store.get('mem_c', GLOBAL)).toBeUndefined()
+    expect(await versionFiles(globalDir(), 'mem_s')).toContain(before[0])
+    expect((await carried()).find(([, from]) => from === 'mem_c')).toEqual(before)
   })
 
   it('软删中的记忆的历史不动；同一层在用的照常疏化', async () => {

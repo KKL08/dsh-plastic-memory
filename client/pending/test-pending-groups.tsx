@@ -292,7 +292,7 @@ describe('待处理：各类卡', () => {
     const { gateway } = setup([unreadable])
     expect(screen.getByText('app/broken.md')).toBeInTheDocument()
     expect(screen.getByText(unreadable.kind === 'unreadable-file' ? unreadable.error : '')).toBeInTheDocument()
-    expect(screen.getByText('这个文件现在读不出来，里面的记忆不会带入对话。打开文件改好格式后，下次打开记忆页时这条提醒会消失，记忆恢复带入。')).toBeInTheDocument()
+    expect(screen.getByText('这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。这个范围开着记忆梦境的话，梦境也可能暂停到修好为止。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '打开文件' }))
     fireEvent.click(screen.getByRole('button', { name: /中显示/ }))
     await waitFor(() => { expect(gateway.opened).toEqual([{ path: '/m/app/broken.md' }, { path: '/m/app/broken.md', action: 'reveal' }]) })

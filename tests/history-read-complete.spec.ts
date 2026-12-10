@@ -1,13 +1,13 @@
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { FileVersionHistory, STATE_CHANGE_VERSION, layerOf, type HistoryLayer, type HistoryVersion } from '../src/storage/history.ts'
-import { historyWithMerged } from '../src/merged-history.ts'
-import { GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../src/storage/paths.ts'
+import { historyWithMerged, readHistoryVersion } from '../src/merged-history.ts'
+import { GLOBAL_DIR, HISTORY_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { commitChange } from '../src/commit-change.ts'
@@ -146,7 +146,7 @@ describe('连同并进来的一起读：读没读全', () => {
     expect(await e.store.softDeleteUnlessSecret(from, { at: scopeAt(from.workspacePath), now: e.now(), mergedInto })).toBe('deleted')
   }
 
-  it('自己和并进来的都读得全时为真；并进来的那条的历史里有解析不了的文件时整体读不全，读得出的照常给出', async () => {
+  it('被合并方的历史不列、不读：它的历史里有解析不了的文件时，保留方的历史仍读全，只有自己那一版', async () => {
     const e = env()
     const keeper = await withVersion(e, { name: '留下的' })
     const gone = await withVersion(e, { name: '并进去的', scope: 'workspace', workspacePath: WS })
@@ -154,11 +154,11 @@ describe('连同并进来的一起读：读没读全', () => {
     const located = () => e.store.locate(keeper.id, { kind: 'global' }).then(f => f!)
     const whole = await historyWithMerged(e.store, await located())
     expect(whole.isComplete).toBe(true)
-    expect(whole.versions).toHaveLength(2)
+    expect(whole.versions).toHaveLength(1)
     await putGarbage(wsDir(), gone.id)
-    const partial = await historyWithMerged(e.store, await located())
-    expect(partial.isComplete).toBe(false)
-    expect(partial.versions).toHaveLength(2)
+    const after = await historyWithMerged(e.store, await located())
+    expect(after.isComplete).toBe(true)
+    expect(after.versions).toHaveLength(1)
   })
 
   it('自己这份历史读不全：整体读不全', async () => {
@@ -177,6 +177,27 @@ describe('连同并进来的一起读：读没读全', () => {
     const listed = await historyWithMerged(e.store, (await e.store.locate(keeper.id, { kind: 'global' }))!)
     expect(listed.isComplete).toBe(false)
     expect(listed.versions.map(v => v.record.content)).toEqual(['第一版'])
+  })
+
+  it('全库有一个断掉的符号链接（记忆文件）：整体读不全；按版本标识找不到的那一版回 missing、读不全', async () => {
+    const e = env()
+    const keeper = await withVersion(e)
+    await mkdir(wsDir(), { recursive: true })
+    await symlink(join(root, '不存在的目标.md'), join(wsDir(), '断链.md'))
+    await writeFile(join(wsDir(), WORKSPACE_MARKER), WS)
+    const found = (await e.store.locate(keeper.id, { kind: 'global' }))!
+    expect((await historyWithMerged(e.store, found)).isComplete).toBe(false)
+    expect(await readHistoryVersion(e.store, found, '20991231T000000000Z')).toEqual({ kind: 'missing', isComplete: false })
+  })
+
+  it('记忆根下有缺标记的项目目录：整体读不全；点开头、没标记的目录（.git 这类）不算', async () => {
+    const e = env()
+    const keeper = await withVersion(e)
+    const located = async () => (await e.store.locate(keeper.id, { kind: 'global' }))!
+    await mkdir(join(root, '.git'), { recursive: true })
+    expect((await historyWithMerged(e.store, await located())).isComplete).toBe(true)
+    await mkdir(join(root, 'proj-without-marker'), { recursive: true })
+    expect((await historyWithMerged(e.store, await located())).isComplete).toBe(false)
   })
 })
 

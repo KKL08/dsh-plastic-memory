@@ -69,7 +69,7 @@ export interface ViewInput {
   memberCopies?: ReadonlyMap<string, LocatedRecord>
   /** 本进程正在给哪些条目生成处理建议（体检之后的后续段，按条目 id）；缺省没有。 */
   generatingSuggestions?: ReadonlySet<string>
-  /** 保留期（毫秒）：最近删除、模型改动的截止线和清除时刻按它算；缺省 RETENTION_MS。 */
+  /** 保留期（毫秒）：最近删除、模型改动的截止线和清除时刻按它算，待处理视图原样带上；缺省 RETENTION_MS。 */
   retentionMs?: number
   /** 待决账本这次没读全（open、settled 只是读到的那些）：待处理视图带上 isIncomplete。缺省读全了。 */
   isLedgerIncomplete?: boolean
@@ -278,6 +278,7 @@ export function buildPendingView(input: ViewInput): PendingView {
     version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)),
     dreamsDrafts: dreamsDraftCounts(input.settled),
     ...(input.isLedgerIncomplete === true ? { isIncomplete: true as const } : {}),
+    retentionMs: input.retentionMs ?? RETENTION_MS,
   }
 }
 
@@ -820,8 +821,15 @@ export function buildLibraryView(input: ViewInput): LibraryView {
       }),
     }))
     .filter(l => l.layer.kind === 'global' || l.items.length > 0)
+  // 同一个目录的同一种问题会从清单和各个作用域的读取各来一次（如记忆根是断链），按种类加路径只列一次
+  const issueKeys = new Set<string>()
   const directoryIssues = [...input.listingNotes, ...input.data.directoryNotes]
-    .filter(n => n.code !== 'dir-empty')
+    .filter((n) => {
+      const key = `${n.code}\n${n.path}`
+      if (n.code === 'dir-empty' || issueKeys.has(key)) return false
+      issueKeys.add(key)
+      return true
+    })
     .map(n => ({ code: n.code, path: n.path, ...(n.keys !== undefined ? { keys: n.keys } : {}), ...(n.keptPath !== undefined ? { keptPath: n.keptPath } : {}) }))
   const presentTypes = scopeGroups.flatMap(l => l.items.map(m => m.type))
   const typeLabelsOfView = typeLabels(input.registry, presentTypes)

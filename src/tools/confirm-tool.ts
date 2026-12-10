@@ -30,7 +30,7 @@ export function createConfirmTool(deps: ConfirmToolBindingDeps): ToolDefinition 
       + '\n每种发现能用的裁决：矛盾（conflict）可用 adopt 以外的全部裁决（记忆和指令文件之间的矛盾不能用 as-versions）；和指令文件里的规则矛盾（rule-conflict）可用 keep-left、keep-right、keep-both、dismiss、not-conflict、exception；'
       + '漏记的变化（missed-change）可用 as-versions、not-conflict、dismiss；依据已变（premise-changed）、例外（exception）、跨项目重复（cross-duplicate）、指令文件里规则的例外（rule-exception）只能 dismiss；'
       + '重要、等你定（important-pending）按它原来的发现种类裁决，带梦境方案的还能用 adopt 采纳方案。跨项目重复要提升时用 memory_promote。'
-      + '\n裁决的意思：keep-both 两边都留、不算冲突；not-conflict 确实不冲突；exception 记成例外；dismiss 忽略这条发现；as-versions 把旧状态那条并成 current 那条的历史版本，当前页保留，可撤销，current 填留作当前状态页的那条 id。'
+      + '\n裁决的意思：keep-both 两边都留、不算冲突；not-conflict 确实不冲突；exception 记成例外；dismiss 忽略这条发现；as-versions 用 current 那条替换旧状态那条：旧的那条进最近删除、不再带入对话，可撤销；它不含疑似密钥时留作 current 的历史版本；current 填留作当前状态页的那条 id。'
       + '\n左右约定：两条记忆之间，left、right 分别是待处理发现里 memoryIds 的第一、第二条；keep-left 保留第一条并删除第二条，keep-right 保留第二条并删除第一条。'
       + '记忆和指令文件之间，keep-left 保留记忆且不改指令文件，keep-right 删除记忆且不改指令文件。as-versions 只适用于两条不同的记忆。选错会误删记忆，判断要谨慎。'
       + '裁决会被记住，依据不变时体检沿用结论；裁决删除前会自动快照（含高危密钥的记忆直接清除，不能恢复）。拿不准时先用 memory_source 回查双方的原始出处；和指令文件的矛盾，核对指令文件现在的内容即可。',
