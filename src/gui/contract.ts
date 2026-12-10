@@ -1212,6 +1212,22 @@ export type DreamsOverview = z.infer<typeof dreamsOverviewSchema>
 export const DREAMS_RUN_STATES = ['never', 'running', 'completed', 'yielded', 'failed', 'lost', 'model-unavailable', 'unknown'] as const
 export type DreamsRunState = (typeof DREAMS_RUN_STATES)[number]
 
+/**
+ * 记忆梦境这次没做完、或模型用不了的原因（梦境记录、账本批次条目、体检视图、运行报告共用）。字段全是开放字符串：
+ * 以后版本加的 kind、code 这一版照样读进来，界面认不出的按通用说法写。不复用 checkupCauseSchema，它的 kind 是封闭枚举，
+ * 旧版读到不认识的 kind 整条解析失败。
+ * - step：出错时在跑的步骤名，第一步之前出的错没有；kind：model-error 模型调用出错，no-model 解析不出模型，error 其余；
+ * - hostCode：宿主给的错误码，只在模型调用出错时有；code：插件自己认得的原因码；message：原话（已遮盖、截短）。
+ */
+export const dreamsCauseSchema = z.object({
+  step: z.string().optional(),
+  kind: z.string(),
+  hostCode: z.string().optional(),
+  code: z.string().optional(),
+  message: z.string().optional(),
+})
+export type DreamsCause = z.infer<typeof dreamsCauseSchema>
+
 /** 模型回退：选的模型用不了，这次改用自动体检的模型（checkup）或宿主默认模型（default）。 */
 const modelFallbackSchema = z.object({ to: z.enum(['checkup', 'default']), reason: z.string() })
 
@@ -1231,6 +1247,8 @@ export const scopeDreamsSchema = z.object({
     usageTokens: z.number().nonnegative().optional(),
     modelFallback: modelFallbackSchema.optional(),
     failureCount: z.number().int().positive().optional(),
+    /** 最近一次运行没做完或模型用不了的原因（见 dreamsCauseSchema）；只在取自上次结果的那几种状态上有。 */
+    cause: dreamsCauseSchema.optional(),
   }),
   hasReviewTail: z.literal(true).optional(),
 })
@@ -1277,6 +1295,8 @@ export const dreamsRunReportSchema = z.object({
   at: z.number(),
   state: z.string(),
   stopReason: z.string().optional(),
+  /** 中途停下的具体原因（见 dreamsCauseSchema），只在 partial 且记下了原因时有。 */
+  stopCause: dreamsCauseSchema.optional(),
   undoneAt: z.number().optional(),
   /** 整次撤销执行过但还有回执留着（撤不了的跳过了）：state 不写 undone，剩下的照常能撤；界面写明上次整批撤销没撤完。 */
   isUndoIncomplete: z.literal(true).optional(),
@@ -1298,7 +1318,16 @@ export const dreamsRunReportSchema = z.object({
     olderBoundAt: z.number().optional(),
     /** 和直接做了的同一套撤销资格（见 RUN_BLOCK_REASONS）。 */
     ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: runBlockReasonSchema.optional(),
+    /** 这一组还在的回执逐条改了什么，按回执顺序，写法同 changes[].details；组撤完了没有。 */
+    details: z.array(changeDetailSchema).optional(),
+    /** 这一组回执实际改动的记忆 id（还在的和撤过的都算），按顺序去重；改动数按它算。 */
+    targets: z.array(z.string()).optional(),
   })),
+  /**
+   * 经梦境撤销撤成的回执（单撤、整批撤），按组合并，写法同 changes：成组的整组一项、op 是组里第一条，ops 是这一项全部回执的 op。
+   * 处理矛盾的组、下钻补上的、稿和回看补记写下的、回执还在条目上的不在这里。
+   */
+  undoneChanges: z.array(z.object({ op: z.string(), ops: z.array(z.string()), memoryId: z.string(), kind: z.string(), group: z.string().optional() })).optional(),
   indexOps: z.number().int().nonnegative(),
   indexTopics: z.array(z.string()).optional(),
   drill: z.object({
