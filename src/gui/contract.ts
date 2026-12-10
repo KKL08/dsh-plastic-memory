@@ -16,6 +16,9 @@ export {
   HISTORY_RETENTION_DEFAULTS, HISTORY_RETENTION_MODES, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionDays, type HistoryRetentionMode,
 } from '../retention.ts'
 
+/** memory_search 的 topic 传它列出全部主题（与执行器同一个取值）：对话卡据此把这次调用写成「查看了主题目录」。 */
+export { ALL_TOPICS } from '../contract-codes.ts'
+
 /** 密钥遮盖（缺省与注入、视图同一套规则），浏览器半侧给对话卡里来自工具参数的文字用（带 severity: 'suspected'）。 */
 export { maskSecrets, maskSecretSurface, type MaskOptions } from '../secrets.ts'
 

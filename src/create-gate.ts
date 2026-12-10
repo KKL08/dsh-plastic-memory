@@ -22,7 +22,17 @@ export const COMMON_TERM_RATIO = 0.1
 export const SIMILAR_SUMMARY_LIMIT = 120
 
 /** 返回给模型的一条相近记忆：名称、摘要已遮盖并截取。 */
-export interface SimilarMemory { id: string; name: string; summary: string; scope: 'global' | 'workspace' }
+export interface SimilarMemory {
+  id: string
+  name: string
+  summary: string
+  scope: 'global' | 'workspace'
+  /**
+   * 所在主题（name 是显示名，topicDisplayName）：只由 memory_save 的执行器在新建成功后按主题索引填，新建闸和成组接受不填；
+   * 在「未整理」里、不在索引里、那个作用域的索引读不出时没有。
+   */
+  topic?: { scope: 'global' | 'workspace'; name: string }
+}
 /** 闸只拒绝近乎逐字重复；通过时附相近列表。 */
 export type CreateGateOutcome =
   | { kind: 'duplicate'; existing: SimilarMemory }
@@ -148,5 +158,5 @@ export async function runCreateGate(
 export function similarGuide(isFromSubagent: boolean): string {
   return isFromSubagent
     ? '和其中某条是同一件事时，在回复里向委派方说明（带上 id）。'
-    : '和其中某条是同一件事的新情况时，对那条用 action=update 并声明 change；是相关的另一件事（比如这条决定改变了某个项目的现状），对新记忆再调一次 update：只传 id、sourceMode 和 related 挂上去，或只传 id、sourceMode 和 topic 归到那条所在的主题；无关的不用处理。'
+    : '和其中某条是同一件事的新情况时，对那条用 action=update 并声明 change；是相关的另一件事（比如这条决定改变了某个项目的现状），对新记忆再调一次 update：只传 id、sourceMode 和 related 挂上去，或只传 id、sourceMode 和 topic 归到那条所在的主题（主题名见那条末尾）；无关的不用处理。'
 }

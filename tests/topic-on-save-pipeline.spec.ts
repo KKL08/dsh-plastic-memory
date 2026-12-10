@@ -16,15 +16,15 @@ import { SAVE_TOPIC_ABOUT_DESCRIPTION, SAVE_TOPIC_DESCRIPTION, createSaveTool } 
 import { executeUndo } from '../src/tools/undo.ts'
 import { executeSearch, type SearchToolDeps } from '../src/tools/search.ts'
 import { scopeAt } from '../src/scope.ts'
-import { workspaceDirName } from '../src/storage/paths.ts'
+import { GLOBAL_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import { OpJournal } from '../src/storage/op-journal.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
 import { UNSORTED_TITLE, memberLine, readIndex } from '../src/topic-index.ts'
 import { maskSecrets } from '../src/secrets.ts'
-import { GATE_CANDIDATE_WINDOW } from '../src/create-gate.ts'
+import { GATE_CANDIDATE_WINDOW, similarGuide } from '../src/create-gate.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
-import type { WarningCode } from '../src/contract-codes.ts'
+import { ALL_TOPICS, type WarningCode } from '../src/contract-codes.ts'
 import {
   NEAREST_TOPICS_HINT, NEAREST_TOPICS_LEAD, TOPIC_ABOUT_ALONE_TEXT, TOPIC_ABOUT_IGNORED_TEXT, TOPIC_CREATED_LEAD, TOPIC_DEFERRED_SUBAGENT_TEXT,
   TOPIC_FULL_LEAD, TOPIC_INVALID_LEAD, TOPIC_NAME_PROBLEM_TEXT, TOPIC_NOT_INDEXED_TEXT, TOPIC_ONLY_IGNORED_LEAD, TOPIC_PENDING_TEXT, TOPIC_PLACED_UNSORTED,
@@ -34,7 +34,7 @@ import { candidate, record } from './helpers/record.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { userTurnLog } from './helpers/session-log.ts'
 import { indexTree } from './helpers/topic-index.ts'
-import { writeTopicIndex } from './helpers/topic-fixture.ts'
+import { breakTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
 import { applied, entryOf, membersOf, placement } from './helpers/topic-placement.ts'
 
 // 保存时归主题：经真实的保存管线，落在真实文件表、操作日志和 .state 侧表上。
@@ -590,6 +590,60 @@ describe('按名字认主题：保存和检索一致', () => {
     expect(found.browse?.sections.map(s => [s.topic.scope, s.topic.name])).toEqual([['workspace', '发布']])
     expect(found.browse?.sections.flatMap(s => s.rows.map(row => row.id))).toEqual([r.record.id, 'mem_b'])
   })
+
+  /** 三个显示名和主题名不同的主题：尖括号、连续空白、手改出来叫「未整理」的；再加一个普通的。 */
+  async function displayNamed(e: Env) {
+    for (const id of ['mem_a', 'mem_b', 'mem_c', 'mem_d', 'mem_e']) await e.store.create(ws({ id, name: `${id} 名称`, content: `${id} 正文` }))
+    await writeTopicIndex(dir(), [
+      { name: 'List<T> 用法', members: ['mem_a'] },
+      { name: '发版  流程', members: ['mem_b'] },
+      { name: UNSORTED_TITLE, members: ['mem_c'] },
+      { name: '普通', members: ['mem_d'] },
+    ], ['mem_e'])
+  }
+  const searchDeps = (e: Env): SearchToolDeps => ({
+    store: e.store, registry, now: () => e.clock.now,
+    host: { contextOf: async () => ({ workspacePath: WS, session: { id: 'sess-1', lastSeq: 1 } }) },
+  })
+  /** 本项目主题目录里除「未整理」以外的显示名，取自 memory_search 传 * 的结果。 */
+  const shownNames = async (e: Env) =>
+    (await executeSearch({ topic: ALL_TOPICS, scope: 'workspace' }, fakeExec(), searchDeps(e))).catalog!.filter(t => t.name !== UNSORTED_TITLE).map(t => t.name)
+
+  it('从 memory_search 列出的主题目录里原样抄显示名去新建：都归进对应的现有主题，主题数不变，结果里没有新建主题', async () => {
+    const e = env()
+    await displayNamed(e)
+    const names = await shownNames(e)
+    expect(names).toEqual(['List＜T＞ 用法', '发版 流程', `${UNSORTED_TITLE}（同名主题）`, '普通'])
+    const before = Object.keys((await e.store.readIndex(at()))!.pages).length
+    const placedIn: Record<string, string> = {}
+    for (const [i, name] of names.entries()) {
+      const r = saved(await e.save({ name: `新的第 ${i} 条`, content: `新内容 ${i}`, topic: name }))
+      expect(topicCodes(r.warnings)).toEqual([])
+      placedIn[r.record.id] = name
+    }
+    expect(Object.keys((await e.store.readIndex(at()))!.pages).length).toBe(before)
+    const where = await placement(dir())
+    const ids = Object.keys(placedIn)
+    expect(ids.map(id => where[id])).toEqual([['List<T> 用法'], ['发版  流程'], [UNSORTED_TITLE], ['普通']])
+    // 新的那条排在原有成员前面：确实进了那一页，不是另建一页同名的
+    expect(await membersOf(dir(), 'List<T> 用法')).toEqual([ids[0], 'mem_a'])
+    expect(await membersOf(dir(), '发版  流程')).toEqual([ids[1], 'mem_b'])
+  })
+
+  it('只改主题的 update 填显示名：挪进对应的现有主题，不新建', async () => {
+    const e = env()
+    await displayNamed(e)
+    const names = await shownNames(e)
+    const before = Object.keys((await e.store.readIndex(at()))!.pages).length
+    const r = updated(await bare(e, 'mem_e', { topic: names[0] }))
+    expect(topicCodes(r.warnings)).toEqual([])
+    expect(await membersOf(dir(), 'List<T> 用法')).toEqual(['mem_e', 'mem_a'])
+    updated(await bare(e, 'mem_d', { topic: names[1] }))
+    expect(await membersOf(dir(), '发版  流程')).toEqual(['mem_d', 'mem_b'])
+    updated(await bare(e, 'mem_a', { topic: names[2] }))
+    expect((await placement(dir())).mem_a).toEqual([UNSORTED_TITLE])
+    expect(Object.keys((await e.store.readIndex(at()))!.pages).length).toBe(before)
+  })
 })
 
 describe('工具层', () => {
@@ -605,6 +659,7 @@ describe('工具层', () => {
     const tool = createSaveTool(toolDeps(env()))
     const schema = tool.parameters as unknown as { required?: string[]; properties: Record<string, { type?: string; description?: string }> }
     expect(schema.properties.topic).toEqual({ type: 'string', description: SAVE_TOPIC_DESCRIPTION })
+    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/^这条记忆归哪个主题，填主题名：开头主题目录、memory_search 结果里显示的主题名都可以原样填，memory_search 的 topic 传 \* 能列出全部主题。和现有主题的名字、显示名或曾用名相同就归进去，比较时去掉首尾空白、不分大小写；没有就新建这个主题。/)
     expect(schema.properties.topicAbout).toEqual({ type: 'string', description: SAVE_TOPIC_ABOUT_DESCRIPTION })
     expect(schema.required ?? []).not.toContain('topic')
     expect(schema.required ?? []).not.toContain('topicAbout')
@@ -626,5 +681,87 @@ describe('工具层', () => {
     expect(renderSaveResult(full)).toContain(TOPIC_FULL_LEAD)
     const placed = await executeSave({ action: 'create', type: 'preference', scope: 'workspace', name: '语气', summary: '语气', content: '回复时语气平和', sourceMode: 'user-explicit', force: true, topic: '回复语言' }, fakeExec(), toolDeps(e))
     expect((await membersOf(dir(), '回复语言'))![0]).toBe(saved(placed).record.id)
+  })
+
+  const globalDir = () => join(root, GLOBAL_DIR)
+  const createArgs = (partial: object = {}) => ({ action: 'create' as const, type: 'knowledge', scope: 'workspace' as const, name: '新条', summary: '新摘要', content: 'quokka 新的一条说明', sourceMode: 'user-explicit' as const, force: true, ...partial })
+
+  /** 相近记忆分在四处：项目主题（名字带尖括号和连续空白）、项目「未整理」、不在任何索引页、全局主题。正文都带 quokka。 */
+  async function spread(e: Env) {
+    await e.store.create(ws({ id: 'mem_list', name: 'List 用法', summary: '泛型列表的写法', content: 'quokka 泛型列表的写法' }))
+    await e.store.create(ws({ id: 'mem_loose', name: '零散', summary: '零散的一条', content: 'quokka 零散的一条' }))
+    await e.store.create(ws({ id: 'mem_free', name: '没进索引', summary: '没进索引的一条', content: 'quokka 没进索引的一条' }))
+    await e.store.create(record({ id: 'mem_g', scope: 'global', name: '回复语言', summary: '回复一律用中文', content: 'quokka 回复一律用中文' }))
+    await writeTopicIndex(dir(), [{ name: 'List<T>  用法', members: ['mem_list'] }], ['mem_loose'])
+    await writeTopicIndex(globalDir(), [{ name: '沟通习惯', members: ['mem_g'] }])
+  }
+  const lineOf = (text: string, id: string) => text.split('\n').find(line => line.startsWith(`- ${id}「`))
+
+  it('新建成功时相近清单每条带所在主题：项目、全局各标作用域，主题名是显示名；「未整理」里的、不在索引里的不标', async () => {
+    const e = env()
+    await spread(e)
+    const r = saved(await executeSave(createArgs(), fakeExec(), toolDeps(e)))
+    const byId = new Map((r.similar ?? []).map(s => [s.id, s]))
+    expect([...byId.keys()].sort()).toEqual(['mem_free', 'mem_g', 'mem_list', 'mem_loose'])
+    expect(byId.get('mem_list')!.topic).toEqual({ scope: 'workspace', name: 'List＜T＞ 用法' })
+    expect(byId.get('mem_g')!.topic).toEqual({ scope: 'global', name: '沟通习惯' })
+    expect(byId.get('mem_loose')!.topic).toBeUndefined()
+    expect(byId.get('mem_free')!.topic).toBeUndefined()
+    const text = renderSaveResult(r)
+    expect(lineOf(text, 'mem_list')).toBe('- mem_list「List 用法」：泛型列表的写法 · 主题：本项目「List＜T＞ 用法」')
+    expect(lineOf(text, 'mem_g')).toBe('- mem_g「回复语言」（全局）：回复一律用中文 · 主题：全局「沟通习惯」')
+    expect(lineOf(text, 'mem_loose')).toBe('- mem_loose「零散」：零散的一条')
+    expect(lineOf(text, 'mem_free')).toBe('- mem_free「没进索引」：没进索引的一条')
+    // 清单后面的引导指向行末的主题名
+    expect(text.endsWith(similarGuide(false))).toBe(true)
+    expect(similarGuide(false)).toContain('或只传 id、sourceMode 和 topic 归到那条所在的主题（主题名见那条末尾）；')
+    expect(similarGuide(true)).toBe('和其中某条是同一件事时，在回复里向委派方说明（带上 id）。')
+  })
+
+  it('手改索引的两种情形：同一条列在两页时标先出现的那页；手改出来叫「未整理」的主题标成带「（同名主题）」的显示名', async () => {
+    const e = env()
+    await spread(e)
+    await e.store.create(ws({ id: 'mem_twice', name: '两页都有', summary: '两页都列着的一条', content: 'quokka 两页都列着的一条' }))
+    await e.store.create(ws({ id: 'mem_named', name: '手改主题', summary: '手改主题里的一条', content: 'quokka 手改主题里的一条' }))
+    await writeTopicIndex(dir(), [
+      { name: 'List<T>  用法', members: ['mem_list'] },
+      { name: '先出现', members: ['mem_twice'] },
+      { name: '后出现', members: ['mem_twice'] },
+      { name: UNSORTED_TITLE, members: ['mem_named'] },
+    ], ['mem_loose'])
+    const r = saved(await executeSave(createArgs(), fakeExec(), toolDeps(e)))
+    const text = renderSaveResult(r)
+    expect(lineOf(text, 'mem_twice')).toBe('- mem_twice「两页都有」：两页都列着的一条 · 主题：本项目「先出现」')
+    expect(lineOf(text, 'mem_named')).toBe(`- mem_named「手改主题」：手改主题里的一条 · 主题：本项目「${UNSORTED_TITLE}（同名主题）」`)
+  })
+
+  it('相近记忆所在作用域的主题索引读不出：照常保存，那个作用域的行不带主题，其余照旧', async () => {
+    const e = env()
+    await spread(e)
+    await breakTopicIndex(globalDir())
+    const r = saved(await executeSave(createArgs(), fakeExec(), toolDeps(e)))
+    const text = renderSaveResult(r)
+    expect(lineOf(text, 'mem_g')).toBe('- mem_g「回复语言」（全局）：回复一律用中文')
+    expect(lineOf(text, 'mem_list')).toBe('- mem_list「List 用法」：泛型列表的写法 · 主题：本项目「List＜T＞ 用法」')
+  })
+
+  it('相近清单为空、疑似重复、拒绝时：结果文字和原来的写法一样，不带主题', async () => {
+    const e = env()
+    await spread(e)
+    const alone = saved(await executeSave(createArgs({ name: 'xyzzy', summary: 'plugh', content: 'xyzzy plugh' }), fakeExec(), toolDeps(e)))
+    expect(alone.similar).toBeUndefined()
+    expect(renderSaveResult(alone)).toBe(`已保存记忆 ${alone.record.id}（knowledge，workspace）。下个会话注入；本会话若触发上下文压缩，压缩后即生效。界面已向用户展示这次保存。`)
+    const dup = await executeSave(createArgs({ name: 'List 用法', summary: '泛型列表的写法', content: 'quokka 泛型列表的写法', force: undefined }), fakeExec(), toolDeps(e))
+    expect(dup.kind).toBe('duplicate-suspected')
+    expect(renderSaveResult(dup)).toBe([
+      '和已有记忆「List 用法」（mem_list）几乎一样，未保存。那条的摘要：泛型列表的写法',
+      '按情况选一条路：',
+      '- 同一件事又被提到：对 mem_list 用 action=update、change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',
+      '- 多了细节或值变了：对 mem_list 用 action=update，按改动性质填 change（值变了填 state-change）。',
+      '- 确实是另一件事：在这次 create 上加 force: true 重发。',
+    ].join('\n'))
+    const rejected = await executeSave(createArgs({ type: 'no-such-type' }), fakeExec(), toolDeps(e))
+    expect(rejected.kind).toBe('rejected')
+    expect(renderSaveResult(rejected)).toBe(`未保存：${(rejected as Extract<PipelineResult, { kind: 'rejected' }>).reason}`)
   })
 })

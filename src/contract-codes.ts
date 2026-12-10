@@ -344,3 +344,9 @@ export const DIALOGUE_NOTE_CODES = [
   'dialogue-search-limit',    // 连续检索次数已用完
 ] as const
 export type DialogueNoteCode = (typeof DIALOGUE_NOTE_CODES)[number]
+
+/**
+ * memory_search 的 topic 传这个值（去首尾空白后）、不带 query 和 types 时列出范围内的全部主题，不列记忆；带了 query 或 types 时按没传 topic 检索。
+ * 选一个符号：真实主题名几乎不会叫它，工具说明里写一次就够。它仍是合法的主题名，库里真有叫它的主题时也照样列目录（目录里看得到那个主题）。
+ */
+export const ALL_TOPICS = '*'

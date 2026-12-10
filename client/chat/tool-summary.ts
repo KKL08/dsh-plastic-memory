@@ -5,7 +5,7 @@
  * 「搜到几条」只能从 `src/tools/*` 的结果文本里读；那几句是服务端的中文定稿，改了要同步这里的正则。
  * 其余工具的摘要只看参数。
  */
-import { maskSecretSurface, type MemoryCard } from '../../src/gui/contract.ts'
+import { ALL_TOPICS, maskSecretSurface, type MemoryCard } from '../../src/gui/contract.ts'
 import { baseName } from '../path.ts'
 import type { LocaleKey } from '../locales.ts'
 
@@ -98,9 +98,10 @@ function historyGiven(text: string): number | undefined {
 }
 
 /**
- * memory_search 按参数分五种用法，判定顺序同服务端：给了 id 是列历史或读一版，其次有关键词是检索（可带 topic、types），
- * 再次只给 topic 是按主题浏览，只给 types 是按类型列。结果只说「列出 / 搜到 N 条」，参数错、找不到、读不全时不说找到了什么。
+ * memory_search 按参数分六种用法，判定顺序同服务端：给了 id 是列历史或读一版，其次有关键词是检索（可带 topic、types），
+ * 再次只给 topic 是按主题浏览（只给 * 是查看主题目录），只给 types 是按类型列。结果只说「列出 / 搜到 N 条」，参数错、找不到、读不全时不说找到了什么。
  * 给了 topic 时服务端只查记忆；其余情况下 source 为 dialogue 是只搜过往对话，不数条数（原话没查成、改查了记忆时除外）。
+ * topic 是 * 又配了 query 或 types 时，服务端按没传 topic 检索，这里也一样。
  */
 function searchSummary(args: Args, resultText: string | null): Summary {
   const id = str(args.id)
@@ -119,7 +120,10 @@ function searchSummary(args: Args, resultText: string | null): Summary {
     return { key: count === 1 ? `chat.tool.search.history.${kind}.one` : `chat.tool.search.history.${kind}`, params: { id, count } }
   }
   const query = str(args.query)
-  const topic = str(args.topic).trim()
+  const types = list(args.types).filter((type): type is string => typeof type === 'string' && type !== '')
+  const given = str(args.topic).trim()
+  const topic = given === ALL_TOPICS && (query.trim() !== '' || types.length > 0) ? '' : given
+  if (query.trim() === '' && topic === ALL_TOPICS) return { key: resultText === null ? 'chat.tool.search.catalog.running' : 'chat.tool.search.catalog.done' }
   if (query.trim() === '' && topic !== '') {
     if (resultText === null) return { key: 'chat.tool.search.topic.running', params: { topic } }
     const count = countBrowseRows(resultText)
@@ -132,7 +136,6 @@ function searchSummary(args: Args, resultText: string | null): Summary {
     const isNoHit = resultText.split('\n').includes('过往对话里没有找到。')
     return { key: isNoHit ? 'chat.tool.search.dialogue.none' : 'chat.tool.search.dialogue.done', params: { query } }
   }
-  const types = list(args.types).filter((type): type is string => typeof type === 'string' && type !== '')
   if (query.trim() === '' && types.length > 0) {
     if (resultText === null) return { key: 'chat.tool.search.types.running', types }
     const count = countSearchHits(resultText)

@@ -32,9 +32,9 @@ export const SEARCH_SOURCE_PARAMETER = {
 } as const
 
 /** 按主题浏览与主题内关键词检索的工具说明。 */
-export const SEARCH_TOPIC_DESCRIPTION = '用 topic 按主题看记忆：只给 topic 时按主题索引的顺序列出这个主题下的记忆，每条带 id、名称、摘要、标签和文件路径，不含正文；同时给 query 时在这个主题里按关键词查。两种用法都用 limit 控制每页条数、offset 翻页。检索结果的头行标出每条记忆所属的主题；不传 topic 时没搜到或命中弱，结果末尾附当下的主题目录。'
+export const SEARCH_TOPIC_DESCRIPTION = '用 topic 按主题看记忆：只给 topic 时按主题索引的顺序列出这个主题下的记忆，每条带 id、名称、摘要、标签和文件路径，不含正文；同时给 query 时在这个主题里按关键词查。两种用法都用 limit 控制每页条数、offset 翻页。检索结果的头行标出每条记忆所属的主题；不传 topic 时没搜到或命中弱，结果末尾附当下的主题目录。topic 传 * 列出全部主题。'
 /** 主题参数只选记忆，兼容曾用名。 */
-export const SEARCH_TOPIC_PARAMETER = { type: 'string', description: '主题名或曾用名；传「未整理」看还没归入任何主题的记忆。只给 topic 时按主题索引的顺序列出成员，同时给 query 时在这个主题里按关键词查，都用 limit、offset 翻页。只查记忆，source 不传或设为 memory' } as const
+export const SEARCH_TOPIC_PARAMETER = { type: 'string', description: '主题名或曾用名；传「未整理」看还没归入任何主题的记忆。只传 * 列出范围内的全部主题（名字、条数、说明），不列记忆；同时给了 query 或 types 时按没传 topic 检索。只给 topic 时按主题索引的顺序列出成员，同时给 query 时在这个主题里按关键词查，都用 limit、offset 翻页。只查记忆，source 不传或设为 memory' } as const
 /** 分页起点以结果给出的 offset 为准。 */
 export const SEARCH_OFFSET_PARAMETER = { type: 'number', description: '跳过前面多少条，填 0 或正整数，缺省 0。关键词检索、按类型列出和按主题浏览都可以翻页，结果里会给下一页的 offset；原话不翻页，只查原话时不传，两者都查时第二页起只翻记忆' } as const
 

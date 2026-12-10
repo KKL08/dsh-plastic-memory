@@ -33,7 +33,7 @@ import { exposedPath, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { executeHistorySearch, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
-import { WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
+import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
 import { finalizeSearch, readPrunerThreshold, searchBudgetFor, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
 
 /** memory_search 运行时需要的会话上下文，由宿主会话适配器的 contextOf 提供。 */
@@ -365,7 +365,7 @@ export function memoryPageNote(page: MemoryPage, shown: number): string | undefi
  * 把命中结果渲染成给模型看的一段文本：有说明先写说明，再列命中（头行末尾带文件绝对路径）。纯函数。
  * 节选条目在头行路径前标字数，路径保持在行末；有节选条目时开头说明最后接节选说明。
  */
-export function renderSearchResult(result: { hits: SearchHit[]; note?: string; moreNote?: string; budgetNote?: string; quoteNote?: string; dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; history?: HistoryListing; version?: HistoryVersionInfo; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse }): string {
+export function renderSearchResult(result: { hits: SearchHit[]; note?: string; moreNote?: string; budgetNote?: string; quoteNote?: string; dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; history?: HistoryListing; version?: HistoryVersionInfo; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse; isTopicCatalog?: boolean }): string {
   if (result.history !== undefined) {
     const h = result.history
     return [
@@ -391,7 +391,7 @@ export function renderSearchResult(result: { hits: SearchHit[]; note?: string; m
   const excerptNote = result.hits.some(h => h.isExcerpt) ? EXCERPT_NOTE : undefined
   const matched = result.matchedTopics?.length ? `匹配的主题：${result.matchedTopics.map(r => `${TOPIC_SCOPE_LABEL[r.scope]}「${r.name}」（${r.count} 条）`).join('、')}。` : undefined
   const head = [matched, result.note, result.moreNote, result.budgetNote, excerptNote, result.quoteNote, result.topicNote].filter(Boolean).join('\n')
-  if (blocks.length === 0 && ![result.note, result.moreNote, excerptNote, result.quoteNote].some(Boolean)) blocks.push('没有匹配的记忆。')
+  if (blocks.length === 0 && result.isTopicCatalog !== true && ![result.note, result.moreNote, excerptNote, result.quoteNote].some(Boolean)) blocks.push('没有匹配的记忆。')
   if (head !== '') blocks.unshift(head)
   if (result.catalog !== undefined) blocks.push(['当下的主题目录（用 topic 参数传主题名可以列出某个主题下的全部记忆）：', ...result.catalog.map(r => `- ${topicRefLine(r)}`)].join('\n'))
   return blocks.join('\n\n')
@@ -441,7 +441,7 @@ async function executeMemorySearch(
   deps: SearchToolDeps,
   run: SearchRun,
   onListed?: (listed: MemoryListing) => void,
-): Promise<{ hits: SearchHit[]; note?: string; noteCode?: SearchNoteCode; moreNote?: string; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse } & SearchDraft> {
+): Promise<{ hits: SearchHit[]; note?: string; noteCode?: SearchNoteCode; moreNote?: string; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse; isTopicCatalog?: boolean } & SearchDraft> {
   const a = args
   const context = await deps.host.contextOf(exec)
   const { workspacePath, session } = context
@@ -473,6 +473,10 @@ async function executeMemorySearch(
   const offset = a.offset ?? 0
   const labels = topics.unreadable.map(scope => TOPIC_SCOPE_LABEL[scope]).join('、')
   const unreadableNote = labels === '' ? undefined : `这次读不到${labels}的主题索引，这部分记忆不带主题信息。`
+  // 只传 * 列目录（带了 query 或 types 的 * 在 searchOutcome 里已经去掉）：不分页、不列记忆、不计召回
+  if (isTopic && a.topic!.trim() === ALL_TOPICS) {
+    return { hits: [], isTopicCatalog: true, ...(catalog.length > 0 ? { catalog } : {}), ...(unreadableNote !== undefined ? { topicNote: unreadableNote } : {}) }
+  }
   if (isTopic && topics.browsed!.length === 0) {
     const name = injectionText(maskSecrets(a.topic!.trim()))
     return topics.unreadable.length > 0
@@ -697,6 +701,11 @@ export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps
 }
 
 async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, run: SearchRun): Promise<SearchOutcome> {
+  // * 读作「全部主题」：配了 query 或 types 就是在全部主题里查，先去掉 topic 再校验，source 照没传 topic 的规则放行
+  if (args.topic?.trim() === ALL_TOPICS && ((args.query ?? '').trim() !== '' || (args.types?.length ?? 0) > 0)) {
+    const { topic: _topic, ...rest } = args
+    args = rest
+  }
   // 不合法的组合都落在这几种参数上：只给 query（以及 source、types、scope、match）的老用法不经校验
   if (args.query === undefined || args.id !== undefined || args.history !== undefined || args.version !== undefined || args.topic !== undefined || args.offset !== undefined || args.limit !== undefined) {
     const reason = searchArgsError(args)

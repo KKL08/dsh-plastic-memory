@@ -63,7 +63,7 @@ describe('保存说明的结构', () => {
   })
 
   it('已有记忆的更新补充就更新；相关但另一件事新建并归到相关主题；从过往原话提炼时先判断背景是否完整，并把引用填进 messageRef', () => {
-    expect(guide(office.renderSaveDescription())).toContain('要记的内容如果是某条已有记忆的更新补充（状态变化、细节等）时，更新已有记忆。和已有记忆相关、但是属于另一件事，可以在新建记忆时候 topic 填那条记忆所在的主题，让它们归在一类。拿不准有没有已有的，先用 memory_search 查一下。如果在使用原话检索时候打算从过往原话里提炼记忆，先分析原话的背景是否完整（例如：谁、在什么情况下、定了什么），再按上面的判断新建或更新，并把那条原话的引用填进 messageRef，留下原文出处指引。')
+    expect(guide(office.renderSaveDescription())).toContain('要记的内容如果是某条已有记忆的更新补充（状态变化、细节等）时，更新已有记忆。和已有记忆相关、但是属于另一件事，可以在新建记忆时候 topic 填那条记忆所在的主题，让它们归在一类。想看现有哪些主题，用 memory_search 的 topic 传 *；有合适的就填它的名字，都不合适就起个新名字，并用 topicAbout 写一句说明。拿不准有没有已有的，先用 memory_search 查一下。如果在使用原话检索时候打算从过往原话里提炼记忆，先分析原话的背景是否完整（例如：谁、在什么情况下、定了什么），再按上面的判断新建或更新，并把那条原话的引用填进 messageRef，留下原文出处指引。')
   })
 
   it('正文过长的提示和保存说明说法一致：一条记忆只写一个状态或一件事', () => {
@@ -81,7 +81,7 @@ describe('保存说明的结构', () => {
     const { properties } = parameters()
     expect(properties.related!.description).toContain('只传 id、sourceMode 和 related')
     expect(properties.topic!.description).toContain('只传 id、sourceMode 和 topic')
-    expect(similarGuide(false)).toContain('是相关的另一件事（比如这条决定改变了某个项目的现状），对新记忆再调一次 update：只传 id、sourceMode 和 related 挂上去，或只传 id、sourceMode 和 topic 归到那条所在的主题；无关的不用处理。')
+    expect(similarGuide(false)).toContain('是相关的另一件事（比如这条决定改变了某个项目的现状），对新记忆再调一次 update：只传 id、sourceMode 和 related 挂上去，或只传 id、sourceMode 和 topic 归到那条所在的主题（主题名见那条末尾）；无关的不用处理。')
     expect(similarGuide(true)).toBe('和其中某条是同一件事时，在回复里向委派方说明（带上 id）。')
   })
 

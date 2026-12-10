@@ -52,17 +52,8 @@ export function usableMembers(members: readonly MemoryRecord[], now: number): Me
   return members.filter(r => withinValidity(r, now))
 }
 
-/** 手改的主题页名字和固定在最后的「未整理」撞上时，加在主题名后面的区分。 */
-export const SAME_NAME_TOPIC_MARK = '（同名主题）'
-
-/**
- * 主题名进注入或检索结果前的写法：遮盖密钥，再折成一行、尖括号换成全角（保留结构不改变外层结构）；
- * 不是「未整理」的组显示成「未整理」时加 SAME_NAME_TOPIC_MARK。
- */
-export function topicDisplayName(group: Pick<TopicGroup, 'name' | 'isUnsorted'>): string {
-  const name = injectionText(maskSecrets(group.name))
-  return name === UNSORTED_TITLE && !group.isUnsorted ? `${name}${SAME_NAME_TOPIC_MARK}` : name
-}
+/** 主题名的显示写法和同名区分，和保存认名同一份定义（见 topic-index.ts）。 */
+export { SAME_NAME_TOPIC_MARK, topicDisplayName } from './topic-index.ts'
 
 /** 主题说明进注入或检索结果前的写法：遮盖密钥，再折成一行、尖括号换成全角。 */
 export function topicDisplayAbout(about: string): string {
