@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -181,6 +181,19 @@ describe('整理一次索引', () => {
       store, decisions, checkups, interval: () => () => {}, maxTopics: 30, now: () => NOW, log: quiet,
     })).toEqual({ kind: 'empty' })
     expect(prompts).toEqual([])
+  })
+
+  it('有成员的文件读不出：只整理读得出的，读不出的那条在索引里的行原样留着、跟着所在主题走', async () => {
+    done(await organize(modelOf([[{ op: 'assign', memoryIds: ['mem_c', 'mem_d'], from: UNSORTED_TITLE, to: '约定', about: '协作上的约定。' }]]).llm))
+    // mem_d 的文件换成指向不存在目标的链接：列得出、读不成
+    const path = (await store.locate('mem_d', global))!.filePath
+    await rename(path, `${path}.away`)
+    await symlink(`${path}.missing`, path)
+    const { llm, prompts } = modelOf([[ASSIGN_RELEASE, { op: 'rename', topic: '约定', name: '规矩' }, { op: 'merge', from: ['规矩'], into: '发版' }]])
+    const r = done(await organize(llm))
+    expect(prompts.map(p => p.user).join('\n')).not.toContain('mem_d')
+    expect(r).toMatchObject({ applied: 2, skipped: 1 })
+    expect(await layout()).toEqual({ 发版: ['mem_a', 'mem_b'], 规矩: ['mem_c', 'mem_d'], [UNSORTED_TITLE]: [] })
   })
 
   it('开跑前已经取消：不问模型、不留记录', async () => {

@@ -724,7 +724,7 @@ describe('待决账本成员只在仅剩归档的目录里', () => {
     await decisions.upsert({ memoryIds: ['mem_g1', 'mem_b'], summary: '' }, now)
     const data = await prereadScopes({ store, decisions, cache: sidecar.scanCache }, [{ kind: 'global' }, { kind: 'workspace', workspacePath: WS }])
     expect(data.byId.get('mem_b')?.status).toBe('deleted')
-    const conflicts = crossScopeConflicts(data.byId, data.pending)
+    const conflicts = crossScopeConflicts(data)
     expect(conflicts.map(c => [c.globalId, c.workspaces])).toEqual([['mem_g1', [WS, OTHER]]])
   })
 })

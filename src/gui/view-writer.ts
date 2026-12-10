@@ -145,12 +145,12 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     }
   }
   if (deps.ignores !== undefined) {
-    // 有读不出的文件或目录时，byId 里没有的 id 可能只是这次没读到，不按「已不在」清
+    // 有读不出的文件或目录时，记下的那份可能就在没读到的地方，这次一条都不清
     const isComplete = readScopes.every(s => (data.quarantined.get(scopeCacheKey(s)) ?? []).length === 0)
       && ![...notes, ...data.directoryNotes].some(n => n.code === 'marker-missing' || n.code === 'dir-unreadable')
     // 清理是顺带的：出错只记日志，不挡视图写出（没清掉的记录指纹对不上，本来就不起作用）
     try {
-      await deps.ignores.remove(staleIgnores(data.ignores, data.byId, { isComplete, before: now }))
+      await deps.ignores.remove(staleIgnores(data.ignores, data.copiesOf, { isComplete, before: now }))
     } catch (err) {
       log.warn('[plastic-memory] 建议忽略表清理失败，下次生成视图再试', err)
     }

@@ -23,7 +23,7 @@ import {
 } from '../governance/semantic-scan.ts'
 import {
   batchKey, batchMembers, carriedFindings, checkContext, checkedTogether, closingRow, coverageOf, crossWsRows, findingsRows, instructionState, isBatchValid,
-  isCompletionRow, isHit, memberCopyKey, memberIdOf, memberScanFingerprints, planCheckup, publishedFindings, resolveTokenCap, roundOf, semanticKeyPrefix, CROSS_WS_ROUND,
+  isCompletionRow, isHit, memberCopyKey, memberScanFingerprints, planCheckup, publishedFindings, resolveTokenCap, roundOf, semanticKeyPrefix, CROSS_WS_ROUND,
   type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RunStop,
 } from '../governance/checkup-plan.ts'
 import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
@@ -35,7 +35,7 @@ import {
 } from '../governance/instructions.ts'
 import type { ContextHost, HostSession } from './host-session.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../gui/contract.ts'
-import { scoreScope, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
+import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
@@ -983,8 +983,13 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     ? [{ kind: 'global' }, ...(requestedWs ?? [...new Set([...checkupWs, ...listing.entries.map(e => e.workspacePath)])]).map(workspacePath => ({ kind: 'workspace' as const, workspacePath }))]
     : wsPath !== undefined ? [target, { kind: 'global' }] : [target]
   const data = await prereadScopes(deps, readScopes, checkup ? undefined : wsPath, { isReadErrorTolerated: true })
+  // 全库折叠的那份：只喂跨项目比较（各项目的记忆、全局记忆）
   const active = (pred: (r: MemoryRecord) => boolean) =>
     [...data.byId.values()].filter(r => r.status === 'active' && pred(r))
+  /** 这个范围看到的记录（scopeView）：同 id 在别的范围也有一份时，这一轮的输入、规则扫描、挂账、清账都按这个范围自己那份。 */
+  const viewOf = (scope: Scope) => scopeView(data, scope)
+  const activeIn = (scope: Scope, pred: (r: MemoryRecord) => boolean) =>
+    [...viewOf(scope).byId.values()].filter(r => r.status === 'active' && pred(r))
   const isGlobal = (r: MemoryRecord) => r.scope === 'global'
   // malformed 按扫描的作用域归属（与 memory_health 的 scoreScope 同口径）：隔离文件按读到它的目录归作用域
   const quarantinedIn = (scope: Scope) => data.quarantined.get(scopeCacheKey(scope)) ?? []
@@ -998,9 +1003,9 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
    * 所在作用域读全了还没有，就是删了。
    */
   const isMemberUnread = (copy: string): boolean => {
-    if (isRead(copy, data.byId)) return false
     const at = parseCopyKey(copy)!
-    return isScopeUnread(at.scopeKey === GLOBAL_SCOPE_KEY ? { kind: 'global' } : { kind: 'workspace', workspacePath: at.scopeKey })
+    const scope = scopeOfLedger(at.scopeKey)
+    return copyAt(data, scope, at.memoryId) === undefined && isScopeUnread(scope)
   }
   /**
    * 这个范围算有自己的记忆（全局总算有）：项目要么这次读到它在用的记忆或坏文件（列完目录才写进的第一条记忆也算），
@@ -1008,7 +1013,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
    * 都没有的（记忆删光、全在最近删除、还没写过）没有可体检的内容：不查内容、不占上限、不写完成记录、不覆盖语义缓存。
    */
   const hasOwnMemories = (scope: Scope) => scope.kind === 'global'
-    || [...data.byId.values()].some(r => r.status === 'active' && r.scope === 'workspace' && r.workspacePath === scope.workspacePath)
+    || activeIn(scope, r => r.scope === 'workspace' && r.workspacePath === scope.workspacePath).length > 0
     || quarantinedIn(scope).length > 0
     || listing.entries.some(e => e.workspacePath === scope.workspacePath && e.hasActiveTopLevel)
     || unlistedWs.has(scope.workspacePath)
@@ -1017,7 +1022,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const wsList = checkupWs
   const scopes: Scope[] = checkup ? [...wsList.map(workspacePath => ({ kind: 'workspace' as const, workspacePath })), { kind: 'global' }] : [target]
   // 每个范围的输入：项目是它的可见集合（含全局，跨作用域的冲突要在同一 prompt 里才可判），全局只有全局记忆
-  const inputOf = (scope: Scope) => active(isVisibleTo(scope))
+  const inputOf = (scope: Scope) => activeIn(scope, isVisibleTo(scope))
   const notesByScope = new Map<string, ScanNote[]>(scopes.map(scope => [scopeKey(scope), []]))
   const notesOf = (scope: Scope) => notesByScope.get(scopeKey(scope))!
   if (llm === null && layers !== 'rule') {
@@ -1087,7 +1092,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const round = roundByKey.get(step.round)!
     const batch = round.batches[step.index]!
     const versions = new Map<string, number | 'unknown'>(await Promise.all(batch.records.map(async r => {
-      return [r.id, await deps.store.history.countVersions(dirname(data.filePaths.get(r.id)!), r.id) ?? 'unknown'] as const
+      return [r.id, await deps.store.history.countVersions(dirname(viewOf(round.scope).filePaths.get(r.id)!), r.id) ?? 'unknown'] as const
     })))
     let found = await scanBatch(batch.records, rulePrompt(batch.rules), semanticLlm, signal, onUsage, projectOf(round.scope), versions)
     if (shouldStop()) throw stopped()
@@ -1135,21 +1140,22 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   for (const scope of scopes) {
     const notes = notesOf(scope)
     const round = roundByKey.get(scopeKey(scope))
+    const { byId } = viewOf(scope)
     const ruleFindings = layers === 'rule' || layers === 'full'
-      ? [...runRuleScan(inputOf(scope), id => data.byId.get(id), now), ...buildMalformedFindings(quarantinedIn(scope))]
+      ? [...runRuleScan(inputOf(scope), id => byId.get(id), now), ...buildMalformedFindings(quarantinedIn(scope))]
       : []
     const premiseFindings = layers === 'rule' || layers === 'full'
-      ? findPremiseChanges(active(r => scope.kind === 'global' ? isGlobal(r) : r.scope === 'workspace' && r.workspacePath === scope.workspacePath), (owner, id) => {
-        const r = data.byId.get(id)
+      ? findPremiseChanges(activeIn(scope, r => scope.kind === 'global' ? isGlobal(r) : r.scope === 'workspace' && r.workspacePath === scope.workspacePath), (owner, id) => {
+        const r = byId.get(id)
         return r?.status === 'active' && isReachableFrom(owner)(r) ? r : undefined
       }) : []
     for (const f of premiseFindings) {
       // 和挂账给条目记的作用域同一个口径（recordConflicts）
-      const key = premiseIdentity({ memoryIds: f.memoryIds, workspaces: f.memoryIds.map(id => workspaceLabel(data.byId.get(id))) })
+      const key = premiseIdentity({ memoryIds: f.memoryIds, workspaces: f.memoryIds.map(id => workspaceLabel(byId.get(id))) })
       if (key !== undefined) premiseTouched.pairs.add(key)
     }
     const readLayer = () => deps.instructions(scope)
-    const premiseLedger = await recordConflicts(deps, premiseFindings, data.byId, scope, now, readLayer, shouldStop, isReadCompleteFor)
+    const premiseLedger = await recordConflicts(deps, premiseFindings, byId, scope, now, readLayer, shouldStop, isReadCompleteFor)
     for (const item of premiseLedger.decisionItems) premiseTouched.entryIds.add(item.id)
     if (round === undefined) {
       ledgers.set(scopeKey(scope), { ...premiseLedger, findings: [...ruleFindings, ...premiseLedger.findings] })
@@ -1183,14 +1189,14 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     // 先挂账（只挂有有效结果的批里的冲突；沿用的不重新挂账），再写视图：视图写成是这一轮的提交点
     let ledger: RoundLedger = { findings: [], decisionItems: [], created: 0, existing: 0, settled: 0, skippedPairs: new Set() }
     try {
-      ledger = await recordConflicts(deps, publishedFindings(valid, []), data.byId, scope, now, readLayer, shouldStop, isReadCompleteFor)
+      ledger = await recordConflicts(deps, publishedFindings(valid, []), byId, scope, now, readLayer, shouldStop, isReadCompleteFor)
       // 挂账期间收到取消（插件卸载、认领被接手）：还没到提交点，视图、完成记录都不写；已挂的账留着，同中途退出
       signal?.throwIfAborted()
       // 一批有效结果都没有、也没有沿用的：留着上次的视图（读的时候按记忆现在的样子核对）；本来就没有要查的批照写空视图
       if (valid.length > 0 || carried.length > 0 || (round.batches.length === 0 && round.isReadComplete)) {
         const cacheId = scopeCacheKey(scope)
         const published = publishedFindings(valid, carried).filter(f => !(LEDGER_ONLY_FINDING_TYPES as readonly string[]).includes(f.type))
-        const entry = { id: cacheId, scannedAt: now, scope: scopeKey(scope), findings: published, fingerprints: findingFingerprints(published, data.byId), isTrackedByCheckups: true }
+        const entry = { id: cacheId, scannedAt: now, scope: scopeKey(scope), findings: published, fingerprints: findingFingerprints(published, byId), isTrackedByCheckups: true }
         // 不回退：别的扫描开始得比这次晚、已经写过的，留着它的；等写锁期间被叫停的不写
         isSuperseded = !(await deps.cache.update(cacheId, (cur) => {
           if (shouldStop()) throw stopped()
@@ -1198,7 +1204,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         }))
       }
       // 返回里的沿用发现同读侧口径：冲突只留账本里仍未决的（裁决过的照旧进视图，读的时候按账本核对）
-      ledger = { ...ledger, findings: publishedFindings([ledger.findings], carried.filter(isConflictOpen(pendingFindings, scope, data.byId))) }
+      ledger = { ...ledger, findings: publishedFindings([ledger.findings], carried.filter(isConflictOpen(pendingFindings, scope, byId))) }
     } catch (err) {
       // 取消不是存储出错：往上抛，按提交前取消收
       if (err instanceof ScanStopped || isAbort(err, signal)) throw err
@@ -1273,7 +1279,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const coverage = results.get(round.round)!.coverage
     if (!isPublished(round) || uncheckedCount(coverage) !== 0 || runStop !== 'done' || !round.isReadComplete || round.files.kind === 'unavailable') continue
     const skippedPairs = ledgers.get(round.round)!.skippedPairs
-    await afterCommit('清掉已不成立的规则条冲突', () => clearRuleEntries({ deps, round, byId: data.byId, skippedPairs, checkpoint, log }))
+    await afterCommit('清掉已不成立的规则条冲突', () => clearRuleEntries({ deps, round, byId: viewOf(round.scope).byId, skippedPairs, checkpoint, log }))
   }
   if (shouldStop()) throw stopped()
   await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
@@ -1455,7 +1461,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     return {
       kind: 'checkup', rows,
       pendingDecisions: { created, existing, items: decisionItems },
-      crossLayerConflicts: crossScopeConflicts(scored.byId, scored.pending),
+      crossLayerConflicts: crossScopeConflicts(scored),
       promoteCandidates, duplicates, notes,
       ...(isCrossWsSkipped ? { isCrossWsSkipped: true as const } : {}),
       ...(results.size > 0 ? { rounds: [...results.values()] } : {}),
@@ -1472,7 +1478,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const notes = notesOf(target)
 
   // 用户忽略的建议不列为发现（语义缓存仍存完整结果：取消忽略后不用重扫就能回来）
-  const { kept: findings, ignored } = applyIgnores(ledger.findings, data.ignores, data.byId)
+  const { kept: findings, ignored } = applyIgnores(ledger.findings, data.ignores, data.copiesOf)
   const problemIds = new Set(findings.flatMap(f => f.memoryIds))
   const byType: Record<string, number> = {}
   for (const f of findings) byType[f.type] = (byType[f.type] ?? 0) + 1
@@ -1524,11 +1530,4 @@ function issuesText(issues: number, coverage: CheckupCoverage | undefined): stri
 function partialNote(results: Iterable<ScanRoundResult>): string {
   const partial = [...results].filter(r => !isFullyCovered(r.coverage)).length
   return partial > 0 ? `，其中 ${partial} 个范围的内容检查没覆盖全（见各行）` : ''
-}
-
-/** 这份副本这次读到了（任何状态）：同 id 读到的是别的作用域里的那份，不算。 */
-function isRead(copy: string, byId: ReadonlyMap<string, MemoryRecord>): boolean {
-  const id = memberIdOf(copy)
-  const r = id === undefined ? undefined : byId.get(id)
-  return r !== undefined && memberCopyKey(r) === copy
 }

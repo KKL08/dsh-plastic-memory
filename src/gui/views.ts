@@ -14,7 +14,7 @@ import { asUndoable, isModelChange, undoStateOf } from '../governance/undo-rules
 import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
 import { runRuleScan } from '../governance/rule-scan.ts'
 import { byConfidenceThenConfirmed } from '../snapshot.ts'
-import { scoreScope, type ScopePreread } from '../governance/scope-health.ts'
+import { copyAt, scopeView, scoreScope, type ScopePreread } from '../governance/scope-health.ts'
 import type { IgnoredAdvice } from '../governance/advice-ignores.ts'
 import { autoCheckupDue, autoCheckupRetryAt, isRetryLimitReached } from '../governance/auto-checkups.ts'
 import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.ts'
@@ -123,11 +123,9 @@ export function copyKey(at: Scope, memoryId: string): string {
   return `${scopeCacheKey(at)}\n${memoryId}`
 }
 
-/** 记忆在 at 那个作用域里的那一份：预读留下的就在那里用它，否则取 memberCopies 补读的；都没有算没读到。 */
+/** 记忆在 at 那个作用域里的那一份：预读这次在那里读到的（copyAt），否则取 memberCopies 补读的；都没有算没读到。 */
 function memberCopyIn(input: ViewInput, memoryId: string, at: Scope): { record: MemoryRecord; filePath: string | undefined } | undefined {
-  const r = input.data.byId.get(memoryId)
-  if (r !== undefined && isCopyOf(r, at)) return { record: r, filePath: input.data.filePaths.get(memoryId) }
-  const copy = input.memberCopies?.get(copyKey(at, memoryId))
+  const copy = copyAt(input.data, at, memoryId) ?? input.memberCopies?.get(copyKey(at, memoryId))
   return copy === undefined ? undefined : { record: copy.record, filePath: copy.filePath }
 }
 
@@ -145,10 +143,14 @@ function activeRecords(data: ScopePreread): MemoryRecord[] {
 export function buildPendingView(input: ViewInput): PendingView {
   const { data } = input
   const items: PendingItem[] = []
-  const active = activeRecords(data)
-  for (const f of runRuleScan(active, id => data.byId.get(id), input.now)) {
-    if (f.type === 'secret') items.push({ kind: 'secret', level: PENDING_LEVEL_OF_KIND.secret, memory: card(data.byId.get(f.memoryIds[0])!, data) })
-  }
+  // 密钥按每个读取范围自己那份查：同 id 在别的范围有一份更新的、不含密钥的副本，也不遮住这个范围里的密钥。
+  // 各范围只取记在本范围的记录，彼此不重叠
+  const secrets = input.readScopes.flatMap((scope) => {
+    const view = scopeView(data, scope)
+    const own = [...view.byId.values()].filter(r => r.status === 'active' && isInScope(r, scope))
+    return runRuleScan(own, id => view.byId.get(id), input.now).flatMap(f => f.type === 'secret' ? [{ r: view.byId.get(f.memoryIds[0]!)!, filePath: view.filePaths.get(f.memoryIds[0]!) }] : [])
+  })
+  for (const { r, filePath } of secrets.sort((a, b) => byNameThenId(a.r, b.r))) items.push({ kind: 'secret', level: PENDING_LEVEL_OF_KIND.secret, memory: card(r, data, filePath) })
   // 体检关闭：只剩不靠模型的条目——规则检查出的密钥、读不出的文件、超限提醒；冲突与提升候选照留在账本里，打开后回来
   const ledger = input.governanceEnabled ? input.open : input.open.filter(e => kindOf(e) === 'overflow')
   for (const e of [...ledger].sort((a, b) => a.firstSeenAt - b.firstSeenAt)) {
@@ -463,12 +465,14 @@ const SEMANTIC_ADVICE_TYPES: ReadonlySet<AdviceType> = new Set(['redundancy', 'm
  * 建议整理（现算、不入账本）：与健康分同一次评分（scoreScope）的规则发现、语义缓存发现和超期记忆，所以只出体检清单里各作用域的
  * active 记忆；语义缓存里指向已删、已取代或已不在这个作用域的记忆的发现、用户忽略的建议，评分已经滤掉。规则类与超期不靠模型，体检关闭时照常列出；
  * 语义类和冲突一样，体检关闭时不出（冲突走账本，不在这里）。同一身份（类型 + 排序后的记忆 id）只出一项。
- * 按问题类型排，同类按作用域（global 在前）、再按（第一条记忆的）名称。同一身份去重时留先命中的那项，理由也跟着它。
+ * 按问题类型排，同类按作用域（global 在前）、再按（第一条记忆的）名称。同一身份去重时留记录较新的那项（一样新留先命中的），理由也跟着它。
  */
 function adviceItems(input: ViewInput): PendingItem[] {
   const { data } = input
   const found = input.healthScopes.flatMap((scope, scopeIndex) => {
     const r = scoreScope({ registry: input.registry }, data, scope, input.now)
+    // 卡上的内容和「打开文件」取出这条建议的范围自己那份（和评分同一个视图）
+    const view = scopeView(data, scope)
     const semantic = input.governanceEnabled ? r.semanticFindings : []
     // 语义类带上那条发现的说明作理由（体检写下时已按疑似级遮过、换成记忆名）；规则类的说明是给开发看的，不带
     const groups = (type: AdviceType): Array<{ ids: string[]; reason?: string; baseline?: BaselineLine }> => {
@@ -484,19 +488,21 @@ function adviceItems(input: ViewInput): PendingItem[] {
         : hits.flatMap(f => f.memoryIds.map(id => ({ ids: [id], reason: f.summary })))
     }
     return ADVICE_TYPES.flatMap(type => groups(type).map(({ ids, reason, baseline }: { ids: string[]; reason?: string; baseline?: BaselineLine }) => ({
-      type, scopeIndex, reason, baseline, records: ids.map(id => data.byId.get(id)!),
+      type, scopeIndex, reason, baseline, view, records: ids.map(id => view.byId.get(id)!),
     })))
   })
-  const seen = new Set<string>()
-  const unique = found.filter((f) => {
+  // 同一身份在几个范围都出：卡上留记录较新的那个范围那份（同折叠的取法），一样新留先命中的
+  const newest = (f: (typeof found)[number]) => Math.max(...f.records.map(r => r.updatedAt))
+  const byKey = new Map<string, (typeof found)[number]>()
+  for (const f of found) {
     const key = `${f.type}:${f.records.map(r => r.id).join(',')}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+    const kept = byKey.get(key)
+    if (kept === undefined || newest(f) > newest(kept)) byKey.set(key, f)
+  }
+  const unique = [...byKey.values()]
   unique.sort((a, b) => ADVICE_TYPES.indexOf(a.type) - ADVICE_TYPES.indexOf(b.type) || a.scopeIndex - b.scopeIndex || byNameThenId(a.records[0]!, b.records[0]!))
-  return unique.map(({ type, reason, baseline, records }) => ({
-    kind: 'advice', level: PENDING_LEVEL_OF_KIND.advice, type, memories: records.map(r => card(r, data)),
+  return unique.map(({ type, reason, baseline, view, records }) => ({
+    kind: 'advice', level: PENDING_LEVEL_OF_KIND.advice, type, memories: records.map(r => card(r, data, view.filePaths.get(r.id))),
     ...(reason !== undefined && reason !== '' ? { reason } : {}),
     ...(baseline !== undefined ? { baseline } : {}),
   }))
@@ -641,7 +647,7 @@ export function buildHealthView(input: ViewInput): HealthView {
         gate: r.health.gate,
         issues: FINDING_TYPES.filter(t => r.health.counts[t] > 0).map(type => ({ type, count: r.health.counts[type] })),
         lastCheckupAt: r.lastCheckupAt,
-        ignored: ignoredOfScope(r.ignored, input.data),
+        ignored: ignoredOfScope(r.ignored, scopeView(input.data, scope).byId),
         deductions: deductionsOf(r.health),
         ...(r.coverage !== undefined ? { coverage: r.coverage } : {}),
       }
@@ -779,11 +785,11 @@ function runStateOf(kind: string): DreamsRunState {
 }
 
 /** 本作用域「已忽略」：记忆名称与摘要遮盖密钥；按问题类型（建议整理的顺序）、再按第一条记忆的名称排。 */
-function ignoredOfScope(ignored: readonly IgnoredAdvice[], data: ScopePreread): HealthView['layers'][number]['ignored'] {
+function ignoredOfScope(ignored: readonly IgnoredAdvice[], byId: ReadonlyMap<string, MemoryRecord>): HealthView['layers'][number]['ignored'] {
   return ignored
     .map(({ type, memoryIds }) => ({
       type,
-      memories: memoryIds.map(id => data.byId.get(id)!).map((r) => {
+      memories: memoryIds.map(id => byId.get(id)!).map((r) => {
         const m = maskSecretSurface(r)
         return { id: r.id, name: m.name, summary: m.summary }
       }),

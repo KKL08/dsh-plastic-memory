@@ -244,7 +244,7 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
     const wsCount = rows.length - 1
     return {
       kind: 'checkup', rows,
-      crossLayerConflicts: crossScopeConflicts(data.byId, data.pending),
+      crossLayerConflicts: crossScopeConflicts(data),
       promoteCandidates,
       pendingTotal: data.pending.length,
       directoryNotes: uniqueNotes([...listingNotes(listing, { includeEmpty: true }), ...data.directoryNotes]),

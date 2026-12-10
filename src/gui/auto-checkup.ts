@@ -162,6 +162,8 @@ export class AutoCheckupScheduler {
       if (this.isDisposed || !this.deps.isGovernanceEnabled()) return
       // 每次开跑现读选择和默认模型：用户在两次之间换了模型（别的进程里换的也算）就用新的
       const { llm, isSelected, fellBack, reason } = await this.deps.resolveLlm()
+      // 取模型期间插件卸载了：这时还没有可取消的体检，在这里停下
+      if (this.isDisposed) return
       if (fellBack) this.log.warn('[plastic-memory] 自动体检选的模型现在用不了，这次改用默认模型', reason)
       const outcome = llm === null
         ? { modelUnavailable: { kind: 'no-default-model' as const } }

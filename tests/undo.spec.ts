@@ -605,14 +605,15 @@ describe('最近删除的恢复', () => {
     expect(viaRestore.entries.map(d => d.isSame)).toEqual([true])
   })
 
-  it('败方的快照副本已被脱敏（含密钥硬删）：最近删除里恢复回 not-found，撤销那次裁决回 stale，记忆与条目都不动', async () => {
+  it('败方的快照副本已被脱敏：撤销那次裁决回 stale，记忆不动；最近删除里恢复按归档恢复，回到在用', async () => {
     const e = env()
     const id = await seedConflict(e)
     await e.snapshots.redact(new Set(['mem_b']))
-    // 脱敏后快照不再覆盖它：按普通恢复处理，也不复活
-    expect(errorOf(await e.restore('mem_b', GLOBAL)).code).toBe('not-found')
     expect(errorOf(await e.undo(id))).toMatchObject({ code: 'stale', reason: 'redacted' })
     expect((await copy(e, 'mem_b'))!.status).toBe('deleted')
+    // 脱敏后快照不再覆盖它：按普通恢复处理，恢复归档里那一份
+    expect(await e.restore('mem_b', GLOBAL)).toMatchObject({ kind: 'restored', restored: ['mem_b'] })
+    expect((await copy(e, 'mem_b'))!.status).toBe('active')
   })
 
   it('裁决条目正被别处认领：claimed，记忆与账本都不动', async () => {

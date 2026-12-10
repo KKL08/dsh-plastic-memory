@@ -151,14 +151,15 @@ describe('restore：没有快照覆盖的归档记忆', () => {
     expect((await e.store.get('mem_far', { workspacePath: OTHER_WS }))!.status).toBe('active')
   })
 
-  it('快照里只剩脱敏副本的（密钥硬删过）：归档里还留着一份也不恢复', async () => {
+  it('快照里只剩脱敏副本的：没有可用快照，按归档里那一份恢复，回到在用、不在最近删除', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_red', scope: 'workspace', workspacePath: SESSION_WS }))
     ok(await e.run({ cmd: 'forget', memoryId: 'mem_red', layer: own }))
     await e.snapshots.redact(new Set(['mem_red']))
-    const body = err(await e.run({ cmd: 'restore', memoryId: 'mem_red', layer: own }))
-    expect(body.code).toBe('not-found')
-    expect((await e.store.get('mem_red', { workspacePath: SESSION_WS }))!.status).toBe('deleted')
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_red', layer: own }))
+    expect((await e.store.get('mem_red', { workspacePath: SESSION_WS }))!.status).toBe('active')
+    expect(await isInArchive(e, 'mem_red')).toBe(false)
+    expect(await deletedIds(e)).toEqual([])
   })
 })
 

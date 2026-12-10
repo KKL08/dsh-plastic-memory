@@ -646,7 +646,7 @@ export async function apply(ctx: Context, config: Config) {
     views = writer
     for (const [cwd, workspacePath] of earlyWorkspaces) void writer.requestWorkspace(cwd, workspacePath)
     earlyWorkspaces.clear()
-    // 卸载时取消手动体检之后还在跑的后续段（不等在途的模型调用）
+    // 卸载时停下手动体检和它之后的后续段（不等在途的模型调用）
     const unload = new AbortController()
     const command = createMemoryCommand({
       memoryRoot, store, decisions, snapshots, relatedRecheck, cache: scanCache, checkups, autoCheckups, selections, ignores, registry, agentsMd, views: writer, instructions, dreams, dreamsConfig: () => dreamsConfig().config, incremental,

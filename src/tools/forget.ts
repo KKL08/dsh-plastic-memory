@@ -123,7 +123,8 @@ export async function executeForget(
     description: `遗忘 ${found.length} 条记忆前（原因：${reason}）`,
     records: found.map(r => (secretIds.has(r.id) ? redactRecord(r) : r)),
   }, now)
-  // 指明了副本：快照里只脱敏它的历史（含搬层之前的），别层还在的同 id 副本的历史不动
+  // 指明了副本：快照里只脱敏确定是它的历史（含搬层之前的）。别层还在的同 id 副本的历史不动；
+  // 那个作用域没读全时，说不准是谁的历史，也不动
   const target = options.target
   const historyOf = async (ids: ReadonlySet<string>) => (target === undefined
     ? () => true

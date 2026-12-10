@@ -167,6 +167,8 @@ export async function runCheckup(input: CheckupRunInput, deps: CheckupRunDeps): 
     return await deps.views.rewriteAll()
   }
   let startedAt: number | undefined
+  // 调用方在认领之前就取消了（插件卸载落在准备阶段）：不认领、不调用核心
+  if (input.signal?.aborted === true) return { kind: 'cancelled' }
   try {
     held = await holdCheckups(deps.checkups, scopes, {
       interval: deps.interval,
