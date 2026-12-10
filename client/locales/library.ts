@@ -574,7 +574,7 @@ export const libraryEn: Record<keyof typeof libraryZh, string> = {
   'library.batch.undoAll': 'Undo all',
   'library.batch.undone': 'Undid this tidy: {n} restored',
   'library.batch.undoStale': 'Some of these were changed afterwards, so they can’t be undone together',
-  'library.batch.undoDeleted': '“{name}” is in Recently deleted, so nothing was undone. Restore it first, then undo this cleanup.',
+  'library.batch.undoDeleted': '“{name}” is in Recently deleted, so nothing was undone. Restore it first, then undo this tidy.',
   'library.batch.stale': 'Some of these just changed or were deleted elsewhere and now show the latest version. The plan needs to be generated again.',
   'library.batch.behind': '{n} of these just changed elsewhere and now show the latest version. The plan needs to be generated again.',
   'library.batch.refreshing': 'Loading the latest version…',
