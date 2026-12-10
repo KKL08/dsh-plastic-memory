@@ -791,14 +791,6 @@ export const runReportCss = `
 .pm-dreams-run-session-title { font-weight: 600; }
 .pm-dreams-session-items { padding-left: 12px; }
 .pm-dreams-sessions { display: flex; flex-direction: column; gap: 6px; }
-.pm-dreams-fold {
-  align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none;
-  font: inherit; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); cursor: pointer;
-}
-.pm-dreams-fold:hover { color: var(--pm-text); }
-.pm-dreams-fold svg { transition: transform 120ms ease; }
-.pm-dreams-fold[aria-expanded='true'] svg { transform: rotate(180deg); }
-@media (prefers-reduced-motion: reduce) { .pm-dreams-fold svg { transition: none; } }
 .pm-dreams-blocked { display: flex; align-items: flex-start; gap: 8px; padding-left: 12px; }
 .pm-dreams-blocked .pm-marker { margin-top: 5px; }
 .pm-dreams-details { display: flex; flex-direction: column; gap: 6px; padding-left: 12px; }

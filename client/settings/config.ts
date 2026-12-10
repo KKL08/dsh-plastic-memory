@@ -413,6 +413,16 @@ export interface SettingsFields {
   dreamsFocusTypes: string[] | undefined
   /** 记忆梦境最近 7 天的用量上限（brewingDreams.weeklyTokenCap，token），已按服务端的口径读：0 是不设上限。 */
   dreamsWeeklyCap: number
+  /** 每次检索最多返回的字数（search.outputCharBudget），已按服务端拿去和裁剪阈值比的口径读（searchOutputBudgetOf）。 */
+  searchOutputBudget: number
+  /** 记忆梦境两次运行的最短间隔（brewingDreams.minIntervalDays，天），以下三项同按 resolveDreamsConfig 的口径读。 */
+  dreamsIntervalDays: number
+  /** 自动运行要求的记忆变化最少条数（brewingDreams.minChanges）。 */
+  dreamsMinChanges: number
+  /** 自动运行要求的新消息最少条数（brewingDreams.minNewMessages）。 */
+  dreamsMinMessages: number
+  /** 自动运行要求的最短空闲时间（brewingDreams.idleMinutes，分钟）。 */
+  dreamsIdleMinutes: number
 }
 
 /** 不按单个值比较、写入的几项（见 buildOps）。 */
@@ -435,6 +445,11 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   timelineView: ['timelineView'],
   dreamsTier: ['brewingDreams', 'tier'],
   dreamsWeeklyCap: ['brewingDreams', 'weeklyTokenCap'],
+  searchOutputBudget: ['search', 'outputCharBudget'],
+  dreamsIntervalDays: ['brewingDreams', 'minIntervalDays'],
+  dreamsMinChanges: ['brewingDreams', 'minChanges'],
+  dreamsMinMessages: ['brewingDreams', 'minNewMessages'],
+  dreamsIdleMinutes: ['brewingDreams', 'idleMinutes'],
 }
 
 const DREAMS_FOCUS_PATH = ['brewingDreams', 'focusTypes']
@@ -449,6 +464,7 @@ const DEFAULTS: SettingsFields = {
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyRetention: HISTORY_RETENTION_DEFAULTS.retention, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
+  searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
 }
 
 /** 各类型名下的记忆条数（全库：全部记忆加最近删除，只含有记忆的类型）；还没读到时 undefined。 */
@@ -519,10 +535,65 @@ function weeklyCapOf(value: unknown): number {
 
 /** 步进一档（direction 为 1 或 -1）：落到上一个或下一个 50 万的整档，结果停在设置页的范围里。 */
 export function stepDreamsCap(current: number, direction: 1 | -1): number {
-  const next = direction === 1
-    ? Math.floor(current / DREAMS_CAP_STEP) * DREAMS_CAP_STEP + DREAMS_CAP_STEP
-    : Math.ceil(current / DREAMS_CAP_STEP) * DREAMS_CAP_STEP - DREAMS_CAP_STEP
-  return Math.min(DREAMS_CAP_MAX, Math.max(DREAMS_CAP_MIN, next))
+  return stepInRange(current, direction, { min: DREAMS_CAP_MIN, max: DREAMS_CAP_MAX, step: DREAMS_CAP_STEP })
+}
+
+/** 一个步进项在设置页能调的范围和一步的大小。 */
+export interface StepRange {
+  min: number
+  max: number
+  step: number
+}
+
+/**
+ * 步进一格（direction 为 1 或 -1）：落到上一个或下一个整格（step 的整数倍），结果停在 [min, max] 里。
+ * 整格上的值一次走一格；配置文件里写的不在整格上的值先落到相邻整格，范围外的值一次回到最近的一端。
+ */
+export function stepInRange(current: number, direction: 1 | -1, { min, max, step }: StepRange): number {
+  const next = direction === 1 ? Math.floor(current / step) * step + step : Math.ceil(current / step) * step - step
+  return Math.min(max, Math.max(min, next))
+}
+
+/** 检索输出上限的下限（手抄 src/tools/search-budget.ts，镜像测试守一致）：配置里更低的值按它算，也是设置页能调的下端。 */
+export const SEARCH_OUTPUT_FLOOR_CHARS = 3000
+/**
+ * 检索输出上限的缺省（手抄 src/tools/search-budget.ts，镜像测试守一致）：配置里不是有限数时按它算，也是设置页能调的上端；
+ * 配置文件里写更大的数服务端照用（仍不超过裁剪阈值推出的上限）。
+ */
+export const SEARCH_OUTPUT_DEFAULT_CHARS = DEFAULTS.searchOutputBudget
+
+/**
+ * 配置里的检索输出上限 → 服务端拿去和裁剪阈值比的那个数（同服务端的读法）：不是有限数按缺省；
+ * 有限数向下取整、低于下限按下限（含 0 和负数），高于缺省照用。设置页不读阈值，显示的就是这个数。
+ */
+function searchOutputBudgetOf(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return SEARCH_OUTPUT_DEFAULT_CHARS
+  return Math.max(SEARCH_OUTPUT_FLOOR_CHARS, Math.floor(value))
+}
+
+/** 配置里的梦境门槛 → 服务端实际用的值（resolveDreamsConfig 的口径：不是有限正数就按缺省，范围外的正数和小数照用）。 */
+function dreamsThresholdOf(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+/** 设置页上按 STEP_RANGES 步进的五项：检索输出上限、梦境四个门槛。 */
+export type StepField = 'searchOutputBudget' | 'dreamsIntervalDays' | 'dreamsMinChanges' | 'dreamsMinMessages' | 'dreamsIdleMinutes'
+
+/** 五个步进项能调的范围和一步（用户定的推荐范围；缺省都在范围里，缺省值见 DEFAULTS，梦境四项同 src/governance/dreams-gate.ts DREAMS_DEFAULTS）。 */
+export const STEP_RANGES: Readonly<Record<StepField, StepRange>> = {
+  searchOutputBudget: { min: SEARCH_OUTPUT_FLOOR_CHARS, max: SEARCH_OUTPUT_DEFAULT_CHARS, step: 1000 },
+  dreamsIntervalDays: { min: 1, max: 30, step: 1 },
+  dreamsMinChanges: { min: 10, max: 200, step: 10 },
+  dreamsMinMessages: { min: 10, max: 500, step: 10 },
+  dreamsIdleMinutes: { min: 5, max: 120, step: 5 },
+}
+
+/**
+ * keys 里哪几项「已改」（按 keys 的顺序）：读出的值（服务端实际用的值，或草稿里改了还没存的值）和缺省不同才算。
+ * 配置里存成缺省值、写了坏值（读出来就是缺省）都不算。「高级」旁的「已改 N 项」和项名后的「已改」都用它。
+ */
+export function editedFields<K extends StepField>(fields: Pick<SettingsFields, StepField>, keys: readonly K[]): K[] {
+  return keys.filter(key => fields[key] !== DEFAULTS[key])
 }
 
 /** 对话记录库用不用得上：检索来源含原话、或检索结果附带原话开着（同服务端 isDialogueEnabled）。 */
@@ -609,6 +680,11 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     dreamsTier: stringOr(at(section, PATHS.dreamsTier), DEFAULTS.dreamsTier),
     dreamsFocusTypes: at(user, DREAMS_FOCUS_PATH) === undefined ? undefined : focusTypesOf(at(section, DREAMS_FOCUS_PATH)),
     dreamsWeeklyCap: weeklyCapOf(at(section, PATHS.dreamsWeeklyCap)),
+    searchOutputBudget: searchOutputBudgetOf(at(section, PATHS.searchOutputBudget)),
+    dreamsIntervalDays: dreamsThresholdOf(at(section, PATHS.dreamsIntervalDays), DEFAULTS.dreamsIntervalDays),
+    dreamsMinChanges: dreamsThresholdOf(at(section, PATHS.dreamsMinChanges), DEFAULTS.dreamsMinChanges),
+    dreamsMinMessages: dreamsThresholdOf(at(section, PATHS.dreamsMinMessages), DEFAULTS.dreamsMinMessages),
+    dreamsIdleMinutes: dreamsThresholdOf(at(section, PATHS.dreamsIdleMinutes), DEFAULTS.dreamsIdleMinutes),
   }
 }
 

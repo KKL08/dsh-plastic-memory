@@ -21,12 +21,13 @@ import { isMac } from '../path.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
-import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
+import { SettingsAdvanced, SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
   ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
-  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes, focusTypesBefore, focusTypesIn, toggleFocusType,
-  governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes, stepDialogueBudget, stepDreamsCap,
-  DREAMS_TIERS, type ConfigForm, type HistoryNumbers, type ListFields, type MemoryCounts, type Migrations, type SettingsFields,
+  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes, editedFields,
+  focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
+  stepDialogueBudget, stepDreamsCap, stepInRange,
+  DREAMS_TIERS, type ConfigForm, type HistoryNumbers, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
 } from './config.ts'
 import { Dialog, Stepper, Switch, TextField } from './controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
@@ -44,8 +45,11 @@ type Tab = (typeof TABS)[number]
 /** 每页管哪几项：标签上的小圆点、保存行里的「在哪几页」按它算；类型迁移算「记什么」。 */
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays'],
-  how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'evidence', 'memoryQuotes'],
-  manage: ['dreamsTier', 'dreamsFocusTypes', 'dreamsWeeklyCap', 'promoteTarget', 'sensitivity', 'historyRetention'],
+  how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'searchOutputBudget', 'evidence', 'memoryQuotes'],
+  manage: [
+    'dreamsTier', 'dreamsFocusTypes', 'dreamsIntervalDays', 'dreamsWeeklyCap', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes',
+    'promoteTarget', 'sensitivity', 'historyRetention',
+  ],
   look: ['accent', 'timelineView'],
 }
 
@@ -102,6 +106,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
   const isMemoryOnly = f.searchSource === 'memory'
   const budgetInvalid = f.budget !== saved.budget && parsePositiveInt(f.budget) === undefined
   const sensitivity = SENSITIVITY_NUMBERS[f.sensitivity]
+  const searchEdited = editedFields(f, SEARCH_ADVANCED)
   const rules = retentionRulesOf(snapshot.value)
   const dropped = droppedTypes(saved, f, draft.migrations)
   /** 确认框里改动列表下面的影响：不再新增哪几类、已开着的对话重新带入记忆。 */
@@ -217,6 +222,10 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
             disabled={isMemoryOnly}
             sub
           />
+          {/* 只查记忆时也起作用（记忆检索同样受它限制），不跟着原话那几项置灰 */}
+          <SettingsAdvanced edited={searchEdited.length}>
+            <StepItem id={id} field="searchOutputBudget" fields={f} isEdited={searchEdited.includes('searchOutputBudget')} locked={locked} edit={edit} />
+          </SettingsAdvanced>
         </SettingsSection>
         <SettingsSection title={t('settings.section.check')} description={t('settings.section.checkDesc')}>
           <SettingsItem label={t('settings.evidence.label')} hint={evidenceHint(t, f.memoryQuotes)}>
@@ -418,6 +427,82 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
 
 const onOff = (t: Translate, isOn: boolean) => t(isOn ? 'settings.on' : 'settings.off')
 
+/** 检索、记忆梦境两节「高级」里各收着的项（按页面上的顺序）；梦境的间隔天数在折叠区外，不在这里。 */
+const SEARCH_ADVANCED = ['searchOutputBudget'] as const
+const DREAMS_ADVANCED = ['dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes'] as const
+
+/** 五个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000，没有）、两个按钮的读屏名、说明。 */
+const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint: LocaleKey }> = {
+  searchOutputBudget: {
+    label: 'settings.searchOutput.label', value: 'settings.searchOutput.value',
+    less: 'settings.searchOutput.less', more: 'settings.searchOutput.more', hint: 'settings.searchOutput.hint',
+  },
+  dreamsIntervalDays: {
+    label: 'settings.dreamsInterval.label', value: 'settings.dreamsInterval.value', valueOne: 'settings.dreamsInterval.value.one',
+    less: 'settings.dreamsInterval.less', more: 'settings.dreamsInterval.more', hint: 'settings.dreamsInterval.hint',
+  },
+  dreamsMinChanges: {
+    label: 'settings.dreamsChanges.label', value: 'settings.dreamsChanges.value', valueOne: 'settings.dreamsChanges.value.one',
+    less: 'settings.dreamsChanges.less', more: 'settings.dreamsChanges.more', hint: 'settings.dreamsChanges.hint',
+  },
+  dreamsMinMessages: {
+    label: 'settings.dreamsMessages.label', value: 'settings.dreamsMessages.value', valueOne: 'settings.dreamsMessages.value.one',
+    less: 'settings.dreamsMessages.less', more: 'settings.dreamsMessages.more', hint: 'settings.dreamsMessages.hint',
+  },
+  dreamsIdleMinutes: {
+    label: 'settings.dreamsIdle.label', value: 'settings.dreamsIdle.value', valueOne: 'settings.dreamsIdle.value.one',
+    less: 'settings.dreamsIdle.less', more: 'settings.dreamsIdle.more', hint: 'settings.dreamsIdle.hint',
+  },
+}
+
+/** 步进项的值：照实写，配置文件里写的小数（0.5 天）照显示，不像 formatNumber 那样取整。 */
+function stepValueText(t: Translate, field: StepField, n: number): string {
+  const text = STEP_TEXT[field]
+  return t(n === 1 && text.valueOne !== undefined ? text.valueOne : text.value, { n: n.toLocaleString('en-US') })
+}
+
+/**
+ * 五个步进项之一：值、范围、一步取 STEP_RANGES，读出的值照实显示（范围外的也是），点一下落到范围里相邻的整格。
+ * isEdited 时项名后带「已改」小标签（只用于「高级」折叠区里的项）。offHint 是用不上的原因：给了就整项置灰、说明换成它。
+ */
+function StepItem({ id, field, fields, hint, isEdited = false, locked, offHint, edit }: {
+  id: string
+  field: StepField
+  fields: SettingsFields
+  /** 说明；不给用这一项自己的说明。 */
+  hint?: ReactNode
+  isEdited?: boolean
+  locked: boolean
+  offHint?: string | undefined
+  edit: (patch: Partial<SettingsFields>) => void
+}) {
+  const t = useT()
+  const text = STEP_TEXT[field]
+  const range = STEP_RANGES[field]
+  const value = fields[field]
+  const labelId = `${id}-step-${field}`
+  return (
+    <SettingsItem
+      label={t(text.label)}
+      labelId={labelId}
+      hint={offHint ?? hint ?? t(text.hint)}
+      disabled={offHint !== undefined}
+      badge={isEdited ? <span className="pm-scene-tag">{t('settings.advanced.editedTag')}</span> : undefined}
+    >
+      <Stepper
+        labelledBy={labelId}
+        value={stepValueText(t, field, value)}
+        lessLabel={t(text.less)}
+        moreLabel={t(text.more)}
+        canLess={value > range.min}
+        canMore={value < range.max}
+        disabled={locked || offHint !== undefined}
+        onStep={(direction) => { edit({ [field]: stepInRange(value, direction, range) }) }}
+      />
+    </SettingsItem>
+  )
+}
+
 /** 核对溯源策略的说明：三档性质不同，逐行列全；附带出处原话开着时，隔开一点再补一行先看附带原话。 */
 function evidenceHint(t: Translate, hasQuotes: boolean): ReactNode {
   return (
@@ -486,11 +571,16 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   searchSource: 'settings.source.label',
   dialogueBudget: 'settings.dialogueBudget.label',
   queryExpansion: 'settings.expansion.label',
+  searchOutputBudget: 'settings.searchOutput.label',
   evidence: 'settings.evidence.label',
   memoryQuotes: 'settings.quotes.label',
   dreamsTier: 'settings.dreamsTier.label',
   dreamsFocusTypes: 'settings.dreamsFocus.short',
+  dreamsIntervalDays: 'settings.dreamsInterval.label',
   dreamsWeeklyCap: 'settings.dreamsCap.label',
+  dreamsMinChanges: 'settings.dreamsChanges.label',
+  dreamsMinMessages: 'settings.dreamsMessages.label',
+  dreamsIdleMinutes: 'settings.dreamsIdle.label',
   promoteTarget: 'settings.target.label',
   sensitivity: 'settings.sensitivity.label',
   historyRetention: 'settings.history.label',
@@ -515,6 +605,12 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>,
     case 'timelineView': return onOff(t, fields.timelineView)
     case 'dreamsWeeklyCap': return capText(t, fields.dreamsWeeklyCap)
     case 'dreamsTier': return isTier(fields.dreamsTier) ? t(`settings.dreamsTier.${fields.dreamsTier}`) : t('settings.history.unknownValue', { value: fields.dreamsTier })
+    case 'searchOutputBudget':
+    case 'dreamsIntervalDays':
+    case 'dreamsMinChanges':
+    case 'dreamsMinMessages':
+    case 'dreamsIdleMinutes':
+      return stepValueText(t, key, fields[key])
   }
 }
 
@@ -741,7 +837,8 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
 
 /**
  * 「怎么管 › 记忆梦境」的几项：入口落在「全部」的记忆梦境视图，带「全部」上的默认开关（读法同记忆页，读不到不写）；
- * 模型立即生效；改重要记忆前、重要记忆的类型（它的子项）进草稿、随保存行一起存；本周用量只读，取体检视图。
+ * 模型立即生效；改重要记忆前、重要记忆的类型（它的子项）、四个自动运行的门槛进草稿、随保存行一起存；本周用量只读，取体检视图。
+ * 门槛里最常调的间隔天数不折叠，挨着每周用量上限，说明开头一句讲清四个门槛怎么配合（收起时也看得到）；另三项收在节末的「高级」里。
  * 按范围的开关在记忆页，这里不放。体检关了时入口以外都置灰、说明换成原因。
  * 重要记忆的类型只列当前场景的类型；生效的（focusTypesIn）里有、场景里没有的列在末尾、标「已不在当前场景」，可以取消。
  */
@@ -768,6 +865,7 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
   const focusTypes = focusTypesIn(f, counts)
   const extras = focusTypes.filter(name => !pool.includes(name))
   const toggle = (name: string) => { edit({ dreamsFocusTypes: toggleFocusType(saved, f, name, counts) }) }
+  const edited = editedFields(f, DREAMS_ADVANCED)
   // 两档性质不同，逐行列全；档位认不出时先说按哪档处理
   const tierHint = (
     <>
@@ -815,6 +913,15 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
           )}
         </SettingsHinted>
       </SettingsItem>
+      <StepItem
+        id={id}
+        field="dreamsIntervalDays"
+        fields={f}
+        hint={<>{t('settings.dreamsTrigger.lead')}<br />{t('settings.dreamsInterval.hint')}</>}
+        locked={locked}
+        offHint={offHint}
+        edit={edit}
+      />
       <SettingsItem label={t('settings.dreamsCap.label')} labelId={`${id}-dreams-cap`} hint={offHint ?? t('settings.dreamsCap.hint')} disabled={isOff}>
         <Stepper
           labelledBy={`${id}-dreams-cap`}
@@ -828,6 +935,11 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
         />
         <p className="pm-setting-value">{defaults.kind === 'ready' ? t('settings.dreamsCap.used', { a: formatNumber(defaults.overview.weekTokens) }) : t('dreams.status.week.unreadable')}</p>
       </SettingsItem>
+      <SettingsAdvanced edited={edited.length}>
+        {DREAMS_ADVANCED.map(field => (
+          <StepItem key={field} id={id} field={field} fields={f} isEdited={edited.includes(field)} locked={locked} offHint={offHint} edit={edit} />
+        ))}
+      </SettingsAdvanced>
     </>
   )
 }

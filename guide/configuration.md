@@ -27,15 +27,15 @@
 | `history.keepAllDays`            | `14`              | `thinned`：这么多天内的版本全留 |
 | `history.thinEveryDays`          | `7`               | `thinned`：更早的每隔这么多天留最新的一版 |
 | `history.keepRecent`             | `20`              | `recent`：只留最近这么多版 |
-| `brewingDreams.minIntervalDays`  | `7`               | 记忆梦境（Brewing Dreams）：距上次运行做完至少隔几天（只能在配置文件里改，下同） |
-| `brewingDreams.minChanges`       | `30`              | 记忆梦境：上次做完之后内容变了的记忆不少于这么多条才再运行 |
-| `brewingDreams.minNewMessages`   | `50`              | 记忆梦境：回看补记开着时，上次做完之后没回看过的用户消息不少于这么多条，也算有事可做 |
-| `brewingDreams.idleMinutes`      | `30`              | 记忆梦境：涉及的项目目录都没有会话在跑、并且安静了这么多分钟才开始 |
+| `brewingDreams.minIntervalDays`  | `7`               | 记忆梦境（Brewing Dreams）：距上次运行做完至少隔几天；设置页「怎么管 › 记忆梦境 › 两次运行的最短间隔」也能改（1 到 30 天） |
+| `brewingDreams.minChanges`       | `30`              | 记忆梦境：上次做完之后内容变了的记忆不少于这么多条才再运行；设置页「怎么管 › 记忆梦境 › 高级 › 记忆变化最少」也能改（10 到 200 条） |
+| `brewingDreams.minNewMessages`   | `50`              | 记忆梦境：回看补记开着时，上次做完之后没回看过的用户消息不少于这么多条，也算有事可做；设置页「怎么管 › 记忆梦境 › 高级 › 新消息最少」也能改（10 到 500 条） |
+| `brewingDreams.idleMinutes`      | `30`              | 记忆梦境：涉及的项目目录都没有会话在跑、并且安静了这么多分钟才开始；设置页「怎么管 › 记忆梦境 › 高级 › 最短空闲时间」也能改（5 到 120 分钟） |
 | `brewingDreams.weeklyTokenCap`   | `2000000`         | 记忆梦境：最近七天的用量上限（token），到了就不再开始新的一次；`0` 为不限。设置页「怎么管 › 记忆梦境 › 每周用量上限」也能改（200 万到 1,000 万） |
-| `brewingDreams.maxChangeRatio`   | `0.2`             | 记忆梦境：一次运行最多改动这个范围在用记忆的比例（0 到 1），剩下的留给下一次 |
+| `brewingDreams.maxChangeRatio`   | `0.2`             | 记忆梦境：一次运行最多改动这个范围在用记忆的比例（0 到 1），剩下的留给下一次（只能在配置文件里改） |
 | `brewingDreams.tier`             | `'gatekeep'`      | 记忆梦境处理矛盾的档位：`gatekeep`（先问你）改重要记忆前先等你确认 / `trust`（梦境自主优化）直接改、在报告里标「重要」；设置页「怎么管 › 记忆梦境 › 改重要记忆前」也能改 |
 | `brewingDreams.focusTypes`       | `['preference', 'profile', 'decision']` | 「先问你」档下，这些类型里你明说过的记忆有矛盾时由你来定；设置页「哪些类型算重要记忆」也能改 |
-| `brewingDreams.maxDrillDowns`    | `5`               | 记忆梦境：一次运行最多回原对话补全几处，`0` 为不回原对话 |
+| `brewingDreams.maxDrillDowns`    | `5`               | 记忆梦境：一次运行最多回原对话补全几处，`0` 为不回原对话（只能在配置文件里改） |
 | `index.maxTopics`                | `30`              | 每个作用域（全局、每个项目各算）最多几个主题，到了上限不再新建主题（只能在配置文件里改） |
 | `subagent.maxSavesPerSession`    | `10`              | 每个子 agent 会话最多新建几条记忆（只能在配置文件里改），改了下一次保存生效 |
 | `accent`                         | `'ella'`          | 界面主题色：`ella`（艾拉主题色）/ `blue-whale`（大肥鱼主题色，跟随 DeepSeek Harness 品牌蓝） |
@@ -45,6 +45,7 @@
 | `search.memoryQuotes`            | `true`            | 检索结果里排前三、且含全部关键词的记忆附上出处那一轮的一问一答；设置页「记忆附带出处原话」 |
 | `search.dialogueTokenBudget`     | `1500`            | 每次检索「其他原话」最多多少 token，按 300 一段向下取整、最少 300；设置页「每次检索最多几段原话」可调 2 到 10 段 |
 | `search.queryExpansion`          | `true`            | 原话第一轮没搜到或只搜到一部分时，调一次模型换说法再搜；设置页「原话扩查」 |
+| `search.outputCharBudget`        | `8000`            | 每次检索最多返回多少字：小数向下取整，不足 3,000 按 3,000，不是数字按 8,000；检索实际取它和略低于 DeepSeek Harness 工具结果裁剪阈值的数中较小的一个，最少 3,000。设置页「怎么用 › 检索 › 高级 › 每次检索最多返回」可调 3,000 到 8,000，更大的数在配置文件里写 |
 | `search.dialogueToolResults`     | `false`           | 检索原话和按引用看原文时带不带工具输出（对话原文记录库只收报错和较短的输出），只能在配置文件里改。关着时模型也能明确要求带上工具调用和结果；按引用读工具输出（含接着读）必须这样要求 |
 | `search.userDictionaryPath`      | 不设                | 用户词典路径（只能在配置文件里改）：追加在内置词典之上，改了下一次搜索生效。要填绝对路径；每行「词 词频 词性」，词频必填，不带词频的词条不生效，例如 `插件记忆 10 n`。没装 `@node-rs/jieba` 时不生效 |
 

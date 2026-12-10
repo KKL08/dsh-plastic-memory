@@ -961,3 +961,125 @@ describe('体检小节的「自动体检」', () => {
     expect(within(item()).getByRole('button', { name: '去记忆页 ›' })).toBeDisabled()
   })
 })
+
+describe('怎么用 › 检索的「高级」：每次检索最多返回', () => {
+  const searchPart = () => screen.getByRole('heading', { level: 3, name: '检索' }).closest('section')!
+  const advanced = () => within(searchPart()).getByRole('button', { name: '高级' })
+  const budget = () => within(searchPart()).getByRole('group', { name: '每次检索最多返回' })
+  const less = () => within(budget()).getByRole('button', { name: '少 1,000 字' })
+  const more = () => within(budget()).getByRole('button', { name: '多 1,000 字' })
+  const searchValue = (outputCharBudget: unknown) => section({ search: { ...DEFAULT_SECTION.search, outputCharBudget } })
+  const HINT = '调高能多给几条全文，也更占上下文。DeepSeek Harness 压缩上下文时，会把超过工具结果裁剪阈值的结果裁掉中间一段，所以检索实际取这一项和略低于阈值的数中较小的一个，最少 3,000 字。默认 8,000 字，可调 3,000–8,000 字。'
+
+  it('「高级」在检索卡最后、默认收起；点开后缺省 8,000 字，加号置灰，减一次 7,000 字；说明写和裁剪阈值的关系', () => {
+    setup()
+    open('怎么用')
+    // 折叠区外最后一项是扩查用的模型，之后是折叠行和紧跟的折叠区（卡里最后一个元素）
+    const labels = [...searchPart().querySelectorAll('.pm-group-card > .pm-setting .pm-setting-label')].map(el => el.textContent)
+    expect(labels.at(-1)).toBe('扩查用的模型')
+    const row = advanced().closest('.pm-setting')!
+    expect(row.nextElementSibling).toBe(searchPart().querySelector('.pm-group-card')!.lastElementChild)
+    expect(advanced()).toHaveAttribute('aria-expanded', 'false')
+    expect(within(searchPart()).queryByRole('group', { name: '每次检索最多返回' })).toBeNull()
+    fireEvent.click(advanced())
+    expect(budget()).toHaveTextContent('8,000 字')
+    expect(budget()).toHaveAccessibleDescription(HINT)
+    expect(more()).toBeDisabled()
+    fireEvent.click(less())
+    expect(budget()).toHaveTextContent('7,000 字')
+  })
+
+  it('配置文件里写 12,000：照实显示、算已改，加号置灰，减一次到 8,000 字', () => {
+    setup({ value: searchValue(12_000) })
+    open('怎么用')
+    expect(within(searchPart()).getByText('已改 1 项')).toBeInTheDocument()
+    fireEvent.click(advanced())
+    expect(budget()).toHaveTextContent('12,000 字')
+    expect(more()).toBeDisabled()
+    fireEvent.click(less())
+    expect(budget()).toHaveTextContent('8,000 字')
+    expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
+  })
+
+  it('配置文件里写 2,000：显示 3,000 字（服务端拿去和阈值比的值）、算已改，减号置灰', () => {
+    setup({ value: searchValue(2000) })
+    open('怎么用')
+    expect(advanced()).toHaveAccessibleDescription('已改 1 项')
+    fireEvent.click(advanced())
+    expect(budget()).toHaveTextContent('3,000 字')
+    expect(less()).toBeDisabled()
+    expect(within(budget().closest('.pm-setting') as HTMLElement).getByText('已改')).toBeInTheDocument()
+  })
+
+  it('配置文件里写 8,000.9：显示 8,000 字，不算已改', () => {
+    setup({ value: searchValue(8000.9) })
+    open('怎么用')
+    expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
+    fireEvent.click(advanced())
+    expect(budget()).toHaveTextContent('8,000 字')
+  })
+
+  it('检索来源是只查记忆时照常能调', () => {
+    setup({ value: section({ search: { ...DEFAULT_SECTION.search, source: 'memory' } }) })
+    open('怎么用')
+    fireEvent.click(advanced())
+    expect(budget().closest('.pm-setting')).not.toHaveClass('pm-setting--disabled')
+    expect(less()).toBeEnabled()
+  })
+
+  it('改了以后「怎么用」页签带圆点；保存确认写「每次检索最多返回：8,000 字 → 7,000 字」、不提重新带入，只写 search.outputCharBudget', async () => {
+    const { form } = setup()
+    open('怎么用')
+    fireEvent.click(advanced())
+    fireEvent.click(less())
+    expect(screen.getByRole('tab', { name: /^怎么用/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).toBeNull()
+    fireEvent.click(save())
+    expect(within(confirmDialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual(['每次检索最多返回：8,000 字 → 7,000 字'])
+    expect(within(confirmDialog()).queryByText(/重新带入记忆/)).toBeNull()
+    await act(async () => { fireEvent.click(within(confirmDialog()).getByRole('button', { name: '保存' })) })
+    await waitFor(() => { expect(form.calls).toHaveLength(1) })
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'outputCharBudget'], value: 7000 }])
+  })
+
+  it('配置只读时五个步进项都置灰，「高级」照常能点开', () => {
+    setup({ writable: false })
+    open('怎么用')
+    fireEvent.click(advanced())
+    for (const button of within(budget()).getAllByRole('button')) expect(button).toBeDisabled()
+    open('怎么管')
+    const dreams = screen.getByRole('heading', { level: 3, name: /^记忆梦境/ }).closest('section')!
+    fireEvent.click(within(dreams).getByRole('button', { name: '高级' }))
+    for (const name of ['两次运行的最短间隔', '记忆变化最少', '新消息最少', '最短空闲时间']) {
+      for (const button of within(within(dreams).getByRole('group', { name })).getAllByRole('button')) expect(button).toBeDisabled()
+    }
+  })
+
+  it('英文界面：Advanced、「1 edited」、五项的名称和值都有英文，新文案里没有 host', () => {
+    const form = createFakeConfigForm({ value: section({ search: { ...DEFAULT_SECTION.search, outputCharBudget: 5000 }, brewingDreams: { ...DEFAULT_SECTION.brewingDreams, minIntervalDays: 1, minChanges: 1, minNewMessages: 1, idleMinutes: 1 } }) })
+    render(<PanelShell gateway={createFakeGateway({ views: { library: library(3) } })} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to use/ }))
+    const how = screen.getByRole('tabpanel', { name: /^How to use/ })
+    expect(within(how).getByText('1 edited')).toBeInTheDocument()
+    fireEvent.click(within(how).getByRole('button', { name: 'Advanced' }))
+    const search = within(how).getByRole('group', { name: 'Max length per search' })
+    expect(search).toHaveTextContent('5,000 characters')
+    expect(within(search).getByRole('button', { name: '1,000 characters fewer' })).toBeEnabled()
+    expect(within(search).getByRole('button', { name: '1,000 characters more' })).toBeEnabled()
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to manage/ }))
+    const manage = screen.getByRole('tabpanel', { name: /^How to manage/ })
+    expect(within(manage).getByText('3 edited')).toBeInTheDocument()
+    fireEvent.click(within(manage).getByRole('button', { name: 'Advanced' }))
+    expect(within(manage).getByRole('group', { name: 'Minimum interval between runs' })).toHaveTextContent('1 day')
+    expect(within(manage).getByRole('group', { name: 'Minimum changed memories' })).toHaveTextContent('1 memory')
+    expect(within(manage).getByRole('group', { name: 'Minimum new messages' })).toHaveTextContent('1 message')
+    expect(within(manage).getByRole('group', { name: 'Minimum idle time' })).toHaveTextContent('1 minute')
+    expect(within(manage).getAllByText('Edited')).toHaveLength(3)
+    const keys = Object.keys(en).filter(k => /^settings\.(advanced|dreamsTrigger|dreamsInterval|dreamsChanges|dreamsMessages|dreamsIdle|searchOutput)\b/.test(k))
+    expect(keys.length).toBeGreaterThan(20)
+    for (const key of keys) {
+      expect(en[key as keyof typeof en]).not.toMatch(/\bhost\b/i)
+      expect(zh[key as keyof typeof zh]).not.toMatch(/宿主/)
+    }
+  })
+})

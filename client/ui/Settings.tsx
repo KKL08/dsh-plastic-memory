@@ -15,10 +15,12 @@
  *   小卡排成网格（.pm-tiles，同宿主 Agent 预设的卡片网格），卡身 .pm-tile-main、卡脚 .pm-tile-foot（细线隔开的操作），
  *   单选卡的整个卡身是单选框（.pm-tile-radio 盖满卡身），选中同宿主外观方块：平台底色 + bluish-400 描边；新建是网格最后一张虚线卡（.pm-tile-add）。
  *   小卡套在设置卡里，圆角小一档（12px）、描边浅一级（border-l2），和外框分出层次。
+ * - SettingsAdvanced：一节末尾默认收起的「高级」，收着不常调的项（见组件注释）。
  */
-import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useT } from '../i18n.tsx'
 import { Button } from './Button.tsx'
+import { Icon } from './Icon.tsx'
 
 export interface SettingsFormState {
   /** 宿主是否在服务这份配置。 */
@@ -162,6 +164,36 @@ export function SettingsSwitchItem({ children, hint, ...props }: ItemProps & { c
   )
 }
 
+/**
+ * 一节末尾默认收起的「高级」。折叠行本身是一项（和上一项之间一条细线），项名那一行放文字折叠按钮「高级 ⌄」（`.pm-dreams-fold`），
+ * 折叠区里有项的值和缺省不同时，按钮后写「已改 N 项」，并作按钮的描述（N 为 0 时不写、按钮不带描述）。
+ * 收起时折叠区 hidden，里面的项不进读屏树。每次挂载都收起，不跨次记住；切页签不丢（四页同时挂着）。
+ * 折叠行不置灰：配置不可写、体检关着时按钮照常能点开，置灰的是里面的各项（由调用方传给各项）。
+ * @param edited 折叠区里「已改」的项数（调用方按 editedFields 算，和项名后的「已改」小标签同一份）。
+ */
+export function SettingsAdvanced({ edited, children }: { edited: number; children: ReactNode }) {
+  const t = useT()
+  const id = useId()
+  const [isOpen, setOpen] = useState(false)
+  const bodyId = `${id}-body`
+  const noteId = `${id}-note`
+  return (
+    <>
+      <div className="pm-setting pm-advanced">
+        <span className="pm-setting-head">
+          <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} aria-controls={bodyId}
+            aria-describedby={edited > 0 ? noteId : undefined} onClick={() => { setOpen(!isOpen) }}>
+            {t('settings.advanced')}
+            <Icon name="chevronDownMedium" size={12} />
+          </button>
+          {edited > 0 ? <span className="pm-advanced-note" id={noteId}>{t('settings.advanced.edited', { n: edited })}</span> : null}
+        </span>
+      </div>
+      <div className="pm-advanced-body" id={bodyId} hidden={!isOpen}>{children}</div>
+    </>
+  )
+}
+
 export const settingsCss = `
 .pm-form { display: flex; flex-direction: column; }
 .pm-form-note { margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
@@ -192,6 +224,13 @@ export const settingsCss = `
 /* 说明里和上面几行隔开的补充一行（如核对溯源策略的「另外，…」） */
 .pm-setting-hint-gap { display: block; margin-top: 6px; }
 .pm-setting--disabled .pm-setting-label { color: var(--pm-text-3); }
+/* 「高级」折叠区：里面的项包在折叠区里，.pm-setting + .pm-setting 够不着第一项，单独补上那条细线 */
+.pm-advanced-body > .pm-setting:first-child { border-top: .5px solid var(--pm-line); }
+/* 按钮热区放大到 24px 高、悬停浅底（同宿主「更多字体设置」按钮），负外边距抵掉内边距，文字不挪位 */
+.pm-advanced .pm-dreams-fold { min-height: 24px; margin: -3px -6px; padding: 0 6px; border-radius: var(--dsw-radius-sm, 8px); }
+.pm-advanced .pm-dreams-fold:hover { background: var(--pm-hover); }
+/* 「已改 N 项」和按钮同为次文字色，读成一组 */
+.pm-advanced-note { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 /* 上 14px 同设置项，下 16px 让网格离外框和分隔线一样远 */
 .pm-subgroup { padding: 14px 0 16px; }
 .pm-subgroup + .pm-subgroup { border-top: .5px solid var(--pm-line); }
