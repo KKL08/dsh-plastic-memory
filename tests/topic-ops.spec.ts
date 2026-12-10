@@ -3,7 +3,7 @@ import {
   ENTRY_TITLE, UNSORTED_PAGE, UNSORTED_TITLE, createdAtOf, memberLine, readIndex, reconcileIndex, resolveTopic, stampOf, withStamp,
   type IndexFiles, type IndexedMemory,
 } from '../src/topic-index.ts'
-import { applyPlan, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan, type PlanContext } from '../src/topic-ops.ts'
+import { applyPlan, emptyTopicRemoval, emptyTopicThreshold, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan, type PlanContext } from '../src/topic-ops.ts'
 
 // 索引操作的纯函数：定计划、套计划（可重复）、撤销（按效果判）。只吃文本，不碰磁盘。
 
@@ -391,5 +391,98 @@ describe('主题页带页头和回车换行', () => {
     const applied = applyPlan(files, planned(files, { kind: 'assign', memoryIds: ['mem_c'], from: UNSORTED_TITLE, to: '约定' })).files
     expect(stampOf(applied.pages['约定.md']!)).toBe('op_0')
     expect(applied.pages['约定.md']).toBe(withStamp(page('约定', memberLine(C), memberLine(B)).replace(/\n/g, '\r\n'), 'op_0'))
+  })
+})
+
+describe('到上限前去掉空主题：判线', () => {
+  it('线是上限的九成向上取整，按表逐项', () => {
+    const table: Array<[number, number]> = [[1, 1], [2, 2], [3, 3], [5, 5], [9, 9], [10, 9], [20, 18], [30, 27], [50, 45]]
+    expect(table.map(([max]) => [max, emptyTopicThreshold(max)])).toEqual(table)
+  })
+})
+
+describe('到上限前去掉空主题：哪些页算空', () => {
+  /** 入口：发版（有成员）、空的乙、空的丙，都是链接标题，各带一段说明。 */
+  const emptyBase = (): IndexFiles => ({
+    entry: [`# ${ENTRY_TITLE}`, '', '## [发版](topics/发版.md)', '', '怎么发版。', '', '## [乙](topics/乙.md)', '', '乙的说明。', '', '## [丙](topics/丙.md)', '', '丙的说明。', ''].join('\n'),
+    pages: {
+      '发版.md': page('发版', memberLine(A)),
+      '乙.md': page('乙'),
+      '丙.md': page('丙', '曾用名：丙旧名'),
+      [UNSORTED_PAGE]: page(UNSORTED_TITLE),
+    },
+  })
+  const entryOnly = (...sections: string[]) => [`# ${ENTRY_TITLE}`, '', ...sections, ''].join('\n')
+
+  it('只有标题和曾用名的页连同入口那一节去掉，有成员的页、空着的「未整理」留着', () => {
+    const { files, deleted } = emptyTopicRemoval(emptyBase())
+    expect(deleted).toEqual(['乙.md', '丙.md'])
+    expect(Object.keys(files.pages).sort()).toEqual(['发版.md', UNSORTED_PAGE].sort())
+    expect(files.entry).toBe(entryOnly('## [发版](topics/发版.md)', '', '怎么发版。'))
+  })
+
+  it('要删的页按入口里的先后排', () => {
+    const files = emptyBase()
+    files.entry = entryOnly('## [丙](topics/丙.md)', '', '## [发版](topics/发版.md)', '', '## [乙](topics/乙.md)', '')
+    expect(emptyTopicRemoval(files).deleted).toEqual(['丙.md', '乙.md'])
+  })
+
+  it('页里手写了备注、有没收尾的围栏、成员行落在围栏里、有两行一级标题：整页和入口那一节都留着', () => {
+    for (const text of [
+      page('乙', '以后放部署相关的。'),
+      page('乙', '```'),
+      page('乙', '```', memberLine(B), '```'),
+      page('乙', '# 乙二'),
+    ]) {
+      const files = emptyBase()
+      files.pages['乙.md'] = text
+      const removal = emptyTopicRemoval(files)
+      expect(removal.deleted).toEqual(['丙.md'])
+      expect(removal.files.pages['乙.md']).toBe(text)
+      expect(removal.files.entry).toContain('乙的说明。')
+    }
+  })
+
+  it('没有标题的页：正文为空就去掉，只有一行手写文字就留着', () => {
+    const files = emptyBase()
+    files.pages['无题.md'] = '\n\n'
+    files.pages['有字.md'] = '随手写的一行\n'
+    expect(emptyTopicRemoval(files).deleted).toEqual(['乙.md', '丙.md', '无题.md'])
+  })
+
+  it('页头不算正文：只有页头和标题的页照样去掉', () => {
+    const files = emptyBase()
+    files.pages['乙.md'] = withStamp(page('乙'), 'op_1')
+    expect(emptyTopicRemoval(files).deleted).toContain('乙.md')
+  })
+
+  it('入口那一节除说明外还有手写文字：页和节都留着', () => {
+    const files = emptyBase()
+    files.entry = files.entry.replace('乙的说明。\n', '乙的说明。\n\n一节里手写的备注。\n')
+    const removal = emptyTopicRemoval(files)
+    expect(removal.deleted).toEqual(['丙.md'])
+    expect(removal.files.entry).toContain('一节里手写的备注。')
+    expect(removal.files.pages['乙.md']).toBe(page('乙'))
+  })
+
+  it('说明下紧接着手写的待办或 HTML 注释、说明后空一行接围栏代码块：页和节都留着', () => {
+    for (const extra of ['乙的说明。\n- TODO 手写待办 1\n- TODO 手写待办 2\n', '乙的说明。\n<!-- 我的备注：别删 -->\n', '乙的说明。\n\n```\n示例\n```\n']) {
+      const files = emptyBase()
+      files.entry = files.entry.replace('乙的说明。\n', extra)
+      const removal = emptyTopicRemoval(files)
+      expect(removal.deleted).toEqual(['丙.md'])
+      expect(removal.files.entry).toContain(extra)
+      expect(removal.files.pages['乙.md']).toBe(page('乙'))
+    }
+  })
+
+  it('两节都链到同一空页、都只有标题和说明：页和两节都去掉', () => {
+    const files: IndexFiles = {
+      entry: entryOnly('## [乙](topics/乙.md)', '', '乙的说明。', '', '## [发版](topics/发版.md)', '', '## [乙](topics/乙.md)', '', '另一段说明。', ''),
+      pages: { '发版.md': page('发版', memberLine(A)), '乙.md': page('乙') },
+    }
+    const removal = emptyTopicRemoval(files)
+    expect(removal.deleted).toEqual(['乙.md'])
+    expect(removal.files.entry).toBe(entryOnly('## [发版](topics/发版.md)'))
   })
 })

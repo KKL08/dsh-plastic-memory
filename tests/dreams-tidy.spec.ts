@@ -130,7 +130,7 @@ function deps(): DreamsRunDeps {
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: ratio }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(store), organizeIndexStep(stepDeps), tidyMemoriesStep(stepDeps)],
+    plan: [maintainStep(stepDeps), organizeIndexStep(stepDeps), tidyMemoriesStep(stepDeps)],
     interval: () => () => {},
     now: () => NOW,
     newRunId: () => `run_${++runSeq}`,

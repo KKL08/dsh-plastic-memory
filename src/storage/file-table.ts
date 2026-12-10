@@ -32,6 +32,7 @@ import { isPendingDelegated } from '../record-schema.ts'
 import { UNSORTED_PAGE, UNSORTED_TITLE, resolveTopic, scan, MEMBER_RE, memberKey, memberLine, orderedPages, maskIndexText, memberKeys, memberLines, placeholderIds, readIndex, reconcileIndex, renderProjection, stampOf, withMemberLinesAppended, withMemberText, withStamp, withoutMember, withoutMemberKeys, withoutMemberText, type IndexFiles, type IndexedMemory } from '../topic-index.ts'
 import { applyPlan, ensureTopicPage, insertMembers, isAbout, planForReplay, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan } from '../topic-ops.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR, IndexChangedError, indexFilePath, readIndexFile, readIndexFiles, replaceIndexFile, writeIndexFiles } from './index-store.ts'
+import { removeEmptyTopicPages } from './empty-topics.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { TMP_SUFFIX_RE, isAbandonedTmp, type AbandonedTmpCheck } from './stale-tmp.ts'
 
@@ -1510,6 +1511,14 @@ export class FileTable implements MemoryTable {
       }
       return { kind: 'skipped', reason: '索引文件一直在被改，这一次没做' }
     })
+  }
+
+  /** 主题数快到上限时去掉空主题（见 MemoryTable.removeEmptyTopics、removeEmptyTopicPages）：写入段里做，写了就同步派生库。 */
+  async removeEmptyTopics(dir: string, maxTopics: number): Promise<string[] | undefined> {
+    return this.locked(() => removeEmptyTopicPages(dir, maxTopics, {
+      write: (filePath, text) => this.atomicWrite(filePath, text), mask: files => this.maskIndex(files),
+      record: files => this.recordTopicPages(dir, files), log: this.log,
+    }))
   }
 
   /** 把计划在索引上套完：重读、再套一次、写下还没改的页、删掉该删的页，记进派生库。索引文件期间被改过就按新内容重来。 */

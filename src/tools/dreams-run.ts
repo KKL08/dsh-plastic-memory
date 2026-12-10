@@ -785,9 +785,17 @@ function writeOf(outcome: { opKind: string; memoryId: string; written: MemoryRec
   return { memoryId: outcome.memoryId, op: outcome.opKind === 'forget' ? 'forget' : 'edit', written: outcome.written }
 }
 
-/** 运行计划里的维护一步：整份核对索引和历史、到期清扫。不调模型，每次都做；整段不可中断。 */
-export const maintainStep = (store: Pick<MemoryStore, 'maintain'>): DreamsStep => ({
+/**
+ * 运行计划里的维护一步：整份核对索引和历史、到期清扫；主题数到了上限的九成就去掉空主题（见 MemoryStore.removeEmptyTopics），
+ * 去掉了就再维护一次，重写 MEMORY.md。不调模型，每次都做；整段不可中断。
+ * 先维护再去空页：这次运行之前删掉的记忆，它们在索引里的行先清掉，这些页在同一次运行里就能判成空页。
+ */
+export const maintainStep = (deps: { store: Pick<MemoryStore, 'maintain' | 'removeEmptyTopics'>; maxTopics: () => number }): DreamsStep => ({
   name: 'maintain',
   needsChanges: false,
-  run: ctx => store.maintain(ctx.scope),
+  async run(ctx) {
+    await deps.store.maintain(ctx.scope)
+    const removed = await deps.store.removeEmptyTopics(ctx.scope, deps.maxTopics())
+    if (removed !== undefined) await deps.store.maintain(ctx.scope)
+  },
 })

@@ -408,7 +408,7 @@ describe('同一次运行里刚合并的保留方', () => {
   async function dreamWithMerge(onMerged: (text: string) => void = () => {}) {
     const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams })
     const watched: DreamsStep = { ...merge, async run(ctx) { await merge.run(ctx); onMerged(await fileOf(KEEPER.id)) } }
-    return runDreams(W, { by: 'manual' }, { ...runDeps(w), plan: [maintainStep(w.store), watched, sessionReviewStep(reviewDeps(w))] })
+    return runDreams(W, { by: 'manual' }, { ...runDeps(w), plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), watched, sessionReviewStep(reviewDeps(w))] })
   }
   const fileOf = async (id: string) => readFile((await w.store.locate(id, W))!.filePath, 'utf8')
   const onKeeper = relate((_item, memories) => {

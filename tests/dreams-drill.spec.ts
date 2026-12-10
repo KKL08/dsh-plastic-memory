@@ -195,7 +195,7 @@ function deps(): DreamsRunDeps {
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: changeRatio }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(store), ...beforeDrill, step(), ...afterDrill],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), ...beforeDrill, step(), ...afterDrill],
     interval: (callback) => {
       polls.push(callback)
       return () => { polls.splice(polls.indexOf(callback), 1) }

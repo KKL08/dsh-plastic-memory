@@ -331,6 +331,12 @@ export interface MemoryTable {
   readIndex?(dir: string, masked?: boolean): Promise<IndexFiles | undefined>
   /** 对一个记忆目录的主题索引做一个操作：写入段里按当下的索引和记忆重新核对，对不上的跳过。 */
   applyIndexOp?(dir: string, op: IndexOp, opts: IndexOpOptions): Promise<IndexOpOutcome>
+  /**
+   * 主题数到了上限的九成（emptyTopicThreshold）时，在写入段里去掉这个记忆目录的空主题页和入口里它们的节。去掉了就返回
+   * 去掉的页（文件名），调用方据此重写 MEMORY.md；没到线、没有空页时返回 undefined。失败只记日志不抛、返回 undefined，
+   * 下次再判。不写操作日志，不写回执。
+   */
+  removeEmptyTopics?(dir: string, maxTopics: number): Promise<string[] | undefined>
   /** 撤销一个做过的索引操作：这一步写下的效果还在才撤，不在了返回 stale、什么都不动。 */
   undoIndexPlan?(dir: string, plan: IndexPlan, opts?: { steps?: (op: string) => readonly OpStep[] }): Promise<IndexUndoOutcome>
   /** 这个操作是不是提交了、还有步骤等着补做。 */

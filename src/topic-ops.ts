@@ -541,6 +541,67 @@ export function applyPlan(files: IndexFiles, plan: IndexPlan): AppliedIndex {
   }
 }
 
+// ── 到上限前去掉空主题 ──
+
+/**
+ * 主题数到了这条线，梦境才去掉空主题：上限的九成向上取整（满足 10n ≥ 9 × 上限的最小整数 n）。
+ * 上限小于 10 时线就是上限，满了才去；用整数算，免得读的人去想浮点误差。
+ */
+export function emptyTopicThreshold(maxTopics: number): number {
+  return Math.ceil(maxTopics * 9 / 10)
+}
+
+/**
+ * 页里只剩标题和曾用名：去掉页头和空行后，非空行只有至多一行一级标题加曾用名行。围栏里的行（含没收尾的围栏吞掉的成员行）、
+ * 成员行、手写的备注都算别的文字，有就不算空。
+ */
+function isBarePage(text: string): boolean {
+  let titles = 0
+  for (const row of splitHeader(text).rows) {
+    const line = bare(row.line)
+    if (line.trim() === '') continue
+    if (row.isCode) return false
+    if (HEADING_RE.exec(line)?.[1] === '#') {
+      if (++titles > 1) return false
+      continue
+    }
+    if (!ALIASES_RE.test(line.trim())) return false
+  }
+  return true
+}
+
+/**
+ * 入口里的一节除了标题只有一行说明（和新建时写下的一样）：插件写说明一律压成一行，说明那一段有好几行、或别处还有文字，
+ * 都是手写的，这一节和它链到的页都留着。
+ */
+function isBareSection(section: Section): boolean {
+  const about = aboutRows(section)
+  const kept = new Set([0, ...about])
+  return about.length <= 1 && section.rows.every((row, i) => kept.has(i) || bare(row.line).trim() === '')
+}
+
+/**
+ * 算出要去掉的空主题页和入口里要跟着拿掉的节，返回去掉之后的索引；deleted 按 orderedPages 的先后排。
+ * 一页要同时满足：不是「未整理」，页里只剩标题和曾用名（见 isBarePage），入口里链到它的每一节都只有标题和一行说明。
+ * - 链到这一页的每一节都跟着去掉（只删一节的话，另一节会永远孤立在入口里）。
+ * - 纯名字标题不动；入口里没有链到它的节就只删页。
+ */
+export function emptyTopicRemoval(files: IndexFiles): AppliedIndex {
+  const entry = splitEntry(files.entry)
+  const topics = orderedPages(files)
+  const linkedOf = (page: string) => entry.sections.flatMap((s, i) => (s.fileName === page ? [i] : []))
+  const doomed = new Set(topics
+    .filter(t => isBarePage(files.pages[t.fileName]!) && linkedOf(t.fileName).every(i => isBareSection(entry.sections[i]!)))
+    .map(t => t.fileName))
+  const gone = new Set([...doomed].flatMap(linkedOf))
+  const deleted = topics.map(t => t.fileName).filter(page => doomed.has(page))
+  if (deleted.length === 0) return { files, deleted }
+  const pages = { ...files.pages }
+  for (const page of deleted) delete pages[page]
+  const next = gone.size === 0 ? files.entry : joinEntry({ ...entry, sections: entry.sections.filter((_, i) => !gone.has(i)) })
+  return { files: { entry: next, pages }, deleted }
+}
+
 /**
  * 只够再套一次的计划：去掉撤销才用得上的改前全文（并进来的页、入口里的那一节）。放进操作日志的是这一份，里面没有成员行。
  */

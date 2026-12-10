@@ -22,7 +22,7 @@ const UNUSABLE = 'unusable'
 
 export interface TidyStepDeps {
   /** readUsage：逐条整理每批问模型之前现读这一批的使用信号，读不出按没有信号（提示词里只带召回次数）。 */
-  store: Pick<MemoryStore, 'readIndex' | 'readRaw' | 'maintain' | 'readUsage'>
+  store: Pick<MemoryStore, 'readIndex' | 'readRaw' | 'maintain' | 'readUsage' | 'removeEmptyTopics'>
   maxTopics: () => number
   now: () => number
   /** 类型默认的注入档位。 */

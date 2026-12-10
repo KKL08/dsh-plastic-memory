@@ -284,6 +284,13 @@ export class MemoryStore {
     return this.table.applyIndexOp!(dir, op, opts)
   }
 
+  /** 主题数快到上限时去掉一个作用域的空主题（见 MemoryTable.removeEmptyTopics）；这个实现没有主题索引时什么都不做，返回 undefined。 */
+  async removeEmptyTopics(scope: Scope, maxTopics: number): Promise<string[] | undefined> {
+    const dir = await this.indexDirOf(scope)
+    if (dir === undefined || this.table.removeEmptyTopics === undefined) return undefined
+    return this.table.removeEmptyTopics(dir, maxTopics)
+  }
+
   /** 撤销一个做过的索引操作（见 MemoryTable.undoIndexPlan）。 */
   async undoIndexPlan(scope: Scope, plan: IndexPlan, opts?: { steps?: (op: string) => readonly OpStep[] }): Promise<IndexUndoOutcome> {
     const dir = await this.indexDirOf(scope)

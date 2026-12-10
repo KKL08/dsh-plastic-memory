@@ -127,7 +127,7 @@ function deps(extra: DreamsStep[] = [], after: DreamsStep[] = []): DreamsRunDeps
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: ratio }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(store), ...extra, mergeFragmentsStep({ store, dreams }), ...after],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), ...extra, mergeFragmentsStep({ store, dreams }), ...after],
     interval: () => () => {},
     now: () => NOW,
     newRunId: () => `run_${++runSeq}`,

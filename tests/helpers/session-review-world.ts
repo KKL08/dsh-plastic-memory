@@ -209,7 +209,7 @@ export function runDeps(w: ReviewWorld): DreamsRunDeps {
     resolveLlm: async () => ({ llm: w.llm, isSelected: true, fellBack: false }),
     config: () => w.config,
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(w.store), sessionReviewStep(reviewDeps(w)), ...w.after],
+    plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), sessionReviewStep(reviewDeps(w)), ...w.after],
     countUnreviewed: (scope, state) => countUnreviewed(scope, state, reviewDeps(w)),
     interval: (callback) => {
       w.polls.push(callback)

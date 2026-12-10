@@ -67,7 +67,7 @@ function env() {
     resolveLlm: async () => { throw new Error('这份计划不调模型') },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0 }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(store), thinHistoryStep({ store, snapshots, historyRetention: () => THINNED, now: () => NOW, log }), afterStep],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), thinHistoryStep({ store, snapshots, historyRetention: () => THINNED, now: () => NOW, log }), afterStep],
     interval: () => () => {}, now: () => NOW, newRunId: () => `run-${++runs}`, log,
   })
   return { store, dreams, run, after }

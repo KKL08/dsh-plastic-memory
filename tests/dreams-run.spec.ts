@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryStore } from '../src/store.ts'
@@ -28,6 +28,17 @@ import { dreamsPlan } from '../src/tools/dreams-plan.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { ScanCacheEntry } from '../src/governance/schema.ts'
 import { noInstructions } from './helpers/instructions.ts'
+import { FileTable } from '../src/storage/file-table.ts'
+import { DerivedIndex } from '../src/storage/derived-index.ts'
+import { GLOBAL_DIR, INDEX_FILE } from '../src/storage/paths.ts'
+import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
+import type { CheckupRecord, RecallStats } from '../src/storage/schema.ts'
+import { organizeIndexStep } from '../src/tools/dreams-tidy.ts'
+import { readScopeTopics } from '../src/gui/topic-groups.ts'
+import { runOrganize } from '../src/gui/organize-run.ts'
+import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
+import { readIndex } from '../src/topic-index.ts'
+import { breakTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
 import { ENGLISH, NOW, W, dropWorld, enableReview, newWorld, relate, reviewDeps, runDeps, seed as seedReview } from './helpers/session-review-world.ts'
 
 // 记忆梦境的一次运行：认领、认领后确认、记开始、收尾上次的、读基线、逐步做、记结果、放认领
@@ -74,7 +85,7 @@ function world(plan?: (w: { store: MemoryStore }) => DreamsStep[]) {
     resolveLlm: async () => { state.resolveCalls++; return state.resolved },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: state.minChanges, maxChangeRatio: state.maxChangeRatio }),
     isGovernanceEnabled: () => state.isEnabled,
-    plan: plan?.({ store }) ?? [maintainStep(store)],
+    plan: plan?.({ store }) ?? [maintainStep({ store, maxTopics: () => 30 })],
     interval: (callback) => { state.polls.push(callback); return () => { state.polls.splice(state.polls.indexOf(callback), 1) } },
     now: () => state.now++,
     newRunId: () => `run_${++state.runSeq}`,
@@ -125,7 +136,7 @@ describe('正常做完', () => {
 
   it('没有新变化、上次也做完了：要有变化才做的步骤跳过，维护照做', async () => {
     const ran: string[] = []
-    const w = world(({ store }) => [maintainStep(store), { name: 'tidy', needsChanges: true, run: async () => { ran.push('tidy') } }])
+    const w = world(({ store }) => [maintainStep({ store, maxTopics: () => 30 }), { name: 'tidy', needsChanges: true, run: async () => { ran.push('tidy') } }])
     await enable(w)
     await seed(w)
     expect((await runDreams(GLOBAL, auto, w.deps)).steps).toEqual([{ name: 'maintain', state: 'done' }, { name: 'tidy', state: 'done' }])
@@ -313,7 +324,7 @@ describe('没做完', () => {
     let shouldThrow = true
     const w = world(({ store }) => [
       { name: 'boom', needsChanges: false, run: async () => { if (shouldThrow) throw new Error('x') } },
-      maintainStep(store),
+      maintainStep({ store, maxTopics: () => 30 }),
     ])
     await enable(w)
     const r = await runDreams(GLOBAL, auto, w.deps)
@@ -1067,5 +1078,176 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
     } finally {
       await dropWorld(r)
     }
+  })
+})
+
+describe('维护这一步：主题数快到上限时去掉空主题', () => {
+  let root = ''
+  beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-dreams-empty-')) })
+  afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+
+  /** 真文件的存储，带派生库；运行计划是维护加整理主题索引，模型缺省回空操作。 */
+  function fileWorld() {
+    const w = world()
+    const stats = new InMemoryBatchKvTable<RecallStats>()
+    const index = new DerivedIndex({ path: join(root, '.state', 'derived.sqlite'), log: quiet })
+    const store = new MemoryStore(new FileTable({ root, stats, index, log: quiet, now: () => T0 }), quiet, stats)
+    const limit = { maxTopics: 30 }
+    const tidy = { store, maxTopics: () => limit.maxTopics, now: () => T0, typeRecall: () => 'search' as const }
+    w.state.resolved = { llm: { complete: async () => JSON.stringify({ operations: [] }) }, isSelected: true, fellBack: false } as ResolvedLlm
+    const deps: DreamsRunDeps = { ...w.deps, store, plan: [maintainStep(tidy), organizeIndexStep(tidy)] }
+    const dir = join(root, GLOBAL_DIR)
+    const pages = async () => (await readdir(join(dir, INDEX_DIR, INDEX_TOPICS_DIR))).sort()
+    const topicNames = async () => readIndex((await store.readIndex(GLOBAL))!).topics.map(t => t.name)
+    return { ...w, store, index, limit, deps, dir, pages, topicNames }
+  }
+  type FileWorld = ReturnType<typeof fileWorld>
+  async function seedMemories(w: FileWorld, ids: readonly string[]) {
+    for (const id of ids) await w.store.create(record({ id, name: `${id}的名称`, summary: `${id}的摘要`, createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 }))
+  }
+
+  it('软删、彻底删除、手删文件各删光一个主题：一次运行后三页和入口三节都没了，MEMORY.md、主题分组、派生库里也没有', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 5
+    await seedMemories(w, ['m_a', 'm_b', 'm_c', 'm_d', 'm_e'])
+    await writeTopicIndex(w.dir, [
+      { name: '甲', about: '甲的说明', members: ['m_a'] }, { name: '乙', about: '乙的说明', members: ['m_b'] }, { name: '丙', about: '丙的说明', members: ['m_c'] },
+      { name: '丁', about: '丁的说明', members: ['m_d'] }, { name: '戊', about: '戊的说明', members: ['m_e'] },
+    ])
+    await w.store.maintain(GLOBAL)
+    await w.store.softDelete({ id: 'm_b' })
+    await w.store.hardDelete({ id: 'm_c' })
+    await rm((await w.store.locate('m_d', {}))!.filePath)
+    // 手删文件不经过插件：这一页在跑之前索引里还有它的行，只有维护能清掉
+    expect(readIndex((await w.store.readIndex(GLOBAL))!).topics.find(t => t.name === '丁')?.memberIds).toEqual(['m_d'])
+    const maintain = vi.spyOn(w.store, 'maintain')
+
+    const r = await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(r.kind).toBe('completed')
+    expect(await w.topicNames()).toEqual(['甲', '戊'])
+    expect(await w.pages()).toEqual(['_unsorted.md', 't0.md', 't4.md'])
+    const entry = await readFile(join(w.dir, INDEX_DIR, INDEX_ENTRY_FILE), 'utf8')
+    for (const name of ['乙', '丙', '丁']) expect(entry).not.toContain(`${name}的说明`)
+    const projection = await readFile(join(w.dir, INDEX_FILE), 'utf8')
+    for (const name of ['乙', '丙', '丁']) expect(projection).not.toContain(`## [${name}]`)
+    expect(projection).toContain('## [甲]')
+    const groups = await readScopeTopics(w.store, GLOBAL)
+    if (groups === 'unreadable') throw new Error('主题分组读不出')
+    expect(groups.groups.map(g => g.name)).toEqual(['甲', '戊', '未整理'])
+    expect(w.index.topicPages(w.dir).map(p => p.page).sort()).toEqual(['_unsorted.md', 't0.md', 't4.md'])
+    // 去掉过页：再维护一次
+    expect(maintain).toHaveBeenCalledTimes(2)
+    // 不记回执：账本里没有条目
+    expect(await w.decisions.listSettled()).toEqual([])
+    expect(await w.decisions.list()).toEqual([])
+    w.index.close()
+  })
+
+  it('没有新变化、上次也做完了、主题数已到线：自动运行照样去掉（整理主题索引那一步跳过），手动立即运行也一样', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 3
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }])
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    // 只改主题：手建两个空主题，记忆内容一点没变
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }, { name: '丙', members: [] }])
+    w.state.now += 8 * DAY
+    const r = await runDreams(GLOBAL, auto, w.deps)
+    expect(r.steps).toEqual([{ name: 'maintain', state: 'done' }, { name: 'organize-index', state: 'skipped' }])
+    expect(await w.topicNames()).toEqual(['甲'])
+
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }, { name: '丙', members: [] }])
+    w.state.now += DAY
+    const manual = await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(manual.steps).toEqual([{ name: 'maintain', state: 'done' }, { name: 'organize-index', state: 'skipped' }])
+    expect(await w.topicNames()).toEqual(['甲'])
+    w.index.close()
+  })
+
+  it('模型调用抛错、作用域里在用记忆为 0：到线时空页照样去掉，MEMORY.md 重新生成', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 2
+    w.state.resolved = { llm: { complete: async () => { throw new Error('模型不可用') } }, isSelected: true, fellBack: false } as ResolvedLlm
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', about: '甲的说明', members: ['m_a'] }, { name: '乙', about: '乙的说明', members: [] }])
+    await w.store.maintain(GLOBAL)
+    await w.store.softDelete({ id: 'm_a' })
+    expect(await readFile(join(w.dir, INDEX_FILE), 'utf8')).toContain('## [乙]')
+    await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(await w.topicNames()).toEqual([])
+    const projection = await readFile(join(w.dir, INDEX_FILE), 'utf8')
+    expect(projection).not.toContain('## [甲]')
+    expect(projection).not.toContain('## [乙]')
+    w.index.close()
+  })
+
+  it('没到线、没去掉任何页：维护只跑一次，空主题留着', async () => {
+    const w = fileWorld()
+    await enable(w)
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }])
+    const maintain = vi.spyOn(w.store, 'maintain')
+    await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(maintain).toHaveBeenCalledTimes(1)
+    expect(await w.topicNames()).toEqual(['甲', '乙'])
+    w.index.close()
+  })
+
+  it('索引读不出（主题页目录换成文件）：维护这一步照常做完，不抛', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 1
+    await seedMemories(w, ['m_a'])
+    await breakTopicIndex(w.dir)
+    const r = await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(r.steps[0]).toEqual({ name: 'maintain', state: 'done' })
+    w.index.close()
+  })
+
+  it('梦境关着：自动运行不跑，主题数到线也不去', async () => {
+    const w = fileWorld()
+    w.limit.maxTopics = 2
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }])
+    const removeEmptyTopics = vi.spyOn(w.store, 'removeEmptyTopics')
+    const r = await runDreams(GLOBAL, auto, w.deps)
+    expect(r.steps).toEqual([])
+    expect(removeEmptyTopics).not.toHaveBeenCalled()
+    expect(await w.topicNames()).toEqual(['甲', '乙'])
+    w.index.close()
+  })
+
+  it('手动「整理一次索引」：主题数到线也不去空主题', async () => {
+    const w = fileWorld()
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }])
+    const llm = { model: 'stub', complete: async () => JSON.stringify({ operations: [] }) }
+    const r = await runOrganize({ scope: GLOBAL, llm }, {
+      store: w.store, decisions: w.decisions, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), interval: () => () => {}, maxTopics: 2, now: () => T0, log: quiet,
+    })
+    expect(r.kind).toBe('done')
+    expect(await w.topicNames()).toEqual(['甲', '乙'])
+    w.index.close()
+  })
+
+  it('去掉后用原名保存：建新页，上限按剩下的页算', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 3
+    await seedMemories(w, ['m_a', 'm_b'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', about: '乙原来的说明', members: [] }, { name: '丙', members: ['m_b'] }])
+    await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(await w.topicNames()).toEqual(['甲', '丙'])
+    const outcome = await w.store.applyIndexOp(GLOBAL, { kind: 'assign', memoryIds: ['m_b'], from: '丙', to: '乙' }, { maxTopics: 3 })
+    expect(outcome.kind).toBe('applied')
+    const files = (await w.store.readIndex(GLOBAL))!
+    const reborn = readIndex(files).topics.find(t => t.name === '乙')!
+    expect(reborn.memberIds).toEqual(['m_b'])
+    expect(reborn.about).toBe('')
+    expect(files.entry).not.toContain('乙原来的说明')
+    w.index.close()
   })
 })

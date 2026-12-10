@@ -11,12 +11,13 @@ import { SnapshotCache } from '../src/runtime.ts'
 import { ledgerLabel } from '../src/scope.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { INDEX_UNREADABLE_TEXT } from '../src/snapshot.ts'
-import { memberLine, UNSORTED_PAGE } from '../src/topic-index.ts'
+import { memberLine, readIndex, UNSORTED_PAGE } from '../src/topic-index.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { OverflowLedger } from '../src/runtime.ts'
+import { maintainStep, type DreamsStepContext } from '../src/tools/dreams-run.ts'
 
 // 列目录时抛 EACCES 的目录（精确到这一层）
 const unlistable = vi.hoisted(() => new Set<string>())
@@ -233,5 +234,25 @@ describe('快照冻结：先维护再读索引', () => {
     expect(maintain).not.toHaveBeenCalled()
     expect(readIndex).toHaveBeenCalledWith({ kind: 'global' })
     expect(synced).toHaveLength(1)
+  })
+})
+
+describe('梦境去掉空主题之后撤销以前的「只改主题」', () => {
+  it('P 的最后一条移到 Q、梦境到线去掉 P，再撤销这次移动：撤销成功，记忆落「未整理」', async () => {
+    const { store } = world()
+    const scope = { kind: 'workspace' as const, workspacePath: WS }
+    await store.create(memory('m_p', { scope: 'workspace', workspacePath: WS }))
+    await store.create(memory('m_q', { scope: 'workspace', workspacePath: WS }))
+    const dir = join(root, workspaceDirName(WS))
+    await writeIndex(dir, [['P', 'P 的说明', ['m_p']], ['Q', 'Q 的说明', ['m_q']]])
+    const moved = await store.applyIndexOp(scope, { kind: 'assign', memoryIds: ['m_p'], from: 'P', to: 'Q' }, { maxTopics: 2 })
+    if (moved.kind !== 'applied') throw new Error(`预期移成，实际：${moved.reason}`)
+    // 维护这一步只用到运行的作用域
+    await maintainStep({ store, maxTopics: () => 2 }).run({ scope } as DreamsStepContext)
+    expect(readIndex((await store.readIndex(scope))!).topics.map(t => t.name)).toEqual(['Q'])
+    expect(await store.undoIndexPlan(scope, moved.plan)).toMatchObject({ kind: 'undone' })
+    const after = readIndex((await store.readIndex(scope))!)
+    expect(after.unsorted).toEqual(['m_p'])
+    expect(after.topics.map(t => [t.name, t.memberIds])).toEqual([['Q', ['m_q']]])
   })
 })
