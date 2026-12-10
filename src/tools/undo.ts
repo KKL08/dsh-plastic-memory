@@ -877,7 +877,7 @@ async function restoreMergedLoser(
 /**
  * 最近删除里的一条恢复。被裁决删掉的、裁决条目的快照覆盖着它：效果等于撤销那次裁决（转 executeUndo，冲突回到待处理、沿用原条目），
  * 认领后重读，期间被撤销或重新裁决过的不再按旧裁决动手；融合时并入删掉的只恢复它自己（见 restoreMergedLoser）。其余按最近一份含它的快照恢复；没有快照覆盖的
- * （不经插件删除的归档文件）恢复归档文件本身。带了作用域时裁决条目与快照都得覆盖那一份，同 id 别的副本的快照不拿来恢复它。
+ * （不经插件删除的归档文件，或快照里只剩脱敏副本）恢复归档文件本身。带了作用域时裁决条目与快照都得覆盖那一份，同 id 别的副本的快照不拿来恢复它。
  */
 export async function restoreDeleted(
   args: { memoryId: string; scope?: Scope; allowCrossWorkspace?: boolean }, context: GovernanceContext, deps: UndoDeps,
@@ -906,10 +906,6 @@ export async function restoreDeleted(
   }
   const snapshot = snapshots.find(covers)
   if (snapshot === undefined) {
-    // 快照里只剩脱敏副本的是密钥硬删过的：归档里残留的副本也不复活
-    if (snapshots.some(s => s.data.some(r => isCovered(r) && r.redacted === true))) {
-      return notFound(`${memoryId} 含密钥已物理删除，快照里只剩脱敏副本，不可恢复`, 'redacted')
-    }
     const { rejected } = gateRecords([rec], context, args.allowCrossWorkspace)
     if (rejected.length > 0) return crossWorkspace(rejected)
     if (!(await deps.store.restoreArchived(rec, { at: scope, now: now() }))) return notFound(memoryId, 'no-entry')

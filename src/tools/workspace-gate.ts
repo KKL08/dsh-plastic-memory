@@ -1,5 +1,5 @@
 import type { MemoryRecord } from '../record-schema.ts'
-import { isCompleteRead, pickLiveFirst } from '../storage/table.ts'
+import { isCompleteRead, pickLiveFirst, type ScopeReadResult } from '../storage/table.ts'
 import type { GovernanceRejectCode } from '../contract-codes.ts'
 import type { LocateOptions, MemoryStore } from '../store.ts'
 import { ledgerLabel, scopeAt, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
@@ -7,6 +7,7 @@ import { hasSecret } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import type { CopyEvidence } from '../governance/premise-check.ts'
 import { isVisibleTo, type CopyRef } from '../governance/decisions.ts'
+import type { SnapshotRecord } from '../governance/schema.ts'
 
 /** 据定位结果做不可逆决定（脱敏）的地方用：没找到在写锁内确认，见 LocateOptions。 */
 const RECHECKED: LocateOptions = { isMissRechecked: true }
@@ -75,11 +76,18 @@ export async function readCopyEvidenceForDeletion(store: Pick<MemoryStore, 'read
  * 归档里找得到旧副本也不例外：读不出的那个文件可能就是它在用的那一份。
  */
 export async function readScopeEvidence(store: Pick<MemoryStore, 'readRaw' | 'listWorkspaceDirs'>, scope: Scope): Promise<(id: string) => CopyEvidence> {
+  return readEvidence(store, scope, raw => raw.directoryNotes.length === 0 && raw.quarantined.length === 0 && raw.listedUnread === undefined)
+}
+
+/** readScopeEvidence 和 copyHistory 共用的整读：两者只差「读全」怎么判（isComplete）。 */
+async function readEvidence(
+  store: Pick<MemoryStore, 'readRaw' | 'listWorkspaceDirs'>, scope: Scope, isComplete: (raw: ScopeReadResult) => boolean,
+): Promise<(id: string) => CopyEvidence> {
   const unknown = (): CopyEvidence => ({ kind: 'unknown' })
   try {
     const raw = await store.readRaw(scope, { includeArchive: true })
     const isListed = scope.kind === 'global' || (await store.listWorkspaceDirs()).entries.some(e => e.workspacePath === scope.workspacePath)
-    if (!isListed || raw.directoryNotes.length > 0 || raw.quarantined.length > 0 || raw.listedUnread !== undefined) return unknown
+    if (!isListed || !isComplete(raw)) return unknown
     return (id) => {
       const copies = raw.records.filter(l => l.record.id === id)
       if (copies.length === 0) return { kind: 'absent' }
@@ -136,7 +144,7 @@ const LOCATE_EACH_LIMIT = 8
  * 缺 workspacePath 的按 id 两级定位。
  * 两种情形不保证保住快照里的原文，按现有策略判不在、拍快照后脱敏：
  * - 记成项目记忆却缺 workspacePath 的记录（从文件读出的记录由所在位置补上，旧快照或手工构造的才会缺）：按 id 两级定位找不到就判不在，不再按范围读核实。
- * - 项目目录缺了标记文件：目录清单里没有它，按范围读可能读出空集合又不带说明；这里不像 readScopeEvidence 那样核对项目在不在清单里，照读全处理。
+ * - 项目目录缺了标记文件：目录清单里没有它，按范围读可能读出空集合又不带说明；这里不核对项目在不在清单里，照读全处理（readScopeEvidence 和 copyHistory 都核对）。
  * 后果只是这份快照恢复不了这条记录，盘上的记忆文件不受影响。
  * 换了作用域的（提升、移到项目）不算：别的作用域里有内容一样的这一条，就是它搬过去了。含密钥的不认这条豁免（见 isMovedElsewhere）。
  * 接线层把它交给 SnapshotStore，拍完快照落盘后复核（见 SnapshotStore.capture）。
@@ -184,22 +192,39 @@ async function isMovedElsewhere(store: Pick<MemoryStore, 'get' | 'copiesOf'>, r:
 }
 
 /**
- * 只动 target 那一份时，快照里哪些同 id 记录算它的历史：target 作用域的，加上别的作用域里、那个作用域此刻已定位不到这个 id（含归档）的——
- * 那是这条记忆换作用域（提升、移到项目）之前留下的。别的作用域还有这个 id 的，是那一份自己的历史，不算。
- * 先按作用域算好保留集合，返回的谓词是同步的（快照表在条件写的回调里用）。
+ * 只动 target 那一份时，快照里哪些同 id 记录确定是它的历史、可以一并处理（谓词是同步的，快照表在条件写的回调里、对锁内现读的记录求值）：
+ * target 作用域的，加上别的作用域里确定已不在的——那个作用域此刻定位不到这个 id，项目在目录清单里、连同归档整读读全了也没有这个 id，
+ * 那是这条记忆换作用域（提升、移到项目）之前留下的。证据读完之后才落盘的快照里没见过的「作用域 + id」、缺作用域的记录，
+ * 也算历史（沿用只看定位的判法）。
+ * 别的作用域还定位得到这个 id 的，是那一份自己的历史，不算；说不准的（项目不在目录清单里、整读不全、整读出错，以及读全了有这个 id
+ * 却没有一份记在这个作用域——一次整读当中目录标记被改到别的项目名下）也不算，原样留着。
+ * 每个别的作用域先按 id 定位，定位不到才整读，每个作用域只整读一次。
  */
 export async function copyHistory(
-  store: Pick<MemoryStore, 'get'>, records: Iterable<Located>, ids: ReadonlySet<string>, target: Scope,
-): Promise<(record: Located) => boolean> {
+  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>, records: Iterable<SnapshotRecord>, ids: ReadonlySet<string>, target: Scope,
+): Promise<(record: SnapshotRecord) => boolean> {
   const key = (r: Located) => `${r.id}\0${workspaceLabel(r)}`
   const kept = new Set<string>()
   const checked = new Set<string>()
+  const evidence = new Map<string, (id: string) => CopyEvidence>()
   for (const r of records) {
     if (!ids.has(r.id) || isCopyOf(r, target) || checked.has(key(r))) continue
     checked.add(key(r))
     const scope = scopeOfMemory(r)
-    // 判成「不在了」就会被一并脱敏，不可逆：没找到在锁内确认（同 goneCopies）
-    if (scope !== undefined && (await locateCopy(store, r.id, scope, RECHECKED)) !== undefined) kept.add(key(r))
+    if (scope === undefined) continue
+    // 先定位、后整读：这一份读得出就留着，同作用域里一个无关的坏文件不让它变成说不准。判成「不在了」就会被一并处理，不可逆：没找到在锁内确认（同 goneCopies）
+    if ((await locateCopy(store, r.id, scope, RECHECKED)) !== undefined) {
+      kept.add(key(r))
+      continue
+    }
+    const label = workspaceLabel(r)
+    let evidenceOf = evidence.get(label)
+    if (evidenceOf === undefined) {
+      // 读全按 isCompleteRead 判，比 readScopeEvidence 宽：带保留键的也算读全（只是忽略了那个键，文件照常读成记录，藏不住这个 id）
+      evidenceOf = await readEvidence(store, scope, isCompleteRead)
+      evidence.set(label, evidenceOf)
+    }
+    if (evidenceOf(r.id).kind !== 'absent') kept.add(key(r))
   }
   return r => ids.has(r.id) && !kept.has(key(r))
 }

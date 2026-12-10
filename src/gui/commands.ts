@@ -1295,7 +1295,7 @@ async function dispatch(
           // 按「哪层都没有它了」清）；中途失败时归档文件还在，重试即可，此时恢复就是普通恢复。只认它自己那一层，别层同 id 的副本不碰
           const { rejected } = gateRecords([rec], gov, command.allowCrossWorkspace)
           if (rejected.length > 0) return fail(cmd, 'cross-workspace', crossWorkspaceNote(rejected, []), rejected)
-          // 别层还有这个 id 的副本时，快照里那一层的副本是它的历史，留着
+          // 别层还有这个 id 的副本、或说不准是谁的历史的，快照里那一层的副本留着
           const snapshots = await deps.snapshots.list()
           const target = scopeOfMemory(rec)
           const isPurged: (r: SnapshotRecord) => boolean = target === undefined
