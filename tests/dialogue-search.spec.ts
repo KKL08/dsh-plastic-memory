@@ -270,7 +270,11 @@ it('超过八千字符的检索引用仍读得到且明确说明截断', async (
   host.listSessions.mockResolvedValue([{ id, cwd: '/proj', isSubagent: false, isLive: false }])
   expect(await search(deps, 'dialogue')).toContain('oversized#1')
   const result = await executeSource({ messageRef: 'oversized#1' }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
-  expect(result.kind).toBe('ok'); expect(renderSourceResult(result)).toContain('（已截断，共 8460 字；接着读带上 offset: 8000，messageRef 和其余参数照这次的带上）')
+  expect(result.kind).toBe('ok')
+  const rendered = renderSourceResult(result)
+  // 截断说明在引用块外单独一行，引用块里的正文切点只有「…」
+  expect(rendered.split('\n').at(-1)).toBe('（指定消息共 8460 字，这次给的是第 0–8000 字；接着读带上 offset: 8000，messageRef 和其余参数照这次的带上）')
+  expect(rendered.slice(0, rendered.lastIndexOf('</past-dialogue>'))).not.toContain('接着读带上')
 })
 it('分词组件加载失败时降级只说明一次，全部词出现仍算全中', async () => {
   const { resetJieba } = await import('../src/search/jieba-segmenter.ts')
