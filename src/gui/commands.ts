@@ -106,7 +106,7 @@ export interface MemoryCommandDeps {
   maxTopics?: () => number
   /** scan 做完之后的后续段（给冲突生成处理建议，不等它跑完就回结果）；缺省不生成。 */
   suggestions?: Pick<CheckupSuggestions, 'run'>
-  /** 插件卸载的取消信号：停止补建议、整理索引及 scan 之后的后续段，清空转成任务的命令结果。 */
+  /** 插件卸载的取消信号：停止手动体检（scan）、补建议、整理索引及 scan 之后的后续段，清空转成任务的命令结果。 */
   signal?: AbortSignal
   /** 建议忽略表（ignore-advice / unignore-advice 写它）。 */
   ignores: AdviceIgnoreStore
@@ -1582,6 +1582,7 @@ async function dispatch(
         ...(fellBack ? { modelFallback: { reason: reason ?? 'provider-gone' } } : {}),
         ...(currentWorkspace !== undefined ? { currentWorkspace } : {}),
         ...(command.isFullRecheck === true ? { isFullRecheck: true } : {}),
+        ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
       }, {
         scan: { store: deps.store, registry: deps.registry, decisions: deps.decisions, cache: deps.cache, ignores: deps.ignores, instructions: deps.instructions, ...deps.incremental, ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}) },
         checkups: deps.checkups, views: deps.views,
@@ -1593,8 +1594,10 @@ async function dispatch(
       })
       switch (r.kind) {
         case 'busy': return fail(cmd, 'busy', `${r.scope.kind === 'global' ? '全局' : r.scope.workspacePath} 正在体检，查完再来`)
-        // 认领中途被别的进程接手：核心在写入检查点前停下了，这次没提交
-        case 'cancelled': return fail(cmd, 'busy', '体检中途被别的进程接手，这次没有提交')
+        // 插件卸载：认领之前就停了，或核心在写入检查点前停下了，这次没提交；其余取消是认领中途被别的进程接手
+        case 'cancelled': return deps.signal?.aborted === true
+          ? fail(cmd, 'failed', '插件已停用或重载，这次体检停下了，没有提交')
+          : fail(cmd, 'busy', '体检中途被别的进程接手，这次没有提交')
         case 'failed':
         case 'model-unavailable': return fail(cmd, 'failed', r.cause.message ?? r.cause.hostCode ?? r.cause.kind)
       }

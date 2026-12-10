@@ -600,6 +600,39 @@ describe('自动体检调度：不跑的情况', () => {
     const status = await collectCheckupView({ store: e.store, checkups: e.checkups, autoCheckups: e.autoCheckups, cache: e.cache, now: () => e.clock.now })
     expect(status.scopes[0]).toMatchObject({ scope: { kind: 'global' }, isDue: true, lastCheckupAt: null })
   })
+
+  it('插件卸载落在取模型期间（宿主列模型还没回来）：模型取回之后不体检，不写账本、完成记录和最近一次结果', async () => {
+    let releaseListing: (() => void) | undefined
+    const listingGate = new Promise<void>(resolve => { releaseListing = resolve })
+    let markListing: (() => void) | undefined
+    const listingStarted = new Promise<void>(resolve => { markListing = resolve })
+    const llm = fakeHostLlm({
+      catalog: { deepseek: { 'deepseek-v4-flash': [] }, 'provider-x': { 'model-a': [] } },
+      findings: () => [{ type: 'conflict', memoryIds: ['mem_x', 'mem_y'], summary: '端口说法矛盾', suggestedAction: '请裁决' }],
+    })
+    // 宿主列模型（核对所选模型还在不在）由测试放行
+    const listModels = llm.listModels
+    llm.listModels = async (provider: string) => {
+      markListing?.()
+      await listingGate
+      return listModels(provider)
+    }
+    const e = env({ llm })
+    await e.store.create(record({ id: 'mem_x', name: '端口甲', content: '全局的记忆：端口 3000' }))
+    await e.store.create(record({ id: 'mem_y', name: '端口乙', content: '全局的记忆：端口 4000' }))
+    await e.set({ kind: 'all' }, 1)
+    await e.selections.set('checkup', { provider: 'provider-x', model: 'model-a' })
+    e.scheduler.start()
+    e.timers.advance(AUTO_CHECKUP_FIRST_CHECK_MS)
+    await listingStarted
+    const disposed = e.scheduler.dispose()
+    releaseListing?.()
+    await disposed
+    expect(e.llm.requests).toEqual([])
+    expect(await e.decisions.list()).toEqual([])
+    expect(await e.completed()).toEqual({})
+    expect(await e.lastResultOf('global')).toBeUndefined()
+  })
 })
 
 describe('自动体检调度：项目记忆删光', () => {
