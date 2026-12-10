@@ -180,6 +180,7 @@ describe('逐条接受', () => {
     const r = asGroup(await acceptIds(deps, ['mem_a', 'mem_b']))
     expect(r.acceptedIds).toEqual(['mem_a', 'mem_b'])
     expect(await deps.decisions.list()).toEqual([])
+    expect(await deps.decisions.listSettled()).toEqual([])
     expect(await deps.snapshots.list()).toEqual([])
   })
 

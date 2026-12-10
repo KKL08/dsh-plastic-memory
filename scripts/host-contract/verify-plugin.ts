@@ -14,7 +14,8 @@
  * 宿主接口探针（H22–H30、H32，无 key）：sessionQuery 的会话列举、父子追溯、标题、事件时间与过滤；当轮用户消息的来源标记；本进程的空闲信号；
  * 指令文件的修改时间；会话存档状态（含跨进程，第二趟）；会话卸下后读事件、另一个进程写下的会话（第二趟）；fork 型子会话的快照；经插件自有来源的消息开一轮（含续接冷会话）；各种会话的继承前缀长度（H32）。
  * 有 DEEPSEEK_API_KEY（或 test-model.ts 的替代路由可用）且宿主能选出默认模型时再跑语义扫描与取消两项、
- * 一次带出处的处理建议（H20：两条记忆的出处从真会话读回，交给真模型）、一次整理索引再整批撤销（H35：真模型给操作，只验结构），否则标 SKIPPED。
+ * 一次带出处的处理建议（H20：两条记忆的出处从真会话读回，交给真模型）、一次整理索引再整批撤销（H35：真模型给操作，只验结构）、
+ * 原话检索的扩查（H39：真模型补出的词带来第一轮没有的原话），否则标 SKIPPED。
  * run.sh 随后用同一个 DSH_HOME 再起一次宿主（HOST_CONTRACT_PHASE=restart）：第一趟把
  * 恢复的记录 id 写进交接文件，第二趟跑 H12，证明恢复结果过了进程重启仍可读。
  * 指令文件按项目现读（H14）：无 key 时装好的插件取到项目的 AGENTS.md，和宿主函数直接取到的一致（agent 工具裁决旧式条目时现算的指纹不用模型，
@@ -26,7 +27,7 @@
  *
  * 只用可擦除的 TypeScript 语法（engines 要求的 Node 22.19+/24 原生 strip-types 直接加载，不需要构建）。
  */
-import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
@@ -51,6 +52,7 @@ import { readIndexFiles } from '../../src/storage/index-store.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { readIndex } from '../../src/topic-index.ts'
 import { dialogueNote } from '../../src/search/dialogue-format.ts'
+import { EXPANSION_FAILED_NOTE, type ExpansionDeps } from '../../src/tools/query-expansion.ts'
 import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, httpFixture } from './http-fixture.ts'
@@ -1821,6 +1823,65 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       return {
         ok: r.kind === 'success' && suggestion.isSourced,
         detail: `action=${suggestion.action} isSourced=${suggestion.isSourced} reason=${suggestion.reason} draft=${draft === undefined ? '（无）' : draft.content}；${tried}`,
+      }
+    })
+    // H39 原话检索的扩查（真模型）：项目里一个会话记着「pgbouncer listen_port = 6543」，另一会话在当前这一轮问起 pgbouncer，
+    // 用「连接池 监听端口」搜原话，第一轮一条不中（会扩查），和不扩查的第一轮比：扩查时真模型补出的词带来那条原话。
+    // 模型手上只有查询词和这一轮的用户消息，补词靠用户消息里的 pgbouncer（第一轮给了别的原话节选时，模型会照节选挑词）。
+    // 库、记忆表建在临时目录，不碰装好的插件自己的那份；第一轮之外只有扩查请求经宿主走真模型。
+    const expansionRig = async (label: string) => {
+      const ws = mkWs(label)
+      const said = sessions.create(undefined, { meta: { cwd: ws } })
+      said.append('turn/start', { turn: 1 })
+      const target = said.append('user/message', userMessage('pgbouncer listen_port = 6543'), { surfaceOp: 'append' }).seq
+      said.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const asking = sessions.create(undefined, { meta: { cwd: ws } })
+      asking.append('turn/start', { turn: 1 })
+      asking.append('user/message', userMessage('上回 pgbouncer 的端口改成多少了？帮我翻翻之前的对话'), { surfaceOp: 'append' })
+      const quiet = { info: () => {}, warn: () => {}, error: () => {} }
+      const probeRoot = mkdtempSync(join(tmpdir(), `${label}-`))
+      const records = new DialogueRecordStore({ path: join(probeRoot, 'dialogue-records.sqlite'), log: quiet })
+      const probeHost = createCordisHostSession({ lookup: key => ctx.get(key), logger: quiet, resolveCwd: async dir => dir })
+      const tokenizer = await dialogueTokenizer()
+      const catchup = new DialogueCatchup({
+        store: records, log: quiet, host: probeHost,
+        noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() },
+        tokenizer: async () => tokenizer, workspaceOf: async dir => dir, knownWorkspaces: async () => [], isEnabled: () => true, sessionStore: 'host-contract',
+      })
+      const readiness = await catchup.beforeSearch({ sessionId: asking.header.id, cwd: ws, isSubagent: false }, 5_000, 0)
+      let built = await catchup.advance(5_000)
+      for (let i = 0; i < 5 && built.kind === 'ready' && built.status !== 'ready'; i++) built = await catchup.advance(5_000)
+      const sidecar = new SidecarStore({ root: probeRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
+      const memoryStore = new MemoryStore(new FileTable({ root: probeRoot, stats: sidecar.recallStats }), quiet, sidecar.recallStats)
+      const search = async (model: ModelOpts, expansion?: Partial<ExpansionDeps>) => {
+        const r = await executeSearch({ query: '连接池 监听端口', source: 'dialogue' }, { agent: { session: asking, options: model }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
+          store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
+          dialogue: { store: records, catchup, host: probeHost, noReview: { sessionIds: async () => new Set<string>() }, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+          ...(expansion === undefined ? {} : { expansion: { isEnabled: () => true, host: probeHost, selections: { getForCall: async () => undefined }, ...expansion } }),
+        })
+        // 模型收到的那段原话文字：引用（会话#序号）和说明都在里面
+        const text = r.dialogueText ?? ''
+        const hits = [...text.matchAll(/〔引用 ([^〕]+)〕/g)].map(m => m[1]!.replace(said.header.id, 'said'))
+        return { hits, isFellBack: text.includes(EXPANSION_FAILED_NOTE), usageTokens: r.usageTokens, text }
+      }
+      const setupProblem = readiness.kind === 'ready' && built.kind === 'ready' && built.status === 'ready' ? undefined : `readiness=${readiness.kind} built=${built.kind === 'ready' ? built.status : built.kind}`
+      // 库里收到了哪几条含 pgbouncer 的消息（报告用，判定不看它）
+      const indexed = readiness.kind === 'ready' ? records.search(readiness.gen, tokenizer.match('pgbouncer')!.all, { limit: 10, weights: DIALOGUE_BM25_WEIGHTS }).map(h => `${h.sessionId === said.header.id ? 'said' : h.sessionId === asking.header.id ? 'asking' : h.sessionId}#${h.seq}`) : []
+      return { search, targetKey: `said#${target}`, setupProblem, indexed: `indexed=${JSON.stringify(indexed)}`,
+        stop: () => { catchup.stop(); records.close(); rmSync(probeRoot, { recursive: true, force: true }) } }
+    }
+    const showRun = (r: { hits: string[]; isFellBack: boolean; usageTokens?: number }) => `${JSON.stringify(r.hits)}${r.isFellBack ? '（退回第一轮）' : ''} usage=${r.usageTokens ?? '-'}`
+    await attempt('H39-EXPANSION-NEW-HITS', async () => {
+      const gate = semanticGate(); if (gate) return gate
+      const rig = await expansionRig('h39-hits')
+      try {
+        if (rig.setupProblem !== undefined) return { ok: false, detail: `建库没完成：${rig.setupProblem}` }
+        const first = await rig.search(sel)
+        const expanded = await rig.search(sel, {})
+        const ok = first.hits.length === 0 && expanded.hits.includes(rig.targetKey) && !expanded.isFellBack
+        return { ok, detail: `target=${rig.targetKey} first=${showRun(first)} expanded=${showRun(expanded)} ${rig.indexed}${ok ? '' : ` text=${JSON.stringify(expanded.text)}`}` }
+      } finally {
+        rig.stop()
       }
     })
     // H14 指令文件按项目现读：一个项目根放 AGENTS.md，另一个什么都不放；各存一条记忆、账本里各挂一条和指令文件的冲突，
