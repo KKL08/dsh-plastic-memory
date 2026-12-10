@@ -19,6 +19,9 @@ interface Section {
  * - 「还在这一段里」按异步上下文认（AsyncLocalStorage）。段走完之后，段里留下的回调（定时器、没等的 Promise）再进，
  *   这一段已经不在跑了，算在还在跑的最近一层外层段里；外层也都走完了，就按新来的排总队。
  * - 段里等一个段外发起、又要进写入段的操作会互相等。会被段内等待的初始化屏障走 runUnqueued，不排队。
+ * - 没有关闭状态，插件卸载时也照常放行。卸载收尾靠这一点：体检放认领（侧表 claimRefreshable 的 release）、自动体检和梦境
+ *   等在跑的运行收尾时的记账，都要进写入段拿锁。将来要加关闭，必须排在这些收尾都走完之后；关早了，认领放不掉，
+ *   只能等它按残留超时（体检认领是 60 秒）。
  */
 export class WriteSection implements SectionLock {
   private readonly current = new AsyncLocalStorage<Section>()
