@@ -33,6 +33,12 @@ export interface DreamsSchedulerDeps {
   log?: MemoryLogger
 }
 
+/** 一次立即运行：同一范围后来的请求拿同一个 result；flags.yieldOnlyToNew 后来的请求能改成带，开跑时读。 */
+interface ManualRun {
+  flags: { yieldOnlyToNew: boolean }
+  result: Promise<DreamsRunResult>
+}
+
 export class DreamsScheduler {
   private readonly deps: DreamsSchedulerDeps
   private readonly log: MemoryLogger
@@ -41,6 +47,8 @@ export class DreamsScheduler {
   /** 进行中的那一轮或那次手动运行；一个进程同时只有一个。 */
   private running: Promise<unknown> | undefined
   private isRerunRequested = false
+  /** 各范围在等或正在跑的那次立即运行（按范围键），这次返回时删掉；和 running 分开记。 */
+  private readonly manualRuns = new Map<string, ManualRun>()
   private controller: AbortController | undefined
   private isDisposed = false
   private isStarted = false
@@ -100,11 +108,29 @@ export class DreamsScheduler {
   /**
    * 用户点的立即运行：不看间隔、变化、空闲和这个范围的开关，排在进行中的那一轮之后。
    * yieldOnlyToNew：用户看到有会话在跑仍坚持要跑，只对之后新开始跑的会话让路。
+   *
+   * 同一范围已有一次立即运行在等或正在跑时，不再排第二次，返回那一次的结果（关掉记忆页再点、第二个窗口再点都并进来）。
+   * 登记在进来的第一时间做：两次请求都卡在等待里时，等完再登记就谁都没登记上，会各跑一遍。
+   * yieldOnlyToNew 只升不降，只在开跑那一刻读：开跑后让路怎么判已经定了，这时来的请求只并进、拿同一个结果。
    */
-  async runNow(scope: Scope, opts: { yieldOnlyToNew?: boolean } = {}): Promise<DreamsRunResult> {
+  runNow(scope: Scope, opts: { yieldOnlyToNew?: boolean } = {}): Promise<DreamsRunResult> {
+    const key = scopeKey(scope)
+    const existing = this.manualRuns.get(key)
+    if (existing !== undefined) {
+      if (opts.yieldOnlyToNew === true) existing.flags.yieldOnlyToNew = true
+      return existing.result
+    }
+    const flags = { yieldOnlyToNew: opts.yieldOnlyToNew === true }
+    // runManual 在第一个 await 之前不会再进 runNow，所以同一拍里登记，后来的请求照样查得到
+    const result = this.runManual(scope, flags).finally(() => { this.manualRuns.delete(key) })
+    this.manualRuns.set(key, { flags, result })
+    return result
+  }
+
+  private async runManual(scope: Scope, flags: ManualRun['flags']): Promise<DreamsRunResult> {
     while (this.running !== undefined) await this.running.then(() => {}, () => {})
     if (this.isDisposed) return { kind: 'lost', steps: [], usageTokens: 0 }
-    const run = this.runOne(scope, { by: 'manual', ...(opts.yieldOnlyToNew === true ? { yieldOnlyToNew: true } : {}) })
+    const run = this.runOne(scope, { by: 'manual', ...(flags.yieldOnlyToNew ? { yieldOnlyToNew: true } : {}) })
     this.running = run
     try {
       return await run

@@ -15,6 +15,7 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import type { DreamsRunDeps, DreamsStep } from '../src/tools/dreams-run.ts'
 import { DreamsScheduler } from '../src/tools/dreams-scheduler.ts'
 import { scheduledScopes } from '../src/governance/scope-health.ts'
+import type { Scope } from '../src/scope.ts'
 import type { ActivityView, WorkspaceActivity } from '../src/governance/session-activity.ts'
 import type { DreamMarks, DreamsRecord } from '../src/storage/schema.ts'
 import { record } from './helpers/record.ts'
@@ -342,6 +343,144 @@ describe('立即运行', () => {
     const w = world()
     w.state.isEnabled = false
     expect((await w.scheduler.runNow({ kind: 'global' })).kind).toBe('disabled')
+  })
+})
+
+/**
+ * 计划两步：第一步记下跑了哪个范围，这个世界里第一次运行停在这一步的闸上，放闸后照常；
+ * 第二步什么都不做，只为在两步之间现查一次让路。
+ */
+function heldWorld() {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let isHolding = true
+  const w = world({ plan: ran => [
+    { name: 'mark', needsChanges: false, run: async (ctx) => {
+      ran.push(ctx.scope.kind === 'global' ? 'global' : ctx.scope.workspacePath)
+      if (isHolding) { isHolding = false; await gate }
+    } },
+    { name: 'after', needsChanges: false, run: async () => {} },
+  ] })
+  return { ...w, release }
+}
+
+describe('立即运行按范围去重', () => {
+  const scopeA: Scope = { kind: 'workspace', workspacePath: A }
+  const scopeB: Scope = { kind: 'workspace', workspacePath: B }
+
+  it('全局那次卡在闸上，A 排在后面连点两次：放闸后 A 只跑一次，两次拿到同一个结果', async () => {
+    const w = heldWorld()
+    const first = w.scheduler.runNow({ kind: 'global' })
+    await vi.waitFor(() => expect(w.ran).toEqual(['global']))
+    const a1 = w.scheduler.runNow(scopeA)
+    const a2 = w.scheduler.runNow(scopeA)
+    w.release()
+    await first
+    const [r1, r2] = await Promise.all([a1, a2])
+    expect(w.ran).toEqual(['global', A])
+    expect(r1.kind).toBe('completed')
+    expect(r1.runId).toBeDefined()
+    expect(r2.runId).toBe(r1.runId)
+  })
+
+  it('A 已经开跑、卡在闸上时再点一次：不再跑，拿到同一个结果（正在跑也算）', async () => {
+    const w = heldWorld()
+    const a1 = w.scheduler.runNow(scopeA)
+    await vi.waitFor(() => expect(w.ran).toEqual([A]))
+    const a2 = w.scheduler.runNow(scopeA)
+    w.release()
+    const [r1, r2] = await Promise.all([a1, a2])
+    expect(w.ran).toEqual([A])
+    expect(r1.kind).toBe('completed')
+    expect(r2.runId).toBe(r1.runId)
+  })
+
+  it('全局那次卡在闸上，A、B 各点一次：放闸后 A、B 都跑（按范围去重，不是一个进程只许一次）', async () => {
+    const w = heldWorld()
+    const first = w.scheduler.runNow({ kind: 'global' })
+    await vi.waitFor(() => expect(w.ran).toEqual(['global']))
+    const a = w.scheduler.runNow(scopeA)
+    const b = w.scheduler.runNow(scopeB)
+    w.release()
+    await first
+    const [ra, rb] = await Promise.all([a, b])
+    expect(w.ran).toEqual(['global', A, B])
+    expect(ra.kind).toBe('completed')
+    expect(rb.kind).toBe('completed')
+    expect(rb.runId).not.toBe(ra.runId)
+  })
+
+  it('A 这次返回之后再点：重新跑一次，是新的一轮', async () => {
+    const w = heldWorld()
+    const first = w.scheduler.runNow({ kind: 'global' })
+    await vi.waitFor(() => expect(w.ran).toEqual(['global']))
+    const a1 = w.scheduler.runNow(scopeA)
+    w.release()
+    await first
+    const r1 = await a1
+    const r2 = await w.scheduler.runNow(scopeA)
+    expect(w.ran).toEqual(['global', A, A])
+    expect(r2.kind).toBe('completed')
+    expect(r2.runId).not.toBe(r1.runId)
+  })
+
+  it('A 排队时先到的没带 yieldOnlyToNew，排队期间 A 开了会话、又来一个带的：轮到 A 时不为这个会话让路，两次拿到同一个结果', async () => {
+    const w = heldWorld()
+    const first = w.scheduler.runNow({ kind: 'global' })
+    await vi.waitFor(() => expect(w.ran).toEqual(['global']))
+    const a1 = w.scheduler.runNow(scopeA)
+    w.state.activity.set(A, running(w.state.now))
+    const a2 = w.scheduler.runNow(scopeA, { yieldOnlyToNew: true })
+    w.release()
+    await first
+    const [r1, r2] = await Promise.all([a1, a2])
+    expect(r1.kind).toBe('completed')
+    expect(r2.runId).toBe(r1.runId)
+    expect(w.ran).toEqual(['global', A])
+  })
+
+  it('反过来，A 排队时先到的带 yieldOnlyToNew，排队期间 A 开了会话、又来一个不带的：标志不降，轮到 A 时照样不为这个会话让路', async () => {
+    const w = heldWorld()
+    const first = w.scheduler.runNow({ kind: 'global' })
+    await vi.waitFor(() => expect(w.ran).toEqual(['global']))
+    const a1 = w.scheduler.runNow(scopeA, { yieldOnlyToNew: true })
+    w.state.activity.set(A, running(w.state.now))
+    const a2 = w.scheduler.runNow(scopeA)
+    w.release()
+    await first
+    const [r1, r2] = await Promise.all([a1, a2])
+    expect(r1.kind).toBe('completed')
+    expect(r2.runId).toBe(r1.runId)
+    expect(w.ran).toEqual(['global', A])
+  })
+
+  it('A 没带 yieldOnlyToNew 已经开跑、卡在闸上，这时 A 有个开跑前就开始的会话，又来一个带的：并进这一次，让路照旧，两次都是让路', async () => {
+    const w = heldWorld()
+    const startedBefore = w.state.now
+    const a1 = w.scheduler.runNow(scopeA)
+    await vi.waitFor(() => expect(w.ran).toEqual([A]))
+    w.state.activity.set(A, running(startedBefore))
+    const a2 = w.scheduler.runNow(scopeA, { yieldOnlyToNew: true })
+    w.release()
+    const [r1, r2] = await Promise.all([a1, a2])
+    expect(r1.kind).toBe('yielded')
+    expect(r2.runId).toBe(r1.runId)
+    expect(w.ran).toEqual([A])
+  })
+
+  it('全局那次卡在闸上，A 有两个请求在等；卸载调度器：两个都拿到 lost，A 没跑', async () => {
+    const w = heldWorld()
+    void w.scheduler.runNow({ kind: 'global' })
+    await vi.waitFor(() => expect(w.ran).toEqual(['global']))
+    const a1 = w.scheduler.runNow(scopeA)
+    const a2 = w.scheduler.runNow(scopeA)
+    const disposing = w.scheduler.dispose()
+    w.release()
+    await disposing
+    const [r1, r2] = await Promise.all([a1, a2])
+    expect(r1.kind).toBe('lost')
+    expect(r2.kind).toBe('lost')
+    expect(w.ran).toEqual(['global'])
   })
 })
 

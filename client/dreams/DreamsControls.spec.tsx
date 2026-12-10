@@ -1,14 +1,14 @@
 // 记忆梦境视图的控件行和状态块：记忆梦境菜单（回看补记收在里面）、立即运行、各种运行状态和用量。
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { MemoryCommand } from '../../src/gui/contract.ts'
+import type { MemoryCommand, MemoryCommandResult, Scope } from '../../src/gui/contract.ts'
 import { useGateway } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { gatewayWithViews } from '../test-utils.tsx'
 import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { DreamsControls } from './DreamsControls.tsx'
+import { DreamsControls, useRunNowState } from './DreamsControls.tsx'
 import { dreamsSetting } from './report.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, overview, renderDreams, reportResult, run, scopeDreams } from './test-fixtures.tsx'
 
@@ -388,7 +388,10 @@ describe('立即运行', () => {
   it('not-due：没到上限时说记录读不全，不说还没到时间', async () => {
     renderDreams({ respond: c => c.cmd === 'run-dreams' ? { ok: true, cmd: 'run-dreams', dreams: { kind: 'not-due' } } : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
-    expect(await screen.findByText('记忆梦境的记录读不全，这次没运行。')).toBeInTheDocument()
+    const note = await screen.findByText('记忆梦境的记录读不全，这次没运行。')
+    expect(note).toHaveAttribute('role', 'status')
+    expect(note).toHaveTextContent(/^记忆梦境的记录读不全，这次没运行。$/)
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('busy、governance-disabled 换成本地说法', async () => {
@@ -416,6 +419,105 @@ describe('立即运行', () => {
   })
 })
 
+describe('跨范围排队', () => {
+  const at = NOW - 60_000
+  const runningIn = (scope: Scope) => scopeDreams(scope, { run: { state: 'running', at, entryId: 'pd_other' } })
+  const GLOBAL_QUEUED = '排队中：一次只运行一个范围。全局记忆正在运行，轮到这里时自动开始。'
+  /** 状态块第一行。 */
+  const firstLine = () => status().querySelector('p')!
+  /** run-dreams 一直在途，调 settle 才回来。 */
+  function heldRun() {
+    let settle!: (result: MemoryCommandResult) => void
+    const promise = new Promise<MemoryCommandResult>((resolve) => { settle = resolve })
+    return { promise, settle: async (result: MemoryCommandResult) => { await act(async () => { settle(result) }) } }
+  }
+
+  it('全局在跑，在 app 点「立即运行」、命令没回来：按钮「排队中…」并禁用，悬停是排队说明；状态块第一行写全局那句，其余行照旧', () => {
+    const held = heldRun()
+    renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    const button = screen.getByRole('button', { name: '排队中…' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAttribute('title', GLOBAL_QUEUED)
+    expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
+    expect(status()).not.toHaveTextContent('还没运行过')
+    expect(status()).toHaveTextContent('本周已用约 48,000 / 2,000,000 token')
+  })
+
+  it('项目 blog 在跑，在全局点：状态块写项目那句，点名 blog', () => {
+    const held = heldRun()
+    renderDreams({ scope: GLOBAL, view: checkups({ scopes: { '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(firstLine()).toHaveTextContent('排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。')
+  })
+
+  it('全局和 blog 都写着在跑（别的进程也在跑）：排队说明点名视图里排第一个的全局', () => {
+    const held = heldRun()
+    renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL), '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
+  })
+
+  it('排队中，视图改成 app 自己在跑（全局仍写着在跑）：按钮「运行中…」，状态块写正在运行，排队说明消失', () => {
+    const held = heldRun()
+    const { rerender } = renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '排队中…' })).toBeInTheDocument()
+    rerender(checkups({ scopes: { global: runningIn(GLOBAL), '/w/app': runningIn(APP) } }))
+    expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(firstLine()).toHaveTextContent('记忆梦境正在运行，有会话开始时会停下。')
+    expect(document.body).not.toHaveTextContent('排队中')
+  })
+
+  const settled: Array<[string, MemoryCommandResult]> = [
+    ['做完', { ok: true, cmd: 'run-dreams', dreams: { kind: 'completed' } }],
+    ['busy 失败', { ok: false, code: 'busy' }],
+    ['连接断了、结果不明', { ok: false, cmd: 'run-dreams', code: 'outcome-unknown', detail: 'thrown: TypeError: Failed to fetch' }],
+  ]
+  for (const [name, result] of settled) {
+    it(`排队中（全局一直在跑），命令以「${name}」回来：按钮回到「立即运行」能点，没有排队说明`, async () => {
+      const held = heldRun()
+      renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+      fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+      expect(screen.getByRole('button', { name: '排队中…' })).toBeInTheDocument()
+      await held.settle(result)
+      expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
+      expect(document.body).not.toHaveTextContent('排队中')
+    })
+  }
+
+  it('命令在途、没有别的范围在跑：按钮「运行中…」，状态块写上次的状态，没有排队说明', () => {
+    const held = heldRun()
+    renderDreams({ respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(firstLine()).toHaveTextContent('已打开，还没运行过。')
+    expect(document.body).not.toHaveTextContent('排队中')
+  })
+
+  it('没点立即运行、别的范围在跑：按钮「立即运行」能点，没有排队说明', () => {
+    renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }) })
+    expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
+    expect(firstLine()).toHaveTextContent('已打开，还没运行过。')
+    expect(document.body).not.toHaveTextContent('排队中')
+  })
+
+  it('英文界面：按钮「Queued…」，全局、项目两句', () => {
+    const held = heldRun()
+    const respond = (c: MemoryCommand) => c.cmd === 'run-dreams' ? held.promise : undefined
+    const statusEn = () => screen.getByRole('region', { name: 'Brewing Dreams status' }).querySelector('p')!
+    renderDreams({ locale: 'en', view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond })
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    expect(screen.getByRole('button', { name: 'Queued…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(statusEn()).toHaveTextContent('Queued: only one scope runs at a time. Global memories are running now; this one starts automatically when its turn comes.')
+    cleanup()
+    renderDreams({ locale: 'en', scope: GLOBAL, view: checkups({ scopes: { '/w/blog': runningIn(BLOG) } }), respond })
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    expect(statusEn()).toHaveTextContent('Queued: only one scope runs at a time. blog is running now; this one starts automatically when its turn comes.')
+  })
+})
+
 describe('记忆梦境菜单：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
   afterEach(() => { localStorage.clear() })
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
@@ -427,7 +529,8 @@ describe('记忆梦境菜单：保存时连接断了、结果不明（真网关�
     const session = gateway.useSession(undefined)
     const view = gateway.useView(session, 'checkups')
     const data = view.status === 'ready' ? view.data : undefined
-    return <DreamsControls scope={APP} session={session} view={data} setting={dreamsSetting(data, APP)} isGovernanceEnabled now={NOW} onRan={() => {}} />
+    const runNow = useRunNowState(session)
+    return <DreamsControls scope={APP} session={session} view={data} setting={dreamsSetting(data, APP)} isGovernanceEnabled now={NOW} runNow={runNow} onRan={() => {}} />
   }
 
   /** set-dreams、set-session-review 发出后先跑 onSend（改视图文件），再抛错。 */
