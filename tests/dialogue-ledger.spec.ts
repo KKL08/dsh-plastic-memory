@@ -316,7 +316,7 @@ describe('一部分命中段给过、另一部分这次附在记忆下面', () =
       const kept = await givenBothParts()
       kept.state.service = { config: { thresholdChars: 8192 } }
       const shown = await kept.search('mem_alpha')
-      expect(shown.result.hits[0]!.quote).toContain(`用户：${GIVEN_BEFORE_NOTE}（节选，这条消息共 3 段，可用 memory_source 带上引用 tri#11 看更多内容）`)
+      expect(shown.result.hits[0]!.quote).toContain(`用户：${GIVEN_BEFORE_NOTE}〔引用 tri#11〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）`)
       for (const part of [TRI_PARTS[0], TRI_PARTS[2]]) expect(shown.text).not.toContain(part)
       expect(givenBeforeLine(shown.dialogueText)).toBeUndefined()
       expect(omittedOf(shown.dialogueText)).toBe(0)
@@ -367,7 +367,7 @@ describe('窗口和名额', () => {
     for (const [i, { dialogueText }] of runs.entries()) {
       // 每次预算只够一段：依次给第一、二、三段，前面给过的不再给
       for (const k of [0, 1, 2]) expect(dialogueText.includes(LONG('甲乙丙'[k]!, 400))).toBe(k === i)
-      expect(dialogueText).toContain('（节选，这条消息共 3 段，可用 memory_source 带上引用 parts#11 看更多内容）')
+      expect(dialogueText).toContain('〔引用 parts#11〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
       expect(givenBeforeLine(dialogueText)).toBeUndefined()
     }
     const fourth = await search('写锁')

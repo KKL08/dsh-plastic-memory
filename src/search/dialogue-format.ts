@@ -128,14 +128,20 @@ export function memoryQuoteStatus(note: string): string {
   return `出处原话：${note}`
 }
 
-/** 出处在别的项目的会话里时的节选说明：引用读不了别的项目，改为传记忆 id 回查。 */
+/**
+ * 出处在别的项目的会话里时的节选说明：写明其余没有给出。引用读不了别的项目，改为传记忆 id 回查；
+ * 回查按出处开窗、每条有长度上限，读不到整条，所以写「回查出处」。
+ */
 export function excerptByMemoryNote(segmentCount: number, memoryId: string): string {
-  return `（节选，这条消息共 ${segmentCount} 段，可用 memory_source 传记忆 id ${memoryId} 回查）`
+  return `（节选：这条消息共 ${segmentCount} 段，这里只给了一部分，其余没有给出；memory_source 传记忆 id ${memoryId} 回查出处）`
 }
 
-/** 只给了一条消息的一段时，接在这段后面。ref 是这条消息的引用；memory_source 接收引用的参数和这句话一起上线。 */
+/**
+ * 只给了一条消息的一段时，接在这段后面。ref 是这条消息的引用：开头带上和整条消息同样格式的〔引用〕，
+ * 所以被节选的消息不另带 messageReferenceNote。写明其余没有给出，模型看到的部分对不上时知道还有没给的内容可读。
+ */
 export function excerptNote(segmentCount: number, ref: string): string {
-  return `（节选，这条消息共 ${segmentCount} 段，可用 memory_source 带上引用 ${ref} 看更多内容）`
+  return `${messageReferenceNote(ref)}（节选：这条消息共 ${segmentCount} 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）`
 }
 
 /** 原话段里的一轮有对应的记忆时带的一行。 */
@@ -198,7 +204,7 @@ export const DIALOGUE_NO_HIT = '过往对话里没有找到。'
 export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出。'
 /** 无时刻的未追完状态也要有说明，不编造覆盖日期。 */
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
-/** 整条消息的引用标注，与节选标注互斥。 */
+/** 整条消息的引用标注。节选标注自带同样的引用，两者在一行里只出一个。 */
 export function messageReferenceNote(ref: string): string { return `〔引用 ${ref}〕` }
 /** 会话头只写宿主给的标题与真实日期。 */
 export function dialogueSessionHeading(title: string | undefined, at: number | undefined): string {

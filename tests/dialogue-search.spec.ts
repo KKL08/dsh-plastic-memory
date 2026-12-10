@@ -254,7 +254,7 @@ it.each([[undefined, 6], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] a
   const text = await search(deps, 'dialogue')
   if (configured === 3000) { expect(text).not.toContain('节选'); expect(text).not.toContain('没放进来'); expect(text).not.toContain('只放了一部分') }
   else {
-    expect(text).toContain('节选，这条消息共 12 段')
+    expect(text).toContain('（节选：这条消息共 12 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
     expect(text).not.toContain('另有')
   }
   const expanded = await executeSource({ messageRef: `${message.sessionId}#${message.seq}` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
@@ -318,7 +318,8 @@ it('命中只给匹配段和相邻用户消息，工具邻居不随工具命中�
   db.commitBatch({ gen, sessionId: 'neighbors', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 30, ...messageBatch(rows, tokenizer), turns: [0, 10, 20].map(turnSeq => ({ turnSeq })) })
   host.listSessions.mockResolvedValue([{ id: 'neighbors', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue')
-  expect(text).toContain('助手：部署 命中：部署（节选，这条消息共 3 段，可用 memory_source 带上引用 neighbors#11 看更多内容）')
+  expect(text).toContain('助手：部署 命中：部署〔引用 neighbors#11〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
+  expect(text.match(/〔引用 neighbors#11〕/g)).toHaveLength(1)
   expect(text).toContain('用户：前轮'); expect(text).not.toContain('工具邻轮')
   deps.dialogue!.includeTools = () => true
   expect(await search(deps, 'dialogue')).not.toContain('工具：工具邻轮')

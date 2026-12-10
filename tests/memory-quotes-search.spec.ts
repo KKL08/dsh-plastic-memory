@@ -228,8 +228,8 @@ describe('长消息和引用', () => {
     const r = withAnchors([anchor('s1', [40, 42])], { id: 'mem_l', content: '写锁' })
     const { deps, host, noReview } = await setup([r])
     const block = quoteOf((await run(deps)).result, 'mem_l')
-    expect(block).toContain('最后一段讲写锁（节选，这条消息共')
-    expect(block).toContain('可用 memory_source 带上引用 s1#41 看更多内容）')
+    expect(block).toContain('最后一段讲写锁〔引用 s1#41〕（节选：这条消息共')
+    expect(block).toContain('这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
     expect(block).not.toContain('第1段')
     expect(block).toContain('助手：写锁的长消息看过了〔引用 s1#42〕')
     const full = await executeSource({ messageRef: 's1#41' }, { workspacePath: '/proj', session: { id: 's1' } },

@@ -87,9 +87,12 @@ it('多段命中和截断邻居带自己的节选引用，邻近用户原话单�
     row(20, 22, 'alpha ' + '答'.repeat(400)), row(20, 22, '没有命中的后半', { segment: 1 }),
   ], 'alpha beta gamma')
   const text = renderDialogueSearch(await finish())
-  expect(text).toContain('背'.repeat(200) + '…（节选，这条消息共 2 段，可用 memory_source 带上引用 s#1 看更多内容）')
+  expect(text).toContain('背'.repeat(200) + '…〔引用 s#1〕（节选：这条消息共 2 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
+  // 被节选的消息只在节选说明里带一次引用
+  expect(text.match(/〔引用 s#1〕/g)).toHaveLength(1)
   expect(text).toContain('用户：后面的提问〔引用 s#21〕\n助手：alpha ' + '答'.repeat(400))
-  expect(text).toContain('命中：alpha（节选，这条消息共 2 段，可用 memory_source 带上引用 s#22 看更多内容）')
+  expect(text).toContain('命中：alpha〔引用 s#22〕（节选：这条消息共 2 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
+  expect(text.match(/〔引用 s#22〕/g)).toHaveLength(1)
   expect(text).not.toContain('问：')
 })
 
@@ -191,7 +194,7 @@ it('一部分命中段因预算被收尾去掉时，命中词只来自留下的�
   const refit = result.refit!.reassemble(1, () => true, new Set(), false)
   const words = result.fill!.units[0]!.segment === 0 ? 'beta' : 'alpha'
   const text = renderDialogueSearch({ ...result, ...refit })
-  expect(text).toContain(`命中：${words}（节选，这条消息共 2 段`)
+  expect(text).toContain(`命中：${words}〔引用 s#1〕（节选：这条消息共 2 段`)
   expect(text).not.toContain('命中：alpha、beta')
   expect(text).not.toContain('命中：beta、alpha')
 })

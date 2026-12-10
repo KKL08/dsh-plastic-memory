@@ -245,11 +245,12 @@ describe('记忆名称和渲染', () => {
     const local = renderMemoryQuote({ memoryId: 'mem_a', turns: [{ sessionId: 's', isInProject: true, messages }], sameSource: [] })!
     expect(local).toContain(`<${DIALOGUE_QUOTE_TAG}>`)
     expect(local).toContain('用户：问〔引用 s#11〕')
-    expect(local).toContain('助手：答二（节选，这条消息共 3 段，可用 memory_source 带上引用 s#12 看更多内容）')
+    expect(local).toContain('助手：答二〔引用 s#12〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
+    expect(local.match(/〔引用 s#12〕/g)).toHaveLength(1)
     const foreign = renderMemoryQuote({ memoryId: 'mem_a', turns: [{ sessionId: 's', isInProject: false, messages }], sameSource: [] })!
     expect(foreign).toContain('用户：问\n')
     expect(foreign).not.toContain('s#')
-    expect(foreign).toContain('助手：答二（节选，这条消息共 3 段，可用 memory_source 传记忆 id mem_a 回查）')
+    expect(foreign).toContain('助手：答二（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 传记忆 id mem_a 回查出处）')
   })
 
   it('原话和记忆正文相同：只给日期和位置', () => {
@@ -264,7 +265,7 @@ describe('记忆名称和渲染', () => {
     const text = renderMemoryQuote({ memoryId: 'mem_a', sameSource: [], turns: [{ sessionId: 's', isInProject: true, messages: [
       { seq: 12, segment: 1, speaker: 'assistant', at: undefined, text: '数据库用 PostgreSQL', segmentCount: 3, isSameAsMemory: true },
     ] }] })!
-    expect(text).toContain('助手：（和记忆正文相同，不计大小写、空白和全半角，从略）（节选，这条消息共 3 段，可用 memory_source 带上引用 s#12 看更多内容）')
+    expect(text).toContain('助手：（和记忆正文相同，不计大小写、空白和全半角，从略）〔引用 s#12〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
   })
 
   it('只有说明、没有原话时不出标签；什么都没有时不出东西', () => {

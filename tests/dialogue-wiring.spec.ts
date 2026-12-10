@@ -107,7 +107,7 @@ it('三段命中消息与三段邻居都按原始总段数提示节选', async (
     { seq: 2, text: '邻居首段' }, { seq: 2, segment: 1, text: '邻居中段' }, { seq: 2, segment: 2, text: '邻居末段' },
   ])
   const text = renderDialogueSearch(await search('alpha'))
-  expect(text.match(/节选，这条消息共 3 段/g) ?? []).toHaveLength(2)
+  expect(text.match(/（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；/g) ?? []).toHaveLength(2)
   expect(text).not.toContain('无关中段')
   expect(text).not.toContain('邻居中段')
 })
