@@ -543,12 +543,16 @@ describe('工具说明', () => {
   const tool = () => createSearchTool(setup().deps)
   const parameter = (name: string) => (tool().parameters as { properties: Record<string, { description?: string }> }).properties[name]!.description!
 
-  it('说明讲清输出跟随 DeepSeek Harness 的裁剪阈值、调低后只给节选或头行、按结果里的 offset 翻页，不再让调大 limit', () => {
+  it('说明讲清本次输出上限取设置的上限和裁剪阈值中较小的、越低越多只给节选或头行、阈值把它压低时 memory_health 给建议、按结果里的 offset 翻页，不再让调大 limit', () => {
     const d = tool().description
-    expect(d).toContain('输出长度跟随 DeepSeek Harness 的工具结果裁剪阈值')
-    expect(d).toContain('阈值调得越低，越多条目只给节选或头行')
+    expect(d).toContain('本次输出上限取两者中较小的一个')
+    expect(d).toContain('用户设置的检索输出上限')
+    expect(d).toContain('DeepSeek Harness 工具结果裁剪阈值')
+    expect(d).toContain('本次输出上限越低，越多条目只给节选或头行')
+    expect(d).toContain('裁剪阈值把本次输出上限压得偏低时，memory_health 会列出调阈值的建议')
+    expect(d).not.toContain('输出长度跟随')
+    expect(d).not.toContain('阈值调得越低')
     expect(d).toContain('按结果里给的 offset 翻下一页')
-    expect(d).toContain('memory_health')
     expect(d).not.toContain('调大 limit')
   })
 
