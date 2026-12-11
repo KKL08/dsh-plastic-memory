@@ -22,7 +22,7 @@ import { numberDialogue, type DialogueRef } from '../governance/session-excerpt.
 import { drillExcerpts } from '../governance/drill-down.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import {
-  REVIEW_AUTO_WRITES_PER_RUN, REVIEW_BATCHES_PER_SESSION, REVIEW_CREATE_CONFIDENCE, REVIEW_HANDED_PER_RUN, REVIEW_SESSIONS_PER_RUN, REVIEW_STAGED,
+  REVIEW_BATCHES_PER_RUN, REVIEW_CREATE_CONFIDENCE, REVIEW_STAGED,
   buildRelationPrompt, buildReviewPrompt, conclusionKey, conclusionOf, currentMark, findSameConclusion, judgeReviewItem, nextMarkSeq,
   parseRelationReply, parseReviewEntry, parseReviewReply, resolveSessionReview, reviewAnchor, reviewBatch, reviewDisposition, reviewMessages,
   reviewStart, type ReviewAdopt, type ReviewConclusion, type ReviewDraft,
@@ -42,7 +42,7 @@ import { DreamsRunTakenOver, type DreamsStep, type DreamsStepContext } from './d
 export interface SessionReviewDeps {
   /** readRaw：取候选；get：补证前在写入段里重读目标；writeSection：补证的复核和写入在一个写入段里。 */
   store: Pick<MemoryStore, 'readRaw' | 'get' | 'writeSection'>
-  dreams: Pick<DreamsStore, 'read' | 'commitReviewMark' | 'addReviewConclusions' | 'noteReviewPending'>
+  dreams: Pick<DreamsStore, 'read' | 'commitReviewMark' | 'commitReviewIdle' | 'addReviewConclusions' | 'noteReviewPending'>
   host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds' | 'sessionTitleOf'>
   /** 「不回看」清单；两个读口读不出时都抛错。 */
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<ReadonlySet<string>> }
@@ -160,6 +160,11 @@ async function permitOf(scope: Scope, gen: number, sessionId: string, deps: Pick
   return marked ? 'no-review' : undefined
 }
 
+/** 两个闭区间有交集（端点相接也算）。 */
+function isOverlapping(a: readonly [number, number], b: readonly [number, number]): boolean {
+  return a[0] <= b[1] && b[0] <= a[1]
+}
+
 /** 问一次模型、解析一次，不重问（每批的两次调用各最多一次）：回复读不出为 undefined。模型出错原样抛出。用量随回调记进这一步。 */
 async function askOnce<T>(llm: SemanticLlm, prompt: { system: string; user: string }, parse: (raw: string) => T | undefined, ctx: DreamsStepContext): Promise<T | undefined> {
   return parse(await llm.complete(prompt, ctx.signal, (tokens) => { void ctx.addUsage(tokens) }))
@@ -168,18 +173,20 @@ async function askOnce<T>(llm: SemanticLlm, prompt: { system: string; user: stri
 /**
  * 运行计划里的回看补记一步（处理矛盾之后、逐条整理之前；不因记忆没变跳过）。只在项目范围、补记生效时做：
  * 1. 列可回看的会话（三个读口任一读不出：整步不读，报告记原因，这次运行按出错收）；按上次处理的时间从旧到新、没处理过的在前、同时按会话 id 排。
- * 2. 逐个会话：读日志之前核名额（一次运行最多读 REVIEW_SESSIONS_PER_RUN 个会话，周用量到上限不再读），到了就停、留续跑标记；
- *    再按当前状态复核许可（同写前复核），存档了、标了不回看的这个会话不读。读全才往下；没有新消息时水位推到最后一个事件。
- * 3. 一个会话最多 REVIEW_BATCHES_PER_SESSION 批，一批一次模型调用；和已有记忆有近似、相近的，一批合起来再问一次关系。每次外发前复核许可；
- *    两次调用都不重问，回复读不出这一批失败。
- * 4. 逐条处置：自动新建（ctx.create）、自动补证（写入段里复核后 ctx.apply）、交给用户（报告里的稿），各有一次运行的上限，超出的延后。
- *    补证的目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时同样延后，不占名额：补证会让这次写下它的那一步单撤不了。
+ * 2. 逐个会话：读日志之前核读取总量（一次运行最多读 REVIEW_BATCHES_PER_RUN 批，周用量到上限不再读），到了就停、留续跑标记，同一轮下次接着读；
+ *    再按当前状态复核许可（同写前复核），存档了、标了不回看的这个会话不读。读全才往下；没有新消息的不占批数，水位能推时推到最后一个事件，
+ *    水位不动、条目已在的只攒进清单，收尾一次写下处理时刻。
+ * 3. 一批一次模型调用（回复读不出也算一批），每批开始前核读取总量，在会话中途读满时水位推到读完的那批、留下的算尾巴；
+ *    和已有记忆有近似、相近的，一批合起来再问一次关系。每次外发前复核许可；两次调用都不重问，回复读不出这一批失败。
+ * 4. 逐条处置：自动新建（ctx.create）、自动补证（写入段里复核后 ctx.apply）、交给用户（报告里的稿），条数不设上限。
+ *    补证的目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时延后：补证会让这次写下它的那一步单撤不了。
+ *    重读时认上次写下的：补证目标上已有同会话、区间重叠的锚就不补证；条目里上次写下、依据区间重叠的结论还在，就不自动新建、交给用户。
  *    自动写之前先把结论身份（完整正文）存成 staged，写成后由提交后步骤改成 committed。
  * 5. 一个会话处理完：报告段（含稿）记进批次条目，再记交给用户的结论身份，再推水位（核对运行 id 和开关代次），推成了在报告里记推到哪。
  *    批次中途失败（回复读不出、抛错）：已处理的批照样按这个顺序落盘，水位推到它们处理完、不越过延后项的位置。
- * 收尾：有延后、读到上限没做完的，留续跑标记，标记带一个轮次：每个会话推水位时记上这一轮。这一轮里每个待补会话都处理过、
- * 没有延后、一次读不完的尾巴、停下、出错时清掉；有这些时从现在起重开一轮。清单读不出、有会话读不全、条目坏了、回复读不出的，
- * 这次运行按出错收；抛错的会话落盘之后原样抛出。
+ * 收尾：先一次写下空闲会话的处理时刻（打断、停下、出错时同样写；之前抛错的不写）。有延后、读到上限没做完的，留续跑标记，
+ * 标记带一个轮次：每个会话推水位时记上这一轮。这一轮里每个待补会话都处理过、没有延后、一次读不完的尾巴、停下、出错时清掉；
+ * 有这些时从现在起重开一轮。清单读不出、有会话读不全、条目坏了、回复读不出的，这次运行按出错收；抛错的会话落盘之后原样抛出。
  */
 export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
   name: 'session-review',
@@ -213,11 +220,16 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
     })
     const types = deps.types()
     const typeNames = new Set(types.map(t => t.name))
-    const counters = { sessions: 0, auto: 0, handed: 0 }
+    // 这次已读的批数（调了一次找结论的模型就算一批，回复读不出的也算）
+    let batches = 0
+    /** 读取总量到顶：批数到了上限，或周用量到了上限。读会话日志前和每批开始前共用。 */
+    const isReadFull = () => batches >= REVIEW_BATCHES_PER_RUN || (config.weeklyTokenCap > 0 && usageAtStart + stepUsage >= config.weeklyTokenCap)
     // 续跑的这一轮：接着上次留下的那一轮，没有就从这次运行开始
     const round = record?.reviewPending?.round ?? ctx.runId
     // 这次运行处理完的会话（推成了水位），和不用再处理的（存档了、标了不回看）
     const handledSessions = new Set<string>()
+    // 这次读到、水位不动、条目已在的空闲会话和读到它的时刻：不逐个推水位，收尾一次写下处理时刻
+    const idle: Array<{ sessionId: string; at: number }> = []
     // 有会话留了尾巴（一次读不完的消息、延后的结论）：这一轮不算数，重开一轮
     let isTailed = false
     // 整步停下了（让路、补记关了、读不全）：没看完的会话还在，不清续跑标记
@@ -237,8 +249,8 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
 
     for (const { s } of sessions) {
       if (ctx.shouldStop()) { isStopped = true; break }
-      // 名额按读取算：读日志之前核，到了就停，后面的会话留给下次（轮转保证轮得到；这一轮没做完，收尾时留续跑标记，同一轮接着读）
-      if (counters.sessions >= REVIEW_SESSIONS_PER_RUN || (config.weeklyTokenCap > 0 && usageAtStart + stepUsage >= config.weeklyTokenCap)) break
+      // 读日志之前核读取总量，到了就停，后面的会话留给下次（轮转保证轮得到；这一轮没做完，收尾时留续跑标记，同一轮接着读）
+      if (isReadFull()) break
       const sessionId = s.id
       const permit = await recheck(sessionId)
       if (permit !== undefined) {
@@ -246,7 +258,6 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
         stopFor(permit)
         break
       }
-      counters.sessions++
       const read = await readSession(sessionId, record?.reviewSessions?.[sessionId], review, true, deps)
       const at = deps.now()
       if (read.kind === 'invalid') {
@@ -269,7 +280,13 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           stopFor(reason)
           break
         }
-        // 水位推不动的空闲会话不记报告（不然每次运行都给每个空闲会话留一行，批次条目永远收不掉），只记处理时刻，轮转时排到后面
+        // 水位推不动的空闲会话不记报告（不然每次运行都给每个空闲会话留一行，批次条目永远收不掉），只记处理时刻，轮转时排到后面。
+        // 条目已在的攒到收尾一次写：逐个推水位每次都整条重写这个范围的记录（记录里存着所有会话的条目）
+        if (markSeq === undefined && record?.reviewSessions?.[sessionId] !== undefined) {
+          handledSessions.add(sessionId)
+          idle.push({ sessionId, at })
+          continue
+        }
         const row = markSeq === undefined ? undefined : { sessionId, state: 'no-new-messages', at }
         if (row !== undefined) await ctx.recordReview({ sessions: [row], items: [] })
         const committed = await commitMark(sessionId, log, markSeq, at, row)
@@ -287,12 +304,13 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
       let safeEnd: number | undefined
       let outcome: BatchOutcome = { kind: 'done' }
       let thrown: { error: unknown } | undefined
-      for (let b = 0; b < REVIEW_BATCHES_PER_SESSION && start < messages.length; b++) {
+      // 每批开始前核读取总量：在会话中途读满，水位推到读完的最后一批，留下的消息算尾巴、下次接着读
+      while (start < messages.length && !isReadFull()) {
         const batch = reviewBatch(messages, start)
         const end = batch.next >= messages.length ? lastSeq : batch.events.at(-1)!.seq!
         const settled: Settled[] = []
         try {
-          outcome = await reviewOneBatch({ sessionId, batch, batchFrom, end, known, settled })
+          outcome = await reviewOneBatch({ sessionId, batch, batchFrom, end, known, prior: read.conclusions, settled })
         } catch (error) {
           // 模型出错、写入抛错：这一批已处置的和前面的批照样落盘，之后原样抛出
           thrown = { error }
@@ -336,6 +354,13 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
       if (committed === undefined || committed === 'entry-invalid') continue
       stopFor(committed)
       break
+    }
+
+    // 空闲会话的处理时刻：打断、按原因停、出错收都经过这里；被接手抛出，开关关了或判不出按原因停
+    if (idle.length > 0) {
+      const outcome = await deps.dreams.commitReviewIdle(scope, ctx.runId, gen, idle, round)
+      if (outcome === 'lost') throw new DreamsRunTakenOver()
+      if (outcome !== 'written') stopFor(outcome === 'unknown' ? 'review-unknown' : 'review-off')
     }
 
     // 续跑标记：这一轮里每个会话都处理过、没有尾巴、没停下、没出错才清掉；有尾巴、停下、出错时从现在起重开一轮
@@ -405,14 +430,18 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
       return JSON.stringify([c.near === undefined ? null : `${scopeKeyOf(c.near)}|${c.near.id}`, rows.sort()])
     }
 
-    /** 处理一批：问模型、核对、和已有记忆比、逐条处置。settled 收各条的结果（失败、停下、抛错时已处置的照样收）。 */
-    async function reviewOneBatch(input: { sessionId: string; batch: ReturnType<typeof reviewBatch>; batchFrom: number; end: number; known: ReviewConclusion[]; settled: Settled[] }): Promise<BatchOutcome> {
-      const { sessionId, batch, batchFrom, end, known, settled } = input
+    /**
+     * 处理一批：问模型、核对、和已有记忆比、逐条处置。settled 收各条的结果（失败、停下、抛错时已处置的照样收）。
+     * prior 是这一步开始时条目里的结论身份（只含之前的运行写下的），重读时认上次写下的用。
+     */
+    async function reviewOneBatch(input: { sessionId: string; batch: ReturnType<typeof reviewBatch>; batchFrom: number; end: number; known: ReviewConclusion[]; prior: readonly ReviewConclusion[]; settled: Settled[] }): Promise<BatchOutcome> {
+      const { sessionId, batch, batchFrom, end, known, prior, settled } = input
       const numbered = numberDialogue([{ sessionId, events: batch.events, clipped: batch.clipped }], 1, { numberSpeakers: ['user', 'assistant'] })
       const userRefs = new Set([...numbered.refs].flatMap(([n, ref]) => (ref.speaker === 'user' ? [n] : [])))
       const beforeAsk = await recheck(sessionId)
       if (beforeAsk !== undefined) return { kind: 'stopped', reason: beforeAsk }
       const llm = await ctx.llm()
+      batches++
       const prompt = buildReviewPrompt({ types, handled: known.map(c => c.text), dialogue: numbered.blocks[0] ?? '' })
       const raw = await askOnce(llm, prompt, parseReviewReply, stepCtx)
       if (raw === undefined) return ctx.shouldStop() ? { kind: 'stopped', reason: 'stopped' } : { kind: 'failed' }
@@ -470,10 +499,14 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
         const i = asked.indexOf(p)
         const relation = i < 0 ? undefined : relations.get(i + 1)
         const target = relation?.target !== undefined && relation.target >= 1 && relation.target <= targets.length ? targets[relation.target - 1] : undefined
-        const disposition = reviewDisposition({
+        const judged = reviewDisposition({
           isAuto: p.isAuto, hasNear: p.candidates.near !== undefined, hasSimilar: p.candidates.similar.length > 0,
           relation: relation?.relation, target, workspacePath,
         })
+        // 重读时上次写下的、依据区间重叠的结论还在（换了说法认不出是不是同一件）：不自动新建，交给用户
+        const isWrittenBefore = judged.action === 'create' && prior.some(c => c.state === 'committed' && c.memoryId !== undefined
+          && isOverlapping([Math.min(...c.seqs), Math.max(...c.seqs)], [Math.min(...p.seqs), Math.max(...p.seqs)]))
+        const disposition = isWrittenBefore ? { ...judged, action: 'hand' as const } : judged
         const base = {
           id: p.key, sessionId, kind: p.draft.kind, excerpts,
           ...(disposition.target !== undefined && relation !== undefined ? { target: { memoryId: disposition.target.id, scopeKey: scopeKeyOf(disposition.target), relation: relation.relation } } : {}),
@@ -481,8 +514,6 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
         const identity = (state: 'committed' | 'handed' | typeof REVIEW_STAGED, memoryId?: string) => conclusionOf({ key: p.key, seqs: p.seqs, through, content: p.draft.content, state, gen, ...(memoryId !== undefined ? { memoryId } : {}) })
 
         if (disposition.action === 'hand') {
-          if (counters.handed >= REVIEW_HANDED_PER_RUN) { isTailed = true; settled.push({ deferredAt: p.blocker }); continue }
-          counters.handed++
           const draft: ReviewDraftRecord = {
             type: p.draft.type, name: p.draft.name, summary: p.draft.summary, content: p.draft.content, tags: p.draft.tags,
             ...(p.draft.factTime !== undefined ? { factTime: p.draft.factTime } : {}), ...(p.draft.isGlobal ? { isGlobalCandidate: true } : {}),
@@ -498,7 +529,6 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
 
         // 自动写：新建或补证。补证的目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时延后，见上方第 4 点
         if (disposition.action === 'corroborate' && ctx.isHeldForNextRun(disposition.target!.id)) { settled.push({ deferredAt: p.blocker }); continue }
-        if (counters.auto >= REVIEW_AUTO_WRITES_PER_RUN) { isTailed = true; settled.push({ deferredAt: p.blocker }); continue }
         if (ctx.shouldStop()) return { kind: 'stopped', reason: 'stopped' }
         const pre = await recheck(sessionId)
         if (pre !== undefined) return { kind: 'stopped', reason: pre }
@@ -527,7 +557,6 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
             afterCommit: () => [reviewConclusionStep({ scopeKey: workspacePath, sessionId, conclusion })],
           })
           if (r.kind === 'created') {
-            counters.auto++
             known.push(conclusion)
             settled.push({ item: { ...base, action: 'created', receiptOp: r.receiptOp, memoryId: r.memoryId, scopeKey: workspacePath } })
             continue
@@ -546,7 +575,8 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           const reason = (await recheck(sessionId)) ?? (await sameCandidates())
           if (reason !== undefined) return { kind: 'skipped', reason }
           const current = await deps.store.get(goal.id, scopeOfLedger(scopeOfGoal))
-          if (current !== undefined && anchorsOf(current).some(a => a.sessionId === sessionId && a.eventRange[0] === anchor.eventRange[0] && a.eventRange[1] === anchor.eventRange[1])) return { kind: 'already-anchored' }
+          // 目标上已有同一会话、区间重叠的锚（不管谁写的）：这段对话已经支持了它
+          if (current !== undefined && anchorsOf(current).some(a => a.sessionId === sessionId && isOverlapping(a.eventRange, anchor.eventRange))) return { kind: 'already-anchored' }
           const applied = await ctx.apply([{ id: `review-${p.key.slice(0, 12)}`, kind: 'corroborate', memoryId: goal.id, scopeKey: scopeOfGoal, basis: [{ memoryId: goal.id, scopeKey: scopeOfGoal, fingerprint: scanFingerprint(goal) }] }], {
             anchor, afterCommit: () => [reviewConclusionStep({ scopeKey: workspacePath, sessionId, conclusion })],
           })
@@ -555,7 +585,6 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           return { kind: 'skipped', reason: o?.kind === 'skipped' ? o.reason : 'not-applied' }
         })
         if (result.kind === 'applied') {
-          counters.auto++
           known.push(conclusion)
           settled.push({ item: { ...base, action: 'corroborated', receiptOp: result.op, memoryId: goal.id, scopeKey: scopeOfGoal } })
           continue
@@ -565,7 +594,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           continue
         }
         if (isStopReason(result.reason)) return { kind: 'stopped', reason: result.reason }
-        // 依据变了、目标不在、换了作用域、锁定、落盘时被改、候选变了、名额，以及没列出的：都延后，下次再判
+        // 依据变了、目标不在、换了作用域、锁定、落盘时被改、候选变了、改动量名额用完，以及没列出的：都延后，下次再判
         settled.push({ deferredAt: p.blocker })
       }
       return { kind: 'done' }

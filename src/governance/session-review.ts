@@ -23,20 +23,17 @@ import { scanFingerprint, scopeKeyOf } from './changeset.ts'
  * 读到的会话原文原样交给模型，不遮盖；交给模型的已有记忆按疑似级遮盖。
  */
 
-/** 一次运行最多回看这么多个会话：一次运行的读取量。 */
-export const REVIEW_SESSIONS_PER_RUN = 10
-/** 一个会话一次运行最多读这么多批：长会话不独占一次运行。 */
-export const REVIEW_BATCHES_PER_SESSION = 2
+/**
+ * 一次运行最多读这么多批（一批一次找结论的模型调用）：防超长历史让一次运行跑很久的工程兜底值，起步取原来 10 个会话 × 每会话 2 批的量级，
+ * 可按实际调；不是用户定的数。
+ */
+export const REVIEW_BATCHES_PER_RUN = 20
 /** 一批最多这么多条消息：和下钻开窗同一量级。 */
 export const REVIEW_BATCH_MESSAGES = 60
 /** 一批的正文合计最多这么多字（整条整条地给，第一条总给）：同下钻一处的读取上限。 */
 export const REVIEW_BATCH_CHARS = 24_000
 /** 单条消息最多给这么多字，超出的截前段：助手的长回复不挤掉用户的消息。 */
 export const REVIEW_MESSAGE_CLIP = 4_000
-/** 一次运行最多自动写这么多条（新建和补证合计）：后台写入不经用户逐条确认，一次只写少量。 */
-export const REVIEW_AUTO_WRITES_PER_RUN = 8
-/** 一次运行最多交给用户这么多份稿：报告的篇幅。 */
-export const REVIEW_HANDED_PER_RUN = 20
 /** 提示词里「已处理的结论」每条正文最多给这么多字（只作提示；排除重复按完整正文由代码判）。 */
 export const REVIEW_HANDLED_TEXT_MAX = 500
 /** 一条结论和已处理的结论正文相似到这个程度、依据又相同，算同一个结论：同新建闸「接近逐字重复」的口径。 */

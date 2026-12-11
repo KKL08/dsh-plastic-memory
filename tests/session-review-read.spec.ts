@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DIALOGUE_CLIPPED_MARK } from '../src/governance/session-excerpt.ts'
 import { createHash } from 'node:crypto'
-import { REVIEW_BATCH_CHARS, REVIEW_BATCH_MESSAGES, REVIEW_MESSAGE_CLIP, REVIEW_SESSIONS_PER_RUN, reviewSystemPrompt } from '../src/governance/session-review.ts'
+import { REVIEW_BATCHES_PER_RUN, REVIEW_BATCH_CHARS, REVIEW_BATCH_MESSAGES, REVIEW_MESSAGE_CLIP, reviewSystemPrompt } from '../src/governance/session-review.ts'
 import { GENERAL_SCENE } from '../src/contract-codes.ts'
 import { BUILTIN_TYPES, buildTypeRegistry } from '../src/type-registry.ts'
 import { formatValidity } from '../src/validity.ts'
 import { DECISION_ALTERNATIVES_MARKS, DECISION_BASIS_MARKS } from '../src/governance/drill-down.ts'
 import type { RawEvent } from '../src/session-log.ts'
 import {
-  OTHER, S1, SAY_ENGLISH, SAY_PNPM, assistant, dialogueOf, dream, dropWorld, enableReview, entry, entryOf, logOf, markOf, newWorld, reportOf,
+  NOW, OTHER, S1, SAY_ENGLISH, SAY_PNPM, assistant, dialogueOf, dream, dropWorld, enableReview, entry, entryOf, logOf, markOf, newWorld, reportOf,
   sec, tool, turn, user, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { messageFrom } from './helpers/session-log.ts'
@@ -177,27 +177,86 @@ describe('一次读多少', () => {
   const chat = (id: string, n: number, text: (i: number) => string, at = 0): RawEvent[] =>
     [turn(0, sec(at)), ...Array.from({ length: n }, (_, i) => user(i + 1, text(i), sec(at + i + 1)))]
 
-  it(`一次运行最多读 ${REVIEW_SESSIONS_PER_RUN} 个会话，排不上的不读、水位不动`, async () => {
+  it('15 个会话各一批：一次运行全部读完，不按会话数设上限', async () => {
     w.entries = []
-    for (let i = 0; i < REVIEW_SESSIONS_PER_RUN + 1; i++) {
+    for (let i = 0; i < 15; i++) {
       const id = `s${String(i).padStart(2, '0')}`
       w.sessions.set(id, logOf(id, chat(id, 1, () => `会话 ${id} 的话`, i * 10)))
       w.entries.push(entry(id))
     }
     await dream(w)
-    expect(w.reviewPrompts).toHaveLength(REVIEW_SESSIONS_PER_RUN)
-    expect(w.readCalls).toHaveLength(REVIEW_SESSIONS_PER_RUN)
-    expect(w.readCalls).not.toContain('s10')
-    expect(await markOf(w, 's10')).toBeUndefined()
-    expect(await markOf(w, 's00')).toMatchObject({ seq: 1 })
+    expect(w.reviewPrompts).toHaveLength(15)
+    expect(await markOf(w, 's14')).toMatchObject({ seq: 1 })
+    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeUndefined()
   })
 
-  it(`一个会话一次最多读两批、一批最多 ${REVIEW_BATCH_MESSAGES} 条；没读到的消息水位不越过`, async () => {
+  it(`一次运行最多读 ${REVIEW_BATCHES_PER_RUN} 批：读满后排不上的会话不读日志、水位不动，留续跑标记`, async () => {
+    w.entries = []
+    for (let i = 0; i <= REVIEW_BATCHES_PER_RUN; i++) {
+      const id = `s${String(i).padStart(2, '0')}`
+      w.sessions.set(id, logOf(id, chat(id, 1, () => `会话 ${id} 的话`, i * 10)))
+      w.entries.push(entry(id))
+    }
+    await dream(w)
+    expect(w.reviewPrompts).toHaveLength(REVIEW_BATCHES_PER_RUN)
+    expect(w.readCalls).toHaveLength(REVIEW_BATCHES_PER_RUN)
+    expect(w.readCalls).not.toContain('s20')
+    expect(await markOf(w, 's20')).toBeUndefined()
+    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeDefined()
+  })
+
+  it('回复读不出的那一批也算一批', async () => {
+    w.entries = []
+    for (let i = 0; i <= REVIEW_BATCHES_PER_RUN; i++) {
+      const id = `s${String(i).padStart(2, '0')}`
+      w.sessions.set(id, logOf(id, chat(id, 1, () => `会话 ${id} 的话`, i * 10)))
+      w.entries.push(entry(id))
+    }
+    w.reviewReplies.push('坏的')
+    await dream(w)
+    expect(w.reviewPrompts).toHaveLength(REVIEW_BATCHES_PER_RUN)
+    expect(w.readCalls).not.toContain('s20')
+  })
+
+  it(`一个长会话不按会话设批数上限，一批最多 ${REVIEW_BATCH_MESSAGES} 条：${REVIEW_BATCH_MESSAGES * 2 + 10} 条消息读三批，水位推到最后`, async () => {
     w.sessions.set('s1', logOf('s1', chat('s1', REVIEW_BATCH_MESSAGES * 2 + 10, i => `第 ${i + 1} 句`)))
     await dream(w)
-    expect(w.reviewPrompts).toHaveLength(2)
+    expect(w.reviewPrompts).toHaveLength(3)
     expect(dialogueOf(w, 0).match(/^\[#\d+\] /gm)).toHaveLength(REVIEW_BATCH_MESSAGES)
-    expect((await markOf(w))?.seq).toBe(REVIEW_BATCH_MESSAGES * 2)
+    expect(dialogueOf(w, 2).match(/^\[#\d+\] /gm)).toHaveLength(10)
+    expect((await markOf(w))?.seq).toBe(REVIEW_BATCH_MESSAGES * 2 + 10)
+  })
+
+  it(`30 个空闲会话加一个要读 25 批的长会话：这次读 ${REVIEW_BATCHES_PER_RUN} 批、水位停在第 ${REVIEW_BATCHES_PER_RUN} 批末、留续跑标记，下次读完剩下 5 批`, async () => {
+    const long = REVIEW_BATCH_MESSAGES * 25
+    w.entries = []
+    for (let i = 0; i < 30; i++) {
+      const id = `idle${String(i).padStart(2, '0')}`
+      w.sessions.set(id, logOf(id, [turn(0, sec(0))]))
+      w.entries.push(entry(id))
+    }
+    w.sessions.set('long', logOf('long', chat('long', long, i => `第 ${i + 1} 句`)))
+    w.entries.push(entry('long'))
+    await dream(w)
+    expect(w.reviewPrompts).toHaveLength(REVIEW_BATCHES_PER_RUN)
+    expect((await markOf(w, 'long'))?.seq).toBe(REVIEW_BATCH_MESSAGES * REVIEW_BATCHES_PER_RUN)
+    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeDefined()
+    w.reviewPrompts = []
+    await dream(w)
+    expect(w.reviewPrompts).toHaveLength(5)
+    expect((await markOf(w, 'long'))?.seq).toBe(long)
+    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeUndefined()
+  })
+
+  it('周用量在每批之前核：第一批用到上限，同一个会话的第二批不读，留续跑标记', async () => {
+    // 之前用了 90，第一批的模型调用用掉 10：到上限
+    w.config = { ...w.config, weeklyTokenCap: 100 }
+    await w.dreams.addUsage('earlier', NOW - 1000, 90)
+    w.sessions.set('s1', logOf('s1', chat('s1', REVIEW_BATCH_MESSAGES + 10, i => `第 ${i + 1} 句`)))
+    await dream(w)
+    expect(w.reviewPrompts).toHaveLength(1)
+    expect((await markOf(w))?.seq).toBe(REVIEW_BATCH_MESSAGES)
+    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeDefined()
   })
 
   it(`一批的正文合计不超过 ${REVIEW_BATCH_CHARS} 字，整条整条地给`, async () => {

@@ -312,6 +312,34 @@ export class DreamsStore {
     })
   }
 
+  /**
+   * 回看补记一步收尾时一次记下这次读到的空闲会话（没有新消息、水位不动、条目已在）的处理时刻和所在的那一轮：轮转靠处理时刻从旧到新，
+   * 不逐个推水位，一次运行只整条重写一次这个范围的记录。和 commitReviewMark 一样在写锁里先判生效、核对运行 id 和开启期；
+   * 水位和结论身份不动，条目坏了或不在的跳过这个会话。
+   */
+  async commitReviewIdle(scope: Scope, runId: string, gen: number, sessions: ReadonlyArray<{ sessionId: string; at: number }>, round: string): Promise<Exclude<ReviewMarkOutcome, 'invalid'>> {
+    return this.lock.run(async () => {
+      const state = await this.read()
+      const review = resolveSessionReview(state, scope)
+      if (!review.isOn && review.isUnknown === true) return 'unknown'
+      if (state.records.get(scopeKey(scope))?.unfinished?.runId !== runId) return 'lost'
+      if (!review.isOn || review.gen !== gen) return 'off'
+      let outcome: 'written' | 'lost' = 'lost'
+      await this.records.update(scopeKey(scope), (cur) => {
+        if (cur?.unfinished?.runId !== runId) return undefined
+        const next = { ...cur.reviewSessions }
+        for (const { sessionId, at } of sessions) {
+          const parsed = parseReviewEntry(next[sessionId])
+          if (parsed.kind !== 'ok') continue
+          next[sessionId] = { ...parsed.entry, reviewedAt: at, round }
+        }
+        outcome = 'written'
+        return { ...cur, reviewSessions: next }
+      })
+      return outcome
+    })
+  }
+
   /** 推水位的那次读改写（在 commitReviewMark 的那一段里）：仍核对运行 id，条目坏了不写。 */
   private async writeReviewMark(scope: Scope, runId: string, gen: number, sessionId: string, mark: { seq: number; time: number } | undefined, at: number, round: string | undefined): Promise<ReviewMarkOutcome> {
     let outcome: ReviewMarkOutcome = 'lost'

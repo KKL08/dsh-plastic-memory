@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DREAMS_DEFAULTS } from '../src/governance/dreams-gate.ts'
-import { REVIEW_SESSIONS_PER_RUN } from '../src/governance/session-review.ts'
+import { REVIEW_BATCHES_PER_RUN } from '../src/governance/session-review.ts'
 import { dreamsPlan, type DreamsPlanDeps } from '../src/tools/dreams-plan.ts'
 import { DreamsScheduler } from '../src/tools/dreams-scheduler.ts'
 import { countUnreviewed } from '../src/tools/dreams-review.ts'
@@ -103,7 +103,7 @@ describe('调度', () => {
     w.config = { ...w.config, minChanges: 5, minIntervalDays: 0 }
     await checkedUp()
     w.entries = []
-    for (let i = 0; i <= REVIEW_SESSIONS_PER_RUN; i++) {
+    for (let i = 0; i <= REVIEW_BATCHES_PER_RUN; i++) {
       const id = `s${String(i).padStart(2, '0')}`
       w.sessions.set(id, chatty(id, 1, i * 10))
       w.entries.push(entry(id))
@@ -112,23 +112,23 @@ describe('调度', () => {
     expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeDefined()
     expect(await count()).toBe(Infinity)
     await scheduler().recheck()
-    expect(await markOf(w, 's10')).toBeDefined()
+    expect(await markOf(w, 's20')).toBeDefined()
     expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeUndefined()
   })
 
   it('会话按上次处理的时间轮转：没处理过的排在前面', async () => {
     w.entries = []
-    for (let i = 0; i <= REVIEW_SESSIONS_PER_RUN; i++) {
+    for (let i = 0; i <= REVIEW_BATCHES_PER_RUN; i++) {
       const id = `s${String(i).padStart(2, '0')}`
       w.sessions.set(id, chatty(id, 1, i * 10))
       w.entries.push(entry(id))
     }
     await dream(w)
-    // 每个会话都来了新消息：上次没轮到的 s10 先读
+    // 每个会话都来了新消息：上次没轮到的 s20 先读
     for (const [id, log] of w.sessions) w.sessions.set(id, { ...log!, events: [...log!.events, user(2, `${id} 新的话`, sec(500))] })
     w.reviewPrompts = []
     await dream(w)
-    expect(w.reviewPrompts[0]).toContain('s10 第 1 句')
+    expect(w.reviewPrompts[0]).toContain('s20 第 1 句')
   })
 })
 
