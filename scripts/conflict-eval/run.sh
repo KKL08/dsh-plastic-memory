@@ -2,6 +2,8 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 test -n "${DEEPSEEK_API_KEY:-}" || { echo 'DEEPSEEK_API_KEY is required' >&2; exit 1; }
+# Reject bad CONFLICT_EVAL_* values with their reason before installing the host; the host run hides errors.
+node --experimental-strip-types --no-warnings -e 'try { (await import(process.argv[1])).optionsFromEnv() } catch (e) { console.error(e.message); process.exit(1) }' "$REPO/scripts/eval-conflict.ts"
 HOST_TAG=conflict-eval
 . "$REPO/scripts/host-common.sh"
 # After the key check above: the fake home and the exit-time check that it
