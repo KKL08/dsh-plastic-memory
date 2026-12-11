@@ -274,7 +274,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
   // 记忆详情：只读、打开时现取，和借来的会话无关，不受体检开关影响
   if (command.cmd === 'memory-detail') {
-    const detail = await readMemoryDetail(deps.store, command.layer, command.memoryId)
+    const undo = { decisions: deps.decisions, snapshots: deps.snapshots, now: deps.now?.() ?? Date.now() }
+    const detail = await readMemoryDetail(deps.store, command.layer, command.memoryId, undo)
     if (typeof detail === 'string') return centerMissFail(command.cmd, detail, command.memoryId)
     return { ok: true, cmd: command.cmd, detail }
   }

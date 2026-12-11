@@ -814,8 +814,57 @@ export const detailTopicSchema = z.discriminatedUnion('status', [
 export type DetailTopic = z.infer<typeof detailTopicSchema>
 
 /**
+ * 「最近的处理」一行的处理种类：plan-merge 冲突融合、plan-rewrite 按方案改写、adopt 采纳梦境方案、promote 提升为全局、move 移到项目、
+ * edit 修改、merge 合并两条、batch-edit 整理所选，这几种在这一行撤（发 undo）；keep-one 冲突里保留一方、as-versions 新的替换旧的，
+ * 撤销就是在最近删除里恢复对方（restoreTarget），这一行不撤。
+ */
+export const RECENT_ACTION_KINDS = ['plan-merge', 'plan-rewrite', 'adopt', 'promote', 'move', 'edit', 'merge', 'batch-edit', 'keep-one', 'as-versions'] as const
+export type RecentActionKind = (typeof RECENT_ACTION_KINDS)[number]
+
+/**
+ * 打开详情时算出的撤不了的原因：expired 改前快照已不在；changed 之后被动过（修改、合并两条、移到项目、提升这几种连关联和锁的改动也算在这里）；
+ * relation-changed 之后关联或锁改过（只有按回执撤的融合、按方案改写、采纳梦境方案、整理所选）；deleted 涉及的一条此刻在最近删除里，恢复后才能撤。
+ * 被当成依据、记忆目录读不出要进写锁才查得了，只在点下撤销时由 undo 的结果给出。
+ */
+export const RECENT_ACTION_BLOCK_REASONS = ['expired', 'changed', 'relation-changed', 'deleted'] as const
+export type RecentActionBlockReason = (typeof RECENT_ACTION_BLOCK_REASONS)[number]
+
+/** 之后改过内容的发起方里，界面单独说的两种：gui 是你在界面里改的，dreams 是记忆梦境改的；其余发起方不带，界面只写日期。 */
+export const LATER_CHANGE_BYS = ['gui', 'dreams'] as const
+
+/**
+ * 记忆详情里「最近的处理」的一行：保留期内你对这条点过的一次处理（按结清时刻 at 算保留期，新的在前）。种类、原因、发起方是开放取值
+ * （取值见 RECENT_ACTION_KINDS、RECENT_ACTION_BLOCK_REASONS、LATER_CHANGE_BYS），界面不认识的走通用说法。
+ * - decisionId、snapshotId：撤销时原样带给 undo。
+ * - proposalSource：按方案改写、融合时是按建议还是按要求；isBornSettled：就地提升（对话卡片、右侧栏），撤完不回到待处理。
+ * - others：这次处理涉及的另几条（id、作用域、遮盖过的名称；读不到的没有名称），融合里被并进来的、整理所选里一起退回的都在这里。
+ * - isUndoable：打开时算的能不能撤，只作提示，以点下时 undo 的结果为准。撤不了时带 blockReason；
+ *   挡住的不是打开的这条时带 blockedBy（id、遮盖过的名称）。
+ * - laterChange：原因是 changed、挡住的那条修改时间晚于这次处理时，那条的修改时间和发起方（只给 LATER_CHANGE_BYS 里的）。
+ * - restoreTarget：keep-one、as-versions 才有，要去最近删除里恢复的那条（对方）。
+ * - returnScope：promote、move 才有，撤销后这条搬回的位置。
+ */
+export const recentActionSchema = z.object({
+  decisionId: z.string(),
+  snapshotId: z.string().optional(),
+  kind: z.string(),
+  at: z.number(),
+  proposalSource: z.string().optional(),
+  isBornSettled: z.literal(true).optional(),
+  others: z.array(z.object({ id: z.string(), scope: scopeSchema.optional(), name: z.string().optional() })),
+  isUndoable: z.boolean(),
+  blockReason: z.string().optional(),
+  blockedBy: z.object({ id: z.string(), name: z.string().optional() }).optional(),
+  laterChange: z.object({ at: z.number(), by: z.string().optional() }).optional(),
+  restoreTarget: z.object({ memoryId: z.string(), scope: scopeSchema }).optional(),
+  returnScope: scopeSchema.optional(),
+})
+export type RecentAction = z.infer<typeof recentActionSchema>
+
+/**
  * memory-detail 的结果：这条记忆此刻的卡片和状态、历史版本（新的在前）、一层链接。isComplete 为假时只是读到的那部分：
  * 历史有目录列不出、版本读不出；链接有目录或文件读不出。子 agent 的待确认记录被接受之前，它挂的链接不列。
+ * recentActions：「最近的处理」（见 recentActionSchema），一条都没有时不带；上一个发布版的进程不写它。
  */
 export const memoryDetailSchema = z.object({
   memory: memoryCardSchema,
@@ -823,6 +872,7 @@ export const memoryDetailSchema = z.object({
   history: z.object({ versions: z.array(historyEntrySchema), isComplete: z.boolean() }),
   links: z.object({ edges: z.array(linkEdgeSchema), isComplete: z.boolean() }),
   topic: detailTopicSchema.optional(),
+  recentActions: z.array(recentActionSchema).optional(),
 })
 export type MemoryDetail = z.infer<typeof memoryDetailSchema>
 

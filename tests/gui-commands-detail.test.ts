@@ -3,7 +3,12 @@ import { access, chmod, mkdir, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { commitChange } from '../src/commit-change.ts'
 import { conflictFingerprint } from '../src/governance/decisions.ts'
-import { GUI_VIEW_DIR, type LinkEdge } from '../src/gui/contract.ts'
+import { GUI_VIEW_DIR, libraryViewSchema, memoryDetailSchema, type LinkEdge, type MemoryCommand, type RecentAction } from '../src/gui/contract.ts'
+import { applyChangeset } from '../src/tools/changeset.ts'
+import { scanFingerprint, scopeKeyOf, type ChangeOp } from '../src/governance/changeset.ts'
+import { editFingerprint } from '../src/governance/snapshots.ts'
+import { tierPlan } from '../src/governance/dreams-tiers.ts'
+import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { premiseDigest } from '../src/links.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { scopeAt, type Scope } from '../src/scope.ts'
@@ -12,10 +17,10 @@ import { SECRET_MASK } from '../src/secrets.ts'
 import { HISTORY_DIR, workspaceDirName, GLOBAL_DIR } from '../src/storage/paths.ts'
 import { MERGED_VERSION, STATE_CHANGE_VERSION, layerOf, newVersionId } from '../src/storage/history.ts'
 import { executeConfirm } from '../src/tools/confirm.ts'
-import { allEntries, env, err, memoryTree, ok, root, SESSION_WS } from './helpers/gui-command-env.ts'
+import { allEntries, env, err, memoryTree, ok, OTHER_WS, root, SESSION_WS } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
-import { noInstructions } from './helpers/instructions.ts'
+import { instructionFixture, noInstructions } from './helpers/instructions.ts'
 
 // 记忆详情的两条只读命令：memory-detail 读这条记忆的历史版本和一层链接，read-version 读一版。
 // 真实临时目录上的文件表和侧表，宿主那一侧（借来的会话）换成测试桩。
@@ -481,5 +486,602 @@ describe('memory-detail：一层链接', () => {
     await mkdir(join(root, GLOBAL_DIR), { recursive: true })
     await writeFile(join(root, GLOBAL_DIR, '坏掉的.md'), '---\nid: [没有闭合\n---\n正文\n')
     expect((await detailOf(e, 'mem_center', scopeAt(WS))).links.edges).toEqual([{ kind: 'related', direction: 'out', node: { id: 'mem_lost', state: 'unreadable' } }])
+  })
+})
+
+// —— 「最近的处理」：保留期内你点过的处理和每一行此刻能不能撤（只读，和点下撤销同一套判定） ——
+
+const G = GLOBAL
+const DAY = 24 * 60 * MINUTE
+const MERGE_DRAFT = { content: '前端仓用 pnpm，脚本仓用 npm', summary: '按仓库选包管理器', name: '包管理器按仓库选', tags: ['包管理器'] }
+const mergeLlm = (): SemanticLlm => ({ model: 'deepseek-v4-flash', complete: async () => JSON.stringify({ action: 'merge', ...MERGE_DRAFT, reason: '两条各有适用范围' }) })
+
+/** 这条（全局那份，或给的作用域那份）详情里的「最近的处理」；没有这一项时为空。 */
+const recentOf = async (e: Env, memoryId: string, layer: Scope = G) => (await detailOf(e, memoryId, layer)).recentActions ?? []
+
+/** 记忆查看里这条的卡片版本（直接改要带）。 */
+async function baseOf(e: Env, id: string, layer: Scope = G) {
+  ok(await e.run({ cmd: 'refresh-views' }))
+  const items = libraryViewSchema.parse(await e.readView('library')).layers.flatMap(l => l.items)
+  const card = items.find(m => m.id === id && (layer.kind === 'global' ? m.scope === 'global' : m.workspacePath === layer.workspacePath))!
+  return { updatedAt: card.updatedAt, digest: card.digest! }
+}
+
+/** 在记忆查看里改这条（全局）的正文，返回账本条目 id。 */
+async function editInGui(e: Env, id: string, content: string): Promise<string> {
+  const current = (await e.store.get(id, G))!
+  return ok(await e.run({ cmd: 'edit-memory', memoryId: id, layer: G, base: await baseOf(e, id), content, name: current.name, summary: current.summary, tags: current.tags } as MemoryCommand)).decisionId!
+}
+
+/** 一对全局记忆 mem_a（甲）、mem_b（乙），按建议融合：留下 mem_a、mem_b 进最近删除。返回冲突条目 id。 */
+async function fuseAB(e: Env): Promise<string> {
+  await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm' }))
+  await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm' }))
+  const pair = [(await e.store.get('mem_a', G))!, (await e.store.get('mem_b', G))!]
+  const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair) }, 1)
+  ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
+  ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: (await e.decisions.get(entry.id))!.suggestion!.id }))
+  return entry.id
+}
+
+describe('memory-detail：最近的处理（列哪些）', () => {
+  it('融合 a、b，a 留下：a 的详情列一行融合，能撤，带上被并进来的 b 和快照号；b（在最近删除里）的详情不列', async () => {
+    const e = env({ llm: mergeLlm() })
+    const id = await fuseAB(e)
+    const settled = (await e.decisions.listSettled()).find(d => d.id === id)!
+    expect(await recentOf(e, 'mem_a')).toEqual([{
+      decisionId: id, snapshotId: settled.settled!.snapshotId, kind: 'plan-merge', at: settled.settled!.at, proposalSource: 'suggestion',
+      others: [{ id: 'mem_b', scope: G, name: '乙' }], isUndoable: true,
+    }])
+    expect((await detailOf(e, 'mem_b', G)).recentActions).toBeUndefined()
+  })
+})
+
+const OWN: Scope = { kind: 'workspace', workspacePath: WS }
+const quiet = { info() {}, warn() {}, error() {} }
+/** 只取一行里判能不能撤的几项（种类、能不能撤、原因、挡住的那条、之后的改动）。 */
+const stateOf = (row: RecentAction) => ({
+  kind: row.kind, isUndoable: row.isUndoable,
+  ...(row.blockReason !== undefined ? { blockReason: row.blockReason } : {}),
+  ...(row.blockedBy !== undefined ? { blockedBy: row.blockedBy } : {}),
+  ...(row.laterChange !== undefined ? { laterChange: row.laterChange } : {}),
+})
+
+/** 整理所选改过这几条（全局）的正文：走 apply-edits，返回整理记录的 id。 */
+async function batchEditInGui(e: Env, ids: readonly string[]): Promise<string> {
+  const ops = []
+  for (const id of ids) {
+    const current = (await e.store.get(id, G))!
+    ops.push({ kind: 'edit' as const, memoryId: id, layer: G, base: await baseOf(e, id), content: `${current.content}（整理后）`, name: current.name, summary: current.summary, tags: current.tags })
+  }
+  return ok(await e.run({ cmd: 'apply-edits', ops, keep: [] } as MemoryCommand)).decisionId!
+}
+
+/** 在记忆查看里把 a、b（全局）合成一条：留下 a、b 进最近删除，返回账本条目 id。 */
+async function mergeInGui(e: Env): Promise<string> {
+  await e.store.create(record({ id: 'mem_a', name: '甲', content: '甲的正文', createdAt: 100 }))
+  await e.store.create(record({ id: 'mem_b', name: '乙', content: '乙的正文', createdAt: 200 }))
+  const ref = async (id: string) => ({ memoryId: id, layer: G, base: await baseOf(e, id) })
+  return ok(await e.run({ cmd: 'merge-memories', memories: [await ref('mem_a'), await ref('mem_b')], content: '合并后的正文', name: '合并后', summary: '合并摘要', tags: [] } as MemoryCommand)).decisionId!
+}
+
+/** 记忆梦境改一条记忆的正文（按 by 记发起方），留一次运行的批次条目。 */
+async function dreamsEdit(e: Env, id: string, at: Scope, content: string, entryId = 'pd_dreams') {
+  const m = (await e.store.get(id, at))!
+  await e.decisions.addDreamsRun(entryId, { summary: '梦境', workspace: scopeKeyOf(m) }, e.clock.now)
+  const op: ChangeOp = { id: 'o1', kind: 'edit', memoryId: id, scopeKey: scopeKeyOf(m), basis: [{ memoryId: id, scopeKey: scopeKeyOf(m), fingerprint: scanFingerprint(m) }], patch: { content }, expect: { content: m.content } }
+  await applyChangeset([op], { entryId, by: 'dreams', at: e.clock.now, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+}
+
+/** 梦境把 mem_old（旧端口）、mem_new（新端口）的纠错方案挂成待你定的，你采纳：方案只改 mem_old。条目 id 是 dec_held。 */
+async function adoptCorrection(e: Env) {
+  await e.store.create(record({ id: 'mem_old', name: '旧端口', content: '服务监听 8100', createdAt: 1 }))
+  await e.store.create(record({ id: 'mem_new', name: '新端口', content: '服务监听 8200', createdAt: 2 }))
+  const [older, newer] = [(await e.store.get('mem_old', G))!, (await e.store.get('mem_new', G))!]
+  const ops = tierPlan({ runId: 'run_1', conclusion: 'c1', change: 'correct', newer, older, draft: { content: '服务监听 8200（改正）' } })!
+  await e.sidecar.pending.put('dec_held', {
+    id: 'dec_held', kind: 'important-pending', memoryIds: ['mem_old', 'mem_new'], summary: '端口', firstSeenAt: 5, workspaces: ['global', 'global'],
+    fingerprint: conflictFingerprint([older, newer]), change: 'correct',
+    dreamsHold: { runId: 'run_1', at: 1, cause: 'important', fromKind: 'conflict', conclusion: 'c1', proposal: { ops, newer: 'mem_new', reason: '改正', excerpts: [{ sessionId: 's', seq: 1, speaker: 'user', text: '8200' }] } },
+  })
+  ok(await e.run({ cmd: 'resolve', decisionId: 'dec_held', verdict: 'adopt' }))
+}
+
+/** 把账本条目改成没记作用域的旧条目（去掉 workspaces）。 */
+const asLegacyEntry = (e: Env, id: string) =>
+  e.sidecar.pending.update(id, (cur) => {
+    const { workspaces: _workspaces, ...rest } = cur!
+    return rest
+  })
+
+describe('memory-detail：最近的处理（各种类列在哪条）', () => {
+  it('修改：列在这条上，能撤', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', name: '发版', content: '旧正文' }))
+    const id = await editInGui(e, 'mem_e', '新正文')
+    expect(await recentOf(e, 'mem_e')).toMatchObject([{ decisionId: id, kind: 'edit', others: [], isUndoable: true }])
+  })
+
+  it('合并两条：列在留下的那条上，带上被合并掉的那条；被合并掉的那条不列', async () => {
+    const e = env()
+    const id = await mergeInGui(e)
+    expect(await recentOf(e, 'mem_a')).toMatchObject([{ decisionId: id, kind: 'merge', others: [{ id: 'mem_b', scope: G, name: '乙' }], isUndoable: true }])
+    expect(await recentOf(e, 'mem_b')).toEqual([])
+  })
+
+  it('整理所选：列在改过的每一条上，各带上一起退回的另几条', async () => {
+    const e = env()
+    for (const [id, name] of [['mem_x', '戊'], ['mem_y', '己']]) await e.store.create(record({ id, name, content: `${name}的正文` }))
+    const id = await batchEditInGui(e, ['mem_x', 'mem_y'])
+    expect(await recentOf(e, 'mem_x')).toMatchObject([{ decisionId: id, kind: 'batch-edit', others: [{ id: 'mem_y', name: '己' }], isUndoable: true }])
+    expect(await recentOf(e, 'mem_y')).toMatchObject([{ decisionId: id, kind: 'batch-edit', others: [{ id: 'mem_x', name: '戊' }], isUndoable: true }])
+  })
+
+  it('提升为全局：列在全局那一份上，带搬回后的位置；项目里不列', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_p', name: '庚' }))
+    const id = ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_p', layer: OWN })).decisionId!
+    expect(await recentOf(e, 'mem_p', G)).toMatchObject([{ decisionId: id, kind: 'promote', returnScope: OWN, isUndoable: true }])
+  })
+
+  it('移到项目：列在项目那一份上，带搬回后的位置（全局）', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_v', name: '辛' }))
+    const id = ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_v', workspacePath: WS })).decisionId!
+    expect(await recentOf(e, 'mem_v', OWN)).toMatchObject([{ decisionId: id, kind: 'move', returnScope: G, isUndoable: true }])
+  })
+
+  it('按方案改写（全局记忆对项目规则）：列在改写的那条上，带按建议还是按要求', async () => {
+    const DRAFT = { content: '脚本仓用 pnpm；其余按项目指令文件用 npm', summary: '脚本仓的包管理器' }
+    const llm: SemanticLlm = { model: 'model-a', complete: async () => JSON.stringify({ action: 'rewrite', reason: '改写', ...DRAFT }) }
+    const e = env({ llm, workspacePath: OTHER_WS, instructions: { [OTHER_WS]: '统一用 npm' } })
+    await e.store.create(record({ id: 'mem_g', name: '包管理', content: '包管理用 pnpm' }))
+    const g = (await e.store.get('mem_g', G))!
+    const file = instructionFixture('统一用 npm', OTHER_WS).files[0]!
+    const target = { layer: OTHER_WS, file: file.file, ruleId: file.rules[0]!.ruleId, path: file.path }
+    const { entry } = await e.decisions.upsert({ kind: 'rule-conflict', memoryIds: ['mem_g'], workspaces: ['global'], baselineRef: `${target.file}：规则`, baselineTarget: target, summary: '和规则不一致', fingerprint: conflictFingerprint([g], [target.ruleId]) }, e.clock.now)
+    const proposal = ok(await e.run({ cmd: 'draft-proposal', decisionId: entry.id, request: '分开写', bases: [{ updatedAt: g.updatedAt, digest: editFingerprint(g) }] })).proposal!
+    ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, proposal }))
+    expect(await recentOf(e, 'mem_g')).toMatchObject([{ decisionId: entry.id, kind: 'plan-rewrite', proposalSource: 'request', others: [], isUndoable: true }])
+  })
+
+  it('采纳梦境方案（纠错）：列在方案改过的那条上；没改的那条不列', async () => {
+    const e = env()
+    await adoptCorrection(e)
+    const changed = (await e.decisions.listSettled()).find(d => d.id === 'dec_held')!.changes!.map(c => c.memoryId)
+    for (const id of ['mem_old', 'mem_new']) {
+      expect(await recentOf(e, id)).toMatchObject(changed.includes(id) ? [{ decisionId: 'dec_held', kind: 'adopt', isUndoable: true }] : [])
+    }
+    expect(changed).toHaveLength(1)
+  })
+})
+
+describe('memory-detail：最近的处理（撤销在最近删除里的两种）', () => {
+  it('冲突里保留一方：列在留下的那条上，不能在这里撤，带去最近删除的目标；删掉的那条不列', async () => {
+    const e = env()
+    for (const [id, name] of [['mem_a', '甲'], ['mem_b', '乙']]) await e.store.create(record({ id, name }))
+    const pair = [(await e.store.get('mem_a', G))!, (await e.store.get('mem_b', G))!]
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint(pair) }, 1)
+    ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' }))
+    expect(await recentOf(e, 'mem_a')).toMatchObject([{ decisionId: entry.id, kind: 'keep-one', isUndoable: false, restoreTarget: { memoryId: 'mem_b', scope: G }, others: [{ id: 'mem_b', name: '乙' }] }])
+    expect((await recentOf(e, 'mem_a'))[0]).not.toHaveProperty('blockReason')
+    expect(await recentOf(e, 'mem_b')).toEqual([])
+  })
+
+  it('新的替换旧的：列在新的那条上，带去最近删除的目标（旧的那条）；旧的那条不列', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_a', name: '端口', content: '服务监听 8100' }))
+    await e.store.create(record({ id: 'mem_b', name: '端口', content: '服务监听 8200' }))
+    const pair = [(await e.store.get('mem_a', G))!, (await e.store.get('mem_b', G))!]
+    const { entry } = await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '端口变了', fingerprint: conflictFingerprint(pair) }, 1)
+    ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'as-versions', current: 'mem_b' }))
+    expect(await recentOf(e, 'mem_b')).toMatchObject([{ decisionId: entry.id, kind: 'as-versions', isUndoable: false, restoreTarget: { memoryId: 'mem_a', scope: G } }])
+    expect(await recentOf(e, 'mem_a')).toEqual([])
+  })
+})
+
+/** 只改这条（at 那一份）的元数据：给的字段换上，修改时间、最近一次改动不动（同 change.ts 只改元数据的写法）。 */
+const setMeta = (e: Env, id: string, at: Scope, fields: Partial<MemoryRecord>) => e.store.update({ id }, r => ({ ...r, ...fields }), at)
+
+describe('memory-detail：最近的处理（哪些不列、保留期、顺序）', () => {
+  it.each(['keep-both', 'not-conflict', 'exception', 'dismiss'] as const)('冲突裁成 %s：两条都不列', async (verdict) => {
+    const e = env()
+    for (const id of ['mem_a', 'mem_b']) await e.store.create(record({ id }))
+    const pair = [(await e.store.get('mem_a', G))!, (await e.store.get('mem_b', G))!]
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: conflictFingerprint(pair) }, 1)
+    ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict }))
+    expect((await detailOf(e, 'mem_a', G)).recentActions).toBeUndefined()
+    expect((await detailOf(e, 'mem_b', G)).recentActions).toBeUndefined()
+  })
+
+  it('留在本项目、梦境改动、模型改写、只挂关联：都不列，整块不出现', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_c', name: '候选', globalCandidate: true }))
+    ok(await e.run({ cmd: 'keep-local-memory', memoryId: 'mem_c', layer: OWN }))
+    await e.store.create(record({ id: 'mem_d', content: '梦境前' }))
+    e.clock.now += MINUTE
+    await dreamsEdit(e, 'mem_d', G, '梦境后')
+    const d = (await e.store.get('mem_d', G))!
+    await e.decisions.addSettled({ kind: 'rewrite', memoryIds: ['mem_d'], summary: '模型改写', workspaces: ['global'], fingerprint: editFingerprint(d) }, 'rewritten', e.clock.now)
+    await e.decisions.addSettled({ kind: 'link', memoryIds: ['mem_d'], summary: '挂关联', workspaces: ['global'], links: { related: ['mem_c'], premises: [] } }, 'linked', e.clock.now)
+    expect((await e.decisions.listSettled()).length).toBeGreaterThanOrEqual(4)
+    expect((await detailOf(e, 'mem_c', OWN)).recentActions).toBeUndefined()
+    expect((await detailOf(e, 'mem_d', G)).recentActions).toBeUndefined()
+  })
+
+  it('结清超过保留期的不列，账本还没清扫时也不列；打开详情不清扫账本', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', name: '发版', content: '旧正文' }))
+    const id = await editInGui(e, 'mem_e', '新正文')
+    e.clock.now += RETENTION_MS - MINUTE
+    expect(await recentOf(e, 'mem_e')).toHaveLength(1)
+    e.clock.now += 2 * MINUTE
+    expect((await detailOf(e, 'mem_e', G)).recentActions).toBeUndefined()
+    expect((await e.decisions.listSettled()).map(d => d.id)).toContain(id)
+  })
+
+  it('同一条处理过两次：列两行，新的在上；上面那行能撤，下面那行之后被你改过', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', name: '发版', content: '第一版' }))
+    const first = await editInGui(e, 'mem_e', '第二版')
+    e.clock.now += DAY
+    const second = await editInGui(e, 'mem_e', '第三版')
+    const rows = await recentOf(e, 'mem_e')
+    expect(rows.map(r => r.decisionId)).toEqual([second, first])
+    expect(rows.map(stateOf)).toEqual([
+      { kind: 'edit', isUndoable: true },
+      { kind: 'edit', isUndoable: false, blockReason: 'changed', laterChange: { at: e.clock.now, by: 'gui' } },
+    ])
+    // 撤掉上面那次后重新打开：只剩下面那行，能撤了
+    ok(await e.run({ cmd: 'undo', decisionId: second }))
+    expect((await recentOf(e, 'mem_e')).map(r => [r.decisionId, r.isUndoable])).toEqual([[first, true]])
+  })
+})
+
+describe('memory-detail：最近的处理（之后被动过）', () => {
+  it('之后被记忆梦境改过内容：原因带日期，发起方是 dreams', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', content: '旧正文' }))
+    await editInGui(e, 'mem_e', '新正文')
+    e.clock.now += DAY
+    await dreamsEdit(e, 'mem_e', G, '梦境改的')
+    expect((await recentOf(e, 'mem_e')).map(stateOf)).toEqual([{ kind: 'edit', isUndoable: false, blockReason: 'changed', laterChange: { at: e.clock.now, by: 'dreams' } }])
+  })
+
+  it('之后在对话里被模型改过内容（main）：原因只带日期，不带发起方', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', content: '旧正文' }))
+    await editInGui(e, 'mem_e', '新正文')
+    e.clock.now += DAY
+    const target = (await e.store.get('mem_e', G))!
+    const r = await commitChange({ target, scope: G, kind: 'state-change', fields: { content: '对话里改的' }, by: 'main', reason: '改了', at: e.clock.now }, e)
+    expect(r.kind).toBe('written')
+    expect((await recentOf(e, 'mem_e')).map(stateOf)).toEqual([{ kind: 'edit', isUndoable: false, blockReason: 'changed', laterChange: { at: e.clock.now } }])
+  })
+
+  it('之后只改了档位：修改、合并两条、提升、移到项目都仍能撤，撤完档位保持现状', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', content: '旧正文' }))
+    const edit = await editInGui(e, 'mem_e', '新正文')
+    const merge = await mergeInGui(e)
+    await e.store.create(ws({ id: 'mem_p' }))
+    const promote = ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_p', layer: OWN })).decisionId!
+    await e.store.create(record({ id: 'mem_v' }))
+    const move = ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_v', workspacePath: WS })).decisionId!
+    const cases = [[edit, 'mem_e', G], [merge, 'mem_a', G], [promote, 'mem_p', G], [move, 'mem_v', OWN]] as const
+    for (const [, id, at] of cases) await setMeta(e, id, at, { recall: 'core' })
+    for (const [decisionId, id, at] of cases) {
+      expect((await recentOf(e, id, at)).map(r => [r.decisionId, r.isUndoable])).toEqual([[decisionId, true]])
+    }
+    for (const [decisionId] of cases) ok(await e.run({ cmd: 'undo', decisionId }))
+    expect([(await e.store.get('mem_e', G))!.recall, (await e.store.get('mem_a', G))!.recall, (await e.store.get('mem_p', OWN))!.recall, (await e.store.get('mem_v', G))!.recall]).toEqual(['core', 'core', 'core', 'core'])
+  })
+
+  it('按回执撤的融合、整理所选，之后改了关联或上了锁：打开时就是关联或锁改过，不带日期', async () => {
+    const e = env({ llm: mergeLlm() })
+    const fuse = await fuseAB(e)
+    for (const [id, name] of [['mem_x', '戊'], ['mem_y', '己']]) await e.store.create(record({ id, name, content: `${name}的正文` }))
+    const batch = await batchEditInGui(e, ['mem_x', 'mem_y'])
+    e.clock.now += DAY
+    await setMeta(e, 'mem_a', G, { related: ['mem_x'] })
+    await setMeta(e, 'mem_y', G, { locked: true })
+    expect((await recentOf(e, 'mem_a')).map(r => [r.decisionId, stateOf(r)])).toEqual([[fuse, { kind: 'plan-merge', isUndoable: false, blockReason: 'relation-changed' }]])
+    // 挡住的是 y：打开 x 的详情时点名 y
+    expect((await recentOf(e, 'mem_x')).map(r => [r.decisionId, stateOf(r)])).toEqual([[batch, { kind: 'batch-edit', isUndoable: false, blockReason: 'relation-changed', blockedBy: { id: 'mem_y', name: '己' } }]])
+  })
+
+  it('修改之后只改了关联：算之后被动过，不带日期（这次修改本身就是最后一次改内容）', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', content: '旧正文' }))
+    await editInGui(e, 'mem_e', '新正文')
+    e.clock.now += DAY
+    await setMeta(e, 'mem_e', G, { related: ['mem_zz'] })
+    expect((await recentOf(e, 'mem_e')).map(stateOf)).toEqual([{ kind: 'edit', isUndoable: false, blockReason: 'changed' }])
+  })
+
+  it('提升之后梦境改了全局那一份：提升那一行撤不了，发起方是 dreams', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_p', content: '项目里的' }))
+    ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_p', layer: OWN }))
+    e.clock.now += DAY
+    await dreamsEdit(e, 'mem_p', G, '梦境改的')
+    expect((await recentOf(e, 'mem_p')).map(stateOf)).toEqual([{ kind: 'promote', isUndoable: false, blockReason: 'changed', laterChange: { at: e.clock.now, by: 'dreams' } }])
+  })
+})
+
+describe('memory-detail：最近的处理（成员在最近删除里）', () => {
+  it('融合后把留下的那条软删：打开它的详情说在最近删除里；恢复后重新打开能撤', async () => {
+    const e = env({ llm: mergeLlm() })
+    await fuseAB(e)
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_a', layer: G }))
+    expect((await recentOf(e, 'mem_a')).map(stateOf)).toEqual([{ kind: 'plan-merge', isUndoable: false, blockReason: 'deleted' }])
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_a', layer: G }))
+    expect((await recentOf(e, 'mem_a')).map(stateOf)).toEqual([{ kind: 'plan-merge', isUndoable: true }])
+  })
+
+  it('整理所选了 x、y，y 在最近删除里：打开 x 的详情点名 y；恢复 y 后能撤', async () => {
+    const e = env()
+    for (const [id, name] of [['mem_x', '戊'], ['mem_y', '己']]) await e.store.create(record({ id, name, content: `${name}的正文` }))
+    await batchEditInGui(e, ['mem_x', 'mem_y'])
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_y', layer: G }))
+    expect((await recentOf(e, 'mem_x')).map(stateOf)).toEqual([{ kind: 'batch-edit', isUndoable: false, blockReason: 'deleted', blockedBy: { id: 'mem_y', name: '己' } }])
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_y', layer: G }))
+    expect((await recentOf(e, 'mem_x')).map(stateOf)).toEqual([{ kind: 'batch-edit', isUndoable: true }])
+  })
+
+  it('修改后把这条软删：说在最近删除里', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', content: '旧正文' }))
+    await editInGui(e, 'mem_e', '新正文')
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_e', layer: G }))
+    expect((await recentOf(e, 'mem_e')).map(stateOf)).toEqual([{ kind: 'edit', isUndoable: false, blockReason: 'deleted' }])
+  })
+
+  it('合并两条的败方单独从最近删除恢复、没再改过：仍能撤，撤后两条都退回合并前', async () => {
+    const e = env()
+    const id = await mergeInGui(e)
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_b', layer: G }))
+    expect((await recentOf(e, 'mem_a')).map(stateOf)).toEqual([{ kind: 'merge', isUndoable: true }])
+    ok(await e.run({ cmd: 'undo', decisionId: id }))
+    expect([(await e.store.get('mem_a', G))!.content, (await e.store.get('mem_b', G))!].map(x => (typeof x === 'string' ? x : [x.status, x.content]))).toEqual(['甲的正文', ['active', '乙的正文']])
+  })
+
+  it('合并两条的败方恢复后又被改过：打开留下那条的详情就撤不了，点名败方', async () => {
+    const e = env()
+    await mergeInGui(e)
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_b', layer: G }))
+    e.clock.now += MINUTE
+    await editInGui(e, 'mem_b', '乙改过')
+    expect((await recentOf(e, 'mem_a')).map(stateOf)).toEqual([{ kind: 'merge', isUndoable: false, blockReason: 'changed', blockedBy: { id: 'mem_b', name: '乙' }, laterChange: { at: e.clock.now, by: 'gui' } }])
+  })
+})
+
+describe('memory-detail：最近的处理（新旧前后端）', () => {
+  it('旧页面（契约里没有这一项）照常读新后端的详情；新页面读旧后端的详情没有这一项', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', content: '旧正文' }))
+    await editInGui(e, 'mem_e', '新正文')
+    const detail = await detailOf(e, 'mem_e', G)
+    expect(detail.recentActions).toHaveLength(1)
+    const old = memoryDetailSchema.omit({ recentActions: true }).parse(detail)
+    expect(old).not.toHaveProperty('recentActions')
+    expect(memoryDetailSchema.parse(old).recentActions).toBeUndefined()
+  })
+})
+
+describe('memory-detail：最近的处理（提升、移到项目之后被动过）', () => {
+  it('移到项目之后梦境改了项目那一份：撤不了，之后被动过', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_v', name: '辛', content: '移过去的' }))
+    ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_v', workspacePath: WS }))
+    e.clock.now += DAY
+    await dreamsEdit(e, 'mem_v', OWN, '梦境改的')
+    expect((await recentOf(e, 'mem_v', OWN)).map(stateOf)).toEqual([{ kind: 'move', isUndoable: false, blockReason: 'changed', laterChange: { at: e.clock.now, by: 'dreams' } }])
+  })
+
+  it('移到项目之后把项目那一份软删：撤不了，在最近删除里', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_v', name: '辛' }))
+    ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_v', workspacePath: WS }))
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_v', layer: OWN }))
+    expect((await recentOf(e, 'mem_v', OWN)).map(stateOf)).toEqual([{ kind: 'move', isUndoable: false, blockReason: 'deleted' }])
+  })
+
+  it('提升之后改了全局那一份的关联：撤不了，之后被动过，不带日期', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_p', name: '庚' }))
+    ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_p', layer: OWN }))
+    e.clock.now += DAY
+    await setMeta(e, 'mem_p', G, { related: ['mem_zz'] })
+    expect((await recentOf(e, 'mem_p')).map(stateOf)).toEqual([{ kind: 'promote', isUndoable: false, blockReason: 'changed' }])
+  })
+
+  it('提升之后把全局那一份软删：撤不了，在最近删除里', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_p', name: '庚' }))
+    ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_p', layer: OWN }))
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_p', layer: G }))
+    expect((await recentOf(e, 'mem_p')).map(stateOf)).toEqual([{ kind: 'promote', isUndoable: false, blockReason: 'deleted' }])
+  })
+
+  it('采纳梦境方案后，方案没改的那条进了最近删除：打开改过那条的详情说在最近删除里，点名没改的那条', async () => {
+    const e = env()
+    await adoptCorrection(e)
+    e.clock.now += MINUTE
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_new', layer: G }))
+    expect((await recentOf(e, 'mem_old')).map(stateOf)).toEqual([{ kind: 'adopt', isUndoable: false, blockReason: 'deleted', blockedBy: { id: 'mem_new', name: '新端口' } }])
+  })
+})
+
+describe('memory-detail：最近的处理（按作用域认、只读）', () => {
+  it('同 id 在全局和项目各有一份，只改了全局那份：项目那份的详情不列', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', name: '全局那份', content: '旧正文' }))
+    await e.store.create(ws({ id: 'mem_e', name: '项目那份' }))
+    const id = await editInGui(e, 'mem_e', '新正文')
+    expect((await recentOf(e, 'mem_e', G)).map(r => r.decisionId)).toEqual([id])
+    expect((await detailOf(e, 'mem_e', OWN)).recentActions).toBeUndefined()
+  })
+
+  it('改前快照已过保留期：打开详情不清扫，快照还在', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_e', content: '旧正文' }))
+    const id = await editInGui(e, 'mem_e', '新正文')
+    const snapshotId = (await e.decisions.listSettled()).find(d => d.id === id)!.settled!.snapshotId!
+    e.clock.now += RETENTION_MS + MINUTE
+    expect((await detailOf(e, 'mem_e', G)).recentActions).toBeUndefined()
+    expect(await e.snapshots.get(snapshotId)).toBeDefined()
+  })
+})
+
+describe('memory-detail：最近的处理（没记作用域的旧条目）', () => {
+  it('冲突里保留一方（项目里）：去最近删除的目标按快照里败方的作用域给', async () => {
+    const e = env()
+    for (const [id, name] of [['mem_a', '甲'], ['mem_b', '乙']]) await e.store.create(ws({ id, name }))
+    const pair = [(await e.store.get('mem_a', OWN))!, (await e.store.get('mem_b', OWN))!]
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '矛盾', fingerprint: conflictFingerprint(pair) }, 1)
+    ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' }))
+    await asLegacyEntry(e, entry.id)
+    expect(await recentOf(e, 'mem_a', OWN)).toMatchObject([{ decisionId: entry.id, kind: 'keep-one', restoreTarget: { memoryId: 'mem_b', scope: OWN } }])
+  })
+
+  it('新的替换旧的（项目里）：去最近删除的目标按删除回执的作用域给', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_a', name: '端口', content: '服务监听 8100' }))
+    await e.store.create(ws({ id: 'mem_b', name: '端口', content: '服务监听 8200' }))
+    const pair = [(await e.store.get('mem_a', OWN))!, (await e.store.get('mem_b', OWN))!]
+    const { entry } = await e.decisions.upsert({ kind: 'missed-change', memoryIds: ['mem_a', 'mem_b'], workspaces: [WS, WS], summary: '端口变了', fingerprint: conflictFingerprint(pair) }, 1)
+    ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'as-versions', current: 'mem_b' }))
+    await asLegacyEntry(e, entry.id)
+    expect(await recentOf(e, 'mem_b', OWN)).toMatchObject([{ decisionId: entry.id, kind: 'as-versions', restoreTarget: { memoryId: 'mem_a', scope: OWN } }])
+  })
+
+  it('提升为全局：搬回的位置按快照记录的项目给', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_p', name: '庚' }))
+    const id = ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_p', layer: OWN })).decisionId!
+    await asLegacyEntry(e, id)
+    expect(await recentOf(e, 'mem_p', G)).toMatchObject([{ decisionId: id, kind: 'promote', returnScope: OWN, isUndoable: true }])
+  })
+})
+
+/** 一种情形：搭好后返回要看的那一行（条目、打开哪条的详情、哪一份）。 */
+type Fixture = (e: Env) => Promise<{ decisionId: string; memoryId: string; layer: Scope }>
+const promoteP = async (e: Env) => {
+  await e.store.create(ws({ id: 'mem_p', name: '庚', content: '项目里的' }))
+  return { decisionId: ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_p', layer: OWN })).decisionId!, memoryId: 'mem_p', layer: G }
+}
+const moveV = async (e: Env) => {
+  await e.store.create(record({ id: 'mem_v', name: '辛', content: '移过去的' }))
+  return { decisionId: ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_v', workspacePath: WS })).decisionId!, memoryId: 'mem_v', layer: OWN }
+}
+const editE = async (e: Env) => {
+  await e.store.create(record({ id: 'mem_e', name: '发版', content: '旧正文' }))
+  return { decisionId: await editInGui(e, 'mem_e', '新正文'), memoryId: 'mem_e', layer: G }
+}
+const fuse = async (e: Env) => ({ decisionId: await fuseAB(e), memoryId: 'mem_a', layer: G })
+/** 搭好之后再做一步（推进时钟后），返回同一行。 */
+const then = (fixture: Fixture, step: (e: Env) => Promise<unknown>): Fixture => async (e) => {
+  const row = await fixture(e)
+  e.clock.now += DAY
+  await step(e)
+  return row
+}
+const discardSnapshots = async (e: Env) => {
+  for (const s of await e.snapshots.list()) await e.snapshots.discard(s.id)
+}
+/** 整理所选改过 x、y；之后 x 在改前快照里的那份不在了（同过期），y 又被梦境改过。返回 x 那一行。 */
+const batchXExpiredYChanged: Fixture = async (e) => {
+  for (const [id, name] of [['mem_x', '戊'], ['mem_y', '己']]) await e.store.create(record({ id, name, content: `${name}的正文` }))
+  const decisionId = await batchEditInGui(e, ['mem_x', 'mem_y'])
+  for (const snap of await e.snapshots.list()) await e.sidecar.snapshots.put(snap.id, { ...snap, data: snap.data.filter(r => r.id !== 'mem_x') })
+  e.clock.now += DAY
+  await dreamsEdit(e, 'mem_y', G, '梦境改的')
+  return { decisionId, memoryId: 'mem_x', layer: G }
+}
+
+describe('memory-detail：最近的处理（和点下撤销一致）', () => {
+  const cases: Array<[string, RecentAction['blockReason'] | 'undoable', Fixture]> = [
+    ['修改', 'undoable', editE],
+    ['修改后梦境改过', 'changed', then(editE, e => dreamsEdit(e, 'mem_e', G, '梦境改的'))],
+    ['修改后软删', 'deleted', then(editE, e => e.run({ cmd: 'forget', memoryId: 'mem_e', layer: G }))],
+    ['合并两条的败方恢复后又被改过', 'changed', async (e) => {
+      const decisionId = await mergeInGui(e)
+      ok(await e.run({ cmd: 'restore', memoryId: 'mem_b', layer: G }))
+      e.clock.now += DAY
+      await editInGui(e, 'mem_b', '乙改过')
+      return { decisionId, memoryId: 'mem_a', layer: G }
+    }],
+    ['融合', 'undoable', fuse],
+    ['融合后改了关联', 'relation-changed', then(fuse, e => setMeta(e, 'mem_a', G, { related: ['mem_zz'] }))],
+    ['融合后留下的那条软删', 'deleted', then(fuse, e => e.run({ cmd: 'forget', memoryId: 'mem_a', layer: G }))],
+    ['整理所选后另一条软删', 'deleted', async (e) => {
+      for (const [id, name] of [['mem_x', '戊'], ['mem_y', '己']]) await e.store.create(record({ id, name, content: `${name}的正文` }))
+      const decisionId = await batchEditInGui(e, ['mem_x', 'mem_y'])
+      ok(await e.run({ cmd: 'forget', memoryId: 'mem_y', layer: G }))
+      return { decisionId, memoryId: 'mem_x', layer: G }
+    }],
+    ['采纳梦境方案后没改的那条软删', 'deleted', async (e) => {
+      await adoptCorrection(e)
+      ok(await e.run({ cmd: 'forget', memoryId: 'mem_new', layer: G }))
+      return { decisionId: 'dec_held', memoryId: 'mem_old', layer: G }
+    }],
+    ['提升', 'undoable', promoteP],
+    ['提升后梦境改过全局那份', 'changed', then(promoteP, e => dreamsEdit(e, 'mem_p', G, '梦境改的'))],
+    ['提升后软删全局那份', 'deleted', then(promoteP, e => e.run({ cmd: 'forget', memoryId: 'mem_p', layer: G }))],
+    ['移到项目', 'undoable', moveV],
+    ['移到项目后梦境改过项目那份', 'changed', then(moveV, e => dreamsEdit(e, 'mem_v', OWN, '梦境改的'))],
+    ['移到项目后软删项目那份', 'deleted', then(moveV, e => e.run({ cmd: 'forget', memoryId: 'mem_v', layer: OWN }))],
+    ['修改后快照不在', 'expired', then(editE, discardSnapshots)],
+    ['融合后快照不在', 'expired', then(fuse, discardSnapshots)],
+    ['提升后快照不在', 'expired', then(promoteP, discardSnapshots)],
+    ['整理所选后一条的快照不在、另一条被改过', 'expired', batchXExpiredYChanged],
+  ]
+
+  it.each(cases)('%s：详情说 %s，点下撤销的结果对得上', async (_name, expected, fixture) => {
+    const e = env({ llm: mergeLlm() })
+    const { decisionId, memoryId, layer } = await fixture(e)
+    const row = (await recentOf(e, memoryId, layer)).find(r => r.decisionId === decisionId)!
+    expect(row.isUndoable ? 'undoable' : row.blockReason).toBe(expected)
+    const r = await e.run({ cmd: 'undo', decisionId }) as { ok: boolean; code?: string; undoBlock?: { memoryId: string; reason: string } }
+    const outcome = r.ok ? 'undoable' : r.code === 'not-found' ? 'expired' : `${r.undoBlock?.reason}:${r.undoBlock?.memoryId}`
+    const blocker = row.blockedBy?.id ?? memoryId
+    expect(outcome).toBe(row.isUndoable ? 'undoable' : row.blockReason === 'expired' ? 'expired' : `${row.blockReason === 'deleted' ? 'deleted' : 'changed'}:${blocker}`)
+  })
+})
+
+describe('memory-detail：最近的处理（改前快照不在了，各撤销机制）', () => {
+  it('按回执撤的（融合）：过期', async () => {
+    const e = env({ llm: mergeLlm() })
+    await fuseAB(e)
+    await discardSnapshots(e)
+    expect(await recentOf(e, 'mem_a')).toMatchObject([{ kind: 'plan-merge', isUndoable: false, blockReason: 'expired' }])
+  })
+
+  it('按回执撤的（整理所选）：一条的快照不在、另一条之后被改过，按整批判成过期，不说被改过', async () => {
+    const e = env()
+    await batchXExpiredYChanged(e)
+    expect(await recentOf(e, 'mem_x')).toMatchObject([{ kind: 'batch-edit', isUndoable: false, blockReason: 'expired' }])
+  })
+
+  it('按指纹判的（修改）：过期', async () => {
+    const e = env()
+    await editE(e)
+    await discardSnapshots(e)
+    expect((await recentOf(e, 'mem_e')).map(stateOf)).toEqual([{ kind: 'edit', isUndoable: false, blockReason: 'expired' }])
+  })
+
+  it('撤销提升：过期', async () => {
+    const e = env()
+    await promoteP(e)
+    await discardSnapshots(e)
+    expect((await recentOf(e, 'mem_p')).map(stateOf)).toEqual([{ kind: 'promote', isUndoable: false, blockReason: 'expired' }])
   })
 })

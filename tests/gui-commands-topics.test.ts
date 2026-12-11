@@ -233,6 +233,8 @@ describe('只读', () => {
     await seedGlobal(e)
     await e.store.create(g({ id: 'mem_new', name: '新记的', summary: '还没进索引' }))
     const fileName = (await groupsOf(e, GLOBAL)).groups[0]!.fileName
+    // 记忆详情读账本：侧表第一次被读时做一次性的旧 KV 导入、写下导入标记，这里先让它做完，比的是三条读取本身写没写盘
+    await e.decisions.listSettled()
     const before = await tree(root)
     await groupsOf(e, GLOBAL)
     ok(await e.run({ cmd: 'topic-graph', layer: GLOBAL, topic: fileName }))
