@@ -29,6 +29,7 @@ import {
 } from '../governance/session-review.ts'
 import { applyChangeset } from './changeset.ts'
 import type { HostSession, HostSessionEntry } from './host-session.ts'
+import type { RevisedDraft } from '../gui/contract.ts'
 import { DreamsRunTakenOver, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
 /**
@@ -614,23 +615,25 @@ export type AdoptReviewResult = { kind: 'adopted'; memoryId: string; receiptOp: 
 
 /**
  * 采纳回看补记交给用户的一份稿（界面里用户点的）：占住这批条目，按稿里定好的动作新建这一条，或对目标补证。
+ * 带 revised 时新建的正文、摘要取它（不带摘要用稿的）；补证不写正文，带 revised 回 failed、什么都不写。
  * 这个范围有梦境在跑时回 busy（isDreamsRunning）：在写入段里复核，运行的两次追加之间条目没人占着，不能只看占不占得到条目。
  * 回执记进同一条批次条目；稿改成已采纳的那一步和回执在同一个操作日志行里，崩溃后补做，不会采纳两次。
  * 「稿已采纳」步骤的处理器要已登记（接线层启动时登记 reviewSteps）。
  */
-export async function adoptReviewDraft(entryId: string, itemId: string, deps: ReviewDraftDeps): Promise<AdoptReviewResult> {
+export async function adoptReviewDraft(entryId: string, itemId: string, deps: ReviewDraftDeps, revised?: RevisedDraft): Promise<AdoptReviewResult> {
   const release = await deps.decisions.hold(entryId)
   if (release === undefined) return { kind: 'busy' }
   try {
     const found = await draftOf(entryId, itemId, deps)
     if (found.kind !== 'ok') return found
     const { item, draft } = found
+    if (revised !== undefined && draft.adopt.kind !== 'create') return { kind: 'failed' }
     const now = deps.now()
     const at = Math.min(...draft.evidence.flatMap(e => (e.at !== undefined ? [e.at] : [])), now)
     const anchor: ChangeAnchor = { sessionId: item.sessionId, eventRange: draft.range, sourceMode: 'user-explicit', initiator: 'user', evidence: { user: true, tool: false }, at }
     if (!deps.store.hasStep(CHANGE_RECEIPT_STEP)) deps.store.registerSteps(ledgerSteps(deps.decisions, deps.log))
     return draft.adopt.kind === 'create'
-      ? await adoptAsCreate(entryId, itemId, draft, anchor, deps)
+      ? await adoptAsCreate(entryId, itemId, revised === undefined ? draft : { ...draft, content: revised.content, summary: revised.summary ?? draft.summary }, anchor, deps)
       : await adoptAsCorroborate(entryId, itemId, draft.adopt, anchor, deps)
   } finally {
     await release().catch(() => {})
@@ -664,8 +667,11 @@ export async function isDreamsRunning(scope: Scope, deps: Pick<ReviewDraftDeps, 
   return !state.isComplete || (unfinished !== undefined && isRunUnstopped({ unfinished }, unfinished.runId))
 }
 
-/** 一份稿此刻在条目上的样子：failed 条目读不出（不能当成不在）；gone 条目或稿不在；stale 已不能采纳（见 isDraftAdoptable）。 */
-async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord; label: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }> {
+/**
+ * 一份稿此刻在条目上的样子：failed 条目读不出（不能当成不在）；gone 条目或稿不在；stale 已不能采纳（见 isDraftAdoptable）。
+ * 只读、不占条目：界面交给模型改稿时也用它取账本里那份（未遮盖、带标签）。
+ */
+export async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord; label: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }> {
   const checked = await deps.decisions.getChecked(entryId)
   if (checked.kind === 'unreadable') return { kind: 'failed' }
   const entry = checked.kind === 'found' ? checked.entry : undefined

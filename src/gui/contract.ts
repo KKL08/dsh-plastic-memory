@@ -1529,6 +1529,12 @@ const mergeRefSchema = z.object({ memoryId: z.string(), layer: targetScope, base
 /** 「整理所选」一次最多几条：记忆查看多选的上限，整理命令的条数上限也用它（暂定）。 */
 export const MAX_BATCH_EDIT = 20
 const draftRefSchema = z.object({ memoryId: z.string(), layer: targetScope })
+/** 记忆梦境交给用户的一份稿：所在的批次条目、稿的 id，来源 review（缺省）或 drill，同 review-drafts。 */
+const dreamDraftRefSchema = z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })
+export type DreamDraftRef = z.infer<typeof dreamDraftRefSchema>
+/** 用户对照过的改后稿（draft-edit 改稿后「应用」）：采纳时替换稿的正文，带摘要时连摘要。 */
+const revisedDraftSchema = z.object({ content: z.string().min(1), summary: z.string().optional() })
+export type RevisedDraft = z.infer<typeof revisedDraftSchema>
 
 /** 「让模型改」的一稿：正文、摘要每次都有；名称、标签缺省 = 模型没改。只在界面和命令之间来回，不落盘。 */
 export const memoryDraftSchema = z.object({
@@ -1758,17 +1764,23 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * planNote：「整理所选」单项再改改时这一项的计划；absorbs：同时并进这一项、应用后会删除的记忆（计划里 into 指向这一项的删除项），
    * 要在用、与 memories 同一作用域、不与 memories 重复，否则回 not-found / invalid-args。含密钥的记忆（含 absorbs）回 has-secret，原文不发给模型；
    * request、priorRequests、planNote、previous 任一处含高危密钥回 secret-critical，同样不发。
+   * dreamDraft：改记忆梦境交给用户的一份稿（新建稿、细化稿），和 memories 必须且只能给一个，不能带 adviceType、absorbs、planNote。
+   * 稿当作原记忆交给模型，回的 draft 只有采纳时会写的正文、摘要（细化稿不带摘要时摘要为空串）；「应用」由界面改发带 revised 的 review-drafts。
+   * 条目读不出回 failed，稿或细化的目标不在回 not-found，稿已不能采纳回 stale，补证稿、补回稿回 invalid-args；稿含高危密钥回 has-secret。
    */
   z.object({
     cmd: z.literal('draft-edit'),
     adviceType: z.enum(MODEL_EDIT_ADVICE_TYPES).optional(),
-    memories: z.union([z.tuple([draftRefSchema]), z.tuple([draftRefSchema, draftRefSchema])]),
+    memories: z.union([z.tuple([draftRefSchema]), z.tuple([draftRefSchema, draftRefSchema])]).optional(),
+    dreamDraft: dreamDraftRefSchema.optional(),
     request: z.string().optional(),
     priorRequests: z.array(z.string()).optional(),
     planNote: planNoteSchema.optional(),
     absorbs: z.array(draftRefSchema).max(MAX_BATCH_EDIT).optional(),
     previous: memoryDraftSchema.optional(),
-  }).refine(c => c.adviceType !== undefined || (c.request ?? '').trim() !== '', { message: '没有建议类型时要写 request', path: ['request'] }),
+  }).refine(c => (c.memories === undefined) !== (c.dreamDraft === undefined), { message: 'memories 和 dreamDraft 必须且只能给一个' })
+    .refine(c => c.dreamDraft === undefined || (c.adviceType === undefined && c.absorbs === undefined && c.planNote === undefined), { message: '改梦境的稿时不带 adviceType、absorbs、planNote' })
+    .refine(c => c.adviceType !== undefined || (c.request ?? '').trim() !== '', { message: '没有建议类型时要写 request', path: ['request'] }),
   /**
    * 「整理所选」的计划：选中的 2–20 条记忆（同一作用域，各带卡片版本）和用户的要求，单次调用借来的会话的模型，回一份整理计划（结果的 plan）。
    * 只读：不写记忆、不拍快照、不入账本，不过跨项目门（同 draft-edit）。目标 id 重复、不在同一作用域回 invalid-args；版本对不上回 stale；
@@ -1867,12 +1879,16 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   /**
    * 采纳或忽略记忆梦境交给用户的稿：按顺序逐份处理，可以跨批次，前面的不因后面的失败回滚；结果在 reviewDrafts，一份一项。
    * source 是稿的来源：review 回看补记的稿（缺省同，itemId 是报告里的条目 id），drill 下钻推断的补充（itemId 是稿的 id）。
+   * revised：用户对照过的改后稿（draft-edit 改稿后「应用」），只在采纳时收。新建稿按它写正文、摘要（不带摘要用稿的）；
+   * 细化稿按它写正文，稿带摘要时连摘要，不带时不写摘要。补证稿、补回稿带它这一份回 failed、什么都不写。
    */
   z.object({
     cmd: z.literal('review-drafts'),
     action: z.enum(['adopt', 'dismiss']),
-    items: z.array(z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })).min(1).max(100),
-  }),
+    items: z.array(dreamDraftRefSchema.extend({
+      revised: revisedDraftSchema.optional(),
+    })).min(1).max(100),
+  }).refine(c => c.action === 'adopt' || c.items.every(i => i.revised === undefined), { message: '只有采纳时能带 revised' }),
   /** 记忆梦境的运行报告（一个范围或「全部」），结果在 dreamsReport。只读、打开时现取，同 topic-groups。 */
   z.object({ cmd: z.literal('dreams-report'), scope: scopeOrAllSchema }),
   z.object({ cmd: z.literal('refresh-views') }),

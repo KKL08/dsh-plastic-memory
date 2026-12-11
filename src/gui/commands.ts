@@ -39,11 +39,11 @@ import {
 } from '../tools/workspace-gate.ts'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, VIEW_BEHIND_CODES, conflictModelActions, isViewRewrittenAfterFailure, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
-  type ApplyEditOp, type DraftPlanOp, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
+  type ApplyEditOp, type DraftPlanOp, type DreamDraftRef, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
 } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
 import { createCommandJobs, type CommandJobs } from './command-jobs.ts'
-import { generateDraft } from './model-draft.ts'
+import { generateDraft, type DraftRecord } from './model-draft.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
@@ -67,8 +67,8 @@ import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
 import { readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, DREAMS_ALL_KEY, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
 import type { DreamsRunResult } from '../tools/dreams-run.ts'
-import { adoptReviewDraft, dismissReviewDraft, listReviewSessions, type SessionReviewDeps } from '../tools/dreams-review.ts'
-import { adoptDrillProposal, dismissDrillProposal } from '../tools/dreams-drill.ts'
+import { adoptReviewDraft, dismissReviewDraft, draftOf, listReviewSessions, type SessionReviewDeps } from '../tools/dreams-review.ts'
+import { adoptDrillProposal, dismissDrillProposal, proposalOf } from '../tools/dreams-drill.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { readDreamsReport } from './dreams-report.ts'
 
@@ -362,6 +362,37 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   // 卡片版本对不上、或要动的已经不在：界面落后于磁盘（多半是外面改过文件，视图没有文件监听），重写一次让界面换成现状
   else if (!result.ok && VIEW_BEHIND_CODES.has(result.code)) await deps.views.request()
   return result
+}
+
+/** 稿此刻在条目上的样子（draftOf、proposalOf 的非 ok 结果）对应的 draft-edit 错误码。 */
+const DREAM_DRAFT_CODES: Record<'failed' | 'gone' | 'stale', GuiErrorCode> = { failed: 'failed', gone: 'not-found', stale: 'stale' }
+
+/**
+ * draft-edit 改梦境的一份稿时交给模型的「原记忆」，取账本里存的那份（只读、不占条目）。
+ * 新建稿：名称、摘要、标签、正文都取稿；细化稿：名称、标签取目标，正文取稿，摘要取稿（稿没带时取目标）。hasSummary：采纳时写不写摘要。
+ * 补证稿、补回稿没有可改的稿，回 invalid-args；细化的目标不在用回 not-found（目标改没改等采纳时照现有判定）。
+ */
+async function dreamDraftOriginal(
+  ref: DreamDraftRef, deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>,
+): Promise<{ kind: 'ok'; record: DraftRecord; hasSummary: boolean } | { kind: 'err'; code: GuiErrorCode; detail: string }> {
+  const { decisionId, itemId } = ref
+  if (ref.source !== 'drill') {
+    const found = await draftOf(decisionId, itemId, deps)
+    if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: `稿 ${decisionId}/${itemId}：${found.kind}` }
+    const { draft } = found
+    if (draft.adopt.kind !== 'create') return { kind: 'err', code: 'invalid-args', detail: '补出处的稿没有可改的内容' }
+    return { kind: 'ok', record: { id: itemId, name: draft.name, summary: draft.summary, tags: draft.tags, content: draft.content }, hasSummary: true }
+  }
+  const found = await proposalOf(decisionId, itemId, deps)
+  if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: `稿 ${decisionId}/${itemId}：${found.kind}` }
+  const { proposal: p } = found
+  if (p.kind !== 'refine') return { kind: 'err', code: 'invalid-args', detail: '补回历史版本的稿不交给模型改' }
+  const target = (await deps.store.locate(p.basis.memoryId, scopeOfLedger(found.label)))?.record
+  if (target === undefined || target.status !== 'active' || scopeKeyOf(target) !== p.basis.scopeKey) return { kind: 'err', code: 'not-found', detail: `要细化的记忆不在了：${p.basis.memoryId}` }
+  return {
+    kind: 'ok', hasSummary: p.summary !== undefined,
+    record: { id: target.id, name: target.name, tags: target.tags, summary: p.summary ?? target.summary, content: p.content },
+  }
 }
 
 /** 命令的结果已经定了（改指令文件那一句、手动指出的矛盾）：视图重写出错只记一笔，不改变结果。 */
@@ -1471,21 +1502,34 @@ async function dispatch(
     }
 
     case 'draft-edit': {
-      const refs = command.memories
-      const absorbs = command.absorbs ?? []
-      if (refs.length === 2 && refs[0].memoryId === refs[1]!.memoryId) return fail(cmd, 'invalid-args', `要合并的两条是同一条记忆：${refs[0].memoryId}`)
-      // 并入的记忆不与要改的重复、和要改的在同一个作用域（同整理所选），定位之后再核对一次
-      const absorbProblem = absorbs.length > 0 ? batchRefsProblem([...refs, ...absorbs]) : undefined
-      if (absorbProblem !== undefined) return fail(cmd, 'invalid-args', absorbProblem)
-      const targets = [...refs, ...absorbs]
-      const records = await Promise.all(targets.map(ref => locate(ref.memoryId, ref.layer)))
-      const gone = targets.filter((_, i) => records[i]?.status !== 'active').map(ref => ref.memoryId)
-      if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
-      if (absorbs.length > 0 && !isOneScope(records.map(r => r!))) return fail(cmd, 'invalid-args', '并入的记忆和要改的不在同一个作用域（全局和项目、或不同项目混在一起）')
-      // 高危密钥的原文不发给模型（并入的记忆也是）；确认存下的疑似密钥同注入，照原文发
-      if (records.some(r => hasCriticalSecret(r!))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动')
-      // 要求、此前的要求、计划和上一稿同样进提示词；上一稿是模型回的原样，不遮，命中高危就整次不发
       const { previous, planNote } = command
+      let originals: DraftRecord[]
+      let absorbed: DraftRecord[] = []
+      let dream: { hasSummary: boolean } | undefined
+      if (command.dreamDraft !== undefined) {
+        const found = await dreamDraftOriginal(command.dreamDraft, deps)
+        if (found.kind === 'err') return fail(cmd, found.code, found.detail)
+        originals = [found.record]
+        dream = { hasSummary: found.hasSummary }
+      } else {
+        const refs = command.memories!
+        const absorbs = command.absorbs ?? []
+        if (refs.length === 2 && refs[0].memoryId === refs[1]!.memoryId) return fail(cmd, 'invalid-args', `要合并的两条是同一条记忆：${refs[0].memoryId}`)
+        // 并入的记忆不与要改的重复、和要改的在同一个作用域（同整理所选），定位之后再核对一次
+        const absorbProblem = absorbs.length > 0 ? batchRefsProblem([...refs, ...absorbs]) : undefined
+        if (absorbProblem !== undefined) return fail(cmd, 'invalid-args', absorbProblem)
+        const targets = [...refs, ...absorbs]
+        const records = await Promise.all(targets.map(ref => locate(ref.memoryId, ref.layer)))
+        const gone = targets.filter((_, i) => records[i]?.status !== 'active').map(ref => ref.memoryId)
+        if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
+        if (absorbs.length > 0 && !isOneScope(records.map(r => r!))) return fail(cmd, 'invalid-args', '并入的记忆和要改的不在同一个作用域（全局和项目、或不同项目混在一起）')
+        const located = records.map(rec => rec!)
+        originals = located.slice(0, refs.length)
+        absorbed = located.slice(refs.length)
+      }
+      // 高危密钥的原文不发给模型（并入的记忆、梦境的稿也是）；确认存下的疑似密钥同注入，照原文发
+      if ([...originals, ...absorbed].some(r => hasCriticalSecret(r))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动')
+      // 要求、此前的要求、计划和上一稿同样进提示词；上一稿是模型回的原样，不遮，命中高危就整次不发
       const asked = [
         command.request ?? '', ...(command.priorRequests ?? []),
         ...(planNote !== undefined ? [planNote.reason, planNote.question?.text ?? '', planNote.question?.placeholder ?? '', planNote.answer ?? ''] : []),
@@ -1495,12 +1539,11 @@ async function dispatch(
       const llm = deps.host.llmOf(exec)
       if (llm === null) return fail(cmd, 'llm-unavailable', '借用的会话拿不到模型')
       const { adviceType, request, priorRequests } = command
-      const located = records.map(rec => rec!)
-      const r = await generateDraft({
-        adviceType, records: located.slice(0, refs.length), absorbed: located.slice(refs.length), request, priorRequests, planNote, previous,
-      }, llm)
+      const r = await generateDraft({ adviceType, records: originals, absorbed, request, priorRequests, planNote, previous }, llm)
       if (!r.ok) return fail(cmd, r.code, r.detail)
-      return { ok: true, cmd, draft: r.draft, ...(llm.model !== undefined ? { model: llm.model } : {}) }
+      // 梦境的稿只回采纳时会写的字段：名称、标签采纳时不写；细化稿不带摘要时也不写摘要，回空串
+      const draft = dream === undefined ? r.draft : { content: r.draft.content, summary: dream.hasSummary ? r.draft.summary : '' }
+      return { ok: true, cmd, draft, ...(llm.model !== undefined ? { model: llm.model } : {}) }
     }
 
     case 'plan-edits': {
@@ -1719,14 +1762,14 @@ async function dispatch(
         now: () => deps.now?.() ?? Date.now(), ...(deps.log !== undefined ? { log: deps.log } : {}),
       }
       const results: NonNullable<Ok['reviewDrafts']> = []
-      for (const { decisionId, itemId, source } of command.items) {
+      for (const { decisionId, itemId, source, revised } of command.items) {
         const isDrill = source === 'drill'
         try {
           if (command.action === 'dismiss') {
             results.push({ decisionId, itemId, outcome: await (isDrill ? dismissDrillProposal : dismissReviewDraft)(decisionId, itemId, draftDeps) })
             continue
           }
-          const r = await (isDrill ? adoptDrillProposal : adoptReviewDraft)(decisionId, itemId, draftDeps)
+          const r = await (isDrill ? adoptDrillProposal : adoptReviewDraft)(decisionId, itemId, draftDeps, revised)
           results.push(r.kind === 'adopted' ? { decisionId, itemId, outcome: 'adopted', memoryId: r.memoryId, receiptOp: r.receiptOp } : { decisionId, itemId, outcome: r.kind })
         } catch (error) {
           deps.log?.warn(`[plastic-memory] 稿 ${decisionId}/${itemId} 没处理成`, error)

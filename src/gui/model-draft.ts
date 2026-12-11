@@ -44,13 +44,16 @@ const ISSUES = {
   'redundancy': { problem: '内容重复：这两条说的是同一件事。', request: '合并去重：两条合成一条，两边各自独有的信息都保留，重复的只写一遍。' },
 } as const satisfies Record<ModelEditAdviceType, { problem: string; request: string }>
 
+/** 交给模型的一条「原记忆」用到的五个字段：在用的记忆，或当作原记忆改的梦境稿。 */
+export type DraftRecord = Pick<MemoryRecord, 'id' | 'name' | 'summary' | 'tags' | 'content'>
+
 export interface DraftInput {
   /** 从建议来的才有；缺省时只用用户的要求（契约保证这时 request 不空）。 */
   adviceType?: ModelEditAdviceType
   /** 一条，或合并时两条。 */
-  records: readonly MemoryRecord[]
+  records: readonly DraftRecord[]
   /** 「整理所选」单项再改改时，并进这一项、应用后会删除的记忆。 */
-  absorbed?: readonly MemoryRecord[]
+  absorbed?: readonly DraftRecord[]
   /** 用户写的要求；空的按建议类型的默认要求。 */
   request?: string
   /** 「再改改」时此前每一轮的要求，按先后排列。 */
@@ -73,7 +76,7 @@ export function planNoteLines(note: PlanNote): string[] {
 }
 
 /** 记忆写进提示词的样子：JSON 编码，正文里的换行、引号、像标题的行都留在字符串里，分不清边界的地方不会被当成提示词的一部分。整理所选的计划、出稿共用。 */
-export function memoriesJson(records: readonly MemoryRecord[]): string {
+export function memoriesJson(records: readonly DraftRecord[]): string {
   return JSON.stringify(records.map(r => ({ id: r.id, name: r.name, summary: r.summary, tags: r.tags, content: r.content })), null, 2)
 }
 
