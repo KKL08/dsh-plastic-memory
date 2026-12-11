@@ -73,7 +73,7 @@ export function ModelBusy({ label, onStop }: { label: string; onStop: () => void
   )
 }
 
-export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, session, unavailable, onClose, onApply, onStateChange, isAuto = false, other }: {
+export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, session, unavailable, onClose, onApply, onStateChange, isAuto = false, other, dreamDraft, beforeLabel }: {
   /** 一条，或合并时两条（卡片上的左右顺序）。 */
   memories: readonly [MemoryCard] | readonly [MemoryCard, MemoryCard]
   /** 从建议整理卡来时的建议类型（要求可不写，按它的默认要求）；记忆查看里没有，要求必填。 */
@@ -98,6 +98,13 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
    * 要求必填（不带建议类型的默认要求，免得和按建议处理是同一件事）。
    */
   other?: { ask: string; options: readonly Option[]; requests: readonly Intent[]; confirm?: ReactNode }
+  /**
+   * 改记忆梦境的一份稿：生成时发 dreamDraft、不带 memories（稿还不是记忆，或改的是稿不是目标现在的正文）。
+   * 这时 memories 是稿画成的卡，只用来对照和认出目标变了。
+   */
+  dreamDraft?: NonNullable<DraftCommand['dreamDraft']>
+  /** 对照左栏的标题，缺省「原文」。 */
+  beforeLabel?: string
 }) {
   const t = useT()
   const id = useId()
@@ -143,7 +150,7 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
     const command: DraftCommand = {
       cmd: 'draft-edit',
       ...(adviceType !== undefined ? { adviceType } : {}),
-      memories: memories.map(m => ({ memoryId: m.id, layer: scopeOfMemory(m) })) as DraftCommand['memories'],
+      ...(dreamDraft !== undefined ? { dreamDraft } : { memories: memories.map(m => ({ memoryId: m.id, layer: scopeOfMemory(m) })) as NonNullable<DraftCommand['memories']> }),
       ...(text !== '' ? { request: text } : {}),
       ...(priorRequests.length > 0 ? { priorRequests } : {}),
       ...(previous !== undefined ? { previous } : {}),
@@ -225,7 +232,7 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
   const { draft } = phase
   return (
     <div ref={root} className="pm-edit pm-model-result" onKeyDown={onKeyDown}>
-      <DraftCompare memories={memories} base={base} draft={draft} keeper={keeper} />
+      <DraftCompare memories={memories} base={base} draft={draft} keeper={keeper} beforeLabel={beforeLabel} />
       <div className="pm-edit-foot">
         <span className="pm-edit-hint" />
         <div className="pm-edit-actions">
@@ -251,12 +258,14 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
  * 原文与改后左右对照：单条按词高亮（原文一侧标删掉的、改后一侧标新增的），合并只并排；下方「N → M 字」，合并时加上哪条进最近删除。
  * 名称、摘要、标签变了才列出来。单条、合并的模型面板和整理所选的对照应用共用。
  */
-export function DraftCompare({ memories, base, draft, keeper }: {
+export function DraftCompare({ memories, base, draft, keeper, beforeLabel }: {
   memories: readonly [MemoryCard] | readonly [MemoryCard, MemoryCard]
   /** 对照里原来的名称、摘要、标签。 */
   base: EditDraft
   draft: EditDraft
   keeper?: 0 | 1 | undefined
+  /** 左栏的标题，缺省「原文」（合并时「两条原文」）。 */
+  beforeLabel?: string | undefined
 }) {
   const t = useT()
   const id = useId()
@@ -285,7 +294,7 @@ export function DraftCompare({ memories, base, draft, keeper }: {
     <>
       <div className="pm-model-compare">
         <section className="pm-model-pane" aria-labelledby={`${id}-before`}>
-          <h4 id={`${id}-before`} className="pm-model-pane-title">{t(isMerge ? 'pending.model.mergeBefore' : 'pending.model.before')}</h4>
+          <h4 id={`${id}-before`} className="pm-model-pane-title">{beforeLabel ?? t(isMerge ? 'pending.model.mergeBefore' : 'pending.model.before')}</h4>
           <div className="pm-model-body">{before}{fieldRows('before')}</div>
         </section>
         <section className="pm-model-pane" aria-labelledby={`${id}-after`}>

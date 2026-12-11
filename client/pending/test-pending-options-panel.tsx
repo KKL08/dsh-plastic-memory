@@ -570,8 +570,8 @@ describe('「其他处理」面板：每种卡填的内容', () => {
     expect(screen.queryByRole('group', { name: '常用要求' })).toBeNull()
   })
 
-  it('常用要求的清单是一张表：14 种卡里配了常用要求的都从这里取', () => {
-    expect(Object.keys(COMMON_REQUESTS)).toEqual(['horizontal', 'vertical', 'held', 'missed', 'promote', 'redundancyPair', 'redundancyBaseline', 'expired', 'stale', 'bloat', 'unclear', 'toGlobal'])
+  it('常用要求的清单是一张表：待处理 14 种卡和梦境稿卡里配了常用要求的都从这里取', () => {
+    expect(Object.keys(COMMON_REQUESTS)).toEqual(['horizontal', 'vertical', 'held', 'missed', 'promote', 'redundancyPair', 'redundancyBaseline', 'expired', 'stale', 'bloat', 'unclear', 'toGlobal', 'dreamDraft'])
     for (const list of Object.values(COMMON_REQUESTS)) for (const r of list) expect(r.template).toBeDefined()
   })
 })

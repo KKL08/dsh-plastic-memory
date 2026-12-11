@@ -143,7 +143,8 @@ export function EditPanel({ initial, original, isMerge, unavailable, onCancel, o
 }
 
 export const editCss = `
-.pm-edit { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
+/* 面板自己当定位祖先：里面只给读屏的元素（「其他处理」的提问）以面板为准，不随调用方落到宿主外壳上，焦点落上去时不滚外壳 */
+.pm-edit { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
 .pm-edit-label { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-edit-input {
   width: 100%; padding: 6px 10px; font: inherit; font-size: 13px; line-height: 1.6; color: var(--pm-text); background: var(--pm-bg);

@@ -149,6 +149,8 @@ export const COMMON_REQUESTS = {
   bloat: [COMPRESS],
   unclear: [CLARIFY, SUPPLEMENT],
   toGlobal: [DROP_PROJECT],
+  /** 记忆梦境的稿卡（新建稿、细化稿）：纠正、补充稿的内容。 */
+  dreamDraft: [CORRECT, SUPPLEMENT],
 } as const satisfies Record<string, readonly Intent[]>
 
 /**
