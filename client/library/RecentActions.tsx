@@ -8,7 +8,7 @@
  * 结果行随那次导航带过去（NavTarget.recentResult），在那边显示一次；撤销还在路上时离开了详情就不跳。
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { RETENTION_MS, retentionDays, type MemoryCommandResult, type RecentAction, type RecentActionKind, type Scope } from '../../src/gui/contract.ts'
+import { RETENTION_MS, retentionDays, type MemoryCommandResult, type RecentAction, type RecentActionBlockReason, type RecentActionKind, type Scope } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatCalendarDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
@@ -43,7 +43,7 @@ const kindTitle = (kind: string, t: Translate) => t(KIND_KEYS[kind] ?? 'detail.r
 /** 问句里的处理名：只动这一条的、整理所选和采纳方案用。 */
 const ACTION_KEYS: Record<string, LocaleKey> = {
   'edit': 'detail.recent.action.edit', 'plan-rewrite': 'detail.recent.action.plan-rewrite', 'adopt': 'detail.recent.action.adopt', 'batch-edit': 'detail.recent.action.batch-edit',
-}
+} satisfies Partial<Record<RecentActionKind, LocaleKey>>
 const actionName = (kind: string, t: Translate) => t(ACTION_KEYS[kind] ?? 'detail.recent.action.other')
 
 /** 撤不了的原因句：挡住的就是打开的这条时用 self，是另一条时用 named（点名它），那一条读不到名称时用 unnamed（「其中一条记忆」）。 */
@@ -88,30 +88,37 @@ function undoneText(row: RecentAction, isMoved: boolean, result: Extract<MemoryC
   return t('conflict.twoSentences', { first: main, second: t(dropped === 1 ? 'detail.recent.droppedLinks.one' : 'detail.recent.droppedLinks', { n: formatNumber(dropped) }) })
 }
 
+/** 按挡住的那条点名说一句（见 BLOCK_KEYS）。 */
+type Say = (keys: { self: LocaleKey; named: LocaleKey; unnamed: LocaleKey }, params?: Record<string, string | number>) => string
+type BlockText = (row: RecentAction, say: Say, at: { now: number; days: number; t: Translate }) => { text: string; toRuns?: true }
+
+/** 各种原因的说法；原因是开放取值，界面不认识的写通用的一句。 */
+const BLOCK_TEXTS: Record<string, BlockText> = {
+  'expired': (row, _say, { days, t }) => ({ text: t(isRelocate(row.kind) ? 'detail.recent.expiredMove' : 'detail.recent.expired', { n: formatNumber(days) }) }),
+  'deleted': (_row, say) => ({ text: say(BLOCK_KEYS.deleted) }),
+  'relation-changed': (_row, say) => ({ text: say(BLOCK_KEYS.relationChanged) }),
+  'changed': (row, say, { now, t }) => {
+    const later = row.laterChange
+    if (later === undefined) return { text: say(BLOCK_KEYS.changed) }
+    const date = formatCalendarDay(later.at, now, t)
+    if (later.by === 'gui') return { text: say(BLOCK_KEYS.byYou, { date }) }
+    if (later.by === 'dreams') return { text: say(BLOCK_KEYS.byDreams, { date }), toRuns: true }
+    return { text: say(BLOCK_KEYS.on, { date }) }
+  },
+} satisfies Record<RecentActionBlockReason, BlockText>
+
 /**
  * 打开时就撤不了的原因句：挡住的是另一条时点名它（读不到名称时写「其中一条记忆」），日期和发起方取那一条的；
  * 之后改过内容的带日期，你改的、记忆梦境改的再写发起方（梦境的接「去运行记录 ›」）。
  */
 function blockedText(row: RecentAction, now: number, days: number, t: Translate): { text: string; toRuns?: true } {
   const { blockedBy } = row
-  const say = (keys: { self: LocaleKey; named: LocaleKey; unnamed: LocaleKey }, params: Record<string, string | number> = {}) =>
+  const say: Say = (keys, params = {}) =>
     (blockedBy === undefined ? t(keys.self, params)
       : blockedBy.name === undefined ? t(keys.unnamed, params)
         : t(keys.named, { ...params, name: blockedBy.name }))
-  switch (row.blockReason) {
-    case 'expired': return { text: t(isRelocate(row.kind) ? 'detail.recent.expiredMove' : 'detail.recent.expired', { n: formatNumber(days) }) }
-    case 'deleted': return { text: say(BLOCK_KEYS.deleted) }
-    case 'relation-changed': return { text: say(BLOCK_KEYS.relationChanged) }
-    case 'changed': {
-      const later = row.laterChange
-      if (later === undefined) return { text: say(BLOCK_KEYS.changed) }
-      const date = formatCalendarDay(later.at, now, t)
-      if (later.by === 'gui') return { text: say(BLOCK_KEYS.byYou, { date }) }
-      if (later.by === 'dreams') return { text: say(BLOCK_KEYS.byDreams, { date }), toRuns: true }
-      return { text: say(BLOCK_KEYS.on, { date }) }
-    }
-    default: return { text: t('detail.recent.blocked') }
-  }
+  const text = row.blockReason === undefined ? undefined : BLOCK_TEXTS[row.blockReason]
+  return text === undefined ? { text: t('detail.recent.blocked') } : text(row, say, { now, days, t })
 }
 
 export function RecentActions({ center, memoryName, rows, session, now, nav, onReload }: {

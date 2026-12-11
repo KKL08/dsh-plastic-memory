@@ -4,6 +4,7 @@ import { conclusionOfGroup } from '../governance/dreams-merge.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { ReadInstructions } from '../governance/instructions.ts'
 import type { RuleEditWriteFailure } from '../contract-codes.ts'
+import type { RecentActionBlockReason } from '../gui/contract.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { matchOwnWrite, relationCheckAmong, writtenBack, type OwnWriteMatch } from '../governance/touched-rule.ts'
@@ -99,7 +100,7 @@ const blockedOn = (id: string, current: MemoryRecord | undefined, expected?: Mem
  * op 是按回执撤时挡住的那条回执。reason：expired 改前快照已不在；deleted 此刻在最近删除里（期望状态不是已删的）；
  * relation-changed 之后关系或锁改过（只有按回执撤的）；changed 其余之后被改过、删掉或搬走的。被当成依据、读不出要进写锁才查得了，不在预检里。
  */
-export interface UndoPrecheckBlock { memoryId: string; reason: 'expired' | 'changed' | 'relation-changed' | 'deleted'; current: MemoryRecord | undefined; op?: string }
+export interface UndoPrecheckBlock { memoryId: string; reason: RecentActionBlockReason; current: MemoryRecord | undefined; op?: string }
 
 /** 撤不了时按目标此刻的样子给原因（同 blockedOn）。 */
 const blockAt = (memoryId: string, current: MemoryRecord | undefined, expected?: MemoryRecord['status']): UndoPrecheckBlock =>
