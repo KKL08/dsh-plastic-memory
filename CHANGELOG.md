@@ -6,191 +6,129 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Upgrading from 0.2.0 or 0.2.1-beta.1:
+
+- Upgrade together every place that opens the same memory folder (the desktop
+  app, `dsh web`, other profiles). After upgrading, reload any open Memory
+  page once: reload the browser page for `dsh web`, or quit the desktop app
+  completely and reopen it. Until then the page shows a full-page notice that
+  it needs a refresh. On a page still running 0.2.0, actions that take longer
+  than ten seconds, such as Check now, show as failed while they keep running
+  in the background; there is no need to click again.
+- Coming from 0.2.0, the notes under 0.2.1-beta.1 below also apply: Node.js
+  24.9, the first checkups rechecking every memory, the topic index and the
+  tool changes.
+
+Upgrading from 0.1.x: pending conflicts left by 0.1.x can only be dismissed.
+Run a checkup again; once it reports the same pair again, the conflict can be
+handled as usual.
+
+### Added
+
+#### Brewing Dreams
+- Draft cards in Drafts for you have Other options: ask the model to edit a
+  draft for a new memory or for filling in an existing one, compare its edit
+  with the draft, then adopt the edited text. Adopting can be undone.
+- The latest run in the run report says how many things it skipped and why, in
+  plain words such as a type the scene doesn't have or a suspected secret.
+- When a scope reaches 90% of its topic limit (`index.maxTopics`), a run
+  removes topics that hold only a title and former names. Add a line of your
+  own to a topic page to keep it.
+
+#### Memory page and tools
+- A memory's Details has a Recent actions section listing what you did to it
+  within the retention period, such as edits, merges, moves and conflict
+  decisions, each with Undo or the reason it can no longer be undone.
+- Settings has Max length per search (`search.outputCharBudget`) and the four
+  conditions for automatic Brewing Dreams runs: Minimum interval between runs,
+  Minimum changed memories, Minimum new messages and Minimum idle time.
+- `memory_search` with `topic: "*"` lists every topic with its memory count
+  and description, similar memories listed after a save show their topic, and
+  Browse grouped By topic shows empty topics as groups of 0.
+
 ### Changed
 
+#### Search
+- `memory_search` output is capped at the smaller of `search.outputCharBudget`
+  (default 8,000 characters, at least 3,000) and a length just under the
+  DeepSeek Harness tool result pruning threshold. Output only changes when
+  that threshold is 8,423 or more; raise the setting in the config file to get
+  the longer output back.
+
 #### Undo
-- Undo is now refused when another memory in use records the current version
-  as its basis and undoing would change the name, summary or content, take the
-  memory out of use, or move it where that memory can't reach. The message
-  names one such memory and, if there are more, how many. Before, the undo
-  went through and that memory then showed its basis had changed.
-- If some memory files can't be read, such an undo is refused too, since it
-  can't tell what relies on the memory; the message names the folder or file
-  where it can. For a global memory, any unreadable project folder holds back
-  such undos until it is fixed.
-- Undoing a whole Brewing Dreams run no longer reverts its topic tidying, and
-  the run report says so under its topics. Before, it also put the topic index
-  back as it was before the run.
-- A run counts as undone once its memory changes are, and a run that only
-  tidied topics no longer offers Undo this run. Items that changed afterwards
-  or are in Recently deleted show a greyed-out Undo with the reason.
-- Changing only a memory's recall level no longer blocks undoing an earlier
-  edit, merge, move or promotion of it, and the undo keeps the level you set.
-- Undoing a Brewing Dreams run, a Work on selected… plan, an adopted Brewing
-  Dreams proposal, a conflict resolved with a suggested or requested plan
-  (including Undo this merge in Recently deleted) or a replacement of an old
-  memory by a newer one now also stops when a memory it changed later got
-  different links, basis or replacements, or was locked, as other undos
-  already did. Before, these went ahead.
+- Undo now stops if a memory it would change was given different links, basis
+  or replacements, or was locked, after the change, or if undoing it would
+  leave another memory's basis out of date. Changing only the recall level no
+  longer blocks an undo, and undoing a Brewing Dreams run leaves its topic
+  tidying in place.
 
 ### Fixed
 
-#### Symbolic links and unreadable folders
-- A memory file that is a symbolic link to a missing target, for example on a
-  drive that is not connected, counted as deleted: routine upkeep erased its
-  history and dropped it from its topic, Brewing Dreams could save a duplicate
-  of it, an undo snapshot could have its text masked for good, and
-  `memory_confirm` said it did not exist. Such a file now counts as not read,
-  so nothing is removed, masked or concluded from it until the link works
-  again.
-- Such a file also showed no warning anywhere: the To do tab had no card, the
-  health score did not count it, and a chat with no other memories was told
-  the memory store was empty. It now gets the same "A file could not be read"
-  card as a damaged file, naming the link and its missing target, counts
-  against the health score, and chats are told a file could not be read; the
-  card also says you can ask the agent in a chat to fix it.
-- A Global memories folder, a project folder, an archive folder or the memory
-  folder itself that was a symbolic link to a missing target read as empty:
-  chats were told there were no memories, and Brewing Dreams and cleanup ran
-  as usual. Browse now lists it as a folder that could not be read, chats are
-  told so, and cleanup and Brewing Dreams leave that scope alone until it is
-  fixed (a broken archive folder holds back only cleanup).
-- A project whose folder under the memory folder is a symbolic link with a
-  different name was missing from the Memory page, checkups, chats and Brewing
-  Dreams, and any symbolic link there, even a working one, held back history
-  thinning for every memory. A link to a folder with a project marker is now
-  read like an ordinary project folder. Upkeep now covers these projects too,
-  so the first one after upgrading removes their memories already past their
-  days in Recently deleted and thins versions the links had held back.
+#### Brewing Dreams
+- Session review often turned preferences you stated yourself, such as always
+  answering in Chinese, into drafts. They are now saved as memories; what you
+  only agreed to still becomes a draft.
+- In scenes without the Decision type, such as the coding scene, session
+  review dropped decisions without notice. It no longer asks for that type,
+  and anything a run skips shows in its report.
+- In projects with many past chats, session review could take many runs to
+  reach new messages, because chats with nothing new used up its 10 chats per
+  run. Those chats no longer count, and the caps of 8 saved memories and 20
+  drafts per run are gone.
+- When a run corrected the older of two conflicting memories, the report said
+  "Replaced … with …" and counted both. It now says whether the older memory
+  was corrected or made an earlier version, and counts only memories that
+  changed.
+- Undoing one change from a run made its row vanish once the report reloaded.
+  Undone changes now stay in the run, marked Undone.
+- A run stopped midway showed as Finished once the scope ran again, and one
+  stopped by an error only said it didn't finish; both now say why, such as
+  rate limiting or an invalid API key. After a credential or network error,
+  the second automatic retry waits 24 hours instead of 1 hour.
+- Run now while another scope was running showed Running… and could queue the
+  same scope twice. It now reads Queued… and names the scope that is running.
 
-#### History of merged and replaced memories
-- When a memory merged into another was deleted for good, its whole history
-  moved under the memory it was merged into, so Details for the kept memory
-  filled up with another memory's old versions, and what moved could depend on
-  the order of cleanup. A merge now carries no versions over, and a memory
-  replaced by a newer one leaves exactly one earlier version of it, its last
-  content, or none if it holds something that looks like a secret. Details
-  lists only the versions that will stay.
-- When the newer memory could not be found for sure, because its project
-  folder had a missing or unreadable project marker or was reached only
-  through a renamed symbolic link, it counted as gone, and the replaced
-  memory's version was lost once that memory was deleted for good. A working
-  link is now followed, and when that folder or a link under the memory folder
-  cannot be checked (a broken link, or a marker that cannot be read), the
-  deletion waits until it can; a permanent delete says the memory was not
-  deleted.
-
-#### Brewing Dreams and undo
-- Undoing a Brewing Dreams run that had brought back a past version of a
-  memory could report it undone and drop its undo entry while the version was
-  still there, when another copy of the memory could not be read. The entry
-  now stays and that change counts as skipped until every copy reads again, so
-  it can still be undone.
-- When a Brewing Dreams run merged, corrected or created a memory and its
-  session review then added a source to that memory in the same run, undoing
-  that change on its own was refused and only undoing the whole run worked.
-  Session review now leaves that source for the next run.
-
-#### Undo
+#### Memory page, topics and search
 - Deleting a memory, even to Recently deleted, removed the Brewing Dreams run
-  that had changed it from the Brewing Dreams tab, along with its undo and its
-  session review drafts. Runs now stay: a group with a permanently deleted
-  memory says it can't be undone, Undo this run skips such groups and undoes
-  the rest, and a group whose memory is in Recently deleted can be undone once
-  it is restored.
-- Moving a memory to Recently deleted dropped the undo for its earlier edits,
-  merges, Work on selected… plans, conflict decisions, promotions and moves,
-  so restoring it did not bring the undo back. Where an undo stayed, for
-  example after Brewing Dreams merged the memory away, it said the memory had
-  changed afterwards. These undos now stay, and chat cards, To do, the Memory
-  page, Recently deleted and run reports say to restore the memory first;
-  deleting it permanently still removes them.
-
-#### Replacing a memory
-- Replacing an old memory with a newer one said the old one became an earlier
-  version of it, even when the old one looked like it held a secret and only
-  goes to Recently deleted. The result now says which memory replaced which
-  and for how many days the old one can be restored, the hint before replacing
-  says it is kept as an earlier version only when it holds nothing that looks
-  like a secret, and `memory_confirm` tells the assistant which case applied.
-
-#### Storage
-- If the operation log the plugin keeps on this machine for a memory folder
-  became read-only or unreadable, for example after a permission change, the
-  next write deleted it and started a new one, losing the notices long chats
-  get about memories changed elsewhere and the recall counts Brewing Dreams
-  uses. The log is now left as it is and picks up again once it can be read
-  and written; a long chat is then told that changes made in between may be
-  missing from its notices.
-- When a memory's history moved to a scope that already had history for it,
-  any other file in its history folder, such as one you or another tool put
-  there, was deleted, and a folder inside it kept the move from finishing.
-  Such files and folders now move along, or stay where they are when a
-  different one with the same name is already there. History moves also
-  deleted any temporary file, and upkeep deleted those over a minute old, even
-  while the program writing one was still running, so a save in another
-  window, such as the desktop app and `dsh web` open together, could fail; a
-  temporary file is now deleted only once the program that wrote it has
-  exited and it is over a minute old.
-
-#### Memory page
+  that had changed it and the undo for its earlier changes. Runs now stay, and
+  those undos work again once the memory is restored.
 - After DeepSeek Harness restarted, the first visit to the Memory page could
-  show "Could not read: session/writer-held: …" in every tab until the page
-  was reloaded, when the browser had not saved where the memory folder is
-  (first use, or after clearing site data or changing the memory folder
-  setting). The page now asks again a few times while showing loading, and a
-  session that stays busy is reported in the interface language with what to
-  do.
-- After a restart, opening the Memory page could briefly show "The data format
-  changed and needs a refresh." when the session turned down the request to
-  rewrite the page's data. The page now retries a few times and keeps showing
-  loading meanwhile.
-- To do cards and Brewing Dreams run reports said removed memories could be
-  restored for 14 days, whatever `retention.days` was, whenever the data
-  behind Browse failed to load. Each now takes the period from the data it
-  shows.
-
-#### Brewing Dreams settings
-- Turning Brewing Dreams on or off left the conflict cards in To do and the
-  health view describing the old setting until something else refreshed
-  them. Both now update right away.
-- If you never saved the "Which types count as important" list, the coding
-  scene and custom scenes without Decision showed a checked "Decision (no
-  longer in the current scene)" row you never chose. That row now appears
-  only while some memory, in use or in Recently deleted, has the Decision
-  type; a list you saved is shown as saved.
-
-#### Checkups
+  show "Could not read: session/writer-held: …" or "The data format changed
+  and needs a refresh.". The page now retries while showing loading.
+- Asking the model about a conflict, for example with Suggest or Ask the
+  model, often failed the first time with "could not read the model's reply".
+  The first call now usually returns a usable suggestion.
 - When two projects, or a project and Global memories, held a memory with the
-  same id, a full-library checkup and the memory page judged both by whichever
-  copy was newest: a project's own conflicts could go unchecked, its health
-  score counted the other copy, and a key in its own copy got no To do card.
-  Each is now judged by the copy it sees when checked alone.
-- Ignoring an advice card for such a memory now holds for every copy of it, as
-  long as the copy shown on the card is unchanged. Before, the card could come
-  back on the next refresh.
-- Disabling or reloading the plugin during a checkup let it keep running and
-  write its results afterwards. Manual and automatic checkups now stop without
-  writing, and the memory page says the plugin was disabled or reloaded.
+  same id, a full-library checkup judged both by the newest copy, so a project
+  could miss its own conflicts and warnings, and permanently deleting one
+  could erase the other's history if its file couldn't be read. Each copy is
+  now checked on its own, and the other copy's history is kept.
+- Saving with a topic name copied from the topic list or search results could
+  create a duplicate topic. Such a name now files the memory into that topic.
+- After a Brewing Dreams run sorted every topic, Browse grouped By topic still
+  said "Not organized yet". The run now counts as organizing them.
+- With tool results included in past-conversation search, replies from the
+  memory tools could come back as past conversation, and a message shown only
+  in part carried no reference to read the rest. Memory tool replies are no
+  longer recorded (earlier ones stay until the conversation archive is
+  rebuilt), and partial messages carry their reference.
 
-#### Permanently deleting memories
-- Permanently deleting a memory in one project erased or masked the history of
-  a memory with the same id in another project if that one's file couldn't be
-  read at that moment, so its earlier versions were lost even after the file
-  was fixed. That history is now kept unless the other project was read in
-  full and no longer has the memory.
-- A memory in Recently deleted whose saved versions had all been masked could
-  not be restored and was reported as no longer there. Restoring it now brings
-  back its archived file.
-
-#### Tests and tooling
-- `pnpm host:smoke` and `pnpm host:contract` now run DeepSeek Harness with an
-  empty home folder that must stay empty, so a running desktop app no longer
-  fails them; changes to the real `~/.dsh` warn locally and fail on CI or with
-  `HOST_ISOLATION_STRICT=1`.
-- The test suite now runs under a throwaway home folder and fails if anything
-  lands in its `.dsh` or `.agents`, so tests cannot write to your real home
-  folder.
+#### Storage and history
+- A memory file or folder behind a broken symbolic link was treated as deleted
+  or empty, which could erase its history. It now shows as unreadable and is
+  left alone.
+- A project folder linked under a different name was missing from the Memory
+  page, checkups and Brewing Dreams, and its memories weren't loaded into
+  chats. It is now read like any other project.
+- Permanently deleting a memory that had been merged into another moved its
+  whole history onto the kept one. It no longer does.
+- A memory in Recently deleted whose saved versions had all been redacted for
+  secrets couldn't be restored. It now restores from its archived file.
+- A read-only or unreadable operation log was deleted on the next write. It is
+  now left alone.
+- With the desktop app and `dsh web` open together, a save could fail because
+  cleanup deleted a temporary file the other program was still writing. Such
+  files are now kept while that program is running.
 
 ## [0.2.1-beta.1] - 2026-12-09
 
