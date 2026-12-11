@@ -16,6 +16,9 @@
  *   key 分别只从 DEEPSEEK_API_KEY、OPENCODE_GO_API_KEY 读，不打印、不落盘。
  * 判贴近原话用同一条路径、同一个模型，judged.json 记下这一点；判的结果只列给人看，不判过不过。
  *
+ * 控制台打分数表，有调用失败或读不出时接着按原因汇总，一种原因一行带次数（如「HTTP 429 GoUsageLimitError：270 次」）；
+ * 失败超过调用次数的一半（全部失败也在内）时以 1 退出，本地和 CI 同一规则。
+ *
  * 读数写进 output/session-review-eval/<时刻>/，不进版本库：rows.json 每条结论；summary.json 路径、模型、思考设置、
  * 用到的系统提示词的 sha1、调用次数；score.md、score.json 按用例判分；judged.json、judged.md 贴近原话的判定。
  */
@@ -27,6 +30,7 @@ import { numberDialogue } from '../src/governance/session-excerpt.ts'
 import { GENERAL_SCENE } from '../src/contract-codes.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { normalizeForDuplicate } from '../src/text.ts'
+import { logLine } from '../src/secrets.ts'
 import type { SessionLog } from '../src/session-log.ts'
 import { DIALOGUE_EVAL_SESSIONS } from '../tests/fixtures/dialogue-eval.ts'
 import { DIALOGUE_SHAPE_SESSIONS } from '../tests/fixtures/dialogue-eval-shapes.ts'
@@ -376,6 +380,21 @@ const CALL_CAP = 1200
 /** 会话 id：由 sessionKey 确定性生成（sha1 排成 UUID 的样子），不带本机信息。 */
 const sessionIdOf = (key: string) => { const h = sha1(key); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}` }
 
+/**
+ * 非 2xx 回复换成的错误：状态码加服务端给的错误类型（两种格式都在 error.type，OpenAI 格式没有 type 时取 error.code），
+ * 如「HTTP 429 GoUsageLimitError」；正文读不出或没有这两个字段就只有状态码。错误的说明文字可能回显 key，不取。
+ */
+async function httpError(response: Response): Promise<Error> {
+  let type: unknown
+  try {
+    const error = (JSON.parse(await response.text()) as { error?: { type?: unknown; code?: unknown } }).error
+    type = error?.type ?? error?.code
+  } catch {
+    // 正文不是 JSON：只报状态码
+  }
+  return new Error(typeof type === 'string' && type !== '' ? `HTTP ${response.status} ${type}` : `HTTP ${response.status}`)
+}
+
 /** 真实模型的调用：请求形状同宿主（deepseek 路径带 thinking 和 output_config.effort；路由上带 reasoning_effort、会话头和 user agent）。 */
 function modelCall(route: Route, key: string, answered: Map<string, number>): { call: ModelCall; calls: () => number } {
   const { url, model } = ROUTES[route]
@@ -385,14 +404,14 @@ function modelCall(route: Route, key: string, answered: Map<string, number>): { 
     if (route === 'deepseek') {
       const body = { model, max_tokens: 32000, system: prompt.system, messages: [{ role: 'user', content: [{ type: 'text', text: prompt.user }] }], thinking: { type: 'enabled' }, output_config: { effort: EFFORT } }
       const response = await fetch(url, { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify(body) })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      if (!response.ok) throw await httpError(response)
       const json = await response.json() as { model?: string; content: Array<{ type: string; text?: string }> }
       if (json.model !== undefined) answered.set(json.model, (answered.get(json.model) ?? 0) + 1)
       return json.content.filter(c => c.type === 'text').map(c => c.text ?? '').join('')
     }
     const body = { model, thinking: { type: 'enabled' }, reasoning_effort: EFFORT, messages: [{ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user }] }
     const response = await fetch(url, { method: 'POST', headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json', 'x-opencode-session': sessionIdOf(sessionKey), 'User-Agent': USER_AGENT }, body: JSON.stringify(body) })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    if (!response.ok) throw await httpError(response)
     const json = await response.json() as { model?: string; choices: Array<{ message: { content: string } }> }
     if (json.model !== undefined) answered.set(json.model, (answered.get(json.model) ?? 0) + 1)
     return json.choices[0]!.message.content
@@ -414,7 +433,25 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): EvalOption
   return options
 }
 
-async function main() {
+/** 回复读不出的那一类在失败汇总里的写法。 */
+const UNPARSABLE_REASON = '回复读不出'
+
+/**
+ * 调用失败的汇总：找结论和判贴近原话两段里调用失败或读不出的，同一种原因合并成一行带次数（原因先遮密钥、折成一行）。
+ * 失败超过调用次数的一半（全部失败也在内）时退出码为 1，CI 上这次运行显示失败；恰好一半及以下为 0，汇总行照样打。
+ */
+function failureSummary(rows: readonly EvalRow[], judged: readonly JudgedItem[], calls: number): { lines: string[]; exitCode: number } {
+  const reasons = [
+    ...rows.flatMap(r => r.outcome === 'error' ? [r.reason!] : r.outcome === 'unparsable' ? [UNPARSABLE_REASON] : []),
+    ...judged.flatMap(j => j.verdict === 'error' ? [j.reason] : j.verdict === 'unparsable' ? [UNPARSABLE_REASON] : []),
+  ].map(logLine)
+  const counts = new Map<string, number>()
+  for (const reason of reasons) counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  const lines = reasons.length === 0 ? [] : [`调用失败或读不出：${reasons.length}/${calls} 次`, ...[...counts].map(([reason, n]) => `${reason}：${n} 次`)]
+  return { lines, exitCode: reasons.length * 2 > calls ? 1 : 0 }
+}
+
+async function main(): Promise<number> {
   const options = optionsFromEnv()
   const { model, keyVar } = ROUTES[options.route]
   const key = process.env[keyVar]
@@ -443,9 +480,12 @@ async function main() {
   await save('score.md', scoreTable(scores, review))
   await save('judged.json', `${JSON.stringify({ judgeModel: model, generationModel: model, isSameModelAsGeneration: true, judgeSystemSha1: sha1(JUDGE_SYSTEM), items: judged }, null, 1)}\n`)
   await save('judged.md', judgedReport(judged, header))
+  const failures = failureSummary(rows, judged, calls())
   console.log(scoreTable(scores, []))
+  for (const line of failures.lines) console.log(line)
   console.log(header)
   console.log(`Report: ${fileURLToPath(dir)}`)
+  return failures.exitCode
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) await main()
+if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = await main()
