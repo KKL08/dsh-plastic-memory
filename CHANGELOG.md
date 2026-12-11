@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.1-beta.2] - 2026-12-12
 
 Upgrading from 0.2.0 or 0.2.1-beta.1:
 
@@ -16,8 +16,8 @@ Upgrading from 0.2.0 or 0.2.1-beta.1:
   than ten seconds, such as Check now, show as failed while they keep running
   in the background; there is no need to click again.
 - Coming from 0.2.0, the notes under 0.2.1-beta.1 below also apply: Node.js
-  24.9, the first checkups rechecking every memory, the topic index and the
-  tool changes.
+  24.9, the first checkups rechecking every active memory, the topic index and
+  the tool changes.
 
 Upgrading from 0.1.x: pending conflicts left by 0.1.x can only be dismissed.
 Run a checkup again; once it reports the same pair again, the conflict can be
@@ -149,10 +149,11 @@ Upgrading from 0.2.0:
   conversation archive used to search past conversations starts building in
   the background.
 - 0.2.0 kept no per-batch checkup results, so the first checkups after
-  upgrading send every memory to the model once, stopping at
-  `governance.scan.tokenCap` and continuing in the next one. Instruction-file
-  conflicts recorded by 0.2.0 do not point at a rule, so checkups do not clear
-  them: dismiss them once they no longer apply.
+  upgrading send all active memories to the model again (global memories also
+  go along with each project's check), up to `governance.scan.tokenCap` per
+  checkup, with the next checkup picking up where the last one stopped.
+  Instruction-file conflicts recorded by 0.2.0 do not point at a rule, so
+  checkups do not clear them: dismiss them once they no longer apply.
 - Tool changes the assistant, or anything calling the tools directly, will
   notice:
   - `force` on `memory_save` now only skips the near-duplicate check when
@@ -454,20 +455,22 @@ Upgrading from 0.2.0:
   (`timelineView`).
 - `memory_save` can link memories: `related` points at memories about
   connected matters, and `premises` records the memories a decision rests on
-  and what they said, so a later change is noticed. Links are only appended,
-  up to 10 of each, and an update carrying only links leaves the text and
-  modification time alone. A project memory can point at its project's and
-  global memories, a global one only at global ones; links a promotion or move
-  puts out of reach are dropped and listed, and come back when it is undone.
+  and what they said, so a later edit to one of them is noticed. Links are
+  only appended, up to 10 of each, and an update carrying only links leaves
+  the text and modification time alone. A project memory can point at its
+  project's and global memories, a global one only at global ones; links a
+  promotion or move puts out of reach are dropped and listed, and come back
+  when it is undone.
 - Experimental: when a memory is saved as a state change or a correction, or
   is replaced by another (`supersedes`, Replace old with new, or Brewing
   Dreams making it an earlier version), active decisions that list it under
-  `related` are added to To do for review, pointing at the memory that is
-  current now; the decisions themselves are not changed. Edits, merges and
-  Work on selected… plans applied on the Memory page count as refinements and
-  do not raise it, nor do undos and restores. Turn it on with
-  `governance.relatedRecheck` in the config file (off by default); turning it
-  off clears open entries at the next checkup.
+  `related` (but not under `premises`, which checkups track separately) are
+  added to To do for review, pointing at the memory that is current now; the
+  decisions themselves are not changed. Edits, merges and Work on selected…
+  plans applied on the Memory page count as refinements and do not raise it,
+  nor do undos and restores. Turn it on with `governance.relatedRecheck` in
+  the config file (off by default); turning it off clears open entries at the
+  next checkup.
 
 #### Checkups and conflicts
 - Checkups look only at new and changed memories: each batch's result is kept
@@ -707,9 +710,6 @@ Upgrading from 0.2.0:
 #### Topic index and loaded memories
 - A memory whose `validFrom` is still in the future was brought into chats and
   search results; it is now left out until then, and not reported as expired.
-- The note after the loaded memories told the chat that a memory mentioned in
-  a compacted summary but missing from the list was deleted; it now says the
-  list is partial and to look the memory up.
 - A memory summary spanning several lines could add stray headings to the
   memory list loaded into a chat; names, summaries and tags now stay on one
   line.
@@ -770,10 +770,10 @@ Upgrading from 0.2.0:
   suggestion, which the card did not show until the next refresh. The request
   now stops, and nothing is sent to the model or saved once the plugin has
   been unloaded.
-- A pending conflict could vanish from the list when Brewing Dreams reviewed
-  it at the moment one of its memories could not be read, for example while
-  the file was being saved in an editor. The entry is now removed only when
-  a memory is confirmed deleted or no longer in use.
+- A pending conflict could disappear when you asked for a suggestion while
+  one of its memories could not be read, for example while the file was
+  being saved in an editor. The entry is now removed only when a memory is
+  confirmed deleted or no longer in use.
 - An unexpected error during an automatic checkup or a settings change closed
   DeepSeek Harness; it is now logged, and the checkup is retried like other
   failed ones.
@@ -804,14 +804,6 @@ Upgrading from 0.2.0:
   right before writing.
 - Undoing something already undone or expired showed an internal message, in
   Chinese even in the English interface; it now says nothing was undone.
-- A Brewing Dreams record reached through a symbolic link whose target was
-  missing was replaced with a fresh one, dropping that scope's switch and
-  the merges you had undone. It is now left alone and reported as unreadable,
-  the same as a damaged record.
-- When one Brewing Dreams run took over from another that was still
-  finishing, the earlier run could overwrite the later run's record of what
-  it had processed, causing one extra run. A run's completion and that
-  record are now written together.
 
 #### Interface and settings
 - Memory page cards acted on what they showed when opened: a card could undo
@@ -825,10 +817,8 @@ Upgrading from 0.2.0:
   Brewing Dreams runs and Organize index wait the same way. If the
   connection drops while an action is running, the page says the action may
   have finished and shows the current state instead of reporting a failure.
-- If the connection dropped after you changed the auto checkup frequency, a
-  Brewing Dreams or session review switch or a model choice, marked chats to
-  skip in session review, adopted or dismissed drafts, renamed or removed a
-  memory type that had memories, or deleted the conversation archive, the
+- If the connection dropped after you changed the auto checkup frequency or
+  a model choice, or renamed or removed a memory type that had memories, the
   page said the change failed although it may have gone through. It now says
   the connection was interrupted and shows the current state, as checkups
   and Brewing Dreams runs already do.

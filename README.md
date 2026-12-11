@@ -10,7 +10,7 @@
 
 **简体中文** · [English](README.en.md)
 
-![Version](https://img.shields.io/badge/version-0.2.1--beta.1-blue)
+![Version](https://img.shields.io/badge/version-0.2.1--beta.2-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20%E2%89%A5v0.2.2--rc.1-4D6BFF)
 
@@ -104,7 +104,7 @@
 dsh plugin --profile web add dsh-plastic-memory
 ```
 
-测试版（当前 0.2.1-beta.1）：
+测试版（当前 0.2.1-beta.2）：
 
 ```bash
 dsh plugin --profile web add dsh-plastic-memory@beta
