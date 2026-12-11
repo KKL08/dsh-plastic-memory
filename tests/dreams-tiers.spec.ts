@@ -1975,6 +1975,8 @@ describe('核实矛盾读出处走下钻读口', () => {
     const skipped = await skippedItems()
     expect(skipped).toContainEqual({ step: 'resolve-findings', kind: 'resolve-source', target: memoryId, reason })
     expect(skipped).toContainEqual({ step: 'resolve-findings', kind: 'resolve', target: entry.id, reason: 'source-unreadable' })
+    // 同一件事只计一处：读出处的重试码是 source-unreadable 的连带结果，明细照记，处数不计
+    expect((await lastResult())?.skipped?.counts).toEqual([{ step: 'resolve-findings', reason: 'source-unreadable', n: 1 }])
     expect((await drillReport())?.unreadable ?? []).toEqual([])
     fixIt()
     await run()

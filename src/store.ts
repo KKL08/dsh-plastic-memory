@@ -280,7 +280,7 @@ export class MemoryStore {
   /** 对一个作用域的主题索引做一个操作（见 MemoryTable.applyIndexOp）。 */
   async applyIndexOp(scope: Scope, op: IndexOp, opts: IndexOpOptions): Promise<IndexOpOutcome> {
     const dir = await this.indexDirOf(scope)
-    if (dir === undefined) return { kind: 'skipped', reason: '这个范围还没有主题索引' }
+    if (dir === undefined) return { kind: 'skipped', code: 'no-index', reason: '这个范围还没有主题索引' }
     return this.table.applyIndexOp!(dir, op, opts)
   }
 

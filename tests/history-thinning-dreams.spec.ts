@@ -100,7 +100,7 @@ describe('记忆梦境的疏化一步没做完', () => {
     expect(record1?.unfinished).toBeUndefined()
     expect(record1?.failure).toBeUndefined()
     expect(record1?.lastResult?.kind).toBe('completed')
-    expect(record1?.lastResult?.skipped).toEqual({ items: [{ step: THIN_HISTORY_STEP, kind: 'step', target: THIN_HISTORY_STEP, reason: 'history-incomplete' }], total: 1 })
+    expect(record1?.lastResult?.skipped).toEqual({ items: [{ step: THIN_HISTORY_STEP, kind: 'step', target: THIN_HISTORY_STEP, reason: 'history-incomplete' }], total: 1, counts: [] })
     await rm(broken)
     const second = await e.run()
     expect(second.kind).toBe('completed')

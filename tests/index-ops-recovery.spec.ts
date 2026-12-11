@@ -125,10 +125,16 @@ describe('索引操作落盘', () => {
     await seed()
     const { table, journal } = open()
     const before = await snapshot()
-    expect(await table.applyIndexOp(dir(), { kind: 'assign', memoryIds: ['mem_d'], from: '甲类', to: '乙类' }, OPTS)).toMatchObject({ kind: 'skipped' })
-    expect(await table.applyIndexOp(dir(), { kind: 'rename', topic: '没有的', name: '新名' }, OPTS)).toMatchObject({ kind: 'skipped' })
+    expect(await table.applyIndexOp(dir(), { kind: 'assign', memoryIds: ['mem_d'], from: '甲类', to: '乙类' }, OPTS)).toMatchObject({ kind: 'skipped', code: 'not-in-topic' })
+    expect(await table.applyIndexOp(dir(), { kind: 'rename', topic: '没有的', name: '新名' }, OPTS)).toMatchObject({ kind: 'skipped', code: 'topic-gone' })
     expect(await snapshot()).toBe(before)
     expect(journal!.hasPending()).toBe(false)
+  })
+
+  it('目录还没有主题索引：跳过，原因码 no-index', async () => {
+    const { table } = open({ journal: false })
+    expect(await table.applyIndexOp(join(root, 'nowhere'), { kind: 'rename', topic: '甲类', name: '新名' }, OPTS))
+      .toEqual({ kind: 'skipped', code: 'no-index', reason: '这个目录还没有主题索引' })
   })
 
   it('模型交来的主题名和说明里带着密钥：落盘前遮掉', async () => {

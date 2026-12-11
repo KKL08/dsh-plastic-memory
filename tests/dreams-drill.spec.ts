@@ -1350,6 +1350,8 @@ describe('读之前的顺序', () => {
     expect(fillPrompts).toEqual([])
     expect((await entryOf('run_1'))?.drillDown?.unreadable ?? []).toEqual([])
     expect(await skippedOf()).toContainEqual(expect.objectContaining({ target: 'mem_d', reason: 'no-hits' }))
+    // 找了没有、没东西可补：明细照记，处数不计
+    expect((await lastResult())?.skipped?.counts ?? []).not.toContainEqual(expect.objectContaining({ reason: 'no-hits' }))
   })
 })
 

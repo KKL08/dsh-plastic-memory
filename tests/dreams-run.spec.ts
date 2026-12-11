@@ -900,6 +900,7 @@ describe('批次条目与改动量上限', () => {
     expect((await w.store.get('mem_b', {}))?.content).toBe('乙改1')
     expect((await rec(w)).lastResult?.skipped).toEqual({
       items: [{ step: '甲', kind: 'edit', target: 'mem_c', reason: 'quota' }, { step: '乙', kind: 'edit', target: 'mem_d', reason: 'quota' }], total: 2,
+      counts: [{ step: '甲', reason: 'quota', n: 1 }, { step: '乙', reason: 'quota', n: 1 }],
     })
   })
 
@@ -921,7 +922,7 @@ describe('批次条目与改动量上限', () => {
     for (const id of ids.slice(0, 5)) await seed(w, { id })
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     expect(seen).toEqual(['basis-changed', 'applied'])
-    expect((await rec(w)).lastResult?.skipped).toEqual({ items: [{ step: 'edit', kind: 'edit', target: 'mem_a', reason: 'basis-changed' }], total: 1 })
+    expect((await rec(w)).lastResult?.skipped).toEqual({ items: [{ step: 'edit', kind: 'edit', target: 'mem_a', reason: 'basis-changed' }], total: 1, counts: [{ step: 'edit', reason: 'basis-changed', n: 1 }] })
   })
 
   it('一组放不进剩下的名额：整组跳过', async () => {
@@ -941,6 +942,10 @@ describe('批次条目与改动量上限', () => {
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     expect(new Set(seen)).toEqual(new Set(['quota']))
     expect((await w.store.get('mem_b', {}))?.status).toBe('active')
+    // 一组算一件事：两步各记一条明细，处数只计 1
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.total).toBe(2)
+    expect(skipped?.counts).toEqual([{ step: 'merge', reason: 'quota', n: 1 }])
   })
 
   it('让路之后的续跑接着扣上次用掉的名额，做完清掉', async () => {
@@ -988,6 +993,113 @@ describe('批次条目与改动量上限', () => {
     const skipped = (await rec(w)).lastResult?.skipped
     expect(skipped?.total).toBe(60)
     expect(skipped?.items).toHaveLength(50)
+    expect(skipped?.counts).toEqual([{ step: 'edit', reason: 'basis-changed', n: 60 }])
+  })
+
+  it('步骤声明没做完、出错（notDone、fail）照旧计进总数，不计进按原因的处数', async () => {
+    let w!: World
+    w = world(() => [
+      {
+        name: 'edit', needsChanges: false,
+        run: async (ctx) => {
+          const a = (await w.store.get('mem_a', {}))!
+          await ctx.apply([editOp({ ...a, content: '不是现在的' }, 'o1', '改')])
+          ctx.notDone('history-incomplete')
+        },
+      },
+      { name: 'boom', needsChanges: false, run: async (ctx) => { ctx.fail('review-unknown') } },
+    ])
+    await enable(w)
+    await seed(w)
+    await runDreams(GLOBAL, auto, w.deps)
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.total).toBe(3)
+    expect(skipped?.counts).toEqual([{ step: 'edit', reason: 'basis-changed', n: 1 }])
+  })
+
+  it('一组算一件事：合并 1+2 第一步没过，其余两步记 group，明细逐条记，处数只计第一步的原因 1 处', async () => {
+    let w!: World
+    w = world(() => [{
+      name: 'merge', needsChanges: false,
+      run: async (ctx) => {
+        const [keeper, b, c] = await Promise.all(['mem_a', 'mem_b', 'mem_c'].map(async id => (await w.store.get(id, {}))!))
+        await ctx.apply(mergePlan({ group: 'g1', keeper: { ...keeper, content: '不是现在的' }, merged: [b, c], fused: { content: '合并稿' } }))
+      },
+    }])
+    w.state.maxChangeRatio = 1
+    await enable(w)
+    for (const id of ids.slice(0, 4)) await seed(w, { id })
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.items.map(i => i.reason)).toEqual(['basis-changed', 'group', 'group'])
+    expect(skipped?.total).toBe(3)
+    expect(skipped?.counts).toEqual([{ step: 'merge', reason: 'basis-changed', n: 1 }])
+  })
+
+  it('一组算一件事：真实原因不在第一步（并进来的那条有疑似密钥、删除那步拦下），第一步记 group 不计，只计第二步的原因 1 处', async () => {
+    let w!: World
+    w = world(() => [{
+      name: 'merge', needsChanges: false,
+      run: async (ctx) => {
+        const [keeper, merged] = await Promise.all(['mem_a', 'mem_b'].map(async id => (await w.store.get(id, {}))!))
+        await ctx.apply(mergePlan({ group: 'g1', keeper, merged: [merged], fused: { content: '合并稿' } }), { isSecret: r => r.id === 'mem_b' })
+      },
+    }])
+    w.state.maxChangeRatio = 1
+    await enable(w)
+    for (const id of ids.slice(0, 4)) await seed(w, { id })
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.items.map(i => i.reason)).toEqual(['group', 'has-secret'])
+    expect(skipped?.counts).toEqual([{ step: 'merge', reason: 'has-secret', n: 1 }])
+    expect((await w.store.get('mem_b', {}))?.status).toBe('active')
+  })
+
+  it('一组算一件事：同一组的操作不连续，各步都记 unsupported，处数只计 1；不分组的照旧一操作一处', async () => {
+    let w!: World
+    w = world(() => [{
+      name: 'edit', needsChanges: false,
+      run: async (ctx) => {
+        const [a, b, c] = await Promise.all(['mem_a', 'mem_b', 'mem_c'].map(async id => (await w.store.get(id, {}))!))
+        await ctx.apply([
+          editOp(a, 'o1', '改甲', { group: 'g1' }), editOp({ ...b, content: '不是现在的' }, 'o2', '改乙'), editOp(c, 'o3', '改丙', { group: 'g1' }),
+          editOp({ ...c, content: '不是现在的' }, 'o4', '再改丙'),
+        ])
+      },
+    }])
+    w.state.maxChangeRatio = 1
+    await enable(w)
+    for (const id of ids.slice(0, 4)) await seed(w, { id })
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.items.map(i => i.reason)).toEqual(['unsupported', 'basis-changed', 'unsupported', 'basis-changed'])
+    expect(skipped?.counts).toEqual([{ step: 'edit', reason: 'unsupported', n: 1 }, { step: 'edit', reason: 'basis-changed', n: 2 }])
+  })
+
+  it('连带结果、本来没事可做的跳过（isCounted 为假）：明细和总数照记，处数不计', async () => {
+    const w = world(() => [{
+      name: 'resolve-findings', needsChanges: false,
+      run: async (ctx) => {
+        ctx.skip({ kind: 'resolve', target: 'e1', reason: 'no-change', isCounted: false })
+        ctx.skip({ kind: 'resolve', target: 'e2', reason: 'busy' })
+      },
+    }])
+    await enable(w)
+    await seed(w)
+    await runDreams(GLOBAL, auto, w.deps)
+    expect((await rec(w)).lastResult?.skipped).toEqual({
+      items: [{ step: 'resolve-findings', kind: 'resolve', target: 'e1', reason: 'no-change' }, { step: 'resolve-findings', kind: 'resolve', target: 'e2', reason: 'busy' }],
+      total: 2,
+      counts: [{ step: 'resolve-findings', reason: 'busy', n: 1 }],
+    })
+  })
+
+  it('只有步骤没做完：总数照记，按原因的处数为空', async () => {
+    const w = world(() => [{ name: 'thin', needsChanges: false, run: async (ctx) => { ctx.notDone('layer-incomplete') } }])
+    await enable(w)
+    await seed(w)
+    await runDreams(GLOBAL, auto, w.deps)
+    expect((await rec(w)).lastResult?.skipped).toEqual({ items: [{ step: 'thin', kind: 'step', target: 'thin', reason: 'layer-incomplete' }], total: 1, counts: [] })
   })
 })
 

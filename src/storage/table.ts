@@ -4,7 +4,7 @@ import type { CodedNote, DirectoryNoteCode } from '../contract-codes.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import type { VersionHistory } from './history.ts'
 import type { IndexFiles } from '../topic-index.ts'
-import type { IndexOp, IndexPlan } from '../topic-ops.ts'
+import type { IndexOp, IndexPlan, IndexSkipCode } from '../topic-ops.ts'
 
 /** 提交之后调用方要补做的一件事：kind 之外的内容由登记这一种的处理器解释，不含字段值和正文。 */
 export type OpStep = { kind: string } & Record<string, unknown>
@@ -363,7 +363,8 @@ export interface MemoryTable {
 export type IndexOpOutcome =
   /** 做了：op 是这次操作的 id，plan 是做下去的计划（带撤销要用的改前数据，手写的文字已经遮过密钥）。 */
   | { kind: 'applied'; op: string; plan: IndexPlan }
-  | { kind: 'skipped'; reason: string }
+  /** 跳过：code 是原因码（见 IndexSkipCode），reason 是说明原因的整句（带主题名）。 */
+  | { kind: 'skipped'; code: IndexSkipCode; reason: string }
 export type IndexUndoOutcome = { kind: 'undone'; op: string } | { kind: 'stale'; reason: string }
 export interface IndexOpOptions {
   /** 主题数上限。 */

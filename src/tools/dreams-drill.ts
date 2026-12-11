@@ -332,7 +332,8 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
       seen.add(request.memoryId)
       const outcome = await drillRead(request, ctx.drillLog, { host: deps.host, noReview: deps.noReview, limit })
       if (outcome.kind === 'refused' || outcome.kind === 'missed') {
-        ctx.skip({ kind: 'drill-down', target: request.memoryId, reason: outcome.reason })
+        // 关键词没命中：找了没有、没东西可补，只记明细
+        ctx.skip({ kind: 'drill-down', target: request.memoryId, reason: outcome.reason, isCounted: outcome.reason !== 'no-hits' })
         if (outcome.reason === 'over-limit') ctx.markUnprocessed([request.memoryId])
         continue
       }

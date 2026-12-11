@@ -90,7 +90,7 @@ export interface DreamsStepContext {
    * 落盘前按当下的索引核对，对不上的跳过，什么都不写。条目中途被撤销了抛 DreamsEntryGone。
    * 只挪索引行、不写记忆文件，不占改动量（上限保护的是记忆内容，索引操作能随批次整批撤销）。
    * basis 是交给模型那一刻读到的记忆（id → 扫描指纹）：给了就在写入段里复核要挪动的成员，有一条不在里面、不在用了或内容变了，
-   * 跳过（reason 'basis-changed'）。锁不在复核里：锁只管记忆文件，锁定的记忆的索引行照样能挪。
+   * 跳过（code 'basis-changed'）。锁不在复核里：锁只管记忆文件，锁定的记忆的索引行照样能挪。
    */
   applyIndex(op: IndexOp, opts: { maxTopics: number; basis?: ReadonlyMap<string, string> }): Promise<IndexOpOutcome>
   /**
@@ -112,8 +112,11 @@ export interface DreamsStepContext {
   holdForNextRun(memoryIds: Iterable<string>): void
   /** 这条记忆这次已留给下次运行（见 holdForNextRun）。 */
   isHeldForNextRun(memoryId: string): boolean
-  /** 记一条跳过的操作，列进这次运行的结果（模型给的值不能用之类，reason 用短代码）。 */
-  skip(item: { kind: string; target: string; reason: string }): void
+  /**
+   * 记一条跳过的操作，列进这次运行的结果（模型给的值不能用之类，reason 用短代码）。isCounted 为假：连带结果（同一件事另有一条记着原因）
+   * 或本来就没事可做，照记明细和总数，不计进按原因的处数。
+   */
+  skip(item: { kind: string; target: string; reason: string; isCounted?: boolean }): void
   /**
    * 这一步这次没做完，但不是出错（如读不全、推迟到下次）：这一步的状态留 not-run，跳过清单记一条（kind 'step'，target 是步骤名）。
    * 其余步骤和整次运行照常做、照常记做完；不按出错收，不退避。
@@ -222,6 +225,8 @@ export interface CreateInput {
   record: MemoryRecord
   recheck: () => Promise<string | undefined>
   afterCommit: () => readonly OpStep[]
+  /** 跳过的这个原因算不算一处（见 DreamsStepContext.skip 的 isCounted）；不给都算。整段停下的连带结果由调用方说不算。 */
+  isCounted?: (reason: string) => boolean
 }
 
 /** created：写下了，receiptOp 是这次写入的操作 id（回执的 op，单撤按它认）；skipped：没写，reason 是 stopped、invalid、has-secret 或复核给的原因。 */
@@ -419,9 +424,16 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     let stepName = ''
     const skipped: Array<{ step: string; kind: string; target: string; reason: string }> = []
     let skippedTotal = 0
-    const noteSkipped = (kind: string, target: string, reason: string) => {
+    // 按（步骤，原因）计的处数：报告按它分原因说跳过了几处，一处是一件没做成的事。步骤没做完（kind 为 step）不计，那由停下的原因来说；
+    // isCounted 为假的（连带结果、本来就没事可做）只记明细不计处数
+    const skippedCounts: Array<{ step: string; reason: string; n: number }> = []
+    const noteSkipped = (kind: string, target: string, reason: string, isCounted = true) => {
       skippedTotal++
       if (skipped.length < DREAMS_SKIPPED_MAX) skipped.push({ step: stepName, kind, target, reason })
+      if (kind === 'step' || !isCounted) return
+      const count = skippedCounts.find(c => c.step === stepName && c.reason === reason)
+      if (count !== undefined) count.n++
+      else skippedCounts.push({ step: stepName, reason, n: 1 })
     }
     // 当前这一步声明过没做完（notDone、fail）；有步骤 fail 过：整次运行按出错收
     let isStepNotDone = false
@@ -495,10 +507,16 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         }
         if (applied.isStopped === true) sawStop = true
         const groups = applied.groups ?? []
+        // 一组算一件事：每组只计第一个不是 group 的原因（同组其余各步记 group、整段放不下各步都记 quota，都是同一件事）
+        const countedGroups = new Set<string>()
         for (const outcome of applied.outcomes) {
           const op = byId.get(outcome.opId)
           if (op === undefined) continue
-          if (outcome.kind === 'skipped' && outcome.reason !== 'no-change' && outcome.reason !== 'stopped') noteSkipped(op.kind, op.memoryId, outcome.reason)
+          if (outcome.kind === 'skipped' && outcome.reason !== 'no-change' && outcome.reason !== 'stopped') {
+            const isCounted = op.group === undefined || (outcome.reason !== 'group' && !countedGroups.has(op.group))
+            if (op.group !== undefined && isCounted) countedGroups.add(op.group)
+            noteSkipped(op.kind, op.memoryId, outcome.reason, isCounted)
+          }
           // 写下了、没撤回的（含组撤回出错留在盘上的）照样占名额
           if (outcome.kind !== 'applied' || !isOnDisk(outcome, groups, ops)) continue
           if (occupiesQuota(op.kind)) used.add(copyKey(op))
@@ -525,9 +543,10 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
           }))
         } catch (err) {
           if (!(err instanceof IndexSkip)) throw err
-          r = { kind: 'skipped', reason: err.reason }
+          r = { kind: 'skipped', code: err.code, reason: '要挪的记忆在模型看过之后变了' }
         }
-        if (r.kind !== 'applied') noteSkipped(op.kind, indexTarget(op), r.reason)
+        // 记原因码不记句子；本来就没事可做的不计处数
+        if (r.kind !== 'applied') noteSkipped(op.kind, indexTarget(op), r.code, r.code !== 'unchanged')
         return r
       },
       quotaLeft: () => Math.max(0, quotaLimit - carried - used.size),
@@ -536,7 +555,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       markUnprocessed(memoryIds) { for (const id of memoryIds) unprocessed.add(id) },
       holdForNextRun(memoryIds) { for (const id of memoryIds) held.add(id) },
       isHeldForNextRun: memoryId => held.has(memoryId),
-      skip: item => noteSkipped(item.kind, item.target, item.reason),
+      skip: item => noteSkipped(item.kind, item.target, item.reason, item.isCounted ?? true),
       notDone(reason) {
         isStepNotDone = true
         noteSkipped('step', stepName, reason)
@@ -588,7 +607,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
           await deps.store.finishOp(op, record)
           return { kind: 'created', memoryId: record.id, receiptOp: op.id }
         }))
-        if (outcome.kind === 'skipped' && outcome.reason !== 'stopped') noteSkipped('create', record.id, outcome.reason)
+        if (outcome.kind === 'skipped' && outcome.reason !== 'stopped') noteSkipped('create', record.id, outcome.reason, input.isCounted?.(outcome.reason) ?? true)
         return outcome
       },
       llm() {
@@ -743,7 +762,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       runId, kind: result.kind, by: opts.by, endedAt, steps: result.steps, usageTokens: result.usageTokens,
       ...(result.modelFallback !== undefined ? { modelFallback: result.modelFallback } : {}),
       ...(entryId !== undefined ? { entryId } : {}),
-      ...(skippedTotal > 0 ? { skipped: { items: skipped, total: skippedTotal } } : {}),
+      ...(skippedTotal > 0 ? { skipped: { items: skipped, total: skippedTotal, counts: skippedCounts } } : {}),
       ...(endCause !== undefined ? { cause: endCause } : {}),
     }
     const quotaUsed = carried + used.size
@@ -796,10 +815,10 @@ async function hasOpenGroupsIn(decisions: DreamsRunDeps['decisions'], scope: Sco
 
 /** 这个索引操作不做（要挪的成员变了）：在写第一个文件之前叫停。 */
 class IndexSkip extends Error {
-  readonly reason: 'basis-changed'
-  constructor(reason: 'basis-changed') {
-    super(reason)
-    this.reason = reason
+  readonly code: 'basis-changed'
+  constructor(code: 'basis-changed') {
+    super(code)
+    this.code = code
   }
 }
 

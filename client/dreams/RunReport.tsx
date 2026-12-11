@@ -33,6 +33,90 @@ import { dreamsCauseText } from './cause-text.ts'
 import { nameOf, scopedName, sessionTitle } from './DraftCards.tsx'
 import { draftsOf, isActionableDraft, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
 
+/**
+ * 跳过的原因组，按这个顺序排处数相同的组：真正丢掉的（类型不对、疑似密钥、回复用不了、主题满了、对话已归档）在前，下次会重做的在后，「其他」总在最后。
+ * 每组给用户一句话（dreams.runs.skipped.reason.*）；原因码六十来个、散在各步骤里，逐码写句子用户读不过来。
+ */
+const SKIP_GROUPS = ['type', 'secret', 'unusable', 'topics-full', 'archived', 'changed', 'locked', 'gone', 'unreadable', 'quota', 'limit', 'busy', 'undone', 'checkup', 'other'] as const
+type SkipGroup = (typeof SKIP_GROUPS)[number]
+/**
+ * 原因码归哪一组：只列各步骤真会计进处数的码（连带结果、本来没事可做的不计，见 dreams-run.ts 的 noteSkipped）；
+ * 表里没有的（以后新加的、到不了的、程序问题如 unsupported）归「其他」，带原因码显示。整理索引的码见 IndexSkipCode（src/topic-ops.ts）。
+ */
+const SKIP_GROUP_OF: Readonly<Record<string, SkipGroup>> = {
+  'unknown-type': 'type',
+  'has-secret': 'secret', 'foreign-secret': 'secret',
+  'unusable': 'unusable', 'draft-unusable': 'unusable', 'malformed': 'unusable', 'unknown-ref': 'unusable', 'too-long': 'unusable', 'invalid': 'unusable',
+  'link-invalid': 'unusable', 'bad-query': 'unusable', 'unknown-purpose': 'unusable', 'unknown-memory': 'unusable', 'duplicate': 'unusable',
+  'purpose-elsewhere': 'unusable', 'anchor-not-owned': 'unusable',
+  'topic-gone': 'unusable', 'bad-name': 'unusable', 'name-taken': 'unusable', 'not-in-topic': 'unusable', 'bad-about': 'unusable',
+  'topics-full': 'topics-full',
+  'archived-fill-gap': 'archived',
+  'basis-changed': 'changed', 'field-changed': 'changed', 'moved': 'changed', 'changed': 'changed', 'candidates-changed': 'changed',
+  'locked': 'locked',
+  'gone': 'gone', 'entry-changed': 'gone', 'member-gone': 'gone',
+  'candidates-unreadable': 'unreadable', 'history-unreadable': 'unreadable', 'source-unreadable': 'unreadable', 'boundary-unknown': 'unreadable',
+  'quota': 'quota',
+  'run-limit': 'limit', 'over-limit': 'limit',
+  'busy': 'busy', 'index-busy': 'busy', 'cleanup-pending': 'busy',
+  'undone-before': 'undone',
+}
+/** 体检那一步按步骤归组：它的原因码是收尾码（如 failed），单看码会和别的步骤撞。 */
+const skipGroupOf = (step: string, reason: string): SkipGroup => (step === 'checkup' ? 'checkup' : SKIP_GROUP_OF[reason] ?? 'other')
+
+/**
+ * 一组原因嵌进一句话：frame 拿这组的那句话拼出整句。「其他」的那句先给原因码占位，整句拼好后换成等宽字的原因码，几种码按列举分隔符隔开。
+ */
+function skipText(t: Translate, group: SkipGroup, codes: readonly string[], frame: (reason: string) => string): ReactNode {
+  if (group !== 'other') return frame(t(`dreams.runs.skipped.reason.${group}`))
+  return withCode(frame(t('dreams.runs.skipped.reason.other', { code: '\u0000' })), codes.join(t('dreams.effect.sep')))
+}
+
+/**
+ * 最近一次运行跳过的，写在概要行下面：只有总数（旧记录）写一句；只有一种原因写成一句；多种原因收成一行「运行中跳过了 N 处」，
+ * 点开按处数从多到少逐组列，「其他」最后。
+ */
+function SkippedNote({ skipped }: { skipped: NonNullable<DreamsRunReport['skipped']> }) {
+  const t = useT()
+  const [isOpen, setOpen] = useState(false)
+  const id = useId()
+  const n = formatNumber(skipped.total)
+  if (skipped.counts === undefined) return <p className="pm-dreams-note">{t('dreams.runs.skipped.total', { n })}</p>
+  const groups = new Map<SkipGroup, { n: number; codes: string[] }>()
+  for (const c of skipped.counts) {
+    const group = skipGroupOf(c.step, c.reason)
+    const cur = groups.get(group) ?? { n: 0, codes: [] }
+    cur.n += c.n
+    if (group === 'other' && !cur.codes.includes(c.reason)) cur.codes.push(c.reason)
+    groups.set(group, cur)
+  }
+  const order = (g: SkipGroup) => SKIP_GROUPS.indexOf(g)
+  const list = [...groups].sort(([ga, a], [gb, b]) => Number(ga === 'other') - Number(gb === 'other') || b.n - a.n || order(ga) - order(gb))
+  if (list.length === 1) {
+    const [group, { codes }] = list[0]!
+    return <p className="pm-dreams-note">{skipText(t, group, codes, reason => t('dreams.runs.skipped.one', { n, reason }))}</p>
+  }
+  return (
+    <div className="pm-dreams-sessions">
+      <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} aria-controls={id} onClick={() => { setOpen(!isOpen) }}>
+        {t('dreams.runs.skipped', { n })}
+        <Icon name="chevronDownMedium" size={12} />
+      </button>
+      {isOpen
+        ? (
+          <ul id={id} className="pm-dreams-rows pm-dreams-session-items">
+            {list.map(([group, v]) => (
+              <li key={group} className="pm-dreams-row-sub">
+                {skipText(t, group, v.codes, reason => t('dreams.runs.skipped.item', { n: formatNumber(v.n), reason }))}
+              </li>
+            ))}
+          </ul>
+        )
+        : null}
+    </div>
+  )
+}
+
 /** 先列几次。 */
 const SHOWN = 5
 /** 一次运行的改动先露几行。 */
@@ -451,6 +535,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
         ? (
           <div id={bodyId} className="pm-dreams-run-body">
             <p className="pm-dreams-note">{summary.length > 0 ? summary.join(t('dreams.runs.summary.sep')) : t('dreams.runs.nothing')}</p>
+            {run.skipped !== undefined ? <SkippedNote skipped={run.skipped} /> : null}
             {isUndone && review?.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}
             {rows.length > 0
               ? (
@@ -784,7 +869,12 @@ function reviewItemText(t: Translate, run: DreamsRunReport, item: ReviewItem): R
     case 'created': return t('dreams.review.item.created', { name: itemName(t, run, item) })
     case 'corroborated': return t('dreams.review.item.corroborated', { name: itemName(t, run, item) })
     case 'already-anchored': return t('dreams.review.item.alreadyAnchored', { name: itemName(t, run, item) })
-    case 'skipped': return t('dreams.review.item.skipped', { reason: item.reason ?? '' })
+    case 'skipped': {
+      // 跳过的原因用运行跳过那一行的同一套句子；回看补记这一步不是体检，按原因码归组
+      const reason = item.reason ?? ''
+      const group = skipGroupOf('session-review', reason)
+      return skipText(t, group, [reason], text => t('dreams.review.item.skipped', { reason: text }))
+    }
     case 'handed': return t('dreams.review.item.handed', { name: item.draft?.name ?? t('dreams.runs.gone') })
     default: return withCode(t('dreams.review.item.otherCode', { code: '\u0000' }), item.action)
   }

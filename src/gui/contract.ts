@@ -1370,6 +1370,9 @@ export const RUN_BLOCK_REASONS = ['expired', 'changed', 'deleted', 'member-delet
 export type RunBlockReason = (typeof RUN_BLOCK_REASONS)[number]
 const runBlockReasonSchema = z.enum(RUN_BLOCK_REASONS)
 
+/** 一次运行跳过的按（步骤，原因）计的处数：梦境记录里存的（storage/schema.ts）和运行报告给界面的是同一个形状。 */
+export const dreamsSkipCountsSchema = z.array(z.object({ step: z.string(), reason: z.string(), n: z.number().int().positive() }))
+
 export const dreamsRunReportSchema = z.object({
   entryId: z.string(),
   scope: scopeSchema,
@@ -1382,6 +1385,14 @@ export const dreamsRunReportSchema = z.object({
   /** 整次撤销执行过但还有回执留着（撤不了的跳过了）：state 不写 undone，剩下的照常能撤；界面写明上次整批撤销没撤完。 */
   isUndoIncomplete: z.literal(true).optional(),
   usageTokens: z.number().nonnegative().optional(),
+  /**
+   * 运行中跳过的操作，只有最近一次运行带（梦境记录只存最近一次）。counts 按（步骤，原因）计，total 是它们的合计；
+   * 旧版写的记录没有按原因的处数，这时只有 total（那时的总数含步骤没做完的）。没有要说的跳过时不带。
+   */
+  skipped: z.object({
+    total: z.number().int().positive(),
+    counts: dreamsSkipCountsSchema.optional(),
+  }).optional(),
   names: z.record(z.string(), z.string()),
   changes: z.array(z.object({
     op: z.string(), memoryId: z.string(), kind: z.string(), group: z.string().optional(), isUndoable: z.boolean(), blockReason: runBlockReasonSchema.optional(),

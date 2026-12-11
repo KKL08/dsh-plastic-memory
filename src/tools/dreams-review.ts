@@ -554,6 +554,8 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           const r = await ctx.create({
             record: created,
             recheck: async () => (await recheck(sessionId)) ?? (await sameCandidates()),
+            // 复核不过、该停了：这个会话（或整步）停下，原因由会话那一行或这一步的出错交代，这一条不计处数
+            isCounted: reason => !isStopReason(reason),
             afterCommit: () => [reviewConclusionStep({ scopeKey: workspacePath, sessionId, conclusion })],
           })
           if (r.kind === 'created') {

@@ -5,7 +5,7 @@ import { kindOf, type DreamsUndoneChange, type PendingDecision, type ReviewDraft
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { isRunUnstopped, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'
+import { isRunUnstopped, type DreamsLastResult, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'
 import { readCheckupDuties } from '../governance/dreams-gate.ts'
 import { fieldDigest, firstRevertBlock, type ChangeReceipt, type ReceiptField } from '../governance/changeset.ts'
 import { relationCheckAmong } from '../governance/touched-rule.ts'
@@ -117,7 +117,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...runState,
     ...(undoneAt !== undefined ? { undoneAt } : {}),
     ...(isUndoIncomplete ? { isUndoIncomplete: true as const } : {}),
-    ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens } : {}),
+    ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens, ...skippedOf(record.lastResult.skipped) } : {}),
     names: Object.fromEntries([...mentioned].flatMap(id => (names.has(id) ? [[id, names.get(id)!]] : []))),
     changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), blocks, filledExcerpts, current, deps),
     ...(undoneChanges.length > 0 ? { undoneChanges } : {}),
@@ -205,6 +205,17 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
       },
     }),
   }
+}
+
+/**
+ * 最近一次运行跳过的给界面看的部分：有按原因的处数时带上它和它的合计（步骤没做完的不在里面，由停下的原因来说），
+ * 合计为 0 时不带；旧版写的、处数写坏了读成没有的，只带记下的总数。
+ */
+function skippedOf(skipped: DreamsLastResult['skipped']): { skipped?: NonNullable<DreamsRunReport['skipped']> } {
+  if (skipped === undefined) return {}
+  if (skipped.counts === undefined) return skipped.total > 0 ? { skipped: { total: skipped.total } } : {}
+  const total = skipped.counts.reduce((sum, c) => sum + c.n, 0)
+  return total > 0 ? { skipped: { total, counts: skipped.counts } } : {}
 }
 
 /**

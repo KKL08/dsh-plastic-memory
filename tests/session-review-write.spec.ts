@@ -53,6 +53,29 @@ describe('模型输出逐条处置', () => {
     expect((await activeOf(w)).map(r => r.name)).toEqual([PNPM.name])
   })
 
+  it('类型不在场景里、带密钥、字段坏各跳过一条：运行记录按步骤和原因各计 1 处，总数是 3', async () => {
+    w.reviewReplies.push({ items: [{ ...ENGLISH, type: 'no-such-type' }, { ...ENGLISH, content: `用这个 key：${FAKE_SECRET.sk}` }, { ...ENGLISH, name: '' }] })
+    await dream(w)
+    const skipped = (await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped
+    expect(skipped?.total).toBe(3)
+    expect(skipped?.counts).toHaveLength(3)
+    expect(skipped?.counts).toEqual(expect.arrayContaining([
+      { step: 'session-review', reason: 'unknown-type', n: 1 },
+      { step: 'session-review', reason: 'has-secret', n: 1 },
+      { step: 'session-review', reason: 'draft-unusable', n: 1 },
+    ]))
+  })
+
+  it('新建前复核发现会话标了不回看：这个会话停下，新建那条跳过照记明细，处数不计（停下是整段的事，不算这一条没做成）', async () => {
+    w.stepDreams = intercept(w.dreams, 'addReviewConclusions', async () => { await w.noReview.mark('s1', sec(100)) })
+    w.reviewReplies.push({ items: [ENGLISH] })
+    expect((await dream(w)).kind).toBe('completed')
+    expect(await activeOf(w)).toEqual([])
+    const skipped = (await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped
+    expect(skipped?.items).toEqual([expect.objectContaining({ step: 'session-review', kind: 'create', reason: 'no-review' })])
+    expect(skipped?.counts).toEqual([])
+  })
+
   it('整份不是 JSON：这一批失败，这个会话水位不动', async () => {
     w.reviewReplies.push('不是 JSON')
     const r = await dream(w)

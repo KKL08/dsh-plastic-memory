@@ -486,3 +486,48 @@ describe('到上限前去掉空主题：哪些页算空', () => {
     expect(removal.files.entry).toBe(entryOnly('## [发版](topics/发版.md)'))
   })
 })
+
+describe('跳过的原因码', () => {
+  const codeOf = (files: IndexFiles, op: IndexOp, c = ctx()) => {
+    const r = planIndexOp(files, op, c)
+    return r.kind === 'skipped' ? r.code : undefined
+  }
+  const fenced = () => {
+    const files = base()
+    files.pages['约定.md'] = page('约定', '```', '没收尾的代码块')
+    return files
+  }
+  const withoutB = ctx({ activeIds: new Set(['mem_a', 'mem_c', 'mem_d']) })
+  const rows: Array<[string, IndexFiles, IndexOp, PlanContext, string]> = [
+    ['归主题：来源主题不在了', base(), { kind: 'assign', memoryIds: ['mem_a'], from: '没有的主题', to: '约定' }, ctx(), 'topic-gone'],
+    ['归主题：目标名不能用', base(), { kind: 'assign', memoryIds: ['mem_c'], from: UNSORTED_TITLE, to: '甲、乙' }, ctx(), 'bad-name'],
+    ['归主题：主题数到上限', base(), { kind: 'assign', memoryIds: ['mem_c'], from: UNSORTED_TITLE, to: '新主题' }, ctx({ maxTopics: 2 }), 'topics-full'],
+    ['归主题：已经在这个主题里', base(), { kind: 'assign', memoryIds: ['mem_b'], from: '约定', to: '约定' }, ctx(), 'unchanged'],
+    ['归主题：记忆已经不在来源主题里', base(), { kind: 'assign', memoryIds: ['mem_c'], from: '发版', to: '约定' }, ctx(), 'not-in-topic'],
+    ['归主题：目标页放不进成员', fenced(), { kind: 'assign', memoryIds: ['mem_c'], from: UNSORTED_TITLE, to: '约定' }, withoutB, 'page-unfit'],
+    ['改名：主题不在了', base(), { kind: 'rename', topic: '没有的主题', name: '新名' }, ctx(), 'topic-gone'],
+    ['改名：名字不能用', base(), { kind: 'rename', topic: '发版', name: '# 发版' }, ctx(), 'bad-name'],
+    ['改名：名字没变', base(), { kind: 'rename', topic: '发版', name: '发版' }, ctx(), 'unchanged'],
+    ['改名：撞上别的主题', base(), { kind: 'rename', topic: '发版', name: '约定' }, ctx(), 'name-taken'],
+    ['合并：目标主题不在了', base(), { kind: 'merge', from: ['约定'], into: '没有的主题' }, ctx(), 'topic-gone'],
+    ['合并：要并进来的都不在了', base(), { kind: 'merge', from: ['没有的主题'], into: '发版' }, ctx(), 'topic-gone'],
+    ['合并：被并的页里有等着清理的成员行', base(), { kind: 'merge', from: ['约定'], into: '发版' }, withoutB, 'cleanup-pending'],
+    ['调主题顺序：没有可调的', base(), { kind: 'order-topics', order: ['发版'] }, ctx(), 'unchanged'],
+    ['调主题顺序：顺序没变', base(), { kind: 'order-topics', order: ['发版', '约定'] }, ctx(), 'unchanged'],
+    ['调成员顺序：主题不在了', base(), { kind: 'order-members', topic: '没有的主题', order: ['mem_a'] }, ctx(), 'topic-gone'],
+    ['调成员顺序：顺序没变', base(), { kind: 'order-members', topic: '发版', order: ['mem_a', 'mem_d'] }, ctx(), 'unchanged'],
+    ['改说明：主题不在了', base(), { kind: 'describe', topic: '没有的主题', about: '说明' }, ctx(), 'topic-gone'],
+    ['改说明：开头是标题记号', base(), { kind: 'describe', topic: '发版', about: '# 标题' }, ctx(), 'bad-about'],
+    ['改说明：说明没变', base(), { kind: 'describe', topic: '发版', about: '怎么发版。' }, ctx(), 'unchanged'],
+  ]
+  it.each(rows)('%s', (_name, files, op, c, code) => {
+    expect(codeOf(files, op, c)).toBe(code)
+  })
+
+  it('句子跟着主题名变，原因码不变', () => {
+    const a = planIndexOp(base(), { kind: 'describe', topic: '没有的甲', about: '说明' }, ctx())
+    const b = planIndexOp(base(), { kind: 'describe', topic: '没有的乙', about: '说明' }, ctx())
+    expect(a).toEqual({ kind: 'skipped', code: 'topic-gone', reason: '主题「没有的甲」不在了' })
+    expect(b).toEqual({ kind: 'skipped', code: 'topic-gone', reason: '主题「没有的乙」不在了' })
+  })
+})

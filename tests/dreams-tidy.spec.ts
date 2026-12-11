@@ -333,6 +333,20 @@ describe('模型给的操作', () => {
     expect((await lastResult())?.skipped?.items).toContainEqual({ step: 'organize-index', kind: 'operation', target: '', reason: 'unusable' })
   })
 
+  it('整理主题跳过的操作记原因码，不记句子：本来就没变的不计处数，主题不在了按码合计', async () => {
+    await seed(FOUR)
+    await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '已有主题', memoryIds: ['mem_b'] }, { maxTopics: 30 })
+    replies.organize = [[
+      { op: 'rename', topic: '已有主题', name: '已有主题' },
+      { op: 'describe', topic: '没有的甲', about: '说明' },
+      { op: 'describe', topic: '没有的乙', about: '说明' },
+    ]]
+    expect((await dream()).kind).toBe('completed')
+    const skipped = (await lastResult())?.skipped
+    expect(skipped?.items.filter(i => i.step === 'organize-index').map(i => i.reason)).toEqual(['unchanged', 'topic-gone', 'topic-gone'])
+    expect(skipped?.counts?.filter(c => c.step === 'organize-index')).toEqual([{ step: 'organize-index', reason: 'topic-gone', n: 2 }])
+  })
+
   it('逐条整理时模型给的值不能用的操作：丢掉，列进结果；其余照做', async () => {
     await seed(FOUR)
     replies.tidy = [[{ op: 'refresh', id: 'mem_x', summary: '没有这条' }, { op: 'recall', id: 'mem_c', recall: 'core' }, { op: 'refresh', id: 'mem_a', summary: '甲的新摘要' }]]
@@ -341,6 +355,7 @@ describe('模型给的操作', () => {
     expect((await lastResult())?.skipped).toEqual({
       items: [{ step: 'tidy-memories', kind: 'refresh', target: 'mem_x', reason: 'unusable' }, { step: 'tidy-memories', kind: 'recall', target: 'mem_c', reason: 'unusable' }],
       total: 2,
+      counts: [{ step: 'tidy-memories', reason: 'unusable', n: 2 }],
     })
   })
 

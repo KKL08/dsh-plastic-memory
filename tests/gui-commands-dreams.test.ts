@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NoReviewList } from '../src/storage/no-review.ts'
@@ -813,6 +813,60 @@ describe('dreams-report', () => {
     const held = await e.checkups.claim([W])
     expect((await report(e)).runs[0]).toMatchObject({ state: 'partial', stopReason: 'failed' })
     if ('claims' in held) for (const c of held.claims) await c.release()
+  })
+
+  describe('最近一次运行跳过的', () => {
+    const items = [{ step: 'session-review', kind: 'review', target: 's1', reason: 'unknown-type' }]
+    const counts = [{ step: 'session-review', reason: 'unknown-type', n: 2 }, { step: 'tidy-memories', reason: 'basis-changed', n: 1 }]
+    const stopWith = async (e: ReturnType<typeof env>, id: string, skipped: Record<string, unknown>) => {
+      await e.dreams!.begin(W, id, NOW)
+      expect(await e.dreams!.stop(W, id, { stoppedAt: NOW + 10, reason: 'failed', entryIds: [id] }, { runId: id, entryId: id, kind: 'failed', by: 'manual', endedAt: NOW + 10, usageTokens: 0, steps: [], skipped: skipped as never })).toBe(true)
+    }
+    /** 手改梦境记录文件里这个项目那条的跳过（模拟写坏）。 */
+    async function patchSkipped(patch: Record<string, unknown>) {
+      const dir = join(root, STATE_DIR, 'dreams')
+      for (const name of await readdir(dir)) {
+        const file = join(dir, name)
+        const value = JSON.parse(await readFile(file, 'utf8')) as { id: string; lastResult?: { skipped?: object } }
+        if (value.id !== WS) continue
+        value.lastResult!.skipped = { ...value.lastResult!.skipped, ...patch }
+        await writeFile(file, JSON.stringify(value))
+      }
+    }
+
+    it('带按原因的处数：报告给这一次带上处数和按处数合计的总数（步骤没做完的不算在内），更早的运行不带', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      const memory = await seedWorkspace(e)
+      await dreamsBatchWithEdit(e, 'pd_old', memory)
+      await dreamsBatchWithDrafts(e, 'pd_run', [draftItem('d1')])
+      // 总数 5 里有两处是步骤没做完
+      await stopWith(e, 'pd_run', { items, total: 5, counts })
+      const runs = (await report(e)).runs
+      expect(runs.find(r => r.entryId === 'pd_run')?.skipped).toEqual({ total: 3, counts })
+      expect(runs.find(r => r.entryId === 'pd_old')).not.toHaveProperty('skipped')
+    })
+
+    it('旧版写的记录没有按原因的处数：只带总数', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      await dreamsBatchWithDrafts(e, 'pd_run', [draftItem('d1')])
+      await stopWith(e, 'pd_run', { items, total: 5 })
+      expect((await report(e)).runs[0]?.skipped).toEqual({ total: 5 })
+    })
+
+    it('按原因的处数写坏了：只带总数', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      await dreamsBatchWithDrafts(e, 'pd_run', [draftItem('d1')])
+      await stopWith(e, 'pd_run', { items, total: 5, counts })
+      await patchSkipped({ counts: [{ step: 'edit', reason: 'basis-changed', n: -1 }] })
+      expect((await report(e)).runs[0]?.skipped).toEqual({ total: 5 })
+    })
+
+    it('跳过的只有步骤没做完（按原因的处数为空）：不带跳过', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      await dreamsBatchWithDrafts(e, 'pd_run', [draftItem('d1')])
+      await stopWith(e, 'pd_run', { items: [{ step: 'thin-history', kind: 'step', target: 'thin-history', reason: 'layer-incomplete' }], total: 1, counts: [] })
+      expect((await report(e)).runs[0]).not.toHaveProperty('skipped')
+    })
   })
 
   describe('条目上记着的结局', () => {

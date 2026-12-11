@@ -1477,7 +1477,7 @@ export class FileTable implements MemoryTable {
       for (let round = 1; round <= INDEX_ROUNDS; round++) {
         const raw = await readIndexFiles(dir)
         const activeIds = await this.indexedIds(dir)
-        if (raw === undefined || activeIds === undefined) return { kind: 'skipped', reason: '这个目录还没有主题索引' }
+        if (raw === undefined || activeIds === undefined) return { kind: 'skipped', code: 'no-index', reason: '这个目录还没有主题索引' }
         // 按遮过密钥的索引定计划：计划里带的改前文字（曾用名、说明、整页）会存进回执
         const before = this.maskIndex(raw)
         const planned = planIndexOp(before, safe, { maxTopics: opts.maxTopics, activeIds, now: this.now() })
@@ -1509,7 +1509,7 @@ export class FileTable implements MemoryTable {
         }
         return { kind: 'applied', op: id, plan }
       }
-      return { kind: 'skipped', reason: '索引文件一直在被改，这一次没做' }
+      return { kind: 'skipped', code: 'index-busy', reason: '索引文件一直在被改，这一次没做' }
     })
   }
 

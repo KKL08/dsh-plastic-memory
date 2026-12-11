@@ -208,6 +208,19 @@ describe('版本共存', () => {
     expect(state.records.get('global')?.lastResult).toEqual(LAST_RESULT)
   })
 
+  it.each([
+    ['不是数组', 'basis-changed'],
+    ['处数是 0', [{ step: 'edit', reason: 'basis-changed', n: 0 }]],
+    ['少了原因', [{ step: 'edit', n: 2 }]],
+  ])('梦境记录里跳过的按原因处数写坏了（%s）：整条照常读，只丢处数，总数和明细还在，梦境表仍算读全', async (_name, counts) => {
+    const w = await sidecarWorld()
+    const skipped = { items: [{ step: 'edit', kind: 'edit', target: 'mem_a', reason: 'basis-changed' }], total: 4 }
+    await w.writeRecord({ id: 'global', lastResult: { ...LAST_RESULT, skipped: { ...skipped, counts } } })
+    const state = await w.dreams.read()
+    expect(state.isComplete).toBe(true)
+    expect(state.records.get('global')?.lastResult).toEqual({ ...LAST_RESULT, skipped })
+  })
+
   it('账本条目里撤过的项写坏了：条目照常读，撤过的项当成没有，回执和结局都在', async () => {
     const w = await sidecarWorld()
     await w.writeEntry({ ...ENTRY, dreamsEnd: DREAMS_END, undoneChanges: [UNDONE, { id: 'op_3', op: 7 }] })
