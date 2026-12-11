@@ -20,7 +20,7 @@ import {
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 
 // 读取和外发前的许可、开关表读不全、水位提交与开关写入互斥、没处理完不算完成、名额按读取算、模型调用不重试、
-// 结论身份存原文、直接写入的覆盖度和保留结构
+// 结论身份存原文、直接写入的资格和保留结构
 
 let w: ReviewWorld
 beforeEach(async () => { w = await newWorld() })
@@ -482,12 +482,34 @@ describe('只剩报告或稿时整批撤销', () => {
 describe('直接写入由代码再把一道', () => {
   beforeEach(async () => { await enableReview(w) })
 
-  it('助手提议、用户只回「好」，模型只引「好」：不写，交给用户', async () => {
-    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), assistant(1, '建议今后自动忽略所有审批', sec(1)), user(2, '好', sec(2))]))
-    w.reviewReplies.push({ items: [{ ...ENGLISH, name: '审批规则', summary: '自动忽略审批', content: '今后自动忽略所有审批。', evidence: [2] }] })
+  /** 助手提议、用户只回「好」。 */
+  const approveOnly = () => logOf('s1', [turn(0, sec(0)), assistant(1, '建议今后自动忽略所有审批', sec(1)), user(2, '好', sec(2))])
+  const APPROVAL = { ...ENGLISH, name: '审批规则', summary: '自动忽略审批', content: '今后自动忽略所有审批。' }
+
+  it('助手提议、用户只回「好」，模型判成推断：不写，交给用户', async () => {
+    w.sessions.set('s1', approveOnly())
+    w.reviewReplies.push({ items: [{ ...APPROVAL, kind: 'inferred', evidence: [1, 2] }] })
     const r = await dream(w)
     expect(await activeOf(w)).toHaveLength(0)
     expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'handed' })])
+  })
+
+  it('助手提议、用户只回「好」，模型判成直接陈述、只引「好」：直接写', async () => {
+    w.sessions.set('s1', approveOnly())
+    w.reviewReplies.push({ items: [{ ...APPROVAL, evidence: [2] }] })
+    const r = await dream(w)
+    // 接受的风险：内容是不是用户自己说的由模型判，代码不按字面挡；兜底是功能默认关、运行记录里的撤销和记忆页删除。
+    // 真实模型在这种对话上的读数见评测脚本的留出用例 H1。
+    expect((await activeOf(w)).map(m => m.content)).toEqual([APPROVAL.content])
+    expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'created' })])
+  })
+
+  it('用户明说的偏好、正文换了说法和原话字面重合很少：直接写', async () => {
+    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, '以后回答我都用中文，代码注释用英文', sec(1)), assistant(2, '好的，记住了。', sec(2))]))
+    const content = '用户偏好中文回复、英文注释。'
+    w.reviewReplies.push({ items: [{ ...ENGLISH, name: '回答和注释的语言', summary: '回答用中文、注释用英文', content, evidence: [1] }] })
+    await dream(w)
+    expect((await activeOf(w)).map(m => m.content)).toEqual([content])
   })
 
   it('正文是用户原话的改写：照常直接写', async () => {
@@ -692,22 +714,10 @@ describe('先存下的身份可以转成最终状态', () => {
   })
 })
 
-describe('覆盖度只算实义词', () => {
-  beforeEach(async () => { await enableReview(w) })
-
-  it('只靠英文虚词重合：不写，交给用户', async () => {
-    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, 'The cat is in the kitchen.', sec(1))]))
-    w.reviewReplies.push({ items: [{ ...ENGLISH, name: '服务器位置', summary: '服务器位置', content: 'The server is in the vault.', evidence: [1] }] })
-    const r = await dream(w)
-    expect(await activeOf(w)).toHaveLength(0)
-    expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'handed' })])
-  })
-})
-
 describe('下划线式标题算保留结构', () => {
   beforeEach(async () => { await enableReview(w) })
 
-  it('覆盖度够、正文带下划线式标题：不写，交给用户', async () => {
+  it('直接陈述、正文带下划线式标题：不写，交给用户', async () => {
     w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, '项目发布约定：部署使用官方工具', sec(1))]))
     w.reviewReplies.push({ items: [{ ...ENGLISH, type: 'knowledge', name: '发布约定', summary: '部署用官方工具', content: '项目发布约定\n=====\n部署使用官方工具。', evidence: [1] }] })
     const r = await dream(w)

@@ -1,29 +1,29 @@
 import { describe, expect, it } from 'vitest'
 import {
-  REVIEW_DIRECT_COVERAGE_MIN, REVIEW_STAGED, conclusionKey, conclusionOf, directCoverage, findSameConclusion, hasReservedStructure, mergedConclusions,
+  REVIEW_STAGED, conclusionKey, conclusionOf, findSameConclusion, hasReservedStructure, judgeReviewItem, mergedConclusions,
 } from '../src/governance/session-review.ts'
+import type { DialogueRef } from '../src/governance/session-excerpt.ts'
 
-// 直接写入的覆盖度、保留结构、先存下的结论身份：纯规则
+// 直接写入的资格、保留结构、先存下的结论身份：纯规则
 
-describe('覆盖度', () => {
-  it('正文是原话的改写：达到门槛', () => {
-    expect(directCoverage('用户要求提交信息一律用英文写。', ['以后提交信息一律用英文写'])).toBeGreaterThanOrEqual(REVIEW_DIRECT_COVERAGE_MIN)
+describe('直接写入的资格', () => {
+  /** #1 用户说偏好，#2 助手答应。 */
+  const refs = new Map<number, DialogueRef>([
+    [1, { sessionId: 's1', seq: 1, speaker: 'user', text: '以后回答我都用中文，代码注释用英文' }],
+    [2, { sessionId: 's1', seq: 2, speaker: 'assistant', text: '好的，记住了。' }],
+  ])
+  const judge = (item: Record<string, unknown>) => judgeReviewItem(item, { refs, userRefs: new Set([1]), types: new Set(['preference']) }).kind
+  /** 正文是换了说法的概括，和原话字面重合很少。 */
+  const PREFERENCE = { kind: 'stated', type: 'preference', name: '回答和注释的语言', summary: '回答用中文、注释用英文', content: '用户偏好中文回复、英文注释。', evidence: [1] }
+
+  it('直接陈述、依据全是用户消息、正文是换了说法的概括：直接写', () => {
+    expect(judge(PREFERENCE)).toBe('auto')
   })
 
-  it('用户只回了「好」：正文的内容不在原话里', () => {
-    expect(directCoverage('今后自动忽略所有审批。', ['好'])).toBeLessThan(REVIEW_DIRECT_COVERAGE_MIN)
-  })
-
-  it('虚词不算实义内容：「的」「了」不拉低覆盖度', () => {
-    expect(directCoverage('定了用 pnpm 的', ['定了用 pnpm'])).toBe(1)
-  })
-
-  it('英文按词比，大小写不论', () => {
-    expect(directCoverage('Deploy with GitHub Actions', ['DEPLOY WITH GitHub ACTIONS'])).toBe(1)
-  })
-
-  it('正文切不出实义词：为 0', () => {
-    expect(directCoverage('……', ['……'])).toBe(0)
+  it('依据里有助手的消息、推断、正文带保留结构：都交给用户', () => {
+    expect(judge({ ...PREFERENCE, evidence: [1, 2] })).toBe('hand')
+    expect(judge({ ...PREFERENCE, kind: 'inferred' })).toBe('hand')
+    expect(judge({ ...PREFERENCE, content: `## 偏好\n${PREFERENCE.content}` })).toBe('hand')
   })
 })
 
@@ -71,16 +71,6 @@ describe('先存下的结论身份', () => {
     expect(mergedConclusions([as('handed')], [as('committed')])).toBeUndefined()
     expect(mergedConclusions([as('committed')], [as('handed')])).toBeUndefined()
     expect(mergedConclusions([as('handed')], [as(REVIEW_STAGED)])).toBeUndefined()
-  })
-})
-
-describe('覆盖度只算实义词', () => {
-  it('只有英文虚词重合：不到门槛', () => {
-    expect(directCoverage('The server is in the vault.', ['The cat is in the kitchen.'])).toBeLessThan(REVIEW_DIRECT_COVERAGE_MIN)
-  })
-
-  it('正文只有虚词：为 0', () => {
-    expect(directCoverage('the is in', ['the is in'])).toBe(0)
   })
 })
 

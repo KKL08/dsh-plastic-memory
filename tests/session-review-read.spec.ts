@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DIALOGUE_CLIPPED_MARK } from '../src/governance/session-excerpt.ts'
-import { REVIEW_BATCH_CHARS, REVIEW_BATCH_MESSAGES, REVIEW_MESSAGE_CLIP, REVIEW_SESSIONS_PER_RUN, REVIEW_SYSTEM_PROMPT } from '../src/governance/session-review.ts'
+import { createHash } from 'node:crypto'
+import { REVIEW_BATCH_CHARS, REVIEW_BATCH_MESSAGES, REVIEW_MESSAGE_CLIP, REVIEW_SESSIONS_PER_RUN, reviewSystemPrompt } from '../src/governance/session-review.ts'
+import { GENERAL_SCENE } from '../src/contract-codes.ts'
+import { BUILTIN_TYPES, buildTypeRegistry } from '../src/type-registry.ts'
 import { formatValidity } from '../src/validity.ts'
 import { DECISION_ALTERNATIVES_MARKS, DECISION_BASIS_MARKS } from '../src/governance/drill-down.ts'
 import type { RawEvent } from '../src/session-log.ts'
@@ -117,14 +120,17 @@ describe('进提示词的消息', () => {
   })
 })
 
+/** 测试世界的场景（通用五类）下找结论的系统提示词：测试世界的模型替身按它认出找结论的调用。 */
+const GENERAL_PROMPT = reviewSystemPrompt(BUILTIN_TYPES)
+
 describe('消息时间和相对时间', () => {
   it('每条编号消息带上它的时间，系统提示词说明时间在哪、要求把相对时间换成具体日期', async () => {
     await dream(w)
     const prompt = dialogueOf(w)
     expect(prompt).toContain(`[#1] [${formatValidity(sec(1))}] 用户：${SAY_ENGLISH}`)
     expect(prompt).toContain(`[#3] [${formatValidity(sec(11))}] 用户：${SAY_PNPM}`)
-    expect(REVIEW_SYSTEM_PROMPT).toContain('后面是消息时间、说话人和原文')
-    expect(REVIEW_SYSTEM_PROMPT).toContain('原话里的相对时间（「上周」「明天」）按那条消息的时间换成具体日期；确定不了具体日期的保留原来的精度。')
+    expect(GENERAL_PROMPT).toContain('后面是消息时间、说话人和原文')
+    expect(GENERAL_PROMPT).toContain('原话里的相对时间（「上周」「明天」）按那条消息的时间换成具体日期；确定不了具体日期的保留原来的精度。')
   })
 
   it('可用类型只给类型名、中文名和什么时候记，正文写法用一句通用要求交代', async () => {
@@ -132,11 +138,38 @@ describe('消息时间和相对时间', () => {
     const types = JSON.parse(w.reviewPrompts[0]!.split('\n')[1]!) as Array<Record<string, unknown>>
     expect(types.length).toBeGreaterThan(0)
     for (const t of types) expect(Object.keys(t).sort()).toEqual(['label', 'name', 'whenToSave'])
-    expect(REVIEW_SYSTEM_PROMPT).toContain('content 用第三人称陈述句写，结论在前，原因、依据接在句号后面')
+    expect(GENERAL_PROMPT).toContain('content 只写这件事本身（结论，以及对话里给的原因），用第三人称陈述句')
+  })
+})
+
+describe('找结论的系统提示词', () => {
+  const sceneTypes = (template: string) => buildTypeRegistry({ template, customTypes: {} }).all()
+  const sha1 = (text: string) => createHash('sha1').update(text).digest('hex')
+  const DECISION_CLAUSE = `type 是 decision 时先写谁决定了什么；对话里给了决定的理由、没选的方案及原因时，分别接「${DECISION_BASIS_MARKS[0]}」（决定的理由）「${DECISION_ALTERNATIVES_MARKS[0]}」`
+
+  it('场景里没有决定类型：不出现决定类的写法', () => {
+    for (const system of [reviewSystemPrompt(sceneTypes(GENERAL_SCENE)), reviewSystemPrompt(sceneTypes('coding'))]) {
+      expect(system).not.toContain('decision')
+      expect(system).toContain('提到用户时写「用户」；tags 可选')
+    }
   })
 
-  it('决定类正文用下钻认得的「依据：」「没选的方案：」标记', () => {
-    expect(REVIEW_SYSTEM_PROMPT).toContain(`分别接「${DECISION_BASIS_MARKS[0]}」「${DECISION_ALTERNATIVES_MARKS[0]}」`)
+  it('场景里有决定类型：给出决定类的写法，带下钻认得的「依据：」「没选的方案：」标记', () => {
+    expect(reviewSystemPrompt(sceneTypes('office'))).toContain(`提到用户时写「用户」；${DECISION_CLAUSE}；tags 可选`)
+  })
+
+  it('交代值不值得补的四问、谁说的两种来历，助手只是答应、复述的消息不算出处', () => {
+    const system = reviewSystemPrompt(sceneTypes(GENERAL_SCENE))
+    for (const question of ['1. 以后的会话看不到这段对话时，还会需要它吗？', '2. 它长期成立吗？', '3. 用户定下来了吗？', '4. 它是新的吗？']) expect(system).toContain(question)
+    expect(system).toContain('- stated：结论的内容是用户用自己的话说出来、表明自己态度的。')
+    expect(system).toContain('- inferred：结论的内容出自别处：出自助手（助手提议、总结、给方案，用户回「好」「可以」「照这个做」）')
+    expect(system).toContain('助手只是答应、复述的消息不算出处。')
+  })
+
+  it('生成出的提示词和定稿逐字一致：通用、编码场景一份，办公场景一份', () => {
+    expect(sha1(reviewSystemPrompt(sceneTypes(GENERAL_SCENE)))).toBe('6eed23fc8525bcf4e72c65ffe601b7781f07299a')
+    expect(sha1(reviewSystemPrompt(sceneTypes('coding')))).toBe('6eed23fc8525bcf4e72c65ffe601b7781f07299a')
+    expect(sha1(reviewSystemPrompt(sceneTypes('office')))).toBe('cff16d0e92b451dd17add8451d5e437d777d4a11')
   })
 })
 
