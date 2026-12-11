@@ -25,7 +25,7 @@ it('按实际规则和副本填写身份，忽略自由出处且截到120字', (
   const prompt = instructionPrompt(input)!
   const [finding] = parseSemanticFindings(raw({ rule: 'R1', baselineRef: '伪造' }), new Set(['m']), { targets: prompt.targets, scopes: new Map([['m', '/p']]) })!
   expect(finding).toMatchObject({ memoryScope: '/p', baselineTarget: { layer: '/p', file: 'AGENTS.md', ruleId: input.files[0]!.rules[0]!.ruleId } })
-  expect(finding!.baselineRef).toBe(`AGENTS.md：${'长'.repeat(200)}`.slice(0, 120))
+  expect(finding!.baselineRef).toBe(`AGENTS.md：${'长'.repeat(109)}…`)
 })
 
 it('遮盖后相同但原文身份变了使缓存失效，宿主渲染文本变了不影响', () => {
@@ -96,7 +96,7 @@ it('出处按120个字符截取，补充平面字符不留下半个代理项', (
   const prompt = instructionPrompt(instructionFixture('😀'.repeat(200)))!
   const [finding] = parseSemanticFindings(raw({ rule: 'R1' }), new Set(['m']), { targets: prompt.targets, scopes: new Map([['m', 'global']]) })!
   expect(Array.from(finding!.baselineRef!)).toHaveLength(120)
-  expect(finding!.baselineRef).toBe(Array.from(`AGENTS.md：${'😀'.repeat(200)}`).slice(0, 120).join(''))
+  expect(finding!.baselineRef).toBe(`AGENTS.md：${'😀'.repeat(109)}…`)
 })
 
 it('横向发现保留原有出处校验，不额外校验只用于纵向的规则字段', () => {

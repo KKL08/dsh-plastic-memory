@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { instructionFixture, instructionPromptFixture } from './helpers/instructions.ts'
 import { instructionPrompt, prepareInstructionFiles } from '../src/governance/instructions.ts'
-import { buildSemanticPrompt as buildRulePrompt, parseSemanticFindings, runSemanticScan, planSemanticBatches, reportedTokens, semanticMemoryLine, SEMANTIC_BATCH_TOKEN_BUDGET } from '../src/governance/semantic-scan.ts'
+import { buildSemanticPrompt as buildRulePrompt, findingKey, parseSemanticFindings, runSemanticScan, planSemanticBatches, reportedTokens, semanticMemoryLine, SEMANTIC_BATCH_TOKEN_BUDGET } from '../src/governance/semantic-scan.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { SOURCE_CHECK_SYSTEM_PROMPT } from '../src/tools/finding-sources.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
+import { PendingDecisionsStore } from '../src/governance/decisions.ts'
+import type { Finding, PendingDecision } from '../src/governance/schema.ts'
+import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 
 const buildSemanticPrompt = (records: MemoryRecord[], baseline: readonly string[] | null, ...rest: [project?: string, versions?: Parameters<typeof buildRulePrompt>[3]]) =>
   buildRulePrompt(records, baseline === null ? null : instructionPromptFixture(baseline), ...rest)
@@ -163,6 +166,38 @@ describe('parseSemanticFindings', () => {
       findings: [{ type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', baselineRef: 'AGENTS.md：包管理', summary: 's', suggestedAction: 'a' }],
     })
     expect(parseSemanticFindings(raw, known, context('包管理'))![0].baselineRef).toBe('AGENTS.md：包管理')
+  })
+
+  // 「AGENTS.md：」占 10 个码点；规则里用代理对字符（一个码点、两个 UTF-16 单元）验证按码点计。
+  const verticalOn = (ruleText: string) => parseSemanticFindings(JSON.stringify({
+    findings: [{ type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', summary: 's', suggestedAction: 'a' }],
+  }), known, context(ruleText))![0].baselineRef!
+
+  it('出处正好 120 个码点：原样，末尾不加「…」', () => {
+    const ruleText = '规𠀀'.repeat(55)
+    expect(verticalOn(ruleText)).toBe(`AGENTS.md：${ruleText}`)
+  })
+
+  it('出处 121 个码点：截到前 119 个码点接「…」，总长 120，不拆代理对', () => {
+    const ref = verticalOn(`${'规𠀀'.repeat(55)}则`)
+    expect(ref).toBe(`AGENTS.md：${'规𠀀'.repeat(54)}规…`)
+    expect([...ref]).toHaveLength(120)
+  })
+
+  it('账本里已有的出处不带「…」、这次解析出的带「…」：同一条规则的发现身份相同，再报仍是原来那条，只换措辞', async () => {
+    const raw = JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_a'], rule: 'R1', summary: '再报', suggestedAction: 'a' }] })
+    const [now] = parseSemanticFindings(raw, known, context(`${'规𠀀'.repeat(55)}则`))!
+    // 账本里已有的出处：同一条规则的前 120 个码点，末尾没有「…」。
+    const before = { ...now!, baselineRef: `AGENTS.md：${'规𠀀'.repeat(55)}` }
+    expect(findingKey(now!)).toBe(findingKey(before))
+
+    const store = new PendingDecisionsStore(new InMemoryKvTable<PendingDecision>())
+    const report = (f: Finding, summary: string, at: number) =>
+      store.upsert({ memoryIds: f.memoryIds, baselineRef: f.baselineRef!, baselineTarget: f.baselineTarget!, summary, workspaces: ['global'], fingerprint: 'fp' }, at)
+    const first = await report(before, '首报', 1)
+    const again = await report(now!, '再报', 2)
+    expect(again).toMatchObject({ created: false, entry: { id: first.entry.id, baselineRef: now!.baselineRef, summary: '再报' } })
+    expect(await store.list()).toHaveLength(1)
   })
 
   it('模型在说明里引用的密钥（两级）换成占位：这些文字会进待决账本、体检缓存和工具输出', () => {

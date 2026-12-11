@@ -213,6 +213,18 @@ export function planSemanticBatches(records: MemoryRecord[], budget = SEMANTIC_B
 /** 模型写的说明可能引用记忆里的密钥，会进待决账本、体检缓存与工具输出：两级都遮。 */
 const maskText = (text: string) => maskSecrets(text, { severity: 'suspected' })
 
+/** 规则出处（baselineRef）最多几个码点：卡上一行认得出是哪一句；和卡上快照文字的上限一致，ruleQuote 去掉前缀后快照不会再截一次。 */
+const BASELINE_REF_MAX = 120
+
+/**
+ * 规则出处：「文件名：规则原文」整理（instructionText）后超过上限时截到前 119 个码点接「…」，总长仍是 120，卡上看得出原文更长；
+ * 不超过的原样。整理之后只截不再改写：ruleQuote 按 instructionText(file) 加冒号比前缀，前缀必须保持整理后的原样。
+ */
+function baselineRefOf(target: InstructionTarget): string {
+  const chars = Array.from(instructionText(`${target.source.file}：${target.rule.text}`))
+  return chars.length > BASELINE_REF_MAX ? `${chars.slice(0, BASELINE_REF_MAX - 1).join('')}…` : chars.join('')
+}
+
 /**
  * 给用户看的文字里模型仍写了记忆 id 的，换成「名称」（连同两侧各一个空格，引号已经隔开）：一次替换，长 id 先匹配（id 互为前缀时不错换）。
  * 体检说明和「整理所选」的计划共用；名称由调用方先遮好密钥。
@@ -253,7 +265,7 @@ export function parseSemanticFindings(raw: string, knownIds: Set<string>, contex
     const isVertical = memoryIds.length === 1 && (type === 'conflict' || type === 'exception' || type === 'redundancy')
     const target = isVertical ? context?.targets.find(t => t.id === f.rule) : undefined
     if (isVertical && target === undefined) continue
-    const baselineRef = target === undefined ? undefined : Array.from(instructionText(`${target.source.file}：${target.rule.text}`)).slice(0, 120).join('')
+    const baselineRef = target === undefined ? undefined : baselineRefOf(target)
     const hasBaselineRef = typeof f.baselineRef === 'string' && f.baselineRef.length > 0
     if (type === 'missed-change' && (memoryIds.length !== 2 || hasBaselineRef)) continue
     if ((type === 'conflict' || type === 'exception') && !isVertical && (memoryIds.length !== 2 || hasBaselineRef)) continue
