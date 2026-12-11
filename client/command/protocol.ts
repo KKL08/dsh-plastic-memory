@@ -114,6 +114,8 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode, undoBlock?: Undo
   if ((code === 'stale' || code === 'not-found') && isTidyCommand(command)) return 'library.batch.stale'
   // 改梦境的稿：稿刚被采纳、忽略、整批撤销，或稿、细化的目标不在了
   if ((code === 'stale' || code === 'not-found') && command.cmd === 'draft-edit' && command.dreamDraft !== undefined) return 'dreams.drafts.draftChanged'
+  // 改梦境的稿：稿所在的运行记录读不出，或补回稿内容不完整
+  if (code === 'failed' && command.cmd === 'draft-edit' && command.dreamDraft !== undefined) return 'dreams.drafts.unreadable'
   switch (code) {
     case 'stale':
       return command.cmd === 'undo' && command.operationId !== undefined ? 'pending.ruleEdit.undoStale'

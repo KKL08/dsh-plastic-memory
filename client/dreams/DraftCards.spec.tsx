@@ -1120,6 +1120,23 @@ describe('采纳、其他处理和稿名行尾的「忽略」叉', () => {
     })
   }
 
+  const unreadableCases = [
+    ['zh', zh, '这份稿读不出或内容不完整，没有交给模型。'],
+    ['en', en, "This draft couldn't be read or is incomplete, so it wasn't sent to the model."],
+  ] as const
+  for (const [locale, words, expected] of unreadableCases) {
+    it(`生成回 failed（${locale}）：面板写本地的「读不出或内容不完整」，不露服务端原话`, async () => {
+      const raw = '服务端的中文原话'
+      renderDreams({ locale, report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' }, respond: c => (c.cmd === 'draft-edit' ? { ok: false, cmd: 'draft-edit', code: 'failed', detail: raw } : undefined) })
+      await screen.findByRole('article')
+      fireEvent.click(within(card()).getByRole('button', { name: words['pending.unified.other'] }))
+      fireEvent.change(within(card()).getByRole('textbox', { name: words['dreams.drafts.ask'] }), { target: { value: '补上标题长度' } })
+      await act(async () => { fireEvent.click(within(card()).getByRole('button', { name: words['pending.unified.handOff'] })) })
+      await waitFor(() => { expect(card()).toHaveTextContent(expected) })
+      expect(card()).not.toHaveTextContent(raw)
+    })
+  }
+
   it('生成回别的错误：照公共件的文案', async () => {
     renderDreams({ report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' }, respond: c => (c.cmd === 'draft-edit' ? { ok: false, cmd: 'draft-edit', code: 'llm-invalid-output', detail: 'x' } : undefined) })
     await screen.findByRole('article')

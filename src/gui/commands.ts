@@ -369,7 +369,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
 const DREAM_DRAFT_CODES: Record<'failed' | 'gone' | 'stale', GuiErrorCode> = { failed: 'failed', gone: 'not-found', stale: 'stale' }
 /** 同上几种的原话：界面对 not-found、stale 有自己的说法，原话给模型读到时看。 */
 const DREAM_DRAFT_DETAILS: Record<'failed' | 'gone' | 'stale', string> = {
-  failed: '这份稿所在的运行记录读不出，没有交给模型',
+  failed: '这份稿读不出或内容不完整，没有交给模型',
   gone: '这份稿或它所在的运行记录已经不在，没有交给模型',
   stale: '这份稿已经处理过，或所在的运行整次撤销了，没有交给模型',
 }

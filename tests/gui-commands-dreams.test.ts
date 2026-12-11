@@ -659,7 +659,7 @@ describe('draft-edit 拿梦境的稿作原记忆', () => {
     await writeFile(join(root, STATE_DIR, 'pending', 'pd_bad.json'), '{坏的')
     const detailOf = async (ref: { decisionId: string; itemId: string; source?: 'review' | 'drill' }) => err(await e.run(editOf(ref))).detail ?? ''
     const failed = await detailOf({ decisionId: 'pd_bad', itemId: 'x' })
-    expect(failed).toBe('这份稿所在的运行记录读不出，没有交给模型')
+    expect(failed).toBe('这份稿读不出或内容不完整，没有交给模型')
     for (const ref of [{ decisionId: 'pd_bad', itemId: 'x' }, { decisionId: 'pd_bad', itemId: 'x', source: 'drill' as const }]) {
       const detail = await detailOf(ref)
       expect(detail).not.toContain('failed')
