@@ -8,7 +8,10 @@ import { NoReviewList } from '../src/storage/no-review.ts'
 import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
-import type { MemorySnapshot } from '../src/governance/schema.ts'
+import { PendingDecisionsStore } from '../src/governance/decisions.ts'
+import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
+import { executeUndo } from '../src/tools/undo.ts'
+import { noInstructions } from './helpers/instructions.ts'
 import { executeSave, renderSaveResult, type SaveArgs, type SaveContext, type SaveToolDeps } from '../src/tools/save.ts'
 import { executeSource, renderSourceResult } from '../src/tools/source.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
@@ -93,7 +96,7 @@ const SESSIONS = [
   { id: 'O', cwd: '/other', isSubagent: false, isLive: false },
 ]
 
-function setup(options: { context?: SaveContext; logs?: Record<string, SessionLog | null>; now?: number } = {}) {
+function setup(options: { context?: SaveContext; logs?: Record<string, SessionLog | null>; now?: number; hasLedger?: boolean } = {}) {
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   const logs: Record<string, SessionLog | null> = { A: logA(), B: logB(), ...options.logs }
   const context = options.context ?? CONTEXT
@@ -104,8 +107,10 @@ function setup(options: { context?: SaveContext; logs?: Record<string, SessionLo
     sessionTitleOf: async () => undefined,
   }
   const noReview = new NoReviewList(dir)
+  // 账本只给撤销的用例：接上它，改写会多记一笔撤销记录
+  const decisions = options.hasLedger === true ? new PendingDecisionsStore(new InMemoryKvTable<PendingDecision>()) : undefined
   const deps = {
-    store, registry, host, noReview,
+    store, registry, host, noReview, decisions,
     snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()),
     workspaceOf: async (cwd: string | undefined) => cwd,
     dialogueStore: db as DialogueRecordStore | undefined,
@@ -115,7 +120,10 @@ function setup(options: { context?: SaveContext; logs?: Record<string, SessionLo
   const sourceDeps = { store, host, noReview, workspaceOf: deps.workspaceOf, dialogueStore: db, isDialogueEnabled: () => true }
   const save = (args: SaveArgs) => executeSave(args, fakeExec(), deps)
   const source = (args: { memoryId: string; anchor?: number }) => executeSource(args, { workspacePath: context.workspacePath, session: context.session, ...(context.delegation ? { delegation: context.delegation } : {}) }, sourceDeps)
-  return { store, host, noReview, deps, save, source }
+  const undo = (decisionId: string) => executeUndo({ decisionId }, { workspacePath: context.workspacePath }, {
+    store, decisions: decisions!, snapshots: deps.snapshots, ignores: { unignoreIfSame: async () => false }, instructions: noInstructions,
+  })
+  return { store, host, noReview, deps, save, source, undo }
 }
 
 const create = (extra: Partial<SaveArgs> = {}): SaveArgs => ({
@@ -360,12 +368,14 @@ describe('核对 messageRef：按顺序，前一步不过就停，核不过整�
     await expectRejected(setup({ logs: { B: shifted } }), create({ messageRef: 'B#47' }), 'message-ref-invalid', NOT_MATCHING)
   })
 
-  it.each([
-    ['本插件工具的结果', 'B#45'],
-    ['配不到调用的工具结果', 'B#46'],
-  ])('引用%s：拒绝，原因说换成对话里的原话', async (_, messageRef) => {
+  it('引用本插件工具的结果：对话记录库不收它，按对不上拒绝', async () => {
     ingest([logA(), logB()])
-    await expectRejected(setup(), create({ messageRef }), 'message-ref-invalid', '这条工具结果来自记忆工具本身或认不出来源，换成对话里的原话')
+    await expectRejected(setup(), create({ messageRef: 'B#45' }), 'message-ref-invalid', NOT_MATCHING)
+  })
+
+  it('引用配不到调用的工具结果：拒绝，原因说换成对话里的原话', async () => {
+    ingest([logA(), logB()])
+    await expectRejected(setup(), create({ messageRef: 'B#46' }), 'message-ref-invalid', '这条工具结果来自记忆工具本身或认不出来源，换成对话里的原话')
   })
 
   it.each([
@@ -623,6 +633,49 @@ describe('补证、封顶、状态变化', () => {
     const text = renderSourceResult(await f.source({ memoryId: before.id }))
     expect(text).toMatch(/2\. .*会话 A（历史版本）/)
     expect(text).toMatch(/3\. .*会话 B 原话出处 B#47（历史版本）/)
+  })
+})
+
+describe('撤销', () => {
+  for (const change of ['correct', 'state-change'] as const) {
+    it(`撤销一次带 messageRef 的改写（${change}）：原话出处随这次改动一起撤掉，记忆和出处回查都回到改前`, async () => {
+      ingest([logA(), logB()])
+      const f = setup({ hasLedger: true })
+      const before = await saved(await f.save(create()))
+      const after = await saved(await f.save({ action: 'update', id: before.id, change, changeReason: '换端口', sourceMode: 'user-explicit', edits: [{ oldString: '3000', newString: '8080' }], messageRef: 'B#47' }))
+      expect(after.sourceTrail).toContainEqual(expect.objectContaining({ sessionId: 'B', kind: 'quote' }))
+      const entries = (await f.deps.decisions!.listSettled()).filter(d => d.kind === 'rewrite')
+      expect(entries).toHaveLength(1)
+      expect((await f.undo(entries[0]!.id)).kind).toBe('undone')
+      const now = (await f.store.get(before.id, { workspacePath: '/proj' }))!
+      expect({ content: now.content, source: now.source, sourceTrail: now.sourceTrail }).toEqual({ content: before.content, source: before.source, sourceTrail: before.sourceTrail })
+      const result = await f.source({ memoryId: before.id })
+      if (result.kind !== 'ok') throw new Error(renderSourceResult(result))
+      expect(result.anchors.map(a => [a.sessionId, a.quoteRef])).toEqual([['A', undefined]])
+    })
+  }
+})
+
+describe('撤销替代', () => {
+  // 有意的行为：替代的撤销只让旧的那条回到在用，不撤新建那一步，新记录和它的原话出处都留着
+  it('撤销一次带 messageRef 并替代旧记忆的新建：旧记忆回到替代前；新记录不撤，仍在用、原话出处 B 还在', async () => {
+    ingest([logA(), logB()])
+    const f = setup({ hasLedger: true })
+    const old = await saved(await f.save(create({ name: '旧端口', content: '项目的服务原先跑在 8080。', summary: '旧端口 8080' })))
+    const newer = await saved(await f.save(create({ supersedes: [old.id], messageRef: 'B#47' })))
+    expect((await f.store.get(old.id, { workspacePath: '/proj' }))!.status).toBe('superseded')
+    const entries = (await f.deps.decisions!.listSettled()).filter(d => d.kind === 'supersede')
+    expect(entries).toHaveLength(1)
+    expect((await f.undo(entries[0]!.id)).kind).toBe('undone')
+    const restored = (await f.store.get(old.id, { workspacePath: '/proj' }))!
+    expect({ status: restored.status, content: restored.content, source: restored.source, sourceTrail: restored.sourceTrail })
+      .toEqual({ status: 'active', content: old.content, source: old.source, sourceTrail: old.sourceTrail })
+    const kept = (await f.store.get(newer.id, { workspacePath: '/proj' }))!
+    expect(kept.status).toBe('active')
+    expect(kept.sourceTrail).toContainEqual(expect.objectContaining({ sessionId: 'B', eventRange: [40, 47], kind: 'quote' }))
+    const result = await f.source({ memoryId: newer.id })
+    if (result.kind !== 'ok') throw new Error(renderSourceResult(result))
+    expect(result.anchors.map(a => [a.sessionId, a.quoteRef])).toEqual([['A', undefined], ['B', 'B#47']])
   })
 })
 

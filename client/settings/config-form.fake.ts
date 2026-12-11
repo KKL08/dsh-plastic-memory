@@ -43,7 +43,7 @@ export const DEFAULT_SECTION = {
   },
   removedPresetTypes: [], builtinDecayDays: {},
   governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200000 }, relatedRecheck: false },
-  search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false },
+  search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
   retention: { days: 14 },
   history: { mergeWindowMinutes: 60, retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 },
   brewingDreams: {

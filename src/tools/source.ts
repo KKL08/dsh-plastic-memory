@@ -12,6 +12,7 @@ import { formatValidity } from '../validity.ts'
 import type { HostSession } from './host-session.ts'
 import { DialogueStoreUnavailable, type DialogueGeneration, type DialogueRecordStore, type DialogueSegmentRecord } from '../storage/dialogue-records.ts'
 import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK, type MessageRef } from '../search/dialogue-format.ts'
+import { fenceAt } from '../search/segments.ts'
 import { injectionText } from '../index-line.ts'
 import { anchorReadPolicy, sessionFacts, sessionTable, sessionReadPolicy } from './session-access.ts'
 
@@ -155,7 +156,7 @@ const pageSize = (window: number | undefined) => Math.min(Math.max(window ?? WIN
 export function readingGuide(reading: Reading, args: Pick<SourceArgs, 'messageRef' | 'anchor'>): string {
   const target = args.messageRef !== undefined ? 'messageRef' : args.anchor !== undefined ? 'memoryId、anchor' : 'memoryId'
   switch (reading) {
-    case 'find': return `按关键词找带 ${target}、mode: find 和 query，include 可以照带；接着找时再带上次结果给的 after: cursor`
+    case 'find': return `按关键词找带 ${target}、mode: find 和 query，window、include 可以照带；接着找时再带上次结果给的 after: cursor`
     case 'page': return `翻页带 ${target} 和结果里给的 cursor，window、include 可以照带`
     case 'continue': return '接着读带 messageRef 和 offset，window、include 可以照带'
     case 'window': return `开窗带 ${target}，window、include 可以照带`
@@ -164,7 +165,7 @@ export function readingGuide(reading: Reading, args: Pick<SourceArgs, 'messageRe
 
 /**
  * 只放行带不带结果都一样的参数（照提示「其余参数照这次的带上」顺手留下的）：
- * 接着读时的 window、mode: window、include，翻页时的 mode: window。
+ * 接着读时的 window、mode: window、include，翻页时的 mode: window，按关键词找时的 window（命中条数固定，不读它）。
  * 表达另一种读法或另一个位置的参数会让返回的不是模型想要的，拒绝，并写出这种读法完整该带哪几个参数。
  * 按下面的顺序一次只报一条：照组合冲突的说明重发后，值不合法的参数（如超长的 query）还会再拒一次。
  */
@@ -185,7 +186,6 @@ function invalidArgs(args: SourceArgs): string | undefined {
   if (args.query !== undefined && reading !== 'find') return `query 是按关键词找用的。${find}；${readingGuide(reading, args)}`
   if (args.mode === 'page' && args.cursor === undefined) return readingGuide('page', args)
   if (args.cursor !== undefined && !/^(before|after):[0-9]+$/.test(args.cursor)) return 'cursor 取上一次返回末尾给出的值'
-  if (args.window !== undefined && reading === 'find') return `按关键词找不用 window，一次最多给 ${FIND_HIT_CAP} 处。${find}`
   if (reading === 'find' && args.cursor?.startsWith('before:')) return `按关键词找只能往后接着找。${find}`
   return undefined
 }
@@ -324,11 +324,45 @@ function cutEnd(text: string, end: number): number {
   return isSplit ? end - 1 : end
 }
 
-function truncateSourceText(text: string, isSelected: boolean): string {
+/**
+ * 起点切在围栏代码块里时补的开栏：单独占一行，接在消息头或「…」之后先换行。
+ * 开栏要从行首起才算开栏，和消息头挤在一行时原文里的收栏反而会被当成开栏。
+ * 起点落在以 ``` 或 ~~~ 开头的行中间时，按读完这一整行之后在不在围栏里定：开栏行补，收栏行和行内代码不补。
+ * 接着读（atLineStart）时剩下那截直接落在行首：标记行中间又不补开栏，就在它前面加「…」，免得长收栏剩下的几个反引号被当成开栏；节选前面本来就有「…」。
+ */
+function reopenFence(text: string, start: number, atLineStart = false): string {
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1
+  const lineEnd = text.indexOf('\n', start)
+  const isMarkerLine = start > lineStart && /^(`{3,}|~{3,})/.test(text.slice(lineStart))
+  const fence = fenceAt(text, isMarkerLine ? (lineEnd < 0 ? text.length : lineEnd + 1) : start)
+  if (fence !== undefined) return `\n${fence}\n`
+  return atLineStart && isMarkerLine ? '…' : ''
+}
+
+/**
+ * 终点切在消息中间：接「…」；切在围栏代码块里时再另起一行补收栏，后面的消息行不会被吞进代码块。
+ * 按输出的样子判：切下的文字接上「…」之后还在不在围栏里，切在收栏行尾时「```…」收不了尾。
+ */
+function cutTail(text: string, end: number): string {
+  const fence = fenceAt(`${text.slice(0, end)}…`, end + 1)
+  return fence === undefined ? '…' : `…\n${fence}`
+}
+
+/**
+ * 指定消息没给全时放在引用块外的一行：共几字、这次给的是哪一段、怎样接着读。
+ * 放在引用块外，正文里写着同样字样的文字冒充不了它；「指定消息」和正文里的标记同名，对得上是哪一条。
+ */
+function selectedMessageNote(total: number, start: number, end: number): string {
+  const position = `指定消息共 ${total} 字，这次给的是第 ${start}–${end} 字`
+  return end < total ? `（${position}；${continueHint(end)}）` : `（${position}，已到末尾）`
+}
+
+/** 按上限截一条消息：切点只留「…」（切在围栏里补收栏）；截的是指定消息时另交回引用块外的说明。 */
+function truncateSourceText(text: string, isSelected: boolean): { text: string; note?: string } {
   const cap = isSelected ? MESSAGE_REF_TEXT_CAP : TEXT_CAP
-  if (text.length <= cap) return text
+  if (text.length <= cap) return { text }
   const end = cutEnd(text, cap)
-  return text.slice(0, end) + (isSelected ? `（已截断，共 ${text.length} 字；${continueHint(end)}）` : '…')
+  return { text: text.slice(0, end) + cutTail(text, end), ...(isSelected ? { note: selectedMessageNote(text.length, 0, end) } : {}) }
 }
 
 function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], requested: [number, number], options: {
@@ -341,14 +375,19 @@ function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], re
   const range: [number, number] = given.length ? [given[0]!.seq, given.at(-1)!.seq] : requested
   // 翻页和追溯按可读条数截取，计数仍包含首尾之间略过的结构事件。
   const total = selected.length === 0 || countMode === 'selected' ? selected.length : events.filter(e => e.seq >= range[0] && e.seq <= range[1]).length
+  const notes: string[] = []
   const lines = given.map(e => {
     let text = e.text!.text
     if (find && text.length > TEXT_CAP) {
       const hit = text.toLowerCase().indexOf(find.query.toLowerCase())
       const start = Math.max(0, hit - Math.floor((TEXT_CAP - find.query.length - 2) / 2))
       const end = Math.min(text.length, start + TEXT_CAP - 2)
-      text = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-    } else text = truncateSourceText(text, e.seq === markSeq)
+      text = `${start > 0 ? '…' + reopenFence(text, start) : ''}${text.slice(start, end)}${end < text.length ? cutTail(text, end) : ''}`
+    } else {
+      const cut = truncateSourceText(text, e.seq === markSeq)
+      text = cut.text
+      if (cut.note !== undefined) notes.push(cut.note)
+    }
     return `${e.seq === markSeq ? MESSAGE_REF_MARK : ''}- [${e.seq}] ${e.text!.role}: ${text}`
   })
   const cursors: { before?: string; after?: string } = {}
@@ -358,7 +397,7 @@ function renderPage(loaded: LoadedSession, selected: LoadedSession['events'], re
     if (readable.some(e => e.seq < range[0])) cursors.before = `before:${range[0]}`
     if (readable.some(e => e.seq > range[1])) cursors.after = `after:${range[1]}`
   }
-  return { range, counts: { total, given: given.length, skipped: total - given.length }, lines, cursors }
+  return { range, counts: { total, given: given.length, skipped: total - given.length }, lines, cursors, notes }
 }
 
 /** 读取、筛选与渲染只用一次读取所得的日志；同一调用内复用父子会话的读取结果。 */
@@ -568,12 +607,11 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
       const total = message.text.length
       if (offset >= total) return { kind: 'rejected', messageRef, code: 'invalid-args', reason: `offset 超过了这条消息的长度（共 ${total} 字）；从头读用不带 offset 的同一个 messageRef` }
       const end = cutEnd(message.text, Math.min(offset + MESSAGE_REF_TEXT_CAP, total))
-      const position = `这条消息共 ${total} 字，这次给的是第 ${offset}–${end} 字`
-      const note = end < total ? `（${position}；${continueHint(end)}）` : `（${position}，已到末尾）`
+      const body = `${reopenFence(message.text, offset, true)}${message.text.slice(offset, end)}${end < total ? cutTail(message.text, end) : ''}`
       return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId,
         session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
         range: [target.seq, target.seq], counts: { total: 1, given: 1, skipped: 0 },
-        lines: [`${MESSAGE_REF_MARK}- [${target.seq}] ${message.role}: ${message.text.slice(offset, end)}${note}`] }
+        lines: [`${MESSAGE_REF_MARK}- [${target.seq}] ${message.role}: ${body}`], notes: [selectedMessageNote(total, offset, end)] }
     }
     if (args.window !== undefined || args.mode !== undefined || args.cursor !== undefined || args.query !== undefined || args.include === 'all') {
       const loaded = await loadSessionEvents(target.sessionId, args.include, deps.host)
@@ -603,7 +641,7 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
       const page = renderPage(loaded, selected, requested, { find, withCursors: true, countMode: reading === 'page' ? 'range' : 'selected', markSeq: reading === 'window' ? target.seq : undefined })
       return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId,
         session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
-        ...page, notes, ...(find ? { find } : {}) }
+        ...page, notes: [...notes, ...page.notes], ...(find ? { find } : {}) }
     }
     const { gen } = current.read
     const includeTools = deps.dialogueToolResults?.() ?? false
@@ -631,17 +669,19 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
       if (message) message.text += row.text
       else messages.set(row.seq, { ...row })
     }
+    const notes: string[] = []
     const lines = [...messages.values()].map(message => {
       const isSelected = message.seq === target.seq
-      const text = truncateSourceText(message.text, isSelected)
-      return (isSelected ? MESSAGE_REF_MARK : '') + renderDialogueLine({ speaker: message.speaker as DialogueSpeaker, at: message.at, text })
+      const cut = truncateSourceText(message.text, isSelected)
+      if (cut.note !== undefined) notes.push(cut.note)
+      return (isSelected ? MESSAGE_REF_MARK : '') + renderDialogueLine({ speaker: message.speaker as DialogueSpeaker, at: message.at, text: cut.text })
     })
     const cursors: { before?: string; after?: string } = {}
     if (turns[index - 2]) cursors.before = `before:${segments[0]!.seq}`
     if (turns[index + 2]) cursors.after = `after:${segments.at(-1)!.seq}`
     // 库按用户设置给了工具消息，翻页走日志时按 include 缺省只给对话文字：提醒加 include: all
-    const toolNote = segments.some(row => row.speaker === 'tool') ? { notes: ['（翻页时加 include: all 才会接着带上工具调用和结果）'] } : {}
-    return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId, session: { title: await deps.host.sessionTitleOf(target.sessionId) }, counts: { total: lines.length + skipped, given: lines.length, skipped }, lines, cursors, ...toolNote }
+    if (segments.some(row => row.speaker === 'tool')) notes.push('（翻页时加 include: all 才会接着带上工具调用和结果）')
+    return { kind: 'ok', via: 'reference', messageRef, sessionId: target.sessionId, session: { title: await deps.host.sessionTitleOf(target.sessionId) }, counts: { total: lines.length + skipped, given: lines.length, skipped }, lines, cursors, ...(notes.length ? { notes } : {}) }
   } catch (err) {
     if (err instanceof DialogueStoreUnavailable) return unavailable('原话暂不可用')
     throw err

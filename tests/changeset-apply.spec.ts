@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
@@ -7,6 +10,10 @@ import { basisOf, scopeKeyOf, type ChangeOp } from '../src/governance/changeset.
 import { applyChangeset, receiptsOfEntry, revertChange, type ChangesetDeps } from '../src/tools/changeset.ts'
 import { executeUndo } from '../src/tools/undo.ts'
 import { layerOf } from '../src/storage/history.ts'
+import { FileTable } from '../src/storage/file-table.ts'
+import { OpJournal } from '../src/storage/op-journal.ts'
+import { createRootLock } from '../src/storage/root-lock.ts'
+import type { RecallStats } from '../src/storage/schema.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
@@ -25,6 +32,25 @@ function world() {
   return { store, snapshots, decisions, deps }
 }
 type World = ReturnType<typeof world>
+
+const quiet = { info() {}, warn() {}, error() {} }
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
+
+/** 同 world，只是记忆落真实文件、带操作日志库：要断言「一笔都没写」（提交标记、最近改动的序号）时用。 */
+async function fileWorld() {
+  const root = await mkdtemp(join(tmpdir(), 'pm-changeset-root-'))
+  const stateDir = await mkdtemp(join(tmpdir(), 'pm-changeset-state-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }), () => rm(stateDir, { recursive: true, force: true }))
+  const journal = new OpJournal({ path: join(stateDir, 'op-journal.sqlite'), log: quiet })
+  cleanups.push(() => journal.close())
+  const stats = new InMemoryBatchKvTable<RecallStats>()
+  const store = new MemoryStore(new FileTable({ root, stats, log: quiet, lock: createRootLock({ root, log: quiet }), journal }), quiet, stats)
+  const snapshots = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())
+  const decisions = new PendingDecisionsStore(new InMemoryKvTable<PendingDecision>())
+  const deps: ChangesetDeps = { store, snapshots, decisions }
+  return { store, snapshots, decisions, deps, journal }
+}
 
 async function seed(w: World, partial: Partial<MemoryRecord> = {}): Promise<MemoryRecord> {
   const rec = record({ id: 'mem_a', name: '发版流程', content: '旧正文', summary: '旧摘要', tags: ['x'], createdAt: T0, updatedAt: T0, lastConfirmedAt: T0, ...partial })
@@ -205,6 +231,29 @@ describe('撤销的资格', () => {
     const anchor = { sessionId: 's9', eventRange: [3, 4] as [number, number], sourceMode: 'user-explicit' }
     await applyChangeset([op(await now(w), 'o9', { kind: 'corroborate' })], { entryId: 'pd_other', by: 'main', at: T0 + 3000, isSecretChecked: false, anchor }, w.deps)
     expect(await revertChange(ENTRY, receipt, { by: 'gui' }, w.deps)).toEqual({ kind: 'blocked', block: 'corroborated' })
+  })
+
+  it('期间被补证过、撤销被拒：记忆一笔都没写（正文、出处清单、确认时间、提交标记），两条回执和操作日志都原样', async () => {
+    const w = await fileWorld()
+    const { receipt } = await edited(w)
+    const anchor = { sessionId: 's9', eventRange: [3, 4] as [number, number], sourceMode: 'user-explicit' }
+    await w.decisions.addChangeRun('pd_other', { kind: 'edit', summary: '补证', workspaces: ['global'], memoryIds: [] }, 'batch-edited', T0 + 2000)
+    await applyChangeset([op(await now(w), 'o9', { kind: 'corroborate' })], { entryId: 'pd_other', by: 'main', at: T0 + 3000, isSecretChecked: false, anchor }, w.deps)
+    const before = await now(w)
+    expect(before).toMatchObject({ content: '新正文', lastConfirmedAt: T0 + 3000 })
+    expect(before.sourceTrail).toContainEqual(expect.objectContaining({ sessionId: 's9', change: 'corroborate' }))
+    const receiptsBefore = [await receiptsOfEntry(w.decisions, ENTRY), await receiptsOfEntry(w.decisions, 'pd_other')]
+    expect(receiptsBefore.map(r => r.map(c => c.id))).toEqual([['o1'], ['o9']])
+    const seqBefore = w.journal.latestChangeSeq()
+    expect(seqBefore).toBeGreaterThan(0)
+    const markerBefore = (await w.store.locate('mem_a', {}))!.writeOp
+    expect(markerBefore).toBeDefined()
+
+    expect(await revertChange(ENTRY, receipt, { by: 'gui' }, w.deps)).toEqual({ kind: 'blocked', block: 'corroborated' })
+    expect(await now(w)).toEqual(before)
+    expect([await receiptsOfEntry(w.decisions, ENTRY), await receiptsOfEntry(w.decisions, 'pd_other')]).toEqual(receiptsBefore)
+    expect((await w.store.locate('mem_a', {}))!.writeOp).toBe(markerBefore)
+    expect(w.journal.latestChangeSeq()).toBe(seqBefore)
   })
 
   it('状态变化的撤销连它留的历史版本一起撤', async () => {

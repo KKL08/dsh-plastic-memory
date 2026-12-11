@@ -6,12 +6,13 @@ import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
 import { applyChangeset, hasPendingReceipts, isOnDisk, settleOpenGroups, type ApplyOptions, type ApplyResult, type ChangesetDeps, type OpOutcome } from './changeset.ts'
 import { CREATE_RECEIPT_FIELDS, copyKey, occupiesQuota, scanFingerprint, scopeKeyOf, type ChangeOp, type OpBasis } from '../governance/changeset.ts'
 import type { PlanWrite } from '../governance/decisions.ts'
-import type { DreamsResult, SessionReviewReport } from '../governance/schema.ts'
+import type { DreamsEnd, DreamsResult, SessionReviewReport } from '../governance/schema.ts'
 import { CHANGE_RECEIPT_STEP, INDEX_RECEIPT_STEP, changeReceiptStep, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
 import { isCompleteRead, newWriteOp, type IndexOpOutcome, type LocatedFile, type OpStep } from '../storage/table.ts'
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
 import type { ResolvedLlm } from '../governance/background-llm.ts'
-import type { SemanticLlm } from '../governance/semantic-scan.ts'
+import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
+import type { DreamsCause } from '../gui/contract.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import { changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsEnabled, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsLastResult, DreamsState, DreamsStore } from '../governance/dreams-records.ts'
@@ -34,6 +35,9 @@ export const DREAMS_APPLY_MAX_OPS = 20
 export const DREAMS_YIELD_POLL_MS = 2_000
 /** 运行结果里最多列这么多条跳过的操作（总数另记）。 */
 export const DREAMS_SKIPPED_MAX = 50
+
+/** 原因里原话的上限：和处理矛盾的理由同一个长度（governance/dreams-tiers.ts TIER_REASON_MAX），状态块悬停读得完。 */
+const DREAMS_CAUSE_MESSAGE_MAX = 200
 
 /** 拿不到可用的模型：这次运行按没做完收，不计连续出错。 */
 export class DreamsModelUnavailable extends Error {
@@ -86,7 +90,7 @@ export interface DreamsStepContext {
    * 落盘前按当下的索引核对，对不上的跳过，什么都不写。条目中途被撤销了抛 DreamsEntryGone。
    * 只挪索引行、不写记忆文件，不占改动量（上限保护的是记忆内容，索引操作能随批次整批撤销）。
    * basis 是交给模型那一刻读到的记忆（id → 扫描指纹）：给了就在写入段里复核要挪动的成员，有一条不在里面、不在用了或内容变了，
-   * 跳过（reason 'basis-changed'）。锁不在复核里：锁只管记忆文件，锁定的记忆的索引行照样能挪。
+   * 跳过（code 'basis-changed'）。锁不在复核里：锁只管记忆文件，锁定的记忆的索引行照样能挪。
    */
   applyIndex(op: IndexOp, opts: { maxTopics: number; basis?: ReadonlyMap<string, string> }): Promise<IndexOpOutcome>
   /**
@@ -108,8 +112,11 @@ export interface DreamsStepContext {
   holdForNextRun(memoryIds: Iterable<string>): void
   /** 这条记忆这次已留给下次运行（见 holdForNextRun）。 */
   isHeldForNextRun(memoryId: string): boolean
-  /** 记一条跳过的操作，列进这次运行的结果（模型给的值不能用之类，reason 用短代码）。 */
-  skip(item: { kind: string; target: string; reason: string }): void
+  /**
+   * 记一条跳过的操作，列进这次运行的结果（模型给的值不能用之类，reason 用短代码）。isCounted 为假：连带结果（同一件事另有一条记着原因）
+   * 或本来就没事可做，照记明细和总数，不计进按原因的处数。
+   */
+  skip(item: { kind: string; target: string; reason: string; isCounted?: boolean }): void
   /**
    * 这一步这次没做完，但不是出错（如读不全、推迟到下次）：这一步的状态留 not-run，跳过清单记一条（kind 'step'，target 是步骤名）。
    * 其余步骤和整次运行照常做、照常记做完；不按出错收，不退避。
@@ -218,6 +225,8 @@ export interface CreateInput {
   record: MemoryRecord
   recheck: () => Promise<string | undefined>
   afterCommit: () => readonly OpStep[]
+  /** 跳过的这个原因算不算一处（见 DreamsStepContext.skip 的 isCounted）；不给都算。整段停下的连带结果由调用方说不算。 */
+  isCounted?: (reason: string) => boolean
 }
 
 /** created：写下了，receiptOp 是这次写入的操作 id（回执的 op，单撤按它认）；skipped：没写，reason 是 stopped、invalid、has-secret 或复核给的原因。 */
@@ -415,13 +424,27 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     let stepName = ''
     const skipped: Array<{ step: string; kind: string; target: string; reason: string }> = []
     let skippedTotal = 0
-    const noteSkipped = (kind: string, target: string, reason: string) => {
+    // 按（步骤，原因）计的处数：报告按它分原因说跳过了几处，一处是一件没做成的事。步骤没做完（kind 为 step）不计，那由停下的原因来说；
+    // isCounted 为假的（连带结果、本来就没事可做）只记明细不计处数
+    const skippedCounts: Array<{ step: string; reason: string; n: number }> = []
+    const noteSkipped = (kind: string, target: string, reason: string, isCounted = true) => {
       skippedTotal++
       if (skipped.length < DREAMS_SKIPPED_MAX) skipped.push({ step: stepName, kind, target, reason })
+      if (kind === 'step' || !isCounted) return
+      const count = skippedCounts.find(c => c.step === stepName && c.reason === reason)
+      if (count !== undefined) count.n++
+      else skippedCounts.push({ step: stepName, reason, n: 1 })
     }
     // 当前这一步声明过没做完（notDone、fail）；有步骤 fail 过：整次运行按出错收
     let isStepNotDone = false
     let hasFailedStep = false
+    // 没做完的原因：failCause 是第一处 fail；cause 是让运行停下的那个异常，有它时盖过 failCause
+    let failCause: DreamsCause | undefined
+    let cause: DreamsCause | undefined
+    // 模型调用（complete）最近抛出的错误：catch 里只有接到的正是它，才按模型出错归类。步骤自己的写锁超时、磁盘满这类错误
+    // 也带字符串 code，按错误形状认会被说成模型的问题
+    let lastModelError: unknown
+    const atStep = () => (stepName === '' ? {} : { step: stepName })
     /** 占住这次运行的条目做 fn：头一次用时建条目，之后条目不在了（被撤销）抛 DreamsEntryGone。 */
     const withEntry = async <T>(fn: (id: string) => Promise<T>): Promise<T> => {
       // 占住条目：别的进程收尾半个组时占不到就不碰它
@@ -484,10 +507,16 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         }
         if (applied.isStopped === true) sawStop = true
         const groups = applied.groups ?? []
+        // 一组算一件事：每组只计第一个不是 group 的原因（同组其余各步记 group、整段放不下各步都记 quota，都是同一件事）
+        const countedGroups = new Set<string>()
         for (const outcome of applied.outcomes) {
           const op = byId.get(outcome.opId)
           if (op === undefined) continue
-          if (outcome.kind === 'skipped' && outcome.reason !== 'no-change' && outcome.reason !== 'stopped') noteSkipped(op.kind, op.memoryId, outcome.reason)
+          if (outcome.kind === 'skipped' && outcome.reason !== 'no-change' && outcome.reason !== 'stopped') {
+            const isCounted = op.group === undefined || (outcome.reason !== 'group' && !countedGroups.has(op.group))
+            if (op.group !== undefined && isCounted) countedGroups.add(op.group)
+            noteSkipped(op.kind, op.memoryId, outcome.reason, isCounted)
+          }
           // 写下了、没撤回的（含组撤回出错留在盘上的）照样占名额
           if (outcome.kind !== 'applied' || !isOnDisk(outcome, groups, ops)) continue
           if (occupiesQuota(op.kind)) used.add(copyKey(op))
@@ -514,9 +543,10 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
           }))
         } catch (err) {
           if (!(err instanceof IndexSkip)) throw err
-          r = { kind: 'skipped', reason: err.reason }
+          r = { kind: 'skipped', code: err.code, reason: '要挪的记忆在模型看过之后变了' }
         }
-        if (r.kind !== 'applied') noteSkipped(op.kind, indexTarget(op), r.reason)
+        // 记原因码不记句子；本来就没事可做的不计处数
+        if (r.kind !== 'applied') noteSkipped(op.kind, indexTarget(op), r.code, r.code !== 'unchanged')
         return r
       },
       quotaLeft: () => Math.max(0, quotaLimit - carried - used.size),
@@ -525,7 +555,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       markUnprocessed(memoryIds) { for (const id of memoryIds) unprocessed.add(id) },
       holdForNextRun(memoryIds) { for (const id of memoryIds) held.add(id) },
       isHeldForNextRun: memoryId => held.has(memoryId),
-      skip: item => noteSkipped(item.kind, item.target, item.reason),
+      skip: item => noteSkipped(item.kind, item.target, item.reason, item.isCounted ?? true),
       notDone(reason) {
         isStepNotDone = true
         noteSkipped('step', stepName, reason)
@@ -533,6 +563,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       fail(reason) {
         isStepNotDone = true
         hasFailedStep = true
+        failCause ??= { ...atStep(), kind: 'error', code: reason }
         noteSkipped('step', stepName, reason)
       },
       async recordResult(result) {
@@ -576,14 +607,26 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
           await deps.store.finishOp(op, record)
           return { kind: 'created', memoryId: record.id, receiptOp: op.id }
         }))
-        if (outcome.kind === 'skipped' && outcome.reason !== 'stopped') noteSkipped('create', record.id, outcome.reason)
+        if (outcome.kind === 'skipped' && outcome.reason !== 'stopped') noteSkipped('create', record.id, outcome.reason, input.isCounted?.(outcome.reason) ?? true)
         return outcome
       },
       llm() {
         llm ??= deps.resolveLlm().then((resolved) => {
           if (resolved.fellBack) result.modelFallback = { to: resolved.isSelected ? 'checkup' : 'default', reason: resolved.reason ?? 'provider-gone' }
           if (resolved.llm === null) throw new DreamsModelUnavailable()
-          return resolved.llm
+          const model = resolved.llm
+          // 抛出的错误原样往上抛（不包装，取消的判断看的是错误本身），只记下是哪一个
+          return {
+            ...model,
+            complete: async (...args: Parameters<SemanticLlm['complete']>) => {
+              try {
+                return await model.complete(...args)
+              } catch (err) {
+                lastModelError = err
+                throw err
+              }
+            },
+          }
         })
         return llm
       },
@@ -620,7 +663,13 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         // 账本读不全：不在列表里的条目可能只是这次读不出，不能当成收过了，引用留着，这次按出错收
         if (!open.isComplete) throw new Error('账本读不全，上次留下的批次条目没法收尾')
         const unfinished = new Set(open.ids)
-        for (const id of leftover) if (unfinished.has(id)) await deps.store.writeSection(() => deps.decisions.finishChangeRun(id, { writes: [] }, op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id)))
+        // 收尾时补记那次运行的结局：记录里只留着最近一次的停止原因和时刻，更早带过来的已被后来的盖掉，查不到就不写原因
+        const settledAt = deps.now()
+        for (const id of leftover) {
+          if (!unfinished.has(id)) continue
+          const dreamsEnd: DreamsEnd = id === previous?.runId ? { state: 'partial', at: previous.stoppedAt, reason: previous.reason } : { state: 'partial', at: settledAt }
+          await deps.store.writeSection(() => deps.decisions.finishChangeRun(id, { writes: [], dreamsEnd }, op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id)))
+        }
         isLeftoverSettled = true
       }
 
@@ -661,12 +710,15 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     } catch (err) {
       if (isGone() || err instanceof DreamsRunTakenOver) {
         result.kind = 'lost'
-      } else if (err instanceof DreamsModelUnavailable) {
-        result.kind = 'model-unavailable'
-        log.warn('[plastic-memory] 记忆梦境没有可用的模型，这次没做完')
       } else {
-        result.kind = 'failed'
-        log.warn('[plastic-memory] 记忆梦境这次运行出错', err)
+        cause = { ...atStep(), ...thrownCause(err, err === lastModelError) }
+        if (err instanceof DreamsModelUnavailable) {
+          result.kind = 'model-unavailable'
+          log.warn('[plastic-memory] 记忆梦境没有可用的模型，这次没做完')
+        } else {
+          result.kind = 'failed'
+          log.warn('[plastic-memory] 记忆梦境这次运行出错', err)
+        }
       }
     }
     stopPolling()
@@ -686,11 +738,18 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         if (result.kind === 'completed') result.kind = 'failed'
       }
     }
+    // 原因只跟着出错和模型用不了走：让路、被接手不是出了问题，先 fail 后让路的那一处也不留。
+    // 写成函数现取：下面条目收尾没写成的 catch 会把做完改成出错，记进梦境记录时要按改过的结果算
+    const causeNow = () => (result.kind === 'failed' || result.kind === 'model-unavailable' ? cause ?? failCause : undefined)
+    const endedAt = deps.now()
     try {
       const id = entryId
       if (id !== undefined) {
+        // 结局和回执同一次写入：下钻报告没记上的上面已改成出错，这里的 completed 就是做完了
+        const dreamsEnd = runEnd(result.kind, endedAt, causeNow())
         await deps.store.writeSection(() => deps.decisions.finishChangeRun(
-          id, { writes, ...(writes.length > 0 || isDrillLogEmpty(drillLog) ? { summary: `记忆梦境整理 ${writes.length} 条` } : {}) }, op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id),
+          id, { writes, ...(writes.length > 0 || isDrillLogEmpty(drillLog) ? { summary: `记忆梦境整理 ${writes.length} 条` } : {}), dreamsEnd },
+          op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id),
         ))
       }
     } catch (err) {
@@ -698,12 +757,13 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       log.warn('[plastic-memory] 记忆梦境的批次条目没收尾，这次按出错收，下次运行再收', err)
       if (result.kind === 'completed') result.kind = 'failed'
     }
-    const endedAt = deps.now()
+    const endCause = causeNow()
     const lastResult: DreamsLastResult = {
       runId, kind: result.kind, by: opts.by, endedAt, steps: result.steps, usageTokens: result.usageTokens,
       ...(result.modelFallback !== undefined ? { modelFallback: result.modelFallback } : {}),
       ...(entryId !== undefined ? { entryId } : {}),
-      ...(skippedTotal > 0 ? { skipped: { items: skipped, total: skippedTotal } } : {}),
+      ...(skippedTotal > 0 ? { skipped: { items: skipped, total: skippedTotal, counts: skippedCounts } } : {}),
+      ...(endCause !== undefined ? { cause: endCause } : {}),
     }
     const quotaUsed = carried + used.size
     try {
@@ -725,6 +785,28 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
   }
 }
 
+/** 一次运行的结局（记在它的批次条目上）：做完记 finished；其余记 partial，原因是运行结果，cause 只在出错和模型用不了时有。 */
+function runEnd(kind: DreamsRunKind, at: number, cause: DreamsCause | undefined): DreamsEnd {
+  return kind === 'completed' ? { state: 'finished', at } : { state: 'partial', at, reason: kind, ...(cause !== undefined ? { cause } : {}) }
+}
+
+/**
+ * 让运行停下的异常换成原因（不含 step，由调用方加）。isModelCall：这个错误正是模型调用抛出的，按体检的口径
+ * （semantic-scan.ts modelError：AUTH 不留原话，其余遮盖）记宿主错误码；其余一律是运行出错，原话遮盖。原话截到 DREAMS_CAUSE_MESSAGE_MAX。
+ */
+function thrownCause(err: unknown, isModelCall: boolean): DreamsCause {
+  if (isModelCall) {
+    const failure: { kind: string; hostCode?: string; message?: string } = modelError(err)
+    return { ...failure, ...(failure.message !== undefined ? { message: clipped(failure.message) } : {}) }
+  }
+  if (err instanceof DreamsModelUnavailable) return { kind: 'no-model' }
+  return { kind: 'error', message: clipped(maskDiagnostic(err instanceof Error ? err.message : String(err))) }
+}
+
+function clipped(message: string): string {
+  return message.slice(0, DREAMS_CAUSE_MESSAGE_MAX)
+}
+
 /** 账本里还有这个范围的条目带着没做完的组（条目没写范围的也算，宁可这次不跑）。 */
 async function hasOpenGroupsIn(decisions: DreamsRunDeps['decisions'], scope: Scope): Promise<boolean> {
   const label = ledgerLabel(scope)
@@ -733,10 +815,10 @@ async function hasOpenGroupsIn(decisions: DreamsRunDeps['decisions'], scope: Sco
 
 /** 这个索引操作不做（要挪的成员变了）：在写第一个文件之前叫停。 */
 class IndexSkip extends Error {
-  readonly reason: 'basis-changed'
-  constructor(reason: 'basis-changed') {
-    super(reason)
-    this.reason = reason
+  readonly code: 'basis-changed'
+  constructor(code: 'basis-changed') {
+    super(code)
+    this.code = code
   }
 }
 
@@ -785,9 +867,17 @@ function writeOf(outcome: { opKind: string; memoryId: string; written: MemoryRec
   return { memoryId: outcome.memoryId, op: outcome.opKind === 'forget' ? 'forget' : 'edit', written: outcome.written }
 }
 
-/** 运行计划里的维护一步：整份核对索引和历史、到期清扫。不调模型，每次都做；整段不可中断。 */
-export const maintainStep = (store: Pick<MemoryStore, 'maintain'>): DreamsStep => ({
+/**
+ * 运行计划里的维护一步：整份核对索引和历史、到期清扫；主题数到了上限的九成就去掉空主题（见 MemoryStore.removeEmptyTopics），
+ * 去掉了就再维护一次，重写 MEMORY.md。不调模型，每次都做；整段不可中断。
+ * 先维护再去空页：这次运行之前删掉的记忆，它们在索引里的行先清掉，这些页在同一次运行里就能判成空页。
+ */
+export const maintainStep = (deps: { store: Pick<MemoryStore, 'maintain' | 'removeEmptyTopics'>; maxTopics: () => number }): DreamsStep => ({
   name: 'maintain',
   needsChanges: false,
-  run: ctx => store.maintain(ctx.scope),
+  async run(ctx) {
+    await deps.store.maintain(ctx.scope)
+    const removed = await deps.store.removeEmptyTopics(ctx.scope, deps.maxTopics())
+    if (removed !== undefined) await deps.store.maintain(ctx.scope)
+  },
 })

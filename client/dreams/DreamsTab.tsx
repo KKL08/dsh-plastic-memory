@@ -8,18 +8,20 @@ import { useState } from 'react'
 import type { CheckupView } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import type { NavStore, PageScope } from '../nav.ts'
-import { DreamsControls } from './DreamsControls.tsx'
+import { DreamsControls, type RunNowState } from './DreamsControls.tsx'
 import { DraftCards } from './DraftCards.tsx'
 import { RunReport } from './RunReport.tsx'
 import { dreamsSetting, type DreamsReportHandle } from './report.ts'
 
-export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, report, now = Date.now() }: {
+export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, report, runNow, now = Date.now() }: {
   scope: PageScope
   session: BorrowedSession
   nav: NavStore
   checkups: CheckupView | undefined
   isGovernanceEnabled: boolean
   report: DreamsReportHandle
+  /** 立即运行的状态，记忆页这一层建（见 DreamsControls 的 useRunNowState）。 */
+  runNow: RunNowState
   now?: number
 }) {
   const setting = dreamsSetting(checkups, scope)
@@ -36,6 +38,7 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
         setting={setting}
         isGovernanceEnabled={isGovernanceEnabled}
         now={now}
+        runNow={runNow}
         onRan={(entryId) => {
           if (entryId !== undefined) setFocus(prev => ({ entryId, nonce: (prev?.nonce ?? 0) + 1 }))
           report.reload()

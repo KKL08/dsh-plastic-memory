@@ -1,0 +1,34 @@
+name: session review evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      route:
+        description: Model route (deepseek uses DEEPSEEK_API_KEY, opencode-go uses OPENCODE_GO_API_KEY)
+        type: choice
+        options:
+          - deepseek
+          - opencode-go
+        default: deepseek
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Only the chosen route's key reaches the script; readings stay in output/ on the runner.
+      - run: pnpm eval:session-review
+        env:
+          SESSION_REVIEW_EVAL_ROUTE: ${{ inputs.route }}
+          DEEPSEEK_API_KEY: ${{ inputs.route == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
+          OPENCODE_GO_API_KEY: ${{ inputs.route == 'opencode-go' && secrets.OPENCODE_GO_API_KEY || '' }}

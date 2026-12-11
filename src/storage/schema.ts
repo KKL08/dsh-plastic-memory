@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { CHECKUP_INITIATORS } from '../contract-codes.ts'
-import { autoCheckupFrequencySchema, checkupCauseSchema, checkupCoverageSchema, checkupResultSchema, modelSelectionSchema, modelUnavailableCauseSchema } from '../gui/contract.ts'
+import { autoCheckupFrequencySchema, checkupCauseSchema, checkupCoverageSchema, checkupResultSchema, dreamsCauseSchema, dreamsSkipCountsSchema, modelSelectionSchema, modelUnavailableCauseSchema } from '../gui/contract.ts'
 
 /** 易变召回统计的侧表行（`.state/recall-stats.json` 里的一条，见 storage/sidecar.ts）。
  *  文件永不承载这两个字段——否则每次 search 命中都产生文件 diff（git 噪音）。 */
@@ -134,7 +134,17 @@ export const dreamsRecordSchema = z.object({
     skipped: z.object({
       items: z.array(z.object({ step: z.string(), kind: z.string(), target: z.string(), reason: z.string() })),
       total: z.number(),
+      /**
+       * 按（步骤，原因）计的处数，不受明细条数上限影响；只计具体操作的跳过，步骤没做完（notDone、fail）不计，total 照旧都计。
+       * 旧版写的没有。形状不对时只丢这一项，理由同下面的 cause。
+       */
+      counts: dreamsSkipCountsSchema.optional().catch(undefined),
     }).optional(),
+    /**
+     * 没做完或模型用不了的原因（见 gui/contract.ts dreamsCauseSchema）。形状不对时只丢这一项：梦境表读改写碰到解析不过的条目就整张算读不全，
+     * 调度、运行、开关写入都会停下，以后版本写下的原因不能连累整条记录。
+     */
+    cause: dreamsCauseSchema.optional().catch(undefined),
   }).optional(),
   runs: z.array(z.object({ runId: z.string(), at: z.number(), tokens: z.number() })).optional(),
   /** 用户撤销过的梦境合并和矛盾处理的结论（dreams-merge.ts 的 mergeConclusion、dreams-tiers.ts 的 tierConclusion），按记下的先后，只留最近的若干个。 */

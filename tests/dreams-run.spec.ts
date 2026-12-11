@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryStore } from '../src/store.ts'
@@ -18,7 +18,9 @@ import { ModelSelectionStore, createBackgroundLlmResolver, type ResolvedLlm } fr
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { breakModelSelection } from './helpers/model-selection-file.ts'
-import type { DreamMarks, DreamsRecord } from '../src/storage/schema.ts'
+import type { CheckupRecord, DreamMarks, DreamsRecord } from '../src/storage/schema.ts'
+import { RootLockTimeoutError } from '../src/errors.ts'
+import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import type { Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
@@ -28,6 +30,18 @@ import { dreamsPlan } from '../src/tools/dreams-plan.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { ScanCacheEntry } from '../src/governance/schema.ts'
 import { noInstructions } from './helpers/instructions.ts'
+import { FileTable } from '../src/storage/file-table.ts'
+import { DerivedIndex } from '../src/storage/derived-index.ts'
+import { GLOBAL_DIR, INDEX_FILE } from '../src/storage/paths.ts'
+import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
+import type { RecallStats } from '../src/storage/schema.ts'
+import { organizeIndexStep } from '../src/tools/dreams-tidy.ts'
+import { readScopeTopics } from '../src/gui/topic-groups.ts'
+import { runOrganize } from '../src/gui/organize-run.ts'
+import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
+import { readIndex } from '../src/topic-index.ts'
+import { breakTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
+import { readDreamsReport } from '../src/gui/dreams-report.ts'
 import { ENGLISH, NOW, W, dropWorld, enableReview, newWorld, relate, reviewDeps, runDeps, seed as seedReview } from './helpers/session-review-world.ts'
 
 // 记忆梦境的一次运行：认领、认领后确认、记开始、收尾上次的、读基线、逐步做、记结果、放认领
@@ -74,7 +88,7 @@ function world(plan?: (w: { store: MemoryStore }) => DreamsStep[]) {
     resolveLlm: async () => { state.resolveCalls++; return state.resolved },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: state.minChanges, maxChangeRatio: state.maxChangeRatio }),
     isGovernanceEnabled: () => state.isEnabled,
-    plan: plan?.({ store }) ?? [maintainStep(store)],
+    plan: plan?.({ store }) ?? [maintainStep({ store, maxTopics: () => 30 })],
     interval: (callback) => { state.polls.push(callback); return () => { state.polls.splice(state.polls.indexOf(callback), 1) } },
     now: () => state.now++,
     newRunId: () => `run_${++state.runSeq}`,
@@ -94,6 +108,9 @@ const editOp = (read: MemoryRecord, id: string, content: string, extra: Partial<
   ({ id, memoryId: read.id, scopeKey: scopeKeyOf(read), basis: [basisOf(read)], kind: 'edit', patch: { content }, expect: { content: read.content }, ...extra })
 const rec = async (w: World, key = 'global') => (await w.records.get(key))!
 const running = (lastStartedAt: number): WorkspaceActivity => ({ isRunning: true, lastActiveAt: lastStartedAt, lastStartedAt })
+/** 宿主模型调用抛的错：错误码挂在 code 上。 */
+const hostError = (code: string, message = `宿主报 ${code}`) => Object.assign(new Error(message), { code })
+const failingModel = (err: unknown): ResolvedLlm => ({ llm: { complete: async () => { throw err } }, isSelected: true, fellBack: false })
 
 describe('正常做完', () => {
   it('只做维护：记完成、写基线、清掉没做完；不调模型，账本里不留条目，认领放掉', async () => {
@@ -125,7 +142,7 @@ describe('正常做完', () => {
 
   it('没有新变化、上次也做完了：要有变化才做的步骤跳过，维护照做', async () => {
     const ran: string[] = []
-    const w = world(({ store }) => [maintainStep(store), { name: 'tidy', needsChanges: true, run: async () => { ran.push('tidy') } }])
+    const w = world(({ store }) => [maintainStep({ store, maxTopics: () => 30 }), { name: 'tidy', needsChanges: true, run: async () => { ran.push('tidy') } }])
     await enable(w)
     await seed(w)
     expect((await runDreams(GLOBAL, auto, w.deps)).steps).toEqual([{ name: 'maintain', state: 'done' }, { name: 'tidy', state: 'done' }])
@@ -313,7 +330,7 @@ describe('没做完', () => {
     let shouldThrow = true
     const w = world(({ store }) => [
       { name: 'boom', needsChanges: false, run: async () => { if (shouldThrow) throw new Error('x') } },
-      maintainStep(store),
+      maintainStep({ store, maxTopics: () => 30 }),
     ])
     await enable(w)
     const r = await runDreams(GLOBAL, auto, w.deps)
@@ -883,6 +900,7 @@ describe('批次条目与改动量上限', () => {
     expect((await w.store.get('mem_b', {}))?.content).toBe('乙改1')
     expect((await rec(w)).lastResult?.skipped).toEqual({
       items: [{ step: '甲', kind: 'edit', target: 'mem_c', reason: 'quota' }, { step: '乙', kind: 'edit', target: 'mem_d', reason: 'quota' }], total: 2,
+      counts: [{ step: '甲', reason: 'quota', n: 1 }, { step: '乙', reason: 'quota', n: 1 }],
     })
   })
 
@@ -904,7 +922,7 @@ describe('批次条目与改动量上限', () => {
     for (const id of ids.slice(0, 5)) await seed(w, { id })
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     expect(seen).toEqual(['basis-changed', 'applied'])
-    expect((await rec(w)).lastResult?.skipped).toEqual({ items: [{ step: 'edit', kind: 'edit', target: 'mem_a', reason: 'basis-changed' }], total: 1 })
+    expect((await rec(w)).lastResult?.skipped).toEqual({ items: [{ step: 'edit', kind: 'edit', target: 'mem_a', reason: 'basis-changed' }], total: 1, counts: [{ step: 'edit', reason: 'basis-changed', n: 1 }] })
   })
 
   it('一组放不进剩下的名额：整组跳过', async () => {
@@ -924,6 +942,10 @@ describe('批次条目与改动量上限', () => {
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     expect(new Set(seen)).toEqual(new Set(['quota']))
     expect((await w.store.get('mem_b', {}))?.status).toBe('active')
+    // 一组算一件事：两步各记一条明细，处数只计 1
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.total).toBe(2)
+    expect(skipped?.counts).toEqual([{ step: 'merge', reason: 'quota', n: 1 }])
   })
 
   it('让路之后的续跑接着扣上次用掉的名额，做完清掉', async () => {
@@ -971,6 +993,113 @@ describe('批次条目与改动量上限', () => {
     const skipped = (await rec(w)).lastResult?.skipped
     expect(skipped?.total).toBe(60)
     expect(skipped?.items).toHaveLength(50)
+    expect(skipped?.counts).toEqual([{ step: 'edit', reason: 'basis-changed', n: 60 }])
+  })
+
+  it('步骤声明没做完、出错（notDone、fail）照旧计进总数，不计进按原因的处数', async () => {
+    let w!: World
+    w = world(() => [
+      {
+        name: 'edit', needsChanges: false,
+        run: async (ctx) => {
+          const a = (await w.store.get('mem_a', {}))!
+          await ctx.apply([editOp({ ...a, content: '不是现在的' }, 'o1', '改')])
+          ctx.notDone('history-incomplete')
+        },
+      },
+      { name: 'boom', needsChanges: false, run: async (ctx) => { ctx.fail('review-unknown') } },
+    ])
+    await enable(w)
+    await seed(w)
+    await runDreams(GLOBAL, auto, w.deps)
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.total).toBe(3)
+    expect(skipped?.counts).toEqual([{ step: 'edit', reason: 'basis-changed', n: 1 }])
+  })
+
+  it('一组算一件事：合并 1+2 第一步没过，其余两步记 group，明细逐条记，处数只计第一步的原因 1 处', async () => {
+    let w!: World
+    w = world(() => [{
+      name: 'merge', needsChanges: false,
+      run: async (ctx) => {
+        const [keeper, b, c] = await Promise.all(['mem_a', 'mem_b', 'mem_c'].map(async id => (await w.store.get(id, {}))!))
+        await ctx.apply(mergePlan({ group: 'g1', keeper: { ...keeper, content: '不是现在的' }, merged: [b, c], fused: { content: '合并稿' } }))
+      },
+    }])
+    w.state.maxChangeRatio = 1
+    await enable(w)
+    for (const id of ids.slice(0, 4)) await seed(w, { id })
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.items.map(i => i.reason)).toEqual(['basis-changed', 'group', 'group'])
+    expect(skipped?.total).toBe(3)
+    expect(skipped?.counts).toEqual([{ step: 'merge', reason: 'basis-changed', n: 1 }])
+  })
+
+  it('一组算一件事：真实原因不在第一步（并进来的那条有疑似密钥、删除那步拦下），第一步记 group 不计，只计第二步的原因 1 处', async () => {
+    let w!: World
+    w = world(() => [{
+      name: 'merge', needsChanges: false,
+      run: async (ctx) => {
+        const [keeper, merged] = await Promise.all(['mem_a', 'mem_b'].map(async id => (await w.store.get(id, {}))!))
+        await ctx.apply(mergePlan({ group: 'g1', keeper, merged: [merged], fused: { content: '合并稿' } }), { isSecret: r => r.id === 'mem_b' })
+      },
+    }])
+    w.state.maxChangeRatio = 1
+    await enable(w)
+    for (const id of ids.slice(0, 4)) await seed(w, { id })
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.items.map(i => i.reason)).toEqual(['group', 'has-secret'])
+    expect(skipped?.counts).toEqual([{ step: 'merge', reason: 'has-secret', n: 1 }])
+    expect((await w.store.get('mem_b', {}))?.status).toBe('active')
+  })
+
+  it('一组算一件事：同一组的操作不连续，各步都记 unsupported，处数只计 1；不分组的照旧一操作一处', async () => {
+    let w!: World
+    w = world(() => [{
+      name: 'edit', needsChanges: false,
+      run: async (ctx) => {
+        const [a, b, c] = await Promise.all(['mem_a', 'mem_b', 'mem_c'].map(async id => (await w.store.get(id, {}))!))
+        await ctx.apply([
+          editOp(a, 'o1', '改甲', { group: 'g1' }), editOp({ ...b, content: '不是现在的' }, 'o2', '改乙'), editOp(c, 'o3', '改丙', { group: 'g1' }),
+          editOp({ ...c, content: '不是现在的' }, 'o4', '再改丙'),
+        ])
+      },
+    }])
+    w.state.maxChangeRatio = 1
+    await enable(w)
+    for (const id of ids.slice(0, 4)) await seed(w, { id })
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    const skipped = (await rec(w)).lastResult?.skipped
+    expect(skipped?.items.map(i => i.reason)).toEqual(['unsupported', 'basis-changed', 'unsupported', 'basis-changed'])
+    expect(skipped?.counts).toEqual([{ step: 'edit', reason: 'unsupported', n: 1 }, { step: 'edit', reason: 'basis-changed', n: 2 }])
+  })
+
+  it('连带结果、本来没事可做的跳过（isCounted 为假）：明细和总数照记，处数不计', async () => {
+    const w = world(() => [{
+      name: 'resolve-findings', needsChanges: false,
+      run: async (ctx) => {
+        ctx.skip({ kind: 'resolve', target: 'e1', reason: 'no-change', isCounted: false })
+        ctx.skip({ kind: 'resolve', target: 'e2', reason: 'busy' })
+      },
+    }])
+    await enable(w)
+    await seed(w)
+    await runDreams(GLOBAL, auto, w.deps)
+    expect((await rec(w)).lastResult?.skipped).toEqual({
+      items: [{ step: 'resolve-findings', kind: 'resolve', target: 'e1', reason: 'no-change' }, { step: 'resolve-findings', kind: 'resolve', target: 'e2', reason: 'busy' }],
+      total: 2,
+      counts: [{ step: 'resolve-findings', reason: 'busy', n: 1 }],
+    })
+  })
+
+  it('只有步骤没做完：总数照记，按原因的处数为空', async () => {
+    const w = world(() => [{ name: 'thin', needsChanges: false, run: async (ctx) => { ctx.notDone('layer-incomplete') } }])
+    await enable(w)
+    await seed(w)
+    await runDreams(GLOBAL, auto, w.deps)
+    expect((await rec(w)).lastResult?.skipped).toEqual({ items: [{ step: 'thin', kind: 'step', target: 'thin', reason: 'layer-incomplete' }], total: 1, counts: [] })
   })
 })
 
@@ -1024,7 +1153,7 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
       }
       const host = r.host
       const plan = dreamsPlan({
-        tidy: { store: r.store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
+        tidy: { store: r.store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
         merge: { store: r.store, dreams: r.dreams },
         checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
         drill: { store: r.store, decisions: r.decisions, host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
@@ -1066,6 +1195,628 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
       expect(seen.filter(([, text]) => text !== merged).map(([name]) => name)).toEqual([])
     } finally {
       await dropWorld(r)
+    }
+  })
+})
+
+describe('维护这一步：主题数快到上限时去掉空主题', () => {
+  let root = ''
+  beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-dreams-empty-')) })
+  afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+
+  /** 真文件的存储，带派生库；运行计划是维护加整理主题索引，模型缺省回空操作。 */
+  function fileWorld() {
+    const w = world()
+    const stats = new InMemoryBatchKvTable<RecallStats>()
+    const index = new DerivedIndex({ path: join(root, '.state', 'derived.sqlite'), log: quiet })
+    const store = new MemoryStore(new FileTable({ root, stats, index, log: quiet, now: () => T0 }), quiet, stats)
+    const limit = { maxTopics: 30 }
+    const tidy = { store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => limit.maxTopics, now: () => T0, typeRecall: () => 'search' as const }
+    w.state.resolved = { llm: { complete: async () => JSON.stringify({ operations: [] }) }, isSelected: true, fellBack: false } as ResolvedLlm
+    const deps: DreamsRunDeps = { ...w.deps, store, plan: [maintainStep(tidy), organizeIndexStep(tidy)] }
+    const dir = join(root, GLOBAL_DIR)
+    const pages = async () => (await readdir(join(dir, INDEX_DIR, INDEX_TOPICS_DIR))).sort()
+    const topicNames = async () => readIndex((await store.readIndex(GLOBAL))!).topics.map(t => t.name)
+    return { ...w, store, index, limit, deps, dir, pages, topicNames }
+  }
+  type FileWorld = ReturnType<typeof fileWorld>
+  async function seedMemories(w: FileWorld, ids: readonly string[]) {
+    for (const id of ids) await w.store.create(record({ id, name: `${id}的名称`, summary: `${id}的摘要`, createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 }))
+  }
+
+  it('软删、彻底删除、手删文件各删光一个主题：一次运行后三页和入口三节都没了，MEMORY.md、主题分组、派生库里也没有', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 5
+    await seedMemories(w, ['m_a', 'm_b', 'm_c', 'm_d', 'm_e'])
+    await writeTopicIndex(w.dir, [
+      { name: '甲', about: '甲的说明', members: ['m_a'] }, { name: '乙', about: '乙的说明', members: ['m_b'] }, { name: '丙', about: '丙的说明', members: ['m_c'] },
+      { name: '丁', about: '丁的说明', members: ['m_d'] }, { name: '戊', about: '戊的说明', members: ['m_e'] },
+    ])
+    await w.store.maintain(GLOBAL)
+    await w.store.softDelete({ id: 'm_b' })
+    await w.store.hardDelete({ id: 'm_c' })
+    await rm((await w.store.locate('m_d', {}))!.filePath)
+    // 手删文件不经过插件：这一页在跑之前索引里还有它的行，只有维护能清掉
+    expect(readIndex((await w.store.readIndex(GLOBAL))!).topics.find(t => t.name === '丁')?.memberIds).toEqual(['m_d'])
+    const maintain = vi.spyOn(w.store, 'maintain')
+
+    const r = await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(r.kind).toBe('completed')
+    expect(await w.topicNames()).toEqual(['甲', '戊'])
+    expect(await w.pages()).toEqual(['_unsorted.md', 't0.md', 't4.md'])
+    const entry = await readFile(join(w.dir, INDEX_DIR, INDEX_ENTRY_FILE), 'utf8')
+    for (const name of ['乙', '丙', '丁']) expect(entry).not.toContain(`${name}的说明`)
+    const projection = await readFile(join(w.dir, INDEX_FILE), 'utf8')
+    for (const name of ['乙', '丙', '丁']) expect(projection).not.toContain(`## [${name}]`)
+    expect(projection).toContain('## [甲]')
+    const groups = await readScopeTopics(w.store, GLOBAL)
+    if (groups === 'unreadable') throw new Error('主题分组读不出')
+    expect(groups.groups.map(g => g.name)).toEqual(['甲', '戊', '未整理'])
+    expect(w.index.topicPages(w.dir).map(p => p.page).sort()).toEqual(['_unsorted.md', 't0.md', 't4.md'])
+    // 去掉过页：再维护一次
+    expect(maintain).toHaveBeenCalledTimes(2)
+    // 不记回执：账本里没有条目
+    expect(await w.decisions.listSettled()).toEqual([])
+    expect(await w.decisions.list()).toEqual([])
+    w.index.close()
+  })
+
+  it('没有新变化、上次也做完了、主题数已到线：自动运行照样去掉（整理主题索引那一步跳过），手动立即运行也一样', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 3
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }])
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    // 只改主题：手建两个空主题，记忆内容一点没变
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }, { name: '丙', members: [] }])
+    w.state.now += 8 * DAY
+    const r = await runDreams(GLOBAL, auto, w.deps)
+    expect(r.steps).toEqual([{ name: 'maintain', state: 'done' }, { name: 'organize-index', state: 'skipped' }])
+    expect(await w.topicNames()).toEqual(['甲'])
+
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }, { name: '丙', members: [] }])
+    w.state.now += DAY
+    const manual = await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(manual.steps).toEqual([{ name: 'maintain', state: 'done' }, { name: 'organize-index', state: 'skipped' }])
+    expect(await w.topicNames()).toEqual(['甲'])
+    w.index.close()
+  })
+
+  it('模型调用抛错、作用域里在用记忆为 0：到线时空页照样去掉，MEMORY.md 重新生成', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 2
+    w.state.resolved = { llm: { complete: async () => { throw new Error('模型不可用') } }, isSelected: true, fellBack: false } as ResolvedLlm
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', about: '甲的说明', members: ['m_a'] }, { name: '乙', about: '乙的说明', members: [] }])
+    await w.store.maintain(GLOBAL)
+    await w.store.softDelete({ id: 'm_a' })
+    expect(await readFile(join(w.dir, INDEX_FILE), 'utf8')).toContain('## [乙]')
+    await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(await w.topicNames()).toEqual([])
+    const projection = await readFile(join(w.dir, INDEX_FILE), 'utf8')
+    expect(projection).not.toContain('## [甲]')
+    expect(projection).not.toContain('## [乙]')
+    w.index.close()
+  })
+
+  it('没到线、没去掉任何页：维护只跑一次，空主题留着', async () => {
+    const w = fileWorld()
+    await enable(w)
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }])
+    const maintain = vi.spyOn(w.store, 'maintain')
+    await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(maintain).toHaveBeenCalledTimes(1)
+    expect(await w.topicNames()).toEqual(['甲', '乙'])
+    w.index.close()
+  })
+
+  it('索引读不出（主题页目录换成文件）：维护这一步照常做完，不抛', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 1
+    await seedMemories(w, ['m_a'])
+    await breakTopicIndex(w.dir)
+    const r = await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(r.steps[0]).toEqual({ name: 'maintain', state: 'done' })
+    w.index.close()
+  })
+
+  it('梦境关着：自动运行不跑，主题数到线也不去', async () => {
+    const w = fileWorld()
+    w.limit.maxTopics = 2
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }])
+    const removeEmptyTopics = vi.spyOn(w.store, 'removeEmptyTopics')
+    const r = await runDreams(GLOBAL, auto, w.deps)
+    expect(r.steps).toEqual([])
+    expect(removeEmptyTopics).not.toHaveBeenCalled()
+    expect(await w.topicNames()).toEqual(['甲', '乙'])
+    w.index.close()
+  })
+
+  it('手动「整理一次索引」：主题数到线也不去空主题', async () => {
+    const w = fileWorld()
+    await seedMemories(w, ['m_a'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', members: [] }])
+    const llm = { model: 'stub', complete: async () => JSON.stringify({ operations: [] }) }
+    const r = await runOrganize({ scope: GLOBAL, llm }, {
+      store: w.store, decisions: w.decisions, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), interval: () => () => {}, maxTopics: 2, now: () => T0, log: quiet,
+    })
+    expect(r.kind).toBe('done')
+    expect(await w.topicNames()).toEqual(['甲', '乙'])
+    w.index.close()
+  })
+
+  it('去掉后用原名保存：建新页，上限按剩下的页算', async () => {
+    const w = fileWorld()
+    await enable(w)
+    w.limit.maxTopics = 3
+    await seedMemories(w, ['m_a', 'm_b'])
+    await writeTopicIndex(w.dir, [{ name: '甲', members: ['m_a'] }, { name: '乙', about: '乙原来的说明', members: [] }, { name: '丙', members: ['m_b'] }])
+    await runDreams(GLOBAL, { by: 'manual' }, w.deps)
+    expect(await w.topicNames()).toEqual(['甲', '丙'])
+    const outcome = await w.store.applyIndexOp(GLOBAL, { kind: 'assign', memoryIds: ['m_b'], from: '丙', to: '乙' }, { maxTopics: 3 })
+    expect(outcome.kind).toBe('applied')
+    const files = (await w.store.readIndex(GLOBAL))!
+    const reborn = readIndex(files).topics.find(t => t.name === '乙')!
+    expect(reborn.memberIds).toEqual(['m_b'])
+    expect(reborn.about).toBe('')
+    expect(files.entry).not.toContain('乙原来的说明')
+    w.index.close()
+  })
+})
+
+describe('没做完的原因', () => {
+  /** 调一次模型的步骤；模型由 state.resolved 给。 */
+  const asking = (name = 'ask'): DreamsStep => ({ name, needsChanges: false, run: async (ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }) } })
+  const cause = async (w: World) => (await rec(w)).lastResult?.cause
+
+  it('模型调用报 API key 无效（AUTH）：按出错收、连续出错加一，原因带宿主错误码、不留原话；补好凭据后立即运行当场恢复', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('AUTH', `401 key ${FAKE_SECRET.sk}`))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = await rec(w)
+    expect(saved.failure?.count).toBe(1)
+    expect(saved.unfinished?.reason).toBe('failed')
+    expect(saved.lastResult?.cause).toEqual({ step: 'ask', kind: 'model-error', hostCode: 'AUTH' })
+    w.state.resolved = { llm: { complete: async () => 'ok' }, isSelected: true, fellBack: false }
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    const recovered = await rec(w)
+    expect(recovered.failure).toBeUndefined()
+    expect(recovered.lastResult?.cause).toBeUndefined()
+  })
+
+  describe('凭据类和网络类失败后的自动重试：1 小时、24 小时、等一个周期', () => {
+    const HOUR = 3_600_000
+    /** 把时钟拨到最近一次失败之后 offset 毫秒，自动跑一次。 */
+    const autoAfter = async (w: World, offset: number) => {
+      w.state.now = (await rec(w)).failure!.failedAt + offset
+      return (await runDreams(GLOBAL, auto, w.deps)).kind
+    }
+
+    for (const code of ['AUTH', 'TRANSPORT']) {
+      it(`模型连续报 ${code}：第 1 次失败后 1 小时再试，第 2 次失败后 23 小时还不到、24 小时再试，第 3 次失败后 24 小时还不到`, async () => {
+        const w = world(() => [asking()])
+        await enable(w)
+        w.state.resolved = failingModel(hostError(code))
+        expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+        expect(await autoAfter(w, HOUR)).toBe('failed')
+        expect((await rec(w)).failure?.count).toBe(2)
+        expect(await autoAfter(w, 23 * HOUR)).toBe('not-due')
+        expect(await autoAfter(w, 24 * HOUR)).toBe('failed')
+        expect((await rec(w)).failure?.count).toBe(3)
+        // 第 3 次之后等一个周期（默认 7 天），24 小时还不到
+        expect(await autoAfter(w, 24 * HOUR)).toBe('not-due')
+      })
+    }
+
+    it('对照：模型连续被限流（RATE_LIMIT），第 2 次失败后照旧 1 小时再试', async () => {
+      const w = world(() => [asking()])
+      await enable(w)
+      w.state.resolved = failingModel(hostError('RATE_LIMIT'))
+      expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+      expect(await autoAfter(w, HOUR)).toBe('failed')
+      expect((await rec(w)).failure?.count).toBe(2)
+      expect(await autoAfter(w, HOUR)).toBe('failed')
+      expect((await rec(w)).failure?.count).toBe(3)
+    })
+  })
+
+  it('模型调用被限流、原话里带密钥：按出错收、连续出错加一，原因带宿主错误码，原话已遮盖并截到 200 字', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('RATE_LIMIT', `429 too many requests for ${FAKE_SECRET.sk} ${'x'.repeat(400)}`))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect((await rec(w)).failure?.count).toBe(1)
+    const saved = (await cause(w))!
+    expect(saved).toMatchObject({ step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT' })
+    expect(saved.message).toMatch(/^429 too many requests for \[已隐藏\] x+$/)
+    expect(saved.message).toHaveLength(200)
+    expect(saved.message).not.toContain(FAKE_SECRET.sk)
+  })
+
+  it('第一步之前插件自己出错（范围读不全）：原因记成运行出错，原话已遮盖，不带步骤', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    const read = w.store.readRaw.bind(w.store)
+    vi.spyOn(w.store, 'readRaw').mockImplementation(async (scope, opts) => ({ ...(await read(scope, opts)), listedUnread: [`/m/${FAKE_SECRET.sk}.md`], quarantined: [{ path: '/x.md', reason: 'bad' }] as never }))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = (await cause(w))!
+    expect(saved).toEqual({ kind: 'error', message: '这个范围的记忆读不全，读不到：/m/[已隐藏].md' })
+  })
+
+  it('步骤报了没做成、之后没有异常：原因是第一处没做成，带步骤名', async () => {
+    const w = world(() => [
+      { name: 'session-review', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed'); ctx.fail('second') } },
+      { name: 'later', needsChanges: false, run: async (ctx) => { ctx.fail('third') } },
+    ])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'session-review', kind: 'error', code: 'review-failed' })
+  })
+
+  it('步骤先报没做成、后抛普通错误：原因是后抛的那个错误', async () => {
+    const w = world(() => [
+      { name: 'first', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed') } },
+      { name: 'boom', needsChanges: false, run: async () => { throw new Error('写坏了') } },
+    ])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'boom', kind: 'error', message: '写坏了' })
+  })
+
+  it('步骤先报没做成、后在模型调用里报 AUTH：按出错收，原因是 AUTH', async () => {
+    const w = world(() => [
+      { name: 'first', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed') } },
+      asking('second'),
+    ])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('AUTH'))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'second', kind: 'model-error', hostCode: 'AUTH' })
+  })
+
+  it('步骤先报没做成、之后让路：按让路收，不带原因', async () => {
+    let w!: World
+    w = world(() => [
+      { name: 'first', needsChanges: false, run: async (ctx) => { ctx.fail('review-failed'); w.state.activity.set('/proj/b', running(w.state.now)) } },
+      { name: 'second', needsChanges: false, run: async () => {} },
+    ])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('yielded')
+    const saved = await rec(w)
+    expect(saved.lastResult?.kind).toBe('yielded')
+    expect(saved.lastResult).not.toHaveProperty('cause')
+  })
+
+  it('没选过模型、宿主也没有默认模型：按模型用不了收，原因是没有模型，不带 code，不计连续出错', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = { llm: null, isSelected: false, fellBack: false }
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('model-unavailable')
+    expect((await rec(w)).failure).toBeUndefined()
+    expect(await cause(w)).toEqual({ step: 'ask', kind: 'no-model' })
+  })
+
+  it.each([
+    ['写锁等超时', () => new RootLockTimeoutError(10_000)],
+    ['磁盘满了', () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })],
+  ])('步骤里（不在模型调用里）%s：原因记成运行出错，不带宿主错误码，按出错收', async (_name, make) => {
+    const w = world(() => [{ name: 'write', needsChanges: false, run: async (ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }); throw make() } }])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = (await cause(w))!
+    expect(saved).toMatchObject({ step: 'write', kind: 'error' })
+    expect(saved).not.toHaveProperty('hostCode')
+    expect(saved.message).toBeDefined()
+  })
+
+  it('前一步吞掉了模型调用的 AUTH、后一步抛同一个码的另一个错误：后者不在模型调用里，按出错收', async () => {
+    const w = world(() => [
+      { name: 'swallow', needsChanges: false, run: async (ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }).catch(() => undefined) } },
+      { name: 'boom', needsChanges: false, run: async () => { throw hostError('AUTH', '不是模型调用') } },
+    ])
+    await enable(w)
+    w.state.resolved = failingModel(hostError('AUTH'))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'boom', kind: 'error', message: '不是模型调用' })
+  })
+
+  it('插件自己的错误原话很长：已遮盖并截到 200 字', async () => {
+    const w = world(() => [{ name: 'boom', needsChanges: false, run: async () => { throw new Error(`写坏了 ${FAKE_SECRET.sk} ${'y'.repeat(400)}`) } }])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    const saved = (await cause(w))!
+    expect(saved).toMatchObject({ step: 'boom', kind: 'error' })
+    expect(saved.message).toMatch(/^写坏了 \[已隐藏\] y+$/)
+    expect(saved.message).toHaveLength(200)
+  })
+
+  it('模型调用抛的错不带错误码（宿主报 aborted 这类）：仍记成模型调用出错，带原话，按出错收', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    w.state.resolved = failingModel(new Error('aborted'))
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+    expect(await cause(w)).toEqual({ step: 'ask', kind: 'model-error', message: 'aborted' })
+  })
+
+  it('写进真实的梦境表后读回：原因还在，形状没被读端丢掉', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-dreams-cause-'))
+    try {
+      const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+      const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+      const w = world(() => [asking()])
+      w.deps.dreams = dreams
+      await dreams.setEnabled('all', true)
+      w.state.resolved = failingModel(hostError('RATE_LIMIT', '429 too many requests'))
+      expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('failed')
+      expect((await dreams.read()).records.get('global')?.lastResult?.cause).toEqual({ step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' })
+      w.state.now += 3_600_000
+      w.state.resolved = { llm: null, isSelected: false, fellBack: true, reason: 'provider-gone' }
+      expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('model-unavailable')
+      const state = await dreams.read()
+      expect(state.isComplete).toBe(true)
+      expect(state.records.get('global')?.lastResult?.cause).toEqual({ step: 'ask', kind: 'no-model' })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('做完的运行不带原因', async () => {
+    const w = world(() => [asking()])
+    await enable(w)
+    expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
+    expect((await rec(w)).lastResult).not.toHaveProperty('cause')
+  })
+})
+
+describe('每次运行的结局记在它自己的批次条目上', () => {
+  const manual: DreamsRunOptions = { by: 'manual' }
+  type Ctx = Parameters<DreamsStep['run']>[0]
+  /**
+   * 两步的运行：第一步先改一下 mem_a（条目因此建起来；isEditing 为假时不改），再做 afterEdit（缺省什么都不做）；
+   * 第二步什么都不做，第一步里有会话开始跑时在它之前让路。
+   */
+  function staged() {
+    const holder = { seq: 0, isEditing: true, afterEdit: async (_ctx: Ctx) => {} }
+    let w!: World
+    w = world(() => [{
+      name: 'edit', needsChanges: false,
+      run: async (ctx) => {
+        if (holder.isEditing) {
+          const a = (await w.store.get('mem_a', {}))!
+          await ctx.apply([editOp(a, `o${++holder.seq}`, `第 ${holder.seq} 次改的`)])
+        }
+        await holder.afterEdit(ctx)
+      },
+    }, { name: 'after', needsChanges: false, run: async () => {} }])
+    // 没做完的几次接着扣名额：这里每次都要改得下
+    w.state.maxChangeRatio = 10
+    return { w, holder }
+  }
+  const asksModel = async (ctx: Ctx) => { await (await ctx.llm()).complete({ system: 's', user: 'u' }) }
+  const runOf = async (w: World, id: string) => {
+    const r = await readDreamsReport({ kind: 'all' }, { store: w.store, decisions: w.deps.decisions, snapshots: w.snapshots, checkups: { isInProgress: async () => false }, dreams: w.dreams })
+    if (r.status !== 'ready') throw new Error('报告应当读得出')
+    return r.runs.find(run => run.entryId === id)
+  }
+  const endOf = async (w: World, id: string) => (await w.deps.decisions.listSettled()).find(d => d.id === id)?.dreamsEnd
+
+  it('中途出错、下一次做完：前一次仍是中途停下、原因是出错，带具体原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    w.state.resolved = failingModel(hostError('RATE_LIMIT', '429 too many requests'))
+    holder.afterEdit = asksModel
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    const first = await runOf(w, 'run_1')
+    expect(first).toMatchObject({ state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } })
+    expect(await runOf(w, 'run_2')).toMatchObject({ state: 'finished' })
+    expect(await runOf(w, 'run_2')).not.toHaveProperty('stopReason')
+  })
+
+  it('中途出错、下一次也出错且没建条目：前一次仍是中途停下、原因是出错', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => { throw new Error('写坏了') }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    holder.isEditing = false
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    expect((await rec(w)).unfinished?.entryIds).toEqual([])
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'error', message: '写坏了' } })
+  })
+
+  it('让路后下一次做完：前一次是中途停下、原因是让路，不带具体原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => { w.state.activity.set('/proj/b', running(w.state.now)) }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('yielded')
+    w.state.activity.clear()
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    const first = await runOf(w, 'run_1')
+    expect(first).toMatchObject({ state: 'partial', stopReason: 'yielded' })
+    expect(first).not.toHaveProperty('stopCause')
+  })
+
+  it('一步先报没做成、之后让路：结局是让路，条目上的结局和上次结果都不带原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async (ctx) => { ctx.fail('review-failed'); w.state.activity.set('/proj/b', running(w.state.now)) }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('yielded')
+    const end = await endOf(w, 'run_1')
+    expect(end).toMatchObject({ state: 'partial', reason: 'yielded' })
+    expect(end).not.toHaveProperty('cause')
+    expect((await rec(w)).lastResult).not.toHaveProperty('cause')
+  })
+
+  it('进程中途退出（只记了开始）：下一次收尾时补记成中途停下、原因是进程退出，时刻取上次停下的时刻', async () => {
+    const { w } = staged()
+    await enable(w)
+    await seed(w)
+    // 模拟进程退出：条目收尾和结果记录都没发生
+    vi.spyOn(w.decisions, 'finishChangeRun').mockRejectedValue(new Error('进程没了'))
+    vi.spyOn(w.dreams, 'stop').mockResolvedValue(false)
+    await runDreams(GLOBAL, manual, w.deps)
+    vi.restoreAllMocks()
+    const stopped = (await rec(w)).unfinished!
+    expect(stopped).toMatchObject({ runId: 'run_1', reason: 'lost' })
+    expect(await endOf(w, 'run_1')).toBeUndefined()
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await endOf(w, 'run_1')).toEqual({ state: 'partial', reason: 'lost', at: stopped.stoppedAt })
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'lost' })
+  })
+
+  it('更早留下、一路带过来的条目：补记成中途停下，不带原因（真实原因已被后来的盖掉）', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => w.state.lose?.()
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('lost')
+    // 又一次记了开始就没了：上一次的条目带进这一次的记录
+    await w.dreams.begin(GLOBAL, 'restart', w.state.now)
+    expect((await rec(w)).unfinished?.entryIds).toEqual(['run_1', 'restart'])
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    const end = await endOf(w, 'run_1')
+    expect(end).toEqual({ state: 'partial', at: expect.any(Number) })
+    const first = await runOf(w, 'run_1')
+    expect(first).toMatchObject({ state: 'partial' })
+    expect(first).not.toHaveProperty('stopReason')
+  })
+
+  it('中途出错写下了结局，之后单撤其中一项：结局还在，报告仍是中途停下', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    await seed(w, { id: 'mem_b' })
+    holder.afterEdit = async (ctx) => {
+      await ctx.apply([editOp((await w.store.get('mem_b', {}))!, 'ob', '梦境改的 b')])
+      throw new Error('写坏了')
+    }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    const end = await endOf(w, 'run_1')
+    expect(end).toMatchObject({ state: 'partial', reason: 'failed' })
+    const receipts = await receiptsOfEntry(w.decisions, 'run_1')
+    const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false }, now: w.deps.now }
+    expect(await executeUndo({ decisionId: 'run_1', op: receipts[1]!.op }, { workspacePath: undefined }, undoDeps)).toMatchObject({ kind: 'undone' })
+    expect(await endOf(w, 'run_1')).toEqual(end)
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed' })
+  })
+
+  it('旧条目（没有结局）：按梦境记录推，和升级前一样（下一次做完后变成做完了）', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => { throw new Error('写坏了') }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    const { dreamsEnd: _end, ...old } = (await w.pending.get('run_1'))!
+    await w.pending.put('run_1', old)
+    const before = await runOf(w, 'run_1')
+    expect(before).toMatchObject({ state: 'partial', stopReason: 'failed' })
+    expect(before).not.toHaveProperty('stopCause')
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'finished' })
+  })
+
+  it('做完的运行：条目上记做完了，不带原因，报告写做完了', async () => {
+    const { w } = staged()
+    await enable(w)
+    await seed(w)
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await endOf(w, 'run_1')).toEqual({ state: 'finished', at: (await rec(w)).lastResult!.endedAt })
+    const run = await runOf(w, 'run_1')
+    expect(run).toMatchObject({ state: 'finished' })
+    expect(run).not.toHaveProperty('stopReason')
+  })
+
+  it('下钻报告记不上：条目上记中途停下（出错），报告同样', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async (ctx) => { ctx.drillLog.used = 1 }
+    vi.spyOn(w.decisions, 'recordDrillReport').mockRejectedValue(new Error('disk'))
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    expect(await endOf(w, 'run_1')).toMatchObject({ state: 'partial', reason: 'failed' })
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed' })
+  })
+
+  it('还有没做完的组、收尾原样返回不写：条目没有结局，报告按记录推；下次收尾时整条移出账本', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    holder.afterEdit = async () => {
+      // 一组的第一步撤回了、组的标记还留着（拿掉标记那一步没做成）：条目上没有回执，只剩没做完的组
+      const entry = (await w.pending.get('run_1'))!
+      await w.pending.put('run_1', { ...entry, changes: [], openGroups: ['g1'] })
+      throw new Error('写坏了')
+    }
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    const entry = (await w.decisions.listSettled()).find(d => d.id === 'run_1')!
+    expect(entry).toMatchObject({ changes: [], openGroups: ['g1'] })
+    expect(entry.receipts).toBeUndefined()
+    expect(entry.dreamsEnd).toBeUndefined()
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed' })
+    // 下一次撤空这个组、关组，条目随之移出账本，不留下没有结局的条目
+    holder.afterEdit = async () => {}
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+    expect(await w.pending.get('run_1')).toBeUndefined()
+  })
+
+  it('模型调用报 AUTH（之前改过一条）：报告里这次是中途停下、原因是出错，带具体原因', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    w.state.resolved = failingModel(hostError('AUTH'))
+    holder.afterEdit = asksModel
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'model-error', hostCode: 'AUTH' } })
+  })
+
+  it('解析不出模型、没选过模型（之前改过一条）：报告里这次是中途停下、原因是模型用不了，原因是没有模型', async () => {
+    const { w, holder } = staged()
+    await enable(w)
+    await seed(w)
+    w.state.resolved = { llm: null, isSelected: false, fellBack: false }
+    holder.afterEdit = asksModel
+    expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('model-unavailable')
+    expect(await runOf(w, 'run_1')).toMatchObject({ state: 'partial', stopReason: 'model-unavailable', stopCause: { step: 'edit', kind: 'no-model' } })
+  })
+
+  it('写进真实的账本后读回：本次写的（做完、中途停下带原因）和补记的结局都还在', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-dreams-end-'))
+    try {
+      const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
+      const { w, holder } = staged()
+      w.deps.decisions = new PendingDecisionsStore(sidecar.pending)
+      await enable(w)
+      await seed(w)
+      w.state.resolved = failingModel(hostError('RATE_LIMIT', '429 too many requests'))
+      holder.afterEdit = asksModel
+      expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('failed')
+      holder.afterEdit = async () => w.state.lose?.()
+      expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('lost')
+      holder.afterEdit = async () => {}
+      expect((await runDreams(GLOBAL, manual, w.deps)).kind).toBe('completed')
+      const listing = await w.deps.decisions.listSettledChecked()
+      expect(listing.isComplete).toBe(true)
+      const endIn = (id: string) => listing.entries.find(d => d.id === id)?.dreamsEnd
+      expect(endIn('run_1')).toEqual({ state: 'partial', reason: 'failed', at: expect.any(Number), cause: { step: 'edit', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } })
+      expect(endIn('run_2')).toEqual({ state: 'partial', reason: 'lost', at: expect.any(Number) })
+      expect(endIn('run_3')).toEqual({ state: 'finished', at: expect.any(Number) })
+    } finally {
+      await rm(root, { recursive: true, force: true })
     }
   })
 })

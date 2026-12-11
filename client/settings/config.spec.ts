@@ -6,6 +6,7 @@ import {
   removeType, renameMigrations, renameType, restorePresetType, sceneChanges, sceneTypes, typePool, validateSceneDraft, validateTypeDraft,
   OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
   DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf, historyHint,
+  STEP_RANGES, editedFields, stepInRange, stepDreamsCap,
 } from './config.ts'
 import { DEFAULT_SECTION } from './config-form.fake.ts'
 
@@ -503,5 +504,112 @@ describe('重要记忆的类型：没存过时按当前场景和库里有没有�
     const fields = fieldsOf(layer, layer)
     expect(focusTypesIn(fields, new Map([['decision', 1]]))).toEqual(['preference', 'profile'])
     expect(focusTypesIn(fields, undefined)).toEqual(['preference', 'profile'])
+  })
+})
+
+describe('检索输出上限、梦境四个门槛：读值同服务端', () => {
+  const search = (raw: unknown) => fieldsOf({ search: { outputCharBudget: raw } }).searchOutputBudget
+  const dreams = (raw: unknown) => fieldsOf({ brewingDreams: { minIntervalDays: raw, minChanges: raw, minNewMessages: raw, idleMinutes: raw } })
+
+  it('检索输出上限没写、不是有限数时按 8,000；有限数向下取整、低于 3,000 按 3,000，高于 8,000 照用', () => {
+    expect(fieldsOf({}).searchOutputBudget).toBe(8000)
+    for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'abc', '5000']) expect(search(raw)).toBe(8000)
+    expect(search(2999.9)).toBe(3000)
+    expect(search(2000)).toBe(3000)
+    expect(search(0)).toBe(3000)
+    expect(search(-5)).toBe(3000)
+    expect(search(3500.7)).toBe(3500)
+    expect(search(8000.9)).toBe(8000)
+    expect(search(12_000)).toBe(12_000)
+  })
+
+  it('四个门槛没写、不是有限正数时按缺省 7 天、30 条、50 条、30 分钟；范围外的正数、小数照用', () => {
+    const defaults = { dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30 }
+    expect(fieldsOf({})).toMatchObject(defaults)
+    for (const raw of [0, -1, null, Number.NaN, Number.POSITIVE_INFINITY, '7']) expect(dreams(raw)).toMatchObject(defaults)
+    expect(dreams(0.5)).toMatchObject({ dreamsIntervalDays: 0.5, dreamsMinChanges: 0.5, dreamsMinMessages: 0.5, dreamsIdleMinutes: 0.5 })
+    expect(dreams(1000)).toMatchObject({ dreamsIntervalDays: 1000, dreamsMinChanges: 1000, dreamsMinMessages: 1000, dreamsIdleMinutes: 1000 })
+  })
+})
+
+describe('五个步进项的步进', () => {
+  const { searchOutputBudget: search, dreamsIntervalDays: days, dreamsMinChanges: changes, dreamsMinMessages: messages, dreamsIdleMinutes: idle } = STEP_RANGES
+
+  it('范围、一步：检索 3,000–8,000 一步 1,000；间隔 1–30 天一步 1；变化 10–200、新消息 10–500 一步 10；空闲 5–120 分钟一步 5', () => {
+    expect(STEP_RANGES).toEqual({
+      searchOutputBudget: { min: 3000, max: 8000, step: 1000 },
+      dreamsIntervalDays: { min: 1, max: 30, step: 1 },
+      dreamsMinChanges: { min: 10, max: 200, step: 10 },
+      dreamsMinMessages: { min: 10, max: 500, step: 10 },
+      dreamsIdleMinutes: { min: 5, max: 120, step: 5 },
+    })
+  })
+
+  it('整格上的值一次走一格，两端停住', () => {
+    expect([stepInRange(7, 1, days), stepInRange(7, -1, days), stepInRange(1, -1, days), stepInRange(30, 1, days)]).toEqual([8, 6, 1, 30])
+    expect([stepInRange(30, 1, changes), stepInRange(30, -1, changes), stepInRange(10, -1, changes), stepInRange(200, 1, changes)]).toEqual([40, 20, 10, 200])
+    expect([stepInRange(50, 1, messages), stepInRange(500, 1, messages)]).toEqual([60, 500])
+    expect([stepInRange(30, 1, idle), stepInRange(30, -1, idle), stepInRange(5, -1, idle), stepInRange(120, 1, idle)]).toEqual([35, 25, 5, 120])
+    expect([stepInRange(8000, -1, search), stepInRange(3000, 1, search), stepInRange(3000, -1, search), stepInRange(8000, 1, search)]).toEqual([7000, 4000, 3000, 8000])
+  })
+
+  it('不在整格上的值先落到相邻整格：0.5 天加是 1 天，29.5 天加是 30、减是 29，25 条加是 30、减是 20', () => {
+    expect(stepInRange(0.5, 1, days)).toBe(1)
+    expect([stepInRange(29.5, 1, days), stepInRange(29.5, -1, days)]).toEqual([30, 29])
+    expect([stepInRange(25, 1, changes), stepInRange(25, -1, changes)]).toEqual([30, 20])
+    expect([stepInRange(33, 1, idle), stepInRange(33, -1, idle)]).toEqual([35, 30])
+    expect([stepInRange(3500, 1, search), stepInRange(3500, -1, search)]).toEqual([4000, 3000])
+  })
+
+  it('范围外的值一次回到最近的一端：45 天加减都是 30，检索 12,000 减是 8,000，0.5 天减是 1 天', () => {
+    expect([stepInRange(45, 1, days), stepInRange(45, -1, days)]).toEqual([30, 30])
+    expect(stepInRange(12_000, -1, search)).toBe(8000)
+    expect(stepInRange(0.5, -1, days)).toBe(1)
+    expect(stepInRange(1000, -1, messages)).toBe(500)
+  })
+
+  it('每周用量上限的步进不变：不在整档上落到相邻整档，范围外回到最近一端', () => {
+    expect([stepDreamsCap(2_300_000, 1), stepDreamsCap(2_300_000, -1), stepDreamsCap(0, 1), stepDreamsCap(12_000_000, -1), stepDreamsCap(12_000_000, 1)])
+      .toEqual([2_500_000, 2_000_000, 2_000_000, 10_000_000, 10_000_000])
+  })
+})
+
+describe('「已改」：实际生效的值和默认值不同才算', () => {
+  const ALL = ['searchOutputBudget', 'dreamsIntervalDays', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes'] as const
+
+  it('都是默认值时一项都不算', () => {
+    expect(editedFields(fieldsOf({}), ALL)).toEqual([])
+  })
+
+  it('和默认值不同的才算，按给的顺序列出', () => {
+    expect(editedFields(base({ dreamsIdleMinutes: 60, dreamsMinChanges: 20 }), ALL)).toEqual(['dreamsMinChanges', 'dreamsIdleMinutes'])
+    expect(editedFields(base({ dreamsIdleMinutes: 60, dreamsMinChanges: 20 }), ['dreamsIntervalDays', 'dreamsMinMessages'])).toEqual([])
+  })
+
+  it('配置里存成默认值、写了坏值都不算', () => {
+    expect(editedFields(fieldsOf({ brewingDreams: { idleMinutes: 30, minIntervalDays: 0, minChanges: -5, minNewMessages: null } }), ALL)).toEqual([])
+  })
+
+  it('检索那项按读出的值比：配置写 2,000（读出 3,000）算，写 8,000.9（读出 8,000）不算', () => {
+    expect(editedFields(fieldsOf({ search: { outputCharBudget: 2000 } }), ALL)).toEqual(['searchOutputBudget'])
+    expect(editedFields(fieldsOf({ search: { outputCharBudget: 8000.9 } }), ALL)).toEqual([])
+  })
+})
+
+describe('检索输出上限、梦境四个门槛的写入', () => {
+  it('改了哪项只写哪项的路径', () => {
+    const saved = base()
+    expect(buildOps(saved, { ...saved, searchOutputBudget: 5000 })).toEqual([{ op: 'set', path: ['search', 'outputCharBudget'], value: 5000 }])
+    expect(buildOps(saved, { ...saved, dreamsIntervalDays: 3, dreamsMinChanges: 20, dreamsMinMessages: 60, dreamsIdleMinutes: 45 })).toEqual([
+      { op: 'set', path: ['brewingDreams', 'minIntervalDays'], value: 3 },
+      { op: 'set', path: ['brewingDreams', 'minChanges'], value: 20 },
+      { op: 'set', path: ['brewingDreams', 'minNewMessages'], value: 60 },
+      { op: 'set', path: ['brewingDreams', 'idleMinutes'], value: 45 },
+    ])
+  })
+
+  it('配置里的坏值没动就不写回，改了别的项也一样', () => {
+    const saved = fieldsOf({ brewingDreams: { minIntervalDays: 0, minChanges: -5 }, search: { outputCharBudget: Number.NaN } })
+    expect(buildOps(saved, { ...saved, accent: 'blue-whale' })).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
   })
 })

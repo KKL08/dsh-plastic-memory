@@ -1,6 +1,7 @@
-import { charSimilarity } from './text.ts'
+import { charSimilarity, injectionText } from './text.ts'
 import { createHash } from 'node:crypto'
 import { slugifyName } from './storage/paths.ts'
+import { maskSecrets } from './secrets.ts'
 
 /**
  * 主题索引的纯函数：解析、整份核对、主题名解析、MEMORY.md 投影。只吃文本和记忆清单，不碰磁盘。
@@ -364,6 +365,18 @@ export function topicNameProblem(name: string): TopicNameProblem | undefined {
   return undefined
 }
 
+/** 手改的主题页名字和固定在最后的「未整理」撞上时，加在主题名后面的区分。 */
+export const SAME_NAME_TOPIC_MARK = '（同名主题）'
+
+/**
+ * 主题名进注入或检索结果前的写法：遮盖密钥，再折成一行、尖括号换成全角（保留结构不改变外层结构）；
+ * 不是「未整理」的组显示成「未整理」时加 SAME_NAME_TOPIC_MARK。保存认名也认这个写法，模型照着结果里的名字填回来能对上。
+ */
+export function topicDisplayName(group: { name: string; isUnsorted: boolean }): string {
+  const name = injectionText(maskSecrets(group.name))
+  return name === UNSORTED_TITLE && !group.isUnsorted ? `${name}${SAME_NAME_TOPIC_MARK}` : name
+}
+
 /** 新建主题、主题用不了时，结果里列几个名字最相近的现有主题。 */
 export const NEAREST_TOPICS_LIMIT = 2
 
@@ -397,14 +410,15 @@ export type TopicResolution =
   | { kind: 'invalid' }
 
 /**
- * 模型交来的主题名落到哪一页：按当下的索引解析，现有主题的名字和曾用名都算（去首尾空白、不分大小写）。
+ * 模型交来的主题名落到哪一页：按当下的索引解析，现有主题的名字、显示名（topicDisplayName，同按主题检索）和曾用名都算
+ * （去首尾空白、不分大小写），名字和显示名同属一档、压过曾用名。
  * 没有这个主题时给出要建的页：文件名取主题名的 slug，和现有的页撞名（文件系统可能不分大小写）就追加主题名的哈希片段。
  */
 export function resolveTopic(files: IndexFiles, rawName: string, maxTopics: number): TopicResolution {
   const name = rawName.trim()
   if (!isTopicName(name)) return { kind: 'invalid' }
   const topics = orderedPages(files)
-  const existing = topicsNamed(topics, name)[0]
+  const existing = topicsNamed(topics, name, t => [t.name, topicDisplayName({ name: t.name, isUnsorted: false })])[0]
   if (existing) return { kind: 'existing', fileName: existing.fileName, name: existing.name }
   if (topics.length >= maxTopics) return { kind: 'full' }
   // 文件系统可能不分大小写、把写法不同的同一个字当成同名：都按规范化后的小写比

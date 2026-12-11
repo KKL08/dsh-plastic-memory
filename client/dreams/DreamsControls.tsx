@@ -4,14 +4,17 @@
  *   选了立即发 set-dreams / set-session-review，服务端重写体检视图后各窗口一起变；没存上、连接断了结果不明时按钮旁各写一句，值仍按视图。
  *   回看补记只在项目和总览上；梦境有效值关着时照样能设，节里写明梦境打开后才回看。项目里这一节末尾是「选择读哪些会话」，打开 ReviewSessions 弹层。
  * - 立即运行只在项目和全局、梦境没关时有（关着时不给）；体检在配置文件里关了置灰。有会话在跑时服务端不运行、回 sessions-running，
- *   原位问一句，「仍然运行」带 force 重发。
+ *   原位问一句，「仍然运行」带 force 重发。命令状态和没运行时那句原因由记忆页按范围记（useRunNowState），切范围、切视图再回来，
+ *   在途的仍算在途，原因照样显示。
+ * - 排队中：本窗口在这个范围点的立即运行还在途、这个范围自己没在跑、视图里另有范围在跑（一个进程一次只跑一个范围）。
+ *   按钮写「排队中…」并禁用，状态块第一行换成排队说明，点名视图里第一个在跑的范围。一律按这三条现推，命令一回来就复原。
  * - 状态块只放信息：设置读不到时一律写读不到，不当成关、0。
  */
 import { useEffect, useId, useRef, useState } from 'react'
-import { checkupKey, type CheckupView, type DreamsOverview, type MemoryCommand, type Scope } from '../../src/gui/contract.ts'
+import { checkupKey, dreamsFailureClass, sameScope, type CheckupView, type DreamsCause, type DreamsOverview, type MemoryCommand, type Scope } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { isOutcomeUnknown } from '../command/protocol.ts'
-import { useCommandRunner } from '../command/useCommandRunner.ts'
+import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
@@ -19,32 +22,72 @@ import { scopeLabel, type PageScope } from '../nav.ts'
 import { MenuOption, OwnList, ScopeMenu } from '../checkup/TitleControls.tsx'
 import { Button } from '../ui/Button.tsx'
 import { isCapped, type DreamsSetting } from './report.ts'
+import { dreamsCauseText } from './cause-text.ts'
 import { ReviewSessions } from './ReviewSessions.tsx'
 import { Icon } from '../ui/Icon.tsx'
 
 type Switch = 'dreams' | 'review'
 
-export function DreamsControls({ scope, session, view, setting, isGovernanceEnabled, now, onRan }: {
+/**
+ * 立即运行在记忆页这一层的状态，按范围键（checkupKey）记：命令在不在途（runner），和这次回 not-due 时那句原因（notes）。
+ * 原因是正常没运行的说明，不是失败，所以不走 runner 的失败反馈；下次点立即运行时清掉。
+ */
+export interface RunNowState {
+  runner: CommandRunner
+  notes: ReadonlyMap<string, string>
+  setNote: (key: string, note: string | undefined) => void
+}
+
+export function useRunNowState(session: BorrowedSession): RunNowState {
+  const runner = useCommandRunner(session)
+  const [notes, setNotes] = useState<ReadonlyMap<string, string>>(new Map())
+  const setNote = (key: string, note: string | undefined) => {
+    setNotes((prev) => {
+      const next = new Map(prev)
+      if (note === undefined) next.delete(key)
+      else next.set(key, note)
+      return next
+    })
+  }
+  return { runner, notes, setNote }
+}
+
+export function DreamsControls({ scope, session, view, setting, isGovernanceEnabled, now, runNow, onRan }: {
   scope: PageScope
   session: BorrowedSession
   view: CheckupView | undefined
   setting: DreamsSetting
   isGovernanceEnabled: boolean
   now: number
+  /** 立即运行的状态：记忆页这一层建（useRunNowState）。 */
+  runNow: RunNowState
   /** 立即运行做成了（含没运行的结果）：重取报告；这次运行有批次条目时带上它的 id。 */
   onRan: (entryId?: string) => void
 }) {
+  const t = useT()
+  const queued = scope.kind === 'all' || runNow.runner.stateOf(checkupKey(scope)).kind !== 'busy' ? undefined : queuedText(t, view, scope, setting)
   return (
     <>
       <div className="pm-dreams-controls">
         <DreamsMenu scope={scope} session={session} view={view} setting={setting} />
         {scope.kind === 'all' || (setting.kind === 'ready' && !setting.enabled)
           ? null
-          : <RunNow key={checkupKey(scope)} scope={scope} session={session} setting={setting} isGovernanceEnabled={isGovernanceEnabled} onRan={onRan} />}
+          : <RunNow key={checkupKey(scope)} scope={scope} setting={setting} isGovernanceEnabled={isGovernanceEnabled} state={runNow} queued={queued} onRan={onRan} />}
       </div>
-      <StatusBlock scope={scope} setting={setting} isGovernanceEnabled={isGovernanceEnabled} now={now} />
+      <StatusBlock scope={scope} setting={setting} isGovernanceEnabled={isGovernanceEnabled} queued={queued} now={now} />
     </>
   )
+}
+
+/**
+ * 立即运行的命令在途时的排队说明：这个范围自己没在跑、视图里另有范围在跑时，点名视图里第一个在跑的（全局在前、项目按路径）；
+ * 不是排队中为 undefined。
+ */
+function queuedText(t: Translate, view: CheckupView | undefined, scope: Exclude<PageScope, { kind: 'all' }>, setting: DreamsSetting): string | undefined {
+  if (setting.kind === 'ready' && setting.run?.state === 'running') return undefined
+  const ahead = view?.scopes.find(s => !sameScope(s.scope, scope) && s.dreams?.run.state === 'running')?.scope
+  if (ahead === undefined) return undefined
+  return ahead.kind === 'global' ? t('dreams.status.queued.global') : t('dreams.status.queued.workspace', { name: scopeLabel(ahead, t) })
 }
 
 const valueText = (t: Translate, isOn: boolean) => t(isOn ? 'dreams.value.on' : 'dreams.value.off')
@@ -163,17 +206,20 @@ function DreamsMenu({ scope, session, view, setting }: { scope: PageScope; sessi
 /** run-dreams 失败时的本地说法：busy、体检关了；其余照原话。 */
 const RUN_FAILURE: Partial<Record<string, LocaleKey>> = { 'busy': 'dreams.run.busy', 'governance-disabled': 'dreams.status.governanceOff' }
 
-function RunNow({ scope, session, setting, isGovernanceEnabled, onRan }: {
+function RunNow({ scope, setting, isGovernanceEnabled, state, queued, onRan }: {
   scope: Exclude<PageScope, { kind: 'all' }>
-  session: BorrowedSession
   setting: DreamsSetting
   isGovernanceEnabled: boolean
+  state: RunNowState
+  /** 排队说明；不在排队时为 undefined。 */
+  queued: string | undefined
   onRan: (entryId?: string) => void
 }) {
   const t = useT()
-  const runner = useCommandRunner(session)
+  const { runner, notes, setNote } = state
+  const key = checkupKey(scope)
+  const note = notes.get(key)
   const [isConfirming, setConfirming] = useState(false)
-  const [note, setNote] = useState<string>()
   const root = useRef<HTMLDivElement>(null)
   const isFocusingButton = useRef(false)
   useEffect(() => {
@@ -181,24 +227,25 @@ function RunNow({ scope, session, setting, isGovernanceEnabled, onRan }: {
     isFocusingButton.current = false
     root.current?.querySelector<HTMLButtonElement>('.pm-run')?.focus()
   })
-  const isRunning = runner.stateOf('run').kind === 'busy' || (setting.kind === 'ready' && setting.run?.state === 'running')
+  const isRunning = runner.stateOf(key).kind === 'busy' || (setting.kind === 'ready' && setting.run?.state === 'running')
   const run = (force: boolean) => {
     setConfirming(false)
-    setNote(undefined)
-    runner.run('run', { cmd: 'run-dreams', scope, ...(force ? { force: true as const } : {}) }, {
+    setNote(key, undefined)
+    runner.run(key, { cmd: 'run-dreams', scope, ...(force ? { force: true as const } : {}) }, {
       onOk: (result) => {
         const kind = result.dreams?.kind
         if (kind === 'sessions-running') { setConfirming(true); return }
+        // 记在页面层：排队时切走再回来，按钮换了实例，原因照样显示
         if (kind === 'not-due') {
-          setNote(setting.kind === 'ready' && isCapped(setting.overview)
+          setNote(key, setting.kind === 'ready' && isCapped(setting.overview)
             ? t('dreams.status.week.capped', { cap: formatNumber(setting.overview.weekCap) })
             : t('dreams.run.notDue.incomplete'))
         }
         onRan(result.decisionId)
       },
       onFailed: (failure) => {
-        const key = failure.code === undefined ? undefined : RUN_FAILURE[failure.code]
-        return key === undefined ? false : { kind: 'failed', ...(failure.code !== undefined ? { code: failure.code } : {}), detail: key, isLocalized: true }
+        const localeKey = failure.code === undefined ? undefined : RUN_FAILURE[failure.code]
+        return localeKey === undefined ? false : { kind: 'failed', ...(failure.code !== undefined ? { code: failure.code } : {}), detail: localeKey, isLocalized: true }
       },
     })
   }
@@ -206,10 +253,10 @@ function RunNow({ scope, session, setting, isGovernanceEnabled, onRan }: {
     <div ref={root} className="pm-dreams-run">
       <Button
         className="pm-run"
-        unavailable={!isGovernanceEnabled ? t('dreams.run.offHint') : isRunning ? t('dreams.run.running') : runner.unavailable('run')}
+        unavailable={!isGovernanceEnabled ? t('dreams.run.offHint') : queued ?? (isRunning ? t('dreams.run.running') : runner.unavailable(key))}
         onClick={() => { run(false) }}
       >
-        {isRunning ? t('dreams.run.running') : t('dreams.run')}
+        {queued !== undefined ? t('dreams.run.queued') : isRunning ? t('dreams.run.running') : t('dreams.run')}
       </Button>
       {isConfirming
         ? (
@@ -223,14 +270,22 @@ function RunNow({ scope, session, setting, isGovernanceEnabled, onRan }: {
         )
         : null}
       {note !== undefined ? <p className="pm-pending-error" role="status">{note}</p> : null}
-      <CommandFeedback runner={runner} id="run" />
+      <CommandFeedback runner={runner} id={key} />
     </div>
   )
 }
 
-function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: PageScope; setting: DreamsSetting; isGovernanceEnabled: boolean; now: number }) {
+/** 没做完时状态块用哪一句：凭据类告诉用户补好凭据再立即运行，提供方已不在的要重新配提供方或换模型；其余照旧等下次自动重试。 */
+function failedKey(cause: DreamsCause): LocaleKey {
+  if (dreamsFailureClass(cause) !== 'credential') return 'dreams.status.failed.cause'
+  return cause.hostCode === 'NO_ADAPTER' ? 'dreams.status.failed.noAdapter' : 'dreams.status.failed.credential'
+}
+
+function StatusBlock({ scope, setting, isGovernanceEnabled, queued, now }: { scope: PageScope; setting: DreamsSetting; isGovernanceEnabled: boolean; queued: string | undefined; now: number }) {
   const t = useT()
   const lines: string[] = []
+  // 第一行的悬停：没做完、模型用不了时的原话（已遮盖），没有原话时是原因码
+  let title: string | undefined
   if (setting.kind === 'unreadable') {
     lines.push(t('dreams.status.unreadable'))
   } else {
@@ -240,7 +295,9 @@ function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: Page
     else if (scope.kind === 'all') lines.push(t(setting.enabled ? 'dreams.status.on.all' : 'dreams.status.off.all'))
     else if (!setting.enabled) lines.push(t('dreams.status.off'))
     else {
-      switch (run?.state ?? 'never') {
+      // 排队说明占运行状态那一行的位置，后面几行照旧
+      if (queued !== undefined) lines.push(queued)
+      else switch (run?.state ?? 'never') {
         case 'never':
           lines.push(overview.minIntervalDays === undefined ? t('dreams.status.never.noDays') : t('dreams.status.never', { days: formatNumber(overview.minIntervalDays) }))
           break
@@ -249,9 +306,17 @@ function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: Page
           lines.push(t('dreams.status.completed', { time }) + (run?.usageTokens === undefined ? '' : t('dreams.status.usage', { n: formatNumber(run.usageTokens) })))
           break
         case 'yielded': lines.push(t('dreams.status.yielded', { time })); break
-        case 'failed': lines.push(t('dreams.status.failed', { time, n: formatNumber(run?.failureCount ?? 1) })); break
+        case 'failed': {
+          const n = formatNumber(run?.failureCount ?? 1)
+          lines.push(run?.cause === undefined ? t('dreams.status.failed', { time, n }) : t(failedKey(run.cause), { time, n, cause: dreamsCauseText(run.cause, t) }))
+          title = run?.cause?.message ?? run?.cause?.code
+          break
+        }
         case 'lost': lines.push(t('dreams.status.lost', { time })); break
-        case 'model-unavailable': lines.push(t('dreams.status.modelUnavailable')); break
+        case 'model-unavailable':
+          lines.push(run?.cause === undefined ? t('dreams.status.modelUnavailable') : t('dreams.status.modelUnavailable.cause', { cause: dreamsCauseText(run.cause, t) }))
+          title = run?.cause?.message ?? run?.cause?.code
+          break
         default: lines.push(t('dreams.status.unknown'))
       }
       if (run?.modelFallback !== undefined) lines.push(t(run.modelFallback.to === 'checkup' ? 'dreams.status.fallback.checkup' : 'dreams.status.fallback.default'))
@@ -261,7 +326,7 @@ function StatusBlock({ scope, setting, isGovernanceEnabled, now }: { scope: Page
   }
   return (
     <section className="pm-dreams-status" aria-label={t('dreams.status.label')}>
-      {lines.map((line, i) => <p key={i} className={i === 0 ? 'pm-dreams-status-line' : 'pm-dreams-status-line pm-dreams-status-soft'}>{line}</p>)}
+      {lines.map((line, i) => <p key={i} className={i === 0 ? 'pm-dreams-status-line' : 'pm-dreams-status-line pm-dreams-status-soft'} title={i === 0 ? title : undefined}>{line}</p>)}
     </section>
   )
 }

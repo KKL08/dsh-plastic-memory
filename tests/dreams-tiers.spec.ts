@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
 import { OpJournal } from '../src/storage/op-journal.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
-import type { DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
+import type { CheckupRecord, DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
+import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { readCopyEvidenceForDeletion } from '../src/tools/workspace-gate.ts'
 import { scopeOfLedger } from '../src/scope.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -1731,7 +1732,7 @@ describe('体检输出里的「重要、等你定」', () => {
 
 describe('运行计划和配置', () => {
   it('计划按顺序：维护、整理主题索引、合并零碎记忆、增量体检、下钻补全、处理矛盾、回看补记、逐条整理，最后疏化历史版本', () => {
-    const tidy = { store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' as const }
+    const tidy = { store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' as const }
     const { host: { readSessionLog }, noReview } = tierDeps()
     const drill = { store, decisions, host: { readSessionLog, listSessions: async () => [], archivedSessionIds: async () => new Set<string>() }, noReview, maxDrillDowns: () => 5, now: () => NOW }
     const checkup = { scan: {} as never, resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }) }
@@ -1974,6 +1975,8 @@ describe('核实矛盾读出处走下钻读口', () => {
     const skipped = await skippedItems()
     expect(skipped).toContainEqual({ step: 'resolve-findings', kind: 'resolve-source', target: memoryId, reason })
     expect(skipped).toContainEqual({ step: 'resolve-findings', kind: 'resolve', target: entry.id, reason: 'source-unreadable' })
+    // 同一件事只计一处：读出处的重试码是 source-unreadable 的连带结果，明细照记，处数不计
+    expect((await lastResult())?.skipped?.counts).toEqual([{ step: 'resolve-findings', reason: 'source-unreadable', n: 1 }])
     expect((await drillReport())?.unreadable ?? []).toEqual([])
     fixIt()
     await run()

@@ -1,6 +1,6 @@
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ContextHost } from './host-session.ts'
-import { lowSearchBudgetOf, readPrunerThreshold, PRUNE_MARKER_CHARS, SUGGESTED_THRESHOLD_CHARS, type PrunerSource } from './search-budget.ts'
+import { lowSearchBudgetOf, readPrunerThreshold, PRUNE_MARKER_CHARS, SUGGESTED_THRESHOLD_CHARS, type LowSearchBudget, type PrunerSource } from './search-budget.ts'
 import type { MemoryStore } from '../store.ts'
 import type { HealthRecommendationKind } from '../contract-codes.ts'
 import type { TypeRegistry } from '../type-registry.ts'
@@ -44,6 +44,8 @@ export interface HealthToolDeps {
   thresholds: HealthThresholds
   /** 当前会话的 workspace（默认口径"当前项目"的来源）；带裁剪服务读取入口时报告检索输出上限是否偏低。 */
   host: ContextHost<{ workspacePath: string | undefined }> & Partial<PrunerSource>
+  /** 配置里检索输出上限的原值（每次现读），和 memory_search 同一个 getter；没传按默认 8000。 */
+  outputBudget?: () => number
   now?: () => number
 }
 
@@ -94,9 +96,6 @@ export interface SingleHealthResult {
   lowSearchBudget?: LowSearchBudget
   message: string
 }
-
-/** 宿主工具结果裁剪阈值，以及按它算出的检索输出上限（码点）。 */
-export interface LowSearchBudget { thresholdChars: number; budgetChars: number }
 
 export interface CheckupRow {
   layer: 'workspace' | 'global'
@@ -214,7 +213,7 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
   const th = deps.thresholds
   const overdueMs = th.pendingOverdueDays * DAY
   const readPruner = deps.host.toolResultPrunerOf
-  const low = readPruner === undefined ? undefined : lowSearchBudgetOf(readPrunerThreshold(() => readPruner.call(deps.host, exec)))
+  const low = readPruner === undefined ? undefined : lowSearchBudgetOf(readPrunerThreshold(() => readPruner.call(deps.host, exec)), deps.outputBudget?.())
   const lowSearchBudget = low === undefined ? {} : { lowSearchBudget: low }
   // 预读范围：与 memory_scan 共用 prereadScopes——目标作用域（含 .archive/）的全部状态记录、作用域外引用按 id 定位、
   // 待决账本、语义缓存、按作用域归档的隔离文件；之后的评分与聚合都是同步纯计算。

@@ -1337,7 +1337,7 @@ describe('交付卡：提升候选就地处理', () => {
     fireEvent.click(toggle)
     expect(row('mem_c').getByText(/^This looks useful to every project\./)).toBeInTheDocument()
     expect(row('mem_c').getByRole('button', { name: 'Keep in this project' })).toBeInTheDocument()
-    expect(row('mem_c').getByRole('button', { name: 'Make global' })).toBeInTheDocument()
+    expect(row('mem_c').getByRole('button', { name: 'Promote to global' })).toBeInTheDocument()
   })
 })
 

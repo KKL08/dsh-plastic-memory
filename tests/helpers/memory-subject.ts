@@ -315,7 +315,7 @@ async function runMemOp(w: MemoryWorld, op: MemOp, index: number, hooks: OpHooks
         config: () => ({ ...DREAMS_DEFAULTS, maxChangeRatio: 1 }),
         isGovernanceEnabled: () => true,
         // 先做例行维护（建主题索引），整理按索引里的主题分批
-        plan: [maintainStep(store), tidyMemoriesStep({ store, maxTopics: () => 30, now: () => t, typeRecall: () => 'search' })],
+        plan: [maintainStep({ store, maxTopics: () => 30 }), tidyMemoriesStep({ store, maxTopics: () => 30, now: () => t, typeRecall: () => 'search' })],
         interval: () => () => {},
         now: () => t,
         newRunId: () => `pd_tidy_${index}`,

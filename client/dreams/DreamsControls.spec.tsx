@@ -1,14 +1,14 @@
 // 记忆梦境视图的控件行和状态块：记忆梦境菜单（回看补记收在里面）、立即运行、各种运行状态和用量。
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { MemoryCommand } from '../../src/gui/contract.ts'
+import type { MemoryCommand, MemoryCommandResult, Scope } from '../../src/gui/contract.ts'
 import { useGateway } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { gatewayWithViews } from '../test-utils.tsx'
 import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { DreamsControls } from './DreamsControls.tsx'
+import { DreamsControls, useRunNowState } from './DreamsControls.tsx'
 import { dreamsSetting } from './report.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, overview, renderDreams, reportResult, run, scopeDreams } from './test-fixtures.tsx'
 
@@ -36,6 +36,15 @@ describe('读不到', () => {
     expect(status()).toHaveTextContent('读不到记忆梦境的设置和记录，暂时不知道开没开。')
     expect(status()).not.toHaveTextContent('关着')
     expect(status()).not.toHaveTextContent('本周已用')
+  })
+
+  it('英文界面读不到设置：按钮值和两节「跟随默认」都写 Can\'t read', () => {
+    renderDreams({ locale: 'en', view: checkups({ dreams: null }) })
+    const button = screen.getByRole('button', { name: "Brewing Dreams for app: Can't read" })
+    expect(button).toHaveTextContent("Can't read")
+    fireEvent.click(button)
+    expect(labels(within(menu()).getByRole('group', { name: 'Brewing Dreams' }))).toEqual(["Follow default (Can't read)", 'On', 'Off'])
+    expect(labels(within(menu()).getByRole('group', { name: 'Session review' }))).toEqual(["Follow default (Can't read)", 'On', 'Off'])
   })
 
   it('开关表读不全（isComplete 假）：同样写读不到，用量不写 0', () => {
@@ -115,6 +124,67 @@ describe('状态块', () => {
       expect(status()).toHaveTextContent(text)
     })
   }
+
+  describe('没做完、模型用不了的原因', () => {
+    const line = () => within(status()).getAllByText(/./, { selector: 'p' })[0]!
+    const causeCases: Array<[string, Parameters<typeof scopeDreams>[1], string, string | undefined]> = [
+      ['被限流：写原因和连续次数，悬停是原话',
+        { run: { state: 'failed', at, failureCount: 2, cause: { step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } } },
+        '上次运行 10 月 17 日 08:00 没做完：请求太频繁，被限流了（连续 2 次）。下次满足条件时再试。', '429 too many requests'],
+      ['模型调用出错、没有宿主错误码',
+        { run: { state: 'failed', at, failureCount: 1, cause: { kind: 'model-error', message: 'socket hang up' } } },
+        '上次运行 10 月 17 日 08:00 没做完：模型调用出错（连续 1 次）。', 'socket hang up'],
+      ['写锁超时这类插件自己的错误：写运行出错，不说成模型的问题',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'tidy', kind: 'error', message: '等待记忆根写锁 10 秒仍未拿到' } } },
+        '上次运行 10 月 17 日 08:00 没做完：运行出错（连续 1 次）。', '等待记忆根写锁 10 秒仍未拿到'],
+      ['步骤报了没做成：悬停是原因码',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'session-review', kind: 'error', code: 'review-failed' } } },
+        '没做完：运行出错（连续 1 次）。', 'review-failed'],
+      ['API key 无效：按没做完写明原因，没有原话就不带悬停',
+        { run: { state: 'failed', at, failureCount: 3, cause: { step: 'ask', kind: 'model-error', hostCode: 'AUTH' } } },
+        '上次运行 10 月 17 日 08:00 没做完：API key 无效或没有权限（连续 3 次）。补好凭据后点「立即运行」就能恢复。', undefined],
+      ['登录已失效：凭据类，提示补好凭据后立即运行',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'ask', kind: 'model-error', hostCode: 'ACCOUNT_TOKEN_INVALID' } } },
+        '上次运行 10 月 17 日 08:00 没做完：登录已失效（连续 1 次）。补好凭据后点「立即运行」就能恢复。', undefined],
+      ['提供方已不在：提示重新配提供方或换模型，不说补凭据',
+        { run: { state: 'failed', at, failureCount: 1, cause: { step: 'ask', kind: 'model-error', hostCode: 'NO_ADAPTER' } } },
+        '上次运行 10 月 17 日 08:00 没做完：提供方已不在（连续 1 次）。在 DeepSeek Harness 里重新配好模型提供方，或在设置里换一个记忆梦境用的模型后，点「立即运行」就能恢复。', undefined],
+      ['模型响应超时：网络类照旧说下次满足条件时再试',
+        { run: { state: 'failed', at, failureCount: 2, cause: { step: 'ask', kind: 'model-error', hostCode: 'TIMEOUT' } } },
+        '上次运行 10 月 17 日 08:00 没做完：模型响应超时（连续 2 次）。下次满足条件时再试。', undefined],
+      ['没选过模型、也没有默认模型',
+        { run: { state: 'model-unavailable', at, cause: { kind: 'no-model' } } },
+        '模型现在用不了（dsh 还没有可用的默认模型），记忆梦境先暂停。', undefined],
+      ['以后版本写下的原因：按运行出错写',
+        { run: { state: 'failed', at, failureCount: 1, cause: { kind: 'future-kind', hostCode: 'FUTURE_CODE' } } },
+        '没做完：运行出错（连续 1 次）。', undefined],
+    ]
+    for (const [name, dreams, text, title] of causeCases) {
+      it(name, () => {
+        renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, dreams) } }) })
+        expect(line()).toHaveTextContent(text)
+        if (title === undefined) expect(line()).not.toHaveAttribute('title')
+        else expect(line()).toHaveAttribute('title', title)
+      })
+    }
+
+    it('提供方已不在：补凭据没用，状态块不出现「补好凭据」', () => {
+      const dreams = { run: { state: 'failed', at, failureCount: 1, cause: { step: 'ask', kind: 'model-error', hostCode: 'NO_ADAPTER' } } } as const
+      renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, dreams) } }) })
+      expect(line()).not.toHaveTextContent('补好凭据')
+    })
+
+    it('没有原因（升级前的记录）：照旧的写法，不带悬停', () => {
+      renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'failed', at, failureCount: 3 } }) } }) })
+      expect(line()).toHaveTextContent('上次运行 10 月 17 日 08:00 没做完，连续 3 次。下次满足条件时再试。')
+      expect(line()).not.toHaveAttribute('title')
+    })
+
+    it('英文界面：原因嵌在句中', () => {
+      renderDreams({ locale: 'en', view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'failed', at, failureCount: 2, cause: { kind: 'model-error', hostCode: 'RATE_LIMIT' } } }) } }) })
+      expect(screen.getByText(/didn't finish/)).toHaveTextContent("didn't finish: rate limited (2 in a row). It retries when conditions are met.")
+    })
+  })
 
   it('用量：正常写已用和上限；上限 0 写不设上限；到顶换成到上限那句', () => {
     const { rerender } = renderDreams()
@@ -327,7 +397,10 @@ describe('立即运行', () => {
   it('not-due：没到上限时说记录读不全，不说还没到时间', async () => {
     renderDreams({ respond: c => c.cmd === 'run-dreams' ? { ok: true, cmd: 'run-dreams', dreams: { kind: 'not-due' } } : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
-    expect(await screen.findByText('记忆梦境的记录读不全，这次没运行。')).toBeInTheDocument()
+    const note = await screen.findByText('记忆梦境的记录读不全，这次没运行。')
+    expect(note).toHaveAttribute('role', 'status')
+    expect(note).toHaveTextContent(/^记忆梦境的记录读不全，这次没运行。$/)
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('busy、governance-disabled 换成本地说法', async () => {
@@ -355,6 +428,105 @@ describe('立即运行', () => {
   })
 })
 
+describe('跨范围排队', () => {
+  const at = NOW - 60_000
+  const runningIn = (scope: Scope) => scopeDreams(scope, { run: { state: 'running', at, entryId: 'pd_other' } })
+  const GLOBAL_QUEUED = '排队中：一次只运行一个范围。全局记忆正在运行，轮到这里时自动开始。'
+  /** 状态块第一行。 */
+  const firstLine = () => status().querySelector('p')!
+  /** run-dreams 一直在途，调 settle 才回来。 */
+  function heldRun() {
+    let settle!: (result: MemoryCommandResult) => void
+    const promise = new Promise<MemoryCommandResult>((resolve) => { settle = resolve })
+    return { promise, settle: async (result: MemoryCommandResult) => { await act(async () => { settle(result) }) } }
+  }
+
+  it('全局在跑，在 app 点「立即运行」、命令没回来：按钮「排队中…」并禁用，悬停是排队说明；状态块第一行写全局那句，其余行照旧', () => {
+    const held = heldRun()
+    renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    const button = screen.getByRole('button', { name: '排队中…' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAttribute('title', GLOBAL_QUEUED)
+    expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
+    expect(status()).not.toHaveTextContent('还没运行过')
+    expect(status()).toHaveTextContent('本周已用约 48,000 / 2,000,000 token')
+  })
+
+  it('项目 blog 在跑，在全局点：状态块写项目那句，点名 blog', () => {
+    const held = heldRun()
+    renderDreams({ scope: GLOBAL, view: checkups({ scopes: { '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(firstLine()).toHaveTextContent('排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。')
+  })
+
+  it('全局和 blog 都写着在跑（别的进程也在跑）：排队说明点名视图里排第一个的全局', () => {
+    const held = heldRun()
+    renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL), '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
+  })
+
+  it('排队中，视图改成 app 自己在跑（全局仍写着在跑）：按钮「运行中…」，状态块写正在运行，排队说明消失', () => {
+    const held = heldRun()
+    const { rerender } = renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '排队中…' })).toBeInTheDocument()
+    rerender(checkups({ scopes: { global: runningIn(GLOBAL), '/w/app': runningIn(APP) } }))
+    expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(firstLine()).toHaveTextContent('记忆梦境正在运行，有会话开始时会停下。')
+    expect(document.body).not.toHaveTextContent('排队中')
+  })
+
+  const settled: Array<[string, MemoryCommandResult]> = [
+    ['做完', { ok: true, cmd: 'run-dreams', dreams: { kind: 'completed' } }],
+    ['busy 失败', { ok: false, code: 'busy' }],
+    ['连接断了、结果不明', { ok: false, cmd: 'run-dreams', code: 'outcome-unknown', detail: 'thrown: TypeError: Failed to fetch' }],
+  ]
+  for (const [name, result] of settled) {
+    it(`排队中（全局一直在跑），命令以「${name}」回来：按钮回到「立即运行」能点，没有排队说明`, async () => {
+      const held = heldRun()
+      renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+      fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+      expect(screen.getByRole('button', { name: '排队中…' })).toBeInTheDocument()
+      await held.settle(result)
+      expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
+      expect(document.body).not.toHaveTextContent('排队中')
+    })
+  }
+
+  it('命令在途、没有别的范围在跑：按钮「运行中…」，状态块写上次的状态，没有排队说明', () => {
+    const held = heldRun()
+    renderDreams({ respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(firstLine()).toHaveTextContent('已打开，还没运行过。')
+    expect(document.body).not.toHaveTextContent('排队中')
+  })
+
+  it('没点立即运行、别的范围在跑：按钮「立即运行」能点，没有排队说明', () => {
+    renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }) })
+    expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
+    expect(firstLine()).toHaveTextContent('已打开，还没运行过。')
+    expect(document.body).not.toHaveTextContent('排队中')
+  })
+
+  it('英文界面：按钮「Queued…」，全局、项目两句', () => {
+    const held = heldRun()
+    const respond = (c: MemoryCommand) => c.cmd === 'run-dreams' ? held.promise : undefined
+    const statusEn = () => screen.getByRole('region', { name: 'Brewing Dreams status' }).querySelector('p')!
+    renderDreams({ locale: 'en', view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond })
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    expect(screen.getByRole('button', { name: 'Queued…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(statusEn()).toHaveTextContent('Queued: only one scope runs at a time. Global memories are running now; this one starts automatically when its turn comes.')
+    cleanup()
+    renderDreams({ locale: 'en', scope: GLOBAL, view: checkups({ scopes: { '/w/blog': runningIn(BLOG) } }), respond })
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    expect(statusEn()).toHaveTextContent('Queued: only one scope runs at a time. blog is running now; this one starts automatically when its turn comes.')
+  })
+})
+
 describe('记忆梦境菜单：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
   afterEach(() => { localStorage.clear() })
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
@@ -366,7 +538,8 @@ describe('记忆梦境菜单：保存时连接断了、结果不明（真网关�
     const session = gateway.useSession(undefined)
     const view = gateway.useView(session, 'checkups')
     const data = view.status === 'ready' ? view.data : undefined
-    return <DreamsControls scope={APP} session={session} view={data} setting={dreamsSetting(data, APP)} isGovernanceEnabled now={NOW} onRan={() => {}} />
+    const runNow = useRunNowState(session)
+    return <DreamsControls scope={APP} session={session} view={data} setting={dreamsSetting(data, APP)} isGovernanceEnabled now={NOW} runNow={runNow} onRan={() => {}} />
   }
 
   /** set-dreams、set-session-review 发出后先跑 onSend（改视图文件），再抛错。 */

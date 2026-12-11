@@ -30,6 +30,7 @@ import { EmptyState } from './ui/EmptyState.tsx'
 import { Icon } from './ui/Icon.tsx'
 import { StatusMarker } from './ui/StatusMarker.tsx'
 import { DeletedTab } from './deleted/DeletedTab.tsx'
+import { useRunNowState } from './dreams/DreamsControls.tsx'
 import { DreamsTab } from './dreams/DreamsTab.tsx'
 import { isActionableDraft, openDrafts, useDreamsReport } from './dreams/report.ts'
 import { LibraryTab } from './library/LibraryTab.tsx'
@@ -101,6 +102,9 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const checkups = dataOf(gateway.useView(session, 'checkups'))
   const pending = dataOf(pendingState)
   const runs = useCheckupRuns(session, checkups)
+  // 记忆梦境「立即运行」的状态，键是 checkupKey(范围)：放在页面上，切范围、切视图再回来，在途的仍显示运行中或排队中、不能再点，
+  // 没运行的原因也还在
+  const dreamsRunNow = useRunNowState(session)
   // 记忆梦境的报告只在打开那个视图时取（不给每次打开记忆页多发一条命令）；放在页面上，切走后格上的稿数还在。
   // 视图开着时体检、待处理、全部记忆任一视图重写就重取
   const dreamsReport = useDreamsReport(
@@ -272,7 +276,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                   ? <LibraryTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} grouping={grouping} runs={runs} />
                   : target.view === 'deleted'
                     ? <DeletedTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} isGovernanceEnabled={isGovernanceEnabled} />
-                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkups={checkups} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} />}
+                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkups={checkups} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} runNow={dreamsRunNow} />}
           </div>
         </main>
       </div>

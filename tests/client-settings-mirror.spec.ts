@@ -5,7 +5,7 @@ import { parse } from 'yaml'
 import {
   BUILTIN_TYPE_NAMES, ENTRY_ID, OVERFLOW_MODES, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES, PRESET_TYPE_NAMES, PROMOTE_TARGETS,
   RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, fieldsOf, removeType, toPluginConfig, withDecayDays,
-  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, focusTypesIn,
+  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_OUTPUT_FLOOR_CHARS, STEP_RANGES, focusTypesIn,
 } from '../client/settings/config.ts'
 import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../src/governance/dreams-tiers.ts'
 import { DREAMS_DEFAULTS, resolveDreamsConfig } from '../src/governance/dreams-gate.ts'
@@ -13,6 +13,7 @@ import { DIALOGUE_BUDGET_DEFAULT as SERVER_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP 
 import { applyOps, DEFAULT_SECTION } from '../client/settings/config-form.fake.ts'
 import { Config } from '../src/index.ts'
 import { SENSITIVITY_PRESETS } from '../src/governance/health-presets.ts'
+import { SEARCH_BUDGET_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS as SERVER_OUTPUT_DEFAULT, outputCharBudgetOf } from '../src/tools/search-budget.ts'
 import { BUILTIN_TYPES, PRESET_SCENES, PRESET_TYPES, RETIRED_TYPES, buildTypeRegistry } from '../src/type-registry.ts'
 
 describe('设置页手抄的服务端常量', () => {
@@ -140,6 +141,38 @@ describe('设置页手抄的服务端常量', () => {
     const saved = fieldsOf({})
     const written = applyOps({}, buildOps(saved, { ...saved, dreamsWeeklyCap: 4_500_000 })!)
     expect(new Config(written as never).brewingDreams.weeklyTokenCap.get()).toBe(4_500_000)
+  })
+
+  it('检索输出上限：下限、缺省与服务端常量和 Config 一致，也是设置页能调的两端；读值和服务端对同一组输入一致；写进 Config 原样读回', () => {
+    expect([SEARCH_OUTPUT_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS]).toEqual([SEARCH_BUDGET_FLOOR_CHARS, SERVER_OUTPUT_DEFAULT])
+    expect([STEP_RANGES.searchOutputBudget.min, STEP_RANGES.searchOutputBudget.max]).toEqual([SEARCH_BUDGET_FLOOR_CHARS, SERVER_OUTPUT_DEFAULT])
+    expect(fieldsOf({}).searchOutputBudget).toBe(new Config({} as never).search.outputCharBudget.get())
+    for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'abc', 0, -5, 2000, 2999.9, 3500.7, 8000, 8000.9, 12_000]) {
+      expect(fieldsOf({ search: { outputCharBudget: raw } }).searchOutputBudget).toBe(outputCharBudgetOf(raw))
+    }
+    const saved = fieldsOf({})
+    const written = applyOps({}, buildOps(saved, { ...saved, searchOutputBudget: 5000 })!)
+    expect(new Config(written as never).search.outputCharBudget.get()).toBe(5000)
+  })
+
+  it('记忆梦境四个门槛：缺省与 DREAMS_DEFAULTS、Config 一致且在设置页范围里；读值和 resolveDreamsConfig 对同一组输入一致；写进 Config 原样读回', () => {
+    const config = new Config({} as never)
+    const keys = [
+      ['dreamsIntervalDays', 'minIntervalDays'], ['dreamsMinChanges', 'minChanges'], ['dreamsMinMessages', 'minNewMessages'], ['dreamsIdleMinutes', 'idleMinutes'],
+    ] as const
+    for (const [field, key] of keys) {
+      expect(fieldsOf({})[field]).toBe(DREAMS_DEFAULTS[key])
+      expect(fieldsOf({})[field]).toBe(config.brewingDreams[key].get())
+      expect(DREAMS_DEFAULTS[key]).toBeGreaterThanOrEqual(STEP_RANGES[field].min)
+      expect(DREAMS_DEFAULTS[key]).toBeLessThanOrEqual(STEP_RANGES[field].max)
+      for (const raw of [undefined, 0, -1, 0.5, 25, 45, 1000, Number.NaN, Number.POSITIVE_INFINITY, null, '7']) {
+        expect(fieldsOf({ brewingDreams: { [key]: raw } })[field]).toBe(resolveDreamsConfig({ [key]: raw }).config[key])
+      }
+    }
+    const saved = fieldsOf({})
+    const written = applyOps({}, buildOps(saved, { ...saved, dreamsIntervalDays: 3, dreamsMinChanges: 20, dreamsMinMessages: 60, dreamsIdleMinutes: 45 })!)
+    const read = new Config(written as never).brewingDreams
+    expect([read.minIntervalDays.get(), read.minChanges.get(), read.minNewMessages.get(), read.idleMinutes.get()]).toEqual([3, 20, 60, 45])
   })
 
   it('记忆梦境的档位、重点关注写进 Config：原样读回；只换顺序不写', () => {

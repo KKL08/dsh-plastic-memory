@@ -4,7 +4,7 @@ import type { CodedNote, DirectoryNoteCode } from '../contract-codes.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import type { VersionHistory } from './history.ts'
 import type { IndexFiles } from '../topic-index.ts'
-import type { IndexOp, IndexPlan } from '../topic-ops.ts'
+import type { IndexOp, IndexPlan, IndexSkipCode } from '../topic-ops.ts'
 
 /** 提交之后调用方要补做的一件事：kind 之外的内容由登记这一种的处理器解释，不含字段值和正文。 */
 export type OpStep = { kind: string } & Record<string, unknown>
@@ -331,6 +331,12 @@ export interface MemoryTable {
   readIndex?(dir: string, masked?: boolean): Promise<IndexFiles | undefined>
   /** 对一个记忆目录的主题索引做一个操作：写入段里按当下的索引和记忆重新核对，对不上的跳过。 */
   applyIndexOp?(dir: string, op: IndexOp, opts: IndexOpOptions): Promise<IndexOpOutcome>
+  /**
+   * 主题数到了上限的九成（emptyTopicThreshold）时，在写入段里去掉这个记忆目录的空主题页和入口里它们的节。去掉了就返回
+   * 去掉的页（文件名），调用方据此重写 MEMORY.md；没到线、没有空页时返回 undefined。失败只记日志不抛、返回 undefined，
+   * 下次再判。不写操作日志，不写回执。
+   */
+  removeEmptyTopics?(dir: string, maxTopics: number): Promise<string[] | undefined>
   /** 撤销一个做过的索引操作：这一步写下的效果还在才撤，不在了返回 stale、什么都不动。 */
   undoIndexPlan?(dir: string, plan: IndexPlan, opts?: { steps?: (op: string) => readonly OpStep[] }): Promise<IndexUndoOutcome>
   /** 这个操作是不是提交了、还有步骤等着补做。 */
@@ -357,7 +363,8 @@ export interface MemoryTable {
 export type IndexOpOutcome =
   /** 做了：op 是这次操作的 id，plan 是做下去的计划（带撤销要用的改前数据，手写的文字已经遮过密钥）。 */
   | { kind: 'applied'; op: string; plan: IndexPlan }
-  | { kind: 'skipped'; reason: string }
+  /** 跳过：code 是原因码（见 IndexSkipCode），reason 是说明原因的整句（带主题名）。 */
+  | { kind: 'skipped'; code: IndexSkipCode; reason: string }
 export type IndexUndoOutcome = { kind: 'undone'; op: string } | { kind: 'stale'; reason: string }
 export interface IndexOpOptions {
   /** 主题数上限。 */

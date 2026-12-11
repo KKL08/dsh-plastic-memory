@@ -5,6 +5,7 @@ import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import { messageText } from '../src/session-log.ts'
 import { DIALOGUE_INTAKE_VERSION, intakeOf, pendingTailStart, UNKNOWN_TOOL_OUTCOME, UNSTARTED_TOOL } from '../src/search/dialogue-intake.ts'
 import { SEGMENT_MAX_TOKENS } from '../src/search/segments.ts'
+import { MEMORY_TOOL_NAMES } from '../src/contract-codes.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 
 const T0 = 1_000
@@ -264,5 +265,37 @@ describe('待确认尾部', () => {
       expect(project([...first.rows, ...second.rows]), `样本${sample}`).toEqual(project(whole.rows))
       expect([...first.turns, ...second.turns], `样本${sample}`).toEqual(whole.turns)
     }
+  })
+})
+
+describe('记忆工具自己的结果', () => {
+  /** 一次工具调用和它的结果：结果按 toolCallId 配调用，宿主的结果事件本身不带工具名。 */
+  const call = (seq: number, callId: string, name: string) => at(seq, 'tool/call', { callId, name, arguments: '{}' })
+  const result = (seq: number, callId: string, value: string, isError = false) =>
+    at(seq, 'tool/result', { message: { role: 'tool', toolCallId: callId, content: text(value), isError } })
+  /** 一个工具调两次：一次短结果、一次报错，之后助手说一句。 */
+  const toolLog = (name: string) => log([
+    at(0, 'turn/start'), call(1, 'k1', name), result(2, 'k1', '没有匹配的记忆。'),
+    call(3, 'k2', name), result(4, 'k2', '参数不对', true), assistant(5, '好'),
+  ])
+  const seqsOf = (value: SessionLog, watermark = -1) => [...new Set(rowsOf(value, watermark).rows.map(row => row.seq))]
+
+  it.each(MEMORY_TOOL_NAMES)('%s 的短结果和报错都不收', name => {
+    expect(seqsOf(toolLog(name))).toEqual([5])
+  })
+
+  it.each(['read', 'memory_custom'])('别的工具 %s 的短结果和报错照旧收：只按本插件的工具名清单认，不按前缀', name => {
+    expect(seqsOf(toolLog(name))).toEqual([2, 4, 5])
+    expect(rowsOf(toolLog(name)).rows.filter(row => row.seq !== 5).every(row => row.speaker === 'tool')).toBe(true)
+  })
+
+  it('调用在上次水位之前、结果在之后：第二次收录照样认出是记忆工具的结果', () => {
+    const split = (name: string) => log([at(0, 'turn/start'), user(1, '查一下'), call(2, 'k', name), result(3, 'k', '没有匹配的记忆。'), assistant(4, '好')])
+    expect(seqsOf(split('memory_search'), 2)).toEqual([4])
+    expect(seqsOf(split('read'), 2)).toEqual([3, 4])
+  })
+
+  it('收录规则版本不变：旧行不重建', () => {
+    expect(DIALOGUE_INTAKE_VERSION).toBe(1)
   })
 })

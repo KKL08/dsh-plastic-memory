@@ -45,6 +45,31 @@ function lines(text: string): string[] {
   return text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []
 }
 
+/** 开栏：行首三个以上反引号且这一行后面没有反引号（行首的 ```foo``` 是行内代码，不是围栏），或三个以上波浪号。交回开栏的标记。 */
+function fenceOpening(line: string): string | undefined {
+  return line.match(/^(`{3,})[^`]*$|^(~{3,})/)?.slice(1).find(x => x !== undefined)
+}
+
+/** 收栏：和开栏同一种字符、不短于开栏的一行。 */
+function closesFence(line: string, fence: string): boolean {
+  const closing = line.match(/^(`{3,}|~{3,})[\t ]*(?:\r\n|\r|\n)?$/)?.[1]
+  return closing !== undefined && closing[0] === fence[0] && closing.length >= fence.length
+}
+
+/**
+ * 文字切在 position 时，切点是否落在没收尾的围栏代码块里：在就交回那个围栏的标记（如 ```、~~~），补栏照它写。
+ * 和分段用同一套围栏规则；切点所在那一行切下来的部分按一整行判。
+ */
+export function fenceAt(text: string, position: number): string | undefined {
+  let fence = ''
+  for (const line of lines(text.slice(0, position))) {
+    if (fence !== '') {
+      if (closesFence(line, fence)) fence = ''
+    } else fence = fenceOpening(line) ?? ''
+  }
+  return fence === '' ? undefined : fence
+}
+
 function blocks(text: string): Block[] {
   const out: Block[] = []
   let current = ''
@@ -58,8 +83,7 @@ function blocks(text: string): Block[] {
   for (const line of lines(text)) {
     if (fence !== '') {
       current += line
-      const closing = line.match(/^(`{3,}|~{3,})[\t ]*(?:\r\n|\r|\n)?$/)?.[1]
-      if (closing !== undefined && closing[0] === fence[0] && closing.length >= fence.length) fence = ''
+      if (closesFence(line, fence)) fence = ''
       continue
     }
     if (/^\s*$/.test(line)) {
@@ -67,8 +91,7 @@ function blocks(text: string): Block[] {
       afterBlank = true
       continue
     }
-    // 反引号围栏的起始行后面不能再有反引号：行首的 ```foo``` 是行内代码，不是围栏
-    const opening = line.match(/^(`{3,})[^`]*$|^(~{3,})/)?.slice(1).find(x => x !== undefined)
+    const opening = fenceOpening(line)
     const isTable = line.startsWith('|')
     const startsBlock = /^#{1,6} |^[\t ]*(?:[-*+]|\d+\.) /.test(line)
     if (afterBlank || opening !== undefined || startsBlock || kind === 'code' || (kind === 'table') !== isTable) flush()

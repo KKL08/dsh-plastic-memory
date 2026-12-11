@@ -104,4 +104,18 @@ describe('按名字认主题', () => {
     expect(topicsNamed(topics.slice(0, 2), 'x').map(t => t.label)).toEqual(['a'])
     expect(topicsNamed(topics.slice(0, 2), 'x', t => [t.name, 'X']).map(t => t.label)).toEqual(['a', 'b'])
   })
+
+  it('保存认显示名：尖括号换全角、连续空白折成一个、手改的「未整理」加区分，填显示名都认出原来的主题', () => {
+    const files = index([
+      { name: 'a<b>', file: 'ab.md' },
+      { name: '发版  流程', file: 'release.md' },
+      { name: UNSORTED_TITLE, file: 't0.md' },
+    ])
+    expect(resolveTopic(files, 'a＜b＞', 50)).toEqual({ kind: 'existing', fileName: 'ab.md', name: 'a<b>' })
+    expect(resolveTopic(files, '发版 流程', 50)).toEqual({ kind: 'existing', fileName: 'release.md', name: '发版  流程' })
+    expect(resolveTopic(files, `${UNSORTED_TITLE}（同名主题）`, 50)).toEqual({ kind: 'existing', fileName: 't0.md', name: UNSORTED_TITLE })
+    // 显示名和主题名同属「名字」一档：压过别的主题的曾用名
+    const withAlias = index([{ name: '旧', file: 'old.md', aliases: ['a＜b＞'] }, { name: 'a<b>', file: 'ab.md' }])
+    expect(resolveTopic(withAlias, 'a＜b＞', 50)).toEqual({ kind: 'existing', fileName: 'ab.md', name: 'a<b>' })
+  })
 })

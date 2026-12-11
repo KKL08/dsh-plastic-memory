@@ -13,10 +13,10 @@ import { stalenessNote } from '../src/record-freshness.ts'
 import { findTopicCandidates, topicGroupOf } from '../src/search/topic-context.ts'
 import { dialogueNote, renderSearchSections } from '../src/search/dialogue-format.ts'
 import { executeSearch, renderSearchResult, MATCH_BASIS, type SearchArgs, type SearchToolDeps } from '../src/tools/search.ts'
-import { createSearchTool } from '../src/tools/search-tool.ts'
+import { SEARCH_TOPIC_DESCRIPTION, SEARCH_TOPIC_PARAMETER, createSearchTool } from '../src/tools/search-tool.ts'
 import { DialogueCallCap } from '../src/tools/dialogue-call-cap.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
-import { WEAK_SEARCH_NOTE_CODES, type SearchNoteCode } from '../src/contract-codes.ts'
+import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES, type SearchNoteCode } from '../src/contract-codes.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
@@ -243,6 +243,101 @@ describe('只给主题：按索引顺序列出成员行', () => {
   })
 })
 
+describe('topic 传 *：列出范围内的全部主题', () => {
+  /** standard() 那套的完整目录：项目在前、全局在后，各作用域「未整理」最后。 */
+  const STANDARD_CATALOG = [
+    '当下的主题目录（用 topic 参数传主题名可以列出某个主题下的全部记忆）：',
+    '- 本项目「发版流程」（2 条）：项目自己的发版约定',
+    '- 本项目「未整理」（1 条）',
+    '- 全局「发版流程」（3 条）：发版、钉版与发布说明',
+    '- 全局「排查」（1 条）',
+    '- 全局「未整理」（1 条）',
+  ].join('\n')
+
+  it('只传 *：结果就是主题目录，带条数和说明；不说没有匹配，也不说没有叫 * 的主题，不计召回', async () => {
+    await standard()
+    const e = env()
+    const r = await e.search({ topic: ALL_TOPICS })
+    expect(r.noteCode).toBeUndefined()
+    expect(r.hits).toEqual([])
+    expect(r.browse).toBeUndefined()
+    const text = renderSearchResult(r)
+    expect(text).toBe(STANDARD_CATALOG)
+    expect(text).not.toContain('没有匹配的记忆。')
+    expect(text).not.toContain('没有叫「*」的主题')
+    expect(await e.recallCount('g_rel1')).toBe(0)
+  })
+
+  it('* 前后带空白同样列目录', async () => {
+    await standard()
+    expect(renderSearchResult(await env().search({ topic: ` ${ALL_TOPICS} ` }))).toBe(STANDARD_CATALOG)
+  })
+
+  it('scope 限定看哪个作用域：global 只列全局，workspace 只列本项目', async () => {
+    await standard()
+    const e = env()
+    expect(renderSearchResult(await e.search({ topic: ALL_TOPICS, scope: 'global' }))).toBe([
+      '当下的主题目录（用 topic 参数传主题名可以列出某个主题下的全部记忆）：',
+      '- 全局「发版流程」（3 条）：发版、钉版与发布说明',
+      '- 全局「排查」（1 条）',
+      '- 全局「未整理」（1 条）',
+    ].join('\n'))
+    expect(renderSearchResult(await e.search({ topic: ALL_TOPICS, scope: 'workspace' }))).toBe([
+      '当下的主题目录（用 topic 参数传主题名可以列出某个主题下的全部记忆）：',
+      '- 本项目「发版流程」（2 条）：项目自己的发版约定',
+      '- 本项目「未整理」（1 条）',
+    ].join('\n'))
+  })
+
+  it('* 配了 query 或 types：按没传 topic 检索；配 query 和 source: dialogue 也按没传 topic 走原话检索，不报参数错误', async () => {
+    await standard()
+    const e = env()
+    const plain = await e.search({ query: 'zebra' })
+    const withStar = await e.search({ query: 'zebra', topic: ALL_TOPICS })
+    expect(ids(withStar.hits)).toEqual(ids(plain.hits))
+    expect(ids(withStar.hits).length).toBeGreaterThan(0)
+    expect(renderSearchResult(withStar)).toBe(renderSearchResult(plain))
+    const byTypes = await e.search({ types: ['preference'], topic: ALL_TOPICS })
+    expect(ids(byTypes.hits)).toEqual(['g_rel3'])
+    expect(renderSearchResult(byTypes)).toBe(renderSearchResult(await e.search({ types: ['preference'] })))
+    const both = env({ searchSource: () => 'both' })
+    const dialogueStar = await both.search({ query: 'zebra', topic: ALL_TOPICS, source: 'dialogue' })
+    expect(dialogueStar.noteCode).not.toBe('invalid-args')
+    // 走了原话这一路（原话依赖没接，退回只查记忆并说明），不是按主题只查记忆
+    expect(dialogueStar.pathNote).toBe(dialogueNote('dialogue-unavailable'))
+    expect(renderSearchResult(dialogueStar)).toBe(renderSearchResult(await both.search({ query: 'zebra', source: 'dialogue' })))
+  })
+
+  it('只传 * 配 id 或非 memory 的 source：照现有校验拒绝', async () => {
+    await standard()
+    const e = env()
+    expect(await e.search({ topic: ALL_TOPICS, id: 'g_rel1', history: true })).toMatchObject({ noteCode: 'invalid-args', note: 'id 和 topic 对应历史与按主题浏览两种查询，请选择其中一种。' })
+    for (const source of ['dialogue', 'both'] as const) {
+      expect(await e.search({ topic: ALL_TOPICS, source })).toMatchObject({ noteCode: 'invalid-args', note: 'topic 只查记忆，source 请设为 memory 或不传。' })
+    }
+  })
+
+  it('配 offset、limit：目录不分页，照常全列', async () => {
+    await standard()
+    expect(renderSearchResult(await env().search({ topic: ALL_TOPICS, limit: 1, offset: 3 }))).toBe(STANDARD_CATALOG)
+  })
+
+  it('全局主题索引读不出：本项目照常列，另说一句读不到全局的主题索引', async () => {
+    await standard()
+    await breakTopicIndex(globalDir())
+    const r = await env().search({ topic: ALL_TOPICS })
+    expect(r.noteCode).toBeUndefined()
+    expect(renderSearchResult(r)).toBe([
+      '这次读不到全局的主题索引，这部分记忆不带主题信息。',
+      [
+        '当下的主题目录（用 topic 参数传主题名可以列出某个主题下的全部记忆）：',
+        '- 本项目「发版流程」（2 条）：项目自己的发版约定',
+        '- 本项目「未整理」（1 条）',
+      ].join('\n'),
+    ].join('\n\n'))
+  })
+})
+
 describe('关键词检索带主题信息', () => {
   it('每条结果带所属主题（含作用域）和「同主题还有 N 条」；头行写出来；「未整理」里的标「未整理」', async () => {
     await standard()
@@ -421,6 +516,11 @@ describe('条数和注入同口径', () => {
     expect(catalog.find(t => t.scope === 'global' && t.name === '口径')?.count).toBe(countIn(globalPart!, '口径'))
     expect(catalog.find(t => t.scope === 'global' && t.name === '未整理')?.count).toBe(countIn(globalPart!, '未整理'))
     expect(catalog.find(t => t.scope === 'workspace' && t.name === '未整理')?.count).toBe(countIn(wsPart!, '未整理'))
+    // topic 传 * 列出的目录同一口径
+    const listed = (await e.search({ topic: ALL_TOPICS })).catalog!
+    expect(listed.find(t => t.scope === 'global' && t.name === '口径')?.count).toBe(countIn(globalPart!, '口径'))
+    expect(listed.find(t => t.scope === 'global' && t.name === '未整理')?.count).toBe(countIn(globalPart!, '未整理'))
+    expect(listed.find(t => t.scope === 'workspace' && t.name === '未整理')?.count).toBe(countIn(wsPart!, '未整理'))
   })
 })
 
@@ -568,6 +668,12 @@ describe('参数校验', () => {
       expect(await e.search({ topic: '排查', source })).toMatchObject({ noteCode: 'invalid-args', note: 'topic 只查记忆，source 请设为 memory 或不传。' })
     }
     expect(rowIds(await e.search({ topic: '排查', source: 'memory' }))).toEqual(['g_dbg1'])
+  })
+
+  it('topic 的参数说明和工具说明的主题段写明 * 的用法：只传 * 列全部主题，配 query 或 types 时按没传 topic 检索', () => {
+    expect(SEARCH_TOPIC_PARAMETER.description).toContain('传「未整理」看还没归入任何主题的记忆。只传 * 列出范围内的全部主题（名字、条数、说明），不列记忆；同时给了 query 或 types 时按没传 topic 检索。')
+    expect(SEARCH_TOPIC_DESCRIPTION).toContain('用 topic 按主题看记忆：只给 topic 时')
+    expect(SEARCH_TOPIC_DESCRIPTION.endsWith('结果末尾附当下的主题目录。topic 传 * 列出全部主题。')).toBe(true)
   })
 })
 
@@ -1012,5 +1118,20 @@ describe('对话折叠行按渲染出的文本数主题浏览和按类型列的�
     const e = env()
     expect(await summaryOf(e, { types: ['preference'] })).toEqual({ key: 'chat.tool.search.types.found', params: { count: 1 }, types: ['preference'] })
     expect(await summaryOf(e, { types: ['procedure'] })).toEqual({ key: 'chat.tool.search.types.none', types: ['procedure'] })
+  })
+
+  it('topic 传 *：只给它时是查看主题目录；配 query、配 query 和原话、配 types 时按没传 topic 判；普通主题名照旧', async () => {
+    await standard()
+    const e = env()
+    expect(toolSummary('memory_search', { topic: ALL_TOPICS }, null)).toEqual({ key: 'chat.tool.search.catalog.running' })
+    expect(await summaryOf(e, { topic: ALL_TOPICS })).toEqual({ key: 'chat.tool.search.catalog.done' })
+    expect(await summaryOf(e, { topic: ` ${ALL_TOPICS} ` })).toEqual({ key: 'chat.tool.search.catalog.done' })
+    const plain = await summaryOf(e, { query: 'zebra' })
+    expect(plain).toMatchObject({ key: 'chat.tool.search.found', params: { query: 'zebra' } })
+    expect(await summaryOf(e, { topic: ALL_TOPICS, query: 'zebra' })).toEqual(plain)
+    expect(toolSummary('memory_search', { topic: ALL_TOPICS, query: 'zebra', source: 'dialogue' }, null)).toEqual({ key: 'chat.tool.search.dialogue.running', params: { query: 'zebra' } })
+    expect(toolSummary('memory_search', { topic: ALL_TOPICS, query: 'zebra', source: 'dialogue' }, '过往对话里没有找到。')).toEqual({ key: 'chat.tool.search.dialogue.none', params: { query: 'zebra' } })
+    expect(await summaryOf(e, { topic: ALL_TOPICS, types: ['preference'] })).toEqual({ key: 'chat.tool.search.types.found', params: { count: 1 }, types: ['preference'] })
+    expect(await summaryOf(e, { topic: '排查' })).toEqual({ key: 'chat.tool.search.topic.found', params: { topic: '排查', count: 1 } })
   })
 })

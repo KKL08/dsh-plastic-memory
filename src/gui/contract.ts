@@ -16,6 +16,9 @@ export {
   HISTORY_RETENTION_DEFAULTS, HISTORY_RETENTION_MODES, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionDays, type HistoryRetentionMode,
 } from '../retention.ts'
 
+/** memory_search 的 topic 传它列出全部主题（与执行器同一个取值）：对话卡据此把这次调用写成「查看了主题目录」。 */
+export { ALL_TOPICS } from '../contract-codes.ts'
+
 /** 密钥遮盖（缺省与注入、视图同一套规则），浏览器半侧给对话卡里来自工具参数的文字用（带 severity: 'suspected'）。 */
 export { maskSecrets, maskSecretSurface, type MaskOptions } from '../secrets.ts'
 
@@ -811,8 +814,57 @@ export const detailTopicSchema = z.discriminatedUnion('status', [
 export type DetailTopic = z.infer<typeof detailTopicSchema>
 
 /**
+ * 「最近的处理」一行的处理种类：plan-merge 冲突融合、plan-rewrite 按方案改写、adopt 采纳梦境方案、promote 提升为全局、move 移到项目、
+ * edit 修改、merge 合并两条、batch-edit 整理所选，这几种在这一行撤（发 undo）；keep-one 冲突里保留一方、as-versions 新的替换旧的，
+ * 撤销就是在最近删除里恢复对方（restoreTarget），这一行不撤。
+ */
+export const RECENT_ACTION_KINDS = ['plan-merge', 'plan-rewrite', 'adopt', 'promote', 'move', 'edit', 'merge', 'batch-edit', 'keep-one', 'as-versions'] as const
+export type RecentActionKind = (typeof RECENT_ACTION_KINDS)[number]
+
+/**
+ * 打开详情时算出的撤不了的原因：expired 改前快照已不在；changed 之后被动过（修改、合并两条、移到项目、提升这几种连关联和锁的改动也算在这里）；
+ * relation-changed 之后关联或锁改过（只有按回执撤的融合、按方案改写、采纳梦境方案、整理所选）；deleted 涉及的一条此刻在最近删除里，恢复后才能撤。
+ * 被当成依据、记忆目录读不出要进写锁才查得了，只在点下撤销时由 undo 的结果给出。
+ */
+export const RECENT_ACTION_BLOCK_REASONS = ['expired', 'changed', 'relation-changed', 'deleted'] as const
+export type RecentActionBlockReason = (typeof RECENT_ACTION_BLOCK_REASONS)[number]
+
+/** 之后改过内容的发起方里，界面单独说的两种：gui 是你在界面里改的，dreams 是记忆梦境改的；其余发起方不带，界面只写日期。 */
+export const LATER_CHANGE_BYS = ['gui', 'dreams'] as const
+
+/**
+ * 记忆详情里「最近的处理」的一行：保留期内你对这条点过的一次处理（按结清时刻 at 算保留期，新的在前）。种类、原因、发起方是开放取值
+ * （取值见 RECENT_ACTION_KINDS、RECENT_ACTION_BLOCK_REASONS、LATER_CHANGE_BYS），界面不认识的走通用说法。
+ * - decisionId、snapshotId：撤销时原样带给 undo。
+ * - proposalSource：按方案改写、融合时是按建议还是按要求；isBornSettled：就地提升（对话卡片、右侧栏），撤完不回到待处理。
+ * - others：这次处理涉及的另几条（id、作用域、遮盖过的名称；读不到的没有名称），融合里被并进来的、整理所选里一起退回的都在这里。
+ * - isUndoable：打开时算的能不能撤，只作提示，以点下时 undo 的结果为准。撤不了时带 blockReason；
+ *   挡住的不是打开的这条时带 blockedBy（id、遮盖过的名称）。
+ * - laterChange：原因是 changed、挡住的那条修改时间晚于这次处理时，那条的修改时间和发起方（只给 LATER_CHANGE_BYS 里的）。
+ * - restoreTarget：keep-one、as-versions 才有，要去最近删除里恢复的那条（对方）。
+ * - returnScope：promote、move 才有，撤销后这条搬回的位置。
+ */
+export const recentActionSchema = z.object({
+  decisionId: z.string(),
+  snapshotId: z.string().optional(),
+  kind: z.string(),
+  at: z.number(),
+  proposalSource: z.string().optional(),
+  isBornSettled: z.literal(true).optional(),
+  others: z.array(z.object({ id: z.string(), scope: scopeSchema.optional(), name: z.string().optional() })),
+  isUndoable: z.boolean(),
+  blockReason: z.string().optional(),
+  blockedBy: z.object({ id: z.string(), name: z.string().optional() }).optional(),
+  laterChange: z.object({ at: z.number(), by: z.string().optional() }).optional(),
+  restoreTarget: z.object({ memoryId: z.string(), scope: scopeSchema }).optional(),
+  returnScope: scopeSchema.optional(),
+})
+export type RecentAction = z.infer<typeof recentActionSchema>
+
+/**
  * memory-detail 的结果：这条记忆此刻的卡片和状态、历史版本（新的在前）、一层链接。isComplete 为假时只是读到的那部分：
  * 历史有目录列不出、版本读不出；链接有目录或文件读不出。子 agent 的待确认记录被接受之前，它挂的链接不列。
+ * recentActions：「最近的处理」（见 recentActionSchema），一条都没有时不带；上一个发布版的进程不写它。
  */
 export const memoryDetailSchema = z.object({
   memory: memoryCardSchema,
@@ -820,6 +872,7 @@ export const memoryDetailSchema = z.object({
   history: z.object({ versions: z.array(historyEntrySchema), isComplete: z.boolean() }),
   links: z.object({ edges: z.array(linkEdgeSchema), isComplete: z.boolean() }),
   topic: detailTopicSchema.optional(),
+  recentActions: z.array(recentActionSchema).optional(),
 })
 export type MemoryDetail = z.infer<typeof memoryDetailSchema>
 
@@ -1212,6 +1265,50 @@ export type DreamsOverview = z.infer<typeof dreamsOverviewSchema>
 export const DREAMS_RUN_STATES = ['never', 'running', 'completed', 'yielded', 'failed', 'lost', 'model-unavailable', 'unknown'] as const
 export type DreamsRunState = (typeof DREAMS_RUN_STATES)[number]
 
+/**
+ * 记忆梦境这次没做完、或模型用不了的原因（梦境记录、账本批次条目、体检视图、运行报告共用）。字段全是开放字符串：
+ * 以后版本加的 kind、code 这一版照样读进来，界面认不出的按通用说法写。不复用 checkupCauseSchema，它的 kind 是封闭枚举，
+ * 旧版读到不认识的 kind 整条解析失败。
+ * - step：出错时在跑的步骤名，第一步之前出的错没有；kind：model-error 模型调用出错，no-model 解析不出模型，error 其余；
+ * - hostCode：宿主给的错误码，只在模型调用出错时有；code：插件自己认得的原因码；message：原话（已遮盖、截短）。
+ */
+export const dreamsCauseSchema = z.object({
+  step: z.string().optional(),
+  kind: z.string(),
+  hostCode: z.string().optional(),
+  code: z.string().optional(),
+  message: z.string().optional(),
+})
+export type DreamsCause = z.infer<typeof dreamsCauseSchema>
+
+/**
+ * 宿主报「模型用不了」的错误码（宿主 0.2.1-rc.2 的模型适配层）：账号路由没登录（ACCOUNT_SIGN_IN_REQUIRED）、
+ * 账号的 token 被服务端拒掉（ACCOUNT_TOKEN_INVALID，宿主随即删掉它，之后就是没登录）；API key 路由没有 key（MISSING_CREDENTIAL）、
+ * key 格式不对（INVALID_CREDENTIAL）、key 被服务端拒掉（AUTH，401/403，填错或已吊销）。这几类要用户去登录或补凭据，
+ * 重试没用，体检记「模型用不了」、不算失败。提供方已从宿主里删掉（NO_ADAPTER：没有适配器认这个路由名）同样算模型用不了。
+ * 其余错误码（限流、超时、额度、上下文超限、网络……）照旧算失败。
+ * 记忆梦境不同：这六个码在梦境里算凭据类失败，照计失败，只是重试隔得更久（见 dreamsFailureClass、dreamsRetryAt）。
+ */
+export const MODEL_UNAVAILABLE_HOST_CODES = ['ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'NO_ADAPTER'] as const
+
+/** 宿主错误码是不是上面六个「模型用不了」的码之一；没有错误码为 false。 */
+export function isModelUnavailableCode(hostCode: string | undefined): boolean {
+  return hostCode !== undefined && (MODEL_UNAVAILABLE_HOST_CODES as readonly string[]).includes(hostCode)
+}
+
+/** 宿主报「连不上模型服务」的错误码：超时（TIMEOUT）、请求发不出去或连接断了（TRANSPORT）。限流、断流、服务出错不在内：请求已经送到服务商。 */
+export const NETWORK_HOST_CODES = ['TIMEOUT', 'TRANSPORT'] as const
+
+/**
+ * 梦境一次失败属于哪类，决定下次重试隔多久（dreamsRetryAt）：只有模型调用抛出的错误（kind 为 model-error）按宿主错误码分，
+ * 六个模型用不了的码是凭据类，超时和连不上是网络类；插件自己的错、没有错误码、没有原因的一律算其他。
+ */
+export function dreamsFailureClass(cause: DreamsCause | undefined): 'credential' | 'network' | 'other' {
+  if (cause?.kind !== 'model-error') return 'other'
+  if (isModelUnavailableCode(cause.hostCode)) return 'credential'
+  return cause.hostCode !== undefined && (NETWORK_HOST_CODES as readonly string[]).includes(cause.hostCode) ? 'network' : 'other'
+}
+
 /** 模型回退：选的模型用不了，这次改用自动体检的模型（checkup）或宿主默认模型（default）。 */
 const modelFallbackSchema = z.object({ to: z.enum(['checkup', 'default']), reason: z.string() })
 
@@ -1231,6 +1328,8 @@ export const scopeDreamsSchema = z.object({
     usageTokens: z.number().nonnegative().optional(),
     modelFallback: modelFallbackSchema.optional(),
     failureCount: z.number().int().positive().optional(),
+    /** 最近一次运行没做完或模型用不了的原因（见 dreamsCauseSchema）；只在取自上次结果的那几种状态上有。 */
+    cause: dreamsCauseSchema.optional(),
   }),
   hasReviewTail: z.literal(true).optional(),
 })
@@ -1271,16 +1370,29 @@ export const RUN_BLOCK_REASONS = ['expired', 'changed', 'deleted', 'member-delet
 export type RunBlockReason = (typeof RUN_BLOCK_REASONS)[number]
 const runBlockReasonSchema = z.enum(RUN_BLOCK_REASONS)
 
+/** 一次运行跳过的按（步骤，原因）计的处数：梦境记录里存的（storage/schema.ts）和运行报告给界面的是同一个形状。 */
+export const dreamsSkipCountsSchema = z.array(z.object({ step: z.string(), reason: z.string(), n: z.number().int().positive() }))
+
 export const dreamsRunReportSchema = z.object({
   entryId: z.string(),
   scope: scopeSchema,
   at: z.number(),
   state: z.string(),
   stopReason: z.string().optional(),
+  /** 中途停下的具体原因（见 dreamsCauseSchema），只在 partial 且记下了原因时有。 */
+  stopCause: dreamsCauseSchema.optional(),
   undoneAt: z.number().optional(),
   /** 整次撤销执行过但还有回执留着（撤不了的跳过了）：state 不写 undone，剩下的照常能撤；界面写明上次整批撤销没撤完。 */
   isUndoIncomplete: z.literal(true).optional(),
   usageTokens: z.number().nonnegative().optional(),
+  /**
+   * 运行中跳过的操作，只有最近一次运行带（梦境记录只存最近一次）。counts 按（步骤，原因）计，total 是它们的合计；
+   * 旧版写的记录没有按原因的处数，这时只有 total（那时的总数含步骤没做完的）。没有要说的跳过时不带。
+   */
+  skipped: z.object({
+    total: z.number().int().positive(),
+    counts: dreamsSkipCountsSchema.optional(),
+  }).optional(),
   names: z.record(z.string(), z.string()),
   changes: z.array(z.object({
     op: z.string(), memoryId: z.string(), kind: z.string(), group: z.string().optional(), isUndoable: z.boolean(), blockReason: runBlockReasonSchema.optional(),
@@ -1298,7 +1410,16 @@ export const dreamsRunReportSchema = z.object({
     olderBoundAt: z.number().optional(),
     /** 和直接做了的同一套撤销资格（见 RUN_BLOCK_REASONS）。 */
     ops: z.array(z.string()).optional(), isUndoable: z.boolean().optional(), blockReason: runBlockReasonSchema.optional(),
+    /** 这一组还在的回执逐条改了什么，按回执顺序，写法同 changes[].details；组撤完了没有。 */
+    details: z.array(changeDetailSchema).optional(),
+    /** 这一组回执实际改动的记忆 id（还在的回执和账本上记下的撤过的都算），按顺序去重；改动数按它算。组撤完、又没记下撤过的（旧版改写过条目）时没有。 */
+    targets: z.array(z.string()).optional(),
   })),
+  /**
+   * 经梦境撤销撤成的回执（单撤、整批撤），按组合并，写法同 changes：成组的整组一项、op 是组里第一条，ops 是这一项全部回执的 op。
+   * 处理矛盾的组、下钻补上的、稿和回看补记写下的、回执还在条目上的不在这里。
+   */
+  undoneChanges: z.array(z.object({ op: z.string(), ops: z.array(z.string()), memoryId: z.string(), kind: z.string(), group: z.string().optional() })).optional(),
   indexOps: z.number().int().nonnegative(),
   indexTopics: z.array(z.string()).optional(),
   drill: z.object({
@@ -1469,6 +1590,12 @@ const mergeRefSchema = z.object({ memoryId: z.string(), layer: targetScope, base
 /** 「整理所选」一次最多几条：记忆查看多选的上限，整理命令的条数上限也用它（暂定）。 */
 export const MAX_BATCH_EDIT = 20
 const draftRefSchema = z.object({ memoryId: z.string(), layer: targetScope })
+/** 记忆梦境交给用户的一份稿：所在的批次条目、稿的 id，来源 review（缺省）或 drill，同 review-drafts。 */
+const dreamDraftRefSchema = z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })
+export type DreamDraftRef = z.infer<typeof dreamDraftRefSchema>
+/** 用户对照过的改后稿（draft-edit 改稿后「应用」）：采纳时替换稿的正文，带摘要时连摘要。 */
+const revisedDraftSchema = z.object({ content: z.string().min(1), summary: z.string().optional() })
+export type RevisedDraft = z.infer<typeof revisedDraftSchema>
 
 /** 「让模型改」的一稿：正文、摘要每次都有；名称、标签缺省 = 模型没改。只在界面和命令之间来回，不落盘。 */
 export const memoryDraftSchema = z.object({
@@ -1698,17 +1825,23 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * planNote：「整理所选」单项再改改时这一项的计划；absorbs：同时并进这一项、应用后会删除的记忆（计划里 into 指向这一项的删除项），
    * 要在用、与 memories 同一作用域、不与 memories 重复，否则回 not-found / invalid-args。含密钥的记忆（含 absorbs）回 has-secret，原文不发给模型；
    * request、priorRequests、planNote、previous 任一处含高危密钥回 secret-critical，同样不发。
+   * dreamDraft：改记忆梦境交给用户的一份稿（新建稿、细化稿），和 memories 必须且只能给一个，不能带 adviceType、absorbs、planNote。
+   * 稿当作原记忆交给模型，回的 draft 只有采纳时会写的正文、摘要（细化稿不带摘要时摘要为空串）；「应用」由界面改发带 revised 的 review-drafts。
+   * 条目读不出回 failed，稿或细化的目标不在回 not-found，稿已不能采纳回 stale，补证稿、补回稿回 invalid-args；稿含高危密钥回 has-secret。
    */
   z.object({
     cmd: z.literal('draft-edit'),
     adviceType: z.enum(MODEL_EDIT_ADVICE_TYPES).optional(),
-    memories: z.union([z.tuple([draftRefSchema]), z.tuple([draftRefSchema, draftRefSchema])]),
+    memories: z.union([z.tuple([draftRefSchema]), z.tuple([draftRefSchema, draftRefSchema])]).optional(),
+    dreamDraft: dreamDraftRefSchema.optional(),
     request: z.string().optional(),
     priorRequests: z.array(z.string()).optional(),
     planNote: planNoteSchema.optional(),
     absorbs: z.array(draftRefSchema).max(MAX_BATCH_EDIT).optional(),
     previous: memoryDraftSchema.optional(),
-  }).refine(c => c.adviceType !== undefined || (c.request ?? '').trim() !== '', { message: '没有建议类型时要写 request', path: ['request'] }),
+  }).refine(c => (c.memories === undefined) !== (c.dreamDraft === undefined), { message: 'memories 和 dreamDraft 必须且只能给一个' })
+    .refine(c => c.dreamDraft === undefined || (c.adviceType === undefined && c.absorbs === undefined && c.planNote === undefined), { message: '改梦境的稿时不带 adviceType、absorbs、planNote' })
+    .refine(c => c.adviceType !== undefined || (c.request ?? '').trim() !== '', { message: '没有建议类型时要写 request', path: ['request'] }),
   /**
    * 「整理所选」的计划：选中的 2–20 条记忆（同一作用域，各带卡片版本）和用户的要求，单次调用借来的会话的模型，回一份整理计划（结果的 plan）。
    * 只读：不写记忆、不拍快照、不入账本，不过跨项目门（同 draft-edit）。目标 id 重复、不在同一作用域回 invalid-args；版本对不上回 stale；
@@ -1807,12 +1940,16 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   /**
    * 采纳或忽略记忆梦境交给用户的稿：按顺序逐份处理，可以跨批次，前面的不因后面的失败回滚；结果在 reviewDrafts，一份一项。
    * source 是稿的来源：review 回看补记的稿（缺省同，itemId 是报告里的条目 id），drill 下钻推断的补充（itemId 是稿的 id）。
+   * revised：用户对照过的改后稿（draft-edit 改稿后「应用」），只在采纳时收。新建稿按它写正文、摘要（不带摘要用稿的）；
+   * 细化稿按它写正文，稿带摘要时连摘要，不带时不写摘要。补证稿、补回稿带它这一份回 failed、什么都不写。
    */
   z.object({
     cmd: z.literal('review-drafts'),
     action: z.enum(['adopt', 'dismiss']),
-    items: z.array(z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })).min(1).max(100),
-  }),
+    items: z.array(dreamDraftRefSchema.extend({
+      revised: revisedDraftSchema.optional(),
+    })).min(1).max(100),
+  }).refine(c => c.action === 'adopt' || c.items.every(i => i.revised === undefined), { message: '只有采纳时能带 revised' }),
   /** 记忆梦境的运行报告（一个范围或「全部」），结果在 dreamsReport。只读、打开时现取，同 topic-groups。 */
   z.object({ cmd: z.literal('dreams-report'), scope: scopeOrAllSchema }),
   z.object({ cmd: z.literal('refresh-views') }),

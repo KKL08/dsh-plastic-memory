@@ -121,7 +121,7 @@ describe('suggest（补上建议）', () => {
 
   it('融合：融合稿写进按合并规则保留的那条（全局优先），另一条删除', async () => {
     const draft = { content: '前端用 pnpm，脚本仓用 npm', summary: '包管理器按仓库选', name: '包管理器' }
-    const { llm } = scripted(JSON.stringify({ action: 'merge', reason: '各有场景', draft }))
+    const { llm } = scripted(JSON.stringify({ action: 'merge', ...draft, reason: '各有场景' }))
     const e = env({ llm, workspacePath: SESSION_WS })
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm', scope: 'workspace', workspacePath: SESSION_WS }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', tags: ['npm'] }))
@@ -232,7 +232,7 @@ describe('suggest（补上建议）', () => {
   })
 
   it('融合稿带进了原文没有的密钥：整份丢弃，回 llm-invalid-output，失败记在条目上、视图原因码 failed', async () => {
-    const raw = JSON.stringify({ action: 'merge', reason: '合', draft: { content: `用 pnpm，${FAKE_SECRET.sk}`, summary: 's' } })
+    const raw = JSON.stringify({ action: 'merge', content: `用 pnpm，${FAKE_SECRET.sk}`, summary: 's', reason: '合' })
     const e = env({ llm: scripted(raw).llm })
     const entry = await seedPair(e)
     expect(err(await e.run({ cmd: 'suggest', decisionId: entry.id })).code).toBe('llm-invalid-output')

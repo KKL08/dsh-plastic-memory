@@ -290,7 +290,8 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
             ctx.drillLog, { host: deps.host, noReview: deps.noReview, limit: Infinity },
           )
           if (opened.kind === 'refused' && opened.reason === 'archived-too-early' && k === 0) { readOrder.push(i); continue }
-          if (opened.kind === 'retry') ctx.skip({ kind: 'resolve-source', target: memoryId, reason: opened.reason })
+          // 读出处的重试码只记明细：这一对紧接着记 source-unreadable，处数算那一条
+          if (opened.kind === 'retry') ctx.skip({ kind: 'resolve-source', target: memoryId, reason: opened.reason, isCounted: false })
           if (opened.kind !== 'opened') { isRead = false; break }
           const source = sourceWindow(opened.log, anchors[i]!)
           if (typeof source === 'string') {
@@ -376,7 +377,8 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           if (result.outcomes.some(o => o.kind === 'skipped' && o.reason === 'quota')) ctx.markUnprocessed(entry.memoryIds)
           const group = resolveGroupId(ctx.runId, conclusion)
           if (result.groups?.find(g => g.group === group)?.state !== 'applied') continue
-          if (!result.outcomes.some(o => o.kind === 'applied')) { skip('no-change'); continue }
+          // 每一步都不用写：本来就没事可做，只记明细
+          if (!result.outcomes.some(o => o.kind === 'applied')) { ctx.skip({ kind: 'resolve', target: entry.id, reason: 'no-change', isCounted: false }); continue }
           await ctx.recordResult({ group, fromKind, change, newer: newer.id, older: older.id, at: deps.now(),
             ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound, ...boundAt })
           if (change === 'correct') ctx.holdForNextRun([older.id])

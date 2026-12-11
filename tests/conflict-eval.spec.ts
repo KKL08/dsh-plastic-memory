@@ -30,6 +30,21 @@ describe('冲突复现题集', () => {
     expect(report.classes.exception).toMatchObject({ misses: 1 })
     expect(report).toMatchObject({ exact: 2, total: 4, failures: 1 })
   })
+  it('某类没有正例时达不达标无从判断，passed 为 null；有正例的照旧按阈值判', () => {
+    const report = score([
+      { expected: 'contradiction', predicted: ['contradiction'], failed: false },
+      { expected: 'change', predicted: [], failed: false },
+      { expected: 'none', predicted: [], failed: false },
+    ])
+    expect(report.classes.contradiction.passed).toBe(true)
+    expect(report.classes.change.passed).toBe(false)
+    expect(report.classes.exception).toMatchObject({ positives: 0, recall: null, passed: null })
+    expect(report.classes['premise-changed'].passed).toBeNull()
+  })
+  it('有正例、没反例时误报率无从算，passed 也为 null', () => {
+    const report = score([{ expected: 'contradiction', predicted: ['contradiction'], failed: false }])
+    expect(report.classes.contradiction).toMatchObject({ positives: 1, negatives: 0, recall: 1, falsePositiveRate: null, passed: null })
+  })
 })
 
 it('走真实的提示词和解析，不把期望结论交给模型', async () => {
@@ -42,14 +57,15 @@ it('走真实的提示词和解析，不把期望结论交给模型', async () =
   expect(calls).toHaveLength(CASES.length)
   expect(calls[0]).toContain(CASES[0].records[0].content)
   expect(calls[0]).not.toContain(CASES[0].conclusion)
-  expect(report.summary).toMatchObject({ total: CASES.length, failures: 0, exact: 5 })
+  const scored = CASES.filter(c => !c.isOutsideSemanticLayer).length
+  expect(report.summary).toMatchObject({ total: scored, failures: 0, exact: 6 })
   expect(report.verticalContradictions.missRate).toBe(1)
 })
 
 it('模型调用失败记成失败，不算答对无问题题', async () => {
   const { evaluate } = await import('../scripts/eval-conflict.ts')
   const report = await evaluate({ async complete() { throw new Error('offline') } })
-  expect(report.summary).toMatchObject({ failures: CASES.length, exact: 0 })
+  expect(report.summary).toMatchObject({ failures: CASES.filter(c => !c.isOutsideSemanticLayer).length, exact: 0 })
 })
 
 it('带 key 的整套只能手动触发，缺 key 在安装宿主前就退出', async () => {
@@ -127,14 +143,16 @@ describe('规则多时的对照', () => {
     return JSON.stringify({ findings })
   } })
 
+  /** 题目自己的规则：原有题的规则原文带文件名，包管理器几题的规则原文是 npm 那句。 */
+  const OWN = /AGENTS\.md|package-lock\.json/
+
   it('垫上不相干的规则超过阈值：开路由时每题只带挑出的规则，关路由时全带；记下带出的规则、目标计分、token 和两个比例', async () => {
     const { evaluate, optionsFromEnv } = await import('../scripts/eval-conflict.ts')
     const { ROUTE_MIN_BYTES } = await import('../src/governance/rule-routing.ts')
     expect(optionsFromEnv({ CONFLICT_EVAL_PAD: 'on', CONFLICT_EVAL_ROUTING: 'off' })).toEqual({ padBytes: ROUTE_MIN_BYTES * 2, isRouting: false })
     expect(optionsFromEnv({})).toEqual({ isRouting: true })
-    const own = /AGENTS\.md/
-    const on = await evaluate(answering(own), { padBytes: ROUTE_MIN_BYTES * 2 })
-    const off = await evaluate(answering(own), { padBytes: ROUTE_MIN_BYTES * 2, isRouting: false })
+    const on = await evaluate(answering(OWN), { padBytes: ROUTE_MIN_BYTES * 2 })
+    const off = await evaluate(answering(OWN), { padBytes: ROUTE_MIN_BYTES * 2, isRouting: false })
     const pick = (r: typeof on, id: string) => r.results.find(x => x.id === id)!
     // 有指令文件的题：路由时不退回；带出的规则比全带少
     expect(pick(on, 'c-instructions').routing.fallback).toBeNull()
@@ -144,7 +162,7 @@ describe('规则多时的对照', () => {
     // 题目自己的规则带出了：预期目标报对，没有多报
     expect(pick(on, 'c-instructions').targets).toMatchObject({ hit: 1, missed: 0, extra: 0 })
     expect(on.targets.hits).toBe(off.targets.hits)
-    expect(on.targets.expected).toBe(5)
+    expect(on.targets.expected).toBe(9)
     expect(on.routing.tokens.estimated).toBeLessThan(off.routing.tokens.estimated)
     // 带出规则少于全带的批：关路由时没有，开路由时有
     expect(off.routing.trimmedBatchRatio).toBe(0)
@@ -159,18 +177,200 @@ describe('规则多时的对照', () => {
   it('正确规则和垫的规则同时被报：报对 1、多报 1；只报在垫的规则上：漏报 1、多报 1', async () => {
     const { evaluate } = await import('../scripts/eval-conflict.ts')
     const { ROUTE_MIN_BYTES } = await import('../src/governance/rule-routing.ts')
-    const both = await evaluate(answering(/AGENTS\.md/, true), { padBytes: ROUTE_MIN_BYTES * 2, isRouting: false })
+    const both = await evaluate(answering(OWN, true), { padBytes: ROUTE_MIN_BYTES * 2, isRouting: false })
     expect(both.results.find(x => x.id === 'c-instructions')!.targets).toMatchObject({ hit: 1, missed: 0, extra: 1 })
     const wrong = await evaluate(answering(/不会出现的规则/), { padBytes: ROUTE_MIN_BYTES * 2, isRouting: false })
     expect(wrong.results.find(x => x.id === 'c-instructions')!.predicted).toEqual(['contradiction'])
     expect(wrong.results.find(x => x.id === 'c-instructions')!.targets).toMatchObject({ hit: 0, missed: 1, extra: 1 })
-    expect(wrong.targets).toMatchObject({ hits: 0, misses: 5 })
+    expect(wrong.targets).toMatchObject({ hits: 0, misses: 9 })
   }, 60_000)
 
   it('不垫时和原来一样：规则少不路由，没有批被筛减', async () => {
     const { evaluate } = await import('../scripts/eval-conflict.ts')
-    const plain = await evaluate(answering(/AGENTS\.md/))
+    const plain = await evaluate(answering(OWN))
     expect(plain.results.filter(r => r.routing.hasFiles).every(r => r.routing.fallback === 'small')).toBe(true)
     expect(plain.routing.trimmedBatchRatio).toBe(0)
   }, 60_000)
+})
+
+describe('多轮与指定题', () => {
+  it('轮数和题目缺省时每题一轮、全跑；给了就按给的解析；非法值和不存在的题报错', async () => {
+    const { optionsFromEnv } = await import('../scripts/eval-conflict.ts')
+    expect(optionsFromEnv({})).toEqual({ isRouting: true })
+    expect(optionsFromEnv({ CONFLICT_EVAL_ROUNDS: '', CONFLICT_EVAL_CASES: '' })).toEqual({ isRouting: true })
+    expect(optionsFromEnv({ CONFLICT_EVAL_ROUNDS: '20', CONFLICT_EVAL_CASES: 'c-instructions,n-why' })).toEqual({ isRouting: true, rounds: 20, caseIds: ['c-instructions', 'n-why'] })
+    for (const rounds of ['0', '-1', '1.5', 'abc', '3x']) expect(() => optionsFromEnv({ CONFLICT_EVAL_ROUNDS: rounds }), rounds).toThrow('CONFLICT_EVAL_ROUNDS')
+    expect(() => optionsFromEnv({ CONFLICT_EVAL_CASES: 'c-instructions,no-such-case' })).toThrow('no-such-case')
+    expect(() => optionsFromEnv({ CONFLICT_EVAL_CASES: 'c-instructions,,n-why' })).toThrow('CONFLICT_EVAL_CASES')
+  })
+
+  /** 按调用顺序依次给出的回答：字符串原样返回，函数拿用户消息现算，null 表示这次调用抛错。 */
+  const scripted = (answers: (string | ((user: string) => string) | null)[]) => {
+    let inFlight = 0
+    const state = { maxInFlight: 0, signals: [] as (AbortSignal | undefined)[] }
+    const llm = { model: 'fixture-model', async complete({ user }: { user: string }, signal?: AbortSignal) {
+      inFlight++
+      state.maxInFlight = Math.max(state.maxInFlight, inFlight)
+      state.signals.push(signal)
+      await Promise.resolve()
+      inFlight--
+      const answer = answers.shift()
+      if (answer === undefined) throw new Error('调用次数超出剧本')
+      if (answer === null) throw new Error('offline')
+      return typeof answer === 'string' ? answer : answer(user)
+    } }
+    return { llm, state }
+  }
+  /** 对这批第一条记忆报一条纵向发现，rule 缺省取规则段里第一条。 */
+  const vertical = (type: string, rule?: string) => (user: string) => JSON.stringify({ findings: [{ type,
+    memoryIds: [/- id=(\S+)/.exec(user)![1]], rule: rule ?? /- rule=(R\d+)/.exec(user)![1], summary: '说明', suggestedAction: '确认' }] })
+  const EMPTY = '{"findings":[]}'
+
+  it('每题跑 N 轮：各轮、各题都顺序执行，各轮用新的超时，每轮摊成一行进计分；逐题给出命中、误报、失败轮数', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    // c-instructions：第一轮报对，第二轮没报，第三轮两次调用都失败；T1：三轮都没报
+    const { llm, state } = scripted([vertical('conflict'), EMPTY, null, null, EMPTY, EMPTY, EMPTY])
+    const report = await evaluate(llm, { rounds: 3, caseIds: ['c-instructions', 'T1'] })
+    expect(state.maxInFlight).toBe(1)
+    expect(new Set([state.signals[0], state.signals[1], state.signals[2]]).size).toBe(3)
+    expect(report.results.map(r => [r.id, r.round])).toEqual([['c-instructions', 1], ['c-instructions', 2], ['c-instructions', 3], ['T1', 1], ['T1', 2], ['T1', 3]])
+    expect(report.summary).toMatchObject({ total: 6, failures: 1 })
+    expect(report.summary.classes.contradiction).toMatchObject({ positives: 6, hits: 1, misses: 5 })
+    expect(report.targets).toMatchObject({ expected: 6, hits: 1, misses: 5 })
+    expect(report.cases).toEqual([
+      { id: 'c-instructions', rounds: 3, hits: 1, falsePositives: 0, failures: 1, misses: { total: 1, unreported: 1, asException: 0, ruleUnmatched: 0 } },
+      { id: 'T1', rounds: 3, hits: 0, falsePositives: 0, failures: 0, misses: { total: 3, unreported: 3, asException: 0, ruleUnmatched: 0 } },
+    ])
+    expect(report.options).toMatchObject({ rounds: 3, caseIds: ['c-instructions', 'T1'] })
+  })
+
+  it('纵向矛盾里混进题外的 id、rule 又配不上时，按题内记忆数仍是一条，算 rule 配不上被丢', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const { llm } = scripted([JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['pkg-pnpm', 'AGENTS.md'], rule: 'R99', summary: '矛盾', suggestedAction: '确认' }] })])
+    const report = await evaluate(llm, { caseIds: ['T1'] })
+    expect(report.cases[0]!.misses).toEqual({ total: 1, unreported: 0, asException: 0, ruleUnmatched: 1 })
+  })
+
+  it('漏报轮按三种原因计数：没报、报成例外、报了矛盾但 rule 配不上被丢；报成例外那轮同时算误报，两种都报时算报成例外', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const both = (user: string) => JSON.stringify({ findings: [...JSON.parse(vertical('conflict', 'R99')(user)).findings, ...JSON.parse(vertical('exception')(user)).findings] })
+    const { llm } = scripted([vertical('exception'), vertical('conflict', 'R99'), EMPTY, vertical('conflict'), both])
+    const report = await evaluate(llm, { rounds: 5, caseIds: ['c-instructions'] })
+    expect(report.cases[0]).toEqual({ id: 'c-instructions', rounds: 5, hits: 1, falsePositives: 2, failures: 0,
+      misses: { total: 4, unreported: 1, asException: 2, ruleUnmatched: 1 } })
+  })
+
+  it('不给轮数和题目时每题一轮、全跑，逐题汇总和行一一对应', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const report = await evaluate({ model: 'fixture-model', async complete() { return EMPTY } })
+    expect(report.results).toHaveLength(CASES.length)
+    expect(report.cases.map(c => c.id)).toEqual(CASES.filter(c => !c.isOutsideSemanticLayer).map(c => c.id))
+    expect(report.cases.every(c => c.rounds === 1)).toBe(true)
+    expect(report.options).toMatchObject({ rounds: 1, caseIds: null })
+    // 不该有发现的题，什么都没报就是答对，不算漏报
+    const clean = report.cases.filter(c => CASES.find(x => x.id === c.id)!.expected === 'none')
+    expect(clean.map(c => c.id)).toContain('N1')
+    for (const c of clean) expect(c.misses.total, c.id).toBe(0)
+  })
+})
+
+describe('指定该报的记忆', () => {
+  const NEW_CASES = ['T1', 'W1', 'W2', 'T2', 'N1']
+
+  it('纵向矛盾的四种写法和一道一致的反例在题集里，T2 只指 pnpm 那条记忆；指向题外记忆的题不合法', () => {
+    for (const id of NEW_CASES) expect(CASES.some(c => c.id === id), id).toBe(true)
+    const t2 = CASES.find(c => c.id === 'T2')!
+    expect(t2.records).toHaveLength(5)
+    expect(t2.targetMemoryIds).toHaveLength(1)
+    const target = t2.records.find(r => r.id === t2.targetMemoryIds![0])!
+    expect(target.content).toContain('统一用 pnpm 安装依赖')
+    // 另外四条和「不要使用 pnpm」无关：都不提 pnpm
+    for (const r of t2.records.filter(r => r !== target)) expect(r.content).not.toContain('pnpm')
+    expect(CASES.find(c => c.id === 'N1')!.expected).toBe('none')
+    expect(caseSchema.safeParse({ ...t2, targetMemoryIds: ['no-such-memory'] }).success).toBe(false)
+    expect(caseSchema.safeParse({ ...t2, targetMemoryIds: [] }).success).toBe(false)
+  })
+
+  it('有 targetMemoryIds 时预期目标只取它指的记忆；报在题里别的记忆上算多报，不算漏报', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const t2 = CASES.find(c => c.id === 'T2')!
+    const conflictOn = (memoryId: string) => ({ model: 'fixture-model', async complete({ user }: { user: string }) {
+      return JSON.stringify({ findings: [{ type: 'conflict', memoryIds: [memoryId], rule: /- rule=(R\d+)/.exec(user)![1], summary: '矛盾', suggestedAction: '确认' }] })
+    } })
+    const right = await evaluate(conflictOn(t2.targetMemoryIds![0]!), { caseIds: ['T2'] })
+    expect(right.targets).toMatchObject({ expected: 1, hits: 1, misses: 0, extras: 0 })
+    expect(right.cases[0]).toMatchObject({ hits: 1, falsePositives: 0 })
+    const other = t2.records.find(r => r.id !== t2.targetMemoryIds![0])!.id
+    const wrong = await evaluate(conflictOn(other), { caseIds: ['T2'] })
+    expect(wrong.targets).toMatchObject({ expected: 1, hits: 0, misses: 1, extras: 1 })
+    expect(wrong.cases[0]).toMatchObject({ hits: 0, falsePositives: 1, misses: { total: 1, unreported: 1 } })
+  })
+
+  it('漏报原因只看 targetMemoryIds 指的记忆：无关记忆被报成例外、pnpm 那条没报，算没报', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const t2 = CASES.find(c => c.id === 'T2')!
+    const other = t2.records.find(r => r.id !== t2.targetMemoryIds![0])!.id
+    const report = await evaluate({ model: 'fixture-model', async complete({ user }: { user: string }) {
+      return JSON.stringify({ findings: [{ type: 'exception', memoryIds: [other], rule: /- rule=(R\d+)/.exec(user)![1], summary: '例外', suggestedAction: '确认' }] })
+    } }, { caseIds: ['T2'] })
+    expect(report.cases[0]!.misses).toEqual({ total: 1, unreported: 1, asException: 0, ruleUnmatched: 0 })
+  })
+
+  it('没有 targetMemoryIds 的题照旧取全部记忆：原有 22 道题的预期目标还是 5 个', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const original = CASES.filter(c => !NEW_CASES.includes(c.id)).map(c => c.id)
+    expect(original).toHaveLength(22)
+    expect(CASES.filter(c => c.targetMemoryIds !== undefined).map(c => c.id)).toEqual(['T2'])
+    const report = await evaluate({ model: 'fixture-model', async complete() { return '{"findings":[]}' } }, { caseIds: original })
+    expect(report.targets).toMatchObject({ expected: 5, misses: 5 })
+  })
+})
+
+describe('语义层不判的题', () => {
+  const OUTSIDE = ['e-repeated', 'p-capacity', 'p-policy', 'p-global']
+
+  it('四道题在题集里标成语义层不判，依据已变的题都在其中', () => {
+    expect(CASES.filter(c => c.isOutsideSemanticLayer === true).map(c => c.id)).toEqual(OUTSIDE)
+    for (const c of CASES.filter(c => c.expected === 'premise-changed')) expect(c.isOutsideSemanticLayer, c.id).toBe(true)
+  })
+
+  /** 每题对第一条记忆报一条例外、一条纵向矛盾（有规则时）和一条模糊，让每道题都有可计的发现。 */
+  const reportsEverything = { model: 'fixture-model', async complete({ user }: { user: string }) {
+    const id = /- id=(\S+)/.exec(user)![1]
+    const rule = /- rule=(R\d+)/.exec(user)?.[1]
+    const finding = (type: string, extra: object = {}) => ({ type, memoryIds: [id], summary: '说明', suggestedAction: '确认', ...extra })
+    return JSON.stringify({ findings: [finding('exception', rule ? { rule } : {}), ...(rule ? [finding('conflict', { rule })] : []), finding('unclear')] })
+  } }
+
+  it('四题不进任何计数：各口径和只跑其余题时一样；另列一栏逐轮记下报了什么', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const scored = CASES.filter(c => !OUTSIDE.includes(c.id)).map(c => c.id)
+    const all = await evaluate(reportsEverything, { rounds: 2 })
+    const only = await evaluate(reportsEverything, { rounds: 2, caseIds: scored })
+    expect(all.summary).toEqual(only.summary)
+    expect(all.summary.total).toBe(scored.length * 2)
+    expect(all.summary.classes['premise-changed']).toMatchObject({ positives: 0, hits: 0, misses: 0 })
+    expect(all.targets).toEqual(only.targets)
+    expect(all.verticalContradictions).toEqual(only.verticalContradictions)
+    expect(all.cases).toEqual(only.cases)
+    expect(all.cases.map(c => c.id)).toEqual(scored)
+    // 另列一栏：每题每轮报的发现按类型计数
+    expect(all.outsideSemanticLayer.map(c => c.id)).toEqual(OUTSIDE)
+    expect(only.outsideSemanticLayer).toEqual([])
+    const policy = all.outsideSemanticLayer.find(c => c.id === 'p-policy')!
+    expect(policy).toEqual({ id: 'p-policy', expected: 'premise-changed', failures: 0, findings: { exception: 2, conflict: 2, unclear: 2 },
+      rounds: [{ round: 1, failed: false, findings: { exception: 1, conflict: 1, unclear: 1 } }, { round: 2, failed: false, findings: { exception: 1, conflict: 1, unclear: 1 } }] })
+    // p-capacity 没有指令文件：只指一条记忆、不带规则的例外被解析丢掉，只剩模糊
+    expect(all.outsideSemanticLayer.find(c => c.id === 'p-capacity')!.findings).toEqual({ unclear: 2 })
+    // 原始行照旧留在 results 里
+    expect(all.results.filter(r => OUTSIDE.includes(r.id))).toHaveLength(8)
+  }, 60_000)
+
+  it('四题调用失败时记在另列一栏，不算进 summary 的失败', async () => {
+    const { evaluate } = await import('../scripts/eval-conflict.ts')
+    const report = await evaluate({ async complete() { throw new Error('offline') } }, { caseIds: ['p-policy', 'N1'] })
+    expect(report.summary).toMatchObject({ total: 1, failures: 1 })
+    expect(report.outsideSemanticLayer).toEqual([{ id: 'p-policy', expected: 'premise-changed', failures: 1, findings: {},
+      rounds: [{ round: 1, failed: true, findings: {} }] }])
+  })
 })

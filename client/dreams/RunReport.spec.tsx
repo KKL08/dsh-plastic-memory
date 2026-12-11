@@ -62,6 +62,8 @@ describe('每次运行的状态', () => {
     ['进行中', { state: 'running' }, '正在运行'],
     ['中途停下', { state: 'partial', stopReason: 'yielded' }, '中途停下：有会话开始了，已做的照样可撤'],
     ['中途停下、原因不认识：带原文代码', { state: 'partial', stopReason: 'mystery' }, '中途停下：没做完（mystery），已做的照样可撤'],
+    ['中途停下、带具体原因：停下的原因后面括上具体原因', { state: 'partial', stopReason: 'failed', stopCause: { step: 'edit', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429' } }, '中途停下：出错（请求太频繁，被限流了），已做的照样可撤'],
+    ['模型用不了、没有可用的模型', { state: 'partial', stopReason: 'model-unavailable', stopCause: { kind: 'no-model' } }, '中途停下：模型用不了（dsh 还没有可用的默认模型），已做的照样可撤'],
     ['读不出状态', { state: 'unknown' }, '读不出状态'],
   ]
   for (const [name, o, text] of states) {
@@ -154,13 +156,14 @@ describe('逐项', () => {
     await waitFor(() => { expect(runs()[0]).toHaveTextContent('改了 2 条记忆') })
   })
 
-  it('单撤做成后重取的报告里这一项没了（矛盾组也没了 op）：这次停留期间仍列着、写已撤销', async () => {
+  it('单撤做成后重取：报告把这一项给成撤过的项（矛盾组没了 op），仍列着、写已撤销', async () => {
     let isUndone = false
     const result = { group: 'g1', fromKind: 'conflict', change: 'state-change', newer: 'm4', older: 'm3', reason: '新说法更晚', excerpts: [] }
     renderDreams({
       report: () => reportResult([run({
         names,
         changes: isUndone ? [change({ op: 'op2', memoryId: 'm2' })] : [change(), change({ op: 'op2', memoryId: 'm2' })],
+        ...(isUndone ? { undoneChanges: [{ op: 'op1', ops: ['op1'], memoryId: 'm1', kind: 'edit' }] } : {}),
         results: [isUndone ? result : { ...result, op: 'op7' }],
       })]),
       respond: (c) => { if (c.cmd === 'undo') { isUndone = true; return { ok: true, cmd: 'undo' } } return undefined },
@@ -172,30 +175,7 @@ describe('逐项', () => {
     expect(within(item('包管理')).queryByRole('button', { name: '撤销' })).toBeNull()
     expect(item('提交信息')).toBeDefined()
     // 矛盾组的 op 没了：撤过了
-    expect(item('替换了')).toHaveTextContent('已撤销')
-  })
-
-  it('单撤做成后重取的报告不再带这一项的名字：这一行仍写当时显示的名字', async () => {
-    let isUndone = false
-    let fetches = 0
-    const { m1: _m1, ...namesWithoutM1 } = names
-    renderDreams({
-      report: () => {
-        fetches += 1
-        return reportResult([run({
-          names: isUndone ? namesWithoutM1 : names,
-          changes: isUndone ? [change({ op: 'op2', memoryId: 'm2' })] : [change(), change({ op: 'op2', memoryId: 'm2' })],
-        })])
-      },
-      respond: (c) => { if (c.cmd === 'undo') { isUndone = true; return { ok: true, cmd: 'undo' } } return undefined },
-    })
-    await waitFor(() => { expect(runs()).toHaveLength(1) })
-    const fetchesBefore = fetches
-    const rows = () => within(runs()[0]!).getAllByRole('listitem')
-    fireEvent.click(within(rows().find(li => li.textContent?.includes('包管理'))!).getByRole('button', { name: '撤销' }))
-    await waitFor(() => { expect(fetches).toBeGreaterThan(fetchesBefore) })
-    await waitFor(() => { expect(rows().find(li => li.textContent?.includes('已撤销'))).toHaveTextContent('「包管理」') })
-    expect(runs()[0]).not.toHaveTextContent('一条已不在的记忆')
+    expect(item('历史版本')).toHaveTextContent('已撤销')
   })
 
   it('不认识的种类写已改动；名称找不到写一条已不在的记忆', async () => {
@@ -243,7 +223,7 @@ describe('逐项', () => {
     }
   })
 
-  it('直接处理的矛盾：重要的带胶囊，写替换了谁、理由和没填事实时间的说明，不写依据，撤销按组的 op', async () => {
+  it('直接处理的矛盾：重要的带胶囊，写把旧的并为新的历史版本、理由和没填事实时间的说明，不写依据，撤销按组的 op', async () => {
     const { commands } = renderDreams({
       report: reportResult([run({
         names,
@@ -254,9 +234,9 @@ describe('逐项', () => {
       })]),
     })
     await waitFor(() => { expect(runs()).toHaveLength(1) })
-    const item = within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes('替换了'))!
+    const item = within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes('历史版本'))!
     expect(item).toHaveTextContent('重要')
-    expect(item).toHaveTextContent('用「新说法」替换了「旧说法」')
+    expect(item).toHaveTextContent('把「旧说法」并为「新说法」的历史版本')
     expect(item).toHaveTextContent('新说法更晚')
     expect(item).not.toHaveTextContent('改成两个空格')
     expect(item).toHaveTextContent('没填事实时间，出处显示最晚2026-09-01已经说过')
@@ -466,9 +446,9 @@ describe('撤销入口', () => {
         review: reviewOf([created]),
       })]),
     })
-    await waitFor(() => { expect(runs()[0]).toHaveTextContent('替换了') })
-    expect(within(item('替换了')).queryByRole('button', { name: '撤销' })).toBeNull()
-    expect(item('替换了')).toHaveTextContent('改前版本已超过 14 天，撤不了')
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('历史版本') })
+    expect(within(item('历史版本')).queryByRole('button', { name: '撤销' })).toBeNull()
+    expect(item('历史版本')).toHaveTextContent('改前版本已超过 14 天，撤不了')
     expect(within(item('给「包管理」补上出处')).queryByRole('button', { name: '撤销' })).toBeNull()
     expect(item('给「包管理」补上出处')).toHaveTextContent('改前版本已超过 14 天，撤不了')
   })
@@ -509,7 +489,7 @@ describe('撤销入口', () => {
 
   const blockedOn = (op: string): MemoryCommandResult => ({ ok: false, code: 'stale', detail: 'x', undoBlock: { op, memoryId: 'm2', reason: 'changed' } })
   const cases: Array<[string, Partial<DreamsRunReport>, string]> = [
-    ['矛盾处理组', { results: [{ group: 'g1', op: 'op7', ops: ['op7', 'op8'], isUndoable: true, fromKind: 'conflict', change: 'state-change', newer: 'm2', older: 'm3', reason: '新说法更晚', excerpts: [] }] }, '替换了'],
+    ['矛盾处理组', { results: [{ group: 'g1', op: 'op7', ops: ['op7', 'op8'], isUndoable: true, fromKind: 'conflict', change: 'state-change', newer: 'm2', older: 'm3', reason: '新说法更晚', excerpts: [] }] }, '历史版本'],
     ['成组改动的第二条回执', { changes: [change({ op: 'op7', memoryId: 'm2', kind: 'merge', group: 'g2', ops: ['op7', 'op8'] })] }, '已合并'],
     ['回看补记写下的', { changes: [change({ op: 'op8', memoryId: 'm2', kind: 'create' })], review: reviewOf([draftItem({ id: 'c', action: 'created', receiptOp: 'op8', memoryId: 'm2', draft: undefined, draftState: undefined, isAdoptable: false })]) }, '已补记'],
     ['下钻补回的', { drill: { drills: 1, archivedSessionsRead: 0, unreadable: [], proposals: [], filled: [{ memoryId: 'm2', kind: 'recovered', opId: 'op8', receiptOp: 'op8', excerpts: [] }] } }, '补回了'],
@@ -539,7 +519,7 @@ describe('整批撤销', () => {
     const { commands } = renderDreams({ report: withCreate(), respond: c => c.cmd === 'undo' ? { ok: true, cmd: 'undo', undoSkipped: 2 } : undefined })
     await waitFor(() => { expect(runs()).toHaveLength(1) })
     fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
-    const confirm = screen.getByRole('group', { name: '撤销这次运行的全部改动？新建的 1 条会删掉，14 天内可在最近删除找回。' })
+    const confirm = screen.getByRole('group', { name: '撤销这次运行的全部改动？撤销后不能重做；新建的 1 条会删掉，14 天内可在最近删除里逐条找回。' })
     expect(within(confirm).getByRole('button', { name: '取消' })).toHaveFocus()
     fireEvent.click(within(confirm).getByRole('button', { name: '取消' }))
     expect(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' })).toHaveFocus()
@@ -562,11 +542,33 @@ describe('整批撤销', () => {
     expect(within(runs()[0]!).queryByRole('button', { name: /^撤销/ })).toBeNull()
   })
 
-  it('没有新建的：确认里省掉后半句', async () => {
+  it('没有新建的：确认里省掉新建那半句，照样写撤销后不能重做', async () => {
     renderDreams({ report: reportResult([run({ changes: [change()], names })]) })
     await waitFor(() => { expect(runs()).toHaveLength(1) })
     fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
-    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？撤销后不能重做。' })).toBeInTheDocument()
+  })
+
+  it('英文界面：新建 1 条时用单数句，写不能重做、几天内可在最近删除找回；没有新建时只写不能重做', async () => {
+    const { unmount } = renderDreams({ locale: 'en', report: withCreate() })
+    const created = await screen.findByRole('region', { name: 'Runs' })
+    await waitFor(() => { expect(within(created).getAllByRole('button', { name: 'Undo this run' })).toHaveLength(1) })
+    fireEvent.click(within(created).getByRole('button', { name: 'Undo this run' }))
+    expect(screen.getByRole('group', { name: "Undo every change from this run? This can't be redone. The new memory is deleted and can be restored from Recently deleted within 14 days." })).toBeInTheDocument()
+    unmount()
+    renderDreams({ locale: 'en', report: reportResult([run({ changes: [change()], names })]) })
+    const edited = await screen.findByRole('region', { name: 'Runs' })
+    await waitFor(() => { expect(within(edited).getAllByRole('button', { name: 'Undo this run' })).toHaveLength(1) })
+    fireEvent.click(within(edited).getByRole('button', { name: 'Undo this run' }))
+    expect(screen.getByRole('group', { name: "Undo every change from this run? This can't be redone." })).toBeInTheDocument()
+  })
+
+  it('英文界面：新建 2 条时仍是复数句，写条数、可逐条找回', async () => {
+    renderDreams({ locale: 'en', report: reportResult([run({ changes: [change({ kind: 'create' }), change({ op: 'op2', memoryId: 'm2', kind: 'create' })], names })]) })
+    const region = await screen.findByRole('region', { name: 'Runs' })
+    await waitFor(() => { expect(within(region).getAllByRole('button', { name: 'Undo this run' })).toHaveLength(1) })
+    fireEvent.click(within(region).getByRole('button', { name: 'Undo this run' }))
+    expect(screen.getByRole('group', { name: "Undo every change from this run? This can't be redone. The 2 new memories are deleted and can be restored one by one from Recently deleted within 14 days." })).toBeInTheDocument()
   })
 
   it('撤销之后条目没了（没有补记报告的运行）：这次停留期间仍列着、标已整批撤销', async () => {
@@ -715,7 +717,7 @@ describe('回看补记', () => {
     const item = (text: string) => within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes(text))!
     expect(item('给「包管理」补上出处')).toHaveTextContent('已撤销')
     expect(item('「缩进」已有这段出处')).toBeDefined()
-    expect(item('跳过：too-short')).toBeDefined()
+    expect(item('跳过：其他原因（too-short）。')).toBeDefined()
     expect(item('交给你：「提交信息用英文」')).toHaveTextContent('采纳后又撤销了，这份稿不能再采纳。')
     expect(item('交给你：「另一份稿」')).toHaveTextContent('已忽略')
     expect(runs()[0]).not.toHaveTextContent('已证实')
@@ -841,15 +843,15 @@ describe('按记忆列的改动清单', () => {
     expect(runs()[0]!.querySelector('h3')).toBeNull()
   })
 
-  it('处理矛盾进同一份清单：写谁替换了谁和一行理由，能撤', async () => {
+  it('处理矛盾进同一份清单：写把哪条并为哪条的历史版本和一行理由，能撤', async () => {
     const { commands } = renderDreams({
       report: reportResult([run({ names, changes: [change()], results: [{ group: 'g1', op: 'op7', fromKind: 'conflict', change: 'state-change', newer: 'm4', older: 'm3', reason: '新说法更晚', excerpts: [] }] })]),
     })
-    await waitFor(() => { expect(runs()[0]).toHaveTextContent('用「新说法」替换了「旧说法」') })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('把「旧说法」并为「新说法」的历史版本') })
     const list = within(runs()[0]!).getByRole('list', { name: '改了哪些记忆' })
     expect(within(list).getAllByRole('listitem')).toHaveLength(2)
-    expect(row('替换了')).toHaveTextContent('新说法更晚')
-    fireEvent.click(within(row('替换了')).getByRole('button', { name: '撤销' }))
+    expect(row('历史版本')).toHaveTextContent('新说法更晚')
+    fireEvent.click(within(row('历史版本')).getByRole('button', { name: '撤销' }))
     expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op7' })
   })
 
@@ -949,7 +951,7 @@ describe('按记忆列的改动清单', () => {
     expect(runs()[0]).not.toHaveTextContent('重构 runner')
     fireEvent.click(fold)
     expect(runs()[0]).toHaveTextContent('会话「重构 runner」')
-    expect(runs()[0]).toHaveTextContent('跳过：too-short')
+    expect(runs()[0]).toHaveTextContent('跳过：其他原因（too-short）。')
   })
 
   it('上一个发布版写的报告（没有主题名、补充没有 id 和状态）：照样显示，退回处数', async () => {
@@ -1113,5 +1115,352 @@ describe('按记忆列的改动清单', () => {
     expect(region).toHaveTextContent('Tags changed')
     expect(region).toHaveTextContent('Memories changed: 1 · Topics tidied: 1')
     expect(region).toHaveTextContent('Tidied topics: deploy')
+  })
+})
+
+describe('处理矛盾的结果行按实际改动写', () => {
+  type Result = DreamsRunReport['results'][number]
+  const result = (o: Partial<Result> = {}): Result => ({
+    group: 'g1', op: 'op7', ops: ['op7'], isUndoable: true, fromKind: 'conflict', change: 'correct', newer: 'm4', older: 'm3', reason: '用户说过改用新说法', excerpts: [], ...o,
+  })
+  const corrected = result({
+    details: [{ memoryId: 'm3', kind: 'edit', fields: ['content'], before: { content: '团队用 npm' }, after: { content: '团队统一用 pnpm 9' } }], targets: ['m3'],
+  })
+  const versioned = result({
+    change: 'state-change', details: [{ memoryId: 'm3', kind: 'forget', fields: [], before: {}, after: {} }], targets: ['m3'],
+  })
+  const row = (text: string) => within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes(text))!
+
+  it('纠正：写按新的纠正了旧的，带看改前改后（旧条的改前改后），摘要只算被改的那一条', async () => {
+    renderDreams({ report: reportResult([run({ names, results: [corrected] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('按「新说法」纠正了「旧说法」') })
+    expect(runs()[0]).toHaveTextContent('改了 1 条记忆')
+    expect(runs()[0]).not.toHaveTextContent('替换')
+    fireEvent.click(within(row('纠正了')).getByRole('button', { name: '看改前改后' }))
+    expect(row('纠正了')).toHaveTextContent('团队用 npm')
+    expect(row('纠正了')).toHaveTextContent('团队统一用 pnpm 9')
+  })
+
+  it('并成历史版本：写把旧的并为新的历史版本，没有看改前改后，摘要算 1 条', async () => {
+    renderDreams({ report: reportResult([run({ names, results: [versioned] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('把「旧说法」并为「新说法」的历史版本') })
+    expect(runs()[0]).toHaveTextContent('改了 1 条记忆')
+    expect(runs()[0]).not.toHaveTextContent('替换')
+    expect(within(row('历史版本')).queryByRole('button', { name: '看改前改后' })).toBeNull()
+  })
+
+  it('不认识的处理方式：用通用句，不写替换', async () => {
+    renderDreams({ report: reportResult([run({ names, results: [result({ change: 'split-later', targets: ['m3'] })] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('处理了「新说法」和「旧说法」这一对矛盾') })
+    expect(runs()[0]).not.toHaveTextContent('替换')
+  })
+
+  it('纠正行单撤被挡：提示点名被改的旧条；服务端回了 undoBlock 时用它点名，没回时也点名旧条', async () => {
+    const cases: MemoryCommandResult[] = [
+      { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op7', memoryId: 'm3', reason: 'changed' } },
+      { ok: false, code: 'stale', detail: 'x' },
+    ]
+    for (const answer of cases) {
+      const { unmount } = renderDreams({ report: reportResult([run({ names, results: [corrected] })]), respond: c => (c.cmd === 'undo' ? answer : undefined) })
+      await waitFor(() => { expect(runs()).toHaveLength(1) })
+      fireEvent.click(within(row('纠正了')).getByRole('button', { name: '撤销' }))
+      expect(await within(runs()[0]!).findByRole('alert')).toHaveTextContent('「旧说法」之后又改过，撤销会冲掉之后的改动，没有撤。')
+      unmount()
+    }
+  })
+
+  it('合并组单撤挡在被并进去的那条上：提示点名那一条，不点名保留的那条', async () => {
+    const { commands } = renderDreams({
+      report: reportResult([run({ names, changes: [change({ op: 'op7', memoryId: 'm4', kind: 'merge', group: 'g2', ops: ['op7', 'op8'] })] })]),
+      respond: c => (c.cmd === 'undo' ? { ok: false, code: 'stale', detail: 'x', undoBlock: { op: 'op8', memoryId: 'm3', reason: 'changed' } } : undefined),
+    })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销' }))
+    expect(commands()).toContainEqual({ cmd: 'undo', decisionId: 'pd_run1', op: 'op7' })
+    const alert = await within(runs()[0]!).findByRole('alert')
+    expect(alert).toHaveTextContent('「旧说法」之后又改过，撤销会冲掉之后的改动，没有撤。')
+    expect(alert).not.toHaveTextContent('新说法')
+  })
+})
+
+describe('撤过的项', () => {
+  const undone = (o: Partial<NonNullable<DreamsRunReport['undoneChanges']>[number]> = {}): NonNullable<DreamsRunReport['undoneChanges']>[number] => ({ op: 'op1', ops: ['op1'], memoryId: 'm1', kind: 'edit', ...o })
+  const item = (text: string) => within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes(text))!
+
+  it('报告给出撤过的项（离开再回来、没有这次停留的记忆）：这一行写已撤销、名字取报告里撤后的名字，没有撤销按钮', async () => {
+    renderDreams({ report: reportResult([run({ names: { ...names, m1: '包管理（撤后）' }, changes: [change({ op: 'op2', memoryId: 'm2' })], undoneChanges: [undone()] })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(item('包管理（撤后）')).toHaveTextContent('已撤销')
+    expect(item('包管理（撤后）')).toHaveTextContent('已改写')
+    expect(within(item('包管理（撤后）')).queryByRole('button', { name: '撤销' })).toBeNull()
+    expect(within(item('提交信息')).getByRole('button', { name: '撤销' })).toBeInTheDocument()
+    expect(runs()[0]).toHaveTextContent('改了 2 条记忆')
+  })
+
+  it('这次停留里单撤，重取的报告把它给成撤过的项：只列一行，名字用重取后的名字', async () => {
+    let isUndone = false
+    renderDreams({
+      report: () => reportResult([run({
+        names: isUndone ? { ...names, m1: '包管理（撤后）' } : names,
+        changes: isUndone ? [change({ op: 'op2', memoryId: 'm2' })] : [change(), change({ op: 'op2', memoryId: 'm2' })],
+        ...(isUndone ? { undoneChanges: [undone()] } : {}),
+      })]),
+      respond: (c) => { if (c.cmd === 'undo') { isUndone = true; return { ok: true, cmd: 'undo' } } return undefined },
+    })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    fireEvent.click(within(item('包管理')).getByRole('button', { name: '撤销' }))
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('包管理（撤后）') })
+    const rows = within(runs()[0]!).getAllByRole('listitem').filter(li => li.textContent?.includes('已撤销'))
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent('「包管理（撤后）」')
+  })
+
+  it('整批撤销过、条目还留着（有回看补记）：撤过的项都列出，不出「撤销这次全部」，概要写撤销了几条记忆的改动', async () => {
+    renderDreams({ report: reportResult([run({
+      state: 'undone', undoneAt: NOW, names,
+      undoneChanges: [undone(), undone({ op: 'op3', ops: ['op3', 'op4'], memoryId: 'm5', group: 'g1' })],
+      review: reviewOf([draftItem({ isAdoptable: false })]),
+    })]) })
+    await waitFor(() => { expect(head(runs()[0]!)).toHaveTextContent('已整批撤销') })
+    expect(item('包管理')).toBeDefined()
+    expect(item('缩进')).toHaveTextContent('已合并')
+    expect(within(runs()[0]!).queryByRole('button', { name: /^撤销/ })).toBeNull()
+    expect(runs()[0]).toHaveTextContent('撤销了 2 条记忆的改动')
+    expect(runs()[0]).not.toHaveTextContent('改了 2 条记忆')
+  })
+
+  it('只单撤过一项、其余还在的运行：概要照旧写改了几条记忆', async () => {
+    renderDreams({ report: reportResult([run({ names, changes: [change({ op: 'op2', memoryId: 'm2' })], undoneChanges: [undone()] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('改了 2 条记忆') })
+    expect(runs()[0]).not.toHaveTextContent('撤销了')
+  })
+
+  it('英文界面：整批撤销过的运行概要写 Undid changes to N memories', async () => {
+    renderDreams({ locale: 'en', report: reportResult([run({ state: 'undone', undoneAt: NOW, names, undoneChanges: [undone()], review: reviewOf([draftItem({ isAdoptable: false })]) })]) })
+    expect(await screen.findByText(/Undid changes to 1 memories/)).toBeInTheDocument()
+  })
+
+  it('撤过的新建不算进整批撤销确认里会删掉的新建条数', async () => {
+    renderDreams({ report: reportResult([run({ names, changes: [change({ op: 'op2', memoryId: 'm2', kind: 'create' })], undoneChanges: [undone({ kind: 'create' })] })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
+    expect(screen.getByRole('group', { name: /撤销这次运行的全部改动/ })).toHaveTextContent('1 条')
+  })
+
+  it('撤过的那条记忆后来被删了（报告里没有它的名字）：这一行写一条已不在的记忆', async () => {
+    const { m1: _m1, ...withoutM1 } = names
+    renderDreams({ report: reportResult([run({ names: withoutM1, changes: [change({ op: 'op2', memoryId: 'm2' })], undoneChanges: [undone()] })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(item('一条已不在的记忆')).toHaveTextContent('已撤销')
+  })
+})
+
+describe('运行中跳过的', () => {
+  const ONE_ZH = '运行中跳过了 2 处：回看补记写出的结论用了这个项目的场景里没有的类型，没有记下。'
+  const MANY = {
+    total: 11, counts: [
+      { step: 'tidy-memories', reason: 'basis-changed', n: 2 },
+      { step: 'merge-fragments', reason: 'field-changed', n: 1 },
+      { step: 'session-review', reason: 'unknown-type', n: 2 },
+      { step: 'session-review', reason: 'has-secret', n: 1 },
+      { step: 'session-review', reason: 'candidates-unreadable', n: 1 },
+      { step: 'merge-fragments', reason: 'quota', n: 2 },
+      { step: 'resolve-findings', reason: 'locked', n: 1 },
+      { step: 'drill-down', reason: 'not-a-known-code', n: 1 },
+    ],
+  }
+  const MANY_ZH = [
+    '3 处：要处理的记忆在这次运行期间变了，记忆梦境没有动它，下次运行再看。',
+    '2 处：回看补记写出的结论用了这个项目的场景里没有的类型，没有记下。',
+    '2 处：这次运行改动的记忆条数到了上限，剩下的留到下次运行。',
+    '1 处：内容里有疑似密钥，没有写下。',
+    '1 处：记忆上了锁，记忆梦境不改上锁的记忆。',
+    '1 处：有文件没读全，这次先不做，下次运行再试。',
+    '1 处：其他原因（not-a-known-code）。',
+  ]
+  const MANY_EN = [
+    '3: What it was working on changed during this run, so Brewing Dreams left it alone. The next run will look again.',
+    "2: A conclusion from session review used a type this project's scene doesn't have, so it wasn't saved.",
+    '2: This run reached its limit on how many memories it may change; the rest waits for the next run.',
+    "1: It looked like it contained a secret, so it wasn't written.",
+    "1: The memory is locked, and Brewing Dreams doesn't change locked memories.",
+    "1: Some files couldn't be read in full, so this waits for the next run.",
+    '1: Other reasons (not-a-known-code).',
+  ]
+  const latest = (skipped?: DreamsRunReport['skipped']) => reportResult([run({ names, changes: [change()], ...(skipped !== undefined ? { skipped } : {}) })])
+  /** 折叠展开后的各项（按折叠按钮的 aria-controls 找）。 */
+  const rowsOf = (fold: HTMLElement) => [...document.getElementById(fold.getAttribute('aria-controls')!)!.querySelectorAll('li')].map(el => el.textContent)
+
+  it('只有一种原因：概要下面一句写处数和原因，不折叠', async () => {
+    renderDreams({ report: latest({ total: 2, counts: [{ step: 'session-review', reason: 'unknown-type', n: 2 }] }) })
+    const note = await within(block()).findByText(ONE_ZH)
+    expect(note).toHaveClass('pm-dreams-note')
+    expect(note.previousElementSibling).toHaveTextContent('改了 1 条记忆')
+    expect(within(runs()[0]!).queryByRole('button', { name: /运行中跳过了/ })).toBeNull()
+  })
+
+  it('只有一种原因、原因不认识：写其他原因并带原因码', async () => {
+    renderDreams({ report: latest({ total: 1, counts: [{ step: 'drill-down', reason: 'mystery', n: 1 }] }) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('运行中跳过了 1 处：其他原因（mystery）。') })
+    expect(runs()[0]!.querySelector('code')).toHaveTextContent('mystery')
+  })
+
+  it('多种原因：收成一行，点开按处数从多到少列，处数相同按原因的固定顺序，其他原因最后', async () => {
+    renderDreams({ report: latest(MANY) })
+    const fold = await within(block()).findByRole('button', { name: '运行中跳过了 11 处' })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    expect(runs()[0]).not.toHaveTextContent('记忆上了锁')
+    fireEvent.click(fold)
+    expect(fold).toHaveAttribute('aria-expanded', 'true')
+    expect(rowsOf(fold)).toEqual(MANY_ZH)
+    fireEvent.click(fold)
+    expect(runs()[0]).not.toHaveTextContent('记忆上了锁')
+  })
+
+  it('增量体检的跳过按步骤归一组，原因码不单列', async () => {
+    renderDreams({ report: latest({ total: 3, counts: [{ step: 'checkup', reason: 'failed', n: 1 }, { step: 'checkup', reason: 'model-unavailable', n: 1 }, { step: 'edit', reason: 'failed', n: 1 }] }) })
+    const fold = await within(block()).findByRole('button', { name: '运行中跳过了 3 处' })
+    fireEvent.click(fold)
+    expect(rowsOf(fold)).toEqual(['2 处：这次的增量体检没做成。', '1 处：其他原因（failed）。'])
+  })
+
+  it('其他原因有几种原因码：合成一行，原因码都列出', async () => {
+    renderDreams({ report: latest({ total: 4, counts: [{ step: 'tidy-memories', reason: 'no-change', n: 2 }, { step: 'thin-history', reason: 'not-exclusive', n: 1 }, { step: 'tidy-memories', reason: 'locked', n: 1 }] }) })
+    const fold = await within(block()).findByRole('button', { name: '运行中跳过了 4 处' })
+    fireEvent.click(fold)
+    expect(rowsOf(fold)).toEqual(['1 处：记忆上了锁，记忆梦境不改上锁的记忆。', '3 处：其他原因（no-change、not-exclusive）。'])
+  })
+
+  it('和整批撤销的跳过同时出现：标题下写没撤的处数，正文里写运行中跳过的，两行都在', async () => {
+    renderDreams({
+      report: latest({ total: 3, counts: [{ step: 'session-review', reason: 'unknown-type', n: 2 }, { step: 'tidy-memories', reason: 'basis-changed', n: 1 }] }),
+      respond: c => (c.cmd === 'undo' ? { ok: true, cmd: 'undo', undoSkipped: 2 } : undefined),
+    })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
+    fireEvent.click(within(screen.getByRole('group', { name: /撤销这次运行的全部改动/ })).getByRole('button', { name: '撤销' }))
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('2 处之后又改过，没撤') })
+    const fold = within(runs()[0]!).getByRole('button', { name: '运行中跳过了 3 处' })
+    fireEvent.click(fold)
+    expect(rowsOf(fold)).toEqual(['2 处：回看补记写出的结论用了这个项目的场景里没有的类型，没有记下。', '1 处：要处理的记忆在这次运行期间变了，记忆梦境没有动它，下次运行再看。'])
+  })
+
+  it('旧记录只有总数：只写总数一句，不分原因、不折叠', async () => {
+    renderDreams({ report: latest({ total: 5 }) })
+    expect(await within(block()).findByText('运行中跳过了 5 处。')).toHaveClass('pm-dreams-note')
+    expect(within(runs()[0]!).queryByRole('button', { name: /运行中跳过了/ })).toBeNull()
+  })
+
+  it('没有跳过：不出现这一行', async () => {
+    renderDreams({ report: latest() })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('改了 1 条记忆') })
+    expect(runs()[0]).not.toHaveTextContent('跳过')
+  })
+
+  it('英文：一种原因、多种原因点开、只有总数都按整句写', async () => {
+    const { unmount } = renderDreams({ locale: 'en', report: latest({ total: 2, counts: [{ step: 'session-review', reason: 'unknown-type', n: 2 }] }) })
+    expect(await screen.findByText("2 skipped during the run: A conclusion from session review used a type this project's scene doesn't have, so it wasn't saved.")).toBeInTheDocument()
+    unmount()
+    const many = renderDreams({ locale: 'en', report: latest(MANY) })
+    const fold = await screen.findByRole('button', { name: '11 skipped during the run' })
+    fireEvent.click(fold)
+    expect(rowsOf(fold)).toEqual(MANY_EN)
+    many.unmount()
+    renderDreams({ locale: 'en', report: latest({ total: 5 }) })
+    expect(await screen.findByText('5 skipped during the run.')).toBeInTheDocument()
+  })
+
+  const GROUP_ZH = {
+    type: '回看补记写出的结论用了这个项目的场景里没有的类型，没有记下。',
+    secret: '内容里有疑似密钥，没有写下。',
+    unusable: '模型给的结果不合要求（格式不对、缺内容、太长，或指向不存在的消息、记忆、主题），没有用。',
+    'topics-full': '主题数到了上限，没有新建主题。',
+    archived: '相关对话已归档，记忆梦境补写时不读归档的对话。',
+    changed: '要处理的记忆在这次运行期间变了，记忆梦境没有动它，下次运行再看。',
+    locked: '记忆上了锁，记忆梦境不改上锁的记忆。',
+    gone: '要处理的记忆或发现已经不在了，或已经处理过。',
+    unreadable: '有文件没读全，这次先不做，下次运行再试。',
+    quota: '这次运行改动的记忆条数到了上限，剩下的留到下次运行。',
+    limit: '这次运行处理矛盾、补缺口的次数到了上限，剩下的留到下次运行。',
+    busy: '同一项正在别处处理，这次没有动。',
+    undone: '你撤销过同样的合并，记忆梦境不再做。',
+    checkup: '这次的增量体检没做成。',
+  } as const
+  /** 各步骤真会记进处数的原因码（盘点表），各归哪一组；other 的写其他原因带原因码。 */
+  const CODE_GROUPS: Array<[string, string, keyof typeof GROUP_ZH | 'other']> = [
+    ['session-review', 'unknown-type', 'type'],
+    ['session-review', 'has-secret', 'secret'], ['merge-fragments', 'foreign-secret', 'secret'],
+    ['tidy-memories', 'unusable', 'unusable'], ['drill-down', 'draft-unusable', 'unusable'], ['drill-down', 'malformed', 'unusable'],
+    ['session-review', 'unknown-ref', 'unusable'], ['merge-fragments', 'too-long', 'unusable'], ['tidy-memories', 'invalid', 'unusable'],
+    ['tidy-memories', 'link-invalid', 'unusable'], ['drill-down', 'bad-query', 'unusable'], ['drill-down', 'unknown-purpose', 'unusable'],
+    ['drill-down', 'unknown-memory', 'unusable'], ['drill-down', 'duplicate', 'unusable'], ['drill-down', 'purpose-elsewhere', 'unusable'],
+    ['drill-down', 'anchor-not-owned', 'unusable'], ['organize-index', 'topic-gone', 'unusable'], ['organize-index', 'bad-name', 'unusable'],
+    ['organize-index', 'name-taken', 'unusable'], ['organize-index', 'not-in-topic', 'unusable'], ['organize-index', 'bad-about', 'unusable'],
+    ['organize-index', 'topics-full', 'topics-full'],
+    ['drill-down', 'archived-fill-gap', 'archived'],
+    ['tidy-memories', 'basis-changed', 'changed'], ['merge-fragments', 'field-changed', 'changed'], ['resolve-findings', 'moved', 'changed'],
+    ['tidy-memories', 'changed', 'changed'], ['session-review', 'candidates-changed', 'changed'], ['organize-index', 'basis-changed', 'changed'],
+    ['resolve-findings', 'locked', 'locked'],
+    ['tidy-memories', 'gone', 'gone'], ['resolve-findings', 'entry-changed', 'gone'], ['resolve-findings', 'member-gone', 'gone'],
+    ['session-review', 'candidates-unreadable', 'unreadable'], ['drill-down', 'history-unreadable', 'unreadable'],
+    ['resolve-findings', 'source-unreadable', 'unreadable'], ['drill-down', 'boundary-unknown', 'unreadable'],
+    ['merge-fragments', 'quota', 'quota'],
+    ['resolve-findings', 'run-limit', 'limit'], ['drill-down', 'over-limit', 'limit'],
+    ['resolve-findings', 'busy', 'busy'], ['organize-index', 'index-busy', 'busy'], ['organize-index', 'cleanup-pending', 'busy'],
+    ['merge-fragments', 'undone-before', 'undone'],
+    ['checkup', 'failed', 'checkup'], ['checkup', 'capped', 'checkup'],
+    ['tidy-memories', 'unsupported', 'other'], ['tidy-memories', 'id-taken', 'other'], ['organize-index', 'page-unfit', 'other'], ['organize-index', 'no-index', 'other'],
+  ]
+  it.each(CODE_GROUPS)('%s 的 %s 归 %s 组', async (step, code, group) => {
+    renderDreams({ report: latest({ total: 1, counts: [{ step, reason: code, n: 1 }] }) })
+    const sentence = group === 'other' ? `其他原因（${code}）。` : GROUP_ZH[group]
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent(`运行中跳过了 1 处：${sentence}`) })
+  })
+
+  it('处数相同按固定组序：type、secret、unusable、topics-full、archived、changed、locked、gone、unreadable、quota、limit、busy、undone、checkup，其他最后', async () => {
+    const order = Object.keys(GROUP_ZH) as Array<keyof typeof GROUP_ZH>
+    const codeOf = (group: keyof typeof GROUP_ZH) => CODE_GROUPS.find(([, , g]) => g === group)!
+    const counts = [['tidy-memories', 'mystery'] as const, ...[...order].reverse().map(g => codeOf(g))].map(([step, reason]) => ({ step, reason, n: 1 }))
+    renderDreams({ report: latest({ total: counts.length, counts }) })
+    const fold = await within(block()).findByRole('button', { name: `运行中跳过了 ${counts.length} 处` })
+    fireEvent.click(fold)
+    expect(rowsOf(fold)).toEqual([...order.map(g => `1 处：${GROUP_ZH[g]}`), '1 处：其他原因（mystery）。'])
+  })
+
+  it('英文：改过和新开的组句按整句写', async () => {
+    const counts = [
+      { step: 'tidy-memories', reason: 'link-invalid', n: 6 }, { step: 'resolve-findings', reason: 'member-gone', n: 5 }, { step: 'tidy-memories', reason: 'changed', n: 4 },
+      { step: 'resolve-findings', reason: 'run-limit', n: 3 }, { step: 'organize-index', reason: 'topics-full', n: 2 }, { step: 'drill-down', reason: 'archived-fill-gap', n: 1 },
+    ]
+    renderDreams({ locale: 'en', report: latest({ total: 21, counts }) })
+    const fold = await screen.findByRole('button', { name: '21 skipped during the run' })
+    fireEvent.click(fold)
+    expect(rowsOf(fold)).toEqual([
+      "6: The model's result didn't meet the requirements (malformed, incomplete, too long, or pointing at a message, memory or topic that doesn't exist), so it wasn't used.",
+      '5: The memory or finding it was about is gone or has already been handled.',
+      '4: What it was working on changed during this run, so Brewing Dreams left it alone. The next run will look again.',
+      '3: This run reached its cap on resolving conflicts and filling gaps; the rest waits for the next run.',
+      '2: The topic limit was reached, so no new topic was created.',
+      "1: The chat it came from is archived, and Brewing Dreams doesn't read archived chats when filling gaps.",
+    ])
+  })
+
+  it('「看了哪些对话」里跳过的那条：写原因的白话，不认识的原因码归其他原因带原因码', async () => {
+    const items = [
+      draftItem({ id: 's1', action: 'skipped', reason: 'has-secret', draft: undefined, draftState: undefined, isAdoptable: false }),
+      draftItem({ id: 's2', action: 'skipped', reason: 'too-short', draft: undefined, draftState: undefined, isAdoptable: false }),
+    ]
+    renderDreams({ report: reportResult([run({ names, review: reviewOf(items) })]) })
+    fireEvent.click(await within(block()).findByRole('button', { name: '看了哪些对话' }))
+    expect(runs()[0]).toHaveTextContent('跳过：内容里有疑似密钥，没有写下。')
+    expect(runs()[0]).toHaveTextContent('跳过：其他原因（too-short）。')
+    expect(runs()[0]!.querySelector('code')).toHaveTextContent('too-short')
+  })
+
+  it('「看了哪些对话」里跳过的那条，英文同样写白话', async () => {
+    const items = [draftItem({ id: 's1', action: 'skipped', reason: 'candidates-changed', draft: undefined, draftState: undefined, isAdoptable: false })]
+    renderDreams({ locale: 'en', report: reportResult([run({ names, review: reviewOf(items) })]) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Chats read' }))
+    expect(await screen.findByText('Skipped: What it was working on changed during this run, so Brewing Dreams left it alone. The next run will look again.')).toBeInTheDocument()
   })
 })

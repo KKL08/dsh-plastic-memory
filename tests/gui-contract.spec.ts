@@ -87,6 +87,37 @@ describe('draft-edit 的放宽', () => {
   })
 })
 
+describe('draft-edit 拿梦境稿作来源、review-drafts 采纳带改后稿', () => {
+  const ref = { memoryId: 'm1', layer: { kind: 'global' } } as const
+  const dreamDraft = { decisionId: 'pd_r', itemId: 'd1' }
+
+  it('dreamDraft 和 memories 必须且只能给一个；带 dreamDraft 时不收 adviceType、absorbs、planNote', () => {
+    const accepts = (args: object) => memoryCommandSchema.safeParse({ cmd: 'draft-edit', request: '改一处', ...args }).success
+    expect(accepts({ dreamDraft })).toBe(true)
+    expect(accepts({ dreamDraft: { ...dreamDraft, source: 'drill' } })).toBe(true)
+    expect(accepts({ memories: [ref] })).toBe(true)
+    expect(accepts({ dreamDraft, memories: [ref] })).toBe(false)
+    expect(accepts({})).toBe(false)
+    expect(accepts({ dreamDraft, adviceType: 'bloat' })).toBe(false)
+    expect(accepts({ dreamDraft, absorbs: [ref] })).toBe(false)
+    expect(accepts({ dreamDraft, planNote: { reason: '过时了' } })).toBe(false)
+    expect(memoryCommandSchema.safeParse({ cmd: 'draft-edit', dreamDraft }).success).toBe(false)
+  })
+
+  it('稿来源随命令文本往返', () => {
+    const command = { cmd: 'draft-edit', dreamDraft: { ...dreamDraft, source: 'drill' }, request: '再短一点', priorRequests: ['改成四个空格'], previous: { content: '四个空格', summary: '' } } as const satisfies MemoryCommand
+    expect(parseMemoryCommand(encodeMemoryCommand(command).slice(`/${MEMORY_COMMAND_NAME} `.length))).toEqual({ ok: true, command })
+  })
+
+  it('review-drafts 的改后稿只在采纳时收，正文不能为空', () => {
+    const accepts = (action: string, revised: object) => memoryCommandSchema.safeParse({ cmd: 'review-drafts', action, items: [{ ...dreamDraft, revised }] }).success
+    expect(accepts('adopt', { content: '改后', summary: '摘要' })).toBe(true)
+    expect(accepts('adopt', { content: '改后' })).toBe(true)
+    expect(accepts('adopt', { content: '' })).toBe(false)
+    expect(accepts('dismiss', { content: '改后' })).toBe(false)
+  })
+})
+
 describe('plan-edits（整理所选的计划）', () => {
   const ref = (memoryId: string) => ({ memoryId, layer: { kind: 'global' }, base: { updatedAt: 1, digest: `sha1:${memoryId}` } }) as const
   const refs = (n: number) => Array.from({ length: n }, (_, i) => ref(`m${i + 1}`))

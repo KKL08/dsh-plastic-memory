@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
 import { OpJournal } from '../src/storage/op-journal.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
-import type { DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
+import type { CheckupRecord, DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
+import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { layerOf } from '../src/storage/history.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore, conflictFingerprint } from '../src/governance/decisions.ts'
@@ -161,7 +162,7 @@ async function dreamOnce() {
   }
   const noReview = { isMarkedNoReview: async () => false }
   const plan = dreamsPlan({
-    tidy: { store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
+    tidy: { store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
     merge: { store, dreams },
     // 体检一步下面过滤掉了，不会跑
     checkup: { scan: {} as never },

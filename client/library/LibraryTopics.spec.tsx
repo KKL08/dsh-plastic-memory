@@ -76,6 +76,8 @@ async function setup(respond: Respond, opts: { scope?: PageScope; grouping?: Gro
 }
 
 const headings = () => screen.getAllByRole('heading', { level: 3 }).map(h => h.querySelector('.pm-memgroup-title')?.textContent)
+/** 组标题（h3），按组名找：空组的标题不是按钮，用它找。 */
+const heading = (title: string) => screen.getAllByRole('heading', { level: 3 }).find(h => h.querySelector('.pm-memgroup-title')?.textContent === title)!
 const toggle = (title: string) => screen.getByRole('button', { name: new RegExp(`^${title}\\d`) })
 const texts = (root: ParentNode = document) => [...root.querySelectorAll('.pm-list > li .pm-mc-text')].map(p => p.textContent)
 const overview = () => document.querySelector<HTMLElement>('.pm-lib-topics')!
@@ -100,10 +102,11 @@ describe('分组切换', () => {
     expect(texts()).toEqual(['发版前跑 typecheck', '发版走 release 分支', '打 tag 用 v 前缀'])
   })
 
-  it('有具名主题但它是空的：页面上只剩「未整理」一组，同样默认展开', async () => {
+  it('有具名主题但它是空的：空组照列、不能展开，「未整理」默认展开', async () => {
     await setup(answer(topics({ groups: [group('空的', []), unsorted(['u1'])] })))
-    expect(headings()).toEqual(['未整理'])
+    expect(headings()).toEqual(['空的', '未整理'])
     expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'true')
+    expect(within(heading('空的')).queryByRole('button')).toBeNull()
   })
 
   it('有一个具名主题：所有组照旧默认收起', async () => {
@@ -369,10 +372,16 @@ describe('概况行', () => {
     expect(line.textContent).not.toMatch(/\d+ (个主题|条)/)
   })
 
-  it('刚升级、全在「未整理」：概况行换成说明，按钮不变；有空主题也算', async () => {
-    await setup(answer(topics({ groups: [group('空的', []), unsorted(cards.map(c => c.id))] })))
+  it('刚升级、全在「未整理」：概况行换成说明，按钮不变', async () => {
+    await setup(answer(topics({ groups: [unsorted(cards.map(c => c.id))] })))
     expect(within(overview()).getByRole('status')).toHaveTextContent('记忆还没按主题整理。保存新记忆、记忆梦境运行时会逐步归组，也可以现在整理一次。')
     expect(within(overview()).getByRole('button', { name: '整理一次索引' })).toBeInTheDocument()
+  })
+
+  it('具名主题都空着、记忆全在「未整理」：概况行照常写主题数，不是升级说明', async () => {
+    await setup(answer(topics({ groups: [group('空的', []), unsorted(cards.map(c => c.id))] })))
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^1 个主题 · /)
+    expect(screen.queryByText(/记忆还没按主题整理/)).toBeNull()
   })
 
   it('有一条归了组就不算刚升级；一条记忆都没有的新库不出升级说明，也不出概况行', async () => {
@@ -703,6 +712,172 @@ describe('本页刚删掉的记忆', () => {
     expect(screen.queryByText(/列表里还没有，稍后会出现/)).toBeNull()
     expect(toggle('发版')).toHaveTextContent(/^发版2/)
     expect(within(overview()).getByRole('status')).not.toHaveTextContent(/列表还在更新/)
+  })
+})
+
+describe('空主题', () => {
+  /** 四个具名主题，「部署」「周报」是空的，「部署」带说明；「未整理」1 条。 */
+  const withEmpty = (deploy: Partial<TopicGroup> = {}) => topics({
+    groups: [
+      group('发版', ['r2', 'r1', 'r3', 'r4'], { about: '发版的步骤和约定。', aliases: ['release'] }),
+      group('部署', [], { about: '部署到测试环境和线上的步骤。', ...deploy }),
+      group('回复', ['l1'], { about: '怎么回复用户。' }),
+      group('周报', []),
+      unsorted(['u1']),
+    ],
+  })
+  /** 空组：标题行不是按钮、没有 aria-expanded、没有箭头、不可聚焦，也没有组体。 */
+  const expectStatic = (title: string) => {
+    const h = heading(title)
+    expect(within(h).queryByRole('button')).toBeNull()
+    expect(h.querySelector('[aria-expanded]')).toBeNull()
+    expect(h.querySelector('svg')).toBeNull()
+    expect(h.querySelector('[tabindex]')).toBeNull()
+    expect(h.closest('section')!.querySelector('.pm-memgroup-body')).toBeNull()
+  }
+  const row = (text: string) => screen.getByText(text).closest('li')!
+  /** 在「发版」组里彻底删除「发版走 release 分支」（r2）：forget 回含密钥，走彻底删除，视图随后去掉那张卡。 */
+  const hardDeleteR2 = async (gateway: ReturnType<typeof createFakeGateway>) => {
+    const target = row('发版走 release 分支')
+    await act(async () => { fireEvent.click(within(target).getByRole('button', { name: '删除' })) })
+    await act(async () => { fireEvent.click(within(within(target).getByRole('group', { name: '删除这条？' })).getByRole('button', { name: '删除' })) })
+    await act(async () => { fireEvent.click(within(target).getByRole('button', { name: '彻底删除' })) })
+    act(() => { gateway.setView('library', library(cards.filter(m => m.id !== 'r2'))) })
+    await act(async () => {})
+  }
+
+  it('不在搜索时空主题也列成组：条数 0，有说明照常写，没有「最近 X」；概况行的主题数等于列出的具名组数', async () => {
+    await setup(answer(withEmpty()))
+    expect(headings()).toEqual(['发版', '部署', '回复', '周报', '未整理'])
+    expect(heading('部署')).toHaveTextContent(/^部署0$/)
+    expect(heading('周报')).toHaveTextContent(/^周报0$/)
+    const subOf = (title: string) => heading(title).closest('section')!.querySelector('.pm-memgroup-sub')?.textContent
+    expect(subOf('部署')).toBe('部署到测试环境和线上的步骤。')
+    expect(subOf('周报')).toBeUndefined()
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^4 个主题 · 6 条 · 未整理 1 条 · 上次整理/)
+    expect(headings().filter(h => h !== '未整理')).toHaveLength(4)
+  })
+
+  it('空组不能展开：标题行不是按钮、没有箭头，点标题不出组体，也不在折叠记忆里留记录', async () => {
+    const fold: FoldMemory = new Map()
+    await setup(answer(withEmpty()), { fold })
+    expectStatic('部署')
+    expectStatic('周报')
+    fireEvent.click(heading('部署'))
+    fireEvent.click(heading('部署').querySelector('.pm-memgroup-title')!)
+    expectStatic('部署')
+    expect(within(heading('部署').closest('section')!).queryAllByRole('listitem')).toHaveLength(0)
+    expect([...fold.keys()].filter(k => k.endsWith('|topic:部署.md') || k.endsWith('|topic:周报.md'))).toEqual([])
+  })
+
+  it('本页刚删掉某主题的全部记忆、主题数据还没重取：这一组显示成条数 0 的空组', async () => {
+    const stale = topics({ groups: [group('发版', ['r2']), group('回复', ['l1']), unsorted(['u1'])] })
+    const { gateway } = await setup((c) => {
+      if (c.cmd === 'topic-groups') return { ok: true, cmd: c.cmd, topics: stale }
+      if (c.cmd === 'forget') return { ok: false, cmd: c.cmd, code: 'has-secret', detail: '含密钥' }
+      return { ok: true, cmd: c.cmd, memoryIds: ['r2'] }
+    })
+    fireEvent.click(toggle('发版'))
+    await hardDeleteR2(gateway)
+    expect(headings()).toEqual(['发版', '回复', '未整理'])
+    expect(heading('发版')).toHaveTextContent(/^发版0$/)
+    expectStatic('发版')
+  })
+
+  it('主题里只剩一条读不到的成员：不算空组，条数 1，照常能展开，列出读不到的那一行', async () => {
+    await setup(answer(topics({ isComplete: false, groups: [group('部署', [], { members: [{ id: 'gone', isUnreadable: true, label: 'gone' }] }), unsorted(['u1'])] })))
+    expect(heading('部署')).toHaveTextContent(/^部署1/)
+    expect(toggle('部署')).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle('部署'))
+    expect(within(heading('部署').closest('section')!).getAllByRole('listitem').map(li => li.textContent)).toEqual(['这条记忆读不到（gone）'])
+  })
+
+  it('具名主题都空、只有「未整理」有记忆：「未整理」默认展开，空组仍不能展开、不留折叠记录；概况行写空组的个数', async () => {
+    const fold: FoldMemory = new Map()
+    await setup(answer(topics({ groups: [group('部署', []), group('周报', []), unsorted(['u1'])] })), { fold })
+    expect(headings()).toEqual(['部署', '周报', '未整理'])
+    expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'true')
+    expectStatic('部署')
+    expectStatic('周报')
+    expect([...fold.keys()].filter(k => k.includes('|topic:部署.md') || k.includes('|topic:周报.md'))).toEqual([])
+    expect(within(overview()).getByRole('status')).toHaveTextContent(/^2 个主题 · /)
+    expect(screen.queryByText(/记忆还没按主题整理/)).toBeNull()
+  })
+
+  it('搜索时有行命中、搜索词也命中某个空主题的说明：只列有行的组，不列这个空组', async () => {
+    await setup(answer(withEmpty({ about: '发版之后部署到测试环境和线上。' })))
+    search('发版')
+    expect(headings()).toEqual(['发版'])
+  })
+
+  it('搜索词只命中空主题名、没有一行命中：写「没有找到匹配的记忆」，不列空组', async () => {
+    await setup(answer(withEmpty()))
+    search('周报')
+    expect(screen.getByText('没有找到匹配的记忆')).toBeInTheDocument()
+    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
+  })
+
+  it('搜索时名字命中的非空主题照旧整组列出；清空搜索后空组重新列出，仍不能展开', async () => {
+    await setup(answer(withEmpty()))
+    search('release')
+    expect(headings()).toEqual(['发版'])
+    expect(texts()).toEqual(['发版走 release 分支', '发版前跑 typecheck', '打 tag 用 v 前缀', '发版后通知群里'])
+    search('')
+    expect(headings()).toEqual(['发版', '部署', '回复', '周报', '未整理'])
+    expectStatic('部署')
+    expectStatic('周报')
+  })
+
+  it('「未整理」空着时照旧不列：具名主题有行、「未整理」没有记忆', async () => {
+    await setup(answer(topics({ groups: [group('发版', ['r2', 'r1', 'r3', 'r4']), group('部署', []), group('回复', ['l1', 'u1']), unsorted([])] })))
+    expect(headings()).toEqual(['发版', '部署', '回复'])
+  })
+
+  it('空组排在索引给的原位，不挪到末尾', async () => {
+    await setup(answer(topics({ groups: [group('部署', []), group('发版', ['r2']), group('周报', []), group('回复', ['l1']), unsorted(['u1'])] })))
+    expect(headings()).toEqual(['部署', '发版', '周报', '回复', '未整理'])
+  })
+
+  it('作用域里一条记忆都没有、只有空主题：照旧是空状态，不列空组、不显示概况行，搜不搜都一样', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library([]) }, respond: answer(topics({ groups: [group('部署', []), group('周报', []), unsorted([])] })) })
+    renderInShell(<LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
+    await act(async () => {})
+    expect(screen.getByText('还没有记忆')).toBeInTheDocument()
+    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
+    expect(document.querySelector('.pm-lib-topics')).toBeNull()
+    search('部署')
+    expect(screen.getByText('还没有记忆')).toBeInTheDocument()
+    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
+  })
+
+  it('没展开过的空组重取后有了行：变成普通可展开的组，默认收起', async () => {
+    let organized = false
+    await setup((c) => {
+      if (c.cmd === 'organize-index') { organized = true; return { ok: true, cmd: c.cmd, organized: { applied: 1, skipped: 0 }, decisionId: 'pd1' } }
+      if (c.cmd === 'topic-groups') return { ok: true, cmd: c.cmd, topics: organized ? withEmpty({ members: [{ id: 'u1' }] }) : withEmpty() }
+      return { ok: true, cmd: c.cmd }
+    })
+    expectStatic('部署')
+    await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: '整理一次索引' })) })
+    expect(toggle('部署')).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle('部署'))
+    expect(texts(heading('部署').closest('section')!)).toEqual(['数据库用 Postgres'])
+  })
+
+  it('展开过、本页删空后又有了行的组：照折叠记录以展开状态回来', async () => {
+    let organized = false
+    const { gateway } = await setup((c) => {
+      if (c.cmd === 'organize-index') { organized = true; return { ok: true, cmd: c.cmd, organized: { applied: 1, skipped: 0 }, decisionId: 'pd1' } }
+      if (c.cmd === 'topic-groups') return { ok: true, cmd: c.cmd, topics: topics({ groups: [group('发版', organized ? ['r1'] : ['r2']), group('回复', ['l1']), unsorted(['u1'])] }) }
+      if (c.cmd === 'forget') return { ok: false, cmd: c.cmd, code: 'has-secret', detail: '含密钥' }
+      return { ok: true, cmd: c.cmd, memoryIds: ['r2'] }
+    })
+    fireEvent.click(toggle('发版'))
+    await hardDeleteR2(gateway)
+    expectStatic('发版')
+    await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: '整理一次索引' })) })
+    expect(toggle('发版')).toHaveAttribute('aria-expanded', 'true')
+    expect(texts(heading('发版').closest('section')!)).toEqual(['发版前跑 typecheck'])
   })
 })
 

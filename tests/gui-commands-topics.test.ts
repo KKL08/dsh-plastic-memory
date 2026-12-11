@@ -56,6 +56,18 @@ describe('topic-groups', () => {
     expect(topics.groups.at(-1)!.fileName).toBe(UNSORTED_PAGE)
   })
 
+  it('空主题（主题页里一行都没有）照样列出，成员为空', async () => {
+    const e = env()
+    await seedGlobal(e)
+    await op(e, GLOBAL, { kind: 'assign', memoryIds: ['mem_steps', 'mem_tag'], from: '发版', to: '上线' })
+    const topics = await groupsOf(e, GLOBAL)
+    expect(topics.groups.map(gr => [gr.name, gr.isUnsorted, gr.members])).toEqual([
+      ['发版', false, []],
+      ['上线', false, [{ id: 'mem_steps' }, { id: 'mem_tag' }]],
+      ['未整理', true, [{ id: 'mem_lang' }]],
+    ])
+  })
+
   it('整理过一次后带上次整理的时间', async () => {
     const e = env()
     await seedGlobal(e)
@@ -221,6 +233,8 @@ describe('只读', () => {
     await seedGlobal(e)
     await e.store.create(g({ id: 'mem_new', name: '新记的', summary: '还没进索引' }))
     const fileName = (await groupsOf(e, GLOBAL)).groups[0]!.fileName
+    // 记忆详情读账本：侧表第一次被读时做一次性的旧 KV 导入、写下导入标记，这里先让它做完，比的是三条读取本身写没写盘
+    await e.decisions.listSettled()
     const before = await tree(root)
     await groupsOf(e, GLOBAL)
     ok(await e.run({ cmd: 'topic-graph', layer: GLOBAL, topic: fileName }))

@@ -12,6 +12,7 @@ import { chipCss } from './Chip.tsx'
 import { conflictRulingCss } from './ConflictRuling.tsx'
 import { contextBudgetBarCss } from './ContextBudgetBar.tsx'
 import { emptyStateCss } from './EmptyState.tsx'
+import { foldCss } from './fold.ts'
 import { memoryCardCss } from './MemoryCard.tsx'
 import { motionCss } from './motion.tsx'
 import { segmentedCss } from './Segmented.tsx'
@@ -21,7 +22,7 @@ import { themeCss } from './theme.ts'
 /** 每个插槽根都带的公共样式；只属于某一个面板的样式不放这里，见 `styles.ts`。 */
 export const PM_STYLES = {
   themeCss, buttonCss, chipCss, statusMarkerCss, memoryCardCss, adviceCss, conflictRulingCss, contextBudgetBarCss,
-  emptyStateCss, motionCss, segmentedCss,
+  emptyStateCss, motionCss, segmentedCss, foldCss,
 }
 
 export const PM_CSS = Object.values(PM_STYLES).join('')

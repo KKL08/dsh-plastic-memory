@@ -116,6 +116,7 @@
     "bench:dialogue": "node scripts/bench-dialogue.ts",
     "bench:scale": "node scripts/bench-storage.ts --tier 5k --rounds 3",
     "bench:storage": "node scripts/bench-storage.ts",
+    "eval:session-review": "node scripts/eval-session-review.ts",
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build",
     "build:client": "node scripts/build-client.ts",
     "icons:sync": "node scripts/sync-host-icons.ts"

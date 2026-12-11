@@ -1,6 +1,6 @@
 import { isInEffect } from '../record-freshness.ts'
 import { formatValidity } from '../validity.ts'
-import { similarGuide } from '../create-gate.ts'
+import { similarGuide, type SimilarMemory } from '../create-gate.ts'
 import type { SaveHints } from '../save-signals.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -10,6 +10,9 @@ import type { SnapshotStore } from '../governance/snapshots.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
+import { readIndex, topicDisplayName } from '../topic-index.ts'
+import { scopeAt } from '../scope.ts'
+import { TOPIC_SCOPE_LABEL } from './search.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { runSavePipeline, type PipelineResult, type SaveDelegation, type SaveInput } from '../pipeline.ts'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
@@ -122,7 +125,8 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
   }
 
   if (result.kind === 'saved' && result.similar?.length) {
-    text += `\n相近的已有记忆：\n${result.similar.map(e => `- ${e.id}「${e.name}」${e.scope === 'global' ? '（全局）' : ''}：${e.summary}`).join('\n')}\n${similarGuide(isPendingDelegated(result.record))}`
+    const topicOf = (e: SimilarMemory) => e.topic === undefined ? '' : ` · 主题：${TOPIC_SCOPE_LABEL[e.topic.scope]}「${e.topic.name}」`
+    text += `\n相近的已有记忆：\n${result.similar.map(e => `- ${e.id}「${e.name}」${e.scope === 'global' ? '（全局）' : ''}：${e.summary}${topicOf(e)}`).join('\n')}\n${similarGuide(isPendingDelegated(result.record))}`
   }
   // 子 agent 撞上重复、引用了别的会话时不重发，带回委派方
   const isResend = (result.kind === 'duplicate-suspected' && result.isFromSubagent !== true)
@@ -177,5 +181,32 @@ export async function executeSave(
     checkMessageRef: messageRef => checkMessageRef(messageRef, context, quoteDeps),
   })
   if (result.kind === 'saved') deps.onSaved?.(context.session.id, result.record.id)
+  if (result.kind === 'saved' && result.similar !== undefined && result.similar.length > 0) {
+    return { ...result, similar: await withTopics(result.similar, deps.store, context.workspacePath) }
+  }
   return result
+}
+
+/**
+ * 给相近清单的每条标上所在主题，好让模型照着把新记忆归过去：按清单里出现的作用域各读一次遮盖过的主题索引，按 id 对上主题页。
+ * 同一条在两页里取先出现的那页（同注入、检索的分组）；在「未整理」里、不在索引里的不标，「未整理」不能填进 topic。
+ * 某个作用域的索引读不出就不标那个作用域的行，保存已经落盘，不因为展示失败。
+ */
+async function withTopics(similar: readonly SimilarMemory[], store: MemoryStore, workspacePath: string | undefined): Promise<SimilarMemory[]> {
+  const topicById = new Map<string, NonNullable<SimilarMemory['topic']>>()
+  for (const scope of new Set(similar.map(e => e.scope))) {
+    const files = await store.readIndex(scope === 'global' ? { kind: 'global' } : scopeAt(workspacePath), true).catch(() => undefined)
+    if (files === undefined) continue
+    for (const topic of readIndex(files).topics) {
+      const name = topicDisplayName({ name: topic.name, isUnsorted: false })
+      for (const id of topic.memberIds) {
+        const key = `${scope}\0${id}`
+        if (!topicById.has(key)) topicById.set(key, { scope, name })
+      }
+    }
+  }
+  return similar.map(e => {
+    const topic = topicById.get(`${e.scope}\0${e.id}`)
+    return topic === undefined ? e : { ...e, topic }
+  })
 }

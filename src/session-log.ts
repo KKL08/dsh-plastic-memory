@@ -261,7 +261,7 @@ export interface Evidence { user: boolean; tool: boolean }
  * 工具结果配调用：按日志顺序把事件逐条交给返回的函数，工具结果配它之前最近的同 id 调用（宿主不保证整个会话里调用 id 不重复）。
  * 它对 tool/call 记下调用并返回 undefined；对 tool/result 返回配到的调用和结果是否失败，配不到时 call 缺省；其余事件返回 undefined。
  */
-function toolCallPairing(): (e: RawEvent) => { call?: ToolCallInfo; isError: boolean } | undefined {
+export function toolCallPairing(): (e: RawEvent) => { call?: ToolCallInfo; isError: boolean } | undefined {
   const calls = new Map<string, ToolCallInfo>()
   return e => {
     if (e.type === 'tool/call') {

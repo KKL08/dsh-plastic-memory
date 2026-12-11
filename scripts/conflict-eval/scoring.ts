@@ -25,8 +25,9 @@ export function score(rows: readonly Observation[]) {
     const falsePositiveRate = negatives ? falsePositives / negatives : null
     const target = THRESHOLDS[category]
     return [category, { positives, negatives, hits, misses: positives - hits, falsePositives, recall, falsePositiveRate,
-      passed: recall !== null && falsePositiveRate !== null && recall >= target.minRecall && falsePositiveRate <= target.maxFalsePositiveRate }]
-  })) as Record<Category, { positives: number; negatives: number; hits: number; misses: number; falsePositives: number; recall: number | null; falsePositiveRate: number | null; passed: boolean }>
+      // null: without positives or without negatives one of the two rates is unknown, so the category is not judged
+      passed: recall === null || falsePositiveRate === null ? null : recall >= target.minRecall && falsePositiveRate <= target.maxFalsePositiveRate }]
+  })) as Record<Category, { positives: number; negatives: number; hits: number; misses: number; falsePositives: number; recall: number | null; falsePositiveRate: number | null; passed: boolean | null }>
   return { classes, total: rows.length, failures: rows.filter(r => r.failed).length,
     exact: rows.filter(r => !r.failed && (r.expected === 'none' ? r.predicted.length === 0 : new Set(r.predicted).size === 1 && r.predicted.includes(r.expected))).length,
     cleanFalsePositives: rows.filter(r => !r.failed && r.expected === 'none' && r.predicted.length > 0).length,

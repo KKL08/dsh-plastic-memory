@@ -570,8 +570,8 @@ describe('「其他处理」面板：每种卡填的内容', () => {
     expect(screen.queryByRole('group', { name: '常用要求' })).toBeNull()
   })
 
-  it('常用要求的清单是一张表：14 种卡里配了常用要求的都从这里取', () => {
-    expect(Object.keys(COMMON_REQUESTS)).toEqual(['horizontal', 'vertical', 'held', 'missed', 'promote', 'redundancyPair', 'redundancyBaseline', 'expired', 'stale', 'bloat', 'unclear', 'toGlobal'])
+  it('常用要求的清单是一张表：待处理 14 种卡和梦境稿卡里配了常用要求的都从这里取', () => {
+    expect(Object.keys(COMMON_REQUESTS)).toEqual(['horizontal', 'vertical', 'held', 'missed', 'promote', 'redundancyPair', 'redundancyBaseline', 'expired', 'stale', 'bloat', 'unclear', 'toGlobal', 'dreamDraft'])
     for (const list of Object.values(COMMON_REQUESTS)) for (const r of list) expect(r.template).toBeDefined()
   })
 })
@@ -693,6 +693,33 @@ describe('「其他处理」面板：英文界面', () => {
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
   }
   const outlineEn = ['ask', 'title:Do it now', 'note', 'options', 'divider', 'title:Let the model handle it', 'note', 'requests', 'box', 'foot']
+
+  it('跨项目重复：方案句和提升另一条的按钮都写 Promote … to global，和对话里同一个动作同名', async () => {
+    setupEn([crossDup])
+    const card = cardOf('Several projects recorded the same thing')
+    expect(card).toHaveTextContent('Promote “记忆 x1” from app to global, so every project brings it in. You can undo this. The copies in other projects stay as they are.')
+    await click('Other options', card)
+    expect(groupLabels('Do it now')).toEqual(['Keep in each project', 'Promote the one in web to global'])
+  })
+
+  it('跨项目重复、没有建议提升哪条：方案句写选一个项目、把它那条提升为全局', () => {
+    setupEn([{ ...crossDup, promoteId: undefined } as PendingItem])
+    expect(cardOf('Several projects recorded the same thing')).toHaveTextContent('Pick a project and promote its copy to global, so every project brings it in. You can undo this.')
+  })
+
+  it.each([
+    ['适合所有项目', promote],
+    ['放错层（项目→全局）', toGlobal],
+  ] as const)('%s：方案句写 Promote it to global，和对话里同一个动作同名', (_label, item) => {
+    setupEn([item])
+    expect(screen.getByRole('article')).toHaveTextContent('Promote it to global, so every project brings it in. You can undo this.')
+  })
+
+  it('已过有效期：「直接处理」里保留那一项写 Keep it, don\'t remind me，和卡角的 Don\'t remind me 同一说法', async () => {
+    setupEn([expired])
+    await click('Other options', cardOf('Past its end date'))
+    expect(groupLabels('Do it now')).toEqual(["Keep it, don't remind me"])
+  })
 
   it('横向冲突：同一结构，小节说明、常用要求、占位都是英文', async () => {
     setupEn([conflict({ suggestion: keepA })])

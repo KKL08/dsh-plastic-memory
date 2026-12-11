@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { memoryRecordSchema, anchorsOf, type MemoryRecord } from '../src/record-schema.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
-import { REVIEW_AUTO_WRITES_PER_RUN, REVIEW_HANDED_PER_RUN } from '../src/governance/session-review.ts'
 import { maintainStep, runDreams, type DreamsStep } from '../src/tools/dreams-run.ts'
 import { mergeFragmentsStep } from '../src/tools/dreams-merge.ts'
 import { sessionReviewStep } from '../src/tools/dreams-review.ts'
@@ -52,6 +51,29 @@ describe('模型输出逐条处置', () => {
     w.reviewReplies.push({ items: [{ ...ENGLISH, name: '' }, PNPM] })
     await dream(w)
     expect((await activeOf(w)).map(r => r.name)).toEqual([PNPM.name])
+  })
+
+  it('类型不在场景里、带密钥、字段坏各跳过一条：运行记录按步骤和原因各计 1 处，总数是 3', async () => {
+    w.reviewReplies.push({ items: [{ ...ENGLISH, type: 'no-such-type' }, { ...ENGLISH, content: `用这个 key：${FAKE_SECRET.sk}` }, { ...ENGLISH, name: '' }] })
+    await dream(w)
+    const skipped = (await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped
+    expect(skipped?.total).toBe(3)
+    expect(skipped?.counts).toHaveLength(3)
+    expect(skipped?.counts).toEqual(expect.arrayContaining([
+      { step: 'session-review', reason: 'unknown-type', n: 1 },
+      { step: 'session-review', reason: 'has-secret', n: 1 },
+      { step: 'session-review', reason: 'draft-unusable', n: 1 },
+    ]))
+  })
+
+  it('新建前复核发现会话标了不回看：这个会话停下，新建那条跳过照记明细，处数不计（停下是整段的事，不算这一条没做成）', async () => {
+    w.stepDreams = intercept(w.dreams, 'addReviewConclusions', async () => { await w.noReview.mark('s1', sec(100)) })
+    w.reviewReplies.push({ items: [ENGLISH] })
+    expect((await dream(w)).kind).toBe('completed')
+    expect(await activeOf(w)).toEqual([])
+    const skipped = (await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped
+    expect(skipped?.items).toEqual([expect.objectContaining({ step: 'session-review', kind: 'create', reason: 'no-review' })])
+    expect(skipped?.counts).toEqual([])
   })
 
   it('整份不是 JSON：这一批失败，这个会话水位不动', async () => {
@@ -233,6 +255,18 @@ describe('和已有记忆的关系', () => {
     expect((await markOf(w))?.seq ?? -1).toBeLessThan(1)
   })
 
+  it('同一批前面新建的一条成了补证那条的候选：补证复核不过、延后，运行记录按原因计 1 处，和新建路同一口径', async () => {
+    const [target] = await seed(w, [near])
+    const titled = { ...ENGLISH, name: '提交标题也用英文', summary: '提交信息的语言', content: '用户要求提交信息一律用英文写，标题也一样。' }
+    w.reviewReplies.push({ items: [titled, ENGLISH] })
+    w.relationReplies.push({ relations: [{ item: 1, relation: 'new' }, { item: 2, relation: 'same-holds', target: 1 }] })
+    await dream(w)
+    expect((await activeOf(w)).map(m => m.name).sort()).toEqual([near.name, titled.name].sort())
+    expect(anchorsOf((await w.store.get(target!.id, W))!)).toHaveLength(1)
+    const skipped = (await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped
+    expect(skipped?.counts).toEqual([{ step: 'session-review', reason: 'candidates-changed', n: 1 }])
+  })
+
   it('补证目标在判断之后被改过：不补证，这条延后挡住水位', async () => {
     const [target] = await seed(w, [near])
     w.reviewReplies.push({ items: [ENGLISH] })
@@ -328,29 +362,30 @@ describe('水位', () => {
   const many = (n: number) => logOf('s1', [turn(0, sec(0)), ...Array.from({ length: n }, (_, i) => user(i + 1, FACTS[i] ?? `第 ${i + 1} 件事`, sec(i + 1)))])
   const FACTS = [
     '部署走 GitHub Actions', '数据库用 PostgreSQL 十六', '前端框架选 Svelte', '周报每周五下午交', '测试覆盖率不设硬指标',
-    '日志统一输出成 JSON', '接口超时定为三十秒', '图标库换成 Lucide', '发布前要跑冒烟测试', '代码评审至少一人通过',
+    '日志统一输出成 JSON', '接口超时定为三十秒', '图标库换成 Lucide', '版本号按语义化规则', '代码评审至少一人通过',
     '分支名用短横线连接', '时区统一用新加坡时间', '文档放在 docs 目录', '密钥放进钥匙串', '构建产物不进仓库',
     '提交前跑类型检查', '依赖升级每月一次', '错误码用四位数字', '缓存过期一小时', '图片统一转成 WebP', '会议纪要当天发',
   ]
   const stated = (i: number) => ({ kind: 'stated', type: 'knowledge', name: FACTS[i - 1]!, summary: FACTS[i - 1]!, content: `${FACTS[i - 1]!}。`, evidence: [i] })
 
-  it(`自动写满 ${REVIEW_AUTO_WRITES_PER_RUN} 条后下一条延后，水位停在它依据的前一条`, async () => {
+  it('一批 9 条直接陈述全部写下：写下的条数不设上限，不延后，水位推到批末', async () => {
     w.sessions.set('s1', many(10))
-    w.reviewReplies.push({ items: Array.from({ length: REVIEW_AUTO_WRITES_PER_RUN + 1 }, (_, i) => stated(i + 1)) })
+    w.reviewReplies.push({ items: Array.from({ length: 9 }, (_, i) => stated(i + 1)) })
     await dream(w)
-    expect(await activeOf(w)).toHaveLength(REVIEW_AUTO_WRITES_PER_RUN)
-    expect((await markOf(w))?.seq).toBe(REVIEW_AUTO_WRITES_PER_RUN)
-    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeDefined()
+    expect(await activeOf(w)).toHaveLength(9)
+    expect((await markOf(w))?.seq).toBe(10)
+    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeUndefined()
   })
 
-  it(`交给用户满 ${REVIEW_HANDED_PER_RUN} 份后下一份延后；空依据的按批次起点挡住水位`, async () => {
-    w.sessions.set('s1', many(REVIEW_HANDED_PER_RUN + 1))
-    const items = Array.from({ length: REVIEW_HANDED_PER_RUN + 1 }, (_, i) => ({ ...stated(i + 1), kind: 'inferred' }))
-    items[REVIEW_HANDED_PER_RUN]!.evidence = []
+  it('一批 21 条推断全部交给用户（含一条空依据的）：份数不设上限，不延后，水位推到批末', async () => {
+    w.sessions.set('s1', many(21))
+    const items = Array.from({ length: 21 }, (_, i) => ({ ...stated(i + 1), kind: 'inferred' }))
+    items[20]!.evidence = []
     w.reviewReplies.push({ items })
     const r = await dream(w)
-    expect(await draftsOf(r.entryId)).toHaveLength(REVIEW_HANDED_PER_RUN)
-    expect(await markOf(w)).toBeUndefined()
+    expect(await draftsOf(r.entryId)).toHaveLength(21)
+    expect((await markOf(w))?.seq).toBe(21)
+    expect((await w.dreams.read()).records.get('/proj/a')?.reviewPending).toBeUndefined()
   })
 
   it('一个会话两批：第二批失败时，第一批的写入和稿留着，水位推到第一批处理完的位置', async () => {
@@ -408,7 +443,7 @@ describe('同一次运行里刚合并的保留方', () => {
   async function dreamWithMerge(onMerged: (text: string) => void = () => {}) {
     const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams })
     const watched: DreamsStep = { ...merge, async run(ctx) { await merge.run(ctx); onMerged(await fileOf(KEEPER.id)) } }
-    return runDreams(W, { by: 'manual' }, { ...runDeps(w), plan: [maintainStep(w.store), watched, sessionReviewStep(reviewDeps(w))] })
+    return runDreams(W, { by: 'manual' }, { ...runDeps(w), plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), watched, sessionReviewStep(reviewDeps(w))] })
   }
   const fileOf = async (id: string) => readFile((await w.store.locate(id, W))!.filePath, 'utf8')
   const onKeeper = relate((_item, memories) => {

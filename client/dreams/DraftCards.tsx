@@ -1,9 +1,14 @@
 /**
  * 等你看的稿：回看补记交给用户的稿和梦境推断出的补充，还能采纳的才进来（批次整批撤销过的不进来）。没有稿时整块不画。
  * 按运行从新到旧，同一次运行里按记忆名排；两种稿同一种卡、同样能选中批量处理。
- * 稿卡同处理视图的容器：记忆卡（稿的正文、类型、范围、来源）→ 建议区（来由和采纳的后果）→ 依据原话节选 → 「忽略」「采纳」。
+ * 稿卡同处理视图的容器：稿名一行（行尾「忽略」叉）→ 记忆卡（稿的正文、类型、范围、来源）→ 建议区（来由和采纳的后果）→ 依据原话节选 →
+ * 按钮行「采纳」「其他处理」（同待处理卡的骨架）。稿名行尾的「忽略」平时只露出叉，悬停或聚焦展开成「忽略 ×」；选择模式、面板打开、命令在途、采纳以后收起；
+ * 点了直接忽略，不出带「撤销」的结果行（忽略只改稿的状态，没有改回待定的命令）。
+ * 「其他处理」原位换成面板：新建稿、细化稿有「直接处理」（忽略）和「交给模型处理」（写要求 → draft-edit 带 dreamDraft 出改写稿 → 对照 →
+ * 「应用」发带 revised 的采纳）；补证稿、补回稿只有一句原因和「忽略」。各卡的面板互不协调。按要求改过再采纳的卡，结果句写按要求改过，
+ * 记忆卡画写下的改后稿（只在这次停留期间本地知道，撤销后画回梦境的稿）。
  * 推断补充的卡：记忆卡写补上后的内容（超过 4 行收起），建议区写补什么和理由，原来的内容收在「对照原文」里，不放依据引文；
- * 没有 id 的旧补充只显示内容、没有按钮，也不计数。推断补充采纳时目标改过或读不到：只停用「采纳」，「忽略」照常（忽略不写记忆）。
+ * 没有 id 的旧补充只显示内容、没有按钮，也不计数。推断补充采纳时目标改过或读不到：没有按钮行，只剩「忽略」叉（忽略不写记忆）。
  * 模型写的正文、节选一律按纯文本显示。采纳、忽略发 review-drafts，逐份的结果原位换成结果行；处理过的卡这次停留期间留在原处，
  * 离开视图后从这一块消失（运行记录里照列）。单份忽略不确认，批量忽略先原位确认。
  * 连接断了、结果不明：不写逐份的结果，在这一块标题下写一句中性说法（单卡、批量同一处，同时只有一句），下一次发送时收起；
@@ -17,7 +22,7 @@
  * 单卡结果不明、重取后这张卡拿掉了：焦点就近接住。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { REVIEW_DRAFT_OUTCOMES, sameScope, type DreamsRunReport, type MemoryCard as MemoryCardData, type ReviewDraftOutcome, type Scope } from '../../src/gui/contract.ts'
+import { REVIEW_DRAFT_OUTCOMES, sameScope, type DreamsRunReport, type MemoryCard as MemoryCardData, type ReviewDraftOutcome, type RevisedDraft, type Scope } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useCommandRunner } from '../command/useCommandRunner.ts'
@@ -25,9 +30,13 @@ import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
+import type { EditDraft } from '../pending/edit.tsx'
+import { ModelEditPanel } from '../pending/model-edit.tsx'
+import { ActionRow, COMMON_REQUESTS, OptionsPanel, type Option } from '../pending/unified.tsx'
 import { typeLabel } from '../type-label.ts'
 import { AdviceNote, ResultLine } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
+import { DismissButton } from '../ui/DismissButton.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { focusRevealed, keepFocusInPlace } from '../ui/focus-return.ts'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
@@ -73,6 +82,10 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
   const gateway = useGateway()
   const config = gateway.useConfig()
   const undo = useCommandRunner(session)
+  // 开着「其他处理」面板的卡；按要求改过再采纳成了的卡写下的改后稿
+  const [others, setOthers] = useState<ReadonlySet<string>>(new Set())
+  const [revisedOf, setRevisedOf] = useState<ReadonlyMap<string, RevisedDraft>>(new Map())
+  const closeOther = (key: string) => { setOthers((prev) => { const next = new Set(prev); next.delete(key); return next }) }
   const [outcomes, setOutcomes] = useState<ReadonlyMap<string, Outcome>>(new Map())
   const [undone, setUndone] = useState<ReadonlySet<string>>(new Set())
   // 推断补充采纳时回过目标改过、读不到的：之后的忽略没处理成也不再给采纳（那一次的判断还成立）
@@ -158,9 +171,10 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
 
   /**
    * 发 review-drafts。card 是点了卡上按钮的那张：按钮行随发送卸载，焦点先落到卡本身（卡一直能接焦点），结算后也还在。
-   * 回来的是逐份的结果；结果不明时为 undefined，什么都不记。
+   * 回来的是逐份的结果；结果不明时为 undefined，什么都不记。revised：从面板「应用」的单卡采纳，带上对照过的改后稿；
+   * 采纳成了记下它，处理过了（不再是忙、没处理成）面板收起。
    */
-  const send = (action: Action, drafts: readonly Draft[], card?: string): Promise<ReadonlyMap<string, Outcome> | undefined> => {
+  const send = (action: Action, drafts: readonly Draft[], card?: string, revised?: RevisedDraft): Promise<ReadonlyMap<string, Outcome> | undefined> => {
     const fresh = drafts.filter(d => !inFlight.current.has(d.key))
     if (session.kind !== 'ready' || fresh.length === 0) return Promise.resolve(new Map<string, Outcome>())
     const cardRoot = card === undefined ? undefined : cardEl(card)
@@ -172,7 +186,8 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
     setSending(prev => new Map([...prev, ...fresh.map(d => [d.key, action] as const)]))
     setUnknown(false)
     // 请求被拒和命令没做成一样：每份都按没处理成写
-    return gateway.execute(session.sessionId, { cmd: 'review-drafts', action, items: fresh.map(commandItem) }).catch(() => undefined).then((r) => {
+    const items = fresh.map(d => (revised === undefined ? commandItem(d) : { ...commandItem(d), revised }))
+    return gateway.execute(session.sessionId, { cmd: 'review-drafts', action, items }).catch(() => undefined).then((r) => {
       if (r !== undefined && isOutcomeUnknown(r)) {
         for (const d of fresh) inFlight.current.delete(d.key)
         setSending((prev) => { const next = new Map(prev); for (const d of fresh) next.delete(d.key); return next })
@@ -192,6 +207,14 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
       }
       setSending((prev) => { const next = new Map(prev); for (const d of fresh) next.delete(d.key); return next })
       setOutcomes(prev => new Map([...prev, ...got]))
+      if (revised !== undefined) {
+        for (const d of fresh) {
+          const { outcome } = got.get(d.key)!
+          if (outcome === 'adopted') setRevisedOf(prev => new Map(prev).set(d.key, revised))
+          if (isActionable({ outcome, action })) continue
+          closeOther(d.key)
+        }
+      }
       const refused = fresh.filter(d => d.kind === 'drill' && action === 'adopt' && ['stale', 'gone'].includes(got.get(d.key)!.outcome))
       if (refused.length > 0) setAdoptRefused(prev => new Set([...prev, ...refused.map(d => d.key)]))
       if ([...got.values()].some(o => o.outcome === 'adopted' || o.outcome === 'dismissed')) onChanged()
@@ -235,6 +258,7 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
           : (
             <Button variant="ghost" size="sm" className="pm-dreams-select" onClick={() => {
               focusAfter.current = () => { bar.current?.querySelector<HTMLButtonElement>('button')?.focus() }
+              setOthers(new Set())
               setSelecting(true)
               setSummary(undefined)
             }}
@@ -255,22 +279,35 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
                   : `dreams.drafts.${outcome}`,
             { name },
           )
+          const isOther = others.has(key)
+          const revised = revisedOf.get(key)
+          const isRevised = state.kind === 'adopted' && !state.isUndone && revised !== undefined
+          const card = cardOf(d, name)
+          const shownCard = isRevised ? { ...card, content: revised.content, ...(revised.summary !== undefined ? { summary: revised.summary } : {}) } : card
+          const isOpen = state.kind === 'open' && !isSelecting && isActionableDraft(d)
+          const busy = sending.has(key) ? t(sending.get(key) === 'adopt' ? 'dreams.drafts.adopting' : 'dreams.drafts.dismissing') : undefined
+          const dismiss = () => { void send('dismiss', [d], key) }
           return (
             <article key={key} className="pm-dreams-draft" aria-label={name} tabIndex={-1} data-draft-key={key}>
               {isSelecting && isPickable(d)
                 ? <input type="checkbox" className="pm-dreams-pick" aria-label={t('dreams.select.pick', { name })} checked={picked.has(key)} disabled={isConfirming} onChange={() => { toggle(key) }} />
                 : null}
               <div className="pm-dreams-draft-body">
-                <h3 className="pm-dreams-draft-name">{name}</h3>
+                <div className="pm-dreams-draft-head">
+                  <h3 className="pm-dreams-draft-name">{name}</h3>
+                  {isOpen && !isOther && busy === undefined
+                    ? <div className="pm-pending-aside"><DismissButton label={t('dreams.drafts.dismiss')} unavailable={noSession} onClick={dismiss} /></div>
+                    : null}
+                </div>
                 <MemoryCard
-                  memory={cardOf(d, name)}
+                  memory={shownCard}
                   now={now}
                   {...cardTypeProps(t, d, config?.customTypes)}
                   projectName={scope.kind === 'all' ? scopeLabel(run.scope, t) : undefined}
                   collapsible
                 />
                 {d.kind === 'drill' && d.proposal.summary !== undefined
-                  ? <p className="pm-dreams-draft-summary">{t(d.proposal.kind === 'recovered' ? 'dreams.drafts.summary.recovered' : 'dreams.drafts.summary.refine', { summary: d.proposal.summary })}</p>
+                  ? <p className="pm-dreams-draft-summary">{t(d.proposal.kind === 'recovered' ? 'dreams.drafts.summary.recovered' : 'dreams.drafts.summary.refine', { summary: isRevised && revised.summary !== undefined ? revised.summary : d.proposal.summary })}</p>
                   : null}
                 {state.kind === 'dismissed'
                   ? <ResultLine chip={t('dreams.drafts.dismissed')}>{t('dreams.drafts.dismissed.text')}</ResultLine>
@@ -301,7 +338,9 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
                             </>
                           )}
                         >
-                          {state.isUndone ? t('dreams.drafts.adopted.undone') : adoptedText(t, d, name)}
+                          {state.isUndone ? t('dreams.drafts.adopted.undone')
+                            : isRevised ? t(d.kind === 'drill' ? 'dreams.drafts.adopted.refineRevised' : 'dreams.drafts.adopted.createRevised', { name })
+                              : adoptedText(t, d, name)}
                         </ResultLine>
                         <CommandFeedback runner={undo} id={key} />
                       </>
@@ -313,21 +352,35 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
                           <AdviceNote>{d.kind === 'review' ? adviceText(t, run, d.item) : proposalAdvice(t, d.proposal, name)}</AdviceNote>
                           {d.kind === 'review' ? <Evidence run={run} item={d.item} now={now} /> : d.proposal.original !== undefined ? <OriginalFold text={d.proposal.original} /> : null}
                           {state.local !== undefined ? <p className="pm-pending-error" role="status">{notDone(state.local)}</p> : null}
-                          {sending.has(key)
+                          {busy !== undefined && !isOther
                             ? (
                               <p className="pm-dreams-sending" role="status">
                                 <span className="pm-run-spinner" aria-hidden="true" />
-                                {t(sending.get(key) === 'adopt' ? 'dreams.drafts.adopting' : 'dreams.drafts.dismissing')}
+                                {busy}
                               </p>
                             )
-                            : isSelecting || !isActionableDraft(d)
-                              ? null
-                              : (
-                                <div className="pm-pending-actions">
-                                  <Button variant="ghost" unavailable={noSession} onClick={() => { void send('dismiss', [d], key) }}>{t('dreams.drafts.dismiss')}</Button>
-                                  {state.canAdopt ? <Button unavailable={noSession} onClick={() => { void send('adopt', [d], key) }}>{t('dreams.drafts.adopt')}</Button> : null}
-                                </div>
-                              )}
+                            : !isOpen ? null
+                              : isOther
+                                ? (
+                                  <DraftOther
+                                    d={d}
+                                    card={card}
+                                    session={session}
+                                    unavailable={busy ?? noSession}
+                                    onClose={() => { closeOther(key) }}
+                                    onDismiss={() => { closeOther(key); dismiss() }}
+                                    onApply={(draft) => { void send('adopt', [d], key, revisedFor(d, draft)) }}
+                                  />
+                                )
+                                : state.canAdopt
+                                  ? (
+                                    <ActionRow
+                                      primary={{ label: t('dreams.drafts.adopt'), onClick: () => { void send('adopt', [d], key) } }}
+                                      onOther={() => { setOthers(prev => new Set(prev).add(key)) }}
+                                      unavailable={noSession}
+                                    />
+                                  )
+                                  : null}
                         </>
                       )}
               </div>
@@ -405,6 +458,50 @@ function reportedOf(d: Draft | undefined): { state: string | undefined; receiptO
 const commandItem = (d: Draft) => (d.kind === 'review'
   ? { decisionId: d.run.entryId, itemId: d.item.id }
   : { decisionId: d.run.entryId, itemId: d.proposal.id!, source: 'drill' as const })
+
+/** 「应用」时那一项的 revised：采纳只写正文、摘要；细化稿不带摘要时也不写摘要，不带 summary。 */
+const revisedFor = (d: Draft, draft: EditDraft): RevisedDraft => (d.kind === 'drill' && d.proposal.summary === undefined
+  ? { content: draft.content }
+  : { content: draft.content, summary: draft.summary })
+
+/** 能交给模型改的稿：新建稿、细化稿。补证稿只补出处、补回稿只记进历史，没有可改的稿。 */
+const canHandOff = (d: Draft) => (d.kind === 'review' ? d.item.draft.adopt.kind === 'create' : d.proposal.kind === 'refine')
+
+/**
+ * 「其他处理」面板：能交给模型的挂 ModelEditPanel（直接处理一项「忽略」，常用要求「纠正内容」「补充信息」，对照左栏「梦境的稿」），
+ * 生成发 draft-edit 带这份稿（dreamDraft），对照里原来的一侧是卡上的稿；不能交给模型的挂 OptionsPanel，只有一句原因和「忽略」。
+ * unavailable：这张卡命令在途（「正在采纳…」）或没有会话，面板标不可用。
+ */
+function DraftOther({ d, card, session, unavailable, onClose, onDismiss, onApply }: {
+  d: Draft
+  card: MemoryCardData
+  session: BorrowedSession
+  unavailable: string | undefined
+  onClose: () => void
+  onDismiss: () => void
+  onApply: (draft: EditDraft) => void
+}) {
+  const t = useT()
+  const ask = t('dreams.drafts.ask')
+  const options: Option[] = [{ id: 'dismiss', text: t('dreams.drafts.dismiss'), onPick: onDismiss }]
+  if (!canHandOff(d)) {
+    const reason = t(d.kind === 'review' ? 'dreams.drafts.noModel.corroborate' : 'dreams.drafts.noModel.recovered')
+    return <OptionsPanel label={ask} options={options} note={reason} unavailable={unavailable} onClose={onClose} />
+  }
+  return (
+    <ModelEditPanel
+      memories={[card]}
+      base={{ content: card.content, summary: card.summary, name: card.name, tags: [] }}
+      session={session}
+      unavailable={unavailable}
+      other={{ ask, options, requests: COMMON_REQUESTS.dreamDraft }}
+      dreamDraft={commandItem(d)}
+      beforeLabel={t('dreams.drafts.compare.before')}
+      onClose={onClose}
+      onApply={onApply}
+    />
+  )
+}
 
 /** 卡上的名字：回看补记的稿写稿名，推断补充写给哪条记忆。 */
 const draftName = (t: Translate, d: Draft) => (d.kind === 'review' ? d.item.draft.name : nameOf(t, d.run, d.proposal.memoryId))
@@ -535,6 +632,7 @@ export const draftCardsCss = `
 .pm-dreams-draft { display: flex; gap: 10px; align-items: flex-start; }
 .pm-dreams-draft-body { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
 .pm-dreams-pick { flex: none; margin: 4px 0 0; }
+.pm-dreams-draft-head { display: flex; align-items: center; gap: 8px; min-height: 24px; }
 .pm-dreams-draft-name { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }
 .pm-dreams-evidence { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pm-dreams-evidence-source { color: var(--pm-text-2); }

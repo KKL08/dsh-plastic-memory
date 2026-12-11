@@ -21,6 +21,7 @@ import { topicsCss } from './library/topics.tsx'
 import { timelineCss } from './library/timeline.tsx'
 import { topicGraphCss } from './library/TopicGraph.tsx'
 import { memoryDetailCss } from './library/MemoryDetail.tsx'
+import { recentActionsCss } from './library/RecentActions.tsx'
 import { relationGraphCss } from './library/RelationGraph.tsx'
 import { sharedTabCss } from './library/shared.tsx'
 import { memoryPageCss } from './MemoryPage.tsx'
@@ -46,7 +47,7 @@ import { settingsCss } from './ui/Settings.tsx'
 
 export const SLOT_STYLES = {
   page: {
-    dismissButtonCss, memoryPageCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
+    dismissButtonCss, memoryPageCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, recentActionsCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
     deletedTabCss, editCss, editModesCss, globalDefaultCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss, unifiedCss, ruleEditCss,
     dreamsTabCss, dreamsControlsCss, draftCardsCss, runReportCss, reviewSessionsCss,
   },

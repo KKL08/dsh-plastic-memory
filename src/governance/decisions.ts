@@ -5,7 +5,7 @@ import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
 import {
-  PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsResult, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
+  PAIR_FINDING_KINDS, PAIR_EXCLUDING_VERDICTS, TIER_FINDING_KINDS, genId, isConflictKind, isScopeLabel, kindOf, ledgerKindOf, snapshotIdFor, verdictLoser, type BaselineTarget, type BatchReceipt, type DreamsEnd, type DreamsResult, type DreamsUndoneChange, type IndexReceipt, type IndexRun, type LinkIds, type PendingDecision, type PendingKind, type SettledProposal, type SettledVerdict, type StoredSuggestion, type TierFindingKind,
   type Finding, type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
   type RuleEditReceipt, type MissReason, type DefaultProject, pendingDecisionSchema,
 } from './schema.ts'
@@ -1643,6 +1643,19 @@ export class PendingDecisionsStore {
     await this.table.put(id, { ...entry, changes: entry.changes.filter(r => r.op !== op) })
   }
 
+  /**
+   * 记忆梦境的批次条目上记下经梦境撤销撤成的回执（一个单位一次：成组的整组，不成组的一条），按给的顺序追加；同一个回执 id 已记过的跳过。
+   * 条目已不在、不是 brewing-dreams-run 时什么都不做；读不出时报错。在写入段里调用。
+   */
+  async noteUndoneChanges(id: string, items: readonly DreamsUndoneChange[]): Promise<void> {
+    const entry = await this.readForWrite(id)
+    if (entry === undefined || entry.kind !== 'brewing-dreams-run') return
+    const list = entry.undoneChanges ?? []
+    const fresh = items.filter(item => !list.some(u => u.id === item.id))
+    if (fresh.length === 0) return
+    await this.table.put(id, { ...entry, undoneChanges: [...list, ...fresh] })
+  }
+
   /** 一个组开始做之前记上（重复记不多一条）。条目已不在返回 false。在写入段里调用。 */
   async openGroup(id: string, group: string): Promise<boolean> {
     const entry = await this.table.get(id)
@@ -1682,10 +1695,11 @@ export class PendingDecisionsStore {
    * 带索引操作回执的（记忆梦境）：同整理索引的收尾，清掉没确认的（isPending 说还在等补做的留着）；还有索引回执的不移出账本。
    * hasPendingChanges 为真：有记忆文件已提交、回执还等着补记，这时收尾会把它的撤销入口丢掉。条目原样留着，抛 RunReceiptsPending，
    * 调用方这次不算收尾完成、下次再收。不传按没有算。
+   * dreamsEnd：记忆梦境这次运行的结局，和回执在同一次写入里记上，已有的直接覆盖；原样返回、移出账本、抛错时都不写。
    * 在写入段里调用：补做确认索引回执和这里的读改写不能交错。
    */
   async finishChangeRun(
-    id: string, input: { writes: readonly PlanWrite[]; summary?: string; workspaces?: string[] },
+    id: string, input: { writes: readonly PlanWrite[]; summary?: string; workspaces?: string[]; dreamsEnd?: DreamsEnd },
     isPending: (op: string) => boolean = () => false, hasPendingChanges: () => boolean = () => false,
   ): Promise<PendingDecision | undefined> {
     const stored = await this.table.get(id)
@@ -1696,7 +1710,9 @@ export class PendingDecisionsStore {
     const { changes } = stored
     const entry = stored.indexRun === undefined ? stored : { ...stored, indexRun: { receipts: stored.indexRun.receipts.filter(r => r.isConfirmed === true || isPending(r.op)) } }
     if (changes.length === 0 && ((entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0 || entry.drillDown !== undefined || entry.sessionReview !== undefined)) {
-      const done: PendingDecision = { ...entry, receipts: [], ...(input.summary !== undefined ? { summary: input.summary } : {}) }
+      const done: PendingDecision = {
+        ...entry, receipts: [], ...(input.summary !== undefined ? { summary: input.summary } : {}), ...(input.dreamsEnd !== undefined ? { dreamsEnd: input.dreamsEnd } : {}),
+      }
       await this.table.put(id, done)
       return done
     }
@@ -1710,6 +1726,7 @@ export class PendingDecisionsStore {
     const done: PendingDecision = {
       ...entry, memoryIds: [...new Set(changes.map(r => r.memoryId))], receipts: receiptsOf(input.writes),
       ...(input.summary !== undefined ? { summary: input.summary } : {}), ...(input.workspaces !== undefined ? { workspaces: input.workspaces } : {}),
+      ...(input.dreamsEnd !== undefined ? { dreamsEnd: input.dreamsEnd } : {}),
       settled: { ...stored.settled, ...(snapshotId !== undefined ? { snapshotId } : {}) },
     }
     await this.table.put(id, done)

@@ -33,8 +33,8 @@ import { exposedPath, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { executeHistorySearch, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
-import { WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
-import { finalizeSearch, readPrunerThreshold, searchBudgetOf, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
+import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
+import { finalizeSearch, readPrunerThreshold, searchBudgetFor, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
 
 /** memory_search 运行时需要的会话上下文，由宿主会话适配器的 contextOf 提供。 */
 export interface SearchContext {
@@ -65,8 +65,10 @@ export interface SearchToolDeps {
   memoryQuotes?: () => boolean
   store: MemoryStore
   registry: TypeRegistry
-  /** 带裁剪服务读取入口时按宿主阈值限制输出长度；不带（纯逻辑测试）时不限。 */
+  /** 带裁剪服务读取入口时按宿主阈值和配置的上限限制输出长度；不带（纯逻辑测试）时不限。 */
   host: ContextHost<SearchContext> & Partial<PrunerSource>
+  /** 配置里检索输出上限的原值，每次检索开头现读一次；没传按默认 8000。 */
+  outputBudget?: () => number
   /** 分词器选项：用户词典路径（现读）与降级告警的日志器。缺省只用主词典、告警走 console。 */
   tokenizer?: QueryTokenizerOptions
   /** 缺省（纯测试场景）或拿不到 session 时：正文照常给全文，每次检索都计召回。 */
@@ -363,7 +365,7 @@ export function memoryPageNote(page: MemoryPage, shown: number): string | undefi
  * 把命中结果渲染成给模型看的一段文本：有说明先写说明，再列命中（头行末尾带文件绝对路径）。纯函数。
  * 节选条目在头行路径前标字数，路径保持在行末；有节选条目时开头说明最后接节选说明。
  */
-export function renderSearchResult(result: { hits: SearchHit[]; note?: string; moreNote?: string; budgetNote?: string; quoteNote?: string; dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; history?: HistoryListing; version?: HistoryVersionInfo; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse }): string {
+export function renderSearchResult(result: { hits: SearchHit[]; note?: string; moreNote?: string; budgetNote?: string; quoteNote?: string; dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; history?: HistoryListing; version?: HistoryVersionInfo; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse; isTopicCatalog?: boolean }): string {
   if (result.history !== undefined) {
     const h = result.history
     return [
@@ -389,7 +391,7 @@ export function renderSearchResult(result: { hits: SearchHit[]; note?: string; m
   const excerptNote = result.hits.some(h => h.isExcerpt) ? EXCERPT_NOTE : undefined
   const matched = result.matchedTopics?.length ? `匹配的主题：${result.matchedTopics.map(r => `${TOPIC_SCOPE_LABEL[r.scope]}「${r.name}」（${r.count} 条）`).join('、')}。` : undefined
   const head = [matched, result.note, result.moreNote, result.budgetNote, excerptNote, result.quoteNote, result.topicNote].filter(Boolean).join('\n')
-  if (blocks.length === 0 && ![result.note, result.moreNote, excerptNote, result.quoteNote].some(Boolean)) blocks.push('没有匹配的记忆。')
+  if (blocks.length === 0 && result.isTopicCatalog !== true && ![result.note, result.moreNote, excerptNote, result.quoteNote].some(Boolean)) blocks.push('没有匹配的记忆。')
   if (head !== '') blocks.unshift(head)
   if (result.catalog !== undefined) blocks.push(['当下的主题目录（用 topic 参数传主题名可以列出某个主题下的全部记忆）：', ...result.catalog.map(r => `- ${topicRefLine(r)}`)].join('\n'))
   return blocks.join('\n\n')
@@ -439,7 +441,7 @@ async function executeMemorySearch(
   deps: SearchToolDeps,
   run: SearchRun,
   onListed?: (listed: MemoryListing) => void,
-): Promise<{ hits: SearchHit[]; note?: string; noteCode?: SearchNoteCode; moreNote?: string; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse } & SearchDraft> {
+): Promise<{ hits: SearchHit[]; note?: string; noteCode?: SearchNoteCode; moreNote?: string; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse; isTopicCatalog?: boolean } & SearchDraft> {
   const a = args
   const context = await deps.host.contextOf(exec)
   const { workspacePath, session } = context
@@ -471,6 +473,10 @@ async function executeMemorySearch(
   const offset = a.offset ?? 0
   const labels = topics.unreadable.map(scope => TOPIC_SCOPE_LABEL[scope]).join('、')
   const unreadableNote = labels === '' ? undefined : `这次读不到${labels}的主题索引，这部分记忆不带主题信息。`
+  // 只传 * 列目录（带了 query 或 types 的 * 在 searchOutcome 里已经去掉）：不分页、不列记忆、不计召回
+  if (isTopic && a.topic!.trim() === ALL_TOPICS) {
+    return { hits: [], isTopicCatalog: true, ...(catalog.length > 0 ? { catalog } : {}), ...(unreadableNote !== undefined ? { topicNote: unreadableNote } : {}) }
+  }
   if (isTopic && topics.browsed!.length === 0) {
     const name = injectionText(maskSecrets(a.topic!.trim()))
     return topics.unreadable.length > 0
@@ -678,14 +684,15 @@ function withQuoteBlocks(outcome: SearchOutcome, quotes: MemoryQuotes, merged: F
  * 解析来源、分路检索。开头定一个截止时间，原话检索和附原话都用它剩下的部分；追库和会话表各路共用、各只做一次。
  */
 export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps): Promise<SearchOutcome> {
-  // 阈值在检索开头读一次，整次检索照它；宿主没给读取入口（纯逻辑测试）时不限长度
+  // 阈值和配置的上限在检索开头读一次，整次检索照它；宿主没给读取入口（纯逻辑测试）时不限长度
   const readPruner = deps.host.toolResultPrunerOf
   const threshold = readPruner === undefined ? undefined : readPrunerThreshold(() => readPruner.call(deps.host, exec))
+  const budget = threshold === undefined ? undefined : searchBudgetFor(threshold, deps.outputBudget?.())
   const run: SearchRun = { threshold: threshold ?? { kind: 'none' } }
   const outcome = await searchOutcome(args, exec, deps, run)
   const ledger = deps.fullTextLedger
   const handle = run.handle
-  return finalizeSearch(outcome, threshold === undefined ? undefined : { chars: searchBudgetOf(threshold), threshold }, renderSearchResult,
+  return finalizeSearch(outcome, budget, renderSearchResult,
     ledger === undefined || handle === undefined ? undefined : (records, outputChars, fullSegments) => {
       ledger.record(handle, records, outputChars)
       // 阈值未知时原话段不登记：只存了那次输出的长度，阈值之后变大会把当时被裁掉的内容当成给过
@@ -694,6 +701,11 @@ export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps
 }
 
 async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, run: SearchRun): Promise<SearchOutcome> {
+  // * 读作「全部主题」：配了 query 或 types 就是在全部主题里查，先去掉 topic 再校验，source 照没传 topic 的规则放行
+  if (args.topic?.trim() === ALL_TOPICS && ((args.query ?? '').trim() !== '' || (args.types?.length ?? 0) > 0)) {
+    const { topic: _topic, ...rest } = args
+    args = rest
+  }
   // 不合法的组合都落在这几种参数上：只给 query（以及 source、types、scope、match）的老用法不经校验
   if (args.query === undefined || args.id !== undefined || args.history !== undefined || args.version !== undefined || args.topic !== undefined || args.offset !== undefined || args.limit !== undefined) {
     const reason = searchArgsError(args)

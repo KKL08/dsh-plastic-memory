@@ -766,6 +766,7 @@ function scopeDreams(state: DreamsState, scope: Scope, isClaimed: boolean): NonN
             state: runStateOf(last.kind), at: last.endedAt, usageTokens: last.usageTokens, ...(last.entryId !== undefined ? { entryId: last.entryId } : {}),
             ...(last.modelFallback !== undefined && (last.modelFallback.to === 'checkup' || last.modelFallback.to === 'default')
               ? { modelFallback: { to: last.modelFallback.to, reason: last.modelFallback.reason } } : {}),
+            ...(last.cause !== undefined ? { cause: last.cause } : {}),
           }
         : { state: 'never' }
   const own = state.reviewSettings?.get(key)

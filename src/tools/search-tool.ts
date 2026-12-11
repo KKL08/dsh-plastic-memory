@@ -32,9 +32,9 @@ export const SEARCH_SOURCE_PARAMETER = {
 } as const
 
 /** 按主题浏览与主题内关键词检索的工具说明。 */
-export const SEARCH_TOPIC_DESCRIPTION = '用 topic 按主题看记忆：只给 topic 时按主题索引的顺序列出这个主题下的记忆，每条带 id、名称、摘要、标签和文件路径，不含正文；同时给 query 时在这个主题里按关键词查。两种用法都用 limit 控制每页条数、offset 翻页。检索结果的头行标出每条记忆所属的主题；不传 topic 时没搜到或命中弱，结果末尾附当下的主题目录。'
+export const SEARCH_TOPIC_DESCRIPTION = '用 topic 按主题看记忆：只给 topic 时按主题索引的顺序列出这个主题下的记忆，每条带 id、名称、摘要、标签和文件路径，不含正文；同时给 query 时在这个主题里按关键词查。两种用法都用 limit 控制每页条数、offset 翻页。检索结果的头行标出每条记忆所属的主题；不传 topic 时没搜到或命中弱，结果末尾附当下的主题目录。topic 传 * 列出全部主题。'
 /** 主题参数只选记忆，兼容曾用名。 */
-export const SEARCH_TOPIC_PARAMETER = { type: 'string', description: '主题名或曾用名；传「未整理」看还没归入任何主题的记忆。只给 topic 时按主题索引的顺序列出成员，同时给 query 时在这个主题里按关键词查，都用 limit、offset 翻页。只查记忆，source 不传或设为 memory' } as const
+export const SEARCH_TOPIC_PARAMETER = { type: 'string', description: '主题名或曾用名；传「未整理」看还没归入任何主题的记忆。只传 * 列出范围内的全部主题（名字、条数、说明），不列记忆；同时给了 query 或 types 时按没传 topic 检索。只给 topic 时按主题索引的顺序列出成员，同时给 query 时在这个主题里按关键词查，都用 limit、offset 翻页。只查记忆，source 不传或设为 memory' } as const
 /** 分页起点以结果给出的 offset 为准。 */
 export const SEARCH_OFFSET_PARAMETER = { type: 'number', description: '跳过前面多少条，填 0 或正整数，缺省 0。关键词检索、按类型列出和按主题浏览都可以翻页，结果里会给下一页的 offset；原话不翻页，只查原话时不传，两者都查时第二页起只翻记忆' } as const
 
@@ -70,7 +70,7 @@ export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
       '- 开头说明共命中多少条、返回不全时：要更全就按结果里给的 offset 翻下一页，太杂就换更具体的关键词。',
       '- 排在前面的带完整正文；很长的记忆和排在后面的条目可能只给正文的一段（有命中词时取命中词附近），头行会标「节选」和正文总字符数。要全文，用这个工具按 id 查，或读头行末尾的文件。',
       '- 本会话已给过且内容未变的全文可能只给说明句，query 填 id 可再取全文；节选最多三个命中片段，中间用省略标记分隔。',
-      '- 输出长度跟随 DeepSeek Harness 的工具结果裁剪阈值，一般压在阈值以内。放不下时先省其他原话和可省的说明，再从排在后面的条目起改为节选、只给头行，最后把条目移到下一页；阈值调得越低，越多条目只给节选或头行，结果开头会说明这次省了什么、怎么取回。按 id 查的那条照给全文。阈值偏低时 memory_health 会列出建议的调法。',
+      '- 本次输出上限取两者中较小的一个：用户设置的检索输出上限，和略低于 DeepSeek Harness 工具结果裁剪阈值的长度。放不下时先省其他原话和可省的说明，再从排在后面的条目起改为节选、只给头行，最后把条目移到下一页；本次输出上限越低，越多条目只给节选或头行，结果开头会说明这次省了什么、怎么取回。按 id 查的那条照给全文。裁剪阈值把本次输出上限压得偏低时，memory_health 会列出调阈值的建议。',
       '',
       '原话结果：',
       '- 按相关性排：初查时整词齐全的在前，其次词齐全，最后缺词；相关记忆和扩查也影响先后。',

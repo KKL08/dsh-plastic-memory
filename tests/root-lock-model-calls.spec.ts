@@ -149,6 +149,22 @@ describe('持锁时不等模型', () => {
     expectModelOutsideLock(e)
   })
 
+  it('draft-edit 改梦境的稿：生成改写稿时不持锁', async () => {
+    const e = env(() => JSON.stringify({ content: '提交信息用英文，标题不超过 72 字符。', summary: '提交信息用英文' }))
+    await e.decisions.addDreamsRun('pd_r', { summary: '记忆梦境整理 0 条', workspace: SESSION_WS }, NOW)
+    await e.decisions.appendReviewReport('pd_r', {
+      sessions: [{ sessionId: 's1', state: 'reviewed', throughSeq: 1, at: NOW }],
+      items: [{
+        id: 'd1', sessionId: 's1', kind: 'inferred', action: 'handed', draftState: 'open', excerpts: [],
+        draft: { type: 'preference', name: '提交信息', summary: '提交信息用英文', content: '用户希望提交信息用英文写。', tags: [], evidence: [{ seq: 1, at: NOW }], range: [1, 1], adopt: { kind: 'create' } },
+      }],
+    })
+    const body = await e.run({ cmd: 'draft-edit', dreamDraft: { decisionId: 'pd_r', itemId: 'd1' }, request: '补上标题长度' })
+    expect(body).toMatchObject({ draft: { content: '提交信息用英文，标题不超过 72 字符。' } })
+    expect(e.model.depths).toHaveLength(1)
+    expectModelOutsideLock(e)
+  })
+
   it('手动体检：模型调用期间不持锁，写盘各自进锁', async () => {
     const e = env()
     await seedPair(e)

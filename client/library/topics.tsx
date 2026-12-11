@@ -102,8 +102,8 @@ export function searchTopicRows(groups: readonly TopicRows[], query: string, kee
 
 /**
  * 概况：主题数（「未整理」不算）、条数、「未整理」的条数，都算上视图还没更新到的成员；isListed 是没有这样的成员（条数列得准）。
- * isFresh 是刚升级的样子，只按主题接口的成员判断（视图里的旧卡片不算）：除「未整理」外的主题都没有成员，
- * 「未整理」里至少有一条读得到的记忆（有空主题也算；0 条记忆的新库不算）。
+ * isFresh 是刚升级的样子，只按主题接口的成员判断（视图里的旧卡片不算）：除「未整理」外一个主题都没有，
+ * 「未整理」里至少有一条读得到的记忆（0 条记忆的新库不算）。
  */
 export function topicSummary(groups: readonly TopicRows[]): { topics: number; rows: number; unsorted: number; isListed: boolean; isFresh: boolean } {
   const named = groups.filter(g => !g.group.isUnsorted)
@@ -114,7 +114,7 @@ export function topicSummary(groups: readonly TopicRows[]): { topics: number; ro
     rows: groups.reduce((n, g) => n + sizeOf(g), 0),
     unsorted: rest === undefined ? 0 : sizeOf(rest),
     isListed: groups.every(g => g.notListed === 0),
-    isFresh: named.every(g => g.group.members.length === 0) && rest !== undefined && rest.group.members.some(m => m.isUnreadable !== true),
+    isFresh: named.length === 0 && rest !== undefined && rest.group.members.some(m => m.isUnreadable !== true),
   }
 }
 

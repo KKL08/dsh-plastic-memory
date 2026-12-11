@@ -24,7 +24,7 @@ async function storeWith(r = record()) {
 }
 const args = { memoryId: 'mem_a' }
 // 每种读法完整该带什么：目标照这次给的写
-const FIND_GUIDE = (target: string) => `按关键词找带 ${target}、mode: find 和 query，include 可以照带；接着找时再带上次结果给的 after: cursor`
+const FIND_GUIDE = (target: string) => `按关键词找带 ${target}、mode: find 和 query，window、include 可以照带；接着找时再带上次结果给的 after: cursor`
 const PAGE_GUIDE = (target: string) => `翻页带 ${target} 和结果里给的 cursor，window、include 可以照带`
 const WINDOW_GUIDE = (target: string) => `开窗带 ${target}，window、include 可以照带`
 function ok(result: Awaited<ReturnType<typeof executeSource>>) {
@@ -79,7 +79,6 @@ describe('出处清单与定位', () => {
     [{ ...args, mode: 'window', window: 3, query: 'x' }, `query 是按关键词找用的。${FIND_GUIDE('memoryId')}；${WINDOW_GUIDE('memoryId')}`],
     [{ ...args, cursor: 'after:1', query: 'x' }, `query 是按关键词找用的。${FIND_GUIDE('memoryId')}；${PAGE_GUIDE('memoryId')}`],
     [{ ...args, anchor: 1, mode: 'page', cursor: 'after:1', query: 'x' }, `query 是按关键词找用的。${FIND_GUIDE('memoryId、anchor')}；${PAGE_GUIDE('memoryId、anchor')}`],
-    [{ ...args, mode: 'find', query: 'x', window: 3 }, `按关键词找不用 window，一次最多给 8 处。${FIND_GUIDE('memoryId')}`],
     [{ ...args, mode: 'page' }, PAGE_GUIDE('memoryId')],
     [{ ...args, mode: 'page', cursor: 'after:-1' }, 'cursor 取上一次返回末尾给出的值'],
     ...([{ mode: 'page', cursor: 'after:1' }, { cursor: 'after:1' }, { window: 2 }, { query: 'x' }, { mode: 'find', query: 'x' }] as const).map(extra => [{ ...args, hop: 'parent' as const, ...extra }, 'hop 只配 memoryId（可带 anchor、include），去掉 cursor、window、query、mode 再发'] as [Parameters<typeof executeSource>[0], string]),
@@ -212,6 +211,12 @@ describe('连续翻页与关键词', () => {
     expect(hit.lines[0]).toContain('needle')
     expect(hit.lines[0]).toContain('…')
     expect(hit.lines[0]!.length).toBeLessThanOrEqual(420)
+  })
+  it('按关键词找带 window：照常给结果，和不带 window 逐字相同', async () => {
+    const deps = { store: await storeWith(), host: sourceHost({ s: sessionLog([user(1, '甲'.repeat(500) + 'needle' + '乙'.repeat(500)), user(2, 'needle 短')]) }) }
+    const plain = ok(await executeSource({ ...args, mode: 'find', query: 'needle' }, ctx, deps))
+    expect(plain.find?.hits).toBe(2)
+    expect(await executeSource({ ...args, mode: 'find', query: 'needle', window: 1 }, ctx, deps)).toEqual(plain)
   })
 })
 
@@ -401,6 +406,16 @@ describe('定位与读取边界', () => {
     const result = ok(await executeSource({ ...args, window: 99 }, ctx, { store, host }))
     expect(result.range).toEqual([0, 24])
     expect(result.lines[0]).toBe(`- [0] user: ${'长'.repeat(400)}…`)
+  })
+  it('四百字截在代码里：切点是「…」、换行、收栏，下一条消息行在围栏外', async () => {
+    // 首行是正文，四百字的切点落在代码行中间
+    const code = `先看旧代码：\n\`\`\`\n${Array.from({ length: 40 }, (_, i) => `old_line_${i} = compute(${i})`).join('\n')}\n\`\`\`\n旧代码到此。`
+    expect(code.slice(399, 401)).toMatch(/^[^\n`]{2}$/)
+    const host = sourceHost({ s: sessionLog([event(0, 'turn/start'), user(1, '问'), assistant(2, code), user(3, '收到')]) })
+    const result = ok(await executeSource(args, ctx, { store: await storeWith(), host }))
+    expect(result.lines).toContain(`- [2] assistant: ${code.slice(0, 400)}…\n\`\`\``)
+    expect(renderSourceResult(result)).toContain(`…\n  \`\`\`\n- [3] user: 收到`)
+    expect(result.notes).toEqual([])
   })
 })
 

@@ -14,7 +14,7 @@ import type { MemorySnapshot, PendingDecision } from '../../src/governance/schem
 import type { SemanticLlm } from '../../src/governance/semantic-scan.ts'
 import { DREAMS_DEFAULTS, type DreamsConfig } from '../../src/governance/dreams-gate.ts'
 import { DreamsStore } from '../../src/governance/dreams-records.ts'
-import { REVIEW_RELATION_SYSTEM_PROMPT, REVIEW_SYSTEM_PROMPT } from '../../src/governance/session-review.ts'
+import { REVIEW_RELATION_SYSTEM_PROMPT, reviewSystemPrompt } from '../../src/governance/session-review.ts'
 import { BUILTIN_TYPES } from '../../src/type-registry.ts'
 import type { Scope } from '../../src/scope.ts'
 import { maintainStep, runDreams, type DreamsRunDeps, type DreamsStep } from '../../src/tools/dreams-run.ts'
@@ -162,11 +162,13 @@ export async function newWorld(): Promise<ReviewWorld> {
     const value = typeof next === 'function' ? await (next as (u: string) => unknown)(user) : next
     return typeof value === 'string' ? value : JSON.stringify(value)
   }
+  // 找结论的调用按测试世界场景（通用五类）的系统提示词认
+  const reviewSystem = reviewSystemPrompt(BUILTIN_TYPES)
   w.llm = {
     model: 'stub',
     complete: async (prompt, _signal, onUsage) => {
       onUsage?.(10)
-      if (prompt.system === REVIEW_SYSTEM_PROMPT) {
+      if (prompt.system === reviewSystem) {
         w.reviewPrompts.push(prompt.user)
         return reply(w.reviewReplies, prompt.user, { items: [] })
       }
@@ -209,7 +211,7 @@ export function runDeps(w: ReviewWorld): DreamsRunDeps {
     resolveLlm: async () => ({ llm: w.llm, isSelected: true, fellBack: false }),
     config: () => w.config,
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(w.store), sessionReviewStep(reviewDeps(w)), ...w.after],
+    plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), sessionReviewStep(reviewDeps(w)), ...w.after],
     countUnreviewed: (scope, state) => countUnreviewed(scope, state, reviewDeps(w)),
     interval: (callback) => {
       w.polls.push(callback)

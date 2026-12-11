@@ -909,3 +909,325 @@ describe('采纳、忽略时连接断了、结果不明（真网关，只假宿�
     expect(document.body).not.toHaveTextContent("Couldn't handle it")
   })
 })
+
+describe('采纳、其他处理和稿名行尾的「忽略」叉', () => {
+  const names = { m1: '包管理' }
+  const withProposals = (...proposals: Proposal[]) => reportResult([run({ names, drill: drillOf({ proposals }) })])
+  const card = () => screen.getByRole('article')
+  const nameOf = (b: HTMLElement) => b.getAttribute('aria-label') ?? b.textContent
+  const other = () => { fireEvent.click(within(card()).getByRole('button', { name: '其他处理' })) }
+  const ask = (text: string) => { fireEvent.change(within(card()).getByRole('textbox', { name: '想怎么处理这份稿？' }), { target: { value: text } }) }
+  const handOff = async () => { await act(async () => { fireEvent.click(within(card()).getByRole('button', { name: '交给模型整理' })) }) }
+  const drafted = (content: string, summary: string): MemoryCommandResult => ({ ok: true, cmd: 'draft-edit', draft: { content, summary }, model: 'deepseek-v4-flash' })
+  const sent = (commands: () => MemoryCommand[], cmd: MemoryCommand['cmd']) => commands().filter(c => c.cmd === cmd)
+
+  it('能采纳的稿：卡底主按钮「采纳」、次按钮「其他处理」，没有卡底「忽略」；稿名一行行尾是「忽略」叉，点了发 dismiss、写已忽略、没有撤销', async () => {
+    const { commands } = renderDreams({ report: withDrafts(draftItem()), respond: drafts(() => 'dismissed') })
+    await screen.findByRole('article')
+    expect(within(card()).getAllByRole('button').map(nameOf)).toEqual(['忽略', '采纳', '其他处理'])
+    const x = within(card()).getByRole('button', { name: '忽略' })
+    expect(x).toHaveClass('pm-dismiss')
+    expect(x.closest('.pm-dreams-draft-head')!.querySelector('h3')).toHaveTextContent('提交信息用英文')
+    expect(x.querySelector('.pm-dismiss-label')).toHaveTextContent('忽略')
+    expect(within(card()).getByRole('button', { name: '采纳' })).toHaveClass('pm-btn--primary')
+    fireEvent.click(x)
+    expect(commands()).toContainEqual({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_run1', itemId: 'i1' }] })
+    await waitFor(() => { expect(card()).toHaveTextContent('已忽略') })
+    expect(within(card()).queryByRole('button')).toBeNull()
+  })
+
+  it('采纳在途和采纳以后：卡上没有叉', async () => {
+    let release!: (r: MemoryCommandResult) => void
+    renderDreams({ report: withDrafts(draftItem()), respond: c => (c.cmd === 'review-drafts' ? new Promise<MemoryCommandResult>((resolve) => { release = resolve }) : undefined) })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    expect(within(card()).queryByRole('button', { name: '忽略' })).toBeNull()
+    release({ ok: true, cmd: 'review-drafts', reviewDrafts: [{ decisionId: 'pd_run1', itemId: 'i1', outcome: 'adopted', memoryId: 'm_new', receiptOp: 'op_1' }] })
+    await waitFor(() => { expect(card()).toHaveTextContent('已新建「提交信息用英文」。') })
+    expect(within(card()).queryByRole('button', { name: '忽略' })).toBeNull()
+  })
+
+  for (const [kind, report] of [['新建稿', () => withDrafts(draftItem())], ['细化稿', () => withProposals(proposal())]] as const) {
+    it(`${kind}点「其他处理」：按钮行换成面板，有「直接处理」「交给模型处理」两块，叉收起；直接处理的「忽略」发 dismiss、面板收起、写已忽略`, async () => {
+      const { commands } = renderDreams({ report: report(), respond: drafts(() => 'dismissed'), init: { model: 'deepseek-v4-flash' } })
+      await screen.findByRole('article')
+      other()
+      expect(within(card()).queryByRole('button', { name: '其他处理' })).toBeNull()
+      expect(within(card()).queryByRole('button', { name: '采纳' })).toBeNull()
+      expect(card().querySelector('.pm-dismiss')).toBeNull()
+      const direct = within(card()).getByRole('group', { name: '直接处理' })
+      expect(within(card()).getByRole('group', { name: '交给模型处理' })).toHaveTextContent('模型按你的要求出改写稿，先给你看对照，确认后才改')
+      expect(within(direct).getAllByRole('button').map(b => b.textContent)).toEqual(['忽略'])
+      fireEvent.click(within(direct).getByRole('button', { name: '忽略' }))
+      expect(sent(commands, 'review-drafts')).toEqual([{ cmd: 'review-drafts', action: 'dismiss', items: [commandOfKind(kind)] }])
+      await waitFor(() => { expect(card()).toHaveTextContent('已忽略') })
+      expect(within(card()).queryByRole('group', { name: '直接处理' })).toBeNull()
+    })
+  }
+  /** 夹具里两种稿在 review-drafts 里的一项。 */
+  function commandOfKind(kind: '新建稿' | '细化稿') {
+    return kind === '新建稿' ? { decisionId: 'pd_run1', itemId: 'i1' } : { decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill' }
+  }
+
+  it('写要求交给模型：发一条带 dreamDraft、不带 memories 的 draft-edit；细化稿带来源；常用要求只填模板、不发命令', async () => {
+    const respond = (c: MemoryCommand) => (c.cmd === 'draft-edit' ? new Promise<MemoryCommandResult>(() => {}) : undefined)
+    const { commands } = renderDreams({ report: withDrafts(draftItem()), respond, init: { model: 'deepseek-v4-flash' } })
+    await screen.findByRole('article')
+    other()
+    const requests = within(card()).getByRole('group', { name: '常用要求' })
+    expect(within(requests).getAllByRole('button').map(b => b.textContent)).toEqual(['纠正内容', '补充信息'])
+    fireEvent.click(within(requests).getByRole('button', { name: '纠正内容' }))
+    expect(within(card()).getByRole('textbox', { name: '想怎么处理这份稿？' })).toHaveValue('「___」已经不对了，现在是「___」，以这个为准。')
+    fireEvent.click(within(requests).getByRole('button', { name: '补充信息' }))
+    expect(within(card()).getByRole('textbox', { name: '想怎么处理这份稿？' })).toHaveValue('补上：___（原文没有，按我写的加）。')
+    expect(sent(commands, 'draft-edit')).toEqual([])
+    ask('标题不超过 72 个字符也写上')
+    await handOff()
+    expect(sent(commands, 'draft-edit')).toEqual([{ cmd: 'draft-edit', dreamDraft: { decisionId: 'pd_run1', itemId: 'i1' }, request: '标题不超过 72 个字符也写上' }])
+  })
+
+  it('细化稿交给模型：dreamDraft 带 source drill', async () => {
+    const respond = (c: MemoryCommand) => (c.cmd === 'draft-edit' ? new Promise<MemoryCommandResult>(() => {}) : undefined)
+    const { commands } = renderDreams({ report: withProposals(proposal()), respond, init: { model: 'deepseek-v4-flash' } })
+    await screen.findByRole('article')
+    other()
+    ask('写上版本号')
+    await handOff()
+    expect(sent(commands, 'draft-edit')).toEqual([{ cmd: 'draft-edit', dreamDraft: { decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill' }, request: '写上版本号' }])
+  })
+
+  it('新建稿：对照左栏「梦境的稿」；「应用」发带 revised 的采纳；报告重取后结果行写按要求改过、带撤销和「去修改 ›」，记忆卡画改后稿', async () => {
+    let state: 'open' | 'adopted' = 'open'
+    const item = () => (state === 'open' ? draftItem() : draftItem({ draftState: 'adopted', receiptOp: 'op_9', memoryId: 'm_new', isAdoptable: false }))
+    const { commands } = renderDreams({
+      report: () => reportResult([run({ review: reviewOf([item()]) })]),
+      init: { model: 'deepseek-v4-flash' },
+      respond: (c) => {
+        if (c.cmd === 'draft-edit') return drafted('用户要求提交信息一律用英文写，标题不超过 72 个字符。', '提交信息用英文，标题限长')
+        if (c.cmd !== 'review-drafts') return undefined
+        state = 'adopted'
+        return drafts(() => 'adopted', { memoryId: 'm_new', receiptOp: 'op_9' })(c)
+      },
+    })
+    await screen.findByRole('article')
+    other()
+    ask('补上标题长度')
+    await handOff()
+    expect(within(card()).getByRole('region', { name: '梦境的稿' })).toHaveTextContent('用户要求提交信息一律用英文写。')
+    expect(within(card()).getByRole('region', { name: '改后' })).toHaveTextContent('标题不超过 72 个字符')
+    const reportsBefore = sent(commands, 'dreams-report').length
+    fireEvent.click(within(card()).getByRole('button', { name: '应用' }))
+    expect(sent(commands, 'review-drafts')).toEqual([{
+      cmd: 'review-drafts', action: 'adopt',
+      items: [{ decisionId: 'pd_run1', itemId: 'i1', revised: { content: '用户要求提交信息一律用英文写，标题不超过 72 个字符。', summary: '提交信息用英文，标题限长' } }],
+    }])
+    await waitFor(() => { expect(sent(commands, 'dreams-report').length).toBeGreaterThan(reportsBefore) })
+    await waitFor(() => { expect(card()).toHaveTextContent('按你的要求改过，已新建「提交信息用英文」。') })
+    expect(within(card()).getByRole('button', { name: '撤销' })).toBeInTheDocument()
+    expect(within(card()).getByRole('button', { name: '去修改 ›' })).toBeInTheDocument()
+    expect(card().querySelector('.pm-mc-text')!.textContent).toBe('用户要求提交信息一律用英文写，标题不超过 72 个字符。')
+    expect(within(card()).queryByRole('region', { name: '梦境的稿' })).toBeNull()
+  })
+
+  it('细化稿不带摘要：对照里没有摘要一行；「应用」的 revised 不带 summary；报告重取后写给那条补上内容、记忆卡画改后稿', async () => {
+    let state: 'open' | 'adopted' = 'open'
+    const one = () => (state === 'open' ? proposal() : proposal({ state: 'adopted', receiptOp: 'pd_run1:drill:1', isAdoptable: false }))
+    const { commands } = renderDreams({
+      report: () => withProposals(one()),
+      init: { model: 'deepseek-v4-flash' },
+      respond: (c) => {
+        if (c.cmd === 'draft-edit') return drafted('用 pnpm 9，锁文件要提交。', '')
+        if (c.cmd !== 'review-drafts') return undefined
+        state = 'adopted'
+        return drafts(() => 'adopted', { memoryId: 'm1', receiptOp: 'pd_run1:drill:1' })(c)
+      },
+    })
+    await screen.findByRole('article')
+    other()
+    ask('写上版本号')
+    await handOff()
+    expect(within(card()).getByRole('region', { name: '梦境的稿' })).not.toHaveTextContent('摘要')
+    const reportsBefore = sent(commands, 'dreams-report').length
+    fireEvent.click(within(card()).getByRole('button', { name: '应用' }))
+    expect(sent(commands, 'review-drafts')).toEqual([{
+      cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_run1', itemId: 'pd_run1:drill:1', source: 'drill', revised: { content: '用 pnpm 9，锁文件要提交。' } }],
+    }])
+    await waitFor(() => { expect(sent(commands, 'dreams-report').length).toBeGreaterThan(reportsBefore) })
+    await waitFor(() => { expect(card()).toHaveTextContent('按你的要求改过，已给「包管理」补上内容。') })
+    expect(within(card()).getByRole('button', { name: '撤销' })).toBeInTheDocument()
+    expect(card().querySelector('.pm-mc-text')!.textContent).toBe('用 pnpm 9，锁文件要提交。')
+  })
+
+  it('「放弃」回到写要求、要求还在；「再改改」带上一稿和此前的要求再发；「取消」收起面板、不发命令', async () => {
+    const { commands } = renderDreams({
+      report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' },
+      respond: c => (c.cmd === 'draft-edit' ? drafted('第一稿', '摘要一') : undefined),
+    })
+    await screen.findByRole('article')
+    other()
+    ask('补上标题长度')
+    await handOff()
+    fireEvent.click(within(card()).getByRole('button', { name: '放弃' }))
+    expect(within(card()).getByRole('textbox', { name: '想怎么处理这份稿？' })).toHaveValue('补上标题长度')
+    await handOff()
+    fireEvent.click(within(card()).getByRole('button', { name: '再改改' }))
+    ask('再短一点')
+    await handOff()
+    expect(sent(commands, 'draft-edit').at(-1)).toEqual({
+      cmd: 'draft-edit', dreamDraft: { decisionId: 'pd_run1', itemId: 'i1' }, request: '再短一点', priorRequests: ['补上标题长度'],
+      previous: { content: '第一稿', summary: '摘要一', name: '提交信息用英文', tags: [] },
+    })
+    fireEvent.click(within(card()).getByRole('button', { name: '再改改' }))
+    fireEvent.click(within(card()).getByRole('button', { name: '取消' }))
+    expect(within(card()).getByRole('button', { name: '其他处理' })).toBeInTheDocument()
+    expect(within(card()).getByRole('button', { name: '忽略' })).toHaveClass('pm-dismiss')
+    expect(sent(commands, 'review-drafts')).toEqual([])
+  })
+
+  it('补证稿、补回稿的「其他处理」：只有提问、一句原因和「忽略」，没有「交给模型处理」', async () => {
+    const corroborate = draftItem({ draft: { ...draftItem().draft!, adopt: { kind: 'corroborate', memoryId: 'm_old' } } })
+    const first = renderDreams({ report: withDrafts(corroborate), init: { model: 'deepseek-v4-flash' } })
+    await screen.findByRole('article')
+    other()
+    expect(card()).toHaveTextContent('想怎么处理这份稿？')
+    expect(card()).toHaveTextContent('这份稿只给已有的记忆补上出处，不写新内容，没有可改的稿。')
+    expect(within(card()).queryByRole('group', { name: '交给模型处理' })).toBeNull()
+    expect(within(within(card()).getByRole('group', { name: '直接处理' })).getAllByRole('button').map(b => b.textContent)).toEqual(['忽略'])
+    first.unmount()
+    renderDreams({ report: withProposals(proposal({ kind: 'recovered', summary: '以前用 npm', factTime: '2024-03' })), init: { model: 'deepseek-v4-flash' } })
+    await screen.findByRole('article')
+    other()
+    expect(card()).toHaveTextContent('这份稿依据当时的对话补回过去的一个版本，只记进历史，不改现在的内容。')
+    expect(within(card()).queryByRole('group', { name: '交给模型处理' })).toBeNull()
+    expect(within(within(card()).getByRole('group', { name: '直接处理' })).getAllByRole('button').map(b => b.textContent)).toEqual(['忽略'])
+  })
+
+  it('细化稿采纳回过目标改过：没有按钮行，只剩稿名一行的「忽略」叉', async () => {
+    renderDreams({ report: withProposals(proposal()), respond: drafts(() => 'stale') })
+    fireEvent.click(within(await screen.findByRole('article')).getByRole('button', { name: '采纳' }))
+    await waitFor(() => { expect(card()).toHaveTextContent('「包管理」在这份稿之后改过') })
+    expect(within(card()).getAllByRole('button').map(nameOf)).toEqual(['忽略', '对照原文'])
+    expect(within(card()).getByRole('button', { name: '忽略' })).toHaveClass('pm-dismiss')
+  })
+
+  for (const code of ['stale', 'not-found'] as const) {
+    it(`生成回 ${code}：面板写这份稿刚在别处处理过或变过`, async () => {
+      renderDreams({ report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' }, respond: c => (c.cmd === 'draft-edit' ? { ok: false, cmd: 'draft-edit', code, detail: 'x' } : undefined) })
+      await screen.findByRole('article')
+      other()
+      ask('补上标题长度')
+      await handOff()
+      expect(card()).toHaveTextContent('这份稿刚在别处处理过或变过，没有生成。')
+    })
+  }
+
+  const unreadableCases = [
+    ['zh', zh, '这份稿读不出或内容不完整，没有交给模型。'],
+    ['en', en, "This draft couldn't be read or is incomplete, so it wasn't sent to the model."],
+  ] as const
+  for (const [locale, words, expected] of unreadableCases) {
+    it(`生成回 failed（${locale}）：面板写本地的「读不出或内容不完整」，不露服务端原话`, async () => {
+      const raw = '服务端的中文原话'
+      renderDreams({ locale, report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' }, respond: c => (c.cmd === 'draft-edit' ? { ok: false, cmd: 'draft-edit', code: 'failed', detail: raw } : undefined) })
+      await screen.findByRole('article')
+      fireEvent.click(within(card()).getByRole('button', { name: words['pending.unified.other'] }))
+      fireEvent.change(within(card()).getByRole('textbox', { name: words['dreams.drafts.ask'] }), { target: { value: '补上标题长度' } })
+      await act(async () => { fireEvent.click(within(card()).getByRole('button', { name: words['pending.unified.handOff'] })) })
+      await waitFor(() => { expect(card()).toHaveTextContent(expected) })
+      expect(card()).not.toHaveTextContent(raw)
+    })
+  }
+
+  it('生成回别的错误：照公共件的文案', async () => {
+    renderDreams({ report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' }, respond: c => (c.cmd === 'draft-edit' ? { ok: false, cmd: 'draft-edit', code: 'llm-invalid-output', detail: 'x' } : undefined) })
+    await screen.findByRole('article')
+    other()
+    ask('补上标题长度')
+    await handOff()
+    expect(card()).toHaveTextContent('模型返回的内容格式不对，再试一次。')
+    expect(card()).not.toHaveTextContent('这份稿刚在别处处理过或变过')
+  })
+
+  it('进选择模式：开着的面板收起，卡上没有叉和按钮行、只有复选框；批量采纳的命令里没有 revised', async () => {
+    const { commands } = renderDreams({
+      report: withDrafts(draftItem({ id: 'a' }), draftItem({ id: 'b', draft: { ...draftItem().draft!, content: '另一份' } })),
+      init: { model: 'deepseek-v4-flash' }, respond: drafts(() => 'adopted'),
+    })
+    await screen.findAllByRole('article')
+    fireEvent.click(within(cardOf('用户要求')).getByRole('button', { name: '其他处理' }))
+    fireEvent.change(within(cardOf('用户要求')).getByRole('textbox', { name: '想怎么处理这份稿？' }), { target: { value: '写过的要求' } })
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    for (const c of cards()) {
+      expect(within(c).queryByRole('button')).toBeNull()
+      expect(within(c).getByRole('checkbox')).toBeInTheDocument()
+    }
+    fireEvent.click(within(block()).getByRole('button', { name: '全选' }))
+    fireEvent.click(within(block()).getByRole('button', { name: '采纳所选' }))
+    expect(sent(commands, 'review-drafts')).toEqual([{ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_run1', itemId: 'a' }, { decisionId: 'pd_run1', itemId: 'b' }] }])
+  })
+
+  it('退出选择模式后：写过的要求不保留', async () => {
+    renderDreams({ report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' } })
+    await screen.findByRole('article')
+    other()
+    ask('写过的要求')
+    fireEvent.click(within(block()).getByRole('button', { name: '选择' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '稿的批量操作' })).getByRole('button', { name: '取消' }))
+    other()
+    expect(within(card()).getByRole('textbox', { name: '想怎么处理这份稿？' })).toHaveValue('')
+  })
+
+  for (const [outcome, text] of [['busy', '这次运行还在记录，稍后再试。'], ['failed', '没处理成，再试一次。']] as const) {
+    it(`「应用」回 ${outcome}：面板留在对照、能再点「应用」，卡上写没处理成那句`, async () => {
+      const { commands } = renderDreams({
+        report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' },
+        respond: c => (c.cmd === 'draft-edit' ? drafted('改后', '摘要') : drafts(() => outcome)(c)),
+      })
+      await screen.findByRole('article')
+      other()
+      ask('改一处')
+      await handOff()
+      fireEvent.click(within(card()).getByRole('button', { name: '应用' }))
+      await waitFor(() => { expect(card()).toHaveTextContent(text) })
+      expect(within(card()).getByRole('region', { name: '改后' })).toBeInTheDocument()
+      fireEvent.click(within(card()).getByRole('button', { name: '应用' }))
+      await waitFor(() => { expect(sent(commands, 'review-drafts')).toHaveLength(2) })
+    })
+  }
+
+  it.each([
+    ['stale', '这份稿刚在别处处理过，或要补出处的那条之后改过。'],
+    ['gone', '这份稿已经不在了。'],
+  ] as const)('新建稿「应用」回 %s：卡换成那句没处理成，面板卸掉', async (outcome, text) => {
+    renderDreams({
+      report: withDrafts(draftItem()), init: { model: 'deepseek-v4-flash' },
+      respond: c => (c.cmd === 'draft-edit' ? drafted('改后', '摘要') : drafts(() => outcome)(c)),
+    })
+    await screen.findByRole('article')
+    other()
+    ask('改一处')
+    await handOff()
+    fireEvent.click(within(card()).getByRole('button', { name: '应用' }))
+    await waitFor(() => { expect(card()).toHaveTextContent(text) })
+    expect(within(card()).queryByRole('region', { name: '改后' })).toBeNull()
+    expect(within(card()).queryByRole('button', { name: '应用' })).toBeNull()
+  })
+
+  it.each([
+    ['stale', '「包管理」在这份稿之后改过，或这份稿刚在别处处理过，没有写入。'],
+    ['gone', '「包管理」已经不在了，没有写入。'],
+  ] as const)('细化稿「应用」回 %s：照采纳回过目标改过、读不到，面板卸掉，没有按钮行，只剩稿名一行的叉', async (outcome, text) => {
+    renderDreams({
+      report: withProposals(proposal()), init: { model: 'deepseek-v4-flash' },
+      respond: c => (c.cmd === 'draft-edit' ? drafted('改后', '') : drafts(() => outcome)(c)),
+    })
+    await screen.findByRole('article')
+    other()
+    ask('改一处')
+    await handOff()
+    fireEvent.click(within(card()).getByRole('button', { name: '应用' }))
+    await waitFor(() => { expect(card()).toHaveTextContent(text) })
+    expect(within(card()).queryByRole('region', { name: '改后' })).toBeNull()
+    expect(within(card()).getAllByRole('button').map(nameOf)).toEqual(['忽略', '对照原文'])
+    expect(within(card()).getByRole('button', { name: '忽略' })).toHaveClass('pm-dismiss')
+  })
+})

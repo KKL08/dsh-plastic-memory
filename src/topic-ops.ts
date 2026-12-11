@@ -46,7 +46,18 @@ export type IndexPlan =
   | { kind: 'order-members'; page: string; order: string[]; before: string[] }
   | { kind: 'describe'; page: string; about: string; before: string }
 
-export type PlanResult = { kind: 'planned'; plan: IndexPlan } | { kind: 'skipped'; reason: string }
+/**
+ * 索引操作跳过的原因码：记忆梦境的运行报告按它归组计数，reason 是说明原因的整句（带主题名）。
+ * unchanged：本来就没事可做（名字、说明、顺序没变，已经在那个主题里，没有可调的顺序）；topic-gone：说到的主题不在了；
+ * bad-name、bad-about：主题名、说明不能用；name-taken：已经有主题叫这个名字；not-in-topic：要归的记忆已经不在来源主题里；
+ * topics-full：主题数到上限，没有新建；cleanup-pending：要并进来的主题里有等维护清掉的成员行；page-unfit：目标页放不进成员；
+ * no-index：这个目录（范围）还没有主题索引；index-busy：索引文件一直在被改；basis-changed：要挪的成员在模型看过之后变了（记忆梦境复核）。
+ */
+export type IndexSkipCode =
+  | 'unchanged' | 'topic-gone' | 'bad-name' | 'bad-about' | 'name-taken' | 'not-in-topic' | 'topics-full'
+  | 'cleanup-pending' | 'page-unfit' | 'no-index' | 'index-busy' | 'basis-changed'
+
+export type PlanResult = { kind: 'planned'; plan: IndexPlan } | { kind: 'skipped'; code: IndexSkipCode; reason: string }
 
 export interface PlanContext {
   /** 主题数上限。 */
@@ -305,7 +316,7 @@ export const isAbout = (text: string) => !/^(#{1,6}(\s|$)|```|~~~)/.test(text)
 
 // ── 定计划 ──
 
-const skipped = (reason: string): PlanResult => ({ kind: 'skipped', reason })
+const skipped = (code: IndexSkipCode, reason: string): PlanResult => ({ kind: 'skipped', code, reason })
 
 /** 按名字或曾用名找现有的主题。 */
 function findTopic(files: IndexFiles, name: string) {
@@ -325,7 +336,7 @@ function movable(files: IndexFiles, page: string, ids: readonly string[], active
 /** 套完之后搬的记忆确实成了目标页的成员才算数：目标页结尾落在代码块里之类的情况，行放进去也不算成员，这个操作不做。 */
 function landed(files: IndexFiles, plan: Extract<IndexPlan, { kind: 'assign' | 'merge' }>): PlanResult {
   const members = new Set(memberIds(applyPlan(files, plan).files.pages[plan.page] ?? ''))
-  return plan.moved.every(m => members.has(m.id)) ? { kind: 'planned', plan } : skipped('目标主题页放不进成员（页里有没收尾的代码块）')
+  return plan.moved.every(m => members.has(m.id)) ? { kind: 'planned', plan } : skipped('page-unfit', '目标主题页放不进成员（页里有没收尾的代码块）')
 }
 
 /**
@@ -336,13 +347,13 @@ export function planIndexOp(files: IndexFiles, op: IndexOp, ctx: PlanContext): P
   switch (op.kind) {
     case 'assign': {
       const fromPage = keyOf(op.from) === keyOf(UNSORTED_TITLE) ? UNSORTED_PAGE : findTopic(files, op.from)?.fileName
-      if (fromPage === undefined || files.pages[fromPage] === undefined) return skipped(`主题「${op.from}」不在了`)
+      if (fromPage === undefined || files.pages[fromPage] === undefined) return skipped('topic-gone', `主题「${op.from}」不在了`)
       const target = resolveTopic(files, op.to, ctx.maxTopics)
-      if (target.kind === 'invalid') return skipped(`「${op.to}」不能当主题名`)
-      if (target.kind === 'full') return skipped(`主题数已到上限，没有新建「${op.to.trim()}」`)
-      if (target.fileName === fromPage) return skipped('已经在这个主题里')
+      if (target.kind === 'invalid') return skipped('bad-name', `「${op.to}」不能当主题名`)
+      if (target.kind === 'full') return skipped('topics-full', `主题数已到上限，没有新建「${op.to.trim()}」`)
+      if (target.fileName === fromPage) return skipped('unchanged', '已经在这个主题里')
       const moved = movable(files, fromPage, op.memoryIds, ctx.activeIds)
-      if (moved.length === 0) return skipped(`这些记忆已经不在「${op.from}」里`)
+      if (moved.length === 0) return skipped('not-in-topic', `这些记忆已经不在「${op.from}」里`)
       const isNew = target.kind === 'new'
       // 新主题的说明不合适就先空着，记忆照样归过去
       const about = oneLine(op.about ?? '')
@@ -350,26 +361,26 @@ export function planIndexOp(files: IndexFiles, op: IndexOp, ctx: PlanContext): P
     }
     case 'rename': {
       const topic = findTopic(files, op.topic)
-      if (topic === undefined) return skipped(`主题「${op.topic}」不在了`)
+      if (topic === undefined) return skipped('topic-gone', `主题「${op.topic}」不在了`)
       const name = op.name.trim()
-      if (!isTopicName(name)) return skipped(`「${op.name}」不能当主题名`)
-      if (name === topic.name) return skipped('名字没变')
+      if (!isTopicName(name)) return skipped('bad-name', `「${op.name}」不能当主题名`)
+      if (name === topic.name) return skipped('unchanged', '名字没变')
       const clash = findTopic(files, name)
       // 只是改大小写、或改回自己的曾用名可以；撞上别的主题的名字或曾用名不改
-      if (clash !== undefined && clash.fileName !== topic.fileName) return skipped(`已经有主题叫「${name}」`)
+      if (clash !== undefined && clash.fileName !== topic.fileName) return skipped('name-taken', `已经有主题叫「${name}」`)
       return { kind: 'planned', plan: { kind: 'rename', page: topic.fileName, from: topic.name, to: name, aboutBefore: topic.about, aliasesBefore: topic.aliases } }
     }
     case 'merge': {
       const into = findTopic(files, op.into)
-      if (into === undefined) return skipped(`主题「${op.into}」不在了`)
+      if (into === undefined) return skipped('topic-gone', `主题「${op.into}」不在了`)
       const entry = splitEntry(files.entry)
       const found = [...new Map(op.from.flatMap(name => {
         const t = findTopic(files, name)
         return t === undefined || t.fileName === into.fileName ? [] : [[t.fileName, t] as const]
       })).values()]
-      if (found.length === 0) return skipped('要并进来的主题都不在了')
+      if (found.length === 0) return skipped('topic-gone', '要并进来的主题都不在了')
       // 被并的页里还有不在用的记忆的行（等维护清掉）时先不并：页搬不空，旧名会留在一张空页上
-      if (found.some(t => t.memberIds.some(id => !ctx.activeIds.has(id)))) return skipped('要并进来的主题里有等着清理的成员行')
+      if (found.some(t => t.memberIds.some(id => !ctx.activeIds.has(id)))) return skipped('cleanup-pending', '要并进来的主题里有等着清理的成员行')
       const sources = found.map(t => {
         const at = sectionIndex(entry, t.fileName, t.name)
         return {
@@ -387,29 +398,29 @@ export function planIndexOp(files: IndexFiles, op: IndexOp, ctx: PlanContext): P
     case 'order-topics': {
       const topics = orderedPages(files)
       const wanted = [...new Set(op.order.flatMap(name => findTopic(files, name)?.fileName ?? []))]
-      if (wanted.length < 2) return skipped('没有可调的顺序')
+      if (wanted.length < 2) return skipped('unchanged', '没有可调的顺序')
       // 没点到的主题保持原来的相对先后，接在后面
       const order = [...wanted, ...topics.map(t => t.fileName).filter(f => !wanted.includes(f))]
       const before = topics.map(t => t.fileName)
-      if (order.join('\n') === before.join('\n')) return skipped('顺序没变')
+      if (order.join('\n') === before.join('\n')) return skipped('unchanged', '顺序没变')
       return { kind: 'planned', plan: { kind: 'order-topics', order, before } }
     }
     case 'order-members': {
       const page = keyOf(op.topic) === keyOf(UNSORTED_TITLE) ? UNSORTED_PAGE : findTopic(files, op.topic)?.fileName
-      if (page === undefined || files.pages[page] === undefined) return skipped(`主题「${op.topic}」不在了`)
+      if (page === undefined || files.pages[page] === undefined) return skipped('topic-gone', `主题「${op.topic}」不在了`)
       const before = [...new Set(memberIds(files.pages[page]!))]
       const wanted = [...new Set(op.order)].filter(id => before.includes(id))
       const order = [...wanted, ...before.filter(id => !wanted.includes(id))]
-      if (wanted.length < 2 || order.join('\n') === before.join('\n')) return skipped('顺序没变')
+      if (wanted.length < 2 || order.join('\n') === before.join('\n')) return skipped('unchanged', '顺序没变')
       return { kind: 'planned', plan: { kind: 'order-members', page, order, before } }
     }
     case 'describe': {
       const topic = findTopic(files, op.topic)
-      if (topic === undefined) return skipped(`主题「${op.topic}」不在了`)
-      if (!isAbout(oneLine(op.about))) return skipped('说明不能以标题记号或代码围栏开头')
+      if (topic === undefined) return skipped('topic-gone', `主题「${op.topic}」不在了`)
+      if (!isAbout(oneLine(op.about))) return skipped('bad-about', '说明不能以标题记号或代码围栏开头')
       // 说明末尾那句曾用名是程序记的，改说明时留着
       const about = withFormerNote(withoutFormerNote(oneLine(op.about)), formerNames(topic.about))
-      if (about === topic.about) return skipped('说明没变')
+      if (about === topic.about) return skipped('unchanged', '说明没变')
       return { kind: 'planned', plan: { kind: 'describe', page: topic.fileName, about, before: topic.about } }
     }
   }
@@ -539,6 +550,67 @@ export function applyPlan(files: IndexFiles, plan: IndexPlan): AppliedIndex {
       return { files: mapSection(files, plan.page, topic.name, s => withAbout(s, plan.about)), deleted: [] }
     }
   }
+}
+
+// ── 到上限前去掉空主题 ──
+
+/**
+ * 主题数到了这条线，梦境才去掉空主题：上限的九成向上取整（满足 10n ≥ 9 × 上限的最小整数 n）。
+ * 上限小于 10 时线就是上限，满了才去；用整数算，免得读的人去想浮点误差。
+ */
+export function emptyTopicThreshold(maxTopics: number): number {
+  return Math.ceil(maxTopics * 9 / 10)
+}
+
+/**
+ * 页里只剩标题和曾用名：去掉页头和空行后，非空行只有至多一行一级标题加曾用名行。围栏里的行（含没收尾的围栏吞掉的成员行）、
+ * 成员行、手写的备注都算别的文字，有就不算空。
+ */
+function isBarePage(text: string): boolean {
+  let titles = 0
+  for (const row of splitHeader(text).rows) {
+    const line = bare(row.line)
+    if (line.trim() === '') continue
+    if (row.isCode) return false
+    if (HEADING_RE.exec(line)?.[1] === '#') {
+      if (++titles > 1) return false
+      continue
+    }
+    if (!ALIASES_RE.test(line.trim())) return false
+  }
+  return true
+}
+
+/**
+ * 入口里的一节除了标题只有一行说明（和新建时写下的一样）：插件写说明一律压成一行，说明那一段有好几行、或别处还有文字，
+ * 都是手写的，这一节和它链到的页都留着。
+ */
+function isBareSection(section: Section): boolean {
+  const about = aboutRows(section)
+  const kept = new Set([0, ...about])
+  return about.length <= 1 && section.rows.every((row, i) => kept.has(i) || bare(row.line).trim() === '')
+}
+
+/**
+ * 算出要去掉的空主题页和入口里要跟着拿掉的节，返回去掉之后的索引；deleted 按 orderedPages 的先后排。
+ * 一页要同时满足：不是「未整理」，页里只剩标题和曾用名（见 isBarePage），入口里链到它的每一节都只有标题和一行说明。
+ * - 链到这一页的每一节都跟着去掉（只删一节的话，另一节会永远孤立在入口里）。
+ * - 纯名字标题不动；入口里没有链到它的节就只删页。
+ */
+export function emptyTopicRemoval(files: IndexFiles): AppliedIndex {
+  const entry = splitEntry(files.entry)
+  const topics = orderedPages(files)
+  const linkedOf = (page: string) => entry.sections.flatMap((s, i) => (s.fileName === page ? [i] : []))
+  const doomed = new Set(topics
+    .filter(t => isBarePage(files.pages[t.fileName]!) && linkedOf(t.fileName).every(i => isBareSection(entry.sections[i]!)))
+    .map(t => t.fileName))
+  const gone = new Set([...doomed].flatMap(linkedOf))
+  const deleted = topics.map(t => t.fileName).filter(page => doomed.has(page))
+  if (deleted.length === 0) return { files, deleted }
+  const pages = { ...files.pages }
+  for (const page of deleted) delete pages[page]
+  const next = gone.size === 0 ? files.entry : joinEntry({ ...entry, sections: entry.sections.filter((_, i) => !gone.has(i)) })
+  return { files: { entry: next, pages }, deleted }
 }
 
 /**

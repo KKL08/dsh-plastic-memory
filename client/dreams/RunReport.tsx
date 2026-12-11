@@ -29,8 +29,93 @@ import { Chip } from '../ui/Chip.tsx'
 import { focusRevealed } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
+import { dreamsCauseText } from './cause-text.ts'
 import { nameOf, scopedName, sessionTitle } from './DraftCards.tsx'
 import { draftsOf, isActionableDraft, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
+
+/**
+ * 跳过的原因组，按这个顺序排处数相同的组：真正丢掉的（类型不对、疑似密钥、回复用不了、主题满了、对话已归档）在前，下次会重做的在后，「其他」总在最后。
+ * 每组给用户一句话（dreams.runs.skipped.reason.*）；原因码六十来个、散在各步骤里，逐码写句子用户读不过来。
+ */
+const SKIP_GROUPS = ['type', 'secret', 'unusable', 'topics-full', 'archived', 'changed', 'locked', 'gone', 'unreadable', 'quota', 'limit', 'busy', 'undone', 'checkup', 'other'] as const
+type SkipGroup = (typeof SKIP_GROUPS)[number]
+/**
+ * 原因码归哪一组：只列各步骤真会计进处数的码（连带结果、本来没事可做的不计，见 dreams-run.ts 的 noteSkipped）；
+ * 表里没有的（以后新加的、到不了的、程序问题如 unsupported）归「其他」，带原因码显示。整理索引的码见 IndexSkipCode（src/topic-ops.ts）。
+ */
+const SKIP_GROUP_OF: Readonly<Record<string, SkipGroup>> = {
+  'unknown-type': 'type',
+  'has-secret': 'secret', 'foreign-secret': 'secret',
+  'unusable': 'unusable', 'draft-unusable': 'unusable', 'malformed': 'unusable', 'unknown-ref': 'unusable', 'too-long': 'unusable', 'invalid': 'unusable',
+  'link-invalid': 'unusable', 'bad-query': 'unusable', 'unknown-purpose': 'unusable', 'unknown-memory': 'unusable', 'duplicate': 'unusable',
+  'purpose-elsewhere': 'unusable', 'anchor-not-owned': 'unusable',
+  'topic-gone': 'unusable', 'bad-name': 'unusable', 'name-taken': 'unusable', 'not-in-topic': 'unusable', 'bad-about': 'unusable',
+  'topics-full': 'topics-full',
+  'archived-fill-gap': 'archived',
+  'basis-changed': 'changed', 'field-changed': 'changed', 'moved': 'changed', 'changed': 'changed', 'candidates-changed': 'changed',
+  'locked': 'locked',
+  'gone': 'gone', 'entry-changed': 'gone', 'member-gone': 'gone',
+  'candidates-unreadable': 'unreadable', 'history-unreadable': 'unreadable', 'source-unreadable': 'unreadable', 'boundary-unknown': 'unreadable',
+  'quota': 'quota',
+  'run-limit': 'limit', 'over-limit': 'limit',
+  'busy': 'busy', 'index-busy': 'busy', 'cleanup-pending': 'busy',
+  'undone-before': 'undone',
+}
+/** 体检那一步按步骤归组：它的原因码是收尾码（如 failed），单看码会和别的步骤撞。 */
+const skipGroupOf = (step: string, reason: string): SkipGroup => (step === 'checkup' ? 'checkup' : SKIP_GROUP_OF[reason] ?? 'other')
+
+/**
+ * 一组原因嵌进一句话：frame 拿这组的那句话拼出整句。「其他」的那句先给原因码占位，整句拼好后换成等宽字的原因码，几种码按列举分隔符隔开。
+ */
+function skipText(t: Translate, group: SkipGroup, codes: readonly string[], frame: (reason: string) => string): ReactNode {
+  if (group !== 'other') return frame(t(`dreams.runs.skipped.reason.${group}`))
+  return withCode(frame(t('dreams.runs.skipped.reason.other', { code: '\u0000' })), codes.join(t('dreams.effect.sep')))
+}
+
+/**
+ * 最近一次运行跳过的，写在概要行下面：只有总数（旧记录）写一句；只有一种原因写成一句；多种原因收成一行「运行中跳过了 N 处」，
+ * 点开按处数从多到少逐组列，「其他」最后。
+ */
+function SkippedNote({ skipped }: { skipped: NonNullable<DreamsRunReport['skipped']> }) {
+  const t = useT()
+  const [isOpen, setOpen] = useState(false)
+  const id = useId()
+  const n = formatNumber(skipped.total)
+  if (skipped.counts === undefined) return <p className="pm-dreams-note">{t('dreams.runs.skipped.total', { n })}</p>
+  const groups = new Map<SkipGroup, { n: number; codes: string[] }>()
+  for (const c of skipped.counts) {
+    const group = skipGroupOf(c.step, c.reason)
+    const cur = groups.get(group) ?? { n: 0, codes: [] }
+    cur.n += c.n
+    if (group === 'other' && !cur.codes.includes(c.reason)) cur.codes.push(c.reason)
+    groups.set(group, cur)
+  }
+  const order = (g: SkipGroup) => SKIP_GROUPS.indexOf(g)
+  const list = [...groups].sort(([ga, a], [gb, b]) => Number(ga === 'other') - Number(gb === 'other') || b.n - a.n || order(ga) - order(gb))
+  if (list.length === 1) {
+    const [group, { codes }] = list[0]!
+    return <p className="pm-dreams-note">{skipText(t, group, codes, reason => t('dreams.runs.skipped.one', { n, reason }))}</p>
+  }
+  return (
+    <div className="pm-dreams-sessions">
+      <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} aria-controls={id} onClick={() => { setOpen(!isOpen) }}>
+        {t('dreams.runs.skipped', { n })}
+        <Icon name="chevronDownMedium" size={12} />
+      </button>
+      {isOpen
+        ? (
+          <ul id={id} className="pm-dreams-rows pm-dreams-session-items">
+            {list.map(([group, v]) => (
+              <li key={group} className="pm-dreams-row-sub">
+                {skipText(t, group, v.codes, reason => t('dreams.runs.skipped.item', { n: formatNumber(v.n), reason }))}
+              </li>
+            ))}
+          </ul>
+        )
+        : null}
+    </div>
+  )
+}
 
 /** 先列几次。 */
 const SHOWN = 5
@@ -142,17 +227,20 @@ function stateText(t: Translate, run: DreamsRunReport, whole: WholeUndo | undefi
     case 'running': return t('dreams.runs.state.running')
     case 'finished': return t('dreams.runs.state.finished')
     case 'partial': {
-      // 认不出的停止原因写通用说明，带上原文代码
+      // 认不出的停止原因写通用说明，带上原文代码；记下了具体原因的括在后面
       const known = STOP_REASONS[run.stopReason ?? '']
       const reason = known !== undefined ? t(known)
         : run.stopReason === undefined ? t('dreams.runs.stop.other') : t('dreams.runs.stop.otherCode', { code: run.stopReason })
-      return t('dreams.runs.state.partial', { reason })
+      const withCause = run.stopCause === undefined ? reason : t('dreams.runs.stop.withCause', { reason, cause: dreamsCauseText(run.stopCause, t) })
+      return t('dreams.runs.state.partial', { reason: withCause })
     }
     default: return t('dreams.runs.state.unknown')
   }
 }
 
 type Change = DreamsRunReport['changes'][number]
+/** 徽标和后果句要看的部分：直接做了的和撤过的项（没有撤销资格、没有改前改后）都有。 */
+type ChangeShape = Pick<Change, 'kind' | 'group' | 'ops' | 'details'>
 type Detail = NonNullable<Change['details']>[number]
 type Filled = NonNullable<DreamsRunReport['drill']>['filled'][number]
 
@@ -164,13 +252,13 @@ const FOLD_FIELDS: readonly string[] = ['name', 'summary', 'content']
 const FIELD_KINDS: readonly string[] = ['edit', 'set-validity', 'set-recall']
 
 /** 「只改了标签」：这条改动的 details 字段集合只有 tags。 */
-const isTagsOnly = (change: Change) => {
+const isTagsOnly = (change: ChangeShape) => {
   const fields = new Set(change.details?.flatMap(d => d.fields) ?? [])
   return fields.size === 1 && fields.has('tags')
 }
 
 /** 徽标按实际动作写：成组的写合并；只改了标签写已改标签；不认识的种类写已改动。 */
-function changeChip(t: Translate, change: Change): string {
+function changeChip(t: Translate, change: ChangeShape): string {
   if (change.group !== undefined) return t('dreams.change.group')
   if (change.kind === 'edit' && isTagsOnly(change)) return t('dreams.change.tags')
   return (CHANGE_KINDS as readonly string[]).includes(change.kind) ? t(`dreams.change.${change.kind as (typeof CHANGE_KINDS)[number]}`) : t('dreams.change.other')
@@ -214,10 +302,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const [isAllRows, setAllRows] = useState(false)
   const [isConfirming, setConfirming] = useState(false)
   const [flashOp, setFlashOp] = useState<string>()
-  // 这次停留里单撤做成的：重取的报告里那一项没了（矛盾组没了 op），仍按上一次见到的列着、写已撤销，名字也用那时显示的
+  // 这次停留里单撤做成的：重取前这一行先写已撤销；重取后撤过的项由报告给出（undoneChanges，矛盾组没了 op）
   const [undoneKeys, setUndoneKeys] = useState<ReadonlySet<string>>(new Set())
-  const seenChanges = useRef(new Map<string, { change: Change; name: string | undefined }>())
-  for (const c of run.changes) seenChanges.current.set(c.op, { change: c, name: run.names[c.memoryId] })
   const claimed = useRef(new Set<string>())
   const root = useRef<HTMLLIElement>(null)
   const bodyId = useId()
@@ -254,7 +340,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
     runner.run(key, { cmd: 'undo', decisionId: run.entryId, op }, {
       onOk: () => { setUndoneKeys(prev => new Set(prev).add(key)); onChanged() },
       onFailed: (failure) => failure.code === 'stale'
-        ? { kind: 'failed', code: 'stale', detail: staleText(t, failure.undoBlock, nameOf(t, run, memoryId)), isLocalized: false }
+        // 点名挡住的那条：成组的可能挡在组里另一条上（合并组被并进去的那条），服务端回的 undoBlock 指得准
+        ? { kind: 'failed', code: 'stale', detail: staleText(t, failure.undoBlock, nameOf(t, run, failure.undoBlock?.memoryId ?? memoryId)), isLocalized: false }
         : failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'dreams.runs.undo.busy', isLocalized: true } : false,
     })
   }
@@ -303,34 +390,49 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const adopted = (run.drill?.proposals ?? []).filter(p => p.receiptOp !== undefined)
   // 这次停留里被这几种行认领过的回执 op：撤完后报告里没了回执，也不再当成一条单独的改动列出来
   for (const op of [...receiptItems.map(i => i.receiptOp!), ...filled.flatMap(f => (f.receiptOp === undefined ? [] : [f.receiptOp])), ...adopted.map(p => p.receiptOp!)]) claimed.current.add(op)
-  const gone = [...seenChanges.current.values()].map(s => s.change).filter(c => undoneKeys.has(opKey(run.entryId, c.op)) && !run.changes.some(x => x.op === c.op))
-  const allChanges = [...run.changes, ...gone]
-  const detailsOf = (op: string | undefined) => (op === undefined ? [] : allChanges.find(c => (c.ops ?? [c.op]).includes(op) && c.kind === 'edit')?.details ?? [])
+  // 撤过的项：按报告列（重取后、离开再回来都在）
+  const served = run.undoneChanges ?? []
+  const detailsOf = (op: string | undefined) => (op === undefined ? [] : run.changes.find(c => (c.ops ?? [c.op]).includes(op) && c.kind === 'edit')?.details ?? [])
   const receiptRow = (key: string, op: string | undefined, memoryId: string | undefined, head: ReactNode, lines: readonly ReactNode[], details: readonly Detail[], undo: ReactNode): Row => ({
     key, ops: op === undefined ? [] : [op], memoryIds: memoryId === undefined ? [] : [memoryId], head: <span className="pm-dreams-row-text">{head}</span>, lines, details, undo,
     feedbackId: op === undefined ? undefined : opKey(run.entryId, op),
   })
   const rows: Row[] = [
-    ...allChanges.filter(c => !(c.ops ?? [c.op]).some(op => claimed.current.has(op))).map((c): Row => ({
+    ...run.changes.filter(c => !(c.ops ?? [c.op]).some(op => claimed.current.has(op))).map((c): Row => ({
       key: `c|${c.op}`, ops: c.ops ?? [c.op], memoryIds: [c.memoryId],
       head: (
         <>
           <Chip variant="result">{changeChip(t, c)}</Chip>
-          <span className="pm-dreams-row-text">{t('dreams.quoted', { text: seenChanges.current.get(c.op)?.name ?? t('dreams.runs.gone') })}</span>
+          <span className="pm-dreams-row-text">{t('dreams.quoted', { text: run.names[c.memoryId] ?? t('dreams.runs.gone') })}</span>
         </>
       ),
       lines: changeLines(t, c, now), details: c.kind === 'edit' ? foldDetails(c.details ?? []) : [],
       undo: undoSlot(c.op, c.memoryId, c.blockReason), feedbackId: opKey(run.entryId, c.op),
     })),
+    // 撤过的不进能撤的判断、整批撤销的新建条数，只进清单和概要的计数：这一行说的是这次运行做过什么
+    ...served.map((u): Row => ({
+      key: `c|${u.op}`, ops: u.ops, memoryIds: [u.memoryId],
+      head: (
+        <>
+          <Chip variant="result">{changeChip(t, u)}</Chip>
+          <span className="pm-dreams-row-text">{t('dreams.quoted', { text: run.names[u.memoryId] ?? t('dreams.runs.gone') })}</span>
+        </>
+      ),
+      lines: changeLines(t, u, now), details: [],
+      // 整批撤销过的只在标题写一次
+      undo: isUndone ? null : doneChip, feedbackId: opKey(run.entryId, u.op),
+    })),
     ...run.results.map((r): Row => {
       // 按组记：撤过的组重取后没有 op
       const key = `group|${run.entryId}|${r.group}`
+      // 实际改到的记忆：服务端按回执给（组撤完了按记下的撤过的给）
+      const targets = r.targets ?? []
       return {
-        key, ops: r.ops ?? (r.op === undefined ? [] : [r.op]), memoryIds: [r.newer, r.older],
+        key, ops: r.ops ?? (r.op === undefined ? [] : [r.op]), memoryIds: targets,
         head: (
           <>
             {r.isImportant === true ? <Chip variant="neutral">{t('dreams.result.important')}</Chip> : null}
-            <span className="pm-dreams-row-text">{t('dreams.result.replaced', { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
+            <span className="pm-dreams-row-text">{t(resultKey(r.change), { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
           </>
         ),
         lines: [
@@ -339,10 +441,10 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
           ...(r.olderBoundAt !== undefined ? [t('dreams.result.olderBound', { date: formatCalendarDay(r.olderBoundAt, now, t) })]
             : r.olderBoundNote !== undefined ? [r.olderBoundNote] : []),
         ],
-        details: [],
+        details: foldDetails((r.details ?? []).filter(d => d.kind === 'edit')),
         undo: r.op === undefined ? (isUndone ? null : doneChip)
           : r.blockReason === 'member-deleted' ? deletedNote
-            : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, r.newer, changedHint(r.blockReason))),
+            : doneText(key) ?? (r.blockReason === 'expired' ? expiredNote : undoButton(key, r.op, targets[0], changedHint(r.blockReason))),
         feedbackId: key,
       }
     }),
@@ -372,7 +474,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const drafts = draftsOf(run).filter(isActionableDraft).length
   const changedMemories = new Set(rows.flatMap(r => r.memoryIds)).size
   const summary = [
-    changedMemories > 0 ? t('dreams.runs.summary.changes', { n: formatNumber(changedMemories) }) : '',
+    // 整批撤销过的运行：改动都撤了，写撤销了几条，不写改了几条（读起来像改动还在）
+    changedMemories > 0 ? t(isUndone ? 'dreams.runs.summary.undoneChanges' : 'dreams.runs.summary.changes', { n: formatNumber(changedMemories) }) : '',
     topics.length > 0 ? t('dreams.runs.summary.topics', { n: formatNumber(topics.length) }) : run.indexOps > 0 ? t('dreams.index.line', { n: formatNumber(run.indexOps) }) : '',
     drafts > 0 ? t('dreams.runs.summary.drafts', { n: formatNumber(drafts) }) : '',
   ].filter(s => s !== '')
@@ -432,6 +535,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
         ? (
           <div id={bodyId} className="pm-dreams-run-body">
             <p className="pm-dreams-note">{summary.length > 0 ? summary.join(t('dreams.runs.summary.sep')) : t('dreams.runs.nothing')}</p>
+            {run.skipped !== undefined ? <SkippedNote skipped={run.skipped} /> : null}
             {isUndone && review?.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}
             {rows.length > 0
               ? (
@@ -468,7 +572,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
 
 function confirmText(t: Translate, created: number, retentionDays: number): string {
   return created > 0
-    ? t('dreams.runs.undoAll.confirmCreated', { n: formatNumber(created), days: formatNumber(retentionDays) })
+    ? t(created === 1 ? 'dreams.runs.undoAll.confirmCreated.one' : 'dreams.runs.undoAll.confirmCreated', { n: formatNumber(created), days: formatNumber(retentionDays) })
     : t('dreams.runs.undoAll.confirm')
 }
 
@@ -488,7 +592,7 @@ const msOf = (field: string, text: string | undefined) => (text !== undefined &&
  * 一条改动下面写的白话：成组的说一起撤；改写说改了名称、摘要、正文里的哪些（改前改后在折叠里）；
  * 标签写加了、去掉了哪些；时间类字段、召回档位直接写改前改后；其余种类沿用一句后果，不认识的带原文代码。
  */
-function changeLines(t: Translate, change: Change, now: number): string[] {
+function changeLines(t: Translate, change: ChangeShape, now: number): string[] {
   if (change.group !== undefined) return [t('dreams.effect.group', { n: formatNumber(change.ops?.length ?? 1) })]
   const details = change.details ?? []
   const inline = FIELD_KINDS.includes(change.kind) ? details.flatMap(d => d.fields.filter(f => !FOLD_FIELDS.includes(f)).flatMap(f => inlineLines(t, d, f, now))) : []
@@ -569,6 +673,13 @@ function inlineLines(t: Translate, d: Detail, field: string, now: number): strin
 function recallName(t: Translate, value: string): string {
   if (value === 'unlisted') return t('dreams.recall.unlisted')
   return (RECALL_MODES as readonly string[]).includes(value) ? t(`settings.type.recall.${value as (typeof RECALL_MODES)[number]}`) : value
+}
+
+/** 处理矛盾这一行的说法：按处理方式分，不认识的写通用句。 */
+function resultKey(change: string): LocaleKey {
+  if (change === 'correct') return 'dreams.result.corrected'
+  if (change === 'state-change') return 'dreams.result.versioned'
+  return 'dreams.result.resolved'
 }
 
 /** 只留要展开看的字段（名称、摘要、正文）。 */
@@ -758,7 +869,12 @@ function reviewItemText(t: Translate, run: DreamsRunReport, item: ReviewItem): R
     case 'created': return t('dreams.review.item.created', { name: itemName(t, run, item) })
     case 'corroborated': return t('dreams.review.item.corroborated', { name: itemName(t, run, item) })
     case 'already-anchored': return t('dreams.review.item.alreadyAnchored', { name: itemName(t, run, item) })
-    case 'skipped': return t('dreams.review.item.skipped', { reason: item.reason ?? '' })
+    case 'skipped': {
+      // 跳过的原因用运行跳过那一行的同一套句子；回看补记这一步不是体检，按原因码归组
+      const reason = item.reason ?? ''
+      const group = skipGroupOf('session-review', reason)
+      return skipText(t, group, [reason], text => t('dreams.review.item.skipped', { reason: text }))
+    }
     case 'handed': return t('dreams.review.item.handed', { name: item.draft?.name ?? t('dreams.runs.gone') })
     default: return withCode(t('dreams.review.item.otherCode', { code: '\u0000' }), item.action)
   }
@@ -791,14 +907,6 @@ export const runReportCss = `
 .pm-dreams-run-session-title { font-weight: 600; }
 .pm-dreams-session-items { padding-left: 12px; }
 .pm-dreams-sessions { display: flex; flex-direction: column; gap: 6px; }
-.pm-dreams-fold {
-  align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none;
-  font: inherit; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); cursor: pointer;
-}
-.pm-dreams-fold:hover { color: var(--pm-text); }
-.pm-dreams-fold svg { transition: transform 120ms ease; }
-.pm-dreams-fold[aria-expanded='true'] svg { transform: rotate(180deg); }
-@media (prefers-reduced-motion: reduce) { .pm-dreams-fold svg { transition: none; } }
 .pm-dreams-blocked { display: flex; align-items: flex-start; gap: 8px; padding-left: 12px; }
 .pm-dreams-blocked .pm-marker { margin-top: 5px; }
 .pm-dreams-details { display: flex; flex-direction: column; gap: 6px; padding-left: 12px; }

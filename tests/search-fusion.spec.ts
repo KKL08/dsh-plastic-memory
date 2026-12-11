@@ -143,7 +143,7 @@ async function writeTransactions(action: () => Promise<unknown>): Promise<number
 function bodiesOf(text: string | undefined): string[] {
   if (text === undefined) return []
   return [...text.matchAll(/^(?:\[[^\]]+\] )?(?:用户|助手|工具)：(.*(?:\n {2}.*)*)/gm)]
-    .map(m => m[1]!.replace(/\n {2}/g, '\n').replace(/(〔引用 [^〕]+〕|（节选，[^）]+）)$/, ''))
+    .map(m => m[1]!.replace(/\n {2}/g, '\n').replace(/(?:〔引用 [^〕]+〕)?(?:（节选：[^）]+）)?$/, ''))
     .flatMap(body => body.split('\n……\n'))
 }
 const tokensOf = (bodies: readonly string[]) => bodies.reduce((n, body) => n + estimateTokens(body), 0)

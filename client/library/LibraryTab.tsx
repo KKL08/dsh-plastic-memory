@@ -114,10 +114,11 @@ const isSameVersion = (a: MemoryCardData, b: MemoryCardData) => a.updatedAt === 
 type OpenDetail = DetailCenter & { originId: string; topic?: string }
 
 /**
- * 一个组：单个范围按主题或按类型（先露 3 条；主题组默认收起、只有「未整理」一组时展开，带一行说明），「全部」按时间段（不截断，「更早」默认收起）。
+ * 一个组：单个范围按主题或按类型（先露 3 条；主题组默认收起、具名主题都没有行时「未整理」展开，带一行说明），「全部」按时间段（不截断，「更早」默认收起）。
  * 主题组里可能有读不到的行；notListed 是主题里有、视图还没更新到的成员数，算进条数，组末写一行。
+ * isEmpty 是此刻没有行的主题组（不在搜索时才列出）：只画标题和说明，不能展开。
  */
-interface Group { key: string; title: string; sub?: string; items: TopicRow[]; notListed?: number; isOpenByDefault: boolean; truncates: boolean; latest?: number }
+interface Group { key: string; title: string; sub?: string; items: TopicRow[]; notListed?: number; isOpenByDefault: boolean; truncates: boolean; latest?: number; isEmpty?: boolean }
 
 /**
  * 整理所选的结果条：列表顶部，「已整理 N 条……」，有删除时副行说去哪找回，右侧「撤销全部」。
@@ -269,7 +270,7 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
   const navTarget = useNavTarget(nav)
   const detailTarget = (target: NavTarget): OpenDetail | undefined =>
     target.detail === true && target.memoryId !== undefined && scope.kind !== 'all' && (target.scope === undefined || samePageScope(target.scope, scope))
-      ? { id: target.memoryId, scope, originId: target.memoryId }
+      ? { id: target.memoryId, scope, originId: target.memoryId, ...(target.recentResult === undefined ? {} : { recentResult: target.recentResult }) }
       : undefined
   const [detail, setDetail] = useState<OpenDetail | undefined>(() => detailTarget(navTarget))
   const handledDetail = useRef<NavTarget>(navTarget)
@@ -301,9 +302,11 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
   // 本页刚删掉的（整理计划里删的、彻底删除的）：主题数据重取回来之前不算成「列表里还没有」
   const isGoneHere = (id: string) => tidied?.deleted.some(d => d.id === id) === true || (layer !== undefined && deletions.of(id, layer) !== undefined)
   const allTopicRows = topicData === undefined ? undefined : topicRows(topicData.groups, scopeItems.filter(m => !tidyGone(m)), isGoneHere)
-  const shownTopicRows = allTopicRows === undefined ? undefined : searchTopicRows(allTopicRows, query, editing?.id).filter(g => g.rows.length + g.notListed > 0)
+  // 不在搜索时空的具名主题也列出，和概况行的主题数对上；搜索时只列有行的组，空主题不因名字命中而列出
+  const shownTopicRows = allTopicRows === undefined ? undefined
+    : searchTopicRows(allTopicRows, query, editing?.id).filter(g => g.rows.length + g.notListed > 0 || (!isSearching && !g.group.isUnsorted))
   const isByTopic = shownTopicRows !== undefined
-  /** 页面上只有「未整理」一组（没有列得出东西的具名主题，含刚升级）：这一组默认展开；有具名主题时都默认收起。 */
+  /** 具名主题都没有行（可能列着空组，含刚升级）：「未整理」默认展开；任一具名主题有行时都默认收起。 */
   const isUnsortedOnly = allTopicRows !== undefined && allTopicRows.every(g => g.group.isUnsorted || g.rows.length + g.notListed === 0)
   /** 列表里此刻列出的卡：按主题时是各组列出的（命中主题名的组整组列出），否则是按条过滤的。 */
   const listed = shownTopicRows === undefined ? items : shownTopicRows.flatMap(g => g.rows.filter((r): r is MemoryCardData => !isUnreadableRow(r)))
@@ -484,7 +487,7 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
     : shownTopicRows !== undefined
       ? shownTopicRows.map(({ group: g, rows, notListed }) => ({
         key: `topic:${g.fileName}`, title: g.isUnsorted ? t('library.topics.unsorted') : g.name, sub: g.isUnsorted ? t('library.topics.unsortedAbout') : g.about,
-        items: rows, notListed, isOpenByDefault: isUnsortedOnly, truncates: true, latest: latestOf(rows),
+        items: rows, notListed, isOpenByDefault: isUnsortedOnly, truncates: true, latest: latestOf(rows), isEmpty: rows.length + notListed === 0,
       }))
       : groupByType(items, data.typeOrder, typeLabel)
         .map(({ type, items: rows }) => ({ key: `type:${type}`, title: typeLabel(type), items: rows, isOpenByDefault: true, truncates: true, latest: rows[0]!.updatedAt }))
@@ -833,7 +836,9 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
   const unreadableRow = (row: UnreadableRow) => (
     <li key={`unreadable:${row.id}`} className="pm-list-row pm-lib-unreadable"><p className="pm-lib-result-text">{t('library.topics.unreadableRow', { id: row.label })}</p></li>
   )
-  const group = ({ key, title, sub, items: rows, notListed = 0, isOpenByDefault, truncates, latest }: Group) => {
+  const group = ({ key, title, sub, items: rows, notListed = 0, isOpenByDefault, truncates, latest, isEmpty = false }: Group) => {
+    // 空组不参与折叠：不读不写折叠记录，之后有了行就按原来的记录（没有就默认收起）回来
+    if (isEmpty) return <MemoryGroup key={key} title={title} {...(sub !== undefined ? { sub } : {})} count={0} now={now} isOpen={false} onToggle={() => {}} isStatic>{null}</MemoryGroup>
     const reveal = rows.findIndex(m => m.id === revealId)
     const isOpen = reveal >= 0 || folds.isOpen(key, isOpenByDefault)
     const isFull = !truncates || reveal >= GROUP_PREVIEW || folds.isFull(key)

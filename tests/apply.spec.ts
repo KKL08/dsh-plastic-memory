@@ -2069,7 +2069,8 @@ describe('配置热生效（loader/volatile-update）', () => {
     return paths
   }
 
-  async function setup(raw: object = {}) {
+  /** services：额外的宿主服务（按名字给 ctx.get），如工具结果裁剪服务；其余照 mockCtx。 */
+  async function setup(raw: object = {}, services: Record<string, unknown> = {}) {
     const memoryRoot = await makeTmpRoot()
     const workDir = await realpath(await makeTmpRoot())
     const defs = new Map<string, ToolDef>()
@@ -2077,6 +2078,7 @@ describe('配置热生效（loader/volatile-update）', () => {
     const base = mockCtx({ commands: { register: def => { commands.push(def as CommandDef); return () => {} } } })
     const ctx = {
       ...base,
+      get: (name: string) => name in services ? services[name] : base.get(name),
       logger: { info() {}, warn() {}, error() {} },
       // 同名重复注册在宿主里直接抛错：重注册必须先注销
       tools: {
@@ -2192,6 +2194,29 @@ describe('配置热生效（loader/volatile-update）', () => {
 
     expect(await t.update({ search: { memoryQuotes: true, source: 'both' } })).toEqual([['search', 'source']])
     expect(await t.assembleOnce()).toContain(evidenceGuidance('strict', { memoryQuotes: true, searchSource: 'both' }))
+  })
+
+  it('改检索输出上限后，下一次 memory_search 按新值收尾，工具不重注册', async () => {
+    // 没有裁剪服务：预算就是配置的上限
+    const t = await setup({ search: { source: 'memory', outputCharBudget: 4000 } })
+    for (let i = 0; i < 12; i++) await t.putGlobal({ id: `mem_b${String(i).padStart(2, '0')}`, content: '用来撑长度的说明文字。'.repeat(150), lastConfirmedAt: 10_000 - i })
+    const searchTool = t.tool('memory_search')
+    const search = async () => (await t.tool('memory_search').execute({ query: '', limit: 12 }, fakeExec()) as { budgetNote?: string }).budgetNote
+    expect(await search()).toContain('本次输出上限 4000 字')
+
+    expect(await t.update({ search: { source: 'memory', outputCharBudget: 6000 } })).toEqual([['search', 'outputCharBudget']])
+    expect(await search()).toContain('本次输出上限 6000 字')
+    expect(t.tool('memory_search')).toBe(searchTool)
+  })
+
+  it('memory_health 按配置的检索输出上限判上限偏低，改了下一次就按新值', async () => {
+    // 阈值 5000 推出 4750：配置 3000 时上限是用户自己设的，不列；改成 8000 后是阈值在压，列 4750
+    const t = await setup({ search: { outputCharBudget: 3000 } }, { toolResultPruner: { config: { thresholdChars: 5000 } } })
+    const health = async () => (await t.tool('memory_health').execute({}, t.exec) as { lowSearchBudget?: unknown }).lowSearchBudget
+    expect(await health()).toBeUndefined()
+
+    expect(await t.update({ search: { outputCharBudget: 8000 } })).toEqual([['search', 'outputCharBudget']])
+    expect(await health()).toEqual({ thresholdChars: 5000, budgetChars: 4750 })
   })
 
   it('记忆带原话开着：注入快照里不带原话', async () => {

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, scopeKey, type Scope } from '../scope.ts'
-import { autoCheckupRetryAt } from './auto-checkups.ts'
-import { isFullyCovered } from '../gui/contract.ts'
+import { AUTO_CHECKUP_MAX_FAILURES, AUTO_CHECKUP_RETRY_MS, isRetryLimitReached } from './auto-checkups.ts'
+import { dreamsFailureClass, isFullyCovered, type DreamsCause } from '../gui/contract.ts'
 import type { DreamsCheckup } from '../storage/schema.ts'
 import type { DreamsState, DreamsStore } from './dreams-records.ts'
 
@@ -98,6 +98,8 @@ export interface DreamsRunState {
   completed?: { runId: string; startedAt: number; endedAt: number }
   unfinished?: { runId: string; startedAt: number; stoppedAt: number; reason: string }
   failure?: { count: number; failedAt: number }
+  /** 最近一次运行的结果；重试隔多久看其中最近一次失败的原因。 */
+  lastResult?: { cause?: DreamsCause }
 }
 
 export interface DreamsGateInput {
@@ -125,6 +127,17 @@ export type DreamsGateResult =
   | { pass: false; gate: 2; reason: 'busy' }
   | { pass: false; gate: 4; reason: 'over-budget' }
 
+/**
+ * 梦境第 failure.count 次连续失败之后的重试时间，从失败时刻算：每 3 次一轮，轮末（第 3、6…… 次）等一个间隔周期；
+ * 轮中第 2 次（第 2、5…… 次）如果是凭据类或网络类失败（dreamsFailureClass），等 24 小时，补凭据、等网络恢复要的时间比 1 小时长；其余 1 小时。
+ * 只看最近一次失败的原因（它和 failure 在同一次写入里写下），failure 不分原因计数。自动体检的节奏另算（autoCheckupRetryAt），不受这里影响。
+ */
+export function dreamsRetryAt(failure: NonNullable<DreamsRunState['failure']>, lastResult: DreamsRunState['lastResult'], intervalDays: number): number {
+  if (isRetryLimitReached(failure.count)) return failure.failedAt + intervalDays * DAY_MS
+  if (failure.count % AUTO_CHECKUP_MAX_FAILURES === AUTO_CHECKUP_MAX_FAILURES - 1 && dreamsFailureClass(lastResult?.cause) !== 'other') return failure.failedAt + DAY_MS
+  return failure.failedAt + AUTO_CHECKUP_RETRY_MS
+}
+
 export function dreamsGate(input: DreamsGateInput): DreamsGateResult {
   const { now, config, record } = input
   if (input.isManual !== true) {
@@ -132,9 +145,9 @@ export function dreamsGate(input: DreamsGateInput): DreamsGateResult {
     // 间隔只按做完的那次算；有没做完的运行时不看间隔，空闲了就接着做
     const completedAt = record?.completed?.endedAt
     if (!hasUnfinished && completedAt !== undefined && now - completedAt < config.minIntervalDays * DAY_MS) return { pass: false, gate: 1, reason: 'too-soon' }
-    // 连续出错的另有重试时间（和自动体检同一个算法）
+    // 连续出错的另有重试时间（dreamsRetryAt）
     const failure = record?.failure
-    if (failure !== undefined && failure.count > 0 && now < autoCheckupRetryAt(failure.count, failure.failedAt, config.minIntervalDays)) {
+    if (failure !== undefined && failure.count > 0 && now < dreamsRetryAt(failure, record?.lastResult, config.minIntervalDays)) {
       return { pass: false, gate: 1, reason: 'retry-later' }
     }
     const { changes } = input

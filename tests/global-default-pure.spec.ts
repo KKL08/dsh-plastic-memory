@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { globalDefaultFingerprint, globalDefaults, ruleQuote, snapshotText } from '../src/governance/rule-exceptions.ts'
 import { isStillKept } from '../src/governance/decisions.ts'
-import { instructionText } from '../src/governance/instructions.ts'
+import { instructionPrompt, instructionText } from '../src/governance/instructions.ts'
+import { parseSemanticFindings } from '../src/governance/semantic-scan.ts'
+import { layeredInstructions } from './helpers/instructions.ts'
 import type { PendingDecision } from '../src/governance/schema.ts'
 import type { RuleExceptionRow } from '../src/storage/checkup-cache.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
@@ -92,6 +94,16 @@ describe('规则原话', () => {
   it('文件名里的尖括号、空白按整理后的写法比对', () => {
     const ref = instructionText('a <b>  c.md：规则正文')
     expect(ruleQuote(ref, 'a <b>  c.md')).toBe('规则正文')
+  })
+
+  it('体检解析出的出处被截断：卡上的原话取得出，以「…」结尾；文件名含连续空白、尖括号也一样', () => {
+    const file = '团队  <规则>.md'
+    const ruleText = `提交前${'跑测试'.repeat(50)}`
+    const targets = instructionPrompt(layeredInstructions([{ layer: 'global', file, text: ruleText }]))!.targets
+    const raw = JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_g'], rule: targets[0]!.id, summary: 's', suggestedAction: 'a' }] })
+    const ref = parseSemanticFindings(raw, new Set(['mem_g']), { targets, scopes: new Map([['mem_g', 'global']]) })![0]!.baselineRef!
+    // 文件名整理后是「团队 ＜规则＞.md」，连同冒号占 11 个码点，规则原文留前 108 个。
+    expect(snapshotText(ruleQuote(ref, file))).toBe(`提交前${'跑测试'.repeat(35)}…`)
   })
 })
 

@@ -235,6 +235,15 @@ describe('跨项目重复', () => {
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'pd_promote' })
   })
 
+  it('英文界面：建议提升的那条标 Suggested to promote to global；按建议处理后结果写 Promoted to global', async () => {
+    const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(cross), health: scannedHealth(NOW) }, respond: promoted })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
+    const card = screen.getByRole('article')
+    expect(within(card).getAllByText('Suggested to promote to global')).toHaveLength(1)
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Apply suggestion' })) })
+    expect(await screen.findByText('Promoted to global')).toBeInTheDocument()
+  })
+
   it('成员所在项目这次没读全、没读到的那条（null）：写这次没读到，提升只能选读到的那条', () => {
     setup([{ ...cross, memories: [IN_APP, null], promoteId: undefined } as PendingItem])
     const card = cardOf('几个项目各记了同一件事')

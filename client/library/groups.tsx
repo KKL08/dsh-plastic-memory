@@ -119,8 +119,9 @@ export function useFold(memory: FoldMemory | undefined, prefix: string, isSearch
  * 一个可折叠的组：标题行（h3 > button，箭头展开时转 90°）+ 组体（列表，按类型分的组下面跟「展开其余 N 条」或「收起到 3 条」）。
  * 收起时标题行右侧写组里最近一次更新（latest，按类型分的组给）。
  * 展开其余后焦点落在新露出的第一条；收回 3 条后把标题滚进视野、焦点回到标题（按钮在长列表底部，收起后内容整体上移）。
+ * isStatic 的组（按主题时的空主题）只有标题行和说明：标题行是同样排版的文字，不能展开、不可聚焦，留出箭头的位置让组名和其他组对齐。
  */
-export function MemoryGroup({ title, sub, aside, count, latest, now, isOpen, onToggle, hidden = 0, onMore, onLess, children }: {
+export function MemoryGroup({ title, sub, aside, count, latest, now, isOpen, onToggle, hidden = 0, onMore, onLess, isStatic = false, children }: {
   title: string
   /** 标题下一行的说明（主题说明、「未整理」的说明），按纯文本显示；缺省不画。 */
   sub?: string
@@ -136,6 +137,8 @@ export function MemoryGroup({ title, sub, aside, count, latest, now, isOpen, onT
   onMore?: () => void
   /** 展开了其余、可以收回 3 条时给出。 */
   onLess?: () => void
+  /** 不能展开的组：标题行不是按钮，不画箭头和组体；isOpen、onToggle、children 不起作用。 */
+  isStatic?: boolean
   /** 列表行（li）。 */
   children: ReactNode
 }) {
@@ -162,6 +165,20 @@ export function MemoryGroup({ title, sub, aside, count, latest, now, isOpen, onT
       row.focus()
     }
   })
+  if (isStatic) {
+    return (
+      <section className="pm-memgroup">
+        <h3 className="pm-memgroup-heading">
+          <span className="pm-memgroup-toggle pm-memgroup-static">
+            <span className="pm-memgroup-caret" aria-hidden="true" />
+            <span className="pm-memgroup-title">{title}</span>
+            <span className="pm-memgroup-count">{formatNumber(count)}</span>
+          </span>
+        </h3>
+        {sub !== undefined && sub !== '' ? <p className="pm-memgroup-sub">{sub}</p> : null}
+      </section>
+    )
+  }
   return (
     <section className="pm-memgroup">
       <h3 className="pm-memgroup-heading">
@@ -229,6 +246,10 @@ export const groupsCss = `
 .pm-memgroup-toggle:hover { background: var(--pm-hover); }
 .pm-memgroup-toggle svg { flex: none; color: var(--pm-text-2); transition: transform 120ms ease; }
 .pm-memgroup-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
+/* 不能展开的组：同样的排版，悬停不出底色；空着的箭头位和箭头一样宽，组名和其他组左缘对齐 */
+.pm-memgroup-static { cursor: default; }
+.pm-memgroup-static:hover { background: transparent; }
+.pm-memgroup-caret { flex: none; width: 14px; }
 .pm-memgroup-title { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .pm-memgroup-count { font-weight: 400; color: var(--pm-text-2); }
 /* 说明和组名左缘对齐：组标题的左内边距加箭头和间距 */

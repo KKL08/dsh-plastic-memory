@@ -1,6 +1,14 @@
 import { SECRET_MASK } from './secrets.ts'
 import type { MemoryRecord } from './record-schema.ts'
 
+/**
+ * 用户或模型写的文字（主题名、主题说明，成员行的名称、摘要、标签）进注入前的处理：换行和连着的空白折成一个空格，尖括号换成全角。
+ * 折成一行后标题行、代码围栏、行首角色名都落在注入自己写的行中间，不再成结构；尖括号换掉，开闭标签就不成标签。
+ */
+export function injectionText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().replace(/[<>]/g, c => (c === '<' ? '＜' : '＞'))
+}
+
 /** 把查询串展开成匹配项：空白分词后，每个词内的 CJK 段切 2 字滑窗 bigram（单字 CJK 段保留），
  * 非 CJK 段整体保留。无分词器时对 CJK 语料的标准做法——让"部署流程配置"这类非连续短语也能命中。 */
 export function expandQueryTerms(keyword: string): string[] {

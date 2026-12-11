@@ -39,11 +39,11 @@ import {
 } from '../tools/workspace-gate.ts'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, VIEW_BEHIND_CODES, conflictModelActions, isViewRewrittenAfterFailure, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
-  type ApplyEditOp, type DraftPlanOp, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
+  type ApplyEditOp, type DraftPlanOp, type DreamDraftRef, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
 } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
 import { createCommandJobs, type CommandJobs } from './command-jobs.ts'
-import { generateDraft } from './model-draft.ts'
+import { generateDraft, type DraftRecord } from './model-draft.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
@@ -67,8 +67,8 @@ import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
 import { readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, DREAMS_ALL_KEY, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
 import type { DreamsRunResult } from '../tools/dreams-run.ts'
-import { adoptReviewDraft, dismissReviewDraft, listReviewSessions, type SessionReviewDeps } from '../tools/dreams-review.ts'
-import { adoptDrillProposal, dismissDrillProposal } from '../tools/dreams-drill.ts'
+import { adoptReviewDraft, dismissReviewDraft, draftOf, listReviewSessions, type SessionReviewDeps } from '../tools/dreams-review.ts'
+import { adoptDrillProposal, dismissDrillProposal, proposalOf } from '../tools/dreams-drill.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { readDreamsReport } from './dreams-report.ts'
 
@@ -274,7 +274,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
   // 记忆详情：只读、打开时现取，和借来的会话无关，不受体检开关影响
   if (command.cmd === 'memory-detail') {
-    const detail = await readMemoryDetail(deps.store, command.layer, command.memoryId)
+    const undo = { decisions: deps.decisions, snapshots: deps.snapshots, now: deps.now?.() ?? Date.now() }
+    const detail = await readMemoryDetail(deps.store, command.layer, command.memoryId, undo)
     if (typeof detail === 'string') return centerMissFail(command.cmd, detail, command.memoryId)
     return { ok: true, cmd: command.cmd, detail }
   }
@@ -337,7 +338,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if ('decisionId' in command && CLAIMED_COMMANDS.has(command.cmd)) {
     // 两个标签页或两个宿主进程同时处理同一条（提升与留在本项目）：只让一条执行，另一条什么都不动
     const claimed = await deps.decisions.withClaim(command.decisionId, () => dispatch(deps, command, gov, exec, now, grants))
-    result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待决项 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
+    result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待处理发现 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
   } else if (SECTION_COMMANDS.has(command.cmd)) {
     result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now, grants))
   } else if (command.cmd === 'raise-conflict') {
@@ -362,6 +363,43 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   // 卡片版本对不上、或要动的已经不在：界面落后于磁盘（多半是外面改过文件，视图没有文件监听），重写一次让界面换成现状
   else if (!result.ok && VIEW_BEHIND_CODES.has(result.code)) await deps.views.request()
   return result
+}
+
+/** 稿此刻在条目上的样子（draftOf、proposalOf 的非 ok 结果）对应的 draft-edit 错误码。 */
+const DREAM_DRAFT_CODES: Record<'failed' | 'gone' | 'stale', GuiErrorCode> = { failed: 'failed', gone: 'not-found', stale: 'stale' }
+/** 同上几种的原话：界面对 not-found、stale 有自己的说法，原话给模型读到时看。 */
+const DREAM_DRAFT_DETAILS: Record<'failed' | 'gone' | 'stale', string> = {
+  failed: '这份稿读不出或内容不完整，没有交给模型',
+  gone: '这份稿或它所在的运行记录已经不在，没有交给模型',
+  stale: '这份稿已经处理过，或所在的运行整次撤销了，没有交给模型',
+}
+
+/**
+ * draft-edit 改梦境的一份稿时交给模型的「原记忆」，取账本里存的那份（只读、不占条目）。
+ * 新建稿：名称、摘要、标签、正文都取稿；细化稿：名称、标签取目标，正文取稿，摘要取稿（稿没带时取目标）。hasSummary：采纳时写不写摘要。
+ * 补证稿、补回稿没有可改的稿，回 invalid-args；细化的目标不在用回 not-found（目标改没改等采纳时照现有判定）。
+ */
+async function dreamDraftOriginal(
+  ref: DreamDraftRef, deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>,
+): Promise<{ kind: 'ok'; record: DraftRecord; hasSummary: boolean } | { kind: 'err'; code: GuiErrorCode; detail: string }> {
+  const { decisionId, itemId } = ref
+  if (ref.source !== 'drill') {
+    const found = await draftOf(decisionId, itemId, deps)
+    if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: DREAM_DRAFT_DETAILS[found.kind] }
+    const { draft } = found
+    if (draft.adopt.kind !== 'create') return { kind: 'err', code: 'invalid-args', detail: '补证稿没有可改的内容' }
+    return { kind: 'ok', record: { id: itemId, name: draft.name, summary: draft.summary, tags: draft.tags, content: draft.content }, hasSummary: true }
+  }
+  const found = await proposalOf(decisionId, itemId, deps)
+  if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: DREAM_DRAFT_DETAILS[found.kind] }
+  const { proposal: p } = found
+  if (p.kind !== 'refine') return { kind: 'err', code: 'invalid-args', detail: '补回稿不交给模型改' }
+  const target = (await deps.store.locate(p.basis.memoryId, scopeOfLedger(found.label)))?.record
+  if (target === undefined || target.status !== 'active' || scopeKeyOf(target) !== p.basis.scopeKey) return { kind: 'err', code: 'not-found', detail: `要细化的记忆不在了：${p.basis.memoryId}` }
+  return {
+    kind: 'ok', hasSummary: p.summary !== undefined,
+    record: { id: target.id, name: target.name, tags: target.tags, summary: p.summary ?? target.summary, content: p.content },
+  }
 }
 
 /** 命令的结果已经定了（改指令文件那一句、手动指出的矛盾）：视图重写出错只记一笔，不改变结果。 */
@@ -696,7 +734,7 @@ async function dispatch(
   const openEntryOfKind = async (id: string, kind: ReturnType<typeof kindOf>): Promise<PendingDecision | Err> => {
     const entry = await deps.decisions.get(id)
     if (!entry) return notFound(id)
-    if (kindOf(entry) !== kind) return fail(cmd, 'failed', `待决项 ${id} 不是 ${kind}（${kindOf(entry)}），未做任何改动`)
+    if (kindOf(entry) !== kind) return fail(cmd, 'failed', `待处理发现 ${id} 不是 ${kind}（${kindOf(entry)}），未做任何改动`)
     return entry
   }
   const isErr = (v: unknown): v is Err => typeof v === 'object' && v !== null && 'ok' in v && v.ok === false
@@ -732,7 +770,7 @@ async function dispatch(
     if (entry === undefined) return refuse(notFound(decisionId))
     const shape = conflictShape(entry)
     // 「重要、等你定」不写建议，只能补充要求
-    if (shape === undefined || isHeld(entry)) return refuse(fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`))
+    if (shape === undefined || isHeld(entry)) return refuse(fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是冲突，补不了建议`))
     // 同裁决、采纳的定位口径：按条目记下的副本读（作用域加 id），会话所在项目不能替代成员作用域；写入时按同一口径重读核对。
     // 成员身份定位不了的旧条目不读成员，要先重新体检
     const copies = entryCopies(entry)
@@ -858,7 +896,7 @@ async function dispatch(
         return open.id
       })
     })
-    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待决项 ${open.id} 正在被另一次操作处理，未做任何改动`)
+    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待处理发现 ${open.id} 正在被另一次操作处理，未做任何改动`)
   }
   const isProjectMemory = (r: MemoryRecord) => r.status === 'active' && r.scope === 'workspace'
   const isCandidate = (r: MemoryRecord) => isProjectMemory(r) && r.globalCandidate === true
@@ -932,9 +970,9 @@ async function dispatch(
       const entry = await deps.decisions.get(decisionId)
       if (entry === undefined) return notFound(decisionId)
       const paired = await deps.decisions.withPairClaim(entry, () => planClaimed(entry, planOf(entry), allowCrossWorkspace))
-      return paired.isClaimed ? paired.value : fail(cmd, 'claimed', `待决项 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动`)
+      return paired.isClaimed ? paired.value : fail(cmd, 'claimed', `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动`)
     })
-    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待决项 ${decisionId} 正在被另一次操作处理，未做任何改动`)
+    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待处理发现 ${decisionId} 正在被另一次操作处理，未做任何改动`)
   }
 
   /**
@@ -973,7 +1011,7 @@ async function dispatch(
       ? plan.ops.length === 1 && edit?.kind === 'edit' && keeper === records[0]
       : edit?.kind === 'edit' && keeper !== undefined && loser !== undefined && records[mergeKeeperIndex(records as [MemoryRecord, MemoryRecord])] === keeper
     if (!isShaped || edit?.kind !== 'edit' || keeper === undefined) {
-      return fail(cmd, 'invalid-args', isRewrite ? `待决项 ${entry.id} 的改写方案不是这条记忆的一条改写，未做任何改动` : `待决项 ${entry.id} 的融合方案不是保留方一条改写加另一条删除，未做任何改动`)
+      return fail(cmd, 'invalid-args', isRewrite ? `待处理发现 ${entry.id} 的改写方案不是这条记忆的一条改写，未做任何改动` : `待处理发现 ${entry.id} 的融合方案不是保留方一条改写加另一条删除，未做任何改动`)
     }
     const { rejected } = gateRecords(records, gov, allowCrossWorkspace)
     if (rejected.length > 0) return fail(cmd, 'cross-workspace', crossWorkspaceNote(rejected, []), rejected)
@@ -1040,7 +1078,7 @@ async function dispatch(
         fingerprint: conflictFingerprint(entry.memoryIds.map(id => written.get(id)!), baseline),
         memberScanFingerprints: memberScanFingerprints(entry.memoryIds.map(id => written.get(id)!)),
       }, now)
-      if (!isSettled) throw new Error(`待决项 ${entry.id} 已不在待处理，这次${plan.action === 'rewrite' ? '改写' : '融合'}没有记上`)
+      if (!isSettled) throw new Error(`待处理发现 ${entry.id} 已在别处处理，这次${plan.action === 'rewrite' ? '改写' : '融合'}没有记上`)
       // 回执已经在冲突条目上：临时的整理记录不再留
       await deps.decisions.remove(runId).catch(() => {})
       for (const w of writes.filter(w => w.op === 'forget')) {
@@ -1093,19 +1131,19 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (command.keep !== undefined) {
         if (entry === undefined) return fail(cmd, 'stale', '这张卡已经处理过或不在了，未做任何改动')
-        if (kindOf(entry) !== 'global-default') return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是「几个项目另有规定」卡，不收保留，未做任何改动`)
+        if (kindOf(entry) !== 'global-default') return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是「几个项目另有规定」卡，不收保留，未做任何改动`)
       }
       if (entry === undefined) return notFound(command.decisionId)
       if (kindOf(entry) === 'global-default') {
         // 这种卡只有「保留」一种处理：不进冲突裁决
         if (command.keep === undefined || command.verdict !== 'dismiss' || command.current !== undefined || command.suggestionId !== undefined) {
-          return fail(cmd, 'invalid-args', `待决项 ${entry.id} 只能保留，未做任何改动`)
+          return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 只能保留，未做任何改动`)
         }
         const kept = await deps.decisions.keepGlobalDefault(entry.id, command.keep, memoryId => locateCopy(deps.store, memoryId, { kind: 'global' }), now, message => deps.log?.warn(`[plastic-memory] ${message}`))
         switch (kept.kind) {
           case 'kept': return { ok: true, cmd, decisionId: entry.id, keepId: kept.keepId }
           case 'stale': return fail(cmd, 'stale', '这张卡或这条全局记忆刚变过，未做任何改动')
-          case 'claimed': return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，未做任何改动`)
+          case 'claimed': return fail(cmd, 'claimed', `待处理发现 ${entry.id} 正在被另一次操作处理，未做任何改动`)
           case 'lock-unavailable': return fail(cmd, 'lock-unavailable', '写锁此刻不可用，未做任何改动')
         }
       }
@@ -1121,14 +1159,14 @@ async function dispatch(
       const shape = conflictShape(entry)
       const { proposal } = command
       // 「重要、等你定」上没有处理建议，只收按要求生成的方案
-      if (shape === undefined || (proposal === undefined && isHeld(entry))) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没有可采纳的建议`)
+      if (shape === undefined || (proposal === undefined && isHeld(entry))) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是冲突，没有可采纳的建议`)
       // 改指令文件里的一句只走确认凭据（prepare-rule-edit、apply-rule-edit），这里不执行
       if (proposal?.action === 'edit-rule' || (proposal === undefined && entry.suggestion !== undefined && entry.suggestion.id === command.suggestionId && entry.suggestion.action === 'edit-rule')) {
         return fail(cmd, 'invalid-args', '改指令文件里的一句要先在卡上确认，未做任何改动')
       }
       if (proposal !== undefined) {
         // 按要求生成的方案由界面带回：先查结论是这条目能交给模型的、操作和结论对得上，落盘时按带回的依据版本核对（认领后、锁内各一次）
-        if (!conflictModelActions(shape, entry.dreamsHold?.fromKind).includes(proposal.action)) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不能按这个结论处理（${proposal.action}），未做任何改动`)
+        if (!conflictModelActions(shape, entry.dreamsHold?.fromKind).includes(proposal.action)) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不能按这个结论处理（${proposal.action}），未做任何改动`)
         if (!isProposalShaped(proposal, entry.memoryIds, shape)) return fail(cmd, 'invalid-args', `处理方案的操作和结论对不上（${proposal.action}），未做任何改动`)
         const verdict = verdictOfAction(proposal.action)
         if (verdict === undefined) {
@@ -1471,21 +1509,34 @@ async function dispatch(
     }
 
     case 'draft-edit': {
-      const refs = command.memories
-      const absorbs = command.absorbs ?? []
-      if (refs.length === 2 && refs[0].memoryId === refs[1]!.memoryId) return fail(cmd, 'invalid-args', `要合并的两条是同一条记忆：${refs[0].memoryId}`)
-      // 并入的记忆不与要改的重复、和要改的在同一个作用域（同整理所选），定位之后再核对一次
-      const absorbProblem = absorbs.length > 0 ? batchRefsProblem([...refs, ...absorbs]) : undefined
-      if (absorbProblem !== undefined) return fail(cmd, 'invalid-args', absorbProblem)
-      const targets = [...refs, ...absorbs]
-      const records = await Promise.all(targets.map(ref => locate(ref.memoryId, ref.layer)))
-      const gone = targets.filter((_, i) => records[i]?.status !== 'active').map(ref => ref.memoryId)
-      if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
-      if (absorbs.length > 0 && !isOneScope(records.map(r => r!))) return fail(cmd, 'invalid-args', '并入的记忆和要改的不在同一个作用域（全局和项目、或不同项目混在一起）')
-      // 高危密钥的原文不发给模型（并入的记忆也是）；确认存下的疑似密钥同注入，照原文发
-      if (records.some(r => hasCriticalSecret(r!))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动')
-      // 要求、此前的要求、计划和上一稿同样进提示词；上一稿是模型回的原样，不遮，命中高危就整次不发
       const { previous, planNote } = command
+      let originals: DraftRecord[]
+      let absorbed: DraftRecord[] = []
+      let dream: { hasSummary: boolean } | undefined
+      if (command.dreamDraft !== undefined) {
+        const found = await dreamDraftOriginal(command.dreamDraft, deps)
+        if (found.kind === 'err') return fail(cmd, found.code, found.detail)
+        originals = [found.record]
+        dream = { hasSummary: found.hasSummary }
+      } else {
+        const refs = command.memories!
+        const absorbs = command.absorbs ?? []
+        if (refs.length === 2 && refs[0].memoryId === refs[1]!.memoryId) return fail(cmd, 'invalid-args', `要合并的两条是同一条记忆：${refs[0].memoryId}`)
+        // 并入的记忆不与要改的重复、和要改的在同一个作用域（同整理所选），定位之后再核对一次
+        const absorbProblem = absorbs.length > 0 ? batchRefsProblem([...refs, ...absorbs]) : undefined
+        if (absorbProblem !== undefined) return fail(cmd, 'invalid-args', absorbProblem)
+        const targets = [...refs, ...absorbs]
+        const records = await Promise.all(targets.map(ref => locate(ref.memoryId, ref.layer)))
+        const gone = targets.filter((_, i) => records[i]?.status !== 'active').map(ref => ref.memoryId)
+        if (gone.length > 0) return behind('not-found', gone, `不存在或已处理：${gone.join('、')}`)
+        if (absorbs.length > 0 && !isOneScope(records.map(r => r!))) return fail(cmd, 'invalid-args', '并入的记忆和要改的不在同一个作用域（全局和项目、或不同项目混在一起）')
+        const located = records.map(rec => rec!)
+        originals = located.slice(0, refs.length)
+        absorbed = located.slice(refs.length)
+      }
+      // 高危密钥的原文不发给模型（并入的记忆、梦境的稿也是）；确认存下的疑似密钥同注入，照原文发
+      if ([...originals, ...absorbed].some(r => hasCriticalSecret(r))) return fail(cmd, 'has-secret', '含密钥的记忆不发给模型。未做任何改动')
+      // 要求、此前的要求、计划和上一稿同样进提示词；上一稿是模型回的原样，不遮，命中高危就整次不发
       const asked = [
         command.request ?? '', ...(command.priorRequests ?? []),
         ...(planNote !== undefined ? [planNote.reason, planNote.question?.text ?? '', planNote.question?.placeholder ?? '', planNote.answer ?? ''] : []),
@@ -1495,12 +1546,11 @@ async function dispatch(
       const llm = deps.host.llmOf(exec)
       if (llm === null) return fail(cmd, 'llm-unavailable', '借用的会话拿不到模型')
       const { adviceType, request, priorRequests } = command
-      const located = records.map(rec => rec!)
-      const r = await generateDraft({
-        adviceType, records: located.slice(0, refs.length), absorbed: located.slice(refs.length), request, priorRequests, planNote, previous,
-      }, llm)
+      const r = await generateDraft({ adviceType, records: originals, absorbed, request, priorRequests, planNote, previous }, llm)
       if (!r.ok) return fail(cmd, r.code, r.detail)
-      return { ok: true, cmd, draft: r.draft, ...(llm.model !== undefined ? { model: llm.model } : {}) }
+      // 梦境的稿只回采纳时会写的字段：名称、标签采纳时不写；细化稿不带摘要时也不写摘要，回空串
+      const draft = dream === undefined ? r.draft : { content: r.draft.content, summary: dream.hasSummary ? r.draft.summary : '' }
+      return { ok: true, cmd, draft, ...(llm.model !== undefined ? { model: llm.model } : {}) }
     }
 
     case 'plan-edits': {
@@ -1719,14 +1769,14 @@ async function dispatch(
         now: () => deps.now?.() ?? Date.now(), ...(deps.log !== undefined ? { log: deps.log } : {}),
       }
       const results: NonNullable<Ok['reviewDrafts']> = []
-      for (const { decisionId, itemId, source } of command.items) {
+      for (const { decisionId, itemId, source, revised } of command.items) {
         const isDrill = source === 'drill'
         try {
           if (command.action === 'dismiss') {
             results.push({ decisionId, itemId, outcome: await (isDrill ? dismissDrillProposal : dismissReviewDraft)(decisionId, itemId, draftDeps) })
             continue
           }
-          const r = await (isDrill ? adoptDrillProposal : adoptReviewDraft)(decisionId, itemId, draftDeps)
+          const r = await (isDrill ? adoptDrillProposal : adoptReviewDraft)(decisionId, itemId, draftDeps, revised)
           results.push(r.kind === 'adopted' ? { decisionId, itemId, outcome: 'adopted', memoryId: r.memoryId, receiptOp: r.receiptOp } : { decisionId, itemId, outcome: r.kind })
         } catch (error) {
           deps.log?.warn(`[plastic-memory] 稿 ${decisionId}/${itemId} 没处理成`, error)
@@ -1796,7 +1846,7 @@ async function dispatch(
       const { entry, shape, generated, written } = r
       const model = r.model !== undefined ? { model: r.model } : {}
       if (written === 'gone') return notFound(entry.id)
-      if (written === 'claimed') return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
+      if (written === 'claimed') return fail(cmd, 'claimed', `待处理发现 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
       if (written === 'stale') return behind('stale', entry.memoryIds, `${shape === 'vertical' ? '这条记忆' : '这两条'}刚被改过，界面已换成最新内容；这次生成的建议没有写入`)
       // 别处已写下当前依据的建议：这一份丢弃，卡上显示那一份。模型判断不了哪条对也算答了：原因已记在条目上，视图带出
       if (written === 'has-current' || generated.ok || generated.cause.kind === 'undecided') return { ok: true, cmd, decisionId: entry.id, ...model }
@@ -1857,9 +1907,9 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (entry === undefined) return notFound(command.decisionId)
       const shape = conflictShape(entry)
-      if (shape === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没法按要求生成处理方案`)
+      if (shape === undefined) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是冲突，没法按要求生成处理方案`)
       const bases: readonly { updatedAt: number; digest: string }[] = command.bases
-      if (bases.length !== entry.memoryIds.length) return fail(cmd, 'invalid-args', `卡片版本给了 ${bases.length} 条，待决项 ${entry.id} 涉及 ${entry.memoryIds.length} 条记忆`)
+      if (bases.length !== entry.memoryIds.length) return fail(cmd, 'invalid-args', `卡片版本给了 ${bases.length} 条，待处理发现 ${entry.id} 涉及 ${entry.memoryIds.length} 条记忆`)
       // 同裁决的定位口径：按条目记下的副本读；生成完按同一口径重读核对
       const copies = entryCopies(entry)
       if (copies.kind !== 'copies') return fail(cmd, 'stale', UNLOCATED_TEXT)
@@ -1922,7 +1972,7 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (entry === undefined) return notFound(command.decisionId)
       if (revision === undefined || await deps.decisions.revision(command.decisionId) !== revision) return behind('stale', entry.memoryIds, '卡片刚有变化，界面已换成最新内容。没有修改')
-      if (entry.kind !== 'rule-conflict' || entry.baselineTarget === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是挂在指令文件某一句上的冲突`)
+      if (entry.kind !== 'rule-conflict' || entry.baselineTarget === undefined) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是挂在指令文件某一句上的冲突`)
       const { proposal } = command
       let source: RuleEditSource
       let ruleEdit: { beforeLine: string; replacement: string; headings: readonly string[] }
@@ -1966,7 +2016,7 @@ async function dispatch(
         case 'applied': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'applied', operationId: r.operationId, fileName, source } }
         case 'rolled-back': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'rolled-back', fileName, source } }
         case 'written-unrecorded': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'written-unrecorded', fileName, beforeLine: r.beforeLine, source } }
-        case 'claimed': return fail(cmd, 'claimed', `待决项 ${grant.decisionId} 正在被另一次操作处理，没有修改`)
+        case 'claimed': return fail(cmd, 'claimed', `待处理发现 ${grant.decisionId} 正在被另一次操作处理，没有修改`)
         case 'lock-unavailable': return fail(cmd, 'lock-unavailable', '写锁此刻不可用，没有修改指令文件')
         case 'write-failed': return { ...fail(cmd, 'write-failed', '那一行没能写进去，文件保持原样'), writeFailure: r.reason }
         case 'stale': return behind('stale', [], '这一句、这条记忆或这张卡在确认之后有变化。没有修改')

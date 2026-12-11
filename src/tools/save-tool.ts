@@ -19,7 +19,7 @@ const WHOLE_WRITE = 'create 和整条 update 必填；用 edits 时不传就保�
 const SUBAGENT_RULES = `子 agent 会话里：能新建当前场景里的 knowledge、project 两类，能更新本子会话存下、还没被接受的记录；project 只记观察到的项目状态，不记决定和目标。每个子会话新建有上限（默认 ${SUBAGENT_MAX_SAVES_DEFAULT} 条，可在配置 subagent.maxSavesPerSession 改）。存下的记录是待确认，不进主会话注入；存完在回复里报出 id 和摘要，由委派方决定接受、改写或丢弃。被重复检查拦下时，在回复里向委派方说明并带上已有那条的 id；内容有疑似密钥时，改写成不含密钥的指针再存。发现和指令文件矛盾时报给委派方，指令文件由主会话处理。supersedes、force、allowSecret 只供主会话用。`
 
 /** topic 参数的说明：参数表里登记成可选字符串，不必填。 */
-export const SAVE_TOPIC_DESCRIPTION = `这条记忆归哪个主题，填主题名。和现有主题（含曾用名）同名就归进去，比较时去掉首尾空白、不分大小写；没有就新建这个主题。新建和 update 都能带：update 带它就把这条挪到该主题。只改主题时，action=update 只传 id、sourceMode 和 topic，不用填 change，记忆内容不动。主题名最多 ${TOPIC_NAME_MAX} 个字，不含换行、顿号、逗号，不以 # 开头。主题数到上限或名字不能用时照常保存，结果里说明原因并列出名字最相近的现有主题。`
+export const SAVE_TOPIC_DESCRIPTION = `这条记忆归哪个主题，填主题名：开头主题目录、memory_search 结果里显示的主题名都可以原样填，memory_search 的 topic 传 * 能列出全部主题。和现有主题的名字、显示名或曾用名相同就归进去，比较时去掉首尾空白、不分大小写；没有就新建这个主题。新建和 update 都能带：update 带它就把这条挪到该主题。只改主题时，action=update 只传 id、sourceMode 和 topic，不用填 change，记忆内容不动。主题名最多 ${TOPIC_NAME_MAX} 个字，不含换行、顿号、逗号，不以 # 开头。主题数到上限或名字不能用时照常保存，结果里说明原因并列出名字最相近的现有主题。`
 
 /** messageRef 参数的说明：参数表里登记成可选字符串，不必填。 */
 export const SAVE_MESSAGE_REF_DESCRIPTION = '这条记忆提炼自哪条过往原话：填原话检索结果里给的消息引用（会话 id#序号）。插件把那条原话所在的一轮记成这条记忆的又一个出处，以后用 memory_source 能回到那里。新建、改内容的 update、补证都能带；只给已有记忆补上原话出处、内容不动时，用 change=corroborate。内容来自同一轮的几条消息时，填最后一条。'

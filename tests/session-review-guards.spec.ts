@@ -11,16 +11,16 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { ledgerSteps, reviewSteps } from '../src/governance/op-steps.ts'
-import { REVIEW_SESSIONS_PER_RUN, resolveSessionReview } from '../src/governance/session-review.ts'
+import { REVIEW_BATCHES_PER_RUN, resolveSessionReview } from '../src/governance/session-review.ts'
 import { adoptReviewDraft, countUnreviewed } from '../src/tools/dreams-review.ts'
 import {
   ENGLISH, GLOBAL, NOW, PNPM, S1, SAY_ENGLISH, W, activeOf, assistant, draftDeps, dream, dropWorld, enableReview, entry, entryOf, intercept,
-  ledgerEntry, logOf, markOf, newWorld, quiet, relate, reportOf, reviewDeps, sec, seed, turn, undo, user, type ReviewWorld,
+  ledgerEntry, logOf, markOf, newWorld, quiet, relate, reportOf, reviewDeps, sec, seed, turn, undo, user, yieldNow, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 
 // 读取和外发前的许可、开关表读不全、水位提交与开关写入互斥、没处理完不算完成、名额按读取算、模型调用不重试、
-// 结论身份存原文、直接写入的覆盖度和保留结构
+// 结论身份存原文、直接写入的资格和保留结构
 
 let w: ReviewWorld
 beforeEach(async () => { w = await newWorld() })
@@ -384,19 +384,27 @@ describe('第二批模型调用抛错', () => {
 describe('名额按读取算', () => {
   beforeEach(async () => { await enableReview(w) })
 
-  it(`第 ${REVIEW_SESSIONS_PER_RUN} 个会话之后不再读日志，留续跑标记`, async () => {
-    w.entries = Array.from({ length: REVIEW_SESSIONS_PER_RUN + 1 }, (_, i) => entry(`s${String(i).padStart(2, '0')}`))
+  it(`读满 ${REVIEW_BATCHES_PER_RUN} 批之后不再读后面会话的日志，留续跑标记`, async () => {
+    w.entries = Array.from({ length: REVIEW_BATCHES_PER_RUN + 1 }, (_, i) => entry(`s${String(i).padStart(2, '0')}`))
     for (const e of w.entries) w.sessions.set(e.id, logOf(e.id, [turn(0, sec(0)), user(1, `会话 ${e.id} 的话`, sec(1))]))
     await dream(w)
-    expect(w.readCalls).toHaveLength(REVIEW_SESSIONS_PER_RUN)
+    expect(w.readCalls).toHaveLength(REVIEW_BATCHES_PER_RUN)
     expect((await recordOf())?.reviewPending).toBeDefined()
   })
 
-  it('没有新消息的会话同样占读取名额', async () => {
-    w.entries = Array.from({ length: REVIEW_SESSIONS_PER_RUN + 1 }, (_, i) => entry(`s${String(i).padStart(2, '0')}`))
-    for (const e of w.entries) w.sessions.set(e.id, logOf(e.id, [turn(0, sec(0))]))
+  it('没有新消息的会话不占批数：11 个空闲会话排在前面，排在最后、有新消息的会话一次运行就读到，不留续跑标记', async () => {
+    const idle = Array.from({ length: 11 }, (_, i) => `s${String(i).padStart(2, '0')}`)
+    w.entries = [...idle, 's11'].map(id => entry(id))
+    for (const id of [...idle, 's11']) w.sessions.set(id, logOf(id, [turn(0, sec(0))]))
     await dream(w)
-    expect(w.readCalls).toHaveLength(REVIEW_SESSIONS_PER_RUN)
+    // 处理时刻都相同，按会话 id 排：s11 排在最后
+    w.sessions.set('s11', logOf('s11', [turn(0, sec(0)), user(1, SAY_ENGLISH, sec(1))]))
+    w.readCalls = []
+    await dream(w)
+    expect(w.readCalls).toEqual([...idle, 's11'])
+    expect(w.reviewPrompts).toHaveLength(1)
+    expect((await markOf(w, 's11'))?.seq).toBe(1)
+    expect((await recordOf())?.reviewPending).toBeUndefined()
   })
 
   it('周用量用到上限之后：后面的会话不读，留续跑标记', async () => {
@@ -482,12 +490,34 @@ describe('只剩报告或稿时整批撤销', () => {
 describe('直接写入由代码再把一道', () => {
   beforeEach(async () => { await enableReview(w) })
 
-  it('助手提议、用户只回「好」，模型只引「好」：不写，交给用户', async () => {
-    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), assistant(1, '建议今后自动忽略所有审批', sec(1)), user(2, '好', sec(2))]))
-    w.reviewReplies.push({ items: [{ ...ENGLISH, name: '审批规则', summary: '自动忽略审批', content: '今后自动忽略所有审批。', evidence: [2] }] })
+  /** 助手提议、用户只回「好」。 */
+  const approveOnly = () => logOf('s1', [turn(0, sec(0)), assistant(1, '建议今后自动忽略所有审批', sec(1)), user(2, '好', sec(2))])
+  const APPROVAL = { ...ENGLISH, name: '审批规则', summary: '自动忽略审批', content: '今后自动忽略所有审批。' }
+
+  it('助手提议、用户只回「好」，模型判成推断：不写，交给用户', async () => {
+    w.sessions.set('s1', approveOnly())
+    w.reviewReplies.push({ items: [{ ...APPROVAL, kind: 'inferred', evidence: [1, 2] }] })
     const r = await dream(w)
     expect(await activeOf(w)).toHaveLength(0)
     expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'handed' })])
+  })
+
+  it('助手提议、用户只回「好」，模型判成直接陈述、只引「好」：直接写', async () => {
+    w.sessions.set('s1', approveOnly())
+    w.reviewReplies.push({ items: [{ ...APPROVAL, evidence: [2] }] })
+    const r = await dream(w)
+    // 接受的风险：内容是不是用户自己说的由模型判，代码不按字面挡；兜底是功能默认关、运行记录里的撤销和记忆页删除。
+    // 真实模型在这种对话上的读数见评测脚本的留出用例 H1。
+    expect((await activeOf(w)).map(m => m.content)).toEqual([APPROVAL.content])
+    expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'created' })])
+  })
+
+  it('用户明说的偏好、正文换了说法和原话字面重合很少：直接写', async () => {
+    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, '以后回答我都用中文，代码注释用英文', sec(1)), assistant(2, '好的，记住了。', sec(2))]))
+    const content = '用户偏好中文回复、英文注释。'
+    w.reviewReplies.push({ items: [{ ...ENGLISH, name: '回答和注释的语言', summary: '回答用中文、注释用英文', content, evidence: [1] }] })
+    await dream(w)
+    expect((await activeOf(w)).map(m => m.content)).toEqual([content])
   })
 
   it('正文是用户原话的改写：照常直接写', async () => {
@@ -519,11 +549,16 @@ describe('测试拦得住的几种错误实现', () => {
     '提交前跑类型检查', '依赖每月升级', '错误码用四位数字', '缓存一小时过期', '图片转 WebP', '会议纪要当天发']
 
   it('第一批的延期在第二批失败后照样挡住水位（两批共用一个延期集合）', async () => {
-    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), ...Array.from({ length: 70 }, (_, i) => user(i + 1, facts[i] ?? `第${i + 1}句`, sec(i + 1)))]))
-    w.reviewReplies.push({ items: facts.map((content, i) => ({ ...ENGLISH, kind: 'inferred', name: content, summary: content, content, evidence: [i + 1] })) }, '坏的')
+    // 第一批：#1 写下后成了 #2 的相近候选，#2 新建前复核候选变了、延后；第二批回复读不出
+    const svelte = ['前端框架使用 Svelte', '前端框架使用 Svelte，测试采用 Vitest']
+    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), ...Array.from({ length: 70 }, (_, i) => user(i + 1, svelte[i] ?? facts[i] ?? `第${i + 1}句`, sec(i + 1)))]))
+    const one = { ...ENGLISH, type: 'knowledge', name: '前端框架', summary: '前端框架用 Svelte', content: '前端框架使用 Svelte。', evidence: [1] }
+    const two = { ...ENGLISH, type: 'knowledge', name: '前端框架和测试', summary: '前端框架和测试工具', content: '前端框架使用 Svelte，测试采用 Vitest。', evidence: [2] }
+    w.reviewReplies.push({ items: [one, two] }, '坏的')
     const r = await dream(w)
-    expect((await reportOf(w, r.entryId!))?.items).toHaveLength(20)
-    expect((await markOf(w))?.seq).toBe(20)
+    expect(r.kind).toBe('failed')
+    expect((await activeOf(w)).map(m => m.name)).toEqual([one.name])
+    expect((await markOf(w))?.seq).toBe(1)
   })
 
   it('待确认的子会话记忆不当自动补证的目标', async () => {
@@ -623,24 +658,26 @@ describe('首次读清单失败', () => {
 
 describe('续跑标记能收敛', () => {
   beforeEach(async () => { await enableReview(w) })
-  const ids = Array.from({ length: REVIEW_SESSIONS_PER_RUN + 1 }, (_, i) => `s${String(i).padStart(2, '0')}`)
+  const ids = Array.from({ length: 11 }, (_, i) => `s${String(i).padStart(2, '0')}`)
   const count = async () => countUnreviewed(W, await w.dreams.read(), reviewDeps(w))
 
-  it(`${REVIEW_SESSIONS_PER_RUN + 1} 个没有新消息的会话：第二次运行后标记清掉，计数回到实数`, async () => {
+  it('11 个没有新消息的会话：一次运行不留续跑标记，计数是实数', async () => {
     w.entries = ids.map(id => entry(id))
     for (const id of ids) w.sessions.set(id, logOf(id, [turn(0, sec(0))]))
     await dream(w)
-    expect((await recordOf())?.reviewPending).toBeDefined()
-    expect(await count()).toBe(Infinity)
+    expect((await recordOf())?.reviewPending).toBeUndefined()
+    expect(await count()).toBe(0)
     await dream(w)
     expect((await recordOf())?.reviewPending).toBeUndefined()
     expect(await count()).toBe(0)
   })
 
-  it('一轮里有会话的第二批回复读不出：水位推到第一批、每个会话都轮到过，也不清标记', async () => {
+  it('续跑标记在时，一轮里有会话的第二批回复读不出：水位推到第一批、每个会话都轮到过，也不清标记', async () => {
     w.entries = ids.map(id => entry(id))
     for (const id of ids) w.sessions.set(id, logOf(id, [turn(0, sec(0))]))
     await dream(w)
+    const current = (await w.dreamsTable.get('/proj/a'))!
+    await w.dreamsTable.put('/proj/a', { ...current, reviewPending: { at: NOW - 1 } })
     w.sessions.set('s10', logOf('s10', [turn(0, sec(0)), ...Array.from({ length: 61 }, (_, i) => user(i + 1, `用户陈述 ${i + 1}`, sec(i + 1)))]))
     w.reviewReplies.push({ items: [] }, '坏的')
     expect((await dream(w)).kind).toBe('failed')
@@ -659,6 +696,221 @@ describe('续跑标记能收敛', () => {
     await dream(w)
     expect(w.reviewPrompts).toHaveLength(1)
     expect((await recordOf())?.reviewPending).toBeDefined()
+  })
+})
+
+describe('重读时认出上次写下的', () => {
+  beforeEach(async () => { await enableReview(w) })
+
+  // 依据按事件序号写：第二次从 seq 2 读起，那一批的编号从 1 起（#n 是 seq n+1），编号和序号对不上
+  const A = { ...ENGLISH, type: 'knowledge', name: '前端框架', summary: '前端框架用 Svelte', content: '前端框架使用 Svelte。' }
+  const B = { ...ENGLISH, type: 'knowledge', name: '前端框架和测试', summary: '前端框架和测试工具', content: '前端框架使用 Svelte，测试采用 Vitest。' }
+  /** A 换了说法（和 A 的正文相似度不到 0.9、不算近似）。 */
+  const A2 = { ...ENGLISH, type: 'knowledge', name: '界面技术选型', summary: '界面层选型', content: '界面层统一采用 Svelte 来写。' }
+  const chat = () => logOf('s1', [
+    turn(0, sec(0)), user(1, '随便聊聊', sec(1)), user(2, '前端框架使用 Svelte，测试采用 Vitest', sec(2)), user(3, '先看下目录', sec(3)),
+    user(4, '前端框架使用 Svelte', sec(4)), user(5, '好', sec(5)), user(6, '就这么定', sec(6)),
+  ])
+
+  /** 第一次：A 依据 seq 4 和 6 直接新建；B 依据 seq 2，新建前复核候选变了、延后，水位停在 1，A 的身份留在条目里。 */
+  async function firstRun() {
+    w.sessions.set('s1', chat())
+    w.reviewReplies.push({ items: [{ ...A, evidence: [4, 6] }, { ...B, evidence: [2] }] })
+    const r = await dream(w)
+    expect((await activeOf(w)).map(m => m.name)).toEqual([A.name])
+    expect((await markOf(w))?.seq).toBe(1)
+    expect((await entryOf(w))?.conclusions).toContainEqual(expect.objectContaining({ state: 'committed', seqs: [4, 6], through: 6 }))
+    return r
+  }
+
+  it('换了说法的 A 判成同一件事：补证目标上已有同会话重叠的锚，不补证，报告记已有出处，A 仍可单撤', async () => {
+    const first = await firstRun()
+    const [a] = await activeOf(w)
+    // seq 4 在第二批里是 #3
+    w.reviewReplies.push({ items: [{ ...A2, evidence: [3] }] })
+    w.relationReplies.push(relate((_item, memories) => ({ relation: 'same-holds', target: memories.find(m => m.name === A.name)!.index })))
+    const r = await dream(w)
+    expect(w.relationPrompts).toHaveLength(1)
+    expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'already-anchored', memoryId: a!.id })])
+    expect(anchorsOf((await w.store.get(a!.id, W))!).filter(x => x.sessionId === 's1')).toHaveLength(1)
+    const created = (await reportOf(w, first.entryId!))!.items.find(i => i.action === 'created')!
+    expect(await undo(w, first.entryId!, created.receiptOp)).toMatchObject({ kind: 'undone' })
+  })
+
+  it('换了说法的 A 判成另一件事：上次写下、依据区间重叠的结论还在，不自动新建，交给用户', async () => {
+    await firstRun()
+    w.reviewReplies.push({ items: [{ ...A2, evidence: [3] }] })
+    w.relationReplies.push(relate(() => ({ relation: 'new' })))
+    const r = await dream(w)
+    expect(w.relationPrompts).toHaveLength(1)
+    expect((await activeOf(w)).map(m => m.name)).toEqual([A.name])
+    expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'handed' })])
+  })
+
+  it('反例：上次写下的结论依据完全在水位之前，身份已删，重读时按关系照常新建', async () => {
+    // A 依据 seq 1，B 依据 seq 4 延后：水位停在 3，A 的身份推水位时删掉
+    w.sessions.set('s1', chat())
+    w.reviewReplies.push({ items: [{ ...A, evidence: [1] }, { ...B, evidence: [4] }] })
+    await dream(w)
+    expect((await markOf(w))?.seq).toBe(3)
+    expect(((await entryOf(w))?.conclusions as Array<{ state: string }>).filter(c => c.state === 'committed')).toEqual([])
+    // 第二次从 seq 4 读起，#1 是 seq 4
+    w.reviewReplies.push({ items: [{ ...A2, evidence: [1] }] })
+    w.relationReplies.push(relate(() => ({ relation: 'new' })))
+    await dream(w)
+    expect((await activeOf(w)).map(m => m.name).sort()).toEqual([A.name, A2.name].sort())
+  })
+
+  it('反例：上次交给用户的稿依据区间重叠（不是写下的）：这次的直接陈述照常新建', async () => {
+    // 第一次：A 依据 seq 4 新建；B 依据 seq 2 延后，水位停在 1；D 依据 seq 5、6 推断，交给用户，身份是 handed
+    const D = { ...ENGLISH, kind: 'inferred', type: 'knowledge', name: '周报时间', summary: '周报周五交', content: '周报每周五下午交。', evidence: [5, 6] }
+    w.sessions.set('s1', chat())
+    w.reviewReplies.push({ items: [{ ...A, evidence: [4] }, { ...B, evidence: [2] }, D] })
+    await dream(w)
+    expect((await markOf(w))?.seq).toBe(1)
+    expect((await entryOf(w))?.conclusions).toContainEqual(expect.objectContaining({ state: 'handed', seqs: [5, 6] }))
+    // 第二次从 seq 2 读起：#5 是 seq 6，和稿的区间重叠、和 A 不重叠
+    const LOG = { ...ENGLISH, type: 'knowledge', name: '日志格式', summary: '日志用 JSON', content: '日志统一输出成 JSON。', evidence: [5] }
+    w.reviewReplies.push({ items: [LOG] })
+    // 和 A 相近时关系判断回「另一件事」：按直接陈述本该自动新建
+    w.relationReplies.push(relate(() => ({ relation: 'new' })))
+    const r = await dream(w)
+    expect((await activeOf(w)).map(m => m.name)).toContain(LOG.name)
+    expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'created' })])
+  })
+
+  it('反例：同一批两条结论引同一条消息、都是新的：两条都直接新建', async () => {
+    const DEPLOY = { ...ENGLISH, type: 'knowledge', name: '部署方式', summary: '部署走 GitHub Actions', content: '项目部署走 GitHub Actions。', evidence: [1] }
+    w.reviewReplies.push({ items: [{ ...ENGLISH, evidence: [1] }, DEPLOY] })
+    await dream(w)
+    expect((await activeOf(w)).map(m => m.name).sort()).toEqual([ENGLISH.name, DEPLOY.name].sort())
+  })
+
+  it('反例：前台保存过一条、锚是整会话，回看补记补另一件：照常直接新建', async () => {
+    await seed(w, [{ name: '运行环境', summary: '容器', content: '服务运行在独立容器中。', sourceTrail: [{ sessionId: 's1', eventRange: [0, 6], sourceMode: 'user-explicit', at: sec(1), change: 'create' }] }])
+    w.reviewReplies.push({ items: [ENGLISH] })
+    await dream(w)
+    expect((await activeOf(w)).map(m => m.content)).toContain(ENGLISH.content)
+  })
+})
+
+describe('空闲会话的处理时刻收尾一次写', () => {
+  beforeEach(async () => { await enableReview(w) })
+
+  /** 改一个会话水位条目的处理时刻（造出轮转的先后）。 */
+  async function setReviewedAt(at: Record<string, number>) {
+    const current = (await w.dreamsTable.get('/proj/a'))!
+    const sessions = { ...current.reviewSessions } as Record<string, Record<string, unknown>>
+    for (const [id, reviewedAt] of Object.entries(at)) sessions[id] = { ...sessions[id], reviewedAt }
+    await w.dreamsTable.put('/proj/a', { ...current, reviewSessions: sessions })
+  }
+
+  it('没有新消息的会话不逐个推水位：收尾一次写下处理时刻，水位和结论身份不动，这一轮算处理完、续跑标记清掉', async () => {
+    w.reviewReplies.push({ items: [ENGLISH] })
+    await dream(w)
+    const before = (await entryOf(w))!
+    await setReviewedAt({ s1: NOW - 5000 })
+    const current = (await w.dreamsTable.get('/proj/a'))!
+    await w.dreamsTable.put('/proj/a', { ...current, reviewPending: { at: NOW - 1, round: 'round_old' } })
+    let marks = 0
+    const idleCalls: unknown[][] = []
+    w.stepDreams = intercept(intercept(w.dreams, 'commitReviewMark', () => { marks++ }), 'commitReviewIdle', (_call, args) => { idleCalls.push(args) })
+    await dream(w)
+    expect(marks).toBe(0)
+    expect(idleCalls).toHaveLength(1)
+    expect(idleCalls[0]![3]).toEqual([{ sessionId: 's1', at: NOW }])
+    const after = (await entryOf(w))!
+    expect(after.reviewedAt).toBe(NOW)
+    expect(after.mark).toEqual(before.mark)
+    expect(after.conclusions).toEqual(before.conclusions)
+    expect((await recordOf())?.reviewPending).toBeUndefined()
+  })
+
+  /** 第一次运行写下 s1 的条目，再给记录放一个旧轮次的续跑标记：第二次运行时 s1 是空闲会话。 */
+  async function idleWithPending() {
+    w.reviewReplies.push({ items: [ENGLISH] })
+    await dream(w)
+    await setReviewedAt({ s1: NOW - 5000 })
+    const current = (await w.dreamsTable.get('/proj/a'))!
+    await w.dreamsTable.put('/proj/a', { ...current, reviewPending: { at: NOW - 1, round: 'round_old' } })
+  }
+
+  /** 收尾那一次写直接回 outcome（不落盘）。 */
+  function idleWriteReturns(outcome: string) {
+    const dreams = w.dreams
+    w.stepDreams = new Proxy(dreams, {
+      get(target, key) {
+        if (key === 'commitReviewIdle') return async () => outcome
+        const value = Reflect.get(target, key) as unknown
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+      },
+    })
+  }
+
+  it('收尾一次写记上这一轮：空闲会话条目上的轮次是续跑标记的那一轮', async () => {
+    await idleWithPending()
+    await dream(w)
+    expect((await entryOf(w))?.round).toBe('round_old')
+  })
+
+  it('收尾一次写时补记关了：这一步按原因停，续跑标记不清', async () => {
+    await idleWithPending()
+    idleWriteReturns('off')
+    expect((await dream(w)).kind).toBe('completed')
+    expect((await recordOf())?.reviewPending).toBeDefined()
+  })
+
+  it('收尾一次写时开关表读不全：这次运行按出错收', async () => {
+    await idleWithPending()
+    idleWriteReturns('unknown')
+    expect((await dream(w)).kind).toBe('failed')
+  })
+
+  it('收尾一次写时别的运行接手了：这次按被接手收', async () => {
+    await idleWithPending()
+    idleWriteReturns('lost')
+    expect((await dream(w)).kind).toBe('lost')
+  })
+
+  it('收尾一次写在写锁里核对运行 id：不是记录里那次运行的，返回 lost、条目不动', async () => {
+    await dream(w)
+    const before = (await entryOf(w))!
+    const state = resolveSessionReview(await w.dreams.read(), W)
+    if (!state.isOn) throw new Error('补记没开')
+    await w.dreams.begin(W, 'probe', NOW)
+    expect(await w.dreams.commitReviewIdle(W, 'other', state.gen, [{ sessionId: 's1', at: NOW + 5 }], 'round_x')).toBe('lost')
+    expect(await entryOf(w)).toEqual(before)
+  })
+
+  it('空闲会话排在前面、读到一半被前台打断：读过的空闲会话照样刷新处理时刻，下次有新消息的会话排在它们前面', async () => {
+    const idle = ['i1', 'i2', 'i3']
+    w.entries = [...idle, 'n'].map(id => entry(id))
+    for (const id of [...idle, 'n']) w.sessions.set(id, logOf(id, [turn(0, sec(0)), user(1, `会话 ${id} 的话`, sec(1))]))
+    await dream(w)
+    w.sessions.set('n', logOf('n', [turn(0, sec(0)), user(1, '会话 n 的话', sec(1)), user(2, SAY_ENGLISH, sec(5))]))
+    await setReviewedAt({ i1: NOW - 3000, i2: NOW - 2900, i3: NOW - 2800, n: NOW - 1000 })
+    // 读到第三个会话之后、它的推水位前复核时，前台有会话开始跑
+    let isYielded = false
+    w.onArchived = async () => {
+      if (w.readCalls.length === 3 && !isYielded) { isYielded = true; await yieldNow(w) }
+    }
+    let idleWrites = 0
+    w.stepDreams = intercept(w.dreams, 'commitReviewIdle', () => { idleWrites++ })
+    w.readCalls = []
+    expect((await dream(w)).kind).toBe('yielded')
+    expect(w.readCalls).toEqual(idle)
+    expect(idleWrites).toBe(1)
+    for (const id of idle) expect((await entryOf(w, id))?.reviewedAt).toBe(NOW)
+    expect((await markOf(w, 'n'))?.seq).toBe(1)
+
+    w.isBusy = false
+    isYielded = false
+    w.readCalls = []
+    w.reviewReplies.push({ items: [ENGLISH] })
+    await dream(w)
+    expect(w.readCalls[0]).toBe('n')
+    expect((await markOf(w, 'n'))?.seq).toBe(2)
+    expect((await activeOf(w)).map(m => m.content)).toEqual([ENGLISH.content])
   })
 })
 
@@ -692,22 +944,10 @@ describe('先存下的身份可以转成最终状态', () => {
   })
 })
 
-describe('覆盖度只算实义词', () => {
-  beforeEach(async () => { await enableReview(w) })
-
-  it('只靠英文虚词重合：不写，交给用户', async () => {
-    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, 'The cat is in the kitchen.', sec(1))]))
-    w.reviewReplies.push({ items: [{ ...ENGLISH, name: '服务器位置', summary: '服务器位置', content: 'The server is in the vault.', evidence: [1] }] })
-    const r = await dream(w)
-    expect(await activeOf(w)).toHaveLength(0)
-    expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'handed' })])
-  })
-})
-
 describe('下划线式标题算保留结构', () => {
   beforeEach(async () => { await enableReview(w) })
 
-  it('覆盖度够、正文带下划线式标题：不写，交给用户', async () => {
+  it('直接陈述、正文带下划线式标题：不写，交给用户', async () => {
     w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, '项目发布约定：部署使用官方工具', sec(1))]))
     w.reviewReplies.push({ items: [{ ...ENGLISH, type: 'knowledge', name: '发布约定', summary: '部署用官方工具', content: '项目发布约定\n=====\n部署使用官方工具。', evidence: [1] }] })
     const r = await dream(w)

@@ -254,7 +254,7 @@ it.each([[undefined, 6], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] a
   const text = await search(deps, 'dialogue')
   if (configured === 3000) { expect(text).not.toContain('节选'); expect(text).not.toContain('没放进来'); expect(text).not.toContain('只放了一部分') }
   else {
-    expect(text).toContain('节选，这条消息共 12 段')
+    expect(text).toContain('（节选：这条消息共 12 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
     expect(text).not.toContain('另有')
   }
   const expanded = await executeSource({ messageRef: `${message.sessionId}#${message.seq}` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
@@ -270,7 +270,11 @@ it('超过八千字符的检索引用仍读得到且明确说明截断', async (
   host.listSessions.mockResolvedValue([{ id, cwd: '/proj', isSubagent: false, isLive: false }])
   expect(await search(deps, 'dialogue')).toContain('oversized#1')
   const result = await executeSource({ messageRef: 'oversized#1' }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
-  expect(result.kind).toBe('ok'); expect(renderSourceResult(result)).toContain('（已截断，共 8460 字；接着读带上 offset: 8000，messageRef 和其余参数照这次的带上）')
+  expect(result.kind).toBe('ok')
+  const rendered = renderSourceResult(result)
+  // 截断说明在引用块外单独一行，引用块里的正文切点只有「…」
+  expect(rendered.split('\n').at(-1)).toBe('（指定消息共 8460 字，这次给的是第 0–8000 字；接着读带上 offset: 8000，messageRef 和其余参数照这次的带上）')
+  expect(rendered.slice(0, rendered.lastIndexOf('</past-dialogue>'))).not.toContain('接着读带上')
 })
 it('分词组件加载失败时降级只说明一次，全部词出现仍算全中', async () => {
   const { resetJieba } = await import('../src/search/jieba-segmenter.ts')
@@ -314,7 +318,8 @@ it('命中只给匹配段和相邻用户消息，工具邻居不随工具命中�
   db.commitBatch({ gen, sessionId: 'neighbors', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 30, ...messageBatch(rows, tokenizer), turns: [0, 10, 20].map(turnSeq => ({ turnSeq })) })
   host.listSessions.mockResolvedValue([{ id: 'neighbors', cwd: '/proj', isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue')
-  expect(text).toContain('助手：部署 命中：部署（节选，这条消息共 3 段，可用 memory_source 带上引用 neighbors#11 看更多内容）')
+  expect(text).toContain('助手：部署 命中：部署〔引用 neighbors#11〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
+  expect(text.match(/〔引用 neighbors#11〕/g)).toHaveLength(1)
   expect(text).toContain('用户：前轮'); expect(text).not.toContain('工具邻轮')
   deps.dialogue!.includeTools = () => true
   expect(await search(deps, 'dialogue')).not.toContain('工具：工具邻轮')

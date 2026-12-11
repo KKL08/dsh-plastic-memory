@@ -1,5 +1,6 @@
 import { anchorsOf, isPendingDelegated, type MemoryRecord } from './record-schema.ts'
 import { isUserInitiator } from './session-log.ts'
+import { injectionText } from './text.ts'
 
 /** 低置信（模型推断）标注，索引行 / 快照 / search 结果共用同一份文案。 */
 export const INFERENCE_NOTE = '（模型推断，未经确认）'
@@ -28,13 +29,8 @@ export function unattendedNote(r: MemoryRecord): string {
   return initiator !== undefined && !isUserInitiator(initiator) ? UNATTENDED_NOTE : ''
 }
 
-/**
- * 用户或模型写的文字（主题名、主题说明，成员行的名称、摘要、标签）进注入前的处理：换行和连着的空白折成一个空格，尖括号换成全角。
- * 折成一行后标题行、代码围栏、行首角色名都落在注入自己写的行中间，不再成结构；尖括号换掉，开闭标签就不成标签。
- */
-export function injectionText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().replace(/[<>]/g, c => (c === '<' ? '＜' : '＞'))
-}
+/** 用户或模型写的文字进注入前的处理（定义在 text.ts，主题索引认显示名也用它）。 */
+export { injectionText }
 
 /**
  * 索引行：MEMORY.md 与注入索引同一个格式器，两处写法保持一致。名称、摘要、标签按 injectionText 折成一行：

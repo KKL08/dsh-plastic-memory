@@ -7,6 +7,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { NOW } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
+import { useRunNowState } from './DreamsControls.tsx'
 import { DreamsTab } from './DreamsTab.tsx'
 import { useDreamsReport } from './report.ts'
 import type { BorrowedSession } from '../gateway.ts'
@@ -96,7 +97,9 @@ function Harness({ scope, session, nav, view, isGovernanceEnabled, refreshKey }:
   refreshKey: string
 }) {
   const report = useDreamsReport(session, scope, refreshKey)
-  return <DreamsTab scope={scope} session={session} nav={nav} checkups={view} isGovernanceEnabled={isGovernanceEnabled} report={report} now={NOW} />
+  // 立即运行的状态同记忆页，放在视图外面
+  const runNow = useRunNowState(session)
+  return <DreamsTab scope={scope} session={session} nav={nav} checkups={view} isGovernanceEnabled={isGovernanceEnabled} report={report} runNow={runNow} now={NOW} />
 }
 
 /**

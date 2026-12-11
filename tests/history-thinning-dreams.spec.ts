@@ -67,7 +67,7 @@ function env() {
     resolveLlm: async () => { throw new Error('这份计划不调模型') },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0 }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep(store), thinHistoryStep({ store, snapshots, historyRetention: () => THINNED, now: () => NOW, log }), afterStep],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), thinHistoryStep({ store, snapshots, historyRetention: () => THINNED, now: () => NOW, log }), afterStep],
     interval: () => () => {}, now: () => NOW, newRunId: () => `run-${++runs}`, log,
   })
   return { store, dreams, run, after }
@@ -100,7 +100,7 @@ describe('记忆梦境的疏化一步没做完', () => {
     expect(record1?.unfinished).toBeUndefined()
     expect(record1?.failure).toBeUndefined()
     expect(record1?.lastResult?.kind).toBe('completed')
-    expect(record1?.lastResult?.skipped).toEqual({ items: [{ step: THIN_HISTORY_STEP, kind: 'step', target: THIN_HISTORY_STEP, reason: 'history-incomplete' }], total: 1 })
+    expect(record1?.lastResult?.skipped).toEqual({ items: [{ step: THIN_HISTORY_STEP, kind: 'step', target: THIN_HISTORY_STEP, reason: 'history-incomplete' }], total: 1, counts: [] })
     await rm(broken)
     const second = await e.run()
     expect(second.kind).toBe('completed')

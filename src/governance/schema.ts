@@ -4,6 +4,7 @@ import { GLOBAL_SCOPE_KEY } from '../scope.ts'
 import { linkIdsSchema, memoryRecordSchema, optionalInstant, sourceAnchorSchema } from '../record-schema.ts'
 import type { IndexPlan } from '../topic-ops.ts'
 import { MODEL_CHANGE_KINDS, PROPOSAL_ACTIONS, PROPOSAL_SOURCES, SUGGESTION_FAILURE_KINDS, SUGGESTION_PARSE_STAGES } from '../contract-codes.ts'
+import { dreamsCauseSchema } from '../gui/contract.ts'
 import { changeOpSchema, changeReceiptSchema, copyKey, fieldPatchSchema, opBasisSchema } from './changeset.ts'
 
 /** 与 mem_ id 同模式（pipeline.ts），不引入 nanoid。 */
@@ -205,6 +206,29 @@ export const dreamsResultSchema = z.object({
 export type DreamsResult = z.infer<typeof dreamsResultSchema>
 
 /**
+ * 记忆梦境一次运行的结局（批次条目上）：state 是 finished 做完、partial 中途停下（开放取值，同运行报告的 state）；
+ * reason 只在 partial 时有，取值同运行结果的停止类（yielded、failed、lost、model-unavailable，开放取值）；at 是结局的时刻；
+ * cause 见 gui/contract.ts dreamsCauseSchema。
+ * 两层 catch：账本一条解析不过就整张读不全，梦境收尾按出错收、报告写没列全；cause 写坏只丢 cause，整个结局写坏只丢结局。
+ */
+const dreamsEndSchema = z.object({
+  state: z.string(),
+  at: z.number(),
+  reason: z.string().optional(),
+  cause: dreamsCauseSchema.optional().catch(undefined),
+}).optional().catch(undefined)
+export type DreamsEnd = NonNullable<z.infer<typeof dreamsEndSchema>>
+
+/**
+ * 记忆梦境的批次条目上经梦境撤销撤成的回执，一条一项：前六项原样取自回执（id 是回执自己的 id，同一个 id 只记一次），at 是撤销的时刻。
+ * 自动回滚撤掉的不记。整个数组一层 catch：有一项写坏就整个丢掉，条目照常读，理由同 dreamsEndSchema。
+ */
+const dreamsUndoneChangesSchema = z.array(
+  changeReceiptSchema.pick({ id: true, op: true, memoryId: true, scopeKey: true, kind: true, group: true }).extend({ at: z.number() }),
+).optional().catch(undefined)
+export type DreamsUndoneChange = NonNullable<z.infer<typeof dreamsUndoneChangesSchema>>[number]
+
+/**
  * 已裁决条目的 verdict。两边都留：keep-both、dismiss（也是超限提醒的「忽略」）、垂直 keep-left；
  * 删一方：横向 keep-left / keep-right、垂直 keep-right（败方见 verdictLoser）；keep-local：提升候选「留在本项目」；
  * promoted：提升候选已提升为全局，snapshotId 是提升前的快照，保留窗口内可撤销；
@@ -337,7 +361,7 @@ export type StoredSuggestion = z.infer<typeof storedSuggestionSchema>
 
 /**
  * 处理建议最近一次没生成成：依据版本（同建议，对不上就不算数）、原因（kind 见 SUGGESTION_FAILURE_KINDS，原话已脱敏；
- * undecided 带模型说明的理由 reason，已按疑似级遮盖；unparseable 带卡在哪一步 stage，见 SUGGESTION_PARSE_STAGES；字段不合要求时带不合的字段名 fields，如 draft.summary），时刻。
+ * undecided 带模型说明的理由 reason，已按疑似级遮盖；unparseable 带卡在哪一步 stage，见 SUGGESTION_PARSE_STAGES；字段不合要求时带不合的字段名 fields，如 summary），时刻。
  */
 export const suggestionFailureSchema = z.object({
   basis: suggestionBasisSchema,
@@ -577,6 +601,10 @@ const pendingDecisionObjectSchema = z.object({
   dreamsReview: dreamsReviewSchema.optional(),
   /** 记忆梦境的批次条目：这次直接处理掉的矛盾，重要的在前，见 dreamsResultSchema。 */
   dreamsResults: z.array(dreamsResultSchema).optional(),
+  /** 记忆梦境的批次条目：这次运行的结局，见 dreamsEndSchema。 */
+  dreamsEnd: dreamsEndSchema,
+  /** 记忆梦境的批次条目：经梦境撤销撤成的回执，见 dreamsUndoneChangesSchema。 */
+  undoneChanges: dreamsUndoneChangesSchema,
   /** 冲突：处理建议最近一次没生成成的原因；生成成功时清掉。 */
   suggestionFailure: suggestionFailureSchema.optional(),
   /** 冲突：体检自己发起的生成对这个冲突指纹试过几次（用户点「补上建议」不计）；指纹变了从头算。 */

@@ -32,6 +32,7 @@ import { isPendingDelegated } from '../record-schema.ts'
 import { UNSORTED_PAGE, UNSORTED_TITLE, resolveTopic, scan, MEMBER_RE, memberKey, memberLine, orderedPages, maskIndexText, memberKeys, memberLines, placeholderIds, readIndex, reconcileIndex, renderProjection, stampOf, withMemberLinesAppended, withMemberText, withStamp, withoutMember, withoutMemberKeys, withoutMemberText, type IndexFiles, type IndexedMemory } from '../topic-index.ts'
 import { applyPlan, ensureTopicPage, insertMembers, isAbout, planForReplay, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan } from '../topic-ops.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR, IndexChangedError, indexFilePath, readIndexFile, readIndexFiles, replaceIndexFile, writeIndexFiles } from './index-store.ts'
+import { removeEmptyTopicPages } from './empty-topics.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { TMP_SUFFIX_RE, isAbandonedTmp, type AbandonedTmpCheck } from './stale-tmp.ts'
 
@@ -1476,7 +1477,7 @@ export class FileTable implements MemoryTable {
       for (let round = 1; round <= INDEX_ROUNDS; round++) {
         const raw = await readIndexFiles(dir)
         const activeIds = await this.indexedIds(dir)
-        if (raw === undefined || activeIds === undefined) return { kind: 'skipped', reason: '这个目录还没有主题索引' }
+        if (raw === undefined || activeIds === undefined) return { kind: 'skipped', code: 'no-index', reason: '这个目录还没有主题索引' }
         // 按遮过密钥的索引定计划：计划里带的改前文字（曾用名、说明、整页）会存进回执
         const before = this.maskIndex(raw)
         const planned = planIndexOp(before, safe, { maxTopics: opts.maxTopics, activeIds, now: this.now() })
@@ -1508,8 +1509,16 @@ export class FileTable implements MemoryTable {
         }
         return { kind: 'applied', op: id, plan }
       }
-      return { kind: 'skipped', reason: '索引文件一直在被改，这一次没做' }
+      return { kind: 'skipped', code: 'index-busy', reason: '索引文件一直在被改，这一次没做' }
     })
+  }
+
+  /** 主题数快到上限时去掉空主题（见 MemoryTable.removeEmptyTopics、removeEmptyTopicPages）：写入段里做，写了就同步派生库。 */
+  async removeEmptyTopics(dir: string, maxTopics: number): Promise<string[] | undefined> {
+    return this.locked(() => removeEmptyTopicPages(dir, maxTopics, {
+      write: (filePath, text) => this.atomicWrite(filePath, text), mask: files => this.maskIndex(files),
+      record: files => this.recordTopicPages(dir, files), log: this.log,
+    }))
   }
 
   /** 把计划在索引上套完：重读、再套一次、写下还没改的页、删掉该删的页，记进派生库。索引文件期间被改过就按新内容重来。 */

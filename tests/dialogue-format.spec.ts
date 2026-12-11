@@ -4,7 +4,7 @@ import { SEARCH_SOURCE_PARAMETER } from '../src/tools/search-tool.ts'
 import {
   DIALOGUE_AS_DATA_NOTE, DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DIALOGUE_QUOTE_TAG, DIALOGUE_SECTION_HEADING,
   DIALOGUE_STORE_FILE, MEMORY_SECTION_HEADING, SAME_AS_MEMORY_NOTE, TURN_NOT_INDEXED_NOTE,
-  coverageNote, dialogueBudgetOf, dialogueNote, excerptNote, omittedNote, relatedMemoryNote, renderDialogueLine,
+  coverageNote, dialogueBudgetOf, dialogueNote, excerptByMemoryNote, excerptNote, omittedNote, relatedMemoryNote, renderDialogueLine,
   formatMessageRef, parseMessageRef, renderSearchSections, sameSourceNote, wrapDialogueQuote,
 } from '../src/search/dialogue-format.ts'
 import { SEGMENT_MAX_TOKENS } from '../src/search/segments.ts'
@@ -76,8 +76,12 @@ describe('标注的固定写法', () => {
     expect(SAME_AS_MEMORY_NOTE).toBe('（和记忆正文相同，不计大小写、空白和全半角，从略）')
   })
 
-  it('节选：写明这条消息共几段，并带上看更多内容要用的引用', () => {
-    expect(excerptNote(4, 'ref-1')).toBe('（节选，这条消息共 4 段，可用 memory_source 带上引用 ref-1 看更多内容）')
+  it('节选：带上和整条消息同样格式的引用，写明只给了一部分、其余没有给出，以及怎样读整条', () => {
+    expect(excerptNote(4, 'ref-1')).toBe('〔引用 ref-1〕（节选：这条消息共 4 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
+  })
+
+  it('出处在别的项目时的节选：写明其余没有给出，改为传记忆 id 回查，不给读不了的引用', () => {
+    expect(excerptByMemoryNote(3, 'mem_a')).toBe('（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 传记忆 id mem_a 回查出处）')
   })
 
   it('对应记忆', () => {

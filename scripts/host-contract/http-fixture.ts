@@ -45,8 +45,9 @@ export interface HttpFixture {
 /** suggestion 模式回的处理建议：融合成一条，写清两边各自适用的目录。验证插件拿它核对解析和落盘。 */
 export const FIXED_SUGGESTION = {
   action: 'merge',
+  content: 'web/ 目录下的前端单元测试用 vitest；scripts/ 目录里的老脚本测试用 jest',
+  summary: '单元测试框架按目录区分',
   reason: '出处里用户说明了两边各自适用的目录，两条都成立',
-  draft: { content: 'web/ 目录下的前端单元测试用 vitest；scripts/ 目录里的老脚本测试用 jest', summary: '单元测试框架按目录区分' },
 } as const
 
 /** 生成测试输入，不读取环境或凭据文件；模型取宿主官方适配器的内置目录项。 */

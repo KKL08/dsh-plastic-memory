@@ -15,12 +15,15 @@ import { memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicR
 /** 宿主工具结果裁剪服务的阈值：没有这个服务、阈值已知、读不出来（取服务抛错或值不合法）。 */
 export type PrunerThreshold = { kind: 'none' } | { kind: 'known'; chars: number } | { kind: 'unknown' }
 
-/** 预算下限：宿主阈值再低也不跟着降，低于它时一次检索连三四条节选都放不下。 */
-const SEARCH_BUDGET_FLOOR_CHARS = 3000
+/** 预算下限：宿主阈值或配置的上限再低也不跟着降，低于它时一次检索连三四条节选都放不下。 */
+export const SEARCH_BUDGET_FLOOR_CHARS = 3000
 /** 预算比宿主阈值少留的比例，给说明行、换行这些量不准的部分留余地。 */
 const SEARCH_BUDGET_MARGIN = 0.05
-/** 没有裁剪服务或阈值读不出时的预算：宿主缺省阈值 8192 留余量后的整数。 */
-const SEARCH_BUDGET_FALLBACK_CHARS = 8000
+/**
+ * 配置项 search.outputCharBudget 的默认值，也是它读到坏值时用的值、阈值读不出时的封顶值：宿主缺省阈值 8192 留余量后的整数。
+ * 宿主自带的预设阈值都是 8192，按它算出的预算 7782 低于这个数，用宿主自带预设时这个上限不起限制作用。
+ */
+export const SEARCH_OUTPUT_DEFAULT_CHARS = 8000
 
 /**
  * 读一次宿主裁剪服务的阈值。read 返回服务对象（没有时 undefined），可能抛错（配置重启的瞬间）；
@@ -38,11 +41,20 @@ export function readPrunerThreshold(read: () => unknown): PrunerThreshold {
   return typeof chars === 'number' && Number.isInteger(chars) && chars > 0 ? { kind: 'known', chars } : { kind: 'unknown' }
 }
 
-/** 这次检索输出的上限（码点）。检索和健康报告共用这一个算法。 */
-export function searchBudgetOf(threshold: PrunerThreshold): number {
-  return threshold.kind === 'known'
-    ? Math.max(SEARCH_BUDGET_FLOOR_CHARS, Math.floor((1 - SEARCH_BUDGET_MARGIN) * threshold.chars))
-    : SEARCH_BUDGET_FALLBACK_CHARS
+/**
+ * 配置里检索输出上限的规范值：不是有限数按默认 8000；有限数向下取整，低于下限按下限，高于默认照用。
+ * 值来自用户可手改的配置文件，schema 收下 NaN、±Infinity，所以在这里规范化；设置页显示的也是这个值。
+ */
+export function outputCharBudgetOf(configured: unknown): number {
+  if (typeof configured !== 'number' || !Number.isFinite(configured)) return SEARCH_OUTPUT_DEFAULT_CHARS
+  return Math.max(SEARCH_BUDGET_FLOOR_CHARS, Math.floor(configured))
+}
+
+/**
+ * 这次检索输出的上限（码点）。检索和健康报告共用这一个算法，见 searchBudgetFor。configured 传配置里的原值。
+ */
+export function searchBudgetOf(threshold: PrunerThreshold, configured: unknown): number {
+  return searchBudgetFor(threshold, configured).chars
 }
 
 /** 预算低于它时，降级说明里提一句上限偏低：放不下三条 2000 字左右的全文。 */
@@ -51,11 +63,39 @@ const LOW_BUDGET_CHARS = 6000
 export const SUGGESTED_THRESHOLD_CHARS = 6316
 /** 宿主裁剪时换进中间的标记有多少码点；建议配置时头尾保留量加上它不能超过阈值。 */
 export const PRUNE_MARKER_CHARS = 39
-/** 阈值已知、算出的检索输出上限低于低预算线时给健康报告的那一条；其余情况（含没有服务、读不出）为 undefined。 */
-export function lowSearchBudgetOf(threshold: PrunerThreshold): { thresholdChars: number; budgetChars: number } | undefined {
-  if (threshold.kind !== 'known') return undefined
-  const budgetChars = searchBudgetOf(threshold)
-  return budgetChars < LOW_BUDGET_CHARS ? { thresholdChars: threshold.chars, budgetChars } : undefined
+/** 宿主工具结果裁剪阈值，以及按它算出的检索输出上限（码点）：上限偏低、调阈值有用时给健康报告的那一条。 */
+export interface LowSearchBudget { thresholdChars: number; budgetChars: number }
+/**
+ * 阈值已知、上限偏低并且调阈值有用时给健康报告的那一条：上限低于低预算线、是阈值压的（上限低于配置上限）。
+ * 其余情况（含没有服务、读不出、上限就是用户自己设的配置上限）为 undefined。configured 传配置里的原值。
+ */
+export function lowSearchBudgetOf(threshold: PrunerThreshold, configured: unknown): LowSearchBudget | undefined {
+  return thresholdLimitedLow(searchBudgetFor(threshold, configured))
+}
+
+/**
+ * 组一次检索的预算：输出上限、读到的阈值、配置上限的规范值。configured 传配置里的原值，规范化在这里做。
+ * 输出上限：阈值已知时取配置上限和阈值留余量后的较小值，不低于下限；确实没有裁剪服务时就是配置上限；
+ * 有服务但阈值读不出时，配置上限再按 8000 封顶：真实阈值可能是宿主缺省的 8192，写大的配置会让输出长过它被裁掉。
+ */
+export function searchBudgetFor(threshold: PrunerThreshold, configured: unknown): SearchBudget {
+  const limit = outputCharBudgetOf(configured)
+  const chars = threshold.kind === 'known'
+    ? Math.max(SEARCH_BUDGET_FLOOR_CHARS, Math.min(limit, Math.floor((1 - SEARCH_BUDGET_MARGIN) * threshold.chars)))
+    : threshold.kind === 'unknown' ? Math.min(limit, SEARCH_OUTPUT_DEFAULT_CHARS) : limit
+  return { chars, threshold, configuredChars: limit }
+}
+
+/**
+ * 「上限偏低、调阈值有用」的唯一判定：健康报告那一行和降级说明里「当前上限偏低」那句都按它。
+ * 上限等于配置上限时是用户自己设的，调高阈值不会让它变大，不提示。
+ */
+function thresholdLimitedLow(budget: SearchBudget): LowSearchBudget | undefined {
+  if (budget.threshold.kind !== 'known') return undefined
+  const isLow = budget.chars < LOW_BUDGET_CHARS && budget.chars < budget.configuredChars
+  return isLow
+    ? { thresholdChars: budget.threshold.chars, budgetChars: budget.chars }
+    : undefined
 }
 
 /** 头行里的摘要、主题浏览里的名称和摘要、无命中说明缩短到这么多码点。 */
@@ -142,8 +182,8 @@ export type DraftOutcome = SearchDraft & {
   version?: HistoryVersionInfo
 }
 
-/** 这次检索的输出上限和读到的阈值。 */
-export interface SearchBudget { chars: number; threshold: PrunerThreshold }
+/** 这次检索的输出上限、读到的阈值，和配置上限的规范值（判上限偏低是不是阈值压的要用）。 */
+export interface SearchBudget { chars: number; threshold: PrunerThreshold; configuredChars: number }
 
 /** 降级走到哪一步：每一步只改这里的标记，最终文字按标记重新生成。 */
 interface FitState {
@@ -464,7 +504,7 @@ function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: r
     parts.length > 0 ? `${parts.join('，')}。` : undefined,
     excerpted + headOnly > 0 || st.headLevel > 0 ? '要某条的全文，query 填它的 id，或读头行末尾的路径。' : undefined,
     st.isOver && pinned ? `按 id 查的这条全文照给，超出本次输出上限 ${budget.chars} 字${st.isOverThreshold ? '，DeepSeek Harness 压缩上下文时可能被裁掉中间部分' : ''}。` : undefined,
-    st.isChanged && budget.chars < LOW_BUDGET_CHARS ? '当前上限偏低，更多条目可能只给节选。' : undefined,
+    st.isChanged && thresholdLimitedLow(budget) !== undefined ? '当前上限偏低，更多条目可能只给节选。' : undefined,
   ].filter(x => x !== undefined)
   return `本次输出上限 ${budget.chars} 字：${sentences.join('')}`
 }

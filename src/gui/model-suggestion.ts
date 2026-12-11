@@ -9,7 +9,7 @@ import { conflictModelActions, HORIZONTAL_PROPOSAL_ACTIONS, type ProposalAction,
 import { composeRuleEdit, type RuleLine } from '../governance/rule-edit.ts'
 import type { RuleEditSuggestion } from '../governance/schema.ts'
 import { maskSecrets } from '../secrets.ts'
-import { mergeKeeperIndex } from './contract.ts'
+import { mergeKeeperIndex, type MemoryDraft } from './contract.ts'
 import { readJsonObject } from '../json-reply.ts'
 import { draftOutputSchema, toMemoryDraft } from './model-draft.ts'
 import type { SourceExcerpt } from './suggestion-source.ts'
@@ -51,10 +51,14 @@ const SOURCE_STEP = '出处是保存记忆时的对话，用来看每条记忆�
 /** 第一步里有出处时多出的那半句：融合稿、改写稿能从出处里取的只有这一样。 */
 const SOURCE_FACTS = '，另外只收出处里用户（role 为 user）亲口说明的适用条件（项目、目录、场景、时间）'
 
-/** 融合稿怎么给：名称、标签能沿用就省略，代码会沿用写进的那条的名称、两条标签的并集。 */
-const MERGE_DRAFT_STEP = '选 merge 时给出融合稿 draft：用原记忆的语言写；content 和 summary 每次都给，summary 用一句话说清这条记忆讲什么，和 name 互补。融合稿写进全局记忆时，所有项目都会读到它：只对某个项目成立的内容写出项目名（取自 scope），在别的项目里读到也说得清。name、tags 能沿用时省略（name 沿用写进的那条的，tags 沿用两条标签的并集）；原来的概括不了融合后的内容时才给新值，给 tags 时把要留的旧标签一起写上，只收正文、name、summary 里都没出现、以后可能被拿来搜它的具体词。'
+/**
+ * 融合稿怎么给：稿的字段写在回复顶层、排在 reason 前面，和输出格式的顺序一致，做法里这一步也排在讲 reason 的那一步前面。
+ * 稿嵌在 reason 后面的子对象里时，真模型常漏写稿、或把稿写到对象外面，读不出结果；平铺后结论、稿、理由依次写在同一层。
+ * 名称、标签能沿用就省略，代码会沿用写进的那条的名称、两条标签的并集。
+ */
+const MERGE_DRAFT_STEP = '选 merge 时，先写融合稿的 content 和 summary（要换名称、标签时接着写 name、tags），再写 reason。content 是融合后的正文，summary 用一句话说清这条记忆讲什么、和 name 互补，都用原记忆的语言写。融合稿写进全局记忆时，所有项目都会读到它：只对某个项目成立的内容写出项目名（取自 scope），在别的项目里读到也说得清。name、tags 能沿用时省略（name 沿用写进的那条的，tags 沿用两条标签的并集）；原来的概括不了融合后的内容时才给新值，给 tags 时把要留的旧标签一起写上，只收正文、name、summary 里都没出现、以后可能被拿来搜它的具体词。'
 
-const MERGE_FORMAT = '融合成一条：{"action":"merge","reason":"REASON","draft":{"content":"融合后的正文","summary":"一句话摘要"}}（要换名称、标签时在 draft 里再加 "name":"名称"、"tags":["标签"]）'
+const MERGE_FORMAT = '融合成一条：{"action":"merge","content":"融合后的正文","summary":"一句话摘要","reason":"REASON"}（要换名称、标签时在 summary 后面加 "name":"名称"、"tags":["标签"]）'
 
 /** 输入说明里出处那一行（有出处才有）。 */
 function sourceInputLine({ given, missing }: ReturnType<typeof sourcing>): string {
@@ -74,8 +78,8 @@ function systemPrompt(sourced: Sourced, keeper: 'A' | 'B'): string {
     '一边明显更新、更具体，或另一边的内容已被它覆盖：保留那一边，选 keep-a 或 keep-b。',
     '两条讲的是不同的事，放在一起并不矛盾：选 keep-both。',
     `两条直接矛盾，${hasSource ? '内容、修改日期和出处' : '内容和修改日期'}都分不出哪条对：选 unsure，reason 写清为什么分不出、用户需要确认什么。`,
-    `reason 用一句话向用户说明为什么这样处理，只依据上面给出的输入，用记忆的语言写。选 merge 时，reason 里说到哪条留下、哪条删除，按任务里写的去向说：留下的是记忆 ${keeper}。${missing !== undefined ? `reason 里提到出处时，只说${given[0]} 的出处。` : ''}`,
     MERGE_DRAFT_STEP,
+    `reason 用一句话向用户说明为什么这样处理，只依据上面给出的输入，用记忆的语言写。选 merge 时，reason 里说到哪条留下、哪条删除，按任务里写的去向说：留下的是记忆 ${keeper}。${missing !== undefined ? `reason 里提到出处时，只说${given[0]} 的出处。` : ''}`,
     '选 keep-a、keep-b、keep-both、unsure 时只给 action 和 reason。',
   ]
   return `## 任务
@@ -137,15 +141,37 @@ export function buildSuggestionPrompt(input: SuggestionInput): { system: string;
   return { system: systemPrompt([sourceA !== undefined ? 'A' : undefined, sourceB !== undefined ? 'B' : undefined], mergeKeeperIndex(input.records) === 0 ? 'A' : 'B'), user }
 }
 
-/** 模型的输出：结论、理由必有；稿按让模型改的口径解析（容忍 null），只在融合时用。unsure 只在模型输出里，不是处理方案的结论。 */
-const outputSchema = z.object({
-  action: z.enum([...HORIZONTAL_PROPOSAL_ACTIONS, 'unsure']),
-  reason: z.string().trim().min(1),
-  draft: draftOutputSchema.nullish(),
-})
+/**
+ * 稿的四个字段平铺在回复顶层，这里先不限取值：只有要带稿的结论才按 draftOutputSchema 校验（见 withDraft），
+ * 其余结论多带、带坏都不看。回复里的 draft 键不在 schema 里，解析时丢掉，不读。
+ */
+const draftFields = { content: z.unknown().optional(), summary: z.unknown().optional(), name: z.unknown().optional(), tags: z.unknown().optional() }
+type DraftFields = Partial<Record<keyof typeof draftFields, unknown>>
+
+/**
+ * 解析后的回复：去掉顶层的稿字段；结论是 merge、rewrite 且 content、summary 至少给了一项时，按 draftOutputSchema 校验，
+ * 合格换成 draft，不合格按 shape 报不合的字段名。两项都没给时不带 draft，由 lacksDraft 判漏稿、重问一次。
+ */
+function withDraft<T extends DraftFields & { action: string }>(reply: T, ctx: z.RefinementCtx<T>): Omit<T, keyof DraftFields> & { draft?: MemoryDraft } {
+  const { content, summary, name, tags, ...rest } = reply
+  if (!isDraftAction(rest.action) || (content == null && summary == null)) return rest
+  const parsed = draftOutputSchema.safeParse({ content, summary, name, tags })
+  if (parsed.success) return { ...rest, draft: toMemoryDraft(parsed.data) }
+  for (const issue of parsed.error.issues) ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message })
+  return z.NEVER
+}
+
+/** 要带稿的结论：横向融合、垂直改写。 */
+const isDraftAction = (action: string) => action === 'merge' || action === 'rewrite'
+
+/** 横向的输出：结论、理由必有，unsure 只在模型输出里，不是处理方案的结论；按要求生成时换一套结论集合。 */
+function horizontalOutputSchema<A extends string>(actions: readonly [A, ...A[]]) {
+  return z.object({ action: z.enum(actions), reason: z.string().trim().min(1), ...draftFields }).transform(withDraft)
+}
+const outputSchema = horizontalOutputSchema([...HORIZONTAL_PROPOSAL_ACTIONS, 'unsure'])
 
 type HorizontalAction = (typeof HORIZONTAL_PROPOSAL_ACTIONS)[number]
-type ParsedSuggestion = { action: HorizontalAction; reason: string; draft?: ReturnType<typeof toMemoryDraft> }
+type ParsedSuggestion = { action: HorizontalAction; reason: string; draft?: MemoryDraft }
 
 /** 读不出：卡在哪一步；不合 schema 时带上不合的字段名（schema 里的键名，不含回复内容）。 */
 type ParseFailure = { ok: false; stage: SuggestionParseStage; fields?: string[] }
@@ -159,12 +185,12 @@ function parseReply<T extends z.ZodType>(schema: T, raw: string): { ok: true; da
 }
 
 const unparseable = ({ stage, fields }: Omit<ParseFailure, 'ok'>) => ({ kind: 'unparseable' as const, stage, ...(fields !== undefined && fields.length > 0 ? { fields } : {}) })
-/** 该带稿的结论没带稿。 */
-const NO_DRAFT: Omit<ParseFailure, 'ok'> = { stage: 'shape', fields: ['draft'] }
+/** 该带稿的结论没带稿：content、summary 都没给。 */
+const NO_DRAFT: Omit<ParseFailure, 'ok'> = { stage: 'shape', fields: ['content', 'summary'] }
 
-/** 要带稿的结论却没给稿：解析成功、结论是 merge（横向）或 rewrite（垂直）、draft 缺失或为 null。四个入口共用。 */
-function lacksDraft(reply: { action: string; draft?: unknown }): boolean {
-  return (reply.action === 'merge' || reply.action === 'rewrite') && reply.draft == null
+/** 要带稿的结论却没给稿：解析成功、结论是 merge（横向）或 rewrite（垂直）、content 和 summary 都没给（withDraft 没换出 draft）。四个入口共用。 */
+function lacksDraft(reply: { action: string; draft?: MemoryDraft }): boolean {
+  return isDraftAction(reply.action) && reply.draft === undefined
 }
 
 /**
@@ -172,8 +198,8 @@ function lacksDraft(reply: { action: string; draft?: unknown }): boolean {
  * 末句按入口分：处理建议改选别的结论；按要求生成时处理意图只来自用户的要求，写不出稿就是做不到（infeasible）。
  */
 function draftCorrection(action: 'merge' | 'rewrite', fallback: string): string {
-  const draft = action === 'merge' ? '融合稿' : '改写稿'
-  return `## 更正说明\n上一次的回复选了 ${action}，但没有给出${draft} draft。选 ${action} 时同时给出 draft，content 和 summary 都要写；${fallback}回复只有一个 JSON 对象，从 { 开始、到 } 结束。`
+  const noun = action === 'merge' ? '融合稿' : '改写稿'
+  return `## 更正说明\n上一次的回复选了 ${action}，但回复顶层没有${noun}的 content 和 summary。选 ${action} 时，先写 content（${noun}的正文）和 summary（一句话摘要），再写 reason，这几项和 action 写在同一层；${fallback}回复只有一个 JSON 对象，从 { 开始、到 } 结束。`
 }
 const MERGE_DRAFT_CORRECTION = draftCorrection('merge', '判断该融合却写不出融合稿时，改选别的结论。')
 const REWRITE_DRAFT_CORRECTION = draftCorrection('rewrite', '判断该改写却写不出改写稿时，改选别的结论。')
@@ -196,10 +222,10 @@ async function askOnce<T extends z.ZodType>(llm: SemanticLlm, prompt: { system: 
 
 /**
  * 调模型拿回复：第一次选了要带稿的结论却没给稿时，同一份提示词在 user 末尾加更正说明再问一次，按第二次的结果算
- * （第二次报错、读不出就按那个原因；仍漏稿就是 unparseable、字段 draft）。只为这一种失败重试；
+ * （第二次报错、读不出就按那个原因；仍漏稿就是 unparseable、字段 content 和 summary）。只为这一种失败重试；
  * 其余失败按第一次的结果返回，由用户「再试一次」。返回成功时，要带稿的结论一定带着稿。
  */
-async function askWithDraftRetry<T extends z.ZodType<{ action: string; draft?: unknown }>>(
+async function askWithDraftRetry<T extends z.ZodType<{ action: string; draft?: MemoryDraft }>>(
   llm: SemanticLlm, prompt: { system: string; user: string }, schema: T, correction: string,
 ): Promise<Reply<z.infer<T>>> {
   const first = await askOnce(llm, prompt, schema)
@@ -252,7 +278,7 @@ export async function generateSuggestion(input: SuggestionInput, llm: SemanticLl
   if (!reply.ok) return reply
   const { action, reason, draft } = reply.data
   if (action === 'unsure') return { ok: false, cause: { kind: 'undecided', reason: maskSecrets(reason, { severity: 'suspected' }) } }
-  const parsed: ParsedSuggestion = action === 'merge' ? { action, reason, draft: toMemoryDraft(draft!) } : { action, reason }
+  const parsed: ParsedSuggestion = action === 'merge' ? { action, reason, draft: draft! } : { action, reason }
   const ops = proposalOps(parsed, input.records)
   if (hasForeignSecret(ops, input.records)) return { ok: false, cause: { kind: 'secret-in-draft' } }
   const isSourced = sourcesOf(input).every(s => s !== undefined)
@@ -286,8 +312,8 @@ function proposalSystemPrompt(sourced: Sourced, keeper: 'A' | 'B', isMergeOnly: 
     '用户要两条都留着、同时改其中一条的内容：选 infeasible，reason 说明这里只能融合成一条、保留其中一条或两条原样都留，改单条的内容请用记忆上的「修改」。',
     '几轮的要求说法不一样时，以「用户的要求」为准，此前的要求里没被改掉的继续遵守。',
     '用户要的信息在记忆 A、B 和用户的话里都没有，或要求和这两条记忆对不上：选 infeasible，reason 用一句话说明做不到的原因。',
-    `reason 用一句话向用户说明这份方案会怎样照着要求处理，用记忆的语言写；方案要等用户点「应用」才生效，按将要发生的写（「融合后…」「会把…」），只说处理动作。选 merge 时，reason 里说到哪条留下、哪条删除，按任务里写的去向说：留下的是记忆 ${keeper}。`,
     MERGE_DRAFT_STEP,
+    `reason 用一句话向用户说明这份方案会怎样照着要求处理，用记忆的语言写；方案要等用户点「应用」才生效，按将要发生的写（「融合后…」「会把…」），只说处理动作。选 merge 时，reason 里说到哪条留下、哪条删除，按任务里写的去向说：留下的是记忆 ${keeper}。`,
     '选 keep-a、keep-b、keep-both、infeasible 时只给 action 和 reason。',
   ]
   return `## 任务
@@ -333,8 +359,8 @@ function mergeOnlyProposalPrompt(sourced: Sourced, keeper: 'A' | 'B'): string {
     '用户要的处理不是融合成一条（例如只留其中一条、两条原样都留着）：选 infeasible，reason 说明这里能做的只有融合成一条。',
     '几轮的要求说法不一样时，以「用户的要求」为准，此前的要求里没被改掉的继续遵守。',
     '用户要的信息在记忆 A、B 和用户的话里都没有，或要求和这两条记忆对不上：选 infeasible，reason 用一句话说明做不到的原因。',
-    `reason 用一句话向用户说明这份方案会怎样照着要求处理，用记忆的语言写；方案要等用户点「应用」才生效，按将要发生的写（「融合后…」「会把…」），只说处理动作。reason 里说到哪条留下、哪条删除，按任务里写的去向说：留下的是记忆 ${keeper}。`,
     MERGE_DRAFT_STEP,
+    `reason 用一句话向用户说明这份方案会怎样照着要求处理，用记忆的语言写；方案要等用户点「应用」才生效，按将要发生的写（「融合后…」「会把…」），只说处理动作。reason 里说到哪条留下、哪条删除，按任务里写的去向说：留下的是记忆 ${keeper}。`,
     '选 infeasible 时只给 action 和 reason。',
   ]
   return `## 任务
@@ -363,12 +389,15 @@ ${MERGE_FORMAT.replace('REASON', '一句说明')}
 /** 只能融合时用户消息里体检概括那一段的标题。 */
 const MERGE_ONLY_SUMMARY = '体检的概括'
 
-/** 上一份方案写进提示词的样子：结论、说明，融合时带融合稿，改指令文件里一句时带改后正文；JSON 编码，和记忆一样当数据。 */
+/**
+ * 上一份方案写进提示词的样子：和输出格式同形同序，结论在前，融合、改写时稿的字段平铺在结论和说明之间，改指令文件里一句时说明后面带改后正文；
+ * JSON 编码，和记忆一样当数据。
+ */
 function previousJson(previous: NonNullable<ProposalRequest['previous']>): string {
   const edit = previous.ops.find(op => op.kind === 'edit')
   const draft = edit?.kind === 'edit' ? { content: edit.content, summary: edit.summary, name: edit.name, tags: edit.tags } : undefined
   const replacement = previous.ruleEdit?.replacement
-  return JSON.stringify({ action: previous.action, reason: previous.reason, ...(draft !== undefined ? { draft } : {}), ...(replacement !== undefined ? { replacement } : {}) }, null, 2)
+  return JSON.stringify({ action: previous.action, ...draft, reason: previous.reason, ...(replacement !== undefined ? { replacement } : {}) }, null, 2)
 }
 
 /** 按要求生成的输入：处理建议的输入加用户的要求，和这一对能交给模型的结论（conflictModelActions）。 */
@@ -398,7 +427,7 @@ export function buildProposalPrompt(input: ProposalInput): { system: string; use
 /** 按要求生成的输出：这一对能交给模型的结论之外多一种做不到（infeasible），没有判断不了。集合外的结论按读不出。 */
 function proposalOutputSchema(actions: readonly ProposalAction[]) {
   const allowed = HORIZONTAL_PROPOSAL_ACTIONS.filter(a => actions.includes(a))
-  return outputSchema.extend({ action: z.enum(['infeasible', ...allowed]) })
+  return horizontalOutputSchema(['infeasible', ...allowed])
 }
 
 export type ProposalOutcome =
@@ -413,7 +442,7 @@ export async function generateProposal(input: ProposalInput, llm: SemanticLlm): 
   const { action, draft } = reply.data
   const reason = maskSecrets(reply.data.reason, { severity: 'suspected' })
   if (action === 'infeasible') return { ok: true, action, reason }
-  const ops = proposalOps(action === 'merge' ? { action, reason, draft: toMemoryDraft(draft!) } : { action, reason }, input.records)
+  const ops = proposalOps(action === 'merge' ? { action, reason, draft: draft! } : { action, reason }, input.records)
   return { ok: true, action, reason, ops }
 }
 
@@ -493,9 +522,10 @@ const VERTICAL_SOURCE_STEP = '出处是保存记忆时的对话，用来看这�
 /** 改写稿只写这条记忆自己的内容：把指令文件的规则抄进来，下次体检会当成和指令文件重复再报一次。 */
 const VERTICAL_FILE_STEP = '提到指令文件时只写它管哪一块（例如「其余目录按 AGENTS.md」），具体规则留在指令文件里。命令、路径、文件名、版本号、数字和代码标识符按原文逐字保留'
 
-const VERTICAL_DRAFT_STEP = '选 rewrite 时给出改写稿 draft：用原记忆的语言写；content 和 summary 每次都给，summary 用一句话说清这条记忆讲什么，和 name 互补。name、tags 能沿用时省略（沿用原名、原标签）；原来的概括不了改写后的内容时才给新值，给 tags 时把要留的旧标签一起写上，只收正文、name、summary 里都没出现、以后可能被拿来搜它的具体词。'
+/** 改写稿怎么给：同融合稿（MERGE_DRAFT_STEP），先写稿、再写 reason；名称、标签能沿用就省略，代码沿用原名、原标签。 */
+const VERTICAL_DRAFT_STEP = '选 rewrite 时，先写改写稿的 content 和 summary（要换名称、标签时接着写 name、tags），再写 reason。content 是改写后的正文，summary 用一句话说清这条记忆讲什么、和 name 互补，都用原记忆的语言写。name、tags 能沿用时省略（沿用原名、原标签）；原来的概括不了改写后的内容时才给新值，给 tags 时把要留的旧标签一起写上，只收正文、name、summary 里都没出现、以后可能被拿来搜它的具体词。'
 
-const REWRITE_FORMAT = '改写这条记忆：{"action":"rewrite","reason":"REASON","draft":{"content":"改写后的正文","summary":"一句话摘要"}}（要换名称、标签时在 draft 里再加 "name":"名称"、"tags":["标签"]）'
+const REWRITE_FORMAT = '改写这条记忆：{"action":"rewrite","content":"改写后的正文","summary":"一句话摘要","reason":"REASON"}（要换名称、标签时在 summary 后面加 "name":"名称"、"tags":["标签"]）'
 
 function verticalSystemPrompt(hasSource: boolean, isRuleText: boolean, isRuleEditable: boolean): string {
   const choices = verticalActionList(isRuleEditable, SUGGESTION_ACTION_LINES, '- unsure：判断不了该以哪边为准，说明用户需要确认什么，由用户自己选处理方式。')
@@ -507,11 +537,11 @@ function verticalSystemPrompt(hasSource: boolean, isRuleText: boolean, isRuleEdi
     '指令文件已经覆盖了这条记忆，或这条记忆已经过时：选 delete。',
     '两边讲的是不同的事，放在一起并不矛盾：选 keep-both。',
     `两边直接矛盾，从${hasSource ? '内容和出处' : '内容'}看不出该以哪边为准：选 unsure，reason 写清为什么分不出、用户需要确认什么。`,
-    'reason 先用一句话向用户说明为什么这样处理，只依据上面给出的输入，用记忆的语言写。',
+    VERTICAL_DRAFT_STEP,
+    'reason 的第一句向用户说明为什么这样处理，只依据上面给出的输入，用记忆的语言写。',
     isRuleEditable
       ? `这条记忆${hasSource ? '或出处' : ''}里写明做法后来改了（修改日期可作佐证），「指令文件里要改的那一句」还是改之前的：选 edit-rule，把这一句改成现在的做法，这条记忆保持原样。`
       : `这条记忆${hasSource ? '或出处' : ''}里写明做法后来改了（修改日期可作佐证），指令文件里相关的描述还是改之前的：以这条记忆为准，结论在 rewrite、keep-both、unsure 里选。reason 的第二句建议用户同步更新指令文件里的这段描述，点明文件名和描述的是哪件事，例如「建议同步更新 AGENTS.md 里关于 X 的描述」。改写稿只写现在的做法，指令文件过时这件事只写在 reason 里。`,
-    VERTICAL_DRAFT_STEP,
     ...(isRuleEditable ? [RULE_EDIT_STEP] : []),
     `选 delete、keep-both、unsure 时只给 action 和 reason${isRuleEditable ? '；选 edit-rule 时给 action、reason 和 replacement' : ''}。`,
   ]
@@ -553,7 +583,7 @@ export function buildVerticalSuggestionPrompt(input: VerticalSuggestionInput): {
 }
 
 /** 结论推出的操作：改写时记忆改写成这一稿（模型没改名称沿用原名，没给标签沿用原标签），删除时删掉，都保留时不动。 */
-function verticalOps(action: VerticalAction, draft: ReturnType<typeof toMemoryDraft> | undefined, r: MemoryRecord): ProposalOp[] {
+function verticalOps(action: VerticalAction, draft: MemoryDraft | undefined, r: MemoryRecord): ProposalOp[] {
   if (action === 'delete') return [{ kind: 'forget', memoryId: r.id }]
   if (action === 'keep-both') return [{ kind: 'keep', memoryId: r.id }]
   return [{ kind: 'edit', memoryId: r.id, content: draft!.content, summary: draft!.summary, name: draft!.name ?? r.name, tags: draft!.tags ?? [...r.tags] }]
@@ -561,19 +591,21 @@ function verticalOps(action: VerticalAction, draft: ReturnType<typeof toMemoryDr
 
 /**
  * 垂直冲突的输出：结论集合按 conflictModelActions（那一句能改时才有 edit-rule），加上兜底的一种（unsure 或 infeasible）。
- * 选 edit-rule 时不得带改写稿，也不得带记忆操作（ops 给了且不为空就整份不收）。
+ * 选 edit-rule 时不得带改写稿（content、summary 给了任一项就整份不收），也不得带记忆操作（ops 给了且不为空就整份不收）。
  */
 function verticalOutputSchema(isRuleEditable: boolean, extra: 'unsure' | 'infeasible') {
   const actions = conflictModelActions('vertical', undefined, isRuleEditable)
   return z.object({
     action: z.enum([extra, ...actions]),
     reason: z.string().trim().min(1),
-    draft: draftOutputSchema.nullish(),
+    ...draftFields,
     replacement: z.string().nullish(),
     ops: z.array(z.unknown()).nullish(),
   }).refine(r => (r.action === 'edit-rule') === (r.replacement != null), { path: ['replacement'] })
-    .refine(r => r.action !== 'edit-rule' || r.draft == null, { path: ['draft'] })
+    .refine(r => r.action !== 'edit-rule' || r.content == null, { path: ['content'] })
+    .refine(r => r.action !== 'edit-rule' || r.summary == null, { path: ['summary'] })
     .refine(r => r.action !== 'edit-rule' || r.ops == null || r.ops.length === 0, { path: ['ops'] })
+    .transform(withDraft)
 }
 
 type VerticalReply = z.infer<ReturnType<typeof verticalOutputSchema>>
@@ -602,7 +634,7 @@ export async function generateVerticalSuggestion(input: VerticalSuggestionInput,
   if (action === 'unsure') return { ok: false, cause: { kind: 'undecided', reason } }
   const edit = ruleEditOf(reply.data, input)
   if (edit !== undefined) return edit.ok ? { ok: true, action: 'edit-rule', reason, ops: [], isSourced: verticalSourceOf(input) !== undefined, ruleEdit: edit.ruleEdit } : edit
-  const ops = verticalOps(action as VerticalAction, draft == null ? undefined : toMemoryDraft(draft), input.record)
+  const ops = verticalOps(action as VerticalAction, draft, input.record)
   if (hasForeignSecret(ops, [input.record])) return { ok: false, cause: { kind: 'secret-in-draft' } }
   return { ok: true, action: action as VerticalAction, reason, ops, isSourced: verticalSourceOf(input) !== undefined }
 }
@@ -619,8 +651,8 @@ function verticalProposalSystemPrompt(hasSource: boolean, isRuleText: boolean, i
       : '用户要改指令文件：选 infeasible，reason 说明这里只处理这条记忆，指令文件请用户自己改。',
     '几轮的要求说法不一样时，以「用户的要求」为准，此前的要求里没被改掉的继续遵守。',
     '用户要的信息在记忆、指令文件和用户的话里都没有，或要求和这条记忆对不上：选 infeasible，reason 用一句话说明做不到的原因。',
-    'reason 用一句话向用户说明这份方案会怎样照着要求处理，用记忆的语言写；方案要等用户点「应用」才生效，按将要发生的写（「改写后…」「会把…」），只说处理动作。',
     VERTICAL_DRAFT_STEP,
+    'reason 用一句话向用户说明这份方案会怎样照着要求处理，用记忆的语言写；方案要等用户点「应用」才生效，按将要发生的写（「改写后…」「会把…」），只说处理动作。',
     ...(isRuleEditable ? [RULE_EDIT_STEP] : []),
     `选 delete、keep-both、infeasible 时只给 action 和 reason${isRuleEditable ? '；选 edit-rule 时给 action、reason 和 replacement' : ''}。`,
   ]
@@ -666,5 +698,5 @@ export async function generateVerticalProposal(input: VerticalSuggestionInput & 
   if (action === 'infeasible') return { ok: true, action, reason }
   const edit = ruleEditOf(reply.data, input)
   if (edit !== undefined) return edit.ok ? { ok: true, action: 'edit-rule', reason, ops: [], ruleEdit: edit.ruleEdit } : edit
-  return { ok: true, action: action as VerticalAction, reason, ops: verticalOps(action as VerticalAction, draft == null ? undefined : toMemoryDraft(draft), input.record) }
+  return { ok: true, action: action as VerticalAction, reason, ops: verticalOps(action as VerticalAction, draft, input.record) }
 }

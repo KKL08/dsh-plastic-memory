@@ -100,7 +100,7 @@ export const SCAN_NOTE_CODES = [
   'no-layer-executed',       // layers=semantic 且拿不到 LLM，什么都没跑
   'semantic-batched',        // 记忆超出一次调用的 token 预算，语义层分批检查，跨批的成对问题可能漏
   'semantic-failed',         // LLM 抛异常或两次输出无法解析，未更新语义缓存
-  'model-unavailable',       // 模型用不了：宿主报未登录或缺凭据（governance/host-llm.ts MODEL_UNAVAILABLE_HOST_CODES），未更新语义缓存；不算失败
+  'model-unavailable',       // 模型用不了：宿主报未登录或缺凭据（gui/contract.ts MODEL_UNAVAILABLE_HOST_CODES），未更新语义缓存；不算失败
   'baseline-missing',        // 指令文件（AGENTS.md / CLAUDE.md）取不到，这个作用域的垂直冲突检测未执行
   'baseline-truncated',      // 指令文件超过长度上限被截断，垂直冲突只对照了其中一部分
   'cross-ws-failed',         // 跨项目重复分析失败，退用实体聚类保底
@@ -220,7 +220,7 @@ export const SUGGESTION_FAILURE_KINDS = ['model-error', 'unparseable', 'secret-i
 
 /**
  * 读不出（unparseable）卡在哪一步，只记枚举、不留回复原文：no-object = 回复里没有花括号；
- * syntax = 有花括号，但没有一段解析得了（回复被截断落在这里）；shape = 解析出了对象，但结论、理由、稿不合要求，
+ * syntax = 有花括号，但没有一段解析得了（回复被截断落在这里）；shape = 解析出了对象，但结论、理由不合要求，选了要带稿的结论却没给稿或稿的字段不合要求，
  * 或解析得了的对象不止一个、分不出哪个是答案。这一项之前写下的条目没有它，照常读。
  */
 export const SUGGESTION_PARSE_STAGES = ['no-object', 'syntax', 'shape'] as const
@@ -344,3 +344,9 @@ export const DIALOGUE_NOTE_CODES = [
   'dialogue-search-limit',    // 连续检索次数已用完
 ] as const
 export type DialogueNoteCode = (typeof DIALOGUE_NOTE_CODES)[number]
+
+/**
+ * memory_search 的 topic 传这个值（去首尾空白后）、不带 query 和 types 时列出范围内的全部主题，不列记忆；带了 query 或 types 时按没传 topic 检索。
+ * 选一个符号：真实主题名几乎不会叫它，工具说明里写一次就够。它仍是合法的主题名，库里真有叫它的主题时也照样列目录（目录里看得到那个主题）。
+ */
+export const ALL_TOPICS = '*'

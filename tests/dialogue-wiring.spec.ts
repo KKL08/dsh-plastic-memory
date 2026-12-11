@@ -107,7 +107,7 @@ it('三段命中消息与三段邻居都按原始总段数提示节选', async (
     { seq: 2, text: '邻居首段' }, { seq: 2, segment: 1, text: '邻居中段' }, { seq: 2, segment: 2, text: '邻居末段' },
   ])
   const text = renderDialogueSearch(await search('alpha'))
-  expect(text.match(/节选，这条消息共 3 段/g) ?? []).toHaveLength(2)
+  expect(text.match(/（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；/g) ?? []).toHaveLength(2)
   expect(text).not.toContain('无关中段')
   expect(text).not.toContain('邻居中段')
 })
@@ -162,7 +162,7 @@ it('最终收尾先去邻居再去末位命中，省略条数按留下的命中�
   const result = await search('alpha')
   const { finalizeSearch } = await import('../src/tools/search-budget.ts')
   let fullSegments: unknown
-  const final = finalizeSearch({ hits: [], dialogue: { ...result, merged: [] } }, { chars: 650, threshold: { kind: 'known', chars: 1000 } }, renderSearchResult, (_records, _chars, segments) => { fullSegments = segments })
+  const final = finalizeSearch({ hits: [], dialogue: { ...result, merged: [] } }, { chars: 650, threshold: { kind: 'known', chars: 1000 }, configuredChars: 8000 }, renderSearchResult, (_records, _chars, segments) => { fullSegments = segments })
   const text = renderSearchResult(final)
   expect(text).toContain('另有 1 条命中没有列出')
   expect(text).not.toContain('邻居甲')
@@ -233,7 +233,7 @@ it('已附命中和新增命中共同交回融合身份，从略免计费且全�
   expect(shown.hits[0]!.quote).toContain('alpha beta 新段')
   expect(fullSegments).toEqual([{ key: '["s",1,0]', text: 'alpha beta' }, { key: '["s",1,1]', text: 'alpha beta 新段' }])
 
-  const dropped = finalizeSearch(draft, { chars: 1, threshold: { kind: 'none' } }, renderSearchResult, (_records, _chars, segments) => { fullSegments = segments })
+  const dropped = finalizeSearch(draft, { chars: 1, threshold: { kind: 'none' }, configuredChars: 8000 }, renderSearchResult, (_records, _chars, segments) => { fullSegments = segments })
   expect(dropped.hits[0]!.quote).toBeUndefined()
   expect(fullSegments).toEqual([])
   expect(dropped.dialogueText).toContain('另有 1 条命中没有列出')

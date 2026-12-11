@@ -280,8 +280,15 @@ export class MemoryStore {
   /** 对一个作用域的主题索引做一个操作（见 MemoryTable.applyIndexOp）。 */
   async applyIndexOp(scope: Scope, op: IndexOp, opts: IndexOpOptions): Promise<IndexOpOutcome> {
     const dir = await this.indexDirOf(scope)
-    if (dir === undefined) return { kind: 'skipped', reason: '这个范围还没有主题索引' }
+    if (dir === undefined) return { kind: 'skipped', code: 'no-index', reason: '这个范围还没有主题索引' }
     return this.table.applyIndexOp!(dir, op, opts)
+  }
+
+  /** 主题数快到上限时去掉一个作用域的空主题（见 MemoryTable.removeEmptyTopics）；这个实现没有主题索引时什么都不做，返回 undefined。 */
+  async removeEmptyTopics(scope: Scope, maxTopics: number): Promise<string[] | undefined> {
+    const dir = await this.indexDirOf(scope)
+    if (dir === undefined || this.table.removeEmptyTopics === undefined) return undefined
+    return this.table.removeEmptyTopics(dir, maxTopics)
   }
 
   /** 撤销一个做过的索引操作（见 MemoryTable.undoIndexPlan）。 */

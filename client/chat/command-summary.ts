@@ -7,6 +7,7 @@ import { interpret } from '../command/protocol.ts'
 import { baseName } from '../path.ts'
 import type { LocaleKey } from '../locales.ts'
 import type { Summary } from './tool-summary.ts'
+import { droppedLinkCount } from '../command/dropped-links.ts'
 
 /** 宿主 CommandNode.outcome：还在跑时为 null。 */
 export type CommandOutcome = { kind: 'success' | 'error'; text?: string } | null
@@ -95,7 +96,7 @@ const DROPPED_KEYS = {
 
 /** 结果里带了去掉的关联和前提：那一句后面接上去掉了几个。 */
 function withDroppedLinks(action: Summary | undefined, dropped: ReadonlyArray<{ related: readonly string[]; premises: readonly string[] }> | undefined): Summary | undefined {
-  const n = (dropped ?? []).reduce((sum, d) => sum + d.related.length + d.premises.length, 0)
+  const n = droppedLinkCount(dropped)
   const key = action === undefined ? undefined : (DROPPED_KEYS as Partial<Record<Summary['key'], Summary['key']>>)[action.key]
   if (n === 0 || action === undefined || key === undefined) return action
   return { key, params: { ...action.params, n } }

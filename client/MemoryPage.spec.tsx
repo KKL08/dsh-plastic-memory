@@ -9,7 +9,7 @@ import { createNavStore, openMemoryPage, PANEL_ID } from './nav.ts'
 import { slotCss } from './styles.ts'
 import { levelCountsOf, memory, NOW, renderInShell } from './test-utils.tsx'
 import { PanelShell } from './ui/PanelShell.tsx'
-import { reportResult, run } from './dreams/test-fixtures.tsx'
+import { BLOG, checkups, reportResult, run, scopeDreams } from './dreams/test-fixtures.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
 const APP: Scope = { kind: 'workspace', workspacePath: '/w/app' }
@@ -306,7 +306,7 @@ describe('视图切换与按范围筛选', () => {
     const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, library: libraryState }, respond: c => (c.cmd === 'dreams-report' ? report : respondTopics(c)) })
     open({ view: 'dreams', scope: APP }, gateway)
     fireEvent.click(await screen.findByRole('button', { name: '撤销这次全部' }))
-    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？新建的 1 条会删掉，7 天内可在最近删除找回。' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？撤销后不能重做；新建的 1 条会删掉，7 天内可在最近删除里逐条找回。' })).toBeInTheDocument()
   })
 
   it('记忆梦境开着时，待处理、记忆查看视图重写也重取报告（采纳、撤销会改这两份）', async () => {
@@ -317,6 +317,49 @@ describe('视图切换与按范围筛选', () => {
     await waitFor(() => { expect(reports()).toBe(2) })
     act(() => { gateway.setView('library', { ...library, generatedAt: NOW + 2 }) })
     await waitFor(() => { expect(reports()).toBe(3) })
+  })
+
+  it('blog 的记忆梦境一直在跑，在 app 点立即运行、排队中：切到全局，按钮「立即运行」能点、没有排队说明；切回 app 仍「排队中…」、状态块仍是排队说明；只发了一次 run-dreams', async () => {
+    const dreamsView = checkups({ scopes: { '/w/blog': scopeDreams(BLOG, { run: { state: 'running', at: NOW - 60_000, entryId: 'pd_blog' } }) } })
+    const held = new Promise<MemoryCommandResult>(() => {})
+    const gateway = createFakeGateway({
+      currentWorkspace: '/w/app', views: { ...views, checkups: dreamsView },
+      respond: c => c.cmd === 'run-dreams' ? held : c.cmd === 'dreams-report' ? reportResult([]) : respondTopics(c),
+    })
+    open({ view: 'dreams', scope: APP }, gateway)
+    const dreamsStatus = () => screen.getByRole('region', { name: '记忆梦境状况' }).querySelector('p')!
+    const QUEUED = '排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。'
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(railRow('全局记忆'))
+    expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
+    expect(panel()).not.toHaveTextContent('排队中')
+    fireEvent.click(railRow('app'))
+    expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(dreamsStatus()).toHaveTextContent(QUEUED)
+    fireEvent.click(screen.getByRole('button', { name: '排队中…' }))
+    expect(gateway.executed.filter(e => e.command.cmd === 'run-dreams')).toHaveLength(1)
+  })
+
+  it('app 排在 blog 后面时切到全局，命令这时回 not-due；切回 app：按钮回到「立即运行」，下面仍写这次为什么没运行', async () => {
+    const dreamsView = checkups({ scopes: { '/w/blog': scopeDreams(BLOG, { run: { state: 'running', at: NOW - 60_000, entryId: 'pd_blog' } }) } })
+    let settle!: (result: MemoryCommandResult) => void
+    const held = new Promise<MemoryCommandResult>((resolve) => { settle = resolve })
+    const gateway = createFakeGateway({
+      currentWorkspace: '/w/app', views: { ...views, checkups: dreamsView },
+      respond: c => c.cmd === 'run-dreams' ? held : c.cmd === 'dreams-report' ? reportResult([]) : respondTopics(c),
+    })
+    open({ view: 'dreams', scope: APP }, gateway)
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(screen.getByRole('button', { name: '排队中…' })).toBeInTheDocument()
+    fireEvent.click(railRow('全局记忆'))
+    await act(async () => { settle({ ok: true, cmd: 'run-dreams', dreams: { kind: 'not-due' } }) })
+    fireEvent.click(railRow('app'))
+    expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
+    const note = within(panel()).getByText('记忆梦境的记录读不全，这次没运行。')
+    expect(note).toHaveAttribute('role', 'status')
+    expect(note).toHaveTextContent(/^记忆梦境的记录读不全，这次没运行。$/)
+    expect(within(panel()).queryByRole('alert')).toBeNull()
   })
 
   it('窄屏：四格视图切换能折行，不撑出横向滚动', () => {

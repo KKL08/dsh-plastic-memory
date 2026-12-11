@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { checkupKey, resolveAutoCheckup, type AutoCheckupFrequency, type ScopeOrAll } from '../src/gui/contract.ts'
 import { AUTO_CHECKUP_MAX_FAILURES, AUTO_CHECKUP_RETRY_MS, autoCheckupDue, autoCheckupRetryAt, isRetryLimitReached } from '../src/governance/auto-checkups.ts'
+import { buildCheckupView } from '../src/gui/views.ts'
 
 // 自动体检的纯函数：继承解析（契约，服务端调度和客户端菜单共用）逐种情况断言，以 discussion 为例；到期计算（治理层）。
 
@@ -115,5 +116,16 @@ describe('autoCheckupRetryAt：自动体检失败后的重试时间', () => {
     expect(autoCheckupRetryAt(5, FAILED_AT, 7)).toBe(FAILED_AT + HOUR)
     expect(autoCheckupRetryAt(6, FAILED_AT, 7)).toBe(FAILED_AT + 7 * DAY)
     expect(isRetryLimitReached(6)).toBe(true)
+  })
+
+  it('体检的节奏不看原因：超时（梦境里算网络类）第 2 次连续失败，体检视图里仍是 1 小时后再试', () => {
+    const scope = { kind: 'global' } as const
+    const view = buildCheckupView({
+      now: FAILED_AT + 1000, governanceEnabled: true, settings: new Map([[checkupKey(scope), 7]]), scopes: [scope], isCheckable: () => true,
+      lastCheckupAt: () => FAILED_AT - 8 * DAY, isInProgress: () => false,
+      record: () => ({ id: checkupKey(scope), failure: { count: 2, failedAt: FAILED_AT, cause: { kind: 'model-error', hostCode: 'TIMEOUT' } } }),
+      allRecord: undefined, selections: { checkup: null, expansion: null },
+    })
+    expect(view.scopes[0]!.failure).toMatchObject({ count: 2, retryAt: FAILED_AT + HOUR })
   })
 })

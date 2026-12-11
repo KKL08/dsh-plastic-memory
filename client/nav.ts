@@ -4,7 +4,7 @@
  * 另管两个依赖宿主可选服务的出口（插件页、右侧栏记忆 tab）：服务在才能用，不能用的入口不画。
  */
 import { useSyncExternalStore } from 'react'
-import { sameScope, type PendingLevel, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
+import { sameScope, type PendingLevel, type RecentAction, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { HostContext } from './host.ts'
 import { formatNumber, type Translate } from './i18n.tsx'
 import { baseName } from './path.ts'
@@ -73,6 +73,11 @@ export interface NavTarget {
    */
   detail?: true
   /**
+   * 和 detail 一起给：打开的详情在「最近的处理」里先显示这一行结果（撤销提升、移到项目后换到搬回的位置打开）。
+   * 和 level 一样只对写它的那次导航有效，之后再打开这一条不再出现。
+   */
+  recentResult?: RecentResult
+  /**
    * 处理视图要定位的那一张卡（按账本条目认）：滚入视野、闪一次；同时给了 memoryId、level、newItem 时只认它。
    * 卡还没在视图里就等它到，一直不来就停在处理视图顶部。和 level 一样只对写它的那次导航有效。
    */
@@ -85,6 +90,9 @@ export interface NavTarget {
 }
 
 export type NewItemJump = 'todo' | 'advice' | 'any'
+
+/** 「最近的处理」里那一行，和撤销后的结果句。 */
+export interface RecentResult { row: RecentAction; text: string }
 
 /** 改版前指向四个 tab 的导航目标，照常可用（见 toNavTarget）。缺省作用域按「全部」。 */
 export const LEGACY_TABS = ['pending', 'health', 'library', 'deleted'] as const
@@ -119,7 +127,7 @@ export interface NavStore {
    * 没有（点左栏图标、宿主恢复上次的面板）就按默认落点。
    */
   takeEntry(): boolean
-  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）和定位那一张卡（decisionId）不沿用。 */
+  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）和定位那一张卡（decisionId）不沿用。 */
   update(patch: Partial<NavTarget>): void
   /** 跳到宿主插件页里本插件的配置（记忆页的「设置」）；出口不可用时什么都不做。 */
   openSettings(): void
@@ -147,7 +155,7 @@ export function createNavStore(
     navigate: set,
     enter(next) { entered = true; set(toNavTarget(next)) },
     takeEntry() { const was = entered; entered = false; return was },
-    update(patch) { const { level: _level, newItem: _newItem, detail: _detail, decisionId: _decisionId, ...rest } = target; set({ ...rest, ...patch }) },
+    update(patch) { const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, ...rest } = target; set({ ...rest, ...patch }) },
     openSettings: () => { exits.settings?.() },
     openSidebarTab: () => { exits.sidebarTab?.() },
     canOpen: exit => exits[exit] !== undefined,
