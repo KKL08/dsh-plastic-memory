@@ -81,6 +81,32 @@ it('带 key 的整套只能手动触发，缺 key 在安装宿主前就退出', 
   expect(result.stderr).toContain('DEEPSEEK_API_KEY is required')
 })
 
+it('CI 下打印报告时，失败轮按宿主错误码和原因归并成几行带次数', async () => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { spawnSync } = await import('node:child_process')
+  const dir = await mkdtemp(join(tmpdir(), 'pm-conflict-eval-report-'))
+  const failed = (failure: object) => ({ id: 'c-x', round: 1, result: { failed: true, findings: [], batches: 1, failure } })
+  const report = {
+    summary: { total: 5, failures: 4, exact: 1, classes: {} },
+    verticalContradictions: { total: 0, misses: 0, missRate: 0 },
+    results: [
+      failed({ kind: 'model-error', hostCode: 'AUTH' }),
+      failed({ kind: 'model-error', hostCode: 'AUTH' }),
+      failed({ kind: 'model-error', message: 'Request aborted or timed out' }),
+      failed({ kind: 'unparseable' }),
+      { id: 'c-y', round: 1, result: { failed: false, findings: [], batches: 1 } },
+    ],
+  }
+  await writeFile(join(dir, 'r.json'), JSON.stringify(report))
+  const result = spawnSync(process.execPath, ['scripts/conflict-eval/print-report.ts', dir, 'r.json'], { env: { ...process.env, GITHUB_ACTIONS: 'true' }, encoding: 'utf8' })
+  await rm(dir, { recursive: true, force: true })
+  expect(result.status).toBe(0)
+  expect(result.stdout).toContain('{"total":5,"failures":4}')
+  expect(result.stdout.split('\n')).toEqual(expect.arrayContaining(['Failed rounds: 4/5', 'AUTH ×2', 'Request aborted or timed out ×1', 'unparseable ×1']))
+})
+
 it('缺字段的题不合法；阈值在文件里写死、附理由', async () => {
   const { THRESHOLDS } = await import('../scripts/conflict-eval/thresholds.ts')
   for (const key of ['id', 'surface', 'records', 'baseline', 'expected', 'conclusion']) {

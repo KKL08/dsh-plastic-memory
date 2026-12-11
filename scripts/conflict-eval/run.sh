@@ -27,22 +27,8 @@ if [ ! -f "$REPO/output/conflict-eval/$REPORT" ]; then
   echo 'Host exited without an evaluation report.' >&2
   exit 1
 fi
-# Print only evaluation tables, never raw host diagnostics.
-node --input-type=module - "$REPO/output/conflict-eval" "$REPORT" <<'JS'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-const dir = process.argv[2]
-const file = process.argv[3]
-if (!file) throw new Error('Host exited without an evaluation report')
-const report = JSON.parse(readFileSync(join(dir, file), 'utf8'))
-if (process.env.GITHUB_ACTIONS === 'true') {
-  // In CI, print only case and failure counts; the full report stays in output/.
-  console.log(JSON.stringify({ total: report.summary.total, failures: report.summary.failures }))
-} else {
-  console.table(report.summary.classes)
-  console.log(JSON.stringify({ ...report.summary, verticalContradictions: report.verticalContradictions }))
-  console.log(join(dir, file))
-}
-JS
+# Print only evaluation tables and masked failure reasons, never raw host diagnostics.
+node --experimental-strip-types --no-warnings "$REPO/scripts/conflict-eval/print-report.ts" "$REPO/output/conflict-eval" "$REPORT"
 
+# The host exits with the code the evaluation plugin passes to appExit: 1 when any round failed.
 exit "$code"

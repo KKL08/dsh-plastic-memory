@@ -10,7 +10,7 @@
 DEEPSEEK_API_KEY=... bash scripts/conflict-eval/run.sh
 ```
 
-脚本在临时的隔离目录里装上钉版宿主，用宿主的默认模型逐题调用现有的语义扫描。key 只经环境变量交给宿主，不写进任何文件。逐题的原始响应和评分写到 `output/conflict-eval/`（已忽略，不进仓库），终端只打印汇总。GitHub 上的 `conflict evaluation` 工作流只能手动触发，跑同一个脚本。
+脚本在临时的隔离目录里装上钉版宿主，用宿主的默认模型逐题调用现有的语义扫描。key 只经环境变量交给宿主，不写进任何文件。逐题的原始响应和评分写到 `output/conflict-eval/`（已忽略，不进仓库），终端只打印汇总；有调用失败的轮时，接着按宿主错误码和原因归并打出几行带次数（如 `AUTH ×20`），GitHub 上也看得到。GitHub 上的 `conflict evaluation` 工作流只能手动触发，跑同一个脚本。
 
 两个可选的环境变量用来对照规则多时的情形，都跟在命令前面：
 
