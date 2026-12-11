@@ -652,6 +652,24 @@ describe('draft-edit 拿梦境的稿作原记忆', () => {
     expect(prompts).toEqual([])
   })
 
+  it('条目读不出、稿不在、稿已处理过：原话是人话，不带内部码和条目 id', async () => {
+    const e = env({ withDreams: true, workspacePath: WS, llm: scripted().llm, log: quiet })
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1')])
+    ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_a', itemId: 'a1' }] }))
+    await writeFile(join(root, STATE_DIR, 'pending', 'pd_bad.json'), '{坏的')
+    const detailOf = async (ref: { decisionId: string; itemId: string; source?: 'review' | 'drill' }) => err(await e.run(editOf(ref))).detail ?? ''
+    const failed = await detailOf({ decisionId: 'pd_bad', itemId: 'x' })
+    expect(failed).toBe('这份稿所在的运行记录读不出，没有交给模型')
+    for (const ref of [{ decisionId: 'pd_bad', itemId: 'x' }, { decisionId: 'pd_bad', itemId: 'x', source: 'drill' as const }]) {
+      const detail = await detailOf(ref)
+      expect(detail).not.toContain('failed')
+      expect(detail).not.toContain('pd_bad')
+    }
+    for (const ref of [{ decisionId: 'pd_a', itemId: 'nope' }, { decisionId: 'pd_a', itemId: 'a1' }, { decisionId: 'pd_none', itemId: 'x', source: 'drill' as const }]) {
+      expect(await detailOf(ref)).not.toMatch(/gone|stale|pd_a|pd_none/)
+    }
+  })
+
   it('稿含高危密钥：has-secret；要求、此前的要求、上一稿含高危密钥：secret-critical。都不调模型', async () => {
     const { llm, prompts } = scripted()
     const e = env({ withDreams: true, workspacePath: WS, llm })

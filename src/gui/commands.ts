@@ -367,6 +367,12 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
 
 /** 稿此刻在条目上的样子（draftOf、proposalOf 的非 ok 结果）对应的 draft-edit 错误码。 */
 const DREAM_DRAFT_CODES: Record<'failed' | 'gone' | 'stale', GuiErrorCode> = { failed: 'failed', gone: 'not-found', stale: 'stale' }
+/** 同上几种的原话：界面对 not-found、stale 有自己的说法，原话给模型读到时看。 */
+const DREAM_DRAFT_DETAILS: Record<'failed' | 'gone' | 'stale', string> = {
+  failed: '这份稿所在的运行记录读不出，没有交给模型',
+  gone: '这份稿或它所在的运行记录已经不在，没有交给模型',
+  stale: '这份稿已经处理过，或所在的运行整次撤销了，没有交给模型',
+}
 
 /**
  * draft-edit 改梦境的一份稿时交给模型的「原记忆」，取账本里存的那份（只读、不占条目）。
@@ -379,15 +385,15 @@ async function dreamDraftOriginal(
   const { decisionId, itemId } = ref
   if (ref.source !== 'drill') {
     const found = await draftOf(decisionId, itemId, deps)
-    if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: `稿 ${decisionId}/${itemId}：${found.kind}` }
+    if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: DREAM_DRAFT_DETAILS[found.kind] }
     const { draft } = found
-    if (draft.adopt.kind !== 'create') return { kind: 'err', code: 'invalid-args', detail: '补出处的稿没有可改的内容' }
+    if (draft.adopt.kind !== 'create') return { kind: 'err', code: 'invalid-args', detail: '补证稿没有可改的内容' }
     return { kind: 'ok', record: { id: itemId, name: draft.name, summary: draft.summary, tags: draft.tags, content: draft.content }, hasSummary: true }
   }
   const found = await proposalOf(decisionId, itemId, deps)
-  if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: `稿 ${decisionId}/${itemId}：${found.kind}` }
+  if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: DREAM_DRAFT_DETAILS[found.kind] }
   const { proposal: p } = found
-  if (p.kind !== 'refine') return { kind: 'err', code: 'invalid-args', detail: '补回历史版本的稿不交给模型改' }
+  if (p.kind !== 'refine') return { kind: 'err', code: 'invalid-args', detail: '补回稿不交给模型改' }
   const target = (await deps.store.locate(p.basis.memoryId, scopeOfLedger(found.label)))?.record
   if (target === undefined || target.status !== 'active' || scopeKeyOf(target) !== p.basis.scopeKey) return { kind: 'err', code: 'not-found', detail: `要细化的记忆不在了：${p.basis.memoryId}` }
   return {
@@ -1072,7 +1078,7 @@ async function dispatch(
         fingerprint: conflictFingerprint(entry.memoryIds.map(id => written.get(id)!), baseline),
         memberScanFingerprints: memberScanFingerprints(entry.memoryIds.map(id => written.get(id)!)),
       }, now)
-      if (!isSettled) throw new Error(`待处理发现 ${entry.id} 已不在待处理，这次${plan.action === 'rewrite' ? '改写' : '融合'}没有记上`)
+      if (!isSettled) throw new Error(`待处理发现 ${entry.id} 已在别处处理，这次${plan.action === 'rewrite' ? '改写' : '融合'}没有记上`)
       // 回执已经在冲突条目上：临时的整理记录不再留
       await deps.decisions.remove(runId).catch(() => {})
       for (const w of writes.filter(w => w.op === 'forget')) {
