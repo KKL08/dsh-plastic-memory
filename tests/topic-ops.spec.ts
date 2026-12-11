@@ -267,7 +267,7 @@ describe('合并', () => {
     expect(undone(later, plan).files.pages['约定.md']).toBe(page('约定', renamedB))
   })
 
-  it('被并的页在定计划之后多了手写的文字：成员照搬，页留着不删', () => {
+  it('被并的页在定计划之后多了手写的文字：成员照常并入，页留着不删', () => {
     const plan = planned(base(), merge)
     const later = base()
     later.pages['约定.md'] = page('约定', '刚写的备注。', memberLine(B))

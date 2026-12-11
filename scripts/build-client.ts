@@ -2,7 +2,7 @@
  * 浏览器半侧构建：client/index.tsx → lib/client.js，格式是宿主模块加载器要的闭包工厂
  *   window.__ModuleLoader__.load({ id: <包名>, factory(require) { …; return module.exports } })
  * esbuild 以 CJS 产出，宿主共享的运行时（react、cordis 等）留作 external，产物里变成 require('react')，
- * 正好接 factory 的 require；再用固定头尾包起来。不复刻宿主未发布的 tsdown clientBundle 预设。
+ * 正好接 factory 的 require；再用固定头尾包起来。不依赖宿主还没发布的 tsdown clientBundle 预设。
  *
  * 用法：
  *   pnpm build:client                 一次性构建到 lib/client.js

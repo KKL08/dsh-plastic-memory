@@ -609,7 +609,7 @@ describe('按名字认主题：保存和检索一致', () => {
   const shownNames = async (e: Env) =>
     (await executeSearch({ topic: ALL_TOPICS, scope: 'workspace' }, fakeExec(), searchDeps(e))).catalog!.filter(t => t.name !== UNSORTED_TITLE).map(t => t.name)
 
-  it('从 memory_search 列出的主题目录里原样抄显示名去新建：都归进对应的现有主题，主题数不变，结果里没有新建主题', async () => {
+  it('从 memory_search 列出的主题目录里直接用显示名去新建：都归进对应的现有主题，主题数不变，结果里没有新建主题', async () => {
     const e = env()
     await displayNamed(e)
     const names = await shownNames(e)
