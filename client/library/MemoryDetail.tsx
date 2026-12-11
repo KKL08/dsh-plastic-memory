@@ -8,6 +8,7 @@
  * 关联图的链接来自 memory-detail，待你决定的矛盾来自待处理视图。点同一作用域的邻居以它为中心重画（onCenter）；
  * 点别的作用域的邻居切左栏范围并直接打开它的详情；点矛盾去处理视图、定位到这一条。反向查询不全时标「关联可能不全」。
  * 这一条在某个主题里时图里多一个主题节点，点了交给 onTopic（打开主题内的关系图）；在「未整理」里不画，主题索引读不到时写明。
+ * 卡片和关联之间是「最近的处理」（RecentActions.tsx）：在那里撤销成功后重读一次详情，重读期间照旧显示上一次读到的。
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { scopeKey, type DetailTopic, type HistoryEntry, type LinkEdge, type MemoryDetail as MemoryDetailData, type Scope, type VersionDetail } from '../../src/gui/contract.ts'
@@ -18,13 +19,19 @@ import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
-import type { NavStore } from '../nav.ts'
+import type { NavStore, RecentResult } from '../nav.ts'
 import { baseName } from '../path.ts'
+import { RecentActions } from './RecentActions.tsx'
 import { conflictNeighbours, graphNeighbours, RelationGraph, type GraphNeighbour, type GraphPick, type GraphTopic } from './RelationGraph.tsx'
 import { useTypeLabel } from './shared.tsx'
 
 /** 详情的中心：按作用域 + id 认。 */
-export interface DetailCenter { id: string; scope: Scope }
+export interface DetailCenter {
+  id: string
+  scope: Scope
+  /** 打开时在「最近的处理」里先显示的结果行（导航目标带来的，见 NavTarget.recentResult）。 */
+  recentResult?: RecentResult
+}
 
 export type Load<T> = { kind: 'loading' } | { kind: 'ready'; data: T } | { kind: 'failed'; text: string }
 
@@ -59,6 +66,8 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTo
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
   const hasSession = sessionId !== undefined
+  /** 撤销后重读详情：换一个序号再取一次，中心不变，读到之前照旧显示上一次的。 */
+  const [revision, setRevision] = useState(0)
   useEffect(() => {
     const id = sessionRef.current
     if (id === undefined) return
@@ -68,7 +77,7 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTo
       setLoaded({ key: centerKey, load: r.ok && r.detail !== undefined ? { kind: 'ready', data: r.detail } : { kind: 'failed', text: r.ok ? t('detail.failed', { detail: r.cmd }) : failureText(r, t) } })
     })
     return () => { isCurrent = false }
-  }, [centerKey, hasSession])
+  }, [centerKey, hasSession, revision])
   const load: Load<MemoryDetailData> = loaded?.key === centerKey ? loaded.load : { kind: 'loading' }
 
   const back = <BackBar focusKey={centerKey} onBack={onBack} />
@@ -80,7 +89,7 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTo
       </div>
     )
   }
-  const { memory, status, history, links, topic } = load.data
+  const { memory, status, history, links, topic, recentActions } = load.data
   const pick = (neighbour: GraphNeighbour, how: GraphPick) => {
     const { node } = neighbour
     if (how === 'resolve') nav.update({ view: 'todo', memoryId: center.id })
@@ -102,6 +111,7 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTo
         projectName={memory.workspacePath === undefined ? undefined : baseName(memory.workspacePath)}
         collapsible
       />
+      <RecentActions key={`recent${centerKey}`} center={center} memoryName={memory.name} rows={recentActions ?? []} session={session} now={now} nav={nav} onReload={() => { setRevision(n => n + 1) }} />
       <LinksSection key={`links${centerKey}`} center={center} centerName={memory.name} session={session} edges={links.edges} isComplete={links.isComplete} onPick={pick} {...(onTopic === undefined ? {} : { topic, onTopic })} />
       <HistorySection key={centerKey} center={center} session={session} versions={history.versions} isComplete={history.isComplete} now={now} />
     </div>

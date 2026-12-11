@@ -270,7 +270,7 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
   const navTarget = useNavTarget(nav)
   const detailTarget = (target: NavTarget): OpenDetail | undefined =>
     target.detail === true && target.memoryId !== undefined && scope.kind !== 'all' && (target.scope === undefined || samePageScope(target.scope, scope))
-      ? { id: target.memoryId, scope, originId: target.memoryId }
+      ? { id: target.memoryId, scope, originId: target.memoryId, ...(target.recentResult === undefined ? {} : { recentResult: target.recentResult }) }
       : undefined
   const [detail, setDetail] = useState<OpenDetail | undefined>(() => detailTarget(navTarget))
   const handledDetail = useRef<NavTarget>(navTarget)

@@ -1,9 +1,9 @@
 // 记忆查看里的记忆详情：行尾「详情」打开，历史版本区、一层关联图；对假网关断言画出什么、发了哪些命令。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION, type HistoryEntry, type LibraryView, type LinkEdge, type MemoryCommand, type MemoryCommandResult, type MemoryDetail, type PendingView,
-  type VersionDetail, RETENTION_MS,
+  type RecentAction, type VersionDetail, RETENTION_MS,
 } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
@@ -495,5 +495,447 @@ describe('关联图', () => {
     await openDetail()
     expect(graph()).toHaveTextContent('正在读取…')
     expect(graph()).not.toHaveTextContent('还没有记下')
+  })
+})
+
+describe('最近的处理', () => {
+  const at = NOW - 3 * DAY
+  const day = '10 月 14 日'
+  const row = (patch: Partial<RecentAction> = {}): RecentAction => ({ decisionId: 'd1', kind: 'edit', at, others: [], isUndoable: true, ...patch })
+  const recent = () => screen.getByRole('region', { name: '最近的处理' })
+  const rows = () => within(recent()).getAllByRole('listitem')
+
+  /** 第 n 次 memory-detail 回 details[n]（用完后一直回最后一份），undo 交给 onUndo。 */
+  function respondWith(details: MemoryDetail[], onUndo: Respond = command => ({ ok: true, cmd: command.cmd })): Respond {
+    let n = 0
+    return (command) => {
+      if (command.cmd === 'memory-detail') return { ok: true, cmd: command.cmd, detail: details[Math.min(n++, details.length - 1)]! }
+      return onUndo(command)
+    }
+  }
+
+  async function openConfirm(r: HTMLElement) {
+    const button = within(r).getByRole('button', { name: '撤销' })
+    button.focus()
+    await act(async () => { fireEvent.click(button) })
+  }
+
+  async function confirmUndo(r: HTMLElement) {
+    await openConfirm(r)
+    const group = within(r).getByRole('group')
+    await act(async () => { fireEvent.click(within(group).getByRole('button', { name: '撤销' })) })
+  }
+
+  it('没有 recentActions（一条都没有、或旧后端）：整块不出现', async () => {
+    setup(okDetail(detail()))
+    await openDetail()
+    expect(screen.queryByRole('region', { name: '最近的处理' })).toBeNull()
+  })
+
+  it('有处理时在卡片下、关联上出现，按服务端给的顺序（新的在前）一行一行列出，处理几次列几行', async () => {
+    setup(okDetail(detail({ recentActions: [row({ decisionId: 'd2', at: NOW - DAY }), row({ decisionId: 'd1' })] })), undefined, noPending())
+    await openDetail()
+    const sections = [...document.querySelectorAll('.pm-detail-section')].map(s => s.querySelector('h4')!.textContent)
+    expect(sections).toEqual(['最近的处理', '关联', '历史版本'])
+    expect(rows().map(r => r.querySelector('.pm-recent-meta')!.textContent)).toEqual(['10 月 16 日', day])
+  })
+
+  it('能撤的各类：写处理种类，元信息写日期和有的来源（按建议、按要求、就地提升），行尾一个「撤销」', async () => {
+    const kinds: Array<[Partial<RecentAction>, string, string]> = [
+      [{ kind: 'plan-merge', proposalSource: 'suggestion' }, '冲突融合', `${day}按模型建议`],
+      [{ kind: 'plan-rewrite', proposalSource: 'request' }, '按方案改写', `${day}按你的要求`],
+      [{ kind: 'adopt' }, '采纳记忆梦境的方案', day],
+      [{ kind: 'promote', isBornSettled: true }, '提升为全局', `${day}在对话或右侧栏里提升`],
+      [{ kind: 'move' }, '移到项目', day],
+      [{ kind: 'edit' }, '修改', day],
+      [{ kind: 'merge' }, '合并两条', day],
+      [{ kind: 'batch-edit' }, '整理所选', day],
+      [{ kind: 'something-new' }, '一次处理', day],
+    ]
+    setup(okDetail(detail({ recentActions: kinds.map(([patch], i) => row({ decisionId: `d${i}`, ...patch })) })))
+    await openDetail()
+    expect(rows().map(r => r.querySelector('.pm-recent-what')!.textContent)).toEqual(kinds.map(k => k[1]))
+    expect(rows().map(r => r.querySelector('.pm-recent-meta')!.textContent)).toEqual(kinds.map(k => k[2]))
+    for (const r of rows()) expect(within(r).getByRole('button', { name: '撤销' })).toBeInTheDocument()
+  })
+
+  it('保留一方、新的替换旧的：不给「撤销」，写在最近删除里恢复对方就撤销了这次决定；「去最近删除 ›」跳到最近删除、定位到对方', async () => {
+    const other = { id: 'b1', scope: app, name: '部署走 main' }
+    const respond = okDetail(detail({ recentActions: [
+      row({ decisionId: 'k1', kind: 'keep-one', isUndoable: false, others: [other], restoreTarget: { memoryId: 'b1', scope: app } }),
+      row({ decisionId: 'k2', kind: 'as-versions', isUndoable: false, others: [{ id: 'g9', scope: global, name: '旧部署' }], restoreTarget: { memoryId: 'g9', scope: global } }),
+      row({ decisionId: 'k3', kind: 'keep-one', isUndoable: false, others: [{ id: 'b2', scope: app }] }),
+    ] }))
+    const { nav, unmount } = setup(respond)
+    await openDetail()
+    const [keep, versions, bare] = rows()
+    expect(keep!.querySelector('.pm-recent-what')).toHaveTextContent('冲突里保留这条')
+    expect(keep!.querySelector('.pm-recent-reason')).toHaveTextContent('在最近删除里恢复「部署走 main」，就撤销了这次决定。去最近删除 ›')
+    expect(versions!.querySelector('.pm-recent-what')).toHaveTextContent('新的替换旧的')
+    expect(versions!.querySelector('.pm-recent-reason')).toHaveTextContent('在最近删除里恢复「旧部署」，就撤销了这次决定。去最近删除 ›')
+    // 改前快照不在、没有恢复目标：仍说怎么撤，链接只到最近删除
+    expect(bare!.querySelector('.pm-recent-reason')).toHaveTextContent('在最近删除里恢复被删掉的那条，就撤销了这次决定。去最近删除 ›')
+    for (const r of rows()) expect(within(r).queryByRole('button', { name: '撤销' })).toBeNull()
+    await act(async () => { fireEvent.click(within(versions!).getByRole('button', { name: '去最近删除 ›' })) })
+    expect(nav.get()).toMatchObject({ view: 'deleted', memoryId: 'g9', scope: global })
+    unmount()
+    const second = setup(respond)
+    await openDetail()
+    await act(async () => { fireEvent.click(within(rows()[2]!).getByRole('button', { name: '去最近删除 ›' })) })
+    expect(second.nav.get()).toMatchObject({ view: 'deleted', scope: app })
+    expect(second.nav.get().memoryId).toBeUndefined()
+  })
+
+  it('之后被改过内容：写日期和发起方。你改的写「你」，记忆梦境改的写「记忆梦境」并接「去运行记录 ›」，其余只写日期；挡住的是另一条时点名它', async () => {
+    const later = NOW - DAY
+    const { nav } = setup(okDetail(detail({ recentActions: [
+      row({ decisionId: 'c1', isUndoable: false, blockReason: 'changed', laterChange: { at: later, by: 'gui' } }),
+      row({ decisionId: 'c2', kind: 'promote', isUndoable: false, blockReason: 'changed', laterChange: { at: later, by: 'dreams' } }),
+      row({ decisionId: 'c3', isUndoable: false, blockReason: 'changed', laterChange: { at: later } }),
+      row({ decisionId: 'c4', kind: 'batch-edit', isUndoable: false, blockReason: 'changed', blockedBy: { id: 'y1', name: '发布流程' }, laterChange: { at: later, by: 'gui' } }),
+    ] })))
+    await openDetail()
+    const reasons = rows().map(r => r.querySelector('.pm-recent-reason')!.textContent)
+    expect(reasons).toEqual([
+      '你在 10 月 16 日又改过这条，撤销会冲掉那次改动，撤不了。',
+      '记忆梦境在 10 月 16 日改过这条，撤销会冲掉那次改动，撤不了。去运行记录 ›',
+      '这条在 10 月 16 日又被改过，撤销会冲掉那次改动，撤不了。',
+      '你在 10 月 16 日又改过「发布流程」，撤销会冲掉那次改动，撤不了。',
+    ])
+    for (const r of rows()) expect(within(r).queryByRole('button', { name: '撤销' })).toBeNull()
+    await act(async () => { fireEvent.click(within(rows()[1]!).getByRole('button', { name: '去运行记录 ›' })) })
+    expect(nav.get()).toMatchObject({ view: 'dreams' })
+  })
+
+  it('之后只动了关联或锁：回执类写「关联或锁定之后改过」，快照类写不带日期的「之后又被动过」；点名挡住的另一条', async () => {
+    setup(okDetail(detail({ recentActions: [
+      row({ decisionId: 'r1', kind: 'plan-merge', isUndoable: false, blockReason: 'relation-changed' }),
+      row({ decisionId: 'r2', kind: 'batch-edit', isUndoable: false, blockReason: 'relation-changed', blockedBy: { id: 'y1', name: '发布流程' } }),
+      row({ decisionId: 'r3', kind: 'move', isUndoable: false, blockReason: 'changed' }),
+      row({ decisionId: 'r4', kind: 'merge', isUndoable: false, blockReason: 'changed', blockedBy: { id: 'y2', name: '旧部署' } }),
+    ] })))
+    await openDetail()
+    expect(rows().map(r => r.querySelector('.pm-recent-reason')!.textContent)).toEqual([
+      '这条的关联或锁定之后改过，撤不了。',
+      '「发布流程」的关联或锁定之后改过，撤不了。',
+      '这条之后又被动过（内容、关联或锁定），撤不了。',
+      '「旧部署」之后又被动过（内容、关联或锁定），撤不了。',
+    ])
+  })
+
+  it('成员在最近删除里：说恢复后才能撤，点名在最近删除里的那条；过期按种类说，天数按保留期', async () => {
+    setup(okDetail(detail({ recentActions: [
+      row({ decisionId: 'x1', kind: 'batch-edit', isUndoable: false, blockReason: 'deleted', blockedBy: { id: 'y1', name: '发布流程' } }),
+      row({ decisionId: 'x2', isUndoable: false, blockReason: 'deleted' }),
+      row({ decisionId: 'x3', isUndoable: false, blockReason: 'expired' }),
+      row({ decisionId: 'x4', kind: 'promote', isUndoable: false, blockReason: 'expired' }),
+      row({ decisionId: 'x5', isUndoable: false, blockReason: 'brand-new' }),
+    ] })))
+    await openDetail()
+    expect(rows().map(r => r.querySelector('.pm-recent-reason')!.textContent)).toEqual([
+      '「发布流程」在最近删除里，恢复后才能撤。',
+      '这条在最近删除里，恢复后才能撤。',
+      '改前的版本已经不在了（最多保留 14 天），撤不了。',
+      '搬动前的版本已经不在了（最多保留 14 天），撤不了。',
+      '这次处理现在撤不了。',
+    ])
+  })
+
+  it('挡住撤销的那一条读不到名称：每种原因都换成不点名的句子（「其中一条记忆」），句子里不出现它的 id', async () => {
+    const later = NOW - DAY
+    const unnamed = { id: 'mem_hidden9' }
+    setup(okDetail(detail({ recentActions: [
+      row({ decisionId: 'u1', kind: 'batch-edit', isUndoable: false, blockReason: 'deleted', blockedBy: unnamed }),
+      row({ decisionId: 'u2', kind: 'batch-edit', isUndoable: false, blockReason: 'relation-changed', blockedBy: unnamed }),
+      row({ decisionId: 'u3', kind: 'merge', isUndoable: false, blockReason: 'changed', blockedBy: unnamed }),
+      row({ decisionId: 'u4', kind: 'merge', isUndoable: false, blockReason: 'changed', blockedBy: unnamed, laterChange: { at: later, by: 'gui' } }),
+      row({ decisionId: 'u5', kind: 'merge', isUndoable: false, blockReason: 'changed', blockedBy: unnamed, laterChange: { at: later, by: 'dreams' } }),
+      row({ decisionId: 'u6', kind: 'merge', isUndoable: false, blockReason: 'changed', blockedBy: unnamed, laterChange: { at: later, by: 'main' } }),
+    ] })))
+    await openDetail()
+    const reasons = rows().map(r => r.querySelector('.pm-recent-reason')!.textContent)
+    expect(reasons).toEqual([
+      '其中一条记忆在最近删除里，恢复后才能撤。',
+      '其中一条记忆的关联或锁定之后改过，撤不了。',
+      '其中一条记忆之后又被动过（内容、关联或锁定），撤不了。',
+      '你在 10 月 16 日又改过其中一条记忆，撤销会冲掉那次改动，撤不了。',
+      '记忆梦境在 10 月 16 日改过其中一条记忆，撤销会冲掉那次改动，撤不了。去运行记录 ›',
+      '其中一条记忆在 10 月 16 日又被改过，撤销会冲掉那次改动，撤不了。',
+    ])
+    for (const reason of reasons) expect(reason).not.toContain('mem_hidden9')
+  })
+
+  it('点「撤销」先原位确认，焦点在「取消」；Esc、「取消」、点别处都收起，焦点回到「撤销」，什么都不发', async () => {
+    const { gateway } = setup(okDetail(detail({ recentActions: [row()] })))
+    await openDetail()
+    const r = rows()[0]!
+    await openConfirm(r)
+    const group = within(r).getByRole('group', { name: '撤销这次修改？这条会退回处理前的内容。' })
+    expect(within(group).getAllByRole('button').map(b => b.textContent)).toEqual(['撤销', '取消'])
+    expect(within(group).getByRole('button', { name: '取消' })).toHaveFocus()
+    fireEvent.keyDown(within(group).getByRole('button', { name: '取消' }), { key: 'Escape' })
+    expect(within(r).queryByRole('group')).toBeNull()
+    await waitFor(() => { expect(within(r).getByRole('button', { name: '撤销' })).toHaveFocus() })
+    await openConfirm(r)
+    fireEvent.click(within(r).getByRole('button', { name: '取消' }))
+    expect(within(r).queryByRole('group')).toBeNull()
+    await openConfirm(r)
+    act(() => { fireEvent.pointerDown(screen.getByRole('button', { name: '返回列表' })) })
+    expect(within(r).queryByRole('group')).toBeNull()
+    expect(gateway.executed.map(e => e.command.cmd)).toEqual(['memory-detail'])
+  })
+
+  it('确认问句：只动这一条、提升和移到项目、融合和合并两条、整理所选和采纳方案，各按 spec 的句式点名一起退回的另几条', async () => {
+    const cases: Array<[Partial<RecentAction>, string]> = [
+      [{ kind: 'plan-rewrite' }, '撤销这次改写？这条会退回处理前的内容。'],
+      [{ kind: 'adopt' }, '撤销这次方案？这条会退回处理前的内容。'],
+      [{ kind: 'promote', returnScope: app }, '撤销这次提升？这条会搬回项目「app」，放进「未整理」。'],
+      [{ kind: 'promote' }, '撤销这次提升？这条会搬回原来的位置，放进「未整理」。'],
+      [{ kind: 'move', returnScope: global }, '撤销这次移动？这条会搬回全局，放进「未整理」。'],
+      [{ kind: 'plan-merge', others: [{ id: 'b1', scope: app, name: '锁文件提交规则' }] }, '撤销本次融合？「锁文件提交规则」会从最近删除恢复，两条都退回融合前。'],
+      [{ kind: 'plan-merge', others: [{ id: 'b1', scope: app }] }, '撤销本次融合？被并进来的那条会从最近删除恢复，两条都退回融合前。'],
+      [{ kind: 'merge', others: [{ id: 'b1', scope: app, name: '旧部署' }] }, '撤销这次合并？「旧部署」会从最近删除恢复，两条都退回合并前。'],
+      [{ kind: 'batch-edit', others: [{ id: 'b1', scope: app, name: '发布流程' }, { id: 'b2', scope: app, name: '上线检查' }] }, '撤销这次整理？「发布流程」、「上线检查」也会一起退回处理前。'],
+      [{ kind: 'adopt', others: [{ id: 'b1', scope: app, name: '发布流程' }] }, '撤销这次方案？「发布流程」也会一起退回处理前。'],
+      [{ kind: 'batch-edit', others: [{ id: 'b1', scope: app, name: '发布流程' }, { id: 'b2', scope: app }] }, '撤销这次整理？另外 2 条也会一起退回处理前。'],
+    ]
+    for (const [patch, question] of cases) {
+      const { unmount } = setup(okDetail(detail({ recentActions: [row(patch)] })))
+      await openDetail()
+      await openConfirm(rows()[0]!)
+      expect(within(rows()[0]!).getByRole('group')).toHaveAccessibleName(question)
+      unmount()
+    }
+  })
+
+  it('确认后发 undo（带 decisionId 和 snapshotId）；成功后重读详情：卡片换成撤销后的内容，那一行换成结果行；离开再回来这一行不在了', async () => {
+    const before = detail({ recentActions: [row({ snapshotId: 's9' })] })
+    const after = detail({ memory: { ...deploy, content: '部署走 main 分支' } })
+    const { gateway, unmount } = setup(respondWith([before, after]))
+    await openDetail()
+    await confirmUndo(rows()[0]!)
+    expect(gateway.executed.map(e => e.command)).toEqual([
+      { cmd: 'memory-detail', memoryId: 'a1', layer: app },
+      { cmd: 'undo', decisionId: 'd1', snapshotId: 's9' },
+      { cmd: 'memory-detail', memoryId: 'a1', layer: app },
+    ])
+    expect(screen.getByText('部署走 main 分支')).toBeInTheDocument()
+    const done = rows()[0]!
+    expect(done.querySelector('.pm-recent-what')).toHaveTextContent('修改')
+    expect(done).toHaveTextContent('已撤销这条已退回处理前的内容。')
+    expect(within(done).queryByRole('button', { name: '撤销' })).toBeNull()
+    unmount()
+    setup(respondWith([after]))
+    await openDetail('部署走 release 分支')
+    expect(screen.queryByRole('region', { name: '最近的处理' })).toBeNull()
+  })
+
+  it('撤销成功的结果行按种类写：两条都退回、一起处理的几条也退回', async () => {
+    const cases: Array<[Partial<RecentAction>, string]> = [
+      [{ kind: 'plan-merge', others: [{ id: 'b1', scope: app, name: '锁文件提交规则' }] }, '两条都已退回处理前。'],
+      [{ kind: 'batch-edit', others: [{ id: 'b1', scope: app, name: '发布流程' }, { id: 'b2', scope: app, name: '上线检查' }] }, '这条和一起处理的另外 2 条都已退回处理前。'],
+    ]
+    for (const [patch, text] of cases) {
+      const { unmount } = setup(respondWith([detail({ recentActions: [row(patch)] }), detail()]))
+      await openDetail()
+      await confirmUndo(rows()[0]!)
+      expect(rows()[0]!).toHaveTextContent(`已撤销${text}`)
+      unmount()
+    }
+  })
+
+  it('同一条处理过两次：撤掉上面那次后重读，下面那行能撤了', async () => {
+    const first = detail({ recentActions: [row({ decisionId: 'top', at: NOW - DAY }), row({ decisionId: 'low', isUndoable: false, blockReason: 'changed' })] })
+    const second = detail({ recentActions: [row({ decisionId: 'low' })] })
+    setup(respondWith([first, second]))
+    await openDetail()
+    expect(within(rows()[1]!).queryByRole('button', { name: '撤销' })).toBeNull()
+    await confirmUndo(rows()[0]!)
+    expect(rows()).toHaveLength(2)
+    expect(rows()[0]!).toHaveTextContent('已撤销')
+    expect(within(rows()[1]!).getByRole('button', { name: '撤销' })).toBeInTheDocument()
+  })
+
+  it('撤销提升、移到项目：成功后换到搬回的位置打开详情；新位置上卡片还在、结果行可见，不出现「已经不在了」', async () => {
+    const cases: Array<[Partial<RecentAction>, PageScope, string]> = [
+      [{ kind: 'promote', returnScope: global }, global, '提升为全局'],
+      [{ kind: 'move', returnScope: global }, global, '移到项目'],
+    ]
+    for (const [patch, back, title] of cases) {
+      const { nav, gateway, unmount } = setup(respondWith([detail({ recentActions: [row(patch)] }), detail()], command => ({ ok: true, cmd: command.cmd, droppedLinks: [{ id: 'a1', related: ['r1', 'r2'], premises: ['p1'] }] })))
+      await openDetail()
+      await confirmUndo(rows()[0]!)
+      expect(nav.get()).toMatchObject({ view: 'library', scope: back, memoryId: 'a1', detail: true })
+      unmount()
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={back} session={session} now={NOW} />, gateway)
+      await act(async () => {})
+      expect(gateway.executed.at(-1)!.command).toEqual({ cmd: 'memory-detail', memoryId: 'a1', layer: back })
+      expect(screen.queryByText('这条记忆已经不在了。')).toBeNull()
+      expect(screen.getByRole('heading', { name: '部署方式' })).toBeInTheDocument()
+      const done = rows()[0]!
+      expect(done.querySelector('.pm-recent-what')).toHaveTextContent(title)
+      expect(done).toHaveTextContent('已撤销这条已搬回这里，放在「未整理」里。另去掉了 3 个够不着的关联或依据。')
+      cleanup()
+    }
+  })
+
+  it('搬回位置上的结果行只显示一次：那边读失败、或读成功后离开再打开，都不再出现', async () => {
+    const promoted = detail({ recentActions: [row({ kind: 'promote', returnScope: global })] })
+    // 新位置第一次读失败，之后再打开读成功
+    {
+      const failed: Respond = command => ({ ok: false, cmd: command.cmd, code: 'not-found', detail: '没有这条' })
+      let reads = 0
+      const respond: Respond = command => (command.cmd === 'memory-detail' ? (reads++ === 1 ? failed(command) : { ok: true, cmd: command.cmd, detail: reads === 1 ? promoted : detail() }) : { ok: true, cmd: command.cmd })
+      const { nav, gateway, unmount } = setup(respond)
+      await openDetail()
+      await confirmUndo(rows()[0]!)
+      unmount()
+      const first = renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={global} session={session} now={NOW} />, gateway)
+      await act(async () => {})
+      expect(screen.queryByRole('region', { name: '最近的处理' })).toBeNull()
+      first.unmount()
+      nav.update({ view: 'library', scope: global, memoryId: 'a1', detail: true })
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={global} session={session} now={NOW} />, gateway)
+      await act(async () => {})
+      expect(screen.getByRole('heading', { name: '部署方式' })).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: '最近的处理' })).toBeNull()
+      cleanup()
+    }
+    // 新位置读成功、显示过一次；离开后从别处再打开这一条
+    {
+      const { nav, gateway, unmount } = setup(respondWith([promoted, detail()]))
+      await openDetail()
+      await confirmUndo(rows()[0]!)
+      unmount()
+      const shown = renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={global} session={session} now={NOW} />, gateway)
+      await act(async () => {})
+      expect(rows()[0]).toHaveTextContent('已撤销')
+      shown.unmount()
+      nav.update({ view: 'todo' })
+      nav.update({ view: 'library', scope: global, memoryId: 'a1', detail: true })
+      renderInShell(<LibraryTab grouping={byType()} nav={nav} scope={global} session={session} now={NOW} />, gateway)
+      await act(async () => {})
+      expect(screen.getByRole('heading', { name: '部署方式' })).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: '最近的处理' })).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('撤销提升还在路上时离开了详情：撤销成功后不把人拉回搬回的位置', async () => {
+    let finish: (r: MemoryCommandResult) => void = () => {}
+    const { nav } = setup(respondWith([detail({ recentActions: [row({ kind: 'promote', returnScope: global })] })], command => new Promise(resolve => { finish = resolve }).then(() => ({ ok: true, cmd: command.cmd }) as MemoryCommandResult)))
+    await openDetail()
+    await confirmUndo(rows()[0]!)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '返回列表' })) })
+    const before = nav.get()
+    await act(async () => { finish({ ok: true, cmd: 'undo' }) })
+    expect(nav.get()).toBe(before)
+    expect(nav.get().detail).toBeUndefined()
+    expect(screen.queryByRole('button', { name: '返回列表' })).toBeNull()
+  })
+
+  it('点击时复核不过：被当成依据、读不出（带路径）、移到项目时全局已有、正在别处处理，都在原位换成原因句，什么都不重读', async () => {
+    const block = (undoBlock: NonNullable<Extract<MemoryCommandResult, { ok: false }>['undoBlock']>): Respond => command => ({ ok: false, cmd: command.cmd, code: 'stale', undoBlock })
+    const cases: Array<[Partial<RecentAction>, Respond, string]> = [
+      [{}, block({ memoryId: 'a1', reason: 'premise', dependents: [{ id: 'y1', name: '依赖 x 的决定' }], dependentCount: 1 }), '「依赖 x 的决定」把这条记忆现在的内容当作依据，撤销会让它的依据对不上，没有撤销。'],
+      [{}, block({ memoryId: 'a1', reason: 'unreadable', path: '/m/billing' }), '有记忆读不出（/m/billing），查不全哪些记忆把这条当作依据，没有撤销。把读不出的地方修好后再撤。'],
+      [{ kind: 'move', returnScope: global }, command => ({ ok: false, cmd: command.cmd, code: 'target-taken' }), '全局记忆里已经有同一条，没有撤销。'],
+      [{}, command => ({ ok: false, cmd: command.cmd, code: 'claimed' }), '你对「部署方式」的选择没有生效：它正在别处处理，或者刚在别处处理完。'],
+    ]
+    for (const [patch, onUndo, text] of cases) {
+      const { gateway, nav, unmount } = setup(respondWith([detail({ recentActions: [row(patch)] })], onUndo))
+      const where = nav.get()
+      await openDetail()
+      await confirmUndo(rows()[0]!)
+      const r = rows()[0]!
+      expect(r.querySelector('.pm-recent-reason')).toHaveTextContent(text)
+      expect(within(r).queryByRole('button', { name: '撤销' })).toBeNull()
+      expect(gateway.executed.map(e => e.command.cmd)).toEqual(['memory-detail', 'undo'])
+      expect(nav.get()).toBe(where)
+      unmount()
+    }
+  })
+
+  it('打开后才过保留期、或在别处已撤过（not-found）：原位换成「已经撤销或已过期」，再重读详情；重读后这一行不在了也留着这句', async () => {
+    const { gateway } = setup(respondWith([detail({ recentActions: [row()] }), detail()], command => ({ ok: false, cmd: command.cmd, code: 'not-found' })))
+    await openDetail()
+    await confirmUndo(rows()[0]!)
+    expect(gateway.executed.map(e => e.command.cmd)).toEqual(['memory-detail', 'undo', 'memory-detail'])
+    expect(rows()[0]!.querySelector('.pm-recent-reason')).toHaveTextContent('这次操作已经撤销或已过期，没有再撤销。')
+  })
+
+  it('记忆在当前会话以外的项目里：先原位过跨项目确认，确认后带 allowCrossWorkspace 重发，成功', async () => {
+    const other = { kind: 'workspace', workspacePath: '/w/billing' } as const
+    const { gateway } = setup(respondWith([detail({ recentActions: [row()] }), detail()], command => (command.cmd === 'undo' && command.allowCrossWorkspace !== true
+      ? { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'a1', workspacePath: other.workspacePath }] }
+      : { ok: true, cmd: command.cmd })))
+    await openDetail()
+    await confirmUndo(rows()[0]!)
+    const cross = within(rows()[0]!).getByRole('group', { name: '继续处理' })
+    expect(cross).toHaveTextContent('billing')
+    await act(async () => { fireEvent.click(within(cross).getByRole('button', { name: '继续处理' })) })
+    expect(gateway.executed.map(e => e.command).filter(c => c.cmd === 'undo')).toEqual([
+      { cmd: 'undo', decisionId: 'd1' },
+      { cmd: 'undo', decisionId: 'd1', allowCrossWorkspace: true },
+    ])
+    expect(rows()[0]!).toHaveTextContent('已撤销')
+  })
+
+  it('英文界面：种类、元信息、原因句、问句、结果行都是英文全句', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library() }, respond: respondWith([detail({ recentActions: [
+      row({ decisionId: 'e1', kind: 'batch-edit', proposalSource: 'suggestion', others: [{ id: 'b1', scope: app, name: 'Release flow' }] }),
+      row({ decisionId: 'e2', isUndoable: false, blockReason: 'changed', laterChange: { at: NOW - DAY, by: 'dreams' } }),
+      row({ decisionId: 'e3', kind: 'keep-one', isUndoable: false, others: [{ id: 'b2', scope: app, name: 'Deploy from main' }], restoreTarget: { memoryId: 'b2', scope: app } }),
+      row({ decisionId: 'e4', kind: 'merge', isUndoable: false, blockReason: 'deleted', blockedBy: { id: 'b3', name: 'Old deploy' } }),
+      row({ decisionId: 'e5', isUndoable: false, blockReason: 'relation-changed' }),
+      row({ decisionId: 'e6', isUndoable: false, blockReason: 'changed' }),
+      row({ decisionId: 'e7', isUndoable: false, blockReason: 'expired' }),
+      row({ decisionId: 'e8', kind: 'promote', isUndoable: false, blockReason: 'expired' }),
+      row({ decisionId: 'e9', kind: 'batch-edit', isUndoable: false, blockReason: 'deleted', blockedBy: { id: 'mem_hidden9' } }),
+    ] }), detail()]) })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab grouping={byType()} nav={createNavStore({ view: 'library', scope: app })} scope={app} session={session} now={NOW} /></PanelShell>)
+    const line = screen.getByText('部署走 release 分支').closest('li')!
+    await act(async () => { fireEvent.click(within(line).getByRole('button', { name: 'Details' })) })
+    const region = screen.getByRole('region', { name: 'Recent actions' })
+    const items = within(region).getAllByRole('listitem')
+    expect(items.map(r => r.querySelector('.pm-recent-what')!.textContent)).toEqual(['Tidied selected', 'Edited', 'Kept this one in a conflict', 'Merged two', 'Edited', 'Edited', 'Edited', 'Promoted to global', 'Tidied selected'])
+    expect(items[0]!.querySelector('.pm-recent-meta')).toHaveTextContent('Oct 14As suggested')
+    expect(items.slice(1).map(r => r.querySelector('.pm-recent-reason')!.textContent)).toEqual([
+      "Brewing Dreams changed this memory on Oct 16. Undoing would overwrite that change, so it can't be undone.Go to runs ›",
+      'Restoring “Deploy from main” from Recently deleted undoes this decision.Go to Recently deleted ›',
+      '“Old deploy” is in Recently deleted. Restore it first, then undo.',
+      "The links or lock of this memory changed afterwards, so this can't be undone.",
+      "This memory was changed afterwards (content, links or lock), so this can't be undone.",
+      "The earlier version is no longer kept (versions are kept up to 14 days), so this can't be undone.",
+      "The version from before the move is no longer kept (versions are kept up to 14 days), so this can't be undone.",
+      'One of the memories is in Recently deleted. Restore it first, then undo.',
+    ])
+    const undo = within(items[0]!).getByRole('button', { name: 'Undo' })
+    await act(async () => { fireEvent.click(undo) })
+    expect(within(items[0]!).getByRole('group')).toHaveAccessibleName('Undo this tidy-up? “Release flow” also goes back to how it was before.')
+    await act(async () => { fireEvent.click(within(within(items[0]!).getByRole('group')).getByRole('button', { name: 'Undo' })) })
+    expect(within(region).getAllByRole('listitem')[0]!).toHaveTextContent('UndoneThis memory and the other one handled with it are back to how they were before.')
+  })
+
+  it('英文界面：撤销提升的问句写回 Global memories，采纳方案叫 adopted plan；去掉了够不着的关联或依据时结果句照 Based on 的说法', async () => {
+    const nav = createNavStore({ view: 'library', scope: app })
+    const gateway = createFakeGateway({ session, views: { library: library() }, respond: respondWith([detail({ recentActions: [
+      row({ decisionId: 'g1', kind: 'promote', returnScope: global }),
+      row({ decisionId: 'g2', kind: 'adopt', others: [{ id: 'b1', scope: app, name: 'Release flow' }] }),
+    ] }), detail()], command => ({ ok: true, cmd: command.cmd, droppedLinks: [{ id: 'a1', related: ['r1'], premises: ['p1', 'p2'] }] })) })
+    const tr = createTranslator(en)
+    const view = render(<PanelShell gateway={gateway} t={tr}><LibraryTab grouping={byType()} nav={nav} scope={app} session={session} now={NOW} /></PanelShell>)
+    const line = screen.getByText('部署走 release 分支').closest('li')!
+    await act(async () => { fireEvent.click(within(line).getByRole('button', { name: 'Details' })) })
+    const items = () => within(screen.getByRole('region', { name: 'Recent actions' })).getAllByRole('listitem')
+    await act(async () => { fireEvent.click(within(items()[1]!).getByRole('button', { name: 'Undo' })) })
+    expect(within(items()[1]!).getByRole('group')).toHaveAccessibleName('Undo this adopted plan? “Release flow” also goes back to how it was before.')
+    await act(async () => { fireEvent.click(within(items()[0]!).getByRole('button', { name: 'Undo' })) })
+    expect(within(items()[0]!).getByRole('group')).toHaveAccessibleName('Undo this promotion? This memory moves back to Global memories and goes into Unsorted.')
+    await act(async () => { fireEvent.click(within(within(items()[0]!).getByRole('group')).getByRole('button', { name: 'Undo' })) })
+    view.unmount()
+    render(<PanelShell gateway={gateway} t={tr}><LibraryTab grouping={byType()} nav={nav} scope={global} session={session} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    expect(items()[0]!).toHaveTextContent('Also removed 3 links or Based on references it can no longer reach.')
   })
 })
