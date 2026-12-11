@@ -338,7 +338,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if ('decisionId' in command && CLAIMED_COMMANDS.has(command.cmd)) {
     // 两个标签页或两个宿主进程同时处理同一条（提升与留在本项目）：只让一条执行，另一条什么都不动
     const claimed = await deps.decisions.withClaim(command.decisionId, () => dispatch(deps, command, gov, exec, now, grants))
-    result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待决项 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
+    result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待处理发现 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
   } else if (SECTION_COMMANDS.has(command.cmd)) {
     result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now, grants))
   } else if (command.cmd === 'raise-conflict') {
@@ -728,7 +728,7 @@ async function dispatch(
   const openEntryOfKind = async (id: string, kind: ReturnType<typeof kindOf>): Promise<PendingDecision | Err> => {
     const entry = await deps.decisions.get(id)
     if (!entry) return notFound(id)
-    if (kindOf(entry) !== kind) return fail(cmd, 'failed', `待决项 ${id} 不是 ${kind}（${kindOf(entry)}），未做任何改动`)
+    if (kindOf(entry) !== kind) return fail(cmd, 'failed', `待处理发现 ${id} 不是 ${kind}（${kindOf(entry)}），未做任何改动`)
     return entry
   }
   const isErr = (v: unknown): v is Err => typeof v === 'object' && v !== null && 'ok' in v && v.ok === false
@@ -764,7 +764,7 @@ async function dispatch(
     if (entry === undefined) return refuse(notFound(decisionId))
     const shape = conflictShape(entry)
     // 「重要、等你定」不写建议，只能补充要求
-    if (shape === undefined || isHeld(entry)) return refuse(fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，补不了建议`))
+    if (shape === undefined || isHeld(entry)) return refuse(fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是冲突，补不了建议`))
     // 同裁决、采纳的定位口径：按条目记下的副本读（作用域加 id），会话所在项目不能替代成员作用域；写入时按同一口径重读核对。
     // 成员身份定位不了的旧条目不读成员，要先重新体检
     const copies = entryCopies(entry)
@@ -890,7 +890,7 @@ async function dispatch(
         return open.id
       })
     })
-    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待决项 ${open.id} 正在被另一次操作处理，未做任何改动`)
+    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待处理发现 ${open.id} 正在被另一次操作处理，未做任何改动`)
   }
   const isProjectMemory = (r: MemoryRecord) => r.status === 'active' && r.scope === 'workspace'
   const isCandidate = (r: MemoryRecord) => isProjectMemory(r) && r.globalCandidate === true
@@ -964,9 +964,9 @@ async function dispatch(
       const entry = await deps.decisions.get(decisionId)
       if (entry === undefined) return notFound(decisionId)
       const paired = await deps.decisions.withPairClaim(entry, () => planClaimed(entry, planOf(entry), allowCrossWorkspace))
-      return paired.isClaimed ? paired.value : fail(cmd, 'claimed', `待决项 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动`)
+      return paired.isClaimed ? paired.value : fail(cmd, 'claimed', `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动`)
     })
-    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待决项 ${decisionId} 正在被另一次操作处理，未做任何改动`)
+    return claimed.isClaimed ? claimed.value : fail(cmd, 'claimed', `待处理发现 ${decisionId} 正在被另一次操作处理，未做任何改动`)
   }
 
   /**
@@ -1005,7 +1005,7 @@ async function dispatch(
       ? plan.ops.length === 1 && edit?.kind === 'edit' && keeper === records[0]
       : edit?.kind === 'edit' && keeper !== undefined && loser !== undefined && records[mergeKeeperIndex(records as [MemoryRecord, MemoryRecord])] === keeper
     if (!isShaped || edit?.kind !== 'edit' || keeper === undefined) {
-      return fail(cmd, 'invalid-args', isRewrite ? `待决项 ${entry.id} 的改写方案不是这条记忆的一条改写，未做任何改动` : `待决项 ${entry.id} 的融合方案不是保留方一条改写加另一条删除，未做任何改动`)
+      return fail(cmd, 'invalid-args', isRewrite ? `待处理发现 ${entry.id} 的改写方案不是这条记忆的一条改写，未做任何改动` : `待处理发现 ${entry.id} 的融合方案不是保留方一条改写加另一条删除，未做任何改动`)
     }
     const { rejected } = gateRecords(records, gov, allowCrossWorkspace)
     if (rejected.length > 0) return fail(cmd, 'cross-workspace', crossWorkspaceNote(rejected, []), rejected)
@@ -1072,7 +1072,7 @@ async function dispatch(
         fingerprint: conflictFingerprint(entry.memoryIds.map(id => written.get(id)!), baseline),
         memberScanFingerprints: memberScanFingerprints(entry.memoryIds.map(id => written.get(id)!)),
       }, now)
-      if (!isSettled) throw new Error(`待决项 ${entry.id} 已不在待处理，这次${plan.action === 'rewrite' ? '改写' : '融合'}没有记上`)
+      if (!isSettled) throw new Error(`待处理发现 ${entry.id} 已不在待处理，这次${plan.action === 'rewrite' ? '改写' : '融合'}没有记上`)
       // 回执已经在冲突条目上：临时的整理记录不再留
       await deps.decisions.remove(runId).catch(() => {})
       for (const w of writes.filter(w => w.op === 'forget')) {
@@ -1125,19 +1125,19 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (command.keep !== undefined) {
         if (entry === undefined) return fail(cmd, 'stale', '这张卡已经处理过或不在了，未做任何改动')
-        if (kindOf(entry) !== 'global-default') return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是「几个项目另有规定」卡，不收保留，未做任何改动`)
+        if (kindOf(entry) !== 'global-default') return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是「几个项目另有规定」卡，不收保留，未做任何改动`)
       }
       if (entry === undefined) return notFound(command.decisionId)
       if (kindOf(entry) === 'global-default') {
         // 这种卡只有「保留」一种处理：不进冲突裁决
         if (command.keep === undefined || command.verdict !== 'dismiss' || command.current !== undefined || command.suggestionId !== undefined) {
-          return fail(cmd, 'invalid-args', `待决项 ${entry.id} 只能保留，未做任何改动`)
+          return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 只能保留，未做任何改动`)
         }
         const kept = await deps.decisions.keepGlobalDefault(entry.id, command.keep, memoryId => locateCopy(deps.store, memoryId, { kind: 'global' }), now, message => deps.log?.warn(`[plastic-memory] ${message}`))
         switch (kept.kind) {
           case 'kept': return { ok: true, cmd, decisionId: entry.id, keepId: kept.keepId }
           case 'stale': return fail(cmd, 'stale', '这张卡或这条全局记忆刚变过，未做任何改动')
-          case 'claimed': return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，未做任何改动`)
+          case 'claimed': return fail(cmd, 'claimed', `待处理发现 ${entry.id} 正在被另一次操作处理，未做任何改动`)
           case 'lock-unavailable': return fail(cmd, 'lock-unavailable', '写锁此刻不可用，未做任何改动')
         }
       }
@@ -1153,14 +1153,14 @@ async function dispatch(
       const shape = conflictShape(entry)
       const { proposal } = command
       // 「重要、等你定」上没有处理建议，只收按要求生成的方案
-      if (shape === undefined || (proposal === undefined && isHeld(entry))) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没有可采纳的建议`)
+      if (shape === undefined || (proposal === undefined && isHeld(entry))) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是冲突，没有可采纳的建议`)
       // 改指令文件里的一句只走确认凭据（prepare-rule-edit、apply-rule-edit），这里不执行
       if (proposal?.action === 'edit-rule' || (proposal === undefined && entry.suggestion !== undefined && entry.suggestion.id === command.suggestionId && entry.suggestion.action === 'edit-rule')) {
         return fail(cmd, 'invalid-args', '改指令文件里的一句要先在卡上确认，未做任何改动')
       }
       if (proposal !== undefined) {
         // 按要求生成的方案由界面带回：先查结论是这条目能交给模型的、操作和结论对得上，落盘时按带回的依据版本核对（认领后、锁内各一次）
-        if (!conflictModelActions(shape, entry.dreamsHold?.fromKind).includes(proposal.action)) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不能按这个结论处理（${proposal.action}），未做任何改动`)
+        if (!conflictModelActions(shape, entry.dreamsHold?.fromKind).includes(proposal.action)) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不能按这个结论处理（${proposal.action}），未做任何改动`)
         if (!isProposalShaped(proposal, entry.memoryIds, shape)) return fail(cmd, 'invalid-args', `处理方案的操作和结论对不上（${proposal.action}），未做任何改动`)
         const verdict = verdictOfAction(proposal.action)
         if (verdict === undefined) {
@@ -1840,7 +1840,7 @@ async function dispatch(
       const { entry, shape, generated, written } = r
       const model = r.model !== undefined ? { model: r.model } : {}
       if (written === 'gone') return notFound(entry.id)
-      if (written === 'claimed') return fail(cmd, 'claimed', `待决项 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
+      if (written === 'claimed') return fail(cmd, 'claimed', `待处理发现 ${entry.id} 正在被另一次操作处理，这次生成的建议没有写入`)
       if (written === 'stale') return behind('stale', entry.memoryIds, `${shape === 'vertical' ? '这条记忆' : '这两条'}刚被改过，界面已换成最新内容；这次生成的建议没有写入`)
       // 别处已写下当前依据的建议：这一份丢弃，卡上显示那一份。模型判断不了哪条对也算答了：原因已记在条目上，视图带出
       if (written === 'has-current' || generated.ok || generated.cause.kind === 'undecided') return { ok: true, cmd, decisionId: entry.id, ...model }
@@ -1901,9 +1901,9 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (entry === undefined) return notFound(command.decisionId)
       const shape = conflictShape(entry)
-      if (shape === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是冲突，没法按要求生成处理方案`)
+      if (shape === undefined) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是冲突，没法按要求生成处理方案`)
       const bases: readonly { updatedAt: number; digest: string }[] = command.bases
-      if (bases.length !== entry.memoryIds.length) return fail(cmd, 'invalid-args', `卡片版本给了 ${bases.length} 条，待决项 ${entry.id} 涉及 ${entry.memoryIds.length} 条记忆`)
+      if (bases.length !== entry.memoryIds.length) return fail(cmd, 'invalid-args', `卡片版本给了 ${bases.length} 条，待处理发现 ${entry.id} 涉及 ${entry.memoryIds.length} 条记忆`)
       // 同裁决的定位口径：按条目记下的副本读；生成完按同一口径重读核对
       const copies = entryCopies(entry)
       if (copies.kind !== 'copies') return fail(cmd, 'stale', UNLOCATED_TEXT)
@@ -1966,7 +1966,7 @@ async function dispatch(
       const entry = await deps.decisions.get(command.decisionId)
       if (entry === undefined) return notFound(command.decisionId)
       if (revision === undefined || await deps.decisions.revision(command.decisionId) !== revision) return behind('stale', entry.memoryIds, '卡片刚有变化，界面已换成最新内容。没有修改')
-      if (entry.kind !== 'rule-conflict' || entry.baselineTarget === undefined) return fail(cmd, 'invalid-args', `待决项 ${entry.id} 不是挂在指令文件某一句上的冲突`)
+      if (entry.kind !== 'rule-conflict' || entry.baselineTarget === undefined) return fail(cmd, 'invalid-args', `待处理发现 ${entry.id} 不是挂在指令文件某一句上的冲突`)
       const { proposal } = command
       let source: RuleEditSource
       let ruleEdit: { beforeLine: string; replacement: string; headings: readonly string[] }
@@ -2010,7 +2010,7 @@ async function dispatch(
         case 'applied': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'applied', operationId: r.operationId, fileName, source } }
         case 'rolled-back': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'rolled-back', fileName, source } }
         case 'written-unrecorded': return { ok: true, cmd, decisionId: grant.decisionId, ruleEdit: { outcome: 'written-unrecorded', fileName, beforeLine: r.beforeLine, source } }
-        case 'claimed': return fail(cmd, 'claimed', `待决项 ${grant.decisionId} 正在被另一次操作处理，没有修改`)
+        case 'claimed': return fail(cmd, 'claimed', `待处理发现 ${grant.decisionId} 正在被另一次操作处理，没有修改`)
         case 'lock-unavailable': return fail(cmd, 'lock-unavailable', '写锁此刻不可用，没有修改指令文件')
         case 'write-failed': return { ...fail(cmd, 'write-failed', '那一行没能写进去，文件保持原样'), writeFailure: r.reason }
         case 'stale': return behind('stale', [], '这一句、这条记忆或这张卡在确认之后有变化。没有修改')

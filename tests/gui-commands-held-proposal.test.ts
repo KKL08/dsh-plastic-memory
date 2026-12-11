@@ -297,7 +297,7 @@ describe('apply-proposal：结论不在这条目的模型动作集合里', () =>
   it('原是漏记的变化、方案保留一方：说明写的是这条待处理项不能按这个结论处理', async () => {
     const { e, entry } = await heldEnv('missed-change', { llm: scripted(MERGED).llm })
     const merge = ok(await draft(e, entry.id)).proposal!
-    expect(err(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, proposal: forged(merge, 'keep-a') })).detail).toBe(`待决项 ${entry.id} 不能按这个结论处理（keep-a），未做任何改动`)
+    expect(err(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, proposal: forged(merge, 'keep-a') })).detail).toBe(`待处理发现 ${entry.id} 不能按这个结论处理（keep-a），未做任何改动`)
   })
 
   it.each(['keep-a', 'keep-b', 'keep-both'] as const)('原是漏记的变化、条目正被别处认领时方案结论是 %s：仍先回 invalid-args，不回 claimed', async (action) => {
@@ -322,7 +322,7 @@ describe('其余入口对「重要、等你定」不变', () => {
     const { llm, prompts } = scripted(said('keep-a'))
     const { e, entry } = await heldEnv('conflict', { llm })
     const ledger = await ledgerBytes(entry.id)
-    expect(err(await e.run({ cmd: 'suggest', decisionId: entry.id }))).toMatchObject({ code: 'invalid-args', detail: `待决项 ${entry.id} 不是冲突，补不了建议` })
+    expect(err(await e.run({ cmd: 'suggest', decisionId: entry.id }))).toMatchObject({ code: 'invalid-args', detail: `待处理发现 ${entry.id} 不是冲突，补不了建议` })
     expect(prompts).toEqual([])
     expect((await ledgerBytes(entry.id)).equals(ledger)).toBe(true)
   })
