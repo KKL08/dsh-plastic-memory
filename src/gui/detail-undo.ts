@@ -12,6 +12,7 @@ import {
   movedCopyOf, ownWritesPrecheck, promotePrecheck, readOwnWriteCopies, readPromotedCopies, readReceiptCopies, receiptsPrecheck, relocatePrecheck,
   reopenedMemberDeleted, type UndoPrecheckBlock,
 } from '../tools/undo.ts'
+import { receiptsAfterOpenGroups } from '../tools/changeset.ts'
 import { locateCopy } from '../tools/workspace-gate.ts'
 import { LATER_CHANGE_BYS, type RecentAction, type RecentActionKind } from './contract.ts'
 
@@ -24,7 +25,7 @@ import { LATER_CHANGE_BYS, type RecentAction, type RecentActionKind } from './co
  */
 
 export interface RecentActionsDeps {
-  store: Pick<MemoryStore, 'get'>
+  store: Pick<MemoryStore, 'get' | 'hasPendingStep'>
   decisions: Pick<PendingDecisionsStore, 'listSettled'>
   snapshots: Pick<SnapshotStore, 'get' | 'retentionMs'>
   /** 此刻（毫秒）：结清早于「此刻减保留期」的不列。 */
@@ -164,7 +165,8 @@ async function blockOf(entry: UndoableEntry, snapshot: MemorySnapshot | undefine
   const data = snapshot?.data ?? []
   const rule = undoRuleOf(entry)
   if (rule.mechanism === 'revert-changes') {
-    const receipts = entry.changes ?? []
+    // 同撤销路径：中断留下的半个组先收掉（这里只算不写），再按剩下的回执预检
+    const receipts = receiptsAfterOpenGroups(entry, deps.store)
     const blocked = receiptsPrecheck(receipts, await readReceiptCopies(receipts, deps), relationCheckAmong(receipts, receipts))
     return blocked ?? reopenBlockOf(entry, deps)
   }

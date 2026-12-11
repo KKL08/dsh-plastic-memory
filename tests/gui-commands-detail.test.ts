@@ -1007,6 +1007,21 @@ const batchXExpiredYChanged: Fixture = async (e) => {
   return { decisionId, memoryId: 'mem_x', layer: G }
 }
 
+/**
+ * 整理所选改过 x、y，之后 y 又被梦境改过；y 那一步留在中断没收尾的半个组里（梦境改动走变更集时会先收掉半组，所以在它之后才挂上）。
+ * 半组先撤掉，按剩下的回执算。返回 x 那一行。
+ */
+const batchYInOpenGroupThenChanged: Fixture = async (e) => {
+  for (const [id, name] of [['mem_x', '戊'], ['mem_y', '己']]) await e.store.create(record({ id, name, content: `${name}的正文` }))
+  const decisionId = await batchEditInGui(e, ['mem_x', 'mem_y'])
+  e.clock.now += DAY
+  await dreamsEdit(e, 'mem_y', G, '梦境改的')
+  await e.sidecar.pending.update(decisionId, cur => ({
+    ...cur!, openGroups: ['g_half'], changes: cur!.changes!.map(c => (c.memoryId === 'mem_y' ? { ...c, group: 'g_half' } : c)),
+  }))
+  return { decisionId, memoryId: 'mem_x', layer: G }
+}
+
 describe('memory-detail：最近的处理（和点下撤销一致）', () => {
   const cases: Array<[string, RecentAction['blockReason'] | 'undoable', Fixture]> = [
     ['修改', 'undoable', editE],
@@ -1043,6 +1058,7 @@ describe('memory-detail：最近的处理（和点下撤销一致）', () => {
     ['融合后快照不在', 'expired', then(fuse, discardSnapshots)],
     ['提升后快照不在', 'expired', then(promoteP, discardSnapshots)],
     ['整理所选后一条的快照不在、另一条被改过', 'expired', batchXExpiredYChanged],
+    ['整理所选里半组碰过的那条之后又被改过', 'undoable', batchYInOpenGroupThenChanged],
   ]
 
   it.each(cases)('%s：详情说 %s，点下撤销的结果对得上', async (_name, expected, fixture) => {

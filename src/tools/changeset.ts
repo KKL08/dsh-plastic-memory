@@ -321,6 +321,15 @@ export async function settleOpenGroups(deps: ChangesetDeps, opts: { by: string; 
   })
 }
 
+/**
+ * 收掉半个组之后这条条目上剩下的回执，只算不写（详情的预检用，和撤销路径先 settleOpenGroups 再按剩下的回执算对齐）：
+ * 收的组同 settleOpenGroups，还有回执等着补记的组不收；收的组按都撤得掉算，它的回执全部拿掉。
+ */
+export function receiptsAfterOpenGroups(entry: { id: string; changes?: readonly ChangeReceipt[]; openGroups?: readonly string[] }, store: Pick<MemoryStore, 'hasPendingStep'>): ChangeReceipt[] {
+  const settling = new Set((entry.openGroups ?? []).filter(group => !hasPendingReceipts(store, entry.id, group)))
+  return (entry.changes ?? []).filter(r => r.group === undefined || !settling.has(r.group))
+}
+
 /** 这条条目（给了 group 就只看这一组）还有记忆的回执等着补记：操作日志里有记它回执的步骤没做完（文件提交了，记账失败）。 */
 export function hasPendingReceipts(store: Pick<MemoryStore, 'hasPendingStep'>, entryId: string, group?: string): boolean {
   return store.hasPendingStep((step) => {

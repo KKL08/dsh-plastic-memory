@@ -16,7 +16,7 @@ import { toMemoryCard } from './views.ts'
  * 只读：不进写入段、不清扫、不写视图和派生数据（存储层的两处例外见 detail-undo.ts 开头）。展示给界面的文字（变化原因、版本内容、邻居名称）都先遮盖密钥。
  */
 
-type DetailStore = Pick<MemoryStore, 'locate' | 'history' | 'readRaw' | 'get' | 'linksTo' | 'listWorkspaceDirs' | 'readIndex'>
+type DetailStore = Pick<MemoryStore, 'locate' | 'history' | 'readRaw' | 'get' | 'hasPendingStep' | 'linksTo' | 'listWorkspaceDirs' | 'readIndex'>
 
 /** 找不到这一条时：这个作用域读全了是 missing（确实不在），没读全是 unreadable（可能就是读不出的那个文件）。 */
 export type CenterMiss = 'missing' | 'unreadable'
