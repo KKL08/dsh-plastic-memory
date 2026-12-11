@@ -573,9 +573,9 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
         const goal = disposition.target!
         const scopeOfGoal = scopeKeyOf(goal)
         const conclusion = identity('committed', goal.id)
-        const result = await deps.store.writeSection(async (): Promise<{ kind: 'applied'; op: string } | { kind: 'already-anchored' } | { kind: 'skipped'; reason: string }> => {
+        const result = await deps.store.writeSection(async (): Promise<{ kind: 'applied'; op: string } | { kind: 'already-anchored' } | { kind: 'rechecked' | 'skipped'; reason: string }> => {
           const reason = (await recheck(sessionId)) ?? (await sameCandidates())
-          if (reason !== undefined) return { kind: 'skipped', reason }
+          if (reason !== undefined) return { kind: 'rechecked', reason }
           const current = await deps.store.get(goal.id, scopeOfLedger(scopeOfGoal))
           // 目标上已有同一会话、区间重叠的锚（不管谁写的）：这段对话已经支持了它
           if (current !== undefined && anchorsOf(current).some(a => a.sessionId === sessionId && isOverlapping(a.eventRange, anchor.eventRange))) return { kind: 'already-anchored' }
@@ -596,6 +596,8 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           continue
         }
         if (isStopReason(result.reason)) return { kind: 'stopped', reason: result.reason }
+        // 复核不过（候选变了、读不全）：ctx.apply 没走到，这里计一处，口径同新建路；ctx.apply 跳过的它自己已记
+        if (result.kind === 'rechecked') ctx.skip({ kind: 'corroborate', target: goal.id, reason: result.reason })
         // 依据变了、目标不在、换了作用域、锁定、落盘时被改、候选变了、改动量名额用完，以及没列出的：都延后，下次再判
         settled.push({ deferredAt: p.blocker })
       }

@@ -255,6 +255,18 @@ describe('和已有记忆的关系', () => {
     expect((await markOf(w))?.seq ?? -1).toBeLessThan(1)
   })
 
+  it('同一批前面新建的一条成了补证那条的候选：补证复核不过、延后，运行记录按原因计 1 处，和新建路同一口径', async () => {
+    const [target] = await seed(w, [near])
+    const titled = { ...ENGLISH, name: '提交标题也用英文', summary: '提交信息的语言', content: '用户要求提交信息一律用英文写，标题也一样。' }
+    w.reviewReplies.push({ items: [titled, ENGLISH] })
+    w.relationReplies.push({ relations: [{ item: 1, relation: 'new' }, { item: 2, relation: 'same-holds', target: 1 }] })
+    await dream(w)
+    expect((await activeOf(w)).map(m => m.name).sort()).toEqual([near.name, titled.name].sort())
+    expect(anchorsOf((await w.store.get(target!.id, W))!)).toHaveLength(1)
+    const skipped = (await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped
+    expect(skipped?.counts).toEqual([{ step: 'session-review', reason: 'candidates-changed', n: 1 }])
+  })
+
   it('补证目标在判断之后被改过：不补证，这条延后挡住水位', async () => {
     const [target] = await seed(w, [near])
     w.reviewReplies.push({ items: [ENGLISH] })
