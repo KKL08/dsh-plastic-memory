@@ -448,8 +448,8 @@ describe('两次运行的最短间隔', () => {
     setup()
     expect(advanced()).toHaveAttribute('aria-expanded', 'false')
     const hint = intervalItem().querySelector('.pm-setting-hint')!
-    expect(hint.innerHTML).toBe(`${LEAD}<br>运行出错后 1 小时重试，连续出错 3 次就等满这个天数再试。默认 7 天，可调 1–30 天。`)
-    expect(intervalGroup()).toHaveAccessibleDescription(`${LEAD}运行出错后 1 小时重试，连续出错 3 次就等满这个天数再试。默认 7 天，可调 1–30 天。`)
+    expect(hint.innerHTML).toBe(`${LEAD}<br>运行出错后 1 小时重试；第二次还是凭据或网络问题，就等 24 小时再试；连续出错 3 次，等满这个天数再试。默认 7 天，可调 1–30 天。`)
+    expect(intervalGroup()).toHaveAccessibleDescription(`${LEAD}运行出错后 1 小时重试；第二次还是凭据或网络问题，就等 24 小时再试；连续出错 3 次，等满这个天数再试。默认 7 天，可调 1–30 天。`)
   })
 
   it('英文界面：说明第一行同样在折叠区外、收起时看得到', () => {

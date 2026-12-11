@@ -520,7 +520,7 @@ export const dreamsEn: Record<keyof typeof dreamsZh, string> = {
   'dreams.runs.skipped.total': '{n} skipped during the run.',
   'dreams.runs.skipped.one': '{n} skipped during the run: {reason}',
   'dreams.runs.skipped.item': '{n}: {reason}',
-  'dreams.runs.skipped.reason.type': "A conclusion from chat review used a type this project's scene doesn't have, so it wasn't saved.",
+  'dreams.runs.skipped.reason.type': "A conclusion from session review used a type this project's scene doesn't have, so it wasn't saved.",
   'dreams.runs.skipped.reason.secret': "It looked like it contained a secret, so it wasn't written.",
   'dreams.runs.skipped.reason.unusable': "The model's result didn't meet the requirements (malformed, incomplete, too long, or pointing at a message, memory or topic that doesn't exist), so it wasn't used.",
   'dreams.runs.skipped.reason.topics-full': 'The topic limit was reached, so no new topic was created.',

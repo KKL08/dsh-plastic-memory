@@ -1280,7 +1280,7 @@ describe('运行中跳过的', () => {
   ]
   const MANY_EN = [
     '3: What it was working on changed during this run, so Brewing Dreams left it alone. The next run will look again.',
-    "2: A conclusion from chat review used a type this project's scene doesn't have, so it wasn't saved.",
+    "2: A conclusion from session review used a type this project's scene doesn't have, so it wasn't saved.",
     '2: This run reached its limit on how many memories it may change; the rest waits for the next run.',
     "1: It looked like it contained a secret, so it wasn't written.",
     "1: The memory is locked, and Brewing Dreams doesn't change locked memories.",
@@ -1359,7 +1359,7 @@ describe('运行中跳过的', () => {
 
   it('英文：一种原因、多种原因点开、只有总数都按整句写', async () => {
     const { unmount } = renderDreams({ locale: 'en', report: latest({ total: 2, counts: [{ step: 'session-review', reason: 'unknown-type', n: 2 }] }) })
-    expect(await screen.findByText("2 skipped during the run: A conclusion from chat review used a type this project's scene doesn't have, so it wasn't saved.")).toBeInTheDocument()
+    expect(await screen.findByText("2 skipped during the run: A conclusion from session review used a type this project's scene doesn't have, so it wasn't saved.")).toBeInTheDocument()
     unmount()
     const many = renderDreams({ locale: 'en', report: latest(MANY) })
     const fold = await screen.findByRole('button', { name: '11 skipped during the run' })
