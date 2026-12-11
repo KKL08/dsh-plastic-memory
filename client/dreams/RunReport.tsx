@@ -487,7 +487,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
 
 function confirmText(t: Translate, created: number, retentionDays: number): string {
   return created > 0
-    ? t('dreams.runs.undoAll.confirmCreated', { n: formatNumber(created), days: formatNumber(retentionDays) })
+    ? t(created === 1 ? 'dreams.runs.undoAll.confirmCreated.one' : 'dreams.runs.undoAll.confirmCreated', { n: formatNumber(created), days: formatNumber(retentionDays) })
     : t('dreams.runs.undoAll.confirm')
 }
 

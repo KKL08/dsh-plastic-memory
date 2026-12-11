@@ -519,7 +519,7 @@ describe('整批撤销', () => {
     const { commands } = renderDreams({ report: withCreate(), respond: c => c.cmd === 'undo' ? { ok: true, cmd: 'undo', undoSkipped: 2 } : undefined })
     await waitFor(() => { expect(runs()).toHaveLength(1) })
     fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
-    const confirm = screen.getByRole('group', { name: '撤销这次运行的全部改动？新建的 1 条会删掉，14 天内可在最近删除找回。' })
+    const confirm = screen.getByRole('group', { name: '撤销这次运行的全部改动？撤销后不能重做；新建的 1 条会删掉，14 天内可在最近删除里逐条找回。' })
     expect(within(confirm).getByRole('button', { name: '取消' })).toHaveFocus()
     fireEvent.click(within(confirm).getByRole('button', { name: '取消' }))
     expect(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' })).toHaveFocus()
@@ -542,11 +542,33 @@ describe('整批撤销', () => {
     expect(within(runs()[0]!).queryByRole('button', { name: /^撤销/ })).toBeNull()
   })
 
-  it('没有新建的：确认里省掉后半句', async () => {
+  it('没有新建的：确认里省掉新建那半句，照样写撤销后不能重做', async () => {
     renderDreams({ report: reportResult([run({ changes: [change()], names })]) })
     await waitFor(() => { expect(runs()).toHaveLength(1) })
     fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
-    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？撤销后不能重做。' })).toBeInTheDocument()
+  })
+
+  it('英文界面：新建 1 条时用单数句，写不能重做、几天内可在最近删除找回；没有新建时只写不能重做', async () => {
+    const { unmount } = renderDreams({ locale: 'en', report: withCreate() })
+    const created = await screen.findByRole('region', { name: 'Runs' })
+    await waitFor(() => { expect(within(created).getAllByRole('button', { name: 'Undo this run' })).toHaveLength(1) })
+    fireEvent.click(within(created).getByRole('button', { name: 'Undo this run' }))
+    expect(screen.getByRole('group', { name: "Undo every change from this run? This can't be redone. The new memory is deleted and can be restored from Recently deleted within 14 days." })).toBeInTheDocument()
+    unmount()
+    renderDreams({ locale: 'en', report: reportResult([run({ changes: [change()], names })]) })
+    const edited = await screen.findByRole('region', { name: 'Runs' })
+    await waitFor(() => { expect(within(edited).getAllByRole('button', { name: 'Undo this run' })).toHaveLength(1) })
+    fireEvent.click(within(edited).getByRole('button', { name: 'Undo this run' }))
+    expect(screen.getByRole('group', { name: "Undo every change from this run? This can't be redone." })).toBeInTheDocument()
+  })
+
+  it('英文界面：新建 2 条时仍是复数句，写条数、可逐条找回', async () => {
+    renderDreams({ locale: 'en', report: reportResult([run({ changes: [change({ kind: 'create' }), change({ op: 'op2', memoryId: 'm2', kind: 'create' })], names })]) })
+    const region = await screen.findByRole('region', { name: 'Runs' })
+    await waitFor(() => { expect(within(region).getAllByRole('button', { name: 'Undo this run' })).toHaveLength(1) })
+    fireEvent.click(within(region).getByRole('button', { name: 'Undo this run' }))
+    expect(screen.getByRole('group', { name: "Undo every change from this run? This can't be redone. The 2 new memories are deleted and can be restored one by one from Recently deleted within 14 days." })).toBeInTheDocument()
   })
 
   it('撤销之后条目没了（没有补记报告的运行）：这次停留期间仍列着、标已整批撤销', async () => {

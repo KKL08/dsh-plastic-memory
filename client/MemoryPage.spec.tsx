@@ -306,7 +306,7 @@ describe('视图切换与按范围筛选', () => {
     const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, library: libraryState }, respond: c => (c.cmd === 'dreams-report' ? report : respondTopics(c)) })
     open({ view: 'dreams', scope: APP }, gateway)
     fireEvent.click(await screen.findByRole('button', { name: '撤销这次全部' }))
-    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？新建的 1 条会删掉，7 天内可在最近删除找回。' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？撤销后不能重做；新建的 1 条会删掉，7 天内可在最近删除里逐条找回。' })).toBeInTheDocument()
   })
 
   it('记忆梦境开着时，待处理、记忆查看视图重写也重取报告（采纳、撤销会改这两份）', async () => {

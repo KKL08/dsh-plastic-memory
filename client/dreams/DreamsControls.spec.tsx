@@ -38,6 +38,15 @@ describe('读不到', () => {
     expect(status()).not.toHaveTextContent('本周已用')
   })
 
+  it('英文界面读不到设置：按钮值和两节「跟随默认」都写 Can\'t read', () => {
+    renderDreams({ locale: 'en', view: checkups({ dreams: null }) })
+    const button = screen.getByRole('button', { name: "Brewing Dreams for app: Can't read" })
+    expect(button).toHaveTextContent("Can't read")
+    fireEvent.click(button)
+    expect(labels(within(menu()).getByRole('group', { name: 'Brewing Dreams' }))).toEqual(["Follow default (Can't read)", 'On', 'Off'])
+    expect(labels(within(menu()).getByRole('group', { name: 'Session review' }))).toEqual(["Follow default (Can't read)", 'On', 'Off'])
+  })
+
   it('开关表读不全（isComplete 假）：同样写读不到，用量不写 0', () => {
     renderDreams({ view: checkups({ dreams: overview({ isComplete: false, weekTokens: 0 }) }) })
     expect(dreamsButton()).toHaveTextContent('读不到')

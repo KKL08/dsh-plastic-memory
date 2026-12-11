@@ -367,7 +367,7 @@ describe('横向冲突卡：其他处理', () => {
     expect(within(screen.getByRole('group', { name: 'Do it now' })).getAllByRole('button').map(b => b.textContent)).toEqual(['Keep B', 'Replace old with new', 'Keep both, not a conflict'])
     expect(within(screen.getByRole('group', { name: 'Common requests' })).getAllByRole('button').map(b => b.textContent)).toEqual(['Merge the two', 'Go with one'])
     fireEvent.change(screen.getByRole('textbox', { name: 'What should happen to these two?' }), { target: { value: 'go with A' } })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Hand to the model' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Tidy up with model' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply' })) })
     expect(await screen.findByText('Done as you asked. “mock-db-in-tests” was deleted. You can restore it from Recently deleted.')).toBeInTheDocument()
   })
