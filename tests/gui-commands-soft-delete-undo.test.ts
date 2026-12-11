@@ -112,7 +112,7 @@ describe('软删挡住、恢复后能撤：其余种类', () => {
 
   it('冲突融合：保留方软删时撤销回「在最近删除里」，恢复后撤销把两条退回', async () => {
     const draft = { content: '前端仓用 pnpm，脚本仓用 npm', summary: '按仓库选包管理器', name: '包管理器按仓库选', tags: ['包管理器'] }
-    const e = env({ llm: answering(JSON.stringify({ action: 'merge', reason: '两条各有适用范围', draft })) })
+    const e = env({ llm: answering(JSON.stringify({ action: 'merge', ...draft, reason: '两条各有适用范围' })) })
     await seedPair(e)
     const pair = await Promise.all(['mem_a', 'mem_b'].map(id => e.store.get(id, { workspacePath: SESSION_WS })))
     const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: (pair as MemoryRecord[]).map(workspaceLabel), summary: '包管理器矛盾', fingerprint: conflictFingerprint(pair as MemoryRecord[]) }, 2)
@@ -241,7 +241,7 @@ describe('结清时软删败方或被并方：已结清的撤销记录留着', (
 
   it('冲突按方案融合删掉 x', async () => {
     const draft = { content: '前端仓用 pnpm，脚本仓用 npm', summary: '按仓库选包管理器', name: '包管理器按仓库选', tags: ['包管理器'] }
-    const e = env({ llm: { model: 'deepseek-v4-flash', complete: async () => JSON.stringify({ action: 'merge', reason: '两条各有适用范围', draft }) } })
+    const e = env({ llm: { model: 'deepseek-v4-flash', complete: async () => JSON.stringify({ action: 'merge', ...draft, reason: '两条各有适用范围' }) } })
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm', summary: 'mem_a 摘要' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', summary: 'mem_b 摘要' }))
     await editSummaries(e, 'pd_x', ['mem_b'])

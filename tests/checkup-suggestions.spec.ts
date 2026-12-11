@@ -477,7 +477,7 @@ describe('自动体检之后补上建议', () => {
 
 describe('垂直冲突（记忆和指令文件）的建议', () => {
   const INSTRUCTIONS = '# AGENTS.md\n包管理统一用 npm'
-  const REWRITE = JSON.stringify({ action: 'rewrite', reason: '记忆管前端目录', draft: { content: 'web/ 目录下用 pnpm，其余照 AGENTS.md 用 npm', summary: 'web 目录用 pnpm', name: 'web 包管理' } })
+  const REWRITE = JSON.stringify({ action: 'rewrite', content: 'web/ 目录下用 pnpm，其余照 AGENTS.md 用 npm', summary: 'web 目录用 pnpm', name: 'web 包管理', reason: '记忆管前端目录' })
   const seedVertical = (e: Env) => e.store.create(record({ id: 'mem_v', name: 'mem_v 名', content: 'mem_v：用 pnpm', scope: 'workspace', workspacePath: WS }))
 
   it('手动体检：按这条记忆所在项目的指令文件生成建议，依据记下指令文件所属和基线指纹；会话在别的项目里也一样', async () => {

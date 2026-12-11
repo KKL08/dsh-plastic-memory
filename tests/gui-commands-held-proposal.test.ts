@@ -32,7 +32,7 @@ function scripted(...answers: Array<string | (() => Promise<string>)>) {
   return { llm, prompts }
 }
 const said = (action: string, extra: object = {}) => JSON.stringify({ action, reason: `照你说的 ${action}`, ...extra })
-const MERGED = said('merge', { draft: DRAFT })
+const MERGED = said('merge', DRAFT)
 
 async function heldEnv(fromKind: (typeof FROM_KINDS)[number], opts: EnvOpts = {}) {
   const e = env(opts)

@@ -64,11 +64,17 @@ describe('改指令文件里的这一句：处理建议', () => {
     expect(got).toEqual({ ok: true, action: 'edit-rule', reason: '记忆更新', ops: [], isSourced: false, ruleEdit: { beforeLine: '- 用 npm 安装依赖', replacement: '用 pnpm 安装依赖', afterLine: '- 用 pnpm 安装依赖', headings: ['包管理'] } })
   })
 
+  it('改这一句时多带了名称、标签（没有正文、摘要）：照常得到改法', async () => {
+    const got = await generateVerticalSuggestion({ ...base, ruleLine: await ruleLine() }, answering(JSON.stringify({ action: 'edit-rule', name: '新名称', tags: ['新标签'], reason: '记忆更新', replacement: '用 pnpm 安装依赖' })).llm)
+    expect(got).toEqual({ ok: true, action: 'edit-rule', reason: '记忆更新', ops: [], isSourced: false, ruleEdit: { beforeLine: '- 用 npm 安装依赖', replacement: '用 pnpm 安装依赖', afterLine: '- 用 pnpm 安装依赖', headings: ['包管理'] } })
+  })
+
   it.each([
     ['不能改时选了改这一句', undefined, { action: 'edit-rule', reason: 'r', replacement: '用 pnpm 安装依赖' }],
     ['改这一句却没给改后的正文', 'line', { action: 'edit-rule', reason: 'r' }],
-    ['改这一句又带了改写稿', 'line', { action: 'edit-rule', reason: 'r', replacement: '用 pnpm 安装依赖', draft: { content: 'c', summary: 's' } }],
-    ['改写记忆又带了改后的这一句', 'line', { action: 'rewrite', reason: 'r', replacement: '用 pnpm 安装依赖', draft: { content: 'c', summary: 's' } }],
+    ['改这一句又带了改写稿的正文', 'line', { action: 'edit-rule', content: 'c', reason: 'r', replacement: '用 pnpm 安装依赖' }],
+    ['改这一句又带了改写稿的摘要', 'line', { action: 'edit-rule', summary: 's', reason: 'r', replacement: '用 pnpm 安装依赖' }],
+    ['改写记忆又带了改后的这一句', 'line', { action: 'rewrite', content: 'c', summary: 's', reason: 'r', replacement: '用 pnpm 安装依赖' }],
     ['改后的这一句不合格（改成标题）', 'line', { action: 'edit-rule', reason: 'r', replacement: '# 用 pnpm' }],
     ['改这一句又带了记忆操作', 'line', { action: 'edit-rule', reason: 'r', replacement: '用 pnpm 安装依赖', ops: [{ kind: 'delete', memoryId: 'mem_v' }] }],
   ])('%s：按读不出处理', async (_, editable, reply) => {
@@ -100,6 +106,14 @@ describe('改指令文件里的这一句：按要求生成', () => {
     expect(await generateVerticalProposal({ ...base, ruleLine: await ruleLine(), request }, answering(reply).llm))
       .toEqual({ ok: true, action: 'edit-rule', reason: '会把那一句改成 pnpm', ops: [], ruleEdit: { beforeLine: '- 用 npm 安装依赖', replacement: '用 pnpm 安装依赖', afterLine: '- 用 pnpm 安装依赖', headings: ['包管理'] } })
     expect(await generateVerticalProposal({ ...base, request }, answering(reply).llm)).toMatchObject({ ok: false, cause: { kind: 'unparseable' } })
+  })
+
+  it.each([
+    ['正文', { content: 'c' }],
+    ['摘要', { summary: 's' }],
+  ])('方案选了改这一句又带了改写稿的%s：整份按读不出', async (_, stray) => {
+    const reply = JSON.stringify({ action: 'edit-rule', ...stray, reason: '会把那一句改成 pnpm', replacement: '用 pnpm 安装依赖' })
+    expect(await generateVerticalProposal({ ...base, ruleLine: await ruleLine(), request }, answering(reply).llm)).toMatchObject({ ok: false, cause: { kind: 'unparseable', stage: 'shape' } })
   })
 
   it('方案选了改这一句又带了记忆操作：整份按读不出', async () => {

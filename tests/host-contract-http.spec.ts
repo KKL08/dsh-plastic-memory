@@ -257,7 +257,7 @@ describe('宿主契约处理建议用例的固定回复', () => {
     fixture.expectedSources = [saidWeb, saidScripts]
     const outcome = await generateSuggestion({ summary: '单元测试框架矛盾', records, sources: [sourceWeb, sourceScripts] }, viaFixture(fixture, config))
     expect(outcome).toMatchObject({ ok: true, action: 'merge', isSourced: true })
-    expect(outcome.ok && outcome.ops.find(op => op.kind === 'edit')).toMatchObject({ content: FIXED_SUGGESTION.draft.content, summary: FIXED_SUGGESTION.draft.summary })
+    expect(outcome.ok && outcome.ops.find(op => op.kind === 'edit')).toMatchObject({ content: FIXED_SUGGESTION.content, summary: FIXED_SUGGESTION.summary })
     expect(fixture.sourceChecks).toEqual([[]])
     expect(fixture.requests).toEqual([expect.objectContaining({ url: config.messagesUrl, method: 'POST', model: config.model, matched: true, status: 200 })])
   })

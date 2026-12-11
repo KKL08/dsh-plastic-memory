@@ -85,7 +85,7 @@ describe('在 Q 的会话里带 allowCrossWorkspace 裁决 P 的条目，动的�
   })
 
   it('按要求生成方案（读 P 的两份）再采纳：P 的两份按方案改，Q 的两份不动', async () => {
-    const e = await twoProjects({ llm: scripted(JSON.stringify({ action: 'merge', reason: '照你说的合并', draft: DRAFT })) })
+    const e = await twoProjects({ llm: scripted(JSON.stringify({ action: 'merge', ...DRAFT, reason: '照你说的合并' })) })
     const qBefore = await pairIn(e, Q)
     const entry = await hangP(e)
     const bases = (await pairIn(e, P)).map(r => ({ updatedAt: r.updatedAt, digest: editFingerprint(r) })) as [{ updatedAt: number; digest: string }, { updatedAt: number; digest: string }]
@@ -253,7 +253,7 @@ describe('裁决入口：缺作用域或作用域坏了的条目只能忽略', (
   ]
   for (const [name, fields] of variants) {
     it(`${name}：删一方、两边都留、并成版本、生成方案都回 stale 并提示重新体检，记忆不动；dismiss 照常移出`, async () => {
-      const e = await twoProjects({ llm: scripted(JSON.stringify({ action: 'merge', reason: 'r', draft: DRAFT })) })
+      const e = await twoProjects({ llm: scripted(JSON.stringify({ action: 'merge', ...DRAFT, reason: 'r' })) })
       const before = [...await pairIn(e, P), ...await pairIn(e, Q)]
       const draft = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '旧条目', fingerprint: 'fp-old' }, 1)
       const entry = { ...draft.entry, ...fields }

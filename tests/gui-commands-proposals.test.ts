@@ -190,7 +190,7 @@ describe('apply-proposal（采纳建议：保留一方、都保留）', () => {
 describe('apply-proposal（采纳融合建议：保留方改写成融合稿，另一条进最近删除）', () => {
   const LATER = NOW + 1000
   const DRAFT = { content: '前端仓用 pnpm，脚本仓用 npm', summary: '按仓库选包管理器', name: '包管理器按仓库选', tags: ['包管理器'] }
-  const said = (draft: object = DRAFT) => JSON.stringify({ action: 'merge', reason: '两条各有适用范围', draft })
+  const said = (draft: object = DRAFT) => JSON.stringify({ action: 'merge', ...draft, reason: '两条各有适用范围' })
   const answering = (...answers: string[]): SemanticLlm => ({ model: 'deepseek-v4-flash', complete: async () => answers.shift() ?? '' })
   const GLOBAL = { kind: 'global' } as const
   const OWN = { kind: 'workspace', workspacePath: SESSION_WS } as const
@@ -672,7 +672,7 @@ describe('draft-proposal 与按要求应用（补充要求）', () => {
     return { llm, prompts }
   }
   const said = (action: string, extra: object = {}) => JSON.stringify({ action, reason: `照你说的 ${action}`, ...extra })
-  const MERGED = said('merge', { draft: DRAFT })
+  const MERGED = said('merge', DRAFT)
   /** 卡片上那一份的版本（同 MemoryCard 的 updatedAt、digest）。 */
   const baseOf = (r: MemoryRecord) => ({ updatedAt: r.updatedAt, digest: editFingerprint(r) })
   const basesOf = async (e: ReturnType<typeof env>) => {
@@ -989,7 +989,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
 
   describe('suggest（补上建议）', () => {
     it('按这条记忆所在项目的指令文件生成，会话在别的项目也一样：依据记下记忆所在项目和基线指纹；指令文件按疑似级遮盖后才进提示词；视图带上建议和项目', async () => {
-      const { llm, prompts } = scripted(said('rewrite', { draft: DRAFT }))
+      const { llm, prompts } = scripted(said('rewrite', DRAFT))
       const { e, entry } = await seeded({ llm, workspacePath: OTHER_WS, instructions: { ...FILES, [SESSION_WS]: `${PROJECT_TEXT}\n部署口令 password: abc12345x` } })
       ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
       expect(prompts).toHaveLength(1)
@@ -1119,7 +1119,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     })
 
     it('改写：记忆换成改写稿，一份快照；条目结清为 plan-applied（只有改写一项回执、没有败方），改后指纹按这条记忆所在项目的指令文件重算；指令文件不改', async () => {
-      const { e, entry, suggestion } = await suggested('rewrite', { draft: DRAFT })
+      const { e, entry, suggestion } = await suggested('rewrite', DRAFT)
       e.clock.now = LATER
       const body = ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id }))
       const [snap] = await e.snapshots.list()
@@ -1139,7 +1139,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     })
 
     it('改写后撤销：记忆恢复原样，条目回到待处理，建议照常显示', async () => {
-      const { e, entry, suggestion } = await suggested('rewrite', { draft: DRAFT })
+      const { e, entry, suggestion } = await suggested('rewrite', DRAFT)
       ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id }))
       ok(await e.run({ cmd: 'undo', decisionId: entry.id }))
       expect(await memoryNow(e)).toMatchObject({ content: '用 npm', name: '包管理器' })
@@ -1148,7 +1148,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     })
 
     it('改写后各成员的内容指纹换成改后的：同一条按改后内容再报不重新挂账；撤销后还原成改前的', async () => {
-      const { e, entry } = await seeded({ llm: scripted(said('rewrite', { draft: DRAFT })).llm })
+      const { e, entry } = await seeded({ llm: scripted(said('rewrite', DRAFT)).llm })
       const before = await memoryNow(e)
       const report = (r: MemoryRecord, at: number) => e.decisions.upsert({
         memoryIds: ['mem_v'], baselineRef: 'AGENTS.md：包管理', summary: '再报', workspaces: [SESSION_WS],
@@ -1168,7 +1168,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     })
 
     it('两个标签页同时采纳改写：只成一次，只拍一份快照；另一次回 claimed 或 not-found', async () => {
-      const { e, entry, suggestion } = await suggested('rewrite', { draft: DRAFT })
+      const { e, entry, suggestion } = await suggested('rewrite', DRAFT)
       const other = env({ instructions: FILES })
       const adopt = (on: ReturnType<typeof env>) => on.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id })
       const results = await Promise.all([adopt(e), adopt(other)])
@@ -1180,7 +1180,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     })
 
     it('改写后记忆又被改过：撤销回 stale，什么都不动', async () => {
-      const { e, entry, suggestion } = await suggested('rewrite', { draft: DRAFT })
+      const { e, entry, suggestion } = await suggested('rewrite', DRAFT)
       ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id }))
       await e.store.update({ id: 'mem_v', workspacePath: SESSION_WS }, r => ({ ...r, content: '落盘后又改的' }))
       expect(err(await e.run({ cmd: 'undo', decisionId: entry.id })).code).toBe('stale')
@@ -1189,7 +1189,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     })
 
     it('改写结清后指令文件改了、体检按新指纹重报：另挂一条待处理，已结清条目和撤销回执留着，照常能撤销', async () => {
-      const { e, entry, suggestion } = await suggested('rewrite', { draft: DRAFT })
+      const { e, entry, suggestion } = await suggested('rewrite', DRAFT)
       ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id }))
       const rescan: SemanticLlm = { model: 'm-test', complete: async () => JSON.stringify({ findings: [{ type: 'conflict', memoryIds: ['mem_v'], rule: 'R1', baselineRef: 'AGENTS.md：包管理', summary: '还是矛盾', suggestedAction: '裁决' }] }) }
       const later = env({ llm: rescan, instructions: { ...FILES, [SESSION_WS]: `${PROJECT_TEXT}\n脚本仓也用 pnpm` } })
@@ -1204,7 +1204,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
 
     it('改写结清的读写之间这条记忆被别处彻底删除、账本已清：结清和建议稿不留在账本上', async () => {
       const holder: { purge?: () => Promise<void> } = {}
-      const { e, entry, suggestion } = await suggested('rewrite', { draft: DRAFT }, {
+      const { e, entry, suggestion } = await suggested('rewrite', DRAFT, {
         wrapPending: (table: PendingTable): PendingTable => ({
           get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
           put: async (k, v) => {
@@ -1240,7 +1240,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     it('采纳时按这条记忆所在项目此刻的指令文件重算：指令文件改了、或取不到、或删光了，都回 stale，什么都不动', async () => {
       for (const now of [`${PROJECT_TEXT}\n另加一条`, { kind: 'unavailable', reason: 'EACCES' }, { kind: 'none' }] as const) {
         for (const action of ['rewrite', 'delete'] as const) {
-          const { e, entry, suggestion } = await suggested(action, { draft: DRAFT })
+          const { e, entry, suggestion } = await suggested(action, DRAFT)
           const before = await memoryNow(e)
           // 同一份数据目录，指令文件此刻已经不同
           const other = env({ instructions: { ...FILES, [SESSION_WS]: now } })
@@ -1257,7 +1257,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
 
   describe('draft-proposal 与按要求应用', () => {
     it('按记忆所在项目的指令文件生成：方案的依据带基线；缺基线回 no-baseline、不调用模型；卡片版本条数对不上回 invalid-args', async () => {
-      const { llm, prompts } = scripted(said('rewrite', { draft: DRAFT }))
+      const { llm, prompts } = scripted(said('rewrite', DRAFT))
       const { e, entry } = await seeded({ llm })
       const bases: [ReturnType<typeof baseOf>] = [baseOf(await memoryNow(e))]
       const body = ok(await e.run({ cmd: 'draft-proposal', decisionId: entry.id, request: '改写这条记忆', bases }))
@@ -1272,7 +1272,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
     })
 
     it('应用改写方案：记 plan-applied（来源是要求）；基线在生成后改了回 stale；疑似密钥等用户确认', async () => {
-      const { llm } = scripted(said('rewrite', { draft: DRAFT }), said('rewrite', { draft: { ...DRAFT, content: '用 npm，password: abc12345x' } }))
+      const { llm } = scripted(said('rewrite', DRAFT), said('rewrite', { ...DRAFT, content: '用 npm，password: abc12345x' }))
       const { e, entry } = await seeded({ llm })
       const bases: [ReturnType<typeof baseOf>] = [baseOf(await memoryNow(e))]
       const proposal = ok(await e.run({ cmd: 'draft-proposal', decisionId: entry.id, request: '改写', bases })).proposal!

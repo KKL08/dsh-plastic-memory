@@ -331,7 +331,7 @@ describe('入口对照：其余撤销入口同样过这道检查', () => {
     return entry.id
   }
   const FUSED = { content: '前端仓用 pnpm，脚本仓用 npm', summary: '按仓库选包管理器', name: '包管理器按仓库选', tags: ['包管理器'] }
-  const fusing = () => env({ llm: { model: 'deepseek-v4-flash', complete: async () => JSON.stringify({ action: 'merge', reason: '两条各有适用范围', draft: FUSED }) } })
+  const fusing = () => env({ llm: { model: 'deepseek-v4-flash', complete: async () => JSON.stringify({ action: 'merge', ...FUSED, reason: '两条各有适用范围' }) } })
   const premiseOn = (memoryId: string, name: string) => ({ memoryId, reason: 'premise', dependents: [{ id: 'mem_y', name }], dependentCount: 1 })
 
   it('整理所选：改写过 x 之后 y 把 x 的新版记成依据，撤销被拒，原因是 premise，x 不变', async () => {

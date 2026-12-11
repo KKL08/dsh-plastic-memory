@@ -107,7 +107,7 @@ const baseOf = (r: MemoryRecord) => ({ updatedAt: r.updatedAt, digest: editFinge
 describe('界面命令：全局记忆和项目指令文件里规则的矛盾', () => {
   it('补上建议、按要求起草、采纳改写都按项目那一层：别处加规则不影响，那条规则改了字拒绝采纳，结清的指纹按规则号', async () => {
     const DRAFT = { content: '脚本仓用 pnpm；其余按项目指令文件用 npm', summary: '脚本仓的包管理器' }
-    const { llm, prompts } = scripted(said('rewrite', { draft: DRAFT }), said('rewrite', { draft: DRAFT }))
+    const { llm, prompts } = scripted(said('rewrite', DRAFT), said('rewrite', DRAFT))
     let rules = '统一用 npm\n\n提交前跑测试'
     const e = env({ llm, workspacePath: OTHER_WS, instructions: { [OTHER_WS]: () => rules, global: '注释用英文' } })
     const g = await create(e, 'mem_g', { content: '包管理用 pnpm' })
@@ -139,7 +139,7 @@ describe('界面命令：全局记忆和项目指令文件里规则的矛盾', (
 describe('界面命令：按要求起草的方案拿去采纳', () => {
   it('全局记忆对项目规则：别处加规则后能采纳，那条规则改了字拒绝，结清的指纹按规则号', async () => {
     const DRAFT = { content: '脚本仓用 pnpm；其余按项目指令文件用 npm', summary: '脚本仓的包管理器' }
-    const { llm } = scripted(said('rewrite', { draft: DRAFT }))
+    const { llm } = scripted(said('rewrite', DRAFT))
     let rules = '统一用 npm\n\n提交前跑测试'
     const e = env({ llm, workspacePath: OTHER_WS, instructions: { [OTHER_WS]: () => rules } })
     const g = await create(e, 'mem_g', { content: '包管理用 pnpm' })

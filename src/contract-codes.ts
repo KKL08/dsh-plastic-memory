@@ -220,7 +220,7 @@ export const SUGGESTION_FAILURE_KINDS = ['model-error', 'unparseable', 'secret-i
 
 /**
  * 读不出（unparseable）卡在哪一步，只记枚举、不留回复原文：no-object = 回复里没有花括号；
- * syntax = 有花括号，但没有一段解析得了（回复被截断落在这里）；shape = 解析出了对象，但结论、理由、稿不合要求，
+ * syntax = 有花括号，但没有一段解析得了（回复被截断落在这里）；shape = 解析出了对象，但结论、理由不合要求，选了要带稿的结论却没给稿或稿的字段不合要求，
  * 或解析得了的对象不止一个、分不出哪个是答案。这一项之前写下的条目没有它，照常读。
  */
 export const SUGGESTION_PARSE_STAGES = ['no-object', 'syntax', 'shape'] as const

@@ -441,7 +441,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           const hasBothSources = checks.length === 1 && checks[0]!.length === 0
           const routeMatches = requestsSince(start, 200)
           const draft = suggestion?.ops.find(op => op.kind === 'edit')
-          const isFixedReply = suggestion?.action === FIXED_SUGGESTION.action && draft !== undefined && draft.content === FIXED_SUGGESTION.draft.content
+          const isFixedReply = suggestion?.action === FIXED_SUGGESTION.action && draft !== undefined && draft.content === FIXED_SUGGESTION.content
           return {
             ok: r.kind === 'success' && suggestion !== undefined && suggestion.isSourced && isFixedReply && hasBothSources && routeMatches,
             detail: `suggest → ${r.kind} sourceChecks=${JSON.stringify(checks)} requestsMatch=${routeMatches} | `

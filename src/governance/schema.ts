@@ -361,7 +361,7 @@ export type StoredSuggestion = z.infer<typeof storedSuggestionSchema>
 
 /**
  * 处理建议最近一次没生成成：依据版本（同建议，对不上就不算数）、原因（kind 见 SUGGESTION_FAILURE_KINDS，原话已脱敏；
- * undecided 带模型说明的理由 reason，已按疑似级遮盖；unparseable 带卡在哪一步 stage，见 SUGGESTION_PARSE_STAGES；字段不合要求时带不合的字段名 fields，如 draft.summary），时刻。
+ * undecided 带模型说明的理由 reason，已按疑似级遮盖；unparseable 带卡在哪一步 stage，见 SUGGESTION_PARSE_STAGES；字段不合要求时带不合的字段名 fields，如 summary），时刻。
  */
 export const suggestionFailureSchema = z.object({
   basis: suggestionBasisSchema,
