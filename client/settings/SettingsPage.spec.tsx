@@ -945,12 +945,13 @@ describe('体检用的模型', () => {
 describe('体检小节的「自动体检」', () => {
   const item = () => screen.getByText('自动体检', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 
-  it('说明在记忆页标题行按范围设；点「去记忆页 ›」打开记忆页「全部记忆总览」的处理视图', () => {
+  it('说明指到记忆页「记忆体检」的「体检设置」；点「去记忆页「记忆体检」 ›」打开「全部记忆总览」的记忆体检页并滚到体检设置', () => {
     const { onOpen } = setup()
     open('怎么管')
-    expect(item()).toHaveTextContent('在记忆页标题行按范围设多久自动体检一次。')
-    fireEvent.click(within(item()).getByRole('button', { name: '去记忆页 ›' }))
-    expect(onOpen).toHaveBeenCalledWith({ view: 'todo', scope: { kind: 'all' } })
+    expect(item()).toHaveTextContent('在记忆页「记忆体检」的「体检设置」里按范围设多久自动体检一次。')
+    expect(item()).not.toHaveTextContent('标题行')
+    fireEvent.click(within(item()).getByRole('button', { name: '去记忆页「记忆体检」 ›' }))
+    expect(onOpen).toHaveBeenCalledWith({ view: 'checkup', scope: { kind: 'all' }, section: 'settings' })
   })
 
   it('配置文件关掉体检：置灰，说明换成原因', () => {
@@ -958,7 +959,7 @@ describe('体检小节的「自动体检」', () => {
     open('怎么管')
     expect(item()).toHaveClass('pm-setting--disabled')
     expect(item().querySelector('.pm-setting-hint')).toHaveTextContent(/^体检已在配置文件里关闭$/)
-    expect(within(item()).getByRole('button', { name: '去记忆页 ›' })).toBeDisabled()
+    expect(within(item()).getByRole('button', { name: '去记忆页「记忆体检」 ›' })).toBeDisabled()
   })
 })
 

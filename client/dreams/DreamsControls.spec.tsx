@@ -441,11 +441,17 @@ describe('立即运行', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('全局记忆 busy：写「全局记忆正在…」，不写「这个项目」', async () => {
+    renderDreams({ scope: GLOBAL, respond: c => c.cmd === 'run-dreams' ? { ok: false, code: 'busy' } : undefined })
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('全局记忆正在体检、整理或运行记忆梦境，做完再来。')
+  })
+
   it('busy、governance-disabled 换成本地说法', async () => {
     let code: 'busy' | 'governance-disabled' = 'busy'
     renderDreams({ respond: c => c.cmd === 'run-dreams' ? { ok: false, code } : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('这个范围正在体检、整理或运行记忆梦境，做完再来。')
+    expect(await screen.findByRole('alert')).toHaveTextContent('这个项目正在体检、整理或运行记忆梦境，做完再来。')
     code = 'governance-disabled'
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     await waitFor(() => { expect(screen.getByRole('alert')).toHaveTextContent('体检已在配置文件里关闭，记忆梦境也不运行。') })

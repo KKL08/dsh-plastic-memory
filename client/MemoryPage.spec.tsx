@@ -534,11 +534,10 @@ describe('落点与旧导航目标', () => {
     expect(within(panel()).getAllByRole('listitem').filter(li => li.classList.contains('pm-flash'))).toHaveLength(1)
   })
 
-  it('旧目标「健康」落在处理视图；带组的焦点落在组标题', async () => {
+  it('旧目标「健康」落在记忆体检页', () => {
     const { nav } = open({ tab: 'health', level: 'must-fix' })
-    expect(nav.get()).toEqual({ view: 'todo', level: 'must-fix' })
-    expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
-    await waitFor(() => { expect(within(panel()).getByRole('heading', { level: 2, name: /^严重/ })).toHaveFocus() })
+    expect(nav.get()).toEqual({ view: 'checkup', level: 'must-fix' })
+    expect(tab(/^记忆体检/)).toHaveAttribute('aria-selected', 'true')
   })
 
   it('旧目标「待处理」「全部记忆」「最近删除」分别落在待处理、记忆查看、最近删除', () => {
@@ -733,7 +732,10 @@ describe('「重要、等你定」与待处理记录读不全', () => {
     act(() => { gateway.setView('pending', { ...pending, dot: 'amber', items: [held()] }) })
     expect(count()).toBe('1')
     expect(rowParts(railRow('app')).badge).toBe('1，1 件待处理')
-    expect(document.body).not.toHaveTextContent('读不到')
+    // 这份夹具没有体检视图，概况的治理策略一格照实写读不到；待处理相关的地方都不再写
+    expect(screen.getByText('待处理', { selector: '.pm-overview-title' }).closest('.pm-overview-cell')).not.toHaveTextContent('读不到')
+    expect(panel()).not.toHaveTextContent('读不到')
+    expect(screen.queryByText(/待处理件数读不到/)).toBeNull()
   })
 })
 

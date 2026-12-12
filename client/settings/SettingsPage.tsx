@@ -270,11 +270,11 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
         </SettingsSection>
         <SettingsSection title={t('settings.section.checkup')} description={t('settings.section.checkupDesc')}>
           <ModelSelectionItem id={`${id}-checkup-model`} selectionKey="checkup" choices={choices} offHint={governanceOn ? undefined : offHint} />
-          {/* 频率按范围设在记忆页标题行；落在「全部」的处理视图，体检结果和提醒都在那里 */}
+          {/* 频率按范围设在记忆页「记忆体检」的「体检设置」；落在「全部」的那一块，默认频率和单独设置的项目都在那里 */}
           <SettingsItem label={t('settings.autoCheckup.label')} hint={governanceOn ? t('settings.autoCheckup.hint') : offHint} disabled={!governanceOn}>
             <SettingsHinted>
               {hintId => (
-                <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} disabled={!governanceOn} onClick={() => { onOpenMemoryPage({ view: 'todo', scope: ALL_SCOPE }) }}>
+                <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} disabled={!governanceOn} onClick={() => { onOpenMemoryPage({ view: 'checkup', scope: ALL_SCOPE, section: 'settings' }) }}>
                   {t('settings.autoCheckup.link')}
                 </button>
               )}

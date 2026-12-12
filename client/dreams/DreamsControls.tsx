@@ -195,8 +195,11 @@ export function EnableDreams({ scope, session }: { scope: Exclude<PageScope, { k
   )
 }
 
-/** run-dreams 失败时的本地说法：busy、体检关了；其余照原话。 */
-const RUN_FAILURE: Partial<Record<string, LocaleKey>> = { 'busy': 'dreams.run.busy', 'governance-disabled': 'dreams.status.governanceOff' }
+/** run-dreams 失败时的本地说法：busy（项目、全局记忆各一句）、体检关了；其余照原话。 */
+function runFailureKey(code: string | undefined, scope: Exclude<PageScope, { kind: 'all' }>): LocaleKey | undefined {
+  if (code === 'busy') return scope.kind === 'global' ? 'dreams.run.busy.global' : 'dreams.run.busy.workspace'
+  return code === 'governance-disabled' ? 'dreams.status.governanceOff' : undefined
+}
 
 export function RunNow({ scope, setting, isGovernanceEnabled, state, queued, onRan }: {
   scope: Exclude<PageScope, { kind: 'all' }>
@@ -236,7 +239,7 @@ export function RunNow({ scope, setting, isGovernanceEnabled, state, queued, onR
         onRan(result.decisionId)
       },
       onFailed: (failure) => {
-        const localeKey = failure.code === undefined ? undefined : RUN_FAILURE[failure.code]
+        const localeKey = runFailureKey(failure.code, scope)
         return localeKey === undefined ? false : { kind: 'failed', ...(failure.code !== undefined ? { code: failure.code } : {}), detail: localeKey, isLocalized: true }
       },
     })

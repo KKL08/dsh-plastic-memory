@@ -34,7 +34,8 @@ export const dreamsZh = {
   'dreams.run.confirm.text': '有会话正在运行。记忆梦境在有新会话开始时会停下。',
   'dreams.run.confirm.cancel': '取消',
   'dreams.run.confirm.force': '仍然运行',
-  'dreams.run.busy': '这个范围正在体检、整理或运行记忆梦境，做完再来。',
+  'dreams.run.busy.workspace': '这个项目正在体检、整理或运行记忆梦境，做完再来。',
+  'dreams.run.busy.global': '全局记忆正在体检、整理或运行记忆梦境，做完再来。',
   'dreams.run.notDue.incomplete': '记忆梦境的记录读不全，这次没运行。',
 
   // 概览卡的标题、小字
@@ -375,7 +376,8 @@ export const dreamsEn: Record<keyof typeof dreamsZh, string> = {
   'dreams.run.confirm.text': 'A chat is running. Brewing Dreams pauses when a new chat starts.',
   'dreams.run.confirm.cancel': 'Cancel',
   'dreams.run.confirm.force': 'Run anyway',
-  'dreams.run.busy': 'This scope is being checked, organized, or tidied by Brewing Dreams. Try again when it finishes.',
+  'dreams.run.busy.workspace': 'This project is being checked, organized, or tidied by Brewing Dreams. Try again when it finishes.',
+  'dreams.run.busy.global': 'Global memories are being checked, organized, or tidied by Brewing Dreams. Try again when they finish.',
   'dreams.run.notDue.incomplete': "Brewing Dreams records couldn't be fully read, so it didn't run.",
 
   'dreams.status.unreadable': "Can't read Brewing Dreams settings and records, so it's unclear whether it's on.",

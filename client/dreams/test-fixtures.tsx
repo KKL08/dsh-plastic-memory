@@ -10,7 +10,7 @@ import { PanelShell } from '../ui/PanelShell.tsx'
 import { useRunNowState } from './DreamsControls.tsx'
 import { DreamsTab } from './DreamsTab.tsx'
 import { useDreamsReport } from './report.ts'
-import type { BorrowedSession } from '../gateway.ts'
+import { useGateway, type BorrowedSession, type ViewState } from '../gateway.ts'
 
 export { NOW }
 export const APP: Scope = { kind: 'workspace', workspacePath: '/w/app' }
@@ -99,7 +99,12 @@ function Harness({ scope, session, nav, view, isGovernanceEnabled, refreshKey }:
   const report = useDreamsReport(session, scope, refreshKey)
   // 立即运行的状态同记忆页，放在视图外面
   const runNow = useRunNowState(session)
-  return <DreamsTab scope={scope} session={session} nav={nav} checkups={view} isGovernanceEnabled={isGovernanceEnabled} report={report} runNow={runNow} seen={{ checkups: [] }} now={NOW} />
+  // 视图同记忆页由外面读好传下去：体检视图用这里给的那份（没给时取网关里的状态），待处理取网关里的
+  const gateway = useGateway()
+  const gatewayCheckups = gateway.useView(session, 'checkups')
+  const pendingState = gateway.useView(session, 'pending')
+  const checkupsState: ViewState<CheckupView> = view === undefined ? gatewayCheckups : { status: 'ready', data: view }
+  return <DreamsTab scope={scope} session={session} nav={nav} checkupsState={checkupsState} pendingState={pendingState} isGovernanceEnabled={isGovernanceEnabled} report={report} runNow={runNow} seen={{ checkups: [] }} now={NOW} />
 }
 
 /**

@@ -54,6 +54,16 @@ export type ViewState<V> =
   | { status: 'outdated' } // 版本号不认识，需要 refresh-views
   | { status: 'error'; message: string }
 
+/** 视图还在读（没有会话、正在读）；其余没读到的（出错、没生成、版本过期）都算读不到。 */
+export function isViewLoading(state: ViewState<unknown>): boolean {
+  return state.status === 'idle' || state.status === 'loading'
+}
+
+/** 读到的视图内容；没读到（还在读或读不到）为 undefined。 */
+export function viewData<V>(state: ViewState<V>): V | undefined {
+  return state.status === 'ready' ? state.data : undefined
+}
+
 export interface MemoryGateway {
   /**
    * hook：借哪个会话。优先属于 workspacePath 的会话里最近更新的，其次当前选中的会话，再其次最近更新的任一会话；

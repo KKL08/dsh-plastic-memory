@@ -3,7 +3,7 @@
  * 写进这里，再切面板；记忆页从这里读当前视图与作用域，页内切换也写回这里。
  * 另管两个依赖宿主可选服务的出口（插件页、右侧栏记忆 tab）：服务在才能用，不能用的入口不画。
  */
-import { useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { sameScope, type PendingLevel, type RecentAction, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { HostContext } from './host.ts'
 import { formatNumber, type Translate } from './i18n.tsx'
@@ -82,8 +82,11 @@ export interface NavTarget {
    * 卡还没在视图里就等它到，一直不来就停在处理视图顶部。和 level 一样只对写它的那次导航有效。
    */
   decisionId?: string
-  /** 记忆梦境页要滚到的那一块（runs：运行记录，焦点落在它的标题上）。只对写它的那次导航有效。 */
-  section?: 'runs'
+  /**
+   * 页内要滚到的那一块，焦点落在它的标题上：runs 是记忆梦境页的运行记录，settings 是记忆体检页的体检设置（设置页「自动体检」的链接）。
+   * 只对写它的那次导航有效。
+   */
+  section?: 'runs' | 'settings'
   /**
    * 从对话（右侧栏、对话卡、输入框「记忆」按钮）进来。那个对话就是当前选中的会话：它的项目在标题行和左栏标「当前对话」，
    * 没有记忆也列进左栏。
@@ -105,9 +108,9 @@ export interface LegacyNavTarget {
   level?: PendingLevel
 }
 
-const LEGACY_VIEW = { pending: 'todo', health: 'todo', library: 'library', deleted: 'deleted' } as const satisfies Record<LegacyNavTarget['tab'], MemoryView>
+const LEGACY_VIEW = { pending: 'todo', health: 'checkup', library: 'library', deleted: 'deleted' } as const satisfies Record<LegacyNavTarget['tab'], MemoryView>
 
-/** 旧目标映射：待处理、健康 → 处理（带组的照旧定位到组标题），全部记忆 → 记忆查看，最近删除 → 最近删除。新目标原样返回。 */
+/** 旧目标映射：待处理 → 处理（带组的照旧定位到组标题），健康 → 记忆体检，全部记忆 → 记忆查看，最近删除 → 最近删除。新目标原样返回。 */
 export function toNavTarget(target: NavTarget | LegacyNavTarget): NavTarget {
   if (!('tab' in target)) return target
   const { tab, ...rest } = target
@@ -170,6 +173,18 @@ export function createNavStore(
 
 export function useNavTarget(nav: NavStore): NavTarget {
   return useSyncExternalStore(nav.subscribe, nav.get)
+}
+
+/** 导航带这一块的 section 时（每次导航一次）：滚到这一块，焦点落在它的标题上。 */
+export function useSectionJump(nav: NavStore, section: NonNullable<NavTarget['section']>, heading: RefObject<HTMLHeadingElement | null>) {
+  const target = useNavTarget(nav)
+  const handled = useRef<NavTarget | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (target.section !== section || handled.current === target || heading.current === null) return
+    handled.current = target
+    heading.current.scrollIntoView?.({ block: 'start' })
+    heading.current.focus({ preventScroll: true })
+  })
 }
 
 /** hook：出口能不能用；服务来去时重渲染。 */

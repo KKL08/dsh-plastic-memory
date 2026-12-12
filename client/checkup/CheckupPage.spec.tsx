@@ -294,6 +294,14 @@ describe('这个项目没有记忆', () => {
     expect(cardTitle()).not.toHaveTextContent('暂时没有记忆')
     expect(healthCell()).not.toHaveTextContent('暂无记忆')
   })
+
+  it('记忆目录列不出（体检视图里有、健康视图里没有）：标题写「读不到体检数据」，顶部健康分格写「读不到」，不写「正在读取」「还没体检过」', () => {
+    open(APP, { views: emptyApp({ isCheckable: true }) })
+    expect(cardTitle()).toHaveTextContent(/^读不到体检数据$/)
+    expect(healthCell()).toHaveTextContent(/^读不到$/)
+    expect(card()).not.toHaveTextContent('正在读取')
+    expect(healthCell()).not.toHaveTextContent('还没体检过')
+  })
 })
 
 describe('概览卡：「全部」', () => {
@@ -481,6 +489,17 @@ describe('体检设置', () => {
     expect(box()).toHaveTextContent('这个项目已开启记忆梦境，自动体检由它代替。')
     pick('全局记忆')
     expect(box()).toHaveTextContent('全局记忆已开启记忆梦境，自动体检由它代替。')
+  })
+
+  it('从设置页的链接进来（导航带 section settings）：体检设置滚进视野，焦点落在它的标题上；只对那一次导航有效', () => {
+    const scrolled: Element[] = []
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    const { nav } = open({ view: 'checkup', scope: { kind: 'all' }, section: 'settings' })
+    const heading = within(box()).getByRole('heading', { name: '体检设置' })
+    expect(scrolled).toContain(heading)
+    expect(heading).toHaveFocus()
+    nav.update({ view: 'todo' })
+    expect(nav.get().section).toBeUndefined()
   })
 
   describe('下拉菜单靠近视口底边', () => {
@@ -1185,6 +1204,56 @@ describe('待处理记录读不全', () => {
     expect(summarize({ ...views, pending: viewOf([{ kind: 'secret', level: 'must-fix', memory: b1 }], false) }, true, NOW, t).note).toBeUndefined()
     expect(summarize({ ...views, pending: viewOf([held], false) }, true, NOW, t)).toMatchObject({ marker: 'pending', conclusion: '有 1 件待处理' })
     expect(summarize({ ...views, pending: viewOf([], false) }, true, NOW, t).conclusion).toBe('状态良好')
+  })
+})
+
+describe('新部件的悬停、键盘焦点、不可用', () => {
+  const rule = (css: string, selector: string) => css.match(new RegExp(`(?:^|\\n)${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
+  it('分档行、整行入口：悬停换底色，键盘焦点框画在行内；不能展开的分档行（有密钥的健康分）悬停不变', () => {
+    expect(rule(slotCss('page'), String.raw`\.pm-disclosure--row\.pm-disclosure--toggle:hover`)).toContain('background: var(--pm-hover);')
+    expect(rule(slotCss('page'), String.raw`\.pm-root \.pm-disclosure--row\.pm-disclosure--toggle:focus-visible`)).toContain('outline-offset: -2px;')
+    expect(slotCss('page')).not.toMatch(/\.pm-disclosure(--row)?:hover/)
+    expect(slotCss('page')).not.toMatch(/\.pm-health-row[^{]*:hover/)
+    expect(rule(slotCss('page'), String.raw`\.pm-pref-link:hover`)).toContain('background: var(--pm-hover);')
+    expect(rule(slotCss('page'), String.raw`\.pm-root \.pm-pref-link:focus-visible`)).toContain('outline-offset: -2px;')
+  })
+
+  it('设置行的值框：悬停换底色；不能改时整体四成、悬停不变，键盘聚焦时焦点框不跟着变淡，只把值和箭头调淡', () => {
+    expect(rule(slotCss('page'), String.raw`\.pm-auto-trigger--field:hover, \.pm-auto-trigger--field\[aria-expanded='true'\]`)).toContain('background: var(--pm-hover);')
+    expect(rule(slotCss('page'), String.raw`\.pm-auto-trigger--field\[aria-disabled='true'\]`)).toContain('opacity: .4;')
+    expect(rule(slotCss('page'), String.raw`\.pm-auto-trigger--field\[aria-disabled='true'\]:hover`)).toContain('background: var(--pm-bg);')
+    expect(rule(slotCss('page'), String.raw`\.pm-auto-trigger--field\[aria-disabled='true'\]:focus-visible`)).toContain('opacity: 1;')
+    expect(rule(slotCss('page'), String.raw`\.pm-auto-trigger--field\[aria-disabled='true'\]:focus-visible > \*`)).toContain('opacity: .4;')
+  })
+})
+
+describe('读取中和读不到', () => {
+  const box = () => within(panel()).getByRole('region', { name: '体检设置' })
+
+  it('健康视图、体检视图还在读：概览卡写「正在读取…」，不出状态格；体检设置写正在读取', () => {
+    open(APP, { views: { health: { status: 'loading' }, checkups: { status: 'loading' } } })
+    expect(cardTitle()).toHaveTextContent(/^正在读取…$/)
+    expect(card().querySelector('.pm-summary-stats')).toBeNull()
+    expect(within(box()).getByText('正在读取…')).toBeInTheDocument()
+  })
+
+  it('健康视图读不到：概览卡写「读不到体检数据」和原因，不出状态格；体检视图读不到：体检设置写原因', () => {
+    open(APP, { views: { health: { status: 'error', message: 'boom' }, checkups: { status: 'missing' } } })
+    expect(cardTitle()).toHaveTextContent(/^读不到体检数据$/)
+    expect(card()).toHaveTextContent('读取失败：boom')
+    expect(card().querySelector('.pm-summary-stats')).toBeNull()
+    expect(box()).toHaveTextContent('还没有生成这份数据。')
+    expect(box()).not.toHaveTextContent('正在读取')
+  })
+
+  it('「全部」健康视图读不到：同样写「读不到体检数据」', () => {
+    open({ view: 'checkup', scope: { kind: 'all' } }, { views: { health: { status: 'outdated' } } })
+    expect(cardTitle()).toHaveTextContent(/^读不到体检数据$/)
+    expect(card()).toHaveTextContent('数据格式已更新，需要刷新。')
+  })
+
+  it('英文', () => {
+    expect(createTranslator(en)('checkup.page.unread')).toBe("Couldn't read checkup data")
   })
 })
 

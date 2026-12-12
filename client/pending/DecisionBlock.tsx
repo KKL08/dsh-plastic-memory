@@ -6,9 +6,9 @@
  * 调用方递增 expandAdvice 时展开「建议关注」并滚到这一档（梦境运行记录里的「有 N 份稿」）。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { pendingItemScopes, pendingItemSource, type CheckupView, type PendingItem, type PendingLevel, type PendingSource } from '../../src/gui/contract.ts'
+import { checkupKey, pendingItemScopes, pendingItemSource, type CheckupView, type PendingItem, type PendingLevel, type PendingSource, type PendingView } from '../../src/gui/contract.ts'
 import { useNewItems, type Seen } from '../checkup/seen.ts'
-import { useGateway, type BorrowedSession } from '../gateway.ts'
+import type { BorrowedSession, ViewState } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { isInScope, scopeLabel, type NavStore, type PageScope } from '../nav.ts'
@@ -49,6 +49,17 @@ export function itemsFrom(items: readonly PendingItem[], source: PendingSource, 
   return items.filter(item => pendingItemSource(item) === source && isInScope(pendingItemScopes(item), scope))
 }
 
+/**
+ * hook：没有记忆的项目里出不出「需要你决策的事」（体检页、梦境页共用）：有这一来源的事时出；出过之后最后一件处理完也留到离开这个范围，
+ * 结果行和撤销不跟着消失。有记忆的范围总是出，由调用方判。
+ */
+export function useDecisionsShown(hasDecisions: boolean, scope: PageScope): boolean {
+  const [shownIn, setShownIn] = useState<string>()
+  const key = checkupKey(scope)
+  useEffect(() => { if (hasDecisions) setShownIn(key) }, [hasDecisions, key])
+  return hasDecisions || shownIn === key
+}
+
 /** 一档的概括：单个范围按卡种（建议整理按类型）数，「全部」按范围数；先出现的排前面。 */
 function tierSummary(t: Translate, scope: PageScope, items: readonly PendingItem[]): string | undefined {
   if (items.length === 0) return undefined
@@ -73,11 +84,13 @@ function tierSummary(t: Translate, scope: PageScope, items: readonly PendingItem
   return t(scope.kind === 'all' ? 'decision.moreScopes' : 'decision.moreKinds', { list: named, n: formatNumber(parts.length) })
 }
 
-export function DecisionBlock({ nav, session, scope, source, checkups, seen, now, onTierOpen, expandAdvice = 0 }: {
+export function DecisionBlock({ nav, session, scope, source, pendingState: pending, checkups, seen, now, onTierOpen, expandAdvice = 0 }: {
   nav: NavStore
   session: BorrowedSession
   scope: PageScope
   source: PendingSource
+  /** 待处理视图（含加载状态），由所在的页往下传。 */
+  pendingState: ViewState<PendingView>
   /** 体检视图（「新」的记录对照它）。 */
   checkups: CheckupView | undefined
   /** 进入这个范围时读的「显示过」记录。 */
@@ -88,8 +101,6 @@ export function DecisionBlock({ nav, session, scope, source, checkups, seen, now
   expandAdvice?: number
 }) {
   const t = useT()
-  const gateway = useGateway()
-  const pending = gateway.useView(session, 'pending')
   const root = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState<ReadonlySet<PendingLevel>>(new Set())
   const { isNew, newFirst, onShownNew } = useNewItems(checkups, seen)

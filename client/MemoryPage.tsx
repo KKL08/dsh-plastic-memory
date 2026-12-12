@@ -13,7 +13,7 @@ import {
   checkupKey, isAwaitingDecision, pendingItemKey, pendingItemScopes, sameScope, scopeOfMemory,
   type DeletedView, type LibraryView, type PendingLevel, type PendingView, type Scope,
 } from '../src/gui/contract.ts'
-import { useGateway, type ViewState } from './gateway.ts'
+import { isViewLoading, useGateway, viewData } from './gateway.ts'
 import { formatNumber, useT } from './i18n.tsx'
 import {
   ALL_SCOPE, MEMORY_VIEWS, allScopesSub, compareScopes, isInScope, samePageScope, scopeLabel, useCanOpen, useNavTarget,
@@ -64,10 +64,6 @@ function countTodo(pending: PendingView | undefined, scope: PageScope, outside =
   return count
 }
 
-function dataOf<V>(state: ViewState<V>): V | undefined {
-  return state.status === 'ready' ? state.data : undefined
-}
-
 /**
  * 左栏列出的作用域：全局在前，项目按显示名的字母序（同名按路径）。项目取有记忆的、只剩最近删除的、有待处理的；
  * extra 是另外要列出的项目（当前对话的项目，没有记忆也列）。同一个项目只列一次（末尾带不带分隔符都算同一个），取视图里的写法。
@@ -98,12 +94,15 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const session = gateway.useSession(resolved?.kind === 'workspace' ? resolved.workspacePath : undefined)
   // 视图没有文件监听：每次打开请服务端按磁盘现状重写一次，外面改过的文件才显示得出来
   gateway.useFreshViews(session)
+  // 待处理、健康、体检三份视图（含加载状态）只在这里读，体检页、梦境页和它们的「需要你决策的事」都从这里往下传
   const pendingState = gateway.useView(session, 'pending')
-  const library = dataOf(gateway.useView(session, 'library'))
-  const deleted = dataOf(gateway.useView(session, 'deleted'))
-  const health = dataOf(gateway.useView(session, 'health'))
-  const checkups = dataOf(gateway.useView(session, 'checkups'))
-  const pending = dataOf(pendingState)
+  const library = viewData(gateway.useView(session, 'library'))
+  const deleted = viewData(gateway.useView(session, 'deleted'))
+  const healthState = gateway.useView(session, 'health')
+  const checkupsState = gateway.useView(session, 'checkups')
+  const health = viewData(healthState)
+  const checkups = viewData(checkupsState)
+  const pending = viewData(pendingState)
   const runs = useCheckupRuns(session, checkups)
   // 记忆梦境「立即运行」的状态，键是 checkupKey(范围)：放在页面上，切范围、切视图再回来，在途的仍显示运行中或排队中、不能再点，
   // 没运行的原因也还在
@@ -184,7 +183,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   // 标题行右侧的条数：记忆查看的数据还没读到时取健康视图的条数；都没读到不写
   const memoryCount = libraryCount ?? (scope.kind === 'all' ? health?.layers : scopeHealth === undefined ? undefined : [scopeHealth])?.reduce((n, l) => n + l.totalMemories, 0)
   const overviewPending: OverviewPending = pending !== undefined ? { kind: 'ready', byLevel: counts.byLevel, isIncomplete: counts.isIncomplete }
-    : pendingState.status === 'loading' || pendingState.status === 'idle' ? { kind: 'loading' } : { kind: 'unread' }
+    : isViewLoading(pendingState) ? { kind: 'loading' } : { kind: 'unread' }
 
   return (
     <div className="pm-page-frame">
@@ -248,7 +247,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                 </span>
               )}
           </header>
-          {isGovernanceEnabled ? <ScopeOverview scope={scope} health={health} checkups={checkups} pending={overviewPending} /> : null}
+          {isGovernanceEnabled ? <ScopeOverview scope={scope} health={health} checkups={checkups} pending={overviewPending} isLoading={{ health: isViewLoading(healthState), checkups: isViewLoading(checkupsState) }} /> : null}
           <SegmentedTabs label={t('tabs.label')} items={items} value={target.view} onChange={(view) => { nav.update({ view, memoryId: undefined }) }} />
           <div role="tabpanel" id={`${tabsId}-${target.view}-panel`} aria-labelledby={`${tabsId}-${target.view}`} className="pm-page-panel">
             {target.view === 'todo'
@@ -264,9 +263,9 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                     session={session}
                     runs={runs}
                     seen={seen}
-                    health={health}
-                    checkups={checkups}
-                    pending={pending}
+                    healthState={healthState}
+                    checkupsState={checkupsState}
+                    pendingState={pendingState}
                     isGovernanceEnabled={isGovernanceEnabled}
                     projectCount={projectCount}
                     checkupProjectCount={checkupProjectCount}
@@ -279,7 +278,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                   ? <LibraryTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} grouping={grouping} runs={runs} />
                   : target.view === 'deleted'
                     ? <DeletedTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} isGovernanceEnabled={isGovernanceEnabled} />
-                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkups={checkups} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} runNow={dreamsRunNow} seen={seen} />}
+                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkupsState={checkupsState} pendingState={pendingState} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} runNow={dreamsRunNow} seen={seen} />}
           </div>
         </main>
       </div>

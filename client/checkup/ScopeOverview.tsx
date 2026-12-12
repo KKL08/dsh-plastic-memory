@@ -1,6 +1,7 @@
 /**
  * 记忆页顶部概况：健康分｜待处理｜治理策略三格，跟着左栏选中的范围走。
- * - 健康分：项目和全局写分档圆点、分数、评语；有密钥只写红三角「暂不打分」；从没体检过写「还没体检过」；项目没有记忆写「暂无记忆」。
+ * - 健康分：项目和全局写分档圆点、分数、评语；有密钥只写红三角「暂不打分」；从没体检过写「还没体检过」；项目没有记忆写「暂无记忆」；
+ *   健康视图里没有这个范围（记忆目录列不出）写「读不到」。
  *   待处理没就绪或没读全时不画表示正常的绿点、不写评语（同体检页概览卡的判断）。「全部」不打总分：有范围不打分时写红三角加
  *   「N 个项目暂不打分」（含全局写「N 个范围」，只有全局写「全局记忆」），其余写分数区间；都打了分只写区间。
  * - 待处理：三档各自的件数（两种来源都算），0 的档不写；三档都没有写「没有要你决定的事」；没读全时读到的照写、后面跟一句件数可能不全。
@@ -30,13 +31,15 @@ export type OverviewPending =
   | { kind: 'ready'; byLevel: Readonly<Record<PendingLevel, number>>; isIncomplete: boolean }
 
 /** 记忆页顶部的概况条，内容跟着左栏选中的范围（「全部」、全局、项目）。体检在配置文件里关闭时记忆页不放它。 */
-export function ScopeOverview({ scope, health, checkups, pending }: {
+export function ScopeOverview({ scope, health, checkups, pending, isLoading }: {
   scope: PageScope
   /** 健康视图；还没读到为 undefined。 */
   health: HealthView | undefined
   /** 体检视图；还没读到为 undefined。 */
   checkups: CheckupView | undefined
   pending: OverviewPending
+  /** 没读到的视图是还在读（写「正在读取…」），还是读不到（出错、没生成、版本过期，写「读不到」）。 */
+  isLoading: { health: boolean; checkups: boolean }
 }) {
   const t = useT()
   const now = Date.now()
@@ -44,23 +47,31 @@ export function ScopeOverview({ scope, health, checkups, pending }: {
     <Overview
       label={t('checkup.overview.label')}
       cells={[
-        { title: t('checkup.overview.health'), body: isScopeEmpty(checkups, scope) === true ? <Soft>{t('checkup.overview.noMemories')}</Soft> : healthBody(scope, health, checkups, pending, t) },
+        {
+          title: t('checkup.overview.health'),
+          body: health === undefined ? notRead(isLoading.health, t)
+            : isScopeEmpty(checkups, scope) === true ? <Soft>{t('checkup.overview.noMemories')}</Soft>
+              // 健康视图里没有这个范围（记忆目录列不出的项目只在体检视图里）：读不到；体检视图还在读时可能是没有记忆的项目，先等它
+              : scope.kind !== 'all' && !health.layers.some(l => sameScope(l.layer, scope)) ? notRead(isScopeEmpty(checkups, scope) === undefined && isLoading.checkups, t)
+                : healthBody(scope, health, checkups, pending, t),
+        },
         { title: t('checkup.overview.pending'), body: pendingBody(pending, t) },
-        { title: t('checkup.overview.strategy'), body: strategyBody(scope, health, checkups, now, t) },
+        { title: t('checkup.overview.strategy'), body: checkups === undefined ? notRead(isLoading.checkups, t) : strategyBody(scope, health, checkups, now, t) },
       ]}
     />
   )
 }
 
 const Soft = ({ children }: { children: ReactNode }) => <span className="pm-overview-soft">{children}</span>
+/** 视图没读到：还在读写「正在读取…」，读不到写「读不到」。 */
+const notRead = (isLoading: boolean, t: Translate) => <Soft>{t(isLoading ? 'view.loading' : 'count.unread')}</Soft>
 /** 「全部」的补充一句：另起一行。 */
 const Sub = ({ children }: { children: ReactNode }) => <span className="pm-overview-soft pm-overview-sub">{children}</span>
 
 /** 体检视图里同一范围的那一项（判梦境查成过没有）；体检视图没读到为 undefined。 */
 const entryOf = (checkups: CheckupView | undefined, scope: Scope) => checkups?.scopes.find(s => sameScope(s.scope, scope))
 
-function healthBody(scope: PageScope, health: HealthView | undefined, checkups: CheckupView | undefined, pending: OverviewPending, t: Translate): ReactNode {
-  if (health === undefined) return <Soft>{t('view.loading')}</Soft>
+function healthBody(scope: PageScope, health: HealthView, checkups: CheckupView | undefined, pending: OverviewPending, t: Translate): ReactNode {
   if (scope.kind === 'all') return allHealthBody(health, checkups, t)
   const layer = health.layers.find(l => sameScope(l.layer, scope))
   const score = scoreOf(layer, entryOf(checkups, scope))
@@ -113,8 +124,7 @@ function pendingBody(pending: OverviewPending, t: Translate): ReactNode {
   )
 }
 
-function strategyBody(scope: PageScope, health: HealthView | undefined, checkups: CheckupView | undefined, now: number, t: Translate): ReactNode {
-  if (checkups === undefined) return <Soft>{t('view.loading')}</Soft>
+function strategyBody(scope: PageScope, health: HealthView | undefined, checkups: CheckupView, now: number, t: Translate): ReactNode {
   const line = (name: string, parts: readonly string[]) => <><span>{name}</span>{parts.length > 0 ? <Soft>{parts.join(' · ')}</Soft> : null}</>
   if (scope.kind === 'all') {
     const { defaultFrequency } = checkups

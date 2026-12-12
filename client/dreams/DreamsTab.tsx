@@ -8,13 +8,13 @@
  * - 导航带 section 'runs'（待处理页底部那一行的链接）：滚到运行记录，焦点落在它的标题上。
  * 开关、运行状态、用量取体检视图；报告由记忆页现取（打开时、视图重写时、自己的命令做成后）。
  */
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { checkupKey, type CheckupView, type DreamsRunReport } from '../../src/gui/contract.ts'
-import { useGateway, type BorrowedSession } from '../gateway.ts'
+import { useRef, useState } from 'react'
+import { checkupKey, type CheckupView, type DreamsRunReport, type PendingView } from '../../src/gui/contract.ts'
+import { isViewLoading, viewData, type BorrowedSession, type ViewState } from '../gateway.ts'
 import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { scopeLabel, useNavTarget, type NavStore, type PageScope } from '../nav.ts'
-import { DecisionBlock, itemsFrom } from '../pending/DecisionBlock.tsx'
+import { scopeLabel, useSectionJump, type NavStore, type PageScope } from '../nav.ts'
+import { DecisionBlock, itemsFrom, useDecisionsShown } from '../pending/DecisionBlock.tsx'
 import { isScopeEmpty } from '../checkup/dreams-duty.ts'
 import type { Seen } from '../checkup/seen.ts'
 import { Module } from '../ui/Module.tsx'
@@ -23,11 +23,13 @@ import { DreamsSettings, EnableDreams, queuedText, RunNow, runStats, statusLines
 import { changedMemoryCount, RunReport } from './RunReport.tsx'
 import { dreamsSetting, isDreamsOnIn, type DreamsReportHandle, type DreamsSetting } from './report.ts'
 
-export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, report, runNow, seen, now = Date.now() }: {
+export function DreamsTab({ scope, session, nav, checkupsState, pendingState: pending, isGovernanceEnabled, report, runNow, seen, now = Date.now() }: {
   scope: PageScope
   session: BorrowedSession
   nav: NavStore
-  checkups: CheckupView | undefined
+  /** 体检、待处理视图（含加载状态），记忆页读好往下传。 */
+  checkupsState: ViewState<CheckupView>
+  pendingState: ViewState<PendingView>
   isGovernanceEnabled: boolean
   report: DreamsReportHandle
   /** 立即运行的状态，记忆页这一层建（见 DreamsControls 的 useRunNowState）。 */
@@ -37,20 +39,19 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
   now?: number
 }) {
   const t = useT()
+  const checkups = viewData(checkupsState)
   const setting = dreamsSetting(checkups, scope)
-  const pending = useGateway().useView(session, 'pending')
+  // 体检视图还在读：先写「正在读取…」，不当成读不到设置
+  const isLoading = checkups === undefined && isViewLoading(checkupsState)
   // 立即运行做完的那次：运行记录展开并滚到它
   const [focus, setFocus] = useState<{ entryId: string; nonce: number }>()
   const [expandAdvice, setExpandAdvice] = useState(0)
   const runsHeading = useRef<HTMLHeadingElement>(null)
-  useSectionJump(nav, runsHeading)
+  useSectionJump(nav, 'runs', runsHeading)
   const decisions = pending.status === 'ready' ? itemsFrom(pending.data.items, 'dreams', scope).length : undefined
-  /** 没有记忆的项目里「需要你决策的事」出过的范围：最后一件处理完后留着这一块，结果行和撤销不跟着消失。 */
-  const [decisionsShownIn, setDecisionsShownIn] = useState<string>()
-  const key = checkupKey(scope)
-  const hasDecisions = (decisions ?? 0) > 0
-  useEffect(() => { if (hasDecisions) setDecisionsShownIn(key) }, [hasDecisions, key])
+  const isDecisionsShown = useDecisionsShown((decisions ?? 0) > 0, scope)
 
+  if (isLoading) return <div className="pm-subpage"><SummaryCard title={t('view.loading')} /></div>
   if (scope.kind !== 'all' && setting.kind === 'ready' && !setting.enabled) {
     const kind = scope.kind === 'global' ? 'global' : 'workspace'
     return (
@@ -70,7 +71,7 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
   const lines = statusLines(t, scope, setting, isGovernanceEnabled, queued, now)
   // 这个项目没有记忆：概览卡只写一句，不出状态和运行记录；有梦境交来的事时「需要你决策的事」照常出。读不到设置时先说读不到
   const isNoMemories = setting.kind === 'ready' && isScopeEmpty(checkups, scope) === true
-  const hasDecisionBlock = !isNoMemories || hasDecisions || decisionsShownIn === key
+  const hasDecisionBlock = !isNoMemories || isDecisionsShown
   return (
     <div className="pm-subpage">
       <SummaryCard
@@ -97,7 +98,7 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
           <>{lines.map((line, i) => <p key={i} className="pm-summary-note" title={line.title}>{line.text}</p>)}</>
         )}
       />
-      {hasDecisionBlock ? <DecisionBlock nav={nav} session={session} scope={scope} source="dreams" checkups={checkups} seen={seen} now={now} expandAdvice={expandAdvice} /> : null}
+      {hasDecisionBlock ? <DecisionBlock nav={nav} session={session} scope={scope} source="dreams" pendingState={pending} checkups={checkups} seen={seen} now={now} expandAdvice={expandAdvice} /> : null}
       {isNoMemories ? null : <RunReport
         scope={scope}
         session={session}
@@ -156,16 +157,4 @@ function settingsFoot(t: Translate, setting: DreamsSetting): string | undefined 
   if (setting.kind === 'unreadable') return undefined
   const days = setting.overview.minIntervalDays
   return days === undefined ? t('dreams.settings.foot.noDays') : t('dreams.settings.foot', { days: formatNumber(days) })
-}
-
-/** 导航带 section 'runs' 时（每次导航一次）：滚到运行记录，焦点落在它的标题上。 */
-function useSectionJump(nav: NavStore, heading: RefObject<HTMLHeadingElement | null>) {
-  const target = useNavTarget(nav)
-  const handled = useRef<typeof target | undefined>(undefined)
-  useLayoutEffect(() => {
-    if (target.section !== 'runs' || handled.current === target || heading.current === null) return
-    handled.current = target
-    heading.current.scrollIntoView?.({ block: 'start' })
-    heading.current.focus({ preventScroll: true })
-  })
 }

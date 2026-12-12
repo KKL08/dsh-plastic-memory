@@ -10,16 +10,17 @@
  * 选「全部」时排三块（概览卡写合计和「立即体检会逐个检查…」，状态是最近一次检查、默认频率、单独设置的），不出健康分明细。
  * 体检在配置文件里关闭时只出一张写明关闭的概览卡。
  */
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import {
   checkupKey, isCoverageClear, sameScope,
   type CheckupView, type HealthView, type PendingView,
 } from '../../src/gui/contract.ts'
-import type { BorrowedSession } from '../gateway.ts'
+import { isViewLoading, viewData, type BorrowedSession, type ViewState } from '../gateway.ts'
+import { ViewMessage } from '../library/shared.tsx'
 import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { allScopesSub, isInScope, scopeLabel, type NavStore, type PageScope } from '../nav.ts'
-import { DecisionBlock, itemsFrom } from '../pending/DecisionBlock.tsx'
+import { allScopesSub, isInScope, scopeLabel, useSectionJump, type NavStore, type PageScope } from '../nav.ts'
+import { DecisionBlock, itemsFrom, useDecisionsShown } from '../pending/DecisionBlock.tsx'
 import { DisclosureRow } from '../ui/DisclosureRow.tsx'
 import { Module } from '../ui/Module.tsx'
 import { latestStat, SummaryCard, type SummaryStat } from '../ui/SummaryCard.tsx'
@@ -64,16 +65,17 @@ function formatPoints(points: number): string {
 /** 待处理视图的状态：complete = 就绪且读全；incomplete = 就绪但待决账本没读全；unready = 还没就绪。后两种都不下「没有要你决定的事」的结论。 */
 type PendingReadiness = 'complete' | 'incomplete' | 'unready'
 
-export function CheckupPage({ scope, nav, session, runs, seen, health, checkups, pending, isGovernanceEnabled, projectCount, checkupProjectCount }: {
+export function CheckupPage({ scope, nav, session, runs, seen, healthState, checkupsState, pendingState, isGovernanceEnabled, projectCount, checkupProjectCount }: {
   scope: PageScope
   nav: NavStore
   session: BorrowedSession
   runs: CheckupRuns
   /** 进入这个范围时读的「看过」记录（记忆页给出）。 */
   seen: Seen
-  health: HealthView | undefined
-  checkups: CheckupView | undefined
-  pending: PendingView | undefined
+  /** 健康、体检、待处理视图（含加载状态），记忆页读好往下传。 */
+  healthState: ViewState<HealthView>
+  checkupsState: ViewState<CheckupView>
+  pendingState: ViewState<PendingView>
   isGovernanceEnabled: boolean
   /** 左栏「N 个项目和全局」的项目数。 */
   projectCount: number
@@ -82,13 +84,18 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
 }) {
   const t = useT()
   const now = Date.now()
+  const health = viewData(healthState)
+  const checkups = viewData(checkupsState)
+  const pending = viewData(pendingState)
+  // 健康、体检视图没读到时分清还在读和读不到（出错、没生成、版本过期）：读不到不一直写「正在读取…」
+  const unread = health === undefined && !isViewLoading(healthState)
+    ? <ViewMessage state={healthState} idle={null} className="pm-summary-note" />
+    : null
+  const settingsHeading = useRef<HTMLHeadingElement>(null)
+  useSectionJump(nav, 'settings', settingsHeading)
   // M：这个范围里来源是体检的三档合计
   const decisions = pending === undefined ? 0 : itemsFrom(pending.items, 'checkup', scope).length
-  /** 没有记忆的项目里「需要你决策的事」出过的范围：最后一件处理完后留着这一块，结果行和撤销不跟着消失。 */
-  const [decisionsShownIn, setDecisionsShownIn] = useState<string>()
-  const key = checkupKey(scope)
-  const hasDecisions = decisions > 0
-  useEffect(() => { if (hasDecisions) setDecisionsShownIn(key) }, [hasDecisions, key])
+  const isDecisionsShown = useDecisionsShown(decisions > 0, scope)
   if (!isGovernanceEnabled) {
     return <div className="pm-subpage"><SummaryCard title={t('settings.governanceOff')} /></div>
   }
@@ -100,7 +107,7 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
   // 同体检的口径（坏文件、列不出的目录也算有）：没有记忆时点「立即体检」只弹说明；体检视图还没读到时先不画「⋯」
   const isEmpty = isScopeEmpty(checkups, scope)
   const isNoMemories = isEmpty === true
-  const hasDecisionBlock = !isNoMemories || hasDecisions || decisionsShownIn === key
+  const hasDecisionBlock = !isNoMemories || isDecisionsShown
   const result = <ResultRow scope={scope} nav={nav} runs={runs} seen={seen} checkups={checkups} now={now} />
   const actions = (
     <>
@@ -119,7 +126,7 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
     // 一个项目都没有时只写「全局记忆」，不写「只有全局记忆共 N 条」
     const scopes = projectCount === 0 ? scopeLabel({ kind: 'global' }, t) : allScopesSub(projectCount, t)
     const one = n === 1 ? '.one' : ''
-    const title = health === undefined ? t('view.loading')
+    const title = health === undefined ? t(unread === null ? 'view.loading' : 'checkup.page.unread')
       : isNever ? t('checkup.page.title.never')
         : decisions > 0 ? t(`checkup.page.title.all${one}` as LocaleKey, { scopes, n: formatNumber(n), m: formatNumber(decisions) })
           : t(`checkup.page.title.all.${isClaimable ? 'clear' : 'bare'}${one}` as LocaleKey, { scopes, n: formatNumber(n) })
@@ -129,11 +136,12 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
         lines={(
           <>
             <p className="pm-summary-sub">{checkupProjectCount === 0 ? t('checkup.page.sub.all.none') : t(checkupProjectCount === 1 ? 'checkup.page.sub.all.one' : 'checkup.page.sub.all', { n: formatNumber(checkupProjectCount) })}</p>
+            {unread}
             {result}
           </>
         )}
         actions={actions}
-        stats={checkups === undefined ? [] : allStats(checkups, now, t)}
+        stats={checkups === undefined || health === undefined ? [] : allStats(checkups, now, t)}
         foot={incomplete}
       />
     )
@@ -145,10 +153,14 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
     const isNever = isNeverChecked(lastAt, entry)
     const isClaimable = readiness === 'complete' && isCoverageClear(scopeHealth?.coverage)
     const one = n === 1 ? '.one' : ''
-    const title = n === undefined ? t('view.loading')
-      : isNever ? t('checkup.page.title.never')
-        : decisions > 0 ? t(n === 1 ? 'checkup.page.title.one' : 'checkup.page.title', { n: formatNumber(n), m: formatNumber(decisions) })
-          : t(`checkup.page.title.${isClaimable ? 'clear' : 'bare'}${one}` as LocaleKey, { n: formatNumber(n) })
+    // 健康视图读到了、里面没有这个范围（记忆目录列不出的项目只在体检视图里）：读不到，不一直写「正在读取」；
+    // 体检视图还在读时可能是没有记忆的项目，先等它
+    const isMissingHealth = health !== undefined && scopeHealth === undefined && !(isEmpty === undefined && isViewLoading(checkupsState))
+    const title = (health === undefined && unread !== null) || isMissingHealth ? t('checkup.page.unread')
+      : n === undefined ? t('view.loading')
+        : isNever ? t('checkup.page.title.never')
+          : decisions > 0 ? t(n === 1 ? 'checkup.page.title.one' : 'checkup.page.title', { n: formatNumber(n), m: formatNumber(decisions) })
+            : t(`checkup.page.title.${isClaimable ? 'clear' : 'bare'}${one}` as LocaleKey, { n: formatNumber(n) })
     const dreams = entry === undefined ? undefined : dreamsStatus(entry, now, t)
     const coverage = scopeHealth?.coverage
     // 没开梦境：上次体检后的新增和改动（随记忆改动更新），覆盖行里停在体检那一刻的「改过还没重查」就不再写；梦境每次运行自己会写记忆，不写这个数
@@ -160,11 +172,12 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
         lines={(
           <>
             {changed === undefined || changed === 0 ? null : <p className="pm-summary-sub pm-summary-changed">{t('checkup.page.changed', { n: formatNumber(changed) })}</p>}
+            {unread}
             {result}
           </>
         )}
         actions={actions}
-        stats={scopeStats(entry, lastAt, now, t)}
+        stats={health === undefined ? [] : scopeStats(entry, lastAt, now, t)}
         foot={dreams === undefined && isCoverageClear(coverage) && incomplete === null ? null : (
           <>
             {dreams === undefined ? null : <p className="pm-summary-note">{dreams}</p>}
@@ -184,6 +197,7 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
         session={session}
         scope={scope}
         source="checkup"
+        pendingState={pendingState}
         checkups={checkups}
         seen={seen}
         now={now}
@@ -196,13 +210,14 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
       {scope.kind === 'all' || scopeHealth === undefined || isNoMemories ? null : <HealthDetail scopeHealth={scopeHealth} entry={entry} />}
       <Module
         title={t('checkup.settings.title')}
+        headingRef={settingsHeading}
         foot={checkups === undefined ? undefined
           : scope.kind === 'all' ? t('checkup.settings.foot.all')
             : isDreamsScope(entry?.checkupDuty) ? dreamsNote(scope, checkups, t)
               : t('checkup.settings.foot')}
       >
         {checkups === undefined
-          ? <p className="pm-module-message">{t('view.loading')}</p>
+          ? <ViewMessage state={checkupsState} idle={t('view.loading')} className="pm-module-message" />
           : scope.kind !== 'all' && isDreamsScope(entry?.checkupDuty)
             ? (
               <SettingRow

@@ -246,6 +246,9 @@ export const scopeMenuCss = `
 .pm-auto-trigger--field:hover, .pm-auto-trigger--field[aria-expanded='true'] { background: var(--pm-hover); }
 .pm-auto-trigger--field[aria-disabled='true'] { opacity: .4; cursor: default; }
 .pm-auto-trigger--field[aria-disabled='true']:hover { background: var(--pm-bg); }
+/* 不能改的值框被键盘聚焦：整块恢复不透明，焦点框不跟着变淡，只把值和箭头调淡（同不可用按钮） */
+.pm-auto-trigger--field[aria-disabled='true']:focus-visible { opacity: 1; }
+.pm-auto-trigger--field[aria-disabled='true']:focus-visible > * { opacity: .4; }
 .pm-auto-menu { width: 272px; padding: 6px; display: flex; flex-direction: column; }
 /* 菜单长过可视区域时在菜单里滚动（max-height 由打开时按菜单位置量出） */
 .pm-auto-menu[role='menu'] { overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }

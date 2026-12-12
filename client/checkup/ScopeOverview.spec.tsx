@@ -287,6 +287,20 @@ describe('概况：治理策略', () => {
   })
 })
 
+describe('概况：读取中和读不到', () => {
+  it('健康视图、体检视图还在读：健康分、治理策略写「正在读取…」', () => {
+    open(APP, { views: { health: { status: 'loading' }, checkups: { status: 'loading' } } })
+    expect(cell('健康分')).toHaveTextContent(/^健康分\s*正在读取…$/)
+    expect(cell('治理策略')).toHaveTextContent(/^治理策略\s*正在读取…$/)
+  })
+
+  it.each([['出错', { status: 'error', message: 'boom' }], ['没生成', { status: 'missing' }], ['版本过期', { status: 'outdated' }]] as const)('健康视图、体检视图%s：写「读不到」，不一直写正在读取', (_label, state) => {
+    open(APP, { views: { health: state, checkups: state } })
+    expect(cell('健康分')).toHaveTextContent(/^健康分\s*读不到$/)
+    expect(cell('治理策略')).toHaveTextContent(/^治理策略\s*读不到$/)
+  })
+})
+
 describe('窄宽度', () => {
   const css = slotCss('page')
   it('主区 640 以下概况三格上下排、格间改横线；页签横向滚动', () => {

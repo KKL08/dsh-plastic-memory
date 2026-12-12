@@ -84,6 +84,34 @@ describe('取报告', () => {
   })
 })
 
+describe('读取中', () => {
+  it('体检视图还在读：概览卡写「正在读取…」，不先写读不到设置', () => {
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'dreams', scope: APP })
+    renderInShell(<MemoryPage nav={nav} />, createFakeGateway({ currentWorkspace: '/w/app', views: { checkups: { status: 'loading' }, pending: pendingOf([]) } }))
+    expect(cardTitle()).toHaveTextContent(/^正在读取…$/)
+    expect(card()).not.toHaveTextContent('读不到')
+  })
+
+  it('体检视图读到后：从「正在读取…」换成正常的页面，不出错', () => {
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'dreams', scope: APP })
+    const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { checkups: { status: 'loading' }, pending: pendingOf([]) } })
+    renderInShell(<MemoryPage nav={nav} />, gateway)
+    expect(cardTitle()).toHaveTextContent(/^正在读取…$/)
+    act(() => { gateway.setView('checkups', checkups()) })
+    expect(cardTitle()).not.toHaveTextContent('正在读取')
+    expect(modules()).toContain('梦境设置')
+  })
+
+  it('体检视图读不到：照旧写读不到记忆梦境的设置', () => {
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'dreams', scope: APP })
+    renderInShell(<MemoryPage nav={nav} />, createFakeGateway({ currentWorkspace: '/w/app', views: { checkups: { status: 'error', message: 'boom' }, pending: pendingOf([]) } }))
+    expect(cardTitle()).toHaveTextContent('读不到记忆梦境的设置和记录')
+  })
+})
+
 describe('开着、这个项目没有记忆', () => {
   /** app 没有可体检的记忆（体检视图标成不可体检）。 */
   const empty = (): CheckupView => {
