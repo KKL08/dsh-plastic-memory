@@ -4,11 +4,11 @@
  * 只留体检视图里还在的那几次体检（各范围最近一次结果和「全部」那条），每次写入时清掉别的。
  * 读写都包 try/catch：存储不可用时当作什么都没看过、什么都记不下，页面照常显示（「新」和结果行每次进来都在）。
  * 「离开再回来」：进入一个范围（换范围、重开记忆页）时读一份快照（useVisitSeen），停在这个范围期间按快照显示，
- * 处理、记忆查看、最近删除之间来回切换不算新的一次；显示过的随即写进记录，下次进入这个范围再读就不标了。
+ * 页签之间来回切换不算新的一次；显示过的随即写进记录，下次进入这个范围再读就不标了。结果行在待处理页签里看过就算看过（unseenResults）。
  */
 import { useState } from 'react'
 import { z } from 'zod'
-import { checkupKey, SCOPE_KEYS, type CheckupResult, type CheckupView } from '../../src/gui/contract.ts'
+import { checkupKey, sameScope, SCOPE_KEYS, type CheckupResult, type CheckupView, type Scope } from '../../src/gui/contract.ts'
 
 export const SEEN_STORAGE_KEY = 'dsh-plastic-memory.gui.checkupSeen'
 
@@ -91,4 +91,32 @@ export function newItemIndex(view: CheckupView | undefined): Map<string, string[
 /** 这一趟里条目算不算「新」：有哪次体检把它算作新增、而进入时的记录里它在那次体检下还没显示过。 */
 export function isNewItem(index: ReadonlyMap<string, readonly string[]>, seen: Seen, key: string): boolean {
   return (index.get(key) ?? []).some(id => !seen.checkups.some(c => c.id === id && c.keys.includes(key)))
+}
+
+/**
+ * 这个范围的结果行此刻显示的、还没看过的结果，记成「看过」要写的几条。项目和全局：这个范围最近一次结果；
+ * 「全部」：「全部」那次体检的结果，和合计那一行里的各次自动体检（有新增才出那一行）。
+ */
+export function unseenResults(scope: Scope | { kind: 'all' }, seen: Seen, view: CheckupView): SeenMark[] {
+  const key = checkupKey(scope)
+  if (scope.kind !== 'all') {
+    const last = view.scopes.find(s => sameScope(s.scope, scope))?.lastResult ?? null
+    return last !== null && !isResultSeen(seen, last.checkupId, key) ? [{ checkupId: last.checkupId, scope: key }] : []
+  }
+  const marks: SeenMark[] = []
+  if (view.allResult !== null && !isResultSeen(seen, view.allResult.checkupId, key)) marks.push({ checkupId: view.allResult.checkupId, scope: key })
+  const autos = unseenAutoResults(view, seen)
+  if (autos.some(r => addedCount(r) > 0)) for (const result of autos) marks.push({ checkupId: result.checkupId, scope: key })
+  return marks
+}
+
+/** 「全部」合计那一行要算的自动体检结果：各范围最近一次的，在那个范围、在「全部」都还没看过。 */
+export function unseenAutoResults(view: CheckupView | undefined, seen: Seen): CheckupResult[] {
+  return checkupResults(view).filter(({ scope, result }) => scope !== SCOPE_KEYS.all && result.by === 'auto'
+    && !isResultSeen(seen, result.checkupId, scope) && !isResultSeen(seen, result.checkupId, SCOPE_KEYS.all)).map(({ result }) => result)
+}
+
+/** 一次结果新增的件数（含全局里新增的）。 */
+function addedCount(result: CheckupResult): number {
+  return result.added.pending + result.added.advice + (result.globalAdded?.pending ?? 0) + (result.globalAdded?.advice ?? 0)
 }

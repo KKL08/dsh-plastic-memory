@@ -6,11 +6,19 @@
  */
 import { createContext } from 'react'
 import type { PendingLevel } from '../../src/gui/contract.ts'
+import type { LocaleKey } from '../locales.ts'
 
 export type MarkerKind = 'pending' | 'secret' | 'notice' | 'ok' | 'error'
 
 /** 待处理三档各自的图标：严重红三角、需处理琥珀圆点、建议关注空心圈。档名行和档里每张卡（含处理后的结果行）都按它画。 */
 export const TIER_MARKER = { 'must-fix': 'secret', 'your-call': 'pending', 'advice': 'notice' } as const satisfies Record<PendingLevel, MarkerKind>
+
+/** 三档的档名、档名后的小字（待处理的档名行用；顶部概况的待处理格也用档名）。 */
+export const TIER = {
+  'must-fix': { label: 'pending.tier.must-fix', note: 'pending.tier.must-fix.note' },
+  'your-call': { label: 'pending.tier.your-call', note: 'pending.tier.your-call.note' },
+  'advice': { label: 'pending.tier.advice', note: 'pending.tier.advice.note' },
+} as const satisfies Record<PendingLevel, { label: LocaleKey; note: LocaleKey }>
 
 /**
  * 这张卡在待处理的哪一档：待处理列表按行给出，卡片外壳（pending/cards.tsx Card、ConflictRuling 的外壳）按它画档位图标、给叉起名。

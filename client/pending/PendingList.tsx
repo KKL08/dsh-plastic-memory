@@ -21,11 +21,10 @@ import { isOutcomeUnknown } from '../command/protocol.ts'
 import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { ItemSending } from '../command/useCommandRunner.ts'
 import { FlashRow, useTypeLabel, ViewMessage } from '../library/shared.tsx'
-import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
 import { Arrival, useArrivals } from '../ui/motion.tsx'
 import { Button } from '../ui/Button.tsx'
-import { StatusMarker, TIER_MARKER, TierLevel } from '../ui/StatusMarker.tsx'
+import { StatusMarker, TIER, TIER_MARKER, TierLevel } from '../ui/StatusMarker.tsx'
 import {
   AdviceCard, HorizontalCard, isPartialOutcome, ItemBusy, ItemIsNew, ItemPick, ItemScopeNames, ItemSourceName, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, VerticalCard, type Outcome,
 } from './cards.tsx'
@@ -54,13 +53,6 @@ interface Refused { key: string; index: number; title: string; level: PendingLev
 type Draft = Extract<PendingItem, { kind: 'dreams-draft' }>
 /** 批量处理后留在原位的一份稿的结果行（同 Recent，只是稿）。 */
 interface BatchResult { item: Draft; index: number; outcome: DraftDone }
-
-/** 三档的档名、档名后的小字、图标。 */
-const TIER = {
-  'must-fix': { label: 'pending.tier.must-fix', note: 'pending.tier.must-fix.note' },
-  'your-call': { label: 'pending.tier.your-call', note: 'pending.tier.your-call.note' },
-  'advice': { label: 'pending.tier.advice', note: 'pending.tier.advice.note' },
-} as const satisfies Record<PendingLevel, { label: LocaleKey; note: LocaleKey }>
 
 /**
  * 一行：待处理项的卡，或原位的结果卡、没有生效的说明。isItem 的行才算进组标题的条数；isNew 的行带「新」。

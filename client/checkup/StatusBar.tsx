@@ -19,22 +19,20 @@ import {
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { allScopesSub, type MemoryView, type NavStore, type NewItemJump, type PageScope } from '../nav.ts'
+import { allScopesSub, type NavStore, type NewItemJump, type PageScope } from '../nav.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { useHeightTransition, withRollingNumber } from '../ui/motion.tsx'
-import { StatusMarker, type MarkerKind } from '../ui/StatusMarker.tsx'
+import { StatusMarker } from '../ui/StatusMarker.tsx'
 import { coverageParts } from './coverage.ts'
 import { DREAMS_ALERT_STATES, isDreamsScope } from './dreams-duty.ts'
 import { isDreamsHolding, type CheckupRuns, type RunFailure } from './runs.ts'
-import { checkupResults, isResultSeen, markSeen, type Seen, type SeenMark } from './seen.ts'
+import { checkupResults, isResultSeen, unseenAutoResults, type Seen } from './seen.ts'
 import { causeText } from './cause.ts'
 import { autoSummary } from './frequency.ts'
-import { scoreOf } from './score.ts'
+import { SCORE_MARKER, scoreOf } from './score.ts'
 
 type ScopeHealth = HealthView['layers'][number]
 type ScopeEntry = CheckupView['scopes'][number]
-
-const TIER_MARKER = { green: 'ok', amber: 'pending', red: 'error' } as const satisfies Record<ScopeHealth['tier'], MarkerKind>
 
 const DEDUCTIONS = ['rule', 'content', 'freshness'] as const
 const DEDUCTION_LABEL = {
@@ -73,9 +71,8 @@ function joined(parts: readonly ReactNode[]): ReactNode {
  */
 export type PendingReadiness = 'complete' | 'incomplete' | 'unready'
 
-export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGovernanceEnabled, memoryCount, projectCount, needs, pendingState = 'complete' }: {
+export function StatusBar({ scope, nav, runs, seen, health, checkups, isGovernanceEnabled, memoryCount, projectCount, needs, pendingState = 'complete' }: {
   scope: PageScope
-  view: MemoryView
   nav: NavStore
   runs: CheckupRuns
   /** 进入这个范围时读的「看过」记录（记忆页给出）。 */
@@ -108,7 +105,7 @@ export function StatusBar({ scope, view, nav, runs, seen, health, checkups, isGo
       </section>
     )
   }
-  const result = <ResultRow scope={scope} isTodoView={view === 'todo'} nav={nav} runs={runs} seen={seen} checkups={checkups} now={now} />
+  const result = <ResultRow scope={scope} nav={nav} runs={runs} seen={seen} checkups={checkups} now={now} />
   if (scope.kind === 'all') {
     // 「全部」体检不查记忆删光的项目（不可体检），它们的上次体检不算进来
     const lastAt = Math.max(...(checkups?.scopes.filter(s => s.isCheckable) ?? health.layers).map(s => s.lastCheckupAt ?? -Infinity))
@@ -142,7 +139,7 @@ function ScopeStatus({ scopeHealth, entry, count, now, result, pendingState }: {
   const t = useT()
   const whyId = useId()
   const [isWhyOpen, setWhyOpen] = useState(false)
-  const score = scoreOf(scopeHealth)
+  const score = scoreOf(scopeHealth, entry)
   const lastAt = entry?.lastCheckupAt ?? scopeHealth?.lastCheckupAt ?? null
   const isDreams = isDreamsScope(entry?.checkupDuty)
   const meta: ReactNode[] = [count]
@@ -186,7 +183,7 @@ function ScopeStatus({ scopeHealth, entry, count, now, result, pendingState }: {
               ? <span>{withRollingNumber(slot => t('health.score', { score: slot }), score, formatNumber(score))}</span>
               : (
                 <>
-                  <span className="pm-status-mark"><StatusMarker kind={TIER_MARKER[scopeHealth.tier]} /></span>
+                  <span className="pm-status-mark"><StatusMarker kind={SCORE_MARKER[scopeHealth.tier]} /></span>
                   {/* 包一层：首行是 flex，裸文字段开头的空格会被吞掉，「98 分」变成「98分」 */}
                   <span>{withRollingNumber(slot => t('health.score', { score: slot }), score, formatNumber(score))}</span><Sep /><span className="pm-status-soft">{t(scopeHealth.tier === 'green' && isPartial ? 'health.tier.green.partial' : `health.tier.${scopeHealth.tier}`)}</span>
                 </>
@@ -307,12 +304,11 @@ function Line({ children, title, isSoft = false }: { children: ReactNode; title?
 }
 
 /**
- * 结果行。按进入这个范围（换范围、重开页面）时读的「看过」记录显示，同一范围里切视图不重读；在处理视图里显示过的结果
- * 随即记为看过，换范围再回来就收起。链接只写导航目标，处理视图负责跳到第一条带「新」的条目。
+ * 结果行。按进入这个范围（换范围、重开页面）时读的「看过」记录显示，同一范围里切视图不重读；记忆页在待处理页签里
+ * 把这一行的结果记为看过（seen.ts 的 unseenResults），换范围再回来就收起。链接只写导航目标，待处理页签负责跳到第一条带「新」的条目。
  */
-function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
+function ResultRow({ scope, nav, runs, seen, checkups, now }: {
   scope: PageScope
-  isTodoView: boolean
   nav: NavStore
   runs: CheckupRuns
   seen: Seen
@@ -320,14 +316,9 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
   now: number
 }) {
   const t = useT()
-  const shown = useRef<SeenMark[]>([])
-  shown.current = []
   // 「正在体检」换成结果、结果收起时高度跟着过渡；挂载之后才出现的行淡入
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => { box.current?.setAttribute('data-live', '') }, [])
-  useEffect(() => {
-    if (isTodoView && checkups !== undefined) markSeen(checkups, shown.current)
-  })
   const key = checkupKey(scope)
   const jump = (to: NewItemJump, target?: Scope) => {
     nav.update({ view: 'todo', newItem: to, memoryId: undefined, ...(target !== undefined ? { scope: target } : {}) })
@@ -349,7 +340,6 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
     if (scope.kind === 'all') {
       const all = checkups?.allResult ?? null
       if (all !== null && !isResultSeen(seen, all.checkupId, key)) {
-        shown.current.push({ checkupId: all.checkupId, scope: key })
         // 有范围这次没覆盖全：不说「没有发现新问题」；有范围没读全：写出来。
         // 这次各范围的结果按体检标识拼回：有可体检的范围最近一次结果已经不是这次的（之后又单独查过），这次的覆盖拼不全，也不说
         const subs = checkupResults(checkups).filter(({ scope: s, result }) => s !== SCOPE_KEYS.all && result.checkupId === all.checkupId)
@@ -359,13 +349,11 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
         lines.push(...resultLines(all, 'all', isPartial, isReadIncomplete))
       }
       // 还没看过的自动体检结果：在那个范围、在「全部」看过的都不算
-      const autos = checkupResults(checkups).filter(({ scope: s, result }) => s !== SCOPE_KEYS.all && result.by === 'auto'
-        && !isResultSeen(seen, result.checkupId, s) && !isResultSeen(seen, result.checkupId, key))
-      const sum = (pick: (r: CheckupResult) => number) => autos.reduce((n, { result }) => n + pick(result), 0)
+      const autos = unseenAutoResults(checkups, seen)
+      const sum = (pick: (r: CheckupResult) => number) => autos.reduce((n, result) => n + pick(result), 0)
       const pendingN = sum(r => r.added.pending + (r.globalAdded?.pending ?? 0))
       const adviceN = sum(r => r.added.advice + (r.globalAdded?.advice ?? 0))
       if (pendingN + adviceN > 0) {
-        for (const { result } of autos) shown.current.push({ checkupId: result.checkupId, scope: key })
         const parts: ReactNode[] = []
         if (pendingN > 0) parts.push(link(t('checkup.result.autoNewTodo', { n: formatNumber(pendingN) }), () => { jump('todo') }))
         if (adviceN > 0) {
@@ -398,7 +386,6 @@ function ResultRow({ scope, isTodoView, nav, runs, seen, checkups, now }: {
       }
       const last = entry?.lastResult ?? null
       if (last !== null && !isResultSeen(seen, last.checkupId, key)) {
-        shown.current.push({ checkupId: last.checkupId, scope: key })
         lines.push(...resultLines(last, key, !isCoverageClear(last.coverage)))
       }
     }

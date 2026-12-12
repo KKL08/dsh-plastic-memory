@@ -70,6 +70,24 @@ export const checkupZh = {
   'checkup.auto.foot.modelUnreadable': '设置里保存的模型选择读不出，自动体检先停下；到设置页重新选一次就能恢复。',
   'checkup.auto.saveFailed': '没有保存成功，再试一次。',
 
+  'checkup.overview.label': '概况',
+  'checkup.overview.health': '健康分',
+  'checkup.overview.pending': '待处理',
+  'checkup.overview.strategy': '治理策略',
+  'checkup.overview.dreams': '记忆梦境',
+  'checkup.overview.dreamsOn': '已开启',
+  'checkup.overview.last': '上次 {date}',
+  'checkup.overview.manual': '手动体检',
+  'checkup.overview.defaultManual': '默认手动体检',
+  'checkup.overview.defaultAuto': '默认自动体检',
+  'checkup.overview.unscored.projects': '{n} 个项目暂不打分',
+  'checkup.overview.unscored.projects.one': '{n} 个项目暂不打分',
+  'checkup.overview.unscored.scopes': '{n} 个范围暂不打分',
+  'checkup.overview.unscored.global': '全局记忆暂不打分',
+  'checkup.overview.range': '{min}–{max} 分',
+  'checkup.overview.rest': '其余 {min}–{max} 分',
+  'checkup.overview.restOne': '其余 {score} 分',
+
   'checkup.status.count': '{n} 条记忆',
   'checkup.status.count.one': '{n} 条记忆',
   'checkup.status.last': '上次体检 {date}',
@@ -193,6 +211,8 @@ export const checkupZh = {
   'checkup.cause.unparseable': '模型的回复读不出结果',
   'checkup.cause.error': '体检出错',
   'checkup.cause.selectionUnreadable': '设置里保存的模型选择读不出，到设置页重新选一次就能恢复',
+
+  'checkup.page.never': '还没体检过',
 } as const
 
 export type CheckupLocaleKey = keyof typeof checkupZh
@@ -266,6 +286,24 @@ export const checkupEn: Record<CheckupLocaleKey, string> = {
   'checkup.auto.foot.modelSelected': 'The model you chose in settings ({model}) checks the content and suggests how to settle new conflicts; more memories use more tokens. Nothing runs while DeepSeek Harness is closed; it catches up once it opens.',
   'checkup.auto.foot.modelUnreadable': "The model choice saved in settings couldn't be read, so automatic checkups are paused. Choose again on the Settings page to fix it.",
   'checkup.auto.saveFailed': 'Could not save. Try again.',
+
+  'checkup.overview.label': 'Overview',
+  'checkup.overview.health': 'Health score',
+  'checkup.overview.pending': 'To do',
+  'checkup.overview.strategy': 'Upkeep',
+  'checkup.overview.dreams': 'Brewing Dreams',
+  'checkup.overview.dreamsOn': 'On',
+  'checkup.overview.last': 'last {date}',
+  'checkup.overview.manual': 'Manual checkup',
+  'checkup.overview.defaultManual': 'Default: manual checkup',
+  'checkup.overview.defaultAuto': 'Default: auto checkup',
+  'checkup.overview.unscored.projects': '{n} projects unscored',
+  'checkup.overview.unscored.projects.one': '{n} project unscored',
+  'checkup.overview.unscored.scopes': '{n} scopes unscored',
+  'checkup.overview.unscored.global': 'Global memories unscored',
+  'checkup.overview.range': 'Scores {min}–{max}',
+  'checkup.overview.rest': 'others score {min}–{max}',
+  'checkup.overview.restOne': 'others score {score}',
 
   'checkup.status.count': '{n} memories',
   'checkup.status.count.one': '{n} memory',
@@ -390,4 +428,6 @@ export const checkupEn: Record<CheckupLocaleKey, string> = {
   'checkup.cause.unparseable': 'could not read the model\'s reply',
   'checkup.cause.error': 'the checkup ran into an error',
   'checkup.cause.selectionUnreadable': "the model choice saved in settings couldn't be read; choose again on the Settings page to fix it",
+
+  'checkup.page.never': 'Not checked yet',
 }

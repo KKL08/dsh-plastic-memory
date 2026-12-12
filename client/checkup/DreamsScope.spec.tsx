@@ -51,19 +51,19 @@ const DREAMS: Partial<Entry> = { checkupDuty: 'dreams', dreamsCoverage: 'ok', dr
 
 function open(scope: Scope | { kind: 'all' }, view: CheckupView, base = world(['app', 'blog']), init: FakeGatewayInit = {}, lang: 'zh' | 'en' = 'zh') {
   const nav = createNavStore()
-  openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'todo', scope })
+  openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'checkup', scope })
   const gateway = createFakeGateway({ currentWorkspace: '/w/app', ...init, views: { pending: base.pending, library: base.library, health: base.health, checkups: view } })
   if (lang === 'en') render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
   else renderInShell(<MemoryPage nav={nav} />, gateway)
   return { nav, gateway }
 }
 
-const head = () => document.querySelector<HTMLElement>('.pm-head')!
+const controls = () => document.querySelector<HTMLElement>('.pm-head-actions')!
 const bar = () => document.querySelector<HTMLElement>('.pm-status')!
 const second = () => bar().querySelector<HTMLElement>('.pm-status-meta')!
-const dreamsButton = () => within(head()).getByRole('button', { name: /已开启记忆梦境/ })
+const dreamsButton = () => within(controls()).getByRole('button', { name: /已开启记忆梦境/ })
 /** 频率菜单的按钮（梦境范围的按钮名也带「的自动体检：」，按弹出的是菜单区分）。 */
-const autoButton = () => within(head()).queryAllByRole('button', { name: /的自动体检：/ }).find(b => b.getAttribute('aria-haspopup') === 'menu') ?? null
+const autoButton = () => within(controls()).queryAllByRole('button', { name: /的自动体检：/ }).find(b => b.getAttribute('aria-haspopup') === 'menu') ?? null
 const note = () => screen.getByRole('dialog')
 const menu = () => screen.getByRole('menu')
 const section = (title: RegExp) => within(menu()).getByRole('group', { name: title })
@@ -121,7 +121,7 @@ describe('标题行：开了记忆梦境的范围', () => {
     '%s：控件照旧写自动体检频率，不提记忆梦境', (_label, extra) => {
       open(APP, checkups(base.scopes, { entries: { '/w/app': extra } }))
       expect(autoButton()).toHaveTextContent('每 7 天')
-      expect(within(head()).queryByText(/记忆梦境/)).toBeNull()
+      expect(within(controls()).queryByText(/记忆梦境/)).toBeNull()
     })
 
   it('导航带来的项目路径末尾多一个分隔符：标题行和状态条同样认出是梦境范围', () => {
@@ -140,7 +140,7 @@ describe('标题行：开了记忆梦境的范围', () => {
 
   it.each([[APP, 'app 的自动体检：已开启记忆梦境'], [GLOBAL, '全局记忆的自动体检：已开启记忆梦境']] as const)('按钮的无障碍名带范围名：%j', (scope, name) => {
     open(scope, checkups(base.scopes, { entries: { [keyOf(scope)]: DREAMS } }))
-    expect(within(head()).getByRole('button', { name })).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(within(controls()).getByRole('button', { name })).toHaveAttribute('aria-haspopup', 'dialog')
   })
 
   it('浮层的名称是第一句，第二句接成描述', () => {
@@ -152,8 +152,8 @@ describe('标题行：开了记忆梦境的范围', () => {
 
   it('「立即体检」「全部重查」和悬停提示不变', () => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': DREAMS } }))
-    expect(within(head()).getByRole('button', { name: '立即体检' })).toHaveAttribute('title', '检查 app 的记忆；记忆越多，用的 token 越多')
-    expect(within(head()).getByRole('button', { name: '全部重查' })).toBeInTheDocument()
+    expect(within(controls()).getByRole('button', { name: '立即体检' })).toHaveAttribute('title', '检查 app 的记忆；记忆越多，用的 token 越多')
+    expect(within(controls()).getByRole('button', { name: '全部重查' })).toBeInTheDocument()
   })
 })
 
@@ -405,7 +405,7 @@ describe('「全部记忆总览」：自动体检菜单', () => {
 
   /** 「全部」的自动体检按钮。 */
   function autoButtonAll() {
-    return within(head()).getByRole('button', { name: /^自动体检的默认频率：/ })
+    return within(controls()).getByRole('button', { name: /^自动体检的默认频率：/ })
   }
   /** 另开一页「全部」，返回它的菜单。 */
   function open2(base: ReturnType<typeof world>, entries: Record<string, Partial<Entry>>): HTMLElement {

@@ -8,6 +8,7 @@ import { statusBarCss } from './checkup/StatusBar.tsx'
 import { titleControlsCss } from './checkup/TitleControls.tsx'
 import { autoCheckupCss } from './checkup/AutoCheckup.tsx'
 import { runCheckupCss } from './checkup/RunCheckup.tsx'
+import { overviewCss } from './ui/Overview.tsx'
 import { scopeMenuCss } from './checkup/ScopeMenu.tsx'
 import { confirmCss } from './command/confirm.tsx'
 import { memoryButtonCss } from './composer/MemoryButton.tsx'
@@ -50,7 +51,7 @@ import { settingsCss } from './ui/Settings.tsx'
 
 export const SLOT_STYLES = {
   page: {
-    dismissButtonCss, memoryPageCss, scopeMenuCss, runCheckupCss, autoCheckupCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, recentActionsCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
+    dismissButtonCss, memoryPageCss, overviewCss, scopeMenuCss, runCheckupCss, autoCheckupCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, recentActionsCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
     deletedTabCss, dreamDraftCss, editCss, editModesCss, globalDefaultCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss, unifiedCss, ruleEditCss,
     dreamsTabCss, dreamsControlsCss, runReportCss, reviewSessionsCss,
   },
