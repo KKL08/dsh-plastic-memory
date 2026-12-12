@@ -19,6 +19,8 @@ import { isModelChange } from '../governance/undo-rules.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { genId, isConflictKind, isHeld, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type ScanCacheEntry, type SnapshotRecord, type SuggestionBasis } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
+import type { PendingHoldStore } from '../governance/pending-holds.ts'
+import { unreadableFilesOf } from '../storage/listed-unread.ts'
 import { baselineFor, ruleBasisFor, verticalSideFor, type ReadInstructions } from '../governance/instructions.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
@@ -110,6 +112,8 @@ export interface MemoryCommandDeps {
   signal?: AbortSignal
   /** 建议忽略表（ignore-advice / unignore-advice 写它）。 */
   ignores: AdviceIgnoreStore
+  /** 搁置表（hold-unreadable 写它）。 */
+  holds: PendingHoldStore
   registry: TypeRegistry
   agentsMd: AgentsMdWriter
   views: Pick<ViewWriter, 'request' | 'rewriteAll' | 'collectViews' | 'requestCheckups'>
@@ -1610,6 +1614,16 @@ async function dispatch(
     case 'unignore-advice':
       await deps.ignores.unignore(command.type, command.memoryIds)
       return { ok: true, cmd, memoryIds: [...command.memoryIds].sort() }
+
+    case 'hold-unreadable': {
+      // 只认卡所在作用域此刻读不出的那个文件，取法同预读（坏文件加列得出、没读成的）；报错原文就是这张卡的版本
+      const r = await deps.store.readRaw(command.layer, { includeArchive: true })
+      const unread = (await unreadableFilesOf(r)).find(q => q.path === command.filePath)
+      if (unread === undefined) return fail(cmd, 'not-found', '这个文件已经读得出来或不在了。未做任何改动')
+      if (unread.error !== command.error) return fail(cmd, 'stale', '这个文件的报错刚变过，界面已换成最新内容。未做任何改动')
+      await deps.holds.holdUnreadable(unread.path, unread.error, now)
+      return { ok: true, cmd }
+    }
 
     case 'scan': {
       // 和自动体检用同一个模型（设置里说的是「体检用的模型」，不分手动自动）；拿不到就不扫（只跑规则层会让界面以为体检做完了）

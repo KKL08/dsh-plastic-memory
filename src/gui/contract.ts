@@ -1890,6 +1890,12 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   /** 取消忽略（健康页「已忽略」里的一条，或刚忽略后的撤销）：本来就没忽略也算成功。 */
   z.object({ cmd: z.literal('unignore-advice'), type: z.enum(IGNORABLE_ADVICE_TYPES), memoryIds: z.array(z.string()).min(1) }),
   /**
+   * 读不出的文件「暂不处理」：记下这个文件和卡上的报错原文，报错不变就不再出卡；这个范围仍算没读全，文件里的记忆仍不带入对话。
+   * layer 是卡所在的作用域，error 是卡上的报错原文（这张卡没有内容版本，报错原文就是它的版本）：文件此刻不是这个作用域里读不出的
+   * 回 not-found，报错原文和此刻的不同回 stale，都什么都不记。没有撤销。不改记忆，不受体检开关影响。
+   */
+  z.object({ cmd: z.literal('hold-unreadable'), layer: scopeSchema, filePath: z.string(), error: z.string() }),
+  /**
    * 体检，目标三选一：不带参数 = 全部（逐个查每个项目，再单独查一遍全局）；workspacePath = 这个项目（读全局加本项目、
    * 只写本项目的缓存）；layer = 全局（只查全局、只写全局的缓存）。两者不能同时给。体检完给覆盖到的每个范围写完成记录（发起方界面手动）。
    * isFullRecheck：全部重查，之前查过、没变的也重新交给模型（见 tools/scan.ts ScanInput.isFullRecheck）；缺省为普通体检。
@@ -2004,12 +2010,13 @@ export const CROSS_WORKSPACE_COMMANDS: ReadonlySet<CrossWorkspaceCmd> = new Set(
 /**
  * 条目还开着才能做的命令，not-found 算别处已处理：处理待决项的，not-found 只可能是条目已出了待决；按记忆 id 提升为全局的，
  * 只可能是那条记忆已不在那个项目里（别处已提升或删掉）；按记忆 id 留在本项目的，是那条已不是候选（别处已处理）；
- * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；「给出建议」、按要求生成的，是条目已出了待决或一方已在别处删掉。
+ * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；「给出建议」、按要求生成的，是条目已出了待决或一方已在别处删掉；
+ * 搁置读不出的文件的，是那个文件已修好或已不在。
  * undo 的 not-found 还可能是快照过期，不在其中。
  */
 export const OPEN_ITEM_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
   'resolve', 'apply-proposal', 'promote', 'keep-local', 'dismiss-overflow', 'promote-memory', 'keep-local-memory', 'move-memory', 'ignore-advice', 'suggest',
-  'draft-proposal',
+  'draft-proposal', 'hold-unreadable',
 ] as const)
 
 /** 命令 → 整行文本（客户端发给 `remote.commands.execute`）。 */

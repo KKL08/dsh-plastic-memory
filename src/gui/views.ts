@@ -16,6 +16,7 @@ import { runRuleScan } from '../governance/rule-scan.ts'
 import { byConfidenceThenConfirmed } from '../snapshot.ts'
 import { copyAt, scopeView, scoreScope, type ScopePreread } from '../governance/scope-health.ts'
 import type { IgnoredAdvice } from '../governance/advice-ignores.ts'
+import { isUnreadableHeld } from '../governance/pending-holds.ts'
 import { autoCheckupDue, autoCheckupRetryAt, isRetryLimitReached } from '../governance/auto-checkups.ts'
 import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.ts'
 import type { CheckupRecord } from '../storage/schema.ts'
@@ -250,6 +251,8 @@ export function buildPendingView(input: ViewInput): PendingView {
   }
   for (const scope of input.readScopes) {
     for (const q of data.quarantined.get(scopeCacheKey(scope)) ?? []) {
+      // 用户点过「暂不处理」、报错没变的不出卡；这个范围仍算没读全（quarantined 不动）
+      if (isUnreadableHeld(data.holds, q.path, q.error)) continue
       items.push({
         // 显示用的相对路径与体检说明同口径遮一遍（手起名的文件名可能带密钥）；filePath 是打开文件用的，照给
         kind: 'unreadable-file', level: PENDING_LEVEL_OF_KIND['unreadable-file'], layer: scope, filePath: q.path,

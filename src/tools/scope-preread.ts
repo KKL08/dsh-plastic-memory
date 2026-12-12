@@ -4,12 +4,13 @@ import type { KvTable } from '../kv-table.ts'
 import { isConflictKind, kindOf, type PendingDecision, type ScanCacheEntry } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
+import type { PendingHoldStore } from '../governance/pending-holds.ts'
 import type { ScopeCopies, ScopePreread } from '../governance/scope-health.ts'
 import { scopeCacheKey, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { dirname, join } from 'node:path'
 import { SECRET_MASK, exposedPath, maskSecrets } from '../secrets.ts'
-import { classifyListedUnread } from '../storage/listed-unread.ts'
+import { unreadableFilesOf } from '../storage/listed-unread.ts'
 import { byPosition, resolveDuplicates, resolveLiveFirst, type DirectoryNote, type LocatedRecord, type QuarantineEntry, type WorkspaceDirListing } from '../storage/table.ts'
 import { readCheckupDuties, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
@@ -21,10 +22,13 @@ import type { DreamsStore } from '../governance/dreams-records.ts'
  * global 记录的 supersedes 指向 workspace 旧条）按 id 两级定位，不整库预读。
  * 隔离条目按读到它的作用域归档（malformed 按所在目录归作用域）；同 id 多文件按取舍规则留一份（active 副本优先），其余副本报目录级说明、不删。
  * 另取待决账本里的全部未决冲突、语义缓存全部条目、建议忽略表全部记录（缺省没有忽略表，按没有忽略算）、
- * 体检记录表全部记录（缺省按没有完成记录算，上次体检取缓存时间）。
+ * 体检记录表全部记录（缺省按没有完成记录算，上次体检取缓存时间）、搁置表全部记录（缺省按没有搁置算）。
  */
 export async function prereadScopes(
-  deps: { dreams?: Pick<DreamsStore, 'read'>; dreamsConfig?: () => DreamsConfig; store: MemoryStore; decisions: PendingDecisionsStore; cache: KvTable<ScanCacheEntry>; ignores?: Pick<AdviceIgnoreStore, 'list'>; checkups?: Pick<CheckupRecordStore, 'list'> },
+  deps: {
+    dreams?: Pick<DreamsStore, 'read'>; dreamsConfig?: () => DreamsConfig; store: MemoryStore; decisions: PendingDecisionsStore; cache: KvTable<ScanCacheEntry>
+    ignores?: Pick<AdviceIgnoreStore, 'list'>; checkups?: Pick<CheckupRecordStore, 'list'>; holds?: Pick<PendingHoldStore, 'list'>
+  },
   scopes: readonly Scope[],
   /** 当前 workspace：同 id 取舍与跨作用域定位的提示。 */
   workspacePath?: string,
@@ -49,7 +53,7 @@ export async function prereadScopes(
     read.push(...r.records)
     byScope.set(scopeCacheKey(scope), r.records)
     // 列得出、没读成的（断掉的链接、不是普通文件）和坏文件走同一套提示：待处理卡、扣分、体检的保守判断
-    quarantined.set(scopeCacheKey(scope), [...r.quarantined, ...await classifyListedUnread(r.listedUnread ?? [])])
+    quarantined.set(scopeCacheKey(scope), await unreadableFilesOf(r))
     // 有读不了的目录：这个作用域这次没读全。读不出的文件（坏文件、断链）规则层另有提示，不算没读全，否则这个范围永远查不全
     if (r.directoryNotes.some(n => n.code === 'dir-unreadable')) unread.add(scopeCacheKey(scope))
     const byPath = new Map(r.records.map(l => [l.filePath, l]))
@@ -113,8 +117,9 @@ export async function prereadScopes(
 
   const ignores = (await deps.ignores?.list()) ?? []
   const checkups = new Map(((await deps.checkups?.list()) ?? []).map(r => [r.id, r]))
+  const holds = (await deps.holds?.list()) ?? []
   const dreams = deps.dreams === undefined ? {} : { dreamsState: await readCheckupDuties(deps.dreams), dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS }
-  return { ...dreams, byId, filePaths, copiesIn, copiesOf, pending, cache, quarantined, directoryNotes, shadowedDeleted, ignores, checkups, unreadScopes: unread }
+  return { ...dreams, byId, filePaths, copiesIn, copiesOf, pending, cache, quarantined, directoryNotes, shadowedDeleted, ignores, checkups, holds, unreadScopes: unread }
 }
 
 /** 记忆文件路径与注入同口径（exposedPath）：name 含密钥的那份只给所在目录、文件名换成占位，其余路径遮一遍。 */

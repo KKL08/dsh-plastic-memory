@@ -194,7 +194,10 @@ export const pendingZh = {
   'pending.overflow.saveFailed': '没有保存成功，再试一次。',
 
   'pending.unreadable.title': '有个文件读不出来',
-  'pending.unreadable.body': '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。这个范围开着记忆梦境的话，梦境也可能暂停到修好为止。',
+  'pending.unreadable.body': '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。',
+  'pending.unreadable.dreams.workspace': '这个项目的记忆梦境会停在这里，修好后恢复。',
+  'pending.unreadable.dreams.global': '全局记忆的记忆梦境会停在这里，修好后恢复。',
+  'pending.unreadable.heldBody': '这个文件的报错不变就不再提醒。文件里的记忆仍不会带入对话。',
   'pending.unreadable.open': '打开文件',
   'pending.unreadable.revealMac': '在访达中显示',
   'pending.unreadable.revealOther': '在文件夹中显示',
@@ -716,7 +719,10 @@ export const pendingEn: Record<keyof typeof pendingZh, string> = {
   'pending.overflow.saveFailed': 'Could not save. Try again.',
 
   'pending.unreadable.title': 'A file could not be read',
-  'pending.unreadable.body': 'This file cannot be read, so the memories in it are not brought into conversations for now. The reason is shown above. You can fix it yourself based on the reason, or ask the agent to fix it in a chat; it may ask for your permission first, and only makes the change after you approve. Once it is fixed, reopen the memory page and this reminder goes away. If Brewing Dreams is on for this scope, it may also pause until this is fixed.',
+  'pending.unreadable.body': 'This file cannot be read, so the memories in it are not brought into conversations for now. The reason is shown above. You can fix it yourself based on the reason, or ask the agent to fix it in a chat; it may ask for your permission first, and only makes the change after you approve. Once it is fixed, reopen the memory page and this reminder goes away.',
+  'pending.unreadable.dreams.workspace': "Brewing Dreams for this project stops here and resumes once it's fixed.",
+  'pending.unreadable.dreams.global': "Brewing Dreams for global memories stops here and resumes once it's fixed.",
+  'pending.unreadable.heldBody': "You won't be reminded again unless this file's error changes. Memories in the file still aren't brought into conversations.",
   'pending.unreadable.open': 'Open file',
   'pending.unreadable.revealMac': 'Show in Finder',
   'pending.unreadable.revealOther': 'Show in folder',

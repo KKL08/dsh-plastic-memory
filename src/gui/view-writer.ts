@@ -12,6 +12,7 @@ import type { SnapshotStore } from '../governance/snapshots.ts'
 import { kindOf, type MemorySnapshot, type PendingDecision, type PendingKind, type ScanCacheEntry } from '../governance/schema.ts'
 import { staleIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { lastCheckupAt, type CheckupRecordStore } from '../governance/checkup-records.ts'
+import type { PendingHoldStore } from '../governance/pending-holds.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { ModelSelectionStore } from '../governance/background-llm.ts'
 import { checkupWorkspaces, listingNotes, prereadScopes } from '../tools/scope-preread.ts'
@@ -41,6 +42,8 @@ export interface ViewSourceDeps {
   ignores?: AdviceIgnoreStore
   /** 体检记录表：健康视图的上次体检取它的完成记录；缺省按没有完成记录算、不做清理。 */
   checkups?: CheckupRecordStore
+  /** 搁置表：待处理藏起用户先放下的卡；缺省按没有搁置算。 */
+  holds?: Pick<PendingHoldStore, 'list'>
   /** 自动体检设置表：项目真正删掉了，它的设置在这里清掉；缺省不做清理。 */
   autoCheckups?: AutoCheckupSettingStore
   registry: TypeRegistry

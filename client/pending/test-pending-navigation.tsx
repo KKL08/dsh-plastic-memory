@@ -86,7 +86,9 @@ describe('待处理：确认收起后的键盘焦点', () => {
     // 冲突的裁决收在「其他处理」的「直接处理」里
     const isDirect = item === horizontal || item === vertical
     if (isDirect) await press(screen.getByRole('button', { name: '其他处理' }))
-    await press(isDirect ? within(directGroup()).getByRole('button', { name: action }) : screen.getByRole('button', { name: action }))
+    // 读不出的文件卡也有「暂不处理」叉：按钮只在被测这张卡里找
+    const ownButton = () => screen.getAllByRole('button', { name: action }).find(b => b.closest('article')?.querySelector('h3')?.textContent !== '有个文件读不出来')!
+    await press(isDirect ? within(directGroup()).getByRole('button', { name: action }) : ownButton())
     if (confirm !== undefined) await press(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: confirm }))
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
     act(() => { gateway.setView('pending', view(secret, unreadable)) })

@@ -19,6 +19,7 @@ import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { CheckupRecordStore } from '../../src/governance/checkup-records.ts'
 import { AutoCheckupSettingStore } from '../../src/governance/auto-checkups.ts'
 import { AdviceIgnoreStore } from '../../src/governance/advice-ignores.ts'
+import { PendingHoldStore } from '../../src/governance/pending-holds.ts'
 import { goneCopies } from '../../src/tools/workspace-gate.ts'
 import { executePromote, type PromoteResult } from '../../src/tools/promote.ts'
 import { executeSnapshotTool } from '../../src/tools/snapshot.ts'
@@ -162,7 +163,7 @@ function guiCommand(w: MemoryWorld, store: MemoryStore, now: number) {
     selections: new ModelSelectionStore(sidecar.modelSelections),
     resolveCheckupLlm: async () => ({ llm: null, isSelected: false, fellBack: false }),
     memoryRoot: w.root, store, decisions: w.decisions, snapshots: w.snapshots, cache: sidecar.scanCache,
-    checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores: w.ignores, registry, views: w.views,
+    checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores: w.ignores, holds: new PendingHoldStore(sidecar.pendingHolds), registry, views: w.views,
     agentsMd: createAgentsMdWriter(join(w.root, 'AGENTS.md')),
     instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: W, delegationDepth: 0, session: { id: 's-gui' } }), llmOf: () => null },
     now: () => now, log: silent,

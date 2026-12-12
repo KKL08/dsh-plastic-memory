@@ -4,7 +4,7 @@
  */
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  BLOAT_LIMIT_CHARS, CONFLICT_ACTION_VERDICTS, conflictDirectVerdicts, conflictModelActions, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
+  BLOAT_LIMIT_CHARS, CONFLICT_ACTION_VERDICTS, conflictDirectVerdicts, conflictModelActions, isDreamsScope, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
   type AdviceType, type IgnorableAdviceType, type MemoryCard as MemoryCardData, type MemoryCommand, type ModelEditAdviceType, type PendingItem, type ProposalOp, type ProposalSource,
   type RequestedProposal, type ResolveVerdict, type Scope, type SourceCheck,
 } from '../../src/gui/contract.ts'
@@ -64,6 +64,8 @@ export type Outcome =
   | { kind: 'moved'; workspacePath: string; decisionId?: string; filePath?: string }
   | { kind: 'kept-local' }
   | { kind: 'hard-deleted' }
+  /** 读不出的文件「暂不处理」：报错不变就不再出卡，没有撤销。 */
+  | { kind: 'held' }
   | { kind: 'dismissed' }
   | { kind: 'raised'; budget: number }
   | { kind: 'confirmed' }
@@ -1269,18 +1271,31 @@ export function OverflowCard({ item, session, onDone, onRefused, budget, onClean
 
 // —— 读不出的文件 ——
 
-export function UnreadableCard({ item, session }: CardProps<'unreadable-file'>) {
+/**
+ * 读不出的文件：右上角的叉「暂不处理」记下这个文件和卡上的报错原文，报错不变就不再出卡；没有撤销。
+ * 这个范围开着记忆梦境时多一句梦境会停在这里（这个范围读不全时梦境整轮不跑），没开或体检视图还没到时不提。
+ */
+export function UnreadableCard({ item, session, onDone, onRefused }: CardProps<'unreadable-file'>) {
   const t = useT()
   const gateway = useGateway()
-  const action = useCardAction(session, {})
+  const checkups = gateway.useView(session, 'checkups')
+  const action = useCardAction(session, { onOk: () => { onDone({ kind: 'held' }) }, onHandledElsewhere: onRefused })
   const open = (how: 'open' | 'reveal') => {
     void gateway.openPath(item.filePath, how).then((ok) => { if (!ok) action.fail(t('pending.openFailed')) })
   }
+  const duty = checkups.status === 'ready' ? checkups.data.scopes.find(s => sameScope(s.scope, item.layer))?.checkupDuty : undefined
   return (
-    <Card title={t('pending.unreadable.title')}>
+    <Card
+      title={t('pending.unreadable.title')}
+      aside={<TierDismiss unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'hold-unreadable', layer: item.layer, filePath: item.filePath, error: item.error }) }} />}
+    >
       <p className="pm-pending-path">{item.relativePath}</p>
       <pre className="pm-pending-error-text">{item.error}</pre>
-      <AdviceNote>{t('pending.unreadable.body')}</AdviceNote>
+      <AdviceNote>
+        {isDreamsScope(duty)
+          ? t('conflict.twoSentences', { first: t('pending.unreadable.body'), second: t(item.layer.kind === 'global' ? 'pending.unreadable.dreams.global' : 'pending.unreadable.dreams.workspace') })
+          : t('pending.unreadable.body')}
+      </AdviceNote>
       <div className="pm-pending-actions">
         <Button onClick={() => { open('reveal') }}>{t(isMac() ? 'pending.unreadable.revealMac' : 'pending.unreadable.revealOther')}</Button>
         <Button onClick={() => { open('open') }}>{t('pending.unreadable.open')}</Button>
@@ -1880,6 +1895,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
     }
     case 'kept-local': return { memory, chip: t('pending.dismiss.later'), body: t('pending.promote.keptBody'), undoable: true }
     case 'hard-deleted': return { chip: t('pending.secret.deleted'), body: t('pending.secret.deletedBody'), undoable: false }
+    case 'held': return { chip: t('pending.dismiss.later'), body: t('pending.unreadable.heldBody'), undoable: false }
     case 'dismissed': return { chip: t('pending.dismiss.later'), body: t('pending.result.dismissedBody'), undoable: true }
     case 'raised': return { chip: t('pending.result.raised', { budget: formatNumber(outcome.budget) }), body: t('pending.overflow.raiseHint'), undoable: false }
     case 'confirmed': return { memory, chip: t('pending.result.confirmed'), body: t('pending.result.confirmedBody'), undoable: false }

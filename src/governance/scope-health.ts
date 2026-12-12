@@ -8,7 +8,7 @@ import { runRuleScan, buildMalformedFindings } from './rule-scan.ts'
 import { computeHealth, type HealthScore } from './scoring.ts'
 import { adviceFingerprint, applyIgnores, type CopiesOf, type IgnoredAdvice } from './advice-ignores.ts'
 import type { DirectoryNote, LocatedRecord, QuarantineEntry } from '../storage/table.ts'
-import type { CheckupRecord } from '../storage/schema.ts'
+import type { CheckupRecord, PendingHold } from '../storage/schema.ts'
 import { scopeKey } from '../scope.ts'
 import { lastCheckupAt } from './checkup-records.ts'
 import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
@@ -101,6 +101,8 @@ export interface ScopePreread {
   ignores: readonly AdviceIgnore[]
   /** 体检记录表，键为范围键（checkupKey）：上次体检取它的完成记录。 */
   checkups: ReadonlyMap<string, CheckupRecord>
+  /** 搁置表的全部记录：待处理据它藏起用户先放下的卡（见 pending-holds.ts）；评分不看它。 */
+  holds: readonly PendingHold[]
   /** 这次没读全的作用域（键为 scopeCacheKey）：有读不出的文件、读不了的目录，或读取抛错（体检容忍时）。缺省都读全了。 */
   unreadScopes?: ReadonlySet<string>
 }

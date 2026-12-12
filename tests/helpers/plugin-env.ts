@@ -1,6 +1,7 @@
 import { PendingDecisionsStore, type PendingTable } from '../../src/governance/decisions.ts'
 import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { AdviceIgnoreStore } from '../../src/governance/advice-ignores.ts'
+import { PendingHoldStore } from '../../src/governance/pending-holds.ts'
 import { CheckupRecordStore } from '../../src/governance/checkup-records.ts'
 import { AutoCheckupSettingStore } from '../../src/governance/auto-checkups.ts'
 import { type MemorySnapshot, type PendingDecision, type ScanCacheEntry, type AdviceIgnore } from '../../src/governance/schema.ts'
@@ -20,6 +21,7 @@ export function createPluginEnv(sidecar: PluginSidecar, fileOptions: FileTableOp
     decisions: new PendingDecisionsStore(options.pending ?? sidecar.pending, options.lock ?? sidecar.lock, { completeCopiesOf: ids => store.completeCopiesOf(ids) }),
     snapshots: new SnapshotStore(sidecar.snapshots),
     ignores: new AdviceIgnoreStore(sidecar.adviceIgnores),
+    holds: new PendingHoldStore(sidecar.pendingHolds),
     checkups: new CheckupRecordStore(sidecar.checkups),
     autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups),
     cache: sidecar.scanCache,

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { GUI_VIEW_VERSION, type CheckupView, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
 import { en } from '../locales.ts'
 import { memory, NOW } from '../test-utils.tsx'
 import { themeCss } from '../ui/theme.ts'
 import { conflictRulingCss } from '../ui/ConflictRuling.tsx'
 import { pendingCss } from './PendingTab.tsx'
-import { config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, setup, openOther, directLabels, ruleConflict } from './test-pending.tsx'
+import { config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, setup, openOther, directLabels, ruleConflict, view, scannedHealth } from './test-pending.tsx'
 
 type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
 
@@ -131,15 +131,15 @@ describe('待处理：处理完的结果行', () => {
 })
 
 describe('待处理：右上角的叉', () => {
-  it('需处理档的叉叫「暂不处理」，建议关注档叫「不再提醒」；依据已变、很久没确认不带叉；密钥卡、读不出的文件卡没有叉', () => {
+  it('需处理档的叉叫「暂不处理」，建议关注档叫「不再提醒」；依据已变、很久没确认不带叉；密钥卡没有叉', () => {
     setup([secret, unreadable, horizontal, vertical, held, premise, cross, promote, overflow, missed, exception, globalDefault, tidy, orphan, stale])
     // 建议关注一档默认只露前 5 条
     fireEvent.click(screen.getByRole('button', { name: '展开其余 1 条' }))
-    for (const title of [horizontal.summary, vertical.summary, '锁定的记忆和另一条矛盾，等你定', '几个项目各记了同一件事', '这条适合所有项目', '带入的记忆超出上限']) {
+    for (const title of ['有个文件读不出来', horizontal.summary, vertical.summary, '锁定的记忆和另一条矛盾，等你定', '几个项目各记了同一件事', '这条适合所有项目', '带入的记忆超出上限']) {
       expect(crossOf(title), title).toBe('暂不处理')
     }
     for (const title of ['漏记了一次变化', '一条是另一条的例外', '2 个项目另有规定', '内容过长', '指向的旧记忆已不在']) expect(crossOf(title), title).toBe('不再提醒')
-    for (const title of ['决定的依据改过了', '很久没确认', '这条记忆里有密钥', '有个文件读不出来']) expect(crossOf(title), title).toBeNull()
+    for (const title of ['决定的依据改过了', '很久没确认', '这条记忆里有密钥']) expect(crossOf(title), title).toBeNull()
   })
 
   it.each([
@@ -149,6 +149,7 @@ describe('待处理：右上角的叉', () => {
     [cross, '几个项目各记了同一件事', '暂不处理', '这几条都不变时不再提醒。'],
     [promote, '这条适合所有项目', '暂不处理', '这条记忆不变时不再提醒。'],
     [overflow, '带入的记忆超出上限', '暂不处理', '用量再升一档时再提醒你。'],
+    [unreadable, '有个文件读不出来', '暂不处理', '这个文件的报错不变就不再提醒。文件里的记忆仍不会带入对话。'],
     [missed, '漏记了一次变化', '不再提醒', '这几条都不变时不再提醒。'],
     [exception, '一条是另一条的例外', '不再提醒', '这几条都不变时不再提醒。'],
     [globalDefault, '2 个项目另有规定', '不再提醒', '这条全局记忆改了，或又有别的项目另有规定时会再问。'],
@@ -257,6 +258,49 @@ describe('待处理：告知类卡片的正文改成建议块', () => {
   it('指向的旧记忆已不在：建议是去掉失效的那一项，理由是那条旧记忆没了', () => {
     setup([orphan])
     expect(planOf('指向的旧记忆已不在')).toEqual(['建议：打开文件，去掉 supersedes 里失效的那一项。', '理由：它记着取代了一条旧记忆，那条已经删除或找不到了。'])
+  })
+})
+
+describe('待处理：读不出的文件', () => {
+  const APP = { kind: 'workspace', workspacePath: '/w/app' } as const
+  const globalBroken: Item<'unreadable-file'> = { ...(unreadable as Item<'unreadable-file'>), layer: { kind: 'global' }, filePath: '/m/global/broken.md', relativePath: 'global/broken.md' }
+  /** 体检视图：每个范围普通职责，duties 按范围键覆盖。 */
+  const checkupsOf = (duties: Record<string, 'full' | 'dreams'>): CheckupView => ({
+    version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 7, allResult: null, model: null,
+    scopes: [{ kind: 'global' } as const, APP].map(scope => ({
+      checkupDuty: duties[scope.kind === 'global' ? 'global' : scope.workspacePath] ?? 'full', scope, isCheckable: true, frequency: 7, isOwn: false,
+      lastCheckupAt: NOW, nextCheckupAt: NOW, isDue: false, isInProgress: false, failure: null, modelUnavailable: null, lastResult: null,
+    })),
+  })
+  const withDuties = (items: PendingItem[], duties: Record<string, 'full' | 'dreams'>) =>
+    setup(items, { views: { pending: view(...items), health: scannedHealth(NOW), checkups: checkupsOf(duties) } })
+  const BODY = '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。'
+  const noteOf = (row: Element) => row.querySelector('.pm-advice-text')?.textContent
+
+  it('「暂不处理」发 hold-unreadable，带卡所在的层、文件和卡上的报错原文；结果行写报错不变就不再提醒、没有撤销', async () => {
+    const { commands } = setup([unreadable])
+    await act(async () => { fireEvent.click(within(rowOf('有个文件读不出来')).getByRole('button', { name: '暂不处理' })) })
+    const card = unreadable as Item<'unreadable-file'>
+    expect(commands()).toEqual([{ cmd: 'hold-unreadable', layer: APP, filePath: card.filePath, error: card.error }])
+    const result = screen.getByRole('article', { name: '有个文件读不出来' })
+    expect(result.querySelector('.pm-result-row strong')?.textContent).toBe('暂不处理')
+    expect(result.querySelector('.pm-result-row')).toHaveTextContent('暂不处理这个文件的报错不变就不再提醒。文件里的记忆仍不会带入对话。')
+    expect(within(result).queryByRole('button', { name: '撤销' })).toBeNull()
+  })
+
+  it('开着记忆梦境的范围，卡上写梦境会停在这里：项目写「这个项目」、全局写「全局记忆」', () => {
+    withDuties([unreadable, { ...globalBroken, relativePath: 'global/broken.md' }], { '/w/app': 'dreams', 'global': 'dreams' })
+    const [project, global] = screen.getAllByRole('heading', { level: 3, name: '有个文件读不出来' }).map(h => noteOf(h.closest('.pm-pending-row')!))
+    expect(project).toBe(`${BODY}这个项目的记忆梦境会停在这里，修好后恢复。`)
+    expect(global).toBe(`${BODY}全局记忆的记忆梦境会停在这里，修好后恢复。`)
+  })
+
+  it('没开记忆梦境的范围、体检视图还没到时，卡上不提梦境', () => {
+    withDuties([unreadable], { global: 'dreams' })
+    expect(noteOf(rowOf('有个文件读不出来'))).toBe(BODY)
+    cleanup()
+    setup([unreadable])
+    expect(noteOf(rowOf('有个文件读不出来'))).toBe(BODY)
   })
 })
 

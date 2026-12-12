@@ -104,7 +104,7 @@ function env(opts: EnvOpts = {}) {
     ...(opts.openLegacyKv !== undefined ? { openLegacyKv: opts.openLegacyKv } : {}),
   })
   // 表和命令用同一个时钟：软删记的时刻和最近删除的保留期清扫才对得上
-  const { store, decisions, snapshots, checkups, autoCheckups } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => clock.now }, { table: opts.table, pending: opts.wrapPending?.(sidecar.pending) })
+  const { store, decisions, snapshots, checkups, autoCheckups, holds } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => clock.now }, { table: opts.table, pending: opts.wrapPending?.(sidecar.pending) })
   const cache = sidecar.scanCache
   const selections = new ModelSelectionStore(sidecar.modelSelections)
   const dreamsStore = opts.withDreams === true ? new DreamsStore(sidecar.dreams, sidecar.dreamMarks, undefined, sidecar.lock) : undefined
@@ -116,7 +116,7 @@ function env(opts: EnvOpts = {}) {
     memoryRoot: root,
     // 两份收集和命令接的是同一份梦境侧表（同接线层）：待处理卡的梦境说明、健康视图和体检视图各范围的职责都读它
     collect: () => collectGlobalViews({
-      store, decisions, snapshots, cache, checkups, autoCheckups, registry, memoryRoot: root, now: () => clock.now,
+      store, decisions, snapshots, cache, checkups, autoCheckups, holds, registry, memoryRoot: root, now: () => clock.now,
       ...(dreamsSource !== undefined ? { dreams: dreamsSource } : {}),
       ...(suggestions !== undefined ? { generatingSuggestions: () => suggestions!.generatingIds() } : {}),
     }),
@@ -150,7 +150,7 @@ function env(opts: EnvOpts = {}) {
       },
     }),
     onDreamsChanged: () => { dreamsChanges.count++ },
-    memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, selections, ignores: new AdviceIgnoreStore(sidecar.adviceIgnores), registry, views: opts.wrapViews?.(views) ?? views,
+    memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, selections, ignores: new AdviceIgnoreStore(sidecar.adviceIgnores), holds, registry, views: opts.wrapViews?.(views) ?? views,
     onAutoCheckupChanged: () => { autoCheckupChanges.count++ },
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),

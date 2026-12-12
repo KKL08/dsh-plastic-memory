@@ -52,13 +52,13 @@ afterEach(async () => {
 function env() {
   const now = () => NOW
   const sidecar = new SidecarStore({ root, log: quietLog, now, schemas: sidecarSchemas })
-  const { store, decisions, snapshots, ignores } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, log: quietLog, now }, { log: quietLog })
+  const { store, decisions, snapshots, ignores, holds } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, log: quietLog, now }, { log: quietLog })
   const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
   const views = new ViewWriter({ memoryRoot: root, collect: () => collectGlobalViews({ store, decisions, snapshots, cache: sidecar.scanCache, ignores, registry, memoryRoot: root, now }), now, sleep: async () => {}, lock: sidecar.lock })
   const command = createMemoryCommand({
     selections: new ModelSelectionStore(sidecar.modelSelections),
     resolveCheckupLlm: async () => ({ llm: null, isSelected: false, fellBack: false }),
-    memoryRoot: root, store, decisions, snapshots, cache: sidecar.scanCache, registry, views, ignores,
+    memoryRoot: root, store, decisions, snapshots, cache: sidecar.scanCache, registry, views, ignores, holds,
     checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
     instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => null },
