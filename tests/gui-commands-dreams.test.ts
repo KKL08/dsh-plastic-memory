@@ -1209,29 +1209,14 @@ describe('dreams-report', () => {
   })
 })
 
-describe('待处理视图里的待采纳稿数', () => {
-  it('按范围带还能采纳的稿数，采纳、忽略之后跟着少；都处理完不列这个范围', async () => {
+describe('待处理视图不再带按范围的稿数', () => {
+  it('稿以卡的形式列在待处理里，视图里没有另外的 dreamsDrafts 计数', async () => {
     const e = env({ withDreams: true, workspacePath: WS })
-    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1'), draftItem('a2')])
-    await e.decisions.addDreamsRun('pd_g', { summary: '全局', workspace: 'global' }, NOW)
-    await e.decisions.appendReviewReport('pd_g', { sessions: [], items: [draftItem('g1')] })
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1')])
     ok(await e.run({ cmd: 'refresh-views' }))
-    const drafts = async () => pendingViewSchema.parse(await e.readView('pending')).dreamsDrafts
-    expect(await drafts()).toEqual([{ scope: GLOBAL, count: 1 }, { scope: W, count: 2 }])
-    ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_a', itemId: 'a1' }] }))
-    expect(await drafts()).toEqual([{ scope: GLOBAL, count: 1 }, { scope: W, count: 1 }])
-    ok(await e.run({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_a', itemId: 'a2' }, { decisionId: 'pd_g', itemId: 'g1' }] }))
-    expect(await drafts()).toEqual([])
-  })
-  it('下钻稿也算进等你看的稿数', async () => {
-    const e = env({ withDreams: true, workspacePath: WS })
-    const memory = await seedWorkspace(e)
-    await dreamsBatchWithProposal(e, 'pd_d', memory)
-    ok(await e.run({ cmd: 'refresh-views' }))
-    const drafts = async () => pendingViewSchema.parse(await e.readView('pending')).dreamsDrafts
-    expect(await drafts()).toEqual([{ scope: W, count: 1 }])
-    ok(await e.run({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_d', itemId: 'pd_d:drill:1', source: 'drill' }] }))
-    expect(await drafts()).toEqual([])
+    const raw = await e.readView('pending') as Record<string, unknown>
+    expect(raw).not.toHaveProperty('dreamsDrafts')
+    expect(pendingViewSchema.parse(raw).items.filter(i => i.kind === 'dreams-draft')).toHaveLength(1)
   })
 })
 

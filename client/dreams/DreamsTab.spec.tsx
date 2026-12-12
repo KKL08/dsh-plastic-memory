@@ -1,4 +1,4 @@
-// 记忆页的第四个视图「记忆梦境」：只在打开时取报告，格上写等你看的稿数（灰色、不算待处理）。
+// 记忆页的「记忆梦境」视图：只在打开时取报告；格上不写数（梦境交来的稿在待处理里）。
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { createFakeGateway } from '../gateway.fake.ts'
@@ -31,12 +31,13 @@ describe('记忆梦境视图', () => {
     expect(tab().querySelector('.pm-tab-count')).toBeNull()
   })
 
-  it('打开时按范围取报告，格上写等你看的稿数；切走后数还在', async () => {
+  it('打开时按范围取报告；报告里有稿，格上也不写数、视图里不列稿，运行记录写有几份稿等你看', async () => {
     const { reports } = open('dreams')
-    await waitFor(() => { expect(tab().querySelector('.pm-tab-count')).toHaveTextContent('2') })
+    await waitFor(() => { expect(within(screen.getByRole('tabpanel')).getByText(/有 2 份稿等你看/)).toBeInTheDocument() })
     expect(reports().map(e => e.command)).toEqual([{ cmd: 'dreams-report', scope: APP }])
-    expect(within(screen.getByRole('tabpanel')).getByRole('region', { name: '等你看的稿' })).toBeInTheDocument()
+    expect(tab().querySelector('.pm-tab-count')).toBeNull()
+    expect(within(screen.getByRole('tabpanel')).queryByRole('region', { name: '等你看的稿' })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: /^待处理/ }))
-    expect(tab().querySelector('.pm-tab-count')).toHaveTextContent('2')
+    expect(tab().querySelector('.pm-tab-count')).toBeNull()
   })
 })

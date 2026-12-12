@@ -32,7 +32,7 @@ import { StatusMarker } from './ui/StatusMarker.tsx'
 import { DeletedTab } from './deleted/DeletedTab.tsx'
 import { useRunNowState } from './dreams/DreamsControls.tsx'
 import { DreamsTab } from './dreams/DreamsTab.tsx'
-import { isActionableDraft, openDrafts, useDreamsReport } from './dreams/report.ts'
+import { useDreamsReport } from './dreams/report.ts'
 import { LibraryTab } from './library/LibraryTab.tsx'
 import type { FoldMemory, GroupingMemory } from './library/groups.tsx'
 import { SegmentedTabs, type SegmentedTab } from './ui/Segmented.tsx'
@@ -105,7 +105,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   // 记忆梦境「立即运行」的状态，键是 checkupKey(范围)：放在页面上，切范围、切视图再回来，在途的仍显示运行中或排队中、不能再点，
   // 没运行的原因也还在
   const dreamsRunNow = useRunNowState(session)
-  // 记忆梦境的报告只在打开那个视图时取（不给每次打开记忆页多发一条命令）；放在页面上，切走后格上的稿数还在。
+  // 记忆梦境的报告只在打开那个视图时取（不给每次打开记忆页多发一条命令）；放在页面上，切走再回来不重新闪「正在读」。
   // 视图开着时体检、待处理、全部记忆任一视图重写就重取
   const dreamsReport = useDreamsReport(
     session, resolved ?? ALL_SCOPE, `${checkups?.generatedAt}|${pending?.generatedAt}|${library?.generatedAt}`, target.view === 'dreams',
@@ -152,20 +152,15 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const libraryCount = library?.layers.filter(l => isInScope([l.layer], scope)).reduce((n, l) => n + l.items.length, 0)
   const deletedCount = deleted?.items.filter(item => isInScope([scopeOfMemory(item.memory)].filter(s => s !== undefined), scope)).length
 
-  // 等你看的稿：灰色数字，不算待处理（稿可以不理）。取待处理视图按范围带的稿数；上一个发布版的进程写的视图没有，
-  // 这时用打开过的报告里的数，还没打开过记忆梦境视图就不写
-  const draftCount = pending?.dreamsDrafts !== undefined
-    ? pending.dreamsDrafts.filter(d => isInScope([d.scope], scope)).reduce((n, d) => n + d.count, 0)
-    : dreamsReport.load.kind === 'ready' ? openDrafts(dreamsReport.load.report).filter(isActionableDraft).length : undefined
+  // 「记忆梦境」不带数：梦境交来的稿算在待处理的建议关注里
   const tabLabel = (view: MemoryView): ReactNode => {
     const count = view === 'todo' ? (pending === undefined ? undefined : counts.todo) : view === 'library' ? libraryCount
-      : view === 'deleted' ? deletedCount || undefined : draftCount || undefined
+      : view === 'deleted' ? deletedCount || undefined : undefined
     const isUnread = view === 'todo' && counts.isIncomplete
     return (
       <>
         {t(VIEW_LABEL[view])}
         {isUnread ? <span className="pm-tab-count">{t('count.unread')}</span> : count !== undefined ? <span className="pm-tab-count">{formatNumber(count)}</span> : null}
-        {view === 'todo' && !isUnread && counts.advice > 0 ? <span className="pm-tab-count">{t('tab.todo.advice', { n: formatNumber(counts.advice) })}</span> : null}
       </>
     )
   }

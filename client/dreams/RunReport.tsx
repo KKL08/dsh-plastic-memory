@@ -30,8 +30,8 @@ import { focusRevealed } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
 import { dreamsCauseText } from './cause-text.ts'
-import { nameOf, scopedName, sessionTitle } from './DraftCards.tsx'
-import { draftsOf, isActionableDraft, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
+import { nameOf, scopedName, sessionTitle } from './names.ts'
+import { draftCount, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
 
 /**
  * 跳过的原因组，按这个顺序排处数相同的组：真正丢掉的（类型不对、疑似密钥、回复用不了、主题满了、对话已归档）在前，下次会重做的在后，「其他」总在最后。
@@ -471,7 +471,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   }
 
   const topics = run.indexTopics ?? []
-  const drafts = draftsOf(run).filter(isActionableDraft).length
+  const drafts = draftCount(run)
   const changedMemories = new Set(rows.flatMap(r => r.memoryIds)).size
   const summary = [
     // 整批撤销过的运行：改动都撤了，写撤销了几条，不写改了几条（读起来像改动还在）

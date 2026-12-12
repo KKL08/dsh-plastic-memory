@@ -403,17 +403,16 @@ describe('逐项的后果和改前改后', () => {
     expect(run0).toHaveTextContent('SummaryBefore: "npm"After: can\'t read this memory now')
   })
 
-  it('推断出的补充：运行记录里不列全文和依据，放在等你看的稿里', async () => {
+  it('推断出的补充：运行记录里不列全文、理由和依据（稿在待处理里看）', async () => {
     renderDreams({
       report: reportResult([run({
         names,
         drill: { drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [], proposals: [{ memoryId: 'm5', kind: 'inferred', content: '缩进用两个空格', reason: '对话里提过两次', excerpts: [{ sessionId: 's1', seq: 2, speaker: 'user', text: '还是两个空格吧' }] }] },
       })]),
     })
-    const drafts = await screen.findByRole('region', { name: '等你看的稿' })
-    expect(drafts).toHaveTextContent('缩进用两个空格')
-    expect(drafts).toHaveTextContent('对话里提过两次')
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
     expect(runs()[0]).not.toHaveTextContent('缩进用两个空格')
+    expect(runs()[0]).not.toHaveTextContent('对话里提过两次')
     expect(document.body).not.toHaveTextContent('还是两个空格吧')
   })
 })
@@ -626,6 +625,14 @@ describe('整批撤销', () => {
 })
 
 describe('回看补记', () => {
+  it('记忆梦境页签里不再列稿（稿在待处理里处理）：只有运行记录里写有几份稿等你看', async () => {
+    renderDreams({ report: reportResult([run({ review: reviewOf([draftItem()]), drill: drillOf({ proposals: [proposal()] }) })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('有 2 份稿等你看') })
+    expect(screen.queryByRole('heading', { name: '等你看的稿' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '采纳' })).toBeNull()
+    expect(document.querySelector('.pm-dreams-draft')).toBeNull()
+  })
+
   it('交给你的稿还开着：概要写有稿等你看；「看了哪些对话」里那一行只有名称，不留空的状态行', async () => {
     renderDreams({ report: reportResult([run({ review: reviewOf([draftItem()]) })]) })
     await waitFor(() => { expect(runs()[0]).toHaveTextContent('有 1 份稿等你看') })

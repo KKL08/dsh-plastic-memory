@@ -588,11 +588,6 @@ export const pendingViewSchema = z.object({
   /** 类型 id → 显示名（注册表的 label），供记忆卡元信息；认不出的类型显示 id。 */
   typeLabels: z.record(z.string(), z.string()),
   /**
-   * 各范围还能采纳的记忆梦境稿数（没有的范围不列）：界面没打开记忆梦境视图也能提示。完整的稿在运行报告里按需取。
-   * 可缺省：上一个发布版的进程写的视图没有，读的一方回退到运行报告里的稿数。
-   */
-  dreamsDrafts: z.array(z.object({ scope: scopeSchema, count: z.number().int().positive() })).optional(),
-  /**
    * 待决账本这次没读全（有条目读不出、目录读不了、读取出错）：items 只是读到的那些，件数可能不全，界面不能当成 0 或「没有要处理的事」。
    * 读全时没有这个键。不知道坏的是哪个范围，所以对所有范围都算。
    */

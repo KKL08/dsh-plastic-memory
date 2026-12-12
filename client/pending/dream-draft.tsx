@@ -7,7 +7,8 @@
  * 只剩「忽略」；忽略时这份稿刚在别处处理过：交给列表在卡外写一句没有生效。模型写的正文、理由、节选一律按纯文本显示。
  */
 import { createContext, useContext, useId, useState } from 'react'
-import { dreamDraftKey, sameScope, type MemoryCard as MemoryCardData, type MemoryCommandResult, type PendingItem, type RevisedDraft, type ReviewDraftOutcome, type Scope } from '../../src/gui/contract.ts'
+import { dreamDraftKey, type MemoryCard as MemoryCardData, type MemoryCommandResult, type PendingItem, type RevisedDraft, type ReviewDraftOutcome, type Scope } from '../../src/gui/contract.ts'
+import { nameIn } from '../dreams/names.ts'
 import { baseName, formatCalendarDay, useT, type Translate } from '../i18n.tsx'
 import type { NavStore } from '../nav.ts'
 import { Button } from '../ui/Button.tsx'
@@ -252,15 +253,6 @@ function noteOf(t: Translate, item: Draft, now: number): string {
       if (item.target?.isGone === true) return t('pending.draft.note.drillGone', ran)
       return t(`pending.draft.note.${item.draftKind}`, { ...ran, name: draftName(t, item) })
   }
-}
-
-/**
- * 一条记忆的名字：读到了用它；读不到时，在运行所在的范围里写「一条已不在的记忆」，在别的范围写名字读不到、在哪。
- */
-function nameIn(t: Translate, run: Scope, at: { scope: Scope; name?: string | undefined }): string {
-  if (at.name !== undefined) return at.name
-  if (sameScope(at.scope, run)) return t('dreams.runs.gone')
-  return at.scope.kind === 'global' ? t('dreams.runs.nameUnreadable.global') : t('dreams.runs.nameUnreadable.workspace', { scope: baseName(at.scope.workspacePath) })
 }
 
 /** 补出处的目标在全局、运行在项目里（卡写「全局记忆」）。 */

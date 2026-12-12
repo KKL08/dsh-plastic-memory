@@ -32,8 +32,6 @@ import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { isPairInScope, pairBasis } from '../governance/dreams-tiers.ts'
 import { resolveSessionReview } from '../governance/session-review.ts'
-import { isDraftAdoptable } from '../tools/dreams-review.ts'
-import { isDrillProposalAdoptable } from '../tools/dreams-drill.ts'
 import type { DreamsState } from '../governance/dreams-records.ts'
 import { expandDreamDrafts, type ExpandedDraft, type RecordAt } from './dream-drafts.ts'
 
@@ -284,7 +282,6 @@ export function buildPendingView(input: ViewInput): PendingView {
   const draftTypes = items.flatMap(i => (i.kind === 'dreams-draft' ? [i.type] : []))
   return {
     version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, typeLabels: typeLabels(input.registry, [...cards.map(m => m?.type), ...draftTypes]),
-    dreamsDrafts: dreamsDraftCounts(input.settled),
     ...(input.isLedgerIncomplete === true ? { isIncomplete: true as const } : {}),
     retentionMs: input.retentionMs ?? RETENTION_MS,
   }
@@ -326,20 +323,6 @@ function dreamDraftItem(entry: PendingDecision, d: ExpandedDraft): Extract<Pendi
     ...(d.name !== undefined ? { name: d.name } : {}), ...(d.target?.type !== undefined ? { type: d.target.type } : {}),
     ...(proposal.reason !== undefined ? { reason: proposal.reason } : {}), excerpts: proposal.excerpts,
   }
-}
-
-/** 各范围还能采纳的记忆梦境稿数（回看补记的稿和下钻稿，同运行报告里的「能采纳」判定），没有的范围不列；全局在前，项目按路径排。 */
-function dreamsDraftCounts(settled: readonly PendingDecision[]): NonNullable<PendingView['dreamsDrafts']> {
-  const counts = new Map<string, number>()
-  for (const e of settled) {
-    const label = e.workspaces?.[0]
-    if (kindOf(e) !== 'brewing-dreams-run' || label === undefined) continue
-    const n = (e.sessionReview?.items.filter(i => isDraftAdoptable(i, e)).length ?? 0)
-      + (e.drillDown?.proposals.filter(p => isDrillProposalAdoptable(p, e)).length ?? 0)
-    if (n > 0) counts.set(label, (counts.get(label) ?? 0) + n)
-  }
-  return [...counts].map(([label, count]) => ({ scope: scopeOfLedger(label), count }))
-    .sort((a, b) => (a.scope.kind === 'global' ? -1 : b.scope.kind === 'global' ? 1 : a.scope.workspacePath.localeCompare(b.scope.workspacePath)))
 }
 
 /**

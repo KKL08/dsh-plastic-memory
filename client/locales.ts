@@ -61,7 +61,6 @@ export const zh = {
 
   'tabs.label': '记忆视图',
   'tab.todo': '待处理',
-  'tab.todo.advice': '· 可整理 {n}',
   'tab.library': '记忆查看',
   'tab.deleted': '最近删除',
 
@@ -199,7 +198,6 @@ export const en: Record<LocaleKey, string> = {
 
   'tabs.label': 'Memory views',
   'tab.todo': 'To do',
-  'tab.todo.advice': '· Cleanup {n}',
   'tab.library': 'Browse',
   'tab.deleted': 'Recently deleted',
 
