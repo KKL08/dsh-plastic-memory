@@ -7,9 +7,12 @@
  * 「新」：最近一次界面手动或自动体检新增、这一趟进来时还没显示过的条目，标题后带「新」、排在档内最前（记录见 checkup/seen.ts）。
  * 按进入这个范围时读的记录标（记忆页给出，同一范围里切视图不重读）；显示出来的随即记下，换范围再回来就不标了。
  * 带 newItem 进来时（状态条结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
+ * 来源筛选：这个范围里体检、记忆梦境两种来源的事都有时，三档上方出小号分段「全部 / 记忆体检 / 记忆梦境」，各带三档合计的件数，
+ * 选着「全部」时卡标题后标来源（筛到一种来源后不标）；只有一种来源时两样都不出。每次导航（换范围、从别处跳进来）回到「全部」，要定位的卡不会被筛掉。
+ * 「建议关注」此刻全是梦境稿（筛到记忆梦境，或只有梦境来源）时，列表可以批量处理稿。
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
-import { dreamDraftKey, PENDING_LEVELS, pendingItemKey, pendingItemScopes, type CheckupView, type HealthView, type PendingItem, type PendingLevel } from '../../src/gui/contract.ts'
+import { dreamDraftKey, PENDING_LEVELS, pendingItemKey, pendingItemScopes, pendingItemSource, type CheckupView, type HealthView, type PendingItem, type PendingLevel, type PendingSource } from '../../src/gui/contract.ts'
 import { isNewItem, markSeen, newItemIndex, readSeen, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
@@ -20,6 +23,7 @@ import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { EmptyState } from '../ui/EmptyState.tsx'
 import { Icon } from '../ui/Icon.tsx'
+import { SegmentedControl } from '../ui/Segmented.tsx'
 import { adviceTitle, useCardAction } from './cards.tsx'
 import { PendingList } from './PendingList.tsx'
 
@@ -80,8 +84,18 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
     markSeen(checkups, keys.flatMap(key => (newIndex.get(key) ?? []).map(checkupId => ({ checkupId, keys: [key] }))))
   }
 
+  const navTarget = useNavTarget(nav)
+  // 选的来源只属于选它时的那次导航：导航一换（换范围、从别处跳进来）当场回到「全部」，定位、落焦点按全部的卡算
+  const [picked, setPicked] = useState<{ target: NavTarget; source: SourceFilter }>({ target: navTarget, source: 'all' })
+  const pickedSource = picked.target === navTarget ? picked.source : 'all'
+  const setSource = (next: SourceFilter) => { setPicked({ target: navTarget, source: next }) }
+  const sourceId = useId()
+  const scoped = pending.status === 'ready' ? pending.data.items.filter(item => isInScope(pendingItemScopes(item), scope)) : []
+  const sourceCount = { checkup: scoped.filter(item => pendingItemSource(item) === 'checkup').length, dreams: scoped.filter(item => pendingItemSource(item) === 'dreams').length }
+  const hasBothSources = sourceCount.checkup > 0 && sourceCount.dreams > 0
+  const source = hasBothSources ? pickedSource : 'all'
   // 带「新」的排在组内最前（各组按级别分开画，整体稳定排序即可）
-  const viewItems = (pending.status === 'ready' ? pending.data.items.filter(item => isInScope(pendingItemScopes(item), scope)) : [])
+  const viewItems = scoped.filter(item => source === 'all' || pendingItemSource(item) === source)
     .map(item => ({ item, isNew: isNew(item) }))
     .sort((a, b) => Number(b.isNew) - Number(a.isNew))
     .map(({ item }) => item)
@@ -93,7 +107,6 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   // 要定位某一张卡时，按记忆找到的别的卡不闪
   const { flashId: memoryFlashId, clear } = useFlashTarget(nav, decision.isTargeted ? [] : viewItems.flatMap(memoryIdsOf))
   // 按记忆定位的闪烁也只属于那一次导航：换成定位某一张卡、跳到新的或别的记忆，旧的不再闪
-  const navTarget = useNavTarget(nav)
   const flashId = navTarget.memoryId === memoryFlashId && cardKeyOf(navTarget) === undefined ? memoryFlashId : undefined
   useGroupFocus(nav, root, pending.status === 'ready')
   const jump = useNewItemJump(nav, root, pending.status === 'ready' && checkupState.status !== 'loading', (to) => {
@@ -116,32 +129,64 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
     }
   }
 
+  const sourceLabel = (key: 'pending.source.all' | 'pending.source.checkup' | 'pending.source.dreams', n: number) => (
+    <>{t(key)}{' '}<span className="pm-pending-sources-count">{formatNumber(n)}</span></>
+  )
+  // 列表外面这一层一直在（只在有来源筛选时当分段的面板）：来源筛选出现、消失时列表不重挂，刚处理的结果行留着
   return (
-    <PendingList
-      nav={nav}
-      session={session}
-      scope={scope}
-      workspacePath={workspacePath}
-      pending={pending}
-      items={viewItems}
-      now={now}
-      rootRef={root}
-      isNew={isNew}
-      flashOf={flashOf}
-      takesFocus={key => key === jump.key || key === decision.key}
-      onShownNew={onShownNew}
-      empty={(
-        <PendingEmpty
-          isOff={health.status === 'ready' && !health.data.governanceEnabled}
-          lastCheckupAt={health.status === 'ready' && checkupState.status !== 'loading' ? lastScanAt(healthScopes, checkups?.scopes.filter(s => isInScope([s.scope], scope)) ?? []) : undefined}
-          partial={partialOf(healthScopes)}
+    <>
+      {hasBothSources
+        ? (
+          <div className="pm-pending-sources">
+            <span className="pm-pending-sources-label" aria-hidden="true">{t('pending.source.label')}</span>
+            <SegmentedControl
+              id={sourceId}
+              size="sm"
+              label={t('pending.source.filter')}
+              value={source}
+              onChange={setSource}
+              options={[
+                { value: 'all', label: sourceLabel('pending.source.all', scoped.length) },
+                { value: 'checkup', label: sourceLabel('pending.source.checkup', sourceCount.checkup) },
+                { value: 'dreams', label: sourceLabel('pending.source.dreams', sourceCount.dreams) },
+              ]}
+            />
+          </div>
+        )
+        : null}
+      <div {...(hasBothSources ? { role: 'tabpanel', id: `${sourceId}-${source}-panel`, 'aria-labelledby': `${sourceId}-${source}` } : {})}>
+        <PendingList
+          nav={nav}
+          session={session}
+          scope={scope}
+          workspacePath={workspacePath}
+          pending={pending}
+          items={viewItems}
           now={now}
+          rootRef={root}
+          isNew={isNew}
+          flashOf={flashOf}
+          takesFocus={key => key === jump.key || key === decision.key}
+          onShownNew={onShownNew}
+          empty={(
+            <PendingEmpty
+              isOff={health.status === 'ready' && !health.data.governanceEnabled}
+              lastCheckupAt={health.status === 'ready' && checkupState.status !== 'loading' ? lastScanAt(healthScopes, checkups?.scopes.filter(s => isInScope([s.scope], scope)) ?? []) : undefined}
+              partial={partialOf(healthScopes)}
+              now={now}
+            />
+          )}
+          adviceTail={ignoredBlock}
+          isSourceTagged={hasBothSources && source === 'all'}
+          canPickDrafts={source === 'dreams' || (!hasBothSources && sourceCount.dreams > 0)}
         />
-      )}
-      adviceTail={ignoredBlock}
-    />
+      </div>
+    </>
   )
 }
+
+/** 来源筛选的三个值：全部，或只看一种来源。 */
+type SourceFilter = 'all' | PendingSource
 
 /**
  * 导航目标带组标识时定位一次：焦点落在那一组的标题上并滚到顶，组不在了落在待处理顶部。
@@ -355,6 +400,15 @@ export const pendingCss = `
 .pm-finding-label { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-advice-text .pm-link { margin-left: 8px; font-size: 12px; }
 .pm-pending-group-count { font-weight: 400; color: var(--pm-text-2); }
+/* 来源筛选：三档上方一行，左边「来源」小字，右边小号分段；件数次文字色、常规字重（选中格的字加粗，件数不跟着） */
+.pm-pending-sources { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-pending-sources-count { font-weight: 400; color: var(--pm-text-2); }
+/* 建议关注档名行右侧的批量操作：靠右，和档名同一行，窄时整组折到下一行 */
+.pm-pending-batch { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; align-self: center; margin-left: auto; }
+.pm-pending-batch-count, .pm-pending-batch-confirm { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-pending-batch-confirm { color: var(--pm-text); }
+/* 批量选择时卡上档位图标的位置换成勾选框：14px，勾上用主题色 */
+.pm-pending-pick { width: 14px; height: 14px; margin: 0; accent-color: var(--pm-accent); cursor: pointer; }
 /*
  * 每件事一张独立的卡：底、圆角、边缘画在行上；左内边距 10px 加 14px 的图标列，标题从 32px 起。
  * 定位到这一行时整张卡的底亮一下再回到卡底（不用通用的 pm-flash 那样褪成透明）。

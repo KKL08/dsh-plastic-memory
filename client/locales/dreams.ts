@@ -137,6 +137,12 @@ export const dreamsZh = {
   'dreams.select.result': '采纳了 {a} 份，忽略了 {b} 份',
   'dreams.select.result.elsewhere': '；{n} 份已在别处处理，没动',
   'dreams.select.result.failed': '；{n} 份没处理成，可以再试',
+  'dreams.select.result.adopted': '采纳了 {n} 份',
+  'dreams.select.result.dismissed': '忽略了 {n} 份',
+  'dreams.select.result.handledElsewhere': '{n} 份已在别处处理，没动',
+  'dreams.select.result.handledElsewhere.one': '{n} 份已在别处处理，没动',
+  'dreams.select.result.notHandled': '{n} 份没处理成，可以再试',
+  'dreams.select.result.sep': '；',
   'dreams.select.result.end': '。',
 
   // 运行记录
@@ -465,6 +471,12 @@ export const dreamsEn: Record<keyof typeof dreamsZh, string> = {
   'dreams.select.result': 'Adopted {a}, dismissed {b}',
   'dreams.select.result.elsewhere': '; {n} were handled elsewhere and left as is',
   'dreams.select.result.failed': "; {n} couldn't be handled, try again",
+  'dreams.select.result.adopted': 'Adopted {n}',
+  'dreams.select.result.dismissed': 'Dismissed {n}',
+  'dreams.select.result.handledElsewhere': '{n} were handled elsewhere and left as is',
+  'dreams.select.result.handledElsewhere.one': '{n} was handled elsewhere and left as is',
+  'dreams.select.result.notHandled': "{n} couldn't be handled, try again",
+  'dreams.select.result.sep': '; ',
   'dreams.select.result.end': '.',
 
   'dreams.runs.title': 'Runs',

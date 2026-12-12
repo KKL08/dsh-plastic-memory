@@ -203,23 +203,45 @@ export const ItemScopeNames = createContext<readonly string[]>([])
 /** 这张卡是最近一次体检新增、这一趟还算「新」的：标题后先跟「新」胶囊。由列表按行给出。 */
 export const ItemIsNew = createContext(false)
 
-/** 记忆页处理视图里条目标题后的胶囊：「新」（ItemIsNew）在前，「全部」里的范围名（ItemScopeNames）在后。 */
+/** 这张卡来自哪里（「体检」「记忆梦境」）：两种来源都有、来源选着「全部」时才给，其余为 undefined、不画。由列表按行给出。 */
+export const ItemSourceName = createContext<string | undefined>(undefined)
+
+/**
+ * 批量选择时这张卡的勾选框：给了就在档位图标的位置画勾选框，不画图标；不在选择状态、这张卡不能选时为 undefined。由列表按行给出。
+ * label 是读屏念的「选中某某」。
+ */
+export const ItemPick = createContext<{ isPicked: boolean; label: string; onToggle: () => void } | undefined>(undefined)
+
+/** 记忆页处理视图里条目标题后的胶囊：「新」（ItemIsNew）在前，再是来源（ItemSourceName），「全部」里的范围名（ItemScopeNames）在后。 */
 export function ScopeChips() {
   const t = useT()
   const scopes = useContext(ItemScopeNames)
   const isNew = useContext(ItemIsNew)
+  const source = useContext(ItemSourceName)
   return (
     <>
       {isNew ? <span className="pm-pending-scope"><Chip variant="neutral">{t('pending.new')}</Chip></span> : null}
+      {source !== undefined ? <span className="pm-pending-scope pm-pending-source"><Chip variant="neutral">{source}</Chip></span> : null}
       {scopes.map((name, i) => <span key={i} className="pm-pending-scope"><Chip variant="neutral">{name}</Chip></span>)}
     </>
   )
 }
 
-/** 卡片标题前的档位图标：按这张卡所在的档（列表按行给出），不在待处理列表里时不画。只是装饰，档名行已经说清是哪一档。 */
+/**
+ * 卡片标题前的档位图标：按这张卡所在的档（列表按行给出），不在待处理列表里时不画。只是装饰，档名行已经说清是哪一档。
+ * 批量选择时（ItemPick）同一位置换成勾选框。
+ */
 export function TierMark() {
   const level = useContext(TierLevel)
-  return level === undefined ? null : <span className="pm-pending-mark"><StatusMarker kind={TIER_MARKER[level]} /></span>
+  const pick = useContext(ItemPick)
+  if (level === undefined) return null
+  return (
+    <span className="pm-pending-mark">
+      {pick === undefined
+        ? <StatusMarker kind={TIER_MARKER[level]} />
+        : <input type="checkbox" className="pm-pending-pick" aria-label={pick.label} checked={pick.isPicked} onChange={pick.onToggle} />}
+    </span>
+  )
 }
 
 /**

@@ -6,8 +6,8 @@
  * 采纳、忽略发 review-drafts；做成了交给列表收成一行结果（DreamDraftResult）。采纳时稿要作用的那条改过或不在了：卡留着写明原因，
  * 只剩「忽略」；忽略时这份稿刚在别处处理过：交给列表在卡外写一句没有生效。模型写的正文、理由、节选一律按纯文本显示。
  */
-import { useId, useState } from 'react'
-import { dreamDraftKey, sameScope, type MemoryCard as MemoryCardData, type PendingItem, type RevisedDraft, type ReviewDraftOutcome, type Scope } from '../../src/gui/contract.ts'
+import { createContext, useContext, useId, useState } from 'react'
+import { dreamDraftKey, sameScope, type MemoryCard as MemoryCardData, type MemoryCommandResult, type PendingItem, type RevisedDraft, type ReviewDraftOutcome, type Scope } from '../../src/gui/contract.ts'
 import { baseName, formatCalendarDay, useT, type Translate } from '../i18n.tsx'
 import type { NavStore } from '../nav.ts'
 import { Button } from '../ui/Button.tsx'
@@ -26,6 +26,32 @@ type Adopted = Extract<Outcome, { kind: 'draft-adopted' }>
 /** 下钻的稿内容超过几行收起。 */
 const DRILL_LINES = 4
 
+/**
+ * 上一次批量处理里这份稿没做成的原因：忙、失败（采纳、忽略都算），或采纳时它要作用的那条改过、不在了。
+ * 卡上照单张处理时一样写出来；由列表按行给出，这张卡自己再发命令时列表收起它。
+ */
+export const DraftBatchRefusal = createContext<DraftRefusal | undefined>(undefined)
+/** 一份稿没做成的结果：review-drafts 逐份结果里采纳、忽略以外的那几种。 */
+export type DraftRefusal = Exclude<ReviewDraftOutcome, 'adopted' | 'dismissed'>
+/** 一份稿做成了收成的结果行：采纳、忽略。 */
+export type DraftDone = Adopted | Extract<Outcome, { kind: 'draft-dismissed' }>
+type ReviewDraftRow = NonNullable<Extract<MemoryCommandResult, { ok: true }>['reviewDrafts']>[number]
+
+/**
+ * review-drafts 一份的结果 → 卡的结果：采纳、忽略做成了收成结果行（采纳带回执、写下的那条，按要求改过的带改后稿），
+ * 其余是没做成的原因；没有这一份按没处理成。单张和批量共用；逐份结果的顺序同命令里的 items（契约），调用方按位置取。
+ */
+export function draftOutcomeOf(row: ReviewDraftRow | undefined, revised?: RevisedDraft): DraftDone | DraftRefusal {
+  const outcome = row?.outcome ?? 'failed'
+  if (outcome === 'adopted') {
+    return {
+      kind: 'draft-adopted', ...(row?.receiptOp !== undefined ? { receiptOp: row.receiptOp } : {}), ...(row?.memoryId !== undefined ? { memoryId: row.memoryId } : {}),
+      ...(revised !== undefined ? { revised } : {}),
+    }
+  }
+  return outcome === 'dismissed' ? { kind: 'draft-dismissed' } : outcome
+}
+
 /** 一份梦境稿的卡（见文件开头）。 */
 export function DreamDraftCard({ item, session, now, onDone, onRefused }: CardProps<'dreams-draft'>) {
   const t = useT()
@@ -34,20 +60,15 @@ export function DreamDraftCard({ item, session, now, onDone, onRefused }: CardPr
   const [refusedAdopt, setRefusedAdopt] = useState<'stale' | 'gone' | undefined>(undefined)
   /** 没处理成（忙、失败）：写一句，按钮照旧可点。 */
   const [retry, setRetry] = useState<'busy' | 'failed' | undefined>(undefined)
+  const batch = useContext(DraftBatchRefusal)
+  const shownRetry = retry ?? (batch === 'busy' || batch === 'failed' ? batch : undefined)
+  const shownRefused = refusedAdopt ?? (batch === 'stale' || batch === 'gone' ? batch : undefined)
   const action = useCardAction(session, {
     onOk: (result, command) => {
       if (command.cmd !== 'review-drafts') return
-      const one = result.reviewDrafts?.find(r => r.decisionId === item.ref.decisionId && r.itemId === item.ref.itemId)
-      const outcome: ReviewDraftOutcome = one?.outcome ?? 'failed'
-      if (outcome === 'adopted') {
-        const revised = command.items[0]?.revised
-        onDone({
-          kind: 'draft-adopted', ...(one?.receiptOp !== undefined ? { receiptOp: one.receiptOp } : {}), ...(one?.memoryId !== undefined ? { memoryId: one.memoryId } : {}),
-          ...(revised !== undefined ? { revised } : {}),
-        })
-        return
-      }
-      if (outcome === 'dismissed') { onDone({ kind: 'draft-dismissed' }); return }
+      // 单张只发这一份：结果按位置取第一份
+      const outcome = draftOutcomeOf(result.reviewDrafts?.[0], command.items[0]?.revised)
+      if (typeof outcome !== 'string') { onDone(outcome); return }
       if (outcome === 'busy' || outcome === 'failed') { setRetry(outcome); return }
       if (command.action === 'dismiss') { onRefused(); return }
       setOther(false)
@@ -60,7 +81,7 @@ export function DreamDraftCard({ item, session, now, onDone, onRefused }: CardPr
     action.run({ cmd: 'review-drafts', action: kind, items: [revised === undefined ? item.ref : { ...item.ref, revised }] })
   }
   const card = cardOf(item, draftName(t, item))
-  const canOther = refusedAdopt === undefined && canHandOff(item)
+  const canOther = shownRefused === undefined && canHandOff(item)
   return (
     <Card
       title={titleOf(item, t, session)}
@@ -71,9 +92,9 @@ export function DreamDraftCard({ item, session, now, onDone, onRefused }: CardPr
       <DraftPlan item={item} now={now} />
       {item.ref.source === 'drill' ? null : <Evidence item={item} />}
       {item.target?.original !== undefined && item.ref.source === 'drill' ? <OriginalFold text={item.target.original} /> : null}
-      {refusedAdopt !== undefined ? <p className="pm-pending-error" role="status">{refusedText(t, item, refusedAdopt)}</p> : null}
-      {retry !== undefined ? <p className="pm-pending-error" role="status">{t(`dreams.drafts.${retry}`)}</p> : null}
-      {refusedAdopt !== undefined ? null
+      {shownRefused !== undefined ? <p className="pm-pending-error" role="status">{refusedText(t, item, shownRefused)}</p> : null}
+      {shownRetry !== undefined ? <p className="pm-pending-error" role="status">{t(`dreams.drafts.${shownRetry}`)}</p> : null}
+      {shownRefused !== undefined ? null
         : isOther && canOther
           ? (
             <DraftOther
@@ -103,17 +124,19 @@ export function DreamDraftCard({ item, session, now, onDone, onRefused }: CardPr
  * 稿处理后的一行结果。采纳：「已采纳」+ 写下了什么，带「撤销」（按回执撤这一笔）和「去修改 ›」（跳到写下的那条），下面画稿；
  * 撤销做成后原地换成「已撤销」，不再给撤销、去修改（稿不会回到等你定，列表不必等它回来）。忽略：「已忽略」，不带撤销，不画稿。
  */
-export function DreamDraftResult({ item, outcome, session, now, nav, onRefused }: {
+export function DreamDraftResult({ item, outcome, session, now, nav, onUndone, onRefused }: {
   item: Draft
-  outcome: Adopted | Extract<Outcome, { kind: 'draft-dismissed' }>
+  outcome: DraftDone
   session: CardProps<'dreams-draft'>['session']
   now: number
   nav: NavStore
+  /** 撤销做成了（列表收起上一次批量的汇总）。 */
+  onUndone: () => void
   onRefused: () => void
 }) {
   const t = useT()
   const [isUndone, setUndone] = useState(false)
-  const action = useCardAction(session, { onOk: () => { setUndone(true) }, onHandledElsewhere: onRefused })
+  const action = useCardAction(session, { onOk: () => { setUndone(true); onUndone() }, onHandledElsewhere: onRefused })
   const title = titleOf(item, t, session)
   if (outcome.kind === 'draft-dismissed') {
     return <ResultShell title={title} result={t('dreams.drafts.dismissed')} body={t('dreams.drafts.dismissed.text')} actions={null} />
@@ -173,10 +196,10 @@ function DrillSummary({ item }: { item: Draft }) {
 }
 
 /**
- * 稿在卡上、结果行里的名字：稿写的那条的名字。下钻的稿读不到目标的名字时：目标已不在写「一条已不在的记忆」，
+ * 稿在卡上、结果行、勾选框读屏名里的名字：稿写的那条的名字。下钻的稿读不到目标的名字时：目标已不在写「一条已不在的记忆」，
  * 没说不在（所在范围有文件读不出）写名字读不到、在哪。
  */
-function draftName(t: Translate, item: Draft): string {
+export function draftName(t: Translate, item: Draft): string {
   if (item.name !== undefined) return item.name
   const { target } = item
   if (target === undefined || target.isGone === true) return t('dreams.runs.gone')

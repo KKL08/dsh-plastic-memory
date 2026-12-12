@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dreamDraftKey, isAwaitingDecision, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, pendingItemKey, pendingItemScopes, type DreamDraftRef, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
+import { dreamDraftKey, isAwaitingDecision, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, pendingItemKey, pendingItemScopes, pendingItemSource, type DreamDraftRef, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
 
 // 契约纯函数：条目属于哪些范围、条目身份。服务端判新增、客户端按范围筛选和算件数共用这一份。
 
@@ -132,6 +132,18 @@ describe('三档归类与「算不算待处理」', () => {
     const counted = PENDING_ITEM_KINDS.filter(kind => isAwaitingDecision({ level: PENDING_LEVEL_OF_KIND[kind] }))
     expect(counted).toEqual([
       'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
+    ])
+  })
+})
+
+describe('pendingItemSource：条目来自体检还是记忆梦境', () => {
+  it('「重要、等你定」和梦境稿是记忆梦境交来的，其余都是体检发现的', () => {
+    const dreams = PENDING_ITEM_KINDS.filter(kind => pendingItemSource({ kind }) === 'dreams')
+    const checkup = PENDING_ITEM_KINDS.filter(kind => pendingItemSource({ kind }) === 'checkup')
+    expect(dreams).toEqual(['important-pending', 'dreams-draft'])
+    expect(checkup).toEqual([
+      'secret', 'unreadable-file', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
+      'missed-change', 'exception', 'global-default', 'advice',
     ])
   })
 })

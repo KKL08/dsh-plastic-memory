@@ -564,6 +564,18 @@ export function pendingItemScopes(item: PendingItem): Scope[] {
   return out
 }
 
+/** 待处理项的来源：checkup 体检发现的，dreams 记忆梦境交给用户定的。界面叫「体检」「记忆梦境」。 */
+export const PENDING_SOURCES = ['checkup', 'dreams'] as const
+export type PendingSource = (typeof PENDING_SOURCES)[number]
+
+/**
+ * 待处理项来自哪里，由卡种唯一决定（不进视图字段）：「重要、等你定」（梦境核实过、没直接处理的一对）和梦境稿是记忆梦境，其余是体检。
+ * 服务端和客户端共用；按来源筛选、数各来源的件数都用它。
+ */
+export function pendingItemSource(item: Pick<PendingItem, 'kind'>): PendingSource {
+  return item.kind === 'important-pending' || item.kind === 'dreams-draft' ? 'dreams' : 'checkup'
+}
+
 /** 左栏图标圆点：密钥红点盖过琥珀点；读不出的文件、建议整理不亮点。 */
 export const PENDING_DOTS = ['none', 'amber', 'red'] as const
 
@@ -1632,6 +1644,8 @@ const mergeRefSchema = z.object({ memoryId: z.string(), layer: targetScope, base
 /** 「整理所选」一次最多几条：记忆查看多选的上限，整理命令的条数上限也用它（暂定）。 */
 export const MAX_BATCH_EDIT = 20
 const draftRefSchema = z.object({ memoryId: z.string(), layer: targetScope })
+/** review-drafts 一次最多几份稿（命令按份逐个处理）：界面批量选超过它时先拦下，请用户分批。 */
+export const MAX_REVIEW_DRAFTS = 100
 /** 用户对照过的改后稿（draft-edit 改稿后「应用」）：采纳时替换稿的正文，带摘要时连摘要。 */
 const revisedDraftSchema = z.object({ content: z.string().min(1), summary: z.string().optional() })
 export type RevisedDraft = z.infer<typeof revisedDraftSchema>
@@ -1999,7 +2013,7 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
     action: z.enum(['adopt', 'dismiss']),
     items: z.array(dreamDraftRefSchema.extend({
       revised: revisedDraftSchema.optional(),
-    })).min(1).max(100),
+    })).min(1).max(MAX_REVIEW_DRAFTS),
   }).refine(c => c.action === 'adopt' || c.items.every(i => i.revised === undefined), { message: '只有采纳时能带 revised' }),
   /** 记忆梦境的运行报告（一个范围或「全部」），结果在 dreamsReport。只读、打开时现取，同 topic-groups。 */
   z.object({ cmd: z.literal('dreams-report'), scope: scopeOrAllSchema }),
