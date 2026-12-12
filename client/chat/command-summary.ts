@@ -66,6 +66,7 @@ function actionOf(command: MemoryCommand): Summary {
     case 'ignore-advice': return { key: 'chat.command.ignoreAdvice' }
     case 'unignore-advice': return { key: 'chat.command.unignoreAdvice' }
     case 'hold-unreadable': return { key: 'chat.command.holdUnreadable' }
+    case 'misreport-secret': return { key: 'chat.command.misreportSecret' }
     case 'scan': return { key: 'chat.command.scan' }
     case 'organize-index': return { key: 'chat.command.organizeIndex' }
     case 'set-auto-checkup': return { key: 'chat.command.autoCheckup' }

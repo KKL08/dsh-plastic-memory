@@ -131,7 +131,7 @@ describe('待处理：处理完的结果行', () => {
 })
 
 describe('待处理：右上角的叉', () => {
-  it('需处理档的叉叫「暂不处理」，建议关注档叫「不再提醒」；依据已变、很久没确认不带叉；密钥卡没有叉', () => {
+  it('严重档（密钥卡）的叉叫「这是误报」，需处理档叫「暂不处理」，建议关注档叫「不再提醒」；依据已变、很久没确认不带叉', () => {
     setup([secret, unreadable, horizontal, vertical, held, premise, cross, promote, overflow, missed, exception, globalDefault, tidy, orphan, stale])
     // 建议关注一档默认只露前 5 条
     fireEvent.click(screen.getByRole('button', { name: '展开其余 1 条' }))
@@ -139,7 +139,8 @@ describe('待处理：右上角的叉', () => {
       expect(crossOf(title), title).toBe('暂不处理')
     }
     for (const title of ['漏记了一次变化', '一条是另一条的例外', '2 个项目另有规定', '内容过长', '指向的旧记忆已不在']) expect(crossOf(title), title).toBe('不再提醒')
-    for (const title of ['决定的依据改过了', '很久没确认', '这条记忆里有密钥']) expect(crossOf(title), title).toBeNull()
+    expect(crossOf('这条记忆里有密钥')).toBe('这是误报')
+    for (const title of ['决定的依据改过了', '很久没确认']) expect(crossOf(title), title).toBeNull()
   })
 
   it.each([
@@ -310,6 +311,86 @@ describe('待处理：密钥卡', () => {
     expect(screen.queryByRole('button', { name: '打开文件改写' })).toBeNull()
     await act(async () => { fireEvent.click(within(rowOf('这条记忆里有密钥')).getByRole('button', { name: '打开文件' })) })
     expect(gateway.opened).toEqual([{ path: '/m/app/deploy.md' }])
+  })
+})
+
+describe('待处理：密钥误报', () => {
+  type Secret = Extract<PendingItem, { kind: 'secret' }>
+  const secretOf = (id: string, at: { scope: 'global' } | { workspacePath: string }): Secret => ({
+    kind: 'secret', level: 'must-fix',
+    memory: memory({ id, name: `密钥-${id}`, content: '部署 token [已隐藏]', digest: `sha1:${id}`, filePath: `/m/${id}.md`, hasSecret: true, ...('scope' in at ? { scope: 'global', workspacePath: undefined } : { workspacePath: at.workspacePath }) }),
+  })
+  const dialog = () => screen.getByRole('dialog', { name: '确认这不是密钥？' })
+  /** 第 i 张密钥卡（按页面顺序）上的「这是误报」。 */
+  const crossAt = (i: number) => screen.getAllByRole('heading', { level: 3, name: '这条记忆里有密钥' }).map(h => within(h.closest('article')!).getByRole('button', { name: '这是误报' }))[i]!
+  /** 记忆 id 为 id 的那张密钥卡上的「这是误报」。 */
+  const crossOfMemory = (id: string) => within(document.querySelector(`[data-memory-id="${id}"]`)!.closest('article')!).getByRole('button', { name: '这是误报' })
+  const consequence = () => dialog().querySelector('.pm-misreport-consequence')?.textContent
+
+  it('叉打开模态确认框：标题、这条记忆（照旧打码，可显示原文）、后果、小字；按钮「取消」「确认是误报」，初始焦点在「取消」', async () => {
+    const only = secretOf('s1', { workspacePath: '/w/app' })
+    setup([only], { files: { '/m/s1.md': '---\nname: 密钥-s1\n---\n部署 token 不是密钥的一串\n' } })
+    fireEvent.click(crossAt(0))
+    const d = dialog()
+    expect(d).toHaveAttribute('aria-modal', 'true')
+    expect(within(d).getByText('部署 token [已隐藏]')).toBeInTheDocument()
+    expect(consequence()).toBe('确认后不再提示这一条，这个项目恢复打分。带入对话时这一段仍会隐藏；想让模型看到原文，打开文件改写这一段。')
+    expect(within(d).getByText('记忆内容有改动时会重新检测。')).toHaveClass('pm-misreport-note')
+    expect(within(d).getByRole('button', { name: '取消' })).toHaveFocus()
+    expect(within(d).getByRole('button', { name: '确认是误报' })).toHaveClass('pm-btn--danger')
+    await act(async () => { fireEvent.click(within(d).getByRole('button', { name: '显示原文' })) })
+    expect(within(d).getByText('部署 token 不是密钥的一串')).toBeInTheDocument()
+    fireEvent.click(within(d).getByRole('button', { name: '隐藏原文' }))
+    expect(within(d).getByText('部署 token [已隐藏]')).toBeInTheDocument()
+  })
+
+  it('取消、Esc 关掉确认框，不发命令', () => {
+    const { commands } = setup([secretOf('s1', { workspacePath: '/w/app' })])
+    fireEvent.click(crossAt(0))
+    fireEvent.click(within(dialog()).getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(crossAt(0))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(commands()).toEqual([])
+  })
+
+  it('确认后发 misreport-secret（带卡所在的层和卡的版本）；结果行写已确认是误报、没有撤销', async () => {
+    const card = secretOf('s1', { workspacePath: '/w/app' })
+    const { commands } = setup([card])
+    fireEvent.click(crossAt(0))
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: '确认是误报' })) })
+    expect(commands()).toEqual([{ cmd: 'misreport-secret', memoryId: 's1', layer: { kind: 'workspace', workspacePath: '/w/app' }, base: { updatedAt: card.memory.updatedAt, digest: 'sha1:s1' } }])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const result = screen.getByRole('article', { name: '这条记忆里有密钥' })
+    expect(result.querySelector('.pm-result-row strong')?.textContent).toBe('已确认是误报')
+    expect(result.querySelector('.pm-result-row')).toHaveTextContent('已确认是误报这条不再按密钥提醒，内容改了会重新检测。')
+    expect(within(result).queryByRole('button', { name: '撤销' })).toBeNull()
+  })
+
+  it('同一个项目还有别的密钥卡：写还有几处、处理完才恢复打分；别的项目、全局的不算', () => {
+    setup([secretOf('a1', { workspacePath: '/w/app' }), secretOf('a2', { workspacePath: '/w/app' }), secretOf('a3', { workspacePath: '/w/app' }), secretOf('b1', { workspacePath: '/w/blog' }), secretOf('g1', { scope: 'global' })])
+    fireEvent.click(crossOfMemory('a2'))
+    expect(consequence()).toBe('确认后不再提示这一条。这个项目还有 2 处密钥，处理完才恢复打分。带入对话时这一段仍会隐藏；想让模型看到原文，打开文件改写这一段。')
+    fireEvent.click(within(dialog()).getByRole('button', { name: '取消' }))
+    fireEvent.click(crossOfMemory('b1'))
+    expect(consequence()).toBe('确认后不再提示这一条，这个项目恢复打分。带入对话时这一段仍会隐藏；想让模型看到原文，打开文件改写这一段。')
+  })
+
+  it('全局记忆：只有这一处写全局记忆恢复打分；还有别的写全局记忆还有几处', () => {
+    setup([secretOf('g1', { scope: 'global' }), secretOf('a1', { workspacePath: '/w/app' })])
+    fireEvent.click(crossOfMemory('g1'))
+    expect(consequence()).toBe('确认后不再提示这一条，全局记忆恢复打分。带入对话时这一段仍会隐藏；想让模型看到原文，打开文件改写这一段。')
+    cleanup()
+    setup([secretOf('g1', { scope: 'global' }), secretOf('g2', { scope: 'global' })])
+    fireEvent.click(crossAt(0))
+    expect(consequence()).toBe('确认后不再提示这一条。全局记忆还有 1 处密钥，处理完才恢复打分。带入对话时这一段仍会隐藏；想让模型看到原文，打开文件改写这一段。')
+  })
+
+  it('卡上照旧不能就地改：没有修改入口', () => {
+    setup([secretOf('s1', { workspacePath: '/w/app' })])
+    const card = screen.getByRole('heading', { level: 3, name: '这条记忆里有密钥' }).closest('article')!
+    expect(within(card).queryByRole('button', { name: /修改|自己改/ })).toBeNull()
   })
 })
 

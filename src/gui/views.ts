@@ -16,7 +16,7 @@ import { runRuleScan } from '../governance/rule-scan.ts'
 import { byConfidenceThenConfirmed } from '../snapshot.ts'
 import { copyAt, scopeView, scoreScope, type ScopePreread } from '../governance/scope-health.ts'
 import type { IgnoredAdvice } from '../governance/advice-ignores.ts'
-import { isUnreadableHeld } from '../governance/pending-holds.ts'
+import { dropMisreportedSecrets, isUnreadableHeld } from '../governance/pending-holds.ts'
 import { autoCheckupDue, autoCheckupRetryAt, isRetryLimitReached } from '../governance/auto-checkups.ts'
 import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.ts'
 import type { CheckupRecord } from '../storage/schema.ts'
@@ -149,7 +149,8 @@ export function buildPendingView(input: ViewInput): PendingView {
   const secrets = input.readScopes.flatMap((scope) => {
     const view = scopeView(data, scope)
     const own = [...view.byId.values()].filter(r => r.status === 'active' && isInScope(r, scope))
-    return runRuleScan(own, id => view.byId.get(id), input.now).flatMap(f => f.type === 'secret' ? [{ r: view.byId.get(f.memoryIds[0]!)!, filePath: view.filePaths.get(f.memoryIds[0]!) }] : [])
+    // 用户确认过误报、四处没改过的不出卡
+    return dropMisreportedSecrets(runRuleScan(own, id => view.byId.get(id), input.now), data.holds, id => view.byId.get(id)).flatMap(f => f.type === 'secret' ? [{ r: view.byId.get(f.memoryIds[0]!)!, filePath: view.filePaths.get(f.memoryIds[0]!) }] : [])
   })
   for (const { r, filePath } of secrets.sort((a, b) => byNameThenId(a.r, b.r))) items.push({ kind: 'secret', level: PENDING_LEVEL_OF_KIND.secret, memory: card(r, data, filePath) })
   // 体检关闭：只剩不靠模型的条目——规则检查出的密钥、读不出的文件、超限提醒；冲突与提升候选照留在账本里，打开后回来

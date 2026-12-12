@@ -205,11 +205,13 @@ export type ActivityEntry = z.infer<typeof activityEntrySchema>
 
 /**
  * 待处理的搁置表一行（`.state/pending-holds/<sha1(id)>.json`，见 storage/sidecar.ts）：用户在待处理里把一件事先放下，记下当时的样子，
- * 样子不变就不再提示，变了记录作废、卡重新出现（判断见 governance/pending-holds.ts）。只影响提示：读取、遮盖、写入拦截都不看它。
+ * 样子不变就不再提示，变了记录作废、卡重新出现（判断见 governance/pending-holds.ts）。只影响提示（待处理的卡；误报还有评分和给模型的密钥提示）：读取、遮盖、写入拦截都不看它。
  * 旧版本不认识这张表，看不见它，行为退回没有记录时的样子。
  * - unreadable-hold：读不出的文件点了「暂不处理」。filePath 是那个文件，error 是当时卡上的报错原文。
+ * - secret-misreport：密钥卡点了「这是误报」。memoryId 是那条记忆（身份 id 另带作用域），fingerprint 是当时正文、名称、摘要、标签四处的指纹。
  */
 export const pendingHoldSchema = z.discriminatedUnion('kind', [
   z.object({ id: z.string(), kind: z.literal('unreadable-hold'), filePath: z.string(), error: z.string(), at: z.number() }),
+  z.object({ id: z.string(), kind: z.literal('secret-misreport'), memoryId: z.string(), fingerprint: z.string(), at: z.number() }),
 ])
 export type PendingHold = z.infer<typeof pendingHoldSchema>

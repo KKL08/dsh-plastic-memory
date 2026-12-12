@@ -80,7 +80,7 @@ export function Stepper({ labelledBy, value, lessLabel, moreLabel, canLess, canM
 const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 /**
- * 居中弹层：挂到 body，Esc 与点遮罩关闭，打开时聚焦第一个输入框（没有就第一个控件），关闭后焦点回到打开它的元素。
+ * 居中弹层：挂到 body，Esc 与点遮罩关闭，打开时聚焦标了 data-autofocus 的控件（没有就第一个输入框，再没有就第一个控件），关闭后焦点回到打开它的元素。
  * aria-modal：Tab / Shift+Tab 在弹层里循环，焦点跑到外面时 Tab 拉回第一个控件。
  * 给了 onBack 时标题左边多一个「‹ 返回」：同一个弹层换内容（场景弹层里的类型表单），不叠第二层。
  * 换内容时用 key 重挂，打开时的聚焦随之重来。
@@ -102,7 +102,8 @@ export function Dialog({ title, closeLabel, onClose, footer, children, onBack, b
     const opener = document.activeElement as HTMLElement | null
     // 逐个元素筛，保证按文档顺序（选择器列表的查询结果有的实现不按文档顺序）
     const tabbable = () => [...dialog.current?.querySelectorAll<HTMLElement>('*') ?? []].filter(el => el.matches(TABBABLE))
-    const initial = tabbable().find(el => el.matches('input, textarea')) ?? tabbable()[0]
+    // 打开时的焦点：标了 data-autofocus 的（如确认框的「取消」）优先，其次第一个输入框，再次第一个可聚焦的
+    const initial = tabbable().find(el => el.hasAttribute('data-autofocus')) ?? tabbable().find(el => el.matches('input, textarea')) ?? tabbable()[0]
     initial?.focus()
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.stopPropagation(); close.current(); return }

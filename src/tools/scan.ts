@@ -37,6 +37,7 @@ import type { ContextHost, HostSession } from './host-session.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../gui/contract.ts'
 import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
+import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
@@ -64,6 +65,8 @@ export interface ScanToolDeps {
   cache: CasKvTable<ScanCacheEntry>
   /** 建议忽略表：被用户忽略的建议不列为发现、不扣分（与记忆页同口径）。缺省按没有忽略算。 */
   ignores?: Pick<AdviceIgnoreStore, 'list'>
+  /** 搁置表：用户确认过误报的密钥不列为发现、不扣分（与记忆页同口径）。缺省按没有记录算。 */
+  holds?: Pick<PendingHoldStore, 'list'>
   /** 体检记录表：一次体检全部写完后给覆盖到的范围写完成记录（提交点）。缺省不写。 */
   checkups?: Pick<CheckupRecordStore, 'list' | 'complete' | 'recordContinue'>
   /** 按作用域取指令文件（AGENTS.md / CLAUDE.md）：垂直冲突对照它，项目记忆对它所在项目的，全局记忆对全局层。一次扫描内每个作用域只读一次。 */
@@ -1477,8 +1480,9 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const ledger = ledgers.get(scopeKey(target))!
   const notes = notesOf(target)
 
-  // 用户忽略的建议不列为发现（语义缓存仍存完整结果：取消忽略后不用重扫就能回来）
-  const { kept: findings, ignored } = applyIgnores(ledger.findings, data.ignores, data.copiesOf)
+  // 用户确认过误报的密钥、忽略的建议不列为发现（语义缓存仍存完整结果：取消忽略后不用重扫就能回来）
+  const { byId: targetById } = viewOf(target)
+  const { kept: findings, ignored } = applyIgnores(dropMisreportedSecrets(ledger.findings, data.holds, id => targetById.get(id)), data.ignores, data.copiesOf)
   const problemIds = new Set(findings.flatMap(f => f.memoryIds))
   const byType: Record<string, number> = {}
   for (const f of findings) byType[f.type] = (byType[f.type] ?? 0) + 1

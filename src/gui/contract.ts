@@ -1896,6 +1896,12 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    */
   z.object({ cmd: z.literal('hold-unreadable'), layer: scopeSchema, filePath: z.string(), error: z.string() }),
   /**
+   * 密钥卡「这是误报」：记下这条记忆此刻正文、名称、摘要、标签的指纹（服务端按当前内容算），四处不变就不再按密钥提醒、不再判红线。
+   * 遮盖和拦截不变：带入对话、检索、模型输出照旧隐藏这一段，卡上照旧不能就地改。layer 是卡所在的作用域，base 是卡的版本：
+   * 这个作用域里没有在用的这条回 not-found，版本对不上回 stale，都什么都不记。没有撤销。不改记忆，不受体检开关影响。
+   */
+  z.object({ cmd: z.literal('misreport-secret'), memoryId: z.string(), layer: scopeSchema, base: memoryBaseSchema }),
+  /**
    * 体检，目标三选一：不带参数 = 全部（逐个查每个项目，再单独查一遍全局）；workspacePath = 这个项目（读全局加本项目、
    * 只写本项目的缓存）；layer = 全局（只查全局、只写全局的缓存）。两者不能同时给。体检完给覆盖到的每个范围写完成记录（发起方界面手动）。
    * isFullRecheck：全部重查，之前查过、没变的也重新交给模型（见 tools/scan.ts ScanInput.isFullRecheck）；缺省为普通体检。
@@ -2011,12 +2017,12 @@ export const CROSS_WORKSPACE_COMMANDS: ReadonlySet<CrossWorkspaceCmd> = new Set(
  * 条目还开着才能做的命令，not-found 算别处已处理：处理待决项的，not-found 只可能是条目已出了待决；按记忆 id 提升为全局的，
  * 只可能是那条记忆已不在那个项目里（别处已提升或删掉）；按记忆 id 留在本项目的，是那条已不是候选（别处已处理）；
  * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；「给出建议」、按要求生成的，是条目已出了待决或一方已在别处删掉；
- * 搁置读不出的文件的，是那个文件已修好或已不在。
+ * 搁置读不出的文件的，是那个文件已修好或已不在；确认密钥误报的，是那条记忆已在别处删掉。
  * undo 的 not-found 还可能是快照过期，不在其中。
  */
 export const OPEN_ITEM_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
   'resolve', 'apply-proposal', 'promote', 'keep-local', 'dismiss-overflow', 'promote-memory', 'keep-local-memory', 'move-memory', 'ignore-advice', 'suggest',
-  'draft-proposal', 'hold-unreadable',
+  'draft-proposal', 'hold-unreadable', 'misreport-secret',
 ] as const)
 
 /** 命令 → 整行文本（客户端发给 `remote.commands.execute`）。 */

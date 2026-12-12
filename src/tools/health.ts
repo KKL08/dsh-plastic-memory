@@ -12,6 +12,7 @@ import type { HealthThresholds } from '../governance/health-presets.ts'
 import { runRuleScan } from '../governance/rule-scan.ts'
 import { scoreScope, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageAdvice, coverageText, ignoredNote, TIER_LABEL } from '../governance/scope-health.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
+import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import { isCoverageClear, resolveAutoCheckup, type CheckupCoverage } from '../gui/contract.ts'
@@ -38,6 +39,8 @@ export interface HealthToolDeps {
   ignores?: Pick<AdviceIgnoreStore, 'list'>
   /** 体检记录表：上次体检取它的完成记录。缺省按没有完成记录算（取语义缓存的时间）。 */
   checkups?: Pick<CheckupRecordStore, 'list'>
+  /** 搁置表：用户确认过误报的密钥不扣分、不报警（与记忆页同口径）。缺省按没有记录算。 */
+  holds?: Pick<PendingHoldStore, 'list'>
   /** 自动体检设置表：自动体检开着的范围不提醒语义扫描过旧（插件会按时自己查）。缺省按全部仅手动算。 */
   autoCheckups?: Pick<AutoCheckupSettingStore, 'read'>
   /** 触发阈值（由 index.ts 从 sensitivity 预设解析后注入）。 */
@@ -281,7 +284,8 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
   // 不计本作用域分数，走报警 + recommendation 置顶
   let globalSecretAlert = 0
   if (scope.kind === 'workspace') {
-    globalSecretAlert = runRuleScan(globalActive, id => data.byId.get(id), now).filter(f => f.type === 'secret').length
+    // 用户确认过误报的不报（同评分口径）
+    globalSecretAlert = dropMisreportedSecrets(runRuleScan(globalActive, id => data.byId.get(id), now), data.holds, id => data.byId.get(id)).filter(f => f.type === 'secret').length
   }
 
   // 待决项列本范围看得见的（本作用域 + global——跨作用域的冲突影响本 workspace 的会话）。

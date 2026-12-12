@@ -1625,6 +1625,15 @@ async function dispatch(
       return { ok: true, cmd }
     }
 
+    case 'misreport-secret': {
+      // 只认卡片上那一份，且还是用户看到的那一版：指纹按它此刻的四处算
+      const r = await locate(command.memoryId, command.layer)
+      if (r?.status !== 'active') return notFound(command.memoryId)
+      if (isStale(r, command.base)) return fail(cmd, 'stale', '这条记忆刚被改过，界面已换成最新内容。未做任何改动')
+      await deps.holds.misreportSecret(r, now)
+      return { ok: true, cmd, memoryIds: [r.id] }
+    }
+
     case 'scan': {
       // 和自动体检用同一个模型（设置里说的是「体检用的模型」，不分手动自动）；拿不到就不扫（只跑规则层会让界面以为体检做完了）
       // 选择读不出：回自己的码，界面按码写中英文说明（服务端原话只在 detail 里）
@@ -1648,7 +1657,7 @@ async function dispatch(
         ...(command.isFullRecheck === true ? { isFullRecheck: true } : {}),
         ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
       }, {
-        scan: { store: deps.store, registry: deps.registry, decisions: deps.decisions, cache: deps.cache, ignores: deps.ignores, instructions: deps.instructions, ...deps.incremental, ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}) },
+        scan: { store: deps.store, registry: deps.registry, decisions: deps.decisions, cache: deps.cache, ignores: deps.ignores, holds: deps.holds, instructions: deps.instructions, ...deps.incremental, ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}) },
         checkups: deps.checkups, views: deps.views,
         interval: deps.heartbeat ?? processInterval,
         onClaimChanged: () => deps.views.requestCheckups(),

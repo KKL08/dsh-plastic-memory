@@ -4,7 +4,7 @@
  */
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  BLOAT_LIMIT_CHARS, CONFLICT_ACTION_VERDICTS, conflictDirectVerdicts, conflictModelActions, isDreamsScope, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
+  BLOAT_LIMIT_CHARS, CONFLICT_ACTION_VERDICTS, conflictDirectVerdicts, conflictModelActions, isDreamsScope, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, pendingItemScopes, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
   type AdviceType, type IgnorableAdviceType, type MemoryCard as MemoryCardData, type MemoryCommand, type ModelEditAdviceType, type PendingItem, type ProposalOp, type ProposalSource,
   type RequestedProposal, type ResolveVerdict, type Scope, type SourceCheck,
 } from '../../src/gui/contract.ts'
@@ -27,6 +27,7 @@ import { useCommandRunner, type RunHandlers } from '../command/useCommandRunner.
 import { EditPanel, type EditDraft } from './edit.tsx'
 import { BatchEdit, toBatchItems, type BatchApplication } from '../library/batch-edit.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
+import { Dialog } from '../settings/controls.tsx'
 import { baseOf, canHandToModel, draftOf, isEditable } from './card-edit.ts'
 import { ModelEditPanel } from './model-edit.tsx'
 import { MovePanel } from './move.tsx'
@@ -66,6 +67,8 @@ export type Outcome =
   | { kind: 'hard-deleted' }
   /** 读不出的文件「暂不处理」：报错不变就不再出卡，没有撤销。 */
   | { kind: 'held' }
+  /** 密钥「这是误报」：四处不变就不再按密钥提醒，没有撤销。 */
+  | { kind: 'misreported' }
   | { kind: 'dismissed' }
   | { kind: 'raised'; budget: number }
   | { kind: 'confirmed' }
@@ -213,13 +216,14 @@ export function TierMark() {
 }
 
 /**
- * 卡片右上角的叉：需处理一档叫「暂不处理」（这件事先放着，涉及的内容不变就不再提），建议关注一档叫「不再提醒」。
- * 名字按卡片所在的档取，各卡种只给点了发什么。
+ * 卡片右上角的叉：严重一档（只有密钥卡）叫「这是误报」，需处理一档叫「暂不处理」（这件事先放着，涉及的内容不变就不再提），
+ * 建议关注一档叫「不再提醒」。名字按卡片所在的档取，各卡种只给点了发什么。
  */
 export function TierDismiss({ unavailable, onClick }: { unavailable: string | undefined; onClick: () => void }) {
   const t = useT()
   const level = useContext(TierLevel)
-  return <DismissButton label={t(level === 'your-call' ? 'pending.dismiss.later' : 'pending.dismiss')} unavailable={unavailable} onClick={onClick} />
+  const label = level === 'must-fix' ? 'pending.dismiss.misreport' : level === 'your-call' ? 'pending.dismiss.later' : 'pending.dismiss'
+  return <DismissButton label={t(label)} unavailable={unavailable} onClick={onClick} />
 }
 
 /**
@@ -292,21 +296,28 @@ function heldTitleKey(item: Item<'important-pending'>): LocaleKey {
 
 // —— 密钥 ——
 
+/**
+ * 密钥卡：右上角的叉「这是误报」先弹模态确认框，确认后发 misreport-secret，结果行没有撤销。
+ * 误报只管提示（卡、红线、给模型的密钥提示）；遮盖和卡上的拦截不变，卡面照旧打码、不能就地改。
+ */
 export function SecretCard({ item, session, now, typeLabel, onDone }: CardProps<'secret'>) {
   const t = useT()
   const gateway = useGateway()
-  const action = useCardAction(session, { onOk: () => { onDone({ kind: 'hard-deleted' }) } })
-  /** 本机临时展开的原文：只在这个组件的内存里，收起或离开页面就没了。 */
+  const action = useCardAction(session, { onOk: (_result, command) => { onDone({ kind: command.cmd === 'misreport-secret' ? 'misreported' : 'hard-deleted' }) } })
+  /** 本机临时展开的原文：只在这个组件的内存里，收起或离开页面就没了。卡面和误报确认框共用。 */
   const [revealed, setRevealed] = useState<string | null | undefined>(undefined)
   const [confirming, setConfirming] = useState(false)
+  const [isMisreporting, setMisreporting] = useState(false)
   const { memory } = item
   const show = () => {
     if (session.kind !== 'ready') return
     void gateway.readFile(session.sessionId, memory.filePath).then((text) => { setRevealed(text === undefined ? null : bodyOf(text)) })
   }
   const open = () => { void gateway.openPath(memory.filePath, 'open').then((ok) => { if (!ok) action.fail(t('pending.openFailed')) }) }
+  // 密钥卡的记忆都定位得到作用域：视图按作用域查出来的
+  const scope = scopeOfMemory(memory)!
   return (
-    <Card title={t('pending.secret.title')}>
+    <Card title={t('pending.secret.title')} aside={<TierDismiss unavailable={action.unavailable} onClick={() => { setMisreporting(true) }} />}>
       <MemoryOf session={session} memory={typeof revealed === 'string' ? { ...memory, content: revealed } : memory} now={now} typeLabel={typeLabel} collapsible />
       {revealed === null ? <p className="pm-pending-text">{t('pending.secret.readFailed')}</p> : null}
       <AdviceNote>{t('pending.secret.body')}</AdviceNote>
@@ -329,7 +340,79 @@ export function SecretCard({ item, session, now, typeLabel, onDone }: CardProps<
           </div>
         )}
       {action.feedback}
+      {isMisreporting
+        ? (
+          <MisreportConfirm
+            session={session}
+            memory={memory}
+            scope={scope}
+            revealed={revealed}
+            onShow={show}
+            onHide={() => { setRevealed(undefined) }}
+            onCancel={() => { setMisreporting(false) }}
+            onConfirm={() => {
+              setMisreporting(false)
+              action.run({ cmd: 'misreport-secret', memoryId: memory.id, layer: scope, base: baseOf(memory) })
+            }}
+          />
+        )
+        : null}
     </Card>
+  )
+}
+
+/**
+ * 误报确认框（模态，复用设置页的 Dialog）：这条记忆（照旧打码，可显示原文）、确认后的后果、小字；初始焦点在「取消」。
+ * 后果按这张卡所属范围此刻还有几张密钥卡写（从待处理视图数，不看页面选中的范围）：只剩这一处写恢复打分，还有别的写还有几处。
+ */
+function MisreportConfirm({ session, memory, scope, revealed, onShow, onHide, onCancel, onConfirm }: {
+  session: BorrowedSession
+  memory: MemoryCardData
+  scope: Scope
+  revealed: string | null | undefined
+  onShow: () => void
+  onHide: () => void
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const t = useT()
+  const pending = useGateway().useView(session, 'pending')
+  // 密钥卡就是从这份视图画出来的，视图此刻一定就绪
+  if (pending.status !== 'ready') throw new Error(`待处理视图没就绪（${pending.status}），不会有密钥卡`)
+  // 同一范围里别的密钥卡（这张卡所属的范围，不是页面选中的范围）
+  const others = pending.data.items.filter(i => i.kind === 'secret' && i.memory.id !== memory.id && pendingItemScopes(i).some(s => sameScope(s, scope))).length
+  const isGlobal = scope.kind === 'global'
+  const first = others === 0
+    ? t(isGlobal ? 'pending.secret.misreport.only.global' : 'pending.secret.misreport.only.workspace')
+    : others === 1
+      ? t(isGlobal ? 'pending.secret.misreport.more.global.one' : 'pending.secret.misreport.more.workspace.one', { n: formatNumber(others) })
+      : t(isGlobal ? 'pending.secret.misreport.more.global' : 'pending.secret.misreport.more.workspace', { n: formatNumber(others) })
+  return (
+    <Dialog
+      title={t('pending.secret.misreport.title')}
+      closeLabel={t('pending.secret.misreport.close')}
+      onClose={onCancel}
+      footer={(
+        <>
+          <Button data-autofocus onClick={onCancel}>{t('pending.cancel')}</Button>
+          <Button variant="danger" onClick={onConfirm}>{t('pending.secret.misreport.confirm')}</Button>
+        </>
+      )}
+    >
+      <div className="pm-mc">
+        <p className="pm-mc-text">{typeof revealed === 'string' ? revealed : memory.content}</p>
+        <div className="pm-mc-more">
+          <button type="button" className="pm-mc-toggle" onClick={typeof revealed === 'string' ? onHide : onShow}>
+            {t(typeof revealed === 'string' ? 'pending.secret.misreport.hide' : 'pending.secret.misreport.show')}
+          </button>
+        </div>
+        {revealed === null ? <p className="pm-pending-text">{t('pending.secret.readFailed')}</p> : null}
+      </div>
+      <div className="pm-misreport-text">
+        <p className="pm-misreport-consequence">{t('conflict.twoSentences', { first, second: t('pending.secret.misreport.masked') })}</p>
+        <p className="pm-misreport-note">{t('pending.secret.misreport.note')}</p>
+      </div>
+    </Dialog>
   )
 }
 
@@ -1896,6 +1979,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
     case 'kept-local': return { memory, chip: t('pending.dismiss.later'), body: t('pending.promote.keptBody'), undoable: true }
     case 'hard-deleted': return { chip: t('pending.secret.deleted'), body: t('pending.secret.deletedBody'), undoable: false }
     case 'held': return { chip: t('pending.dismiss.later'), body: t('pending.unreadable.heldBody'), undoable: false }
+    case 'misreported': return { chip: t('pending.secret.misreported'), body: t('pending.secret.misreportedBody'), undoable: false }
     case 'dismissed': return { chip: t('pending.dismiss.later'), body: t('pending.result.dismissedBody'), undoable: true }
     case 'raised': return { chip: t('pending.result.raised', { budget: formatNumber(outcome.budget) }), body: t('pending.overflow.raiseHint'), undoable: false }
     case 'confirmed': return { memory, chip: t('pending.result.confirmed'), body: t('pending.result.confirmedBody'), undoable: false }

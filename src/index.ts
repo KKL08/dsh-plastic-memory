@@ -592,12 +592,12 @@ export async function apply(ctx: Context, config: Config) {
       // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
       registerWrite(createScanTool({
         dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, checkups, instructions, ...incremental, log: ctx.logger,
+        store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
         host,
       })),
       ctx.tools.register(createHealthTool({
         dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, checkups, autoCheckups,
+        store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
         get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
         host, outputBudget: () => config.search.outputCharBudget.get(),
       })),
@@ -704,7 +704,7 @@ export async function apply(ctx: Context, config: Config) {
     const timer = child as unknown as AutoCheckupTimer
     const created = new AutoCheckupScheduler({
       dreams,
-      scan: { store, registry, decisions, cache: scanCache, ignores, instructions, ...incremental },
+      scan: { store, registry, decisions, cache: scanCache, ignores, holds, instructions, ...incremental },
       checkups,
       // 体检前只收集；体检后立刻重写全部视图（没有视图写入器时一次体检改为现收一份）
       views: { collectViews, rewriteAll: async () => views?.rewriteAll() },
@@ -760,7 +760,7 @@ export async function apply(ctx: Context, config: Config) {
           tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall },
           merge: { store, dreams },
           // 体检一步沿用梦境模型，不写体检完成记录（这一步不传 checkups）
-          checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, instructions, ...incremental, log: ctx.logger } },
+          checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log: ctx.logger } },
           drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir: homedir(),

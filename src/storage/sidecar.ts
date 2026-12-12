@@ -34,7 +34,7 @@ const hasEntry = (path: string): Promise<boolean> => lstat(path).then(() => true
  *   .state/dreams/<sha1(范围键)>.json         记忆梦境的开关和运行记录，每个范围一文件（另有 all、usage 两个键）
  *   .state/dream-marks/<sha1(范围键)>.json    记忆梦境的变化基线，每个范围一文件
  *   .state/activity/<sha1(进程 id)>.json      各进程里哪些工作目录有会话在跑，每个进程一文件
- *   .state/pending-holds/<sha1(身份)>.json    待处理的搁置表（暂不处理的读不出的文件），每项一文件
+ *   .state/pending-holds/<sha1(身份)>.json    待处理的搁置表（暂不处理的读不出的文件、确认过的密钥误报），每项一文件
  *   .state/recall-stats.json        整张表一个文件 { [id]: RecallStats }
  *
  * 写都是 tmp + rename 原子写，进程内经一条 Promise 链串行，轮到了再拿记忆根写锁（排队期间不占写锁）；读不加锁。

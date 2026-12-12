@@ -401,6 +401,10 @@ export const pendingCss = `
   font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; line-height: 1.5;
   color: var(--pm-text); white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* 误报确认框：后果一段正文字号，小字紧贴在下面 */
+.pm-misreport-text { display: flex; flex-direction: column; gap: 4px; }
+.pm-misreport-consequence { margin: 0; font-size: 13px; line-height: 1.6; color: var(--pm-text); }
+.pm-misreport-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-pending-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .pm-pending-option-label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--pm-text); }
 .pm-pending-input {
