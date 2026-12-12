@@ -274,6 +274,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
       case 'global-default': return (
         <GlobalDefaultCard item={item} {...props} onEdit={(memoryId) => { nav.update({ view: 'library', scope: { kind: 'global' }, memoryId }) }} />
       )
+      case 'dreams-draft': throw new Error('梦境稿还没有卡片，待处理页不列它')
     }
   }
 

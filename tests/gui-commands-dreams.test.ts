@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NoReviewList } from '../src/storage/no-review.ts'
-import { STATE_DIR } from '../src/storage/paths.ts'
+import { STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { sameScope } from '../src/scope.ts'
 import { basisOf, scanFingerprint, scopeKeyOf } from '../src/governance/changeset.ts'
 import type { DreamsEnd, ReviewReportItem } from '../src/governance/schema.ts'
@@ -14,7 +14,7 @@ import { applyChangeset } from '../src/tools/changeset.ts'
 import { mergePlan } from '../src/governance/changeset-plans.ts'
 import { tierConclusion, tierPlan } from '../src/governance/dreams-tiers.ts'
 import type { DreamsRunner } from '../src/gui/commands.ts'
-import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, healthViewSchema, pendingViewSchema, RETENTION_MS, type MemoryCommand, type ScopeOrAll } from '../src/gui/contract.ts'
+import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, healthViewSchema, pendingItemKey, pendingItemScopes, pendingViewSchema, RETENTION_MS, type MemoryCommand, type PendingItem, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { env, err, ok, root, seedPair, NOW } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
@@ -1245,5 +1245,191 @@ describe('整批撤销被挡', () => {
     const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
     expect(out).toMatchObject({ code: 'stale', undoBlock: { op, memoryId: 'mem_w', reason: 'changed' } })
     expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('用户之后又改过')
+  })
+})
+
+describe('待处理视图里的梦境稿卡', () => {
+  type DraftCard = Extract<PendingItem, { kind: 'dreams-draft' }>
+  const draftCards = async (e: ReturnType<typeof env>): Promise<DraftCard[]> =>
+    pendingViewSchema.parse(await e.readView('pending')).items.filter((i): i is DraftCard => i.kind === 'dreams-draft')
+  const recoveredOf = { kind: 'recovered', summary: '过去的一版', factTime: '2024-03', anchor: { sessionId: 's1', eventRange: [1, 1], sourceMode: 'user-explicit', at: NOW - 1000 }, expect: undefined }
+  const corroborateOf = (m: MemoryRecord) => ({ kind: 'corroborate' as const, memoryId: m.id, scopeKey: scopeKeyOf(m), fingerprint: scanFingerprint(m) })
+  async function seedGlobal(e: ReturnType<typeof env>) {
+    await e.store.create(record({ id: 'mem_g', name: '全局规范', summary: '提交信息用英文', content: '提交信息一律用英文。' }))
+    return (await e.store.get('mem_g', {}))!
+  }
+
+  it('四种稿各出一张卡：种类、稿的引用（带来源）、正文、目标原文、依据节选、运行和对话的时刻', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('c1'), draftItem('k1', corroborateOf(memory))])
+    await dreamsBatchWithProposal(e, 'pd_d', memory)
+    await dreamsBatchWithProposal(e, 'pd_v', memory, recoveredOf)
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const cards = await draftCards(e)
+    const of = (kind: string) => cards.find(c => c.draftKind === kind)
+    expect(cards.map(c => c.draftKind).sort()).toEqual(['corroborate', 'create', 'recovered', 'refine'])
+    expect(of('create')).toMatchObject({
+      level: 'advice', ref: { decisionId: 'pd_r', itemId: 'c1', source: 'review' }, name: '稿 c1', type: 'preference', summary: '提交信息用英文',
+      content: '用户希望提交信息用英文写。', provenance: 'inferred', runAt: NOW, conversationAt: NOW, scopes: [W], excerpts: [{ speaker: 'user', text: '以后提交信息用英文' }],
+    })
+    expect(of('create')!.target).toBeUndefined()
+    expect(of('corroborate')).toMatchObject({ ref: { itemId: 'k1', source: 'review' }, target: { memoryId: 'mem_w', scope: W, name: '包管理', original: '项目用 pnpm。' }, scopes: [W] })
+    expect(of('refine')).toMatchObject({
+      ref: { decisionId: 'pd_d', itemId: 'pd_d:drill:1', source: 'drill' }, name: '包管理', content: '项目用 pnpm。依据：CI 装得快。', reason: '对话里说过',
+      runAt: NOW, scopes: [W], target: { memoryId: 'mem_w', scope: W, name: '包管理', original: '项目用 pnpm。', type: memory.type },
+    })
+    expect(of('refine')!.conversationAt).toBeUndefined()
+    expect(of('recovered')).toMatchObject({ ref: { decisionId: 'pd_v', source: 'drill' }, summary: '过去的一版', target: { original: '项目用 pnpm。' } })
+  })
+
+  it('依据消息没记时刻的回看补记稿不带对话时刻；几条消息取最晚的那一刻', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const bare = draftItem('b1')
+    const spread = draftItem('s1')
+    await dreamsBatchWithDrafts(e, 'pd_r', [
+      { ...bare, draft: { ...bare.draft!, evidence: [{ seq: 1 }] } },
+      { ...spread, draft: { ...spread.draft!, evidence: [{ seq: 1, at: NOW - 5000 }, { seq: 2, at: NOW - 1000 }, { seq: 3 }] } },
+    ])
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const cards = await draftCards(e)
+    expect(cards.find(c => c.ref.itemId === 'b1')!.conversationAt).toBeUndefined()
+    expect(cards.find(c => c.ref.itemId === 's1')!.conversationAt).toBe(NOW - 1000)
+  })
+
+  it('不能处理的稿不出卡：处理过的、所在运行整次撤销过的、上一版写的没有 id 的下钻稿', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithDrafts(e, 'pd_r', [{ ...draftItem('done'), draftState: 'dismissed' }, draftItem('ok1')])
+    await dreamsBatchWithDrafts(e, 'pd_u', [draftItem('u1')])
+    await e.decisions.markBatchUndone('pd_u', NOW + 5)
+    await dreamsBatchWithProposal(e, 'pd_old', memory, { id: undefined, state: undefined })
+    ok(await e.run({ cmd: 'refresh-views' }))
+    expect((await draftCards(e)).map(c => c.ref)).toEqual([{ decisionId: 'pd_r', itemId: 'ok1', source: 'review' }])
+  })
+
+  it('稿同时归运行所在的范围和目标所在的范围：给全局记忆补出处、细化全局记忆的稿两个范围都有', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const global = await seedGlobal(e)
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('k1', corroborateOf(global))])
+    await dreamsBatchWithProposal(e, 'pd_d', global)
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const cards = await draftCards(e)
+    expect(cards.map(c => pendingItemScopes(c))).toEqual([[W, GLOBAL], [W, GLOBAL]])
+    expect(cards.find(c => c.draftKind === 'corroborate')!.target).toMatchObject({ memoryId: 'mem_g', scope: GLOBAL, name: '全局规范', original: '提交信息一律用英文。' })
+    expect(cards.find(c => c.draftKind === 'refine')!.target).toMatchObject({ scope: GLOBAL, original: '提交信息一律用英文。' })
+  })
+
+  it('运行报告和待处理用同一套展开：目标是全局记忆的下钻稿，报告里也带它现在的原文', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const global = await seedGlobal(e)
+    await dreamsBatchWithProposal(e, 'pd_d', global)
+    expect((await report(e)).runs[0]!.drill!.proposals[0]).toMatchObject({ original: '提交信息一律用英文。', type: global.type, isAdoptable: true })
+  })
+
+  it('稿的文字出视图前遮盖，和运行报告里是同一份', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const item = draftItem('s1')
+    await dreamsBatchWithDrafts(e, 'pd_s', [{ ...item, draft: { ...item.draft!, content: `令牌是 ${FAKE_SECRET.github}` } }])
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const [card] = await draftCards(e)
+    expect(JSON.stringify(card)).not.toContain(FAKE_SECRET.github)
+    expect(card!.content).toBe((await report(e)).runs[0]!.review!.items[0]!.draft!.content)
+  })
+
+  describe('下钻稿的目标在不在', () => {
+    it('目标那条的文件读不出：不算不在，只是没有名字和原文', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      const memory = await seedWorkspace(e)
+      await dreamsBatchWithProposal(e, 'pd_d', memory)
+      const dir = join(root, workspaceDirName(WS))
+      const [file] = (await readdir(dir)).filter(f => f.endsWith('.md'))
+      await writeFile(join(dir, file!), '---\nname: [\n---\n正文\n')
+      ok(await e.run({ cmd: 'refresh-views' }))
+      const [card] = await draftCards(e)
+      expect(card!.target).toEqual({ memoryId: 'mem_w', scope: W })
+      expect(card!.name).toBeUndefined()
+    })
+
+    it('目标那条已进最近删除：算不在了', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      const memory = await seedWorkspace(e)
+      await dreamsBatchWithProposal(e, 'pd_d', memory)
+      await e.store.softDelete(memory)
+      ok(await e.run({ cmd: 'refresh-views' }))
+      const [card] = await draftCards(e)
+      expect(card!.target).toMatchObject({ memoryId: 'mem_w', scope: W, isGone: true })
+    })
+
+    it('目标所在的范围读全了也找不到它：算不在了', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      await seedWorkspace(e)
+      const missing = record({ id: 'mem_x', name: '早没了', content: '已经没有这条。', scope: 'workspace', workspacePath: WS })
+      await dreamsBatchWithProposal(e, 'pd_d', missing)
+      ok(await e.run({ cmd: 'refresh-views' }))
+      const [card] = await draftCards(e)
+      expect(card!.target).toEqual({ memoryId: 'mem_x', scope: W, isGone: true })
+    })
+
+    it('目标在、还是当前的：不带不在的标记', async () => {
+      const e = env({ withDreams: true, workspacePath: WS })
+      const memory = await seedWorkspace(e)
+      await dreamsBatchWithProposal(e, 'pd_d', memory)
+      ok(await e.run({ cmd: 'refresh-views' }))
+      const [card] = await draftCards(e)
+      expect(card!.target!.isGone).toBeUndefined()
+    })
+  })
+
+  it('账本里下钻稿的正文带着密钥（旧数据或漏网）：视图里出来是打码的', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithProposal(e, 'pd_k', memory, { content: `项目用 pnpm。令牌是 ${FAKE_SECRET.github}` })
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const [card] = await draftCards(e)
+    expect(card!.content).toContain('项目用 pnpm。')
+    expect(card!.content).not.toContain(FAKE_SECRET.github)
+  })
+
+  it('梦境稿排在所有卡种的最后', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const [a, b] = await seedConflict(e)
+    await e.decisions.upsert({ memoryIds: [a.id, b.id], workspaces: [WS, WS], summary: '矛盾', fingerprint: 'h' }, NOW)
+    await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('c1')])
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const kinds = pendingViewSchema.parse(await e.readView('pending')).items.map(i => i.kind)
+    expect(kinds.at(-1)).toBe('dreams-draft')
+    expect(kinds.indexOf('conflict-horizontal')).toBeLessThan(kinds.indexOf('dreams-draft'))
+  })
+
+  it('同一批里回看补记的稿和下钻稿 id 相同也是两张卡；采纳一份后另一份还在，只少一张', async () => {
+    const e = env({ withDreams: true, workspacePath: WS })
+    const memory = await seedWorkspace(e)
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('x')])
+    await e.decisions.recordDrillReport('pd_a', {
+      drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [],
+      proposals: [{ id: 'x', state: 'open', memoryId: memory.id, gap: 'missing-basis', kind: 'refine', content: '项目用 pnpm 9。', excerpts: [], basis: basisOf(memory), expect: { content: memory.content } }],
+    })
+    ok(await e.run({ cmd: 'refresh-views' }))
+    const cards = await draftCards(e)
+    expect(cards).toHaveLength(2)
+    expect(new Set(cards.map(pendingItemKey)).size).toBe(2)
+    ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_a', itemId: 'x' }] }))
+    expect((await draftCards(e)).map(c => c.ref)).toEqual([{ decisionId: 'pd_a', itemId: 'x', source: 'drill' }])
+  })
+
+  it('稿被采纳、忽略后卡跟着消失；梦境运行完新交来的稿跟着出现', async () => {
+    let e!: ReturnType<typeof env>
+    const r = runnerOf([async () => { await dreamsBatchWithDrafts(e, 'pd_b', [draftItem('b1')]); return result('completed', { runId: 'pd_b', entryId: 'pd_b' }) }])
+    e = env({ withDreams: true, workspacePath: WS, dreamsRunner: () => r.runner })
+    await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1'), draftItem('a2')])
+    ok(await e.run({ cmd: 'refresh-views' }))
+    expect((await draftCards(e)).map(c => c.ref.itemId)).toEqual(['a1', 'a2'])
+    ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_a', itemId: 'a1' }] }))
+    expect((await draftCards(e)).map(c => c.ref.itemId)).toEqual(['a2'])
+    ok(await e.run({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_a', itemId: 'a2' }] }))
+    expect(await draftCards(e)).toEqual([])
+    ok(await e.run({ cmd: 'run-dreams', scope: W }))
+    expect((await draftCards(e)).map(c => c.ref.itemId)).toEqual(['b1'])
   })
 })

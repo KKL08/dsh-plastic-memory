@@ -37,7 +37,11 @@ function memoryIdsOf(item: PendingItem): string[] {
     case 'cross-duplicate': return item.memories.flatMap(m => (m === null ? [] : [m.id]))
     case 'premise-changed': return [item.decision?.id, item.premise?.id].filter((id): id is string => id !== undefined)
     case 'global-default': return [item.memory.id]
-    default: return []
+    case 'dreams-draft': return item.target === undefined ? [] : [item.target.memoryId]
+    case 'overflow':
+    case 'unreadable-file': return []
+    // 穷尽检查：新增卡种时这里编译不过，提醒补上
+    default: return item satisfies never
   }
 }
 
@@ -77,7 +81,8 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   }
 
   // 带「新」的排在组内最前（各组按级别分开画，整体稳定排序即可）
-  const viewItems = (pending.status === 'ready' ? pending.data.items.filter(item => isInScope(pendingItemScopes(item), scope)) : [])
+  // 梦境稿还没有卡片，先不列
+  const viewItems = (pending.status === 'ready' ? pending.data.items.filter(item => item.kind !== 'dreams-draft' && isInScope(pendingItemScopes(item), scope)) : [])
     .map(item => ({ item, isNew: isNew(item) }))
     .sort((a, b) => Number(b.isNew) - Number(a.isNew))
     .map(({ item }) => item)

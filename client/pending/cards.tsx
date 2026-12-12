@@ -285,6 +285,7 @@ export function titleOf(item: PendingItem, t: Translate, session: BorrowedSessio
     case 'cross-duplicate': return t('pending.crossDup.title')
     case 'important-pending': return t(heldTitleKey(item))
     case 'global-default': return t('pending.globalDefault.title', { n: formatNumber(item.projects.length) })
+    case 'dreams-draft': return t(`pending.draft.title.${item.draftKind}`)
   }
 }
 

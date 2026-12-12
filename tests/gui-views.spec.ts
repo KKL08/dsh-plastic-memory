@@ -98,7 +98,7 @@ describe('待处理视图', () => {
 
     const { pending } = await h.views()
     expect(pendingViewSchema.parse(pending)).toEqual(pending)
-    expect(pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'advice' && !FINDING_ITEM_KINDS.includes(k)))
+    expect(pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'advice' && k !== 'dreams-draft' && !FINDING_ITEM_KINDS.includes(k)))
     expect(pending.dot).toBe('red')
     const [secret, bad, h1, v1, p1, o1] = pending.items
     expect(secret.kind === 'secret' && secret.memory.id).toBe('mem_secret')
@@ -232,7 +232,7 @@ describe('待处理视图：体检关闭', () => {
     expect(off.pending.items.map(i => i.level)).toEqual(['must-fix', 'your-call', 'your-call'])
     expect(off.pending.dot).toBe('red')
     // 账本没动：打开体检后冲突、候选都回来
-    expect((await h.views()).pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'conflict-vertical' && k !== 'advice' && !FINDING_ITEM_KINDS.includes(k)))
+    expect((await h.views()).pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'conflict-vertical' && k !== 'advice' && k !== 'dreams-draft' && !FINDING_ITEM_KINDS.includes(k)))
   })
 
   it('没有密钥时按剩下的条目亮点：超限提醒、读不出的文件都亮琥珀', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isAwaitingDecision, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, pendingItemKey, pendingItemScopes, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
+import { dreamDraftKey, isAwaitingDecision, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, pendingItemKey, pendingItemScopes, type DreamDraftRef, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
 
 // 契约纯函数：条目属于哪些范围、条目身份。服务端判新增、客户端按范围筛选和算件数共用这一份。
 
@@ -14,6 +14,10 @@ function card(id: string, scope: Scope): MemoryCard {
     summary: '', content: 'x', tags: [], createdAt: 1, updatedAt: 1, lastConfirmedAt: 1, filePath: `/m/${id}.md`,
   }
 }
+
+const draft = (ref: DreamDraftRef, scopes: Scope[] = [APP]): PendingItem => ({
+  kind: 'dreams-draft', level: 'advice', ref, draftKind: 'create', runAt: 1, scopes, content: 'x', excerpts: [],
+})
 
 const horizontal = (left: MemoryCard | null, right: MemoryCard | null): PendingItem => ({
   kind: 'conflict-horizontal', level: 'your-call', decisionId: 'd1', firstSeenAt: 1, summary: 's', left, right,
@@ -56,6 +60,11 @@ describe('pendingItemScopes：条目属于哪些范围', () => {
     expect(pendingItemScopes(same)).toEqual([APP])
   })
 
+  it('梦境稿归运行所在的范围和目标所在的范围，重复的只算一次', () => {
+    expect(pendingItemScopes(draft({ decisionId: 'd', itemId: 'i', source: 'review' }, [APP, GLOBAL]))).toEqual([APP, GLOBAL])
+    expect(pendingItemScopes(draft({ decisionId: 'd', itemId: 'i', source: 'review' }, [APP, APP]))).toEqual([APP])
+  })
+
   it('项目记忆缺项目路径时定位不到层，不算进任何范围', () => {
     const { workspacePath: _dropped, ...noPath } = card('s', APP)
     expect(pendingItemScopes({ kind: 'secret', level: 'must-fix', memory: noPath })).toEqual([])
@@ -81,6 +90,18 @@ describe('pendingItemKey：条目身份', () => {
     const file = (filePath: string): PendingItem => ({ kind: 'unreadable-file', level: 'your-call', layer: APP, filePath, relativePath: 'x.md', error: 'bad' })
     expect(pendingItemKey(file('/m/x.md'))).not.toBe(pendingItemKey(file('/m/y.md')))
   })
+
+  it('梦境稿按批次、来源加稿的 id：同一批里回看补记的稿和下钻稿 id 相同也不撞，同一批的两份稿也不撞', () => {
+    const review = draft({ decisionId: 'pd_a', itemId: 'x', source: 'review' })
+    const drill = draft({ decisionId: 'pd_a', itemId: 'x', source: 'drill' })
+    expect(pendingItemKey(review)).not.toBe(pendingItemKey(drill))
+    expect(pendingItemKey(review)).not.toBe(pendingItemKey(draft({ decisionId: 'pd_a', itemId: 'y', source: 'review' })))
+    expect(pendingItemKey(review)).toBe(dreamDraftKey({ decisionId: 'pd_a', itemId: 'x', source: 'review' }))
+  })
+
+  it('稿的引用不写来源时按回看补记认', () => {
+    expect(dreamDraftKey({ decisionId: 'pd_a', itemId: 'x' })).toBe(dreamDraftKey({ decisionId: 'pd_a', itemId: 'x', source: 'review' }))
+  })
 })
 
 describe('三档归类与「算不算待处理」', () => {
@@ -99,7 +120,12 @@ describe('三档归类与「算不算待处理」', () => {
       'exception': 'advice',
       'global-default': 'advice',
       'advice': 'advice',
+      'dreams-draft': 'advice',
     })
+  })
+
+  it('梦境稿归建议关注，在卡种顺序里排最后', () => {
+    expect(PENDING_ITEM_KINDS.at(-1)).toBe('dreams-draft')
   })
 
   it('级别不是建议关注就算待处理：读不出的文件也算，漏记的变化、例外提示、全局默认、建议不算', () => {

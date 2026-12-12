@@ -154,11 +154,11 @@ export type PendingLevel = (typeof PENDING_LEVELS)[number]
 
 /**
  * 按级别排：同一级内的先后即视图里的先后。体检挂账的四种新发现：依据已变（premise-changed）、跨项目重复（cross-duplicate）归需处理，
- * 漏记的变化（missed-change）、例外提示（exception）归建议关注。
+ * 漏记的变化（missed-change）、例外提示（exception）归建议关注。记忆梦境交给用户的稿（dreams-draft）归建议关注、排在最后。
  */
 export const PENDING_ITEM_KINDS = [
   'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
-  'missed-change', 'exception', 'global-default', 'advice',
+  'missed-change', 'exception', 'global-default', 'advice', 'dreams-draft',
 ] as const
 export type PendingItemKind = (typeof PENDING_ITEM_KINDS)[number]
 
@@ -177,6 +177,7 @@ export const PENDING_LEVEL_OF_KIND = {
   'exception': 'advice',
   'global-default': 'advice',
   'advice': 'advice',
+  'dreams-draft': 'advice',
 } as const satisfies Record<PendingItemKind, PendingLevel>
 
 /**
@@ -336,6 +337,26 @@ export type BaselineLine = z.infer<typeof baselineLineSchema>
 /** 内容过长的上限（字）：同体检规则检查的口径，卡上「理由：」用它；服务端由测试核对两边一致。 */
 export const BLOAT_LIMIT_CHARS = 2000
 
+/** 报告里依据的一条消息（已遮盖、折成一行、截短）。 */
+const reportExcerptSchema = z.object({ sessionId: z.string(), seq: z.number(), speaker: z.string(), text: z.string() })
+export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
+
+/** 记忆梦境交给用户的一份稿：所在的批次条目、稿的 id，来源 review（缺省）或 drill，同 review-drafts。 */
+export const dreamDraftRefSchema = z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })
+export type DreamDraftRef = z.infer<typeof dreamDraftRefSchema>
+
+/**
+ * 一份梦境稿的身份：批次 id + 来源 + 稿的 id。同一批里回看补记的稿和下钻稿的 id 各自编号，可能相同，所以带上来源；
+ * 不写来源的按回看补记认（同 review-drafts）。待处理项的键和跳到某一份稿都用它，只在这里拼。
+ */
+export function dreamDraftKey(ref: DreamDraftRef): string {
+  return `draft:${ref.decisionId}|${ref.source ?? 'review'}:${ref.itemId}`
+}
+
+/** 待处理里梦境稿的种类：回看补记的 create 新建一条、corroborate 给一条补出处，下钻的 refine 补充一条、recovered 补回一个历史版本。 */
+export const DREAM_DRAFT_KINDS = ['create', 'corroborate', 'refine', 'recovered'] as const
+export type DreamDraftKind = (typeof DREAM_DRAFT_KINDS)[number]
+
 /** 待处理项。冲突、体检的四种新发现、提升候选、超限来自待决账本（带 decisionId）；密钥、读不出的文件与建议整理从预读数据派生，不入账本。
  *  冲突一方定位不到时为 null（账本悬空引用，裁决会报错）。 */
 export const pendingItemSchema = z.discriminatedUnion('kind', [
@@ -457,6 +478,29 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     proposal: dreamsProposalViewSchema.optional(),
     hasUnshownProposal: z.literal(true).optional(),
   }),
+  /**
+   * 记忆梦境交给用户的一份稿（展开见 gui/dream-drafts.ts）：此刻能采纳的才出，处理过的、所在运行整次撤销过的、上一版写的没有 id 的不出。
+   * ref 带来源，采纳、忽略、交给模型改时原样带回。文字（name、summary、content、target 的名字和原文）已遮盖，按纯文本显示：
+   * 回看补记的稿 name、type、summary、content 都是稿的；下钻稿 name 是目标那条的名字（读不到时缺省），content 是补上后的内容，
+   * summary 是稿带的摘要（补回的那一版必有，细化可缺省）。provenance：回看补记的稿模型给的来历（开放取值，stated 是用户说过）。
+   * reason：下钻稿模型写的理由。isGlobalCandidate：回看补记的稿建议放进全局。
+   * target：稿作用的那条记忆（补证、细化、补回；新建没有）：所在范围、名字、现在的正文和类型，读不到时只有 memoryId 和 scope。
+   * isGone：它已经不在了（所在范围读全了也找不到，或已进最近删除、被取代）；所在范围有文件读不出、找不到它时不带。
+   * related：新建稿关系判断里的那条已有记忆（relation 开放取值，conflict 是矛盾），名字读不到时缺省。
+   * runAt：这次运行收尾的时刻；conversationAt：回看补记的稿依据的消息里最晚的事件时刻，消息都没记时刻、下钻稿没有。
+   * scopes：运行所在的范围和目标所在的范围，去重，运行的在前。excerpts：依据节选（已遮盖）。
+   */
+  z.object({
+    kind: z.literal('dreams-draft'), level: levelOf('dreams-draft'), ref: dreamDraftRefSchema, draftKind: z.enum(DREAM_DRAFT_KINDS),
+    runAt: z.number(), conversationAt: z.number().optional(), scopes: z.array(scopeSchema).min(1),
+    name: z.string().optional(), type: z.string().optional(), summary: z.string().optional(), content: z.string(),
+    provenance: z.string().optional(), reason: z.string().optional(), isGlobalCandidate: z.literal(true).optional(),
+    target: z.object({
+      memoryId: z.string(), scope: scopeSchema, name: z.string().optional(), original: z.string().optional(), type: z.string().optional(), isGone: z.literal(true).optional(),
+    }).optional(),
+    related: z.object({ memoryId: z.string(), scope: scopeSchema, relation: z.string(), name: z.string().optional() }).optional(),
+    excerpts: z.array(reportExcerptSchema),
+  }),
   z.object({
     kind: z.literal('unreadable-file'), level: levelOf('unreadable-file'), layer: scopeSchema,
     filePath: z.string(), relativePath: z.string(),
@@ -480,13 +524,14 @@ export type PendingItem = z.infer<typeof pendingItemSchema>
 
 /**
  * 待处理项的身份（判新增、「全部」里去重）：账本来的按条目 id；密钥按作用域 + 记忆 id；读不出的文件按路径；
- * 建议整理按类型 + 排序后的记忆 id。服务端和客户端共用。
+ * 建议整理按类型 + 排序后的记忆 id；梦境稿按 dreamDraftKey（同一批次的几份稿批次 id 相同，不能只按条目 id）。服务端和客户端共用。
  */
 export function pendingItemKey(item: PendingItem): string {
   switch (item.kind) {
     case 'secret': return `secret:${item.memory.scope}:${item.memory.workspacePath ?? ''}:${item.memory.id}`
     case 'unreadable-file': return `unreadable-file:${item.filePath}`
     case 'advice': return `advice:${item.type}:${item.memories.map(m => m.id).sort().join(',')}`
+    case 'dreams-draft': return dreamDraftKey(item.ref)
     default: return `decision:${item.decisionId}`
   }
 }
@@ -494,7 +539,7 @@ export function pendingItemKey(item: PendingItem): string {
 /**
  * 待处理项属于哪些范围（全局或某个项目；「全部」包含一切，不在返回里），不重复，按出现先后。服务端和客户端共用：
  * 记忆类条目和基线冲突按记忆所在作用域；冲突按双方各自的作用域（全局和项目之间的属于两个范围）；超限按它的作用域
- * （没有项目的会话归全局）；读不出的文件按所在目录；建议整理按涉及记忆各自的作用域。定位不到作用域的记忆不算。
+ * （没有项目的会话归全局）；读不出的文件按所在目录；建议整理按涉及记忆各自的作用域；梦境稿按运行和目标所在的范围。定位不到作用域的记忆不算。
  */
 export function pendingItemScopes(item: PendingItem): Scope[] {
   const scopes = ((): Array<Scope | undefined> => {
@@ -503,7 +548,7 @@ export function pendingItemScopes(item: PendingItem): Scope[] {
     switch (item.kind) {
       case 'unreadable-file': return [item.layer]
       case 'global-default': return [{ kind: 'global' }]
-      case 'important-pending': return item.scopes
+      case 'important-pending': case 'dreams-draft': return item.scopes
       case 'overflow': return [item.workspacePath === undefined ? { kind: 'global' } : { kind: 'workspace', workspacePath: item.workspacePath }]
       case 'conflict-horizontal':
       case 'missed-change': return [item.left, item.right].map(m => m === null ? undefined : scopeOfMemory(m))
@@ -1336,10 +1381,6 @@ export const scopeDreamsSchema = z.object({
 })
 export type ScopeDreams = z.infer<typeof scopeDreamsSchema>
 
-/** 报告里依据的一条消息（已遮盖、折成一行、截短）。 */
-const reportExcerptSchema = z.object({ sessionId: z.string(), seq: z.number(), speaker: z.string(), text: z.string() })
-export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
-
 /**
  * 记忆梦境一次运行的报告（dreams-report 的结果，打开视图时现取）。各种类、状态、原因是开放取值，界面不认识的走通用文案。
  * - state：running 正在跑，finished 做完了，partial 中途停下（stopReason 是停下的原因），undone 已整批撤销（一条回执都不剩），unknown 读不出记录分不清。
@@ -1591,9 +1632,6 @@ const mergeRefSchema = z.object({ memoryId: z.string(), layer: targetScope, base
 /** 「整理所选」一次最多几条：记忆查看多选的上限，整理命令的条数上限也用它（暂定）。 */
 export const MAX_BATCH_EDIT = 20
 const draftRefSchema = z.object({ memoryId: z.string(), layer: targetScope })
-/** 记忆梦境交给用户的一份稿：所在的批次条目、稿的 id，来源 review（缺省）或 drill，同 review-drafts。 */
-const dreamDraftRefSchema = z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })
-export type DreamDraftRef = z.infer<typeof dreamDraftRefSchema>
 /** 用户对照过的改后稿（draft-edit 改稿后「应用」）：采纳时替换稿的正文，带摘要时连摘要。 */
 const revisedDraftSchema = z.object({ content: z.string().min(1), summary: z.string().optional() })
 export type RevisedDraft = z.infer<typeof revisedDraftSchema>
