@@ -8,7 +8,7 @@ import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
-import { titleControlsCss } from './TitleControls.tsx'
+import { scopeMenuCss } from './ScopeMenu.tsx'
 import { createNavStore, openMemoryPage, type NavStore } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
@@ -334,7 +334,7 @@ describe('「全部记忆总览」：自动体检菜单', () => {
   })
 
   it('菜单在里面滚动时给滚动条留好位置，内容不跟着左右挪', () => {
-    expect(titleControlsCss).toMatch(/\.pm-auto-menu\[role='menu'\] \{[^}]*overflow-y: auto;[^}]*scrollbar-gutter: stable/)
+    expect(scopeMenuCss).toMatch(/\.pm-auto-menu\[role='menu'\] \{[^}]*overflow-y: auto;[^}]*scrollbar-gutter: stable/)
   })
 
   describe('「单独设置的」一节里点「改回跟随」，焦点留在菜单里仍在的一项', () => {

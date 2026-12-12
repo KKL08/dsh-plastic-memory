@@ -11,7 +11,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { MemoryCard, MemoryCommand, NoSuggestion, PendingItem, ProposalAction, Suggestion } from '../../src/gui/contract.ts'
 import { interpret } from '../command/protocol.ts'
-import { causeText } from '../checkup/StatusBar.tsx'
+import { causeText } from '../checkup/cause.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'

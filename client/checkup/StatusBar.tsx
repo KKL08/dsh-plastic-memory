@@ -14,30 +14,25 @@
 import { isValidElement, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   checkupKey, isCoverageClear, sameScope, SCOPE_KEYS, uncheckedCount,
-  type CheckupCause, type CheckupResult, type CheckupView, type DreamsCoverage, type HealthView, type Scope,
+  type CheckupResult, type CheckupView, type DreamsCoverage, type HealthView, type Scope,
 } from '../../src/gui/contract.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { allScopesSub, scopeLabel, type MemoryView, type NavStore, type NewItemJump, type PageScope } from '../nav.ts'
+import { allScopesSub, type MemoryView, type NavStore, type NewItemJump, type PageScope } from '../nav.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { useHeightTransition, withRollingNumber } from '../ui/motion.tsx'
 import { StatusMarker, type MarkerKind } from '../ui/StatusMarker.tsx'
 import { coverageParts } from './coverage.ts'
-import { DREAMS_ALERT_STATES, hasMemories, isDreamsScope, isDreamsUnreadable, offDefaultScopes } from './dreams-duty.ts'
+import { DREAMS_ALERT_STATES, isDreamsScope } from './dreams-duty.ts'
 import { isDreamsHolding, type CheckupRuns, type RunFailure } from './runs.ts'
 import { checkupResults, isResultSeen, markSeen, type Seen, type SeenMark } from './seen.ts'
-import { frequencyText } from './TitleControls.tsx'
+import { causeText } from './cause.ts'
+import { autoSummary } from './frequency.ts'
+import { scoreOf } from './score.ts'
 
 type ScopeHealth = HealthView['layers'][number]
 type ScopeEntry = CheckupView['scopes'][number]
-
-/** 分数能不能写：有密钥不打分；从没体检过也不写，只有规则检查的分数会让人误以为体检过了。 */
-export function scoreOf(health: ScopeHealth | undefined): number | 'secret' | undefined {
-  if (health === undefined) return undefined
-  if (health.gate.secret || health.score === null) return 'secret'
-  return health.lastCheckupAt === null ? undefined : health.score
-}
 
 const TIER_MARKER = { green: 'ok', amber: 'pending', red: 'error' } as const satisfies Record<ScopeHealth['tier'], MarkerKind>
 
@@ -59,36 +54,6 @@ const ISSUE_LABEL: Readonly<Record<string, LocaleKey>> = {
   unclear: 'checkup.status.issue.unclear',
   stale: 'checkup.status.issue.stale',
 }
-
-/** 宿主错误码 → 原因（模型用不了的六个码见 gui/contract.ts 的 MODEL_UNAVAILABLE_HOST_CODES，其余是宿主模型调用的稳定错误码）。 */
-export const HOST_CODE_CAUSE: Readonly<Record<string, LocaleKey>> = {
-  ACCOUNT_SIGN_IN_REQUIRED: 'checkup.cause.signIn',
-  ACCOUNT_TOKEN_INVALID: 'checkup.cause.tokenInvalid',
-  MISSING_CREDENTIAL: 'checkup.cause.missingCredential',
-  INVALID_CREDENTIAL: 'checkup.cause.invalidCredential',
-  AUTH: 'checkup.cause.auth',
-  NO_ADAPTER: 'checkup.cause.noAdapter',
-  QUOTA: 'checkup.cause.quota',
-  RATE_LIMIT: 'checkup.cause.rateLimit',
-  TIMEOUT: 'checkup.cause.timeout',
-  TRANSPORT: 'checkup.cause.transport',
-  SERVER: 'checkup.cause.server',
-  CONTEXT_WINDOW_EXCEEDED: 'checkup.cause.contextWindow',
-}
-const CAUSE_KIND = {
-  'no-default-model': 'checkup.cause.noDefaultModel',
-  'model-error': 'checkup.cause.modelError',
-  'unparseable': 'checkup.cause.unparseable',
-  'error': 'checkup.cause.error',
-} as const satisfies Record<CheckupCause['kind'], LocaleKey>
-
-/** 原因按插件自己的 code、宿主错误码、再按 kind 写成界面文案；宿主原话（message）不进正文，由调用方放进悬停提示。 */
-export function causeText(cause: CheckupCause, t: Translate): string {
-  if (cause.code === 'selection-unreadable') return t('checkup.cause.selectionUnreadable')
-  const byCode = cause.hostCode === undefined ? undefined : HOST_CODE_CAUSE[cause.hostCode]
-  return t(byCode ?? CAUSE_KIND[cause.kind])
-}
-
 
 /** 扣分保留一位小数（不足 0.1 的写 0.1，免得列出来却写 0）。 */
 function formatPoints(points: number): string {
@@ -283,39 +248,6 @@ function AllHeadline({ needs, pendingState }: { needs: ReadonlyArray<{ scope: Sc
       {joined([...busy.map((n, i) => (i === 0 ? phrase(n) : <span className="pm-status-soft">{phrase(n)}</span>)), ...(incomplete === null ? [] : [incomplete])])}
     </p>
   )
-}
-
-/** 「全部」末尾按名字列的上限：超过只报个数。 */
-const NAMED_LIMIT = 3
-
-/**
- * 「全部」第二行末尾的自动体检概况（一段或几段）：默认频率，单独设置的、开了梦境的范围各自 3 个以内写名字，超过写个数；
- * 全是仅手动且没有这两类时不写；所有范围都开了梦境时只写一句。两类的口径见 dreams-duty.ts（有记忆的范围）。
- */
-function autoSummary(view: CheckupView, t: Translate): string[] {
-  if (isDreamsUnreadable(view)) return [t('checkup.status.dreams.unreadable')]
-  const { own, dreams } = offDefaultScopes(view)
-  const listed = view.scopes.filter(hasMemories)
-  if (dreams.length > 0 && dreams.length === listed.length) {
-    return [t(listed.every(s => s.scope.kind === 'global') ? 'checkup.status.all.dreamsGlobal' : 'checkup.status.all.dreamsEverywhere')]
-  }
-  const frequency = view.defaultFrequency
-  const names = (list: typeof own) => list.map(s => scopeLabel(s.scope, t)).join(t('checkup.status.listSep'))
-  const hasGlobal = (list: typeof own) => list.some(s => s.scope.kind === 'global')
-  const parts: string[] = []
-  if (own.length > 0 && own.length <= NAMED_LIMIT) {
-    parts.push(frequency === 'manual'
-      ? t('checkup.status.all.manualOwn', { names: names(own) })
-      : t('checkup.status.all.autoOwn', { frequency: frequencyText(frequency, t), names: names(own) }))
-  } else if (own.length > 0 || dreams.length > 0) {
-    parts.push(frequency === 'manual' ? t('checkup.status.all.manualBare') : t('checkup.status.all.autoBare', { frequency: frequencyText(frequency, t) }))
-    if (own.length > 0) parts.push(t(hasGlobal(own) ? 'checkup.status.all.ownCountScopes' : 'checkup.status.all.ownCount', { n: formatNumber(own.length) }))
-  } else if (frequency !== 'manual') {
-    parts.push(t('checkup.status.all.auto', { frequency: frequencyText(frequency, t) }))
-  }
-  if (dreams.length > 0 && dreams.length <= NAMED_LIMIT) parts.push(t('checkup.status.all.dreams', { names: names(dreams) }))
-  else if (dreams.length > 0) parts.push(t(hasGlobal(dreams) ? 'checkup.status.all.dreamsCountScopes' : 'checkup.status.all.dreamsCount', { n: formatNumber(dreams.length) }))
-  return parts
 }
 
 const DREAMS_STATUS_KEY = {

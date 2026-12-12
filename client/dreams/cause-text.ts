@@ -1,5 +1,5 @@
 import type { DreamsCause } from '../../src/gui/contract.ts'
-import { HOST_CODE_CAUSE } from '../checkup/StatusBar.tsx'
+import { HOST_CODE_CAUSE } from '../checkup/cause.ts'
 import type { Translate } from '../i18n.tsx'
 
 /**

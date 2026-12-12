@@ -1,6 +1,6 @@
 /**
  * 记忆梦境视图顶部：控件行（记忆梦境菜单，回看补记收在里面；立即运行）和状态块。
- * - 菜单同自动体检菜单（TitleControls 的 ScopeMenu）：项目和全局记忆第一项「跟随默认（开 / 关）」，总览列出单独设置了的范围、能改回跟随。
+ * - 菜单同自动体检菜单（ScopeMenu）：项目和全局记忆第一项「跟随默认（开 / 关）」，总览列出单独设置了的范围、能改回跟随。
  *   选了立即发 set-dreams / set-session-review，服务端重写体检视图后各窗口一起变；没存上、连接断了结果不明时按钮旁各写一句，值仍按视图。
  *   回看补记只在项目和总览上；梦境有效值关着时照样能设，节里写明梦境打开后才回看。项目里这一节末尾是「选择读哪些会话」，打开 ReviewSessions 弹层。
  * - 立即运行只在项目和全局、梦境没关时有（关着时不给）；体检在配置文件里关了置灰。有会话在跑时服务端不运行、回 sessions-running，
@@ -19,7 +19,7 @@ import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { baseName, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
-import { MenuOption, OwnList, ScopeMenu } from '../checkup/TitleControls.tsx'
+import { MenuOption, OwnList, ScopeMenu } from '../checkup/ScopeMenu.tsx'
 import { Button } from '../ui/Button.tsx'
 import { isCapped, type DreamsSetting } from './report.ts'
 import { dreamsCauseText } from './cause-text.ts'

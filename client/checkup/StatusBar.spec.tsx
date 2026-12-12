@@ -14,7 +14,8 @@ import { gatewayViaChannel, gatewayViaCommand, memory, NOW, PING_OK, renderInShe
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { FLASH_MS } from '../library/shared.tsx'
 import { useCheckupRuns } from './runs.ts'
-import { StatusBar, causeText } from './StatusBar.tsx'
+import { causeText } from './cause.ts'
+import { StatusBar } from './StatusBar.tsx'
 import { StatusCard, summarize } from '../settings/StatusCard.tsx'
 import { coverageParts } from './coverage.ts'
 
