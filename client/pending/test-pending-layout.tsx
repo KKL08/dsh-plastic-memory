@@ -62,7 +62,7 @@ const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: 
 /** 卡底按钮行（不含原位确认）里的按钮名。 */
 const rowOf = (card: HTMLElement) => [...card.querySelectorAll('.pm-unified-actions > button')].map(b => b.textContent)
 /** 卡上除了右上角的叉和信息行的打开文件图标以外的按钮。 */
-const actionButtons = (card: HTMLElement) => within(card).getAllByRole('button').filter(b => !b.classList.contains('pm-open-file') && b.textContent !== '不再提醒').map(b => b.textContent)
+const actionButtons = (card: HTMLElement) => within(card).getAllByRole('button').filter(b => !b.classList.contains('pm-open-file') && !b.classList.contains('pm-dismiss')).map(b => b.textContent)
 const directOf = () => within(screen.getByRole('group', { name: '直接处理' })).getAllByRole('button').map(b => b.textContent)
 const commonsOf = () => within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)
 const click = async (name: string | RegExp, scope: HTMLElement = document.body) => { await act(async () => { fireEvent.click(within(scope).getByRole('button', { name })) }) }
@@ -74,7 +74,7 @@ describe('统一排法：两条对照的卡面', () => {
     ['内容重复', pair],
     ['漏记了一次变化', missed],
     [horizontal.summary, conflict({ suggestion: keepA })],
-  ] as const)('%s：A、B 两栏各一张描边卡，栏头是字母，栏里除了打开文件的图标没有别的按钮', (title, item) => {
+  ] as const)('%s：A、B 两栏，栏头是字母，栏里除了打开文件的图标没有别的按钮', (title, item) => {
     setup([item])
     const card = cardOf(title)
     for (const side of ['A', 'B'] as const) {
@@ -135,22 +135,22 @@ describe('统一排法：两条对照的卡面', () => {
 
 describe('统一排法：卡底只有两个按钮', () => {
   it.each([
-    ['横向冲突（有建议）', horizontal.summary, conflict({ suggestion: keepA }), {}, ['按建议处理', '其他处理']],
-    ['横向冲突（没建议、能生成）', horizontal.summary, conflict({ noSuggestion: { code: 'not-generated' } }), MODEL, ['给出建议', '其他处理']],
+    ['横向冲突（有建议）', horizontal.summary, conflict({ suggestion: keepA }), {}, ['其他处理', '按建议处理']],
+    ['横向冲突（没建议、能生成）', horizontal.summary, conflict({ noSuggestion: { code: 'not-generated' } }), MODEL, ['其他处理', '给出建议']],
     ['横向冲突（没建议、不能生成）', horizontal.summary, conflict({ left: mem('a', { hasSecret: true }), noSuggestion: { code: 'has-secret' } }), {}, ['其他处理']],
-    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), {}, ['按建议处理', '其他处理']],
-    ['重要、等你定', '重要记忆有变化，等你定', held, {}, ['按建议处理', '其他处理']],
-    ['漏记的变化', '漏记了一次变化', missed, {}, ['按建议处理', '其他处理']],
-    ['跨项目重复', '几个项目各记了同一件事', crossDup, {}, ['按建议处理', '其他处理']],
-    ['提升候选', '这条适合所有项目', promote, {}, ['按建议处理', '其他处理']],
-    ['两条重复', '内容重复', pair, {}, ['按建议处理', '其他处理']],
-    ['和指令文件重复', '和指令文件重复', baselineDup, {}, ['按建议处理', '其他处理']],
-    ['已过有效期', '已过有效期', expired, {}, ['按建议处理', '其他处理']],
-    ['很久没确认', '很久没确认', stale, {}, ['按建议处理', '其他处理']],
-    ['内容过长', '内容过长', bloat, {}, ['按建议处理', '其他处理']],
-    ['表述不清', '表述不清', unclear, {}, ['按建议处理', '其他处理']],
-    ['放错层（项目→全局）', '放错层', toGlobal, {}, ['按建议处理', '其他处理']],
-    ['放错层（全局→项目）', '放错层', toProject, {}, ['按建议处理', '其他处理']],
+    ['垂直冲突', '包管理器和指令文件矛盾', vertical(), {}, ['其他处理', '按建议处理']],
+    ['重要、等你定', '重要记忆有变化，等你定', held, {}, ['其他处理', '按建议处理']],
+    ['漏记的变化', '漏记了一次变化', missed, {}, ['其他处理', '按建议处理']],
+    ['跨项目重复', '几个项目各记了同一件事', crossDup, {}, ['其他处理', '按建议处理']],
+    ['提升候选', '这条适合所有项目', promote, {}, ['其他处理', '按建议处理']],
+    ['两条重复', '内容重复', pair, {}, ['其他处理', '按建议处理']],
+    ['和指令文件重复', '和指令文件重复', baselineDup, {}, ['其他处理', '按建议处理']],
+    ['已过有效期', '已过有效期', expired, {}, ['其他处理', '按建议处理']],
+    ['很久没确认', '很久没确认', stale, {}, ['其他处理', '按建议处理']],
+    ['内容过长', '内容过长', bloat, {}, ['其他处理', '按建议处理']],
+    ['表述不清', '表述不清', unclear, {}, ['其他处理', '按建议处理']],
+    ['放错层（项目→全局）', '放错层', toGlobal, {}, ['其他处理', '按建议处理']],
+    ['放错层（全局→项目）', '放错层', toProject, {}, ['其他处理', '按建议处理']],
   ] as const)('%s', (_label, title, item, init: FakeGatewayInit, buttons) => {
     setup([item], init)
     const card = cardOf(title)
@@ -175,7 +175,7 @@ describe('保持原样的卡：不套统一的按钮行', () => {
     ['读不出的文件', unreadable],
     ['全局默认', globalDefault],
     ['指向的旧记忆已不在', orphan],
-  ] as const)('%s：卡上没有「按建议处理」「其他处理」', (_label, item) => {
+  ] as const)('%s：卡上没有「其他处理」「按建议处理」', (_label, item) => {
     setup([item as PendingItem])
     const card = screen.getByRole('article')
     expect(card.querySelector('.pm-unified-actions')).toBeNull()
@@ -190,7 +190,7 @@ describe('统一排法：「其他处理」的输入区', () => {
     ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '想怎么处理这条？', ['都保留，不算冲突'], ['改写这条记忆', '限定适用范围']],
     ['重要、等你定', '重要记忆有变化，等你定', held, '想怎么处理这两条？', ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'], ['两者融合', '分情形合成一条']],
     ['漏记的变化', '漏记了一次变化', missed, '想怎么处理这两条？', ['都保留，不算冲突', '改留「port-8100」作当前'], ['合成一条']],
-    ['提升候选', '这条适合所有项目', promote, '想怎么处理这条？', ['留在本项目'], ['去掉项目名']],
+    ['提升候选', '这条适合所有项目', promote, '想怎么处理这条？', [], ['去掉项目名']],
     ['两条重复', '内容重复', pair, '想怎么处理这两条？', ['删除 A', '删除 B'], []],
     ['和指令文件重复', '和指令文件重复', baselineDup, '想怎么处理这条？', ['保留，不再提醒'], ['只留差异']],
     ['已过有效期', '已过有效期', expired, '想怎么处理这条？', ['保留，不再提醒'], ['改成现在的做法']],
@@ -203,7 +203,9 @@ describe('统一排法：「其他处理」的输入区', () => {
     await click('其他处理', cardOf(title))
     const box = screen.getByRole('textbox', { name: ask })
     expect(box).toHaveAttribute('placeholder', '写下你的要求')
-    expect(directOf()).toEqual(direct)
+    // 一项都没有时不出「直接处理」那一块（提升候选的「留在本项目」在右上角的叉上）
+    if (direct.length === 0) expect(screen.queryByRole('group', { name: '直接处理' })).toBeNull()
+    else expect(directOf()).toEqual(direct)
     expect(screen.queryByRole('group', { name: '常用要求' }) ? commonsOf() : []).toEqual(requests)
     expect(screen.getByRole('button', { name: '交给模型整理' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByText('先写要求，或从常用处理里选一个')).toBeNull()
@@ -221,17 +223,26 @@ describe('统一排法：「其他处理」的输入区', () => {
   })
 
   it.each([
-    ['跨项目', '几个项目各记了同一件事', crossDup, {}, ['留在各自项目', '提升 web 里的这条'], '这几条在不同项目里，不能交给模型一起处理。'],
+    ['跨项目', '几个项目各记了同一件事', crossDup, {}, ['提升 web 里的这条'], '这几条在不同项目里，不能交给模型一起处理。'],
     ['含密钥', horizontal.summary, conflict({ left: mem('a', { hasSecret: true }), suggestion: keepA }), {}, ['保留 B', '新的替换旧的', '都保留，不算冲突'], 'A 里有密钥，不会发给模型。'],
-    ['模型不可用', '这条适合所有项目', promote, { model: null }, ['留在本项目'], '拿不到当前会话的模型。'],
   ] as const)('不能交给模型（%s）：没有要求框，只有「直接处理」一排和一句原因', async (_label, title, item, init: FakeGatewayInit, direct, note) => {
-    const { gateway } = setup([item], init)
-    // 模型状态只在问过之后才知道：拿不到模型的用例先让会话问一次
-    if (init.model === null) askModelOnce(gateway)
+    setup([item], init)
     await click('其他处理', cardOf(title))
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(directOf()).toEqual(direct)
     expect(within(screen.getByRole('group', { name: '直接处理' }).closest('.pm-edit')!).getByText(note)).toBeInTheDocument()
+  })
+
+  it('不能交给模型（模型不可用）、也没有直接处理的提升候选：「其他处理」里只有一句原因和「取消」', async () => {
+    const { gateway } = setup([promote], { model: null })
+    // 模型状态只在问过之后才知道：先让会话问一次
+    askModelOnce(gateway)
+    await click('其他处理', cardOf('这条适合所有项目'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByRole('group', { name: '直接处理' })).toBeNull()
+    const panel = document.querySelector('.pm-edit') as HTMLElement
+    expect(within(panel).getByText('拿不到当前会话的模型。')).toBeInTheDocument()
+    expect(within(panel).getAllByRole('button').map(b => b.textContent)).toEqual(['取消'])
   })
 })
 
@@ -248,8 +259,7 @@ describe('统一排法：直接处理当场执行，不经过模型', () => {
   it.each([
     ['漏记的变化：都保留，不算冲突', '漏记了一次变化', missed, '都保留，不算冲突', [{ cmd: 'resolve', decisionId: 'd-m', verdict: 'not-conflict' }]],
     ['漏记的变化：改留另一条作当前', '漏记了一次变化', missed, '改留「port-8100」作当前', [{ cmd: 'resolve', decisionId: 'd-m', verdict: 'as-versions', current: 'old' }]],
-    ['跨项目重复：留在各自项目', '几个项目各记了同一件事', crossDup, '留在各自项目', [{ cmd: 'resolve', decisionId: 'd-x', verdict: 'dismiss' }]],
-    ['提升候选：留在本项目', '这条适合所有项目', promote, '留在本项目', [{ cmd: 'keep-local', decisionId: 'd-p' }]],
+    ['跨项目重复：提升另一条', '几个项目各记了同一件事', crossDup, '提升 web 里的这条', [{ cmd: 'promote-memory', memoryId: 'x2', layer: { kind: 'workspace', workspacePath: '/w/web' } }]],
   ] as const)('%s', async (_label, title, item, button, sent) => {
     const { commands } = setup([item])
     await click('其他处理', cardOf(title))
@@ -370,7 +380,6 @@ describe('统一排法：理由', () => {
   })
 
   it.each([
-    ['两条重复', '内容重复', advice('redundancy', [mem('r1'), mem('r2')]), '理由：这两条说的是同一件事，内容有重叠。'],
     ['和指令文件重复', '和指令文件重复', advice('redundancy', [mem('rb')]), '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'],
     ['表述不清', '表述不清', advice('unclear', [mem('u1')]), '理由：换一个没有上下文的新对话，agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'],
     ['放错层（项目→全局）', '放错层', advice('misplaced', [mem('mg')]), '理由：它看起来对所有项目都适用，现在只放在 app 里。'],
@@ -378,6 +387,17 @@ describe('统一排法：理由', () => {
   ] as const)('%s的说明缺失（旧视图、旧缓存）：用按类型写的固定句', (_label, title, item, why) => {
     setup([item])
     expect(whyOf(cardOf(title))).toBe(why)
+  })
+
+  it.each([
+    ['提升候选', '这条适合所有项目', promote],
+    ['已过有效期（没写到哪天）', '已过有效期', advice('expired', [mem('e3')])],
+    ['两条重复（视图没带说明）', '内容重复', advice('redundancy', [mem('r1'), mem('r2')])],
+    ['两条重复（说明是空白）', '内容重复', advice('redundancy', [mem('r1'), mem('r2')], { reason: '  ' })],
+    ['跨项目重复', '几个项目各记了同一件事', crossDup],
+  ] as const)('%s：没有标题之外的信息，建议块只有「建议」一行，不出「理由」', (_label, title, item) => {
+    setup([item])
+    expect([...cardOf(title).querySelectorAll('.pm-suggestion .pm-plan-sec')].map(sec => sec.textContent?.split('：')[0])).toEqual(['建议'])
   })
 
   it.each([
@@ -402,10 +422,9 @@ describe('统一排法：理由', () => {
     expect(screen.getByText('Last confirmed Jun 1.')).toBeInTheDocument()
   })
 
-  it('跨项目重复：理由是固定一句，不再是体检摘要', () => {
+  it('跨项目重复：卡上不显示体检摘要', () => {
     setup([crossDup])
     const card = cardOf('几个项目各记了同一件事')
-    expect(whyOf(card)).toBe('理由：2 个项目各记了一条，说的是同一件事。')
     expect(within(card).queryByText(/两个项目都写了用 vitest/)).toBeNull()
   })
 
@@ -639,7 +658,7 @@ describe('统一排法：「直接处理」只放当场执行的，带模板的�
     ['重要、等你定', '重要记忆有变化，等你定', held],
     ['漏记的变化', '漏记了一次变化', missed],
     ['跨项目重复', '几个项目各记了同一件事', crossDup],
-    ['提升候选', '这条适合所有项目', promote],
+    // 提升候选没有直接处理（「留在本项目」在右上角的叉上），不在这张表里
     ['两条重复', '内容重复', pair],
     ['和指令文件重复', '和指令文件重复', baselineDup],
     ['已过有效期', '已过有效期', expired],
@@ -813,7 +832,6 @@ describe('统一排法：说明是空字符串时用固定说法', () => {
     ['放错层（项目→全局）', '放错层', advice('misplaced', [mem('mg')], { reason: '  ' }), '它看起来对所有项目都适用'],
     ['放错层（全局→项目）', '放错层', advice('misplaced', [mem('mp', { scope: 'global', workspacePath: undefined, filePath: '/m/global/mp.md' })], { reason: '' }), '它看起来只和某个项目有关'],
     ['和指令文件重复', '和指令文件重复', advice('redundancy', [mem('rb')], { reason: '', baseline: { file: 'AGENTS.md', text: '用 pnpm 装依赖', path: '/w/app/AGENTS.md' } }), '指令文件（AGENTS.md 等）里已经写了同样的内容'],
-    ['两条重复', '内容重复', advice('redundancy', [mem('r1'), mem('r2')], { reason: '' }), '这两条说的是同一件事'],
   ] as const)('%s', (_label, title, item, fallback) => {
     setup([item])
     expect(within(cardOf(title)).getByText(new RegExp(fallback))).toBeInTheDocument()
@@ -831,8 +849,8 @@ describe('统一排法：删除后的保留天数取待处理视图带的保留�
   const DAY_CARDS = [
     ['横向冲突', horizontal.summary, conflict({ suggestion: keepA }), '「mock-db-in-tests」进最近删除，7 天内可恢复。', '“mock-db-in-tests” moves to Recently deleted and can be restored for 1 day.'],
     ['垂直冲突', '包管理器和指令文件矛盾', vertical(), '这条记忆进最近删除，7 天内可恢复。', 'This memory moves to Recently deleted and can be restored for 1 day.'],
-    ['已过有效期', '已过有效期', expired, '删除这条。删掉的 7 天内可在「最近删除」恢复。', 'Delete it. You can restore it from Recently deleted for 1 day.'],
-    ['和指令文件重复', '和指令文件重复', baselineDup, '删除这条。删掉的 7 天内可在「最近删除」恢复。', 'Delete it. You can restore it from Recently deleted for 1 day.'],
+    ['已过有效期', '已过有效期', expired, '删掉的 7 天内可在「最近删除」恢复。', 'You can restore it from Recently deleted for 1 day.'],
+    ['和指令文件重复', '和指令文件重复', baselineDup, '删掉的 7 天内可在「最近删除」恢复。', 'You can restore it from Recently deleted for 1 day.'],
   ] as const
   const pendingWith = (item: PendingItem, days: number) => ({ ...view(item), retentionMs: days * DAY })
 
@@ -935,16 +953,15 @@ describe('统一排法：长名称折行，不撑出卡片', () => {
   })
 })
 
-describe('统一排法：直接处理点下去后输入区收起', () => {
-  it('提升候选：「留在本项目」要先确认跨项目时，输入区收起，只留确认', async () => {
+describe('统一排法：右上角的「暂不处理」要先确认跨项目时', () => {
+  it('提升候选：「暂不处理」（留在本项目）回跨项目时，卡上出确认，输入区不打开', async () => {
     const other: PendingItem = { ...promote, memory: mem('p2', { workspacePath: '/w/blog', filePath: '/m/blog/p2.md' }) } as PendingItem
     const respond = (command: MemoryCommand): MemoryCommandResult => ('allowCrossWorkspace' in command && command.allowCrossWorkspace === true
       ? { ok: true, cmd: command.cmd }
       : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'p2', workspacePath: '/w/blog' }] })
     setup([other], { ...MODEL, respond })
     const title = 'blog 里的这条适合所有项目'
-    await click('其他处理', cardOf(title))
-    await click('留在本项目', screen.getByRole('group', { name: '直接处理' }))
+    await click('暂不处理', cardOf(title))
     expect(await screen.findByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(within(cardOf(title)).queryByRole('group', { name: '直接处理' })).toBeNull()
     expect(within(cardOf(title)).queryByRole('textbox')).toBeNull()

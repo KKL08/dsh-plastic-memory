@@ -20,9 +20,9 @@ import { FlashRow, useTypeLabel, ViewMessage } from '../library/shared.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
 import { Arrival, useArrivals } from '../ui/motion.tsx'
-import { StatusMarker, type MarkerKind } from '../ui/StatusMarker.tsx'
+import { StatusMarker, TIER_MARKER, TierLevel } from '../ui/StatusMarker.tsx'
 import {
-  AdviceCard, HorizontalCard, isPartialOutcome, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, VerticalCard, type Outcome,
+  AdviceCard, HorizontalCard, isPartialOutcome, ItemBusy, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, VerticalCard, type Outcome,
 } from './cards.tsx'
 import { CrossDuplicateCard, ExceptionCard, MissedChangeCard, PremiseCard } from './findings.tsx'
 import { GlobalDefaultCard } from './global-default.tsx'
@@ -47,14 +47,17 @@ interface Refused { key: string; index: number; title: string; level: PendingLev
 
 /** 三档的档名、档名后的小字、图标。 */
 const TIER = {
-  'must-fix': { label: 'pending.tier.must-fix', note: 'pending.tier.must-fix.note', marker: 'secret' },
-  'your-call': { label: 'pending.tier.your-call', note: 'pending.tier.your-call.note', marker: 'pending' },
-  'advice': { label: 'pending.tier.advice', note: 'pending.tier.advice.note', marker: 'notice' },
-} as const satisfies Record<PendingLevel, { label: LocaleKey; note: LocaleKey; marker: MarkerKind }>
+  'must-fix': { label: 'pending.tier.must-fix', note: 'pending.tier.must-fix.note' },
+  'your-call': { label: 'pending.tier.your-call', note: 'pending.tier.your-call.note' },
+  'advice': { label: 'pending.tier.advice', note: 'pending.tier.advice.note' },
+} as const satisfies Record<PendingLevel, { label: LocaleKey; note: LocaleKey }>
 
-/** 一行：待处理项的卡，或原位的结果卡、没有生效的说明。isItem 的行才算进组标题的条数；isNew 的行带「新」。 */
-/** endFlash：这一行闪完时只结束让它闪的那几个来源，不动别的来源正在闪的卡。 */
-interface Row { key: string; node: ReactElement; level: PendingLevel; isItem: boolean; isNew?: boolean; flashing?: boolean; endFlash?: () => void }
+/**
+ * 一行：待处理项的卡，或原位的结果卡、没有生效的说明。isItem 的行才算进组标题的条数；isNew 的行带「新」。
+ * 卡和结果卡各是一张独立的卡片（底、圆角、边缘画在行上）；isPlain 的行（没有生效的说明）只是一句话，不画卡片。
+ * endFlash：这一行闪完时只结束让它闪的那几个来源，不动别的来源正在闪的卡。
+ */
+interface Row { key: string; node: ReactElement; level: PendingLevel; isItem: boolean; isPlain?: boolean; isNew?: boolean; flashing?: boolean; endFlash?: () => void }
 
 /** 一张卡此刻闪不闪：flashing 为真时闪一次，闪完调 end（只结束让它闪的那几个来源）。 */
 export interface RowFlash { flashing: boolean; end: () => void }
@@ -179,14 +182,14 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
       flashing: flash.flashing,
       endFlash: flash.end,
       node: (
-        <ItemSending.Provider value={onSending}>
+        <ItemSending.Provider value={onSending}><ItemBusy.Provider value={sending.has(key)}>
           <ItemIsNew.Provider value={isNewRow}>
             <ItemScopeNames.Provider value={scopeNames(item)}><BatchSuggesting.Provider value={batchCurrent}><RequestSlotsContext.Provider value={requestSlots}><RetentionDays.Provider value={days}>
               {/* 体检改判时同一条目原地换种类（id 不变）：按种类重挂，上一种卡里的本地状态（补充要求的草稿、展开的面板）不带过去 */}
               <Fragment key={item.kind}>{renderCard(item, (outcome) => { done({ item, index, outcome, undone: false }) }, refuse(item, index))}</Fragment>
             </RetentionDays.Provider></RequestSlotsContext.Provider></BatchSuggesting.Provider></ItemScopeNames.Provider>
           </ItemIsNew.Provider>
-        </ItemSending.Provider>
+        </ItemBusy.Provider></ItemSending.Provider>
       ),
     }
   }
@@ -236,6 +239,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
     key: `refused:${refused.key}`,
     level: refused.level,
     isItem: false,
+    isPlain: true,
     node: <p className="pm-pending-refused" role="alert" tabIndex={-1}>{t('pending.refused', { title: refused.title })}</p>,
   }
   if (refused !== undefined && refusedRow !== undefined && !isEmpty) rows.splice(Math.min(refused.index, rows.length), 0, refusedRow)
@@ -291,17 +295,19 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
               return group.length === 0 ? null : (
                 <PendingGroup key={level} level={level} count={group.filter(row => row.isItem).length} isIncomplete={isIncomplete}>
                   {level === 'your-call' ? <SuggestAll items={listed.filter(item => isMissingSuggestion(item))} session={session} onCurrent={setBatchCurrent} /> : null}
+                  {/* 入场包在整张卡外面：卡片的底和边缘跟内容一起撑开、落进来 */}
                   {shown.map(row => (
-                    <FlashRow
-                      key={row.key}
-                      as="div"
-                      className="pm-pending-row"
-                      flashing={row.flashing ?? false}
-                      takesFocus={takesFocus(row.key)}
-                      onFlashEnd={() => { row.endFlash?.() }}
-                    >
-                      <Arrival arrivals={arrivals} id={row.key} isForced={revealed.current.has(row.key)}>{row.node}</Arrival>
-                    </FlashRow>
+                    <Arrival key={row.key} arrivals={arrivals} id={row.key} isForced={revealed.current.has(row.key)}>
+                      <FlashRow
+                        as="div"
+                        className={row.isPlain === true ? 'pm-pending-row pm-pending-row--plain' : 'pm-pending-row'}
+                        flashing={row.flashing ?? false}
+                        takesFocus={takesFocus(row.key)}
+                        onFlashEnd={() => { row.endFlash?.() }}
+                      >
+                        <TierLevel.Provider value={row.level}>{row.node}</TierLevel.Provider>
+                      </FlashRow>
+                    </Arrival>
                   ))}
                   {shown.length < group.length
                     ? (
@@ -340,7 +346,8 @@ function useRevealFocus(root: RefObject<HTMLDivElement | null>): (level: Pending
     pending.current = undefined
     if (level === undefined) return
     const group = root.current?.querySelector(`[data-level="${level}"]`)?.closest('section')
-    const row = [...(group?.children ?? [])].filter(el => el.classList.contains('pm-pending-row'))[GROUP_PREVIEW]
+    // 刚露出的行包在入场的外层里，不是组的直接子元素
+    const row = group?.querySelectorAll('.pm-pending-row')[GROUP_PREVIEW]
     if (!(row instanceof HTMLElement)) return
     if (!row.hasAttribute('tabindex')) {
       row.tabIndex = -1
@@ -374,7 +381,7 @@ function PendingGroup({ level, count, isIncomplete, children }: { level: Pending
   return (
     <section className="pm-pending-group" aria-labelledby={titleId}>
       <header className="pm-pending-group-head">
-        <span className="pm-pending-mark"><StatusMarker kind={tier.marker} /></span>
+        <span className="pm-pending-mark"><StatusMarker kind={TIER_MARKER[level]} /></span>
         <h2 id={titleId} className="pm-pending-group-title" data-level={level} tabIndex={-1}>
           {t(tier.label)}
           {count > 0

@@ -3,7 +3,7 @@
  * 外壳同横向冲突（琥珀圆点、A / B 两张记忆卡），标题下写没有直接处理的原因和条目摘要。
  * 有方案时记忆下面是方案块：「建议：」会怎么改、「理由：」、「依据：」引用的对话（默认收起）。
  * 卡面按状态排，同横向冲突卡：
- * - 成员读不到：只有文字次操作「忽略这条发现」（服务端给 dismiss 时），先原位确认。
+ * - 右上角「暂不处理」（服务端给 dismiss 时）：直接发 dismiss，不先确认；成员读不到时卡底不再有别的操作。
  * - 能交给模型（card-edit.ts canHandToModel）：有方案是「按建议处理」「其他处理」，没有方案只有「其他处理」；直接裁决收进输入区的「直接处理」。
  * - 不能交给模型：写原因；「其他处理」展开只有「直接处理」一排和原因，有方案时「按建议处理」照常。
  * 直接裁决按原来那种发现（conflictDirectVerdicts）和服务端给的 verdicts 取交集；按钮的确认沿用原来那种发现的卡：
@@ -16,15 +16,14 @@ import {
   type DreamsProposalView, type MemoryCard as MemoryCardData, type MemoryCommand, type ResolveVerdict,
 } from '../../src/gui/contract.ts'
 import { useGateway } from '../gateway.ts'
-import { formatCalendarDay, useT } from '../i18n.tsx'
+import { formatCalendarDay, useT, type Translate } from '../i18n.tsx'
 import { AdviceNote } from '../ui/Advice.tsx'
-import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { ConflictRuling } from '../ui/ConflictRuling.tsx'
 import { SecretDeleteConfirm, SoftDeleteConfirm } from '../command/confirm.tsx'
 import {
-  blockedReasonOf, mergeSidesOf, newerOf, planMergedOf, projectNameOf, resolvedTo, ScopeChips, sentKindOf, titleOf, useCardAction, useFailOnOpen, useOpenFailures,
+  blockedReasonOf, mergeSidesOf, newerOf, planMergedOf, projectNameOf, resolvedTo, ScopeChips, sentKindOf, titleOf, useCardAction, useFailOnOpen, useLater, useOpenFailures,
   type CardProps, type SentKind,
 } from './cards.tsx'
 import { ChoicePanel } from './choice.tsx'
@@ -43,6 +42,8 @@ export function ImportantPendingCard({ item, session, now, typeLabel, onDone, on
   const t = useT()
   const newerId = item.proposal?.newerId
   const [openFailures, bump] = useOpenFailures()
+  const later = useLater(item.decisionId, session, onDone, onRefused)
+  const canDismiss = item.verdicts.includes('dismiss')
   return (
     <div className="pm-pending-item">
       <ConflictRuling
@@ -59,14 +60,15 @@ export function ImportantPendingCard({ item, session, now, typeLabel, onDone, on
         headExtra={<ScopeChips />}
         badgeOf={m => (m.id === newerId ? <Chip variant="neutral">{t('pending.held.newer')}</Chip> : undefined)}
         metaEndOf={m => openMemory(m, bump)}
-        footer={<HeldActions item={item} session={session} now={now} onDone={onDone} onRefused={onRefused} openFailures={openFailures} />}
+        aside={canDismiss ? later.cross : undefined}
+        footer={<><HeldActions item={item} session={session} now={now} onDone={onDone} onRefused={onRefused} openFailures={openFailures} />{later.feedback}</>}
       />
     </div>
   )
 }
 
 /**
- * 方案块：「建议：」会怎么改（「新的替换旧的」写哪条并为哪条的历史版本和后果；纠错写改写哪条和改动），旧版说明在它下面；
+ * 方案块：「建议：」会怎么改（「新的替换旧的」写哪条并为哪条的历史版本，后果写在卡底，见 versionAfterOf；纠错写改写哪条和改动），旧版说明在它下面；
  * 「理由：」；有摘录时「依据：」。方案不是标准形状时只写一句展示不了。
  */
 function ProposalBlock({ proposal, left, right, isUnshown, now }: {
@@ -89,7 +91,6 @@ function ProposalBlock({ proposal, left, right, isUnshown, now }: {
   const lead = isAllUnreadable ? t('pending.held.membersUnreadable')
     : proposal.change === 'state-change' ? t('pending.held.versionLead', { old: olderName, current: nameOf(proposal.newerId) })
       : draft !== undefined ? t('pending.held.correctLead', { name: nameOf(draft.targetId) }) : undefined
-  const versionNote = proposal.change === 'state-change' && !isAllUnreadable ? <p className="pm-suggestion-into">{t('pending.held.versionAfter', { old: olderName })}</p> : null
   const changes = draft !== undefined && !isAllUnreadable
     ? (
       <ul className="pm-held-list" aria-label={t('pending.held.changes')}>
@@ -103,8 +104,8 @@ function ProposalBlock({ proposal, left, right, isUnshown, now }: {
   const boundNote = proposal.olderBoundAt !== undefined
     ? <p className="pm-suggestion-into">{t('pending.held.olderBound', { date: formatCalendarDay(proposal.olderBoundAt, now, t) })}</p>
     : proposal.olderBoundNote !== undefined ? <p className="pm-suggestion-into">{proposal.olderBoundNote}</p> : null
-  // 三样都没有时不给建议下面那一行
-  const after = versionNote === null && changes === null && boundNote === null ? undefined : <>{versionNote}{changes}{boundNote}</>
+  // 两样都没有时不给建议下面那一行
+  const after = changes === null && boundNote === null ? undefined : <>{changes}{boundNote}</>
   return (
     <div className="pm-suggestion pm-plan">
       <PlanSection label="pending.plan.suggestion" after={after}>{lead !== undefined ? <strong className="pm-plan-lead">{lead}</strong> : null}</PlanSection>
@@ -112,6 +113,13 @@ function ProposalBlock({ proposal, left, right, isUnshown, now }: {
       {proposal.excerpts.length > 0 ? <Evidence excerpts={proposal.excerpts} now={now} /> : null}
     </div>
   )
+}
+
+/** 「新的替换旧的」方案按建议处理之后会怎样（写在卡底按钮左边）：旧的那条不再作为独立的当前记忆。 */
+function versionAfterOf(proposal: Proposal | undefined, left: MemoryCardData | null, right: MemoryCardData | null, t: Translate): string | undefined {
+  if (proposal?.change !== 'state-change' || (left === null && right === null)) return undefined
+  const olderName = [left, right].find(m => m !== null && m.id !== proposal.newerId)?.name ?? t('pending.held.missingName')
+  return t('pending.held.versionAfter', { old: olderName })
 }
 
 type Excerpt = DreamsProposalView['excerpts'][number]
@@ -218,13 +226,13 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
   const isConflict = fromKind === 'conflict'
   const isUnreadable = left === null || right === null
   const isRequesting = canRequest && slot.isOpen
-  /** 「其他处理」面板此刻画没画：画面板、原位确认放面板里还是卡底，都按它。成员读不到时不画，卡底只有「忽略这条发现」。 */
+  /** 「其他处理」面板此刻画没画：画面板、原位确认放面板里还是卡底，都按它。成员读不到时不画。 */
   const isOptionsPanel = isOptionsOpen && !canRequest && !isUnreadable
   const isPanelShown = (isRequesting && !isUnreadable) || isOptionsPanel
-  // 同横向：面板不再画时展开记号复位、面板里的原位确认一起清掉；「忽略这条发现」的确认在卡底，不受影响
+  // 同横向：面板不再画时展开记号复位、面板里的原位确认一起清掉
   useEffect(() => {
     if (isOptionsOpen && (canRequest || isUnreadable)) setOptionsOpen(false)
-    if (!isPanelShown) setAsking(ask => (ask !== undefined && ask.verdict !== 'dismiss' ? undefined : ask))
+    if (!isPanelShown) setAsking(undefined)
   }, [isOptionsOpen, canRequest, isUnreadable, isPanelShown])
   const direct = left === null || right === null ? []
     : conflictDirectVerdicts(fromKind, isGlobalProjectPair(left.scope, right.scope)).filter(v => allowed.has(v))
@@ -243,12 +251,11 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
   const confirmCopy: Partial<Record<ResolveVerdict, { question: string; label: string }>> = {
     'not-conflict': { question: t('pending.conflict.confirmNotConflict'), label: t('pending.conflict.notConflict') },
     'exception': { question: t('pending.conflict.confirmException'), label: t('pending.conflict.exception') },
-    'dismiss': { question: t('pending.held.confirmDismiss'), label: t('pending.held.dismissConfirm') },
   }
   // 不能交给模型时的原因（成员都在时）：含密钥、卡上没有版本、拿不到模型（同横向冲突卡）
   const blocked = isUnreadable || canRequest ? undefined : blockedReasonOf([left, right], isModelUnavailable, t)
 
-  // 原位确认：直接处理里点的换掉面板里那一排，成员读不到时的「忽略这条发现」在卡底。
+  // 原位确认：直接处理里点的换掉面板里那一排。
   let confirm: ReactNode = null
   const side = asking === undefined ? undefined : loserOf(asking.verdict)
   if (asking !== undefined && side?.loser?.hasSecret === true) {
@@ -272,12 +279,10 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
       />
     )
   }
-  // 直接处理里点的只在面板里；卡底只放成员读不到时的「忽略这条发现」
-  const isAskInPanel = asking !== undefined && asking.verdict !== 'dismiss' && isPanelShown
+  // 直接处理里点的只在面板里
+  const isAskInPanel = asking !== undefined && isPanelShown
   let row: ReactNode = null
-  if (asking?.verdict === 'dismiss') {
-    row = <div className="pm-unified-actions">{confirm}</div>
-  } else if (isPicking && left !== null && right !== null) {
+  if (isPicking && left !== null && right !== null) {
     const label = (letter: 'A' | 'B', m: MemoryCardData) => (isConflict ? t('pending.versions.side', { side: letter, name: m.name }) : m.name)
     row = (
       <ChoicePanel
@@ -292,13 +297,7 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
       />
     )
   } else if (isUnreadable) {
-    row = allowed.has('dismiss')
-      ? (
-        <div className="pm-unified-actions">
-          <Button variant="ghost" unavailable={action.unavailable} onClick={() => { setAsking({ verdict: 'dismiss' }) }}>{t('pending.held.dismiss')}</Button>
-        </div>
-      )
-      : null
+    row = null
   } else if (isOptionsPanel) {
     row = (
       <OptionsPanel
@@ -319,6 +318,7 @@ function HeldActions({ item, session, now, onDone, onRefused, openFailures }: Pi
         primary={hasAdopt ? { onClick: () => { resolve('adopt') } } : undefined}
         onOther={canRequest ? slot.open : direct.length > 0 ? () => { setOptionsOpen(true) } : undefined}
         unavailable={action.unavailable}
+        note={hasAdopt ? versionAfterOf(proposal, left, right, t) : undefined}
       />
     )
   }

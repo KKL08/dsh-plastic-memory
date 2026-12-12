@@ -214,10 +214,10 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
         ? null
         : (
           <div className="pm-unified-actions">
+            {onRequest !== undefined ? <Button unavailable={requestUnavailable} onClick={onRequest}>{t('pending.unified.other')}</Button> : null}
             <Button variant="primary" unavailable={session.kind === 'ready' ? undefined : t('session.none.hint')} onClick={generate}>
               <Icon name="sparkle" size={14} />{t(isRetry ? 'pending.suggestion.retry' : 'pending.suggestion.generate')}
             </Button>
-            {onRequest !== undefined ? <Button unavailable={requestUnavailable} onClick={onRequest}>{t('pending.unified.other')}</Button> : null}
           </div>
         )}
     </div>

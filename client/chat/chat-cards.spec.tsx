@@ -1168,7 +1168,7 @@ describe('交付卡：提升候选就地处理', () => {
     expand()
     await act(async () => { fireEvent.click(row('mem_c').getByRole('button', { name: '留在本项目' })) })
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'keep-local-memory', memoryId: 'mem_c', layer }])
-    expect(row('mem_c').getByText('留在本项目').closest('.pm-result-line')).toHaveTextContent('留在本项目以后不再提示这条。')
+    expect(row('mem_c').getByText('留在本项目').closest('.pm-result-line')).toHaveTextContent('留在本项目这条记忆不变时不再提醒。')
     expect(row('mem_c').queryByRole('button', { name: '留在本项目' })).toBeNull()
   })
 

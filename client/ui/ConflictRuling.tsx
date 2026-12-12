@@ -8,11 +8,11 @@
  * 宽版给了指令文件那一句（baseline）时排成 A / B 两栏，B 是那一句；没给（旧视图）时只有一张记忆卡，下面一行写出处。
  * 下面的整块同样由调用方给（记忆页是同一张处理卡，右侧栏是建议结论一行和「采纳建议」或去记忆页的入口）。
  */
-import { useRef, type ReactNode } from 'react'
+import { useContext, useRef, type ReactNode } from 'react'
 import type { BaselineLine, MemoryCard as MemoryCardData } from '../../src/gui/contract.ts'
 import { useT } from '../i18n.tsx'
 import { MemoryCard, scrollRegionOf, useScrollOverflow } from './MemoryCard.tsx'
-import { StatusMarker } from './StatusMarker.tsx'
+import { StatusMarker, TIER_MARKER, TierLevel } from './StatusMarker.tsx'
 
 /** 两版共用的参数。 */
 interface RulingSharedProps {
@@ -30,6 +30,8 @@ interface RulingSharedProps {
   isMemberUnlocated?: boolean
   /** 记忆卡信息行末尾的小控件（记忆页的「打开文件」图标按钮）；缺省不画。 */
   metaEndOf?: (memory: MemoryCardData) => ReactNode
+  /** 标题行右上角（记忆页的叉）；右侧栏不传，标题行照旧。 */
+  aside?: ReactNode
 }
 
 export interface ConflictRulingProps extends RulingSharedProps {
@@ -104,19 +106,24 @@ export function VerticalConflictRuling(props: VerticalConflictRulingProps) {
   )
 }
 
-/** 两版共用的外壳：标题行、标题下一句（可再跟一行 detail）、各自的记忆区，下面是调用方给的 footer。 */
-function RulingShell({ layout, title, headExtra, note, detail, footer, children }: RulingSharedProps & {
+/**
+ * 两版共用的外壳：标题行、标题下一句（可再跟一行 detail）、各自的记忆区，下面是调用方给的 footer。
+ * 标题前的图标按待处理的档（TierLevel）画；不在待处理列表里（右侧栏）时是琥珀圆点。
+ */
+function RulingShell({ layout, title, headExtra, aside, note, detail, footer, children }: RulingSharedProps & {
   note?: string | undefined
   detail?: string | undefined
   footer: ReactNode
   children: ReactNode
 }) {
+  const level = useContext(TierLevel)
   return (
     <article className={`pm-conflict pm-conflict--${layout}`}>
       <header className="pm-conflict-head">
-        <span className="pm-conflict-mark"><StatusMarker kind="pending" /></span>
+        <span className="pm-conflict-mark"><StatusMarker kind={level === undefined ? 'pending' : TIER_MARKER[level]} /></span>
         <h3 className="pm-conflict-title">{title}</h3>
         {headExtra}
+        {aside !== undefined ? <div className="pm-conflict-aside">{aside}</div> : null}
       </header>
       {note !== undefined ? <p className="pm-conflict-note">{note}</p> : null}
       {detail !== undefined ? <p className="pm-conflict-note">{detail}</p> : null}
@@ -181,6 +188,8 @@ export const conflictRulingCss = `
 .pm-conflict-mark { display: inline-flex; }
 .pm-conflict--wide .pm-conflict-mark { justify-content: center; flex: 0 0 14px; }
 .pm-conflict--wide .pm-conflict-note { margin-left: 22px; }
+/* 右上角的叉：占一个 24px 的位，展开的字压在标题行上（同待处理卡的 .pm-pending-aside）；标题折成两行时仍在右上角 */
+.pm-conflict-aside { position: relative; flex: 0 0 24px; align-self: flex-start; height: 24px; margin-left: auto; }
 /* 标题是模型写的摘要，可能带长函数名、路径：允许在任意处折行，不把右边的胶囊挤出去 */
 .pm-conflict-title { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
 .pm-conflict-note { margin: -6px 0 12px 16px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }

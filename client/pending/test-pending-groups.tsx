@@ -11,7 +11,8 @@ import { config, horizontal, vertical, promote, secret, overflow, unreadable, ti
 describe('待处理：按三档分组', () => {
   it('页面开着时新来的条目带入场动效（撑开再落进来），打开时已有的不带', () => {
     const { gateway } = setup([horizontal])
-    const arrivalOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-pending-row')!.querySelector(':scope > .pm-arrive > .pm-arrive-body > article')
+    // 入场包在整张卡（行）外面
+    const arrivalOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-arrive > .pm-arrive-body > .pm-pending-row')
     expect(arrivalOf('测试里怎么准备数据库，两条记忆互相矛盾')).toBeNull()
     act(() => { gateway.setView('pending', view(secret, horizontal)) })
     expect(arrivalOf('这条记忆里有密钥')).not.toBeNull()
@@ -42,7 +43,8 @@ describe('待处理：按三档分组', () => {
   it('密钥卡标红三角；读不出的文件在需处理一档、标琥珀圆点（标题和上面对齐）', () => {
     setup([secret, unreadable])
     const [secretCard] = within(screen.getByRole('region', { name: '严重 1' })).getAllByRole('article')
-    expect(within(secretCard!).getByRole('img', { name: '有密钥要处理' })).toBeInTheDocument()
+    // 卡上的档位图标和档名前的一样只是装饰，档名已经说清是哪一档
+    expect(secretCard!.querySelector('.pm-pending-head [data-pm-marker="secret"]')).toHaveAttribute('aria-hidden', 'true')
     const [fileCard] = within(screen.getByRole('region', { name: '需处理 1' })).getAllByRole('article')
     expect(fileCard!.querySelector('.pm-pending-head .pm-marker--pending')).not.toBeNull()
   })
@@ -92,10 +94,11 @@ describe('待处理：按三档分组', () => {
   it('点「展开其余 N 条」：展开出来的卡带入场动效，原来露着的不带', () => {
     const tidies = Array.from({ length: 7 }, (_, i) => ({ ...tidy, memories: [memory({ id: `t${i}`, name: `很长的一条 ${i}`, digest: `sha1:t${i}`, filePath: `/m/app/t${i}.md` })] }) as PendingItem)
     setup(tidies)
-    const rows = () => [...screen.getByRole('region', { name: /^建议关注/ }).querySelectorAll(':scope > .pm-pending-row')]
-    expect(rows().filter(row => row.querySelector(':scope > .pm-arrive') !== null)).toHaveLength(0)
+    // 入场包在整张卡（行）外面
+    const rows = () => [...screen.getByRole('region', { name: /^建议关注/ }).querySelectorAll('.pm-pending-row')]
+    expect(rows().filter(row => row.closest('.pm-arrive') !== null)).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条' }))
-    expect(rows().map(row => row.querySelector(':scope > .pm-arrive > .pm-arrive-body > article') !== null)).toEqual([false, false, false, false, false, true, true])
+    expect(rows().map(row => row.matches('.pm-arrive > .pm-arrive-body > .pm-pending-row'))).toEqual([false, false, false, false, false, true, true])
   })
 
   it('全部处理完：档上方写「都处理完了，agent 之后按你的决定来。」，结果卡还在原位', async () => {
@@ -123,8 +126,8 @@ describe('待处理：按三档分组', () => {
     const yourCall = screen.getByRole('region', { name: '需处理 1' })
     expect(within(yourCall).getByText('已保留「postgres-in-tests」')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: '严重 1' })).toBeInTheDocument()
-    // 标记列不空出来：处理完换成灰圆点，标题不往左跳
-    expect(within(yourCall).getByText('已保留「postgres-in-tests」').closest('article')!.querySelector('.pm-pending-head .pm-marker--done')).not.toBeNull()
+    // 标记列不空出来：处理完仍是这一档的图标，排在结果行最前
+    expect(within(yourCall).getByText('已保留「postgres-in-tests」').closest('article')!.querySelector('.pm-result-row .pm-marker--pending')).not.toBeNull()
     expect(within(yourCall).getByText('已保留「postgres-in-tests」').closest('article')).toHaveClass('pm-pending-item--result')
   })
 })
@@ -182,7 +185,8 @@ describe('待处理：各类卡', () => {
 
   it('提升候选：「按建议处理」直接发 promote（不再弹确认），结果可撤销；「留在本项目」发 keep-local', async () => {
     const { commands } = setup([promote])
-    expect(screen.getByText('提升为全局，所有项目都会带入它，可以撤销。')).toBeInTheDocument()
+    expect(screen.getByText('提升为全局。')).toBeInTheDocument()
+    expect(screen.getByText('所有项目都会带入它，可以撤销。')).toHaveClass('pm-unified-consequence')
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     await screen.findByText('已提升为全局')
     expect(screen.getByText('所有项目都会带入它，之后可以撤销。')).toBeInTheDocument()
@@ -190,23 +194,24 @@ describe('待处理：各类卡', () => {
     expect(commands()).toEqual([{ cmd: 'promote', decisionId: 'd-p', target: 'global' }])
   })
 
-  it('留在本项目：结果写「以后不再提示这条」', async () => {
+  it('留在本项目（右上角的「暂不处理」）：结果写「这条记忆不变时不再提醒」', async () => {
     const { commands } = setup([promote])
-    pickDirect('留在本项目')
-    await screen.findByText('以后不再提示这条。')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '暂不处理' })) })
+    await screen.findByText('这条记忆不变时不再提醒。')
     expect(commands()).toEqual([{ cmd: 'keep-local', decisionId: 'd-p' }])
   })
 
   it('候选在本项目里：标题和按钮不写项目名', () => {
     setup([promote])
     expect(screen.getByRole('heading', { name: '这条适合所有项目' })).toBeInTheDocument()
-    expect(screen.getByText('提升为全局，所有项目都会带入它，可以撤销。')).toBeInTheDocument()
+    expect(screen.getByText('提升为全局。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
   })
 
   it('提升目标是 AGENTS.md：建议写「写进 AGENTS.md」并说明插件不再管理；结果不能撤销', async () => {
     const { commands } = setup([promote], { config: { ...config, globalPromoteTarget: 'agents-md' } })
-    expect(screen.getByText('写进 AGENTS.md。之后由你自己维护，插件不再体检它，有效期也不再生效。')).toBeInTheDocument()
+    expect(screen.getByText('写进 AGENTS.md。')).toBeInTheDocument()
+    expect(screen.getByText('之后由你自己维护，插件不再体检它，有效期也不再生效。')).toHaveClass('pm-unified-consequence')
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     await screen.findByText('已写进 AGENTS.md')
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
@@ -224,8 +229,8 @@ describe('待处理：各类卡', () => {
   it('候选在别的项目里：处理后结果卡的标题仍写项目名，和处理前一致', async () => {
     const other: PendingItem = { ...promote, memory: memory({ id: 'p2', workspacePath: '/w/blog' }) } as PendingItem
     setup([other])
-    pickDirect('留在本项目')
-    await screen.findByText('以后不再提示这条。')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '暂不处理' })) })
+    await screen.findByText('这条记忆不变时不再提醒。')
     expect(screen.getByRole('heading', { name: 'blog 里的这条适合所有项目' })).toBeInTheDocument()
   })
 
@@ -264,12 +269,12 @@ describe('待处理：各类卡', () => {
     expect(commands()).toEqual([])
   })
 
-  it('超限：写出超出量与放宽到的档位；右上角叉「不再提醒」发 dismiss-overflow', async () => {
+  it('超限：写出超出量与放宽到的档位；右上角叉「暂不处理」发 dismiss-overflow', async () => {
     const { commands } = setup([overflow])
     expect(screen.getByText('超出上限 25% 以上，已自动放宽到 5,000（上限 4,000）。')).toBeInTheDocument()
     // 范围由胶囊或当前范围交代，不再另写一行「在 X 项目里」
     expect(screen.queryByText('在 app 项目里')).toBeNull()
-    const dismiss = screen.getByRole('button', { name: '不再提醒' })
+    const dismiss = screen.getByRole('button', { name: '暂不处理' })
     expect(dismiss).toHaveClass('pm-dismiss')
     expect(dismiss.closest('.pm-pending-head')).not.toBeNull()
     fireEvent.click(dismiss)
@@ -278,7 +283,7 @@ describe('待处理：各类卡', () => {
     // 忽略的提醒可撤销：撤销发 undo，提醒卡回来
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-o' })
-    expect(screen.getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '暂不处理' })).toBeInTheDocument()
   })
 
   it('超限：「调高上限」走单字段配置写入，默认填下一档；不比当前上限大的值不写', async () => {
@@ -302,12 +307,12 @@ describe('待处理：各类卡', () => {
     expect(screen.getByRole('button', { name: '保存' })).toHaveAttribute('title', '正在读取设置…')
   })
 
-  it('超限：保存上限期间右上角的叉「不再提醒」不可用', async () => {
+  it('超限：保存上限期间右上角的叉「暂不处理」不可用', async () => {
     const { gateway, commands } = setup([overflow])
     let finish: ((ok: boolean) => void) | undefined
     gateway.setConfig = () => new Promise<boolean>((resolve) => { finish = resolve })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    const dismiss = screen.getByRole('button', { name: '不再提醒' })
+    const dismiss = screen.getByRole('button', { name: '暂不处理' })
     expect(dismiss).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(dismiss)
     expect(commands()).toEqual([])

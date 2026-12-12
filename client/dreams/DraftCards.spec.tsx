@@ -924,7 +924,7 @@ describe('采纳、其他处理和稿名行尾的「忽略」叉', () => {
   it('能采纳的稿：卡底主按钮「采纳」、次按钮「其他处理」，没有卡底「忽略」；稿名一行行尾是「忽略」叉，点了发 dismiss、写已忽略、没有撤销', async () => {
     const { commands } = renderDreams({ report: withDrafts(draftItem()), respond: drafts(() => 'dismissed') })
     await screen.findByRole('article')
-    expect(within(card()).getAllByRole('button').map(nameOf)).toEqual(['忽略', '采纳', '其他处理'])
+    expect(within(card()).getAllByRole('button').map(nameOf)).toEqual(['忽略', '其他处理', '采纳'])
     const x = within(card()).getByRole('button', { name: '忽略' })
     expect(x).toHaveClass('pm-dismiss')
     expect(x.closest('.pm-dreams-draft-head')!.querySelector('h3')).toHaveTextContent('提交信息用英文')

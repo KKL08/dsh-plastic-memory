@@ -102,8 +102,6 @@ export const zh = {
   'memory.delegated.main': '子 agent 写入 · 第 {depth} 层 · 主会话已接受',
   'memory.delegated.user': '子 agent 写入 · 第 {depth} 层 · 用户已改',
 
-  'marker.secret': '有密钥要处理',
-
   'advice.label': '建议',
   'advice.label.note': '说明',
 
@@ -241,8 +239,6 @@ export const en: Record<LocaleKey, string> = {
   'memory.delegated.pending': 'Written by a subagent · level {depth} · pending review',
   'memory.delegated.main': 'Written by a subagent · level {depth} · accepted by the main session',
   'memory.delegated.user': 'Written by a subagent · level {depth} · edited by you',
-
-  'marker.secret': 'A secret needs attention',
 
   'advice.label': 'Suggestion',
   'advice.label.note': 'Note',

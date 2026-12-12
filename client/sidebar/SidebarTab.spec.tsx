@@ -542,7 +542,7 @@ describe('SidebarTab 这次新写入的：提升候选就地处理', () => {
       { cmd: 'keep-local-memory', memoryId: 'n3', layer },
     ])
     expect(row('n1').getByText('已提升为全局')).toBeInTheDocument()
-    expect(row('n3').getByText('留在本项目').closest('.pm-result-line')).toHaveTextContent('留在本项目以后不再提示这条。')
+    expect(row('n3').getByText('留在本项目').closest('.pm-result-line')).toHaveTextContent('留在本项目这条记忆不变时不再提醒。')
     for (const id of ['n1', 'n3']) expect(row(id).queryByRole('button', { name: '提升为全局' })).toBeNull()
   })
 

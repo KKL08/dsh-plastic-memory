@@ -73,10 +73,11 @@ describe('待处理：确认收起后的键盘焦点', () => {
 
   // 裁决 → 视图去掉这条 → 撤销（本地原样画回）→ 视图带回：画回的卡和视图带回的是同一张，不重挂，焦点不动、位置不变
   it.each([
-    { kind: '横向冲突', item: horizontal, action: '保留 A', confirm: '保留 A', landsOn: '打开文件「postgres-in-tests」' },
+    // 撤销后焦点落在卡上第一个控件：冲突卡标题行右上角的叉排在打开文件前面
+    { kind: '横向冲突', item: horizontal, action: '保留 A', confirm: '保留 A', landsOn: '暂不处理' },
     { kind: '垂直冲突', item: vertical, action: '都保留，不算冲突', confirm: '都保留，不算冲突', landsOn: undefined },
     { kind: '提升候选', item: promote, action: '按建议处理', confirm: undefined, landsOn: undefined },
-    { kind: '超限', item: overflow, action: '不再提醒', confirm: undefined, landsOn: undefined },
+    { kind: '超限', item: overflow, action: '暂不处理', confirm: undefined, landsOn: undefined },
     { kind: '建议关注', item: tidy, action: '不再提醒', confirm: undefined, landsOn: undefined },
   ])('$kind：撤销后视图带回这条，卡片不重挂、焦点留在原控件上、列表位置不变', async ({ item, action, confirm, landsOn }) => {
     const { gateway } = setup([secret, item, unreadable])
@@ -417,9 +418,10 @@ describe('键盘', () => {
         expect(document.activeElement).toBe(button)
       }
     }
-    expectNative(['按建议处理', '其他处理', '彻底删除…'])
-    // 冲突的裁决、留在本项目收在各卡「其他处理」的「直接处理」里：全部展开
+    // 右上角的「暂不处理」（冲突的暂不处理、提升候选的留在本项目）也是原生 button
+    expectNative(['其他处理', '按建议处理', '彻底删除…', '暂不处理'])
+    // 冲突的裁决收在各卡「其他处理」的「直接处理」里：全部展开
     for (const other of screen.getAllByRole('button', { name: '其他处理' })) fireEvent.click(other)
-    expectNative(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '以文件为准，删除这条', '留在本项目'])
+    expectNative(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '以文件为准，删除这条'])
   })
 })

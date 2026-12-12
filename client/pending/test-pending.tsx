@@ -56,14 +56,17 @@ function ruleVertical(label: keyof typeof VERTICAL_CONFIRM_OF, title: string = v
 
 /** 标题是 title 的那张卡（同页有几张卡时用它圈定按钮）。 */
 const cardOfTitle = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article') as HTMLElement
-/** 卡底一行（「按建议处理」「其他处理」等）的按钮名。 */
+/** 卡底一行（「其他处理」「按建议处理」等）的按钮名。 */
 const rowLabels = (el: HTMLElement) => [...el.querySelectorAll('.pm-unified-actions > button')].map(b => b.textContent)
-/** 冲突卡成员读不到：没有按钮行，建议块的位置只写一句原因；除了打开读得到那条的文件，卡上没有可点的。 */
+/** 冲突卡成员读不到：没有按钮行，建议块的位置只写一句原因；除了打开读得到那条的文件和右上角的「暂不处理」，卡上没有可点的。 */
 function expectReasonOnly(el: HTMLElement, hint: string) {
   expect(el.querySelector('.pm-unified-actions')).toBeNull()
   expect(el.querySelector('.pm-suggestion, .pm-suggestion-none')).toBeNull()
   expect(within(el).getByText(hint).closest('.pm-advice')).not.toBeNull()
-  for (const b of el.querySelectorAll('button')) expect(b).toHaveClass('pm-open-file')
+  for (const b of el.querySelectorAll('button')) {
+    if (b.classList.contains('pm-dismiss')) expect(b).toHaveAttribute('aria-label', '暂不处理')
+    else expect(b).toHaveClass('pm-open-file')
+  }
 }
 /** 点开卡上的「其他处理」。 */
 function openOther(scope: HTMLElement = document.body) {

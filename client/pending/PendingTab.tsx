@@ -313,10 +313,11 @@ function PendingEmpty({ isOff, lastCheckupAt, partial, now }: {
 export const pendingCss = `
 .pm-pending { display: flex; flex-direction: column; }
 .pm-root .pm-pending:focus-visible { outline: none; }
-.pm-pending-group { display: flex; flex-direction: column; padding-bottom: 14px; }
+/* 档里的卡一张一张排，卡与卡之间 8px；入场撑开时按这个间距补回（见 ui/motion.tsx 的 --pm-arrive-gap） */
+.pm-pending-group { display: flex; flex-direction: column; gap: 8px; --pm-arrive-gap: 8px; padding-bottom: 14px; }
 /* 档与档之间一条细线：线上 14px（上一档的底部留白），线下 12px */
 .pm-pending-group + .pm-pending-group { padding-top: 12px; border-top: .5px solid var(--pm-line); }
-.pm-pending-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin-top: 4px; }
+.pm-pending-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin: 4px 0 4px; }
 /* 档位图标占卡片标记列同样的 14px，再隔 8px 到档名：档名和卡片标题从同一处起；档名和小字按基线对齐，图标单独居中 */
 .pm-pending-group-head .pm-pending-mark { align-self: center; margin-right: 2px; }
 .pm-pending-group-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
@@ -344,11 +345,34 @@ export const pendingCss = `
 .pm-finding-label { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-advice-text .pm-link { margin-left: 8px; font-size: 12px; }
 .pm-pending-group-count { font-weight: 400; color: var(--pm-text-2); }
-.pm-pending-row { position: relative; }
-.pm-pending-row + .pm-pending-row { border-top: .5px solid var(--pm-line); }
-.pm-pending-row.pm-flash { margin-inline: -12px; padding-inline: 12px; border-radius: 10px; }
-.pm-pending-row.pm-flash::before { left: 2px; }
-.pm-pending-item { padding: 16px 0 18px; }
+/*
+ * 每件事一张独立的卡：底、圆角、边缘画在行上；左内边距 10px 加 14px 的图标列，标题从 32px 起。
+ * 定位到这一行时整张卡的底亮一下再回到卡底（不用通用的 pm-flash 那样褪成透明）。
+ */
+.pm-pending-row {
+  position: relative; padding: 14px 16px 14px 10px;
+  background: var(--pm-card); border-radius: var(--dsw-radius-md, 12px); box-shadow: var(--pm-card-edge);
+}
+.pm-pending-row.pm-flash { animation-name: pm-card-flash; }
+@keyframes pm-card-flash { 0%, 60% { background: var(--pm-card-tint); } 100% { background: var(--pm-card); } }
+/*
+ * 处理后的结果卡矮一些：第一行图标、粗体结果接说明、右侧撤销，窄时自然换行；第二行原卡标题单行省略；
+ * 结果带的记忆卡在下面，和卡片正文一样从标题列起。
+ */
+.pm-pending-row:has(> .pm-pending-item--result) { padding-block: 10px; }
+.pm-result-row { display: flex; align-items: flex-start; gap: 8px; min-height: 28px; }
+.pm-result-row > .pm-pending-mark { height: 28px; align-items: center; }
+.pm-result-main { flex: 1 1 12em; min-width: 0; margin: 0; padding-top: 4px; font-size: 13px; line-height: 20px; color: var(--pm-text); overflow-wrap: anywhere; }
+.pm-result-title { margin-right: 6px; font-weight: 600; }
+.pm-result-row > .pm-btn { flex: none; }
+.pm-result-subject { margin: 0; font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--pm-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-pending-item--result > .pm-pending-body > * + * { margin-top: 8px; }
+/* 没有生效的说明只是一句话，不画卡片 */
+.pm-pending-row--plain { padding: 0; background: none; box-shadow: none; border-radius: 0; }
+/* 卡里的建议块：卡底已经是一层，建议块用卡专用的浅底（暗色下比通用浅底亮一档） */
+.pm-pending-row .pm-suggestion { background: var(--pm-card-tint); }
+/* 卡里的记忆不再套描边框：只留栏头、带左竖线的原文和信息行（右侧栏的冲突卡不在这一层，照旧） */
+.pm-pending-row .pm-conflict-side.pm-unified-box { padding: 0; border: 0; border-radius: 0; }
 /* 冲突卡：底部间距由这一层给，裁决外壳自己的底部内边距清掉；后面的确认块、报错和其它卡的正文一样从 22px 起（右侧栏的冲突卡不在这一层，不受影响） */
 .pm-pending-item > .pm-conflict { padding-bottom: 0; }
 .pm-pending-item > .pm-conflict ~ * { margin-left: 22px; margin-top: 10px; }
@@ -367,7 +391,7 @@ export const pendingCss = `
 .pm-pending-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-pending-hint .pm-link { margin-left: 8px; font-size: 12px; }
 .pm-pending-item .pm-pending-error { margin-top: 6px; }
-.pm-pending-refused { margin: 0; padding: 12px 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
+.pm-pending-refused { margin: 0; padding: 4px 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
 .pm-pending-item--result { transition: opacity 120ms ease-out; }
 @starting-style { .pm-pending-item--result { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .pm-pending-item--result { transition: none; } }

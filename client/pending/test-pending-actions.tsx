@@ -6,7 +6,7 @@ import { B, horizontal, vertical, promote, secret, overflow, view, setup, ruleCo
 
 
 describe('待处理：密钥', () => {
-  it('原文打码；「显示」只在本机读文件临时展开，「隐藏」收起；「打开文件改写」打开那个文件', async () => {
+  it('原文打码；「显示」只在本机读文件临时展开，「隐藏」收起；「打开文件」打开那个文件', async () => {
     const { gateway } = setup([secret], { files: { '/m/app/deploy.md': '---\nname: deploy\n---\n部署 token sk-live-123' } })
     expect(screen.getByText('部署 token [已隐藏]')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '显示' }))
@@ -14,7 +14,7 @@ describe('待处理：密钥', () => {
     expect(gateway.reads).toEqual(['/m/app/deploy.md'])
     fireEvent.click(screen.getByRole('button', { name: '隐藏' }))
     expect(screen.getByText('部署 token [已隐藏]')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '打开文件改写' }))
+    fireEvent.click(screen.getByRole('button', { name: '打开文件' }))
     await waitFor(() => { expect(gateway.opened).toEqual([{ path: '/m/app/deploy.md' }]) })
     expect(gateway.executed).toEqual([])
   })
@@ -129,16 +129,15 @@ describe('待处理：别处已经在处理同一条', () => {
 
   it.each([
     ['按建议处理', 'claimed', '这条适合所有项目'],
-    ['留在本项目', 'not-found', '这条适合所有项目'],
-    ['不再提醒', 'claimed', '带入的记忆超出上限'],
+    ['暂不处理', 'not-found', '这条适合所有项目'],
+    ['暂不处理', 'claimed', '带入的记忆超出上限'],
     ['以文件为准，删除这条', 'not-found', '包管理器和基线矛盾'],
   ] as const)('「%s」回 %s：同样提示，卡消失后还在', async (button, code, title) => {
     const { gateway } = setup([vertical, promote, overflow], {
       respond: command => ({ ok: false, cmd: command.cmd, code, detail: `不存在或已处理：${'decisionId' in command ? command.decisionId : ''}` }),
     })
     if (button === '以文件为准，删除这条') ruleVertical(button)
-    // 提升候选：按建议处理就是提升，「留在本项目」在「其他处理」的「直接处理」里
-    else if (button === '留在本项目') pickDirect(button, cardOfTitle(title))
+    // 提升候选：按建议处理就是提升，「留在本项目」是右上角的「暂不处理」
     else fireEvent.click(within(cardOfTitle(title)).getByRole('button', { name: button }))
     const text = `你对「${title}」的选择没有生效：它正在别处处理，或者刚在别处处理完。`
     expect(await screen.findByRole('alert')).toHaveTextContent(text)

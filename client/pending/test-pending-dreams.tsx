@@ -28,7 +28,7 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     setup([card({ suggestion: keepA, dreamsNote: 'reviewed' })], MODEL)
     const el = itemOf(horizontal.summary)
     expect(within(el).getByText(REVIEWED)).toHaveClass('pm-conflict-note')
-    expect(rowLabels(el)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
   })
 
   it('梦境核实过：没有建议时同样写，没有建议的说明照旧', () => {
@@ -39,13 +39,13 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect(within(el).queryByText(PENDING)).toBeNull()
   })
 
-  it('梦境下一轮会处理、还没有建议：替掉「这条还没有建议」，下面照旧是「给出建议」「其他处理」', () => {
+  it('梦境下一轮会处理、还没有建议：替掉「这条还没有建议」，下面照旧是「其他处理」「给出建议」', () => {
     setup([card({ noSuggestion: { code: 'not-generated' }, dreamsNote: 'pending' })], MODEL)
     const el = itemOf(horizontal.summary)
     expect(within(el).getByText(PENDING)).toBeInTheDocument()
     expect(within(el).queryByText('这条还没有建议')).toBeNull()
     expect(within(el).queryByText('还没让模型看过这两条。')).toBeNull()
-    expect(rowLabels(el)).toEqual(['给出建议', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '给出建议'])
     expect(within(el).queryByText(REVIEWED)).toBeNull()
   })
 
@@ -78,7 +78,7 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     setup([card({ suggestion: keepA, dreamsNote: 'pending' })], MODEL)
     const el = itemOf(horizontal.summary)
     expect(within(el).queryByText(PENDING)).toBeNull()
-    expect(rowLabels(el)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
   })
 
   it('没有梦境说明的卡照旧', () => {
@@ -129,18 +129,18 @@ describe('成员这次没读到', () => {
     expectReasonOnly(el, UNREAD_HINT)
   })
 
-  it('「重要、等你定」（矛盾、漏记的变化）：缺的那一方写这次没读到，只剩「忽略这条发现」照旧能点', () => {
+  it('「重要、等你定」（矛盾、漏记的变化）：缺的那一方写这次没读到，卡底没有按钮，只剩右上角的「暂不处理」照旧能点', () => {
     setup([held('conflict', '端口矛盾'), held('missed-change', '端口改了')].map(i => ({ ...i, isMemberUnlocated: true as const })))
     for (const summary of ['端口矛盾', '端口改了']) {
       const el = itemOf(summary)
       expect(within(el).getByText(UNREAD)).toBeInTheDocument()
       expect(within(el).queryByText(GONE)).toBeNull()
-      expect(rowLabels(el)).toEqual(['忽略这条发现'])
-      expect(within(el).getByRole('button', { name: '忽略这条发现' })).not.toHaveAttribute('aria-disabled')
+      expect(rowLabels(el)).toEqual([])
+      expect(within(el).getByRole('button', { name: '暂不处理' })).not.toHaveAttribute('aria-disabled')
     }
   })
 
-  it('漏记的变化、例外提示、依据已变：缺的那一方同样写这次没读到；漏记的变化不给「按建议处理」「其他处理」，只能从右上角不再提醒', () => {
+  it('漏记的变化、例外提示、依据已变：缺的那一方同样写这次没读到；漏记的变化不给「其他处理」「按建议处理」，只能从右上角不再提醒', () => {
     const NEW = memory({ id: 'new', name: 'port-8200', content: '服务监听 8200。' })
     const missed: Item<'missed-change'> = { kind: 'missed-change', level: 'advice', decisionId: 'd-m', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: null, right: NEW, isMemberUnlocated: true }
     const exception: Item<'exception'> = { kind: 'exception', level: 'advice', decisionId: 'd-e', firstSeenAt: 2, summary: '老脚本目录另用 npm', memories: [OLD, null], isMemberUnlocated: true }

@@ -49,7 +49,7 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
     expect(screen.getByText('用 pnpm 安装依赖')).toBeInTheDocument()
     expect(screen.getByText('建议改的是 AGENTS.md 里的一句，改之前会先让你确认。')).toBeInTheDocument()
     expect(screen.queryByText('指令文件不会被改动，处理只针对这条记忆。')).toBeNull()
-    expect(screen.getByText('会改 AGENTS.md 里的这一句，改之前先让你确认，可以撤销。')).toBeInTheDocument()
+    expect(screen.getByText('会改 AGENTS.md 里的这一句，改之前先让你确认，可以撤销。').parentElement).toHaveClass('pm-unified-actions')
     fireEvent.click(screen.getByRole('button', { name: '看和原文的对照 ›' }))
     expect(screen.getByRole('region', { name: '生成建议时的这一句' })).toHaveTextContent(BEFORE)
     expect(screen.getByRole('region', { name: '改后' })).toHaveTextContent('用 pnpm 安装依赖')

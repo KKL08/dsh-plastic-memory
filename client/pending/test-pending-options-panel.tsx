@@ -95,12 +95,19 @@ describe('「其他处理」面板：所有入口同一个外壳', () => {
     ['垂直冲突（冲突类出方案）', '包管理器和指令文件矛盾', vertical()],
     ['重要、等你定（冲突类出方案）', '重要记忆有变化，等你定', held],
     ['已过有效期（单条出改写稿）', '已过有效期', expired],
-    ['提升候选（单条出改写稿）', '这条适合所有项目', promote],
     ['漏记的变化（两条出整理计划）', '漏记了一次变化', missed],
   ] as const)('%s：提问 → 直接处理（标题、说明、按钮）→ 分隔线 → 交给模型处理（标题、说明、常用要求、要求框）→ 底栏', async (_label, title, item) => {
     setup([item], MODEL)
     await click('其他处理', cardOf(title))
     expect(outline(panel())).toEqual(FULL)
+    expect(footButtons()).toEqual(['取消', '交给模型整理'])
+    expect(screen.getByRole('textbox')).toHaveAttribute('placeholder', '写下你的要求')
+  })
+
+  it('提升候选（单条出改写稿，「留在本项目」在右上角的叉上）：提问 → 交给模型处理（标题、说明、常用要求、要求框）→ 底栏，没有直接处理那一块', async () => {
+    setup([promote], MODEL)
+    await click('其他处理', cardOf('这条适合所有项目'))
+    expect(outline(panel())).toEqual(['ask', 'title:交给模型处理', 'note', 'requests', 'box', 'foot'])
     expect(footButtons()).toEqual(['取消', '交给模型整理'])
     expect(screen.getByRole('textbox')).toHaveAttribute('placeholder', '写下你的要求')
   })
@@ -193,7 +200,7 @@ describe('「其他处理」面板：两块都出时提问只给读屏', () => {
 describe('「其他处理」面板：直接处理的说明按选项性质写', () => {
   const directNote = () => screen.getByRole('group', { name: '直接处理' })
   it.each([
-    ['只有当场生效的（提升候选：留在本项目）', '这条适合所有项目', promote, '不经过模型，点了就生效'],
+    ['只有当场生效的（跨项目重复：提升另一条）', '几个项目各记了同一件事', crossDup, '不经过模型，点了就生效'],
     ['只有当场生效的（漏记的变化：都保留、改留另一条作当前）', '漏记了一次变化', missed, '不经过模型，点了就生效'],
     ['有要确认的（两条重复：删除先确认）', '内容重复', pair, '不经过模型，点了就生效；需要确认的会先问你'],
     ['有要确认的（横向冲突：保留一方先确认、新的替换旧的先选当前、都保留先确认）', horizontal.summary, conflict({ suggestion: keepA }), '不经过模型，点了就生效；需要确认的会先问你'],
@@ -221,8 +228,7 @@ describe('「其他处理」面板：直接处理的说明按选项性质写', (
     ['重要、等你定（原是冲突）', '重要记忆有变化，等你定', held, [['保留 A', 'confirm'], ['保留 B', 'confirm'], ['新的替换旧的', 'confirm'], ['都保留，不算冲突', 'confirm']], '不经过模型，点了就生效；需要确认的会先问你'],
     ['重要、等你定（原是漏记的变化）', '重要记忆有变化，等你定', { ...held, fromKind: 'missed-change' } as PendingItem, [['新的替换旧的', 'confirm'], ['都保留，不算冲突', 'now']], '不经过模型，点了就生效；需要确认的会先问你'],
     ['漏记的变化', '漏记了一次变化', missed, [['都保留，不算冲突', 'now'], ['改留「port-8100」作当前', 'now']], '不经过模型，点了就生效'],
-    ['跨项目重复', '几个项目各记了同一件事', crossDup, [['留在各自项目', 'now'], ['提升 web 里的这条', 'now']], '不经过模型，点了就生效'],
-    ['提升候选', '这条适合所有项目', promote, [['留在本项目', 'now']], '不经过模型，点了就生效'],
+    ['跨项目重复', '几个项目各记了同一件事', crossDup, [['提升 web 里的这条', 'now']], '不经过模型，点了就生效'],
     ['两条重复', '内容重复', pair, [['删除 A', 'confirm'], ['删除 B', 'confirm']], '不经过模型，点了就生效；需要确认的会先问你'],
     ['和指令文件重复', '和指令文件重复', baselineDup, [['保留，不再提醒', 'now']], '不经过模型，点了就生效'],
     ['已过有效期', '已过有效期', expired, [['保留，不再提醒', 'now']], '不经过模型，点了就生效'],
@@ -251,10 +257,9 @@ describe('「其他处理」面板：直接处理的说明按选项性质写', (
 })
 
 describe('「其他处理」面板：直接处理不经过模型', () => {
-  it('提升候选「留在本项目」当场发命令，不发模型命令', async () => {
+  it('提升候选右上角的「暂不处理」（留在本项目）当场发命令，不发模型命令', async () => {
     const { commands } = setup([promote], MODEL)
-    await click('其他处理', cardOf('这条适合所有项目'))
-    await click('留在本项目', screen.getByRole('group', { name: '直接处理' }))
+    await click('暂不处理', cardOf('这条适合所有项目'))
     expect(commands()).toEqual([{ cmd: 'keep-local', decisionId: 'd-p' }])
   })
 
@@ -270,19 +275,23 @@ describe('「其他处理」面板：直接处理不经过模型', () => {
 
 describe('「其他处理」面板：建议本身就是交给模型做的处理', () => {
   const plan = (title: string) => cardOf(title).querySelector('.pm-plan')!.textContent
+  const consequence = (title: string) => cardOf(title).querySelector('.pm-unified-actions > .pm-unified-consequence')?.textContent
   it.each([
-    ['内容过长', '内容过长', bloat, '让模型把它压缩成要点。', '会先出稿给你看对照，确认后才改。', '', '压缩要点', '理由：正文 2,400 字，超过 2,000 字的上限，带入对话时占用较多。'],
-    ['表述不清', '表述不清', unclear, '让模型把缺的背景、对象或条件写清楚。', '会先出稿给你看对照，确认后才改。', '', '改清楚', '理由：没写清「那个超时」指什么'],
-    ['两条重复', '内容重复', pair, '把两条合成一条，各自独有的信息都留下。', '会先出稿给你看对照，确认后才改；被并入的那条进最近删除。', '被并入的那条进最近删除。', '合成一条', '理由：「记忆 r1」和「记忆 r2」都写了测试数据库'],
-  ] as const)('%s：收起时建议块照旧；展开后建议块收起「先出稿」那半句（删除这类后果照旧写），交给模型那块不出和建议相同的常用要求', async (_label, title, item, conclusion, after, openAfter, request, why) => {
+    ['内容过长', '内容过长', bloat, '让模型把它压缩成要点。', '会先出稿给你看对照，确认后才改。', '压缩要点', '理由：正文 2,400 字，超过 2,000 字的上限，带入对话时占用较多。'],
+    ['表述不清', '表述不清', unclear, '让模型把缺的背景、对象或条件写清楚。', '会先出稿给你看对照，确认后才改。', '改清楚', '理由：没写清「那个超时」指什么'],
+    ['两条重复', '内容重复', pair, '把两条合成一条，各自独有的信息都留下。', '会先出稿给你看对照，确认后才改；被并入的那条进最近删除。', '合成一条', '理由：「记忆 r1」和「记忆 r2」都写了测试数据库'],
+  ] as const)('%s：建议块只写结论和理由，后果在卡底按钮左边；展开后卡底换成面板、后果跟着收起，建议块不变，交给模型那块不出和建议相同的常用要求', async (_label, title, item, conclusion, after, request, why) => {
     setup([item], MODEL)
-    expect(plan(title)).toBe(`建议：${conclusion}${after}${why}`)
+    expect(plan(title)).toBe(`建议：${conclusion}${why}`)
+    expect(consequence(title)).toBe(after)
     await click('其他处理', cardOf(title))
-    expect(plan(title)).toBe(`建议：${conclusion}${openAfter}${why}`)
+    expect(plan(title)).toBe(`建议：${conclusion}${why}`)
+    expect(consequence(title)).toBeUndefined()
     const requests = screen.queryByRole('group', { name: '常用要求' })
     expect(requests === null ? [] : groupLabels('常用要求')).not.toContain(request)
     await click('取消', panel())
-    expect(plan(title)).toBe(`建议：${conclusion}${after}${why}`)
+    expect(plan(title)).toBe(`建议：${conclusion}${why}`)
+    expect(consequence(title)).toBe(after)
   })
 
   it('两条重复：去掉后一个常用要求都不剩，不出常用要求那一行', async () => {
@@ -441,15 +450,16 @@ describe('「其他处理」面板：画不画面板和确认放哪用同一个�
     expect(panel()).toBeNull()
   })
 
-  it('重要、等你定（卡上没有版本）：面板开着时一侧记忆读不到了，面板收起，卡底的「忽略这条发现」点了出确认', async () => {
+  it('重要、等你定（卡上没有版本）：面板开着时一侧记忆读不到了，面板收起，右上角的「暂不处理」点了直接发', async () => {
     const before = { ...held, left: { ...OLD, digest: undefined } } as PendingItem
-    const { gateway } = setup([before], MODEL)
+    const { gateway, commands } = setup([before], MODEL)
     await click('其他处理', cardOf('重要记忆有变化，等你定'))
     expect(panel()).not.toBeNull()
     act(() => { gateway.setView('pending', view({ ...held, left: null } as PendingItem)) })
     expect(panel()).toBeNull()
-    await click('忽略这条发现', cardOf('重要记忆有变化，等你定'))
-    expect(screen.getByRole('group', { name: '忽略这条发现？两条都不动，它们不变时不再提醒' })).toBeInTheDocument()
+    await click('暂不处理', cardOf('重要记忆有变化，等你定'))
+    expect(document.querySelector('.pm-soft-confirm')).toBeNull()
+    expect(commands().at(-1)).toEqual({ cmd: 'resolve', decisionId: 'd-i', verdict: 'dismiss' })
   })
 })
 
@@ -491,7 +501,7 @@ describe('「其他处理」面板：每种卡填的内容', () => {
     ['重要、等你定', '重要记忆有变化，等你定', held, ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'],
       [['两者融合', '把两条融合成一条，写清各自适用的条件。'], ['分情形合成一条', '合成一条，写明 ___ 时按 A，___ 时按 B。']]],
     ['漏记的变化', '漏记了一次变化', missed, ['都保留，不算冲突', '改留「port-8100」作当前'], [['合成一条', '两条合成一条，写明从 ___ 起改成现在的做法。']]],
-    ['提升候选', '这条适合所有项目', promote, ['留在本项目'], [['去掉项目名', '提升前先去掉 ___ 这类只属于本项目的内容。']]],
+    ['提升候选', '这条适合所有项目', promote, [], [['去掉项目名', '提升前先去掉 ___ 这类只属于本项目的内容。']]],
     // 建议本身就是交给模型做的（合成一条、压缩要点、改清楚）：和建议相同的那项常用要求不出
     ['两条重复', '内容重复', pair, ['删除 A', '删除 B'], []],
     ['和指令文件重复', '和指令文件重复', baselineDup, ['保留，不再提醒'], [['只留差异', '只留指令文件里没有的部分：___。']]],
@@ -501,12 +511,14 @@ describe('「其他处理」面板：每种卡填的内容', () => {
     ['表述不清', '表述不清', unclear, ['自己动手改'], [['补充信息', '补上：___（原文没有，按我写的加）。']]],
     ['放错层（项目→全局）', '放错层', toGlobal, ['保留，不再提醒'], [['去掉项目名', '提升前先去掉 ___ 这类只属于本项目的内容。']]],
     ['放错层（全局→项目）', '放错层', toProject, ['保留，不再提醒'], []],
-    ['跨项目重复', '几个项目各记了同一件事', crossDup, ['留在各自项目', '提升 web 里的这条'], null],
+    ['跨项目重复', '几个项目各记了同一件事', crossDup, ['提升 web 里的这条'], null],
   ]
   it.each(ROWS)('%s：直接处理和常用要求各是这几项，常用要求点了填各自的模板', async (_label, title, item, direct, requests) => {
     const { commands } = setup([item], MODEL)
     await click('其他处理', cardOf(title))
-    expect(groupLabels('直接处理')).toEqual(direct)
+    // 一项都没有时不出「直接处理」那一块
+    if (direct.length === 0) expect(screen.queryByRole('group', { name: '直接处理' })).toBeNull()
+    else expect(groupLabels('直接处理')).toEqual(direct)
     if (requests === null) {
       expect(screen.queryByRole('group', { name: '交给模型处理' })).toBeNull()
       expect(screen.queryByRole('textbox')).toBeNull()
@@ -697,14 +709,17 @@ describe('「其他处理」面板：英文界面', () => {
   it('跨项目重复：方案句和提升另一条的按钮都写 Promote … to global，和对话里同一个动作同名', async () => {
     setupEn([crossDup])
     const card = cardOf('Several projects recorded the same thing')
-    expect(card).toHaveTextContent('Promote “记忆 x1” from app to global, so every project brings it in. You can undo this. The copies in other projects stay as they are.')
+    expect(card.querySelector('.pm-plan-sec')).toHaveTextContent('Promote “记忆 x1” from app to global.')
+    expect(card.querySelector('.pm-unified-actions > .pm-unified-consequence')).toHaveTextContent('Every project brings it in. You can undo this. The copies in other projects stay as they are.')
     await click('Other options', card)
-    expect(groupLabels('Do it now')).toEqual(['Keep in each project', 'Promote the one in web to global'])
+    expect(groupLabels('Do it now')).toEqual(['Promote the one in web to global'])
   })
 
   it('跨项目重复、没有建议提升哪条：方案句写选一个项目、把它那条提升为全局', () => {
     setupEn([{ ...crossDup, promoteId: undefined } as PendingItem])
-    expect(cardOf('Several projects recorded the same thing')).toHaveTextContent('Pick a project and promote its copy to global, so every project brings it in. You can undo this.')
+    const card = cardOf('Several projects recorded the same thing')
+    expect(card.querySelector('.pm-plan-sec')).toHaveTextContent('Pick a project and promote its copy to global.')
+    expect(card.querySelector('.pm-unified-actions > .pm-unified-consequence')).toHaveTextContent('Every project brings it in. You can undo this.')
   })
 
   it.each([
@@ -712,7 +727,8 @@ describe('「其他处理」面板：英文界面', () => {
     ['放错层（项目→全局）', toGlobal],
   ] as const)('%s：方案句写 Promote it to global，和对话里同一个动作同名', (_label, item) => {
     setupEn([item])
-    expect(screen.getByRole('article')).toHaveTextContent('Promote it to global, so every project brings it in. You can undo this.')
+    expect(screen.getByRole('article').querySelector('.pm-plan-sec')).toHaveTextContent('Promote it to global.')
+    expect(screen.getByRole('article').querySelector('.pm-unified-actions > .pm-unified-consequence')).toHaveTextContent('Every project brings it in. You can undo this.')
   })
 
   it('已过有效期：「直接处理」里保留那一项写 Keep it, don\'t remind me，和卡角的 Don\'t remind me 同一说法', async () => {
