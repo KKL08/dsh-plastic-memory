@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState, type Rea
 import {
   BLOAT_LIMIT_CHARS, CONFLICT_ACTION_VERDICTS, conflictDirectVerdicts, conflictModelActions, isDreamsScope, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, pendingItemScopes, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
   type AdviceType, type IgnorableAdviceType, type MemoryCard as MemoryCardData, type MemoryCommand, type ModelEditAdviceType, type PendingItem, type ProposalOp, type ProposalSource,
-  type RequestedProposal, type ResolveVerdict, type Scope, type SourceCheck,
+  type RequestedProposal, type ResolveVerdict, type RevisedDraft, type Scope, type SourceCheck,
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { belongsTo } from '../session-pick.ts'
@@ -85,6 +85,13 @@ export type Outcome =
   | { kind: 'tidied'; decisionId?: string; rewrites: number; deletes: number; partial?: { kept: string[]; changed: string[] } }
   /** 「几个项目另有规定」卡上的「保留」：撤销带这次保留的身份（keepId）。 */
   | { kind: 'kept-default'; keepId: string }
+  /**
+   * 记忆梦境的稿采纳了：receiptOp 是撤销这一笔用的回执，memoryId 是写下的那条（「去修改 ›」跳过去），
+   * revised 是从「其他处理」应用时带的改后稿（结果里按它画）。
+   */
+  | { kind: 'draft-adopted'; receiptOp?: string; memoryId?: string; revised?: RevisedDraft }
+  /** 记忆梦境的稿忽略了：没有撤销。 */
+  | { kind: 'draft-dismissed' }
 
 /** 只完成了一部分的结果：融合、改写、整理所选各自的部分完成标记。 */
 export function isPartialOutcome(outcome: Outcome): boolean {
@@ -227,12 +234,13 @@ export function TierDismiss({ unavailable, onClick }: { unavailable: string | un
 }
 
 /**
- * 待处理的卡：标题前是档位图标（TierMark），右上角可放叉（aside）。
+ * 待处理的卡：标题前是档位图标（TierMark），右上角可放叉（aside），标题下可跟一行说明（note）。
  * focusable：结果卡可以接住焦点（tabIndex=-1），确认收起后原来的按钮没了就落在它上面。
  */
-export function Card({ title, aside, focusable = false, children }: {
+export function Card({ title, aside, note, focusable = false, children }: {
   title: ReactNode
   aside?: ReactNode
+  note?: ReactNode
   focusable?: boolean
   children: ReactNode
 }) {
@@ -246,7 +254,10 @@ export function Card({ title, aside, focusable = false, children }: {
         <ScopeChips />
         {aside !== undefined ? <div className="pm-pending-aside">{aside}</div> : null}
       </header>
-      <div className="pm-pending-body">{children}</div>
+      <div className="pm-pending-body">
+        {note !== undefined ? <p className="pm-pending-note">{note}</p> : null}
+        {children}
+      </div>
     </article>
   )
 }
@@ -2040,6 +2051,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
       }
     case 'resolved': throw new Error(`resolved outcome on ${item.kind}`)
     case 'edited': case 'merged': throw new Error(`${outcome.kind} outcome renders as EditedRow`)
+    case 'draft-adopted': case 'draft-dismissed': throw new Error(`${outcome.kind} outcome renders as DreamDraftResult`)
   }
 }
 
@@ -2180,7 +2192,7 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
  * 处理完的结果卡：第一行是档位图标、粗体结果、同一行接一句说明、右侧动作（撤销等），窄时自然换行；
  * 第二行是原卡标题（结果留在原位，几张连着处理完后靠它分清是哪一件），读屏名也用它；结果原来带的记忆卡跟在下面。
  */
-function ResultShell({ title, result, body, actions, children }: {
+export function ResultShell({ title, result, body, actions, children }: {
   title: string
   result: string
   body: ReactNode

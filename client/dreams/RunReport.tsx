@@ -139,8 +139,8 @@ export function RunReport({ scope, session, load, isOff, focus, now, onChanged, 
   focus?: { entryId: string; nonce: number } | undefined
   now: number
   onChanged: () => void
-  /** 点了「有 N 份稿等你看」：滚到等你看的稿、聚焦第一份。 */
-  onShowDrafts: () => void
+  /** 点了「有 N 份稿等你看」：给出这次运行（批次 id），由调用方跳到它的稿。 */
+  onShowDrafts: (entryId: string) => void
 }) {
   const t = useT()
   const runner = useCommandRunner(session)
@@ -295,7 +295,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   now: number
   onWhole: (w: WholeUndo) => void
   onChanged: () => void
-  onShowDrafts: () => void
+  onShowDrafts: (entryId: string) => void
 }) {
   const t = useT()
   const [isOpen, setOpen] = useState(isFirst)
@@ -560,7 +560,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
             {topics.length > 0 ? <p className="pm-dreams-row-sub">{topicsText(t, topics)}</p> : null}
             {run.indexOps > 0 ? <p className="pm-dreams-row-sub">{t('dreams.index.kept')}</p> : null}
             {drafts > 0
-              ? <button type="button" className="pm-link pm-dreams-more" onClick={onShowDrafts}>{t(drafts === 1 ? 'dreams.runs.drafts.one' : 'dreams.runs.drafts', { n: formatNumber(drafts) })}</button>
+              ? <button type="button" className="pm-link pm-dreams-more" onClick={() => { onShowDrafts(run.entryId) }}>{t(drafts === 1 ? 'dreams.runs.drafts.one' : 'dreams.runs.drafts', { n: formatNumber(drafts) })}</button>
               : null}
             {review !== undefined ? <Sessions run={run} receipts={new Set(receiptItems.map(i => i.id))} /> : null}
           </div>

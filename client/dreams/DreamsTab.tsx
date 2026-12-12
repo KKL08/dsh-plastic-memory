@@ -2,11 +2,11 @@
  * 记忆页的「记忆梦境」视图：控件行和状态块（DreamsControls）→ 等你看的稿（DraftCards）→ 运行记录（RunReport）。
  * 回看补记读哪些会话是设置，从梦境菜单里打开（见 DreamsControls），不占视图正文。
  * 开关、运行状态、用量取体检视图；报告和稿由记忆页现取（打开时、视图重写时、自己的命令做成后）。
- * 运行记录里点「有 N 份稿等你看」：滚到等你看的稿，焦点落到第一份还在等的（见 DraftCards）。
+ * 运行记录里点「有 N 份稿等你看」：跳到待处理，定位到待处理视图里这次运行排在第一的那份稿（按视图的先后，不另排）；视图里还没有它的稿就只跳到待处理。
  */
 import { useState } from 'react'
 import type { CheckupView } from '../../src/gui/contract.ts'
-import type { BorrowedSession } from '../gateway.ts'
+import { useGateway, type BorrowedSession } from '../gateway.ts'
 import type { NavStore, PageScope } from '../nav.ts'
 import { DreamsControls, type RunNowState } from './DreamsControls.tsx'
 import { DraftCards } from './DraftCards.tsx'
@@ -25,10 +25,13 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
   now?: number
 }) {
   const setting = dreamsSetting(checkups, scope)
+  const pending = useGateway().useView(session, 'pending')
+  const showDrafts = (entryId: string) => {
+    const first = pending.status === 'ready' ? pending.data.items.find(i => i.kind === 'dreams-draft' && i.ref.decisionId === entryId) : undefined
+    nav.update({ view: 'todo', ...(first?.kind === 'dreams-draft' ? { draft: first.ref } : {}) })
+  }
   // 立即运行做完的那次：运行记录展开并滚到它
   const [focus, setFocus] = useState<{ entryId: string; nonce: number }>()
-  // 点「有 N 份稿等你看」的次数：稿那一块据此落焦点
-  const [reveal, setReveal] = useState(0)
   return (
     <div className="pm-dreams">
       <DreamsControls
@@ -44,8 +47,8 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
           report.reload()
         }}
       />
-      {report.load.kind === 'ready' ? <DraftCards scope={scope} session={session} nav={nav} report={report.load.report} now={now} revealNonce={reveal} onChanged={report.reload} /> : null}
-      <RunReport scope={scope} session={session} load={report.load} isOff={setting.kind === 'ready' && !setting.enabled} focus={focus} now={now} onChanged={report.reload} onShowDrafts={() => { setReveal(n => n + 1) }} />
+      {report.load.kind === 'ready' ? <DraftCards scope={scope} session={session} nav={nav} report={report.load.report} now={now} onChanged={report.reload} /> : null}
+      <RunReport scope={scope} session={session} load={report.load} isOff={setting.kind === 'ready' && !setting.enabled} focus={focus} now={now} onChanged={report.reload} onShowDrafts={showDrafts} />
     </div>
   )
 }

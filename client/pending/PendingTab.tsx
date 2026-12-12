@@ -9,7 +9,7 @@
  * 带 newItem 进来时（状态条结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
-import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, type CheckupView, type HealthView, type PendingItem, type PendingLevel } from '../../src/gui/contract.ts'
+import { dreamDraftKey, PENDING_LEVELS, pendingItemKey, pendingItemScopes, type CheckupView, type HealthView, type PendingItem, type PendingLevel } from '../../src/gui/contract.ts'
 import { isNewItem, markSeen, newItemIndex, readSeen, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
@@ -81,8 +81,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   }
 
   // 带「新」的排在组内最前（各组按级别分开画，整体稳定排序即可）
-  // 梦境稿还没有卡片，先不列
-  const viewItems = (pending.status === 'ready' ? pending.data.items.filter(item => item.kind !== 'dreams-draft' && isInScope(pendingItemScopes(item), scope)) : [])
+  const viewItems = (pending.status === 'ready' ? pending.data.items.filter(item => isInScope(pendingItemScopes(item), scope)) : [])
     .map(item => ({ item, isNew: isNew(item) }))
     .sort((a, b) => Number(b.isNew) - Number(a.isNew))
     .map(({ item }) => item)
@@ -95,7 +94,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const { flashId: memoryFlashId, clear } = useFlashTarget(nav, decision.isTargeted ? [] : viewItems.flatMap(memoryIdsOf))
   // 按记忆定位的闪烁也只属于那一次导航：换成定位某一张卡、跳到新的或别的记忆，旧的不再闪
   const navTarget = useNavTarget(nav)
-  const flashId = navTarget.memoryId === memoryFlashId && navTarget.decisionId === undefined ? memoryFlashId : undefined
+  const flashId = navTarget.memoryId === memoryFlashId && cardKeyOf(navTarget) === undefined ? memoryFlashId : undefined
   useGroupFocus(nav, root, pending.status === 'ready')
   const jump = useNewItemJump(nav, root, pending.status === 'ready' && checkupState.status !== 'loading', (to) => {
     const levels: readonly PendingLevel[] = JUMP_LEVELS[to]
@@ -152,7 +151,7 @@ function useGroupFocus(nav: NavStore, root: RefObject<HTMLDivElement | null>, is
   const target = useNavTarget(nav)
   const handled = useRef<NavTarget | undefined>(undefined)
   useEffect(() => {
-    if (target.level === undefined || target.decisionId !== undefined || !isReady || root.current === null || handled.current === target) return
+    if (target.level === undefined || cardKeyOf(target) !== undefined || !isReady || root.current === null || handled.current === target) return
     handled.current = target
     const spot = root.current.querySelector<HTMLElement>(`[data-level="${target.level}"]`) ?? root.current
     spot.focus({ preventScroll: true })
@@ -175,7 +174,7 @@ function useNewItemJump(
   /** 同 useDecisionJump：记着是哪一次导航带来的，导航换了旧卡就不再闪、不再拿焦点。 */
   const [jump, setJump] = useState<{ target: NavTarget; key: string | undefined; isFlashing: boolean } | undefined>(undefined)
   useEffect(() => {
-    if (target.newItem === undefined || target.decisionId !== undefined || !isReady || handled.current === target) return
+    if (target.newItem === undefined || cardKeyOf(target) !== undefined || !isReady || handled.current === target) return
     handled.current = target
     const hit = firstNew(target.newItem)
     setJump({ target, key: hit, isFlashing: hit !== undefined })
@@ -190,7 +189,7 @@ function useNewItemJump(
 }
 
 /**
- * 导航目标带 decisionId 时定位那一张卡（按条目键认）：它滚入视野、闪一次并接住焦点；同时给的 memoryId、level、newItem 都让位。
+ * 导航目标带 decisionId 或一份稿（draft）时定位那一张卡（按条目键认）：它滚入视野、闪一次并接住焦点；同时给的 memoryId、level、newItem 都让位。
  * 视图里还没有这张卡就先停在处理视图顶部、不算定位过，等视图带来再闪；按目标对象认「一次」。isTargeted：这次导航要定位某一张卡。
  */
 function useDecisionJump(
@@ -204,7 +203,7 @@ function useDecisionJump(
   const waited = useRef<NavTarget | undefined>(undefined)
   /** 闪的那张卡记着是哪一次定位带来的：定位换了（含换成还没出现的卡），旧卡就不再闪、不再拿焦点。 */
   const [flash, setFlash] = useState<{ target: NavTarget; key: string; isFlashing: boolean } | undefined>(undefined)
-  const wanted = target.decisionId === undefined ? undefined : `decision:${target.decisionId}`
+  const wanted = cardKeyOf(target)
   useEffect(() => {
     if (wanted === undefined || !isReady || handled.current === target) return
     if (!keys.includes(wanted)) {
@@ -224,6 +223,12 @@ function useDecisionJump(
     isFlashing: current?.isFlashing ?? false,
     end: () => { setFlash(prev => (prev === undefined ? prev : { ...prev, isFlashing: false })) },
   }
+}
+
+/** 导航目标要定位的那一张卡的条目键：一份梦境稿按稿的键（先认它），账本条目按 decision 键；都没给时为 undefined。 */
+function cardKeyOf(target: NavTarget): string | undefined {
+  if (target.draft !== undefined) return dreamDraftKey(target.draft)
+  return target.decisionId === undefined ? undefined : `decision:${target.decisionId}`
 }
 
 type IgnoredItem = HealthView['layers'][number]['ignored'][number]
@@ -392,6 +397,8 @@ export const pendingCss = `
 .pm-pending-scope { display: inline-flex; flex: 0 0 auto; max-width: 50%; min-width: 0; }
 .pm-pending-scope .pm-chip { min-width: 0; overflow: hidden; }
 .pm-pending-body { display: flex; flex-direction: column; gap: 10px; padding-left: 16px; }
+/* 标题下的一行说明：紧贴标题（抵掉标题行的下边距一半） */
+.pm-pending-note { margin: -6px 0 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-pending-item--marked .pm-pending-body { padding-left: 22px; }
 .pm-pending-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-pending-hint .pm-link { margin-left: 8px; font-size: 12px; }

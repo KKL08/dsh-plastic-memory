@@ -512,27 +512,6 @@ describe('稿卡的状态、批量和提示', () => {
     expect(block().querySelector('.pm-tab-count')).toBeNull()
   })
 
-  it('「有 N 份稿等你看」：焦点落到第一份还在等的稿，处理过的跳过', async () => {
-    renderDreams({ report: many(2), respond: drafts(() => 'dismissed') })
-    await waitFor(() => { expect(cards()).toHaveLength(2) })
-    fireEvent.click(within(cards()[0]!).getByRole('button', { name: '忽略' }))
-    await waitFor(() => { expect(cards()[0]).toHaveTextContent('已忽略') })
-    fireEvent.click(within(runsBlock()).getByRole('button', { name: /份稿等你看/ }))
-    expect(cards()[1]).toHaveFocus()
-  })
-
-  it('「有 N 份稿等你看」：第一份还在等的稿在折叠里就先展开', async () => {
-    renderDreams({ report: many(6), respond: drafts(() => 'dismissed') })
-    await waitFor(() => { expect(cards()).toHaveLength(5) })
-    for (let i = 0; i < 5; i++) {
-      fireEvent.click(within(cards()[i]!).getByRole('button', { name: '忽略' }))
-      await waitFor(() => { expect(cards()[i]).toHaveTextContent('已忽略') })
-    }
-    fireEvent.click(within(runsBlock()).getByRole('button', { name: /份稿等你看/ }))
-    await waitFor(() => { expect(cards()).toHaveLength(6) })
-    expect(cards()[5]).toHaveFocus()
-  })
-
   it('焦点：「展开其余 N 份」落到新露出的第一份；采纳发出后不掉到页面上', async () => {
     renderDreams({ report: many(6), respond: c => (c.cmd === 'review-drafts' ? new Promise<MemoryCommandResult>(() => {}) : undefined) })
     await screen.findAllByRole('article')
@@ -672,33 +651,6 @@ describe('稿卡的焦点和按钮', () => {
     expect(within(block()).getByRole('heading', { name: '等你看的稿' })).toHaveFocus()
   })
 
-  it('「有 N 份稿等你看」：跳过排在前面、没有 id 的旧补充，落到能处理的那份，它在折叠里就先展开', async () => {
-    const legacy = (i: number) => ({ memoryId: `old${i}`, kind: 'refine', content: `旧稿 ${i}`, excerpts: [] })
-    const oldNames = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`old${i}`, `a${i}`]))
-    renderDreams({ report: reportResult([run({ names: { ...oldNames, m9: 'b' }, drill: drillOf({ proposals: [...Array.from({ length: 5 }, (_, i) => legacy(i)), proposal({ memoryId: 'm9' })] }) })]) })
-    await waitFor(() => { expect(cards()).toHaveLength(5) })
-    fireEvent.click(within(screen.getByRole('region', { name: '运行记录' })).getByRole('button', { name: '有 1 份稿等你看' }))
-    await waitFor(() => { expect(cards()).toHaveLength(6) })
-    expect(cards()[5]).toHaveAccessibleName('b')
-    expect(cards()[5]).toHaveFocus()
-  })
-
-  it('点过「有 N 份稿等你看」之后报告重取失败又恢复：这一块重新出现时不再抢焦点', async () => {
-    let isFailing = false
-    const { rerender } = renderDreams({ report: () => (isFailing ? reportResult('failed') : withDrafts(draftItem())) })
-    await waitFor(() => { expect(cards()).toHaveLength(1) })
-    fireEvent.click(within(screen.getByRole('region', { name: '运行记录' })).getByRole('button', { name: '有 1 份稿等你看' }))
-    expect(cards()[0]).toHaveFocus()
-    isFailing = true
-    rerender(checkups())
-    await waitFor(() => { expect(screen.queryByRole('region', { name: '等你看的稿' })).toBeNull() })
-    const elsewhere = screen.getAllByRole('button')[0]!
-    elsewhere.focus()
-    isFailing = false
-    rerender(checkups())
-    await waitFor(() => { expect(cards()).toHaveLength(1) })
-    expect(elsewhere).toHaveFocus()
-  })
 })
 
 describe('采纳、忽略时连接断了、结果不明（真网关，只假宿主的传输）', () => {
@@ -713,7 +665,7 @@ describe('采纳、忽略时连接断了、结果不明（真网关，只假宿�
     const view = gateway.useView(session, 'checkups')
     const report = useDreamsReport(session, APP, String(view.status === 'ready' ? view.data.generatedAt : undefined))
     return report.load.kind === 'ready'
-      ? <DraftCards scope={APP} session={session} nav={createNavStore()} report={report.load.report} now={NOW} revealNonce={0} onChanged={() => { onChanged(); report.reload() }} />
+      ? <DraftCards scope={APP} session={session} nav={createNavStore()} report={report.load.report} now={NOW} onChanged={() => { onChanged(); report.reload() }} />
       : null
   }
 

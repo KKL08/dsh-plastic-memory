@@ -16,7 +16,6 @@
  * 卡的状态每次都以最新的报告为准（别的窗口采纳、撤销、忽略后跟着变；报告里稿不在了卡就拿掉）；报告还说等着定时才看本地的结果。
  * 本地只记卡的位置和内容、自己命令的结果。采纳之后给「去修改 ›」跳到记忆查看那一条。
  * 「选择」进入选择模式：卡片左边复选框，底部浮条一次处理所选（服务端逐份处理、不整批回滚），完成后浮条写结果汇总。
- * 运行记录里点「有 N 份稿等你看」（revealNonce 换新）：焦点落到第一份还在等的稿，它在折叠里就先展开。
  * 焦点：展开后落到新露出的第一份；卡上点采纳、忽略时落到这张卡本身（按钮行随之换掉）；批量的留在原位；
  * 进出选择模式落到浮条第一个控件、回到「选择」（稿都处理完、「选择」不在了就落到这一块的标题）；批量结果不明退出选择时，焦点在浮条上就落到标题。
  * 单卡结果不明、重取后这张卡拿掉了：焦点就近接住。
@@ -67,14 +66,12 @@ type CardState =
 /** 还能再点采纳、忽略的结果：没有结果、忙、没处理成。 */
 const isActionable = (o: Outcome | undefined) => o === undefined || o.outcome === 'busy' || o.outcome === 'failed'
 
-export function DraftCards({ scope, session, nav, report, now, revealNonce, onChanged }: {
+export function DraftCards({ scope, session, nav, report, now, onChanged }: {
   scope: PageScope
   session: BorrowedSession
   nav: NavStore
   report: ReadyReport
   now: number
-  /** 运行记录里点了「有 N 份稿等你看」：每点一次换新（0 是还没点过）。 */
-  revealNonce: number
   /** 采纳或忽略做成了：重取报告。 */
   onChanged: () => void
 }) {
@@ -146,22 +143,6 @@ export function DraftCards({ scope, session, nav, report, now, revealNonce, onCh
     .filter(([key]) => latest.has(key) && (openKeys.has(key) || outcomes.has(key)))
     .map(([, d]) => ({ ...d, state: stateOf(d) }))
     .sort(draftOrder)
-  // 挂载时已有的点击次数：报告重取失败再恢复时这一块重新挂上，那次点击已经落过焦点，不再抢
-  const mountedNonce = useRef(revealNonce)
-  // 「有 N 份稿等你看」：落到第一份还在等、能处理的稿（同那句里数的），在折叠里就先展开
-  useEffect(() => {
-    if (revealNonce === mountedNonce.current) return
-    const target = list.find(d => d.state.kind === 'open' && isActionableDraft(d))
-    if (target === undefined) return
-    const reveal = () => {
-      const el = cardEl(target.key)
-      el?.scrollIntoView?.({ block: 'start' })
-      el?.focus({ preventScroll: true })
-    }
-    if (isExpanded || isSelecting || list.indexOf(target) < SHOWN) { reveal(); return }
-    focusAfter.current = reveal
-    setExpanded(true)
-  }, [revealNonce])
   // 结果不明后稿都按重取的报告拿掉了：这一块留着那句中性说法，不整块消失
   if (list.length === 0 && !isUnknown) return null
   const shown = isExpanded || isSelecting ? list : list.slice(0, SHOWN)

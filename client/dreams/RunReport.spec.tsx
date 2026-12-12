@@ -1,7 +1,7 @@
 // 运行记录：每次运行的状态、逐项和整批撤销、回看补记按会话的结果。
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import type { DreamsRunReport, MemoryCommand, MemoryCommandResult } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, RETENTION_MS, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView } from '../../src/gui/contract.ts'
 import type { UndoBlock } from '../command/protocol.ts'
 import { formatCalendarDay, createTranslator } from '../i18n.tsx'
 import { zh } from '../locales.ts'
@@ -909,12 +909,22 @@ describe('按记忆列的改动清单', () => {
     await waitFor(() => { expect(runs()[0]).toHaveTextContent('整理了 4 处主题') })
   })
 
-  it('有稿时写「有 N 份稿等你看」，点了滚到等你看的稿、焦点落到第一份', async () => {
-    renderDreams({ report: reportResult([run({ names, review: reviewOf([draftItem()]), drill: drillOf({ proposals: [proposal()] }) })]) })
-    const link = await within(block()).findByRole('button', { name: '有 2 份稿等你看' })
-    fireEvent.click(link)
-    const drafts = screen.getByRole('region', { name: '等你看的稿' })
-    expect(within(drafts).getAllByRole('article')[0]).toHaveFocus()
+  it('有稿时写「有 N 份稿等你看」，点了跳到待处理、定位到待处理里这次运行排在第一的那份稿（按待处理视图的先后，别的运行的稿不算）', async () => {
+    const draft = (decisionId: string, itemId: string, source: 'review' | 'drill'): PendingItem => ({
+      kind: 'dreams-draft', level: 'advice', ref: { decisionId, itemId, source }, draftKind: source === 'review' ? 'create' : 'refine',
+      runAt: NOW, scopes: [APP], content: '稿', excerpts: [],
+    })
+    const pending: PendingView = {
+      version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {},
+      items: [draft('pd_other', 'i9', 'review'), draft('pd_run1', 'i1', 'review'), draft('pd_run1', 'pd_run1:drill:1', 'drill')],
+    }
+    // 报告里按名字排推断补充在前（「a 包管理」），定位仍按待处理视图的先后
+    const { nav } = renderDreams({
+      report: reportResult([run({ names: { ...names, m1: 'a 包管理' }, review: reviewOf([draftItem()]), drill: drillOf({ proposals: [proposal()] }) })]),
+      init: { views: { pending } },
+    })
+    fireEvent.click(await within(block()).findByRole('button', { name: '有 2 份稿等你看' }))
+    expect(nav.get()).toMatchObject({ view: 'todo', draft: { decisionId: 'pd_run1', itemId: 'i1', source: 'review' } })
   })
 
   it('整批撤销过的运行：不写稿等你看', async () => {

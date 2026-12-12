@@ -24,6 +24,7 @@ import { StatusMarker, TIER_MARKER, TierLevel } from '../ui/StatusMarker.tsx'
 import {
   AdviceCard, HorizontalCard, isPartialOutcome, ItemBusy, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, VerticalCard, type Outcome,
 } from './cards.tsx'
+import { DreamDraftCard, DreamDraftResult } from './dream-draft.tsx'
 import { CrossDuplicateCard, ExceptionCard, MissedChangeCard, PremiseCard } from './findings.tsx'
 import { GlobalDefaultCard } from './global-default.tsx'
 import { ImportantPendingCard } from './important.tsx'
@@ -209,18 +210,23 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
         isItem: false,
         node: (
           <ItemScopeNames.Provider value={scopeNames(recent.item)}><RetentionDays.Provider value={days}>
-            <ResultCard
-              item={recent.item}
-              outcome={recent.outcome}
-              session={session}
-              now={now}
-              typeLabel={typeLabel}
-              onUndone={() => {
-                const atUndo = latestPending.current
-                done({ ...recent, undone: true, ...(atUndo.status === 'ready' ? { viewAtUndo: atUndo.data } : {}) })
-              }}
-              onRefused={refuse(recent.item, recent.index)}
-            />
+            {/* 梦境的稿撤销后不回到等你定：结果卡自己写已撤销，不交回列表 */}
+            {recent.item.kind === 'dreams-draft' && (recent.outcome.kind === 'draft-adopted' || recent.outcome.kind === 'draft-dismissed')
+              ? <DreamDraftResult item={recent.item} outcome={recent.outcome} session={session} now={now} nav={nav} onRefused={refuse(recent.item, recent.index)} />
+              : (
+                <ResultCard
+                  item={recent.item}
+                  outcome={recent.outcome}
+                  session={session}
+                  now={now}
+                  typeLabel={typeLabel}
+                  onUndone={() => {
+                    const atUndo = latestPending.current
+                    done({ ...recent, undone: true, ...(atUndo.status === 'ready' ? { viewAtUndo: atUndo.data } : {}) })
+                  }}
+                  onRefused={refuse(recent.item, recent.index)}
+                />
+              )}
           </RetentionDays.Provider></ItemScopeNames.Provider>
         ),
       })
@@ -274,7 +280,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
       case 'global-default': return (
         <GlobalDefaultCard item={item} {...props} onEdit={(memoryId) => { nav.update({ view: 'library', scope: { kind: 'global' }, memoryId }) }} />
       )
-      case 'dreams-draft': throw new Error('梦境稿还没有卡片，待处理页不列它')
+      case 'dreams-draft': return <DreamDraftCard item={item} {...props} />
     }
   }
 
