@@ -4,6 +4,94 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Upgrading from 0.2.1-beta.2:
+
+- Reload any open Memory page once after upgrading: reload the browser page
+  for `dsh web`, or quit the desktop app completely and reopen it. Until then
+  the page shows a full-page notice that it needs a refresh.
+- Upgrade together every place that opens the same memory folder. An older
+  version doesn't see what you marked False alarm, or Not now on an
+  unreadable file, so it shows those cards again, and a scope whose only
+  secret was a false alarm stays unscored there.
+
+### Added
+
+#### Memory page
+- A Checkup tab between To do and Brewing Dreams holds what used to sit in
+  the page header and the status bar: Check now, with Recheck all in the ⋯
+  menu, the last and next checkup and the tokens the last one used, the
+  latest result, Decisions for you, the Score breakdown, and Checkup
+  settings with Auto checkup.
+- An overview under the title shows the health score, how many items wait
+  in each To do tier, and how the scope is kept up (Brewing Dreams,
+  automatic checkups every N days, or manual checkups) with when it was last
+  checked. Under All memories it shows the range of scores and the default
+  checkup frequency.
+- When a scope has items from both checkups and Brewing Dreams, To do has an
+  All / Checkup / Brewing Dreams switch with counts, and under All each card
+  names its source. The Checkup and Brewing Dreams tabs list their own items
+  under Decisions for you, as the same cards.
+- A card for a memory wrongly flagged as a secret has False alarm at its top
+  right. Once you confirm, the card goes away, the memory no longer keeps its
+  scope from being scored, and `memory_health` and `memory_scan` stop warning
+  about it, until its text, name, summary or tags change. The flagged part
+  stays masked in chats and searches.
+- Unreadable-file cards and conflict cards have Not now. An unreadable file's
+  card stays hidden until its error changes, and its memories still stay out
+  of chats; a conflict stays hidden, with both memories kept, while neither
+  changes.
+
+### Changed
+
+#### Memory page
+- The checkup buttons and the Auto checkup menu left the page header, and
+  the status bar is gone; both moved to the Checkup tab and the overview. The
+  memory count sits to the right of the title, and the Automatic checkups
+  link in Settings opens the Checkup tab.
+- To do sorts items into three tiers: Critical (secrets), Needs action
+  (conflicts, unreadable files, changes Brewing Dreams left for you and the
+  other cards that ask for a decision) and Worth a look (suggestions, missed
+  changes, exceptions and Brewing Dreams drafts). Each item is its own card,
+  and a handled one shrinks to a one-line result, with Undo where possible.
+- The cross at a card's top right is where you set an item aside: Not now
+  under Needs action, Don't remind me under Worth a look. It replaces Keep in
+  each project on cross-project duplicates, Keep in this project on promotion
+  suggestions, Keep on cards about projects that set their own rule, and
+  Dismiss this finding on changes Brewing Dreams left for you, which no longer
+  asks you to confirm.
+- The tab count and the list of scopes count Critical and Needs action items.
+  The dot on the Memory icon, the Settings status card and the right
+  sidebar's "more pending in this project" now count the same items, so an
+  unreadable file lights the dot and suggestions no longer count in the
+  sidebar. The draft count on the Brewing Dreams tab and the cleanup count
+  on To do are gone.
+- A project with no memories of its own says so in the overview and on the
+  Checkup and Brewing Dreams tabs, and `memory_scan` says there is nothing to
+  check there instead of reporting 0 issues.
+
+#### Brewing Dreams
+- Drafts moved from Drafts for you on the Brewing Dreams tab to To do, under
+  Worth a look, each with a line saying where it came from and when. Select
+  all appears when that tier shows only drafts, for example with the Brewing
+  Dreams filter, and See the drafts waiting for you in a run opens them.
+- The Brewing Dreams tab is laid out like the Checkup tab: an overview with
+  Run now, the last and next run and this week's usage; Decisions for you;
+  the runs; and Brewing Dreams settings with separate Brewing Dreams and
+  Session review menus and Choose which chats to read. A scope with Brewing
+  Dreams off shows one card with Turn on.
+
+### Fixed
+
+- A project that only Brewing Dreams had checked showed no health score. It
+  now shows the score from that check.
+- The unreadable-file card said Brewing Dreams might pause. Brewing Dreams
+  doesn't run for that scope until the file is fixed; the card now says so,
+  and only where Brewing Dreams is on.
+- A Brewing Dreams draft that fills in a global memory didn't show that
+  memory's current text. Its card now does.
+
 ## [0.2.1-beta.2] - 2026-12-12
 
 Upgrading from 0.2.0 or 0.2.1-beta.1:
