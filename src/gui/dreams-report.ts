@@ -80,7 +80,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   // 主题整理不随撤销还原、有成员已彻底删除的组撤不了，它们的回执留着不算没撤完
   const isUndoIncomplete = undoneAt !== undefined
     && (changes.some(c => blocks.get(c.op) !== 'member-deleted') || recovered.size > 0 || isPending)
-  // 正在跑：同状态条，这次运行开始了、还没停下，且范围此刻被认领。条目上记着结局的按结局写；没有的（旧版写的、收尾没写成的）
+  // 正在跑：同体检视图里梦境的运行状态（views.ts scopeDreams），这次运行开始了、还没停下，且范围此刻被认领。条目上记着结局的按结局写；没有的（旧版写的、收尾没写成的）
   // 按梦境记录推：还等着收尾的是中途停下，其余是做完了
   const end = entry.dreamsEnd
   const runState = !state.isComplete ? { state: 'unknown' }

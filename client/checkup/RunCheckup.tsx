@@ -111,24 +111,26 @@ export function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { s
 }
 
 /**
- * 「全部重查」：点了弹出确认（关法和焦点回位同「立即体检」的说明弹层），确认后发带 isFullRecheck 的体检。
- * 体检一开始这个按钮就不画了，确认时焦点先移到同一行的体检按钮（随即显示「体检中…」）。
+ * 「⋯」：点开一个小菜单，里面是「全部重查」；选了在同一个弹层里换成确认（关法和焦点回位同「立即体检」的说明弹层），
+ * 确认后发带 isFullRecheck 的体检。体检一开始这个按钮就不画了，确认时焦点先移到同一行的体检按钮（随即显示「体检中…」）。
  */
 export function FullRecheck({ scope, runs }: { scope: PageScope; runs: CheckupRuns }) {
   const t = useT()
   const dialogId = useId()
   const [isOpen, setOpen] = useState(false)
+  const [isConfirming, setConfirming] = useState(false)
   const [isStartAligned, setStartAligned] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
   const button = () => root.current?.querySelector<HTMLButtonElement>('.pm-recheck') ?? null
   const close = (focusButton: boolean) => {
     setOpen(false)
+    setConfirming(false)
     if (focusButton) button()?.focus()
   }
   useLayoutEffect(() => {
-    if (isOpen) dialog.current?.querySelector<HTMLButtonElement>('.pm-recheck-confirm')?.focus()
-  }, [isOpen])
+    if (isOpen) dialog.current?.querySelector<HTMLButtonElement>(isConfirming ? '.pm-recheck-confirm' : '.pm-recheck-item')?.focus()
+  }, [isOpen, isConfirming])
   useEffect(() => {
     if (!isOpen) return
     const onPointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close(false) }
@@ -151,8 +153,10 @@ export function FullRecheck({ scope, runs }: { scope: PageScope; runs: CheckupRu
   }
   return (
     <div ref={root} className="pm-run-wrap">
-      <Button variant="ghost" className="pm-recheck" aria-haspopup="dialog" aria-expanded={isOpen} aria-controls={isOpen ? dialogId : undefined} onClick={toggle}>
-        {t('checkup.recheck')}
+      <Button variant="icon" className="pm-recheck" aria-label={t('checkup.more')} title={t('checkup.more')} aria-haspopup="dialog" aria-expanded={isOpen} aria-controls={isOpen ? dialogId : undefined} onClick={toggle}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <circle cx="3.5" cy="8" r="1.1" /><circle cx="8" cy="8" r="1.1" /><circle cx="12.5" cy="8" r="1.1" />
+        </svg>
       </Button>
       {isOpen
         ? (
@@ -160,17 +164,28 @@ export function FullRecheck({ scope, runs }: { scope: PageScope; runs: CheckupRu
             ref={dialog}
             id={dialogId}
             role="dialog"
-            aria-labelledby={`${dialogId}-text`}
+            aria-label={isConfirming ? undefined : t('checkup.more')}
+            aria-labelledby={isConfirming ? `${dialogId}-text` : undefined}
             tabIndex={-1}
-            className={isStartAligned ? 'pm-run-note pm-run-note--start' : 'pm-run-note'}
+            className={[isStartAligned ? 'pm-run-note pm-run-note--start' : 'pm-run-note', isConfirming ? '' : 'pm-run-note--menu'].filter(Boolean).join(' ')}
             onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); close(true) } }}
             onBlur={onBlur}
           >
-            <p id={`${dialogId}-text`} className="pm-run-note-text">{t('checkup.recheck.confirm.text')}</p>
-            <div className="pm-recheck-actions">
-              <Button size="sm" variant="ghost" onClick={() => { close(true) }}>{t('checkup.recheck.cancel')}</Button>
-              <Button size="sm" variant="primary" className="pm-recheck-confirm" onClick={confirm}>{t('checkup.recheck.confirm')}</Button>
-            </div>
+            {isConfirming
+              ? (
+                <>
+                  <p id={`${dialogId}-text`} className="pm-run-note-text">{t('checkup.recheck.confirm.text')}</p>
+                  <div className="pm-recheck-actions">
+                    <Button size="sm" variant="ghost" onClick={() => { close(true) }}>{t('checkup.recheck.cancel')}</Button>
+                    <Button size="sm" variant="primary" className="pm-recheck-confirm" onClick={confirm}>{t('checkup.recheck.confirm')}</Button>
+                  </div>
+                </>
+              )
+              : (
+                <button type="button" className="pm-auto-option pm-recheck-item" onClick={() => { setConfirming(true) }}>
+                  <span className="pm-auto-option-name">{t('checkup.recheck')}</span>
+                </button>
+              )}
           </div>
         )
         : null}
@@ -201,4 +216,9 @@ export const runCheckupCss = `
 .pm-run-note { width: 240px; box-sizing: border-box; padding: 10px 12px; }
 .pm-run-note-text { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-recheck-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+/* 「⋯」点开时是一小块菜单 */
+.pm-run-note--menu { width: auto; min-width: 160px; padding: 4px; }
+.pm-auto-option.pm-recheck-item { width: 100%; grid-template-columns: minmax(0, 1fr); border: 0; background: none; font: inherit; text-align: left; }
+.pm-recheck-item .pm-auto-option-name { grid-column: 1; }
+.pm-btn.pm-recheck { width: 30px; height: 30px; }
 `

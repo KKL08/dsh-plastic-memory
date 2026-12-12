@@ -1,5 +1,5 @@
 /**
- * 体检覆盖的界面写法（状态条、左栏、设置页状态卡、待处理空态共用）。覆盖的口径见 src/gui/contract.ts checkupCoverageSchema；
+ * 体检覆盖的界面写法（体检页概览卡、左栏、设置页状态卡、待处理空态共用）。覆盖的口径见 src/gui/contract.ts checkupCoverageSchema；
  * 没覆盖全时这些地方都不说「没有发现问题」「良好」「状态良好」，改说还有几条没查到。上一个发布版写的记录没有覆盖，照旧。
  */
 import { isCoverageClear, uncheckedCount, type CheckupCoverage } from '../../src/gui/contract.ts'

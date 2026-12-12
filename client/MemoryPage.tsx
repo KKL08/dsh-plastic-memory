@@ -24,9 +24,8 @@ import { useCheckupRuns } from './checkup/runs.ts'
 import { markSeen, unseenResults, useVisitSeen } from './checkup/seen.ts'
 import { scoreOf } from './checkup/score.ts'
 import { ScopeOverview, type OverviewPending } from './checkup/ScopeOverview.tsx'
-import { StatusBar } from './checkup/StatusBar.tsx'
 import { partialOf } from './checkup/coverage.ts'
-import { TitleControls } from './checkup/TitleControls.tsx'
+import { CheckupPage } from './checkup/CheckupPage.tsx'
 import { Button } from './ui/Button.tsx'
 import { Chip } from './ui/Chip.tsx'
 import { EmptyState } from './ui/EmptyState.tsx'
@@ -201,7 +200,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
               if (s.kind === 'all') return { sub: allScopesSub(projectCount, t), count }
               // 记忆还没读到或读取失败：不写条数，免得写成「0 条」
               const n = library === undefined ? undefined : library.layers.find(l => sameScope(l.layer, s))?.items.length ?? 0
-              // 体检在配置文件里关了：只写条数，不打分（和状态条一致）
+              // 体检在配置文件里关了：只写条数，不打分（和体检页一致）
               const layer = health?.layers.find(l => sameScope(l.layer, s))
               const score = isGovernanceEnabled ? scoreOf(layer, checkups?.scopes.find(e => sameScope(e.scope, s))) : undefined
               const parts: string[] = n === undefined ? [] : [t(n === 1 ? 'rail.count.one' : 'rail.count', { n: formatNumber(n) })]
@@ -256,40 +255,23 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
               // 按范围给 key：换范围就收起上一个范围刚处理的结果卡和说明
               ? <PendingTab key={checkupKey(scope)} nav={nav} session={session} scope={scope} seen={seen} workspacePath={scope.kind === 'workspace' ? scope.workspacePath : undefined} />
               : target.view === 'checkup'
-                // 体检控件一行和状态条
+                // 按范围给 key：换范围就收起展开的档、刚处理的结果卡和菜单
                 ? (
-                  <div className="pm-checkup-interim">
-                    <div className="pm-head-actions">
-                      <TitleControls
-                        scope={scope}
-                        nav={nav}
-                        session={session}
-                        runs={runs}
-                        checkups={checkups}
-                        isGovernanceEnabled={isGovernanceEnabled}
-                        projectCount={checkupProjectCount}
-                        isEmpty={libraryCount === undefined ? undefined : libraryCount === 0}
-                      />
-                    </div>
-                    {health !== undefined && (scope.kind === 'all' || scopeHealth !== undefined)
-                      ? (
-                        <StatusBar
-                          key={checkupKey(scope)}
-                          scope={scope}
-                          nav={nav}
-                          runs={runs}
-                          seen={seen}
-                          health={health}
-                          checkups={checkups}
-                          isGovernanceEnabled={isGovernanceEnabled}
-                          memoryCount={libraryCount ?? (scope.kind === 'all' ? health.layers : [scopeHealth!]).reduce((n, l) => n + l.totalMemories, 0)}
-                          projectCount={projectCount}
-                          needs={scopes.map(s => ({ scope: s, ...countTodo(pending, s) }))}
-                          pendingState={pending === undefined ? 'unready' : pending.isIncomplete === true ? 'incomplete' : 'complete'}
-                        />
-                      )
-                      : null}
-                  </div>
+                  <CheckupPage
+                    key={checkupKey(scope)}
+                    scope={scope}
+                    nav={nav}
+                    session={session}
+                    runs={runs}
+                    seen={seen}
+                    health={health}
+                    checkups={checkups}
+                    pending={pending}
+                    isGovernanceEnabled={isGovernanceEnabled}
+                    projectCount={projectCount}
+                    checkupProjectCount={checkupProjectCount}
+                    isEmpty={libraryCount === undefined ? undefined : libraryCount === 0}
+                  />
                 )
               // 换范围同样重挂：搜索、刚删的结果行、直达高亮不跟过来；折叠状态在 fold 里、分组方式在 grouping 里，还在
               : ownScope !== undefined
@@ -549,12 +531,6 @@ export const memoryPageCss = `
   .pm-main > .pm-tabs .pm-tab { flex: none; padding: 7px 14px; white-space: nowrap; }
   .pm-main > .pm-tabs .pm-tabs-indicator { display: none; }
   .pm-main > .pm-tabs .pm-tab[aria-selected='true'] { background: var(--pm-bg-raised); box-shadow: inset 0 0 0 .5px var(--pm-line-card); }
-}
-.pm-checkup-interim { display: flex; flex-direction: column; gap: 16px; }
-/* 体检控件一行：窄到放不下时折行靠右，「保存失败」提示也在时接着折行，不撑出横向滚动 */
-.pm-head-actions {
-  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
-  min-width: 0; max-width: 100%; margin-left: auto;
 }
 .pm-page-panel { min-height: 0; }
 `

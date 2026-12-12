@@ -13,6 +13,8 @@
  * 调用方说「建议关注」此刻全是梦境稿时（canPickDrafts），档名行右侧出「全选」，进入批量选择（DraftBatchHead）：稿卡的图标位换成勾选框，
  * 档名行换成「已选 N 份 · 取消 · 忽略所选 · 采纳所选」，这一档的卡全部露出；一次发一条 review-drafts，回来后退出选择，做成的稿在原位收成结果行，
  * 没做成的卡留着、卡上写原因（同单张处理），档名行写这次的汇总。批量的结果行、汇总和单张的「最近一次处理」一样，下一次单张处理（含撤销）做成了就收起。
+ * 体检页、梦境页的「需要你决策的事」用分档行（tiers）：每档一行可展开的档名行（图标、档名、件数、右侧一句概括、箭头），
+ * 展开状态由调用方管，默认收起；点开在原位出卡、播一次入场，三档都先露 5 张。收着的档里的卡不算显示过。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { MAX_REVIEW_DRAFTS, PENDING_LEVELS, pendingItemKey, pendingItemScopes, pendingItemSource, retentionDays, scopeOfMemory, type LibraryView, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
@@ -24,6 +26,7 @@ import { FlashRow, useTypeLabel, ViewMessage } from '../library/shared.tsx'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
 import { Arrival, useArrivals } from '../ui/motion.tsx'
 import { Button } from '../ui/Button.tsx'
+import { DisclosureRow } from '../ui/DisclosureRow.tsx'
 import { StatusMarker, TIER, TIER_MARKER, TierLevel } from '../ui/StatusMarker.tsx'
 import {
   AdviceCard, HorizontalCard, isPartialOutcome, ItemBusy, ItemIsNew, ItemPick, ItemScopeNames, ItemSourceName, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, VerticalCard, type Outcome,
@@ -64,11 +67,14 @@ interface Row { key: string; node: ReactElement; level: PendingLevel; isItem: bo
 /** 一张卡此刻闪不闪：flashing 为真时闪一次，闪完调 end（只结束让它闪的那几个来源）。 */
 export interface RowFlash { flashing: boolean; end: () => void }
 
+/** 分档行：哪几档展开着、点档名行时怎么切、档名行右侧那句概括。 */
+export interface TierRows { open: ReadonlySet<PendingLevel>; onToggle: (level: PendingLevel) => void; summary: (level: PendingLevel) => string | undefined }
+
 /**
  * 待处理卡片列表。卡种分发、命令进行中的卡、刚处理的结果卡和撤销、展开其余、入场动效都在这里；
  * 调用方给出要列的条目、哪些算「新」、哪张卡闪，以及空了显示什么。
  */
-export function PendingList({ nav, session, scope, workspacePath, pending, items, now, rootRef, isNew, flashOf, takesFocus, onShownNew, empty, adviceTail, isSourceTagged = false, canPickDrafts = false }: {
+export function PendingList({ nav, session, scope, workspacePath, pending, items, now, rootRef, isNew, flashOf, takesFocus, onShownNew, empty, adviceTail, isSourceTagged = false, canPickDrafts = false, tiers }: {
   nav: NavStore
   session: BorrowedSession
   /** 左栏选中的范围：「全部」里每张卡带范围名胶囊。 */
@@ -98,6 +104,8 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   isSourceTagged?: boolean
   /** 「建议关注」此刻全是梦境稿（来源筛到记忆梦境，或这个范围只有梦境来源）：档名行出「全选」，可以批量处理。 */
   canPickDrafts?: boolean
+  /** 用分档行（体检页、梦境页）；不给时是待处理页的排法。 */
+  tiers?: TierRows
 }) {
   const t = useT()
   const gateway = useGateway()
@@ -371,7 +379,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   }
 
   return (
-    <div ref={rootRef} className="pm-pending" tabIndex={-1}>
+    <div ref={rootRef} className={tiers === undefined ? 'pm-pending' : 'pm-pending pm-pending--tiers'} tabIndex={-1}>
       {isIncomplete ? <p className="pm-pending-incomplete">{t('pending.incomplete')}</p> : null}
       {isEmpty && (isIncomplete || isAwaitingHeld)
         ? <>{refusedRow?.node}{adviceTail}</>
@@ -382,9 +390,12 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
             {isAllDone ? <p className="pm-pending-all-done"><StatusMarker kind="ok" />{t('pending.allDone')}</p> : null}
             {PENDING_LEVELS.map((level) => {
               const group = rows.filter(row => row.level === level)
+              // 分档行收着的档不出卡；分档行的三档都先露 GROUP_PREVIEW 张
+              const isTierOpen = tiers === undefined || tiers.open.has(level)
+              const isFolded = tiers !== undefined || level === FOLDED_LEVEL
               // 批量选择时这一档全部露出：勾上的每一份都看得见
-              const isOpen = level !== FOLDED_LEVEL || expanded.has(level) || (isPicking && level === FOLDED_LEVEL) || group.slice(GROUP_PREVIEW).some(row => row.flashing === true)
-              const shown = isOpen ? group : group.slice(0, GROUP_PREVIEW)
+              const isOpen = !isFolded || expanded.has(level) || (isPicking && level === FOLDED_LEVEL) || group.slice(GROUP_PREVIEW).some(row => row.flashing === true)
+              const shown = !isTierOpen ? [] : isOpen ? group : group.slice(0, GROUP_PREVIEW)
               for (const row of shown) if (row.isNew === true) shownNew.current.push(row.key)
               return group.length === 0 ? null : (
                 <PendingGroup
@@ -392,6 +403,15 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
                   level={level}
                   count={group.filter(row => row.isItem).length}
                   isIncomplete={isIncomplete}
+                  tier={tiers === undefined ? undefined : {
+                    isOpen: isTierOpen,
+                    summary: tiers.summary(level),
+                    onToggle: () => {
+                      // 点开时露出的卡播一次入场
+                      if (!isTierOpen) revealed.current = new Set(group.slice(0, GROUP_PREVIEW).map(row => row.key))
+                      tiers.onToggle(level)
+                    },
+                  }}
                   headEnd={level === FOLDED_LEVEL && canPickDrafts && (isSelecting || pickable.length > 0 || summary !== undefined)
                     ? (
                       <DraftBatchHead
@@ -439,7 +459,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
                       </button>
                     )
                     : null}
-                  {level === 'advice' ? adviceTail : null}
+                  {level === 'advice' && isTierOpen ? adviceTail : null}
                 </PendingGroup>
               )
             })}
@@ -488,18 +508,43 @@ function knownProjects(defaultProject: string | undefined, session: BorrowedSess
 /**
  * 一档：档名行是图标、档名、还在等你的条数（只剩结果行时不写 0；账本没读全时写「已读到 N 件」）和一句小字。
  * 图标只是装饰，档名已经说清是哪一档。
+ * 分档行（tier）：档名行整行是一个按钮（带 aria-expanded），右侧一句概括和箭头，展开时箭头转 90°；
+ * 「全选」、批量选择的操作和卡一起放在展开的部分里。
  */
-function PendingGroup({ level, count, isIncomplete, headEnd, children }: {
+function PendingGroup({ level, count, isIncomplete, headEnd, tier: row, children }: {
   level: PendingLevel
   count: number
   isIncomplete: boolean
   /** 档名行右侧的内容（建议关注的「全选」、批量选择的操作）。 */
   headEnd?: ReactNode
+  tier?: { isOpen: boolean; summary: string | undefined; onToggle: () => void } | undefined
   children: ReactNode
 }) {
   const t = useT()
   const titleId = useId()
   const tier = TIER[level]
+  const countText = isIncomplete ? t('pending.group.readCount', { n: formatNumber(count) }) : formatNumber(count)
+  if (row !== undefined) {
+    return (
+      <section className="pm-pending-group pm-tier" aria-labelledby={titleId}>
+        {/* 档名行：展开的按钮在左，展开后「全选」和批量选择的操作在同一行右侧（按钮里不能再套按钮，所以并排） */}
+        <div className="pm-tier-head">
+          <h3 className="pm-tier-heading">
+            <DisclosureRow id={titleId} className="pm-tier-row" isOpen={row.isOpen} controls={`${titleId}-body`} onToggle={row.onToggle}>
+              <span className="pm-pending-mark"><StatusMarker kind={TIER_MARKER[level]} /></span>
+              <span className="pm-tier-name" data-level={level}>{t(tier.label)}</span>
+              {count > 0 ? <span className="pm-tier-count">{countText}</span> : null}
+              {row.summary !== undefined ? <span className="pm-tier-summary">{row.summary}</span> : null}
+            </DisclosureRow>
+          </h3>
+          {row.isOpen && headEnd !== undefined ? <div className="pm-tier-tools">{headEnd}</div> : null}
+        </div>
+        {row.isOpen
+          ? <div id={`${titleId}-body`} className="pm-tier-body">{children}</div>
+          : null}
+      </section>
+    )
+  }
   return (
     <section className="pm-pending-group" aria-labelledby={titleId}>
       <header className="pm-pending-group-head">
@@ -507,7 +552,7 @@ function PendingGroup({ level, count, isIncomplete, headEnd, children }: {
         <h2 id={titleId} className="pm-pending-group-title" data-level={level} tabIndex={-1}>
           {t(tier.label)}
           {count > 0
-            ? <>{' '}<span className="pm-pending-group-count">{isIncomplete ? t('pending.group.readCount', { n: formatNumber(count) }) : formatNumber(count)}</span></>
+            ? <>{' '}<span className="pm-pending-group-count">{countText}</span></>
             : null}
         </h2>
         <p className="pm-pending-group-note"><i className="pm-sep" aria-hidden="true">·</i><span>{t(tier.note)}</span></p>

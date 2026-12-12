@@ -99,7 +99,7 @@ describe('左栏范围', () => {
     ])
   })
 
-  it('一个项目都没有：「全部记忆总览」的副行、标题行和状态条都写「只有全局记忆」，不写「0 个项目」', () => {
+  it('一个项目都没有：「全部记忆总览」的副行、标题行写「只有全局记忆」，体检页概览卡只写全局记忆，不写「0 个项目」', () => {
     const globalOnly = {
       pending: { ...pending, dot: 'none' as const, items: [] },
       library: { ...library, layers: [{ layer: GLOBAL, items: [g1] }] },
@@ -109,9 +109,10 @@ describe('左栏范围', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, createFakeGateway({ views: globalOnly }))
     expect(rowParts(railRow('全部记忆总览')).sub).toBe('只有全局记忆')
     expect(document.querySelector('.pm-head')).toHaveTextContent('只有全局记忆')
-    // 状态条在记忆体检页签里
+    // 概览卡在记忆体检页签里：只写全局记忆
     fireEvent.click(tab(/^记忆体检/))
-    expect(screen.getByRole('region', { name: '记忆状况' })).toHaveTextContent('只有全局记忆，共 1 条记忆')
+    expect(document.querySelector('.pm-summary-title')).toHaveTextContent(/^全局记忆共 1 条记忆/)
+    expect(document.querySelector('.pm-summary')).toHaveTextContent('立即体检会检查全局记忆。')
     expect(document.body).not.toHaveTextContent('0 个项目')
   })
 
@@ -217,9 +218,10 @@ describe('左栏范围', () => {
   })
 })
 
-describe('标题行与状态条', () => {
+describe('标题行与顶部概况', () => {
   const heading = () => document.querySelector<HTMLElement>('.pm-head-title')!
-  const statusBar = () => screen.queryByRole('region', { name: '记忆状况' })
+  /** 顶部概况的健康分格。 */
+  const statusBar = () => document.querySelector<HTMLElement>('.pm-overview-cell .pm-overview-body')
 
   it('标题行：项目只写名称、不露路径，全局写「所有项目共用」，全部记忆总览写「N 个项目和全局记忆」', () => {
     open({ view: 'todo', scope: APP })
@@ -241,26 +243,25 @@ describe('标题行与状态条', () => {
       expect(statusBar()).toHaveTextContent(text)
       expect(statusBar()!.querySelector('.pm-marker')).toHaveClass(marker)
     }
-    check(/85 分\s*·\s*良好/, 'pm-marker--ok')
+    check(/^85 分\s*良好$/, 'pm-marker--ok')
     fireEvent.click(railRow('app'))
-    check(/60 分\s*·\s*需要留意/, 'pm-marker--pending')
+    check(/^60 分\s*需要留意$/, 'pm-marker--pending')
     fireEvent.click(railRow('zeta'))
-    check(/40 分\s*·\s*有问题/, 'pm-marker--error')
+    check(/^40 分\s*有问题$/, 'pm-marker--error')
   })
 
-  it('有密钥的范围：状态条红三角、不打分，写「暂不打分 · 有密钥，先处理」；条目在严重一档', () => {
+  it('有密钥的范围：健康分格红三角、不打分，写「暂不打分」；条目在严重一档', () => {
     open({ view: 'checkup', scope: ZETA })
-    expect(statusBar()).toHaveTextContent(/暂不打分\s*·\s*有密钥，先处理/)
+    expect(statusBar()).toHaveTextContent(/^暂不打分$/)
     expect(statusBar()).not.toHaveTextContent(/\d+ 分/)
     expect(statusBar()!.querySelector('.pm-marker')).toHaveAttribute('data-pm-marker', 'secret')
     fireEvent.click(tab(/^待处理/))
     expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('严重')
   })
 
-  it('「全部记忆总览」的状态条不打总分', () => {
+  it('「全部记忆总览」的顶部概况不打总分，写不打分的范围数和其余的分数区间', () => {
     open({ view: 'checkup', scope: { kind: 'all' } })
-    expect(statusBar()).toBeInTheDocument()
-    expect(statusBar()).not.toHaveTextContent(/\d+ 分/)
+    expect(statusBar()).toHaveTextContent(/^1 个项目暂不打分\s*其余 60–85 分$/)
   })
 })
 
@@ -737,13 +738,13 @@ describe('「重要、等你定」与待处理记录读不全', () => {
 })
 
 describe('没有会话', () => {
-  it('显示空态和「开始一次对话后，这里会显示记忆和体检结果。」；没有左栏、标题行、视图切换和状态条', () => {
+  it('显示空态和「开始一次对话后，这里会显示记忆和体检结果。」；没有左栏、标题行、视图切换和顶部概况', () => {
     renderInShell(<MemoryPage nav={createNavStore()} />, createFakeGateway({ session: { kind: 'none' }, views }))
     expect(screen.getByRole('status')).toHaveTextContent('开始一次对话后，这里会显示记忆和体检结果。')
     expect(screen.queryByRole('navigation', { name: '范围' })).toBeNull()
     expect(screen.queryByRole('combobox', { name: '范围' })).toBeNull()
     expect(document.querySelector('.pm-head-title')).toBeNull()
     expect(screen.queryByRole('tab')).toBeNull()
-    expect(screen.queryByRole('region', { name: '记忆状况' })).toBeNull()
+    expect(document.querySelector('.pm-overview')).toBeNull()
   })
 })

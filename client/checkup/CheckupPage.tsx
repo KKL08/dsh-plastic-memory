@@ -1,0 +1,314 @@
+/**
+ * 记忆页的「记忆体检」页签，从上到下：
+ * 1. 概览卡：一句结论（查了 N 条记忆、M 件需要你决策；从没体检过写「还没体检过」；覆盖没全或待处理读不全时不说「没有要你决定的事」），
+ *    下面是结果行（进行中、完成、失败，见 ResultLines.tsx）；右上「立即体检」和「⋯」（全部重查）；三项状态：上次体检、下次体检、上次用量；
+ *    状态下面依次是梦境检查状态、覆盖没全、待处理读不全的说明。
+ * 2. 需要你决策的事：只列体检来源（DecisionBlock）；点开任一档也算看过结果行。
+ * 3. 健康分明细：分数和「共扣 N 分」，点开列扣分来源；有密钥写「暂不打分 · 密钥处理后恢复」。
+ * 4. 体检设置：「自动体检」一行；开了记忆梦境的范围是不能改的「无」，下面一句说明，接上关掉梦境后按什么频率查。
+ * 选「全部」时排三块（概览卡写合计和「立即体检会逐个检查…」，状态是最近一次检查、默认频率、单独设置的），不出健康分明细。
+ * 体检在配置文件里关闭时只出一张写明关闭的概览卡。
+ */
+import { useId, useState, type ReactNode } from 'react'
+import {
+  checkupKey, isCoverageClear, sameScope,
+  type CheckupView, type HealthView, type PendingView,
+} from '../../src/gui/contract.ts'
+import type { BorrowedSession } from '../gateway.ts'
+import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
+import type { LocaleKey } from '../locales.ts'
+import { allScopesSub, isInScope, scopeLabel, type NavStore, type PageScope } from '../nav.ts'
+import { DecisionBlock, itemsFrom } from '../pending/DecisionBlock.tsx'
+import { DisclosureRow } from '../ui/DisclosureRow.tsx'
+import { Module } from '../ui/Module.tsx'
+import { latestStat, SummaryCard, type SummaryStat } from '../ui/SummaryCard.tsx'
+import { AutoCheckup, effectiveFrequency } from './AutoCheckup.tsx'
+import { coverageParts, partialOf } from './coverage.ts'
+import { isDreamsScope } from './dreams-duty.ts'
+import { frequencyText, offDefaultSummary } from './frequency.ts'
+import { dreamsStatus, joined, ResultRow } from './ResultLines.tsx'
+import { FullRecheck, RunCheckup } from './RunCheckup.tsx'
+import type { CheckupRuns } from './runs.ts'
+import { isNeverChecked, scoreOf } from './score.ts'
+import { markSeen, unseenResults, type Seen } from './seen.ts'
+import { SettingRow } from './SettingRow.tsx'
+
+type ScopeHealth = HealthView['layers'][number]
+type ScopeEntry = CheckupView['scopes'][number]
+
+const DEDUCTIONS = ['rule', 'content', 'freshness'] as const
+const DEDUCTION_LABEL = {
+  rule: 'checkup.status.deduction.rule',
+  content: 'checkup.status.deduction.content',
+  freshness: 'checkup.status.deduction.freshness',
+} as const satisfies Record<(typeof DEDUCTIONS)[number], LocaleKey>
+/** 扣分里的问题类型（governance/schema.ts FINDING_TYPES 里扣分的几类，加新鲜度的 stale）；认不出的照原样写。 */
+const ISSUE_LABEL: Readonly<Record<string, LocaleKey>> = {
+  expired: 'checkup.status.issue.expired',
+  bloat: 'checkup.status.issue.bloat',
+  orphan: 'checkup.status.issue.orphan',
+  malformed: 'checkup.status.issue.malformed',
+  conflict: 'checkup.status.issue.conflict',
+  redundancy: 'checkup.status.issue.redundancy',
+  misplaced: 'checkup.status.issue.misplaced',
+  unclear: 'checkup.status.issue.unclear',
+  stale: 'checkup.status.issue.stale',
+}
+
+/** 扣分保留一位小数（不足 0.1 的写 0.1，免得列出来却写 0）。 */
+function formatPoints(points: number): string {
+  return String(Math.max(0.1, Math.round(points * 10) / 10))
+}
+
+/** 待处理视图的状态：complete = 就绪且读全；incomplete = 就绪但待决账本没读全；unready = 还没就绪。后两种都不下「没有要你决定的事」的结论。 */
+type PendingReadiness = 'complete' | 'incomplete' | 'unready'
+
+export function CheckupPage({ scope, nav, session, runs, seen, health, checkups, pending, isGovernanceEnabled, projectCount, checkupProjectCount, isEmpty }: {
+  scope: PageScope
+  nav: NavStore
+  session: BorrowedSession
+  runs: CheckupRuns
+  /** 进入这个范围时读的「看过」记录（记忆页给出）。 */
+  seen: Seen
+  health: HealthView | undefined
+  checkups: CheckupView | undefined
+  pending: PendingView | undefined
+  isGovernanceEnabled: boolean
+  /** 左栏「N 个项目和全局」的项目数。 */
+  projectCount: number
+  /** 「全部」体检实际会查的项目数。 */
+  checkupProjectCount: number
+  /** 范围里没有活跃记忆（点「立即体检」只弹说明）；undefined = 还没读到，先不画「⋯」。 */
+  isEmpty: boolean | undefined
+}) {
+  const t = useT()
+  const now = Date.now()
+  if (!isGovernanceEnabled) {
+    return <div className="pm-subpage"><SummaryCard title={t('settings.governanceOff')} /></div>
+  }
+  const readiness: PendingReadiness = pending === undefined ? 'unready' : pending.isIncomplete === true ? 'incomplete' : 'complete'
+  // M：这个范围里来源是体检的三档合计
+  const decisions = pending === undefined ? 0 : itemsFrom(pending.items, 'checkup', scope).length
+  const layers = health?.layers.filter(l => isInScope([l.layer], scope)) ?? []
+  const scopeHealth = scope.kind === 'all' ? undefined : layers[0]
+  const entry = scope.kind === 'all' ? undefined : checkups?.scopes.find(s => sameScope(s.scope, scope))
+  const result = <ResultRow scope={scope} nav={nav} runs={runs} seen={seen} checkups={checkups} now={now} />
+  const actions = (
+    <>
+      <RunCheckup scope={scope} runs={runs} checkups={checkups} projectCount={checkupProjectCount} isEmpty={isEmpty === true} />
+      {isEmpty !== false || runs.busyScope(scope) !== undefined ? null : <FullRecheck scope={scope} runs={runs} />}
+    </>
+  )
+  const incomplete = readiness === 'incomplete' ? <p className="pm-summary-note">{t('checkup.status.incomplete')}</p> : null
+
+  let summary: ReactNode
+  if (scope.kind === 'all') {
+    const n = layers.reduce((sum, l) => sum + l.totalMemories, 0)
+    const checkable = checkups?.scopes.filter(s => s.isCheckable) ?? []
+    const isNever = health !== undefined && layers.every(l => l.lastCheckupAt === null) && checkable.every(s => isNeverChecked(s.lastCheckupAt, s))
+    const isClaimable = readiness === 'complete' && partialOf(layers).scopes === 0
+    // 一个项目都没有时只写「全局记忆」，不写「只有全局记忆共 N 条」
+    const scopes = projectCount === 0 ? scopeLabel({ kind: 'global' }, t) : allScopesSub(projectCount, t)
+    const one = n === 1 ? '.one' : ''
+    const title = health === undefined ? t('view.loading')
+      : isNever ? t('checkup.page.title.never')
+        : decisions > 0 ? t(`checkup.page.title.all${one}` as LocaleKey, { scopes, n: formatNumber(n), m: formatNumber(decisions) })
+          : t(`checkup.page.title.all.${isClaimable ? 'clear' : 'bare'}${one}` as LocaleKey, { scopes, n: formatNumber(n) })
+    summary = (
+      <SummaryCard
+        title={title}
+        lines={(
+          <>
+            <p className="pm-summary-sub">{checkupProjectCount === 0 ? t('checkup.page.sub.all.none') : t(checkupProjectCount === 1 ? 'checkup.page.sub.all.one' : 'checkup.page.sub.all', { n: formatNumber(checkupProjectCount) })}</p>
+            {result}
+          </>
+        )}
+        actions={actions}
+        stats={checkups === undefined ? [] : allStats(checkups, now, t)}
+        foot={incomplete}
+      />
+    )
+  } else {
+    const n = scopeHealth?.totalMemories
+    const lastAt = entry?.lastCheckupAt ?? scopeHealth?.lastCheckupAt ?? null
+    const isNever = isNeverChecked(lastAt, entry)
+    const isClaimable = readiness === 'complete' && isCoverageClear(scopeHealth?.coverage)
+    const one = n === 1 ? '.one' : ''
+    const title = n === undefined ? t('view.loading')
+      : isNever ? t('checkup.page.title.never')
+        : decisions > 0 ? t(n === 1 ? 'checkup.page.title.one' : 'checkup.page.title', { n: formatNumber(n), m: formatNumber(decisions) })
+          : t(`checkup.page.title.${isClaimable ? 'clear' : 'bare'}${one}` as LocaleKey, { n: formatNumber(n) })
+    const dreams = entry === undefined ? undefined : dreamsStatus(entry, now, t)
+    const coverage = scopeHealth?.coverage
+    summary = (
+      <SummaryCard
+        title={title}
+        lines={result}
+        actions={actions}
+        stats={scopeStats(entry, lastAt, now, t)}
+        foot={dreams === undefined && isCoverageClear(coverage) && incomplete === null ? null : (
+          <>
+            {dreams === undefined ? null : <p className="pm-summary-note">{dreams}</p>}
+            {isCoverageClear(coverage) ? null : <p className="pm-summary-note">{joined(coverageParts(coverage!, now, t))}</p>}
+            {incomplete}
+          </>
+        )}
+      />
+    )
+  }
+
+  return (
+    <div className="pm-subpage">
+      {summary}
+      <DecisionBlock
+        nav={nav}
+        session={session}
+        scope={scope}
+        source="checkup"
+        checkups={checkups}
+        seen={seen}
+        now={now}
+        // 在体检页点开任一档也算看过结果行（同在待处理页看过）；正在体检这个范围时那一行写的是进行中，不记
+        onTierOpen={() => {
+          if (checkups === undefined || runs.busyScope(scope) !== undefined) return
+          markSeen(checkups, unseenResults(scope, seen, checkups))
+        }}
+      />
+      {scope.kind === 'all' || scopeHealth === undefined ? null : <HealthDetail scopeHealth={scopeHealth} entry={entry} />}
+      <Module
+        title={t('checkup.settings.title')}
+        foot={checkups === undefined ? undefined
+          : scope.kind === 'all' ? t('checkup.settings.foot.all')
+            : isDreamsScope(entry?.checkupDuty) ? dreamsNote(scope, checkups, t)
+              : t('checkup.settings.foot')}
+      >
+        {checkups === undefined
+          ? <p className="pm-module-message">{t('view.loading')}</p>
+          : scope.kind !== 'all' && isDreamsScope(entry?.checkupDuty)
+            ? (
+              <SettingRow
+                label={t('checkup.auto')}
+                locked={{
+                  value: t('checkup.settings.none'),
+                  aria: t('checkup.auto.aria', { title: scope.kind === 'global' ? t('checkup.auto.title.global') : t('checkup.auto.title.workspace', { name: baseName(scope.workspacePath) }), value: t('checkup.settings.none') }),
+                  reason: t(scope.kind === 'global' ? 'checkup.settings.dreams.global' : 'checkup.settings.dreams.workspace'),
+                }}
+              />
+            )
+            // 换范围时收起菜单、清掉没生效的草稿
+            : <AutoCheckup key={checkupKey(scope)} scope={scope} nav={nav} session={session} view={checkups} />}
+      </Module>
+    </div>
+  )
+}
+
+/**
+ * 开了记忆梦境的范围，体检设置下面那一句：为什么自动体检是「无」，同一行接上关掉梦境后按什么频率查——
+ * 单独设过的写原来设的值留着，跟随默认的写按默认频率查。
+ */
+function dreamsNote(scope: Exclude<PageScope, { kind: 'all' }>, view: CheckupView, t: Translate): string {
+  // 按视图里同一个范围的键查频率：导航来的路径可能多一个末尾分隔符
+  const { frequency, isOwn } = effectiveFrequency(view, view.scopes.find(s => sameScope(s.scope, scope))?.scope ?? scope)
+  return t('checkup.settings.dreams.withNote', {
+    reason: t(scope.kind === 'global' ? 'checkup.settings.dreams.global' : 'checkup.settings.dreams.workspace'),
+    note: isOwn ? t('checkup.auto.dreamsNote.own', { value: frequencyText(frequency, t) }) : t('checkup.auto.dreamsNote.follow'),
+  })
+}
+
+/** 单个范围的三项状态：上次体检（手动、自动）、下次体检、上次用量。 */
+function scopeStats(entry: ScopeEntry | undefined, lastAt: number | null, now: number, t: Translate): SummaryStat[] {
+  const none = t('checkup.page.none')
+  const last = lastAt === null ? t('checkup.page.never')
+    : entry?.lastCheckupBy === 'manual' ? t('checkup.page.last.manual', { date: formatDay(lastAt, now, t) })
+      : entry?.lastCheckupBy === 'auto' ? t('checkup.page.last.auto', { date: formatDay(lastAt, now, t) })
+        : formatDay(lastAt, now, t)
+  // 开了梦境的写由梦境代替；职责看不出的、没做完、模型用不了时不写下次（结果行说什么时候再试）
+  const next = isDreamsScope(entry?.checkupDuty) ? t('checkup.page.next.dreams')
+    : entry === undefined || entry.checkupDuty !== 'full' ? none
+      : entry.frequency === 'manual' ? frequencyText('manual', t)
+        : entry.failure !== null || entry.modelUnavailable !== null ? none
+          : entry.isDue ? t('checkup.status.due')
+            : entry.nextCheckupAt !== null ? t('checkup.page.next.at', { time: formatDayTime(entry.nextCheckupAt, now, t) }) : none
+  const usage = entry?.lastResult?.usageTokens
+  return [
+    { label: t('checkup.page.stat.last'), value: last },
+    { label: t('checkup.page.stat.next'), value: next },
+    { label: t('checkup.page.stat.usage'), value: usage === undefined ? none : t('checkup.page.usage', { n: formatNumber(usage) }) },
+  ]
+}
+
+/** 「全部」的三项状态：最近一次检查（哪天、哪个范围；记忆删光的项目不算）、默认频率、单独设置和开了梦境的范围。 */
+function allStats(view: CheckupView, now: number, t: Translate): SummaryStat[] {
+  return [
+    latestStat(
+      t('checkup.page.stat.latest'), view.scopes.filter(s => s.isCheckable), s => s.lastCheckupAt ?? undefined,
+      (s, at) => t('checkup.page.latest', { date: formatDay(at, now, t), name: scopeLabel(s.scope, t) }), t('checkup.page.never'),
+    ),
+    { label: t('checkup.page.stat.default'), value: frequencyText(view.defaultFrequency, t) },
+    { label: t('checkup.page.stat.own'), value: joined(offDefaultSummary(view, t)) },
+  ]
+}
+
+/**
+ * 健康分明细：一行写分数和「共扣 N 分」（都是 0 写「没有扣分」），点开列出规则检查、内容检查、新鲜度各扣几分、包括哪些问题（扣 0 分的不列）；
+ * 开了梦境的范围再加一句矛盾由梦境处理。有密钥写「暂不打分 · 密钥处理后恢复」，从没体检过写还没打分，都是 0 又没有梦境那句时没有可列的，这三种不展开。
+ */
+function HealthDetail({ scopeHealth, entry }: { scopeHealth: ScopeHealth; entry: ScopeEntry | undefined }) {
+  const t = useT()
+  const listId = useId()
+  const [isOpen, setOpen] = useState(false)
+  const isDreams = isDreamsScope(entry?.checkupDuty)
+  const score = scoreOf(scopeHealth, entry)
+  const deductions = DEDUCTIONS.filter(d => scopeHealth.deductions[d].points > 0)
+  const total = deductions.reduce((sum, d) => sum + scopeHealth.deductions[d].points, 0)
+  // 「没有扣分」只写在分数行；展开里只列扣分项和梦境那句
+  const hasList = deductions.length > 0 || isDreams
+  return (
+    <Module title={t('checkup.health.title')}>
+      {typeof score !== 'number'
+        ? (
+          <DisclosureRow className="pm-health-row">
+            <span className="pm-health-score">{score === 'secret' ? t('status.unscored') : t('health.unscored')}</span>
+            {score === 'secret' ? <span className="pm-health-total">{t('checkup.health.secret')}</span> : null}
+          </DisclosureRow>
+        )
+        : (
+          <>
+            <DisclosureRow className="pm-health-row" isOpen={isOpen} controls={listId} onToggle={hasList ? () => { setOpen(!isOpen) } : undefined}>
+              <span className="pm-health-score">{t('health.score', { score: formatNumber(score) })}</span>
+              <span className="pm-health-total">{deductions.length === 0 ? t('checkup.status.noDeduction') : t('checkup.health.total', { n: formatPoints(total) })}</span>
+            </DisclosureRow>
+            {isOpen && hasList
+              ? (
+                <ul id={listId} className="pm-health-deductions">
+                  {deductions.map((d) => {
+                    const { points, types } = scopeHealth.deductions[d]
+                    const label = t(DEDUCTION_LABEL[d])
+                    const typeText = types.map(type => (ISSUE_LABEL[type] === undefined ? type : t(ISSUE_LABEL[type]))).join(t('checkup.status.listSep'))
+                    return (
+                      <li key={d}>
+                        {types.length === 0
+                          ? t('checkup.status.deduction.bare', { label, points: formatPoints(points) })
+                          : t('checkup.status.deduction', { label, points: formatPoints(points), types: typeText })}
+                      </li>
+                    )
+                  })}
+                  {isDreams ? <li>{t('checkup.status.dreams.scoreNote')}</li> : null}
+                </ul>
+              )
+              : null}
+          </>
+        )}
+    </Module>
+  )
+}
+
+export const checkupPageCss = `
+.pm-module-message { margin: 0; padding: 12px 16px; font-size: 13px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-health-score { font-size: 14px; line-height: 1.5; }
+.pm-health-total { flex: 1 1 0; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text-2); text-align: right; }
+.pm-health-deductions {
+  list-style: none; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0 16px 12px;
+  font-size: 12px; line-height: 1.5; color: var(--pm-text-2);
+}
+`

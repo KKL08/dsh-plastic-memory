@@ -55,9 +55,7 @@ export const zh = {
   'count.unread': '读不到',
   'rail.badge.secret': '，{n} 件待处理，含密钥',
 
-  'status.label': '记忆状况',
   'status.unscored': '暂不打分',
-  'status.secretFirst': '有密钥，先处理',
 
   'tabs.label': '记忆视图',
   'tab.todo': '待处理',
@@ -193,9 +191,7 @@ export const en: Record<LocaleKey, string> = {
   'count.unread': 'Unreadable',
   'rail.badge.secret': ', {n} to do, including a secret',
 
-  'status.label': 'Memory status',
   'status.unscored': 'Not scored',
-  'status.secretFirst': 'Has a secret, handle it first',
 
   'tabs.label': 'Memory views',
   'tab.todo': 'To do',

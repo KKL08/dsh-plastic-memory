@@ -41,7 +41,7 @@ export function compareScopes(a: Scope, b: Scope): number {
   return baseName(a.workspacePath).localeCompare(baseName(b.workspacePath)) || a.workspacePath.localeCompare(b.workspacePath)
 }
 
-/** 范围的显示名：「全部」、「全局」，项目写目录名（路径最后一段）。左栏、标题行、状态条、范围标签都用它。 */
+/** 范围的显示名：「全部」、「全局」，项目写目录名（路径最后一段）。左栏、标题行、体检页、范围标签都用它。 */
 export function scopeLabel(scope: PageScope, t: Translate): string {
   return scope.kind === 'all' ? t('scope.all') : scope.kind === 'global' ? t('scope.global') : baseName(scope.workspacePath)
 }
@@ -64,7 +64,7 @@ export interface NavTarget {
    */
   level?: PendingLevel
   /**
-   * 处理视图要跳到的第一条带「新」的条目（状态条结果行的链接）：todo = 先处理或等你决定里的，advice = 可以整理里的，any = 不限。
+   * 处理视图要跳到的第一条带「新」的条目（体检页结果行的链接）：todo = 严重或需处理里的，advice = 建议关注里的，any = 不限。
    * 滚到视野中间、闪一次并接住焦点；没有带「新」的落在处理视图顶部。和 level 一样只对写它的那次导航有效。
    */
   newItem?: NewItemJump

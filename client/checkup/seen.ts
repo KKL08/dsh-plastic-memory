@@ -6,9 +6,9 @@
  * 「离开再回来」：进入一个范围（换范围、重开记忆页）时读一份快照（useVisitSeen），停在这个范围期间按快照显示，
  * 页签之间来回切换不算新的一次；显示过的随即写进记录，下次进入这个范围再读就不标了。结果行在待处理页签里看过就算看过（unseenResults）。
  */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { z } from 'zod'
-import { checkupKey, sameScope, SCOPE_KEYS, type CheckupResult, type CheckupView, type Scope } from '../../src/gui/contract.ts'
+import { checkupKey, pendingItemKey, sameScope, SCOPE_KEYS, type CheckupResult, type CheckupView, type PendingItem, type Scope } from '../../src/gui/contract.ts'
 
 export const SEEN_STORAGE_KEY = 'dsh-plastic-memory.gui.checkupSeen'
 
@@ -91,6 +91,27 @@ export function newItemIndex(view: CheckupView | undefined): Map<string, string[
 /** 这一趟里条目算不算「新」：有哪次体检把它算作新增、而进入时的记录里它在那次体检下还没显示过。 */
 export function isNewItem(index: ReadonlyMap<string, readonly string[]>, seen: Seen, key: string): boolean {
   return (index.get(key) ?? []).some(id => !seen.checkups.some(c => c.id === id && c.keys.includes(key)))
+}
+
+/**
+ * hook：待处理卡上的「新」，待处理页和「需要你决策的事」共用。isNew 判一条算不算新；newFirst 把带「新」的排在前面
+ * （各档按级别分开画，整体稳定排序即可）；onShownNew 把列表显示出来的「新」条目随即记下。体检视图没读到时什么都不记。
+ */
+export function useNewItems(checkups: CheckupView | undefined, seen: Seen): {
+  isNew: (item: PendingItem) => boolean
+  newFirst: (items: readonly PendingItem[]) => PendingItem[]
+  onShownNew: (keys: readonly string[]) => void
+} {
+  const index = useMemo(() => newItemIndex(checkups), [checkups])
+  const isNew = (item: PendingItem) => isNewItem(index, seen, pendingItemKey(item))
+  return {
+    isNew,
+    newFirst: items => items.map(item => ({ item, isNew: isNew(item) })).sort((a, b) => Number(b.isNew) - Number(a.isNew)).map(({ item }) => item),
+    onShownNew: (keys) => {
+      if (checkups === undefined) return
+      markSeen(checkups, keys.flatMap(key => (index.get(key) ?? []).map(checkupId => ({ checkupId, keys: [key] }))))
+    },
+  }
 }
 
 /**

@@ -622,7 +622,7 @@ export const checkupDutySchema = z.enum(['full', 'dreams', 'unknown']).catch('un
 export type CheckupDuty = z.infer<typeof checkupDutySchema>
 
 /**
- * 梦境范围：职责是 dreams（这个范围开了记忆梦境、开关表读全了）。服务端判横向冲突卡的梦境说明、界面判标题行、状态条、菜单和分数说明都用它。
+ * 梦境范围：职责是 dreams（这个范围开了记忆梦境、开关表读全了）。服务端判横向冲突卡的梦境说明、界面判顶部概况、体检页概览卡、菜单和分数说明都用它。
  * 职责缺省（上一版写的视图）或 unknown（梦境设置读不到）都不算，也不当成没开。
  */
 export function isDreamsScope(duty: CheckupDuty | undefined): boolean {

@@ -1,4 +1,4 @@
-/** 分数与分档的文案（记忆页左栏、状态条用），由 locales.ts 合并进命名空间字典。 */
+/** 分数与分档的文案（记忆页左栏、顶部概况、体检页用），由 locales.ts 合并进命名空间字典。 */
 
 export const healthZh = {
   'health.score': '{score} 分',

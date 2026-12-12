@@ -3,7 +3,8 @@ import { act, render, renderHook, screen } from '@testing-library/react'
 import { useRef, useState } from 'react'
 import { Arrival, RollingNumber, motionCss, useArrivals, useHeightTransition, withRollingNumber, type Arrivals } from './motion.tsx'
 import { savedMemoriesCardCss } from '../chat/SavedMemoriesCard.tsx'
-import { statusBarCss } from '../checkup/StatusBar.tsx'
+import { resultLinesCss } from '../checkup/ResultLines.tsx'
+import { disclosureRowCss } from './DisclosureRow.tsx'
 import { runCheckupCss } from '../checkup/RunCheckup.tsx'
 import { editCss } from '../pending/edit.tsx'
 import { pendingCss } from '../pending/PendingTab.tsx'
@@ -214,7 +215,7 @@ const bodiesOf = (css: string, selector: string, media: string) =>
 describe('展开箭头的转动（CSS）', () => {
   it.each([
     ['对话卡「这轮记住了」', savedMemoriesCardCss, '.pm-saved-chevron'],
-    ['状态条「分数怎么来的」', statusBarCss, '.pm-status-why svg'],
+    ['分档行的箭头（需要你决策的事、健康分明细、梦境运行记录共用）', disclosureRowCss, '.pm-disclosure-chevron'],
     ['待处理「不再提醒的 N 条」', pendingCss, '.pm-ignored-toggle svg'],
     ['修改面板「更多字段」', editCss, '.pm-edit-more svg'],
   ])('%s：transform 120ms ease，减少动态效果时去掉过渡', (_name, css, selector) => {
@@ -240,11 +241,11 @@ describe('设置页弹层淡入（CSS）', () => {
   })
 })
 
-describe('状态条结果行淡入（CSS）', () => {
+describe('体检结果行淡入（CSS）', () => {
   it('挂上之后出现的行淡入 200ms；减少动态效果时没有淡入', () => {
-    const line = '.pm-status-result[data-live] .pm-status-result-line'
-    expect(bodiesOf(statusBarCss, line, '').some(body => /transition:\s*opacity 200ms ease-out/.test(body))).toBe(true)
-    expect(bodiesOf(statusBarCss, line, REDUCE).some(body => /transition:\s*none/.test(body))).toBe(true)
+    const line = '.pm-result[data-live] .pm-checkup-line'
+    expect(bodiesOf(resultLinesCss, line, '').some(body => /transition:\s*opacity 200ms ease-out/.test(body))).toBe(true)
+    expect(bodiesOf(resultLinesCss, line, REDUCE).some(body => /transition:\s*none/.test(body))).toBe(true)
   })
 })
 

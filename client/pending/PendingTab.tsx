@@ -6,14 +6,14 @@
  * 带档位标识进来时（健康页「去处理 ›」）焦点落在那一档的档名上，档已不在（处理完了）落在待处理顶部；每次导航只定位一次。
  * 「新」：最近一次界面手动或自动体检新增、这一趟进来时还没显示过的条目，标题后带「新」、排在档内最前（记录见 checkup/seen.ts）。
  * 按进入这个范围时读的记录标（记忆页给出，同一范围里切视图不重读）；显示出来的随即记下，换范围再回来就不标了。
- * 带 newItem 进来时（状态条结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
+ * 带 newItem 进来时（体检页结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
  * 来源筛选：这个范围里体检、记忆梦境两种来源的事都有时，三档上方出小号分段「全部 / 记忆体检 / 记忆梦境」，各带三档合计的件数，
  * 选着「全部」时卡标题后标来源（筛到一种来源后不标）；只有一种来源时两样都不出。每次导航（换范围、从别处跳进来）回到「全部」，要定位的卡不会被筛掉。
  * 「建议关注」此刻全是梦境稿（筛到记忆梦境，或只有梦境来源）时，列表可以批量处理稿。
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
-import { dreamDraftKey, PENDING_LEVELS, pendingItemKey, pendingItemScopes, pendingItemSource, type CheckupView, type HealthView, type PendingItem, type PendingLevel, type PendingSource } from '../../src/gui/contract.ts'
-import { isNewItem, markSeen, newItemIndex, readSeen, type Seen } from '../checkup/seen.ts'
+import { dreamDraftKey, PENDING_LEVELS, pendingItemKey, pendingItemScopes, type CheckupView, type HealthView, type PendingItem, type PendingLevel, type PendingSource } from '../../src/gui/contract.ts'
+import { readSeen, useNewItems, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatDay, formatNumber, useT } from '../i18n.tsx'
@@ -25,6 +25,7 @@ import { EmptyState } from '../ui/EmptyState.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { SegmentedControl } from '../ui/Segmented.tsx'
 import { adviceTitle, useCardAction } from './cards.tsx'
+import { itemsFrom } from './DecisionBlock.tsx'
 import { PendingList } from './PendingList.tsx'
 
 /** 卡里出现的记忆 id（直达高亮用）；超限和读不出的文件不对应某条记忆。 */
@@ -76,13 +77,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const root = useRef<HTMLDivElement>(null)
   const [mountSeen] = useState(readSeen)
   const seen = visitSeen ?? mountSeen
-  const newIndex = newItemIndex(checkups)
-  const isNew = (item: PendingItem) => isNewItem(newIndex, seen, pendingItemKey(item))
-  // 列表显示出来的「新」条目随即记下
-  const onShownNew = (keys: readonly string[]) => {
-    if (checkups === undefined) return
-    markSeen(checkups, keys.flatMap(key => (newIndex.get(key) ?? []).map(checkupId => ({ checkupId, keys: [key] }))))
-  }
+  const { isNew, newFirst, onShownNew } = useNewItems(checkups, seen)
 
   const navTarget = useNavTarget(nav)
   // 选的来源只属于选它时的那次导航：导航一换（换范围、从别处跳进来）当场回到「全部」，定位、落焦点按全部的卡算
@@ -90,15 +85,13 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const pickedSource = picked.target === navTarget ? picked.source : 'all'
   const setSource = (next: SourceFilter) => { setPicked({ target: navTarget, source: next }) }
   const sourceId = useId()
-  const scoped = pending.status === 'ready' ? pending.data.items.filter(item => isInScope(pendingItemScopes(item), scope)) : []
-  const sourceCount = { checkup: scoped.filter(item => pendingItemSource(item) === 'checkup').length, dreams: scoped.filter(item => pendingItemSource(item) === 'dreams').length }
+  const all = pending.status === 'ready' ? pending.data.items : []
+  const scoped = all.filter(item => isInScope(pendingItemScopes(item), scope))
+  const sourceCount = { checkup: itemsFrom(all, 'checkup', scope).length, dreams: itemsFrom(all, 'dreams', scope).length }
   const hasBothSources = sourceCount.checkup > 0 && sourceCount.dreams > 0
   const source = hasBothSources ? pickedSource : 'all'
-  // 带「新」的排在组内最前（各组按级别分开画，整体稳定排序即可）
-  const viewItems = scoped.filter(item => source === 'all' || pendingItemSource(item) === source)
-    .map(item => ({ item, isNew: isNew(item) }))
-    .sort((a, b) => Number(b.isNew) - Number(a.isNew))
-    .map(({ item }) => item)
+  // 带「新」的排在组内最前
+  const viewItems = newFirst(source === 'all' ? scoped : itemsFrom(all, source, scope))
   const healthScopes = health.status === 'ready' ? health.data.layers.filter(h => isInScope([h.layer], scope)) : []
   const ignored = [...healthScopes].sort((a, b) => compareScopes(a.layer, b.layer))
     .flatMap(h => h.ignored.map(item => ({ item, scopeLabel: scope.kind === 'all' ? scopeLabel(h.layer, t) : undefined })))
@@ -338,7 +331,7 @@ function lastScanAt(scopes: HealthView['layers'], entries: CheckupView['scopes']
 }
 
 /**
- * 三组都空。体检开关取健康视图（和状态条同一来源），视图还没到时按开着处理、不写上次体检。
+ * 三组都空。体检开关取健康视图（和体检页同一来源），视图还没到时按开着处理、不写上次体检。
  * 不放体检按钮：体检入口在标题行。
  */
 function PendingEmpty({ isOff, lastCheckupAt, partial, now }: {
@@ -442,7 +435,7 @@ export const pendingCss = `
 .pm-pending-item > .pm-conflict ~ * { margin-left: 22px; margin-top: 10px; }
 .pm-pending-item > .pm-conflict ~ .pm-pending-error { margin-top: 16px; }
 .pm-pending-head { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 12px; }
-/* 标记列 14px（密钥三角的宽度）：圆点、三角、灰点的标题都从 22px 起，和状态条的缩进一致 */
+/* 标记列 14px（密钥三角的宽度）：圆点、三角、灰点的标题都从 22px 起，和档名行的缩进一致 */
 .pm-pending-mark { display: inline-flex; justify-content: center; flex: 0 0 14px; }
 .pm-pending-title { margin: 0; flex: 0 1 auto; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }
 /* 标题折成两行时叉仍在右上角 */

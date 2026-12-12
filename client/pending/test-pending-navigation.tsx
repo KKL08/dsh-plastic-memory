@@ -304,7 +304,7 @@ describe('待处理：定位到某一张卡', () => {
     expect(document.querySelector('.pm-flash')).toBeNull()
   })
 
-  /** 上次体检把 d-h 算作新增：从状态条「跳到新的」进来时闪它。 */
+  /** 上次体检把 d-h 算作新增：从体检页结果行的链接「跳到新的」进来时闪它。 */
   const newCheckups: CheckupView = {
     version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', model: null, scopes: [],
     allResult: { checkupId: 'ck-new', by: 'manual', completedAt: NOW - 1000, added: { keys: ['decision:d-h'], pending: 1, advice: 0 }, notes: [] },

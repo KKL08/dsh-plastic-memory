@@ -18,7 +18,8 @@ import { parsePositiveInt } from '../settings/config.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { offDefaultScopes } from './dreams-duty.ts'
 import { frequencyText } from './frequency.ts'
-import { Check, MenuOption, ScopeMenu } from './ScopeMenu.tsx'
+import { Check, MenuOption } from './ScopeMenu.tsx'
+import { SettingRow } from './SettingRow.tsx'
 
 /** 「每 N 天」输入框起始的天数（当前不是每 N 天时）。 */
 const DEFAULT_DAYS = 7
@@ -47,8 +48,8 @@ export function effectiveFrequency(view: CheckupView, scope: PageScope): { frequ
 }
 
 /**
- * 「自动体检 ⌄」写实际生效的频率，点开菜单改。总览（「全部」）的值是默认值；全局记忆和项目的第一项是「跟随默认（当前值）」，
- * 选具体值就是单独设置（和默认值相同也算）。改了就发 set-auto-checkup。
+ * 体检设置里「自动体检」那一行：行尾的值框写实际生效的频率，点开菜单改。总览（「全部」）这一行叫「自动体检的默认频率」，值是默认值；
+ * 全局记忆和项目的第一项是「跟随默认（当前值）」，选具体值就是单独设置（和默认值相同也算）。改了就发 set-auto-checkup。
  */
 export function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; nav: NavStore; session: BorrowedSession; view: CheckupView }) {
   const t = useT()
@@ -105,23 +106,7 @@ export function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; n
   const foot = isAll ? t(owned.length > 0 || offDefault.dreams.length > 0 ? 'checkup.auto.foot.allOwn' : 'checkup.auto.foot.all')
     : scope.kind === 'global' ? t('checkup.auto.foot.global') : t('checkup.auto.foot.workspace', { name: baseName(scope.workspacePath) })
 
-  return (
-    <ScopeMenu
-      label={t('checkup.auto')}
-      value={value}
-      aria={aria}
-      title={title}
-      foot={t('checkup.auto.foot', { scope: foot, model: modelFootText(t, view) })}
-      failedNote={note === undefined ? undefined : t(note)}
-      onOpen={() => {
-        setDraft(typeof frequency === 'number' && frequency > 1 ? String(frequency) : String(DEFAULT_DAYS))
-        setDirty(false)
-      }}
-      // 点菜单外、焦点离开菜单：改过的合法天数生效（失焦生效）
-      onDismiss={() => { if (isDirty && days !== undefined) void send(scope, days) }}
-      onClose={() => { setNote(undefined) }}
-    >
-      {({ close }) => {
+  const menu = ({ close }: { close: (focusTrigger: boolean) => void }) => {
         const choose = (choice: Choice) => {
           close(true)
           void send(scope, choice)
@@ -216,8 +201,26 @@ export function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; n
               : null}
           </>
         )
+  }
+  return (
+    <SettingRow
+      label={isAll ? t('checkup.auto.title.all') : t('checkup.auto')}
+      menu={{
+        value,
+        aria,
+        title,
+        foot: t('checkup.auto.foot', { scope: foot, model: modelFootText(t, view) }),
+        failedNote: note === undefined ? undefined : t(note),
+        onOpen: () => {
+          setDraft(typeof frequency === 'number' && frequency > 1 ? String(frequency) : String(DEFAULT_DAYS))
+          setDirty(false)
+        },
+        // 点菜单外、焦点离开菜单：改过的合法天数生效（失焦生效）
+        onDismiss: () => { if (isDirty && days !== undefined) void send(scope, days) },
+        onClose: () => { setNote(undefined) },
+        children: menu,
       }}
-    </ScopeMenu>
+    />
   )
 }
 

@@ -13,7 +13,7 @@ import { createNavStore, openMemoryPage, type NavStore } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
-// 开了记忆梦境的范围：标题行控件、状态条、「全部」的菜单和状态条、分数说明。
+// 开了记忆梦境的范围：体检设置、概览卡、「全部」的菜单和概览卡、健康分明细。
 
 const DAY = 86_400_000
 const GLOBAL: Scope = { kind: 'global' }
@@ -58,13 +58,15 @@ function open(scope: Scope | { kind: 'all' }, view: CheckupView, base = world(['
   return { nav, gateway }
 }
 
-const controls = () => document.querySelector<HTMLElement>('.pm-head-actions')!
-const bar = () => document.querySelector<HTMLElement>('.pm-status')!
-const second = () => bar().querySelector<HTMLElement>('.pm-status-meta')!
-const dreamsButton = () => within(controls()).getByRole('button', { name: /已开启记忆梦境/ })
-/** 频率菜单的按钮（梦境范围的按钮名也带「的自动体检：」，按弹出的是菜单区分）。 */
+/** 体检页（概览卡、需要你决策的事、健康分明细、体检设置）。 */
+const controls = () => document.querySelector<HTMLElement>('.pm-subpage')!
+const card = () => document.querySelector<HTMLElement>('.pm-summary')!
+/** 概览卡的状态格：名称 → 值。 */
+const stats = () => Object.fromEntries([...card().querySelectorAll('.pm-summary-stat')].map(el => [el.querySelector('dt')!.textContent, el.querySelector('dd')!.textContent]))
+/** 体检设置里开了梦境时那一格（显示「无」、不可编辑）。 */
+const lockedField = () => controls().querySelector<HTMLElement>('.pm-pref-row button[aria-disabled="true"]')
+/** 频率菜单的按钮（按弹出的是菜单区分）。 */
 const autoButton = () => within(controls()).queryAllByRole('button', { name: /的自动体检：/ }).find(b => b.getAttribute('aria-haspopup') === 'menu') ?? null
-const note = () => screen.getByRole('dialog')
 const menu = () => screen.getByRole('menu')
 const section = (title: RegExp) => within(menu()).getByRole('group', { name: title })
 const rowsOf = (group: HTMLElement) => [...group.querySelectorAll('.pm-auto-own-label')].map(el => el.textContent)
@@ -79,88 +81,54 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('标题行：开了记忆梦境的范围', () => {
+describe('体检设置：开了记忆梦境的范围', () => {
   const base = world(['app', 'blog'])
 
-  it('项目单独设了频率：写「已开启记忆梦境」，点开说明不再按频率另跑、原来的频率留着，没有频率选项', () => {
+  it('项目单独设了频率：「自动体检」一格显示「无」、不可编辑并带原因，没有频率菜单；下方小字写由梦境代替', () => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': { ...DREAMS, isOwn: true, frequency: 3 } } }))
     expect(autoButton()).toBeNull()
-    expect(dreamsButton()).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(dreamsButton())
-    expect(dreamsButton()).toHaveAttribute('aria-expanded', 'true')
-    expect(note()).toHaveTextContent('这个项目开了记忆梦境，它每次运行时会先体检一遍，所以不再按频率另跑自动体检。')
-    expect(note()).toHaveTextContent('原来设的「每 3 天」留着，关掉记忆梦境后恢复。')
-    expect(within(note()).queryAllByRole('menuitemradio')).toEqual([])
-    expect(within(note()).getByRole('button', { name: '查看记忆梦境 ›' })).toBeInTheDocument()
+    const field = lockedField()!
+    expect(field).toHaveTextContent(/^无$/)
+    expect(field).toHaveAccessibleName('app 的自动体检：无')
+    expect(field).toHaveAccessibleDescription('这个项目已开启记忆梦境，自动体检由它代替。')
+    fireEvent.click(field)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(controls().querySelector('.pm-module-foot')).toHaveTextContent('这个项目已开启记忆梦境，自动体检由它代替。')
   })
 
-  it('全局记忆跟随默认：写全局记忆，关掉后按默认频率查', () => {
+  it('全局记忆：写全局记忆那一句', () => {
     open(GLOBAL, checkups(base.scopes, { entries: { global: DREAMS } }))
-    fireEvent.click(dreamsButton())
-    expect(note()).toHaveTextContent('全局记忆开了记忆梦境，它每次运行时会先体检一遍，所以不再按频率另跑自动体检。')
-    expect(note()).toHaveTextContent('关掉记忆梦境后，按默认频率查。')
-  })
-
-  it('点「查看记忆梦境」切到本范围的记忆梦境视图，浮层收起', () => {
-    const { nav } = open(APP, checkups(base.scopes, { entries: { '/w/app': DREAMS } }))
-    fireEvent.click(dreamsButton())
-    fireEvent.click(within(note()).getByRole('button', { name: '查看记忆梦境 ›' }))
-    expect(nav.get()).toMatchObject({ view: 'dreams', scope: APP })
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
-  it('Esc 关掉浮层、焦点回按钮', () => {
-    open(APP, checkups(base.scopes, { entries: { '/w/app': DREAMS } }))
-    fireEvent.click(dreamsButton())
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(dreamsButton()).toHaveFocus()
+    expect(lockedField()).toHaveAccessibleName('全局记忆的自动体检：无')
+    expect(lockedField()).toHaveAccessibleDescription('全局记忆已开启记忆梦境，自动体检由它代替。')
   })
 
   it.each([['普通范围', { checkupDuty: 'full' }], ['职责看不出', { checkupDuty: undefined }], ['梦境设置读不到', { checkupDuty: 'unknown', dreamsCoverage: 'unreadable' }]] as const)(
-    '%s：控件照旧写自动体检频率，不提记忆梦境', (_label, extra) => {
+    '%s：照旧是自动体检频率菜单，不提记忆梦境', (_label, extra) => {
       open(APP, checkups(base.scopes, { entries: { '/w/app': extra } }))
       expect(autoButton()).toHaveTextContent('每 7 天')
-      expect(within(controls()).queryByText(/记忆梦境/)).toBeNull()
+      expect(lockedField()).toBeNull()
+      expect(controls().querySelector('.pm-module-foot')).toHaveTextContent('自动体检只查新的和改过的记忆。')
     })
 
-  it('导航带来的项目路径末尾多一个分隔符：标题行和状态条同样认出是梦境范围', () => {
+  it('导航带来的项目路径末尾多一个分隔符：体检设置和概览卡同样认出是梦境范围', () => {
     open(ws('app/'), checkups(base.scopes, { entries: { '/w/app': DREAMS } }))
-    expect(dreamsButton()).toBeInTheDocument()
+    expect(lockedField()).not.toBeNull()
     expect(autoButton()).toBeNull()
-    expect(second().querySelector('.pm-status-dreams')).not.toBeNull()
+    expect(card().querySelector('.pm-result-dreams')).not.toBeNull()
   })
 
-  it('导航带来的项目路径末尾多一个分隔符、项目单独设了频率：浮层写原来设的频率留着', () => {
-    open(ws('app/'), checkups(base.scopes, { entries: { '/w/app': { ...DREAMS, isOwn: true, frequency: 3 } } }))
-    fireEvent.click(dreamsButton())
-    expect(note()).toHaveTextContent('原来设的「每 3 天」留着，关掉记忆梦境后恢复。')
-    expect(note()).not.toHaveTextContent('按默认频率查')
-  })
-
-  it.each([[APP, 'app 的自动体检：已开启记忆梦境'], [GLOBAL, '全局记忆的自动体检：已开启记忆梦境']] as const)('按钮的无障碍名带范围名：%j', (scope, name) => {
-    open(scope, checkups(base.scopes, { entries: { [keyOf(scope)]: DREAMS } }))
-    expect(within(controls()).getByRole('button', { name })).toHaveAttribute('aria-haspopup', 'dialog')
-  })
-
-  it('浮层的名称是第一句，第二句接成描述', () => {
-    open(APP, checkups(base.scopes, { entries: { '/w/app': { ...DREAMS, isOwn: true, frequency: 3 } } }))
-    fireEvent.click(dreamsButton())
-    expect(note()).toHaveAccessibleName('这个项目开了记忆梦境，它每次运行时会先体检一遍，所以不再按频率另跑自动体检。')
-    expect(note()).toHaveAccessibleDescription('原来设的「每 3 天」留着，关掉记忆梦境后恢复。')
-  })
-
-  it('「立即体检」「全部重查」和悬停提示不变', () => {
+  it('「立即体检」「⋯」和悬停提示不变', () => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': DREAMS } }))
     expect(within(controls()).getByRole('button', { name: '立即体检' })).toHaveAttribute('title', '检查 app 的记忆；记忆越多，用的 token 越多')
-    expect(within(controls()).getByRole('button', { name: '全部重查' })).toBeInTheDocument()
+    expect(within(controls()).getByRole('button', { name: '更多体检操作' })).toBeInTheDocument()
   })
 })
 
-describe('状态条：开了记忆梦境的范围', () => {
+describe('概览卡：开了记忆梦境的范围', () => {
   const base = world(['app', 'blog'])
   const openWith = (extra: Partial<Entry>, lang: 'zh' | 'en' = 'zh') => open(APP, checkups(base.scopes, { entries: { '/w/app': { ...DREAMS, ...extra } } }), base, {}, lang)
-  const dreamsLine = () => second().querySelector<HTMLElement>('.pm-status-dreams')
+  const dreamsLine = () => card().querySelector<HTMLElement>('.pm-result-dreams')
 
   it.each([
     ['ok', '记忆梦境 10 月 15 日查过', false],
@@ -196,21 +164,21 @@ describe('状态条：开了记忆梦境的范围', () => {
     expect(dreamsLine()).toHaveTextContent(/^记忆梦境超过 21 天没再查成，可以手动体检一次$/)
   })
 
-  it('不写到期、下次自动体检和自动体检失败；上次体检是手动的写明手动', () => {
+  it('下次体检写由记忆梦境代替，不写到期、下次时间和自动体检失败；上次体检是手动的写明手动', () => {
     const failure = { count: 1, retryAt: NOW + 2 * 3_600_000, isRetryLimitReached: false, cause: { kind: 'model-error' as const } }
     openWith({ lastCheckupBy: 'manual', isDue: true, nextCheckupAt: NOW + DAY, failure, modelUnavailable: { kind: 'no-default-model' } })
-    expect(second()).toHaveTextContent(/^1 条记忆\s*·\s*上次手动体检 10 月 16 日\s*·\s*记忆梦境 10 月 15 日查过\s*·\s*分数怎么来的$/)
-    expect(bar()).not.toHaveTextContent(/自动体检/)
+    expect(stats()).toMatchObject({ 上次体检: '10 月 16 日 · 手动', 下次体检: '由记忆梦境代替' })
+    expect(card()).not.toHaveTextContent(/自动体检/)
   })
 
-  it.each([['已到期', { isDue: true }], ['没到期、有下次时间', { isDue: false, nextCheckupAt: NOW + DAY }]] as const)('频率照旧、%s：也不写到期和下次自动体检', (_label, extra) => {
+  it.each([['已到期', { isDue: true }], ['没到期、有下次时间', { isDue: false, nextCheckupAt: NOW + DAY }]] as const)('频率照旧、%s：下次体检仍写由记忆梦境代替', (_label, extra) => {
     openWith({ lastCheckupBy: 'manual', frequency: 1, isOwn: true, ...extra })
-    expect(second()).toHaveTextContent(/^1 条记忆\s*·\s*上次手动体检 10 月 16 日\s*·\s*记忆梦境 10 月 15 日查过\s*·\s*分数怎么来的$/)
+    expect(stats()).toMatchObject({ 上次体检: '10 月 16 日 · 手动', 下次体检: '由记忆梦境代替' })
   })
 
-  it.each([['自动体检', { lastCheckupBy: 'auto' }], ['对话里 agent 发起的体检', { lastCheckupBy: 'agent' }], ['看不出是谁发起的', {}]] as const)('上次是%s：写「上次体检」，不说手动', (_label, extra) => {
+  it.each([['自动体检', { lastCheckupBy: 'auto' }, '10 月 16 日 · 自动'], ['对话里 agent 发起的体检', { lastCheckupBy: 'agent' }, '10 月 16 日'], ['看不出是谁发起的', {}, '10 月 16 日']] as const)('上次是%s：上次体检不说手动', (_label, extra, last) => {
     openWith(extra)
-    expect(second()).toHaveTextContent(/^1 条记忆\s*·\s*上次体检 10 月 16 日\s*·\s*记忆梦境 10 月 15 日查过\s*·\s*分数怎么来的$/)
+    expect(stats()['上次体检']).toBe(last)
   })
 
   it.each([1e20, -1])('上次查成的时间超出日期能表示的范围（%s）：经视图读端读出后不出错，写不带日期的那句', (at) => {
@@ -218,16 +186,17 @@ describe('状态条：开了记忆梦境的范围', () => {
     expect(dreamsLine()).toHaveTextContent(/^记忆梦境在查$/)
   })
 
-  it('职责看不出：到期、下次自动体检、梦境状态都不写', () => {
+  it('职责看不出：下次体检写「—」，不写梦境状态', () => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': { checkupDuty: undefined, isDue: true } } }), base)
-    expect(second()).toHaveTextContent(/^1 条记忆\s*·\s*上次体检 10 月 16 日\s*·\s*分数怎么来的$/)
+    expect(stats()).toMatchObject({ 上次体检: '10 月 16 日', 下次体检: '—' })
+    expect(dreamsLine()).toBeNull()
   })
 
-  it('梦境设置读不到：普通范围也写这一句，不写下次自动体检', () => {
+  it('梦境设置读不到：普通范围也写这一句，下次体检写「—」', () => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': { checkupDuty: 'unknown', dreamsCoverage: 'unreadable' } } }), base)
     expect(dreamsLine()).toHaveTextContent('读不到记忆梦境的设置，自动体检先暂停，手动体检照常')
     expect(dreamsLine()!.querySelector('.pm-marker')).toBeNull()
-    expect(second()).not.toHaveTextContent('下次自动体检')
+    expect(stats()['下次体检']).toBe('—')
   })
 
   it('英文：梦境设置读不到', () => {
@@ -238,17 +207,17 @@ describe('状态条：开了记忆梦境的范围', () => {
   it.each([['职责看不出', { checkupDuty: undefined }], ['梦境设置读不到', { checkupDuty: 'unknown', dreamsCoverage: 'unreadable' }]] as const)('%s：带着旧的自动体检失败，也不写什么时候再试', (_label, extra) => {
     const failure = { count: 1, retryAt: NOW + 2 * 3_600_000, isRetryLimitReached: false, cause: { kind: 'model-error' as const } }
     open(APP, checkups(base.scopes, { entries: { '/w/app': { ...extra, failure } } }), base)
-    expect(bar()).not.toHaveTextContent('自动体检没做完')
+    expect(card()).not.toHaveTextContent('自动体检没做完')
   })
 
   it.each([['职责看不出', { checkupDuty: undefined }], ['梦境设置读不到', { checkupDuty: 'unknown', dreamsCoverage: 'unreadable' }]] as const)('%s：带着上次自动体检碰上模型用不了，也不写那一行', (_label, extra) => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': { ...extra, modelUnavailable: { kind: 'no-default-model' } } } }), base)
-    expect(bar()).not.toHaveTextContent('现在用不了')
+    expect(card()).not.toHaveTextContent('现在用不了')
   })
 
   it('普通范围：上次自动体检碰上模型用不了，照旧写那一行', () => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': { modelUnavailable: { kind: 'no-default-model' } } } }), base)
-    expect(bar()).toHaveTextContent('现在用不了')
+    expect(card()).toHaveTextContent('现在用不了')
   })
 
   it('梦境状态是不认识的取值：经视图读端读出后按看不出来写', () => {
@@ -260,17 +229,27 @@ describe('状态条：开了记忆梦境的范围', () => {
 
   it('普通范围照旧写下次自动体检，不提梦境', () => {
     open(APP, checkups(base.scopes), base)
-    expect(second()).toHaveTextContent(/^1 条记忆\s*·\s*上次体检 10 月 16 日\s*·\s*下次自动体检 10 月 23 日 10:00 后\s*·\s*分数怎么来的$/)
+    expect(stats()).toMatchObject({ 上次体检: '10 月 16 日', 下次体检: '10 月 23 日 10:00 后' })
     expect(dreamsLine()).toBeNull()
   })
 
-  it('分数怎么来的：梦境范围末尾多一行说明矛盾由记忆梦境处理、处理前照样计入分数；普通范围没有', () => {
+  it('健康分明细：梦境范围末尾多一行说明矛盾由记忆梦境处理、处理前照样计入分数；普通范围没有', () => {
     const { gateway } = openWith({})
-    fireEvent.click(within(bar()).getByRole('button', { name: /分数怎么来的/ }))
-    const list = within(bar()).getByRole('list', { name: '分数怎么来的' })
-    expect([...list.querySelectorAll('li')].at(-1)).toHaveTextContent('记忆之间的矛盾由记忆梦境处理，处理前照样计入分数。')
+    fireEvent.click(within(within(controls()).getByRole('region', { name: '健康分明细' })).getByRole('button'))
+    const list = () => controls().querySelector<HTMLElement>('.pm-health-deductions')!
+    expect([...list().querySelectorAll('li')].at(-1)).toHaveTextContent('记忆之间的矛盾由记忆梦境处理，处理前照样计入分数。')
     act(() => { gateway.setView('checkups', checkups(base.scopes)) })
-    expect(within(bar()).getByRole('list', { name: '分数怎么来的' })).not.toHaveTextContent('记忆梦境')
+    expect(controls().querySelector('.pm-health-deductions')).toBeNull()
+    expect(within(controls()).getByRole('region', { name: '健康分明细' })).not.toHaveTextContent('记忆梦境')
+  })
+
+  it('健康分明细：梦境范围没有扣分时，分数行写「没有扣分」，展开只列补充说明，不再重复「没有扣分」', () => {
+    openWith({})
+    const box = within(controls()).getByRole('region', { name: '健康分明细' })
+    expect(within(box).getByRole('button')).toHaveTextContent(/^90 分没有扣分$/)
+    fireEvent.click(within(box).getByRole('button'))
+    expect([...box.querySelectorAll('.pm-health-deductions li')].map(li => li.textContent)).toEqual(['记忆之间的矛盾由记忆梦境处理，处理前照样计入分数。'])
+    expect(box.textContent!.split('没有扣分')).toHaveLength(2)
   })
 })
 
@@ -395,10 +374,10 @@ describe('「全部记忆总览」：自动体检菜单', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('没有记忆的范围两节都不列，和状态条同一个口径', () => {
+  it('没有记忆的范围两节都不列，和概览卡「单独设置的」同一个口径', () => {
     const base = world(['app', 'blog'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { '/w/blog': { ...own(1), isCheckable: false }, '/w/app': { ...DREAMS, isCheckable: false } } }), base)
-    expect(second()).not.toHaveTextContent(/blog|app/)
+    expect(stats()['单独设置的']).toBe('没有')
     fireEvent.click(autoButtonAll())
     expect(within(menu()).queryByRole('group')).toBeNull()
   })
@@ -416,11 +395,12 @@ describe('「全部记忆总览」：自动体检菜单', () => {
   }
 })
 
-describe('「全部记忆总览」：状态条末尾', () => {
+describe('「全部记忆总览」：概览卡「单独设置的」', () => {
   it('3 个以内写名字', () => {
     const base = world(['app', 'blog', 'notes'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { '/w/blog': { isOwn: true, frequency: 1 }, '/w/app': DREAMS } }), base)
-    expect(second()).toHaveTextContent(/每 7 天自动体检，blog 单独设置\s*·\s*app 已开启记忆梦境$/)
+    expect(stats()['单独设置的']).toMatch(/^blog 单独设置\s*·\s*app 已开启记忆梦境$/)
+    expect(stats()['默认频率']).toBe('每 7 天')
   })
 
   it('超过 3 个只报数；全局算在内时写「范围」', () => {
@@ -429,42 +409,38 @@ describe('「全部记忆总览」：状态条末尾', () => {
     for (const n of ['a1', 'a2', 'a3', 'a4']) entries[`/w/${n}`] = { isOwn: true, frequency: 1 }
     for (const n of ['b1', 'b2', 'b3']) entries[`/w/${n}`] = DREAMS
     open({ kind: 'all' }, checkups(base.scopes, { entries }), base)
-    expect(second()).toHaveTextContent(/每 7 天自动体检\s*·\s*4 个项目单独设置\s*·\s*4 个范围已开启记忆梦境$/)
+    expect(stats()['单独设置的']).toMatch(/^4 个项目单独设置\s*·\s*4 个范围已开启记忆梦境$/)
   })
 
   it('全局和各项目都开了记忆梦境：写一句，不逐个列', () => {
     const base = world(['app', 'blog'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { global: DREAMS, '/w/app': DREAMS, '/w/blog': DREAMS } }), base)
-    expect(second()).toHaveTextContent(/全局记忆和各项目都已开启记忆梦境$/)
-    expect(second()).not.toHaveTextContent('自动体检')
+    expect(stats()['单独设置的']).toBe('全局记忆和各项目都已开启记忆梦境')
   })
 
-  it('梦境设置读不到：写暂停那一句，不写按频率自动体检全部记忆，也不列单独设置的和开了梦境的', () => {
+  it('梦境设置读不到：写暂停那一句，不列单独设置的和开了梦境的', () => {
     const base = world(['app', 'blog'])
     const unreadable: Partial<Entry> = { checkupDuty: 'unknown', dreamsCoverage: 'unreadable' }
     open({ kind: 'all' }, checkups(base.scopes, { entries: { global: unreadable, '/w/app': { ...unreadable, ...{ isOwn: true, frequency: 1 } }, '/w/blog': unreadable } }), base)
-    expect(second()).toHaveTextContent(/·\s*读不到记忆梦境的设置，自动体检先暂停，手动体检照常$/)
-    expect(second()).not.toHaveTextContent('每 7 天')
-    expect(second()).not.toHaveTextContent('单独设置')
+    expect(stats()['单独设置的']).toBe('读不到记忆梦境的设置，自动体检先暂停，手动体检照常')
   })
 
   it('只有全局有记忆、全局开了记忆梦境：写「全局记忆已开启记忆梦境」', () => {
     const base = world(['app', 'blog'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { global: DREAMS, '/w/app': { isCheckable: false }, '/w/blog': { isCheckable: false } } }), base)
-    expect(second()).toHaveTextContent(/·\s*全局记忆已开启记忆梦境$/)
-    expect(second()).not.toHaveTextContent('各项目')
+    expect(stats()['单独设置的']).toBe('全局记忆已开启记忆梦境')
   })
 
   it('英文：只有全局有记忆、全局开了记忆梦境', () => {
     const base = world(['app'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { global: DREAMS, '/w/app': { isCheckable: false } } }), base, {}, 'en')
-    expect(second()).toHaveTextContent(/Brewing Dreams is on for global memories$/)
+    expect(stats()['Set separately']).toBe('Brewing Dreams is on for global memories')
   })
 
-  it('没有梦境范围、没有单独设置：照旧', () => {
+  it('没有梦境范围、没有单独设置：写「没有」', () => {
     const base = world(['app', 'blog'])
     open({ kind: 'all' }, checkups(base.scopes), base)
-    expect(second()).toHaveTextContent(/每 7 天自动体检全部记忆$/)
+    expect(stats()).toMatchObject({ 默认频率: '每 7 天', 单独设置的: '没有' })
   })
 })
 

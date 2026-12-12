@@ -399,7 +399,7 @@ describe('入口矩阵', () => {
 })
 
 describe('最近一次读不全之后', () => {
-  // 界面各处（状态条首行、左栏、设置页状态卡、待处理空态）都按健康视图这一层的覆盖用 isCoverageClear 判断能不能说良好
+  // 界面各处（顶部概况的健康分、体检页概览卡、左栏、设置页状态卡、待处理空态）都按健康视图这一层的覆盖用 isCoverageClear 判断能不能说良好
   it('完成记录是上次全覆盖的、最近一次读不全：健康视图的覆盖取最近这次，界面和 memory_health 单范围、全库都不说健康；上次体检时间仍是完成记录的', async () => {
     const e = env()
     await e.store.put(record({ id: 'mem_ok', lastConfirmedAt: NOW }))
