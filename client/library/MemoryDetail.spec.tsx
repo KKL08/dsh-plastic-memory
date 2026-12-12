@@ -11,7 +11,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { ALL_SCOPE, createNavStore, type NavStore, type PageScope } from '../nav.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
 import { relationGraphCss } from './RelationGraph.tsx'
 import type { GroupingMemory } from './groups.tsx'
@@ -49,7 +49,7 @@ function setup(respond: Respond, nav: NavStore = createNavStore({ view: 'library
 }
 
 /** 空的待处理视图：读到了、没有矛盾。 */
-const noPending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [], levelCounts: levelCountsOf([]) })
+const noPending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [] })
 
 const okDetail = (d: MemoryDetail): Respond => command =>
   command.cmd === 'memory-detail' ? { ok: true, cmd: command.cmd, detail: d } : { ok: true, cmd: command.cmd }
@@ -255,7 +255,7 @@ const node = (name: string) => within(graph()).getByRole('button', { name })
 /** 待处理视图里一组「等你决定」的矛盾：这一条和另一条。 */
 function conflictWith(other: ReturnType<typeof memory> | null): PendingView {
   const items: PendingView['items'] = [{ kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c1', firstSeenAt: NOW, summary: '两条说法相反', left: deploy, right: other }]
-  return { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items, levelCounts: levelCountsOf(items) }
+  return { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items }
 }
 
 /** 节点在图里的横坐标（节点组的 translate）。 */

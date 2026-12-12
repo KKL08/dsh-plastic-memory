@@ -32,7 +32,7 @@ describe('待处理：确认收起后的键盘焦点', () => {
     await press(button)
     act(() => { gateway.setView('pending', view(vertical)) })
     expect(button).toHaveFocus()
-    expect(screen.getByRole('heading', { level: 2, name: '等你决定 2' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: '需处理 2' })).toBeInTheDocument()
     await act(async () => { answer?.() })
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
     expect(screen.getAllByRole('article')[0]).toHaveTextContent('撤销')
@@ -77,7 +77,7 @@ describe('待处理：确认收起后的键盘焦点', () => {
     { kind: '垂直冲突', item: vertical, action: '都保留，不算冲突', confirm: '都保留，不算冲突', landsOn: undefined },
     { kind: '提升候选', item: promote, action: '按建议处理', confirm: undefined, landsOn: undefined },
     { kind: '超限', item: overflow, action: '不再提醒', confirm: undefined, landsOn: undefined },
-    { kind: '可以整理', item: tidy, action: '不再提醒', confirm: undefined, landsOn: undefined },
+    { kind: '建议关注', item: tidy, action: '不再提醒', confirm: undefined, landsOn: undefined },
   ])('$kind：撤销后视图带回这条，卡片不重挂、焦点留在原控件上、列表位置不变', async ({ item, action, confirm, landsOn }) => {
     const { gateway } = setup([secret, item, unreadable])
     const headings = () => screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)
@@ -360,8 +360,8 @@ describe('待处理：定位到组', () => {
   const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'expired', memories: [memory({ id: 'e1', validTo: NOW - 1 })] }
   const top = () => document.querySelector('.pm-pending')
 
-  it('三组各自能定位：焦点在组标题上，标题滚入视野', () => {
-    for (const [level, heading] of [['must-fix', '先处理 1'], ['your-call', '等你决定 1'], ['advice', '可以整理 1']] as const) {
+  it('三档各自能定位：焦点在档名上，标题滚入视野', () => {
+    for (const [level, heading] of [['must-fix', '严重 1'], ['your-call', '需处理 1'], ['advice', '建议关注 1']] as const) {
       const { unmount } = setup([secret, horizontal, advice], {}, createNavStore({ view: 'todo', level }))
       const title = screen.getByRole('heading', { level: 2, name: heading })
       expect(title).toHaveFocus()
@@ -387,7 +387,7 @@ describe('待处理：定位到组', () => {
     const { gateway } = setup([], { views: { pending: { status: 'loading' }, health: scannedHealth(NOW) } }, nav)
     expect(document.body).toHaveFocus()
     act(() => { gateway.setView('pending', view(secret, advice)) })
-    expect(screen.getByRole('heading', { level: 2, name: '可以整理 1' })).toHaveFocus()
+    expect(screen.getByRole('heading', { level: 2, name: '建议关注 1' })).toHaveFocus()
   })
 
   it('只定位一次：视图刷新不再抢焦点；不带组标识进来不动焦点', () => {

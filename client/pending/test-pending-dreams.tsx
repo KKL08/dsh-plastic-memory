@@ -102,7 +102,7 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
 describe('成员这次没读到', () => {
   const OLD = memory({ id: 'old', name: 'port-8100', content: '服务监听 8100。', createdAt: NOW - 9 * 86_400_000 })
   const held = (fromKind: 'conflict' | 'missed-change', summary: string): Item<'important-pending'> => ({
-    kind: 'important-pending', level: 'must-fix', decisionId: `d-${fromKind}`, firstSeenAt: 5, summary, left: OLD, right: null,
+    kind: 'important-pending', level: 'your-call', decisionId: `d-${fromKind}`, firstSeenAt: 5, summary, left: OLD, right: null,
     fromKind, cause: 'locked', verdicts: ['dismiss'], scopes: [],
   })
 

@@ -146,7 +146,7 @@ describe('待处理：别处已经在处理同一条', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(text)
   })
 
-  it('可以整理的叉「不再提醒」回 not-found（记忆已在别处删掉）：同样提示，不显示原话', async () => {
+  it('建议关注的叉「不再提醒」回 not-found（记忆已在别处删掉）：同样提示，不显示原话', async () => {
     const bloat: PendingItem = { kind: 'advice', level: 'advice', type: 'bloat', memories: [memory({ id: 'bl', filePath: '/m/app/bl.md', digest: 'sha1:bl' })] }
     setup([bloat], { respond: command => ({ ok: false, cmd: command.cmd, code: 'not-found', detail: '不存在或已处理：bl' }) })
     fireEvent.click(screen.getByRole('button', { name: '不再提醒' }))

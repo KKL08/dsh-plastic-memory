@@ -39,7 +39,7 @@ const OLD = mem('old', { name: 'port-8100', content: '服务监听 8100。', cre
 const NEW = mem('new', { name: 'port-8200', content: '服务监听 8200。', createdAt: NOW - DAY })
 const missed: PendingItem = { kind: 'missed-change', level: 'advice', decisionId: 'd-m', firstSeenAt: 3, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW, current: 'new' }
 const held: PendingItem = {
-  kind: 'important-pending', level: 'must-fix', decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW,
+  kind: 'important-pending', level: 'your-call', decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW,
   scopes: [LAYER], fromKind: 'conflict', cause: 'important', verdicts: ['adopt', 'keep-left', 'keep-right', 'keep-both', 'dismiss', 'not-conflict', 'as-versions'],
   proposal: { change: 'state-change', newerId: 'new', reason: '后一条是改端口之后记的', excerpts: [] },
 }

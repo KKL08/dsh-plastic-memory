@@ -10,7 +10,7 @@ import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage } from '../nav.ts'
 import { slotCss } from '../styles.ts'
-import { gatewayWithViews, levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
@@ -27,7 +27,7 @@ const z1 = memory({ id: 'z1', name: 'z1', workspacePath: '/w/zeta' })
 const conflictItems: PendingView['items'] = [
   { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c1', firstSeenAt: 1, summary: '全局和 app 说法相反', left: g1, right: a1 },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items: conflictItems, levelCounts: levelCountsOf(conflictItems) }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items: conflictItems }
 const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
   layers: [{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [a1, a2] }, { layer: BLOG, items: [b1] }, { layer: ZETA, items: [z1] }],

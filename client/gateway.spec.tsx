@@ -12,7 +12,7 @@ import { interpret } from './command/protocol.ts'
 import { en, zh } from './locales.ts'
 import { ALL_SCOPE, createNavStore } from './nav.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
-import { fakeHostContext, levelCountsOf, memory } from './test-utils.tsx'
+import { fakeHostContext, memory } from './test-utils.tsx'
 import { PanelShell } from './ui/PanelShell.tsx'
 import type { ConfigFormSnapshot, HostContext, RemoteResult, ResourceSnapshot, SessionListState, SessionSummary, WorkspaceFileStat } from './host.ts'
 
@@ -80,7 +80,7 @@ describe('decodeExecution', () => {
 })
 
 describe('parseView', () => {
-  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
+  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} }
   it('合法视图 → ready；版本号不认识 → outdated；结构不对 → error', () => {
     expect(parseView('pending', JSON.stringify(pending))).toEqual({ status: 'ready', data: pending })
     expect(parseView('pending', JSON.stringify({ ...pending, version: GUI_VIEW_VERSION + 1 }))).toEqual({ status: 'outdated' })
@@ -90,11 +90,11 @@ describe('parseView', () => {
 
   it('带「重要、等你定」的待处理视图：这一版（25）的读端读上一版（24）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
     const held = {
-      kind: 'important-pending', level: 'must-fix', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
+      kind: 'important-pending', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
-    const view = { ...pending, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 }, isIncomplete: true }
-    expect(GUI_VIEW_VERSION).toBe(25)
+    const view = { ...pending, items: [held], isIncomplete: true }
+    expect(GUI_VIEW_VERSION).toBe(26)
     expect(parseView('pending', JSON.stringify({ ...view, version: 24 }))).toEqual({ status: 'outdated' })
     expect(parseView('pending', JSON.stringify({ ...view, items: [{ ...held, kind: 'from-the-future' }] })).status).toBe('error')
     expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
@@ -105,11 +105,11 @@ describe('parseView', () => {
     const readAs = (readerVersion: number, text: string): 'outdated' | 'parse' =>
       (JSON.parse(text) as { version?: unknown }).version !== readerVersion ? 'outdated' : 'parse'
     const held = {
-      kind: 'important-pending', level: 'must-fix', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
+      kind: 'important-pending', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
-    const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held], levelCounts: { ...pending.levelCounts, 'must-fix': 1 } })
-    expect(GUI_VIEW_VERSION).toBe(25)
+    const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held] })
+    expect(GUI_VIEW_VERSION).toBe(26)
     expect(readAs(24, written)).toBe('outdated')
     expect(readAs(GUI_VIEW_VERSION, written)).toBe('parse')
   })
@@ -140,7 +140,7 @@ describe('parseView', () => {
 })
 
 describe('createHostGateway', () => {
-  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
+  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], typeLabels: {} }
   const sessions = list(summary('s1', { cwd: '/w/app', retainedBy: { mainView: 1 } }))
   let executed: string[]
   let resources: Record<string, ResourceSnapshot<WorkspaceFileStat>>
@@ -1065,7 +1065,7 @@ describe('createHostGateway', () => {
 
     it.each([['中文', zh], ['英文', en]] as const)('打开记忆页，视图过旧、前两次被拒第三次成功（%s界面）：每一步页面上都没有「需要刷新」，最后显示数据', async (_name, dict) => {
       const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'unclear', memories: [memory({ id: 'm1', content: '全局都用 pnpm。', digest: 'sha1:m1' })] }
-      const current: PendingView = { ...pending, items: [advice], levelCounts: levelCountsOf([advice]) }
+      const current: PendingView = { ...pending, items: [advice] }
       vi.useFakeTimers()
       localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
       resources[fileAddress('s1', pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
@@ -1359,7 +1359,7 @@ describe('createHostGateway', () => {
 
   describe('借来的会话中途换了（它开始跑一轮，同项目里另一个会话空闲）', () => {
     const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'unclear', memories: [memory({ id: 'm1', content: '全局都用 pnpm。', digest: 'sha1:m1' })] }
-    const view: PendingView = { ...pending, items: [advice], levelCounts: levelCountsOf([advice]) }
+    const view: PendingView = { ...pending, items: [advice] }
     const reply = (text: object) => ({ ok: true as const, value: { commandId: 'c', result: { kind: 'success' as const, text: JSON.stringify(text) } } })
 
     /** 待处理 tab 借 /w/app 的会话：s1 最新，先借它；switchSession 让 s1 开始跑一轮，同项目里空闲的 s2 顶上。 */

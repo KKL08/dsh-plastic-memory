@@ -8,7 +8,7 @@ import { PendingTab } from './PendingTab.tsx'
 import { config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, ruleConflict, ruleVertical, cardOfTitle, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
 
 
-describe('待处理：按级别分组', () => {
+describe('待处理：按三档分组', () => {
   it('页面开着时新来的条目带入场动效（撑开再落进来），打开时已有的不带', () => {
     const { gateway } = setup([horizontal])
     const arrivalOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-pending-row')!.querySelector(':scope > .pm-arrive > .pm-arrive-body > article')
@@ -29,50 +29,82 @@ describe('待处理：按级别分组', () => {
     expect(after).toBe(card)
   })
 
-  it('先处理在前、等你决定在后，组标题带条数；组内按视图顺序出卡', () => {
+  it('严重在前、需处理在后，档名带条数；读不出的文件归需处理；档内按视图顺序出卡', () => {
     setup([secret, unreadable, horizontal, vertical, promote, overflow])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 2', '等你决定 4'])
-    const mustFix = screen.getByRole('region', { name: '先处理 2' })
-    expect(within(mustFix).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['这条记忆里有密钥', '有个文件读不出来'])
-    expect(within(screen.getByRole('region', { name: '等你决定 4' })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
-      '测试里怎么准备数据库，两条记忆互相矛盾', '包管理器和基线矛盾', '这条适合所有项目', '带入的记忆超出上限',
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['严重 1', '需处理 5'])
+    const severe = screen.getByRole('region', { name: '严重 1' })
+    expect(within(severe).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['这条记忆里有密钥'])
+    expect(within(screen.getByRole('region', { name: '需处理 5' })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
+      '有个文件读不出来', '测试里怎么准备数据库，两条记忆互相矛盾', '包管理器和基线矛盾', '这条适合所有项目', '带入的记忆超出上限',
     ])
   })
 
-  it('密钥标红，读不出的文件同在先处理组、标琥珀圆点（标题和上面对齐）', () => {
+  it('密钥卡标红三角；读不出的文件在需处理一档、标琥珀圆点（标题和上面对齐）', () => {
     setup([secret, unreadable])
-    const mustFix = screen.getByRole('region', { name: '先处理 2' })
-    const [secretCard, fileCard] = within(mustFix).getAllByRole('article')
+    const [secretCard] = within(screen.getByRole('region', { name: '严重 1' })).getAllByRole('article')
     expect(within(secretCard!).getByRole('img', { name: '有密钥要处理' })).toBeInTheDocument()
+    const [fileCard] = within(screen.getByRole('region', { name: '需处理 1' })).getAllByRole('article')
     expect(fileCard!.querySelector('.pm-pending-head .pm-marker--pending')).not.toBeNull()
   })
 
-  it('某一级没有待处理项：整组不画', () => {
+  it('某一档没有待处理项：整档不画', () => {
     setup([horizontal])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['等你决定 1'])
-    expect(screen.queryByRole('region', { name: /先处理/ })).toBeNull()
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['需处理 1'])
+    expect(screen.queryByRole('region', { name: /严重/ })).toBeNull()
   })
 
-  it('只有先处理：只画这一组', () => {
+  it('只有读不出的文件：只画需处理这一档', () => {
     setup([unreadable])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 1'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['需处理 1'])
   })
 
-  it('三组按「先处理 / 等你决定 / 可以整理」排；「可以整理」标题后写「· 有空时看看，处理或不再提醒后收起」，另两组不写', () => {
+  it('三档按「严重 / 需处理 / 建议关注」排；档名前是各自的图标（红三角、琥珀实心点、空心圈），档名后各写一句小字', () => {
     setup([secret, horizontal, tidy])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 1', '等你决定 1', '可以整理 1'])
-    expect(screen.getAllByText('有空时看看，处理或不再提醒后收起')).toHaveLength(1)
-    const note = screen.getByText('有空时看看，处理或不再提醒后收起')
-    expect(note.closest('section')).toBe(screen.getByRole('region', { name: /^可以整理/ }))
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['严重 1', '需处理 1', '建议关注 1'])
+    const head = (name: RegExp) => screen.getByRole('region', { name }).querySelector('.pm-pending-group-head')!
+    expect([/^严重/, /^需处理/, /^建议关注/].map(name => head(name).querySelector('.pm-marker')?.getAttribute('data-pm-marker'))).toEqual(['secret', 'pending', 'notice'])
+    expect([/^严重/, /^需处理/, /^建议关注/].map(name => head(name).querySelector('.pm-pending-group-note')?.textContent)).toEqual([
+      '·有风险，请尽快处理', '·建议尽快处理', '·影响有限，可按需处理',
+    ])
+    // 图标只是装饰：档名已经说清是哪一档
+    expect(head(/^严重/).querySelector('.pm-marker')).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('全部处理完：组上方写「都处理完了，agent 之后按你的决定来。」，结果卡还在原位', async () => {
+  it('一档里的卡都处理完、视图也跟上了：档里还有刚处理的结果行，这一档照常显示，档名不写 0', async () => {
+    const { gateway } = setup([secret, horizontal])
+    ruleConflict('保留 A')
+    await screen.findByText('已保留「postgres-in-tests」')
+    act(() => { gateway.setView('pending', view(secret)) })
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['严重 1', '需处理'])
+    expect(within(screen.getByRole('region', { name: '需处理' })).getByText('已保留「postgres-in-tests」')).toBeInTheDocument()
+  })
+
+  it('只有建议关注折叠：超过 5 张先露 5 张；严重、需处理超过 5 张也全部显示', () => {
+    const conflicts = Array.from({ length: 6 }, (_, i) => ({ ...horizontal, decisionId: `d${i}`, summary: `冲突 ${i}` }) as PendingItem)
+    const secrets = Array.from({ length: 6 }, (_, i) => ({ ...secret, memory: memory({ id: `s${i}`, content: `token ${i}`, filePath: `/m/app/s${i}.md` }) }) as PendingItem)
+    const tidies = Array.from({ length: 6 }, (_, i) => ({ ...tidy, memories: [memory({ id: `t${i}`, name: `很长的一条 ${i}`, digest: `sha1:t${i}`, filePath: `/m/app/t${i}.md` })] }) as PendingItem)
+    setup([...secrets, ...conflicts, ...tidies])
+    const cardsIn = (name: RegExp) => within(screen.getByRole('region', { name })).getAllByRole('article')
+    expect([cardsIn(/^严重/).length, cardsIn(/^需处理/).length, cardsIn(/^建议关注/).length]).toEqual([6, 6, 5])
+    expect(screen.getAllByRole('button', { name: /展开其余/ }).map(b => b.textContent)).toEqual(['展开其余 1 条'])
+  })
+
+  it('点「展开其余 N 条」：展开出来的卡带入场动效，原来露着的不带', () => {
+    const tidies = Array.from({ length: 7 }, (_, i) => ({ ...tidy, memories: [memory({ id: `t${i}`, name: `很长的一条 ${i}`, digest: `sha1:t${i}`, filePath: `/m/app/t${i}.md` })] }) as PendingItem)
+    setup(tidies)
+    const rows = () => [...screen.getByRole('region', { name: /^建议关注/ }).querySelectorAll(':scope > .pm-pending-row')]
+    expect(rows().filter(row => row.querySelector(':scope > .pm-arrive') !== null)).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条' }))
+    expect(rows().map(row => row.querySelector(':scope > .pm-arrive > .pm-arrive-body > article') !== null)).toEqual([false, false, false, false, false, true, true])
+  })
+
+  it('全部处理完：档上方写「都处理完了，agent 之后按你的决定来。」，结果卡还在原位', async () => {
     const { gateway } = setup([horizontal, tidy])
     expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
     ruleConflict('保留 A')
     await screen.findByText('已保留「postgres-in-tests」')
     act(() => { gateway.setView('pending', view(tidy)) })
-    // 还剩一条可以整理：不算处理完
+    // 还剩一条建议关注：不算处理完
     expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '不再提醒' }))
     await screen.findByText('不再扣分；内容改了会重新提醒。')
@@ -82,15 +114,15 @@ describe('待处理：按级别分组', () => {
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
-  it('裁决后结果卡留在原来那一组；组标题的数只算还在等你的', async () => {
+  it('裁决后结果卡留在原来那一档；档名的数只算还在等你的', async () => {
     setup([secret, horizontal, promote])
     // 没处理过的卡不带结果卡的淡入
     expect(document.querySelector('.pm-pending-item--result')).toBeNull()
     ruleConflict('保留 A')
     await screen.findByText('已保留「postgres-in-tests」')
-    const yourCall = screen.getByRole('region', { name: '等你决定 1' })
+    const yourCall = screen.getByRole('region', { name: '需处理 1' })
     expect(within(yourCall).getByText('已保留「postgres-in-tests」')).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: '先处理 1' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '严重 1' })).toBeInTheDocument()
     // 标记列不空出来：处理完换成灰圆点，标题不往左跳
     expect(within(yourCall).getByText('已保留「postgres-in-tests」').closest('article')!.querySelector('.pm-pending-head .pm-marker--done')).not.toBeNull()
     expect(within(yourCall).getByText('已保留「postgres-in-tests」').closest('article')).toHaveClass('pm-pending-item--result')

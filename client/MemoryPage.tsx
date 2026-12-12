@@ -3,13 +3,13 @@
  * 视图按全库各一份，这里按范围筛选、算件数：条目属于哪些范围、条目身份用契约里同一份函数（pendingItemScopes、pendingItemKey）。
  * 一个会话都没有 → 空态；有会话 → 全功能。当前范围与视图在导航 store 里，入口直达时先写 store 再切面板。
  * 落点：不是入口打开的（点左栏图标、宿主恢复上次的面板）落在「全部」的处理视图；从对话进来没写范围的落在那个对话的项目，
- * 只说「去处理」而项目既没有待处理也没有可以整理时改落记忆查看。
+ * 只说「去处理」而项目既没有待处理也没有建议关注时改落记忆查看。
  * 容器窄于 720px 时左栏收起，换成「范围」下拉和「其他范围还有 N 件待处理 ›」（两套都在 DOM 里，由容器查询切换）。
  * 这次打开期间记着记忆查看、最近删除里各组的折叠状态和每个「范围|视图」滚到哪，离开记忆页就没了。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import {
-  checkupKey, pendingItemKey, pendingItemScopes, sameScope, scopeOfMemory,
+  checkupKey, isAwaitingDecision, pendingItemKey, pendingItemScopes, sameScope, scopeOfMemory,
   type DeletedView, type LibraryView, type PendingView, type Scope,
 } from '../src/gui/contract.ts'
 import { useGateway, type ViewState } from './gateway.ts'
@@ -40,7 +40,7 @@ import { SegmentedTabs, type SegmentedTab } from './ui/Segmented.tsx'
 const VIEW_LABEL = { todo: 'tab.todo', library: 'tab.library', deleted: 'tab.deleted', dreams: 'tab.dreams' } as const satisfies Record<MemoryView, string>
 
 /**
- * 一个范围里的件数：todo = 先处理加等你决定，advice = 可以整理；按条目身份去重。
+ * 一个范围里的件数：todo = 算待处理的（严重加需处理，口径见 isAwaitingDecision），advice = 建议关注；按条目身份去重。
  * isIncomplete：待决账本这次没读全，件数只是读到的，界面写「读不到」、不当成 0（不知道坏的是哪个范围，所有范围都算）。
  */
 interface TodoCount { todo: number; advice: number; hasSecret: boolean; isIncomplete: boolean }
@@ -54,8 +54,8 @@ function countTodo(pending: PendingView | undefined, scope: PageScope, outside =
     const key = pendingItemKey(item)
     if (seen.has(key)) continue
     seen.add(key)
-    if (item.level === 'advice') count.advice += 1
-    else count.todo += 1
+    if (isAwaitingDecision(item)) count.todo += 1
+    else count.advice += 1
     if (item.kind === 'secret') count.hasSecret = true
   }
   return count
@@ -319,7 +319,7 @@ function useScrollMemory(key: string, isJump: boolean): { ref: RefObject<HTMLEle
 }
 
 /**
- * 从对话进来、只说「去处理」（没带组、记忆和要定位的卡）：等范围和待处理视图都到了看一次，范围里既没有待处理也没有可以整理就改落记忆查看。
+ * 从对话进来、只说「去处理」（没带组、记忆和要定位的卡）：等范围和待处理视图都到了看一次，范围里既没有待处理也没有建议关注就改落记忆查看。
  * 只看入口写的那一次，之后用户自己切回处理视图不再改。
  */
 function useChatLanding(

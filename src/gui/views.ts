@@ -21,7 +21,7 @@ import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.
 import type { CheckupRecord } from '../storage/schema.ts'
 import type { ScanNoteCode } from '../contract-codes.ts'
 import {
-  ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
+  ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
   type AdviceType, type AutoCheckupFrequency, type BaselineLine, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
   type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
@@ -275,9 +275,8 @@ export function buildPendingView(input: ViewInput): PendingView {
       default: return 'memory' in i ? [i.memory] : []
     }
   })
-  const levelCounts = Object.fromEntries(PENDING_LEVELS.map(level => [level, items.filter(i => i.level === level).length])) as PendingView['levelCounts']
   return {
-    version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)),
+    version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)),
     dreamsDrafts: dreamsDraftCounts(input.settled),
     ...(input.isLedgerIncomplete === true ? { isIncomplete: true as const } : {}),
     retentionMs: input.retentionMs ?? RETENTION_MS,
@@ -528,7 +527,7 @@ export function scanOutcome(
 ): Required<Pick<Extract<MemoryCommandResult, { ok: true }>, 'added' | 'scores'>> {
   const isCovered = (scope: Scope) => covered === 'all' || covered.some(c => scopeKey(c) === scopeKey(scope))
   const added = addedItems(before, after.pending, covered)
-  const pending = added.filter(i => i.level !== 'advice')
+  const pending = added.filter(isAwaitingDecision)
   const levels = [...new Set(pending.map(i => i.level))]
   return {
     added: {
@@ -546,7 +545,7 @@ function addedItems(before: PendingView, after: PendingView, covered: readonly S
 }
 
 function addedOf(items: readonly PendingItem[]): CheckupAdded {
-  const pending = items.filter(i => i.level !== 'advice').length
+  const pending = items.filter(isAwaitingDecision).length
   return { keys: items.map(pendingItemKey), pending, advice: items.length - pending }
 }
 

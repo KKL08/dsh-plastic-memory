@@ -10,7 +10,7 @@ import { en } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { titleControlsCss } from './TitleControls.tsx'
 import { createNavStore, openMemoryPage, type NavStore } from '../nav.ts'
-import { levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 // 开了记忆梦境的范围：标题行控件、状态条、「全部」的菜单和状态条、分数说明。
@@ -29,7 +29,7 @@ function world(names: readonly string[]) {
   const scopes = [GLOBAL, ...names.map(ws)]
   const items = scopes.map(s => memory({ id: `m-${keyOf(s)}`, name: `m-${keyOf(s)}`, ...(s.kind === 'global' ? { scope: 'global' as const, workspacePath: undefined } : { workspacePath: s.workspacePath }) }))
   const library: LibraryView = { version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [], layers: scopes.map((s, i) => ({ layer: s, items: [items[i]!] })) }
-  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [], levelCounts: levelCountsOf([]) }
+  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [] }
   const healthOf = (s: Scope, extra: Partial<Health> = {}): Health => ({
     layer: s, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW - DAY, ignored: [],
     deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } }, ...extra,

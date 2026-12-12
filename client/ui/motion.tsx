@@ -42,11 +42,13 @@ export function useArrivals(ids: readonly string[] | undefined, resetKey = ''): 
 
 /**
  * 一条的入场：挂载时是新的就撑开位置再落进来（highlight 再亮一下银藤浅底），挂上就记为播过。
+ * isForced：不是新的也播一次，给原本就在列表里、刚被展开露出来的条目用；它不算新，不记播过。
  * 入不入场在挂载时定下，之后结构不变：命令进行中视图刷新掉这一条时卡片不重挂。
  */
-export function Arrival({ arrivals, id, highlight = false, children }: { arrivals: Arrivals; id: string; highlight?: boolean; children: ReactNode }) {
-  const [isEntering] = useState(() => arrivals.isNew(id))
-  useEffect(() => { if (isEntering) arrivals.settle(id) }, [])
+export function Arrival({ arrivals, id, highlight = false, isForced = false, children }: { arrivals: Arrivals; id: string; highlight?: boolean; isForced?: boolean; children: ReactNode }) {
+  const [isNew] = useState(() => arrivals.isNew(id))
+  const [isEntering] = useState(() => isForced || isNew)
+  useEffect(() => { if (isNew) arrivals.settle(id) }, [])
   if (!isEntering) return children
   return <div className={highlight ? 'pm-arrive pm-arrive--highlight' : 'pm-arrive'}><div className="pm-arrive-body">{children}</div></div>
 }

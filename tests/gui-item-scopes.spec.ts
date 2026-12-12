@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pendingItemKey, pendingItemScopes, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
+import { isAwaitingDecision, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, pendingItemKey, pendingItemScopes, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
 
 // 契约纯函数：条目属于哪些范围、条目身份。服务端判新增、客户端按范围筛选和算件数共用这一份。
 
@@ -46,7 +46,7 @@ describe('pendingItemScopes：条目属于哪些范围', () => {
   })
 
   it('读不出的文件按所在目录', () => {
-    expect(pendingItemScopes({ kind: 'unreadable-file', level: 'must-fix', layer: BLOG, filePath: '/m/x.md', relativePath: 'x.md', error: 'bad' })).toEqual([BLOG])
+    expect(pendingItemScopes({ kind: 'unreadable-file', level: 'your-call', layer: BLOG, filePath: '/m/x.md', relativePath: 'x.md', error: 'bad' })).toEqual([BLOG])
   })
 
   it('建议整理按涉及记忆各自的层，重复的层只算一次', () => {
@@ -78,7 +78,34 @@ describe('pendingItemKey：条目身份', () => {
 
   it('账本来的条目按条目 id；读不出的文件按路径', () => {
     expect(pendingItemKey(horizontal(card('a', GLOBAL), card('b', APP)))).toBe(pendingItemKey(horizontal(null, null)))
-    const file = (filePath: string): PendingItem => ({ kind: 'unreadable-file', level: 'must-fix', layer: APP, filePath, relativePath: 'x.md', error: 'bad' })
+    const file = (filePath: string): PendingItem => ({ kind: 'unreadable-file', level: 'your-call', layer: APP, filePath, relativePath: 'x.md', error: 'bad' })
     expect(pendingItemKey(file('/m/x.md'))).not.toBe(pendingItemKey(file('/m/y.md')))
+  })
+})
+
+describe('三档归类与「算不算待处理」', () => {
+  it('卡种归档：密钥归严重；读不出的文件、重要等你定、冲突、依据已变、跨项目重复、提升候选、超限归需处理；其余归建议关注', () => {
+    expect(PENDING_LEVEL_OF_KIND).toEqual({
+      'secret': 'must-fix',
+      'unreadable-file': 'your-call',
+      'important-pending': 'your-call',
+      'conflict-horizontal': 'your-call',
+      'conflict-vertical': 'your-call',
+      'premise-changed': 'your-call',
+      'cross-duplicate': 'your-call',
+      'promote-candidate': 'your-call',
+      'overflow': 'your-call',
+      'missed-change': 'advice',
+      'exception': 'advice',
+      'global-default': 'advice',
+      'advice': 'advice',
+    })
+  })
+
+  it('级别不是建议关注就算待处理：读不出的文件也算，漏记的变化、例外提示、全局默认、建议不算', () => {
+    const counted = PENDING_ITEM_KINDS.filter(kind => isAwaitingDecision({ level: PENDING_LEVEL_OF_KIND[kind] }))
+    expect(counted).toEqual([
+      'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
+    ])
   })
 })

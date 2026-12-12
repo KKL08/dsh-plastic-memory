@@ -46,8 +46,8 @@ async function horizontal(e: World): Promise<Extract<PendingItem, { kind: 'confl
 }
 
 describe('手动指出的那一对在处理视图里', () => {
-  it('视图版本是 25', () => {
-    expect(GUI_VIEW_VERSION).toBe(25)
+  it('视图版本是 26', () => {
+    expect(GUI_VIEW_VERSION).toBe(26)
   })
 
   it.each([
@@ -109,7 +109,7 @@ describe('手动指出的那一对在处理视图里', () => {
 
   it('原因取值认不出：卡片照常读出，这个字段为空', () => {
     const view = pendingViewSchema.parse({
-      version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', levelCounts: { 'must-fix': 0, 'your-call': 1, advice: 0 }, typeLabels: {}, items: [{
+      version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items: [{
         kind: 'conflict-horizontal', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
         isUserRaised: true, missReason: { kind: 'from-the-future' },
       }],

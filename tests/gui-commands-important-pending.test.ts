@@ -7,7 +7,7 @@ import { basisOf } from '../src/governance/changeset.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
 import { tierPlan } from '../src/governance/dreams-tiers.ts'
 import { SEVERITY_BY_TYPE, resolveVerdictsOf, type DreamsHold, type PendingDecision } from '../src/governance/schema.ts'
-import { GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, healthViewSchema, isAwaitingDecision, libraryViewSchema, pendingItemScopes, pendingViewSchema, type MemoryCommandResult, type PendingItem, type PendingView } from '../src/gui/contract.ts'
+import { GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, healthViewSchema, isAwaitingDecision, libraryViewSchema, PENDING_LEVEL_OF_KIND, pendingItemScopes, pendingViewSchema, type MemoryCommandResult, type PendingItem, type PendingView } from '../src/gui/contract.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { STATE_DIR } from '../src/storage/paths.ts'
 import { scopeCacheKey } from '../src/scope.ts'
@@ -117,7 +117,7 @@ describe('处理视图：「重要、等你定」出卡', () => {
 
     const view = await pendingView(e)
     expect(heldOf(view, 'd1')).toEqual({
-      kind: 'important-pending', level: 'must-fix', decisionId: 'd1', firstSeenAt: 5, summary: '端口前后说法不同',
+      kind: 'important-pending', level: 'your-call', decisionId: 'd1', firstSeenAt: 5, summary: '端口前后说法不同',
       left: expect.objectContaining({ id: 'mem_old' }), right: expect.objectContaining({ id: 'mem_new' }),
       fromKind: 'conflict', cause: 'important', verdicts: [...resolveVerdictsOf(version)], scopes: [{ kind: 'global' }],
       proposal: {
@@ -151,7 +151,7 @@ describe('处理视图：「重要、等你定」出卡', () => {
     expect(draft).toEqual({ targetId: 'mem_old', content: '服务监听 8200' })
   })
 
-  it('排在读不出的文件之后、横向冲突之前，归「先处理」，计入「先处理」的件数', async () => {
+  it('排在读不出的文件之后、横向冲突之前，和它们一样归「需处理」', async () => {
     const e = env()
     const [o, n] = await pair(e)
     const [a, b] = [await create(e, 'mem_a'), await create(e, 'mem_b')]
@@ -161,8 +161,9 @@ describe('处理视图：「重要、等你定」出卡', () => {
     await writeFile((await e.store.locate(broken.id, { kind: 'global' }))!.filePath, '---\nname: [坏了\n---\n正文\n')
 
     const view = await pendingView(e)
-    expect(view.items.filter(i => i.kind !== 'advice').map(i => i.kind)).toEqual(['unreadable-file', 'important-pending', 'conflict-horizontal'])
-    expect(view.levelCounts['must-fix']).toBe(2)
+    expect(view.items.filter(i => i.kind !== 'advice').map(i => [i.level, i.kind])).toEqual([
+      ['your-call', 'unreadable-file'], ['your-call', 'important-pending'], ['your-call', 'conflict-horizontal'],
+    ])
     expect(view.dot).toBe('amber')
   })
 
@@ -177,9 +178,9 @@ describe('处理视图：「重要、等你定」出卡', () => {
     expect((await pendingView(e)).dot).toBe('red')
   })
 
-  it('「等你决定」的口径认它：只有读不出的文件时不亮点', () => {
-    expect(isAwaitingDecision({ kind: 'important-pending', level: 'must-fix' })).toBe(true)
-    expect(isAwaitingDecision({ kind: 'unreadable-file', level: 'must-fix' })).toBe(false)
+  it('「算不算待处理」的口径认它，读不出的文件也算', () => {
+    expect(isAwaitingDecision({ level: PENDING_LEVEL_OF_KIND['important-pending'] })).toBe(true)
+    expect(isAwaitingDecision({ level: PENDING_LEVEL_OF_KIND['unreadable-file'] })).toBe(true)
   })
 
   it('没有记忆梦境留的东西（dreamsHold）的条目不出卡', async () => {
@@ -331,11 +332,11 @@ describe('处理视图：「重要、等你定」出卡', () => {
     expect(heldOf(await pendingView(e))!.proposal!.excerpts[0]).toEqual({ speaker: 'user', text: '端口改成 8200 了', sessionIndex: 0 })
   })
 
-  it('视图版本是 25，同一份视图里多出的可选键被忽略', async () => {
-    expect(GUI_VIEW_VERSION).toBe(25)
+  it('视图版本是 26，同一份视图里多出的可选键被忽略', async () => {
+    expect(GUI_VIEW_VERSION).toBe(26)
     const e = env()
     const view = await pendingView(e)
-    expect(view.version).toBe(25)
+    expect(view.version).toBe(26)
     expect(pendingViewSchema.parse({ ...view, someFutureKey: 1 })).toEqual(view)
   })
 })

@@ -36,7 +36,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 25
+export const GUI_VIEW_VERSION = 26
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -145,16 +145,16 @@ export function relaxedCap(budget: number, tier: number): number {
 // —— 待处理 ——
 
 /**
- * 待处理项的级别，按显示顺序：高优问题 must-fix（放着会泄露或丢数据）、待你处理 your-call（插件先按稳妥默认办，等你拍板）、
- * 建议整理 advice（不处理也不出错，整理后体检分更高；不亮左栏圆点、不算进 tab 主数）。
+ * 待处理项的级别，按显示顺序，界面上叫三档：严重 must-fix（放着会泄露）、需处理 your-call（要你定、或要你动手修好）、
+ * 建议关注 advice（影响有限，不处理也不出错，整理后体检分更高；不亮圆点、不算进件数，口径见 isAwaitingDecision）。
  * 每个待处理项属于且只属于一级；以后加级别时往这里追加。
  */
 export const PENDING_LEVELS = ['must-fix', 'your-call', 'advice'] as const
 export type PendingLevel = (typeof PENDING_LEVELS)[number]
 
 /**
- * 按级别排：同一级内的先后即视图里的先后。体检挂账的四种新发现：依据已变（premise-changed）、跨项目重复（cross-duplicate）等你决定，
- * 漏记的变化（missed-change）、例外提示（exception）可以整理。
+ * 按级别排：同一级内的先后即视图里的先后。体检挂账的四种新发现：依据已变（premise-changed）、跨项目重复（cross-duplicate）归需处理，
+ * 漏记的变化（missed-change）、例外提示（exception）归建议关注。
  */
 export const PENDING_ITEM_KINDS = [
   'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
@@ -165,8 +165,8 @@ export type PendingItemKind = (typeof PENDING_ITEM_KINDS)[number]
 /** 每类待处理项归哪一级（写死，客户端不另行推导）。 */
 export const PENDING_LEVEL_OF_KIND = {
   'secret': 'must-fix',
-  'unreadable-file': 'must-fix',
-  'important-pending': 'must-fix',
+  'unreadable-file': 'your-call',
+  'important-pending': 'your-call',
   'conflict-horizontal': 'your-call',
   'conflict-vertical': 'your-call',
   'premise-changed': 'your-call',
@@ -194,9 +194,12 @@ export { IGNORABLE_ADVICE_TYPES, type IgnorableAdviceType } from '../contract-co
 export const MODEL_EDIT_ADVICE_TYPES = ['bloat', 'redundancy', 'unclear'] as const satisfies readonly AdviceType[]
 export type ModelEditAdviceType = (typeof MODEL_EDIT_ADVICE_TYPES)[number]
 
-/** 「等你决定」的口径（左栏圆点、设置页状态卡、健康页「待你决定」入口）：密钥、「重要、等你定」与待你处理；读不出的文件、建议整理不算。 */
-export function isAwaitingDecision(item: Pick<PendingItem, 'kind' | 'level'>): boolean {
-  return item.kind === 'secret' || item.kind === 'important-pending' || item.level === 'your-call'
+/**
+ * 「算不算待处理」的唯一口径：级别不是建议关注就算（严重 + 需处理）。待处理页签和左栏的件数、宿主侧栏图标的圆点、
+ * 设置页状态卡、右侧栏「本项目还有 N 处待处理」、体检结果的新增件数都按它数，不各自按卡种另判。类型守卫：判过的条目级别收窄成严重、需处理两档。
+ */
+export function isAwaitingDecision<T extends Pick<PendingItem, 'level'>>(item: T): item is T & { level: Exclude<PendingLevel, 'advice'> } {
+  return item.level !== 'advice'
 }
 
 const levelOf = <K extends PendingItemKind>(kind: K) => z.literal(PENDING_LEVEL_OF_KIND[kind])
@@ -525,8 +528,6 @@ export const pendingViewSchema = z.object({
   generatedAt,
   dot: z.enum(PENDING_DOTS),
   items: z.array(pendingItemSchema),
-  /** 各级的条数（每一级都有，没有为 0）。 */
-  levelCounts: z.record(z.enum(PENDING_LEVELS), z.number().int().nonnegative()),
   /** 类型 id → 显示名（注册表的 label），供记忆卡元信息；认不出的类型显示 id。 */
   typeLabels: z.record(z.string(), z.string()),
   /**
@@ -1152,7 +1153,7 @@ export type CheckupCause = z.infer<typeof checkupCauseSchema>
 export const modelUnavailableCauseSchema = checkupCauseSchema.extend({ isSelectedModel: z.boolean().optional() })
 export type ModelUnavailableCause = z.infer<typeof modelUnavailableCauseSchema>
 
-/** 体检新增的一组：条目身份（pendingItemKey，按待处理视图里的先后）和条数，pending = 先处理 + 等你决定，advice = 可以整理。 */
+/** 体检新增的一组：条目身份（pendingItemKey，按待处理视图里的先后）和条数，pending = 严重 + 需处理，advice = 建议关注。 */
 export const checkupAddedSchema = z.object({
   keys: z.array(z.string()),
   pending: z.number().int().nonnegative(),
@@ -2141,8 +2142,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     /**
      * scan：本次新增的待处理项条数。新增 = 体检后有、体检前没有（按待处理项的身份比较，只看本次体检覆盖的作用域），
      * 不等于「体检查出来的」：体检期间别的会话写入引出的、时间推移刚越过「很久没确认」门槛的也算。
-     * 用户忽略的建议不在待处理里，不算。pending = 高优问题 + 待你处理，advice = 建议整理。
-     * pendingLevel：新增的待处理都在同一组时给出那一组（界面的链接定位到它），分在两组或没有新增时缺省。
+     * 用户忽略的建议不在待处理里，不算。pending = 严重 + 需处理，advice = 建议关注。
+     * pendingLevel：新增的待处理都在同一档时给出那一档（界面的链接定位到它），分在两档或没有新增时缺省。
      * 收集视图出错时缺省（体检照常完成）。
      */
     added: z.object({

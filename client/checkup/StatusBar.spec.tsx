@@ -10,7 +10,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage, type NavTarget } from '../nav.ts'
-import { gatewayViaChannel, gatewayViaCommand, levelCountsOf, memory, NOW, PING_OK, renderInShell } from '../test-utils.tsx'
+import { gatewayViaChannel, gatewayViaCommand, memory, NOW, PING_OK, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { FLASH_MS } from '../library/shared.tsx'
 import { useCheckupRuns } from './runs.ts'
@@ -44,7 +44,7 @@ const KEY = {
 }
 const TITLE = { c1: '全局和 app 说法相反', c2: '两条全局记忆打架', p1: '这条适合所有项目', stale: '很久没确认', expired: '已过有效期' }
 
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items, levelCounts: levelCountsOf(items) }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items }
 const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
   layers: [{ layer: GLOBAL, items: [g1, g2] }, { layer: APP, items: [a1, a2] }, { layer: BLOG, items: [b1] }],
@@ -190,10 +190,10 @@ describe('「全部记忆总览」的状态条', () => {
 
   it('有密钥的范围写「有密钥要先处理」，标记取红三角；都没有事时写「没有要你决定的事」、绿圆点', () => {
     const secret: PendingView['items'] = [{ kind: 'secret', level: 'must-fix', memory: b1 }, ...items]
-    const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: { ...pending, items: secret, levelCounts: levelCountsOf(secret) } } })
+    const { gateway } = open({ view: 'todo', scope: { kind: 'all' } }, { views: { pending: { ...pending, items: secret } } })
     expect(lines()[0]).toMatch(/^全局记忆有事等你决定\s*·\s*app 有事等你决定\s*·\s*blog 有密钥要先处理$/)
     expect(bar().querySelector('.pm-marker')).toHaveAttribute('data-pm-marker', 'secret')
-    act(() => { gateway.setView('pending', { ...pending, items: [], levelCounts: levelCountsOf([]) }) })
+    act(() => { gateway.setView('pending', { ...pending, items: [] }) })
     expect(lines()[0]).toBe('没有要你决定的事')
     expect(bar().querySelector('.pm-marker')).toHaveClass('pm-marker--ok')
   })
@@ -361,19 +361,19 @@ describe('「新」', () => {
 
   it('最近一次体检新增的条目带「新」、排在组内最前；同一范围里切视图仍在，换范围再回来就不再标', () => {
     open(APP, withResult)
-    expect(groupTitles('等你决定')).toEqual([TITLE.p1, TITLE.c1])
-    expect(groupTitles('可以整理')).toEqual([TITLE.expired, TITLE.stale])
+    expect(groupTitles('需处理')).toEqual([TITLE.p1, TITLE.c1])
+    expect(groupTitles('建议关注')).toEqual([TITLE.expired, TITLE.stale])
     expect(isNew(TITLE.p1)).toBe(true)
     expect(isNew(TITLE.expired)).toBe(true)
     expect(isNew(TITLE.c1)).toBe(false)
     fireEvent.click(tab(/记忆查看/))
     fireEvent.click(tab(/处理/))
     expect(isNew(TITLE.p1)).toBe(true)
-    expect(groupTitles('等你决定')).toEqual([TITLE.p1, TITLE.c1])
+    expect(groupTitles('需处理')).toEqual([TITLE.p1, TITLE.c1])
     pick('全局记忆')
     pick('app')
     expect(isNew(TITLE.p1)).toBe(false)
-    expect(groupTitles('等你决定')).toEqual([TITLE.c1, TITLE.p1])
+    expect(groupTitles('需处理')).toEqual([TITLE.c1, TITLE.p1])
   })
 
   it('一条新条目在「全部记忆总览」里也标；在哪里显示过都算', () => {
@@ -776,11 +776,11 @@ describe('结果行：手动体检什么都没执行（真网关，只假宿主�
 describe('待处理记录读不全', () => {
   const INCOMPLETE = '待处理记录有读不出的，件数可能不全'
   const held: PendingView['items'][number] = {
-    kind: 'important-pending', level: 'must-fix', decisionId: 'h1', firstSeenAt: 4, summary: '端口改了', left: g1, right: null,
+    kind: 'important-pending', level: 'your-call', decisionId: 'h1', firstSeenAt: 4, summary: '端口改了', left: g1, right: null,
     fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [GLOBAL],
   }
   const viewOf = (heldItems: PendingView['items'], isIncomplete: boolean): PendingView => ({
-    ...pending, items: heldItems, levelCounts: levelCountsOf(heldItems), ...(isIncomplete ? { isIncomplete: true as const } : {}),
+    ...pending, items: heldItems, ...(isIncomplete ? { isIncomplete: true as const } : {}),
   })
 
   it('「全部记忆总览」一条都没读到：首行写读不全的那句，不写「没有要你决定的事」，不用绿圆点', () => {
@@ -860,7 +860,7 @@ describe('待处理记录读不全', () => {
     expect(summarize({ ...views, pending: viewOf([{ kind: 'secret', level: 'must-fix', memory: b1 }], true) }, true, NOW, t))
       .toEqual({ marker: 'secret', conclusion: '有密钥要处理', detail: expect.any(String), note: INCOMPLETE })
     expect(summarize({ ...views, pending: viewOf([{ kind: 'secret', level: 'must-fix', memory: b1 }], false) }, true, NOW, t).note).toBeUndefined()
-    expect(summarize({ ...views, pending: viewOf([held], false) }, true, NOW, t)).toMatchObject({ marker: 'pending', conclusion: '有 1 处等你决定' })
+    expect(summarize({ ...views, pending: viewOf([held], false) }, true, NOW, t)).toMatchObject({ marker: 'pending', conclusion: '有 1 件待处理' })
     expect(summarize({ ...views, pending: viewOf([], false) }, true, NOW, t).conclusion).toBe('状态良好')
   })
 })
@@ -868,7 +868,7 @@ describe('待处理记录读不全', () => {
 describe('内容检查覆盖', () => {
   const partial = { isReadComplete: true, baseline: 'none', total: 9, globalTotal: 2, checkedNow: 3, never: 4, changed: 1, awaiting: 1, oldestCheckedAt: NOW - 3 * DAY, stopped: 'cap' } as const
   const full = { ...partial, never: 0, changed: 0, awaiting: 0, stopped: 'done' } as const
-  const empty: PendingView = { ...pending, items: [], levelCounts: levelCountsOf([]) }
+  const empty: PendingView = { ...pending, items: [] }
 
   it('部分覆盖：状态条首行不说「良好」，第二行下面另起一行写覆盖；结果行只说查过的部分', () => {
     open(APP, { views: { health: health({ app: { coverage: partial } }), checkups: checkups({ scopes: { '/w/app': { lastResult: result({ coverage: partial }) } } }) } })

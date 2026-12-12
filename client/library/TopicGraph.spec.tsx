@@ -10,7 +10,7 @@ import { createFakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { createNavStore } from '../nav.ts'
-import { levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import type { GroupingMemory } from './groups.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
@@ -23,7 +23,7 @@ const cards = names.map((content, i) => memory({ id: `r${i + 1}`, name: `发版$
 function library(): LibraryView {
   return { version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items: cards }], directoryIssues: [] }
 }
-const noPending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [], levelCounts: levelCountsOf([]) }
+const noPending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [] }
 
 const TOPIC = { status: 'member', fileName: 'release.md', name: '发版', count: 8 } as const
 const detail = (id: string, patch: Partial<MemoryDetail> = {}): MemoryDetail => ({

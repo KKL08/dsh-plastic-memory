@@ -1,12 +1,14 @@
 /**
- * 待处理卡片列表：条目按级别分组（先处理 → 等你决定 → 可以整理），组标题带条数，没有内容的组不画；
- * 组内按传进来的顺序各出一张卡，建议整理先显示前 5 张，其余收进「展开其余 N 条」（要定位的那条在折叠里时整组展开）。
+ * 待处理卡片列表：条目按级别分三档（严重 → 需处理 → 建议关注），档名前是档位图标、后面带条数和一句小字，档与档之间一条细线；
+ * 档里没有行（卡、刚处理的结果行、没生效的说明）就不画这一档。
+ * 档内按传进来的顺序各出一张卡，建议关注先显示前 5 张，其余收进「展开其余 N 条」，点开后露出来的卡播一次入场
+ * （要定位的那条在折叠里时整档直接展开，不播）。
  * 视图不含刚处理完的条目，所以列表在本地记住最近一次处理（原条目 + 结果 + 原位置），在原位显示结果卡；
  * 撤销成功后等视图把条目带回来，再去掉本地那张。列表卸下（离开页面、换范围）就收起。
  * 动作碰上这一条正在别处处理或刚处理完（什么都没动）：在原位留一行说明，那边的结果写进视图、卡片消失后也还在，
  * 列表空了就留在空状态上面；之后哪张卡做成了一件事就收起。
- * 留下的只剩结果卡时，组上方写「都处理完了」。「可以整理」组底部接调用方给的 adviceTail（「不再提醒」列表）。
- * 「等你决定」标题下两条以上没有建议时有「全部补上」那一行（SuggestAll）；它正在生成的那一条，卡上的建议块写「正在生成」。
+ * 留下的只剩结果卡时，档上方写「都处理完了」。建议关注一档底部接调用方给的 adviceTail（「不再提醒」列表）；这一档不画时它接在最后一档下面。
+ * 需处理档名下两条以上没有建议时有「全部补上」那一行（SuggestAll）；它正在生成的那一条，卡上的建议块写「正在生成」。
  * 列表只管卡怎么出、怎么处理：哪张卡闪、谁接焦点、哪些算「新」、空了显示什么，都由调用方给。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
@@ -18,7 +20,7 @@ import { FlashRow, useTypeLabel, ViewMessage } from '../library/shared.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
 import { Arrival, useArrivals } from '../ui/motion.tsx'
-import { StatusMarker } from '../ui/StatusMarker.tsx'
+import { StatusMarker, type MarkerKind } from '../ui/StatusMarker.tsx'
 import {
   AdviceCard, HorizontalCard, isPartialOutcome, ItemIsNew, ItemScopeNames, OverflowCard, PromoteCard, ResultCard, SecretCard, titleOf, UnreadableCard, VerticalCard, type Outcome,
 } from './cards.tsx'
@@ -29,7 +31,7 @@ import { RequestSlotsContext, useRequestSlots } from './proposal.tsx'
 import { RetentionDays } from './unified.tsx'
 import { BatchSuggesting, isMissingSuggestion, SuggestAll } from './suggestion.tsx'
 
-/** 建议整理先显示的行数，其余收进「展开其余 N 条」；要紧的两组全部显示。 */
+/** 建议关注先显示的张数，其余收进「展开其余 N 条」；严重、需处理全部显示。 */
 const GROUP_PREVIEW = 5
 const FOLDED_LEVEL: PendingLevel = 'advice'
 
@@ -43,11 +45,12 @@ interface Recent { item: PendingItem; index: number; outcome: Outcome; undone: b
 /** 没有生效的那次动作：哪一条（标题写进说明，卡片没了也认得出）、在列表里的位置、在哪一组。 */
 interface Refused { key: string; index: number; title: string; level: PendingLevel }
 
-const LEVEL_LABEL = {
-  'must-fix': 'pending.level.must-fix',
-  'your-call': 'pending.level.your-call',
-  'advice': 'pending.level.advice',
-} as const satisfies Record<PendingLevel, LocaleKey>
+/** 三档的档名、档名后的小字、图标。 */
+const TIER = {
+  'must-fix': { label: 'pending.tier.must-fix', note: 'pending.tier.must-fix.note', marker: 'secret' },
+  'your-call': { label: 'pending.tier.your-call', note: 'pending.tier.your-call.note', marker: 'pending' },
+  'advice': { label: 'pending.tier.advice', note: 'pending.tier.advice.note', marker: 'notice' },
+} as const satisfies Record<PendingLevel, { label: LocaleKey; note: LocaleKey; marker: MarkerKind }>
 
 /** 一行：待处理项的卡，或原位的结果卡、没有生效的说明。isItem 的行才算进组标题的条数；isNew 的行带「新」。 */
 /** endFlash：这一行闪完时只结束让它闪的那几个来源，不动别的来源正在闪的卡。 */
@@ -84,7 +87,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   onShownNew: (keys: readonly string[]) => void
   /** 列表一行都没有时显示的内容；待决账本没读全、「重要、等你定」撤销后还在等视图带回时不显示。 */
   empty: ReactNode
-  /** 接在「可以整理」组底部的内容，没有为 null；列表一行都没有时接在空状态下面。 */
+  /** 接在建议关注一档底部的内容，没有为 null；这一档不画时接在最后一档下面，列表一行都没有时接在空状态下面。 */
   adviceTail: ReactElement | null
 }) {
   const t = useT()
@@ -107,8 +110,11 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   const [refused, setRefused] = useState<Refused | undefined>(undefined)
   /** 命令正在进行中的卡（按条目 key）：视图先刷新掉它时留在原位。index 同 Recent。 */
   const [sending, setSending] = useState<ReadonlyMap<string, { item: PendingItem; index: number }>>(new Map())
-  /** 点过「展开其余 N 条」的组。 */
+  /** 点过「展开其余 N 条」的档。 */
   const [expanded, setExpanded] = useState<ReadonlySet<PendingLevel>>(new Set())
+  /** 刚点「展开其余 N 条」露出来的行：挂上时播一次入场，渲染完就清掉（之后撤销、重挂都不再播）。 */
+  const revealed = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => { revealed.current = new Set() })
   /** 「全部补上」正在给哪一条生成。 */
   const [batchCurrent, setBatchCurrent] = useState<string | undefined>(undefined)
   /** 横向冲突卡「补充要求」的输入区同一时刻只展开一个。 */
@@ -282,8 +288,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
               const isOpen = level !== FOLDED_LEVEL || expanded.has(level) || group.slice(GROUP_PREVIEW).some(row => row.flashing === true)
               const shown = isOpen ? group : group.slice(0, GROUP_PREVIEW)
               for (const row of shown) if (row.isNew === true) shownNew.current.push(row.key)
-              const tail = level === 'advice' ? adviceTail : null
-              return group.length === 0 && tail === null ? null : (
+              return group.length === 0 ? null : (
                 <PendingGroup key={level} level={level} count={group.filter(row => row.isItem).length} isIncomplete={isIncomplete}>
                   {level === 'your-call' ? <SuggestAll items={listed.filter(item => isMissingSuggestion(item))} session={session} onCurrent={setBatchCurrent} /> : null}
                   {shown.map(row => (
@@ -295,20 +300,29 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
                       takesFocus={takesFocus(row.key)}
                       onFlashEnd={() => { row.endFlash?.() }}
                     >
-                      <Arrival arrivals={arrivals} id={row.key}>{row.node}</Arrival>
+                      <Arrival arrivals={arrivals} id={row.key} isForced={revealed.current.has(row.key)}>{row.node}</Arrival>
                     </FlashRow>
                   ))}
                   {shown.length < group.length
                     ? (
-                      <button type="button" className="pm-pending-more" onClick={() => { revealFocus(level); setExpanded(prev => new Set(prev).add(level)) }}>
+                      <button
+                        type="button"
+                        className="pm-pending-more"
+                        onClick={() => {
+                          revealed.current = new Set(group.slice(shown.length).map(row => row.key))
+                          revealFocus(level)
+                          setExpanded(prev => new Set(prev).add(level))
+                        }}
+                      >
                         {t('pending.more', { n: formatNumber(group.length - shown.length) })}
                       </button>
                     )
                     : null}
-                  {tail}
+                  {level === 'advice' ? adviceTail : null}
                 </PendingGroup>
               )
             })}
+            {rows.some(row => row.level === 'advice') ? null : adviceTail}
           </>
         )}
     </div>
@@ -349,22 +363,25 @@ function knownProjects(defaultProject: string | undefined, session: BorrowedSess
   return defaultProject === undefined ? rest : [defaultProject, ...rest]
 }
 
-/** 一级一组：组标题写级别和还在等你的条数（只剩结果卡时不写 0；账本没读全时写「已读到 N 件」）；「可以整理」标题后写处理它有什么用。 */
+/**
+ * 一档：档名行是图标、档名、还在等你的条数（只剩结果行时不写 0；账本没读全时写「已读到 N 件」）和一句小字。
+ * 图标只是装饰，档名已经说清是哪一档。
+ */
 function PendingGroup({ level, count, isIncomplete, children }: { level: PendingLevel; count: number; isIncomplete: boolean; children: ReactNode }) {
   const t = useT()
   const titleId = useId()
+  const tier = TIER[level]
   return (
     <section className="pm-pending-group" aria-labelledby={titleId}>
       <header className="pm-pending-group-head">
+        <span className="pm-pending-mark"><StatusMarker kind={tier.marker} /></span>
         <h2 id={titleId} className="pm-pending-group-title" data-level={level} tabIndex={-1}>
-          {t(LEVEL_LABEL[level])}
+          {t(tier.label)}
           {count > 0
             ? <>{' '}<span className="pm-pending-group-count">{isIncomplete ? t('pending.group.readCount', { n: formatNumber(count) }) : formatNumber(count)}</span></>
             : null}
         </h2>
-        {level === 'advice'
-          ? <p className="pm-pending-group-note"><i className="pm-sep" aria-hidden="true">·</i><span>{t('pending.level.advice.note')}</span></p>
-          : null}
+        <p className="pm-pending-group-note"><i className="pm-sep" aria-hidden="true">·</i><span>{t(tier.note)}</span></p>
       </header>
       {children}
     </section>

@@ -33,7 +33,7 @@ const PLAN: NonNullable<Held['proposal']> = {
   excerpts: [{ speaker: 'user', text: '端口改成 8200 了', at: new Date(2026, 9, 15, 23, 30).getTime(), sessionIndex: 0 }, { speaker: 'tool', text: 'listening on 8200', sessionIndex: 0 }],
 }
 const heldBase = {
-  kind: 'important-pending' as const, level: 'must-fix' as const, firstSeenAt: 1, summary: '端口从 8100 改成了 8200',
+  kind: 'important-pending' as const, level: 'your-call' as const, firstSeenAt: 1, summary: '端口从 8100 改成了 8200',
   left: OLD, right: NEW, scopes: [{ kind: 'workspace' as const, workspacePath: '/w/app' }],
 }
 const heldConflict: Held = { ...heldBase, decisionId: 'd-i', fromKind: 'conflict', cause: 'important', verdicts: ['adopt', ...CONFLICT_VERDICTS], proposal: PLAN }

@@ -7,7 +7,7 @@ import { en } from './locales.ts'
 import { MemoryPage } from './MemoryPage.tsx'
 import { createNavStore, openMemoryPage, PANEL_ID } from './nav.ts'
 import { slotCss } from './styles.ts'
-import { levelCountsOf, memory, NOW, renderInShell } from './test-utils.tsx'
+import { memory, NOW, renderInShell } from './test-utils.tsx'
 import { PanelShell } from './ui/PanelShell.tsx'
 import { BLOG, checkups, reportResult, run, scopeDreams } from './dreams/test-fixtures.tsx'
 
@@ -29,7 +29,7 @@ const items: PendingView['items'] = [
   { kind: 'advice', level: 'advice', type: 'stale', memories: [a1] },
   { kind: 'advice', level: 'advice', type: 'expired', memories: [g1] },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'red', typeLabels: {}, items, levelCounts: levelCountsOf(items) }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'red', typeLabels: {}, items }
 const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
   layers: [
@@ -101,7 +101,7 @@ describe('左栏范围', () => {
 
   it('一个项目都没有：「全部记忆总览」的副行、标题行和状态条都写「只有全局记忆」，不写「0 个项目」', () => {
     const globalOnly = {
-      pending: { ...pending, dot: 'none' as const, items: [], levelCounts: levelCountsOf([]) },
+      pending: { ...pending, dot: 'none' as const, items: [] },
       library: { ...library, layers: [{ layer: GLOBAL, items: [g1] }] },
       deleted: { ...deleted, items: [] },
       health: { ...health, layers: [healthScope(GLOBAL, 85, 'green')] },
@@ -164,7 +164,7 @@ describe('左栏范围', () => {
       projects: ['/w/app', '/w/zeta', '/w/other'].map(workspace => ({ workspace, counterparts: [{ kind: 'memory' as const, quote: '' }], moreCount: 0 })),
     }
     const withCard = [...items, card]
-    open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: { ...pending, items: withCard, levelCounts: levelCountsOf(withCard) } }, respond: respondTopics }))
+    open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: { ...pending, items: withCard } }, respond: respondTopics }))
     expect(rows()).toEqual(before)
   })
 
@@ -246,12 +246,12 @@ describe('标题行与状态条', () => {
     check(/40 分\s*·\s*有问题/, 'pm-marker--error')
   })
 
-  it('有密钥的范围：状态条红三角、不打分，写「暂不打分 · 有密钥，先处理」；条目在先处理组', () => {
+  it('有密钥的范围：状态条红三角、不打分，写「暂不打分 · 有密钥，先处理」；条目在严重一档', () => {
     open({ view: 'todo', scope: ZETA })
     expect(statusBar()).toHaveTextContent(/暂不打分\s*·\s*有密钥，先处理/)
     expect(statusBar()).not.toHaveTextContent(/\d+ 分/)
     expect(statusBar()!.querySelector('.pm-marker')).toHaveAttribute('data-pm-marker', 'secret')
-    expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('先处理')
+    expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('严重')
   })
 
   it('「全部记忆总览」的状态条不打总分', () => {
@@ -503,7 +503,7 @@ describe('落点与旧导航目标', () => {
     expect(rowParts(railRow('app')).sub).not.toMatch(/当前对话/)
   })
 
-  it('对话的项目没有待处理也没有可整理：落在记忆查看；没有记忆也列进左栏', () => {
+  it('对话的项目没有待处理也没有建议关注：落在记忆查看；没有记忆也列进左栏', () => {
     open({ view: 'todo', fromChat: true }, createFakeGateway({ currentWorkspace: '/w/new', views }))
     expect(railRow('new')).toHaveAttribute('aria-current', 'true')
     expect(rail().getAllByRole('button').map(b => rowParts(b).name)).toEqual(['全部记忆总览', '全局记忆', 'app', 'blog', 'new', 'zeta'])
@@ -535,7 +535,7 @@ describe('落点与旧导航目标', () => {
     const { nav } = open({ tab: 'health', level: 'must-fix' })
     expect(nav.get()).toEqual({ view: 'todo', level: 'must-fix' })
     expect(tab(/^待处理/)).toHaveAttribute('aria-selected', 'true')
-    await waitFor(() => { expect(within(panel()).getByRole('heading', { level: 2, name: /^先处理/ })).toHaveFocus() })
+    await waitFor(() => { expect(within(panel()).getByRole('heading', { level: 2, name: /^严重/ })).toHaveFocus() })
   })
 
   it('旧目标「待处理」「全部记忆」「最近删除」分别落在待处理、记忆查看、最近删除', () => {
@@ -602,7 +602,7 @@ describe('记忆查看：落点、折叠与滚动', () => {
       projects: ['/w/app', '/w/zeta'].map(workspace => ({ workspace, counterparts: [{ kind: 'memory' as const, quote: '' }], moreCount: 0 })),
     }
     const withCard = [...items, card]
-    const { gateway } = open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: { ...pending, items: withCard, levelCounts: levelCountsOf(withCard) } }, respond: respondTopics }))
+    const { gateway } = open({ view: 'todo' }, createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: { ...pending, items: withCard } }, respond: respondTopics }))
     fireEvent.click(within(panel()).getByRole('button', { name: '去改这条记忆' }))
     await act(async () => {})
     expect(railRow('全局记忆')).toHaveAttribute('aria-current', 'true')
@@ -668,11 +668,11 @@ describe('窄屏', () => {
 
 describe('「重要、等你定」与待处理记录读不全', () => {
   const held = (over: Partial<Extract<PendingView['items'][number], { kind: 'important-pending' }>> = {}): PendingView['items'][number] => ({
-    kind: 'important-pending', level: 'must-fix', decisionId: 'h1', firstSeenAt: 3, summary: '端口改了', left: g1, right: a1,
+    kind: 'important-pending', level: 'your-call', decisionId: 'h1', firstSeenAt: 3, summary: '端口改了', left: g1, right: a1,
     fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [GLOBAL, APP], ...over,
   })
   const withPending = (heldItems: PendingView['items'], isIncomplete = false) => {
-    const view: PendingView = { ...pending, dot: 'amber', items: heldItems, levelCounts: levelCountsOf(heldItems), ...(isIncomplete ? { isIncomplete: true as const } : {}) }
+    const view: PendingView = { ...pending, dot: 'amber', items: heldItems, ...(isIncomplete ? { isIncomplete: true as const } : {}) }
     return createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, pending: view }, respond: respondTopics })
   }
   const count = () => tab(/^待处理/).querySelector('.pm-tab-count')?.textContent
@@ -727,7 +727,7 @@ describe('「重要、等你定」与待处理记录读不全', () => {
   it('读全之后回到原样：件数写数字，没有「读不到」', () => {
     const gateway = withPending([held()], true)
     open({ view: 'todo' }, gateway)
-    act(() => { gateway.setView('pending', { ...pending, dot: 'amber', items: [held()], levelCounts: levelCountsOf([held()]) }) })
+    act(() => { gateway.setView('pending', { ...pending, dot: 'amber', items: [held()] }) })
     expect(count()).toBe('1')
     expect(rowParts(railRow('app')).badge).toBe('1，1 件待处理')
     expect(document.body).not.toHaveTextContent('读不到')

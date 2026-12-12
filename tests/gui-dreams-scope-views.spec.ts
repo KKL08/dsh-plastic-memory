@@ -183,7 +183,7 @@ describe('视图读端对新字段的容错', () => {
     const item = {
       kind: 'conflict-horizontal', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null, dreamsNote: 'from-the-future',
     }
-    const view = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [item], levelCounts: { 'must-fix': 0, 'your-call': 1, advice: 0 }, typeLabels: {} }
+    const view = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [item], typeLabels: {} }
     const parsed = pendingViewSchema.parse(view)
     expect(parsed.items[0]?.kind === 'conflict-horizontal' ? parsed.items[0].dreamsNote : 'other').toBeUndefined()
   })
@@ -347,6 +347,6 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     await e.dreams.setEnabled(GLOBAL, true)
     const after = (await collectGlobalViews(e)).pending
     expect((after.items[0] as Extract<PendingItem, { kind: 'conflict-horizontal' }>).dreamsNote).toBe('pending')
-    expect([after.dot, after.levelCounts, after.items.map(i => i.level)]).toEqual([before.dot, before.levelCounts, before.items.map(i => i.level)])
+    expect([after.dot, after.items.map(i => i.level)]).toEqual([before.dot, before.items.map(i => i.level)])
   })
 })

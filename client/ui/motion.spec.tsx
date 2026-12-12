@@ -91,6 +91,14 @@ describe('Arrival', () => {
     expect(node.closest('.pm-arrive')).not.toBeNull()
   })
 
+  it('强制入场：不算新的条目也套上撑开、落入的两层（展开收起的卡时用）；不改它算不算新', () => {
+    const arrivals = fixed(false)
+    render(<Arrival arrivals={arrivals} id="n" isForced><p>展开的卡</p></Arrival>)
+    expect(screen.getByText('展开的卡').parentElement).toHaveClass('pm-arrive-body')
+    expect(screen.getByText('展开的卡').parentElement!.parentElement).toHaveClass('pm-arrive')
+    expect(arrivals.settled).toEqual([])
+  })
+
   it('highlight 带银藤浅底的类名', () => {
     render(<Arrival arrivals={fixed(true)} id="n" highlight><p>新记的</p></Arrival>)
     expect(screen.getByText('新记的').closest('.pm-arrive')).toHaveClass('pm-arrive--highlight')

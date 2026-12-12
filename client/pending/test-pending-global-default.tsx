@@ -42,8 +42,8 @@ describe('默认态', () => {
     expect(actionsOf(el)).toEqual(['去改这条记忆', '保留'])
     expect(within(el).getByRole('button', { name: '去改这条记忆' })).toHaveClass('pm-btn--primary')
     expect(within(el).queryByRole('button', { name: '不再提醒' })).toBeNull()
-    // 在「可以整理」一组，不带标记
-    expect(el.closest('section')).toBe(screen.getByRole('region', { name: /^可以整理/ }))
+    // 在「建议关注」一组，不带标记
+    expect(el.closest('section')).toBe(screen.getByRole('region', { name: /^建议关注/ }))
     expect(el.querySelector('.pm-marker')).toBeNull()
   })
 
@@ -285,7 +285,7 @@ describe('「全部补上」', () => {
 })
 
 describe('英文文案', () => {
-  it('卡上各处和「可以整理」组说明的英文', () => {
+  it('卡上各处和「建议关注」档说明的英文', () => {
     expect(en['pending.globalDefault.title']).toBe('{n} projects set their own rule')
     expect(en['pending.globalDefault.lead']).toBe('This global memory is overridden in {n} projects. See whether it still works as the global default.')
     expect(en['pending.globalDefault.listLabel']).toBe('Projects with their own rule · {n}')
@@ -294,6 +294,6 @@ describe('英文文案', () => {
     expect([en['pending.globalDefault.edit'], en['pending.globalDefault.keep']]).toEqual(['Edit this memory', 'Keep'])
     expect([en['pending.globalDefault.kept'], en['pending.globalDefault.keptBody']]).toEqual(['Kept', 'You will be asked again if another project sets its own rule.'])
     expect(en['pending.globalDefault.stale']).toBe('This card or the global memory just changed. Refresh and look again.')
-    expect(en['pending.level.advice.note']).toBe('Have a look when you have time; handled or dismissed items go away')
+    expect(en['pending.tier.advice.note']).toBe('Limited impact, handle as needed')
   })
 })

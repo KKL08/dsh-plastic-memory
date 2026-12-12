@@ -49,16 +49,16 @@ const GLOBAL_B = { ...B, scope: 'global' as const, workspacePath: undefined }
 const crossPair = { ...horizontal, right: GLOBAL_B } as PendingItem
 
 describe('处理视图：四种新发现的分组', () => {
-  it('依据已变、跨项目重复在「等你决定」（排在冲突后面）；漏记的变化、例外提示在「可以整理」', () => {
+  it('依据已变、跨项目重复在「需处理」（排在冲突后面）；漏记的变化、例外提示在「建议关注」', () => {
     setup([horizontal, premise, cross, missed, exception])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['等你决定 3', '可以整理 2'])
-    expect(within(screen.getByRole('region', { name: '等你决定 3' })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['需处理 3', '建议关注 2'])
+    expect(within(screen.getByRole('region', { name: '需处理 3' })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
       horizontal.summary, '决定的依据改过了', '几个项目各记了同一件事',
     ])
-    expect(within(screen.getByRole('region', { name: /^可以整理/ })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
+    expect(within(screen.getByRole('region', { name: /^建议关注/ })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
       '漏记了一次变化', '一条是另一条的例外',
     ])
-    // 等你决定的两种带琥珀圆点，可以整理的两种不带标记
+    // 需处理的两种带琥珀圆点，建议关注的两种不带标记
     expect(cardOf('决定的依据改过了').querySelector('.pm-pending-head .pm-marker--pending')).not.toBeNull()
     expect(cardOf('几个项目各记了同一件事').querySelector('.pm-pending-head .pm-marker--pending')).not.toBeNull()
     expect(cardOf('漏记了一次变化').querySelector('.pm-marker')).toBeNull()
@@ -474,7 +474,7 @@ describe('同一条目换了种类', () => {
 describe('用新的替换旧的：说法对含密钥的旧条目也成立', () => {
   const DAY = 86_400_000
   const held: Item<'important-pending'> = {
-    kind: 'important-pending', level: 'must-fix', decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW,
+    kind: 'important-pending', level: 'your-call', decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW,
     scopes: [{ kind: 'workspace', workspacePath: '/w/app' }], fromKind: 'conflict', cause: 'important', verdicts: ['adopt', 'as-versions'],
     proposal: { change: 'state-change', newerId: 'new', reason: '后一条是改端口之后记的', excerpts: [] },
   }

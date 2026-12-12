@@ -31,7 +31,7 @@ export function summarize(
   if (items.some(item => item.kind === 'secret')) {
     return { marker: 'secret', conclusion: t('settings.status.secret'), detail, ...(views.pending.isIncomplete === true ? { note: t('settings.status.incomplete') } : {}) }
   }
-  // 读不出的文件、建议整理不算「等你决定」（左栏图标也不为它们亮点），在记忆页里处理
+  // 和待处理页签同一口径：建议关注一档不算
   const decisions = items.filter(isAwaitingDecision).length
   // 待决账本没读全：件数只是读到的，不报件数、不下「状态良好」类的结论；标记按读到的条目
   if (views.pending.isIncomplete === true) return { ...(decisions > 0 ? { marker: 'pending' as const } : {}), conclusion: t('settings.status.incomplete'), detail }

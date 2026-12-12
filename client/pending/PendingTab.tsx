@@ -1,10 +1,10 @@
 /**
  * 记忆页的处理视图：卡片列表本身（分组、结果卡、撤销、展开其余、入场）见 PendingList.tsx；这里管列哪些、跳到哪、记下看过的、空了写什么。
- * 空状态两种：配置文件关掉体检（写明在配置文件里改，界面上不提供打开）、三组都空（写上次体检时间，不放体检按钮）；「不再提醒的 N 条」那一行跟在空状态下面，
- * 有条目时接在「可以整理」组底部，展开逐条恢复提醒。
+ * 空状态两种：配置文件关掉体检（写明在配置文件里改，界面上不提供打开）、三档都空（写上次体检时间，不放体检按钮）；「不再提醒的 N 条」那一行跟在空状态下面，
+ * 有条目时接在建议关注一档底部（这一档不画时接在最后一档下面），展开逐条恢复提醒。
  * 入口带记忆 id 打开时，含这条记忆的卡（冲突任一方、提升候选、密钥）滚入视野并高亮一次。
- * 带组标识进来时（健康页「去处理 ›」）焦点落在那一组的标题上，组已不在（处理完了）落在待处理顶部；每次导航只定位一次。
- * 「新」：最近一次界面手动或自动体检新增、这一趟进来时还没显示过的条目，标题后带「新」、排在组内最前（记录见 checkup/seen.ts）。
+ * 带档位标识进来时（健康页「去处理 ›」）焦点落在那一档的档名上，档已不在（处理完了）落在待处理顶部；每次导航只定位一次。
+ * 「新」：最近一次界面手动或自动体检新增、这一趟进来时还没显示过的条目，标题后带「新」、排在档内最前（记录见 checkup/seen.ts）。
  * 按进入这个范围时读的记录标（记忆页给出，同一范围里切视图不重读）；显示出来的随即记下，换范围再回来就不标了。
  * 带 newItem 进来时（状态条结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
  */
@@ -41,7 +41,7 @@ function memoryIdsOf(item: PendingItem): string[] {
   }
 }
 
-/** 结果行链接跳到的组：等你决定那条链接管先处理和等你决定，可以整理那条只管可以整理。 */
+/** 结果行链接跳到的档：待处理那条链接管严重和需处理，建议关注那条只管建议关注。 */
 const JUMP_LEVELS = {
   todo: ['must-fix', 'your-call'],
   advice: ['advice'],
@@ -313,9 +313,12 @@ function PendingEmpty({ isOff, lastCheckupAt, partial, now }: {
 export const pendingCss = `
 .pm-pending { display: flex; flex-direction: column; }
 .pm-root .pm-pending:focus-visible { outline: none; }
-.pm-pending-group { display: flex; flex-direction: column; }
-.pm-pending-group + .pm-pending-group { margin-top: 24px; }
+.pm-pending-group { display: flex; flex-direction: column; padding-bottom: 14px; }
+/* 档与档之间一条细线：线上 14px（上一档的底部留白），线下 12px */
+.pm-pending-group + .pm-pending-group { padding-top: 12px; border-top: .5px solid var(--pm-line); }
 .pm-pending-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin-top: 4px; }
+/* 档位图标占卡片标记列同样的 14px，再隔 8px 到档名：档名和卡片标题从同一处起；档名和小字按基线对齐，图标单独居中 */
+.pm-pending-group-head .pm-pending-mark { align-self: center; margin-right: 2px; }
 .pm-pending-group-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
 .pm-pending-group-note { display: inline-flex; gap: 6px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 /* 点两侧的 6px 由标题行和这一行的 gap 给，点自己的外边距清掉 */

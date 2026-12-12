@@ -18,7 +18,7 @@ const NEW = memory({ id: 'new', name: 'port-8200', content: '服务监听 8200�
 const CONFLICT: ResolveVerdict[] = ['keep-left', 'keep-right', 'keep-both', 'dismiss', 'not-conflict', 'exception', 'as-versions']
 const MISSED: ResolveVerdict[] = ['as-versions', 'not-conflict', 'dismiss']
 const base = {
-  kind: 'important-pending' as const, level: 'must-fix' as const, decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200',
+  kind: 'important-pending' as const, level: 'your-call' as const, decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200',
   left: OLD, right: NEW, scopes: [{ kind: 'workspace' as const, workspacePath: '/w/app' }],
 }
 const VERSION_PLAN: NonNullable<Held['proposal']> = {
@@ -55,9 +55,9 @@ const TITLE = {
 }
 
 describe('「重要、等你定」：标题与方案', () => {
-  it('标题和来由按原因写：改的是重要记忆、有一条锁定（来源是矛盾或漏记的变化）；来由下面是条目摘要；归「先处理」、带琥珀圆点', () => {
+  it('标题和来由按原因写：改的是重要记忆、有一条锁定（来源是矛盾或漏记的变化）；来由下面是条目摘要；归「需处理」、带琥珀圆点', () => {
     setup([importantConflict, lockedConflict, lockedMissed])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 3'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['需处理 3'])
     const important = cardOf(TITLE.important)
     expect(within(important).getByText('记忆梦境核实过这一对，改的是重要记忆，所以没有直接处理。')).toBeInTheDocument()
     expect(within(important).getByText('端口从 8100 改成了 8200')).toBeInTheDocument()
@@ -393,7 +393,7 @@ describe('处理视图：账本读不全', () => {
 
   it('有读到的条目：照常出卡，组标题写「已读到 N 件」；说明是普通次文字，不带琥珀标记', () => {
     setup([], { views: { pending: incomplete(lockedConflict, horizontal) } })
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 已读到 1 件', '等你决定 已读到 1 件'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['需处理 已读到 2 件'])
     const note = screen.getByText('待处理记录有读不出的，件数可能不全')
     expect(note.querySelector('.pm-marker')).toBeNull()
     expect(note.closest('.pm-suggestion, [role="alert"]')).toBeNull()
@@ -411,7 +411,7 @@ describe('处理视图：账本读不全', () => {
     const { gateway } = setup([], { views: { pending: incomplete(lockedConflict) } })
     act(() => { gateway.setView('pending', view(lockedConflict)) })
     expect(screen.queryByText('待处理记录有读不出的，件数可能不全')).toBeNull()
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 1'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['需处理 1'])
     act(() => { gateway.setView('pending', view()) })
     expect(screen.getByText('没有要处理的事')).toBeInTheDocument()
   })

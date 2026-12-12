@@ -293,8 +293,8 @@ describe('体检之后的建议：「正在生成」、名额用完、「全部�
       pair(7, { noSuggestion: { code: 'undecided', reason: '分不出。' } }),
     ])
     expect(row()).toHaveTextContent('3 条还没有建议')
-    // 在「等你决定」标题下面
-    expect(row()!.closest('section')?.querySelector('h2')).toHaveTextContent('等你决定')
+    // 在「需处理」标题下面
+    expect(row()!.closest('section')?.querySelector('h2')).toHaveTextContent('需处理')
     expect(within(row()!).getByRole('button', { name: '全部补上' })).toBeInTheDocument()
   })
 

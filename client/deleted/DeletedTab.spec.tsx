@@ -5,7 +5,7 @@ import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryComman
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createNavStore } from '../nav.ts'
-import { memory, mockMemoryTextOverflow, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
+import { memory, mockMemoryTextOverflow, NOW, renderInShell } from '../test-utils.tsx'
 import { DeletedTab } from './DeletedTab.tsx'
 import { FLASH_MS } from '../library/shared.tsx'
 import { createTranslator } from '../i18n.tsx'
@@ -32,7 +32,7 @@ const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
   layers: [{ layer: app, items: [memory({ id: 'm9', name: 'postgres-in-tests', content: '测试用真实 Postgres' })] }],
 }
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: { preference: '行为偏好' } }
 
 function rowOf(text: string): HTMLElement {
   return screen.getByText(text).closest('li')!
@@ -104,7 +104,7 @@ describe('最近删除', () => {
     const tail = rowOf('用 pnpm 不用 npm').querySelector('.pm-row-actions')!
     expect(tail).toHaveTextContent(/^还能恢复 12 天彻底删除…恢复$/)
     expect(rowOf('测试用 sqlite').querySelector('.pm-row-actions')).toHaveTextContent(/^还能恢复不到 1 天/)
-    expect(within(rowOf('用 pnpm 不用 npm')).queryByText('恢复后这条冲突会回到「等你决定」')).toBeNull()
+    expect(within(rowOf('用 pnpm 不用 npm')).queryByText('恢复后这条冲突会回到「待处理」')).toBeNull()
   })
 
   it('「全部记忆总览」按删除那天分「今天 / 近 7 天 / 更早」三段，都展开；卡片写范围名；搜索按内容筛', () => {
@@ -179,7 +179,7 @@ describe('最近删除', () => {
     const a = rowOf('测试用 sqlite')
     expect(a.querySelector('.pm-del-meta')).toHaveTextContent(/^以「postgres-in-tests」为准时删除/)
     expect(a.querySelector('.pm-del-meta .pm-chip')).toBeNull()
-    expect(within(a).getByText('恢复后这条冲突会回到「等你决定」')).toHaveClass('pm-del-hint')
+    expect(within(a).getByText('恢复后这条冲突会回到「待处理」')).toHaveClass('pm-del-hint')
     expect(rowOf('缩进用 tab').querySelector('.pm-del-meta')).toHaveTextContent(/^以「pnpm-only」为准时删除·刚刚/)
     expect(rowOf('分支直接推 main').querySelector('.pm-del-meta')).toHaveTextContent(/^以基线为准时删除/)
   })
@@ -191,7 +191,7 @@ describe('最近删除', () => {
     const row = rowOf('缩进用 tab')
     expect(row.querySelector('.pm-del-meta')).toHaveTextContent(/^融合进「postgres-in-tests」时删除/)
     expect(row.querySelector('.pm-del-hint')).toHaveTextContent(/^恢复只带回这一条，「postgres-in-tests」保持融合后的样子。/)
-    expect(within(row).queryByText('恢复后这条冲突会回到「等你决定」')).toBeNull()
+    expect(within(row).queryByText('恢复后这条冲突会回到「待处理」')).toBeNull()
     await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '恢复' })) })
     expect(await screen.findByText('已恢复。')).toBeInTheDocument()
   })
@@ -207,7 +207,7 @@ describe('最近删除', () => {
     expect(undo).toHaveClass('pm-btn--ghost')
     await act(async () => { fireEvent.click(undo) })
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'undo', decisionId: 'pd2', snapshotId: 'snap2' }])
-    expect(screen.getByRole('status')).toHaveTextContent('已撤销融合，两条回到融合前，这条冲突回到了「等你决定」。')
+    expect(screen.getByRole('status')).toHaveTextContent('已撤销融合，两条回到融合前，这条冲突回到了「待处理」。')
   })
 
   it('撤销融合回 stale（保留的那条之后又被改过，或冲突已重新处理）：点名保留的那条，说这一条仍可单独恢复，恢复照旧可点', async () => {
@@ -291,7 +291,7 @@ describe('最近删除', () => {
     expect(rowOf('用 pnpm 不用 npm').querySelector('.pm-mc-meta')).toHaveTextContent(/^行为偏好/)
   })
 
-  it('恢复发 /memory restore；被裁决删掉的恢复后提示冲突回到「等你决定」', async () => {
+  it('恢复发 /memory restore；被裁决删掉的恢复后提示冲突回到「待处理」', async () => {
     const gateway = createFakeGateway({
       views: { deleted },
       respond: command => ({ ok: true, cmd: command.cmd, memoryIds: ['d2'], decisionId: 'pd1' }),
@@ -299,7 +299,7 @@ describe('最近删除', () => {
     renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, gateway)
     await act(async () => { fireEvent.click(within(rowOf('测试用 sqlite')).getByRole('button', { name: '恢复' })) })
     expect(gateway.executed).toEqual([{ sessionId: 's1', command: { cmd: 'restore', memoryId: 'd2', layer: app } }])
-    expect(screen.getByRole('status')).toHaveTextContent('已恢复，这条冲突回到了「等你决定」。')
+    expect(screen.getByRole('status')).toHaveTextContent('已恢复，这条冲突回到了「待处理」。')
   })
 
   it('恢复时这条正在别处处理（claimed）：提示已在别处处理，不显示失败，这一行照旧可用', async () => {
@@ -367,7 +367,7 @@ describe('最近删除', () => {
     await act(async () => { fireEvent.click(confirm) })
     act(() => { gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [] }) })
     expect(screen.getByText('最近没有删除过记忆')).toBeInTheDocument()
-    const notice = screen.getByText('已恢复，这条冲突回到了「等你决定」。')
+    const notice = screen.getByText('已恢复，这条冲突回到了「待处理」。')
     await waitFor(() => { expect(notice).toHaveFocus() })
   })
 

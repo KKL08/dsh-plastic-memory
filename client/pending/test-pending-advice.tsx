@@ -8,9 +8,9 @@ import { PendingTab } from './PendingTab.tsx'
 import { SESSION, config, horizontal, secret, tidy, view, setup, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
 
 
-// —— 可以整理：卡片不着色、动作按问题类型；删除走 forget，含密钥改走彻底删除确认 ——
+// —— 建议关注：卡片不着色、动作按问题类型；删除走 forget，含密钥改走彻底删除确认 ——
 
-describe('待处理：可以整理', () => {
+describe('待处理：建议关注', () => {
   const advice = (type: AdviceType, id: string, overrides: Partial<MemoryCard> = {}): PendingItem => ({
     kind: 'advice', level: 'advice', type, memories: [memory({ id, name: `记忆 ${id}`, filePath: `/m/app/${id}.md`, digest: `sha1:${id}`, ...overrides })],
   })
@@ -28,7 +28,7 @@ describe('待处理：可以整理', () => {
   ]
   const pair: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: duplicates }
   const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
-  const groupOf = () => screen.getByRole('region', { name: /^可以整理/ })
+  const groupOf = () => screen.getByRole('region', { name: /^建议关注/ })
   const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article')!
   /** 原位确认里的「删除」。 */
   const confirmIn = (scope: HTMLElement, question = '删除这条？') => within(within(scope).getByRole('group', { name: question })).getByRole('button', { name: '删除' })
@@ -38,17 +38,17 @@ describe('待处理：可以整理', () => {
     fireEvent.click(within(within(scope).getByRole('group', { name: '直接处理' })).getByRole('button', { name: label }))
   }
 
-  it('可以整理组排在最后，组名带条数；卡片不着色、不带状态标记', () => {
+  it('建议关注一档排在最后，档名带条数；卡片不着色、不带状态标记', () => {
     setup([secret, horizontal, expired, stale, bloat, orphan])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 1', '等你决定 1', '可以整理 4'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['严重 1', '需处理 1', '建议关注 4'])
     expect(within(groupOf()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
       '已过有效期', '很久没确认', '内容过长', '指向的旧记忆已不在',
     ])
-    expect(groupOf().querySelector('.pm-marker')).toBeNull()
-    // 卡片只带中性的基础样式类，没有标记、着色一类的修饰类
+    // 卡片只带中性的基础样式类，没有标记、着色一类的修饰类（档名前的空心圈是档位图标，不在卡上）
     const cards = within(groupOf()).getAllByRole('article')
     expect(cards).toHaveLength(4)
     for (const card of cards) expect([...card.classList]).toEqual(['pm-pending-item'])
+    for (const card of cards) expect(card.querySelector('.pm-marker')).toBeNull()
   })
 
   // 卡底一行靠右：主按钮「按建议处理」在前，次按钮「其他处理」；「打开文件」是信息行末尾的图标
@@ -313,7 +313,7 @@ describe('待处理：可以整理', () => {
     const many = Array.from({ length: 7 }, (_, i) => advice('bloat', `b${i}`))
     setup(many)
     expect(within(groupOf()).getAllByRole('article')).toHaveLength(5)
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['可以整理 7'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['建议关注 7'])
     const more = screen.getByRole('button', { name: '展开其余 2 条' })
     more.focus()
     fireEvent.click(more)
@@ -323,7 +323,7 @@ describe('待处理：可以整理', () => {
     expect(document.activeElement).toBe(within(groupOf()).getAllByRole('article')[5]!.closest('.pm-pending-row'))
   })
 
-  it('只折叠可以整理：等你决定超过 5 条也全部显示', () => {
+  it('只折叠建议关注：需处理超过 5 条也全部显示', () => {
     const conflicts = Array.from({ length: 6 }, (_, i) => ({ ...horizontal, decisionId: `d${i}`, summary: `冲突 ${i}` }) as PendingItem)
     setup(conflicts)
     expect(screen.queryByRole('button', { name: /展开其余/ })).toBeNull()
@@ -343,7 +343,7 @@ describe('待处理：可以整理', () => {
   })
 })
 
-describe('可以整理：不再提醒的条目', () => {
+describe('建议关注：不再提醒的条目', () => {
   const healthScope = (scope: HealthView['layers'][number]['layer'], ignored: HealthView['layers'][number]['ignored']): HealthView['layers'][number] => ({
     layer: scope, totalMemories: 3, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored,
     deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } },
@@ -367,9 +367,9 @@ describe('可以整理：不再提醒的条目', () => {
   }
   const ignoredList = () => screen.getByRole('list', { name: /^不再提醒的/ })
 
-  it('「可以整理」组底部一行「不再提醒的 N 条 查看」，默认收起；只算这个范围的', () => {
+  it('「建议关注」组底部一行「不再提醒的 N 条 查看」，默认收起；只算这个范围的', () => {
     render([tidy], app)
-    const group = screen.getByRole('region', { name: /^可以整理/ })
+    const group = screen.getByRole('region', { name: /^建议关注/ })
     expect(within(group).getByText('不再提醒的 2 条')).toBeInTheDocument()
     const toggle = within(group).getByRole('button', { name: '查看' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
@@ -407,11 +407,13 @@ describe('可以整理：不再提醒的条目', () => {
     expect(screen.queryByText(/^不再提醒的/)).toBeNull()
   })
 
-  it('没有可以整理的条目、别的组有：「可以整理」组只画「不再提醒的 N 条」这一行', () => {
+  it('没有建议关注的条目、别的档有：建议关注一档不画，「不再提醒的 N 条」接在最后一档下面', () => {
     render([horizontal], app)
-    const group = screen.getByRole('region', { name: /^可以整理/ })
-    expect(within(group).getByText('不再提醒的 2 条')).toBeInTheDocument()
-    expect(within(group).queryByRole('article')).toBeNull()
+    expect(screen.queryByRole('region', { name: /^建议关注/ })).toBeNull()
+    const line = screen.getByText('不再提醒的 2 条')
+    const last = screen.getByRole('region', { name: '需处理 1' })
+    expect(last).not.toContainElement(line)
+    expect(last.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('三组都空：照常是空状态，「不再提醒的 N 条」跟在下面', () => {

@@ -12,7 +12,7 @@ import type { SessionListState } from '../host.ts'
 import { createNavStore, PANEL_ID } from '../nav.ts'
 import { PROMOTE_TARGETS, toPluginConfig } from '../settings/config.ts'
 import { DEFAULT_SECTION } from '../settings/config-form.fake.ts'
-import { fakeHostContext, gatewayViaChannel, NOW, PING_OK, renderInShell, levelCountsOf, type RpcCall } from '../test-utils.tsx'
+import { fakeHostContext, gatewayViaChannel, NOW, PING_OK, renderInShell, type RpcCall } from '../test-utils.tsx'
 import { registerChatCards, type TurnTailProps } from './index.tsx'
 import { MemoryCommandRow, type MemoryCommandNode } from './MemoryCommandRow.tsx'
 import { MemoryToolRow, type MemoryToolViewProps } from './MemoryToolRow.tsx'
@@ -965,7 +965,7 @@ describe('交付卡', () => {
   })
 
   it('记忆卡的类型写显示名（待处理视图的 typeLabels）', () => {
-    const gateway = createFakeGateway({ views: { pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: { preference: '行为偏好' } } } })
+    const gateway = createFakeGateway({ views: { pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: { preference: '行为偏好' } } } })
     const { container } = renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '原文')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     expect(container.querySelector('.pm-mc-meta')).toHaveTextContent(/^行为偏好/)
@@ -973,7 +973,7 @@ describe('交付卡', () => {
 
   it('待处理视图没有这个类型时，类型显示名取全部记忆视图的 typeLabels', () => {
     const library: LibraryView = { version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [], directoryIssues: [], typeLabels: { preference: '行为偏好' } }
-    const gateway = createFakeGateway({ views: { library, pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} } } })
+    const gateway = createFakeGateway({ views: { library, pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} } } })
     const { container } = renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '原文')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     expect(container.querySelector('.pm-mc-meta')).toHaveTextContent(/^行为偏好/)

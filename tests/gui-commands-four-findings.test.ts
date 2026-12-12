@@ -26,7 +26,7 @@ const byDecision = (view: PendingView, decisionId: string): PendingItem | undefi
   view.items.find(i => 'decisionId' in i && i.decisionId === decisionId)
 
 describe('处理视图：四种新发现', () => {
-  it('漏记的变化、例外提示进「可以整理」，依据已变、跨项目重复进「等你决定」；各带自己的形状，排在同级的冲突、提升之后或建议整理之前', async () => {
+  it('漏记的变化、例外提示进「建议关注」，依据已变、跨项目重复进「等你决定」；各带自己的形状，排在同级的冲突、提升之后或建议整理之前', async () => {
     const e = env()
     const [a, b] = [await create(e, 'mem_a'), await create(e, 'mem_b')]
     const [d, p] = [await create(e, 'mem_d'), await create(e, 'mem_p')]
@@ -46,7 +46,6 @@ describe('处理视图：四种新发现', () => {
       ['your-call', 'conflict-horizontal'], ['your-call', 'premise-changed'], ['your-call', 'cross-duplicate'],
       ['advice', 'missed-change'], ['advice', 'exception'],
     ])
-    expect(view.levelCounts).toEqual({ 'must-fix': 0, 'your-call': 3, 'advice': 2 })
     expect(view.dot).toBe('amber')
     expect(byDecision(view, conflict.id)).toMatchObject({ kind: 'conflict-horizontal', sourceCheck: 'unreadable', left: { id: 'mem_a' }, right: { id: 'mem_d' } })
     expect(byDecision(view, missed.id)).toMatchObject({ kind: 'missed-change', summary: '端口从 8100 改成了 8200', left: { id: 'mem_a' }, right: { id: 'mem_b' }, current: 'mem_b' })

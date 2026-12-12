@@ -8,7 +8,7 @@ import {
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import type { PluginConfig } from '../gateway.ts'
 import { createNavStore, openMemoryPage, PANEL_ID } from '../nav.ts'
-import { memory, renderInShell, levelCountsOf } from '../test-utils.tsx'
+import { memory, renderInShell } from '../test-utils.tsx'
 import { SidebarTab, sidebarTabCss } from './SidebarTab.tsx'
 import { conflictRulingCss } from '../ui/ConflictRuling.tsx'
 import { createTranslator } from '../i18n.tsx'
@@ -52,7 +52,7 @@ function health(bootedAt: number | null = BOOTED): HealthView {
 }
 
 function pending(...items: PendingItem[]): PendingView {
-  return { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: items.length > 0 ? 'amber' : 'none', items, levelCounts: levelCountsOf(items), typeLabels: {} }
+  return { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: items.length > 0 ? 'amber' : 'none', items, typeLabels: {} }
 }
 
 const conflict: PendingItem = { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'pd_1', firstSeenAt: 1, summary: '', left: pref, right: pref2 }
@@ -1067,6 +1067,13 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
     expect(screen.getByText(/本项目还有 1 处待处理/)).toBeInTheDocument()
   })
 
+  it('建议关注一档的其他卡（漏记的变化、例外提示）也不算进底部「本项目还有 N 处待处理」', () => {
+    const missed: PendingItem = { kind: 'missed-change', level: 'advice', decisionId: 'pd_m', firstSeenAt: 1, summary: '端口改了', left: proj, right: null, current: 'p1' }
+    const exception: PendingItem = { kind: 'exception', level: 'advice', decisionId: 'pd_e', firstSeenAt: 1, summary: '例外', memories: [proj, null] }
+    setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1'] }), pending: pending(vertical, missed, exception) })
+    expect(screen.getByText(/本项目还有 1 处待处理/)).toBeInTheDocument()
+  })
+
   it('记忆没带入的基线冲突不挂出来，只在底部计数', () => {
     setup({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1'] }), pending: pending(vertical) })
     expect(screen.queryByRole('heading', { name: '这条记忆和基线矛盾，等你决定' })).toBeNull()
@@ -1656,7 +1663,7 @@ describe('SidebarTab 折叠与「等你决定」', () => {
 
 describe('SidebarTab 「重要、等你定」与待处理记录读不全', () => {
   const held: PendingItem = {
-    kind: 'important-pending', level: 'must-fix', decisionId: 'pd_h', firstSeenAt: 1, summary: '端口改了', left: pref, right: pref2,
+    kind: 'important-pending', level: 'your-call', decisionId: 'pd_h', firstSeenAt: 1, summary: '端口改了', left: pref, right: pref2,
     fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [{ kind: 'workspace', workspacePath: WS }],
   }
   const incomplete = (...items: PendingItem[]): PendingView => ({ ...pending(...items), isIncomplete: true })

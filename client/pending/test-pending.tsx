@@ -4,7 +4,7 @@ import { GUI_VIEW_VERSION, type HealthView, type PendingItem, type PendingView, 
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { type PluginConfig } from '../gateway.ts'
 import { ALL_SCOPE, createNavStore, type NavStore } from '../nav.ts'
-import { memory, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
+import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PendingTab } from './PendingTab.tsx'
 
 // 待处理 tab：给定一份待处理视图，断言每类卡渲染出什么、点按钮向网关发了什么命令。
@@ -20,13 +20,13 @@ const promote: Extract<PendingItem, { kind: 'promote-candidate' }> = { kind: 'pr
 const secret: Extract<PendingItem, { kind: 'secret' }> = { kind: 'secret', level: 'must-fix', memory: memory({ id: 's', content: '部署 token [已隐藏]', filePath: '/m/app/deploy.md' }) }
 const overflow: Extract<PendingItem, { kind: 'overflow' }> = { kind: 'overflow', level: 'your-call', decisionId: 'd-o', firstSeenAt: 4, mode: 'relax', tier: 1, workspacePath: '/w/app' }
 const unreadable: PendingItem = {
-  kind: 'unreadable-file', level: 'must-fix', layer: { kind: 'workspace', workspacePath: '/w/app' }, filePath: '/m/app/broken.md', relativePath: 'app/broken.md',
+  kind: 'unreadable-file', level: 'your-call', layer: { kind: 'workspace', workspacePath: '/w/app' }, filePath: '/m/app/broken.md', relativePath: 'app/broken.md',
   error: 'YAMLException: unexpected end of the stream within a flow collection (2:8)',
 }
 
 const tidy: Extract<PendingItem, { kind: 'advice' }> = { kind: 'advice', level: 'advice', type: 'bloat', memories: [memory({ id: 't1', name: '很长的一条', digest: 'sha1:t1', filePath: '/m/app/t1.md' })] }
 
-const view = (...items: PendingItem[]): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items, levelCounts: levelCountsOf(items), typeLabels: { preference: '行为偏好' } })
+const view = (...items: PendingItem[]): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items, typeLabels: { preference: '行为偏好' } })
 const scannedHealth = (at: number | null): HealthView => ({
   version: GUI_VIEW_VERSION,
   governanceEnabled: true,
