@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import type { MemoryCommand, MemoryCommandResult, PendingItem, ReviewDraftOutcome } from '../../src/gui/contract.ts'
 import { createNavStore } from '../nav.ts'
 import { NOW } from '../test-utils.tsx'
@@ -255,33 +255,5 @@ describe('待处理：记忆梦境的稿', () => {
     expect(screen.getByText('想怎么处理这份稿？')).toBeInTheDocument()
     await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '忽略' })) })
     expect(commands()).toContainEqual({ cmd: 'review-drafts', action: 'dismiss', items: [create.ref] })
-  })
-})
-
-describe('待处理：定位到某一份稿', () => {
-  const scrollIntoView = vi.fn()
-  beforeEach(() => { scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
-  afterEach(() => { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
-
-  it('导航目标带稿的引用：那一张闪一次、接住焦点；同一批里 id 相同的另一份稿不闪', async () => {
-    const twin: Draft = { ...refine, ref: { decisionId: 'pd_1', itemId: 'i1', source: 'drill' } }
-    setup([twin, create], {}, createNavStore({ view: 'todo', draft: create.ref }))
-    const row = cardOfTitle(CREATE).closest('.pm-pending-row')!
-    await waitFor(() => { expect(row).toHaveClass('pm-flash') })
-    expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
-    expect(row).toHaveFocus()
-  })
-
-  it('定位一份稿只对那一次导航有效：页内再切换不带着它', () => {
-    const nav = createNavStore({ view: 'todo', draft: create.ref })
-    nav.update({ view: 'library' })
-    expect(nav.get().draft).toBeUndefined()
-  })
-
-  it('要定位的稿在「建议关注」的折叠里：这一档直接展开', async () => {
-    const many = Array.from({ length: 6 }, (_, i): Draft => ({ ...create, ref: { decisionId: 'pd_1', itemId: `i${i}`, source: 'review' }, name: `稿 ${i}` }))
-    setup(many, {}, createNavStore({ view: 'todo', draft: many[5]!.ref }))
-    await waitFor(() => { expect(document.querySelectorAll('.pm-pending-row')).toHaveLength(6) })
-    expect(document.querySelectorAll('.pm-pending-row')[5]).toHaveClass('pm-flash')
   })
 })

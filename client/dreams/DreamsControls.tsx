@@ -1,14 +1,12 @@
 /**
- * 记忆梦境视图顶部：控件行（记忆梦境菜单，回看补记收在里面；立即运行）和状态块。
- * - 菜单同自动体检菜单（ScopeMenu）：项目和全局记忆第一项「跟随默认（开 / 关）」，总览列出单独设置了的范围、能改回跟随。
- *   选了立即发 set-dreams / set-session-review，服务端重写体检视图后各窗口一起变；没存上、连接断了结果不明时按钮旁各写一句，值仍按视图。
- *   回看补记只在项目和总览上；梦境有效值关着时照样能设，节里写明梦境打开后才回看。项目里这一节末尾是「选择读哪些会话」，打开 ReviewSessions 弹层。
- * - 立即运行只在项目和全局、梦境没关时有（关着时不给）；体检在配置文件里关了置灰。有会话在跑时服务端不运行、回 sessions-running，
+ * 记忆梦境页的部件：立即运行、概览卡的状态格和小字、梦境设置、没开时的开启入口。
+ * - 立即运行只在项目和全局、梦境开着时有；体检在配置文件里关了置灰。有会话在跑时服务端不运行、回 sessions-running，
  *   原位问一句，「仍然运行」带 force 重发。命令状态和没运行时那句原因由记忆页按范围记（useRunNowState），切范围、切视图再回来，
  *   在途的仍算在途，原因照样显示。
  * - 排队中：本窗口在这个范围点的立即运行还在途、这个范围自己没在跑、视图里另有范围在跑（一个进程一次只跑一个范围）。
- *   按钮写「排队中…」并禁用，状态块第一行换成排队说明，点名视图里第一个在跑的范围。一律按这三条现推，命令一回来就复原。
- * - 状态块只放信息：设置读不到时一律写读不到，不当成关、0。
+ *   按钮写「排队中…」并禁用，概览卡小字换成排队说明，点名视图里第一个在跑的范围。一律按这三条现推，命令一回来就复原。
+ * - 梦境设置：「记忆梦境」「回看补记」两个下拉（ScopeMenu），选了立即发 set-dreams / set-session-review，服务端重写体检视图后各窗口一起变。
+ * - 设置读不到时一律写读不到，不当成关、0。
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { checkupKey, dreamsFailureClass, sameScope, type CheckupView, type DreamsCause, type DreamsOverview, type MemoryCommand, type Scope } from '../../src/gui/contract.ts'
@@ -16,15 +14,19 @@ import { CommandFeedback } from '../command/confirm.tsx'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
-import { MenuOption, OwnList, ScopeMenu } from '../checkup/ScopeMenu.tsx'
+import { RunIcon } from '../checkup/RunCheckup.tsx'
+import { MenuOption, OwnList } from '../checkup/ScopeMenu.tsx'
+import { SettingLink, SettingRow } from '../checkup/SettingRow.tsx'
 import { Button } from '../ui/Button.tsx'
+import type { SummaryStat } from '../ui/SummaryCard.tsx'
 import { isCapped, type DreamsSetting } from './report.ts'
 import { dreamsCauseText } from './cause-text.ts'
 import { ReviewSessions } from './ReviewSessions.tsx'
-import { Icon } from '../ui/Icon.tsx'
+
+const DAY = 86_400_000
 
 type Switch = 'dreams' | 'review'
 
@@ -52,38 +54,12 @@ export function useRunNowState(session: BorrowedSession): RunNowState {
   return { runner, notes, setNote }
 }
 
-export function DreamsControls({ scope, session, view, setting, isGovernanceEnabled, now, runNow, onRan }: {
-  scope: PageScope
-  session: BorrowedSession
-  view: CheckupView | undefined
-  setting: DreamsSetting
-  isGovernanceEnabled: boolean
-  now: number
-  /** 立即运行的状态：记忆页这一层建（useRunNowState）。 */
-  runNow: RunNowState
-  /** 立即运行做成了（含没运行的结果）：重取报告；这次运行有批次条目时带上它的 id。 */
-  onRan: (entryId?: string) => void
-}) {
-  const t = useT()
-  const queued = scope.kind === 'all' || runNow.runner.stateOf(checkupKey(scope)).kind !== 'busy' ? undefined : queuedText(t, view, scope, setting)
-  return (
-    <>
-      <div className="pm-dreams-controls">
-        <DreamsMenu scope={scope} session={session} view={view} setting={setting} />
-        {scope.kind === 'all' || (setting.kind === 'ready' && !setting.enabled)
-          ? null
-          : <RunNow key={checkupKey(scope)} scope={scope} setting={setting} isGovernanceEnabled={isGovernanceEnabled} state={runNow} queued={queued} onRan={onRan} />}
-      </div>
-      <StatusBlock scope={scope} setting={setting} isGovernanceEnabled={isGovernanceEnabled} queued={queued} now={now} />
-    </>
-  )
-}
-
 /**
  * 立即运行的命令在途时的排队说明：这个范围自己没在跑、视图里另有范围在跑时，点名视图里第一个在跑的（全局在前、项目按路径）；
- * 不是排队中为 undefined。
+ * 不是排队中（「全部」、命令不在途）为 undefined。
  */
-function queuedText(t: Translate, view: CheckupView | undefined, scope: Exclude<PageScope, { kind: 'all' }>, setting: DreamsSetting): string | undefined {
+export function queuedText(t: Translate, view: CheckupView | undefined, scope: PageScope, setting: DreamsSetting, runNow: RunNowState): string | undefined {
+  if (scope.kind === 'all' || runNow.runner.stateOf(checkupKey(scope)).kind !== 'busy') return undefined
   if (setting.kind === 'ready' && setting.run?.state === 'running') return undefined
   const ahead = view?.scopes.find(s => !sameScope(s.scope, scope) && s.dreams?.run.state === 'running')?.scope
   if (ahead === undefined) return undefined
@@ -92,121 +68,137 @@ function queuedText(t: Translate, view: CheckupView | undefined, scope: Exclude<
 
 const valueText = (t: Translate, isOn: boolean) => t(isOn ? 'dreams.value.on' : 'dreams.value.off')
 
-function menuTitle(t: Translate, scope: PageScope): string {
+function menuTitle(t: Translate, kind: Switch, scope: PageScope): string {
+  // 回看补记只在项目和「全部」上有
+  if (kind === 'review') return scope.kind === 'all' ? t('dreams.menu.title.review.all') : t('dreams.menu.title.review.workspace', { name: scopeLabel(scope, t) })
   return scope.kind === 'all' ? t('dreams.menu.title.all') : scope.kind === 'global' ? t('dreams.menu.title.global') : t('dreams.menu.title.workspace', { name: baseName(scope.workspacePath) })
 }
 
 /**
- * 记忆梦境菜单：上半是梦境开关，下半「回看补记」一节（补记是梦境运行里的一步，全局记忆没有会话，不给）。
- * 两节各自「跟随默认 / 开 / 关」；总览里两节各列单独设置了的范围。梦境有效值关着时补记照样能设，节里写明梦境打开后才回看。
+ * 梦境设置：「记忆梦境」「回看补记」各一行加一个下拉，项目下第三行「选择读哪些会话」（打开 ReviewSessions）；全局记忆只有第一行
+ * （补记读的是项目的会话）。两个下拉各自「跟随默认 / 开 / 关」，各发各的命令；「全部」设的是默认值，没有跟随项，
+ * 下拉里列出单独设置了的范围、能改回跟随。梦境有效值关着时补记照样能设，行内写明梦境打开后才回看。
+ * 没存上、连接断了结果不明时各自按钮旁写一句，值仍按视图。
  */
-function DreamsMenu({ scope, session, view, setting }: { scope: PageScope; session: BorrowedSession; view: CheckupView | undefined; setting: DreamsSetting }) {
+export function DreamsSettings({ scope, session, view, setting }: { scope: PageScope; session: BorrowedSession; view: CheckupView | undefined; setting: DreamsSetting }) {
+  const t = useT()
+  const [isPicking, setPicking] = useState(false)
+  // 弹层关掉后焦点回到打开它的那一行
+  const opener = useRef<HTMLButtonElement>(null)
+  const ready = setting.kind === 'ready' ? setting : undefined
+  const dreamsOn = ready?.enabled
+  const reviewState = ready?.review === undefined ? 'unknown' : ready.review.enabled ? 'on' : 'off'
+  return (
+    <>
+      <DreamsSwitch kind="dreams" scope={scope} session={session} view={view} setting={setting} />
+      {scope.kind === 'global'
+        ? null
+        : <DreamsSwitch kind="review" scope={scope} session={session} view={view} setting={setting} note={dreamsOn === false ? t('dreams.review.notEffective') : undefined} />}
+      {scope.kind === 'workspace' ? <SettingLink label={t('dreams.sessions.open')} buttonRef={opener} onClick={() => { setPicking(true) }} /> : null}
+      {isPicking && scope.kind === 'workspace' && session.kind === 'ready'
+        ? <ReviewSessions workspacePath={scope.workspacePath} session={session} reviewState={reviewState} onClose={() => { setPicking(false); opener.current?.focus() }} />
+        : null}
+    </>
+  )
+}
+
+/** 一行开关：kind 是梦境本身或回看补记。note 是行内说明后面再跟的一句（梦境关着时补记不生效）。 */
+function DreamsSwitch({ kind, scope, session, view, setting, note }: {
+  kind: Switch
+  scope: PageScope
+  session: BorrowedSession
+  view: CheckupView | undefined
+  setting: DreamsSetting
+  note?: string | undefined
+}) {
   const t = useT()
   const gateway = useGateway()
   const menuId = useId()
   /** 上次保存没成功时按钮旁那一句（没存上，或连接断了、结果不明）。 */
-  const [note, setNote] = useState<LocaleKey>()
+  const [failed, setFailed] = useState<LocaleKey>()
   const isAll = scope.kind === 'all'
-  const hasReview = scope.kind !== 'global'
-  const [isPicking, setPicking] = useState(false)
   const ready = setting.kind === 'ready' ? setting : undefined
-  const current = (kind: Switch) => kind === 'dreams'
+  const current = kind === 'dreams'
     ? (ready === undefined ? undefined : { enabled: ready.enabled, isOwn: ready.isOwn })
     : ready?.review
-  const dreams = current('dreams')
-  const dreamsValue = dreams === undefined ? t('dreams.value.unreadable') : valueText(t, dreams.enabled)
-  const value = hasReview && dreams?.enabled === true && ready?.review?.enabled === true ? t('dreams.menu.withReview', { value: dreamsValue }) : dreamsValue
-  const title = menuTitle(t, scope)
-  const isFollowing = (kind: Switch) => { const c = current(kind); return c !== undefined && !isAll && !c.isOwn }
-  const aria = t(isFollowing('dreams') ? 'dreams.menu.aria.follow' : 'dreams.menu.aria', { title, value })
-  const owned = (kind: Switch) => !isAll || view === undefined || ready === undefined
+  const isFollowing = current !== undefined && !isAll && !current.isOwn
+  const defaultOn = ready === undefined ? undefined : kind === 'dreams' ? ready.overview.defaultEnabled : ready.overview.defaultSessionReview
+  const shown = current === undefined ? t('dreams.value.unreadable') : valueText(t, current.enabled)
+  const title = menuTitle(t, kind, scope)
+  const value = isFollowing ? t('dreams.menu.follow', { value: shown }) : shown
+  const aria = t(isFollowing ? 'dreams.menu.aria.follow' : 'dreams.menu.aria', { title, value: shown })
+  const rows = !isAll || view === undefined || ready === undefined
     ? []
     : view.scopes.flatMap((s) => {
       const own = kind === 'dreams' ? s.dreams : s.dreams?.sessionReview
       return own?.isOwn === true ? [{ scope: s.scope, label: t('checkup.auto.own.row', { name: scopeLabel(s.scope, t), value: valueText(t, own.enabled) }) }] : []
     })
-
-  const send = (kind: Switch, target: PageScope, enabled: boolean | 'follow') => {
+  const send = (target: PageScope, enabled: boolean | 'follow') => {
     if (session.kind !== 'ready') return
     const command: MemoryCommand = kind === 'dreams'
       ? { cmd: 'set-dreams', scope: target, enabled }
       : { cmd: 'set-session-review', scope: target, enabled }
-    void gateway.execute(session.sessionId, command).then((r) => { setNote(r.ok ? undefined : isOutcomeUnknown(r) ? 'command.outcomeUnknown' : 'dreams.menu.saveFailed') })
+    void gateway.execute(session.sessionId, command).then((r) => { setFailed(r.ok ? undefined : isOutcomeUnknown(r) ? 'command.outcomeUnknown' : 'dreams.menu.saveFailed') })
   }
-  const isChecked = (kind: Switch, choice: boolean | 'follow') => {
-    const c = current(kind)
-    return c !== undefined && (choice === 'follow' ? isFollowing(kind) : (isAll || c.isOwn) && c.enabled === choice)
-  }
-
-  const reviewState = ready?.review === undefined ? 'unknown' : ready.review.enabled ? 'on' : 'off'
+  const isChecked = (choice: boolean | 'follow') => current !== undefined && (choice === 'follow' ? isFollowing : (isAll || current.isOwn) && current.enabled === choice)
+  const description = kind === 'review' ? [t('dreams.settings.review.desc'), note].filter(Boolean).join(t('dreams.settings.descSep')) : undefined
   return (
-    <>
-    <ScopeMenu
-      label={t('dreams.menu.dreams')}
-      value={value}
-      aria={aria}
-      title={title}
-      foot={t(isAll ? 'dreams.menu.foot.all' : 'dreams.menu.foot')}
-      failedNote={note === undefined ? undefined : t(note)}
-      align="start"
-      onClose={() => { setNote(undefined) }}
-    >
-      {({ close }) => {
-        const section = (kind: Switch) => {
-          const defaultOn = ready === undefined ? undefined : kind === 'dreams' ? ready.overview.defaultEnabled : ready.overview.defaultSessionReview
+    <SettingRow
+      label={t(kind === 'dreams' ? 'dreams.menu.dreams' : 'dreams.menu.review')}
+      description={description}
+      menu={{
+        value,
+        aria,
+        title,
+        foot: kind === 'dreams' ? t(isAll ? 'dreams.menu.foot.all' : 'dreams.menu.foot') : t(isAll ? 'dreams.menu.reviewFoot.all' : 'dreams.menu.reviewFoot'),
+        failedNote: failed === undefined ? undefined : t(failed),
+        onClose: () => { setFailed(undefined) },
+        children: ({ close }) => {
           const option = (choice: boolean | 'follow', name: string, hint: string) => (
-            <MenuOption key={String(choice)} id={`${menuId}-${kind}-${String(choice)}`} name={name} hint={hint} isChecked={isChecked(kind, choice)} onChoose={() => { close(true); send(kind, scope, choice) }} />
+            <MenuOption key={String(choice)} id={`${menuId}-${String(choice)}`} name={name} hint={hint} isChecked={isChecked(choice)} onChoose={() => { close(true); send(scope, choice) }} />
           )
-          const rows = owned(kind)
           return (
             <>
               {isAll ? null : option('follow', t('dreams.menu.follow', { value: defaultOn === undefined ? t('dreams.value.unreadable') : valueText(t, defaultOn) }), t('dreams.menu.follow.hint'))}
               {option(true, t('dreams.value.on'), t(kind === 'dreams' ? 'dreams.menu.on.hint' : 'dreams.menu.reviewOn.hint'))}
               {option(false, t('dreams.value.off'), t(kind === 'dreams' ? 'dreams.menu.off.hint' : 'dreams.menu.reviewOff.hint'))}
               {rows.length > 0
-                ? <OwnList title={t('checkup.auto.own.title')} rows={rows} onUnfollow={(target: Scope) => { close(true); send(kind, target, 'follow') }} />
+                ? <OwnList title={t('checkup.auto.own.title')} rows={rows} onUnfollow={(target: Scope) => { close(true); send(target, 'follow') }} />
                 : null}
             </>
           )
-        }
-        return (
-          <>
-            <div role="group" aria-label={t('dreams.menu.dreams')}>{section('dreams')}</div>
-            {hasReview
-              ? (
-                <div role="group" aria-labelledby={`${menuId}-review`} aria-describedby={`${menuId}-review-note`} className="pm-dreams-review">
-                  <p id={`${menuId}-review`} className="pm-dreams-review-title">{t('dreams.menu.review')}</p>
-                  <p id={`${menuId}-review-note`} className="pm-dreams-review-note">
-                    {t(isAll ? 'dreams.menu.reviewFoot.all' : 'dreams.menu.reviewFoot')}
-                    {dreams !== undefined && !dreams.enabled ? <strong className="pm-dreams-review-off">{t('dreams.review.notEffective')}</strong> : null}
-                  </p>
-                  {section('review')}
-                  {scope.kind === 'workspace'
-                    ? (
-                      <button type="button" role="menuitem" tabIndex={-1} data-menu-item="" className="pm-dreams-review-pick" onClick={() => { close(true); setPicking(true) }}>
-                        <span>{t('dreams.sessions.open')}</span>
-                        <Icon name="chevronRight" size={14} />
-                      </button>
-                    )
-                    : null}
-                </div>
-              )
-              : null}
-          </>
-        )
+        },
       }}
-    </ScopeMenu>
-    {isPicking && scope.kind === 'workspace' && session.kind === 'ready'
-      ? <ReviewSessions workspacePath={scope.workspacePath} session={session} reviewState={reviewState} onClose={() => { setPicking(false) }} />
-      : null}
-    </>
+    />
+  )
+}
+
+/**
+ * 没开梦境时的开启入口：发 set-dreams 开（这个范围单独设成开）。没存上、结果不明时按钮下写一句，值仍按视图。
+ */
+export function EnableDreams({ scope, session }: { scope: Exclude<PageScope, { kind: 'all' }>; session: BorrowedSession }) {
+  const t = useT()
+  const gateway = useGateway()
+  const [failed, setFailed] = useState<LocaleKey>()
+  const enable = () => {
+    if (session.kind !== 'ready') return
+    setFailed(undefined)
+    void gateway.execute(session.sessionId, { cmd: 'set-dreams', scope, enabled: true }).then((r) => {
+      setFailed(r.ok ? undefined : isOutcomeUnknown(r) ? 'command.outcomeUnknown' : 'dreams.menu.saveFailed')
+    })
+  }
+  return (
+    <div className="pm-dreams-run">
+      <Button variant="primary" onClick={enable}>{t('dreams.off.enable')}</Button>
+      {failed !== undefined ? <p className="pm-pending-error" role="status">{t(failed)}</p> : null}
+    </div>
   )
 }
 
 /** run-dreams 失败时的本地说法：busy、体检关了；其余照原话。 */
 const RUN_FAILURE: Partial<Record<string, LocaleKey>> = { 'busy': 'dreams.run.busy', 'governance-disabled': 'dreams.status.governanceOff' }
 
-function RunNow({ scope, setting, isGovernanceEnabled, state, queued, onRan }: {
+export function RunNow({ scope, setting, isGovernanceEnabled, state, queued, onRan }: {
   scope: Exclude<PageScope, { kind: 'all' }>
   setting: DreamsSetting
   isGovernanceEnabled: boolean
@@ -252,10 +244,11 @@ function RunNow({ scope, setting, isGovernanceEnabled, state, queued, onRan }: {
   return (
     <div ref={root} className="pm-dreams-run">
       <Button
-        className="pm-run"
+        className={queued !== undefined || isRunning ? 'pm-run pm-run--busy' : 'pm-run'}
         unavailable={!isGovernanceEnabled ? t('dreams.run.offHint') : queued ?? (isRunning ? t('dreams.run.running') : runner.unavailable(key))}
         onClick={() => { run(false) }}
       >
+        <RunIcon isBusy={queued !== undefined || isRunning} />
         {queued !== undefined ? t('dreams.run.queued') : isRunning ? t('dreams.run.running') : t('dreams.run')}
       </Button>
       {isConfirming
@@ -275,89 +268,90 @@ function RunNow({ scope, setting, isGovernanceEnabled, state, queued, onRan }: {
   )
 }
 
-/** 没做完时状态块用哪一句：凭据类告诉用户补好凭据再立即运行，提供方已不在的要重新配提供方或换模型；其余照旧等下次自动重试。 */
+/** 没做完时用哪一句：凭据类告诉用户补好凭据再立即运行，提供方已不在的要重新配提供方或换模型；其余照旧等下次自动重试。 */
 function failedKey(cause: DreamsCause): LocaleKey {
   if (dreamsFailureClass(cause) !== 'credential') return 'dreams.status.failed.cause'
   return cause.hostCode === 'NO_ADAPTER' ? 'dreams.status.failed.noAdapter' : 'dreams.status.failed.credential'
 }
 
-function StatusBlock({ scope, setting, isGovernanceEnabled, queued, now }: { scope: PageScope; setting: DreamsSetting; isGovernanceEnabled: boolean; queued: string | undefined; now: number }) {
-  const t = useT()
-  const lines: string[] = []
-  // 第一行的悬停：没做完、模型用不了时的原话（已遮盖），没有原话时是原因码
-  let title: string | undefined
-  if (setting.kind === 'unreadable') {
-    lines.push(t('dreams.status.unreadable'))
-  } else {
-    const { run, overview } = setting
-    const time = run?.at === undefined ? '' : formatDayTime(run.at, now, t)
-    if (!isGovernanceEnabled) lines.push(t('dreams.status.governanceOff'))
-    else if (scope.kind === 'all') lines.push(t(setting.enabled ? 'dreams.status.on.all' : 'dreams.status.off.all'))
-    else if (!setting.enabled) lines.push(t('dreams.status.off'))
-    else {
-      // 排队说明占运行状态那一行的位置，后面几行照旧
-      if (queued !== undefined) lines.push(queued)
-      else switch (run?.state ?? 'never') {
-        case 'never':
-          lines.push(overview.minIntervalDays === undefined ? t('dreams.status.never.noDays') : t('dreams.status.never', { days: formatNumber(overview.minIntervalDays) }))
-          break
-        case 'running': lines.push(t('dreams.status.running')); break
-        case 'completed':
-          lines.push(t('dreams.status.completed', { time }) + (run?.usageTokens === undefined ? '' : t('dreams.status.usage', { n: formatNumber(run.usageTokens) })))
-          break
-        case 'yielded': lines.push(t('dreams.status.yielded', { time })); break
-        case 'failed': {
-          const n = formatNumber(run?.failureCount ?? 1)
-          lines.push(run?.cause === undefined ? t('dreams.status.failed', { time, n }) : t(failedKey(run.cause), { time, n, cause: dreamsCauseText(run.cause, t) }))
-          title = run?.cause?.message ?? run?.cause?.code
-          break
-        }
-        case 'lost': lines.push(t('dreams.status.lost', { time })); break
-        case 'model-unavailable':
-          lines.push(run?.cause === undefined ? t('dreams.status.modelUnavailable') : t('dreams.status.modelUnavailable.cause', { cause: dreamsCauseText(run.cause, t) }))
-          title = run?.cause?.message ?? run?.cause?.code
-          break
-        default: lines.push(t('dreams.status.unknown'))
+/** 概览卡状态格下面的一行小字：title 是悬停（没做完、模型用不了时的原话，已遮盖；没有原话时是原因码）。 */
+interface StatusLine { text: string; title?: string | undefined }
+
+/**
+ * 概览卡状态格下面的小字：体检关了、排队中、运行状态不是「做完了」「还没跑过」时那一句（做完了、没跑过由标题和状态格说），
+ * 换了模型、补记没读完、本周到上限。读不到设置时不写（标题已说）。
+ */
+export function statusLines(t: Translate, scope: PageScope, setting: DreamsSetting, isGovernanceEnabled: boolean, queued: string | undefined, now: number): StatusLine[] {
+  if (setting.kind === 'unreadable') return []
+  const lines: StatusLine[] = []
+  const { run, overview } = setting
+  const time = run?.at === undefined ? '' : formatDayTime(run.at, now, t)
+  if (!isGovernanceEnabled) lines.push({ text: t('dreams.status.governanceOff') })
+  if (scope.kind !== 'all' && setting.enabled) {
+    // 排队说明占运行状态那一句的位置
+    if (queued !== undefined) lines.push({ text: queued })
+    else switch (run?.state ?? 'never') {
+      case 'never':
+      case 'completed':
+        break
+      case 'running': lines.push({ text: t('dreams.status.running') }); break
+      case 'yielded': lines.push({ text: t('dreams.status.yielded', { time }) }); break
+      case 'failed': {
+        const n = formatNumber(run?.failureCount ?? 1)
+        lines.push({
+          text: run?.cause === undefined ? t('dreams.status.failed', { time, n }) : t(failedKey(run.cause), { time, n, cause: dreamsCauseText(run.cause, t) }),
+          title: run?.cause?.message ?? run?.cause?.code,
+        })
+        break
       }
-      if (run?.modelFallback !== undefined) lines.push(t(run.modelFallback.to === 'checkup' ? 'dreams.status.fallback.checkup' : 'dreams.status.fallback.default'))
-      if (setting.hasReviewTail) lines.push(t('dreams.status.reviewTail'))
+      case 'lost': lines.push({ text: t('dreams.status.lost', { time }) }); break
+      case 'model-unavailable':
+        lines.push({
+          text: run?.cause === undefined ? t('dreams.status.modelUnavailable') : t('dreams.status.modelUnavailable.cause', { cause: dreamsCauseText(run.cause, t) }),
+          title: run?.cause?.message ?? run?.cause?.code,
+        })
+        break
+      default: lines.push({ text: t('dreams.status.unknown') })
     }
-    lines.push(weekUsageText(t, overview))
+    if (run?.modelFallback !== undefined) lines.push({ text: t(run.modelFallback.to === 'checkup' ? 'dreams.status.fallback.checkup' : 'dreams.status.fallback.default') })
+    if (setting.hasReviewTail) lines.push({ text: t('dreams.status.reviewTail') })
   }
-  return (
-    <section className="pm-dreams-status" aria-label={t('dreams.status.label')}>
-      {lines.map((line, i) => <p key={i} className={i === 0 ? 'pm-dreams-status-line' : 'pm-dreams-status-line pm-dreams-status-soft'} title={i === 0 ? title : undefined}>{line}</p>)}
-    </section>
-  )
+  if (isCapped(overview)) lines.push({ text: t('dreams.status.week.capped', { cap: formatNumber(overview.weekCap) }) })
+  return lines
 }
 
-/** 本周用量一行（状态块和设置页共用）。 */
-export function weekUsageText(t: Translate, overview: DreamsOverview): string {
-  return isCapped(overview) ? t('dreams.status.week.capped', { cap: formatNumber(overview.weekCap) })
-    : overview.weekCap === 0 ? t('dreams.status.week.noCap', { a: formatNumber(overview.weekTokens) })
-      : t('dreams.status.week', { a: formatNumber(overview.weekTokens), cap: formatNumber(overview.weekCap) })
+/**
+ * 单个范围的三项状态：上次运行（时刻，做完了带这次的用量；正在跑写正在运行）、下次运行（做完了且知道间隔天数时写最早哪天，
+ * 其余写满足条件时；正在跑、到上限、体检关了写「—」）、本周用量。
+ */
+export function runStats(t: Translate, setting: Extract<DreamsSetting, { kind: 'ready' }>, isGovernanceEnabled: boolean, now: number): SummaryStat[] {
+  const { run, overview } = setting
+  const none = t('checkup.page.none')
+  const state = run?.state ?? 'never'
+  const last = state === 'never' ? t('dreams.page.title.never')
+    : state === 'running' ? t('dreams.page.last.running')
+      : run?.at === undefined ? none
+        : state === 'completed' && run.usageTokens !== undefined ? t('dreams.page.last.usage', { time: formatDayTime(run.at, now, t), n: formatNumber(run.usageTokens) })
+          : formatDayTime(run.at, now, t)
+  const earliest = state === 'completed' && run?.at !== undefined && overview.minIntervalDays !== undefined ? run.at + overview.minIntervalDays * DAY : undefined
+  const next = !isGovernanceEnabled || state === 'running' || isCapped(overview) ? none
+    : earliest !== undefined && earliest > now ? t('dreams.page.next.at', { date: formatDay(earliest, now, t) })
+      : t('dreams.page.next.whenReady')
+  return [
+    { label: t('dreams.page.stat.last'), value: last },
+    { label: t('dreams.page.stat.next'), value: next },
+    { label: t('dreams.page.stat.week'), value: weekStat(t, overview) },
+  ]
+}
+
+/** 本周用量那一格：已用和上限；上限 0 写不设上限；到顶写已到上限。 */
+export function weekStat(t: Translate, overview: DreamsOverview): string {
+  return isCapped(overview) ? t('dreams.page.week.capped', { cap: formatNumber(overview.weekCap) })
+    : overview.weekCap === 0 ? t('dreams.page.week.noCap', { a: formatNumber(overview.weekTokens) })
+      : t('dreams.page.week', { a: formatNumber(overview.weekTokens), cap: formatNumber(overview.weekCap) })
 }
 
 export const dreamsControlsCss = `
-.pm-dreams-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
-/* 按钮旁的提示长（连接中断的说明）时这一块收窄、提示折到按钮下面，不撑出横向滚动 */
-.pm-dreams-controls > .pm-auto { flex: 0 1 auto; min-width: 0; max-width: 100%; justify-content: flex-start; }
-.pm-dreams-run { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-left: auto; }
+.pm-dreams-run { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .pm-dreams-run-confirm { max-width: 360px; }
-.pm-dreams-review { margin-top: 4px; padding-top: 6px; border-top: .5px solid var(--pm-line); }
-.pm-dreams-review-title { margin: 0; padding: 2px 8px; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
-.pm-dreams-review-note { margin: 0; padding: 0 8px 4px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
-.pm-dreams-review-off { display: block; font-weight: 600; color: var(--pm-text); }
-.pm-dreams-review-pick {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin-top: 2px; padding: 6px 8px; border: 0;
-  border-radius: var(--dsw-radius-sm, 8px); background: transparent; font: inherit; font-size: 13px; line-height: 1.5; text-align: left; color: var(--pm-text); cursor: pointer;
-}
-.pm-dreams-review-pick:hover, .pm-dreams-review-pick:focus-visible { outline: none; background: var(--pm-hover); }
-.pm-dreams-review-pick svg { color: var(--pm-text-2); }
-.pm-dreams-status {
-  display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border-radius: var(--dsw-radius-md, 12px);
-  background: var(--pm-bg-block);
-}
-.pm-dreams-status-line { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
-.pm-dreams-status-soft { font-size: 12px; color: var(--pm-text-2); }
 `

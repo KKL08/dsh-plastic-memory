@@ -4,7 +4,7 @@
  * 另管两个依赖宿主可选服务的出口（插件页、右侧栏记忆 tab）：服务在才能用，不能用的入口不画。
  */
 import { useSyncExternalStore } from 'react'
-import { sameScope, type DreamDraftRef, type PendingLevel, type RecentAction, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
+import { sameScope, type PendingLevel, type RecentAction, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { HostContext } from './host.ts'
 import { formatNumber, type Translate } from './i18n.tsx'
 import { baseName } from './path.ts'
@@ -82,10 +82,8 @@ export interface NavTarget {
    * 卡还没在视图里就等它到，一直不来就停在处理视图顶部。和 level 一样只对写它的那次导航有效。
    */
   decisionId?: string
-  /**
-   * 处理视图要定位的那一份记忆梦境的稿（批次 id + 稿的 id + 来源）：同 decisionId，两个都给时认它。只对写它的那次导航有效。
-   */
-  draft?: DreamDraftRef
+  /** 记忆梦境页要滚到的那一块（runs：运行记录，焦点落在它的标题上）。只对写它的那次导航有效。 */
+  section?: 'runs'
   /**
    * 从对话（右侧栏、对话卡、输入框「记忆」按钮）进来。那个对话就是当前选中的会话：它的项目在标题行和左栏标「当前对话」，
    * 没有记忆也列进左栏。
@@ -131,7 +129,7 @@ export interface NavStore {
    * 没有（点左栏图标、宿主恢复上次的面板）就按默认落点。
    */
   takeEntry(): boolean
-  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）和定位那一张卡（decisionId、draft）不沿用。 */
+  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）、定位那一张卡（decisionId）和梦境页的那一块（section）不沿用。 */
   update(patch: Partial<NavTarget>): void
   /** 跳到宿主插件页里本插件的配置（记忆页的「设置」）；出口不可用时什么都不做。 */
   openSettings(): void
@@ -160,7 +158,7 @@ export function createNavStore(
     enter(next) { entered = true; set(toNavTarget(next)) },
     takeEntry() { const was = entered; entered = false; return was },
     update(patch) {
-      const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, draft: _draft, ...rest } = target
+      const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, section: _section, ...rest } = target
       set({ ...rest, ...patch })
     },
     openSettings: () => { exits.settings?.() },

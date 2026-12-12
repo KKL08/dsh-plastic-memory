@@ -99,7 +99,7 @@ function Harness({ scope, session, nav, view, isGovernanceEnabled, refreshKey }:
   const report = useDreamsReport(session, scope, refreshKey)
   // 立即运行的状态同记忆页，放在视图外面
   const runNow = useRunNowState(session)
-  return <DreamsTab scope={scope} session={session} nav={nav} checkups={view} isGovernanceEnabled={isGovernanceEnabled} report={report} runNow={runNow} now={NOW} />
+  return <DreamsTab scope={scope} session={session} nav={nav} checkups={view} isGovernanceEnabled={isGovernanceEnabled} report={report} runNow={runNow} seen={{ checkups: [] }} now={NOW} />
 }
 
 /**

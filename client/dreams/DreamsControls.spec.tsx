@@ -1,4 +1,4 @@
-// 记忆梦境视图的控件行和状态块：记忆梦境菜单（回看补记收在里面）、立即运行、各种运行状态和用量。
+// 记忆梦境页的概览卡和梦境设置：立即运行、各种运行状态和用量、「记忆梦境」「回看补记」两个下拉。
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult, Scope } from '../../src/gui/contract.ts'
@@ -6,36 +6,45 @@ import { useGateway } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { gatewayWithViews } from '../test-utils.tsx'
-import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { DreamsControls, useRunNowState } from './DreamsControls.tsx'
+import { DreamsSettings } from './DreamsControls.tsx'
 import { dreamsSetting } from './report.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, overview, renderDreams, reportResult, run, scopeDreams } from './test-fixtures.tsx'
 
-const status = () => screen.getByRole('region', { name: '记忆梦境状况' })
+/** 概览卡。 */
+const card = () => document.querySelector<HTMLElement>('.pm-summary')!
+/** 概览卡的三项状态：名 → 值。 */
+const stats = () => Object.fromEntries(Array.from(card().querySelectorAll('.pm-summary-stat')).map(s => [s.querySelector('dt')!.textContent, s.querySelector('dd')!.textContent]))
+/** 概览卡状态格下面的小字。 */
+const foot = () => card().querySelector<HTMLElement>('.pm-summary-foot')
 const dreamsButton = () => screen.getByRole('button', { name: /(的记忆梦境|记忆梦境的默认设置)：/ })
+const reviewButton = () => screen.getByRole('button', { name: /(的回看补记|回看补记的默认设置)：/ })
 const menu = () => screen.getByRole('menu')
-const dreamsGroup = () => within(menu()).getByRole('group', { name: '记忆梦境' })
-const reviewGroup = () => within(menu()).getByRole('group', { name: '回看补记' })
+/** 点开「记忆梦境」那一行的下拉。 */
+const dreamsGroup = () => menu()
+/** 点开「回看补记」那一行的下拉。 */
+const reviewGroup = () => menu()
 const radios = (el: HTMLElement) => within(el).getAllByRole('menuitemradio')
 const labels = (el: HTMLElement) => radios(el).map(i => i.getAttribute('aria-label'))
-/** 控件行里能点开菜单的按钮。 */
+/** 梦境设置里能点开菜单的按钮。 */
 const menuTriggers = () => screen.getAllByRole('button').filter(b => b.getAttribute('aria-haspopup') === 'menu')
+/** 「回看补记」那一行（标签、说明和按钮）。 */
+const reviewRow = () => reviewButton().closest<HTMLElement>('.pm-pref-row')!
 const REVIEW_OFF_NOTE = '记忆梦境打开后才会回看。'
 
 describe('读不到', () => {
-  it('上一个发布版写的体检视图（没有 dreams）：菜单写「读不到」，回看补记一节不勾任何项，状态块说暂时不知道开没开，不当成关', () => {
+  it('上一个发布版写的体检视图（没有 dreams）：两个下拉都写「读不到」，回看补记不勾任何项，概览卡说暂时不知道开没开，不当成关', () => {
     renderDreams({ view: checkups({ dreams: null }) })
     expect(dreamsButton()).toHaveTextContent('读不到')
-    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
-    fireEvent.click(dreamsButton())
+    expect(reviewButton()).toHaveTextContent('读不到')
+    expect(reviewRow()).not.toHaveTextContent(REVIEW_OFF_NOTE)
+    fireEvent.click(reviewButton())
     expect(labels(reviewGroup())).toEqual(['跟随默认（读不到）', '开', '关'])
     expect(radios(reviewGroup()).every(i => i.getAttribute('aria-checked') === 'false')).toBe(true)
-    expect(reviewGroup()).not.toHaveTextContent(REVIEW_OFF_NOTE)
     fireEvent.keyDown(menu(), { key: 'Escape' })
-    expect(status()).toHaveTextContent('读不到记忆梦境的设置和记录，暂时不知道开没开。')
-    expect(status()).not.toHaveTextContent('关着')
-    expect(status()).not.toHaveTextContent('本周已用')
+    expect(card()).toHaveTextContent('读不到记忆梦境的设置和记录，暂时不知道开没开。')
+    expect(card()).not.toHaveTextContent('没有开启')
+    expect(card()).not.toHaveTextContent('本周用量')
   })
 
   it('英文界面读不到设置：按钮值和两节「跟随默认」都写 Can\'t read', () => {
@@ -43,15 +52,17 @@ describe('读不到', () => {
     const button = screen.getByRole('button', { name: "Brewing Dreams for app: Can't read" })
     expect(button).toHaveTextContent("Can't read")
     fireEvent.click(button)
-    expect(labels(within(menu()).getByRole('group', { name: 'Brewing Dreams' }))).toEqual(["Follow default (Can't read)", 'On', 'Off'])
-    expect(labels(within(menu()).getByRole('group', { name: 'Session review' }))).toEqual(["Follow default (Can't read)", 'On', 'Off'])
+    expect(labels(menu())).toEqual(["Follow default (Can't read)", 'On', 'Off'])
+    fireEvent.keyDown(menu(), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: "Session review for app: Can't read" }))
+    expect(labels(menu())).toEqual(["Follow default (Can't read)", 'On', 'Off'])
   })
 
   it('开关表读不全（isComplete 假）：同样写读不到，用量不写 0', () => {
     renderDreams({ view: checkups({ dreams: overview({ isComplete: false, weekTokens: 0 }) }) })
     expect(dreamsButton()).toHaveTextContent('读不到')
-    expect(status()).toHaveTextContent('暂时不知道开没开')
-    expect(status()).not.toHaveTextContent('0 /')
+    expect(card()).toHaveTextContent('暂时不知道开没开')
+    expect(card()).not.toHaveTextContent('0 /')
   })
 
   it('视图里还没有这个项目：写读不到，不推成跟随默认、关着', () => {
@@ -59,10 +70,12 @@ describe('读不到', () => {
     expect(dreamsButton()).toHaveTextContent('读不到')
     fireEvent.click(dreamsButton())
     expect(radios(dreamsGroup()).every(i => i.getAttribute('aria-checked') === 'false')).toBe(true)
+    fireEvent.keyDown(menu(), { key: 'Escape' })
+    fireEvent.click(reviewButton())
     expect(radios(reviewGroup()).every(i => i.getAttribute('aria-checked') === 'false')).toBe(true)
     fireEvent.keyDown(menu(), { key: 'Escape' })
-    expect(status()).toHaveTextContent('读不到记忆梦境的设置和记录，暂时不知道开没开。')
-    expect(status()).not.toHaveTextContent('关着')
+    expect(card()).toHaveTextContent('读不到记忆梦境的设置和记录，暂时不知道开没开。')
+    expect(card()).not.toHaveTextContent('没有开启')
   })
 
   it('读不到时菜单照样能打开改', () => {
@@ -73,44 +86,60 @@ describe('读不到', () => {
   })
 })
 
-describe('状态块', () => {
+describe('概览卡', () => {
   const at = NOW - 2 * 3_600_000
 
-  it('功能关着：说关着，没有立即运行', () => {
+  it('功能关着：只出开启卡，没有立即运行', () => {
     renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true }) } }) })
-    expect(status()).toHaveTextContent('记忆梦境在这个范围关着。打开后，没有会话运行时它在后台整理记忆。')
+    expect(card()).toHaveTextContent('记忆梦境没有开启')
+    expect(within(card()).getByRole('button', { name: '开启' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '立即运行' })).toBeNull()
   })
 
-  it('体检关了：控件照常能改，立即运行置灰，状态块说也不运行', () => {
+  it('体检关了：设置照常能改，立即运行置灰，卡上说也不运行，下次运行不写日子', () => {
     renderDreams({ view: checkups({ governanceEnabled: false }) })
-    expect(status()).toHaveTextContent('体检已在配置文件里关闭，记忆梦境也不运行。')
+    expect(foot()).toHaveTextContent('体检已在配置文件里关闭，记忆梦境也不运行。')
+    expect(stats()['下次运行']).toBe('—')
     expect(screen.getByRole('button', { name: '立即运行' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(dreamsButton())
     expect(within(dreamsGroup()).getByRole('menuitemradio', { name: '关' })).toBeEnabled()
   })
 
-  it('开着、没跑过', () => {
+  it('开着、没跑过：标题和上次运行写还没运行过，没有小字', () => {
     renderDreams()
-    expect(status()).toHaveTextContent('已打开，还没运行过。')
+    expect(within(card()).getByRole('heading')).toHaveTextContent(/^还没运行过$/)
+    expect(stats()['上次运行']).toBe('还没运行过')
+    expect(foot()).toBeNull()
   })
 
-  it('开着、没跑过：写配置里的自动运行间隔天数', () => {
+  it('梦境设置下面写配置里的自动运行间隔天数；读不到间隔时不写天数', () => {
+    const settingsFoot = () => screen.getByRole('region', { name: '梦境设置' })
     const { unmount } = renderDreams({ view: checkups({ dreams: overview({ minIntervalDays: 7 }) }) })
-    expect(status()).toHaveTextContent('已打开，还没运行过。距上次满 7 天、记忆有变化、没有会话在跑时自动运行。')
+    expect(settingsFoot()).toHaveTextContent('没有会话在跑、记忆有变化、距上次满 7 天时自动运行。')
     unmount()
-    renderDreams({ view: checkups({ dreams: overview({ minIntervalDays: 3 }) }) })
-    expect(status()).toHaveTextContent('距上次满 3 天')
+    const again = renderDreams({ view: checkups({ dreams: overview({ minIntervalDays: 3 }) }) })
+    expect(settingsFoot()).toHaveTextContent('距上次满 3 天')
+    again.unmount()
+    renderDreams({ view: checkups({ dreams: overview({ minIntervalDays: undefined }) }) })
+    expect(settingsFoot()).toHaveTextContent('没有会话在跑、记忆有变化时自动运行。')
   })
 
-  it('进行中：立即运行换成「运行中…」并禁用', () => {
+  it('进行中：立即运行换成「运行中…」并禁用，上次运行写正在运行', () => {
     renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'running', at, entryId: 'pd_run1' } }) } }) })
-    expect(status()).toHaveTextContent('记忆梦境正在运行，有会话开始时会停下。')
+    expect(foot()).toHaveTextContent('记忆梦境正在运行，有会话开始时会停下。')
+    expect(stats()['上次运行']).toBe('正在运行')
+    expect(stats()['下次运行']).toBe('—')
     expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
   })
 
+  it('做完了：上次运行写时刻和用量，下次运行写最早哪天，没有小字', () => {
+    renderDreams({ view: checkups({ dreams: overview({ minIntervalDays: 3 }), scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at, usageTokens: 12_300 } }) } }) })
+    expect(stats()['上次运行']).toBe('10 月 17 日 08:00 · 用了约 12,300 token')
+    expect(stats()['下次运行']).toBe('最早 10 月 20 日')
+    expect(foot()).toBeNull()
+  })
+
   const cases: Array<[string, Parameters<typeof scopeDreams>[1], string]> = [
-    ['做完了，带用量', { run: { state: 'completed', at, usageTokens: 12_300 } }, '上次运行 10 月 17 日 08:00，做完了 · 用了约 12,300 token'],
     ['让路', { run: { state: 'yielded', at } }, '上次运行 10 月 17 日 08:00，有会话开始了，先停下，空闲后接着做。'],
     ['出错，连续几次', { run: { state: 'failed', at, failureCount: 3 } }, '上次运行 10 月 17 日 08:00 没做完，连续 3 次。下次满足条件时再试。'],
     ['被接手', { run: { state: 'lost', at } }, '上次运行 10 月 17 日 08:00 中途停了（进程退出或被另一个窗口接手），下次接着做。'],
@@ -121,12 +150,12 @@ describe('状态块', () => {
   for (const [name, dreams, text] of cases) {
     it(name, () => {
       renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, dreams) } }) })
-      expect(status()).toHaveTextContent(text)
+      expect(foot()).toHaveTextContent(text)
     })
   }
 
   describe('没做完、模型用不了的原因', () => {
-    const line = () => within(status()).getAllByText(/./, { selector: 'p' })[0]!
+    const line = () => foot()!.querySelector('p')!
     const causeCases: Array<[string, Parameters<typeof scopeDreams>[1], string, string | undefined]> = [
       ['被限流：写原因和连续次数，悬停是原话',
         { run: { state: 'failed', at, failureCount: 2, cause: { step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } } },
@@ -186,37 +215,46 @@ describe('状态块', () => {
     })
   })
 
-  it('用量：正常写已用和上限；上限 0 写不设上限；到顶换成到上限那句', () => {
+  it('用量：正常写已用和上限；上限 0 写不设上限；到顶写已到上限，小字说到期后再运行，下次运行不写日子', () => {
     const { rerender } = renderDreams()
-    expect(status()).toHaveTextContent('本周已用约 48,000 / 2,000,000 token')
+    expect(stats()['本周用量']).toBe('约 48,000 / 2,000,000 token')
     rerender(checkups({ dreams: overview({ weekCap: 0 }) }))
-    expect(status()).toHaveTextContent('本周已用约 48,000 token（不设上限）')
+    expect(stats()['本周用量']).toBe('约 48,000 token（不设上限）')
     rerender(checkups({ dreams: overview({ weekTokens: 2_000_000 }) }))
-    expect(status()).toHaveTextContent('本周用量已到上限（约 2,000,000 token），到期后再运行。')
+    expect(stats()['本周用量']).toBe('已到上限（约 2,000,000 token）')
+    expect(stats()['下次运行']).toBe('—')
+    expect(foot()).toHaveTextContent('本周用量已到上限（约 2,000,000 token），到期后再运行。')
   })
 })
 
-describe('记忆梦境菜单', () => {
-  it('项目：只有一个菜单按钮，回看补记收在菜单里，没有单独的回看补记按钮', () => {
+describe('梦境设置的两个下拉', () => {
+  it('项目：「记忆梦境」「回看补记」各一个下拉，各自的标题和说明', () => {
     renderDreams()
-    expect(menuTriggers()).toEqual([dreamsButton()])
+    expect(menuTriggers()).toEqual([dreamsButton(), reviewButton()])
     expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：跟随默认，开')
-    expect(screen.queryByRole('button', { name: /回看补记：/ })).toBeNull()
+    expect(reviewButton()).toHaveAccessibleName('app 的回看补记：跟随默认，关')
     fireEvent.click(dreamsButton())
     expect(within(menu()).getByText('app 的记忆梦境')).toBeInTheDocument()
-    expect(reviewGroup()).toHaveTextContent('记忆梦境每次运行时把这个项目的新对话读一遍，补上你说过、没存成记忆的。')
+    fireEvent.keyDown(menu(), { key: 'Escape' })
+    fireEvent.click(reviewButton())
+    expect(within(menu()).getByText('app 的回看补记')).toBeInTheDocument()
+    expect(menu()).toHaveTextContent('记忆梦境每次运行时把这个项目的新对话读一遍，补上你说过、没存成记忆的。')
   })
 
-  it('项目：两组第一项都是跟随默认（当前默认值）；梦境一组选了发 set-dreams，回看补记一组选了发 set-session-review', () => {
+  it('项目：两个下拉第一项都是跟随默认（当前默认值）；梦境的选了发 set-dreams，回看补记的选了发 set-session-review', () => {
     const { commands } = renderDreams()
     fireEvent.click(dreamsButton())
     expect(labels(dreamsGroup())).toEqual(['跟随默认（开）', '开', '关'])
-    expect(labels(reviewGroup())).toEqual(['跟随默认（关）', '开', '关'])
     expect(within(dreamsGroup()).getByRole('menuitemradio', { name: '跟随默认（开）' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.keyDown(menu(), { key: 'Escape' })
+    fireEvent.click(reviewButton())
+    expect(labels(reviewGroup())).toEqual(['跟随默认（关）', '开', '关'])
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '跟随默认（关）' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.keyDown(menu(), { key: 'Escape' })
+    fireEvent.click(dreamsButton())
     fireEvent.click(within(dreamsGroup()).getByRole('menuitemradio', { name: '关' }))
     expect(screen.queryByRole('menu')).toBeNull()
-    fireEvent.click(dreamsButton())
+    fireEvent.click(reviewButton())
     fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '开' }))
     expect(commands().filter(c => c.cmd === 'set-dreams' || c.cmd === 'set-session-review')).toEqual<MemoryCommand[]>([
       { cmd: 'set-dreams', scope: APP, enabled: false },
@@ -226,7 +264,7 @@ describe('记忆梦境菜单', () => {
 
   it('项目：补记单独设置了时具体值打勾、跟随默认不勾；选「跟随默认」发 set-session-review follow', () => {
     const { commands } = renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } }) })
-    fireEvent.click(dreamsButton())
+    fireEvent.click(reviewButton())
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '跟随默认（关）' })).toHaveAttribute('aria-checked', 'false')
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '开' })).toHaveAttribute('aria-checked', 'true')
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '关' })).toHaveAttribute('aria-checked', 'false')
@@ -235,25 +273,20 @@ describe('记忆梦境菜单', () => {
     expect(commands().some(c => c.cmd === 'set-dreams')).toBe(false)
   })
 
-  it('梦境和补记都开着：按钮值写「开 · 含回看补记」；补记开着、梦境关着只写「关」', () => {
-    const { unmount } = renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } }) })
-    expect(dreamsButton()).toHaveTextContent('开 · 含回看补记')
-    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：跟随默认，开 · 含回看补记')
-    unmount()
-    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true, sessionReview: { enabled: true, isOwn: true, isEffective: false } }) } }) })
-    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：关')
-    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
+  it('补记单独设成开：回看补记那个下拉的按钮值写「开」，记忆梦境那个不受影响', () => {
+    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } }) })
+    expect(reviewButton()).toHaveAccessibleName('app 的回看补记：开')
+    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：跟随默认，开')
   })
 
-  it('全局记忆：只有梦境一组，没有回看补记一节，按钮值也不带补记', () => {
+  it('全局记忆：只有记忆梦境一个下拉，没有回看补记', () => {
     renderDreams({ scope: GLOBAL, view: checkups({ dreams: overview({ defaultSessionReview: true }) }) })
     expect(menuTriggers()).toEqual([dreamsButton()])
     expect(dreamsButton()).toHaveAccessibleName('全局记忆的记忆梦境：跟随默认，开')
-    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
+    expect(screen.getByRole('region', { name: '梦境设置' })).not.toHaveTextContent('回看补记')
     fireEvent.click(dreamsButton())
     expect(within(menu()).getByText('全局记忆的记忆梦境')).toBeInTheDocument()
     expect(labels(dreamsGroup())).toEqual(['跟随默认（开）', '开', '关'])
-    expect(within(menu()).queryByRole('group', { name: '回看补记' })).toBeNull()
     expect(menu()).not.toHaveTextContent('回看补记')
   })
 
@@ -265,49 +298,46 @@ describe('记忆梦境菜单', () => {
     fireEvent.click(dreamsButton())
     expect(labels(dreamsGroup())).toEqual(['开', '关'])
     expect(within(menu()).getByText('没单独设置的项目和全局记忆都按这里的默认值，新项目也一样。没有会话运行时在后台整理记忆，每次运行会消耗 token，每周有上限。')).toBeInTheDocument()
-    expect(within(reviewGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
     fireEvent.click(within(dreamsGroup()).getByRole('menuitem', { name: 'blog 改回跟随' }))
     expect(commands()).toContainEqual({ cmd: 'set-dreams', scope: BLOG, enabled: 'follow' })
     expect(commands().some(c => c.cmd === 'set-session-review')).toBe(false)
+    // 回看补记的下拉里不列梦境单独设置了的范围
+    fireEvent.click(reviewButton())
+    expect(within(reviewGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
   })
 
   it('总览：回看补记一节没有跟随项，补记单独设置了的项目列在这一节，点「改回跟随」发 set-session-review follow', () => {
     const view = checkups({ scopes: { '/w/blog': scopeDreams(BLOG, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } })
     const { commands } = renderDreams({ scope: { kind: 'all' }, view })
-    fireEvent.click(dreamsButton())
+    fireEvent.click(reviewButton())
     expect(labels(reviewGroup())).toEqual(['开', '关'])
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '关' })).toHaveAttribute('aria-checked', 'true')
     expect(reviewGroup()).toHaveTextContent('记忆梦境每次运行时把项目的新对话读一遍，补上你说过、没存成记忆的。没单独设置的项目都按这里的默认值')
     expect(within(reviewGroup()).getByRole('group', { name: '单独设置的，不跟这里' })).toHaveTextContent('blog · 开')
-    expect(within(dreamsGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
     fireEvent.click(within(reviewGroup()).getByRole('menuitem', { name: 'blog 改回跟随' }))
     expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: BLOG, enabled: 'follow' })
     expect(commands().some(c => c.cmd === 'set-dreams')).toBe(false)
+    // 记忆梦境的下拉里不列补记单独设置了的范围
+    fireEvent.click(dreamsButton())
+    expect(within(dreamsGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
   })
 
-  it('梦境有效值关着：补记一节照显示值、照样能选并发 set-session-review，节里写「记忆梦境打开后才会回看。」', () => {
-    const { commands } = renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true, sessionReview: { enabled: true, isOwn: true, isEffective: false } }) } }) })
-    expect(dreamsButton()).not.toHaveAttribute('aria-disabled')
-    expect(dreamsButton()).not.toHaveAttribute('title')
-    fireEvent.click(dreamsButton())
-    expect(reviewGroup()).toHaveTextContent(REVIEW_OFF_NOTE)
-    expect(reviewGroup()).toHaveAccessibleDescription(expect.stringContaining(REVIEW_OFF_NOTE))
+  it('梦境有效值关着（「全部」默认关）：回看补记照显示值、照样能选并发 set-session-review，那一行写「记忆梦境打开后才会回看。」', () => {
+    const view = checkups({ dreams: overview({ defaultEnabled: false, defaultSessionReview: true }) })
+    const { commands } = renderDreams({ scope: { kind: 'all' }, view })
+    expect(reviewButton()).not.toHaveAttribute('aria-disabled')
+    expect(reviewRow()).toHaveTextContent(REVIEW_OFF_NOTE)
+    expect(reviewButton()).toHaveAccessibleName('回看补记的默认设置：开')
+    fireEvent.click(reviewButton())
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '开' })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '关' }))
-    expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: APP, enabled: false })
-    fireEvent.click(dreamsButton())
-    fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '跟随默认（关）' }))
-    expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: APP, enabled: 'follow' })
+    expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: { kind: 'all' }, enabled: false })
   })
 
-  it('梦境有效值开着：补记一节不写「记忆梦境打开后才会回看。」；总览的默认值关着时写', () => {
-    const { unmount } = renderDreams()
-    fireEvent.click(dreamsButton())
-    expect(reviewGroup()).not.toHaveTextContent(REVIEW_OFF_NOTE)
-    unmount()
-    renderDreams({ scope: { kind: 'all' }, view: checkups({ dreams: overview({ defaultEnabled: false }) }) })
-    fireEvent.click(dreamsButton())
-    expect(reviewGroup()).toHaveTextContent(REVIEW_OFF_NOTE)
+  it('梦境有效值开着：回看补记那一行不写「记忆梦境打开后才会回看。」', () => {
+    renderDreams()
+    expect(reviewRow()).toHaveTextContent('运行时回看最近的对话，补记漏掉的')
+    expect(reviewRow()).not.toHaveTextContent(REVIEW_OFF_NOTE)
   })
 
   it('没存上：按钮旁写一句，值仍按视图', async () => {
@@ -320,37 +350,45 @@ describe('记忆梦境菜单', () => {
 
   it('补记没存上：同样写一句', async () => {
     renderDreams({ respond: c => c.cmd === 'set-session-review' ? { ok: false, code: 'failed', detail: 'x' } : undefined })
-    fireEvent.click(dreamsButton())
+    fireEvent.click(reviewButton())
     fireEvent.click(within(reviewGroup()).getByRole('menuitemradio', { name: '开' }))
     expect(await screen.findByText('没存上，再试一次。')).toBeInTheDocument()
-    expect(dreamsButton()).not.toHaveTextContent('含回看补记')
+    expect(reviewButton()).toHaveTextContent('跟随默认（关）')
   })
 })
 
-describe('记忆梦境菜单的对齐', () => {
-  it('按钮在主区左侧：菜单靠按钮左边展开，按钮离视口左缘很远时也是', () => {
-    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 900, right: 1000, top: 0, bottom: 20, width: 100, height: 20, x: 900, y: 0, toJSON: () => ({}) } as DOMRect)
+describe('梦境设置的下拉对齐', () => {
+  it('按钮在设置行右侧：菜单靠按钮右边展开；按钮离视口左缘太近时改靠左', () => {
+    const at = (left: number) => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left, right: left + 100, top: 0, bottom: 20, width: 100, height: 20, x: left, y: 0, toJSON: () => ({}) } as DOMRect)
+    let rect = at(900)
     try {
-      renderDreams({ view: checkups({ dreams: overview({ defaultEnabled: true }) }) })
+      const { unmount } = renderDreams()
+      fireEvent.click(dreamsButton())
+      expect(menu()).not.toHaveClass('pm-auto-menu--start')
+      unmount()
+      rect.mockRestore()
+      rect = at(0)
+      renderDreams()
       fireEvent.click(dreamsButton())
       expect(menu()).toHaveClass('pm-auto-menu--start')
     } finally {
       rect.mockRestore()
     }
   })
-
-  it('窄窗口里按钮旁的长提示能折行：菜单那一块可以收窄、不超过控件行宽，不撑出横向滚动', () => {
-    /** 选择器正好是 selector 的那条规则的声明。 */
-    const rule = (selector: string) => slotCss('page').match(new RegExp(`(?:^|\\n)${selector.replace(/[.>-]/g, '\\$&')} \\{([^}]*)\\}`))?.[1] ?? ''
-    const auto = rule('.pm-dreams-controls > .pm-auto')
-    expect(auto).not.toBe('')
-    expect(auto).not.toMatch(/flex: none|flex-shrink: 0/)
-    expect(auto).toMatch(/min-width: 0/)
-    expect(auto).toMatch(/max-width: 100%/)
-  })
 })
 
 describe('立即运行', () => {
+  it('按钮带和「立即体检」同一个图标；运行中换成转圈、文字变灰', () => {
+    const idle = renderDreams()
+    const icon = (name: string) => screen.getByRole('button', { name }).querySelector('svg path')?.getAttribute('d')
+    expect(icon('立即运行')).toBe('M3 12h4l2.5-6 5 12 2.5-6h4')
+    idle.unmount()
+    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'running', at: NOW, entryId: 'pd_run1' } }) } }) })
+    const busy = screen.getByRole('button', { name: '运行中…' })
+    expect(busy).toHaveClass('pm-run--busy')
+    expect(busy.querySelector('.pm-run-spinner')).not.toBeNull()
+  })
+
   it('做完了：运行记录里这次展开并滚进视野；同一批次折起后再跑一次也重新展开', async () => {
     const scrolled: Element[] = []
     Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
@@ -432,8 +470,8 @@ describe('跨范围排队', () => {
   const at = NOW - 60_000
   const runningIn = (scope: Scope) => scopeDreams(scope, { run: { state: 'running', at, entryId: 'pd_other' } })
   const GLOBAL_QUEUED = '排队中：一次只运行一个范围。全局记忆正在运行，轮到这里时自动开始。'
-  /** 状态块第一行。 */
-  const firstLine = () => status().querySelector('p')!
+  /** 概览卡小字第一行（没有小字时为 null）。 */
+  const firstLine = () => foot()?.querySelector('p') ?? null
   /** run-dreams 一直在途，调 settle 才回来。 */
   function heldRun() {
     let settle!: (result: MemoryCommandResult) => void
@@ -441,7 +479,7 @@ describe('跨范围排队', () => {
     return { promise, settle: async (result: MemoryCommandResult) => { await act(async () => { settle(result) }) } }
   }
 
-  it('全局在跑，在 app 点「立即运行」、命令没回来：按钮「排队中…」并禁用，悬停是排队说明；状态块第一行写全局那句，其余行照旧', () => {
+  it('全局在跑，在 app 点「立即运行」、命令没回来：按钮「排队中…」并禁用，悬停是排队说明；小字第一行写全局那句，三项状态照旧', () => {
     const held = heldRun()
     renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
@@ -449,11 +487,10 @@ describe('跨范围排队', () => {
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveAttribute('title', GLOBAL_QUEUED)
     expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
-    expect(status()).not.toHaveTextContent('还没运行过')
-    expect(status()).toHaveTextContent('本周已用约 48,000 / 2,000,000 token')
+    expect(stats()['本周用量']).toBe('约 48,000 / 2,000,000 token')
   })
 
-  it('项目 blog 在跑，在全局点：状态块写项目那句，点名 blog', () => {
+  it('项目 blog 在跑，在全局点：小字写项目那句，点名 blog', () => {
     const held = heldRun()
     renderDreams({ scope: GLOBAL, view: checkups({ scopes: { '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
@@ -468,7 +505,7 @@ describe('跨范围排队', () => {
     expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
   })
 
-  it('排队中，视图改成 app 自己在跑（全局仍写着在跑）：按钮「运行中…」，状态块写正在运行，排队说明消失', () => {
+  it('排队中，视图改成 app 自己在跑（全局仍写着在跑）：按钮「运行中…」，小字写正在运行，排队说明消失', () => {
     const held = heldRun()
     const { rerender } = renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
@@ -496,26 +533,27 @@ describe('跨范围排队', () => {
     })
   }
 
-  it('命令在途、没有别的范围在跑：按钮「运行中…」，状态块写上次的状态，没有排队说明', () => {
+  it('命令在途、没有别的范围在跑：按钮「运行中…」，卡上写上次的状态，没有排队说明', () => {
     const held = heldRun()
     renderDreams({ respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
-    expect(firstLine()).toHaveTextContent('已打开，还没运行过。')
+    expect(stats()['上次运行']).toBe('还没运行过')
+    expect(firstLine()).toBeNull()
     expect(document.body).not.toHaveTextContent('排队中')
   })
 
   it('没点立即运行、别的范围在跑：按钮「立即运行」能点，没有排队说明', () => {
     renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }) })
     expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
-    expect(firstLine()).toHaveTextContent('已打开，还没运行过。')
+    expect(firstLine()).toBeNull()
     expect(document.body).not.toHaveTextContent('排队中')
   })
 
   it('英文界面：按钮「Queued…」，全局、项目两句', () => {
     const held = heldRun()
     const respond = (c: MemoryCommand) => c.cmd === 'run-dreams' ? held.promise : undefined
-    const statusEn = () => screen.getByRole('region', { name: 'Brewing Dreams status' }).querySelector('p')!
+    const statusEn = () => firstLine()!
     renderDreams({ locale: 'en', view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond })
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
     expect(screen.getByRole('button', { name: 'Queued…' })).toHaveAttribute('aria-disabled', 'true')
@@ -527,19 +565,18 @@ describe('跨范围排队', () => {
   })
 })
 
-describe('记忆梦境菜单：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
+describe('梦境设置：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
   afterEach(() => { localStorage.clear() })
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
   const FAILED = '没存上，再试一次。'
 
-  /** 控件行读真网关的体检视图（app 梦境开着、补记关着）。 */
+  /** 梦境设置读真网关的体检视图（app 梦境开着、补记关着）。 */
   function Controls() {
     const gateway = useGateway()
     const session = gateway.useSession(undefined)
     const view = gateway.useView(session, 'checkups')
     const data = view.status === 'ready' ? view.data : undefined
-    const runNow = useRunNowState(session)
-    return <DreamsControls scope={APP} session={session} view={data} setting={dreamsSetting(data, APP)} isGovernanceEnabled now={NOW} runNow={runNow} onRan={() => {}} />
+    return <DreamsSettings scope={APP} session={session} view={data} setting={dreamsSetting(data, APP)} />
   }
 
   /** set-dreams、set-session-review 发出后先跑 onSend（改视图文件），再抛错。 */
@@ -553,15 +590,15 @@ describe('记忆梦境菜单：保存时连接断了、结果不明（真网关�
     await act(async () => {})
     return { sent: (cmd: string) => real.sent.filter(c => c.cmd === cmd) }
   }
-  const pickIn = async (group: () => HTMLElement, name: string) => {
-    fireEvent.click(dreamsButton())
-    await act(async () => { fireEvent.click(within(group()).getByRole('menuitemradio', { name })) })
+  const pickIn = async (button: () => HTMLElement, name: string) => {
+    fireEvent.click(button())
+    await act(async () => { fireEvent.click(within(menu()).getByRole('menuitemradio', { name })) })
     await act(async () => {})
   }
 
   it('梦境开关其实存好了：写中性说法、不说没存上；按钮显示重读后的关；命令只发一次', async () => {
     const { sent } = await openReal(setView => setView('checkups', checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true }) } })))
-    await pickIn(dreamsGroup, '关')
+    await pickIn(dreamsButton, '关')
     expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN)
     expect(document.body).not.toHaveTextContent(FAILED)
     expect(dreamsButton()).toHaveTextContent('关')
@@ -570,27 +607,27 @@ describe('记忆梦境菜单：保存时连接断了、结果不明（真网关�
 
   it('梦境开关没存上：仍写中性说法，按钮显示重读后的开', async () => {
     await openReal()
-    await pickIn(dreamsGroup, '关')
+    await pickIn(dreamsButton, '关')
     expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN)
     expect(document.body).not.toHaveTextContent(FAILED)
     expect(dreamsButton()).toHaveTextContent('开')
   })
 
-  it('补记开关其实存好了：写中性说法；按钮显示重读后的含回看补记；命令只发一次', async () => {
+  it('补记开关其实存好了：写中性说法；回看补记的按钮显示重读后的开；命令只发一次', async () => {
     const { sent } = await openReal(setView => setView('checkups', checkups({
       scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) },
     })))
-    await pickIn(reviewGroup, '开')
+    await pickIn(reviewButton, '开')
     expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN)
     expect(document.body).not.toHaveTextContent(FAILED)
-    expect(dreamsButton()).toHaveTextContent('含回看补记')
+    expect(reviewButton()).toHaveAccessibleName('app 的回看补记：开')
     expect(sent('set-session-review')).toHaveLength(1)
   })
 
   it('英文界面写同一句中性说法', async () => {
     await openReal(() => {}, en)
     fireEvent.click(screen.getByRole('button', { name: /^Brewing Dreams for app: / }))
-    await act(async () => { fireEvent.click(within(within(menu()).getByRole('group', { name: 'Brewing Dreams' })).getByRole('menuitemradio', { name: 'Off' })) })
+    await act(async () => { fireEvent.click(within(menu()).getByRole('menuitemradio', { name: 'Off' })) })
     await act(async () => {})
     expect(screen.getByRole('status')).toHaveTextContent('The connection was interrupted. This action may have finished; the page shows the current state.')
     expect(document.body).not.toHaveTextContent("Couldn't save. Try again.")

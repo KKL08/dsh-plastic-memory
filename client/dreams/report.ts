@@ -7,7 +7,7 @@ import { checkupKey, sameScope, type CheckupView, type DreamsOverview, type Drea
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
-import type { PageScope } from '../nav.ts'
+import { isInScope, type PageScope } from '../nav.ts'
 
 export type ReadyReport = Extract<DreamsReport, { status: 'ready' }>
 export type ReviewItem = NonNullable<DreamsRunReport['review']>['items'][number]
@@ -83,6 +83,11 @@ export function dreamsSetting(view: CheckupView | undefined, scope: PageScope): 
     review: scope.kind === 'workspace' ? dreams.sessionReview : undefined,
     run: dreams.run, hasReviewTail: dreams.hasReviewTail === true,
   }
+}
+
+/** 页面范围里有没有开着记忆梦境的（「全部」：任一范围开着）。读不到开关的不算开着。 */
+export function isDreamsOnIn(view: CheckupView | undefined, scope: PageScope): boolean {
+  return (view?.scopes ?? []).some(s => isInScope([s.scope], scope) && s.dreams?.enabled === true)
 }
 
 /** 本周用量到了上限（上限 0 为不限）。 */

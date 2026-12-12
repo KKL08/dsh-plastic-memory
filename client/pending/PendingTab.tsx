@@ -12,9 +12,10 @@
  * 「建议关注」此刻全是梦境稿（筛到记忆梦境，或只有梦境来源）时，列表可以批量处理稿。
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
-import { dreamDraftKey, PENDING_LEVELS, pendingItemKey, pendingItemScopes, type CheckupView, type HealthView, type PendingItem, type PendingLevel, type PendingSource } from '../../src/gui/contract.ts'
+import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, type CheckupView, type HealthView, type PendingItem, type PendingLevel, type PendingSource } from '../../src/gui/contract.ts'
 import { readSeen, useNewItems, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
+import { isDreamsOnIn } from '../dreams/report.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatDay, formatNumber, useT } from '../i18n.tsx'
 import { useFlashTarget } from '../library/shared.tsx'
@@ -174,9 +175,18 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
           canPickDrafts={source === 'dreams' || (!hasBothSources && sourceCount.dreams > 0)}
         />
       </div>
+      {isDreamsOnIn(checkups, scope)
+        ? (
+          <p className="pm-pending-dreams-line">
+            {t('pending.dreamsLine')}
+            <button type="button" className="pm-link" onClick={() => { nav.update({ view: 'dreams', section: 'runs' }) }}>{t('pending.dreamsLine.link')}</button>
+          </p>
+        )
+        : null}
     </>
   )
 }
+
 
 /** 来源筛选的三个值：全部，或只看一种来源。 */
 type SourceFilter = 'all' | PendingSource
@@ -227,7 +237,7 @@ function useNewItemJump(
 }
 
 /**
- * 导航目标带 decisionId 或一份稿（draft）时定位那一张卡（按条目键认）：它滚入视野、闪一次并接住焦点；同时给的 memoryId、level、newItem 都让位。
+ * 导航目标带 decisionId 时定位那一张卡（按条目键认）：它滚入视野、闪一次并接住焦点；同时给的 memoryId、level、newItem 都让位。
  * 视图里还没有这张卡就先停在处理视图顶部、不算定位过，等视图带来再闪；按目标对象认「一次」。isTargeted：这次导航要定位某一张卡。
  */
 function useDecisionJump(
@@ -263,9 +273,8 @@ function useDecisionJump(
   }
 }
 
-/** 导航目标要定位的那一张卡的条目键：一份梦境稿按稿的键（先认它），账本条目按 decision 键；都没给时为 undefined。 */
+/** 导航目标要定位的那一张卡的条目键（账本条目按 decision 键）；没给时为 undefined。 */
 function cardKeyOf(target: NavTarget): string | undefined {
-  if (target.draft !== undefined) return dreamDraftKey(target.draft)
   return target.decisionId === undefined ? undefined : `decision:${target.decisionId}`
 }
 
@@ -332,7 +341,7 @@ function lastScanAt(scopes: HealthView['layers'], entries: CheckupView['scopes']
 
 /**
  * 三组都空。体检开关取健康视图（和体检页同一来源），视图还没到时按开着处理、不写上次体检。
- * 不放体检按钮：体检入口在标题行。
+ * 不放体检按钮：体检入口在体检页。
  */
 function PendingEmpty({ isOff, lastCheckupAt, partial, now }: {
   isOff: boolean
@@ -393,6 +402,9 @@ export const pendingCss = `
 .pm-finding-label { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-advice-text .pm-link { margin-left: 8px; font-size: 12px; }
 .pm-pending-group-count { font-weight: 400; color: var(--pm-text-2); }
+/* 开着记忆梦境时最底下那一行：梦境自己处理掉的事去运行记录看 */
+.pm-pending-dreams-line { margin: 16px 0 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-pending-dreams-line .pm-link { margin-left: 4px; font-size: 12px; }
 /* 来源筛选：三档上方一行，左边「来源」小字，右边小号分段；件数次文字色、常规字重（选中格的字加粗，件数不跟着） */
 .pm-pending-sources { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-pending-sources-count { font-weight: 400; color: var(--pm-text-2); }

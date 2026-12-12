@@ -72,16 +72,6 @@ describe('待处理：来源筛选', () => {
     expect(adviceHead()).toHaveTextContent('建议关注 1')
   })
 
-  it('从别处跳进来定位一份稿（如运行记录「有 N 份稿」）时回到「全部」，要定位的卡不会被筛掉', () => {
-    const nav = createNavStore()
-    setup([secret, create], {}, nav)
-    fireEvent.click(tab('记忆体检 1'))
-    expect(screen.queryByRole('heading', { level: 3, name: CREATE })).toBeNull()
-    act(() => { nav.update({ view: 'todo', draft: create.ref }) })
-    expect(tab('全部 2')).toHaveAttribute('aria-selected', 'true')
-    expect(cardOfTitle(CREATE)).toBeInTheDocument()
-  })
-
   it('筛着「记忆梦境」时从别处跳到「严重」一档：回到「全部」，焦点落在严重的档名上', () => {
     const nav = createNavStore()
     setup([secret, create], {}, nav)

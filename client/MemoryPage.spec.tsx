@@ -311,7 +311,7 @@ describe('视图切换与按范围筛选', () => {
     await waitFor(() => { expect(reports()).toBe(3) })
   })
 
-  it('blog 的记忆梦境一直在跑，在 app 点立即运行、排队中：切到全局，按钮「立即运行」能点、没有排队说明；切回 app 仍「排队中…」、状态块仍是排队说明；只发了一次 run-dreams', async () => {
+  it('blog 的记忆梦境一直在跑，在 app 点立即运行、排队中：切到全局，按钮「立即运行」能点、没有排队说明；切回 app 仍「排队中…」、概览卡小字仍是排队说明；只发了一次 run-dreams', async () => {
     const dreamsView = checkups({ scopes: { '/w/blog': scopeDreams(BLOG, { run: { state: 'running', at: NOW - 60_000, entryId: 'pd_blog' } }) } })
     const held = new Promise<MemoryCommandResult>(() => {})
     const gateway = createFakeGateway({
@@ -319,7 +319,7 @@ describe('视图切换与按范围筛选', () => {
       respond: c => c.cmd === 'run-dreams' ? held : c.cmd === 'dreams-report' ? reportResult([]) : respondTopics(c),
     })
     open({ view: 'dreams', scope: APP }, gateway)
-    const dreamsStatus = () => screen.getByRole('region', { name: '记忆梦境状况' }).querySelector('p')!
+    const dreamsStatus = () => document.querySelector('.pm-summary-foot p')!
     const QUEUED = '排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。'
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')

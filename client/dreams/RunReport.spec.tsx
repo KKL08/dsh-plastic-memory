@@ -5,7 +5,7 @@ import { GUI_VIEW_VERSION, RETENTION_MS, type DreamsRunReport, type MemoryComman
 import type { UndoBlock } from '../command/protocol.ts'
 import { formatCalendarDay, createTranslator } from '../i18n.tsx'
 import { zh } from '../locales.ts'
-import { APP, GLOBAL, NOW, checkups, draftItem, drillOf, proposal, renderDreams, reportResult, reviewOf, run, scopeDreams } from './test-fixtures.tsx'
+import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, drillOf, overview, proposal, renderDreams, reportResult, reviewOf, run, scopeDreams } from './test-fixtures.tsx'
 
 const block = () => screen.getByRole('region', { name: '运行记录' })
 const runs = () => within(block()).getAllByRole('listitem').filter(li => li.classList.contains('pm-dreams-run-item'))
@@ -41,9 +41,14 @@ describe('列表的几种状态', () => {
     expect(screen.queryByText('还没有运行记录。')).toBeNull()
   })
 
-  it('功能关着但有记录：照列，上方说已关', async () => {
-    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false, isOwn: true }) } }), report: reportResult([run()]) })
+  it('「全部」里没有一个范围开着但有记录：照列，上方说已关；有范围开着时不说（单个范围关着时梦境页只出开启卡，不列记录）', async () => {
+    const off = { enabled: false, isOwn: false }
+    const { unmount } = renderDreams({ scope: { kind: 'all' }, view: checkups({ dreams: overview({ defaultEnabled: false }), scopes: { global: scopeDreams(GLOBAL, off), '/w/app': scopeDreams(APP, off), '/w/blog': scopeDreams(BLOG, off) } }), report: reportResult([run()]) })
     expect(await screen.findByText('记忆梦境已关，下面是以前的记录。')).toBeInTheDocument()
+    unmount()
+    renderDreams({ scope: { kind: 'all' }, view: checkups({ dreams: overview({ defaultEnabled: false }), scopes: { '/w/app': scopeDreams(APP, { enabled: true, isOwn: true }) } }), report: reportResult([run()]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(screen.queryByText('记忆梦境已关，下面是以前的记录。')).toBeNull()
   })
 
   it('最近一次展开、其余收起；超过 5 次的收进「展开更早的」', async () => {
@@ -500,9 +505,14 @@ describe('撤销入口', () => {
         respond: c => c.cmd === 'undo' ? blockedOn('op8') : undefined,
       })
       await waitFor(() => { expect(runs()).toHaveLength(2) })
+      // 「撤销这次全部」在展开后的末尾：先展开这次
+      fireEvent.click(head(runs()[1]!))
       fireEvent.click(within(runs()[1]!).getByRole('button', { name: '撤销这次全部' }))
       fireEvent.click(within(screen.getByRole('group', { name: /撤销这次运行的全部改动/ })).getByRole('button', { name: '撤销' }))
       const note = await within(runs()[1]!).findByRole('alert')
+      // 收起后再点名称：重新展开
+      fireEvent.click(head(runs()[1]!))
+      expect(head(runs()[1]!)).toHaveAttribute('aria-expanded', 'false')
       fireEvent.click(within(note).getByRole('button', { name: '提交信息' }))
       expect(head(runs()[1]!)).toHaveAttribute('aria-expanded', 'true')
       const target = within(runs()[1]!).getAllByRole('listitem').find(li => li.textContent?.includes(text))!
@@ -916,7 +926,7 @@ describe('按记忆列的改动清单', () => {
     await waitFor(() => { expect(runs()[0]).toHaveTextContent('整理了 4 处主题') })
   })
 
-  it('有稿时写「有 N 份稿等你看」，点了跳到待处理、定位到待处理里这次运行排在第一的那份稿（按待处理视图的先后，别的运行的稿不算）', async () => {
+  it('有稿时写「有 N 份稿等你看」，点了留在梦境页，展开本页「需要你决策的事」的「建议关注」', async () => {
     const draft = (decisionId: string, itemId: string, source: 'review' | 'drill'): PendingItem => ({
       kind: 'dreams-draft', level: 'advice', ref: { decisionId, itemId, source }, draftKind: source === 'review' ? 'create' : 'refine',
       runAt: NOW, scopes: [APP], content: '稿', excerpts: [],
@@ -925,13 +935,18 @@ describe('按记忆列的改动清单', () => {
       version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {},
       items: [draft('pd_other', 'i9', 'review'), draft('pd_run1', 'i1', 'review'), draft('pd_run1', 'pd_run1:drill:1', 'drill')],
     }
-    // 报告里按名字排推断补充在前（「a 包管理」），定位仍按待处理视图的先后
     const { nav } = renderDreams({
       report: reportResult([run({ names: { ...names, m1: 'a 包管理' }, review: reviewOf([draftItem()]), drill: drillOf({ proposals: [proposal()] }) })]),
       init: { views: { pending } },
     })
+    const advice = () => screen.getByRole('button', { name: /^建议关注/ })
+    expect(advice()).toHaveAttribute('aria-expanded', 'false')
+    const before = nav.get()
     fireEvent.click(await within(block()).findByRole('button', { name: '有 2 份稿等你看' }))
-    expect(nav.get()).toMatchObject({ view: 'todo', draft: { decisionId: 'pd_run1', itemId: 'i1', source: 'review' } })
+    // 不导航：不跳到待处理、不带定位
+    expect(nav.get()).toBe(before)
+    expect(advice()).toHaveAttribute('aria-expanded', 'true')
+    expect(advice()).toHaveFocus()
   })
 
   it('整批撤销过的运行：不写稿等你看', async () => {
@@ -1096,6 +1111,13 @@ describe('按记忆列的改动清单', () => {
     renderDreams({ report: reportResult(Array.from({ length: 6 }, (_, i) => run({ entryId: `pd_${i}`, at: NOW - i * 60_000, changes: [change({ op: `op${i}` })], names }))) })
     fireEvent.click(await within(block()).findByRole('button', { name: '展开更早的 1 次' }))
     expect(runs()[5]).toHaveFocus()
+  })
+
+  it('每一次的标题行是共用的分档行（列表里的一行，带同一个展开箭头）', async () => {
+    renderDreams({ report: reportResult([run({ names, changes: [change()] })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(head(runs()[0]!)).toHaveClass('pm-disclosure--inline')
+    expect(head(runs()[0]!).querySelector('.pm-disclosure-chevron')).not.toBeNull()
   })
 
   it('展开控件带 aria-controls，指向展开后的那一块', async () => {
@@ -1308,11 +1330,12 @@ describe('运行中跳过的', () => {
   /** 折叠展开后的各项（按折叠按钮的 aria-controls 找）。 */
   const rowsOf = (fold: HTMLElement) => [...document.getElementById(fold.getAttribute('aria-controls')!)!.querySelectorAll('li')].map(el => el.textContent)
 
-  it('只有一种原因：概要下面一句写处数和原因，不折叠', async () => {
+  it('只有一种原因：展开后第一句写处数和原因（概要在标题行），不折叠', async () => {
     renderDreams({ report: latest({ total: 2, counts: [{ step: 'session-review', reason: 'unknown-type', n: 2 }] }) })
     const note = await within(block()).findByText(ONE_ZH)
     expect(note).toHaveClass('pm-dreams-note')
-    expect(note.previousElementSibling).toHaveTextContent('改了 1 条记忆')
+    expect(note.previousElementSibling).toBeNull()
+    expect(head(runs()[0]!)).toHaveTextContent('改了 1 条记忆')
     expect(within(runs()[0]!).queryByRole('button', { name: /运行中跳过了/ })).toBeNull()
   })
 

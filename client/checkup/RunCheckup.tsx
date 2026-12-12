@@ -25,6 +25,16 @@ function organizingHint(scope: PageScope, t: Translate): string {
   return scope.kind === 'workspace' ? t('checkup.run.busy.organize.workspace', { name: baseName(scope.workspacePath) }) : t('checkup.run.busy.organize.global')
 }
 
+/** 手动按钮「立即体检」「立即运行」前的图标：平时是一段脉搏线，进行中换成转圈。 */
+export function RunIcon({ isBusy }: { isBusy: boolean }) {
+  if (isBusy) return <span className="pm-run-spinner" aria-hidden="true" />
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 12h4l2.5-6 5 12 2.5-6h4" />
+    </svg>
+  )
+}
+
 /**
  * 「立即体检」：查这个范围，进行中显示「体检中…」并禁用（来源见 runs.ts），悬停写会查谁、记忆越多 token 越多。
  * 范围里还没有活跃记忆时不发命令，在按钮处弹出一句说明（弹层的关法和焦点回位同自动体检菜单）；按钮不置灰。
@@ -81,13 +91,7 @@ export function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { s
         aria-controls={isNoteOpen ? noteId : undefined}
         onClick={onClick}
       >
-        {busy === undefined
-          ? (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 12h4l2.5-6 5 12 2.5-6h4" />
-            </svg>
-          )
-          : <span className="pm-run-spinner" aria-hidden="true" />}
+        <RunIcon isBusy={busy !== undefined} />
         {busy === undefined ? t('checkup.run') : isOrganizing ? t('checkup.running.organize') : isDreams ? t('checkup.running.dreams') : t('checkup.running')}
       </Button>
       {isNoteOpen

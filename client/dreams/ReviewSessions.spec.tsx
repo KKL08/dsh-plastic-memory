@@ -1,4 +1,4 @@
-// 回看补记读哪些会话：从梦境菜单「回看补记」一节打开的弹层；清单的各种状态、勾选标「不回看」。
+// 回看补记读哪些会话：从梦境设置「选择读哪些会话」那一行打开的弹层；清单的各种状态、勾选标「不回看」。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult, ReviewSessions } from '../../src/gui/contract.ts'
@@ -11,11 +11,11 @@ import { ReviewSessions as ReviewSessionsDialog } from './ReviewSessions.tsx'
 import { APP, checkups, renderDreams, scopeDreams } from './test-fixtures.tsx'
 
 const block = () => screen.getByRole('dialog', { name: '回看补记读哪些会话' })
-const menuTrigger = () => screen.getByRole('button', { name: /的记忆梦境：/ })
-/** 打开梦境菜单，点「选择读哪些会话」。 */
+/** 梦境设置里「选择读哪些会话」那一行。 */
+const opener = () => screen.getByRole('button', { name: '选择读哪些会话' })
+/** 点梦境设置里「选择读哪些会话」那一行。 */
 const openDialog = () => {
-  fireEvent.click(menuTrigger())
-  fireEvent.click(screen.getByRole('menuitem', { name: '选择读哪些会话' }))
+  fireEvent.click(opener())
 }
 
 const listed = (sessions: ReviewSessions['sessions'], state: ReviewSessions['state'] = 'ok'): MemoryCommandResult =>
@@ -33,12 +33,11 @@ function open(respond: (c: MemoryCommand) => MemoryCommandResult | Promise<Memor
 }
 
 describe('清单', () => {
-  it('视图正文里没有这一块；菜单里点开弹层：写总数和不回看数、说明、全选行和每个会话一行，没有标题的写未命名加 id 前 8 位', async () => {
+  it('视图正文里没有这一块；点设置里那一行打开弹层：写总数和不回看数、说明、全选行和每个会话一行，没有标题的写未命名加 id 前 8 位', async () => {
     const { commands } = open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
     expect(screen.queryByText(/回看补记读哪些会话/)).toBeNull()
     expect(commands().filter(c => c.cmd === 'list-review-sessions')).toHaveLength(0)
     openDialog()
-    expect(menuTrigger()).toHaveAttribute('aria-expanded', 'false')
     expect(await within(block()).findByText('3 个会话，1 个不回看')).toBeInTheDocument()
     expect(block()).toHaveTextContent('勾上的会话，回看补记不读，梦境补上缺的内容、补回历史版本时也不读')
     expect(within(block()).getByRole('checkbox', { name: '不回看「发版」' })).toBeChecked()
@@ -102,24 +101,22 @@ describe('清单', () => {
     expect(await within(block()).findByText(/这些会话还会从对话原文记录库里删掉（原话检索搜不到）。取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的会话日志会重新收进来/)).toBeInTheDocument()
   })
 
-  it('全局和「全部记忆总览」的菜单里没有「选择读哪些会话」，正文也不写', async () => {
+  it('全局和「全部记忆总览」的梦境设置里没有「选择读哪些会话」，正文也不写', async () => {
     const { unmount } = renderDreams({ scope: { kind: 'global' } })
-    fireEvent.click(menuTrigger())
-    expect(screen.queryByRole('menuitem', { name: '选择读哪些会话' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '选择读哪些会话' })).toBeNull()
     unmount()
     renderDreams({ scope: { kind: 'all' } })
-    fireEvent.click(screen.getByRole('button', { name: /记忆梦境的默认设置：/ }))
-    expect(screen.queryByRole('menuitem', { name: '选择读哪些会话' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '选择读哪些会话' })).toBeNull()
     expect(screen.queryByText(/回看补记读哪些会话/)).toBeNull()
   })
 
-  it('「完成」、Esc 关掉弹层，焦点回到菜单按钮；再打开重取清单', async () => {
+  it('「完成」、Esc 关掉弹层，焦点回到打开它的那一行；再打开重取清单', async () => {
     const { commands } = open(c => (c.cmd === 'list-review-sessions' ? listed(SESSIONS) : undefined))
     openDialog()
     await within(block()).findByText('3 个会话，1 个不回看')
     fireEvent.click(within(block()).getByRole('button', { name: '完成' }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(menuTrigger()).toHaveFocus()
+    expect(opener()).toHaveFocus()
     openDialog()
     await within(block()).findByText('3 个会话，1 个不回看')
     fireEvent.keyDown(document, { key: 'Escape' })
