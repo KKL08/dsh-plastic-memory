@@ -164,21 +164,21 @@ describe('概览卡：开了记忆梦境的范围', () => {
     expect(dreamsLine()).toHaveTextContent(/^记忆梦境超过 21 天没再查成，可以手动体检一次$/)
   })
 
-  it('下次体检写由记忆梦境代替，不写到期、下次时间和自动体检失败；上次体检是手动的写明手动', () => {
+  it('下次体检写由记忆梦境代替，不写到期、下次时间和自动体检失败；上次检查是手动体检的写明手动', () => {
     const failure = { count: 1, retryAt: NOW + 2 * 3_600_000, isRetryLimitReached: false, cause: { kind: 'model-error' as const } }
     openWith({ lastCheckupBy: 'manual', isDue: true, nextCheckupAt: NOW + DAY, failure, modelUnavailable: { kind: 'no-default-model' } })
-    expect(stats()).toMatchObject({ 上次体检: '10 月 16 日 · 手动', 下次体检: '由记忆梦境代替' })
+    expect(stats()).toMatchObject({ 上次检查: '10 月 16 日 · 手动', 下次体检: '由记忆梦境代替' })
     expect(card()).not.toHaveTextContent(/自动体检/)
   })
 
   it.each([['已到期', { isDue: true }], ['没到期、有下次时间', { isDue: false, nextCheckupAt: NOW + DAY }]] as const)('频率照旧、%s：下次体检仍写由记忆梦境代替', (_label, extra) => {
     openWith({ lastCheckupBy: 'manual', frequency: 1, isOwn: true, ...extra })
-    expect(stats()).toMatchObject({ 上次体检: '10 月 16 日 · 手动', 下次体检: '由记忆梦境代替' })
+    expect(stats()).toMatchObject({ 上次检查: '10 月 16 日 · 手动', 下次体检: '由记忆梦境代替' })
   })
 
-  it.each([['自动体检', { lastCheckupBy: 'auto' }, '10 月 16 日 · 自动'], ['对话里 agent 发起的体检', { lastCheckupBy: 'agent' }, '10 月 16 日'], ['看不出是谁发起的', {}, '10 月 16 日']] as const)('上次是%s：上次体检不说手动', (_label, extra, last) => {
+  it.each([['自动体检', { lastCheckupBy: 'auto' }, '10 月 16 日 · 自动'], ['对话里 agent 发起的体检', { lastCheckupBy: 'agent' }, '10 月 16 日'], ['看不出是谁发起的', {}, '10 月 16 日']] as const)('上次是%s：上次检查不说手动', (_label, extra, last) => {
     openWith(extra)
-    expect(stats()['上次体检']).toBe(last)
+    expect(stats()['上次检查']).toBe(last)
   })
 
   it.each([1e20, -1])('上次查成的时间超出日期能表示的范围（%s）：经视图读端读出后不出错，写不带日期的那句', (at) => {

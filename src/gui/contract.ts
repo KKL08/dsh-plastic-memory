@@ -709,6 +709,11 @@ export const healthScopeSchema = z.object({
    */
   lastCheckupAt: z.number().nullable(),
   /**
+   * 上次体检后有几条新增或改动：本作用域自己在用的记忆里更新时间晚于 lastCheckupAt 的条数（新建的也算；手改文件不动更新时间，数不出来）。
+   * 从没体检过、旧进程写的视图没有。
+   */
+  changedSinceCheckup: z.number().int().nonnegative().optional(),
+  /**
    * 本作用域被用户忽略、没有计分的建议（issues 里已不含它们），按问题类型、再按第一条记忆名排；条数即长度。
    * memories 是涉及的记忆（内容重复两条，按 id 排序），名称与摘要已遮盖密钥；取消忽略按 type + 这些 id 发 unignore-advice。
    */

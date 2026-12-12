@@ -1,15 +1,16 @@
 /**
  * 记忆页的「记忆体检」页签，从上到下：
  * 1. 概览卡：一句结论（查了 N 条记忆、M 件需要你决策；从没体检过写「还没体检过」；覆盖没全或待处理读不全时不说「没有要你决定的事」），
- *    下面是结果行（进行中、完成、失败，见 ResultLines.tsx）；右上「立即体检」和「⋯」（全部重查）；三项状态：上次体检、下次体检、上次用量；
- *    状态下面依次是梦境检查状态、覆盖没全、待处理读不全的说明。
- * 2. 需要你决策的事：只列体检来源（DecisionBlock）；点开任一档也算看过结果行。
- * 3. 健康分明细：分数和「共扣 N 分」，点开列扣分来源；有密钥写「暂不打分 · 密钥处理后恢复」。
+ *    标题下没开梦境时写「上次体检后有 N 条新增或改动」（0 不写），再下面是结果行（进行中、完成、失败，见 ResultLines.tsx）；
+ *    右上「立即体检」和「⋯」（全部重查）；三项状态：上次体检（开了梦境叫上次检查）、下次体检、上次用量；
+ *    状态下面依次是梦境检查状态、覆盖没全、待处理读不全的说明。项目没有记忆时只写一句，不出状态和说明。
+ * 2. 需要你决策的事：只列体检来源（DecisionBlock）；点开任一档也算看过结果行。项目没有记忆时只在有体检交来的事时出。
+ * 3. 健康分明细（项目没有记忆时不出）：分数和「共扣 N 分」，点开列扣分来源；有密钥写「暂不打分 · 密钥处理后恢复」。
  * 4. 体检设置：「自动体检」一行；开了记忆梦境的范围是不能改的「无」，下面一句说明，接上关掉梦境后按什么频率查。
  * 选「全部」时排三块（概览卡写合计和「立即体检会逐个检查…」，状态是最近一次检查、默认频率、单独设置的），不出健康分明细。
  * 体检在配置文件里关闭时只出一张写明关闭的概览卡。
  */
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import {
   checkupKey, isCoverageClear, sameScope,
   type CheckupView, type HealthView, type PendingView,
@@ -24,7 +25,7 @@ import { Module } from '../ui/Module.tsx'
 import { latestStat, SummaryCard, type SummaryStat } from '../ui/SummaryCard.tsx'
 import { AutoCheckup, effectiveFrequency } from './AutoCheckup.tsx'
 import { coverageParts, partialOf } from './coverage.ts'
-import { isDreamsScope } from './dreams-duty.ts'
+import { isDreamsScope, isScopeEmpty } from './dreams-duty.ts'
 import { frequencyText, offDefaultSummary } from './frequency.ts'
 import { dreamsStatus, joined, ResultRow } from './ResultLines.tsx'
 import { FullRecheck, RunCheckup } from './RunCheckup.tsx'
@@ -63,7 +64,7 @@ function formatPoints(points: number): string {
 /** 待处理视图的状态：complete = 就绪且读全；incomplete = 就绪但待决账本没读全；unready = 还没就绪。后两种都不下「没有要你决定的事」的结论。 */
 type PendingReadiness = 'complete' | 'incomplete' | 'unready'
 
-export function CheckupPage({ scope, nav, session, runs, seen, health, checkups, pending, isGovernanceEnabled, projectCount, checkupProjectCount, isEmpty }: {
+export function CheckupPage({ scope, nav, session, runs, seen, health, checkups, pending, isGovernanceEnabled, projectCount, checkupProjectCount }: {
   scope: PageScope
   nav: NavStore
   session: BorrowedSession
@@ -78,24 +79,32 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
   projectCount: number
   /** 「全部」体检实际会查的项目数。 */
   checkupProjectCount: number
-  /** 范围里没有活跃记忆（点「立即体检」只弹说明）；undefined = 还没读到，先不画「⋯」。 */
-  isEmpty: boolean | undefined
 }) {
   const t = useT()
   const now = Date.now()
+  // M：这个范围里来源是体检的三档合计
+  const decisions = pending === undefined ? 0 : itemsFrom(pending.items, 'checkup', scope).length
+  /** 没有记忆的项目里「需要你决策的事」出过的范围：最后一件处理完后留着这一块，结果行和撤销不跟着消失。 */
+  const [decisionsShownIn, setDecisionsShownIn] = useState<string>()
+  const key = checkupKey(scope)
+  const hasDecisions = decisions > 0
+  useEffect(() => { if (hasDecisions) setDecisionsShownIn(key) }, [hasDecisions, key])
   if (!isGovernanceEnabled) {
     return <div className="pm-subpage"><SummaryCard title={t('settings.governanceOff')} /></div>
   }
   const readiness: PendingReadiness = pending === undefined ? 'unready' : pending.isIncomplete === true ? 'incomplete' : 'complete'
-  // M：这个范围里来源是体检的三档合计
-  const decisions = pending === undefined ? 0 : itemsFrom(pending.items, 'checkup', scope).length
   const layers = health?.layers.filter(l => isInScope([l.layer], scope)) ?? []
   const scopeHealth = scope.kind === 'all' ? undefined : layers[0]
   const entry = scope.kind === 'all' ? undefined : checkups?.scopes.find(s => sameScope(s.scope, scope))
+  // 这个项目没有记忆：概览卡只写一句，不出状态和健康分明细；有体检交来的事时「需要你决策的事」照常出
+  // 同体检的口径（坏文件、列不出的目录也算有）：没有记忆时点「立即体检」只弹说明；体检视图还没读到时先不画「⋯」
+  const isEmpty = isScopeEmpty(checkups, scope)
+  const isNoMemories = isEmpty === true
+  const hasDecisionBlock = !isNoMemories || hasDecisions || decisionsShownIn === key
   const result = <ResultRow scope={scope} nav={nav} runs={runs} seen={seen} checkups={checkups} now={now} />
   const actions = (
     <>
-      <RunCheckup scope={scope} runs={runs} checkups={checkups} projectCount={checkupProjectCount} isEmpty={isEmpty === true} />
+      <RunCheckup scope={scope} runs={runs} checkups={checkups} projectCount={checkupProjectCount} isEmpty={isNoMemories} />
       {isEmpty !== false || runs.busyScope(scope) !== undefined ? null : <FullRecheck scope={scope} runs={runs} />}
     </>
   )
@@ -128,6 +137,8 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
         foot={incomplete}
       />
     )
+  } else if (isNoMemories) {
+    summary = <SummaryCard title={t('checkup.run.empty.workspace')} lines={result} actions={actions} />
   } else {
     const n = scopeHealth?.totalMemories
     const lastAt = entry?.lastCheckupAt ?? scopeHealth?.lastCheckupAt ?? null
@@ -140,16 +151,24 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
           : t(`checkup.page.title.${isClaimable ? 'clear' : 'bare'}${one}` as LocaleKey, { n: formatNumber(n) })
     const dreams = entry === undefined ? undefined : dreamsStatus(entry, now, t)
     const coverage = scopeHealth?.coverage
+    // 没开梦境：上次体检后的新增和改动（随记忆改动更新），覆盖行里停在体检那一刻的「改过还没重查」就不再写；梦境每次运行自己会写记忆，不写这个数
+    const isDreams = isDreamsScope(entry?.checkupDuty)
+    const changed = isDreams || isNever ? undefined : scopeHealth?.changedSinceCheckup
     summary = (
       <SummaryCard
         title={title}
-        lines={result}
+        lines={(
+          <>
+            {changed === undefined || changed === 0 ? null : <p className="pm-summary-sub pm-summary-changed">{t('checkup.page.changed', { n: formatNumber(changed) })}</p>}
+            {result}
+          </>
+        )}
         actions={actions}
         stats={scopeStats(entry, lastAt, now, t)}
         foot={dreams === undefined && isCoverageClear(coverage) && incomplete === null ? null : (
           <>
             {dreams === undefined ? null : <p className="pm-summary-note">{dreams}</p>}
-            {isCoverageClear(coverage) ? null : <p className="pm-summary-note">{joined(coverageParts(coverage!, now, t))}</p>}
+            {isCoverageClear(coverage) ? null : <p className="pm-summary-note">{joined(coverageParts(coverage!, now, t, { withoutChanged: !isDreams }))}</p>}
             {incomplete}
           </>
         )}
@@ -160,7 +179,7 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
   return (
     <div className="pm-subpage">
       {summary}
-      <DecisionBlock
+      {!hasDecisionBlock ? null : <DecisionBlock
         nav={nav}
         session={session}
         scope={scope}
@@ -173,8 +192,8 @@ export function CheckupPage({ scope, nav, session, runs, seen, health, checkups,
           if (checkups === undefined || runs.busyScope(scope) !== undefined) return
           markSeen(checkups, unseenResults(scope, seen, checkups))
         }}
-      />
-      {scope.kind === 'all' || scopeHealth === undefined ? null : <HealthDetail scopeHealth={scopeHealth} entry={entry} />}
+      />}
+      {scope.kind === 'all' || scopeHealth === undefined || isNoMemories ? null : <HealthDetail scopeHealth={scopeHealth} entry={entry} />}
       <Module
         title={t('checkup.settings.title')}
         foot={checkups === undefined ? undefined
@@ -215,15 +234,21 @@ function dreamsNote(scope: Exclude<PageScope, { kind: 'all' }>, view: CheckupVie
   })
 }
 
-/** 单个范围的三项状态：上次体检（手动、自动）、下次体检、上次用量。 */
+/**
+ * 单个范围的三项状态：上次体检（手动、自动）、下次体检、上次用量。开了记忆梦境的项目第一格叫「上次检查」：
+ * 梦境里的体检一步不写体检完成记录，取上次体检和梦境体检一步上次查成的时刻里较新的一个，取自梦境的标「记忆梦境」。
+ */
 function scopeStats(entry: ScopeEntry | undefined, lastAt: number | null, now: number, t: Translate): SummaryStat[] {
   const none = t('checkup.page.none')
-  const last = lastAt === null ? t('checkup.page.never')
-    : entry?.lastCheckupBy === 'manual' ? t('checkup.page.last.manual', { date: formatDay(lastAt, now, t) })
-      : entry?.lastCheckupBy === 'auto' ? t('checkup.page.last.auto', { date: formatDay(lastAt, now, t) })
-        : formatDay(lastAt, now, t)
+  const isDreams = isDreamsScope(entry?.checkupDuty)
+  const dreamsAt = isDreams ? entry?.dreamsCheckedAt : undefined
+  const last = dreamsAt !== undefined && (lastAt === null || dreamsAt > lastAt) ? t('checkup.page.last.dreams', { date: formatDay(dreamsAt, now, t) })
+    : lastAt === null ? t('checkup.page.never')
+      : entry?.lastCheckupBy === 'manual' ? t('checkup.page.last.manual', { date: formatDay(lastAt, now, t) })
+        : entry?.lastCheckupBy === 'auto' ? t('checkup.page.last.auto', { date: formatDay(lastAt, now, t) })
+          : formatDay(lastAt, now, t)
   // 开了梦境的写由梦境代替；职责看不出的、没做完、模型用不了时不写下次（结果行说什么时候再试）
-  const next = isDreamsScope(entry?.checkupDuty) ? t('checkup.page.next.dreams')
+  const next = isDreams ? t('checkup.page.next.dreams')
     : entry === undefined || entry.checkupDuty !== 'full' ? none
       : entry.frequency === 'manual' ? frequencyText('manual', t)
         : entry.failure !== null || entry.modelUnavailable !== null ? none
@@ -231,7 +256,7 @@ function scopeStats(entry: ScopeEntry | undefined, lastAt: number | null, now: n
             : entry.nextCheckupAt !== null ? t('checkup.page.next.at', { time: formatDayTime(entry.nextCheckupAt, now, t) }) : none
   const usage = entry?.lastResult?.usageTokens
   return [
-    { label: t('checkup.page.stat.last'), value: last },
+    { label: t(isDreams ? 'checkup.page.stat.lastCheck' : 'checkup.page.stat.last'), value: last },
     { label: t('checkup.page.stat.next'), value: next },
     { label: t('checkup.page.stat.usage'), value: usage === undefined ? none : t('checkup.page.usage', { n: formatNumber(usage) }) },
   ]

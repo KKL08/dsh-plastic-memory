@@ -536,4 +536,16 @@ describe('记忆目录列不出的项目', () => {
       await chmod(dir, 0o700)
     }
   })
+  it('体检视图：标记读得到、记忆目录列不出的项目照样列出、算可体检（同体检的口径，列不出不当成没有记忆）', async () => {
+    const e = env()
+    await e.store.put(record({ id: 'mem_p', scope: 'workspace', workspacePath: PROJECT, lastConfirmedAt: NOW }))
+    // 只留执行权限：标记文件按名字读得到，目录里有什么列不出来
+    const dir = join(root, workspaceDirName(PROJECT))
+    await chmod(dir, 0o111)
+    try {
+      expect(await e.viewOf(PROJ)).toMatchObject({ scope: PROJ, isCheckable: true })
+    } finally {
+      await chmod(dir, 0o700)
+    }
+  })
 })

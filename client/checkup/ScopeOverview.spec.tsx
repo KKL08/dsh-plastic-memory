@@ -159,6 +159,21 @@ describe('概况：健康分', () => {
     expect(cellBody('健康分')).toHaveTextContent(/^70–95 分$/)
   })
 
+  it('这个项目没有记忆（体检不查它）：写「暂无记忆」，不画分数圆点', () => {
+    const base = health()
+    open(APP, { views: {
+      health: { ...base, layers: base.layers.filter(l => l.layer.kind === 'global' || l.layer.workspacePath !== '/w/app') },
+      checkups: checkups({ scopes: { '/w/app': { isCheckable: false, lastCheckupAt: null } } }),
+    } })
+    expect(cellBody('健康分')).toHaveTextContent(/^暂无记忆$/)
+    expect(markersIn(cellBody('健康分'))).toEqual([])
+  })
+
+  it('当前对话的项目连目录都没有（体检视图里没有它）：同样写「暂无记忆」', () => {
+    open({ kind: 'workspace', workspacePath: '/w/new' })
+    expect(cellBody('健康分')).toHaveTextContent(/^暂无记忆$/)
+  })
+
   it('「全部」有项目不打分：红三角「1 个项目暂不打分」，其余写分数区间', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { health: health({ app: { score: null, gate: { secret: true } } }) } })
     expect(cellBody('健康分')).toHaveTextContent(/^1 个项目暂不打分\s*其余 88–95 分$/)

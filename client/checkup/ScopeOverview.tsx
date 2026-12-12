@@ -1,6 +1,6 @@
 /**
  * 记忆页顶部概况：健康分｜待处理｜治理策略三格，跟着左栏选中的范围走。
- * - 健康分：项目和全局写分档圆点、分数、评语；有密钥只写红三角「暂不打分」；从没体检过写「还没体检过」。
+ * - 健康分：项目和全局写分档圆点、分数、评语；有密钥只写红三角「暂不打分」；从没体检过写「还没体检过」；项目没有记忆写「暂无记忆」。
  *   待处理没就绪或没读全时不画表示正常的绿点、不写评语（同体检页概览卡的判断）。「全部」不打总分：有范围不打分时写红三角加
  *   「N 个项目暂不打分」（含全局写「N 个范围」，只有全局写「全局记忆」），其余写分数区间；都打了分只写区间。
  * - 待处理：三档各自的件数（两种来源都算），0 的档不写；三档都没有写「没有要你决定的事」；没读全时读到的照写、后面跟一句件数可能不全。
@@ -16,7 +16,7 @@ import { withRollingNumber } from '../ui/motion.tsx'
 import { Overview } from '../ui/Overview.tsx'
 import { StatusMarker, TIER, TIER_MARKER } from '../ui/StatusMarker.tsx'
 import { effectiveFrequency } from './AutoCheckup.tsx'
-import { isDreamsScope, isDreamsUnreadable, offDefaultScopes } from './dreams-duty.ts'
+import { isDreamsScope, isDreamsUnreadable, isScopeEmpty, offDefaultScopes } from './dreams-duty.ts'
 import { frequencyText } from './frequency.ts'
 import { SCORE_MARKER, scoreOf } from './score.ts'
 
@@ -44,7 +44,7 @@ export function ScopeOverview({ scope, health, checkups, pending }: {
     <Overview
       label={t('checkup.overview.label')}
       cells={[
-        { title: t('checkup.overview.health'), body: healthBody(scope, health, checkups, pending, t) },
+        { title: t('checkup.overview.health'), body: isScopeEmpty(checkups, scope) === true ? <Soft>{t('checkup.overview.noMemories')}</Soft> : healthBody(scope, health, checkups, pending, t) },
         { title: t('checkup.overview.pending'), body: pendingBody(pending, t) },
         { title: t('checkup.overview.strategy'), body: strategyBody(scope, health, checkups, now, t) },
       ]}

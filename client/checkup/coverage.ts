@@ -5,8 +5,11 @@
 import { isCoverageClear, uncheckedCount, type CheckupCoverage } from '../../src/gui/contract.ts'
 import { formatDay, formatNumber, type Translate } from '../i18n.tsx'
 
-/** 覆盖的那一行：共几条（项目写明含全局几条）· 这次查了几条 · 三种没查到的（为 0 的省略）· 最久一次检查 · 指令文件、没读全。 */
-export function coverageParts(c: CheckupCoverage, now: number, t: Translate): string[] {
+/**
+ * 覆盖的那一行：共几条（项目写明含全局几条）· 这次查了几条 · 三种没查到的（为 0 的省略）· 最久一次检查 · 指令文件、没读全。
+ * withoutChanged：不写「N 条改过还没重查」（体检页概览卡另有一行随时更新的「上次体检后有 N 条新增或改动」，这个数停在体检那一刻）。
+ */
+export function coverageParts(c: CheckupCoverage, now: number, t: Translate, { withoutChanged = false }: { withoutChanged?: boolean } = {}): string[] {
   const parts = [
     c.globalTotal !== undefined
       ? t(c.total === 1 ? 'checkup.status.coverage.totalGlobal.one' : 'checkup.status.coverage.totalGlobal', { n: formatNumber(c.total), global: formatNumber(c.globalTotal) })
@@ -17,7 +20,7 @@ export function coverageParts(c: CheckupCoverage, now: number, t: Translate): st
     if (c.never > 0) parts.push(t('checkup.status.coverage.unknown', { n: formatNumber(c.never) }))
   } else {
     if (c.never > 0) parts.push(t('checkup.status.coverage.never', { n: formatNumber(c.never) }))
-    if (c.changed > 0) parts.push(t('checkup.status.coverage.changed', { n: formatNumber(c.changed) }))
+    if (c.changed > 0 && !withoutChanged) parts.push(t('checkup.status.coverage.changed', { n: formatNumber(c.changed) }))
     if (c.awaiting > 0) parts.push(t('checkup.status.coverage.awaiting', { n: formatNumber(c.awaiting) }))
   }
   if (c.oldestCheckedAt !== null) parts.push(t('checkup.status.coverage.oldest', { date: formatDay(c.oldestCheckedAt, now, t) }))

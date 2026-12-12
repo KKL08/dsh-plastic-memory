@@ -270,7 +270,6 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                     isGovernanceEnabled={isGovernanceEnabled}
                     projectCount={projectCount}
                     checkupProjectCount={checkupProjectCount}
-                    isEmpty={libraryCount === undefined ? undefined : libraryCount === 0}
                   />
                 )
               // 换范围同样重挂：搜索、刚删的结果行、直达高亮不跟过来；折叠状态在 fold 里、分组方式在 grouping 里，还在

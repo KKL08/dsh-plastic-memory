@@ -2,7 +2,8 @@
  * 体检视图里各范围的职责在界面上的几个判断：体检设置、概览卡、「全部」的菜单和「单独设置的」、健康分明细共用。
  * 梦境范围的判断本身在 src/gui/contract.ts（isDreamsScope），服务端判横向冲突卡的梦境说明也用它。
  */
-import { isDreamsScope, type CheckupView, type DreamsCoverage } from '../../src/gui/contract.ts'
+import { isDreamsScope, sameScope, type CheckupView, type DreamsCoverage } from '../../src/gui/contract.ts'
+import type { PageScope } from '../nav.ts'
 
 type ScopeEntry = CheckupView['scopes'][number]
 
@@ -19,6 +20,17 @@ export function isDreamsUnreadable(view: CheckupView): boolean {
 /** 有记忆的范围：「全部」体检会查的范围。「全部」的「单独设置的」和菜单按它列单独设置的、开了梦境的。 */
 export function hasMemories(entry: ScopeEntry): boolean {
   return entry.isCheckable
+}
+
+/**
+ * 这个项目没有可体检的记忆（同体检的口径：目录里有记忆文件就算有，坏文件也算；体检视图里没有它的也算没有）。
+ * 体检页、梦境页据此只出一句说明和设置，顶部概况写「暂无记忆」。全局和「全部」总算有；体检视图还没读到时为 undefined。
+ */
+export function isScopeEmpty(view: CheckupView | undefined, scope: PageScope): boolean | undefined {
+  if (scope.kind !== 'workspace') return false
+  if (view === undefined) return undefined
+  const entry = view.scopes.find(s => sameScope(s.scope, scope))
+  return entry === undefined || !hasMemories(entry)
 }
 
 /**

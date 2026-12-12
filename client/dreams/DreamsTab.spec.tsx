@@ -84,6 +84,33 @@ describe('取报告', () => {
   })
 })
 
+describe('开着、这个项目没有记忆', () => {
+  /** app 没有可体检的记忆（体检视图标成不可体检）。 */
+  const empty = (): CheckupView => {
+    const base = checkups()
+    return { ...base, scopes: base.scopes.map(s => (s.scope.kind === 'workspace' && s.scope.workspacePath === '/w/app' ? { ...s, isCheckable: false } : s)) }
+  }
+
+  it('概览卡只写一句「这个项目暂时没有记忆，记忆梦境没有可整理的内容。」，不出状态、需要你决策的事、运行记录，只留梦境设置', async () => {
+    const { reports } = open({ checkup: empty(), report: reportResult([finished]) })
+    await waitFor(() => { expect(reports()).toHaveLength(1) })
+    expect(cardTitle()).toHaveTextContent(/^这个项目暂时没有记忆，记忆梦境没有可整理的内容。$/)
+    expect(card().querySelectorAll('.pm-summary-stat')).toHaveLength(0)
+    expect(modules()).toEqual(['梦境设置'])
+  })
+
+  it('有梦境交来的事：需要你决策的事照常出', () => {
+    open({ checkup: empty(), pending: pendingOf([draft('a')]) })
+    expect(modules()).toEqual(['需要你决策的事', '梦境设置'])
+  })
+
+  it('最后一件处理完、待处理里没有这个项目的事了：需要你决策的事留到离开', () => {
+    const { gateway } = open({ checkup: empty(), pending: pendingOf([draft('a')]) })
+    act(() => { gateway.setView('pending', pendingOf([])) })
+    expect(modules()).toEqual(['需要你决策的事', '梦境设置'])
+  })
+})
+
 describe('开着：四块', () => {
   it('依次是概览卡、需要你决策的事、运行记录、梦境设置', async () => {
     open({ report: reportResult([finished]) })

@@ -8,7 +8,7 @@ import type { RecallStats } from '../src/storage/schema.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { fakeExec } from './helpers/exec.ts'
 import { executeHealth, renderHealthResult, type HealthToolDeps, type HealthArgs, type HealthToolResult, type SingleHealthResult, TIER_LABEL } from '../src/tools/health.ts'
-import { executeScan } from '../src/tools/scan.ts'
+import { executeScan, renderScanResult } from '../src/tools/scan.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { scopeCacheKey } from '../src/scope.ts'
 import { collectGlobalViews } from '../src/gui/view-writer.ts'
@@ -507,6 +507,26 @@ describe('还没有自己记忆的项目', () => {
     expectOwnless(await e.health())
     await e.refreshViews()
     expectOwnless(await e.health())
+  })
+
+  it('项目没有自己的记忆、也没有发现：memory_scan 回执说没有可体检的内容，不说发现 0 个问题；返回结构不变', async () => {
+    const e = await scanEnv()
+    await e.store.create(record({ id: 'mem_g1', content: '全局一' }))
+    const r = await e.scan()
+    expect(r).toMatchObject({ kind: 'single', layer: 'workspace', findings: [], stats: { scanned: 1, issues: 0 } })
+    const text = renderScanResult(r)
+    expect(text).toContain('本项目没有可体检的内容')
+    expect(text).not.toContain('发现 0 个问题')
+  })
+
+  it('项目没有自己的记忆、全局记忆有问题：照常报发现', async () => {
+    const e = await scanEnv()
+    await e.store.create(record({ id: 'mem_g1', content: `key: ${FAKE_SECRET.sk}` }))
+    const r = await e.scan()
+    expect(r.kind === 'single' && r.findings.map(f => f.type)).toEqual(['secret'])
+    const text = renderScanResult(r)
+    expect(text).toContain('发现 1 个问题')
+    expect(text).not.toContain('没有可体检的内容')
   })
 
   it('没扫描过也一样：不建议首扫', async () => {

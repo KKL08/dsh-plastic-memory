@@ -3,17 +3,19 @@
  * - 概览卡：标题写最近一次运行整理了几条记忆、几件要你决定（还没运行过写「还没运行过」；报告没读到时只说要不要你决定；
  *   待处理没读全时不写「没有要你决定的事」），小字说能撤销；右上「立即运行」；三项状态；状态格下面是运行状态那几句。
  * - 运行记录里点「有 N 份稿等你看」：留在本页，展开「需要你决策的事」的「建议关注」并滚过去。
+ * - 项目没有记忆（同体检的口径）：概览卡只写一句，不出状态和运行记录，有梦境交来的事时照常出「需要你决策的事」，设置照常。
  * - 单个范围没开梦境：只出一张说明卡和「开启」，下面一句开启后自动体检怎么变；不出其余三块。「全部」照样四块。
  * - 导航带 section 'runs'（待处理页底部那一行的链接）：滚到运行记录，焦点落在它的标题上。
  * 开关、运行状态、用量取体检视图；报告由记忆页现取（打开时、视图重写时、自己的命令做成后）。
  */
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { checkupKey, type CheckupView, type DreamsRunReport } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, useNavTarget, type NavStore, type PageScope } from '../nav.ts'
 import { DecisionBlock, itemsFrom } from '../pending/DecisionBlock.tsx'
+import { isScopeEmpty } from '../checkup/dreams-duty.ts'
 import type { Seen } from '../checkup/seen.ts'
 import { Module } from '../ui/Module.tsx'
 import { latestStat, SummaryCard, type SummaryStat } from '../ui/SummaryCard.tsx'
@@ -42,6 +44,12 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
   const [expandAdvice, setExpandAdvice] = useState(0)
   const runsHeading = useRef<HTMLHeadingElement>(null)
   useSectionJump(nav, runsHeading)
+  const decisions = pending.status === 'ready' ? itemsFrom(pending.data.items, 'dreams', scope).length : undefined
+  /** 没有记忆的项目里「需要你决策的事」出过的范围：最后一件处理完后留着这一块，结果行和撤销不跟着消失。 */
+  const [decisionsShownIn, setDecisionsShownIn] = useState<string>()
+  const key = checkupKey(scope)
+  const hasDecisions = (decisions ?? 0) > 0
+  useEffect(() => { if (hasDecisions) setDecisionsShownIn(key) }, [hasDecisions, key])
 
   if (scope.kind !== 'all' && setting.kind === 'ready' && !setting.enabled) {
     const kind = scope.kind === 'global' ? 'global' : 'workspace'
@@ -57,17 +65,17 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
     )
   }
 
-  const decisions = pending.status === 'ready'
-    ? itemsFrom(pending.data.items, 'dreams', scope).length
-    : undefined
   const isClaimable = pending.status === 'ready' && pending.data.isIncomplete !== true
   const queued = queuedText(t, checkups, scope, setting, runNow)
   const lines = statusLines(t, scope, setting, isGovernanceEnabled, queued, now)
+  // 这个项目没有记忆：概览卡只写一句，不出状态和运行记录；有梦境交来的事时「需要你决策的事」照常出。读不到设置时先说读不到
+  const isNoMemories = setting.kind === 'ready' && isScopeEmpty(checkups, scope) === true
+  const hasDecisionBlock = !isNoMemories || hasDecisions || decisionsShownIn === key
   return (
     <div className="pm-subpage">
       <SummaryCard
-        title={titleOf(t, scope, setting, report.load.kind === 'ready' ? report.load.report.runs : undefined, decisions, isClaimable)}
-        lines={setting.kind === 'unreadable'
+        title={isNoMemories ? t('dreams.page.empty.workspace') : titleOf(t, scope, setting, report.load.kind === 'ready' ? report.load.report.runs : undefined, decisions, isClaimable)}
+        lines={setting.kind === 'unreadable' || isNoMemories
           ? null
           : <p className="pm-summary-sub">{scope.kind === 'all' ? t(setting.enabled ? 'dreams.status.on.all' : 'dreams.status.off.all') : t('dreams.page.undoable')}</p>}
         actions={scope.kind === 'all' ? null : (
@@ -84,13 +92,13 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
             }}
           />
         )}
-        stats={setting.kind === 'unreadable' ? [] : scope.kind === 'all' ? allStats(t, setting, checkups, now) : runStats(t, setting, isGovernanceEnabled, now)}
+        stats={setting.kind === 'unreadable' || isNoMemories ? [] : scope.kind === 'all' ? allStats(t, setting, checkups, now) : runStats(t, setting, isGovernanceEnabled, now)}
         foot={lines.length === 0 ? null : (
           <>{lines.map((line, i) => <p key={i} className="pm-summary-note" title={line.title}>{line.text}</p>)}</>
         )}
       />
-      <DecisionBlock nav={nav} session={session} scope={scope} source="dreams" checkups={checkups} seen={seen} now={now} expandAdvice={expandAdvice} />
-      <RunReport
+      {hasDecisionBlock ? <DecisionBlock nav={nav} session={session} scope={scope} source="dreams" checkups={checkups} seen={seen} now={now} expandAdvice={expandAdvice} /> : null}
+      {isNoMemories ? null : <RunReport
         scope={scope}
         session={session}
         load={report.load}
@@ -100,7 +108,7 @@ export function DreamsTab({ scope, session, nav, checkups, isGovernanceEnabled, 
         headingRef={runsHeading}
         onChanged={report.reload}
         onShowDrafts={() => { setExpandAdvice(n => n + 1) }}
-      />
+      />}
       <Module title={t('dreams.settings.title')} foot={settingsFoot(t, setting)}>
         <DreamsSettings scope={scope} session={session} view={checkups} setting={setting} />
       </Module>

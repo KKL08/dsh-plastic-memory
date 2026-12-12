@@ -163,17 +163,22 @@ describe('立即体检：范围里还没有记忆', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('全局、「全部记忆总览」整体为空时各写各的；只剩最近删除的项目同样算没有记忆', () => {
+  it('只剩一个读不出的文件的项目（体检视图里可体检、记忆查看里一条也没有）：照常发命令，不弹提示，「⋯」照常在', async () => {
+    const { gateway } = open(APP, { views: { library: emptyLibrary([{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [] }]) } })
+    expect(within(controls()).getByRole('button', { name: '更多体检操作' })).toBeInTheDocument()
+    await act(async () => { fireEvent.click(runButton()) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'scan', workspacePath: '/w/app' }])
+  })
+
+  it('全局、「全部记忆总览」按体检的口径总算有记忆：记忆查看里一条也没有也照常发命令；只剩最近删除的项目算没有记忆', async () => {
     const empty = emptyLibrary([{ layer: GLOBAL, items: [] }])
-    open(GLOBAL, { views: { library: empty } })
-    fireEvent.click(runButton())
-    expect(note()).toHaveTextContent('全局记忆暂时是空的，没有可体检的内容。')
-    cleanup()
-    const { gateway } = open({ kind: 'all' }, { views: { library: empty } })
-    fireEvent.click(runButton())
-    expect(note()).toHaveTextContent('暂时没有记忆，没有可体检的内容。')
-    expect(note()).not.toHaveTextContent('全局')
-    expect(gateway.executed).toEqual([])
+    const { gateway } = open(GLOBAL, { views: { library: empty } })
+    await act(async () => { fireEvent.click(runButton()) })
+    pick('全部记忆总览')
+    await act(async () => { fireEvent.click(runButton()) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'scan', layer: { kind: 'global' } }, { cmd: 'scan' }])
     cleanup()
     const gone = memory({ id: 'o1', name: 'o1', workspacePath: '/w/gone' })
     open({ kind: 'workspace', workspacePath: '/w/gone' }, { views: { deleted: { version: GUI_VIEW_VERSION, items: [{ memory: gone, deletedAt: NOW - 1000, purgeAt: NOW + 86_400_000 }] } } })
@@ -245,8 +250,8 @@ describe('全部重查', () => {
     expect(within(controls()).queryByRole('button', { name: '更多体检操作' })).toBeNull()
   })
 
-  it('记忆查看的数据还没读到：先不画「⋯」，免得读到空范围时又消失', () => {
-    open(APP, { views: { library: undefined } })
+  it('体检视图还没读到：先不画「⋯」，免得读到空范围时又消失', () => {
+    open(APP, { views: { checkups: undefined } })
     expect(within(controls()).queryByRole('button', { name: '更多体检操作' })).toBeNull()
     expect(runButton()).toBeInTheDocument()
   })
