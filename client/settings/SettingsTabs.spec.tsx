@@ -382,7 +382,7 @@ describe('「怎么管」：体检、记忆梦境、存储', () => {
     setup()
     open('怎么管')
     const storage = within(panel()).getByRole('heading', { name: '存储' }).closest('section')!
-    expect([...storage.querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['记忆文件位置', '对话原文记录库', '历史版本', '删除的记忆'])
+    expect([...storage.querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['记忆文件位置', '对话原文记录库', '自动清理 14 天以前的历史版本', '删除的记忆'])
   })
 })
 
@@ -670,7 +670,7 @@ describe('小节和项的顺序', () => {
       '开启和查看报告', '记忆梦境用的模型', '改重要记忆前', '哪些类型算重要记忆', '两次运行的最短间隔', '每周用量上限', '记忆变化最少', '新消息最少', '最短空闲时间',
     ])
     expect(labelsOf('体检')).toEqual(['体检用的模型', '自动体检', '适用所有项目的记忆放到', '提醒的灵敏度'])
-    expect(labelsOf('存储')).toEqual(['记忆文件位置', '对话原文记录库', '历史版本', '删除的记忆'])
+    expect(labelsOf('存储')).toEqual(['记忆文件位置', '对话原文记录库', '自动清理 14 天以前的历史版本', '删除的记忆'])
   })
 
   it('其他设置：主题色、按时间线查看记忆', () => {

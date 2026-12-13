@@ -36,7 +36,7 @@ const HOUR = 3_600_000
 const at = (day: number, hour = 0) => day * DAY_MS + hour * HOUR
 const NOW = at(1001)
 const GLOBAL = { kind: 'global' } as const
-const THINNED: RawHistoryRetention = { retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 }
+const CLEANUP: RawHistoryRetention = { cleanupOldVersions: true, keepAllDays: 14 }
 const CHAIN: ReadonlyArray<[n: number, endedAt: number]> = [[1, at(946, 1)], [2, at(946, 12)], [3, at(948)], [4, at(1000)]]
 
 let root: string
@@ -67,7 +67,7 @@ function env() {
     resolveLlm: async () => { throw new Error('这份计划不调模型') },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0 }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep({ store, maxTopics: () => 30 }), thinHistoryStep({ store, snapshots, historyRetention: () => THINNED, now: () => NOW, log }), afterStep],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), thinHistoryStep({ store, snapshots, historyRetention: () => CLEANUP, now: () => NOW, log }), afterStep],
     interval: () => () => {}, now: () => NOW, newRunId: () => `run-${++runs}`, log,
   })
   return { store, dreams, run, after }

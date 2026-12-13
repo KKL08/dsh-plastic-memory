@@ -51,7 +51,7 @@ describe('Config schema', () => {
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false },
       search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
       retention: { days: 14 },
-      history: { mergeWindowMinutes: 60, retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 },
+      history: { mergeWindowMinutes: 60, cleanupOldVersions: false, keepAllDays: 14 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5 },
       index: { maxTopics: 30 },
       subagent: { maxSavesPerSession: 10 },
@@ -153,12 +153,18 @@ describe('Config schema', () => {
     for (const bad of [0, -3, 2.5, '30']) expect(() => new Config({ retention: { days: bad } } as never)).toThrow()
   })
 
-  it('历史保留 history.* 四个键：缺省疏化、全留两周、每周留一版、只留最近 20 版；YAML 可配、volatile；模式是开放字符串，不认识的值不挡加载', () => {
+  it('历史保留 history.* 两个键：缺省不清理、保留期 14 天；YAML 可配、volatile', () => {
     const value = new Config({} as never)
-    expect([value.history.retention.get(), value.history.keepAllDays.get(), value.history.thinEveryDays.get(), value.history.keepRecent.get()]).toEqual(['thinned', 14, 7, 20])
-    const yaml = new Config(parse('history:\n  retention: recent\n  keepRecent: 5\n') as never)
-    expect([yaml.history.retention.get(), yaml.history.keepRecent.get()]).toEqual(['recent', 5])
-    expect(new Config({ history: { retention: 'forever' } } as never).history.retention.get()).toBe('forever')
+    expect([value.history.cleanupOldVersions.get(), value.history.keepAllDays.get()]).toEqual([false, 14])
+    const yaml = new Config(parse('history:\n  cleanupOldVersions: true\n  keepAllDays: 3\n') as never)
+    expect([yaml.history.cleanupOldVersions.get(), yaml.history.keepAllDays.get()]).toEqual([true, 3])
+  })
+
+  it('配置里还写着作废的 history.retention、thinEveryDays、keepRecent：照常加载，清理开关仍是关的', () => {
+    for (const retention of ['thinned', 'recent']) {
+      const yaml = new Config(parse(`history:\n  retention: ${retention}\n  thinEveryDays: 7\n  keepRecent: 1\n`) as never)
+      expect(yaml.history.cleanupOldVersions.get()).toBe(false)
+    }
   })
 
   it('search.userDictionaryPath 可选、volatile，YAML 可配', () => {
@@ -264,13 +270,12 @@ describe('原话工具共用解析后的工具结果配置', () => {
   })
 })
 
-describe('配置参考列了历史保留的四个键', () => {
-  it('history.retention、keepAllDays、thinEveryDays、keepRecent 各一行，写缺省值', async () => {
+describe('配置参考列了历史保留的两个键', () => {
+  it('history.cleanupOldVersions、keepAllDays 各一行，写缺省值；作废的三个键不再列', async () => {
     const guide = await readFile(new URL('../guide/configuration.md', import.meta.url), 'utf8')
     const rowOf = (key: string) => guide.split('\n').find(line => line.includes(`\`history.${key}\``))
-    expect(rowOf('retention')).toContain("`'thinned'`")
+    expect(rowOf('cleanupOldVersions')).toContain('`false`')
     expect(rowOf('keepAllDays')).toContain('`14`')
-    expect(rowOf('thinEveryDays')).toContain('`7`')
-    expect(rowOf('keepRecent')).toContain('`20`')
+    for (const retired of ['retention', 'thinEveryDays', 'keepRecent']) expect(rowOf(retired)).toBeUndefined()
   })
 })

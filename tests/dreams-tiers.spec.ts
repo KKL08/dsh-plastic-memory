@@ -43,7 +43,7 @@ import { tidyMemoriesStep } from '../src/tools/dreams-tidy.ts'
 import { executeConfirm, type ConfirmArgs, type ConfirmToolDeps } from '../src/tools/confirm.ts'
 import { createConfirmTool } from '../src/tools/confirm-tool.ts'
 import { executeUndo, restoreDeleted } from '../src/tools/undo.ts'
-import { RETENTION_MS } from '../src/retention.ts'
+import { HISTORY_RETENTION_DEFAULTS, RETENTION_MS } from '../src/retention.ts'
 import { mergedIntoOf, type MemoryRecord, type SourceAnchor } from '../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import type { Scope } from '../src/scope.ts'
@@ -1736,7 +1736,7 @@ describe('运行计划和配置', () => {
     const { host: { readSessionLog }, noReview } = tierDeps()
     const drill = { store, decisions, host: { readSessionLog, listSessions: async () => [], archivedSessionIds: async () => new Set<string>() }, noReview, maxDrillDowns: () => 5, now: () => NOW }
     const checkup = { scan: {} as never, resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }) }
-    const thin = { store, snapshots, historyRetention: () => ({ retention: 'all', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 }), now: () => NOW, log: { info() {}, warn() {}, error() {} } }
+    const thin = { store, snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: { info() {}, warn() {}, error() {} } }
     const plan = dreamsPlan({ tidy, merge: { store, dreams }, checkup, drill, resolve: tierDeps(), thin, review: {} as never })
     expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'drill-down', 'resolve-findings', 'session-review', 'tidy-memories', 'thin-history'])
   })

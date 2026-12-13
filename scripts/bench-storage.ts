@@ -24,8 +24,8 @@
  *     关缓存仍走缓存的冻结与存取，不等于加缓存之前的版本：比冷读有没有变慢，要拿同机的上一个版本背靠背跑。
  *     生成完先等过解析缓存的 racy 窗口（3 s），否则刚写下的文件都不进缓存。表后报缓存填满一次的堆增量。
  *   - 快照冻结：SnapshotCache.assemble，每轮一个新 session（预读可见记录 + 组装 + 首次冻结计召回）。
- *   - 疏化历史版本（规模模式）：缺省规则下对当前项目 + global 疏化一遍；生成的版本都在全留期内，测的是没有要删时的常态，只报告不判定。
- *   - 疏化首轮（--thin-deletes）：每轮新建一棵根，N 条全局记忆各三版、都在全留期之外的同一个间隔里（缺省规则删中间那版），
+ *   - 疏化历史版本（规模模式）：打开清理、缺省保留期下对当前项目 + global 疏化一遍；生成的版本都在保留期内，测的是没有要删时的常态，只报告不判定。
+ *   - 疏化首轮（--thin-deletes）：每轮新建一棵根，N 条全局记忆各三版、都在保留期之外（打开清理、缺省保留期下三版都删），
  *     计第一次疏化（N 条都要删）和紧接着的第二次（没有要删的）；时钟固定。只报告不判定。
  *   - memory_search / memory_save / update / memory_health：对应执行器；不接 llm / sessionQuery，health 只有规则层。
  *     执行器按范围读：search 与快照读当前项目 + global，health 单层读该层（含 .archive/）+ global，全库体检读全部目录。
@@ -439,8 +439,8 @@ async function runScale(selected: string): Promise<void> {
         cache.setWorkspacePath(session, workspacePath)
         if (!(await cache.assemble(session))?.startsWith('# 长期记忆')) throw new Error('快照未组装')
       })
-      // 冻结点在维护之后疏化同一范围的历史版本。生成的版本都在全留期内，测的是疏化过之后的常态：逐条列版本、没有要删的
-      const thinRule = resolveHistoryRetention(HISTORY_RETENTION_DEFAULTS)
+      // 打开清理时，冻结点在维护之后疏化同一范围的历史版本。生成的版本都在保留期内，测的是疏化过之后的常态：逐条列版本、没有要删的
+      const thinRule = resolveHistoryRetention({ ...HISTORY_RETENTION_DEFAULTS, cleanupOldVersions: true })
       if (!thinRule.ok) throw new Error(thinRule.problem)
       await measure([world], '疏化历史版本（当前项目 + global，没有要删的）', 1, async () => {
         const outcome = await thinHistory({ store, snapshots }, { kind: 'visible', workspacePath }, thinRule.retention, Date.now(), quietLog)
@@ -498,10 +498,10 @@ async function runScale(selected: string): Promise<void> {
   }
 }
 
-/** 疏化首轮：每条记忆都有一版要删时，一次疏化（持写锁、整段完整核对）的耗时。 */
+/** 疏化首轮：打开清理、每条记忆都有超过保留期的版本要删时，一次疏化（持写锁、整段完整核对）的耗时。 */
 async function runThinDeletes(): Promise<void> {
   const fixedNow = 1001 * DAY
-  const rule = resolveHistoryRetention(HISTORY_RETENTION_DEFAULTS)
+  const rule = resolveHistoryRetention({ ...HISTORY_RETENTION_DEFAULTS, cleanupOldVersions: true })
   if (!rule.ok) throw new Error(rule.problem)
   const rows: Array<{ count: number; first: number; again: number }> = []
   for (const count of [100, 300, 1000]) {

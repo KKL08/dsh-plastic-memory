@@ -151,14 +151,10 @@ export interface Config {
   history: {
     /** 同一会话在这么多分钟里接连对同一条记忆做的状态变化只留一次历史版本，后面的原因追加进去。设置页不露，配置文件可改；改了下一次保存生效。 */
     mergeWindowMinutes: Volatile<number>
-    /** 历史保留：all 全部保留、thinned 全留期之后按间隔疏化（缺省）、recent 只留最近若干版。设置页的三选项；不认识的值这次不疏化并记 warn。 */
-    retention: Volatile<string>
-    /** thinned：这么多天内的版本全留。配置文件可改。 */
+    /** 自动清理超过保留期的历史版本，缺省关（全部保留）。设置页的开关；改了清掉节流，下一次冻结按新配置清理。 */
+    cleanupOldVersions: Volatile<boolean>
+    /** 打开清理时的保留期（天），配置文件可改；不是有限正数时这次不清理并记 warn。 */
     keepAllDays: Volatile<number>
-    /** thinned：全留期之后每隔这么多天留最新一版。配置文件可改。 */
-    thinEveryDays: Volatile<number>
-    /** recent：留最近这么多版。配置文件可改。 */
-    keepRecent: Volatile<number>
   }
   brewingDreams: {
     /** 记忆梦境（实验）的启动条件，设置页和配置文件都可改；改了下一轮检查生效。范围开关不在这里，在记忆根的侧表里（几个进程共用）。 */
@@ -244,13 +240,12 @@ export const Config = z.object({
   retention: z.object({
     days: z.natural().min(1).default(RETENTION_DAYS_DEFAULT).volatile(),
   }),
-  // history.retention 是开放字符串、天数版数不在这里拦：疏化会删文件，坏值在用的时候按「这次不疏化」处理（resolveHistoryRetention），不让整份配置加载失败
+  // 保留天数不在这里拦：清理会删文件，坏值在用的时候按「这次不清理」处理（resolveHistoryRetention），不让整份配置加载失败。
+  // 配置文件里可能还留着早先的 retention、thinEveryDays、keepRecent：schema 不认识的键原样带过、不报错，也不起作用
   history: z.object({
     mergeWindowMinutes: z.number().default(MERGE_WINDOW_MINUTES_DEFAULT).volatile(),
-    retention: z.string().default(HISTORY_RETENTION_DEFAULTS.retention).volatile(),
+    cleanupOldVersions: z.boolean().default(HISTORY_RETENTION_DEFAULTS.cleanupOldVersions).volatile(),
     keepAllDays: z.number().default(HISTORY_RETENTION_DEFAULTS.keepAllDays).volatile(),
-    thinEveryDays: z.number().default(HISTORY_RETENTION_DEFAULTS.thinEveryDays).volatile(),
-    keepRecent: z.number().default(HISTORY_RETENTION_DEFAULTS.keepRecent).volatile(),
   }),
   // 取值范围不在这里拦：坏值在用的时候换成默认值并记日志（resolveDreamsConfig），不让整份配置加载失败
   brewingDreams: z.object({
@@ -363,8 +358,7 @@ export async function apply(ctx: Context, config: Config) {
   const retentionMs = retentionMsReader(() => config.retention.days.get(), message => ctx.logger.warn(message))
   // 历史保留规则的原值：快照冻结点和记忆梦境每次疏化前现读，坏值由疏化那边按「这次不疏化」处理
   const historyRetention = (): RawHistoryRetention => ({
-    retention: config.history.retention.get(), keepAllDays: config.history.keepAllDays.get(),
-    thinEveryDays: config.history.thinEveryDays.get(), keepRecent: config.history.keepRecent.get(),
+    cleanupOldVersions: config.history.cleanupOldVersions.get(), keepAllDays: config.history.keepAllDays.get(),
   })
   const fileTable = new FileTable({
     root: memoryRoot,
@@ -840,7 +834,7 @@ export async function apply(ctx: Context, config: Config) {
       snapshotCache.markAllStale()
     }
     // 历史保留规则变了：清掉疏化的节流记录，各范围的下一次冻结按新规则疏化（冻结的快照文本不受影响，不标过期）
-    if (changed('history.retention', 'history.keepAllDays', 'history.thinEveryDays', 'history.keepRecent')) snapshotCache.resetThinning()
+    if (changed('history.cleanupOldVersions', 'history.keepAllDays')) snapshotCache.resetThinning()
     // 改了上限或超限处理：已有的超限提醒按新配置当场重算（调高上限后不再提醒，档位按新上限算），重写视图时就是新结果
     if (changed('snapshotTokenBudget', 'snapshotOverflow')) {
       try {

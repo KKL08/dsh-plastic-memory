@@ -91,6 +91,6 @@ describe('保留天数可调与 0.2.0', () => {
 
   it('0.2.0 读到 retention.days、history.* 这些新键照常加载、不报错', async () => {
     const Release020Config = await openRelease020Config()
-    expect(() => new Release020Config({ retention: { days: 30 }, history: { mergeWindowMinutes: 60, retention: 'recent', keepAllDays: 3, thinEveryDays: 1, keepRecent: 5 } })).not.toThrow()
+    expect(() => new Release020Config({ retention: { days: 30 }, history: { mergeWindowMinutes: 60, cleanupOldVersions: true, keepAllDays: 3 } })).not.toThrow()
   })
 })

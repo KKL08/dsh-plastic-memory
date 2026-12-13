@@ -1,4 +1,4 @@
-/** 一天的毫秒数：保留天数、全留期、疏化间隔都按它折算。 */
+/** 一天的毫秒数：保留天数、历史版本的保留期都按它折算。 */
 export const DAY_MS = 86_400_000
 
 /**
@@ -47,69 +47,51 @@ export function retentionMsReader(readDays: () => unknown, warn: (message: strin
   }
 }
 
-/** 历史保留的三种模式：all 全部保留；thinned 全留期之后按间隔疏化；recent 只留最近若干版。 */
-export const HISTORY_RETENTION_MODES = ['all', 'thinned', 'recent'] as const
-export type HistoryRetentionMode = (typeof HISTORY_RETENTION_MODES)[number]
-
 /**
- * history.* 配置项的缺省值：缺省疏化；全留期两周（和保留天数的缺省一致，近期的改动都能逐版回看）；
- * 全留期之后每周留一版；recent 模式留 20 版。都是暂定值，配置文件可改。
+ * history.* 配置项的缺省值：默认全部保留，不自动清理；打开清理时保留期两周（和保留天数的缺省一致，近期的改动都能逐版回看）。
+ * 保留期是暂定值，配置文件可改。
  */
 export const HISTORY_RETENTION_DEFAULTS = {
-  retention: 'thinned',
+  cleanupOldVersions: false,
   keepAllDays: 14,
-  thinEveryDays: 7,
-  keepRecent: 20,
-} as const satisfies { retention: HistoryRetentionMode; keepAllDays: number; thinEveryDays: number; keepRecent: number }
+} as const satisfies { cleanupOldVersions: boolean; keepAllDays: number }
 
-/** 配置文件里读到的 history.* 原值（用户可手改，任何值都可能出现）。 */
+/** 配置文件里读到的 history.* 原值：开关由配置 schema 限成布尔；天数用户可手改，任何值都可能出现。 */
 export interface RawHistoryRetention {
-  retention: unknown
+  cleanupOldVersions: boolean
   keepAllDays: unknown
-  thinEveryDays: unknown
-  keepRecent: unknown
 }
 
-/** 校验过的历史保留规则：每种模式只带它用得到的数。 */
+/** 校验过的历史保留规则：keep-all 一版都不删；cleanup 删掉超过 keepAllDays 天的版本。 */
 export type HistoryRetention =
-  | { mode: 'all' }
-  | { mode: 'thinned'; keepAllDays: number; thinEveryDays: number }
-  | { mode: 'recent'; keepRecent: number }
+  | { mode: 'keep-all' }
+  | { mode: 'cleanup'; keepAllDays: number }
 
 export type HistoryRetentionResolution =
   | { ok: true; retention: HistoryRetention }
   | { ok: false; problem: string }
 
-const isPositive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
-const isMode = (value: unknown): value is HistoryRetentionMode => (HISTORY_RETENTION_MODES as readonly unknown[]).includes(value)
-const unusable = (key: string, value: unknown): HistoryRetentionResolution =>
-  ({ ok: false, problem: `[plastic-memory] history.${key} 的值（${String(value)}）不能用，这次不疏化历史版本` })
-
 /**
- * 校验 history.* 原值。疏化会删文件，坏值按「读不出」处理：不退回缺省，返回 ok: false 和一句说明，调用方这次不疏化、记一条 warn。
- * 只校验所选模式用得到的项（用不到的项写坏了不挡疏化）：
- *  - retention 不是三种模式之一（含不是字符串）→ 不能用；
- *  - thinned：keepAllDays、thinEveryDays 都要是有限的正数（小数天照用）；
- *  - recent：keepRecent 要是不小于 1 的整数；
- *  - all：不看其余三项。
+ * 校验 history.* 原值。开关关着时不看天数，一律全部保留。开关打开时天数要是有限的正数（小数天照用）；
+ * 清理会删文件，坏的天数按「读不出」处理：不退回缺省，返回 ok: false 和一句说明，调用方这次不清理、记一条 warn。
  */
 export function resolveHistoryRetention(raw: RawHistoryRetention): HistoryRetentionResolution {
-  const { retention: mode, keepAllDays, thinEveryDays, keepRecent } = raw
-  if (!isMode(mode)) return unusable('retention', mode)
-  if (mode === 'all') return { ok: true, retention: { mode } }
-  if (mode === 'recent') {
-    return Number.isInteger(keepRecent) && (keepRecent as number) >= 1 ? { ok: true, retention: { mode, keepRecent: keepRecent as number } } : unusable('keepRecent', keepRecent)
-  }
-  if (!isPositive(keepAllDays)) return unusable('keepAllDays', keepAllDays)
-  if (!isPositive(thinEveryDays)) return unusable('thinEveryDays', thinEveryDays)
-  return { ok: true, retention: { mode, keepAllDays, thinEveryDays } }
+  if (!raw.cleanupOldVersions) return { ok: true, retention: { mode: 'keep-all' } }
+  const { keepAllDays } = raw
+  if (typeof keepAllDays === 'number' && Number.isFinite(keepAllDays) && keepAllDays > 0) return { ok: true, retention: { mode: 'cleanup', keepAllDays } }
+  return { ok: false, problem: `[plastic-memory] history.keepAllDays 的值（${String(keepAllDays)}）不能用，这次不清理历史版本` }
 }
 
-/** 疏化时一条记忆自己的一个历史版本（并进来的版本不在其中）。 */
+/** 清理时一条记忆自己的一个历史版本（并进来的版本不在其中）。 */
 export interface ThinCandidate {
   versionId: string
   /** 版本文件里的 versionEndedAt（毫秒）。 */
   endedAt: number
+  /**
+   * 这一版写下的时间（毫秒）：版本 writes 里最晚的 at；没有 writes 的为 undefined。
+   * 梦境从旧对话补回的版本结束时间是当时对话的时间，只按结束时间算会刚补回来就被清掉，所以年龄取两者里较晚的。
+   */
+  writtenAt: number | undefined
   /** 这一版被某条记忆引用为前提（前提里记的摘要等于这一版的内容摘要）。 */
   isPremise: boolean
 }
@@ -119,31 +101,16 @@ const byEnd = (a: ThinCandidate, b: ThinCandidate) => a.endedAt - b.endedAt || (
 
 /**
  * 按保留规则算出这条记忆这次要删掉的历史版本 id，按先后从早到晚排。只从 candidates 里挑，纯函数。
- *  - all：一版都不删。
- *  - thinned：留下 ①第一版（最早的那版，含补回的版本）②被引用为前提的 ③endedAt ≥ now − keepAllDays 天的（全留期内）
- *    ④每个间隔里最新的那版：间隔号 = floor(endedAt / (thinEveryDays 天))，按固定原点分，不随 now 滑动，连续几次疏化结果稳定；
- *    「最新」在这个间隔的全部候选里比（含全留期内的），所以全留期边界所在的那个间隔里，较早的版本会被删掉。其余删掉。
- *  - recent：留下最新的 keepRecent 版，加上被引用为前提的（不占名额）；第一版不特殊保留。其余删掉。
- * 同一组候选、同一个 now 再算一次，结果不变；先在 t1 疏化、再在 t2 ≥ t1 疏化剩下的，等于直接在 t2 疏化一次。
+ *  - keep-all：一版都不删。
+ *  - cleanup：删掉不是前提、结束时间和写下时间里较晚的那个早于 now − keepAllDays 天的版本；恰好在边界上的留下。
+ * 同一组候选、同一个 now 再算一次，结果不变；先在 t1 清理、再在 t2 ≥ t1 清理剩下的，等于直接在 t2 清理一次。
  */
 export function versionsToThin(candidates: readonly ThinCandidate[], retention: HistoryRetention, now: number): string[] {
-  if (retention.mode === 'all') return []
-  const sorted = [...candidates].sort(byEnd)
-  const kept = new Set(sorted.filter(c => c.isPremise))
-  if (retention.mode === 'recent') {
-    for (const c of sorted.slice(-retention.keepRecent)) kept.add(c)
-  } else {
-    if (sorted[0] !== undefined) kept.add(sorted[0])
-    const keepAllFrom = now - retention.keepAllDays * DAY_MS
-    const intervalMs = retention.thinEveryDays * DAY_MS
-    const newestOfInterval = new Map<number, ThinCandidate>()
-    for (const c of sorted) {
-      if (c.endedAt >= keepAllFrom) kept.add(c)
-      newestOfInterval.set(Math.floor(c.endedAt / intervalMs), c)
-    }
-    for (const c of newestOfInterval.values()) kept.add(c)
-  }
-  return sorted.filter(c => !kept.has(c)).map(c => c.versionId)
+  if (retention.mode === 'keep-all') return []
+  const keepFrom = now - retention.keepAllDays * DAY_MS
+  return [...candidates].sort(byEnd)
+    .filter(c => !c.isPremise && Math.max(c.endedAt, c.writtenAt ?? c.endedAt) < keepFrom)
+    .map(c => c.versionId)
 }
 
 /** 保留期在文案里写的天数：毫秒折算成天，配置写了小数天就照小数显示。 */

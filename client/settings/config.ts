@@ -19,11 +19,11 @@ export type { ConfigForm, ConfigFormSnapshot, ConfigPathOp } from '../host.ts'
 // —— 配置段 ——
 
 import {
-  ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, HISTORY_RETENTION_DEFAULTS, HISTORY_RETENTION_MODES, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES,
+  ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, HISTORY_RETENTION_DEFAULTS, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES,
   resolveHistoryRetention, resolveRetentionMs, retentionDays,
 } from '../../src/gui/contract.ts'
 
-export { ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, HISTORY_RETENTION_MODES, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
+export { ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
 
 /** 内置五类的英文名，也是通用场景的组成（src/type-registry.ts BUILTIN_TYPES，tests/client-settings-mirror.spec.ts 守一致）。自定义类型不能重名。 */
 export const BUILTIN_TYPE_NAMES = ['profile', 'preference', 'knowledge', 'project', 'reference'] as const
@@ -399,8 +399,8 @@ export interface SettingsFields {
   dialogueBudget: number
   /** 扩查（search.queryExpansion）。 */
   queryExpansion: boolean
-  /** 历史保留（history.retention），配置里写的原样：不是三种模式之一时界面一项都不选，服务端这次不清理。 */
-  historyRetention: string
+  /** 自动清理超过保留期的历史版本（history.cleanupOldVersions）。 */
+  historyCleanup: boolean
   accent: (typeof ACCENTS)[number]
   /** 记忆查看的分组切换里出不出「时间线」（timelineView，实验）。 */
   timelineView: boolean
@@ -440,7 +440,7 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   memoryQuotes: ['search', 'memoryQuotes'],
   dialogueBudget: ['search', 'dialogueTokenBudget'],
   queryExpansion: ['search', 'queryExpansion'],
-  historyRetention: ['history', 'retention'],
+  historyCleanup: ['history', 'cleanupOldVersions'],
   accent: ['accent'],
   timelineView: ['timelineView'],
   dreamsTier: ['brewingDreams', 'tier'],
@@ -461,7 +461,7 @@ export const DREAMS_FOCUS_DEFAULT: readonly string[] = ['preference', 'profile',
 const DEFAULTS: SettingsFields = {
   template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, budget: '4000', overflow: 'relax',
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global',
-  searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyRetention: HISTORY_RETENTION_DEFAULTS.retention, accent: 'ella',
+  searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
   searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
@@ -674,7 +674,7 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     memoryQuotes: booleanOr(at(section, PATHS.memoryQuotes), DEFAULTS.memoryQuotes),
     dialogueBudget: dialogueBudgetOf(at(section, PATHS.dialogueBudget)),
     queryExpansion: booleanOr(at(section, PATHS.queryExpansion), DEFAULTS.queryExpansion),
-    historyRetention: stringOr(at(section, PATHS.historyRetention), DEFAULTS.historyRetention),
+    historyCleanup: booleanOr(at(section, PATHS.historyCleanup), DEFAULTS.historyCleanup),
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
     timelineView: booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView),
     dreamsTier: stringOr(at(section, PATHS.dreamsTier), DEFAULTS.dreamsTier),
@@ -697,44 +697,17 @@ function stringOr(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback
 }
 
-/** 历史保留各模式用到的数（配置文件里改，设置页只读）：配置里写的原样，没写按缺省。 */
-export interface HistoryNumbers {
-  keepAllDays: unknown
-  thinEveryDays: unknown
-  keepRecent: unknown
-}
-
 /**
- * 存储小节里只读的保留规则：保留天数（retention.days，同服务端 resolveRetentionMs 的口径，不能用的按缺省天数）和历史保留的几个数。
+ * 存储小节里只读的保留规则：保留天数（retention.days，同服务端 resolveRetentionMs 的口径，不能用的按缺省天数）和
+ * 历史版本的保留期（history.keepAllDays，同服务端 resolveHistoryRetention 打开清理时的口径；不能用时为 undefined，服务端这次不清理）。
  */
-export function retentionRulesOf(section: unknown): { days: number; history: HistoryNumbers } {
-  const number = (key: keyof HistoryNumbers) => {
-    const value = at(section, ['history', key])
-    return value === undefined ? HISTORY_RETENTION_DEFAULTS[key] : value
-  }
+export function retentionRulesOf(section: unknown): { days: number; historyDays: number | undefined } {
+  const keepAllDays = at(section, ['history', 'keepAllDays'])
+  const history = resolveHistoryRetention({ cleanupOldVersions: true, keepAllDays: keepAllDays === undefined ? HISTORY_RETENTION_DEFAULTS.keepAllDays : keepAllDays })
   return {
     days: retentionDays(resolveRetentionMs(at(section, ['retention', 'days'])).ms),
-    history: { keepAllDays: number('keepAllDays'), thinEveryDays: number('thinEveryDays'), keepRecent: number('keepRecent') },
+    historyDays: history.ok && history.retention.mode === 'cleanup' ? history.retention.keepAllDays : undefined,
   }
-}
-
-/** 历史保留那一项的说明写哪一种：三种模式各一种；所选模式的数不能用、模式认不出时服务端这次不清理，各写一种。 */
-export type HistoryHint =
-  | { kind: 'all' }
-  | { kind: 'thinned'; keepAllDays: number; thinEveryDays: number }
-  | { kind: 'recent'; keepRecent: number }
-  | { kind: 'unusable' }
-  | { kind: 'unknown'; value: string }
-
-/** 按服务端同一套校验（resolveHistoryRetention）算选了 mode 之后的说明。 */
-export function historyHint(mode: string, numbers: HistoryNumbers): HistoryHint {
-  if (!(HISTORY_RETENTION_MODES as readonly string[]).includes(mode)) return { kind: 'unknown', value: mode }
-  const resolved = resolveHistoryRetention({ retention: mode, ...numbers })
-  if (!resolved.ok) return { kind: 'unusable' }
-  const rule = resolved.retention
-  return rule.mode === 'all' ? { kind: 'all' } : rule.mode === 'thinned'
-    ? { kind: 'thinned', keepAllDays: rule.keepAllDays, thinEveryDays: rule.thinEveryDays }
-    : { kind: 'recent', keepRecent: rule.keepRecent }
 }
 
 /** 体检开关 `governance.enabled`：只在配置文件里改，不进表单。 */
