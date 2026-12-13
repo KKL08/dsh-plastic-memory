@@ -29,7 +29,7 @@ export interface HistoryVersion {
   /** 这一版从什么时候起是当前版、到什么时候被换掉。 */
   startedAt: number
   endedAt: number
-  /** 版本种类：开放取值，现在只有状态变化留下的。 */
+  /** 版本种类：开放取值，取值见下面几个 *_VERSION 常量。 */
   kind: string
   /** 留档的那次写入出自哪个会话：合并窗口只对同一个会话开。后台写入没有。 */
   sessionId?: string
@@ -47,6 +47,8 @@ export const STATE_CHANGE_VERSION = 'state-change'
 export const MERGED_VERSION = 'merged'
 /** 记忆梦境按出处补回的过去状态：内容取自会话里用户的原话，不是旧记录的原样副本。 */
 export const RECOVERED_VERSION = 'recovered'
+/** 替换（replace）留下的版本：改前整条原样，但它当时成不成立没有核实过。 */
+export const REPLACED_VERSION = 'replaced'
 
 /** 记忆文件所在的那一层：历史版本跟着它放。 */
 export interface HistoryLayer { dir: string; loc: FileLocation }

@@ -250,6 +250,22 @@ describe('回执与撤销', () => {
     expect(reverted(receipt, written, before)).toEqual(before)
   })
 
+  it('撤一次状态变化：变化记录和状态起点跟最近一次内容改动一起回到改前', () => {
+    const had = applyChange(before, { kind: 'state-change', fields: { content: '第二版' }, by: 'dreams', op: 'op_0', at: T0 + 1, reason: '原因一' })
+    const changed = applyChange(had, { kind: 'state-change', fields: { content: '第三版' }, by: 'dreams', op: 'op_2', at: T0 + 2, reason: '原因二' })
+    expect(changed.changeTrail).toHaveLength(2)
+    const r = receiptOf({ id: 'o2', op: 'op_2', kind: 'edit', fields: ['content'], snapshotId: 'snap_2' }, changed)
+    expect(revertBlock(r, changed, had)).toBeUndefined()
+    const back = reverted(r, changed, had)
+    expect(back.changeTrail).toEqual(had.changeTrail)
+    expect(back.stateSince).toBe(had.stateSince)
+    expect(back).toEqual(had)
+    // 改前没有变化记录：撤完就没有
+    const first = receiptOf({ id: 'o0', op: 'op_0', kind: 'edit', fields: ['content'], snapshotId: 'snap_0' }, had)
+    expect(reverted(first, had, before)).toEqual(before)
+    expect(reverted(first, had, before)).not.toHaveProperty('changeTrail')
+  })
+
   it('期间别处改的注入档位、锁、关联留着', () => {
     const now = { ...written, recall: 'never', locked: true, related: ['mem_z'] }
     expect(revertBlock(receipt, now, before)).toBeUndefined()

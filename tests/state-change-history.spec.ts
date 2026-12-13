@@ -36,7 +36,7 @@ let root: string
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-change-kinds-')) })
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
-function env() {
+function env(config: { mergeWindowMs?: number } = {}) {
   const clock = { now: T0 }
   const now = () => clock.now
   const sidecar = new SidecarStore({ root, log: quietLog, now, schemas: sidecarSchemas })
@@ -55,6 +55,7 @@ function env() {
       store, registry, workspacePath: 'workspacePath' in opts ? opts.workspacePath : WS,
       session: { id: sessionId, lastSeq: ++seq, turnStartSeq: seq },
       snapshots, decisions, callId: `call-${seq}`, guided: guidedIn(sessionId), now,
+      ...(config.mergeWindowMs !== undefined ? { mergeWindowMs: config.mergeWindowMs } : {}),
     })
   }
   const undoDeps = { store, decisions, snapshots, ignores, now, instructions: noInstructions }
@@ -430,5 +431,167 @@ describe('撤销状态变化', () => {
     await writeFile(found.filePath, (await readFile(found.filePath, 'utf8')).replace('第二版', '用户手改的第二版'))
     expect((await e.undo(entry!.id)).kind).toBe('error')
     expect((await versionsOf(e, made.id)).map(v => versionReason(v))).toEqual(['原因一'])
+  })
+})
+
+/** 疑似级（保存闸带 allowSecret 放行的那一级）的密钥样本。 */
+const SUSPECTED = `password=${'x'.repeat(4)}Zq9${'k'.repeat(12)}`
+
+describe('替换（replace）', () => {
+  it('正文换新；改前整条存成 replaced 版本；出处清单只剩这次的锚；状态起点、确认时间是这一刻；变化记录最前一条是 replace、不带旧内容', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'corroborate' }))
+    const before = await current(e, made.id)
+    updated(await update(e, made.id, { change: 'replace', content: '部署用 Kubernetes' }))
+    const now = await current(e, made.id)
+    expect(now).toMatchObject({ content: '部署用 Kubernetes', stateSince: e.clock.now, lastConfirmedAt: e.clock.now })
+    expect(now.lastChange).toMatchObject({ kind: 'replace', at: e.clock.now })
+    expect(now.sourceTrail!.map(a => a.change)).toEqual(['replace'])
+    expect(now.changeTrail).toEqual([{ at: e.clock.now, kind: 'replace' }])
+    const versions = await versionsOf(e, made.id)
+    expect(versions.map(v => [v.kind, v.endedAt])).toEqual([['replaced', e.clock.now]])
+    expect(versions[0]!.record).toEqual(before)
+  })
+
+  it('带变化原因：最近一次内容改动和变化记录里都有', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'replace', content: '部署用 Kubernetes', changeReason: '用户说现在统一用 k8s' }))
+    const now = await current(e, made.id)
+    expect(now.lastChange).toMatchObject({ kind: 'replace', reason: '用户说现在统一用 k8s' })
+    expect(now.changeTrail).toEqual([{ at: e.clock.now, kind: 'replace', reason: '用户说现在统一用 k8s' }])
+    expect(versionReason((await versionsOf(e, made.id))[0]!)).toBe('用户说现在统一用 k8s')
+  })
+
+  it('原因超过 80 个码点：变化记录里截到 80 个加省略号，最近一次内容改动里不截', async () => {
+    const e = env()
+    const made = await create(e)
+    const reason = `${'迁'.repeat(79)}😀😀${'移'.repeat(19)}`
+    updated(await update(e, made.id, { change: 'replace', content: '部署用 Kubernetes', changeReason: reason }))
+    const now = await current(e, made.id)
+    expect(now.lastChange?.reason).toBe(reason)
+    expect(now.changeTrail![0]!.reason).toBe(`${'迁'.repeat(79)}😀…`)
+  })
+
+  it('原因里有疑似级密钥（带 allowSecret 放行）：变化记录里存遮盖后的文字', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'replace', content: '部署用 Kubernetes', changeReason: `换了连接串 ${SUSPECTED}`, allowSecret: true }))
+    const entry = (await current(e, made.id)).changeTrail![0]!
+    expect(entry.reason).toContain(SECRET_MASK)
+    expect(entry.reason).not.toContain('Zq9')
+    const found = (await e.store.locate(made.id, scopeAt(WS)))!
+    expect((await readFile(found.filePath, 'utf8')).match(/changeTrail:[\s\S]*$/)![0]).not.toContain('Zq9')
+  })
+
+  it('state-change 的原因同样遮盖、限长', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', changeReason: `${SUSPECTED} ${'因'.repeat(100)}`, allowSecret: true }))
+    const entry = (await current(e, made.id)).changeTrail![0]!
+    expect(entry).toMatchObject({ kind: 'state-change', at: e.clock.now })
+    expect(entry.reason!.startsWith(SECRET_MASK)).toBe(true)
+    expect([...entry.reason!]).toHaveLength(81)
+    expect(entry.reason!.endsWith('…')).toBe(true)
+  })
+})
+
+describe('变化记录', () => {
+  it('连续四次状态变化（合并窗口 0）：变化记录只留最近三条、新的在前；四个历史版本都在', async () => {
+    const e = env({ mergeWindowMs: 0 })
+    const made = await create(e)
+    const ats: number[] = []
+    for (const n of [2, 3, 4, 5]) {
+      updated(await update(e, made.id, { change: 'state-change', content: `第${n}版`, changeReason: `原因${n}` }))
+      ats.push(e.clock.now)
+    }
+    expect((await current(e, made.id)).changeTrail).toEqual([
+      { at: ats[3], kind: 'state-change', reason: '原因5' },
+      { at: ats[2], kind: 'state-change', reason: '原因4' },
+      { at: ats[1], kind: 'state-change', reason: '原因3' },
+    ])
+    expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual(['部署用 Docker Compose', '第2版', '第3版', '第4版'])
+  })
+
+  it.each(['refine', 'correct', 'corroborate'] as const)('%s 不改变化记录', async (kind) => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', changeReason: '迁了' }))
+    const trail = (await current(e, made.id)).changeTrail
+    expect(trail).toHaveLength(1)
+    updated(await update(e, made.id, { change: kind, content: '部署用 Kubernetes，生产加 HPA' }, { session: 'sess-2' }))
+    expect((await current(e, made.id)).changeTrail).toEqual(trail)
+  })
+
+  it('合并窗口 60 分钟、同一会话两次 state-change：一个历史版本，变化记录一条，时间和原因是第二次的', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '第二版', changeReason: '原因一' }))
+    updated(await update(e, made.id, { change: 'state-change', content: '第三版', changeReason: '原因二' }))
+    expect(await versionsOf(e, made.id)).toHaveLength(1)
+    expect((await current(e, made.id)).changeTrail).toEqual([{ at: e.clock.now, kind: 'state-change', reason: '原因二' }])
+  })
+
+  it('合并窗口 60 分钟、上一版是 replaced：接着做 state-change 另留一版，变化记录新增一条', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'replace', content: '第二版' }))
+    const replacedAt = e.clock.now
+    updated(await update(e, made.id, { change: 'state-change', content: '第三版' }))
+    expect((await versionsOf(e, made.id)).map(v => [v.kind, v.record.content])).toEqual([['replaced', '部署用 Docker Compose'], ['state-change', '第二版']])
+    expect((await current(e, made.id)).changeTrail).toEqual([{ at: e.clock.now, kind: 'state-change' }, { at: replacedAt, kind: 'replace' }])
+  })
+
+  it('合并窗口 60 分钟、replace 接在 state-change 后面：另留一版', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '第二版' }))
+    updated(await update(e, made.id, { change: 'replace', content: '第三版' }))
+    expect((await versionsOf(e, made.id)).map(v => [v.kind, v.record.content])).toEqual([['state-change', '部署用 Docker Compose'], ['replaced', '第二版']])
+    expect((await current(e, made.id)).changeTrail!.map(c => c.kind)).toEqual(['replace', 'state-change'])
+  })
+
+  it('新写出的文件里变化记录排在表头最末', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', changeReason: '迁了' }))
+    const found = (await e.store.locate(made.id, scopeAt(WS)))!
+    const header = (await readFile(found.filePath, 'utf8')).split('\n---\n')[0]!
+    const topKeys = header.split('\n').filter(l => /^[A-Za-z]+:/.test(l)).map(l => l.slice(0, l.indexOf(':')))
+    expect(topKeys.at(-1)).toBe('changeTrail')
+    expect(header).toMatch(/changeTrail:\n {2}- at: \d{4}-\d{2}-\d{2}T[\d:.]+Z\n/)
+  })
+})
+
+describe('撤销后变化记录一起回去', () => {
+  it('按撤销记录撤一次状态变化：变化记录和状态起点回到改前', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '第二版', changeReason: '原因一' }))
+    const mid = await current(e, made.id)
+    updated(await update(e, made.id, { change: 'state-change', content: '第三版', changeReason: '原因二' }, { session: 'sess-2' }))
+    expect((await current(e, made.id)).changeTrail).toHaveLength(2)
+    const second = (await rewriteEntries(e)).find(d => d.settled!.at === e.clock.now)!
+    expect((await e.undo(second.id)).kind).toBe('undone')
+    const back = await current(e, made.id)
+    expect(back.changeTrail).toEqual(mid.changeTrail)
+    expect(back.stateSince).toBe(mid.stateSince)
+  })
+
+  it('强制覆盖恢复到带变化记录的快照：变化记录取快照里的那份保留下来', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '第二版', changeReason: '原因一' }))
+    const mid = await current(e, made.id)
+    updated(await update(e, made.id, { change: 'state-change', content: '第三版', changeReason: '原因二' }, { session: 'sess-2' }))
+    const snapshot = (await e.snapshots.list()).find(s => s.data[0]!.content === '第二版')!
+    e.clock.now += MINUTE
+    const r = await executeSnapshotTool({ action: 'restore', snapshotId: snapshot.id, overwriteChanged: true }, { workspacePath: WS }, { store: e.store, snapshots: e.snapshots, now: () => e.clock.now })
+    expect(r.kind).toBe('restored')
+    const back = await current(e, made.id)
+    expect(back.content).toBe('第二版')
+    expect(back.changeTrail).toEqual(mid.changeTrail)
+    expect(back.stateSince).toBe(e.clock.now)
   })
 })

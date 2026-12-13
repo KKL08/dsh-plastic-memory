@@ -146,6 +146,25 @@ describe('新旧版本共用一个记忆根（0.2.0 发布包）', () => {
     expect(changed).toEqual(['digest', 'lastWriteOp', '新版本改过的正文'])
   })
 
+  it('0.2.0 整条更新一条带变化记录的记忆：变化记录原样留在表头最末；新版本照读，维护不回写这个文件', async () => {
+    const changeTrail = [
+      { at: Date.UTC(2026, 10, 1, 8), kind: 'state-change', previous: '部署用 Docker Compose', reason: '迁到了 k8s' },
+      { at: Date.UTC(2026, 9, 2), kind: 'replace' },
+    ]
+    // 状态起点比最前一条晚：两个版本之间别处又改过这条的状态
+    const rec = { ...withNewKeys(), stateSince: Date.UTC(2026, 10, 2), changeTrail }
+    await current().create(rec)
+    const old = await openRelease020Table({ root, stats })
+    await old.update(rec.id, global, r => ({ ...r, content: '旧版本改过的正文' }))
+    const file = await globalFile()
+    const byOld = await readFile(file, 'utf8')
+    expect(Object.keys(splitFrontmatter(byOld).data).at(-1)).toBe('changeTrail')
+    const after = await current().locate(rec.id, global)
+    expect(after?.record).toMatchObject({ content: '旧版本改过的正文', stateSince: Date.UTC(2026, 10, 2), changeTrail })
+    await current().maintain([join(root, 'global')])
+    expect(await readFile(file, 'utf8')).toBe(byOld)
+  })
+
   it('0.2.0 写入一条记忆：索引里先没有它的行，新版本整份核对之后它进了「未整理」，行上是它的名称和摘要', async () => {
     const table = current()
     const dir = join(root, GLOBAL_DIR)

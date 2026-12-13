@@ -1,4 +1,6 @@
-import { anchorSourceMode, anchorsOf, isQuoteAnchor, QUOTE_ANCHOR_KIND, type ChangeKind, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
+import { anchorSourceMode, anchorsOf, isQuoteAnchor, QUOTE_ANCHOR_KIND, type ChangeKind, type ChangeTrailEntry, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
+import { clipText } from './save-signals.ts'
+import { maskSecrets } from './secrets.ts'
 
 /**
  * 定改动性质的三个问题：保存说明和缺改动性质时的引导共用这一份。
@@ -7,11 +9,15 @@ import { anchorSourceMode, anchorsOf, isQuoteAnchor, QUOTE_ANCHOR_KIND, type Cha
 export const CHANGE_KIND_QUESTIONS = [
   '1. 正文要不要改？不用改，只是同一件事又被提到：change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',
   '2. 旧内容现在是否仍全部成立？成立，只是补条件、原因、步骤、例外：change=refine，只增不删。',
-  '3. 旧内容当时成立吗？当时成立、现在变了：change=state-change，旧内容留成历史版本，changeReason 写变化的原因；当时就不对：change=correct。拿不准当时成不成立，按 state-change。',
+  '3. 旧内容当时成立吗？当时成立、现在变了：change=state-change，旧内容留成历史版本，changeReason 写变化的原因；当时就不对：change=correct；说不清当时成不成立、只知道现在的结论：change=replace，旧内容留成历史版本并标明没确认过。',
 ].join('\n')
 
 /** 出处清单最多留几个锚：新的在前，超出的从最旧的丢。 */
 export const SOURCE_TRAIL_CAP = 8
+/** 变化记录最多留几条：新的在前，超出的移出最旧的。它只是提示，完整的旧内容在历史版本里；3 是初值，按评测里的真实用法再定。 */
+export const CHANGE_TRAIL_CAP = 3
+/** 变化记录里之前是什么、原因各留多少个码点，超了截断加省略号：一句话够认出是哪次变化。80 是初值，按评测里的真实长度再定。 */
+export const CHANGE_TRAIL_TEXT_LIMIT = 80
 
 /** 这次写入的出处：出自哪个会话的哪段事件、依据是什么来源方式。时间、改动性质、谁写的由落盘时补上。 */
 export interface ChangeAnchor {
@@ -47,6 +53,10 @@ export interface Change {
   reason?: string
   /** 状态变化并进了上一次留的历史版本（没有新留档）：旧锚没有历史版本可跟，留在清单里。 */
   isMergedIntoLastVersion?: boolean
+  /** 之前是什么：旧正文里的一段原文。只有状态变化记进变化记录。 */
+  previous?: string
+  /** 这次保存显式给了的事实时间：只有状态变化记进变化记录。fields.factTime 带着沿用的旧值，看不出这次给没给，所以单独传。 */
+  givenFactTime?: string
 }
 
 function stampAnchor(anchor: ChangeAnchor, change: string, by: string, at: number, isQuote = false): SourceAnchor {
@@ -92,13 +102,16 @@ function sourceOf(anchor: SourceAnchor): NonNullable<MemoryRecord['source']> {
  * | 细化     | 按 fields  | 来源是用户明说才刷新   | 加锚                     | 记这一次         |
  * | 纠错     | 按 fields  | 同上                   | 加锚                     | 记这一次         |
  * | 状态变化 | 按 fields  | 刷新                   | 只留这次的锚（旧锚随历史版本走） | 记这一次，状态起点改成这一刻 |
+ * | 替换     | 按 fields  | 刷新                   | 只留这次的锚（旧锚随历史版本走） | 记这一次，状态起点改成这一刻 |
  *
- * 带原话出处时，它接在这次的写入处锚后面（状态变化只留这两个）。source 始终等于这次写入处锚的会话、事件范围、来源方式。
+ * 带原话出处时，它接在这次的写入处锚后面（状态变化、替换只留这两个）。source 始终等于这次写入处锚的会话、事件范围、来源方式。
+ * 状态变化和替换还往变化记录里写一条（见 nextChangeTrail），其余三种不碰它。
  */
 export function applyChange(current: MemoryRecord, change: Change): MemoryRecord {
   const { kind, at } = change
   const stamped = stampedAnchors(change, kind)
-  const isFreshTrail = kind === 'state-change' && change.isMergedIntoLastVersion !== true
+  const isTrailed = kind === 'state-change' || kind === 'replace'
+  const isFreshTrail = kind === 'replace' || (kind === 'state-change' && change.isMergedIntoLastVersion !== true)
   const provenance = stamped.length === 0
     ? {}
     : { source: sourceOf(stamped[0]!), sourceTrail: isFreshTrail ? stamped : cappedTrail([...stamped, ...anchorsOf(current)]) }
@@ -115,10 +128,39 @@ export function applyChange(current: MemoryRecord, change: Change): MemoryRecord
     ...change.fields,
     ...provenance,
     updatedAt: at,
-    lastConfirmedAt: kind === 'state-change' || isUserStated ? at : current.lastConfirmedAt,
+    lastConfirmedAt: isTrailed || isUserStated ? at : current.lastConfirmedAt,
     lastChange: { kind, at, op: change.op, by: change.by, ...(change.reason !== undefined ? { reason: change.reason } : {}) },
-    ...(kind === 'state-change' ? { stateSince: at } : {}),
+    ...(isTrailed ? { stateSince: at, changeTrail: nextChangeTrail(current, change) } : {}),
   }
+}
+
+/** 变化记录里的文字：两级密钥都遮（它只是提示，不需要原文，带了 allowSecret 也遮），再按码点限长。 */
+function trailText(text: string): string {
+  return clipText(maskSecrets(text, { severity: 'suspected' }), CHANGE_TRAIL_TEXT_LIMIT)
+}
+
+/**
+ * 状态变化、替换写下之后的变化记录：最前面加一条，超出上限移出最旧的。
+ * 并进上一次留档的那次状态变化：最前一条是状态变化、它的时刻还等于写入前的状态起点，说明它就是上一次写下的那条，
+ * 把时刻挪到这一刻、给了原因就换原因、给了事实时间就换事实时间（和记录表头一致：这次给了，表头也换成这次的；空字符串是清除，不算给了），
+ * 之前是什么留第一次的（合并进的那个历史版本存的是第一次改前的整条）；对不上（没有记录、时刻不等、最前一条是替换）照常新增一条。
+ */
+function nextChangeTrail(current: MemoryRecord, change: Change): ChangeTrailEntry[] {
+  const trail = current.changeTrail ?? []
+  const reason = change.reason === undefined ? {} : { reason: trailText(change.reason) }
+  const head = trail[0]
+  if (change.isMergedIntoLastVersion === true && head?.kind === 'state-change' && head.at === current.stateSince) {
+    const factTime = change.givenFactTime === undefined || change.givenFactTime === '' ? {} : { factTime: change.givenFactTime }
+    return [{ ...head, at: change.at, ...reason, ...factTime }, ...trail.slice(1)]
+  }
+  const isStateChange = change.kind === 'state-change'
+  const entry: ChangeTrailEntry = {
+    at: change.at, kind: change.kind,
+    ...(isStateChange && change.previous !== undefined ? { previous: trailText(change.previous) } : {}),
+    ...reason,
+    ...(isStateChange && change.givenFactTime !== undefined ? { factTime: change.givenFactTime } : {}),
+  }
+  return [entry, ...trail].slice(0, CHANGE_TRAIL_CAP)
 }
 
 /**

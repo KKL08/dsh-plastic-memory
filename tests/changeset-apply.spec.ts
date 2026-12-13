@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryStore } from '../src/store.ts'
@@ -321,6 +321,34 @@ describe('整条撤销（统一的撤销入口）', () => {
     expect(await undo(w)).toMatchObject({ kind: 'error', code: 'stale' })
     expect((await now(w, 'mem_b')).content).toBe('乙新')
     expect(await receiptsOfEntry(w.decisions, ENTRY)).toHaveLength(2)
+  })
+
+  it('撤销一次没动变化记录的正文编辑：之后用户在文件里手改的变化原因和状态起点留着', async () => {
+    const w = await fileWorld()
+    const read = await seed(w, { stateSince: T0, changeTrail: [{ at: T0, kind: 'state-change', reason: '原来的原因' }] })
+    await run(w, [op(read, 'o1', { kind: 'edit', patch: { content: '新正文' }, expect: { content: '旧正文' } })])
+    await finish(w)
+    expect((await now(w)).content).toBe('新正文')
+    const { filePath } = (await w.store.locate(read.id, { kind: 'global' }))!
+    const handEdited = new Date(T0 + 60_000).toISOString()
+    await writeFile(filePath, (await readFile(filePath, 'utf8')).replace('原来的原因', '手工修订后的原因').replace(/^stateSince: .*$/m, `stateSince: ${handEdited}`))
+    expect(await now(w)).toMatchObject({ stateSince: T0 + 60_000, changeTrail: [{ reason: '手工修订后的原因' }] })
+    expect(await undo(w)).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
+    const after = await now(w)
+    expect(after.content).toBe('旧正文')
+    expect(after.changeTrail).toEqual([{ at: T0, kind: 'state-change', reason: '手工修订后的原因' }])
+    expect(after.stateSince).toBe(T0 + 60_000)
+  })
+
+  it.each(['state-change', 'replace'] as const)('撤销一次 %s：变化记录和状态起点还原成改前的', async (change) => {
+    const w = world()
+    const trail = [{ at: T0, kind: 'state-change', reason: '原来的原因' }]
+    const read = await seed(w, { stateSince: T0, changeTrail: trail })
+    await run(w, [op(read, 'o1', { kind: 'edit', patch: { content: '新状态' }, expect: { content: '旧正文' }, change, reason: '换了方案' })])
+    await finish(w)
+    expect((await now(w)).changeTrail).toHaveLength(2)
+    expect(await undo(w)).toMatchObject({ kind: 'undone' })
+    expect(await now(w)).toMatchObject({ content: '旧正文', stateSince: T0, changeTrail: trail })
   })
 
   it('别的项目里的记忆：过跨项目门才撤', async () => {

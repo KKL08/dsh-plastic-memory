@@ -132,10 +132,10 @@ describe('手编检测与恢复比较投影', () => {
     expect((await h.save(args)).kind).toBe('updated')
   })
 
-  it('恢复比较投影（name、type、tags、summary、正文、validFrom、validTo、confidence、supersedes、source，以及用户会改的新键 factTime、related、premises、recall、locked、lockedUntil）在比较时刻由当前文件与快照记录各算一份，不读文件里的 digest', async () => {
+  it('恢复比较投影（name、type、tags、summary、正文、validFrom、validTo、confidence、supersedes、source，以及用户会改的新键 factTime、related、premises、recall、locked、lockedUntil、changeTrail）在比较时刻由当前文件与快照记录各算一份，不读文件里的 digest', async () => {
     // 字段集合钉死：时间戳、status、digest、位置、召回统计都不在里面
     expect(Object.keys(restoreProjection(wsRec())).sort()).toEqual([
-      'confidence', 'content', 'factTime', 'locked', 'lockedUntil', 'name', 'premises', 'recall', 'related', 'source', 'summary',
+      'changeTrail', 'confidence', 'content', 'factTime', 'locked', 'lockedUntil', 'name', 'premises', 'recall', 'related', 'source', 'summary',
       'supersedes', 'tags', 'type', 'validFrom', 'validTo',
     ])
     const MIN = 60_000   // 有效期按分钟比（文件里写到分钟）

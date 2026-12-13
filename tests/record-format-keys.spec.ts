@@ -161,6 +161,42 @@ describe('格式：记忆文件新键', () => {
     expect(isFactTime('0001-02-29')).toBe(false)
   })
 
+  it('旧版本写过的变化记录（排在表头最末、状态起点比最前一条晚）：照读，时间读成毫秒；写回逐字节不变', () => {
+    const raw = [
+      '---', 'id: mem_a', 'name: 部署方式', 'type: project', 'tags: []', 'status: active', 'confidence: 0.9',
+      'createdAt: 2026-11-01T00:00:00.000Z', 'updatedAt: 2026-11-20T00:00:00.000Z', 'lastConfirmedAt: 2026-11-20T00:00:00.000Z',
+      'summary: 怎么部署', 'digest: DIGEST', 'stateSince: 2026-11-20T00:00:00.000Z',
+      'lastChange:', '  kind: state-change', '  at: 2026-11-20T00:00:00.000Z', '  op: op_2', '  by: main',
+      'lastWriteOp: op_2',
+      'changeTrail:', '  - at: 2026-11-10T08:00:00.000Z', '    kind: state-change', '    previous: 部署用 Docker Compose', '    reason: 迁到了 k8s',
+      '  - at: 2026-11-02T03:10:00.000Z', '    kind: replace', '    reason: 用户说现在统一用 pnpm',
+      '---', '', '部署用 Kubernetes', '',
+    ].join('\n')
+    // digest 由写出方重算：先按同一份记录算出来填进夹具
+    const probe = decodeFile(raw, { path: 'x.md', loc })
+    if (!probe.ok) throw new Error(`进了隔离：${JSON.stringify(probe)}`)
+    const fixture = raw.replace('DIGEST', String(splitFrontmatter(encodeRecord(probe.record, probe.extras)).data.digest))
+    const out = decodeFile(fixture, { path: 'x.md', loc })
+    if (!out.ok) throw new Error('进了隔离')
+    expect(out.extras).toEqual({})
+    expect(out.record.changeTrail).toEqual([
+      { at: Date.UTC(2026, 10, 10, 8), kind: 'state-change', previous: '部署用 Docker Compose', reason: '迁到了 k8s' },
+      { at: Date.UTC(2026, 10, 2, 3, 10), kind: 'replace', reason: '用户说现在统一用 pnpm' },
+    ])
+    expect(encodeRecord(out.record, out.extras)).toBe(fixture)
+  })
+
+  it('新写出的变化记录排在表头最末（已知键里），时间写成 ISO', () => {
+    const r: MemoryRecord = {
+      ...base, stateSince: Date.UTC(2026, 10, 2), lastChange: { kind: 'replace', at: Date.UTC(2026, 10, 2), op: 'op_x', by: 'main' },
+      mergedInto: { id: 'mem_b', scopeKey: 'global', as: 'merge' }, changeTrail: [{ at: Date.UTC(2026, 10, 2), kind: 'replace' }],
+    }
+    const fm = splitFrontmatter(encodeRecord(r, {})).data
+    expect(Object.keys(fm).at(-1)).toBe('changeTrail')
+    expect(fm.changeTrail).toEqual([{ at: '2026-11-02T00:00:00.000Z', kind: 'replace' }])
+    expect(roundTrip(r).record).toEqual(r)
+  })
+
   it('真正不认识的顶层键照旧原样保留', () => {
     const raw = `---\nid: mem_a\nname: n\ntype: project\nfutureKey: {a: 1}\ncreatedAt: 2026-11-01T00:00:00.000Z\nupdatedAt: 2026-11-01T00:00:00.000Z\nlastConfirmedAt: 2026-11-01T00:00:00.000Z\n---\n\n正文\n`
     const out = decodeFile(raw, { path: 'x.md', loc })

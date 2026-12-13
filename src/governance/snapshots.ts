@@ -48,6 +48,7 @@ export function restoreProjection(r: MemoryRecord) {
     // 用户或模型会改的新键：手改之后恢复不能悄悄盖掉。缺省值不进 JSON，没有这些键的记录指纹不变
     factTime: r.factTime, related: r.related,
     premises: sortKeys(r.premises), recall: sortKeys(r.recall), locked: sortKeys(r.locked), lockedUntil: sortKeys(r.lockedUntil),
+    changeTrail: sortKeys(r.changeTrail),
   }
 }
 

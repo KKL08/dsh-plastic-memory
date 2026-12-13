@@ -119,6 +119,30 @@ describe('落盘原语', () => {
     ])
   })
 
+  it('替换永远另留一版，版本种类是 replaced；原因记进最近一次内容改动和变化记录', async () => {
+    const w = world()
+    let target = await seeded(w)
+    const first = await commitChange({ target, kind: 'state-change', fields: { content: '第二版' }, by: 'main', sessionId: 's1', at: T0 + 1000 }, { ...w.deps, mergeWindowMs: 3_600_000 })
+    expect(first.kind).toBe('written')
+    target = (await w.store.get('mem_a'))!
+    const r = await commitChange({ target, kind: 'replace', fields: { content: '第三版' }, by: 'main', sessionId: 's1', reason: '统一了', at: T0 + 2000 }, { ...w.deps, mergeWindowMs: 3_600_000 })
+    expect(r).toMatchObject({ kind: 'written', version: { isMerged: false }, record: { lastChange: { kind: 'replace', reason: '统一了' }, changeTrail: [{ at: T0 + 2000, kind: 'replace', reason: '统一了' }, { at: T0 + 1000, kind: 'state-change' }] } })
+    expect((await versionsOf(w, target)).map(v => [v.kind, v.record.content, v.writes[0]!.reason])).toEqual([['state-change', '回复用中文', undefined], ['replaced', '第二版', '统一了']])
+  })
+
+  it('状态变化带之前是什么、这次给的事实时间：记进变化记录；并进上一版时之前是什么留第一次的', async () => {
+    const w = world()
+    const deps = { ...w.deps, mergeWindowMs: 3_600_000 }
+    let target = await seeded(w)
+    await commitChange({ target, kind: 'state-change', fields: { content: '第二版' }, by: 'main', sessionId: 's1', previous: '回复用中文', givenFactTime: '2026-11', reason: '原因一', at: T0 + 1000 }, deps)
+    target = (await w.store.get('mem_a'))!
+    expect(target.changeTrail).toEqual([{ at: T0 + 1000, kind: 'state-change', previous: '回复用中文', reason: '原因一', factTime: '2026-11' }])
+    const r = await commitChange({ target, kind: 'state-change', fields: { content: '第三版' }, by: 'main', sessionId: 's1', previous: '第二版', reason: '原因二', at: T0 + 2000 }, deps)
+    expect(r).toMatchObject({ kind: 'written', version: { isMerged: true } })
+    expect((await w.store.get('mem_a'))!.changeTrail).toEqual([{ at: T0 + 2000, kind: 'state-change', previous: '回复用中文', reason: '原因二', factTime: '2026-11' }])
+    expect(await versionsOf(w, target)).toHaveLength(1)
+  })
+
   it('要改什么看了最新内容才定：按锁内读到的那一版算；叫停就不写、不拍快照', async () => {
     const w = world()
     const target = await seeded(w)

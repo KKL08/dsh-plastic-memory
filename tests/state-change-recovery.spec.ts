@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
 import { OpJournal } from '../src/storage/op-journal.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
-import { layerOf, STATE_CHANGE_VERSION } from '../src/storage/history.ts'
+import { layerOf, REPLACED_VERSION, STATE_CHANGE_VERSION } from '../src/storage/history.ts'
 import { GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
 import type { MemorySnapshot } from '../src/governance/schema.ts'
@@ -157,6 +157,26 @@ describe('状态变化中途进程退出', () => {
     await next.store.update({ id: 'mem_other', workspacePath: undefined }, r => ({ ...r, summary: `${r.summary}。` }), global)
     const found = (await next.store.locate('mem_a', global))!
     expect((await next.store.history.list(layerOf(found), 'mem_a')).versions.map(v => [v.record.content, v.writes.map(w => w.reason)])).toEqual([['第一版', [marker]]])
+  })
+
+  it('替换写完文件就退出：新实例补做出来的历史版本种类是 replaced', async () => {
+    const { snapshotTable, first } = await prepare()
+    const target = (await first.store.get('mem_a', global))!
+    const run = (w: ReturnType<typeof open>) => commitChange({ target, kind: 'replace', fields: { content: '第二版' }, by: 'main', sessionId: 's1', reason: '换了', at: T0 + 60_000 }, w)
+    // 从第 0 次写调用起逐个试，停在记忆文件刚写成、历史版本还没落盘的那一次
+    for (let k = 0; ; k++) {
+      alive()
+      scope().fault.remaining = k
+      const done = await run(first).then(() => true, () => false)
+      expect(done, '记忆文件写成之前就该有一次退出').toBe(false)
+      if ((await first.store.get('mem_a', global))!.content === '第二版') break
+    }
+    const found = (await first.store.locate('mem_a', global))!
+    expect((await first.store.history.list(layerOf(found), 'mem_a')).versions).toEqual([])
+    alive()
+    const next = open(snapshotTable)
+    await next.store.update({ id: 'mem_other', workspacePath: undefined }, r => ({ ...r, summary: `${r.summary}。` }), global)
+    expect((await next.store.history.list(layerOf(found), 'mem_a')).versions.map(v => [v.kind, v.record.content])).toEqual([[REPLACED_VERSION, '第一版']])
   })
 
   it('补做重复执行不会多留一版', async () => {
