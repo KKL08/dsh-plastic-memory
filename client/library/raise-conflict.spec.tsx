@@ -109,7 +109,7 @@ describe('处理所选：这两条互相矛盾', () => {
     expect(intentPressed('这两条互相矛盾')).toBe('true')
     expect(box()).toHaveValue('')
     expect(box()).toHaveAttribute('placeholder', '可以补一句哪里矛盾（可不填）')
-    expect(screen.getByText('会让模型看这两条是不是矛盾，并在「待处理」页的「等你决定」里生成一张冲突卡，由你裁决。')).toBeInTheDocument()
+    expect(screen.getByText('会让模型看这两条是不是矛盾，并在「待处理」页生成一张冲突卡，由你裁决。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '生成整理计划' })).toBeNull()
     expect(send()).not.toHaveAttribute('aria-disabled')
     expect(steps()).toEqual(['选处理方式'])
@@ -226,7 +226,7 @@ describe('处理所选：交给模型看', () => {
     ['ready', '已生成冲突卡和处理建议'],
     ['not-conflict', '模型认为这两条不算矛盾，卡已生成，由你决定'],
     ['none', '已生成冲突卡，暂时没有建议'],
-    ['held', '这一对放回了「等你决定」，卡上是记忆梦境之前给的方案，这次没有新建议'],
+    ['held', '这一对放回了「待处理」，卡上是记忆梦境之前给的方案，这次没有新建议'],
   ] as const)('建了卡（%s）：留在这一页，结果行写明情况，带「去处理 ›」；点了切到处理视图、只定位这张卡', async (suggestion, text) => {
     const { nav } = setup({ raise: () => created(suggestion) })
     open(m1, m2)

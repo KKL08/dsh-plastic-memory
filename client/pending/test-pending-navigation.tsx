@@ -32,7 +32,7 @@ describe('待处理：确认收起后的键盘焦点', () => {
     await press(button)
     act(() => { gateway.setView('pending', view(vertical)) })
     expect(button).toHaveFocus()
-    expect(screen.getByRole('heading', { level: 2, name: '等你决定 2' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: '需处理 2' })).toBeInTheDocument()
     await act(async () => { answer?.() })
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
     expect(screen.getAllByRole('article')[0]).toHaveTextContent('撤销')
@@ -73,11 +73,12 @@ describe('待处理：确认收起后的键盘焦点', () => {
 
   // 裁决 → 视图去掉这条 → 撤销（本地原样画回）→ 视图带回：画回的卡和视图带回的是同一张，不重挂，焦点不动、位置不变
   it.each([
-    { kind: '横向冲突', item: horizontal, action: '保留 A', confirm: '保留 A', landsOn: '打开文件「postgres-in-tests」' },
+    // 撤销后焦点落在卡上第一个控件：冲突卡标题行右上角的叉排在打开文件前面
+    { kind: '横向冲突', item: horizontal, action: '保留 A', confirm: '保留 A', landsOn: '暂不处理' },
     { kind: '垂直冲突', item: vertical, action: '都保留，不算冲突', confirm: '都保留，不算冲突', landsOn: undefined },
     { kind: '提升候选', item: promote, action: '按建议处理', confirm: undefined, landsOn: undefined },
-    { kind: '超限', item: overflow, action: '不再提醒', confirm: undefined, landsOn: undefined },
-    { kind: '可以整理', item: tidy, action: '不再提醒', confirm: undefined, landsOn: undefined },
+    { kind: '超限', item: overflow, action: '暂不处理', confirm: undefined, landsOn: undefined },
+    { kind: '建议关注', item: tidy, action: '不再提醒', confirm: undefined, landsOn: undefined },
   ])('$kind：撤销后视图带回这条，卡片不重挂、焦点留在原控件上、列表位置不变', async ({ item, action, confirm, landsOn }) => {
     const { gateway } = setup([secret, item, unreadable])
     const headings = () => screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)
@@ -85,7 +86,9 @@ describe('待处理：确认收起后的键盘焦点', () => {
     // 冲突的裁决收在「其他处理」的「直接处理」里
     const isDirect = item === horizontal || item === vertical
     if (isDirect) await press(screen.getByRole('button', { name: '其他处理' }))
-    await press(isDirect ? within(directGroup()).getByRole('button', { name: action }) : screen.getByRole('button', { name: action }))
+    // 读不出的文件卡也有「暂不处理」叉：按钮只在被测这张卡里找
+    const ownButton = () => screen.getAllByRole('button', { name: action }).find(b => b.closest('article')?.querySelector('h3')?.textContent !== '有个文件读不出来')!
+    await press(isDirect ? within(directGroup()).getByRole('button', { name: action }) : ownButton())
     if (confirm !== undefined) await press(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: confirm }))
     await waitFor(() => { expect(screen.getByRole('button', { name: '撤销' })).toHaveFocus() })
     act(() => { gateway.setView('pending', view(secret, unreadable)) })
@@ -301,7 +304,7 @@ describe('待处理：定位到某一张卡', () => {
     expect(document.querySelector('.pm-flash')).toBeNull()
   })
 
-  /** 上次体检把 d-h 算作新增：从状态条「跳到新的」进来时闪它。 */
+  /** 上次体检把 d-h 算作新增：从体检页结果行的链接「跳到新的」进来时闪它。 */
   const newCheckups: CheckupView = {
     version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', model: null, scopes: [],
     allResult: { checkupId: 'ck-new', by: 'manual', completedAt: NOW - 1000, added: { keys: ['decision:d-h'], pending: 1, advice: 0 }, notes: [] },
@@ -360,8 +363,8 @@ describe('待处理：定位到组', () => {
   const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'expired', memories: [memory({ id: 'e1', validTo: NOW - 1 })] }
   const top = () => document.querySelector('.pm-pending')
 
-  it('三组各自能定位：焦点在组标题上，标题滚入视野', () => {
-    for (const [level, heading] of [['must-fix', '先处理 1'], ['your-call', '等你决定 1'], ['advice', '可以整理 1']] as const) {
+  it('三档各自能定位：焦点在档名上，标题滚入视野', () => {
+    for (const [level, heading] of [['must-fix', '严重 1'], ['your-call', '需处理 1'], ['advice', '建议关注 1']] as const) {
       const { unmount } = setup([secret, horizontal, advice], {}, createNavStore({ view: 'todo', level }))
       const title = screen.getByRole('heading', { level: 2, name: heading })
       expect(title).toHaveFocus()
@@ -387,7 +390,7 @@ describe('待处理：定位到组', () => {
     const { gateway } = setup([], { views: { pending: { status: 'loading' }, health: scannedHealth(NOW) } }, nav)
     expect(document.body).toHaveFocus()
     act(() => { gateway.setView('pending', view(secret, advice)) })
-    expect(screen.getByRole('heading', { level: 2, name: '可以整理 1' })).toHaveFocus()
+    expect(screen.getByRole('heading', { level: 2, name: '建议关注 1' })).toHaveFocus()
   })
 
   it('只定位一次：视图刷新不再抢焦点；不带组标识进来不动焦点', () => {
@@ -417,9 +420,10 @@ describe('键盘', () => {
         expect(document.activeElement).toBe(button)
       }
     }
-    expectNative(['按建议处理', '其他处理', '彻底删除…'])
-    // 冲突的裁决、留在本项目收在各卡「其他处理」的「直接处理」里：全部展开
+    // 右上角的「暂不处理」（冲突的暂不处理、提升候选的留在本项目）也是原生 button
+    expectNative(['其他处理', '按建议处理', '彻底删除…', '暂不处理'])
+    // 冲突的裁决收在各卡「其他处理」的「直接处理」里：全部展开
     for (const other of screen.getAllByRole('button', { name: '其他处理' })) fireEvent.click(other)
-    expectNative(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '以文件为准，删除这条', '留在本项目'])
+    expectNative(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突', '以文件为准，删除这条'])
   })
 })

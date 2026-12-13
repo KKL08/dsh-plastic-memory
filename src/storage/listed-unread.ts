@@ -1,6 +1,11 @@
 import { maskDiagnostic } from '../secrets.ts'
 import { absoluteLinkTarget, probePath, type PathProbe } from './path-probe.ts'
-import type { QuarantineEntry } from './table.ts'
+import type { QuarantineEntry, ScopeReadResult } from './table.ts'
+
+/** 一个作用域这次读取里读不出的文件：解析失败的坏文件，加列得出、没读成的（classifyListedUnread）。待处理卡和搁置核对同一口径。 */
+export async function unreadableFilesOf(read: Pick<ScopeReadResult, 'quarantined' | 'listedUnread'>): Promise<QuarantineEntry[]> {
+  return [...read.quarantined, ...await classifyListedUnread(read.listedUnread ?? [])]
+}
 
 /**
  * 读取时列得出、却没读成的路径（ScopeReadResult.listedUnread）逐条再探测一次，挑出要当成「读不出的文件」提示用户的，

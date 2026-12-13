@@ -2,11 +2,11 @@
  * 待处理的各类卡与处理后留在原位的结果卡。每张卡动手前写清后果；动作经 useCardAction（命令往返模块）发命令，
  * 成功后把结果（Outcome）交给列表，由列表在原位换成结果卡。
  */
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  BLOAT_LIMIT_CHARS, CONFLICT_ACTION_VERDICTS, conflictDirectVerdicts, conflictModelActions, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
+  BLOAT_LIMIT_CHARS, CONFLICT_ACTION_VERDICTS, conflictDirectVerdicts, conflictModelActions, isDreamsScope, isGlobalProjectPair, MAX_BATCH_EDIT, MODEL_EDIT_ADVICE_TYPES, mergeKeeperIndex, PENDING_LEVEL_OF_KIND, pendingItemScopes, sameScope, relaxedCap, scopeOfMemory, verdictOfAction,
   type AdviceType, type IgnorableAdviceType, type MemoryCard as MemoryCardData, type MemoryCommand, type ModelEditAdviceType, type PendingItem, type ProposalOp, type ProposalSource,
-  type RequestedProposal, type ResolveVerdict, type Scope, type SourceCheck,
+  type RequestedProposal, type ResolveVerdict, type RevisedDraft, type Scope, type SourceCheck,
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { belongsTo } from '../session-pick.ts'
@@ -14,19 +14,20 @@ import { baseName, formatCalendarDay, formatDay, formatNumber, useT, type Transl
 import type { LocaleKey } from '../locales.ts'
 import type { Intent } from '../library/intents.ts'
 import { isMac } from '../path.ts'
-import { AdviceNote, ResultLine } from '../ui/Advice.tsx'
+import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { ConflictRuling, VerticalConflictRuling } from '../ui/ConflictRuling.tsx'
 import { DismissButton } from '../ui/DismissButton.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
-import { StatusMarker } from '../ui/StatusMarker.tsx'
+import { StatusMarker, TIER_MARKER, TierLevel } from '../ui/StatusMarker.tsx'
 import { CommandFeedback, SecretDeleteConfirm, SoftDeleteConfirm } from '../command/confirm.tsx'
 import type { EditCommand, Failure } from '../command/protocol.ts'
 import { useCommandRunner, type RunHandlers } from '../command/useCommandRunner.ts'
 import { EditPanel, type EditDraft } from './edit.tsx'
 import { BatchEdit, toBatchItems, type BatchApplication } from '../library/batch-edit.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
+import { Dialog } from '../settings/controls.tsx'
 import { baseOf, canHandToModel, draftOf, isEditable } from './card-edit.ts'
 import { ModelEditPanel } from './model-edit.tsx'
 import { MovePanel } from './move.tsx'
@@ -64,6 +65,10 @@ export type Outcome =
   | { kind: 'moved'; workspacePath: string; decisionId?: string; filePath?: string }
   | { kind: 'kept-local' }
   | { kind: 'hard-deleted' }
+  /** 读不出的文件「暂不处理」：报错不变就不再出卡，没有撤销。 */
+  | { kind: 'held' }
+  /** 密钥「这是误报」：四处不变就不再按密钥提醒，没有撤销。 */
+  | { kind: 'misreported' }
   | { kind: 'dismissed' }
   | { kind: 'raised'; budget: number }
   | { kind: 'confirmed' }
@@ -80,6 +85,13 @@ export type Outcome =
   | { kind: 'tidied'; decisionId?: string; rewrites: number; deletes: number; partial?: { kept: string[]; changed: string[] } }
   /** 「几个项目另有规定」卡上的「保留」：撤销带这次保留的身份（keepId）。 */
   | { kind: 'kept-default'; keepId: string }
+  /**
+   * 记忆梦境的稿采纳了：receiptOp 是撤销这一笔用的回执，memoryId 是写下的那条（「去修改 ›」跳过去），
+   * revised 是从「其他处理」应用时带的改后稿（结果里按它画）。
+   */
+  | { kind: 'draft-adopted'; receiptOp?: string; memoryId?: string; revised?: RevisedDraft }
+  /** 记忆梦境的稿忽略了：没有撤销。 */
+  | { kind: 'draft-dismissed' }
 
 /** 只完成了一部分的结果：融合、改写、整理所选各自的部分完成标记。 */
 export function isPartialOutcome(outcome: Outcome): boolean {
@@ -113,11 +125,19 @@ export interface CardAction {
 const CARD = 'card'
 
 /**
+ * 这张卡有命令在途（列表按行给出）：冲突卡卡头的叉和卡底的动作块各用一个命令往返，一边在途时另一边也不可点，
+ * 和别的卡上所有按钮共用一个往返时一样。
+ */
+export const ItemBusy = createContext(false)
+
+/**
  * isPaused：这张卡此刻整张不发命令（冲突卡正在生成建议）。命令一律不发；等确认的（跨项目「继续处理」等）收起，
  * 恢复后不自己回来；反馈不画。
  */
 export function useCardAction(session: BorrowedSession, handlers: RunHandlers, isPaused = false): CardAction {
+  const t = useT()
   const runner = useCommandRunner(session)
+  const isItemBusy = useContext(ItemBusy)
   const latest = useRef(runner)
   latest.current = runner
   useEffect(() => {
@@ -125,7 +145,7 @@ export function useCardAction(session: BorrowedSession, handlers: RunHandlers, i
   }, [isPaused])
   return {
     run(command) { if (!isPaused) runner.run(CARD, command, handlers) },
-    unavailable: runner.unavailable(CARD),
+    unavailable: runner.unavailable(CARD) ?? (isItemBusy ? t('pending.busy') : undefined),
     fail(detail) { runner.fail(CARD, detail) },
     feedback: isPaused ? null : <CommandFeedback runner={runner} id={CARD} />,
   }
@@ -146,8 +166,8 @@ export function tidiedOf(
   }
 }
 
-/** 建议块的理由：视图带了非空的说明就用它，缺失或为空时用这种卡的固定说法。 */
-function reasonOr(reason: string | undefined, fallback: string): string {
+/** 建议块的理由：视图带了非空的说明就用它，缺失或为空时用这种卡的固定说法（给 undefined 就不出理由行）。 */
+function reasonOr<F extends string | undefined>(reason: string | undefined, fallback: F): string | F {
   return reason !== undefined && reason.trim() !== '' ? reason : fallback
 }
 
@@ -183,38 +203,83 @@ export const ItemScopeNames = createContext<readonly string[]>([])
 /** 这张卡是最近一次体检新增、这一趟还算「新」的：标题后先跟「新」胶囊。由列表按行给出。 */
 export const ItemIsNew = createContext(false)
 
-/** 记忆页处理视图里条目标题后的胶囊：「新」（ItemIsNew）在前，「全部」里的范围名（ItemScopeNames）在后。 */
+/** 这张卡来自哪里（「体检」「记忆梦境」）：两种来源都有、来源选着「全部」时才给，其余为 undefined、不画。由列表按行给出。 */
+export const ItemSourceName = createContext<string | undefined>(undefined)
+
+/**
+ * 批量选择时这张卡的勾选框：给了就在档位图标的位置画勾选框，不画图标；不在选择状态、这张卡不能选时为 undefined。由列表按行给出。
+ * label 是读屏念的「选中某某」。
+ */
+export const ItemPick = createContext<{ isPicked: boolean; label: string; onToggle: () => void } | undefined>(undefined)
+
+/** 记忆页处理视图里条目标题后的胶囊：「新」（ItemIsNew）在前，再是来源（ItemSourceName），「全部」里的范围名（ItemScopeNames）在后。 */
 export function ScopeChips() {
   const t = useT()
   const scopes = useContext(ItemScopeNames)
   const isNew = useContext(ItemIsNew)
+  const source = useContext(ItemSourceName)
   return (
     <>
       {isNew ? <span className="pm-pending-scope"><Chip variant="neutral">{t('pending.new')}</Chip></span> : null}
+      {source !== undefined ? <span className="pm-pending-scope pm-pending-source"><Chip variant="neutral">{source}</Chip></span> : null}
       {scopes.map((name, i) => <span key={i} className="pm-pending-scope"><Chip variant="neutral">{name}</Chip></span>)}
     </>
   )
 }
 
-/** focusable：结果卡可以接住焦点（tabIndex=-1），确认收起后原来的按钮没了就落在它上面。 */
-export function Card({ marker, title, aside, focusable = false, isResult = false, children }: {
-  marker?: ReactNode
+/**
+ * 卡片标题前的档位图标：按这张卡所在的档（列表按行给出），不在待处理列表里时不画。只是装饰，档名行已经说清是哪一档。
+ * 批量选择时（ItemPick）同一位置换成勾选框。
+ */
+export function TierMark() {
+  const level = useContext(TierLevel)
+  const pick = useContext(ItemPick)
+  if (level === undefined) return null
+  return (
+    <span className="pm-pending-mark">
+      {pick === undefined
+        ? <StatusMarker kind={TIER_MARKER[level]} />
+        : <input type="checkbox" className="pm-pending-pick" aria-label={pick.label} checked={pick.isPicked} onChange={pick.onToggle} />}
+    </span>
+  )
+}
+
+/**
+ * 卡片右上角的叉：严重一档（只有密钥卡）叫「这是误报」，需处理一档叫「暂不处理」（这件事先放着，涉及的内容不变就不再提），
+ * 建议关注一档叫「不再提醒」。名字按卡片所在的档取，各卡种只给点了发什么。
+ */
+export function TierDismiss({ unavailable, onClick }: { unavailable: string | undefined; onClick: () => void }) {
+  const t = useT()
+  const level = useContext(TierLevel)
+  const label = level === 'must-fix' ? 'pending.dismiss.misreport' : level === 'your-call' ? 'pending.dismiss.later' : 'pending.dismiss'
+  return <DismissButton label={t(label)} unavailable={unavailable} onClick={onClick} />
+}
+
+/**
+ * 待处理的卡：标题前是档位图标（TierMark），右上角可放叉（aside），标题下可跟一行说明（note）。
+ * focusable：结果卡可以接住焦点（tabIndex=-1），确认收起后原来的按钮没了就落在它上面。
+ */
+export function Card({ title, aside, note, focusable = false, children }: {
   title: ReactNode
   aside?: ReactNode
+  note?: ReactNode
   focusable?: boolean
-  isResult?: boolean
   children: ReactNode
 }) {
-  const className = ['pm-pending-item', marker !== undefined && 'pm-pending-item--marked', isResult && 'pm-pending-item--result'].filter(Boolean).join(' ')
+  const isMarked = useContext(TierLevel) !== undefined
+  const className = ['pm-pending-item', isMarked && 'pm-pending-item--marked'].filter(Boolean).join(' ')
   return (
     <article className={className} tabIndex={focusable ? -1 : undefined}>
       <header className="pm-pending-head">
-        {marker !== undefined ? <span className="pm-pending-mark">{marker}</span> : null}
+        <TierMark />
         <h3 className="pm-pending-title">{title}</h3>
         <ScopeChips />
         {aside !== undefined ? <div className="pm-pending-aside">{aside}</div> : null}
       </header>
-      <div className="pm-pending-body">{children}</div>
+      <div className="pm-pending-body">
+        {note !== undefined ? <p className="pm-pending-note">{note}</p> : null}
+        {children}
+      </div>
     </article>
   )
 }
@@ -253,6 +318,7 @@ export function titleOf(item: PendingItem, t: Translate, session: BorrowedSessio
     case 'cross-duplicate': return t('pending.crossDup.title')
     case 'important-pending': return t(heldTitleKey(item))
     case 'global-default': return t('pending.globalDefault.title', { n: formatNumber(item.projects.length) })
+    case 'dreams-draft': return t(`pending.draft.title.${item.draftKind}`)
   }
 }
 
@@ -264,21 +330,28 @@ function heldTitleKey(item: Item<'important-pending'>): LocaleKey {
 
 // —— 密钥 ——
 
+/**
+ * 密钥卡：右上角的叉「这是误报」先弹模态确认框，确认后发 misreport-secret，结果行没有撤销。
+ * 误报只管提示（卡、红线、给模型的密钥提示）；遮盖和卡上的拦截不变，卡面照旧打码、不能就地改。
+ */
 export function SecretCard({ item, session, now, typeLabel, onDone }: CardProps<'secret'>) {
   const t = useT()
   const gateway = useGateway()
-  const action = useCardAction(session, { onOk: () => { onDone({ kind: 'hard-deleted' }) } })
-  /** 本机临时展开的原文：只在这个组件的内存里，收起或离开页面就没了。 */
+  const action = useCardAction(session, { onOk: (_result, command) => { onDone({ kind: command.cmd === 'misreport-secret' ? 'misreported' : 'hard-deleted' }) } })
+  /** 本机临时展开的原文：只在这个组件的内存里，收起或离开页面就没了。卡面和误报确认框共用。 */
   const [revealed, setRevealed] = useState<string | null | undefined>(undefined)
   const [confirming, setConfirming] = useState(false)
+  const [isMisreporting, setMisreporting] = useState(false)
   const { memory } = item
   const show = () => {
     if (session.kind !== 'ready') return
     void gateway.readFile(session.sessionId, memory.filePath).then((text) => { setRevealed(text === undefined ? null : bodyOf(text)) })
   }
   const open = () => { void gateway.openPath(memory.filePath, 'open').then((ok) => { if (!ok) action.fail(t('pending.openFailed')) }) }
+  // 密钥卡的记忆都定位得到作用域：视图按作用域查出来的
+  const scope = scopeOfMemory(memory)!
   return (
-    <Card marker={<StatusMarker kind="secret" label={t('marker.secret')} />} title={t('pending.secret.title')}>
+    <Card title={t('pending.secret.title')} aside={<TierDismiss unavailable={action.unavailable} onClick={() => { setMisreporting(true) }} />}>
       <MemoryOf session={session} memory={typeof revealed === 'string' ? { ...memory, content: revealed } : memory} now={now} typeLabel={typeLabel} collapsible />
       {revealed === null ? <p className="pm-pending-text">{t('pending.secret.readFailed')}</p> : null}
       <AdviceNote>{t('pending.secret.body')}</AdviceNote>
@@ -296,12 +369,84 @@ export function SecretCard({ item, session, now, typeLabel, onDone }: CardProps<
             {typeof revealed === 'string'
               ? <Button onClick={() => { setRevealed(undefined) }}>{t('pending.secret.hide')}</Button>
               : <Button unavailable={action.unavailable} onClick={show}>{t('pending.secret.show')}</Button>}
-            <Button onClick={open}>{t('pending.secret.rewrite')}</Button>
+            <Button onClick={open}>{t('pending.secret.open')}</Button>
             <Button variant="danger" unavailable={action.unavailable} onClick={() => { setConfirming(true) }}>{t('pending.secret.delete')}</Button>
           </div>
         )}
       {action.feedback}
+      {isMisreporting
+        ? (
+          <MisreportConfirm
+            session={session}
+            memory={memory}
+            scope={scope}
+            revealed={revealed}
+            onShow={show}
+            onHide={() => { setRevealed(undefined) }}
+            onCancel={() => { setMisreporting(false) }}
+            onConfirm={() => {
+              setMisreporting(false)
+              action.run({ cmd: 'misreport-secret', memoryId: memory.id, layer: scope, base: baseOf(memory) })
+            }}
+          />
+        )
+        : null}
     </Card>
+  )
+}
+
+/**
+ * 误报确认框（模态，复用设置页的 Dialog）：这条记忆（照旧打码，可显示原文）、确认后的后果、小字；初始焦点在「取消」。
+ * 后果按这张卡所属范围此刻还有几张密钥卡写（从待处理视图数，不看页面选中的范围）：只剩这一处写恢复打分，还有别的写还有几处。
+ */
+function MisreportConfirm({ session, memory, scope, revealed, onShow, onHide, onCancel, onConfirm }: {
+  session: BorrowedSession
+  memory: MemoryCardData
+  scope: Scope
+  revealed: string | null | undefined
+  onShow: () => void
+  onHide: () => void
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const t = useT()
+  const pending = useGateway().useView(session, 'pending')
+  // 密钥卡就是从这份视图画出来的，视图此刻一定就绪
+  if (pending.status !== 'ready') throw new Error(`待处理视图没就绪（${pending.status}），不会有密钥卡`)
+  // 同一范围里别的密钥卡（这张卡所属的范围，不是页面选中的范围）
+  const others = pending.data.items.filter(i => i.kind === 'secret' && i.memory.id !== memory.id && pendingItemScopes(i).some(s => sameScope(s, scope))).length
+  const isGlobal = scope.kind === 'global'
+  const first = others === 0
+    ? t(isGlobal ? 'pending.secret.misreport.only.global' : 'pending.secret.misreport.only.workspace')
+    : others === 1
+      ? t(isGlobal ? 'pending.secret.misreport.more.global.one' : 'pending.secret.misreport.more.workspace.one', { n: formatNumber(others) })
+      : t(isGlobal ? 'pending.secret.misreport.more.global' : 'pending.secret.misreport.more.workspace', { n: formatNumber(others) })
+  return (
+    <Dialog
+      title={t('pending.secret.misreport.title')}
+      closeLabel={t('pending.secret.misreport.close')}
+      onClose={onCancel}
+      footer={(
+        <>
+          <Button data-autofocus onClick={onCancel}>{t('pending.cancel')}</Button>
+          <Button variant="danger" onClick={onConfirm}>{t('pending.secret.misreport.confirm')}</Button>
+        </>
+      )}
+    >
+      <div className="pm-mc">
+        <p className="pm-mc-text">{typeof revealed === 'string' ? revealed : memory.content}</p>
+        <div className="pm-mc-more">
+          <button type="button" className="pm-mc-toggle" onClick={typeof revealed === 'string' ? onHide : onShow}>
+            {t(typeof revealed === 'string' ? 'pending.secret.misreport.hide' : 'pending.secret.misreport.show')}
+          </button>
+        </div>
+        {revealed === null ? <p className="pm-pending-text">{t('pending.secret.readFailed')}</p> : null}
+      </div>
+      <div className="pm-misreport-text">
+        <p className="pm-misreport-consequence">{t('conflict.twoSentences', { first, second: t('pending.secret.misreport.masked') })}</p>
+        <p className="pm-misreport-note">{t('pending.secret.misreport.note')}</p>
+      </div>
+    </Dialog>
   )
 }
 
@@ -337,6 +482,9 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
   const note = reason ?? preferredNote
   const detail = reason !== undefined ? preferredNote : item.dreamsNote === 'reviewed' ? t('pending.dreams.reviewed') : undefined
   const [openFailures, bump] = useOpenFailures()
+  /** 卡底动作块报上来的：正在给这张卡生成建议。 */
+  const [isGenerating, setGenerating] = useState(false)
+  const later = useLater(item.decisionId, session, onDone, onRefused, isGenerating)
   return (
     <div className="pm-pending-item">
       <ConflictRuling
@@ -352,10 +500,25 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
         projectName={projectNameOf(session)}
         headExtra={<>{item.isUserRaised === true ? <span className="pm-pending-scope"><Chip variant="neutral">{t('pending.raised.marker')}</Chip></span> : null}<ScopeChips /><SourceCheckChip value={item.sourceCheck} /></>}
         metaEndOf={m => openMemory(m, bump)}
-        footer={<HorizontalActions item={item} session={session} onDone={onDone} onRefused={onRefused} openFailures={openFailures} />}
+        aside={later.cross}
+        footer={<><HorizontalActions item={item} session={session} onDone={onDone} onRefused={onRefused} onGenerating={setGenerating} openFailures={openFailures} />{later.feedback}</>}
       />
     </div>
   )
+}
+
+/**
+ * 冲突类卡（横向、垂直、「重要、等你定」）右上角的「暂不处理」：发现有的 resolve dismiss，点了直接生效，结果行按裁决写。
+ * 叉在卡头、其余动作在卡底的动作块里，各用一个命令往返；叉的失败写在卡底动作块下面。
+ * isGenerating：卡上正在生成建议，叉同卡底动作一样不发命令，按不可点画。
+ */
+export function useLater(decisionId: string, session: BorrowedSession, onDone: (outcome: Outcome) => void, onRefused: () => void, isGenerating = false): { cross: ReactNode; feedback: ReactNode } {
+  const t = useT()
+  const action = useCardAction(session, { onOk: resolvedTo(onDone), onHandledElsewhere: onRefused }, isGenerating)
+  return {
+    cross: <TierDismiss unavailable={isGenerating ? t('pending.suggestion.busy') : action.unavailable} onClick={() => { action.run({ cmd: 'resolve', decisionId, verdict: 'dismiss' }) }} />,
+    feedback: action.feedback,
+  }
 }
 
 /** 手动指出的那一对，体检为什么没查出来（建卡时定下的分类）。 */
@@ -480,7 +643,11 @@ export function planMergedOf(result: { isPartial?: true; memoryIds?: string[]; u
  * - 采纳时服务端回 stale（建议已换了一份，或两条在建议生成后被改过）：什么都没动。卡上这份建议当作失效，建议块写明原因、
  *   退化成没有建议的样子；视图带来另一份建议（id 不同）时照常显示。
  */
-function HorizontalActions({ item, session, onDone, onRefused, openFailures }: Pick<CardProps<'conflict-horizontal'>, 'item' | 'session' | 'onDone' | 'onRefused'> & { openFailures: number }) {
+function HorizontalActions({ item, session, onDone, onRefused, onGenerating, openFailures }: Pick<CardProps<'conflict-horizontal'>, 'item' | 'session' | 'onDone' | 'onRefused'> & {
+  /** 正在生成建议与否（卡头的叉跟着它）。 */
+  onGenerating: (isGenerating: boolean) => void
+  openFailures: number
+}) {
   const t = useT()
   const daysText = useDaysText()
   const gateway = useGateway()
@@ -517,6 +684,7 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
   /** 正在给这张卡生成建议（单卡、「全部补上」轮到、后台生成）：整张卡不发命令，开着的确认、选版本和直接处理都收起。 */
   const isGenerating = isSuggesting || (suggestion === undefined && (item.isGeneratingSuggestion === true || isBatchCurrent))
   useEffect(() => {
+    onGenerating(isGenerating)
     if (!isGenerating) return
     setAsking(undefined)
     setPickingVersions(false)
@@ -585,7 +753,7 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
     else setStaleId(ask.suggestionId)
   }
 
-  // 按建议处理的后果用名称指代被删的那条，写在建议块「建议：」下面一行
+  // 按建议处理的后果用名称指代被删的那条，写在卡底按钮左边
   const adoptNote = merging !== undefined ? undefined
     : adopted === undefined ? undefined
     : adopted === horizontal.keepBoth ? t('pending.unified.conflict.keepBoth')
@@ -593,8 +761,6 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
         : daysText('pending.unified.conflict.drop', { drop: nameOf(sides(adopted)!.loser, sides(adopted)!.drop) })
   // 两条都回查到出处时先交代一句（由服务端按实际放进提示词的片段定）；没回查到就不提
   const sourced = suggestion?.isSourced === true ? t('pending.suggestion.sourced') : undefined
-  // 输入区开着时不写按建议处理的后果，免得和方案的去向混在一起
-  const note = isRequesting ? undefined : sourced === undefined ? adoptNote : adoptNote === undefined ? sourced : t('conflict.twoSentences', { first: adoptNote, second: sourced })
   const hasAdopt = adopted !== undefined || merging !== undefined
   /** 两边都留的直接处理的原位确认：问句和确认按钮。 */
   const keepPair = {
@@ -675,13 +841,15 @@ function HorizontalActions({ item, session, onDone, onRefused, openFailures }: P
         primary={hasAdopt ? { onClick: () => { if (adopted !== undefined && isPurge(adopted) && suggestion !== undefined) setAsking({ kind: 'adopt', verdict: adopted, suggestionId: suggestion.id }); else adopt() } } : undefined}
         onOther={canRequest ? slot.open : () => { setOptionsOpen(true) }}
         unavailable={reason}
+        note={adoptNote}
       />
     )
   }
   return (
     <>
       <SuggestionBlock
-        consequence={note}
+        // 输入区开着时建议块不写回查出处那句，免得和方案的去向混在一起
+        consequence={isRequesting ? undefined : sourced}
         decisionId={item.decisionId} left={left} right={right} suggestion={suggestion}
         noSuggestion={noSuggestion} isGenerating={item.isGeneratingSuggestion === true}
         // 失效的提示只在视图没有更新的原因时写：之后生成失败、模型判断不了，写视图给的原因
@@ -725,6 +893,9 @@ export function VerticalCard({ item, session, now, typeLabel, onDone, onRefused 
   const [openFailures, bump] = useOpenFailures()
   /** 此刻要应用的那一份（建议或刚生成的方案）改的是哪个指令文件里的一句；不是这种处理时为 undefined。 */
   const [ruleEditFile, setRuleEditFile] = useState<string | undefined>(undefined)
+  /** 同横向：卡底动作块报上来的，正在生成建议。 */
+  const [isGenerating, setGenerating] = useState(false)
+  const later = useLater(item.decisionId, session, onDone, onRefused, isGenerating)
   return (
     <div className="pm-pending-item">
       <VerticalConflictRuling
@@ -741,7 +912,8 @@ export function VerticalCard({ item, session, now, typeLabel, onDone, onRefused 
         headExtra={<ScopeChips />}
         metaEndOf={m => openMemory(m, bump)}
         baselineNote={ruleEditFile === undefined ? undefined : t('pending.ruleEdit.cardNote', { file: ruleEditFile })}
-        footer={<VerticalActions item={item} session={session} onDone={onDone} onRefused={onRefused} onRuleEditFile={setRuleEditFile} openFailures={openFailures} />}
+        aside={later.cross}
+        footer={<><VerticalActions item={item} session={session} onDone={onDone} onRefused={onRefused} onRuleEditFile={setRuleEditFile} onGenerating={setGenerating} openFailures={openFailures} />{later.feedback}</>}
       />
     </div>
   )
@@ -768,9 +940,11 @@ function rewrittenOf(ops: readonly ProposalOp[], memory: MemoryCardData | null):
  *   准备或应用回内容、来源或依据失效（stale、不能改、写前发现文件变了）后，这一份不再给「按建议处理」「应用」，留着复制和其他处理；
  *   凭据失效、拿不到写锁、读写出错可以再点。没记上的两种结果原位写一句，不换结果卡。
  */
-function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, openFailures }: Pick<CardProps<'conflict-vertical'>, 'item' | 'session' | 'onDone' | 'onRefused'> & {
+function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, onGenerating, openFailures }: Pick<CardProps<'conflict-vertical'>, 'item' | 'session' | 'onDone' | 'onRefused'> & {
   /** 此刻要应用的那一份改的是哪个指令文件里的一句（标题下那一句跟着它）。 */
   onRuleEditFile: (fileName: string | undefined) => void
+  /** 正在生成建议与否（卡头的叉跟着它）。 */
+  onGenerating: (isGenerating: boolean) => void
   openFailures: number
 }) {
   const t = useT()
@@ -801,6 +975,7 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
   /** 同横向：生成建议期间整张卡不发命令，开着的确认收起。 */
   const isGenerating = isSuggesting || (suggestion === undefined && (item.isGeneratingSuggestion === true || isBatchCurrent))
   useEffect(() => {
+    onGenerating(isGenerating)
     if (!isGenerating) return
     setAsking(undefined)
     setOptionsOpen(false)
@@ -935,14 +1110,15 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
     else setStaleId(ask.suggestionId)
   }
 
+  // 按建议处理的后果写在卡底按钮左边，建议块里不写后果
   const adoptNote = rewriting !== undefined ? t('pending.unified.vertical.rewrite')
     : ruleEdit !== undefined ? t('pending.unified.ruleEdit', { file: ruleEdit.fileName })
     : adopted === undefined ? undefined
     : adopted === vertical.keepBaseline ? (isPurge(adopted) ? t('pending.unified.vertical.purge') : daysText('pending.unified.vertical.delete'))
       : t('pending.unified.vertical.keepBoth')
   const sourced = suggestion?.isSourced === true ? t('pending.vertical.sourced') : undefined
-  // 输入区开着时不写按建议处理的后果，免得和方案的去向混在一起
-  const note = isRequesting ? undefined : sourced === undefined ? adoptNote : adoptNote === undefined ? sourced : t('conflict.twoSentences', { first: adoptNote, second: sourced })
+  // 输入区开着时建议块不写这两句，免得和方案的去向混在一起
+  const note = isRequesting ? undefined : sourced
   // 两边都留的处理分成「都保留，不算冲突」和记成例外（同横向）；只有一条记忆，没有「新的替换旧的」。
   // 记成例外和横向同一个判定：只有全局记忆对某个项目的指令文件（这一格归那个项目）时才有效果，其余组合不给
   const isGlobalProject = memory !== null && item.ruleOwner !== undefined && isGlobalProjectPair(memory.scope, item.ruleOwner.kind)
@@ -1010,6 +1186,7 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
         primary={hasAdopt ? { onClick: () => { if (adopted !== undefined && isPurge(adopted) && suggestion !== undefined) setAsking({ kind: 'adopt', verdict: adopted, suggestionId: suggestion.id }); else adopt() } } : undefined}
         onOther={canRequest ? slot.open : () => { setOptionsOpen(true) }}
         unavailable={reason}
+        note={adoptNote}
       />
     )
   }
@@ -1024,6 +1201,7 @@ function VerticalActions({ item, session, onDone, onRefused, onRuleEditFile, ope
         canGenerate={canRequest} isModelGone={isModelGone} onUnavailable={giveUp} onBusyChange={setSuggesting}
         blocked={blocked} onRequest={slot.open} isRequesting={isRequesting || asking !== undefined || confirming !== undefined} requestUnavailable={reason}
       />
+      {/* 改指令文件的建议块不写后果说明：回查过出处的那句另起一行 */}
       {ruleEdit !== undefined && note !== undefined ? <AdviceNote label="note">{note}</AdviceNote> : null}
       {ruleNotice !== undefined
         ? (
@@ -1094,7 +1272,8 @@ export function PromoteCard({ item, session, now, typeLabel, onDone, onRefused, 
   const [isOther, setOther] = useState(false)
   const unavailable = action.unavailable ?? (memory === null ? t('conflict.missingHint') : undefined)
   const keepLocal = () => { action.run({ cmd: 'keep-local', decisionId: item.decisionId }) }
-  const options = [{ id: 'keep-local', text: t('pending.promote.keepLocal'), onPick: () => { setOther(false); keepLocal() } }]
+  // 留在本项目由右上角的「暂不处理」承担，「直接处理」里没有这一项
+  const options: Option[] = []
   const isModelUnavailable = model.status === 'unavailable'
   let other: ReactNode = null
   if (isOther && memory !== null) {
@@ -1110,13 +1289,12 @@ export function PromoteCard({ item, session, now, typeLabel, onDone, onRefused, 
       : <OptionsPanel label={askOf(1, t)} options={options} note={blockedReasonOf([memory], isModelUnavailable, t)} unavailable={unavailable} onClose={() => { setOther(false) }} />
   }
   return (
-    <Card marker={<StatusMarker kind="pending" />} title={titleOf(item, t, session)}>
+    <Card title={titleOf(item, t, session)} aside={<TierDismiss unavailable={action.unavailable} onClick={keepLocal} />}>
       {memory === null
         ? <p className="pm-pending-text">{t('conflict.missing')}</p>
         : <SingleBox memory={memory} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={() => { action.fail(t('pending.openFailed')) }} />}
       <PlanBlock
         suggestion={promoteTarget === undefined ? t('pending.promote.configLoading') : t(promoteTarget === 'agents-md' ? 'pending.unified.promote.agentsMd' : 'pending.unified.promote.global')}
-        reason={t('pending.promote.reason')}
       />
       {isOther && memory !== null
         ? other
@@ -1128,6 +1306,7 @@ export function PromoteCard({ item, session, now, typeLabel, onDone, onRefused, 
             }}
             onOther={() => { setOther(true) }}
             unavailable={unavailable}
+            note={promoteTarget === undefined ? undefined : t(promoteTarget === 'agents-md' ? 'pending.unified.promote.agentsMdAfter' : 'pending.unified.globalAfter')}
           />
         )}
       {action.feedback}
@@ -1168,9 +1347,8 @@ export function OverflowCard({ item, session, onDone, onRefused, budget, onClean
     : budget === undefined ? t('pending.overflow.strictNoBudget') : t('pending.overflow.strict', { budget: formatNumber(budget) })
   return (
     <Card
-      marker={<StatusMarker kind="pending" />}
       title={t('pending.overflow.title')}
-      aside={<DismissButton label={t('pending.dismiss')} unavailable={action.unavailable ?? (saving ? t('pending.busy') : undefined)} onClick={() => { action.run({ cmd: 'dismiss-overflow', decisionId: item.decisionId }) }} />}
+      aside={<TierDismiss unavailable={action.unavailable ?? (saving ? t('pending.busy') : undefined)} onClick={() => { action.run({ cmd: 'dismiss-overflow', decisionId: item.decisionId }) }} />}
     >
       <p className="pm-pending-text">{summary}</p>
       <div className="pm-pending-option">
@@ -1210,18 +1388,31 @@ export function OverflowCard({ item, session, onDone, onRefused, budget, onClean
 
 // —— 读不出的文件 ——
 
-export function UnreadableCard({ item, session }: CardProps<'unreadable-file'>) {
+/**
+ * 读不出的文件：右上角的叉「暂不处理」记下这个文件和卡上的报错原文，报错不变就不再出卡；没有撤销。
+ * 这个范围开着记忆梦境时多一句梦境会停在这里（这个范围读不全时梦境整轮不跑），没开或体检视图还没到时不提。
+ */
+export function UnreadableCard({ item, session, onDone, onRefused }: CardProps<'unreadable-file'>) {
   const t = useT()
   const gateway = useGateway()
-  const action = useCardAction(session, {})
+  const checkups = gateway.useView(session, 'checkups')
+  const action = useCardAction(session, { onOk: () => { onDone({ kind: 'held' }) }, onHandledElsewhere: onRefused })
   const open = (how: 'open' | 'reveal') => {
     void gateway.openPath(item.filePath, how).then((ok) => { if (!ok) action.fail(t('pending.openFailed')) })
   }
+  const duty = checkups.status === 'ready' ? checkups.data.scopes.find(s => sameScope(s.scope, item.layer))?.checkupDuty : undefined
   return (
-    <Card marker={<StatusMarker kind="pending" />} title={t('pending.unreadable.title')}>
+    <Card
+      title={t('pending.unreadable.title')}
+      aside={<TierDismiss unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'hold-unreadable', layer: item.layer, filePath: item.filePath, error: item.error }) }} />}
+    >
       <p className="pm-pending-path">{item.relativePath}</p>
       <pre className="pm-pending-error-text">{item.error}</pre>
-      <AdviceNote>{t('pending.unreadable.body')}</AdviceNote>
+      <AdviceNote>
+        {isDreamsScope(duty)
+          ? t('conflict.twoSentences', { first: t('pending.unreadable.body'), second: t(item.layer.kind === 'global' ? 'pending.unreadable.dreams.global' : 'pending.unreadable.dreams.workspace') })
+          : t('pending.unreadable.body')}
+      </AdviceNote>
       <div className="pm-pending-actions">
         <Button onClick={() => { open('reveal') }}>{t(isMac() ? 'pending.unreadable.revealMac' : 'pending.unreadable.revealOther')}</Button>
         <Button onClick={() => { open('open') }}>{t('pending.unreadable.open')}</Button>
@@ -1257,10 +1448,9 @@ export function adviceTitle(type: AdviceType, memoryCount: number, t: Translate)
  * 很久没确认的不给：它的出路是「仍然有效」或删除。
  */
 function IgnoreButton({ item, action }: { item: Item<'advice'>; action: CardAction }) {
-  const t = useT()
   const command = ignoreCommandOf(item)
   if (command === undefined) return null
-  return <DismissButton label={t('pending.dismiss')} unavailable={action.unavailable} onClick={() => { action.run(command) }} />
+  return <TierDismiss unavailable={action.unavailable} onClick={() => { action.run(command) }} />
 }
 
 /** 叉和「直接处理」里的「保留，不再提醒」发的同一条命令；很久没确认的不给。 */
@@ -1346,7 +1536,7 @@ export function AdviceCard(props: CardProps<'advice'> & {
   return (
     <Card title={t(ADVICE_COPY.orphan.title)} aside={<IgnoreButton item={item} action={action} />}>
       <div className="pm-pending-advice-memories">{item.memories.map(m => <MemoryOf key={m.id} session={session} memory={m} now={now} typeLabel={typeLabel} />)}</div>
-      <AdviceNote>{t('pending.advice.orphan.body')}</AdviceNote>
+      <PlanBlock suggestion={t('pending.advice.orphan.plan')} reason={t('pending.advice.orphan.why')} />
       <div className="pm-pending-actions"><Button variant="ghost" onClick={open}>{t('pending.advice.open')}</Button></div>
       {action.feedback}
     </Card>
@@ -1391,22 +1581,25 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
   const onlyProject = projects.length === 1 ? projects[0] : undefined
 
   let plan: string
-  /** 建议是交给模型做的时，结论后面那半句后果（先出稿、确认后才改）：展开「其他处理」时收起，面板的说明已经写了同一件事。 */
-  let planAfter: string | undefined
-  let why: string
+  /** 按建议处理之后会怎样：写在卡底按钮左边，展开「其他处理」等面板时随按钮一起收起。 */
+  let after: string | undefined
+  /** 「理由」：只写标题和建议之外的信息（日期、字数、模型的说明等），没有就不出这一行。 */
+  let why: string | undefined
   let primary: { onClick: () => void; unavailable?: string | undefined } | undefined
   let options: Option[] = []
   let requests: readonly Intent[] = []
   switch (item.type) {
     case 'expired':
-      plan = daysText('pending.unified.expired.plan')
-      why = memory.validTo === undefined ? t('pending.unified.expired.whyNoDate') : t('pending.unified.expired.why', { date: formatCalendarDay(memory.validTo, now, t) })
+      plan = t('pending.unified.expired.plan')
+      after = daysText('pending.unified.deleteAfter')
+      why = memory.validTo === undefined ? undefined : t('pending.unified.expired.why', { date: formatCalendarDay(memory.validTo, now, t) })
       primary = { onClick: remove }
       options = [keepQuiet]
       requests = COMMON_REQUESTS.expired
       break
     case 'stale':
       plan = t('pending.unified.stale.plan')
+      after = t('pending.unified.stale.after')
       why = t('pending.unified.stale.why', { date: formatDay(memory.lastConfirmedAt, now, t) })
       primary = { onClick: confirm }
       options = [{ id: 'delete', text: t('pending.unified.deleteOne'), onPick: () => { setAskingDelete(true) }, nature: 'confirm' }]
@@ -1415,7 +1608,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
     case 'bloat':
     case 'unclear':
       plan = t(item.type === 'bloat' ? 'pending.unified.bloat.plan' : 'pending.unified.unclear.plan')
-      planAfter = t('pending.unified.plan.draftFirst')
+      after = t('pending.unified.plan.draftFirst')
       why = item.type === 'bloat'
         ? t('pending.unified.bloat.why', { n: formatNumber(memory.content.length), limit: formatNumber(BLOAT_LIMIT_CHARS) })
         : reasonOr(item.reason, t('pending.unified.unclear.why'))
@@ -1428,6 +1621,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
       options = [keepQuiet]
       if (isToProject) {
         plan = onlyProject === undefined ? t('pending.unified.misplaced.toProjectPlanPick') : t('pending.unified.misplaced.toProjectPlan', { project: baseName(onlyProject) })
+        after = t(onlyProject === undefined ? 'pending.unified.misplaced.toProjectPickAfter' : 'pending.unified.misplaced.toProjectAfter')
         why = reasonOr(item.reason, t('pending.unified.misplaced.toProjectWhy'))
         primary = {
           onClick: () => {
@@ -1437,13 +1631,15 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
         }
       } else {
         plan = t('pending.unified.misplaced.toGlobalPlan')
+        after = t('pending.unified.globalAfter')
         why = reasonOr(item.reason, t('pending.unified.misplaced.toGlobalWhy', { project: project ?? '' }))
         primary = { onClick: () => { action.run({ cmd: 'promote-memory', memoryId: memory.id, layer: scope }) } }
         requests = COMMON_REQUESTS.toGlobal
       }
       break
     case 'redundancy':
-      plan = daysText('pending.unified.redundancy.baselinePlan')
+      plan = t('pending.unified.redundancy.baselinePlan')
+      after = daysText('pending.unified.deleteAfter')
       why = reasonOr(item.reason, t('pending.unified.redundancy.baselineWhy'))
       primary = { onClick: remove }
       options = [keepQuiet]
@@ -1451,7 +1647,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
       break
     default:
       plan = ''
-      why = ''
+      why = undefined
   }
   const busy = mode !== 'idle' && mode !== 'other'
   const shown = busy ? snapshot : memory
@@ -1485,7 +1681,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
       {item.baseline !== undefined
         ? <PairBox left={shown} missing={t('conflict.missing')} baseline={item.baseline} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} onBaselineOpenFail={onOpenFail} />
         : <SingleBox memory={shown} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} />}
-      {busy ? null : <PlanBlock suggestion={planAfter === undefined || mode === 'other' ? plan : t('conflict.twoSentences', { first: plan, second: planAfter })} reason={why} />}
+      {busy ? null : <PlanBlock suggestion={plan} reason={why} />}
       {mode === 'idle' && !isAskingDelete && primary?.unavailable !== undefined ? <AdviceNote label="note">{primary.unavailable}</AdviceNote> : null}
       {mode === 'auto' && modelType !== undefined
         ? (
@@ -1523,7 +1719,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
       {other}
       {deleteConfirm !== null && !isDeleteInPanel ? <div className="pm-unified-actions">{deleteConfirm}</div> : null}
       {mode === 'idle' && !isAskingDelete
-        ? <ActionRow primary={primary} onOther={canAsk || options.length > 0 ? () => { enter('other') } : undefined} unavailable={action.unavailable} />
+        ? <ActionRow primary={primary} onOther={canAsk || options.length > 0 ? () => { enter('other') } : undefined} unavailable={action.unavailable} note={after} />
         : null}
       {action.feedback}
     </Card>
@@ -1675,9 +1871,8 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
         ? <AdviceNote>{t(many !== undefined ? 'pending.advice.redundancy.manyBody' : 'pending.advice.redundancy.manyBodyNoMerge')}</AdviceNote>
         : isBusy ? null : (
           <PlanBlock
-            // 展开「其他处理」时收起后果那半句，同单条（SingleAdviceCard 的 planAfter）
-            suggestion={t('conflict.twoSentences', { first: t('pending.unified.redundancy.pairPlan'), second: t(isOther ? 'pending.unified.redundancy.mergedAway' : 'pending.unified.redundancy.pairAfter') })}
-            reason={reasonOr(item.reason, t('pending.unified.redundancy.pairWhy'))}
+            suggestion={t('pending.unified.redundancy.pairPlan')}
+            reason={reasonOr(item.reason, undefined)}
           />
         )}
       {merging !== undefined
@@ -1705,14 +1900,15 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
               primary={{ onClick: () => { setMerging(pair) }, unavailable: pairBlocked }}
               onOther={() => { setOther(true) }}
               unavailable={action.unavailable}
+              note={t('pending.unified.redundancy.pairAfter')}
             />
           )
           : (
             <div className="pm-unified-actions">
+              <Button unavailable={action.unavailable} onClick={() => { setOther(true) }}>{t('pending.unified.other')}</Button>
               {many !== undefined
                 ? <Button unavailable={action.unavailable} onClick={() => { setManyRequest({ text: t('pending.mergeMany.request'), isAuto: false }); setMergingMany(many) }}>{t('pending.merge')}</Button>
                 : null}
-              <Button unavailable={action.unavailable} onClick={() => { setOther(true) }}>{t('pending.unified.other')}</Button>
             </div>
           )
         : null}
@@ -1782,6 +1978,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
       return { memory: versions?.current, chip: t('pending.result.asVersions'), body: by(versions === undefined ? daysText('pending.result.asVersionsBodyUnnamed') : daysText('pending.result.asVersionsBody', versions.names)), undoable: true }
     }
     if (outcome.verdict === 'not-conflict' || outcome.verdict === 'exception') return keptPairCopy(outcome, by, t, 'pending.result.keptPairBody')
+    if (outcome.verdict === 'dismiss') return laterCopy(outcome, t, 'pending.finding.dismissedBody')
     if (outcome.verdict === 'keep-left') return { memory: item.left, chip: t('pending.result.kept', { name: a }), body: deleted(b), undoable: outcome.isHardDeleted !== true }
     if (outcome.verdict === 'keep-right') return { memory: item.right, chip: t('pending.result.kept', { name: b }), body: deleted(a), undoable: outcome.isHardDeleted !== true }
     if (outcome.isUnrecorded) return { chip: t('pending.result.keptBoth'), body: by(t('pending.result.unrecordedBody')), undoable: false }
@@ -1796,6 +1993,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
         : { chip: t('pending.result.followedBaseline'), body: by(t('pending.result.followedBaselineBody')), undoable: true }
     }
     if (outcome.verdict === 'not-conflict' || outcome.verdict === 'exception') return keptPairCopy(outcome, by, t, 'pending.result.keptWithBaselineBody')
+    if (outcome.verdict === 'dismiss') return laterCopy(outcome, t, 'pending.finding.dismissedBodyBaseline')
     return { memory: item.memory, chip: t('pending.result.keptMemory'), body: by(t(outcome.isUnrecorded ? 'pending.result.unrecordedBody' : 'pending.result.keptMemoryBody')), undoable: outcome.isUnrecorded !== true }
   }
   const finding = findingResultCopy(item, outcome, t, daysText)
@@ -1812,9 +2010,11 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
       const moved = memory && { ...memory, scope: 'workspace' as const, workspacePath: outcome.workspacePath, filePath: outcome.filePath ?? memory.filePath }
       return { memory: moved, chip: t('pending.result.moved', { name: baseName(outcome.workspacePath) }), body: t('pending.result.movedBody'), undoable: true }
     }
-    case 'kept-local': return { memory, chip: t('pending.result.keptLocal'), body: t('pending.result.keptLocalBody'), undoable: true }
+    case 'kept-local': return { memory, chip: t('pending.dismiss.later'), body: t('pending.promote.keptBody'), undoable: true }
     case 'hard-deleted': return { chip: t('pending.secret.deleted'), body: t('pending.secret.deletedBody'), undoable: false }
-    case 'dismissed': return { chip: t('pending.result.dismissed'), body: t('pending.result.dismissedBody'), undoable: true }
+    case 'held': return { chip: t('pending.dismiss.later'), body: t('pending.unreadable.heldBody'), undoable: false }
+    case 'misreported': return { chip: t('pending.secret.misreported'), body: t('pending.secret.misreportedBody'), undoable: false }
+    case 'dismissed': return { chip: t('pending.dismiss.later'), body: t('pending.result.dismissedBody'), undoable: true }
     case 'raised': return { chip: t('pending.result.raised', { budget: formatNumber(outcome.budget) }), body: t('pending.overflow.raiseHint'), undoable: false }
     case 'confirmed': return { memory, chip: t('pending.result.confirmed'), body: t('pending.result.confirmedBody'), undoable: false }
     case 'deleted': {
@@ -1824,7 +2024,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
     }
     case 'ignored': {
       const ignored = item.kind === 'advice' && item.memories.length > 1 ? { memories: item.memories } : { memory }
-      return { ...ignored, chip: t('pending.result.ignored'), body: t('pending.result.ignoredBody'), undoable: true }
+      return { ...ignored, chip: t('pending.dismiss'), body: t('pending.result.ignoredBody'), undoable: true }
     }
     case 'tidied':
       if (outcome.partial !== undefined) {
@@ -1865,7 +2065,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
         memory: outcome.memory, chip: t('pending.result.rewritten'), undoable: true,
         body: t('conflict.twoSentences', { first: t(byKeyOf(outcome.source)), second: t('pending.result.rewrittenBody') }),
       }
-    case 'kept-default': return { memory, chip: t('pending.globalDefault.kept'), body: t('pending.globalDefault.keptBody'), undoable: true }
+    case 'kept-default': return { memory, chip: t('pending.dismiss'), body: t('pending.globalDefault.keptBody'), undoable: true }
     case 'rule-edited':
       return {
         memory, chip: t('pending.result.ruleEdited', { file: outcome.fileName }), undoable: true,
@@ -1873,6 +2073,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
       }
     case 'resolved': throw new Error(`resolved outcome on ${item.kind}`)
     case 'edited': case 'merged': throw new Error(`${outcome.kind} outcome renders as EditedRow`)
+    case 'draft-adopted': case 'draft-dismissed': throw new Error(`${outcome.kind} outcome renders as DreamDraftResult`)
   }
 }
 
@@ -1893,7 +2094,7 @@ function heldResultCopy(item: Item<'important-pending'>, outcome: Extract<Outcom
       body: versions !== undefined ? daysText('pending.result.asVersionsBody', versions.names) : t('pending.held.adoptedBody'),
     }
   }
-  if (outcome.verdict === 'dismiss') return { chip: t('pending.held.dismissed'), body: t('pending.finding.dismissedBody'), undoable: outcome.isUnrecorded !== true }
+  if (outcome.verdict === 'dismiss') return laterCopy(outcome, t, 'pending.finding.dismissedBody')
   const as: PendingItem = item.fromKind === 'conflict'
     ? { kind: 'conflict-horizontal', level: PENDING_LEVEL_OF_KIND['conflict-horizontal'], decisionId, firstSeenAt, summary, left, right }
     : { kind: 'missed-change', level: PENDING_LEVEL_OF_KIND['missed-change'], decisionId, firstSeenAt, summary, left, right }
@@ -1907,6 +2108,11 @@ function keptPairCopy(outcome: Extract<Outcome, { kind: 'resolved' }>, by: (seco
   return outcome.isUnrecorded
     ? { chip, body: by(t('pending.result.unrecordedBody')), undoable: false }
     : { chip, body: by(t(kept)), undoable: true }
+}
+
+/** 冲突点了「暂不处理」：涉及的内容不变就不再提；结论没记下时不给撤销。 */
+function laterCopy(outcome: Extract<Outcome, { kind: 'resolved' }>, t: Translate, body: LocaleKey): ResultCopy {
+  return { chip: t('pending.dismiss.later'), body: t(outcome.isUnrecorded ? 'pending.result.unrecordedBody' : body), undoable: outcome.isUnrecorded !== true }
 }
 
 /** 「新的替换旧的」留作当前的那条和另一条（名称）；current 不在这一对里、或有一条已经读不到时为 undefined。 */
@@ -1927,11 +2133,11 @@ function findingResultCopy(item: PendingItem, outcome: Outcome, t: Translate, da
           return { memory: versions?.current, chip: t('pending.result.asVersions'), body: versions === undefined ? daysText('pending.result.asVersionsBodyUnnamed') : daysText('pending.result.asVersionsBody', versions.names), undoable: true }
         }
         if (outcome.verdict === 'not-conflict') return { chip: t('pending.result.notConflict'), body: t('pending.result.keptPairBody'), undoable: true }
-        return dismissed(t('pending.result.ignored'))
+        return dismissed(t('pending.dismiss'))
       case 'exception': return item.baselineRef !== undefined
-        ? { chip: t('pending.result.ignored'), body: t('pending.finding.dismissedBodyBaseline'), undoable: true }
-        : dismissed(t('pending.result.ignored'))
-      case 'cross-duplicate': return dismissed(t('pending.crossDup.keep'))
+        ? { chip: t('pending.dismiss'), body: t('pending.finding.dismissedBodyBaseline'), undoable: true }
+        : dismissed(t('pending.dismiss'))
+      case 'cross-duplicate': return laterCopy(outcome, t, 'pending.finding.dismissedBody')
       case 'premise-changed': return { memory: item.decision, chip: t('pending.result.reviewed'), body: t('pending.result.reviewedBody'), undoable: true }
       default: return undefined
     }
@@ -1968,7 +2174,7 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
     onHandledElsewhere: onRefused,
     ...(outcome.kind === 'kept-default' ? { onFailed: keepStaleAs } : {}),
   })
-  if (outcome.kind === 'edited' || outcome.kind === 'merged') return <EditedRow item={item} outcome={outcome} action={action} />
+  if (outcome.kind === 'edited' || outcome.kind === 'merged') return <EditedRow item={item} title={titleOf(item, t, session)} outcome={outcome} action={action} />
   const resolved = resultCopy(item, outcome, t, daysText)
   const copy = isRevertedUnrecorded ? { ...resolved, body: t('pending.ruleEdit.revertedUnrecorded'), undoable: false } : resolved
   // 融合只完成一部分时可撤的是另记的那一笔，不是冲突条目；跨项目重复按记忆提升时撤的是提升那一笔；漏记的变化走整理所选时撤的是整理那一笔
@@ -1983,31 +2189,60 @@ export function ResultCard({ item, outcome, session, now, typeLabel, onUndone, o
     : outcome.kind === 'kept-default' && undoId !== undefined ? { cmd: 'undo', decisionId: undoId, keepId: outcome.keepId }
     : undoId !== undefined ? { cmd: 'undo', decisionId: undoId } : undefined
   return (
-    <Card marker={item.level === 'advice' ? undefined : <StatusMarker kind="done" />} title={titleOf(item, t, session)} focusable isResult>
+    <ResultShell
+      title={titleOf(item, t, session)}
+      result={copy.chip}
+      body={copy.body}
+      actions={undo !== undefined
+        ? (
+          <Button variant="ghost" unavailable={action.unavailable} onClick={() => { action.run(undo) }}>
+            {t('pending.undo')}
+          </Button>
+        )
+        : null}
+    >
       {copy.memory ? <MemoryOf session={session} memory={copy.memory} now={now} typeLabel={typeLabel} collapsible /> : null}
       {copy.memories !== undefined
         ? <div className="pm-pending-advice-group">{copy.memories.map(m => <MemoryOf key={m.id} session={session} memory={m} now={now} typeLabel={typeLabel} collapsible />)}</div>
         : null}
-      <ResultLine
-        chip={copy.chip}
-        undo={undo !== undefined
-          ? (
-            <Button variant="ghost" unavailable={action.unavailable} onClick={() => { action.run(undo) }}>
-              {t('pending.undo')}
-            </Button>
-          )
-          : undefined}
-      >
-        {copy.body}
-      </ResultLine>
       {action.feedback}
-    </Card>
+    </ResultShell>
+  )
+}
+
+/**
+ * 处理完的结果卡：第一行是档位图标、粗体结果、同一行接一句说明、右侧动作（撤销等），窄时自然换行；
+ * 第二行是原卡标题（结果留在原位，几张连着处理完后靠它分清是哪一件），读屏名也用它；结果原来带的记忆卡跟在下面。
+ */
+export function ResultShell({ title, result, body, actions, children }: {
+  title: string
+  result: string
+  body: ReactNode
+  actions: ReactNode
+  children?: ReactNode
+}) {
+  const titleId = useId()
+  const isMarked = useContext(TierLevel) !== undefined
+  const className = ['pm-pending-item', 'pm-pending-item--result', isMarked && 'pm-pending-item--marked'].filter(Boolean).join(' ')
+  return (
+    <article className={className} tabIndex={-1} aria-labelledby={titleId}>
+      <div className="pm-result-row">
+        <TierMark />
+        <p className="pm-result-main"><strong className="pm-result-title">{result}</strong>{body}</p>
+        {actions}
+      </div>
+      <div className="pm-pending-body">
+        <h3 id={titleId} className="pm-result-subject">{title}</h3>
+        {children}
+      </div>
+    </article>
   )
 }
 
 /** 修改、合并的结果收成一行：结果 · 名称 · 字数变化，带撤销和打开文件（打开的是写完后的那个文件）。 */
-function EditedRow({ item, outcome, action }: {
+function EditedRow({ item, title, outcome, action }: {
   item: PendingItem
+  title: string
   outcome: Extract<Outcome, { kind: 'edited' | 'merged' }>
   action: CardAction
 }) {
@@ -2019,22 +2254,24 @@ function EditedRow({ item, outcome, action }: {
   }
   const undoId = outcome.decisionId
   return (
-    <article className="pm-pending-item pm-pending-item--result" tabIndex={-1}>
-      <div className="pm-pending-done">
-        <Chip variant="result">{t(outcome.kind === 'edited' ? 'pending.result.edited' : 'pending.result.merged')}</Chip>
-        <span className="pm-pending-done-text">
-          {`${outcome.name} · ${t('pending.edit.count', { from: formatNumber(outcome.fromChars), to: formatNumber(outcome.toChars) })}`}
-        </span>
-        {undoId !== undefined
-          ? (
-            <Button variant="ghost" unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'undo', decisionId: undoId }) }}>
-              {t('pending.undo')}
-            </Button>
-          )
-          : null}
-        {filePath !== undefined ? <Button onClick={open}>{t('pending.advice.open')}</Button> : null}
-      </div>
+    <ResultShell
+      title={title}
+      result={t(outcome.kind === 'edited' ? 'pending.result.edited' : 'pending.result.merged')}
+      body={`${outcome.name} · ${t('pending.edit.count', { from: formatNumber(outcome.fromChars), to: formatNumber(outcome.toChars) })}`}
+      actions={(
+        <>
+          {undoId !== undefined
+            ? (
+              <Button variant="ghost" unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'undo', decisionId: undoId }) }}>
+                {t('pending.undo')}
+              </Button>
+            )
+            : null}
+          {filePath !== undefined ? <Button onClick={open}>{t('pending.advice.open')}</Button> : null}
+        </>
+      )}
+    >
       {action.feedback}
-    </article>
+    </ResultShell>
   )
 }

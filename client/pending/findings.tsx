@@ -1,7 +1,7 @@
 /**
  * 体检的四种新发现：漏记的变化、例外提示、依据已变、跨项目重复。每种只给自己能用的裁决（同服务端 VERDICTS_BY_KIND），
- * 其余组合不出按钮。卡片的样子沿用待处理的既有做法：可以整理的两种同建议整理卡（不带标记，右上角叉是「不再提醒」），
- * 等你决定的两种带琥珀圆点、动作在动作行；先选一条再动手的（「新的替换旧的」、提升为全局）在卡里展开单选，同「移到项目…」。
+ * 其余组合不出按钮。卡片的样子沿用待处理的既有做法：建议关注的两种同建议整理卡（不带标记，右上角叉是「不再提醒」），
+ * 需处理的两种带琥珀圆点、动作在动作行；先选一条再动手的（「新的替换旧的」、提升为全局）在卡里展开单选，同「移到项目…」。
  */
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { scopeOfMemory, type MemoryCard as MemoryCardData, type PendingItem } from '../../src/gui/contract.ts'
@@ -10,10 +10,8 @@ import { baseName, useT, type Translate } from '../i18n.tsx'
 import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
-import { DismissButton } from '../ui/DismissButton.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
-import { StatusMarker } from '../ui/StatusMarker.tsx'
-import { blockedReasonOf, Card, MemoryOf, missingHintOf, newerOf, projectNameOf, resolvedTo, tidiedOf, titleOf, useCardAction, type CardAction, type CardProps } from './cards.tsx'
+import { blockedReasonOf, Card, MemoryOf, missingHintOf, newerOf, projectNameOf, resolvedTo, TierDismiss, tidiedOf, titleOf, useCardAction, type CardAction, type CardProps } from './cards.tsx'
 import { canHandToModel } from './card-edit.ts'
 import { ChoicePanel } from './choice.tsx'
 import { BatchEdit, toBatchItems } from '../library/batch-edit.tsx'
@@ -109,9 +107,9 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
   const old = current === undefined ? undefined : (current === left ? right : left)
   const resolve = (verdict: 'not-conflict' | 'dismiss') => { action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict }) }
   const asVersions = (id: string) => { action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict: 'as-versions', current: id }) }
-  const plan = current !== undefined && old !== null && old !== undefined
-    ? t('pending.unified.missed.plan', { current: current.name, old: old.name })
-    : t('pending.unified.missed.noPlan')
+  const hasPlan = current !== undefined && old !== null && old !== undefined
+  const plan = hasPlan ? t('pending.unified.missed.plan', { current: current.name, old: old.name }) : t('pending.unified.missed.noPlan')
+  const after = hasPlan ? t('pending.unified.missed.planAfter', { current: current.name, old: old.name }) : t('pending.unified.missed.noPlanAfter')
   const isModelUnavailable = model.status === 'unavailable'
   const options: Option[] = [
     { id: 'not-conflict', text: t('pending.conflict.notConflict'), onPick: () => { setOther(false); resolve('not-conflict') } },
@@ -177,13 +175,14 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
         primary={{ onClick: () => { if (current !== undefined) asVersions(current.id); else setPicking(true) } }}
         onOther={() => { setOther(true) }}
         unavailable={action.unavailable}
+        note={after}
       />
     )
   }
   return (
     <Card
       title={titleOf(item, t, session)}
-      aside={isChoosing || isAsking ? undefined : <DismissButton label={t('pending.dismiss')} unavailable={action.unavailable} onClick={() => { resolve('dismiss') }} />}
+      aside={isChoosing || isAsking ? undefined : <TierDismiss unavailable={action.unavailable} onClick={() => { resolve('dismiss') }} />}
     >
       <PairBox
         left={left} right={right} missing={t(item.isMemberUnlocated === true ? 'conflict.unread' : 'conflict.missing')} now={now} typeLabel={typeLabel}
@@ -205,11 +204,11 @@ export function ExceptionCard({ item, session, now, typeLabel, onDone, onRefused
   return (
     <Card
       title={titleOf(item, t, session)}
-      aside={<DismissButton label={t('pending.dismiss')} unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict: 'dismiss' }) }} />}
+      aside={<TierDismiss unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict: 'dismiss' }) }} />}
     >
       <Members memories={item.memories} isUnread={item.isMemberUnlocated === true} session={session} now={now} typeLabel={typeLabel} />
       {item.baselineRef !== undefined ? <p className="pm-pending-hint">{t('pending.exception.baseline', { ref: item.baselineRef })}</p> : null}
-      <AdviceNote>{leadOf(item.summary, t)}{t(item.baselineRef !== undefined ? 'pending.exception.bodyBaseline' : 'pending.exception.body')}</AdviceNote>
+      <PlanBlock suggestion={t(item.baselineRef !== undefined ? 'pending.exception.bodyBaseline' : 'pending.exception.body')} reason={leadOf(item.summary, t)} />
       {action.feedback}
     </Card>
   )
@@ -244,7 +243,7 @@ export function PremiseCard({ item, session, now, typeLabel, onDone, onRefused, 
   const action = useFindingAction({ session, onDone, onRefused })
   const { decision, premise } = item
   return (
-    <Card marker={<StatusMarker kind="pending" />} title={titleOf(item, t, session)}>
+    <Card title={titleOf(item, t, session)}>
       <div className="pm-pending-advice-group">
         <Labelled label={t('pending.premise.decision')} memory={decision} isUnread={item.isMemberUnlocated === true} session={session} now={now} typeLabel={typeLabel} />
         <Labelled label={t('pending.premise.premise')} memory={premise} isUnread={item.isMemberUnlocated === true} session={session} now={now} typeLabel={typeLabel} />
@@ -279,14 +278,12 @@ export function CrossDuplicateCard({ item, session, now, typeLabel, onDone, onRe
   const promote = (memory: MemoryCardData) => { action.run({ cmd: 'promote-memory', memoryId: memory.id, layer: scopeOfMemory(memory) }) }
   const onOpenFail = () => { action.fail(t('pending.openFailed')) }
   const badgeOf = (m: MemoryCardData) => (m.id === item.promoteId ? <Chip variant="neutral">{t('pending.crossDup.suggested')}</Chip> : undefined)
-  const options: Option[] = [
-    { id: 'keep', text: t('pending.crossDup.keep'), onPick: () => { setOther(false); action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict: 'dismiss' }) } },
-    ...present.filter(m => m.id !== item.promoteId).map(m => ({
-      id: m.id, text: t('pending.unified.crossDup.promoteIn', { project: projectOf(m) ?? m.name }), onPick: () => { setOther(false); promote(m) },
-    })),
-  ]
+  // 留在各自项目由右上角的「暂不处理」承担，「直接处理」里只有提升另一条；一条也没有时不给「其他处理」
+  const options: Option[] = present.filter(m => m.id !== item.promoteId).map(m => ({
+    id: m.id, text: t('pending.unified.crossDup.promoteIn', { project: projectOf(m) ?? m.name }), onPick: () => { setOther(false); promote(m) },
+  }))
   return (
-    <Card marker={<StatusMarker kind="pending" />} title={titleOf(item, t, session)}>
+    <Card title={titleOf(item, t, session)} aside={<TierDismiss unavailable={action.unavailable} onClick={() => { action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict: 'dismiss' }) }} />}>
       {item.memories.length === 2
         ? (
           <PairBox
@@ -308,11 +305,17 @@ export function CrossDuplicateCard({ item, session, now, typeLabel, onDone, onRe
           <>
             <PlanBlock
               suggestion={promoted === undefined ? t('pending.unified.crossDup.noPlan') : t('pending.unified.crossDup.plan', { name: promoted.name, project: projectOf(promoted) ?? '' })}
-              reason={t('pending.unified.crossDup.why', { n: item.memories.length })}
             />
             {isOther
               ? <OptionsPanel label={askOf(item.memories.length, t)} options={options} note={t('pending.unified.optionsNote')} unavailable={action.unavailable} onClose={() => { setOther(false) }} />
-              : <ActionRow primary={promoted === undefined ? undefined : { onClick: () => { promote(promoted) } }} onOther={() => { setOther(true) }} unavailable={action.unavailable} />}
+              : (
+                <ActionRow
+                  primary={promoted === undefined ? undefined : { onClick: () => { promote(promoted) } }}
+                  onOther={options.length === 0 ? undefined : () => { setOther(true) }}
+                  unavailable={action.unavailable}
+                  note={t(promoted === undefined ? 'pending.unified.globalAfter' : 'pending.unified.crossDup.planAfter')}
+                />
+              )}
           </>
         )}
       {action.feedback}

@@ -10,7 +10,7 @@ import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage } from '../nav.ts'
 import { slotCss } from '../styles.ts'
-import { gatewayWithViews, levelCountsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
@@ -27,7 +27,7 @@ const z1 = memory({ id: 'z1', name: 'z1', workspacePath: '/w/zeta' })
 const conflictItems: PendingView['items'] = [
   { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c1', firstSeenAt: 1, summary: '全局和 app 说法相反', left: g1, right: a1 },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items: conflictItems, levelCounts: levelCountsOf(conflictItems) }
+const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items: conflictItems }
 const library: LibraryView = {
   version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
   layers: [{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [a1, a2] }, { layer: BLOG, items: [b1] }, { layer: ZETA, items: [z1] }],
@@ -67,7 +67,7 @@ const views = { pending, library, health: health(), checkups: checkups() }
 
 function open(scope: Scope | { kind: 'all' } = { kind: 'all' }, init: FakeGatewayInit = {}) {
   const nav = createNavStore()
-  openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'todo', scope })
+  openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'checkup', scope })
   const gateway = createFakeGateway({ currentWorkspace: '/w/app', views, ...init, ...(init.views ? { views: { ...views, ...init.views } } : {}) })
   renderInShell(<MemoryPage nav={nav} />, gateway)
   return { nav, gateway }
@@ -75,9 +75,10 @@ function open(scope: Scope | { kind: 'all' } = { kind: 'all' }, init: FakeGatewa
 
 const rail = () => within(screen.getByRole('navigation', { name: '范围' }))
 const pick = (name: string) => { fireEvent.click(rail().getByRole('button', { name: new RegExp(`^${name}`) })) }
-const head = () => document.querySelector<HTMLElement>('.pm-head')!
-const runButton = () => within(head()).getByRole('button', { name: /立即体检|体检中…|记忆梦境运行中…/ })
-const autoButton = () => within(head()).getByRole('button', { name: /(的自动体检|自动体检的默认频率)：/ })
+/** 体检页（「立即体检」「⋯」在概览卡右上，「自动体检」在体检设置里）。 */
+const controls = () => document.querySelector<HTMLElement>('.pm-subpage')!
+const runButton = () => within(controls()).getByRole('button', { name: /立即体检|体检中…|记忆梦境运行中…/ })
+const autoButton = () => within(controls()).getByRole('button', { name: /(的自动体检|自动体检的默认频率)：/ })
 const menu = () => screen.getByRole('menu')
 const option = (name: RegExp | string) => within(menu()).getByRole('menuitemradio', { name })
 const checkedOption = () => within(menu()).getAllByRole('menuitemradio').filter(el => el.getAttribute('aria-checked') === 'true')
@@ -119,7 +120,7 @@ describe('立即体检：按范围发出的 scan 目标', () => {
   it('「全部记忆总览」提示里的项目数按会体检的范围算：只剩最近删除的项目列在左栏，不算进去', () => {
     const old = memory({ id: 'o1', name: 'o1', workspacePath: '/w/old' })
     open({ kind: 'all' }, { views: { deleted: { version: GUI_VIEW_VERSION, items: [{ memory: old, deletedAt: NOW - 1000, purgeAt: NOW + 86_400_000 }] } } })
-    expect(head()).toHaveTextContent('4 个项目和全局')
+    expect(document.querySelector('.pm-head')).toHaveTextContent('4 个项目和全局')
     expect(runButton()).toHaveAttribute('title', '逐个检查全局记忆和 3 个项目的记忆；记忆越多，用的 token 越多')
   })
 
@@ -143,7 +144,7 @@ describe('立即体检：范围里还没有记忆', () => {
     await act(async () => { fireEvent.click(runButton()) })
     expect(gateway.executed).toEqual([])
     expect(note()).toHaveTextContent('这个项目暂时没有记忆，没有可体检的内容。')
-    expect(head()).toContainElement(note())
+    expect(controls()).toContainElement(note())
     expect(note()).toContainElement(document.activeElement as HTMLElement)
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -162,17 +163,22 @@ describe('立即体检：范围里还没有记忆', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('全局、「全部记忆总览」整体为空时各写各的；只剩最近删除的项目同样算没有记忆', () => {
+  it('只剩一个读不出的文件的项目（体检视图里可体检、记忆查看里一条也没有）：照常发命令，不弹提示，「⋯」照常在', async () => {
+    const { gateway } = open(APP, { views: { library: emptyLibrary([{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [] }]) } })
+    expect(within(controls()).getByRole('button', { name: '更多体检操作' })).toBeInTheDocument()
+    await act(async () => { fireEvent.click(runButton()) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'scan', workspacePath: '/w/app' }])
+  })
+
+  it('全局、「全部记忆总览」按体检的口径总算有记忆：记忆查看里一条也没有也照常发命令；只剩最近删除的项目算没有记忆', async () => {
     const empty = emptyLibrary([{ layer: GLOBAL, items: [] }])
-    open(GLOBAL, { views: { library: empty } })
-    fireEvent.click(runButton())
-    expect(note()).toHaveTextContent('全局记忆暂时是空的，没有可体检的内容。')
-    cleanup()
-    const { gateway } = open({ kind: 'all' }, { views: { library: empty } })
-    fireEvent.click(runButton())
-    expect(note()).toHaveTextContent('暂时没有记忆，没有可体检的内容。')
-    expect(note()).not.toHaveTextContent('全局')
-    expect(gateway.executed).toEqual([])
+    const { gateway } = open(GLOBAL, { views: { library: empty } })
+    await act(async () => { fireEvent.click(runButton()) })
+    pick('全部记忆总览')
+    await act(async () => { fireEvent.click(runButton()) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'scan', layer: { kind: 'global' } }, { cmd: 'scan' }])
     cleanup()
     const gone = memory({ id: 'o1', name: 'o1', workspacePath: '/w/gone' })
     open({ kind: 'workspace', workspacePath: '/w/gone' }, { views: { deleted: { version: GUI_VIEW_VERSION, items: [{ memory: gone, deletedAt: NOW - 1000, purgeAt: NOW + 86_400_000 }] } } })
@@ -189,21 +195,35 @@ describe('立即体检：范围里还没有记忆', () => {
 })
 
 describe('全部重查', () => {
-  const recheckButton = () => within(head()).getByRole('button', { name: '全部重查' })
+  /** 概览卡右上的「⋯」。 */
+  const moreButton = () => within(controls()).getByRole('button', { name: '更多体检操作' })
 
-  it('标题行有「全部重查」；点了先弹确认，确认后发带 isFullRecheck 的体检，作用于左栏选中的范围', async () => {
+  it('「⋯」在「立即体检」右边', () => {
+    open(APP)
+    const buttons = [...document.querySelectorAll<HTMLElement>('.pm-summary-actions button')].map(b => b.getAttribute('aria-label') ?? b.textContent)
+    expect(buttons).toEqual(['立即体检', '更多体检操作'])
+  })
+  /** 点「⋯」，再选菜单里的「全部重查」，弹层换成确认。 */
+  const openRecheck = () => {
+    fireEvent.click(moreButton())
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' }))
+  }
+
+  it('概览卡右上有「⋯」，菜单里是「全部重查」；选了先弹确认，确认后发带 isFullRecheck 的体检，作用于左栏选中的范围', async () => {
     const { gateway } = open(APP)
-    fireEvent.click(recheckButton())
+    fireEvent.click(moreButton())
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('全部重查会把没改过的也重新交给模型检查')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' }))
     const dialog = screen.getByRole('dialog')
     expect(dialog).toHaveTextContent('全部重查会把没改过的也重新交给模型检查')
     expect(gateway.executed).toEqual([])
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '全部重查' })) })
     expect(screen.queryByRole('dialog')).toBeNull()
     pick('全局记忆')
-    fireEvent.click(recheckButton())
+    openRecheck()
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' })) })
     pick('全部记忆总览')
-    fireEvent.click(recheckButton())
+    openRecheck()
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' })) })
     expect(gateway.executed.map(e => e.command)).toEqual([
       { cmd: 'scan', workspacePath: '/w/app', isFullRecheck: true },
@@ -212,33 +232,34 @@ describe('全部重查', () => {
     ])
   })
 
-  it('取消、Esc 不发命令，焦点回到按钮；体检进行中、范围没有记忆时不显示', async () => {
+  it('取消、Esc 不发命令，焦点回到「⋯」；体检进行中、范围没有记忆时不显示', async () => {
     const run = deferred()
     const { gateway } = open(APP, { respond: () => run.promise })
-    fireEvent.click(recheckButton())
+    openRecheck()
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }))
-    expect(document.activeElement).toBe(recheckButton())
-    fireEvent.click(recheckButton())
+    expect(document.activeElement).toBe(moreButton())
+    openRecheck()
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(moreButton())
     expect(gateway.executed).toEqual([])
     fireEvent.click(runButton())
-    expect(within(head()).queryByRole('button', { name: '全部重查' })).toBeNull()
+    expect(within(controls()).queryByRole('button', { name: '更多体检操作' })).toBeNull()
     cleanup()
     open({ kind: 'workspace', workspacePath: '/w/new' })
-    expect(within(head()).queryByRole('button', { name: '全部重查' })).toBeNull()
+    expect(within(controls()).queryByRole('button', { name: '更多体检操作' })).toBeNull()
   })
 
-  it('记忆查看的数据还没读到：先不画「全部重查」，免得读到空范围时又消失', () => {
-    open(APP, { views: { library: undefined } })
-    expect(within(head()).queryByRole('button', { name: '全部重查' })).toBeNull()
+  it('体检视图还没读到：先不画「⋯」，免得读到空范围时又消失', () => {
+    open(APP, { views: { checkups: undefined } })
+    expect(within(controls()).queryByRole('button', { name: '更多体检操作' })).toBeNull()
     expect(runButton()).toBeInTheDocument()
   })
 
   it('确认后焦点落到同一行的体检按钮上（显示「体检中…」），不掉到页面', async () => {
     const run = deferred()
     open(APP, { respond: () => run.promise })
-    fireEvent.click(recheckButton())
+    openRecheck()
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' })) })
     expect(runButton()).toHaveTextContent('体检中…')
     expect(runButton()).toHaveFocus()
@@ -247,6 +268,7 @@ describe('全部重查', () => {
   it('英文文案', () => {
     const t = createTranslator(en)
     expect(t('checkup.recheck')).toBe('Recheck all')
+    expect(t('checkup.more')).toBe('More checkup actions')
   })
 })
 
@@ -279,6 +301,8 @@ describe('立即体检：体检中…', () => {
     // 同一范围先去别的视图 tab，按钮仍是体检中
     fireEvent.click(screen.getByRole('tab', { name: /^记忆查看/ }))
     expect(screen.getByRole('tab', { name: /^记忆查看/ })).toHaveAttribute('aria-selected', 'true')
+    // 体检按钮只在记忆体检页签里：切回来看它仍是体检中
+    fireEvent.click(screen.getByRole('tab', { name: /^记忆体检/ }))
     expect(runButton()).toHaveTextContent('体检中…')
     pick('blog')
     fireEvent.click(screen.getByRole('tab', { name: /^最近删除/ }))
@@ -373,10 +397,13 @@ describe('立即体检：体检中…', () => {
       ? { ok: false, cmd: 'scan', code: 'llm-unavailable' }
       : { ok: false, cmd: command.cmd, code: 'claimed', detail: '待决项 c1 正在被另一次裁决处理，未做任何改动。' }
     open(APP, { respond })
+    // 卡片在待处理页签，体检按钮在记忆体检页签
+    fireEvent.click(screen.getByRole('tab', { name: /^待处理/ }))
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
     fireEvent.click(within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '保留 B' }))
     await act(async () => { fireEvent.click(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '保留 B' })) })
     expect(await screen.findByRole('alert')).toHaveTextContent('没有生效：它正在别处处理，或者刚在别处处理完。')
+    fireEvent.click(screen.getByRole('tab', { name: /^记忆体检/ }))
     expect(runButton()).toHaveTextContent('立即体检')
     await act(async () => { fireEvent.click(runButton()) })
     expect(runButton()).toHaveTextContent('立即体检')
@@ -406,11 +433,19 @@ describe('整理索引时的标题行和状态条', () => {
     renderInShell(<MemoryPage nav={nav} />, gateway)
     return { gateway, nav, organizing, undoing, scanning }
   }
-  const organizeButton = () => screen.getByRole('button', { name: '整理一次索引' })
+  // 「整理一次索引」在记忆查看页签，体检按钮和概览卡在记忆体检页签：取之前先切到所在的页签。
+  // 切回记忆查看要等主题重新读到，按钮才出来，所以用例里从体检页签回来时先 await 切换
+  const showTab = (name: RegExp) => {
+    const tab = screen.getByRole('tab', { name })
+    if (tab.getAttribute('aria-selected') !== 'true') fireEvent.click(tab)
+  }
+  const backToLibrary = async () => { await act(async () => { showTab(/^记忆查看/) }) }
+  const organizeButton = () => { showTab(/^记忆查看/); return screen.getByRole('button', { name: '整理一次索引' }) }
   const organize = async () => { await act(async () => { fireEvent.click(organizeButton()) }) }
   const undoButton = () => within(document.querySelector<HTMLElement>('.pm-lib-topics')!).getByRole('button', { name: '撤销' })
-  const statusBar = () => screen.getByRole('region', { name: '记忆状况' })
-  const headButton = () => within(head()).getByRole('button', { name: /立即体检|体检中…|整理中…|记忆梦境运行中…/ })
+  /** 体检页概览卡里的结果行。 */
+  const statusBar = () => { showTab(/^记忆体检/); return document.querySelector<HTMLElement>('.pm-summary [aria-live]')! }
+  const headButton = () => { showTab(/^记忆体检/); return within(controls()).getByRole('button', { name: /立即体检|体检中…|整理中…|记忆梦境运行中…/ }) }
   const topicReads = (gateway: { executed: Array<{ command: MemoryCommand }> }) => gateway.executed.filter(e => e.command.cmd === 'topic-groups').length
   const organized: MemoryCommandResult = { ok: true, cmd: 'organize-index', organized: { applied: 2, skipped: 0 }, decisionId: 'pd1' }
 
@@ -510,6 +545,7 @@ describe('整理索引时的标题行和状态条', () => {
     expect(screen.getByText('这次操作没有生效：这一条正在别处处理，或者刚在别处处理完。')).toBeInTheDocument()
     expect(headButton()).toHaveTextContent('立即体检')
     expect(statusBar()).not.toHaveTextContent('正在整理')
+    await backToLibrary()
     expect(organizeButton()).not.toHaveAttribute('aria-disabled')
     cleanup()
     const thrown = openTopics()
@@ -518,6 +554,7 @@ describe('整理索引时的标题行和状态条', () => {
     await act(async () => { thrown.organizing.reject(new Error('channel closed')) })
     expect(headButton()).toHaveTextContent('立即体检')
     expect(statusBar()).not.toHaveTextContent('正在整理')
+    await backToLibrary()
     expect(organizeButton()).not.toHaveAttribute('aria-disabled')
   })
 
@@ -543,7 +580,9 @@ describe('整理索引时的标题行和状态条', () => {
   it('本窗口的体检在跑：「整理一次索引」不可用、点了不发；标题行和状态条照旧按体检说，切到「全部记忆总览」也一样', async () => {
     const { gateway } = openTopics()
     await act(async () => {})
-    await act(async () => { fireEvent.click(headButton()) })
+    const run = headButton()
+    await act(async () => { fireEvent.click(run) })
+    await backToLibrary()
     expect(organizeButton()).toHaveAttribute('aria-disabled', 'true')
     await organize()
     expect(gateway.executed.map(e => e.command.cmd)).not.toContain('organize-index')
@@ -598,9 +637,10 @@ describe('整理索引时的标题行和状态条', () => {
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
     await act(async () => {})
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Organize index' })) })
-    const button = within(head()).getByRole('button', { name: /^Organizing…/ })
+    fireEvent.click(screen.getByRole('tab', { name: /^Checkup/ }))
+    const button = within(controls()).getByRole('button', { name: /^Organizing…/ })
     expect(button).toHaveAttribute('title', 'The topic index of app is being organized; try again when it finishes')
-    expect(screen.getByRole('region', { name: 'Memory status' })).toHaveTextContent('Organizing the topic index of app; you can do something else meanwhile')
+    expect(document.querySelector('.pm-summary [aria-live]')).toHaveTextContent('Organizing the topic index of app; you can do something else meanwhile')
   })
 
   it('英文：整理时连接断了、结果不明，写同一句中性说法，不带原话', async () => {
@@ -637,7 +677,7 @@ describe('自动体检按钮与菜单：情况表', () => {
 
   it('什么都没设：「全部记忆总览」仅手动；项目仅手动（跟随），菜单第一项「跟随默认（仅手动）」打勾', () => {
     open()
-    expect(autoButton()).toHaveTextContent('自动体检仅手动')
+    expect(autoButton()).toHaveTextContent(/^仅手动$/)
     expect(autoButton()).toHaveAccessibleName('自动体检的默认频率：仅手动')
     openMenu()
     expect(within(menu()).queryByRole('menuitemradio', { name: /跟随默认/ })).toBeNull()
@@ -645,7 +685,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     expect(overrides()).toEqual([])
     fireEvent.keyDown(menu(), { key: 'Escape' })
     pick('app')
-    expect(autoButton()).toHaveTextContent('自动体检仅手动')
+    expect(autoButton()).toHaveTextContent(/^仅手动$/)
     expect(autoButton()).toHaveAccessibleName('app 的自动体检：仅手动，跟随默认')
     openMenu()
     expect(within(menu()).getAllByRole('menuitemradio')[0]).toHaveAccessibleName('跟随默认（仅手动）')
@@ -660,7 +700,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: { kind: 'all' }, frequency: 7 }])
     expect(screen.queryByRole('menu')).toBeNull()
     act(() => { gateway.setView('checkups', checkups({ all: 7 })) })
-    expect(autoButton()).toHaveTextContent('自动体检每 7 天')
+    expect(autoButton()).toHaveTextContent(/^每 7 天$/)
     pick('app')
     expect(autoButton()).toHaveAccessibleName('app 的自动体检：每 7 天，跟随默认')
     pick('zeta')
@@ -757,25 +797,23 @@ describe('自动体检按钮与菜单：情况表', () => {
   it('选一档失败：按钮旁写「没有保存成功，再试一次。」，按钮保持原值；下一次成功后消失', async () => {
     let isOk = false
     open({ kind: 'all' }, { respond: command => isOk ? { ok: true, cmd: command.cmd } : { ok: false, cmd: command.cmd, code: 'failed', detail: 'x' } })
-    expect(within(head()).queryByText('没有保存成功，再试一次。')).toBeNull()
+    expect(within(controls()).queryByText('没有保存成功，再试一次。')).toBeNull()
     openMenu()
     await act(async () => { fireEvent.click(option('每天')) })
     expect(screen.queryByRole('menu')).toBeNull()
-    expect(within(head()).getByRole('status')).toHaveTextContent('没有保存成功，再试一次。')
-    expect(autoButton()).toHaveTextContent('自动体检仅手动')
+    expect(within(controls()).getByRole('status')).toHaveTextContent('没有保存成功，再试一次。')
+    expect(autoButton()).toHaveTextContent(/^仅手动$/)
     isOk = true
     openMenu()
     await act(async () => { fireEvent.click(option('每天')) })
-    expect(within(head()).queryByText('没有保存成功，再试一次。')).toBeNull()
+    expect(within(controls()).queryByText('没有保存成功，再试一次。')).toBeNull()
   })
 
-  it('窄窗口（主区约 400px）里提示不撑出横向滚动：标题行动作区和自动体检控件都能折行，动作区不超过标题行宽', () => {
+  it('窄窗口（主区约 400px）里提示不撑出横向滚动：设置行和自动体检控件都能折行', () => {
     /** 选择器正好是 selector 的那条规则的声明。 */
     const rule = (selector: string) => slotCss('page').match(new RegExp(`(?:^|\\n)${selector.replace(/[.-]/g, '\\$&')} \\{([^}]*)\\}`))?.[1] ?? ''
-    expect(rule('.pm-head-actions')).toMatch(/flex-wrap: wrap/)
-    expect(rule('.pm-head-actions')).toMatch(/min-width: 0/)
-    expect(rule('.pm-head-actions')).toMatch(/max-width: 100%/)
-    expect(rule('.pm-head-actions')).not.toMatch(/flex-shrink: 0/)
+    expect(rule('.pm-pref-row')).toMatch(/flex-wrap: wrap/)
+    expect(rule('.pm-pref-text')).toMatch(/min-width: 0/)
     expect(rule('.pm-auto')).toMatch(/flex-wrap: wrap/)
     expect(rule('.pm-auto')).toMatch(/min-width: 0/)
   })
@@ -788,9 +826,9 @@ describe('自动体检按钮与菜单：情况表', () => {
     openMenu()
     await act(async () => { fireEvent.click(within(menu()).getByRole('menuitem', { name: 'app 改回跟随' })) })
     expect(screen.getByRole('menu')).toBeInTheDocument()
-    expect(within(head()).getByText('没有保存成功，再试一次。')).toBeInTheDocument()
+    expect(within(controls()).getByText('没有保存成功，再试一次。')).toBeInTheDocument()
     fireEvent.keyDown(menu(), { key: 'Escape' })
-    expect(within(head()).queryByText('没有保存成功，再试一次。')).toBeNull()
+    expect(within(controls()).queryByText('没有保存成功，再试一次。')).toBeNull()
   })
 
   it('「全部记忆总览」每 7 天时在项目里手动选每 7 天：算单独设置，之后改「全部记忆总览」它不跟', async () => {
@@ -981,29 +1019,29 @@ describe('自动体检菜单：键盘与读屏', () => {
 describe('体检在配置文件里关闭', () => {
   it('标题行只写「体检已在配置文件里关闭」，没有两个控件', () => {
     open(APP, { views: { checkups: checkups({ governanceEnabled: false }), health: health(false) } })
-    expect(head()).toHaveTextContent('体检已在配置文件里关闭')
-    expect(within(head()).queryByRole('button')).toBeNull()
+    expect(controls()).toHaveTextContent('体检已在配置文件里关闭')
+    expect(within(controls()).queryByRole('button')).toBeNull()
   })
 
   it('体检视图还没读到时按健康视图判断', () => {
     open({ kind: 'all' }, { views: { checkups: { status: 'loading' }, health: health(false) } })
-    expect(head()).toHaveTextContent('体检已在配置文件里关闭')
+    expect(controls()).toHaveTextContent('体检已在配置文件里关闭')
   })
 })
 
 describe('英文界面', () => {
   const openEn = (scope: Scope | { kind: 'all' }) => {
     const nav = createNavStore()
-    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'todo', scope })
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'checkup', scope })
     const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, checkups: checkups({ all: 7, own: { global: 1 } }) } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
   }
 
   it('项目：按钮和菜单项用英文译名', () => {
     openEn(APP)
-    expect(within(head()).getByRole('button', { name: /^Check now/ })).toBeInTheDocument()
-    const auto = within(head()).getByRole('button', { name: 'Auto checkup for app: Every 7 days, following the default' })
-    expect(auto).toHaveTextContent('Auto checkupEvery 7 days')
+    expect(within(controls()).getByRole('button', { name: /^Check now/ })).toBeInTheDocument()
+    const auto = within(controls()).getByRole('button', { name: 'Auto checkup for app: Every 7 days, following the default' })
+    expect(auto).toHaveTextContent(/^Every 7 days$/)
     fireEvent.click(auto)
     const items = within(screen.getByRole('menu')).getAllByRole('menuitemradio').map(el => el.getAttribute('aria-label'))
     expect(items).toEqual(['Follow default (Every 7 days)', 'Manual only', 'Daily', 'Every 7 days'])
@@ -1011,13 +1049,13 @@ describe('英文界面', () => {
 
   it('还没有记忆的范围：提示用英文', () => {
     openEn({ kind: 'workspace', workspacePath: '/w/new' })
-    fireEvent.click(within(head()).getByRole('button', { name: /^Check now/ }))
+    fireEvent.click(within(controls()).getByRole('button', { name: /^Check now/ }))
     expect(screen.getByRole('dialog')).toHaveTextContent('This project has no memories yet, so there is nothing to check.')
   })
 
   it('「全部记忆总览」：单独设置列表和「改回跟随」', () => {
     openEn({ kind: 'all' })
-    fireEvent.click(within(head()).getByRole('button', { name: /Default auto checkup frequency/ }))
+    fireEvent.click(within(controls()).getByRole('button', { name: /Default auto checkup frequency/ }))
     expect(screen.getByRole('menu')).toHaveTextContent('Set separately')
     expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Global memories: back to following' })).toHaveTextContent('Back to following')
   })
@@ -1031,7 +1069,7 @@ describe('自动体检：保存时连接断了、结果不明（真网关，只�
   /** 打开「全部记忆总览」：set-auto-checkup 发出后先跑 onSend（改视图文件），再抛错；其余命令都成功。 */
   function openReal(onSend: (setView: ReturnType<typeof gatewayWithViews>['setView']) => void = () => {}, dict: typeof zh | typeof en = zh) {
     const nav = createNavStore()
-    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'todo', scope: { kind: 'all' } })
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'checkup', scope: { kind: 'all' } })
     const real = gatewayWithViews((command) => {
       if (command.cmd !== 'set-auto-checkup') return { ok: true, cmd: command.cmd }
       onSend(real.setView)
@@ -1050,27 +1088,27 @@ describe('自动体检：保存时连接断了、结果不明（真网关，只�
   it('服务端其实存好了：按钮旁写中性说法、不说没保存成功；按钮显示重读后的每天；命令只发一次', async () => {
     const { sent } = openReal(setView => setView('checkups', checkups({ all: 1 })))
     await choose('每天')
-    expect(within(head()).getByRole('status')).toHaveTextContent(UNKNOWN)
-    expect(head()).not.toHaveTextContent(FAILED)
-    expect(autoButton()).toHaveTextContent('自动体检每天')
+    expect(within(controls()).getByRole('status')).toHaveTextContent(UNKNOWN)
+    expect(controls()).not.toHaveTextContent(FAILED)
+    expect(autoButton()).toHaveTextContent(/^每天$/)
     expect(sent()).toHaveLength(1)
   })
 
   it('服务端没存上：仍写中性说法，按钮显示重读后的仅手动', async () => {
     openReal()
     await choose('每天')
-    expect(within(head()).getByRole('status')).toHaveTextContent(UNKNOWN)
-    expect(head()).not.toHaveTextContent(FAILED)
-    expect(autoButton()).toHaveTextContent('自动体检仅手动')
+    expect(within(controls()).getByRole('status')).toHaveTextContent(UNKNOWN)
+    expect(controls()).not.toHaveTextContent(FAILED)
+    expect(autoButton()).toHaveTextContent(/^仅手动$/)
   })
 
   it('英文界面写同一句中性说法', async () => {
     openReal(() => {}, en)
     await act(async () => {})
-    fireEvent.click(within(head()).getByRole('button', { name: /Default auto checkup frequency/ }))
+    fireEvent.click(within(controls()).getByRole('button', { name: /Default auto checkup frequency/ }))
     await act(async () => { fireEvent.click(within(menu()).getByRole('menuitemradio', { name: 'Daily' })) })
     await act(async () => {})
-    expect(within(head()).getByRole('status')).toHaveTextContent('The connection was interrupted. This action may have finished; the page shows the current state.')
-    expect(head()).not.toHaveTextContent('Could not save. Try again.')
+    expect(within(controls()).getByRole('status')).toHaveTextContent('The connection was interrupted. This action may have finished; the page shows the current state.')
+    expect(controls()).not.toHaveTextContent('Could not save. Try again.')
   })
 })

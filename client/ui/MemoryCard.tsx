@@ -52,6 +52,8 @@ export interface MemoryCardProps {
    * 超出时原文区可聚焦、能用键盘滚，读屏名称写明是这条记忆的原文；没滚到底时底边渐隐，提示还有内容。给了就不看 collapsible。
    */
   scrollable?: boolean
+  /** 不画信息行，只画竖线和原文：还不是一条记忆的东西（记忆梦境的稿）借这副样子显示正文，没有类型、来源、时间可写。 */
+  hideMeta?: boolean
 }
 
 /**
@@ -80,7 +82,7 @@ export function useScrollOverflow(ref: RefObject<HTMLElement | null>, isEnabled:
 /** 超出上限的原文区：可聚焦的滚动区域，读屏名称写明是谁的原文。 */
 export const scrollRegionOf = (label: string) => ({ tabIndex: 0, role: 'region', 'aria-label': label }) as const
 
-export function MemoryCard({ memory, now, typeLabel, hideType = false, hideScope = false, scopeSlot, projectName, badge, collapsible: collapsibleProp = false, collapsedLines, metaEnd, scrollable = false }: MemoryCardProps) {
+export function MemoryCard({ memory, now, typeLabel, hideType = false, hideScope = false, scopeSlot, projectName, badge, collapsible: collapsibleProp = false, collapsedLines, metaEnd, scrollable = false, hideMeta = false }: MemoryCardProps) {
   const t = useT()
   const expired = memory.validTo !== undefined && memory.validTo <= now
   const textId = useId()
@@ -150,7 +152,7 @@ export function MemoryCard({ memory, now, typeLabel, hideType = false, hideScope
           </div>
         )
         : null}
-      {metaEnd !== undefined
+      {hideMeta ? null : metaEnd !== undefined
         ? <div className="pm-mc-metarow"><div className={metaClass}>{meta}</div><span className="pm-mc-end">{metaEnd}</span></div>
         : <div className={metaClass}>{meta}</div>}
     </div>

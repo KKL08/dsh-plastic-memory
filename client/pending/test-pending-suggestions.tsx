@@ -293,8 +293,8 @@ describe('体检之后的建议：「正在生成」、名额用完、「全部�
       pair(7, { noSuggestion: { code: 'undecided', reason: '分不出。' } }),
     ])
     expect(row()).toHaveTextContent('3 条还没有建议')
-    // 在「等你决定」标题下面
-    expect(row()!.closest('section')?.querySelector('h2')).toHaveTextContent('等你决定')
+    // 在「需处理」标题下面
+    expect(row()!.closest('section')?.querySelector('h2')).toHaveTextContent('需处理')
     expect(within(row()!).getByRole('button', { name: '全部补上' })).toBeInTheDocument()
   })
 
@@ -414,10 +414,14 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     await act(async () => { fireEvent.click(button) })
   }
 
-  it('建议保留 A：建议块写按建议处理的后果，卡底「按建议处理」（主按钮）在前、「直接处理」里不重复建议那一项；点了直接发 apply-proposal（只带条目 id 和建议 id），不加确认', async () => {
+  it('建议保留 A：建议块写按建议处理的后果，卡底「按建议处理」（主按钮）在最右、「直接处理」里不重复建议那一项；点了直接发 apply-proposal（只带条目 id 和建议 id），不加确认', async () => {
     const { commands } = setup([withState({ suggestion: keepA })])
-    expect(screen.getByText('「mock-db-in-tests」进最近删除，14 天内可恢复。')).toBeInTheDocument()
-    expect(rowOf()).toEqual(['按建议处理', '其他处理'])
+    const consequence = screen.getByText('「mock-db-in-tests」进最近删除，14 天内可恢复。')
+    // 后果写在卡底按钮左边，不在建议块里
+    expect(consequence).toHaveClass('pm-unified-consequence')
+    expect(consequence.parentElement).toHaveClass('pm-unified-actions')
+    expect(consequence.closest('.pm-suggestion')).toBeNull()
+    expect(rowOf()).toEqual(['其他处理', '按建议处理'])
     expect(directOf()).toEqual(DIRECT.filter(l => l !== '保留 A'))
     const adopt = screen.getByRole('button', { name: '按建议处理' })
     expect(adopt).toHaveClass('pm-btn--primary')
@@ -450,12 +454,14 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
-  it('建议回查过两条的出处：后果之后接这一句，带稿的融合建议也写；没回查到时不写', () => {
+  it('建议回查过两条的出处：建议块里写这一句，后果照旧在卡底按钮左边；带稿的融合建议也写；没回查到时不写', () => {
     const first = setup([withState({ suggestion: { ...keepA, isSourced: true } })])
-    expect(screen.getByText('「mock-db-in-tests」进最近删除，14 天内可恢复。建议是回查两条的出处后给出的。')).toBeInTheDocument()
+    expect(screen.getByText('建议是回查两条的出处后给出的。').closest('.pm-suggestion')).not.toBeNull()
+    expect(screen.getByText('「mock-db-in-tests」进最近删除，14 天内可恢复。').parentElement).toHaveClass('pm-unified-actions')
     first.unmount()
     const second = setup([withState({ suggestion: { ...keepBoth, isSourced: true } })])
-    expect(screen.getByText('两条都留着，以后体检不再把它们当冲突。建议是回查两条的出处后给出的。')).toBeInTheDocument()
+    expect(screen.getByText('建议是回查两条的出处后给出的。').closest('.pm-suggestion')).not.toBeNull()
+    expect(screen.getByText('两条都留着，以后体检不再把它们当冲突。').parentElement).toHaveClass('pm-unified-actions')
     second.unmount()
     // 带稿的融合建议：稿写进哪栏一行，回查这句另起一行
     const third = setup([withState({ suggestion: { ...merged, isSourced: true } })])
@@ -469,7 +475,8 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
   it('英文界面：回查过出处的说明行', () => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(withState({ suggestion: { ...keepA, isSourced: true } })), health: scannedHealth(NOW) } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
-    expect(screen.getByText('“mock-db-in-tests” moves to Recently deleted and can be restored for 14 days. This suggestion was made after looking up the conversations both memories came from.')).toBeInTheDocument()
+    expect(screen.getByText('This suggestion was made after looking up the conversations both memories came from.').closest('.pm-suggestion')).not.toBeNull()
+    expect(screen.getByText('“mock-db-in-tests” moves to Recently deleted and can be restored for 14 days.').parentElement).toHaveClass('pm-unified-actions')
   })
 
   it('建议保留 B：后果和结果都用名称指代，B 留下、A 进最近删除', async () => {
@@ -480,10 +487,10 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     expect(screen.getByText('按模型建议处理。「postgres-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
   })
 
-  it('融合建议：建议块写融合稿写进哪栏、另一栏进最近删除，「按建议处理」在前；点了直接发 apply-proposal，不加确认', async () => {
+  it('融合建议：建议块写融合稿写进哪栏、另一栏进最近删除，「按建议处理」在最右；点了直接发 apply-proposal，不加确认', async () => {
     const { commands } = setup([withState({ suggestion: merged })])
     expect(screen.getByText('融合后（写进 A，B 进最近删除）')).toBeInTheDocument()
-    expect(rowOf()).toEqual(['按建议处理', '其他处理'])
+    expect(rowOf()).toEqual(['其他处理', '按建议处理'])
     expect(directOf()).toEqual(DIRECT)
     await press(screen.getByRole('button', { name: '按建议处理' }))
     expect(screen.queryByRole('group')).toBeNull()
@@ -720,7 +727,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(withState({ suggestion: keepA })), health: scannedHealth(NOW) } })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
     expect(screen.getByText('“mock-db-in-tests” moves to Recently deleted and can be restored for 14 days.')).toBeInTheDocument()
-    expect(rowOf()).toEqual(['Apply suggestion', 'Other options'])
+    expect(rowOf()).toEqual(['Other options', 'Apply suggestion'])
     fireEvent.click(screen.getByRole('button', { name: 'Other options' }))
     expect(within(screen.getByRole('group', { name: 'Do it now' })).getAllByRole('button').map(b => b.textContent)).toEqual(['Keep B', 'Replace old with new', 'Keep both, not a conflict'])
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))

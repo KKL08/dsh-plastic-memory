@@ -6,7 +6,7 @@ import { createFakeGateway } from '../gateway.fake.ts'
 import type { ViewState } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
-import { gatewayWithViews, memory, NOW, renderInShell, levelCountsOf } from '../test-utils.tsx'
+import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
@@ -23,7 +23,7 @@ const health = (lastCheckupAt: number | null): HealthView => ({
   governanceEnabled: true,
   layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
 })
-const pending = (items: PendingView['items'] = []): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items, levelCounts: levelCountsOf(items), typeLabels: {} })
+const pending = (items: PendingView['items'] = []): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items, typeLabels: {} })
 
 function setup(opts: { value?: Record<string, unknown>; views?: boolean; writable?: boolean } = {}) {
   const form = createFakeConfigForm({ ...(opts.value ? { value: opts.value } : {}), ...(opts.writable === false ? { writable: false } : {}) })
@@ -350,7 +350,7 @@ describe('配置文件关掉体检时置灰', () => {
 describe('状态卡', () => {
   const views = (p = pending(), h = health(NOW), l = library(3)) => ({ pending: p, health: h, library: l })
   const conflict = { kind: 'conflict-horizontal' as const, level: 'your-call' as const, decisionId: 'd', firstSeenAt: NOW, summary: 's', left: null, right: null }
-  const unreadable = { kind: 'unreadable-file' as const, level: 'must-fix' as const, layer: { kind: 'global' as const }, filePath: '/f', relativePath: 'f', error: 'e' }
+  const unreadable = { kind: 'unreadable-file' as const, level: 'your-call' as const, layer: { kind: 'global' as const }, filePath: '/f', relativePath: 'f', error: 'e' }
 
   it('英文记忆数按单复数：1 memory、3 memories；中文不变', () => {
     const enT = createTranslator(en)
@@ -363,7 +363,7 @@ describe('状态卡', () => {
     expect(summarize(views(), false, NOW, t)).toEqual({ conclusion: '体检已在配置文件里关闭', detail: '共 3 条记忆' })
     expect(summarize(views(pending([{ kind: 'secret', level: 'must-fix', memory: memory() }, conflict])), true, NOW, t).marker).toBe('secret')
     expect(summarize(views(pending([conflict, conflict, unreadable])), true, NOW, t))
-      .toEqual({ marker: 'pending', conclusion: '有 2 处等你决定', detail: '共 3 条记忆 · 上次体检：刚刚' })
+      .toEqual({ marker: 'pending', conclusion: '有 3 件待处理', detail: '共 3 条记忆 · 上次体检：刚刚' })
     expect(summarize(views(pending(), health(null), library(0)), true, NOW, t)).toEqual({ conclusion: '还没有记忆' })
     expect(summarize(views(pending(), health(null)), true, NOW, t)).toEqual({ conclusion: '有记忆，还没体检过', detail: '共 3 条记忆 · 还没体检过' })
     expect(summarize(views(pending(), health(new Date(2026, 9, 3).getTime())), true, NOW, t))
@@ -395,14 +395,14 @@ describe('状态卡', () => {
     })
   })
 
-  it('分级后口径不变：「等你决定」只数密钥以外要你拍板的事，不算同在高优问题组的读不出的文件', () => {
-    expect(summarize(views(pending([unreadable, unreadable, conflict])), true, NOW, t).conclusion).toBe('有 1 处等你决定')
-    expect(summarize(views(pending([unreadable])), true, NOW, t)).toEqual({ marker: 'ok', conclusion: '状态良好', detail: '共 3 条记忆 · 上次体检：刚刚' })
+  it('口径同待处理页签：读不出的文件归需处理，也算进件数', () => {
+    expect(summarize(views(pending([unreadable, unreadable, conflict])), true, NOW, t).conclusion).toBe('有 3 件待处理')
+    expect(summarize(views(pending([unreadable])), true, NOW, t)).toEqual({ marker: 'pending', conclusion: '有 1 件待处理', detail: '共 3 条记忆 · 上次体检：刚刚' })
   })
 
   it('建议整理不算「等你决定」：只有建议时仍是状态良好', () => {
     const advice = { kind: 'advice' as const, level: 'advice' as const, type: 'stale' as const, memories: [memory()] }
-    expect(summarize(views(pending([advice, advice, conflict])), true, NOW, t).conclusion).toBe('有 1 处等你决定')
+    expect(summarize(views(pending([advice, advice, conflict])), true, NOW, t).conclusion).toBe('有 1 件待处理')
     expect(summarize(views(pending([advice])), true, NOW, t)).toEqual({ marker: 'ok', conclusion: '状态良好', detail: '共 3 条记忆 · 上次体检：刚刚' })
   })
 
@@ -945,12 +945,13 @@ describe('体检用的模型', () => {
 describe('体检小节的「自动体检」', () => {
   const item = () => screen.getByText('自动体检', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 
-  it('说明在记忆页标题行按范围设；点「去记忆页 ›」打开记忆页「全部记忆总览」的处理视图', () => {
+  it('说明指到记忆页「记忆体检」的「体检设置」；点「去记忆页「记忆体检」 ›」打开「全部记忆总览」的记忆体检页并滚到体检设置', () => {
     const { onOpen } = setup()
     open('怎么管')
-    expect(item()).toHaveTextContent('在记忆页标题行按范围设多久自动体检一次。')
-    fireEvent.click(within(item()).getByRole('button', { name: '去记忆页 ›' }))
-    expect(onOpen).toHaveBeenCalledWith({ view: 'todo', scope: { kind: 'all' } })
+    expect(item()).toHaveTextContent('在记忆页「记忆体检」的「体检设置」里按范围设多久自动体检一次。')
+    expect(item()).not.toHaveTextContent('标题行')
+    fireEvent.click(within(item()).getByRole('button', { name: '去记忆页「记忆体检」 ›' }))
+    expect(onOpen).toHaveBeenCalledWith({ view: 'checkup', scope: { kind: 'all' }, section: 'settings' })
   })
 
   it('配置文件关掉体检：置灰，说明换成原因', () => {
@@ -958,7 +959,7 @@ describe('体检小节的「自动体检」', () => {
     open('怎么管')
     expect(item()).toHaveClass('pm-setting--disabled')
     expect(item().querySelector('.pm-setting-hint')).toHaveTextContent(/^体检已在配置文件里关闭$/)
-    expect(within(item()).getByRole('button', { name: '去记忆页 ›' })).toBeDisabled()
+    expect(within(item()).getByRole('button', { name: '去记忆页「记忆体检」 ›' })).toBeDisabled()
   })
 })
 

@@ -8,9 +8,9 @@ import { PendingTab } from './PendingTab.tsx'
 import { SESSION, config, horizontal, secret, tidy, view, setup, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
 
 
-// —— 可以整理：卡片不着色、动作按问题类型；删除走 forget，含密钥改走彻底删除确认 ——
+// —— 建议关注：卡片不着色、动作按问题类型；删除走 forget，含密钥改走彻底删除确认 ——
 
-describe('待处理：可以整理', () => {
+describe('待处理：建议关注', () => {
   const advice = (type: AdviceType, id: string, overrides: Partial<MemoryCard> = {}): PendingItem => ({
     kind: 'advice', level: 'advice', type, memories: [memory({ id, name: `记忆 ${id}`, filePath: `/m/app/${id}.md`, digest: `sha1:${id}`, ...overrides })],
   })
@@ -28,7 +28,7 @@ describe('待处理：可以整理', () => {
   ]
   const pair: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: duplicates }
   const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
-  const groupOf = () => screen.getByRole('region', { name: /^可以整理/ })
+  const groupOf = () => screen.getByRole('region', { name: /^建议关注/ })
   const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article')!
   /** 原位确认里的「删除」。 */
   const confirmIn = (scope: HTMLElement, question = '删除这条？') => within(within(scope).getByRole('group', { name: question })).getByRole('button', { name: '删除' })
@@ -38,20 +38,20 @@ describe('待处理：可以整理', () => {
     fireEvent.click(within(within(scope).getByRole('group', { name: '直接处理' })).getByRole('button', { name: label }))
   }
 
-  it('可以整理组排在最后，组名带条数；卡片不着色、不带状态标记', () => {
+  it('建议关注一档排在最后，档名带条数；卡片不着色，标题前是这一档的空心圈', () => {
     setup([secret, horizontal, expired, stale, bloat, orphan])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['先处理 1', '等你决定 1', '可以整理 4'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['严重 1', '需处理 1', '建议关注 4'])
     expect(within(groupOf()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
       '已过有效期', '很久没确认', '内容过长', '指向的旧记忆已不在',
     ])
-    expect(groupOf().querySelector('.pm-marker')).toBeNull()
-    // 卡片只带中性的基础样式类，没有标记、着色一类的修饰类
+    // 卡片只带中性的基础样式类和留出图标列的修饰类，没有着色一类的修饰类；标题前是和档名前一样的空心圈
     const cards = within(groupOf()).getAllByRole('article')
     expect(cards).toHaveLength(4)
-    for (const card of cards) expect([...card.classList]).toEqual(['pm-pending-item'])
+    for (const card of cards) expect([...card.classList]).toEqual(['pm-pending-item', 'pm-pending-item--marked'])
+    for (const card of cards) expect([...card.querySelectorAll('.pm-marker')].map(m => m.getAttribute('data-pm-marker'))).toEqual(['notice'])
   })
 
-  // 卡底一行靠右：主按钮「按建议处理」在前，次按钮「其他处理」；「打开文件」是信息行末尾的图标
+  // 卡底一行靠右：次按钮「其他处理」在前，主按钮「按建议处理」在最右；「打开文件」是信息行末尾的图标
   it.each([
     ['已过有效期', expired, true, ['保留，不再提醒']],
     ['很久没确认', stale, false, ['删除这条']],
@@ -60,15 +60,15 @@ describe('待处理：可以整理', () => {
     ['放错层', toGlobal, true, ['保留，不再提醒']],
     ['放错层', toProject, true, ['保留，不再提醒']],
     ['表述不清', unclear, true, ['自己动手改']],
-  ] as const)('%s：卡底「按建议处理」「其他处理」，其余动作按问题类型收在「直接处理」里；能忽略的在标题行右上角放叉「不再提醒」', (title, item, isDismissible, direct) => {
+  ] as const)('%s：卡底「其他处理」「按建议处理」，其余动作按问题类型收在「直接处理」里；能忽略的在标题行右上角放叉「不再提醒」', (title, item, isDismissible, direct) => {
     setup([item])
     const id = item.kind === 'advice' ? item.memories[0]!.id : ''
     expect(cardOf(title).querySelector(`[data-memory-id="${id}"]`)).not.toBeNull()
     expect(within(cardOf(title)).getByRole('button', { name: `打开文件「记忆 ${id}」` })).toHaveClass('pm-open-file')
-    expect(rowLabels(cardOf(title))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(cardOf(title))).toEqual(['其他处理', '按建议处理'])
     const dismiss = cardOf(title).querySelector('.pm-pending-head .pm-dismiss')
     expect(dismiss === null ? null : dismiss.getAttribute('aria-label')).toBe(isDismissible ? '不再提醒' : null)
-    const [primary, other] = cardOf(title).querySelectorAll('.pm-unified-actions > button')
+    const [other, primary] = cardOf(title).querySelectorAll('.pm-unified-actions > button')
     expect(primary).toHaveClass('pm-btn--primary')
     expect(other).not.toHaveClass('pm-btn--primary')
     for (const b of [primary!, other!]) expect(b.classList.contains('pm-btn--quiet')).toBe(false)
@@ -126,27 +126,33 @@ describe('待处理：可以整理', () => {
     expect(within(result).getByText('右边的内容。')).toBeInTheDocument()
   })
 
-  it('建议块按情形写建议和理由：和指令文件重复、该放全局、只和项目有关、表述不清、内容过长', () => {
+  it('建议块按情形写建议和理由，后果写在卡底按钮左边：和指令文件重复、该放全局、只和项目有关、表述不清、内容过长', () => {
     setup([baselineDup, toGlobal, toProject, unclear, bloat])
-    const planOf = (title: string, n = 0) => [...screen.getAllByRole('heading', { level: 3, name: title })[n]!.closest('article')!.querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)
-    expect(planOf('和指令文件重复')).toEqual(['建议：删除这条。删掉的 14 天内可在「最近删除」恢复。', '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'])
-    expect(planOf('放错层', 0)).toEqual(['建议：提升为全局，所有项目都会带入它，可以撤销。', '理由：它看起来对所有项目都适用，现在只放在 app 里。'])
-    expect(planOf('放错层', 1)).toEqual(['建议：移到 app，以后只在这个项目里带入，可以撤销。', '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'])
-    expect(planOf('表述不清')).toEqual(['建议：让模型把缺的背景、对象或条件写清楚。会先出稿给你看对照，确认后才改。', '理由：换一个没有上下文的新对话，agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'])
-    expect(planOf('内容过长')).toEqual(['建议：让模型把它压缩成要点。会先出稿给你看对照，确认后才改。', '理由：正文 45 字，超过 2,000 字的上限，带入对话时占用较多。'])
+    const cardAt = (title: string, n = 0) => screen.getAllByRole('heading', { level: 3, name: title })[n]!.closest('article')!
+    const planOf = (title: string, n = 0) => [...cardAt(title, n).querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)
+    const afterOf = (title: string, n = 0) => cardAt(title, n).querySelector('.pm-unified-actions > .pm-unified-consequence')?.textContent
+    expect(planOf('和指令文件重复')).toEqual(['建议：删除这条。', '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'])
+    expect(afterOf('和指令文件重复')).toBe('删掉的 14 天内可在「最近删除」恢复。')
+    expect(planOf('放错层', 0)).toEqual(['建议：提升为全局。', '理由：它看起来对所有项目都适用，现在只放在 app 里。'])
+    expect(afterOf('放错层', 0)).toBe('所有项目都会带入它，可以撤销。')
+    expect(planOf('放错层', 1)).toEqual(['建议：移到 app。', '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'])
+    expect(afterOf('放错层', 1)).toBe('以后只在这个项目里带入，可以撤销。')
+    expect(planOf('表述不清')).toEqual(['建议：让模型把缺的背景、对象或条件写清楚。', '理由：换一个没有上下文的新对话，agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'])
+    expect(afterOf('表述不清')).toBe('会先出稿给你看对照，确认后才改。')
+    expect(planOf('内容过长')).toEqual(['建议：让模型把它压缩成要点。', '理由：正文 45 字，超过 2,000 字的上限，带入对话时占用较多。'])
+    expect(afterOf('内容过长')).toBe('会先出稿给你看对照，确认后才改。')
   })
 
   it('内容重复的两条在同一张卡上左右并排（A / B），各自「打开文件」；「其他处理」里删除 B 发 forget（带层）', async () => {
     const { gateway, commands } = setup([pair])
     const card = cardOf('内容重复')
-    expect([...card.querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)).toEqual([
-      '建议：把两条合成一条，各自独有的信息都留下。会先出稿给你看对照，确认后才改；被并入的那条进最近删除。', '理由：这两条说的是同一件事，内容有重叠。',
-    ])
+    expect([...card.querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)).toEqual(['建议：把两条合成一条，各自独有的信息都留下。'])
+    expect(card.querySelector('.pm-unified-actions > .pm-unified-consequence')).toHaveTextContent('会先出稿给你看对照，确认后才改；被并入的那条进最近删除。')
     const left = within(card).getByRole('region', { name: '记忆 A' })
     const right = within(card).getByRole('region', { name: '记忆 B' })
     expect(within(left).getByText('左边的内容。')).toBeInTheDocument()
     expect(within(right).getByText('右边的内容。')).toBeInTheDocument()
-    expect(within(card).getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['不再提醒', '打开文件「pg-real」', '打开文件「pg-mock」', '按建议处理', '其他处理'])
+    expect(within(card).getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['不再提醒', '打开文件「pg-real」', '打开文件「pg-mock」', '其他处理', '按建议处理'])
 
     await act(async () => { fireEvent.click(within(right).getByRole('button', { name: '打开文件「pg-mock」' })) })
     expect(gateway.opened).toEqual([{ path: '/m/app/r2.md' }])
@@ -313,7 +319,7 @@ describe('待处理：可以整理', () => {
     const many = Array.from({ length: 7 }, (_, i) => advice('bloat', `b${i}`))
     setup(many)
     expect(within(groupOf()).getAllByRole('article')).toHaveLength(5)
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['可以整理 7'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['建议关注 7'])
     const more = screen.getByRole('button', { name: '展开其余 2 条' })
     more.focus()
     fireEvent.click(more)
@@ -323,7 +329,7 @@ describe('待处理：可以整理', () => {
     expect(document.activeElement).toBe(within(groupOf()).getAllByRole('article')[5]!.closest('.pm-pending-row'))
   })
 
-  it('只折叠可以整理：等你决定超过 5 条也全部显示', () => {
+  it('只折叠建议关注：需处理超过 5 条也全部显示', () => {
     const conflicts = Array.from({ length: 6 }, (_, i) => ({ ...horizontal, decisionId: `d${i}`, summary: `冲突 ${i}` }) as PendingItem)
     setup(conflicts)
     expect(screen.queryByRole('button', { name: /展开其余/ })).toBeNull()
@@ -343,7 +349,7 @@ describe('待处理：可以整理', () => {
   })
 })
 
-describe('可以整理：不再提醒的条目', () => {
+describe('建议关注：不再提醒的条目', () => {
   const healthScope = (scope: HealthView['layers'][number]['layer'], ignored: HealthView['layers'][number]['ignored']): HealthView['layers'][number] => ({
     layer: scope, totalMemories: 3, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored,
     deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } },
@@ -367,9 +373,9 @@ describe('可以整理：不再提醒的条目', () => {
   }
   const ignoredList = () => screen.getByRole('list', { name: /^不再提醒的/ })
 
-  it('「可以整理」组底部一行「不再提醒的 N 条 查看」，默认收起；只算这个范围的', () => {
+  it('「建议关注」组底部一行「不再提醒的 N 条 查看」，默认收起；只算这个范围的', () => {
     render([tidy], app)
-    const group = screen.getByRole('region', { name: /^可以整理/ })
+    const group = screen.getByRole('region', { name: /^建议关注/ })
     expect(within(group).getByText('不再提醒的 2 条')).toBeInTheDocument()
     const toggle = within(group).getByRole('button', { name: '查看' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
@@ -407,11 +413,13 @@ describe('可以整理：不再提醒的条目', () => {
     expect(screen.queryByText(/^不再提醒的/)).toBeNull()
   })
 
-  it('没有可以整理的条目、别的组有：「可以整理」组只画「不再提醒的 N 条」这一行', () => {
+  it('没有建议关注的条目、别的档有：建议关注一档不画，「不再提醒的 N 条」接在最后一档下面', () => {
     render([horizontal], app)
-    const group = screen.getByRole('region', { name: /^可以整理/ })
-    expect(within(group).getByText('不再提醒的 2 条')).toBeInTheDocument()
-    expect(within(group).queryByRole('article')).toBeNull()
+    expect(screen.queryByRole('region', { name: /^建议关注/ })).toBeNull()
+    const line = screen.getByText('不再提醒的 2 条')
+    const last = screen.getByRole('region', { name: '需处理 1' })
+    expect(last).not.toContainElement(line)
+    expect(last.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('三组都空：照常是空状态，「不再提醒的 N 条」跟在下面', () => {

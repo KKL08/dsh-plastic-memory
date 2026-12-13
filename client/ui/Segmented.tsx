@@ -66,7 +66,8 @@ export function SegmentedTabs<Value extends string>({ items, value, onChange, la
 
 export interface SegmentedControlOption<Value extends string> {
   value: Value
-  label: string
+  /** 选项的字；可带次文字色的件数（来源筛选）。 */
+  label: ReactNode
   disabled?: boolean
   /** 悬停提示，通常是为什么锁着。 */
   title?: string
@@ -91,7 +92,7 @@ function walk<Value extends string>(options: readonly SegmentedControlOption<Val
   return undefined
 }
 
-export function SegmentedControl<Value extends string>({ id, value, options, onChange, label, disabled = false }: {
+export function SegmentedControl<Value extends string>({ id, value, options, onChange, label, disabled = false, size = 'md' }: {
   /** 每个 tab 的 id 是 `<id>-<value>`，控制 `<id>-<value>-panel`。 */
   id: string
   value: Value
@@ -99,6 +100,8 @@ export function SegmentedControl<Value extends string>({ id, value, options, onC
   onChange: (next: Value) => void
   label: string
   disabled?: boolean
+  /** sm：列表上方的小号（12px 字、格更矮），如待处理的来源筛选。 */
+  size?: 'md' | 'sm'
 }) {
   const list = useRef<HTMLDivElement>(null)
   const selected = options.findIndex(option => option.value === value)
@@ -118,7 +121,7 @@ export function SegmentedControl<Value extends string>({ id, value, options, onC
   // 一项都没选（必填项还没填）时不画指示块，第一个可用项当 tab 停靠点
   const stop = selected >= 0 ? options[selected]?.value : options.find(option => option.disabled !== true)?.value
   return (
-    <div ref={list} role="tablist" aria-label={label} aria-describedby={useSettingsHintId()} className="pm-segmented" style={indicator}>
+    <div ref={list} role="tablist" aria-label={label} aria-describedby={useSettingsHintId()} className={size === 'sm' ? 'pm-segmented pm-segmented--sm' : 'pm-segmented'} style={indicator}>
       {selected >= 0 ? <span aria-hidden="true" className="pm-segmented-indicator" /> : null}
       {options.map((option, index) => {
         const active = option.value === value
@@ -178,6 +181,14 @@ export const segmentedCss = `
 .pm-segment:hover:not(:disabled), .pm-segment[aria-selected='true'] { color: var(--pm-text); }
 .pm-segment:disabled { cursor: default; opacity: .4; }
 .pm-root .pm-segment:focus-visible { outline-offset: -2px; }
+/* 小号：外框内边距 2px、圆角 8px，格 12px 字、圆角 6px，选中格加粗 */
+.pm-segmented--sm { padding: 2px; border-radius: var(--dsw-radius-sm, 8px); }
+.pm-segmented--sm .pm-segmented-indicator {
+  top: 2px; left: 2px; border-radius: 6px;
+  width: calc((100% - 4px - 2px * (var(--pm-segment-count) - 1)) / var(--pm-segment-count)); height: calc(100% - 4px);
+}
+.pm-segmented--sm .pm-segment { height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; line-height: 18px; font-weight: 400; }
+.pm-segmented--sm .pm-segment[aria-selected='true'] { font-weight: 600; }
 @media (prefers-reduced-motion: reduce) {
   .pm-tabs-indicator, .pm-tab, .pm-segmented-indicator, .pm-segment { transition: none; }
 }

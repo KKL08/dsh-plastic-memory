@@ -3,7 +3,7 @@ import type { ReactElement } from 'react'
 import { render } from '@testing-library/react'
 import { expect, vi } from 'vitest'
 import {
-  MEMORY_RPC_PING, PENDING_LEVELS, parseMemoryCommand, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingView,
+  MEMORY_RPC_PING, parseMemoryCommand, type MemoryCard, type MemoryCommand, type MemoryCommandResult,
 } from '../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from './gateway.fake.ts'
 import { createHostGateway, MEMORY_ROOT_KEY, viewPath, type MemoryGateway, type ViewName } from './gateway.ts'
@@ -39,11 +39,6 @@ export function memory(overrides: Partial<MemoryCard> = {}): MemoryCard {
     filePath: '/m/app/db-in-tests.md',
     ...overrides,
   }
-}
-
-/** 待处理视图夹具的各级条数：按每项自带的级别数。 */
-export function levelCountsOf(items: PendingView['items']): PendingView['levelCounts'] {
-  return Object.fromEntries(PENDING_LEVELS.map(level => [level, items.filter(i => i.level === level).length])) as PendingView['levelCounts']
 }
 
 export type FakeHost = HostContext & SidebarHost

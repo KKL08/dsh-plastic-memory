@@ -46,7 +46,7 @@ afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 /** 一个宿主实例：各自的侧表、FileTable、视图写入器，共用同一个根。 */
 function env(opts: { llm?: SemanticLlm } = {}) {
   const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
-  const { store, decisions, snapshots, ignores } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => NOW })
+  const { store, decisions, snapshots, ignores, holds } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => NOW })
   const cache = sidecar.scanCache
   const views = new ViewWriter({ memoryRoot: root, collect: () => collectGlobalViews({ store, decisions, cache, ignores, registry, memoryRoot: root, now: () => NOW }), now: () => NOW, sleep: async () => {}, lock: sidecar.lock })
   const host = {
@@ -56,7 +56,7 @@ function env(opts: { llm?: SemanticLlm } = {}) {
   const command = createMemoryCommand({
     selections: new ModelSelectionStore(sidecar.modelSelections),
     resolveCheckupLlm: async () => ({ llm: opts.llm ?? null, isSelected: false, fellBack: false }),
-    memoryRoot: root, store, decisions, snapshots, cache, checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores, registry, views,
+    memoryRoot: root, store, decisions, snapshots, cache, checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores, holds, registry, views,
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
     host, instructions: noInstructions, now: () => NOW,
   })

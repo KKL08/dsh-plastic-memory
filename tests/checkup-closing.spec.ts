@@ -399,7 +399,7 @@ describe('入口矩阵', () => {
 })
 
 describe('最近一次读不全之后', () => {
-  // 界面各处（状态条首行、左栏、设置页状态卡、待处理空态）都按健康视图这一层的覆盖用 isCoverageClear 判断能不能说良好
+  // 界面各处（顶部概况的健康分、体检页概览卡、左栏、设置页状态卡、待处理空态）都按健康视图这一层的覆盖用 isCoverageClear 判断能不能说良好
   it('完成记录是上次全覆盖的、最近一次读不全：健康视图的覆盖取最近这次，界面和 memory_health 单范围、全库都不说健康；上次体检时间仍是完成记录的', async () => {
     const e = env()
     await e.store.put(record({ id: 'mem_ok', lastConfirmedAt: NOW }))
@@ -532,6 +532,18 @@ describe('记忆目录列不出的项目', () => {
       const rec = await e.recordOf(PROJ)
       expect(rec?.completed).toEqual(completed)
       expect(rec?.lastResult?.coverage?.isReadComplete).toBe(false)
+    } finally {
+      await chmod(dir, 0o700)
+    }
+  })
+  it('体检视图：标记读得到、记忆目录列不出的项目照样列出、算可体检（同体检的口径，列不出不当成没有记忆）', async () => {
+    const e = env()
+    await e.store.put(record({ id: 'mem_p', scope: 'workspace', workspacePath: PROJECT, lastConfirmedAt: NOW }))
+    // 只留执行权限：标记文件按名字读得到，目录里有什么列不出来
+    const dir = join(root, workspaceDirName(PROJECT))
+    await chmod(dir, 0o111)
+    try {
+      expect(await e.viewOf(PROJ)).toMatchObject({ scope: PROJ, isCheckable: true })
     } finally {
       await chmod(dir, 0o700)
     }

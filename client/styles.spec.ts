@@ -124,9 +124,10 @@ describe('全部样式的写法', () => {
   const css = stripComments(Object.values(REGISTERED).join(''))
 
   it('颜色字面量只有银藤三档的亮暗值，其余都是 --dsw-* 令牌', () => {
-    const literals = css.match(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(white|black)\b(?!-)/gi) ?? []
+    const literals = css.match(/#[0-9a-f]{3,8}\b|(?:rgb|hsl)a?\([^)]*\)|\b(white|black)\b(?!-)/gi) ?? []
+    // 银藤三档的亮暗值，加决策卡的有意例外：暗色卡里建议块的底（#383544）、亮色卡边的细线（那一个 rgba 值），只给待处理的卡片和卡里的建议块用
     expect([...new Set(literals.map(s => s.toUpperCase()))].sort()).toEqual(
-      ['#27252C', '#645F77', '#887FA8', '#B0A8CB', '#BFB9D4', '#F2F0F9'],
+      ['#27252C', '#383544', '#645F77', '#887FA8', '#B0A8CB', '#BFB9D4', '#F2F0F9', 'RGBA(0, 0, 0, .14)'],
     )
   })
 

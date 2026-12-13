@@ -21,12 +21,12 @@ async function editStored(c: Awaited<ReturnType<typeof ruleCard>>, patch: { befo
 }
 
 describe('视图里改那一句的建议', () => {
-  it('带文件名、生成时的整行、改后正文、改后整行；视图版本是 25', async () => {
+  it('带文件名、生成时的整行、改后正文、改后整行；视图版本是 26', async () => {
     const c = await ruleCard()
     const item = await itemOf(c)
     expect(item.suggestion).toMatchObject({ action: 'edit-rule', ops: [], ruleEdit: { fileName: 'AGENTS.md', beforeLine: RULE_LINE, replacement: '用 pnpm 安装依赖', afterLine: '- 用 pnpm 安装依赖' } })
-    expect(GUI_VIEW_VERSION).toBe(25)
-    expect((await c.e.readView('pending') as { version: number }).version).toBe(25)
+    expect(GUI_VIEW_VERSION).toBe(26)
+    expect((await c.e.readView('pending') as { version: number }).version).toBe(26)
   })
 
   it.each([
@@ -60,7 +60,7 @@ describe('视图里改那一句的建议', () => {
   })
 
   it('视图版本两头对不上都按需要刷新处理', () => {
-    const view = { version: GUI_VIEW_VERSION, dot: 'none', items: [], levelCounts: { 'must-fix': 0, 'your-call': 0, advice: 0 }, typeLabels: {} }
+    const view = { version: GUI_VIEW_VERSION, dot: 'none', items: [], typeLabels: {} }
     expect(parseView('pending', JSON.stringify({ ...view, version: 20 }))).toEqual({ status: 'outdated' })
     expect(parseView('pending', JSON.stringify({ ...view, version: GUI_VIEW_VERSION + 1 }))).toEqual({ status: 'outdated' })
   })

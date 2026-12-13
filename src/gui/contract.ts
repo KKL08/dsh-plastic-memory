@@ -36,7 +36,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 25
+export const GUI_VIEW_VERSION = 26
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -145,28 +145,28 @@ export function relaxedCap(budget: number, tier: number): number {
 // —— 待处理 ——
 
 /**
- * 待处理项的级别，按显示顺序：高优问题 must-fix（放着会泄露或丢数据）、待你处理 your-call（插件先按稳妥默认办，等你拍板）、
- * 建议整理 advice（不处理也不出错，整理后体检分更高；不亮左栏圆点、不算进 tab 主数）。
+ * 待处理项的级别，按显示顺序，界面上叫三档：严重 must-fix（放着会泄露）、需处理 your-call（要你定、或要你动手修好）、
+ * 建议关注 advice（影响有限，不处理也不出错，整理后体检分更高；不亮圆点、不算进件数，口径见 isAwaitingDecision）。
  * 每个待处理项属于且只属于一级；以后加级别时往这里追加。
  */
 export const PENDING_LEVELS = ['must-fix', 'your-call', 'advice'] as const
 export type PendingLevel = (typeof PENDING_LEVELS)[number]
 
 /**
- * 按级别排：同一级内的先后即视图里的先后。体检挂账的四种新发现：依据已变（premise-changed）、跨项目重复（cross-duplicate）等你决定，
- * 漏记的变化（missed-change）、例外提示（exception）可以整理。
+ * 按级别排：同一级内的先后即视图里的先后。体检挂账的四种新发现：依据已变（premise-changed）、跨项目重复（cross-duplicate）归需处理，
+ * 漏记的变化（missed-change）、例外提示（exception）归建议关注。记忆梦境交给用户的稿（dreams-draft）归建议关注、排在最后。
  */
 export const PENDING_ITEM_KINDS = [
   'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
-  'missed-change', 'exception', 'global-default', 'advice',
+  'missed-change', 'exception', 'global-default', 'advice', 'dreams-draft',
 ] as const
 export type PendingItemKind = (typeof PENDING_ITEM_KINDS)[number]
 
 /** 每类待处理项归哪一级（写死，客户端不另行推导）。 */
 export const PENDING_LEVEL_OF_KIND = {
   'secret': 'must-fix',
-  'unreadable-file': 'must-fix',
-  'important-pending': 'must-fix',
+  'unreadable-file': 'your-call',
+  'important-pending': 'your-call',
   'conflict-horizontal': 'your-call',
   'conflict-vertical': 'your-call',
   'premise-changed': 'your-call',
@@ -177,6 +177,7 @@ export const PENDING_LEVEL_OF_KIND = {
   'exception': 'advice',
   'global-default': 'advice',
   'advice': 'advice',
+  'dreams-draft': 'advice',
 } as const satisfies Record<PendingItemKind, PendingLevel>
 
 /**
@@ -194,9 +195,12 @@ export { IGNORABLE_ADVICE_TYPES, type IgnorableAdviceType } from '../contract-co
 export const MODEL_EDIT_ADVICE_TYPES = ['bloat', 'redundancy', 'unclear'] as const satisfies readonly AdviceType[]
 export type ModelEditAdviceType = (typeof MODEL_EDIT_ADVICE_TYPES)[number]
 
-/** 「等你决定」的口径（左栏圆点、设置页状态卡、健康页「待你决定」入口）：密钥、「重要、等你定」与待你处理；读不出的文件、建议整理不算。 */
-export function isAwaitingDecision(item: Pick<PendingItem, 'kind' | 'level'>): boolean {
-  return item.kind === 'secret' || item.kind === 'important-pending' || item.level === 'your-call'
+/**
+ * 「算不算待处理」的唯一口径：级别不是建议关注就算（严重 + 需处理）。待处理页签和左栏的件数、宿主侧栏图标的圆点、
+ * 设置页状态卡、右侧栏「本项目还有 N 处待处理」、体检结果的新增件数都按它数，不各自按卡种另判。类型守卫：判过的条目级别收窄成严重、需处理两档。
+ */
+export function isAwaitingDecision<T extends Pick<PendingItem, 'level'>>(item: T): item is T & { level: Exclude<PendingLevel, 'advice'> } {
+  return item.level !== 'advice'
 }
 
 const levelOf = <K extends PendingItemKind>(kind: K) => z.literal(PENDING_LEVEL_OF_KIND[kind])
@@ -333,6 +337,26 @@ export type BaselineLine = z.infer<typeof baselineLineSchema>
 /** 内容过长的上限（字）：同体检规则检查的口径，卡上「理由：」用它；服务端由测试核对两边一致。 */
 export const BLOAT_LIMIT_CHARS = 2000
 
+/** 报告里依据的一条消息（已遮盖、折成一行、截短）。 */
+const reportExcerptSchema = z.object({ sessionId: z.string(), seq: z.number(), speaker: z.string(), text: z.string() })
+export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
+
+/** 记忆梦境交给用户的一份稿：所在的批次条目、稿的 id，来源 review（缺省）或 drill，同 review-drafts。 */
+export const dreamDraftRefSchema = z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })
+export type DreamDraftRef = z.infer<typeof dreamDraftRefSchema>
+
+/**
+ * 一份梦境稿的身份：批次 id + 来源 + 稿的 id。同一批里回看补记的稿和下钻稿的 id 各自编号，可能相同，所以带上来源；
+ * 不写来源的按回看补记认（同 review-drafts）。待处理项的键和跳到某一份稿都用它，只在这里拼。
+ */
+export function dreamDraftKey(ref: DreamDraftRef): string {
+  return `draft:${ref.decisionId}|${ref.source ?? 'review'}:${ref.itemId}`
+}
+
+/** 待处理里梦境稿的种类：回看补记的 create 新建一条、corroborate 给一条补出处，下钻的 refine 补充一条、recovered 补回一个历史版本。 */
+export const DREAM_DRAFT_KINDS = ['create', 'corroborate', 'refine', 'recovered'] as const
+export type DreamDraftKind = (typeof DREAM_DRAFT_KINDS)[number]
+
 /** 待处理项。冲突、体检的四种新发现、提升候选、超限来自待决账本（带 decisionId）；密钥、读不出的文件与建议整理从预读数据派生，不入账本。
  *  冲突一方定位不到时为 null（账本悬空引用，裁决会报错）。 */
 export const pendingItemSchema = z.discriminatedUnion('kind', [
@@ -454,6 +478,29 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     proposal: dreamsProposalViewSchema.optional(),
     hasUnshownProposal: z.literal(true).optional(),
   }),
+  /**
+   * 记忆梦境交给用户的一份稿（展开见 gui/dream-drafts.ts）：此刻能采纳的才出，处理过的、所在运行整次撤销过的、上一版写的没有 id 的不出。
+   * ref 带来源，采纳、忽略、交给模型改时原样带回。文字（name、summary、content、target 的名字和原文）已遮盖，按纯文本显示：
+   * 回看补记的稿 name、type、summary、content 都是稿的；下钻稿 name 是目标那条的名字（读不到时缺省），content 是补上后的内容，
+   * summary 是稿带的摘要（补回的那一版必有，细化可缺省）。provenance：回看补记的稿模型给的来历（开放取值，stated 是用户说过）。
+   * reason：下钻稿模型写的理由。isGlobalCandidate：回看补记的稿建议放进全局。
+   * target：稿作用的那条记忆（补证、细化、补回；新建没有）：所在范围、名字、现在的正文和类型，读不到时只有 memoryId 和 scope。
+   * isGone：它已经不在了（所在范围读全了也找不到，或已进最近删除、被取代）；所在范围有文件读不出、找不到它时不带。
+   * related：新建稿关系判断里的那条已有记忆（relation 开放取值，conflict 是矛盾），名字读不到时缺省。
+   * runAt：这次运行收尾的时刻；conversationAt：回看补记的稿依据的消息里最晚的事件时刻，消息都没记时刻、下钻稿没有。
+   * scopes：运行所在的范围和目标所在的范围，去重，运行的在前。excerpts：依据节选（已遮盖）。
+   */
+  z.object({
+    kind: z.literal('dreams-draft'), level: levelOf('dreams-draft'), ref: dreamDraftRefSchema, draftKind: z.enum(DREAM_DRAFT_KINDS),
+    runAt: z.number(), conversationAt: z.number().optional(), scopes: z.array(scopeSchema).min(1),
+    name: z.string().optional(), type: z.string().optional(), summary: z.string().optional(), content: z.string(),
+    provenance: z.string().optional(), reason: z.string().optional(), isGlobalCandidate: z.literal(true).optional(),
+    target: z.object({
+      memoryId: z.string(), scope: scopeSchema, name: z.string().optional(), original: z.string().optional(), type: z.string().optional(), isGone: z.literal(true).optional(),
+    }).optional(),
+    related: z.object({ memoryId: z.string(), scope: scopeSchema, relation: z.string(), name: z.string().optional() }).optional(),
+    excerpts: z.array(reportExcerptSchema),
+  }),
   z.object({
     kind: z.literal('unreadable-file'), level: levelOf('unreadable-file'), layer: scopeSchema,
     filePath: z.string(), relativePath: z.string(),
@@ -477,13 +524,14 @@ export type PendingItem = z.infer<typeof pendingItemSchema>
 
 /**
  * 待处理项的身份（判新增、「全部」里去重）：账本来的按条目 id；密钥按作用域 + 记忆 id；读不出的文件按路径；
- * 建议整理按类型 + 排序后的记忆 id。服务端和客户端共用。
+ * 建议整理按类型 + 排序后的记忆 id；梦境稿按 dreamDraftKey（同一批次的几份稿批次 id 相同，不能只按条目 id）。服务端和客户端共用。
  */
 export function pendingItemKey(item: PendingItem): string {
   switch (item.kind) {
     case 'secret': return `secret:${item.memory.scope}:${item.memory.workspacePath ?? ''}:${item.memory.id}`
     case 'unreadable-file': return `unreadable-file:${item.filePath}`
     case 'advice': return `advice:${item.type}:${item.memories.map(m => m.id).sort().join(',')}`
+    case 'dreams-draft': return dreamDraftKey(item.ref)
     default: return `decision:${item.decisionId}`
   }
 }
@@ -491,7 +539,7 @@ export function pendingItemKey(item: PendingItem): string {
 /**
  * 待处理项属于哪些范围（全局或某个项目；「全部」包含一切，不在返回里），不重复，按出现先后。服务端和客户端共用：
  * 记忆类条目和基线冲突按记忆所在作用域；冲突按双方各自的作用域（全局和项目之间的属于两个范围）；超限按它的作用域
- * （没有项目的会话归全局）；读不出的文件按所在目录；建议整理按涉及记忆各自的作用域。定位不到作用域的记忆不算。
+ * （没有项目的会话归全局）；读不出的文件按所在目录；建议整理按涉及记忆各自的作用域；梦境稿按运行和目标所在的范围。定位不到作用域的记忆不算。
  */
 export function pendingItemScopes(item: PendingItem): Scope[] {
   const scopes = ((): Array<Scope | undefined> => {
@@ -500,7 +548,7 @@ export function pendingItemScopes(item: PendingItem): Scope[] {
     switch (item.kind) {
       case 'unreadable-file': return [item.layer]
       case 'global-default': return [{ kind: 'global' }]
-      case 'important-pending': return item.scopes
+      case 'important-pending': case 'dreams-draft': return item.scopes
       case 'overflow': return [item.workspacePath === undefined ? { kind: 'global' } : { kind: 'workspace', workspacePath: item.workspacePath }]
       case 'conflict-horizontal':
       case 'missed-change': return [item.left, item.right].map(m => m === null ? undefined : scopeOfMemory(m))
@@ -516,6 +564,18 @@ export function pendingItemScopes(item: PendingItem): Scope[] {
   return out
 }
 
+/** 待处理项的来源：checkup 体检发现的，dreams 记忆梦境交给用户定的。界面叫「体检」「记忆梦境」。 */
+export const PENDING_SOURCES = ['checkup', 'dreams'] as const
+export type PendingSource = (typeof PENDING_SOURCES)[number]
+
+/**
+ * 待处理项来自哪里，由卡种唯一决定（不进视图字段）：「重要、等你定」（梦境核实过、没直接处理的一对）和梦境稿是记忆梦境，其余是体检。
+ * 服务端和客户端共用；按来源筛选、数各来源的件数都用它。
+ */
+export function pendingItemSource(item: Pick<PendingItem, 'kind'>): PendingSource {
+  return item.kind === 'important-pending' || item.kind === 'dreams-draft' ? 'dreams' : 'checkup'
+}
+
 /** 左栏图标圆点：密钥红点盖过琥珀点；读不出的文件、建议整理不亮点。 */
 export const PENDING_DOTS = ['none', 'amber', 'red'] as const
 
@@ -525,15 +585,8 @@ export const pendingViewSchema = z.object({
   generatedAt,
   dot: z.enum(PENDING_DOTS),
   items: z.array(pendingItemSchema),
-  /** 各级的条数（每一级都有，没有为 0）。 */
-  levelCounts: z.record(z.enum(PENDING_LEVELS), z.number().int().nonnegative()),
   /** 类型 id → 显示名（注册表的 label），供记忆卡元信息；认不出的类型显示 id。 */
   typeLabels: z.record(z.string(), z.string()),
-  /**
-   * 各范围还能采纳的记忆梦境稿数（没有的范围不列）：界面没打开记忆梦境视图也能提示。完整的稿在运行报告里按需取。
-   * 可缺省：上一个发布版的进程写的视图没有，读的一方回退到运行报告里的稿数。
-   */
-  dreamsDrafts: z.array(z.object({ scope: scopeSchema, count: z.number().int().positive() })).optional(),
   /**
    * 待决账本这次没读全（有条目读不出、目录读不了、读取出错）：items 只是读到的那些，件数可能不全，界面不能当成 0 或「没有要处理的事」。
    * 读全时没有这个键。不知道坏的是哪个范围，所以对所有范围都算。
@@ -569,7 +622,7 @@ export const checkupDutySchema = z.enum(['full', 'dreams', 'unknown']).catch('un
 export type CheckupDuty = z.infer<typeof checkupDutySchema>
 
 /**
- * 梦境范围：职责是 dreams（这个范围开了记忆梦境、开关表读全了）。服务端判横向冲突卡的梦境说明、界面判标题行、状态条、菜单和分数说明都用它。
+ * 梦境范围：职责是 dreams（这个范围开了记忆梦境、开关表读全了）。服务端判横向冲突卡的梦境说明、界面判顶部概况、体检页概览卡、菜单和分数说明都用它。
  * 职责缺省（上一版写的视图）或 unknown（梦境设置读不到）都不算，也不当成没开。
  */
 export function isDreamsScope(duty: CheckupDuty | undefined): boolean {
@@ -655,6 +708,11 @@ export const healthScopeSchema = z.object({
    * 暂取内容检查缓存的时间；从没体检过为 null。
    */
   lastCheckupAt: z.number().nullable(),
+  /**
+   * 上次体检后有几条新增或改动：本作用域自己在用的记忆里更新时间晚于 lastCheckupAt 的条数（新建的也算；手改文件不动更新时间，数不出来）。
+   * 从没体检过、旧进程写的视图没有。
+   */
+  changedSinceCheckup: z.number().int().nonnegative().optional(),
   /**
    * 本作用域被用户忽略、没有计分的建议（issues 里已不含它们），按问题类型、再按第一条记忆名排；条数即长度。
    * memories 是涉及的记忆（内容重复两条，按 id 排序），名称与摘要已遮盖密钥；取消忽略按 type + 这些 id 发 unignore-advice。
@@ -1152,7 +1210,7 @@ export type CheckupCause = z.infer<typeof checkupCauseSchema>
 export const modelUnavailableCauseSchema = checkupCauseSchema.extend({ isSelectedModel: z.boolean().optional() })
 export type ModelUnavailableCause = z.infer<typeof modelUnavailableCauseSchema>
 
-/** 体检新增的一组：条目身份（pendingItemKey，按待处理视图里的先后）和条数，pending = 先处理 + 等你决定，advice = 可以整理。 */
+/** 体检新增的一组：条目身份（pendingItemKey，按待处理视图里的先后）和条数，pending = 严重 + 需处理，advice = 建议关注。 */
 export const checkupAddedSchema = z.object({
   keys: z.array(z.string()),
   pending: z.number().int().nonnegative(),
@@ -1334,10 +1392,6 @@ export const scopeDreamsSchema = z.object({
   hasReviewTail: z.literal(true).optional(),
 })
 export type ScopeDreams = z.infer<typeof scopeDreamsSchema>
-
-/** 报告里依据的一条消息（已遮盖、折成一行、截短）。 */
-const reportExcerptSchema = z.object({ sessionId: z.string(), seq: z.number(), speaker: z.string(), text: z.string() })
-export type ReportExcerpt = z.infer<typeof reportExcerptSchema>
 
 /**
  * 记忆梦境一次运行的报告（dreams-report 的结果，打开视图时现取）。各种类、状态、原因是开放取值，界面不认识的走通用文案。
@@ -1590,9 +1644,8 @@ const mergeRefSchema = z.object({ memoryId: z.string(), layer: targetScope, base
 /** 「整理所选」一次最多几条：记忆查看多选的上限，整理命令的条数上限也用它（暂定）。 */
 export const MAX_BATCH_EDIT = 20
 const draftRefSchema = z.object({ memoryId: z.string(), layer: targetScope })
-/** 记忆梦境交给用户的一份稿：所在的批次条目、稿的 id，来源 review（缺省）或 drill，同 review-drafts。 */
-const dreamDraftRefSchema = z.object({ decisionId: z.string(), itemId: z.string(), source: z.enum(['review', 'drill']).optional() })
-export type DreamDraftRef = z.infer<typeof dreamDraftRefSchema>
+/** review-drafts 一次最多几份稿（命令按份逐个处理）：界面批量选超过它时先拦下，请用户分批。 */
+export const MAX_REVIEW_DRAFTS = 100
 /** 用户对照过的改后稿（draft-edit 改稿后「应用」）：采纳时替换稿的正文，带摘要时连摘要。 */
 const revisedDraftSchema = z.object({ content: z.string().min(1), summary: z.string().optional() })
 export type RevisedDraft = z.infer<typeof revisedDraftSchema>
@@ -1889,6 +1942,18 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   /** 取消忽略（健康页「已忽略」里的一条，或刚忽略后的撤销）：本来就没忽略也算成功。 */
   z.object({ cmd: z.literal('unignore-advice'), type: z.enum(IGNORABLE_ADVICE_TYPES), memoryIds: z.array(z.string()).min(1) }),
   /**
+   * 读不出的文件「暂不处理」：记下这个文件和卡上的报错原文，报错不变就不再出卡；这个范围仍算没读全，文件里的记忆仍不带入对话。
+   * layer 是卡所在的作用域，error 是卡上的报错原文（这张卡没有内容版本，报错原文就是它的版本）：文件此刻不是这个作用域里读不出的
+   * 回 not-found，报错原文和此刻的不同回 stale，都什么都不记。没有撤销。不改记忆，不受体检开关影响。
+   */
+  z.object({ cmd: z.literal('hold-unreadable'), layer: scopeSchema, filePath: z.string(), error: z.string() }),
+  /**
+   * 密钥卡「这是误报」：记下这条记忆此刻正文、名称、摘要、标签的指纹（服务端按当前内容算），四处不变就不再按密钥提醒、不再判红线。
+   * 遮盖和拦截不变：带入对话、检索、模型输出照旧隐藏这一段，卡上照旧不能就地改。layer 是卡所在的作用域，base 是卡的版本：
+   * 这个作用域里没有在用的这条回 not-found，版本对不上回 stale，都什么都不记。没有撤销。不改记忆，不受体检开关影响。
+   */
+  z.object({ cmd: z.literal('misreport-secret'), memoryId: z.string(), layer: scopeSchema, base: memoryBaseSchema }),
+  /**
    * 体检，目标三选一：不带参数 = 全部（逐个查每个项目，再单独查一遍全局）；workspacePath = 这个项目（读全局加本项目、
    * 只写本项目的缓存）；layer = 全局（只查全局、只写全局的缓存）。两者不能同时给。体检完给覆盖到的每个范围写完成记录（发起方界面手动）。
    * isFullRecheck：全部重查，之前查过、没变的也重新交给模型（见 tools/scan.ts ScanInput.isFullRecheck）；缺省为普通体检。
@@ -1948,7 +2013,7 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
     action: z.enum(['adopt', 'dismiss']),
     items: z.array(dreamDraftRefSchema.extend({
       revised: revisedDraftSchema.optional(),
-    })).min(1).max(100),
+    })).min(1).max(MAX_REVIEW_DRAFTS),
   }).refine(c => c.action === 'adopt' || c.items.every(i => i.revised === undefined), { message: '只有采纳时能带 revised' }),
   /** 记忆梦境的运行报告（一个范围或「全部」），结果在 dreamsReport。只读、打开时现取，同 topic-groups。 */
   z.object({ cmd: z.literal('dreams-report'), scope: scopeOrAllSchema }),
@@ -2003,12 +2068,13 @@ export const CROSS_WORKSPACE_COMMANDS: ReadonlySet<CrossWorkspaceCmd> = new Set(
 /**
  * 条目还开着才能做的命令，not-found 算别处已处理：处理待决项的，not-found 只可能是条目已出了待决；按记忆 id 提升为全局的，
  * 只可能是那条记忆已不在那个项目里（别处已提升或删掉）；按记忆 id 留在本项目的，是那条已不是候选（别处已处理）；
- * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；「给出建议」、按要求生成的，是条目已出了待决或一方已在别处删掉。
+ * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；「给出建议」、按要求生成的，是条目已出了待决或一方已在别处删掉；
+ * 搁置读不出的文件的，是那个文件已修好或已不在；确认密钥误报的，是那条记忆已在别处删掉。
  * undo 的 not-found 还可能是快照过期，不在其中。
  */
 export const OPEN_ITEM_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
   'resolve', 'apply-proposal', 'promote', 'keep-local', 'dismiss-overflow', 'promote-memory', 'keep-local-memory', 'move-memory', 'ignore-advice', 'suggest',
-  'draft-proposal',
+  'draft-proposal', 'hold-unreadable', 'misreport-secret',
 ] as const)
 
 /** 命令 → 整行文本（客户端发给 `remote.commands.execute`）。 */
@@ -2141,8 +2207,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     /**
      * scan：本次新增的待处理项条数。新增 = 体检后有、体检前没有（按待处理项的身份比较，只看本次体检覆盖的作用域），
      * 不等于「体检查出来的」：体检期间别的会话写入引出的、时间推移刚越过「很久没确认」门槛的也算。
-     * 用户忽略的建议不在待处理里，不算。pending = 高优问题 + 待你处理，advice = 建议整理。
-     * pendingLevel：新增的待处理都在同一组时给出那一组（界面的链接定位到它），分在两组或没有新增时缺省。
+     * 用户忽略的建议不在待处理里，不算。pending = 严重 + 需处理，advice = 建议关注。
+     * pendingLevel：新增的待处理都在同一档时给出那一档（界面的链接定位到它），分在两档或没有新增时缺省。
      * 收集视图出错时缺省（体检照常完成）。
      */
     added: z.object({

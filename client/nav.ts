@@ -3,7 +3,7 @@
  * 写进这里，再切面板；记忆页从这里读当前视图与作用域，页内切换也写回这里。
  * 另管两个依赖宿主可选服务的出口（插件页、右侧栏记忆 tab）：服务在才能用，不能用的入口不画。
  */
-import { useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { sameScope, type PendingLevel, type RecentAction, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { HostContext } from './host.ts'
 import { formatNumber, type Translate } from './i18n.tsx'
@@ -17,8 +17,8 @@ export const SIDEBAR_TAB_ID = 'dsh-plastic-memory'
 /** 右侧栏记忆 tab 的类型名（`openTab` 认它）。 */
 export const SIDEBAR_TAB_KIND = 'plastic-memory'
 
-/** 记忆页的四个视图，按显示顺序：处理、记忆梦境、记忆查看、最近删除。标识本身不随显示名变。 */
-export const MEMORY_VIEWS = ['todo', 'dreams', 'library', 'deleted'] as const
+/** 记忆页的五个视图，按显示顺序：待处理、记忆体检、记忆梦境、记忆查看、最近删除。标识本身不随显示名变。 */
+export const MEMORY_VIEWS = ['todo', 'checkup', 'dreams', 'library', 'deleted'] as const
 export type MemoryView = (typeof MEMORY_VIEWS)[number]
 
 /** 记忆页左栏选中的范围：全部，或一个作用域（全局、某个项目）。即契约里的范围（ScopeOrAll）。 */
@@ -41,7 +41,7 @@ export function compareScopes(a: Scope, b: Scope): number {
   return baseName(a.workspacePath).localeCompare(baseName(b.workspacePath)) || a.workspacePath.localeCompare(b.workspacePath)
 }
 
-/** 范围的显示名：「全部」、「全局」，项目写目录名（路径最后一段）。左栏、标题行、状态条、范围标签都用它。 */
+/** 范围的显示名：「全部」、「全局」，项目写目录名（路径最后一段）。左栏、标题行、体检页、范围标签都用它。 */
 export function scopeLabel(scope: PageScope, t: Translate): string {
   return scope.kind === 'all' ? t('scope.all') : scope.kind === 'global' ? t('scope.global') : baseName(scope.workspacePath)
 }
@@ -64,7 +64,7 @@ export interface NavTarget {
    */
   level?: PendingLevel
   /**
-   * 处理视图要跳到的第一条带「新」的条目（状态条结果行的链接）：todo = 先处理或等你决定里的，advice = 可以整理里的，any = 不限。
+   * 处理视图要跳到的第一条带「新」的条目（体检页结果行的链接）：todo = 严重或需处理里的，advice = 建议关注里的，any = 不限。
    * 滚到视野中间、闪一次并接住焦点；没有带「新」的落在处理视图顶部。和 level 一样只对写它的那次导航有效。
    */
   newItem?: NewItemJump
@@ -82,6 +82,11 @@ export interface NavTarget {
    * 卡还没在视图里就等它到，一直不来就停在处理视图顶部。和 level 一样只对写它的那次导航有效。
    */
   decisionId?: string
+  /**
+   * 页内要滚到的那一块，焦点落在它的标题上：runs 是记忆梦境页的运行记录，settings 是记忆体检页的体检设置（设置页「自动体检」的链接）。
+   * 只对写它的那次导航有效。
+   */
+  section?: 'runs' | 'settings'
   /**
    * 从对话（右侧栏、对话卡、输入框「记忆」按钮）进来。那个对话就是当前选中的会话：它的项目在标题行和左栏标「当前对话」，
    * 没有记忆也列进左栏。
@@ -103,9 +108,9 @@ export interface LegacyNavTarget {
   level?: PendingLevel
 }
 
-const LEGACY_VIEW = { pending: 'todo', health: 'todo', library: 'library', deleted: 'deleted' } as const satisfies Record<LegacyNavTarget['tab'], MemoryView>
+const LEGACY_VIEW = { pending: 'todo', health: 'checkup', library: 'library', deleted: 'deleted' } as const satisfies Record<LegacyNavTarget['tab'], MemoryView>
 
-/** 旧目标映射：待处理、健康 → 处理（带组的照旧定位到组标题），全部记忆 → 记忆查看，最近删除 → 最近删除。新目标原样返回。 */
+/** 旧目标映射：待处理 → 处理（带组的照旧定位到组标题），健康 → 记忆体检，全部记忆 → 记忆查看，最近删除 → 最近删除。新目标原样返回。 */
 export function toNavTarget(target: NavTarget | LegacyNavTarget): NavTarget {
   if (!('tab' in target)) return target
   const { tab, ...rest } = target
@@ -127,7 +132,7 @@ export interface NavStore {
    * 没有（点左栏图标、宿主恢复上次的面板）就按默认落点。
    */
   takeEntry(): boolean
-  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）和定位那一张卡（decisionId）不沿用。 */
+  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）、定位那一张卡（decisionId）和梦境页的那一块（section）不沿用。 */
   update(patch: Partial<NavTarget>): void
   /** 跳到宿主插件页里本插件的配置（记忆页的「设置」）；出口不可用时什么都不做。 */
   openSettings(): void
@@ -155,7 +160,10 @@ export function createNavStore(
     navigate: set,
     enter(next) { entered = true; set(toNavTarget(next)) },
     takeEntry() { const was = entered; entered = false; return was },
-    update(patch) { const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, ...rest } = target; set({ ...rest, ...patch }) },
+    update(patch) {
+      const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, section: _section, ...rest } = target
+      set({ ...rest, ...patch })
+    },
     openSettings: () => { exits.settings?.() },
     openSidebarTab: () => { exits.sidebarTab?.() },
     canOpen: exit => exits[exit] !== undefined,
@@ -165,6 +173,18 @@ export function createNavStore(
 
 export function useNavTarget(nav: NavStore): NavTarget {
   return useSyncExternalStore(nav.subscribe, nav.get)
+}
+
+/** 导航带这一块的 section 时（每次导航一次）：滚到这一块，焦点落在它的标题上。 */
+export function useSectionJump(nav: NavStore, section: NonNullable<NavTarget['section']>, heading: RefObject<HTMLHeadingElement | null>) {
+  const target = useNavTarget(nav)
+  const handled = useRef<NavTarget | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (target.section !== section || handled.current === target || heading.current === null) return
+    handled.current = target
+    heading.current.scrollIntoView?.({ block: 'start' })
+    heading.current.focus({ preventScroll: true })
+  })
 }
 
 /** hook：出口能不能用；服务来去时重渲染。 */

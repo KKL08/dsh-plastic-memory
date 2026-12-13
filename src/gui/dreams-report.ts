@@ -13,10 +13,10 @@ import type { IndexReceipt } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { isCompleteRead } from '../storage/table.ts'
 import { hasPendingReceipts } from '../tools/changeset.ts'
-import { batchUndoneAt, isDraftAdoptable } from '../tools/dreams-review.ts'
-import { isDrillProposalAdoptable } from '../tools/dreams-drill.ts'
+import { batchUndoneAt } from '../tools/dreams-review.ts'
 import { memberDeletedOps } from '../tools/undo.ts'
 import type { DreamsReport, DreamsRunReport, RunBlockReason, ScopeOrAll } from './contract.ts'
+import { draftLookupScopes, expandDreamDrafts, type ExpandedDraft } from './dream-drafts.ts'
 
 /**
  * 拼梦境报告要读的：账本、记忆（按作用域整读，判每项能不能撤；不进写锁）、改前快照（判过没过保留期，报告带上它的保留期）、范围认领（判正在跑）、
@@ -80,7 +80,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   // 主题整理不随撤销还原、有成员已彻底删除的组撤不了，它们的回执留着不算没撤完
   const isUndoIncomplete = undoneAt !== undefined
     && (changes.some(c => blocks.get(c.op) !== 'member-deleted') || recovered.size > 0 || isPending)
-  // 正在跑：同状态条，这次运行开始了、还没停下，且范围此刻被认领。条目上记着结局的按结局写；没有的（旧版写的、收尾没写成的）
+  // 正在跑：同体检视图里梦境的运行状态（views.ts scopeDreams），这次运行开始了、还没停下，且范围此刻被认领。条目上记着结局的按结局写；没有的（旧版写的、收尾没写成的）
   // 按梦境记录推：还等着收尾的是中途停下，其余是做完了
   const end = entry.dreamsEnd
   const runState = !state.isComplete ? { state: 'unknown' }
@@ -110,6 +110,11 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(review?.items ?? []).flatMap(i => [i.memoryId, i.target?.memoryId, i.draft?.adopt.kind === 'corroborate' ? i.draft.adopt.memoryId : undefined]).filter(id => id !== undefined),
   ])
   const filledExcerpts = new Map((drill?.filled ?? []).map(f => [f.opId, f.excerpts]))
+  // 稿的展开（能不能采纳、遮盖、目标）同待处理视图：先把稿的目标所在的范围读进缓存，再同步展开
+  for (const at of draftLookupScopes(entry)) await recordsOf(at, nameCache, deps)
+  const drafts = expandDreamDrafts(entry, (at, id) => nameCache.get(scopeKey(at))?.byId.get(id), at => nameCache.get(scopeKey(at))?.isComplete === true)
+  const reviewDrafts = new Map(drafts.flatMap(d => (d.source === 'review' ? [[d.index, d] as const] : [])))
+  const drillDrafts = drafts.filter(d => d.source === 'drill')
   return {
     entryId: entry.id,
     scope,
@@ -154,20 +159,20 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             ...blockOf(blocks, receiptOp),
           }
         }),
-        proposals: await Promise.all(drill.proposals.map(async (p) => {
-          const target = (await recordsOf(scope, nameCache, deps)).get(p.memoryId)
+        proposals: drill.proposals.map((p, index) => {
+          const d = drillDrafts[index]!
           const isGone = p.receiptOp !== undefined && !ops.has(p.receiptOp) && !recovered.has(p.receiptOp) && !isPending
           return {
-            memoryId: p.memoryId, kind: p.kind, content: maskSecrets(p.content), ...(p.reason !== undefined ? { reason: p.reason } : {}), excerpts: p.excerpts,
+            memoryId: p.memoryId, kind: p.kind, content: d.content, ...(p.reason !== undefined ? { reason: p.reason } : {}), excerpts: p.excerpts,
             ...(p.id !== undefined ? { id: p.id } : {}), ...(p.state !== undefined ? { state: p.state } : {}),
-            ...(p.summary !== undefined ? { summary: maskSecrets(p.summary) } : {}), ...(p.factTime !== undefined ? { factTime: p.factTime } : {}),
-            ...(target !== undefined ? { original: maskSecrets(target.content), type: target.type } : {}),
-            isAdoptable: isDrillProposalAdoptable(p, entry),
+            ...(d.summary !== undefined ? { summary: d.summary } : {}), ...(p.factTime !== undefined ? { factTime: p.factTime } : {}),
+            ...(d.target?.original !== undefined ? { original: d.target.original, type: d.target.type } : {}),
+            isAdoptable: d.isAdoptable,
             ...(p.receiptOp !== undefined ? { receiptOp: p.receiptOp } : {}),
             ...(isGone ? { isUndone: true as const } : {}),
             ...blockOf(blocks, p.receiptOp),
           }
-        })),
+        }),
       },
     }),
     ...(review === undefined ? {} : {
@@ -180,7 +185,9 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             ...(s.reason !== undefined ? { reason: s.reason } : {}), ...(s.throughSeq !== undefined ? { throughSeq: s.throughSeq } : {}),
           }
         })),
-        items: await Promise.all(review.items.map(async (i) => {
+        items: await Promise.all(review.items.map(async (i, index) => {
+          // 带稿的条目才展开出稿（i.draft 有它才有）
+          const draft = reviewDrafts.get(index)
           const name = i.memoryId !== undefined && i.scopeKey !== undefined ? await nameIn(i.scopeKey, i.memoryId) : undefined
           const targetName = i.target === undefined ? undefined : await nameIn(i.target.scopeKey, i.target.memoryId)
           return {
@@ -196,9 +203,9 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             ...(i.target !== undefined ? {
               target: { memoryId: i.target.memoryId, relation: i.target.relation, scope: scopeOfLedger(i.target.scopeKey), ...(targetName !== undefined ? { name: targetName } : {}) },
             } : {}),
-            ...(i.draft === undefined ? {} : { draft: await draftView(i.draft, nameIn) }),
+            ...(draft === undefined ? {} : { draft: draftView(i.draft!, draft) }),
             ...(i.draftState !== undefined ? { draftState: i.draftState } : {}),
-            isAdoptable: isDraftAdoptable(i, entry),
+            isAdoptable: draft?.isAdoptable ?? false,
             excerpts: i.excerpts,
           }
         })),
@@ -235,16 +242,14 @@ function topicsOf(receipts: readonly IndexReceipt[]): { indexTopics?: string[] }
   return touched.length === 0 ? {} : { indexTopics: [...new Set(touched.map(page => maskSecrets(nameOf.get(page)!)))] }
 }
 
-/** 稿给界面看的部分：名称、摘要、正文已遮盖；补证的带目标所在的范围和那条的名字。 */
-async function draftView(draft: ReviewDraftRecord, nameIn: (key: string, id: string) => Promise<string | undefined>): Promise<NonNullable<NonNullable<DreamsRunReport['review']>['items'][number]['draft']>> {
-  const { name, summary, content } = maskSecretSurface({ name: draft.name, summary: draft.summary, content: draft.content, tags: [] })
-  const adopt = draft.adopt
-  const targetName = adopt.kind === 'corroborate' ? await nameIn(adopt.scopeKey, adopt.memoryId) : undefined
+/** 稿给界面看的部分：名称、摘要、正文取展开后已遮盖的；补证的带目标所在的范围和那条的名字。 */
+function draftView(record: ReviewDraftRecord, draft: Extract<ExpandedDraft, { source: 'review' }>): NonNullable<NonNullable<DreamsRunReport['review']>['items'][number]['draft']> {
+  const { target } = draft
   return {
-    type: draft.type, name, summary, content, ...(draft.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
-    adopt: adopt.kind === 'corroborate'
-      ? { kind: 'corroborate', memoryId: adopt.memoryId, scope: scopeOfLedger(adopt.scopeKey), ...(targetName !== undefined ? { name: targetName } : {}) }
-      : { kind: adopt.kind },
+    type: record.type, name: draft.name, summary: draft.summary, content: draft.content, ...(record.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
+    adopt: target !== undefined
+      ? { kind: 'corroborate', memoryId: target.memoryId, scope: target.scope, ...(target.name !== undefined ? { name: target.name } : {}) }
+      : { kind: draft.kind },
   }
 }
 
@@ -380,17 +385,18 @@ function shown(record: MemoryRecord, field: string): string | undefined {
 async function recordsOf(scope: Scope, cache: RecordCache, deps: Pick<DreamsReportDeps, 'store'>): Promise<Map<string, MemoryRecord>> {
   const key = scopeKey(scope)
   const cached = cache.get(key)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) return cached.byId
   const read = await deps.store.readRaw(scope, { includeArchive: true })
   const records = new Map<string, MemoryRecord>()
   for (const { record } of [...read.records].sort((a, b) => Number(b.record.status === 'active') - Number(a.record.status === 'active'))) {
     if (!records.has(record.id)) records.set(record.id, record)
   }
-  cache.set(key, records)
+  cache.set(key, { byId: records, isComplete: isCompleteRead(read) })
   return records
 }
 
-type RecordCache = Map<string, Map<string, MemoryRecord>>
+/** 各范围读到的记忆（按 id，同 id 的取当前那份），和这次是否读全（稿的目标找不到时据此判它在不在）。 */
+type RecordCache = Map<string, { byId: Map<string, MemoryRecord>; isComplete: boolean }>
 
 /**
  * 报告里算「已彻底删除」：这几个 id 在全局和清单里的每个目录（含归档、含同一项目手工改名的目录）都没有的。

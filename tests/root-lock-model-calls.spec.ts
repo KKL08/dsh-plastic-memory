@@ -41,7 +41,7 @@ function env(answer?: (input: { system: string; user: string }) => string) {
     root, lock, log: quietLog, now,
     schemas: sidecarSchemas,
   })
-  const { store, decisions, snapshots, ignores, checkups, autoCheckups } = createPluginEnv(sidecar, { root, lock, stats: sidecar.recallStats, now, log: quietLog }, { log: quietLog, lock })
+  const { store, decisions, snapshots, ignores, holds, checkups, autoCheckups } = createPluginEnv(sidecar, { root, lock, stats: sidecar.recallStats, now, log: quietLog }, { log: quietLog, lock })
   const cache = sidecar.scanCache
   const views = new ViewWriter({
     memoryRoot: root, log: quietLog, now, sleep: async () => {}, lock,
@@ -51,7 +51,7 @@ function env(answer?: (input: { system: string; user: string }) => string) {
   const command = createMemoryCommand({
     selections: new ModelSelectionStore(sidecar.modelSelections),
     resolveCheckupLlm: async () => ({ llm: model.llm, isSelected: false, fellBack: false }),
-    memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, ignores, registry, views,
+    memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, ignores, holds, registry, views,
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')), instructions: noInstructions, log: quietLog,
     host: { contextOf: async () => ({ workspacePath: SESSION_WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => model.llm },
     now,

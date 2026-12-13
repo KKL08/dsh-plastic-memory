@@ -4,14 +4,19 @@
  */
 import { modelChangeCss } from './chat/model-change.tsx'
 import { savedMemoriesCardCss } from './chat/SavedMemoriesCard.tsx'
-import { statusBarCss } from './checkup/StatusBar.tsx'
-import { titleControlsCss } from './checkup/TitleControls.tsx'
+import { checkupPageCss } from './checkup/CheckupPage.tsx'
+import { resultLinesCss } from './checkup/ResultLines.tsx'
+import { settingRowCss } from './checkup/SettingRow.tsx'
+import { autoCheckupCss } from './checkup/AutoCheckup.tsx'
+import { runCheckupCss } from './checkup/RunCheckup.tsx'
+import { overviewCss } from './ui/Overview.tsx'
+import { moduleCss } from './ui/Module.tsx'
+import { summaryCardCss } from './ui/SummaryCard.tsx'
+import { scopeMenuCss } from './checkup/ScopeMenu.tsx'
 import { confirmCss } from './command/confirm.tsx'
 import { memoryButtonCss } from './composer/MemoryButton.tsx'
 import { deletedTabCss } from './deleted/DeletedTab.tsx'
 import { dreamsControlsCss } from './dreams/DreamsControls.tsx'
-import { draftCardsCss } from './dreams/DraftCards.tsx'
-import { dreamsTabCss } from './dreams/DreamsTab.tsx'
 import { reviewSessionsCss } from './dreams/ReviewSessions.tsx'
 import { runReportCss } from './dreams/RunReport.tsx'
 import { batchEditCss } from './library/batch-edit.tsx'
@@ -25,6 +30,8 @@ import { recentActionsCss } from './library/RecentActions.tsx'
 import { relationGraphCss } from './library/RelationGraph.tsx'
 import { sharedTabCss } from './library/shared.tsx'
 import { memoryPageCss } from './MemoryPage.tsx'
+import { decisionBlockCss } from './pending/DecisionBlock.tsx'
+import { dreamDraftCss } from './pending/dream-draft.tsx'
 import { editCss } from './pending/edit.tsx'
 import { editModesCss } from './pending/edit-modes.tsx'
 import { globalDefaultCss } from './pending/global-default.tsx'
@@ -42,14 +49,15 @@ import { scenesCss } from './settings/Scenes.tsx'
 import { settingsPageCss } from './settings/SettingsPage.tsx'
 import { sidebarTabCss } from './sidebar/SidebarTab.tsx'
 import { dismissButtonCss } from './ui/DismissButton.tsx'
+import { disclosureRowCss } from './ui/DisclosureRow.tsx'
 import { healthBannerCss } from './ui/HealthBanner.tsx'
 import { settingsCss } from './ui/Settings.tsx'
 
 export const SLOT_STYLES = {
   page: {
-    dismissButtonCss, memoryPageCss, titleControlsCss, statusBarCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, recentActionsCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
-    deletedTabCss, editCss, editModesCss, globalDefaultCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss, unifiedCss, ruleEditCss,
-    dreamsTabCss, dreamsControlsCss, draftCardsCss, runReportCss, reviewSessionsCss,
+    dismissButtonCss, disclosureRowCss, memoryPageCss, overviewCss, scopeMenuCss, runCheckupCss, autoCheckupCss, settingRowCss, moduleCss, summaryCardCss, checkupPageCss, resultLinesCss, decisionBlockCss, confirmCss, sharedTabCss, groupsCss, libraryTabCss, topicsCss, memoryDetailCss, recentActionsCss, relationGraphCss, topicGraphCss, timelineCss, controlsCss, batchEditCss,
+    deletedTabCss, dreamDraftCss, editCss, editModesCss, globalDefaultCss, modelEditCss, moveCss, pendingCss, proposalCss, suggestionCss, unifiedCss, ruleEditCss,
+    dreamsControlsCss, runReportCss, reviewSessionsCss,
   },
   sidebar: { confirmCss, modelChangeCss, sidebarTabCss },
   chat: { confirmCss, modelChangeCss, savedMemoriesCardCss },

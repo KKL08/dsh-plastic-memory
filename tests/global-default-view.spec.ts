@@ -45,7 +45,7 @@ const cardIn = (view: PendingView) => view.items.find((i): i is Card => i.kind =
 const entryOf = (e: Env) => e.decisions.getIncludingSettled(CARD)
 
 describe('画卡', () => {
-  it('条件都满足：卡带卡指纹、全局记忆卡、项目清单；级别是可以整理，只属于全局', async () => {
+  it('条件都满足：卡带卡指纹、全局记忆卡、项目清单；级别是建议关注，只属于全局', async () => {
     const { e, g } = await setup()
     const view = await pendingView(e)
     const card = cardIn(view)!
@@ -53,7 +53,7 @@ describe('画卡', () => {
     expect(pendingItemScopes(card)).toEqual([{ kind: 'global' }])
   })
 
-  it('不亮圆点，计入可以整理的件数；健康分不变', async () => {
+  it('不亮圆点，归建议关注；健康分不变', async () => {
     const e = env()
     const g = await createMemory(e, 'mem_g', { content: '注释用中文' })
     const before = await pendingView(e)
@@ -61,7 +61,8 @@ describe('画卡', () => {
     await e.sidecar.pending.put(CARD, cardOf(g))
     const view = await pendingView(e)
     expect(view.dot).toBe(before.dot)
-    expect(view.levelCounts).toEqual({ ...before.levelCounts, advice: before.levelCounts.advice + 1 })
+    const levels = (v: typeof view) => v.items.map(i => i.level)
+    expect(levels(view)).toEqual([...levels(before), 'advice'])
     const after = healthViewSchema.parse(await e.readView('health'))
     expect(after.layers.map(l => [l.layer, l.score, l.issues])).toEqual(health.layers.map(l => [l.layer, l.score, l.issues]))
   })
@@ -79,8 +80,8 @@ describe('画卡', () => {
     expect(cardIn(await pendingView(e))).toBeDefined()
   })
 
-  it('视图版本是 25', () => {
-    expect(GUI_VIEW_VERSION).toBe(25)
+  it('视图版本是 26', () => {
+    expect(GUI_VIEW_VERSION).toBe(26)
   })
 })
 

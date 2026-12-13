@@ -21,6 +21,7 @@ import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { CheckupRecordStore } from '../../src/governance/checkup-records.ts'
 import { AutoCheckupSettingStore } from '../../src/governance/auto-checkups.ts'
 import { AdviceIgnoreStore } from '../../src/governance/advice-ignores.ts'
+import { PendingHoldStore } from '../../src/governance/pending-holds.ts'
 import { ViewWriter, collectGlobalViews } from '../../src/gui/view-writer.ts'
 import { createMemoryCommand } from '../../src/gui/commands.ts'
 import { noInstructions } from './instructions.ts'
@@ -51,7 +52,7 @@ const command = createMemoryCommand({
   selections: new ModelSelectionStore(sidecar.modelSelections),
   resolveCheckupLlm: async () => ({ llm: null, isSelected: false, fellBack: false }),
   memoryRoot: root, store, decisions, snapshots: new SnapshotStore(sidecar.snapshots), cache,
-  checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores, registry, views,
+  checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores, holds: new PendingHoldStore(sidecar.pendingHolds), registry, views,
   agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
   instructions: noInstructions, host: { contextOf: async () => ({ workspacePath, delegationDepth: 0, session: { id: `s-${tag}` } }), llmOf: () => null },
   now,

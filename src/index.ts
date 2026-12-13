@@ -56,6 +56,7 @@ import { INDEX_MAX_TOPICS_DEFAULT } from './topic-index.ts'
 import { HISTORY_RETENTION_DEFAULTS, RETENTION_DAYS_DEFAULT, retentionMsReader, type RawHistoryRetention } from './retention.ts'
 import { SnapshotStore } from './governance/snapshots.ts'
 import { AdviceIgnoreStore } from './governance/advice-ignores.ts'
+import { PendingHoldStore } from './governance/pending-holds.ts'
 import { CheckupRecordStore } from './governance/checkup-records.ts'
 import { AutoCheckupSettingStore } from './governance/auto-checkups.ts'
 import { ModelSelectionStore, createBackgroundLlmResolver } from './governance/background-llm.ts'
@@ -392,6 +393,8 @@ export async function apply(ctx: Context, config: Config) {
   const scanCache = sidecar.scanCache
   // 建议忽略表：健康分、体检、GUI 视图同一份剔除口径
   const ignores = new AdviceIgnoreStore(sidecar.adviceIgnores)
+  // 搁置表：待处理里先放下的事，GUI 视图按它藏卡
+  const holds = new PendingHoldStore(sidecar.pendingHolds)
   // 体检记录表：体检做完写完成记录（上次体检），健康分、GUI 视图从它读；写体检状态前在同一把写锁里核对视图
   const checkups = new CheckupRecordStore(sidecar.checkups, { views: scanCache, lock: sidecar.lock, log: ctx.logger })
   // 自动体检设置表：记忆页经 /memory set-auto-checkup 改，几个宿主进程共用一份
@@ -589,12 +592,12 @@ export async function apply(ctx: Context, config: Config) {
       // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
       registerWrite(createScanTool({
         dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, checkups, instructions, ...incremental, log: ctx.logger,
+        store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
         host,
       })),
       ctx.tools.register(createHealthTool({
         dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, checkups, autoCheckups,
+        store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
         get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
         host, outputBudget: () => config.search.outputCharBudget.get(),
       })),
@@ -621,7 +624,7 @@ export async function apply(ctx: Context, config: Config) {
   })
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
-    dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
+    dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, holds, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
     generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
@@ -657,7 +660,7 @@ export async function apply(ctx: Context, config: Config) {
     // 卸载时停下手动体检和它之后的后续段（不等在途的模型调用）
     const unload = new AbortController()
     const command = createMemoryCommand({
-      memoryRoot, store, decisions, snapshots, relatedRecheck, cache: scanCache, checkups, autoCheckups, selections, ignores, registry, agentsMd, views: writer, instructions, dreams, dreamsConfig: () => dreamsConfig().config, incremental,
+      memoryRoot, store, decisions, snapshots, relatedRecheck, cache: scanCache, checkups, autoCheckups, selections, ignores, holds, registry, agentsMd, views: writer, instructions, dreams, dreamsConfig: () => dreamsConfig().config, incremental,
       resolveCheckupLlm: () => resolveBackgroundLlm('checkup'),
       onAutoCheckupChanged: () => void scheduler?.recheck(),
       deleteDialogueRecords: () => dialogueCatchup.destroy(),
@@ -701,7 +704,7 @@ export async function apply(ctx: Context, config: Config) {
     const timer = child as unknown as AutoCheckupTimer
     const created = new AutoCheckupScheduler({
       dreams,
-      scan: { store, registry, decisions, cache: scanCache, ignores, instructions, ...incremental },
+      scan: { store, registry, decisions, cache: scanCache, ignores, holds, instructions, ...incremental },
       checkups,
       // 体检前只收集；体检后立刻重写全部视图（没有视图写入器时一次体检改为现收一份）
       views: { collectViews, rewriteAll: async () => views?.rewriteAll() },
@@ -757,7 +760,7 @@ export async function apply(ctx: Context, config: Config) {
           tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall },
           merge: { store, dreams },
           // 体检一步沿用梦境模型，不写体检完成记录（这一步不传 checkups）
-          checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, instructions, ...incremental, log: ctx.logger } },
+          checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log: ctx.logger } },
           drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir: homedir(),

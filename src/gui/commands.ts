@@ -19,6 +19,8 @@ import { isModelChange } from '../governance/undo-rules.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { genId, isConflictKind, isHeld, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type ScanCacheEntry, type SnapshotRecord, type SuggestionBasis } from '../governance/schema.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
+import type { PendingHoldStore } from '../governance/pending-holds.ts'
+import { unreadableFilesOf } from '../storage/listed-unread.ts'
 import { baselineFor, ruleBasisFor, verticalSideFor, type ReadInstructions } from '../governance/instructions.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
@@ -110,6 +112,8 @@ export interface MemoryCommandDeps {
   signal?: AbortSignal
   /** 建议忽略表（ignore-advice / unignore-advice 写它）。 */
   ignores: AdviceIgnoreStore
+  /** 搁置表（hold-unreadable 写它）。 */
+  holds: PendingHoldStore
   registry: TypeRegistry
   agentsMd: AgentsMdWriter
   views: Pick<ViewWriter, 'request' | 'rewriteAll' | 'collectViews' | 'requestCheckups'>
@@ -903,7 +907,7 @@ async function dispatch(
 
   /**
    * 留在本项目：清掉候选标记，条目按记忆此刻的内容记指纹结清（上次体检后模型改过内容的话，账本里的旧指纹对不上，同内容再被标记会白提示一次）。
-   * 顺带忽略这条记忆的「放错层」（指纹取此刻的记忆）：留下就是定了它放在本项目，可以整理里不再提、不再扣分。原本已经忽略着的不另写；
+   * 顺带忽略这条记忆的「放错层」（指纹取此刻的记忆）：留下就是定了它放在本项目，建议关注里不再提、不再扣分。原本已经忽略着的不另写；
    * 写了的记进条目，撤销时只删这一条。
    */
   const keepLocal = async (
@@ -1611,6 +1615,25 @@ async function dispatch(
       await deps.ignores.unignore(command.type, command.memoryIds)
       return { ok: true, cmd, memoryIds: [...command.memoryIds].sort() }
 
+    case 'hold-unreadable': {
+      // 只认卡所在作用域此刻读不出的那个文件，取法同预读（坏文件加列得出、没读成的）；报错原文就是这张卡的版本
+      const r = await deps.store.readRaw(command.layer, { includeArchive: true })
+      const unread = (await unreadableFilesOf(r)).find(q => q.path === command.filePath)
+      if (unread === undefined) return fail(cmd, 'not-found', '这个文件已经读得出来或不在了。未做任何改动')
+      if (unread.error !== command.error) return fail(cmd, 'stale', '这个文件的报错刚变过，界面已换成最新内容。未做任何改动')
+      await deps.holds.holdUnreadable(unread.path, unread.error, now)
+      return { ok: true, cmd }
+    }
+
+    case 'misreport-secret': {
+      // 只认卡片上那一份，且还是用户看到的那一版：指纹按它此刻的四处算
+      const r = await locate(command.memoryId, command.layer)
+      if (r?.status !== 'active') return notFound(command.memoryId)
+      if (isStale(r, command.base)) return fail(cmd, 'stale', '这条记忆刚被改过，界面已换成最新内容。未做任何改动')
+      await deps.holds.misreportSecret(r, now)
+      return { ok: true, cmd, memoryIds: [r.id] }
+    }
+
     case 'scan': {
       // 和自动体检用同一个模型（设置里说的是「体检用的模型」，不分手动自动）；拿不到就不扫（只跑规则层会让界面以为体检做完了）
       // 选择读不出：回自己的码，界面按码写中英文说明（服务端原话只在 detail 里）
@@ -1634,7 +1657,7 @@ async function dispatch(
         ...(command.isFullRecheck === true ? { isFullRecheck: true } : {}),
         ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
       }, {
-        scan: { store: deps.store, registry: deps.registry, decisions: deps.decisions, cache: deps.cache, ignores: deps.ignores, instructions: deps.instructions, ...deps.incremental, ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}) },
+        scan: { store: deps.store, registry: deps.registry, decisions: deps.decisions, cache: deps.cache, ignores: deps.ignores, holds: deps.holds, instructions: deps.instructions, ...deps.incremental, ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}) },
         checkups: deps.checkups, views: deps.views,
         interval: deps.heartbeat ?? processInterval,
         onClaimChanged: () => deps.views.requestCheckups(),

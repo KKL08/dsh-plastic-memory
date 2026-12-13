@@ -11,7 +11,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { MemoryCard, MemoryCommand, NoSuggestion, PendingItem, ProposalAction, Suggestion } from '../../src/gui/contract.ts'
 import { interpret } from '../command/protocol.ts'
-import { causeText } from '../checkup/StatusBar.tsx'
+import { causeText } from '../checkup/cause.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
@@ -214,10 +214,10 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
         ? null
         : (
           <div className="pm-unified-actions">
+            {onRequest !== undefined ? <Button unavailable={requestUnavailable} onClick={onRequest}>{t('pending.unified.other')}</Button> : null}
             <Button variant="primary" unavailable={session.kind === 'ready' ? undefined : t('session.none.hint')} onClick={generate}>
               <Icon name="sparkle" size={14} />{t(isRetry ? 'pending.suggestion.retry' : 'pending.suggestion.generate')}
             </Button>
-            {onRequest !== undefined ? <Button unavailable={requestUnavailable} onClick={onRequest}>{t('pending.unified.other')}</Button> : null}
           </div>
         )}
     </div>

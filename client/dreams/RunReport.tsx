@@ -1,7 +1,8 @@
 /**
- * 运行记录：每次运行一行可折叠的标题「时间 · 状态」，行尾「撤销这次全部」。最近一次展开，其余收起，超过 5 次的收进「展开更早的」。
- * 展开后依次是：一行概要（改了几条记忆、整理了几个主题、几份稿等你看）→「改了哪些记忆」，一条改动一行
- * （处理矛盾、补上的内容、采纳过的稿、回看补记写下的都在这里），先露 5 行 → 主题名 → 「有 N 份稿等你看」→「看了哪些对话」（默认收起）。
+ * 运行记录：每次运行一行可折叠的标题「时间 · 状态」。最近一次展开，其余收起，超过 5 次的收进「展开更早的」。
+ * 标题行右侧是一行概要（改了几条记忆、整理了几个主题、几份稿等你看），收起时也看得到。展开后依次是：「改了哪些记忆」，一条改动一行
+ * （处理矛盾、补上的内容、采纳过的稿、回看补记写下的都在这里），先露 5 行 → 主题名 → 「有 N 份稿等你看」→「看了哪些对话」（默认收起）
+ * → 末尾「撤销这次全部」。
  * - 一行写记忆名和一句白话：标签写加了、去掉了哪些（只有一侧读得到时那一侧照列标签）；时间类字段、召回档位直接写改前改后，
  *   有效期按日期写；名称、摘要、正文的改前改后收在「看改前改后」里。不放依据引文。
  * - 撤销按钮能不能点只作提示，以点下时 undo 的结果为准；正在运行的那次显示、不能撤；改前快照过了保留期的不给按钮，写过期。
@@ -13,7 +14,7 @@
  * - 「展开其余 N 条」「展开更早的 N 次」之后焦点落到新露出的第一项。
  * - 模型写的理由、会话标题、记忆名按纯文本显示；不认识的种类、状态、原因走通用文案并带原文代码。
  */
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { retentionDays, type DreamsRunReport, type RunBlockReason } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
@@ -27,11 +28,13 @@ import { FlashRow } from '../library/shared.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { focusRevealed } from '../ui/focus-return.ts'
+import { DisclosureRow } from '../ui/DisclosureRow.tsx'
 import { Icon } from '../ui/Icon.tsx'
+import { Module } from '../ui/Module.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
 import { dreamsCauseText } from './cause-text.ts'
-import { nameOf, scopedName, sessionTitle } from './DraftCards.tsx'
-import { draftsOf, isActionableDraft, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
+import { nameOf, scopedName, sessionTitle } from './names.ts'
+import { draftCount, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
 
 /**
  * 跳过的原因组，按这个顺序排处数相同的组：真正丢掉的（类型不对、疑似密钥、回复用不了、主题满了、对话已归档）在前，下次会重做的在后，「其他」总在最后。
@@ -129,7 +132,7 @@ const INLINE_MAX = 60
 /** 整批撤销的结果：做成（没撤的处数）或被挡住。 */
 type WholeUndo = { kind: 'undone'; skipped: number } | { kind: 'blocked'; block: UndoBlock | undefined }
 
-export function RunReport({ scope, session, load, isOff, focus, now, onChanged, onShowDrafts }: {
+export function RunReport({ scope, session, load, isOff, focus, now, headingRef, onChanged, onShowDrafts }: {
   scope: PageScope
   session: BorrowedSession
   load: ReportLoad
@@ -138,15 +141,17 @@ export function RunReport({ scope, session, load, isOff, focus, now, onChanged, 
   /** 立即运行刚做完的那次：展开并滚到它（nonce 每次运行换新，同一批次再跑一次也展开）。 */
   focus?: { entryId: string; nonce: number } | undefined
   now: number
+  /** 运行记录的标题（从别处跳过来时焦点落在它上面）。 */
+  headingRef?: Ref<HTMLHeadingElement>
   onChanged: () => void
-  /** 点了「有 N 份稿等你看」：滚到等你看的稿、聚焦第一份。 */
+  /** 点了「有 N 份稿等你看」：调用方在本页展开梦境稿所在的那一档。 */
   onShowDrafts: () => void
 }) {
   const t = useT()
   const runner = useCommandRunner(session)
   const [isMore, setMore] = useState(false)
   const [whole, setWhole] = useState<ReadonlyMap<string, WholeUndo>>(new Map())
-  const root = useRef<HTMLElement>(null)
+  const root = useRef<HTMLDivElement>(null)
   const isRevealingRun = useRef(false)
   useLayoutEffect(() => {
     if (!isRevealingRun.current) return
@@ -200,11 +205,26 @@ export function RunReport({ scope, session, load, isOff, focus, now, onChanged, 
     )
   }
   return (
-    <section ref={root} className="pm-dreams-block" aria-label={t('dreams.runs.title')}>
-      <div className="pm-dreams-block-head"><h2 className="pm-dreams-block-title">{t('dreams.runs.title')}</h2></div>
-      {body}
-    </section>
+    <Module title={t('dreams.runs.title')} count={list.length > 0 ? formatNumber(list.length) : undefined} headingRef={headingRef}>
+      <div ref={root} className="pm-dreams-runs-block">{body}</div>
+    </Module>
   )
+}
+
+/**
+ * 一次运行动到了几条记忆：直接做了的、撤过的、处理矛盾实际改到的、补上的、采纳过的稿、回看补记写下的，按记忆去重。
+ * 运行记录里这次的概要和梦境页概览卡的「整理了 N 条」都按它数。
+ */
+export function changedMemoryCount(run: DreamsRunReport): number {
+  const withId = (list: ReadonlyArray<{ memoryId?: string | undefined }>) => list.flatMap(x => (x.memoryId === undefined ? [] : [x.memoryId]))
+  return new Set([
+    ...run.changes.map(c => c.memoryId),
+    ...(run.undoneChanges ?? []).map(u => u.memoryId),
+    ...run.results.flatMap(r => r.targets ?? []),
+    ...withId(run.drill?.filled ?? []),
+    ...withId((run.drill?.proposals ?? []).filter(p => p.receiptOp !== undefined)),
+    ...withId((run.review?.items ?? []).filter(i => i.receiptOp !== undefined)),
+  ]).size
 }
 
 const STOP_REASONS: Record<string, LocaleKey> = {
@@ -471,8 +491,8 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   }
 
   const topics = run.indexTopics ?? []
-  const drafts = draftsOf(run).filter(isActionableDraft).length
-  const changedMemories = new Set(rows.flatMap(r => r.memoryIds)).size
+  const drafts = draftCount(run)
+  const changedMemories = changedMemoryCount(run)
   const summary = [
     // 整批撤销过的运行：改动都撤了，写撤销了几条，不写改了几条（读起来像改动还在）
     changedMemories > 0 ? t(isUndone ? 'dreams.runs.summary.undoneChanges' : 'dreams.runs.summary.changes', { n: formatNumber(changedMemories) }) : '',
@@ -486,29 +506,13 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   return (
     <li ref={root} className="pm-dreams-run-item">
       <div className="pm-dreams-run-head">
-        <button type="button" className="pm-dreams-run-toggle" aria-expanded={isOpen} aria-controls={bodyId} onClick={() => { setOpen(!isOpen) }}>
+        <DisclosureRow variant="inline" className="pm-dreams-run-toggle" isOpen={isOpen} controls={bodyId} onToggle={() => { setOpen(!isOpen) }}>
           {t('dreams.runs.head', { time: formatDayTime(run.at, now, t), state: stateText(t, run, whole) })}
           {scope.kind === 'all' ? <Chip variant="neutral">{scopeLabel(run.scope, t)}</Chip> : null}
-        </button>
-        {isUndone || !hasUndoable || isConfirming
-          ? null
-          : (
-            <Button variant="ghost" size="sm" className="pm-dreams-undo-all" unavailable={isRunning ? t('dreams.runs.runningHint') : runner.unavailable(wholeKey)} onClick={() => { setConfirming(true) }}>
-              {t('dreams.runs.undoAll')}
-            </Button>
-          )}
+          {/* 一行概要放在标题行右侧：收起时也看得到这次做了多少 */}
+          <span className="pm-dreams-run-summary">{summary.length > 0 ? summary.join(t('dreams.runs.summary.sep')) : t('dreams.runs.nothing')}</span>
+        </DisclosureRow>
       </div>
-      {isConfirming
-        ? (
-          <div className="pm-pending-confirm" role="group" aria-label={confirmText(t, created, retentionDays)}>
-            <p className="pm-pending-text">{confirmText(t, created, retentionDays)}</p>
-            <div className="pm-pending-actions">
-              <Button variant="ghost" autoFocus onClick={() => { isFocusingUndo.current = true; setConfirming(false) }}>{t('dreams.runs.undoAll.cancel')}</Button>
-              <Button onClick={undoWhole}>{t('dreams.runs.undoAll.ok')}</Button>
-            </div>
-          </div>
-        )
-        : null}
       {whole?.kind === 'undone' && whole.skipped > 0
         ? <p className="pm-dreams-note">{t('dreams.runs.undoAll.skipped', { n: formatNumber(whole.skipped) })}</p>
         : run.isUndoIncomplete === true && !isUndone ? <p className="pm-dreams-note">{t('dreams.runs.undoAll.incomplete')}</p> : null}
@@ -534,7 +538,6 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
       {isOpen
         ? (
           <div id={bodyId} className="pm-dreams-run-body">
-            <p className="pm-dreams-note">{summary.length > 0 ? summary.join(t('dreams.runs.summary.sep')) : t('dreams.runs.nothing')}</p>
             {run.skipped !== undefined ? <SkippedNote skipped={run.skipped} /> : null}
             {isUndone && review?.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}
             {rows.length > 0
@@ -563,6 +566,26 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
               ? <button type="button" className="pm-link pm-dreams-more" onClick={onShowDrafts}>{t(drafts === 1 ? 'dreams.runs.drafts.one' : 'dreams.runs.drafts', { n: formatNumber(drafts) })}</button>
               : null}
             {review !== undefined ? <Sessions run={run} receipts={new Set(receiptItems.map(i => i.id))} /> : null}
+            {/* 整批撤销在展开后的末尾：看完这次做了什么再决定 */}
+            {isConfirming
+              ? (
+                <div className="pm-pending-confirm" role="group" aria-label={confirmText(t, created, retentionDays)}>
+                  <p className="pm-pending-text">{confirmText(t, created, retentionDays)}</p>
+                  <div className="pm-pending-actions">
+                    <Button variant="ghost" autoFocus onClick={() => { isFocusingUndo.current = true; setConfirming(false) }}>{t('dreams.runs.undoAll.cancel')}</Button>
+                    <Button onClick={undoWhole}>{t('dreams.runs.undoAll.ok')}</Button>
+                  </div>
+                </div>
+              )
+              : isUndone || !hasUndoable
+                ? null
+                : (
+                  <div className="pm-dreams-undo-tail">
+                    <Button size="sm" className="pm-dreams-undo-all" unavailable={isRunning ? t('dreams.runs.runningHint') : runner.unavailable(wholeKey)} onClick={() => { setConfirming(true) }}>
+                      {t('dreams.runs.undoAll')}
+                    </Button>
+                  </div>
+                )}
           </div>
         )
         : null}
@@ -888,14 +911,22 @@ function handedState(t: Translate, item: ReviewItem): ReactNode {
 }
 
 export const runReportCss = `
+/* 运行记录放在模块灰块里：每次一行，行间细线；块里的说明、空态、读不到也按块内边距排 */
+.pm-dreams-runs-block { display: flex; flex-direction: column; }
+.pm-dreams-runs-block > .pm-dreams-note, .pm-dreams-runs-block > .pm-tab-message { padding: 12px 16px 0; }
+.pm-dreams-runs-block > .pm-tab-message:last-child, .pm-dreams-runs-block > .pm-dreams-more:last-child { padding-bottom: 12px; }
+.pm-dreams-runs-block > .pm-dreams-more { align-self: flex-start; margin: 8px 16px 12px; }
 .pm-dreams-runs, .pm-dreams-rows { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
-.pm-dreams-run-item { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; border-top: .5px solid var(--pm-line); }
-.pm-dreams-run-head { display: flex; align-items: center; gap: 8px; }
-.pm-dreams-run-toggle {
-  flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 4px 0; border: 0; background: transparent;
-  font: inherit; font-size: 13px; font-weight: 600; line-height: 1.5; text-align: left; color: var(--pm-text); cursor: pointer;
-}
-.pm-dreams-run-body { display: flex; flex-direction: column; gap: 12px; padding-left: 12px; }
+.pm-dreams-runs { gap: 0; }
+.pm-dreams-run-item { display: flex; flex-direction: column; gap: 8px; padding: 4px 16px; }
+.pm-dreams-run-item:last-child { padding-bottom: 8px; }
+.pm-dreams-run-item + .pm-dreams-run-item { box-shadow: inset 0 .5px 0 var(--pm-line); }
+.pm-dreams-run-head { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.pm-dreams-run-toggle { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.5; }
+.pm-dreams-run-summary { flex: 1 1 0; min-width: 0; margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--pm-text-2); text-align: right; overflow-wrap: anywhere; }
+.pm-dreams-run-body { display: flex; flex-direction: column; gap: 12px; padding: 0 0 8px; }
+.pm-dreams-undo-tail { display: flex; justify-content: flex-end; }
+.pm-dreams-run-body > .pm-dreams-more { align-self: flex-start; }
 .pm-dreams-row { position: relative; display: flex; flex-direction: column; gap: 4px; border-radius: 8px; }
 .pm-dreams-row-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .pm-dreams-row-text { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }

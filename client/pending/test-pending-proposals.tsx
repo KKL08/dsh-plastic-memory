@@ -45,13 +45,13 @@ describe('横向冲突卡：其他处理', () => {
     return [...foot.querySelectorAll('button')].map(b => b.textContent)
   }
 
-  it('有建议：卡底是「按建议处理」「其他处理」（直接处理挪进输入区）；没有建议：说明行下面「给出建议」「其他处理」；含密钥或卡上没有版本：「其他处理」只展开直接处理', () => {
+  it('有建议：卡底是「其他处理」「按建议处理」（直接处理挪进输入区）；没有建议：说明行下面「其他处理」「给出建议」；含密钥或卡上没有版本：「其他处理」只展开直接处理', () => {
     const first = setup([card({ suggestion: keepA })])
-    expect(labelsOf(rowOf()!)).toEqual(['按建议处理', '其他处理'])
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '按建议处理'])
     expect(screen.getByRole('button', { name: '其他处理' })).not.toHaveClass('pm-btn--primary')
     first.unmount()
     const second = setup([card({ noSuggestion: { code: 'not-generated' } })])
-    expect(labelsOf(rowOf()!)).toEqual(['给出建议', '其他处理'])
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '给出建议'])
     second.unmount()
     const third = setup([card({ right: { ...B2, hasSecret: true }, noSuggestion: { code: 'has-secret' } })])
     expect(labelsOf(rowOf()!)).toEqual(['其他处理'])
@@ -60,7 +60,7 @@ describe('横向冲突卡：其他处理', () => {
     expect(directLabels()).toEqual(DIRECT)
     third.unmount()
     setup([withoutDigest({ suggestion: keepA })])
-    expect(labelsOf(rowOf()!)).toEqual(['按建议处理', '其他处理'])
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '按建议处理'])
     open()
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(directLabels()).toEqual(DIRECT.filter(l => l !== '保留 A'))
@@ -72,11 +72,11 @@ describe('横向冲突卡：其他处理', () => {
     const other: PendingItem = { ...card({ noSuggestion: { code: 'not-generated' } }), decisionId: 'd-h2', summary: '另一条冲突' } as PendingItem
     setup([card({ suggestion: keepA }), other, bloat], { model: null })
     const rowIn = (title: string) => cardOfTitle(title).querySelector('.pm-unified-actions') as HTMLElement
-    expect(labelsOf(rowIn(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
-    expect(labelsOf(rowIn('另一条冲突'))).toEqual(['给出建议', '其他处理'])
+    expect(labelsOf(rowIn(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
+    expect(labelsOf(rowIn('另一条冲突'))).toEqual(['其他处理', '给出建议'])
     // 表述过长卡的「按建议处理」向会话问模型
     fireEvent.click(within(screen.getByRole('button', { name: '打开文件「db-in-tests」' }).closest('article')!).getByRole('button', { name: '按建议处理' }))
-    expect(labelsOf(rowIn(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
+    expect(labelsOf(rowIn(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
     expect(labelsOf(rowIn('另一条冲突'))).toEqual(['其他处理'])
     fireEvent.click(within(cardOfTitle(horizontal.summary)).getByRole('button', { name: '其他处理' }))
     // 表述过长卡停在写要求那一步（它有自己的输入框），只看这张冲突卡
@@ -102,7 +102,7 @@ describe('横向冲突卡：其他处理', () => {
     write('以 A 为准')
     expect(screen.getByRole('button', { name: '交给模型整理' })).not.toHaveAttribute('aria-disabled')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(labelsOf(rowOf()!)).toEqual(['按建议处理', '其他处理'])
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '按建议处理'])
     expect(commands()).toEqual([])
   })
 
@@ -163,7 +163,7 @@ describe('横向冲突卡：其他处理', () => {
     await waitFor(() => { expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-h' }) })
   })
 
-  it('看方案时点「取消」：方案收起，回到建议态（建议块、后果和「按建议处理」「其他处理」都在），什么都不发', async () => {
+  it('看方案时点「取消」：方案收起，回到建议态（建议块、后果和「其他处理」「按建议处理」都在），什么都不发', async () => {
     const { commands } = setup([card({ suggestion: keepA })], { respond: drafted(mergeProposal) })
     open()
     write('两者融合')
@@ -174,7 +174,7 @@ describe('横向冲突卡：其他处理', () => {
     expect(screen.queryByRole('textbox', { name: '想怎么处理这两条？' })).toBeNull()
     expect(within(document.querySelector('.pm-suggestion') as HTMLElement).getByText('A 是你明确说过的，B 是推断的。')).toBeInTheDocument()
     expect(screen.getByText('「mock-db-in-tests」进最近删除，14 天内可恢复。')).toBeInTheDocument()
-    expect(labelsOf(rowOf()!)).toEqual(['按建议处理', '其他处理'])
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '按建议处理'])
     expect(commands()).toEqual([{ cmd: 'draft-proposal', decisionId: 'd-h', request: '两者融合', bases: BASES }])
   })
 
@@ -398,18 +398,19 @@ describe('垂直冲突卡：同一张处理卡', () => {
   const labelsOf = (row: HTMLElement) => [...row.querySelectorAll('button')].map(b => b.textContent)
   const adopted = (command: MemoryCommand): MemoryCommandResult => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', memoryIds: ['v'], snapshotId: 'snap' }) as MemoryCommandResult
 
-  it('没有建议：说明行写还没让模型看过，下面一行「给出建议」「其他处理」，直接处理收进「其他处理」；「给出建议」只发 suggest', async () => {
+  it('没有建议：说明行写还没让模型看过，下面一行「其他处理」「给出建议」，直接处理收进「其他处理」；「给出建议」只发 suggest', async () => {
     const { commands } = setup([card({ noSuggestion: { code: 'not-generated' } })])
     expect(screen.getByText('这条还没有建议')).toBeInTheDocument()
     expect(screen.getByText('还没让模型看过这条记忆和指令文件。')).toBeInTheDocument()
-    expect(labelsOf(rowOf()!)).toEqual(['给出建议', '其他处理'])
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '给出建议'])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '给出建议' })) })
     expect(commands()).toEqual([{ cmd: 'suggest', decisionId: 'd-v' }])
   })
 
-  it('回查过出处：后果之后写回查的是这条记忆的出处', () => {
+  it('回查过出处：建议块里写回查的是这条记忆的出处，后果在卡底', () => {
     setup([card({ suggestion: { ...rewrite, isSourced: true } })])
-    expect(screen.getByText('这条记忆换成下面的改写稿，可以撤销。建议是回查这条记忆的出处后给出的。')).toBeInTheDocument()
+    expect(screen.getByText('建议是回查这条记忆的出处后给出的。').closest('.pm-suggestion')).not.toBeNull()
+    expect(screen.getByText('这条记忆会换成改写稿，可以撤销。').parentElement).toHaveClass('pm-unified-actions')
   })
 
   it('采纳改写没有做完、卡片从视图里走了：结果卡写没有做完，页面顶部不写「都处理完了」', async () => {
@@ -430,8 +431,10 @@ describe('垂直冲突卡：同一张处理卡', () => {
     expect(screen.getByText(REWRITTEN)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '看和原文的对照 ›' }))
     expect(screen.getByRole('region', { name: '原文' })).toHaveTextContent('用 npm。')
-    expect(screen.getByText('这条记忆换成下面的改写稿，可以撤销。')).toBeInTheDocument()
-    expect(labelsOf(rowOf()!)).toEqual(['按建议处理', '其他处理'])
+    // 改写的后果和别的方案一样在卡底按钮左边，建议块里不再写
+    expect(screen.getByText('这条记忆会换成改写稿，可以撤销。').parentElement).toHaveClass('pm-unified-actions')
+    expect(document.querySelector('.pm-suggestion')).not.toHaveTextContent('可以撤销')
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '按建议处理'])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(commands()).toEqual([{ cmd: 'apply-proposal', decisionId: 'd-v', suggestionId: 'sg_r' }])
     expect(await screen.findByText('已改写这条记忆')).toBeInTheDocument()
@@ -444,7 +447,8 @@ describe('垂直冲突卡：同一张处理卡', () => {
   it('删除建议：后果写进最近删除；采纳不加确认，结果「已按基线」「按模型建议处理。」、可撤销', async () => {
     const { commands } = setup([card({ suggestion: del })], { respond: adopted })
     expect(screen.getByText('以文件为准，删除这条').tagName).toBe('STRONG')
-    expect(screen.getByText('这条记忆进最近删除，14 天内可恢复。')).toBeInTheDocument()
+    // 后果写在卡底按钮左边
+    expect(screen.getByText('这条记忆进最近删除，14 天内可恢复。').parentElement).toHaveClass('pm-unified-actions')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(commands()).toEqual([{ cmd: 'apply-proposal', decisionId: 'd-v', suggestionId: 'sg_d' }])
     expect(await screen.findByText('已按基线')).toBeInTheDocument()
@@ -478,7 +482,7 @@ describe('垂直冲突卡：同一张处理卡', () => {
     ['项目记忆，会话在别的项目', { memory: { ...V, workspacePath: '/w/other' }, suggestion: rewrite }],
     ['全局记忆，建议是在别的项目的会话里生成的', { memory: { ...V, scope: 'global', workspacePath: undefined }, suggestion: { ...rewrite, baselineWorkspace: '/w/other' } }],
     ['全局记忆，建议是在没有项目的会话里生成的', { memory: { ...V, scope: 'global', workspacePath: undefined }, suggestion: { ...rewrite, baselineWorkspace: 'global' } }],
-  ] as const)('会话在哪个项目都不影响处理（%s）：照样显示建议、给「按建议处理」「其他处理」', (_label, extra) => {
+  ] as const)('会话在哪个项目都不影响处理（%s）：照样显示建议、给「其他处理」「按建议处理」', (_label, extra) => {
     setup([card(extra as Partial<Vertical>)])
     expect(screen.getByText(REWRITTEN)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
@@ -520,12 +524,12 @@ describe('垂直冲突卡：同一张处理卡', () => {
     expect(directOf()).toEqual(DIRECT)
   })
 
-  it('采纳时建议已失效（服务端回 stale）：不落盘，退化成没有建议并写明原因，下面一行「给出建议」「其他处理」', async () => {
+  it('采纳时建议已失效（服务端回 stale）：不落盘，退化成没有建议并写明原因，下面一行「其他处理」「给出建议」', async () => {
     setup([card({ suggestion: rewrite })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效' }) as MemoryCommandResult })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(await screen.findByText('这条记忆或指令文件刚被改过，建议已失效。可以重新给出建议，或在「其他处理」里直接选处理方式。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '按建议处理' })).toBeNull()
-    expect(labelsOf(rowOf()!)).toEqual(['给出建议', '其他处理'])
+    expect(labelsOf(rowOf()!)).toEqual(['其他处理', '给出建议'])
   })
 
   describe('其他处理', () => {

@@ -1,7 +1,7 @@
 /**
  * 「几个项目另有规定」卡：一条全局记忆在两个以上项目里另有规定，请用户看看它还适不适合当全局默认。只告知：
  * 主按钮「去改这条记忆」去记忆查看的全局列表定位这一行（不发命令），次按钮「保留」直接生效、能撤销。
- * 排法沿用可以整理组的卡：标题、标题下一句、全局记忆卡、项目列表和原话时点、说明、按钮行。
+ * 排法沿用建议关注一档的卡：标题、标题下一句、全局记忆卡、项目列表和原话时点、说明、按钮行。
  */
 import { useState } from 'react'
 import type { DefaultProjectView } from '../../src/gui/contract.ts'
@@ -10,7 +10,8 @@ import { baseName } from '../path.ts'
 import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/Icon.tsx'
-import { Card, keepStaleAs, MemoryOf, titleOf, useCardAction, type CardProps } from './cards.tsx'
+import { Card, keepStaleAs, MemoryOf, TierDismiss, titleOf, useCardAction, type CardProps } from './cards.tsx'
+import { PlanBlock } from './unified.tsx'
 
 /** 项目多时先露几个，其余收起。 */
 const PROJECTS_SHOWN = 3
@@ -33,23 +34,25 @@ export function GlobalDefaultCard({ item, session, now, typeLabel, onDone, onEdi
   })
   const n = formatNumber(item.projects.length)
   return (
-    <Card title={titleOf(item, t, session)}>
-      <p className="pm-pending-hint">{t('pending.globalDefault.lead', { n })}</p>
-      <MemoryOf session={session} memory={item.memory} now={now} typeLabel={typeLabel} collapsible />
-      <Projects projects={item.projects} />
-      <AdviceNote label="note">{t('pending.globalDefault.note')}</AdviceNote>
-      <div className="pm-pending-actions">
-        <Button variant="primary" unavailable={action.unavailable} onClick={() => { onEdit(item.memory.id) }}>{t('pending.globalDefault.edit')}</Button>
-        <Button
+    <Card
+      title={titleOf(item, t, session)}
+      aside={(
+        <TierDismiss
           unavailable={action.unavailable}
           onClick={() => {
             // 视图里的记忆卡都带 digest；类型上可缺，缺了发空串，服务端按版本对不上回 stale
             const base = { updatedAt: item.memory.updatedAt, digest: item.memory.digest ?? '' }
             action.run({ cmd: 'resolve', decisionId: item.decisionId, verdict: 'dismiss', keep: { cardFingerprint: item.cardFingerprint, base } })
           }}
-        >
-          {t('pending.globalDefault.keep')}
-        </Button>
+        />
+      )}
+    >
+      <MemoryOf session={session} memory={item.memory} now={now} typeLabel={typeLabel} collapsible />
+      <Projects projects={item.projects} />
+      <PlanBlock suggestion={t('pending.globalDefault.lead', { n })} />
+      <AdviceNote label="note">{t('pending.globalDefault.note')}</AdviceNote>
+      <div className="pm-pending-actions">
+        <Button variant="primary" unavailable={action.unavailable} onClick={() => { onEdit(item.memory.id) }}>{t('pending.globalDefault.edit')}</Button>
       </div>
       {action.feedback}
     </Card>

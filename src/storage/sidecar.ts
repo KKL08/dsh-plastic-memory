@@ -5,8 +5,8 @@ import type { ZodType } from 'zod'
 import type { BatchKvTable, CasKvTable, CheckedGetKvTable, CheckedListKvTable, ClaimKvTable, KvTable, RefreshableClaim, RefreshableClaimKvTable } from '../kv-table.ts'
 import type { MemoryLogger } from './table.ts'
 import {
-  activityEntrySchema, autoCheckupSettingSchema, checkupRecordSchema, dreamMarksSchema, dreamsRecordSchema, modelSelectionRowSchema, recallStatsSchema,
-  type ActivityEntry, type AutoCheckupSetting, type CheckupRecord, type DreamMarks, type DreamsRecord, type ModelSelectionRow, type RecallStats,
+  activityEntrySchema, autoCheckupSettingSchema, checkupRecordSchema, dreamMarksSchema, dreamsRecordSchema, modelSelectionRowSchema, pendingHoldSchema, recallStatsSchema,
+  type ActivityEntry, type AutoCheckupSetting, type CheckupRecord, type DreamMarks, type DreamsRecord, type ModelSelectionRow, type PendingHold, type RecallStats,
 } from './schema.ts'
 import { SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
 import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeError, errnoCode, isStaleLock, lockOwner } from './state-files.ts'
@@ -34,13 +34,14 @@ const hasEntry = (path: string): Promise<boolean> => lstat(path).then(() => true
  *   .state/dreams/<sha1(范围键)>.json         记忆梦境的开关和运行记录，每个范围一文件（另有 all、usage 两个键）
  *   .state/dream-marks/<sha1(范围键)>.json    记忆梦境的变化基线，每个范围一文件
  *   .state/activity/<sha1(进程 id)>.json      各进程里哪些工作目录有会话在跑，每个进程一文件
+ *   .state/pending-holds/<sha1(身份)>.json    待处理的搁置表（暂不处理的读不出的文件、确认过的密钥误报），每项一文件
  *   .state/recall-stats.json        整张表一个文件 { [id]: RecallStats }
  *
  * 写都是 tmp + rename 原子写，进程内经一条 Promise 链串行，轮到了再拿记忆根写锁（排队期间不占写锁）；读不加锁。
  * 旧 KV 导入另用锁文件跨进程串行，裁决用条目旁的认领文件跨进程互斥（同一条待决项同时只许一次裁决），
  * 体检同样按范围认领（同一个范围同时只体检一次）。认领的快速路径不进写入段：排他创建、发现被占都不拿写锁，只有清残留、刷新、释放各自进写锁。
  * 坏文件跳过并记日志，不抛。快照、账本、扫描缓存、建议忽略表的条目 schema 由接线层注入（storage 不 import governance）；
- * 体检记录表、自动体检设置表、模型选择表的 schema 是存储层自己的（storage/schema.ts），不经注入。
+ * 体检记录表、自动体检设置表、模型选择表、搁置表的 schema 是存储层自己的（storage/schema.ts），不经注入。
  *
  * 导入屏障：snapshots / pending / scan-cache 的每个读写方法先 await 一次旧 KV 导入（legacy-kv-import.ts）。
  * 召回统计不过屏障——导入不碰它，而 FileTable 加载时就要逐条读它，过屏障会把导入拖进 apply。建议忽略表、体检记录表、自动体检设置表、模型选择表是旧 KV 之后才有的，
@@ -59,6 +60,7 @@ const MODEL_SELECTIONS_DIR = 'model-selections'
 const DREAMS_DIR = 'dreams'
 const DREAM_MARKS_DIR = 'dream-marks'
 const ACTIVITY_DIR = 'activity'
+const PENDING_HOLDS_DIR = 'pending-holds'
 
 /** 认领超过这么久没刷新按残留处理（持有进程崩溃后 pid 被复用）。待决项的认领不刷新：一次裁决远用不了这么久；
  *  体检的认领由持有者定时刷新（gui/auto-checkup.ts）。 */
@@ -438,6 +440,7 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
   readonly dreams: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>
   readonly dreamMarks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>
   readonly activity: CasKvTable<ActivityEntry> & CheckedListKvTable<ActivityEntry>
+  readonly pendingHolds: CasKvTable<PendingHold>
 
   private readonly stateDir: string
   private readonly opts: SidecarOptions<S, P, C, I>
@@ -477,6 +480,7 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
     this.dreams = new EntryFileTable(join(this.stateDir, DREAMS_DIR), sha1, dreamsRecordSchema, ungated, { keepsUnreadable: true })
     this.dreamMarks = new EntryFileTable(join(this.stateDir, DREAM_MARKS_DIR), sha1, dreamMarksSchema, ungated)
     this.activity = new EntryFileTable(join(this.stateDir, ACTIVITY_DIR), sha1, activityEntrySchema, ungated)
+    this.pendingHolds = new EntryFileTable(join(this.stateDir, PENDING_HOLDS_DIR), sha1, pendingHoldSchema, ungated)
   }
 
   /** 旧 KV 导入是否已结清（导完且旧行已删）；彻底删除据此拦（续传会把旧快照里的明文放回来）。 */

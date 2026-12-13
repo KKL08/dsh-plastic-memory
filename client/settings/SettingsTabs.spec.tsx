@@ -5,7 +5,7 @@ import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, 
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
-import { gatewayWithViews, memory, NOW, levelCountsOf, renderInShell } from '../test-utils.tsx'
+import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { SettingsPage, settingsPageCss } from './SettingsPage.tsx'
@@ -22,7 +22,7 @@ const health = (): HealthView => ({
   version: GUI_VIEW_VERSION, governanceEnabled: true,
   layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
 })
-const pending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], levelCounts: levelCountsOf([]), typeLabels: {} })
+const pending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} })
 const checkups = (selections?: { checkup: SelectionRead; expansion: SelectionRead }, model: CheckupView['model'] = null): CheckupView => ({
   version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model, scopes: [], ...(selections !== undefined ? { selections } : {}),
 })

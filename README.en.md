@@ -61,7 +61,7 @@ General, Coding and Office scenes are built in, and you can define your own scen
     <td align="center" width="50%"><img src="assets/screenshots/sidebar-memory.png" alt="Memory tab in the right sidebar" width="100%"><br>Right sidebar: memories brought into this chat</td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="assets/screenshots/memory-page.png" alt="To do view on the Memory page" width="100%"><br>Memory page: checkup findings waiting for your call</td>
+    <td align="center" width="50%"><img src="assets/screenshots/memory-page.png" alt="To do view on the Memory page" width="100%"><br>Memory page: checkup findings listed under To do</td>
     <td align="center" width="50%"><img src="assets/screenshots/settings-scenes.png" alt="Scenes and memory types on the settings page" width="100%"><br>Settings: scenes and memory types</td>
   </tr>
 </table>

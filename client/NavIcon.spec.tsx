@@ -1,15 +1,15 @@
-// 左栏图标的圆点：读待处理视图的 dot（服务端已按「读不出的文件不亮点、密钥盖过琥珀」算好），处理完视图更新就撤掉。
+// 左栏图标的圆点：读待处理视图的 dot（服务端已按「建议关注不亮点、密钥盖过琥珀」算好），处理完视图更新就撤掉。
 import { describe, expect, it } from 'vitest'
 import { act, render } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type PendingItem, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
 import { createFakeGateway } from './gateway.fake.ts'
 import { GatewayProvider } from './gateway.ts'
 import { NavIcon } from './NavIcon.tsx'
-import { memory, levelCountsOf } from './test-utils.tsx'
+import { memory } from './test-utils.tsx'
 
 const promote = { kind: 'promote-candidate', level: 'your-call', decisionId: 'd1', firstSeenAt: 1, memory: memory() } as const
 const pending = (dot: PendingView['dot'], items: PendingView['items'] = dot === 'none' ? [] : [promote]): PendingView =>
-  ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot, items, levelCounts: levelCountsOf(items), typeLabels: {} })
+  ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot, items, typeLabels: {} })
 
 function setup(view: PendingView | undefined, session: 'ready' | 'none' = 'ready') {
   const gateway = createFakeGateway({
@@ -47,9 +47,9 @@ describe('左栏图标圆点', () => {
     expect(container.querySelector('[data-pm-nav-mark="dot"]')).toBeNull()
   })
 
-  it('只有读不出的文件（dot = none）、视图没就绪、没有会话：都不亮点，也不挖洞', () => {
-    const unreadable = { kind: 'unreadable-file', level: 'must-fix', layer: { kind: 'global' }, filePath: '/m/x.md', relativePath: 'x.md', error: 'bad' } as const
-    for (const { container, marker, unmount } of [setup(pending('none', [unreadable])), setup(undefined), setup(pending('amber'), 'none')]) {
+  it('只有建议关注（dot = none）、视图没就绪、没有会话：都不亮点，也不挖洞', () => {
+    const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'stale', memories: [memory()] }
+    for (const { container, marker, unmount } of [setup(pending('none', [advice])), setup(undefined), setup(pending('amber'), 'none')]) {
       expect(marker()).toBeNull()
       expect(container.querySelector('mask')).toBeNull()
       unmount()

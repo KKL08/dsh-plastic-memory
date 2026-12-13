@@ -37,6 +37,7 @@ import type { ContextHost, HostSession } from './host-session.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../gui/contract.ts'
 import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
+import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
@@ -64,6 +65,8 @@ export interface ScanToolDeps {
   cache: CasKvTable<ScanCacheEntry>
   /** 建议忽略表：被用户忽略的建议不列为发现、不扣分（与记忆页同口径）。缺省按没有忽略算。 */
   ignores?: Pick<AdviceIgnoreStore, 'list'>
+  /** 搁置表：用户确认过误报的密钥不列为发现、不扣分（与记忆页同口径）。缺省按没有记录算。 */
+  holds?: Pick<PendingHoldStore, 'list'>
   /** 体检记录表：一次体检全部写完后给覆盖到的范围写完成记录（提交点）。缺省不写。 */
   checkups?: Pick<CheckupRecordStore, 'list' | 'complete' | 'recordContinue'>
   /** 按作用域取指令文件（AGENTS.md / CLAUDE.md）：垂直冲突对照它，项目记忆对它所在项目的，全局记忆对全局层。一次扫描内每个作用域只读一次。 */
@@ -1477,8 +1480,9 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
   const ledger = ledgers.get(scopeKey(target))!
   const notes = notesOf(target)
 
-  // 用户忽略的建议不列为发现（语义缓存仍存完整结果：取消忽略后不用重扫就能回来）
-  const { kept: findings, ignored } = applyIgnores(ledger.findings, data.ignores, data.copiesOf)
+  // 用户确认过误报的密钥、忽略的建议不列为发现（语义缓存仍存完整结果：取消忽略后不用重扫就能回来）
+  const { byId: targetById } = viewOf(target)
+  const { kept: findings, ignored } = applyIgnores(dropMisreportedSecrets(ledger.findings, data.holds, id => targetById.get(id)), data.ignores, data.copiesOf)
   const problemIds = new Set(findings.flatMap(f => f.memoryIds))
   const byType: Record<string, number> = {}
   for (const f of findings) byType[f.type] = (byType[f.type] ?? 0) + 1
@@ -1501,6 +1505,11 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     : wsPath === currentWs ? '本项目可见记忆'
     : `workspace ${wsPath} 可见记忆`
   const semanticCachedAt = (await deps.cache.get(scopeCacheKey(target)))?.scannedAt ?? null
+  // 项目没有自己的记忆、也没有发现（全局记忆的问题照常报）：说没有可体检的内容，不说「发现 0 个问题」
+  const owner = wsPath === currentWs ? '本项目' : `workspace ${wsPath}`
+  const message = !hasOwnMemories(target) && findings.length === 0
+    ? `${owner}没有可体检的内容（还没有自己的记忆，或记忆都在最近删除里）${noteSuffix}。`
+    : `扫描${scopeLabel} ${stats.scanned} 条，${issuesText(stats.issues, results.get(scopeKey(target))?.coverage)}${ledger.created > 0 ? `，新增 ${ledger.created} 个待处理发现` : ''}${promoteCandidates.items.length > 0 ? `，${allCandidates.length} 条建议提升全局` : ''}${noteSuffix}。清理需用户确认后执行：删除用 memory_forget，冲突裁决用 memory_confirm，提升全局用 memory_promote。`
   signal?.throwIfAborted()
   return {
     kind: 'single',
@@ -1512,7 +1521,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     semanticCachedAt,
     notes,
     directoryNotes: uniqueNotes([...listingNotes(listing, { includeEmpty: false }), ...data.directoryNotes]),
-    message: `扫描${scopeLabel} ${stats.scanned} 条，${issuesText(stats.issues, results.get(scopeKey(target))?.coverage)}${ledger.created > 0 ? `，新增 ${ledger.created} 个待处理发现` : ''}${promoteCandidates.items.length > 0 ? `，${allCandidates.length} 条建议提升全局` : ''}${noteSuffix}。清理需用户确认后执行：删除用 memory_forget，冲突裁决用 memory_confirm，提升全局用 memory_promote。`,
+    message,
     ...(results.size > 0 ? { rounds: [...results.values()] } : {}),
     ...extras(semanticBatches),
   }

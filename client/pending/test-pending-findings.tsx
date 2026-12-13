@@ -41,6 +41,8 @@ const conflictRow = () => {
   if (within(conflictCard()).queryByRole('group', { name: '直接处理' }) === null) openOther(conflictCard())
   return within(conflictCard()).getByRole('group', { name: '直接处理' })
 }
+/** 卡上建议块的各段（「建议：」「理由：」）。 */
+const planOf = (card: HTMLElement) => [...card.querySelectorAll('.pm-suggestion .pm-plan-sec')].map(sec => sec.textContent)
 const labelsOf = (row: HTMLElement) => [...row.querySelectorAll('button')].map(b => b.textContent)
 /** 所有裁决值对应的按钮名：表外的组合不出按钮。 */
 const VERDICT_LABELS = ['保留 A', '保留 B', '都保留，不算冲突', '记成例外', '新的替换旧的']
@@ -49,25 +51,25 @@ const GLOBAL_B = { ...B, scope: 'global' as const, workspacePath: undefined }
 const crossPair = { ...horizontal, right: GLOBAL_B } as PendingItem
 
 describe('处理视图：四种新发现的分组', () => {
-  it('依据已变、跨项目重复在「等你决定」（排在冲突后面）；漏记的变化、例外提示在「可以整理」', () => {
+  it('依据已变、跨项目重复在「需处理」（排在冲突后面）；漏记的变化、例外提示在「建议关注」', () => {
     setup([horizontal, premise, cross, missed, exception])
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['等你决定 3', '可以整理 2'])
-    expect(within(screen.getByRole('region', { name: '等你决定 3' })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['需处理 3', '建议关注 2'])
+    expect(within(screen.getByRole('region', { name: '需处理 3' })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
       horizontal.summary, '决定的依据改过了', '几个项目各记了同一件事',
     ])
-    expect(within(screen.getByRole('region', { name: /^可以整理/ })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
+    expect(within(screen.getByRole('region', { name: /^建议关注/ })).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
       '漏记了一次变化', '一条是另一条的例外',
     ])
-    // 等你决定的两种带琥珀圆点，可以整理的两种不带标记
+    // 需处理的两种带琥珀圆点，建议关注的两种带空心圈（各自那一档的图标）
     expect(cardOf('决定的依据改过了').querySelector('.pm-pending-head .pm-marker--pending')).not.toBeNull()
     expect(cardOf('几个项目各记了同一件事').querySelector('.pm-pending-head .pm-marker--pending')).not.toBeNull()
-    expect(cardOf('漏记了一次变化').querySelector('.pm-marker')).toBeNull()
-    expect(cardOf('一条是另一条的例外').querySelector('.pm-marker')).toBeNull()
+    expect(cardOf('漏记了一次变化').querySelector('.pm-pending-head .pm-marker--notice')).not.toBeNull()
+    expect(cardOf('一条是另一条的例外').querySelector('.pm-pending-head .pm-marker--notice')).not.toBeNull()
   })
 })
 
 describe('漏记的变化', () => {
-  it('两条并排（A / B），建议留作当前的那条栏头带标注；建议块写用哪条替换哪条和后果，理由是摘要；卡底「按建议处理」「其他处理」，「直接处理」是「都保留，不算冲突」和改留另一条；右上角是「不再提醒」', () => {
+  it('两条并排（A / B），建议留作当前的那条栏头带标注；建议块写用哪条替换哪条，理由是摘要，后果在卡底按钮左边；卡底「其他处理」「按建议处理」，「直接处理」是「都保留，不算冲突」和改留另一条；右上角是「不再提醒」', () => {
     setup([missed])
     const card = cardOf('漏记了一次变化')
     expect(within(card).getByText('服务监听 8100。')).toBeInTheDocument()
@@ -76,10 +78,11 @@ describe('漏记的变化', () => {
     expect(current.closest('section')).toBe(within(card).getByRole('region', { name: '记忆 B' }))
     expect(within(card).getAllByText('建议留作当前')).toHaveLength(1)
     expect([...card.querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)).toEqual([
-      '建议：用「port-8200」替换「port-8100」。「port-8100」进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作「port-8200」的历史版本。', '理由：端口从 8100 改成了 8200。',
+      '建议：用「port-8200」替换「port-8100」。', '理由：端口从 8100 改成了 8200。',
     ])
+    expect(card.querySelector('.pm-unified-actions > .pm-unified-consequence')?.textContent).toBe('「port-8100」进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作「port-8200」的历史版本。')
     expect(actionsOf(card)).toEqual([])
-    expect(rowLabels(card)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(card)).toEqual(['其他处理', '按建议处理'])
     expect(within(card).getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
     openOther(card)
     expect(directLabels()).toEqual(['都保留，不算冲突', '改留「port-8100」作当前'])
@@ -155,7 +158,7 @@ describe('例外提示', () => {
     const card = cardOf('一条是另一条的例外')
     expect(within(card).getByText('一律用 pnpm。')).toBeInTheDocument()
     expect(within(card).getByText('scripts/ 下的老脚本用 npm。')).toBeInTheDocument()
-    expect(within(card).getByText('老脚本目录另用 npm。两条都对：在更窄的范围里按它来，其余照通用的那条。看过了就点右上角不再提醒。')).toBeInTheDocument()
+    expect(planOf(card)).toEqual(['建议：两条都对：在更窄的范围里按它来，其余照通用的那条。看过了就点右上角不再提醒。', '理由：老脚本目录另用 npm。'])
     expect(actionsOf(card)).toEqual([])
     for (const label of VERDICT_LABELS) expect(within(card).queryByRole('button', { name: label })).toBeNull()
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: '不再提醒' })) })
@@ -168,7 +171,7 @@ describe('例外提示', () => {
     const card = cardOf('这条记忆是指令文件的例外')
     expect(within(card).getByText('指令文件：AGENTS.md：发布走 CI')).toBeInTheDocument()
     expect(within(card).getByText('scripts/ 下的老脚本用 npm。')).toBeInTheDocument()
-    expect(within(card).getByText('这个项目的发布另有流程。两边都对：在这条记忆管的范围里按它来，其余照指令文件。看过了就点右上角不再提醒。')).toBeInTheDocument()
+    expect(planOf(card)).toEqual(['建议：两边都对：在这条记忆管的范围里按它来，其余照指令文件。看过了就点右上角不再提醒。', '理由：这个项目的发布另有流程。'])
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: '不再提醒' })) })
     expect(await screen.findByText('这条记忆和指令文件都不变时不再提醒。')).toBeInTheDocument()
   })
@@ -205,7 +208,7 @@ describe('跨项目重复', () => {
   const promoted = (command: MemoryCommand): MemoryCommandResult =>
     (command.cmd === 'promote-memory' ? { ok: true, cmd: 'promote-memory', decisionId: 'pd_promote', memoryIds: [command.memoryId] } : { ok: true, cmd: command.cmd }) as MemoryCommandResult
 
-  it('各项目里的那几条都标出项目名，建议提升的那条栏头带标注；卡底「按建议处理」「其他处理」，「直接处理」是「留在各自项目」和提升另一条', () => {
+  it('各项目里的那几条都标出项目名，建议提升的那条栏头带标注；卡底「其他处理」「按建议处理」，「直接处理」是提升另一条（留在各自项目是右上角的「暂不处理」）', () => {
     setup([cross])
     const card = cardOf('几个项目各记了同一件事')
     const app = within(card).getByRole('region', { name: '记忆 A' })
@@ -215,9 +218,9 @@ describe('跨项目重复', () => {
     expect(within(blog).getByText('blog')).toBeInTheDocument()
     expect(within(blog).getByText('建议提升这条')).toBeInTheDocument()
     expect(within(card).getAllByText('建议提升这条')).toHaveLength(1)
-    expect(rowLabels(card)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(card)).toEqual(['其他处理', '按建议处理'])
     openOther(card)
-    expect(directLabels()).toEqual(['留在各自项目', '提升 app 里的这条'])
+    expect(directLabels()).toEqual(['提升 app 里的这条'])
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     for (const label of VERDICT_LABELS) expect(within(card).queryByRole('button', { name: label })).toBeNull()
   })
@@ -251,12 +254,12 @@ describe('跨项目重复', () => {
     // 没有建议提升的那条：没有「按建议处理」
     expect(rowLabels(card)).toEqual(['其他处理'])
     openOther(card)
-    expect(directLabels()).toEqual(['留在各自项目', '提升 app 里的这条'])
+    expect(directLabels()).toEqual(['提升 app 里的这条'])
   })
 
-  it('「留在各自项目」发 resolve dismiss；结果带撤销', async () => {
+  it('右上角「暂不处理」发 resolve dismiss；结果带撤销', async () => {
     const { commands } = setup([cross])
-    pickDirect('留在各自项目')
+    await act(async () => { fireEvent.click(within(cardOf('几个项目各记了同一件事')).getByRole('button', { name: '暂不处理' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-x', verdict: 'dismiss' }])
     expect(await screen.findByText('这几条都不变时不再提醒。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
@@ -272,7 +275,7 @@ describe('四种发现的说明句', () => {
       { ...cross, summary: 'Two projects keep the same rule.' },
     ])
     expect(screen.getByText('端口从 8100 改成了 8200。')).toBeInTheDocument()
-    expect(screen.getByText('老脚本目录另用 npm！两条都对：在更窄的范围里按它来，其余照通用的那条。看过了就点右上角不再提醒。')).toBeInTheDocument()
+    expect(planOf(cardOf('一条是另一条的例外'))[1]).toBe('理由：老脚本目录另用 npm！')
     expect(screen.getByText('「暂停归档」的依据改过了？')).toBeInTheDocument()
     // 跨项目重复的理由是固定一句，不再拼摘要
     expect(screen.queryByText(/Two projects keep the same rule/)).toBeNull()
@@ -465,7 +468,7 @@ describe('同一条目换了种类', () => {
     expect(screen.queryByRole('heading', { level: 3, name: horizontal.summary })).toBeNull()
 
     act(() => { gateway.setView('pending', view(conflict)) })
-    expect(rowLabels(conflictCard())).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(conflictCard())).toEqual(['其他处理', '按建议处理'])
     expect(screen.queryByRole('textbox', { name: '想怎么处理这两条？' })).toBeNull()
     expect(screen.queryByDisplayValue('写了一半的要求')).toBeNull()
   })
@@ -474,7 +477,7 @@ describe('同一条目换了种类', () => {
 describe('用新的替换旧的：说法对含密钥的旧条目也成立', () => {
   const DAY = 86_400_000
   const held: Item<'important-pending'> = {
-    kind: 'important-pending', level: 'must-fix', decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW,
+    kind: 'important-pending', level: 'your-call', decisionId: 'd-i', firstSeenAt: 1, summary: '端口从 8100 改成了 8200', left: OLD, right: NEW,
     scopes: [{ kind: 'workspace', workspacePath: '/w/app' }], fromKind: 'conflict', cause: 'important', verdicts: ['adopt', 'as-versions'],
     proposal: { change: 'state-change', newerId: 'new', reason: '后一条是改端口之后记的', excerpts: [] },
   }
@@ -603,10 +606,11 @@ describe('用新的替换旧的：说法对含密钥的旧条目也成立', () =
     expect(screen.queryByText(/天内可在「最近删除」恢复/)).toBeNull()
   })
 
-  it('漏记的变化没有建议时：建议块写另一条进最近删除、能撤销，没有密钥或像密钥的内容时才留作历史版本；选哪条的面板说明同样是条件句', () => {
+  it('漏记的变化没有建议时：卡底后果写另一条进最近删除、能撤销，没有密钥或像密钥的内容时才留作历史版本；选哪条的面板说明同样是条件句', () => {
     setup([{ ...missed, current: undefined } as PendingItem])
     const card = screen.getByRole('heading', { level: 3, name: '漏记了一次变化' }).closest('article') as HTMLElement
-    expect(card.querySelector('.pm-plan-sec')?.textContent).toBe('建议：选出哪条是现在的状态，另一条进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作现在那条的历史版本。')
+    expect(card.querySelector('.pm-plan-sec')?.textContent).toBe('建议：选出哪条是现在的状态。')
+    expect(card.querySelector('.pm-unified-actions > .pm-unified-consequence')?.textContent).toBe('另一条进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作现在那条的历史版本。')
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     expect(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByText('旧的那条进「最近删除」，不再带入对话，可以撤销。它里面没有密钥或像密钥的内容时，会留作新的那条的历史版本。')).toBeInTheDocument()
   })
@@ -618,8 +622,10 @@ describe('用新的替换旧的：说法对含密钥的旧条目也成立', () =
     }
     expect(zh['pending.versions.hint']).toContain('没有密钥或像密钥的内容时')
     expect(en['pending.versions.hint']).toBe('The old one moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of the new one.')
-    expect(en['pending.unified.missed.plan']).toBe('Replace “{old}” with “{current}”. “{old}” moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of “{current}”.')
+    expect(en['pending.unified.missed.plan']).toBe('Replace “{old}” with “{current}”.')
+    expect(en['pending.unified.missed.planAfter']).toBe('“{old}” moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of “{current}”.')
     expect(en['deleted.cause.versions']).toBe('Deleted when replaced by “{name}”')
-    expect(en['pending.unified.missed.noPlan']).toBe('Pick the one that reflects things now. The other moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of the current one.')
+    expect(en['pending.unified.missed.noPlan']).toBe('Pick the one that reflects things now.')
+    expect(en['pending.unified.missed.noPlanAfter']).toBe('The other moves to Recently deleted and is no longer brought into conversations. You can undo this. If it has no secrets or anything that looks like one, it is kept as an earlier version of the current one.')
   })
 })

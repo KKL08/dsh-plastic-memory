@@ -33,7 +33,7 @@ const PLAN: NonNullable<Held['proposal']> = {
   excerpts: [{ speaker: 'user', text: '端口改成 8200 了', at: new Date(2026, 9, 15, 23, 30).getTime(), sessionIndex: 0 }, { speaker: 'tool', text: 'listening on 8200', sessionIndex: 0 }],
 }
 const heldBase = {
-  kind: 'important-pending' as const, level: 'must-fix' as const, firstSeenAt: 1, summary: '端口从 8100 改成了 8200',
+  kind: 'important-pending' as const, level: 'your-call' as const, firstSeenAt: 1, summary: '端口从 8100 改成了 8200',
   left: OLD, right: NEW, scopes: [{ kind: 'workspace' as const, workspacePath: '/w/app' }],
 }
 const heldConflict: Held = { ...heldBase, decisionId: 'd-i', fromKind: 'conflict', cause: 'important', verdicts: ['adopt', ...CONFLICT_VERDICTS], proposal: PLAN }
@@ -70,7 +70,7 @@ describe('横向冲突卡：按状态排卡面', () => {
   it('能生成、有建议：「按建议处理」（主）加「其他处理」，没有直接处理按钮', () => {
     setup([card({ suggestion: keepA })], MODEL)
     const el = itemOf(horizontal.summary)
-    expect(rowLabels(el)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
     expect(within(el).getByRole('button', { name: '按建议处理' })).toHaveClass('pm-btn--primary')
   })
 
@@ -79,13 +79,13 @@ describe('横向冲突卡：按状态排卡面', () => {
     const el = itemOf(horizontal.summary)
     expect(within(el).getByText('还没让模型看过这两条。')).toBeInTheDocument()
     expect(within(el).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
-    expect(rowLabels(el)).toEqual(['给出建议', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '给出建议'])
     expect([...el.querySelectorAll('.pm-btn--primary')].map(b => b.textContent)).toEqual(['给出建议'])
   })
 
   it('不能生成（会话拿不到模型）：有建议时「按建议处理」照常在，「其他处理」只展开直接处理（不含建议本身那项）；同一范围没有记成例外，不给「给出建议」', () => {
     setupModelGone([card({ suggestion: keepA }), { ...card({ noSuggestion: { code: 'not-generated' } }), decisionId: 'd-h2', summary: '另一对' } as PendingItem])
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
     expect(directOnly(itemOf(horizontal.summary))).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突'])
     const other = itemOf('另一对')
     expect(rowLabels(other)).toEqual(['其他处理'])
@@ -159,7 +159,7 @@ describe('横向冲突卡：按状态排卡面', () => {
     fireEvent.click(screen.getByRole('button', { name: '两者融合' }))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '交给模型整理' })) })
     expect(screen.queryByRole('textbox', { name: '想怎么处理这两条？' })).toBeNull()
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
     expect(directOnly(itemOf(horizontal.summary))).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突'])
   })
 
@@ -189,7 +189,7 @@ describe('「重要、等你定」：按状态排卡面', () => {
   it('能生成、有方案：「按建议处理」（主）加「其他处理」；没有「其他处理」、直接裁决和单独的「忽略这条发现」', () => {
     setup([heldConflict], MODEL)
     const el = itemOf(heldConflict.summary)
-    expect(rowLabels(el)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
     expect(within(el).getByRole('button', { name: '按建议处理' })).toHaveClass('pm-btn--primary')
     expect(within(el).queryByRole('button', { name: '忽略这条发现' })).toBeNull()
   })
@@ -208,9 +208,9 @@ describe('「重要、等你定」：按状态排卡面', () => {
     setupModelGone([heldConflict, { ...heldMissed, summary: '漏记的一对' }, { ...lockedConflict, summary: '跨层没给例外', right: { ...NEW, scope: 'global', workspacePath: undefined }, verdicts: ['keep-left', 'not-conflict', 'dismiss'] }])
     const conflict = itemOf(heldConflict.summary)
     expect(within(conflict).getByText('拿不到当前会话的模型。')).toBeInTheDocument()
-    expect(rowLabels(conflict)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(conflict)).toEqual(['其他处理', '按建议处理'])
     expect(directOnly(conflict)).toEqual(DIRECT)
-    expect(rowLabels(itemOf('漏记的一对'))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(itemOf('漏记的一对'))).toEqual(['其他处理', '按建议处理'])
     expect(directOnly(itemOf('漏记的一对'))).toEqual(['新的替换旧的', '都保留，不算冲突'])
     expect(rowLabels(itemOf('跨层没给例外'))).toEqual(['其他处理'])
     expect(directOnly(itemOf('跨层没给例外'))).toEqual(['保留 A', '都保留，不算冲突'])
@@ -231,14 +231,13 @@ describe('「重要、等你定」：按状态排卡面', () => {
     expect(directOnly(el)).toEqual(DIRECT)
   })
 
-  it('成员读不到：只有文字次操作「忽略这条发现」，原位确认后发 dismiss', async () => {
+  it('成员读不到：卡底没有按钮，只有右上角的「暂不处理」，点了直接发 dismiss', async () => {
     const { commands } = setup([{ ...heldConflict, left: null, isMemberUnlocated: true, verdicts: ['dismiss'] }], MODEL)
     const el = itemOf(heldConflict.summary)
-    expect(rowLabels(el)).toEqual(['忽略这条发现'])
-    expect(within(el).getByRole('button', { name: '忽略这条发现' })).toHaveClass('pm-btn--ghost')
-    fireEvent.click(within(el).getByRole('button', { name: '忽略这条发现' }))
-    expect(commands()).toEqual([])
-    await act(async () => { fireEvent.click(within(document.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '忽略' })) })
+    expect(rowLabels(el)).toEqual([])
+    const cross = within(el).getByRole('button', { name: '暂不处理' })
+    expect(cross).toHaveClass('pm-dismiss')
+    await act(async () => { fireEvent.click(cross) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-i', verdict: 'dismiss' }])
   })
 
@@ -301,7 +300,7 @@ describe('「重要、等你定」：按状态排卡面', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '交给模型整理' })) })
     const el = itemOf(heldConflict.summary)
     expect(within(el).getByText('拿不到当前会话的模型。')).toBeInTheDocument()
-    expect(rowLabels(el)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
     expect(directOnly(el)).toEqual(DIRECT)
   })
 
@@ -461,11 +460,11 @@ function itemFor(kind: Kind, state: State): PendingItem {
 
 /** 每格卡底按钮行的按钮（按顺序）。 */
 const EXPECTED: Record<Kind, Record<State, readonly string[]>> = {
-  'horizontal-same': { 1: [], 2: ['按建议处理', '其他处理'], 3: ['按建议处理', '其他处理'], 4: ['给出建议', '其他处理'], 5: [] },
-  'horizontal-cross': { 1: [], 2: ['按建议处理', '其他处理'], 3: ['按建议处理', '其他处理'], 4: ['给出建议', '其他处理'], 5: [] },
-  'held-conflict': { 1: ['忽略这条发现'], 2: ['按建议处理', '其他处理'], 3: ['按建议处理', '其他处理'], 4: ['其他处理'], 5: [] },
-  'held-missed': { 1: ['忽略这条发现'], 2: ['按建议处理', '其他处理'], 3: ['按建议处理', '其他处理'], 4: ['其他处理'], 5: [] },
-  'vertical': { 1: [], 2: ['按建议处理', '其他处理'], 3: ['按建议处理', '其他处理'], 4: ['给出建议', '其他处理'], 5: [] },
+  'horizontal-same': { 1: [], 2: ['其他处理', '按建议处理'], 3: ['其他处理', '按建议处理'], 4: ['其他处理', '给出建议'], 5: [] },
+  'horizontal-cross': { 1: [], 2: ['其他处理', '按建议处理'], 3: ['其他处理', '按建议处理'], 4: ['其他处理', '给出建议'], 5: [] },
+  'held-conflict': { 1: [], 2: ['其他处理', '按建议处理'], 3: ['其他处理', '按建议处理'], 4: ['其他处理'], 5: [] },
+  'held-missed': { 1: [], 2: ['其他处理', '按建议处理'], 3: ['其他处理', '按建议处理'], 4: ['其他处理'], 5: [] },
+  'vertical': { 1: [], 2: ['其他处理', '按建议处理'], 3: ['其他处理', '按建议处理'], 4: ['其他处理', '给出建议'], 5: [] },
 }
 /** 不能生成（状态 2）时「其他处理」展开的直接处理：不再列建议本身那一项（建议是保留 A）。 */
 const DIRECT_WHEN_BLOCKED: Record<Kind, readonly string[]> = {
@@ -492,10 +491,12 @@ describe('五种卡 × 五种状态的按钮和说明', () => {
     const el = itemOf(SUMMARY[kind])
     const expected = EXPECTED[kind][state]
     expect(rowLabels(el)).toEqual(expected)
-    // 主按钮排在最前：有可采纳的内容时是「按建议处理」，冲突卡没有内容但能生成时是「给出建议」；成员读不到时一律不能点
+    // 主按钮排在最右：有可采纳的内容时是「按建议处理」，冲突卡没有内容但能生成时是「给出建议」；成员读不到时一律不能点
     const primary = [...el.querySelectorAll('.pm-unified-actions > .pm-btn--primary')].map(b => b.textContent)
-    expect(primary).toEqual(state === 2 || state === 3 || (state === 4 && expected[0] === '给出建议') ? [expected[0]] : [])
+    expect(primary).toEqual(state === 2 || state === 3 || (state === 4 && expected.at(-1) === '给出建议') ? [expected.at(-1)] : [])
     if (state === 1 && kind !== 'held-conflict' && kind !== 'held-missed') expectReasonOnly(el, kind === 'vertical' ? GONE_HINT : UNREAD_HINT)
+    // 「重要、等你定」成员读不到时卡底没有按钮，右上角的「暂不处理」照旧能点
+    if (state === 1 && (kind === 'held-conflict' || kind === 'held-missed')) expect(within(el).getByRole('button', { name: '暂不处理' })).not.toHaveAttribute('aria-disabled')
     // 不能生成时一律写原因；其余状态不写拿不到模型
     if (state === 2) expect(within(el).getByText(UNAVAILABLE)).toBeInTheDocument()
     else expect(within(el).queryByText(UNAVAILABLE)).toBeNull()
@@ -550,15 +551,15 @@ describe('生成互斥', () => {
     expect(commands().map(c => c.cmd)).toEqual(['draft-proposal'])
     fireEvent.click(screen.getByRole('button', { name: '停止' }))
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['给出建议', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '给出建议'])
   })
 })
 
 describe('不能生成的原因', () => {
   it.each([
-    ['横向、有建议', card({ left: { ...A, digest: undefined }, suggestion: keepA }), horizontal.summary, ['按建议处理', '其他处理'], ['保留 B', '新的替换旧的', '都保留，不算冲突']],
+    ['横向、有建议', card({ left: { ...A, digest: undefined }, suggestion: keepA }), horizontal.summary, ['其他处理', '按建议处理'], ['保留 B', '新的替换旧的', '都保留，不算冲突']],
     ['横向、没有建议', card({ left: { ...A, digest: undefined }, noSuggestion: { code: 'not-generated' } }), horizontal.summary, ['其他处理'], DIRECT],
-    ['重要、等你定', { ...heldConflict, left: { ...OLD, digest: undefined } }, heldConflict.summary, ['按建议处理', '其他处理'], DIRECT],
+    ['重要、等你定', { ...heldConflict, left: { ...OLD, digest: undefined } }, heldConflict.summary, ['其他处理', '按建议处理'], DIRECT],
     ['垂直', verticalCard({ memory: { ...V, digest: undefined }, noSuggestion: { code: 'not-generated' } }), '包管理器和基线矛盾', ['其他处理'], VDIRECT],
   ] as const)('卡上没有版本（%s）：写一句原因，「其他处理」只展开直接处理', (_label, item, summary, row, direct) => {
     setup([item as PendingItem], MODEL)
@@ -617,7 +618,7 @@ describe('垂直冲突卡并入统一排法', () => {
     const el = itemOf('包管理器和基线矛盾')
     expect(screen.queryByRole('textbox', { name: '想怎么处理这条？' })).toBeNull()
     expect(within(el).getByText(UNAVAILABLE)).toBeInTheDocument()
-    expect(rowLabels(el)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
     expect(directOnly(el)).toEqual(VDIRECT)
   })
 })
@@ -704,9 +705,9 @@ describe('生成建议的状态不卡住', () => {
     fireEvent.click(screen.getByRole('button', { name: '给出建议' }))
     act(() => { gateway.setView('pending', view(card({ suggestion: keepA }))) })
     expect(within(itemOf(horizontal.summary)).queryByText('正在生成建议……')).toBeNull()
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
     await act(async () => { finish({ ok: true, cmd: 'suggest' }) })
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
   })
 
   it('生成中成员变成读不到（建议块卸载）：生成中复位，卡面照成员读不到的样子只写原因', () => {
@@ -835,7 +836,7 @@ describe('「重要、等你定」视图刷新不整块重挂', () => {
     const el = itemOf(heldConflict.summary)
     expect(within(el).getByText('换了一份理由')).toBeInTheDocument()
     expect(within(el).getByText(UNAVAILABLE)).toBeInTheDocument()
-    expect(rowLabels(el)).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
     expect(directOnly(el)).toEqual(DIRECT)
   })
 
@@ -868,7 +869,7 @@ describe('能否交给模型由能变不能时关掉输入区', () => {
     act(() => { gateway.setView('pending', view(card({ left: null, isMemberUnlocated: true, suggestion: keepA }))) })
     act(() => { gateway.setView('pending', view(card({ suggestion: keepA }))) })
     expect(screen.queryByRole('textbox', TEXTBOX)).toBeNull()
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
   })
 
   it('让出的位置不挡别的卡：另一张卡点「其他处理」直接打开，不问要不要放弃', () => {
@@ -890,7 +891,7 @@ describe('建议失效提示', () => {
     setup([card({ suggestion: keepA })], { ...MODEL, respond: stale })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(screen.getByText('这两条刚被改过，建议已失效。可以重新给出建议，或在「其他处理」里直接选处理方式。')).toBeInTheDocument()
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['给出建议', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '给出建议'])
   })
 
   it('垂直能交给模型：同样的说法', async () => {
@@ -1032,6 +1033,17 @@ describe('生成建议期间整张卡不发命令', () => {
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-left' }])
   })
 
+  it.each([
+    ['横向', () => generating(notGenerated()), horizontal.summary],
+    ['垂直', () => generating(verticalCard({ noSuggestion: { code: 'not-generated' } })), VSUMMARY],
+  ] as const)('%s：后台生成中，右上角的叉不可点，点了不发命令', async (_label, item, summary) => {
+    const { commands } = setup([item()], MODEL)
+    const cross = itemOf(summary).querySelector('.pm-conflict-aside .pm-dismiss') as HTMLElement
+    expect(cross).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => { fireEvent.click(cross) })
+    expect(commands()).toEqual([])
+  })
+
   it('采纳收到 stale → 后台开始生成：只写正在生成，没有「给出建议」，不多发 suggest', async () => {
     const respond = (c: MemoryCommand) => ({ ok: false, cmd: c.cmd, code: 'stale', detail: '建议已失效', memoryIds: ['a', 'b'] }) as MemoryCommandResult
     const { gateway, commands } = setup([card({ suggestion: keepA })], { ...MODEL, respond })
@@ -1088,7 +1100,7 @@ describe('「其他处理」展开区按 Esc 收起', () => {
     await waitFor(() => { expect(within(itemOf(horizontal.summary)).getByRole('button', { name: '其他处理' })).toHaveFocus() })
     await act(async () => { finish({ ok: true, cmd: 'draft-proposal', proposal: keepAProposal, model: 'deepseek-v4-flash' } as unknown as MemoryCommandResult) })
     expect(itemOf(horizontal.summary).querySelector('.pm-edit')).toBeNull()
-    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
   })
 
   it('点了「应用」、命令在途时按 Esc 不收起（同「取消」不可用）', async () => {
@@ -1117,7 +1129,7 @@ describe('「其他处理」展开区按 Esc 收起', () => {
     expect(panel).not.toBeNull()
     esc(panel.querySelector('textarea') ?? panel.querySelector('button')!)
     expect(cardOf().querySelector('.pm-edit')).toBeNull()
-    expect(rowLabels(cardOf())).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(cardOf())).toEqual(['其他处理', '按建议处理'])
     expect(commands().filter(c => c.cmd === 'edit-memory' || c.cmd === 'merge-memories')).toEqual([])
   })
 

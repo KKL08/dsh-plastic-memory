@@ -20,6 +20,8 @@ export const SAMPLE_COMMANDS: { [K in MemoryCommand['cmd']]: Extract<MemoryComma
   'restore': { cmd: 'restore', memoryId: 'm1', layer: ws },
   'hard-delete': { cmd: 'hard-delete', memoryId: 'm1', layer: ws },
   'confirm': { cmd: 'confirm', memoryId: 'm1', layer: ws },
+  'hold-unreadable': { cmd: 'hold-unreadable', layer: ws, filePath: '/m/app/broken.md', error: 'YAMLException' },
+  'misreport-secret': { cmd: 'misreport-secret', memoryId: 'm1', layer: ws, base },
   'edit-memory': { cmd: 'edit-memory', memoryId: 'm1', layer: ws, base, content: '正文', name: 'n', summary: 's', tags: [] },
   'merge-memories': {
     cmd: 'merge-memories', memories: [{ memoryId: 'm1', layer: ws, base }, { memoryId: 'm2', base }], content: '正文', name: 'n', summary: 's', tags: [],

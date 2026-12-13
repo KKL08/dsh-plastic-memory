@@ -207,7 +207,7 @@ describe('待处理：自己动手改', () => {
     expect(screen.getByRole('button', { name: '按建议处理' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('同卡别的动作在进行：「按建议处理」「其他处理」置灰', async () => {
+  it('同卡别的动作在进行：「其他处理」「按建议处理」置灰', async () => {
     setup([bloat], { respond: command => (command.cmd === 'ignore-advice' ? new Promise<never>(() => {}) : { ok: true, cmd: command.cmd }) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '不再提醒' })) })
     expect(screen.getByRole('button', { name: '按建议处理' })).toHaveAttribute('aria-disabled', 'true')
@@ -385,9 +385,9 @@ describe('待处理：按建议处理与交给模型整理', () => {
   const textOf = (pane: string, tag: 'del' | 'ins') => [...screen.getByRole('region', { name: pane }).querySelectorAll(tag)].map(e => e.textContent).join('|')
   const nameOf = (b: HTMLElement) => b.getAttribute('aria-label') ?? b.textContent
 
-  it('卡片底部「按建议处理」「其他处理」；「其他处理」就地写要求、直接处理只有「自己动手改」，写了要求说明用哪个模型；「取消」收起，不发命令', () => {
+  it('卡片底部「其他处理」「按建议处理」；「其他处理」就地写要求、直接处理只有「自己动手改」，写了要求说明用哪个模型；「取消」收起，不发命令', () => {
     const { commands } = setup([bloat], { model: 'deepseek-v4-flash' })
-    expect(within(screen.getByRole('article')).getAllByRole('button').map(nameOf)).toEqual(['不再提醒', '打开文件「发版流程」', '按建议处理', '其他处理'])
+    expect(within(screen.getByRole('article')).getAllByRole('button').map(nameOf)).toEqual(['不再提醒', '打开文件「发版流程」', '其他处理', '按建议处理'])
     other()
     expect(screen.getByRole('textbox', { name: '想怎么处理这条？' })).toHaveValue('')
     expect(directLabels()).toEqual(['自己动手改'])
@@ -635,7 +635,7 @@ describe('待处理：按建议处理与交给模型整理', () => {
 
     it('「按建议处理」直接出合并稿；结果左边两条原文、右边合并稿，标明保留哪条的 id，不高亮；放弃后写要求那一步没有快捷意图', async () => {
       const { commands } = setup([pair], { respond })
-      expect(within(screen.getByRole('article')).getAllByRole('button').at(-1)?.textContent).toBe('其他处理')
+      expect(within(screen.getByRole('article')).getAllByRole('button').at(-1)?.textContent).toBe('按建议处理')
       await adopt()
       expect(screen.queryByRole('button', { name: '不再提醒' })).toBeNull()
       expect(commands()).toEqual([{ cmd: 'draft-edit', adviceType: 'redundancy', memories: [{ memoryId: 'r1', layer }, { memoryId: 'r2', layer }] }])
@@ -667,7 +667,7 @@ describe('待处理：按建议处理与交给模型整理', () => {
   })
 })
 
-// —— 改写类建议只给「按建议处理」「其他处理」：按建议处理直接出改写稿，自己动手改在其他处理里 ——
+// —— 改写类建议只给「其他处理」「按建议处理」：按建议处理直接出改写稿，自己动手改在其他处理里 ——
 
 describe('待处理：改写类建议的卡底按钮', () => {
   const target = memory({ id: 'b1', name: '发版流程', content: '先跑测试，再打包，再发版。', summary: '发版的步骤', tags: ['发版'], digest: 'sha1:b1', updatedAt: 111 })
@@ -678,12 +678,12 @@ describe('待处理：改写类建议的卡底按钮', () => {
   }
   const drafted: MemoryCommandResult = { ok: true, cmd: 'draft-edit', draft: { content: '先跑单测，再发版。', summary: '发版的步骤' } } as MemoryCommandResult
 
-  it('篇幅过长、表述含糊只有「按建议处理」「其他处理」两个按钮；按建议处理不用写要求，按建议类型默认处理', async () => {
+  it('篇幅过长、表述含糊只有「其他处理」「按建议处理」两个按钮；按建议处理不用写要求，按建议类型默认处理', async () => {
     const { commands } = setup([bloat, { ...bloat, type: 'unclear', memories: [{ ...target, id: 'u1', digest: 'sha1:u1' }] }], {
       respond: command => (command.cmd === 'draft-edit' ? drafted : { ok: true, cmd: command.cmd }),
     })
     for (const title of ['内容过长', '表述不清']) {
-      expect(rowLabels(cardOfTitle(title))).toEqual(['按建议处理', '其他处理'])
+      expect(rowLabels(cardOfTitle(title))).toEqual(['其他处理', '按建议处理'])
       expect(within(cardOfTitle(title)).queryByRole('button', { name: /直接改|让模型改|^修改$/ })).toBeNull()
     }
     await act(async () => { fireEvent.click(within(cardOfTitle('表述不清')).getByRole('button', { name: '按建议处理' })) })
@@ -691,9 +691,9 @@ describe('待处理：改写类建议的卡底按钮', () => {
     expect(screen.queryByRole('tablist', { name: '修改方式' })).toBeNull()
   })
 
-  it('内容重复两条只有「按建议处理」「其他处理」；其他处理里直接处理是删除左右两条，没有手动合并的编辑框', () => {
+  it('内容重复两条只有「其他处理」「按建议处理」；其他处理里直接处理是删除左右两条，没有手动合并的编辑框', () => {
     setup([pair])
-    expect(rowLabels(cardOfTitle('内容重复'))).toEqual(['按建议处理', '其他处理'])
+    expect(rowLabels(cardOfTitle('内容重复'))).toEqual(['其他处理', '按建议处理'])
     expect(within(cardOfTitle('内容重复')).queryByRole('button', { name: /直接合并|让模型合并|^合并$/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
     expect(directLabels()).toEqual(['删除 A', '删除 B'])

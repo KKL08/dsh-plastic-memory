@@ -1,18 +1,19 @@
 /**
- * 左栏记忆页：左栏选范围（全部、全局、各项目），右栏看这个范围——标题行、状态条、视图切换（处理 / 记忆查看 / 最近删除）、视图内容。
+ * 左栏记忆页：左栏选范围（全部、全局、各项目），右栏看这个范围——标题行（范围名、记忆条数）、顶部概况、
+ * 视图切换（待处理 / 记忆体检 / 记忆梦境 / 记忆查看 / 最近删除）、视图内容。
  * 视图按全库各一份，这里按范围筛选、算件数：条目属于哪些范围、条目身份用契约里同一份函数（pendingItemScopes、pendingItemKey）。
  * 一个会话都没有 → 空态；有会话 → 全功能。当前范围与视图在导航 store 里，入口直达时先写 store 再切面板。
  * 落点：不是入口打开的（点左栏图标、宿主恢复上次的面板）落在「全部」的处理视图；从对话进来没写范围的落在那个对话的项目，
- * 只说「去处理」而项目既没有待处理也没有可以整理时改落记忆查看。
+ * 只说「去处理」而项目既没有待处理也没有建议关注时改落记忆查看。
  * 容器窄于 720px 时左栏收起，换成「范围」下拉和「其他范围还有 N 件待处理 ›」（两套都在 DOM 里，由容器查询切换）。
  * 这次打开期间记着记忆查看、最近删除里各组的折叠状态和每个「范围|视图」滚到哪，离开记忆页就没了。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import {
-  checkupKey, pendingItemKey, pendingItemScopes, sameScope, scopeOfMemory,
-  type DeletedView, type LibraryView, type PendingView, type Scope,
+  checkupKey, isAwaitingDecision, pendingItemKey, pendingItemScopes, sameScope, scopeOfMemory,
+  type DeletedView, type LibraryView, type PendingLevel, type PendingView, type Scope,
 } from '../src/gui/contract.ts'
-import { useGateway, type ViewState } from './gateway.ts'
+import { isViewLoading, useGateway, viewData } from './gateway.ts'
 import { formatNumber, useT } from './i18n.tsx'
 import {
   ALL_SCOPE, MEMORY_VIEWS, allScopesSub, compareScopes, isInScope, samePageScope, scopeLabel, useCanOpen, useNavTarget,
@@ -20,10 +21,11 @@ import {
 } from './nav.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
 import { useCheckupRuns } from './checkup/runs.ts'
-import { useVisitSeen } from './checkup/seen.ts'
-import { scoreOf, StatusBar } from './checkup/StatusBar.tsx'
+import { markSeen, unseenResults, useVisitSeen } from './checkup/seen.ts'
+import { scoreOf } from './checkup/score.ts'
+import { ScopeOverview, type OverviewPending } from './checkup/ScopeOverview.tsx'
 import { partialOf } from './checkup/coverage.ts'
-import { TitleControls } from './checkup/TitleControls.tsx'
+import { CheckupPage } from './checkup/CheckupPage.tsx'
 import { Button } from './ui/Button.tsx'
 import { Chip } from './ui/Chip.tsx'
 import { EmptyState } from './ui/EmptyState.tsx'
@@ -32,37 +34,34 @@ import { StatusMarker } from './ui/StatusMarker.tsx'
 import { DeletedTab } from './deleted/DeletedTab.tsx'
 import { useRunNowState } from './dreams/DreamsControls.tsx'
 import { DreamsTab } from './dreams/DreamsTab.tsx'
-import { isActionableDraft, openDrafts, useDreamsReport } from './dreams/report.ts'
+import { useDreamsReport } from './dreams/report.ts'
 import { LibraryTab } from './library/LibraryTab.tsx'
 import type { FoldMemory, GroupingMemory } from './library/groups.tsx'
 import { SegmentedTabs, type SegmentedTab } from './ui/Segmented.tsx'
 
-const VIEW_LABEL = { todo: 'tab.todo', library: 'tab.library', deleted: 'tab.deleted', dreams: 'tab.dreams' } as const satisfies Record<MemoryView, string>
+const VIEW_LABEL = { todo: 'tab.todo', checkup: 'tab.checkup', library: 'tab.library', deleted: 'tab.deleted', dreams: 'tab.dreams' } as const satisfies Record<MemoryView, string>
 
 /**
- * 一个范围里的件数：todo = 先处理加等你决定，advice = 可以整理；按条目身份去重。
- * isIncomplete：待决账本这次没读全，件数只是读到的，界面写「读不到」、不当成 0（不知道坏的是哪个范围，所有范围都算）。
+ * 一个范围里的件数：todo = 算待处理的（严重加需处理，口径见 isAwaitingDecision），advice = 建议关注，byLevel = 三档各自的件数；
+ * 按条目身份去重。isIncomplete：待决账本这次没读全，件数只是读到的，界面写「读不到」、不当成 0（不知道坏的是哪个范围，所有范围都算）。
  */
-interface TodoCount { todo: number; advice: number; hasSecret: boolean; isIncomplete: boolean }
+interface TodoCount { todo: number; advice: number; byLevel: Record<PendingLevel, number>; hasSecret: boolean; isIncomplete: boolean }
 
 /** 范围里的件数；outside = 反过来数不在这个范围里的（窄屏「其他范围还有 N 件待处理」）。 */
 function countTodo(pending: PendingView | undefined, scope: PageScope, outside = false): TodoCount {
   const seen = new Set<string>()
-  const count: TodoCount = { todo: 0, advice: 0, hasSecret: false, isIncomplete: pending?.isIncomplete === true }
+  const count: TodoCount = { todo: 0, advice: 0, byLevel: { 'must-fix': 0, 'your-call': 0, 'advice': 0 }, hasSecret: false, isIncomplete: pending?.isIncomplete === true }
   for (const item of pending?.items ?? []) {
     if (isInScope(pendingItemScopes(item), scope) === outside) continue
     const key = pendingItemKey(item)
     if (seen.has(key)) continue
     seen.add(key)
-    if (item.level === 'advice') count.advice += 1
-    else count.todo += 1
+    count.byLevel[item.level] += 1
+    if (isAwaitingDecision(item)) count.todo += 1
+    else count.advice += 1
     if (item.kind === 'secret') count.hasSecret = true
   }
   return count
-}
-
-function dataOf<V>(state: ViewState<V>): V | undefined {
-  return state.status === 'ready' ? state.data : undefined
 }
 
 /**
@@ -95,23 +94,32 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const session = gateway.useSession(resolved?.kind === 'workspace' ? resolved.workspacePath : undefined)
   // 视图没有文件监听：每次打开请服务端按磁盘现状重写一次，外面改过的文件才显示得出来
   gateway.useFreshViews(session)
+  // 待处理、健康、体检三份视图（含加载状态）只在这里读，体检页、梦境页和它们的「需要你决策的事」都从这里往下传
   const pendingState = gateway.useView(session, 'pending')
-  const library = dataOf(gateway.useView(session, 'library'))
-  const deleted = dataOf(gateway.useView(session, 'deleted'))
-  const health = dataOf(gateway.useView(session, 'health'))
-  const checkups = dataOf(gateway.useView(session, 'checkups'))
-  const pending = dataOf(pendingState)
+  const library = viewData(gateway.useView(session, 'library'))
+  const deleted = viewData(gateway.useView(session, 'deleted'))
+  const healthState = gateway.useView(session, 'health')
+  const checkupsState = gateway.useView(session, 'checkups')
+  const health = viewData(healthState)
+  const checkups = viewData(checkupsState)
+  const pending = viewData(pendingState)
   const runs = useCheckupRuns(session, checkups)
   // 记忆梦境「立即运行」的状态，键是 checkupKey(范围)：放在页面上，切范围、切视图再回来，在途的仍显示运行中或排队中、不能再点，
   // 没运行的原因也还在
   const dreamsRunNow = useRunNowState(session)
-  // 记忆梦境的报告只在打开那个视图时取（不给每次打开记忆页多发一条命令）；放在页面上，切走后格上的稿数还在。
+  // 记忆梦境的报告只在打开那个视图时取（不给每次打开记忆页多发一条命令）；放在页面上，切走再回来不重新闪「正在读」。
   // 视图开着时体检、待处理、全部记忆任一视图重写就重取
   const dreamsReport = useDreamsReport(
     session, resolved ?? ALL_SCOPE, `${checkups?.generatedAt}|${pending?.generatedAt}|${library?.generatedAt}`, target.view === 'dreams',
   )
   // 「新」和结果行按这次停留进入范围时的记录显示：换范围、重开页面才算离开，同一范围里切视图不算
   const seen = useVisitSeen(resolved === undefined ? '' : checkupKey(resolved))
+  // 体检结果行在待处理页签里看过就算看过（换范围再回来收起）。体检关着时没有结果行；本窗口正在体检或整理这个范围时
+  // 那一行写的是进行中：这两种都不记
+  useEffect(() => {
+    if (resolved === undefined || target.view !== 'todo' || checkups === undefined || !checkups.governanceEnabled || runs.busyScope(resolved) !== undefined) return
+    markSeen(checkups, unseenResults(resolved, seen, checkups))
+  })
   const tabsId = useId()
   const entry = useLanding(nav)
   useChatLanding(nav, entry, target, resolved, pending)
@@ -152,20 +160,15 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const libraryCount = library?.layers.filter(l => isInScope([l.layer], scope)).reduce((n, l) => n + l.items.length, 0)
   const deletedCount = deleted?.items.filter(item => isInScope([scopeOfMemory(item.memory)].filter(s => s !== undefined), scope)).length
 
-  // 等你看的稿：灰色数字，不算待处理（稿可以不理）。取待处理视图按范围带的稿数；上一个发布版的进程写的视图没有，
-  // 这时用打开过的报告里的数，还没打开过记忆梦境视图就不写
-  const draftCount = pending?.dreamsDrafts !== undefined
-    ? pending.dreamsDrafts.filter(d => isInScope([d.scope], scope)).reduce((n, d) => n + d.count, 0)
-    : dreamsReport.load.kind === 'ready' ? openDrafts(dreamsReport.load.report).filter(isActionableDraft).length : undefined
+  // 「记忆梦境」不带数：梦境交来的稿算在待处理的建议关注里
   const tabLabel = (view: MemoryView): ReactNode => {
     const count = view === 'todo' ? (pending === undefined ? undefined : counts.todo) : view === 'library' ? libraryCount
-      : view === 'deleted' ? deletedCount || undefined : draftCount || undefined
+      : view === 'deleted' ? deletedCount || undefined : undefined
     const isUnread = view === 'todo' && counts.isIncomplete
     return (
       <>
         {t(VIEW_LABEL[view])}
         {isUnread ? <span className="pm-tab-count">{t('count.unread')}</span> : count !== undefined ? <span className="pm-tab-count">{formatNumber(count)}</span> : null}
-        {view === 'todo' && !isUnread && counts.advice > 0 ? <span className="pm-tab-count">{t('tab.todo.advice', { n: formatNumber(counts.advice) })}</span> : null}
       </>
     )
   }
@@ -177,6 +180,10 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   // 「全部」体检实际会查的项目数（有活跃记忆的项目：健康视图的作用域、体检视图里可体检的）；左栏还列只剩最近删除、只有待处理的项目，不算
   const checkupScopes = health?.layers.map(l => l.layer) ?? checkups?.scopes.filter(s => s.isCheckable).map(s => s.scope)
   const checkupProjectCount = checkupScopes?.filter(s => s.kind === 'workspace').length ?? projectCount
+  // 标题行右侧的条数：记忆查看的数据还没读到时取健康视图的条数；都没读到不写
+  const memoryCount = libraryCount ?? (scope.kind === 'all' ? health?.layers : scopeHealth === undefined ? undefined : [scopeHealth])?.reduce((n, l) => n + l.totalMemories, 0)
+  const overviewPending: OverviewPending = pending !== undefined ? { kind: 'ready', byLevel: counts.byLevel, isIncomplete: counts.isIncomplete }
+    : isViewLoading(pendingState) ? { kind: 'loading' } : { kind: 'unread' }
 
   return (
     <div className="pm-page-frame">
@@ -192,9 +199,9 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
               if (s.kind === 'all') return { sub: allScopesSub(projectCount, t), count }
               // 记忆还没读到或读取失败：不写条数，免得写成「0 条」
               const n = library === undefined ? undefined : library.layers.find(l => sameScope(l.layer, s))?.items.length ?? 0
-              // 体检在配置文件里关了：只写条数，不打分（和状态条一致）
+              // 体检在配置文件里关了：只写条数，不打分（和体检页一致）
               const layer = health?.layers.find(l => sameScope(l.layer, s))
-              const score = isGovernanceEnabled ? scoreOf(layer) : undefined
+              const score = isGovernanceEnabled ? scoreOf(layer, checkups?.scopes.find(e => sameScope(e.scope, s))) : undefined
               const parts: string[] = n === undefined ? [] : [t(n === 1 ? 'rail.count.one' : 'rail.count', { n: formatNumber(n) })]
               if (score === 'secret') parts.push(t('rail.unscored'))
               else if (score !== undefined) parts.push(t('health.score', { score: formatNumber(score) }))
@@ -228,47 +235,42 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
             <div className="pm-head-main">
               <h2 className="pm-head-title">{scopeLabel(scope, t)}</h2>
               {isChat(scope) ? <Chip variant="neutral">{t('scope.currentChat')}</Chip> : null}
-              {scope.kind === 'workspace'
-                ? null
-                : <span className="pm-head-path">{scope.kind === 'all' ? allScopesSub(projectCount, t) : t('scope.global.sub')}</span>}
+              {scope.kind === 'global' ? <span className="pm-head-path">{t('scope.global.sub')}</span> : null}
             </div>
-            <div className="pm-head-actions">
-              <TitleControls
-                scope={scope}
-                nav={nav}
-                session={session}
-                runs={runs}
-                checkups={checkups}
-                isGovernanceEnabled={isGovernanceEnabled}
-                projectCount={checkupProjectCount}
-                isEmpty={libraryCount === undefined ? undefined : libraryCount === 0}
-              />
-            </div>
+            {memoryCount === undefined
+              ? null
+              : (
+                <span className="pm-head-count">
+                  {scope.kind === 'all'
+                    ? t(memoryCount === 1 ? 'checkup.status.all.count.one' : 'checkup.status.all.count', { scopes: allScopesSub(projectCount, t), n: formatNumber(memoryCount) })
+                    : t(memoryCount === 1 ? 'checkup.status.count.one' : 'checkup.status.count', { n: formatNumber(memoryCount) })}
+                </span>
+              )}
           </header>
-          {health !== undefined && (scope.kind === 'all' || scopeHealth !== undefined)
-            ? (
-              <StatusBar
-                key={checkupKey(scope)}
-                scope={scope}
-                view={target.view}
-                nav={nav}
-                runs={runs}
-                seen={seen}
-                health={health}
-                checkups={checkups}
-                isGovernanceEnabled={isGovernanceEnabled}
-                memoryCount={libraryCount ?? (scope.kind === 'all' ? health.layers : [scopeHealth!]).reduce((n, l) => n + l.totalMemories, 0)}
-                projectCount={projectCount}
-                needs={scopes.map(s => ({ scope: s, ...countTodo(pending, s) }))}
-                pendingState={pending === undefined ? 'unready' : pending.isIncomplete === true ? 'incomplete' : 'complete'}
-              />
-            )
-            : null}
+          {isGovernanceEnabled ? <ScopeOverview scope={scope} health={health} checkups={checkups} pending={overviewPending} isLoading={{ health: isViewLoading(healthState), checkups: isViewLoading(checkupsState) }} /> : null}
           <SegmentedTabs label={t('tabs.label')} items={items} value={target.view} onChange={(view) => { nav.update({ view, memoryId: undefined }) }} />
           <div role="tabpanel" id={`${tabsId}-${target.view}-panel`} aria-labelledby={`${tabsId}-${target.view}`} className="pm-page-panel">
             {target.view === 'todo'
               // 按范围给 key：换范围就收起上一个范围刚处理的结果卡和说明
               ? <PendingTab key={checkupKey(scope)} nav={nav} session={session} scope={scope} seen={seen} workspacePath={scope.kind === 'workspace' ? scope.workspacePath : undefined} />
+              : target.view === 'checkup'
+                // 按范围给 key：换范围就收起展开的档、刚处理的结果卡和菜单
+                ? (
+                  <CheckupPage
+                    key={checkupKey(scope)}
+                    scope={scope}
+                    nav={nav}
+                    session={session}
+                    runs={runs}
+                    seen={seen}
+                    healthState={healthState}
+                    checkupsState={checkupsState}
+                    pendingState={pendingState}
+                    isGovernanceEnabled={isGovernanceEnabled}
+                    projectCount={projectCount}
+                    checkupProjectCount={checkupProjectCount}
+                  />
+                )
               // 换范围同样重挂：搜索、刚删的结果行、直达高亮不跟过来；折叠状态在 fold 里、分组方式在 grouping 里，还在
               : ownScope !== undefined
                 ? null
@@ -276,7 +278,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                   ? <LibraryTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} grouping={grouping} runs={runs} />
                   : target.view === 'deleted'
                     ? <DeletedTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} fold={fold} isGovernanceEnabled={isGovernanceEnabled} />
-                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkups={checkups} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} runNow={dreamsRunNow} />}
+                    : <DreamsTab key={checkupKey(scope)} nav={nav} scope={scope} session={session} checkupsState={checkupsState} pendingState={pendingState} isGovernanceEnabled={isGovernanceEnabled} report={dreamsReport} runNow={dreamsRunNow} seen={seen} />}
           </div>
         </main>
       </div>
@@ -319,7 +321,7 @@ function useScrollMemory(key: string, isJump: boolean): { ref: RefObject<HTMLEle
 }
 
 /**
- * 从对话进来、只说「去处理」（没带组、记忆和要定位的卡）：等范围和待处理视图都到了看一次，范围里既没有待处理也没有可以整理就改落记忆查看。
+ * 从对话进来、只说「去处理」（没带组、记忆和要定位的卡）：等范围和待处理视图都到了看一次，范围里既没有待处理也没有建议关注就改落记忆查看。
  * 只看入口写的那一次，之后用户自己切回处理视图不再改。
  */
 function useChatLanding(
@@ -512,16 +514,21 @@ export const memoryPageCss = `
   .pm-main { padding: calc(16px + var(--dsh-frame-top-clearance, 0px)) 16px 40px; }
 }
 .pm-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
-/* 主区窄到放不下范围名和两个控件时，控件折到下一行靠右；再窄（「保存失败」提示也在时）动作区里接着折行，不撑出横向滚动 */
 .pm-head-main { flex: 1 1 200px; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
 .pm-head-title { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: 20px; font-weight: 600; line-height: 28px; color: var(--pm-text); }
 .pm-head-path { min-width: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pm-head-actions {
-  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
-  min-width: 0; max-width: 100%; margin-left: auto;
-}
-/* 视图切换四格：窄屏时格里的名称和计数折行，不撑出横向滚动 */
+/* 标题行右侧的记忆条数：放不下时折到下一行靠右 */
+.pm-head-count { margin-left: auto; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+/* 视图切换五格：宽时等分，格里的名称和计数放不下就折行 */
 .pm-main > .pm-tabs .pm-tab { min-width: 0; height: auto; min-height: 34px; padding: 7px 12px; flex-wrap: wrap; white-space: normal; text-align: center; }
 .pm-tab-count { font-weight: 400; color: var(--pm-text-2); }
+/* 主区 640 以下五格等分放不下：改成横向滚动，每格按字宽、不折行；滑块按等分宽度算位置，这时藏起来，选中格自己画底。
+   主区是内滚的竖排 flex，带了横向滚动的页签条不能被压扁 */
+@container pm-main (max-width: 640px) {
+  .pm-main > .pm-tabs { display: flex; flex-shrink: 0; overflow-x: auto; scrollbar-width: none; }
+  .pm-main > .pm-tabs .pm-tab { flex: none; padding: 7px 14px; white-space: nowrap; }
+  .pm-main > .pm-tabs .pm-tabs-indicator { display: none; }
+  .pm-main > .pm-tabs .pm-tab[aria-selected='true'] { background: var(--pm-bg-raised); box-shadow: inset 0 0 0 .5px var(--pm-line-card); }
+}
 .pm-page-panel { min-height: 0; }
 `

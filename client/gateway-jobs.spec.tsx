@@ -6,7 +6,7 @@ import { GUI_VIEW_VERSION, MEMORY_RPC_PING, memoryCommandResultSchema, type Memo
 import * as deletionsModule from './deletions.ts'
 import { createHostGateway, fileAddress, MEMORY_ROOT_KEY, type MemoryGateway } from './gateway.ts'
 import type { CommandExecution, RemoteResult, ResourceSnapshot, SessionListState, WorkspaceFileStat } from './host.ts'
-import { fakeHostContext, levelCountsOf } from './test-utils.tsx'
+import { fakeHostContext } from './test-utils.tsx'
 
 // 删除状态的记录按调用数断言：同一条记两次，状态上看不出来。对真实模块挂 spy，照常走真实实现
 let records = 0
@@ -24,7 +24,7 @@ type Call = (channel: string, endpoint: string, payload: unknown) => Promise<Rem
 const SESSIONS: SessionListState = { ids: ['s1'], byId: { s1: { id: 's1', displayTitle: 's1', running: false, cwd: '/w/app', updatedAt: 0, retainedBy: { mainView: 1 } } }, phase: 'ready' }
 const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
 const pendingPath = '/h/memories/.state/gui/pending.json'
-const pendingView: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], levelCounts: levelCountsOf([]), typeLabels: {} }
+const pendingView: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], typeLabels: {} }
 const CLAIM = 'await-job {"jobId":"job_1"}'
 
 /** 一次通道回应：命令处理器的结果。 */

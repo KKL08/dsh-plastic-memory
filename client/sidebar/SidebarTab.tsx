@@ -27,7 +27,7 @@
  */
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  CONFLICT_ACTION_VERDICTS, pendingItemScopes, sameScope, scopeOfMemory, verdictOfAction,
+  CONFLICT_ACTION_VERDICTS, isAwaitingDecision, pendingItemScopes, sameScope, scopeOfMemory, verdictOfAction,
   type MemoryCard as MemoryCardData, type MemoryCommand, type ModelChange, type PendingItem, type Scope, type SnapshotOrigin, type Suggestion,
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
@@ -87,8 +87,8 @@ export interface SidebarTabProps {
 
 /** 待处理条目是否属于这个项目（与记忆页按范围筛选同一口径）。 */
 function inWorkspace(item: PendingItem, ws: string): boolean {
-  // 右侧栏这次不分级，建议整理不算进「本项目还有 N 处待处理」
-  if (item.kind === 'advice') return false
+  // 和记忆页的待处理件数同一口径：建议关注一档不算进「本项目还有 N 处待处理」
+  if (!isAwaitingDecision(item)) return false
   const own: Scope = { kind: 'workspace', workspacePath: ws }
   return pendingItemScopes(item).some(s => sameScope(s, own))
 }

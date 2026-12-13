@@ -54,7 +54,7 @@ export const LLM_FAILURE_KEYS = {
   'llm-invalid-output': 'pending.model.invalid',
 } as const satisfies Partial<Record<GuiErrorCode, LocaleKey>>
 
-/** 什么都没执行的几种失败的本地文案；体检状态条的结果行也用。 */
+/** 什么都没执行的几种失败的本地文案；体检页的结果行也用。 */
 export const NOT_RUN_KEYS = {
   'writer-held': 'command.notRun.writerHeld',
   'agent-busy': 'command.notRun.agentBusy',

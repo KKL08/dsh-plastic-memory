@@ -96,7 +96,7 @@ export const FLASH_MS = 1800
 
 /**
  * 高亮行：开始高亮时滚入视野，FLASH_MS 后回调收起。列表行是 li，待处理的卡是 div。
- * takesFocus：高亮时这一行接住焦点（状态条结果行的链接跳过来的）；系统减弱动态效果时不闪，改成焦点描边。
+ * takesFocus：高亮时这一行接住焦点（体检页结果行的链接跳过来的）；系统减弱动态效果时不闪，改成焦点描边。
  * 描边跟着焦点走、不跟闪烁计时：这一行拿着焦点就在，焦点离开才去掉（闪完就消失的描边等于没给）。
  */
 export function FlashRow({ flashing, onFlashEnd, className, children, as: Tag = 'li', takesFocus = false }: {

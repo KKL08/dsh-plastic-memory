@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pendingItemKey, pendingItemScopes, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
+import { dreamDraftKey, isAwaitingDecision, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, pendingItemKey, pendingItemScopes, pendingItemSource, type DreamDraftRef, type MemoryCard, type PendingItem, type Scope } from '../src/gui/contract.ts'
 
 // 契约纯函数：条目属于哪些范围、条目身份。服务端判新增、客户端按范围筛选和算件数共用这一份。
 
@@ -14,6 +14,10 @@ function card(id: string, scope: Scope): MemoryCard {
     summary: '', content: 'x', tags: [], createdAt: 1, updatedAt: 1, lastConfirmedAt: 1, filePath: `/m/${id}.md`,
   }
 }
+
+const draft = (ref: DreamDraftRef, scopes: Scope[] = [APP]): PendingItem => ({
+  kind: 'dreams-draft', level: 'advice', ref, draftKind: 'create', runAt: 1, scopes, content: 'x', excerpts: [],
+})
 
 const horizontal = (left: MemoryCard | null, right: MemoryCard | null): PendingItem => ({
   kind: 'conflict-horizontal', level: 'your-call', decisionId: 'd1', firstSeenAt: 1, summary: 's', left, right,
@@ -46,7 +50,7 @@ describe('pendingItemScopes：条目属于哪些范围', () => {
   })
 
   it('读不出的文件按所在目录', () => {
-    expect(pendingItemScopes({ kind: 'unreadable-file', level: 'must-fix', layer: BLOG, filePath: '/m/x.md', relativePath: 'x.md', error: 'bad' })).toEqual([BLOG])
+    expect(pendingItemScopes({ kind: 'unreadable-file', level: 'your-call', layer: BLOG, filePath: '/m/x.md', relativePath: 'x.md', error: 'bad' })).toEqual([BLOG])
   })
 
   it('建议整理按涉及记忆各自的层，重复的层只算一次', () => {
@@ -54,6 +58,11 @@ describe('pendingItemScopes：条目属于哪些范围', () => {
     const same: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: [card('a', APP), card('b', APP)] }
     expect(pendingItemScopes(across)).toEqual([GLOBAL, APP])
     expect(pendingItemScopes(same)).toEqual([APP])
+  })
+
+  it('梦境稿归运行所在的范围和目标所在的范围，重复的只算一次', () => {
+    expect(pendingItemScopes(draft({ decisionId: 'd', itemId: 'i', source: 'review' }, [APP, GLOBAL]))).toEqual([APP, GLOBAL])
+    expect(pendingItemScopes(draft({ decisionId: 'd', itemId: 'i', source: 'review' }, [APP, APP]))).toEqual([APP])
   })
 
   it('项目记忆缺项目路径时定位不到层，不算进任何范围', () => {
@@ -78,7 +87,63 @@ describe('pendingItemKey：条目身份', () => {
 
   it('账本来的条目按条目 id；读不出的文件按路径', () => {
     expect(pendingItemKey(horizontal(card('a', GLOBAL), card('b', APP)))).toBe(pendingItemKey(horizontal(null, null)))
-    const file = (filePath: string): PendingItem => ({ kind: 'unreadable-file', level: 'must-fix', layer: APP, filePath, relativePath: 'x.md', error: 'bad' })
+    const file = (filePath: string): PendingItem => ({ kind: 'unreadable-file', level: 'your-call', layer: APP, filePath, relativePath: 'x.md', error: 'bad' })
     expect(pendingItemKey(file('/m/x.md'))).not.toBe(pendingItemKey(file('/m/y.md')))
+  })
+
+  it('梦境稿按批次、来源加稿的 id：同一批里回看补记的稿和下钻稿 id 相同也不撞，同一批的两份稿也不撞', () => {
+    const review = draft({ decisionId: 'pd_a', itemId: 'x', source: 'review' })
+    const drill = draft({ decisionId: 'pd_a', itemId: 'x', source: 'drill' })
+    expect(pendingItemKey(review)).not.toBe(pendingItemKey(drill))
+    expect(pendingItemKey(review)).not.toBe(pendingItemKey(draft({ decisionId: 'pd_a', itemId: 'y', source: 'review' })))
+    expect(pendingItemKey(review)).toBe(dreamDraftKey({ decisionId: 'pd_a', itemId: 'x', source: 'review' }))
+  })
+
+  it('稿的引用不写来源时按回看补记认', () => {
+    expect(dreamDraftKey({ decisionId: 'pd_a', itemId: 'x' })).toBe(dreamDraftKey({ decisionId: 'pd_a', itemId: 'x', source: 'review' }))
+  })
+})
+
+describe('三档归类与「算不算待处理」', () => {
+  it('卡种归档：密钥归严重；读不出的文件、重要等你定、冲突、依据已变、跨项目重复、提升候选、超限归需处理；其余归建议关注', () => {
+    expect(PENDING_LEVEL_OF_KIND).toEqual({
+      'secret': 'must-fix',
+      'unreadable-file': 'your-call',
+      'important-pending': 'your-call',
+      'conflict-horizontal': 'your-call',
+      'conflict-vertical': 'your-call',
+      'premise-changed': 'your-call',
+      'cross-duplicate': 'your-call',
+      'promote-candidate': 'your-call',
+      'overflow': 'your-call',
+      'missed-change': 'advice',
+      'exception': 'advice',
+      'global-default': 'advice',
+      'advice': 'advice',
+      'dreams-draft': 'advice',
+    })
+  })
+
+  it('梦境稿归建议关注，在卡种顺序里排最后', () => {
+    expect(PENDING_ITEM_KINDS.at(-1)).toBe('dreams-draft')
+  })
+
+  it('级别不是建议关注就算待处理：读不出的文件也算，漏记的变化、例外提示、全局默认、建议不算', () => {
+    const counted = PENDING_ITEM_KINDS.filter(kind => isAwaitingDecision({ level: PENDING_LEVEL_OF_KIND[kind] }))
+    expect(counted).toEqual([
+      'secret', 'unreadable-file', 'important-pending', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
+    ])
+  })
+})
+
+describe('pendingItemSource：条目来自体检还是记忆梦境', () => {
+  it('「重要、等你定」和梦境稿是记忆梦境交来的，其余都是体检发现的', () => {
+    const dreams = PENDING_ITEM_KINDS.filter(kind => pendingItemSource({ kind }) === 'dreams')
+    const checkup = PENDING_ITEM_KINDS.filter(kind => pendingItemSource({ kind }) === 'checkup')
+    expect(dreams).toEqual(['important-pending', 'dreams-draft'])
+    expect(checkup).toEqual([
+      'secret', 'unreadable-file', 'conflict-horizontal', 'conflict-vertical', 'premise-changed', 'cross-duplicate', 'promote-candidate', 'overflow',
+      'missed-change', 'exception', 'global-default', 'advice',
+    ])
   })
 })

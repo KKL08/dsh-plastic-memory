@@ -3,7 +3,7 @@
  * - first（「还没有记忆」）：40px 银藤底图标，里面是银藤色鲸尾线稿；出现时播一次约 2 秒的出水动画，
  *   鼠标移上去重播，减弱动态效果时直接静止。不循环、不做渐变。
  * - daily（「待处理为空」「还没体检过」「体检已关闭」…）：浅灰图标底 + 次文字色记忆图标，一句结论，可带一句说明。
- * 两种都不放按钮：记忆由 agent 在对话里写，体检入口在标题行。
+ * 两种都不放按钮：记忆由 agent 在对话里写，体检入口在「记忆体检」页签。
  */
 import { useId, useState, type ReactNode } from 'react'
 import { MemoryIcon } from '../MemoryIcon.tsx'

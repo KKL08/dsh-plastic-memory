@@ -38,13 +38,13 @@ afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 function env() {
   const sidecar = new SidecarStore({ root, schemas: sidecarSchemas })
   const clock = { now: NOW }
-  const { store, decisions, snapshots, ignores, checkups, autoCheckups } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => clock.now })
+  const { store, decisions, snapshots, ignores, holds, checkups, autoCheckups } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => clock.now })
   const cache = sidecar.scanCache
   const views = new ViewWriter({ memoryRoot: root, collect: () => collectGlobalViews({ store, decisions, snapshots, cache, checkups, autoCheckups, ignores, registry, memoryRoot: root, now: () => clock.now }), now: () => clock.now, sleep: async () => {}, lock: sidecar.lock })
   const command = createMemoryCommand({
     selections: new ModelSelectionStore(sidecar.modelSelections),
     resolveCheckupLlm: async () => ({ llm: misplacedLlm, isSelected: false, fellBack: false }),
-    memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, ignores, registry, views,
+    memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, ignores, holds, registry, views,
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
     instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => misplacedLlm },
     now: () => clock.now,
@@ -93,7 +93,7 @@ describe('提升候选和放错层合并', () => {
     expect((await e.pending()).version).toBe(GUI_VIEW_VERSION)
   })
 
-  it('不是提升候选的放错层照常列在可以整理', async () => {
+  it('不是提升候选的放错层照常列在建议关注', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_m', name: '己', scope: 'workspace', workspacePath: WS }))
     ok(await e.run({ cmd: 'scan' }))
@@ -102,7 +102,7 @@ describe('提升候选和放错层合并', () => {
 })
 
 describe('「留在本项目」顺带忽略放错层', () => {
-  it('留下：写一条放错层的忽略并记进账本条目，可以整理里不出、不再扣分；撤销：删掉那条忽略，提升卡回来、放错层仍并在提升卡里', async () => {
+  it('留下：写一条放错层的忽略并记进账本条目，建议关注里不出、不再扣分；撤销：删掉那条忽略，提升卡回来、放错层仍并在提升卡里', async () => {
     const e = env()
     const open = await seedCandidate(e)
     const scoreDuringMerge = (await e.wsHealth()).score!
@@ -185,7 +185,7 @@ describe('「留在本项目」顺带忽略放错层', () => {
     expect((await e.decisions.listSettled())[0]!.settled).toMatchObject({ misplacedIgnore: { ignoredAt: NOW, fingerprint } })
   })
 
-  it('记忆内容改了：指纹对不上，下次体检放错层重新出现在可以整理', async () => {
+  it('记忆内容改了：指纹对不上，下次体检放错层重新出现在建议关注', async () => {
     const e = env()
     const open = await seedCandidate(e)
     ok(await e.run({ cmd: 'keep-local', decisionId: open.id }))
@@ -217,7 +217,7 @@ describe('按 id 的 keep-local-memory（对话卡、右侧栏）', () => {
 
   it('账本里还没有条目（就地新记、生来结清）：同样顺带忽略；撤销时条目移出账本、忽略删掉', async () => {
     const e = env()
-    // 体检时还不是候选：放错层已在可以整理里，账本没有它的提升候选
+    // 体检时还不是候选：放错层已在建议关注里，账本没有它的提升候选
     await e.store.create(record({ id: 'mem_m', name: '己', scope: 'workspace', workspacePath: WS }))
     ok(await e.run({ cmd: 'scan' }))
     await e.store.updateIfLive((await e.store.get('mem_m'))!, r => ({ ...r, globalCandidate: true }))

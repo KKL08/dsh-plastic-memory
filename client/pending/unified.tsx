@@ -1,6 +1,6 @@
 /**
  * 待处理卡统一排法的共用件：正文是一张或左右两张描边卡（两张时带 A、B，栏头是字母和推荐标签），信息行末尾是「打开文件」的纯图标按钮；
- * 下面是主题色浅底的建议块（「建议：」做什么、会怎样，「理由：」为什么）；卡底一行靠右只有两个按钮：主按钮「按建议处理」、次按钮「其他处理」。
+ * 下面是主题色浅底的建议块（「建议：」做什么，「理由：」为什么）；卡底一行左边是采纳后会怎样，靠右只有两个按钮：主按钮「按建议处理」、次按钮「其他处理」。
  * 「其他处理」展开的面板按处理方式分「直接处理」「交给模型处理」两块，排法由 OtherPanel（model-edit.tsx）统一给；
  * 卡种只给直接选项（Option，带性质）和常用要求（COMMON_REQUESTS 里挑一份）。
  * 不能交给模型时（card-edit.ts canHandToModel）没有交给模型那一块，只有一句原因和直接处理（OptionsPanel）。
@@ -59,7 +59,7 @@ export function SingleBox(props: BoxMemoryProps & { memory: MemoryCardData }) {
 }
 
 /**
- * 两条对照：左右两栏，各一张描边卡、栏头带 A / B 和推荐标签，等高、正文顶部对齐，栏里不放按钮。读不到的一方写一句说明。
+ * 两条对照：左右两栏，栏头带 A / B 和推荐标签，等高、正文顶部对齐，栏里不放按钮（待处理的卡里栏不描边）。读不到的一方写一句说明。
  * baseline 给了时 B 栏是指令文件那一句（和指令文件重复的一条）。
  */
 export function PairBox({ left, right, missing, baseline, onBaselineOpenFail, ...rest }: BoxMemoryProps & {
@@ -84,7 +84,7 @@ export function PairBox({ left, right, missing, baseline, onBaselineOpenFail, ..
   )
 }
 
-/** 建议块：主题色浅底，「建议：」写按建议处理会做什么、后果，「理由：」写为什么；after 跟在建议下面（稿、去向）。 */
+/** 建议块：主题色浅底，「建议：」写按建议处理会做什么（后果不写在这里，写在卡底 ActionRow 的 note），「理由：」写为什么；after 跟在建议下面（稿、改动）。 */
 export function PlanBlock({ suggestion, reason, after }: { suggestion: ReactNode; reason?: ReactNode; after?: ReactNode }) {
   return (
     <div className="pm-suggestion pm-plan">
@@ -95,20 +95,23 @@ export function PlanBlock({ suggestion, reason, after }: { suggestion: ReactNode
 }
 
 /**
- * 卡底一行靠右：主按钮（缺省「按建议处理」，没有建议时由卡片换成「给出建议」或不给）在前，次按钮「其他处理」在后。
+ * 卡底一行：左边是按建议处理的后果说明（note，没有不画），按钮靠右：次按钮「其他处理」在前，
+ * 主按钮（缺省「按建议处理」，没有建议时由卡片换成「给出建议」或不给）在最右。说明和按钮放不下一行时说明在上、按钮在下，按钮不被挤压。
  */
-export function ActionRow({ primary, onOther, unavailable }: {
+export function ActionRow({ primary, onOther, unavailable, note }: {
   primary?: { label?: ReactNode; onClick: () => void; unavailable?: string | undefined } | undefined
   onOther: (() => void) | undefined
   unavailable: string | undefined
+  note?: string | undefined
 }) {
   const t = useT()
   return (
     <div className="pm-unified-actions">
+      {note !== undefined ? <p className="pm-unified-consequence">{note}</p> : null}
+      {onOther !== undefined ? <Button unavailable={unavailable} onClick={onOther}>{t('pending.unified.other')}</Button> : null}
       {primary !== undefined
         ? <Button variant="primary" unavailable={primary.unavailable ?? unavailable} onClick={primary.onClick}>{primary.label ?? t('pending.unified.apply')}</Button>
         : null}
-      {onOther !== undefined ? <Button unavailable={unavailable} onClick={onOther}>{t('pending.unified.other')}</Button> : null}
     </div>
   )
 }
@@ -206,8 +209,7 @@ export const RetentionDays = createContext<number | undefined>(undefined)
 const ONE_DAY = {
   'pending.unified.conflict.drop': 'pending.unified.conflict.drop.one',
   'pending.unified.vertical.delete': 'pending.unified.vertical.delete.one',
-  'pending.unified.expired.plan': 'pending.unified.expired.plan.one',
-  'pending.unified.redundancy.baselinePlan': 'pending.unified.redundancy.baselinePlan.one',
+  'pending.unified.deleteAfter': 'pending.unified.deleteAfter.one',
   'pending.result.asVersionsBody': 'pending.result.asVersionsBody.one',
   'pending.result.asVersionsBodyUnnamed': 'pending.result.asVersionsBodyUnnamed.one',
 } as const satisfies Partial<Record<LocaleKey, LocaleKey>>
@@ -272,8 +274,11 @@ export const unifiedCss = `
 .pm-unified-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 16px; }
 @container pm-page (max-width: 720px) { .pm-unified-pair { grid-template-columns: minmax(0, 1fr); } }
 @container pm-main (max-width: 640px) { .pm-unified-pair { grid-template-columns: minmax(0, 1fr); } }
-/* 卡底一行靠右：主按钮在前 */
+/* 卡底一行靠右：次按钮在前，主按钮在最右 */
 .pm-unified-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+/* 后果说明占按钮左边余下的宽度，至少留 12em：再窄就整行放在按钮上面，按钮折到下一行靠右 */
+.pm-unified-consequence { flex: 1 1 12em; min-width: 0; margin: 0 auto 0 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
+@container pm-main (max-width: 640px) { .pm-unified-consequence { flex-basis: 100%; } }
 .pm-unified-actions .pm-soft-confirm { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; row-gap: 2px; white-space: normal; }
 .pm-unified-actions .pm-soft-confirm-links { flex: none; white-space: nowrap; }
 `

@@ -55,13 +55,11 @@ export const zh = {
   'count.unread': '读不到',
   'rail.badge.secret': '，{n} 件待处理，含密钥',
 
-  'status.label': '记忆状况',
   'status.unscored': '暂不打分',
-  'status.secretFirst': '有密钥，先处理',
 
   'tabs.label': '记忆视图',
   'tab.todo': '待处理',
-  'tab.todo.advice': '· 可整理 {n}',
+  'tab.checkup': '记忆体检',
   'tab.library': '记忆查看',
   'tab.deleted': '最近删除',
 
@@ -101,8 +99,6 @@ export const zh = {
   'memory.delegated.pending': '子 agent 写入 · 第 {depth} 层 · 待确认',
   'memory.delegated.main': '子 agent 写入 · 第 {depth} 层 · 主会话已接受',
   'memory.delegated.user': '子 agent 写入 · 第 {depth} 层 · 用户已改',
-
-  'marker.secret': '有密钥要处理',
 
   'advice.label': '建议',
   'advice.label.note': '说明',
@@ -195,13 +191,11 @@ export const en: Record<LocaleKey, string> = {
   'count.unread': 'Unreadable',
   'rail.badge.secret': ', {n} to do, including a secret',
 
-  'status.label': 'Memory status',
   'status.unscored': 'Not scored',
-  'status.secretFirst': 'Has a secret, handle it first',
 
   'tabs.label': 'Memory views',
   'tab.todo': 'To do',
-  'tab.todo.advice': '· Cleanup {n}',
+  'tab.checkup': 'Checkup',
   'tab.library': 'Browse',
   'tab.deleted': 'Recently deleted',
 
@@ -241,8 +235,6 @@ export const en: Record<LocaleKey, string> = {
   'memory.delegated.pending': 'Written by a subagent · level {depth} · pending review',
   'memory.delegated.main': 'Written by a subagent · level {depth} · accepted by the main session',
   'memory.delegated.user': 'Written by a subagent · level {depth} · edited by you',
-
-  'marker.secret': 'A secret needs attention',
 
   'advice.label': 'Suggestion',
   'advice.label.note': 'Note',

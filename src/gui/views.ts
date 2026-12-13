@@ -16,24 +16,24 @@ import { runRuleScan } from '../governance/rule-scan.ts'
 import { byConfidenceThenConfirmed } from '../snapshot.ts'
 import { copyAt, scopeView, scoreScope, type ScopePreread } from '../governance/scope-health.ts'
 import type { IgnoredAdvice } from '../governance/advice-ignores.ts'
+import { dropMisreportedSecrets, isUnreadableHeld } from '../governance/pending-holds.ts'
 import { autoCheckupDue, autoCheckupRetryAt, isRetryLimitReached } from '../governance/auto-checkups.ts'
 import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.ts'
 import type { CheckupRecord } from '../storage/schema.ts'
 import type { ScanNoteCode } from '../contract-codes.ts'
 import {
-  ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, PENDING_LEVELS, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
+  ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
   type AdviceType, type AutoCheckupFrequency, type BaselineLine, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
-  type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
+  type DreamDraftKind, type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
 } from './contract.ts'
 import { GLOBAL_SCOPE_KEY, isInScope, ledgerLabel, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { isPairInScope, pairBasis } from '../governance/dreams-tiers.ts'
 import { resolveSessionReview } from '../governance/session-review.ts'
-import { isDraftAdoptable } from '../tools/dreams-review.ts'
-import { isDrillProposalAdoptable } from '../tools/dreams-drill.ts'
 import type { DreamsState } from '../governance/dreams-records.ts'
+import { expandDreamDrafts, type ExpandedDraft, type RecordAt } from './dream-drafts.ts'
 
 /**
  * 视图生成（纯函数）：预读数据 + 账本 → 界面要读的视图 JSON（契约见 contract.ts）。不读存储、不写盘。
@@ -148,7 +148,8 @@ export function buildPendingView(input: ViewInput): PendingView {
   const secrets = input.readScopes.flatMap((scope) => {
     const view = scopeView(data, scope)
     const own = [...view.byId.values()].filter(r => r.status === 'active' && isInScope(r, scope))
-    return runRuleScan(own, id => view.byId.get(id), input.now).flatMap(f => f.type === 'secret' ? [{ r: view.byId.get(f.memoryIds[0]!)!, filePath: view.filePaths.get(f.memoryIds[0]!) }] : [])
+    // 用户确认过误报、四处没改过的不出卡
+    return dropMisreportedSecrets(runRuleScan(own, id => view.byId.get(id), input.now), data.holds, id => view.byId.get(id)).flatMap(f => f.type === 'secret' ? [{ r: view.byId.get(f.memoryIds[0]!)!, filePath: view.filePaths.get(f.memoryIds[0]!) }] : [])
   })
   for (const { r, filePath } of secrets.sort((a, b) => byNameThenId(a.r, b.r))) items.push({ kind: 'secret', level: PENDING_LEVEL_OF_KIND.secret, memory: card(r, data, filePath) })
   // 体检关闭：只剩不靠模型的条目——规则检查出的密钥、读不出的文件、超限提醒；冲突与提升候选照留在账本里，打开后回来
@@ -250,6 +251,8 @@ export function buildPendingView(input: ViewInput): PendingView {
   }
   for (const scope of input.readScopes) {
     for (const q of data.quarantined.get(scopeCacheKey(scope)) ?? []) {
+      // 用户点过「暂不处理」、报错没变的不出卡；这个范围仍算没读全（quarantined 不动）
+      if (isUnreadableHeld(data.holds, q.path, q.error)) continue
       items.push({
         // 显示用的相对路径与体检说明同口径遮一遍（手起名的文件名可能带密钥）；filePath 是打开文件用的，照给
         kind: 'unreadable-file', level: PENDING_LEVEL_OF_KIND['unreadable-file'], layer: scope, filePath: q.path,
@@ -262,6 +265,7 @@ export function buildPendingView(input: ViewInput): PendingView {
   const isMergedIntoPromote = (i: PendingItem) => i.kind === 'advice' && i.type === 'misplaced'
     && i.memories.every(m => promoting.some(p => p.id === m.id && p.workspacePath === m.workspacePath && m.scope === 'workspace'))
   items.push(...adviceItems(input).filter(i => !isMergedIntoPromote(i)))
+  items.push(...dreamDraftItems(input))
   // 稳定排序（PENDING_ITEM_KINDS 已按级别排）：同类保持上面的先后（账本按 firstSeenAt）
   const rank = (i: PendingItem) => PENDING_ITEM_KINDS.indexOf(i.kind)
   items.sort((a, b) => rank(a) - rank(b))
@@ -275,27 +279,50 @@ export function buildPendingView(input: ViewInput): PendingView {
       default: return 'memory' in i ? [i.memory] : []
     }
   })
-  const levelCounts = Object.fromEntries(PENDING_LEVELS.map(level => [level, items.filter(i => i.level === level).length])) as PendingView['levelCounts']
+  const draftTypes = items.flatMap(i => (i.kind === 'dreams-draft' ? [i.type] : []))
   return {
-    version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, levelCounts, typeLabels: typeLabels(input.registry, cards.map(m => m?.type)),
-    dreamsDrafts: dreamsDraftCounts(input.settled),
+    version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, typeLabels: typeLabels(input.registry, [...cards.map(m => m?.type), ...draftTypes]),
     ...(input.isLedgerIncomplete === true ? { isIncomplete: true as const } : {}),
     retentionMs: input.retentionMs ?? RETENTION_MS,
   }
 }
 
-/** 各范围还能采纳的记忆梦境稿数（回看补记的稿和下钻稿，同运行报告里的「能采纳」判定），没有的范围不列；全局在前，项目按路径排。 */
-function dreamsDraftCounts(settled: readonly PendingDecision[]): NonNullable<PendingView['dreamsDrafts']> {
-  const counts = new Map<string, number>()
-  for (const e of settled) {
-    const label = e.workspaces?.[0]
-    if (kindOf(e) !== 'brewing-dreams-run' || label === undefined) continue
-    const n = (e.sessionReview?.items.filter(i => isDraftAdoptable(i, e)).length ?? 0)
-      + (e.drillDown?.proposals.filter(p => isDrillProposalAdoptable(p, e)).length ?? 0)
-    if (n > 0) counts.set(label, (counts.get(label) ?? 0) + n)
+/**
+ * 记忆梦境交给用户、此刻能采纳的稿（展开、遮盖、归属见 dream-drafts.ts），一份一项：按运行从新到旧（同一时刻的按批次 id），
+ * 同一次运行里按卡上的名字排（运行记录里「有 N 份稿」跳到的就是这里排在第一的那份）。稿的目标按记下的作用域从预读里取（copyAt），这次没读到的只带 id 和范围。
+ */
+function dreamDraftItems(input: ViewInput): PendingItem[] {
+  const recordAt: RecordAt = (scope, memoryId) => copyAt(input.data, scope, memoryId)?.record
+  const runs = input.settled.filter(e => kindOf(e) === 'brewing-dreams-run')
+    .sort((a, b) => b.settled!.at - a.settled!.at || a.id.localeCompare(b.id))
+  return runs.flatMap(e => expandDreamDrafts(e, recordAt, at => !isScopeIncomplete(input, at)).filter(d => d.isAdoptable).map(d => dreamDraftItem(e, d))
+    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')))
+}
+
+function dreamDraftItem(entry: PendingDecision, d: ExpandedDraft): Extract<PendingItem, { kind: 'dreams-draft' }> {
+  const common = {
+    kind: 'dreams-draft' as const, level: PENDING_LEVEL_OF_KIND['dreams-draft'],
+    // 能采纳的稿种类只有这四种（isDraftAdoptable、isDrillProposalAdoptable 已判）
+    draftKind: d.kind as DreamDraftKind, runAt: entry.settled!.at, scopes: d.scopes,
+    ...(d.summary !== undefined ? { summary: d.summary } : {}), content: d.content, ...(d.target !== undefined ? { target: d.target } : {}),
   }
-  return [...counts].map(([label, count]) => ({ scope: scopeOfLedger(label), count }))
-    .sort((a, b) => (a.scope.kind === 'global' ? -1 : b.scope.kind === 'global' ? 1 : a.scope.workspacePath.localeCompare(b.scope.workspacePath)))
+  if (d.source === 'review') {
+    const item = entry.sessionReview!.items[d.index]!
+    const draft = item.draft!
+    const times = draft.evidence.flatMap(e => (e.at === undefined ? [] : [e.at]))
+    return {
+      ...common, ref: { decisionId: entry.id, itemId: d.itemId, source: 'review' }, name: d.name, type: draft.type, provenance: item.kind,
+      ...(times.length > 0 ? { conversationAt: Math.max(...times) } : {}), ...(draft.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
+      ...(d.related !== undefined ? { related: d.related } : {}), excerpts: item.excerpts,
+    }
+  }
+  const proposal = entry.drillDown!.proposals[d.index]!
+  return {
+    // 能采纳的下钻稿都有 id（isDrillProposalAdoptable 已判）
+    ...common, ref: { decisionId: entry.id, itemId: d.itemId!, source: 'drill' },
+    ...(d.name !== undefined ? { name: d.name } : {}), ...(d.target?.type !== undefined ? { type: d.target.type } : {}),
+    ...(proposal.reason !== undefined ? { reason: proposal.reason } : {}), excerpts: proposal.excerpts,
+  }
 }
 
 /**
@@ -528,7 +555,7 @@ export function scanOutcome(
 ): Required<Pick<Extract<MemoryCommandResult, { ok: true }>, 'added' | 'scores'>> {
   const isCovered = (scope: Scope) => covered === 'all' || covered.some(c => scopeKey(c) === scopeKey(scope))
   const added = addedItems(before, after.pending, covered)
-  const pending = added.filter(i => i.level !== 'advice')
+  const pending = added.filter(isAwaitingDecision)
   const levels = [...new Set(pending.map(i => i.level))]
   return {
     added: {
@@ -546,7 +573,7 @@ function addedItems(before: PendingView, after: PendingView, covered: readonly S
 }
 
 function addedOf(items: readonly PendingItem[]): CheckupAdded {
-  const pending = items.filter(i => i.level !== 'advice').length
+  const pending = items.filter(isAwaitingDecision).length
   return { keys: items.map(pendingItemKey), pending, advice: items.length - pending }
 }
 
@@ -638,6 +665,7 @@ export function buildHealthView(input: ViewInput): HealthView {
     layers: input.healthScopes.map(scope => {
       const r = scoreScope({ registry: input.registry }, input.data, scope, input.now)
       const { checkupDuty: duty, dreamsCoverage } = scopeDutyOf(input.data.dreamsState, input.data.dreamsConfig, scope, input.now)
+      const lastAt = r.lastCheckupAt
       return {
         layer: scope,
         checkupDuty: duty, ...(dreamsCoverage !== undefined ? { dreamsCoverage } : {}),
@@ -647,6 +675,8 @@ export function buildHealthView(input: ViewInput): HealthView {
         gate: r.health.gate,
         issues: FINDING_TYPES.filter(t => r.health.counts[t] > 0).map(type => ({ type, count: r.health.counts[type] })),
         lastCheckupAt: r.lastCheckupAt,
+        // 上次体检后新增或改过的：更新时间晚于上次体检的（不用 editedSinceScan，它的基准是内容检查缓存的时刻）
+        ...(lastAt !== null ? { changedSinceCheckup: r.records.filter(rec => rec.updatedAt > lastAt).length } : {}),
         ignored: ignoredOfScope(r.ignored, scopeView(input.data, scope).byId),
         deductions: deductionsOf(r.health),
         ...(r.coverage !== undefined ? { coverage: r.coverage } : {}),

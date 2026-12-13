@@ -7,8 +7,9 @@ import { FINDING_TYPES } from './schema.ts'
 import { runRuleScan, buildMalformedFindings } from './rule-scan.ts'
 import { computeHealth, type HealthScore } from './scoring.ts'
 import { adviceFingerprint, applyIgnores, type CopiesOf, type IgnoredAdvice } from './advice-ignores.ts'
+import { dropMisreportedSecrets } from './pending-holds.ts'
 import type { DirectoryNote, LocatedRecord, QuarantineEntry } from '../storage/table.ts'
-import type { CheckupRecord } from '../storage/schema.ts'
+import type { CheckupRecord, PendingHold } from '../storage/schema.ts'
 import { scopeKey } from '../scope.ts'
 import { lastCheckupAt } from './checkup-records.ts'
 import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
@@ -101,6 +102,8 @@ export interface ScopePreread {
   ignores: readonly AdviceIgnore[]
   /** 体检记录表，键为范围键（checkupKey）：上次体检取它的完成记录。 */
   checkups: ReadonlyMap<string, CheckupRecord>
+  /** 搁置表的全部记录（见 pending-holds.ts）：待处理据它藏起用户先放下的卡；评分只看其中的密钥误报，读不出的文件照旧扣分。 */
+  holds: readonly PendingHold[]
   /** 这次没读全的作用域（键为 scopeCacheKey）：有读不出的文件、读不了的目录，或读取抛错（体检容忍时）。缺省都读全了。 */
   unreadScopes?: ReadonlySet<string>
 }
@@ -228,7 +231,7 @@ export function copyAt(data: Pick<ScopePreread, 'byId' | 'filePaths' | 'copiesIn
  * - conflict 还须仍在待决账本里（按成员副本认，见 isConflictOpen：不看 baselineRef 措辞，别的项目同 id 的条目不算）——用户裁决 keep-both/dismiss 后双方记忆都在、
  *   缓存过滤不掉，不对账会出现"刚裁决完分数纹丝不动"的自相矛盾；
  * - 其余语义 findings 涉及的记忆在那次体检之后改过（updatedAt 晚于缓存时间，或指纹与体检时记下的不同）就不计。
- * 最后剔除用户忽略的建议（指纹仍对得上的），评分公式不动；新鲜度不可忽略。
+ * 最后剔除用户确认过误报的密钥、用户忽略的建议（指纹仍对得上的），评分公式不动；新鲜度不可忽略。
  */
 export function scoreScope(deps: ScopeHealthDeps, data: ScopePreread, scope: Scope, now: number): ScopeHealthResult {
   // 全程用本作用域的视图：同 id 在别的作用域也有一份时，评的是这个作用域自己那份
@@ -262,7 +265,8 @@ export function scoreScope(deps: ScopeHealthDeps, data: ScopePreread, scope: Sco
     if (f.type === 'conflict') return isOpen(f)
     return !f.memoryIds.some(editedSinceScan)
   })
-  const rule = applyIgnores(ruleScan, data.ignores, data.copiesOf)
+  // 记了误报的密钥不算（红线随之解除），也不进「不再提醒」列表：误报没有恢复入口
+  const rule = applyIgnores(dropMisreportedSecrets(ruleScan, data.holds, id => byId.get(id)), data.ignores, data.copiesOf)
   const semantic = applyIgnores(semanticScan, data.ignores, data.copiesOf)
   const ruleFindings = rule.kept
   const semanticFindings = semantic.kept

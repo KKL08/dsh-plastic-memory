@@ -61,7 +61,7 @@
     <td align="center" width="50%"><img src="assets/screenshots/sidebar-memory.png" alt="右侧栏的记忆页签" width="100%"><br>右侧栏：这次对话带入的记忆</td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="assets/screenshots/memory-page.png" alt="记忆页的待处理视图" width="100%"><br>记忆页：体检发现的问题等你决定</td>
+    <td align="center" width="50%"><img src="assets/screenshots/memory-page.png" alt="记忆页的待处理视图" width="100%"><br>记忆页：体检发现的问题列在待处理里</td>
     <td align="center" width="50%"><img src="assets/screenshots/settings-scenes.png" alt="设置页的场景和记忆类型" width="100%"><br>设置页：场景和记忆类型</td>
   </tr>
 </table>

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
+import { adviceFingerprint } from '../src/governance/advice-ignores.ts'
 import { defaultRootLock } from '../src/storage/root-lock.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { GLOBAL_DIR, STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
@@ -98,7 +99,7 @@ describe('待处理视图', () => {
 
     const { pending } = await h.views()
     expect(pendingViewSchema.parse(pending)).toEqual(pending)
-    expect(pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'advice' && !FINDING_ITEM_KINDS.includes(k)))
+    expect(pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'advice' && k !== 'dreams-draft' && !FINDING_ITEM_KINDS.includes(k)))
     expect(pending.dot).toBe('red')
     const [secret, bad, h1, v1, p1, o1] = pending.items
     expect(secret.kind === 'secret' && secret.memory.id).toBe('mem_secret')
@@ -129,18 +130,19 @@ describe('待处理视图', () => {
     const { pending } = await h.views()
     expect(pendingViewSchema.parse(pending)).toEqual(pending)
     expect(pending.items.map(i => [i.level, i.kind])).toEqual([
-      ['must-fix', 'secret'], ['must-fix', 'unreadable-file'],
+      ['must-fix', 'secret'], ['your-call', 'unreadable-file'],
       ['your-call', 'conflict-horizontal'], ['your-call', 'conflict-vertical'], ['your-call', 'promote-candidate'], ['your-call', 'overflow'],
     ])
-    expect(pending.levelCounts).toEqual({ 'must-fix': 2, 'your-call': 4, 'advice': 0 })
+    // 三档件数由界面按条目自己数，视图不另带各档条数
+    expect(pending).not.toHaveProperty('levelCounts')
   })
 
-  it('没有待处理项：各级条数都是 0', async () => {
+  it('没有待处理项：条目为空、不亮点', async () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_a', name: 'A', content: '用 pnpm' }))
     const { pending } = await h.views()
     expect(pending.items).toEqual([])
-    expect(pending.levelCounts).toEqual({ 'must-fix': 0, 'your-call': 0, 'advice': 0 })
+    expect(pending.dot).toBe('none')
   })
 
   it('子 agent 写入、待确认的记忆不进待处理：不出条目、不亮点', async () => {
@@ -148,7 +150,6 @@ describe('待处理视图', () => {
     await h.store.create(w({ id: 'mem_sub', name: '子 agent 写的', content: '用 pnpm', delegation: { sessionId: 'sub', depth: 1, parentSessionId: 'parent' } }))
     const { pending } = await h.views()
     expect(pending.items).toEqual([])
-    expect(pending.levelCounts).toEqual({ 'must-fix': 0, 'your-call': 0, 'advice': 0 })
     expect(pending.dot).toBe('none')
   })
 
@@ -197,7 +198,7 @@ describe('待处理视图', () => {
     expect(pending.typeLabels).toMatchObject({ preference: '行为偏好', procedure: '可复用流程', decision: '决定', mystery: 'mystery' })
   })
 
-  it('已裁决条目不在待处理里；只有读不出的文件时不亮点，只有冲突时亮琥珀点', async () => {
+  it('已裁决条目不在待处理里；只有读不出的文件、只有冲突时都亮琥珀点', async () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_a', name: 'A' }))
     await h.store.create(w({ id: 'mem_b', name: 'B' }))
@@ -207,7 +208,7 @@ describe('待处理视图', () => {
     await writeFile(join(wsDir(), 'broken.md'), 'no frontmatter')
     const { pending } = await h.views()
     expect(pending.items.map(i => i.kind)).toEqual(['unreadable-file'])
-    expect(pending.dot).toBe('none')
+    expect(pending.dot).toBe('amber')
   })
 })
 
@@ -229,13 +230,13 @@ describe('待处理视图：体检关闭', () => {
     const off = await collectGlobalViews({ ...h.sourceDeps, isGovernanceEnabled: () => false })
     expect(pendingViewSchema.parse(off.pending)).toEqual(off.pending)
     expect(off.pending.items.map(i => i.kind)).toEqual(['secret', 'unreadable-file', 'overflow'])
-    expect(off.pending.levelCounts).toEqual({ 'must-fix': 2, 'your-call': 1, 'advice': 0 })
+    expect(off.pending.items.map(i => i.level)).toEqual(['must-fix', 'your-call', 'your-call'])
     expect(off.pending.dot).toBe('red')
     // 账本没动：打开体检后冲突、候选都回来
-    expect((await h.views()).pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'conflict-vertical' && k !== 'advice' && !FINDING_ITEM_KINDS.includes(k)))
+    expect((await h.views()).pending.items.map(i => i.kind)).toEqual(PENDING_ITEM_KINDS.filter(k => k !== 'conflict-vertical' && k !== 'advice' && k !== 'dreams-draft' && !FINDING_ITEM_KINDS.includes(k)))
   })
 
-  it('没有密钥时按剩下的条目亮点：超限提醒能处理所以亮琥珀，只剩读不出的文件则不亮', async () => {
+  it('没有密钥时按剩下的条目亮点：超限提醒、读不出的文件都亮琥珀', async () => {
     const h = harness()
     await seedAll(h, false)
     const off = await collectGlobalViews({ ...h.sourceDeps, isGovernanceEnabled: () => false })
@@ -244,7 +245,7 @@ describe('待处理视图：体检关闭', () => {
     await h.decisions.syncOverflow(WS, undefined, 4, '超限')
     const calm = await collectGlobalViews({ ...h.sourceDeps, isGovernanceEnabled: () => false })
     expect(calm.pending.items.map(i => i.kind)).toEqual(['unreadable-file'])
-    expect(calm.pending.dot).toBe('none')
+    expect(calm.pending.dot).toBe('amber')
   })
 })
 
@@ -265,7 +266,7 @@ describe('待处理视图：断掉的链接、不是普通文件的路径', () =
     const { link, outside, target } = await brokenLink(h)
     const { pending, library } = await h.views()
     expect(unreadableItems(pending)).toEqual([{
-      kind: 'unreadable-file', level: 'must-fix', layer: { kind: 'workspace', workspacePath: WS }, filePath: link,
+      kind: 'unreadable-file', level: 'your-call', layer: { kind: 'workspace', workspacePath: WS }, filePath: link,
       relativePath: `${workspaceDirName(WS)}/linked.md`,
       error: `符号链接指向的文件不在 / Symbolic link target is missing：${link} → ${target}`,
     }])
@@ -384,7 +385,6 @@ describe('待处理视图：建议整理', () => {
     ])
     expect(pending.items.every(i => i.level === 'advice')).toBe(true)
     expect(pending.items[0]).toMatchObject({ kind: 'advice', level: 'advice', type: 'expired', memories: [{ id: 'mem_expired', validTo: EXPIRED_AT, filePath: expect.stringContaining(workspaceDirName(WS)) }] })
-    expect(pending.levelCounts).toEqual({ 'must-fix': 0, 'your-call': 0, 'advice': 4 })
     expect(pending.dot).toBe('none')
     expect(await h.decisions.list()).toEqual([])
   })
@@ -414,7 +414,6 @@ describe('待处理视图：建议整理', () => {
     expect(refreshed.kind).toBe('refreshed')
     const { pending } = await h.views()
     expect(pending.items).toEqual([])
-    expect(pending.levelCounts.advice).toBe(0)
   })
 
   it('记忆不再 active（删除、被取代）：对应的建议不显示', async () => {
@@ -490,7 +489,7 @@ describe('待处理视图：建议整理的语义类', () => {
       ['misplaced', ['mem_gm']], ['misplaced', ['mem_m']],
       ['unclear', ['mem_u']],
     ])
-    expect(pending.levelCounts).toEqual({ 'must-fix': 0, 'your-call': 0, 'advice': 5 })
+    expect(pending.items.every(i => i.level === 'advice')).toBe(true)
     expect(pending.dot).toBe('none')
     expect(await h.decisions.list()).toEqual([])
   })
@@ -508,7 +507,6 @@ describe('待处理视图：建议整理的语义类', () => {
     await h.store.create(w({ id: 'mem_expired', name: '冻结期', validTo: EXPIRED_AT }))
     const off = await collectGlobalViews({ ...h.sourceDeps, isGovernanceEnabled: () => false })
     expect(adviceOf(off.pending)).toEqual([['expired', ['mem_expired']]])
-    expect(off.pending.levelCounts.advice).toBe(1)
   })
 
   it('缓存里的发现指向已删、已取代或已不在这一层的记忆：不显示', async () => {
@@ -640,7 +638,6 @@ describe('全部记忆视图', () => {
 
     const { pending, health, library } = await h.views()
     expect(pending.items.filter(i => i.level === 'must-fix')).toEqual([])
-    expect(pending.levelCounts['must-fix']).toBe(0)
     expect(pending.dot).not.toBe('red')
     expect(library.layers.flatMap(l => l.items).filter(i => i.hasSecret === true)).toEqual([])
     expect(health.layers.map(l => [l.tier, l.gate.secret])).toEqual([['green', false], ['green', false]])
@@ -861,6 +858,24 @@ describe('健康视图', () => {
     expect(ws.issues).toEqual([{ type: 'expired', count: 1 }])
     const global = health.layers.find(l => l.layer.kind === 'global')!
     expect(global).toMatchObject({ score: null, gate: { secret: true }, issues: [{ type: 'secret', count: 1 }] })
+  })
+  it('上次体检后改过的条数：数本作用域自己在用的记忆里更新时间晚于上次体检的（新建的也算；手改文件不动更新时间的不算）；从没体检过不给', async () => {
+    const h = harness()
+    await h.store.create(w({ id: 'mem_before', updatedAt: T0 - 1 }))
+    await h.store.create(w({ id: 'mem_edited', createdAt: T0 - 5, updatedAt: T0 + 1 }))
+    await h.store.create(w({ id: 'mem_new', createdAt: T0 + 2, updatedAt: T0 + 2 }))
+    await h.store.create(w({ id: 'mem_hand', name: '手改过', updatedAt: T0 - 2 }))
+    await h.store.create(g({ id: 'mem_global', updatedAt: T0 + 3 }))
+    const never = (await h.views()).health.layers.find(l => l.layer.kind === 'workspace')!
+    expect(never).not.toHaveProperty('changedSinceCheckup')
+    const key = scopeCacheKey({ kind: 'workspace', workspacePath: WS })
+    // 体检时记下的指纹和现在不同（体检后有人直接改了文件，更新时间没动）：这个数只看更新时间，不算它
+    const hand = (await h.store.get('mem_hand'))!
+    await h.cache.put(key, { id: key, scannedAt: T0, scope: WS, findings: [], fingerprints: { mem_hand: adviceFingerprint({ ...hand, content: '改之前' }) } })
+    const { health } = await h.views()
+    expect(healthViewSchema.parse(health)).toEqual(health)
+    const ws = health.layers.find(l => l.layer.kind === 'workspace')!
+    expect(ws).toMatchObject({ lastCheckupAt: T0, changedSinceCheckup: 2 })
   })
   /** 本项目每类扣分原因各至少一条：密钥、过期、读不出的文件、冲突（缓存 + 账本）、内容重复、放错层、表述不清。 */
   async function seedEveryIssue(h: ReturnType<typeof harness>, { withSecret = true } = {}) {
@@ -1388,8 +1403,8 @@ describe('视图写入', () => {
     expect(await readMap()).toEqual({ '/w/old': '/w/old', '/w/new': '/w/new' })
   })
 
-  it('视图版本为 25，健康视图不含健康页拆掉后的残留字段', async () => {
-    expect(GUI_VIEW_VERSION).toBe(25)
+  it('视图版本为 26，健康视图不含健康页拆掉后的残留字段', async () => {
+    expect(GUI_VIEW_VERSION).toBe(26)
     const h = harness()
     await h.store.create(w({ id: 'mem_old', name: '过期', validTo: EXPIRED_AT }))
     await h.decisions.syncOverflow(WS, { mode: 'relax', tier: 1 }, T0, '超限')
