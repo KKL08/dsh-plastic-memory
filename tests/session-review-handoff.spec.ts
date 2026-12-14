@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { anchorsOf } from '../src/record-schema.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { adoptReviewDraft, dismissReviewDraft, listReviewSessions } from '../src/tools/dreams-review.ts'
@@ -7,6 +7,7 @@ import {
   reportOf, reviewDeps, sec, seed, undo, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { useShortRandoms } from './helpers/short-randoms.ts'
 
 // 交给界面的三个函数：会话清单、采纳稿、忽略稿
 
@@ -15,7 +16,10 @@ beforeEach(async () => {
   w = await newWorld()
   await enableReview(w)
 })
-afterEach(async () => { await dropWorld(w) })
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await dropWorld(w)
+})
 
 describe('会话清单', () => {
   it('只列本项目没存档、非子 agent 的会话，带不回看标记，标题遮盖疑似密钥', async () => {
@@ -65,6 +69,16 @@ describe('稿里存着采纳要的数据', () => {
 })
 
 describe('采纳', () => {
+  // NOW 的 36 进制是 mywpiww0
+  it('新建的 id：随机段在前、补满 6 位，后 8 位是采纳时刻的 36 进制，总长 18', async () => {
+    const { entryId, itemId } = await handed()
+    useShortRandoms()
+    const r = await adoptReviewDraft(entryId, itemId, draftDeps(w))
+    expect(r).toMatchObject({ kind: 'adopted', memoryId: expect.stringMatching(/^mem_[0-9a-z]{6}mywpiww0$/) })
+    const [memory] = await activeOf(w)
+    expect(memory!.id).toHaveLength(18)
+  })
+
   it('新建：回执进同一批次条目、能撤；再采纳一次回 stale', async () => {
     const { entryId, itemId } = await handed()
     const r = await adoptReviewDraft(entryId, itemId, draftDeps(w))

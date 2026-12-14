@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { occupiesQuota, scanFingerprint } from '../src/governance/changeset.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
@@ -9,6 +9,7 @@ import {
   undo, user, assistant, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { useShortRandoms } from './helpers/short-randoms.ts'
 
 // 补记写下的能不能撤、撤了之后批次条目和报告怎样
 
@@ -27,6 +28,18 @@ async function created(): Promise<{ entryId: string; op: string; memory: MemoryR
   const [memory] = await activeOf(w)
   return { entryId: r.entryId!, op: receipt.op, memory: memory! }
 }
+
+describe('梦境自动补记新建的 id', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  // NOW 的 36 进制是 mywpiww0
+  it('随机段在前、补满 6 位，后 8 位是写入时刻的 36 进制，总长 18', async () => {
+    useShortRandoms()
+    const { memory } = await created()
+    expect(memory.id).toMatch(/^mem_[0-9a-z]{6}mywpiww0$/)
+    expect(memory.id).toHaveLength(18)
+  })
+})
 
 describe('新建的撤销', () => {
   it('没动过的新建能撤：这条删掉', async () => {

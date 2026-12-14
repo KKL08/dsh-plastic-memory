@@ -101,8 +101,8 @@ export function deriveFileId(relPath: string): string {
   return `mem_f${createHash('sha1').update(posix).digest('hex').slice(0, 10)}`
 }
 
-/** 派生 id 的形态：定位时按文件路径重算哈希比对，不读内容。写入管线生成的 id 是 mem_ + 时间戳 base36 + 随机段，
- *  时间戳段当前以 l/m 开头，不会撞上这个形态。 */
+/** 派生 id 的形态：定位时按文件路径重算哈希比对，不读内容。新建记忆的 id（record-schema.ts 的 newMemoryId）共 18 位；
+ *  旧数据里还有 mem_ + 时间戳 base36 + 随机段的 id，以 mem_l/mem_m 开头。两种都不会撞上这个 15 位的形态。 */
 export function isDerivedFileId(id: string): boolean {
   return /^mem_f[0-9a-f]{10}$/.test(id)
 }

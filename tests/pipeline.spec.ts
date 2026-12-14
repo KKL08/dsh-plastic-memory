@@ -527,6 +527,48 @@ describe('runSavePipeline', () => {
   })
 })
 
+// 新记忆 id：mem_ + 随机 6 位 + 毫秒时间 36 进制 8 位。时刻 1_800_000_000_000 的 36 进制是 mywpiww0。
+describe('runSavePipeline：新记忆 id 的排列', () => {
+  const FROZEN = 1_800_000_000_000
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('随机段在前、写入时刻在后：后 8 位是冻结时刻的 36 进制', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.123)
+    const r = await runSavePipeline(candidate(), { ...deps(), now: () => FROZEN })
+    if (r.kind !== 'saved') throw new Error(r.kind)
+    expect(r.record.id).toBe('mem_4feornmywpiww0')
+  })
+
+  it.each([['0.5', 0.5], ['0', 0]])('随机源返回 %s 这类短表示：随机段仍补满 6 位，总长 18', async (_label, value) => {
+    vi.spyOn(Math, 'random').mockReturnValue(value)
+    const r = await runSavePipeline(candidate(), { ...deps(), now: () => FROZEN })
+    if (r.kind !== 'saved') throw new Error(r.kind)
+    expect(r.record.id).toMatch(/^mem_[0-9a-z]{6}mywpiww0$/)
+    expect(r.record.id).toHaveLength(18)
+  })
+
+  it('旧格式 mem_m… 的记录和新 id 的记录同在一个文件库：按 id 读、检索都照常', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pm-id-mix-'))
+    try {
+      const open = () => new MemoryStore(new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), now: () => FROZEN }), undefined, new InMemoryBatchKvTable())
+      const old = record({ id: 'mem_mxkblpwhmbkpgb', name: 'mock 服务端口', content: 'mock 服务固定用 4000 端口', summary: 'mock 服务用 4000' })
+      await open().create(old)
+      vi.spyOn(Math, 'random').mockReturnValue(0.123)
+      const saved = await runSavePipeline(candidate(), { ...deps(open()), now: () => FROZEN })
+      if (saved.kind !== 'saved') throw new Error(saved.kind)
+      expect(saved.record.id).toBe('mem_4feornmywpiww0')
+
+      const store = open()
+      expect(await store.get(old.id)).toMatchObject({ id: old.id, name: 'mock 服务端口' })
+      expect(await store.get(saved.record.id)).toMatchObject({ id: saved.record.id, name: 'mock 禁令' })
+      const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => FROZEN })
+      expect(found.candidates.map(c => c.record.id).sort()).toEqual([old.id, saved.record.id].sort())
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
 // 有效期：入参 YYYY-MM-DD HH:mm 或 YYYY-MM-DD（本机时间），只有日期时补写入时刻的时分；内部存毫秒。
 // 期望值用 new Date(年, 月, 日, 时, 分) 在同一时区里算，与机器时区无关；写入时刻固定。
 describe('runSavePipeline：有效期', () => {

@@ -3,7 +3,7 @@ import { isExpired } from './record-freshness.ts'
 import { applyEdits, type SaveEdit } from './edits.ts'
 import type { ChangeKind, MemoryRecord, SourceMode } from './record-schema.ts'
 import type { CodedNote, RejectCode, WarningCode } from './contract-codes.ts'
-import { ALREADY_REVIEWED_REASON, CHANGE_KINDS, CONFIDENCE_BY_SOURCE, NOT_DELEGATED_REASON, isPendingDelegated, isFactTime, memoryRecordSchema } from './record-schema.ts'
+import { ALREADY_REVIEWED_REASON, CHANGE_KINDS, CONFIDENCE_BY_SOURCE, NOT_DELEGATED_REASON, isPendingDelegated, isFactTime, memoryRecordSchema, newMemoryId } from './record-schema.ts'
 import { applyChange, CHANGE_KIND_QUESTIONS, initialProvenance, type ChangeAnchor, type ChangeFields } from './change.ts'
 import { commitChange, isSameRecord, type RelatedRecheckHook } from './commit-change.ts'
 import { UNKNOWN_SESSION_ID } from './session-id.ts'
@@ -944,7 +944,7 @@ export async function runSavePipeline(
     record = applyChange(target!, { kind: change!, fields: fieldsOn(target!, candidate.content, validity), anchor, quote, by, op: 'op_preview', at: now })
   } else {
     record = {
-      id: `mem_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+      id: newMemoryId(now),
       name: candidate.name, type: candidate.type, scope,
       workspacePath: scope === 'workspace' ? deps.workspacePath : undefined,
       tags: candidate.tags, content: candidate.content, summary: candidate.summary,
