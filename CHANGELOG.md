@@ -15,6 +15,24 @@ Upgrading from 0.2.1-beta.2:
   version doesn't see what you marked False alarm, or Not now on an
   unreadable file, so it shows those cards again, and a scope whose only
   secret was a false alarm stays unscored there.
+- Past versions are now all kept by default. If you chose Thin out (one
+  version a week) or Recent only in Settings, every version is kept from now
+  on; to remove old ones, turn on Automatically delete past versions under
+  How to manage › Storage (`history.cleanupOldVersions`). `history.retention`,
+  `history.thinEveryDays` and `history.keepRecent` no longer have any effect
+  and can stay in your config.
+- A device still running 0.2.1-beta.1 or beta.2 on the same memory folder
+  keeps deleting past versions under its old rule, including versions
+  this release writes. Upgrade them together; if one has to stay behind for
+  a while, set `history.retention: all` in its config.
+- The checkup prompt changed, so the first checkup after upgrading sends
+  every active memory to the model again instead of only new and changed
+  ones. It uses more tokens than usual, at most `governance.scan.tokenCap`
+  per checkup; what doesn't fit is checked by the next ones.
+- If you edited the preset `procedure` or `decision` type, even only its
+  confirmation period, it keeps the description you saved. To get the new
+  description, click Restore default on that type under What to remember,
+  then set the confirmation period again if you had changed it.
 
 ### Added
 
@@ -43,6 +61,34 @@ Upgrading from 0.2.1-beta.2:
   of chats; a conflict stays hidden, with both memories kept, while neither
   changes.
 
+#### Saving, history and search
+- `memory_save` has a fifth change kind, `replace`, for when the new
+  conclusion is clear but it is unknown whether the old content was ever
+  true. The old content is kept as a past version that `memory_search`,
+  `memory_source` and the Memory page mark as unverified, and Brewing
+  Dreams does not use it as a past fact.
+- Each memory keeps a short change trail in its file header (`changeTrail`,
+  up to three entries): when its state changed or it was replaced, and why.
+  For a state change, the new `previous` parameter adds one sentence quoted
+  word for word from the old text, saying what the memory said before. A
+  quote that isn't in the old text is left out and the save still goes
+  through.
+- Search hits and core memories loaded in full mention their latest change:
+  the date and, when recorded, what the memory said before and why. The
+  model sees what changed without another search.
+- Searching with a memory's old wording finds it: when a quote in a change
+  trail contains every search term, the memory is listed after the other
+  hits and marked as matching an earlier state.
+- `memory_search` with `id` and `history: true` pages through every version
+  with `offset`; before, it stopped at 50.
+- A new switch, Automatically delete past versions (How to manage ›
+  Storage, `history.cleanupOldVersions`, off by default), deletes
+  versions older than `history.keepAllDays` days (14 by default); deleted
+  versions can't be restored. Versions another memory relies on and
+  versions merged in from other memories are kept.
+- On update, `validTo: ""` clears a memory's expiry, the same way
+  `factTime: ""` does.
+
 ### Changed
 
 #### Memory page
@@ -70,6 +116,23 @@ Upgrading from 0.2.1-beta.2:
 - A project with no memories of its own says so in the overview and on the
   Checkup and Brewing Dreams tabs, and `memory_scan` says there is nothing to
   check there instead of reporting 0 issues.
+- The timeline (Group by › By timeline) covers the last 30 days, without the
+  Time range switch, and draws each memory as one row under a shared date
+  axis: a solid bar for the current version, outlined bars for earlier
+  versions and hatched bars for Unverified ones a `replace` left behind,
+  with a legend and a line counting how many memories changed and how often.
+  Clicking a bar opens the memory's details at that version instead of a
+  panel under the row, and Back to list returns to the timeline as you left
+  it. Sources, recovered states and Brewing Dreams marks are no longer drawn
+  on the timeline; the details list them, along with versions older than 30
+  days.
+- Past versions in a memory's details start with the current version, and
+  each earlier one is labelled Earlier, Unverified or Recovered (a past
+  state Brewing Dreams filled in). Opening a version lists its sources: the
+  kind of change, the date, the session (by its title when DeepSeek Harness
+  provides one) and whether Brewing Dreams added it later; the current
+  version shows its sources without opening. Periods with no separate
+  version kept appear between the versions.
 
 #### Brewing Dreams
 - Drafts moved from Drafts for you on the Brewing Dreams tab to To do, under
@@ -82,6 +145,59 @@ Upgrading from 0.2.1-beta.2:
   Session review menus and Choose which chats to read. A scope with Brewing
   Dreams off shows one card with Turn on.
 
+#### Settings
+- Limit (tokens), Search strategy, Source checking, Before changing
+  important memories and Automatically delete past versions keep a short
+  description, and the background opens from an info button at its end. Max
+  length per search keeps only its default and range; how DeepSeek
+  Harness's tool result pruning threshold caps it is in the configuration
+  guide.
+
+#### Saving and history
+- `memory_save` no longer saves a content update that leaves out `change`.
+  Before, the first try was rejected and a retry in the same session was
+  saved as a state change, which could keep a mistaken old version as if it
+  had once been true; now every such try is rejected with guidance on which
+  kind to choose. Link-only and topic-only updates, and edits from the
+  Memory page and Brewing Dreams, are unaffected.
+- `history.mergeWindowMinutes` defaults to 0 instead of 60, so two quick
+  state changes in one chat each keep their own version and the state in
+  between is no longer lost.
+- A state change that only adds sentences after the old text keeps no
+  separate version, since the old text is still in the memory; the save
+  result says so. A replace, and a memory a decision relies on, still keep
+  one.
+- With `governance.relatedRecheck` on, replacing a memory also reminds you
+  to recheck the decisions linked to it, as a state change or a correction
+  already did.
+
+#### Tools
+- The tool descriptions are shorter, so every request carries less text:
+  the `memory_save` description and parameters are about 40% shorter,
+  `memory_search` and the seven built-in and preset type descriptions are
+  rewritten, and most other tools no longer repeat their parameter texts.
+- `memory_scan`, `memory_health` and `memory_promote` are no longer loaded
+  at the start of every conversation. When they are needed, the model calls
+  `memory_load_tools` and can use them once that call returns, for the rest
+  of that conversation; a new or resumed conversation calls it again. The
+  Memory page, `/memory`, automatic checkups and Brewing Dreams are
+  unaffected. Set `governance.toolLoading: eager` in the config file to load
+  all of them up front as before.
+- `memory_save` lists `messageRef`, and mentions it in its duplicate
+  warning, only while past conversations are searched (Search strategy is
+  not Memories only, or Attach source quotes to memories is on), and a
+  whole-content update no longer needs `scope`.
+- When you name a project memory to promote, the model calls
+  `memory_promote` on it directly instead of first asking you to tick it.
+  Memories a checkup suggests promoting are still listed for you to tick
+  first.
+
+#### Testing and CI
+- A change-kind evaluation (`pnpm eval:change-kind`,
+  `scripts/eval-change-kind.ts`) runs hand-written samples through
+  `memory_save` against a real model and scores which change kind it picks;
+  it runs only by hand or from a manually started GitHub Actions workflow.
+
 ### Fixed
 
 - A project that only Brewing Dreams had checked showed no health score. It
@@ -91,6 +207,10 @@ Upgrading from 0.2.1-beta.2:
   and only where Brewing Dreams is on.
 - A Brewing Dreams draft that fills in a global memory didn't show that
   memory's current text. Its card now does.
+- Saving a state change no longer slows down as a memory's history grows.
+- Topic lines loaded at the start of a conversation and in `MEMORY.md`
+  counted stale memories with the clipped wording 久未确认. They now say
+  很久未确认.
 
 ## [0.2.1-beta.2] - 2026-12-12
 
