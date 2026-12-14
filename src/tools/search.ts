@@ -27,7 +27,7 @@ import type { ContextHost } from './host-session.ts'
 import type { DialogueCallCap } from './dialogue-call-cap.ts'
 import { type ExpansionDeps, parseExpansionGroups, memoryBridgeCandidates, MEMORY_BRIDGE_DEADLINE_MS, EXPANSION_TIMEOUT_MS, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_QUERY_LEAD, EXPANSION_USER_MESSAGE_LEAD, EXPANSION_EXCERPTS_LEAD, EXPANSION_MEMORIES_LEAD, EXPANSION_MEMORY_HINTS, EXPANSION_EXCERPT_MESSAGES, EXPANSION_USER_MESSAGE_MAX_CHARS, EXPANSION_FAILED_NOTE, EXPANSION_MODEL_FALLBACK_NOTE } from './query-expansion.ts'
 import { foldToLine, wrapDialogueQuote, renderDialogueLine, DIALOGUE_SEGMENT_GAP, SAME_AS_MEMORY_NOTE } from '../search/dialogue-format.ts'
-import { sourceNote, formatIndexLine, injectionText } from '../index-line.ts'
+import { sourceNote, formatIndexLine, injectionText, recentChangeNote } from '../index-line.ts'
 import { stalenessNote } from '../record-freshness.ts'
 import { exposedPath, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { executeHistorySearch, UNVERIFIED_VERSION_NOTE, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
@@ -190,6 +190,8 @@ export interface SearchHit {
    * 只给实际输出的命中数；软删窗口里并成这条的版本、还没放过来的那一版不计，按 id 列历史时可能多几版。
    */
   versionCount?: number
+  /** 最近一次变化的那一句（见 recentChangeNote）：给全文或节选、且有可展示的最近变化时才有，给说明句的不带；输出收尾缩短头行时和历史版本数同一级去掉。 */
+  recentChange?: string
   /** 所属主题：范围内有主题信息、且这条在某个主题或「未整理」里时才有。 */
   topic?: HitTopic
   /** 命中依据（MATCH_BASIS 的取值，开放）：范围内有主题信息时才有。 */
@@ -388,7 +390,7 @@ export function renderSearchResult(result: { hits: SearchHit[]; note?: string; m
     const head = [result.note, result.topicNote, result.moreNote, result.budgetNote].filter(Boolean).join('\n')
     return [head, ...result.browse.sections.map(s => [topicRefLine(s.topic), ...s.rows.map(r => r.line)].join('\n'))].filter(Boolean).join('\n\n')
   }
-  const blocks = result.hits.map(h => `[${h.id}] ${h.type}｜${h.summary}${h.sourceNote}${h.stalenessNote}${h.matchNote}${h.versionCount !== undefined ? versionCountNote(h.versionCount) : ''}${h.topic !== undefined ? ` · 主题：${TOPIC_SCOPE_LABEL[h.topic.scope]}「${h.topic.name}」，同主题还有 ${h.topic.others} 条` : ''}${h.isExcerpt ? ` · 节选，正文共 ${h.contentChars} 字符` : ''}${h.path !== undefined ? ` · ${h.path}` : ''}${h.isHeadOnly ? '' : `\n${h.content}`}${h.quote !== undefined ? `\n${h.quote}` : ''}`)
+  const blocks = result.hits.map(h => `[${h.id}] ${h.type}｜${h.summary}${h.sourceNote}${h.stalenessNote}${h.matchNote}${h.recentChange !== undefined ? ` · ${h.recentChange}` : ''}${h.versionCount !== undefined ? versionCountNote(h.versionCount) : ''}${h.topic !== undefined ? ` · 主题：${TOPIC_SCOPE_LABEL[h.topic.scope]}「${h.topic.name}」，同主题还有 ${h.topic.others} 条` : ''}${h.isExcerpt ? ` · 节选，正文共 ${h.contentChars} 字符` : ''}${h.path !== undefined ? ` · ${h.path}` : ''}${h.isHeadOnly ? '' : `\n${h.content}`}${h.quote !== undefined ? `\n${h.quote}` : ''}`)
   const excerptNote = result.hits.some(h => h.isExcerpt) ? EXCERPT_NOTE : undefined
   const matched = result.matchedTopics?.length ? `匹配的主题：${result.matchedTopics.map(r => `${TOPIC_SCOPE_LABEL[r.scope]}「${r.name}」（${r.count} 条）`).join('、')}。` : undefined
   const head = [matched, result.note, result.moreNote, result.budgetNote, excerptNote, result.quoteNote, result.topicNote].filter(Boolean).join('\n')
@@ -596,6 +598,7 @@ async function executeMemorySearch(
       const content = form === 'note' ? note : form === 'excerpt' ? excerpt : masked.content
       const isExcerpt = form === 'excerpt'
       const topic = infoOf(h)
+      const recentChange = form === 'note' ? undefined : recentChangeNote(h)
       return {
         ...(hasTopics ? { basis: MATCH_BASIS.keyword } : {}),
         ...(topic !== undefined ? { topic: { scope: topic.ref.scope, name: topic.ref.name, others: topic.ref.count - Number(topic.usableIds.has(h.id)) } } : {}),
@@ -607,6 +610,7 @@ async function executeMemorySearch(
         ...(tier === 'partial' ? { matchedTerms: terms } : {}),
         ...(path !== undefined ? { path } : {}),
         ...(isExcerpt ? { isExcerpt, contentChars: masked.content.length } : {}),
+        ...(recentChange !== undefined ? { recentChange } : {}),
         draft: { form, full: masked.content, excerpt, note, isPinned, record: h, label: memoryLabelOf(h) },
       }
     }),

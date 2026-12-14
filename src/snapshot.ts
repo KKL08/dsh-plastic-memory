@@ -1,6 +1,6 @@
 import { effectiveRecall, isPendingDelegated, type MemoryRecord, type RecallTier } from './record-schema.ts'
 import type { TypeRegistry } from './type-registry.ts'
-import { sourceNote, formatIndexLine, unattendedNote } from './index-line.ts'
+import { sourceNote, formatIndexLine, recentChangeNote, unattendedNote } from './index-line.ts'
 import { workspaceDirName, GLOBAL_DIR, INDEX_FILE, ARCHIVE_DIR } from './storage/paths.ts'
 import { evidenceGuidance, hasDialogueSource, type EvidenceLookupLevel } from './evidence-guidance.ts'
 import { stalenessNote, withinValidity } from './record-freshness.ts'
@@ -217,7 +217,9 @@ export function assembleSnapshot(deps: {
   for (const r of coreRecords) {
     const m = shown(r)
     // 归属前缀：模型不信来路不明的裸句，标出这是长期记忆及其类型，减少"全文在手仍重搜"
-    const line = `- [${m.id}]【记忆·${registry.get(m.type).label}】${m.content}${sourceNote(m)}${unattendedNote(m)}${exceptionNote(r)}${stalenessNote(m, registry.get(m.type).decayDays, now)}`
+    // 最近一次变化接在行末：写法同检索头行，旧内容不用再按 id 查历史才知道；索引区的成员行不带
+    const recentChange = recentChangeNote(m)
+    const line = `- [${m.id}]【记忆·${registry.get(m.type).label}】${m.content}${sourceNote(m)}${unattendedNote(m)}${exceptionNote(r)}${stalenessNote(m, registry.get(m.type).decayDays, now)}${recentChange === undefined ? '' : ` · ${recentChange}`}`
     const cost = estimateTokens(line)
     if (used + cost > coreBudget) break
     parts.push(line)
