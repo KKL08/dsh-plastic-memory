@@ -17,14 +17,14 @@
 | `removedPresetTypes`             | `[]`              | 删掉的预设类型（`procedure`、`decision`）：不再新增，已有记忆照常读取          |
 | `builtinDecayDays`               | `{}`              | 通用五类的确认周期（天），按类型名写，例如 `project: 30`：超过这么多天没确认的记忆标为可能过时。填 1 到 365 的整数，没写的按出厂周期 |
 | `governance.enabled`             | `true`            | 是否启用主动治理层（体检、健康分、冲突裁决、提权、子 agent 写入等），只能在配置文件里改 |
-| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化或被纠正（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
-| `governance.toolLoading`         | `'on-demand'`     | 体检、健康分、提升三个工具（`memory_scan`、`memory_health`、`memory_promote`）什么时候给模型：`on-demand` 对话开头不加载，模型要用时先调 `memory_load_tools`，从下一步起这个对话里可用；`eager` 一开始就全部加载，没有 `memory_load_tools`。只能在配置文件里改，改了当场生效 |
+| `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化、被纠正或被替换（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
+| `governance.toolLoading`         | `'on-demand'`     | 体检、健康分、提升三个工具（`memory_scan`、`memory_health`、`memory_promote`）什么时候给模型：`on-demand` 对话开头不加载，模型要用时先调 `memory_load_tools`，它返回之后这个对话里可用，新开或恢复的对话要再调一次；`eager` 一开始就全部加载，没有 `memory_load_tools`。只能在配置文件里改，改了当场生效 |
 | `governance.scan.tokenCap`       | `200000`          | 一次体检最多发给模型多少 token（估算），放不下的部分留给之后的体检接着查；填正数，`0` 或负数按默认（只能在配置文件里改） |
 | `governance.health.sensitivity`  | `'normal'`        | 健康警报灵敏度：`conservative` / `normal` / `proactive`              |
 | `governance.globalPromoteTarget` | `'plugin-global'` | 提权目标：`plugin-global`（插件全局域）或 `agents-md`（`${DSH_HOME:-~/.dsh}/AGENTS.md`） |
 | `retention.days`                 | `14`              | 最近删除的记忆和改前快照（撤销）保留几天，填正整数（只能在配置文件里改）。调小后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉 |
 | `history.mergeWindowMinutes`     | `0`               | 同一个对话在这么多分钟里接连改同一条记忆的状态，只留一个历史版本（只能在配置文件里改），改了下一次保存生效。默认 `0`：只在旧正文后面接着写的状态变化不另存（旧内容还在正文里），其余每次状态变化都单独留一版 |
-| `history.cleanupOldVersions`     | `false`           | 自动清理历史版本：默认关，所有历史版本都留着；打开后，维护时清掉超过保留期（下一项 keepAllDays 的天数）的版本（被决定引用为前提的、从别的记忆并进来的照旧保留），清掉的找不回来。设置页「怎么管 › 存储」也能改。以前的 retention、thinEveryDays、keepRecent 三项已取消，配置里写着也不起作用 |
+| `history.cleanupOldVersions`     | `false`           | 自动清理历史版本：默认关，所有历史版本都留着；打开后，维护时清掉超过保留期（下一项 keepAllDays 的天数）的版本（被决定引用为前提的、从别的记忆并进来的照旧保留），清掉的找不回来。设置页「怎么管 › 存储」也能改。以前的 retention、thinEveryDays、keepRecent 三项已取消，配置里写着也不起作用。几台设备共用一个记忆库时请一起升级；还在用 0.2.1-beta.1、beta.2 的设备，把它配置里 history 下的 retention 设成 all，不然它会照旧规则清理历史版本 |
 | `history.keepAllDays`            | `14`              | 打开自动清理时，这么多天内的版本都留着（只能在配置文件里改）；版本的年龄从它结束、写下两个时间里较晚的那个算起 |
 | `brewingDreams.minIntervalDays`  | `7`               | 记忆梦境（Brewing Dreams）：距上次运行做完至少隔几天；设置页「怎么管 › 记忆梦境 › 两次运行的最短间隔」也能改（1 到 30 天） |
 | `brewingDreams.minChanges`       | `30`              | 记忆梦境：上次做完之后内容变了的记忆不少于这么多条才再运行；设置页「怎么管 › 记忆梦境 › 高级 › 记忆变化最少」也能改（10 到 200 条） |
