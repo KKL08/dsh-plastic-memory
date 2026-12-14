@@ -13,12 +13,13 @@ import { newWriteOp, type TopicIntent } from './storage/table.ts'
 import { isQuickCorrection } from './storage/usage-signals.ts'
 import { INDEX_RECEIPT_STEP, indexReceiptStep, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep } from './governance/op-steps.ts'
 import { linkShapeProblem, mergeLinks, resolveLinks, type ResolvedLinks } from './links.ts'
+import { nearestIdHint } from './nearest-id.ts'
 import { ledgerLabel, scopeOfMemory, type Scope } from './scope.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import type { PendingDecisionsStore } from './governance/decisions.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
 import { retentionDays } from './retention.ts'
-import { maskSecrets, detectSecrets, maskSecretSurface } from './secrets.ts'
+import { maskSecrets, detectSecrets, guideName, maskSecretSurface } from './secrets.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { runCreateGate, type SimilarMemory } from './create-gate.ts'
 import type { QueryTokenizerOptions } from './search/jieba-segmenter.ts'
@@ -184,9 +185,6 @@ function isConfirmCodeMatch(given: string | undefined, code: string): boolean {
   return CONFIRM_CODE_INPUT.test(text) && text.padStart(CONFIRM_CODE_DIGITS, '0') === code
 }
 
-/** 引导文字里点名一条记忆用的名称：会进模型上下文，疑似密钥也遮；压成一行。 */
-const guideName = (r: MemoryRecord) => maskSecretSurface(r, { severity: 'suspected' }).name.replace(/\s+/g, ' ').trim()
-
 /**
  * 项目会话里改全局记忆、确认码缺省或不对时回给模型的引导（renderSaveResult 前面接「未保存：」）。点名这条记忆、带上它现在的码，
  * 同时改几条时模型分得清哪个码给哪条；码不对时先说明，模型照着新码重发一次就能写。
@@ -250,15 +248,17 @@ type PipelineDeps = Parameters<typeof runSavePipeline>[1]
 type Rejection = { code: RejectCode; subcode?: SaveRejectSubcode; reason: string }
 
 /**
- * update 目标能不能改，能改时原样交回：不存在、已删除回 target-missing；workspace 记忆只能在其所属项目里更新（deps.workspacePath 为 undefined
+ * update 目标能不能改，能改时原样交回：不存在、已删除回 target-missing，定位不到的附上最接近的 id（见 nearestIdHint）；workspace 记忆只能在其所属项目里更新（deps.workspacePath 为 undefined
  * 的无 cwd 会话也落此拦截），global 目标不受限——例行维护全局记忆是设计意图（快照先行兜底）。
- * 已被取代的也回 target-missing：它不再带入，改了用不上、也撤不了，原因指出取代它的那条。只有这一支多读一次存储。
+ * 已被取代的也回 target-missing：它不再带入，改了用不上、也撤不了，原因指出取代它的那条。只有这一支和定位不到的那一支多读一次存储。
  * 子 agent 会话不走这一支：它改不了别人的记录，指路也照做不了，交给归属检查和写入段里的复核。
  */
 async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | undefined, deps: Pick<PipelineDeps, 'store' | 'workspacePath' | 'delegation'>): Promise<{ target: MemoryRecord } | Rejection> {
   const { workspacePath } = deps
   if (!target || target.status === 'deleted') {
-    return { code: 'target-missing', reason: `更新目标不存在或已删除：${id ?? '(缺 id)'}` }
+    const reason = `更新目标不存在或已删除：${id ?? '(缺 id)'}`
+    if (target !== undefined || id === undefined) return { code: 'target-missing', reason }
+    return { code: 'target-missing', reason: `${reason}。${await nearestIdHint(deps.store, { kind: 'visible', workspacePath })(id)}。` }
   }
   if (target.scope === 'workspace' && target.workspacePath !== workspacePath) {
     return { code: 'cross-workspace', reason: `不能跨项目修改其他 workspace 的记忆：目标属于 ${target.workspacePath ?? '(未知项目)'}，当前会话在 ${workspacePath ?? '(无工作目录)'}。请在该项目的会话里更新。` }

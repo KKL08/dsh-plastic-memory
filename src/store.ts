@@ -31,11 +31,13 @@ export interface QueryFilter {
   keywordMatch?: KeywordMatch
 }
 
-/** 一次查询的完整结果：记录之外带上同一次读取里的隔离文件与目录级说明（冷启动文案要分辨「空」与「全坏」）。 */
+/** 一次查询的完整结果：记录之外带上同一次读取里的隔离文件、目录级说明和列得出没读成的文件（冷启动文案要分辨「空」与「全坏」，判读全没有用 isCompleteRead）。 */
 export interface QueryResult {
   records: MemoryRecord[]
   quarantined: QuarantineEntry[]
   directoryNotes: DirectoryNote[]
+  /** 同 ScopeReadResult.listedUnread。 */
+  listedUnread?: string[]
 }
 
 /** 删除类方法的选项。 */
@@ -385,7 +387,7 @@ export class MemoryStore {
       statuses.includes(r.status)
       && (!filter.tags || filter.tags.some(t => r.tags.includes(t)))
       && (terms.length === 0 || (keywordMatch === 'any' ? matchScore(r, terms) > 0 : matchScore(r, terms) === terms.length)))
-    return { records, quarantined: read.quarantined, directoryNotes: read.directoryNotes }
+    return { records, quarantined: read.quarantined, directoryNotes: read.directoryNotes, ...(read.listedUnread !== undefined ? { listedUnread: read.listedUnread } : {}) }
   }
 
   async query(filter: QueryFilter): Promise<MemoryRecord[]> {

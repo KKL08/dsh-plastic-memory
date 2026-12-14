@@ -4,6 +4,7 @@ import { executeForget, type ForgetResult, type ForgetToolDeps } from './forget.
 import { toToolOutput } from './output.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from './workspace-gate.ts'
 import type { ContextHost } from './host-session.ts'
+import { nearestIdHint } from '../nearest-id.ts'
 
 export interface ForgetToolBindingDeps extends ForgetToolDeps {
   host: ContextHost<GovernanceContext>
@@ -26,6 +27,14 @@ export function createForgetTool(deps: ForgetToolBindingDeps): ToolDefinition {
       schema: { type: 'json' },
       render: (_args, value) => [{ type: 'text', text: (value as unknown as ForgetResult).message }],
     },
-    execute: async (args, exec) => toToolOutput(await executeForget(args, await deps.host.contextOf(exec), deps)),
+    execute: async (args, exec) => {
+      const context = await deps.host.contextOf(exec)
+      const result = await executeForget(args, context, deps)
+      // 定位不到的逐个附上最接近的 id：只给模型。执行器的 message 界面也直接显示，「用这个 id 重发」不该出现在那里
+      const hint = nearestIdHint(deps.store, { kind: 'visible', workspacePath: context.workspacePath })
+      let note = ''
+      for (const id of result.unlocated) note += `${id}：${await hint(id)}。`
+      return toToolOutput({ ...result, message: result.message + note })
+    },
   })
 }

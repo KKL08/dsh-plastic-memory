@@ -294,6 +294,9 @@ export function maskSecretSurface<T extends SecretSurface>(r: T, opts: MaskOptio
   return { ...r, content, name, summary, tags }
 }
 
+/** 引导文字里点名一条记忆用的名称：会进模型上下文，疑似密钥也遮；压成一行。 */
+export const guideName = (r: SecretSurface) => maskSecretSurface(r, { severity: 'suspected' }).name.replace(/\s+/g, ' ').trim()
+
 /**
  * 记忆文件路径对外的口径（注入、检索、体检说明同口径）：文件名由 name 派生，slug 只换分隔符还会截断，name 被遮了
  * 路径里多半还留着同一段密钥（截断后的残段规则也认不出），不给路径（undefined）；手起名的文件名可能自带密钥，其余路径遮一遍。
