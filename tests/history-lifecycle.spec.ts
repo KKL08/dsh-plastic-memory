@@ -1039,7 +1039,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     // 保留方之后经保存管线做一次状态变化，再撤销它
     e.clock.now += MINUTE
     const saved = await runSavePipeline(candidate({ action: 'update', id: keeper.id, name: keeper.name, summary: keeper.summary, scope: 'workspace', change: 'state-change', content: '甲三', force: true, sourceMode: 'agent-inferred' }), {
-      store: e.store, registry, workspacePath: WS, session: { id: 'sess-later', lastSeq: 1, turnStartSeq: 1 }, snapshots: e.snapshots, decisions: e.decisions, callId: 'call-1', guided: new Set<string>(), now: e.now,
+      store: e.store, registry, workspacePath: WS, session: { id: 'sess-later', lastSeq: 1, turnStartSeq: 1 }, snapshots: e.snapshots, decisions: e.decisions, callId: 'call-1', now: e.now,
     })
     expect(saved.kind, JSON.stringify(saved)).toBe('updated')
     const rewrite = (await e.decisions.listSettled()).find(d => d.kind === 'rewrite')!

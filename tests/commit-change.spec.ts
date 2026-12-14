@@ -143,6 +143,17 @@ describe('落盘原语', () => {
     expect(await versionsOf(w, target)).toHaveLength(1)
   })
 
+  it('准备那一步交回了之前是什么：以它为准，不用入参里的', async () => {
+    const w = world()
+    const target = await seeded(w)
+    const r = await commitChange({
+      target, kind: 'state-change', by: 'main', previous: '入参里的摘录', reason: '换了', at: T0 + 1000,
+      prepare: async () => ({ fields: { content: '回复用英文' }, previous: '回复用中文' }),
+    }, w.deps)
+    expect(r.kind).toBe('written')
+    expect((await w.store.get('mem_a'))!.changeTrail).toEqual([{ at: T0 + 1000, kind: 'state-change', previous: '回复用中文', reason: '换了' }])
+  })
+
   it('提交后的留档步骤重复执行一次：只看计划写入的那一版，新留的一版和并进去的一版都不多不少', async () => {
     const w = world()
     const deps = { ...w.deps, mergeWindowMs: 3_600_000 }

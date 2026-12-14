@@ -139,9 +139,17 @@ describe('memory_save 的参数说明', () => {
     const { properties, required = [] } = parameters()
     expect(properties.change!.enum).toEqual([...CHANGE_KINDS])
     expect(properties.changeReason!.type).toBe('string')
+    expect(properties.previous!.type).toBe('string')
     for (const k of ['related', 'premises']) expect(properties[k], k).toMatchObject({ type: 'array', items: { type: 'string' } })
     for (const k of ['force', 'allowSecret']) expect(properties[k]!.type, k).toBe('boolean')
-    expect(required.filter(k => ['change', 'changeReason', 'related', 'premises', 'force', 'allowSecret'].includes(k))).toEqual([])
+    expect(required.filter(k => ['change', 'changeReason', 'previous', 'related', 'premises', 'force', 'allowSecret'].includes(k))).toEqual([])
+  })
+
+  it('previous 说明只配 state-change、要逐字摘自改前正文；validTo 说明 update 可用空字符串清除', () => {
+    const { properties } = parameters()
+    expect(properties.previous!.description).toMatch(/state-change/)
+    expect(properties.previous!.description).toMatch(/逐字/)
+    expect(properties.validTo!.description).toMatch(/update 时传空字符串 "" 清除/)
   })
 
   it('change 写全四种性质、只补挂关联或只改主题时不用填；force 只管 create 的重复检查；子 agent 规则段写明这两个开关只供主会话', () => {

@@ -684,9 +684,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const properties = parameters?.properties ?? {}
       const required = parameters?.required ?? []
       const isShaped = JSON.stringify(properties.change?.enum) === JSON.stringify(CHANGE_KINDS) && properties.changeReason?.type === 'string'
+        && properties.previous?.type === 'string'
         && ['related', 'premises'].every(k => properties[k]?.type === 'array' && properties[k]?.items?.type === 'string')
         && ['force', 'allowSecret'].every(k => properties[k]?.type === 'boolean')
-      return { ok: isShaped && !['change', 'changeReason', 'related', 'premises', 'force', 'allowSecret'].some(k => required.includes(k)), detail: JSON.stringify(parameters) }
+      return { ok: isShaped && !['change', 'changeReason', 'previous', 'related', 'premises', 'force', 'allowSecret'].some(k => required.includes(k)), detail: JSON.stringify(parameters) }
     })
 
     // 引用入口需要两个可选标识，由执行器校验二选一。
@@ -851,28 +852,30 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       }
     })
 
-    // H31 更新记忆要声明改动性质：没带 change 的 update 不落盘、回引导（带这条的当前内容）；同一会话对同一条再缺一次，
-    // 按状态变化写下并说明，改前的内容在这条记忆所在目录的 .history 下留一版；补证带了正文也不改内容。
-    // 「引导过」只在进程内存里按会话记：这里核对它在真实宿主的会话 id 上接得起来。
+    // H31 更新记忆要声明改动性质：没带 change 的 update 不落盘、回引导（带这条的当前内容），同一会话对同一条再缺一次照样不落盘；
+    // 显式带 state-change 才写下，改前的内容在这条记忆所在目录的 .history 下留一版；补证带了正文也不改内容。
     await attempt('H31-CHANGE-KIND', async () => {
       type Saved = { kind: string; code?: string; reason?: string; record?: { id: string; content: string }; warnings?: Array<{ code: string }> }
       const created = await call('memory_save', { action: 'create', name: 'h31-deploy', summary: '部署方式', content: 'H31 部署用 Compose', ...MEMORY_BASE }, execA) as Saved
       if (created.kind !== 'saved' || !created.record) return { ok: false, detail: `create kind=${created.kind}` }
       const id = created.record.id
       const update = { action: 'update', id, name: 'h31-deploy', summary: '部署方式', content: 'H31 部署改用 Kubernetes', ...MEMORY_BASE }
+      const filesOf = () => readdirSync(memoriesRoot, { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.md'))
+      const memoryText = () => filesOf().filter(f => !f.includes('.history')).map(f => readFileSync(join(memoriesRoot, f), 'utf8')).find(t => t.includes(`id: ${id}`))
+      const original = memoryText()
       const first = await call('memory_save', update, execA) as Saved
       const isGuided = first.kind === 'rejected' && first.code === 'change-kind-missing' && (first.reason ?? '').includes('H31 部署用 Compose')
       const second = await call('memory_save', update, execA) as Saved
-      const isAssumed = second.kind === 'updated' && (second.warnings ?? []).some(w => w.code === 'change-kind-assumed')
-      const versions = readdirSync(memoriesRoot, { recursive: true, encoding: 'utf8' })
-        .filter(f => f.includes(join('.history', id)) && f.endsWith('.md'))
-        .map(f => readFileSync(join(memoriesRoot, f), 'utf8'))
+      const isStillGuided = second.kind === 'rejected' && second.code === 'change-kind-missing'
+      const isUnchanged = original !== undefined && memoryText() === original && !filesOf().some(f => f.includes(join('.history', id)))
+      const changed = await call('memory_save', { ...update, change: 'state-change' }, execA) as Saved
+      const versions = filesOf().filter(f => f.includes(join('.history', id))).map(f => readFileSync(join(memoriesRoot, f), 'utf8'))
       const isArchived = versions.length === 1 && versions[0]!.includes('H31 部署用 Compose') && versions[0]!.includes(`versionOf: ${id}`)
       const third = await call('memory_save', { ...update, change: 'corroborate', content: 'H31 不该写进去' }, execA) as Saved
       const isKept = third.kind === 'updated' && third.record?.content === 'H31 部署改用 Kubernetes'
       return {
-        ok: isGuided && isAssumed && isArchived && isKept,
-        detail: `first=${first.kind}/${first.code} second=${second.kind}/${JSON.stringify(second.warnings?.map(w => w.code))} versions=${versions.length} third=${third.kind}/${third.record?.content}`,
+        ok: isGuided && isStillGuided && isUnchanged && changed.kind === 'updated' && isArchived && isKept,
+        detail: `first=${first.kind}/${first.code} second=${second.kind}/${second.code} unchanged=${isUnchanged} changed=${changed.kind} versions=${versions.length} third=${third.kind}/${third.record?.content}`,
       }
     })
 

@@ -117,6 +117,7 @@ export interface CommitChangeInput<Stop = never> {
   /**
    * 要改的字段得看最新内容才定得下来时用它（和 fields 二选一，都给时用它）：锁内拿刚读到的那一版算，在拍快照之前。
    * 返回 stop 即不写，原样交回调用方。可以是异步的（要在写入段里再读别的记忆时）。
+   * 要对着最新内容核对之前是什么时，核对过的摘录随 previous 交回，优先于入参的 previous。
    */
   prepare?: (current: MemoryRecord) => Prepared<Stop> | Promise<Prepared<Stop>>
   /** 这次写入的出处；没有会话可指的后台写入不给。 */
@@ -148,7 +149,7 @@ export interface CommitChangeInput<Stop = never> {
   isBlocked?: (current: MemoryRecord) => boolean
 }
 
-type Prepared<Stop> = { fields: ChangeFields } | { stop: Stop }
+type Prepared<Stop> = { fields: ChangeFields; previous?: string } | { stop: Stop }
 
 export type CommitChangeResult<Stop = never> =
   /**
@@ -285,11 +286,12 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
     const steps = [...(history !== undefined ? [history] : []), ...(snapshot !== undefined ? input.steps?.(snapshot.id) ?? [] : [])]
     const op = newWriteOp({ initiator: input.by, steps, topic: input.topic })
     const reason = kind === 'state-change' || isReplace ? input.reason?.trim().slice(0, CHANGE_REASON_LIMIT) : undefined
+    const previous = prepared.previous ?? input.previous
     const change: Change = {
       kind: kind === 'meta' ? 'refine' : kind, fields: prepared.fields, anchor: input.anchor, quote: input.quote, by: input.by, op: op.id, at,
       ...(reason !== undefined && reason !== '' ? { reason } : {}),
       ...(isAppended ? { unversioned: 'appended' as const } : history?.mode === 'append' ? { unversioned: 'merged' as const } : {}),
-      ...(input.previous !== undefined ? { previous: input.previous } : {}),
+      ...(previous !== undefined ? { previous } : {}),
       ...(input.givenFactTime !== undefined ? { givenFactTime: input.givenFactTime } : {}),
     }
     const applied = kind === 'meta' ? applyMeta(target, prepared.fields) : applyChange(target, change)

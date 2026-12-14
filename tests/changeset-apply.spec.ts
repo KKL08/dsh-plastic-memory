@@ -104,6 +104,15 @@ describe('应用', () => {
     expect((await now(w)).lastChange).toMatchObject({ kind: 'correct', by: 'dreams' })
   })
 
+  it.each(['gui', 'dreams'])('内容操作不写 change（%s）：按细化保存，正文照改、不写变化记录', async (by) => {
+    const w = world()
+    const read = await seed(w)
+    await applyChangeset([op(read, 'o1', { kind: 'edit', patch: { content: '新正文' }, expect: { content: '旧正文' } })],
+      { entryId: ENTRY, by, at: T0 + 1000, isSecretChecked: true }, w.deps)
+    expect(await now(w)).toMatchObject({ content: '新正文', lastChange: { kind: 'refine', by } })
+    expect((await now(w)).changeTrail).toBeUndefined()
+  })
+
   it('一个操作改注入档位、期间别处追加了关联，后一个建关联操作落盘后两边的关联都在', async () => {
     const w = world()
     const read = await seed(w)

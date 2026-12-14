@@ -14,6 +14,7 @@ import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import { globalConfirmCode, runSavePipeline, type PipelineResult } from '../src/pipeline.ts'
 import { renderSaveResult } from '../src/tools/save.ts'
+import { recentChangeNote } from '../src/index-line.ts'
 import { executeUndo } from '../src/tools/undo.ts'
 import { executeSnapshotTool } from '../src/tools/snapshot.ts'
 import { executeSource } from '../src/tools/source.ts'
@@ -46,8 +47,6 @@ function env(config: { mergeWindowMs?: number } = {}) {
   const decisions = new PendingDecisionsStore(sidecar.pending, sidecar.lock)
   const snapshots = new SnapshotStore(sidecar.snapshots)
   const ignores = new AdviceIgnoreStore(sidecar.adviceIgnores)
-  const guided = new Map<string, Set<string>>()
-  const guidedIn = (sessionId: string) => guided.get(sessionId) ?? guided.set(sessionId, new Set()).get(sessionId)!
   let seq = 0
   /** 走保存管线；每次调用时钟往前一分钟，事件序号加一。 */
   const save = async (partial: object, opts: { session?: string; workspacePath?: string | undefined; advanceMs?: number } = {}): Promise<PipelineResult> => {
@@ -56,7 +55,7 @@ function env(config: { mergeWindowMs?: number } = {}) {
     return runSavePipeline(candidate({ scope: 'workspace', force: true, sourceMode: 'agent-inferred', ...partial }), {
       store, registry, workspacePath: 'workspacePath' in opts ? opts.workspacePath : WS,
       session: { id: sessionId, lastSeq: ++seq, turnStartSeq: seq },
-      snapshots, decisions, callId: `call-${seq}`, guided: guidedIn(sessionId), now,
+      snapshots, decisions, callId: `call-${seq}`, now,
       ...(config.mergeWindowMs !== undefined ? { mergeWindowMs: config.mergeWindowMs } : {}),
     })
   }
@@ -146,38 +145,35 @@ describe.each(['refine', 'correct'] as const)('%s', (change) => {
 })
 
 describe('没声明改动性质', () => {
-  it('不落盘，回当前内容和三个判断问题；同一会话对同一条再缺一次，按状态变化写下并说明', async () => {
+  it('不落盘，回当前内容和判断问题；同一会话对同一条再缺一次，仍然拒绝、文件没变', async () => {
     const e = env()
     const made = await create(e)
+    const fileOf = async () => readFile((await e.store.locate(made.id, scopeAt(WS)))!.filePath, 'utf8')
+    const before = await fileOf()
     const first = await update(e, made.id, { content: '改成 Kubernetes' })
     expect(first).toMatchObject({ kind: 'rejected', code: 'change-kind-missing' })
     const guide = renderSaveResult(first)
     expect(guide).toContain('部署用 Docker Compose')
     for (const kind of ['corroborate', 'refine', 'state-change', 'correct']) expect(guide).toContain(`change=${kind}`)
-    expect((await current(e, made.id)).content).toBe('部署用 Docker Compose')
+    expect(await fileOf()).toBe(before)
 
-    const second = updated(await update(e, made.id, { content: '改成 Kubernetes' }))
-    expect(second.warnings?.map(w => w.code)).toContain('change-kind-assumed')
-    expect(renderSaveResult(second)).toContain('已按状态变化')
-    expect((await current(e, made.id)).lastChange?.kind).toBe('state-change')
+    const second = await update(e, made.id, { content: '改成 Kubernetes' })
+    expect(second).toMatchObject({ kind: 'rejected', code: 'change-kind-missing' })
+    expect(await fileOf()).toBe(before)
+    expect(await versionsOf(e, made.id)).toEqual([])
+    // 带上 change 就照常保存
+    updated(await update(e, made.id, { content: '改成 Kubernetes', change: 'state-change' }))
     expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual(['部署用 Docker Compose'])
   })
 
-  it('引导过只算在那个会话、那一条上', async () => {
+  it('只改关联、只改主题不用声明改动性质，照常保存', async () => {
     const e = env()
     const [a, b] = [await create(e), await create(e, { name: '端口', content: '服务端口 3000', summary: '端口' })]
-    expect((await update(e, a.id, { content: '甲' })).kind).toBe('rejected')
-    expect(await update(e, b.id, { name: '端口', content: '乙' })).toMatchObject({ code: 'change-kind-missing' })
-    expect(await update(e, a.id, { content: '甲' }, { session: 'sess-2' })).toMatchObject({ code: 'change-kind-missing' })
-  })
-
-  it('引导过的记录不落盘：换一个进程（新的内存状态）重新引导', async () => {
-    const [first, second] = [env(), env()]
-    const made = await create(first)
-    expect((await update(first, made.id, { content: '甲' })).kind).toBe('rejected')
-    expect(await update(second, made.id, { content: '甲' })).toMatchObject({ code: 'change-kind-missing' })
-    const stateFiles = await readdir(join(root, '.state'), { recursive: true })
-    expect(stateFiles.filter(f => /guid/i.test(f))).toEqual([])
+    const linked = updated(await e.save({ action: 'update', id: a.id, related: [b.id], name: undefined, type: undefined, scope: undefined, content: undefined, summary: undefined, tags: undefined }))
+    expect(linked.record.related).toEqual([b.id])
+    const moved = updated(await e.save({ action: 'update', id: a.id, topic: '部署', name: undefined, type: undefined, scope: undefined, content: undefined, summary: undefined, tags: undefined }))
+    expect(moved.warnings?.map(w => w.code) ?? []).not.toContain('change-kind-missing')
+    expect((await current(e, a.id)).content).toBe('部署用 Docker Compose')
   })
 
   it('取值不认识同样回引导，并列出可用的取值', async () => {
@@ -329,6 +325,21 @@ describe('状态变化', () => {
       ['部署用 Docker Compose', made.createdAt, secondAt - MINUTE],
       ['第三版', secondAt, e.clock.now],
     ])
+  })
+
+  it('合并窗口里第二次状态变化把事实时间清掉：最近变化那句写记下的那天，不再说自旧日期起', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 Swarm', factTime: '2026-11' }))
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 k8s', factTime: '' }))
+    expect(await versionsOf(e, made.id)).toHaveLength(1)
+    const r = await current(e, made.id)
+    expect(r.factTime).toBeUndefined()
+    // 落盘的那条变化记录照旧留着第一次给的事实时间，展示按表头现值
+    expect(r.changeTrail).toHaveLength(1)
+    expect(r.changeTrail![0]!.factTime).toBe('2026-11')
+    expect(recentChangeNote(r)).toMatch(/^\d{4}-\d{2}-\d{2} 更新/)
+    expect(recentChangeNote(r)).not.toContain('2026-11')
   })
 
   it('合并窗口里别的会话来改一律留档', async () => {
@@ -516,6 +527,147 @@ describe('替换（replace）', () => {
     expect(entry.reason!.startsWith(SECRET_MASK)).toBe(true)
     expect([...entry.reason!]).toHaveLength(81)
     expect(entry.reason!.endsWith('…')).toBe(true)
+  })
+})
+
+describe('之前是什么（previous）', () => {
+  const OLD_LONG = '部署用 Docker Compose，三台机器各跑一份，\n配置文件放在   运维仓库里，每周五手动发版。'
+  const headOf = async (e: Env, id: string) => (await current(e, id)).changeTrail![0]!
+  /** 这次关于 previous 的说明码（正文改动另有丢事实之类的提醒，不在这里比）。 */
+  const codes = (r: PipelineResult) => (updated(r).warnings?.map(w => w.code) ?? []).filter(c => c.startsWith('previous') || c.endsWith('-ignored'))
+
+  it('state-change 带逐字摘录：变化记录最前一条带这段文字，不带提醒', async () => {
+    const e = env()
+    const made = await create(e)
+    const r = await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', previous: 'Docker Compose', changeReason: '迁到了 k8s' })
+    expect(codes(r)).toEqual([])
+    expect(await headOf(e, made.id)).toEqual({ at: e.clock.now, kind: 'state-change', previous: 'Docker Compose', reason: '迁到了 k8s' })
+  })
+
+  it('和改前正文只差空白（换行、连续空格、首尾空白）：算找到，存下的是并好空白的文字', async () => {
+    const e = env()
+    const made = await create(e, { content: OLD_LONG })
+    const r = await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', previous: '  三台机器各跑一份，  配置文件放在\n运维仓库里 ' })
+    expect(codes(r)).toEqual([])
+    expect((await headOf(e, made.id)).previous).toBe('三台机器各跑一份， 配置文件放在 运维仓库里')
+  })
+
+  it('不在改前正文里：照常保存，正文和历史版本正常，变化记录没有 previous，结果带 previous-not-found', async () => {
+    const e = env()
+    const made = await create(e)
+    const r = await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', previous: '部署用 Docker Swarm', changeReason: '迁到了 k8s' })
+    expect(codes(r)).toEqual(['previous-not-found'])
+    expect(renderSaveResult(r)).toContain('previous 要逐字摘自改前的正文。这次的变化记录只记了日期和原因。')
+    expect((await current(e, made.id)).content).toBe('部署用 Kubernetes')
+    expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual(['部署用 Docker Compose'])
+    expect(await headOf(e, made.id)).toEqual({ at: e.clock.now, kind: 'state-change', reason: '迁到了 k8s' })
+  })
+
+  it('空字符串和只有空白：不算摘录，带 previous-not-found', async () => {
+    const e = env()
+    const made = await create(e)
+    for (const previous of ['', ' \n ']) {
+      const r = await update(e, made.id, { change: 'state-change', content: `部署换了一次 ${previous.length}`, previous })
+      expect(codes(r)).toEqual(['previous-not-found'])
+      expect(await headOf(e, made.id)).not.toHaveProperty('previous')
+    }
+  })
+
+  it.each([
+    ['摘自别处新改的正文：找到并记下', '三台机器', ['三台机器', []]],
+    ['摘自预读时的旧正文、新正文里已经没有：找不到，带 previous-not-found', 'Docker Compose', [undefined, ['previous-not-found']]],
+  ] as const)('预读之后、进写入段之前正文被别处改了，%s', async (_, previous, [kept, expected]) => {
+    const e = env()
+    const made = await create(e)
+    // 管线预读完目标才进写入段：第一次进段之前别处把正文改掉
+    const section = e.store.writeSection.bind(e.store)
+    let isArmed = true
+    e.store.writeSection = async <T>(fn: () => Promise<T>): Promise<T> => {
+      if (isArmed) {
+        isArmed = false
+        await e.store.updateIfLive({ id: made.id, workspacePath: WS }, cur => ({ ...cur, content: '部署用 Docker Swarm，三台机器' }), scopeAt(WS))
+      }
+      return section(fn)
+    }
+    const r = await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', previous })
+    e.store.writeSection = section
+    expect(codes(r)).toEqual(expected)
+    expect((await current(e, made.id)).content).toBe('部署用 Kubernetes')
+    expect((await headOf(e, made.id)).previous).toBe(kept)
+  })
+
+  it('超过 80 个码点：存下前 80 个码点加省略号，不提醒', async () => {
+    const e = env()
+    const old = `${'旧'.repeat(79)}😀😀${'状'.repeat(19)}。`
+    const made = await create(e, { content: old })
+    const r = await update(e, made.id, { change: 'state-change', content: '新状态', previous: old })
+    expect(codes(r)).toEqual([])
+    expect((await headOf(e, made.id)).previous).toBe(`${'旧'.repeat(79)}😀…`)
+  })
+
+  it.each([false, true])('摘到改前正文里被遮盖的片段（allowSecret=%s）：不写进去，带 previous-not-found', async (allowSecret) => {
+    const e = env()
+    const made = await create(e, { content: `连接串 ${SUSPECTED} 在旧机器上`, allowSecret: true })
+    const r = await update(e, made.id, { change: 'state-change', content: '连接串改由密钥服务下发', previous: `连接串 ${SUSPECTED}`, ...(allowSecret ? { allowSecret } : {}) })
+    expect(codes(r)).toEqual(['previous-not-found'])
+    expect(await headOf(e, made.id)).not.toHaveProperty('previous')
+    expect((await current(e, made.id)).content).toBe('连接串改由密钥服务下发')
+  })
+
+  it('摘到被遮盖片段之外的部分：照常找到', async () => {
+    const e = env()
+    const made = await create(e, { content: `连接串 ${SUSPECTED} 在旧机器上`, allowSecret: true })
+    const r = await update(e, made.id, { change: 'state-change', content: '连接串改由密钥服务下发', previous: '在旧机器上' })
+    expect(codes(r)).toEqual([])
+    expect((await headOf(e, made.id)).previous).toBe('在旧机器上')
+  })
+
+  it('changeReason 里有高危密钥：照旧拒绝保存，文件不变', async () => {
+    const e = env()
+    const made = await create(e)
+    const r = await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', previous: 'Docker Compose', changeReason: `换了令牌 ${FAKE_SECRET.github}`, allowSecret: true })
+    expect(r).toMatchObject({ kind: 'rejected', code: 'secret-critical' })
+    expect(await current(e, made.id)).toEqual(made)
+  })
+
+  it.each(['replace', 'refine', 'correct'] as const)('%s 带 previous：保存成功，previous 不写进去，结果说明被忽略', async (change) => {
+    const e = env()
+    const made = await create(e)
+    const r = await update(e, made.id, { change, content: '部署用 Docker Compose 和 Kubernetes', previous: 'Docker Compose' })
+    expect(codes(r)).toEqual(['previous-ignored'])
+    expect(renderSaveResult(r)).toContain('previous')
+    expect((await current(e, made.id)).content).toBe('部署用 Docker Compose 和 Kubernetes')
+    const trail = (await current(e, made.id)).changeTrail ?? []
+    expect(trail.every(t => t.previous === undefined)).toBe(true)
+    if (change === 'replace') expect(trail).toEqual([{ at: e.clock.now, kind: 'replace' }])
+  })
+
+  it('补证带 previous：列进补证没生效的参数', async () => {
+    const e = env()
+    const made = await create(e)
+    const r = await update(e, made.id, { change: 'corroborate', previous: 'Docker Compose' })
+    expect(codes(r)).toEqual(['corroborate-fields-ignored'])
+    expect(renderSaveResult(r)).toMatch(/previous 没有生效/)
+  })
+
+  it('只挂关联时带 previous：列进没生效的参数', async () => {
+    const e = env()
+    const [a, b] = [await create(e), await create(e, { name: '端口', content: '服务端口 3000', summary: '端口' })]
+    const r = await e.save({ action: 'update', id: a.id, related: [b.id], previous: 'Docker Compose', name: undefined, type: undefined, scope: undefined, content: undefined, summary: undefined, tags: undefined })
+    expect(codes(r)).toEqual(['link-only-params-ignored'])
+    expect(renderSaveResult(r)).toContain('previous')
+  })
+
+  it('state-change 显式给了事实时间：记进变化记录；空字符串（清除）不算给了', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 Kubernetes', factTime: '2026-11' }))
+    expect(await headOf(e, made.id)).toMatchObject({ factTime: '2026-11' })
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 Nomad', factTime: '' }))
+    expect(await headOf(e, made.id)).not.toHaveProperty('factTime')
+    expect((await current(e, made.id)).factTime).toBeUndefined()
+    updated(await update(e, made.id, { change: 'state-change', content: '部署用 Fly' }))
+    expect(await headOf(e, made.id)).not.toHaveProperty('factTime')
   })
 })
 
@@ -712,6 +864,7 @@ describe('追加式状态变化（旧正文原样在新正文开头）', () => {
     ['英文旧正文没有句号、空格接着写', 'Uses Docker', 'Uses Docker Compose'],
     ['旧正文以闭括号收尾、后面接着写', '负责（后端）', '负责（后端）以外的部分'],
     ['标识符后面接符号续写', 'C', 'C#'],
+    ['英文句号后面不隔空白接着写', 'Uses Python 3.', 'Uses Python 3.12'],
   ])('照常另存一版：%s', async (_label, before, after) => {
     const e = env()
     const made = await job(e, before)

@@ -59,8 +59,6 @@ export interface SaveToolDeps {
   onSaved?: (sessionId: string, memoryId: string) => void
   /** 子会话新建配额（配置 subagent.maxSavesPerSession），每次调用现读；缺省按管线的默认值。 */
   maxSubagentSaves?: () => number
-  /** 某个会话里已经回过缺改动性质引导的记忆（进程内存，见管线的 guided）；接线层按会话给，测试可缺省。 */
-  guidedIn?: (sessionId: string) => { has(memoryId: string): boolean; add(memoryId: string): void }
   /** 状态变化的合并窗口，分钟（配置 history.mergeWindowMinutes），每次调用现读；缺省按落盘原语的默认值。 */
   mergeWindowMinutes?: () => number
   /** 主题数上限（配置 index.maxTopics），每次调用现读；缺省按 INDEX_MAX_TOPICS_DEFAULT。 */
@@ -179,7 +177,6 @@ export async function executeSave(
     // 委派信息只从上下文来：args 里同名字段不进候选、也不传到这里
     delegation: context.delegation,
     maxSubagentSaves: deps.maxSubagentSaves?.(),
-    guided: deps.guidedIn?.(context.session.id),
     mergeWindowMs: mergeWindowMs(deps.mergeWindowMinutes?.()),
     maxTopics: deps.maxTopics?.(),
     turn,
