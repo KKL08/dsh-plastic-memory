@@ -513,12 +513,17 @@ describe('对话折叠行按渲染出的文本认得历史模式', () => {
     const e = env()
     const m = await made(e)
     expect(await summaryKey(e, { id: m.id, history: true })).toBe('chat.tool.search.history.none')
+    // 没有历史时带 offset：仍是没有历史版本，不算翻到底
+    expect(await summaryKey(e, { id: m.id, history: true, offset: 5 })).toBe('chat.tool.search.history.none')
     await changeState(e, m, '第二版', '一')
     expect(await summaryKey(e, { id: m.id, history: true })).toBe('chat.tool.search.history.found.one')
     await changeState(e, m, '第三版', '二')
     await changeState(e, m, '第四版', '三')
     const listed = await search(e, { id: m.id, history: true, limit: 2 })
     expect(toolSummary('memory_search', { id: m.id, history: true, limit: 2 }, renderSearchResult(listed))).toEqual({ key: 'chat.tool.search.history.found', params: { id: m.id, count: 2 } })
+    // offset 越过末尾：工具照常返回，只是这一页给出 0 版，卡片说翻到底了而不是失败
+    expect(await summaryKey(e, { id: m.id, history: true, offset: 3 })).toBe('chat.tool.search.history.end')
+    expect(await summaryKey(e, { id: m.id, history: true, offset: 99 })).toBe('chat.tool.search.history.end')
     await putGarbage(globalDir(), m.id)
     expect(await summaryKey(e, { id: m.id, history: true })).toBe('chat.tool.search.history.partial')
     const blocked = await made(e, { name: '另一条' })

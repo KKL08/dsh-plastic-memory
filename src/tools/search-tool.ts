@@ -36,7 +36,7 @@ export const SEARCH_TOPIC_DESCRIPTION = '用 topic 按主题看记忆：只给 t
 /** 主题参数只选记忆，兼容曾用名。 */
 export const SEARCH_TOPIC_PARAMETER = { type: 'string', description: '主题名或曾用名；传「未整理」看还没归入任何主题的记忆。只传 * 列出范围内的全部主题（名字、条数、说明），不列记忆；同时给了 query 或 types 时按没传 topic 检索。只给 topic 时按主题索引的顺序列出成员，同时给 query 时在这个主题里按关键词查，都用 limit、offset 翻页。只查记忆，source 不传或设为 memory' } as const
 /** 分页起点以结果给出的 offset 为准。 */
-export const SEARCH_OFFSET_PARAMETER = { type: 'number', description: '跳过前面多少条，填 0 或正整数，缺省 0。关键词检索、按类型列出和按主题浏览都可以翻页，结果里会给下一页的 offset；原话不翻页，只查原话时不传，两者都查时第二页起只翻记忆' } as const
+export const SEARCH_OFFSET_PARAMETER = { type: 'number', description: '跳过前面多少条，填 0 或正整数，缺省 0。关键词检索、按类型列出、按主题浏览和历史列表都可以翻页，结果里会给下一页的 offset；原话不翻页，只查原话时不传，两者都查时第二页起只翻记忆' } as const
 
 /**
  * 把 memory_search 工具接到 dsh 框架上。纯逻辑在 search.ts，不依赖框架包，测试直接测它；
@@ -50,7 +50,7 @@ export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
       '范围是本项目和全局记忆。结果按相关性排好，记忆条目里的密钥已遮盖，每条带出处、是否陈旧和记忆文件的绝对路径，要看原文就直接读这个文件；正文给全文或其中一段（节选）。代码和项目文件用 grep 搜；找记忆统一用这个工具：记忆目录里还存着已删除和其他项目的记忆，grep 的结果也不排序。',
       '能查本项目过往对话的原话，能找到没记成记忆的内容。当前上下文里还看得到的消息不在原话结果里。原话照当时的原文给出，可能含密钥等敏感内容。原话检索可用、设置允许扩查且有可用模型时，如果没有一条消息整词齐全（全部关键词都以完整的词出现在这条消息里），会扩查一轮：用模型生成相关的关键词再搜，结果合并进来；扩查出错、超时或给不出关键词时结果里会说明，没有可用模型或没补到新内容时只返回原查询的结果。连着搜原话有次数上限，用完时结果会说明，查记忆不受影响。',
       `排在前面的记忆后面可能附着它出处的原话（看用户的设置）。记忆和原话都查时，结果分${MEMORY_SECTION_HEADING}${DIALOGUE_SECTION_HEADING}两段：其他原话是没附在记忆下面的原话；落在已附原话那一轮里的命中，含全部关键词的（词齐全）并到那条记忆下面，缺词的不另列；消息所在的那一轮是某条记忆的出处时，会注明对应哪条记忆。`,
-      '用 id 配 history: true 列出历史版本（新的在前，用 limit 控制条数）；用 id 配 version 读一版的全文，正文里的密钥已遮盖。要读当前内容，把 id 填进 query。',
+      '用 id 配 history: true 列出历史版本（新的在前，用 limit 控制每页条数，按结果里给的 offset 翻页）；用 id 配 version 读一版的全文，正文里的密钥已遮盖。要读当前内容，把 id 填进 query。',
       SEARCH_TOPIC_DESCRIPTION,
       '查询写法：',
       '- 查询是空格分隔的关键词，中英文均可，版本号、路径这类原样文字可以直接搜。记忆和原话用同一个查询：写你要找的那段内容里会一起出现的几个词。',

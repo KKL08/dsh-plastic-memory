@@ -638,9 +638,9 @@ describe('参数校验', () => {
     expect(await e.search({ id: 'g_rel1', history: true, topic: '' })).toMatchObject({ noteCode: 'invalid-args', note: 'id 和 topic 对应历史与按主题浏览两种查询，请选择其中一种。' })
   })
 
-  it('id 配 offset：参数错误，点出 id 和 offset', async () => {
+  it('id 配 version 带 offset：参数错误，点出 version 和 offset', async () => {
     await standard()
-    expect(await env().search({ id: 'g_rel1', history: true, offset: 1 })).toMatchObject({ noteCode: 'invalid-args', note: 'id 和 offset 不能一起用：offset 用于检索结果和主题列表翻页，历史列表用 limit 控制条数。' })
+    expect(await env().search({ id: 'g_rel1', version: '20231114T221400000Z', offset: 1 })).toMatchObject({ noteCode: 'invalid-args', note: 'version 每次读取一版全文，请去掉 offset；offset 用于 history 列表翻页。' })
   })
 
   it('offset 不带 topic：关键词检索和只填 types 的列表照常翻页，不是参数错误', async () => {

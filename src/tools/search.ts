@@ -30,7 +30,7 @@ import { foldToLine, wrapDialogueQuote, renderDialogueLine, DIALOGUE_SEGMENT_GAP
 import { sourceNote, formatIndexLine, injectionText } from '../index-line.ts'
 import { stalenessNote } from '../record-freshness.ts'
 import { exposedPath, maskSecretSurface, maskSecrets } from '../secrets.ts'
-import { executeHistorySearch, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
+import { executeHistorySearch, UNVERIFIED_VERSION_NOTE, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
 import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
@@ -208,11 +208,13 @@ export function versionCountNote(count: number): string {
 /**
  * 参数组合校验，纯函数：合法返回 undefined；不合法返回给模型看的一句说明，写明是哪两个参数冲突或哪个参数不对。
  * 不合法的组合：query、types、id 一个都没给；history 或 version 没带 id；history 和 version 同时给；id 和 query 或 types 同时给；
- * 只给 id 没配 history 或 version；id 配了 match，或 source 不是 memory；version 配了 limit；version 不合版本标识的写法；id 为空串。
+ * 只给 id 没配 history 或 version；id 配了 match，或 source 不是 memory；version 配了 limit 或 offset；version 不合版本标识的写法；id 为空串；
+ * offset 不是不小于 0 的整数。
  */
 export function searchArgsError(args: SearchArgs): string | undefined {
   if (args.id === '') return '请在 id 中填写记忆 id。'
   if (args.limit !== undefined && !(Number.isInteger(args.limit) && args.limit > 0)) return `limit 请填写正整数，最大 ${MAX_SEARCH_LIMIT}。`
+  if (args.offset !== undefined && !(Number.isInteger(args.offset) && args.offset >= 0)) return 'offset 请填写不小于 0 的整数。'
   if (args.history === true && args.version !== undefined) return 'history 和 version 对应两种操作，请选择 history: true 列历史，或 version 读一版。'
   if (args.history === true && args.id === undefined) return '使用 history: true 时请同时填写 id。'
   if (args.version !== undefined && args.id === undefined) return '使用 version 时请同时填写 id。'
@@ -221,14 +223,13 @@ export function searchArgsError(args: SearchArgs): string | undefined {
     if (args.query !== undefined) return 'id 和 query 对应历史与当前内容两种查询，请选择其中一种。'
     if (args.types?.length) return 'id 已指定记忆，请去掉 types 后查询历史。'
     if (args.topic !== undefined) return 'id 和 topic 对应历史与按主题浏览两种查询，请选择其中一种。'
-    if (args.offset !== undefined) return 'id 和 offset 不能一起用：offset 用于检索结果和主题列表翻页，历史列表用 limit 控制条数。'
     if (args.match !== undefined) return 'id 已指定记忆，请去掉 match 后查询历史。'
     if (args.source !== undefined && args.source !== 'memory') return '按 id 查历史时，source 请设为 memory 或不传。'
     if (args.version !== undefined && args.limit !== undefined) return 'version 每次读取一版全文，请去掉 limit；limit 用于 history 列表。'
+    if (args.version !== undefined && args.offset !== undefined) return 'version 每次读取一版全文，请去掉 offset；offset 用于 history 列表翻页。'
     if (args.history !== true && args.version === undefined) return '给 id 后，列历史请配 history: true，读一版请配 version；要这条当前的内容，请把 id 填进 query。'
   } else {
     if (args.topic !== undefined && args.topic.trim() === '') return '请在 topic 中填写主题名。'
-    if (args.offset !== undefined && !(Number.isInteger(args.offset) && args.offset >= 0)) return 'offset 请填写不小于 0 的整数。'
     if (args.offset !== undefined && args.source === 'dialogue') return '原话检索不翻页，请去掉 offset；要看更多原话，换更具体的关键词再搜。'
     if (args.topic !== undefined && args.source !== undefined && args.source !== 'memory') return 'topic 只查记忆，source 请设为 memory 或不传。'
     if (args.query === undefined && !args.types?.length && args.topic === undefined) return '请填写 query、非空 types 或 topic，或用 id 配 history: true 或 version 查历史。'
@@ -376,7 +377,7 @@ export function renderSearchResult(result: { hits: SearchHit[]; note?: string; m
   }
   if (result.version !== undefined) {
     const v = result.version
-    return `记忆 ${v.memoryId} 的版本 ${v.versionId} · 起始 ${v.startedAt} · 结束 ${v.endedAt}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}\n\n${renderSearchResult({ hits: result.hits, budgetNote: result.budgetNote })}`
+    return `记忆 ${v.memoryId} 的版本 ${v.versionId} · 起始 ${v.startedAt} · 结束 ${v.endedAt}${v.isUnverified ? ` · ${UNVERIFIED_VERSION_NOTE}` : ''}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}\n\n${renderSearchResult({ hits: result.hits, budgetNote: result.budgetNote })}`
   }
   if (result.dialogueText !== undefined) {
     const memories = result.onlyDialogue ? undefined : renderSearchResult({ hits: result.hits, note: result.note, moreNote: result.moreNote, budgetNote: result.budgetNote, quoteNote: result.quoteNote, matchedTopics: result.matchedTopics, catalog: result.catalog, topicNote: result.topicNote })
@@ -402,10 +403,11 @@ function topicRefLine(r: TopicRef): string {
   return `${TOPIC_SCOPE_LABEL[r.scope]}「${r.name}」（${r.count} 条）${r.about !== '' ? `：${r.about}` : ''}`
 }
 
-/** 历史列表的一行；原因为空串时不写原因段。 */
+/** 历史列表的一行；原因为空串时不写原因段。「未核实」跟着版本标识走，只留版本标识的行也带。 */
 function historyLine(v: HistoryListing['versions'][number]): string {
-  if (v.isIdOnly) return `版本 ${v.versionId}`
-  return `版本 ${v.versionId} · 结束 ${v.endedAt}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}`
+  const unverified = v.isUnverified ? ` · ${UNVERIFIED_VERSION_NOTE}` : ''
+  if (v.isIdOnly) return `版本 ${v.versionId}${unverified}`
+  return `版本 ${v.versionId} · 结束 ${v.endedAt}${unverified}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}`
 }
 
 /** 类型缺失说明：条数降序，同数按类型名；类型名来自读盘，旧场景的类型也会出现，类型表给得出标签才附。只有条数，不带任何记录字段。 */

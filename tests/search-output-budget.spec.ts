@@ -556,8 +556,8 @@ describe('工具说明', () => {
     expect(d).not.toContain('调大 limit')
   })
 
-  it('offset 参数用于关键词检索、按类型列和主题浏览；limit 参数是正整数', () => {
-    expect(parameter('offset')).toContain('关键词检索、按类型列出和按主题浏览都可以翻页')
+  it('offset 参数用于关键词检索、按类型列、主题浏览和历史列表；limit 参数是正整数', () => {
+    expect(parameter('offset')).toContain('关键词检索、按类型列出、按主题浏览和历史列表都可以翻页')
     expect(parameter('offset')).not.toContain('配 topic 翻页')
     expect(parameter('limit')).toContain('正整数')
   })

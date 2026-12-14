@@ -183,7 +183,7 @@ describe('检索折叠行：按这次调用的参数说清做了什么', () => {
   const versionArgs = { id: 'mem_1', version: VERSION }
   const historyHead = (total: number, given: number) => `记忆 mem_1 的历史：共读到 ${total} 版，给出 ${given} 版。`
   const versionLine = (id: string) => `版本 ${id} · 结束 2026-11-20T08:00:00.000Z · 原因：换成乙`
-  const HISTORY_LISTED = [historyHead(3, 2), '只列出最新的 2 版，要看更早的版本可以调大 limit（最多 50 版）。', versionLine('v2'), versionLine('v1')].join('\n')
+  const HISTORY_LISTED = [historyHead(3, 2), '这次列出第 1–2 版（新的在前），下一页用 offset: 2。', versionLine('v2'), versionLine('v1')].join('\n')
   const HISTORY_ONE = [historyHead(1, 1), versionLine('v1')].join('\n')
   const HISTORY_PARTIAL = [historyHead(1, 1), '有部分历史版本没读出来，下面只列出读到的版本，其余版本可能还在。', versionLine('v1')].join('\n')
   const HISTORY_NONE = [historyHead(0, 0), '这条记忆没有历史版本；要读当前内容，请把 id 填进 query。'].join('\n')

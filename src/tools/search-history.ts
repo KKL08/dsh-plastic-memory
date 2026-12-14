@@ -1,5 +1,5 @@
 import { historyWithMerged, readHistoryVersion } from '../merged-history.ts'
-import { byVersionEnd, versionReason, type HistoryVersion } from '../storage/history.ts'
+import { byVersionEnd, REPLACED_VERSION, versionReason, type HistoryVersion } from '../storage/history.ts'
 import { byPosition } from '../storage/table.ts'
 import { maskSecrets, maskSecretSurface } from '../secrets.ts'
 import { sourceNote } from '../index-line.ts'
@@ -14,8 +14,14 @@ import type { SearchArgs, SearchHit, SearchToolDeps } from './search.ts'
  * 只读：不进写入段，不计召回，不写任何派生数据。读历史一律经 historyWithMerged（并进来的版本在两个阶段读出来一样）。
  */
 
-/** 历史模式的入参：参数组合已经过 searchArgsError 校验，带着 id，history 和 version 恰好给了一个。 */
-export type HistorySearchArgs = Pick<SearchArgs, 'scope' | 'limit' | 'history' | 'version'> & { id: string }
+/** 历史模式的入参：参数组合已经过 searchArgsError 校验，带着 id，history 和 version 恰好给了一个；offset 只配 history。 */
+export type HistorySearchArgs = Pick<SearchArgs, 'scope' | 'limit' | 'offset' | 'history' | 'version'> & { id: string }
+
+/**
+ * 替换（replace）留下的版本在历史列表和读一版的头行上带的标记：这一版当时成不成立没人核实过，不能当事实引用。
+ * 它是版本条目上独立的一项，输出预算省掉原因时不受影响。
+ */
+export const UNVERIFIED_VERSION_NOTE = '未核实：这一版被替换时，没有核实它当时是否成立'
 
 /** 列表里的一版：每版渲染成一行。 */
 export interface HistoryEntry {
@@ -27,6 +33,8 @@ export interface HistoryEntry {
   reason: string
   /** 并进来的版本才有：原来那条记忆的 id，渲染成「并入自」。 */
   mergedFrom?: string
+  /** 替换留下的版本才有：渲染成 UNVERIFIED_VERSION_NOTE。 */
+  isUnverified?: boolean
   /** 输出长度到了上限、这一行只留版本标识时才有。 */
   isIdOnly?: boolean
 }
@@ -34,10 +42,12 @@ export interface HistoryEntry {
 /** 按 id 列历史版本的结果。 */
 export interface HistoryListing {
   memoryId: string
-  /** 新的在前，按 limit 取前几版。 */
+  /** 新的在前，从 offset 起按 limit 取几版。 */
   versions: HistoryEntry[]
-  /** 读到的版本总数（按 limit 截取之前）。 */
+  /** 读到的版本总数（按 offset、limit 截取之前）。 */
   total: number
+  /** 本页起点：versions[0] 在全部版本（新的在前）里的序号。 */
+  offset: number
   /** 自己这份和并进来的各份都读全时为真；为假时 versions 只是读到的那几版。 */
   isComplete: boolean
 }
@@ -52,6 +62,21 @@ export interface HistoryVersionInfo {
   /** 同 HistoryEntry.reason。 */
   reason: string
   mergedFrom?: string
+  /** 同 HistoryEntry.isUnverified。 */
+  isUnverified?: boolean
+}
+
+/**
+ * 历史列表的翻页说明：后面还有版本时给下一页的 offset；最后一页只说是第几版到第几版；offset 越过末尾时说后面没有了。
+ * 第一页就全列完时没有这一句。输出收尾截掉行数后按实际给出的版数重算。
+ * 历史读不全（isComplete 为 false）时越过末尾不出这一句：读不全的说明已经讲了其余版本可能还在，再说「没有了」自相矛盾。
+ */
+export function historyPageNote(total: number, offset: number, shown: number, isComplete: boolean): string | undefined {
+  if (offset === 0 && shown >= total) return undefined
+  if (shown === 0) return isComplete ? `offset ${offset} 之后没有更早的版本了。` : undefined
+  // 列表新的在前：标明方向，免得「第 1 版」读成最初那一版
+  const range = `这次列出第 ${offset + 1}${shown > 1 ? `–${offset + shown}` : ''} 版（新的在前）`
+  return offset + shown < total ? `${range}，下一页用 offset: ${offset + shown}。` : `${range}。`
 }
 
 /**
@@ -83,17 +108,17 @@ export async function executeHistorySearch(args: HistorySearchArgs, exec: ToolRu
   if (args.history === true) {
     const listing = await historyWithMerged(deps.store, found)
     const total = listing.versions.length
+    const offset = args.offset ?? 0
     const versions = [...listing.versions].sort((a, b) => byVersionEnd(b, a))
-      .slice(0, Math.min(args.limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT)).map(entryOf)
+      .slice(offset, offset + Math.min(args.limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT)).map(entryOf)
+    const moreNote = historyPageNote(total, offset, versions.length, listing.isComplete)
     return {
-      hits: [], history: { memoryId: args.id, versions, total, isComplete: listing.isComplete },
+      hits: [], history: { memoryId: args.id, versions, total, offset, isComplete: listing.isComplete },
       ...(!listing.isComplete ? { noteCode: 'history-incomplete' as const, note: total > 0
         ? '有部分历史版本没读出来，下面只列出读到的版本，其余版本可能还在。可以用其中的版本标识配 version 读一版；需要完整历史时，可以请用户检查记忆目录。'
         : '这次没读出这条记忆的历史，不代表它没有历史版本。需要时可以请用户检查记忆目录；要读当前内容，把 id 填进 query。' }
         : total === 0 ? { noteCode: 'no-history' as const, note: '这条记忆没有历史版本；要读当前内容，请把 id 填进 query。' } : {}),
-      ...(total > versions.length ? { moreNote: versions.length < MAX_SEARCH_LIMIT
-        ? `只列出最新的 ${versions.length} 版，要看更早的版本可以调大 limit（最多 ${MAX_SEARCH_LIMIT} 版）。`
-        : `limit 已是上限 ${MAX_SEARCH_LIMIT}，只列出最新的 ${versions.length} 版。` } : {}),
+      ...(moreNote !== undefined ? { moreNote } : {}),
     }
   }
   const read = await readHistoryVersion(deps.store, found, args.version!)
@@ -116,5 +141,6 @@ function entryOf(version: HistoryVersion): HistoryEntry {
     versionId: version.versionId, endedAt: new Date(version.endedAt).toISOString(),
     reason: maskSecrets(versionReason(version)).replace(/\s*[\r\n]+\s*/g, ' ').trim(),
     ...(version.mergedFrom !== undefined ? { mergedFrom: version.mergedFrom } : {}),
+    ...(version.kind === REPLACED_VERSION ? { isUnverified: true } : {}),
   }
 }
