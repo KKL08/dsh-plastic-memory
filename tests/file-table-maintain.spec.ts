@@ -295,13 +295,13 @@ describe.each([
     expect(await stats.get('mem_a')).toMatchObject({ recallCount: 7 })
   })
 
-  it('顶层列不出、索引可读：主题索引和 MEMORY.md 原样不动，久未确认的计数不丢', async () => {
+  it('顶层列不出、索引可读：主题索引和 MEMORY.md 原样不动，很久未确认的计数不丢', async () => {
     await writeMem(globalDir(), 'old.md', record({ id: 'mem_a', name: '旧记忆' }))
     const { table } = openTable({ isStale: () => true })
     await table.maintain([globalDir()])
     const projection = await readFile(join(globalDir(), INDEX_FILE), 'utf8')
     const index = await indexText(globalDir())
-    expect(projection).toContain('久未确认')
+    expect(projection).toContain('很久未确认')
     await lock(globalDir())
     expect(await writesDuring(() => table.maintain([globalDir()]))).toEqual([])
     expect(await readFile(join(globalDir(), INDEX_FILE), 'utf8')).toBe(projection)

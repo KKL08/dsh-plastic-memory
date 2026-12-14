@@ -141,7 +141,7 @@ const NO_PREFILTER: Prefilter = { terms: [], match: 'all' }
 export interface FileTableOptions {
   root: string
   stats: KvTable<RecallStats>
-  /** 一条记忆算不算久未确认，由接线层注入（storage 层不依赖 registry）；只用来在 MEMORY.md 里数数，缺省都不算。 */
+  /** 一条记忆算不算很久未确认，由接线层注入（storage 层不依赖 registry）；只用来在 MEMORY.md 里数数，缺省都不算。 */
   isStale?: (r: MemoryRecord, now: number) => boolean
   now?: () => number
   /** 日志注入口，缺省回退 console（见 store.ts MemoryLogger）。 */

@@ -177,7 +177,7 @@ export function assembleSnapshot(deps: {
   const exceptionNote = (r: MemoryRecord): string => (r.scope === 'global' ? deps.exceptionNotes?.get(r.id) ?? '' : '')
   // 注入档位：单条设过、认得的优先，否则跟类型。必读全文、不列入、只列名称都按它判
   const tierOf = (r: MemoryRecord): RecallTier => effectiveRecall(r, type => registry.get(type).recall)
-  // 这次注入可用的成员：已生效且没过期。条数、成员行、久未确认的计数都只看它们
+  // 这次注入可用的成员：已生效且没过期。条数、成员行、很久未确认的计数都只看它们
   const usable = visible.filter(r => withinValidity(r, now))
   // 疑似密钥不跳过、不加提示：四个面只把命中片段遮成占位，整条照常注入（id 不动，coreIds 与文件路径照常对应）
   const masked = new Map(usable.map(r => [r.id, maskSecretSurface(r)]))
@@ -243,13 +243,13 @@ export function assembleSnapshot(deps: {
         const stale = available.filter(r => stalenessNote(r, registry.get(r.type).decayDays, now) !== '').length
         // 成员行：不列入的不出；必读全文给过全文的不重复（全文档没放进必读全文的照常出成员行）
         const listed = available.filter(r => tierOf(r) !== 'unlisted' && !fullIds.has(r.id))
-        const head = `### ${g.name}（${available.length} 条${stale > 0 ? `，其中 ${stale} 条久未确认` : ''}）`
+        const head = `### ${g.name}（${available.length} 条${stale > 0 ? `，其中 ${stale} 条很久未确认` : ''}）`
         return {
           listed,
           topic: {
             line: g.about === '' ? head : `${head}：${g.about}`, bareLine: head, isPinned: g.isPinned,
             hidden: available.filter(r => tierOf(r) === 'unlisted').length,
-            // 久未确认只在主题行上计数，成员行不逐行标；无人值守的标注留在行上
+            // 很久未确认只在主题行上计数，成员行不逐行标；无人值守的标注留在行上
             members: listed.map(r => formatIndexLine(shown(r), { passive: tierOf(r) === 'passive', file: files.get(r.id), note: `${unattendedNote(r)}${exceptionNote(r)}` })),
           },
         }

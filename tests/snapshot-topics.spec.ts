@@ -118,11 +118,11 @@ describe('注入改读索引：主题目录与成员行', () => {
     expect(injectedIds).toEqual(['dup'])
   })
 
-  it('「其中 N 条久未确认」只写在主题行上，成员行不再逐行标陈旧', () => {
+  it('「其中 N 条很久未确认」只写在主题行上，成员行不再逐行标陈旧', () => {
     const stale = record({ id: 'g_old', type: 'project', lastConfirmedAt: NOW - 30 * DAY })
     const fresh = record({ id: 'g_new', type: 'project' })
     const { text } = assembleSnapshot({ ...base, records: [stale, fresh], workspacePath: undefined, indexes: { global: index([['进度', '', ['g_old', 'g_new']]]) } })
-    expect(text).toContain('### 进度（2 条，其中 1 条久未确认）')
+    expect(text).toContain('### 进度（2 条，其中 1 条很久未确认）')
     expect(lineWith(text, '[g_old]')).not.toContain(STALENESS_NOTE(30))
   })
 
@@ -149,12 +149,12 @@ describe('注入改读索引：主题目录与成员行', () => {
 })
 
 describe('类型的「怎么用」跟着注入的样子写', () => {
-  it('项目信息：成员行不逐条标陈旧，「怎么用」指到主题行的久未确认计数和检索结果、全文里的「可能过时」', () => {
+  it('项目信息：成员行不逐条标陈旧，「怎么用」指到主题行的很久未确认计数和检索结果、全文里的「可能过时」', () => {
     const { text } = assembleSnapshot({ ...base, records: [record({ id: 'pj', type: 'project', lastConfirmedAt: NOW - 30 * DAY })], workspacePath: undefined })
     expect(lineWith(text, '- [pj]')).not.toContain('可能过时')
-    expect(lineWith(text, '### 未整理')).toContain('其中 1 条久未确认')
+    expect(lineWith(text, '### 未整理')).toContain('其中 1 条很久未确认')
     const usage = lineWith(text, '- 项目信息：')!
-    expect(usage).toContain('「其中 N 条久未确认」')
+    expect(usage).toContain('「其中 N 条很久未确认」')
     expect(usage).toMatch(/检索结果和全文里标了「可能过时」/)
   })
 })
@@ -274,7 +274,7 @@ describe('注入档位：单条设过、认得的优先，否则跟类型', () =
 })
 
 describe('主题条数只数这次注入可用的成员', () => {
-  it('已过期、还没生效的跳过，不算条数；必读全文给过全文的、单条不列入的照算；久未确认在可用的里面数', () => {
+  it('已过期、还没生效的跳过，不算条数；必读全文给过全文的、单条不列入的照算；很久未确认在可用的里面数', () => {
     const recs = [
       record({ id: 'a_ok', type: 'project' }),
       record({ id: 'a_stale', type: 'project', lastConfirmedAt: NOW - 30 * DAY }),
@@ -286,7 +286,7 @@ describe('主题条数只数这次注入可用的成员', () => {
     ]
     const ids = recs.map(r => r.id)
     const { text } = assembleSnapshot({ ...base, records: recs, workspacePath: undefined, indexes: { global: index([['主题', '', ids]], []) } })
-    expect(text).toContain('### 主题（4 条，其中 1 条久未确认）')
+    expect(text).toContain('### 主题（4 条，其中 1 条很久未确认）')
     for (const id of ['a_expired', 'a_expired_stale', 'a_future']) expect(text).not.toContain(id)
     // 「未整理」里只有过期的也照样写出条数（0 条）
     const onlyExpired = assembleSnapshot({ ...base, records: [record({ id: 'b_expired', validTo: NOW - DAY }), record({ id: 'b_ok' })], workspacePath: undefined, indexes: { global: index([['主题', '', ['b_ok']]], ['b_expired']) } })

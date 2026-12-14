@@ -2703,7 +2703,7 @@ describe('配置热生效（loader/volatile-update）', () => {
     await t.putGlobal({ id: 'mem_proj', type: 'project', name: '答辩提前', content: '答辩提前到 12 月 10 日', summary: '答辩提前', lastConfirmedAt: Date.now() - 10 * DAY_MS })
     const staleIds = (v: PendingView) => v.items.flatMap(i => i.kind === 'advice' && i.type === 'stale' ? i.memories.map(m => m.id) : [])
     // 出厂 7 天：10 天没确认就算很久没确认（注入里在主题行上计数）
-    expect(await t.assembleOnce()).toContain('### 未整理（1 条，其中 1 条久未确认）')
+    expect(await t.assembleOnce()).toContain('### 未整理（1 条，其中 1 条很久未确认）')
     expect(await searchHits(t, { query: '答辩' })).toEqual([{ id: 'mem_proj', type: 'project', stalenessNote: STALENESS_NOTE(10) }])
     await t.command('/memory refresh-views')
     await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual(['mem_proj']))
