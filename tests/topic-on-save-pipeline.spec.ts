@@ -755,7 +755,7 @@ describe('工具层', () => {
     expect(renderSaveResult(alone)).toBe(`已保存记忆 ${alone.record.id}（knowledge，workspace）。下个会话注入；本会话若触发上下文压缩，压缩后即生效。界面已向用户展示这次保存。`)
     const dup = await executeSave(createArgs({ name: 'List 用法', summary: '泛型列表的写法', content: 'quokka 泛型列表的写法', force: undefined }), fakeExec(), toolDeps(e))
     expect(dup.kind).toBe('duplicate-suspected')
-    expect(renderSaveResult(dup)).toBe([
+    expect(renderSaveResult(dup, undefined, { allowMessageRef: true })).toBe([
       '和已有记忆「List 用法」（mem_list）几乎一样，未保存。那条的摘要：泛型列表的写法',
       '按情况选一条路：',
       '- 同一件事又被提到：对 mem_list 用 action=update、change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',

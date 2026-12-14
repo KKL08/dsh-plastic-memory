@@ -27,15 +27,16 @@ export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新建主题时的一句说明，�
 /**
  * 把 memory_save 工具接到 dsh 框架上。纯逻辑在 save.ts，不依赖框架包，测试直接测它；
  * 本文件由 typecheck + 真机验证保证。allowSubagent 为真时说明带子 agent 规则段（子 agent 写入随治理开关，见 index.ts）。
+ * allowMessageRef 为真时参数带 messageRef、说明写补证可带它：原话检索关着时传了也会被拒，不列出来免得模型白试；开关变了由 index.ts 重注册。
  */
-export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: boolean } = {}): ToolDefinition {
+export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: boolean; allowMessageRef?: boolean } = {}): ToolDefinition {
   const typeNames = deps.registry.all().map(t => t.name)
-  const description = deps.registry.renderSaveDescription()
+  const description = deps.registry.renderSaveDescription({ allowMessageRef: options.allowMessageRef })
   return defineTool({
     name: 'memory_save',
     description: options.allowSubagent ? `${description}\n\n${SUBAGENT_RULES}` : description,
     parameters: {
-      // dsh 参数 DSL：漏写 required: true 即为可选。name、type、scope、content、summary 只在整条写入时必填（edits 时可省），由管线按 action 校验
+      // dsh 参数 DSL：漏写 required: true 即为可选。name、type、content、summary 只在整条写入时必填（edits 时可省），scope 只在新建时必填，由管线按 action 校验
       action: { type: 'string', enum: ['create', 'update'], required: true, description: 'create 新建；update 改已有的一条。' },
       topic: { type: 'string', description: SAVE_TOPIC_DESCRIPTION },
       topicAbout: { type: 'string', description: SAVE_TOPIC_ABOUT_DESCRIPTION },
@@ -45,7 +46,7 @@ export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: bo
       previous: { type: 'string', description: 'state-change 时可填：从改前正文逐字摘一句，说明之前是什么，记进变化记录，按旧说法检索时能靠它找到这条。' },
       name: { type: 'string', description: '简短标题，2-16 字。' },
       type: { type: 'string', enum: typeNames, description: '记忆类型，各类型见说明里的类型列表。' },
-      scope: { type: 'string', enum: ['global', 'workspace'], description: '默认 workspace，只对当前项目；用户明说所有项目都适用才填 global，新建时先存进当前项目，用户确认后才提升。update 不改 scope。' },
+      scope: { type: 'string', enum: ['global', 'workspace'], description: '新建时必填，通常填 workspace，只对当前项目；用户明说所有项目都适用才填 global，新建时先存进当前项目，用户确认后才提升。update 不用传，不改 scope。' },
       content: { type: 'string', description: '整条正文，替换原来的全部正文；只改几处用 edits。' },
       edits: {
         type: 'array',
@@ -72,12 +73,12 @@ export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: bo
       force: { type: 'boolean', description: '只用于 create：被判成和已有记忆几乎一样、确认是另一件事后，带 true 重发。' },
       related: { type: 'array', items: { type: 'string' }, description: `相关记忆的 id，追加在已有的后面，每条最多 ${LINKS_PER_KIND_MAX} 个。项目记忆能指向本项目和全局记忆，全局记忆只能指向全局记忆。` },
       premises: { type: 'array', items: { type: 'string' }, description: '这条内容依赖的前提在哪些记忆里，填它们的 id：插件记下它们当时的内容，前提以后变了能看出来。其余同 related。' },
-      messageRef: { type: 'string', description: SAVE_MESSAGE_REF_DESCRIPTION },
+      ...options.allowMessageRef ? { messageRef: { type: 'string', description: SAVE_MESSAGE_REF_DESCRIPTION } } : {},
       confirmGlobal: { type: 'string', description: '改全局记忆被拦下时，原样填提示给的确认码。' },
     },
     output: {
       schema: { type: 'json' },
-      render: (args, value) => [{ type: 'text', text: renderSaveResult(value as unknown as PipelineResult, args) }],
+      render: (args, value) => [{ type: 'text', text: renderSaveResult(value as unknown as PipelineResult, args, { allowMessageRef: options.allowMessageRef }) }],
     },
     execute: async (args, exec) => toToolOutput(await executeSave(args, exec, deps)),
   })

@@ -99,7 +99,8 @@ export const FALLBACK_POLICY: Omit<MemoryTypeDefinition, 'name' | 'label' | 'des
 // 通用层：跨类型的原则、写法、粒度、更新规则。各类型记什么（description）、什么时候记（whenToSave）由 renderSaveDescription 拼在其后；
 // 带入后怎么用（howToUse）不在这里，在注入快照里贴着记忆写（snapshot.ts）。改动性质的问题和变化记录条数取自 change.ts。
 // 细则（正文过长、全局记忆只并入通用内容等）由保存结果和拒绝文字讲，这里只讲决策和参数怎么配合。
-const SAVE_GUIDE = `在任务过程中主动记下跨会话有用的信息，标准是以后的你会因为这条做得更好。
+// messageRef 只在原话检索开着时能用（关着时入口拒绝），补证那行按注册时的开关写，关着时不提它。
+const saveGuide = (allowMessageRef: boolean) => `在任务过程中主动记下跨会话有用的信息，标准是以后的你会因为这条做得更好。
 用户明确要你记住的，或者你推断需要记住的信息，按最贴合的类型记下。存下的记忆界面会展示给用户，不必专门回应，不用提 id 和类型。
 这些不记：步骤级进度、还没落地的探索、你没被采纳的提议、AGENTS.md 和 CLAUDE.md 里已有的、项目里随时能读到的代码和文件、没有依据的猜测、琐碎的事。
 
@@ -110,8 +111,8 @@ const SAVE_GUIDE = `在任务过程中主动记下跨会话有用的信息，标
 
 几种调用：
 - 新建：action=create，带 name、type、scope、content、summary。
-- 改内容：action=update，带 id 和 change。改几处用 edits；用 content 重写整条时上面五项和 tags 都要带，content 替换全文，先读全文（memory_search 的 query 填 id）。
-- 补证：update 带 id 和 change=corroborate，可带 messageRef。
+- 改内容：action=update，带 id 和 change。改几处用 edits；用 content 重写整条时还要带 name、type、summary 和 tags，content 替换全文，先读全文（memory_search 的 query 填 id）。
+- 补证：update 带 id 和 change=corroborate${allowMessageRef ? '，可带 messageRef' : ''}。
 - 只改事实时间：update 带 id、change 和 factTime。
 - 只挂关联、前提或换主题：update 带 id 和 related、premises 或 topic，不带 change。
 
@@ -135,7 +136,8 @@ export interface TypeRegistry {
   get(name: string): MemoryTypeDefinition
   has(name: string): boolean
   all(): MemoryTypeDefinition[]
-  renderSaveDescription(): string
+  /** allowMessageRef：原话检索开着时为真，说明里写补证可带 messageRef；缺省按关着写。 */
+  renderSaveDescription(options?: { allowMessageRef?: boolean }): string
 }
 
 /** buildTypeRegistry 的结果：类型表本身，外加场景配置有问题时的警告（由调用方打日志）。 */
@@ -221,10 +223,10 @@ export function buildTypeRegistry(config: TypeRegistryConfig): BuiltTypeRegistry
     get: name => map.get(name) ?? pool.get(name) ?? retired.get(name) ?? { name, label: name, description: '', ...FALLBACK_POLICY },
     has: name => map.has(name),
     all: () => [...map.values()],
-    renderSaveDescription() {
+    renderSaveDescription(options = {}) {
       // 自建和改过的预设由用户填写：四项各折成一行，换行、标题行、代码围栏不会打乱说明的结构
       const lines = [...map.values()].map(t => `- ${injectionText(t.name)}（${injectionText(t.label)}）：${injectionText(t.description)}\n  什么时候记：${injectionText(t.whenToSave)}`)
-      return `${SAVE_GUIDE}\n\n各类型记什么、什么时候记：\n${lines.join('\n')}`
+      return `${saveGuide(options.allowMessageRef === true)}\n\n各类型记什么、什么时候记：\n${lines.join('\n')}`
     },
   }
 }

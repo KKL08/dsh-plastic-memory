@@ -23,23 +23,24 @@ const office = buildTypeRegistry({ template: 'office', customTypes: {} })
 const preset = (name: string) => PRESET_TYPES.find(t => t.name === name)!
 const builtin = (name: string) => BUILTIN_TYPES.find(t => t.name === name)!
 
-function saveTool(options: { allowSubagent?: boolean } = {}) {
+/** 缺省按原话检索开着建：开着时的说明和参数是关着时的超集（多补证那行的 messageRef 和 messageRef 参数）。 */
+function saveTool(options: { allowSubagent?: boolean; allowMessageRef?: boolean } = {}) {
   return createSaveTool({
     store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), registry: office,
     snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()),
     host: { saveContextOf: async () => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 1 } }), readSessionLog: userTurnLog },
-  }, options)
+  }, { allowMessageRef: true, ...options })
 }
 type Param = { type?: string; enum?: string[]; items?: { type?: string }; description?: string }
 const parameters = () => saveTool().parameters as unknown as { properties: Record<string, Param>; required?: string[] }
 /** 第 n 个判断问题（从 1 数）。 */
 const question = (n: number) => CHANGE_KIND_QUESTIONS.split('\n')[n - 1]!
 /** 保存说明里以某个小标题开头的一段（到下一个空行为止）。 */
-const block = (heading: string) => guideBlock(saveGuideOf(office), heading)
+const block = (heading: string) => guideBlock(saveGuideOf(office, { allowMessageRef: true }), heading)
 /** 工具本身和缺改动性质时给模型的文字：两个场景的保存说明、子 agent 段、各参数说明、缺改动性质的引导。保存结果里的提醒另有用例。 */
 const allSaveTexts = () => [
-  buildTypeRegistry({ template: 'coding', customTypes: {} }).renderSaveDescription(),
-  office.renderSaveDescription(),
+  buildTypeRegistry({ template: 'coding', customTypes: {} }).renderSaveDescription({ allowMessageRef: true }),
+  office.renderSaveDescription({ allowMessageRef: true }),
   saveTool({ allowSubagent: true }).description,
   ...Object.values(parameters().properties).map(p => p.description ?? ''),
   changeKindGuide(record({ content: '端口 3000' }), undefined),
@@ -95,8 +96,8 @@ describe('保存说明的结构', () => {
     expect(similarGuide(true)).toBe('和其中某条是同一件事时，在回复里向委派方说明（带上 id）。')
   })
 
-  it('scope 默认存项目记忆，用户明说所有项目都适用才填 global；和指令文件对不上时告诉用户，问要不要改', () => {
-    expect(parameters().properties.scope!.description).toMatch(/默认 workspace[^。]*用户明说所有项目都适用才填 global/)
+  it('scope 新建时必填、通常存项目记忆，用户明说所有项目都适用才填 global；和指令文件对不上时告诉用户，问要不要改', () => {
+    expect(parameters().properties.scope!.description).toMatch(/^新建时必填，通常填 workspace[^。]*用户明说所有项目都适用才填 global/)
     expect(saveGuideOf(office)).toMatch(/CLAUDE\.md[^\n]*对不上[^\n]*告诉用户[^\n]*要不要改指令文件/)
   })
 })

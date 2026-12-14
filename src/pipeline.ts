@@ -35,7 +35,8 @@ export interface SaveCandidate {
   id?: string
   name: string
   type: string
-  scope: 'global' | 'workspace'
+  /** create 必填（resolveInput 校验）；update 可省，作用域取目标的，不随更新变更。 */
+  scope?: 'global' | 'workspace'
   content: string
   summary: string
   tags: string[]
@@ -86,7 +87,7 @@ export type MessageRefCheck =
 
 export type { SaveEdit } from './edits.ts'
 
-/** 整条写入才必填的字段：精确修改（edits）时都可省，省掉的沿用目标记忆的。 */
+/** 整条写入才必填的字段（scope 只有 create 必填）：精确修改（edits）时都可省，省掉的沿用目标记忆的。 */
 type WholeWriteKey = 'name' | 'type' | 'scope' | 'content' | 'summary' | 'tags'
 /** 写入管线的入参（memory_save 的参数）：整条写入的必填项由 resolveInput 按 action 校验；tags 缺省按空数组。 */
 export type SaveInput = Omit<SaveCandidate, WholeWriteKey> & Partial<Pick<SaveCandidate, WholeWriteKey>> & { edits?: SaveEdit[] }
@@ -287,7 +288,11 @@ async function supersededGuide(target: MemoryRecord, store: MemoryStore): Promis
   return `${head}取代它的是${listed}；把 id 换成${successors.length > 1 ? '其中要改的那条' : '它'}，重发这次 update。`
 }
 
-const WHOLE_WRITE_REQUIRED = ['name', 'type', 'scope', 'content', 'summary'] as const
+/** 整条写入的必填项：update 的作用域取目标的，不用传 scope。 */
+const WHOLE_WRITE_REQUIRED = {
+  create: ['name', 'type', 'scope', 'content', 'summary'],
+  update: ['name', 'type', 'content', 'summary'],
+} as const satisfies Record<SaveInput['action'], readonly (keyof SaveInput)[]>
 /** 精确修改没传时沿用目标的字段。 */
 const INHERITED_KEYS = ['name', 'type', 'summary', 'tags'] as const
 type InheritedKey = typeof INHERITED_KEYS[number] | 'content'
@@ -321,7 +326,7 @@ async function resolveInput(input: SaveInput, deps: PipelineDeps): Promise<{ can
   if (input.action === 'update' && input.change === 'corroborate') return resolveCorroboration(input, deps)
   const keepsContent = input.action === 'update' && input.factTime !== undefined && input.content === undefined && edits === undefined
   if (edits === undefined && !keepsContent) {
-    const missing = WHOLE_WRITE_REQUIRED.filter(k => rest[k] === undefined)
+    const missing = WHOLE_WRITE_REQUIRED[input.action].filter(k => rest[k] === undefined)
     if (missing.length > 0) {
       const hint = input.action === 'update' && missing.includes('content') ? '。只改正文里的几处时传 edits，name、summary 等不传就保留原值' : ''
       return { code: 'schema-invalid', reason: `action=${input.action} 缺少 ${missing.join('、')}${hint}` }
@@ -776,7 +781,7 @@ export async function runSavePipeline(
   }
   // 模型无 global 直写通道：新建时填 global → 降级 workspace + globalCandidate 标记，
   // 真正提升到 global 只能走 memory_promote（用户确认）。
-  let scope = candidate.scope
+  let scope: 'global' | 'workspace'
   let globalCandidate: true | undefined
   const scopeWarnings: SaveWarning[] = []
   let target: MemoryRecord | undefined
@@ -819,7 +824,7 @@ export async function runSavePipeline(
       if (!target.globalCandidate) {
         scopeWarnings.push({ code: 'update-global-candidate', text: 'scope 不随更新变更；已将这条记忆标记为全局提升候选；用户确认后可用 memory_promote 提升（工具列表里没有它时先调 memory_load_tools）' })
       }
-    } else if (candidate.scope !== target.scope) {
+    } else if (candidate.scope !== undefined && candidate.scope !== target.scope) {
       scopeWarnings.push({ code: 'update-scope-kept', text: `scope 不随更新变更，记忆保持 ${target.scope}` })
     }
   } else {
@@ -828,10 +833,8 @@ export async function runSavePipeline(
     if (deps.workspacePath === undefined) {
       return { kind: 'rejected', code: 'no-workspace', reason: '当前会话没有工作目录，记忆无处归属：没有 workspace 作用域，global 写入必须经用户确认的提升流程。请在有工作目录的会话里保存。' }
     }
-    if (candidate.scope === 'global') {
-      scope = 'workspace'
-      globalCandidate = true
-    }
+    scope = 'workspace'
+    if (candidate.scope === 'global') globalCandidate = true
   }
 
   if (candidate.factTime !== undefined && !(candidate.action === 'update' && candidate.factTime === '')

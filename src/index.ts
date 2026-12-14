@@ -302,7 +302,7 @@ export async function apply(ctx: Context, config: Config) {
     get: name => currentRegistry.get(name),
     has: name => currentRegistry.has(name),
     all: () => currentRegistry.all(),
-    renderSaveDescription: () => currentRegistry.renderSaveDescription(),
+    renderSaveDescription: options => currentRegistry.renderSaveDescription(options),
   }
 
   const memoryRoot = resolveMemoryRoot(config.memoryRoot)
@@ -516,7 +516,7 @@ export async function apply(ctx: Context, config: Config) {
   const registerWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => ctx.tools.register(wrapWrite(tool, allowSubagent))
   // memory_save 的类型枚举与说明在注册时从类型表生成：模板或自定义类型热更新后注销重注册。
   // 子 agent 写入随治理开关：待确认记录的接受入口 memory_confirm 随开关注册，关着时子 agent 照旧只读（每次调用现读）；
-  // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册
+  // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册；messageRef 参数和补证那行同样按注册时的原话检索开关写
   const allowSubagentSave = () => config.governance.enabled.get()
   const registerSave = () => registerWrite(
     createSaveTool({
@@ -527,7 +527,7 @@ export async function apply(ctx: Context, config: Config) {
       mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
       // 核对 messageRef：和 memory_source 按引用读接同一组
       noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), dialogueStore: dialogueCatchup.readStore, isDialogueEnabled,
-    }, { allowSubagent: allowSubagentSave() }),
+    }, { allowSubagent: allowSubagentSave(), allowMessageRef: isDialogueEnabled() }),
     allowSubagentSave,
   )
   let disposeSave = registerSave()
@@ -834,12 +834,11 @@ export async function apply(ctx: Context, config: Config) {
         ctx.logger.error('[plastic-memory] 类型配置热更新失败，沿用原类型表:', err)
       }
     }
-    if (changed('governance.enabled')) {
-      syncGovernanceTools()
+    if (changed('governance.enabled', 'governance.toolLoading')) syncGovernanceTools()
+    // memory_save 重注册：治理开关决定子 agent 段，原话开关决定 messageRef 参数和补证那行
+    if (changed('governance.enabled', 'search.source', 'search.memoryQuotes')) {
       disposeSave()
       disposeSave = registerSave()
-    } else if (changed('governance.toolLoading')) {
-      syncGovernanceTools()
     }
     // 原话功能关掉：在途的建库停下、关连接；库文件留着，要删走 delete-dialogue-records
     if (changed('search.source', 'search.memoryQuotes') && !isDialogueEnabled()) dialogueCatchup.stop()

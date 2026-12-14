@@ -2332,6 +2332,32 @@ describe('配置热生效（loader/volatile-update）', () => {
     expect(t.tool('memory_search')).toBe(searchDef)
   })
 
+  it('关掉原话检索（检索来源只查记忆、记忆不带原话）：memory_save 重注册，参数和说明里都没有 messageRef', async () => {
+    const t = await setup()
+    const saveDef = t.tool('memory_save')
+    expect(Object.keys(saveDef.parameters.properties)).toContain('messageRef')
+    expect(saveDef.description).toContain('可带 messageRef')
+
+    expect(await t.update({ search: { source: 'memory', memoryQuotes: false } })).toEqual([['search', 'source'], ['search', 'memoryQuotes']])
+    const off = t.tool('memory_save')
+    expect(off).not.toBe(saveDef)
+    expect(Object.keys(off.parameters.properties)).not.toContain('messageRef')
+    expect(off.description).not.toContain('messageRef')
+  })
+
+  it('打开原话检索（只开记忆带原话）：memory_save 重注册，参数和说明里出现 messageRef', async () => {
+    const t = await setup({ search: { source: 'memory', memoryQuotes: false } })
+    const saveDef = t.tool('memory_save')
+    expect(Object.keys(saveDef.parameters.properties)).not.toContain('messageRef')
+    expect(saveDef.description).not.toContain('messageRef')
+
+    expect(await t.update({ search: { source: 'memory', memoryQuotes: true } })).toEqual([['search', 'memoryQuotes']])
+    const on = t.tool('memory_save')
+    expect(on).not.toBe(saveDef)
+    expect(Object.keys(on.parameters.properties)).toContain('messageRef')
+    expect(on.description).toContain('补证：update 带 id 和 change=corroborate，可带 messageRef。')
+  })
+
   it('只变 governance.enabled：memory_search 不重注册', async () => {
     const t = await setup()
     const searchDef = t.tool('memory_search')

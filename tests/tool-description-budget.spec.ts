@@ -35,7 +35,7 @@ const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 14_000, c
 const SCENES = [GENERAL_SCENE, ...Object.keys(PRESET_SCENES)]
 
 const registryOf = (template: string) => buildTypeRegistry({ template, customTypes: {} })
-function saveTool(registry: TypeRegistry, options: { allowSubagent?: boolean } = {}) {
+function saveTool(registry: TypeRegistry, options: { allowSubagent?: boolean; allowMessageRef?: boolean } = {}) {
   return createSaveTool({
     store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), registry,
     snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()),
@@ -61,12 +61,12 @@ function paramDescChars(node: unknown): number {
 
 type Param = { description?: string; items?: { properties?: Record<string, Param> } }
 const general = registryOf(GENERAL_SCENE)
-/** 通用场景、治理开着（带子 agent 段）的 save：量的是上界。 */
-const save = saveTool(general, { allowSubagent: true })
+/** 通用场景、治理开着（带子 agent 段）、原话开着（带 messageRef）的 save：量的是上界。 */
+const save = saveTool(general, { allowSubagent: true, allowMessageRef: true })
 const saveParams = (save.parameters as unknown as { properties: Record<string, Param> }).properties
 const p = (name: string) => saveParams[name]!.description!
 const editField = (name: string) => saveParams.edits!.items!.properties![name]!.description!
-const guide = saveGuideOf(general)
+const guide = saveGuideOf(general, { allowMessageRef: true })
 const lines = guide.split('\n')
 const block = (heading: string) => guideBlock(guide, heading)
 /** 「分条：」下第 n 条（从 1 数）。 */
@@ -87,7 +87,7 @@ const toolChars = (tool: { name: string; description: string; parameters: unknow
 function defaultLoadedTools(registry: TypeRegistry) {
   const gated = (tool: ReturnType<typeof createForgetTool>) => gateSubagentWrites(tool, {} as never)
   return [
-    saveTool(registry, { allowSubagent: true }), searchTool(registry),
+    saveTool(registry, { allowSubagent: true, allowMessageRef: true }), searchTool(registry),
     gated(createForgetTool({} as never)), gated(createSnapshotTool({} as never)), createSourceTool({} as never),
     gated(createConfirmTool({} as never)), createLoadToolsTool(new AgentToolLoads(() => [])),
   ]
@@ -104,7 +104,7 @@ describe('长度预算', () => {
   })
 
   it.each(SCENES)('%s 场景：save 总说明加参数说明不超过 6,000 字符', (scene) => {
-    const tool = saveTool(registryOf(scene), { allowSubagent: true })
+    const tool = saveTool(registryOf(scene), { allowSubagent: true, allowMessageRef: true })
     const chars = [...tool.description].length + paramDescChars(tool.parameters)
     expect(chars).toBeLessThanOrEqual(SAVE_TEXT_BUDGET)
   })
@@ -200,6 +200,22 @@ describe('保存说明的规则：正文写法', () => {
   })
 })
 
+describe('messageRef 随原话检索开关', () => {
+  it('原话关着：参数里没有 messageRef，总说明和各参数说明都不提它，补证那行照旧', () => {
+    const off = saveTool(general)
+    const params = (off.parameters as unknown as { properties: Record<string, Param> }).properties
+    expect(Object.keys(params)).not.toContain('messageRef')
+    expect(off.description).not.toContain('messageRef')
+    for (const [name, param] of Object.entries(params)) expect(param.description ?? '', name).not.toContain('messageRef')
+    expect(lineContaining(guideBlock(off.description, '几种调用：'), '补证：')).toBe('- 补证：update 带 id 和 change=corroborate。')
+  })
+
+  it('原话开着：参数里有 messageRef，补证那行写可带 messageRef', () => {
+    expect(Object.keys(saveParams)).toContain('messageRef')
+    expect(lineContaining(block('几种调用：'), '补证：')).toBe('- 补证：update 带 id 和 change=corroborate，可带 messageRef。')
+  })
+})
+
 describe('保存说明的规则：几种调用和参数', () => {
   it('只挂关联不带 change；content 重写先读全文；补证只带 id 和 corroborate', () => {
     const calls = block('几种调用：')
@@ -226,8 +242,14 @@ describe('保存说明的规则：几种调用和参数', () => {
     expect(p('factTime')).toContain('""')
   })
 
-  it('scope 默认 workspace，用户明说才填 global，用户确认后才提升', () => {
-    for (const word of ['默认 workspace', '明说', '用户确认后才提升']) expect(p('scope'), word).toContain(word)
+  it('scope 新建时必填、通常填 workspace，用户明说才填 global，用户确认后才提升', () => {
+    for (const word of ['新建时必填', '通常填 workspace', '明说', '用户确认后才提升', 'update 不用传']) expect(p('scope'), word).toContain(word)
+    expect(p('scope')).not.toContain('默认')
+  })
+
+  it('整条 update 不用带 scope：重写整条那句列出 content 之外还要带的 name、type、summary 和 tags，scope 参数写 update 不用传', () => {
+    expect(lineContaining(block('几种调用：'), '改内容：')).toContain('用 content 重写整条时还要带 name、type、summary 和 tags')
+    expect(p('scope')).toMatch(/update 不用传，不改 scope。$/)
   })
 
   it('tags 写正文里没有的同义词和中英文别名，整条重写时不传就清空', () => {

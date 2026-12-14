@@ -86,7 +86,11 @@ const APPENDED_NOTE = '旧内容都还在正文里，没有另存历史版本。
 /** 带了 messageRef 却要重发的结果（疑似重复、除 messageRef 本身之外的拒绝）末尾加的一行：重发时漏了它，原话出处就丢了。 */
 const MESSAGE_REF_RESEND_NOTE = '重发时带上同一个 messageRef。'
 
-export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, 'messageRef'>): string {
+/**
+ * options.allowMessageRef：参数表里有没有 messageRef（原话检索开着），和 createSaveTool 的同名开关一致；
+ * 关着时引导里不提 messageRef，免得模型去传一个没注册的参数。
+ */
+export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, 'messageRef'>, options: { allowMessageRef?: boolean } = {}): string {
   let text: string
   const futureValidityNote = (result.kind === 'saved' || result.kind === 'updated') && !isInEffect(result.record, Date.now())
     ? `从 ${formatValidity(result.record.validFrom!)} 起才带入对话并可检索。`
@@ -113,7 +117,7 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
       const listed = `和已有记忆「${e.name}」（${e.id}）几乎一样，未保存。那条的摘要：${e.summary}`
       text = result.isFromSubagent
         ? `${listed}\n子 agent 改不了这条；有新内容或看法不同，在回复里向委派方说明（带上 ${e.id}），由它决定。`
-        : `${listed}\n按情况选一条路：\n- 同一件事又被提到：对 ${e.id} 用 action=update、change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。\n- 内容有补充或变化：对 ${e.id} 用 action=update，按 memory_save 说明里依次判断的三个问题选 change：refine、correct、state-change 或 replace。\n- 确实是另一件事：在这次 create 上加 force: true 重发。`
+        : `${listed}\n按情况选一条路：\n- 同一件事又被提到：对 ${e.id} 用 action=update、change=corroborate，只传 id 和 sourceMode${options.allowMessageRef === true ? '（有原话出处时加上 messageRef）' : ''}。\n- 内容有补充或变化：对 ${e.id} 用 action=update，按 memory_save 说明里依次判断的三个问题选 change：refine、correct、state-change 或 replace。\n- 确实是另一件事：在这次 create 上加 force: true 重发。`
       break
     }
     case 'rejected':
