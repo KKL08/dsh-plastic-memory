@@ -22,7 +22,7 @@
 | `governance.health.sensitivity`  | `'normal'`        | 健康警报灵敏度：`conservative` / `normal` / `proactive`              |
 | `governance.globalPromoteTarget` | `'plugin-global'` | 提权目标：`plugin-global`（插件全局域）或 `agents-md`（`${DSH_HOME:-~/.dsh}/AGENTS.md`） |
 | `retention.days`                 | `14`              | 最近删除的记忆和改前快照（撤销）保留几天，填正整数（只能在配置文件里改）。调小后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉 |
-| `history.mergeWindowMinutes`     | `60`              | 同一个对话在这么多分钟里接连改同一条记忆的状态，只留一个历史版本（只能在配置文件里改），改了下一次保存生效 |
+| `history.mergeWindowMinutes`     | `0`               | 同一个对话在这么多分钟里接连改同一条记忆的状态，只留一个历史版本（只能在配置文件里改），改了下一次保存生效。默认 `0`：只在旧正文后面接着写的状态变化不另存（旧内容还在正文里），其余每次状态变化都单独留一版 |
 | `history.cleanupOldVersions`     | `false`           | 自动清理历史版本：默认关，所有历史版本都留着；打开后，维护时清掉超过保留期（下一项 keepAllDays 的天数）的版本（被决定引用为前提的、从别的记忆并进来的照旧保留），清掉的找不回来。设置页「怎么管 › 存储」也能改。以前的 retention、thinEveryDays、keepRecent 三项已取消，配置里写着也不起作用 |
 | `history.keepAllDays`            | `14`              | 打开自动清理时，这么多天内的版本都留着（只能在配置文件里改）；版本的年龄从它结束、写下两个时间里较晚的那个算起 |
 | `brewingDreams.minIntervalDays`  | `7`               | 记忆梦境（Brewing Dreams）：距上次运行做完至少隔几天；设置页「怎么管 › 记忆梦境 › 两次运行的最短间隔」也能改（1 到 30 天） |

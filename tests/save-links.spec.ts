@@ -43,10 +43,11 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-/** isJournaled：带操作日志和写锁，写完断掉的步骤下次进写入段补做（同接线层）。 */
-function env(opts: { isJournaled?: boolean } = {}) {
+/** isJournaled：带操作日志和写锁，写完断掉的步骤下次进写入段补做（同接线层）。mergeWindowMs：状态变化的合并窗口，缺省按默认配置。 */
+function env(opts: { isJournaled?: boolean; mergeWindowMs?: number } = {}) {
   const clock = { now: T0 }
   const now = () => clock.now
+  const { mergeWindowMs } = opts
   const journal = opts.isJournaled === true ? new OpJournal({ path: join(root, '.state', 'op-journal.sqlite'), log: quietLog }) : undefined
   if (journal !== undefined) journals.push(journal)
   // 同接线层：侧表、文件表、待决账本用同一把写锁
@@ -69,6 +70,7 @@ function env(opts: { isJournaled?: boolean } = {}) {
       session: { id: sessionId, lastSeq: ++seq, turnStartSeq: seq },
       snapshots, decisions, callId: `call-${seq}`, now,
       ...(opts.delegation !== undefined ? { delegation: opts.delegation } : {}),
+      ...(mergeWindowMs !== undefined ? { mergeWindowMs } : {}),
     })
   }
   const undoDeps = { store, decisions, snapshots, ignores, now, instructions: noInstructions }
@@ -507,7 +509,7 @@ describe('新建闸附的相近记忆', () => {
 
 describe('被前提引用的版本', () => {
   it('同一会话在合并窗口里接着做状态变化：当前版本被某条决定引用为前提时也另留一版', async () => {
-    const e = env()
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const page = await create(e, { type: 'project' })
     const change = (content: string) => e.save({ action: 'update', id: page.id, change: 'state-change', name: page.name, summary: page.summary, content })
     updated(await change('第二版'))
@@ -518,7 +520,7 @@ describe('被前提引用的版本', () => {
   })
 
   it('前提引用的是更早的版本：当前版本照常并进上一次留的那版', async () => {
-    const e = env()
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const page = await create(e, { type: 'project' })
     await create(e, { type: 'decision', premises: [page.id] })
     const change = (content: string) => e.save({ action: 'update', id: page.id, change: 'state-change', name: page.name, summary: page.summary, content })
@@ -528,7 +530,7 @@ describe('被前提引用的版本', () => {
   })
 
   it('全局状态页被项目里的决定引为前提：合并窗口里接着改也另留一版', async () => {
-    const e = env()
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const page = await seedGlobal(e, { type: 'project', name: '全局状态页', content: '第一版', summary: '状态' })
     const change = async (content: string) => {
       const latest = (await e.store.get(page.id, { kind: 'global' }))!
@@ -542,7 +544,7 @@ describe('被前提引用的版本', () => {
   })
 
   it('引用它的决定已被取代、留在归档里：照样算', async () => {
-    const e = env()
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const page = await create(e, { type: 'project' })
     const change = (content: string) => e.save({ action: 'update', id: page.id, change: 'state-change', name: page.name, summary: page.summary, content })
     updated(await change('第二版'))

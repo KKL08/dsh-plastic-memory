@@ -88,7 +88,7 @@ describe('状态变化', () => {
   })
 
   it('并进上一次留的历史版本时，旧锚留在清单里', () => {
-    const after = applyChange(base(), change('state-change', { isMergedIntoLastVersion: true }))
+    const after = applyChange(base(), change('state-change', { unversioned: 'merged' }))
     expect(after.sourceTrail!.map(a => a.sessionId)).toEqual(['s1', 's0'])
     expect(after.stateSince).toBe(NOW)
   })
@@ -126,17 +126,17 @@ describe('变化记录', () => {
 
   it('并进上一版、最前一条对得上（状态变化、时刻等于写入前的状态起点）：挪到这一刻、换原因和事实时间，之前是什么留第一次的', () => {
     const before = base({ stateSince: T0, changeTrail: [{ ...head, factTime: '2026-11' }, { at: T0 - 1, kind: 'replace' }] })
-    const after = applyChange(before, change('state-change', { isMergedIntoLastVersion: true, previous: '第二次的', reason: '原因二', givenFactTime: '2026-12' }))
+    const after = applyChange(before, change('state-change', { unversioned: 'merged', previous: '第二次的', reason: '原因二', givenFactTime: '2026-12' }))
     expect(after.changeTrail).toEqual([{ ...head, at: NOW, reason: '原因二', factTime: '2026-12' }, { at: T0 - 1, kind: 'replace' }])
   })
 
   it('并进上一版、这次没给原因和事实时间：两样都留第一次的', () => {
-    const after = applyChange(base({ stateSince: T0, changeTrail: [{ ...head, factTime: '2026-11' }] }), change('state-change', { isMergedIntoLastVersion: true }))
+    const after = applyChange(base({ stateSince: T0, changeTrail: [{ ...head, factTime: '2026-11' }] }), change('state-change', { unversioned: 'merged' }))
     expect(after.changeTrail).toEqual([{ ...head, at: NOW, factTime: '2026-11' }])
   })
 
   it('并进上一版、这次传的事实时间是清除用的空字符串：事实时间留第一次的', () => {
-    const after = applyChange(base({ stateSince: T0, changeTrail: [{ ...head, factTime: '2026-11' }] }), change('state-change', { isMergedIntoLastVersion: true, givenFactTime: '' }))
+    const after = applyChange(base({ stateSince: T0, changeTrail: [{ ...head, factTime: '2026-11' }] }), change('state-change', { unversioned: 'merged', givenFactTime: '' }))
     expect(after.changeTrail).toEqual([{ ...head, at: NOW, factTime: '2026-11' }])
   })
 
@@ -146,7 +146,7 @@ describe('变化记录', () => {
     ['最前一条是替换', { stateSince: T0, changeTrail: [{ at: T0, kind: 'replace', reason: '换了' }] }],
   ])('并进上一版但%s：照常新增一条，原来的条目不改', (_label, extra) => {
     const before = base(extra)
-    const after = applyChange(before, change('state-change', { isMergedIntoLastVersion: true, reason: '原因二' }))
+    const after = applyChange(before, change('state-change', { unversioned: 'merged', reason: '原因二' }))
     expect(after.changeTrail).toEqual([{ at: NOW, kind: 'state-change', reason: '原因二' }, ...(before.changeTrail ?? [])])
   })
 

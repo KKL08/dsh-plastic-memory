@@ -51,8 +51,11 @@ export interface Change {
   at: number
   /** 这次改动的原因（一句话）：记进最近一次内容改动，状态变化留历史版本时从那里取。 */
   reason?: string
-  /** 状态变化并进了上一次留的历史版本（没有新留档）：旧锚没有历史版本可跟，留在清单里。 */
-  isMergedIntoLastVersion?: boolean
+  /**
+   * 状态变化没有新留历史版本：旧锚没有版本可跟，留在出处清单里。merged：并进了上一次留的那版（变化记录改最前那条）；
+   * appended：旧正文原样在新正文开头，这次不另存（变化记录照常新增一条）。
+   */
+  unversioned?: 'merged' | 'appended'
   /** 之前是什么：旧正文里的一段原文。只有状态变化记进变化记录。 */
   previous?: string
   /** 这次保存显式给了的事实时间：只有状态变化记进变化记录。fields.factTime 带着沿用的旧值，看不出这次给没给，所以单独传。 */
@@ -101,7 +104,7 @@ function sourceOf(anchor: SourceAnchor): NonNullable<MemoryRecord['source']> {
  * | 补证     | 不动       | 刷新                   | 加锚                     | 不动             |
  * | 细化     | 按 fields  | 来源是用户明说才刷新   | 加锚                     | 记这一次         |
  * | 纠错     | 按 fields  | 同上                   | 加锚                     | 记这一次         |
- * | 状态变化 | 按 fields  | 刷新                   | 只留这次的锚（旧锚随历史版本走） | 记这一次，状态起点改成这一刻 |
+ * | 状态变化 | 按 fields  | 刷新                   | 只留这次的锚（旧锚随历史版本走）；没有新留版本时加锚 | 记这一次，状态起点改成这一刻 |
  * | 替换     | 按 fields  | 刷新                   | 只留这次的锚（旧锚随历史版本走） | 记这一次，状态起点改成这一刻 |
  *
  * 带原话出处时，它接在这次的写入处锚后面（状态变化、替换只留这两个）。source 始终等于这次写入处锚的会话、事件范围、来源方式。
@@ -111,7 +114,7 @@ export function applyChange(current: MemoryRecord, change: Change): MemoryRecord
   const { kind, at } = change
   const stamped = stampedAnchors(change, kind)
   const isTrailed = kind === 'state-change' || kind === 'replace'
-  const isFreshTrail = kind === 'replace' || (kind === 'state-change' && change.isMergedIntoLastVersion !== true)
+  const isFreshTrail = kind === 'replace' || (kind === 'state-change' && change.unversioned === undefined)
   const provenance = stamped.length === 0
     ? {}
     : { source: sourceOf(stamped[0]!), sourceTrail: isFreshTrail ? stamped : cappedTrail([...stamped, ...anchorsOf(current)]) }
@@ -149,7 +152,7 @@ function nextChangeTrail(current: MemoryRecord, change: Change): ChangeTrailEntr
   const trail = current.changeTrail ?? []
   const reason = change.reason === undefined ? {} : { reason: trailText(change.reason) }
   const head = trail[0]
-  if (change.isMergedIntoLastVersion === true && head?.kind === 'state-change' && head.at === current.stateSince) {
+  if (change.unversioned === 'merged' && head?.kind === 'state-change' && head.at === current.stateSince) {
     const factTime = change.givenFactTime === undefined || change.givenFactTime === '' ? {} : { factTime: change.givenFactTime }
     return [{ ...head, at: change.at, ...reason, ...factTime }, ...trail.slice(1)]
   }

@@ -101,7 +101,8 @@ export interface SaveDelegation {
 
 export type PipelineResult =
   | { kind: 'saved'; record: MemoryRecord; warnings?: SaveWarning[]; similar?: SimilarMemory[] }
-  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[] }
+  /** isAppended：追加式状态变化，旧正文原样在新正文开头，没有另存历史版本。 */
+  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[]; isAppended?: true }
   /** isFromSubagent：子 agent 撞上主档，改不了也不能 force，结果文案改为让它向委派方说明分歧。 */
   | { kind: 'duplicate-suspected'; existing: SimilarMemory; isFromSubagent?: true }
   | { kind: 'rejected'; code: RejectCode; reason: string; subcode?: SaveRejectSubcode }
@@ -1009,6 +1010,7 @@ export async function runSavePipeline(
     let clean: MemoryRecord
     // 改写、替代前的快照（快照先行）：改写的目标与要替代的旧记忆同拍一份，对话卡与右侧栏的「撤销修改」按它恢复
     let snapshotId: string | undefined
+    let isAppended = false
     // 要挂的关联和前提在写入段里核对：核对和落盘之间别的写入插不进来，期间被删掉、搬走的这里就看得到
     let links: ResolvedLinks | undefined
     if (hasLinks(candidate)) {
@@ -1087,6 +1089,7 @@ export async function runSavePipeline(
         store.noteUsage(clean, { kind: 'quick-correction', key: committed.op, at: clean.lastChange!.at })
       }
       snapshotId = committed.snapshotId
+      isAppended = committed.isAppended === true
       if (!isCorroboration) {
         const before = maskSecretSurface(committed.before, { severity: 'suspected' }).content
         const after = maskSecretSurface(clean, { severity: 'suspected' }).content
@@ -1128,7 +1131,7 @@ export async function runSavePipeline(
       scopeWarnings.push({ code: 'content-long', text: contentLongText(clean.content.length) })
     }
     const baseResult = candidate.action === 'update'
-      ? { kind: 'updated' as const, record: clean }
+      ? { kind: 'updated' as const, record: clean, ...(isAppended ? { isAppended } : {}) }
       : { kind: 'saved' as const, record: clean, ...(similar.length > 0 ? { similar } : {}) }
 
     const warnings: SaveWarning[] = [

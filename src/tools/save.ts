@@ -82,6 +82,9 @@ const summaryClause = (summary: string): string => summary.replace(/[。.]$/u, '
 /** 已更新里的名称：按整条记录判密钥（跨字段的疑似密钥也算），遮掉后折成一行，对话卡按首行解析。 */
 const shownName = (record: MemoryRecord): string => maskSecretSurface(record, { severity: 'suspected' }).name.replace(/\s+/g, ' ').trim()
 
+/** 追加式状态变化没有另存历史版本时，接在回执第一行后面的说明。 */
+const APPENDED_NOTE = '旧内容都还在正文里，没有另存历史版本。'
+
 /** 带了 messageRef 却要重发的结果（疑似重复、除 messageRef 本身之外的拒绝）末尾加的一行：重发时漏了它，原话出处就丢了。 */
 const MESSAGE_REF_RESEND_NOTE = '重发时带上同一个 messageRef。'
 
@@ -104,6 +107,8 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
       text = isPendingDelegated(result.record)
         ? `已更新记忆 ${result.record.id}（${shownName(result.record)}）。仍待确认：${summaryClause(result.record.summary)}。不进主会话注入；在回复里报给委派方（id 和摘要），由它决定接受、改写或丢弃。`
         : `已更新记忆 ${result.record.id}（${shownName(result.record)}）。${futureValidityNote}${QUIET_NOTE}`
+      // 另起一行：第一行由对话卡解析，不动它
+      if (result.isAppended === true) text += `\n${APPENDED_NOTE}`
       break
     case 'duplicate-suspected': {
       const e = result.existing

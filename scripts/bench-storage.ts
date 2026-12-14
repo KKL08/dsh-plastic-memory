@@ -10,6 +10,7 @@
  *   node scripts/bench-storage.ts --tier all             同一项目的 1 千、5 千、2 万条在用记忆
  *   node scripts/bench-storage.ts --tier 5k --rounds 3    CI：1 千与 5 千同机比较
  *   node scripts/bench-storage.ts --thin-deletes --rounds 3   疏化首轮：100、300、1000 条全局记忆，每条都有一版要删
+ *   node scripts/bench-storage.ts --history-versions --rounds 7   一条记忆带 10、100、500 个历史版本时做一次状态变化、替换
  * 规模模式：选大档时自动带上 1 千参照，各档先都生成好；各项报中位数和 p95。整条更新、补证、状态变化三种写入各自按同机比值判定，
  * 新建和这三种写入每轮每档连做 5 次、几档按轮交替计时，抵消单次抖动和机器状态的漂移；
  * 任何一项超门槛退出码非 0；每一档还核对注入的索引区（主题目录和成员行）在严格、放宽两种模式下都不超过绝对上限，
@@ -27,6 +28,10 @@
  *   - 疏化历史版本（规模模式）：打开清理、缺省保留期下对当前项目 + global 疏化一遍；生成的版本都在保留期内，测的是没有要删时的常态，只报告不判定。
  *   - 疏化首轮（--thin-deletes）：每轮新建一棵根，N 条全局记忆各三版、都在保留期之外（打开清理、缺省保留期下三版都删），
  *     计第一次疏化（N 条都要删）和紧接着的第二次（没有要删的）；时钟固定。只报告不判定。
+ *   - 带历史版本的写入（--history-versions）：每档一棵根（200 条无关记忆，带派生索引和操作日志），每轮新建一条记忆、铺好 N 个历史版本，
+ *     默认配置下经保存管线做一次整段改写的状态变化和一次替换，计耗时和这次写入解析了几个版本文件（生成的记忆没有状态起点，要读最新的一版补起点）。
+ *     解析数各档不同时退出码非 0；500 版对 10 版的耗时比值只报告，2 倍是初定的参照线。
+ *     另量一份存档样本：带三条变化记录（之前是什么、原因都写满上限）的记忆做一次状态变化，报这次历史版本文件的字节数。
  *   - memory_search / memory_save / update / memory_health：对应执行器；不接 llm / sessionQuery，health 只有规则层。
  *     执行器按范围读：search 与快照读当前项目 + global，health 单层读该层（含 .archive/）+ global，全库体检读全部目录。
  *   - 检索指标（表后单列）：两条查询 × 两个分词档（bigram 档关掉 jieba 加载器得到；jieba 档要装了可选依赖），各报
@@ -36,7 +41,7 @@
  *     jieba 首次加载在所有计时之前单独测一次，不进任何中位数。堆采样要 gc：没带 --expose-gc 时运行时打开该开关。
  * 页缓存是热的：测的是同一进程内反复操作的稳态，不含冷盘 I/O。
  */
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir, cpus, platform, arch } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -48,7 +53,7 @@ import { FileTable } from '../src/storage/file-table.ts'
 import { ParseCache } from '../src/storage/parse-cache.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
-import { ARCHIVE_DIR, GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
+import { ARCHIVE_DIR, GLOBAL_DIR, HISTORY_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
 import { resolveDuplicates, type MemoryLogger, type ScopeReadResult } from '../src/storage/table.ts'
 import { CONFIDENCE_BY_SOURCE, type MemoryRecord } from '../src/record-schema.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -74,7 +79,9 @@ import { createRootLock } from '../src/storage/root-lock.ts'
 import { FileVersionHistory, newVersionId } from '../src/storage/history.ts'
 import { computeDigest } from '../src/storage/frontmatter.ts'
 import { DERIVED_INDEX_FILE, OP_JOURNAL_FILE } from '../src/storage/paths.ts'
-import { historySteps } from '../src/commit-change.ts'
+import { commitChange, historySteps } from '../src/commit-change.ts'
+import { runSavePipeline } from '../src/pipeline.ts'
+import { CHANGE_TRAIL_CAP, CHANGE_TRAIL_TEXT_LIMIT } from '../src/change.ts'
 import { thinHistory } from '../src/history-thinning.ts'
 import { HISTORY_RETENTION_DEFAULTS, resolveHistoryRetention } from '../src/retention.ts'
 import { ledgerSteps } from '../src/governance/op-steps.ts'
@@ -94,6 +101,7 @@ const { values: opts } = parseArgs({
     'per-project': { type: 'string', default: '1000' },
     rounds: { type: 'string', default: '10' },
     'thin-deletes': { type: 'boolean', default: false },
+    'history-versions': { type: 'boolean', default: false },
   },
 })
 function positiveInt(name: string, raw: string): number {
@@ -417,10 +425,12 @@ async function runScale(selected: string): Promise<void> {
     for (const [i, change] of (['refine', 'corroborate', 'state-change'] as const).entries()) {
       await measure(worlds, WRITE_LABELS[i + 1], WRITE_OPS_PER_ROUND, async ({ records, count, exec, deps }, seq) => {
         const target = records[(seq + 1) % Math.floor(count * HISTORY_SHARE)]
+        // 状态变化整段改写：在原文后面追加的状态变化不另存历史版本，量不到留档
+        const content = change === 'state-change' ? `第 ${seq + 2} 次变化：${target.content}` : `${target.content} ${change} 第 ${seq + 2} 次变化`
         const r = await executeSave(change === 'corroborate'
           ? { action: 'update', id: target.id, change, sourceMode: 'user-explicit' }
           : { action: 'update', id: target.id, change, name: target.name, type: target.type, scope: 'workspace',
-              content: `${target.content} ${change} 第 ${seq + 2} 次变化`, summary: target.summary, sourceMode: 'user-explicit' }, exec, deps)
+              content, summary: target.summary, sourceMode: 'user-explicit' }, exec, deps)
         if (r.kind !== 'updated') throw new Error(`未更新：${r.kind}`)
       })
     }
@@ -546,8 +556,128 @@ async function runThinDeletes(): Promise<void> {
   for (const row of rows) console.log(`| ${row.count} | ${row.first.toFixed(2)} | ${row.again.toFixed(2)} |`)
 }
 
+/**
+ * 带历史版本的写入：一条记忆已有 N 个历史版本时，默认配置下一次状态变化、替换要解析几个版本文件、耗时多少。
+ * 写入不该随版本数变慢：留档只列目录取版本 id，补做查重只读计划写入的那一版。
+ */
+async function runHistoryVersions(): Promise<void> {
+  const sizes = [10, 100, 500]
+  const changes = ['state-change', 'replace'] as const
+  let parsed = 0
+  const read = FileVersionHistory.prototype.read
+  // 按 id 读到不存在的文件不算解析（补做查重读计划写入的那一版，正常写入时它还没写下）
+  FileVersionHistory.prototype.read = async function (...args) {
+    const result = await read.apply(this, args)
+    if (result.kind !== 'missing') parsed++
+    return result
+  }
+  const workspacePath = '/bench/history-versions'
+  const rows: Array<{ size: number; change: string; ms: number; parsed: number }> = []
+  try {
+    for (const size of sizes) {
+      const temp = await mkdtemp(join(tmpdir(), 'plastic-history-'))
+      const index = new DerivedIndex({ path: join(temp, DERIVED_INDEX_FILE), log: quietLog })
+      const journal = new OpJournal({ path: join(temp, OP_JOURNAL_FILE), log: quietLog })
+      try {
+        const root = join(temp, 'memories')
+        const dir = join(root, workspaceDirName(workspacePath))
+        const now = Date.now()
+        await writeDir(dir, Array.from({ length: GLOBAL_COUNT }, (_, i) =>
+          ({ ...makeRecord(`mem_hv_other_${i}`, `hv-other-${i}`, { scope: 'workspace', workspacePath }, now), status: 'active' as const, deletedAt: undefined })))
+        await writeFile(join(dir, WORKSPACE_MARKER), `${workspacePath}\n`, 'utf8')
+        const lock = createRootLock({ root, log: quietLog })
+        const sidecar = newSidecar(root, lock)
+        const store = new MemoryStore(new FileTable({ root, lock, index, journal, stats: sidecar.recallStats, log: quietLog }), quietLog, sidecar.recallStats)
+        const decisions = new PendingDecisionsStore(sidecar.pending, lock)
+        const snapshots = new SnapshotStore(sidecar.snapshots)
+        store.registerSteps(ledgerSteps(decisions, quietLog))
+        store.registerSteps(historySteps(store, snapshots, quietLog))
+        const history = new FileVersionHistory()
+        let seq = 0
+        /** 新建一条记忆、铺好 size 个历史版本，再经保存管线整段改写一次；返回耗时和解析数。 */
+        const once = async (change: (typeof changes)[number], round: number) => {
+          const id = `mem_hv_${change}_${round + 1}`
+          const created = { ...makeRecord(id, `hv-${change}-${round + 1}`, { scope: 'workspace', workspacePath }, now), status: 'active' as const, deletedAt: undefined }
+          await store.create(created)
+          const found = (await store.locate(id, { kind: 'workspace', workspacePath }))!
+          const layer = { dir: found.dir, loc: { scope: 'workspace' as const, workspacePath } }
+          for (let v = 0; v < size; v++) {
+            const endedAt = created.createdAt - (size - v) * DAY
+            await history.write(layer, { versionId: newVersionId(endedAt, []), record: { ...created, content: `${created.content} 旧状态 ${v}` }, extras: {},
+              startedAt: endedAt - DAY, endedAt, kind: 'state-change', sessionId: 'old-session', writes: [{ op: `seed-${v}`, at: endedAt, reason: `第 ${v} 次变化` }] })
+          }
+          parsed = 0
+          seq++
+          const t0 = performance.now()
+          const r = await runSavePipeline({ action: 'update', id, change, changeReason: '换了部署方式', type: created.type, scope: 'workspace', name: created.name,
+            summary: created.summary, content: `部署改用 Kubernetes，第 ${round + 2} 次`, sourceMode: 'user-explicit', tags: created.tags },
+          { store, registry, workspacePath, session: { id: `hv-session-${seq}`, lastSeq: seq, turnStartSeq: seq }, snapshots, decisions, callId: `hv-${seq}`, now: () => Date.now() })
+          const ms = performance.now() - t0
+          if (r.kind !== 'updated') throw new Error(`未更新：${JSON.stringify(r)}`)
+          if ((await history.versionIds(layer, id)).length !== size + 1) throw new Error(`${size} 版的 ${change} 没有新留一版`)
+          return { ms, parsed }
+        }
+        for (const change of changes) {
+          await once(change, -1)
+          const samples = []
+          for (let r = 0; r < rounds; r++) samples.push(await once(change, r))
+          rows.push({ size, change, ms: median(samples.map(s => s.ms)), parsed: median(samples.map(s => s.parsed)) })
+        }
+      } finally {
+        index.close()
+        journal.close()
+        await rm(temp, { recursive: true, force: true })
+      }
+    }
+  } finally {
+    FileVersionHistory.prototype.read = read
+  }
+  console.log(`带历史版本的写入（默认配置，保存管线）：每档 ${rounds} 轮取中位数，预热 1 次不计`)
+  console.log('| 历史版本数 | 写入 | 解析的版本文件数 | 中位数 ms |')
+  console.log('| ---: | --- | ---: | ---: |')
+  for (const row of rows) console.log(`| ${row.size} | ${row.change} | ${row.parsed} | ${row.ms.toFixed(2)} |`)
+  for (const change of changes) {
+    const of = (size: number) => rows.find(r => r.size === size && r.change === change)!
+    const isFlat = sizes.every(size => of(size).parsed === of(sizes[0]).parsed)
+    console.log(`${isFlat ? 'PASS' : 'FAIL'}：${change} 解析的版本文件数各档相同（${sizes.map(size => of(size).parsed).join('、')}）`)
+    if (!isFlat) process.exitCode = 1
+    console.log(`仅报告：${change} 500 版 / 10 版耗时 = ${(of(500).ms / of(10).ms).toFixed(3)}，参照线 2`)
+  }
+  await archiveSample()
+}
+
+/** 存档样本：变化记录满 CHANGE_TRAIL_CAP 条、之前是什么和原因都写到上限的记忆，再做一次状态变化，量这次历史版本文件的字节数。 */
+async function archiveSample(): Promise<void> {
+  const temp = await mkdtemp(join(tmpdir(), 'plastic-archive-'))
+  try {
+    const root = join(temp, 'memories')
+    const sidecar = newSidecar(root)
+    const store = new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log: quietLog }), quietLog, sidecar.recallStats)
+    const deps = { store, snapshots: new SnapshotStore(sidecar.snapshots), log: quietLog }
+    const now = Date.now()
+    const base = { ...makeRecord('mem_archive_sample', 'archive-sample', { scope: 'global' }, now), status: 'active' as const, deletedAt: undefined }
+    await store.create(base)
+    const full = (char: string) => char.repeat(CHANGE_TRAIL_TEXT_LIMIT)
+    for (let n = 0; n <= CHANGE_TRAIL_CAP; n++) {
+      const target = (await store.get(base.id, { kind: 'global' }))!
+      const r = await commitChange({ target, kind: 'state-change', fields: { content: `第 ${n + 2} 版：${base.content}` }, by: 'main',
+        previous: full('旧'), reason: full('因'), at: now + (n + 1) * 1000 }, deps)
+      if (r.kind !== 'written' || r.version === undefined) throw new Error(`存档样本第 ${n + 1} 次没有留档`)
+    }
+    const historyDir = join(root, GLOBAL_DIR, HISTORY_DIR, base.id)
+    const last = (await readdir(historyDir)).sort().at(-1)!
+    const { size } = await stat(join(historyDir, last))
+    const trail = (await store.get(base.id, { kind: 'global' }))!.changeTrail!
+    console.log(`存档样本：变化记录 ${trail.length} 条（之前是什么、原因各 ${CHANGE_TRAIL_TEXT_LIMIT} 字）的记忆做一次状态变化，这次的历史版本文件 ${size} 字节`)
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+}
+
 if (opts['thin-deletes']) {
   await runThinDeletes()
+} else if (opts['history-versions']) {
+  await runHistoryVersions()
 } else if (tier !== undefined) {
   await runScale(tier)
 } else {

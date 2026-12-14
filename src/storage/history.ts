@@ -114,10 +114,15 @@ export type VersionRead =
   | { kind: 'missing' }
   | { kind: 'unreadable' }
 
-/** 一条记忆的历史版本。写都在调用方的写入段里做，这里不加锁；读（list、read、countVersions）在写入段外也能调。 */
+/** 一条记忆的历史版本。写都在调用方的写入段里做，这里不加锁；读（list、versionIds、read、countVersions）在写入段外也能调。 */
 export interface VersionHistory {
   /** 按结束时间从早到晚。读不出的版本文件跳过，isComplete 记下读没读全。 */
   list(layer: HistoryLayer, memoryId: string): Promise<VersionListing>
+  /**
+   * 这一层里这条记忆的版本 id：只列目录、取文件名合 VERSION_FILE_RE 的，不读不解析（读不出的版本文件也在里面）。
+   * 按 id 排序就是按结束时间排序（id 由结束时刻生成，同一毫秒的带序号排在后面）。目录不存在为空；列不出（不存在以外的错误）照常抛出。
+   */
+  versionIds(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<string[]>
   /** 读这一层里这条记忆的某一版（只看这一层的这个目录，不找并进来的）。versionId 由调用方先按 VERSION_ID_PATTERN 校验过。 */
   read(layer: HistoryLayer, memoryId: string, versionId: string): Promise<VersionRead>
   /**
@@ -307,6 +312,11 @@ export class FileVersionHistory implements VersionHistory {
     if (version === undefined) return { kind: 'unreadable' }
     // 原样搬来的版本可能没写来源，按记录 id 补认。
     return { kind: 'found', version: version.mergedFrom !== undefined || version.record.id === memoryId ? version : { ...version, mergedFrom: version.record.id } }
+  }
+
+  async versionIds(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<string[]> {
+    const names = await readdir(this.dirOf(layer, memoryId)).catch(ignoreMissing) ?? []
+    return names.flatMap(name => VERSION_FILE_RE.exec(name)?.[1] ?? []).sort()
   }
 
   async countVersions(dir: string, memoryId: string): Promise<number | undefined> {

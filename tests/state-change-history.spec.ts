@@ -16,6 +16,7 @@ import { globalConfirmCode, runSavePipeline, type PipelineResult } from '../src/
 import { renderSaveResult } from '../src/tools/save.ts'
 import { executeUndo } from '../src/tools/undo.ts'
 import { executeSnapshotTool } from '../src/tools/snapshot.ts'
+import { executeSource } from '../src/tools/source.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { scopeAt } from '../src/scope.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -23,6 +24,7 @@ import { candidate, record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { indexText, indexedIds } from './helpers/topic-index.ts'
+import { sessionLog, sourceHost, user } from './helpers/source-host.ts'
 
 // 更新记忆时声明改动性质，以及状态变化留历史版本：经真实的保存管线，落在真实文件表和 .state 侧表上。
 
@@ -278,8 +280,28 @@ describe('状态变化', () => {
     expect((await versionsOf(e, made.id))[0]!.record.sourceTrail).toEqual(trail)
   })
 
-  it('同一会话在合并窗口里接着改：只留一次档，后一次的原因追加上去；过了窗口另留一版', async () => {
+  it('默认配置（合并窗口 0）：同一会话一分钟内连做两次整段改写，留两个历史版本', async () => {
     const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '部署改用 Kubernetes', changeReason: '原因一' }))
+    updated(await update(e, made.id, { change: 'state-change', content: '部署改用 Nomad', changeReason: '原因二' }, { advanceMs: 30_000 }))
+    expect((await versionsOf(e, made.id)).map(v => [v.record.content, versionReason(v)])).toEqual([['部署用 Docker Compose', '原因一'], ['部署改用 Kubernetes', '原因二']])
+  })
+
+  it('同一毫秒连做两次状态变化（时钟不动）：两个历史版本都在，第二个的 id 带避让后缀，第一版的旧正文没被盖掉', async () => {
+    const e = env()
+    const made = await create(e)
+    updated(await update(e, made.id, { change: 'state-change', content: '部署改用 Kubernetes' }))
+    updated(await update(e, made.id, { change: 'state-change', content: '部署改用 Nomad' }, { advanceMs: 0 }))
+    const versions = await versionsOf(e, made.id)
+    expect(versions.map(v => [v.versionId, v.record.content])).toEqual([
+      [expect.stringMatching(/^\d{8}T\d{9}Z$/), '部署用 Docker Compose'],
+      [`${versions[0]!.versionId}-02`, '部署改用 Kubernetes'],
+    ])
+  })
+
+  it('合并窗口配成 60 分钟，同一会话在窗口里接着改：只留一次档，后一次的原因追加上去；过了窗口另留一版', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const made = await create(e)
     updated(await update(e, made.id, { change: 'state-change', content: '第二版', changeReason: '原因一' }))
     const firstAt = e.clock.now
@@ -295,7 +317,7 @@ describe('状态变化', () => {
   })
 
   it('合并窗口里连做两次之后，下一版的起点是第二次变化的时刻', async () => {
-    const e = env()
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const made = await create(e)
     updated(await update(e, made.id, { change: 'state-change', content: '第二版' }))
     updated(await update(e, made.id, { change: 'state-change', content: '第三版' }))
@@ -309,8 +331,8 @@ describe('状态变化', () => {
     ])
   })
 
-  it('别的会话来改一律留档', async () => {
-    const e = env()
+  it('合并窗口里别的会话来改一律留档', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const made = await create(e)
     updated(await update(e, made.id, { change: 'state-change', content: '第二版' }))
     updated(await update(e, made.id, { change: 'state-change', content: '第三版' }, { session: 'sess-2' }))
@@ -318,7 +340,7 @@ describe('状态变化', () => {
   })
 
   it('窗口里中间被别的会话改过正文：不并，中间那一版另留一档', async () => {
-    const e = env()
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const made = await create(e)
     updated(await update(e, made.id, { change: 'state-change', content: '第二版' }))
     updated(await update(e, made.id, { change: 'correct', content: '第二版（纠正过）' }, { session: 'sess-2' }))
@@ -400,7 +422,7 @@ describe('撤销状态变化', () => {
   })
 
   it('撤销并进去的那一次：版本留着，只撤回它追加的原因', async () => {
-    const e = env()
+    const e = env({ mergeWindowMs: 60 * MINUTE })
     const made = await create(e)
     updated(await update(e, made.id, { change: 'state-change', content: '第二版', changeReason: '原因一' }))
     updated(await update(e, made.id, { change: 'state-change', content: '第三版', changeReason: '原因二' }))
@@ -593,5 +615,153 @@ describe('撤销后变化记录一起回去', () => {
     expect(back.content).toBe('第二版')
     expect(back.changeTrail).toEqual(mid.changeTrail)
     expect(back.stateSince).toBe(e.clock.now)
+  })
+})
+
+describe('追加式状态变化（旧正文原样在新正文开头）', () => {
+  const OLD = '在 A 公司做后端。'
+  const APPENDED = '在 A 公司做后端。2025 年 3 月已离职。'
+  const NOTE = '旧内容都还在正文里，没有另存历史版本。'
+  const job = (e: Env, content = OLD) => create(e, { name: '工作', summary: '在哪工作', content })
+  const change = (e: Env, id: string, content: string, partial: object = {}, opts?: Parameters<Env['save']>[1]) =>
+    update(e, id, { name: '工作', summary: '在哪工作', change: 'state-change', content, ...partial }, opts)
+
+  it('后面加一句：不另存历史版本，状态起点、变化记录、最近一次内容改动照写', async () => {
+    const e = env()
+    const made = await job(e)
+    updated(await change(e, made.id, APPENDED, { changeReason: '离职了' }))
+    expect(await versionsOf(e, made.id)).toEqual([])
+    const now = await current(e, made.id)
+    expect(now).toMatchObject({ content: APPENDED, stateSince: e.clock.now, lastChange: { kind: 'state-change', at: e.clock.now, reason: '离职了' } })
+    expect(now.changeTrail).toEqual([{ at: e.clock.now, kind: 'state-change', reason: '离职了' }])
+  })
+
+  it('已有变化记录时后面加一句：变化记录新增一条，不并进上一条', async () => {
+    const e = env()
+    const made = await job(e)
+    updated(await change(e, made.id, '在 B 公司做后端。', { changeReason: '跳槽' }))
+    const rewrittenAt = e.clock.now
+    updated(await change(e, made.id, '在 B 公司做后端。2025 年 3 月已离职。', { changeReason: '离职' }))
+    expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual([OLD])
+    expect((await current(e, made.id)).changeTrail).toEqual([
+      { at: e.clock.now, kind: 'state-change', reason: '离职' },
+      { at: rewrittenAt, kind: 'state-change', reason: '跳槽' },
+    ])
+  })
+
+  it('后面加一句：旧锚和这次的锚都留在出处清单里，memory_source 列得出两个', async () => {
+    const e = env()
+    const made = await job(e)
+    updated(await change(e, made.id, APPENDED))
+    expect((await current(e, made.id)).sourceTrail!.map(a => a.change)).toEqual(['state-change', 'create'])
+    const host = sourceHost({ 'sess-1': sessionLog([user(1, '我在 A 公司做后端'), user(2, '我三月离职了')]) })
+    const source = await executeSource({ memoryId: made.id }, { workspacePath: WS, session: { id: 'sess-1' } }, { store: e.store, host })
+    expect(source.kind === 'ok' && source.anchors.map(a => [a.change, a.isFromHistory])).toEqual([['state-change', false], ['create', false]])
+  })
+
+  it('后面加一句：回执第一行不变，第二行说明没有另存', async () => {
+    const e = env()
+    const made = await job(e)
+    const lines = renderSaveResult(updated(await change(e, made.id, APPENDED))).split('\n')
+    expect(lines[0]).toMatch(new RegExp(`^已更新记忆 ${made.id}（工作）。`))
+    expect(lines[1]).toBe(NOTE)
+  })
+
+  it('后面加一句之后按回执撤销：正文、状态起点、变化记录、最近一次内容改动都回到改前', async () => {
+    const e = env()
+    const made = await job(e)
+    updated(await change(e, made.id, APPENDED, { changeReason: '离职了' }))
+    const [entry] = await rewriteEntries(e)
+    expect((await e.undo(entry!.id)).kind).toBe('undone')
+    const back = await current(e, made.id)
+    expect(back).toMatchObject({ content: OLD, stateSince: made.stateSince })
+    expect(back.changeTrail).toBeUndefined()
+    expect(back.lastChange).toBeUndefined()
+  })
+
+  it.each([
+    ['中文句号后直接接一句', OLD, APPENDED],
+    ['句号后换行接一段', OLD, `${OLD}\n2025 年 3 月已离职。`],
+    ['Markdown 列表换行加一项', '- 用 Postgres\n- 用 Redis', '- 用 Postgres\n- 用 Redis\n- 用 Kafka'],
+    ['英文句号加空格接一句', 'Works at Acme.', 'Works at Acme. Left in 2025.'],
+  ])('算追加、不另存：%s', async (_label, before, after) => {
+    const e = env()
+    const made = await job(e, before)
+    const r = updated(await change(e, made.id, after))
+    expect(await versionsOf(e, made.id)).toEqual([])
+    expect(renderSaveResult(r).split('\n')[1]).toBe(NOTE)
+  })
+
+  it('说明行排在警告行前面，不带警示符号', async () => {
+    const e = env()
+    const made = await job(e)
+    const r = updated(await change(e, made.id, `${APPENDED}连接串 password=${'x'.repeat(4)}Zq9${'k'.repeat(12)}`, { allowSecret: true }))
+    expect(r.warnings?.length).toBeGreaterThan(0)
+    const lines = renderSaveResult(r).split('\n')
+    expect(lines[1]).toBe(NOTE)
+    expect(lines[2]).toMatch(/^⚠️ /)
+  })
+
+  it.each([
+    ['改了一个字', OLD, '在 A 公司做前端。2025 年 3 月已离职。'],
+    ['中间插一句把原文断开', '在 A 公司做后端。负责支付。', '在 A 公司做后端。2025 年 3 月已离职。负责支付。'],
+    ['句首加「已不」', OLD, '已不在 A 公司做后端。'],
+    ['改前正文没有结尾标点、后面直接接了字', '在 A 公司做后端', '在 A 公司做后端的工作已经结束'],
+    ['数字后面接小数点续写', '版本 3', '版本 3.5'],
+    ['数字后面接千分位续写', '1', '1,000'],
+    ['英文旧正文没有句号、空格接着写', 'Uses Docker', 'Uses Docker Compose'],
+    ['旧正文以闭括号收尾、后面接着写', '负责（后端）', '负责（后端）以外的部分'],
+    ['标识符后面接符号续写', 'C', 'C#'],
+  ])('照常另存一版：%s', async (_label, before, after) => {
+    const e = env()
+    const made = await job(e, before)
+    const r = updated(await change(e, made.id, after))
+    expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual([before])
+    expect((await current(e, made.id)).sourceTrail!.map(a => a.change)).toEqual(['state-change'])
+    expect(renderSaveResult(r)).not.toContain(NOTE)
+  })
+
+  it('照常另存一版：正文没变、只改了表头', async () => {
+    const e = env()
+    const made = await job(e)
+    const r = updated(await change(e, made.id, OLD, { summary: '以前在哪工作' }))
+    expect((await versionsOf(e, made.id)).map(v => [v.record.content, v.record.summary])).toEqual([[OLD, '在哪工作']])
+    expect(renderSaveResult(r)).not.toContain(NOTE)
+  })
+
+  it('照常另存一版：当前这一版被某条决定引为前提', async () => {
+    const e = env()
+    const made = await job(e)
+    await create(e, { type: 'project', name: '招聘安排', summary: '招人', content: '按他在 A 公司的经验安排', premises: [made.id] })
+    const r = updated(await change(e, made.id, APPENDED))
+    expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual([OLD])
+    expect(renderSaveResult(r)).not.toContain(NOTE)
+  })
+
+  it('replace 的改后正文包含改前正文：照常另存，版本种类是 replaced', async () => {
+    const e = env()
+    const made = await job(e)
+    const r = updated(await change(e, made.id, APPENDED, { change: 'replace' }))
+    expect((await versionsOf(e, made.id)).map(v => [v.kind, v.record.content])).toEqual([['replaced', OLD]])
+    expect(renderSaveResult(r)).not.toContain(NOTE)
+  })
+
+  it('先追加一次（不存）、再整段改写一次（存）：只有一个历史版本，正文是带追加句的旧文，起点是追加那次的时间', async () => {
+    const e = env()
+    const made = await job(e)
+    updated(await change(e, made.id, APPENDED))
+    const appendedAt = e.clock.now
+    updated(await change(e, made.id, '在 B 公司做前端。'))
+    expect((await versionsOf(e, made.id)).map(v => [v.record.content, v.startedAt, v.endedAt])).toEqual([[APPENDED, appendedAt, e.clock.now]])
+  })
+
+  it('合并窗口配成 60 分钟：追加这次不存也不并，下一次整段改写另留一版', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
+    const made = await job(e)
+    updated(await change(e, made.id, '在 B 公司做后端。', { changeReason: '跳槽' }))
+    updated(await change(e, made.id, '在 B 公司做后端。2025 年 3 月已离职。', { changeReason: '离职' }))
+    expect((await versionsOf(e, made.id)).map(v => [v.record.content, versionReason(v)])).toEqual([[OLD, '跳槽']])
+    updated(await change(e, made.id, '在 C 公司做前端。'))
+    expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual([OLD, '在 B 公司做后端。2025 年 3 月已离职。'])
   })
 })

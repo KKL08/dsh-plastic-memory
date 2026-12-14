@@ -45,7 +45,7 @@ export const DEFAULT_SECTION = {
   governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200000 }, relatedRecheck: false },
   search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
   retention: { days: 14 },
-  history: { mergeWindowMinutes: 60, cleanupOldVersions: false, keepAllDays: 14 },
+  history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
   brewingDreams: {
     minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2000000, maxChangeRatio: 0.2,
     tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5,
