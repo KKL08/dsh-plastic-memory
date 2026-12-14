@@ -13,6 +13,7 @@ import { createForgetTool } from '../src/tools/forget-tool.ts'
 import { createSnapshotTool } from '../src/tools/snapshot-tool.ts'
 import { createSourceTool } from '../src/tools/source-tool.ts'
 import { AgentToolLoads, createLoadToolsTool } from '../src/tools/load-tools-tool.ts'
+import { createPromoteTool } from '../src/tools/promote-tool.ts'
 import { gateSubagentWrites } from '../src/tools/subagent-gate.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -433,5 +434,26 @@ describe('memory_load_tools 说明的关键事实', () => {
   it('说明以调用时机收尾，重复调用的情形交给回执说明', () => {
     expect(entry.description).not.toContain('重复调用')
     expect(entry.description).toMatch(/时调用。$/)
+  })
+})
+
+describe('memory_promote 说明的关键事实', () => {
+  it('用户点名的直接提升，提升建议里的候选先让用户勾选', () => {
+    const d = createPromoteTool({} as never).description
+    expect(d).toContain('用户点名要提升的记忆直接提升')
+    expect(d).toContain('提升建议里的候选，调用前先用 ask_user_question 让用户勾选')
+    expect(d).not.toContain('必须先用 ask_user_question 让用户勾选确认要提升哪些')
+  })
+  const promote = createPromoteTool({} as never)
+  const params = (promote.parameters as unknown as { properties: Record<string, Param> }).properties
+
+  it('能提升任意项目记忆，ids 可以是提升建议里的，也可以是用户点名的', () => {
+    expect(promote.description.split('。')[0]).not.toContain('候选')
+    expect(lineContaining(promote.description.replaceAll('。', '\n'), 'ids 取')).toContain('用户点名的记忆')
+  })
+
+  it('target 不写死默认值：不传时按用户设置，出厂是 global', () => {
+    for (const word of ['不传时按用户设置', '出厂是 global']) expect(params.target!.description, word).toContain(word)
+    expect(params.target!.description).not.toContain('默认')
   })
 })
