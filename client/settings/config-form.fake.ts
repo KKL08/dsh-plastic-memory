@@ -41,7 +41,7 @@ export const DEFAULT_SECTION = {
     coding: { label: '编码', types: ['profile', 'preference', 'knowledge', 'project', 'reference', 'procedure'] },
     office: { label: '办公', types: ['profile', 'preference', 'knowledge', 'project', 'reference', 'decision'] },
   },
-  removedPresetTypes: [], builtinDecayDays: {},
+  removedPresetTypes: [], builtinDecayDays: {}, builtinTypeOverrides: {},
   governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200000 }, relatedRecheck: false, toolLoading: 'on-demand' },
   search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
   retention: { days: 14 },

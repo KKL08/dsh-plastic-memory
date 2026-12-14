@@ -20,7 +20,15 @@ export interface TypeRegistryConfig {
   removedPresetTypes?: readonly string[]
   /** 通用五类改过的确认周期（天），按类型名；没写的按出厂周期。预设和自建类型的周期在各自定义里。 */
   builtinDecayDays?: Readonly<Record<string, number>>
+  /** 通用五类改过的字段，按类型名；只认 BUILTIN_OVERRIDE_FIELDS 五项，没写的字段按出厂。确认周期在 builtinDecayDays。 */
+  builtinTypeOverrides?: Readonly<Record<string, BuiltinTypeOverride>>
 }
+
+/** 通用类型能改的字段：中文名、英文名锁定，确认周期另存在 builtinDecayDays。 */
+const BUILTIN_OVERRIDE_FIELDS = ['description', 'whenToSave', 'howToUse', 'recall', 'governancePriority'] as const
+
+/** 一类通用类型改过的字段；没写的按出厂，写了空串也按用户写的。 */
+export type BuiltinTypeOverride = Partial<Pick<MemoryTypeDefinition, typeof BUILTIN_OVERRIDE_FIELDS[number]>>
 
 export const BUILTIN_TYPES: readonly MemoryTypeDefinition[] = [
   {
@@ -167,6 +175,20 @@ function withDecayDays(periods: Readonly<Record<string, number>>, warnings: stri
   })
 }
 
+/**
+ * 通用五类套上用户改过的字段：只取 BUILTIN_OVERRIDE_FIELDS 五项、按键在不在取值（空串也算改过）。
+ * 宿主解析配置不严格，一项里手写的 label、decayDays 等会留在解析结果里，所以不整项展开合并。不是通用类型的名字忽略并警告。
+ */
+function withOverrides(types: readonly MemoryTypeDefinition[], overrides: Readonly<Record<string, BuiltinTypeOverride>>, warnings: string[]): MemoryTypeDefinition[] {
+  const unknown = Object.keys(overrides).filter(name => !BUILTIN_NAMES.includes(name))
+  if (unknown.length > 0) warnings.push(`builtinTypeOverrides 里的 ${unknown.join('、')} 不是通用类型，已忽略`)
+  return types.map((t) => {
+    const override = Object.hasOwn(overrides, t.name) ? overrides[t.name]! : {}
+    const picked = Object.fromEntries(BUILTIN_OVERRIDE_FIELDS.filter(field => Object.hasOwn(override, field)).map(field => [field, override[field]]))
+    return Object.keys(picked).length > 0 ? { ...t, ...picked } : t
+  })
+}
+
 export function buildTypeRegistry(config: TypeRegistryConfig): BuiltTypeRegistry {
   const customTypes = Object.entries(config.customTypes).map(([name, def]) => ({ name, ...def }))
   assertNoBuiltinCollision(customTypes, '自定义')
@@ -176,7 +198,7 @@ export function buildTypeRegistry(config: TypeRegistryConfig): BuiltTypeRegistry
   const unknown = removedNames.filter(name => !PRESET_TYPES.some(t => t.name === name))
   if (unknown.length > 0) warnings.push(`removedPresetTypes 里的 ${unknown.join('、')} 不是预设类型，已忽略`)
   const removed = PRESET_TYPES.filter(t => removedNames.includes(t.name))
-  const builtins = withDecayDays(config.builtinDecayDays ?? {}, warnings)
+  const builtins = withOverrides(withDecayDays(config.builtinDecayDays ?? {}, warnings), config.builtinTypeOverrides ?? {}, warnings)
 
   // 类型池：内置 → 预设 → 自建（自建与预设同名 = 改过的预设，与退役同名 = 新类型）。删掉的预设只供读取，同名自建不生效
   const pool = new Map<string, MemoryTypeDefinition>()

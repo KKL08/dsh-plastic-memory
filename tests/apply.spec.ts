@@ -2322,6 +2322,26 @@ describe('配置热生效（loader/volatile-update）', () => {
     expect(t.tool('memory_search').parameters.properties.types!.description).not.toContain('procedure')
   })
 
+  it('改通用类型的说明和召回档位：类型表重建，memory_save 说明换成用户写的，memory_search 类型清单跟着档位变', async () => {
+    const t = await setup()
+    const saveDef = t.tool('memory_save')
+    const searchDef = t.tool('memory_search')
+    expect(searchDef.parameters.properties.types!.description).toContain('project（项目信息）')
+
+    expect(await t.update({ builtinTypeOverrides: { project: { description: '我手上各件事的进度', recall: 'core' } } })).toEqual([['builtinTypeOverrides']])
+    const resaved = t.tool('memory_save')
+    expect(resaved).not.toBe(saveDef)
+    expect(resaved.description).toContain('- project（项目信息）：我手上各件事的进度')
+    expect(t.tool('memory_search').parameters.properties.types!.description).toContain('project（项目信息，通常已在开头带入）')
+    // 召回改成全文：下一次组装就以完整正文带入
+    await t.putGlobal({ id: 'mem_proj', type: 'project', name: '答辩提前', content: '答辩提前到 12 月 10 日', summary: '答辩提前' })
+    expect(await t.assembleOnce()).toContain('【记忆·项目信息】答辩提前到 12 月 10 日')
+
+    await t.update({ builtinTypeOverrides: {} })
+    expect(t.tool('memory_save').description).not.toContain('我手上各件事的进度')
+    expect(t.tool('memory_search').parameters.properties.types!.description).toContain('project（项目信息）')
+  })
+
   it('类型表重建失败（自定义类型与内置重名）：memory_save 与 memory_search 都保持原样', async () => {
     const t = await setup()
     const saveDef = t.tool('memory_save')
