@@ -37,6 +37,7 @@ import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts
 import { SOURCE_TIME, assistant, event, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { sqliteProbe } from './helpers/sqlite-probe.ts'
 import { breakModelSelection } from './helpers/model-selection-file.ts'
@@ -813,6 +814,18 @@ describe('语义桥', () => {
     await run(deps, WEAK, { scope: 'global' })
     await run(deps, WEAK, { scope: 'workspace' })
     expect(reads).not.toHaveBeenCalled()
+  })
+
+  it('语义桥取候选：只在变化记录的旧状态里含查询词的记忆不取', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    await store.put(record({
+      id: 'mem_old_state', name: '部署方式', summary: '怎么部署', content: '部署用 k8s', scope: 'global',
+      stateSince: 1000, changeTrail: [{ at: 1000, kind: 'state-change', previous: '部署用 Docker Compose' }],
+    }))
+    // 对照：普通检索打开旧状态补召回时，同样的查询能补进这条
+    const prior = await findMemoryCandidates({ query: 'Docker Compose', scope: { kind: 'global' }, includesPriorState: true }, { store })
+    expect(prior.candidates.map(c => c.record.id)).toEqual(['mem_old_state'])
+    expect(await memoryBridgeCandidates({ query: 'Docker Compose', scope: 'global' }, undefined, { store })).toEqual([])
   })
 
   it('语义桥取候选：限定本项目而没有工作目录时不读记忆、返回空，不落回全局；查全局时照读', async () => {

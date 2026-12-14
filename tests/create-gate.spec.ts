@@ -96,6 +96,21 @@ describe('新建近邻', () => {
     expect(resultSmall.similar).toHaveLength(3)
   })
 
+  // 护的是行为：判重和相近列表只看现在的内容。选项默认关由 search-prior-state.spec.ts 里「默认不看旧状态」那条护
+  it('旧状态命中进不了判重和相近列表：已有记忆只在变化记录的旧状态里含新记忆的词', async () => {
+    const deps = setup()
+    await deps.store.create(record({
+      id: 'mem_old_state', scope: 'workspace', workspacePath: '/proj', name: '部署方式', summary: '怎么部署', content: '部署用 k8s',
+      stateSince: NOW - 1000, changeTrail: [{ at: NOW - 1000, kind: 'state-change', previous: '部署用 Docker Compose' }],
+    }))
+    const input = { ...gateInput, name: 'Docker Compose', summary: 'Docker Compose', content: 'Docker Compose' }
+    // 对照：普通检索打开旧状态补召回时，同样的查询能补进这条
+    const prior = await findMemoryCandidates({ query: `${input.name}\n${input.summary}\n${input.content}`, scope: { kind: 'visible', workspacePath: '/proj' }, includesPriorState: true }, deps)
+    expect(prior.candidates.map(c => c.record.id)).toEqual(['mem_old_state'])
+    const result = await runCreateGate(input, deps)
+    expect(result).toEqual({ kind: 'pass', similar: [] })
+  })
+
   it('要替代的旧记忆既不判重也不列相近', async () => {
     const deps = setup()
     await deps.store.create(record({ id: 'mem_old', scope: 'workspace', workspacePath: '/proj', content: 'Redis 需要定期备份', summary: 'Redis 备份' }))

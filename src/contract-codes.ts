@@ -256,12 +256,14 @@ export type SearchNoteCode =
   | 'or-fallback'         // 返回列表里没有同时命中全部查询 token（分词命中或字段子串命中）的记忆，排第一的部分命中记录覆盖过半（见 low-coverage），结果按相关性排序；首条缺了整组关键词时附逐词命中条数（各条对上了哪些词见逐条命中说明），不劝重搜
   | 'low-coverage'        // 同上没有全命中，且排第一的部分命中记录覆盖的查询内容不到一半（search/coverage.ts）：命中弱，建议换词再搜，附逐词命中条数
   | 'substring-fallback'  // 返回列表里没有任何 token 命中的记忆，只有旧子串匹配命中的（如 id 前缀）：命中弱，附逐词命中条数（没有可列的词时不附）；三者互斥、substring 优先；查询恰是某条记忆的 id 时三者都不出
+  | 'prior-state-only'    // 返回列表里只有旧状态命中（当前内容不在三档里、变化记录里某一条「之前是什么」覆盖了全部词项）：说明命中的是旧状态，附逐词命中条数。
+                          // 旧状态命中不参与上面三码的判定：列表里有当前内容命中时按它们出码，只有旧状态命中时出此码，和上面三码互斥
   | 'all-no-hit'          // match=all 且没有记忆同时含全部关键词（返回列表为空）：附逐词命中条数（按全部候选算）与改用 any 的提示。
                           // all 有结果时列表只剩全命中，上面三码不出；查询没有可打分 token 时 match 不起作用，不出此码；范围内没有任何命中时不出此码
   | 'types-no-records'    // 填了 types 且这几类在范围内一条有效记忆都没有（返回列表为空）：列缺的类型，接不限类型时范围内各类型的有效记忆条数
                           // （同 id 多副本取舍后只计一份）；这个视图也为空时直说不限类型也没有查到有效记忆。
                           // 首次搜索有候选（经类型过滤、副本取舍、状态与有效期过滤）就算类型存在，不出此码。
-                          // 结果只带一个码，互斥、按此顺序取第一个成立的：no-workspace → types-no-records → all-no-hit → or-fallback / low-coverage / substring-fallback；
+                          // 结果只带一个码，互斥、按此顺序取第一个成立的：no-workspace → types-no-records → all-no-hit → prior-state-only → or-fallback / low-coverage / substring-fallback；
                           // 不带码的空结果只在类型有记忆、关键词没对上时出现（all 一条都没滤掉时同样不带码）
   | 'invalid-args'        // 参数组合不合法：一个都没给（query、types、id）、互斥的两个同时给了、history 或 version 缺 id、id 没配 history 或 version、
                           // version 不合版本标识的写法。说明里写明是哪两个参数冲突或哪个参数不对；不读任何文件

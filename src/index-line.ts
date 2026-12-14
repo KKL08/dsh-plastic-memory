@@ -1,4 +1,4 @@
-import { anchorsOf, isPendingDelegated, type ChangeTrailEntry, type MemoryRecord } from './record-schema.ts'
+import { anchorsOf, isPendingDelegated, type ChangeTrailEntry, type MemoryRecord, type PriorStateEntry } from './record-schema.ts'
 import { isUserInitiator } from './session-log.ts'
 import { injectionText } from './text.ts'
 import { formatValidity } from './validity.ts'
@@ -43,8 +43,8 @@ export { injectionText }
 export function recentChangeNote(r: MemoryRecord): string | undefined {
   const head = r.changeTrail?.[0]
   if (head === undefined || head.at !== r.stateSince) return undefined
-  const reason = head.reason === undefined ? '' : `（${injectionText(head.reason)}）`
-  const day = `${formatValidity(head.at).slice(0, 10)} 更新`
+  const reason = reasonNote(head)
+  const day = `${changeDay(head.at)} 更新`
   if (head.kind === 'replace') return `${day}，被替换的旧内容当时是否成立未核实${reason}`
   if (head.kind !== 'state-change') return undefined
   const factTime = currentFactTime(r, head)
@@ -59,6 +59,35 @@ export function recentChangeNote(r: MemoryRecord): string | undefined {
  */
 function currentFactTime(r: MemoryRecord, head: ChangeTrailEntry): string | undefined {
   return head.factTime === undefined ? undefined : r.factTime
+}
+
+/** 变化记录里一条的日期：记下的那一天，按本机时区，和其他给模型看的日期同一口径。 */
+function changeDay(at: number): string {
+  return formatValidity(at).slice(0, 10)
+}
+
+/** 原因写在括号里；没有原因不带括号。 */
+function reasonNote(entry: ChangeTrailEntry): string {
+  return entry.reason === undefined ? '' : `（${injectionText(entry.reason)}）`
+}
+
+/**
+ * 检索头行里和变化有关的两句：prior 是旧状态命中那一句（命中了旧状态才有），recent 是最近一次变化那一句（见 recentChangeNote）。
+ * entry 取自 r.changeTrail（检索候选按旧状态命中时找到的那一条）。
+ * 命中的那一条就是可展示的最近变化时合成一句，放在 prior 里、不出 recent：旧摘录和日期不说两遍，原因和「自……起」也不丢。
+ * 不是同一条时两句各出；旧状态那一句括号里的日期，带事实时间的用条目自己的事实时间（表头的现值说的是后来的状态，对不上这一条）。
+ */
+export function searchChangeNotes(r: MemoryRecord, entry: PriorStateEntry | undefined): { prior?: string; recent?: string } {
+  const recent = recentChangeNote(r)
+  if (entry === undefined) return recent === undefined ? {} : { recent }
+  const excerpt = `命中的是旧状态摘录「${injectionText(entry.previous)}」`
+  if (recent !== undefined && entry === r.changeTrail![0]) {
+    const factTime = currentFactTime(r, entry)
+    const since = factTime === undefined ? `${changeDay(entry.at)} 更新成现在的内容` : `自 ${injectionText(factTime)} 起换成现在的内容`
+    return { prior: `${excerpt}，${since}${reasonNote(entry)}` }
+  }
+  const until = entry.factTime === undefined ? changeDay(entry.at) : injectionText(entry.factTime)
+  return { prior: `${excerpt}（${until} 之前），这条记忆现在已更新`, ...(recent !== undefined ? { recent } : {}) }
 }
 
 /**

@@ -171,6 +171,8 @@ export const CHANGE_KINDS = ['corroborate', 'refine', 'correct', 'state-change',
 export type ChangeKind = (typeof CHANGE_KINDS)[number]
 /** 变化记录的一条。 */
 export type ChangeTrailEntry = NonNullable<MemoryRecord['changeTrail']>[number]
+/** 带「之前是什么」的一条变化记录：检索按旧状态命中时依据的就是它。 */
+export type PriorStateEntry = ChangeTrailEntry & { previous: string }
 /** 读最近一次内容改动的性质：缺省是没改过（undefined），不认识的取值按细化处理。 */
 export function readChangeKind(kind: string | undefined): ChangeKind | undefined {
   if (kind === undefined) return undefined

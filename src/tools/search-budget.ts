@@ -424,7 +424,10 @@ function hitOut(h: SearchHit, st: FitState, i: number, block: MemoryQuoteBlock |
   return out
 }
 
-/** 只剩一条仍超上限时依次去掉：匹配词 → 主题段 → 历史版本数和最近变化（同一级） → 摘要截短 → 路径 → 出处和陈旧标注 → 摘要。`[id] 类型｜` 不动。 */
+/**
+ * 只剩一条仍超上限时依次去掉：匹配词 → 主题段 → 历史版本数和最近变化（同一级） → 摘要截短 → 路径 → 出处和陈旧标注 → 摘要。
+ * `[id] 类型｜` 不动；旧状态命中那一句也不动：它是这条出现在结果里的原因，去掉后正文和查询对不上。
+ */
 function shortenHead(hit: SearchHit, level: number): void {
   if (level >= 1) hit.matchNote = ''
   if (level >= 2) delete hit.topic
