@@ -415,7 +415,7 @@ describe('视图切换与按范围筛选', () => {
     fireEvent.click(railRow('blog'))
     expect(within(panel()).queryByText('不再扣分；内容改了会重新提醒。')).toBeNull()
     expect(within(panel()).queryByRole('button', { name: '撤销' })).toBeNull()
-    expect(within(panel()).queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(within(panel()).queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
   })
 
   it('左右键切视图，写回导航', () => {

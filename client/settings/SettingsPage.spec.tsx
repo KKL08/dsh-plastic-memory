@@ -80,7 +80,7 @@ describe('四个标签页的渲染', () => {
     setup({ value: section({ snapshotTokenBudget: 6000, snapshotOverflow: 'strict', evidenceLookup: 'active' }) })
     open('怎么用')
     expect(screen.getByLabelText('带入上限（token）')).toHaveValue('6000')
-    expect(screen.getByText(/^默认 4,000，/)).toBeInTheDocument()
+    expect(screen.getByText('每次对话开头自动带入的记忆最多用多少 token。')).toBeInTheDocument()
     expect(tab('超出上限时', '严格按上限')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText(/自动放宽：超出的照常带入/)).toBeInTheDocument()
     expect(screen.getByText(/严格按上限：超出的不带入/)).toBeInTheDocument()
@@ -281,23 +281,61 @@ describe('保存：revision 冻结、冲突、非法值', () => {
   })
 })
 
-describe('上限说明：默认值约合多少字', () => {
-  const description = (input: HTMLElement) => document.getElementById(input.getAttribute('aria-describedby')!)
+describe('带入上限：常驻一句，默认值和算法收进「i」', () => {
+  const HINT = '每次对话开头自动带入的记忆最多用多少 token。'
+  const INFO = '默认 4,000，约 6,700 个汉字或 13,000 个英文字符。全局和当前项目的记忆都算在内，每类按「怎么召回」的设置带入全文、摘要或简单索引。对话中检索到的记忆不算在内。'
+  const item = () => screen.getByLabelText('带入上限（token）').closest('.pm-setting') as HTMLElement
 
-  it('写明默认 4,000 约合多少字，不展开按字符换算的口径', () => {
+  it('输入框的读屏说明只有常驻一句，不带「i」的名字；弹出开着时也不带弹出文字', () => {
     setup()
-    const hint = description(screen.getByLabelText('带入上限（token）'))
-    expect(hint).toHaveTextContent('默认 4,000，约 6,700 个汉字或 13,000 个英文字符。')
-    expect(hint).not.toHaveTextContent('0.6 token')
-    expect(hint).toHaveTextContent('对话中检索到的记忆不算在内。')
+    open('怎么用')
+    const input = screen.getByLabelText('带入上限（token）')
+    expect(input).toHaveAccessibleDescription(HINT)
+    fireEvent.click(within(item()).getByRole('button', { name: '关于带入上限' }))
+    expect(input).toHaveAccessibleDescription(HINT)
   })
 
-  it('英文文案同一口径', () => {
+  it('点「i」弹出默认值约合多少字、哪些算在内', () => {
+    setup()
+    open('怎么用')
+    expect(within(item()).queryByText(INFO)).toBeNull()
+    fireEvent.click(within(item()).getByRole('button', { name: '关于带入上限' }))
+    expect(within(item()).getByText(INFO)).toBeInTheDocument()
+  })
+
+  it('英文文案同一排法', () => {
     render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
-    const hint = description(screen.getByLabelText('Limit (tokens)'))
-    expect(hint).toHaveTextContent('Default 4,000, about 6,700 Chinese characters or 13,000 English characters.')
-    expect(hint).not.toHaveTextContent('0.6 tokens')
-    expect(hint).toHaveTextContent("Memories found by search during a chat don't count.")
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to use' }))
+    const input = screen.getByLabelText('Limit (tokens)')
+    expect(input).toHaveAccessibleDescription('Maximum tokens for memories brought in at the start of each chat.')
+    fireEvent.click(within(input.closest('.pm-setting') as HTMLElement).getByRole('button', { name: 'About the limit' }))
+    expect(screen.getByText(/^Default 4,000, about 6,700 Chinese characters or 13,000 English characters\./)).toBeInTheDocument()
+  })
+})
+
+describe('检索策略：常驻写怎么选，两路各是什么收进「i」', () => {
+  const HINT = '默认两路一起查，也可以只开一路；如果选择只查记忆时，下面几项有关原话查找的设置默认失效。'
+  const INFO = '记忆文件是从对话中提炼出来的信息，记哪些内容在「记什么」模块里设置；原话是你和 Agent 过往对话的原文，补充更全面的上下文信息。'
+  const control = () => screen.getByRole('tablist', { name: '检索策略' })
+  const item = () => control().closest('.pm-setting') as HTMLElement
+
+  it('分段控件的读屏说明只有常驻说明；点「i」弹出两路各是什么，弹出开着时读屏说明不变', () => {
+    setup()
+    open('怎么用')
+    expect(item().querySelector('.pm-setting-hint')!.textContent).toBe(HINT)
+    expect(control()).toHaveAccessibleDescription(HINT)
+    fireEvent.click(within(item()).getByRole('button', { name: '关于检索策略' }))
+    expect(within(item()).getByText(INFO)).toBeInTheDocument()
+    expect(control()).toHaveAccessibleDescription(HINT)
+  })
+
+  it('英文文案同一排法', () => {
+    render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to use' }))
+    const strategy = screen.getByRole('tablist', { name: 'Search strategy' })
+    expect(strategy).toHaveAccessibleDescription('Both sources are searched by default, or you can use just one; with Memories only, the past-conversation settings below are switched off.')
+    fireEvent.click(within(strategy.closest('.pm-setting') as HTMLElement).getByRole('button', { name: 'About search strategy' }))
+    expect(screen.getByText(/^Memory files hold information distilled from your chats;/)).toBeInTheDocument()
   })
 })
 
@@ -478,7 +516,8 @@ function undescribed(panel: HTMLElement): { count: number; missing: string[] } {
   for (const item of panel.querySelectorAll<HTMLElement>('.pm-setting')) {
     // 设置项自己的说明画在最后（控件自带的说明、提示在它前面）
     const hint = [...item.querySelectorAll(':scope > .pm-setting-hint, :scope > .pm-setting-text > .pm-setting-hint')].at(-1)?.textContent
-    const controls = [...item.querySelectorAll('input, select, textarea, button')]
+    // 说明句末的「i」长在说明里，自己不念说明（读屏说明不含它，另有测试）
+    const controls = [...item.querySelectorAll('input, select, textarea, button')].filter(el => !el.classList.contains('pm-info-btn'))
     if (hint === undefined || hint === null || controls.length === 0) continue
     count++
     for (const control of controls) {
@@ -970,9 +1009,9 @@ describe('怎么用 › 检索的「高级」：每次检索最多返回', () =>
   const less = () => within(budget()).getByRole('button', { name: '少 1,000 字' })
   const more = () => within(budget()).getByRole('button', { name: '多 1,000 字' })
   const searchValue = (outputCharBudget: unknown) => section({ search: { ...DEFAULT_SECTION.search, outputCharBudget } })
-  const HINT = '调高能多给几条全文，也更占上下文。DeepSeek Harness 压缩上下文时，会把超过工具结果裁剪阈值的结果裁掉中间一段，所以检索实际取这一项和略低于阈值的数中较小的一个，最少 3,000 字。默认 8,000 字，可调 3,000–8,000 字。'
+  const HINT = '每次检索最多返回给 Agent 多少个字符。默认 8,000，可调 3,000–8,000。'
 
-  it('「高级」在检索卡最后、默认收起；点开后缺省 8,000 字，加号置灰，减一次 7,000 字；说明写和裁剪阈值的关系', () => {
+  it('「高级」在检索卡最后、默认收起；点开后缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位、默认和范围，没有「i」', () => {
     setup()
     open('怎么用')
     // 折叠区外最后一项是扩查用的模型，之后是折叠行和紧跟的折叠区（卡里最后一个元素）
@@ -985,6 +1024,7 @@ describe('怎么用 › 检索的「高级」：每次检索最多返回', () =>
     fireEvent.click(advanced())
     expect(budget()).toHaveTextContent('8,000 字')
     expect(budget()).toHaveAccessibleDescription(HINT)
+    expect(within(budget().closest('.pm-setting') as HTMLElement).queryByRole('button', { name: /^关于/ })).toBeNull()
     expect(more()).toBeDisabled()
     fireEvent.click(less())
     expect(budget()).toHaveTextContent('7,000 字')

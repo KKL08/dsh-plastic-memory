@@ -2,19 +2,23 @@
  * 设置页用到的宿主控件对齐版（标记与 CSS 对齐宿主 0.2.1-rc.2 ui-primitives，技能禁止外部插件 require 它）：
  * 文本输入（settings-form/fields 的 .input / .invalid）、Dialog（Modal.tsx 的居中弹层）、开关（Switch）。
  * 步进（Stepper）宿主没有，借分段控件的轨道：两头各一个方按钮，中间是当前值。
+ * 说明句末的「i」（InfoPopover）对齐宿主设置页操作卡片那一行的信息按钮（ghost 小按钮 + 点击钉住的说明气泡）。
  */
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useGateway } from '../gateway.ts'
-import { useSettingsHintId } from '../ui/Settings.tsx'
+import { Icon } from '../ui/Icon.tsx'
+import { SettingsHint, useSettingsHintId } from '../ui/Settings.tsx'
 
-/** 文本输入；`error` 非空时描红并在下方就地写原因（替换说明）。 */
-export function TextField({ id, value, onChange, error, hint, multiline = false, readOnly = false, disabled = false, inputMode }: {
+/** 文本输入；`error` 非空时描红并在下方就地写原因（替换说明和句末的「i」）。 */
+export function TextField({ id, value, onChange, error, hint, info, multiline = false, readOnly = false, disabled = false, inputMode }: {
   id: string
   value: string
   onChange: (text: string) => void
   error?: string | undefined
   hint?: ReactNode
+  /** 说明句末的「i」（InfoPopover），不进输入框的读屏说明。 */
+  info?: ReactNode
   multiline?: boolean
   readOnly?: boolean
   disabled?: boolean
@@ -35,7 +39,7 @@ export function TextField({ id, value, onChange, error, hint, multiline = false,
         : <input type="text" inputMode={inputMode} {...props} onChange={(event) => { onChange(event.target.value) }} />}
       {error !== undefined
         ? <p id={messageId} className="pm-input-invalid" role="status">{error}</p>
-        : hint !== undefined ? <p id={messageId} className="pm-setting-hint">{hint}</p> : null}
+        : hint !== undefined ? <SettingsHint id={messageId} info={info}>{hint}</SettingsHint> : null}
     </>
   )
 }
@@ -74,6 +78,82 @@ export function Stepper({ labelledBy, value, lessLabel, moreLabel, canLess, canM
       <span className="pm-stepper-value" aria-live="polite">{value}</span>
       <button type="button" className="pm-stepper-btn" aria-label={moreLabel} disabled={disabled || !canMore} onClick={() => { onStep(1) }}>+</button>
     </div>
+  )
+}
+
+/** 鼠标停在「i」上多久打开弹出：同宿主信息按钮的悬停延迟，划过去不会误弹。 */
+const INFO_HOVER_MS = 300
+/** 弹出和所在设置卡左右边缘至少隔开的距离：卡的左右内边距 16px 的一半，靠边时不压住卡的描边，也不显得顶出卡外。 */
+const INFO_EDGE_PX = 8
+/** 弹出离窗口上下边至少留的距离，下方留不够就翻到上方：同宿主说明气泡离视口边的 12px。 */
+const INFO_VIEWPORT_PX = 12
+
+/**
+ * 设置项说明句末的「i」：点开弹出一段背景说明，放在设置项的 info 里（SettingsItem / SettingsSwitchItem / TextField），
+ * 不进控件的 aria-describedby。开合同宿主信息按钮的说明气泡：点击钉住、再点关；鼠标停 300ms 也打开，没钉住时移开就收；
+ * 点外面、Esc、Tab 都关。Esc 关钉住的弹出时焦点回按钮；悬停打开时焦点本来不在这里，不抢。Tab 照常走到下一个控件。
+ * 弹出在按钮正下方，左缘对齐按钮；出了所在设置卡（.pm-group-card，只用在设置卡里）就左右挪回卡里，不压住按钮，
+ * 也不压住这一项的控件（控件在说明上方或行右端）。下方到窗口底边放不下、整个设置项上方放得下时翻到这一项的上边之上
+ * （只能用在设置项 .pm-setting 里）。
+ * @param label 按钮的读屏名（如「关于历史版本」）。
+ * @param children 弹出的内容；分段时每段一个块级 span（弹出在说明的 p 里，不能放 p）。
+ */
+export function InfoPopover({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState<false | 'hover' | 'pinned'>(false)
+  const popId = useId()
+  const root = useRef<HTMLSpanElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const pop = useRef<HTMLSpanElement>(null)
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const isOpen = open !== false
+  useEffect(() => () => { clearTimeout(hoverTimer.current) }, [])
+  useLayoutEffect(() => {
+    // 弹出每次打开都重新挂载，从 CSS 的默认位置（按钮正下方、左缘对齐）量起
+    const el = pop.current
+    if (!isOpen || el === null) return
+    const card = el.closest('.pm-group-card')!.getBoundingClientRect()
+    const rect = el.getBoundingClientRect()
+    const shift = rect.right > card.right - INFO_EDGE_PX ? card.right - INFO_EDGE_PX - rect.right
+      : rect.left < card.left + INFO_EDGE_PX ? card.left + INFO_EDGE_PX - rect.left : 0
+    if (shift !== 0) el.style.left = `${el.offsetLeft + shift}px`
+    const anchor = button.current!.getBoundingClientRect()
+    // 往上开时以整个设置项的上边为锚：项里「i」上面还有标签、控件（行右端的开关可能比「i」还高），只抬过按钮会盖住它们
+    const setting = el.closest('.pm-setting')!.getBoundingClientRect()
+    const isShortBelow = rect.bottom > window.innerHeight - INFO_VIEWPORT_PX
+    const fitsAbove = setting.top - (rect.top - anchor.bottom) - rect.height >= INFO_VIEWPORT_PX
+    if (isShortBelow && fitsAbove) {
+      el.dataset.side = 'top'
+      el.style.setProperty('--pm-info-lift', `${anchor.top - setting.top}px`)
+    }
+  }, [isOpen])
+  useEffect(() => {
+    if (!isOpen) return
+    const onPointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false) }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') { setOpen(false); return }
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      setOpen(false)
+      if (open === 'pinned') button.current?.focus()
+    }
+    document.addEventListener('pointerdown', onPointer, true)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('pointerdown', onPointer, true); document.removeEventListener('keydown', onKey) }
+  }, [open])
+  return (
+    <span
+      ref={root}
+      className="pm-info"
+      onMouseEnter={() => { if (!isOpen) hoverTimer.current = setTimeout(() => { setOpen('hover') }, INFO_HOVER_MS) }}
+      onMouseLeave={() => { clearTimeout(hoverTimer.current); if (open === 'hover') setOpen(false) }}
+    >
+      <button ref={button} type="button" className="pm-info-btn" aria-label={label} aria-expanded={isOpen}
+        aria-controls={isOpen ? popId : undefined} aria-describedby={isOpen ? popId : undefined}
+        onClick={() => { clearTimeout(hoverTimer.current); setOpen(open === 'pinned' ? false : 'pinned') }}>
+        <Icon name="info" size={11} />
+      </button>
+      {isOpen ? <span ref={pop} id={popId} className="pm-info-pop">{children}</span> : null}
+    </span>
   )
 }
 
@@ -207,4 +287,23 @@ export const controlsCss = `
 .pm-stepper--disabled .pm-stepper-value { color: var(--pm-text-3); }
 .pm-stepper--disabled .pm-stepper-value small { color: var(--pm-text-3); }
 @media (prefers-reduced-motion: reduce) { .pm-switch-thumb { transition: none; } }
+
+/* 说明句末的「i」：ghost 小按钮 20×20、图标 11px、caption 色（同宿主操作卡片那一行）；上下各收 2px，不把 18px 的说明行撑高。
+   左边距按句末标点分两种：全角标点自带右半边空白，往回收，和半角句号后看着一样远（见 SettingsHint 的 --fw-end） */
+.pm-info { position: relative; display: inline-flex; vertical-align: middle; margin: -2px 0 -2px 2px; }
+.pm-hint-text--fw-end + .pm-info { margin-left: -4px; }
+.pm-info-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0;
+  border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-caption); cursor: pointer;
+}
+.pm-info-btn:hover, .pm-info-btn[aria-expanded='true'] { background: var(--pm-hover); }
+/* 弹出：按钮正下方 4px、左缘对齐按钮（出卡时由组件左右挪回；下方放不下时组件标 data-side=top，翻到整个设置项上边之上 4px，
+   --pm-info-lift 是按钮上边到设置项上边的距离），
+   raised 底、宿主面板投影（同作用域下拉菜单） */
+.pm-info-pop {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: flex; flex-direction: column; gap: 6px;
+  width: 300px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-raised); box-shadow: var(--dsw-elevation-panel);
+  font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--pm-text-2); text-align: left; white-space: normal; cursor: auto;
+}
+.pm-info-pop[data-side='top'] { top: auto; bottom: calc(100% + 4px + var(--pm-info-lift, 0px)); }
 `

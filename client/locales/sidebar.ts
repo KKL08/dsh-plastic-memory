@@ -22,7 +22,7 @@ export const sidebarZh = {
   'sidebar.saved.delete': '删除这条记忆',
 
   'sidebar.empty.title': '还没有记忆',
-  'sidebar.empty.body': 'agent 在对话里记下你的偏好、项目约定后，每次对话带入了哪些会列在这里。',
+  'sidebar.empty.body': 'Agent 在对话里记下你的偏好、项目约定后，每次对话带入了哪些会列在这里。',
   'sidebar.globalOnly': '本项目还没有记忆，这次带入的都是全局记忆。',
   'sidebar.noSnapshot.title': '这次对话还没带入记忆',
   'sidebar.noSnapshot.body': '发出第一条消息后，这里会列出带入的记忆和用量。',

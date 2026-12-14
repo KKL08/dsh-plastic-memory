@@ -23,21 +23,21 @@ describe('手动指出的冲突卡', () => {
     setup([card({ isUserRaised: true, missReason })])
     const el = itemOf()
     expect(within(el.querySelector('.pm-conflict-head') as HTMLElement).getByText(MARKER)).toBeInTheDocument()
-    expect(notes(el)).toEqual([sentence, '决定之前，agent 按你明确说过的 B 来做。'])
+    expect(notes(el)).toEqual([sentence, '决定之前，Agent 按你明确说过的 B 来做。'])
   })
 
   it('有标记、没有原因：只有标记，偏向哪条的说明照旧在标题下', () => {
     setup([card({ isUserRaised: true })])
     const el = itemOf()
     expect(within(el).getByText(MARKER)).toBeInTheDocument()
-    expect(notes(el)).toEqual(['决定之前，agent 按你明确说过的 B 来做。'])
+    expect(notes(el)).toEqual(['决定之前，Agent 按你明确说过的 B 来做。'])
   })
 
   it('没有标记：不显示标记，也不显示原因（即使视图里带了原因）', () => {
     setup([card({ missReason: { kind: 'not-flagged' } })])
     const el = itemOf()
     expect(within(el).queryByText(MARKER)).toBeNull()
-    expect(notes(el)).toEqual(['决定之前，agent 按你明确说过的 B 来做。'])
+    expect(notes(el)).toEqual(['决定之前，Agent 按你明确说过的 B 来做。'])
   })
 
   it('摘要里的尖括号和标记照纯文本显示', () => {

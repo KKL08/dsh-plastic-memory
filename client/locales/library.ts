@@ -17,7 +17,7 @@ export const libraryZh = {
   'library.deletedResult': '已删除，可在「最近删除」找回。',
   'library.undo': '撤销',
   'library.empty.first.title': '还没有记忆',
-  'library.empty.first.body': '记忆由 agent 在对话里写下：你明确说过的偏好、项目约定、做过的决定。写下后会出现在这里。',
+  'library.empty.first.body': '记忆由 Agent 在对话里写下：你明确说过的偏好、项目约定、做过的决定。写下后会出现在这里。',
   'library.empty.scope': '这里还没有记忆',
   'library.group.more': '展开其余 {n} 条',
   'library.group.less': '收起到 {n} 条',

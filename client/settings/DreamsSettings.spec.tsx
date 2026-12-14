@@ -87,14 +87,47 @@ const capMore = () => within(capGroup()).getByRole('button', { name: '多 50 万
 const capLess = () => within(capGroup()).getByRole('button', { name: '少 50 万' })
 const confirmLines = () => within(screen.getByRole('dialog', { name: '保存这些改动？' })).getAllByRole('listitem').map(el => el.textContent)
 
+const TIER_RESIDENT = '梦境要改重要记忆时，先等你确认，还是直接改。'
+const TIER_INFO = [
+  '重要记忆：下面「哪些类型算重要记忆」里勾选的类型中，你亲口说的记忆；模型推断出来的不算。',
+  '先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。',
+  '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。',
+  '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。',
+]
+const tierControl = () => within(part()).getByRole('tablist', { name: '改重要记忆前' })
+const tierHint = () => tierControl().closest('.pm-setting')!.querySelector('.pm-setting-hint')!
+const tierInfo = () => within(tierHint() as HTMLElement).getByRole('button', { name: '关于改重要记忆前' })
+const tierParagraphs = () => [...tierHint().querySelector('.pm-info-pop')!.children].map(el => el.textContent)
+
 describe('改重要记忆前', () => {
-  it('缺省选中先问你；两档和两档共通的一条逐行列全，不随选项换', () => {
+  it('缺省选中先问你；常驻一句，重要记忆是什么、两档、两档共通的一条逐段收进「i」，不随选项换', () => {
     setup()
     expect(tier('先问你')).toHaveAttribute('aria-selected', 'true')
-    const lines = ['先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。', '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。', '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。']
-    for (const line of lines) expect(part()).toHaveTextContent(line)
+    expect(tierHint().textContent).toBe(TIER_RESIDENT)
+    expect(tierControl()).toHaveAccessibleDescription(TIER_RESIDENT)
+    fireEvent.click(tierInfo())
+    expect(tierParagraphs()).toEqual(TIER_INFO)
+    expect(tierControl()).toHaveAccessibleDescription(TIER_RESIDENT)
+    fireEvent.click(tierInfo())
     fireEvent.click(tier('梦境自主优化'))
-    for (const line of lines) expect(part()).toHaveTextContent(line)
+    expect(tierHint().textContent).toBe(TIER_RESIDENT)
+    fireEvent.click(tierInfo())
+    expect(tierParagraphs()).toEqual(TIER_INFO)
+  })
+
+  it('英文界面同一排法', () => {
+    render(<PanelShell gateway={createFakeGateway({ views: { checkups: checkups(), library: library([]) } })} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to manage/ }))
+    const control = screen.getByRole('tablist', { name: 'Before changing important memories' })
+    const item = control.closest('.pm-setting') as HTMLElement
+    expect(control).toHaveAccessibleDescription('Whether Brewing Dreams waits for your confirmation or goes ahead when it wants to change an important memory.')
+    fireEvent.click(within(item).getByRole('button', { name: 'About before changing important memories' }))
+    expect([...item.querySelector('.pm-info-pop')!.children].map(el => el.textContent)).toEqual([
+      "Important memories: in the types checked under Which types count as important below, memories that come from what you said yourself; ones inferred by the model don't count.",
+      'Ask me first: before Brewing Dreams changes an important memory, it puts the change under To do on the Memory page for you to confirm. Other memories are changed directly.',
+      'Let Brewing Dreams handle it: important memories are changed too, listed first in the Brewing Dreams report and marked Important, and can be undone.',
+      "Either way: changes Brewing Dreams isn't sure about are always left to you, and locked memories only get a reminder and are never changed.",
+    ])
   })
 
   it('改成梦境自主优化进草稿：保存确认写「改重要记忆前：先问你 → 梦境自主优化」和生效提示，保存后写 brewingDreams.tier', async () => {
@@ -111,7 +144,11 @@ describe('改重要记忆前', () => {
     setup({ value: { brewingDreams: { tier: 'yolo' } } })
     expect(tier('先问你')).toHaveAttribute('aria-selected', 'false')
     expect(tier('梦境自主优化')).toHaveAttribute('aria-selected', 'false')
-    expect(part()).toHaveTextContent('配置文件里的「yolo」认不出，先按「先问你」处理。')
+    const UNKNOWN = '配置文件里的「yolo」认不出，先按「先问你」处理。'
+    expect(tierHint().innerHTML).toMatch(new RegExp(`^<span id="[^"]+" class="pm-hint-text pm-hint-text--fw-end">${UNKNOWN}<br>${TIER_RESIDENT}</span>`))
+    expect(tierControl()).toHaveAccessibleDescription(UNKNOWN + TIER_RESIDENT)
+    fireEvent.click(tierInfo())
+    expect(tierParagraphs()).toEqual(TIER_INFO)
   })
 })
 
@@ -395,6 +432,8 @@ describe('体检在配置文件里关了', () => {
     expect(within(part()).getByRole('combobox', { name: '记忆梦境用的模型' })).toBeDisabled()
     expect(capMore()).toBeDisabled()
     expect(within(part()).getAllByText('体检已在配置文件里关闭').length).toBeGreaterThanOrEqual(3)
+    expect(tierHint().textContent).toBe('体检已在配置文件里关闭')
+    expect(within(part()).queryByRole('button', { name: '关于改重要记忆前' })).toBeNull()
   })
 })
 

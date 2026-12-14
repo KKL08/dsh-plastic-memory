@@ -420,7 +420,7 @@ describe('垂直冲突卡：同一张处理卡', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(await screen.findByText('这次改写没有做完，这条记忆现在的内容以记忆列表为准。撤销可退回这次留下的改动。')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view()) })
-    expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(screen.queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
   })
 
   it('改写建议：加粗结论、理由、改写稿和对照；后果写换成改写稿；采纳只带条目 id 和建议 id，结果卡「已改写这条记忆」显示改写后的内容、写来由，撤销发 undo（冲突条目）', async () => {

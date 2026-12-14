@@ -895,11 +895,11 @@ describe('结果行：没有宿主原话', () => {
 })
 
 describe('结果行：手动体检没做成', () => {
-  it('拿不到模型：写原因和「可以在对话里让 agent 体检」；再体检一次就收起', async () => {
+  it('拿不到模型：写原因和「可以在对话里让 Agent 体检」；再体检一次就收起', async () => {
     let answer: MemoryCommandResult = { ok: false, cmd: 'scan', code: 'llm-unavailable' }
     open(APP, { respond: () => answer })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /立即体检/ })) })
-    expect(live()).toHaveTextContent('这次没能体检：拿不到体检用的模型（所选模型或默认模型现在用不了）。可以在设置里选一个可用模型，或者在对话里让 agent 体检。')
+    expect(live()).toHaveTextContent('这次没能体检：拿不到体检用的模型（所选模型或默认模型现在用不了）。可以在设置里选一个可用模型，或者在对话里让 Agent 体检。')
     answer = { ok: true, cmd: 'scan' }
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /立即体检/ })) })
     expect(live()).not.toHaveTextContent('没能体检')

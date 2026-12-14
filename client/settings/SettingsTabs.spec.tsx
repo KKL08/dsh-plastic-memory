@@ -262,11 +262,16 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(screen.getByText('原话扩查关着时用不上。')).toBeInTheDocument()
   })
 
-  it('核对的说明跟着「记忆附带出处原话」换：开着时多一行先看附带的原话', () => {
+  it('核对的「i」跟着「记忆附带出处原话」换：开着时弹出多一段先看附带的原话', () => {
     setup()
     open('怎么用')
-    expect(screen.getByText('另外，「记忆附带出处原话」开着时，agent 先看附带的原话，不够再回到原对话。')).toBeInTheDocument()
+    const evidenceInfo = () => within(seg('核对溯源策略', '主动核对').closest('.pm-setting') as HTMLElement).getByRole('button', { name: '关于核对溯源策略' })
+    fireEvent.click(evidenceInfo())
+    expect(screen.getByText('另外，「记忆附带出处原话」开着时，Agent 先看附带的原话，不够再回到原对话。')).toBeInTheDocument()
+    fireEvent.click(evidenceInfo())
     fireEvent.click(sw('记忆附带出处原话'))
+    fireEvent.click(evidenceInfo())
+    expect(screen.getByText(/^主动核对：/)).toBeInTheDocument()
     expect(screen.queryByText(/^另外，「记忆附带出处原话」开着时/)).toBeNull()
     expect(seg('核对溯源策略', '遇到矛盾或高风险时')).toHaveAttribute('aria-selected', 'true')
   })
@@ -693,7 +698,7 @@ describe('检索策略和溯源的说明', () => {
     expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
     expect(sw('原话扩查')).toBeDisabled()
     expect(screen.getByRole('combobox', { name: '扩查用的模型' })).toBeDisabled()
-    expect(hintOf('每次检索最多几段原话')).toHaveTextContent(/^每次检索最多给 agent 几段原话。/)
+    expect(hintOf('每次检索最多几段原话')).toHaveTextContent(/^每次检索最多给 Agent 几段原话。/)
     expect(hintOf('原话扩查')).toHaveTextContent(/^原话检索没找到所有关键词都对上的片段时/)
     expect(hintOf('扩查用的模型')).toHaveTextContent(/^选的模型用不了时，改用当前对话的模型/)
     for (const label of ['每次检索最多几段原话', '原话扩查', '扩查用的模型']) {
@@ -712,18 +717,44 @@ describe('检索策略和溯源的说明', () => {
     expect(hintOf('记忆附带出处原话')).toHaveTextContent(/^检索到记忆时，排在前三的记忆附上它出处的那一轮对话/)
   })
 
-  it('核对溯源策略：三档逐行列全；附带出处原话开着时多一行，和上面三行隔开，关掉就没有', () => {
+  it('核对溯源策略：常驻一句，三档和「另外…」逐段收进「i」；附带出处原话关掉就没有「另外…」那段', () => {
+    const RESIDENT = 'Agent 什么时候回到原对话核对一条记忆的出处。'
+    const LINES = [
+      '只在你要求时：你明确让 Agent 查出处时才去看。',
+      '遇到矛盾或高风险时：记忆和你现在的说法矛盾、两条记忆互相矛盾，或要依据这条记忆做代价高、不可撤回的操作时。',
+      '主动核对：在以上几种情况基础上，会更加主动溯源核对，包括记忆内容简略、记忆是模型推断还未确认、问起某类记忆的来源等。',
+    ]
+    const NOTE = '另外，「记忆附带出处原话」开着时，Agent 先看附带的原话，不够再回到原对话。'
+    const paragraphs = () => [...hintOf('核对溯源策略').querySelector('.pm-info-pop')!.children].map(el => el.textContent)
+    const info = () => within(hintOf('核对溯源策略') as HTMLElement).getByRole('button', { name: '关于核对溯源策略' })
     setup()
     open('怎么用')
-    const hint = hintOf('核对溯源策略')
-    expect(hint).toHaveTextContent('只在你要求时：你明确让 agent 查出处时才去看。')
-    expect(hint).toHaveTextContent('遇到矛盾或高风险时：记忆和你现在的说法矛盾')
-    expect(hint).toHaveTextContent('主动核对：除上面几种，记忆写得太简略')
-    const extra = within(hint as HTMLElement).getByText('另外，「记忆附带出处原话」开着时，agent 先看附带的原话，不够再回到原对话。')
-    expect(extra).toHaveClass('pm-setting-hint-gap')
+    const control = screen.getByRole('tablist', { name: '核对溯源策略' })
+    expect(hintOf('核对溯源策略').textContent).toBe(RESIDENT)
+    expect(control).toHaveAccessibleDescription(RESIDENT)
+    fireEvent.click(info())
+    expect(paragraphs()).toEqual([...LINES, NOTE])
+    expect(control).toHaveAccessibleDescription(RESIDENT)
+    fireEvent.click(info())
+    expect(hintOf('核对溯源策略').querySelector('.pm-info-pop')).toBeNull()
     fireEvent.click(sw('记忆附带出处原话'))
-    expect(hintOf('核对溯源策略')).not.toHaveTextContent('另外，')
-    expect(hintOf('核对溯源策略')).toHaveTextContent('只在你要求时：你明确让 agent 查出处时才去看。')
+    fireEvent.click(info())
+    expect(paragraphs()).toEqual(LINES)
+  })
+
+  it('核对溯源策略的英文同一排法', () => {
+    render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to use' }))
+    const control = screen.getByRole('tablist', { name: 'Source checking' })
+    const item = control.closest('.pm-setting') as HTMLElement
+    expect(control).toHaveAccessibleDescription('When the agent goes back to the original chat to check where a memory came from.')
+    fireEvent.click(within(item).getByRole('button', { name: 'About source checking' }))
+    expect([...item.querySelector('.pm-info-pop')!.children].map(el => el.textContent)).toEqual([
+      'Only when you ask: the agent looks at the source only when you explicitly ask it to.',
+      "On contradictions or high risk: when a memory contradicts what you say now, two memories contradict each other, or the agent is about to act on a memory in a way that's costly or can't be undone.",
+      'Proactively: on top of the cases above, the agent checks sources more readily, for example when a memory is brief, when it was inferred by the model and not yet confirmed, or when you ask where a kind of memory came from.',
+      "Also, while source quotes are attached to memories, the agent reads the attached quotes first and goes back to the original chat only if they're not enough.",
+    ])
   })
 })
 

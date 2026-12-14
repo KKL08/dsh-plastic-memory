@@ -31,7 +31,7 @@ export const pendingZh = {
   'pending.source.tag.checkup': '体检',
   'pending.source.tag.dreams': '记忆梦境',
   'pending.more': '展开其余 {n} 条',
-  'pending.allDone': '都处理完了，agent 之后按你的决定来。',
+  'pending.allDone': '都处理完了，Agent 之后按你的决定来。',
 
   'pending.empty.title': '没有要处理的事',
   'pending.empty.lastScan': '上次体检 {date}。新的冲突和建议会出现在这里。',
@@ -76,8 +76,8 @@ export const pendingZh = {
   'pending.secret.misreported': '已确认是误报',
   'pending.secret.misreportedBody': '这条不再按密钥提醒，内容改了会重新检测。',
 
-  'pending.conflict.preferred': '决定之前，agent 按 {side} 来做。',
-  'pending.conflict.preferredExplicit': '决定之前，agent 按你明确说过的 {side} 来做。',
+  'pending.conflict.preferred': '决定之前，Agent 按 {side} 来做。',
+  'pending.conflict.preferredExplicit': '决定之前，Agent 按你明确说过的 {side} 来做。',
   'pending.raised.marker': '由你手动选出的',
   'pending.raised.ruledOut': '体检没再提：你之前把这一对定为不冲突。',
   'pending.raised.expired': '体检没查出来：「{name}」已过有效期，体检不查它。',
@@ -218,7 +218,7 @@ export const pendingZh = {
   'pending.overflow.saveFailed': '没有保存成功，再试一次。',
 
   'pending.unreadable.title': '有个文件读不出来',
-  'pending.unreadable.body': '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。',
+  'pending.unreadable.body': '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 Agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。',
   'pending.unreadable.dreams.workspace': '这个项目的记忆梦境会停在这里，修好后恢复。',
   'pending.unreadable.dreams.global': '全局记忆的记忆梦境会停在这里，修好后恢复。',
   'pending.unreadable.heldBody': '这个文件的报错不变就不再提醒。文件里的记忆仍不会带入对话。',
@@ -563,7 +563,7 @@ export const pendingZh = {
   'pending.unified.bloat.why': '正文 {n} 字，超过 {limit} 字的上限，带入对话时占用较多。',
   'pending.unified.unclear.plan': '让模型把缺的背景、对象或条件写清楚。',
   'pending.unified.plan.draftFirst': '会先出稿给你看对照，确认后才改。',
-  'pending.unified.unclear.why': '换一个没有上下文的新对话，agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。',
+  'pending.unified.unclear.why': '换一个没有上下文的新对话，Agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。',
   'pending.unified.misplaced.toGlobalPlan': '提升为全局。',
   'pending.unified.misplaced.toGlobalWhy': '它看起来对所有项目都适用，现在只放在 {project} 里。',
   'pending.unified.misplaced.toProjectPlan': '移到 {project}。',

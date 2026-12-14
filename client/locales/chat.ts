@@ -118,7 +118,7 @@ export const chatZh = {
   'chat.tool.source': '回查记忆出处 {id}',
   'chat.tool.confirm.refresh': '确认记忆仍然准确 {id}',
   'chat.tool.confirm.resolve': '裁决冲突 {id}',
-  'chat.tool.confirm.acceptSubagent': '接受子 agent 存的记忆 {id}',
+  'chat.tool.confirm.acceptSubagent': '接受子 Agent 存的记忆 {id}',
   'chat.tool.scan': '体检{scope}',
   'chat.tool.health': '查看{scope}的健康分',
   'chat.tool.promote.global': '把 {count} 条提升为全局',

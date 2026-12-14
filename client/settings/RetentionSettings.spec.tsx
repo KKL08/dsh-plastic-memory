@@ -1,4 +1,4 @@
-// 设置页「怎么管」→ 存储里的保留设置：自动清理历史版本开关的读写、说明，和最近删除的保留天数。
+// 设置页「怎么管」→ 存储里的保留设置：自动清理历史版本开关的读写、常驻说明和句末「i」的弹出，和最近删除的保留天数。
 import { describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
@@ -41,15 +41,20 @@ const LABEL = '自动清理 14 天以前的历史版本'
 const cleanupSwitch = (name = LABEL) => within(panel()).getByRole('switch', { name })
 const item = (label: string) => within(panel()).getByText(label, { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 const hintOf = (label: string) => item(label).querySelector('.pm-setting-hint')!.textContent
-/** 历史版本说明的第一行：历史版本是什么。 */
-const LEAD = '记忆的状态变了（比如从进行中变成已完成），或几条记忆并成一条时，改之前的样子会另存一版，agent 可以翻看。开了「按时间线查看记忆」后，时间线也靠它画出来。'
-/** 说明的最后两行：旧规则取消了，和旧版本混用时要做什么。 */
-const RETIRED = '以前的「定期精简」（每周留一版）和「只留最近」（只留最近 N 版）已经取消，升级后全部保留；想清理就打开这个开关。'
-const DEVICES = '几台设备共用同一个记忆库时，请一起升级；还在用 0.2.1-beta.1、beta.2 的设备，请在它的配置文件里把 history.retention 设成 all，不然它还会按旧规则清理历史版本。'
-const ruleHint = (days: number) => `默认全部保留。打开后，会定期清掉 ${days} 天以前的版本，被「决定」类记忆引用的照旧保留；清掉的找不回来，只能顺着记忆的出处回到原来的对话重读。`
+/** 历史版本常驻说明的第一句：历史版本是什么。 */
+const LEAD = '记忆的状态或内容发生较大变化时，会把旧内容存成历史版本。'
+const ruleHint = (days: number) => `默认长期保留，打开开关后会定期清掉 ${days} 天以前的版本。`
+/** 「i」弹出的两段：什么时候存历史版本、在哪看；开启后到期直接清掉。 */
+const INFO = [
+  '记忆的状态变了、内容整段更新，或多条记忆整合时，旧有记忆作为历史版本存储归档，在记忆详情的「历史版本」里能看到。',
+  '开启清理后，到达期限的历史版本会被直接清理。',
+]
+const infoButton = (label = LABEL) => within(item(label)).getByRole('button', { name: '关于历史版本' })
 const manageTab = () => within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: /^怎么管/ })
 const save = () => screen.getByRole('button', { name: '保存' })
 const dialog = () => screen.getByRole('dialog', { name: '保存这些改动？' })
+/** 确认框改动列表下面的影响，逐句。 */
+const effects = () => [...dialog().querySelectorAll('.pm-settings-effects p')].map(el => el.textContent)
 
 async function clickSave(form: FakeConfigForm) {
   const before = form.calls.length
@@ -67,27 +72,52 @@ describe('存储里的历史版本', () => {
     expect(within(storage).queryByRole('tablist')).toBeNull()
   })
 
-  it('说明常驻：历史版本是什么、默认全部保留、打开后清掉多少天以前的且找不回来、旧规则已取消、和旧版本混用时怎么做', () => {
+  it('开关在行右端，和页面其他开关项同一个组件', () => {
     setup()
-    expect(hintOf(LABEL)).toBe(LEAD + ruleHint(14) + RETIRED + DEVICES)
+    expect(item(LABEL)).toHaveClass('pm-setting--switch')
+    expect(item(LABEL).lastElementChild).toBe(cleanupSwitch())
+  })
+
+  it('说明常驻两句：历史版本是什么、默认长期保留且打开后清掉多少天以前的；开关切换不换说明', () => {
+    setup()
+    expect(hintOf(LABEL)).toBe(LEAD + ruleHint(14))
     fireEvent.click(cleanupSwitch())
-    expect(hintOf(LABEL)).toBe(LEAD + ruleHint(14) + RETIRED + DEVICES)
+    expect(hintOf(LABEL)).toBe(LEAD + ruleHint(14))
+  })
+
+  it('说明句末的「i」点开是两段背景：什么时候存、在哪看；开启后到期直接清掉', () => {
+    setup()
+    expect(within(item(LABEL)).queryByText(INFO[0]!)).toBeNull()
+    fireEvent.click(infoButton())
+    expect(within(item(LABEL)).getByText(INFO[0]!)).toBeInTheDocument()
+    expect(within(item(LABEL)).getByText(INFO[1]!)).toBeInTheDocument()
+    // 「i」排在说明文字后面、同一段里
+    expect(infoButton().closest('.pm-setting-hint')).toBe(item(LABEL).querySelector('.pm-setting-hint'))
+  })
+
+  it('开关的读屏说明只有常驻说明：不带「i」的名字，弹出开着时也不带弹出文字', () => {
+    setup()
+    expect(cleanupSwitch()).toHaveAccessibleDescription(LEAD + ruleHint(14))
+    fireEvent.click(infoButton())
+    expect(cleanupSwitch()).toHaveAccessibleDescription(LEAD + ruleHint(14))
   })
 
   it('开关名和说明里的天数是实际生效的：keepAllDays 配成 3 显示 3', () => {
     setup(section({ history: { keepAllDays: 3 } }))
     expect(cleanupSwitch('自动清理 3 天以前的历史版本')).toBeInTheDocument()
-    expect(hintOf('自动清理 3 天以前的历史版本')).toBe(LEAD + ruleHint(3) + RETIRED + DEVICES)
+    expect(hintOf('自动清理 3 天以前的历史版本')).toBe(LEAD + ruleHint(3))
   })
 
-  it('配置文件里的天数写得不对：开关名不带天数，说明写打开了也先不清理', () => {
+  it('配置文件里的天数写得不对：开关名不带天数，说明第二句换成打开了也先不清理；确认框不写会清掉', () => {
     setup(section({ history: { keepAllDays: 0 } }))
     const label = '自动清理旧的历史版本'
     expect(cleanupSwitch(label)).toBeInTheDocument()
-    expect(hintOf(label)).toBe(LEAD + '默认全部保留。配置文件里的天数（history.keepAllDays）写得不对，打开了也先不清理，改正后生效。' + RETIRED + DEVICES)
+    expect(hintOf(label)).toBe(LEAD + '配置文件里的天数（history.keepAllDays）写得不对，打开了也先不清理，改正后生效。')
+    expect(infoButton(label)).toBeInTheDocument()
     fireEvent.click(cleanupSwitch(label))
     fireEvent.click(save())
-    expect(dialog()).not.toHaveTextContent('找不回来')
+    expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual([`${label}：关 → 开`])
+    expect(effects()).toEqual([])
   })
 
   it('打开进草稿：「怎么管」带小圆点；确认框列「名称：关 → 开」和保存后的影响；保存写 history.cleanupOldVersions，别的键不动', async () => {
@@ -98,7 +128,7 @@ describe('存储里的历史版本', () => {
     expect(form.calls).toHaveLength(0)
     fireEvent.click(save())
     expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual([`${LABEL}：关 → 开`])
-    expect(dialog()).toHaveTextContent('保存后会清掉 14 天以前的历史版本，清掉的找不回来。')
+    expect(effects()).toEqual(['保存后会清掉 14 天以前的历史版本。'])
     await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: '保存' })) })
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['history', 'cleanupOldVersions'], value: true }])
@@ -106,12 +136,12 @@ describe('存储里的历史版本', () => {
     expect(manageTab()).toHaveAccessibleName('怎么管')
   })
 
-  it('关掉清理：确认框不写清掉找不回来', () => {
+  it('关掉清理：确认框不写会清掉', () => {
     setup(section({ history: { cleanupOldVersions: true, keepAllDays: 14 } }))
     fireEvent.click(cleanupSwitch())
     fireEvent.click(save())
     expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual([`${LABEL}：开 → 关`])
-    expect(dialog()).not.toHaveTextContent('找不回来')
+    expect(effects()).toEqual([])
   })
 
   it('重新打开设置页显示配置里的当前值；配置里还写着作废的 retention 不影响开关', () => {
@@ -174,30 +204,33 @@ describe('英文界面', () => {
     return view
   }
 
-  it('开关名、说明和确认框都是英文', () => {
+  it('开关名、说明、「i」弹出和确认框都是英文，叫法同详情页那一栏 Past versions', () => {
     openEnglish(section({ retention: { days: 21 } }))
-    const label = 'Automatically delete history versions older than 14 days'
+    const label = 'Automatically delete past versions older than 14 days'
     expect(item('Deleted memories').querySelector('.pm-setting-hint')!.textContent).toContain('Deleted memories are kept for 21 days')
-    const hint = item(label).querySelector('.pm-setting-hint')!.textContent
-    expect(hint).toContain('All versions are kept by default. When this is on, versions older than 14 days are deleted from time to time;')
-    expect(hint).toContain('set history.retention to all')
-    fireEvent.click(within(panel()).getByRole('switch', { name: label }))
+    const toggle = within(panel()).getByRole('switch', { name: label })
+    expect(toggle).toHaveAccessibleDescription('When a memory’s state or content changes significantly, the old content is saved as a past version. '
+      + 'Past versions are kept indefinitely by default; with this on, versions older than 14 days are deleted regularly.')
+    fireEvent.click(within(item(label)).getByRole('button', { name: 'About past versions' }))
+    expect(within(item(label)).getByText(/under Past versions in the memory’s details\.$/)).toBeInTheDocument()
+    expect(within(item(label)).getByText('With cleanup on, past versions that reach the age limit are deleted outright.')).toBeInTheDocument()
+    fireEvent.click(toggle)
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const confirm = screen.getByRole('dialog')
     expect(within(confirm).getAllByRole('listitem').map(el => el.textContent)).toEqual([`${label}: Off → On`])
-    expect(confirm).toHaveTextContent('After saving, history versions older than 14 days are deleted and can’t be brought back.')
+    expect([...confirm.querySelectorAll('.pm-settings-effects p')].map(el => el.textContent)).toEqual(['After saving, past versions older than 14 days will be deleted.'])
   })
 
   it('天数是 1 时用单数：1 day；中文照常写数字', () => {
     const ones = section({ retention: { days: 1 }, history: { keepAllDays: 1 } })
     const view = openEnglish(ones)
-    const label = 'Automatically delete history versions older than 1 day'
+    const label = 'Automatically delete past versions older than 1 day'
     expect(item('Deleted memories').querySelector('.pm-setting-hint')!.textContent).toContain('Deleted memories are kept for 1 day and can be restored')
-    expect(item(label).querySelector('.pm-setting-hint')!.textContent).toContain('versions older than 1 day are deleted from time to time')
+    expect(item(label).querySelector('.pm-setting-hint')!.textContent).toContain('versions older than 1 day are deleted regularly')
     view.unmount()
     setup(ones)
     expect(hintOf('删除的记忆')).toContain('删掉的记忆留 1 天')
-    expect(hintOf('自动清理 1 天以前的历史版本')).toContain('会定期清掉 1 天以前的版本')
+    expect(hintOf('自动清理 1 天以前的历史版本')).toBe(LEAD + ruleHint(1))
   })
 })
 
