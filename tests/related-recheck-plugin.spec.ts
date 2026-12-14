@@ -47,7 +47,7 @@ async function boot(governance: { enabled: boolean; relatedRecheck: boolean }, s
   }
   const memoryRoot = shared?.memoryRoot ?? await makeTmp()
   const cwd = shared?.cwd ?? await makeTmp()
-  await apply(ctx as never, new Config({ memoryRoot, template: 'office', governance } as never))
+  await apply(ctx as never, new Config({ memoryRoot, template: 'office', governance: { ...governance, toolLoading: 'eager' } } as never))
   const exec = fakeExec({
     agent: { session: { header: { id: 'sess-main', cwd }, seq: 3, requestHeader: () => undefined }, options: { provider: 'p', model: 'm' } } as unknown as ToolRunContext['agent'],
   })

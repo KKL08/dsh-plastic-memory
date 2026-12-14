@@ -45,6 +45,8 @@
 | `memory_confirm` | **保质期刷新与处置决策**：确认陈旧记忆的置信度以延长生命周期；裁决体检报出的发现，除了保留一方、都保留，还能判为不算冲突（`not-conflict`）、记成例外（`exception`）或新的替换旧的（`as-versions`，`current` 指定留作当前的那条），带记忆梦境方案的用 `adopt` 采纳；接受子 agent 存的待确认记忆，`memoryIds` 一次接受一批 |
 | `memory_promote` | **记忆提权流转**：将验证过的项目专属记忆提升至全局（Global），或写进 `${DSH_HOME:-~/.dsh}/AGENTS.md`（写入后原记忆移入归档，改由你在 AGENTS.md 里维护）；含密钥的跳过，**必须由用户明确指令确认** |
 
+`memory_scan`、`memory_health`、`memory_promote` 默认不在对话开头加载：模型要用时先调 `memory_load_tools`，从下一步起这个对话里就能用这三个工具；想一开始就全部加载，把 [`governance.toolLoading`](configuration.md) 设为 `eager`。
+
 `memory_forget`、`memory_snapshot`、`memory_confirm`、`memory_promote` 默认只动全局和当前项目的记忆，用户明确要做全局整理时带 `allowCrossWorkspace: true`；`memory_health`、`memory_scan` 用 `scope` 扩大范围。子 agent 会话里，`memory_search`、`memory_health` 照常可用，`memory_source` 只能回查出处在本会话的记忆，`memory_save` 按[子 agent 记忆规则](memory-types.md#子-agent-记忆规则)的规则写入（体检关闭时也拒绝），其余写工具（含 `memory_scan`、`memory_confirm`）一律拒绝；记忆照常注入。
 
 ## 带入对话

@@ -23,7 +23,7 @@ export const PARTIAL_MEMORY_TEXT = '本次部分记忆目录读取失败，以�
 
 /** 可见集合为空、但两个目录里有读不出来的文件（解析失败、断掉的链接等）：不能说「记忆库为空」，否则模型会反过来向用户索要背景。 */
 export function coldStartUnparseableText(count: number): string {
-  return `记忆目录里有 ${count} 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因；用户要求处理时就帮着修，用户没提起时在合适的时机提醒一次。`
+  return `记忆目录里有 ${count} 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。用户没提起时，在合适的时机提醒一次；用户要求处理时帮着修，memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因，工具列表里没有它时先调 memory_load_tools。`
 }
 
 /**

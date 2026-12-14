@@ -36,6 +36,7 @@ import { createConfirmTool } from './tools/confirm-tool.ts'
 import { createScanTool } from './tools/scan-tool.ts'
 import { createHealthTool } from './tools/health-tool.ts'
 import { createPromoteTool } from './tools/promote-tool.ts'
+import { AgentToolLoads, createLoadToolsTool } from './tools/load-tools-tool.ts'
 import type { PromoteTarget } from './tools/promote.ts'
 import { createAgentsMdWriter, agentsMdPath } from './storage/agents-md.ts'
 import { createSnapshotTool } from './tools/snapshot-tool.ts'
@@ -120,6 +121,11 @@ export interface Config {
      * 设置页不露，配置文件可改；改了下一次保存生效，关掉之后下一次体检清掉还没处理的这类条目。
      */
     relatedRecheck: Volatile<boolean>
+    /**
+     * memory_scan、memory_health、memory_promote 什么时候注册：on-demand（缺省）对话开头不注册，模型调 memory_load_tools 后进它那个会话；
+     * eager 一开始就注册在插件作用域。设置页不露，配置文件可改；改了当场重注册，已经加载进各会话的一并撤掉。
+     */
+    toolLoading: Volatile<'on-demand' | 'eager'>
   }
   search: {
     /** jieba 用户词典（每行「词 词频 词性」）的绝对路径，追加在主词典之上；不设只用主词典。改了下一次搜索生效。 */
@@ -227,6 +233,7 @@ export const Config = z.object({
       tokenCap: z.number().default(SCAN_TOKEN_CAP_DEFAULT).volatile(),
     }),
     relatedRecheck: z.boolean().default(false).volatile(),
+    toolLoading: z.union(['on-demand', 'eager'] as const).default('on-demand').volatile(),
   }),
   search: z.object({
     userDictionaryPath: z.string().volatile(),
@@ -493,9 +500,10 @@ export async function apply(ctx: Context, config: Config) {
   // memory_promote 与 /memory promote 共用一个写入器（进程内串行）
   const agentsMd = createAgentsMdWriter(agentsMdPath(), rootLock)
 
-  // 子 agent 只读门：写入与治理工具在注册处统一套门，子 agent 会话（delegationDepth ≥ 1）调用即拒；allowSubagent 给出放行条件的才放行。
-  // 门内的执行结束后（成功、失败都算，失败前可能已写了一部分）请求重写全局视图：模型改了记忆或账本，记忆页跟着变
-  const registerWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => ctx.tools.register(gateSubagentWrites({
+  // 子 agent 只读门：写入与治理工具统一套门，子 agent 会话（delegationDepth ≥ 1）调用即拒；allowSubagent 给出放行条件的才放行。
+  // 门内的执行结束后（成功、失败都算，失败前可能已写了一部分）请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
+  // 包装和注册分开：按需加载进 agent 作用域的工具和插件作用域里的用同一个包装
+  const wrapWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => gateSubagentWrites({
     ...tool,
     execute: async (args, exec) => {
       try {
@@ -504,7 +512,8 @@ export async function apply(ctx: Context, config: Config) {
         void views?.request()
       }
     },
-  }, host, allowSubagent))
+  }, host, allowSubagent)
+  const registerWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => ctx.tools.register(wrapWrite(tool, allowSubagent))
   // memory_save 的类型枚举与说明在注册时从类型表生成：模板或自定义类型热更新后注销重注册。
   // 子 agent 写入随治理开关：待确认记录的接受入口 memory_confirm 随开关注册，关着时子 agent 照旧只读（每次调用现读）；
   // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册
@@ -563,36 +572,48 @@ export async function apply(ctx: Context, config: Config) {
   }
   ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
     dialogueStore: dialogueCatchup.readStore, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }))
-  // 体检、健康分、裁决、提升四个工具随体检开关注册 / 注销（开关热更新时再同步一次）。
+  // 体检、健康分、提升三个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
   // 灵敏度与提升目标不必重注册：工具执行时经 getter 现读配置。
+  const loadableGovernanceTools = (): ToolDefinition[] => [
+    // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
+    // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
+    wrapWrite(createScanTool({
+      dreams, dreamsConfig: () => dreamsConfig().config,
+      store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
+      host,
+    })),
+    createHealthTool({
+      dreams, dreamsConfig: () => dreamsConfig().config,
+      store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
+      get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
+      host, outputBudget: () => config.search.outputCharBudget.get(),
+    }),
+    // memory_promote：把用户确认的候选提升 global。确认由模型先调 ask_user_question 完成
+    // （工具内部弹 userQuestions 会被 web 会话拒绝 "requires agent-owned session"），本工具纯执行。
+    wrapWrite(createPromoteTool({
+      store, agentsMd, snapshots, host,
+      get defaultTarget(): PromoteTarget { return config.governance.globalPromoteTarget.get() === 'agents-md' ? 'agents-md' : 'global' },
+    })),
+  ]
+  // 按 agent 记下经入口加载的注册：agent 销毁时宿主撤掉它作用域里的注册，这里只移出表；插件卸载时逐个撤掉还在的
+  const agentLoads = new AgentToolLoads(loadableGovernanceTools)
+  ctx.on('agent/disposed', ({ agent }) => { agentLoads.forget(agent) })
+  ctx.effect(() => () => agentLoads.unloadAll(), 'plastic-memory: agent-scoped governance tools')
+  // 治理工具随体检开关和加载方式注册 / 注销（两者热更新时再同步一次）：先撤掉各会话里加载的，再按新状态注册。
+  // 关：都不注册；开、按需：confirm 和入口；开、全加载：confirm 和三个工具
   let governanceTools: Array<() => void> = []
   const syncGovernanceTools = () => {
     for (const dispose of governanceTools.splice(0)) dispose()
+    agentLoads.unloadAll()
     if (!config.governance.enabled.get()) return
     governanceTools = [
       registerWrite(createConfirmTool({
         store, decisions, snapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
         tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       })),
-      // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
-      // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
-      registerWrite(createScanTool({
-        dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
-        host,
-      })),
-      ctx.tools.register(createHealthTool({
-        dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
-        get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
-        host, outputBudget: () => config.search.outputCharBudget.get(),
-      })),
-      // memory_promote：把用户确认的候选提升 global。确认由模型先调 ask_user_question 完成
-      // （工具内部弹 userQuestions 会被 web 会话拒绝 "requires agent-owned session"），本工具纯执行。
-      registerWrite(createPromoteTool({
-        store, agentsMd, snapshots, host,
-        get defaultTarget(): PromoteTarget { return config.governance.globalPromoteTarget.get() === 'agents-md' ? 'agents-md' : 'global' },
-      })),
+      ...config.governance.toolLoading.get() === 'eager'
+        ? loadableGovernanceTools().map(tool => ctx.tools.register(tool))
+        : [ctx.tools.register(createLoadToolsTool(agentLoads))],
     ]
   }
   syncGovernanceTools()
@@ -817,6 +838,8 @@ export async function apply(ctx: Context, config: Config) {
       syncGovernanceTools()
       disposeSave()
       disposeSave = registerSave()
+    } else if (changed('governance.toolLoading')) {
+      syncGovernanceTools()
     }
     // 原话功能关掉：在途的建库停下、关连接；库文件留着，要删走 delete-dialogue-records
     if (changed('search.source', 'search.memoryQuotes') && !isDialogueEnabled()) dialogueCatchup.stop()

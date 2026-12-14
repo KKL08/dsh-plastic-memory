@@ -81,7 +81,7 @@ async function boot(opts: { governance?: boolean } = {}) {
   }
   const memoryRoot = await makeTmp()
   const cwd = await makeTmp() // resolveWorkspacePath 走 realpath，cwd 必须真实存在
-  const config = new Config({ memoryRoot, governance: { enabled: opts.governance ?? true } } as never)
+  const config = new Config({ memoryRoot, governance: { enabled: opts.governance ?? true, toolLoading: 'eager' } } as never)
   await apply(ctx as never, config)
 
   // 子会话的 parentSession 指向上一层（深度 1 的父会话是 sess-main）

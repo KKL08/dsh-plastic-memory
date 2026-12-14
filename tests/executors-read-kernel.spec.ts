@@ -358,7 +358,7 @@ describe('执行器走按范围读取与两级定位', () => {
     await writeRaw(globalDir(), 'bad2.md', '没有 frontmatter\n')
     const text = await h.assemble()
     expect(text).toBe(coldStartUnparseableText(2))
-    expect(text).toContain('记忆目录里有 2 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因；用户要求处理时就帮着修，用户没提起时在合适的时机提醒一次。')
+    expect(text).toContain('记忆目录里有 2 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。用户没提起时，在合适的时机提醒一次；用户要求处理时帮着修，memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因，工具列表里没有它时先调 memory_load_tools。')
     expect(text).not.toContain('记忆库当前为空')
   })
 

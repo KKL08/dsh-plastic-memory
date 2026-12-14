@@ -73,7 +73,7 @@ async function boot(governance: { enabled: boolean }, shared?: { memoryRoot: str
   }
   const memoryRoot = shared?.memoryRoot ?? await makeTmp()
   const cwd = shared?.cwd ?? await makeTmp()
-  await apply(ctx as never, new Config({ memoryRoot, governance } as never))
+  await apply(ctx as never, new Config({ memoryRoot, governance: { ...governance, toolLoading: 'eager' } } as never))
   const agent = { session: { header: { id: 'sess-main', cwd }, seq: 3, requestHeader: () => undefined }, options: { provider: 'deepseek', model: 'deepseek-v4-flash' } }
   const exec = fakeExec({ agent: agent as unknown as ToolRunContext['agent'] })
   const call = (tool: string, args: unknown) => defs.get(tool)!.execute(args, exec)

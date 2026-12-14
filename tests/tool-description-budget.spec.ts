@@ -9,6 +9,11 @@ import { CHANGE_KINDS } from '../src/record-schema.ts'
 import { createSaveTool } from '../src/tools/save-tool.ts'
 import { createSearchTool } from '../src/tools/search-tool.ts'
 import { createConfirmTool } from '../src/tools/confirm-tool.ts'
+import { createForgetTool } from '../src/tools/forget-tool.ts'
+import { createSnapshotTool } from '../src/tools/snapshot-tool.ts'
+import { createSourceTool } from '../src/tools/source-tool.ts'
+import { AgentToolLoads, createLoadToolsTool } from '../src/tools/load-tools-tool.ts'
+import { gateSubagentWrites } from '../src/tools/subagent-gate.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { VERDICTS_BY_KIND } from '../src/governance/schema.ts'
@@ -21,6 +26,11 @@ import { guideBlock, lineContaining, lineStartingWith, saveGuideOf } from './hel
 
 /** save「总说明 + 参数说明」的上限（码点）：用户定的目标，三个出厂场景都要守住。 */
 const SAVE_TEXT_BUDGET = 6000
+/**
+ * 默认加载的工具（六个常驻工具加入口）合计的上限（码点）：编码、办公场景多一个类型，说明更长，上限放宽一档。
+ * 依据是按已有读数加减估出的合计（通用约 13,560、编码约 14,690），留 2%–3% 余量。
+ */
+const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 14_000, coding: 15_000, office: 15_000 }
 /** 通用场景加全部出厂场景。 */
 const SCENES = [GENERAL_SCENE, ...Object.keys(PRESET_SCENES)]
 
@@ -66,7 +76,33 @@ const writing = (anchor: string) => lineContaining(block('正文写法：'), anc
 const question = (n: number) => CHANGE_KIND_QUESTIONS.split('\n')[n - 1]!
 const typeOf = (name: string) => [...BUILTIN_TYPES, ...PRESET_TYPES].find(t => t.name === name)!
 
+/** 一个工具发给模型的定义有多长：名字、说明、参数结构序列化后的码点数。 */
+const toolChars = (tool: { name: string; description: string; parameters: unknown }) =>
+  [...JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters })].length
+
+/**
+ * 治理开着、按需加载时对话开头带给模型的七个工具（save 带子 agent 段、原话开着，量的是上界）。只用到工具定义，执行依赖不会被调用。
+ * forget、snapshot、confirm 和注册时一样套上子 agent 只读门（说明末尾多一句）；save 治理开着时放行子 agent，门不改它的说明。
+ */
+function defaultLoadedTools(registry: TypeRegistry) {
+  const gated = (tool: ReturnType<typeof createForgetTool>) => gateSubagentWrites(tool, {} as never)
+  return [
+    saveTool(registry, { allowSubagent: true }), searchTool(registry),
+    gated(createForgetTool({} as never)), gated(createSnapshotTool({} as never)), createSourceTool({} as never),
+    gated(createConfirmTool({} as never)), createLoadToolsTool(new AgentToolLoads(() => [])),
+  ]
+}
+
 describe('长度预算', () => {
+  it.each(SCENES)('%s 场景：默认加载的七个工具合计不超过上限', (scene) => {
+    const tools = defaultLoadedTools(registryOf(scene))
+    expect(tools.map(t => t.name).sort()).toEqual([
+      'memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
+    ])
+    const total = tools.reduce((n, t) => n + toolChars(t), 0)
+    expect(total).toBeLessThanOrEqual(DEFAULT_LOAD_BUDGET[scene]!)
+  })
+
   it.each(SCENES)('%s 场景：save 总说明加参数说明不超过 6,000 字符', (scene) => {
     const tool = saveTool(registryOf(scene), { allowSubagent: true })
     const chars = [...tool.description].length + paramDescChars(tool.parameters)
@@ -356,5 +392,24 @@ describe('memory_confirm 说明的关键事实', () => {
     const [row] = rowOf('important-pending')
     expect(row).toContain('原来的发现种类')
     expect(row).toContain('adopt')
+  })
+})
+
+describe('memory_load_tools 说明的关键事实', () => {
+  const entry = createLoadToolsTool(new AgentToolLoads(() => []))
+
+  it('写明三个工具在这次调用返回后才可用，不让模型以为同一次回复里就能接着调', () => {
+    expect(entry.description).toContain('这次返回后可用')
+    expect(entry.description).not.toContain('下一步')
+  })
+
+  it('写明 memory_health 能看待处理发现，处理待处理发现也是调用入口的时机', () => {
+    expect(lineContaining(entry.description.replaceAll('，', '\n'), 'memory_health')).toContain('待处理发现')
+    expect(lineContaining(entry.description.replaceAll('。', '\n'), '时调用')).toContain('处理待处理发现')
+  })
+
+  it('说明以调用时机收尾，重复调用的情形交给回执说明', () => {
+    expect(entry.description).not.toContain('重复调用')
+    expect(entry.description).toMatch(/时调用。$/)
   })
 })

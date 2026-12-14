@@ -48,7 +48,7 @@ describe('Config schema', () => {
       scenes: PRESET_SCENES,
       removedPresetTypes: [],
       builtinDecayDays: {},
-      governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false },
+      governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false, toolLoading: 'on-demand' },
       search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
       retention: { days: 14 },
       history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
@@ -65,7 +65,7 @@ describe('Config schema', () => {
     const value = new Config({} as never)
     const refs = [
       value.template, value.customTypes, value.scenes, value.removedPresetTypes, value.builtinDecayDays, value.snapshotTokenBudget, value.snapshotOverflow, value.evidenceLookup,
-      value.governance.enabled, value.governance.health.sensitivity, value.governance.globalPromoteTarget, value.governance.scan.tokenCap,
+      value.governance.enabled, value.governance.health.sensitivity, value.governance.globalPromoteTarget, value.governance.scan.tokenCap, value.governance.toolLoading,
       value.subagent.maxSavesPerSession, value.accent,
     ]
     for (const ref of refs) expect(typeof ref.get).toBe('function')
@@ -93,6 +93,12 @@ describe('Config schema', () => {
   it('非法 writeMode 抛错', () => {
     // 非法 writeMode 应在运行时被 Schemastery 拒绝
     expect(() => new Config({ writeMode: 'magic' } as never)).toThrow()
+  })
+
+  it('governance.toolLoading 默认按需，接受 eager，拒绝别的值', () => {
+    expect(new Config({} as never).governance.toolLoading.get()).toBe('on-demand')
+    expect(new Config({ governance: { toolLoading: 'eager' } } as never).governance.toolLoading.get()).toBe('eager')
+    expect(() => new Config({ governance: { toolLoading: 'lazy' } } as never)).toThrow()
   })
 
   it('governance.health.sensitivity 默认 normal，接受三档，拒绝非法', () => {

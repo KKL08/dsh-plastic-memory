@@ -141,7 +141,7 @@ FLOOR_PATCH="$TMP/search-floor.cordis.patch.yml"
 NO_PRUNER_PATCH="$TMP/search-no-pruner.cordis.patch.yml"
 printf -- '- id: tool-result-pruner\n  config:\n    thresholdChars: 2000\n    headChars: 1000\n    tailChars: 500\n' > "$FLOOR_PATCH"
 printf -- '- id: tool-result-pruner\n  disabled: true\n' > "$NO_PRUNER_PATCH"
-boot_search_phase() {
+boot_phase() {
   local phase="$1" results="$2" patch="$3"
   STEP="$phase"
   set +e
@@ -156,8 +156,20 @@ boot_search_phase() {
   return "$exit_code"
 }
 set +e
-boot_search_phase search-floor "$RESULTS4" "$FLOOR_PATCH"; code4=$?
-boot_search_phase search-no-pruner "$RESULTS5" "$NO_PRUNER_PATCH"; code5=$?
+boot_phase search-floor "$RESULTS4" "$FLOOR_PATCH"; code4=$?
+boot_phase search-no-pruner "$RESULTS5" "$NO_PRUNER_PATCH"; code5=$?
+set -e
+# Sixth boot, same home: the earlier boots load every governance tool up front
+# (toolLoading: eager); this one goes back to the default on-demand loading and
+# checks the loader tool against real agents.
+RESULTS6="$TMP/results-on-demand.json"
+ON_DEMAND_PATCH="$TMP/on-demand.cordis.patch.yml"
+# The host's patch replaces a plugin's whole config rather than merging it, so
+# this overlay repeats the base keys from verify.cordis.patch.yml; keep the two
+# in step.
+printf -- '- id: plastic-memory\n  config:\n    writeMode: proactive\n    template: coding\n    governance:\n      toolLoading: on-demand\n' > "$ON_DEMAND_PATCH"
+set +e
+boot_phase on-demand "$RESULTS6" "$ON_DEMAND_PATCH"; code6=$?
 set -e
 # Each results file comes from one boot; a failed case is reported against the
 # boot that ran it, with that boot's log tail, not against the last boot started.
@@ -175,7 +187,7 @@ const fails = r.filter(o => !o.ok).length, skips = r.filter(o => o.skipped).leng
 console.log(`host-contract: ${r.length - fails - skips} passed, ${skips} skipped, ${fails} failed`);
 fs.writeFileSync(out, [...new Set(r.filter(o => !o.ok).map(o => o.step))].map(s => `${s}\n`).join(""));
 process.exit(fails ? 1 : 0);
-' "$FAILED_STEPS" "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5"
+' "$FAILED_STEPS" "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6"
 summary=$?
 set -e
 if [ "$summary" -ne 0 ]; then
@@ -189,9 +201,9 @@ if [ "$summary" -ne 0 ]; then
 fi
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
-if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ]; then
+if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ]; then
   STEP=host-exit
-  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5) after writing results; log tails:" >&2
+  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6) after writing results; log tails:" >&2
   tail -n 20 "$LOGS/boot.log" "$LOGS/restart.log" >&2
   [ ! -f "$LOGS/bad-key.log" ] || tail -n 20 "$LOGS/bad-key.log" >&2
   exit 1

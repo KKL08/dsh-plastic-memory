@@ -817,7 +817,7 @@ export async function runSavePipeline(
     if (candidate.scope === 'global' && target.scope === 'workspace') {
       // 模型对 workspace 记录重申 global 意图：转成提升候选（已是候选则静默幂等）
       if (!target.globalCandidate) {
-        scopeWarnings.push({ code: 'update-global-candidate', text: 'scope 不随更新变更；已将这条记忆标记为全局提升候选，治理时经用户确认后提升' })
+        scopeWarnings.push({ code: 'update-global-candidate', text: 'scope 不随更新变更；已将这条记忆标记为全局提升候选；用户确认后可用 memory_promote 提升（工具列表里没有它时先调 memory_load_tools）' })
       }
     } else if (candidate.scope !== target.scope) {
       scopeWarnings.push({ code: 'update-scope-kept', text: `scope 不随更新变更，记忆保持 ${target.scope}` })
@@ -1155,7 +1155,7 @@ export async function runSavePipeline(
       ...subagent.warnings,
       ...scopeWarnings,
       ...(hasCrossScopeSupersede
-        ? [{ code: 'cross-bucket-supersede' as const, text: '不允许跨作用域替代：supersedes 目标和本次写入的记忆不在同一作用域，已跳过不置 superseded。global 记忆的矛盾走 memory_scan 的冲突裁决，跨层提升合并走 memory_promote' }]
+        ? [{ code: 'cross-bucket-supersede' as const, text: '不允许跨作用域替代：supersedes 目标和本次写入的记忆不在同一作用域，已跳过不置 superseded。global 记忆的矛盾由 memory_scan 登记、memory_confirm 裁决，跨层提升合并走 memory_promote（工具列表里没有 memory_scan、memory_promote 时先调 memory_load_tools）' }]
         : []),
       ...(updateSnapshotId
         ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复` }]

@@ -128,7 +128,7 @@ describe('beta.5 升级样本', () => {
     expect(kv.recall_stats.length).toBeGreaterThan(0)
     expect(kv.scan_cache.length).toBeGreaterThan(0)
 
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     await run('memory_snapshot', { action: 'list' }) // 首次侧表访问触发导入
 
     const state = join(memoryRoot, '.state')

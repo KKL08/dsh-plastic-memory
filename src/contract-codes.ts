@@ -30,7 +30,7 @@ export type RejectCode =
 
 /** 本插件注册的工具名：它们的结果来自记忆本身，不算保存时的工具证据。 */
 export const MEMORY_TOOL_NAMES = [
-  'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote',
+  'memory_confirm', 'memory_forget', 'memory_health', 'memory_load_tools', 'memory_promote',
   'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
 ] as const
 

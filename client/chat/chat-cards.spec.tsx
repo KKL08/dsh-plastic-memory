@@ -1,4 +1,4 @@
-// 对话里的两层卡：九个工具折叠行的摘要、交付卡出现的条件、删除 / 撤销发出的命令、「查看详情」的导航目标。
+// 对话里的两层卡：十个工具折叠行的摘要、交付卡出现的条件、删除 / 撤销发出的命令、「查看详情」的导航目标。
 import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentType } from 'react'
@@ -55,7 +55,7 @@ const saveArgs = {
 const SAVED_TEXT = '已保存记忆 mem_1（preference，workspace）。下个会话注入；本会话若触发上下文压缩，压缩后即生效。'
 
 describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
-  it('九个工具各一句摘要', () => {
+  it('十个工具各一句摘要', () => {
     const hit = (id: string) => `[${id}] preference｜摘要\n原文`
     const cases: Array<[MemoryToolViewProps, string]> = [
       [result('memory_save', saveArgs, SAVED_TEXT), '已记住「测试不 mock 数据库」'],
@@ -67,6 +67,7 @@ describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
       [result('memory_scan', { scopes: ['/w/a', '/w/b'] }, '体检完成'), '体检 2 个项目'],
       [result('memory_health', { scope: 'all' }, '健康分'), '查看全部记忆的健康分'],
       [result('memory_promote', { ids: ['mem_1', 'mem_2'], target: 'agents-md' }, '已写入'), '把 2 条写进 AGENTS.md'],
+      [result('memory_load_tools', {}, '已加载'), '加载了体检工具'],
     ]
     expect(cases.map(([props]) => props.toolName)).toEqual([...MEMORY_TOOLS])
     for (const [props, summary] of cases) expect(rowSummary(props)).toBe(summary)
@@ -113,6 +114,13 @@ describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
     expect(enSummary(result('memory_scan', { scopes: ['/w/a', '/w/b'] }, 'ok'))).toMatch(/ 2 projects$/)
     expect(rowSummary(result('memory_forget', { ids: ['mem_1'], reason: 'x' }, '已遗忘 1 条记忆。'))).toBe('已删除 1 条记忆')
     expect(rowSummary(result('memory_scan', { scopes: ['/w/a'] }, 'ok'))).toBe('体检 1 个项目')
+  })
+
+  it('入口工具一句摘要，中英文各一', () => {
+    const { container, unmount } = render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><MemoryToolRow {...result('memory_load_tools', {}, 'ok')} hostT={hostT} /></PanelShell>)
+    expect(container.querySelector('.pm-tr-summary')?.textContent).toBe('Loaded checkup tools')
+    unmount()
+    expect(rowSummary(result('memory_load_tools', {}, 'ok'))).toBe('加载了体检工具')
   })
 
   it('点开后是宿主的输入 / 输出块', () => {

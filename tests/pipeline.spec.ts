@@ -164,6 +164,9 @@ describe('runSavePipeline', () => {
     expect(first.record.scope).toBe('workspace')
     expect(first.record.globalCandidate).toBe(true)
     expect(first.warnings?.map(w => w.code)).toContain('update-global-candidate')
+    // 提示写明提升用哪个工具；它默认不在工具列表里，写明先调入口
+    expect(first.warnings?.find(w => w.code === 'update-global-candidate')?.text)
+      .toMatch(/；用户确认后可用 memory_promote 提升（工具列表里没有它时先调 memory_load_tools）$/)
     const second = await runSavePipeline(
       candidate({ action: 'update', change: 'correct', id: created.record.id, scope: 'global' }), deps(store))
     if (second.kind !== 'updated') throw new Error(second.kind)
@@ -285,6 +288,8 @@ describe('runSavePipeline', () => {
     expect((await store.get('mem_global'))!.status).toBe('active')
     expect(saved.warnings?.map(w => w.code)).toContain('cross-bucket-supersede')
     expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).not.toContain('桶')   // 稳定码不变、文字不说「桶」
+    // global 记忆的矛盾：memory_scan 只登记发现，裁决在 memory_confirm
+    expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).toContain('global 记忆的矛盾由 memory_scan 登记、memory_confirm 裁决')
   })
 
   it('同 workspace 目标仍正常置 superseded（回归）', async () => {
@@ -770,6 +775,8 @@ describe('runSavePipeline：模型改写的兜底', () => {
     const r = await runSavePipeline(candidate({ scope: 'workspace', name: '新事实', content: '完全不同的新说法', force: true, supersedes: ['mem_global', 'mem_ghost', already.id] }), e.deps)
     if (r.kind !== 'saved') throw new Error(r.kind)
     expect(r.warnings?.map(w => w.code)).toEqual(['cross-bucket-supersede'])
+    // 警告指向 memory_scan、memory_promote，它们默认不在工具列表里：写明先调入口
+    expect(r.warnings?.[0]?.text).toContain('memory_load_tools')
     expect(await e.snapshots.list()).toEqual([])
     expect(await e.decisions.listSettled()).toEqual([])
   })

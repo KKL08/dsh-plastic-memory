@@ -1,5 +1,5 @@
 /**
- * 九个记忆工具的折叠行摘要，和 `memory_save` 结果的解析（交付卡也用）。纯函数，不碰 React。
+ * 十个记忆工具的折叠行摘要，和 `memory_save` 结果的解析（交付卡也用）。纯函数，不碰 React。
  *
  * 宿主只把工具结果渲染出的文本（`content`）记进会话日志，执行器的 JSON 值不落盘，所以「记住了哪条」
  * 「搜到几条」只能从 `src/tools/*` 的结果文本里读；那几句是服务端的中文定稿，改了要同步这里的正则。
@@ -11,7 +11,7 @@ import type { LocaleKey } from '../locales.ts'
 
 export const MEMORY_TOOLS = [
   'memory_save', 'memory_search', 'memory_forget', 'memory_snapshot', 'memory_source',
-  'memory_confirm', 'memory_scan', 'memory_health', 'memory_promote',
+  'memory_confirm', 'memory_scan', 'memory_health', 'memory_promote', 'memory_load_tools',
 ] as const
 export type MemoryToolName = (typeof MEMORY_TOOLS)[number]
 
@@ -237,5 +237,7 @@ export function toolSummary(toolName: MemoryToolName, args: Args | undefined, re
       if (args.dismiss === true) return { key: 'chat.tool.promote.dismiss', params: { count } }
       return { key: args.target === 'agents-md' ? 'chat.tool.promote.agentsMd' : 'chat.tool.promote.global', params: { count } }
     }
+    case 'memory_load_tools':
+      return { key: 'chat.tool.loadTools' }
   }
 }

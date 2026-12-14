@@ -382,6 +382,11 @@ describe('快照标题下的压缩引擎附注', () => {
     expect(r.tokens.workspace + r.tokens.global).toBe(estimateTokens(line))
   })
 
+  it('有读不出来的文件时，提示模型工具列表里没有 memory_scan 先调入口加载', () => {
+    expect(coldStartUnparseableText(2)).toContain('memory_scan')
+    expect(coldStartUnparseableText(2)).toContain('memory_load_tools')
+  })
+
   it('冷启动两种文案不带附注', () => {
     expect(COLD_START_TEXT).not.toContain('压缩说明')
     expect(coldStartUnparseableText(2)).not.toContain('压缩说明')

@@ -46,6 +46,7 @@ import { encodeMemoryCommand } from '../src/gui/contract.ts'
 import { fireUntilSettled, manualTimers } from './helpers/manual-timers.ts'
 import { openUserTurn, readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
 import { MEMORY_TOOL_NAMES } from '../src/contract-codes.ts'
+import { LOAD_TOOLS_NAME } from '../src/tools/load-tools-tool.ts'
 import { breakModelSelection } from './helpers/model-selection-file.ts'
 import { AutoCheckupScheduler } from '../src/gui/auto-checkup.ts'
 import { DreamsScheduler } from '../src/tools/dreams-scheduler.ts'
@@ -231,16 +232,28 @@ function sidecarAt(memoryRoot: string) {
 }
 
 describe('apply', () => {
-  it('治理默认开启：注册九个工具', async () => {
+  it('治理默认开启、按需加载：注册六个常驻工具和入口，体检、健康分、提升三个不在', async () => {
     const ctx = mockCtx()
     const memoryRoot = await makeTmpRoot()
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect(ctx.registered.sort()).toEqual([
+      'memory_confirm', 'memory_forget', 'memory_load_tools',
+      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
+    ])
+  })
+
+  it('全加载配置：注册九个工具，没有入口；不算工具证据的工具名清单是两种配置注册过的全部工具', async () => {
+    const eager = mockCtx()
+    await apply(eager as never, new Config({ memoryRoot: await makeTmpRoot(), governance: { toolLoading: 'eager' } } as never))
+    expect(eager.registered.sort()).toEqual([
       'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote',
       'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
     ])
-    // 不算工具证据的那份工具名清单要和实际注册的一致，加工具时一起改
-    expect([...MEMORY_TOOL_NAMES].sort()).toEqual(ctx.registered)
+    const onDemand = mockCtx()
+    await apply(onDemand as never, new Config({ memoryRoot: await makeTmpRoot() } as never))
+    // 加工具时一起改：入口的结果同样来自记忆本身，对话库、保存证据、梦境分档都要认得它
+    expect([...MEMORY_TOOL_NAMES].sort()).toEqual([...new Set([...eager.registered, ...onDemand.registered])].sort())
+    expect(MEMORY_TOOL_NAMES).toContain(LOAD_TOOLS_NAME)
   })
 
   it('governance.enabled=false 时只注册治理以外的工具 + memory_snapshot（快照写入/恢复必须成对）', async () => {
@@ -274,19 +287,19 @@ describe('apply', () => {
     expect(ran).toEqual(Array.from({ length: registered }, (_, i) => registered - 1 - i))
   })
 
-  it('监听 session/created、session/event、loader/volatile-update（配置热生效）与 agent/pre-step、agent/request-error（快照的发送点）', async () => {
+  it('监听 session/created、session/event、loader/volatile-update（配置热生效）、agent/pre-step、agent/request-error（快照的发送点）与 agent/disposed（按需加载的记账）', async () => {
     const ctx = mockCtx()
     const memoryRoot = await makeTmpRoot()
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect([...ctx.listeners.keys()].sort()).toEqual([
-      'agent/pre-step', 'agent/request-error', 'loader/volatile-update', 'session/created', 'session/event',
+      'agent/disposed', 'agent/pre-step', 'agent/request-error', 'loader/volatile-update', 'session/created', 'session/event',
     ])
     // 两个监听都排在最外层：next() 返回时压缩已经做完；compaction-basic 恢复时返回 retry 不调 next()，里层看不到
     expect(ctx.listenerOptions.get('agent/pre-step')).toEqual({ prepend: true })
     expect(ctx.listenerOptions.get('agent/request-error')).toEqual({ prepend: true })
   })
 
-  it('Fix 1 回归：ctx.get 对任意服务名抛错也不拖垮插件加载，九个工具照常注册', async () => {
+  it('Fix 1 回归：ctx.get 对任意服务名抛错也不拖垮插件加载，默认的工具照常注册', async () => {
     // 真实 cordis 的 Context 是 proxy：对未 inject 的服务名走属性访问会抛错，且不会退化为
     // undefined。mockCtx() 的 get() 对未知服务名返回 undefined，测不出这种抛错——这里用会抛错的
     // get() 逼近 cordis 行为，钉住"服务解析失败/抛错不能让 apply() 整体失败"这条回归。
@@ -294,17 +307,19 @@ describe('apply', () => {
     const memoryRoot = await makeTmpRoot()
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect(ctx.registered.sort()).toEqual([
-      'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote',
-      'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_confirm', 'memory_forget', 'memory_load_tools',
+      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
     ])
   })
 
-  it('九个工具的描述与参数说明里不出现「桶」', async () => {
+  it('全部工具（两种加载方式注册的合在一起）的描述与参数说明里不出现「桶」', async () => {
     type ToolDef = { name: string; description: string; parameters: unknown }
     const defs = new Map<string, ToolDef>()
-    const ctx = { ...mockCtx(), tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } } }
-    await apply(ctx as never, new Config({ memoryRoot: await makeTmpRoot() } as never))
-    expect(defs.size).toBe(9)
+    for (const toolLoading of ['on-demand', 'eager']) {
+      const ctx = { ...mockCtx(), tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } } }
+      await apply(ctx as never, new Config({ memoryRoot: await makeTmpRoot(), governance: { toolLoading } } as never))
+    }
+    expect(defs.size).toBe(10)
     for (const def of defs.values()) expect(JSON.stringify([def.description, def.parameters]), def.name).not.toContain('桶')
   })
 
@@ -361,8 +376,8 @@ describe('apply', () => {
       encodeRecord(record({ id: 'mem_good', content: '坏文件旁边的好记忆 zebra' }), {}), 'utf8')
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect([...defs.keys()].sort()).toEqual([
-      'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote',
-      'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_confirm', 'memory_forget', 'memory_load_tools',
+      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
     ])
     // 加载期零 I/O：apply 不建索引、不建 .state/，目录里只有测试放的两个文件
     expect((await readdir(join(memoryRoot, 'global'))).sort()).toEqual(['broken.md', 'good.md'])
@@ -812,7 +827,7 @@ describe('自动体检接线', () => {
     const memoryRoot = await seedMemory(await makeTmpRoot())
     await new AutoCheckupSettingStore(sidecarAt(memoryRoot).autoCheckups).set({ kind: 'all' }, 1)
     const ctx = mockCtx({ agentDefaultModel: { currentSelection: () => DEFAULT_ROUTE } })
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     expect(ctx.registered).toContain('memory_scan')
     expect(ctx.llmRequests).toEqual([])
   })
@@ -934,7 +949,7 @@ describe('体检后续段接线', () => {
     const get = (name: string) => (name === 'llm' && llm !== undefined ? llm : ctx.get(name))
     const tools = new Map<string, { execute(args: unknown, exec: unknown): Promise<unknown> }>()
     const register = (def: { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }) => { tools.set(def.name, def); return ctx.tools.register(def) }
-    await apply({ ...ctx, get, tools: { register }, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
+    await apply({ ...ctx, get, tools: { register }, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     const scanGlobal = async () => JSON.parse((await defs[0]!.handler({ rawInput: ' scan {"layer":{"kind":"global"}}', agent: routed })).text!) as Record<string, unknown>
     const pendingView = async () => pendingViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_VIEW_FILES.pending), 'utf8')))
     const ledger = () => new PendingDecisionsStore(sidecarAt(memoryRoot).pending).list()
@@ -1184,7 +1199,7 @@ describe('侧表与旧 KV 导入接线', () => {
     expect(base.domain.opens).toBe(0)
   })
 
-  it('storageDomain 缺席：照常挂载九个工具，侧表照常可用；不写标记、本进程只探测一次（服务可能只是暂时没挂上，下次启动再探）', async () => {
+  it('storageDomain 缺席：照常挂载默认的工具，侧表照常可用；不写标记、本进程只探测一次（服务可能只是暂时没挂上，下次启动再探）', async () => {
     const memoryRoot = await makeTmpRoot()
     const base = mockCtx()
     let probes = 0
@@ -1192,8 +1207,8 @@ describe('侧表与旧 KV 导入接线', () => {
     const { ctx, defs } = withTools({ ...base, get: (name: string) => { if (name === 'storageDomain') probes++; return get(name) } })
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect([...defs.keys()].sort()).toEqual([
-      'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote',
-      'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_confirm', 'memory_forget', 'memory_load_tools',
+      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
     ])
     await defs.get('memory_snapshot')!.execute({ action: 'create' }, fakeExec())
     await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec())
@@ -1708,7 +1723,7 @@ describe('语义扫描请求形状', () => {
       logger: { info() {}, warn() {}, error() {} },
     }
     const memoryRoot = await seedMemory(await makeTmpRoot())
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     const cwd = await makeTmpRoot()
     await seedProjectMemory(memoryRoot, cwd)
     const session = { header: { id: 'sess-1', cwd }, seq: 0, requestHeader: () => undefined }
@@ -1755,7 +1770,7 @@ describe('语义扫描请求形状', () => {
     ]
     base.llmScript.push(brokenStream(), brokenStream())
 
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     const session = { header: { id: 'sess-1', cwd }, seq: 0, requestHeader: () => undefined }
     const exec = fakeExec({
       agent: { session, options: { provider: 'deepseek', model: 'deepseek-chat' } } as unknown as ToolRunContext['agent'],
@@ -1781,7 +1796,7 @@ describe('语义扫描请求形状', () => {
       { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'request aborted' } } },
     ])
     const memoryRoot = await seedMemory(await makeTmpRoot())
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     const cwd = await makeTmpRoot()
     await seedProjectMemory(memoryRoot, cwd)
     const session = { header: { id: 'sess-1', cwd }, seq: 0, requestHeader: () => undefined }
@@ -1818,7 +1833,7 @@ describe('语义扫描请求形状', () => {
       ],
     )
     const memoryRoot = await seedMemory(await makeTmpRoot())
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     const cwd = await makeTmpRoot()
     await seedProjectMemory(memoryRoot, cwd)
     const session = { header: { id: 'sess-1', cwd }, seq: 0, requestHeader: () => undefined }
@@ -1988,7 +2003,7 @@ describe('指令文件：体检按项目读宿主的指令文件', () => {
     const base = mockCtx()
     const ctx = { ...base, tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } }, logger: { info() {}, warn() {}, error() {} } }
     const memoryRoot = await seedMemory(await makeTmpRoot())
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     const execIn = (cwd: string) => fakeExec({
       agent: { session: { header: { id: 'sess-1', cwd }, seq: 0, requestHeader: () => undefined }, options: { provider: 'deepseek', model: 'deepseek-chat' } } as unknown as ToolRunContext['agent'],
     })
@@ -2133,7 +2148,7 @@ describe('配置热生效（loader/volatile-update）', () => {
       { type: 'compaction/end', time, data: { compactionId: 'cmp_1', turn: 1, ...(error === undefined ? {} : { error }) } })
     /** 会话里一共发过几份快照消息（含已被后来那份取代的）。 */
     const snapshotCount = () => session.deriveMessages().filter(m => m.source.kind === SNAPSHOT_SOURCE_KIND).length
-    return { memoryRoot, defs, config, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
+    return { memoryRoot, defs, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
   }
 
   /** 缺省设置（检索来源两者、记忆带原话开）下各档的下钻引导。 */
@@ -2211,11 +2226,12 @@ describe('配置热生效（loader/volatile-update）', () => {
 
   it('memory_health 按配置的检索输出上限判上限偏低，改了下一次就按新值', async () => {
     // 阈值 5000 推出 4750：配置 3000 时上限是用户自己设的，不列；改成 8000 后是阈值在压，列 4750
-    const t = await setup({ search: { outputCharBudget: 3000 } }, { toolResultPruner: { config: { thresholdChars: 5000 } } })
+    const eager = { governance: { toolLoading: 'eager' } }
+    const t = await setup({ ...eager, search: { outputCharBudget: 3000 } }, { toolResultPruner: { config: { thresholdChars: 5000 } } })
     const health = async () => (await t.tool('memory_health').execute({}, t.exec) as { lowSearchBudget?: unknown }).lowSearchBudget
     expect(await health()).toBeUndefined()
 
-    expect(await t.update({ search: { outputCharBudget: 8000 } })).toEqual([['search', 'outputCharBudget']])
+    expect(await t.update({ ...eager, search: { outputCharBudget: 8000 } })).toEqual([['search', 'outputCharBudget']])
     expect(await health()).toEqual({ thresholdChars: 5000, budgetChars: 4750 })
   })
 
@@ -2433,12 +2449,12 @@ describe('配置热生效（loader/volatile-update）', () => {
   })
 
   it('关闭体检：四个治理工具注销、治理类子命令返回 governance-disabled、其余照常；重开后恢复，记忆不变', async () => {
-    const t = await setup()
+    const t = await setup({ governance: { toolLoading: 'eager' } })
     await t.putGlobal({ id: 'mem_keep', content: '一直都在的记忆' })
     const before = await readFile(join(t.memoryRoot, 'global', 'mem_keep.md'), 'utf8')
     expect([...t.defs.keys()]).toEqual(expect.arrayContaining(GOVERNANCE_TOOLS))
 
-    expect(await t.update({ governance: { enabled: false } })).toEqual([['governance', 'enabled']])
+    expect(await t.update({ governance: { enabled: false, toolLoading: 'eager' } })).toEqual([['governance', 'enabled']])
     expect([...t.defs.keys()].sort()).toEqual(['memory_forget', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source'])
     for (const line of [
       '/memory resolve {"decisionId":"pd_x","verdict":"keep-left"}', '/memory undo {"decisionId":"pd_x"}',
@@ -2456,7 +2472,7 @@ describe('配置热生效（loader/volatile-update）', () => {
     // 「仍然有效」在体检关闭时照常可用：很久没确认的建议不靠模型，关闭时照样列出
     expect((await t.command('/memory confirm {"memoryId":"mem_none"}')).body).toMatchObject({ ok: false, code: 'not-found' })
 
-    await t.update({ governance: { enabled: true } })
+    await t.update({ governance: { enabled: true, toolLoading: 'eager' } })
     expect([...t.defs.keys()]).toEqual(expect.arrayContaining(GOVERNANCE_TOOLS))
     expect((await t.command('/memory resolve {"decisionId":"pd_x","verdict":"keep-left"}')).body).toMatchObject({ ok: false, code: 'not-found' })
     expect(await readFile(join(t.memoryRoot, 'global', 'mem_keep.md'), 'utf8')).toBe(before)
@@ -2610,7 +2626,7 @@ describe('配置热生效（loader/volatile-update）', () => {
   })
 
   it('模型 memory_scan / memory_promote / memory_confirm 后，待处理与全部记忆跟着变', async () => {
-    const t = await setup()
+    const t = await setup({ governance: { toolLoading: 'eager' } })
     // 在项目会话里存 global：管线降级为本项目 + 提升候选
     const saved = await t.save({ type: 'preference', scope: 'global', name: '都用 vitest', content: '所有项目都用 vitest' })
     const id = saved.record!.id
@@ -2678,6 +2694,130 @@ describe('配置热生效（loader/volatile-update）', () => {
     await t.update({ builtinDecayDays: { project: 30, knowledge: 5 } })
     expect(await searchHits(t, { query: '报销' })).toEqual([{ id: 'mem_know', type: 'knowledge', stalenessNote: STALENESS_NOTE(10) }])
     await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual(['mem_know']))
+  })
+
+  describe('治理工具按需加载', () => {
+    const ON_DEMAND = ['memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
+    const EAGER = ['memory_confirm', 'memory_forget', 'memory_health', 'memory_promote', 'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source']
+    const LOADED = ['memory_health', 'memory_promote', 'memory_scan']
+    type LoadOut = { kind: string; message: string }
+    const memoryTools = (defs: Map<string, unknown>) => [...defs.keys()].filter(name => name.startsWith('memory_')).sort()
+
+    type Setup = Awaited<ReturnType<typeof setup>>
+    /** 宿主 agent 的替身：带自己作用域的 ctx.tools.register，同一作用域里重名注册直接抛错（宿主同样如此）。load 在这个 agent 里调一次入口。 */
+    function scopedAgent(t: Setup, session: Session) {
+      const scoped = new Map<string, ToolDef>()
+      const agent = {
+        session, options: {},
+        ctx: {
+          tools: {
+            register: (def: ToolDef) => {
+              if (scoped.has(def.name)) throw new Error(`tool "${def.name}" is already registered in this scope`)
+              scoped.set(def.name, def)
+              return () => { scoped.delete(def.name) }
+            },
+          },
+        },
+      }
+      const exec = fakeExec({ agent } as never)
+      return { agent, scoped, exec, load: async () => await t.tool('memory_load_tools').execute({}, exec) as LoadOut }
+    }
+    it('默认配置：常驻六个工具加入口，没有体检、健康分、提升', async () => {
+      const t = await setup()
+      expect(memoryTools(t.defs)).toEqual(ON_DEMAND)
+    })
+
+    it('调入口后三个工具注册进这个 agent 的作用域，health 能调通，回执写明下一步起可用；插件作用域里照旧没有', async () => {
+      const t = await setup()
+      const main = scopedAgent(t, t.session)
+      const out = await main.load()
+      expect(out.kind).toBe('loaded')
+      expect(out.message).toContain('下一步')
+      expect([...main.scoped.keys()].sort()).toEqual(LOADED)
+      expect(memoryTools(t.defs)).toEqual(ON_DEMAND)
+      expect(await main.scoped.get('memory_health')!.execute({}, main.exec)).toMatchObject({ kind: 'single', score: expect.any(Number) })
+    })
+
+    it('拿不到会话的调用：报错，不加载', async () => {
+      const t = await setup()
+      await expect(t.tool('memory_load_tools').execute({}, fakeExec())).rejects.toThrow('拿不到会话')
+    })
+
+    it('同一 agent 再调一次入口：不报错、不再注册，回执是已加载', async () => {
+      const t = await setup()
+      const main = scopedAgent(t, t.session)
+      await main.load()
+      const again = await main.load()
+      expect(again.kind).toBe('already-loaded')
+      expect(again.message).toContain('已加载过')
+      expect([...main.scoped.keys()].sort()).toEqual(LOADED)
+    })
+
+    it('另一个 agent 里没有这三个工具，要自己调入口；子会话里 scan、promote 只读拒绝，health 可用', async () => {
+      const t = await setup()
+      const main = scopedAgent(t, t.session)
+      await main.load()
+      const other = scopedAgent(t, hostSession('sess-other', { cwd: t.session.header.cwd }))
+      expect(other.scoped.size).toBe(0)
+      expect((await other.load()).kind).toBe('loaded')
+
+      const childSession = hostSession('sess-child', { cwd: t.session.header.cwd, delegationDepth: 1, parentSession: 'sess-hot' as never })
+      t.listeners.get('session/created')!(childSession)
+      const child = scopedAgent(t, childSession)
+      expect(child.scoped.size).toBe(0)
+      expect((await child.load()).kind).toBe('loaded')
+      expect(await child.scoped.get('memory_scan')!.execute({ layers: 'rule' }, child.exec)).toMatchObject({ code: 'subagent-readonly' })
+      expect(await child.scoped.get('memory_promote')!.execute({ ids: ['mem_x'] }, child.exec)).toMatchObject({ code: 'subagent-readonly' })
+      expect(await child.scoped.get('memory_health')!.execute({}, child.exec)).toMatchObject({ kind: 'single', score: expect.any(Number) })
+    })
+
+    it('全加载配置：九个工具都在，没有入口', async () => {
+      const t = await setup({ governance: { toolLoading: 'eager' } })
+      expect(memoryTools(t.defs)).toEqual(EAGER)
+    })
+
+    it('热更新：按需改全加载，三个工具进插件作用域、入口消失、agent 作用域的登记清空；改回来反过来', async () => {
+      const t = await setup()
+      const main = scopedAgent(t, t.session)
+      await main.load()
+      expect(await t.update({ governance: { toolLoading: 'eager' } })).toEqual([['governance', 'toolLoading']])
+      expect(memoryTools(t.defs)).toEqual(EAGER)
+      expect(main.scoped.size).toBe(0)
+
+      await t.update({ governance: { toolLoading: 'on-demand' } })
+      expect(memoryTools(t.defs)).toEqual(ON_DEMAND)
+      // 切回按需后记账表也是空的：再调入口重新注册
+      expect((await main.load()).kind).toBe('loaded')
+      expect([...main.scoped.keys()].sort()).toEqual(LOADED)
+    })
+
+    it('关掉治理：入口、confirm、agent 作用域里加载的三个工具都没了；重开回到按需', async () => {
+      const t = await setup()
+      const main = scopedAgent(t, t.session)
+      await main.load()
+      await t.update({ governance: { enabled: false } })
+      expect(memoryTools(t.defs)).toEqual(['memory_forget', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source'])
+      expect(main.scoped.size).toBe(0)
+      await t.update({ governance: { enabled: true } })
+      expect(memoryTools(t.defs)).toEqual(ON_DEMAND)
+    })
+
+    it('agent 销毁后移出记账表，同一个 agent 再调入口重新注册；插件卸载时撤掉表里剩下的注册', async () => {
+      const t = await setup()
+      const main = scopedAgent(t, t.session)
+      await main.load()
+      // 宿主销毁 agent 时先撤掉它作用域里的注册，再发 agent/disposed
+      main.scoped.clear()
+      t.listeners.get('agent/disposed')!({ agent: main.agent })
+      expect((await main.load()).kind).toBe('loaded')
+      expect([...main.scoped.keys()].sort()).toEqual(LOADED)
+
+      const other = scopedAgent(t, hostSession('sess-other', { cwd: t.session.header.cwd }))
+      await other.load()
+      await t.dispose()
+      expect(main.scoped.size).toBe(0)
+      expect(other.scoped.size).toBe(0)
+    })
   })
 })
 
