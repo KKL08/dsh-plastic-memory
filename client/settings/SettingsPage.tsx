@@ -23,8 +23,8 @@ import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
 import { SettingsAdvanced, SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
-  ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, OVERFLOW_MODES,
-  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes, editedFields,
+  ACCENTS, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, OVERFLOW_MODES,
+  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields,
   focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
   stepDialogueBudget, stepDreamsCap, stepInRange,
   DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
@@ -44,7 +44,7 @@ const TABS = ['what', 'how', 'manage', 'look'] as const
 type Tab = (typeof TABS)[number]
 /** 每页管哪几项：标签上的小圆点、保存行里的「在哪几页」按它算；类型迁移算「记什么」。 */
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
-  what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays'],
+  what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays', 'builtinTypeOverrides'],
   how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'searchOutputBudget', 'evidence', 'memoryQuotes'],
   manage: [
     'dreamsTier', 'dreamsFocusTypes', 'dreamsIntervalDays', 'dreamsWeeklyCap', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes',
@@ -577,7 +577,9 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   scenes: 'settings.confirm.scenes',
   removedPresets: 'settings.confirm.presets',
   customTypes: 'settings.types.label',
-  builtinDecayDays: 'settings.confirm.periods',
+  // 通用类型的两项合成一行，由 builtinDecayDays 那一行写（changeLines），builtinTypeOverrides 自己不出行
+  builtinDecayDays: 'settings.confirm.generalTypes',
+  builtinTypeOverrides: 'settings.confirm.generalTypes',
   budget: 'settings.budget.label',
   overflow: 'settings.overflow.label',
   searchSource: 'settings.source.label',
@@ -647,8 +649,9 @@ function partsText(t: Translate, parts: Partial<Record<'added' | 'edited' | 'res
 /** @param historyLabel 自动清理历史版本那一行的名字：带实际生效的天数，和页面上的开关名一致。 */
 function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields, changed: ReadonlySet<keyof SettingsFields>,
   migrations: Migrations, counts: MemoryCounts, historyLabel: string): string[] {
-  // 改过的预设存在 customTypes 里，所以 customTypes 变了也要看预设那一行
-  const isChanged = (key: keyof SettingsFields) => changed.has(key) || (key === 'removedPresets' && changed.has('customTypes'))
+  // 改过的预设存在 customTypes 里，所以 customTypes 变了也要看预设那一行；通用类型同理，两项都写在 builtinDecayDays 那一行
+  const isChanged = (key: keyof SettingsFields) => changed.has(key)
+    || (key === 'removedPresets' && changed.has('customTypes')) || (key === 'builtinDecayDays' && changed.has('builtinTypeOverrides'))
   const lines = (Object.keys(FIELD_LABELS) as (keyof SettingsFields)[]).filter(isChanged).map((key) => {
     let change: string
     if (key === 'removedPresets') {
@@ -664,11 +667,17 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
       const moved = Object.entries(migrations).flatMap(([from, m]) => m.action === 'retype' ? [from, m.to] : [])
       const without = (types: SettingsFields['customTypes']) => Object.fromEntries(Object.entries(types).filter(([name]) => !moved.includes(name)))
       change = partsText(t, customTypeChanges(without(saved.customTypes), without(fields.customTypes)))
+    } else if (key === 'builtinTypeOverrides') {
+      change = ''
     } else if (key === 'builtinDecayDays') {
       const days = (n: number | null) => n === null ? t('settings.types.periodNone') : t('settings.types.periodDays', { n })
-      change = BUILTIN_TYPE_NAMES.filter(name => decayDaysOf(saved, name) !== decayDaysOf(fields, name))
-        .map(name => t('settings.confirm.period', { name: typeNames(t, [typeLabel(t, name, {})]), from: days(decayDaysOf(saved, name)), to: days(decayDaysOf(fields, name)) }))
-        .join(t('settings.confirm.partSep'))
+      // 修改、恢复默认和预设那一行同一套说法、按类分组；只改了周期的逐类写前后天数
+      const changes = builtinTypeChanges(saved, fields)
+      const labels = (kind: 'edited' | 'reset') => changes.filter(c => c.kind === kind).map(c => typeLabel(t, c.name, {}))
+      const periods = changes.flatMap(c => c.kind === 'period'
+        ? [t('settings.confirm.period', { name: typeNames(t, [typeLabel(t, c.name, {})]), from: days(c.from), to: days(c.to) })]
+        : [])
+      change = [partsText(t, { edited: labels('edited'), reset: labels('reset') }), ...periods].filter(part => part !== '').join(t('settings.confirm.partSep'))
     } else if (key === 'dreamsFocusTypes') {
       const names = (list: readonly string[]) => typeNames(t, list.map(n => typeLabel(t, n, { customTypes: fields.customTypes })))
       const before = focusTypesBefore(saved, fields, counts)

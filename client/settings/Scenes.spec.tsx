@@ -6,6 +6,7 @@ import { createFakeGateway } from '../gateway.fake.ts'
 import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { nextSceneId, TYPE_DEFINITIONS } from './config.ts'
+import { controlsCss } from './controls.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
@@ -403,7 +404,7 @@ describe('记忆类型列表', () => {
   it('编辑直接打开表单：没有「‹ 返回」，确定后直接进页面草稿', async () => {
     const { form } = setup({ value: { customTypes: { 'domain-term': term } } })
     fireEvent.click(button('编辑 术语'))
-    const f = dialog('编辑类型')
+    const f = dialog('术语')
     expect(within(f).queryByRole('button', { name: '‹ 返回' })).toBeNull()
     fireEvent.change(within(f).getByLabelText('确认周期（天）'), { target: { value: '30' } })
     fireEvent.click(button('确定', f))
@@ -429,25 +430,143 @@ describe('记忆类型列表', () => {
 describe('通用、预设类型', () => {
   const edited = { ...TYPE_DEFINITIONS.procedure, decayDays: 60 }
 
-  it('编辑通用类型：弹层以类型名为题，定义原文只读列出，只有确认周期一个输入框；取消就收起', () => {
+  it('编辑通用类型：弹层以类型名为题，换成类型表单；中文名、英文名只读并合写一句说明，其余预填出厂定义能改；打开时焦点在说明；取消就收起', () => {
     setup()
     fireEvent.click(button('编辑 用户画像'))
     const f = dialog('用户画像')
-    expect(within(f).getByText('profile')).toBeInTheDocument()
-    expect(within(f).getByText(TYPE_DEFINITIONS.profile.whenToSave)).toBeInTheDocument()
-    expect(within(f).getByText('带入后怎么用')).toBeInTheDocument()
-    expect(within(f).getByText(TYPE_DEFINITIONS.profile.howToUse!)).toBeInTheDocument()
-    expect(within(f).getByText('全文')).toBeInTheDocument()
-    expect(within(f).getAllByRole('textbox')).toHaveLength(1)
+    expect(within(f).getByLabelText('说明')).toHaveFocus()
+    expect(within(f).getByLabelText('中文名')).toHaveValue('用户画像')
+    expect(within(f).getByLabelText('中文名')).toHaveAttribute('readonly')
+    expect(within(f).getByLabelText('中文名')).not.toHaveAccessibleDescription()
+    expect(within(f).getByLabelText('英文名')).toHaveValue('profile')
+    expect(within(f).getByLabelText('英文名')).toHaveAttribute('readonly')
+    expect(within(f).getByLabelText('英文名')).toHaveAccessibleDescription('通用类型的中文名和英文名不能改。')
+    for (const [label, value] of [['说明', TYPE_DEFINITIONS.profile.description], ['什么时候记', TYPE_DEFINITIONS.profile.whenToSave], ['带入后怎么用', TYPE_DEFINITIONS.profile.howToUse]] as const) {
+      expect(within(f).getByLabelText(label)).toHaveValue(value)
+      expect(within(f).getByLabelText(label)).not.toHaveAttribute('readonly')
+    }
+    expect(within(within(f).getByRole('tablist', { name: '怎么召回' })).getByRole('tab', { name: '全文' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(within(f).getByRole('tablist', { name: '治理优先级' })).getByRole('tab', { name: '低' })).toHaveAttribute('aria-selected', 'true')
     expect(within(f).getByRole('textbox', { name: '确认周期（天）' })).toHaveValue('')
+    expect(within(f).queryByRole('button', { name: /恢复默认/ })).toBeNull()
     fireEvent.click(button('取消', f))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('通用类型改说明和召回：卡上标「已改」、卡脚只有「编辑」；「记什么」标签出小圆点；保存确认写「修改」，按键写 builtinTypeOverrides', async () => {
+    const { form } = setup()
+    fireEvent.click(button('编辑 项目信息'))
+    const f = dialog('项目信息')
+    fireEvent.change(within(f).getByLabelText('说明'), { target: { value: '  我手上的项目。 ' } })
+    fireEvent.click(within(within(f).getByRole('tablist', { name: '怎么召回' })).getByRole('tab', { name: '全文' }))
+    fireEvent.click(button('确定', f))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const card = typeRow('项目信息')
+    expect(within(card).getByText('已改')).toBeInTheDocument()
+    expect(within(card.querySelector('.pm-tile-foot') as HTMLElement).getAllByRole('button').map(b => b.textContent)).toEqual(['编辑'])
+    expect(within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: /^记什么/ })).toHaveAccessibleName('记什么，有未保存的修改')
+    fireEvent.click(button('保存'))
+    expect(confirmLines()).toEqual(['通用类型：修改「项目信息」'])
+    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    await clickSave(form)
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinTypeOverrides', 'project'], value: { description: '我手上的项目。', recall: 'core' } }])
+  })
+
+  it('确认框里通用类型一行和预设同一套说法：修改、恢复默认按类分组拼名字，只改周期的照旧写前后天数', async () => {
+    setup({ value: { builtinTypeOverrides: { reference: { description: '我的参考' } } } })
+    for (const name of ['项目信息', '用户画像']) {
+      fireEvent.click(button(`编辑 ${name}`))
+      fireEvent.change(within(dialog(name)).getByLabelText('说明'), { target: { value: `${name}的新说明` } })
+      fireEvent.click(button('确定', dialog(name)))
+    }
+    fireEvent.click(button('编辑 参考引用'))
+    fireEvent.click(button('参考引用的说明恢复默认', dialog('参考引用')))
+    fireEvent.click(button('确定', dialog('参考引用')))
+    fireEvent.click(button('编辑 事实与经验'))
+    fireEvent.change(within(dialog('事实与经验')).getByRole('textbox', { name: '确认周期（天）' }), { target: { value: '30' } })
+    fireEvent.click(button('确定', dialog('事实与经验')))
+    fireEvent.click(button('保存'))
+    expect(confirmLines()).toEqual(['通用类型：修改「用户画像」「项目信息」；恢复默认「参考引用」；「事实与经验」90 天 → 30 天'])
+  })
+
+  it('字段旁的恢复默认：只出现在和出厂不同的字段上，点了填回出厂、焦点回到这一栏；全恢复后保存写 unset、「已改」消失，确认写「恢复默认」', async () => {
+    const { form } = setup({ value: { builtinTypeOverrides: { project: { description: '我的说明', recall: 'core' } } } })
+    expect(within(typeRow('项目信息')).getByText('已改')).toBeInTheDocument()
+    fireEvent.click(button('编辑 项目信息'))
+    const f = dialog('项目信息')
+    expect(within(f).getAllByRole('button', { name: /恢复默认$/ }).map(b => b.getAttribute('aria-label'))).toEqual(['项目信息的说明恢复默认', '项目信息的怎么召回恢复默认'])
+    fireEvent.click(button('项目信息的说明恢复默认', f))
+    expect(within(f).getByLabelText('说明')).toHaveValue(TYPE_DEFINITIONS.project.description)
+    expect(within(f).getByLabelText('说明')).toHaveFocus()
+    expect(within(f).queryByRole('button', { name: '项目信息的说明恢复默认' })).toBeNull()
+    fireEvent.click(button('项目信息的怎么召回恢复默认', f))
+    expect(within(within(f).getByRole('tablist', { name: '怎么召回' })).getByRole('tab', { name: '摘要' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(within(f).getByRole('tablist', { name: '怎么召回' })).getByRole('tab', { name: '摘要' })).toHaveFocus()
+    fireEvent.change(within(f).getByLabelText('什么时候记'), { target: { value: '改一下' } })
+    expect(button('项目信息的什么时候记恢复默认', f)).toBeInTheDocument()
+    fireEvent.change(within(f).getByLabelText('什么时候记'), { target: { value: `${TYPE_DEFINITIONS.project.whenToSave}  ` } })
+    expect(within(f).queryByRole('button', { name: /恢复默认$/ })).toBeNull()
+    fireEvent.click(button('确定', f))
+    expect(within(typeRow('项目信息')).queryByText('已改')).toBeNull()
+    fireEvent.click(button('保存'))
+    expect(confirmLines()).toEqual(['通用类型：恢复默认「项目信息」'])
+    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    await clickSave(form)
+    expect(form.calls[0]!.ops).toEqual([{ op: 'unset', path: ['builtinTypeOverrides', 'project'] }])
+  })
+
+  it('清空「带入后怎么用」能确定：保存写空串，再打开这一栏是空的', async () => {
+    const { form } = setup()
+    fireEvent.click(button('编辑 参考引用'))
+    fireEvent.change(within(dialog('参考引用')).getByLabelText('带入后怎么用'), { target: { value: ' ' } })
+    fireEvent.click(button('确定', dialog('参考引用')))
+    fireEvent.click(button('编辑 参考引用'))
+    expect(within(dialog('参考引用')).getByLabelText('带入后怎么用')).toHaveValue('')
+    fireEvent.click(button('取消', dialog('参考引用')))
+    await clickSave(form)
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinTypeOverrides', 'reference'], value: { howToUse: '' } }])
+  })
+
+  it('必填清空后点「确定」：提示必填、弹层不关；出厂有周期的清空周期「确定」置灰', () => {
+    setup()
+    fireEvent.click(button('编辑 事实与经验'))
+    const f = dialog('事实与经验')
+    fireEvent.change(within(f).getByLabelText('说明'), { target: { value: ' ' } })
+    fireEvent.change(within(f).getByLabelText('什么时候记'), { target: { value: '' } })
+    expect(within(f).getByLabelText('说明')).not.toHaveAttribute('aria-invalid')
+    fireEvent.click(button('确定', f))
+    expect(dialog('事实与经验')).toBeInTheDocument()
+    expect(within(f).getByLabelText('说明')).toHaveAccessibleDescription('必填。')
+    expect(within(f).getByLabelText('什么时候记')).toHaveAccessibleDescription('必填。')
+    fireEvent.change(within(f).getByLabelText('说明'), { target: { value: 'x' } })
+    fireEvent.change(within(f).getByLabelText('什么时候记'), { target: { value: 'y' } })
+    fireEvent.change(within(f).getByLabelText('确认周期（天）'), { target: { value: '' } })
+    expect(button('确定', f)).toBeDisabled()
+  })
+
+  it('预设、我加的类型表单：标题是类型名，不出字段旁的恢复默认', () => {
+    setup({ value: { customTypes: { term, decision: { ...TYPE_DEFINITIONS.decision, description: '改过' } } } })
+    fireEvent.click(button('编辑 决定'))
+    expect(within(dialog('决定')).getByLabelText('说明')).toHaveValue('改过')
+    expect(within(dialog('决定')).queryByRole('button', { name: /恢复默认/ })).toBeNull()
+    fireEvent.click(button('取消', dialog('决定')))
+    fireEvent.click(button('编辑 术语'))
+    expect(within(dialog('术语')).queryByRole('button', { name: /恢复默认/ })).toBeNull()
+  })
+
+  it('只读框的字用正常颜色、底色调淡，禁用框仍是灰字；说明类多行框按内容撑高、最多约 8 行', () => {
+    expect(controlsCss).toMatch(/\.pm-input:read-only:not\(:disabled\) \{[^}]*color: var\(--pm-text\);[^}]*background: var\(--pm-bg-block\)/)
+    // 暗色下可编辑框的底（layer-3）和平台灰块同色，只读框换成比弹层底更深一档的 layer-1
+    expect(controlsCss).toMatch(/body\[data-ds-dark-theme\] \.pm-input:read-only:not\(:disabled\) \{[^}]*background: var\(--pm-bg\)/)
+    expect(controlsCss).toMatch(/\.pm-input:disabled \{[^}]*color: var\(--pm-text-3\)/)
+    expect(controlsCss).toMatch(/\.pm-input--multiline \{[^}]*field-sizing: content;/)
+    expect(controlsCss).toMatch(/\.pm-input--multiline \{[^}]*max-height: calc\(8 \* 1\.5em/)
   })
 
   it('编辑预设：预填出厂定义、英文名不能改；改了标「已改」，保存写同名 customTypes', async () => {
     const { form } = setup()
     fireEvent.click(button('编辑 可复用流程'))
-    const f = dialog('编辑类型')
+    const f = dialog('可复用流程')
     expect(within(f).getByLabelText('中文名')).toHaveValue('可复用流程')
     expect(within(f).getByLabelText('英文名')).toHaveValue('procedure')
     expect(within(f).getByLabelText('英文名')).toHaveAttribute('readonly')
@@ -477,8 +596,8 @@ describe('通用、预设类型', () => {
   it('编辑预设改回和出厂一样：等于恢复默认', async () => {
     const { form } = setup({ value: { customTypes: { procedure: edited } } })
     fireEvent.click(button('编辑 可复用流程'))
-    fireEvent.change(within(dialog('编辑类型')).getByLabelText('确认周期（天）'), { target: { value: '90' } })
-    fireEvent.click(button('确定', dialog('编辑类型')))
+    fireEvent.change(within(dialog('可复用流程')).getByLabelText('确认周期（天）'), { target: { value: '90' } })
+    fireEvent.click(button('确定', dialog('可复用流程')))
     expect(within(typeRow('可复用流程')).queryByText('已改')).toBeNull()
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'unset', path: ['customTypes', 'procedure'] }])
@@ -599,8 +718,8 @@ describe('改名与删除：已有记忆怎么办', () => {
   it('没存过记忆的类型直接改名，场景组成跟着换', async () => {
     const { form, gateway } = setup({ value: pool })
     fireEvent.click(button('编辑 术语'))
-    fireEvent.change(within(dialog('编辑类型')).getByLabelText('英文名'), { target: { value: 'glossary' } })
-    fireEvent.click(button('确定', dialog('编辑类型')))
+    fireEvent.change(within(dialog('术语')).getByLabelText('英文名'), { target: { value: 'glossary' } })
+    fireEvent.click(button('确定', dialog('术语')))
     expect(screen.queryByRole('dialog')).toBeNull()
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([
@@ -614,7 +733,7 @@ describe('改名与删除：已有记忆怎么办', () => {
   it('存过记忆的改名先二选一；跟着改名在保存时先写配置、再迁移', async () => {
     const { form, gateway } = setup({ value: pool, memories: ['domain-term', 'domain-term'] })
     fireEvent.click(button('编辑 术语'))
-    const f = dialog('编辑类型')
+    const f = dialog('术语')
     fireEvent.change(within(f).getByLabelText('英文名'), { target: { value: 'glossary' } })
     fireEvent.click(button('确定', f))
     expect(within(f).getByText('「术语」存过 2 条记忆，改名后：')).toBeInTheDocument()
@@ -631,12 +750,12 @@ describe('改名与删除：已有记忆怎么办', () => {
   it('改名时问旧记忆怎么办：焦点在「取消」；Esc 只收起这一问，表单和改了的英文名都还在', () => {
     setup({ value: pool, memories: ['domain-term'] })
     fireEvent.click(button('编辑 术语'))
-    const f = dialog('编辑类型')
+    const f = dialog('术语')
     fireEvent.change(within(f).getByLabelText('英文名'), { target: { value: 'glossary' } })
     fireEvent.click(button('确定', f))
     expect(button('取消', f)).toHaveFocus()
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(dialog('编辑类型')).toBeInTheDocument()
+    expect(dialog('术语')).toBeInTheDocument()
     expect(within(f).queryByRole('button', { name: '跟着改名' })).toBeNull()
     expect(within(f).getByLabelText('英文名')).toHaveValue('glossary')
   })
@@ -691,9 +810,9 @@ describe('改名与删除：已有记忆怎么办', () => {
       respond: command => fails ? { ok: false, cmd: command.cmd, code: 'failed', message: 'x' } as never : { ok: true, cmd: command.cmd, migrated: 1 },
     })
     fireEvent.click(button('编辑 术语'))
-    fireEvent.change(within(dialog('编辑类型')).getByLabelText('英文名'), { target: { value: 'glossary' } })
-    fireEvent.click(button('确定', dialog('编辑类型')))
-    fireEvent.click(button('跟着改名', dialog('编辑类型')))
+    fireEvent.change(within(dialog('术语')).getByLabelText('英文名'), { target: { value: 'glossary' } })
+    fireEvent.click(button('确定', dialog('术语')))
+    fireEvent.click(button('跟着改名', dialog('术语')))
     await clickSave(form)
     expect(await screen.findByText('配置已保存，有记忆没迁过去。')).toBeInTheDocument()
     fails = false
@@ -714,9 +833,9 @@ describe('改名与删除：已有记忆怎么办', () => {
       },
     })
     fireEvent.click(button('编辑 术语'))
-    fireEvent.change(within(dialog('编辑类型')).getByLabelText('英文名'), { target: { value: 'glossary' } })
-    fireEvent.click(button('确定', dialog('编辑类型')))
-    fireEvent.click(button('跟着改名', dialog('编辑类型')))
+    fireEvent.change(within(dialog('术语')).getByLabelText('英文名'), { target: { value: 'glossary' } })
+    fireEvent.click(button('确定', dialog('术语')))
+    fireEvent.click(button('跟着改名', dialog('术语')))
     await clickSave(form)
     expect(await screen.findByText('配置已保存，有记忆没迁过去。')).toBeInTheDocument()
     expect(screen.queryByText('连接中断，这次操作可能已经完成，以页面上显示的为准。')).toBeNull()
@@ -725,7 +844,7 @@ describe('改名与删除：已有记忆怎么办', () => {
   it('有会话但条数还没读到：按存过记忆处理，选跟着改名照样记下迁移、保存后执行', async () => {
     const { form, gateway } = setup({ value: pool, isLibraryLoading: true })
     fireEvent.click(button('编辑 术语'))
-    const f = dialog('编辑类型')
+    const f = dialog('术语')
     fireEvent.change(within(f).getByLabelText('英文名'), { target: { value: 'glossary' } })
     fireEvent.click(button('确定', f))
     expect(within(f).getByText('「术语」可能存过记忆，改名后：')).toBeInTheDocument()
@@ -741,7 +860,7 @@ describe('改名与删除：已有记忆怎么办', () => {
   it('改名跟着改之后又删掉、选保留记忆：记忆留在原名下，不迁移；确认框写删除', async () => {
     const { form, gateway } = setup({ value: pool, memories: ['domain-term'] })
     fireEvent.click(button('编辑 术语'))
-    const f = dialog('编辑类型')
+    const f = dialog('术语')
     fireEvent.change(within(f).getByLabelText('英文名'), { target: { value: 'glossary' } })
     fireEvent.click(button('确定', f))
     fireEvent.click(button('跟着改名', f))
@@ -761,9 +880,9 @@ describe('改名与删除：已有记忆怎么办', () => {
       respond: command => fails ? { ok: false, cmd: command.cmd, code: 'failed', message: 'x' } as never : { ok: true, cmd: command.cmd, migrated: 1 },
     })
     fireEvent.click(button('编辑 术语'))
-    fireEvent.change(within(dialog('编辑类型')).getByLabelText('英文名'), { target: { value: 'glossary' } })
-    fireEvent.click(button('确定', dialog('编辑类型')))
-    fireEvent.click(button('跟着改名', dialog('编辑类型')))
+    fireEvent.change(within(dialog('术语')).getByLabelText('英文名'), { target: { value: 'glossary' } })
+    fireEvent.click(button('确定', dialog('术语')))
+    fireEvent.click(button('跟着改名', dialog('术语')))
     await clickSave(form)
     expect(await screen.findByText('配置已保存，有记忆没迁过去。')).toBeInTheDocument()
     fails = false
@@ -779,7 +898,7 @@ describe('改名与删除：已有记忆怎么办', () => {
   it('没有会话时：迁移选项置灰并说明，条数读不到按存过记忆处理；保留记忆照常能删', () => {
     setup({ value: pool, hasSession: false })
     fireEvent.click(button('编辑 术语'))
-    const f = dialog('编辑类型')
+    const f = dialog('术语')
     fireEvent.change(within(f).getByLabelText('英文名'), { target: { value: 'glossary' } })
     fireEvent.click(button('确定', f))
     expect(within(f).getByText('「术语」可能存过记忆，改名后：')).toBeInTheDocument()
@@ -787,7 +906,7 @@ describe('改名与删除：已有记忆怎么办', () => {
     expect(button('跟着改名', f)).toBeDisabled()
     expect(button('移到最近删除', f)).toBeDisabled()
     fireEvent.click(button('取消', f))
-    fireEvent.click(button('取消', dialog('编辑类型')))
+    fireEvent.click(button('取消', dialog('术语')))
     fireEvent.click(button('删除 术语'))
     const row = typeRow('术语')
     expect(within(row).getByText('删除「术语」？编码在用，会一起去掉。可能存过记忆。')).toBeInTheDocument()
@@ -828,7 +947,7 @@ describe('确认周期', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(periodLine('项目信息')).toBe('确认周期 30 天')
     fireEvent.click(button('保存'))
-    expect(confirmLines()).toEqual(['通用类型的确认周期：「项目信息」7 天 → 30 天'])
+    expect(confirmLines()).toEqual(['通用类型：「项目信息」7 天 → 30 天'])
     fireEvent.click(button('取消', dialog('保存这些改动？')))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinDecayDays', 'project'], value: 30 }])
@@ -915,7 +1034,7 @@ describe('确认周期', () => {
     fireEvent.click(button('确定', f))
     expect(periodLine('用户画像')).toBe('确认周期 30 天')
     fireEvent.click(button('保存'))
-    expect(confirmLines()).toEqual(['通用类型的确认周期：「用户画像」不用定期确认 → 30 天'])
+    expect(confirmLines()).toEqual(['通用类型：「用户画像」不用定期确认 → 30 天'])
     fireEvent.click(button('取消', dialog('保存这些改动？')))
     f = openGeneral('用户画像')
     fireEvent.change(periodBox(f), { target: { value: '' } })
@@ -965,13 +1084,13 @@ describe('确认周期', () => {
   it('预设、我加的类型只在编辑表单里改周期：卡上跟着变，预设标已改', async () => {
     const { form } = setup({ value: { customTypes: { term: { ...term, decayDays: 10 } } } })
     fireEvent.click(button('编辑 决定'))
-    fireEvent.change(periodBox(dialog('编辑类型')), { target: { value: '60' } })
-    fireEvent.click(button('确定', dialog('编辑类型')))
+    fireEvent.change(periodBox(dialog('决定')), { target: { value: '60' } })
+    fireEvent.click(button('确定', dialog('决定')))
     expect(periodLine('决定')).toBe('确认周期 60 天')
     expect(within(typeRow('决定')).getByText('已改')).toBeInTheDocument()
     fireEvent.click(button('编辑 术语'))
-    fireEvent.change(periodBox(dialog('编辑类型')), { target: { value: '' } })
-    fireEvent.click(button('确定', dialog('编辑类型')))
+    fireEvent.change(periodBox(dialog('术语')), { target: { value: '' } })
+    fireEvent.click(button('确定', dialog('术语')))
     expect(periodLine('术语')).toBe('不用定期确认')
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([
@@ -983,7 +1102,7 @@ describe('确认周期', () => {
   it('编辑表单里填错：离开输入框后填的和提示都留着，确定置灰', () => {
     setup({ value: { customTypes: { term } } })
     fireEvent.click(button('编辑 术语'))
-    const f = dialog('编辑类型')
+    const f = dialog('术语')
     fireEvent.change(periodBox(f), { target: { value: '400' } })
     fireEvent.blur(periodBox(f))
     expect(periodBox(f)).toHaveValue('400')
@@ -1038,7 +1157,7 @@ describe('迁移已有记忆时连接断了、结果不明（真网关，只假�
     return { form, sent: () => real.sent.filter(c => c.cmd === 'migrate-type') }
   }
   /** 「术语」改英文名为 glossary、记忆跟着改名，保存。 */
-  async function renameAndSave(form: FakeConfigForm, labels = { edit: '编辑 术语', dialog: '编辑类型', name: '英文名', ok: '确定', follow: '跟着改名', save: '保存', confirm: '保存这些改动？' }) {
+  async function renameAndSave(form: FakeConfigForm, labels = { edit: '编辑 术语', dialog: '术语', name: '英文名', ok: '确定', follow: '跟着改名', save: '保存', confirm: '保存这些改动？' }) {
     fireEvent.click(button(labels.edit))
     fireEvent.change(within(dialog(labels.dialog)).getByLabelText(labels.name), { target: { value: 'glossary' } })
     fireEvent.click(button(labels.ok, dialog(labels.dialog)))
@@ -1087,9 +1206,9 @@ describe('迁移已有记忆时连接断了、结果不明（真网关，只假�
     await act(async () => {})
     for (const [label, name] of [['术语', 'glossary'], ['客户名', 'customer']] as const) {
       fireEvent.click(button(`编辑 ${label}`))
-      fireEvent.change(within(dialog('编辑类型')).getByLabelText('英文名'), { target: { value: name } })
-      fireEvent.click(button('确定', dialog('编辑类型')))
-      fireEvent.click(button('跟着改名', dialog('编辑类型')))
+      fireEvent.change(within(dialog(label)).getByLabelText('英文名'), { target: { value: name } })
+      fireEvent.click(button('确定', dialog(label)))
+      fireEvent.click(button('跟着改名', dialog(label)))
     }
     fireEvent.click(button('保存'))
     await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
@@ -1102,7 +1221,7 @@ describe('迁移已有记忆时连接断了、结果不明（真网关，只假�
 
   it('英文界面写同一句中性说法', async () => {
     const { form } = await openReal(() => {}, en)
-    await renameAndSave(form, { edit: 'Edit 术语', dialog: 'Edit type', name: 'Identifier', ok: 'OK', follow: 'Rename them too', save: 'Save', confirm: 'Save these changes?' })
+    await renameAndSave(form, { edit: 'Edit 术语', dialog: '术语', name: 'Identifier', ok: 'OK', follow: 'Rename them too', save: 'Save', confirm: 'Save these changes?' })
     expect(screen.getByText('The connection was interrupted. This action may have finished; the page shows the current state.')).toBeInTheDocument()
     expect(document.body).not.toHaveTextContent('Settings saved, but some memories were not updated.')
   })

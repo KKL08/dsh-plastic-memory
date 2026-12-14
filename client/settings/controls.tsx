@@ -182,8 +182,8 @@ export function Dialog({ title, closeLabel, onClose, footer, children, onBack, b
     const opener = document.activeElement as HTMLElement | null
     // 逐个元素筛，保证按文档顺序（选择器列表的查询结果有的实现不按文档顺序）
     const tabbable = () => [...dialog.current?.querySelectorAll<HTMLElement>('*') ?? []].filter(el => el.matches(TABBABLE))
-    // 打开时的焦点：标了 data-autofocus 的（如确认框的「取消」）优先，其次第一个输入框，再次第一个可聚焦的
-    const initial = tabbable().find(el => el.hasAttribute('data-autofocus')) ?? tabbable().find(el => el.matches('input, textarea')) ?? tabbable()[0]
+    // 打开时的焦点：标了 data-autofocus 的（如确认框的「取消」）优先，其次第一个能填的输入框（跳过只读框），再次第一个可聚焦的
+    const initial = tabbable().find(el => el.hasAttribute('data-autofocus')) ?? tabbable().find(el => el.matches('input:not([readonly]), textarea:not([readonly])')) ?? tabbable()[0]
     initial?.focus()
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.stopPropagation(); close.current(); return }
@@ -228,9 +228,16 @@ export const controlsCss = `
   width: 100%; max-width: 320px; height: 34px; padding: 0 12px; border: .5px solid var(--pm-line-input);
   border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-raised); font: inherit; font-size: 13px; line-height: 1.5; color: var(--pm-text);
 }
-.pm-input--multiline { max-width: none; height: auto; min-height: 56px; padding: 6px 12px; resize: vertical; }
+/* 多行框按内容撑高（不支持 field-sizing 的内核里是两行高），最多约 8 行，再长在框里滚 */
+.pm-input--multiline {
+  max-width: none; height: auto; min-height: 56px; max-height: calc(8 * 1.5em + 13px); padding: 6px 12px; resize: vertical; field-sizing: content;
+}
 .pm-input:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
-.pm-input:disabled, .pm-input:read-only { color: var(--pm-text-3); cursor: default; }
+.pm-input:disabled { color: var(--pm-text-3); cursor: default; }
+/* 只读框：字照常显示（灰字像没填的占位提示），底色调淡表示不能改 */
+.pm-input:read-only:not(:disabled) { color: var(--pm-text); background: var(--pm-bg-block); cursor: default; }
+/* 暗色下可编辑框的底（layer-3）和平台灰块同色，只读框改用比弹层底更深一档的 layer-1 */
+body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--pm-bg); }
 .pm-input[aria-invalid='true'] { border-color: var(--pm-error); }
 .pm-input-invalid { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-error); }
 
