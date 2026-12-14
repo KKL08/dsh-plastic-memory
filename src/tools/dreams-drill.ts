@@ -7,7 +7,7 @@ import {
   type DrillAnchor, type DrillCandidate, type DrillDraft, type DrillGapKind, type DrillGateRefusal, type DrillLog, type DrillRequest,
 } from '../governance/drill-down.ts'
 import { anchorSourceMode, anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
-import { RECOVERED_VERSION, STATE_CHANGE_VERSION, byVersionEnd, layerOf, newVersionId, versionReason, type HistoryVersion } from '../storage/history.ts'
+import { RECOVERED_VERSION, REPLACED_VERSION, STATE_CHANGE_VERSION, byVersionEnd, layerOf, newVersionId, versionReason, type HistoryVersion } from '../storage/history.ts'
 import { anchorTimeMatches, isOwnEvent, isRealUserMessage, messageText, relocateByTime, type RawEvent, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { isCompleteRead, type LocatedRecord } from '../storage/table.ts'
@@ -35,7 +35,8 @@ import type { RevisedDraft } from '../gui/contract.ts'
 
 /**
  * 这条记忆能下钻的锚：当前出处清单（anchorsOf，新的在前），再接各历史版本记录的出处（版本按结束时间从新到旧，
- * 每版内同样 anchorsOf 的顺序，带 fromVersion）。并进来的别的记忆的版本（mergedFrom）不算。按身份键去重，留第一次出现的。
+ * 每版内同样 anchorsOf 的顺序，带 fromVersion）。并进来的别的记忆的版本（mergedFrom）不算；替换留下的版本（REPLACED_VERSION）
+ * 当时成不成立没核实过，也不算，免得模型照着它的出处把被替换的旧内容补成一个过去的状态。按身份键去重，留第一次出现的。
  */
 export function drillAnchorsOf(record: MemoryRecord, versions: readonly HistoryVersion[]): DrillAnchor[] {
   const out: DrillAnchor[] = []
@@ -48,7 +49,7 @@ export function drillAnchorsOf(record: MemoryRecord, versions: readonly HistoryV
     out.push(d)
   }
   for (const a of anchorsOf(record)) push(a)
-  for (const v of versions.filter(v => v.mergedFrom === undefined).sort(byVersionEnd).reverse()) for (const a of anchorsOf(v.record)) push(a, v.versionId)
+  for (const v of versions.filter(v => v.mergedFrom === undefined && v.kind !== REPLACED_VERSION).sort(byVersionEnd).reverse()) for (const a of anchorsOf(v.record)) push(a, v.versionId)
   return out
 }
 
@@ -57,7 +58,8 @@ export function drillAnchorsOf(record: MemoryRecord, versions: readonly HistoryV
  * - missing-reason：自己的历史版本（mergedFrom 为空）里结束得最晚的那个 state-change 版本，versionReason 为空；
  * - missing-basis / missing-alternatives：类型是 decision，正文里没有对应的标记（DECISION_BASIS_MARKS / DECISION_ALTERNATIVES_MARKS）；
  * - fact-gap：按事实时间轴比相邻两项，有一对 isFactGap 就标。基础序列是自己的历史版本里补回的（RECOVERED_VERSION）以外那些，
- *   按结束时间排好、最后接上当前记录。补回的版本结束时间是回忆起它的那次会话的时间，不是那个状态的时间，所以按 factDay 插进去：
+ *   按结束时间排好、最后接上当前记录。替换留下的（REPLACED_VERSION）当时成不成立没核实过，不当事实排：序列在它那一位断开（占位 undefined），
+ *   不跨过它比较，它两侧各自照常比。补回的版本结束时间是回忆起它的那次会话的时间，不是那个状态的时间，所以按 factDay 插进去：
  *   几个补回版本按 factDay 先后，各插在序列里第一个 factDay 晚于它的那一项之前，没有就接在最后；factDay 为 undefined 的不参与；
  * - premise-changed：类型是 decision，且调用方说它有未决的依据已变条目。
  * versions 是这一层这条记忆的历史（调用方确认读全了才给）。
@@ -71,7 +73,7 @@ export function markGaps(input: { record: MemoryRecord; versions: readonly Histo
   const isDecision = record.type === 'decision'
   if (isDecision && !DECISION_BASIS_MARKS.some(m => record.content.includes(m))) gaps.push('missing-basis')
   if (isDecision && !DECISION_ALTERNATIVES_MARKS.some(m => record.content.includes(m))) gaps.push('missing-alternatives')
-  const chain: Array<string | undefined> = [...own.filter(v => v.kind !== RECOVERED_VERSION).map(v => v.record.factTime), record.factTime]
+  const chain: Array<string | undefined> = [...own.filter(v => v.kind !== RECOVERED_VERSION).map(v => v.kind === REPLACED_VERSION ? undefined : v.record.factTime), record.factTime]
   const recovered = own.filter(v => v.kind === RECOVERED_VERSION && factDay(v.record.factTime) !== undefined)
     .sort((a, b) => factDay(a.record.factTime)! - factDay(b.record.factTime)!)
   for (const v of recovered) {

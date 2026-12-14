@@ -87,7 +87,7 @@ describe('键与上下文', () => {
     const projectPrompt = buildSemanticPrompt([sample], instructionPromptFixture(['基线']), '/work/sample')
     // 回查出处的结论随批存进体检结果库，按同一个版本区分，所以它的系统提示词也在护栏里
     const digest = createHash('sha1').update(`${prompt.system}\n${prompt.user}\n${projectPrompt.user}\n${SOURCE_CHECK_SYSTEM_PROMPT}`).digest('hex')
-    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 8, digest: 'aed9f3b768e0bf6fc228264e8fc67646e7b671ed' })
+    expect({ version: SEMANTIC_PROMPT_VERSION, digest }).toEqual({ version: 9, digest: 'e86323d8719b85e5a7dac248f6bb912458ac3bec' })
   })
 
   it('宿主接线的模型调用透出提供方、模型和推理强度；借会话的模型没有推理强度', () => {

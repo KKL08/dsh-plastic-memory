@@ -12,7 +12,7 @@ import { DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
 import { CONTENT_LENGTH_HINT } from '../src/save-signals.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { TIDY_SUMMARY_MAX } from '../src/governance/dreams-tidy.ts'
-import { MERGED_VERSION, RECOVERED_VERSION, STATE_CHANGE_VERSION, type HistoryVersion } from '../src/storage/history.ts'
+import { MERGED_VERSION, RECOVERED_VERSION, REPLACED_VERSION, STATE_CHANGE_VERSION, type HistoryVersion } from '../src/storage/history.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
@@ -46,6 +46,14 @@ describe('能下钻的锚', () => {
       ['s3', [0, 4], null], ['s1', [0, 2], null], ['s2', [5, 9], 'v2'],
     ])
     expect(anchors[0]).toMatchObject({ at: T + 3 * DAY, change: 'refine' })
+  })
+
+  it('替换留下的版本（replaced）没确认过当时成不成立：不从它取锚，它前后的状态变化版本照取', () => {
+    const current = record({ id: 'mem_s', sourceTrail: [anchor('s4', [0, 4], T + 4 * DAY)], source: { sessionId: 's4', eventRange: [0, 4], sourceMode: 'user-explicit' } })
+    const older = version('v1', record({ id: 'mem_s', sourceTrail: [anchor('s1', [0, 2], T)], source: { sessionId: 's1', eventRange: [0, 2], sourceMode: 'user-explicit' } }), T + DAY)
+    const replaced = version('v2', record({ id: 'mem_s', sourceTrail: [anchor('s2', [5, 9], T + 2 * DAY)], source: { sessionId: 's2', eventRange: [5, 9], sourceMode: 'user-explicit' } }), T + 2 * DAY, { kind: REPLACED_VERSION })
+    const newer = version('v3', record({ id: 'mem_s', sourceTrail: [anchor('s3', [1, 3], T + 3 * DAY)], source: { sessionId: 's3', eventRange: [1, 3], sourceMode: 'user-explicit' } }), T + 3 * DAY)
+    expect(drillAnchorsOf(current, [older, replaced, newer]).map(a => [a.sessionId, a.fromVersion ?? null])).toEqual([['s4', null], ['s3', 'v3'], ['s1', 'v1']])
   })
 
   it('没有出处清单的旧记录：source 当唯一的锚，时间取更新时间，不带改动性质', () => {
@@ -137,6 +145,22 @@ describe('代码标出的缺口', () => {
     // 只写到年的补回版本不参与：缺口还在
     const vague = version('v_y', page({ factTime: '2024' }), at('2025-09-01'), { kind: RECOVERED_VERSION })
     expect(markGaps({ record: current, versions: [...before, vague], hasOpenPremiseChange: false })).toContain('fact-gap')
+  })
+
+  it('替换留下的版本（replaced）带着早得多的事实时间：不排进演变序列，不因此判出缺口', () => {
+    const replaced = version('v2', page({ factTime: '2023-01-01' }), T + DAY, { kind: REPLACED_VERSION })
+    const versions = [reasoned('v1', T, '因', '2025-03-01'), replaced]
+    expect(markGaps({ record: page({ factTime: '2025-03-05' }), versions, hasOpenPremiseChange: false })).not.toContain('fact-gap')
+    // 同一个早得多的事实时间放在状态变化版本上，照样判出缺口
+    expect(markGaps({ record: page({ factTime: '2025-03-05' }), versions: [versions[0]!, { ...replaced, kind: STATE_CHANGE_VERSION }], hasOpenPremiseChange: false })).toContain('fact-gap')
+  })
+
+  it('演变序列在替换留下的版本（replaced）处断开：不跨过它判缺口，它两侧各自的相邻比较照旧', () => {
+    const replaced = version('v2', page({ factTime: '2025-05' }), T + DAY, { kind: REPLACED_VERSION })
+    // 2025-01 与 2025-09 相隔 243 天，但中间隔着被替换的那一版，不判缺口
+    expect(markGaps({ record: page({ factTime: '2025-09' }), versions: [reasoned('v1', T, '因', '2025-01'), replaced], hasOpenPremiseChange: false })).not.toContain('fact-gap')
+    // 它前面那一段自己相隔远，照样判出缺口
+    expect(markGaps({ record: page({ factTime: '2025-09' }), versions: [reasoned('v0', T - DAY, '因', '2024-01'), reasoned('v1', T, '因', '2025-01'), replaced], hasOpenPremiseChange: false })).toContain('fact-gap')
   })
 
   it('并进来的别的记忆的版本不参与相邻比较', () => {
@@ -513,5 +537,17 @@ describe('提示词的结构', () => {
     expect(p.user).not.toContain(SUSPECTED_VALUE)
     expect(p.user).not.toContain(FAKE_SECRET.sk)
     expect(p.user).not.toContain('别的记忆的旧状态')
+  })
+
+  it('补写阶段：替换留下的版本（replaced）没确认过当时成不成立，不放进给模型的历史版本；它前后的版本照给', () => {
+    const rec = record({ id: 'mem_p', type: 'project', content: '现在用 pnpm', factTime: '2025-09' })
+    const older = version('v1', record({ id: 'mem_p', summary: '最早用 yarn', factTime: '2023-01' }), T)
+    const replaced = version('v2', record({ id: 'mem_p', summary: '被替换的旧结论', factTime: '2019-05' }), T + DAY, { kind: REPLACED_VERSION })
+    const newer = version('v3', record({ id: 'mem_p', summary: '后来用 npm', factTime: '2024-03' }), T + 2 * DAY)
+    const p = buildDrillFillPrompt({ record: rec, versions: [newer, replaced, older], gap: 'fact-gap', dialogue: '[#1] 用户：好' })
+    expect(p.user).toContain('最早用 yarn')
+    expect(p.user).toContain('后来用 npm')
+    expect(p.user).not.toContain('被替换的旧结论')
+    expect(p.user).not.toContain('2019-05')
   })
 })

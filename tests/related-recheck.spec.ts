@@ -166,6 +166,19 @@ describe('触发入口', () => {
     expect(signals[0]!.summary).toContain(RELATED_RECHECK_CHANGE_TEXT.correct)
   })
 
+  it('memory_save 声明替换：结论换了，同样发，说明里用替换的说法；之后的细化照旧不发', async () => {
+    const t = await env()
+    await seed(t, page(), decision())
+    updated(await t.update(page(), '归档区现在按 1000 单位规划', 'replace'))
+    const signals = await t.signals()
+    expect(signals.map(d => d.memoryIds)).toEqual([['mem_d', 'mem_p']])
+    expect(signals[0]!.summary).toContain(RELATED_RECHECK_CHANGE_TEXT.replace)
+    expect(signals[0]!.summary).toContain('「归档容量」换了结论')
+    await t.e.decisions.remove(signals[0]!.id)
+    updated(await t.update((await t.get('mem_p'))!, '归档区现在按 1000 单位规划，按块计', 'refine'))
+    expect(await t.signals()).toEqual([])
+  })
+
   it('细化、补证、只挂关联的保存都不发；同一张状态页随后的状态变化照发', async () => {
     const t = await env()
     await seed(t, page(), decision(), inWs(P1, { id: 'mem_x', type: 'knowledge', name: '别的事' }))
@@ -813,9 +826,9 @@ describe('实验开关与说明', () => {
     expect(() => new Config({ governance: { relatedRecheck: 'yes' } } as never)).toThrow()
   })
 
-  it('条目说明里两种改动的说法非空、互不相同', () => {
+  it('条目说明里三种改动的说法非空、互不相同', () => {
     const texts = Object.values(RELATED_RECHECK_CHANGE_TEXT)
-    expect(Object.keys(RELATED_RECHECK_CHANGE_TEXT).sort()).toEqual(['correct', 'state-change'])
+    expect(Object.keys(RELATED_RECHECK_CHANGE_TEXT).sort()).toEqual(['correct', 'replace', 'state-change'])
     expect(texts.every(s => s.trim() !== '')).toBe(true)
     expect(new Set(texts).size).toBe(texts.length)
   })
