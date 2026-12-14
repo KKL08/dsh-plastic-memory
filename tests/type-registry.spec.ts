@@ -65,13 +65,12 @@ describe('buildTypeRegistry', () => {
     expect(coding.has('decision')).toBe(false)
   })
 
-  it('renderSaveDescription 通用层含守门句/边做边记/推断低置信/隐私负向 + 全部类型', () => {
+  it('renderSaveDescription 通用层含守门句/推断也记/隐私负向 + 全部类型', () => {
     const text = buildTypeRegistry(base).renderSaveDescription()
     expect(text).toContain('各类型记什么、什么时候记')
     for (const t of BUILTIN_TYPES) expect(text).toContain(t.name)
-    expect(text).toMatch(/以后的你会不会因为这条记忆做得更好/) // 守门句
-    expect(text).toMatch(/边做边记|别拖到最后/)        // 边做边记的提示
-    expect(text).toMatch(/低置信|0\.5|agent-inferred/) // 推断标 agent-inferred
+    expect(text).toMatch(/以后的你会因为这条做得更好/) // 守门句
+    expect(text).toMatch(/你推断需要记住的/)         // 推断出的也记，来源在 sourceMode 参数里标 agent-inferred
     expect(text).toMatch(/AGENTS\.md|CLAUDE\.md/)      // 别与基线重复
     expect(text).toMatch(/性别|年龄|没明说/)           // 隐私负向
   })
@@ -100,18 +99,18 @@ describe('出厂类型的定义', () => {
     for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES, ...RETIRED_TYPES]) expect(t.howToUse?.trim(), t.name).toBeTruthy()
   })
 
-  it('说明按「定义 → 正文：写法 → 例：用户原话 → 记下的内容」排；开头的定义正面写清范围，不靠否定句划界', () => {
+  it('说明按「一句定义 →（本类的写法）→ 例：用户原话 → 记下的内容」排；开头的定义正面写清范围，不靠否定句划界', () => {
     for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) {
-      expect(t.description, t.name).toMatch(/^[^。]+。正文：.+例：用户说「.+」→ 记(两条：)?「.+」$/)
+      expect(t.description, t.name).toMatch(/^[^。]+。(.+。)?例：用户说「.+」→ 记(两条：)?「.+」$/)
       expect(t.description.split('。')[0], t.name).not.toMatch(/不要|不是|而非|不算/)
     }
   })
 
-  it('参考引用只管项目外部资料的位置；对接人归项目信息', () => {
+  it('参考引用只管项目资料的位置；对接人归项目信息', () => {
     const def = (name: string) => BUILTIN_TYPES.find(t => t.name === name)!
-    expect(def('reference').description.split('。')[0]).toMatch(/外部资料/)
+    expect(def('reference').description.split('。')[0]).toMatch(/资料在哪里/)
     expect(`${def('reference').description}${def('reference').whenToSave}${def('reference').howToUse}`).not.toMatch(/对接人|问谁|物品|实物/)
-    expect(def('project').description.split('。')[0]).toMatch(/对接人/)
+    expect(def('project').whenToSave).toMatch(/对接人/)
     expect(def('reference').recall).toBe('search')
   })
 
@@ -156,7 +155,7 @@ describe('出厂类型的定义', () => {
 
   it('「记住」不挂在某一类的触发上：通用说明让模型按最贴合的类型记', () => {
     for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) expect(t.whenToSave, t.name).not.toContain('记住')
-    expect(buildTypeRegistry(base).renderSaveDescription()).toContain('用户明确要你记住某件事时，按最贴合的类型马上记下')
+    expect(buildTypeRegistry(base).renderSaveDescription()).toMatch(/用户明确要你记住的[^。]*按最贴合的类型记下/)
   })
 })
 

@@ -171,8 +171,10 @@ it('参数错误和工具说明使用约定的原文', async () => {
   ]
   for (const [args, note] of cases) expect(await search(e, args)).toMatchObject({ noteCode: 'invalid-args', note })
   const tool = createSearchTool(e.deps)
-  expect(tool.description).toContain('用 id 配 history: true 列出历史版本（新的在前，用 limit 控制每页条数，按结果里给的 offset 翻页）；用 id 配 version 读一版的全文，正文里的密钥已遮盖。要读当前内容，把 id 填进 query。')
+  expect(tool.description).toMatch(/id 配 history: true 列出版本[^。]*id 配 version 读某一版/)
+  expect(tool.description).toMatch(/取一条的当前全文：query 填它的 id/)
   const parameters = tool.parameters as { properties: Record<string, { description?: string }> }
-  expect(parameters.properties.id?.description).toBe('记忆 id。配 history: true 列历史版本，配 version 读一版；要读当前内容，把 id 填进 query')
-  expect(parameters.properties.version?.description).toBe('配 id 读一版的全文，填列历史（history: true）返回的版本标识，不含 .md 后缀')
+  expect(parameters.properties.id?.description).toMatch(/记忆 id[^。]*history[^。]*version/)
+  expect(parameters.properties.history?.description).toMatch(/配 id 设为 true[^。]*新的在前/)
+  expect(parameters.properties.version?.description).toMatch(/配 id[^。]*一版[^。]*history 列出的版本标识/)
 })

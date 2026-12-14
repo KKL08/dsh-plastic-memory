@@ -659,7 +659,9 @@ describe('工具层', () => {
     const tool = createSaveTool(toolDeps(env()))
     const schema = tool.parameters as unknown as { required?: string[]; properties: Record<string, { type?: string; description?: string }> }
     expect(schema.properties.topic).toEqual({ type: 'string', description: SAVE_TOPIC_DESCRIPTION })
-    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/^这条记忆归哪个主题，填主题名：开头主题目录、memory_search 结果里显示的主题名都可以原样填，memory_search 的 topic 传 \* 能列出全部主题。和现有主题的名字、显示名或曾用名相同就归进去，比较时去掉首尾空白、不分大小写；没有就新建这个主题。/)
+    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/现有主题的名字或曾用名相同[^；]*不分大小写[^；]*归进去，没有就新建/)
+    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/update 带它就把这条挪过去/)
+    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/memory_search 的 topic 传 \* 列出现有主题/)
     expect(schema.properties.topicAbout).toEqual({ type: 'string', description: SAVE_TOPIC_ABOUT_DESCRIPTION })
     expect(schema.required ?? []).not.toContain('topic')
     expect(schema.required ?? []).not.toContain('topicAbout')

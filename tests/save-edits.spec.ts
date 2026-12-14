@@ -141,12 +141,12 @@ describe('精确修改：拒绝时什么都不写', () => {
   })
 
   it.each([
-    ['空数组', []],
-    ['oldString 为空', [{ oldString: '', newString: '开头' }]],
-    ['oldString 与 newString 相同', [{ oldString: '端口 3000', newString: '端口 3000' }]],
-  ])('%s：edit-invalid', async (_label, edits) => {
+    ['空数组', [], '至少写一处'],
+    ['oldString 为空', [{ oldString: '', newString: '开头' }], 'oldString 是空的'],
+    ['oldString 与 newString 相同', [{ oldString: '端口 3000', newString: '端口 3000' }], '没有改动'],
+  ])('%s：edit-invalid，原因写明怎么改', async (_label, edits, why) => {
     const e = await seeded()
-    await rejected(runSavePipeline(edit(edits as SaveInput['edits']), e.deps), 'edit-invalid')
+    expect(await rejected(runSavePipeline(edit(edits as SaveInput['edits']), e.deps), 'edit-invalid')).toContain(why)
     await untouched(e)
   })
 

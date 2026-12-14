@@ -159,6 +159,9 @@ describe('新建时带关联', () => {
     const r = rejected(await e.save({ name: '太多', content: '正文', summary: '摘要', related: targets }))
     expect(r.code).toBe('link-invalid')
     expect(r.reason).toContain(String(LINKS_PER_KIND_MAX))
+    const self = rejected(await linkOnly(e, targets[0]!, { related: [targets[0]!] }))
+    expect(self.code).toBe('link-invalid')
+    expect(self.reason).toContain('是这条记忆自己')
   })
 
   it('决定记录带 premises：记下被依据记忆的 id 和当时的内容摘要', async () => {

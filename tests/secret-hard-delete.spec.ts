@@ -294,6 +294,8 @@ describe('密钥硬删', () => {
     expect(critical).toMatchObject({ kind: 'rejected', code: SECRET_CRITICAL })
     const criticalForced = await runSavePipeline(candidate({ scope: 'workspace', content: `密钥 ${FAKE_SECRET.sk}`, allowSecret: true }), deps)
     expect(criticalForced).toMatchObject({ kind: 'rejected', code: SECRET_CRITICAL })
+    // 明确厂商特征的密钥带 allowSecret 也拦，拒绝原因里教模型改写成指针
+    expect((criticalForced as { reason: string }).reason).toContain('改写成不含密钥的指针')
 
     const suspected = await runSavePipeline(candidate({ scope: 'workspace', content: `内部约定 ${SUSPECTED_TEXT}` }), deps)
     expect(suspected).toMatchObject({ kind: 'rejected', code: SECRET_SUSPECTED_REJECT })
@@ -314,7 +316,7 @@ describe('密钥硬删', () => {
     const params = (tool.parameters as unknown as { properties: Record<string, { description?: string }> }).properties
     expect(params.force.description).not.toContain('密钥')
     expect(params.allowSecret.description).not.toContain('重复')
-    expect(params.allowSecret.description).toBe('内容里有疑似密钥时这次写入会被拦下；向用户确认不是密钥后，带 true 重发。带明确厂商特征的密钥始终拦下，改写成不含密钥的指针（如「密钥在 .env 的 API_KEY」）再存。')
+    expect(params.allowSecret.description).toMatch(/疑似密钥被拦下、用户确认不是密钥后，带 true 重发/)
   })
 
   it('规则层 secret finding 建议文案改为「memory_forget 会立即物理删除，不进最近删除，并轮换凭证」', () => {

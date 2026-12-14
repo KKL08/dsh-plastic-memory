@@ -670,10 +670,12 @@ describe('参数校验', () => {
     expect(rowIds(await e.search({ topic: '排查', source: 'memory' }))).toEqual(['g_dbg1'])
   })
 
-  it('topic 的参数说明和工具说明的主题段写明 * 的用法：只传 * 列全部主题，配 query 或 types 时按没传 topic 检索', () => {
-    expect(SEARCH_TOPIC_PARAMETER.description).toContain('传「未整理」看还没归入任何主题的记忆。只传 * 列出范围内的全部主题（名字、条数、说明），不列记忆；同时给了 query 或 types 时按没传 topic 检索。')
-    expect(SEARCH_TOPIC_DESCRIPTION).toContain('用 topic 按主题看记忆：只给 topic 时')
-    expect(SEARCH_TOPIC_DESCRIPTION.endsWith('结果末尾附当下的主题目录。topic 传 * 列出全部主题。')).toBe(true)
+  it('topic 的参数说明和工具说明的主题段写明「未整理」和 * 的用法、只查记忆；只给 topic 列成员，配 query 在主题内查', () => {
+    expect(SEARCH_TOPIC_PARAMETER.description).toMatch(/传「未整理」看没归主题的记忆/)
+    expect(SEARCH_TOPIC_PARAMETER.description).toContain('传 * 列出全部主题')
+    expect(SEARCH_TOPIC_PARAMETER.description).toContain('只查记忆')
+    expect(SEARCH_TOPIC_DESCRIPTION).toMatch(/只给 topic[^；]*这个主题的记忆[^；]*query[^；]*主题内查/)
+    expect(SEARCH_TOPIC_DESCRIPTION).toContain('topic 传 * 列出全部主题')
   })
 })
 

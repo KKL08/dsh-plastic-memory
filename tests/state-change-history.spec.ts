@@ -154,7 +154,7 @@ describe('没声明改动性质', () => {
     expect(first).toMatchObject({ kind: 'rejected', code: 'change-kind-missing' })
     const guide = renderSaveResult(first)
     expect(guide).toContain('部署用 Docker Compose')
-    for (const kind of ['corroborate', 'refine', 'state-change', 'correct']) expect(guide).toContain(`change=${kind}`)
+    for (const kind of ['corroborate', 'refine', 'state-change', 'correct']) expect(guide).toMatch(new RegExp(`${kind}，`))
     expect(await fileOf()).toBe(before)
 
     const second = await update(e, made.id, { content: '改成 Kubernetes' })

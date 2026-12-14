@@ -106,17 +106,16 @@ it('工具声明含三个可选来源及引用能力', async () => {
   const tool = createSearchTool(deps)
   expect((tool.parameters.properties as Record<string, unknown>).source).toMatchObject({ enum: ['memory', 'dialogue', 'both'] })
   expect((tool.parameters as { required?: string[] }).required ?? []).not.toContain('source')
-  expect(tool.description).toContain('能查本项目过往对话的原话，能找到没记成记忆的内容。')
-  expect(tool.description).toContain(`- ${DIALOGUE_SECTION_HEADING}每条消息带引用，memory_source 用它能展开这条消息和前后各一轮，长消息可接着读。`)
+  expect(tool.description).toMatch(/^查长期记忆[^。]*本项目过往对话的原话/)
+  expect(tool.description).toMatch(/引用[^。]*memory_source[^。]*整条[^。]*前后各一轮/)
   expect(tool.description).not.toContain('完整内容')
 })
-it('工具说明讲清哪部分遮盖密钥，以及结果可能分两段', async () => {
+it('工具说明讲清原话照原文给、可能含密钥；结果分段和附着原话由结果自己标出，说明里不再讲', async () => {
   const { deps } = await setup()
   const { description } = createSearchTool(deps)
-  expect(description).toContain('记忆条目里的密钥已遮盖')
-  expect(description).toContain('原话照当时的原文给出，可能含密钥等敏感内容')
-  expect(description).toContain(`${MEMORY_SECTION_HEADING}${DIALOGUE_SECTION_HEADING}两段`)
-  expect(description).toContain('后面可能附着它出处的原话')
+  expect(description).toContain('原话照当时的原文给，可能含密钥等敏感内容')
+  expect(description).not.toContain(MEMORY_SECTION_HEADING)
+  expect(description).not.toContain(DIALOGUE_SECTION_HEADING)
 })
 it('无参数跟随两路配置，记忆筛选不限制原话', async () => {
   const { deps } = await setup()

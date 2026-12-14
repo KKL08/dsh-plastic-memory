@@ -242,12 +242,12 @@ describe('子 agent 只读门', () => {
   })
 })
 
-/** memory_save 说明里的子 agent 规则段：能写哪两类、project 只记观察到的状态、配额、存入即待确认、回复里报出来。 */
+/** memory_save 说明里的子 agent 规则段：能写哪两类、project 只记观察到的状态、有配额（实际上限由超额时的拒绝原因给）、存入即待确认、回复里报出来。 */
 function expectSubagentRules(description: string) {
   expect(description).toContain('子 agent 会话里')
   expect(description).toMatch(/knowledge.*project/)
   expect(description).toContain('不记决定和目标')
-  expect(description).toContain('默认 10 条，可在配置 subagent.maxSavesPerSession 改')
+  expect(description).toContain('新建条数有上限')
   expect(description).toContain('待确认')
   expect(description).toContain('在回复里报')
 }

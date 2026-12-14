@@ -131,11 +131,9 @@ describe('原话 token 上限', () => {
 describe('契约标识符', () => {
   it('检索来源三个取值，配置和工具参数用同一组', () => {
     expect(SEARCH_SOURCES).toEqual(['memory', 'dialogue', 'both'])
-    expect(SEARCH_SOURCE_PARAMETER).toEqual({
-      type: 'string',
-      enum: ['memory', 'dialogue', 'both'],
-      description: '查哪里，缺省跟随用户的设置。memory：只查长期记忆；dialogue：只查本项目过往对话的原话，能找到没记成记忆的内容；both：两者都查。用户设置成只查记忆时，这里填 dialogue 或 both 仍只查记忆，结果开头会说明',
-    })
+    expect(SEARCH_SOURCE_PARAMETER).toMatchObject({ type: 'string', enum: ['memory', 'dialogue', 'both'] })
+    expect(Object.keys(SEARCH_SOURCE_PARAMETER).sort()).toEqual(['description', 'enum', 'type'])
+    for (const part of ['缺省跟随用户设置', 'memory 只查记忆', 'dialogue 只查原话', 'both 都查']) expect(SEARCH_SOURCE_PARAMETER.description, part).toContain(part)
   })
 
   it('对话记录库的文件名', () => {

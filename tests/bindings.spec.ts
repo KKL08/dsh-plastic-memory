@@ -25,6 +25,7 @@ import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { userTurnLog } from './helpers/session-log.ts'
+import { guideBlock, saveGuideOf } from './helpers/save-guide.ts'
 import { LINKS_PER_KIND_MAX } from '../src/links.ts'
 
 /**
@@ -82,45 +83,59 @@ describe('memory_save 绑定', () => {
 
   const describedParam = (name: string) => (schemaOf(makeTool()) as { properties: Record<string, { description?: string }> }).properties[name]!.description
 
-  it('content 的参数说明：结论在前、原因依据接在句号后、第三人称陈述标明主体、概括不搬原话、出处和经过不进正文、只写有依据的内容、具体名称和数值照写、不写很快过时的细节', () => {
-    expect(describedParam('content')).toBe('整条正文，会替换原来的全部正文；只改其中几处用 edits。按所选类型说明里的「正文」写法组织：结论在前，类型说明里的「原因：」「依据：」「背景：」接在句号后面，同一段写完、不换行（类型说明没写正文写法的，写清事实和它的依据或情境）。用第三人称陈述句并标明主体（「用户…」「项目定了…」），提到用户时每次都写「用户」，不用「他」「她」代称，日后读到时能和用户当下的话分开。用自己的话概括清楚，去掉口语和语气词；补充说明直接写进句子，正文里不加括号补注：别名和缩写放进 tags，日期按对话里的精度写，对话里没提到的细节直接略过；人名、地名、数字、单位、命令和路径照原样写，不概括成类别；适用范围和确定程度照对话里的写。正文只写这件事本身：这条是用户告诉你的、什么时候记的，记录会自动保存；第三方出处（同事、文档、通知）照常写进正文或「依据：」；写记忆时的操作经过（写入被拒、重试）留在会话里。只写对话或资料里有依据的内容，不替用户编理由。怎么用由类型统一交代，正文里不另列泛泛的使用场景和注意事项；不写行号、临时路径这类很快过时的细节，改用稳定的位置描述。完整经过可以用 memory_source 回查，不用抄进正文。提到别的记忆时正文写它的名称，它的 id 填进 related 或 premises。create 和整条 update 必填；用 edits 时不传就保留原值。')
+  const block = (heading: string) => guideBlock(saveGuideOf(registry), heading)
+
+  it('content 的参数说明讲替换全文、改几处用 edits；正文写法在保存说明里：结论在前、补充接在句号后、第三人称写明主体、不看对话也能懂、名称数字照原样、只写有依据的、不写很快过时的细节', () => {
+    expect(describedParam('content')).toMatch(/替换原来的全部正文[^。]*edits/)
+    const writing = block('正文写法：')
+    for (const rule of ['结论在前', '接在句号后', '第三人称，写明主体', '「用户」', '不看对话也能懂', '人名、数字、命令、路径照原样写', '只写有依据的，不替用户编理由', '使用场景和注意事项只写类型说明要的', '行号、临时路径', '「依据：」']) {
+      expect(writing, rule).toContain(rule)
+    }
   })
 
-  it('supersedes 的参数说明：填被整个接替的旧记忆 id，同一件事的新状态走 update 声明 change', () => {
+  it('supersedes 的参数说明：create 时填被整个接替的旧记忆 id；同一件事的新状态更新那条', () => {
     const supersedes = describedParam('supersedes')!
-    expect(supersedes).toContain('action=create 时用')
-    expect(supersedes).toContain('action=update 并声明 change')
-    expect(supersedes).toContain('历史版本')
+    expect(supersedes).toMatch(/^create 时用/)
+    expect(supersedes).toContain('整个接替')
+    expect(block('分条：')).toMatch(/同一件事[^\n]*更新那条/)
   })
 
-  it('related 与 premises 的参数说明：追加不删已有、每条的上限、作用域规则，补挂时只传 id 不用填 change', () => {
+  it('related 与 premises 的参数说明：追加不删已有、每条的上限、作用域规则；premises 其余同 related；补挂时不带 change', () => {
     const related = describedParam('related')!
     expect(related).toContain('追加在已有的后面')
     expect(related).toContain(`每条最多 ${LINKS_PER_KIND_MAX} 个`)
     expect(related).toContain('全局记忆只能指向全局记忆')
-    expect(related).toContain('不用填 change')
+    expect(block('几种调用：')).toMatch(/只挂关联[^\n]*不带 change/)
     const premises = describedParam('premises')!
-    expect(premises).toContain('「前提」')
-    expect(premises).toContain(`每条最多 ${LINKS_PER_KIND_MAX} 个`)
+    expect(premises).toContain('前提')
+    expect(premises).toContain('其余同 related')
   })
 
   it('summary 与 tags 分工：summary 一句话说清讲什么，tags 只写文本里没有的检索词', () => {
-    expect(describedParam('summary')).toBe('一句话说清这条记忆讲什么，显示在索引里，供人和模型判断相关不相关；不复述 name，不堆关键词。create 和整条 update 必填；用 edits 时不传就保留原值。')
-    expect(describedParam('tags')).toBe('只写正文、name、summary 里都没出现、但以后可能被拿来搜它的词：同义词、中英文别名、缩写。不写泛化概念。整条 update 时传的 tags 替换原标签，不传就清空，要保留就一并传回；用 edits 时不传就保留原标签。')
+    for (const rule of ['一句话说清这条讲什么', '索引', '不复述 name', '不堆关键词']) expect(describedParam('summary'), rule).toContain(rule)
+    for (const rule of ['正文、name、summary 里都没有', '同义词', '缩写']) expect(describedParam('tags'), rule).toContain(rule)
   })
 
-  it('confirmGlobal 的参数说明：原样填这条记忆最近一次未保存提示里的确认码，第一次调用不填；不举具体的码，免得模型直接填示例', () => {
-    expect(describedParam('confirmGlobal')).toBe('确认改写全局记忆时用：原样填这条记忆最近一次未保存提示里给的确认码；第一次调用不填。')
+  it('confirmGlobal 的参数说明：被拦下时原样填提示给的确认码；不举具体的码，免得模型直接填示例', () => {
+    expect(describedParam('confirmGlobal')).toMatch(/改全局记忆被拦下时[^。]*原样填[^。]*确认码/)
     expect(describedParam('confirmGlobal')).not.toMatch(/\d/)
   })
 
   it('sourceMode 的参数说明逐一定义五种来源，推断链上有一步是推出来的就填 agent-inferred', () => {
-    expect(describedParam('sourceMode')).toBe('信息从哪来，决定置信度上限。user-explicit：用户明说的。agent-action-confirmed：你做的事经用户确认有效，或被采纳。user-behavior：用户反复做出的动作（多次改写、撤销、拒绝同一类做法）；对一次举动揣测动机不算。environment-observed：从文件、命令输出、配置里直接读到的事实。agent-inferred：你自己的推断和解读；只要中间有一步是你推出来的、不是直接看到的，就填它。这一轮不是用户本人发起的（定时任务、别的 agent 发来的）时，只能填 environment-observed 或 agent-inferred。')
+    const d = describedParam('sourceMode')!
+    for (const mode of ['user-explicit', 'agent-action-confirmed', 'user-behavior', 'environment-observed', 'agent-inferred']) expect(d, mode).toMatch(new RegExp(`${mode}：[^。]+。`))
+    expect(d).toMatch(/agent-inferred：中间有一步是你推出来的/)
+    expect(d).toContain('决定置信度上限')
   })
 
-  it('有效期的参数说明：什么时候填、两种写法、时分由插件补、到点后的效果', () => {
-    expect(describedParam('validFrom')).toBe('生效起始，本机时间。只有用户说了从什么时候开始才填；只有截止时间的，填 validTo 就够。用户说了具体时刻写 "YYYY-MM-DD HH:mm"，没说就只写日期 "YYYY-MM-DD"，插件补上现在的时分。填了将来的时间，到点前这条记忆不带入新对话，也搜不到。')
-    expect(describedParam('validTo')).toBe('失效截止，本机时间。只有用户明确给了截止时间，或信息本身有确定的到期日（一次活动、临时方案）才填，其余不填。用户说了具体时刻写 "YYYY-MM-DD HH:mm"（比如今天是 2026-10-29，「今天下午三点前」写 "2026-10-29 15:00"），没说就只写日期 "YYYY-MM-DD"，插件补上现在的时分；截止在今天的必须写时刻。必须晚于现在和 validFrom。到点后这条记忆不再带入新对话，也搜不到；已带入当前对话的，到下个会话或上下文压缩后才去掉。update 时传空字符串 "" 清除，不传保留原值。')
+  it('有效期的参数说明：什么时候填、两种写法、到点后的效果、update 时随正文一起传', () => {
+    const from = describedParam('validFrom')!
+    expect(from).toContain('用户说了从什么时候开始才填')
+    expect(from).toContain('"YYYY-MM-DD HH:mm"')
+    expect(from).toContain('"YYYY-MM-DD"')
+    expect(from).toContain('到点前不带入、也搜不到')
+    const to = describedParam('validTo')!
+    for (const rule of ['用户给了截止时间', '确定到期日才填', '格式同 validFrom', '截止在今天的要写时刻', '不带入、也搜不到', 'update 时随 content 或 edits 一起传']) expect(to, rule).toContain(rule)
   })
 
   it('有效期参数是字符串：数字毫秒在 schema 层就不收', () => {
@@ -164,33 +179,27 @@ describe('memory_search 绑定', () => {
     return createSearchTool({ store, registry, host: { contextOf: async () => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 1 } }) } })
   }
 
-  it('工具描述开头讲清它管什么、和 grep 怎么分工，再分段讲查询写法与读结果（换行保留）；不限词数，搜几次由模型判断', async () => {
+  it('工具描述开头讲清它管什么、和 grep 怎么分工，再分段讲几种查法、查询写法和原话（换行保留）；不限词数，搜几次由模型判断', async () => {
     const tool = await seededTool()
     const d = tool.description
-    expect(d.startsWith('查长期记忆用这个工具：想知道某件事有没有记过、记的是什么，或按 id 取一条。\n范围是本项目和全局记忆。')).toBe(true)
-    expect(d).toContain('代码和项目文件用 grep 搜；找记忆统一用这个工具：记忆目录里还存着已删除和其他项目的记忆，grep 的结果也不排序。')
-    expect(d).toContain('\n查询写法：\n- 查询是空格分隔的关键词，中英文均可，版本号、路径这类原样文字可以直接搜。')
+    expect(d.split('\n')[0]).toMatch(/^查长期记忆（本项目和全局）和本项目过往对话的原话/)
+    expect(d.split('\n')[0]).toMatch(/代码和项目文件用 grep[^。]*已删除和别的项目的记忆[^。]*不排序/)
+    const sections = ['\n\n几种查法：\n', '\n\n查询写法：\n', '\n\n原话：\n'].map(h => d.indexOf(h))
+    expect(sections.every(i => i > 0), JSON.stringify(sections)).toBe(true)
+    expect([...sections].sort((a, b) => a - b)).toEqual(sections)
     expect(d).not.toMatch(/\d 到 \d 个/)
-    expect(d).toContain('- 几种说法分开搜，每种一次：记忆和原话里的说法可能和用户的不同，开头记忆索引里的说法、用户的原话、你判断意思相近的写法，各用一次查询。')
-    expect(d).toContain('中文和英文写法分开匹配')
-    expect(d).toContain('想从几个角度找，可以分几次搜，每次一个角度。搜几次、什么时候停，由你根据结果是否已经回答了问题来判断。\n\n记忆结果：\n')
-    // 说明只陈述事实：逐条命中标注、各词命中条数、覆盖不到一半时的命中弱；是否再搜以读到的内容为准
-    // 词中间的命中也算命中；排最后、标「仅子串命中」的是一个关键词都没命中、只按查询原文片段字面对上的
-    expect(d).toContain('- 记忆条目里，同时命中全部关键词的排在最前，其次是命中部分关键词的，最后是一个关键词都没命中、只按查询原文的片段字面对上的（比如只在记忆 id 里）。关键词是某个词的一部分也算命中（deploy 能命中 deployment）。')
-    expect(d).toContain('- 不是全命中的结果，头行会注明命中情况：完整对上了哪些关键词，或只对上一部分；排在最后的那种标「仅子串命中」；全命中的不标。')
-    expect(d).not.toContain('只以子串出现')
-    expect(d).toContain('- 没有记忆同时含全部关键词时，开头会说明；排第一的有关键词没完整对上时，还会列出各关键词在范围内命中几条。')
+    expect(d).toMatch(/- 写要找的那段内容里会一起出现的几个词，空格分开/)
+    expect(d).toMatch(/索引里的说法、用户这次的说法、意思相近的写法、另一种语言，各搜一次/)
+    expect(d).toContain('中英文写法不互通')
+    expect(d).toMatch(/搜几次、什么时候停，看结果是否已经回答了问题/)
     expect(d).not.toContain('点名')
-    expect(d).toContain('排第一的对上的查询内容不到一半、或结果都是「仅子串命中」时，开头会提示命中弱，并列出各关键词命中几条。')
-    expect(d).toContain('这些说明是参考信号，结果是否已经回答了问题，以你读到的内容为准。')
     const query = (schemaOf(tool) as { properties: Record<string, { description?: string }> }).properties.query!
-    expect(query.description).toContain('空格分隔的关键词，中英文均可')
+    expect(query.description).toContain('空格分隔的关键词')
     expect(query.description).not.toMatch(/\d 到 \d 个/)
     expect(query.description).not.toContain('/')
     expect(query.description).not.toContain('点名')
-    // 命中情况怎么标只在工具说明「记忆结果」里讲一遍，参数说明指过去；参数说明讲清关键词比对哪些字段、也比对主题
-    expect(query.description).toContain('比对记忆的名称、摘要、标签和正文，不传 topic 时也比对主题名、曾用名和主题说明，对上的主题列在结果开头。')
-    expect(query.description).toContain('结果里命中情况的标注见工具说明「记忆结果」')
+    // 参数说明讲清关键词比对哪些字段：也比对主题名和状态变化时记下的旧说法
+    expect(query.description).toContain('比对记忆的名称、摘要、标签、正文、主题名，以及状态变化时记下的旧说法')
   })
 
   describe('types 参数说明从类型表生成', () => {
@@ -212,22 +221,20 @@ describe('memory_search 绑定', () => {
     const typesParam = (tool: ToolDefinition) =>
       (schemaOf(tool) as { properties: Record<string, { description?: string; enum?: unknown; items?: { enum?: unknown } }>; required?: string[] })
 
-    it('固定用法文字讲清筛选、不填、类型名来源、只填 types 列一类、其他场景和退役类型也能搜', () => {
+    it('固定用法文字讲清筛选、不填、只给 types 列一类、其他场景和退役类型也能搜', () => {
       const d = typesParam(toolWith(['alpha', 'beta'])).properties.types!.description!
       expect(d).toContain('按类型筛选')
-      expect(d).toContain('不填查全部类型')
-      expect(d).toContain('开头记忆索引分组标题括号里的英文名')
-      expect(d).toContain('query 留空、只填 types')
-      expect(d).toContain('按置信度和最近确认时间排')
-      expect(d).toContain('limit')
-      expect(d).toContain('其他场景和已退役类型的记忆也能按类型名搜到')
+      expect(d).toContain('不填查全部')
+      expect(d).toContain('只给 types')
+      expect(d).toContain('按置信度和最近确认时间')
+      expect(d).toContain('别的场景和已退役类型的名字也能用')
     })
 
-    it('列出当前场景的类型「name（标签）」，core 类型标「通常已整条带入」，其余不标', () => {
+    it('列出当前场景的类型「name（标签）」，core 类型标「通常已在开头带入」，其余不标', () => {
       const d = typesParam(toolWith(['alpha', 'beta'])).properties.types!.description!
-      expect(d).toContain('alpha（甲类）：通常已整条带入开头的长期记忆')
+      expect(d).toContain('alpha（甲类，通常已在开头带入）')
       expect(d).toContain('beta（乙类）')
-      expect(d).not.toContain('beta（乙类）：通常已整条带入')
+      expect(d).not.toContain('beta（乙类，通常已在开头带入）')
       expect(d).not.toContain('gamma')
     })
 
@@ -248,7 +255,7 @@ describe('memory_search 绑定', () => {
     })
   })
 
-  it('match 参数：可选，取值 any / all，说明两种模式各返回什么；描述「查询写法」一节讲这两种模式', async () => {
+  it('match 参数：可选，取值 any / all，说明两种模式各返回什么', async () => {
     const tool = await seededTool()
     const schema = schemaOf(tool)
     expect(validateJsonSchemaValue(schema, { query: 'auth', match: 'all' })).toEqual([])
@@ -256,12 +263,9 @@ describe('memory_search 绑定', () => {
     expect(validateJsonSchemaValue(schema, { query: 'auth', match: 'some' }).length).toBeGreaterThan(0)
     const match = (schema as { properties: Record<string, { enum?: string[]; description?: string }> }).properties.match!
     expect(match.enum).toEqual(['any', 'all'])
-    expect(match.description).toContain('缺省 any')
-    expect(match.description).toContain('同时含全部关键词')
+    expect(match.description).toMatch(/缺省 any，返回全部命中/)
+    expect(match.description).toMatch(/all 只要含全部关键词的记忆/)
     expect((schema as { required?: string[] }).required ?? []).not.toContain('match')
-    const d = tool.description
-    const section = d.slice(d.indexOf('查询写法：'), d.indexOf('记忆结果：'))
-    expect(section).toContain('- match 缺省为 any，返回按档位排好的全部命中；设为 all 只返回同时含全部关键词的记忆')
   })
 
   it('(a) 合法参数过、类型不对拒；query 不必填，什么都没给由执行器回参数错误', async () => {

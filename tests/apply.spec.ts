@@ -2297,7 +2297,7 @@ describe('配置热生效（loader/volatile-update）', () => {
     await t.update({ template: 'scene-1', customTypes: { regulation }, scenes })
     const researched = t.tool('memory_search')
     expect(researched).not.toBe(searchDef)
-    expect(researched.parameters.properties.types!.description).toContain('regulation（合规要求）：通常已整条带入')
+    expect(researched.parameters.properties.types!.description).toContain('regulation（合规要求，通常已在开头带入）')
     expect(researched.parameters.properties.types!.description).not.toContain('procedure')
     // 只删预设类型也是类型键：说明里随之去掉
     await t.update({ template: 'coding' })
