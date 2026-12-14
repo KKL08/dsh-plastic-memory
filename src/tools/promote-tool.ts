@@ -21,9 +21,9 @@ export function createPromoteTool(deps: PromoteToolDeps): ToolDefinition {
     name: 'memory_promote',
     description: '把治理时"建议提升全局"的候选记忆提升到全局。**调用前你必须先用 ask_user_question 让用户勾选确认要提升哪些**——'
       + '只把用户明确勾选要提升的 id 传进 ids，用户没勾的绝不传。global 写入必须经用户确认，你不能自作主张。'
-      + 'ids 从 memory_scan / memory_health 的提升建议里取；target 省略用默认。'
+      + 'ids 从 memory_scan / memory_health 的提升建议里取。'
       + '向用户发起确认前，可先用 memory_source 回查候选的出生语境，确认当时确实是跨项目通用的表述。'
-      + '用户明确表示不想提升的候选，传 dismiss: true 清除其候选标记，之后治理不再提示这些记忆；用户已表态的不要反复追问。',
+      + '用户明确表示不想提升的候选用 dismiss，之后治理不再提示这些记忆；用户已表态的不要反复追问。',
     parameters: {
       ids: { type: 'array', items: { type: 'string' }, required: true, description: '用户确认要提升、或明确拒绝提升的候选记忆 id' },
       target: { type: 'string', enum: ['global', 'agents-md'], description: 'global=插件全局记忆（默认）；agents-md=写入 ~/.dsh/AGENTS.md 交由用户统一维护' },

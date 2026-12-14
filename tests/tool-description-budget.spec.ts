@@ -1,4 +1,4 @@
-// memory_save、memory_search 和类型说明：长度预算，以及说明里该有的每条规则。
+// memory_save、memory_search、memory_confirm 和类型说明：长度预算，以及说明里该有的每条规则。
 // 只查规则的关键词在不在、放在哪一段，不钉整句措辞；措辞好坏靠真模型评测和提示词审查。
 // 结果或拒绝文字已经讲清的细则不在这里查，由对应的结果测试守。
 import { describe, expect, it } from 'vitest'
@@ -8,8 +8,10 @@ import { CHANGE_KIND_QUESTIONS, CHANGE_TRAIL_CAP } from '../src/change.ts'
 import { CHANGE_KINDS } from '../src/record-schema.ts'
 import { createSaveTool } from '../src/tools/save-tool.ts'
 import { createSearchTool } from '../src/tools/search-tool.ts'
+import { createConfirmTool } from '../src/tools/confirm-tool.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
+import { VERDICTS_BY_KIND } from '../src/governance/schema.ts'
 import type { MemorySnapshot } from '../src/governance/schema.ts'
 import type { TypeRegistry } from '../src/type-registry.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
@@ -291,5 +293,68 @@ describe('memory_search 说明的关键事实', () => {
     expect(all).toContain('原话不翻页')
     expect(search.description).toContain('memory_source')
     expect(search.description).toContain('中英文写法不互通')
+  })
+})
+
+describe('memory_confirm 说明的关键事实', () => {
+  // 只用到工具定义，执行依赖不会被调用
+  const confirm = createConfirmTool({} as never)
+  /** 全部裁决名：八个写死，不从常量推，表和常量才能真的互相校验。 */
+  const ALL_VERDICTS = ['keep-left', 'keep-right', 'keep-both', 'not-conflict', 'exception', 'dismiss', 'as-versions', 'adopt']
+  const tableBlock = confirm.description.split('\n\n').find(b => b.startsWith('每种发现能用的裁决：'))
+  if (tableBlock === undefined) throw new Error('memory_confirm 说明里没有「每种发现能用的裁决：」一段')
+  const table = tableBlock.split('\n').slice(1)
+  /** 对照表里写着某个发现种类的那一行。 */
+  const rowOf = (kind: string) => table.filter(l => l.includes(`（${kind}）`))
+  /** 按整词找裁决名：rule-exception、（exception）这类发现种类名里的不算。 */
+  const hasVerdict = (text: string, verdict: string) => new RegExp(`(^|[^\\w-])${verdict}($|[^\\w-（）])`).test(text)
+  /**
+   * 一行冒号后各分句里的裁决：「adopt 以外的全部」展开成其余七个，「不能用 X」这种排除句不算，
+   * 其余分句出现裁决名就算数，分号后多写一个裁决也会被比出来。
+   */
+  const verdictsIn = (row: string) => {
+    const found = new Set<string>()
+    for (const clause of row.slice(row.indexOf('：') + 1).split('；')) {
+      if (clause.includes('不能用')) continue
+      const all = clause.includes('adopt 以外的全部')
+      for (const v of ALL_VERDICTS) if (all ? v !== 'adopt' : hasVerdict(clause, v)) found.add(v)
+    }
+    return [...found]
+  }
+
+  it('写明 refresh、accept-subagent、resolve 三个动作', () => {
+    for (const action of ['refresh', 'accept-subagent', 'resolve']) expect(confirm.description, action).toContain(`action=${action}：`)
+  })
+
+  it('八个发现种类名和全部裁决名都在，写明选错会误删记忆', () => {
+    for (const kind of [...Object.keys(VERDICTS_BY_KIND), 'important-pending']) expect(confirm.description, kind).toContain(`（${kind}）`)
+    for (const verdict of ALL_VERDICTS) expect(hasVerdict(confirm.description, verdict), verdict).toBe(true)
+    expect(confirm.description).toContain('选错会误删记忆')
+    expect(confirm.description).toContain('指令文件现在的内容')
+  })
+
+  it('不指向默认不加载的 memory_scan、memory_promote', () => {
+    const params = (confirm.parameters as unknown as { properties: Record<string, Param> }).properties
+    const all = [confirm.description, ...Object.values(params).map(x => x.description ?? '')].join('\n')
+    expect(all).not.toContain('memory_scan')
+    expect(all).not.toContain('memory_promote')
+  })
+
+  it('对照表每种发现能用的裁决和 VERDICTS_BY_KIND 逐项一致', () => {
+    for (const [kind, verdicts] of Object.entries(VERDICTS_BY_KIND)) {
+      const rows = rowOf(kind)
+      expect(rows, kind).toHaveLength(1)
+      expect([...verdictsIn(rows[0]!)].sort(), kind).toEqual([...verdicts].sort())
+    }
+  })
+
+  it('keep-left、keep-right 那条写明保留发现里 memoryIds 的第一条或第二条', () => {
+    expect(lineStartingWith(confirm.description, '- keep-left、keep-right：')).toContain('第一条或第二条')
+  })
+
+  it('对照表里「重要、等你定」按原来的种类裁决，带梦境方案的另有 adopt', () => {
+    const [row] = rowOf('important-pending')
+    expect(row).toContain('原来的发现种类')
+    expect(row).toContain('adopt')
   })
 })

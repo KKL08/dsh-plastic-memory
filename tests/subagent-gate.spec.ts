@@ -382,10 +382,11 @@ describe('memory_confirm accept-subagent 经注册处', () => {
 
   it('工具说明三个动作各一句，action 枚举含 accept-subagent', async () => {
     const h = await boot()
-    const def = h.defs.get('memory_confirm')! as ToolDef & { parameters: { properties: { action: { enum: string[] } } } }
+    const def = h.defs.get('memory_confirm')! as ToolDef & { parameters: { properties: { action: { enum: string[] }; decisionId: { description: string } } } }
     expect(def.parameters.properties.action.enum).toEqual(['refresh', 'resolve', 'accept-subagent'])
-    expect(def.description).toContain('action=refresh 确认某条记忆仍然准确')
-    expect(def.description).toContain('action=resolve 裁决 memory_scan 报出的待处理发现（decisionId 是 pd_ 开头的 id）')
-    expect(def.description).toContain('action=accept-subagent 接受子 agent 存的待确认记忆，接受后和本项目其他记忆一样注入、检索')
+    expect(def.description).toContain('action=refresh：确认某条记忆仍然准确')
+    expect(def.description).toContain('action=resolve：裁决待处理发现')
+    expect(def.parameters.properties.decisionId.description).toContain('pd_ 开头')
+    expect(def.description).toContain('action=accept-subagent：接受子 agent 存的待确认记忆，接受后和其他记忆一样带入、检索')
   })
 })

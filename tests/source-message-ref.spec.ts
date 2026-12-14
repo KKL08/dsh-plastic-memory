@@ -850,8 +850,8 @@ it('工具定义带 offset 参数，说明里写明截断后怎样接着读和�
   const tool = createSourceTool({ ...deps, host: { ...deps.host, contextOf: async () => ctx } })
   const schema = tool.parameters as { properties: Record<string, { type?: string; description?: string }> }
   expect(schema.properties.offset).toMatchObject({ type: 'number', description: expect.stringContaining(`再给最多 ${MESSAGE_REF_TEXT_CAP} 字符`) })
-  expect(tool.description).toContain('消息被截断时带上结果里给的 offset 接着读这条消息。')
-  expect(tool.description).toContain('结果里会写明下一步带什么：翻页的 cursor、接着读的 offset，照提示带上。')
+  expect(tool.description).toContain('接着读被截断的消息')
+  expect(tool.description).toContain('offset，结果里会写明下一步带什么。')
 })
 
 it('工具说明和十个参数说明逐字一致，数字从常量拼', async () => {
@@ -860,8 +860,7 @@ it('工具说明和十个参数说明逐字一致，数字从常量拼', async (
   expect(tool.description).toBe([
     '回到原始会话看上下文：给 memoryId 读一条长期记忆的出处，给 messageRef 读原话检索结果里的一条消息，两个给一个。只读，只能读当前项目和全局记忆；原始会话读不到时会明确告知。',
     '只给 messageRef，读这条消息和前后各一轮；只给 memoryId，读出处附近的上下文。',
-    '想多看：带 window 围绕它按会话事件读，window 定读多少；带上结果末尾给的 cursor 往前或往后翻页；写 mode: find 配 query 在这个会话里按关键词找；消息被截断时带上结果里给的 offset 接着读这条消息。',
-    '结果里会写明下一步带什么：翻页的 cursor、接着读的 offset，照提示带上。',
+    '想多看、翻页、按关键词找、接着读被截断的消息，分别用 window、cursor、mode: find、offset，结果里会写明下一步带什么。',
     `引用的那条消息一次最多给 ${MESSAGE_REF_TEXT_CAP} 字符，其余每条最多 ${TEXT_CAP} 字符。`,
   ].join(''))
   const { properties } = tool.parameters as { properties: Record<string, { description?: string }> }
