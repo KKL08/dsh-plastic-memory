@@ -7,9 +7,9 @@ import { maskSecrets } from './secrets.ts'
  * 每行一个问题，按顺序问，哪一问定下了性质就停。
  */
 export const CHANGE_KIND_QUESTIONS = [
-  '1. 正文要不要改？不用改，只是同一件事又被提到：change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',
-  '2. 旧内容现在是否仍全部成立？成立，只是补条件、原因、步骤、例外：change=refine，只增不删。',
-  '3. 旧内容当时成立吗？当时成立、现在变了：change=state-change，旧内容留成历史版本，changeReason 写变化的原因；当时就不对：change=correct；说不清当时成不成立、只知道现在的结论：change=replace，旧内容留成历史版本并标明没确认过。',
+  '1. 正文、有效期、事实时间要不要改？都不用改，只是同一件事又被提到：change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',
+  '2. 旧内容现在还全部成立吗？成立，只是补细节、条件、原因、步骤、例外、进展，或换措辞：change=refine，只增不删。',
+  '3. 不成立的话，旧内容当时成立吗？当时成立、同一件事现在的情况换了：change=state-change，正文改写成现在的样子，旧内容由插件留下，changeReason 写变化的原因，previous 可以从改前正文逐字摘一句说明之前是什么，换工作、换项目这类独立经历另按工具说明里的两步记；当时就记错了：change=correct；说不清当时成不成立、只确定现在的结论：change=replace，changeReason 写换掉的原因，旧内容留成历史版本，标明它当时是否成立没有确认。',
 ].join('\n')
 
 /** 出处清单最多留几个锚：新的在前，超出的从最旧的丢。 */

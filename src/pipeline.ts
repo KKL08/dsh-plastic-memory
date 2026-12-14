@@ -58,7 +58,7 @@ export interface SaveCandidate {
   change?: ChangeKind
   /** 状态变化的原因，随历史版本留着。 */
   changeReason?: string
-  /** 之前是什么：从改前正文里逐字摘的一段，只配 change=state-change，核对在改前正文里才记进变化记录。 */
+  /** 之前是什么：从改前正文里逐字摘的一句，只配 change=state-change，核对在改前正文里才记进变化记录。 */
   previous?: string
   /** 相关记忆的 id：追加在已有的后面，不删已有。只传它（和 premises）的 update 是只改元数据的操作，不用填 change。 */
   related?: string[]
@@ -812,7 +812,7 @@ export async function runSavePipeline(
     if (resolved.ignored !== undefined && resolved.ignored.length > 0) {
       const isLinkIgnored = resolved.ignored.some(k => k === 'related' || k === 'premises')
       const linkHint = isLinkIgnored ? '；要挂关联、前提，对这条记忆再调一次 update，不带 change，只传 id、sourceMode 和 related、premises' : ''
-      scopeWarnings.push({ code: 'corroborate-fields-ignored', text: `补证只刷新确认时间、记下出处，${resolved.ignored.join('、')} 没有生效；要改内容，按改动的性质用 refine、correct 或 state-change 重发${linkHint}` })
+      scopeWarnings.push({ code: 'corroborate-fields-ignored', text: `补证（corroborate）只刷新确认时间、记下出处，${resolved.ignored.join('、')} 没有生效；要改内容，按改动的性质用 refine、correct、state-change 或 replace 重发${linkHint}` })
     }
     if (candidate.scope === 'global' && target.scope === 'workspace') {
       // 模型对 workspace 记录重申 global 意图：转成提升候选（已是候选则静默幂等）

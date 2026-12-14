@@ -2,11 +2,12 @@
 import { describe, expect, it } from 'vitest'
 import { buildTypeRegistry, BUILTIN_TYPES, PRESET_TYPES } from '../src/type-registry.ts'
 import { CHANGE_KIND_QUESTIONS } from '../src/change.ts'
-import { changeKindGuide } from '../src/pipeline.ts'
+import { changeKindGuide, runSavePipeline, type PipelineResult } from '../src/pipeline.ts'
 import { CHANGE_KINDS } from '../src/record-schema.ts'
 import { CONTENT_LENGTH_HINT, contentLongText } from '../src/save-signals.ts'
 import { similarGuide } from '../src/create-gate.ts'
 import { createSaveTool, SAVE_MESSAGE_REF_DESCRIPTION } from '../src/tools/save-tool.ts'
+import { renderSaveResult } from '../src/tools/save.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import type { MemorySnapshot } from '../src/governance/schema.ts'
@@ -14,7 +15,7 @@ import type { MemoryTypeDefinition } from '../src/types.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { userTurnLog } from './helpers/session-log.ts'
-import { record } from './helpers/record.ts'
+import { candidate, record } from './helpers/record.ts'
 
 const office = buildTypeRegistry({ template: 'office', customTypes: {} })
 const guide = (description: string) => description.split('\n\n各类型记什么、什么时候记：')[0]!
@@ -30,6 +31,23 @@ function saveTool(options: { allowSubagent?: boolean } = {}) {
 }
 type Param = { type?: string; enum?: string[]; items?: { type?: string }; description?: string }
 const parameters = () => saveTool().parameters as unknown as { properties: Record<string, Param>; required?: string[] }
+/** 第 n 个判断问题（从 1 数）。 */
+const question = (n: number) => CHANGE_KIND_QUESTIONS.split('\n')[n - 1]!
+/** change 参数说明里某种性质的那一段：从「kind（」起到下一种性质之前。 */
+const changePart = (kind: string) => {
+  const text = parameters().properties.change!.description!
+  const start = text.indexOf(`${kind}（`)
+  const next = CHANGE_KINDS.map(k => text.indexOf(`${k}（`)).filter(i => i > start).sort((a, b) => a - b)[0]
+  return text.slice(start, next)
+}
+/** 工具本身和缺改动性质时给模型的文字：两个场景的保存说明、子 agent 段、各参数说明、缺改动性质的引导。保存结果里的提醒另有用例。 */
+const allSaveTexts = () => [
+  buildTypeRegistry({ template: 'coding', customTypes: {} }).renderSaveDescription(),
+  office.renderSaveDescription(),
+  saveTool({ allowSubagent: true }).description,
+  ...Object.values(parameters().properties).map(p => p.description ?? ''),
+  changeKindGuide(record({ content: '端口 3000' }), undefined),
+]
 
 describe('保存说明的结构', () => {
   it('依次有：记什么和留在会话里的、粒度、状态页与关联、决定四项、更新先分流再问三个问题、作用域与指令文件', () => {
@@ -92,11 +110,93 @@ describe('保存说明的结构', () => {
   })
 })
 
+describe('五种改动性质一套说法', () => {
+  it('第 1 问：正文、有效期、事实时间都不用改的才引到补证', () => {
+    expect(question(1)).toMatch(/^1\. 正文、有效期、事实时间要不要改？都不用改[^：]*：change=corroborate/)
+  })
+
+  it('第 2 问：补细节、换措辞、加进展都是细化，和 change 说明的细化一段列的是同一串', () => {
+    expect(question(2)).toMatch(/细节[^：]*进展[^：]*换措辞[^：]*：change=refine/)
+    const listed = '补细节、条件、原因、步骤、例外、进展'
+    expect(question(2)).toContain(listed)
+    expect(changePart('refine')).toContain(listed)
+  })
+
+  it('第 3 问：状态变化写窄、正文改写成现在的样子、带原因和摘录；替换写明原因和「未确认」指的是旧内容当时是否成立', () => {
+    const [stateChange, rest] = question(3).split('change=correct')
+    expect(stateChange).toMatch(/同一件事现在的情况换了：change=state-change，正文改写成现在的样子，旧内容由插件留下[^；]*changeReason[^；]*previous 可以/)
+    expect(stateChange).toMatch(/换工作、换项目这类独立经历另按工具说明里的两步记/)
+    const replace = rest!.split('change=replace')
+    expect(replace[0]).toMatch(/说不清当时成不成立/)
+    expect(replace[1]).toMatch(/changeReason/)
+    expect(replace[1]).toMatch(/历史版本[^。]*当时是否成立没有确认/)
+  })
+
+  it('change 说明：状态变化写成「同一件事现在的情况换了，旧的不再成立」，正文改写成现状，旧内容去哪按实际写；细化含补细节、换措辞、加进展', () => {
+    expect(changePart('state-change')).toMatch(/同一件事现在的情况换了，旧的不再成立/)
+    expect(changePart('state-change')).toMatch(/正文改写成现在的样子，旧内容由插件存成历史版本；/)
+    expect(changePart('state-change')).toMatch(/独立经历在原文后补上已结束时，旧内容还在正文里，不另存/)
+    expect(changePart('refine')).toMatch(/细节[^。]*进展[^。]*换措辞/)
+    expect(changePart('replace')).toMatch(/当时是否成立没有确认/)
+    expect(changePart('replace')).toMatch(/历史版本[^。]*「未核实」/)
+    expect(changePart('corroborate')).toMatch(/正文、有效期、事实时间都不用改/)
+  })
+
+  it('changeReason 说明 state-change 和 replace 都能填；previous 只配 state-change、逐字摘、可以不传', () => {
+    const { properties } = parameters()
+    expect(properties.changeReason!.description).toMatch(/state-change 或 replace/)
+    expect(properties.previous!.description).toMatch(/只在 change=state-change 时用/)
+    expect(properties.previous!.description).toMatch(/逐字/)
+    expect(properties.previous!.description).toMatch(/不传/)
+  })
+
+  it('独立经历写进保存说明：新的另建并指向旧的，旧的用 state-change 写成已结束并指回新的、清掉 validTo；supersedes 只在旧的不用再查到时用', () => {
+    const text = guide(office.renderSaveDescription())
+    expect(text).toMatch(/换工作、换项目[^\n]*新经历新建一条，related 填旧那条的 id；再用 state-change 更新旧那条，正文保留这段经历[^\n]*「已结束」[^\n]*related 填新那条的 id/)
+    expect(text).toMatch(/带 validTo 的[^\n]*validTo=""/)
+    expect(text).toMatch(/「已结束」写在正文、名称或摘要里/)
+    expect(text).toMatch(/以后不用再查到[^\n]*supersedes/)
+    expect(text).not.toContain('另一件事整个接替了旧的那件')
+    expect(parameters().properties.supersedes!.description).toMatch(/以后不用再查到/)
+  })
+
+  it('全部文字里没有拿不准按状态变化、值变了填 state-change 这类兜底说法', () => {
+    for (const text of allSaveTexts()) {
+      expect(text).not.toMatch(/拿不准[^。]*state-change/)
+      expect(text).not.toMatch(/填 state-change）/)
+      expect(text).not.toContain('值变了填 state-change')
+    }
+  })
+
+  it('新建判成疑似重复后的重发引导：列全五种改动性质', () => {
+    const dup: PipelineResult = { kind: 'duplicate-suspected', existing: { id: 'mem_a', name: '部署方式', summary: '怎么部署', scope: 'workspace' } }
+    const text = renderSaveResult(dup)
+    for (const kind of CHANGE_KINDS) expect(text, kind).toContain(kind)
+    expect(text).not.toContain('值变了填 state-change')
+  })
+
+  it('补证忽略了字段的提醒：列全五种改动性质', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const deps = { store, registry: office, workspacePath: '/proj', session: { id: 's', lastSeq: 1 }, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()) }
+    const made = await runSavePipeline(candidate({ scope: 'workspace', name: '部署方式', content: '部署用 Docker Compose', summary: '怎么部署' }), deps)
+    if (made.kind !== 'saved') throw new Error(JSON.stringify(made))
+    const r = await runSavePipeline({ action: 'update', id: made.record.id, change: 'corroborate', sourceMode: 'user-explicit', content: '想顺手改掉的正文' }, deps)
+    if (r.kind !== 'updated') throw new Error(JSON.stringify(r))
+    const warning = r.warnings!.find(w => w.code === 'corroborate-fields-ignored')!.text
+    for (const kind of CHANGE_KINDS) expect(warning, kind).toContain(kind)
+  })
+
+  it('正文过长的提醒：已经结束、不再成立的部分可以改写掉，按状态变化保存，旧内容留在历史版本', () => {
+    expect(contentLongText(2001)).toMatch(/已经结束、不再成立的部分可以改写掉[^。]*state-change[^。]*历史版本/)
+  })
+})
+
 describe('project、decision 的类型说明', () => {
-  it('两类都写明状态会变、旧的留成历史版本，更新时声明 state-change', () => {
+  it('两类都写明状态会变、旧的留成历史版本；变了把这条改写成现在的样子、声明 state-change，后续结果或进展用 refine 追加', () => {
     for (const t of [builtin('project'), preset('decision')]) {
       expect(t.description, t.name).toMatch(/旧(状态|决定)要留/)
-      expect(t.description, t.name).toMatch(/state-change[^。]*历史版本/)
+      expect(t.description, t.name).toMatch(/改写成[^。]*state-change[^。]*历史版本/)
+      expect(t.description, t.name).toMatch(/refine 追加/)
     }
   })
 
@@ -152,7 +252,7 @@ describe('memory_save 的参数说明', () => {
     expect(properties.validTo!.description).toMatch(/update 时传空字符串 "" 清除/)
   })
 
-  it('change 写全四种性质、只补挂关联或只改主题时不用填；force 只管 create 的重复检查；子 agent 规则段写明这两个开关只供主会话', () => {
+  it('change 写全五种性质、只补挂关联或只改主题时不用填；force 只管 create 的重复检查；子 agent 规则段写明这两个开关只供主会话', () => {
     const { properties } = parameters()
     for (const kind of CHANGE_KINDS) expect(properties.change!.description).toContain(kind)
     expect(properties.change!.description).toMatch(/related、premises[^。]*除外/)

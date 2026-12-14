@@ -757,7 +757,7 @@ describe('工具层', () => {
       '和已有记忆「List 用法」（mem_list）几乎一样，未保存。那条的摘要：泛型列表的写法',
       '按情况选一条路：',
       '- 同一件事又被提到：对 mem_list 用 action=update、change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',
-      '- 多了细节或值变了：对 mem_list 用 action=update，按改动性质填 change（值变了填 state-change）。',
+      '- 内容有补充或变化：对 mem_list 用 action=update，按 memory_save 说明里依次判断的三个问题选 change：refine、correct、state-change 或 replace。',
       '- 确实是另一件事：在这次 create 上加 force: true 重发。',
     ].join('\n'))
     const rejected = await executeSave(createArgs({ type: 'no-such-type' }), fakeExec(), toolDeps(e))
