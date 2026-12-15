@@ -187,7 +187,7 @@
     <td align="center"><img src="../assets/screenshots/settings-types.png" alt="记忆类型" width="380"><br>记忆类型：通用五类、预设和自定义</td>
   </tr>
   <tr>
-    <td align="center" colspan="2"><img src="../assets/screenshots/settings-type-dialog.png" alt="编辑类型" width="600"><br>自定义类型：写清记什么、什么时候记、带入后怎么用</td>
+    <td align="center" colspan="2"><img src="../assets/screenshots/settings-type-dialog.png" alt="自己加的记忆类型" width="600"><br>自定义类型：写清记什么、什么时候记、带入后怎么用</td>
   </tr>
 </table>
 
