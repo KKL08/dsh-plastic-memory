@@ -16,13 +16,13 @@ function record(partial: Partial<MemoryRecord>): MemoryRecord {
 }
 
 // stalenessNote 边缘案例（每条一个 it）：
-// 1. decayDays === null：该类型不衰减，即便久未确认也返回空串。
+// 1. decayDays === null：该类型不衰减，即便很久未确认也返回空串。
 // 2. 恰好过 decayDays 天：days === decayDays，用 > 判定 → 不标注（守 > 而非 >=）。
 // 3. 超过 decayDays 整一天：明确陈旧 → 非空标注。
 // 4. 越界不足一整天：floor 后仍等于 decayDays → 不标注（守 floor，非 ceil/round）。
 // 5. 陈旧度按 lastConfirmedAt 计，不按 updatedAt：updatedAt 新、lastConfirmedAt 旧 → 陈旧。
 describe('stalenessNote', () => {
-  it('decayDays 为 null：不衰减，久未确认也返回空串', () => {
+  it('decayDays 为 null：不衰减，很久未确认也返回空串', () => {
     const r = record({ lastConfirmedAt: T0 })
     expect(stalenessNote(r, null, T0 + 100 * DAY)).toBe('')
   })

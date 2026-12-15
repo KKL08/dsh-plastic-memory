@@ -6,10 +6,11 @@ import { maintainStep, runDreams, type DreamsStep } from '../src/tools/dreams-ru
 import { mergeFragmentsStep } from '../src/tools/dreams-merge.ts'
 import { sessionReviewStep } from '../src/tools/dreams-review.ts'
 import {
-  ENGLISH, GLOBAL, PNPM, SAY_ENGLISH, W, activeOf, dream, dropWorld, enableReview, entry, entryOf, intercept, ledgerEntry, logOf, markOf,
+  ENGLISH, GLOBAL, NOW, PNPM, SAY_ENGLISH, W, activeOf, dream, dropWorld, enableReview, entry, entryOf, intercept, ledgerEntry, logOf, markOf,
   newWorld, relate, reportOf, reviewDeps, runDeps, sec, seed, turn, undo, user, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
 
 // 模型给的结论怎么处置、和已有记忆的关系、写下的样子、水位怎么推
 
@@ -136,6 +137,19 @@ describe('和已有记忆的关系', () => {
     await dream(w)
     expect(w.relationPrompts).toEqual([])
     expect(await activeOf(w)).toHaveLength(1)
+  })
+
+  // 护的是行为：回看补记比的是已有记忆现在的内容。选项默认关由 search-prior-state.spec.ts 里「默认不看旧状态」那条护
+  it('旧状态命中进不了近似和相近：已有记忆只在变化记录的旧状态里含结论的词时，不问第二次，直接新建', async () => {
+    const previous = `${ENGLISH.name} ${ENGLISH.summary} ${ENGLISH.content}`
+    const [old] = await seed(w, [{ type: 'knowledge', name: '代码托管', summary: '代码放哪里', content: '代码放在自建 Gitea 上。', stateSince: NOW - 1000, changeTrail: [{ at: NOW - 1000, kind: 'state-change', previous }] }])
+    // 对照：普通检索打开旧状态补召回时，同样的查询能补进这条
+    const prior = await findMemoryCandidates({ query: `${ENGLISH.name}\n${ENGLISH.summary}\n${ENGLISH.content}`, scope: { kind: 'visible', workspacePath: '/proj/a' }, includesPriorState: true }, { store: w.store })
+    expect(prior.candidates.map(c => c.record.id)).toEqual([old!.id])
+    w.reviewReplies.push({ items: [ENGLISH] })
+    await dream(w)
+    expect(w.relationPrompts).toEqual([])
+    expect(await activeOf(w)).toHaveLength(2)
   })
 
   it('只有相近、模型判 new：新建', async () => {

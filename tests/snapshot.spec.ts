@@ -98,7 +98,7 @@ describe('assembleSnapshot', () => {
     const anyStaleness = new RegExp(STALENESS_NOTE(0).replace('0', '\\d+'))
     expect(lineOf('mem_p')).not.toMatch(anyStaleness)
     expect(lineOf('mem_fresh')).not.toMatch(anyStaleness)
-    expect(text).toContain('### 未整理（4 条，其中 2 条久未确认）')
+    expect(text).toContain('### 未整理（4 条，其中 2 条很久未确认）')
     expect(lineOf('mem_commit')).toContain(STALENESS_NOTE(10))
     expect(text).not.toMatch(/偏好内容.*未确认/)
   })
@@ -192,7 +192,7 @@ describe('索引与引导', () => {
     },
   })
 
-  describe('注入成员行末尾带文件名（passive 不带 summary，久未确认的不逐行标）', () => {
+  describe('注入成员行末尾带文件名（passive 不带 summary，很久未确认的不逐行标）', () => {
     it('注入成员行以 · 相对记忆根目录的文件路径收尾', () => {
       const stale = record({ id: 'mem_p', name: '冻结', type: 'project', lastConfirmedAt: 0, summary: '冻结到三月' })
       const ref = record({ id: 'mem_ref', name: '看板', type: 'link', summary: '团队看板的地址' })
@@ -380,6 +380,11 @@ describe('快照标题下的压缩引擎附注', () => {
     const tail = [4, 5, 6, 7].reduce((n, i) => n + estimateTokens(`\n${blocks[i]}`), 0)
     expect(r.tokens.fixed - noteTokens - supersedeTokens).toBe(estimateTokens('# 长期记忆') + r.indexArea.tokens + tail)
     expect(r.tokens.workspace + r.tokens.global).toBe(estimateTokens(line))
+  })
+
+  it('有读不出来的文件时，提示模型工具列表里没有 memory_scan 先调入口加载', () => {
+    expect(coldStartUnparseableText(2)).toContain('memory_scan')
+    expect(coldStartUnparseableText(2)).toContain('memory_load_tools')
   })
 
   it('冷启动两种文案不带附注', () => {

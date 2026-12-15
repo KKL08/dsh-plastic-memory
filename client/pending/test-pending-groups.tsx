@@ -101,17 +101,17 @@ describe('待处理：按三档分组', () => {
     expect(rows().map(row => row.matches('.pm-arrive > .pm-arrive-body > .pm-pending-row'))).toEqual([false, false, false, false, false, true, true])
   })
 
-  it('全部处理完：档上方写「都处理完了，agent 之后按你的决定来。」，结果卡还在原位', async () => {
+  it('全部处理完：档上方写「都处理完了，Agent 之后按你的决定来。」，结果卡还在原位', async () => {
     const { gateway } = setup([horizontal, tidy])
-    expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(screen.queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
     ruleConflict('保留 A')
     await screen.findByText('已保留「postgres-in-tests」')
     act(() => { gateway.setView('pending', view(tidy)) })
     // 还剩一条建议关注：不算处理完
-    expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(screen.queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '不再提醒' }))
     await screen.findByText('不再扣分；内容改了会重新提醒。')
-    const done = screen.getByText('都处理完了，agent 之后按你的决定来。')
+    const done = screen.getByText('都处理完了，Agent 之后按你的决定来。')
     // 在第一组上面
     expect(done.compareDocumentPosition(screen.getAllByRole('heading', { level: 2 })[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
@@ -150,7 +150,7 @@ describe('待处理：各类卡', () => {
     openOther()
     expect(directLabels()).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'])
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.getByText('决定之前，agent 按你明确说过的 A 来做。')).toBeInTheDocument()
+    expect(screen.getByText('决定之前，Agent 按你明确说过的 A 来做。')).toBeInTheDocument()
     expect(document.querySelector('.pm-keep-line')).toBeNull()
     ruleConflict('都保留，不算冲突')
     await screen.findByText('按你的选择处理。两条都留着；它们都不变时，体检不再报这一对。')
@@ -161,7 +161,7 @@ describe('待处理：各类卡', () => {
 
   it('偏好方不是你明确说过的：只写按哪条', () => {
     setup([{ ...horizontal, preferredId: 'b' } as PendingItem])
-    expect(screen.getByText(/决定之前，agent 按 B 来做。/)).toBeInTheDocument()
+    expect(screen.getByText(/决定之前，Agent 按 B 来做。/)).toBeInTheDocument()
   })
 
   it('垂直冲突：写明指令文件不会被改动、处理只针对这条记忆；直接处理原位确认后走裁决：「都保留，不算冲突」= not-conflict、「以文件为准，删除这条」= keep-right', async () => {
@@ -329,7 +329,7 @@ describe('待处理：各类卡', () => {
     const { gateway } = setup([unreadable])
     expect(screen.getByText('app/broken.md')).toBeInTheDocument()
     expect(screen.getByText(unreadable.kind === 'unreadable-file' ? unreadable.error : '')).toBeInTheDocument()
-    expect(screen.getByText('这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。')).toBeInTheDocument()
+    expect(screen.getByText('这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 Agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '打开文件' }))
     fireEvent.click(screen.getByRole('button', { name: /中显示/ }))
     await waitFor(() => { expect(gateway.opened).toEqual([{ path: '/m/app/broken.md' }, { path: '/m/app/broken.md', action: 'reveal' }]) })

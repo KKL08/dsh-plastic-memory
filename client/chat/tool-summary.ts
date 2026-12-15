@@ -1,5 +1,5 @@
 /**
- * 九个记忆工具的折叠行摘要，和 `memory_save` 结果的解析（交付卡也用）。纯函数，不碰 React。
+ * 十个记忆工具的折叠行摘要，和 `memory_save` 结果的解析（交付卡也用）。纯函数，不碰 React。
  *
  * 宿主只把工具结果渲染出的文本（`content`）记进会话日志，执行器的 JSON 值不落盘，所以「记住了哪条」
  * 「搜到几条」只能从 `src/tools/*` 的结果文本里读；那几句是服务端的中文定稿，改了要同步这里的正则。
@@ -11,7 +11,7 @@ import type { LocaleKey } from '../locales.ts'
 
 export const MEMORY_TOOLS = [
   'memory_save', 'memory_search', 'memory_forget', 'memory_snapshot', 'memory_source',
-  'memory_confirm', 'memory_scan', 'memory_health', 'memory_promote',
+  'memory_confirm', 'memory_scan', 'memory_health', 'memory_promote', 'memory_load_tools',
 ] as const
 export type MemoryToolName = (typeof MEMORY_TOOLS)[number]
 
@@ -91,10 +91,10 @@ function countBrowseRows(text: string): number {
   return text.match(/^- \[[^\]\s]+\](?: |$)/gm)?.length ?? 0
 }
 
-/** 列历史的头行「记忆 <id> 的历史：共读到 N 版，给出 M 版。」→ 给出的版数；参数错、找不到这条记忆时没有这行。 */
-function historyGiven(text: string): number | undefined {
-  const m = /^记忆 \S+ 的历史：共读到 \d+ 版，给出 (\d+) 版。/.exec(text)
-  return m ? Number(m[1]) : undefined
+/** 列历史的头行「记忆 <id> 的历史：共读到 N 版，给出 M 版。」→ 读到的总版数和给出的版数；参数错、找不到这条记忆时没有这行。 */
+function historyCounts(text: string): { total: number, given: number } | undefined {
+  const m = /^记忆 \S+ 的历史：共读到 (\d+) 版，给出 (\d+) 版。/.exec(text)
+  return m ? { total: Number(m[1]), given: Number(m[2]) } : undefined
 }
 
 /**
@@ -113,8 +113,11 @@ function searchSummary(args: Args, resultText: string | null): Summary {
   }
   if (id !== '' && args.history === true) {
     if (resultText === null) return { key: 'chat.tool.search.history.running', params: { id } }
-    const count = historyGiven(resultText)
-    if (count === undefined) return { key: 'chat.tool.search.history.failed', params: { id } }
+    const counts = historyCounts(resultText)
+    if (counts === undefined) return { key: 'chat.tool.search.history.failed', params: { id } }
+    const count = counts.given
+    // 读到了版本、这一页却给出 0 版：offset 越过了末尾，按头行的数字判，不认翻页说明的措辞
+    if (count === 0 && counts.total > 0) return { key: 'chat.tool.search.history.end', params: { id } }
     if (count === 0) return { key: resultText.includes('这条记忆没有历史版本') ? 'chat.tool.search.history.none' : 'chat.tool.search.history.failed', params: { id } }
     const kind = resultText.includes('有部分历史版本没读出来') ? 'partial' : 'found'
     return { key: count === 1 ? `chat.tool.search.history.${kind}.one` : `chat.tool.search.history.${kind}`, params: { id, count } }
@@ -234,5 +237,7 @@ export function toolSummary(toolName: MemoryToolName, args: Args | undefined, re
       if (args.dismiss === true) return { key: 'chat.tool.promote.dismiss', params: { count } }
       return { key: args.target === 'agents-md' ? 'chat.tool.promote.agentsMd' : 'chat.tool.promote.global', params: { count } }
     }
+    case 'memory_load_tools':
+      return { key: 'chat.tool.loadTools' }
   }
 }

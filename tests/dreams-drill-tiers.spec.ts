@@ -8,6 +8,7 @@ import { createRootLock } from '../src/storage/root-lock.ts'
 import type { CheckupRecord, DreamMarks, DreamsRecord, RecallStats } from '../src/storage/schema.ts'
 import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { layerOf } from '../src/storage/history.ts'
+import { HISTORY_RETENTION_DEFAULTS } from '../src/retention.ts'
 import { MemoryStore } from '../src/store.ts'
 import { PendingDecisionsStore, conflictFingerprint } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
@@ -169,7 +170,7 @@ async function dreamOnce() {
     drill: { store, decisions, host, noReview, maxDrillDowns: () => 5, now: () => NOW },
     resolve: { store, decisions, dreams, host, noReview, memoryRoot: root, tier: () => 'trust', focusTypes: () => [], now: () => NOW },
     // 疏化一步下面过滤掉了，不会跑
-    thin: { store, snapshots, historyRetention: () => ({ retention: 'all', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 }), now: () => NOW, log: { info() {}, warn() {}, error() {} } },
+    thin: { store, snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: { info() {}, warn() {}, error() {} } },
     // 回看补记一步下面过滤掉了，不会跑
     review: {} as never,
   }).filter(step => ['maintain', 'drill-down', 'resolve-findings'].includes(step.name))

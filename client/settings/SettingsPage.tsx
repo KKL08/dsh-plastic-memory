@@ -9,7 +9,7 @@
  * 体检开关 `governance.enabled` 只在配置文件里改，界面上不放；配置文件关掉体检时依赖它的几项置灰保留、说明换成原因，不隐藏。
  * 项的顺序：先放不设就用不了的（模型、入口），再放常调的，实验性的单项放最后。
  */
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { MemoryCommand, ModelChoices, ModelSelection, ModelSelectionKey } from '../../src/gui/contract.ts'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway } from '../gateway.ts'
@@ -23,13 +23,13 @@ import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
 import { SettingsAdvanced, SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
-  ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, HISTORY_RETENTION_MODES, OVERFLOW_MODES,
+  ACCENTS, BUILTIN_TYPE_NAMES, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, OVERFLOW_MODES,
   PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, decayDaysOf, droppedTypes, editedFields,
-  focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, historyHint, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
+  focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
   stepDialogueBudget, stepDreamsCap, stepInRange,
-  DREAMS_TIERS, type ConfigForm, type HistoryNumbers, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
+  DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
 } from './config.ts'
-import { Dialog, Stepper, Switch, TextField } from './controls.tsx'
+import { Dialog, InfoPopover, Stepper, Switch, TextField } from './controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
 import { ModelPicker, type PickerValue } from './ModelPicker.tsx'
 import { SceneSection, sceneLabel, typeNames } from './Scenes.tsx'
@@ -48,7 +48,7 @@ const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'searchOutputBudget', 'evidence', 'memoryQuotes'],
   manage: [
     'dreamsTier', 'dreamsFocusTypes', 'dreamsIntervalDays', 'dreamsWeeklyCap', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes',
-    'promoteTarget', 'sensitivity', 'historyRetention',
+    'promoteTarget', 'sensitivity', 'historyCleanup',
   ],
   look: ['accent', 'timelineView'],
 }
@@ -113,11 +113,14 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
   const effects = [
     ...(dropped.length > 0 ? [t('settings.scene.dropHint', { types: typeNames(t, dropped.map(n => typeLabel(t, n, { customTypes: saved.customTypes }))) })] : []),
     ...(USAGE_FIELDS.some(key => draft.changed.has(key)) ? [t('settings.usage.reloadNote')] : []),
-    // 换成会清掉版本的方式：清掉的找不回来，保存前说一句
-    ...(draft.changed.has('historyRetention') && (f.historyRetention === 'thinned' || f.historyRetention === 'recent') ? [t('settings.history.effect')] : []),
+    // 打开自动清理：保存前说一句会清掉多少天以前的；天数不能用时服务端先不清理，不说
+    ...(draft.changed.has('historyCleanup') && f.historyCleanup && rules.historyDays !== undefined
+      ? [t(rules.historyDays === 1 ? 'settings.history.effect.one' : 'settings.history.effect', { days: rules.historyDays })]
+      : []),
     ...(draft.changed.has('dreamsTier') || draft.changed.has('dreamsFocusTypes') ? [t('settings.dreams.effect')] : []),
   ]
-  const changes = draft.dirty ? changeLines(t, saved, f, draft.changed, draft.migrations, counts) : []
+  const historyLabel = historyLabelText(t, rules.historyDays)
+  const changes = draft.dirty ? changeLines(t, saved, f, draft.changed, draft.migrations, counts, historyLabel) : []
   const dirtyTabs = changes.length === 0
     ? []
     : TABS.filter(name => TAB_FIELDS[name].some(key => draft.changed.has(key)) || (name === 'what' && Object.keys(draft.migrations).length > 0))
@@ -162,6 +165,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
               onChange={(budget) => { edit({ budget }) }}
               error={budgetInvalid ? t('settings.budget.invalid') : undefined}
               hint={t('settings.budget.hint')}
+              info={<InfoPopover label={t('settings.budget.infoLabel')}>{t('settings.budget.info')}</InfoPopover>}
             />
           </SettingsItem>
           <SettingsItem
@@ -179,7 +183,11 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
           </SettingsItem>
         </SettingsSection>
         <SettingsSection title={t('settings.section.search')} description={t('settings.section.searchDesc')}>
-          <SettingsItem label={t('settings.source.label')} hint={t('settings.source.hint')}>
+          <SettingsItem
+            label={t('settings.source.label')}
+            hint={t('settings.source.hint')}
+            info={<InfoPopover label={t('settings.source.infoLabel')}>{t('settings.source.info')}</InfoPopover>}
+          >
             <SegmentedControl
               id={`${id}-source`}
               label={t('settings.source.label')}
@@ -228,7 +236,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
           </SettingsAdvanced>
         </SettingsSection>
         <SettingsSection title={t('settings.section.check')} description={t('settings.section.checkDesc')}>
-          <SettingsItem label={t('settings.evidence.label')} hint={evidenceHint(t, f.memoryQuotes)}>
+          <SettingsItem label={t('settings.evidence.label')} hint={t('settings.evidence.hint')} info={evidenceInfo(t, f.memoryQuotes)}>
             <SegmentedControl
               id={`${id}-evidence`}
               label={t('settings.evidence.label')}
@@ -314,16 +322,19 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
             <MemoryRoot configured={configuredRoot(snapshot.value)} />
           </SettingsItem>
           <DialogueRecordsItem records={records} isInUse={isRecordsInUse} deleteId={`${id}-records-delete`} />
-          <SettingsItem label={t('settings.history.label')} hint={<>{t('settings.history.lead')}<br />{historyHintText(t, f.historyRetention, rules.history)}</>}>
-            <SegmentedControl
-              id={`${id}-history`}
-              label={t('settings.history.label')}
-              value={f.historyRetention}
-              options={HISTORY_RETENTION_MODES.map(v => ({ value: v, label: t(`settings.history.${v}`) }))}
-              disabled={locked}
-              onChange={(historyRetention) => { edit({ historyRetention }) }}
-            />
-          </SettingsItem>
+          <SettingsSwitchItem
+            label={historyLabel}
+            htmlFor={`${id}-history`}
+            hint={historyHintText(t, rules.historyDays)}
+            info={(
+              <InfoPopover label={t('settings.history.infoLabel')}>
+                <span>{t('settings.history.info.what')}</span>
+                <span>{t('settings.history.info.cleanup')}</span>
+              </InfoPopover>
+            )}
+          >
+            <Switch id={`${id}-history`} checked={f.historyCleanup} disabled={locked} onChange={(historyCleanup) => { edit({ historyCleanup }) }} />
+          </SettingsSwitchItem>
           <SettingsItem label={t('settings.deleted.label')} hint={t(rules.days === 1 ? 'settings.deleted.hint.one' : 'settings.deleted.hint', { days: rules.days })}>
             <SettingsHinted>
               {hintId => <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} onClick={() => { onOpenMemoryPage({ view: 'deleted', scope: ALL_SCOPE }) }}>{t('settings.deleted.open')}</button>}
@@ -503,30 +514,31 @@ function StepItem({ id, field, fields, hint, isEdited = false, locked, offHint, 
   )
 }
 
-/** 核对溯源策略的说明：三档性质不同，逐行列全；附带出处原话开着时，隔开一点再补一行先看附带原话。 */
-function evidenceHint(t: Translate, hasQuotes: boolean): ReactNode {
+/** 核对溯源策略的「i」：三档各一段；附带出处原话开着时再补一段先看附带原话。 */
+function evidenceInfo(t: Translate, hasQuotes: boolean): ReactNode {
   return (
-    <>
-      {t('settings.evidence.offHint')}<br />{t('settings.evidence.strictHint')}<br />{t('settings.evidence.activeHint')}
-      {hasQuotes ? <span className="pm-setting-hint-gap">{t('settings.evidence.quotesNote')}</span> : null}
-    </>
+    <InfoPopover label={t('settings.evidence.infoLabel')}>
+      <span>{t('settings.evidence.offHint')}</span>
+      <span>{t('settings.evidence.strictHint')}</span>
+      <span>{t('settings.evidence.activeHint')}</span>
+      {hasQuotes ? <span>{t('settings.evidence.quotesNote')}</span> : null}
+    </InfoPopover>
   )
 }
 
-/** 历史保留一项的说明：按草稿里选的方式写保留什么，会清掉版本的方式再补一句清掉的找不回来；数不能用、方式认不出时写这次不清理。 */
-function historyHintText(t: Translate, mode: string, numbers: HistoryNumbers): ReactNode {
-  const hint = historyHint(mode, numbers)
-  switch (hint.kind) {
-    case 'all': return t('settings.history.allHint')
-    case 'thinned': {
-      const lastDays = t(hint.keepAllDays === 1 ? 'settings.history.lastDays.one' : 'settings.history.lastDays', { n: hint.keepAllDays })
-      const everyDays = t(hint.thinEveryDays === 1 ? 'settings.history.everyDays.one' : 'settings.history.everyDays', { n: hint.thinEveryDays })
-      return <>{t('settings.history.thinnedHint', { lastDays, everyDays })}<br />{t('settings.history.cleared')}</>
-    }
-    case 'recent': return <>{t(hint.keepRecent === 1 ? 'settings.history.recentHint.one' : 'settings.history.recentHint', { keepRecent: hint.keepRecent })}<br />{t('settings.history.cleared')}</>
-    case 'unusable': return t('settings.history.unusable')
-    case 'unknown': return t('settings.history.unknown', { value: hint.value })
-  }
+/** 自动清理历史版本的开关名：天数取实际生效的保留期；配置文件里的天数不能用时不写天数。 */
+function historyLabelText(t: Translate, days: number | undefined): string {
+  if (days === undefined) return t('settings.history.labelUnusable')
+  return t(days === 1 ? 'settings.history.label.one' : 'settings.history.label', { days })
+}
+
+/**
+ * 自动清理历史版本的常驻说明，不随开关变：历史版本是什么，加默认长期保留、打开后清掉多少天以前的（天数不能用时第二句换成先不清理）。
+ * 什么时候存、在哪看、到期直接清掉放在句末的「i」里。
+ */
+function historyHintText(t: Translate, days: number | undefined): string {
+  if (days === undefined) return t('settings.history.hintUnusable')
+  return t(days === 1 ? 'settings.history.hint.one' : 'settings.history.hint', { days })
 }
 
 /** 其他原话的段数：「5 段」/「5 passages」。 */
@@ -583,7 +595,8 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   dreamsIdleMinutes: 'settings.dreamsIdle.label',
   promoteTarget: 'settings.target.label',
   sensitivity: 'settings.sensitivity.label',
-  historyRetention: 'settings.history.label',
+  // 开关名带实际生效的天数，确认框那一行由 changeLines 换成同一个名字
+  historyCleanup: 'settings.history.labelUnusable',
   accent: 'settings.accent.label',
   timelineView: 'settings.timeline.label',
 }
@@ -600,7 +613,7 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>,
     case 'memoryQuotes': return onOff(t, fields.memoryQuotes)
     case 'dialogueBudget': return passagesText(t, fields.dialogueBudget) + t('settings.dialogueBudget.tokens', { tokens: formatNumber(fields.dialogueBudget) })
     case 'queryExpansion': return onOff(t, fields.queryExpansion)
-    case 'historyRetention': return isHistoryMode(fields.historyRetention) ? t(`settings.history.${fields.historyRetention}`) : t('settings.history.unknownValue', { value: fields.historyRetention })
+    case 'historyCleanup': return onOff(t, fields.historyCleanup)
     case 'accent': return t(`settings.accent.${fields.accent}`)
     case 'timelineView': return onOff(t, fields.timelineView)
     case 'dreamsWeeklyCap': return capText(t, fields.dreamsWeeklyCap)
@@ -623,10 +636,6 @@ function isTier(value: string): value is (typeof DREAMS_TIERS)[number] {
   return (DREAMS_TIERS as readonly string[]).includes(value)
 }
 
-function isHistoryMode(value: string): value is (typeof HISTORY_RETENTION_MODES)[number] {
-  return (HISTORY_RETENTION_MODES as readonly string[]).includes(value)
-}
-
 /** 新增、修改、恢复默认、删除、恢复几段汇总（名字已转成界面上的叫法）。 */
 function partsText(t: Translate, parts: Partial<Record<'added' | 'edited' | 'reset' | 'removed' | 'restored', string[]>>): string {
   return (['added', 'edited', 'reset', 'removed', 'restored'] as const)
@@ -635,8 +644,9 @@ function partsText(t: Translate, parts: Partial<Record<'added' | 'edited' | 'res
     .join(t('settings.confirm.partSep'))
 }
 
+/** @param historyLabel 自动清理历史版本那一行的名字：带实际生效的天数，和页面上的开关名一致。 */
 function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields, changed: ReadonlySet<keyof SettingsFields>,
-  migrations: Migrations, counts: MemoryCounts): string[] {
+  migrations: Migrations, counts: MemoryCounts, historyLabel: string): string[] {
   // 改过的预设存在 customTypes 里，所以 customTypes 变了也要看预设那一行
   const isChanged = (key: keyof SettingsFields) => changed.has(key) || (key === 'removedPresets' && changed.has('customTypes'))
   const lines = (Object.keys(FIELD_LABELS) as (keyof SettingsFields)[]).filter(isChanged).map((key) => {
@@ -679,7 +689,8 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
     } else {
       change = t('settings.confirm.change', { from: valueText(t, key, saved), to: valueText(t, key, fields) })
     }
-    return change === '' ? '' : t('settings.confirm.item', { label: t(FIELD_LABELS[key]), change })
+    const label = key === 'historyCleanup' ? historyLabel : t(FIELD_LABELS[key])
+    return change === '' ? '' : t('settings.confirm.item', { label, change })
   }).filter(line => line !== '')
   for (const [from, m] of Object.entries(migrations)) {
     // 上次没迁完的：配置里已经是新名字，取新名字的中文名
@@ -866,12 +877,17 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
   const extras = focusTypes.filter(name => !pool.includes(name))
   const toggle = (name: string) => { edit({ dreamsFocusTypes: toggleFocusType(saved, f, name, counts) }) }
   const edited = editedFields(f, DREAMS_ADVANCED)
-  // 两档性质不同，逐行列全；档位认不出时先说按哪档处理
-  const tierHint = (
-    <>
-      {isTier(f.dreamsTier) ? null : <>{t('settings.dreamsTier.unknown', { value: f.dreamsTier })}<br /></>}
-      {t('settings.dreamsTier.gatekeep.hint')}<br />{t('settings.dreamsTier.trust.hint')}<br />{t('settings.dreamsTier.both')}
-    </>
+  // 常驻一句，档位认不出时先说按哪档处理；重要记忆是什么、两档各怎么做收进「i」
+  const tierHint = isTier(f.dreamsTier)
+    ? t('settings.dreamsTier.hint')
+    : [<Fragment key="unknown">{t('settings.dreamsTier.unknown', { value: f.dreamsTier })}<br /></Fragment>, t('settings.dreamsTier.hint')]
+  const tierInfo = (
+    <InfoPopover label={t('settings.dreamsTier.infoLabel')}>
+      <span>{t('settings.dreamsTier.important')}</span>
+      <span>{t('settings.dreamsTier.gatekeep.hint')}</span>
+      <span>{t('settings.dreamsTier.trust.hint')}</span>
+      <span>{t('settings.dreamsTier.both')}</span>
+    </InfoPopover>
   )
   const focusLabel = `${id}-dreams-focus`
   const check = (name: string, isExtra: boolean) => {
@@ -893,7 +909,7 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
         </SettingsHinted>
       </SettingsItem>
       <ModelSelectionItem id={`${id}-dreams-model`} selectionKey="dreams" choices={choices} offHint={offHint} />
-      <SettingsItem label={t('settings.dreamsTier.label')} hint={offHint ?? tierHint} disabled={isOff}>
+      <SettingsItem label={t('settings.dreamsTier.label')} hint={offHint ?? tierHint} info={isOff ? undefined : tierInfo} disabled={isOff}>
         <SegmentedControl
           id={`${id}-dreams-tier`}
           label={t('settings.dreamsTier.label')}

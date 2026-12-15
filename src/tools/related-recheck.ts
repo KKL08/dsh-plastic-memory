@@ -10,7 +10,7 @@ import { sha1 } from '../governance/changeset.ts'
 import { locateCopy } from './workspace-gate.ts'
 
 /**
- * 沿关联发复查信号（实验，配置 governance.relatedRecheck，缺省关）：一张记忆做了状态变化或纠错，
+ * 沿关联发复查信号（实验，配置 governance.relatedRecheck，缺省关）：一张记忆做了状态变化、纠错或替换，
  * 自己的 related 里列着它的决定（类型 decision）进待决账本，种类同按前提判的「依据已变」（premise-changed），
  * 条目带 via: 'related' 和按前提判的那一半分开。只提醒复查，不改决定。
  */
@@ -22,7 +22,13 @@ export const RELATED_RECHECK_VIA = 'related'
 export const RELATED_RECHECK_CHANGE_TEXT = {
   'state-change': '状态变了',
   correct: '纠正过',
+  replace: '换了结论',
 } as const
+
+/** 发复查的改动性质就是说法表里列的那几种：表和判定用同一份。 */
+function isRecheckKind(kind: string | undefined): kind is keyof typeof RELATED_RECHECK_CHANGE_TEXT {
+  return kind !== undefined && Object.hasOwn(RELATED_RECHECK_CHANGE_TEXT, kind)
+}
 
 /** 钩子依赖：账本由调用方共享，开关在每次内容写入后现读。 */
 export interface RelatedRecheckDeps {
@@ -45,7 +51,7 @@ function signalFingerprint(decisionId: string, pageId: string, op: string): stri
 
 /**
  * 给落盘原语用的钩子：一条记忆的内容改动写成之后（写入段内、提交后步骤做完）调一次。
- * 写下的这一版最近一次内容改动是状态变化或纠错、开关开着时，沿关联给挂在它上面的决定挂账；查不全、写账本失败只记 warn，不抛。
+ * 写下的这一版最近一次内容改动是状态变化、纠错或替换（结论换了，引用它的决定同样要看一眼）、开关开着时，沿关联给挂在它上面的决定挂账；查不全、写账本失败只记 warn，不抛。
  * 带 replaced 时（page 被取代、并成了另一条的历史版本）按状态变化算，条目指向接替它的现行页 by：
  * 卡片上看的是现行的那张，裁决时按旧页 id 清账也清不掉它；指纹仍按旧页记，整组撤回时认得出。
  */
@@ -53,7 +59,7 @@ export function relatedRecheckHook(deps: RelatedRecheckDeps): RelatedRecheckHook
   const log = deps.log ?? console
   return async (page, store, replaced) => {
     const kind = replaced === undefined ? readChangeKind(page.lastChange?.kind) : 'state-change'
-    if (kind !== 'state-change' && kind !== 'correct') return
+    if (!isRecheckKind(kind)) return
     if (!deps.isEnabled()) return
     const { op, at } = replaced ?? page.lastChange!
     const shown = replaced?.by ?? page

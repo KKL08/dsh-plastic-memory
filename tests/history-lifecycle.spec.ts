@@ -80,7 +80,8 @@ async function withVersion(e: Env, partial: Partial<MemoryRecord> = {}): Promise
   await e.store.create(made)
   e.clock.now += MINUTE
   const target = (await e.store.get(made.id, scopeAt(made.workspacePath)))!
-  const r = await commitChange({ target, kind: 'state-change', fields: { content: partial.content === undefined ? '第二版' : `${partial.content}（新）` }, by: 'main', sessionId: 's1', reason: '换了', at: e.clock.now }, e)
+  // 新正文在前面加标记：整段改写才留档，接在旧正文后面的算追加、不另存
+  const r = await commitChange({ target, kind: 'state-change', fields: { content: partial.content === undefined ? '第二版' : `（新）${partial.content}` }, by: 'main', sessionId: 's1', reason: '换了', at: e.clock.now }, e)
   if (r.kind !== 'written') throw new Error(JSON.stringify(r))
   return r.record
 }
@@ -616,7 +617,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     const old = await withVersion(e, { name: '旧状态', content: '乙一' })
     await mergedAway(e, old, current, 'version')
     expect(await e.store.hardDelete(old, { at: GLOBAL, isHistoryCarried: true })).toBe(true)
-    expect(await merged(e, globalDir(), current.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['乙一（新）', old.id, MERGED_VERSION]])
+    expect(await merged(e, globalDir(), current.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['（新）乙一', old.id, MERGED_VERSION]])
     expect(await exists(historyDir(globalDir(), old.id))).toBe(false)
   })
 
@@ -637,12 +638,12 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     await e.store.update(keeper, ({ workspacePath: _w, ...cur }) => ({ ...cur, scope: 'global' }), scopeAt(WS))
     const listed = async () => (await historyWithMerged(e.store, (await e.store.locate(keeper.id, GLOBAL))!)).versions.map(v => [v.versionId, v.record.content, v.mergedFrom ?? null])
     const before = await listed()
-    expect(before.map(([, content, from]) => [content, from])).toEqual([['甲一', null], ['乙一（新）', gone.id]])
+    expect(before.map(([, content, from]) => [content, from])).toEqual([['甲一', null], ['（新）乙一', gone.id]])
     expire(e)
     await e.store.maintain(scopeAt(WS))
     expect(await e.store.get(gone.id, scopeAt(WS))).toBeUndefined()
     expect(await listed()).toEqual(before)
-    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['乙一（新）', gone.id, MERGED_VERSION]])
+    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['（新）乙一', gone.id, MERGED_VERSION]])
   })
 
   it.each(['merge', 'version'] as const)('保留方先被彻底删除（%s）：被并方到期时历史随它删，保留方的历史目录也不在', async as => {
@@ -669,7 +670,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     e.clock.now = goneAt + RETENTION_MS + MINUTE
     await e.table.maintain([wsDir()])
     expect(await e.store.get(gone.id, scopeAt(WS))).toBeUndefined()
-    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['乙一（新）', gone.id, MERGED_VERSION]])
+    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['（新）乙一', gone.id, MERGED_VERSION]])
     e.clock.now += 2 * MINUTE
     await e.table.maintain([globalDir()])
     expect(await e.store.get(keeper.id, GLOBAL)).toBeUndefined()
@@ -696,7 +697,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     await rename(`${parked}.away`, parked)
     await e.table.maintain([wsDir()])
     expect(await e.store.get(gone.id, scopeAt(WS))).toBeUndefined()
-    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['乙一（新）', gone.id, MERGED_VERSION]])
+    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['（新）乙一', gone.id, MERGED_VERSION]])
   })
 
   it('保留方被取代：那一版放进它名下，之后多次维护都还在', async () => {
@@ -707,7 +708,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     await e.store.update(keeper, r => ({ ...r, status: 'superseded' }))
     expire(e)
     await e.table.maintain([wsDir()])
-    const expected = [['甲一', null, STATE_CHANGE_VERSION], ['乙一（新）', gone.id, MERGED_VERSION]]
+    const expected = [['甲一', null, STATE_CHANGE_VERSION], ['（新）乙一', gone.id, MERGED_VERSION]]
     expect(await merged(e, globalDir(), keeper.id)).toEqual(expected)
     for (let i = 0; i < 2; i++) {
       expire(e)
@@ -769,14 +770,14 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     await writeFile(keeperPath, raw)
     await e.table.maintain([wsDir()])
     expect(await e.store.get(gone.id, scopeAt(WS))).toBeUndefined()
-    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['乙一（新）', gone.id, MERGED_VERSION]])
+    expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION], ['（新）乙一', gone.id, MERGED_VERSION]])
   })
 
   it('并成版本、到期清扫：保留方的历史目录恰好多出一个 merged 版本文件，被替代方的文件和历史都不在', async () => {
     const e = env()
     const keeper = await withVersion(e, { name: '留下的', content: '甲一' })
     const gone = await changeAgain(e, await withVersion(e, { name: '被替代的', content: '乙一' }), '乙三')
-    expect(await versionsIn(e, globalDir(), gone.id)).toEqual(['乙一', '乙一（新）'])
+    expect(await versionsIn(e, globalDir(), gone.id)).toEqual(['乙一', '（新）乙一'])
     await mergedAway(e, gone, keeper, 'version')
     const before = await versionFiles(globalDir(), keeper.id)
     expire(e)
@@ -840,7 +841,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     await e.table.maintain([globalDir()])
     for (const { as, keeper, gone } of pairs) {
       expect(await exists(historyDir(globalDir(), gone.id)), as).toBe(false)
-      expect(await mergedIn(globalDir(), keeper.id), as).toEqual(as === 'version' ? [[gone.id, '乙一（新）']] : [])
+      expect(await mergedIn(globalDir(), keeper.id), as).toEqual(as === 'version' ? [[gone.id, '（新）乙一']] : [])
     }
   })
 
@@ -854,7 +855,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     const physical = (await e.store.history.list(home, keeper.id)).versions.filter(v => v.mergedFrom === gone.id).map(v => v.versionId)
     expect(physical).toHaveLength(1)
     const listed = (await historyWithMerged(e.store, (await e.store.locate(keeper.id, GLOBAL))!)).versions.filter(v => v.mergedFrom === gone.id)
-    expect(listed.map(v => v.record.content)).toEqual(['乙一（新）', '乙一（新）'])
+    expect(listed.map(v => v.record.content)).toEqual(['（新）乙一', '（新）乙一'])
     expire(e)
     await e.table.maintain([globalDir()])
     expect((await e.store.history.list(home, keeper.id)).versions.filter(v => v.mergedFrom === gone.id).map(v => v.versionId)).toEqual(physical)
@@ -880,7 +881,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     for (const [i, { keeper }] of groups.entries()) {
       const versions = (await e.store.history.list({ dir: globalDir(), loc: { scope: 'global' } }, keeper.id)).versions.filter(v => v.mergedFrom !== undefined)
       expect(versions.map(v => `${v.versionId}.md`).sort()).toEqual(before[i])
-      expect(versions.map(v => v.record.content).sort()).toEqual(['丙（新）', '乙（新）'])
+      expect(versions.map(v => v.record.content).sort()).toEqual(['（新）丙', '（新）乙'])
     }
     const files = await Promise.all(groups.map(g => versionFiles(globalDir(), g.keeper.id)))
     await e.table.maintain([globalDir()])
@@ -972,7 +973,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       await replaced(e, (await e.store.get(plain.id, GLOBAL))!, (await e.store.get(keepers[2]!.id, GLOBAL))!)
       // 软删之后手改归档文件，加进一条疑似密钥
       const archived = (await e.store.locate(later.id, GLOBAL))!
-      await writeFile(archived.filePath, encodeRecord({ ...archived.record, content: `乙一（新） ${SUSPECTED}` }, archived.extras))
+      await writeFile(archived.filePath, encodeRecord({ ...archived.record, content: `（新）乙一 ${SUSPECTED}` }, archived.extras))
       expect(await listedFrom(e, keepers[1]!)).toEqual([])
       expect(await listedFrom(e, keepers[2]!)).toEqual([plain.id])
       expire(e)
@@ -980,7 +981,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       for (const [i, m] of [secret, later, plain].entries()) {
         expect(await e.store.get(m.id, GLOBAL), m.name).toBeUndefined()
         expect(await exists(historyDir(globalDir(), m.id)), m.name).toBe(false)
-        expect(await mergedIn(globalDir(), keepers[i]!.id), m.name).toEqual(m === plain ? [[plain.id, '丙一（新）']] : [])
+        expect(await mergedIn(globalDir(), keepers[i]!.id), m.name).toEqual(m === plain ? [[plain.id, '（新）丙一']] : [])
       }
     })
   })
@@ -1038,7 +1039,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     // 保留方之后经保存管线做一次状态变化，再撤销它
     e.clock.now += MINUTE
     const saved = await runSavePipeline(candidate({ action: 'update', id: keeper.id, name: keeper.name, summary: keeper.summary, scope: 'workspace', change: 'state-change', content: '甲三', force: true, sourceMode: 'agent-inferred' }), {
-      store: e.store, registry, workspacePath: WS, session: { id: 'sess-later', lastSeq: 1, turnStartSeq: 1 }, snapshots: e.snapshots, decisions: e.decisions, callId: 'call-1', guided: new Set<string>(), now: e.now,
+      store: e.store, registry, workspacePath: WS, session: { id: 'sess-later', lastSeq: 1, turnStartSeq: 1 }, snapshots: e.snapshots, decisions: e.decisions, callId: 'call-1', now: e.now,
     })
     expect(saved.kind, JSON.stringify(saved)).toBe('updated')
     const rewrite = (await e.decisions.listSettled()).find(d => d.kind === 'rewrite')!
@@ -1198,7 +1199,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       await e.table.maintain([goneDir])
       expect(await e.store.get(gone.id, goneLayer)).toBeUndefined()
       expect(await exists(historyDir(goneDir, gone.id))).toBe(false)
-      expect(await mergedIn(broken.home, keeper.id)).toEqual([[gone.id, '乙一（新）']])
+      expect(await mergedIn(broken.home, keeper.id)).toEqual([[gone.id, '（新）乙一']])
     }
     it.each(fixtures.filter(fx => fx.isChmod !== true))('$name', stillThere)
     it.skipIf(isRoot).each(fixtures.filter(fx => fx.isChmod === true))('$name', stillThere)
@@ -1222,7 +1223,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       const { link } = await behindRenamedLink(keeperDir)
       await e.table.maintain([globalDir()])
       expect(await e.store.get(gone.id, GLOBAL)).toBeUndefined()
-      expect(await mergedIn(link, keeper.id)).toEqual([[gone.id, '乙一（新）']])
+      expect(await mergedIn(link, keeper.id)).toEqual([[gone.id, '（新）乙一']])
     })
 
     it('分不出属于哪个项目的目录照旧挡：保留方的项目只剩一个改名目录、保留方已彻底删除，记忆根下另有一个缺标记的目录时这次不清；删掉它之后清掉', async () => {
@@ -1266,7 +1267,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       const e = env()
       const { keeper, gone, keeperFile, keeperDir } = await crossVersioned(e, {})
       const archived = (await e.store.locate(gone.id, GLOBAL))!
-      await writeFile(archived.filePath, encodeRecord({ ...archived.record, content: `乙一（新） ${SUSPECTED}` }, archived.extras))
+      await writeFile(archived.filePath, encodeRecord({ ...archived.record, content: `（新）乙一 ${SUSPECTED}` }, archived.extras))
       const broken = await fixtures[0]!.breakIt({ dir: keeperDir, keeperFile })
       try {
         await e.table.maintain([globalDir()])
@@ -1294,7 +1295,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       await rm(wsDir(), { recursive: true })
       await e.table.maintain([globalDir()])
       expect(await e.store.get(promoted.gone.id, GLOBAL)).toBeUndefined()
-      expect(await mergedIn(globalDir(), promoted.keeper.id)).toEqual([[promoted.gone.id, '乙一（新）']])
+      expect(await mergedIn(globalDir(), promoted.keeper.id)).toEqual([[promoted.gone.id, '（新）乙一']])
 
       const f = env()
       const vanished = await crossVersioned(f, {})
@@ -1341,7 +1342,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       expect(warns.some(w => w.includes('这条这次先不清'))).toBe(true)
       await e.table.maintain([globalDir()])
       expect(await e.store.get(gone.id, GLOBAL)).toBeUndefined()
-      expect(await mergedIn(keeperDir, keeper.id)).toEqual([[gone.id, '乙一（新）']])
+      expect(await mergedIn(keeperDir, keeper.id)).toEqual([[gone.id, '（新）乙一']])
     })
 
     it('保留方在全局、已彻底删除，读完全局目录之后记忆根被换成断链：这条这次不清；恢复后清掉，什么都不放', async () => {

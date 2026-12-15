@@ -1,11 +1,11 @@
-import type { MemoryRecord } from '../record-schema.ts'
+import { isPendingDelegated, type MemoryRecord, type PriorStateEntry } from '../record-schema.ts'
 import type { MemoryStore, QueryScope } from '../store.ts'
 import { expandQueryTerms } from '../text.ts'
 import { resolveLiveFirst, type LocatedRecord } from '../storage/table.ts'
 import { isExpired, withinValidity } from '../record-freshness.ts'
 import { tokenizerForQuery, type QueryTokenizerOptions } from './jieba-segmenter.ts'
 import { CJK } from './tokenizer.ts'
-import { anchorTerms, compareRanked, pendingLast, rankRecords, type RankedRecord, type SearchTier } from './ranking.ts'
+import { anchorTerms, compareRanked, pendingLast, rankRecords, tokenHitsIn, type RankedRecord, type SearchTier } from './ranking.ts'
 import { groupQueryTerms, termHitCounts, type TermGroup, type TermHitCount } from './coverage.ts'
 import type { TopicContext } from './topic-context.ts'
 
@@ -15,14 +15,30 @@ import type { TopicContext } from './topic-context.ts'
  * 一次调用只读一次盘（填了类型而候选为空时为分辨原因再读一次），调用方全程用这一份，不再按 id 重读。
  */
 
+/**
+ * 候选的命中类别：当前内容的三档（见 SearchTier），或旧状态命中（prior-state）：当前内容一个档都不在，
+ * 变化记录里某一条「之前是什么」覆盖了查询的全部有效词项。旧状态命中只在查询带 includesPriorState 时出现，排在所有当前内容命中之后。
+ */
+export type CandidateTier = SearchTier | 'prior-state'
+
 /** 一条候选。record 是读盘原样，名称、摘要、正文都还没遮盖密钥，输出前由调用方遮。 */
 export interface MemoryCandidate {
   record: MemoryRecord
   /** 记忆文件的绝对路径。文件名来自记忆名称，同样可能带密钥，输出前由调用方处理。 */
   filePath: string
-  tier: SearchTier
-  /** 与 diagnostics.tokens 逐项对应：这条记录有没有命中该 token。节选位置、逐条命中说明、逐词命中条数都从它算。 */
+  tier: CandidateTier
+  /**
+   * 与 diagnostics.tokens 逐项对应：这条记录的当前内容有没有命中该 token。节选位置、逐条命中说明、逐词命中条数都从它算。
+   * 旧状态命中的当前内容没有命中，全为 false。
+   */
   tokenHits: readonly boolean[]
+  /** 只有旧状态命中才有：覆盖了全部词项的那一条变化记录（从新到旧找到的第一条）。 */
+  priorState?: PriorStateEntry
+}
+
+/** 逐词命中条数，多带旧状态命中里完整出现这个词的条数（有旧状态命中时才有）。 */
+export interface MemoryTermHitCount extends TermHitCount {
+  priorCount?: number
 }
 
 /** 说明要用的查询侧信息，和候选出自同一次分词、同一次读盘。只描述记忆这一路的切词。 */
@@ -35,8 +51,8 @@ export interface MemorySearchDiagnostics {
   legacyTerms: readonly string[]
   /** 查询分组：判弱、逐词命中条数、逐条命中说明共用。 */
   groups: readonly TermGroup[]
-  /** 逐词命中条数，按全部候选算（不受调用方截断、过滤影响）。 */
-  termHits: readonly TermHitCount[]
+  /** 逐词命中条数，按全部候选算（不受调用方截断、过滤影响）；当前内容和旧状态分开计（见 candidateTermHits）。 */
+  termHits: readonly MemoryTermHitCount[]
   /**
    * 填了类型而候选为空、并且这几类在范围内确实没有有效记忆时才有：范围内不限类型能查到的有效记忆按类型的条数。
    * 这几类有记忆（只是关键词没对上）时为 undefined。
@@ -63,6 +79,11 @@ export interface MemoryCandidateQuery {
   scope: QueryScope
   /** 新建判重包含尚未生效的记忆，仍排除已过期的。 */
   includesNotYetInEffect?: boolean
+  /**
+   * 补旧状态命中（缺省不补）：只有 memory_search 的普通记忆检索传。当前内容的三档结果和顺序不变，
+   * 只对它们之外的记忆看变化记录（见 CandidateTier）。新建判重、梦境回看、扩查、子 agent 成组接受不传：它们比的是现在的内容。
+   */
+  includesPriorState?: boolean
 }
 
 export interface MemoryCandidateDeps {
@@ -147,8 +168,20 @@ export async function findMemoryCandidates(q: MemoryCandidateQuery, deps: Memory
   if (direct > 0) ranked.unshift(...ranked.splice(direct, 1))
 
   const groups = groupQueryTerms(q.query, tokens, tokenize)
+  const candidates: MemoryCandidate[] = ranked.map(e => ({ record: e.record, filePath: filePathOf.get(e.record.id)!, tier: e.tier, tokenHits: e.tokenHits }))
+  if (q.includesPriorState && tokens.length > 0) {
+    const current = new Set(ranked.map(e => e.record))
+    // 旧状态命中的当前内容一个词项都没命中，各条共用这一份全为 false 的命中表（只读）
+    const noCurrentHits = new Array<boolean>(tokens.length).fill(false)
+    candidates.push(...records.filter(r => !current.has(r)).flatMap(record => {
+      // 同一条「之前是什么」覆盖全部有效词项才算：任一词项命中会让「部署脚本」碰上「人事部署调整」
+      const entry = record.changeTrail?.find((c): c is PriorStateEntry =>
+        c.previous !== undefined && tokenHitsIn([c.previous], tokens, tokenize).every(Boolean))
+      return entry === undefined ? [] : [{ record, filePath: filePathOf.get(record.id)!, tier: 'prior-state' as const, tokenHits: noCurrentHits, priorState: entry }]
+    }).sort(comparePriorState))
+  }
   return {
-    candidates: ranked.map(e => ({ record: e.record, filePath: filePathOf.get(e.record.id)!, tier: e.tier, tokenHits: e.tokenHits })),
+    candidates,
     isDirectHit: direct >= 0,
     at: now,
     diagnostics: {
@@ -156,8 +189,27 @@ export async function findMemoryCandidates(q: MemoryCandidateQuery, deps: Memory
       tokens,
       legacyTerms,
       groups,
-      termHits: termHitCounts(groups, tokens, ranked.map(e => e.tokenHits)),
+      termHits: candidateTermHits(groups, tokens, candidates),
       ...(typeCounts !== undefined ? { missingTypeCounts: typeCounts } : {}),
     },
   }
+}
+
+/** 旧状态命中之间的先后：同当前内容同档时的末两级（confidence、lastConfirmedAt 降序），待确认的在后。 */
+function comparePriorState(x: MemoryCandidate, y: MemoryCandidate): number {
+  return Number(isPendingDelegated(x.record)) - Number(isPendingDelegated(y.record))
+    || y.record.confidence - x.record.confidence
+    || y.record.lastConfirmedAt - x.record.lastConfirmedAt
+}
+
+/**
+ * 逐词命中条数：当前内容按各候选的 tokenHits 计；有旧状态命中时另计 priorCount（旧状态命中覆盖了全部词项，按全中算整组）。
+ * 主题内检索按换过的候选重算时也用它，两处口径一致。
+ */
+export function candidateTermHits(groups: readonly TermGroup[], tokens: readonly string[], candidates: readonly MemoryCandidate[]): MemoryTermHitCount[] {
+  const counts = termHitCounts(groups, tokens, candidates.map(c => c.tokenHits))
+  const prior = candidates.filter(c => c.tier === 'prior-state')
+  if (prior.length === 0) return counts
+  const priorCounts = termHitCounts(groups, tokens, prior.map(() => tokens.map(() => true)))
+  return counts.map((c, i) => ({ ...c, priorCount: priorCounts[i]!.count }))
 }

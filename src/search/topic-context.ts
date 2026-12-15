@@ -2,10 +2,9 @@ import { groupTopics, usableMembers, topicDisplayName } from '../topic-members.t
 import { readIndex, topicsNamed, type IndexFiles } from '../topic-index.ts'
 import { resolveLiveFirst } from '../storage/table.ts'
 import { isPendingDelegated } from '../record-schema.ts'
-import { findMemoryCandidates } from './memory-candidates.ts'
+import { candidateTermHits, findMemoryCandidates } from './memory-candidates.ts'
 import { tokenizerForQuery } from './jieba-segmenter.ts'
 import { tokenHitsIn } from './ranking.ts'
-import { termHitCounts } from './coverage.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { MemoryStore } from '../store.ts'
 import type { TopicGroup } from '../topic-members.ts'
@@ -66,7 +65,7 @@ export interface TopicCandidateDeps extends MemoryCandidateDeps {
  *   只整范围读一次，不取关键词候选；诊断词项为空、listedCount 取这次读取。填了类型的按类型过滤；tier 为 all、tokenHits 为空数组；isDirectHit 为 false；
  * - 给了 topic、查询有词项：candidates 是关键词候选里属于 browsed 各组的那些（按作用域 + id 认），保留原来的名次；
  *   isDirectHit 只在原来置顶的那条留下来时为真。
- * 给了 topic 时 diagnostics 不带 missingTypeCounts，termHits 按换过之后的候选重算（同一个 termHitCounts）。
+ * 给了 topic 时 diagnostics 不带 missingTypeCounts，termHits 按换过之后的候选重算（同一个 candidateTermHits）。
  * 没给 topic、且范围内每个作用域都还没有索引文件（readIndex 全回 undefined、没有抛错的）时不多读盘、不出主题信息；
  * 其余关键词检索按同一范围不带预筛、不带类型再读一次记录，用来分组、计数、找每行指向的记忆、看项目目录读不读得出。
  */
@@ -124,7 +123,7 @@ export async function findTopicCandidates(q: TopicCandidateQuery, deps: TopicCan
   return {
     ...base, topics, candidates,
     isDirectHit: q.query.trim() !== '' && base.isDirectHit && candidates[0] === base.candidates[0],
-    diagnostics: { ...diagnostics, termHits: termHitCounts(diagnostics.groups, diagnostics.tokens, candidates.map(c => c.tokenHits)) },
+    diagnostics: { ...diagnostics, termHits: candidateTermHits(diagnostics.groups, diagnostics.tokens, candidates) },
   }
 }
 

@@ -330,7 +330,7 @@ export const dreamsZh = {
   'dreams.sessions.open': '选择读哪些会话',
   'dreams.sessions.done': '完成',
   'dreams.sessions.close': '关闭',
-  'dreams.sessions.note': '勾上的会话，回看补记不读，梦境补上缺的内容、补回历史版本时也不读；这些会话还会从对话原文记录库里删掉（原话检索搜不到）。取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的会话日志会重新收进来。已存档、子 agent 的会话不列。',
+  'dreams.sessions.note': '勾上的会话，回看补记不读，梦境补上缺的内容、补回历史版本时也不读；这些会话还会从对话原文记录库里删掉（原话检索搜不到）。取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的会话日志会重新收进来。已存档、子 Agent 的会话不列。',
   'dreams.sessions.reviewOff': '回看补记现在关着。',
   'dreams.sessions.loading': '正在读会话列表…',
   'dreams.sessions.empty': '这个项目还没有可回看的会话。',

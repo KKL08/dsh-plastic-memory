@@ -638,9 +638,9 @@ describe('参数校验', () => {
     expect(await e.search({ id: 'g_rel1', history: true, topic: '' })).toMatchObject({ noteCode: 'invalid-args', note: 'id 和 topic 对应历史与按主题浏览两种查询，请选择其中一种。' })
   })
 
-  it('id 配 offset：参数错误，点出 id 和 offset', async () => {
+  it('id 配 version 带 offset：参数错误，点出 version 和 offset', async () => {
     await standard()
-    expect(await env().search({ id: 'g_rel1', history: true, offset: 1 })).toMatchObject({ noteCode: 'invalid-args', note: 'id 和 offset 不能一起用：offset 用于检索结果和主题列表翻页，历史列表用 limit 控制条数。' })
+    expect(await env().search({ id: 'g_rel1', version: '20231114T221400000Z', offset: 1 })).toMatchObject({ noteCode: 'invalid-args', note: 'version 每次读取一版全文，请去掉 offset；offset 用于 history 列表翻页。' })
   })
 
   it('offset 不带 topic：关键词检索和只填 types 的列表照常翻页，不是参数错误', async () => {
@@ -670,10 +670,12 @@ describe('参数校验', () => {
     expect(rowIds(await e.search({ topic: '排查', source: 'memory' }))).toEqual(['g_dbg1'])
   })
 
-  it('topic 的参数说明和工具说明的主题段写明 * 的用法：只传 * 列全部主题，配 query 或 types 时按没传 topic 检索', () => {
-    expect(SEARCH_TOPIC_PARAMETER.description).toContain('传「未整理」看还没归入任何主题的记忆。只传 * 列出范围内的全部主题（名字、条数、说明），不列记忆；同时给了 query 或 types 时按没传 topic 检索。')
-    expect(SEARCH_TOPIC_DESCRIPTION).toContain('用 topic 按主题看记忆：只给 topic 时')
-    expect(SEARCH_TOPIC_DESCRIPTION.endsWith('结果末尾附当下的主题目录。topic 传 * 列出全部主题。')).toBe(true)
+  it('topic 的参数说明和工具说明的主题段写明「未整理」和 * 的用法、只查记忆；只给 topic 列成员，配 query 在主题内查', () => {
+    expect(SEARCH_TOPIC_PARAMETER.description).toMatch(/传「未整理」看没归主题的记忆/)
+    expect(SEARCH_TOPIC_PARAMETER.description).toContain('传 * 列出全部主题')
+    expect(SEARCH_TOPIC_PARAMETER.description).toContain('只查记忆')
+    expect(SEARCH_TOPIC_DESCRIPTION).toMatch(/只给 topic[^；]*这个主题的记忆[^；]*query[^；]*主题内查/)
+    expect(SEARCH_TOPIC_DESCRIPTION).toContain('topic 传 * 列出全部主题')
   })
 })
 

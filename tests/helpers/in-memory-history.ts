@@ -20,6 +20,10 @@ export class InMemoryVersionHistory implements VersionHistory {
     return version === undefined ? { kind: 'missing' } : { kind: 'found', version }
   }
 
+  async versionIds(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<string[]> {
+    return (this.versions.get(this.key(layer, memoryId)) ?? []).map(v => v.versionId).sort()
+  }
+
   async countVersions(dir: string, memoryId: string): Promise<number | undefined> {
     return (this.versions.get(this.key({ dir }, memoryId)) ?? []).length
   }

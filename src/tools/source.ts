@@ -7,9 +7,10 @@ import { anchorTimeMatches, isOwnEvent, messageText, relocateByTime } from '../s
 import type { RawEvent } from '../session-log.ts'
 import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { byPosition } from '../storage/table.ts'
-import { layerOf, byVersionEnd } from '../storage/history.ts'
+import { layerOf, byVersionEnd, REPLACED_VERSION } from '../storage/history.ts'
 import { formatValidity } from '../validity.ts'
 import type { HostSession } from './host-session.ts'
+import { UNVERIFIED_VERSION_NOTE } from './search-history.ts'
 import { DialogueStoreUnavailable, type DialogueGeneration, type DialogueRecordStore, type DialogueSegmentRecord } from '../storage/dialogue-records.ts'
 import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK, type MessageRef } from '../search/dialogue-format.ts'
 import { fenceAt } from '../search/segments.ts'
@@ -55,8 +56,11 @@ export interface SourceArgs {
   offset?: number
 }
 
-/** 历史标识只在锚确实来自历史版本时提供。 */
-export interface ListedAnchor { anchor: SourceAnchor; fromVersion?: string }
+/** 历史标识只在锚确实来自历史版本时提供；versionKind 是那一版的种类，和 fromVersion 一起给。 */
+export interface ListedAnchor { anchor: SourceAnchor; fromVersion?: string; versionKind?: string }
+
+/** 来自替换留下的版本的锚在出处清单里的说明：那一版被替换时没核实过，读到的原话不能当那时的事实引用。 */
+export const REPLACED_ANCHOR_NOTE = `（历史版本。${UNVERIFIED_VERSION_NOTE}）`
 
 /** 定位结果携带放行所需的记忆和选中锚。 */
 export type SourceTarget =
@@ -69,8 +73,8 @@ type SourceContext = { workspacePath: string | undefined; session?: { id: string
 type AnchorSourceResult =
   | { kind: 'ok'; via: 'anchor'; memoryId: string; name: string; sessionId: string
       session: { title?: string; startedAt?: number }
-      /** quoteRef：原话出处锚指向的那条原话的引用（会话 id#范围终点），写入处锚没有。 */
-      anchors: Array<{ index: number; at: number; change?: string; by?: string; sessionId: string; quoteRef?: string; isFromHistory: boolean; isSelected: boolean }>
+      /** quoteRef：原话出处锚指向的那条原话的引用（会话 id#范围终点），写入处锚没有。versionKind：来自历史版本的锚，那一版的种类。 */
+      anchors: Array<{ index: number; at: number; change?: string; by?: string; sessionId: string; quoteRef?: string; isFromHistory: boolean; versionKind?: string; isSelected: boolean }>
       range: [number, number]; counts: { total: number; given: number; skipped: number }
       lines: string[]; notes: string[]; cursors: { before?: string; after?: string }
       find?: { query: string; hits: number; remaining: number } }
@@ -218,7 +222,7 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
     if (found) {
       const { versions } = await deps.store.history.list(layerOf(found), args.memoryId)
       for (const version of versions.sort(byVersionEnd).reverse()) {
-        anchors.push(...anchorsOf(version.record).map(anchor => ({ anchor, fromVersion: version.versionId })))
+        anchors.push(...anchorsOf(version.record).map(anchor => ({ anchor, fromVersion: version.versionId, versionKind: version.kind })))
       }
     }
   } catch { /* 历史版本不可读时，当前版本仍能回查。 */ }
@@ -475,10 +479,10 @@ export async function readSource(target: Extract<SourceTarget, { via: 'anchor' }
   const page = renderPage(loaded, selected, requested, { find, withCursors: !args.hop && !loaded.unknown, countMode: reading === 'find' || (reading === 'window' && !args.hop) ? 'selected' : 'range' })
   return { kind: 'ok', via: 'anchor', memoryId: args.memoryId, name: maskSecretSurface(record).name, sessionId,
     session: { title: await deps.host.sessionTitleOf(sessionId), startedAt: loaded.startedAt },
-    anchors: target.anchors.map(({ anchor, fromVersion }, i) => ({
+    anchors: target.anchors.map(({ anchor, fromVersion, versionKind }, i) => ({
       index: i + 1, at: anchor.at, change: anchor.change, by: anchor.by, sessionId: anchor.sessionId,
       ...(isQuoteAnchor(anchor) ? { quoteRef: formatMessageRef({ sessionId: anchor.sessionId, seq: anchor.eventRange[1] }) } : {}),
-      isFromHistory: fromVersion !== undefined, isSelected: i === target.anchorIndex,
+      isFromHistory: fromVersion !== undefined, ...(versionKind !== undefined ? { versionKind } : {}), isSelected: i === target.anchorIndex,
     })),
     ...page, notes, ...(find ? { find } : {}) }
 }
@@ -523,7 +527,7 @@ export function renderSourceResult(result: SourceResult): string {
 }
 
 function renderSourceSuccess(result: Extract<SourceResult, { kind: 'ok' }>): string {
-  const anchors = result.via === 'anchor' && result.anchors.length > 1 ? result.anchors.map(a => `  ${a.index}. ${injectionText([formatValidity(a.at), a.change, a.by, `会话 ${a.sessionId}`, a.quoteRef && `原话出处 ${a.quoteRef}`].filter(Boolean).join(' '))}${a.isFromHistory ? '（历史版本）' : ''}${a.isSelected ? ' ← 这次读的' : ''}`) : []
+  const anchors = result.via === 'anchor' && result.anchors.length > 1 ? result.anchors.map(a => `  ${a.index}. ${injectionText([formatValidity(a.at), a.change, a.by, `会话 ${a.sessionId}`, a.quoteRef && `原话出处 ${a.quoteRef}`].filter(Boolean).join(' '))}${a.isFromHistory ? (a.versionKind === REPLACED_VERSION ? REPLACED_ANCHOR_NOTE : '（历史版本）') : ''}${a.isSelected ? ' ← 这次读的' : ''}`) : []
   const tail: string[] = []
   const cursors = result.cursors
   // 提示都让模型把新值带到上一次的参数上：点名目标参数，anchor、include 由「其余参数照这次的带上」带过去；

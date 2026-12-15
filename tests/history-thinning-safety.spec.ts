@@ -65,15 +65,16 @@ vi.mock('node:fs/promises', async importOriginal => {
 const HOUR = 3_600_000
 const at = (day: number, hour = 0) => day * DAY_MS + hour * HOUR
 const NOW = at(1001)
-const THINNED: HistoryRetention = { mode: 'thinned', keepAllDays: 14, thinEveryDays: 7 }
+const CLEANUP: HistoryRetention = { mode: 'cleanup', keepAllDays: 14 }
 const WS = '/tmp/pm-thinning-safety-ws'
 const WS2 = '/tmp/pm-thinning-safety-ws2'
 const GLOBAL = { kind: 'global' } as const
 const IN_WS = { kind: 'workspace', workspacePath: WS } as const
-/** 版本链：第 946 天两版（第一版和同一间隔里较早的一版）、第 948 天一版（间隔里最新的）、全留期内一版。不看前提时疏化删第 2 版。 */
-const CHAIN: ReadonlyArray<[n: number, endedAt: number]> = [[1, at(946, 1)], [2, at(946, 12)], [3, at(948)], [4, at(1000)]]
-const UNTOUCHED = ['第 1 版', '第 2 版', '第 3 版', '第 4 版']
-const THINNED_LEFT = ['第 1 版', '第 3 版', '第 4 版']
+/** 版本链：只有第 2 版（第 946 天）在 14 天的保留期之外，其余三版都在期内。不看前提时清理删第 2 版。 */
+const CHAIN: ReadonlyArray<[n: number, endedAt: number]> = [[1, at(988, 1)], [2, at(946, 12)], [3, at(990)], [4, at(1000)]]
+/** 一版没删时按结束时间列出：第 2 版最早。 */
+const UNTOUCHED = ['第 2 版', '第 1 版', '第 3 版', '第 4 版']
+const CLEANED_LEFT = ['第 1 版', '第 3 版', '第 4 版']
 
 let root: string
 let outside: string
@@ -153,7 +154,7 @@ describe('读不全：认不出是不是记忆的条目', () => {
     expect((await e.store.linksTo('mem_s', GLOBAL)).refs).toHaveLength(1)
     await chmod(path, 0o000)
     try {
-      const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+      const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
       expect(outcome.removed).toEqual([])
       expect(outcome.deferred.length).toBeGreaterThan(0)
       expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -167,8 +168,8 @@ describe('读不全：认不出是不是记忆的条目', () => {
     const e = env()
     await withChain(e, 'mem_s')
     await writeFile(join(globalDir(), '._状态页.md'), Buffer.from([0, 5, 22, 7, 0, 2, 0, 0]))
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
     expect(warns).toEqual([])
   })
 })
@@ -183,7 +184,7 @@ describe('读不全：认不出是不是项目目录的条目', () => {
     await rename(wsDir(), moved)
     await symlink(moved, wsDir(), 'dir')
     expect((await e.store.get('mem_dec', IN_WS))?.premises).toEqual([citedPremise()])
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(deferredReasons(outcome)).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -198,7 +199,7 @@ describe('读不全：认不出是不是项目目录的条目', () => {
     const moved = join(outside, 'project')
     await rename(wsDir(), moved)
     await symlink(join(outside, 'project-away'), wsDir(), 'dir')
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -217,7 +218,7 @@ describe('读不全：认不出是不是项目目录的条目', () => {
     await rename(path, target)
     await symlink(target, path)
     await rm(target)
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(deferredReasons(outcome)).toEqual([reason])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -227,8 +228,8 @@ describe('读不全：认不出是不是项目目录的条目', () => {
     const e = env()
     await withChain(e, 'mem_s')
     await writeFile(join(root, 'derived.sqlite'), 'x')
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
   })
 })
 
@@ -244,7 +245,7 @@ describe('扫描途中目录有变化：这次不疏化', () => {
       isTriggered = true
       await rename(wsDir(), join(root, 'project-moved'))
     }
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -261,7 +262,7 @@ describe('扫描途中目录有变化：这次不疏化', () => {
       isTriggered = true
       await placeDecision(wsDir())
     }
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -281,7 +282,7 @@ describe('扫描途中目录有变化：这次不疏化', () => {
       await placeDecision(wsDir())
     }
     isThinning = true
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect((await e.store.linksTo('mem_s', GLOBAL)).refs).toHaveLength(1)
     expect(outcome.removed).toEqual([])
@@ -299,9 +300,9 @@ describe('扫描途中目录有变化：这次不疏化', () => {
       isTriggered = true
       await placeDecision(globalDir())
     }
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
-    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
   })
 })
 
@@ -319,7 +320,7 @@ describe('并入来源字段坏了', () => {
     expect(raw).toMatch(/^ {2}scopeKey:/m)
     await writeFile(path, raw.replace(/^ {2}scopeKey:.*\n/m, ''))
     expect((await e.store.history.list(layer, 'mem_s')).isComplete).toBe(false)
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'history-incomplete' }])
     expect((await readFile(path, 'utf8')).length).toBeGreaterThan(0)
   })
@@ -333,7 +334,7 @@ describe('快照里的前提', () => {
     const old = (await e.store.get('mem_dec', GLOBAL))!
     const snapshot = await e.snapshots.capture({ operation: 'manual', description: '去掉前提之前', records: [old] }, NOW)
     await e.store.put({ ...old, premises: [] }, GLOBAL)
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
     const restored = await e.snapshots.restore(snapshot, undefined, e.store, { target: 'exact', overwrite: true, now: () => NOW })
     expect(restored.restored).toEqual(['mem_dec'])
@@ -345,8 +346,8 @@ describe('快照里的前提', () => {
     const inWs = { scope: 'workspace', workspacePath: WS } as const
     await withChain(e, 'mem_p', wsLayer(), inWs)
     await e.snapshots.capture({ operation: 'manual', description: '别的项目', records: [decisionOf(citedPremise('mem_p', inWs), { scope: 'workspace', workspacePath: WS2 })] }, NOW)
-    await thinHistory(e.deps, IN_WS, THINNED, NOW, log)
-    expect(await left(e, 'mem_p', wsLayer())).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, IN_WS, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(CLEANED_LEFT)
   })
 
   it('快照按作用域核对：本项目的快照记录引用这一版，留着', async () => {
@@ -354,7 +355,7 @@ describe('快照里的前提', () => {
     const inWs = { scope: 'workspace', workspacePath: WS } as const
     await withChain(e, 'mem_p', wsLayer(), inWs)
     await e.snapshots.capture({ operation: 'manual', description: '本项目', records: [decisionOf(citedPremise('mem_p', inWs), inWs)] }, NOW)
-    await thinHistory(e.deps, IN_WS, THINNED, NOW, log)
+    await thinHistory(e.deps, IN_WS, CLEANUP, NOW, log)
     expect(await left(e, 'mem_p', wsLayer())).toEqual(UNTOUCHED)
   })
 
@@ -363,7 +364,7 @@ describe('快照里的前提', () => {
     await withChain(e, 'mem_s')
     await e.snapshots.capture({ operation: 'manual', description: '一份好的', records: [pageAt('mem_s', '现在')] }, NOW)
     await writeFile(join(root, STATE_DIR, 'snapshots', 'snap_broken.json'), '{ 没写完')
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(deferredReasons(outcome)).toEqual(['snapshots-incomplete'])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -376,7 +377,7 @@ describe('跨进程互斥', () => {
     const lock = createRootLock({ root, log, loadSqlite: () => undefined })
     const e = env(lock)
     await withChain(e, 'mem_s')
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(lock.isExclusive()).toBe(false)
     expect(outcome).toEqual({ removed: [], deferred: [{ reason: 'not-exclusive' }] })
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -399,7 +400,7 @@ describe('跨进程互斥', () => {
         expect(await worker.nextLine()).toBe('cited')
       }
       fault.beforeRemove = async path => { if (path.startsWith(join(globalDir(), HISTORY_DIR))) await cite() }
-      await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+      await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
       await cite()
       expect((await e.store.linksTo('mem_s', GLOBAL)).refs).toHaveLength(1)
       expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -421,7 +422,7 @@ describe('认不出的前提摘要', () => {
     await placeDecision(globalDir(), 'decision.md', { ...premise, digest: mangle(premise.digest) })
     const links = await e.store.linksTo('mem_s', GLOBAL)
     expect(links).toMatchObject({ isComplete: true, refs: [expect.anything()] })
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'premise-unrecognized' }])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
     expect(thinWarns()).toHaveLength(1)
@@ -431,8 +432,8 @@ describe('认不出的前提摘要', () => {
     const e = env()
     await withChain(e, 'mem_s')
     await placeDecision(globalDir(), 'decision.md', { id: 'mem_s', digest: premiseDigest(pageAt('mem_s', '别的内容')) })
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
     expect(warns).toEqual([])
   })
 
@@ -440,8 +441,8 @@ describe('认不出的前提摘要', () => {
     const e = env()
     await withChain(e, 'mem_s')
     await placeDecision(globalDir(), 'decision.md', { id: 'mem_other', digest: 'unknown' })
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
   })
 })
 
@@ -453,7 +454,7 @@ describe('一次疏化只完整核对一遍', () => {
       for (let i = 0; i < count; i++) await withChain(e, `mem_${count}_${i}`)
       let lists = 0
       fault.afterList = async path => { if (path === wsDir()) lists++ }
-      const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+      const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
       fault.afterList = undefined
       expect(outcome.removed).toHaveLength(count)
       await rm(root, { recursive: true, force: true })
@@ -474,8 +475,8 @@ describe('一个项目读不全只挡这个项目', () => {
     await withProject(e, WS2)
     const broken = join(wsDir(WS2), 'broken.md')
     await writeFile(broken, '---\nid: mem_broken\nname: [没闭合\n---\n')
-    await thinHistory(e.deps, { kind: 'visible', workspacePath: WS }, THINNED, NOW, log)
-    expect(await left(e, 'mem_p', wsLayer())).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, { kind: 'visible', workspacePath: WS }, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(CLEANED_LEFT)
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
 })
@@ -494,7 +495,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
       isTriggered = true
       await writeFile(path, raw)
     }
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -517,7 +518,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
       isTriggered = true
       await e.store.history.write(globalLayer(), replacement)
     }
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect((await e.store.history.read(globalLayer(), 'mem_s', id2)).kind).toBe('found')
   })
@@ -539,7 +540,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
       isTriggered = true
       await e.store.history.write(globalLayer(), replacement)
     }
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect(deferredReasons(outcome)).toEqual(['changed-during-scan'])
     expect((await e.store.history.read(globalLayer(), 'mem_s', id2)).kind).toBe('found')
@@ -561,7 +562,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
       isTriggered = true
       await e.store.history.write(globalLayer(), replacement)
     }
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect((await e.store.history.read(globalLayer(), 'mem_s', id2)).kind).toBe('found')
   })
@@ -572,7 +573,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
     const decision = decisionOf(citedPremise())
     await e.store.create({ ...decision, premises: [] })
     await e.store.history.write(globalLayer(), { versionId: 'decision-old', record: decision, extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
@@ -583,7 +584,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
     await withProject(e)
     const inWs = { scope: 'workspace', workspacePath: WS } as const
     await e.store.history.write(wsLayer(), { versionId: 'gone-old', record: decisionOf(citedPremise(), inWs), extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
 
@@ -594,8 +595,8 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
     await withProject(e, WS2)
     const ws2Layer: HistoryLayer = { dir: wsDir(WS2), loc: { scope: 'workspace', workspacePath: WS2 } }
     await e.store.history.write(ws2Layer, { versionId: 'other-old', record: decisionOf(citedPremise('mem_p', inWs), { scope: 'workspace', workspacePath: WS2 }), extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
-    await thinHistory(e.deps, IN_WS, THINNED, NOW, log)
-    expect(await left(e, 'mem_p', wsLayer())).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, IN_WS, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(CLEANED_LEFT)
   })
 
   it('别的记忆的历史版本读不全（解析不了）：全局记忆这次不疏化', async () => {
@@ -605,7 +606,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
     const dir = join(wsDir(), HISTORY_DIR, 'mem_other')
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, 'broken.md'), '---\nname: [没闭合\n---\n')
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
@@ -619,7 +620,7 @@ describe('保护集合：快照和历史版本也在删前核对的范围里', (
     const dir = join(globalDir(), HISTORY_DIR, dirName)
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, fileName), encodeRecord(decisionOf(citedPremise()), {}))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
@@ -638,7 +639,7 @@ describe('搬历史带过来的不认识的文件', () => {
     await e.store.history.move(from.dir, globalDir(), 'mem_other', () => false)
     const unknown = join(globalDir(), HISTORY_DIR, 'mem_other', 'not a version.md')
     expect(await readFile(unknown, 'utf8')).toBe('用户放的')
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -653,7 +654,7 @@ describe('保护集合：引用扫描里没有被吞掉的失败', () => {
     const path = await placeDecision(globalDir(), name)
     const raw = await readFile(path, 'utf8')
     await writeFile(path, raw.replace(/^createdAt:.*$/m, 'createdAt: invalid-date'))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
     expect(thinWarns()).toHaveLength(1)
@@ -666,7 +667,7 @@ describe('保护集合：引用扫描里没有被吞掉的失败', () => {
     await withProject(e)
     const path = await placeDecision(wsDir(), '._decision.md')
     fault.readOnce.set(path, n)
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(fault.denied).toContain(path)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
@@ -679,7 +680,7 @@ describe('保护集合：引用扫描里没有被吞掉的失败', () => {
     await withProject(e, ws)
     await placeDecision(wsDir(ws))
     await rm(join(wsDir(ws), '.workspace'))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
@@ -689,15 +690,15 @@ describe('保护集合：引用扫描里没有被吞掉的失败', () => {
     await withChain(e, 'mem_s')
     await mkdir(join(root, '.git', 'objects'), { recursive: true })
     await writeFile(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
-    await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
   })
 
   it.each(['superseded', 'deleted'] as const)('.archive/ 里状态为 %s 的决定引用旧版：旧版留着', async status => {
     const e = env()
     await withChain(e, 'mem_s')
     await placeDecision(join(globalDir(), '.archive'), 'decision.md', citedPremise(), { status, deletedAt: NOW })
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(outcome.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })
@@ -713,9 +714,9 @@ describe('保护集合：引用扫描里没有被吞掉的失败', () => {
       isTriggered = true
       await writeFile(join(wsDir(), 'unrelated.tmp'), '不是记忆')
     }
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(isTriggered).toBe(true)
     expect(outcome.deferred).toEqual([])
-    expect(await left(e, 'mem_s')).toEqual(THINNED_LEFT)
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
   })
 })

@@ -56,9 +56,9 @@ export function refineShrankText(removal: { removed: number; ratio: number }, sn
   return `声明的是细化（只增不删），这次正文去掉了约 ${removal.removed} 个字符的原句（改前正文的 ${Math.round(removal.ratio * 100)}%）。${snapshotId ? `改前的全文在快照 ${snapshotId} 里，要恢复用 memory_snapshot 恢复这份快照。` : ''}`
 }
 
-/** 长正文提示按会独立变化的状态或事件拆分。 */
+/** 长正文提示按会独立变化的状态或事件拆分，已经过去的状态按状态变化改写掉。 */
 export function contentLongText(length: number): string {
-  return `正文有 ${length} 个字符。一条记忆只写一个状态或一件事；会各自变化、在不同场景下用到的部分，分成几条存更好找、更好改。`
+  return `正文有 ${length} 个字符。一条记忆只写一个状态或一件事；会各自变化、在不同场景下用到的部分，分成几条存更好找、更好改。已经结束、不再成立的部分可以改写掉，用 change=state-change 保存，旧内容会留在历史版本里。`
 }
 
 /** 本会话里保存提示的记账：进程内存，接线层按会话建，不落盘。 */

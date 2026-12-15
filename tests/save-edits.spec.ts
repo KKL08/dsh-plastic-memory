@@ -141,12 +141,12 @@ describe('精确修改：拒绝时什么都不写', () => {
   })
 
   it.each([
-    ['空数组', []],
-    ['oldString 为空', [{ oldString: '', newString: '开头' }]],
-    ['oldString 与 newString 相同', [{ oldString: '端口 3000', newString: '端口 3000' }]],
-  ])('%s：edit-invalid', async (_label, edits) => {
+    ['空数组', [], '至少写一处'],
+    ['oldString 为空', [{ oldString: '', newString: '开头' }], 'oldString 是空的'],
+    ['oldString 与 newString 相同', [{ oldString: '端口 3000', newString: '端口 3000' }], '没有改动'],
+  ])('%s：edit-invalid，原因写明怎么改', async (_label, edits, why) => {
     const e = await seeded()
-    await rejected(runSavePipeline(edit(edits as SaveInput['edits']), e.deps), 'edit-invalid')
+    expect(await rejected(runSavePipeline(edit(edits as SaveInput['edits']), e.deps), 'edit-invalid')).toContain(why)
     await untouched(e)
   })
 
@@ -220,6 +220,37 @@ describe('必填字段按 action 校验', () => {
     const e = await seeded()
     const reason = await rejected(runSavePipeline({ sourceMode: 'user-explicit', ...partial } as SaveInput, e.deps), 'schema-invalid')
     expect(reason).toContain(field)
+  })
+
+  it('create 不带 scope：schema-invalid，原因点名 scope', async () => {
+    const e = env()
+    const reason = await rejected(runSavePipeline({ action: 'create', name: 'n', type: 'project', content: 'c', summary: 's', sourceMode: 'user-explicit' }, e.deps), 'schema-invalid')
+    expect(reason).toContain('scope')
+  })
+
+  it('整条 update 缺字段：原因只点名缺的 name、type、content、summary，不提 scope', async () => {
+    const e = await seeded()
+    const reason = await rejected(runSavePipeline({ action: 'update', change: 'correct', id: 'mem_t', content: '新正文', sourceMode: 'user-explicit' }, e.deps), 'schema-invalid')
+    expect(reason).toBe('action=update 缺少 name、type、summary')
+  })
+
+  it.each([
+    ['项目记忆', { scope: 'workspace', workspacePath: WS } as const, WS],
+    // 没有工作目录的会话改全局记忆不用确认码，单看 scope 怎么处理
+    ['全局记忆', { scope: 'global', workspacePath: undefined } as const, undefined],
+  ])('整条 update 不带 scope 改%s：写入成功，scope 保持原样，不带 scope 相关的警告', async (_label, place, workspacePath) => {
+    const e = await seeded(place)
+    const r = await runSavePipeline(
+      { action: 'update', change: 'correct', id: 'mem_t', name: '服务配置', type: 'project', content: '开发服务端口 8080。', summary: '本地服务端口', sourceMode: 'user-explicit' },
+      { ...e.deps, workspacePath },
+    )
+    if (r.kind !== 'updated') throw new Error(JSON.stringify(r))
+    expect(r.record.scope).toBe(place.scope)
+    expect(r.record.content).toBe('开发服务端口 8080。')
+    expect(r.record.globalCandidate).toBeUndefined()
+    const codes = (r.warnings ?? []).map(w => w.code)
+    expect(codes).not.toContain('update-scope-kept')
+    expect(codes).not.toContain('update-global-candidate')
   })
 })
 

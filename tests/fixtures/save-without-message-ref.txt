@@ -129,6 +129,10 @@ lastChange:
   by: main
   reason: 换了部署方式
 lastWriteOp: op_mup911pc2h9u6dpu
+changeTrail:
+  - at: 2026-10-01T08:05:00.000Z
+    kind: state-change
+    reason: 换了部署方式
 ---
 
 项目定了端口用 8080，原因：和反向代理一致。

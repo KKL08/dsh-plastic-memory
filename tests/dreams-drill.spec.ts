@@ -30,7 +30,6 @@ import { maintainStep, runDreams, type DreamsRunDeps, type DreamsStep } from '..
 import { adoptDrillProposal, dismissDrillProposal, drillDownStep, drillRead, isDrillProposalAdoptable, type DrillSourceDeps } from '../src/tools/dreams-drill.ts'
 import { executeUndo } from '../src/tools/undo.ts'
 import { executeSource, renderSourceResult } from '../src/tools/source.ts'
-import { timelineLane } from '../src/gui/timeline.ts'
 import type { HostSession, HostSessionEntry } from '../src/tools/host-session.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
@@ -709,13 +708,12 @@ describe('从原话出处锚下钻补回的版本', () => {
     host: { ...host, sessionTitleOf: async () => undefined, listSessions: async () => [...listed!].map(id => ({ id, cwd: '/proj/a', isSubagent: false, isLive: false })) },
   })
 
-  it('直接写：锚标成原话出处，不上时间线；那个会话标了不回看后，按记忆回查这个锚被拒', async () => {
+  it('直接写：锚标成原话出处；那个会话标了不回看后，按记忆回查这个锚被拒', async () => {
     await fromQuote(RECOVER_FROM_USER)
     const versions = await versionsOf('mem_p')
     expect(versions[0]!.record.sourceTrail).toEqual([{
       sessionId: 's1', eventRange: [5, 5], sourceMode: 'user-explicit', at: sec(11), evidence: { user: true, tool: false }, change: 'state-change', by: 'dreams', kind: 'quote',
     }])
-    expect(timelineLane(await get('mem_p'), { versions, isComplete: true }).anchors.map(a => a.session)).toEqual(['s0'])
     expect(await sourceOf(3)).toMatchObject({ kind: 'ok', sessionId: 's1' })
     await noReview.mark('s1', NOW)
     expect(renderSourceResult(await sourceOf(3))).toBe('这个会话不可回看。')

@@ -10,10 +10,10 @@ import {
 /**
  * 保留期和历史保留规则（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期。视图和运行报告里的 retentionMs 是配置的值：待处理视图、运行报告的 ready 分支必带；
  * 全部记忆视图、最近删除视图可缺省，没有时按 RETENTION_MS；
- * 设置页按同一套校验（resolveRetentionMs、resolveHistoryRetention）写保留天数和历史保留的说明。
+ * 设置页按同一套校验（resolveRetentionMs、resolveHistoryRetention）写保留天数和历史版本清理开关的天数、说明。
  */
 export {
-  HISTORY_RETENTION_DEFAULTS, HISTORY_RETENTION_MODES, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionDays, type HistoryRetentionMode,
+  HISTORY_RETENTION_DEFAULTS, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionDays,
 } from '../retention.ts'
 
 /** memory_search 的 topic 传它列出全部主题（与执行器同一个取值）：对话卡据此把这次调用写成「查看了主题目录」。 */
@@ -827,7 +827,9 @@ export type LibraryView = z.infer<typeof libraryViewSchema>
 // —— 记忆详情（打开时现取，不进视图文件） ——
 
 /**
- * 详情里的一版历史：这一版是当前版的时段、变化原因（遮盖过密钥、折成一行）、事实时间、出处会话（写下这一版内容的会话）。
+ * 详情里的一版历史：这一版是当前版的时段、变化原因（遮盖过密钥、折成一行）、事实时间、出处会话（写下这一版内容的会话）、种类。
+ * 种类是开放取值：replaced 替换留下、当时是否成立没有核实；recovered 记忆梦境补回的过去状态；merged 从别的记忆并进来的；
+ * 缺省是这条记忆自己的普通状态版本，界面不认识的取值按普通状态版本显示。
  * 并进来的版本带原记忆的 id 和名称（遮盖过），列表里标「并入自」。
  */
 export const historyEntrySchema = z.object({
@@ -838,8 +840,26 @@ export const historyEntrySchema = z.object({
   factTime: z.string().optional(),
   sourceSessionId: z.string().optional(),
   mergedFrom: z.object({ id: z.string(), name: z.string() }).optional(),
+  kind: z.string().optional(),
 })
 export type HistoryEntry = z.infer<typeof historyEntrySchema>
+
+/** 一个空档：这条记忆自己的状态版本（不含补回、并入的）和当前版都没覆盖到的时段。历史读不全时不给。 */
+export const versionGapSchema = z.object({ startedAt: z.number(), endedAt: z.number() })
+export type VersionGap = z.infer<typeof versionGapSchema>
+
+/**
+ * 一个出处锚：at 是锚起点的事件时间。session 是出处会话的 id（遮盖过密钥），标题在 sessionTitles 里按它查。
+ * change 是这个锚对应的改动性质（开放取值，旧锚没有）；isDreams：记忆梦境按旧会话补的。versionId 是锚随哪一版走，当前版缺省。
+ */
+export const versionAnchorSchema = z.object({
+  at: z.number(),
+  session: z.string(),
+  change: z.string().optional(),
+  isDreams: z.boolean(),
+  versionId: z.string().optional(),
+})
+export type VersionAnchor = z.infer<typeof versionAnchorSchema>
 
 /** 记忆之间的三种显式链接（同 storage/table 的 LINK_KINDS）：前提、相关、取代。 */
 export const MEMORY_LINK_KINDS = ['premise', 'related', 'supersedes'] as const satisfies readonly LinkKind[]
@@ -922,12 +942,21 @@ export type RecentAction = z.infer<typeof recentActionSchema>
 /**
  * memory-detail 的结果：这条记忆此刻的卡片和状态、历史版本（新的在前）、一层链接。isComplete 为假时只是读到的那部分：
  * 历史有目录列不出、版本读不出；链接有目录或文件读不出。子 agent 的待确认记录被接受之前，它挂的链接不列。
+ * history 里另带（都可缺省，上一个发布版的进程不写）：gaps 空档（同时间线）；currentStartedAt 当前版的开始时刻；
+ * anchors 当前版和各版的出处锚（原话出处锚只在补回的版本上列，同一会话同一事件范围只列一次、留新的那版的）；sessionTitles 出处会话的标题，宿主给不出的不在里面。
  * recentActions：「最近的处理」（见 recentActionSchema），一条都没有时不带；上一个发布版的进程不写它。
  */
 export const memoryDetailSchema = z.object({
   memory: memoryCardSchema,
   status: z.enum(['active', 'superseded', 'deleted']),
-  history: z.object({ versions: z.array(historyEntrySchema), isComplete: z.boolean() }),
+  history: z.object({
+    versions: z.array(historyEntrySchema),
+    isComplete: z.boolean(),
+    gaps: z.array(versionGapSchema).optional(),
+    currentStartedAt: z.number().optional(),
+    anchors: z.array(versionAnchorSchema).optional(),
+    sessionTitles: z.record(z.string(), z.string()).optional(),
+  }),
   links: z.object({ edges: z.array(linkEdgeSchema), isComplete: z.boolean() }),
   topic: detailTopicSchema.optional(),
   recentActions: z.array(recentActionSchema).optional(),
@@ -993,56 +1022,28 @@ export type TopicGraph = z.infer<typeof topicGraphSchema>
 
 // —— 时间线（实验，打开时现取，不进视图文件） ——
 
-/** 相邻两段之间的空当是怎么来的：thinned 疏化清掉的中间版本；merge-window 合并窗口里并掉的中间状态。 */
-export const TIMELINE_GAP_CAUSES = ['thinned', 'merge-window'] as const
-export type TimelineGapCause = (typeof TIMELINE_GAP_CAUSES)[number]
-
-/**
- * 一版的出处：这一版记录上的出处（出处清单的头一个，同记忆详情），session 遮盖过密钥，at 是那个出处的事件时间。
- * 和泳道上的点分开给：点按会话 + 事件范围去重后只记一个版本，每一版自己的出处要从这里取。
- */
-export const timelineSourceSchema = z.object({ session: z.string(), at: z.number() })
-export type TimelineSource = z.infer<typeof timelineSourceSchema>
-
 /**
  * 泳道上的一段：这条记忆的一个状态从成为当前版到被换掉。versionId 缺省的是当前版（endedAt 也缺省，画到此刻）。
- * reason 是这一版被换掉时记下的变化原因（遮盖过密钥、折成一行），当前版没有。source 是这一版的出处，没有出处的版本缺省。
+ * kind 同 HistoryEntry.kind，段里只会是自己的状态版本（缺省）或 replaced；不认识的取值按普通旧版画。
  */
 export const timelineSegmentSchema = z.object({
   versionId: z.string().optional(),
   startedAt: z.number(),
   endedAt: z.number().optional(),
-  reason: z.string().optional(),
-  factTime: z.string().optional(),
-  source: timelineSourceSchema.optional(),
+  kind: z.string().optional(),
 })
 export type TimelineSegment = z.infer<typeof timelineSegmentSchema>
 
 /**
- * 出处锚（泳道上的点）：at 是锚起点的事件时间。session 是出处会话的 id（遮盖过密钥），标题在结果的 sessionTitles 里按它查。
- * change 是这个锚对应的改动性质（开放取值，旧锚没有）；isDreams：记忆梦境按旧会话补的。versionId 是锚随哪一版走，当前版缺省。
- */
-export const timelineAnchorSchema = z.object({
-  at: z.number(),
-  session: z.string(),
-  change: z.string().optional(),
-  isDreams: z.boolean(),
-  versionId: z.string().optional(),
-})
-export type TimelineAnchor = z.infer<typeof timelineAnchorSchema>
-
-/**
- * 一条记忆的泳道。segments 按时间先后，最后一段是当前版；gaps 是相邻两段接不上的空当（历史读不全时不给）；
- * recovered 是记忆梦境补回的过去状态，按事实时间画；changedAt 是自己每个历史版本的结束时刻（并进来的不算），
- * 「只看变过的」和范围筛选按它。isHistoryComplete 为假：历史列表读不全，泳道整条标「部分历史读不到」。
+ * 一条记忆的泳道。segments 按时间先后，最后一段是当前版；各段时段可能重叠（整份还原之后），不要按首尾相接来画。
+ * gaps 是空档（历史读不全时不给）；changedAt 是自己每个状态版本的结束时刻并上变化记录的时刻，同一刻只算一次（并进来的、补回的不算），
+ * 「只看变过的」、范围筛选和变化次数按它。isHistoryComplete 为假：历史列表读不全，泳道整条标「部分历史读不到」。
  */
 export const timelineLaneSchema = z.object({
   id: z.string(),
   name: z.string(),
   segments: z.array(timelineSegmentSchema),
-  gaps: z.array(z.object({ startedAt: z.number(), endedAt: z.number(), cause: z.enum(TIMELINE_GAP_CAUSES) })),
-  recovered: z.array(z.object({ versionId: z.string(), factTime: z.string(), reason: z.string(), source: timelineSourceSchema.optional() })),
-  anchors: z.array(timelineAnchorSchema),
+  gaps: z.array(versionGapSchema),
   changedAt: z.array(z.number()),
   isHistoryComplete: z.boolean(),
 })
@@ -1060,11 +1061,11 @@ export type TimelineTopic = z.infer<typeof timelineTopicSchema>
 
 /**
  * timeline 的结果：unreadable 是这个作用域的主题索引读不出（同 topic-groups）；ready 是各主题的泳道。
- * isComplete 为假：作用域里有读不出的文件或目录。sessionTitles：出处会话的标题，宿主给不出的不在里面（界面只写日期）。
+ * isComplete 为假：作用域里有读不出的文件或目录。
  */
 export const timelineSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('unreadable') }),
-  z.object({ status: z.literal('ready'), topics: z.array(timelineTopicSchema), isComplete: z.boolean(), sessionTitles: z.record(z.string(), z.string()) }),
+  z.object({ status: z.literal('ready'), topics: z.array(timelineTopicSchema), isComplete: z.boolean() }),
 ])
 export type Timeline = z.infer<typeof timelineSchema>
 

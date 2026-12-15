@@ -477,8 +477,8 @@ export function revertBlock(receipt: ChangeReceipt, current: MemoryRecord | unde
 const without = (ids: readonly string[] | undefined, drop: readonly string[]) => (ids ?? []).filter(id => !drop.includes(id))
 
 /**
- * 撤销还原成什么：刚读到的那一版，只把这次改的字段改回改前的值。改了内容的把最近一次内容改动、修改时间、状态起点、出处清单
- * 一起还原成快照里那份；确认时间还是这次写下的值才改回。关联和前提按增量：它加的还在就去掉，它去掉的还没回来就加回。
+ * 撤销还原成什么：刚读到的那一版，只把这次改的字段改回改前的值。改了内容的把最近一次内容改动、修改时间、出处清单
+ * 一起还原成快照里那份，这次是状态变化或替换的再还原状态起点和变化记录；确认时间还是这次写下的值才改回。关联和前提按增量：它加的还在就去掉，它去掉的还没回来就加回。
  * 期间别处改的注入档位、锁、关联原样留着（撤销路径上关系和锁被改过的先由 touched-rule.ts 拦下，到不了这里）。删除的撤销把状态放回在用、修改时间改回删之前的、去掉并入的去向。
  * 新建的撤销是把那条软删（删除时刻由执行器补）。
  */
@@ -495,7 +495,12 @@ export function reverted(receipt: ChangeReceipt, current: MemoryRecord, before: 
   }
   for (const field of receipt.fields) restore(field as ReceiptField)
   const touchesTrail = receipt.isContent || receipt.kind === 'corroborate'
-  if (receipt.isContent) for (const key of ['lastChange', 'updatedAt', 'stateSince'] as const) restore(key)
+  if (receipt.isContent) for (const key of ['lastChange', 'updatedAt'] as const) restore(key)
+  // 状态起点和变化记录只有状态变化、替换会写：能撤到这里，最近一次内容改动就是这次的（见 revertBlock），按它的性质判。
+  // 别的性质没动它们，留着现在的值，之后用户在文件里手改的变化记录不被改前快照盖掉
+  if (receipt.isContent && (current.lastChange?.kind === 'state-change' || current.lastChange?.kind === 'replace')) {
+    for (const key of ['stateSince', 'changeTrail'] as const) restore(key)
+  }
   if (touchesTrail) for (const key of ['source', 'sourceTrail'] as const) restore(key)
   if (receipt.kind === 'corroborate') restore('confidence')
   if (touchesTrail && before !== undefined && current.lastConfirmedAt === receipt.confirmedAt) next.lastConfirmedAt = before.lastConfirmedAt

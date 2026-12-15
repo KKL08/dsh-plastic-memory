@@ -59,8 +59,6 @@ export interface SaveToolDeps {
   onSaved?: (sessionId: string, memoryId: string) => void
   /** 子会话新建配额（配置 subagent.maxSavesPerSession），每次调用现读；缺省按管线的默认值。 */
   maxSubagentSaves?: () => number
-  /** 某个会话里已经回过缺改动性质引导的记忆（进程内存，见管线的 guided）；接线层按会话给，测试可缺省。 */
-  guidedIn?: (sessionId: string) => { has(memoryId: string): boolean; add(memoryId: string): void }
   /** 状态变化的合并窗口，分钟（配置 history.mergeWindowMinutes），每次调用现读；缺省按落盘原语的默认值。 */
   mergeWindowMinutes?: () => number
   /** 主题数上限（配置 index.maxTopics），每次调用现读；缺省按 INDEX_MAX_TOPICS_DEFAULT。 */
@@ -82,10 +80,17 @@ const summaryClause = (summary: string): string => summary.replace(/[。.]$/u, '
 /** 已更新里的名称：按整条记录判密钥（跨字段的疑似密钥也算），遮掉后折成一行，对话卡按首行解析。 */
 const shownName = (record: MemoryRecord): string => maskSecretSurface(record, { severity: 'suspected' }).name.replace(/\s+/g, ' ').trim()
 
+/** 追加式状态变化没有另存历史版本时，接在回执第一行后面的说明。 */
+const APPENDED_NOTE = '旧内容都还在正文里，没有另存历史版本。'
+
 /** 带了 messageRef 却要重发的结果（疑似重复、除 messageRef 本身之外的拒绝）末尾加的一行：重发时漏了它，原话出处就丢了。 */
 const MESSAGE_REF_RESEND_NOTE = '重发时带上同一个 messageRef。'
 
-export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, 'messageRef'>): string {
+/**
+ * options.allowMessageRef：参数表里有没有 messageRef（原话检索开着），和 createSaveTool 的同名开关一致；
+ * 关着时引导里不提 messageRef，免得模型去传一个没注册的参数。
+ */
+export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, 'messageRef'>, options: { allowMessageRef?: boolean } = {}): string {
   let text: string
   const futureValidityNote = (result.kind === 'saved' || result.kind === 'updated') && !isInEffect(result.record, Date.now())
     ? `从 ${formatValidity(result.record.validFrom!)} 起才带入对话并可检索。`
@@ -104,13 +109,15 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
       text = isPendingDelegated(result.record)
         ? `已更新记忆 ${result.record.id}（${shownName(result.record)}）。仍待确认：${summaryClause(result.record.summary)}。不进主会话注入；在回复里报给委派方（id 和摘要），由它决定接受、改写或丢弃。`
         : `已更新记忆 ${result.record.id}（${shownName(result.record)}）。${futureValidityNote}${QUIET_NOTE}`
+      // 另起一行：第一行由对话卡解析，不动它
+      if (result.isAppended === true) text += `\n${APPENDED_NOTE}`
       break
     case 'duplicate-suspected': {
       const e = result.existing
       const listed = `和已有记忆「${e.name}」（${e.id}）几乎一样，未保存。那条的摘要：${e.summary}`
       text = result.isFromSubagent
         ? `${listed}\n子 agent 改不了这条；有新内容或看法不同，在回复里向委派方说明（带上 ${e.id}），由它决定。`
-        : `${listed}\n按情况选一条路：\n- 同一件事又被提到：对 ${e.id} 用 action=update、change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。\n- 多了细节或值变了：对 ${e.id} 用 action=update，按改动性质填 change（值变了填 state-change）。\n- 确实是另一件事：在这次 create 上加 force: true 重发。`
+        : `${listed}\n按情况选一条路：\n- 同一件事又被提到：对 ${e.id} 用 action=update、change=corroborate，只传 id 和 sourceMode${options.allowMessageRef === true ? '（有原话出处时加上 messageRef）' : ''}。\n- 内容有补充或变化：对 ${e.id} 用 action=update，按 memory_save 说明里依次判断的三个问题选 change：refine、correct、state-change 或 replace。\n- 确实是另一件事：在这次 create 上加 force: true 重发。`
       break
     }
     case 'rejected':
@@ -174,7 +181,6 @@ export async function executeSave(
     // 委派信息只从上下文来：args 里同名字段不进候选、也不传到这里
     delegation: context.delegation,
     maxSubagentSaves: deps.maxSubagentSaves?.(),
-    guided: deps.guidedIn?.(context.session.id),
     mergeWindowMs: mergeWindowMs(deps.mergeWindowMinutes?.()),
     maxTopics: deps.maxTopics?.(),
     turn,

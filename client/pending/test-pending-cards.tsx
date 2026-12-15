@@ -275,7 +275,7 @@ describe('待处理：读不出的文件', () => {
   })
   const withDuties = (items: PendingItem[], duties: Record<string, 'full' | 'dreams'>) =>
     setup(items, { views: { pending: view(...items), health: scannedHealth(NOW), checkups: checkupsOf(duties) } })
-  const BODY = '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。'
+  const BODY = '这个文件读不出来，里面的记忆暂时不会带入对话，原因见上。可以按原因自己修好，也可以在对话里让 Agent 帮你修；它动手前可能会请你确认，你同意后才会改。修好后重新打开记忆页，这条提醒会消失。'
   const noteOf = (row: Element) => row.querySelector('.pm-advice-text')?.textContent
 
   it('「暂不处理」发 hold-unreadable，带卡所在的层、文件和卡上的报错原文；结果行写报错不变就不再提醒、没有撤销', async () => {

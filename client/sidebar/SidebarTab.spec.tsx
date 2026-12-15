@@ -93,7 +93,7 @@ describe('SidebarTab 四种状态', () => {
   it('无记忆：首次空状态，说明记忆从哪来', () => {
     setup({ library: library(), session: snapshot({ injectedIds: [], tokens: { workspace: 0, global: 0, fixed: 0 }, usedTokens: 0 }), pending: pending() })
     expect(screen.getByText('还没有记忆')).toBeInTheDocument()
-    expect(screen.getByText(/agent 在对话里记下你的偏好/)).toBeInTheDocument()
+    expect(screen.getByText(/Agent 在对话里记下你的偏好/)).toBeInTheDocument()
     expect(screen.queryByText('对话开始时带入的记忆')).toBeNull()
   })
 

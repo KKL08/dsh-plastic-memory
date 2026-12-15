@@ -19,7 +19,7 @@ import { readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 
 // 保留规则的接线：经 apply() 注册的真实工具和发送点走一遍，配置照用户写的给，宿主对象只按最小结构伪造（进程边界）。
-// 保留天数接到工具结果；历史保留规则接到快照冻结点（冻结之后在后台疏化）。
+// 保留天数接到工具结果；历史保留规则接到快照冻结点（冻结之后在后台清理）。
 
 type ToolDef = { name: string; execute(args: unknown, exec: ToolRunContext): Promise<unknown> }
 
@@ -149,21 +149,34 @@ describe('保留天数接到工具结果', () => {
 })
 
 describe('历史保留规则接到快照冻结点', () => {
-  it('配置只留最近 1 版：第一个发送点照常交出快照，之后在后台按配置疏化，只剩最新一版', async () => {
+  it.each([
+    ['没写 history.*', {}],
+    ['还写着作废的 retention: thinned', { history: { retention: 'thinned', thinEveryDays: 7 } }],
+    ['还写着作废的 retention: recent', { history: { retention: 'recent', keepRecent: 1 } }],
+  ])('%s：插件照常加载，冻结之后一版不删', async (_label, config) => {
     const memoryRoot = await makeTmp()
     const left = await seed(memoryRoot, 'mem_h', [100, 60, 30, 1])
-    const { step } = await boot(memoryRoot, { history: { retention: 'recent', keepRecent: 1 } })
+    const { step } = await boot(memoryRoot, config)
+    await step(1, hello())
+    await lockIdle(memoryRoot)
+    expect(await left()).toHaveLength(4)
+  })
+
+  it('打开清理、保留期 7 天：第一个发送点照常交出快照，之后在后台按配置清理，只剩期内的一版', async () => {
+    const memoryRoot = await makeTmp()
+    const left = await seed(memoryRoot, 'mem_h', [100, 60, 30, 1])
+    const { step } = await boot(memoryRoot, { history: { cleanupOldVersions: true, keepAllDays: 7 } })
     const decision = await step(1, [createUserMessage({ content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } })])
     expect(decision.messages.length).toBeGreaterThan(1)
     await vi.waitFor(async () => { expect(await left()).toEqual(['第 4 版']) })
   })
 })
 
-describe('疏化跟着插件的生命周期和配置走', () => {
-  it('卸载时在途的疏化停在下一个删除之前：第一个删除卡住时开始卸载，放行后卸载收尾，之后一份文件都不再删', async () => {
+describe('清理跟着插件的生命周期和配置走', () => {
+  it('卸载时在途的清理停在下一个删除之前：第一个删除卡住时开始卸载，放行后卸载收尾，之后一份文件都不再删', async () => {
     const memoryRoot = await makeTmp()
     const left = await seed(memoryRoot, 'mem_h', [100, 60, 30, 1])
-    const { step, dispose } = await boot(memoryRoot, { history: { retention: 'recent', keepRecent: 1 } })
+    const { step, dispose } = await boot(memoryRoot, { history: { cleanupOldVersions: true, keepAllDays: 7 } })
     let release!: () => void
     io.gate = new Promise<void>(resolve => { release = resolve })
     const entered = new Promise<void>(resolve => { io.entered = resolve })
@@ -177,38 +190,38 @@ describe('疏化跟着插件的生命周期和配置走', () => {
     expect(await left()).toEqual(['第 2 版', '第 3 版', '第 4 版'])
   })
 
-  it('卸载之后再冻结快照：不再启动疏化', async () => {
+  it('卸载之后再冻结快照：不再启动清理', async () => {
     const memoryRoot = await makeTmp()
     const left = await seed(memoryRoot, 'mem_h', [100, 60, 30, 1])
-    const { step, dispose } = await boot(memoryRoot, { history: { retention: 'recent', keepRecent: 1 } })
+    const { step, dispose } = await boot(memoryRoot, { history: { cleanupOldVersions: true, keepAllDays: 7 } })
     await dispose()
     await step(1, hello())
     await lockIdle(memoryRoot)
     expect(await left()).toHaveLength(4)
   })
 
-  it('全部保留时冻结过一次，改成只留最近：下一次冻结就按新方式疏化（没做事的那次不占一天一次的额度）', async () => {
+  it('全部保留时冻结过一次，打开清理：下一次冻结就按新配置清理（没做事的那次不占一天一次的额度）', async () => {
     const memoryRoot = await makeTmp()
     const left = await seed(memoryRoot, 'mem_h', [100, 60, 30, 1])
-    const { step, setHistory, newSession } = await boot(memoryRoot, { history: { retention: 'all', keepRecent: 1 } })
+    const { step, setHistory, newSession } = await boot(memoryRoot, { history: { keepAllDays: 7 } })
     await step(1, hello())
     await lockIdle(memoryRoot)
     expect(await left()).toHaveLength(4)
-    await setHistory({ retention: 'recent' })
+    await setHistory({ cleanupOldVersions: true })
     await step(1, hello(), newSession('sess-next'))
     await vi.waitFor(async () => { expect(await left()).toEqual(['第 4 版']) })
   })
 
-  it('疏化途中改了 history.*：在途的旧疏化做完也不把节流记回去，下一次冻结按新配置疏化', async () => {
+  it('清理途中改了 history.*：在途的旧清理做完也不把节流记回去，下一次冻结按新配置清理', async () => {
     const memoryRoot = await makeTmp()
     const left = await seed(memoryRoot, 'mem_h', [100, 60, 30, 1])
-    const { step, setHistory, newSession } = await boot(memoryRoot, { history: { retention: 'recent', keepRecent: 3 } })
+    const { step, setHistory, newSession } = await boot(memoryRoot, { history: { cleanupOldVersions: true, keepAllDays: 80 } })
     let release!: () => void
     io.gate = new Promise<void>(resolve => { release = resolve })
     const entered = new Promise<void>(resolve => { io.entered = resolve })
     await step(1, hello())
     await entered
-    await setHistory({ keepRecent: 1 })
+    await setHistory({ keepAllDays: 7 })
     release()
     await lockIdle(memoryRoot)
     expect(await left()).toEqual(['第 2 版', '第 3 版', '第 4 版'])
@@ -216,13 +229,13 @@ describe('疏化跟着插件的生命周期和配置走', () => {
     await vi.waitFor(async () => { expect(await left()).toEqual(['第 4 版']) })
   })
 
-  it('疏化过一次后改了 history.*：清掉节流记录，同一天的下一次冻结就按新的版数疏化', async () => {
+  it('清理过一次后改了 history.*：清掉节流记录，同一天的下一次冻结就按新的天数清理', async () => {
     const memoryRoot = await makeTmp()
     const left = await seed(memoryRoot, 'mem_h', [100, 60, 30, 1])
-    const { step, setHistory, newSession } = await boot(memoryRoot, { history: { retention: 'recent', keepRecent: 3 } })
+    const { step, setHistory, newSession } = await boot(memoryRoot, { history: { cleanupOldVersions: true, keepAllDays: 80 } })
     await step(1, hello())
     await vi.waitFor(async () => { expect(await left()).toEqual(['第 2 版', '第 3 版', '第 4 版']) })
-    await setHistory({ keepRecent: 1 })
+    await setHistory({ keepAllDays: 7 })
     await step(1, hello(), newSession('sess-next'))
     await vi.waitFor(async () => { expect(await left()).toEqual(['第 4 版']) })
   })

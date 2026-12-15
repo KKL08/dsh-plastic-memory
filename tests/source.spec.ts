@@ -71,6 +71,22 @@ describe('出处清单与定位', () => {
     expect(renderSourceResult(result)).toContain('← 这次读的')
   })
 
+  it('列历史出处：来自替换留下的版本（replaced）的锚带「未核实」说明，来自状态变化版本的照旧只标历史版本', async () => {
+    const store = await storeWith(record({ sourceTrail: [anchor('s')] }))
+    const found = await store.locate('mem_a', ctx)
+    await store.history.write(layerOf(found!), { versionId: 'old', endedAt: 10, startedAt: 0, kind: 'state-change', extras: {}, writes: [], record: record({ source: undefined, sourceTrail: [anchor('old')] }) })
+    await store.history.write(layerOf(found!), { versionId: 'swapped', endedAt: 20, startedAt: 10, kind: 'replaced', extras: {}, writes: [], record: record({ source: undefined, sourceTrail: [anchor('swapped')] }) })
+    const result = ok(await executeSource(args, ctx, { store, host: sourceHost({ s: sessionLog([user(1, '现在的说法')]) }) }))
+    expect(result.anchors.map(a => [a.sessionId, a.versionKind ?? null])).toEqual([['s', null], ['swapped', 'replaced'], ['old', 'state-change']])
+    const lines = renderSourceResult(result).split('\n')
+    const swapped = lines.find(l => l.includes('会话 swapped'))!
+    const old = lines.find(l => l.includes('会话 old'))!
+    expect(swapped).toContain('未核实')
+    expect(swapped).toContain('这一版被替换时，没有核实它当时是否成立')
+    expect(old).toMatch(/（历史版本）$/)
+    expect(old).not.toContain('未核实')
+  })
+
   const invalid: Array<[Parameters<typeof executeSource>[0], string]> = [
     [{ ...args, mode: 'find' }, `按关键词找要给 query（1–200 个字符）。${FIND_GUIDE('memoryId')}`],
     [{ ...args, mode: 'find', query: '  ' }, `按关键词找要给 query（1–200 个字符）。${FIND_GUIDE('memoryId')}`],

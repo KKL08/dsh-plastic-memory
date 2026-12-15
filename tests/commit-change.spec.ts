@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { commitChange } from '../src/commit-change.ts'
+import { commitChange, HISTORY_STEP, historySteps } from '../src/commit-change.ts'
 import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import type { MemorySnapshot } from '../src/governance/schema.ts'
@@ -117,6 +117,73 @@ describe('落盘原语', () => {
       ['回复用中文', T0, T0 + 3000],
       ['第二版', T0 + 3000, T0 + 3000],
     ])
+  })
+
+  it('替换永远另留一版，版本种类是 replaced；原因记进最近一次内容改动和变化记录', async () => {
+    const w = world()
+    let target = await seeded(w)
+    const first = await commitChange({ target, kind: 'state-change', fields: { content: '第二版' }, by: 'main', sessionId: 's1', at: T0 + 1000 }, { ...w.deps, mergeWindowMs: 3_600_000 })
+    expect(first.kind).toBe('written')
+    target = (await w.store.get('mem_a'))!
+    const r = await commitChange({ target, kind: 'replace', fields: { content: '第三版' }, by: 'main', sessionId: 's1', reason: '统一了', at: T0 + 2000 }, { ...w.deps, mergeWindowMs: 3_600_000 })
+    expect(r).toMatchObject({ kind: 'written', version: { isMerged: false }, record: { lastChange: { kind: 'replace', reason: '统一了' }, changeTrail: [{ at: T0 + 2000, kind: 'replace', reason: '统一了' }, { at: T0 + 1000, kind: 'state-change' }] } })
+    expect((await versionsOf(w, target)).map(v => [v.kind, v.record.content, v.writes[0]!.reason])).toEqual([['state-change', '回复用中文', undefined], ['replaced', '第二版', '统一了']])
+  })
+
+  it('状态变化带之前是什么、这次给的事实时间：记进变化记录；并进上一版时之前是什么留第一次的', async () => {
+    const w = world()
+    const deps = { ...w.deps, mergeWindowMs: 3_600_000 }
+    let target = await seeded(w)
+    await commitChange({ target, kind: 'state-change', fields: { content: '第二版' }, by: 'main', sessionId: 's1', previous: '回复用中文', givenFactTime: '2026-11', reason: '原因一', at: T0 + 1000 }, deps)
+    target = (await w.store.get('mem_a'))!
+    expect(target.changeTrail).toEqual([{ at: T0 + 1000, kind: 'state-change', previous: '回复用中文', reason: '原因一', factTime: '2026-11' }])
+    const r = await commitChange({ target, kind: 'state-change', fields: { content: '第三版' }, by: 'main', sessionId: 's1', previous: '第二版', reason: '原因二', at: T0 + 2000 }, deps)
+    expect(r).toMatchObject({ kind: 'written', version: { isMerged: true } })
+    expect((await w.store.get('mem_a'))!.changeTrail).toEqual([{ at: T0 + 2000, kind: 'state-change', previous: '回复用中文', reason: '原因二', factTime: '2026-11' }])
+    expect(await versionsOf(w, target)).toHaveLength(1)
+  })
+
+  it('准备那一步交回了之前是什么：以它为准，不用入参里的', async () => {
+    const w = world()
+    const target = await seeded(w)
+    const r = await commitChange({
+      target, kind: 'state-change', by: 'main', previous: '入参里的摘录', reason: '换了', at: T0 + 1000,
+      prepare: async () => ({ fields: { content: '回复用英文' }, previous: '回复用中文' }),
+    }, w.deps)
+    expect(r.kind).toBe('written')
+    expect((await w.store.get('mem_a'))!.changeTrail).toEqual([{ at: T0 + 1000, kind: 'state-change', previous: '回复用中文', reason: '换了' }])
+  })
+
+  it('提交后的留档步骤重复执行一次：只看计划写入的那一版，新留的一版和并进去的一版都不多不少', async () => {
+    const w = world()
+    const deps = { ...w.deps, mergeWindowMs: 3_600_000 }
+    const handler = historySteps(w.store, w.snapshots)[HISTORY_STEP]!
+    /** 照这次写入的结果再执行一遍它的留档步骤（中断后按操作日志补做就是这样）。 */
+    const replay = async (r: Awaited<ReturnType<typeof commitChange>>, mode: 'archive' | 'append', at: number) => {
+      if (r.kind !== 'written' || r.version === undefined) throw new Error(JSON.stringify(r))
+      const step = { kind: HISTORY_STEP, mode, versionId: r.version.id, snapshotId: r.snapshotId!, at, sessionId: 's1', ...(mode === 'archive' ? { startedAt: T0 } : {}) }
+      await handler(step, { op: r.op, record: r.record } as Parameters<typeof handler>[1])
+    }
+    /** 每补做一步都看一次：后一步补做可能把前一步多写或冲掉的那笔碰巧抵消，只看最终结果拦不住。 */
+    const writesNow = async () => (await versionsOf(w, target)).map(v => v.writes.map(x => x.reason))
+    let target = await seeded(w)
+    const first = await commitChange({ target, kind: 'state-change', fields: { content: '第二版' }, by: 'main', sessionId: 's1', reason: '原因一', at: T0 + 1000 }, deps)
+    await replay(first, 'archive', T0 + 1000)
+    expect(await writesNow()).toEqual([['原因一']])
+    target = (await w.store.get('mem_a'))!
+    const second = await commitChange({ target, kind: 'state-change', fields: { content: '第三版' }, by: 'main', sessionId: 's1', reason: '原因二', at: T0 + 2000 }, deps)
+    expect(second).toMatchObject({ version: { isMerged: true } })
+    await replay(second, 'append', T0 + 2000)
+    expect(await writesNow()).toEqual([['原因一', '原因二']])
+    await replay(first, 'archive', T0 + 1000)
+    expect(await writesNow()).toEqual([['原因一', '原因二']])
+    // 之后另一个会话又留了一版：补做并进去的那一步仍然只看它计划写入的那一版，不拿时间最新的一版代替
+    target = (await w.store.get('mem_a'))!
+    const third = await commitChange({ target, kind: 'state-change', fields: { content: '第四版' }, by: 'main', sessionId: 's2', reason: '原因三', at: T0 + 3000 }, deps)
+    expect(third).toMatchObject({ version: { isMerged: false } })
+    await replay(second, 'append', T0 + 2000)
+    await replay(third, 'archive', T0 + 3000)
+    expect((await versionsOf(w, target)).map(v => [v.record.content, v.writes.map(x => x.reason)])).toEqual([['回复用中文', ['原因一', '原因二']], ['第三版', ['原因三']]])
   })
 
   it('要改什么看了最新内容才定：按锁内读到的那一版算；叫停就不写、不拍快照', async () => {

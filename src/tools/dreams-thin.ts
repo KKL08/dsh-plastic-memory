@@ -7,7 +7,7 @@ import type { DreamsStep } from './dreams-run.ts'
 export const THIN_HISTORY_STEP = 'thin-history'
 
 export interface ThinHistoryStepDeps extends ThinDeps {
-  /** history.* 的配置原值，每次运行现读。 */
+  /** history.* 的配置原值（清理开关和保留期），每次运行现读。 */
   historyRetention: () => RawHistoryRetention
   now: () => number
   log: MemoryLogger
@@ -19,7 +19,7 @@ export interface ThinHistoryStepDeps extends ThinDeps {
  * 不另记跳过：问到该停时运行器已记下，整次按让路收，这一步留 not-run。
  * 有推迟的（删到一半出错、停下的除外）：这一步声明没做完（ctx.notDone，每种推迟原因记一条跳过），状态留 not-run，下次运行重做；
  * 其余步骤和整次运行照常做完、照常推进，不按出错收。删到一半出错只记 warn（疏化里已记），这一步照常算做完；
- * 配置坏了也照常算做完（不疏化、记 warn）。
+ * 没打开清理（全部保留）时一版不删、照常算做完；打开了而保留期坏了也照常算做完（不疏化、记 warn）。
  */
 export function thinHistoryStep(deps: ThinHistoryStepDeps): DreamsStep {
   return {

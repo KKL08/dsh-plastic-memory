@@ -178,7 +178,7 @@ async function boot(trackSourceReads = false) {
     },
     logger: { info() {}, warn() {}, error() {} },
   }
-  const config = new Config({ memoryRoot } as never)
+  const config = new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never)
   await apply(ctx as never, config)
   liveDisposers.push(async () => { for (const d of disposers.splice(0).reverse()) await d() })
 

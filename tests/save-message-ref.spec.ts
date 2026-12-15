@@ -13,6 +13,8 @@ import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.t
 import { executeUndo } from '../src/tools/undo.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { executeSave, renderSaveResult, type SaveArgs, type SaveContext, type SaveToolDeps } from '../src/tools/save.ts'
+import { createSaveTool } from '../src/tools/save-tool.ts'
+import type { PipelineResult } from '../src/pipeline.ts'
 import { executeSource, renderSourceResult } from '../src/tools/source.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import { anchorsOf, type MemoryRecord } from '../src/record-schema.ts'
@@ -537,6 +539,34 @@ describe('参数组合', () => {
   })
 })
 
+describe('疑似重复的引导按原话检索开关提 messageRef', () => {
+  /** 按注册时的开关建出工具，用它自己的 render 出给模型的文字。 */
+  const rendered = (result: PipelineResult, args: SaveArgs, allowMessageRef: boolean): string => {
+    const tool = createSaveTool({ registry } as unknown as SaveToolDeps, { allowMessageRef })
+    const [part] = tool.output!.render!(args as never, result as never) as Array<{ text: string }>
+    return part!.text
+  }
+
+  it('原话检索关着（参数里没有 messageRef）：补证那条只说传 id 和 sourceMode，不提 messageRef', async () => {
+    ingest([logA(), logB()])
+    const f = setup()
+    await saved(await f.save(create()))
+    const result = await f.save(create())
+    expect(result.kind).toBe('duplicate-suspected')
+    const text = rendered(result, create(), false)
+    expect(text).toContain('只传 id 和 sourceMode。')
+    expect(text).not.toContain('messageRef')
+  })
+
+  it('原话检索开着：补证那条带「有原话出处时加上 messageRef」', async () => {
+    ingest([logA(), logB()])
+    const f = setup()
+    await saved(await f.save(create()))
+    const result = await f.save(create())
+    expect(rendered(result, create(), true)).toContain('只传 id 和 sourceMode（有原话出处时加上 messageRef）。')
+  })
+})
+
 describe('带 messageRef 被拒时的重发提示', () => {
   it('疑似重复：末尾提醒重发时带上同一个 messageRef', async () => {
     ingest([logA(), logB()])
@@ -545,7 +575,7 @@ describe('带 messageRef 被拒时的重发提示', () => {
     const args = create({ messageRef: 'B#47' })
     const result = await f.save(args)
     expect(result.kind).toBe('duplicate-suspected')
-    const text = renderSaveResult(result, args)
+    const text = renderSaveResult(result, args, { allowMessageRef: true })
     expect(text).toContain('只传 id 和 sourceMode（有原话出处时加上 messageRef）')
     expect(text.endsWith('\n重发时带上同一个 messageRef。')).toBe(true)
     expect(renderSaveResult(result)).not.toContain('重发时带上同一个 messageRef')

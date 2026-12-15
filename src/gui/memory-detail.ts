@@ -1,14 +1,16 @@
 import { locateLinkTarget, reachableScopes } from '../links.ts'
 import { historyWithMerged, readHistoryVersion } from '../merged-history.ts'
-import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
+import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
+import { anchorsOf, isPendingDelegated, isQuoteAnchor, type MemoryRecord } from '../record-schema.ts'
 import { sameScope, scopeAt, scopeOfMemory, type Scope } from '../scope.ts'
 import { maskSecrets, maskSecretSurface } from '../secrets.ts'
-import { byVersionEnd, versionReason, type HistoryVersion } from '../storage/history.ts'
+import { byVersionEnd, RECOVERED_VERSION, versionReason, type HistoryVersion, type VersionListing } from '../storage/history.ts'
 import { byPosition, isIncompleteNote, outgoingLinks, type LinkRef, type LocatedFile } from '../storage/table.ts'
 import type { MemoryStore } from '../store.ts'
-import type { DetailTopic, HistoryEntry, LinkEdge, LinkNode, MemoryDetail, RecentAction, VersionDetail } from './contract.ts'
+import type { DetailTopic, HistoryEntry, LinkEdge, LinkNode, MemoryDetail, RecentAction, VersionAnchor, VersionDetail } from './contract.ts'
 import { readRecentActions, type RecentActionsDeps } from './detail-undo.ts'
 import { readDetailTopic } from './topic-groups.ts'
+import { versionEntryKind, versionSpans } from './version-spans.ts'
 import { toMemoryCard } from './views.ts'
 
 /**
@@ -23,8 +25,16 @@ export type CenterMiss = 'missing' | 'unreadable'
 
 const centerMiss = async (store: DetailStore, layer: Scope): Promise<CenterMiss> => ((await isFullyRead(store, [layer])) ? 'missing' : 'unreadable')
 
-/** 这一条的详情；在这个作用域里找不到时说是确实不在还是没读全。undo 是读「最近的处理」要的账本、快照和此刻。 */
-export async function readMemoryDetail(store: DetailStore, layer: Scope, memoryId: string, undo: Omit<RecentActionsDeps, 'store'>): Promise<MemoryDetail | CenterMiss> {
+/** 出处会话的标题：宿主给不出时 undefined（界面只写日期）。 */
+export type SessionTitleOf = (sessionId: string) => Promise<string | undefined>
+
+/**
+ * 这一条的详情；在这个作用域里找不到时说是确实不在还是没读全。undo 是读「最近的处理」要的账本、快照和此刻；
+ * sessionTitleOf 不给时出处会话都不带标题。
+ */
+export async function readMemoryDetail(
+  store: DetailStore, layer: Scope, memoryId: string, undo: Omit<RecentActionsDeps, 'store'>, sessionTitleOf?: SessionTitleOf,
+): Promise<MemoryDetail | CenterMiss> {
   const found = await store.locate(memoryId, layer)
   if (found === undefined) return centerMiss(store, layer)
   const record = byPosition(found)
@@ -32,7 +42,7 @@ export async function readMemoryDetail(store: DetailStore, layer: Scope, memoryI
   return {
     memory: toMemoryCard(record, found.filePath),
     status: record.status,
-    history: { versions: [...listing.versions].sort((a, b) => byVersionEnd(b, a)).map(entryOf), isComplete: listing.isComplete },
+    history: await historyOf(record, listing, sessionTitleOf),
     links: await linksOf(store, record, layer),
     ...await topicField(store, layer, record),
     ...await recentField({ ...undo, store }, layer, memoryId),
@@ -64,14 +74,65 @@ export async function readVersionDetail(store: DetailStore, layer: Scope, memory
 /** 文件里可手改的文字（原因、出处会话、找不到的链接 id）先遮盖再折行（跨行的密钥也认得出），每项一行。 */
 export const maskedLine = (text: string) => maskSecrets(text).replace(/\s*[\r\n]+\s*/g, ' ').trim()
 
+/** 详情的历史区：各版新的在前，空档和当前版的开始时刻同时间线（versionSpans），再带出处锚（并进来的版本不列）和它们会话的标题。 */
+async function historyOf(record: MemoryRecord, listing: VersionListing, sessionTitleOf: SessionTitleOf | undefined): Promise<MemoryDetail['history']> {
+  const { currentStartedAt, gaps } = versionSpans(record, listing)
+  const newestFirst = [...listing.versions].sort((a, b) => byVersionEnd(b, a))
+  const anchors = versionAnchors(record, newestFirst.filter(v => v.mergedFrom === undefined))
+  const sessionTitles: Record<string, string> = {}
+  if (sessionTitleOf !== undefined) {
+    for (const session of new Set(anchors.map(a => a.rawSession))) {
+      const title = await sessionTitleOf(session)
+      if (title !== undefined) sessionTitles[maskedLine(session)] = maskedLine(title)
+    }
+  }
+  return {
+    versions: newestFirst.map(entryOf),
+    isComplete: listing.isComplete,
+    gaps,
+    currentStartedAt,
+    anchors: anchors.map(({ rawSession: _raw, ...anchor }) => anchor),
+    sessionTitles,
+  }
+}
+
+/**
+ * 出处锚：当前版的、各版（调用方按新的在前给）的；原话出处锚不列，补回的版本除外（它就是从原话补回来的，那是它唯一的出处）。
+ * 按会话 + 事件范围去重（留先看到的那份，也就是新的那一版的），再按时间先后排。
+ * rawSession 是遮盖前的会话 id，只用来向宿主取标题。
+ */
+function versionAnchors(record: MemoryRecord, versions: readonly HistoryVersion[]): Array<VersionAnchor & { rawSession: string }> {
+  const seen = new Set<string>()
+  const out: Array<VersionAnchor & { rawSession: string }> = []
+  const sources: Array<{ record: MemoryRecord; versionId?: string; isRecovered?: boolean }> = [
+    { record },
+    ...versions.map(v => ({ record: v.record, versionId: v.versionId, isRecovered: v.kind === RECOVERED_VERSION })),
+  ]
+  for (const source of sources) {
+    for (const a of anchorsOf(source.record)) {
+      if (isQuoteAnchor(a) && source.isRecovered !== true) continue
+      const key = JSON.stringify([a.sessionId, a.eventRange])
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        at: a.at, session: maskedLine(a.sessionId), rawSession: a.sessionId, ...(a.change !== undefined ? { change: a.change } : {}), isDreams: a.by === DREAMS_INITIATOR,
+        ...(source.versionId !== undefined ? { versionId: source.versionId } : {}),
+      })
+    }
+  }
+  return out.sort((a, b) => a.at - b.at)
+}
+
 function entryOf(version: HistoryVersion): HistoryEntry {
   const { record } = version
+  const kind = versionEntryKind(version)
   return {
     versionId: version.versionId, startedAt: version.startedAt, endedAt: version.endedAt,
     reason: maskedLine(versionReason(version)),
     ...(record.factTime !== undefined ? { factTime: record.factTime } : {}),
     ...(record.source !== undefined ? { sourceSessionId: maskedLine(record.source.sessionId) } : {}),
     ...(version.mergedFrom !== undefined ? { mergedFrom: { id: version.mergedFrom, name: maskSecretSurface(record).name } } : {}),
+    ...(kind !== undefined ? { kind } : {}),
   }
 }
 

@@ -1,6 +1,6 @@
 import { effectiveRecall, isPendingDelegated, type MemoryRecord, type RecallTier } from './record-schema.ts'
 import type { TypeRegistry } from './type-registry.ts'
-import { sourceNote, formatIndexLine, unattendedNote } from './index-line.ts'
+import { sourceNote, formatIndexLine, recentChangeNote, unattendedNote } from './index-line.ts'
 import { workspaceDirName, GLOBAL_DIR, INDEX_FILE, ARCHIVE_DIR } from './storage/paths.ts'
 import { evidenceGuidance, hasDialogueSource, type EvidenceLookupLevel } from './evidence-guidance.ts'
 import { stalenessNote, withinValidity } from './record-freshness.ts'
@@ -23,7 +23,7 @@ export const PARTIAL_MEMORY_TEXT = '本次部分记忆目录读取失败，以�
 
 /** 可见集合为空、但两个目录里有读不出来的文件（解析失败、断掉的链接等）：不能说「记忆库为空」，否则模型会反过来向用户索要背景。 */
 export function coldStartUnparseableText(count: number): string {
-  return `记忆目录里有 ${count} 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因；用户要求处理时就帮着修，用户没提起时在合适的时机提醒一次。`
+  return `记忆目录里有 ${count} 个文件读不出来，当前没有可用的长期记忆。这不代表记忆库为空，不要因此向用户索要背景。用户没提起时，在合适的时机提醒一次；用户要求处理时帮着修，memory_scan（layers 设为 rule，不调模型）能列出这些文件和原因，工具列表里没有它时先调 memory_load_tools。`
 }
 
 /**
@@ -177,7 +177,7 @@ export function assembleSnapshot(deps: {
   const exceptionNote = (r: MemoryRecord): string => (r.scope === 'global' ? deps.exceptionNotes?.get(r.id) ?? '' : '')
   // 注入档位：单条设过、认得的优先，否则跟类型。必读全文、不列入、只列名称都按它判
   const tierOf = (r: MemoryRecord): RecallTier => effectiveRecall(r, type => registry.get(type).recall)
-  // 这次注入可用的成员：已生效且没过期。条数、成员行、久未确认的计数都只看它们
+  // 这次注入可用的成员：已生效且没过期。条数、成员行、很久未确认的计数都只看它们
   const usable = visible.filter(r => withinValidity(r, now))
   // 疑似密钥不跳过、不加提示：四个面只把命中片段遮成占位，整条照常注入（id 不动，coreIds 与文件路径照常对应）
   const masked = new Map(usable.map(r => [r.id, maskSecretSurface(r)]))
@@ -217,7 +217,9 @@ export function assembleSnapshot(deps: {
   for (const r of coreRecords) {
     const m = shown(r)
     // 归属前缀：模型不信来路不明的裸句，标出这是长期记忆及其类型，减少"全文在手仍重搜"
-    const line = `- [${m.id}]【记忆·${registry.get(m.type).label}】${m.content}${sourceNote(m)}${unattendedNote(m)}${exceptionNote(r)}${stalenessNote(m, registry.get(m.type).decayDays, now)}`
+    // 最近一次变化接在行末：写法同检索头行，旧内容不用再按 id 查历史才知道；索引区的成员行不带
+    const recentChange = recentChangeNote(m)
+    const line = `- [${m.id}]【记忆·${registry.get(m.type).label}】${m.content}${sourceNote(m)}${unattendedNote(m)}${exceptionNote(r)}${stalenessNote(m, registry.get(m.type).decayDays, now)}${recentChange === undefined ? '' : ` · ${recentChange}`}`
     const cost = estimateTokens(line)
     if (used + cost > coreBudget) break
     parts.push(line)
@@ -241,13 +243,13 @@ export function assembleSnapshot(deps: {
         const stale = available.filter(r => stalenessNote(r, registry.get(r.type).decayDays, now) !== '').length
         // 成员行：不列入的不出；必读全文给过全文的不重复（全文档没放进必读全文的照常出成员行）
         const listed = available.filter(r => tierOf(r) !== 'unlisted' && !fullIds.has(r.id))
-        const head = `### ${g.name}（${available.length} 条${stale > 0 ? `，其中 ${stale} 条久未确认` : ''}）`
+        const head = `### ${g.name}（${available.length} 条${stale > 0 ? `，其中 ${stale} 条很久未确认` : ''}）`
         return {
           listed,
           topic: {
             line: g.about === '' ? head : `${head}：${g.about}`, bareLine: head, isPinned: g.isPinned,
             hidden: available.filter(r => tierOf(r) === 'unlisted').length,
-            // 久未确认只在主题行上计数，成员行不逐行标；无人值守的标注留在行上
+            // 很久未确认只在主题行上计数，成员行不逐行标；无人值守的标注留在行上
             members: listed.map(r => formatIndexLine(shown(r), { passive: tierOf(r) === 'passive', file: files.get(r.id), note: `${unattendedNote(r)}${exceptionNote(r)}` })),
           },
         }

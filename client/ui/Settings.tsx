@@ -11,6 +11,7 @@
  *   缩进 16px、和上一项之间不画线。SettingsSwitchItem 是开关一项：标签和说明在左，开关在右（同宿主 Switch 行）。
  *   项的动作按钮（删除）放在项名那一行的行尾（action）；跳转链接放在项名下面、靠左，由调用方写在控件位置。
  *   说明带 id，项里的控件经 useSettingsHintId 挂上 aria-describedby（读屏念完名字接着念说明）。
+ *   说明句末可跟一个「i」（info，调用方传 settings/controls 的 InfoPopover），点开看背景；id 只包说明文字，「i」和弹出不进控件的说明。
  * - 「记什么」的卡片里是两段小卡（.pm-subgroup：场景、记忆类型），段与段之间同样一条细线；每段前一个小标题（.pm-subgroup-title），
  *   小卡排成网格（.pm-tiles，同宿主 Agent 预设的卡片网格），卡身 .pm-tile-main、卡脚 .pm-tile-foot（细线隔开的操作），
  *   单选卡的整个卡身是单选框（.pm-tile-radio 盖满卡身），选中同宿主外观方块：平台底色 + bluish-400 描边；新建是网格最后一张虚线卡（.pm-tile-add）。
@@ -105,6 +106,8 @@ interface ItemProps {
   badge?: ReactNode
   /** 项名那一行行尾的动作按钮（如删除），和控件一样拿得到这一项说明的 id。 */
   action?: ReactNode
+  /** 跟在说明最后一句后面的「i」（InfoPopover）；要有 hint 才显示，不进控件的读屏说明。 */
+  info?: ReactNode
 }
 
 /** 所在设置项说明的 id；这一项没有说明、或不在设置项里时为 undefined。 */
@@ -120,12 +123,29 @@ export function SettingsHinted({ children }: { children: (hintId: string | undef
   return <>{children(useSettingsHintId())}</>
 }
 
+/** 全角标点：句末是它时「i」往回收（全角标点自带右半边空白）。 */
+const FULL_WIDTH_END = /[\u3000-\u303f\uff00-\uffef]$/
+
+/** 说明的最后一段文字：说明是几段拼成的数组时取末段。 */
+const lastText = (children: ReactNode) => (Array.isArray(children) ? children.at(-1) : children)
+
+/**
+ * 设置项的一段说明。没有 info 时 id 在整段上；有 info 时 id 只包说明文字，「i」跟在句末、留在 id 外面，
+ * 控件的 aria-describedby 指向 id，读屏念到的就只有说明文字。
+ */
+export function SettingsHint({ id, info, children }: { id: string; info?: ReactNode; children: ReactNode }) {
+  if (info === undefined) return <p className="pm-setting-hint" id={id}>{children}</p>
+  const tail = lastText(children)
+  const isFullWidthEnd = typeof tail === 'string' && FULL_WIDTH_END.test(tail)
+  return <p className="pm-setting-hint"><span id={id} className={isFullWidthEnd ? 'pm-hint-text pm-hint-text--fw-end' : 'pm-hint-text'}>{children}</span>{info}</p>
+}
+
 /** 一项的说明：带稳定的 id，项里的控件经 HintIdContext 拿到它。 */
-function useItemHint(hint: ReactNode) {
+function useItemHint(hint: ReactNode, info: ReactNode) {
   const id = useId()
   const hintId = hint === undefined ? undefined : id
   return {
-    hint: hintId === undefined ? null : <p className="pm-setting-hint" id={hintId}>{hint}</p>,
+    hint: hintId === undefined ? null : <SettingsHint id={hintId} info={info}>{hint}</SettingsHint>,
     control: (children: ReactNode) => <HintIdContext.Provider value={hintId}>{children}</HintIdContext.Provider>,
   }
 }
@@ -139,8 +159,8 @@ function ItemLabel({ label, htmlFor, labelId, badge }: Pick<ItemProps, 'label' |
 }
 
 /** 卡里的一项：标签在上（有行尾动作时和它排成一行），控件和说明在下。 */
-export function SettingsItem({ children, hint, action, ...props }: ItemProps & { children: ReactNode }) {
-  const item = useItemHint(hint)
+export function SettingsItem({ children, hint, info, action, ...props }: ItemProps & { children: ReactNode }) {
+  const item = useItemHint(hint, info)
   return (
     <div className={itemClass('pm-setting', props)}>
       {action === undefined ? <ItemLabel {...props} /> : <div className="pm-setting-row"><ItemLabel {...props} />{item.control(action)}</div>}
@@ -151,8 +171,8 @@ export function SettingsItem({ children, hint, action, ...props }: ItemProps & {
 }
 
 /** 开关一项：开关是 children（id 给 htmlFor），放在右边。 */
-export function SettingsSwitchItem({ children, hint, ...props }: ItemProps & { children: ReactNode }) {
-  const item = useItemHint(hint)
+export function SettingsSwitchItem({ children, hint, info, ...props }: ItemProps & { children: ReactNode }) {
+  const item = useItemHint(hint, info)
   return (
     <div className={itemClass('pm-setting pm-setting--switch', props)}>
       <div className="pm-setting-text">
@@ -221,8 +241,6 @@ export const settingsCss = `
 .pm-setting-head { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pm-setting-label { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--pm-text); }
 .pm-setting-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
-/* 说明里和上面几行隔开的补充一行（如核对溯源策略的「另外，…」） */
-.pm-setting-hint-gap { display: block; margin-top: 6px; }
 .pm-setting--disabled .pm-setting-label { color: var(--pm-text-3); }
 /* 「高级」折叠区：里面的项包在折叠区里，.pm-setting + .pm-setting 够不着第一项，单独补上那条细线 */
 .pm-advanced-body > .pm-setting:first-child { border-top: .5px solid var(--pm-line); }

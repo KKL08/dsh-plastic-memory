@@ -41,7 +41,8 @@ import { TopicGraph } from './TopicGraph.tsx'
 import { bucketize, GROUP_PREVIEW, groupByType, MemoryGroup, RECENT_BUCKETS, recentBucketOf, useFold, type FoldMemory, type Grouping, type GroupingMemory } from './groups.tsx'
 import { FlashRow, matchesQuery, SearchBox, useFlashTarget, useRowActions, useTypeLabel, ViewMessage } from './shared.tsx'
 import { isUnreadableRow, searchTopicRows, topicRows, TopicOverview, useTopicGroups, type TopicRow, type UnreadableRow } from './topics.tsx'
-import { TimelineView, useTimeline } from './timeline.tsx'
+import { TimelineView, useTimeline, type TimelinePosition } from './timeline.tsx'
+import { DEFAULT_TIMELINE_FILTER, type TimelineFilter } from './timeline-model.ts'
 import { SegmentedControl } from '../ui/Segmented.tsx'
 
 function dirName(path: string): string {
@@ -285,6 +286,9 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
   const topics = useTopicGroups(session, detail === undefined && choice === 'topic' ? layer : undefined, layer === undefined ? 0 : runs.organize.stateOf(layer).revision)
   // 时间线同理：回到列表时重取一次
   const timeline = useTimeline(session, detail === undefined && choice === 'timeline' ? layer : undefined)
+  // 时间线的筛选和离开时的位置放在这一层：打开详情时时间线卸载，返回后照旧
+  const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>(DEFAULT_TIMELINE_FILTER)
+  const timelineBack = useRef<TimelinePosition>()
   const deletions = gateway.useDeletions()
   const viewItems = view.status === 'ready' ? view.data.layers.filter(l => isInScope([l.layer], scope)).flatMap(l => l.items) : []
   const { items: scopeItems, hasPlaceholders, isDeleted, mark } = useDeletedPlaceholders(viewItems, scope, actions.isBusy)
@@ -500,13 +504,13 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
     clear()
   }
 
-  /** 打开详情：展开着的修改面板随之收起（有没保存的输入时已经先原位问过）。 */
-  const openDetail = (id: string, at: DetailCenter['scope']) => {
+  /** 打开详情：展开着的修改面板随之收起（有没保存的输入时已经先原位问过）。target：从时间线点一段进来时要定位到哪一版。 */
+  const openDetail = (id: string, at: DetailCenter['scope'], target?: Pick<DetailCenter, 'versionId' | 'isCurrentTarget'>) => {
     panel.current = IDLE_EDIT
     setEditing(undefined)
     setAsking(undefined)
     setAskingDetail(undefined)
-    setDetail({ id, scope: at, originId: id })
+    setDetail({ id, scope: at, originId: id, ...target })
   }
   const startEdit = (memory: MemoryCardData) => {
     panel.current = IDLE_EDIT
@@ -875,7 +879,20 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
   const listArea = isTopicLoading || isTimelineLoading
     ? <p className="pm-tab-message" role="status">{t(isTimelineLoading ? 'library.timeline.loading' : 'library.topics.loading')}</p>
     : layer !== undefined && timelineData !== undefined
-      ? <TimelineView layer={layer} data={timelineData} session={session} now={now} fold={fold} query={query} cards={scopeItems} onOpenDetail={(id) => { openDetail(id, layer) }} />
+      ? (
+        <TimelineView
+          layer={layer}
+          data={timelineData}
+          now={now}
+          fold={fold}
+          query={query}
+          cards={scopeItems}
+          filter={timelineFilter}
+          onFilter={setTimelineFilter}
+          backPosition={timelineBack}
+          onOpenDetail={(id, versionId) => { openDetail(id, layer, versionId === undefined ? { isCurrentTarget: true } : { versionId }) }}
+        />
+      )
       : listedRows === 0
       ? (topicData !== undefined && !topicData.isComplete && !isSearching
           // 主题接口说没读全、又一条都没列出：如实说读不全，不当成空库

@@ -81,7 +81,7 @@ async function boot(opts: { governance?: boolean } = {}) {
   }
   const memoryRoot = await makeTmp()
   const cwd = await makeTmp() // resolveWorkspacePath 走 realpath，cwd 必须真实存在
-  const config = new Config({ memoryRoot, governance: { enabled: opts.governance ?? true } } as never)
+  const config = new Config({ memoryRoot, governance: { enabled: opts.governance ?? true, toolLoading: 'eager' } } as never)
   await apply(ctx as never, config)
 
   // 子会话的 parentSession 指向上一层（深度 1 的父会话是 sess-main）
@@ -242,12 +242,12 @@ describe('子 agent 只读门', () => {
   })
 })
 
-/** memory_save 说明里的子 agent 规则段：能写哪两类、project 只记观察到的状态、配额、存入即待确认、回复里报出来。 */
+/** memory_save 说明里的子 agent 规则段：能写哪两类、project 只记观察到的状态、有配额（实际上限由超额时的拒绝原因给）、存入即待确认、回复里报出来。 */
 function expectSubagentRules(description: string) {
   expect(description).toContain('子 agent 会话里')
   expect(description).toMatch(/knowledge.*project/)
   expect(description).toContain('不记决定和目标')
-  expect(description).toContain('默认 10 条，可在配置 subagent.maxSavesPerSession 改')
+  expect(description).toContain('新建条数有上限')
   expect(description).toContain('待确认')
   expect(description).toContain('在回复里报')
 }
@@ -382,10 +382,11 @@ describe('memory_confirm accept-subagent 经注册处', () => {
 
   it('工具说明三个动作各一句，action 枚举含 accept-subagent', async () => {
     const h = await boot()
-    const def = h.defs.get('memory_confirm')! as ToolDef & { parameters: { properties: { action: { enum: string[] } } } }
+    const def = h.defs.get('memory_confirm')! as ToolDef & { parameters: { properties: { action: { enum: string[] }; decisionId: { description: string } } } }
     expect(def.parameters.properties.action.enum).toEqual(['refresh', 'resolve', 'accept-subagent'])
-    expect(def.description).toContain('action=refresh 确认某条记忆仍然准确')
-    expect(def.description).toContain('action=resolve 裁决 memory_scan 报出的待处理发现（decisionId 是 pd_ 开头的 id）')
-    expect(def.description).toContain('action=accept-subagent 接受子 agent 存的待确认记忆，接受后和本项目其他记忆一样注入、检索')
+    expect(def.description).toContain('action=refresh：确认某条记忆仍然准确')
+    expect(def.description).toContain('action=resolve：裁决待处理发现')
+    expect(def.parameters.properties.decisionId.description).toContain('pd_ 开头')
+    expect(def.description).toContain('action=accept-subagent：接受子 agent 存的待确认记忆，接受后和其他记忆一样带入、检索')
   })
 })

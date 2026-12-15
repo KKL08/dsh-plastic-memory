@@ -36,6 +36,7 @@ import { createConfirmTool } from './tools/confirm-tool.ts'
 import { createScanTool } from './tools/scan-tool.ts'
 import { createHealthTool } from './tools/health-tool.ts'
 import { createPromoteTool } from './tools/promote-tool.ts'
+import { AgentToolLoads, createLoadToolsTool } from './tools/load-tools-tool.ts'
 import type { PromoteTarget } from './tools/promote.ts'
 import { createAgentsMdWriter, agentsMdPath } from './storage/agents-md.ts'
 import { createSnapshotTool } from './tools/snapshot-tool.ts'
@@ -120,6 +121,11 @@ export interface Config {
      * 设置页不露，配置文件可改；改了下一次保存生效，关掉之后下一次体检清掉还没处理的这类条目。
      */
     relatedRecheck: Volatile<boolean>
+    /**
+     * memory_scan、memory_health、memory_promote 什么时候注册：on-demand（缺省）对话开头不注册，模型调 memory_load_tools 后进它那个会话；
+     * eager 一开始就注册在插件作用域。设置页不露，配置文件可改；改了当场重注册，已经加载进各会话的一并撤掉。
+     */
+    toolLoading: Volatile<'on-demand' | 'eager'>
   }
   search: {
     /** jieba 用户词典（每行「词 词频 词性」）的绝对路径，追加在主词典之上；不设只用主词典。改了下一次搜索生效。 */
@@ -151,14 +157,10 @@ export interface Config {
   history: {
     /** 同一会话在这么多分钟里接连对同一条记忆做的状态变化只留一次历史版本，后面的原因追加进去。设置页不露，配置文件可改；改了下一次保存生效。 */
     mergeWindowMinutes: Volatile<number>
-    /** 历史保留：all 全部保留、thinned 全留期之后按间隔疏化（缺省）、recent 只留最近若干版。设置页的三选项；不认识的值这次不疏化并记 warn。 */
-    retention: Volatile<string>
-    /** thinned：这么多天内的版本全留。配置文件可改。 */
+    /** 自动清理超过保留期的历史版本，缺省关（全部保留）。设置页的开关；改了清掉节流，下一次冻结按新配置清理。 */
+    cleanupOldVersions: Volatile<boolean>
+    /** 打开清理时的保留期（天），配置文件可改；不是有限正数时这次不清理并记 warn。 */
     keepAllDays: Volatile<number>
-    /** thinned：全留期之后每隔这么多天留最新一版。配置文件可改。 */
-    thinEveryDays: Volatile<number>
-    /** recent：留最近这么多版。配置文件可改。 */
-    keepRecent: Volatile<number>
   }
   brewingDreams: {
     /** 记忆梦境（实验）的启动条件，设置页和配置文件都可改；改了下一轮检查生效。范围开关不在这里，在记忆根的侧表里（几个进程共用）。 */
@@ -231,6 +233,7 @@ export const Config = z.object({
       tokenCap: z.number().default(SCAN_TOKEN_CAP_DEFAULT).volatile(),
     }),
     relatedRecheck: z.boolean().default(false).volatile(),
+    toolLoading: z.union(['on-demand', 'eager'] as const).default('on-demand').volatile(),
   }),
   search: z.object({
     userDictionaryPath: z.string().volatile(),
@@ -244,13 +247,12 @@ export const Config = z.object({
   retention: z.object({
     days: z.natural().min(1).default(RETENTION_DAYS_DEFAULT).volatile(),
   }),
-  // history.retention 是开放字符串、天数版数不在这里拦：疏化会删文件，坏值在用的时候按「这次不疏化」处理（resolveHistoryRetention），不让整份配置加载失败
+  // 保留天数不在这里拦：清理会删文件，坏值在用的时候按「这次不清理」处理（resolveHistoryRetention），不让整份配置加载失败。
+  // 配置文件里可能还留着早先的 retention、thinEveryDays、keepRecent：schema 不认识的键原样带过、不报错，也不起作用
   history: z.object({
     mergeWindowMinutes: z.number().default(MERGE_WINDOW_MINUTES_DEFAULT).volatile(),
-    retention: z.string().default(HISTORY_RETENTION_DEFAULTS.retention).volatile(),
+    cleanupOldVersions: z.boolean().default(HISTORY_RETENTION_DEFAULTS.cleanupOldVersions).volatile(),
     keepAllDays: z.number().default(HISTORY_RETENTION_DEFAULTS.keepAllDays).volatile(),
-    thinEveryDays: z.number().default(HISTORY_RETENTION_DEFAULTS.thinEveryDays).volatile(),
-    keepRecent: z.number().default(HISTORY_RETENTION_DEFAULTS.keepRecent).volatile(),
   }),
   // 取值范围不在这里拦：坏值在用的时候换成默认值并记日志（resolveDreamsConfig），不让整份配置加载失败
   brewingDreams: z.object({
@@ -300,7 +302,7 @@ export async function apply(ctx: Context, config: Config) {
     get: name => currentRegistry.get(name),
     has: name => currentRegistry.has(name),
     all: () => currentRegistry.all(),
-    renderSaveDescription: () => currentRegistry.renderSaveDescription(),
+    renderSaveDescription: options => currentRegistry.renderSaveDescription(options),
   }
 
   const memoryRoot = resolveMemoryRoot(config.memoryRoot)
@@ -363,8 +365,7 @@ export async function apply(ctx: Context, config: Config) {
   const retentionMs = retentionMsReader(() => config.retention.days.get(), message => ctx.logger.warn(message))
   // 历史保留规则的原值：快照冻结点和记忆梦境每次疏化前现读，坏值由疏化那边按「这次不疏化」处理
   const historyRetention = (): RawHistoryRetention => ({
-    retention: config.history.retention.get(), keepAllDays: config.history.keepAllDays.get(),
-    thinEveryDays: config.history.thinEveryDays.get(), keepRecent: config.history.keepRecent.get(),
+    cleanupOldVersions: config.history.cleanupOldVersions.get(), keepAllDays: config.history.keepAllDays.get(),
   })
   const fileTable = new FileTable({
     root: memoryRoot,
@@ -373,7 +374,7 @@ export async function apply(ctx: Context, config: Config) {
     journal,
     index: derivedIndex,
     stats: sidecar.recallStats,
-    // MEMORY.md 和注入的主题行只数久未确认的条数；逐条的陈旧度标注只出在注入的必读全文和检索结果上
+    // MEMORY.md 和注入的主题行只数很久未确认的条数；逐条的陈旧度标注只出在注入的必读全文和检索结果上
     isStale: (r, now) => stalenessNote(r, registry.get(r.type).decayDays, now) !== '',
     log: ctx.logger,
   })
@@ -453,19 +454,11 @@ export async function apply(ctx: Context, config: Config) {
   // 会话视图（进程内存）：每个会话最近一次冻结的视图，与这次对话新记的 id（可能早于首次冻结）
   const frozenViews = new Map<string, SessionView>()
   const savedIds = new Map<string, string[]>()
-  // 每个会话里已经回过缺改动性质引导的记忆：只在进程内存里，引导过一次后同一条再缺就按状态变化写。
-  // 认不出会话的调用共用一份：宁可少引导一次，也不让它们每次都被拒
   const saveHints = new Map<string, SaveHints>()
   const saveHintsIn = (sessionId: string) => {
     let hints = saveHints.get(sessionId)
     if (hints === undefined) saveHints.set(sessionId, hints = createSaveHints())
     return hints
-  }
-  const guidedIds = new Map<string, Set<string>>()
-  const guidedIn = (sessionId: string) => {
-    let ids = guidedIds.get(sessionId)
-    if (ids === undefined) guidedIds.set(sessionId, ids = new Set())
-    return ids
   }
   const onSaved = (sessionId: string, memoryId: string) => {
     if (sessionId === UNKNOWN_SESSION_ID) return
@@ -507,9 +500,10 @@ export async function apply(ctx: Context, config: Config) {
   // memory_promote 与 /memory promote 共用一个写入器（进程内串行）
   const agentsMd = createAgentsMdWriter(agentsMdPath(), rootLock)
 
-  // 子 agent 只读门：写入与治理工具在注册处统一套门，子 agent 会话（delegationDepth ≥ 1）调用即拒；allowSubagent 给出放行条件的才放行。
-  // 门内的执行结束后（成功、失败都算，失败前可能已写了一部分）请求重写全局视图：模型改了记忆或账本，记忆页跟着变
-  const registerWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => ctx.tools.register(gateSubagentWrites({
+  // 子 agent 只读门：写入与治理工具统一套门，子 agent 会话（delegationDepth ≥ 1）调用即拒；allowSubagent 给出放行条件的才放行。
+  // 门内的执行结束后（成功、失败都算，失败前可能已写了一部分）请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
+  // 包装和注册分开：按需加载进 agent 作用域的工具和插件作用域里的用同一个包装
+  const wrapWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => gateSubagentWrites({
     ...tool,
     execute: async (args, exec) => {
       try {
@@ -518,10 +512,11 @@ export async function apply(ctx: Context, config: Config) {
         void views?.request()
       }
     },
-  }, host, allowSubagent))
+  }, host, allowSubagent)
+  const registerWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => ctx.tools.register(wrapWrite(tool, allowSubagent))
   // memory_save 的类型枚举与说明在注册时从类型表生成：模板或自定义类型热更新后注销重注册。
   // 子 agent 写入随治理开关：待确认记录的接受入口 memory_confirm 随开关注册，关着时子 agent 照旧只读（每次调用现读）；
-  // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册
+  // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册；messageRef 参数和补证那行同样按注册时的原话检索开关写
   const allowSubagentSave = () => config.governance.enabled.get()
   const registerSave = () => registerWrite(
     createSaveTool({
@@ -529,10 +524,10 @@ export async function apply(ctx: Context, config: Config) {
       store, registry, host, snapshots, decisions, relatedRecheck, onSaved, memoryRoot, homeDir: homedir(),
       maxSubagentSaves: () => config.subagent.maxSavesPerSession.get(),
       saveHintsIn, tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
-      guidedIn, mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
+      mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
       // 核对 messageRef：和 memory_source 按引用读接同一组
       noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), dialogueStore: dialogueCatchup.readStore, isDialogueEnabled,
-    }, { allowSubagent: allowSubagentSave() }),
+    }, { allowSubagent: allowSubagentSave(), allowMessageRef: isDialogueEnabled() }),
     allowSubagentSave,
   )
   let disposeSave = registerSave()
@@ -577,36 +572,48 @@ export async function apply(ctx: Context, config: Config) {
   }
   ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
     dialogueStore: dialogueCatchup.readStore, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }))
-  // 体检、健康分、裁决、提升四个工具随体检开关注册 / 注销（开关热更新时再同步一次）。
+  // 体检、健康分、提升三个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
   // 灵敏度与提升目标不必重注册：工具执行时经 getter 现读配置。
+  const loadableGovernanceTools = (): ToolDefinition[] => [
+    // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
+    // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
+    wrapWrite(createScanTool({
+      dreams, dreamsConfig: () => dreamsConfig().config,
+      store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
+      host,
+    })),
+    createHealthTool({
+      dreams, dreamsConfig: () => dreamsConfig().config,
+      store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
+      get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
+      host, outputBudget: () => config.search.outputCharBudget.get(),
+    }),
+    // memory_promote：把用户确认的候选提升 global。确认由模型先调 ask_user_question 完成
+    // （工具内部弹 userQuestions 会被 web 会话拒绝 "requires agent-owned session"），本工具纯执行。
+    wrapWrite(createPromoteTool({
+      store, agentsMd, snapshots, host,
+      get defaultTarget(): PromoteTarget { return config.governance.globalPromoteTarget.get() === 'agents-md' ? 'agents-md' : 'global' },
+    })),
+  ]
+  // 按 agent 记下经入口加载的注册：agent 销毁时宿主撤掉它作用域里的注册，这里只移出表；插件卸载时逐个撤掉还在的
+  const agentLoads = new AgentToolLoads(loadableGovernanceTools)
+  ctx.on('agent/disposed', ({ agent }) => { agentLoads.forget(agent) })
+  ctx.effect(() => () => agentLoads.unloadAll(), 'plastic-memory: agent-scoped governance tools')
+  // 治理工具随体检开关和加载方式注册 / 注销（两者热更新时再同步一次）：先撤掉各会话里加载的，再按新状态注册。
+  // 关：都不注册；开、按需：confirm 和入口；开、全加载：confirm 和三个工具
   let governanceTools: Array<() => void> = []
   const syncGovernanceTools = () => {
     for (const dispose of governanceTools.splice(0)) dispose()
+    agentLoads.unloadAll()
     if (!config.governance.enabled.get()) return
     governanceTools = [
       registerWrite(createConfirmTool({
         store, decisions, snapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
         tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       })),
-      // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
-      // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
-      registerWrite(createScanTool({
-        dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
-        host,
-      })),
-      ctx.tools.register(createHealthTool({
-        dreams, dreamsConfig: () => dreamsConfig().config,
-        store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
-        get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
-        host, outputBudget: () => config.search.outputCharBudget.get(),
-      })),
-      // memory_promote：把用户确认的候选提升 global。确认由模型先调 ask_user_question 完成
-      // （工具内部弹 userQuestions 会被 web 会话拒绝 "requires agent-owned session"），本工具纯执行。
-      registerWrite(createPromoteTool({
-        store, agentsMd, snapshots, host,
-        get defaultTarget(): PromoteTarget { return config.governance.globalPromoteTarget.get() === 'agents-md' ? 'agents-md' : 'global' },
-      })),
+      ...config.governance.toolLoading.get() === 'eager'
+        ? loadableGovernanceTools().map(tool => ctx.tools.register(tool))
+        : [ctx.tools.register(createLoadToolsTool(agentLoads))],
     ]
   }
   syncGovernanceTools()
@@ -827,8 +834,9 @@ export async function apply(ctx: Context, config: Config) {
         ctx.logger.error('[plastic-memory] 类型配置热更新失败，沿用原类型表:', err)
       }
     }
-    if (changed('governance.enabled')) {
-      syncGovernanceTools()
+    if (changed('governance.enabled', 'governance.toolLoading')) syncGovernanceTools()
+    // memory_save 重注册：治理开关决定子 agent 段，原话开关决定 messageRef 参数和补证那行
+    if (changed('governance.enabled', 'search.source', 'search.memoryQuotes')) {
       disposeSave()
       disposeSave = registerSave()
     }
@@ -840,7 +848,7 @@ export async function apply(ctx: Context, config: Config) {
       snapshotCache.markAllStale()
     }
     // 历史保留规则变了：清掉疏化的节流记录，各范围的下一次冻结按新规则疏化（冻结的快照文本不受影响，不标过期）
-    if (changed('history.retention', 'history.keepAllDays', 'history.thinEveryDays', 'history.keepRecent')) snapshotCache.resetThinning()
+    if (changed('history.cleanupOldVersions', 'history.keepAllDays')) snapshotCache.resetThinning()
     // 改了上限或超限处理：已有的超限提醒按新配置当场重算（调高上限后不再提醒，档位按新上限算），重写视图时就是新结果
     if (changed('snapshotTokenBudget', 'snapshotOverflow')) {
       try {

@@ -35,7 +35,8 @@ export interface SaveCandidate {
   id?: string
   name: string
   type: string
-  scope: 'global' | 'workspace'
+  /** create 必填（resolveInput 校验）；update 可省，作用域取目标的，不随更新变更。 */
+  scope?: 'global' | 'workspace'
   content: string
   summary: string
   tags: string[]
@@ -44,6 +45,7 @@ export interface SaveCandidate {
   supersedes?: string[]
   /** 本机时间 YYYY-MM-DD HH:mm，或 YYYY-MM-DD（补写入时刻的时分）；落库前换算成毫秒（validity.ts）。 */
   validFrom?: string
+  /** 失效截止，格式同 validFrom；update 空字符串清除，不传保留原值。 */
   validTo?: string
   /** 事实发生或成立的时间，按原精度保存；update 空字符串清除。 */
   factTime?: string
@@ -57,6 +59,8 @@ export interface SaveCandidate {
   change?: ChangeKind
   /** 状态变化的原因，随历史版本留着。 */
   changeReason?: string
+  /** 之前是什么：从改前正文里逐字摘的一句，只配 change=state-change，核对在改前正文里才记进变化记录。 */
+  previous?: string
   /** 相关记忆的 id：追加在已有的后面，不删已有。只传它（和 premises）的 update 是只改元数据的操作，不用填 change。 */
   related?: string[]
   /** 决定依据的前提：被依据记忆的 id；插件记下 id 和那条记忆当时的内容摘要。追加规则同 related。 */
@@ -83,7 +87,7 @@ export type MessageRefCheck =
 
 export type { SaveEdit } from './edits.ts'
 
-/** 整条写入才必填的字段：精确修改（edits）时都可省，省掉的沿用目标记忆的。 */
+/** 整条写入才必填的字段（scope 只有 create 必填）：精确修改（edits）时都可省，省掉的沿用目标记忆的。 */
 type WholeWriteKey = 'name' | 'type' | 'scope' | 'content' | 'summary' | 'tags'
 /** 写入管线的入参（memory_save 的参数）：整条写入的必填项由 resolveInput 按 action 校验；tags 缺省按空数组。 */
 export type SaveInput = Omit<SaveCandidate, WholeWriteKey> & Partial<Pick<SaveCandidate, WholeWriteKey>> & { edits?: SaveEdit[] }
@@ -101,7 +105,8 @@ export interface SaveDelegation {
 
 export type PipelineResult =
   | { kind: 'saved'; record: MemoryRecord; warnings?: SaveWarning[]; similar?: SimilarMemory[] }
-  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[] }
+  /** isAppended：追加式状态变化，旧正文原样在新正文开头，没有另存历史版本。 */
+  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[]; isAppended?: true }
   /** isFromSubagent：子 agent 撞上主档，改不了也不能 force，结果文案改为让它向委派方说明分歧。 */
   | { kind: 'duplicate-suspected'; existing: SimilarMemory; isFromSubagent?: true }
   | { kind: 'rejected'; code: RejectCode; reason: string; subcode?: SaveRejectSubcode }
@@ -197,8 +202,8 @@ type ValidityKey = 'validFrom' | 'validTo'
 
 /**
  * 有效期入参换算与校验。传了的照写（只有日期补写入时刻的时分）；只传 validTo（截止时间）时起点沿用 target 的，
- * 没有就记写入时刻（到分钟）；没传的 update 保留 target 值，create 不加。validTo 不晚于现在、不晚于 validFrom 都拒——
- * 后者按生效的两个值比，只在这次传了有效期时查。
+ * 没有就记写入时刻（到分钟）；没传的 update 保留 target 值，create 不加。update 的 validTo 传空字符串是清掉截止时间（同 factTime），
+ * 起点照旧。validTo 不晚于现在、不晚于 validFrom 都拒——后者按生效的两个值比，只在这次传了有效期时查，清掉之后没有可比的。
  */
 function resolveValidity(
   candidate: SaveCandidate,
@@ -206,9 +211,10 @@ function resolveValidity(
   now: number,
 ): { validFrom?: number; validTo?: number } | { code: RejectCode; reason: string } {
   const given: Partial<Record<ValidityKey, number>> = {}
+  const isValidToCleared = candidate.action === 'update' && candidate.validTo === ''
   for (const key of ['validFrom', 'validTo'] as const) {
     const value: unknown = candidate[key]
-    if (value === undefined) continue
+    if (value === undefined || (key === 'validTo' && isValidToCleared)) continue
     const parsed = parseValidityInput(value, now)
     if (!parsed.ok) {
       const shown = `${key}=${JSON.stringify(value)}`
@@ -228,7 +234,7 @@ function resolveValidity(
     }
   }
   const validFrom = given.validFrom ?? target?.validFrom ?? (given.validTo !== undefined ? new Date(now).setSeconds(0, 0) : undefined)
-  const validTo = given.validTo ?? target?.validTo
+  const validTo = isValidToCleared ? undefined : given.validTo ?? target?.validTo
   const isGiven = given.validFrom !== undefined || given.validTo !== undefined
   if (isGiven && validFrom !== undefined && validTo !== undefined && validTo <= validFrom) {
     const kept = (key: ValidityKey) => given[key] === undefined ? '（原记忆的）' : ''
@@ -282,7 +288,11 @@ async function supersededGuide(target: MemoryRecord, store: MemoryStore): Promis
   return `${head}取代它的是${listed}；把 id 换成${successors.length > 1 ? '其中要改的那条' : '它'}，重发这次 update。`
 }
 
-const WHOLE_WRITE_REQUIRED = ['name', 'type', 'scope', 'content', 'summary'] as const
+/** 整条写入的必填项：update 的作用域取目标的，不用传 scope。 */
+const WHOLE_WRITE_REQUIRED = {
+  create: ['name', 'type', 'scope', 'content', 'summary'],
+  update: ['name', 'type', 'content', 'summary'],
+} as const satisfies Record<SaveInput['action'], readonly (keyof SaveInput)[]>
 /** 精确修改没传时沿用目标的字段。 */
 const INHERITED_KEYS = ['name', 'type', 'summary', 'tags'] as const
 type InheritedKey = typeof INHERITED_KEYS[number] | 'content'
@@ -316,7 +326,7 @@ async function resolveInput(input: SaveInput, deps: PipelineDeps): Promise<{ can
   if (input.action === 'update' && input.change === 'corroborate') return resolveCorroboration(input, deps)
   const keepsContent = input.action === 'update' && input.factTime !== undefined && input.content === undefined && edits === undefined
   if (edits === undefined && !keepsContent) {
-    const missing = WHOLE_WRITE_REQUIRED.filter(k => rest[k] === undefined)
+    const missing = WHOLE_WRITE_REQUIRED[input.action].filter(k => rest[k] === undefined)
     if (missing.length > 0) {
       const hint = input.action === 'update' && missing.includes('content') ? '。只改正文里的几处时传 edits，name、summary 等不传就保留原值' : ''
       return { code: 'schema-invalid', reason: `action=${input.action} 缺少 ${missing.join('、')}${hint}` }
@@ -353,7 +363,7 @@ async function resolveInput(input: SaveInput, deps: PipelineDeps): Promise<{ can
 }
 
 /** 补证时不生效的参数：正文和别的内容字段都留着原样。 */
-const CORROBORATE_IGNORED = ['name', 'type', 'content', 'edits', 'summary', 'tags', 'supersedes', 'validFrom', 'validTo', 'factTime', 'related', 'premises'] as const
+const CORROBORATE_IGNORED = ['name', 'type', 'content', 'edits', 'summary', 'tags', 'supersedes', 'validFrom', 'validTo', 'factTime', 'related', 'premises', 'previous'] as const
 
 /**
  * 补证（同一件事又被提到，内容不用改）：只要 id、依据和把握。内容参数不校验、不生效，候选按目标现在的样子补齐，
@@ -392,6 +402,14 @@ export function changeKindGuide(target: MemoryRecord, given: unknown): string {
     + `对照它依次判断：\n${CHANGE_KIND_QUESTIONS}\n`
     + '带上 change 重发这次 update。'
 }
+
+/** 改动性质不是状态变化时带了 previous 的说明。 */
+const PREVIOUS_IGNORED_TEXT = 'previous 只在 change=state-change 时记进变化记录，这次没有生效'
+/** previous 在改前正文里对不上时的说明：照常保存，只少了这一句摘录。 */
+const PREVIOUS_NOT_FOUND_TEXT = 'previous 要逐字摘自改前的正文。这次的变化记录只记了日期和原因。'
+
+/** 去掉首尾空白、连续空白并成一个空格：previous 和改前正文按这个口径比，换行、多打的空格不算差别。 */
+const collapseWhitespace = (text: string): string => text.trim().replace(/\s+/g, ' ')
 
 /** 子 agent 能用的依据：它收到的指令来自委派方，用户明说、用户行为、经用户确认的动作都无从谈起。 */
 const SUBAGENT_SOURCE_MODES: readonly SourceMode[] = ['environment-observed', 'agent-inferred']
@@ -613,7 +631,7 @@ function isLinkOnly(input: SaveInput): boolean {
 }
 
 /** 只挂关联、前提时不生效的参数：作用域不随更新变，把握和改动性质只跟内容改动走，force 只管新建。 */
-const LINK_ONLY_IGNORED = ['scope', 'confidence', 'change', 'changeReason', 'force'] as const
+const LINK_ONLY_IGNORED = ['scope', 'confidence', 'change', 'changeReason', 'previous', 'force'] as const
 
 /** 只挂关联时带了不生效的参数：结果里说明，写法同补证那条。 */
 function linkOnlyWarnings(input: SaveInput): SaveWarning[] {
@@ -706,11 +724,6 @@ export async function runSavePipeline(
     delegation?: SaveDelegation
     /** 子会话新建配额（配置 subagent.maxSavesPerSession，调用时现读），缺省 SUBAGENT_MAX_SAVES_DEFAULT。 */
     maxSubagentSaves?: number
-    /**
-     * 本会话里哪些记忆已经回过缺改动性质的引导。只在内存里（接线层按会话建），不落盘；
-     * 引导过一次后同一条再缺，按状态变化写下、结果里说明，模型不会卡在引导上。不给时每次都回引导。
-     */
-    guided?: { has(memoryId: string): boolean; add(memoryId: string): void }
     /** 状态变化的合并窗口，毫秒（配置 history.mergeWindowMinutes，调用时现读）；缺省见 commit-change.ts。 */
     mergeWindowMs?: number
     /** 主题数上限（配置 index.maxTopics，调用时现读）；缺省 INDEX_MAX_TOPICS_DEFAULT。 */
@@ -768,7 +781,7 @@ export async function runSavePipeline(
   }
   // 模型无 global 直写通道：新建时填 global → 降级 workspace + globalCandidate 标记，
   // 真正提升到 global 只能走 memory_promote（用户确认）。
-  let scope = candidate.scope
+  let scope: 'global' | 'workspace'
   let globalCandidate: true | undefined
   const scopeWarnings: SaveWarning[] = []
   let target: MemoryRecord | undefined
@@ -792,29 +805,26 @@ export async function runSavePipeline(
         return { kind: 'rejected', code: 'global-update-unconfirmed', reason: globalUpdateGuide(target, code, candidate.confirmGlobal) }
       }
     }
-    // 改动性质：排在确认码之后，两道都过才往下走。没声明（或取值不认识）先回引导；本会话对这条引导过一次还缺，
-    // 按状态变化写：改前的内容留成历史版本，四种里只有它不丢东西
+    // 改动性质：排在确认码之后，两道都过才往下走。没声明（或取值不认识）每次都回引导、不写：
+    // 按哪一种存都可能把旧内容处置错（记错的存成「当时成立」，或成立的被当场改掉），只能由模型判断
     if (!(CHANGE_KINDS as readonly unknown[]).includes(candidate.change)) {
-      if (deps.guided?.has(target.id) !== true) {
-        deps.guided?.add(target.id)
-        return { kind: 'rejected', code: 'change-kind-missing', reason: changeKindGuide(target, candidate.change) }
-      }
-      change = 'state-change'
-      scopeWarnings.push({ code: 'change-kind-assumed', text: '没有声明改动性质（change），已按状态变化（state-change）保存：改前的内容留成了历史版本。旧内容当时就不对的话，下次用 change=correct' })
-    } else {
-      change = candidate.change!
+      return { kind: 'rejected', code: 'change-kind-missing', reason: changeKindGuide(target, candidate.change) }
+    }
+    change = candidate.change!
+    if (candidate.previous !== undefined && change !== 'state-change' && change !== 'corroborate') {
+      scopeWarnings.push({ code: 'previous-ignored', text: PREVIOUS_IGNORED_TEXT })
     }
     if (resolved.ignored !== undefined && resolved.ignored.length > 0) {
       const isLinkIgnored = resolved.ignored.some(k => k === 'related' || k === 'premises')
       const linkHint = isLinkIgnored ? '；要挂关联、前提，对这条记忆再调一次 update，不带 change，只传 id、sourceMode 和 related、premises' : ''
-      scopeWarnings.push({ code: 'corroborate-fields-ignored', text: `补证只刷新确认时间、记下出处，${resolved.ignored.join('、')} 没有生效；要改内容，按改动的性质用 refine、correct 或 state-change 重发${linkHint}` })
+      scopeWarnings.push({ code: 'corroborate-fields-ignored', text: `补证（corroborate）只刷新确认时间、记下出处，${resolved.ignored.join('、')} 没有生效；要改内容，按改动的性质用 refine、correct、state-change 或 replace 重发${linkHint}` })
     }
     if (candidate.scope === 'global' && target.scope === 'workspace') {
       // 模型对 workspace 记录重申 global 意图：转成提升候选（已是候选则静默幂等）
       if (!target.globalCandidate) {
-        scopeWarnings.push({ code: 'update-global-candidate', text: 'scope 不随更新变更；已将这条记忆标记为全局提升候选，治理时经用户确认后提升' })
+        scopeWarnings.push({ code: 'update-global-candidate', text: 'scope 不随更新变更；已将这条记忆标记为全局提升候选；用户确认后可用 memory_promote 提升（工具列表里没有它时先调 memory_load_tools）' })
       }
-    } else if (candidate.scope !== target.scope) {
+    } else if (candidate.scope !== undefined && candidate.scope !== target.scope) {
       scopeWarnings.push({ code: 'update-scope-kept', text: `scope 不随更新变更，记忆保持 ${target.scope}` })
     }
   } else {
@@ -823,10 +833,8 @@ export async function runSavePipeline(
     if (deps.workspacePath === undefined) {
       return { kind: 'rejected', code: 'no-workspace', reason: '当前会话没有工作目录，记忆无处归属：没有 workspace 作用域，global 写入必须经用户确认的提升流程。请在有工作目录的会话里保存。' }
     }
-    if (candidate.scope === 'global') {
-      scope = 'workspace'
-      globalCandidate = true
-    }
+    scope = 'workspace'
+    if (candidate.scope === 'global') globalCandidate = true
   }
 
   if (candidate.factTime !== undefined && !(candidate.action === 'update' && candidate.factTime === '')
@@ -1009,6 +1017,7 @@ export async function runSavePipeline(
     let clean: MemoryRecord
     // 改写、替代前的快照（快照先行）：改写的目标与要替代的旧记忆同拍一份，对话卡与右侧栏的「撤销修改」按它恢复
     let snapshotId: string | undefined
+    let isAppended = false
     // 要挂的关联和前提在写入段里核对：核对和落盘之间别的写入插不进来，期间被删掉、搬走的这里就看得到
     let links: ResolvedLinks | undefined
     if (hasLinks(candidate)) {
@@ -1039,6 +1048,10 @@ export async function runSavePipeline(
       // 预读之后内容被别处改过不拦：整条替换照常落盘，被盖掉的那一版在改前快照里；精确修改在最新正文上重做一次。
       // 有效期先后和密钥检测按合并后的记录在锁内重做，过不了就不写
       let isRebased = false
+      // 之前是什么：在写入段里读到的改前正文上核对（和追加式判定是同一份），正文先两级遮盖密钥，摘录要是它的一段才记；
+      // 摘到被遮盖的片段就对不上，密钥不会经变化记录多留一份
+      const isPreviousChecked = change === 'state-change' && candidate.previous !== undefined
+      let previous: string | undefined
       const committed = await commitChange<PipelineResult>({
         target: target!, kind: change!, anchor, quote, by, at: now, topic: topicIntent(input, deps),
         prepare: (current) => {
@@ -1066,9 +1079,16 @@ export async function runSavePipeline(
           const merged = secretGate({ ...current, ...fields })
           if ('rejected' in merged) return { stop: merged.rejected }
           suspected = merged.suspected
-          return { fields }
+          if (isPreviousChecked) {
+            const excerpt = collapseWhitespace(candidate.previous!)
+            previous = excerpt !== '' && collapseWhitespace(maskSecrets(current.content, { severity: 'suspected' })).includes(excerpt) ? excerpt : undefined
+          }
+          // 只交回核对过的摘录；入参不另传 previous，找不到时就没有可记的
+          return { fields, ...(previous !== undefined ? { previous } : {}) }
         },
         reason: candidate.changeReason,
+        // 这次显式给了事实时间才记进变化记录；空字符串是清除，不算给了
+        ...(change === 'state-change' && candidate.factTime !== undefined && candidate.factTime !== '' ? { givenFactTime: candidate.factTime } : {}),
         // 合并窗口按会话开；认不出是哪个会话的不并
         ...(session.id !== UNKNOWN_SESSION_ID ? { sessionId: session.id } : {}),
         alsoSnapshot: replaced,
@@ -1087,6 +1107,8 @@ export async function runSavePipeline(
         store.noteUsage(clean, { kind: 'quick-correction', key: committed.op, at: clean.lastChange!.at })
       }
       snapshotId = committed.snapshotId
+      isAppended = committed.isAppended === true
+      if (isPreviousChecked && previous === undefined) scopeWarnings.push({ code: 'previous-not-found', text: PREVIOUS_NOT_FOUND_TEXT })
       if (!isCorroboration) {
         const before = maskSecretSurface(committed.before, { severity: 'suspected' }).content
         const after = maskSecretSurface(clean, { severity: 'suspected' }).content
@@ -1128,7 +1150,7 @@ export async function runSavePipeline(
       scopeWarnings.push({ code: 'content-long', text: contentLongText(clean.content.length) })
     }
     const baseResult = candidate.action === 'update'
-      ? { kind: 'updated' as const, record: clean }
+      ? { kind: 'updated' as const, record: clean, ...(isAppended ? { isAppended } : {}) }
       : { kind: 'saved' as const, record: clean, ...(similar.length > 0 ? { similar } : {}) }
 
     const warnings: SaveWarning[] = [
@@ -1136,7 +1158,7 @@ export async function runSavePipeline(
       ...subagent.warnings,
       ...scopeWarnings,
       ...(hasCrossScopeSupersede
-        ? [{ code: 'cross-bucket-supersede' as const, text: '不允许跨作用域替代：supersedes 目标和本次写入的记忆不在同一作用域，已跳过不置 superseded。global 记忆的矛盾走 memory_scan 的冲突裁决，跨层提升合并走 memory_promote' }]
+        ? [{ code: 'cross-bucket-supersede' as const, text: '不允许跨作用域替代：supersedes 目标和本次写入的记忆不在同一作用域，已跳过不置 superseded。global 记忆的矛盾由 memory_scan 登记、memory_confirm 裁决，跨层提升合并走 memory_promote（工具列表里没有 memory_scan、memory_promote 时先调 memory_load_tools）' }]
         : []),
       ...(updateSnapshotId
         ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复` }]

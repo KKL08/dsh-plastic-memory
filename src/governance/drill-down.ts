@@ -1,5 +1,5 @@
 import { isFactTime, isQuoteAnchor, QUOTE_ANCHOR_KIND, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
-import type { HistoryVersion } from '../storage/history.ts'
+import type { HistoryVersion, REPLACED_VERSION } from '../storage/history.ts'
 import { clipText, isContentLong } from '../save-signals.ts'
 import { SECRET_MASK, maskSecrets, maskSecretSurface } from '../secrets.ts'
 import { jsonObjectIn } from '../json-reply.ts'
@@ -253,6 +253,9 @@ export function buildDrillRequestPrompt(candidates: readonly DrillCandidate[]): 
   return { system: DRILL_REQUEST_SYSTEM_PROMPT, user: `候选记忆\n${JSON.stringify(rows)}` }
 }
 
+/** 替换留下的版本种类。治理层只能按类型引用存储层，取值由类型钉在存储层的常量上。 */
+const REPLACED: typeof REPLACED_VERSION = 'replaced'
+
 /** 补写阶段的系统提示词（固定文字）。 */
 export const DRILL_FILL_SYSTEM_PROMPT = `## 任务
 你按原对话补全一条长期记忆缺的内容。程序读出了这条记忆出处锚指向的那段对话，每条消息带编号。你判断原文能不能补上这个缺口，给出补写稿和依据的消息编号；程序核对依据后决定直接写入，还是交给用户确认。
@@ -276,13 +279,14 @@ evidence 列出依据的消息编号。补写完全来自用户本人说的话�
  * 补写阶段的提示词：system 是 DRILL_FILL_SYSTEM_PROMPT；user 依次是「记忆」加一行 JSON、「缺口」加缺口代码、「原对话」加
  * wrapDialogueQuote(dialogue)。dialogue 是 numberDialogue 给的块，原样（不遮盖）。
  * 记忆整条遮盖疑似密钥（maskSecretSurface 疑似级），正文不截；JSON 里的 versions 是这条记忆自己的历史版本（mergedFrom 为空的；
- * 并进来的别的记忆的不给），按结束时间先后，每版给事实时间和摘要，摘要取这一版记录整条遮盖疑似密钥之后的。
+ * 并进来的别的记忆的不给；替换留下的当时成不成立没核实过，也不给，免得模型拿它当过去的事实），按结束时间先后，
+ * 每版给事实时间和摘要，摘要取这一版记录整条遮盖疑似密钥之后的。
  */
 export function buildDrillFillPrompt(input: { record: MemoryRecord; versions: readonly HistoryVersion[]; gap: string; dialogue: string }): { system: string; user: string } {
   const r = maskSecretSurface(input.record, { severity: 'suspected' })
   const memory = {
     id: r.id, type: r.type, name: r.name, summary: r.summary, content: r.content, ...(r.factTime !== undefined ? { factTime: r.factTime } : {}),
-    versions: input.versions.filter(v => v.mergedFrom === undefined).sort((a, b) => a.endedAt - b.endedAt)
+    versions: input.versions.filter(v => v.mergedFrom === undefined && v.kind !== REPLACED).sort((a, b) => a.endedAt - b.endedAt)
       .map(v => ({ factTime: v.record.factTime ?? null, summary: maskSecretSurface(v.record, { severity: 'suspected' }).summary })),
   }
   return { system: DRILL_FILL_SYSTEM_PROMPT, user: `记忆\n${JSON.stringify(memory)}\n\n缺口\n${input.gap}\n\n原对话\n${wrapDialogueQuote(input.dialogue)}` }

@@ -15,22 +15,22 @@ import type { MemoryStore, QueryScope } from '../store.ts'
 import type { SearchNoteCode } from '../contract-codes.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import type { SearchTier } from '../search/ranking.ts'
-import type { MemoryCandidate } from '../search/memory-candidates.ts'
+import type { MemoryCandidate, MemoryTermHitCount } from '../search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from './memory-quotes.ts'
 import { segmentKey, isWeakOrder } from '../search/dialogue-rank.ts'
 import { memoryLabelOf } from '../search/memory-quotes.ts'
 import type { FullTextLedger, SegmentGiven } from '../search/full-text-ledger.ts'
 import { matchWindows } from '../search/window.ts'
-import { judgeTopHit, matchedTerms, type TermHitCount } from '../search/coverage.ts'
+import { judgeTopHit, matchedTerms } from '../search/coverage.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { ContextHost } from './host-session.ts'
 import type { DialogueCallCap } from './dialogue-call-cap.ts'
 import { type ExpansionDeps, parseExpansionGroups, memoryBridgeCandidates, MEMORY_BRIDGE_DEADLINE_MS, EXPANSION_TIMEOUT_MS, EXPANSION_SELECTION_KEY, EXPANSION_SYSTEM_PROMPT, EXPANSION_QUERY_LEAD, EXPANSION_USER_MESSAGE_LEAD, EXPANSION_EXCERPTS_LEAD, EXPANSION_MEMORIES_LEAD, EXPANSION_MEMORY_HINTS, EXPANSION_EXCERPT_MESSAGES, EXPANSION_USER_MESSAGE_MAX_CHARS, EXPANSION_FAILED_NOTE, EXPANSION_MODEL_FALLBACK_NOTE } from './query-expansion.ts'
 import { foldToLine, wrapDialogueQuote, renderDialogueLine, DIALOGUE_SEGMENT_GAP, SAME_AS_MEMORY_NOTE } from '../search/dialogue-format.ts'
-import { sourceNote, formatIndexLine, injectionText } from '../index-line.ts'
+import { sourceNote, formatIndexLine, injectionText, searchChangeNotes } from '../index-line.ts'
 import { stalenessNote } from '../record-freshness.ts'
 import { exposedPath, maskSecretSurface, maskSecrets } from '../secrets.ts'
-import { executeHistorySearch, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
+import { executeHistorySearch, UNVERIFIED_VERSION_NOTE, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
 import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
@@ -190,6 +190,10 @@ export interface SearchHit {
    * 只给实际输出的命中数；软删窗口里并成这条的版本、还没放过来的那一版不计，按 id 列历史时可能多几版。
    */
   versionCount?: number
+  /** 旧状态命中才有：命中的是哪段旧状态摘录（见 searchChangeNotes），命中的就是最近一次变化时和那一句合成一句。输出收尾不拿掉它。 */
+  priorState?: string
+  /** 最近一次变化的那一句（见 recentChangeNote）：给全文或节选、且有可展示的最近变化时才有，给说明句的不带；输出收尾缩短头行时和历史版本数同一级去掉。 */
+  recentChange?: string
   /** 所属主题：范围内有主题信息、且这条在某个主题或「未整理」里时才有。 */
   topic?: HitTopic
   /** 命中依据（MATCH_BASIS 的取值，开放）：范围内有主题信息时才有。 */
@@ -208,11 +212,13 @@ export function versionCountNote(count: number): string {
 /**
  * 参数组合校验，纯函数：合法返回 undefined；不合法返回给模型看的一句说明，写明是哪两个参数冲突或哪个参数不对。
  * 不合法的组合：query、types、id 一个都没给；history 或 version 没带 id；history 和 version 同时给；id 和 query 或 types 同时给；
- * 只给 id 没配 history 或 version；id 配了 match，或 source 不是 memory；version 配了 limit；version 不合版本标识的写法；id 为空串。
+ * 只给 id 没配 history 或 version；id 配了 match，或 source 不是 memory；version 配了 limit 或 offset；version 不合版本标识的写法；id 为空串；
+ * offset 不是不小于 0 的整数。
  */
 export function searchArgsError(args: SearchArgs): string | undefined {
   if (args.id === '') return '请在 id 中填写记忆 id。'
   if (args.limit !== undefined && !(Number.isInteger(args.limit) && args.limit > 0)) return `limit 请填写正整数，最大 ${MAX_SEARCH_LIMIT}。`
+  if (args.offset !== undefined && !(Number.isInteger(args.offset) && args.offset >= 0)) return 'offset 请填写不小于 0 的整数。'
   if (args.history === true && args.version !== undefined) return 'history 和 version 对应两种操作，请选择 history: true 列历史，或 version 读一版。'
   if (args.history === true && args.id === undefined) return '使用 history: true 时请同时填写 id。'
   if (args.version !== undefined && args.id === undefined) return '使用 version 时请同时填写 id。'
@@ -221,14 +227,13 @@ export function searchArgsError(args: SearchArgs): string | undefined {
     if (args.query !== undefined) return 'id 和 query 对应历史与当前内容两种查询，请选择其中一种。'
     if (args.types?.length) return 'id 已指定记忆，请去掉 types 后查询历史。'
     if (args.topic !== undefined) return 'id 和 topic 对应历史与按主题浏览两种查询，请选择其中一种。'
-    if (args.offset !== undefined) return 'id 和 offset 不能一起用：offset 用于检索结果和主题列表翻页，历史列表用 limit 控制条数。'
     if (args.match !== undefined) return 'id 已指定记忆，请去掉 match 后查询历史。'
     if (args.source !== undefined && args.source !== 'memory') return '按 id 查历史时，source 请设为 memory 或不传。'
     if (args.version !== undefined && args.limit !== undefined) return 'version 每次读取一版全文，请去掉 limit；limit 用于 history 列表。'
+    if (args.version !== undefined && args.offset !== undefined) return 'version 每次读取一版全文，请去掉 offset；offset 用于 history 列表翻页。'
     if (args.history !== true && args.version === undefined) return '给 id 后，列历史请配 history: true，读一版请配 version；要这条当前的内容，请把 id 填进 query。'
   } else {
     if (args.topic !== undefined && args.topic.trim() === '') return '请在 topic 中填写主题名。'
-    if (args.offset !== undefined && !(Number.isInteger(args.offset) && args.offset >= 0)) return 'offset 请填写不小于 0 的整数。'
     if (args.offset !== undefined && args.source === 'dialogue') return '原话检索不翻页，请去掉 offset；要看更多原话，换更具体的关键词再搜。'
     if (args.topic !== undefined && args.source !== undefined && args.source !== 'memory') return 'topic 只查记忆，source 请设为 memory 或不传。'
     if (args.query === undefined && !args.types?.length && args.topic === undefined) return '请填写 query、非空 types 或 topic，或用 id 配 history: true 或 version 查历史。'
@@ -278,6 +283,8 @@ export const RETRY_HINT = '命中弱，可以换同义词、换成另一种语�
 export const OR_FALLBACK_NOTE = '没有记忆同时含全部关键词，以下按相关性排序。'
 export const LOW_COVERAGE_NOTE = `没有记忆同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${RETRY_HINT}`
 export const SUBSTRING_FALLBACK_NOTE = `没有记忆命中关键词，以下只是查询原文的片段字面对上的结果。${RETRY_HINT}`
+/** 返回列表里只有旧状态命中时的说明（码 prior-state-only）：查询的关键词只在这些记忆以前的内容里，正文给的是现在的内容。 */
+export const PRIOR_STATE_ONLY_NOTE = '查询的关键词只出现在以下记忆以前的状态里，各条头行写了命中的旧状态摘录；正文是现在的内容。'
 
 /**
  * 逐条命中说明，接在头行陈旧说明之后：每条各对上了什么，扫头行就能比较各条的成色。全命中不加。
@@ -321,15 +328,16 @@ export const TERM_HITS_LEAD = '各关键词命中的记忆条数：'
 export const TERM_NOTE_MAX = 8
 
 /**
- * 命中弱或首条缺关键词时接在说明后的一行：各关键词在范围内命中几条，一条都没命中的单独点名，让模型知道是哪个词没对上。
+ * 命中弱、首条缺关键词或只有旧状态命中时接在说明后的一行：各关键词在范围内命中几条，一条都没命中的单独点名，让模型知道是哪个词没对上。
+ * 有旧状态命中的词在条数后面标「命中在旧状态 N」，不算一条都没命中。
  * 没有可列的词（如纯数字查询）时返回 undefined，不出这一行。
  */
-export function termHitNote(counts: readonly TermHitCount[]): string | undefined {
+export function termHitNote(counts: readonly MemoryTermHitCount[]): string | undefined {
   if (counts.length === 0) return undefined
   const list = (items: readonly string[]) =>
     items.length > TERM_NOTE_MAX ? `${items.slice(0, TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
-  const head = `${TERM_HITS_LEAD}${list(counts.map(c => `${c.label} ${c.count}`))}。`
-  const zero = counts.filter(c => c.count === 0).map(c => c.label)
+  const head = `${TERM_HITS_LEAD}${list(counts.map(c => `${c.label} ${c.count}${c.priorCount ? `（命中在旧状态 ${c.priorCount}）` : ''}`))}。`
+  const zero = counts.filter(c => c.count === 0 && !c.priorCount).map(c => c.label)
   return zero.length === 0 ? head : `${head}范围内一条都没命中的：${list(zero)}。`
 }
 
@@ -376,7 +384,7 @@ export function renderSearchResult(result: { hits: SearchHit[]; note?: string; m
   }
   if (result.version !== undefined) {
     const v = result.version
-    return `记忆 ${v.memoryId} 的版本 ${v.versionId} · 起始 ${v.startedAt} · 结束 ${v.endedAt}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}\n\n${renderSearchResult({ hits: result.hits, budgetNote: result.budgetNote })}`
+    return `记忆 ${v.memoryId} 的版本 ${v.versionId} · 起始 ${v.startedAt} · 结束 ${v.endedAt}${v.isUnverified ? ` · ${UNVERIFIED_VERSION_NOTE}` : ''}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}\n\n${renderSearchResult({ hits: result.hits, budgetNote: result.budgetNote })}`
   }
   if (result.dialogueText !== undefined) {
     const memories = result.onlyDialogue ? undefined : renderSearchResult({ hits: result.hits, note: result.note, moreNote: result.moreNote, budgetNote: result.budgetNote, quoteNote: result.quoteNote, matchedTopics: result.matchedTopics, catalog: result.catalog, topicNote: result.topicNote })
@@ -387,7 +395,7 @@ export function renderSearchResult(result: { hits: SearchHit[]; note?: string; m
     const head = [result.note, result.topicNote, result.moreNote, result.budgetNote].filter(Boolean).join('\n')
     return [head, ...result.browse.sections.map(s => [topicRefLine(s.topic), ...s.rows.map(r => r.line)].join('\n'))].filter(Boolean).join('\n\n')
   }
-  const blocks = result.hits.map(h => `[${h.id}] ${h.type}｜${h.summary}${h.sourceNote}${h.stalenessNote}${h.matchNote}${h.versionCount !== undefined ? versionCountNote(h.versionCount) : ''}${h.topic !== undefined ? ` · 主题：${TOPIC_SCOPE_LABEL[h.topic.scope]}「${h.topic.name}」，同主题还有 ${h.topic.others} 条` : ''}${h.isExcerpt ? ` · 节选，正文共 ${h.contentChars} 字符` : ''}${h.path !== undefined ? ` · ${h.path}` : ''}${h.isHeadOnly ? '' : `\n${h.content}`}${h.quote !== undefined ? `\n${h.quote}` : ''}`)
+  const blocks = result.hits.map(h => `[${h.id}] ${h.type}｜${h.summary}${h.sourceNote}${h.stalenessNote}${h.matchNote}${h.priorState !== undefined ? ` · ${h.priorState}` : ''}${h.recentChange !== undefined ? ` · ${h.recentChange}` : ''}${h.versionCount !== undefined ? versionCountNote(h.versionCount) : ''}${h.topic !== undefined ? ` · 主题：${TOPIC_SCOPE_LABEL[h.topic.scope]}「${h.topic.name}」，同主题还有 ${h.topic.others} 条` : ''}${h.isExcerpt ? ` · 节选，正文共 ${h.contentChars} 字符` : ''}${h.path !== undefined ? ` · ${h.path}` : ''}${h.isHeadOnly ? '' : `\n${h.content}`}${h.quote !== undefined ? `\n${h.quote}` : ''}`)
   const excerptNote = result.hits.some(h => h.isExcerpt) ? EXCERPT_NOTE : undefined
   const matched = result.matchedTopics?.length ? `匹配的主题：${result.matchedTopics.map(r => `${TOPIC_SCOPE_LABEL[r.scope]}「${r.name}」（${r.count} 条）`).join('、')}。` : undefined
   const head = [matched, result.note, result.moreNote, result.budgetNote, excerptNote, result.quoteNote, result.topicNote].filter(Boolean).join('\n')
@@ -402,10 +410,11 @@ function topicRefLine(r: TopicRef): string {
   return `${TOPIC_SCOPE_LABEL[r.scope]}「${r.name}」（${r.count} 条）${r.about !== '' ? `：${r.about}` : ''}`
 }
 
-/** 历史列表的一行；原因为空串时不写原因段。 */
+/** 历史列表的一行；原因为空串时不写原因段。「未核实」跟着版本标识走，只留版本标识的行也带。 */
 function historyLine(v: HistoryListing['versions'][number]): string {
-  if (v.isIdOnly) return `版本 ${v.versionId}`
-  return `版本 ${v.versionId} · 结束 ${v.endedAt}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}`
+  const unverified = v.isUnverified ? ` · ${UNVERIFIED_VERSION_NOTE}` : ''
+  if (v.isIdOnly) return `版本 ${v.versionId}${unverified}`
+  return `版本 ${v.versionId} · 结束 ${v.endedAt}${unverified}${v.reason !== '' ? ` · 原因：${v.reason}` : ''}${v.mergedFrom !== undefined ? ` · 并入自 ${v.mergedFrom}` : ''}`
 }
 
 /** 类型缺失说明：条数降序，同数按类型名；类型名来自读盘，旧场景的类型也会出现，类型表给得出标签才附。只有条数，不带任何记录字段。 */
@@ -456,7 +465,7 @@ async function executeMemorySearch(
     : a.scope === 'workspace' && workspacePath
       ? { kind: 'workspace', workspacePath }
       : { kind: 'visible', workspacePath }
-  const found = await findTopicCandidates({ query: a.query ?? '', types: a.types, scope: scopeFilter, topic: a.topic }, deps)
+  const found = await findTopicCandidates({ query: a.query ?? '', types: a.types, scope: scopeFilter, topic: a.topic, includesPriorState: true }, deps)
   const now = found.at
   const { topics } = found
   // 主题信息按组算一次；关键词预筛与整范围读取可能选中同 id 的不同副本。
@@ -509,9 +518,9 @@ async function executeMemorySearch(
   const isDirect = found.isDirectHit
   const { tokens, legacyTerms, groups } = found.diagnostics
   const typesNote = found.diagnostics.missingTypeCounts === undefined ? undefined : missingTypesNote(a.types!, found.diagnostics.missingTypeCounts, deps.registry)
-  // 全命中档（置顶的 id 直达不滤）。没有可打分 token 时 match 不起作用：留空时全在全命中档，
+  // 全命中档（置顶的 id 直达不滤），旧状态命中也是全部词项命中，一并留下。没有可打分 token 时 match 不起作用：留空时全在全命中档，
   // 只有噪声词项时记忆靠旧词项进子串档，没有东西可以「全部命中」，照滤会平白搜空
-  const allOnly = tokens.length > 0 ? ranked.filter((e, i) => e.tier === 'all' || (isDirect && i === 0)) : ranked
+  const allOnly = tokens.length > 0 ? ranked.filter((e, i) => e.tier === 'all' || e.tier === 'prior-state' || (isDirect && i === 0)) : ranked
   const matchAll = a.match === 'all' && tokens.length > 0
   // 过滤放在排序之后：逐词命中条数仍按全部候选（ranked）算
   const listed = matchAll ? allOnly : ranked
@@ -525,8 +534,10 @@ async function executeMemorySearch(
   // 说明码只看返回列表：没有全命中时，排第一的部分命中记录覆盖过半 → or-fallback，不到一半 → low-coverage；
   // 连部分命中也没有、只剩第三档 → substring-fallback（三者互斥、substring 优先）。判弱的两种、以及首条缺关键词的 or-fallback
   // 附逐词命中条数（范围内全部候选）；缺的是哪些词由逐条命中说明给出。
-  // 查询恰是某条记忆的 id：它已置顶，就是要找的那条，不出说明码
-  const hasTier = (tier: SearchTier) => firstPage.some(e => e.tier === tier)
+  // 查询恰是某条记忆的 id：它已置顶，就是要找的那条，不出说明码。
+  // 旧状态命中不参与这三码的判定；返回列表里只有旧状态命中时出 prior-state-only，同样附逐词命中条数
+  const current = firstPage.filter(e => e.tier !== 'prior-state')
+  const hasTier = (tier: SearchTier) => current.some(e => e.tier === tier)
   // match: all 搜空 → all-no-hit（返回列表为空，与上面三码互斥）；all 有结果时列表只剩全命中档，三码自然不出。
   // 范围内没有任何命中时换 any 也是空，不出此码，和 any 一样是不带码的空结果
   const allNoHit = matchAll && listed.length === 0 && ranked.length > 0
@@ -540,9 +551,10 @@ async function executeMemorySearch(
       termLine = termHitNote(found.diagnostics.termHits)
       return [text, termLine].filter(x => x !== undefined).join('\n')
     }
-    const first = firstPage.find(e => e.tier === 'partial')
+    const first = current.find(e => e.tier === 'partial')
     const verdict = first === undefined ? undefined : judgeTopHit(groups, tokens, first.tokenHits)
     if (allNoHit) note = { noteCode: 'all-no-hit', note: [withCounts(ALL_NO_HIT_NOTE), ANY_MATCH_HINT].join('\n') }
+    else if (current.length === 0) note = { noteCode: 'prior-state-only', note: withCounts(PRIOR_STATE_ONLY_NOTE) }
     else if (verdict === undefined) note = { noteCode: 'substring-fallback', note: withCounts(SUBSTRING_FALLBACK_NOTE) }
     else if (verdict.weak) note = { noteCode: 'low-coverage', note: withCounts(LOW_COVERAGE_NOTE) }
     else if (verdict.missingKeywords.length > 0) note = { noteCode: 'or-fallback', note: withCounts(OR_FALLBACK_NOTE) }
@@ -561,7 +573,7 @@ async function executeMemorySearch(
     page,
     ...(termLine !== undefined ? { termLine } : {}),
     // 与注入同口径：只遮明确密钥（疑似级写入时用户已确认）；文件路径同注入，name 被遮的不给，其余遮一遍
-    hits: top.map(({ record: h, tier: rankedTier, tokenHits, filePath }, i): SearchHit => {
+    hits: top.map(({ record: h, tier: rankedTier, tokenHits, filePath, priorState }, i): SearchHit => {
       const masked = maskSecretSurface(h)
       const path = exposedPath(h, filePath)
       // id 直达置顶的那条就是模型按 id 要的：不标命中情况（同它不出说明码），正文给全文、不受注入去重和输出上限影响
@@ -594,6 +606,8 @@ async function executeMemorySearch(
       const content = form === 'note' ? note : form === 'excerpt' ? excerpt : masked.content
       const isExcerpt = form === 'excerpt'
       const topic = infoOf(h)
+      const changeNotes = searchChangeNotes(h, priorState)
+      const recentChange = form === 'note' ? undefined : changeNotes.recent
       return {
         ...(hasTopics ? { basis: MATCH_BASIS.keyword } : {}),
         ...(topic !== undefined ? { topic: { scope: topic.ref.scope, name: topic.ref.name, others: topic.ref.count - Number(topic.usableIds.has(h.id)) } } : {}),
@@ -601,10 +615,12 @@ async function executeMemorySearch(
         content,
         sourceNote: sourceNote(h),
         stalenessNote: stalenessNote(h, deps.registry.get(h.type).decayDays, now),
-        matchNote: matchNoteOf(tier, terms),
+        matchNote: tier === 'prior-state' ? '' : matchNoteOf(tier, terms),
+        ...(changeNotes.prior !== undefined ? { priorState: changeNotes.prior } : {}),
         ...(tier === 'partial' ? { matchedTerms: terms } : {}),
         ...(path !== undefined ? { path } : {}),
         ...(isExcerpt ? { isExcerpt, contentChars: masked.content.length } : {}),
+        ...(recentChange !== undefined ? { recentChange } : {}),
         draft: { form, full: masked.content, excerpt, note, isPinned, record: h, label: memoryLabelOf(h) },
       }
     }),

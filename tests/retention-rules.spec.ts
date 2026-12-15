@@ -1,19 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import {
-  DAY_MS, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionMsReader, versionsToThin,
+  DAY_MS, HISTORY_RETENTION_DEFAULTS, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionMsReader, versionsToThin,
   type HistoryRetention, type ThinCandidate,
 } from '../src/retention.ts'
 import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
 
-// 保留天数、历史保留规则的校验和疏化规则：纯函数，固定时钟（时刻都按「第几天」写，不碰真实时间）。
+// 保留天数、历史保留规则的校验和清理规则：纯函数，固定时钟（时刻都按「第几天」写，不碰真实时间）。
 
 const HOUR = 3_600_000
 const at = (day: number, hour = 0) => day * DAY_MS + hour * HOUR
-const v = (versionId: string, endedAt: number, isPremise = false): ThinCandidate => ({ versionId, endedAt, isPremise })
-const thinned = (keepAllDays = 14, thinEveryDays = 7): HistoryRetention => ({ mode: 'thinned', keepAllDays, thinEveryDays })
-const raw = (partial: Partial<Record<'retention' | 'keepAllDays' | 'thinEveryDays' | 'keepRecent', unknown>> = {}) =>
-  ({ retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20, ...partial })
+const v = (versionId: string, endedAt: number, isPremise = false, writtenAt?: number): ThinCandidate => ({ versionId, endedAt, writtenAt, isPremise })
+const cleanup = (keepAllDays = 14): HistoryRetention => ({ mode: 'cleanup', keepAllDays })
+const KEEP_ALL: HistoryRetention = { mode: 'keep-all' }
 
 describe('保留天数（retention.days）', () => {
   it('有限的数且不小于 1：按它折算成毫秒，小数天照算，不带说明', () => {
@@ -52,147 +51,101 @@ describe('保留天数（retention.days）', () => {
 })
 
 describe('历史保留配置（history.*）', () => {
-  it('缺省值是疏化：全留期 14 天、每 7 天留一版', () => {
-    expect(resolveHistoryRetention(raw())).toEqual({ ok: true, retention: { mode: 'thinned', keepAllDays: 14, thinEveryDays: 7 } })
+  it('缺省全部保留：清理开关默认关，保留期默认 14 天', () => {
+    expect(HISTORY_RETENTION_DEFAULTS).toEqual({ cleanupOldVersions: false, keepAllDays: 14 })
+    expect(resolveHistoryRetention(HISTORY_RETENTION_DEFAULTS)).toEqual({ ok: true, retention: { mode: 'keep-all' } })
   })
 
-  it('三种模式各自只带用得到的数', () => {
-    expect(resolveHistoryRetention(raw({ retention: 'all' }))).toEqual({ ok: true, retention: { mode: 'all' } })
-    expect(resolveHistoryRetention(raw({ retention: 'recent', keepRecent: 5 }))).toEqual({ ok: true, retention: { mode: 'recent', keepRecent: 5 } })
-    expect(resolveHistoryRetention(raw({ keepAllDays: 2.5, thinEveryDays: 0.5 }))).toEqual({ ok: true, retention: { mode: 'thinned', keepAllDays: 2.5, thinEveryDays: 0.5 } })
+  it('开关关着：天数写坏了也照样全部保留，不报问题', () => {
+    expect(resolveHistoryRetention({ cleanupOldVersions: false, keepAllDays: -1 })).toEqual({ ok: true, retention: { mode: 'keep-all' } })
   })
 
-  it('不认识的模式（含不是字符串）：不能用，不退回缺省', () => {
-    for (const mode of ['weekly', 'Thinned', '', 3, undefined]) {
-      const resolved = resolveHistoryRetention(raw({ retention: mode }))
-      expect(resolved).toEqual({ ok: false, problem: expect.stringContaining('history.retention') })
+  it('开关打开：按配置的天数清理，小数天照用', () => {
+    expect(resolveHistoryRetention({ cleanupOldVersions: true, keepAllDays: 3 })).toEqual({ ok: true, retention: { mode: 'cleanup', keepAllDays: 3 } })
+    expect(resolveHistoryRetention({ cleanupOldVersions: true, keepAllDays: 2.5 })).toEqual({ ok: true, retention: { mode: 'cleanup', keepAllDays: 2.5 } })
+  })
+
+  it('开关打开、天数不是有限正数：不能用，不退回缺省', () => {
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '7', null, undefined]) {
+      expect(resolveHistoryRetention({ cleanupOldVersions: true, keepAllDays: bad })).toEqual({ ok: false, problem: expect.stringContaining('history.keepAllDays') })
     }
-  })
-
-  it('疏化模式的全留期或间隔不是有限正数：不能用', () => {
-    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '7', null]) {
-      expect(resolveHistoryRetention(raw({ keepAllDays: bad }))).toEqual({ ok: false, problem: expect.stringContaining('history.keepAllDays') })
-      expect(resolveHistoryRetention(raw({ thinEveryDays: bad }))).toEqual({ ok: false, problem: expect.stringContaining('history.thinEveryDays') })
-    }
-  })
-
-  it('只留最近模式的版数不是不小于 1 的整数：不能用', () => {
-    for (const bad of [0, -2, 2.5, Number.NaN, '20', null]) {
-      expect(resolveHistoryRetention(raw({ retention: 'recent', keepRecent: bad }))).toEqual({ ok: false, problem: expect.stringContaining('history.keepRecent') })
-    }
-  })
-
-  it('只校验所选模式用得到的项：别的项写坏了不影响', () => {
-    expect(resolveHistoryRetention(raw({ retention: 'recent', keepRecent: 3, keepAllDays: -1, thinEveryDays: 'x' })))
-      .toEqual({ ok: true, retention: { mode: 'recent', keepRecent: 3 } })
-    expect(resolveHistoryRetention(raw({ keepRecent: 0 }))).toEqual({ ok: true, retention: { mode: 'thinned', keepAllDays: 14, thinEveryDays: 7 } })
-    expect(resolveHistoryRetention(raw({ retention: 'all', keepAllDays: 0, thinEveryDays: 0, keepRecent: 0 }))).toEqual({ ok: true, retention: { mode: 'all' } })
   })
 })
 
-describe('疏化规则', () => {
-  // 间隔 7 天：第 49–55 天是一个间隔，56–62 天是下一个，84–90 天又一个；now 在第 100 天，全留期 14 天的边界是第 86 天
+describe('清理规则', () => {
   const NOW = at(100)
-  const chain = () => [
-    v('a1', at(50, 1)), v('a2', at(50, 12)), v('a3', at(51)), v('a4', at(55)),
-    v('b1', at(57)), v('b2', at(60)),
-    v('c1', at(85)), v('c2', at(87)), v('c3', at(99)),
-  ]
 
   it('全部保留：一版都不删', () => {
-    expect(versionsToThin(chain(), { mode: 'all' }, NOW)).toEqual([])
+    expect(versionsToThin([v('a', at(1)), v('b', at(50))], KEEP_ALL, NOW)).toEqual([])
   })
 
-  it('疏化：第一版、全留期内的、每个间隔里最新的留下，其余按先后列出', () => {
-    // a1 第一版；a4 是第 49–55 天里最新的；b2 是 56–62 天里最新的；c2、c3 在全留期内；
-    // c1 所在的 84–90 天里最新的是 c2，c1 删掉
-    expect(versionsToThin(chain(), thinned(), NOW)).toEqual(['a2', 'a3', 'b1', 'c1'])
+  it('打开清理：超过保留期的删，期内的留，不再特殊保留第一版或每段时间的代表，按先后列出', () => {
+    // 30 天前起每 8 天一版：第 70、78、86、94 天；保留期 14 天，边界在第 86 天
+    const candidates = [v('d70', at(70)), v('d78', at(78)), v('d86', at(86, 1)), v('d94', at(94))]
+    expect(versionsToThin(candidates, cleanup(), NOW)).toEqual(['d70', 'd78'])
   })
 
-  it('疏化：被引用为前提的版本不删', () => {
-    const candidates = chain().map(c => (c.versionId === 'b1' || c.versionId === 'a2' ? { ...c, isPremise: true } : c))
-    expect(versionsToThin(candidates, thinned(), NOW)).toEqual(['a3', 'c1'])
+  it('保留期按配置的天数算：3 天时第 97 天以前的都删', () => {
+    const candidates = [v('d70', at(70)), v('d96', at(96)), v('d97', at(97, 1)), v('d99', at(99))]
+    expect(versionsToThin(candidates, cleanup(3), NOW)).toEqual(['d70', 'd96'])
   })
 
-  it('疏化：全留期边界上（恰好 now − 全留期）的那版留下', () => {
-    const candidates = [v('first', at(10)), v('edge', NOW - 14 * DAY_MS), v('after', NOW - 14 * DAY_MS + 1)]
-    expect(versionsToThin(candidates, thinned(), NOW)).toEqual([])
+  it('被引用为前提的版本不删', () => {
+    expect(versionsToThin([v('old', at(10), true), v('older', at(5))], cleanup(), NOW)).toEqual(['older'])
   })
 
-  it('疏化：间隔按固定原点分，不随 now 滑动——now 往后挪几天，已留下的代表不变', () => {
-    expect(versionsToThin(chain(), thinned(), at(101))).toEqual(['a2', 'a3', 'b1', 'c1'])
-    expect(versionsToThin(chain(), thinned(), at(103))).toEqual(['a2', 'a3', 'b1', 'c1'])
+  it('保留期边界上（恰好 now − 保留期）的那版留下', () => {
+    expect(versionsToThin([v('edge', NOW - 14 * DAY_MS), v('before', NOW - 14 * DAY_MS - 1)], cleanup(), NOW)).toEqual(['before'])
   })
 
-  it('疏化：同一刻结束的几版，版本 id 小的算更早——第一版取它，间隔里最新的取 id 大的', () => {
-    const candidates = [v('x-01', at(50)), v('x-02', at(50)), v('x-03', at(50)), v('y', at(99))]
-    expect(versionsToThin(candidates, thinned(), NOW)).toEqual(['x-02'])
+  it('年龄从结束时间和写下时间里较晚的那个算：今天写下、结束时间在 30 天前的补回版本不删', () => {
+    const backfilled = v('backfilled', at(70), false, at(100))
+    const oldWrite = v('old-write', at(70), false, at(75))
+    expect(versionsToThin([backfilled, oldWrite], cleanup(), NOW)).toEqual(['old-write'])
   })
 
-  it('疏化：候选没排序也一样，结果按先后排', () => {
-    const shuffled = [...chain()].reverse()
-    expect(versionsToThin(shuffled, thinned(), NOW)).toEqual(['a2', 'a3', 'b1', 'c1'])
+  it('写下时间早于结束时间时按结束时间算', () => {
+    expect(versionsToThin([v('x', at(95), false, at(10))], cleanup(), NOW)).toEqual([])
   })
 
-  it('只留最近：留最新的几版，被引用为前提的另外留、不占名额，第一版不特殊', () => {
-    const candidates = [v('r1', at(10)), v('r2', at(20)), v('r3', at(30), true), v('r4', at(40)), v('r5', at(50))]
-    expect(versionsToThin(candidates, { mode: 'recent', keepRecent: 2 }, NOW)).toEqual(['r1', 'r2'])
-  })
-
-  it('只留最近：版数不超过名额时一版不删', () => {
-    expect(versionsToThin([v('r1', at(10)), v('r2', at(20))], { mode: 'recent', keepRecent: 2 }, NOW)).toEqual([])
+  it('同一刻结束的几版按版本 id 排；候选没排序也一样', () => {
+    const candidates = [v('x-03', at(50)), v('y', at(99)), v('x-01', at(50)), v('x-02', at(50))]
+    expect(versionsToThin(candidates, cleanup(), NOW)).toEqual(['x-01', 'x-02', 'x-03'])
   })
 
   it('没有候选：返回空', () => {
-    expect(versionsToThin([], thinned(), NOW)).toEqual([])
-    expect(versionsToThin([], { mode: 'recent', keepRecent: 1 }, NOW)).toEqual([])
+    expect(versionsToThin([], cleanup(), NOW)).toEqual([])
   })
 })
 
-describe('疏化规则的不变量（随机版本链）', () => {
+describe('清理规则的不变量（随机版本链）', () => {
   // 种子：缺省固定（helpers/interleave.ts），PM_INTERLEAVE_SEED 覆盖；轮数缺省 60，PM_INTERLEAVE_RUNS 覆盖
   const RUNS = interleaveRuns(60)
   const chainArb = fc.uniqueArray(
-    fc.record({ day: fc.integer({ min: 0, max: 120 }), hour: fc.integer({ min: 0, max: 23 }), isPremise: fc.boolean() }),
+    fc.record({ day: fc.integer({ min: 0, max: 120 }), hour: fc.integer({ min: 0, max: 23 }), isPremise: fc.boolean(), writtenDay: fc.option(fc.integer({ min: 0, max: 160 }), { nil: undefined }) }),
     { minLength: 0, maxLength: 24, selector: c => `${c.day}-${c.hour}` },
-  ).map(items => items.map((c, i) => v(`v${String(i).padStart(2, '0')}`, at(c.day, c.hour), c.isPremise)))
-  const ruleArb = fc.oneof(
-    fc.record({ mode: fc.constant('thinned' as const), keepAllDays: fc.integer({ min: 1, max: 30 }), thinEveryDays: fc.integer({ min: 1, max: 14 }) }),
-    fc.record({ mode: fc.constant('recent' as const), keepRecent: fc.integer({ min: 1, max: 10 }) }),
-  )
+  ).map(items => items.map((c, i) => v(`v${String(i).padStart(2, '0')}`, at(c.day, c.hour), c.isPremise, c.writtenDay === undefined ? undefined : at(c.writtenDay))))
+  const daysArb = fc.integer({ min: 1, max: 30 })
+  const ruleArb = daysArb.map(cleanup)
   const earlier = (a: ThinCandidate, b: ThinCandidate) => a.endedAt - b.endedAt || (a.versionId < b.versionId ? -1 : 1)
 
-  it('删的都在候选里、按先后排；被引用为前提的一版不删；疏化模式下第一版、全留期内的不删，每个间隔恰好留下它最新的那版', () => {
-    fc.assert(fc.property(chainArb, ruleArb, fc.integer({ min: 60, max: 160 }), (candidates, rule, nowDay) => {
+  it('删的都在候选里、按先后排；恰好删掉不是前提、结束时间和写下时间都早于保留期的那些', () => {
+    fc.assert(fc.property(chainArb, daysArb, fc.integer({ min: 60, max: 160 }), (candidates, days, nowDay) => {
       const now = at(nowDay)
-      const removed = versionsToThin(candidates, rule, now)
+      const removed = versionsToThin(candidates, cleanup(days), now)
       const removedSet = new Set(removed)
       expect(removedSet.size).toBe(removed.length)
       const sorted = [...candidates].sort(earlier).map(c => c.versionId)
       expect(removed).toEqual(sorted.filter(id => removedSet.has(id)))
-      for (const c of candidates) if (c.isPremise) expect(removedSet.has(c.versionId)).toBe(false)
-      if (rule.mode === 'thinned') {
-        if (sorted.length > 0) expect(removedSet.has(sorted[0]!)).toBe(false)
-        for (const c of candidates) if (c.endedAt >= now - rule.keepAllDays * DAY_MS) expect(removedSet.has(c.versionId)).toBe(false)
-        const buckets = new Map<number, ThinCandidate[]>()
-        for (const c of candidates) {
-          const key = Math.floor(c.endedAt / (rule.thinEveryDays * DAY_MS))
-          buckets.set(key, [...(buckets.get(key) ?? []), c])
-        }
-        for (const members of buckets.values()) {
-          const newest = [...members].sort(earlier).at(-1)!
-          expect(removedSet.has(newest.versionId)).toBe(false)
-        }
-      } else {
-        const kept = candidates.filter(c => !removedSet.has(c.versionId))
-        const newest = [...candidates].sort(earlier).slice(-rule.keepRecent)
-        for (const c of newest) expect(removedSet.has(c.versionId)).toBe(false)
-        expect(kept.length).toBe(newest.length + candidates.filter(c => c.isPremise && !newest.includes(c)).length)
+      const keepFrom = now - days * DAY_MS
+      for (const c of candidates) {
+        const isExpired = !c.isPremise && c.endedAt < keepFrom && (c.writtenAt === undefined || c.writtenAt < keepFrom)
+        expect(removedSet.has(c.versionId), c.versionId).toBe(isExpired)
       }
     }), { seed: interleaveSeed(), numRuns: RUNS })
   })
 
-  it('先在 t1 疏化、再在 t2 ≥ t1 疏化剩下的，等于直接在 t2 疏化一次；同一时刻再算一次什么都不删', () => {
+  it('先在 t1 清理、再在 t2 ≥ t1 清理剩下的，等于直接在 t2 清理一次；同一时刻再算一次什么都不删', () => {
     fc.assert(fc.property(chainArb, ruleArb, fc.integer({ min: 60, max: 120 }), fc.integer({ min: 0, max: 40 }), (candidates, rule, day1, gap) => {
       const [t1, t2] = [at(day1), at(day1 + gap)]
       const afterFirst = new Set(versionsToThin(candidates, rule, t1))

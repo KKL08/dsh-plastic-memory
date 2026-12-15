@@ -20,6 +20,7 @@ import { FAKE_SECRET } from './helpers/secrets.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
+import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
 
 const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
 const session = { id: 's1', lastSeq: 42 }
@@ -163,6 +164,9 @@ describe('runSavePipeline', () => {
     expect(first.record.scope).toBe('workspace')
     expect(first.record.globalCandidate).toBe(true)
     expect(first.warnings?.map(w => w.code)).toContain('update-global-candidate')
+    // 提示写明提升用哪个工具；它默认不在工具列表里，写明先调入口
+    expect(first.warnings?.find(w => w.code === 'update-global-candidate')?.text)
+      .toMatch(/；用户确认后可用 memory_promote 提升（工具列表里没有它时先调 memory_load_tools）$/)
     const second = await runSavePipeline(
       candidate({ action: 'update', change: 'correct', id: created.record.id, scope: 'global' }), deps(store))
     if (second.kind !== 'updated') throw new Error(second.kind)
@@ -284,6 +288,8 @@ describe('runSavePipeline', () => {
     expect((await store.get('mem_global'))!.status).toBe('active')
     expect(saved.warnings?.map(w => w.code)).toContain('cross-bucket-supersede')
     expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).not.toContain('桶')   // 稳定码不变、文字不说「桶」
+    // global 记忆的矛盾：memory_scan 只登记发现，裁决在 memory_confirm
+    expect(saved.warnings?.find(w => w.code === 'cross-bucket-supersede')?.text).toContain('global 记忆的矛盾由 memory_scan 登记、memory_confirm 裁决')
   })
 
   it('同 workspace 目标仍正常置 superseded（回归）', async () => {
@@ -631,6 +637,27 @@ describe('runSavePipeline：有效期', () => {
     expect(kept.record.validTo).toBe(local(2026, 11, 5, 18, 0))
   })
 
+  it('update 传 validTo 空字符串：清掉有效期，过了原来的截止时间仍能检索到；validFrom 保留', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30', validTo: '2026-11-05 18:00' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const cleared = await runSavePipeline(candidate({ action: 'update', change: 'state-change', id: created.record.id, content: '测试里不要 mock 数据库，这条约定已结束', validTo: '' }), deps(store))
+    if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
+    expect('validTo' in cleared.record).toBe(false)
+    expect(cleared.record.validFrom).toBe(local(2026, 11, 1, 9, 30))
+    const stored = (await store.get(created.record.id))!
+    expect(stored.validTo).toBeUndefined()
+    const afterDeadline = local(2026, 11, 6, 9, 0)
+    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => afterDeadline })
+    expect(found.candidates.map(c => c.record.id)).toContain(created.record.id)
+  })
+
+  it('create 传 validTo 空字符串：照旧报格式错、不落盘', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    expect(await save({ validTo: '' }, store)).toMatchObject({ kind: 'rejected', code: 'validity-format' })
+    expect(await store.query({})).toEqual([])
+  })
+
   it('update 只传 validTo：target 有 validFrom 就保留，没有才记写入时刻', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const withFrom = await save({ validFrom: '2026-11-01 09:30' }, store)
@@ -748,6 +775,8 @@ describe('runSavePipeline：模型改写的兜底', () => {
     const r = await runSavePipeline(candidate({ scope: 'workspace', name: '新事实', content: '完全不同的新说法', force: true, supersedes: ['mem_global', 'mem_ghost', already.id] }), e.deps)
     if (r.kind !== 'saved') throw new Error(r.kind)
     expect(r.warnings?.map(w => w.code)).toEqual(['cross-bucket-supersede'])
+    // 警告指向 memory_scan、memory_promote，它们默认不在工具列表里：写明先调入口
+    expect(r.warnings?.[0]?.text).toContain('memory_load_tools')
     expect(await e.snapshots.list()).toEqual([])
     expect(await e.decisions.listSettled()).toEqual([])
   })
@@ -893,6 +922,18 @@ describe('runSavePipeline：子 agent 写入约束', () => {
     expect(r.record.delegation).toEqual({ sessionId: CHILD.id, depth: 1, parentSessionId: 'sess-main', rootSessionId: 'sess-main' })
     expect(r.record.source).toEqual({ sessionId: CHILD.id, eventRange: [4, 9], sourceMode: 'agent-inferred' })
     expect((await store.get('mem_self'))!.delegation).toEqual(r.record.delegation)
+  })
+
+  it('update 不带 change：同主会话一样拒绝、记录不动，再来一次仍拒绝；带上 change 之后成功', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    await store.put(owned('mem_self', 'self'))
+    const before = await store.get('mem_self')
+    const args = childCandidate({ action: 'update', id: 'mem_self', sourceMode: 'agent-inferred', content: '改过的观察' })
+    for (let i = 0; i < 2; i++) {
+      expect(await runSavePipeline(args, childDeps(store))).toMatchObject({ kind: 'rejected', code: 'change-kind-missing' })
+      expect(await store.get('mem_self')).toEqual(before)
+    }
+    expect(await runSavePipeline({ ...args, change: 'refine' }, childDeps(store))).toMatchObject({ kind: 'updated', record: { content: '改过的观察' } })
   })
 
   it('update 主会话的、别的子会话的、已升档的回 subagent-restricted，原因说明是哪种，记录不动', async () => {

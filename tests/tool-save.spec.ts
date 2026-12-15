@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import { executeSave, renderSaveResult, type SaveToolDeps } from '../src/tools/save.ts'
-import { globalConfirmCode } from '../src/pipeline.ts'
+import { globalConfirmCode, globalUpdateGuide } from '../src/pipeline.ts'
 import { confirmCodeOf } from './helpers/global-confirm.ts'
 import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
@@ -406,31 +406,35 @@ describe('renderSaveDescription（memory_save 工具描述来源）', () => {
     expect(registry.renderSaveDescription()).not.toContain('手改')
   })
 
-  it('保存说明交代更新全局记忆的边界：只并入对所有项目都成立的，只对当前项目成立的新建项目记忆', () => {
-    expect(registry.renderSaveDescription()).toContain('更新全局记忆时，只并入对所有项目都成立的内容；只对当前项目成立的（用户说「这个仓库」「这个项目」），新建一条 workspace 记忆，全局那条保持原样。')
+  it('更新全局记忆的边界由未确认时的引导讲：只对本项目成立的另存项目记忆，全局那条保持原样', () => {
+    const guide = globalUpdateGuide(record({ id: 'mem_g', scope: 'global', name: '提交规范' }), 'abc', undefined)
+    expect(guide).toMatch(/只适用于本项目的内容[^；]*action=create、scope=workspace[^；]*全局这条保持原样/)
+    expect(guide).toMatch(/确认仍适用于所有项目[^。]*confirmGlobal/)
   })
 
-  it('交代记录是过程动作：保存交给界面展示，用户明确要求记住时应一句', () => {
+  it('交代记录是过程动作：存下的记忆交给界面展示，不必专门回应，不提 id 和类型', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toContain('回复专心回应用户说的内容；保存这件事和记忆 id、类型这些内部信息交给界面展示。')
-    expect(description).toContain('用户明确要你记住某件事时，按最贴合的类型马上记下内容本身，并简短应一句')
+    expect(description).toMatch(/界面会展示[^。]*不必专门回应[^。]*不用提 id 和类型/)
   })
 
-  it('update 与 supersedes 分工：更新带改动性质、旧内容由状态变化留成历史版本；新记忆取代旧记忆才新建并填 supersedes', () => {
+  it('update 与 supersedes 分工：改内容带 id 和改动性质、状态变化时旧正文存成历史版本；supersedes 接替的旧记忆搜不到', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toContain('更新已有记忆传 action=update 和目标 id，在原来那条上改。')
-    expect(description).toMatch(/只补挂关联、前提或只改主题时[^。]*不用填 change。改内容或补证时[^。]*再依次判断定 change/)
-    expect(description).toContain('change=state-change，旧内容留成历史版本，changeReason 写变化的原因')
-    expect(description).toContain('同一件事有了新状态，用 state-change 更新原来那条；另一件事整个接替了旧的那件，新建一条并在 supersedes 填旧记忆的 id。')
+    expect(description).toMatch(/改内容：action=update，带 id 和 change/)
+    expect(description).toMatch(/只挂关联、前提或换主题[^\n]*不带 change/)
+    expect(description).toMatch(/用 state-change，正文写成现在的样子，旧正文存成历史版本/)
+    expect(description).toMatch(/supersedes 接替的旧记忆会失效、搜不到/)
   })
 
-  it('用户要求记住时记内容本身，不记「用户让我记」这个动作', () => {
-    expect(registry.renderSaveDescription()).toContain('按最贴合的类型马上记下内容本身')
+  it('用户要求记住时按最贴合的类型记下内容，写入经过不进正文', () => {
+    const description = registry.renderSaveDescription()
+    expect(description).toContain('按最贴合的类型记下')
+    expect(description).toMatch(/记下的时间、写入经过插件会记，正文不写/)
   })
 
   it('相对时间换成具体日期；确定不了的保留原来的精度，不编日期', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toContain('落库时换成具体日期')
-    expect(description).toContain('确定不了具体日期的保留原来的精度')
+    expect(description).toContain('相对时间换成具体日期')
+    expect(description).toContain('确定不了的保留原精度')
+    expect(description).toContain('不编日期')
   })
 })

@@ -120,6 +120,21 @@ describe('SnapshotStore.diff / restore', () => {
     expect(await store.get('mem_a')).toMatchObject(change)
   })
 
+  it('快照之后只手改了变化记录里的原因：默认恢复跳过这条，不把改动盖掉', async () => {
+    const s = makeStore()
+    const trail = [{ at: 50, kind: 'state-change', previous: '旧', reason: '迁了' }]
+    const original = record({ id: 'mem_a', content: '原文', updatedAt: 50, stateSince: 50, changeTrail: trail })
+    const snap = await s.capture({ operation: 'pre-update', description: 'd', records: [original] }, 100)
+    const edited = { ...original, changeTrail: [{ ...trail[0]!, reason: '用户手改的原因' }] }
+    const store = await memoryStore(edited)
+
+    expect(isConflicting(edited, original)).toBe(true)
+    expect(editFingerprint(edited)).not.toBe(editFingerprint(original))
+    const r = await s.restore(snap, undefined, store, restoring)
+    expect(r.skipped).toEqual(['mem_a'])
+    expect((await store.get('mem_a'))!.changeTrail).toEqual(edited.changeTrail)
+  })
+
   it('开放取值里的对象只换了键的顺序：深比较和指纹都视为没改', () => {
     const a = record({ id: 'mem_a', locked: { a: 1, b: { c: 1, d: 2 } }, premises: [{ id: 'mem_p', digest: 'd1', later: 1 }] })
     const b = record({ id: 'mem_a', locked: { b: { d: 2, c: 1 }, a: 1 }, premises: [{ later: 1, digest: 'd1', id: 'mem_p' }] })

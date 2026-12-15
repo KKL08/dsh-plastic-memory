@@ -381,7 +381,7 @@ describe('统一排法：理由', () => {
 
   it.each([
     ['和指令文件重复', '和指令文件重复', advice('redundancy', [mem('rb')]), '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'],
-    ['表述不清', '表述不清', advice('unclear', [mem('u1')]), '理由：换一个没有上下文的新对话，agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'],
+    ['表述不清', '表述不清', advice('unclear', [mem('u1')]), '理由：换一个没有上下文的新对话，Agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'],
     ['放错层（项目→全局）', '放错层', advice('misplaced', [mem('mg')]), '理由：它看起来对所有项目都适用，现在只放在 app 里。'],
     ['放错层（全局→项目）', '放错层', advice('misplaced', [mem('mp', { scope: 'global', workspacePath: undefined })]), '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'],
   ] as const)('%s的说明缺失（旧视图、旧缓存）：用按类型写的固定句', (_label, title, item, why) => {
@@ -541,7 +541,7 @@ describe('统一排法：写了要求走整理所选', () => {
     expect(await screen.findByText('只完成了一部分')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view()) })
     expect(screen.getByText('只完成了一部分')).toBeInTheDocument()
-    expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(screen.queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
     expect(document.querySelector('.pm-pending-all-done')).toBeNull()
   })
 
@@ -555,7 +555,7 @@ describe('统一排法：写了要求走整理所选', () => {
     await click('确认应用')
     expect(await screen.findByText('已合并')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view()) })
-    expect(screen.getByText('都处理完了，agent 之后按你的决定来。')).toBeInTheDocument()
+    expect(screen.getByText('都处理完了，Agent 之后按你的决定来。')).toBeInTheDocument()
   })
 
   it('两条重复：写了要求一次进入整理所选并开始出计划，不用再写一遍', async () => {

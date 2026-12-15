@@ -28,6 +28,7 @@ import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { dreamsPlan } from '../src/tools/dreams-plan.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
+import { HISTORY_RETENTION_DEFAULTS } from '../src/retention.ts'
 import type { ScanCacheEntry } from '../src/governance/schema.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -1158,7 +1159,7 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
         checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
         drill: { store: r.store, decisions: r.decisions, host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
         resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW },
-        thin: { store: r.store, snapshots: r.snapshots, historyRetention: () => ({ retention: 'all', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 }), now: () => NOW, log: quiet },
+        thin: { store: r.store, snapshots: r.snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: quiet },
         review: reviewDeps(r),
       })
       const fileOf = async () => readFile((await r.store.locate(keeper.id, W))!.filePath, 'utf8')

@@ -171,7 +171,7 @@ export const checkupZh = {
   'checkup.result.autoFailed.next': '自动体检没做完：{cause}。下次 {time}',
   'checkup.result.modelUnavailable': '默认模型现在用不了（{cause}），自动体检先暂停。',
   'checkup.result.modelUnavailable.selected': '体检用的模型现在用不了（{cause}），自动体检先暂停。',
-  'checkup.result.llmUnavailable': '这次没能体检：拿不到体检用的模型（所选模型或默认模型现在用不了）。可以在设置里选一个可用模型，或者在对话里让 agent 体检。',
+  'checkup.result.llmUnavailable': '这次没能体检：拿不到体检用的模型（所选模型或默认模型现在用不了）。可以在设置里选一个可用模型，或者在对话里让 Agent 体检。',
   'checkup.result.selectionUnreadable': '这次没能体检：设置里保存的模型选择读不出，到设置页重新选一次就能恢复。',
   'checkup.result.failed': '体检没有完成：{detail}',
   'checkup.result.notRun': '这次没能体检：{reason}',

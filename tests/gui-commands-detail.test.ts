@@ -17,6 +17,7 @@ import { SECRET_MASK } from '../src/secrets.ts'
 import { HISTORY_DIR, workspaceDirName, GLOBAL_DIR } from '../src/storage/paths.ts'
 import { MERGED_VERSION, STATE_CHANGE_VERSION, layerOf, newVersionId } from '../src/storage/history.ts'
 import { executeConfirm } from '../src/tools/confirm.ts'
+import { recoveredVersion } from '../src/tools/dreams-drill.ts'
 import { allEntries, env, err, memoryTree, ok, OTHER_WS, root, SESSION_WS } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
@@ -84,12 +85,12 @@ describe('memory-detail：历史版本', () => {
       const timeline = ok(await e.run({ cmd: 'timeline', layer: scopeAt(WS) })).timeline!
       if (timeline.status !== 'ready') throw new Error(JSON.stringify(timeline))
       const found = timeline.topics.flatMap(topic => topic.lanes).find(l => l.id === keeper.id)!
-      return { segments: found.segments.map(seg => seg.reason ?? null), isHistoryComplete: found.isHistoryComplete }
+      return { segments: found.segments.map(seg => seg.versionId === undefined), isHistoryComplete: found.isHistoryComplete }
     }
-    expect(await lane()).toEqual({ segments: ['甲换了', null], isHistoryComplete: true })
+    expect(await lane()).toEqual({ segments: [false, true], isHistoryComplete: true })
     await writeFile(join(historyDirOf(gone.id), '19990101T000000000Z.md'), '这不是一个版本文件\n')
     expect((await detailOf(e, keeper.id, scopeAt(WS))).history).toEqual(during)
-    expect(await lane()).toEqual({ segments: ['甲换了', null], isHistoryComplete: true })
+    expect(await lane()).toEqual({ segments: [false, true], isHistoryComplete: true })
   })
 
   it('合并过别的记忆：被合并方到期清扫或在最近删除里彻底删除后，它的文件和历史都不在，保留方的历史文件和详情不变', async () => {
@@ -284,10 +285,132 @@ describe('memory-detail：历史版本', () => {
     expect(history.versions.map(v => v.reason)).toEqual(['换了'])
   })
 
-  it('还没有历史：列表为空、读全了', async () => {
+  it('还没有历史：列表为空、读全了，当前版从创建时起，没有空档', async () => {
     const e = env()
-    await e.store.create(ws({ id: 'mem_fresh' }))
-    expect((await detailOf(e, 'mem_fresh', scopeAt(WS))).history).toEqual({ versions: [], isComplete: true })
+    await e.store.create(ws({ id: 'mem_fresh', createdAt: 5, source: undefined }))
+    expect((await detailOf(e, 'mem_fresh', scopeAt(WS))).history).toEqual({ versions: [], isComplete: true, gaps: [], currentStartedAt: 5, anchors: [], sessionTitles: {} })
+  })
+
+  it('各版带种类：替换留下的 replaced，梦境补回的 recovered，并进来的 merged，自己的普通状态版本不带；当前版的开始时刻是状态起点', async () => {
+    const e = env()
+    const m = ws({ id: 'mem_kinds', content: '一。', createdAt: e.clock.now, stateSince: e.clock.now })
+    await e.store.create(m)
+    await changeState(e, m, '二。', '状态变了')
+    e.clock.now += MINUTE
+    const r = await commitChange({ target: (await e.store.get(m.id, scopeAt(WS)))!, scope: scopeAt(WS), kind: 'replace', fields: { content: '三。' }, by: 'main', reason: '说不清', at: e.clock.now }, e)
+    expect(r.kind).toBe('written')
+    const found = (await e.store.locate(m.id, scopeAt(WS)))!
+    const anchor = { sessionId: 'sess-old', eventRange: [3, 4] as [number, number], sourceMode: 'user-explicit', at: e.clock.now - 10 * MINUTE, change: 'state-change', by: 'dreams' }
+    await e.store.history.write(layerOf(found), recoveredVersion(found.record, {
+      draft: { kind: 'recovered', content: '以前用 npm', summary: '以前用 npm', factTime: '2024-03' }, anchor, versionId: newVersionId(anchor.at, []), op: 'op_r', at: e.clock.now,
+    }))
+    const old = ws({ id: 'mem_merged_in', name: '并进来的', content: '乙' })
+    await e.store.history.place(layerOf(found), m.id, { versionId: newVersionId(e.clock.now - 30 * MINUTE, []), record: old, extras: {}, startedAt: e.clock.now - 40 * MINUTE, endedAt: e.clock.now - 30 * MINUTE, kind: MERGED_VERSION, writes: [], mergedFrom: old.id, mergedFromScope: WS })
+    const { history } = await detailOf(e, m.id, scopeAt(WS))
+    expect(history.versions.map(v => [v.reason, v.kind ?? null])).toEqual([
+      ['说不清', 'replaced'], ['状态变了', null], ['', 'recovered'], ['', 'merged'],
+    ])
+    expect(history.currentStartedAt).toBe(e.clock.now)
+  })
+
+  it('空档：自己的状态版本之间、和当前版之间接不上的时段；补回、并入的版本不参与；历史读不全时不给', async () => {
+    const e = env()
+    const m = ws({ id: 'mem_gaps', content: '一', createdAt: e.clock.now, stateSince: e.clock.now })
+    await e.store.create(m)
+    const t0 = e.clock.now
+    for (const content of ['二', '三', '四']) await changeState(e, m, content, `换成${content}`)
+    const found = (await e.store.locate(m.id, scopeAt(WS)))!
+    const listing = await e.store.history.list(layerOf(found), m.id)
+    await e.store.history.remove(layerOf(found), m.id, listing.versions[1]!.versionId)
+    expect((await detailOf(e, m.id, scopeAt(WS))).history.gaps).toEqual([{ startedAt: t0 + MINUTE, endedAt: t0 + 2 * MINUTE }])
+    await writeFile(join(historyDirOf(m.id), '19990101T000000000Z.md'), '这不是一个版本文件\n')
+    expect((await detailOf(e, m.id, scopeAt(WS))).history.gaps).toEqual([])
+  })
+
+  it('出处锚：当前版和各版的都列，版本的带版本标识，梦境补的标出来，改动性质照记（含替换）；原话出处锚、并进来的版本不列；宿主给得出标题的会话带标题；会话 id 和标题都遮盖密钥', async () => {
+    const secretSession = `sess-${FAKE_SECRET.github}`
+    const e = env({ sessionTitles: { 'sess-first': '第一次讨论', 'sess-quote': '原话那次', [secretSession]: `带密钥的会话 ${FAKE_SECRET.github}` } })
+    const t0 = e.clock.now
+    const first = { sessionId: 'sess-first', eventRange: [0, 1] as [number, number], sourceMode: 'user-explicit', at: t0, change: 'create', by: 'main' }
+    const dreamt = { sessionId: 'sess-dream', eventRange: [5, 6] as [number, number], sourceMode: 'user-explicit', at: t0 + 1, change: 'corroborate', by: 'dreams' }
+    const quote = { sessionId: 'sess-quote', eventRange: [9, 9] as [number, number], sourceMode: 'user-explicit', at: t0 - 100, kind: 'quote' }
+    const m = ws({ id: 'mem_src', content: '一。', updatedAt: t0, source: { sessionId: 'sess-first', eventRange: [0, 1], sourceMode: 'user-explicit' }, sourceTrail: [first, dreamt, quote] })
+    await e.store.create(m)
+    e.clock.now += MINUTE
+    const now = { sessionId: 'sess-now', eventRange: [7, 8] as [number, number], sourceMode: 'user-explicit', at: e.clock.now, change: 'replace', by: 'main' }
+    const r = await commitChange({ target: (await e.store.get(m.id, scopeAt(WS)))!, scope: scopeAt(WS), kind: 'replace', fields: { content: '二。' }, by: 'main', reason: '换了', at: e.clock.now, anchor: now }, e)
+    expect(r.kind).toBe('written')
+    // 并进来的版本是别的记忆的出处，不算这条的
+    const other = { sessionId: 'sess-other', eventRange: [3, 4] as [number, number], sourceMode: 'user-explicit', at: t0 - 50, change: 'create', by: 'main' }
+    const old = ws({ id: 'mem_src_old', content: '旧的。', source: { sessionId: 'sess-other', eventRange: [3, 4], sourceMode: 'user-explicit' }, sourceTrail: [other] })
+    const found = (await e.store.locate(m.id, scopeAt(WS)))!
+    await e.store.history.place(layerOf(found), m.id, { versionId: newVersionId(t0 - 10, []), record: old, extras: {}, startedAt: t0 - 20, endedAt: t0 - 10, kind: MERGED_VERSION, writes: [], mergedFrom: old.id, mergedFromScope: WS })
+    // 版本文件可以手改：会话 id 里混进密钥时，给界面的会话 id 和标题表的键都要遮盖
+    const leaked = { sessionId: secretSession, eventRange: [2, 2] as [number, number], sourceMode: 'user-explicit', at: t0 - 70, change: 'create', by: 'main' }
+    const leakedVersionId = newVersionId(t0 - 5, [])
+    await e.store.history.write(layerOf(found), {
+      versionId: leakedVersionId, extras: {}, startedAt: t0 - 60, endedAt: t0 - 5, kind: STATE_CHANGE_VERSION, writes: [],
+      record: ws({ id: m.id, content: '零。', source: { sessionId: secretSession, eventRange: [2, 2], sourceMode: 'user-explicit' }, sourceTrail: [leaked] }),
+    })
+    const { history } = await detailOf(e, m.id, scopeAt(WS))
+    expect(history.versions.map(v => v.mergedFrom?.id)).toEqual([undefined, undefined, 'mem_src_old'])
+    const versionId = history.versions[0]!.versionId
+    const maskedSession = history.anchors![0]!.session
+    expect(maskedSession).toContain(SECRET_MASK)
+    expect(maskedSession).not.toContain(FAKE_SECRET.github)
+    expect(history.anchors).toEqual([
+      { at: t0 - 70, session: maskedSession, change: 'create', isDreams: false, versionId: leakedVersionId },
+      { at: t0, session: 'sess-first', change: 'create', isDreams: false, versionId },
+      { at: t0 + 1, session: 'sess-dream', change: 'corroborate', isDreams: true, versionId },
+      { at: e.clock.now, session: 'sess-now', change: 'replace', isDreams: false },
+    ])
+    expect(Object.keys(history.sessionTitles!).sort()).toEqual(['sess-first', maskedSession].sort())
+    expect(history.sessionTitles!['sess-first']).toBe('第一次讨论')
+    expect(history.sessionTitles![maskedSession]).toContain(SECRET_MASK)
+    expect(JSON.stringify(history)).not.toContain(FAKE_SECRET.github)
+  })
+
+  it('出处锚去重：同一个会话、同一段事件在几版里都有时，记在最新的那一版上（当前版算最新）', async () => {
+    const e = env()
+    const t0 = e.clock.now
+    const anchor = (sessionId: string, at: number) => ({ sessionId, eventRange: [1, 2] as [number, number], sourceMode: 'user-explicit', at, change: 'create', by: 'main' })
+    const both = anchor('sess-both', t0 - 300)
+    const shared = anchor('sess-shared', t0 - 200)
+    const m = ws({ id: 'mem_dedupe', content: '三。', source: { sessionId: 'sess-both', eventRange: [1, 2], sourceMode: 'user-explicit' }, sourceTrail: [both] })
+    await e.store.create(m)
+    const found = (await e.store.locate(m.id, scopeAt(WS)))!
+    const versionAt = async (endedAt: number, trail: typeof shared[]) => {
+      const versionId = newVersionId(endedAt, [])
+      await e.store.history.write(layerOf(found), {
+        versionId, extras: {}, startedAt: endedAt - 50, endedAt, kind: STATE_CHANGE_VERSION, writes: [],
+        record: ws({ id: m.id, content: '旧。', source: { sessionId: trail[0]!.sessionId, eventRange: [1, 2], sourceMode: 'user-explicit' }, sourceTrail: trail }),
+      })
+      return versionId
+    }
+    await versionAt(t0 - 100, [shared, both])
+    const newer = await versionAt(t0 - 20, [shared, both])
+    const { history } = await detailOf(e, m.id, scopeAt(WS))
+    expect(history.anchors).toEqual([
+      { at: t0 - 300, session: 'sess-both', change: 'create', isDreams: false },
+      { at: t0 - 200, session: 'sess-shared', change: 'create', isDreams: false, versionId: newer },
+    ])
+  })
+
+  it('从原话出处锚补回的版本：展开后列出它自己的原话出处；别的版本的原话出处照旧不列', async () => {
+    const e = env({ sessionTitles: { 'sess-quote': '说起以前那次' } })
+    const t0 = e.clock.now
+    const ownQuote = { sessionId: 'sess-own-quote', eventRange: [4, 4] as [number, number], sourceMode: 'user-explicit', at: t0 - 400, kind: 'quote' }
+    const m = ws({ id: 'mem_recover_src', content: '现在用 pnpm。', source: { sessionId: 'sess-own-quote', eventRange: [4, 4], sourceMode: 'user-explicit' }, sourceTrail: [ownQuote] })
+    await e.store.create(m)
+    const found = (await e.store.locate(m.id, scopeAt(WS)))!
+    const quote = { sessionId: 'sess-quote', eventRange: [9, 9] as [number, number], sourceMode: 'user-explicit', at: t0 - 300, kind: 'quote', by: 'dreams' }
+    const versionId = newVersionId(quote.at, [])
+    await e.store.history.write(layerOf(found), recoveredVersion(found.record, {
+      draft: { kind: 'recovered', content: '以前用 npm', summary: '以前用 npm', factTime: '2024-03' }, anchor: quote, versionId, op: 'op_r', at: t0,
+    }))
+    const { history } = await detailOf(e, m.id, scopeAt(WS))
+    expect(history.anchors).toEqual([{ at: t0 - 300, session: 'sess-quote', isDreams: true, versionId }])
+    expect(history.sessionTitles).toEqual({ 'sess-quote': '说起以前那次' })
   })
 
   it('按精确作用域认：同 id 在全局另有一份时只读项目那份；被取代、最近删除里的也能读', async () => {

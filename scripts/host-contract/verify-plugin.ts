@@ -21,6 +21,8 @@
  * 指令文件按项目现读（H14）：无 key 时装好的插件取到项目的 AGENTS.md，和宿主函数直接取到的一致（agent 工具裁决旧式条目时现算的指纹不用模型，
  * 无 key 也能比）；有 key 时再在真会话里跑一轮，
  * 模型收到的指令文件正文和宿主函数返回的逐字相同。
+ * 前五趟都在全加载配置（governance.toolLoading: eager）下跑；第六趟（HOST_CONTRACT_PHASE=on-demand）改回缺省的按需加载，
+ * 在真 agent 上查入口工具：调了之后这个 agent 取得到并调得通 memory_health，再调不报错，另一个会话里取不到。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 以及 550 带认证类型时仍归 AUTH。
@@ -65,7 +67,8 @@ interface Outcome { id: string; ok: boolean; skipped?: boolean; detail: string }
 type ModelOpts = { provider?: string; model?: string }
 type Exec = { agent: { session: unknown; options: ModelOpts }; signal: AbortSignal }
 type ToolDef = { execute(args: unknown, exec: unknown): Promise<unknown> }
-type Tools = { get(name: string): ToolDef | undefined; schemas(): Array<{ name: string }> }
+/** get 不给 scope 时是插件作用域（全局）看到的工具，给了 agent 时是这个 agent 看到的（它作用域里注册的盖过全局）。 */
+type Tools = { get(name: string, scope?: unknown): ToolDef | undefined; schemas(): Array<{ name: string }> }
 /** 宿主 SessionStore 的最小契约：只用到 create（建真 Session，会话 id 由宿主分配）。H19 用 meta 的委派 header 建子会话（宿主 childSessionMeta 写的同两项）。 */
 type Sessions = { create(id?: string, options?: { meta?: { cwd?: string; delegationDepth?: number; parentSession?: string } }): SessionLike }
 /** 宿主 Session 的最小契约：工具上下文读 header；H9b 用 append 落一条用户消息；H15 读可见历史。 */
@@ -562,6 +565,43 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       finish()
       return
     }
+    if (process.env.HOST_CONTRACT_PHASE === 'on-demand') {
+      const LOADED = ['memory_health', 'memory_promote', 'memory_scan']
+      await attempt('H1-TOOLS-REGISTERED-ON-DEMAND', async () => {
+        const names = tools.schemas().map(s => s.name).filter(n => n.startsWith('memory_')).sort()
+        const expected = ['memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
+        return { ok: JSON.stringify(names) === JSON.stringify(expected), detail: `memory_* ${names.length}: ${names.join(',')}` }
+      })
+      const ws = mkWs('on-demand')
+      type LoadOut = { kind?: string; message?: string }
+      await attempt('LOAD-TOOLS-NEXT-STEP', async () => withAgent(ws, 'load', async exec => {
+        const before = LOADED.filter(n => tools.get(n, exec.agent) !== undefined)
+        const out = await call('memory_load_tools', {}, exec) as LoadOut
+        const after = LOADED.filter(n => tools.get(n, exec.agent) !== undefined)
+        const health = await tools.get('memory_health', exec.agent)?.execute({}, exec) as { kind?: string; score?: unknown } | undefined
+        const inGlobal = LOADED.filter(n => tools.get(n) !== undefined)
+        return {
+          ok: before.length === 0 && out.kind === 'loaded' && (out.message ?? '').includes('下一步') && after.length === LOADED.length
+            && health?.kind === 'single' && typeof health.score === 'number' && inGlobal.length === 0,
+          detail: `before=${before.join(',') || '（无）'} kind=${out.kind} after=${after.join(',')} health=${health === undefined ? '（取不到）' : `${health.kind} score=${String(health.score)}`} global=${inGlobal.join(',') || '（无）'}`,
+        }
+      }))
+      await attempt('LOAD-TOOLS-TWICE', async () => withAgent(ws, 'twice', async exec => {
+        const first = await call('memory_load_tools', {}, exec) as LoadOut
+        const second = await call('memory_load_tools', {}, exec) as LoadOut
+        const after = LOADED.filter(n => tools.get(n, exec.agent) !== undefined)
+        return { ok: first.kind === 'loaded' && second.kind === 'already-loaded' && after.length === LOADED.length, detail: `first=${first.kind} second=${second.kind} after=${after.join(',')}` }
+      }))
+      await attempt('LOAD-TOOLS-OTHER-SESSION', async () => withAgent(ws, 'loaded', async loaded => {
+        await call('memory_load_tools', {}, loaded)
+        return withAgent(ws, 'other', async other => {
+          const seen = LOADED.filter(n => tools.get(n, other.agent) !== undefined)
+          return { ok: seen.length === 0 && tools.get('memory_load_tools', other.agent) !== undefined, detail: `另一个会话里看得到：${seen.join(',') || '（无）'}` }
+        })
+      }))
+      finish()
+      return
+    }
     if (process.env.HOST_CONTRACT_PHASE === 'restart') {
       // 第二趟：同一 DSH_HOME 的全新宿主进程。第一趟 H7 恢复过的记录必须从磁盘重新加载出来，
       // 可检索、active，且快照（.state/ 侧表）也过了重启——内存态在这里不存在，只能靠持久化。
@@ -655,10 +695,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     /** H14 无 key 那条里插件记下的基线指纹，带 key 那条拿它和模型收到的正文比。 */
     let h14Fingerprint: string | undefined
 
-    // H1 九工具经真实 ctx.tools 可见
+    // H1 全加载配置下九个工具经真实 ctx.tools 可见，没有入口工具（按需加载那一趟另查）
     await attempt('H1-TOOLS-REGISTERED', async () => {
       const names = tools.schemas().map(s => s.name).filter(n => n.startsWith('memory_')).sort()
-      return { ok: names.length === 9, detail: `memory_* ${names.length}: ${names.join(',')}` }
+      return { ok: names.length === 9 && !names.includes('memory_load_tools'), detail: `memory_* ${names.length}: ${names.join(',')}` }
     })
 
     await attempt('SAVE-TOPIC-SCHEMA', async () => {
@@ -684,9 +724,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const properties = parameters?.properties ?? {}
       const required = parameters?.required ?? []
       const isShaped = JSON.stringify(properties.change?.enum) === JSON.stringify(CHANGE_KINDS) && properties.changeReason?.type === 'string'
+        && properties.previous?.type === 'string'
         && ['related', 'premises'].every(k => properties[k]?.type === 'array' && properties[k]?.items?.type === 'string')
         && ['force', 'allowSecret'].every(k => properties[k]?.type === 'boolean')
-      return { ok: isShaped && !['change', 'changeReason', 'related', 'premises', 'force', 'allowSecret'].some(k => required.includes(k)), detail: JSON.stringify(parameters) }
+      return { ok: isShaped && !['change', 'changeReason', 'previous', 'related', 'premises', 'force', 'allowSecret'].some(k => required.includes(k)), detail: JSON.stringify(parameters) }
     })
 
     // 引用入口需要两个可选标识，由执行器校验二选一。
@@ -851,28 +892,30 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       }
     })
 
-    // H31 更新记忆要声明改动性质：没带 change 的 update 不落盘、回引导（带这条的当前内容）；同一会话对同一条再缺一次，
-    // 按状态变化写下并说明，改前的内容在这条记忆所在目录的 .history 下留一版；补证带了正文也不改内容。
-    // 「引导过」只在进程内存里按会话记：这里核对它在真实宿主的会话 id 上接得起来。
+    // H31 更新记忆要声明改动性质：没带 change 的 update 不落盘、回引导（带这条的当前内容），同一会话对同一条再缺一次照样不落盘；
+    // 显式带 state-change 才写下，改前的内容在这条记忆所在目录的 .history 下留一版；补证带了正文也不改内容。
     await attempt('H31-CHANGE-KIND', async () => {
       type Saved = { kind: string; code?: string; reason?: string; record?: { id: string; content: string }; warnings?: Array<{ code: string }> }
       const created = await call('memory_save', { action: 'create', name: 'h31-deploy', summary: '部署方式', content: 'H31 部署用 Compose', ...MEMORY_BASE }, execA) as Saved
       if (created.kind !== 'saved' || !created.record) return { ok: false, detail: `create kind=${created.kind}` }
       const id = created.record.id
       const update = { action: 'update', id, name: 'h31-deploy', summary: '部署方式', content: 'H31 部署改用 Kubernetes', ...MEMORY_BASE }
+      const filesOf = () => readdirSync(memoriesRoot, { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.md'))
+      const memoryText = () => filesOf().filter(f => !f.includes('.history')).map(f => readFileSync(join(memoriesRoot, f), 'utf8')).find(t => t.includes(`id: ${id}`))
+      const original = memoryText()
       const first = await call('memory_save', update, execA) as Saved
       const isGuided = first.kind === 'rejected' && first.code === 'change-kind-missing' && (first.reason ?? '').includes('H31 部署用 Compose')
       const second = await call('memory_save', update, execA) as Saved
-      const isAssumed = second.kind === 'updated' && (second.warnings ?? []).some(w => w.code === 'change-kind-assumed')
-      const versions = readdirSync(memoriesRoot, { recursive: true, encoding: 'utf8' })
-        .filter(f => f.includes(join('.history', id)) && f.endsWith('.md'))
-        .map(f => readFileSync(join(memoriesRoot, f), 'utf8'))
+      const isStillGuided = second.kind === 'rejected' && second.code === 'change-kind-missing'
+      const isUnchanged = original !== undefined && memoryText() === original && !filesOf().some(f => f.includes(join('.history', id)))
+      const changed = await call('memory_save', { ...update, change: 'state-change' }, execA) as Saved
+      const versions = filesOf().filter(f => f.includes(join('.history', id))).map(f => readFileSync(join(memoriesRoot, f), 'utf8'))
       const isArchived = versions.length === 1 && versions[0]!.includes('H31 部署用 Compose') && versions[0]!.includes(`versionOf: ${id}`)
       const third = await call('memory_save', { ...update, change: 'corroborate', content: 'H31 不该写进去' }, execA) as Saved
       const isKept = third.kind === 'updated' && third.record?.content === 'H31 部署改用 Kubernetes'
       return {
-        ok: isGuided && isAssumed && isArchived && isKept,
-        detail: `first=${first.kind}/${first.code} second=${second.kind}/${JSON.stringify(second.warnings?.map(w => w.code))} versions=${versions.length} third=${third.kind}/${third.record?.content}`,
+        ok: isGuided && isStillGuided && isUnchanged && changed.kind === 'updated' && isArchived && isKept,
+        detail: `first=${first.kind}/${first.code} second=${second.kind}/${second.code} unchanged=${isUnchanged} changed=${changed.kind} versions=${versions.length} third=${third.kind}/${third.record?.content}`,
       }
     })
 

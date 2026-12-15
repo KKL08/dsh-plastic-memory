@@ -210,6 +210,6 @@ describe('事实时间与有效期', () => {
     const schema = tool.parameters as unknown as { required?: string[]; properties: Record<string, { type: string; description: string }> }
     expect(schema.required).not.toContain('factTime')
     expect(schema.properties.factTime?.type).toBe('string')
-    for (const text of ['YYYY', 'YYYY-MM', 'YYYY-MM-DD', 'ISO 8601', '空字符串']) expect(schema.properties.factTime?.description).toContain(text)
+    for (const text of ['YYYY', 'YYYY-MM', 'YYYY-MM-DD', 'ISO 8601', 'update 传 "" 清除']) expect(schema.properties.factTime?.description).toContain(text)
   })
 })

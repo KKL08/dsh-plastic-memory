@@ -6,6 +6,9 @@
   config:
     writeMode: proactive
     template: coding
+    # 前几趟的检查直接从插件作用域取体检、健康分、提升三个工具，在全加载下跑；按需加载由第六趟另起一次宿主查
+    governance:
+      toolLoading: eager
 - insert:
     - id: workspace
       name: '@deepseek-ai/dsh-workspace'

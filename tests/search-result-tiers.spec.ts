@@ -349,20 +349,14 @@ describe('密钥', () => {
 })
 
 describe('工具描述', () => {
-  it('检索工具描述讲清全文和节选两种形态、怎么取全文，不写具体数值', () => {
+  it('检索工具描述讲清怎么取一条的当前全文，不写具体数值；全文还是节选由结果头行标出', () => {
     const { deps } = setup()
     const d = createSearchTool(deps()).description
-    expect(d).toContain('节选')
-    expect(d).toContain('正文总字符数')
-    expect(d).toContain('按 id 查')
-    expect(d).toContain('要看原文就直接读这个文件；正文给全文或其中一段（节选）。')
-    expect(d).toContain('很长的记忆和排在后面的条目可能只给正文的一段')
+    expect(d).toMatch(/取一条的当前全文：query 填它的 id/)
     expect(d).not.toMatch(/\d/)
   })
 
-  it('保存工具描述：整条重写前读全文，少量修改走 edits、从已读到的正文摘原文', () => {
-    const description = registry.renderSaveDescription()
-    expect(description).toContain('传 content 重写整条前先读全文（memory_search 的 query 填它的 id）；传 edits 时，从已读到的当前正文摘取能定位修改位置的原文，上下文不够判断时再读全文')
-    expect(description).toContain('只改其中几处时传 edits：oldString 从当前正文原样摘取、只命中一处，其余正文和没传的字段保持原样；要重新组织整条时才传 content，它会替换整条正文。')
+  it('保存工具描述：少量修改走 edits，整条重写前用检索按 id 读全文', () => {
+    expect(registry.renderSaveDescription()).toMatch(/改几处用 edits；用 content 重写整条时[^\n]*先读全文（memory_search 的 query 填 id）/)
   })
 })

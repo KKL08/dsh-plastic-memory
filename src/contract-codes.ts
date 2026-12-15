@@ -20,7 +20,7 @@ export type RejectCode =
   | 'edit-invalid'         // edits 用法不对：配了 create、和 content 同传、空数组、oldString 为空或与 newString 相同
   | 'edit-not-found'       // edits 某处的 oldString 在正文里找不到；原因带当前正文
   | 'edit-ambiguous'       // edits 某处的 oldString 命中多处又没带 replaceAll
-  | 'change-kind-missing'  // update 没声明改动性质（change）：回引导（当前内容和三个判断问题）、不写入；同一会话对同一条再缺一次就按状态变化写
+  | 'change-kind-missing'  // update 改内容却没声明改动性质（change）或取值不认识：回引导（当前内容和判断问题）、不写入，每次都这样；只改关联、主题的不用声明
   | 'subagent-restricted'  // 子 agent 会话（delegationDepth ≥ 1）越过写入约束：依据、类型、替代、force、allowSecret、改写归属、新建配额，原因按条区分
   | 'link-invalid'         // related、premises 指向的记忆不存在、不在用、越过作用域（全局只能指向全局，项目只能指向本项目和全局）、指向自己，或追加后超过上限
   | 'not-user-initiated'   // 这一轮不是用户本人开的（定时任务、别的 agent，或宿主给不出发起方），sourceMode 只能填 environment-observed、agent-inferred
@@ -30,7 +30,7 @@ export type RejectCode =
 
 /** 本插件注册的工具名：它们的结果来自记忆本身，不算保存时的工具证据。 */
 export const MEMORY_TOOL_NAMES = [
-  'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote',
+  'memory_confirm', 'memory_forget', 'memory_health', 'memory_load_tools', 'memory_promote',
   'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
 ] as const
 
@@ -77,8 +77,9 @@ export type WarningCode =
   | 'auto-snapshot'           // 更新 global 记忆前已自动快照
   | 'secret-suspected'        // 疑似密钥（无厂商特征），带 allowSecret: true 放行落盘，仍建议改写
   | 'subagent-scope-local'    // 子 agent 填 global：落当前项目、不标提升候选
-  | 'change-kind-assumed'     // update 两次都没声明改动性质：按状态变化写了，改前的内容留成历史版本
   | 'corroborate-fields-ignored' // 补证带了正文等内容参数：没有生效
+  | 'previous-not-found'     // state-change 带的 previous 不在改前正文里（按两级遮盖密钥、并好空白后比）：照常保存，变化记录不带它
+  | 'previous-ignored'       // refine、correct、replace 带了 previous：没有生效（补证、只挂关联的并进各自的忽略说明）
   | 'link-only-params-ignored' // 只挂关联、前提的 update 带了 scope、confidence、change 这类参数：没有生效
   | 'links-empty'             // 只挂关联、前提的 update 给的是空列表：没有要挂的，什么都没写
   | 'edit-rebased'            // 精确修改保存期间正文被别处改过：改在了最新正文上，附合并后的全文
@@ -255,12 +256,14 @@ export type SearchNoteCode =
   | 'or-fallback'         // 返回列表里没有同时命中全部查询 token（分词命中或字段子串命中）的记忆，排第一的部分命中记录覆盖过半（见 low-coverage），结果按相关性排序；首条缺了整组关键词时附逐词命中条数（各条对上了哪些词见逐条命中说明），不劝重搜
   | 'low-coverage'        // 同上没有全命中，且排第一的部分命中记录覆盖的查询内容不到一半（search/coverage.ts）：命中弱，建议换词再搜，附逐词命中条数
   | 'substring-fallback'  // 返回列表里没有任何 token 命中的记忆，只有旧子串匹配命中的（如 id 前缀）：命中弱，附逐词命中条数（没有可列的词时不附）；三者互斥、substring 优先；查询恰是某条记忆的 id 时三者都不出
+  | 'prior-state-only'    // 返回列表里只有旧状态命中（当前内容不在三档里、变化记录里某一条「之前是什么」覆盖了全部词项）：说明命中的是旧状态，附逐词命中条数。
+                          // 旧状态命中不参与上面三码的判定：列表里有当前内容命中时按它们出码，只有旧状态命中时出此码，和上面三码互斥
   | 'all-no-hit'          // match=all 且没有记忆同时含全部关键词（返回列表为空）：附逐词命中条数（按全部候选算）与改用 any 的提示。
                           // all 有结果时列表只剩全命中，上面三码不出；查询没有可打分 token 时 match 不起作用，不出此码；范围内没有任何命中时不出此码
   | 'types-no-records'    // 填了 types 且这几类在范围内一条有效记忆都没有（返回列表为空）：列缺的类型，接不限类型时范围内各类型的有效记忆条数
                           // （同 id 多副本取舍后只计一份）；这个视图也为空时直说不限类型也没有查到有效记忆。
                           // 首次搜索有候选（经类型过滤、副本取舍、状态与有效期过滤）就算类型存在，不出此码。
-                          // 结果只带一个码，互斥、按此顺序取第一个成立的：no-workspace → types-no-records → all-no-hit → or-fallback / low-coverage / substring-fallback；
+                          // 结果只带一个码，互斥、按此顺序取第一个成立的：no-workspace → types-no-records → all-no-hit → prior-state-only → or-fallback / low-coverage / substring-fallback；
                           // 不带码的空结果只在类型有记忆、关键词没对上时出现（all 一条都没滤掉时同样不带码）
   | 'invalid-args'        // 参数组合不合法：一个都没给（query、types、id）、互斥的两个同时给了、history 或 version 缺 id、id 没配 history 或 version、
                           // version 不合版本标识的写法。说明里写明是哪两个参数冲突或哪个参数不对；不读任何文件

@@ -562,7 +562,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     expect(await screen.findByText('只完成了一部分')).toBeInTheDocument()
     act(() => { gateway.setView('pending', view()) })
     expect(screen.getByText('只完成了一部分')).toBeInTheDocument()
-    expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(screen.queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
   })
 
   it.each([

@@ -4,7 +4,7 @@ import { formatIndexLine } from '../index-line.ts'
 import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '../search/dialogue-format.ts'
 import { finalQuoteBlock, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
 import { renderDialogueSearch, type FinishedDialogue, type FullDialogueSegment } from './dialogue-search.ts'
-import type { HistoryListing, HistoryVersionInfo } from './search-history.ts'
+import { historyPageNote, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
 
 /**
@@ -214,7 +214,7 @@ interface FitState {
 }
 
 const isQuoteDroppable = (block: MemoryQuoteBlock | undefined) => block !== undefined && (block.turns.length > 0 || block.sameSource.length > 0)
-/** 头行缩短的级数：匹配词、主题段、历史版本数、摘要截短、路径、出处和陈旧标注、摘要。 */
+/** 头行缩短的级数：匹配词、主题段、历史版本数和最近变化、摘要截短、路径、出处和陈旧标注、摘要。 */
 const HEAD_LEVELS = 7
 /** 浏览行缩短的级数：标签、摘要截短、路径、名称截短、摘要、名称和标注。 */
 const ROW_LEVELS = 6
@@ -389,9 +389,9 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
     ...(o.catalog !== undefined ? { catalog: st.catalogKept > 0 ? o.catalog.slice(0, st.catalogKept) : undefined } : {}),
     ...(dialogue !== undefined ? { dialogueText: renderDialogueSearch(finalDialogue === undefined ? dialogue : { ...dialogue, ...finalDialogue, notes: [...finalDialogue.notes, ...dialogue.notes.slice(dialogue.refit!.noteCount)] }) } : {}),
     ...(o.history !== undefined ? { history: historyOut(o.history, st) } : {}),
-    // 因长度省掉了行：原来的 limit 说明（只列出最新几版、可以调大 limit）对不上了，改成只交代 limit 没选入的那几版
+    // 因长度省掉了行：下一页的 offset 按本页起点加实际给出的版数重算，省掉的几版落到下一页，不漏不重
     ...(o.history !== undefined && st.historyKept < o.history.versions.length
-      ? optional('moreNote', o.history.total > o.history.versions.length ? `limit 选入了最新的 ${o.history.versions.length} 版，更早的 ${o.history.total - o.history.versions.length} 版没选入。` : undefined) : {}),
+      ? optional('moreNote', historyPageNote(o.history.total, o.history.offset, st.historyKept, o.history.isComplete)) : {}),
     ...(o.browse !== undefined ? browseOut(o.browse, st) : {}),
   }
   // 每次收尾都按留下的标签定位，说明随第一块原话一起参与预算。
@@ -424,11 +424,17 @@ function hitOut(h: SearchHit, st: FitState, i: number, block: MemoryQuoteBlock |
   return out
 }
 
-/** 只剩一条仍超上限时依次去掉：匹配词 → 主题段 → 历史版本数 → 摘要截短 → 路径 → 出处和陈旧标注 → 摘要。`[id] 类型｜` 不动。 */
+/**
+ * 只剩一条仍超上限时依次去掉：匹配词 → 主题段 → 历史版本数和最近变化（同一级） → 摘要截短 → 路径 → 出处和陈旧标注 → 摘要。
+ * `[id] 类型｜` 不动；旧状态命中那一句也不动：它是这条出现在结果里的原因，去掉后正文和查询对不上。
+ */
 function shortenHead(hit: SearchHit, level: number): void {
   if (level >= 1) hit.matchNote = ''
   if (level >= 2) delete hit.topic
-  if (level >= 3) delete hit.versionCount
+  if (level >= 3) {
+    delete hit.versionCount
+    delete hit.recentChange
+  }
   if (level >= 4) hit.summary = clipped(hit.summary, SHORTENED_TEXT_CHARS)
   if (level >= 5) delete hit.path
   if (level >= 6) {
@@ -495,7 +501,7 @@ function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: r
     quotes > 0 ? `${quotes} 条记忆附的出处原话已省略，可用 memory_source 传记忆 id 回查` : undefined,
     st.dialogueKept < (o.dialogue?.refit?.segments ?? 0) ? `${(o.dialogue?.refit?.segments ?? 0) - st.dialogueKept} 段其他原话已省略` : undefined,
     reasonsDropped > 0 ? `${reasonsDropped} 个版本的原因已省略，要看原因用 id 配 version 读那一版` : undefined,
-    omittedVersions > 0 ? `最早的 ${omittedVersions} 个版本因输出长度没列出，历史列表不支持 offset 翻页` : undefined,
+    omittedVersions > 0 ? `${omittedVersions} 个版本移到下一页` : undefined,
     st.isHistoryIdOnly ? '1 个版本只留版本标识' : undefined,
     st.isTopicNameClipped ? '主题名已缩短' : undefined,
     isNotesDropped || st.isNoteClipped ? '部分说明已省略' : undefined,

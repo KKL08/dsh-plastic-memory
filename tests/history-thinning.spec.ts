@@ -29,13 +29,13 @@ vi.mock('node:fs/promises', async importOriginal => {
   return { ...actual, rm }
 })
 
-// 历史版本的疏化：真实临时目录上的文件表（带派生索引库）和侧表，固定时钟。
-// 时刻按「第几天」写：第 1001 天是 7 的倍数，间隔从固定原点按 7 天分；全留期 14 天的边界是第 987 天。
+// 历史版本的清理：真实临时目录上的文件表（带派生索引库）和侧表，固定时钟。
+// 时刻按「第几天」写：现在是第 1001 天，保留期 14 天的边界是第 987 天。
 
 const HOUR = 3_600_000
 const at = (day: number, hour = 0) => day * DAY_MS + hour * HOUR
 const NOW = at(1001)
-const THINNED: HistoryRetention = { mode: 'thinned', keepAllDays: 14, thinEveryDays: 7 }
+const CLEANUP: HistoryRetention = { mode: 'cleanup', keepAllDays: 14 }
 const WS = '/tmp/pm-history-thinning-ws'
 const WS2 = '/tmp/pm-history-thinning-ws2'
 const GLOBAL = { kind: 'global' } as const
@@ -82,15 +82,16 @@ const pageAt = (id: string, n: number | string, partial: Partial<MemoryRecord> =
   record({ id, name: `状态页 ${id}`, summary: '部署方式', content: `第 ${n} 版`, createdAt: at(900), updatedAt: at(900), lastConfirmedAt: at(900), ...partial })
 
 /**
- * 一条记忆的版本链（结束时刻）：
- *  1–3 在第 945–951 天那个间隔（1 是第一版，3 是间隔里最新的）；4、5 在第 959–965 天（5 最新）；
- *  6、7 在第 980–986 天（7 最新，仍在全留期之外）；8、9 在全留期内。
- * 不看前提时疏化删 2、4、6。
+ * 一条记忆的版本链（结束时刻）：1–7 在保留期之外（7 在第 986 天，刚过边界），8、9 在保留期内。
+ * 不看前提时清理删 1–7。
  */
 const CHAIN: ReadonlyArray<[n: number, endedAt: number]> = [
   [1, at(946, 1)], [2, at(946, 12)], [3, at(948)], [4, at(960)], [5, at(963)], [6, at(984)], [7, at(986)], [8, at(990)], [9, at(1000)],
 ]
 const versionIdOf = (n: number) => newVersionId(CHAIN.find(([k]) => k === n)![1], [])
+const ids = (...ns: number[]) => ns.map(versionIdOf)
+/** 不看前提时清理掉的那几版。 */
+const OLD = ids(1, 2, 3, 4, 5, 6, 7)
 
 function version(rec: MemoryRecord, endedAt: number, extra: Partial<HistoryVersion> = {}): HistoryVersion {
   return { versionId: newVersionId(endedAt, []), record: rec, extras: {}, startedAt: endedAt - HOUR, endedAt, kind: STATE_CHANGE_VERSION, writes: [], ...extra }
@@ -121,25 +122,25 @@ const BROKEN = '---\nid: mem_broken\nname: [没闭合\n---\n正文\n'
 
 const removedOf = (outcome: ThinOutcome, memoryId: string) => outcome.removed.find(r => r.memoryId === memoryId)?.versionIds
 
-describe('疏化规则落到文件上（固定时钟）', () => {
-  it('历史版本超过全留期后疏化：第一版、每个间隔里最新的、被决定引用为前提的、全留期内的留下，其余删掉', async () => {
+describe('清理规则落到文件上（固定时钟）', () => {
+  it('打开清理：超过保留期的删掉，保留期内的、被决定引用为前提的留下；第一版不特殊', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await citeBy(e, 'mem_dec', pageAt('mem_s', 4))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(6)])
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(ids(1, 2, 3, 5, 6, 7))
     expect(outcome.deferred).toEqual([])
-    expect(await left(e, 'mem_s')).toEqual(all(1, 3, 4, 5, 7, 8, 9))
+    expect(await left(e, 'mem_s')).toEqual(all(4, 8, 9))
     expect(warns).toEqual([])
   })
 
-  it('同一时刻再疏化一次：什么都不删', async () => {
+  it('同一时刻再清理一次：什么都不删', async () => {
     const e = env()
     await withChain(e, 'mem_s')
-    const first = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(first, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const first = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(first, 'mem_s')).toEqual(OLD)
     const files = await versionFiles(globalDir(), 'mem_s')
-    const second = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const second = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(second.removed).toEqual([])
     expect(await versionFiles(globalDir(), 'mem_s')).toEqual(files)
   })
@@ -147,17 +148,8 @@ describe('疏化规则落到文件上（固定时钟）', () => {
   it('全部保留：一个文件都不删，结果为空', async () => {
     const e = env()
     await withChain(e, 'mem_s')
-    expect(await thinHistory(e.deps, GLOBAL, { mode: 'all' }, NOW, log)).toEqual({ removed: [], deferred: [] })
+    expect(await thinHistory(e.deps, GLOBAL, { mode: 'keep-all' }, NOW, log)).toEqual({ removed: [], deferred: [] })
     expect(await left(e, 'mem_s')).toEqual(all(1, 2, 3, 4, 5, 6, 7, 8, 9))
-  })
-
-  it('只留最近：留最新的几版，被引用为前提的另外留，第一版不特殊', async () => {
-    const e = env()
-    await withChain(e, 'mem_s')
-    await citeBy(e, 'mem_dec', pageAt('mem_s', 1))
-    const outcome = await thinHistory(e.deps, GLOBAL, { mode: 'recent', keepRecent: 3 }, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([2, 3, 4, 5, 6].map(versionIdOf))
-    expect(await left(e, 'mem_s')).toEqual(all(1, 7, 8, 9))
   })
 
   it('读历史（列出版本、连同并进来的一起读）不删任何文件', async () => {
@@ -170,45 +162,40 @@ describe('疏化规则落到文件上（固定时钟）', () => {
     expect(await versionFiles(globalDir(), 'mem_s')).toEqual(files)
   })
 
-  it('补回的版本和普通版本一起算：它最早时就是第一版，原来的第一版不再特殊', async () => {
+  it('补回的版本按结束时间和写下时间里较晚的算：今天写下、结束时间在 30 天前的不删；早就写下的照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
-    await e.store.history.write(globalLayer(), version(pageAt('mem_s', '补回'), at(946), { kind: 'recovered' }))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(1), versionIdOf(2), versionIdOf(4), versionIdOf(6)])
-    expect(await left(e, 'mem_s')).toEqual(['第 补回 版', ...all(3, 5, 7, 8, 9)])
+    const fresh = version(pageAt('mem_s', '今天补回'), at(971), { kind: 'recovered', writes: [{ op: 'recover', at: NOW }] })
+    const stale = version(pageAt('mem_s', '早先补回'), at(970), { kind: 'recovered', writes: [{ op: 'recover', at: at(975) }] })
+    await e.store.history.write(globalLayer(), fresh)
+    await e.store.history.write(globalLayer(), stale)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual([...ids(1, 2, 3, 4, 5), stale.versionId, ...ids(6, 7)])
+    expect(await left(e, 'mem_s')).toEqual(['第 今天补回 版', ...all(8, 9)])
   })
 
-  it('并进来的版本（带来源的）不删，也不参与「第一版」「间隔里最新」的计算；自己的版本照常疏化', async () => {
+  it('并进来的版本（带来源的）不删；自己的版本照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
-    // 比第一版还早、和第一版同一个间隔的两版，来自并进来的另一条记忆
+    // 超过保留期的两版，来自并进来的另一条记忆
     for (const [i, endedAt] of [at(945, 1), at(951, 23)].entries()) {
       await e.store.history.place(globalLayer(), 'mem_s', version(pageAt('mem_old', `并入 ${i}`), endedAt, { mergedFrom: 'mem_old', mergedFromScope: 'global' }))
     }
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
-    expect(await left(e, 'mem_s')).toEqual(['第 并入 0 版', ...all(1, 3), '第 并入 1 版', ...all(5, 7, 8, 9)])
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(OLD)
+    expect(await left(e, 'mem_s')).toEqual(['第 并入 0 版', '第 并入 1 版', ...all(8, 9)])
   })
 
-  it('放过来的那一版不删、不算第一版；recent 只留一版时它和最新的一版都在', async () => {
-    for (const retention of [THINNED, { mode: 'recent', keepRecent: 1 }] as const) {
-      const e = env()
-      const id = `mem_s_${retention.mode}`
-      await withChain(e, id)
-      const gone = pageAt('mem_old', '并成的', { status: 'deleted', deletedAt: at(950), stateSince: at(940), mergedInto: { id, scopeKey: 'global', as: 'version', endedAt: at(945) } })
-      await e.store.history.place(globalLayer(), id, versionOfMerged(gone))
-      await thinHistory(e.deps, GLOBAL, retention, NOW, log)
-      const kept = await left(e, id)
-      expect(kept, retention.mode).toContain('第 并成的 版')
-      expect(kept.at(-1), retention.mode).toBe('第 9 版')
-      // 它比第一版还早；不算第一版，第一版照常留着
-      if (retention.mode === 'thinned') expect(kept, retention.mode).toEqual(['第 并成的 版', ...all(1, 3, 5, 7, 8, 9)])
-      else expect(kept, retention.mode).toEqual(['第 并成的 版', '第 9 版'])
-    }
+  it('放过来的那一版超过保留期也不删', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const gone = pageAt('mem_old', '并成的', { status: 'deleted', deletedAt: at(950), stateSince: at(940), mergedInto: { id: 'mem_s', scopeKey: 'global', as: 'version', endedAt: at(945) } })
+    await e.store.history.place(globalLayer(), 'mem_s', versionOfMerged(gone))
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(await left(e, 'mem_s')).toEqual(['第 并成的 版', ...all(8, 9)])
   })
 
-  it('旧版本已搬过来的版本：详情原样列出、来源是原记忆、号就是文件名，疏化不删；之后另一条并成版本的撞号时换序号，清扫前后号一致', async () => {
+  it('旧版本已搬过来的版本：详情原样列出、来源是原记忆、号就是文件名，清理不删；之后另一条并成版本的撞号时换序号，清扫前后号一致', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     const ended = at(945)
@@ -218,10 +205,8 @@ describe('疏化规则落到文件上（固定时钟）', () => {
     const files = await versionFiles(globalDir(), 'mem_s')
     const carried = async () => (await historyWithMerged(e.store, (await e.store.locate('mem_s', GLOBAL))!)).versions.filter(v => v.mergedFrom !== undefined).map(v => [`${v.versionId}.md`, v.mergedFrom, v.record.content])
     expect((await carried()).sort()).toEqual([[`${newVersionId(at(944), [])}.md`, 'mem_old', '第 搬来乙 版'], [`${newVersionId(ended, [])}.md`, 'mem_old', '第 搬来甲 版']])
-    for (const retention of [THINNED, { mode: 'recent', keepRecent: 1 }] as const) {
-      await thinHistory(e.deps, GLOBAL, retention, NOW, log)
-      expect((await versionFiles(globalDir(), 'mem_s')).filter(f => files.includes(f) && (f.startsWith(newVersionId(ended, [])) || f.startsWith(newVersionId(at(944), []))))).toHaveLength(2)
-    }
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect((await versionFiles(globalDir(), 'mem_s')).filter(f => files.includes(f) && (f.startsWith(newVersionId(ended, [])) || f.startsWith(newVersionId(at(944), []))))).toHaveLength(2)
     // 另一条并成它的版本，结束时刻和搬来的那份撞号
     await e.store.create(pageAt('mem_c', '并成的', { status: 'deleted', deletedAt: at(980), stateSince: at(940), mergedInto: { id: 'mem_s', scopeKey: 'global', as: 'version', endedAt: ended } }))
     await e.store.maintain(GLOBAL)
@@ -233,38 +218,38 @@ describe('疏化规则落到文件上（固定时钟）', () => {
     expect((await carried()).find(([, from]) => from === 'mem_c')).toEqual(before)
   })
 
-  it('软删中的记忆的历史不动；同一层在用的照常疏化', async () => {
+  it('软删中的记忆的历史不动；同一层在用的照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await withChain(e, 'mem_gone')
     await e.store.softDelete({ id: 'mem_gone', workspacePath: undefined }, { at: GLOBAL, now: NOW })
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(OLD)
     expect(removedOf(outcome, 'mem_gone')).toBeUndefined()
     expect(await left(e, 'mem_gone')).toEqual(all(1, 2, 3, 4, 5, 6, 7, 8, 9))
   })
 
-  it('已被取代、在 .archive/ 里的记忆的历史也疏化', async () => {
+  it('已被取代、在 .archive/ 里的记忆的历史也清理', async () => {
     const e = env()
     await withChain(e, 'mem_old_page', { status: 'superseded' })
     await e.store.maintain(GLOBAL)
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_old_page')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_old_page')).toEqual(OLD)
   })
 
   it('历史目录在、这一层却找不到这条记忆（孤儿）：不动，留给整份核对', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     for (const [n, endedAt] of CHAIN) await e.store.history.write(globalLayer(), version(pageAt('mem_orphan', n), endedAt))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(OLD)
     expect(removedOf(outcome, 'mem_orphan')).toBeUndefined()
     expect(await left(e, 'mem_orphan')).toEqual(all(1, 2, 3, 4, 5, 6, 7, 8, 9))
   })
 })
 
 describe('被前提引用的版本：查全部能指向它的目录，手改的、同步来的都算', () => {
-  it('另一台机器同步来的新文件给全局记忆的旧版本加了前提，疏化不删那一版', async () => {
+  it('另一台机器同步来的新文件给全局记忆的旧版本加了前提，清理不删那一版', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await e.store.create(record({ id: 'mem_p', name: '项目里的一条', scope: 'workspace', workspacePath: WS }))
@@ -274,12 +259,12 @@ describe('被前提引用的版本：查全部能指向它的目录，手改的�
       id: 'mem_synced', name: '同步来的决定', type: 'decision', scope: 'workspace', workspacePath: WS,
       premises: [{ id: 'mem_s', digest: premiseDigest(pageAt('mem_s', 2)) }],
     }))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(4), versionIdOf(6)])
-    expect(await left(e, 'mem_s')).toEqual(all(1, 2, 3, 5, 7, 8, 9))
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(ids(1, 3, 4, 5, 6, 7))
+    expect(await left(e, 'mem_s')).toEqual(all(2, 8, 9))
   })
 
-  it('用户手改一条决定、给它加上前提：疏化不删被引用的那一版', async () => {
+  it('用户手改一条决定、给它加上前提：清理不删被引用的那一版', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await e.store.create(record({ id: 'mem_dec', name: '一条决定', type: 'decision' }))
@@ -287,9 +272,9 @@ describe('被前提引用的版本：查全部能指向它的目录，手改的�
     const path = (await e.store.locate('mem_dec', GLOBAL))!.filePath
     const edited = { ...(await e.store.get('mem_dec', GLOBAL))!, premises: [{ id: 'mem_s', digest: premiseDigest(pageAt('mem_s', 6)) }] }
     await writeFile(path, encodeRecord(edited, {}), 'utf8')
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4)])
-    expect(await left(e, 'mem_s')).toEqual(all(1, 3, 5, 6, 7, 8, 9))
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(ids(1, 2, 3, 4, 5, 7))
+    expect(await left(e, 'mem_s')).toEqual(all(6, 8, 9))
   })
 
   it('引用它的决定已被取代、在 .archive/ 里：那一版照样留着', async () => {
@@ -297,98 +282,98 @@ describe('被前提引用的版本：查全部能指向它的目录，手改的�
     await withChain(e, 'mem_s')
     await citeBy(e, 'mem_dec_old', pageAt('mem_s', 6), { status: 'superseded' })
     await e.store.maintain(GLOBAL)
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4)])
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(ids(1, 2, 3, 4, 5, 7))
   })
 
-  it('全局记忆：有项目目录里的记忆文件读不出时这条这次不疏化，一版不删；文件修好之后照常疏化', async () => {
+  it('全局记忆：有项目目录里的记忆文件读不出时这条这次不清理，一版不删；文件修好之后照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await e.store.create(record({ id: 'mem_p', name: '项目里的一条', scope: 'workspace', workspacePath: WS }))
     await writeFile(join(wsDir(), 'huai-le.md'), BROKEN, 'utf8')
-    const deferred = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const deferred = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(deferred.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'links-incomplete' }])
     expect(deferred.removed).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(all(1, 2, 3, 4, 5, 6, 7, 8, 9))
     await rm(join(wsDir(), 'huai-le.md'))
-    const done = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(done, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const done = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(done, 'mem_s')).toEqual(OLD)
   })
 
-  it('全局记忆：有项目目录列不出时这条这次不疏化；目录恢复之后照常疏化', async () => {
+  it('全局记忆：有项目目录列不出时这条这次不清理；目录恢复之后照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await e.store.create(record({ id: 'mem_p', name: '项目里的一条', scope: 'workspace', workspacePath: WS }))
     await chmod(wsDir(), 0o000)
-    const deferred = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const deferred = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(deferred.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'links-incomplete' }])
     expect(await left(e, 'mem_s')).toEqual(all(1, 2, 3, 4, 5, 6, 7, 8, 9))
     await chmod(wsDir(), 0o755)
-    const done = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(done, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const done = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(done, 'mem_s')).toEqual(OLD)
   })
 
-  it('项目记忆只看本项目：别的项目目录读不出不挡它疏化', async () => {
+  it('项目记忆只看本项目：别的项目目录读不出不挡它清理', async () => {
     const e = env()
     await withChain(e, 'mem_p', { scope: 'workspace', workspacePath: WS }, wsLayer())
     await e.store.create(record({ id: 'mem_q', name: '另一个项目的一条', scope: 'workspace', workspacePath: WS2 }))
     await writeFile(join(ws2Dir(), 'huai-le.md'), BROKEN, 'utf8')
-    const outcome = await thinHistory(e.deps, IN_WS, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_p')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
-    expect(await left(e, 'mem_p', wsLayer())).toEqual(all(1, 3, 5, 7, 8, 9))
+    const outcome = await thinHistory(e.deps, IN_WS, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_p')).toEqual(OLD)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(all(8, 9))
   })
 })
 
 describe('读不全不下结论', () => {
-  it('这条记忆有版本文件读不出（手放的、缺结束时间）：这条这次一版不删；挪走那个文件之后照常疏化', async () => {
+  it('这条记忆有版本文件读不出（手放的、缺结束时间）：这条这次一版不删；挪走那个文件之后照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     const dir = join(globalDir(), HISTORY_DIR, 'mem_s')
     const sample = await readFile(join(dir, `${versionIdOf(9)}.md`), 'utf8')
     await writeFile(join(dir, '20000101T000000000Z.md'), sample.replace(/^versionEndedAt:.*\n/m, ''), 'utf8')
-    const deferred = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const deferred = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(deferred.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'history-incomplete' }])
     expect(deferred.removed).toEqual([])
     expect((await versionFiles(globalDir(), 'mem_s'))).toHaveLength(10)
     await rm(join(dir, '20000101T000000000Z.md'))
-    const done = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(done, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const done = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(done, 'mem_s')).toEqual(OLD)
   })
 
-  it('这一层有记忆文件读不出：整层这次不疏化；修好之后照常疏化', async () => {
+  it('这一层有记忆文件读不出：整层这次不清理；修好之后照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await writeFile(join(globalDir(), 'huai-le.md'), BROKEN, 'utf8')
-    const deferred = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
+    const deferred = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
     expect(deferred).toEqual({ removed: [], deferred: [{ dir: globalDir(), reason: 'layer-incomplete' }] })
     expect(await left(e, 'mem_s')).toEqual(all(1, 2, 3, 4, 5, 6, 7, 8, 9))
     await rm(join(globalDir(), 'huai-le.md'))
-    const done = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(done, 'mem_s')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    const done = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(done, 'mem_s')).toEqual(OLD)
   })
 })
 
 describe('删到一半出错', () => {
-  it('删第二版时出错：停在这条、记一条 warn（记忆 id、已删几版、原因），接着疏化下一条；下次重算到同样的结果', async () => {
+  it('删第二版时出错：停在这条、记一条 warn（记忆 id、已删几版、原因），接着清理下一条；下次重算到同样的结果', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await withChain(e, 'mem_t')
-    rmFailures.add(join(globalDir(), HISTORY_DIR, 'mem_s', `${versionIdOf(4)}.md`))
-    const outcome = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(outcome, 'mem_s')).toEqual([versionIdOf(2)])
+    rmFailures.add(join(globalDir(), HISTORY_DIR, 'mem_s', `${versionIdOf(2)}.md`))
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(outcome, 'mem_s')).toEqual(ids(1))
     expect(outcome.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'remove-failed' }])
-    expect(removedOf(outcome, 'mem_t')).toEqual([versionIdOf(2), versionIdOf(4), versionIdOf(6)])
+    expect(removedOf(outcome, 'mem_t')).toEqual(OLD)
     // 剩下的是应保留集合的超集：没删成的那版和还没轮到的那版都在
-    expect(await left(e, 'mem_s')).toEqual(all(1, 3, 4, 5, 6, 7, 8, 9))
+    expect(await left(e, 'mem_s')).toEqual(all(2, 3, 4, 5, 6, 7, 8, 9))
     expect(warns).toHaveLength(1)
     const text = `${warns[0]!.message} ${warns[0]!.detail instanceof Error ? warns[0]!.detail.message : String(warns[0]!.detail ?? '')}`
     expect(text).toContain('mem_s')
     expect(text).toContain('已删 1 版')
     expect(text).toContain('注入的删除失败')
     rmFailures.clear()
-    const again = await thinHistory(e.deps, GLOBAL, THINNED, NOW, log)
-    expect(removedOf(again, 'mem_s')).toEqual([versionIdOf(4), versionIdOf(6)])
-    expect(await left(e, 'mem_s')).toEqual(all(1, 3, 5, 7, 8, 9))
-    expect(await left(e, 'mem_t')).toEqual(all(1, 3, 5, 7, 8, 9))
+    const again = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(removedOf(again, 'mem_s')).toEqual(ids(2, 3, 4, 5, 6, 7))
+    expect(await left(e, 'mem_s')).toEqual(all(8, 9))
+    expect(await left(e, 'mem_t')).toEqual(all(8, 9))
   })
 })

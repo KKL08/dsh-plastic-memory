@@ -42,10 +42,10 @@ export const DEFAULT_SECTION = {
     office: { label: '办公', types: ['profile', 'preference', 'knowledge', 'project', 'reference', 'decision'] },
   },
   removedPresetTypes: [], builtinDecayDays: {},
-  governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200000 }, relatedRecheck: false },
+  governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200000 }, relatedRecheck: false, toolLoading: 'on-demand' },
   search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
   retention: { days: 14 },
-  history: { mergeWindowMinutes: 60, retention: 'thinned', keepAllDays: 14, thinEveryDays: 7, keepRecent: 20 },
+  history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
   brewingDreams: {
     minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2000000, maxChangeRatio: 0.2,
     tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5,

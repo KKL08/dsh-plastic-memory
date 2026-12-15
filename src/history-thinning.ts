@@ -1,7 +1,7 @@
 import { sep } from 'node:path'
 import { premiseDigest } from './links.ts'
 import type { MemoryRecord } from './record-schema.ts'
-import { resolveHistoryRetention, versionsToThin, type HistoryRetention, type RawHistoryRetention } from './retention.ts'
+import { resolveHistoryRetention, versionsToThin, type HistoryRetention, type RawHistoryRetention, type ThinCandidate } from './retention.ts'
 import { GLOBAL_SCOPE_KEY, scopeKey, scopeOfMemory } from './scope.ts'
 import { isDigestShaped } from './storage/frontmatter.ts'
 import { layerOf, type HistoryLayer, type HistoryVersion } from './storage/history.ts'
@@ -9,8 +9,8 @@ import { isCompleteRead, isIncompleteNote, type LocatedRecord, type ScopeReadRes
 import type { MemoryLogger, MemoryStore, QueryScope } from './store.ts'
 
 /**
- * 历史版本的疏化：按保留规则删掉一条记忆自己的中间版本。只在维护点调（快照冻结时维护做完之后、记忆梦境运行的最后一步），
- * 不在写入、读历史时做。整段在一个写入段里，不调模型。
+ * 历史版本的清理（代码里沿用「疏化」的叫法）：默认全部保留；用户打开 history.cleanupOldVersions 后，按保留规则删掉一条记忆自己
+ * 超过保留期的版本。只在维护点调（快照冻结时维护做完之后、记忆梦境运行的最后一步），不在写入、读历史时做。整段在一个写入段里，不调模型。
  * 总则：证明不了一版没被引用、没被依赖，就不删。读不全、认不出、条件不满足，这次都不疏化（整条记忆或整层推迟），记 warn。
  */
 
@@ -68,7 +68,7 @@ const isLive = (l: LocatedRecord) => l.record.status !== 'deleted'
  * 软删中的（只有已删除副本的）可能被恢复，不动；这一层找不到记忆的历史目录（孤儿）归属不明，不动，留给整份核对。
  *  0. 进段后先问写锁是不是跨进程互斥；不是就整次不疏化（not-exclusive）。
  *  1. 预筛：读这次的范围，每条记忆列它自己的历史（只看这一层这个目录；读不全 → history-incomplete），只拿自己的版本当候选
- *     （并进来的不动，也不参与「第一版」「间隔」的计算），先不看前提算一遍。没有一条要删就结束，不做下面的完整核对。
+ *     （并进来的不动），先不看前提算一遍。没有一条要删就结束，不做下面的完整核对。
  *  2. 完整核对一遍（不管有多少条要删）：取名单快照（见 RootCensus）→ 读全部记忆目录（global 和所有项目，含 .archive/，逐个文件读）
  *     → 读快照表 → 读每个目录里每条记忆的全部历史版本。建一张「前提 → 指向哪个 id、哪个摘要、出自哪个作用域」的表（保护集合），
  *     记下每个作用域读没读全。保护集合按这次疏化之前的内容算：要删的版本里的前提也算。
@@ -81,13 +81,13 @@ const isLive = (l: LocatedRecord) => l.record.status !== 'deleted'
  *  4. 删之前再取一次名单快照，和第 2 步的不一样就全部推迟（changed-during-scan）。
  *  5. 按 versionsToThin 的先后逐个删版本文件；中途出错就停在这条，记一条 warn（记忆 id、已删几版、出错原因），
  *     记 remove-failed，接着做下一条。剩下的是应保留集合的超集，下次按同一规则重算到同样的结果。
- * 推迟的（remove-failed、stopped 之外）整次合记一条 warn。retention 是 all 时直接返回空结果，不读任何文件。
+ * 推迟的（remove-failed、stopped 之外）整次合记一条 warn。retention 是 keep-all 时直接返回空结果，不读任何文件。
  * shouldStop 为真时在下一个检查点（进段、完整核对之前、每个删除之前）停下，记一条 stopped，不再往下做。
  */
 export async function thinHistory(deps: ThinDeps, scope: QueryScope, retention: HistoryRetention, now: number, log: MemoryLogger): Promise<ThinOutcome> {
   const { store } = deps
   const outcome: ThinOutcome = { removed: [], deferred: [] }
-  if (retention.mode === 'all') return outcome
+  if (retention.mode === 'keep-all') return outcome
   const isStopped = () => {
     if (deps.shouldStop?.() !== true) return false
     outcome.deferred.push({ reason: 'stopped' })
@@ -161,8 +161,14 @@ async function inBatches<T, R>(items: readonly T[], fn: (item: T) => Promise<R>)
   return out
 }
 
-const candidatesOf = (own: readonly HistoryVersion[], isPremise: (v: HistoryVersion) => boolean) =>
-  own.map(v => ({ versionId: v.versionId, endedAt: v.endedAt, isPremise: isPremise(v) }))
+/** 版本 → 候选：写下时间取 writes 里最晚的 at，没有 writes 的为 undefined（只按结束时间算）。 */
+const candidatesOf = (own: readonly HistoryVersion[], isPremise: (v: HistoryVersion) => boolean): ThinCandidate[] =>
+  own.map(v => ({
+    versionId: v.versionId,
+    endedAt: v.endedAt,
+    writtenAt: v.writes.length === 0 ? undefined : Math.max(...v.writes.map(w => w.at)),
+    isPremise: isPremise(v),
+  }))
 
 /** 第 2–4 步：完整核对一遍，逐条判出要删的版本；核对途中目录有变化就全部推迟。 */
 async function decide(deps: ThinDeps, plans: readonly Plan[], retention: HistoryRetention, now: number, outcome: ThinOutcome): Promise<Array<{ plan: Plan; versionIds: string[] }>> {

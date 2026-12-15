@@ -27,13 +27,13 @@ const HAND_WRITTEN_CONFIDENCE = 0.9
 /**
  * frontmatter 输出的稳定字段序（diff 友好）；digest 不是记录字段，写出时重算。
  * 0.2.1 的新键排在 digest 之后：0.2.0 把不认识的键按原顺序写在 digest 后面，两边排法一致，
- * 新旧版本交替维护同一个文件时字节不变，不会来回改写。
+ * 新旧版本交替维护同一个文件时字节不变，不会来回改写。changeTrail 排在最末同理：不认识它的版本把它写在所有已知键之后。
  */
 const FILE_KEY_ORDER = [
   'id', 'name', 'type', 'tags', 'status', 'confidence', 'source',
   'createdAt', 'updatedAt', 'lastConfirmedAt', 'deletedAt', 'validFrom', 'validTo',
   'supersedes', 'summary', 'globalCandidate', 'delegation', 'digest',
-  'sourceTrail', 'stateSince', 'factTime', 'related', 'premises', 'recall', 'locked', 'lockedUntil', 'lastChange', 'lastWriteOp', 'mergedInto',
+  'sourceTrail', 'stateSince', 'factTime', 'related', 'premises', 'recall', 'locked', 'lockedUntil', 'lastChange', 'lastWriteOp', 'mergedInto', 'changeTrail',
 ] as const
 const KNOWN_FILE_KEYS = new Set<string>(FILE_KEY_ORDER)
 
@@ -212,7 +212,7 @@ export function decodeRecord(parsed: ParsedMemoryFile, loc: FileLocation, opts: 
 }
 
 /**
- * 嵌在对象里的时间戳（委派块的 reviewed.at、最近一次内容改动的 at、每个出处锚的 at）：文件面同其他时间键写 UTC 毫秒 ISO，内存面 epoch ms。
+ * 嵌在对象里的时间戳（委派块的 reviewed.at、最近一次内容改动的 at、每个出处锚和每条变化记录的 at）：文件面同其他时间键写 UTC 毫秒 ISO，内存面 epoch ms。
  * 形状不对的原样返回，交给 schema 报错；不改动传入的对象（它来自解析结果或记录本身）。
  */
 type MapTime = (at: unknown, label: string) => unknown
@@ -222,6 +222,8 @@ const NESTED_TIME_KEYS: ReadonlyArray<readonly [string, (value: unknown, map: Ma
   ['lastChange', (v, map) => isObject(v) && v.at !== undefined ? { ...v, at: map(v.at, 'lastChange.at') } : v],
   ['sourceTrail', (v, map) => Array.isArray(v)
     ? v.map((a: unknown, i) => isObject(a) && a.at !== undefined ? { ...a, at: map(a.at, `sourceTrail.${i}.at`) } : a) : v],
+  ['changeTrail', (v, map) => Array.isArray(v)
+    ? v.map((c: unknown, i) => isObject(c) && c.at !== undefined ? { ...c, at: map(c.at, `changeTrail.${i}.at`) } : c) : v],
 ]
 const NESTED_TIME_MAP = new Map(NESTED_TIME_KEYS)
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)

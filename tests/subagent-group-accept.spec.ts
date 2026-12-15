@@ -6,7 +6,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { apply, Config } from '../src/index.ts'
 import type { ToolGateCode } from '../src/contract-codes.ts'
-import { ACCEPT_SUBAGENT_GROUP_GUIDE, MEMORY_IDS_PARAM_DESCRIPTION } from '../src/tools/confirm-tool.ts'
+import { MEMORY_IDS_PARAM_DESCRIPTION } from '../src/tools/confirm-tool.ts'
 import type { GroupAcceptResult } from '../src/tools/confirm.ts'
 import { decodeFile } from '../src/storage/frontmatter.ts'
 import { ARCHIVE_DIR } from '../src/storage/paths.ts'
@@ -177,9 +177,9 @@ describe('成组接受经注册处', () => {
     expect(def.parameters.properties.memoryIds).toEqual({ type: 'array', items: { type: 'string' }, description: MEMORY_IDS_PARAM_DESCRIPTION })
     expect(def.parameters.required ?? []).not.toContain('memoryIds')
     expect(def.parameters.required ?? []).not.toContain('memoryId')
-    expect(def.description).toContain(ACCEPT_SUBAGENT_GROUP_GUIDE)
-    expect(def.description).toContain('action=accept-subagent 接受子 agent 存的待确认记忆，接受后和本项目其他记忆一样注入、检索')
-    for (const text of [MEMORY_IDS_PARAM_DESCRIPTION, ACCEPT_SUBAGENT_GROUP_GUIDE]) expect(text.trim()).not.toBe('')
-    expect(MEMORY_IDS_PARAM_DESCRIPTION).not.toBe(ACCEPT_SUBAGENT_GROUP_GUIDE)
+    expect(MEMORY_IDS_PARAM_DESCRIPTION).toContain('一次接受一批')
+    const accept = def.description.split('\n').find(l => l.startsWith('- action=accept-subagent：')) ?? ''
+    for (const word of ['用 memoryIds 一次接受', '近乎重复', '和已有记忆重叠', '用 memory_save 把合并后的内容写进留下的那条', '其余的用 memory_forget']) expect(accept, word).toContain(word)
+    expect(accept).toContain('接受后和其他记忆一样带入、检索')
   })
 })

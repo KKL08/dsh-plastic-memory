@@ -241,7 +241,7 @@ export type ConfidenceResult =
  * 「有把握」五条同时满足才算，按这个顺序查，返回第一条没过的：
  * 1 同一主体、同一维度、不能同时成立：ids 去重后恰好是这一对（顺序不论，两个 id 一样的不算）、newer 是其中一条，否则 pair-mismatch；
  *   subject、dimension trim 后非空且 compatible 为 false，否则 not-same-dimension。
- * 2 一种明确的改动性质：change 是 CHANGE_KINDS 里的一个字符串且没标不确定，否则 change-unclear；是补证、细化的 → not-a-change。
+ * 2 一种明确的改动性质：change 是 CHANGE_KINDS 里的一个字符串且没标不确定，否则 change-unclear；是补证、细化、替换的 → not-a-change。
  * 3 依据：evidence 至少一个编号，否则 evidence-missing；每个都是表里有的整数编号，否则 evidence-unknown-ref；每个都是 user 或 tool，
  *   否则 evidence-not-qualified。结果里的 evidence 去重，按第一次出现的顺序。
  * 4 先后清楚：factOrder（olderSaidAt 取旧的一方内容锚的 at，内容锚是旧版本的锚（record-schema.ts 的 isLegacyAnchor）时不给）是 clear；

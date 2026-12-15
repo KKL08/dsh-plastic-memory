@@ -279,7 +279,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   // 记忆详情：只读、打开时现取，和借来的会话无关，不受体检开关影响
   if (command.cmd === 'memory-detail') {
     const undo = { decisions: deps.decisions, snapshots: deps.snapshots, now: deps.now?.() ?? Date.now() }
-    const detail = await readMemoryDetail(deps.store, command.layer, command.memoryId, undo)
+    const host = deps.host
+    const detail = await readMemoryDetail(deps.store, command.layer, command.memoryId, undo, host.sessionTitleOf === undefined ? undefined : id => host.sessionTitleOf!(id))
     if (typeof detail === 'string') return centerMissFail(command.cmd, detail, command.memoryId)
     return { ok: true, cmd: command.cmd, detail }
   }
@@ -304,8 +305,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   }
   // 记忆查看的时间线（实验）：只读、打开时现取，同按主题
   if (command.cmd === 'timeline') {
-    const host = deps.host
-    return { ok: true, cmd: command.cmd, timeline: await readTimeline(deps.store, command.layer, host.sessionTitleOf === undefined ? undefined : id => host.sessionTitleOf!(id)) }
+    return { ok: true, cmd: command.cmd, timeline: await readTimeline(deps.store, command.layer) }
   }
   // 回看补记的会话清单、梦境报告：只读、打开时现取，同时间线
   if (command.cmd === 'list-review-sessions' || command.cmd === 'dreams-report') {

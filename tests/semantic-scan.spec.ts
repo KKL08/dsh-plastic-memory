@@ -84,6 +84,12 @@ describe('buildSemanticPrompt', () => {
     expect(system).toContain('summary、suggestedAction 是给用户看的：提到记忆时写它的 name，id 只写在 memoryIds 里。')
   })
 
+  it('最近一次改动是替换：记忆行带 lastChange: replace，系统提示词说明它的意思（现在的结论明确，旧内容当时成不成立未核实）', () => {
+    const { system, user } = buildSemanticPrompt([record({ id: 'mem_a', lastChange: { kind: 'replace', at: 1, op: 'op_1' } })], null)
+    expect(user).toContain('\n  lastChange: replace')
+    expect(system).toMatch(/replace[^\n]*现在的结论明确[^\n]*旧内容当时是否成立未核实/)
+  })
+
   it('无基线时 user 说明基线缺失，system 要求跳过垂直冲突', () => {
     const { user } = buildSemanticPrompt([record({ id: 'mem_a' })], null)
     expect(user).toContain('（无权威配置基线，跳过垂直冲突检测）')

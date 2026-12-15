@@ -659,7 +659,9 @@ describe('工具层', () => {
     const tool = createSaveTool(toolDeps(env()))
     const schema = tool.parameters as unknown as { required?: string[]; properties: Record<string, { type?: string; description?: string }> }
     expect(schema.properties.topic).toEqual({ type: 'string', description: SAVE_TOPIC_DESCRIPTION })
-    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/^这条记忆归哪个主题，填主题名：开头主题目录、memory_search 结果里显示的主题名都可以原样填，memory_search 的 topic 传 \* 能列出全部主题。和现有主题的名字、显示名或曾用名相同就归进去，比较时去掉首尾空白、不分大小写；没有就新建这个主题。/)
+    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/现有主题的名字或曾用名相同[^；]*不分大小写[^；]*归进去，没有就新建/)
+    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/update 带它就把这条挪过去/)
+    expect(SAVE_TOPIC_DESCRIPTION).toMatch(/memory_search 的 topic 传 \* 列出现有主题/)
     expect(schema.properties.topicAbout).toEqual({ type: 'string', description: SAVE_TOPIC_ABOUT_DESCRIPTION })
     expect(schema.required ?? []).not.toContain('topic')
     expect(schema.required ?? []).not.toContain('topicAbout')
@@ -753,11 +755,11 @@ describe('工具层', () => {
     expect(renderSaveResult(alone)).toBe(`已保存记忆 ${alone.record.id}（knowledge，workspace）。下个会话注入；本会话若触发上下文压缩，压缩后即生效。界面已向用户展示这次保存。`)
     const dup = await executeSave(createArgs({ name: 'List 用法', summary: '泛型列表的写法', content: 'quokka 泛型列表的写法', force: undefined }), fakeExec(), toolDeps(e))
     expect(dup.kind).toBe('duplicate-suspected')
-    expect(renderSaveResult(dup)).toBe([
+    expect(renderSaveResult(dup, undefined, { allowMessageRef: true })).toBe([
       '和已有记忆「List 用法」（mem_list）几乎一样，未保存。那条的摘要：泛型列表的写法',
       '按情况选一条路：',
       '- 同一件事又被提到：对 mem_list 用 action=update、change=corroborate，只传 id 和 sourceMode（有原话出处时加上 messageRef）。',
-      '- 多了细节或值变了：对 mem_list 用 action=update，按改动性质填 change（值变了填 state-change）。',
+      '- 内容有补充或变化：对 mem_list 用 action=update，按 memory_save 说明里依次判断的三个问题选 change：refine、correct、state-change 或 replace。',
       '- 确实是另一件事：在这次 create 上加 force: true 重发。',
     ].join('\n'))
     const rejected = await executeSave(createArgs({ type: 'no-such-type' }), fakeExec(), toolDeps(e))

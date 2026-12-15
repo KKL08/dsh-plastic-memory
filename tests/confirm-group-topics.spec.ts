@@ -16,6 +16,7 @@ import { SnapshotStore } from '../src/governance/snapshots.ts'
 import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
+import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { breakTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
@@ -184,6 +185,23 @@ describe('按主题分组', () => {
     expect([...after!.unsorted].sort()).toEqual(['w_misc', ...BATCH].sort())
     expect(after!.unsorted).not.toContain('p_other')
     expect(await indexOf(globalDir())).toEqual(globalBefore)
+  })
+})
+
+describe('旧状态不参与分组', () => {
+  it('在用记忆只在变化记录的旧状态里含待确认记录的词：不拿它定主题，归「未整理」', async () => {
+    const previous = `${P_LONELY.name} ${P_LONELY.summary} ${P_LONELY.content}`
+    const deploy = { ...W_DEPLOY, stateSince: T0 - 10, changeTrail: [{ at: T0 - 10, kind: 'state-change', previous }] }
+    await seed([deploy, P_LONELY])
+    await writeTopicIndex(wsDir(), [{ name: '部署流程', members: ['w_deploy'] }])
+    const deps = makeDeps()
+    // 对照：普通检索打开旧状态补召回时，同样的查询能补进那条部署记忆
+    const query = `${P_LONELY.name}\n${P_LONELY.summary}\n${P_LONELY.content}`
+    const prior = await findMemoryCandidates({ query, scope: { kind: 'visible', workspacePath: WS }, includesPriorState: true }, { store: deps.store, now: () => T0 })
+    expect(prior.candidates.map(c => c.record.id)).toContain('w_deploy')
+    const r = asGroup(await accept(deps, ['p_lonely']))
+    expect(r.groups.map(g => ({ kind: g.kind, ids: g.items.map(i => i.memoryId) }))).toEqual([{ kind: 'unsorted', ids: ['p_lonely'] }])
+    expect(itemOf(r, 'p_lonely').overlap).toEqual({ similar: [] })
   })
 })
 

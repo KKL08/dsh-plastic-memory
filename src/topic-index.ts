@@ -451,13 +451,13 @@ export const PROJECTION_NOTE = '<!-- 自动生成：要调整请改 _index/ 下�
 
 /**
  * MEMORY.md 的全文：索引的一份方便读的投影。每个主题一段（主题名链到主题页、主题说明、条数），「未整理」放最后。
- * staleIds 是久未确认的记忆 id，只用来数数。
+ * staleIds 是很久未确认的记忆 id，只用来数数。
  */
 export function renderProjection(files: IndexFiles, staleIds: ReadonlySet<string>): string {
   const { topics, unsorted } = readIndex(files)
   const section = (title: string, fileName: string, about: string, ids: readonly string[]) => {
     const stale = ids.filter(id => staleIds.has(id)).length
-    const count = `${ids.length} 条${stale > 0 ? `（其中久未确认 ${stale} 条）` : ''}`
+    const count = `${ids.length} 条${stale > 0 ? `（其中很久未确认 ${stale} 条）` : ''}`
     return [`## [${title}](_index/topics/${encodePath(fileName)})`, ...(about === '' ? [] : [about]), '', count, '']
   }
   return [

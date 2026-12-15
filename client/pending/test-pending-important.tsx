@@ -210,10 +210,10 @@ describe('「重要、等你定」：动作与结果', () => {
   it('只有这一张卡、撤销后等视图期间：不显示「没有要处理的事」和「都处理完了」，列表区留空；视图带回后出卡', async () => {
     const { gateway } = setup([importantConflict])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
-    expect(await screen.findByText('都处理完了，agent 之后按你的决定来。')).toBeInTheDocument()
+    expect(await screen.findByText('都处理完了，Agent 之后按你的决定来。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(screen.queryByText('没有要处理的事')).toBeNull()
-    expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(screen.queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
     expect(document.querySelector('.pm-pending-item, .pm-pending-row')).toBeNull()
     act(() => { gateway.setView('pending', view(importantConflict)) })
     expect(actionsOf(cardOf(TITLE.important))).toEqual(['其他处理', '按建议处理'])
@@ -403,7 +403,7 @@ describe('处理视图：账本读不全', () => {
     setup([], { views: { pending: incomplete(lockedMissed) } })
     pickDirect('都保留，不算冲突')
     expect(await screen.findByText('已标为不冲突')).toBeInTheDocument()
-    expect(screen.queryByText('都处理完了，agent 之后按你的决定来。')).toBeNull()
+    expect(screen.queryByText('都处理完了，Agent 之后按你的决定来。')).toBeNull()
     expect(screen.getByText('待处理记录有读不出的，件数可能不全')).toBeInTheDocument()
   })
 

@@ -59,7 +59,7 @@ describe('拼接', () => {
     expect(line).toMatch(new RegExp(`^- \\[mem_g\\] 注释语言（注释用中文）${INFERENCE_NOTE}${UNATTENDED_NOTE}${EXCEPTION_NOTES.rule} · global/[^ ]+\\.md$`))
   })
 
-  it('必读全文行：正文、推断标注、无人值守标注、另有规定的标注、久未确认', async () => {
+  it('必读全文行：正文、推断标注、无人值守标注、另有规定的标注、很久未确认', async () => {
     const { w, W, g } = await setup({ recall: 'core', lastConfirmedAt: 1 })
     const text = await freeze(cacheOf(w).cache, W)
     const stale = stalenessNote(g, registry.get(g.type).decayDays, w.e.clock.now)

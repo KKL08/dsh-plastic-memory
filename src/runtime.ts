@@ -368,7 +368,7 @@ export class SnapshotCache {
 
   /**
    * 冻结之后的疏化：同一个范围距上次真疏化完不到一天就跳过（时钟往回拨了不算跳过），同一范围正在疏化也跳过。
-   * 配置先校验：坏值这次不疏化、记 warn；全部保留什么都不做。这两种和有推迟、中途停下的一样不记节流，下一次冻结再来。
+   * 配置先校验：打开清理而天数坏了，这次不疏化、记 warn；没打开清理（全部保留）什么都不做。这两种和有推迟、中途停下的一样不记节流，下一次冻结再来。
    * 真去疏化时 thinHistory 从头完整核对，不沿用上次的核对结果。快照表没给 listChecked 时按快照读不全算：这次推迟，记 warn。
    */
   private async thinAfterMaintain(scope: { kind: 'visible'; workspacePath: string | undefined }): Promise<void> {
@@ -379,7 +379,7 @@ export class SnapshotCache {
       this.log.warn(resolved.problem)
       return
     }
-    if (resolved.retention.mode === 'all') return
+    if (resolved.retention.mode === 'keep-all') return
     const now = this.deps.now?.() ?? Date.now()
     const key = scope.workspacePath ?? ''
     const last = this.thinnedAt.get(key)

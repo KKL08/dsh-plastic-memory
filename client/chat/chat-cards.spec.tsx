@@ -1,4 +1,4 @@
-// 对话里的两层卡：九个工具折叠行的摘要、交付卡出现的条件、删除 / 撤销发出的命令、「查看详情」的导航目标。
+// 对话里的两层卡：十个工具折叠行的摘要、交付卡出现的条件、删除 / 撤销发出的命令、「查看详情」的导航目标。
 import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentType } from 'react'
@@ -55,7 +55,7 @@ const saveArgs = {
 const SAVED_TEXT = '已保存记忆 mem_1（preference，workspace）。下个会话注入；本会话若触发上下文压缩，压缩后即生效。'
 
 describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
-  it('九个工具各一句摘要', () => {
+  it('十个工具各一句摘要', () => {
     const hit = (id: string) => `[${id}] preference｜摘要\n原文`
     const cases: Array<[MemoryToolViewProps, string]> = [
       [result('memory_save', saveArgs, SAVED_TEXT), '已记住「测试不 mock 数据库」'],
@@ -67,6 +67,7 @@ describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
       [result('memory_scan', { scopes: ['/w/a', '/w/b'] }, '体检完成'), '体检 2 个项目'],
       [result('memory_health', { scope: 'all' }, '健康分'), '查看全部记忆的健康分'],
       [result('memory_promote', { ids: ['mem_1', 'mem_2'], target: 'agents-md' }, '已写入'), '把 2 条写进 AGENTS.md'],
+      [result('memory_load_tools', {}, '已加载'), '加载了体检工具'],
     ]
     expect(cases.map(([props]) => props.toolName)).toEqual([...MEMORY_TOOLS])
     for (const [props, summary] of cases) expect(rowSummary(props)).toBe(summary)
@@ -85,7 +86,7 @@ describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
     expect(rowSummary(result('memory_search', { query: '数据库' }, '没有匹配的记忆。'))).toBe('没有搜到「数据库」')
     expect(rowSummary(result('memory_forget', { ids: ['mem_9'], reason: 'x' }, '以下记忆不存在：mem_9'))).toBe('没有可删除的记忆')
     expect(rowSummary(result('memory_scan', {}, 'ok'))).toBe('体检本项目')
-    expect(rowSummary(result('memory_confirm', { action: 'accept-subagent', memoryId: 'mem_1' }, '已接受'))).toBe('接受子 agent 存的记忆 mem_1')
+    expect(rowSummary(result('memory_confirm', { action: 'accept-subagent', memoryId: 'mem_1' }, '已接受'))).toBe('接受子 Agent 存的记忆 mem_1')
   })
 
   it('标题、图标位、运行中与失败照宿主：还在跑时摘要按参数，失败时摘要是结果首行', () => {
@@ -113,6 +114,13 @@ describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
     expect(enSummary(result('memory_scan', { scopes: ['/w/a', '/w/b'] }, 'ok'))).toMatch(/ 2 projects$/)
     expect(rowSummary(result('memory_forget', { ids: ['mem_1'], reason: 'x' }, '已遗忘 1 条记忆。'))).toBe('已删除 1 条记忆')
     expect(rowSummary(result('memory_scan', { scopes: ['/w/a'] }, 'ok'))).toBe('体检 1 个项目')
+  })
+
+  it('入口工具一句摘要，中英文各一', () => {
+    const { container, unmount } = render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><MemoryToolRow {...result('memory_load_tools', {}, 'ok')} hostT={hostT} /></PanelShell>)
+    expect(container.querySelector('.pm-tr-summary')?.textContent).toBe('Loaded checkup tools')
+    unmount()
+    expect(rowSummary(result('memory_load_tools', {}, 'ok'))).toBe('加载了体检工具')
   })
 
   it('点开后是宿主的输入 / 输出块', () => {
@@ -183,7 +191,7 @@ describe('检索折叠行：按这次调用的参数说清做了什么', () => {
   const versionArgs = { id: 'mem_1', version: VERSION }
   const historyHead = (total: number, given: number) => `记忆 mem_1 的历史：共读到 ${total} 版，给出 ${given} 版。`
   const versionLine = (id: string) => `版本 ${id} · 结束 2026-11-20T08:00:00.000Z · 原因：换成乙`
-  const HISTORY_LISTED = [historyHead(3, 2), '只列出最新的 2 版，要看更早的版本可以调大 limit（最多 50 版）。', versionLine('v2'), versionLine('v1')].join('\n')
+  const HISTORY_LISTED = [historyHead(3, 2), '这次列出第 1–2 版（新的在前），下一页用 offset: 2。', versionLine('v2'), versionLine('v1')].join('\n')
   const HISTORY_ONE = [historyHead(1, 1), versionLine('v1')].join('\n')
   const HISTORY_PARTIAL = [historyHead(1, 1), '有部分历史版本没读出来，下面只列出读到的版本，其余版本可能还在。', versionLine('v1')].join('\n')
   const HISTORY_NONE = [historyHead(0, 0), '这条记忆没有历史版本；要读当前内容，请把 id 填进 query。'].join('\n')
@@ -1485,7 +1493,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
   })
 
-  describe('agent 在对话里彻底删除（两份视图里都没有了）', () => {
+  describe('Agent 在对话里彻底删除（两份视图里都没有了）', () => {
     const emptyViews = (libraryAt: number | undefined, deletedAt = libraryAt): { library: LibraryView; deleted: DeletedView } => ({
       library: { ...libraryView(), layers: [], inactiveIds: [], hasUnreadFiles: false, ...(libraryAt === undefined ? {} : { generatedAt: libraryAt }) },
       deleted: { version: GUI_VIEW_VERSION, items: [], ...(deletedAt === undefined ? {} : { generatedAt: deletedAt }) },

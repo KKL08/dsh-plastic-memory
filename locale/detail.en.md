@@ -9,7 +9,7 @@
   - **Model choice**: checkups, Brewing Dreams and query expansion can each use their own model and reasoning effort.
   - **Search strategy**: search memory files only, past conversations only, or both.
   - **Brewing Dreams policy**: before changing an important memory, it asks for your approval first by default, or you can have it make the change directly and let you undo it; you can also choose which memory types count as important. It can run on all memories, global memories only, or a single project.
-  - **History retention**: keep all versions, thin them out, or keep only recent ones; versions a decision is based on are always kept.
+  - **History retention**: every version is kept by default, or turn on automatic cleanup to keep only the last few days of versions (14 by default); versions a decision is based on are always kept.
 
 ## More
 

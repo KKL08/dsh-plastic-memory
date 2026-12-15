@@ -139,6 +139,14 @@ export const memoryRecordSchema = z.object({
    * 它物理删除时，并成版本的只把它自己这一版放到去向那条名下（含密钥的不放），它的历史随它删；恢复时去掉这个字段。
    */
   mergedInto: openValue.optional(),
+  /**
+   * 变化记录：最近几次状态变化和替换，新的在前，条数和每段文字的上限见 change.ts。只由插件写，细化、纠错、补证不读不写。
+   * at 等于那次写入的时刻；previous（之前是什么，旧正文里的一段原文）和 factTime 只有状态变化带；previous、reason 存遮盖密钥、限长之后的文字。
+   * 表头最末一个键：旧版本把不认识的键写在已知键之后，两边键序一致。
+   */
+  changeTrail: z.array(z.object({
+    at: z.number(), kind: z.string(), previous: z.string().optional(), reason: z.string().optional(), factTime: z.string().optional(),
+  }).catchall(openValue)).optional(),
 })
 export type MemoryRecord = z.infer<typeof memoryRecordSchema>
 /** 待确认 = 子 agent 写入且还没有主会话或用户升档。只看这两个字段，状态（在用、已删除、过期）由调用处按各自口径过滤。 */
@@ -158,9 +166,13 @@ export const CONFIDENCE_BY_SOURCE = {
   'agent-inferred': 0.5,
 } as const satisfies Record<SourceMode, number>
 
-/** 四种改动性质。 */
-export const CHANGE_KINDS = ['corroborate', 'refine', 'correct', 'state-change'] as const
+/** 五种改动性质。replace：现在的结论明确，旧内容当时成不成立说不清；旧内容留成未核实的历史版本。 */
+export const CHANGE_KINDS = ['corroborate', 'refine', 'correct', 'state-change', 'replace'] as const
 export type ChangeKind = (typeof CHANGE_KINDS)[number]
+/** 变化记录的一条。 */
+export type ChangeTrailEntry = NonNullable<MemoryRecord['changeTrail']>[number]
+/** 带「之前是什么」的一条变化记录：检索按旧状态命中时依据的就是它。 */
+export type PriorStateEntry = ChangeTrailEntry & { previous: string }
 /** 读最近一次内容改动的性质：缺省是没改过（undefined），不认识的取值按细化处理。 */
 export function readChangeKind(kind: string | undefined): ChangeKind | undefined {
   if (kind === undefined) return undefined

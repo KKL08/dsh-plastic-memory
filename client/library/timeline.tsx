@@ -1,25 +1,24 @@
 /**
  * 记忆查看「时间线」（实验）：分组切换的第三格。数据经 timeline 打开时现取，不缓存、不进视图文件，打开期间别处改了不跟着变。
- * 按主题分泳道：主题收起时只有一串标记，展开后每条记忆一条泳道；状态变化把横条切成段，疏化清掉的、合并窗口并掉的空当分别注明，
- * 补回的状态按事实时间画成虚线段，出处锚是横条上的点，记忆梦境补的画成空心点。种类靠线型、空心和文字区分，不靠颜色。
- * 默认只看变过的、最近 90 天；点一段（或段上的点）在泳道下面看那一版：历史版本经 read-version 读内容（同历史版本区），
- * 当前版照列表里的卡片写。文字都是服务端遮盖过的，按纯文本显示。三条边界写在列表下面。
+ * 时间线只回答哪些记忆、什么时候变过、现在是哪一版；每一版的内容、出处和可信程度由详情页的历史版本列表回答。
+ * 按主题分组，一条记忆一行：左边名字，右边条带；所有行共用顶上一条时间轴，图比框宽时整张图一起横向滚动，名字一栏不动。
+ * 段只有三种：当前版本、旧版本、未核实（替换留下的），靠明度和形状区分、不靠色相，颜色都从主题色推出。
+ * 空档是一条细虚线。主题收起时只画变化时刻的竖线。点一段进这条记忆的详情并定位到那一版。
+ * 只画最近 30 天：横轴从 30 天前画到此刻，跨进来的段从左边界截断画起，整段在 30 天前的不画。
+ * 筛选状态由上层持有：从详情返回时「只看变过的」、折叠和滚动位置都回到点进去之前。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { scopeKey, type MemoryCard, type Scope, type Timeline, type TimelineAnchor, type TimelineLane, type VersionDetail } from '../../src/gui/contract.ts'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
+import { scopeKey, type MemoryCard, type Scope, type Timeline, type TimelineLane, type TimelineSegment } from '../../src/gui/contract.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { Switch } from '../settings/controls.tsx'
 import { useGateway, type BorrowedSession, type ExecutionResult } from '../gateway.ts'
-import { formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
-import { Button } from '../ui/Button.tsx'
+import { formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { EmptyState } from '../ui/EmptyState.tsx'
-import { SegmentedControl } from '../ui/Segmented.tsx'
 import { MemoryGroup, type FoldMemory, useFold } from './groups.tsx'
-import { failureText, versionBody, type Load } from './MemoryDetail.tsx'
-import { matchesQuery } from './shared.tsx'
+import { matchesQuery, scrollParentOf } from './shared.tsx'
 import {
-  axisPercent, factSpan, isLaneShown, TIMELINE_RANGES, timelineAxis, topicMarks, trackMinWidth, type TimelineAxis, type TimelineFilter, type TimelineRange,
+  axisPercent, axisTicks, changeSummary, isLaneShown, TIMELINE_DAYS, timelineAxis, topicMarks, trackMinPx, type TimelineAxis, type TimelineFilter,
 } from './timeline-model.ts'
 
 export type ReadyTimeline = Extract<Timeline, { status: 'ready' }>
@@ -52,149 +51,171 @@ export function useTimeline(session: BorrowedSession, layer: Scope | undefined):
   return loaded !== undefined && loaded.key === layerKey ? loaded.load : { kind: 'loading' }
 }
 
-/** 点开的那一段：当前版、某个历史版本，或补回的状态（都按版本标识认）。 */
-type Picked = { laneId: string; versionId?: string; isRecovered?: boolean }
+/** 一版在时间线和详情页里的画法：当前版本、旧版本、未核实（替换留下的）。 */
+export type VersionLook = 'current' | 'old' | 'replaced'
 
-/** 锚的改动性质 → 文案；不认识的取值（以后的版本加的、旧锚没有的）只叫「出处」，不按它特殊处理。 */
-const ANCHOR_KINDS = ['create', 'corroborate', 'refine', 'correct', 'state-change'] as const
-const anchorKind = (change: string | undefined) => (ANCHOR_KINDS as readonly string[]).includes(change ?? '') ? change as (typeof ANCHOR_KINDS)[number] : 'other'
+/** 段的画法：当前版没有版本标识；替换留下的画未核实；其余（含不认识的种类）画旧版本。 */
+export function segmentLook(segment: Pick<TimelineSegment, 'versionId' | 'kind'>): VersionLook {
+  if (segment.versionId === undefined) return 'current'
+  return segment.kind === 'replaced' ? 'replaced' : 'old'
+}
 
-const DEFAULT_FILTER: TimelineFilter = { range: '90d', onlyChanged: true }
+/** 和时间线条带同画法的小样：图例和详情页的状态标签用。 */
+export function VersionSwatch({ look }: { look: VersionLook }) {
+  return <span className={`pm-tl-swatch pm-tl-look--${look}`} aria-hidden="true" />
+}
 
-export function TimelineView({ layer, data, session, now, fold, query, cards, onOpenDetail }: {
+/** 离开时间线去详情时记下的位置：页面的纵向滚动、图的横向滚动。返回时复原一次。 */
+export interface TimelinePosition { top: number; left: number }
+
+export function TimelineView({ layer, data, now, fold, query, cards, filter, onFilter, backPosition, onOpenDetail }: {
   layer: Scope
   data: ReadyTimeline
-  session: BorrowedSession
   now: number
   fold: FoldMemory | undefined
   query: string
-  /** 列表视图里这个范围的卡：当前版的内容照它写，搜索按它过滤。 */
+  /** 列表视图里这个范围的卡：搜索按它过滤。 */
   cards: readonly MemoryCard[]
-  onOpenDetail: (memoryId: string) => void
+  filter: TimelineFilter
+  onFilter: (next: TimelineFilter) => void
+  /** 去详情前写下位置、回来挂载时读出复原并清空。 */
+  backPosition: MutableRefObject<TimelinePosition | undefined>
+  /** 点一段：打开这条记忆的详情，定位到那一版（当前版不带版本标识）。 */
+  onOpenDetail: (memoryId: string, versionId: string | undefined) => void
 }) {
   const t = useT()
   const id = useId()
-  const [filter, setFilter] = useState<TimelineFilter>(DEFAULT_FILTER)
-  const [picked, setPicked] = useState<Picked>()
+  const chart = useRef<HTMLDivElement>(null)
   const isSearching = query.trim() !== ''
   const folds = useFold(fold, `timeline|${scopeKey(layer)}`, isSearching)
-  const cardOf = (memoryId: string) => cards.find(c => c.id === memoryId)
   const matches = (lane: TimelineLane) => {
     if (!isSearching) return true
-    const card = cardOf(lane.id)
+    const card = cards.find(c => c.id === lane.id)
     return card === undefined ? lane.name.toLowerCase().includes(query.trim().toLowerCase()) : matchesQuery(card, query)
   }
   const topics = data.topics
     .map(topic => ({ topic, lanes: topic.lanes.filter(lane => isLaneShown(lane, filter, now) && matches(lane)) }))
     .filter(({ topic, lanes }) => lanes.length > 0 || topic.unreadable > 0)
-  const axis = timelineAxis(topics.flatMap(g => g.lanes), now)
+  const shown = topics.flatMap(g => g.lanes)
+  const axis = timelineAxis(shown, now)
+  const ticks = axisTicks(axis)
   const isUnsortedOnly = topics.every(g => g.topic.isUnsorted || g.lanes.length === 0)
-  const toggle = (next: Picked) => {
-    setPicked(prev => (prev?.laneId === next.laneId && prev.versionId === next.versionId && prev.isRecovered === next.isRecovered ? undefined : next))
+  const hasChart = topics.length > 0
+  // 打开时停在最近的一端；从详情回来时复原离开前的位置（只复原这一次）
+  useLayoutEffect(() => {
+    const el = chart.current
+    if (el === null) return
+    const back = backPosition.current
+    backPosition.current = undefined
+    if (back === undefined) {
+      el.scrollLeft = el.scrollWidth
+      return
+    }
+    el.scrollLeft = back.left
+    const page = scrollParentOf(el)
+    if (page !== undefined) page.scrollTop = back.top
+  }, [hasChart])
+  const open = (memoryId: string, versionId: string | undefined) => {
+    const el = chart.current!
+    backPosition.current = { top: scrollParentOf(el)?.scrollTop ?? 0, left: el.scrollLeft }
+    onOpenDetail(memoryId, versionId)
   }
-  const body = topics.length === 0
-    ? <EmptyState variant="daily" title={t(isSearching ? 'library.search.none' : 'library.timeline.empty')} />
+  const summary = changeSummary(shown, now)
+  // 单复数：只有一次变化用 .once，只有一条记忆用 .one（英文要分，中文同一句）
+  const isOnce = summary.changes === 1
+  const isOne = summary.memories === 1
+  const summaryKey = isOnce ? 'library.timeline.summary.once' : isOne ? 'library.timeline.summary.one' : 'library.timeline.summary'
+  const body = !hasChart
+    ? <EmptyState variant="daily" title={t(isSearching ? 'library.search.none' : 'library.timeline.empty', { days: formatNumber(TIMELINE_DAYS) })} />
     : (
-      <div className="pm-memgroups">
-        {topics.map(({ topic, lanes }) => {
-          const key = `topic:${topic.fileName}`
-          const isOpen = folds.isOpen(key, isUnsortedOnly)
-          const title = topic.isUnsorted ? t('library.topics.unsorted') : topic.name
-          return (
-            <MemoryGroup
-              key={key}
-              title={title}
-              count={lanes.length}
-              now={now}
-              isOpen={isOpen}
-              onToggle={() => { folds.toggle(key, isOpen) }}
-              aside={<TopicMarks title={title} lanes={lanes} axis={axis} />}
-            >
-              {lanes.map(lane => (
-                <Lane
-                  key={lane.id}
-                  lane={lane}
-                  axis={axis}
+      <div ref={chart} className="pm-tl-chart">
+        <div className="pm-tl-canvas" style={{ '--pm-tl-min': `${trackMinPx(axis)}px` } as CSSProperties}>
+          <div className="pm-tl-row pm-tl-axis" aria-hidden="true">
+            <span className="pm-tl-name" />
+            <div className="pm-tl-track">
+              {ticks.map(tick => <span key={tick} className="pm-tl-tick" style={{ left: pct(axisPercent(tick, axis)) }}>{formatCalendarDay(tick, now, t)}</span>)}
+              <span className="pm-tl-tick pm-tl-tick--end">{axis.end === now ? t('library.timeline.axis.now') : formatCalendarDay(axis.end, now, t)}</span>
+            </div>
+          </div>
+          <div className="pm-memgroups">
+            {topics.map(({ topic, lanes }) => {
+              const key = `topic:${topic.fileName}`
+              const isOpen = folds.isOpen(key, isUnsortedOnly)
+              const title = topic.isUnsorted ? t('library.topics.unsorted') : topic.name
+              return (
+                <MemoryGroup
+                  key={key}
+                  title={title}
+                  count={lanes.length}
                   now={now}
-                  picked={picked?.laneId === lane.id ? picked : undefined}
-                  onPick={toggle}
+                  isOpen={isOpen}
+                  onToggle={() => { folds.toggle(key, isOpen) }}
+                  aside={<TopicMarks title={title} lanes={lanes} axis={axis} />}
                 >
-                  {picked?.laneId === lane.id
-                    ? (
-                      <PickedVersion
-                        layer={layer}
-                        session={session}
-                        lane={lane}
-                        pick={picked}
-                        card={cardOf(lane.id)}
-                        titles={data.sessionTitles}
-                        now={now}
-                        onOpenDetail={() => { onOpenDetail(lane.id) }}
-                      />
-                    )
+                  {lanes.map(lane => <Lane key={lane.id} lane={lane} axis={axis} ticks={ticks} now={now} onOpen={open} />)}
+                  {topic.unreadable > 0
+                    ? <li className="pm-tl-note-row"><p className="pm-lib-result-text">{t('library.timeline.unreadableRows', { n: formatNumber(topic.unreadable) })}</p></li>
                     : null}
-                </Lane>
-              ))}
-              {topic.unreadable > 0
-                ? <li className="pm-list-row pm-tl-note-row"><p className="pm-lib-result-text">{t('library.timeline.unreadableRows', { n: formatNumber(topic.unreadable) })}</p></li>
-                : null}
-            </MemoryGroup>
-          )
-        })}
+                </MemoryGroup>
+              )
+            })}
+          </div>
+        </div>
       </div>
     )
   return (
     <div className="pm-tl">
       <div className="pm-tl-bar">
         <Chip variant="neutral">{t('settings.experimental')}</Chip>
-        <SegmentedControl
-          id={`${id}-range`}
-          label={t('library.timeline.range')}
-          value={filter.range}
-          options={TIMELINE_RANGES.map(range => ({ value: range, label: t(`library.timeline.range.${range}`) }))}
-          onChange={(range: TimelineRange) => { setFilter(f => ({ ...f, range })) }}
-        />
         <span className="pm-tl-changed">
           <label htmlFor={`${id}-changed`}>{t('library.timeline.onlyChanged')}</label>
-          <Switch id={`${id}-changed`} checked={filter.onlyChanged} onChange={(onlyChanged) => { setFilter(f => ({ ...f, onlyChanged })) }} />
+          <Switch id={`${id}-changed`} checked={filter.onlyChanged} onChange={(onlyChanged) => { onFilter({ onlyChanged }) }} />
         </span>
       </div>
-      <ul className="pm-tl-legend" aria-label={t('library.timeline.legend')}>
-        {(['thinned', 'merged', 'recovered', 'dreams'] as const).map(kind => (
-          <li key={kind}><span className={`pm-tl-key pm-tl-key--${kind}`} aria-hidden="true" />{t(`library.timeline.legend.${kind}`)}</li>
-        ))}
-      </ul>
+      <div className="pm-tl-key">
+        <p className="pm-tl-summary">
+          {t(summaryKey, { days: formatNumber(TIMELINE_DAYS), n: formatNumber(summary.memories), changes: formatNumber(summary.changes) })}
+        </p>
+        <ul className="pm-tl-legend" aria-label={t('library.timeline.legend')}>
+          {(['current', 'old', 'replaced'] as const).map(look => <li key={look}><VersionSwatch look={look} />{t(`library.timeline.legend.${look}`)}</li>)}
+        </ul>
+      </div>
       {!data.isComplete ? <p className="pm-tl-hint" role="status">{t('library.timeline.partial')}</p> : null}
-      <div role="tabpanel" id={`${id}-range-${filter.range}-panel`} aria-labelledby={`${id}-range-${filter.range}`}>{body}</div>
+      {body}
       <ul className="pm-tl-bounds" aria-label={t('library.timeline.bounds')}>
-        {(['before', 'anchors', 'titles'] as const).map(key => <li key={key}>{t(`library.timeline.bounds.${key}`)}</li>)}
+        {(['gap', 'before'] as const).map(key => <li key={key}>{t(`library.timeline.bounds.${key}`)}</li>)}
       </ul>
-    </div>
-  )
-}
-
-/** 主题收起时的那串标记：状态变化画短竖线，出处画点，记忆梦境补的画空心点；读屏念条数。 */
-function TopicMarks({ title, lanes, axis }: { title: string; lanes: readonly TimelineLane[]; axis: TimelineAxis }) {
-  const t = useT()
-  const marks = topicMarks(lanes)
-  const changes = marks.filter(m => m.kind === 'change').length
-  return (
-    <div className="pm-tl-marks" role="img" aria-label={t('library.timeline.marks', { title, changes: formatNumber(changes), anchors: formatNumber(marks.length - changes) })}>
-      {marks.map((m, i) => <span key={i} className={`pm-tl-mark pm-tl-mark--${m.kind}`} style={{ left: `${axisPercent(m.at, axis)}%` }} />)}
     </div>
   )
 }
 
 const pct = (n: number) => `${n}%`
 
-/** 一条泳道：名称（历史读不全时带一句），下面一条横轴，画段、空当、补回的状态和出处的点；点开的那一版接在下面。 */
-function Lane({ lane, axis, now, picked, onPick, children }: {
+/** 主题收起时的那一行：各泳道变过的时刻画短竖线，和展开后的条带同一个比例；读屏念变化次数。 */
+function TopicMarks({ title, lanes, axis }: { title: string; lanes: readonly TimelineLane[]; axis: TimelineAxis }) {
+  const t = useT()
+  const marks = topicMarks(lanes, axis)
+  return (
+    <div className="pm-tl-row pm-tl-marks">
+      <span className="pm-tl-name" />
+      <div className="pm-tl-track" role="img" aria-label={t('library.timeline.marks', { title, changes: formatNumber(marks.length) })}>
+        {marks.map((at, i) => <span key={i} className="pm-tl-mark" style={{ left: pct(axisPercent(at, axis)) }} />)}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 一条泳道：名字（历史读不全时带一句），条带上画段和空档；每段是一个按钮，点了进详情。各段时段可能重叠，照各自的起止画；
+ * 跨过横轴起点的段和空档从左边界截断画起，读屏仍念真实的起止；整段在起点之前的不画。
+ * 按画出来的宽度从宽到窄往上叠，越窄越在上层：被整个包住的段、靠最小宽度画出来又紧挨着下一段的短段，都整段露在上面、点得到。
+ */
+function Lane({ lane, axis, ticks, now, onOpen }: {
   lane: TimelineLane
   axis: TimelineAxis
+  ticks: readonly number[]
   now: number
-  picked: Picked | undefined
-  onPick: (pick: Picked) => void
-  children: ReactNode
+  onOpen: (memoryId: string, versionId: string | undefined) => void
 }) {
   const t = useT()
   const day = (ms: number) => formatDay(ms, now, t)
@@ -203,158 +224,48 @@ function Lane({ lane, axis, now, picked, onPick, children }: {
     // 起点晚于终点（当前版起点晚于此刻）时不画负宽，留最小宽度
     return { left: pct(left), width: pct(Math.max(0, axisPercent(end, axis) - left)) }
   }
-  const isPicked = (versionId: string | undefined, isRecovered = false) => picked !== undefined && picked.versionId === versionId && (picked.isRecovered === true) === isRecovered
-  // 历史比框长时在框里横向滚动；打开和换了横轴时停在最近的一端
-  const scroller = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const el = scroller.current!
-    el.scrollLeft = el.scrollWidth
-  }, [axis.start, axis.end])
+  const endOf = (seg: TimelineLane['segments'][number]) => seg.endedAt ?? now
+  const segments = lane.segments.filter(seg => endOf(seg) > axis.start)
+  // 画出来的宽度跟着横轴里的那一截走（最小宽度只往上补）：横轴右端不早于任何一段的终点，只有左边会截，按截后的时长比就是按画出的宽度比，不用量
+  const lengthOf = (seg: TimelineLane['segments'][number]) => endOf(seg) - Math.max(seg.startedAt, axis.start)
+  const layerOf = (seg: TimelineLane['segments'][number]) => segments.filter(other => lengthOf(other) > lengthOf(seg)).length
   return (
-    <li className="pm-list-row pm-tl-lane" aria-label={lane.name}>
-      <div className="pm-tl-lane-head">
-        <span className="pm-tl-lane-name">{lane.name}</span>
+    <li className="pm-tl-row pm-tl-lane" aria-label={lane.name}>
+      <span className="pm-tl-name">
+        <span className="pm-tl-lane-name" title={lane.name}>{lane.name}</span>
         {!lane.isHistoryComplete ? <span className="pm-tl-lane-note">{t('library.timeline.partialLane')}</span> : null}
+      </span>
+      <div className="pm-tl-track">
+        {ticks.map(tick => <span key={tick} className="pm-tl-grid" style={{ left: pct(axisPercent(tick, axis)) }} aria-hidden="true" />)}
+        {lane.gaps.filter(gap => gap.endedAt > axis.start).map((gap) => {
+          const label = t('library.timeline.gap', { start: day(gap.startedAt), end: day(gap.endedAt) })
+          return <span key={`gap${gap.startedAt}`} role="img" aria-label={label} title={label} className="pm-tl-gap" style={span(gap.startedAt, gap.endedAt)} />
+        })}
+        {segments.map((seg) => {
+          const look = segmentLook(seg)
+          const layer = layerOf(seg)
+          const label = t('library.timeline.segment', {
+            name: lane.name,
+            span: seg.endedAt === undefined
+              ? t('library.timeline.segment.since', { start: day(seg.startedAt) })
+              : t('library.timeline.segment.span', { start: day(seg.startedAt), end: day(seg.endedAt) }),
+            state: t(`library.timeline.legend.${look}`),
+          })
+          return (
+            <button
+              key={seg.versionId ?? 'current'}
+              type="button"
+              className={`pm-tl-seg pm-tl-look--${look}`}
+              // 当前版画到此刻：横轴因晚于此刻的时间延长时，当前版也不跟着延
+              style={{ ...span(seg.startedAt, endOf(seg)), ...(layer > 0 ? { zIndex: layer } : {}) }}
+              aria-label={label}
+              title={label}
+              onClick={() => { onOpen(lane.id, seg.versionId) }}
+            />
+          )
+        })}
       </div>
-      <div ref={scroller} className="pm-tl-scroll">
-        <div className="pm-tl-axis" style={{ minWidth: trackMinWidth(axis) }}>
-          <div className="pm-tl-track">
-            {lane.gaps.map(gap => {
-              const label = t(`library.timeline.gap.${gap.cause}`, { start: day(gap.startedAt), end: day(gap.endedAt) })
-              return <span key={`gap${gap.startedAt}`} role="img" aria-label={label} title={label} className={`pm-tl-gap pm-tl-gap--${gap.cause}`} style={span(gap.startedAt, gap.endedAt)} />
-            })}
-            {lane.segments.map((seg) => {
-              const isCurrent = seg.versionId === undefined
-              const label = isCurrent
-                ? t('library.timeline.segment.current', { name: lane.name, start: day(seg.startedAt) })
-                : t('library.timeline.segment', { name: lane.name, start: day(seg.startedAt), end: day(seg.endedAt!) })
-              return (
-                <button
-                  key={seg.versionId ?? 'current'}
-                  type="button"
-                  className={isCurrent ? 'pm-tl-seg pm-tl-seg--current' : 'pm-tl-seg'}
-                  // 当前版画到此刻：横轴因晚于此刻的时间延长时，当前版也不跟着延
-                  style={span(seg.startedAt, seg.endedAt ?? now)}
-                  aria-label={label}
-                  title={label}
-                  aria-pressed={isPicked(seg.versionId)}
-                  onClick={() => { onPick({ laneId: lane.id, ...(seg.versionId !== undefined ? { versionId: seg.versionId } : {}) }) }}
-                />
-              )
-            })}
-            {lane.recovered.map((r) => {
-              const fact = factSpan(r.factTime)
-              const label = t('library.timeline.recovered', { time: r.factTime })
-              return (
-                <button
-                  key={r.versionId}
-                  type="button"
-                  className={`pm-tl-recovered pm-tl-recovered--${fact.precision}`}
-                  style={span(fact.start, fact.end)}
-                  aria-label={label}
-                  title={label}
-                  aria-pressed={isPicked(r.versionId, true)}
-                  onClick={() => { onPick({ laneId: lane.id, versionId: r.versionId, isRecovered: true }) }}
-                />
-              )
-            })}
-            {lane.anchors.map((a, i) => {
-              const label = anchorLabel(a, now, t)
-              return (
-                <button
-                  key={`a${i}`}
-                  type="button"
-                  className={`pm-tl-anchor${a.isDreams ? ' pm-tl-anchor--dreams' : ''}`}
-                  style={{ left: pct(axisPercent(a.at, axis)) }}
-                  aria-label={label}
-                  title={label}
-                  onClick={() => { onPick({ laneId: lane.id, ...(a.versionId !== undefined ? { versionId: a.versionId } : {}), ...(isRecoveredAnchor(lane, a) ? { isRecovered: true } : {}) }) }}
-                />
-              )
-            })}
-          </div>
-          {/* 两端的日期：在滚动框里跟着横轴走；段和点的名字里已有日期，读屏不再念 */}
-          <div className="pm-tl-ticks" aria-hidden="true">
-            <span>{day(axis.start)}</span>
-            <span>{axis.end === now ? t('library.timeline.axis.now') : day(axis.end)}</span>
-          </div>
-        </div>
-      </div>
-      {children}
     </li>
-  )
-}
-
-const isRecoveredAnchor = (lane: TimelineLane, a: TimelineAnchor) => a.versionId !== undefined && lane.recovered.some(r => r.versionId === a.versionId)
-
-function anchorLabel(a: TimelineAnchor, now: number, t: Translate): string {
-  const base = t('library.timeline.anchor', { kind: t(`library.timeline.anchor.${anchorKind(a.change)}`), date: formatDay(a.at, now, t) })
-  return a.isDreams ? t('library.timeline.anchor.dreams', { base }) : base
-}
-
-/**
- * 点开的那一版：时段、变化原因、事实时间、出处会话（宿主给了标题写标题，没给只写日期），再是内容。
- * 出处会话是这一版记录上的出处（同历史版本区），取这一版自己带的 source，不从去重后的点反推；
- * 响应里没有 source（旧的响应形状）时，退回归在这一版名下的点里最新的那个。历史版本和补回的状态经 read-version 读内容；当前版照列表里的卡片写，带「查看详情」。
- */
-function PickedVersion({ layer, session, lane, pick, card, titles, now, onOpenDetail }: {
-  layer: Scope
-  session: BorrowedSession
-  lane: TimelineLane
-  pick: Picked
-  card: MemoryCard | undefined
-  titles: Readonly<Record<string, string>>
-  now: number
-  onOpenDetail: () => void
-}) {
-  const t = useT()
-  const gateway = useGateway()
-  const [read, setRead] = useState<Load<VersionDetail>>({ kind: 'loading' })
-  const { versionId } = pick
-  const sessionId = session.kind === 'ready' ? session.sessionId : undefined
-  useEffect(() => {
-    if (versionId === undefined || sessionId === undefined) return
-    let isCurrent = true
-    setRead({ kind: 'loading' })
-    void gateway.execute(sessionId, { cmd: 'read-version', memoryId: lane.id, layer, versionId }).then((r) => {
-      if (!isCurrent) return
-      setRead(r.ok && r.version !== undefined ? { kind: 'ready', data: r.version } : { kind: 'failed', text: r.ok ? t('detail.failed', { detail: r.cmd }) : failureText(r, t) })
-    })
-    return () => { isCurrent = false }
-  }, [lane.id, versionId, sessionId !== undefined])
-  const day = (ms: number) => formatDay(ms, now, t)
-  const recovered = pick.isRecovered === true ? lane.recovered.find(r => r.versionId === versionId) : undefined
-  const segment = recovered === undefined ? lane.segments.find(s => s.versionId === versionId) : undefined
-  const source = recovered?.source ?? segment?.source ?? lane.anchors.filter(a => a.versionId === versionId).at(-1)
-  const span = recovered !== undefined ? t('library.timeline.recovered', { time: recovered.factTime })
-    : segment?.versionId === undefined ? t('library.timeline.picked.current', { start: day(segment!.startedAt) })
-      : t('detail.history.span', { start: day(segment.startedAt), end: day(segment.endedAt!) })
-  const reason = recovered?.reason ?? segment?.reason
-  const factTime = recovered === undefined ? segment?.factTime : undefined
-  const title = source === undefined ? undefined : titles[source.session]
-  return (
-    <section className="pm-tl-picked" aria-label={lane.name}>
-      <p className="pm-tl-picked-span">{span}</p>
-      {reason !== undefined ? <p className="pm-history-reason">{reason !== '' ? reason : t('detail.history.noReason')}</p> : null}
-      {factTime !== undefined || source !== undefined
-        ? (
-          <p className="pm-history-meta">
-            {factTime !== undefined ? <span>{t('detail.history.factTime', { time: factTime })}</span> : null}
-            {source !== undefined
-              ? <span title={source.session}>{title !== undefined ? t('library.timeline.session.titled', { title }) : t('library.timeline.session.dated', { date: day(source.at) })}</span>
-              : null}
-          </p>
-        )
-        : null}
-      {versionId !== undefined
-        ? <div className="pm-history-body">{versionBody(read, t)}</div>
-        : (
-          <>
-            {card !== undefined ? <p className="pm-history-version-text">{card.content}</p> : null}
-            <div><Button size="sm" onClick={onOpenDetail}>{t('library.timeline.openDetail')}</Button></div>
-          </>
-        )}
-    </section>
   )
 }
 
@@ -362,58 +273,56 @@ export const timelineCss = `
 .pm-tl { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .pm-tl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 0 0 16px; }
 .pm-tl-changed { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
-.pm-tl-legend, .pm-tl-bounds { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0 16px; list-style: none; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
-.pm-tl-bounds { flex-direction: column; gap: 2px; }
+.pm-tl-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 0 16px; }
+.pm-tl-summary { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
+.pm-tl-legend, .pm-tl-bounds { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-tl-bounds { flex-direction: column; gap: 2px; padding: 0 16px; }
 .pm-tl-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .pm-tl-hint { margin: 0; padding: 0 16px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
-.pm-tl-key { display: inline-block; flex: none; width: 16px; height: 8px; box-sizing: border-box; border-radius: 2px; }
-.pm-tl-key--thinned { border: 1px dashed var(--pm-text-3); }
-.pm-tl-key--merged { border: 1px dotted var(--pm-text-3); }
-.pm-tl-key--recovered { border: 1px dashed var(--pm-text-2); }
-.pm-tl-key--dreams { width: 8px; border: 1.5px solid var(--pm-text); border-radius: 50%; background: var(--pm-bg); }
-/* 收起时的那串标记：和展开后的横轴同一个比例 */
-.pm-tl-marks { position: relative; height: 12px; margin: 0 12px 6px 30px; }
-.pm-tl-mark { position: absolute; top: 2px; transform: translateX(-50%); }
-.pm-tl-mark--change { width: 2px; height: 8px; background: var(--pm-text-2); }
-.pm-tl-mark--anchor, .pm-tl-mark--dreams { top: 3px; width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; background: var(--pm-text-3); }
-.pm-tl-mark--dreams { border: 1.5px solid var(--pm-text-2); background: var(--pm-bg); }
-.pm-list-row.pm-tl-lane { flex-direction: column; align-items: stretch; gap: 6px; }
-.pm-tl-lane-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
-.pm-tl-lane-name { min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }
-.pm-tl-lane-note { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 /*
- * 历史长的泳道只在自己的框里横向滚动，页面不出横向滚动条。左右 6px 留给贴边的点（半径 5px）和段的最小宽度，
- * 留在框的内边距里：横轴的最小宽度 100% 按内边距以内算，放得下时框里不出滚动条（写成横轴的外边距会多出 12px）。
+ * 三种画法：当前版本实心；旧版本浅底描边；未核实同旧版本的描边框，框里 135° 细斜纹（斜纹是图案编码，不算渐变）。
+ * 颜色都从主题色推出（--pm-accent-faint、--pm-accent-hatch 定义在主题令牌里），亮暗、两种主题色共用。
  */
-.pm-tl-scroll { min-width: 0; padding: 0 6px; overflow-x: auto; overscroll-behavior-x: contain; }
-/* 横轴：段画在中线上，点压在段上 */
-.pm-tl-track { position: relative; height: 20px; }
-.pm-tl-ticks { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
-.pm-tl-seg, .pm-tl-gap, .pm-tl-recovered {
-  position: absolute; top: 6px; height: 8px; min-width: 4px; box-sizing: border-box; margin: 0; padding: 0; border-radius: 2px;
+.pm-tl-look--current::before, .pm-tl-swatch.pm-tl-look--current { height: 10px; background: var(--pm-accent); }
+.pm-tl-look--old::before, .pm-tl-swatch.pm-tl-look--old { height: 8px; border: 1px solid var(--pm-accent); background: var(--pm-accent-faint); }
+.pm-tl-look--replaced::before, .pm-tl-swatch.pm-tl-look--replaced {
+  height: 8px; border: 1px solid var(--pm-accent);
+  background: repeating-linear-gradient(135deg, var(--pm-accent-hatch) 0 1px, var(--pm-bg) 1px 4px);
 }
-.pm-tl-seg { border: 0; background: var(--pm-line-input); cursor: pointer; }
-.pm-tl-seg.pm-tl-seg--current { background: var(--pm-text-3); }
-.pm-tl-gap { border: 1px dashed var(--pm-text-3); background: transparent; }
-.pm-tl-gap.pm-tl-gap--merge-window { border-style: dotted; }
-.pm-tl-recovered { top: 4px; height: 12px; border: 1px dashed var(--pm-text-2); background: transparent; cursor: pointer; }
-/* 事实时间只到年、月的：画满那个时段，两端虚化 */
-.pm-tl-recovered.pm-tl-recovered--year, .pm-tl-recovered.pm-tl-recovered--month {
-  -webkit-mask-image: linear-gradient(to right, transparent, var(--pm-text) 20%, var(--pm-text) 80%, transparent);
-  mask-image: linear-gradient(to right, transparent, var(--pm-text) 20%, var(--pm-text) 80%, transparent);
+.pm-tl-swatch { display: inline-block; flex: none; width: 16px; box-sizing: border-box; border-radius: 3px; }
+/*
+ * 整张图共用一个横向滚动区：名字一栏和组标题贴左不动，顶轴跟着条带滚。
+ * 条带一栏至少按天数撑开（--pm-tl-min），比框窄时撑满框；组标题的宽度取滚动框的可见宽度（容器查询单位）。
+ */
+.pm-tl-chart { min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; container-type: inline-size; }
+.pm-tl-canvas { width: max-content; min-width: 100%; }
+.pm-tl-row { display: grid; grid-template-columns: 222px minmax(var(--pm-tl-min, 0px), 1fr); align-items: center; padding-right: 16px; }
+.pm-tl-name {
+  position: sticky; left: 0; z-index: 1; align-self: stretch; display: flex; flex-direction: column; justify-content: center;
+  min-width: 0; padding: 0 12px 0 30px; background: var(--pm-bg);
 }
-.pm-tl-anchor {
-  position: absolute; top: 5px; width: 10px; height: 10px; margin: 0 0 0 -5px; padding: 0; box-sizing: border-box;
-  border: 2px solid var(--pm-bg); border-radius: 50%; background: var(--pm-text); cursor: pointer;
+.pm-tl-lane-name { font-size: 13px; line-height: 1.5; color: var(--pm-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-tl-lane-note { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-tl-chart .pm-memgroup-heading, .pm-tl-note-row { position: sticky; left: 0; width: 100cqw; }
+.pm-tl-note-row { padding: 6px 16px 6px 30px; list-style: none; }
+/* 条带自成一层：被包住的段往上叠时，滚动中也不会盖过贴左的名字栏 */
+.pm-tl-track { position: relative; height: 20px; isolation: isolate; }
+.pm-tl-lane { min-height: 32px; }
+.pm-tl-axis .pm-tl-track { height: 18px; }
+.pm-tl-tick { position: absolute; top: 0; transform: translateX(-50%); font-size: 11px; line-height: 18px; color: var(--pm-text-2); white-space: nowrap; }
+.pm-tl-tick--end { right: 0; transform: none; }
+.pm-tl-grid { position: absolute; top: -6px; bottom: -6px; width: 0; border-left: .5px solid var(--pm-line); }
+/* 收起时的竖线：和展开后的条带同一个比例 */
+.pm-tl-marks { margin-bottom: 6px; }
+.pm-tl-marks .pm-tl-track { height: 12px; }
+.pm-tl-mark { position: absolute; top: 2px; width: 2px; height: 8px; margin-left: -1px; border-radius: 1px; background: var(--pm-accent); }
+/* 空档：半高处一条细虚线 */
+.pm-tl-gap { position: absolute; top: 50%; height: 0; border-top: 1px dashed var(--pm-accent); }
+/* 段：按钮占满条带的高，好点；看得见的条画在 ::before 里，左右各缩 1px，相邻两段之间留 2px 缝；条最短 4px */
+.pm-tl-seg {
+  position: absolute; top: 0; height: 100%; min-width: 6px; margin: 0; padding: 0; border: 0; border-radius: 3px;
+  background: transparent; cursor: pointer;
 }
-.pm-tl-anchor.pm-tl-anchor--dreams { border: 2px solid var(--pm-text); background: var(--pm-bg); }
-@media (hover: hover) {
-  .pm-tl-seg:hover { background: var(--pm-text-2); }
-  .pm-tl-recovered:hover { background: var(--pm-hover); }
-}
-.pm-tl-seg[aria-pressed='true'], .pm-tl-recovered[aria-pressed='true'] { outline: 2px solid var(--pm-text); outline-offset: 1px; }
-.pm-tl-picked { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 10px; background: var(--pm-bg-block); }
-.pm-tl-picked-span { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
-.pm-tl-note-row { padding-top: 10px; padding-bottom: 10px; }
+.pm-tl-seg::before { content: ''; position: absolute; left: 1px; right: 1px; top: 50%; transform: translateY(-50%); box-sizing: border-box; border-radius: 3px; }
+@media (hover: hover) { .pm-tl-seg:hover::before { outline: 1px solid var(--pm-text-2); outline-offset: 1px; } }
 `
-

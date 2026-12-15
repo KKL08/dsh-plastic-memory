@@ -3,19 +3,22 @@ import { applyChange, applyMeta, stateStartOf, type Change, type ChangeAnchor, t
 import { memoryRecordSchema, type ChangeKind, type MemoryRecord } from './record-schema.ts'
 import type { MemoryLogger, MemoryStore } from './store.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
-import { layerOf, newVersionId, STATE_CHANGE_VERSION, type HistoryVersion } from './storage/history.ts'
+import { layerOf, newVersionId, REPLACED_VERSION, STATE_CHANGE_VERSION, type HistoryLayer, type HistoryVersion, type VersionHistory } from './storage/history.ts'
 import { INDEX_ROW_STEP } from './storage/file-table.ts'
 import { newWriteOp, type TopicIntent, type OpStep, type OpStepHandler } from './storage/table.ts'
 import { scopeOfMemory, type Scope } from './scope.ts'
 import { toToolOutput } from './output.ts'
 import { isCurrentPremise } from './links.ts'
 
-/** 合并窗口的缺省长度：同一会话在这段时间里接连做的状态变化只留一次档。配置项 history.mergeWindowMinutes。 */
-export const MERGE_WINDOW_MINUTES_DEFAULT = 60
+/**
+ * 合并窗口的缺省长度：同一会话在这段时间里接连做的状态变化只留一次档。配置项 history.mergeWindowMinutes。
+ * 缺省 0（不合并）：并进上一版时，中间那一版哪里都不剩；用户可以自己配成非零。
+ */
+export const MERGE_WINDOW_MINUTES_DEFAULT = 0
 /** 变化原因最多留多少字符：它随记忆文件和历史版本落盘，只要一句话。 */
 export const CHANGE_REASON_LIMIT = 500
 
-/** 状态变化写成之后留历史版本：新留一版，或并进上一次留的那版。 */
+/** 状态变化、替换写成之后留历史版本：新留一版，或并进上一次留的那版（只有状态变化会并）。 */
 export const HISTORY_STEP = 'history-version'
 
 interface HistoryStep extends OpStep {
@@ -27,13 +30,15 @@ interface HistoryStep extends OpStep {
   /** 留档时：改前那一版从什么时候起是当前版。 */
   startedAt?: number
   sessionId?: string
+  /** 留档时版本的种类；缺省按状态变化（操作日志里不带这一项的步骤都是状态变化留下的）。 */
+  versionKind?: typeof REPLACED_VERSION
 }
 
 /** 这次写入改前的那一版，按操作 id 暂存：正常写完时留档直接用它（带着原文件里不认识的键），中断后补做才回头读快照。 */
 const pendingBefore = new Map<string, { record: MemoryRecord; extras: Record<string, unknown> }>()
 
 /**
- * 历史版本步骤的处理器。能重复执行：版本里记着由哪几次操作形成，做过的不再做。
+ * 历史版本步骤的处理器。能重复执行：按这一步计划写入的版本 id 读那一版，里面已记着这次操作就不再做（不列全部版本，写入不随版本数变慢）。
  * 改前的内容正常取暂存的那份，中断后补做时取改前快照里的；快照已经不在（过期、被彻底删除抹掉）就留不了档，只记日志。
  */
 export function historySteps(store: MemoryStore, snapshots: SnapshotStore, log: MemoryLogger = console): Record<string, OpStepHandler> {
@@ -45,20 +50,19 @@ export function historySteps(store: MemoryStore, snapshots: SnapshotStore, log: 
       const found = scope === undefined ? undefined : await store.locate(record.id, scope)
       if (found === undefined) return
       const layer = layerOf(found)
-      const { versions } = await store.history.list(layer, record.id)
-      if (versions.some(v => v.writes.some(w => w.op === op))) return
+      const planned = await store.history.read(layer, record.id, step.versionId)
+      if (planned.kind === 'found' && planned.version.writes.some(w => w.op === op)) return
       // 原因不进操作日志（日志不留记忆里的文字）：从写成的那一版的最近一次内容改动里取
       const reason = record.lastChange?.op === op ? record.lastChange.reason : undefined
       const write = { op, at: step.at, snapshot: step.snapshotId, ...(reason !== undefined ? { reason } : {}) }
       if (step.mode === 'append') {
-        const version = versions.find(v => v.versionId === step.versionId)
-        if (version !== undefined) await store.history.write(layer, { ...version, writes: [...version.writes, write] })
+        if (planned.kind === 'found') await store.history.write(layer, { ...planned.version, writes: [...planned.version.writes, write] })
         return
       }
       const stashed = pendingBefore.get(op)
       const before = stashed?.record ?? (await snapshots.get(step.snapshotId))?.data.find(r => r.id === record.id && r.redacted !== true)
       if (before === undefined) {
-        log.warn(`[plastic-memory] 操作 ${op} 改前的内容已不在快照 ${step.snapshotId} 里，记忆 ${record.id} 这次状态变化没有留下历史版本`)
+        log.warn(`[plastic-memory] 操作 ${op} 改前的内容已不在快照 ${step.snapshotId} 里，记忆 ${record.id} 这次改动没有留下历史版本`)
         return
       }
       const version: HistoryVersion = {
@@ -67,7 +71,7 @@ export function historySteps(store: MemoryStore, snapshots: SnapshotStore, log: 
         extras: stashed?.extras ?? {},
         startedAt: step.startedAt ?? before.createdAt,
         endedAt: step.at,
-        kind: STATE_CHANGE_VERSION,
+        kind: step.versionKind ?? STATE_CHANGE_VERSION,
         ...(step.sessionId !== undefined ? { sessionId: step.sessionId } : {}),
         writes: [write],
       }
@@ -113,6 +117,7 @@ export interface CommitChangeInput<Stop = never> {
   /**
    * 要改的字段得看最新内容才定得下来时用它（和 fields 二选一，都给时用它）：锁内拿刚读到的那一版算，在拍快照之前。
    * 返回 stop 即不写，原样交回调用方。可以是异步的（要在写入段里再读别的记忆时）。
+   * 要对着最新内容核对之前是什么时，核对过的摘录随 previous 交回，优先于入参的 previous。
    */
   prepare?: (current: MemoryRecord) => Prepared<Stop> | Promise<Prepared<Stop>>
   /** 这次写入的出处；没有会话可指的后台写入不给。 */
@@ -121,8 +126,12 @@ export interface CommitChangeInput<Stop = never> {
   quote?: ChangeAnchor
   /** 谁写的：记进锚、最近一次内容改动和操作日志。 */
   by: string
-  /** 状态变化的原因，随历史版本留着。 */
+  /** 状态变化、替换的原因，随历史版本留着，也记进变化记录。 */
   reason?: string
+  /** 之前是什么（见 Change.previous）。 */
+  previous?: string
+  /** 这次显式给了的事实时间（见 Change.givenFactTime）。 */
+  givenFactTime?: string
   /** 发起这次写入的会话：合并窗口只对同一个会话开，不给就每次都留档。 */
   sessionId?: string
   at: number
@@ -140,17 +149,71 @@ export interface CommitChangeInput<Stop = never> {
   isBlocked?: (current: MemoryRecord) => boolean
 }
 
-type Prepared<Stop> = { fields: ChangeFields } | { stop: Stop }
+type Prepared<Stop> = { fields: ChangeFields; previous?: string } | { stop: Stop }
 
 export type CommitChangeResult<Stop = never> =
-  /** snapshotId：改前快照，补证不拍。version：这次状态变化留下或并进去的历史版本。 */
-  | { kind: 'written'; isTopicPending: boolean; /** 这次写入的操作 id。 */ op: string; record: MemoryRecord; /** 写入段里读到、这次改动拼在它上面的那一版；整条替换时被盖掉的内容以它为准。 */ before: MemoryRecord; snapshotId?: string; version?: { id: string; isMerged: boolean } }
+  /**
+   * snapshotId：改前快照，补证不拍。version：这次状态变化、替换留下或并进去的历史版本。
+   * isAppended：追加式状态变化，旧正文原样在新正文开头，按规则没有另存历史版本（没有 version 不等于这个：找不到位置时也没有）。
+   */
+  | { kind: 'written'; isTopicPending: boolean; /** 这次写入的操作 id。 */ op: string; record: MemoryRecord; /** 写入段里读到、这次改动拼在它上面的那一版；整条替换时被盖掉的内容以它为准。 */ before: MemoryRecord; snapshotId?: string; version?: { id: string; isMerged: boolean }; isAppended?: true }
   /** 调用方读到之后目标不在了、状态变了、换了作用域，或过不了调用方另给的条件，没写。 */
   | { kind: 'changed'; current: MemoryRecord | undefined }
   /** prepare 看了最新内容之后叫停，没写。 */
   | { kind: 'stopped'; stop: Stop }
   /** 拼出来的记录过不了格式校验，没写。 */
   | { kind: 'invalid'; reason: string }
+
+/**
+ * 追加式：两边去掉首尾空白后，旧正文不空，新正文以它开头、比它长，并且接缝落在句子之间：
+ * 旧正文以句末标点收尾（中文的 。！？；… 直接算；英文的 . ! ? ; 还要求接上来的部分以空白开头，挡住「3.5」「Inc.com」这类续写），
+ * 或者接上来的部分以换行开头（另起一行、列表加一项）。
+ * 只认句末：数字、标识符、闭括号、空格后面接着写，改的是旧正文最后那个词或那句话的意思（「版本 3」→「版本 3.5」、
+ * 「负责（后端）」→「负责（后端）以外的部分」），旧状态在新正文里已经读不出来。
+ * 只认开头：前面加几个字就能把意思反过来（「已不在……」）。宁可多存：真追加被判成另存只多一个文件，反过来就丢了旧状态。
+ */
+function isAppendOnly(before: string, after: string): boolean {
+  const old = before.trim()
+  const next = after.trim()
+  if (old === '' || next.length <= old.length || !next.startsWith(old)) return false
+  const tail = next.slice(old.length)
+  return /[。！？；…]$/u.test(old) || (/[.!?;]$/.test(old) && /^\s/.test(tail)) || /^\r?\n/.test(tail)
+}
+
+type HistoryPlan = Pick<HistoryStep, 'mode' | 'versionId' | 'startedAt'>
+
+/** 新留一版：版本 id 按结束时刻生成并避开目录里已有的文件名（写版本是改名覆盖，同名会盖掉旧版本）。 */
+async function archivePlan(history: VersionHistory, layer: HistoryLayer, target: MemoryRecord, at: number): Promise<HistoryPlan> {
+  const ids = await history.versionIds(layer, target.id)
+  return { mode: 'archive', versionId: newVersionId(at, ids), startedAt: stateStartOf(target, target.stateSince === undefined ? await lastEndedAt(history, layer, target.id, ids) : undefined) }
+}
+
+/** 最新的一版什么时候结束：从 id 最大的往前读，读不出的跳过（和列全部版本时跳过坏文件一样）。 */
+async function lastEndedAt(history: VersionHistory, layer: HistoryLayer, memoryId: string, ids: readonly string[]): Promise<number | undefined> {
+  for (const id of ids.toReversed()) {
+    const read = await history.read(layer, memoryId, id)
+    if (read.kind === 'found') return read.version.endedAt
+  }
+  return undefined
+}
+
+/**
+ * 窗口非零时判并不并：同一会话在窗口里接着改的并进上一次留的那版，窗口从上一次留档算起、不随追加往后延。要看上一版的会话和写入清单，列全部版本。
+ * 接着改才并：当前这一版得是那个版本最后一笔写下的。中间别人改过正文（另一个会话纠错、界面里改）就另留一版，不然中间那一版哪里都不剩。
+ * 当前这一版被某条决定引用为前提时也另留一版：决定依据的那个状态要留得住。上一版是替换留下的也不并（只认状态变化版本）。
+ */
+async function mergePlan(store: MemoryStore, layer: HistoryLayer, target: MemoryRecord, at: number, windowMs: number, sessionId: string): Promise<HistoryPlan> {
+  const { versions, isComplete } = await store.history.list(layer, target.id)
+  const last = versions.at(-1)
+  const lastWrite = last?.writes.at(-1)
+  const isMerged = isComplete && last !== undefined && last.kind === STATE_CHANGE_VERSION
+    && last.sessionId === sessionId && at >= last.endedAt && at - last.endedAt < windowMs
+    && lastWrite !== undefined && target.lastChange?.op === lastWrite.op && target.updatedAt === lastWrite.at
+    && !(await isCurrentPremise(store, target))
+  return isMerged
+    ? { mode: 'append', versionId: last.versionId }
+    : { mode: 'archive', versionId: newVersionId(at, versions.map(v => v.versionId)), startedAt: stateStartOf(target, last?.endedAt) }
+}
 
 /** 召回统计之外整条相等：清候选标记、搬作用域这类不碰修改时间的改动也算改过。 */
 export function isSameRecord(a: MemoryRecord, b: MemoryRecord): boolean {
@@ -160,7 +223,7 @@ export function isSameRecord(a: MemoryRecord, b: MemoryRecord): boolean {
 }
 
 /**
- * 把一次声明了性质的改动落到一条已有的记忆上：改前快照、按性质拼出新记录、写文件、状态变化留历史版本，整段在一个写入段里。
+ * 把一次声明了性质的改动落到一条已有的记忆上：改前快照、按性质拼出新记录、写文件、状态变化和替换留历史版本，整段在一个写入段里。
  * 新记录是锁内读到的最新版加上这次要改的字段：调用方读到之后别处改的注入档位、有效期、关联、锁都留着，改前快照拍的也是最新版。
  * 这里只管落盘：调用方是谁、该不该改、内容合不合规由调用方先判。前台保存在外面套确认码和子 agent 的规则，没有会话的后台写入直接调。
  *
@@ -189,31 +252,31 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
       ? await deps.snapshots.capture({ operation: 'pre-update', description: `更新记忆 ${target.id} 前`, records: [target, ...alsoSnapshot] }, at)
       : undefined
 
-    // 状态变化：新留一版，还是并进上一次留的那版。同一会话在窗口里接着改的并进去，窗口从上一次留档算起、不随追加往后延
+    // 状态变化：追加式的不另存；其余新留一版，还是并进上一次留的那版（见 mergePlan）。
+    // 替换永远新留一版：被替换的内容没核实过当时成不成立，不和别的版本混在一起
     let history: HistoryStep | undefined
     let before: { record: MemoryRecord; extras: Record<string, unknown> } | undefined
-    if (kind === 'state-change' && snapshot !== undefined) {
+    const isReplace = kind === 'replace'
+    // 当前这一版被某条决定引为前提时照常另存：决定依据的那个状态要留得住
+    const isAppended = kind === 'state-change' && isAppendOnly(target.content, prepared.fields.content ?? target.content)
+      && !(await isCurrentPremise(store, target))
+    if ((kind === 'state-change' || isReplace) && snapshot !== undefined && !isAppended) {
       const scope = scopeOfMemory(target)
       const found = scope === undefined ? undefined : await store.locate(target.id, scope)
       if (found !== undefined) {
-        const { versions, isComplete } = await store.history.list(layerOf(found), target.id)
-        const last = versions.at(-1)
+        const layer = layerOf(found)
         const windowMs = deps.mergeWindowMs ?? MERGE_WINDOW_MINUTES_DEFAULT * 60_000
-        // 接着改才并：当前这一版得是那个版本最后一笔写下的。中间别人改过正文（另一个会话纠错、界面里改）就另留一版，不然中间那一版哪里都不剩
-        const lastWrite = last?.writes.at(-1)
-        // 当前这一版被某条决定引用为前提时也另留一版：决定依据的那个状态要留得住
-        const isMerged = isComplete && last !== undefined && last.kind === STATE_CHANGE_VERSION && input.sessionId !== undefined
-          && last.sessionId === input.sessionId && at >= last.endedAt && at - last.endedAt < windowMs
-          && lastWrite !== undefined && target.lastChange?.op === lastWrite.op && target.updatedAt === lastWrite.at
-          && !(await isCurrentPremise(store, target))
+        // 并不了的（窗口 0、替换、没有会话）不解析全部版本：重名避让只要目录里的文件名，起点只在记录缺状态起点时读最新的一版
+        const plan = !isReplace && windowMs > 0 && input.sessionId !== undefined
+          ? await mergePlan(store, layer, target, at, windowMs, input.sessionId)
+          : await archivePlan(store.history, layer, target, at)
         history = {
           kind: HISTORY_STEP,
-          mode: isMerged ? 'append' : 'archive',
-          versionId: isMerged ? last.versionId : newVersionId(at, versions.map(v => v.versionId)),
+          ...plan,
           snapshotId: snapshot.id,
           at,
-          ...(isMerged ? {} : { startedAt: stateStartOf(target, last?.endedAt) }),
           ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+          ...(isReplace ? { versionKind: REPLACED_VERSION } : {}),
         }
         before = { record: target, extras: found.extras }
       }
@@ -222,11 +285,14 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
 
     const steps = [...(history !== undefined ? [history] : []), ...(snapshot !== undefined ? input.steps?.(snapshot.id) ?? [] : [])]
     const op = newWriteOp({ initiator: input.by, steps, topic: input.topic })
-    const reason = kind === 'state-change' ? input.reason?.trim().slice(0, CHANGE_REASON_LIMIT) : undefined
+    const reason = kind === 'state-change' || isReplace ? input.reason?.trim().slice(0, CHANGE_REASON_LIMIT) : undefined
+    const previous = prepared.previous ?? input.previous
     const change: Change = {
       kind: kind === 'meta' ? 'refine' : kind, fields: prepared.fields, anchor: input.anchor, quote: input.quote, by: input.by, op: op.id, at,
       ...(reason !== undefined && reason !== '' ? { reason } : {}),
-      isMergedIntoLastVersion: history?.mode === 'append',
+      ...(isAppended ? { unversioned: 'appended' as const } : history?.mode === 'append' ? { unversioned: 'merged' as const } : {}),
+      ...(previous !== undefined ? { previous } : {}),
+      ...(input.givenFactTime !== undefined ? { givenFactTime: input.givenFactTime } : {}),
     }
     const applied = kind === 'meta' ? applyMeta(target, prepared.fields) : applyChange(target, change)
     const parsed = memoryRecordSchema.safeParse(kind !== 'meta' && input.isUserConfirmed === true ? { ...applied, lastConfirmedAt: at } : applied)
@@ -255,6 +321,7 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
         before: target,
         ...(snapshot !== undefined ? { snapshotId: snapshot.id } : {}),
         ...(history !== undefined ? { version: { id: history.versionId, isMerged: history.mode === 'append' } } : {}),
+        ...(isAppended ? { isAppended } : {}),
       }
     } finally {
       pendingBefore.delete(op.id)
