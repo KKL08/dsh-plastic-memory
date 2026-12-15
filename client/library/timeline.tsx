@@ -1,10 +1,11 @@
 /**
  * 记忆查看「时间线」（实验）：分组切换的第三格。数据经 timeline 打开时现取，不缓存、不进视图文件，打开期间别处改了不跟着变。
  * 时间线只回答哪些记忆、什么时候变过、现在是哪一版；每一版的内容、出处和可信程度由详情页的历史版本列表回答。
- * 按主题分组，一条记忆一行：左边名字，右边条带；所有行共用顶上一条时间轴，历史长时整张图一起横向滚动，名字一栏不动。
+ * 按主题分组，一条记忆一行：左边名字，右边条带；所有行共用顶上一条时间轴，图比框宽时整张图一起横向滚动，名字一栏不动。
  * 段只有三种：当前版本、旧版本、未核实（替换留下的），靠明度和形状区分、不靠色相，颜色都从主题色推出。
  * 空档是一条细虚线。主题收起时只画变化时刻的竖线。点一段进这条记忆的详情并定位到那一版。
- * 筛选状态由上层持有：从详情返回时范围、「只看变过的」、折叠和滚动位置都回到点进去之前。
+ * 只画最近 30 天：横轴从 30 天前画到此刻，跨进来的段从左边界截断画起，整段在 30 天前的不画。
+ * 筛选状态由上层持有：从详情返回时「只看变过的」、折叠和滚动位置都回到点进去之前。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
 import { scopeKey, type MemoryCard, type Scope, type Timeline, type TimelineLane, type TimelineSegment } from '../../src/gui/contract.ts'
@@ -14,11 +15,10 @@ import { useGateway, type BorrowedSession, type ExecutionResult } from '../gatew
 import { formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { EmptyState } from '../ui/EmptyState.tsx'
-import { SegmentedControl } from '../ui/Segmented.tsx'
 import { MemoryGroup, type FoldMemory, useFold } from './groups.tsx'
 import { matchesQuery, scrollParentOf } from './shared.tsx'
 import {
-  axisPercent, axisTicks, changeSummary, isLaneShown, RANGE_DAYS, TIMELINE_RANGES, timelineAxis, topicMarks, trackMinPx, type TimelineAxis, type TimelineFilter, type TimelineRange,
+  axisPercent, axisTicks, changeSummary, isLaneShown, TIMELINE_DAYS, timelineAxis, topicMarks, trackMinPx, type TimelineAxis, type TimelineFilter,
 } from './timeline-model.ts'
 
 export type ReadyTimeline = Extract<Timeline, { status: 'ready' }>
@@ -101,7 +101,7 @@ export function TimelineView({ layer, data, now, fold, query, cards, filter, onF
   const ticks = axisTicks(axis)
   const isUnsortedOnly = topics.every(g => g.topic.isUnsorted || g.lanes.length === 0)
   const hasChart = topics.length > 0
-  // 打开、换范围时停在最近的一端；从详情回来时复原离开前的位置（只复原这一次）
+  // 打开时停在最近的一端；从详情回来时复原离开前的位置（只复原这一次）
   useLayoutEffect(() => {
     const el = chart.current
     if (el === null) return
@@ -114,21 +114,19 @@ export function TimelineView({ layer, data, now, fold, query, cards, filter, onF
     el.scrollLeft = back.left
     const page = scrollParentOf(el)
     if (page !== undefined) page.scrollTop = back.top
-  }, [filter.range, hasChart])
+  }, [hasChart])
   const open = (memoryId: string, versionId: string | undefined) => {
     const el = chart.current!
     backPosition.current = { top: scrollParentOf(el)?.scrollTop ?? 0, left: el.scrollLeft }
     onOpenDetail(memoryId, versionId)
   }
-  const summary = changeSummary(shown, filter.range, now)
+  const summary = changeSummary(shown, now)
   // 单复数：只有一次变化用 .once，只有一条记忆用 .one（英文要分，中文同一句）
   const isOnce = summary.changes === 1
   const isOne = summary.memories === 1
-  const summaryKey = filter.range === 'all'
-    ? (isOnce ? 'library.timeline.summary.all.once' : isOne ? 'library.timeline.summary.all.one' : 'library.timeline.summary.all')
-    : (isOnce ? 'library.timeline.summary.once' : isOne ? 'library.timeline.summary.one' : 'library.timeline.summary')
+  const summaryKey = isOnce ? 'library.timeline.summary.once' : isOne ? 'library.timeline.summary.one' : 'library.timeline.summary'
   const body = !hasChart
-    ? <EmptyState variant="daily" title={t(isSearching ? 'library.search.none' : 'library.timeline.empty')} />
+    ? <EmptyState variant="daily" title={t(isSearching ? 'library.search.none' : 'library.timeline.empty', { days: formatNumber(TIMELINE_DAYS) })} />
     : (
       <div ref={chart} className="pm-tl-chart">
         <div className="pm-tl-canvas" style={{ '--pm-tl-min': `${trackMinPx(axis)}px` } as CSSProperties}>
@@ -169,30 +167,21 @@ export function TimelineView({ layer, data, now, fold, query, cards, filter, onF
     <div className="pm-tl">
       <div className="pm-tl-bar">
         <Chip variant="neutral">{t('settings.experimental')}</Chip>
-        <SegmentedControl
-          id={`${id}-range`}
-          label={t('library.timeline.range')}
-          value={filter.range}
-          options={TIMELINE_RANGES.map(range => ({ value: range, label: t(`library.timeline.range.${range}`) }))}
-          onChange={(range: TimelineRange) => { onFilter({ ...filter, range }) }}
-        />
         <span className="pm-tl-changed">
           <label htmlFor={`${id}-changed`}>{t('library.timeline.onlyChanged')}</label>
-          <Switch id={`${id}-changed`} checked={filter.onlyChanged} onChange={(onlyChanged) => { onFilter({ ...filter, onlyChanged }) }} />
+          <Switch id={`${id}-changed`} checked={filter.onlyChanged} onChange={(onlyChanged) => { onFilter({ onlyChanged }) }} />
         </span>
       </div>
       <div className="pm-tl-key">
         <p className="pm-tl-summary">
-          {t(summaryKey, {
-            ...(filter.range === 'all' ? {} : { days: formatNumber(RANGE_DAYS[filter.range]) }), n: formatNumber(summary.memories), changes: formatNumber(summary.changes),
-          })}
+          {t(summaryKey, { days: formatNumber(TIMELINE_DAYS), n: formatNumber(summary.memories), changes: formatNumber(summary.changes) })}
         </p>
         <ul className="pm-tl-legend" aria-label={t('library.timeline.legend')}>
           {(['current', 'old', 'replaced'] as const).map(look => <li key={look}><VersionSwatch look={look} />{t(`library.timeline.legend.${look}`)}</li>)}
         </ul>
       </div>
       {!data.isComplete ? <p className="pm-tl-hint" role="status">{t('library.timeline.partial')}</p> : null}
-      <div role="tabpanel" id={`${id}-range-${filter.range}-panel`} aria-labelledby={`${id}-range-${filter.range}`}>{body}</div>
+      {body}
       <ul className="pm-tl-bounds" aria-label={t('library.timeline.bounds')}>
         {(['gap', 'before'] as const).map(key => <li key={key}>{t(`library.timeline.bounds.${key}`)}</li>)}
       </ul>
@@ -205,7 +194,7 @@ const pct = (n: number) => `${n}%`
 /** 主题收起时的那一行：各泳道变过的时刻画短竖线，和展开后的条带同一个比例；读屏念变化次数。 */
 function TopicMarks({ title, lanes, axis }: { title: string; lanes: readonly TimelineLane[]; axis: TimelineAxis }) {
   const t = useT()
-  const marks = topicMarks(lanes)
+  const marks = topicMarks(lanes, axis)
   return (
     <div className="pm-tl-row pm-tl-marks">
       <span className="pm-tl-name" />
@@ -218,6 +207,7 @@ function TopicMarks({ title, lanes, axis }: { title: string; lanes: readonly Tim
 
 /**
  * 一条泳道：名字（历史读不全时带一句），条带上画段和空档；每段是一个按钮，点了进详情。各段时段可能重叠，照各自的起止画；
+ * 跨过横轴起点的段和空档从左边界截断画起，读屏仍念真实的起止；整段在起点之前的不画。
  * 按画出来的宽度从宽到窄往上叠，越窄越在上层：被整个包住的段、靠最小宽度画出来又紧挨着下一段的短段，都整段露在上面、点得到。
  */
 function Lane({ lane, axis, ticks, now, onOpen }: {
@@ -235,9 +225,10 @@ function Lane({ lane, axis, ticks, now, onOpen }: {
     return { left: pct(left), width: pct(Math.max(0, axisPercent(end, axis) - left)) }
   }
   const endOf = (seg: TimelineLane['segments'][number]) => seg.endedAt ?? now
-  // 横轴按显示的各段起止撑开，段不会被截；画出来的宽度跟着时长走（最小宽度只往上补），按时长比就是按画出的宽度比，不用量
-  const lengthOf = (seg: TimelineLane['segments'][number]) => endOf(seg) - seg.startedAt
-  const layerOf = (seg: TimelineLane['segments'][number]) => lane.segments.filter(other => lengthOf(other) > lengthOf(seg)).length
+  const segments = lane.segments.filter(seg => endOf(seg) > axis.start)
+  // 画出来的宽度跟着横轴里的那一截走（最小宽度只往上补）：横轴右端不早于任何一段的终点，只有左边会截，按截后的时长比就是按画出的宽度比，不用量
+  const lengthOf = (seg: TimelineLane['segments'][number]) => endOf(seg) - Math.max(seg.startedAt, axis.start)
+  const layerOf = (seg: TimelineLane['segments'][number]) => segments.filter(other => lengthOf(other) > lengthOf(seg)).length
   return (
     <li className="pm-tl-row pm-tl-lane" aria-label={lane.name}>
       <span className="pm-tl-name">
@@ -246,11 +237,11 @@ function Lane({ lane, axis, ticks, now, onOpen }: {
       </span>
       <div className="pm-tl-track">
         {ticks.map(tick => <span key={tick} className="pm-tl-grid" style={{ left: pct(axisPercent(tick, axis)) }} aria-hidden="true" />)}
-        {lane.gaps.map((gap) => {
+        {lane.gaps.filter(gap => gap.endedAt > axis.start).map((gap) => {
           const label = t('library.timeline.gap', { start: day(gap.startedAt), end: day(gap.endedAt) })
           return <span key={`gap${gap.startedAt}`} role="img" aria-label={label} title={label} className="pm-tl-gap" style={span(gap.startedAt, gap.endedAt)} />
         })}
-        {lane.segments.map((seg) => {
+        {segments.map((seg) => {
           const look = segmentLook(seg)
           const layer = layerOf(seg)
           const label = t('library.timeline.segment', {

@@ -1,4 +1,4 @@
-// 记忆查看「时间线」（实验）：分组切换的第三格、主题收起和展开、范围和「只看变过的」、三种段和空档的画法、图例和摘要、
+// 记忆查看「时间线」（实验）：分组切换的第三格、主题收起和展开、固定最近 30 天和「只看变过的」、三种段和空档的画法、图例和摘要、
 // 共用的顶轴和横向滚动、点一段进详情并定位、返回后筛选和位置照旧、索引读不到时退回按类型。对假网关断言画出什么、发了哪些命令。
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
@@ -43,15 +43,18 @@ const lane = (id: string, name: string, patch: Partial<TimelineLane> = {}): Time
   id, name, segments: [{ startedAt: NOW - 100 * DAY }], gaps: [], changedAt: [], isHistoryComplete: true, ...patch,
 })
 
-/** 发版检查（r1）：旧版 v1 [-60, -40)，中间一段没有留存的版本，未核实的 v2 [-20, -10)，当前版从 -10 天起；变过三次（-40、-10，加 -2 天只追加的一次）。 */
+/**
+ * 发版检查（r1）：旧版 v1 [-45, -25)，跨进最近 30 天；中间一段没有留存的版本，未核实的 v2 [-20, -10)，当前版从 -10 天起；
+ * 变过三次（-25、-10，加 -2 天只追加的一次）。
+ */
 const r1 = lane('r1', '发版检查', {
   segments: [
-    { versionId: 'v1', startedAt: NOW - 60 * DAY, endedAt: NOW - 40 * DAY },
+    { versionId: 'v1', startedAt: NOW - 45 * DAY, endedAt: NOW - 25 * DAY },
     { versionId: 'v2', startedAt: NOW - 20 * DAY, endedAt: NOW - 10 * DAY, kind: 'replaced' },
     { startedAt: NOW - 10 * DAY },
   ],
-  gaps: [{ startedAt: NOW - 40 * DAY, endedAt: NOW - 20 * DAY }],
-  changedAt: [NOW - 40 * DAY, NOW - 10 * DAY, NOW - 2 * DAY],
+  gaps: [{ startedAt: NOW - 25 * DAY, endedAt: NOW - 20 * DAY }],
+  changedAt: [NOW - 25 * DAY, NOW - 10 * DAY, NOW - 2 * DAY],
 })
 
 const topic = (name: string, lanes: TimelineLane[], patch: Partial<TimelineTopic> = {}): TimelineTopic =>
@@ -118,16 +121,16 @@ describe('分组切换', () => {
 })
 
 describe('主题和泳道', () => {
-  it('主题默认收起，收起时只有变化时刻的竖线，读屏只念变化次数；展开后每条变过的记忆一行（默认只看变过的、90 天）', async () => {
+  it('主题默认收起，收起时只有变化时刻的竖线，读屏只念变化次数；展开后每条变过的记忆一行（默认只看变过的，最近 30 天）', async () => {
     await setup(answer(timeline()))
     expect(toggle('发版')).toHaveAttribute('aria-expanded', 'false')
-    // 发版里显示的三条（r1、r3、r4）：3 + 1 + 1 次变化
-    const marks = screen.getByRole('img', { name: '「发版」里 5 次变化' })
-    expect(marks.querySelectorAll('.pm-tl-mark')).toHaveLength(5)
-    expect(marks.children).toHaveLength(5)
+    // 发版里显示的两条（r1、r3）：3 + 1 次变化；发版通知 60 天前才变过，不显示
+    const marks = screen.getByRole('img', { name: '「发版」里 4 次变化' })
+    expect(marks.querySelectorAll('.pm-tl-mark')).toHaveLength(4)
+    expect(marks.children).toHaveLength(4)
     expect(laneNames()).toEqual([])
     expand('发版')
-    expect(laneNames()).toEqual(['发版检查', '打标签', '发版通知'])
+    expect(laneNames()).toEqual(['发版检查', '打标签'])
   })
 
   it('只有「未整理」一组时默认展开', async () => {
@@ -136,16 +139,20 @@ describe('主题和泳道', () => {
     expect(laneNames()).toEqual(['数据库'])
   })
 
-  it('切到 30 天：范围外才变过的不显示；关掉「只看变过的」：范围内新记的也显示；全部：每条都显示', async () => {
+  it('没有「时间范围」选择器：分组切换之外没有别的分段控件，也没有 30 天、90 天、全部几格', async () => {
+    await setup(answer(timeline()))
+    expect(screen.queryByRole('tablist', { name: '时间范围' })).toBeNull()
+    expect(screen.getAllByRole('tab').map(el => el.textContent)).toEqual(['按主题', '按类型', '按时间线'])
+    for (const name of ['30 天', '90 天', '全部']) expect(screen.queryByRole('tab', { name })).toBeNull()
+  })
+
+  it('只看最近 30 天：30 天前才变过的不显示；关掉「只看变过的」：30 天内新记的也显示，30 天前记下、之后没变过的仍不显示', async () => {
     await setup(answer(timeline()))
     expand('发版')
     expand('未整理')
-    fireEvent.click(tab('30 天'))
     expect(laneNames()).toEqual(['发版检查', '打标签', '数据库'])
     fireEvent.click(screen.getByRole('switch', { name: '只看变过的' }))
     expect(laneNames()).toEqual(['发版检查', '打标签', '数据库', '日志格式'])
-    fireEvent.click(tab('全部'))
-    expect(laneNames()).toEqual(['发版检查', '发版分支', '打标签', '发版通知', '数据库', '日志格式'])
   })
 
   it('只追加过、没有历史版本的记忆：有变化记录就算变过，「只看变过的」下照样出现', async () => {
@@ -154,9 +161,9 @@ describe('主题和泳道', () => {
     expect(laneNames()).toEqual(['部署方式'])
   })
 
-  it('一段时间里没有变过的记忆：说一句，并提示换范围或看全部', async () => {
+  it('最近 30 天里没有变过的记忆：说一句，提示关掉「只看变过的」', async () => {
     await setup(answer(timeline({ topics: [topic('发版', [lane('r2', '发版分支')])] })))
-    expect(screen.getByText('这段时间里没有变过的记忆。可以换个范围，或关掉「只看变过的」。')).toBeInTheDocument()
+    expect(screen.getByText('近 30 天没有变过的记忆。可以关掉「只看变过的」。')).toBeInTheDocument()
   })
 
   it('历史读不全的泳道：默认筛选下也显示并标「部分历史读不到」，不说成没有变过', async () => {
@@ -181,7 +188,7 @@ describe('段和空档的画法', () => {
     const row = screen.getByRole('listitem', { name: '发版检查' })
     const segments = within(row).getAllByRole('button')
     expect(segments.map(s => s.getAttribute('aria-label'))).toEqual([
-      `发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`,
+      `发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`,
       `发版检查，${day(NOW - 20 * DAY)} – ${day(NOW - 10 * DAY)}，未核实`,
       `发版检查，${day(NOW - 10 * DAY)} 起，当前版本`,
     ])
@@ -199,7 +206,7 @@ describe('段和空档的画法', () => {
     await setup(answer(timeline()))
     expand('发版')
     const row = screen.getByRole('listitem', { name: '发版检查' })
-    expect(within(row).getByRole('img', { name: `这段时间没有单独留存的版本，${day(NOW - 40 * DAY)} – ${day(NOW - 20 * DAY)}` })).toHaveClass('pm-tl-gap')
+    expect(within(row).getByRole('img', { name: `这段时间没有单独留存的版本，${day(NOW - 25 * DAY)} – ${day(NOW - 20 * DAY)}` })).toHaveClass('pm-tl-gap')
     expect(document.querySelector('.pm-tl-anchor, .pm-tl-recovered, .pm-tl-mark--anchor, .pm-tl-mark--dreams')).toBeNull()
     expect(screen.getByText('细虚线：这段时间没有单独留存的版本。')).toBeInTheDocument()
   })
@@ -232,8 +239,8 @@ describe('段和空档的画法', () => {
   it('很短的旧版紧挨着很长的当前版（短段靠最小宽度画出来，和当前版的起点几乎重合）：短段画在上层，点得到', async () => {
     // 当前版排在后面，按文档顺序会盖住只有几小时的旧版
     const short = lane('p1', '部署方式', {
-      changedAt: [NOW - 60 * DAY + 5 * 3_600_000],
-      segments: [{ versionId: 'v-short', startedAt: NOW - 60 * DAY, endedAt: NOW - 60 * DAY + 5 * 3_600_000 }, { startedAt: NOW - 60 * DAY + 5 * 3_600_000 }],
+      changedAt: [NOW - 20 * DAY + 5 * 3_600_000],
+      segments: [{ versionId: 'v-short', startedAt: NOW - 20 * DAY, endedAt: NOW - 20 * DAY + 5 * 3_600_000 }, { startedAt: NOW - 20 * DAY + 5 * 3_600_000 }],
     })
     await setup(answer(timeline({ topics: [topic('部署', [short])] })))
     expand('部署')
@@ -244,8 +251,8 @@ describe('段和空档的画法', () => {
 
   it('三段宽窄不一：按画出来的宽度从宽到窄往上叠，越窄越在上层', async () => {
     const three = lane('p1', '部署方式', {
-      changedAt: [NOW - 50 * DAY, NOW - 49 * DAY],
-      segments: [{ versionId: 'v-mid', startedAt: NOW - 80 * DAY, endedAt: NOW - 50 * DAY }, { versionId: 'v-tiny', startedAt: NOW - 50 * DAY, endedAt: NOW - 49 * DAY }, { startedAt: NOW - 49 * DAY }],
+      changedAt: [NOW - 18 * DAY, NOW - 17 * DAY],
+      segments: [{ versionId: 'v-mid', startedAt: NOW - 28 * DAY, endedAt: NOW - 18 * DAY }, { versionId: 'v-tiny', startedAt: NOW - 18 * DAY, endedAt: NOW - 17 * DAY }, { startedAt: NOW - 17 * DAY }],
     })
     await setup(answer(timeline({ topics: [topic('部署', [three])] })))
     expand('部署')
@@ -263,15 +270,13 @@ describe('段和空档的画法', () => {
       ['旧版本', 'pm-tl-swatch pm-tl-look--old'],
       ['未核实', 'pm-tl-swatch pm-tl-look--replaced'],
     ])
-    // 90 天里变过的：发版检查 3 次、打标签 1 次、发版通知 1 次、数据库 1 次
-    expect(screen.getByText('近 90 天有 4 条记忆变过，共 6 次。')).toBeInTheDocument()
-    fireEvent.click(tab('全部'))
-    expect(screen.getByText('一共有 4 条记忆变过，共 6 次。')).toBeInTheDocument()
+    // 30 天里变过的：发版检查 3 次、打标签 1 次、数据库 1 次；发版通知 60 天前那次不算
+    expect(screen.getByText('近 30 天有 3 条记忆变过，共 5 次。')).toBeInTheDocument()
   })
 
   it('一次状态变化：摘要写「1 条」「1 次」', async () => {
     await setup(answer(timeline({ topics: [topic('部署', [lane('p1', '部署方式', { changedAt: [NOW - 3 * DAY] })])] })))
-    expect(screen.getByText('近 90 天有 1 条记忆变过，共 1 次。')).toBeInTheDocument()
+    expect(screen.getByText('近 30 天有 1 条记忆变过，共 1 次。')).toBeInTheDocument()
   })
 
   it('颜色只用主题色一族的变量：旧版本浅底、斜纹色由主题色和面板底混出，换主题色时跟着换', () => {
@@ -295,19 +300,69 @@ describe('顶轴和横向滚动', () => {
     expect(axes[0]).toHaveAttribute('aria-hidden', 'true')
     const labels = [...axes[0]!.querySelectorAll('.pm-tl-tick')].map(el => el.textContent)
     expect(labels.at(-1)).toBe('现在')
-    // 入选泳道最早的一刻是 -100 天（7 月 9 日，数据库那段的起点），到此刻（10 月 17 日）之间有三个月初
-    expect(labels.slice(0, -1)).toEqual(['8 月 1 日', '9 月 1 日', '10 月 1 日'])
+    // 横轴从 30 天前（9 月 17 日）画到此刻（10 月 17 日），之间只有一个月初
+    expect(labels.slice(0, -1)).toEqual(['10 月 1 日'])
     expect(document.querySelector('.pm-tl-lane .pm-tl-ticks')).toBeNull()
   })
 
-  it('横轴只按入选泳道各段的起止撑开：切到 30 天，段按实际跨度画', async () => {
+  it('只画最近 30 天：跨进 30 天的段从左边界截断画起，读屏仍念它真实的起止', async () => {
     await setup(answer(timeline()))
     expand('发版')
-    fireEvent.click(tab('30 天'))
-    // 入选的发版检查、打标签、数据库里最早的一刻是数据库那段的起点（-100 天），横轴从那里画到此刻
-    const v1 = segment(`发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`)
-    expect(parseFloat(v1.style.left)).toBeCloseTo(40)
-    expect(parseFloat(v1.style.width)).toBeCloseTo(20)
+    // 旧版 v1 是 -45 到 -25 天：画出来的只有 -30 到 -25 这 5 天，占横轴 30 天的六分之一
+    const v1 = segment(`发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`)
+    expect(parseFloat(v1.style.left)).toBe(0)
+    expect(parseFloat(v1.style.width)).toBeCloseTo(100 / 6)
+    // 窗口里的段按实际跨度画：未核实的 v2 是 -20 到 -10 天
+    const v2 = segment(`发版检查，${day(NOW - 20 * DAY)} – ${day(NOW - 10 * DAY)}，未核实`)
+    expect(parseFloat(v2.style.left)).toBeCloseTo(100 / 3)
+    expect(parseFloat(v2.style.width)).toBeCloseTo(100 / 3)
+  })
+
+  it('只画最近 30 天：跨进 30 天的空档也从左边界截断画起', async () => {
+    // 空档 -40 到 -25 天：起点在 30 天前，终点在窗口里，画出来的是 -30 到 -25 这 5 天
+    const crossing = lane('g1', '部署方式', {
+      changedAt: [NOW - 25 * DAY],
+      segments: [{ versionId: 'v0', startedAt: NOW - 60 * DAY, endedAt: NOW - 40 * DAY }, { startedAt: NOW - 25 * DAY }],
+      gaps: [{ startedAt: NOW - 40 * DAY, endedAt: NOW - 25 * DAY }],
+    })
+    await setup(answer(timeline({ topics: [topic('部署', [crossing])] })))
+    expand('部署')
+    const row = screen.getByRole('listitem', { name: '部署方式' })
+    const gap = row.querySelector<HTMLElement>('.pm-tl-gap')
+    expect(gap).not.toBeNull()
+    expect(parseFloat(gap!.style.left)).toBe(0)
+    expect(parseFloat(gap!.style.width)).toBeCloseTo(100 / 6)
+  })
+
+  it('整段落在 30 天前的段和空档不画；主题收起时 30 天前的变化也不画竖线', async () => {
+    const old = lane('p1', '部署方式', {
+      changedAt: [NOW - 60 * DAY, NOW - 5 * DAY],
+      segments: [{ versionId: 'v0', startedAt: NOW - 80 * DAY, endedAt: NOW - 60 * DAY }, { versionId: 'v1', startedAt: NOW - 50 * DAY, endedAt: NOW - 5 * DAY }, { startedAt: NOW - 5 * DAY }],
+      gaps: [{ startedAt: NOW - 60 * DAY, endedAt: NOW - 50 * DAY }],
+    })
+    await setup(answer(timeline({ topics: [topic('部署', [old])] })))
+    const marks = screen.getByRole('img', { name: '「部署」里 1 次变化' })
+    expect(marks.querySelectorAll('.pm-tl-mark')).toHaveLength(1)
+    expand('部署')
+    const row = screen.getByRole('listitem', { name: '部署方式' })
+    expect(within(row).getAllByRole('button').map(s => s.getAttribute('aria-label'))).toEqual([
+      `部署方式，${day(NOW - 50 * DAY)} – ${day(NOW - 5 * DAY)}，旧版本`,
+      `部署方式，${day(NOW - 5 * DAY)} 起，当前版本`,
+    ])
+    expect(row.querySelector('.pm-tl-gap')).toBeNull()
+  })
+
+  it('跨进 30 天被截断的段按画出来的宽度分层：只露出一小截的长段压在窗口里的段上面，点得到', async () => {
+    // v-long 历时 101 天，但窗口里只画出 1 天；v-in 整段 10 天在窗口里，和它画出来的那一截重叠
+    const clipped = lane('p1', '部署方式', {
+      changedAt: [NOW - 29 * DAY, NOW - 20 * DAY],
+      segments: [{ versionId: 'v-long', startedAt: NOW - 130 * DAY, endedAt: NOW - 29 * DAY }, { versionId: 'v-in', startedAt: NOW - 30 * DAY, endedAt: NOW - 20 * DAY }, { startedAt: NOW - 20 * DAY }],
+    })
+    await setup(answer(timeline({ topics: [topic('部署', [clipped])] })))
+    expand('部署')
+    const [long, inside, current] = within(screen.getByRole('listitem', { name: '部署方式' })).getAllByRole('button')
+    expect(current!.style.zIndex).toBe('')
+    expect(Number(long!.style.zIndex)).toBeGreaterThan(Number(inside!.style.zIndex))
   })
 
   it('所有泳道共用一个横向滚动区，条带一栏按天数撑开；打开时停在最近的一端', async () => {
@@ -320,8 +375,8 @@ describe('顶轴和横向滚动', () => {
       const charts = document.querySelectorAll<HTMLElement>('.pm-tl-chart')
       expect(charts).toHaveLength(1)
       for (const row of document.querySelectorAll('.pm-tl-lane')) expect(charts[0]!.contains(row)).toBe(true)
-      // 横轴 100 天，每天 4px
-      expect(charts[0]!.querySelector<HTMLElement>('.pm-tl-canvas')!.style.getPropertyValue('--pm-tl-min')).toBe('400px')
+      // 横轴 30 天，每天 4px
+      expect(charts[0]!.querySelector<HTMLElement>('.pm-tl-canvas')!.style.getPropertyValue('--pm-tl-min')).toBe('120px')
       expect(charts[0]!.scrollLeft).toBe(900)
       const rule = /\.pm-tl-chart \{([^}]*)\}/.exec(timelineCss)![1]!
       expect(rule).toContain('overflow-x: auto')
@@ -344,7 +399,7 @@ describe('点一段进详情', () => {
   const detailOf = (versions: MemoryDetail['history']['versions']): MemoryDetail => ({
     memory: cards[0]!, status: 'active', history: { versions, isComplete: true, gaps: [], currentStartedAt: NOW - 10 * DAY, anchors: [], sessionTitles: {} }, links: { edges: [], isComplete: true },
   })
-  const v1 = { versionId: 'v1', startedAt: NOW - 60 * DAY, endedAt: NOW - 40 * DAY, reason: '改成跑 lint' }
+  const v1 = { versionId: 'v1', startedAt: NOW - 45 * DAY, endedAt: NOW - 25 * DAY, reason: '改成跑 lint' }
   const withDetail: Respond = c => (c.cmd === 'memory-detail'
     ? { ok: true, cmd: c.cmd, detail: detailOf([v1]) }
     : c.cmd === 'read-version' ? { ok: true, cmd: c.cmd, version: { status: 'found', versionId: 'v1', name: '发版检查', summary: '', content: '发版前跑 lint', tags: [] } } : { ok: true, cmd: c.cmd })
@@ -352,7 +407,7 @@ describe('点一段进详情', () => {
   it('点旧版那一段：进这条记忆的详情，那一版展开、高亮；页面上没有原地弹出的版本面板', async () => {
     const { gateway } = await setup(answer(timeline(), withDetail))
     expand('发版')
-    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`)) })
+    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`)) })
     expect(gateway.executed.map(e => e.command)).toContainEqual({ cmd: 'memory-detail', memoryId: 'r1', layer: app })
     expect(gateway.executed.at(-1)!.command).toEqual({ cmd: 'read-version', memoryId: 'r1', layer: app, versionId: 'v1' })
     const row = screen.getByText('改成跑 lint').closest('li')!
@@ -365,7 +420,7 @@ describe('点一段进详情', () => {
     const gone: Respond = c => (c.cmd === 'memory-detail' ? { ok: true, cmd: c.cmd, detail: detailOf([{ ...v1, versionId: 'v0' }]) } : { ok: true, cmd: c.cmd })
     const { gateway } = await setup(answer(timeline(), gone))
     expand('发版')
-    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`)) })
+    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`)) })
     expect(screen.getByRole('heading', { name: '发版检查' })).toBeInTheDocument()
     expect(document.querySelector('.pm-flash')).toBeNull()
     expect(gateway.executed.map(e => e.command.cmd)).not.toContain('read-version')
@@ -402,7 +457,7 @@ describe('点一段进详情', () => {
     const { container } = await setup(answer(timeline(), withDetail))
     const calls = watchScroll(container, { room: 500, rowOpen: 200 })
     expand('发版')
-    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`)) })
+    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`)) })
     const row = screen.getByText('改成跑 lint').closest('li')!
     expect(within(row).getByText('发版前跑 lint')).toBeInTheDocument()
     expect(calls.at(-1)).toEqual({ el: row, block: 'center', isOpen: true })
@@ -412,7 +467,7 @@ describe('点一段进详情', () => {
     const { container } = await setup(answer(timeline(), withDetail))
     const calls = watchScroll(container, { room: 150, rowOpen: 200 })
     expand('发版')
-    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`)) })
+    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`)) })
     const row = screen.getByText('改成跑 lint').closest('li')!
     expect(calls.at(-1)).toEqual({ el: row, block: 'start', isOpen: true })
   })
@@ -421,7 +476,7 @@ describe('点一段进详情', () => {
     const { container } = await setup(answer(timeline(), withDetail))
     const calls = watchScroll(container, { room: 500, rowOpen: 200 })
     expand('发版')
-    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`)) })
+    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`)) })
     const row = screen.getByText('改成跑 lint').closest('li')!
     expect(row).toHaveClass('pm-flash')
     const before = calls.length
@@ -440,23 +495,22 @@ describe('点一段进详情', () => {
     expect(document.querySelector('.pm-flash')).toBeNull()
   })
 
-  it('从详情返回：时间范围、「只看变过的」、折叠、横向和纵向滚动位置都回到点进去之前', async () => {
+  it('从详情返回：「只看变过的」、折叠、横向和纵向滚动位置都回到点进去之前', async () => {
     const { container } = await setup(answer(timeline(), withDetail))
     // 页面的纵向滚动区：时间线往上找到的第一个能纵向滚动的祖先
     container.style.overflowY = 'auto'
-    fireEvent.click(tab('全部'))
     fireEvent.click(screen.getByRole('switch', { name: '只看变过的' }))
     expand('发版')
     const chart = document.querySelector<HTMLElement>('.pm-tl-chart')!
     chart.scrollLeft = 123
     container.scrollTop = 456
-    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 60 * DAY)} – ${day(NOW - 40 * DAY)}，旧版本`)) })
+    await act(async () => { fireEvent.click(segment(`发版检查，${day(NOW - 45 * DAY)} – ${day(NOW - 25 * DAY)}，旧版本`)) })
     expect(document.querySelector('.pm-tl-chart')).toBeNull()
     // 详情页自己会滚回顶上；这里模拟它，返回后应复原
     container.scrollTop = 0
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '返回列表' })) })
-    expect(tab('全部')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('switch', { name: '只看变过的' })).not.toBeChecked()
+    expect(laneNames()).toEqual(['发版检查', '打标签'])
     expect(toggle('发版')).toHaveAttribute('aria-expanded', 'true')
     expect(toggle('未整理')).toHaveAttribute('aria-expanded', 'false')
     expect(document.querySelector<HTMLElement>('.pm-tl-chart')!.scrollLeft).toBe(123)
