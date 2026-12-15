@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
   SNAPSHOT_SOURCE_KIND, SNAPSHOT_SUPERSEDE_NOTE, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody, snapshotTextOf,
@@ -30,7 +30,7 @@ describe('快照消息的形状', () => {
   })
 
   it('写进宿主真 Session 再派生出来，取回的仍是原文', () => {
-    const session = Session.create('sess-shape' as SessionId, [], { version: SESSION_FORMAT_VERSION, id: 'sess-shape' as SessionId, createdAt: 0, isSeeded: false })
+    const session = hostSession('sess-shape')
     session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
     session.append('user/message', createUserMessage(snapshotMessageBody(TEXT)), { surfaceOp: 'append' })
     expect(lastVisibleSnapshot(session.deriveMessages())).toBe(TEXT)

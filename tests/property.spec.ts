@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
 import fc from 'fast-check'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type Session } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import { slugifyName, isReservedFileName, INDEX_FILE, ARCHIVE_DIR } from '../src/storage/paths.ts'
 import { expandQueryTerms } from '../src/text.ts'
@@ -227,7 +228,7 @@ describe('子 agent 记忆的生命周期', () => {
       
     })
     const session = (id: string, header: { delegationDepth?: number; parentSession?: string } = {}) =>
-      openUserTurn(Session.create(id as SessionId, [], { version: SESSION_FORMAT_VERSION, id: id as SessionId, createdAt: 0, isSeeded: false, cwd: ws, ...header as object }))
+      openUserTurn(hostSession(id, { cwd: ws, ...header }))
     const main = session('sess-main')
     const children: Record<Who, Session> = { 1: session('sess-c1', { delegationDepth: 1, parentSession: 'sess-main' }), 2: session('sess-c2', { delegationDepth: 2, parentSession: 'sess-c1' }) }
     const call = async (s: Session, tool: string, args: unknown) =>

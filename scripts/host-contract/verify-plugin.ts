@@ -1,6 +1,6 @@
 /**
  * R1 宿主契约检查：作为兄弟 cordis 插件挂进一个真实、全新安装的 dsh 宿主，经真实
- * `ctx.tools` 取 dsh-plastic-memory 的九个工具，用宿主真 Session（ctx.sessions.create，
+ * `ctx.tools` 取 dsh-plastic-memory 的九个工具，用宿主真 Session（进宿主 SessionStore，见 sessionCreator；
  * cwd 走创建选项）搭 exec 直调，断言宿主层面的契约：工具注册、输出深度无损 JSON、
  * 会话/工作目录解析、落盘布局、规则层/语义层 note 码、快照回路、提升候选 dismiss、
  * 证据锚悬空降级（H9a 把落盘记录的 sessionId 改成不存在的会话）、真会话下钻（H9b 读回原文）、
@@ -32,6 +32,7 @@
 import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
@@ -68,9 +69,30 @@ type ModelOpts = { provider?: string; model?: string }
 type Exec = { agent: { session: unknown; options: ModelOpts }; signal: AbortSignal }
 type ToolDef = { execute(args: unknown, exec: unknown): Promise<unknown> }
 /** get 不给 scope 时是插件作用域（全局）看到的工具，给了 agent 时是这个 agent 看到的（它作用域里注册的盖过全局）。 */
-type Tools = { get(name: string, scope?: unknown): ToolDef | undefined; schemas(): Array<{ name: string }> }
-/** 宿主 SessionStore 的最小契约：只用到 create（建真 Session，会话 id 由宿主分配）。H19 用 meta 的委派 header 建子会话（宿主 childSessionMeta 写的同两项）。 */
-type Sessions = { create(id?: string, options?: { meta?: { cwd?: string; delegationDepth?: number; parentSession?: string } }): SessionLike }
+type Tools = { get(name: string, scope?: unknown): ToolDef | undefined; schemas?(): Array<{ name: string }>; getAll?(): readonly unknown[] }
+/**
+ * 模型看到的工具说明（名字、描述、参数）。宿主 0.2.x 由 tools.schemas() 给；0.3.0 起没有这个方法，
+ * 改成列出定义再用宿主导出的 projectToolSchema 投影，和宿主发给模型时用的是同一个函数。
+ */
+const hostTools = await import('@deepseek-ai/dsh-tools') as unknown as { projectToolSchema?: (definition: unknown, detachParameters: boolean) => { name: string } }
+const schemasOf = (tools: Tools): Array<{ name: string }> => {
+  if (tools.schemas !== undefined) return tools.schemas()
+  const project = hostTools.projectToolSchema
+  if (tools.getAll === undefined || project === undefined) throw new Error('tools service offers neither schemas() nor getAll() with projectToolSchema')
+  return tools.getAll().map(definition => project(definition, true))
+}
+/** 建会话时给的头部字段。H19 用委派 header 建子会话（宿主 childSessionMeta 写的同两项）。 */
+type SessionMeta = { cwd?: string; delegationDepth?: number; parentSession?: string }
+/**
+ * 宿主 SessionStore 建会话用到的部分：宿主 0.2.x 有一步到位的 create（会话 id 由宿主分配）；
+ * 0.3.0 起没有 create，只剩 prepare（建在会话数据上）→ enter → announce。
+ */
+type Sessions = {
+  create?(id?: string, options?: { meta?: SessionMeta }): SessionLike
+  prepare(data: unknown, options: { mode: 'create' }): SessionLike
+  enter(session: SessionLike): () => void
+  announce(session: SessionLike): void
+}
 /** 宿主 Session 的最小契约：工具上下文读 header；H9b 用 append 落一条用户消息；H15 读可见历史。 */
 type SessionLike = {
   header: { id: string; cwd?: string; delegationDepth?: number; parentSession?: string }; seq: number
@@ -163,6 +185,33 @@ type WorkspaceArchive = { readonly archivedSessionIds: readonly string[]; archiv
 const errorCode = (e: unknown): string => (e as { code?: string } | null)?.code ?? (e instanceof Error ? e.message : String(e))
 const sourceKindOf = (data: unknown): string | undefined => (data as { source?: { kind?: string } } | undefined)?.source?.kind
 
+/**
+ * 建宿主真 Session 的函数：会话进宿主 SessionStore、发过 session/created，挂在调用方的 fiber 上，不落盘。
+ * 宿主 0.2.x 由 sessions.create 一步做完。0.3.0 起会话建在会话数据上：数据在内存里造、绑宿主的 sessionData
+ * 服务（走 sessionData.create 会经持久化后端落盘，0.2.x 的 create 不落盘），再照宿主建 agent 会话的顺序
+ * prepare → enter → announce；内存数据的 flush 不做事，enter 前不用等它。
+ * 下界宿主没有这几个导出，类型检查在下界上跳过导入那两行。
+ */
+async function sessionCreator(ctx: Context, sessions: Sessions): Promise<(meta?: SessionMeta) => SessionLike> {
+  const { create } = sessions
+  if (create !== undefined) return meta => create.call(sessions, undefined, meta === undefined ? undefined : { meta })
+  // @ts-ignore 下界宿主没有 dsh-session-data
+  const { ArraySessionData } = await import('@deepseek-ai/dsh-session-data')
+  // @ts-ignore 下界宿主的 dsh-session 不导出 buildSessionHeader、checkSessionLog
+  const { buildSessionHeader, checkSessionLog, SessionId } = await import('@deepseek-ai/dsh-session')
+  const sessionData = ctx.get('sessionData')
+  return (meta) => {
+    const id = SessionId(randomUUID())
+    const data = new ArraySessionData(checkSessionLog(id, buildSessionHeader(id, meta as never), undefined, undefined, 'snapshot'), sessionData as never)
+    const session = sessions.prepare(data, { mode: 'create' })
+    ctx.effect(function* () {
+      yield sessions.enter(session)
+      sessions.announce(session)
+    }, 'host-contract session')
+    return session
+  }
+}
+
 async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
   const outcomes: Outcome[] = []
   const push = (o: Outcome) => { outcomes.push(o) }
@@ -188,11 +237,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     }
     const sessions = ctx.get('sessions') as Sessions | undefined
     if (!sessions) throw new Error('sessions service unavailable after loader.await() — host boot incomplete')
+    const createSession = await sessionCreator(ctx, sessions)
     // 宿主真 Session 搭 exec：cwd 走创建选项，会话 id 由宿主分配、live 可读（sessionQuery 优先读活会话）。
     // 会话里先开一轮、落一条用户本人的消息：保存按当轮起点的来源判断发起方，用户本人开的轮才能填用户明说；
     // 当轮起点经宿主 turnBoundary 投影读到这个 turn/start
     const mkExec = (cwd: string | undefined, model: ModelOpts = {}, signal?: AbortSignal): Exec => {
-      const session = sessions.create(undefined, cwd !== undefined ? { meta: { cwd } } : undefined)
+      const session = createSession(cwd !== undefined ? { cwd } : undefined)
       session.append('turn/start', { turn: 1 })
       session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '记一下' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
       return { agent: { session, options: model }, signal: signal ?? new AbortController().signal }
@@ -265,7 +315,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     const runMemoryCommand = async (workspacePath: string, line: string, model: ModelOpts = {}): Promise<{ kind: string; text?: string } | string> => {
       const commands = ctx.get('commands') as Commands | undefined
       if (!commands) return '宿主缺 commands 服务'
-      const agent = { session: sessions.create(undefined, { meta: { cwd: workspacePath } }), options: model }
+      const agent = { session: createSession({ cwd: workspacePath }), options: model }
       const r = await commands.execute(agent, line, [], new AbortController().signal)
       return r === undefined ? '/memory 命令没有注册' : r.result
     }
@@ -568,7 +618,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     if (process.env.HOST_CONTRACT_PHASE === 'on-demand') {
       const LOADED = ['memory_health', 'memory_promote', 'memory_scan']
       await attempt('H1-TOOLS-REGISTERED-ON-DEMAND', async () => {
-        const names = tools.schemas().map(s => s.name).filter(n => n.startsWith('memory_')).sort()
+        const names = schemasOf(tools).map(s => s.name).filter(n => n.startsWith('memory_')).sort()
         const expected = ['memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
         return { ok: JSON.stringify(names) === JSON.stringify(expected), detail: `memory_* ${names.length}: ${names.join(',')}` }
       })
@@ -697,12 +747,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // H1 全加载配置下九个工具经真实 ctx.tools 可见，没有入口工具（按需加载那一趟另查）
     await attempt('H1-TOOLS-REGISTERED', async () => {
-      const names = tools.schemas().map(s => s.name).filter(n => n.startsWith('memory_')).sort()
+      const names = schemasOf(tools).map(s => s.name).filter(n => n.startsWith('memory_')).sort()
       return { ok: names.length === 9 && !names.includes('memory_load_tools'), detail: `memory_* ${names.length}: ${names.join(',')}` }
     })
 
     await attempt('SAVE-TOPIC-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_save') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_save') as
         { parameters?: { properties?: { topic?: { type?: string }; topicAbout?: { type?: string } }; required?: string[] } } | undefined
       const parameters = schema?.parameters
       return { ok: parameters?.properties?.topic?.type === 'string' && parameters?.properties?.topicAbout?.type === 'string'
@@ -710,7 +760,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     })
 
     await attempt('SAVE-FACT-TIME-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_save') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_save') as
         { parameters?: { properties?: { factTime?: { type?: string } }; required?: string[] } } | undefined
       const parameters = schema?.parameters
       return { ok: parameters?.properties?.factTime?.type === 'string' && !(parameters?.required ?? []).includes('factTime'), detail: JSON.stringify(parameters) }
@@ -718,7 +768,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // 更新和新建闸的参数：change 是封闭枚举，其余都是可选参数，组合由管线按 action 校验。
     await attempt('SAVE-UPDATE-PARAMS-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_save') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_save') as
         { parameters?: { properties?: Record<string, { type?: string; enum?: string[]; items?: { type?: string } }>; required?: string[] } } | undefined
       const parameters = schema?.parameters
       const properties = parameters?.properties ?? {}
@@ -732,7 +782,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // 引用入口需要两个可选标识，由执行器校验二选一。
     await attempt('SOURCE-MESSAGE-REF-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_source') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_source') as
         { name: string; parameters?: { properties?: Record<string, unknown>; required?: string[] } } | undefined
       const parameters = schema?.parameters
       return { ok: parameters?.properties?.messageRef !== undefined && !(parameters.required ?? []).includes('memoryId'), detail: JSON.stringify(parameters) }
@@ -740,7 +790,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // 来源参数始终注册，开关只影响执行分流。
     await attempt('SEARCH-SOURCE-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_search') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_search') as
         { parameters?: { properties?: { source?: { enum?: string[] } }; required?: string[] } } | undefined
       const parameters = schema?.parameters
       return { ok: JSON.stringify(parameters?.properties?.source?.enum) === JSON.stringify(['memory', 'dialogue', 'both']) && !(parameters?.required ?? []).includes('source'), detail: JSON.stringify(parameters) }
@@ -748,7 +798,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // 历史模式的参数：query 不再必填，id、history、version 都是可选参数，由执行器校验组合。
     await attempt('SEARCH-HISTORY-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_search') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_search') as
         { parameters?: { properties?: Record<string, { type?: string }>; required?: string[] } } | undefined
       const parameters = schema?.parameters
       const properties = parameters?.properties ?? {}
@@ -759,7 +809,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // 主题检索的参数：topic、offset 都是可选参数，由执行器校验组合。
     await attempt('SEARCH-TOPIC-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_search') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_search') as
         { parameters?: { properties?: Record<string, { type?: string }>; required?: string[] } } | undefined
       const parameters = schema?.parameters
       const properties = parameters?.properties ?? {}
@@ -770,7 +820,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // 成组接受的参数：memoryIds 是可选的字符串数组，和 memoryId 都不必填，由执行器校验二选一。
     await attempt('CONFIRM-MEMORY-IDS-SCHEMA', async () => {
-      const schema = tools.schemas().find(s => s.name === 'memory_confirm') as
+      const schema = schemasOf(tools).find(s => s.name === 'memory_confirm') as
         { parameters?: { properties?: Record<string, { type?: string; items?: { type?: string } }>; required?: string[] } } | undefined
       const parameters = schema?.parameters
       const memoryIds = parameters?.properties?.memoryIds
@@ -1007,7 +1057,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // H33 当轮发起方：定时任务开的一轮（起点消息的来源是 schedule），填用户明说退回；按观察写下时锚记着 schedule。
     // 读的是宿主真会话日志，验证来源标记、整份日志的读取在宿主上都对得上。
     await attempt('H33-TURN-INITIATOR', async () => {
-      const session = sessions.create(undefined, { meta: { cwd: wsA } })
+      const session = createSession({ cwd: wsA })
       session.append('turn/start', { turn: 1 })
       session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'H33 每天汇总构建结果' }], source: { kind: 'schedule' } as never }), { surfaceOp: 'append' })
       const exec: Exec = { agent: { session, options: {} }, signal: new AbortController().signal }
@@ -1130,8 +1180,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const agents = ctx.get('agents') as Agents | undefined
       if (!agents) return { ok: false, detail: 'agents service unavailable' }
       const ws = mkWs('h19')
-      const parent = sessions.create(undefined, { meta: { cwd: ws } })
-      const child = sessions.create(undefined, { meta: { cwd: ws, delegationDepth: 1, parentSession: parent.header.id } })
+      const parent = createSession({ cwd: ws })
+      const child = createSession({ cwd: ws, delegationDepth: 1, parentSession: parent.header.id })
       const execOf = (session: SessionLike): Exec => ({ agent: { session, options: {} }, signal: new AbortController().signal })
       /** 新会话第一步的快照消息正文（同 H15 的走法），用完销毁。 */
       const firstStepSnapshot = async (): Promise<string> => {
@@ -1193,8 +1243,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // 文件里都记着 reviewed by main；memoryId 和 memoryIds 同时传回 invalid-args；子会话带 memoryIds 回 subagent-readonly。
     await attempt('H38-SUBAGENT-GROUP-ACCEPT', async () => {
       const ws = mkWs('h38')
-      const parent = sessions.create(undefined, { meta: { cwd: ws } })
-      const child = sessions.create(undefined, { meta: { cwd: ws, delegationDepth: 1, parentSession: parent.header.id } })
+      const parent = createSession({ cwd: ws })
+      const child = createSession({ cwd: ws, delegationDepth: 1, parentSession: parent.header.id })
       const execOf = (session: SessionLike): Exec => ({ agent: { session, options: {} }, signal: new AbortController().signal })
       const token = `H38PROBE${Math.random().toString(36).slice(2, 8)}`
       child.append('turn/start', { turn: 1 })
@@ -1297,7 +1347,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     await attempt('H22-SESSION-QUERY', async () => {
       if (!sq) return { ok: false, detail: '宿主缺 sessionQuery 服务' }
       const ws = mkWs('probe')
-      const parent = sessions.create(undefined, { meta: { cwd: ws } })
+      const parent = createSession({ cwd: ws })
       probeParent = parent
       parent.append('turn/start', { turn: 1 })
       parent.append('user/message', userMessage('H22 用户本人发的消息 dialoguereferenceprobe'), { surfaceOp: 'append' })
@@ -1305,7 +1355,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       parent.append('turn/start', { turn: 2 })
       parent.append('user/message', userMessage('H22 定时任务发的消息', { kind: 'schedule' }), { surfaceOp: 'append' })
       parent.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
-      const child = sessions.create(undefined, { meta: { cwd: ws, delegationDepth: 1, parentSession: parent.header.id } })
+      const child = createSession({ cwd: ws, delegationDepth: 1, parentSession: parent.header.id })
       let titleNote = ''
       try {
         (ctx.get('sessionTitle') as { rename(session: unknown, title: string): unknown } | undefined)?.rename(parent, 'H22 标题')
@@ -1373,7 +1423,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const memoryStore = new MemoryStore(new FileTable({ root: probeRoot, stats: sidecar.recallStats }), quiet, sidecar.recallStats)
         const noReview = { sessionIds: async () => new Set<string>() }
         // 从同项目的另一会话检索，目标消息不在本次调用的上下文中。
-        const searchSession = sessions.create(undefined, { meta: { cwd } })
+        const searchSession = createSession({ cwd })
         const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: searchSession, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
           store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
           dialogue: { store: records, catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
@@ -1484,7 +1534,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     await attempt('H26-ARCHIVE-STATE', async () => {
       const registry = ctx.get('workspaceRegistry') as WorkspaceArchive | undefined
       if (!registry) return { ok: false, detail: '宿主缺 workspaceRegistry 服务' }
-      const session = sessions.create(undefined, { meta: { cwd: mkWs('probe-archive') } })
+      const session = createSession({ cwd: mkWs('probe-archive') })
       const id = session.header.id
       const before = registry.archivedSessionIds.includes(id)
       await registry.archiveSession(id)
@@ -1492,7 +1542,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       await registry.unarchiveSession(id)
       const after = registry.archivedSessionIds.includes(id)
       // 另存档一个不取消的会话交给第二趟：重启后的宿主进程读回的存档状态里还有它（H26b）
-      const kept = sessions.create(undefined, { meta: { cwd: mkWs('probe-archive-kept') } }).header.id
+      const kept = createSession({ cwd: mkWs('probe-archive-kept') }).header.id
       await registry.archiveSession(kept)
       if (registry.archivedSessionIds.includes(kept)) archivedSessionId = kept
       return {
@@ -1617,7 +1667,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // fork 的两种在活会话和刷盘卸下后各读一次，前缀里含父会话复制过来的 turn/start，分界处是标了 inherited 的标记。
     await attempt('H32-INHERITED-EVENT-COUNT', async () => {
       if (!sq || !agentFactory) return { ok: false, detail: `前提缺失 sessionQuery=${!!sq} agents=${!!agentFactory}` }
-      const { buildForkSeed } = await import('@deepseek-ai/dsh-session/fork') as { buildForkSeed(events: readonly unknown[], boundary: number): unknown[] }
+      const { buildForkSeed } = await import('@deepseek-ai/dsh-session') as unknown as { buildForkSeed(events: readonly unknown[], boundary: number): unknown[] }
       type LogShape = { session: { isSeeded?: boolean }; inheritedEventCount?: number; events: RawEventShape[] }
       const readLog = (id: string) => sq.readSession(id) as unknown as Promise<LogShape>
       const ws = mkWs('probe-inherited')
@@ -1874,11 +1924,11 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // 库、记忆表建在临时目录，不碰装好的插件自己的那份；第一轮之外只有扩查请求经宿主走真模型。
     const expansionRig = async (label: string) => {
       const ws = mkWs(label)
-      const said = sessions.create(undefined, { meta: { cwd: ws } })
+      const said = createSession({ cwd: ws })
       said.append('turn/start', { turn: 1 })
       const target = said.append('user/message', userMessage('pgbouncer listen_port = 6543'), { surfaceOp: 'append' }).seq
       said.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-      const asking = sessions.create(undefined, { meta: { cwd: ws } })
+      const asking = createSession({ cwd: ws })
       asking.append('turn/start', { turn: 1 })
       asking.append('user/message', userMessage('上回 pgbouncer 的端口改成多少了？帮我翻翻之前的对话'), { surfaceOp: 'append' })
       const quiet = { info: () => {}, warn: () => {}, error: () => {} }
