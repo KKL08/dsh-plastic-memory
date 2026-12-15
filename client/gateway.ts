@@ -608,6 +608,16 @@ export function createHostGateway(ctx: HostContext): BindGateway {
   const serviceChanged = () => { serviceVersion++; for (const fn of serviceListeners) fn() }
   const subscribeService = (fn: () => void) => { serviceListeners.add(fn); return () => { serviceListeners.delete(fn) } }
   const getServiceVersion = () => serviceVersion
+  // 打开和定位路径：DeepSeek Harness 0.3.0 起由 remote.desktopFiles 提供，要申请才读得到；0.2.x 没有它，用 session.openWorkspacePath
+  type OpenRequest = { path: string; action?: 'reveal' }
+  let openOnDesktop: ((request: OpenRequest) => Promise<RemoteResult<unknown>>) | undefined
+  ctx.inject(['remote.desktopFiles'], (scope) => {
+    scope.effect(() => {
+      const open = (request: OpenRequest) => scope.remote.desktopFiles!.open(request)
+      openOnDesktop = open
+      return () => { if (openOnDesktop === open) openOnDesktop = undefined }
+    }, 'plastic-memory: gateway desktop files')
+  })
   ctx.inject(['configForms'], (scope) => {
     scope.effect(() => {
       const service = scope.configForms
@@ -729,7 +739,8 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       },
       async openPath(path, action) {
         try {
-          const r = await ctx.remote.session?.openWorkspacePath(action === 'reveal' ? { path, action } : { path })
+          const request = action === 'reveal' ? { path, action } : { path }
+          const r = openOnDesktop !== undefined ? await openOnDesktop(request) : await ctx.remote.session?.openWorkspacePath?.(request)
           return r?.ok ?? false
         } catch { return false }
       },

@@ -19,8 +19,7 @@ import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import type { SearchArgs, SearchContext, SearchToolDeps } from '../src/tools/search.ts'
 import { apply, Config } from '../src/index.ts'
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { messageBatch } from './helpers/dialogue-batch.ts'
 
 const LIMIT = dialogueNote('dialogue-search-limit')
@@ -147,8 +146,7 @@ describe('连续调用上限的补充验收', () => {
     try {
       const config = new Config({ memoryRoot: join(dir, 'memories'), search: { source: 'dialogue', memoryQuotes: false } })
       await apply(ctx as never, config)
-      const id = 'hot-session' as SessionId
-      const session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false }, 0 as never)
+      const session = hostSession('hot-session')
       await listeners.get('session/event')!(session, { type: 'turn/start', data: { turn: 1 } })
       const exec = execOf(session)
       const before = defs.get('memory_search')!

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { createSystemMessage, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { ViewWriter } from '../src/gui/view-writer.ts'
 import { apply, Config } from '../src/index.ts'
@@ -81,7 +81,7 @@ async function boot(governance: { enabled: boolean }, shared?: { memoryRoot: str
   const ledger = new PendingDecisionsStore(new SidecarStore({ root: memoryRoot, schemas: sidecarSchemas, log: { info() {}, warn() {}, error() {} } }).pending)
   /** 一个新会话冻结一次快照，返回快照正文。 */
   const freeze = async (id: string) => {
-    const session = Session.create(id as SessionId, [], { version: SESSION_FORMAT_VERSION, id: id as SessionId, createdAt: 0, isSeeded: false, cwd })
+    const session = hostSession(id, { cwd })
     session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
     const decision = await listeners.get('agent/pre-step')!(
       { agent: { session }, messages: [], turn: 1, step: 2, signal: new AbortController().signal },

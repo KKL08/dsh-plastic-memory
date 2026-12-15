@@ -45,6 +45,7 @@ const CONTEXT_SOURCES = new Set([
   'runtime-context', 'time-context', 'agent-instructions', 'tmux-context', 'model-selection', 'compact-checkpoint',
   'session-reference', 'skill-catalog', 'skill-invocation', 'plan-mode', 'ptc-mode', 'repeat-tool-reminder',
   'tool-registry', 'tool-jobs', 'tool-goal', 'dsh-session-title-llm', 'cordis-host-runner',
+  'todo-reminder', 'latest-reminder', 'plugin-reference', 'cua-activity', 'cua-held-inputs', 'cua-inputs-released', 'timeline-priority',
 ])
 const CONTEXT_FORMS = new Set(['snapshot', 'instructions', 'catalog'])
 

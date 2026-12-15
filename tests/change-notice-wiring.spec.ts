@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { createSystemMessage, createUserMessage, type Message, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { apply, Config } from '../src/index.ts'
 import { CHANGE_NOTICE_HEADING, SNAPSHOT_SOURCE_KIND, changeNoticeMessageBody, snapshotTextOf } from '../src/snapshot-message.ts'
@@ -54,7 +54,7 @@ async function boot() {
     agent: { session: { header: { id: sessionId, cwd }, seq: 3, requestHeader: () => undefined }, options: { provider: 'p', model: 'm' } } as unknown as ToolRunContext['agent'],
   })) as Promise<{ kind: string; record: { id: string } }>
   /** 本会话：宿主真会话，第 1 步的系统提示词已写入。 */
-  const main = Session.create('sess-main' as SessionId, [], { version: SESSION_FORMAT_VERSION, id: 'sess-main' as SessionId, createdAt: 0, isSeeded: false, cwd })
+  const main = hostSession('sess-main', { cwd })
   main.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
   /** 宿主走一步：pre-step 交出 decision，宿主按序写入 decision 的消息。 */
   const step = async (n: number, messages: UserMessage[] = []) => {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type Session, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
 import { createSystemMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { apply, Config } from '../src/index.ts'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -16,6 +16,7 @@ import { lastVisibleSnapshot } from '../src/snapshot-message.ts'
 import { MEMORY_COMMAND_NAME, encodeMemoryCommand, type MemoryCommand } from '../src/gui/contract.ts'
 import type { MemoryCommandDefinition } from '../src/gui/commands.ts'
 import { fakeExec } from './helpers/exec.ts'
+import { hostSession } from './helpers/host-session.ts'
 import { record } from './helpers/record.ts'
 import { openUserTurn, readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
 
@@ -188,9 +189,7 @@ async function boot(trackSourceReads = false) {
     if (mode !== undefined) modes.set(id, mode)
     headers.set(id, { id: id as SessionId, ...meta as Partial<SessionHeader> })
     // 会话里先有用户本人开的一轮，和 sessionQuery 读回的日志一致
-    return openUserTurn(Session.create(id as SessionId, [], {
-      version: SESSION_FORMAT_VERSION, id: id as SessionId, createdAt: 0, isSeeded: false, cwd: ws, ...meta as Partial<SessionHeader>,
-    }))
+    return openUserTurn(hostSession(id, { cwd: ws, ...meta }))
   }
   const exec = (s: Session) => fakeExec({ agent: { session: s, options: { provider: 'p', model: 'm' } } as unknown as ToolRunContext['agent'] })
   /** 调一个工具，只观察这次调用：进入前清空 effects、打开 fs 记录，返回结果。 */

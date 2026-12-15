@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { createSystemMessage, createUserMessage, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { apply, Config } from '../src/index.ts'
 import { DAY_MS } from '../src/retention.ts'
@@ -86,7 +86,7 @@ async function boot(memoryRoot: string, config: object) {
     agent: { session: { header: { id: 'sess-main', cwd }, seq: 3, requestHeader: () => undefined }, options: { provider: 'p', model: 'm' } } as unknown as ToolRunContext['agent'],
   })
   const newSession = (id: string) => {
-    const session = Session.create(id as SessionId, [], { version: SESSION_FORMAT_VERSION, id: id as SessionId, createdAt: 0, isSeeded: false, cwd })
+    const session = hostSession(id, { cwd })
     session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
     return session
   }

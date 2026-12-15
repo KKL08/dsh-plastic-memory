@@ -1,20 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import { createCordisHostSession } from '../src/cordis-host-session.ts'
 import { UNKNOWN_SESSION_ID } from '../src/tools/host-session.ts'
 import { fakeExec } from './helpers/exec.ts'
+import { hostSession as session } from './helpers/host-session.ts'
 
 // 宿主会话适配器：假查找、假投影、假会话查询、假模型都在宿主边界，适配器本身用真的
-
-type Header = Partial<Pick<SessionHeader, 'cwd' | 'delegationDepth'>> & { parentSession?: string }
-
-function session(id: string, { parentSession, ...header }: Header = {}) {
-  return Session.create(id as SessionId, [], {
-    version: SESSION_FORMAT_VERSION, id: id as SessionId, createdAt: 0, isSeeded: false, ...header,
-    ...(parentSession === undefined ? {} : { parentSession: parentSession as SessionId }),
-  }, 0 as never) // 下界宿主是 number、新宿主是带品牌的偏移量，两边都收
-}
 
 const execOf = (s?: Session, options: { provider?: string; model?: string } = {}) =>
   fakeExec(s === undefined ? {} : { agent: { session: s, options } as unknown as ToolRunContext['agent'] })

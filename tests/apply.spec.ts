@@ -7,7 +7,8 @@ import { fakeExec } from './helpers/exec.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { TurnBoundaryProjection } from '@deepseek-ai/dsh-agent'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SESSION_FORMAT_VERSION, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { createSystemMessage, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 
 // 真实 dsh-tools / dsh-storage-domain 包已从 npm 装好，此处不 mock 任何框架包。
@@ -1237,13 +1238,6 @@ describe('侧表与旧 KV 导入接线', () => {
     expect(await sidecarAt(memoryRoot).recallStats.get('mem_a')).toMatchObject({ recallCount: 1 })
   })
 })
-
-/** 宿主真 Session（脱离 store）：header 按宿主格式补齐；seed 给出时是带着这段历史的会话（fork、重启后续上）。 */
-function hostSession(id: string, header: Partial<Pick<SessionHeader, 'cwd' | 'delegationDepth' | 'parentSession'>> = {}, seed: readonly SessionEvent[] = []) {
-  return Session.create(id as SessionId, seed, {
-    version: SESSION_FORMAT_VERSION, id: id as SessionId, createdAt: 0, isSeeded: seed.length > 0, ...header,
-  }, seed.length as never) // 下界宿主是 number、新宿主是带品牌的偏移量，两边都收
-}
 
 const userSaid = (text: string) => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 

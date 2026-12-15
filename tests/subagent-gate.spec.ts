@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { hostSession } from './helpers/host-session.ts'
 import { createSystemMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { apply, Config } from '../src/index.ts'
 import type { ToolGateCode } from '../src/contract-codes.ts'
@@ -99,14 +99,12 @@ async function boot(opts: { governance?: boolean } = {}) {
   const call = (tool: string, args: unknown, delegationDepth?: number) => defs.get(tool)!.execute(args, execAt(delegationDepth))
   /** 宿主真会话走一次第 2 步的 pre-step（空决定），取会话里最后一份可见快照。 */
   const assemble = async (delegationDepth?: number) => {
-    const id = (delegationDepth === undefined ? 'sess-main' : `sess-d${delegationDepth}`) as SessionId
-    const hostSession = Session.create(id, [], {
-      version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd, ...(delegationDepth === undefined ? {} : { delegationDepth }),
-    })
-    hostSession.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
-    const payload = { agent: { session: hostSession }, messages: [], turn: 1, step: 2, signal: new AbortController().signal }
+    const id = delegationDepth === undefined ? 'sess-main' : `sess-d${delegationDepth}`
+    const session = hostSession(id, { cwd, ...(delegationDepth === undefined ? {} : { delegationDepth }) })
+    session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
+    const payload = { agent: { session }, messages: [], turn: 1, step: 2, signal: new AbortController().signal }
     await listeners.get('agent/pre-step')!(payload, async () => ({ kind: 'enter', messages: [] }))
-    return lastVisibleSnapshot(hostSession.deriveMessages()) ?? ''
+    return lastVisibleSnapshot(session.deriveMessages()) ?? ''
   }
   /** 治理开关热切换：Loader 写入新值后发 loader/volatile-update（同宿主），等监听器跑完。 */
   const setGovernance = async (enabled: boolean) => {
@@ -164,7 +162,7 @@ describe('子 agent 只读门', () => {
   })
 
   it('一次性 / 持久型现读宿主 subagent 投影的 identity.mode；读不到按一次性并说明原因', () => {
-    const session = Session.create('sess-d1' as SessionId, [], { version: SESSION_FORMAT_VERSION, id: 'sess-d1' as SessionId, createdAt: 0, isSeeded: false, delegationDepth: 1 })
+    const session = hostSession('sess-d1', { delegationDepth: 1 })
     const registry = (state: unknown) => ({ stateOf: (_s: unknown, key: string) => (key === 'subagent' ? state : undefined) }) as never
     expect(subagentModeOf(registry({ identity: { mode: 'continuable', label: 'reviewer', seq: 0 } }), session)).toEqual({ mode: 'continuable' })
     expect(subagentModeOf(registry({ identity: { mode: 'one-shot', seq: 0 } }), session)).toEqual({ mode: 'one-shot' })

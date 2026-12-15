@@ -1537,6 +1537,16 @@ describe('createHostGateway', () => {
     expect(await gateway.readFile('s1', '/m/a.md')).toBe('---\nname: a\n---\n正文')
     expect(await gateway.readFile('s1', '/m/none.md')).toBeUndefined()
   })
+
+  it('宿主把打开动作放在 desktopFiles.open 时走它，参数相同；被拒时返回 false', async () => {
+    const open = vi.fn(async () => ({ ok: true as const, value: { opened: true } }))
+    const gateway = createHostGateway(fakeCtx({ remote: { session: {}, desktopFiles: { open } } }))(props)
+    expect(await gateway.openPath('/m/a.md', 'open')).toBe(true)
+    expect(await gateway.openPath('/m/a.md', 'reveal')).toBe(true)
+    expect(open.mock.calls).toEqual([[{ path: '/m/a.md' }], [{ path: '/m/a.md', action: 'reveal' }]])
+    open.mockResolvedValueOnce({ ok: false, error: { code: 'gateway/bad-request', message: 'no' } } as never)
+    expect(await gateway.openPath('/m/none.md', 'open')).toBe(false)
+  })
 })
 
 describe('面板动作的通道', () => {
