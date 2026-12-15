@@ -93,7 +93,8 @@ export type ModelSelectionRow = z.infer<typeof modelSelectionRowSchema>
  * - unfinished：最近一次没做完的运行；运行一开始就写上（原因先记成 lost），做完才清。reason 开放取值
  *   （yielded 让路、failed 出错、lost 认领被接手或进程中途退出、model-unavailable），不认识的按 failed 待。
  *   entryIds 是还要收尾的账本条目。quotaUsed 是没做完的几次运行合起来已经用掉的改动量名额：续跑从这个数接着扣，做完清掉；
- *   没有这一项（上一版写的）按 0 算。
+ *   没有这一项（上一版写的）按 0 算。chainId 是这一串（上一串做完之后的第一次运行到做完为止，中间的续跑都算）第一个运行的 id：
+ *   新串取这次的运行 id，续跑沿用；运行前快照按它找这一串的说明。上一版写的没有，按这一串没有运行前快照算。
  * - failure：连续出错的次数和最近一次的时刻；让路、认领被接手不计，做完一次清零。
  * - lastResult：最近一次运行的结果（做完没做完都记），给界面显示。skipped 是这次跳过没做的操作（依据变了、目标锁定、不在用、
  *   超出改动量上限等），items 只留前若干条（tools/dreams-run.ts 的 DREAMS_SKIPPED_MAX），total 是总数；kind、reason 开放取值。
@@ -119,7 +120,7 @@ export const dreamsRecordSchema = z.object({
   completed: z.object({ runId: z.string(), startedAt: z.number(), endedAt: z.number() }).optional(),
   unfinished: z.object({
     runId: z.string(), startedAt: z.number(), stoppedAt: z.number(), reason: z.string(), entryIds: z.array(z.string()).optional(),
-    quotaUsed: z.number().int().nonnegative().optional(),
+    quotaUsed: z.number().int().nonnegative().optional(), chainId: z.string().optional(),
   }).optional(),
   failure: z.object({ count: z.number().int().positive(), failedAt: z.number() }).optional(),
   lastResult: z.object({

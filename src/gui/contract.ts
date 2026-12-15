@@ -1430,6 +1430,8 @@ export const dreamsSkipCountsSchema = z.array(z.object({ step: z.string(), reaso
 
 export const dreamsRunReportSchema = z.object({
   entryId: z.string(),
+  /** 这次运行所在那一串的 id（串的第一个运行 id，取自运行前快照的说明）：界面把同一串的几次合成一项。开关关着开始的串没有，逐次显示。 */
+  chain: z.string().optional(),
   scope: scopeSchema,
   at: z.number(),
   state: z.string(),

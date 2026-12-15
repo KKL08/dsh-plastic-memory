@@ -15,7 +15,8 @@ import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
 import type { DreamsCause } from '../gui/contract.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import { changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsEnabled, type DreamsConfig } from '../governance/dreams-gate.ts'
-import type { DreamsLastResult, DreamsState, DreamsStore } from '../governance/dreams-records.ts'
+import { chainIdOf, type DreamsLastResult, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { ACTIVITY_REREAD_MS, isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
 import { locateCopy } from './workspace-gate.ts'
 import { drillReportOf, isDrillLogEmpty, newDrillLog, type DrillLog } from '../governance/drill-down.ts'
@@ -285,6 +286,11 @@ export interface DreamsRunDeps extends ChangesetDeps {
    * 不给：没接回看补记，门槛不看这一项。
    */
   countUnreviewed?: (scope: Scope, state: DreamsState) => Promise<number>
+  /**
+   * 运行前快照（governance/dream-snapshots.ts）：记开始时开串或续串，第一次可能写记忆之前给这一串拍包，一串做完时没有回执就删包。
+   * 不给：不拍。
+   */
+  preRunSnapshots?: Pick<DreamSnapshots, 'begin' | 'needsPack' | 'take' | 'finish'>
   interval: (callback: () => void, delayMs: number) => () => void
   now: () => number
   newRunId: () => string
@@ -372,8 +378,14 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     const startedAt = deps.now()
     const result: DreamsRunResult = { kind: 'failed', runId, steps: deps.plan.map(step => ({ name: step.name, state: 'not-run' as const })), usageTokens: 0 }
     let previous: Awaited<ReturnType<DreamsStore['begin']>>
+    // 这次运行所在那一串的运行前快照（串的第一个运行 id）；没有说明的串为空，不拍
+    let chainId: string | undefined
     try {
-      previous = await deps.dreams.begin(scope, runId, startedAt)
+      // 开串、续串和记开始在同一个写入段里：说明里的运行 id 和梦境记录里的串 id 对得上
+      previous = await deps.store.writeSection(async () => {
+        chainId = await deps.preRunSnapshots?.begin(scope, chainIdOf(record?.unfinished, runId), runId)
+        return deps.dreams.begin(scope, runId, startedAt)
+      })
     } catch (err) {
       log.warn('[plastic-memory] 记忆梦境记不下这次运行的开始，这次不运行', err)
       return result
@@ -673,6 +685,13 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         isLeftoverSettled = true
       }
 
+      // 这一串的包还没拍成：第一次可能写记忆之前拍。四样里有读不全的不拍、这次不跑，同下面读基线
+      if (chainId !== undefined && await deps.preRunSnapshots!.needsPack(scope, chainId)) {
+        const whole = await deps.store.readRaw(scope, { includeArchive: true })
+        if (!isCompleteRead(whole)) throw incompleteScopeError(whole)
+        await deps.preRunSnapshots!.take(scope, chainId)
+      }
+
       // 5 读基线
       const startRead = await deps.store.readRaw(scope)
       // 读不全：在用条数（改动量上限的分母）也不准，这次不跑，下次重试
@@ -776,6 +795,15 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       if (!isWritten) return { ...result, kind: 'lost' }
     } catch (err) {
       log.warn('[plastic-memory] 记忆梦境的运行结果没记上，下次按上次没做完处理', err)
+      return result
+    }
+    // 一串做完：一条回执都没有的，包删掉
+    if (chainId !== undefined && result.kind === 'completed') {
+      try {
+        await deps.preRunSnapshots!.finish(scope, chainId)
+      } catch (err) {
+        log.warn('[plastic-memory] 记忆梦境这一串做完了，没有改动的运行前快照没删成，到期由清扫删', err)
+      }
     }
     return result
   } finally {

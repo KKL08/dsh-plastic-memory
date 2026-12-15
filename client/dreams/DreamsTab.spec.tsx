@@ -210,6 +210,16 @@ describe('开着：四块', () => {
     expect(within(second!).queryByRole('button', { name: '撤销这次全部' })).toBeNull()
   })
 
+  it('同一串的几次运行：运行记录标题的次数按串算，概览卡标题按整串数整理了几条', async () => {
+    const segment = (entryId: string, at: number, op: string, memoryId: string) => run({
+      entryId, chain: 'pd_a', at, names: { m1: '提交规范', m2: '部署流程', m3: '发版' }, changes: [{ op, kind: 'edit', memoryId, isUndoable: true }] as never,
+    })
+    const view = checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - 3_600_000 } }) } })
+    open({ checkup: view, report: reportResult([segment('pd_c', NOW - 3_600_000, 'op3', 'm3'), segment('pd_b', NOW - 4_000_000, 'op2', 'm2'), segment('pd_a', NOW - 5_000_000, 'op1', 'm1')]) })
+    await waitFor(() => { expect(cardTitle()).toHaveTextContent(/^整理了 3 条记忆，/) })
+    expect(module('运行记录').querySelector('.pm-module-count')).toHaveTextContent('1')
+  })
+
   it('梦境设置：项目三行（记忆梦境、回看补记、选择读哪些会话），两个下拉各发各的命令', () => {
     const { commands } = open()
     expect(settingLabels()).toEqual(['记忆梦境', '回看补记', '选择读哪些会话'])

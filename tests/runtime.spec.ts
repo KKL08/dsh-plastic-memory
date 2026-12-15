@@ -435,6 +435,23 @@ describe('SnapshotCache', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('冻结时也清运行前快照：改前快照清扫出错不耽误它，它出错也不影响注入', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const dreamSweeps: number[] = []
+    const errors: string[] = []
+    const cache = new SnapshotCache({
+      store, registry, budget: 4000,
+      snapshots: { sweep: async () => { throw new Error('改前快照清扫失败') } },
+      dreamSnapshots: { sweep: async (now: number) => { dreamSweeps.push(now); throw new Error('运行前快照清扫失败') } },
+      log: { info: () => {}, warn: () => {}, error: (m: string) => { errors.push(m) } },
+    })
+    const session = {}
+    cache.setWorkspacePath(session, '/repo')
+    expect(await cache.assemble(session)).toBeTypeOf('string')
+    expect(dreamSweeps).toHaveLength(1)
+    expect(errors).toEqual([expect.stringContaining('改前快照'), expect.stringContaining('运行前快照')])
+  })
+
   it('缓存按 session 隔离', async () => {
     const { cache } = makeCache()
     const a = {}

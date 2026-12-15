@@ -7,7 +7,9 @@ import { anchorsOf, type MemoryRecord } from '../src/record-schema.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { splitFrontmatter } from '../src/storage/frontmatter.ts'
 import { STATE_CHANGE_VERSION, type HistoryVersion } from '../src/storage/history.ts'
-import { GLOBAL_DIR, HISTORY_DIR, STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
+import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, HISTORY_DIR, STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
+import { atomicWrite } from '../src/storage/state-files.ts'
+import { DreamSnapshots } from '../src/governance/dream-snapshots.ts'
 import { INDEX_DIR } from '../src/storage/index-store.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
@@ -378,7 +380,7 @@ describe('降回 0.2.0', () => {
   /** 新版本留在盘上、0.2.0 不认识的东西：两层的主题索引目录和历史版本目录，四张新侧表。按相对路径记每个文件的 sha256。 */
   async function newOnlyFiles(): Promise<Map<string, string>> {
     const roots = [GLOBAL_DIR, workspaceDirName(WS)].flatMap(d => [join(d, INDEX_DIR), join(d, HISTORY_DIR)])
-      .concat(['dreams', 'dream-marks', 'activity', 'model-selections'].map(t => join(STATE_DIR, t)))
+      .concat(['dreams', 'dream-marks', 'activity', 'model-selections', DREAM_SNAPSHOTS_DIR].map(t => join(STATE_DIR, t)))
     const out = new Map<string, string>()
     for (const rel of roots) {
       for (const entry of await readdir(join(root, rel), { recursive: true, withFileTypes: true })) {
@@ -405,10 +407,19 @@ describe('降回 0.2.0', () => {
     await sidecar.dreamMarks.put('global', { id: 'global', runId: 'run_1', takenAt: NOW - 2, marks: { [g.id]: 'fp' } })
     await sidecar.activity.put('proc_1', { id: 'proc_1', at: NOW, workspaces: { [WS]: { isRunning: false, lastActiveAt: NOW } } })
     await sidecar.modelSelections.put('checkup', { id: 'checkup', provider: 'p', model: 'm' })
+    // 记忆梦境的运行前快照：一份包加它的说明
+    const store = new MemoryStore(table, quiet, sidecar.recallStats)
+    const dreamSnapshots = new DreamSnapshots({
+      dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions: new PendingDecisionsStore(sidecar.pending), atomicWrite,
+      retentionMs: () => 14 * 86_400_000, isEnabled: () => true, now: () => NOW, log: quiet,
+    })
+    await store.writeSection(() => dreamSnapshots.begin({ kind: 'global' }, 'run_2', 'run_2'))
+    await dreamSnapshots.take({ kind: 'global' }, 'run_2')
     const before = await newOnlyFiles()
     expect([...before.keys()].filter(p => p.includes(INDEX_DIR)).length).toBeGreaterThanOrEqual(2)
     expect([...before.keys()].filter(p => p.includes(HISTORY_DIR))).toHaveLength(2)
-    expect([...before.keys()].filter(p => p.startsWith(STATE_DIR))).toHaveLength(4)
+    expect([...before.keys()].filter(p => p.startsWith(STATE_DIR))).toHaveLength(6)
+    expect([...before.keys()].filter(p => p.includes(DREAM_SNAPSHOTS_DIR)).map(p => p.split('/').pop()).sort()).toEqual(['run_2.json', 'run_2.tgz'])
 
     const old = await openRelease020Runtime({ root, now: () => NOW + 1 })
     const fromOld = record({ name: '降级后写的' })

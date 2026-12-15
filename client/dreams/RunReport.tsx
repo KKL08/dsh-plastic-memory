@@ -34,7 +34,7 @@ import { Module } from '../ui/Module.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
 import { dreamsCauseText } from './cause-text.ts'
 import { nameOf, scopedName, sessionTitle } from './names.ts'
-import { draftCount, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
+import { draftCount, runItems, type Proposal, type ReportLoad, type ReviewItem, type RunItem } from './report.ts'
 
 /**
  * 跳过的原因组，按这个顺序排处数相同的组：真正丢掉的（类型不对、疑似密钥、回复用不了、主题满了、对话已归档）在前，下次会重做的在后，「其他」总在最后。
@@ -158,12 +158,13 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
     isRevealingRun.current = false
     focusRevealed(root.current?.querySelectorAll<HTMLElement>('.pm-dreams-run-item')[SHOWN])
   })
-  const seen = useRef(new Map<string, DreamsRunReport>())
-  const runs = load.kind === 'ready' ? load.report.runs : []
-  for (const r of runs) seen.current.set(r.entryId, r)
+  const seen = useRef(new Map<string, RunItem>())
+  // 同一串的几次合成一项（见 runItems）
+  const items = runItems(load.kind === 'ready' ? load.report.runs : [])
+  for (const item of items) seen.current.set(item.run.entryId, item)
   // 撤完后条目没了的：按上一次见到的接着列
-  const kept = [...whole].flatMap(([id, w]) => (w.kind === 'undone' && !runs.some(r => r.entryId === id) ? [seen.current.get(id)!] : []))
-  const list = [...runs, ...kept].sort((a, b) => b.at - a.at)
+  const kept = [...whole].flatMap(([id, w]) => (w.kind === 'undone' && !items.some(i => i.run.entryId === id) ? [seen.current.get(id)!] : []))
+  const list = [...items, ...kept].sort((a, b) => b.run.at - a.run.at)
   const shown = isMore ? list : list.slice(0, SHOWN)
 
   let body: ReactNode
@@ -180,16 +181,18 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
           ? (load.report.isComplete ? <p className="pm-tab-message">{t('dreams.runs.empty')}</p> : null)
           : (
             <ul className="pm-dreams-runs">
-              {shown.map((r, i) => (
+              {shown.map(({ run: r, entryIds, entryOf }, i) => (
                 <Run
                   key={r.entryId}
                   run={r}
+                  entryIds={entryIds}
+                  entryOf={entryOf}
                   scope={scope}
                   isFirst={i === 0}
                   runner={runner}
                   whole={whole.get(r.entryId)}
                   retentionDays={days}
-                  focusNonce={focus?.entryId === r.entryId ? focus.nonce : undefined}
+                  focusNonce={focus !== undefined && entryIds.includes(focus.entryId) ? focus.nonce : undefined}
                   now={now}
                   onWhole={(w) => { setWhole(prev => new Map(prev).set(r.entryId, w)); if (w.kind === 'undone') onChanged() }}
                   onChanged={onChanged}
@@ -304,8 +307,13 @@ type Row = {
   feedbackId: string | undefined
 }
 
-function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, now, onWhole, onChanged, onShowDrafts }: {
+function Run({ run, entryIds, entryOf, scope, isFirst, runner, whole, retentionDays, focusNonce, now, onWhole, onChanged, onShowDrafts }: {
+  /** 这一项的报告（一串合成的，见 runItems）。 */
   run: DreamsRunReport
+  /** 这一项的批次条目，新到旧：整批撤销逐个发。 */
+  entryIds: readonly string[]
+  /** 回执所在的批次条目：逐项撤销按它发。 */
+  entryOf: (op: string) => string
   scope: PageScope
   isFirst: boolean
   runner: CommandRunner
@@ -357,7 +365,7 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
   const wholeKey = `whole|${run.entryId}`
 
   const undoOne = (key: string, op: string, memoryId: string | undefined) => {
-    runner.run(key, { cmd: 'undo', decisionId: run.entryId, op }, {
+    runner.run(key, { cmd: 'undo', decisionId: entryOf(op), op }, {
       onOk: () => { setUndoneKeys(prev => new Set(prev).add(key)); onChanged() },
       onFailed: (failure) => failure.code === 'stale'
         // 点名挡住的那条：成组的可能挡在组里另一条上（合并组被并进去的那条），服务端回的 undoBlock 指得准
@@ -365,16 +373,23 @@ function Run({ run, scope, isFirst, runner, whole, retentionDays, focusNonce, no
         : failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'dreams.runs.undo.busy', isLocalized: true } : false,
     })
   }
-  // 整批撤销：被挡住时卡在哪一项（undoBlock）另写；要动别的项目时同其他命令原位确认
+  // 整批撤销：一串的几个批次条目从新到旧逐个撤，没撤的处数相加；被挡住时卡在哪一项（undoBlock）另写；要动别的项目时同其他命令原位确认
   const undoWhole = () => {
     setConfirming(false)
-    runner.run(wholeKey, { cmd: 'undo', decisionId: run.entryId }, {
-      onOk: (r) => { onWhole({ kind: 'undone', skipped: r.undoSkipped ?? 0 }) },
-      onFailed: (failure) => {
-        if (failure.undoBlock !== undefined || failure.code === 'stale') { onWhole({ kind: 'blocked', block: failure.undoBlock }); return true }
-        return failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'dreams.runs.undo.busy', isLocalized: true } : false
-      },
-    })
+    const undoFrom = (ids: readonly string[], skipped: number) => {
+      runner.run(wholeKey, { cmd: 'undo', decisionId: ids[0]! }, {
+        onOk: (r) => {
+          const total = skipped + (r.undoSkipped ?? 0)
+          if (ids.length > 1) undoFrom(ids.slice(1), total)
+          else onWhole({ kind: 'undone', skipped: total })
+        },
+        onFailed: (failure) => {
+          if (failure.undoBlock !== undefined || failure.code === 'stale') { onWhole({ kind: 'blocked', block: failure.undoBlock }); return true }
+          return failure.code === 'busy' ? { kind: 'failed', code: 'busy', detail: 'dreams.runs.undo.busy', isLocalized: true } : false
+        },
+      })
+    }
+    undoFrom(entryIds, 0)
   }
   /** blocked：报告预先算出撤不了的原因（之后又改过、在最近删除里），按钮灰着、悬停说原因。 */
   const undoButton = (key: string, op: string, memoryId: string | undefined, blocked?: string) => {

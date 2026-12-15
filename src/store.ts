@@ -15,6 +15,8 @@ import { scopeKey, scopeOfMemory, type Scope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
+import { packScopeDirs } from './storage/scope-pack.ts'
+import { cleanStaleTmp, isAbandonedTmp } from './storage/stale-tmp.ts'
 
 export type { MemoryLogger, MemoryTable, KeywordMatch, LocateTarget, LocateOptions, SessionTarget } from './storage/table.ts'
 
@@ -265,6 +267,23 @@ export class MemoryStore {
     const records = read.records.map(l =>
       l.record.status === 'active' && dirname(l.filePath) !== l.dir ? { ...l, record: { ...l.record, status: 'deleted' as const } } : l)
     return { ...read, records, directoryNotes: [...directoryNotes, ...read.directoryNotes] }
+  }
+
+  /**
+   * 把一个作用域的记忆目录（全局是全局目录，项目是标着它的全部目录，同 readRaw）整份打包写到 dest（见 storage/scope-pack.ts），锁内复核在写入段里做。
+   * 项目还没写过、还没有目录时写一份空包。返回包里的记忆文件数。
+   */
+  async packScope(scope: Scope, dest: string): Promise<{ count: number }> {
+    const { dirs } = await this.dirsOf(scope)
+    return packScopeDirs(dirs, dest, fn => this.writeSection(fn))
+  }
+
+  /** 在一个写入段里清掉各个 dir 下判为遗弃的原子写临时文件（锁跨进程有效、写入进程已不在、放了超过 60 秒，见 storage/stale-tmp.ts）。 */
+  async clearAbandonedTmp(dirs: readonly string[], now: number): Promise<void> {
+    await this.writeSection(async () => {
+      const isExclusive = this.isExclusive()
+      for (const dir of dirs) await cleanStaleTmp(dir, (name, mtimeMs) => isAbandonedTmp(name, mtimeMs, isExclusive, now))
+    })
   }
 
   /** 一个作用域的记忆目录（主题索引就在它下面）：全局是全局目录；项目还没有目录、或这个实现没有主题索引时为空。 */

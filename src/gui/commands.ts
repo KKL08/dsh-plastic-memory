@@ -27,6 +27,7 @@ import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { listModelChoices, ModelSelectionUnreadable, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
 import { executeConfirm, type ConfirmOptions } from '../tools/confirm.ts'
 import { executeForget } from '../tools/forget.ts'
@@ -134,6 +135,8 @@ export interface MemoryCommandDeps {
   getReadEvent?: () => ReadEventFn | null
   /** 记忆梦境的侧表：撤销梦境的合并组时记下撤销过的结论。缺省不记。 */
   dreams?: Pick<DreamsStore, 'noteUndoneMerges' | 'read'>
+  /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串。缺省不标。 */
+  dreamSnapshots?: Pick<DreamSnapshots, 'chains'>
   dreamsConfig?: () => DreamsConfig
   /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
   dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>
@@ -323,6 +326,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
       dreamsReport: await readDreamsReport(command.scope, {
         store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, checkups: deps.checkups,
         ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}),
+        ...(deps.dreamSnapshots !== undefined ? { chains: deps.dreamSnapshots } : {}),
         ...(host.sessionTitleOf !== undefined ? { sessionTitleOf: (id: string) => host.sessionTitleOf!(id) } : {}),
       }),
     }

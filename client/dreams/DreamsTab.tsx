@@ -21,7 +21,7 @@ import { Module } from '../ui/Module.tsx'
 import { latestStat, SummaryCard, type SummaryStat } from '../ui/SummaryCard.tsx'
 import { DreamsSettings, EnableDreams, queuedText, RunNow, runStats, statusLines, weekStat, type RunNowState } from './DreamsControls.tsx'
 import { changedMemoryCount, RunReport } from './RunReport.tsx'
-import { dreamsSetting, isDreamsOnIn, type DreamsReportHandle, type DreamsSetting } from './report.ts'
+import { dreamsSetting, isDreamsOnIn, runItems, type DreamsReportHandle, type DreamsSetting } from './report.ts'
 
 export function DreamsTab({ scope, session, nav, checkupsState, pendingState: pending, isGovernanceEnabled, report, runNow, seen, now = Date.now() }: {
   scope: PageScope
@@ -125,7 +125,7 @@ function titleOf(t: Translate, scope: PageScope, setting: DreamsSetting, runs: r
   if (setting.kind === 'unreadable') return t('dreams.status.unreadable')
   if (scope.kind !== 'all' && (setting.run?.state ?? 'never') === 'never') return t('dreams.page.title.never')
   const latest = scope.kind === 'all' ? undefined
-    : runs?.filter(r => r.state !== 'running').reduce<DreamsRunReport | undefined>((best, r) => (best === undefined || r.at > best.at ? r : best), undefined)
+    : runs === undefined ? undefined : runItems(runs).map(i => i.run).filter(r => r.state !== 'running').reduce<DreamsRunReport | undefined>((best, r) => (best === undefined || r.at > best.at ? r : best), undefined)
   const n = latest === undefined || latest.state === 'undone' ? 0 : changedMemoryCount(latest)
   const m = decisions ?? 0
   if (n > 0) {

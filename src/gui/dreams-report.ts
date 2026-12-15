@@ -15,6 +15,7 @@ import { isCompleteRead } from '../storage/table.ts'
 import { hasPendingReceipts } from '../tools/changeset.ts'
 import { batchUndoneAt } from '../tools/dreams-review.ts'
 import { memberDeletedOps } from '../tools/undo.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { DreamsReport, DreamsRunReport, RunBlockReason, ScopeOrAll } from './contract.ts'
 import { draftLookupScopes, expandDreamDrafts, type ExpandedDraft } from './dream-drafts.ts'
 
@@ -31,6 +32,8 @@ export interface DreamsReportDeps {
   dreams?: Pick<DreamsStore, 'read'>
   /** 会话标题；缺省或拿不到时不写标题（界面写「未命名会话」）。 */
   sessionTitleOf?: (sessionId: string) => Promise<string | undefined>
+  /** 运行前快照的说明：每次运行属于哪一串。缺省时不带串。 */
+  chains?: Pick<DreamSnapshots, 'chains'>
 }
 
 /**
@@ -52,8 +55,12 @@ export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps
   const missing = new Set<string>()
   for (const r of entries.flatMap(e => e.changes ?? [])) if (!(await recordsOf(scopeOfLedger(r.scopeKey), records, deps)).has(r.memoryId)) missing.add(r.memoryId)
   const gone = await goneEverywhere(missing, deps)
+  const chains = await deps.chains?.chains() ?? new Map<string, string>()
   const runs: DreamsRunReport[] = []
-  for (const entry of entries) runs.push(await runReport(entry, state, records, gone, deps))
+  for (const entry of entries) {
+    const chain = chains.get(entry.id)
+    runs.push({ ...await runReport(entry, state, records, gone, deps), ...(chain !== undefined ? { chain } : {}) })
+  }
   runs.sort((a, b) => b.at - a.at)
   return { status: 'ready', isComplete: listing.isComplete, runs, retentionMs: deps.snapshots.retentionMs() }
 }

@@ -1504,3 +1504,48 @@ describe('运行中跳过的', () => {
     expect(await screen.findByText('Skipped: What it was working on changed during this run, so Brewing Dreams left it alone. The next run will look again.')).toBeInTheDocument()
   })
 })
+
+describe('一串运行合成一项', () => {
+  // 让路两次再做完：三个批次条目同属一串 pd_a（串的第一个运行 id）
+  const chain = () => reportResult([
+    run({ entryId: 'pd_c', chain: 'pd_a', at: NOW - 60_000, changes: [change({ op: 'op3', memoryId: 'm3' })], names }),
+    run({ entryId: 'pd_b', chain: 'pd_a', at: NOW - 120_000, state: 'partial', stopReason: 'yielded', changes: [change({ op: 'op2', memoryId: 'm2' })], names }),
+    run({ entryId: 'pd_a', chain: 'pd_a', at: NOW - 180_000, state: 'partial', stopReason: 'yielded', changes: [change({ op: 'op1', memoryId: 'm1' }), change({ op: 'op1b', memoryId: 'm2', kind: 'set-recall' })], names }),
+    run({ entryId: 'pd_old', at: NOW - 86_400_000, changes: [change({ op: 'op9', memoryId: 'm5' })], names }),
+  ])
+
+  it('同一串的三次列成一项：标题按最后一次写时刻和状态，概要按整串数记忆；标题的次数按串数', async () => {
+    renderDreams({ report: chain() })
+    await waitFor(() => { expect(runs()).toHaveLength(2) })
+    expect(block().querySelector('.pm-module-count')).toHaveTextContent('2')
+    expect(head(runs()[0]!)).toHaveTextContent('做完了')
+    expect(head(runs()[0]!)).toHaveTextContent('改了 3 条记忆')
+    expect(within(runs()[0]!).getAllByRole('button', { name: '撤销' })).toHaveLength(4)
+  })
+
+  it('逐项撤销按这一项所在的批次条目发', async () => {
+    const { commands } = renderDreams({ report: chain(), respond: c => c.cmd === 'undo' ? { ok: true, cmd: 'undo' } : undefined })
+    await waitFor(() => { expect(runs()).toHaveLength(2) })
+    const rowOf = (name: string) => within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes(name))!
+    fireEvent.click(within(rowOf('旧说法')).getByRole('button', { name: '撤销' }))
+    await waitFor(() => { expect(commands()).toContainEqual<MemoryCommand>({ cmd: 'undo', decisionId: 'pd_c', op: 'op3' }) })
+    fireEvent.click(within(rowOf('包管理')).getByRole('button', { name: '撤销' }))
+    await waitFor(() => { expect(commands()).toContainEqual<MemoryCommand>({ cmd: 'undo', decisionId: 'pd_a', op: 'op1' }) })
+  })
+
+  it('撤销这次全部：从最后一次到第一次逐个批次条目发', async () => {
+    const { commands } = renderDreams({ report: chain(), respond: c => c.cmd === 'undo' ? { ok: true, cmd: 'undo' } : undefined })
+    await waitFor(() => { expect(runs()).toHaveLength(2) })
+    fireEvent.click(within(runs()[0]!).getByRole('button', { name: '撤销这次全部' }))
+    fireEvent.click(within(screen.getByRole('group', { name: /撤销这次运行的全部改动/ })).getByRole('button', { name: '撤销' }))
+    await waitFor(() => { expect(head(runs()[0]!)).toHaveTextContent('已整批撤销') })
+    expect(commands().filter(c => c.cmd === 'undo')).toEqual<MemoryCommand[]>([
+      { cmd: 'undo', decisionId: 'pd_c' }, { cmd: 'undo', decisionId: 'pd_b' }, { cmd: 'undo', decisionId: 'pd_a' },
+    ])
+  })
+
+  it('没有串的（运行前快照关着时开始的）逐次显示', async () => {
+    renderDreams({ report: reportResult([run({ entryId: 'pd_b', at: NOW - 60_000, names }), run({ entryId: 'pd_a', at: NOW - 120_000, names })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(2) })
+  })
+})

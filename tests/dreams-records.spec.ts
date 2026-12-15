@@ -45,9 +45,32 @@ describe('一次运行的记录', () => {
   it('开始记成没做完（原因 lost），运行 id 记作这次的账本条目；上一次留下的条目接着带着，并交回上一次的没做完', async () => {
     const w = world()
     expect(await w.store.begin(GLOBAL, 'r1', NOW)).toBeUndefined()
-    expect((await w.records.get('global'))?.unfinished).toEqual({ runId: 'r1', startedAt: NOW, stoppedAt: NOW, reason: 'lost', entryIds: ['r1'] })
+    expect((await w.records.get('global'))?.unfinished).toEqual({ runId: 'r1', startedAt: NOW, stoppedAt: NOW, reason: 'lost', entryIds: ['r1'], chainId: 'r1' })
     expect(await w.store.begin(GLOBAL, 'r2', NOW + 10)).toMatchObject({ runId: 'r1', entryIds: ['r1'] })
-    expect((await w.records.get('global'))?.unfinished).toEqual({ runId: 'r2', startedAt: NOW + 10, stoppedAt: NOW + 10, reason: 'lost', entryIds: ['r1', 'r2'] })
+    expect((await w.records.get('global'))?.unfinished).toEqual({ runId: 'r2', startedAt: NOW + 10, stoppedAt: NOW + 10, reason: 'lost', entryIds: ['r1', 'r2'], chainId: 'r1' })
+  })
+
+  it('串 id：新串取这次的运行 id；续跑沿用（没做完的 stop 换掉要收尾的条目也不动它）；做完时随没做完一起清掉，下一次是新串', async () => {
+    const w = world()
+    await w.store.begin(GLOBAL, 'r1', NOW)
+    await w.store.stop(GLOBAL, 'r1', { stoppedAt: NOW + 1, reason: 'yielded', entryIds: ['r1'] }, last('r1', 'yielded'))
+    await w.store.begin(GLOBAL, 'r2', NOW + 2)
+    // r2 收掉了 r1、自己没写：要收尾的条目清空，串 id 还在
+    await w.store.stop(GLOBAL, 'r2', { stoppedAt: NOW + 3, reason: 'yielded', entryIds: [] }, last('r2', 'yielded'))
+    expect((await w.records.get('global'))?.unfinished).toMatchObject({ runId: 'r2', entryIds: [], chainId: 'r1' })
+    expect(await w.store.begin(GLOBAL, 'r3', NOW + 4)).toMatchObject({ chainId: 'r1' })
+    expect((await w.records.get('global'))?.unfinished?.chainId).toBe('r1')
+    expect(await w.store.complete(GLOBAL, { runId: 'r3', startedAt: NOW + 4, endedAt: NOW + 5 }, {}, last('r3', 'completed'))).toBe(true)
+    expect((await w.records.get('global'))?.unfinished).toBeUndefined()
+    await w.store.begin(GLOBAL, 'r4', NOW + 6)
+    expect((await w.records.get('global'))?.unfinished?.chainId).toBe('r4')
+  })
+
+  it('上一版写的没做完的记录没有串 id：续跑也不带', async () => {
+    const w = world()
+    await w.records.put('global', { id: 'global', unfinished: { runId: 'old', startedAt: NOW, stoppedAt: NOW + 1, reason: 'yielded', entryIds: [] } })
+    await w.store.begin(GLOBAL, 'r1', NOW + 2)
+    expect((await w.records.get('global'))?.unfinished).not.toHaveProperty('chainId')
   })
 
   it('做完：基线带运行 id 写下，记录里记完成、清掉没做完和连续出错，开关不动', async () => {
@@ -69,7 +92,7 @@ describe('一次运行的记录', () => {
     await w.store.stop(GLOBAL, 'r1', { stoppedAt: NOW + 1, reason: 'yielded', entryIds: ['pd_1'] }, last('r1', 'yielded'))
     let rec = await w.records.get('global')
     expect(rec?.failure).toBeUndefined()
-    expect(rec?.unfinished).toEqual({ runId: 'r1', startedAt: NOW, stoppedAt: NOW + 1, reason: 'yielded', entryIds: ['pd_1'] })
+    expect(rec?.unfinished).toEqual({ runId: 'r1', startedAt: NOW, stoppedAt: NOW + 1, reason: 'yielded', entryIds: ['pd_1'], chainId: 'r1' })
     for (const [i, runId] of ['r2', 'r3'].entries()) {
       await w.store.begin(GLOBAL, runId, NOW + 10 * (i + 1))
       await w.store.stop(GLOBAL, runId, { stoppedAt: NOW + 10 * (i + 1) + 1, reason: 'failed', entryIds: [] }, last(runId, 'failed'))
