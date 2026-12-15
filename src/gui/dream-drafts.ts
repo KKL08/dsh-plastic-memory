@@ -63,8 +63,9 @@ export function draftLookupScopes(entry: PendingDecision): Scope[] {
 /**
  * 一条记忆梦境批次上的全部稿，不管处理过没有：回看补记里带稿的条目（按 items 的先后），然后是下钻稿（按 proposals 的先后）。
  * 条目没有记运行所在的范围时没有稿。下钻稿的目标按出稿时记下的依据（basis）所在的范围认，没有依据的旧稿按运行所在的范围。
+ * isRestored：这次运行所在的那一串已还原（运行前快照的说明上有 restoredAt），它的稿都不能采纳。
  */
-export function expandDreamDrafts(entry: PendingDecision, recordAt: RecordAt, isScopeComplete: IsScopeComplete): ExpandedDraft[] {
+export function expandDreamDrafts(entry: PendingDecision, recordAt: RecordAt, isScopeComplete: IsScopeComplete, isRestored: boolean): ExpandedDraft[] {
   const label = entry.workspaces?.[0]
   if (label === undefined) return []
   const runScope = scopeOfLedger(label)
@@ -86,7 +87,7 @@ export function expandDreamDrafts(entry: PendingDecision, recordAt: RecordAt, is
     const target = draft.adopt.kind === 'corroborate' ? targetOf(draft.adopt.memoryId, scopeOfLedger(draft.adopt.scopeKey)) : undefined
     const related = item.target === undefined ? undefined : relatedOf(item.target)
     return [{
-      source: 'review', itemId: item.id, index, kind: draft.adopt.kind, isAdoptable: isDraftAdoptable(item, entry),
+      source: 'review', itemId: item.id, index, kind: draft.adopt.kind, isAdoptable: isDraftAdoptable(item, entry, isRestored),
       runScope, scopes: scopesOf(target), name, summary, content, target,
       related,
     }]
@@ -94,7 +95,7 @@ export function expandDreamDrafts(entry: PendingDecision, recordAt: RecordAt, is
   const drill = (entry.drillDown?.proposals ?? []).map((p, index): ExpandedDraft => {
     const target = targetOf(p.memoryId, p.basis === undefined ? runScope : scopeOfLedger(p.basis.scopeKey))
     return {
-      source: 'drill', itemId: p.id, index, kind: p.kind, isAdoptable: isDrillProposalAdoptable(p, entry),
+      source: 'drill', itemId: p.id, index, kind: p.kind, isAdoptable: isDrillProposalAdoptable(p, entry, isRestored),
       runScope, scopes: scopesOf(target), name: target.name,
       summary: p.summary === undefined ? undefined : maskSecrets(p.summary), content: maskSecrets(p.content), target,
     }

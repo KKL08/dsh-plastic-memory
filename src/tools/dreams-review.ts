@@ -635,6 +635,8 @@ export interface ReviewDraftDeps {
   /** 梦境侧表和范围认领：采纳前在写入段里查这个范围有没有梦境在跑（见 isDreamsRunning）。 */
   dreams: Pick<DreamsStore, 'read'>
   checkups: Pick<CheckupRecordStore, 'isInProgress'>
+  /** 这次运行所在的那一串已还原（运行前快照的说明上有 restoredAt）：已还原的运行留下的稿不能再采纳。 */
+  isRunRestored: (runId: string) => Promise<boolean>
   log?: MemoryLogger
   now: () => number
 }
@@ -682,11 +684,11 @@ export function batchUndoneAt(entry: Pick<PendingDecision, 'batchUndoneAt' | 'se
 }
 
 /**
- * 一份稿此刻能不能采纳：还是待定的，且所在的批次没有整次撤销过（用户撤掉一整次运行，它留下的稿也不再写入）。
- * 采纳在写入段里按它复核，报告里的「能采纳」也用它。
+ * 一份稿此刻能不能采纳：还是待定的，所在的批次没有整次撤销过（旧版本的整批撤销），所在的那一串也没有还原过（isRestored）：
+ * 用户把一整次运行退回去了，它留下的稿也不再写入。采纳在写入段里按它复核，报告里的「能采纳」也用它。
  */
-export function isDraftAdoptable(item: Pick<ReviewReportItem, 'draft' | 'draftState'>, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>): boolean {
-  return item.draft !== undefined && item.draftState === 'open' && batchUndoneAt(entry) === undefined
+export function isDraftAdoptable(item: Pick<ReviewReportItem, 'draft' | 'draftState'>, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>, isRestored: boolean): boolean {
+  return item.draft !== undefined && item.draftState === 'open' && batchUndoneAt(entry) === undefined && !isRestored
 }
 
 /**
@@ -701,17 +703,17 @@ export async function isDreamsRunning(scope: Scope, deps: Pick<ReviewDraftDeps, 
 }
 
 /**
- * 一份稿此刻在条目上的样子：failed 条目读不出（不能当成不在）；gone 条目或稿不在；stale 已不能采纳（见 isDraftAdoptable）。
+ * 一份稿此刻在条目上的样子：failed 条目读不出（不能当成不在）；gone 条目或稿不在；stale 已不能采纳（见 isDraftAdoptable，已还原按 deps.isRunRestored）。
  * 只读、不占条目：界面交给模型改稿时也用它取账本里那份（未遮盖、带标签）。
  */
-export async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord; label: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }> {
+export async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions' | 'isRunRestored'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord; label: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }> {
   const checked = await deps.decisions.getChecked(entryId)
   if (checked.kind === 'unreadable') return { kind: 'failed' }
   const entry = checked.kind === 'found' ? checked.entry : undefined
   const item = entry?.sessionReview?.items.find(i => i.id === itemId)
   const label = entry?.workspaces?.[0]
   if (item?.draft === undefined || label === undefined) return { kind: 'gone' }
-  return isDraftAdoptable(item, entry!) ? { kind: 'ok', item, draft: item.draft, label } : { kind: 'stale' }
+  return isDraftAdoptable(item, entry!, await deps.isRunRestored(entryId)) ? { kind: 'ok', item, draft: item.draft, label } : { kind: 'stale' }
 }
 
 async function adoptAsCreate(entryId: string, itemId: string, draft: ReviewDraftRecord, anchor: ChangeAnchor, deps: ReviewDraftDeps): Promise<AdoptReviewResult> {

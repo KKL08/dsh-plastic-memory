@@ -293,12 +293,12 @@ describe('视图切换与按范围筛选', () => {
     ['缺失', { status: 'missing' }],
     ['版本过旧', { status: 'outdated' }],
     ['就绪、没带保留期', { status: 'ready', data: library }],
-  ] as const)('撤销这次运行全部的确认句按运行报告带的保留期写（报告带 7 天），和记忆查看视图%s无关', async (_state, libraryState) => {
-    const report = reportResult([run({ changes: [{ op: 'op1', memoryId: 'm1', kind: 'create', isUndoable: true }], names: { m1: '包管理' } })], true, 7 * 86_400_000)
+  ] as const)('采纳稿改前版本过期的说明按运行报告带的保留期写（报告带 7 天），和记忆查看视图%s无关', async (_state, libraryState) => {
+    const adopted = draftItem({ draftState: 'adopted', receiptOp: 'op1', memoryId: 'm1', isAdoptable: false, blockReason: 'expired' })
+    const report = reportResult([run({ names: { m1: '包管理' }, review: reviewOf([adopted]) })], true, 7 * 86_400_000)
     const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, library: libraryState }, respond: c => (c.cmd === 'dreams-report' ? report : respondTopics(c)) })
     open({ view: 'dreams', scope: APP }, gateway)
-    fireEvent.click(await screen.findByRole('button', { name: '撤销这次全部' }))
-    expect(screen.getByRole('group', { name: '撤销这次运行的全部改动？撤销后不能重做；新建的 1 条会删掉，7 天内可在最近删除里逐条找回。' })).toBeInTheDocument()
+    expect(await screen.findByText('改前版本已超过 7 天，撤不了')).toBeInTheDocument()
   })
 
   it('记忆梦境开着时，待处理、记忆查看视图重写也重取报告（采纳、撤销会改这两份）', async () => {

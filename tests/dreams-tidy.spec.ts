@@ -28,6 +28,7 @@ import { DAY } from './helpers/clock.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
 // 记忆梦境的整理：整理主题索引、逐条整理记忆。真文件、真操作日志、真写锁；模型是按提示词种类依次回复的桩。
 
@@ -159,6 +160,27 @@ const layout = async () => {
 const entryOf = async (id: string) => (await decisions.listSettled()).find(d => d.id === id)
 const undo = (decisionId: string, op?: string) =>
   executeUndo({ decisionId, ...(op !== undefined ? { op } : {}) }, { workspacePath: undefined }, { store, decisions, snapshots, ignores: { unignoreIfSame: async () => false }, now: () => NOW })
+/**
+ * 逐条撤掉这次运行记忆的回执（原来走整批撤销）：撤销只收采纳稿的回执，逐条整理写下的是梦境自动整理，先标成采纳稿留下的，
+ * 再按写下的逆序一条一条按 op 撤（成组的按组里第一条，连同整组）。restored 合起来去重返回；有一条撤不了就原样返回那次的结果。
+ */
+async function undoEach(decisionId: string) {
+  const changes = (await entryOf(decisionId))?.changes ?? []
+  const firsts = changes.filter((c, i) => c.group === undefined || changes.findIndex(x => x.group === c.group) === i)
+  await markAdopted(decisions, decisionId, firsts.map(c => c.op))
+  const restored: string[] = []
+  for (const c of firsts.reverse()) {
+    const r = await undo(decisionId, c.op)
+    if (r.kind !== 'undone') return r
+    restored.push(...r.restored)
+  }
+  return { kind: 'undone' as const, decisionId, restored: [...new Set(restored)] }
+}
+/** 单撤这一条回执：先标成采纳稿留下的（同 undoEach 的说明）。 */
+const undoAdopted = async (decisionId: string, op: string) => {
+  await markAdopted(decisions, decisionId, [op])
+  return undo(decisionId, op)
+}
 /** 这次运行里整理主题索引那一步。 */
 const organizeStep = (r: Awaited<ReturnType<typeof runDreams>>) => r.steps.find(s => s.name === 'organize-index')
 /** 主题页状态行读的「上次整理」时刻。 */
@@ -600,7 +622,7 @@ describe('改动量上限：没做完的留给下次', () => {
 })
 
 describe('撤销', () => {
-  it('整批撤销：记忆字段回到改前，主题整理不随撤销还原；索引回执留着，条目留在账本里', async () => {
+  it('逐条撤掉记忆的回执：记忆字段回到改前，主题整理不随撤销还原；索引回执留着，条目留在账本里', async () => {
     await seed(FOUR)
     const before = await Promise.all(FOUR.map(([id]) => get(id)))
     replies.organize = [ASSIGN]
@@ -608,7 +630,7 @@ describe('撤销', () => {
     await dream()
     const organized = await layout()
     expect(organized).not.toEqual(allUnsorted)
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_a', 'mem_c']) })
+    expect(await undoEach('run_1')).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_a', 'mem_c']) })
     expect(await layout()).toEqual(organized)
     for (const [i, [id]] of FOUR.entries()) {
       const now = await get(id)
@@ -618,16 +640,18 @@ describe('撤销', () => {
     expect([left.changes, left.indexRun?.receipts.length]).toEqual([[], 2])
   })
 
-  it('只剩索引回执的批次：撤销全部回不存在，主题不动', async () => {
+  it('只剩索引回执的批次：整批撤销请求回参数不合法，主题和条目都不动', async () => {
     await seed(FOUR)
     replies.organize = [ASSIGN]
     await dream()
     const organized = await layout()
-    expect(await undo('run_1')).toMatchObject({ kind: 'error', code: 'not-found' })
+    const entry = await entryOf('run_1')
+    expect(await undo('run_1')).toMatchObject({ kind: 'error', code: 'invalid-args' })
     expect(await layout()).toEqual(organized)
+    expect(await entryOf('run_1')).toEqual(entry)
   })
 
-  it('单条撤销：只撤那一条；之后整批撤销只撤剩下的', async () => {
+  it('单条撤销：只撤那一条；之后逐条撤剩下的', async () => {
     await seed(FOUR)
     replies.organize = [ASSIGN]
     replies.tidy = [TIDY]
@@ -635,7 +659,7 @@ describe('撤销', () => {
     const entry = (await entryOf('run_1'))!
     const recall = entry.changes!.find(x => x.kind === 'set-recall')!
     const organized = await layout()
-    expect(await undo('run_1', recall.op)).toMatchObject({ kind: 'undone', restored: ['mem_c'] })
+    expect(await undoAdopted('run_1', recall.op)).toMatchObject({ kind: 'undone', restored: ['mem_c'] })
     expect((await get('mem_c')).recall).toBeUndefined()
     expect(await layout()).toEqual(organized)
     expect((await get('mem_a')).summary).toBe('发版前先跑全套 再打 tag')
@@ -644,7 +668,7 @@ describe('撤销', () => {
     expect(left.indexRun?.receipts).toHaveLength(2)
     // 撤过的那条再撤：不在了
     expect(await undo('run_1', recall.op)).toMatchObject({ kind: 'error', code: 'not-found' })
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
+    expect(await undoEach('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
     expect(await layout()).toEqual(organized)
     const a = await get('mem_a')
     expect([a.summary, a.related]).toEqual(['发版步骤的摘要', undefined])
@@ -670,31 +694,33 @@ describe('撤销', () => {
     replies.tidy = [[{ op: 'refresh', id: 'mem_a', summary: '甲的新摘要' }, { op: 'relate', id: 'mem_a', related: ['mem_b'] }]]
     await dream()
     const edit = (await entryOf('run_1'))!.changes!.find(x => x.kind === 'edit')!
-    expect(await undo('run_1', edit.op)).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
+    expect(await undoAdopted('run_1', edit.op)).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
     expect(await get('mem_a')).toMatchObject({ summary: '发版步骤的摘要', related: ['mem_b'] })
     expect((await entryOf('run_1'))?.changes?.map(x => x.kind)).toEqual(['link'])
   })
 
-  it('批次里还有记忆回执等着补记：撤完别的回执也不删条目，结果里说还有没撤完的；补记之后能接着撤', async () => {
+  it('批次里还有记忆回执等着补记：撤完别的回执条目留着；补记之后能接着撤', async () => {
     await seed(FOUR)
     replies.tidy = [[{ op: 'refresh', id: 'mem_a', summary: '梦境写的甲' }, { op: 'refresh', id: 'mem_b', summary: '梦境写的乙' }]]
     // 第二条回执记不进账本：它等着补记
     failLedgerPut = value => (value.changes?.length ?? 0) > 1
     expect((await dream()).kind).toBe('failed')
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'], skipped: 1 })
+    // 原来整批撤销把等着补记的那条算进 skipped；现在按 op 撤，账本里只有甲那条回执可撤
+    expect(await undoEach('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
     expect((await get('mem_a')).summary).toBe('发版步骤的摘要')
     expect(await entryOf('run_1')).toBeDefined()
     // 故障解除、重启之后补记做成：那条改动照样能撤
     failLedgerPut = undefined
     openStore()
     await store.writeSection(async () => {})
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_b'] })
+    expect(await undoEach('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_b'] })
     expect((await get('mem_b')).summary).toBe('打 tag的摘要')
   })
 
-  it('批次里没有可撤的回执：回不存在，不当成撤销成功', async () => {
+  it('批次里没有可撤的回执：整批请求回参数不合法、按 op 回不存在，不当成撤销成功', async () => {
     await decisions.addDreamsRun('run_x', { summary: '记忆梦境', workspace: 'global' }, NOW)
-    expect(await undo('run_x')).toMatchObject({ kind: 'error', code: 'not-found' })
+    expect(await undo('run_x')).toMatchObject({ kind: 'error', code: 'invalid-args' })
+    expect(await undo('run_x', 'op_x')).toMatchObject({ kind: 'error', code: 'not-found' })
   })
 
   it('别的条目给了单条回执：不认，什么都不动', async () => {
@@ -705,7 +731,7 @@ describe('撤销', () => {
 })
 
 describe('中途退出与失败', () => {
-  it('中途退出：已应用的各有回执；下次运行把批次收成部分完成，整批照样能撤', async () => {
+  it('中途退出：已应用的各有回执；下次运行把批次收成部分完成，回执照样能逐条撤', async () => {
     await seed(FOUR)
     // 丁的正文超过一批的文字量，单独一批；其余三条一批
     await store.updateIfLive({ id: 'mem_d' }, cur => ({ ...cur, content: '长'.repeat(30_000) }))
@@ -727,7 +753,7 @@ describe('中途退出与失败', () => {
     expect(entry.indexRun?.receipts).toHaveLength(1)
     expect(entry.changes?.map(x => x.memoryId)).toEqual(['mem_d'])
     const organized = await layout()
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undoEach('run_1')).toMatchObject({ kind: 'undone' })
     expect((await get('mem_d')).summary).toBe('写锁设计的摘要')
     // 主题整理不随撤销还原
     expect(await layout()).toEqual(organized)
@@ -747,7 +773,7 @@ describe('中途退出与失败', () => {
     openStore()
     expect((await dream()).kind).toBe('completed')
     expect((await entryOf('run_1'))?.changes?.map(x => x.memoryId)).toEqual(['mem_a'])
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
+    expect(await undoEach('run_1')).toMatchObject({ kind: 'undone', restored: ['mem_a'] })
     expect((await get('mem_a')).summary).toBe('发版步骤的摘要')
   })
 

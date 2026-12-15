@@ -6,8 +6,12 @@ import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip } from 'node:zlib'
 import { ARCHIVE_DIR, HISTORY_DIR, isMemoryFileName } from './paths.ts'
 import { errnoCode, tmpPathFor } from './state-files.ts'
-import { INDEX_DIR } from './index-store.ts'
+import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from './index-store.ts'
 import { tarChunks, tarEntries, type TarSource } from './tar-stream.ts'
+import { decodeFile, type FileLocation } from './frontmatter.ts'
+import { decodeVersion, type HistoryVersion } from './history.ts'
+import type { MemoryRecord } from '../record-schema.ts'
+import type { IndexFiles } from '../topic-index.ts'
 
 /**
  * 把一个范围的记忆目录整份打成 tar + gzip 包（记忆梦境的运行前快照用），只含四样真相：顶层记忆文件（不含 MEMORY.md）、
@@ -171,13 +175,20 @@ async function writePack(path: string, entries: AsyncIterable<TarSource>): Promi
   await pipeline(Readable.from(tarChunks(entries)), createGzip(), createWriteStream(path))
 }
 
+/** 一份包解压后的流。pipe 不转发读文件的错误（包不在、读不出）：转给解压流，读包的人才会收到错误，不会一直等下去。 */
+function gunzipped(path: string): AsyncIterable<Buffer> {
+  const gunzip = createGunzip()
+  createReadStream(path).on('error', (err: Error) => { gunzip.destroy(err) }).pipe(gunzip)
+  return gunzip
+}
+
 /** 锁内复核有对不上的：按这份改动流式重写包（去掉变了的、消失的，补上锁内重读的），写临时文件再换掉原来的。 */
 async function rewritePack(path: string, changed: readonly TarSource[], removed: ReadonlySet<string>): Promise<void> {
   const replaced = new Set(changed.map(c => c.path))
   const next = tmpPathFor(path)
   try {
     await writePack(next, (async function* () {
-      for await (const entry of tarEntries(createReadStream(path).pipe(createGunzip()))) {
+      for await (const entry of tarEntries(gunzipped(path))) {
         if (replaced.has(entry.path) || removed.has(entry.path)) continue
         yield entry
       }
@@ -187,4 +198,68 @@ async function rewritePack(path: string, changed: readonly TarSource[], removed:
   } finally {
     await rm(next, { force: true })
   }
+}
+
+/**
+ * 包里一个条目的路径拆成所在的记忆目录名和相对它的路径（`<目录名>/<相对路径>`）。包里的路径都带目录名前缀，
+ * 一个范围只有一个目录时也带；拆不出两段的不是包里该有的条目，返回 undefined。读包认路径只走这一处。
+ */
+function splitPackPath(path: string): { dirName: string; rel: string } | undefined {
+  const at = path.indexOf('/')
+  if (at <= 0 || at === path.length - 1) return undefined
+  const dirName = path.slice(0, at)
+  // 记忆目录不会叫这几个名字：开头是它们的是不带目录名前缀的包，不认
+  return [ARCHIVE_DIR, HISTORY_DIR, INDEX_DIR].includes(dirName) ? undefined : { dirName, rel: path.slice(at + 1) }
+}
+
+/** 从一份包里读出的一条记忆：记录（按位置定状态，.archive/ 里的算已删）和它在包里所在的记忆目录名。 */
+export interface PackedRecord { record: MemoryRecord; dirName: string }
+
+/**
+ * readScopePack 的结果：要的那几条记忆、它们的历史版本（按版本 id 排），和 indexDirName 那个目录的主题索引（包里没有时为空）；
+ * memoryCount 是包里认得出的记忆文件数（不论要不要），拍的时候有记忆、这里是 0 就是包的格式对不上。
+ */
+export interface ScopePackRead {
+  records: Map<string, PackedRecord>
+  history: Map<string, HistoryVersion[]>
+  index?: IndexFiles
+  memoryCount: number
+}
+
+/**
+ * 流式读一份范围包：逐个条目解出，只留 ids 里这几条记忆的文件和 .history/、indexDirName 目录下 _index/ 的文件，不把整份包读进内存。
+ * 记忆按 id 找，不论在哪个目录（记忆文件名不是 id，每个记忆文件都要解析一遍认 id）。解析不了的条目跳过：
+ * 拍包时它在范围里就是读不出的，还原认的是解析得出的那些。loc 是这个范围的位置，解出的记录按它带上作用域。
+ */
+export async function readScopePack(path: string, ids: ReadonlySet<string>, loc: FileLocation, indexDirName: string | undefined): Promise<ScopePackRead> {
+  const records = new Map<string, PackedRecord>()
+  const history = new Map<string, HistoryVersion[]>()
+  let index: IndexFiles | undefined
+  let memoryCount = 0
+  for await (const entry of tarEntries(gunzipped(path))) {
+    const at = splitPackPath(entry.path)
+    if (at === undefined) continue
+    const parts = at.rel.split('/')
+    if (isMemoryPath(entry.path)) {
+      const decoded = decodeFile(entry.data.toString('utf8'), { path: entry.path, loc, mtimeMs: entry.mtimeMs })
+      if (!decoded.ok) continue
+      memoryCount++
+      if (!ids.has(decoded.record.id)) continue
+      const isArchived = parts[0] === ARCHIVE_DIR
+      const record = isArchived && decoded.record.status === 'active' ? { ...decoded.record, status: 'deleted' as const } : decoded.record
+      records.set(record.id, { record, dirName: at.dirName })
+    } else if (parts[0] === HISTORY_DIR && parts.length === 3) {
+      const memoryId = decodeURIComponent(parts[1]!)
+      const versionId = /^(.+)\.md$/.exec(parts[2]!)?.[1]
+      if (!ids.has(memoryId) || versionId === undefined) continue
+      const version = decodeVersion(entry.data.toString('utf8'), entry.path, versionId, loc)
+      if (version !== undefined) history.set(memoryId, [...(history.get(memoryId) ?? []), version])
+    } else if (parts[0] === INDEX_DIR && at.dirName === indexDirName) {
+      index ??= { entry: '', pages: {} }
+      if (parts.length === 2 && parts[1] === INDEX_ENTRY_FILE) index.entry = entry.data.toString('utf8')
+      else if (parts.length === 3 && parts[1] === INDEX_TOPICS_DIR) index.pages[parts[2]!] = entry.data.toString('utf8')
+    }
+  }
+  for (const versions of history.values()) versions.sort((a, b) => a.versionId.localeCompare(b.versionId))
+  return { records, history, ...(index !== undefined ? { index } : {}), memoryCount }
 }

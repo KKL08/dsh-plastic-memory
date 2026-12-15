@@ -1314,6 +1314,8 @@ export const dreamsOverviewSchema = z.object({
   weekCap: z.number().nonnegative(),
   /** 自动运行的最短间隔（天，取配置）。可缺省：上一个发布版的进程写的视图没有，界面不写天数。 */
   minIntervalDays: z.number().nonnegative().optional(),
+  /** 运行前快照开着没有（取配置 brewingDreams.restoreSnapshots），关着时界面不说能还原。可缺省：旧进程写的视图没有，按开着。 */
+  restoreSnapshots: z.boolean().optional(),
 })
 export type DreamsOverview = z.infer<typeof dreamsOverviewSchema>
 
@@ -1396,7 +1398,9 @@ export type ScopeDreams = z.infer<typeof scopeDreamsSchema>
 
 /**
  * 记忆梦境一次运行的报告（dreams-report 的结果，打开视图时现取）。各种类、状态、原因是开放取值，界面不认识的走通用文案。
- * - state：running 正在跑，finished 做完了，partial 中途停下（stopReason 是停下的原因），undone 已整批撤销（一条回执都不剩），unknown 读不出记录分不清。
+ * - state：running 正在跑，finished 做完了，partial 中途停下（stopReason 是停下的原因），restored 这一串已还原（restoredAt 是还原的时刻），
+ *   undone 旧版本整批撤销过（一条回执都不剩），unknown 读不出记录分不清。
+ * - isRestorable：这一串此刻能「还原到这次运行之前」（同一串的每次运行都带）。
  * - undoneAt：整次撤销执行过的时刻（撤没撤完都有）；有它的运行留下的稿不能再采纳。
  * - names：报告里提到的记忆 id → 名称（已遮盖；取在用或最近删除里的那份），找不到的不在里面。
  * - changes：直接做了的，一个回执一项，成组的（合并、「新的替换旧的」）整组一项、op 是组里第一条（按 op 撤时服务端连同整组）；
@@ -1439,6 +1443,9 @@ export const dreamsRunReportSchema = z.object({
   /** 中途停下的具体原因（见 dreamsCauseSchema），只在 partial 且记下了原因时有。 */
   stopCause: dreamsCauseSchema.optional(),
   undoneAt: z.number().optional(),
+  /** 这一串还原完成的时刻（state 是 restored）。 */
+  restoredAt: z.number().optional(),
+  isRestorable: z.literal(true).optional(),
   /** 整次撤销执行过但还有回执留着（撤不了的跳过了）：state 不写 undone，剩下的照常能撤；界面写明上次整批撤销没撤完。 */
   isUndoIncomplete: z.literal(true).optional(),
   usageTokens: z.number().nonnegative().optional(),
@@ -1530,7 +1537,11 @@ export type DreamsRunReport = z.infer<typeof dreamsRunReportSchema>
  * retentionMs：读报告那一刻的保留期（毫秒），撤销确认句、「已过保留期」写的天数按它算。
  */
 export const dreamsReportSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('ready'), isComplete: z.boolean(), runs: z.array(dreamsRunReportSchema), retentionMs: z.number() }),
+  z.object({
+    status: z.literal('ready'), isComplete: z.boolean(), runs: z.array(dreamsRunReportSchema), retentionMs: z.number(),
+    /** 做到一半的还原（「上次还原没做完」）：哪个范围、什么时候开始的。 */
+    interruptedRestores: z.array(z.object({ scope: scopeSchema, startedAt: z.number() })).optional(),
+  }),
   z.object({ status: z.literal('unreadable') }),
 ])
 export type DreamsReport = z.infer<typeof dreamsReportSchema>
@@ -1987,9 +1998,17 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   /**
    * 立即运行一次记忆梦境（不看间隔、变化、空闲和这个范围的开关）。不带 force 时先查这个范围有没有会话在跑（活动表读不全按有），
    * 有就不运行、回 dreams.kind = sessions-running；带 force 时照跑，只对运行开始之后新开始的会话让路。范围正在体检、整理或做梦回 busy，
-   * 体检在配置文件里关着回 governance-disabled。有批次条目时 decisionId 是它，交给 undo 整批撤销。项目路径要是绝对路径。
+   * 体检在配置文件里关着回 governance-disabled。有批次条目时 decisionId 是它。项目路径要是绝对路径。
    */
   z.object({ cmd: z.literal('run-dreams'), scope: scopeSchema, force: z.literal(true).optional() }),
+  /**
+   * 默认还原记忆梦境的一串运行（chain 是串的 id，同运行报告的 chain）：梦境自动动过的记忆回到运行前，梦境新建的移进最近删除，之后新存的不动。
+   * preview 为真时只算确认框的条数（dreamsRestore），什么都不写。这一串此刻不能还原回 stale；范围正在体检、整理、做梦，有没做完的运行、
+   * 回执等着补记、有做到一半的还原时回 busy；范围读不全回 failed（先修好读不出的文件）。项目路径要是绝对路径。
+   */
+  z.object({ cmd: z.literal('restore-dreams-run'), scope: scopeSchema, chain: z.string(), preview: z.literal(true).optional() }),
+  /** 处理做到一半的还原：continue 按还原记录接着做，rollback 回到还原前。没有做到一半的还原回 stale，范围正忙回 busy。 */
+  z.object({ cmd: z.literal('resume-dreams-restore'), scope: scopeSchema, choice: z.enum(['continue', 'rollback']) }),
   /** 改一个范围的记忆梦境开关：true / false 是单独设置，follow 改回跟随「全部」（「全部」不收 follow）。不受体检开关影响。 */
   z.object({ cmd: z.literal('set-dreams'), scope: scopeOrAllSchema, enabled: z.union([z.boolean(), z.literal(AUTO_CHECKUP_FOLLOW)]) })
     .refine(c => c.scope.kind !== 'all' || c.enabled !== AUTO_CHECKUP_FOLLOW, { message: '「全部」没有可跟随的范围' }),
@@ -2149,12 +2168,15 @@ export const VIEW_BEHIND_CODES: ReadonlySet<GuiErrorCode> = new Set(['stale', 'n
 /** 改指令文件里一句的两步命令。 */
 export const RULE_EDIT_COMMANDS: ReadonlySet<string> = new Set(['prepare-rule-edit', 'apply-rule-edit'])
 
-/** 任何失败之后都重写视图的命令：改指令文件里一句的两步，「这两条互相矛盾」。 */
-const REWRITE_ON_FAILURE_COMMANDS: ReadonlySet<string> = new Set([...RULE_EDIT_COMMANDS, 'raise-conflict'])
+/**
+ * 任何失败之后都重写视图的命令：改指令文件里一句的两步，「这两条互相矛盾」，梦境运行的还原和它的继续、回到还原前
+ * （中途停下时已经写回了一部分）。
+ */
+const REWRITE_ON_FAILURE_COMMANDS: ReadonlySet<string> = new Set([...RULE_EDIT_COMMANDS, 'raise-conflict', 'restore-dreams-run', 'resume-dreams-restore'])
 
 /**
  * 失败之后服务端会重写一次视图、客户端随之重读：界面落后于磁盘的失败码；改指令文件里一句的两步命令、「这两条互相矛盾」的任何失败
- * （条目可能已被别的操作结清或刚建出来，界面不能留着旧样子）。
+ * （条目可能已被别的操作结清或刚建出来，界面不能留着旧样子）；还原的两条命令的任何失败（还原的预览只读，服务端不重写，客户端多读一次）。
  */
 export function isViewRewrittenAfterFailure(cmd: string, code: GuiErrorCode): boolean {
   return VIEW_BEHIND_CODES.has(code) || REWRITE_ON_FAILURE_COMMANDS.has(cmd)
@@ -2245,6 +2267,15 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     reviewDrafts: z.array(z.object({
       decisionId: z.string(), itemId: z.string(), outcome: z.enum(REVIEW_DRAFT_OUTCOMES), memoryId: z.string().optional(), receiptOp: z.string().optional(),
     })).optional(),
+    /**
+     * restore-dreams-run：这次还原（或预览）的条数，和实际写回取自同一份清单。restored 回到运行前，created 梦境新建、移进最近删除，
+     * changedAfter 其中之后又改过，skipped 不会还原（已彻底删除、换了位置或已被你删除）；skippedItems 是跳过的那几条和原因（开放取值）。
+     */
+    dreamsRestore: z.object({
+      restored: z.number().int().nonnegative(), created: z.number().int().nonnegative(),
+      changedAfter: z.number().int().nonnegative(), skipped: z.number().int().nonnegative(),
+      skippedItems: z.array(z.object({ memoryId: z.string(), reason: z.string() })),
+    }).optional(),
     /** dreams-report：运行报告。 */
     dreamsReport: dreamsReportSchema.optional(),
     /** prepare-rule-edit：凭据 id 和确认块要显示的内容（发现路径；真实路径和它不同时另给；改前改后整行；所在小节的标题路径）。 */

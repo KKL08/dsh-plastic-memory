@@ -97,10 +97,10 @@ export type Proposal = NonNullable<DreamsRunReport['drill']>['proposals'][number
 
 /**
  * 一次运行里等你看、能采纳或忽略的稿有几份（运行记录的「有 N 份稿等你看」）：回看补记交给你的、梦境推断出的补充都算。
- * 批次整批撤销过的没有；回看补记的稿要能采纳，推断补充要此刻能采纳（同服务端出卡的判断，没有 id 的旧补充不算）。
+ * 已还原的、批次整批撤销过的没有；回看补记的稿要能采纳，推断补充要此刻能采纳（同服务端出卡的判断，没有 id 的旧补充不算）。
  */
 export function draftCount(run: DreamsRunReport): number {
-  if (run.state === 'undone' || run.undoneAt !== undefined) return 0
+  if (run.state === 'undone' || run.state === 'restored' || run.undoneAt !== undefined) return 0
   return (run.review?.items ?? []).filter(item => item.draft !== undefined && item.isAdoptable).length
     + (run.drill?.proposals ?? []).filter(proposal => proposal.isAdoptable === true).length
 }
@@ -145,6 +145,7 @@ function receiptOps(run: DreamsRunReport): string[] {
 /**
  * 合成一串（sorted 新到旧）：时刻取最后一次；状态取最后一次没被整批撤销的那次，都撤了才是已整批撤销；改动、结果、补上的、稿按先后接起来，
  * 用量、索引操作数、下钻数相加。被整批撤销过的那几次，稿不再算能采纳。处理矛盾的组号加上条目 id（各次的组号可能重）。
+ * 还原按整串算：还原的时刻、能不能还原照抄（同一串的每次运行都带）。
  */
 function mergeChain(chain: string, sorted: readonly DreamsRunReport[]): DreamsRunReport {
   const latest = sorted[0]!
@@ -162,6 +163,8 @@ function mergeChain(chain: string, sorted: readonly DreamsRunReport[]): DreamsRu
     state: head?.state ?? 'undone',
     ...(head?.stopReason !== undefined ? { stopReason: head.stopReason } : {}),
     ...(head?.stopCause !== undefined ? { stopCause: head.stopCause } : {}),
+    ...(head?.restoredAt !== undefined ? { restoredAt: head.restoredAt } : {}),
+    ...(sorted.some(r => r.isRestorable === true) ? { isRestorable: true as const } : {}),
     ...(head === undefined && latest.undoneAt !== undefined ? { undoneAt: latest.undoneAt } : {}),
     ...(head !== undefined && (live.length < sorted.length || sorted.some(r => r.isUndoIncomplete === true)) ? { isUndoIncomplete: true as const } : {}),
     ...(tokens.length > 0 ? { usageTokens: tokens.reduce((a, b) => a + b, 0) } : {}),

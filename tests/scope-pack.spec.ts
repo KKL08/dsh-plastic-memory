@@ -9,7 +9,7 @@ import { FileTable } from '../src/storage/file-table.ts'
 import { GLOBAL_DIR, HISTORY_DIR, INDEX_FILE } from '../src/storage/paths.ts'
 import { STATE_CHANGE_VERSION, type HistoryVersion } from '../src/storage/history.ts'
 import { tarEntries } from '../src/storage/tar-stream.ts'
-import { packScopeDirs } from '../src/storage/scope-pack.ts'
+import { packScopeDirs, readScopePack } from '../src/storage/scope-pack.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
@@ -97,5 +97,11 @@ describe('锁外复制、锁内复核', () => {
     expect(await readPack(dest)).toEqual(new Map())
     expect(await packScopeDirs([join(root, 'nowhere')], dest, fn => fn())).toEqual({ count: 0 })
     expect(await readdir(root)).toEqual(['pack.tgz'])
+  })
+})
+
+describe('读包', () => {
+  it('包不在：读的时候报错，不一直等下去', async () => {
+    await expect(readScopePack(join(root, 'none.tgz'), new Set(['mem_a']), { scope: 'global' }, GLOBAL_DIR)).rejects.toThrow(/ENOENT/)
   })
 })

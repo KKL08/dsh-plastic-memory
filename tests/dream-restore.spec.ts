@@ -1,0 +1,868 @@
+import { describe, expect, it, vi } from 'vitest'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, STATE_DIR, WORKSPACE_MARKER } from '../src/storage/paths.ts'
+import { applyChangeset } from '../src/tools/changeset.ts'
+import { basisOf, type ChangeOp } from '../src/governance/changeset.ts'
+import { mergePlan } from '../src/governance/changeset-plans.ts'
+import { readIndex, UNSORTED_TITLE } from '../src/topic-index.ts'
+import { scopeKey, type Scope } from '../src/scope.ts'
+import { STATE_CHANGE_VERSION, type HistoryVersion } from '../src/storage/history.ts'
+import type { MemoryRecord } from '../src/record-schema.ts'
+import { byPosition } from '../src/storage/table.ts'
+import { encodeRecord } from '../src/storage/frontmatter.ts'
+import { env, err, ok, root } from './helpers/gui-command-env.ts'
+import { record } from './helpers/record.ts'
+import { writeTopicIndex } from './helpers/topic-fixture.ts'
+import { atomicWrite } from '../src/storage/state-files.ts'
+import { packDirs } from './helpers/scope-pack-fixture.ts'
+import { DreamSnapshots } from '../src/governance/dream-snapshots.ts'
+import { SidecarStore } from '../src/storage/sidecar.ts'
+import { checkupKey } from '../src/gui/contract.ts'
+import type { ViewWriter } from '../src/gui/view-writer.ts'
+import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { RETENTION_MS } from '../src/retention.ts'
+
+// 记忆梦境的默认还原：走界面命令 restore-dreams-run、resume-dreams-restore，真实临时目录和侧表。
+// 运行前包真拍（目录名前缀）；梦境的改动按变更集真实写下，回执记在批次条目上。
+
+const G: Scope = { kind: 'global' }
+const quiet = { info() {}, warn() {}, error() {} }
+type Env = ReturnType<typeof env>
+
+const world = (opts: Parameters<typeof env>[0] = {}) => env({ withDreams: true, dreamSnapshots: {}, ...opts })
+const label = (scope: Scope) => (scope.kind === 'global' ? 'global' : scope.workspacePath)
+const get = async (e: Env, id: string, scope: Scope = G) => { const f = await e.store.locate(id, scope); return f && byPosition(f) }
+const must = async (e: Env, id: string, scope: Scope = G) => (await get(e, id, scope))!
+
+/**
+ * 一次梦境运行（自成一串）：开串、拍包、建批次条目，act 里做梦境的改动（变更集或主题整理），最后结账。返回串 id（就是运行 id）。
+ */
+async function dream(e: Env, runId: string, act: (runId: string) => Promise<void>, scope: Scope = G): Promise<string> {
+  const snaps = e.dreamSnapshots!
+  const chain = await e.store.writeSection(() => snaps.begin(scope, runId, runId))
+  await snaps.take(scope, chain!)
+  await e.decisions.addDreamsRun(runId, { summary: '记忆梦境', workspace: label(scope) }, e.clock.now)
+  await act(runId)
+  await e.store.writeSection(() => e.decisions.finishChangeRun(runId, { writes: [] }))
+  return chain!
+}
+
+/** 梦境写下一批变更集操作（自动整理，回执记在批次条目上）。 */
+async function apply(e: Env, runId: string, ops: ChangeOp[]) {
+  const r = await applyChangeset(ops, { entryId: runId, by: 'dreams', at: e.clock.now, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+  expect(r.groups?.every(g => g.state === 'applied') ?? true, JSON.stringify(r)).toBe(true)
+}
+
+/** 梦境做的一次主题整理：把这几条从「未整理」归进主题，回执记在批次条目上。 */
+async function assign(e: Env, runId: string, ids: string[], topic: string, scope: Scope = G) {
+  const out = await e.store.applyIndexOp(scope, { kind: 'assign', memoryIds: ids, from: UNSORTED_TITLE, to: topic, about: `${topic}。` }, {
+    maxTopics: 30, prepare: async (op, plan) => { await e.decisions.appendIndexReceipt(runId, { op, plan }); return [] },
+  })
+  if (out.kind !== 'applied') throw new Error('主题整理应当做成')
+  await e.decisions.confirmIndexReceipt(runId, out.op)
+}
+
+const editOp = (r: MemoryRecord, id: string, patch: Record<string, unknown>): ChangeOp => ({
+  id, kind: 'edit', memoryId: r.id, scopeKey: scopeKey(r.scope === 'global' ? G : { kind: 'workspace', workspacePath: r.workspacePath! }), basis: [basisOf(r)], patch,
+  expect: Object.fromEntries(Object.keys(patch).map(k => [k, (r as unknown as Record<string, unknown>)[k] ?? null])),
+})
+const createOp = (from: MemoryRecord, id: string, memoryId: string, name: string): ChangeOp => ({
+  id, kind: 'create', memoryId, scopeKey: from.scope === 'global' ? 'global' : scopeKey({ kind: 'workspace', workspacePath: from.workspacePath! }),
+  basis: [basisOf(from)], from: { memoryId: from.id, scopeKey: from.scope === 'global' ? 'global' : scopeKey({ kind: 'workspace', workspacePath: from.workspacePath! }) },
+  draft: { name, summary: `${name}的摘要`, content: `${name}的正文。`, tags: [] },
+})
+
+/** 「回到运行前」的比法：记录整条（不含提交标记）、所在主题和主题内顺序、历史版本的集合。ids 是要比的那几条。 */
+async function stateOf(e: Env, ids: readonly string[], scope: Scope = G) {
+  const records: Record<string, MemoryRecord | undefined> = {}
+  const history: Record<string, string[]> = {}
+  for (const id of ids) {
+    const found = await e.store.locate(id, scope)
+    records[id] = found && byPosition(found)
+    history[id] = found === undefined ? [] : (await e.store.history.list({ dir: found.dir, loc: scope.kind === 'global' ? { scope: 'global' } : { scope: 'workspace', workspacePath: scope.workspacePath } }, id)).versions.map(v => v.versionId)
+  }
+  const files = await e.store.readIndex(scope)
+  const index = files === undefined ? undefined : readIndex(files)
+  // 只看这几条所在的主题：别的主题（含这几条都不在的空主题）不比
+  const topics = index === undefined ? {} : Object.fromEntries([...index.topics.map(t => [t.name, t.memberIds.filter(m => ids.includes(m))] as const), [UNSORTED_TITLE, index.unsorted.filter(m => ids.includes(m))] as const]
+    .filter(([, members]) => members.length > 0))
+  return { records, history, topics }
+}
+
+const restore = (e: Env, chain: string, scope: Scope = G) => e.run({ cmd: 'restore-dreams-run', scope, chain })
+const preview = (e: Env, chain: string, scope: Scope = G) => e.run({ cmd: 'restore-dreams-run', scope, chain, preview: true })
+
+const versionOf = (r: MemoryRecord, versionId: string, op: string): HistoryVersion => ({ versionId, record: r, extras: {}, startedAt: r.createdAt, endedAt: r.updatedAt + 1, kind: STATE_CHANGE_VERSION, writes: [{ op, at: r.updatedAt + 1 }] })
+
+/** 全局五条：甲乙在主题「发版」（甲在前），丙丁在主题「工具」，戊在「未整理」。 */
+async function seed(e: Env) {
+  for (const [id, name] of [['mem_a', '甲'], ['mem_b', '乙'], ['mem_c', '丙'], ['mem_d', '丁'], ['mem_e', '戊']] as const) {
+    await e.store.create(record({ id, name, summary: `${name}的摘要`, content: `${name}的正文。`, createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+  }
+  await writeTopicIndex(join(root, GLOBAL_DIR), [
+    { name: '发版', about: '发版的说明', members: ['mem_a', 'mem_b'] },
+    { name: '工具', about: '工具的说明', members: ['mem_c', 'mem_d'] },
+  ])
+  await e.store.maintain(G)
+}
+
+/** 一次全面的梦境运行：改写甲的摘要和档位、丁并进丙、从乙新建一条、把戊归进新主题「杂项」，再补回乙的一个历史版本。 */
+async function fullRun(e: Env, runId = 'run_1') {
+  return dream(e, runId, async run => {
+    const a = await must(e, 'mem_a')
+    await apply(e, run, [editOp(a, 'o-a', { summary: '梦境改的摘要' })])
+    await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a2', { recall: 'never' })].map(o => ({ ...o, kind: 'set-recall' as const })))
+    await apply(e, run, mergePlan({ group: 'g1', keeper: await must(e, 'mem_c'), merged: [await must(e, 'mem_d')], fused: { content: '丙丁合并稿。' } }))
+    await apply(e, run, [createOp(await must(e, 'mem_b'), 'o-new', 'mem_new', '新建')])
+    await assign(e, run, ['mem_e'], '杂项')
+  })
+}
+
+const IDS = ['mem_a', 'mem_b', 'mem_c', 'mem_d', 'mem_e']
+
+describe('默认还原：回到运行前', () => {
+  it('改写、合并、新建、主题整理之后立刻还原：动过的回到运行前（含主题和顺序），梦境新建的在最近删除，确认框条数和实际写回一致', async () => {
+    const e = world()
+    await seed(e)
+    const before = await stateOf(e, IDS)
+    const chain = await fullRun(e)
+    expect((await stateOf(e, IDS)).records.mem_d?.status).toBe('deleted')
+    const counts = ok(await preview(e, chain)).dreamsRestore!
+    // 甲、丙、丁回到运行前；新建的一条移进最近删除
+    expect(counts).toEqual({ restored: 3, created: 1, changedAfter: 0, skipped: 0, skippedItems: [] })
+    expect(ok(await restore(e, chain)).dreamsRestore).toEqual(counts)
+    expect(await stateOf(e, IDS)).toEqual(before)
+    expect((await get(e, 'mem_new'))?.status).toBe('deleted')
+  })
+
+  it('合并两条同主题的记忆、这次没有主题整理：被并的那条回到原主题原位置，不在「未整理」', async () => {
+    const e = world()
+    await seed(e)
+    // 工具：丙、丁、戊（戊在丁后面）
+    await e.store.applyIndexOp(G, { kind: 'assign', memoryIds: ['mem_e'], from: UNSORTED_TITLE, to: '工具' }, { maxTopics: 30 })
+    await e.store.applyIndexOp(G, { kind: 'order-members', topic: '工具', order: ['mem_c', 'mem_d', 'mem_e'] }, { maxTopics: 30 })
+    const before = await stateOf(e, IDS)
+    const chain = await dream(e, 'run_1', async run => apply(e, run, mergePlan({ group: 'g1', keeper: await must(e, 'mem_c'), merged: [await must(e, 'mem_d')], fused: { content: '丙丁合并稿。' } })))
+    ok(await restore(e, chain))
+    expect((await stateOf(e, IDS)).topics).toEqual(before.topics)
+    expect(before.topics['工具']).toEqual(['mem_c', 'mem_d', 'mem_e'])
+  })
+
+  it('历史版本：梦境改动留下的版本按操作 id 拿掉，补回的版本按回执拿掉，之前就有的留着', async () => {
+    const e = world()
+    await seed(e)
+    const a = await must(e, 'mem_a')
+    const layer = { dir: join(root, GLOBAL_DIR), loc: { scope: 'global' as const } }
+    await e.store.history.write(layer, versionOf(a, '20260101T000000000Z', 'op_old'))
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })])
+      const op = (await e.decisions.listSettled()).find(d => d.id === run)!.changes![0]!.op
+      // 梦境的改动留下一版（写入清单里是它的操作 id）；下钻补回乙的一版
+      await e.store.history.write(layer, versionOf(a, '20260102T000000000Z', op))
+      await e.decisions.appendRecoveredVersion(run, { op: 'op_recovered', memoryId: 'mem_b', scopeKey: 'global', versionId: '20260103T000000000Z', at: e.clock.now })
+      await e.store.history.write(layer, versionOf(await must(e, 'mem_b'), '20260103T000000000Z', 'op_recovered'))
+    })
+    ok(await restore(e, chain))
+    const after = await stateOf(e, ['mem_a', 'mem_b'])
+    expect(after.history).toEqual({ mem_a: ['20260101T000000000Z'], mem_b: [] })
+  })
+})
+
+describe('默认还原：之后又改过、换了位置、删了的', () => {
+  it('运行后新存两条并归了类、手改一条梦境没碰过的：这三条和它们的主题不变', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    await e.store.create(record({ id: 'mem_later1', name: '之后一', createdAt: e.clock.now + 1, updatedAt: e.clock.now + 1 }))
+    await e.store.create(record({ id: 'mem_later2', name: '之后二', createdAt: e.clock.now + 1, updatedAt: e.clock.now + 1 }))
+    await e.store.applyIndexOp(G, { kind: 'assign', memoryIds: ['mem_later1', 'mem_later2'], from: UNSORTED_TITLE, to: '发版' }, { maxTopics: 30 })
+    await e.store.update({ id: 'mem_b' }, r => ({ ...r, content: '手改的乙。' }), G)
+    const kept = await stateOf(e, ['mem_later1', 'mem_later2', 'mem_b'])
+    ok(await restore(e, chain))
+    expect(await stateOf(e, ['mem_later1', 'mem_later2', 'mem_b'])).toEqual(kept)
+  })
+
+  it('梦境改过的之后被手改正文、上锁、改档位，被并掉的那条被单独恢复过：内容回到运行前，锁和之后改的档位保留；梦境调过档位、之后没人改的回到包里的值；条数一致', async () => {
+    const e = world()
+    await seed(e)
+    const before = await stateOf(e, IDS)
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })])
+      await apply(e, run, [{ ...editOp(await must(e, 'mem_b'), 'o-b', { recall: 'never' }), kind: 'set-recall' }])
+      await apply(e, run, mergePlan({ group: 'g1', keeper: await must(e, 'mem_c'), merged: [await must(e, 'mem_d')], fused: { content: '丙丁合并稿。' } }))
+    })
+    // 之后：甲被手改正文、上锁、改档位；丁从最近删除单独恢复
+    await e.store.update({ id: 'mem_a' }, r => ({ ...r, content: '手改的甲。', locked: true, lockedUntil: e.clock.now + 1000, recall: 'always' }), G)
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_d', layer: G }))
+    const counts = ok(await preview(e, chain)).dreamsRestore!
+    expect(counts).toMatchObject({ restored: 4, created: 0, changedAfter: 2, skipped: 0 })
+    ok(await restore(e, chain))
+    const a = await must(e, 'mem_a')
+    expect({ content: a.content, summary: a.summary, locked: a.locked, lockedUntil: a.lockedUntil, recall: a.recall }).toEqual({ content: '甲的正文。', summary: '甲的摘要', locked: true, lockedUntil: e.clock.now + 1000, recall: 'always' })
+    expect((await must(e, 'mem_b')).recall).toBeUndefined()
+    const after = await stateOf(e, ['mem_b', 'mem_c', 'mem_d'])
+    expect(after.records).toEqual({ mem_b: before.records.mem_b, mem_c: before.records.mem_c, mem_d: before.records.mem_d })
+  })
+
+  it('梦境改过、之后被用户删掉的跳过并列出；之后移到别的范围的跳过并列出；从别的范围移进来的不动', async () => {
+    const e = world({ workspacePath: '/proj/a' })
+    const WS: Scope = { kind: 'workspace', workspacePath: '/proj/a' }
+    const ws = { scope: 'workspace' as const, workspacePath: '/proj/a' }
+    for (const id of ['mem_x', 'mem_y']) await e.store.create(record({ id, name: id, ...ws, createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    await e.store.create(record({ id: 'mem_g', name: '全局的', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_x', WS), 'o-x', { summary: '梦境改的' })])
+      await apply(e, run, [editOp(await must(e, 'mem_y', WS), 'o-y', { summary: '梦境改的' })])
+    }, WS)
+    await e.store.softDelete({ id: 'mem_x', workspacePath: '/proj/a' }, { at: WS })
+    ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_y', layer: WS }))
+    ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_g', workspacePath: '/proj/a' }))
+    const moved = await get(e, 'mem_g', WS)
+    const r = ok(await restore(e, chain, WS)).dreamsRestore!
+    expect(r).toMatchObject({ restored: 0, skipped: 2 })
+    expect(r.skippedItems).toEqual([{ memoryId: 'mem_x', reason: 'user-deleted' }, { memoryId: 'mem_y', reason: 'moved' }])
+    expect((await get(e, 'mem_x', WS))?.status).toBe('deleted')
+    expect((await get(e, 'mem_y', G))?.summary).toBe('梦境改的')
+    expect(await get(e, 'mem_g', WS)).toEqual(moved)
+  })
+
+  it('同一条在一串里被两步动过（改摘要再调档位）、续跑之前被用户改过：还原后是包里的样子', async () => {
+    const e = world()
+    await seed(e)
+    const before = await stateOf(e, ['mem_a'])
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-1', { summary: '梦境改的摘要' })])
+      // 让路期间用户改了一次，续跑又动了档位
+      await e.store.update({ id: 'mem_a' }, r => ({ ...r, content: '用户改的。' }), G)
+      await apply(e, run, [{ ...editOp(await must(e, 'mem_a'), 'o-2', { recall: 'never' }), kind: 'set-recall' }])
+    })
+    ok(await restore(e, chain))
+    expect((await stateOf(e, ['mem_a'])).records).toEqual(before.records)
+  })
+
+  it('彻底删除过的不重建：梦境改过、之后彻底删除的跳过，记忆库里没有它', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await dream(e, 'run_1', async run => apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })]))
+    await e.store.softDelete({ id: 'mem_a' }, { at: G })
+    ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_a', layer: G }))
+    const r = ok(await restore(e, chain)).dreamsRestore!
+    expect(r.skippedItems).toEqual([{ memoryId: 'mem_a', reason: 'gone' }])
+    expect(await e.store.copiesOf('mem_a')).toEqual([])
+  })
+
+  it('移进最近删除前拍了删除前快照：从最近删除单独恢复梦境新建、之后又改过的那条，拿到的是它最后的内容', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await dream(e, 'run_1', async run => apply(e, run, [createOp(await must(e, 'mem_b'), 'o-new', 'mem_new', '新建')]))
+    // 先有一份更早的、含这条的快照：还原不拍删除前快照的话，恢复会拿到这份旧内容
+    await e.snapshots.capture({ operation: 'pre-forget', description: '更早的一份', records: [await must(e, 'mem_new')] }, e.clock.now)
+    e.clock.now += 1
+    await e.store.update({ id: 'mem_new' }, r => ({ ...r, content: '新建之后又改的。' }), G)
+    ok(await restore(e, chain))
+    expect((await get(e, 'mem_new'))?.status).toBe('deleted')
+    ok(await e.run({ cmd: 'restore', memoryId: 'mem_new', layer: G }))
+    expect(await get(e, 'mem_new')).toMatchObject({ status: 'active', content: '新建之后又改的。' })
+  })
+})
+
+describe('采纳的稿不算梦境自动整理', () => {
+  it('采纳稿写下的回执不在清单里；同一条既被自动整理又被采纳过的回到运行前并计入「之后又改过」', async () => {
+    const e = world()
+    await seed(e)
+    const before = await stateOf(e, ['mem_a', 'mem_b'])
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })])
+      // 两份稿：乙只被采纳过，甲被自动整理过又被采纳过（采纳的回执记在同一批次条目上）
+      await apply(e, run, [editOp(await must(e, 'mem_b'), 'draft-b', { content: '采纳的乙。' })])
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'draft-a', { content: '采纳的甲。' })])
+      const entry = (await e.decisions.listSettled()).find(d => d.id === run)!
+      const opOf = (id: string) => entry.changes!.find(c => c.id === id)!.op
+      await e.decisions.appendReviewReport(run, {
+        sessions: [{ sessionId: 's1', state: 'reviewed', throughSeq: 3, at: e.clock.now }],
+        items: [
+          { id: 'r1', sessionId: 's1', kind: 'inferred', action: 'handed', draftState: 'adopted', receiptOp: opOf('draft-b'), memoryId: 'mem_b', scopeKey: 'global', excerpts: [] },
+          { id: 'r2', sessionId: 's1', kind: 'inferred', action: 'handed', draftState: 'adopted', receiptOp: opOf('draft-a'), memoryId: 'mem_a', scopeKey: 'global', excerpts: [] },
+        ],
+      })
+    })
+    expect(ok(await preview(e, chain)).dreamsRestore).toMatchObject({ restored: 1, changedAfter: 1 })
+    ok(await restore(e, chain))
+    const after = await stateOf(e, ['mem_a', 'mem_b'])
+    expect(after.records.mem_a).toEqual(before.records.mem_a)
+    expect(after.records.mem_b?.content).toBe('采纳的乙。')
+  })
+})
+
+/** 同一个快照目录上的另一份运行前快照，存储在第 n 次调用 method 时（after 为真时是调用完之后）抛错：模拟还原做到一半进程没了。 */
+function breakingSnapshots(e: Env, method: 'update' | 'softDelete' | 'maintain', n: number, after = false) {
+  let calls = 0
+  const store = new Proxy(e.store, {
+    get: (target, key, receiver) => {
+      const value = Reflect.get(target, key, receiver)
+      if (key !== method) return value
+      return async (...args: unknown[]) => {
+        calls++
+        if (calls === n && !after) throw new Error('还原中断')
+        const out = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)
+        if (calls === n) throw new Error('还原中断')
+        return out
+      }
+    },
+  })
+  return new DreamSnapshots({ dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions: e.decisions, atomicWrite, retentionMs: () => RETENTION_MS, isEnabled: () => true, now: () => e.clock.now, log: quiet })
+}
+
+const restoreDir = (scope: Scope) => join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR, createHash('sha1').update(scopeKey(scope)).digest('hex'))
+const noteOf = async (chain: string) => JSON.parse(await readFile(join(restoreDir(G), `${chain}.json`), 'utf8')) as Record<string, unknown>
+const reportOf = async (e: Env) => {
+  const r = ok(await e.run({ cmd: 'dreams-report', scope: G })).dreamsReport!
+  if (r.status !== 'ready') throw new Error('报告应当读得出')
+  return r
+}
+
+describe('还原中断', () => {
+  const POINTS = [
+    ['第一条写完后', 'update', 2, false],
+    ['软删做完后', 'softDelete', 1, true],
+    ['状态更新前', 'maintain', 1, false],
+  ] as const
+
+  for (const [where, method, n, after] of POINTS) {
+    it(`${where}中断：重开后显示「上次还原没做完」，处理完之前不能再还原、梦境不运行、还原前包不被替换；继续还原的结果同一次做完的`, async () => {
+      const e = world()
+      await seed(e)
+      const before = await stateOf(e, IDS)
+      const chain = await fullRun(e)
+      await expect(breakingSnapshots(e, method, n, after).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+      const report = await reportOf(e)
+      expect(report.interruptedRestores).toEqual([{ scope: G, startedAt: e.clock.now }])
+      const pack = await readFile(join(restoreDir(G), 'restore.tgz'))
+      expect(err(await restore(e, chain)).code).toBe('busy')
+      expect(await e.dreamSnapshots!.isRestoring(G)).toBe(true)
+      expect(await readFile(join(restoreDir(G), 'restore.tgz'))).toEqual(pack)
+      ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' }))
+      expect(await stateOf(e, IDS)).toEqual(before)
+      expect((await get(e, 'mem_new'))?.status).toBe('deleted')
+      expect((await reportOf(e)).interruptedRestores).toBeUndefined()
+      expect(typeof (await noteOf(chain)).restoredAt).toBe('number')
+    })
+
+    it(`${where}中断后「回到还原前」：清单里的记忆、主题回到还原前，没有 restoredAt，这一串又能还原`, async () => {
+      const e = world()
+      await seed(e)
+      const chain = await fullRun(e)
+      const mid = await stateOf(e, [...IDS, 'mem_new'])
+      await expect(breakingSnapshots(e, method, n, after).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+      ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'rollback' }))
+      expect(await stateOf(e, [...IDS, 'mem_new'])).toEqual(mid)
+      expect((await noteOf(chain)).restoredAt).toBeUndefined()
+      expect(await e.dreamSnapshots!.isRestoring(G)).toBe(false)
+      expect((await reportOf(e)).runs.find(r => r.entryId === 'run_1')).toMatchObject({ isRestorable: true })
+    })
+  }
+
+  it('没有做到一半的还原时两个按钮回 stale', async () => {
+    const e = world()
+    expect(err(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' })).code).toBe('stale')
+    expect(err(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'rollback' })).code).toBe('stale')
+  })
+})
+
+describe('还原入口和拒绝的情形', () => {
+  const runOf = async (e: Env, id = 'run_1') => (await reportOf(e)).runs.find(r => r.entryId === id)!
+
+  it('做完的一串有入口；还原后写「已还原」和时刻、不再有入口，再还原回 stale', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    expect(await runOf(e)).toMatchObject({ chain, isRestorable: true })
+    ok(await restore(e, chain))
+    const run = await runOf(e)
+    expect(run).toMatchObject({ state: 'restored', restoredAt: e.clock.now })
+    expect(run.isRestorable).toBeUndefined()
+    expect(err(await restore(e, chain)).code).toBe('stale')
+  })
+
+  it('升级前的运行（没有运行前包的说明）没有入口，命令回 stale', async () => {
+    const e = world()
+    await seed(e)
+    await e.decisions.addDreamsRun('run_old', { summary: '记忆梦境', workspace: 'global' }, e.clock.now)
+    await apply(e, 'run_old', [editOp(await must(e, 'mem_a'), 'o-a', { summary: '旧版梦境改的' })])
+    await e.store.writeSection(() => e.decisions.finishChangeRun('run_old', { writes: [] }))
+    const run = await runOf(e, 'run_old')
+    expect(run.chain).toBeUndefined()
+    expect(run.isRestorable).toBeUndefined()
+    expect(err(await restore(e, 'run_old')).code).toBe('stale')
+  })
+
+  it('开关关着：已有的包不出入口、命令回 stale；重新打开后恢复；关着时「上次还原没做完」照常能处理', async () => {
+    const switchOn = { value: true }
+    const e = world({ dreamSnapshots: { isEnabled: () => switchOn.value } })
+    await seed(e)
+    const chain = await fullRun(e)
+    switchOn.value = false
+    expect((await runOf(e)).isRestorable).toBeUndefined()
+    expect(err(await restore(e, chain)).code).toBe('stale')
+    switchOn.value = true
+    expect((await runOf(e)).isRestorable).toBe(true)
+    await expect(breakingSnapshots(e, 'maintain', 1).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+    switchOn.value = false
+    expect((await reportOf(e)).interruptedRestores).toHaveLength(1)
+    ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' }))
+  })
+
+  const EXPIRED = [
+    ['包过了有效期（文件还在）', async (e: Env) => { e.clock.now += RETENTION_MS + 1 }],
+    ['批次条目已不在', async (e: Env) => { await e.decisions.remove('run_1') }],
+    ['说明的格式版本更高', async () => { const path = join(restoreDir(G), 'run_1.json'); await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), formatVersion: 2 })) }],
+  ] as const
+  for (const [what, make] of EXPIRED) {
+    it(`${what}：没有入口，命令回 stale`, async () => {
+      const e = world()
+      await seed(e)
+      const chain = await fullRun(e)
+      await make(e)
+      expect(await stat(join(restoreDir(G), `${chain}.tgz`)).then(() => true)).toBe(true)
+      expect((await reportOf(e)).runs.find(r => r.entryId === 'run_1')?.isRestorable).toBeUndefined()
+      expect(err(await restore(e, chain)).code).toBe('stale')
+    })
+  }
+
+  it('包读不出：还原失败，什么都没写回', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    const mid = await stateOf(e, IDS)
+    await writeFile(join(restoreDir(G), `${chain}.tgz`), '不是包')
+    expect(err(await restore(e, chain)).code).toBe('failed')
+    expect(await stateOf(e, IDS)).toEqual(mid)
+  })
+
+  it('之后又有一串留下了回执：前一串没有入口（只有最近留下回执的一串能还原）；后一串还原之后前一串恢复入口，两串都写「已还原」', async () => {
+    const e = world()
+    await seed(e)
+    const first = await dream(e, 'run_1', async run => apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '第一串改的' })]))
+    e.clock.now += 1
+    const second = await dream(e, 'run_2', async run => apply(e, run, [editOp(await must(e, 'mem_b'), 'o-b', { summary: '第二串改的' })]))
+    expect((await runOf(e, 'run_1')).isRestorable).toBeUndefined()
+    expect(err(await restore(e, first)).code).toBe('stale')
+    ok(await restore(e, second))
+    expect((await runOf(e, 'run_1')).isRestorable).toBe(true)
+    ok(await restore(e, first))
+    expect([(await runOf(e, 'run_1')).state, (await runOf(e, 'run_2')).state]).toEqual(['restored', 'restored'])
+  })
+
+  it('范围正忙（别处认领着）、有没做完的运行、操作日志里这一串还有没补完的步骤：回 busy，什么都没动', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    const mid = await stateOf(e, IDS)
+    const claimed = await e.checkups.claim([G])
+    if ('busy' in claimed) throw new Error('应当认领得到')
+    expect(err(await restore(e, chain)).code).toBe('busy')
+    await Promise.all(claimed.claims.map(c => c.release()))
+
+    // 操作日志里有这一串的步骤没补完（文件提交了、记账没做成）
+    const pending = e.store.hasPendingStep.bind(e.store)
+    e.store.hasPendingStep = match => match({ kind: 'ledger-change-receipt', entryId: 'run_1' }) || pending(match)
+    expect(err(await restore(e, chain)).code).toBe('busy')
+    e.store.hasPendingStep = pending
+
+    await e.dreams!.begin(G, 'run_next', e.clock.now)
+    expect((await runOf(e)).isRestorable).toBeUndefined()
+    expect(err(await restore(e, chain)).code).toBe('busy')
+    expect(await stateOf(e, IDS)).toEqual(mid)
+  })
+
+  it('这个范围读不全（有读不出的文件）：拒绝，提示先修好读不出的文件，什么都没动', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    const mid = await stateOf(e, IDS)
+    await writeFile(join(root, GLOBAL_DIR, '坏文件.md'), '---\nid: [坏的\n---\n正文')
+    const r = err(await restore(e, chain))
+    expect(r).toMatchObject({ code: 'failed' })
+    expect(r.detail).toContain('先修好读不出的文件')
+    expect(await stateOf(e, IDS)).toEqual(mid)
+  })
+})
+
+describe('已还原的运行留下的稿', () => {
+  it('还原前稿能采纳；还原后报告里不能采纳，采纳命令回 stale、什么都不写', async () => {
+    const e = world()
+    await seed(e)
+    const draft = { type: 'user', name: '新稿', summary: '新稿的摘要', content: '新稿的正文。', tags: [], evidence: [], range: [1, 2] as [number, number], adopt: { kind: 'create' as const } }
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })])
+      await e.decisions.appendReviewReport(run, {
+        sessions: [{ sessionId: 's1', state: 'reviewed', throughSeq: 3, at: e.clock.now }],
+        items: [{ id: 'r1', sessionId: 's1', kind: 'inferred', action: 'handed', draft, draftState: 'open', excerpts: [] }],
+      })
+    })
+    const itemOf = async () => (await reportOf(e)).runs.find(r => r.entryId === 'run_1')!.review!.items.find(i => i.id === 'r1')!
+    expect(await itemOf()).toMatchObject({ isAdoptable: true })
+    ok(await restore(e, chain))
+    expect((await itemOf()).isAdoptable).toBe(false)
+    const files = await readdir(join(root, GLOBAL_DIR))
+    const r = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'run_1', itemId: 'r1' }] }))
+    expect(r.reviewDrafts).toEqual([{ decisionId: 'run_1', itemId: 'r1', outcome: 'stale' }])
+    expect(await readdir(join(root, GLOBAL_DIR))).toEqual(files)
+    expect(await e.dreamSnapshots!.isRunRestored('run_1')).toBe(true)
+  })
+})
+
+describe('项目范围有多个目录', () => {
+  it('标准目录不在、两个改名目录标着同一项目，梦境改了第二个目录里的一条：默认还原后它回到运行前，确认框条数和实际写回一致', async () => {
+    const WS: Scope = { kind: 'workspace', workspacePath: '/proj/multi' }
+    const e = world({ workspacePath: '/proj/multi' })
+    const ws = { scope: 'workspace' as const, workspacePath: '/proj/multi' }
+    for (const [dir, id] of [['multi-one', 'mem_one'], ['multi-two', 'mem_two']] as const) {
+      await mkdir(join(root, dir), { recursive: true })
+      await writeFile(join(root, dir, WORKSPACE_MARKER), '/proj/multi\n')
+      const r = record({ id, name: id, summary: `${id}的摘要`, content: `${id}的正文。`, ...ws, createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 })
+      await writeFile(join(root, dir, `${id}.md`), encodeRecord(r, {}))
+    }
+    await e.store.maintain(WS)
+    const before = await stateOf(e, ['mem_one', 'mem_two'], WS)
+    expect((await e.store.locate('mem_two', WS))?.dir).toBe(join(root, 'multi-two'))
+    const chain = await dream(e, 'run_1', async run => apply(e, run, [editOp(await must(e, 'mem_two', WS), 'o-two', { summary: '梦境改的' })]), WS)
+    expect((await e.store.locate('mem_two', WS))?.dir).toBe(join(root, 'multi-two'))
+    expect(ok(await preview(e, chain, WS)).dreamsRestore).toMatchObject({ restored: 1, skipped: 0 })
+    expect(ok(await restore(e, chain, WS)).dreamsRestore).toMatchObject({ restored: 1, skipped: 0 })
+    expect((await stateOf(e, ['mem_one', 'mem_two'], WS)).records).toEqual(before.records)
+    expect((await e.store.locate('mem_two', WS))?.dir).toBe(join(root, 'multi-two'))
+    expect(await readdir(join(root, 'multi-one'))).not.toContain('mem_two.md')
+  })
+})
+
+
+describe('清单的边界、拒绝和中断后的收尾', () => {
+  it('只补回了历史版本、没有改动回执的记忆：不进写回清单，运行之后的手改留着，只拿掉补回的那一版', async () => {
+    const e = world()
+    await seed(e)
+    const layer = { dir: join(root, GLOBAL_DIR), loc: { scope: 'global' as const } }
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })])
+      await e.decisions.appendRecoveredVersion(run, { op: 'op_recovered', memoryId: 'mem_b', scopeKey: 'global', versionId: '20260103T000000000Z', at: e.clock.now })
+      await e.store.history.write(layer, versionOf(await must(e, 'mem_b'), '20260103T000000000Z', 'op_recovered'))
+    })
+    await e.store.update({ id: 'mem_b' }, r => ({ ...r, content: '运行之后手改的乙。' }), G)
+    expect(ok(await preview(e, chain)).dreamsRestore).toMatchObject({ restored: 1, skipped: 0 })
+    ok(await restore(e, chain))
+    const b = await must(e, 'mem_b')
+    expect(b.content).toBe('运行之后手改的乙。')
+    expect((await stateOf(e, ['mem_b'])).history).toEqual({ mem_b: [] })
+  })
+
+  it('预览走和还原一样的拒绝：读不全回 failed，有没做完的运行回 busy，有做到一半的还原回 busy', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    await writeFile(join(root, GLOBAL_DIR, '坏文件.md'), '---\nid: [坏的\n---\n正文')
+    expect(err(await preview(e, chain))).toMatchObject({ code: 'failed' })
+    await rm(join(root, GLOBAL_DIR, '坏文件.md'))
+    await expect(breakingSnapshots(e, 'maintain', 1).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+    expect(err(await preview(e, chain)).code).toBe('busy')
+    ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'rollback' }))
+    await e.dreams!.begin(G, 'run_next', e.clock.now)
+    expect(err(await preview(e, chain)).code).toBe('busy')
+  })
+
+  it('项目范围的还原只写这个项目里的那份：全局有同 id 的另一份，它不动', async () => {
+    const WS: Scope = { kind: 'workspace', workspacePath: '/proj/same' }
+    const e = world({ workspacePath: '/proj/same' })
+    await e.store.create(record({ id: 'mem_s', name: '全局那份', summary: '全局的摘要', content: '全局的正文。', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    await e.store.create(record({ id: 'mem_s', name: '项目那份', summary: '项目的摘要', content: '项目的正文。', scope: 'workspace', workspacePath: '/proj/same', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    const globalBefore = await get(e, 'mem_s', G)
+    const before = await stateOf(e, ['mem_s'], WS)
+    const chain = await dream(e, 'run_1', async run => apply(e, run, [editOp(await must(e, 'mem_s', WS), 'o-s', { summary: '梦境改的' })]), WS)
+    ok(await restore(e, chain, WS))
+    expect((await stateOf(e, ['mem_s'], WS)).records).toEqual(before.records)
+    expect(await get(e, 'mem_s', G)).toEqual(globalBefore)
+  })
+
+  it('运行之后新存、被梦境改过的：之后被用户删掉的跳过（user-deleted）；改前快照不在的跳过（no-snapshot），都不写', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await dream(e, 'run_1', async run => {
+      for (const id of ['mem_late1', 'mem_late2']) {
+        await e.store.create(record({ id, name: id, summary: `${id}的摘要`, content: `${id}的正文。`, createdAt: e.clock.now + 1, updatedAt: e.clock.now + 1 }))
+        await apply(e, run, [editOp(await must(e, id), `o-${id}`, { summary: '梦境改的' })])
+      }
+    })
+    const entry = (await e.decisions.listSettled()).find(d => d.id === 'run_1')!
+    await e.snapshots.discard(entry.changes!.find(c => c.memoryId === 'mem_late2')!.snapshotId!)
+    await e.store.softDelete((await must(e, 'mem_late1')), { at: G, now: e.clock.now })
+    const r = ok(await restore(e, chain)).dreamsRestore!
+    expect(r.skippedItems).toEqual(expect.arrayContaining([{ memoryId: 'mem_late1', reason: 'user-deleted' }, { memoryId: 'mem_late2', reason: 'no-snapshot' }]))
+    expect((await get(e, 'mem_late1'))?.status).toBe('deleted')
+    expect((await get(e, 'mem_late2'))?.summary).toBe('梦境改的')
+  })
+
+  it('账本读不全：没有还原入口，还原和预览回 failed', async () => {
+    const isBroken = { value: false }
+    const e = world({
+      wrapPending: t => new Proxy(t, {
+        get: (target, key, receiver) => (key === 'listChecked' && isBroken.value
+          ? async () => ({ ...(await target.listChecked!()), isComplete: false })
+          : Reflect.get(target, key, receiver)),
+      }),
+    })
+    await seed(e)
+    const chain = await fullRun(e)
+    isBroken.value = true
+    expect((await reportOf(e)).runs.find(r => r.entryId === 'run_1')?.isRestorable).toBeUndefined()
+    expect(err(await restore(e, chain)).code).toBe('failed')
+    expect(err(await preview(e, chain)).code).toBe('failed')
+  })
+
+  it('下钻稿：所在的串还原过就不能采纳（报告里同样）', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await dream(e, 'run_1', async run => {
+      await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })])
+      const c = await must(e, 'mem_c')
+      await e.decisions.recordDrillReport(run, {
+        drills: 1, archivedSessionsRead: 0, unreadable: [], filled: [],
+        proposals: [{ id: 'dp_1', state: 'open', memoryId: 'mem_c', gap: '缺出处', kind: 'refine', content: '细化的丙。', excerpts: [], basis: basisOf(c), expect: { content: c.content } }],
+      })
+    })
+    const adoptable = async () => (await reportOf(e)).runs.find(r => r.entryId === 'run_1')!.drill!.proposals[0]!.isAdoptable
+    expect(await adoptable()).toBe(true)
+    ok(await restore(e, chain))
+    expect(await adoptable()).toBe(false)
+    const r = ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'run_1', itemId: 'dp_1', source: 'drill' }] }))
+    expect(r.reviewDrafts).toEqual([{ decisionId: 'run_1', itemId: 'dp_1', outcome: 'stale' }])
+  })
+
+  it('还原做到一半时冻结清扫：过了保留期也不删这次还原引用的串包，「继续还原」照常做完', async () => {
+    const e = world()
+    await seed(e)
+    const before = await stateOf(e, IDS)
+    const chain = await fullRun(e)
+    await expect(breakingSnapshots(e, 'update', 2).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+    e.clock.now += RETENTION_MS + 1
+    await e.dreamSnapshots!.sweep(e.clock.now)
+    expect(await readdir(restoreDir(G))).toContain(`${chain}.tgz`)
+    ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' }))
+    expect(await stateOf(e, IDS)).toEqual(before)
+  })
+
+  it('运行前包里一条清单里的记忆都认不出（格式不对）：还原失败并报错，什么都不写（新建的不移走、不标已还原、不留还原记录）', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    const mid = await stateOf(e, [...IDS, 'mem_new'])
+    // 换成不带目录名前缀的旧格式包
+    await packDirs([join(root, GLOBAL_DIR)], join(restoreDir(G), `${chain}.tgz`), { isPrefixed: false })
+    const r = err(await restore(e, chain))
+    expect(r.code).toBe('failed')
+    expect(err(await preview(e, chain)).code).toBe('failed')
+    expect(await stateOf(e, [...IDS, 'mem_new'])).toEqual(mid)
+    expect((await noteOf(chain)).restoredAt).toBeUndefined()
+    expect(await readdir(restoreDir(G))).not.toContain('restore.json')
+  })
+
+  it('还原被接手（认领丢了）：下一笔写之前停下，记录留在进行中', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    const controller = new AbortController()
+    let updates = 0
+    const store = new Proxy(e.store, {
+      get: (target, key, receiver) => {
+        const value = Reflect.get(target, key, receiver)
+        if (key !== 'update') return value
+        return async (...args: unknown[]) => {
+          const out = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)
+          if (++updates === 1) controller.abort(new Error('认领被接手'))
+          return out
+        }
+      },
+    })
+    const snaps = new DreamSnapshots({ dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions: e.decisions, atomicWrite, retentionMs: () => RETENTION_MS, isEnabled: () => true, now: () => e.clock.now, log: quiet })
+    await expect(snaps.restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots }, controller.signal)).rejects.toThrow('认领被接手')
+    expect(updates).toBe(1)
+    expect(await e.dreamSnapshots!.isRestoring(G)).toBe(true)
+  })
+
+  it('中断后「回到还原前」：其间新存并归了类的记忆留在原主题；原主题在还原前的索引里没有的落进「未整理」，不为它新建主题', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await fullRun(e)
+    await expect(breakingSnapshots(e, 'maintain', 1).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+    // 中断之后新存两条：一条归进还原前就有的「工具」，一条归进新主题「新主题」
+    for (const [id, topic] of [['mem_t1', '工具'], ['mem_t2', '新主题']] as const) {
+      await e.store.create(record({ id, name: id, summary: `${id}的摘要`, content: `${id}的正文。`, createdAt: e.clock.now, updatedAt: e.clock.now }))
+      await e.store.maintain(G)
+      const out = await e.store.applyIndexOp(G, { kind: 'assign', memoryIds: [id], from: UNSORTED_TITLE, to: topic, about: `${topic}。` }, { maxTopics: 30 })
+      expect(out.kind).toBe('applied')
+    }
+    ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'rollback' }))
+    const index = readIndex((await e.store.readIndex(G))!)
+    expect(index.topics.find(t => t.name === '工具')?.memberIds).toContain('mem_t1')
+    expect(index.unsorted).toContain('mem_t2')
+    expect(index.topics.some(t => t.name === '新主题')).toBe(false)
+  })
+
+  it('中断后账本读不全时「继续还原」：回 failed，不当成没有回执接着做完，记录留在进行中、不写 restoredAt', async () => {
+    const isBroken = { value: false }
+    const e = world({
+      wrapPending: t => new Proxy(t, {
+        get: (target, key, receiver) => (key === 'listChecked' && isBroken.value
+          ? async () => ({ ...(await target.listChecked!()), isComplete: false })
+          : Reflect.get(target, key, receiver)),
+      }),
+    })
+    await seed(e)
+    const chain = await fullRun(e)
+    await expect(breakingSnapshots(e, 'update', 1).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+    isBroken.value = true
+    expect(err(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' })).code).toBe('failed')
+    expect(await e.dreamSnapshots!.isRestoring(G)).toBe(true)
+    expect((await noteOf(chain)).restoredAt).toBeUndefined()
+  })
+
+  it('一个范围的还原记录读不出：冻结清扫跳过这个范围的包并告警，别的范围过期的包照清', async () => {
+    const WS: Scope = { kind: 'workspace', workspacePath: '/proj/other' }
+    const e = world({ workspacePath: '/proj/other' })
+    await seed(e)
+    await e.store.create(record({ id: 'mem_w', name: '项目的', summary: '项目的摘要', content: '项目的正文。', scope: 'workspace', workspacePath: '/proj/other', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    const chain = await fullRun(e)
+    const other = await dream(e, 'run_w', async run => apply(e, run, [editOp(await must(e, 'mem_w', WS), 'o-w', { summary: '梦境改的' })]), WS)
+    await writeFile(join(restoreDir(G), 'restore.json'), '{坏的')
+    e.clock.now += RETENTION_MS + 1
+    await e.dreamSnapshots!.sweep(e.clock.now)
+    expect(await readdir(restoreDir(G))).toContain(`${chain}.tgz`)
+    expect(await readdir(restoreDir(WS))).not.toContain(`${other}.tgz`)
+  })
+})
+
+describe('梦境单独软删、处理矛盾并成版本', () => {
+  it('单独软删的一条和并成版本的那条：默认还原后都回到在用，回到原主题原位置', async () => {
+    const e = world()
+    await seed(e)
+    const before = await stateOf(e, IDS)
+    const chain = await dream(e, 'run_1', async run => {
+      const b = await must(e, 'mem_b')
+      await apply(e, run, [{ id: 'o-f', kind: 'forget', memoryId: 'mem_b', scopeKey: 'global', basis: [basisOf(b)] }])
+      const c = await must(e, 'mem_c')
+      const d = await must(e, 'mem_d')
+      await apply(e, run, [{ group: 'h', id: 'o-v', kind: 'forget', memoryId: 'mem_d', scopeKey: 'global', basis: [basisOf(d), basisOf(c)], into: { memoryId: 'mem_c', scopeKey: 'global', as: 'version' } }])
+    })
+    const mid = await stateOf(e, IDS)
+    expect([mid.records.mem_b?.status, mid.records.mem_d?.status]).toEqual(['deleted', 'deleted'])
+    expect(ok(await restore(e, chain)).dreamsRestore).toMatchObject({ restored: 2, skipped: 0 })
+    expect(await stateOf(e, IDS)).toEqual(before)
+  })
+})
+
+describe('还原命令和视图、认领', () => {
+  /** 记下视图重写的请求次数（request 和 rewriteAll）。 */
+  const counting = () => {
+    const count = { value: 0 }
+    const wrapViews = (writer: ViewWriter) => ({
+      request: (...a: Parameters<ViewWriter['request']>) => { count.value++; return writer.request(...a) },
+      rewriteAll: () => { count.value++; return writer.rewriteAll() },
+      collectViews: () => writer.collectViews(),
+      requestCheckups: () => writer.requestCheckups(),
+    })
+    return { count, wrapViews }
+  }
+
+  it('预览只读：成功、失败都不重写视图；还原做成重写一次', async () => {
+    const { count, wrapViews } = counting()
+    const e = world({ wrapViews })
+    await seed(e)
+    const chain = await fullRun(e)
+    count.value = 0
+    ok(await preview(e, chain))
+    await writeFile(join(root, GLOBAL_DIR, '坏文件.md'), '---\nid: [坏的\n---\n正文')
+    expect(err(await preview(e, chain)).code).toBe('failed')
+    expect(count.value).toBe(0)
+    await rm(join(root, GLOBAL_DIR, '坏文件.md'))
+    ok(await restore(e, chain))
+    expect(count.value).toBeGreaterThan(0)
+  })
+
+  it('还原、继续还原、回到还原前中途回 failed：都重写视图', async () => {
+    const { count, wrapViews } = counting()
+    const isBroken = { value: false }
+    const e = world({
+      wrapViews,
+      wrapPending: t => new Proxy(t, {
+        get: (target, key, receiver) => (key === 'listChecked' && isBroken.value
+          ? async () => ({ ...(await target.listChecked!()), isComplete: false })
+          : Reflect.get(target, key, receiver)),
+      }),
+    })
+    await seed(e)
+    const chain = await fullRun(e)
+    // 还原：运行前包读不出，拍完还原前包、写好记录之后停下
+    await expect(breakingSnapshots(e, 'update', 1).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+    // 继续还原：账本读不全，停下
+    isBroken.value = true
+    count.value = 0
+    expect(err(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' })).code).toBe('failed')
+    expect(count.value).toBe(1)
+    isBroken.value = false
+    // 回到还原前：还原前包不见了，停下
+    const pack = join(restoreDir(G), 'restore.tgz')
+    const saved = await readFile(pack)
+    await rm(pack)
+    count.value = 0
+    expect(err(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'rollback' })).code).toBe('failed')
+    expect(count.value).toBe(1)
+    await writeFile(pack, saved)
+    ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'rollback' }))
+    // 还原命令本身中途停下：写回时那一串的包被换成了读不出记忆的
+    await writeFile(join(restoreDir(G), `${chain}.tgz`), 'not a pack')
+    count.value = 0
+    expect(err(await restore(e, chain)).code).toBe('failed')
+    expect(count.value).toBe(1)
+  })
+
+  it('还原途中认领被别的进程接手：命令回 failed，下一笔写之前停下，还原记录停在进行中', async () => {
+    const beats: Array<() => void> = []
+    const heartbeat = (callback: () => void) => { beats.push(callback); return () => {} }
+    const infos: string[] = []
+    let open!: () => void
+    const gate = new Promise<void>(resolve => { open = resolve })
+    let paused!: () => void
+    const isPaused = new Promise<void>(resolve => { paused = resolve })
+    const isRecordWritten = async () => (await readFile(join(restoreDir(G), 'restore.json'), 'utf8').catch(() => '')).includes('"running"')
+    let isGated = false
+    const e = world({
+      heartbeat, log: { info: (m: string) => { infos.push(m) }, warn() {}, error() {} },
+      // 还原记录写好之后第一次读账本（开始按清单写之前）停在这里
+      wrapPending: t => new Proxy(t, {
+        get: (target, key, receiver) => (key === 'listChecked'
+          ? async () => {
+            if (!isGated && await isRecordWritten()) { isGated = true; paused(); await gate }
+            return target.listChecked!()
+          }
+          : Reflect.get(target, key, receiver)),
+      }),
+    })
+    await seed(e)
+    const chain = await fullRun(e)
+    const mid = await stateOf(e, [...IDS, 'mem_new'])
+    const running = restore(e, chain)
+    await isPaused
+    // 别的进程把认领当残留清掉、接手了；心跳刷新时发现
+    const claimFile = join(root, STATE_DIR, 'checkups', `${createHash('sha1').update(checkupKey(G)).digest('hex')}.claim`)
+    await rm(claimFile)
+    const taker = await new SidecarStore({ root, schemas: sidecarSchemas, now: () => e.clock.now }).checkups.claimRefreshable(checkupKey(G))
+    expect(taker).toBeDefined()
+    beats.at(-1)!()
+    await vi.waitFor(() => { expect(infos.some(m => m.includes('被别的进程接手'))).toBe(true) })
+    open()
+    expect(err(await running).code).toBe('failed')
+    expect(await e.dreamSnapshots!.isRestoring(G)).toBe(true)
+    expect(await stateOf(e, [...IDS, 'mem_new'])).toEqual(mid)
+    await taker!.release()
+  })
+})

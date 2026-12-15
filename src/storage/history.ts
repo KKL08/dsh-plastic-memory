@@ -215,7 +215,8 @@ function encodeVersion(v: HistoryVersion): string {
   })
 }
 
-function decodeVersion(raw: string, path: string, versionId: string, loc: FileLocation): HistoryVersion | undefined {
+/** 解析一个版本文件的原文；解析不了（记录不合法、版本自己的键写坏了）返回 undefined。 */
+export function decodeVersion(raw: string, path: string, versionId: string, loc: FileLocation): HistoryVersion | undefined {
   const decoded = decodeFile(raw, { path, loc })
   if (!decoded.ok) return undefined
   const extras = { ...decoded.extras }

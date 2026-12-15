@@ -643,7 +643,7 @@ export async function apply(ctx: Context, config: Config) {
   // 首次视图写入推迟到第一个 session/created（见下方）：apply 期间读账本会触发旧 KV 导入探测，
   // 那时 storageDomain 未必挂上；而没有任何会话时浏览器半侧也读不到视图，早写没有意义。
   // 体检视图与自动体检调度共用的读法：设置表、完成记录、目录清单，不读记忆文件
-  const checkupSource = { dreams, dreamsConfig: () => dreamsConfig().config, store, checkups, autoCheckups, selections, cache: scanCache, isGovernanceEnabled: () => config.governance.enabled.get() }
+  const checkupSource = { dreams, dreamsConfig: () => dreamsConfig().config, isRestoreSnapshotsOn: () => config.brewingDreams.restoreSnapshots.get(), store, checkups, autoCheckups, selections, cache: scanCache, isGovernanceEnabled: () => config.governance.enabled.get() }
   // 体检之后的后续段：给冲突逐条生成处理建议。手动体检、自动体检共用一份，进程内的「正在生成」标记随待处理视图写出
   const checkupSuggestions = new CheckupSuggestions({
     store, decisions, checkups, getReadEvent, instructions, dreams,
@@ -653,7 +653,7 @@ export async function apply(ctx: Context, config: Config) {
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
     dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, holds, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
-    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs,
+    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
   let guiCommand: MemoryCommandDefinition['handler'] | undefined

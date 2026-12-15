@@ -100,6 +100,9 @@ async function pack(w: World, scope: Scope, runId: string) {
   return chain!
 }
 
+/** 运行记录合成一串用的那张表：运行 id → 串 id（取自 runChains）。 */
+const chainsOf = async (w: { snaps: DreamSnapshots }) => new Map([...(await w.snaps.runChains())].map(([runId, c]) => [runId, c.chain]))
+
 describe('包的内容、位置、说明文件', () => {
   it('包里是范围目录的四样真相（不含 MEMORY.md），路径是「目录名/相对目录的路径」（全局范围也带）；放在 .state/dream-snapshots/<范围键的 sha1>/<串的第一个运行 id>.tgz', async () => {
     const w = world()
@@ -166,12 +169,12 @@ describe('包的内容、位置、说明文件', () => {
     expect(await w.snaps.begin(GLOBAL, 'run_1', 'run_2')).toBe('run_1')
     expect(await w.snaps.begin(GLOBAL, 'run_1', 'run_3')).toBe('run_1')
     expect((await noteOf(GLOBAL, 'run_1')).runIds).toEqual(['run_1', 'run_2', 'run_3'])
-    expect(await w.snaps.chains()).toEqual(new Map([['run_1', 'run_1'], ['run_2', 'run_1'], ['run_3', 'run_1']]))
+    expect(await chainsOf(w)).toEqual(new Map([['run_1', 'run_1'], ['run_2', 'run_1'], ['run_3', 'run_1']]))
     // 别的范围的说明被挪进全局的目录：范围键对不上，不当成全局的串
     await mkdir(snapDir(WS), { recursive: true })
     await writeFile(join(snapDir(GLOBAL), 'run_x.json'), JSON.stringify({ formatVersion: 1, scopeKey: scopeKey(WS), runIds: ['run_x'], takenAt: T0, count: 0 }))
     expect(await w.snaps.begin(GLOBAL, 'run_x', 'run_y')).toBeUndefined()
-    expect((await w.snaps.chains()).has('run_x')).toBe(false)
+    expect((await chainsOf(w)).has('run_x')).toBe(false)
   })
 
   it('开关关着开新串：不写说明，不拍；没有说明的串续跑也不补', async () => {
@@ -198,7 +201,7 @@ describe('包的内容、位置、说明文件', () => {
     await pack(w, GLOBAL, 'run_1')
     await writeFile(join(snapDir(GLOBAL), 'restore.json'), JSON.stringify({ restoredAt: T0 }))
     await writeFile(join(snapDir(GLOBAL), 'next-run-note.json'), 'not json')
-    expect(await w.snaps.chains()).toEqual(new Map([['run_1', 'run_1']]))
+    expect(await chainsOf(w)).toEqual(new Map([['run_1', 'run_1']]))
     expect(await w.snaps.begin(GLOBAL, 'run_1', 'run_2')).toBe('run_1')
     expect(w.warnings).toEqual([])
   })
@@ -209,7 +212,7 @@ describe('包的内容、位置、说明文件', () => {
     await pack(w, GLOBAL, 'run_1')
     await pack(w, WS, 'run_w')
     await writeFile(join(snapDir(GLOBAL), 'run_z.json'), '{不是 JSON')
-    expect(await w.snaps.chains()).toEqual(new Map([['run_1', 'run_1'], ['run_w', 'run_w']]))
+    expect(await chainsOf(w)).toEqual(new Map([['run_1', 'run_1'], ['run_w', 'run_w']]))
     expect(w.warnings).toEqual([expect.stringContaining('run_z.json')])
     // 续跑的串读得出：照常追加，不受同目录那份坏说明连累
     expect(await w.snaps.begin(GLOBAL, 'run_1', 'run_2')).toBe('run_1')
@@ -221,7 +224,7 @@ describe('包的内容、位置、说明文件', () => {
     await expect(w.snaps.needsPack(GLOBAL, 'run_z')).rejects.toThrow()
     // 格式对不上（缺运行 id）同样算读不出
     await writeFile(join(snapDir(WS), 'run_v.json'), JSON.stringify({ formatVersion: 1, scopeKey: scopeKey(WS) }))
-    expect((await w.snaps.chains()).get('run_w')).toBe('run_w')
+    expect((await chainsOf(w)).get('run_w')).toBe('run_w')
     await expect(w.snaps.begin(WS, 'run_v', 'run_4')).rejects.toThrow()
   })
 

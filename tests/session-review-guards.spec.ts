@@ -18,6 +18,7 @@ import {
   ledgerEntry, logOf, markOf, newWorld, quiet, relate, reportOf, reviewDeps, sec, seed, turn, undo, user, yieldNow, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
 // 读取和外发前的许可、开关表读不全、水位提交与开关写入互斥、没处理完不算完成、名额按读取算、模型调用不重试、
 // 结论身份存原文、直接写入的资格和保留结构
@@ -276,6 +277,8 @@ describe('结论身份存原始结论的完整正文', () => {
     w.stepDreams = intercept(w.dreams, 'commitReviewMark', () => 'throw')
     const r = await dream(w)
     const item = (await reportOf(w, r.entryId!))!.items[0]!
+    // 自动补证的回执撤销不收：这里测撤过之后的重跑，先标成采纳稿留下的再撤
+    await markAdopted(w.decisions, r.entryId!, [item.receiptOp!])
     expect(await undo(w, r.entryId!, item.receiptOp)).toMatchObject({ kind: 'undone' })
     w.stepDreams = w.dreams
     const paraphrase = ENGLISH.content.replace('英文写', '英文书写')
@@ -465,25 +468,30 @@ describe('采纳补证的稿：提交后崩溃再直接重试', () => {
   })
 })
 
-describe('只剩报告或稿时整批撤销', () => {
+describe('只剩报告或稿时的整批撤销请求', () => {
   beforeEach(async () => { await enableReview(w) })
 
-  it('只有一份稿：整批撤销标上已撤销，报告和稿留着', async () => {
+  it('只有一份稿：整批撤销请求回参数不合法，报告和稿原样留着、不标已撤销', async () => {
     w.reviewReplies.push({ items: [{ ...ENGLISH, kind: 'inferred' }] })
     const r = await dream(w)
-    expect(await undo(w, r.entryId!)).toMatchObject({ kind: 'undone' })
+    const before = await ledgerEntry(w, r.entryId!)
+    expect(await undo(w, r.entryId!)).toMatchObject({ kind: 'error', code: 'invalid-args' })
+    expect(await ledgerEntry(w, r.entryId!)).toEqual(before)
     const report = await reportOf(w, r.entryId!)
-    expect(report?.undoneAt).toBe(NOW)
+    expect(report?.undoneAt).toBeUndefined()
     expect(report?.items).toHaveLength(1)
   })
 
-  it('回执都已单撤之后再整批撤销：同样标上已撤销', async () => {
+  it('回执都已单撤之后再发整批撤销请求：同样回参数不合法、不标已撤销', async () => {
     w.reviewReplies.push({ items: [ENGLISH, { ...PNPM, kind: 'inferred' }] })
     const r = await dream(w)
     const created = (await reportOf(w, r.entryId!))!.items.find(i => i.action === 'created')!
-    await undo(w, r.entryId!, created.receiptOp)
-    await undo(w, r.entryId!)
-    expect((await reportOf(w, r.entryId!))?.undoneAt).toBe(NOW)
+    await markAdopted(w.decisions, r.entryId!, [created.receiptOp!])
+    expect(await undo(w, r.entryId!, created.receiptOp)).toMatchObject({ kind: 'undone' })
+    const before = await ledgerEntry(w, r.entryId!)
+    expect(await undo(w, r.entryId!)).toMatchObject({ kind: 'error', code: 'invalid-args' })
+    expect(await ledgerEntry(w, r.entryId!)).toEqual(before)
+    expect((await reportOf(w, r.entryId!))?.undoneAt).toBeUndefined()
   })
 })
 
@@ -734,6 +742,8 @@ describe('重读时认出上次写下的', () => {
     expect((await reportOf(w, r.entryId!))!.items).toEqual([expect.objectContaining({ action: 'already-anchored', memoryId: a!.id })])
     expect(anchorsOf((await w.store.get(a!.id, W))!).filter(x => x.sessionId === 's1')).toHaveLength(1)
     const created = (await reportOf(w, first.entryId!))!.items.find(i => i.action === 'created')!
+    // 自动新建的回执撤销不收：这里只看它还撤得了（回执还在、没被这次重读挡住），先标成采纳稿留下的
+    await markAdopted(w.decisions, first.entryId!, [created.receiptOp!])
     expect(await undo(w, first.entryId!, created.receiptOp)).toMatchObject({ kind: 'undone' })
   })
 

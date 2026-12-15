@@ -30,6 +30,7 @@ import type { Scope } from '../src/scope.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
 // 同一轮梦境里先下钻补全、再处理矛盾：处理矛盾用的是下钻之后现读的内容；批次条目上两边的记录（补回版本、下钻报告、
 // 直接处理的矛盾）收尾时都留着，撤销各按各的规则。真文件、真操作日志、真写锁；宿主会话和模型是替身。本机时区固定成新加坡。
@@ -142,6 +143,11 @@ const undo = (decisionId: string, op?: string) => executeUndo(
   { decisionId, ...(op !== undefined ? { op } : {}) }, { workspacePath: undefined },
   { store, decisions, snapshots, dreams, log: quiet, ignores: { unignoreIfSame: async () => false }, now: () => NOW },
 )
+/**
+ * 这次运行写下的回执（记忆的、补回版本的）都标成采纳稿留下的：撤销只收采纳稿的回执，下钻直接补的、直接处理矛盾的都是自动整理，
+ * 测撤销机制先这样让它们按 op 撤得了。标采纳给条目带上了回看补记报告，回执撤空后条目留着。
+ */
+const adoptAll = async (entry: PendingDecision) => markAdopted(decisions, entry.id, [...(entry.changes ?? []), ...(entry.recoveredVersions ?? [])].map(r => r.op))
 
 /**
  * 四条记忆：一对矛盾（mem_old、mem_new，体检按下钻之前的内容挂了发现、记了成员指纹）、一张状态页（mem_p）、一条决定（mem_q）。
@@ -227,6 +233,7 @@ describe('同一轮里先下钻、再处理矛盾', () => {
   it('单撤：补回的版本删掉；矛盾那一组撤回、结论记下，结果列表照旧；细化撤回后条目还带着交给用户的稿，留着', async () => {
     const { group, conclusion } = await dreamOnce()
     const entry = (await entryOf('run_1'))!
+    await adoptAll(entry)
     expect(await undo('run_1', entry.recoveredVersions![0]!.op)).toMatchObject({ kind: 'undone' })
     expect(await versionsOf('mem_p')).toEqual([])
     let left = (await entryOf('run_1'))!
@@ -252,14 +259,19 @@ describe('同一轮里先下钻、再处理矛盾', () => {
     expect(left.dreamsResults).toHaveLength(1)
   })
 
-  it('撤整批：细化和矛盾的改动都撤回、补回的版本删掉，条目连同报告和结果移出账本；矛盾的结论记下', async () => {
+  it('按写下的逆序逐项撤完：细化和矛盾的改动都撤回、补回的版本删掉，回执拿空、条目因采纳稿的报告留着；矛盾的结论记下', async () => {
     const { neu, conclusion } = await dreamOnce()
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    const entry = (await entryOf('run_1'))!
+    await adoptAll(entry)
+    // 原来整批撤销；整批撤销已拿掉，按写下的逆序逐项撤（成组的按组里第一条撤，连同整组）
+    const units = [...entry.changes!.filter((c, i, all) => c.group === undefined || all.findIndex(x => x.group === c.group) === i), ...entry.recoveredVersions!]
+    for (const r of units.reverse()) expect(await undo('run_1', r.op)).toMatchObject({ kind: 'undone' })
     expect(await get('mem_old')).toMatchObject({ status: 'active', content: OLD_TEXT })
     expect(mergedIntoOf(await get('mem_old'))).toBeUndefined()
     expect((await get('mem_new')).content).toBe(neu.content)
     expect(await versionsOf('mem_p')).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    const left = (await entryOf('run_1'))!
+    expect([left.changes ?? [], left.recoveredVersions ?? []]).toEqual([[], []])
     expect((await dreams.undoneMerges(GLOBAL))?.has(conclusion)).toBe(true)
   })
 })

@@ -27,6 +27,7 @@ import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import type { Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { dreamsPlan } from '../src/tools/dreams-plan.ts'
@@ -38,7 +39,7 @@ import { FileTable } from '../src/storage/file-table.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
 import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, INDEX_FILE, STATE_DIR } from '../src/storage/paths.ts'
 import { tarEntries } from '../src/storage/tar-stream.ts'
-import { DreamSnapshots } from '../src/governance/dream-snapshots.ts'
+import { DreamSnapshots, RESTORE_FILE } from '../src/governance/dream-snapshots.ts'
 import { atomicWrite } from '../src/storage/state-files.ts'
 import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
@@ -1111,7 +1112,7 @@ describe('批次条目与改动量上限', () => {
 })
 
 describe('单条撤销一组', () => {
-  it('撤一组里的一条回执：同组的一起撤，组不留半个；条目里不剩回执时移出账本', async () => {
+  it('撤一组里的一条回执（采纳稿留下的）：同组的一起撤，组不留半个；回执拿空，条目因采纳稿的报告留着', async () => {
     let w!: World
     w = world(() => [{
       name: 'merge', needsChanges: false,
@@ -1126,11 +1127,14 @@ describe('单条撤销一组', () => {
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     const receipts = await receiptsOfEntry(w.decisions, 'run_1')
     expect(receipts).toHaveLength(2)
+    // 撤销只收采纳稿的回执：组里的第二条标成采纳稿留下的（梦境自动的合并组本身撤不了，见 tests/gui-commands-dreams-undo.test.ts）
+    await markAdopted(w.decisions, 'run_1', [receipts[1]!.op])
     const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false }, now: w.deps.now }
     expect(await executeUndo({ decisionId: 'run_1', op: receipts[1]!.op }, { workspacePath: undefined }, undoDeps)).toMatchObject({ kind: 'undone' })
     expect(await w.store.get('mem_a', {})).toMatchObject({ content: '旧正文', status: 'active' })
     expect(await w.store.get('mem_b', {})).toMatchObject({ status: 'active' })
-    expect((await w.decisions.listSettled()).find(d => d.id === 'run_1')).toBeUndefined()
+    // 原来条目里不剩回执就移出账本；采纳稿一定带着回看补记报告或下钻稿，条目留着给报告看
+    expect((await w.decisions.listSettled()).find(d => d.id === 'run_1')?.changes ?? []).toEqual([])
   })
 })
 
@@ -1715,6 +1719,7 @@ describe('每次运行的结局记在它自己的批次条目上', () => {
     const end = await endOf(w, 'run_1')
     expect(end).toMatchObject({ state: 'partial', reason: 'failed' })
     const receipts = await receiptsOfEntry(w.decisions, 'run_1')
+    await markAdopted(w.decisions, 'run_1', [receipts[1]!.op])
     const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false }, now: w.deps.now }
     expect(await executeUndo({ decisionId: 'run_1', op: receipts[1]!.op }, { workspacePath: undefined }, undoDeps)).toMatchObject({ kind: 'undone' })
     expect(await endOf(w, 'run_1')).toEqual(end)
@@ -2015,6 +2020,20 @@ describe('运行前快照：一串运行拍一份', () => {
     expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
     expect((await w.dreams.read()).records.get('global')?.unfinished?.runId).toBe('run_1')
     expect(await readFile(join(root, GLOBAL_DIR, '甲.md'), 'utf8')).toBe(before)
+  })
+
+  it('这个范围有做到一半的还原（记录写着进行中）：梦境回 busy，不开串、不记开始；还原处理完之后照常运行', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    await mkdir(w.dir, { recursive: true })
+    const restoring = { formatVersion: 1, scopeKey: 'global', option: 'default', chains: ['run_0'], startedAt: T0, state: 'running', items: [], dreamOps: [], indexUndo: [], recovered: [] }
+    await writeFile(join(w.dir, RESTORE_FILE), JSON.stringify(restoring))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('busy')
+    expect((await w.records.get('global'))?.unfinished).toBeUndefined()
+    expect(await w.files()).toEqual([RESTORE_FILE])
+    await writeFile(join(w.dir, RESTORE_FILE), JSON.stringify({ ...restoring, state: 'completed' }))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
   })
 
   it('一串做完一条都没改：删包，说明留着', async () => {

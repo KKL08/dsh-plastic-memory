@@ -10,6 +10,7 @@ import {
   newWorld, relate, reportOf, reviewDeps, runDeps, sec, seed, turn, undo, user, type ReviewWorld,
 } from './helpers/session-review-world.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
 
 // 模型给的结论怎么处置、和已有记忆的关系、写下的样子、水位怎么推
@@ -484,6 +485,8 @@ describe('同一次运行里刚合并的保留方', () => {
     // 按延后收，不列进这次运行跳过的操作
     expect((await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped?.items ?? []).toEqual([])
     const forget = (await ledgerEntry(w, r.entryId!))!.changes!.find(c => c.kind === 'forget')!
+    // 自动合并的回执撤销不收：这里看的是合并这一组撤得回去，先标成采纳稿留下的
+    await markAdopted(w.decisions, r.entryId!, [forget.op])
     expect(await undo(w, r.entryId!, forget.op)).toMatchObject({ kind: 'undone' })
     expect(stable((await w.store.get(KEEPER.id, W))!)).toEqual(stable(a!))
     expect(stable((await w.store.get(PIECE.id, W))!)).toEqual(stable(b!))
@@ -543,6 +546,8 @@ describe('同一次运行里刚新建的记忆', () => {
     expect((await w.dreams.read()).records.get('/proj/a')?.lastResult?.skipped?.items ?? []).toEqual([])
     expect((await markOf(w, 's1'))?.seq).toBe(6)
     expect((await markOf(w, 's2'))?.seq).toBe(1)
+    // 自动新建的回执撤销不收：这里看的是新建这一条撤得回去，先标成采纳稿留下的
+    await markAdopted(w.decisions, r.entryId!, [receipt.op])
     expect(await undo(w, r.entryId!, receipt.op)).toMatchObject({ kind: 'undone' })
     expect(await activeOf(w)).toEqual([])
   })

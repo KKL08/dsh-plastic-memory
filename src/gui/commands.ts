@@ -1,4 +1,4 @@
-import { newWriteOp } from '../storage/table.ts'
+import { isCompleteRead, newWriteOp } from '../storage/table.ts'
 import { mkdir } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -27,7 +27,7 @@ import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
-import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
+import { restoreCounts, type DreamSnapshots, type RestoreItem } from '../governance/dream-snapshots.ts'
 import { listModelChoices, ModelSelectionUnreadable, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
 import { executeConfirm, type ConfirmOptions } from '../tools/confirm.ts'
 import { executeForget } from '../tools/forget.ts'
@@ -41,7 +41,7 @@ import {
   copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, readCopyEvidenceForDeletion, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext,
 } from '../tools/workspace-gate.ts'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, VIEW_BEHIND_CODES, conflictModelActions, isViewRewrittenAfterFailure, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
+  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, conflictModelActions, isViewRewrittenAfterFailure, mergeKeeperIndex, parseMemoryCommand, sessionViewFile, verdictOfAction,
   type ApplyEditOp, type DraftPlanOp, type DreamDraftRef, type DroppedLinksEntry, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict,
 } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
@@ -52,7 +52,7 @@ import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { generatePlan } from './model-plan.ts'
 import { generatePlanDrafts } from './model-draft-plan.ts'
-import { processInterval, runCheckup, type IntervalTimer } from './checkup-run.ts'
+import { holdCheckups, processInterval, runCheckup, type IntervalTimer } from './checkup-run.ts'
 import type { ScanCoreDeps } from '../tools/scan.ts'
 import type { CheckupSuggestions } from './checkup-suggestions.ts'
 import { runOrganize } from './organize-run.ts'
@@ -69,8 +69,8 @@ import { DialogueStoreUnavailable, type DialogueRecordStore } from '../storage/d
 import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
 import { readCheckupDuties, dreamsScopeStatus, DREAMS_DEFAULTS, DREAMS_ALL_KEY, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
-import type { DreamsRunResult } from '../tools/dreams-run.ts'
-import { adoptReviewDraft, dismissReviewDraft, draftOf, listReviewSessions, type SessionReviewDeps } from '../tools/dreams-review.ts'
+import { incompleteScopeError, type DreamsRunResult } from '../tools/dreams-run.ts'
+import { adoptReviewDraft, dismissReviewDraft, draftOf, listReviewSessions, type ReviewDraftDeps, type SessionReviewDeps } from '../tools/dreams-review.ts'
 import { adoptDrillProposal, dismissDrillProposal, proposalOf } from '../tools/dreams-drill.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { readDreamsReport } from './dreams-report.ts'
@@ -135,8 +135,8 @@ export interface MemoryCommandDeps {
   getReadEvent?: () => ReadEventFn | null
   /** 记忆梦境的侧表：撤销梦境的合并组时记下撤销过的结论。缺省不记。 */
   dreams?: Pick<DreamsStore, 'noteUndoneMerges' | 'read'>
-  /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串。缺省不标。 */
-  dreamSnapshots?: Pick<DreamSnapshots, 'chains'>
+  /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串、能不能还原、还原了没有；还原的两条命令用它。缺省不标，两条命令回 failed。 */
+  dreamSnapshots?: Pick<DreamSnapshots, 'runChains' | 'isRunRestored' | 'restorableChains' | 'interruptedRestore' | 'isRestoring' | 'planRestore' | 'restore' | 'continueRestore' | 'rollbackRestore'>
   dreamsConfig?: () => DreamsConfig
   /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
   dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>
@@ -176,6 +176,41 @@ export interface MemoryCommandDefinition {
   name: string
   description: string
   handler: (invocation: MemoryCommandInvocation) => Promise<HostCommandResult>
+}
+
+const busyScope = (cmd: MemoryCommand['cmd'], scope: Scope) => fail(cmd, 'busy', `${scope.kind === 'global' ? '全局' : scope.workspacePath} 正在体检、整理或运行记忆梦境，做完再来`)
+
+/**
+ * 还原和它的预览共用的拒绝（认领之外）：这个范围读不全回 failed；有做到一半的还原、有没做完的运行（或梦境记录读不全）、
+ * 操作日志里这个范围的条目还有没补完的步骤，回 busy。都不是时返回空。
+ */
+async function restoreRefusal(cmd: MemoryCommand['cmd'], scope: Scope, deps: MemoryCommandDeps): Promise<Err | undefined> {
+  const unreadable = await unreadableRefusal(cmd, scope, deps)
+  if (unreadable !== undefined) return unreadable
+  if (await deps.dreamSnapshots!.isRestoring(scope)) return busyScope(cmd, scope)
+  const state = await deps.dreams!.read()
+  if (!state.isComplete || state.records.get(scopeKey(scope))?.unfinished !== undefined) return busyScope(cmd, scope)
+  const label = ledgerLabel(scope)
+  const own = new Set((await deps.decisions.listAllChecked()).entries.flatMap(e => (e.workspaces?.[0] === label ? [e.id] : [])))
+  if (deps.store.hasPendingStep(step => 'entryId' in step && typeof step.entryId === 'string' && own.has(step.entryId))) return busyScope(cmd, scope)
+  return undefined
+}
+
+/** 这个范围读不全（有读不出的文件）：还原、继续、回到还原前都不做，回 failed。 */
+async function unreadableRefusal(cmd: MemoryCommand['cmd'], scope: Scope, deps: Pick<MemoryCommandDeps, 'store'>): Promise<Err | undefined> {
+  const read = await deps.store.readRaw(scope, { includeArchive: true })
+  return isCompleteRead(read) ? undefined : fail(cmd, 'failed', `${incompleteScopeError(read).message}。先修好读不出的文件再还原`)
+}
+
+/** 一次梦境运行所在的那一串还原了没有（稿的采纳判定用）：没接运行前快照时没有串，都算没还原。 */
+function isRunRestoredOf(deps: Pick<MemoryCommandDeps, 'dreamSnapshots'>): (runId: string) => Promise<boolean> {
+  const snaps = deps.dreamSnapshots
+  return snaps === undefined ? async () => false : runId => snaps.isRunRestored(runId)
+}
+
+/** 还原清单换成命令结果里的条数和跳过的那几条。 */
+function restoreResult(items: readonly RestoreItem[]): NonNullable<Ok['dreamsRestore']> {
+  return { ...restoreCounts(items), skippedItems: items.flatMap(i => (i.action === 'skip' ? [{ memoryId: i.memoryId, reason: i.skip! }] : [])) }
 }
 
 /** 依赖体检开关的子命令（对应四个治理工具的能力）；forget / restore / hard-delete / confirm / edit-memory / merge-memories /
@@ -331,6 +366,17 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
       }),
     }
   }
+  // 还原的预览：只算确认框的条数，不写东西、不认领；拒绝的情形和还原一样（认领除外）
+  if (command.cmd === 'restore-dreams-run' && command.preview === true) {
+    const relative = relativeScopeFailure(command.cmd, command.scope)
+    if (relative !== undefined) return relative
+    if (deps.dreamSnapshots === undefined || deps.dreams === undefined) return fail(command.cmd, 'failed', '记忆梦境还没准备好')
+    const refused = await restoreRefusal(command.cmd, command.scope, deps)
+    if (refused !== undefined) return refused
+    const plan = await deps.dreamSnapshots.planRestore(command.scope, command.chain, { decisions: deps.decisions, snapshots: deps.snapshots })
+    if (plan === undefined) return fail(command.cmd, 'stale', '这次运行此刻不能还原')
+    return { ok: true, cmd: command.cmd, dreamsRestore: restoreResult(plan.items) }
+  }
   // 「这两条互相矛盾」的每个出口都重写视图（见 isViewRewrittenAfterFailure）；其余命令这两处照旧不重写
   const refusedEarly = async (refused: Err): Promise<Err> => {
     if (command.cmd === 'raise-conflict') await requestViewsSafely(deps)
@@ -358,6 +404,13 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
       ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${logLine(message)}`)
       result = fail(command.cmd, 'failed', message)
     }
+  } else if (command.cmd === 'restore-dreams-run' || command.cmd === 'resume-dreams-restore') {
+    // 中途停下（认领被接手、写回时找不到要写的）时已经写回了一部分：接住回 failed，下面照失败也重写视图
+    try {
+      result = await dispatch(deps, command, gov, exec, now, grants)
+    } catch (error) {
+      result = fail(command.cmd, 'failed', error instanceof Error ? error.message : String(error))
+    }
   } else {
     result = await dispatch(deps, command, gov, exec, now, grants)
   }
@@ -368,8 +421,9 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   }
   // scan / refresh-views 自己做全量重写，set-auto-checkup、set-model-selection 只重写体检视图
   if (result.ok && !SELF_WRITING_COMMANDS.has(command.cmd) && !READ_ONLY_COMMANDS.has(command.cmd)) await deps.views.request()
-  // 卡片版本对不上、或要动的已经不在：界面落后于磁盘（多半是外面改过文件，视图没有文件监听），重写一次让界面换成现状
-  else if (!result.ok && VIEW_BEHIND_CODES.has(result.code)) await deps.views.request()
+  // 卡片版本对不上、或要动的已经不在：界面落后于磁盘（多半是外面改过文件，视图没有文件监听），重写一次让界面换成现状；
+  // 还原的两条命令任何失败都重写（见 isViewRewrittenAfterFailure）
+  else if (!result.ok && isViewRewrittenAfterFailure(command.cmd, result.code)) await deps.views.request()
   return result
 }
 
@@ -388,7 +442,7 @@ const DREAM_DRAFT_DETAILS: Record<'failed' | 'gone' | 'stale', string> = {
  * 补证稿、补回稿没有可改的稿，回 invalid-args；细化的目标不在用回 not-found（目标改没改等采纳时照现有判定）。
  */
 async function dreamDraftOriginal(
-  ref: DreamDraftRef, deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>,
+  ref: DreamDraftRef, deps: Pick<MemoryCommandDeps, 'decisions' | 'store'> & Pick<ReviewDraftDeps, 'isRunRestored'>,
 ): Promise<{ kind: 'ok'; record: DraftRecord; hasSummary: boolean } | { kind: 'err'; code: GuiErrorCode; detail: string }> {
   const { decisionId, itemId } = ref
   if (ref.source !== 'drill') {
@@ -1522,7 +1576,7 @@ async function dispatch(
       let absorbed: DraftRecord[] = []
       let dream: { hasSummary: boolean } | undefined
       if (command.dreamDraft !== undefined) {
-        const found = await dreamDraftOriginal(command.dreamDraft, deps)
+        const found = await dreamDraftOriginal(command.dreamDraft, { ...deps, isRunRestored: isRunRestoredOf(deps) })
         if (found.kind === 'err') return fail(cmd, found.code, found.detail)
         originals = [found.record]
         dream = { hasSummary: found.hasSummary }
@@ -1742,7 +1796,7 @@ async function dispatch(
       if (deps.isGovernanceEnabled?.() === false) return fail(cmd, 'governance-disabled', '体检已关闭，记忆梦境也不运行；可在配置文件里把 governance.enabled 改成 true 打开')
       if (command.force !== true && isAnyRunning(await runner.activity(), command.scope)) return { ok: true, cmd, dreams: { kind: 'sessions-running' } }
       const r = await runner.runNow(command.scope, command.force === true ? { yieldOnlyToNew: true } : {})
-      if (r.kind === 'busy') return fail(cmd, 'busy', `${command.scope.kind === 'global' ? '全局' : command.scope.workspacePath} 正在体检、整理或运行记忆梦境，做完再来`)
+      if (r.kind === 'busy') return busyScope(cmd, command.scope)
       if (r.kind === 'disabled') return fail(cmd, 'governance-disabled', '体检已关闭，记忆梦境也不运行；可在配置文件里把 governance.enabled 改成 true 打开')
       return {
         ok: true, cmd,
@@ -1751,6 +1805,41 @@ async function dispatch(
           ...(r.modelFallback !== undefined ? { modelFallback: r.modelFallback } : {}),
         },
         ...(r.entryId !== undefined ? { decisionId: r.entryId } : {}),
+      }
+    }
+
+    case 'restore-dreams-run':
+    case 'resume-dreams-restore': {
+      const relative = relativeScopeFailure(cmd, command.scope)
+      if (relative !== undefined) return relative
+      const snaps = deps.dreamSnapshots
+      if (snaps === undefined || deps.dreams === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
+      const scope = command.scope
+      // 先认领这个范围：和梦境、体检、整理互斥。认领被接手（心跳续不上、别处接手）：在下一笔写之前停下，还原记录留在进行中
+      const controller = new AbortController()
+      const held = await holdCheckups(deps.checkups, [scope], {
+        interval: deps.heartbeat ?? processInterval,
+        onLost: () => { controller.abort(new DOMException('restore claim taken over', 'AbortError')) },
+        onChange: () => deps.views.requestCheckups(), log: deps.log ?? console,
+      })
+      if ('busy' in held) return busyScope(cmd, scope)
+      try {
+        const restoreDeps = { decisions: deps.decisions, snapshots: deps.snapshots }
+        if (command.cmd === 'resume-dreams-restore') {
+          const unreadable = await unreadableRefusal(cmd, scope, deps)
+          if (unreadable !== undefined) return unreadable
+          const isDone = command.choice === 'continue'
+            ? await snaps.continueRestore(scope, restoreDeps, controller.signal)
+            : await snaps.rollbackRestore(scope, controller.signal)
+          return isDone ? { ok: true, cmd } : fail(cmd, 'stale', '没有做到一半的还原')
+        }
+        const refused = await restoreRefusal(cmd, scope, deps)
+        if (refused !== undefined) return refused
+        const r = await snaps.restore(scope, command.chain, restoreDeps, controller.signal)
+        if (r.kind === 'unavailable') return fail(cmd, 'stale', '这次运行此刻不能还原')
+        return { ok: true, cmd, dreamsRestore: restoreResult(r.record.items) }
+      } finally {
+        await held.release()
       }
     }
 
@@ -1792,7 +1881,7 @@ async function dispatch(
     case 'review-drafts': {
       if (deps.dreams === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
       const draftDeps = {
-        store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, dreams: deps.dreams, checkups: deps.checkups,
+        store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, dreams: deps.dreams, checkups: deps.checkups, isRunRestored: isRunRestoredOf(deps),
         now: () => deps.now?.() ?? Date.now(), ...(deps.log !== undefined ? { log: deps.log } : {}),
       }
       const results: NonNullable<Ok['reviewDrafts']> = []

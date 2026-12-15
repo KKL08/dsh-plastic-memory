@@ -290,7 +290,7 @@ export interface DreamsRunDeps extends ChangesetDeps {
    * 运行前快照（governance/dream-snapshots.ts）：记开始时开串或续串，第一次可能写记忆之前给这一串拍包，一串做完时没有回执就删包。
    * 不给：不拍。
    */
-  preRunSnapshots?: Pick<DreamSnapshots, 'begin' | 'needsPack' | 'take' | 'finish'>
+  preRunSnapshots?: Pick<DreamSnapshots, 'begin' | 'needsPack' | 'take' | 'finish' | 'isRestoring'>
   interval: (callback: () => void, delayMs: number) => () => void
   now: () => number
   newRunId: () => string
@@ -372,6 +372,8 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     }
     // 认领在这期间被接手、被取消：不记开始（那会盖掉接手那次的记录）
     if (isLost || opts.signal?.aborted === true) return { kind: 'lost', ...NOTHING }
+    // 这个范围有做到一半的还原：处理完之前不运行，也不记开始（记了就成了没做完的运行，挡住还原）。不看开关
+    if (await deps.preRunSnapshots?.isRestoring(scope) === true) return { kind: 'busy', ...NOTHING }
 
     // 3 记开始
     const runId = deps.newRunId()

@@ -283,6 +283,8 @@ export const reportOf = async (w: ReviewWorld, id: string) => (await ledgerEntry
 export function draftDeps(w: ReviewWorld) {
   return {
     store: w.store, decisions: w.decisions, snapshots: w.snapshots, dreams: w.dreams, log: quiet, now: () => NOW,
+    // 这些用例不拍运行前快照，没有串，都算没还原
+    isRunRestored: async () => false,
     checkups: { isInProgress: (scope: Scope) => w.claims.isClaimed(scope.kind === 'global' ? 'global' : scope.workspacePath) },
   }
 }

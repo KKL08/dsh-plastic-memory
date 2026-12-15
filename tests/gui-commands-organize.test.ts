@@ -4,6 +4,7 @@ import { UNSORTED_TITLE, readIndex } from '../src/topic-index.ts'
 import { env, ok, err, NOW, SESSION_WS } from './helpers/gui-command-env.ts'
 import { indexReceiptStep, ledgerSteps } from '../src/governance/op-steps.ts'
 import { record } from './helpers/record.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
 import { basisOf } from '../src/governance/changeset.ts'
 
@@ -92,8 +93,11 @@ describe('organize-index', () => {
 })
 
 describe('撤销记忆梦境的批次', () => {
-  /** 记一条梦境批次：刷新乙的摘要、把甲归进「发版」，回执记在批次上。 */
-  async function dreamEntry(e: ReturnType<typeof env>) {
+  /**
+   * 记一条梦境批次：刷新乙的摘要、把甲归进「发版」，回执记在批次上。返回刷新摘要那条回执的 op，
+   * 已标成采纳稿留下的（撤销只收采纳稿的回执，梦境自动的那条按 op 撤会回参数不合法）。
+   */
+  async function dreamEntry(e: ReturnType<typeof env>): Promise<string> {
     e.store.registerSteps(ledgerSteps(e.decisions))
     await e.decisions.addDreamsRun('run_1', { summary: '记忆梦境', workspace: 'global' }, 1)
     const b = (await e.store.get('mem_b', {}))!
@@ -105,14 +109,17 @@ describe('撤销记忆梦境的批次', () => {
     }))
     expect(r.kind).toBe('applied')
     await e.store.writeSection(() => e.decisions.finishChangeRun('run_1', { writes: [] }))
+    const op = (await e.decisions.listSettled()).find(d => d.id === 'run_1')!.changes![0]!.op
+    await markAdopted(e.decisions, 'run_1', [op])
+    return op
   }
 
-  it('治理升级的总开关关着：梦境的批次照样能撤', async () => {
+  it('治理升级的总开关关着：梦境批次上采纳稿留下的回执照样能撤', async () => {
     const e = env({ governanceEnabled: false })
     await seed(e)
     await e.store.maintain(global)
-    await dreamEntry(e)
-    ok(await e.run({ cmd: 'undo', decisionId: 'run_1' }))
+    const op = await dreamEntry(e)
+    ok(await e.run({ cmd: 'undo', decisionId: 'run_1', op }))
     expect((await e.store.get('mem_b', {}))?.summary).toBe('用中文回复')
     // 主题整理不随撤销还原
     expect(await topics(e)).toEqual({ 发版: ['mem_a'], [UNSORTED_TITLE]: ['mem_b'] })
@@ -122,12 +129,12 @@ describe('撤销记忆梦境的批次', () => {
     const e = env()
     await seed(e)
     await e.store.maintain(global)
-    await dreamEntry(e)
+    const op = await dreamEntry(e)
     const held = await e.checkups.claim([global])
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'run_1' })).code).toBe('busy')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'run_1', op })).code).toBe('busy')
     expect((await e.store.get('mem_b', {}))?.summary).toBe('梦境写的摘要')
     if ('claims' in held) for (const c of held.claims) await c.release()
-    ok(await e.run({ cmd: 'undo', decisionId: 'run_1' }))
+    ok(await e.run({ cmd: 'undo', decisionId: 'run_1', op }))
     expect((await e.store.get('mem_b', {}))?.summary).toBe('用中文回复')
   })
 })

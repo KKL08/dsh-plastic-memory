@@ -1447,6 +1447,15 @@ export class FileTable implements MemoryTable {
     }
   }
 
+  async replaceIndex(dir: string, files: IndexFiles): Promise<void> {
+    await this.locked(async () => {
+      const before = await readIndexFiles(dir)
+      const deleted = Object.keys(before?.pages ?? {}).filter(name => files.pages[name] === undefined)
+      const written = await writeIndexFiles(dir, before, files, (filePath, text) => this.atomicWrite(filePath, text), deleted)
+      if (written.length > 0) await this.recordTopicPages(dir, files)
+    })
+  }
+
   /** 落盘前遮一遍手写的文字：入口整份遮，主题页留着成员行。 */
   private maskIndex(files: IndexFiles): IndexFiles {
     return { entry: maskSecrets(files.entry), pages: Object.fromEntries(Object.entries(files.pages).map(([name, text]) => [name, maskIndexText(text, maskSecrets)])) }

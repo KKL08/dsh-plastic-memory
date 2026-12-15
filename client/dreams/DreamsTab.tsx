@@ -1,7 +1,7 @@
 /**
  * 记忆页的「记忆梦境」页，和体检页同一套顺序：概览卡 → 需要你决策的事（只列梦境来源）→ 运行记录 → 梦境设置。
  * - 概览卡：标题写最近一次运行整理了几条记忆、几件要你决定（还没运行过写「还没运行过」；报告没读到时只说要不要你决定；
- *   待处理没读全时不写「没有要你决定的事」），小字说能撤销；右上「立即运行」；三项状态；状态格下面是运行状态那几句。
+ *   待处理没读全时不写「没有要你决定的事」），小字说能在运行记录里还原（运行前快照关着时不出）；右上「立即运行」；三项状态；状态格下面是运行状态那几句。
  * - 运行记录里点「有 N 份稿等你看」：留在本页，展开「需要你决策的事」的「建议关注」并滚过去。
  * - 项目没有记忆（同体检的口径）：概览卡只写一句，不出状态和运行记录，有梦境交来的事时照常出「需要你决策的事」，设置照常。
  * - 单个范围没开梦境：只出一张说明卡和「开启」，下面一句开启后自动体检怎么变；不出其余三块。「全部」照样四块。
@@ -72,11 +72,13 @@ export function DreamsTab({ scope, session, nav, checkupsState, pendingState: pe
   // 这个项目没有记忆：概览卡只写一句，不出状态和运行记录；有梦境交来的事时「需要你决策的事」照常出。读不到设置时先说读不到
   const isNoMemories = setting.kind === 'ready' && isScopeEmpty(checkups, scope) === true
   const hasDecisionBlock = !isNoMemories || isDecisionsShown
+  // 运行前快照关着时没有还原入口，不说能还原；旧进程写的视图没有这一项，按开着
+  const isRestoreOn = setting.kind === 'ready' && setting.overview.restoreSnapshots !== false
   return (
     <div className="pm-subpage">
       <SummaryCard
         title={isNoMemories ? t('dreams.page.empty.workspace') : titleOf(t, scope, setting, report.load.kind === 'ready' ? report.load.report.runs : undefined, decisions, isClaimable)}
-        lines={setting.kind === 'unreadable' || isNoMemories
+        lines={setting.kind === 'unreadable' || isNoMemories || (scope.kind !== 'all' && !isRestoreOn)
           ? null
           : <p className="pm-summary-sub">{scope.kind === 'all' ? t(setting.enabled ? 'dreams.status.on.all' : 'dreams.status.off.all') : t('dreams.page.undoable')}</p>}
         actions={scope.kind === 'all' ? null : (
@@ -119,14 +121,14 @@ export function DreamsTab({ scope, session, nav, checkupsState, pendingState: pe
 
 /**
  * 概览卡标题：读不到设置写读不到；还没运行过写「还没运行过」；「全部」和报告没读到时只说要不要你决定；
- * 读到报告时写最近一次收了尾的运行整理了几条（整批撤销过的、一条没动的不写这一段）。待处理没读全或没就绪时不写「没有要你决定的事」。
+ * 读到报告时写最近一次收了尾的运行整理了几条（已还原的、整批撤销过的、一条没动的不写这一段）。待处理没读全或没就绪时不写「没有要你决定的事」。
  */
 function titleOf(t: Translate, scope: PageScope, setting: DreamsSetting, runs: readonly DreamsRunReport[] | undefined, decisions: number | undefined, isClaimable: boolean): string {
   if (setting.kind === 'unreadable') return t('dreams.status.unreadable')
   if (scope.kind !== 'all' && (setting.run?.state ?? 'never') === 'never') return t('dreams.page.title.never')
   const latest = scope.kind === 'all' ? undefined
     : runs === undefined ? undefined : runItems(runs).map(i => i.run).filter(r => r.state !== 'running').reduce<DreamsRunReport | undefined>((best, r) => (best === undefined || r.at > best.at ? r : best), undefined)
-  const n = latest === undefined || latest.state === 'undone' ? 0 : changedMemoryCount(latest)
+  const n = latest === undefined || latest.state === 'undone' || latest.state === 'restored' ? 0 : changedMemoryCount(latest)
   const m = decisions ?? 0
   if (n > 0) {
     const one = n === 1

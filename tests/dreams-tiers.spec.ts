@@ -53,6 +53,7 @@ import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
 // 记忆梦境处理矛盾：读出处、交给模型核实、代码判「有把握」「重要」、按档位处理。真文件、真操作日志、真写锁；
 // 宿主的会话日志、不回看名单、模型是替身。本机时区固定成新加坡（UTC+8）。
@@ -320,6 +321,24 @@ const lastResult = async (scope = 'global') => (await dreams.read()).records.get
 const skippedItems = async (scope = 'global') => (await lastResult(scope))?.skipped?.items ?? []
 const undoDeps = (now = NOW) => ({ store, decisions, snapshots, dreams, log: quiet, ignores: { unignoreIfSame: async () => false }, now: () => now })
 const undo = (decisionId: string, now = NOW) => executeUndo({ decisionId }, { workspacePath: undefined }, undoDeps(now))
+/**
+ * 撤掉梦境这次运行写下的（原来对批次条目走整批撤销）：直接处理矛盾是梦境自动整理，撤销不收，先把每组第一条回执标成采纳稿留下的，
+ * 再按组逆序一组一组按 op 撤。全撤成回 undone，有一组撤不成就回那一次的结果；没有可撤的回不存在（同原来整批撤销）。
+ * isEntryDropped：撤完再把条目移出账本，模拟原来整批撤空后条目随之消失（标采纳带上的报告会让条目留着）。
+ * 采纳稿不会成组：撤矛盾处理那一组、记下撤过的结论在真实使用里已走不到，这里留着测这段机制。
+ */
+async function undoRun(decisionId: string, opts: { now?: number; isEntryDropped?: boolean } = {}) {
+  const changes = (await settledEntry(decisionId))?.changes ?? []
+  const firsts = changes.filter((c, i) => c.group === undefined || changes.findIndex(x => x.group === c.group) === i)
+  if (firsts.length === 0) return { kind: 'error' as const, code: 'not-found' as const }
+  await markAdopted(decisions, decisionId, firsts.map(c => c.op))
+  for (const c of firsts.reverse()) {
+    const r = await executeUndo({ decisionId, op: c.op }, { workspacePath: undefined }, undoDeps(opts.now))
+    if (r.kind !== 'undone') return r
+  }
+  if (opts.isEntryDropped === true) await store.writeSection(() => decisions.remove(decisionId))
+  return { kind: 'undone' as const }
+}
 const confirmDeps = (): ConfirmToolDeps => ({ store, decisions, snapshots, now: () => NOW, log: quiet, instructions: noInstructions })
 type Verdict = Extract<ConfirmArgs, { action: 'resolve' }>['verdict']
 const confirm = (decisionId: string, verdict: Verdict, current?: string, workspacePath?: string) => executeConfirm(
@@ -512,7 +531,7 @@ describe('有把握、重要', () => {
     await run()
     expect((await get('mem_old')).content).toBe('项目一直用 pnpm 管依赖')
     expect((await settledEntry('run_1'))!.changes?.some(c => c.memoryId === 'mem_old')).toBe(true)
-    const r = await undo('run_1', NOW + RETENTION_MS + 60_000)
+    const r = await undoRun('run_1', { now: NOW + RETENTION_MS + 60_000 })
     expect(r).toMatchObject({ kind: 'error', code: 'not-found', reason: 'expired' })
     expect((await get('mem_old')).content).toBe('项目一直用 pnpm 管依赖')
   })
@@ -1128,15 +1147,16 @@ describe('并发', () => {
     expect(await openEntry(entry.id)).toEqual(entry)
   })
 
-  it('处理到一半用户撤销了这次运行：后面的一对不再写，运行按出错收', async () => {
+  it('处理到一半这次运行写下的被撤掉、条目没了：后面的一对不再写，运行按出错收', async () => {
     const [a, b] = await npmPair({ prefix: 'first' })
     await report([a, b], { at: NOW - 10 })
     const [c, d] = await npmPair({ prefix: 'second' })
     const second = await report([c, d])
-    let undone: Awaited<ReturnType<typeof undo>> | undefined
+    let undone: Awaited<ReturnType<typeof undoRun>> | undefined
     reply = async (user) => {
       if (user.includes('second_old')) {
-        undone = await undo('run_1')
+        // 撤掉第一对的处理、条目随之移出账本（原来整批撤销的效果）
+        undone = await undoRun('run_1', { isEntryDropped: true })
         return confident({}, ['second_old', 'second_new'])(user)
       }
       return confident({}, ['first_old', 'first_new'])(user)
@@ -1190,7 +1210,7 @@ describe('撤过的结论不再重做', () => {
     reply = confident()
     await run()
     expect((await get('mem_old')).status).toBe('deleted')
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undoRun('run_1')).toMatchObject({ kind: 'undone' })
     expect((await get('mem_old')).status).toBe('active')
     const again = await report([await get('mem_old'), await get('mem_new')])
     await run()
@@ -1788,7 +1808,8 @@ describe('用户操作落在随机时刻', () => {
                   isLanded = (await store.updateIfLive({ id: action === 'lock-old' ? 'mem_old' : 'mem_new' }, cur => ({ ...cur, locked: true }))) !== undefined
                   return
                 case 'undo':
-                  isLanded = (await undo('run_1')).kind === 'undone'
+                  // 撤销这次运行：撤掉已写下的、条目移出账本（原来整批撤销的效果）
+                  isLanded = (await undoRun('run_1', { isEntryDropped: true })).kind === 'undone'
                   return
                 case 're-report':
                   if (isDoneBefore) return

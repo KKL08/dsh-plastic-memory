@@ -1,11 +1,11 @@
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import type { MemoryRecord, MergedInto } from './record-schema.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { expandQueryTerms, matchScore } from './text.ts'
 import {
   byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
   type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
@@ -15,7 +15,7 @@ import { scopeKey, scopeOfMemory, type Scope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
-import { packScopeDirs } from './storage/scope-pack.ts'
+import { packScopeDirs, readScopePack, type ScopePackRead } from './storage/scope-pack.ts'
 import { cleanStaleTmp, isAbandonedTmp } from './storage/stale-tmp.ts'
 
 export type { MemoryLogger, MemoryTable, KeywordMatch, LocateTarget, LocateOptions, SessionTarget } from './storage/table.ts'
@@ -143,8 +143,8 @@ export class MemoryStore {
     return this.stepHandlers.has(kind)
   }
 
-  /** 起一个写入操作（id 现生成）：要把操作 id 写进记录里、又不直接碰存储层的调用方用。 */
-  newOp(init: { initiator?: string } = {}): WriteOp { return newWriteOp(init) }
+  /** 起一个写入操作（id 现生成）：要把操作 id 写进记录里、或带主题意图写，又不直接碰存储层的调用方用。 */
+  newOp(init: { initiator?: string; topic?: TopicIntent } = {}): WriteOp { return newWriteOp(init) }
 
   /** 带着 op 的那次写入落盘了：做掉它提交后的步骤（见 MemoryTable.finishOp）。没有操作日志的表在这里直接做。 */
   async finishOp(op: WriteOp, written?: MemoryRecord): Promise<void> {
@@ -284,6 +284,22 @@ export class MemoryStore {
       const isExclusive = this.isExclusive()
       for (const dir of dirs) await cleanStaleTmp(dir, (name, mtimeMs) => isAbandonedTmp(name, mtimeMs, isExclusive, now))
     })
+  }
+
+  /**
+   * 流式读一份 packScope 拍的包：只留 ids 这几条记忆（按 id 找，不论在包里哪个目录）和它们的历史版本，
+   * 再加这个作用域此刻放主题索引的那个目录在包里的主题索引（见 storage/scope-pack.ts 的 readScopePack）。
+   */
+  async readScopePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<ScopePackRead> {
+    const dir = await this.indexDirOf(scope)
+    const loc = scope.kind === 'global' ? { scope: 'global' as const } : { scope: 'workspace' as const, workspacePath: scope.workspacePath }
+    return readScopePack(path, ids, loc, dir === undefined ? undefined : basename(dir))
+  }
+
+  /** 把一个作用域的主题索引整份换成 files（见 MemoryTable.replaceIndex）；没有主题索引的实现什么都不做。 */
+  async replaceIndex(scope: Scope, files: IndexFiles): Promise<void> {
+    const dir = await this.indexDirOf(scope)
+    if (dir !== undefined) await this.table.replaceIndex?.(dir, files)
   }
 
   /** 一个作用域的记忆目录（主题索引就在它下面）：全局是全局目录；项目还没有目录、或这个实现没有主题索引时为空。 */

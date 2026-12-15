@@ -337,6 +337,8 @@ export interface MemoryTable {
    * 下次再判。不写操作日志，不写回执。
    */
   removeEmptyTopics?(dir: string, maxTopics: number): Promise<string[] | undefined>
+  /** 在写入段里把一个记忆目录的主题索引整份换成 files：多出来的主题页删掉。还原梦境运行的「回到还原前」用。 */
+  replaceIndex?(dir: string, files: IndexFiles): Promise<void>
   /** 撤销一个做过的索引操作：这一步写下的效果还在才撤，不在了返回 stale、什么都不动。 */
   undoIndexPlan?(dir: string, plan: IndexPlan, opts?: { steps?: (op: string) => readonly OpStep[] }): Promise<IndexUndoOutcome>
   /** 这个操作是不是提交了、还有步骤等着补做。 */

@@ -10,8 +10,10 @@ import {
 } from './helpers/session-review-world.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { useShortRandoms } from './helpers/short-randoms.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
-// 补记写下的能不能撤、撤了之后批次条目和报告怎样
+// 补记写下的能不能撤、撤了之后批次条目和报告怎样。撤销只收用户采纳的稿留下的回执：
+// 这里测的是撤销的判定和撤后的条目、报告，补记自动新建的那条先标成采纳稿留下的（markAdopted），才撤得了。
 
 let w: ReviewWorld
 beforeEach(async () => {
@@ -26,6 +28,7 @@ async function created(): Promise<{ entryId: string; op: string; memory: MemoryR
   const entry = (await ledgerEntry(w, r.entryId!))!
   const receipt = entry.changes!.find(c => c.kind === 'create')!
   const [memory] = await activeOf(w)
+  await markAdopted(w.decisions, r.entryId!, [receipt.op])
   return { entryId: r.entryId!, op: receipt.op, memory: memory! }
 }
 
@@ -40,6 +43,9 @@ describe('梦境自动补记新建的 id', () => {
     expect(memory.id).toHaveLength(18)
   })
 })
+
+/** 报告里补记自己的条目（拿掉 markAdopted 标采纳用的那几条）。 */
+const ownItems = <T extends { id: string }>(items: readonly T[] | undefined) => (items ?? []).filter(i => !i.id.startsWith('adopted:'))
 
 describe('新建的撤销', () => {
   it('没动过的新建能撤：这条删掉', async () => {
@@ -59,23 +65,26 @@ describe('新建的撤销', () => {
     it(`之后${field}改过：撤不了`, async () => {
       const { entryId, op, memory } = await created()
       await w.store.update(memory, edit)
-      expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error' })
+      expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error', code: 'stale' })
       expect((await activeOf(w)).map(r => r.id)).toContain(memory.id)
     })
   }
 
-  it('整批撤销被之后改过的一条挡住：结果指出挡在哪一项、原因是改过；单撤同一项同样带上', async () => {
+  it('按 op 撤被之后改过的一条挡住：结果指出挡在哪一项、原因是改过；不带 op 的整批请求回参数不合法、什么都不动', async () => {
     const { entryId, op, memory } = await created()
     await w.store.update(memory, r => ({ ...r, content: '改过的正文。' }))
-    expect(await undo(w, entryId)).toMatchObject({ kind: 'error', code: 'stale', undoBlock: { op, memoryId: memory.id, reason: 'changed' } })
+    const before = await ledgerEntry(w, entryId)
+    expect(await undo(w, entryId)).toMatchObject({ kind: 'error', code: 'invalid-args' })
+    expect(await ledgerEntry(w, entryId)).toEqual(before)
     expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error', code: 'stale', undoBlock: { op, memoryId: memory.id, reason: 'changed' } })
+    expect((await activeOf(w)).find(r => r.id === memory.id)?.content).toBe('改过的正文。')
   })
 
   it('之后改过又改回原样：撤不了', async () => {
     const { entryId, op, memory } = await created()
     await w.store.update(memory, r => ({ ...r, content: '临时', lastChange: { kind: 'edit', at: NOW, op: 'op_x', by: 'gui' } }))
     await w.store.update(memory, r => ({ ...r, content: memory.content, lastChange: { kind: 'edit', at: NOW, op: 'op_y', by: 'gui' } }))
-    expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error' })
+    expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error', code: 'stale' })
     expect((await activeOf(w)).map(r => r.id)).toContain(memory.id)
   })
 
@@ -86,7 +95,7 @@ describe('新建的撤销', () => {
       entryId: 'pd_other', by: 'gui', at: NOW, isSecretChecked: false,
       anchor: { sessionId: 's9', eventRange: [1, 1], sourceMode: 'user-explicit', initiator: 'user', evidence: { user: true, tool: false }, at: NOW },
     }, { store: w.store, snapshots: w.snapshots, decisions: w.decisions, log: quiet })
-    expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error' })
+    expect(await undo(w, entryId, op)).toMatchObject({ kind: 'error', code: 'stale' })
     expect((await activeOf(w)).map(r => r.id)).toContain(memory.id)
   })
 
@@ -126,22 +135,25 @@ describe('批次条目和报告', () => {
     expect((await reportOf(w, entryId))?.items.some(i => i.draftState === 'open')).toBe(true)
   })
 
-  it('整批撤销：写入都撤掉，报告和稿留着并标上已撤销', async () => {
-    const { entryId, memory } = await created()
-    expect(await undo(w, entryId)).toMatchObject({ kind: 'undone' })
+  it('写下的那条撤掉之后：报告和稿都留着，撤销不再标整批已撤销', async () => {
+    const { entryId, op, memory } = await created()
+    expect(await undo(w, entryId, op)).toMatchObject({ kind: 'undone' })
     expect((await activeOf(w)).map(r => r.id)).not.toContain(memory.id)
     const report = await reportOf(w, entryId)
-    expect(report?.undoneAt).toBeDefined()
-    expect(report?.items).toHaveLength(2)
+    expect(report?.undoneAt).toBeUndefined()
+    expect((await ledgerEntry(w, entryId))?.batchUndoneAt).toBeUndefined()
+    expect(ownItems(report?.items)).toHaveLength(2)
   })
 
-  it('整批撤销之后，没处理的稿采纳回 stale、不再写入', async () => {
-    const { entryId } = await created()
-    expect(await undo(w, entryId)).toMatchObject({ kind: 'undone' })
+  it('旧版整批撤销标过的条目（batchUndoneAt）：没处理的稿采纳回 stale、不再写入', async () => {
+    const { entryId, op } = await created()
+    // 旧版整批撤销留下的样子：写入撤掉，条目标上整批撤销。现在撤销不再标，旧数据还带着
+    expect(await undo(w, entryId, op)).toMatchObject({ kind: 'undone' })
+    await w.store.writeSection(() => w.decisions.markBatchUndone(entryId, NOW))
     const open = (await reportOf(w, entryId))!.items.find(i => i.draftState === 'open')!
     expect(await adoptReviewDraft(entryId, open.id, draftDeps(w))).toEqual({ kind: 'stale' })
     expect(await activeOf(w)).toEqual([])
-    expect(isDraftAdoptable(open, (await ledgerEntry(w, entryId))!)).toBe(false)
+    expect(isDraftAdoptable(open, (await ledgerEntry(w, entryId))!, false)).toBe(false)
   })
 
   it('依据节选遮盖疑似密钥、折成一行', async () => {

@@ -10,6 +10,7 @@ import { applyChangeset, settleOpenGroups } from '../src/tools/changeset.ts'
 import { basisOf, scanFingerprint, scopeKeyOf, type ChangeOp } from '../src/governance/changeset.ts'
 import { mergePlan, splitPlan } from '../src/governance/changeset-plans.ts'
 import { premiseDigest } from '../src/links.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
 // 撤销的「动过」口径：之后只改注入档位不算动过（处理本身没改档位时撤销保留当前档位），改了关联、前提、取代或上锁算动过。
 // 走 /memory 命令处理器，真实临时目录和侧表。
@@ -27,11 +28,21 @@ async function baseOf(e: Env, id: string) {
 
 const quiet = { info() {}, warn() {}, error() {} }
 
-/** 记忆梦境的一次运行：按给的操作应用变更集，返回条目上的回执 op（按做的先后）。 */
+/**
+ * 记忆梦境的一次运行：按给的操作应用变更集，返回条目上的回执 op（按做的先后）。
+ * 回执都标成采纳稿留下的（撤销只收采纳稿的回执，见 helpers/adopted-ops.ts），这里测的是「动过」口径；整批撤销已拿掉，按 op 撤。
+ */
 async function dreamsRun(e: Env, ops: ChangeOp[], entryId = 'pd_run'): Promise<string[]> {
   await e.decisions.addDreamsRun(entryId, { summary: '梦境', workspace: 'global' }, NOW)
   await applyChangeset(ops, { entryId, by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
-  return ((await e.decisions.listSettled()).find(d => d.id === entryId)?.changes ?? []).map(c => c.op)
+  const receiptOps = ((await e.decisions.listSettled()).find(d => d.id === entryId)?.changes ?? []).map(c => c.op)
+  await markAdopted(e.decisions, entryId, receiptOps)
+  return receiptOps
+}
+
+/** 按做的逆序一条一条按 op 撤（原来整批撤销一次撤完），每条都要撤成。 */
+async function undoEach(e: Env, ops: readonly string[], entryId = 'pd_run') {
+  for (const op of [...ops].reverse()) ok(await e.run({ cmd: 'undo', decisionId: entryId, op }))
 }
 
 /** 对一条现有记忆的改写操作（依据按它此刻的样子）。 */
@@ -81,10 +92,10 @@ describe('只改档位之后（其余入口）', () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_z', name: '构建', summary: '用 tsc', content: '用 tsc 构建。' }))
     const z = (await e.store.get('mem_z', G))!
-    await dreamsRun(e, [editOp('o1', z, { content: '用 tsup 构建。' }, { content: z.content })])
+    const [op] = await dreamsRun(e, [editOp('o1', z, { content: '用 tsup 构建。' }, { content: z.content })])
     await setField(e, 'mem_z', G, { recall: 'unlisted' })
 
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: op! }))
     expect(await e.store.get('mem_z', G)).toMatchObject({ content: '用 tsc 构建。', recall: 'unlisted' })
   })
 })
@@ -156,7 +167,7 @@ describe('之后改了关系或上了锁：两套引擎都判动过', () => {
     expect((await e.store.get('mem_x', G))!.content).toBe('项目用 pnpm。')
   })
 
-  it.each(laterChanges)('回执引擎：梦境改写之后%s，撤销全部和按项撤销都被拒，内容不变', async (_label, change) => {
+  it.each(laterChanges)('回执引擎：梦境改写之后%s，按项撤销被拒（整批请求回参数不合法），内容不变', async (_label, change) => {
     const e = env({ withDreams: true })
     await seedOther(e)
     await e.store.create(record({ id: 'mem_z', name: '构建', summary: '用 tsc', content: '用 tsc 构建。', premises: [ORIGINAL_PREMISE] }))
@@ -164,71 +175,71 @@ describe('之后改了关系或上了锁：两套引擎都判动过', () => {
     const [op] = await dreamsRun(e, [editOp('o1', z, { content: '用 tsup 构建。' }, { content: z.content })])
     await change(e, 'mem_z')
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('stale')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('invalid-args')
     expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: op! })).code).toBe('stale')
     expect((await e.store.get('mem_z', G))!.content).toBe('用 tsup 构建。')
   })
 
-  it('回执引擎：同一次运行里先改内容、再去掉一条关联、再改内容，撤销全部成功，关联回来，不因撤回后的顺序变了误挡', async () => {
+  it('回执引擎：同一次运行里先改内容、再去掉一条关联、再改内容，逆序逐条撤都成功，关联回来，不因撤回后的顺序变了误挡', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '甲的正文' }))
     await e.store.create(record({ id: 'mem_b', name: '乙', content: '乙的正文' }))
     await e.store.create(record({ id: 'mem_z', name: '构建', summary: '用 tsc', content: '用 tsc 构建。', related: ['mem_a', 'mem_b'] }))
     const z = (await e.store.get('mem_z', G))!
-    await dreamsRun(e, [
+    const ops = await dreamsRun(e, [
       editOp('o1', z, { content: '用 tsup 构建。' }, { content: z.content }),
       { id: 'o2', kind: 'link', memoryId: 'mem_z', scopeKey: scopeKeyOf(z), basis: [basisOf(z)], links: { remove: { related: ['mem_a'] } } },
       editOp('o3', z, { summary: '用 tsup' }, { summary: z.summary }),
     ])
     expect((await e.store.get('mem_z', G))!.related).toEqual(['mem_b'])
 
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    await undoEach(e, ops)
     const back = (await e.store.get('mem_z', G))!
     expect(back).toMatchObject({ content: '用 tsc 构建。', summary: '用 tsc' })
     expect([...back.related!].sort()).toEqual(['mem_a', 'mem_b'])
   })
 
-  it('回执引擎：同一次运行里先挂关联、后改内容，撤销全部成功，挂上的关联去掉、原有的留着', async () => {
+  it('回执引擎：同一次运行里先挂关联、后改内容，逆序逐条撤都成功，挂上的关联去掉、原有的留着', async () => {
     const e = env({ withDreams: true })
     await seedOther(e)
     await e.store.create(record({ id: 'mem_a', name: '甲', content: '甲的正文' }))
     await e.store.create(record({ id: 'mem_z', name: '构建', summary: '用 tsc', content: '用 tsc 构建。', related: ['mem_a'] }))
     const z = (await e.store.get('mem_z', G))!
-    await dreamsRun(e, [
+    const ops = await dreamsRun(e, [
       { id: 'o1', kind: 'link', memoryId: 'mem_z', scopeKey: scopeKeyOf(z), basis: [basisOf(z)], links: { add: { related: ['mem_o'] } } },
       editOp('o2', z, { content: '用 tsup 构建。' }, { content: z.content }),
     ])
 
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    await undoEach(e, ops)
     expect(await e.store.get('mem_z', G)).toMatchObject({ content: '用 tsc 构建。', related: ['mem_a'] })
   })
 
-  it('回执引擎：同一次运行里先挂一条前提（回执只记了 id）、再改内容，撤销全部成功，前提去掉', async () => {
+  it('回执引擎：同一次运行里先挂一条前提（回执只记了 id）、再改内容，逆序逐条撤都成功，前提去掉', async () => {
     const e = env({ withDreams: true })
     await seedOther(e)
     await e.store.create(record({ id: 'mem_z', name: '构建', summary: '用 tsc', content: '用 tsc 构建。' }))
     const z = (await e.store.get('mem_z', G))!
-    await dreamsRun(e, [
+    const ops = await dreamsRun(e, [
       { id: 'o1', kind: 'link', memoryId: 'mem_z', scopeKey: scopeKeyOf(z), basis: [basisOf(z)], links: { add: { premises: ['mem_o'] } } },
       editOp('o2', z, { content: '用 tsup 构建。' }, { content: z.content }),
     ])
     expect((await e.store.get('mem_z', G))!.premises?.map(p => p.id)).toEqual(['mem_o'])
 
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    await undoEach(e, ops)
     const back = (await e.store.get('mem_z', G))!
     expect(back.content).toBe('用 tsc 构建。')
     expect(back.premises).toBeUndefined()
   })
 
-  it('回执引擎：梦境拆出来的一条之后被上锁，撤销全部被拒，拆出来的还在用', async () => {
+  it('回执引擎：梦境拆出来的一条之后被上锁，撤这一组被拒，拆出来的还在用', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_x', name: '构建和发布', content: '用 tsc 构建，用 npm 发布。' }))
     const x = (await e.store.get('mem_x', G))!
     let n = 0
-    await dreamsRun(e, splitPlan({ group: 'g1', original: x, drafts: [{ name: '构建', summary: '用 tsc', content: '用 tsc 构建。', tags: [] }, { name: '发布', summary: '用 npm', content: '用 npm 发布。', tags: [] }], newId: () => `mem_n${++n}` }))
+    const [op] = await dreamsRun(e, splitPlan({ group: 'g1', original: x, drafts: [{ name: '构建', summary: '用 tsc', content: '用 tsc 构建。', tags: [] }, { name: '发布', summary: '用 npm', content: '用 npm 发布。', tags: [] }], newId: () => `mem_n${++n}` }))
     await setField(e, 'mem_n1', G, { locked: true })
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('stale')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: op! })).code).toBe('stale')
     expect(await e.store.get('mem_n1', G)).toMatchObject({ status: 'active', locked: true })
     expect((await e.store.get('mem_x', G))!.status).toBe('deleted')
   })
@@ -260,26 +271,27 @@ describe('收拾中断的半个组不受「动过」口径影响', () => {
 })
 
 describe('处理本身改了档位的', () => {
-  /** 梦境把 mem_z 的档位改成 never。 */
-  async function setRecallRun(e: Env) {
+  /** 梦境把 mem_z 的档位改成 never，返回回执 op。 */
+  async function setRecallRun(e: Env): Promise<string> {
     await e.store.create(record({ id: 'mem_z', name: '构建', summary: '用 tsc', content: '用 tsc 构建。', recall: 'always' }))
     const z = (await e.store.get('mem_z', G))!
-    await dreamsRun(e, [{ id: 'o1', kind: 'set-recall', memoryId: 'mem_z', scopeKey: scopeKeyOf(z), basis: [basisOf(z)], patch: { recall: 'never' }, expect: { recall: 'always' } }])
+    const [op] = await dreamsRun(e, [{ id: 'o1', kind: 'set-recall', memoryId: 'mem_z', scopeKey: scopeKeyOf(z), basis: [basisOf(z)], patch: { recall: 'never' }, expect: { recall: 'always' } }])
     expect((await e.store.get('mem_z', G))!.recall).toBe('never')
+    return op!
   }
 
   it('梦境改档位那一项撤销后，档位回到原值', async () => {
     const e = env({ withDreams: true })
-    await setRecallRun(e)
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    const op = await setRecallRun(e)
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op }))
     expect((await e.store.get('mem_z', G))!.recall).toBe('always')
   })
 
   it('梦境改档位之后档位又被改过：算动过，撤销被拒，档位不变', async () => {
     const e = env({ withDreams: true })
-    await setRecallRun(e)
+    const op = await setRecallRun(e)
     await setField(e, 'mem_z', G, { recall: 'unlisted' })
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('stale')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op })).code).toBe('stale')
     expect((await e.store.get('mem_z', G))!.recall).toBe('unlisted')
   })
 })
@@ -319,7 +331,7 @@ describe('回执引擎：只撤一项、写入段里复核', () => {
     await e.store.create(record({ id: 'mem_o', name: '另一条', content: '另一条的正文' }))
     await e.store.create(record({ id: 'mem_z', name: '构建', summary: '用 tsc', content: '用 tsc 构建。' }))
     const z = (await e.store.get('mem_z', G))!
-    await dreamsRun(e, [editOp('o1', z, { content: '用 tsup 构建。' }, { content: z.content })])
+    const [op] = await dreamsRun(e, [editOp('o1', z, { content: '用 tsup 构建。' }, { content: z.content })])
     // 预检先读现状、再读改前快照：在第一次读快照时插进别处的一次写入，预检看到的还是挂关联之前的样子
     const get = e.snapshots.get.bind(e.snapshots)
     let isArmed = true
@@ -331,7 +343,7 @@ describe('回执引擎：只撤一项、写入段里复核', () => {
       return get(id)
     }
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('stale')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: op! })).code).toBe('stale')
     expect(await e.store.get('mem_z', G)).toMatchObject({ content: '用 tsup 构建。', related: ['mem_o'] })
   })
 })

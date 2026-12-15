@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { KvTable } from '../kv-table.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { RootLock } from '../root-lock.ts'
 import { isWorkspaceGone } from '../storage/project-folder.ts'
 import { byPosition, type LocatedRecord } from '../storage/table.ts'
@@ -59,6 +60,8 @@ export interface ViewSourceDeps {
   generatingSuggestions?: () => ReadonlySet<string>
   /** 保留期（毫秒），收集时现取：最近删除和模型改动按它截止（接线层按配置项 retention.days 给）；缺省 RETENTION_MS。 */
   retentionMs?: () => number
+  /** 记忆梦境的运行前快照：哪些运行所在的那一串已还原（它们的稿不进待处理）。缺省按都没还原。 */
+  dreamSnapshots?: Pick<DreamSnapshots, 'runChains'>
 }
 
 /**
@@ -158,6 +161,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
       log.warn('[plastic-memory] 建议忽略表清理失败，下次生成视图再试', err)
     }
   }
+  const restoredRuns = new Set([...(await deps.dreamSnapshots?.runChains() ?? [])].flatMap(([runId, c]) => (c.restoredAt !== undefined ? [runId] : [])))
   const views = buildGlobalViews({
     now, memoryRoot: deps.memoryRoot, registry: deps.registry, data, readScopes, healthScopes, open, settled,
     listingNotes: notes,
@@ -169,6 +173,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     ...(deps.generatingSuggestions !== undefined ? { generatingSuggestions: deps.generatingSuggestions() } : {}),
     ...(deps.retentionMs !== undefined ? { retentionMs: deps.retentionMs() } : {}),
     ...(ledger.isComplete ? {} : { isLedgerIncomplete: true }),
+    ...(restoredRuns.size > 0 ? { restoredRuns } : {}),
   })
   // 空账本进评分会把没处理的冲突当成已解决：这一轮的健康视图不写盘（见 ViewWriter.writeGlobal）
   return isLedgerThrown ? { ...views, isHealthWithheld: true } : views
@@ -177,6 +182,8 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
 export interface CheckupSourceDeps {
   dreams?: Pick<DreamsStore, 'read'>
   dreamsConfig?: () => DreamsConfig
+  /** 运行前快照的开关（用时读配置 brewingDreams.restoreSnapshots）；缺省视为开着。 */
+  isRestoreSnapshotsOn?: () => boolean
   store: Pick<MemoryStore, 'listWorkspaceDirs'>
   checkups: Pick<CheckupRecordStore, 'list' | 'isInProgress'>
   autoCheckups: Pick<AutoCheckupSettingStore, 'read'>
@@ -213,7 +220,7 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
     last.set(scope, lastCheckupAt(record, record?.completed === undefined ? await deps.cache.get(scopeCacheKey(scope)) : undefined))
     if (await deps.checkups.isInProgress(scope)) inProgress.add(scope)
   }
-  const dreams = dreamsState === undefined ? {} : { dreamsState, dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS }
+  const dreams = dreamsState === undefined ? {} : { dreamsState, dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS, restoreSnapshots: deps.isRestoreSnapshotsOn?.() ?? true }
   return buildCheckupView({
     ...dreams,
     now, governanceEnabled: deps.isGovernanceEnabled?.() ?? true, settings, scopes,
