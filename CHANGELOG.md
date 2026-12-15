@@ -170,6 +170,13 @@ Upgrading from 0.2.1-beta.2:
 - With `governance.relatedRecheck` on, replacing a memory also reminds you
   to recheck the decisions linked to it, as a state change or a correction
   already did.
+- New memory ids start with random characters instead of the creation time,
+  so memories created around the same time no longer share a long common
+  prefix and are harder to mix up when copied. Existing ids keep working.
+- When an id passed to `memory_save` or `memory_forget` matches no memory,
+  the reply names the closest existing memory if there is one clear match,
+  so a mistyped id can be corrected in one retry. If some memories could not
+  be read, the reply says so instead of guessing.
 
 #### Tools
 - The tool descriptions are shorter, so every request carries less text:
@@ -211,6 +218,16 @@ Upgrading from 0.2.1-beta.2:
 - Topic lines loaded at the start of a conversation and in `MEMORY.md`
   counted stale memories with the clipped wording 久未确认. They now say
   很久未确认.
+- `memory_save` with `supersedes` stored the save even when a listed id
+  matched no memory, so the memory it meant to replace stayed in effect next
+  to the new one. The whole save is now refused and the reply lists each
+  missing id, with the closest existing memory when there is one clear match.
+- `memory_save` with `supersedes` recorded every id it was given, including
+  memories that were deleted, already replaced by another memory, in another
+  scope, or changed during the save. It now records only the memories it
+  replaced, and the reply states the outcome for each id. The checkup
+  suggestion for a `supersedes` that points at a missing memory now says to
+  leave out memories that were restored.
 
 ## [0.2.1-beta.2] - 2026-12-12
 
