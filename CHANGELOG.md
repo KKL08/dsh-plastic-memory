@@ -33,6 +33,10 @@ Upgrading from 0.2.1-beta.2:
   confirmation period, it keeps the description you saved. To get the new
   description, click Restore default on that type under What to remember,
   then set the confirmation period again if you had changed it.
+- Changes Brewing Dreams made on its own can no longer be undone one by
+  one; a run is now restored as a whole. Runs from before this release have
+  no pre-run snapshot, so they can't be restored. Drafts you adopted can
+  still be undone.
 
 ### Added
 
@@ -45,8 +49,8 @@ Upgrading from 0.2.1-beta.2:
 - An overview under the title shows the health score, how many items wait
   in each To do tier, and how the scope is kept up (Brewing Dreams,
   automatic checkups every N days, or manual checkups) with when it was last
-  checked. Under All memories it shows the range of scores and the default
-  checkup frequency.
+  checked. Under Memories overview it shows the range of scores and the
+  default checkup frequency.
 - When a scope has items from both checkups and Brewing Dreams, To do has an
   All / Checkup / Brewing Dreams switch with counts, and under All each card
   names its source. The Checkup and Brewing Dreams tabs list their own items
@@ -60,6 +64,25 @@ Upgrading from 0.2.1-beta.2:
   card stays hidden until its error changes, and its memories still stay out
   of chats; a conflict stays hidden, with both memories kept, while neither
   changes.
+
+#### Brewing Dreams
+- Before a run first changes anything, Brewing Dreams keeps a snapshot of
+  the scope's memories, past versions and topic index under
+  `.state/dream-snapshots/`. Snapshots follow `retention.days`, at most five
+  per scope; `brewingDreams.restoreSnapshots: false` turns them off.
+  Permanently deleting a memory also removes it from the snapshots.
+- A run that still has its snapshot ends with Restore to before this run
+  (Beta). By default, the memories the run changed go back, the ones it
+  created move to Recently deleted, and memories saved since then are kept.
+  On a project, Full restore puts every memory back to how it was before the
+  run. Later runs in the same scope are restored along with it.
+- A restore can be taken back with Undo this restore. Memories and topics
+  you changed after the restore stay as they are. A restore or undo that
+  stops partway can be continued or rolled back from the run record, and
+  Brewing Dreams, checkups and topic organizing wait until it is finished.
+- The restore dialog has an optional box for what was wrong with the
+  tidy-up. The next Brewing Dreams run follows it. Contradictions the
+  restored run resolved come back to To do.
 
 #### Saving, history and search
 - `memory_save` has a fifth change kind, `replace`, for when the new
@@ -144,6 +167,7 @@ Upgrading from 0.2.1-beta.2:
   provides one) and whether Brewing Dreams added it later; the current
   version shows its sources without opening. Periods with no separate
   version kept appear between the versions.
+- The first row of the scope list, All memories, is now Memories overview.
 
 #### Brewing Dreams
 - Drafts moved from Drafts for you on the Brewing Dreams tab to To do, under
@@ -155,6 +179,8 @@ Upgrading from 0.2.1-beta.2:
   the runs; and Brewing Dreams settings with separate Brewing Dreams and
   Session review menus and Choose which chats to read. A scope with Brewing
   Dreams off shows one card with Turn on.
+- The per-change Undo in the run record and Undo this run are gone; use
+  Restore to before this run instead.
 
 #### Settings
 - Limit (tokens), Search strategy, Source checking, Before changing
@@ -247,6 +273,9 @@ Upgrading from 0.2.1-beta.2:
   replaced, and the reply states the outcome for each id. The checkup
   suggestion for a `supersedes` that points at a missing memory now says to
   leave out memories that were restored.
+- A Brewing Dreams run that merged memories counted one changed memory for
+  the whole merge in the run summary and the overview card. It now counts
+  every memory in the merge.
 
 ## [0.2.1-beta.2] - 2026-12-12
 
