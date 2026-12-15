@@ -58,6 +58,20 @@ describe('turnOpenerOf：当轮起点那条消息', () => {
     expect(turnOpenerOf(l, 0)?.seq).toBe(5)
   })
 
+  it('宿主后来新增的提醒和引用类注入排在用户消息前面，同样跳过', () => {
+    for (const kind of ['todo-reminder', 'latest-reminder', 'plugin-reference', 'cua-activity', 'cua-held-inputs', 'cua-inputs-released', 'timeline-priority']) {
+      const l = log([at(0, 'turn/start'), userMsg(1, '宿主注入', { kind }), userMsg(2, '以后测试别 mock 数据库')])
+      expect(turnOpenerOf(l, 0)?.seq, kind).toBe(2)
+      expect(messageText(l.events[1]!), kind).toBeNull()
+    }
+  })
+
+  it('聊天软件转进来的消息开的一轮：起点是那条，不算用户本人发起', () => {
+    const l = log([at(0, 'turn/start'), userMsg(1, '群里有人说：记一下', { kind: 'im', form: 'relay' })])
+    expect(turnOpenerOf(l, 0)?.seq).toBe(1)
+    expect(initiatorOf(l, l.events[1])).toBe('non-user')
+  })
+
   it('定时任务开的一轮：起点是定时任务那条，之后同一轮里用户插话也不改变起点', () => {
     const l = log([at(0, 'turn/start'), userMsg(1, '每日巡检', { kind: 'schedule' }), at(2, 'step/end'), userMsg(3, '用户插话')])
     expect(turnOpenerOf(l, 0)?.seq).toBe(1)
