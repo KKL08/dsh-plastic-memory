@@ -2,13 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { chmod, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { commitChange } from '../src/commit-change.ts'
-import { recoveredVersion } from '../src/tools/dreams-drill.ts'
 import { readTimeline } from '../src/gui/timeline.ts'
 import type { Timeline } from '../src/gui/contract.ts'
-import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
+import type { MemoryRecord } from '../src/record-schema.ts'
 import { RETENTION_MS } from '../src/retention.ts'
 import { scopeAt, type Scope } from '../src/scope.ts'
-import { layerOf, newVersionId } from '../src/storage/history.ts'
+import { layerOf } from '../src/storage/history.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import { GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { env, ok, root, SESSION_WS } from './helpers/gui-command-env.ts'
@@ -25,9 +24,6 @@ type Ready = Extract<Timeline, { status: 'ready' }>
 
 const ws = (partial: Partial<MemoryRecord> = {}) => record({ scope: 'workspace', workspacePath: WS, ...partial })
 const g = (partial: Partial<MemoryRecord> = {}) => record({ scope: 'global', workspacePath: undefined, ...partial })
-
-const anchorAt = (sessionId: string, at: number, patch: Partial<SourceAnchor> = {}): SourceAnchor =>
-  ({ sessionId, eventRange: [0, 1], sourceMode: 'user-explicit', at, change: 'create', by: 'main', ...patch })
 
 /** 过一分钟做一次状态变化，留一版历史。 */
 async function changeState(e: Env, m: Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>, content: string, reason: string) {
@@ -69,23 +65,23 @@ describe('timeline', () => {
     ])
   })
 
-  it('状态变化切段：每段的起止是那一版实际成为当前版和被换掉的时刻，变化原因记在被换掉的那一版上', async () => {
+  it('状态变化切段：每段的起止是那一版实际成为当前版和被换掉的时刻；变过的时刻同一次只算一次', async () => {
     const e = env()
     const m = ws({ id: 'mem_deploy', name: '部署方式', content: '第一版', createdAt: e.clock.now, stateSince: e.clock.now })
     await e.store.create(m)
     await changeState(e, m, '第二版', '换成乙')
     await changeState(e, m, '第三版', '换成丙')
     const lane = laneOf(await timelineOf(e, scopeAt(WS)), m.id)
-    expect(lane.segments.map(s => [s.startedAt, s.endedAt ?? null, s.reason ?? null])).toEqual([
-      [m.createdAt, m.createdAt + MINUTE, '换成乙'],
-      [m.createdAt + MINUTE, m.createdAt + 2 * MINUTE, '换成丙'],
+    expect(lane.segments.map(s => [s.startedAt, s.endedAt ?? null, s.kind ?? null])).toEqual([
+      [m.createdAt, m.createdAt + MINUTE, null],
+      [m.createdAt + MINUTE, m.createdAt + 2 * MINUTE, null],
       [m.createdAt + 2 * MINUTE, null, null],
     ])
     expect(lane.gaps).toEqual([])
     expect(lane.changedAt).toEqual([m.createdAt + MINUTE, m.createdAt + 2 * MINUTE])
   })
 
-  it('中间版本疏化掉之后：剩下每一段的起点仍是它实际成为当前版的时刻，清掉的那段留成疏化空当', async () => {
+  it('中间版本清掉之后：剩下每一段的起点仍是它实际成为当前版的时刻，清掉的那段留成空档', async () => {
     const e = env()
     const m = ws({ id: 'mem_deploy', content: '一', createdAt: e.clock.now, stateSince: e.clock.now })
     await e.store.create(m)
@@ -99,7 +95,23 @@ describe('timeline', () => {
     expect(lane.segments.map(s => [s.startedAt, s.endedAt ?? null])).toEqual([
       [t0, t0 + MINUTE], [t0 + 2 * MINUTE, t0 + 3 * MINUTE], [t0 + 3 * MINUTE, null],
     ])
-    expect(lane.gaps).toEqual([{ startedAt: t0 + MINUTE, endedAt: t0 + 2 * MINUTE, cause: 'thinned' }])
+    expect(lane.gaps).toEqual([{ startedAt: t0 + MINUTE, endedAt: t0 + 2 * MINUTE }])
+  })
+
+  it('替换留下的那一段带 replaced；只追加过的状态变化不留版本，但算变过（只看变过的能看到它）', async () => {
+    const e = env()
+    const m = ws({ id: 'mem_r', content: '一。', createdAt: e.clock.now, stateSince: e.clock.now })
+    await e.store.create(m)
+    e.clock.now += MINUTE
+    const replaced = await commitChange({ target: (await e.store.get(m.id, scopeAt(WS)))!, scope: scopeAt(WS), kind: 'replace', fields: { content: '二。' }, by: 'main', reason: '说不清', at: e.clock.now }, e)
+    expect(replaced.kind).toBe('written')
+    expect(laneOf(await timelineOf(e, scopeAt(WS)), m.id).segments.map(s => s.kind ?? null)).toEqual(['replaced', null])
+    const appended = ws({ id: 'mem_a', content: '在 A 公司做后端。', createdAt: e.clock.now, stateSince: e.clock.now })
+    await e.store.create(appended)
+    await changeState(e, appended, '在 A 公司做后端。已经离职。', '离职了')
+    const lane = laneOf(await timelineOf(e, scopeAt(WS)), appended.id)
+    expect(lane.segments).toHaveLength(1)
+    expect(lane.changedAt).toEqual([e.clock.now])
   })
 
   it('合并过别的记忆：被合并方软删期间和物理删除之后读出的泳道一样，并进来的版本不画成这条的段', async () => {
@@ -113,7 +125,7 @@ describe('timeline', () => {
     const mergedInto = { id: keeper.id, scopeKey: WS, as: 'merge' as const }
     expect(await e.store.softDeleteUnlessSecret((await e.store.get(gone.id, scopeAt(WS)))!, { at: scopeAt(WS), now: e.clock.now, mergedInto, isSecret: () => false })).toBe('deleted')
     const during = laneOf(await timelineOf(e, scopeAt(WS)), keeper.id)
-    expect(during.segments.map(s => s.reason ?? null)).toEqual(['甲换了', null])
+    expect(during.segments.map(s => s.versionId === undefined)).toEqual([false, true])
     expect(during.changedAt).toHaveLength(1)
     e.clock.now += RETENTION_MS + MINUTE
     await e.store.maintain(scopeAt(WS))
@@ -137,48 +149,6 @@ describe('timeline', () => {
     } finally {
       await chmod(historyDir, 0o755)
     }
-  })
-
-  it('原话出处锚不上时间线：泳道上的点、时间范围、会话标题都只按写入处锚算，当前版和历史版本都一样', async () => {
-    const e = env({ sessionTitles: { 'sess-write': '写入那次', 'sess-quote': '原话那次' } })
-    const t0 = e.clock.now
-    const trail = [anchorAt('sess-write', t0), anchorAt('sess-quote', t0 - 30 * MINUTE, { kind: 'quote', eventRange: [40, 47] })]
-    await e.store.create(ws({ id: 'mem_q', updatedAt: t0, source: { sessionId: 'sess-write', eventRange: [0, 1], sourceMode: 'user-explicit' }, sourceTrail: trail }))
-    await changeState(e, { id: 'mem_q', scope: 'workspace', workspacePath: WS }, '换了', '换了部署方式')
-    const t = await timelineOf(e, scopeAt(WS))
-    expect(t.sessionTitles).toEqual({ 'sess-write': '写入那次' })
-    expect(laneOf(t, 'mem_q').anchors).toEqual([{ at: t0, session: 'sess-write', change: 'create', isDreams: false }])
-  })
-
-  it('从原话出处锚补回的版本：详情里那一版的出处会话带标题，泳道上的点仍只有写入处', async () => {
-    const e = env({ sessionTitles: { 'sess-write': '写入那次', 'sess-quote': '原话那次' } })
-    const t0 = e.clock.now
-    await e.store.create(ws({ id: 'mem_r', updatedAt: t0, source: { sessionId: 'sess-write', eventRange: [0, 1], sourceMode: 'user-explicit' }, sourceTrail: [anchorAt('sess-write', t0)] }))
-    const found = (await e.store.locate('mem_r', scopeAt(WS)))!
-    const versionId = newVersionId(t0 - 30 * MINUTE, [])
-    const quote = anchorAt('sess-quote', t0 - 30 * MINUTE, { kind: 'quote', eventRange: [40, 41], change: 'state-change', by: 'dreams' })
-    await e.store.history.write(layerOf(found), recoveredVersion(found.record, {
-      draft: { kind: 'recovered', content: '以前用 npm', summary: '以前用 npm', factTime: '2024-03' }, anchor: quote, versionId, op: 'op_r', at: t0,
-    }))
-    const t = await timelineOf(e, scopeAt(WS))
-    expect(laneOf(t, 'mem_r').recovered).toEqual([expect.objectContaining({ versionId, source: { session: 'sess-quote', at: t0 - 30 * MINUTE } })])
-    expect(t.sessionTitles).toEqual({ 'sess-write': '写入那次', 'sess-quote': '原话那次' })
-    expect(laneOf(t, 'mem_r').anchors).toEqual([{ at: t0, session: 'sess-write', change: 'create', isDreams: false }])
-  })
-
-  it('出处锚：宿主给得出标题的会话带标题，给不出的不带（界面只写日期）；记忆梦境补的锚标出来', async () => {
-    const e = env({ sessionTitles: { 'sess-titled': '讨论部署' } })
-    const t0 = e.clock.now
-    await e.store.create(ws({
-      id: 'mem_a', updatedAt: t0, source: { sessionId: 'sess-titled', eventRange: [0, 1], sourceMode: 'user-explicit' },
-      sourceTrail: [anchorAt('sess-titled', t0), anchorAt('sess-bare', t0 - MINUTE, { by: 'dreams', change: 'corroborate', eventRange: [4, 5] })],
-    }))
-    const t = await timelineOf(e, scopeAt(WS))
-    expect(t.sessionTitles).toEqual({ 'sess-titled': '讨论部署' })
-    expect(laneOf(t, 'mem_a').anchors).toEqual([
-      { at: t0 - MINUTE, session: 'sess-bare', change: 'corroborate', isDreams: true },
-      { at: t0, session: 'sess-titled', change: 'create', isDreams: false },
-    ])
   })
 
   it('主题索引读不出：回 unreadable，不画成没有主题', async () => {
@@ -225,7 +195,7 @@ describe('timeline', () => {
         await changeState(e, m, '二', '换了')
       }
       reads = 0
-      const t = await readTimeline(counted, scopeAt(WS), undefined)
+      const t = await readTimeline(counted, scopeAt(WS))
       expect(t.status === 'ready' && t.topics.flatMap(topic => topic.lanes)).toHaveLength(to)
       return reads
     }

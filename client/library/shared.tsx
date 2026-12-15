@@ -94,18 +94,34 @@ export function useFlashTarget(nav: NavStore, ids: readonly string[]): { flashId
 /** 高亮动画时长：播完收起高亮类，下次导航到同一条才能重播。 */
 export const FLASH_MS = 1800
 
+/** 往上找第一个能纵向滚动的祖先：记忆页的主区。都不能滚时是整个窗口在滚，返回 undefined。 */
+export function scrollParentOf(el: HTMLElement): HTMLElement | undefined {
+  for (let node = el.parentElement; node !== null; node = node.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node
+  }
+  return undefined
+}
+
+/** 把一行滚进视野：整行放得下就滚到中间；比滚动区的可见高度还高就顶端对齐，从这一行的开头看起。 */
+export function revealRow(el: HTMLElement): void {
+  const room = scrollParentOf(el)?.clientHeight ?? window.innerHeight
+  el.scrollIntoView?.({ block: el.getBoundingClientRect().height > room ? 'start' : 'center' })
+}
+
 /**
- * 高亮行：开始高亮时滚入视野，FLASH_MS 后回调收起。列表行是 li，待处理的卡是 div。
+ * 高亮行：开始高亮时滚入视野（见 revealRow），FLASH_MS 后回调收起。列表行是 li，待处理的卡是 div。
+ * revealKey：行里的内容随后才到（历史版本展开后读到的内容）时传它，变成新的值且还在高亮中就再滚一次，让长高后的整行露出来。
  * takesFocus：高亮时这一行接住焦点（体检页结果行的链接跳过来的）；系统减弱动态效果时不闪，改成焦点描边。
  * 描边跟着焦点走、不跟闪烁计时：这一行拿着焦点就在，焦点离开才去掉（闪完就消失的描边等于没给）。
  */
-export function FlashRow({ flashing, onFlashEnd, className, children, as: Tag = 'li', takesFocus = false }: {
+export function FlashRow({ flashing, onFlashEnd, className, children, as: Tag = 'li', takesFocus = false, revealKey }: {
   flashing: boolean
   onFlashEnd: () => void
   className: string
   children: ReactNode
   as?: 'li' | 'div'
   takesFocus?: boolean
+  revealKey?: string | undefined
 }) {
   const ref = useRef<HTMLLIElement & HTMLDivElement>(null)
   const end = useRef(onFlashEnd)
@@ -113,7 +129,7 @@ export function FlashRow({ flashing, onFlashEnd, className, children, as: Tag = 
   const [isRinged, setRinged] = useState(false)
   useEffect(() => {
     if (!flashing) return
-    ref.current?.scrollIntoView?.({ block: 'center' })
+    revealRow(ref.current!)
     if (takesFocus) {
       ref.current?.focus({ preventScroll: true })
       if (prefersReducedMotion()) setRinged(true)
@@ -121,6 +137,8 @@ export function FlashRow({ flashing, onFlashEnd, className, children, as: Tag = 
     const timer = setTimeout(() => { end.current() }, FLASH_MS)
     return () => { clearTimeout(timer) }
   }, [flashing])
+  // 内容到了（revealKey 有值且变了）才补滚；收起时 revealKey 回到 undefined，不跟着跳
+  useEffect(() => { if (flashing && revealKey !== undefined) revealRow(ref.current!) }, [revealKey])
   const highlight = isRinged ? 'pm-flash-ring' : flashing ? 'pm-flash' : undefined
   return (
     <Tag

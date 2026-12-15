@@ -164,7 +164,7 @@ describe('打开详情', () => {
 })
 
 describe('历史版本区', () => {
-  it('每版一行，新的在前：时段、变化原因、事实时间、出处会话（露前 8 位，悬停看全）；并进来的标「并入自」', async () => {
+  it('每版一行，新的在前：时段、状态、变化原因、事实时间、出处会话（露前 8 位，悬停看全）；并进来的只标「并入自」', async () => {
     const versions = [
       version({ versionId: 'v3', reason: '并进来的那条换了', mergedFrom: { id: 'a9', name: '旧部署记录' } }),
       version({ versionId: 'v2', factTime: '2026-03', sourceSessionId: 'sess-1234567890' }),
@@ -175,8 +175,8 @@ describe('历史版本区', () => {
     const rows = within(history()).getAllByRole('listitem')
     expect(rows.map(r => r.textContent)).toEqual([
       '9 月 27 日 – 10 月 10 日并进来的那条换了并入自「旧部署记录」',
-      '9 月 27 日 – 10 月 10 日从 main 分支改成 release 分支事实时间 2026-03出处会话 sess-123…',
-      '9 月 27 日 – 10 月 10 日没有记下变化原因',
+      '9 月 27 日 – 10 月 10 日旧版从 main 分支改成 release 分支事实时间 2026-03出处会话 sess-123…',
+      '9 月 27 日 – 10 月 10 日旧版没有记下变化原因',
     ])
     expect(within(rows[1]!).getByText('出处会话 sess-123…')).toHaveAttribute('title', 'sess-1234567890')
     expect(within(history()).queryByText('还没有历史版本。')).toBeNull()
@@ -232,6 +232,111 @@ describe('历史版本区', () => {
     setup(okDetail(detail({ history: { versions: [], isComplete: true } })))
     await openDetail()
     expect(history()).toHaveTextContent('还没有历史版本。')
+  })
+
+  it('最上面一行是当前版本：「起」加「现行」标签和当前版本的小样，不能展开；出处列在这一行', async () => {
+    const anchors = [
+      { at: NOW - 10 * DAY, session: 'sess-now', change: 'state-change', isDreams: false },
+      { at: NOW - 9 * DAY, session: 'sess-dream', change: 'corroborate', isDreams: true },
+      { at: NOW - 30 * DAY, session: 'sess-old', change: 'create', isDreams: false, versionId: '20261010T000000000Z' },
+    ]
+    setup(okDetail(detail({ history: { versions: [version()], isComplete: true, currentStartedAt: NOW - 10 * DAY, gaps: [], anchors, sessionTitles: { 'sess-now': '讨论发版' } } })))
+    await openDetail()
+    const [current] = within(history()).getAllByRole('listitem')
+    expect(within(current!).getByText('10 月 7 日 起')).toBeInTheDocument()
+    expect(within(current!).getByText('现行').closest('.pm-chip')!.querySelector('.pm-tl-swatch')).toHaveClass('pm-tl-look--current')
+    expect(within(current!).queryByRole('button')).toBeNull()
+    // 当前版的出处：会话标题、改动性质、日期；记忆梦境补的标出来；别的版本的出处不列在这里
+    expect(within(within(current!).getByRole('list', { name: '出处' })).getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      '状态变化 · 10 月 7 日 · 会话「讨论发版」',
+      '补证 · 10 月 8 日 · 会话 sess-dre… · 记忆梦境补记',
+    ])
+  })
+
+  it('宿主给不出会话标题时：当前版本行的出处写截短的会话 id（同历史行），悬停看全；给得出标题的照写标题', async () => {
+    const anchors = [
+      { at: NOW - 10 * DAY, session: 'sess-untitled-0001', change: 'state-change', isDreams: false },
+      { at: NOW - 9 * DAY, session: 'sess-now', change: 'corroborate', isDreams: false },
+    ]
+    setup(okDetail(detail({ history: { versions: [], isComplete: true, currentStartedAt: NOW - 10 * DAY, gaps: [], anchors, sessionTitles: { 'sess-now': '讨论发版' } } })))
+    await openDetail()
+    const [current] = within(history()).getAllByRole('listitem')
+    const sources = within(within(current!).getByRole('list', { name: '出处' })).getAllByRole('listitem')
+    expect(sources.map(li => li.textContent)).toEqual(['状态变化 · 10 月 7 日 · 会话 sess-unt…', '补证 · 10 月 8 日 · 会话「讨论发版」'])
+    expect(sources[0]).toHaveAttribute('title', 'sess-untitled-0001')
+  })
+
+  it('当前版本那一行：已被取代、已删除、已过有效期的不写「现行」，沿用卡片上的状态说法', async () => {
+    const cases: Array<[Partial<MemoryDetail>, string]> = [
+      [{ status: 'superseded' }, '已被取代'],
+      [{ status: 'deleted' }, '已删除'],
+      [{ memory: { ...deploy, validTo: NOW - DAY } }, '不再带入对话'],
+    ]
+    for (const [patch, text] of cases) {
+      const { unmount } = setup(okDetail(detail({ history: { versions: [], isComplete: true, currentStartedAt: NOW - 10 * DAY }, ...patch })))
+      await openDetail()
+      const [current] = within(history()).getAllByRole('listitem')
+      expect(within(current!).queryByText('现行')).toBeNull()
+      expect(within(current!).getByText(text)).toHaveClass('pm-chip')
+      unmount()
+    }
+  })
+
+  it('各标各的：替换留下的标「未核实」、不展开也有一句说明；补回的标「补回」并写事实时间；并入的只带「并入自」；不认识的种类标「旧版」', async () => {
+    const versions = [
+      version({ versionId: 'r', reason: '说不清对不对', kind: 'replaced' }),
+      version({ versionId: 'b', reason: '想起来以前用 npm', kind: 'recovered', factTime: '2024-03' }),
+      version({ versionId: 'm', reason: '', kind: 'merged', mergedFrom: { id: 'a9', name: '旧部署记录' } }),
+      version({ versionId: 'x', reason: '以后的版本加的', kind: 'from-the-future' }),
+    ]
+    setup(okDetail(detail({ history: { versions, isComplete: true } })))
+    await openDetail()
+    const [replaced, recovered, merged, odd] = within(history()).getAllByRole('listitem')
+    expect(within(replaced!).getByText('未核实').closest('.pm-chip')!.querySelector('.pm-tl-swatch')).toHaveClass('pm-tl-look--replaced')
+    expect(within(replaced!).getByText('这一版是被替换掉的，当时是否成立没有核实。')).toBeVisible()
+    expect(within(replaced!).getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+    expect(within(recovered!).getByText('补回')).toHaveClass('pm-chip')
+    expect(within(recovered!).getByText('事实时间 2024-03')).toHaveClass('pm-history-span')
+    expect(recovered!).not.toHaveTextContent('9 月 27 日')
+    expect(merged!.querySelectorAll('.pm-chip')).toHaveLength(1)
+    expect(merged!).toHaveTextContent('并入自「旧部署记录」')
+    expect(within(odd!).getByText('旧版').closest('.pm-chip')!.querySelector('.pm-tl-swatch')).toHaveClass('pm-tl-look--old')
+    expect(history()).not.toHaveTextContent(/未确认/)
+  })
+
+  it('空档是列表里的一行，排在它前后两版之间，不能点', async () => {
+    const versions = [
+      version({ versionId: 'v2', startedAt: NOW - 10 * DAY, endedAt: NOW - 5 * DAY, reason: '第二次' }),
+      version({ versionId: 'v1', startedAt: NOW - 40 * DAY, endedAt: NOW - 30 * DAY, reason: '第一次' }),
+    ]
+    setup(okDetail(detail({ history: { versions, isComplete: true, gaps: [{ startedAt: NOW - 30 * DAY, endedAt: NOW - 10 * DAY }] } })))
+    await openDetail()
+    const rows = within(history()).getAllByRole('listitem')
+    expect(rows.map(r => r.textContent!.slice(0, 40))).toEqual([
+      expect.stringContaining('第二次'),
+      '9 月 17 日 – 10 月 7 日：这段时间没有单独留存的版本',
+      expect.stringContaining('第一次'),
+    ])
+    expect(within(rows[1]!).queryByRole('button')).toBeNull()
+  })
+
+  it('起止在同一天的版本：日期后带时刻', async () => {
+    const start = new Date(2026, 9, 10, 9, 5).getTime()
+    setup(okDetail(detail({ history: { versions: [version({ startedAt: start, endedAt: start + 6 * 60 * 60 * 1000 + 25 * 60 * 1000 })], isComplete: true } })))
+    await openDetail()
+    expect(within(history()).getByText('10 月 10 日 09:05 – 10 月 10 日 15:30')).toBeInTheDocument()
+  })
+
+  it('点开一版：出处列在内容下面，只列这一版的；改动性质含「替换」', async () => {
+    const read: VersionDetail = { status: 'found', versionId: 'v1', name: '部署方式', summary: '', content: '旧的写法', tags: [] }
+    const anchors = [
+      { at: NOW - 20 * DAY, session: 'sess-old', change: 'replace', isDreams: false, versionId: 'v1' },
+      { at: NOW - 5 * DAY, session: 'sess-now', change: 'state-change', isDreams: false },
+    ]
+    setup(command => command.cmd === 'read-version' ? { ok: true, cmd: command.cmd, version: read } : okDetail(detail({ history: { versions: [version({ versionId: 'v1' })], isComplete: true, anchors } }))(command))
+    await openDetail()
+    await act(async () => { fireEvent.click(within(history()).getByRole('button', { expanded: false })) })
+    expect(within(within(history()).getByRole('list', { name: '出处' })).getAllByRole('listitem').map(li => li.textContent)).toEqual(['替换 · 9 月 27 日'])
   })
 
   it('历史列不全：写「部分历史读不到」，不写「没有历史版本」；读到的照列', async () => {
