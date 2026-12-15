@@ -1,7 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import type { MemoryLogger } from '../storage/table.ts'
 import { isCompleteRead, newWriteOp } from '../storage/table.ts'
-import { anchorsOf, type MemoryRecord } from '../record-schema.ts'
+import { anchorsOf, newMemoryId, type MemoryRecord } from '../record-schema.ts'
 import { initialProvenance, type ChangeAnchor } from '../change.ts'
 import type { MemoryTypeDefinition } from '../types.ts'
 import { scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
@@ -544,7 +544,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
         if (disposition.action === 'create') {
           const at = deps.now()
           const created: MemoryRecord = {
-            id: genId('mem'), type: p.draft.type, name: p.draft.name, summary: p.draft.summary, content: p.draft.content, tags: p.draft.tags,
+            id: newMemoryId(at), type: p.draft.type, name: p.draft.name, summary: p.draft.summary, content: p.draft.content, tags: p.draft.tags,
             ...(p.draft.factTime !== undefined ? { factTime: p.draft.factTime } : {}), ...(p.draft.isGlobal ? { globalCandidate: true } : {}),
             scope: 'workspace', workspacePath, status: 'active', confidence: REVIEW_CREATE_CONFIDENCE,
             createdAt: at, updatedAt: at, lastConfirmedAt: at, lastRecalledAt: null, recallCount: 0,
@@ -724,7 +724,7 @@ async function adoptAsCreate(entryId: string, itemId: string, draft: ReviewDraft
     if (workspacePath === undefined) return { kind: 'gone' }
     const at = deps.now()
     const record: MemoryRecord = {
-      id: genId('mem'), type: draft.type, name: draft.name, summary: draft.summary, content: draft.content, tags: draft.tags,
+      id: newMemoryId(at), type: draft.type, name: draft.name, summary: draft.summary, content: draft.content, tags: draft.tags,
       ...(draft.factTime !== undefined ? { factTime: draft.factTime } : {}), ...(draft.isGlobalCandidate === true ? { globalCandidate: true } : {}),
       scope: 'workspace', workspacePath, status: 'active', confidence: REVIEW_CREATE_CONFIDENCE,
       createdAt: at, updatedAt: at, lastConfirmedAt: at, lastRecalledAt: null, recallCount: 0,

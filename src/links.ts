@@ -3,6 +3,7 @@ import { computeDigest } from './storage/frontmatter.ts'
 import { byPosition, type LocatedFile } from './storage/table.ts'
 import { scopeKey, scopeOfMemory, type Scope } from './scope.ts'
 import type { MemoryStore } from './store.ts'
+import { nearestIdHint } from './nearest-id.ts'
 
 /**
  * 关联（related）和前提（premises）：保存时挂上、换作用域时重验。
@@ -61,12 +62,18 @@ export interface ResolvedLinks { related: string[]; premises: Premise[] }
 
 /**
  * 核对要挂的 id：去重；不能指向自己；要存在、在用，并在 owner 够得着的作用域里。不满足的一并列进原因（给模型看，只有 id；
- * 查不到的只说第几项，填进来的可能根本不是 id）。
+ * 查不到的只说第几项，填进来的可能根本不是 id；后面附上 owner 能挂上的记忆里最接近的那条，见 nearestIdHint）。
  * 调用方在写入段里调：核对和落盘之间别的写入插不进来。
  */
 export async function resolveLinks(store: MemoryStore, owner: { id?: string; scope: Scope }, request: LinkRequest): Promise<ResolvedLinks | { problem: string }> {
   const problems: string[] = []
   const resolved: ResolvedLinks = { related: [], premises: [] }
+  // 候选只取能挂上的：不是它自己，在 owner 够得着的作用域里（同 reachableScopes：项目记忆看本项目和全局，全局记忆只看全局）
+  const hint = nearestIdHint(
+    store,
+    owner.scope.kind === 'global' ? owner.scope : { kind: 'visible', workspacePath: owner.scope.workspacePath },
+    new Set(owner.id === undefined ? [] : [owner.id]),
+  )
   for (const key of ['related', 'premises'] as const) {
     const seen = new Set<string>()
     for (const [i, id] of (request[key] ?? []).entries()) {
@@ -78,7 +85,7 @@ export async function resolveLinks(store: MemoryStore, owner: { id?: string; sco
       if (found === undefined) {
         const elsewhere = await store.get(id, {})
         problems.push(elsewhere === undefined
-          ? `${key} 第 ${i + 1} 项查不到记忆，先用 memory_search 找到要挂的那条`
+          ? `${key} 第 ${i + 1} 项查不到记忆，${await hint(id)}`
           : owner.scope.kind === 'global'
             ? `${key} 里的 ${id} 是项目记忆；全局记忆只能指向全局记忆，项目记忆到别的项目就找不到了。去掉它，或改挂全局里说同一件事的那条`
             : `${key} 里的 ${id} 属于别的项目；项目记忆只能指向本项目和全局的记忆`)

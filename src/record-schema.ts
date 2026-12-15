@@ -65,6 +65,18 @@ export function isMemoryIdShaped(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MEMORY_ID_MAX_LENGTH && !/[\s\p{Cc}]/u.test(value)
 }
 
+/**
+ * 新建记忆的 id：`mem_` + 随机 6 位 + 写入时刻毫秒的 36 进制（现在起到 2059 年都是 8 位），共 18 位。
+ * 随机段在前，邻近时间建的记忆开头各不相同，模型抄 id 时不容易漏字。
+ * id 不表达先后，要按创建先后排就看 createdAt。手建文件的派生 id 是 15 位（storage/paths.ts），长度不同，不会撞形态。
+ * 新建记忆一律从这里取 id，其他前缀的 id 仍用 genId。
+ */
+export function newMemoryId(now: number): string {
+  // 随机数是 0.5 这类值时 toString(36) 只有一两位小数，补满 6 位让长度固定
+  const random = Math.random().toString(36).slice(2, 8).padEnd(6, '0')
+  return `mem_${random}${now.toString(36)}`
+}
+
 /** 一组关联和前提的 id：只挂关联的回执记新加的，换作用域时记越界去掉的，界面命令结果里列去掉的。 */
 export const linkIdsSchema = z.object({ related: z.array(z.string()), premises: z.array(z.string()) })
 export type LinkIds = z.infer<typeof linkIdsSchema>

@@ -159,8 +159,9 @@ async function oneRound(schedule: { action: Action; actionAt: 0 | 1 | 2; crash: 
     switch (schedule.action) {
       case 'foreground-create': await seed(w, [{ type: 'preference', name: '前台写的', summary: ENGLISH.summary, content: ENGLISH.content }]); break
       case 'foreground-edit': {
-        const [first] = await activeOf(w)
-        if (first !== undefined) await w.store.update(first, cur => ({ ...cur, content: `${cur.content}（前台改过）` }))
+        // 前台改的是运行前就有的那条（种下的「包管理」，补证的目标）；id 不表达先后，按名称点名，不取列表头
+        const near = (await activeOf(w)).find(r => r.name === '包管理')
+        if (near !== undefined) await w.store.update(near, cur => ({ ...cur, content: `${cur.content}（前台改过）` }))
         break
       }
       case 'no-review': await w.noReview.mark('s1', NOW); isBlocked = true; break

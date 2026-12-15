@@ -418,8 +418,9 @@ async function seedCheckupWorld(e: CheckupEnv): Promise<void> {
 async function runForeground(e: CheckupEnv, op: ForegroundOp, index: number): Promise<void> {
   const now = e.clock.now
   const pipelineDeps = { store: e.store, registry: e.deps.registry, workspacePath: PROJECT, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), session: { id: '前台会话', lastSeq: index + 1 }, now: () => now }
-  // 只改、只删小记忆：长记忆留着撑出分批
-  const small = (await projectRecords(e)).filter(r => r.status === 'active' && !r.id.startsWith('mem_b')).sort((a, b) => (a.id < b.id ? -1 : 1))
+  // 只改、只删小记忆：长记忆（种下的 mem_b1–mem_b3）留着撑出分批。前台新存的 id 以随机段开头，也可能是 mem_b 开头，所以按完整 id 认长记忆；
+  // 按建立先后排，种子重放时同一个下标点到同一条，按 id 排每次不同
+  const small = (await projectRecords(e)).filter(r => r.status === 'active' && !/^mem_b\d$/.test(r.id)).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
   const target = 'target' in op ? small[op.target % Math.max(small.length, 1)] : undefined
   switch (op.kind) {
     case 'save': {

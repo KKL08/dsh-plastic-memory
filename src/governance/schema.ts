@@ -7,7 +7,7 @@ import { MODEL_CHANGE_KINDS, PROPOSAL_ACTIONS, PROPOSAL_SOURCES, SUGGESTION_FAIL
 import { dreamsCauseSchema } from '../gui/contract.ts'
 import { changeOpSchema, changeReceiptSchema, copyKey, fieldPatchSchema, opBasisSchema } from './changeset.ts'
 
-/** 与 mem_ id 同模式（pipeline.ts），不引入 nanoid。 */
+/** 前缀 + 毫秒时间 base36 + 随机段，不引入 nanoid。新建记忆的 id 不走这里，用 record-schema.ts 的 newMemoryId。 */
 export function genId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 }

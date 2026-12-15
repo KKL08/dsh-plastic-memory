@@ -54,7 +54,8 @@ export function runRuleScan(
         memoryIds: [r.id],
         // 引用串原样来自文件（手建文件可能写进任何东西），按诊断口径遮
         summary: maskDiagnostic(`supersedes 指向已删/不存在的记录：${orphanRefs.join('、')}`),
-        suggestedAction: '用 memory_save 更新该记忆，移除失效的 supersedes 引用',
+        // 显式传入的在用目标会被再次接替：恢复在用的旧条目原样传回，就又失效了
+        suggestedAction: '用 memory_save 更新该记忆，supersedes 去掉已删、不存在的 id 后重传；其余只保留仍是同作用域已被取代的目标，已恢复在用的不要重传，除非用户要再次接替',
       })
     }
   }

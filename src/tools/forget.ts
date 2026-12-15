@@ -54,6 +54,8 @@ export interface ForgetResult {
   /** 其中含密钥、已物理删除的 id：不进 .archive/、不可恢复，所有快照里的副本已脱敏。 */
   hardDeleted: string[]
   missing: string[]
+  /** missing 里定位不到（不是已删除）的 id：多半是抄错了，memory_forget 工具据此给模型附上最接近的 id。message 里不写。 */
+  unlocated: string[]
   /** 属于其他项目、因未带 allowCrossWorkspace 被拒的记录。 */
   rejected: CrossWorkspaceRejection[]
   /** 带参数放行、属于其他项目的记录（已遗忘）。 */
@@ -92,12 +94,14 @@ export async function executeForget(
   // 定位到的再过跨 workspace 门，其他项目的记录不带参数时单独列出、不进快照
   const located: MemoryRecord[] = []
   const missing: string[] = []
+  const unlocated: string[] = []
   for (const id of uniqueIds) {
     const record = options.target === undefined
       ? await deps.store.get(id, { workspacePath: context.workspacePath })
       : await locateCopy(deps.store, id, options.target)
     if (record && record.status !== 'deleted') located.push(record)
     else missing.push(id)
+    if (record === undefined) unlocated.push(id)
   }
   const { allowed, rejected, otherWorkspaces } = gateRecords(located, context, args.allowCrossWorkspace)
   const wsNote = crossWorkspaceNote(rejected, otherWorkspaces)
@@ -111,7 +115,7 @@ export async function executeForget(
   if (found.length === 0) {
     const missingText = missing.length > 0 ? `没有找到可遗忘的记忆（${missing.join('、')}），可能 id 有误或已删除。` : '没有遗忘任何记忆。'
     return {
-      ok: false, forgotten: [], hardDeleted: [], skipped: [], missing, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
+      ok: false, forgotten: [], hardDeleted: [], skipped: [], missing, unlocated, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
       message: `${missingText}${secretNote()}${wsNote}`,
     }
   }
@@ -197,7 +201,7 @@ export async function executeForget(
     : ''
   const restoreNote = hardDeleted.length < forgotten.length ? `已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复。` : ''
   return {
-    ok: true, forgotten, hardDeleted, skipped, missing, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
+    ok: true, forgotten, hardDeleted, skipped, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
     message: `已遗忘 ${forgotten.length} 条记忆${missingNote}。${hardNote}${restoreNote}${skippedNote}${secretNote()}${wsNote}`,
   }
 }

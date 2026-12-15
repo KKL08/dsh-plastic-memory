@@ -3,7 +3,7 @@ import { isExpired } from './record-freshness.ts'
 import { applyEdits, type SaveEdit } from './edits.ts'
 import type { ChangeKind, MemoryRecord, SourceMode } from './record-schema.ts'
 import type { CodedNote, RejectCode, WarningCode } from './contract-codes.ts'
-import { ALREADY_REVIEWED_REASON, CHANGE_KINDS, CONFIDENCE_BY_SOURCE, NOT_DELEGATED_REASON, isPendingDelegated, isFactTime, memoryRecordSchema } from './record-schema.ts'
+import { ALREADY_REVIEWED_REASON, CHANGE_KINDS, CONFIDENCE_BY_SOURCE, NOT_DELEGATED_REASON, isPendingDelegated, isFactTime, memoryRecordSchema, newMemoryId } from './record-schema.ts'
 import { applyChange, CHANGE_KIND_QUESTIONS, initialProvenance, type ChangeAnchor, type ChangeFields } from './change.ts'
 import { commitChange, isSameRecord, type RelatedRecheckHook } from './commit-change.ts'
 import { UNKNOWN_SESSION_ID } from './session-id.ts'
@@ -13,12 +13,13 @@ import { newWriteOp, type TopicIntent } from './storage/table.ts'
 import { isQuickCorrection } from './storage/usage-signals.ts'
 import { INDEX_RECEIPT_STEP, indexReceiptStep, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep } from './governance/op-steps.ts'
 import { linkShapeProblem, mergeLinks, resolveLinks, type ResolvedLinks } from './links.ts'
-import { ledgerLabel, scopeOfMemory, type Scope } from './scope.ts'
+import { nearestIdHint } from './nearest-id.ts'
+import { ledgerLabel, scopeAt, scopeOfMemory, type Scope } from './scope.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import type { PendingDecisionsStore } from './governance/decisions.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
 import { retentionDays } from './retention.ts'
-import { maskSecrets, detectSecrets, maskSecretSurface } from './secrets.ts'
+import { maskSecrets, detectSecrets, guideName, maskSecretSurface, secretValues } from './secrets.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { runCreateGate, type SimilarMemory } from './create-gate.ts'
 import type { QueryTokenizerOptions } from './search/jieba-segmenter.ts'
@@ -103,10 +104,27 @@ export interface SaveDelegation {
   mode: 'one-shot' | 'continuable'
 }
 
+/**
+ * 显式传了 supersedes 时每一项这次的结果。superseded：已接替；kept：更新时原记录里已有、目标现已不在用，按现状保留这条关系
+ * （不据此认定以前就是它接替的）；其余都没接替：deleted 已删除、superseded-elsewhere 已被别的记录取代、cross-scope 跨作用域、
+ * self 是本次更新的目标自己、changed 写入时已被改动（写入段里读到的不是预读那一版，或置为已取代时被跳过）。
+ */
+export type SupersedeResult = 'superseded' | 'kept' | 'deleted' | 'superseded-elsewhere' | 'cross-scope' | 'self' | 'changed'
+
+/** supersedes 一项的结果，回执逐条渲染。 */
+export interface SupersedeOutcome {
+  /** 回执里怎么称呼这一项：原 id；这次 supersedes 的拼接串疑似带密钥时是「第 N 项」。 */
+  label: string
+  result: SupersedeResult
+  /** 已接替时旧条目的名称：两级遮盖、折成一行。 */
+  name?: string
+}
+
 export type PipelineResult =
-  | { kind: 'saved'; record: MemoryRecord; warnings?: SaveWarning[]; similar?: SimilarMemory[] }
+  /** supersedeOutcomes：显式传了非空 supersedes 才有，按去重后的输入顺序。 */
+  | { kind: 'saved'; record: MemoryRecord; warnings?: SaveWarning[]; similar?: SimilarMemory[]; supersedeOutcomes?: SupersedeOutcome[] }
   /** isAppended：追加式状态变化，旧正文原样在新正文开头，没有另存历史版本。 */
-  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[]; isAppended?: true }
+  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[]; isAppended?: true; supersedeOutcomes?: SupersedeOutcome[] }
   /** isFromSubagent：子 agent 撞上主档，改不了也不能 force，结果文案改为让它向委派方说明分歧。 */
   | { kind: 'duplicate-suspected'; existing: SimilarMemory; isFromSubagent?: true }
   | { kind: 'rejected'; code: RejectCode; reason: string; subcode?: SaveRejectSubcode }
@@ -115,12 +133,14 @@ export type PipelineResult =
  * 同一个拒绝码下再分的内部子码：只给测试和日志区分分支，不是工具契约的稳定标识符（稳定码见 contract-codes.ts）。
  * changed-after-read：update 读到目标之后、写入之前，目标被别处改过或删掉了，这次没写。
  * target-superseded：update 的目标已被取代（回 target-missing），原因指出取代它的那条。
+ * supersede-target-missing：supersedes 里有定位不到的 id（回 target-missing），整条没写，原因逐个列出并附最接近的候选。
  * subagent-*：子 agent 写入约束的各条（都回 subagent-restricted），见 checkSubagentWrite。
  * subagent-message-ref：子 agent 的 messageRef 引用了别的会话（核对见 tools/quote-ref.ts）：带回主会话，不提示重发。
  */
 export type SaveRejectSubcode =
   | 'changed-after-read'
   | 'target-superseded'
+  | 'supersede-target-missing'
   | 'subagent-source-mode'
   | 'subagent-type'
   | 'subagent-supersedes'
@@ -183,9 +203,6 @@ function isConfirmCodeMatch(given: string | undefined, code: string): boolean {
   const text = typeof given === 'string' ? given.trim() : ''
   return CONFIRM_CODE_INPUT.test(text) && text.padStart(CONFIRM_CODE_DIGITS, '0') === code
 }
-
-/** 引导文字里点名一条记忆用的名称：会进模型上下文，疑似密钥也遮；压成一行。 */
-const guideName = (r: MemoryRecord) => maskSecretSurface(r, { severity: 'suspected' }).name.replace(/\s+/g, ' ').trim()
 
 /**
  * 项目会话里改全局记忆、确认码缺省或不对时回给模型的引导（renderSaveResult 前面接「未保存：」）。点名这条记忆、带上它现在的码，
@@ -250,15 +267,17 @@ type PipelineDeps = Parameters<typeof runSavePipeline>[1]
 type Rejection = { code: RejectCode; subcode?: SaveRejectSubcode; reason: string }
 
 /**
- * update 目标能不能改，能改时原样交回：不存在、已删除回 target-missing；workspace 记忆只能在其所属项目里更新（deps.workspacePath 为 undefined
+ * update 目标能不能改，能改时原样交回：不存在、已删除回 target-missing，定位不到的附上最接近的 id（见 nearestIdHint）；workspace 记忆只能在其所属项目里更新（deps.workspacePath 为 undefined
  * 的无 cwd 会话也落此拦截），global 目标不受限——例行维护全局记忆是设计意图（快照先行兜底）。
- * 已被取代的也回 target-missing：它不再带入，改了用不上、也撤不了，原因指出取代它的那条。只有这一支多读一次存储。
+ * 已被取代的也回 target-missing：它不再带入，改了用不上、也撤不了，原因指出取代它的那条。只有这一支和定位不到的那一支多读一次存储。
  * 子 agent 会话不走这一支：它改不了别人的记录，指路也照做不了，交给归属检查和写入段里的复核。
  */
 async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | undefined, deps: Pick<PipelineDeps, 'store' | 'workspacePath' | 'delegation'>): Promise<{ target: MemoryRecord } | Rejection> {
   const { workspacePath } = deps
   if (!target || target.status === 'deleted') {
-    return { code: 'target-missing', reason: `更新目标不存在或已删除：${id ?? '(缺 id)'}` }
+    const reason = `更新目标不存在或已删除：${id ?? '(缺 id)'}`
+    if (target !== undefined || id === undefined) return { code: 'target-missing', reason }
+    return { code: 'target-missing', reason: `${reason}。${await nearestIdHint(deps.store, { kind: 'visible', workspacePath })(id)}。` }
   }
   if (target.scope === 'workspace' && target.workspacePath !== workspacePath) {
     return { code: 'cross-workspace', reason: `不能跨项目修改其他 workspace 的记忆：目标属于 ${target.workspacePath ?? '(未知项目)'}，当前会话在 ${workspacePath ?? '(无工作目录)'}。请在该项目的会话里更新。` }
@@ -267,6 +286,30 @@ async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | 
     return { code: 'target-missing', subcode: 'target-superseded', reason: await supersededGuide(target, deps.store) }
   }
   return { target }
+}
+
+/**
+ * 回执里怎么称呼 supersedes 的一项。原值按两级口径查这次 supersedes 的拼接串（和密钥检查同一种拼法）：疑似密钥带 allowSecret
+ * 能过密钥检查，逐项遮又认不出拆在两项里的凭据，所以拼接串命中任何一级，所有项都只报第几项。
+ */
+function supersedeLabeler(supersedes: readonly string[]): (id: string) => string {
+  const isEchoSafe = secretValues(supersedes.join(' '), { severity: 'suspected' }).length === 0
+  return id => isEchoSafe ? id : `第 ${supersedes.indexOf(id) + 1} 项`
+}
+
+/**
+ * supersedes 里有定位不到的 id 时回给模型的原因：逐个列出，各附最接近的候选（hint 由调用方按本次写入的作用域建好），
+ * 并说明其余接替目标这次都没处理。
+ */
+async function supersedeMissingGuide(supersedes: readonly string[], missing: readonly string[], hint: (id: string) => Promise<string>): Promise<Rejection> {
+  const label = supersedeLabeler(supersedes)
+  const lines: string[] = []
+  for (const id of missing) lines.push(`- ${label(id)}：${await hint(id)}`)
+  return {
+    code: 'target-missing',
+    subcode: 'supersede-target-missing',
+    reason: `supersedes 里这些 id 找不到记忆，其余接替目标这次都没处理：\n${lines.join('\n')}\n改正上面的 id 后，连同其余接替目标整条重发；确实没有对应记忆的，从 supersedes 里去掉。`,
+  }
 }
 
 /** 已被取代的目标最多列几条取代者。 */
@@ -847,8 +890,9 @@ export async function runSavePipeline(
   const isCorroboration = change === 'corroborate'
 
   // 本次要标 superseded 的旧记忆：目标必须与本次写入记录同属一个作用域——跨作用域替代会绕过用户确认闸、无快照、无复活路径，
-  // 作用域不同的目标跳过不置 superseded，仅给一条警告。目标不存在维持静默跳过；只替代在用的，已删除的留在最近删除、
-  // 照常过期清走，已被取代的原样不动。本次写入记录的作用域此时已定：update 继承目标，create 落当前项目（global 已降级为候选）。
+  // 作用域不同的目标跳过不置 superseded，仅给一条警告。定位不到的记下来，过了密钥检查整条拒绝（不拒绝的话，抄错的 id 会留在落盘的参数里，
+  // 旧条目照样有效，新旧两套同时生效）；只替代在用的，已删除的留在最近删除、照常过期清走，已被取代的原样不动。
+  // 本次写入记录的作用域此时已定：update 继承目标，create 落当前项目（global 已降级为候选）。
   const writeScope = candidate.action === 'update'
     ? { scope: target!.scope, workspacePath: target!.workspacePath }
     : { scope, workspacePath: scope === 'workspace' ? deps.workspacePath : undefined }
@@ -856,11 +900,33 @@ export async function runSavePipeline(
     && (writeScope.scope !== 'workspace' || old.workspacePath === writeScope.workspacePath)
   let replaced: MemoryRecord[] = []
   let hasCrossScopeSupersede = false
-  for (const oldId of new Set(candidate.supersedes ?? [])) {
-    const old = await store.get(oldId, { workspacePath: deps.workspacePath })
-    if (old === undefined || old.id === target?.id) continue
-    if (!isSameScope(old)) hasCrossScopeSupersede = true
-    else if (old.status === 'active') replaced.push(old)
+  const missingSupersedes: string[] = []
+  // 找得到但这次不接替的，记下原因给回执；已被取代的同作用域目标，更新时若原记录里已有，落盘按现状保留（见 supersedesOn）
+  const requestedSupersedes = [...new Set(candidate.supersedes ?? [])]
+  const notReplaced = new Map<string, SupersedeResult>()
+  // 先在写入作用域里找：身份是作用域加 id，别的作用域的同 id 副本不能遮住它；找不到再按会话视角找，只用来判跨作用域
+  const writeTarget = scopeAt(writeScope.workspacePath)
+  for (const oldId of requestedSupersedes) {
+    const old = await store.get(oldId, writeTarget) ?? await store.get(oldId, { workspacePath: deps.workspacePath })
+    if (old === undefined) missingSupersedes.push(oldId)
+    else if (old.id === target?.id) notReplaced.set(oldId, 'self')
+    else if (!isSameScope(old)) {
+      hasCrossScopeSupersede = true
+      notReplaced.set(oldId, 'cross-scope')
+    } else if (old.status === 'active') replaced.push(old)
+    else notReplaced.set(oldId, old.status === 'deleted' ? 'deleted' : 'superseded-elsewhere')
+  }
+  /**
+   * 落盘的 supersedes：没传沿用原值（prior）；传了只记这次真正接替的（replaced 在写入段开头过滤后的那份），
+   * 加上 prior 里已有、目标现已不在用的同作用域旧关系。在主记录落盘之前定下，不在接替之后补写：
+   * 撤销、体检、梦境的指纹都含这个字段，一次保存它只能变一次。prior 新建时不传。
+   */
+  const supersedesOn = (prior: string[] | undefined): string[] | undefined => {
+    if (candidate.supersedes === undefined) return prior
+    const replacedIds = new Set(replaced.map(r => r.id))
+    const kept = requestedSupersedes.filter(id => replacedIds.has(id)
+      || (notReplaced.get(id) === 'superseded-elsewhere' && prior?.includes(id) === true))
+    return kept.length > 0 ? kept : undefined
   }
 
   // 2. confidence 决议：只能下调。补证没给把握就不动，给了也不超过这次依据的上限（落盘时和原值取高的）
@@ -882,7 +948,8 @@ export async function runSavePipeline(
     const gate = await runCreateGate({
       topicMemberIds,
       name: candidate.name, summary: candidate.summary, content: candidate.content,
-      workspacePath: deps.workspacePath!, skipDuplicate: candidate.force === true,
+      // 有定位不到的接替目标时这次一定拒绝，不先报重复：抄错 id 对应的旧条目正好和新内容相近，报重复会盖住「id 错了」
+      workspacePath: deps.workspacePath!, skipDuplicate: candidate.force === true || missingSupersedes.length > 0,
       excludeIds: new Set(replaced.map(r => r.id)),
       ...(deps.delegation ? { subagentSessionId: session.id } : {}),
     }, { store, tokenizer: deps.tokenizer, now: () => now })
@@ -929,7 +996,7 @@ export async function runSavePipeline(
     validFrom: valid.validFrom,
     validTo: valid.validTo,
     factTime: candidate.factTime === undefined ? on.factTime : candidate.factTime === '' ? undefined : candidate.factTime,
-    supersedes: candidate.supersedes ?? on.supersedes,
+    supersedes: supersedesOn(on.supersedes),
     globalCandidate: candidate.scope === 'global' && on.scope === 'workspace' ? true : on.globalCandidate,
     // 创建者四个字段永不改。子 agent 改写：内容仍是子级写的，reviewed 一律去掉（回到待确认）；
     // 主会话改写待确认记录即升档：reviewed 缺省时补 main，已有的（用户改过、早先接受过）不动
@@ -944,7 +1011,7 @@ export async function runSavePipeline(
     record = applyChange(target!, { kind: change!, fields: fieldsOn(target!, candidate.content, validity), anchor, quote, by, op: 'op_preview', at: now })
   } else {
     record = {
-      id: `mem_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+      id: newMemoryId(now),
       name: candidate.name, type: candidate.type, scope,
       workspacePath: scope === 'workspace' ? deps.workspacePath : undefined,
       tags: candidate.tags, content: candidate.content, summary: candidate.summary,
@@ -953,7 +1020,7 @@ export async function runSavePipeline(
       lastRecalledAt: null, recallCount: 0,
       validFrom: validity.validFrom, validTo: validity.validTo,
       factTime: candidate.factTime,
-      status: 'active', confidence, supersedes: candidate.supersedes,
+      status: 'active', confidence, supersedes: supersedesOn(undefined),
       globalCandidate,
       // 子 agent 新建：创建者信息由宿主上下文填，不带 reviewed 即待确认（mode 不落盘）
       delegation: deps.delegation && {
@@ -997,6 +1064,12 @@ export async function runSavePipeline(
   const gate = secretGate(candidate)
   if ('rejected' in gate) return gate.rejected
   let suspected = gate.suspected
+  // 接替目标定位不到：排在密钥检查之后（误填的密钥先按密钥拒），allowSecret 不放行它；候选只在本次写入的作用域里找，
+  // 跨作用域的本来就接替不上，更新目标自己也不推荐
+  if (missingSupersedes.length > 0) {
+    const hint = nearestIdHint(store, writeTarget, new Set(target === undefined ? [] : [target.id]))
+    return { kind: 'rejected', ...await supersedeMissingGuide(candidate.supersedes!, missingSupersedes, hint) }
+  }
 
   // 从拍快照到记账本是一条记忆的一次改动，整段在一个写入段里：中途拿锁超时不会写了文件却没留撤销，
   // 同进程别的写入也插不进中间。段内只读写文件，不等模型
@@ -1010,8 +1083,8 @@ export async function runSavePipeline(
       return [modelChangeStep({ change: kind, snapshotId, at: now, origin: writer === undefined ? origin : { ...origin, by: writer } })]
     }
     // 要替代的旧记忆按写入段里读到的最新版算：改前快照拍的是这一版，预读之后别处给它加的锁、改的注入档位撤销时还在；
-    // 其间不在用了、搬走了、被改写过（修改时间变了）的不替代
-    const latest = await Promise.all(replaced.map(old => store.get(old.id, { workspacePath: old.workspacePath })))
+    // 其间不在用了、搬走了、被改写过（修改时间变了）的不替代。和预读一样只认写入作用域那份，别处的同 id 副本不顶替它
+    const latest = await Promise.all(replaced.map(old => store.get(old.id, writeTarget)))
     replaced = latest.filter((r, i): r is MemoryRecord => r !== undefined && r.status === 'active' && isSameScope(r) && r.updatedAt === replaced[i]!.updatedAt)
     let topicNotes = await saveTopicWarnings(input, deps, scopeOfMemory(target ?? parsed.data)!, target?.id ?? parsed.data.id)
     let clean: MemoryRecord
@@ -1033,6 +1106,8 @@ export async function runSavePipeline(
         if ('problem' in merged) return linkRejection(merged.problem)
         created = { ...created, ...merged.fields }
       }
+      // replaced 刚在写入段开头按最新版过滤过：段外那份只用来过格式校验，落盘按过滤后的重定
+      created = { ...created, supersedes: supersedesOn(undefined) }
       snapshotId = replaced.length === 0 ? undefined : (await deps.snapshots.capture({
         operation: 'pre-update', description: `替代记忆 ${replaced.map(r => r.id).join('、')} 前`, records: replaced,
       }, now)).id
@@ -1127,6 +1202,7 @@ export async function runSavePipeline(
     // 6. supersedes 处理：读到时在用的同作用域目标置 superseded（见上方 replaced）；锁内再看一次，其间被删除、被取代、
     // 被改过（和上面拍快照时读到的不是同一版）或搬到别的作用域的不动
     const superseded: Array<{ written: MemoryRecord; op: string }> = []
+    const supersededNames = new Map<string, string>()
     for (const old of replaced) {
       try {
         const op = snapshotId === undefined ? undefined : newWriteOp({ steps: ledgerStep('supersede', snapshotId, clean.id) })
@@ -1134,7 +1210,8 @@ export async function runSavePipeline(
           // 抛出即不写（同 updateIfLive）
           if (r.status !== 'active' || !isSameRecord(r, old) || !isSameScope(r)) throw new RecordNotFoundError(r.id)
           return { ...r, status: 'superseded', updatedAt: now }
-        }, undefined, op)
+        }, writeTarget, op)
+        supersededNames.set(written.id, guideName(written))
         if (op !== undefined) {
           await store.finishOp(op, written)
           superseded.push({ written, op: op.id })
@@ -1149,9 +1226,19 @@ export async function runSavePipeline(
     if (deps.hints && !isCorroboration && isContentLong(clean.content) && deps.hints.claimLengthHint(clean.id)) {
       scopeWarnings.push({ code: 'content-long', text: contentLongText(clean.content.length) })
     }
+    // 逐条结果：主记录里已记下的、置为已取代时又被跳过的（写入段挡不住手改文件），不回头改主记录，只在这里写明
+    const label = supersedeLabeler(candidate.supersedes ?? [])
+    const supersedeOutcomes = requestedSupersedes.map((id): SupersedeOutcome => {
+      const name = supersededNames.get(id)
+      if (name !== undefined) return { label: label(id), result: 'superseded', name }
+      const skipped = notReplaced.get(id)
+      if (skipped === 'superseded-elsewhere' && clean.supersedes?.includes(id) === true) return { label: label(id), result: 'kept' }
+      return { label: label(id), result: skipped ?? 'changed' }
+    })
+    const outcomes = supersedeOutcomes.length > 0 ? { supersedeOutcomes } : {}
     const baseResult = candidate.action === 'update'
-      ? { kind: 'updated' as const, record: clean, ...(isAppended ? { isAppended } : {}) }
-      : { kind: 'saved' as const, record: clean, ...(similar.length > 0 ? { similar } : {}) }
+      ? { kind: 'updated' as const, record: clean, ...(isAppended ? { isAppended } : {}), ...outcomes }
+      : { kind: 'saved' as const, record: clean, ...(similar.length > 0 ? { similar } : {}), ...outcomes }
 
     const warnings: SaveWarning[] = [
       ...topicNotes,

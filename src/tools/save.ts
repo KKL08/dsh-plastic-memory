@@ -14,7 +14,7 @@ import { readIndex, topicDisplayName } from '../topic-index.ts'
 import { scopeAt } from '../scope.ts'
 import { TOPIC_SCOPE_LABEL } from './search.ts'
 import { maskSecretSurface } from '../secrets.ts'
-import { runSavePipeline, type PipelineResult, type SaveDelegation, type SaveInput } from '../pipeline.ts'
+import { runSavePipeline, type PipelineResult, type SaveDelegation, type SaveInput, type SupersedeOutcome, type SupersedeResult } from '../pipeline.ts'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
 import { anchorFactsOf, excludesPluginEvidence } from '../session-log.ts'
 import type { HostSession } from './host-session.ts'
@@ -83,6 +83,21 @@ const shownName = (record: MemoryRecord): string => maskSecretSurface(record, { 
 /** 追加式状态变化没有另存历史版本时，接在回执第一行后面的说明。 */
 const APPENDED_NOTE = '旧内容都还在正文里，没有另存历史版本。'
 
+/** supersedes 里没接替上的一项接在称呼后面的那半句；跨作用域的详情在 cross-bucket-supersede 警告里。 */
+const NOT_SUPERSEDED_TEXT: Record<Exclude<SupersedeResult, 'superseded'>, string> = {
+  kept: '已失效，原有关系保留。',
+  deleted: '已删除，没有接替。',
+  'superseded-elsewhere': '已被别的记录取代，没有接替。',
+  'cross-scope': '跨作用域，没有接替。',
+  self: '是本次更新的目标自己，没有接替。',
+  changed: '写入时被别处改动，没有接替。',
+}
+
+/** supersedes 一项的回执句。 */
+const supersedeLine = (o: SupersedeOutcome): string => o.result === 'superseded'
+  ? `已接替 ${o.label}（${o.name}），旧条目不再带入。`
+  : `${o.label} ${NOT_SUPERSEDED_TEXT[o.result]}`
+
 /** 带了 messageRef 却要重发的结果（疑似重复、除 messageRef 本身之外的拒绝）末尾加的一行：重发时漏了它，原话出处就丢了。 */
 const MESSAGE_REF_RESEND_NOTE = '重发时带上同一个 messageRef。'
 
@@ -123,6 +138,11 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
     case 'rejected':
       text = `未保存：${result.reason}`
       break
+  }
+
+  // 接替结果逐条另起行：第一行由对话卡解析，不动它
+  if ((result.kind === 'saved' || result.kind === 'updated') && result.supersedeOutcomes) {
+    text += `\n${result.supersedeOutcomes.map(supersedeLine).join('\n')}`
   }
 
   // 渲染警告行
