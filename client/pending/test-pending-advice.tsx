@@ -394,7 +394,7 @@ describe('建议关注：不再提醒的条目', () => {
     expect(commands()).toEqual([{ cmd: 'unignore-advice', type: 'redundancy', memoryIds: ['i2', 'i3'] }])
   })
 
-  it('「全部记忆总览」里列所有范围的，每条带范围胶囊', () => {
+  it('「总览」里列所有范围的，每条带范围胶囊', () => {
     render([tidy], ALL_SCOPE)
     expect(screen.getByText('不再提醒的 3 条')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看' }))

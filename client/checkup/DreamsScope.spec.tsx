@@ -253,7 +253,7 @@ describe('概览卡：开了记忆梦境的范围', () => {
   })
 })
 
-describe('「全部记忆总览」：自动体检菜单', () => {
+describe('「总览」：自动体检菜单', () => {
   const NAMES = ['a1', 'a2', 'a3', 'a4', 'a5', 'b1', 'b2', 'c1']
   const many = world(NAMES)
   const own = (f: AutoCheckupFrequency): Partial<Entry> => ({ isOwn: true, frequency: f })
@@ -395,7 +395,7 @@ describe('「全部记忆总览」：自动体检菜单', () => {
   }
 })
 
-describe('「全部记忆总览」：概览卡「单独设置的」', () => {
+describe('「总览」：概览卡「单独设置的」', () => {
   it('3 个以内写名字', () => {
     const base = world(['app', 'blog', 'notes'])
     open({ kind: 'all' }, checkups(base.scopes, { entries: { '/w/blog': { isOwn: true, frequency: 1 }, '/w/app': DREAMS } }), base)

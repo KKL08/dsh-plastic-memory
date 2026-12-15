@@ -101,7 +101,7 @@ describe('清单', () => {
     expect(await within(block()).findByText(/这些会话还会从对话原文记录库里删掉（原话检索搜不到）。取消勾选不会撤销这次删除，只有 DeepSeek Harness 还留着、还读得到的会话日志会重新收进来/)).toBeInTheDocument()
   })
 
-  it('全局和「全部记忆总览」的梦境设置里没有「选择读哪些会话」，正文也不写', async () => {
+  it('全局和「总览」的梦境设置里没有「选择读哪些会话」，正文也不写', async () => {
     const { unmount } = renderDreams({ scope: { kind: 'global' } })
     expect(screen.queryByRole('button', { name: '选择读哪些会话' })).toBeNull()
     unmount()

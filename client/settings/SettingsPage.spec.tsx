@@ -455,7 +455,7 @@ describe('状态卡', () => {
     expect(within(banner).queryByRole('status')).toBeNull()
   })
 
-  it('「打开记忆页 ›」落在「全部记忆总览」的处理视图，不管有没有等你决定的事', () => {
+  it('「打开记忆页 ›」落在「总览」的处理视图，不管有没有等你决定的事', () => {
     const { onOpen, gateway } = setup()
     fireEvent.click(screen.getByRole('button', { name: '打开记忆页 ›' }))
     expect(onOpen).toHaveBeenLastCalledWith({ view: 'todo', scope: { kind: 'all' } })
@@ -984,7 +984,7 @@ describe('体检用的模型', () => {
 describe('体检小节的「自动体检」', () => {
   const item = () => screen.getByText('自动体检', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 
-  it('说明指到记忆页「记忆体检」的「体检设置」；点「去记忆页「记忆体检」 ›」打开「全部记忆总览」的记忆体检页并滚到体检设置', () => {
+  it('说明指到记忆页「记忆体检」的「体检设置」；点「去记忆页「记忆体检」 ›」打开「总览」的记忆体检页并滚到体检设置', () => {
     const { onOpen } = setup()
     open('怎么管')
     expect(item()).toHaveTextContent('在记忆页「记忆体检」的「体检设置」里按范围设多久自动体检一次。')
