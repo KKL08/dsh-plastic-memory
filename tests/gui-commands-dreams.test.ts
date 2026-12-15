@@ -7,6 +7,7 @@ import { STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { sameScope } from '../src/scope.ts'
 import { basisOf, scanFingerprint, scopeKeyOf } from '../src/governance/changeset.ts'
 import type { DreamsEnd, ReviewReportItem } from '../src/governance/schema.ts'
+import type { PendingTable } from '../src/governance/decisions.ts'
 import type { IndexPlan } from '../src/topic-ops.ts'
 import type { ActivityView } from '../src/governance/session-activity.ts'
 import type { DreamsRunResult } from '../src/tools/dreams-run.ts'
@@ -18,10 +19,12 @@ import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, healthViewSchema, 
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { env, err, ok, root, seedPair, NOW } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 
 // 记忆梦境的界面命令：真实临时目录和侧表，只把调度器的立即运行、活动表、宿主的会话列表换成桩。
+// 撤销只收用户采纳的稿留下的回执：要按 op 撤梦境直接改的那几条时，先用 markAdopted 把它们标成采纳稿留下的。
 
 const WS = '/tmp/pm-dreams-ws'
 const W = { kind: 'workspace', workspacePath: WS } as const
@@ -171,7 +174,7 @@ describe('run-dreams', () => {
     expect(ok(await e.run({ cmd: 'run-dreams', scope: GLOBAL })).dreams?.modelFallback).toEqual({ to: 'checkup', reason: '选的模型不在了' })
   })
 
-  it('有批次条目时 decisionId 交给 undo 整批撤销：梦境改的摘要回到改前', async () => {
+  it('有批次条目时带回 decisionId：拿它按 op 撤采纳稿留下的回执，梦境改的摘要回到改前；不带 op 的整批请求回参数不合法', async () => {
     let e!: ReturnType<typeof env>
     const r = runnerOf([async () => {
       const memory = (await e.store.get('mem_w', { workspacePath: WS }))!
@@ -182,7 +185,11 @@ describe('run-dreams', () => {
     await seedWorkspace(e)
     const out = ok(await e.run({ cmd: 'run-dreams', scope: W }))
     expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('梦境改过的摘要')
-    ok(await e.run({ cmd: 'undo', decisionId: out.decisionId! }))
+    expect(err(await e.run({ cmd: 'undo', decisionId: out.decisionId! })).code).toBe('invalid-args')
+    expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('梦境改过的摘要')
+    const op = (await e.decisions.listSettled()).find(d => d.id === out.decisionId)!.changes![0]!.op
+    await markAdopted(e.decisions, out.decisionId!, [op])
+    ok(await e.run({ cmd: 'undo', decisionId: out.decisionId!, op }))
     expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('用 pnpm')
   })
 
@@ -357,7 +364,7 @@ describe('体检视图里的记忆梦境', () => {
     const e = env({ withDreams: true, workspacePath: WS })
     ok(await e.run({ cmd: 'set-model-selection', key: 'dreams', selection: { provider: 'p', model: 'm' } }))
     const view = await e.readCheckupView()
-    expect(view.dreams).toEqual({ isComplete: true, defaultEnabled: false, defaultSessionReview: false, weekTokens: 0, weekCap: 2_000_000, minIntervalDays: 7 })
+    expect(view.dreams).toEqual({ isComplete: true, defaultEnabled: false, defaultSessionReview: false, weekTokens: 0, weekCap: 2_000_000, minIntervalDays: 7, restoreSnapshots: true })
     expect(view.scopes.find(s => s.scope.kind === 'global')?.dreams?.run).toEqual({ state: 'never' })
     expect(view.selections?.dreams).toEqual({ provider: 'p', model: 'm' })
   })
@@ -485,10 +492,11 @@ describe('review-drafts', () => {
     expect((await e.store.get(memory.id, { workspacePath: WS }))!.content).toBe(memory.content)
   })
 
-  it('整批撤销之后：没处理的稿采纳回 stale', async () => {
+  it('旧版整批撤销标过的批次：没处理的稿采纳回 stale', async () => {
     const e = env({ withDreams: true, workspacePath: WS })
     await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_r' }))
+    // 旧版整批撤销执行过就标上 batchUndoneAt；现在撤销不再标，旧数据还带着
+    await e.store.writeSection(() => e.decisions.markBatchUndone('pd_r', NOW))
     expect(ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_r', itemId: 'd1' }] })).reviewDrafts![0]!.outcome).toBe('stale')
     expect(await activeIds(e)).toEqual([])
   })
@@ -629,14 +637,14 @@ describe('draft-edit 拿梦境的稿作原记忆', () => {
     expect(prompts).toEqual([])
   })
 
-  it('稿已采纳、已忽略、整批撤销过：stale；条目或稿不在、细化的目标不在用：not-found；条目读不出：failed。都不调模型', async () => {
+  it('稿已采纳、已忽略、旧版整批撤销标过：stale；条目或稿不在、细化的目标不在用：not-found；条目读不出：failed。都不调模型', async () => {
     const { llm, prompts } = scripted()
     const e = env({ withDreams: true, workspacePath: WS, llm, log: quiet })
     await dreamsBatchWithDrafts(e, 'pd_a', [draftItem('a1'), draftItem('a2')])
     ok(await e.run({ cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'pd_a', itemId: 'a1' }] }))
     ok(await e.run({ cmd: 'review-drafts', action: 'dismiss', items: [{ decisionId: 'pd_a', itemId: 'a2' }] }))
     await dreamsBatchWithDrafts(e, 'pd_u', [draftItem('u1')])
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_u' }))
+    await e.store.writeSection(() => e.decisions.markBatchUndone('pd_u', NOW))
     const memory = await seedWorkspace(e)
     await dreamsBatchWithProposal(e, 'pd_d', memory)
     await e.store.softDelete(memory)
@@ -774,8 +782,10 @@ describe('dreams-report', () => {
     const [run] = (await report(e)).runs
     expect(run).toMatchObject({ entryId: 'pd_run', scope: W, state: 'finished', names: { mem_w: '包管理' } })
     expect(run!.changes).toEqual([expect.objectContaining({ memoryId: 'mem_w', kind: 'edit', isUndoable: true })])
+    await markAdopted(e.decisions, 'pd_run', [run!.changes[0]!.op])
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: run!.changes[0]!.op }))
-    expect((await report(e)).runs).toEqual([])
+    // 原来条目随之移出、运行不再列出；采纳稿带着报告，条目留着，这一项不再列在直接做了的里
+    expect((await report(e)).runs.map(r => [r.entryId, r.changes])).toEqual([['pd_run', []]])
   })
 
   it('改前快照过了保留期：这一项不能撤，原因 expired', async () => {
@@ -788,14 +798,15 @@ describe('dreams-report', () => {
     expect((await report(e)).runs[0]!.changes[0]).toMatchObject({ isUndoable: false, blockReason: 'expired' })
   })
 
-  it('只有回看补记报告的条目：列出会话（带标题）和稿，稿能采纳；整批撤销后标已撤销、稿不能再采纳', async () => {
+  it('只有回看补记报告的条目：列出会话（带标题）和稿，稿能采纳；旧版整批撤销标过后标已撤销、稿不能再采纳', async () => {
     const e = env({ withDreams: true, workspacePath: WS, sessionTitles: { s1: '重构 runner' } })
     await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
     const before = (await report(e)).runs[0]!
     expect(before.changes).toEqual([])
     expect(before.review?.sessions).toEqual([{ sessionId: 's1', title: '重构 runner', state: 'reviewed', throughSeq: 3 }])
     expect(before.review?.items[0]).toMatchObject({ id: 'd1', isAdoptable: true, draft: { name: '稿 d1', adopt: { kind: 'create' } } })
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_r' }))
+    // 旧版整批撤销执行过就标上 batchUndoneAt；现在撤销不再标，旧数据还带着
+    await e.store.writeSection(() => e.decisions.markBatchUndone('pd_r', NOW))
     const after = (await report(e)).runs[0]!
     expect(after).toMatchObject({ state: 'undone', undoneAt: expect.any(Number) })
     expect(after.review?.items[0]?.isAdoptable).toBe(false)
@@ -935,11 +946,11 @@ describe('dreams-report', () => {
       if ('claims' in held) for (const c of held.claims) await c.release()
     })
 
-    it('整批撤完的照旧是 undone，不被条目上的结局盖掉', async () => {
+    it('旧版整批撤完的照旧是 undone，不被条目上的结局盖掉', async () => {
       const e = env({ withDreams: true, workspacePath: WS })
       await dreamsBatchWithDrafts(e, 'pd_r', [draftItem('d1')])
       await settle(e, 'pd_r', { state: 'partial', at: NOW, reason: 'failed' })
-      ok(await e.run({ cmd: 'undo', decisionId: 'pd_r' }))
+      await e.store.writeSection(() => e.decisions.markBatchUndone('pd_r', NOW))
       expect((await report(e)).runs[0]).toMatchObject({ state: 'undone' })
     })
 
@@ -1034,12 +1045,14 @@ describe('dreams-report', () => {
     expect(result!.details).toEqual([{ memoryId: 'mem_old', kind: 'edit', fields: ['content'], before: { content: '团队用 npm' }, after: { content: '团队统一用 pnpm 9' } }])
     expect(result!.targets).toEqual(['mem_old'])
     await e.store.update((await e.store.get('mem_old', { workspacePath: WS }))!, r => ({ ...r, content: '用户之后又改过' }))
+    await markAdopted(e.decisions, 'pd_c', [result!.op!])
     const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_c', op: result!.op! }))
     expect(out).toMatchObject({ code: 'stale', undoBlock: { op: result!.op, memoryId: 'mem_old' } })
   })
 
-  it('并成历史版本：details 只有旧条一项（forget，改后为空），targets 只有旧条；组撤完后没有 details，targets 仍是旧条（取自撤过的项），也不另列成撤过的项', async () => {
-    const e = env({ withDreams: true, workspacePath: WS })
+  it('并成历史版本：details 只有旧条一项（forget，改后为空），targets 只有旧条；组撤完后没有 details，旧版记下撤过的项时 targets 仍是旧条，也不另列成撤过的项', async () => {
+    let table!: PendingTable
+    const e = env({ withDreams: true, workspacePath: WS, wrapPending: (t) => { table = t; return t } })
     const [newer, older] = await seedConflict(e)
     await resolveConflict(e, 'pd_v', 'state-change', newer, older)
     // 同一次运行另改了一条：单撤这一组后条目还在
@@ -1050,7 +1063,14 @@ describe('dreams-report', () => {
     const [result] = (await report(e)).runs[0]!.results
     expect(result!.details).toEqual([expect.objectContaining({ memoryId: 'mem_old', kind: 'forget', fields: [], after: {} })])
     expect(result!.targets).toEqual(['mem_old'])
+    const group = (await e.decisions.listSettled()).find(d => d.id === 'pd_v')!.changes!.filter(c => c.group === result!.group)
+    await markAdopted(e.decisions, 'pd_v', [result!.op!])
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_v', op: result!.op! }))
+    // 现在的撤销不在条目上记撤过的回执：组撤完后 targets 无从取
+    expect((await report(e)).runs[0]!.results[0]).not.toHaveProperty('targets')
+    // 旧版撤销记下的撤过的回执（旧数据还带着）：报告靠它给组撤完之后的 targets
+    const left = (await e.decisions.listSettled()).find(d => d.id === 'pd_v')!
+    await table.put('pd_v', { ...left, undoneChanges: group.map(({ id, op, memoryId, scopeKey, kind, group: g }) => ({ id, op, memoryId, scopeKey, kind, ...(g !== undefined ? { group: g } : {}), at: NOW })) })
     const after = (await report(e)).runs[0]!.results[0]
     expect(after).toMatchObject({ group: result!.group, change: 'state-change' })
     expect(after).not.toHaveProperty('op')
@@ -1070,6 +1090,7 @@ describe('dreams-report', () => {
     // 这一行按保留的那条列，单撤的提示要靠 undoBlock 才点名得对
     const [row] = (await report(e)).runs[0]!.changes
     expect(row).toMatchObject({ memoryId: 'mem_new', group: 'g_m' })
+    await markAdopted(e.decisions, 'pd_m', [row!.op])
     const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_m', op: row!.op }))
     expect(out).toMatchObject({ code: 'stale', undoBlock: { memoryId: 'mem_old' } })
   })
@@ -1127,6 +1148,7 @@ describe('dreams-report', () => {
     expect(run).toMatchObject({ state: 'finished', undoneAt: NOW + 5, isUndoIncomplete: true })
     expect(run.changes).toEqual([expect.objectContaining({ memoryId: 'mem_w', kind: 'edit', isUndoable: true })])
     expect(run.drill!.proposals[0]).toMatchObject({ state: 'open', isAdoptable: false })
+    await markAdopted(e.decisions, 'pd_run', [run.changes[0]!.op])
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: run.changes[0]!.op }))
     const after = (await report(e)).runs[0]!
     expect(after).toMatchObject({ state: 'undone', undoneAt: NOW + 5 })
@@ -1220,16 +1242,20 @@ describe('待处理视图不再带按范围的稿数', () => {
   })
 })
 
-describe('整批撤销被挡', () => {
-  it('结果里的 undoBlock 指到挡住的那一项，什么都没动', async () => {
+describe('撤销被挡', () => {
+  it('整批请求回参数不合法；按 op 撤时结果里的 undoBlock 指到挡住的那一项；都什么都没动', async () => {
     const e = env({ withDreams: true, workspacePath: WS })
     const memory = await seedWorkspace(e)
     await dreamsBatchWithEdit(e, 'pd_run', memory)
     const op = (await e.decisions.listSettled())[0]!.changes![0]!.op
+    await markAdopted(e.decisions, 'pd_run', [op])
     await e.store.update((await e.store.get('mem_w', { workspacePath: WS }))!, r => ({ ...r, summary: '用户之后又改过' }))
-    const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    const entry = (await e.decisions.listSettled())[0]
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('invalid-args')
+    const out = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op }))
     expect(out).toMatchObject({ code: 'stale', undoBlock: { op, memoryId: 'mem_w', reason: 'changed' } })
     expect((await e.store.get('mem_w', { workspacePath: WS }))!.summary).toBe('用户之后又改过')
+    expect((await e.decisions.listSettled())[0]).toEqual(entry)
   })
 })
 

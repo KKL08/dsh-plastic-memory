@@ -115,7 +115,7 @@ describe('打开详情', () => {
     expect(screen.getByText('提交前跑 typecheck').closest('li')).toHaveClass('pm-flash')
   })
 
-  it('从「全部记忆总览」打开详情再返回列表：不往导航里写，左栏范围不动；来的那一行照样高亮', async () => {
+  it('从「总览」打开详情再返回列表：不往导航里写，左栏范围不动；来的那一行照样高亮', async () => {
     const nav = createNavStore({ view: 'library', scope: ALL_SCOPE })
     const { gateway } = setup(okDetail(detail()), nav, undefined, ALL_SCOPE)
     // 「全部」按最近更新分段，早的那段默认收起：让这一条落在展开的那段里

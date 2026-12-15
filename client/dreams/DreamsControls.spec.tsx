@@ -410,6 +410,23 @@ describe('立即运行', () => {
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
   })
 
+  it('做完的这次是一串里的续跑：合成的那一项展开并滚进视野', async () => {
+    const scrolled: Element[] = []
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    renderDreams({
+      report: reportResult([run({ entryId: 'pd_new', at: NOW }), run({ entryId: 'pd_run2', chain: 'pd_run1' }), run({ entryId: 'pd_run1', chain: 'pd_run1', at: NOW - 7_200_000 })]),
+      respond: c => c.cmd === 'run-dreams' ? { ok: true, cmd: 'run-dreams', dreams: { kind: 'completed', usageTokens: 0 }, decisionId: 'pd_run2' } : undefined,
+    })
+    const records = () => within(screen.getByRole('region', { name: '运行记录' })).getAllByRole('listitem').filter(li => li.classList.contains('pm-dreams-run-item'))
+    await waitFor(() => { expect(records()).toHaveLength(2) })
+    const toggleOf = (li: HTMLElement) => within(li).getAllByRole('button')[0]!
+    expect(toggleOf(records()[1]!)).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    await waitFor(() => { expect(toggleOf(records()[1]!)).toHaveAttribute('aria-expanded', 'true') })
+    expect(scrolled).toContain(records()[1])
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+  })
+
   it('没有会话在跑：发 run-dreams，回来后重取报告', async () => {
     const { commands } = renderDreams({ respond: c => c.cmd === 'run-dreams' ? { ok: true, cmd: 'run-dreams', dreams: { kind: 'completed' }, decisionId: 'pd_run2' } : undefined })
     await waitFor(() => { expect(commands().filter(c => c.cmd === 'dreams-report')).toHaveLength(1) })

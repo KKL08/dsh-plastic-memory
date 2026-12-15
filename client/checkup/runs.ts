@@ -5,19 +5,19 @@
  * 3. 体检视图里 isInProgress 的（别的窗口或自动体检认领着这个范围）。
  * 本窗口发起、还在跑的「全部」让各范围都算进行中；「全部」回了 busy 只算「全部」自己（它没在查，是别处在查某个范围，
  * 那个范围由体检视图的 isInProgress 说明）；「全部」在任一范围进行中时都算。命令回别的错误（拿不到模型等）不算进行中，
- * 记成这个范围的「没做成」，体检页结果行读它；再发起一次、或体检视图里这个范围出现晚于失败的完成（别处体检成功了）就清掉。
+ * 回 busy 却带了原因的（这个范围的记忆梦境还原没做完，没有别处在体检）也不算，都记成这个范围的「没做成」，体检页结果行读它；再发起一次、或体检视图里这个范围出现晚于失败的完成（别处体检成功了）就清掉。
  * 状态挂在记忆页这一层，切范围、切视图都不丢；体检按钮和结果行读同一份。
  * 整理索引和体检共用范围认领，体检视图分不出是谁占着：本窗口的整理（organize.ts，同样挂在这一层）算进行中，
  * 体检按钮和结果行按整理说；这个范围本窗口在体检时仍按体检说。别的窗口发起的整理仍按体检说。
  */
 import { useEffect, useRef, useState } from 'react'
-import { checkupKey, sameScope, type CheckupView, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
+import { checkupKey, sameScope, type BusyReason, type CheckupView, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type NotRunReason } from '../gateway.ts'
 import { ALL_SCOPE, type PageScope } from '../nav.ts'
 import { useOrganizeRuns, type OrganizeRuns } from './organize.ts'
 
-/** 本窗口发起的手动体检没做成（busy 之外的错误）：错误码和宿主或执行器的原话；什么都没执行的几种另带 notRun（见网关）。 */
-export interface RunFailure { code: GuiErrorCode; detail: string | undefined; notRun?: NotRunReason }
+/** 本窗口发起的手动体检没做成（busy 之外的错误，和带了原因的 busy）：错误码和宿主或执行器的原话；什么都没执行的几种另带 notRun（见网关），带原因的 busy 另带 busyReason。 */
+export interface RunFailure { code: GuiErrorCode; detail: string | undefined; notRun?: NotRunReason; busyReason?: BusyReason }
 
 export interface CheckupRuns {
   /** 让 scope 显示「体检中…」的那个范围：本窗口发起的「全部」是 ALL_SCOPE；scope 是「全部」时取第一个在体检的。没有为 undefined。 */
@@ -88,9 +88,11 @@ export function useCheckupRuns(session: BorrowedSession, checkups: CheckupView |
       setLocal((prev) => {
         const next = new Map(prev)
         if (result.ok) next.delete(key)
-        else if (result.code === 'busy') next.set(key, { scope, state: 'busy' })
+        else if (result.code === 'busy' && result.busyReason === undefined) next.set(key, { scope, state: 'busy' })
         else {
-          const failure: RunFailure = { code: result.code, detail: result.detail, ...(result.notRun === undefined ? {} : { notRun: result.notRun }) }
+          const failure: RunFailure = {
+            code: result.code, detail: result.detail, ...(result.notRun === undefined ? {} : { notRun: result.notRun }), ...(result.busyReason === undefined ? {} : { busyReason: result.busyReason }),
+          }
           next.set(key, { scope, state: 'failed', failure, failedAt: Date.now() })
         }
         return next

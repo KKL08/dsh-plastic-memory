@@ -73,6 +73,8 @@ export interface ViewInput {
   retentionMs?: number
   /** 待决账本这次没读全（open、settled 只是读到的那些）：待处理视图带上 isIncomplete。缺省读全了。 */
   isLedgerIncomplete?: boolean
+  /** 所在那一串已还原的记忆梦境运行（批次条目 id）：它们的稿不能采纳、不进待处理。缺省没有。 */
+  restoredRuns?: ReadonlySet<string>
 }
 
 /**
@@ -295,7 +297,7 @@ function dreamDraftItems(input: ViewInput): PendingItem[] {
   const recordAt: RecordAt = (scope, memoryId) => copyAt(input.data, scope, memoryId)?.record
   const runs = input.settled.filter(e => kindOf(e) === 'brewing-dreams-run')
     .sort((a, b) => b.settled!.at - a.settled!.at || a.id.localeCompare(b.id))
-  return runs.flatMap(e => expandDreamDrafts(e, recordAt, at => !isScopeIncomplete(input, at)).filter(d => d.isAdoptable).map(d => dreamDraftItem(e, d))
+  return runs.flatMap(e => expandDreamDrafts(e, recordAt, at => !isScopeIncomplete(input, at), input.restoredRuns?.has(e.id) === true).filter(d => d.isAdoptable).map(d => dreamDraftItem(e, d))
     .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')))
 }
 
@@ -704,6 +706,8 @@ function deductionsOf(health: ReturnType<typeof scoreScope>['health']): HealthVi
 export function buildCheckupView(input: {
   dreamsState?: DreamsState
   dreamsConfig?: DreamsConfig
+  /** 运行前快照的开关（brewingDreams.restoreSnapshots）；缺省按开着。 */
+  restoreSnapshots?: boolean
   now: number
   governanceEnabled: boolean
   settings: ReadonlyMap<string, AutoCheckupFrequency>
@@ -725,7 +729,7 @@ export function buildCheckupView(input: {
     // 上一个发布版只认 model：读不出时写成没选
     model: input.selections.checkup === 'unreadable' ? null : input.selections.checkup,
     selections: input.selections,
-    ...(input.dreamsState === undefined ? {} : { dreams: dreamsOverview(input.dreamsState, input.dreamsConfig ?? DREAMS_DEFAULTS, input.now) }),
+    ...(input.dreamsState === undefined ? {} : { dreams: dreamsOverview(input.dreamsState, input.dreamsConfig ?? DREAMS_DEFAULTS, input.restoreSnapshots ?? true, input.now) }),
     scopes: input.scopes.map(scope => {
       const { frequency, isOwn } = resolveAutoCheckup(input.settings, scope)
       const lastCheckupAt = input.lastCheckupAt(scope)
@@ -764,8 +768,8 @@ function scopeDutyOf(state: DreamsState | undefined, config: DreamsConfig | unde
   return { ...status, ...(checkedAt !== undefined ? { dreamsCheckedAt: checkedAt } : {}) }
 }
 
-/** 体检视图顶层的记忆梦境总况：两个默认开关（「全部」上的，没设为关）、最近七天的用量和上限。 */
-function dreamsOverview(state: DreamsState, config: DreamsConfig, now: number): NonNullable<CheckupView['dreams']> {
+/** 体检视图顶层的记忆梦境总况：两个默认开关（「全部」上的，没设为关）、最近七天的用量和上限、运行前快照开没开。 */
+function dreamsOverview(state: DreamsState, config: DreamsConfig, restoreSnapshots: boolean, now: number): NonNullable<CheckupView['dreams']> {
   return {
     isComplete: state.isComplete,
     defaultEnabled: state.settings.get(DREAMS_ALL_KEY) ?? false,
@@ -773,6 +777,7 @@ function dreamsOverview(state: DreamsState, config: DreamsConfig, now: number): 
     weekTokens: usageWithin(state.usageRuns, now),
     weekCap: config.weeklyTokenCap,
     minIntervalDays: config.minIntervalDays,
+    restoreSnapshots,
   }
 }
 

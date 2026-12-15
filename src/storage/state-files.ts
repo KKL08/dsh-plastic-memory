@@ -27,7 +27,7 @@ function isAlive(pid: number): boolean {
 }
 
 /** tmp 命名带 pid，与 FileTable.atomicWrite 同规则。 */
-function tmpPathFor(path: string): string {
+export function tmpPathFor(path: string): string {
   return `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
 }
 

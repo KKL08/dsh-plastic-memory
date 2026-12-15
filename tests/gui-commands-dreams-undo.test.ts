@@ -7,15 +7,18 @@ import { applyChangeset, rollBackEntry, settleOpenGroups } from '../src/tools/ch
 import { basisOf } from '../src/governance/changeset.ts'
 import { mergePlan, splitPlan } from '../src/governance/changeset-plans.ts'
 import type { PendingDecision } from '../src/governance/schema.ts'
+import type { ChangeReceipt } from '../src/governance/changeset.ts'
 import type { PendingTable } from '../src/governance/decisions.ts'
 import { premiseDigest } from '../src/links.ts'
 import { readIndex, UNSORTED_TITLE } from '../src/topic-index.ts'
 import { allEntries, env, err, ok, NOW, root, SESSION_WS } from './helpers/gui-command-env.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 
 // 记忆梦境运行的撤销：删除不碰运行记录、有成员已彻底删除的组撤不了、主题整理不随撤销还原、报告预先算能不能撤。
-// 真实临时目录和侧表，走界面命令。
+// 撤销只收用户采纳的稿留下的回执（按 op 一条一条撤），整批请求和梦境自动整理的回执都回参数不合法（退回整次运行走「还原到这次运行之前」）；
+// 测撤销机制的用例先用 markAdopted 把要撤的回执标成采纳稿留下的。真实临时目录和侧表，走界面命令。
 
 const G = { kind: 'global' } as const
 const quiet = { info() {}, warn() {}, error() {} }
@@ -62,6 +65,8 @@ async function assignTopic(e: Env, memoryIds: string[], topic: string) {
 
 const entryOf = async (e: Env) => (await e.decisions.listSettled()).find(d => d.id === 'pd_run')
 const opOf = (entry: PendingDecision, group: string) => entry.changes!.find(c => c.group === group)!.op
+/** 这几组（各取组里第一条回执的 op，按 op 撤时连同整组）当成用户采纳的稿写下的，撤销才收。 */
+const adopt = (e: Env, entry: PendingDecision, groups: readonly string[]) => markAdopted(e.decisions, 'pd_run', groups.map(g => opOf(entry, g)))
 const content = async (e: Env, id: string) => (await e.store.get(id, {}))?.content
 const statusOf = async (e: Env, id: string) => (await e.store.get(id, {}))?.status
 const topicOf = async (e: Env, id: string) => {
@@ -77,7 +82,7 @@ const runOf = async (e: Env) => (await report(e)).runs.find(r => r.entryId === '
 const resultOf = async (e: Env, group: string) => (await runOf(e))!.changes.find(c => c.group === group)
 
 describe('删除梦境动过的记忆之后的运行记录', () => {
-  it('彻底删除 g1 里被并掉的 b：运行还在，g1 标有成员已彻底删除，g2 能单撤；撤销全部跳过 g1、撤完其余组；回看稿还在且不显示已撤销', async () => {
+  it('彻底删除 g1 里被并掉的 b：运行还在，g1 标有成员已彻底删除，g2 能单撤；撤完 g2 后 g1 的回执留着；回看稿还在且不显示已撤销', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e, { review: true })
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
@@ -88,25 +93,27 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     expect(run.review?.items[0]).toMatchObject({ id: 'r1', blockReason: 'member-deleted' })
     expect(run.review?.items[0]?.isUndone).toBeUndefined()
 
-    const all = ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
-    expect(all.undoSkipped).toBeUndefined()
+    // 原来这里走整批撤销（跳过 g1、撤完其余组）；整批撤销已拿掉，改成把能撤的 g2 当采纳稿按 op 撤
+    await adopt(e, entry, ['g2'])
+    const one = ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g2') }))
+    expect(one.undoSkipped).toBeUndefined()
     expect([await content(e, 'mem_c'), await statusOf(e, 'mem_d')]).toEqual(['丙的正文。', 'active'])
     expect(await content(e, 'mem_a')).toBe('甲乙合并稿。')
     // g1 的回执留着：运行记录靠它列出这一组
     expect((await entryOf(e))?.changes?.map(c => c.op)).toEqual(entry.changes!.filter(c => c.group === 'g1').map(c => c.op))
     const after = (await runOf(e))!
-    expect(after.state).toBe('undone')
     expect(after.changes.find(c => c.group === 'g1')).toMatchObject({ blockReason: 'member-deleted' })
     expect(after.review?.items[0]?.isUndone).toBeUndefined()
   })
 
-  it('彻底删除 g1 的成员之后 g2 能单撤；再撤销全部时剩下的每一组都有成员已彻底删除：回 stale，不报成功', async () => {
+  it('彻底删除 g1 的成员之后 g2 能单撤；再撤剩下的 g1（成员已彻底删除）：回 stale，不报成功', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e)
+    await adopt(e, entry, ['g1', 'g2'])
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g2') }))
     expect([await content(e, 'mem_c'), await statusOf(e, 'mem_d')]).toEqual(['丙的正文。', 'active'])
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('stale')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))).toMatchObject({ code: 'stale', undoBlock: { memoryId: 'mem_b', reason: 'member-deleted' } })
     expect(await content(e, 'mem_a')).toBe('甲乙合并稿。')
     expect((await runOf(e))?.state).not.toBe('undone')
   })
@@ -114,32 +121,38 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
   it('有成员已彻底删除的组按 op 撤：回 stale，什么都不动', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e)
+    await adopt(e, entry, ['g1'])
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
     expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))).toMatchObject({ code: 'stale', undoBlock: { memoryId: 'mem_b', reason: 'member-deleted' } })
     expect(await content(e, 'mem_a')).toBe('甲乙合并稿。')
     expect((await entryOf(e))?.changes).toHaveLength(entry.changes!.length)
   })
 
-  it('每一组都有成员被彻底删除：撤销全部回 stale，不报成功，也不标已撤销', async () => {
+  it('每一组都有成员被彻底删除：逐组按 op 撤都回 stale，不报成功，也不标已撤销', async () => {
     const e = env({ withDreams: true })
-    await seedRun(e)
+    const entry = await seedRun(e)
+    await adopt(e, entry, ['g1', 'g2'])
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_d', layer: G }))
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))).toMatchObject({ code: 'stale', undoBlock: { reason: 'member-deleted' } })
+    for (const group of ['g2', 'g1']) {
+      expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, group) }))).toMatchObject({ code: 'stale', undoBlock: { reason: 'member-deleted' } })
+    }
+    expect([await content(e, 'mem_a'), await content(e, 'mem_c')]).toEqual(['甲乙合并稿。', '丙丁合并稿。'])
     const run = (await runOf(e))!
     expect(run.undoneAt).toBeUndefined()
     expect(run.changes.map(c => c.blockReason)).toEqual(['member-deleted', 'member-deleted'])
   })
 
-  it('记忆库有文件读不出时不推「已彻底删除」：g1 不标 member-deleted，撤销全部照常被挡在 g1（原因与报告一致，快照里那条已抹掉按过期）、什么都不动', async () => {
+  it('记忆库有文件读不出时不推「已彻底删除」：g1 不标 member-deleted，按 op 撤 g1 照常被挡（原因与报告一致，快照里那条已抹掉按过期）、什么都不动', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e)
+    await adopt(e, entry, ['g1'])
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
     // 读不出的那个文件可能就是 mem_b 的一份：报告和撤销都不知道它是不是真的不在了
     await writeFile(join(root, GLOBAL_DIR, '坏文件.md'), '---\nid: [坏的\n---\n正文')
     const g1 = (await runOf(e))!.changes.find(c => c.group === 'g1')!
     expect(g1.blockReason).not.toBe('member-deleted')
-    const failure = err(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    const failure = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
     expect(failure.code).toBe('not-found')
     expect(failure.undoBlock?.reason).toBe(g1.blockReason)
     expect(g1.blockReason).toBe('expired')
@@ -168,7 +181,8 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
 
   it('同一个项目还有一个手工改名的目录，被删的那条在里面还有一份：报告不标 member-deleted，和撤销时的判定一致', async () => {
     const e = env({ withDreams: true })
-    await seedRun(e)
+    const entry = await seedRun(e)
+    await adopt(e, entry, ['g1'])
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
     // 标准目录在（定位只看它），改名目录标着同一个项目、放着 mem_b 的一份：读全的副本清单两个目录都读
     await e.store.create(record({ id: 'mem_w', name: '项目里的', scope: 'workspace', workspacePath: SESSION_WS }))
@@ -177,16 +191,22 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     await writeFile(join(renamed, WORKSPACE_MARKER), `${SESSION_WS}\n`)
     await writeFile(join(renamed, 'mem_b.md'), encodeRecord(record({ id: 'mem_b', name: '乙', scope: 'workspace', workspacePath: SESSION_WS }), {}))
     expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock?.reason).not.toBe('member-deleted')
+    // 按 op 撤 g1：撤销照样被挡（撤不回），但挡的原因不是成员已彻底删除
+    const blocked = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
+    expect(blocked.undoBlock).toBeDefined()
+    expect(blocked.undoBlock?.reason).not.toBe('member-deleted')
   })
 
   it('记忆根下有一个断链：报告不标 member-deleted（认领里的副本清单同样读不全）', async () => {
     const e = env({ withDreams: true })
-    await seedRun(e)
+    const entry = await seedRun(e)
+    await adopt(e, entry, ['g1'])
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
     await symlink(join(root, 'nowhere'), join(root, 'dangling'))
     expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock?.reason).not.toBe('member-deleted')
+    const blocked = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
+    expect(blocked.undoBlock).toBeDefined()
+    expect(blocked.undoBlock?.reason).not.toBe('member-deleted')
   })
 
   it('一个项目目录的标记被删了（项目清单读不全）：报告不标 member-deleted', async () => {
@@ -212,20 +232,22 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     }
   })
 
-  it('g1 的保留方被移到项目（不是删除）：g1 不算有成员已删除，按 op 撤和撤销全部照旧被挡', async () => {
+  it('g1 的保留方被移到项目（不是删除）：g1 不算有成员已删除，按 op 撤照旧被挡在之后改过', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e)
+    await adopt(e, entry, ['g1'])
     ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_a', workspacePath: SESSION_WS }))
     expect((await resultOf(e, 'g1'))?.blockReason).toBe('changed')
     const one = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
     expect([one.code, one.detail]).toEqual(['stale', expect.not.stringContaining('彻底删除')])
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock).toMatchObject({ memoryId: 'mem_a', reason: 'changed' })
+    expect(one.undoBlock).toMatchObject({ memoryId: 'mem_a', reason: 'changed' })
     expect(await content(e, 'mem_c')).toBe('丙丁合并稿。')
   })
 
   it('软删 g2 的保留方 c：运行还在，g2 标在最近删除里，撤 g2 回 deleted、g1 能撤；从最近删除恢复 c 之后 g2 又能撤', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e)
+    await adopt(e, entry, ['g1', 'g2'])
     e.clock.now += 60_000
     ok(await e.run({ cmd: 'forget', memoryId: 'mem_c', layer: G }))
     expect(await entryOf(e)).toBeDefined()
@@ -239,7 +261,7 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     expect([await content(e, 'mem_c'), await statusOf(e, 'mem_d')]).toEqual(['丙的正文。', 'active'])
   })
 
-  it('梦境新建的一条后来被彻底删除：它所在的组标有成员已彻底删除，撤销全部跳过它、撤完其余组', async () => {
+  it('梦境新建的一条后来被彻底删除：它所在的组标有成员已彻底删除、按 op 撤回 stale，其余组照样能撤', async () => {
     const e = env({ withDreams: true })
     for (const [id, name] of [['mem_o', '原件'], ['mem_c', '丙'], ['mem_d', '丁']] as const) {
       await e.store.create(record({ id, name, summary: `${name}的摘要`, content: `${name}的正文。` }))
@@ -253,18 +275,21 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     ]
     await applyChangeset(ops, { entryId: 'pd_run', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
     await e.store.writeSection(() => e.decisions.finishChangeRun('pd_run', { writes: [] }))
+    const entry = (await entryOf(e))!
+    await adopt(e, entry, ['gs', 'g2'])
     ok(await e.run({ cmd: 'forget', memoryId: 'mem_n1', layer: G }))
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_n1', layer: G }))
     expect((await resultOf(e, 'gs'))?.blockReason).toBe('member-deleted')
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g2') }))
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'gs') }))).toMatchObject({ code: 'stale', undoBlock: { memoryId: 'mem_n1', reason: 'member-deleted' } })
     expect(await content(e, 'mem_c')).toBe('丙的正文。')
     expect([await statusOf(e, 'mem_o'), await statusOf(e, 'mem_n2')]).toEqual(['deleted', 'active'])
-    expect((await runOf(e))?.state).toBe('undone')
   })
 
   it('含密钥的记忆走硬删：它所在的组标有成员已彻底删除，运行还在，其余组能撤', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e)
+    await adopt(e, entry, ['g1'])
     const c = (await e.store.get('mem_c', {}))!
     await e.store.update(c, r => ({ ...r, content: `token ${FAKE_SECRET.sk}` }), G)
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_c', layer: G }))
@@ -274,12 +299,14 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     expect(await content(e, 'mem_a')).toBe('甲的正文。')
   })
 
-  it('用户手删记忆文件：它所在的组标有成员已彻底删除，撤销全部跳过它、撤完其余组', async () => {
+  it('用户手删记忆文件：它所在的组标有成员已彻底删除、按 op 撤回 stale，其余组照样能撤', async () => {
     const e = env({ withDreams: true })
-    await seedRun(e)
+    const entry = await seedRun(e)
+    await adopt(e, entry, ['g1', 'g2'])
     await rm((await e.store.locate('mem_b', G))!.filePath)
     expect((await resultOf(e, 'g1'))?.blockReason).toBe('member-deleted')
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g2') }))
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))).toMatchObject({ code: 'stale', undoBlock: { memoryId: 'mem_b', reason: 'member-deleted' } })
     expect([await content(e, 'mem_a'), await content(e, 'mem_c')]).toEqual(['甲乙合并稿。', '丙的正文。'])
   })
 
@@ -304,15 +331,16 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
 })
 
 describe('主题整理不随撤销还原', () => {
-  it('撤销全部：记忆还原，主题整理不还原；之后运行显示已撤销，运行记录留着主题整理', async () => {
+  it('记忆的改动逐组撤完：记忆还原，主题整理不还原；条目留着，运行记录列着主题整理', async () => {
     const e = env({ withDreams: true })
-    await seedRun(e, { index: true })
+    const entry = await seedRun(e, { index: true })
     expect(await topicOf(e, 'mem_e')).toBe('杂项')
-    const all = ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
-    expect(all.undoSkipped).toBeUndefined()
+    await adopt(e, entry, ['g1', 'g2'])
+    for (const group of ['g2', 'g1']) expect(ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, group) })).undoSkipped).toBeUndefined()
     expect([await content(e, 'mem_a'), await content(e, 'mem_c'), await statusOf(e, 'mem_b')]).toEqual(['甲的正文。', '丙的正文。', 'active'])
     expect(await topicOf(e, 'mem_e')).toBe('杂项')
-    expect(await runOf(e)).toMatchObject({ state: 'undone', indexOps: 1, indexTopics: ['杂项'] })
+    expect((await entryOf(e))?.changes ?? []).toEqual([])
+    expect(await runOf(e)).toMatchObject({ indexOps: 1, indexTopics: ['杂项'] })
     expect((await runOf(e))?.isUndoIncomplete).toBeUndefined()
   })
 
@@ -325,7 +353,7 @@ describe('主题整理不随撤销还原', () => {
     expect(await content(e, 'mem_a')).toBe('甲乙合并稿。')
   })
 
-  it('只做了主题整理的运行：撤销全部回不存在，主题不动', async () => {
+  it('只做了主题整理的运行：整批撤销请求回参数不合法，主题不动、条目原样留着', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_e', name: '戊', summary: '戊的摘要', content: '戊的正文。' }))
     await e.store.maintain(G)
@@ -333,8 +361,10 @@ describe('主题整理不随撤销还原', () => {
     await assignTopic(e, ['mem_e'], '杂项')
     await e.store.writeSection(() => e.decisions.finishChangeRun('pd_run', { writes: [] }))
     expect(await runOf(e)).toMatchObject({ changes: [], results: [], indexOps: 1 })
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('not-found')
+    const before = await entryOf(e)
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('invalid-args')
     expect(await topicOf(e, 'mem_e')).toBe('杂项')
+    expect(await entryOf(e)).toEqual(before)
   })
 })
 
@@ -355,6 +385,7 @@ describe('报告预先算能不能撤', () => {
   ])('梦境之后保留方被%s（内容没动）：这一组标 changed、不能撤，单撤同样回之后改过，别的组照样能撤', async (_label, patch) => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e)
+    await adopt(e, entry, ['g1'])
     const a = (await e.store.get('mem_a', {}))!
     await e.store.update(a, r => ({ ...r, ...patch }), G)
     expect(await resultOf(e, 'g1')).toMatchObject({ isUndoable: false, blockReason: 'changed' })
@@ -369,7 +400,7 @@ describe('报告预先算能不能撤', () => {
     expect((await resultOf(e, 'g1'))?.blockReason).toBe('member-deleted')
   })
 
-  it('同一组里一条的改前快照过期、另一条在最近删除里：报告标 expired，单撤这一组和撤销全部也都回过期，不让用户先去恢复', async () => {
+  it('同一组里一条的改前快照过期、另一条在最近删除里：报告标 expired，单撤这一组也回过期，不让用户先去恢复', async () => {
     const e = env({ withDreams: true })
     for (const [id, name] of [['mem_a', '甲'], ['mem_c', '丙']] as const) await e.store.create(record({ id, name, summary: `${name}的摘要`, content: `${name}的正文。` }))
     const get = async (id: string) => (await e.store.get(id, {}))!
@@ -380,6 +411,7 @@ describe('报告预先算能不能撤', () => {
     await applyChangeset([edit(await get('mem_a')), edit(await get('mem_c'))], { entryId: 'pd_run', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
     await e.store.writeSection(() => e.decisions.finishChangeRun('pd_run', { writes: [] }))
     const entry = (await entryOf(e))!
+    await adopt(e, entry, ['g1'])
     // 甲的改前快照过了保留期（清扫拿掉），丙在最近删除里；按逆序推演先碰到丙
     await e.snapshots.discard(entry.changes!.find(c => c.memoryId === 'mem_a')!.snapshotId!)
     e.clock.now += 60_000
@@ -387,7 +419,6 @@ describe('报告预先算能不能撤', () => {
 
     expect((await resultOf(e, 'g1'))?.blockReason).toBe('expired')
     expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))).toMatchObject({ code: 'not-found', undoBlock: { memoryId: 'mem_a', reason: 'expired' } })
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))).toMatchObject({ code: 'not-found', undoBlock: { memoryId: 'mem_a', reason: 'expired' } })
     expect(await statusOf(e, 'mem_c')).toBe('deleted')
   })
 
@@ -431,14 +462,37 @@ describe('撤过的项留在运行记录里', () => {
     return (await entryOf(e))!
   }
   const renameOp = (entry: PendingDecision) => entry.changes!.find(c => c.id === 'o_rename')!.op
+  const renameReceipt = (entry: PendingDecision) => entry.changes!.find(c => c.id === 'o_rename')!
   const name = async (e: Env, id: string) => (await e.store.get(id, {}))?.name
 
-  it('单撤一条改了名称的回执后重取报告：这一项列在撤过的项里、名字是撤后的名字，不再列在直接做了的里；账本条目上这一笔读回来字段都在', async () => {
-    const e = env({ withDreams: true })
+  /** 建 env 时顺手接住账本表：把条目改写成旧版留下的样子要直接写表。 */
+  function envWithTable(): { e: Env; table: () => PendingTable } {
+    let table: PendingTable | undefined
+    const e = env({ withDreams: true, wrapPending: (t) => { table = t; return t } })
+    return { e, table: () => table! }
+  }
+
+  /**
+   * 旧版撤销留下的数据：旧版每撤成一项就在条目上记下撤过的回执（undoneChanges），整批撤销还标上 batchUndoneAt。现在撤销不再写这两项，
+   * 旧条目还带着，运行记录照旧按它们列。做法：这几项（成组的整组一项）标成采纳稿留下的、逆序按 op 撤掉（记忆真还原、回执真拿掉），
+   * 再把账本条目改写成旧版的样子：标采纳用的补记拿掉（回看补记报告换回撤之前的），按给的顺序记上撤过的回执；isBatch 时再标整批撤销。
+   */
+  async function undoLikeOldVersion(e: Env, table: PendingTable, units: readonly (readonly ChangeReceipt[])[], opts: { isBatch?: boolean } = {}) {
+    const before = (await entryOf(e))!
+    await markAdopted(e.decisions, 'pd_run', units.map(u => u[0]!.op))
+    for (const unit of [...units].reverse()) ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: unit[0]!.op }))
+    const { sessionReview: _marked, ...after } = (await entryOf(e))!
+    const undone = units.flat().map(({ id, op, memoryId, scopeKey, kind, group }) => ({ id, op, memoryId, scopeKey, kind, ...(group !== undefined ? { group } : {}), at: NOW }))
+    await table.put('pd_run', { ...after, ...(before.sessionReview !== undefined ? { sessionReview: before.sessionReview } : {}), undoneChanges: [...(after.undoneChanges ?? []), ...undone] })
+    if (opts.isBatch === true) await e.store.writeSection(() => e.decisions.markBatchUndone('pd_run', NOW))
+  }
+
+  it('旧版单撤一条改了名称的回执后留下的数据，重取报告：这一项列在撤过的项里、名字是撤后的名字，不再列在直接做了的里；账本条目上这一笔读回来字段都在', async () => {
+    const { e, table } = envWithTable()
     const entry = await seedRename(e)
     const op = renameOp(entry)
     expect((await runOf(e))!.names.mem_a).toBe('甲（梦境改名）')
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op }))
+    await undoLikeOldVersion(e, table(), [[renameReceipt(entry)]])
     const run = (await runOf(e))!
     expect(run.changes.map(c => c.memoryId)).toEqual(['mem_c'])
     expect(run.undoneChanges).toEqual([{ op, ops: [op], memoryId: 'mem_a', kind: 'edit' }])
@@ -446,19 +500,19 @@ describe('撤过的项留在运行记录里', () => {
     expect((await entryOf(e))!.undoneChanges).toEqual([{ id: 'o_rename', op, memoryId: 'mem_a', scopeKey: 'global', kind: 'edit', at: NOW }])
   })
 
-  it('合并组单撤：撤过的项合成一项，ops 是整组；账本上按回执各记一笔', async () => {
-    const e = env({ withDreams: true })
+  it('旧版合并组单撤后留下的数据：撤过的项合成一项，ops 是整组；账本上按回执各一笔读得回来', async () => {
+    const { e, table } = envWithTable()
     const entry = await seedRename(e)
     const group = entry.changes!.filter(c => c.group === 'g1')
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: group[0]!.op }))
+    await undoLikeOldVersion(e, table(), [group])
     expect((await runOf(e))!.undoneChanges).toEqual([{ op: group[0]!.op, ops: group.map(c => c.op), memoryId: 'mem_c', kind: group[0]!.kind, group: 'g1' }])
     expect((await entryOf(e))!.undoneChanges?.map(u => [u.op, u.group])).toEqual(group.map(c => [c.op, 'g1']))
   })
 
-  it('条目还留着（有回看补记报告）时整批撤销：撤过的项都列出来，回看补记写下的那一组不重复列；运行标已整批撤销', async () => {
-    const e = env({ withDreams: true })
+  it('旧版整批撤销留下的数据（条目因回看补记报告留着）：撤过的项都列出来，回看补记写下的那一组不重复列；运行标已整批撤销', async () => {
+    const { e, table } = envWithTable()
     const entry = await seedRun(e, { review: true })
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    await undoLikeOldVersion(e, table(), [entry.changes!.filter(c => c.group === 'g1'), entry.changes!.filter(c => c.group === 'g2')], { isBatch: true })
     const run = (await runOf(e))!
     expect(run.state).toBe('undone')
     expect(run.changes).toEqual([])
@@ -478,53 +532,33 @@ describe('撤过的项留在运行记录里', () => {
     expect((await entryOf(e))?.undoneChanges).toBeUndefined()
   })
 
-  it('条目带着没做完的组时用户单撤另一项：开头顺手撤掉的半个组不记，只记用户撤的那一项', async () => {
+  it('条目带着没做完的组时用户单撤另一项（采纳稿留下的）：开头顺手撤掉半个组，用户撤的那一项还原；撤销不再在条目上记撤过的项', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRename(e, { openGroup: true })
+    await markAdopted(e.decisions, 'pd_run', [renameOp(entry)])
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
     expect(await content(e, 'mem_e')).toBe('戊的正文。')
-    expect((await entryOf(e))!.undoneChanges?.map(u => u.id)).toEqual(['o_rename'])
-    expect((await runOf(e))!.undoneChanges?.map(u => u.memoryId)).toEqual(['mem_a'])
+    expect(await name(e, 'mem_a')).toBe('甲')
+    expect((await entryOf(e))!.undoneChanges).toBeUndefined()
+    expect((await runOf(e))!.undoneChanges).toBeUndefined()
   })
 
-  it('处理矛盾的组单撤后：不进撤过的项，计进这一组的 targets，改动只算旧条', async () => {
-    const e = env({ withDreams: true })
+  it('旧版处理矛盾的组单撤后留下的数据：不进撤过的项，计进这一组的 targets，改动只算旧条', async () => {
+    const { e, table } = envWithTable()
     const entry = await seedRename(e)
     const group = entry.changes!.filter(c => c.group === 'g1')
     await e.decisions.appendDreamsResult('pd_run', { group: 'g1', fromKind: 'conflict', change: 'state-change', newer: 'mem_c', older: 'mem_d', reason: '丙更晚', excerpts: [], at: NOW })
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: group[0]!.op }))
+    await undoLikeOldVersion(e, table(), [group])
     const run = (await runOf(e))!
     expect(run.undoneChanges ?? []).toEqual([])
     expect(run.results[0]).not.toHaveProperty('op')
     expect(run.results[0]!.targets).toEqual([...new Set(group.map(c => c.memoryId))])
   })
 
-  it('记撤过的那一笔写不进去：撤销照样成功，重取后这一项不再列出，日志有一条 warn', async () => {
-    const warns: unknown[][] = []
-    const log = { info() {}, warn: (...args: unknown[]) => { warns.push(args) }, error() {} }
-    const e = env({ withDreams: true, log, wrapPending: failingUndoneNotes(() => true) })
+  it('旧版记下的撤过的那条记忆后来被彻底删除：这一项照列，名字表里没有它', async () => {
+    const { e, table } = envWithTable()
     const entry = await seedRename(e)
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
-    expect(await name(e, 'mem_a')).toBe('甲')
-    const run = (await runOf(e))!
-    expect(run.changes.map(c => c.memoryId)).toEqual(['mem_c'])
-    expect(run.undoneChanges ?? []).toEqual([])
-    expect(warns.filter(w => String(w[0]).includes('撤过'))).toHaveLength(1)
-  })
-
-  it('整批撤销时第一笔就写不进去：其余回执照样全部撤完', async () => {
-    let failures = 1
-    const e = env({ withDreams: true, log: quiet, wrapPending: failingUndoneNotes(() => failures-- > 0) })
-    await seedRename(e)
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
-    expect([await name(e, 'mem_a'), await content(e, 'mem_c'), await statusOf(e, 'mem_d')]).toEqual(['甲', '丙的正文。', 'active'])
-    expect(failures).toBeLessThan(1)
-  })
-
-  it('撤过的那条记忆后来被彻底删除：这一项照列，名字表里没有它', async () => {
-    const e = env({ withDreams: true })
-    const entry = await seedRename(e)
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
+    await undoLikeOldVersion(e, table(), [[renameReceipt(entry)]])
     ok(await e.run({ cmd: 'forget', memoryId: 'mem_a', layer: G }))
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_a', layer: G }))
     const run = (await runOf(e))!
@@ -539,6 +573,8 @@ describe('撤过的项留在运行记录里', () => {
       drills: 1, archivedSessionsRead: 0, unreadable: [], proposals: [],
       filled: [{ memoryId: 'mem_a', gap: 'missing-basis', kind: 'refine', opId: 'o_rename', excerpts: [] }],
     })
+    // 下钻直接补写的是自动整理，现在不能单撤；这里只看补写那一行撤过后怎么显示，先把它标成采纳稿留下的
+    await markAdopted(e.decisions, 'pd_run', [renameOp(entry)])
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: renameOp(entry) }))
     const run = (await runOf(e))!
     expect(run.drill?.filled[0]).toMatchObject({ opId: 'o_rename', isUndone: true })
@@ -549,6 +585,8 @@ describe('撤过的项留在运行记录里', () => {
   it('回看补记写下的一条单撤后重取：只由补记那一行写已撤销，不进撤过的项', async () => {
     const e = env({ withDreams: true })
     const entry = await seedRun(e, { review: true })
+    // r1 是自动补记写下的，现在不能单撤；这里只看补记那一行撤过后怎么显示，先把它的回执标成采纳稿留下的
+    await adopt(e, entry, ['g1'])
     ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
     const run = (await runOf(e))!
     expect(run.review?.items[0]).toMatchObject({ id: 'r1', isUndone: true })
@@ -575,23 +613,42 @@ describe('撤过的项留在运行记录里', () => {
   })
 })
 
-/** 账本表：往条目上多记撤过的项的那次写入，shouldFail 为真时抛错（模拟写入段里写不进去）。 */
-function failingUndoneNotes(shouldFail: () => boolean): (table: PendingTable) => PendingTable {
-  return failingPuts((prev, next) => (next.undoneChanges?.length ?? 0) > (prev?.undoneChanges?.length ?? 0) && shouldFail())
-}
-
-/** 账本表的其余方法原样转给真表，只拦 isFailing 为真的那几次 put。 */
-function failingPuts(isFailing: (prev: PendingDecision | undefined, next: PendingDecision) => boolean): (table: PendingTable) => PendingTable {
-  return table => new Proxy(table, {
-    get(target, key, receiver) {
-      if (key !== 'put') {
-        const value: unknown = Reflect.get(target, key, receiver)
-        return typeof value === 'function' ? value.bind(target) : value
-      }
-      return async (id: string, value: PendingDecision) => {
-        if (isFailing(await target.get(id), value)) throw new Error('账本写不进去')
-        return target.put(id, value)
-      }
-    },
+describe('撤销只收采纳稿的回执', () => {
+  /** 这次运行动过的记忆和账本条目此刻的样子：拒绝的请求前后要一模一样。 */
+  const stateOf = async (e: Env) => ({
+    entry: await entryOf(e),
+    records: await Promise.all(['mem_a', 'mem_b', 'mem_c', 'mem_d', 'mem_e'].map(id => e.store.get(id, {}))),
   })
-}
+
+  it('不带 op 的整批撤销请求：回参数不合法、指向「还原到这次运行之前」，记忆和账本条目都不动，也不标已撤销', async () => {
+    const e = env({ withDreams: true })
+    await seedRun(e, { review: true })
+    const before = await stateOf(e)
+    const r = err(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    expect([r.code, r.detail]).toEqual(['invalid-args', expect.stringContaining('还原到这次运行之前')])
+    expect(await stateOf(e)).toEqual(before)
+    expect((await runOf(e))?.undoneAt).toBeUndefined()
+  })
+
+  it('按 op 撤梦境自动整理的回执（回看补记自动写下的那组同样算自动）：回参数不合法，记忆和账本条目都不动', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRun(e, { review: true })
+    const before = await stateOf(e)
+    for (const group of ['g1', 'g2']) {
+      const r = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, group) }))
+      expect([r.code, r.detail]).toEqual(['invalid-args', expect.stringContaining('自动整理')])
+    }
+    expect(await stateOf(e)).toEqual(before)
+  })
+
+  it('采纳稿留下的回执按 op 撤得了、只撤那一组；同一次运行里自动整理的组照旧拒绝', async () => {
+    const e = env({ withDreams: true })
+    const entry = await seedRun(e)
+    await adopt(e, entry, ['g2'])
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g2') }))
+    expect([await content(e, 'mem_c'), await statusOf(e, 'mem_d')]).toEqual(['丙的正文。', 'active'])
+    expect(await content(e, 'mem_a')).toBe('甲乙合并稿。')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') })).code).toBe('invalid-args')
+    expect((await entryOf(e))?.changes?.map(c => c.op)).toEqual(entry.changes!.filter(c => c.group === 'g1').map(c => c.op))
+  })
+})

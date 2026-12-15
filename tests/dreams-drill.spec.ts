@@ -38,6 +38,8 @@ import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
 import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, isStepSystem, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境整理中的下钻补全。真文件、真操作日志、真写锁、真「不回看」清单；宿主会话和模型是边界上的替身。
 
@@ -99,6 +101,9 @@ let requestReplies: Reply[]
 let fillReplies: Reply[]
 let requestPrompts: string[]
 let fillPrompts: string[]
+/** 两段调用各自的系统提示词（按次记）。 */
+let requestSystems: string[]
+let fillSystems: string[]
 const reply = async (queue: Reply[]): Promise<string> => {
   const next = queue.shift()
   const value = typeof next === 'function' ? await (next as () => unknown)() : next
@@ -108,12 +113,15 @@ const llm: SemanticLlm = {
   model: 'stub',
   complete: async (prompt, _signal, onUsage) => {
     onUsage?.(10)
-    if (prompt.system === DRILL_REQUEST_SYSTEM_PROMPT) {
+    // 按系统提示词严格认（见 isStepSystem）：带着还原时写下的意见时，它接在末尾
+    if (isStepSystem(prompt.system, DRILL_REQUEST_SYSTEM_PROMPT)) {
       requestPrompts.push(prompt.user)
+      requestSystems.push(prompt.system)
       return reply(requestReplies)
     }
-    if (prompt.system === DRILL_FILL_SYSTEM_PROMPT) {
+    if (isStepSystem(prompt.system, DRILL_FILL_SYSTEM_PROMPT)) {
       fillPrompts.push(prompt.user)
+      fillSystems.push(prompt.system)
       return reply(fillReplies.length > 0 ? fillReplies : [{ result: 'none' }])
     }
     return '{}'
@@ -171,6 +179,8 @@ async function setup() {
   fillReplies = []
   requestPrompts = []
   fillPrompts = []
+  requestSystems = []
+  fillSystems = []
   maxDrills = 5
   runSeq = 0
 }
@@ -241,6 +251,14 @@ const undo = (decisionId: string, op?: string, context: { workspacePath: string 
   { decisionId, ...(op !== undefined ? { op } : {}), ...(allowCrossWorkspace !== undefined ? { allowCrossWorkspace } : {}) }, context,
   { store, decisions, snapshots, dreams, log: quiet, ignores: { unignoreIfSame: async () => false }, now: () => NOW },
 )
+/**
+ * 下钻直接补上的（细化、补回）是梦境自动整理，撤销不收；测撤销机制的用例先把它们标成采纳稿留下的（markAdopted），
+ * 这样条目上就有了回看补记报告，回执撤空后条目留着（真实的采纳稿同样带着报告或稿，见 helpers/adopted-ops.ts）。
+ */
+const adoptAll = async (decisionId: string) => {
+  const entry = (await entryOf(decisionId))!
+  await markAdopted(decisions, decisionId, [...(entry.changes ?? []), ...(entry.recoveredVersions ?? [])].map(r => r.op))
+}
 /** 第 i 次请求阶段交给模型的候选（提示词里第一个 [ 起是 JSON 数组）。 */
 const requestRows = (i = 0) => JSON.parse(requestPrompts[i]!.slice(requestPrompts[i]!.indexOf('['))) as Array<{ id: string; gaps: string[] }>
 /** 叫停：活动表报这个范围有会话在跑，现跑一次定时检查，等它记下（检查只走微任务，下一个宏任务时已经记下）。 */
@@ -273,6 +291,27 @@ describe('补缺口：依据是用户原话的直接写', () => {
       filled: [{ memoryId: 'mem_d', gap: 'missing-basis', kind: 'refine', opId: entry.changes![0]!.id, excerpts: [{ sessionId: 's1', seq: 1, speaker: 'user', text: USER_REASON }] }],
     })
     expect(readCalls).toEqual(['s1'])
+  })
+
+  it('上一次还原写下了意见：请求、补写两次调用的系统提示词末尾单独一节都带着它，用户消息里没有', async () => {
+    await seed([DECISION])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [REFINE_FROM_USER]
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps(), preRunSnapshots })).kind).toBe('completed')
+    expect([requestSystems.length, fillSystems.length]).toEqual([1, 1])
+    expectRestoreNoteAtEnd(requestSystems[0]!, DRILL_REQUEST_SYSTEM_PROMPT)
+    expectRestoreNoteAtEnd(fillSystems[0]!, DRILL_FILL_SYSTEM_PROMPT)
+    for (const user of [...requestPrompts, ...fillPrompts]) expect(user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：请求、补写两次调用的系统提示词和常量全等，末尾不多一节', async () => {
+    await seed([DECISION])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [REFINE_FROM_USER]
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps())).kind).toBe('completed')
+    expect(requestSystems).toEqual([DRILL_REQUEST_SYSTEM_PROMPT])
+    expect(fillSystems).toEqual([DRILL_FILL_SYSTEM_PROMPT])
   })
 
   it('请求阶段：代码标出的缺口交给模型；补写阶段：原对话原样（不遮盖）包在引用标签里、带编号', async () => {
@@ -723,7 +762,7 @@ describe('从原话出处锚下钻补回的版本', () => {
     await fromQuote({ ...RECOVER_FROM_USER, evidence: [3, 4] })
     const [proposal] = (await entryOf('run_1'))!.drillDown!.proposals
     expect(proposal!.anchor).toMatchObject({ sessionId: 's1', kind: 'quote' })
-    const adoptDeps = { store, decisions, snapshots, dreams, checkups: { isInProgress: async () => false }, log: quiet, now: () => NOW }
+    const adoptDeps = { store, decisions, snapshots, dreams, checkups: { isInProgress: async () => false }, isRunRestored: async () => false, log: quiet, now: () => NOW }
     expect(await adoptDrillProposal('run_1', proposal!.id!, adoptDeps)).toMatchObject({ kind: 'adopted' })
     expect((await versionsOf('mem_p'))[0]!.record.sourceTrail).toEqual([expect.objectContaining({ sessionId: 's1', kind: 'quote' })])
   })
@@ -742,7 +781,7 @@ describe('从原话出处锚下钻补回的版本', () => {
 describe('推断补充的采纳', () => {
   /** 范围此刻有没有被认领（运行中为真）。 */
   let isClaimed = false
-  const adoptDeps = () => ({ store, decisions, snapshots, dreams, checkups: { isInProgress: async () => isClaimed }, log: quiet, now: () => NOW })
+  const adoptDeps = () => ({ store, decisions, snapshots, dreams, checkups: { isInProgress: async () => isClaimed }, isRunRestored: async () => false, log: quiet, now: () => NOW })
   /** 跑一次，交给用户一份细化稿（依据里有助手的话）、一份补回稿（同样有助手的话）。 */
   async function handOver() {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
@@ -948,17 +987,19 @@ describe('推断补充的采纳', () => {
     expect((await versionsOf('mem_p')).map(v => v.writes[0]!.op)).toEqual(['run_2:drill:1'])
   })
 
-  it('整次撤销没撤干净：这次运行剩下的稿不能再采纳', async () => {
+  it('旧版整次撤销标过、没撤干净的条目：这次运行剩下的稿不能再采纳', async () => {
     const { refine, recovered } = await handOver()
     expect(await adoptDrillProposal('run_1', recovered.id!, adoptDeps())).toMatchObject({ kind: 'adopted' })
-    // 补回的那一版读不清：整次撤销撤不掉它，条目留着
+    // 补回的那一版读不清：撤销撤不掉它（skipped），回执和条目留着
     const loc = await located('mem_p')
     const [v] = await versionsOf('mem_p')
     await store.history.remove(layerOf(loc), 'mem_p', v!.versionId)
     await writeFile(join(loc.dir, HISTORY_DIR, 'mem_p', 'v-bad.md'), '读不出的版本文件')
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect(await undo('run_1', recovered.id!)).toMatchObject({ kind: 'undone', skipped: 1 })
+    // 旧版整次撤销执行过就标上 batchUndoneAt；现在撤销不再标，旧数据还带着
+    await store.writeSection(() => decisions.markBatchUndone('run_1', NOW))
     const entry = (await entryOf('run_1'))!
-    expect(isDrillProposalAdoptable(entry.drillDown!.proposals[0]!, entry)).toBe(false)
+    expect(isDrillProposalAdoptable(entry.drillDown!.proposals[0]!, entry, false)).toBe(false)
     expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'stale' })
     expect((await get('mem_d')).content).toBe(DECISION.content)
   })
@@ -980,7 +1021,7 @@ describe('推断补充的采纳', () => {
     for (const bad of broken) {
       const proposal = { ...bad, id: 'run_1:drill:bad' }
       await decisionTable.put('run_1', { ...entry, drillDown: { ...entry.drillDown!, proposals: [proposal] } })
-      expect(isDrillProposalAdoptable(proposal, entry)).toBe(false)
+      expect(isDrillProposalAdoptable(proposal, entry, false)).toBe(false)
       expect(await adoptDrillProposal('run_1', proposal.id, adoptDeps())).toEqual({ kind: 'failed' })
     }
     expect((await get('mem_d')).content).toBe(DECISION.content)
@@ -1036,17 +1077,22 @@ describe('撤销', () => {
     return { d: d!, p: p! }
   }
 
-  it('撤整批：细化改回原样，补回的版本删掉，条目移出账本', async () => {
+  it('逐条撤掉细化和补回：细化改回原样，补回的版本删掉，回执都拿掉；条目因采纳稿的报告留着', async () => {
     const { d, p } = await both()
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    await adoptAll('run_1')
+    const entry = (await entryOf('run_1'))!
+    // 原来整批撤销；整批撤销已拿掉，按写下的逆序一条一条撤
+    for (const op of [...entry.changes!, ...entry.recoveredVersions!].map(r => r.op).reverse()) expect(await undo('run_1', op)).toMatchObject({ kind: 'undone' })
     expect(stable(await get('mem_d'))).toEqual(stable(d))
     expect(stable(await get('mem_p'))).toEqual(stable(p))
     expect(await versionsOf('mem_p')).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    const left = (await entryOf('run_1'))!
+    expect([left.changes ?? [], left.recoveredVersions ?? []]).toEqual([[], []])
   })
 
   it('单撤补回的那一版：只删这一版，细化留着；条目还在、回执拿掉', async () => {
     await both()
+    await adoptAll('run_1')
     const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op
     expect(await undo('run_1', op)).toMatchObject({ kind: 'undone' })
     expect(await versionsOf('mem_p')).toEqual([])
@@ -1056,15 +1102,17 @@ describe('撤销', () => {
     expect(entry.changes).toHaveLength(1)
   })
 
-  it('只有补回版本的批次：撤掉后条目移出账本；那一版已被别处删掉时照样撤成', async () => {
+  it('只有补回版本的批次：那一版已被别处删掉时照样撤成、回执拿掉；条目因采纳稿的报告留着', async () => {
     await seed([{ ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_p', 'fact-gap')] }]
     fillReplies = [RECOVER_FROM_USER]
     await dream()
+    await adoptAll('run_1')
+    const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op
     const [v] = await versionsOf('mem_p')
     await store.history.remove(layerOf(await located('mem_p')), 'mem_p', v!.versionId)
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect(await undo('run_1', op)).toMatchObject({ kind: 'undone' })
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   it('补回版本的历史读不全、又找不到那一版：回执留着，下次还能撤', async () => {
@@ -1076,12 +1124,13 @@ describe('撤销', () => {
     const [v] = await versionsOf('mem_p')
     await store.history.remove(layerOf(loc), 'mem_p', v!.versionId)
     await writeFile(join(loc.dir, HISTORY_DIR, 'mem_p', 'v-bad.md'), '读不出的版本文件')
-    const r = await undo('run_1')
-    expect(r).toMatchObject({ skipped: 1 })
+    await adoptAll('run_1')
+    const r = await undo('run_1', (await entryOf('run_1'))!.recoveredVersions![0]!.op)
+    expect(r).toMatchObject({ kind: 'undone', skipped: 1 })
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
   })
 
-  it('什么都没写、只有读不到的锚：条目留着给报告看，撤销时没有可撤的', async () => {
+  it('什么都没写、只有读不到的锚：条目留着给报告看，撤销时没有可撤的（整批请求回参数不合法，按 op 回不存在），条目不动', async () => {
     await seed([{ ...DECISION, sourceTrail: [anchor('s_gone', [0, 3], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
     await dream()
@@ -1089,8 +1138,9 @@ describe('撤销', () => {
     expect(entry.drillDown!.unreadable).toHaveLength(1)
     expect(entry.changes ?? []).toEqual([])
     expect(entry.summary).toBe('记忆梦境')
-    expect(await undo('run_1')).toMatchObject({ kind: 'error', code: 'not-found' })
-    expect((await entryOf('run_1'))!.drillDown!.unreadable).toHaveLength(1)
+    expect(await undo('run_1')).toMatchObject({ kind: 'error', code: 'invalid-args' })
+    expect(await undo('run_1', 'run_1:没有这一条')).toMatchObject({ kind: 'error', code: 'not-found' })
+    expect(await entryOf('run_1')).toEqual(entry)
   })
 
   it('什么都没做（没请求）：不留条目', async () => {
@@ -1142,10 +1192,11 @@ describe('并发：模型调用期间前台改动', () => {
     expect(await skippedOf()).toContainEqual(expect.objectContaining({ target: 'mem_p', reason: 'gone' }))
   })
 
-  it('这次运行的条目中途被撤销：之后的补回不写，运行不算做完', async () => {
+  it('这次运行的条目中途没了：之后的补回不写，运行不算做完', async () => {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
-    fillReplies = [REFINE_FROM_USER, duringFill(() => undo('run_1'), RECOVER_FROM_USER)]
+    // 原来靠整批撤销让条目中途消失；整批撤销已拿掉，直接把条目移出账本
+    fillReplies = [REFINE_FROM_USER, duringFill(() => store.writeSection(() => decisions.remove('run_1')), RECOVER_FROM_USER)]
     const r = await dream()
     expect(fillPrompts).toHaveLength(2)
     expect(r.kind).not.toBe('completed')
@@ -1179,7 +1230,13 @@ describe('前台改动落在随机时刻', () => {
                 try {
                   isAfterRead = fillPrompts.length > 0
                   if (action === 'undo') {
-                    if ((await entryOf('run_1')) !== undefined) await undo('run_1')
+                    // 前台撤销这次运行写下的：整批撤销已拿掉，把此刻条目上的回执标成采纳稿留下的、逆序一条一条撤
+                    const entry = await entryOf('run_1')
+                    if (entry !== undefined) {
+                      const ops = [...(entry.changes ?? []), ...(entry.recoveredVersions ?? [])].map(r => r.op)
+                      await section(() => markAdopted(decisions, 'run_1', ops))
+                      for (const op of ops.reverse()) expect(await undo('run_1', op)).toMatchObject({ kind: 'undone' })
+                    }
                   } else if (action === 'delete') {
                     if (await store.softDelete({ id: target })) landed = await store.get(target, GLOBAL)
                   } else {
@@ -1565,8 +1622,9 @@ describe('补回版本的写入顺序与撤销', () => {
     expect(r.kind).toBe('failed')
     expect(await versionsOf('mem_p')).toEqual([])
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
-    expect(await entryOf('run_1')).toBeUndefined()
+    await adoptAll('run_1')
+    expect(await undo('run_1', (await entryOf('run_1'))!.recoveredVersions![0]!.op)).toMatchObject({ kind: 'undone' })
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   it('回执记不下：不写版本文件', async () => {
@@ -1580,14 +1638,16 @@ describe('补回版本的写入顺序与撤销', () => {
 
   it('撤销时删版本文件出错：回执留着，之后再撤还能撤', async () => {
     await recoverOne()
+    await adoptAll('run_1')
+    const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op
     const history = store.history
     const remove = history.remove.bind(history)
     history.remove = async () => { throw new Error('删不掉') }
-    await undo('run_1').catch(() => undefined)
+    await undo('run_1', op).catch(() => undefined)
     history.remove = remove
     expect(await versionsOf('mem_p')).toHaveLength(1)
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undo('run_1', op)).toMatchObject({ kind: 'undone' })
     expect(await versionsOf('mem_p')).toEqual([])
   })
 
@@ -1597,21 +1657,22 @@ describe('补回版本的写入顺序与撤销', () => {
     expect(await recoveredIn(W)).toHaveLength(1)
     expect(await versionsOf('mem_p', GLOBAL)).toEqual([])
     expect((await entryOf('run_1'))!.recoveredVersions![0]!.scopeKey).toBe('/proj/a')
-    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
+    await adoptAll('run_1')
+    expect(await undo('run_1', (await entryOf('run_1'))!.recoveredVersions![0]!.op, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
     expect(await versionsOf('mem_p', W)).toEqual([])
     expect(await versionsOf('mem_p', GLOBAL)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   it('在别的项目里撤销：不放行就什么都不动；放行了照常撤', async () => {
     await recoverOne(W)
+    await adoptAll('run_1')
     const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op
     const elsewhere = { workspacePath: '/proj/b' }
-    expect(await undo('run_1', undefined, elsewhere)).toMatchObject({ kind: 'error', code: 'cross-workspace' })
     expect(await undo('run_1', op, elsewhere)).toMatchObject({ kind: 'error', code: 'cross-workspace' })
     expect(await recoveredIn(W)).toHaveLength(1)
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
-    expect(await undo('run_1', undefined, elsewhere, true)).toMatchObject({ kind: 'undone' })
+    expect(await undo('run_1', op, elsewhere, true)).toMatchObject({ kind: 'undone' })
     expect(await recoveredIn(W)).toEqual([])
   })
 
@@ -1620,9 +1681,10 @@ describe('补回版本的写入顺序与撤销', () => {
     const { workspacePath: _w, ...rest } = (await store.get('mem_p', W))!
     await store.put({ ...rest, scope: 'global' }, W)
     expect(await recoveredIn(GLOBAL)).toHaveLength(1)
-    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
+    await adoptAll('run_1')
+    expect(await undo('run_1', (await entryOf('run_1'))!.recoveredVersions![0]!.op, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
     expect(await recoveredIn(GLOBAL)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   it('版本文件改了名：撤销按写入清单里的 op 认，照样删掉', async () => {
@@ -1631,7 +1693,8 @@ describe('补回版本的写入顺序与撤销', () => {
     const [v] = await versionsOf('mem_p')
     await store.history.remove(layer, 'mem_p', v!.versionId)
     await store.history.write(layer, { ...v!, versionId: 'v-renamed' })
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    await adoptAll('run_1')
+    expect(await undo('run_1', (await entryOf('run_1'))!.recoveredVersions![0]!.op)).toMatchObject({ kind: 'undone' })
     expect(await versionsOf('mem_p')).toEqual([])
   })
 
@@ -1640,6 +1703,7 @@ describe('补回版本的写入顺序与撤销', () => {
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
     fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 2] }, RECOVER_FROM_USER]
     await dream()
+    await adoptAll('run_1')
     const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op
     expect(await undo('run_1', op)).toMatchObject({ kind: 'undone' })
     const left = (await entryOf('run_1'))!

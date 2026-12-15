@@ -32,6 +32,8 @@ import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts
 import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境合并零碎记忆。真文件、真操作日志、真写锁；模型是按次回复的桩。
 
@@ -135,6 +137,8 @@ function deps(extra: DreamsStep[] = [], after: DreamsStep[] = []): DreamsRunDeps
 }
 const dream = (scope: Scope = GLOBAL, extra: DreamsStep[] = []) => runDreams(scope, { by: 'manual' }, deps(extra))
 /** 合并之后接着逐条整理的运行（和插件里的运行计划同一个顺序）。 */
+/** 合并一步原样的系统提示词（拼装函数不带还原时写下的意见，它和这一批是哪些记忆无关）。 */
+const mergeSystem = async () => buildMergePrompt((await store.readIndex(GLOBAL))!, new Map(), new Set()).system
 const tidyStep = () => tidyMemoriesStep({ store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' })
 const dreamThenTidy = () => runDreams(GLOBAL, { by: 'manual' }, deps([], [tidyStep()]))
 
@@ -157,6 +161,24 @@ const undo = (decisionId: string, op?: string) => executeUndo(
   { decisionId, ...(op !== undefined ? { op } : {}) }, { workspacePath: undefined },
   { store, decisions, snapshots, dreams, log: quiet, ignores: { unignoreIfSame: async () => false }, now: () => NOW },
 )
+/**
+ * 撤掉这次运行的全部合并（原来走整批撤销）：撤销只收采纳稿的回执，合并组是梦境自动整理的，先把每组第一条回执标成采纳稿留下的，
+ * 再按组逆序一组一组按 op 撤（连同整组）。返回最后一组的结果；中途抛错照样抛出。
+ * 采纳稿不会成组：撤合并组、记下撤销过的结论（undo.ts 的 noteUndoneMerges）在真实使用里已走不到，这里留着测这段机制。
+ */
+async function undoAll(decisionId: string) {
+  const changes = (await entryOf(decisionId))!.changes ?? []
+  const firsts = changes.filter((c, i) => c.group === undefined || changes.findIndex(x => x.group === c.group) === i)
+  await markAdopted(decisions, decisionId, firsts.map(c => c.op))
+  let last: Awaited<ReturnType<typeof undo>> | undefined
+  for (const c of firsts.reverse()) last = await undo(decisionId, c.op)
+  return last!
+}
+/** 单撤这一条回执：先标成采纳稿留下的（同 undoAll 的说明）。 */
+const undoAdopted = async (decisionId: string, op: string) => {
+  await markAdopted(decisions, decisionId, [op])
+  return undo(decisionId, op)
+}
 /** 召回统计、提交标记之外的内容。 */
 const stable = ({ lastWriteOp: _op, recallCount: _c, lastRecalledAt: _a, ...rest }: MemoryRecord) => rest
 
@@ -178,6 +200,24 @@ describe('合并', () => {
     // 被合并的原件留了撤销快照
     const forget = changes.find(c => c.kind === 'forget')!
     expect((await snapshots.get(forget.snapshotId!))?.data.map(x => [x.id, x.content])).toEqual([['mem_b', '发版要打 tag的正文']])
+  })
+
+  it('上一次还原写下了意见：合并的系统提示词末尾单独一节带着它，用户消息里没有', async () => {
+    await seed(THREE)
+    replies = [[MERGE_AB]]
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps(), preRunSnapshots })).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expectRestoreNoteAtEnd(prompts[0]!.system, await mergeSystem())
+    expect(prompts[0]!.user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：合并的系统提示词和拼装函数给的原样全等，末尾不多一节', async () => {
+    await seed(THREE)
+    replies = [[MERGE_AB]]
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps())).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.system).toBe(await mergeSystem())
   })
 
   it('交给模型的记忆按 JSON 给出：正文里像标题、围栏的行折在字符串里，疑似密钥遮住', async () => {
@@ -214,7 +254,7 @@ describe('合并', () => {
     replies = [[MERGE_AB]]
     expect((await dream()).kind).toBe('completed')
     const forget = (await entryOf('run_1'))!.changes!.find(c => c.kind === 'forget')!
-    expect(await undo('run_1', forget.op)).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_b']) })
+    expect(await undoAdopted('run_1', forget.op)).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_b']) })
     expect((await get('mem_b')).status).toBe('active')
     expect((await store.history.list(layerOf(located), 'mem_b')).versions).toEqual(own)
     expect((await historyWithMerged(store, (await store.locate('mem_a', GLOBAL))!)).versions.filter(v => v.mergedFrom !== undefined)).toEqual([])
@@ -230,7 +270,7 @@ describe('合并', () => {
     expect(await get('mem_a')).toMatchObject(FUSED)
     expect((await get('mem_c')).summary).toBe('丙的新摘要')
     const forget = (await entryOf('run_1'))!.changes!.find(c => c.kind === 'forget')!
-    expect(await undo('run_1', forget.op)).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_a', 'mem_b']) })
+    expect(await undoAdopted('run_1', forget.op)).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_a', 'mem_b']) })
     expect(stable(await get('mem_a'))).toEqual(stable(a!))
     expect(stable(await get('mem_b'))).toEqual(stable(b!))
   })
@@ -381,7 +421,7 @@ describe('撤销过的结论', () => {
     await seed(THREE)
     replies = [[MERGE_AB]]
     await dream()
-    await undo('run_1')
+    expect(await undoAll('run_1')).toMatchObject({ kind: 'undone' })
     // 下一次运行：合并这一步被拦下，逐条整理刷新了甲的摘要和标签（改动性质记成细化）
     replies = [[MERGE_AB]]
     tidyReplies = [[{ op: 'refresh', id: 'mem_a', summary: '整理后的摘要', tags: ['发版', '整理后'] }]]
@@ -395,11 +435,11 @@ describe('撤销过的结论', () => {
     expect((await lastResult())?.skipped?.items).toEqual([{ step: 'merge-fragments', kind: 'merge', target: 'mem_a,mem_b', reason: 'undone-before' }])
   })
 
-  it('整批撤销梦境的合并：两条回到原样，记下撤销过的结论；下次同样几条、内容没变就不再提，列进结果', async () => {
+  it('撤掉梦境的合并（逐组按 op）：两条回到原样，记下撤销过的结论；下次同样几条、内容没变就不再提，列进结果', async () => {
     const [a, b] = await seed(THREE)
     replies = [[MERGE_AB]]
     await dream()
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_a', 'mem_b']) })
+    expect(await undoAll('run_1')).toMatchObject({ kind: 'undone', restored: expect.arrayContaining(['mem_a', 'mem_b']) })
     expect(stable(await get('mem_a'))).toEqual(stable(a!))
     expect(stable(await get('mem_b'))).toEqual(stable(b!))
     expect([...(await dreams.undoneMerges(GLOBAL))!]).toEqual([mergeConclusion([a!, b!])])
@@ -411,7 +451,7 @@ describe('撤销过的结论', () => {
     expect((await lastResult())?.skipped?.items).toEqual([{ step: 'merge-fragments', kind: 'merge', target: 'mem_a,mem_b', reason: 'undone-before' }])
   })
 
-  it('整批撤销两个合并组，后一组撤完、前一组写盘失败：撤完的那组照样记下，没撤完的不记；重试撤销后两组都记下，不重复', async () => {
+  it('逆序逐组撤两个合并组，后一组撤完、前一组写盘失败：撤完的那组照样记下，没撤完的不记；重试撤销后两组都记下，不重复', async () => {
     const [a, b, c, d] = await seed([['mem_a', '甲'], ['mem_b', '乙'], ['mem_c', '丙'], ['mem_d', '丁']])
     const mergeCD = { ...MERGE_AB, keep: 'mem_c', merge: ['mem_d'] }
     replies = [[MERGE_AB, mergeCD]]
@@ -419,12 +459,12 @@ describe('撤销过的结论', () => {
     const [keyAB, keyCD] = [mergeConclusion([a!, b!]), mergeConclusion([c!, d!])]
     // 逆序撤：丙丁那组先撤完，撤到甲（写回原来的正文）时写盘失败
     fsFault.failWrite = (_path, text) => text.includes('id: mem_a') && text.includes(a!.content)
-    await expect(undo('run_1')).rejects.toThrow('写盘失败')
+    await expect(undoAll('run_1')).rejects.toThrow('写盘失败')
     fsFault.failWrite = undefined
     expect(stable(await get('mem_c'))).toEqual(stable(c!))
     expect((await get('mem_d')).status).toBe('active')
     expect([...(await dreams.undoneMerges(GLOBAL))!]).toEqual([keyCD])
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undoAll('run_1')).toMatchObject({ kind: 'undone' })
     expect([...(await dreams.undoneMerges(GLOBAL))!].sort()).toEqual([keyAB, keyCD].sort())
     // 模型再给出丙丁这一组：拦下
     replies = [[mergeCD]]
@@ -432,7 +472,7 @@ describe('撤销过的结论', () => {
     expect((await get('mem_d')).status).toBe('active')
   })
 
-  it('组里有一步的回执还没记进账本：整批撤销只撤得到记上的那几步，这一组不记成撤销过的结论', async () => {
+  it('组里有一步的回执还没记进账本：撤这一组只撤得到记上的那几步，这一组不记成撤销过的结论', async () => {
     // 账本里一记被合并方的回执就失败；那一刻起撤回存活方、恢复被合并方也写盘失败（回执补不上、组撤不回）
     const table = new InMemoryKvTable<PendingDecision>()
     const put = table.put.bind(table)
@@ -452,7 +492,7 @@ describe('撤销过的结论', () => {
     expect((await get('mem_b')).status).toBe('deleted')
     // 记忆文件写得进去了，账本仍记不上被合并方的回执
     fsFault.failWrite = undefined
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undoAll('run_1')).toMatchObject({ kind: 'undone' })
     expect(stable(await get('mem_a'))).toEqual(stable(a!))
     expect((await get('mem_b')).status).toBe('deleted')
     expect([...(await dreams.undoneMerges(GLOBAL))!]).toEqual([])
@@ -463,7 +503,7 @@ describe('撤销过的结论', () => {
     replies = [[MERGE_AB]]
     await dream()
     const forget = (await entryOf('run_1'))!.changes!.find(c => c.kind === 'forget')!
-    expect(await undo('run_1', forget.op)).toMatchObject({ kind: 'undone' })
+    expect(await undoAdopted('run_1', forget.op)).toMatchObject({ kind: 'undone' })
     expect((await get('mem_b')).status).toBe('active')
     expect([...(await dreams.undoneMerges(GLOBAL))!]).toEqual([mergeConclusion([a!, b!])])
   })
@@ -472,7 +512,7 @@ describe('撤销过的结论', () => {
     await seed(THREE)
     replies = [[MERGE_AB]]
     await dream()
-    await undo('run_1')
+    expect(await undoAll('run_1')).toMatchObject({ kind: 'undone' })
     await store.updateIfLive({ id: 'mem_b' }, cur => ({ ...cur, content: '打 tag 前先确认版本号', updatedAt: NOW + 5 }))
     replies = [[MERGE_AB]]
     expect((await dream()).kind).toBe('completed')
@@ -495,7 +535,7 @@ describe('撤销过的结论', () => {
     replies = [[MERGE_AB]]
     await dream()
     dreamsRecords.update = async () => { throw new Error('磁盘满了') }
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undoAll('run_1')).toMatchObject({ kind: 'undone' })
     expect((await get('mem_b')).status).toBe('active')
   })
 

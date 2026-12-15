@@ -11,7 +11,9 @@ import { SidecarStore } from '../../src/storage/sidecar.ts'
 import type { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import type { LegacyKvTables } from '../../src/storage/legacy-kv-import.ts'
 import { createAgentsMdWriter } from '../../src/storage/agents-md.ts'
-import { STATE_DIR } from '../../src/storage/paths.ts'
+import { DREAM_SNAPSHOTS_DIR, STATE_DIR } from '../../src/storage/paths.ts'
+import { DreamSnapshots } from '../../src/governance/dream-snapshots.ts'
+import { atomicWrite } from '../../src/storage/state-files.ts'
 import { type MemoryLogger, type MemoryTable } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { type PendingTable } from '../../src/governance/decisions.ts'
@@ -94,6 +96,11 @@ interface EnvOpts {
   reviewHost?: { sessions?: HostSessionEntry[] | null; archived?: ReadonlySet<string> | null }
   /** 插件卸载的取消信号；缺省不接。 */
   signal?: AbortSignal
+  /**
+   * 接上记忆梦境的运行前快照（运行报告、还原命令用），真拍包。
+   * isEnabled 是开关 brewingDreams.restoreSnapshots，缺省开着。
+   */
+  dreamSnapshots?: { isEnabled?: () => boolean }
 }
 
 function env(opts: EnvOpts = {}) {
@@ -133,7 +140,13 @@ function env(opts: EnvOpts = {}) {
   const dreamsChanges = { count: 0 }
   const instructions = opts.readInstructions ?? instructionsOf(opts.instructions)
   if (opts.withSuggestions === true) suggestions = new CheckupSuggestions({ store, decisions, checkups, views, instructions, now: () => clock.now, log: { info() {}, warn() {}, error() {} } })
+  const dreamSnapshots = opts.dreamSnapshots === undefined ? undefined : new DreamSnapshots({
+    dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR),
+    store, decisions, atomicWrite,
+    retentionMs: () => RETENTION_MS, isEnabled: opts.dreamSnapshots.isEnabled ?? (() => true), now: () => clock.now, log: opts.log ?? { warn() {} },
+  })
   const command = createMemoryCommand({
+    ...(dreamSnapshots === undefined ? {} : { dreamSnapshots }),
     ...(opts.dreams === undefined ? {} : { dreams: opts.dreams }),
     ...(dreamsStore === undefined ? {} : { dreams: dreamsStore, dreamsSwitches: dreamsStore }),
     ...(opts.dreamsRunner === undefined ? {} : { dreamsRunner: opts.dreamsRunner }),
@@ -178,7 +191,7 @@ function env(opts: EnvOpts = {}) {
   const run = (c: MemoryCommand) => runRaw(encodeMemoryCommand(c).slice(`/${MEMORY_COMMAND_NAME}`.length))
   const readView = async (name: keyof typeof GUI_VIEW_FILES) => JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')) as unknown
   const readCheckupView = async () => checkupViewSchema.parse(JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE), 'utf8')))
-  return { sidecar, store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, dreams: dreamsStore, dreamsChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
+  return { dreamSnapshots, sidecar, store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, dreams: dreamsStore, dreamsChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
 }
 
 type Ok = Extract<MemoryCommandResult, { ok: true }>

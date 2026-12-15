@@ -37,7 +37,7 @@ export const zh = {
 
   'rail.label': '范围',
   'rail.settings': '插件设置',
-  'scope.all': '全部记忆总览',
+  'scope.all': '总览',
   'scope.all.sub': '{n} 个项目和全局记忆',
   'scope.all.sub.one': '{n} 个项目和全局记忆',
   'scope.all.sub.none': '只有全局记忆',
@@ -173,7 +173,7 @@ export const en: Record<LocaleKey, string> = {
 
   'rail.label': 'Scopes',
   'rail.settings': 'Plugin settings',
-  'scope.all': 'All memories',
+  'scope.all': 'Memories overview',
   'scope.all.sub': '{n} projects and global memories',
   'scope.all.sub.one': '{n} project and global memories',
   'scope.all.sub.none': 'Global memories only',

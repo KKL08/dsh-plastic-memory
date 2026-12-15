@@ -12,7 +12,7 @@ import { FileTable } from './storage/file-table.ts'
 import { SidecarStore } from './storage/sidecar.ts'
 import { createRootLock } from './storage/root-lock.ts'
 import type { LegacyKvTables } from './storage/legacy-kv-import.ts'
-import { localStateDir, OP_JOURNAL_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, CHECKUP_CACHE_FILE, resolveMemoryRoot } from './storage/paths.ts'
+import { localStateDir, OP_JOURNAL_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, CHECKUP_CACHE_FILE, resolveMemoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR } from './storage/paths.ts'
 import { DialogueRecordStore } from './storage/dialogue-records.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from './tools/dialogue-catchup.ts'
 import { NoReviewList } from './storage/no-review.ts'
@@ -56,6 +56,8 @@ import { MERGE_WINDOW_MINUTES_DEFAULT, historySteps } from './commit-change.ts'
 import { INDEX_MAX_TOPICS_DEFAULT } from './topic-index.ts'
 import { HISTORY_RETENTION_DEFAULTS, RETENTION_DAYS_DEFAULT, retentionMsReader, type RawHistoryRetention } from './retention.ts'
 import { SnapshotStore } from './governance/snapshots.ts'
+import { DreamSnapshots } from './governance/dream-snapshots.ts'
+import { atomicWrite } from './storage/state-files.ts'
 import { AdviceIgnoreStore } from './governance/advice-ignores.ts'
 import { PendingHoldStore } from './governance/pending-holds.ts'
 import { CheckupRecordStore } from './governance/checkup-records.ts'
@@ -184,6 +186,8 @@ export interface Config {
     focusTypes: Volatile<string[]>
     /** 一次运行最多回原对话下钻几处（读到会话日志的才算）；0 是不下钻。坏值按缺省跑，并记一条告警。 */
     maxDrillDowns: Volatile<number>
+    /** 运行前给范围拍整份快照（供还原），缺省开。只在配置文件里改，设置页不露；只在一串运行的第一次开始时看。 */
+    restoreSnapshots: Volatile<boolean>
   }
   index: {
     /** 一个作用域（全局、每个项目各算）里主题数的上限；到了上限不再新建主题。设置页不露，配置文件可改；改了下一次整理生效。 */
@@ -276,6 +280,7 @@ export const Config = z.object({
     focusTypes: z.array(z.string()).default([...FOCUS_TYPES_DEFAULT]).volatile(),
     // 一次运行最多回原对话下钻几处；坏值在用的时候换成默认值（resolveMaxDrillDowns）
     maxDrillDowns: z.number().default(DRILL_MAX_DEFAULT).volatile(),
+    restoreSnapshots: z.boolean().default(true).volatile(),
   }),
   index: z.object({
     maxTopics: z.natural().min(1).default(INDEX_MAX_TOPICS_DEFAULT).volatile(),
@@ -400,6 +405,11 @@ export async function apply(ctx: Context, config: Config) {
   store.registerSteps(ledgerSteps(decisions, ctx.logger))
   // 拍完快照落盘后复核：读完记录之后被彻底删除的那份在快照里脱敏
   const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store), retentionMs })
+  // 记忆梦境的运行前快照：治理关闭时也接线，冻结时照样清过期的包
+  const dreamSnapshots = new DreamSnapshots({
+    dir: join(memoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions, atomicWrite, retentionMs,
+    isEnabled: () => config.brewingDreams.restoreSnapshots.get(), now: () => Date.now(), log: ctx.logger,
+  })
   // 状态变化写成之后留历史版本：同样启动时登记，中断后按改前快照补上
   store.registerSteps(historySteps(store, snapshots, ctx.logger))
   const scanCache = sidecar.scanCache
@@ -485,7 +495,7 @@ export async function apply(ctx: Context, config: Config) {
   // 上限、超限处理、溯源档位是 getter：每次构建快照时现读配置（SnapshotCache 一次构建只取一次）。
   const snapshotCache = new SnapshotCache({
     recentChanges: journal,
-    store, registry, overflowLedger: decisions, snapshots, memoryRoot, host, log: ctx.logger,
+    store, registry, overflowLedger: decisions, snapshots, dreamSnapshots, memoryRoot, host, log: ctx.logger,
     get budget() { return config.snapshotTokenBudget.get() },
     get overflow() { return config.snapshotOverflow.get() },
     get evidenceLookup() { return config.evidenceLookup.get() },
@@ -561,7 +571,7 @@ export async function apply(ctx: Context, config: Config) {
     tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
   }))
   let disposeSearch = registerSearch()
-  registerWrite(createForgetTool({ store, snapshots, decisions, log: ctx.logger, host }))
+  registerWrite(createForgetTool({ store, snapshots, decisions, dreamSnapshots, log: ctx.logger, host }))
   // 快照的写入与恢复必须成对——治理关闭时 forget 仍会拍快照，若没有恢复入口，
   // 保留期内的快照就是死存储。故 memory_snapshot 放在治理开关之外，与 forget 一起常驻。
   registerWrite(createSnapshotTool({ store, snapshots, host }))
@@ -619,7 +629,7 @@ export async function apply(ctx: Context, config: Config) {
     if (!config.governance.enabled.get()) return
     governanceTools = [
       registerWrite(createConfirmTool({
-        store, decisions, snapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
+        store, decisions, snapshots, dreamSnapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
         tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       })),
       ...config.governance.toolLoading.get() === 'eager'
@@ -633,7 +643,7 @@ export async function apply(ctx: Context, config: Config) {
   // 首次视图写入推迟到第一个 session/created（见下方）：apply 期间读账本会触发旧 KV 导入探测，
   // 那时 storageDomain 未必挂上；而没有任何会话时浏览器半侧也读不到视图，早写没有意义。
   // 体检视图与自动体检调度共用的读法：设置表、完成记录、目录清单，不读记忆文件
-  const checkupSource = { dreams, dreamsConfig: () => dreamsConfig().config, store, checkups, autoCheckups, selections, cache: scanCache, isGovernanceEnabled: () => config.governance.enabled.get() }
+  const checkupSource = { dreams, dreamsConfig: () => dreamsConfig().config, isRestoreSnapshotsOn: () => config.brewingDreams.restoreSnapshots.get(), store, checkups, autoCheckups, selections, cache: scanCache, isGovernanceEnabled: () => config.governance.enabled.get() }
   // 体检之后的后续段：给冲突逐条生成处理建议。手动体检、自动体检共用一份，进程内的「正在生成」标记随待处理视图写出
   const checkupSuggestions = new CheckupSuggestions({
     store, decisions, checkups, getReadEvent, instructions, dreams,
@@ -643,7 +653,7 @@ export async function apply(ctx: Context, config: Config) {
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
     dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, holds, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
-    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs,
+    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
   let guiCommand: MemoryCommandDefinition['handler'] | undefined
@@ -689,7 +699,7 @@ export async function apply(ctx: Context, config: Config) {
       isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
-      dreamsSwitches: dreams,
+      dreamsSwitches: dreams, dreamSnapshots,
       onDreamsChanged: () => void dreamsScheduler?.recheck(),
       dreamsRunner: () => {
         const runner = dreamsScheduler
@@ -732,6 +742,7 @@ export async function apply(ctx: Context, config: Config) {
       timer: { timeout: (callback, delayMs) => timer.timeout(callback, delayMs), interval: (callback, delayMs) => timer.interval(callback, delayMs) },
       onChecked: async () => { await views?.requestCheckups() },
       onClaimChanged: async () => { await views?.requestCheckups() },
+      dreamSnapshots,
       suggestions: checkupSuggestions,
       now: () => Date.now(),
       log: ctx.logger,
@@ -761,7 +772,7 @@ export async function apply(ctx: Context, config: Config) {
     // 记忆梦境：独立定时检查门槛
     const dreamsCreated = new DreamsScheduler({
       run: {
-        store, snapshots, decisions, relatedRecheck, dreams, log: ctx.logger,
+        store, snapshots, decisions, relatedRecheck, dreams, preRunSnapshots: dreamSnapshots, log: ctx.logger,
         // 认领、记下开始和放掉时重写体检状态；放掉时另外重写待处理视图：梦境里的体检和处理矛盾改过账本
         claimScope: async (scope, onLost) => {
           const held = await holdCheckups(checkups, [scope], {

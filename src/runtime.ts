@@ -119,6 +119,8 @@ export interface SnapshotCacheDeps {
   historyRetention?: RawHistoryRetention
   /** 改前快照的清扫口：每次冻结清一批过了保留窗口的。listChecked 给疏化看快照记录里的前提。 */
   snapshots?: { sweep(now: number, limit?: number): Promise<void> } & Partial<ThinSnapshots>
+  /** 记忆梦境运行前快照的清扫口（governance/dream-snapshots.ts）：每次冻结清各范围过了保留期的包、用完的说明、崩溃留下的临时包。 */
+  dreamSnapshots?: { sweep(now: number): Promise<void> }
   /** 冻结之后调用（会话视图的写入口，接线在 index.ts）。失败只记日志。 */
   onFrozen?: (session: object, info: FrozenSnapshotInfo) => void | Promise<void>
   /** 宿主会话。缺省（纯测试场景）时不自愈解析项目、来历按新开、不带本会话的待确认记录。 */
@@ -295,11 +297,16 @@ export class SnapshotCache {
     }
     this.notices.set(session, { after: changeStart, injected, scopes: [...scopes], departed: new Map() })
     await this.markRecalled(session, coreIds)
-    // 冻结之后清一批过期的改前快照；失败只记日志，不拖垮注入
+    // 冻结之后清一批过期的改前快照，再清各范围过期的运行前快照；两样各自失败只记日志，互不耽误，也不拖垮注入
     try {
       await this.deps.snapshots?.sweep(now, SNAPSHOT_SWEEP_BATCH)
     } catch (err) {
       this.log.error('[plastic-memory] 清理过期的改前快照失败:', err)
+    }
+    try {
+      await this.deps.dreamSnapshots?.sweep(now)
+    } catch (err) {
+      this.log.error('[plastic-memory] 清理过期的运行前快照失败:', err)
     }
     await this.afterFreeze(deps, session, workspacePath, now, { ...usage, ...origin, coreIds })
     this.thinAfterFreeze(session, generation, workspacePath)

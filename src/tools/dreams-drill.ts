@@ -404,15 +404,16 @@ type DrillProposal = DrillDownReport['proposals'][number]
 
 /**
  * 一份下钻稿此刻能不能采纳：有 id（上一个发布版写的稿没有）、还是待定的、稿本身完整（isDrillProposalWellFormed），
- * 且所在的运行没有整次撤销过（batchUndoneAt，撤没撤干净都算）。报告里的按钮和稿数用它；采纳在写入段里按它复核。
+ * 所在的运行没有整次撤销过（batchUndoneAt，撤没撤干净都算），所在的那一串也没有还原过（isRestored）。
+ * 报告里的按钮和稿数用它；采纳在写入段里按它复核。
  */
-export function isDrillProposalAdoptable(proposal: DrillProposal, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview' | 'workspaces'>): boolean {
-  return isDrillProposalOpen(proposal, entry) && isDrillProposalWellFormed(proposal, entry)
+export function isDrillProposalAdoptable(proposal: DrillProposal, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview' | 'workspaces'>, isRestored: boolean): boolean {
+  return isDrillProposalOpen(proposal, entry, isRestored) && isDrillProposalWellFormed(proposal, entry)
 }
 
-/** 稿还待定、有 id，所在的运行没有整次撤销过。 */
-function isDrillProposalOpen(proposal: Pick<DrillProposal, 'id' | 'state'>, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>): boolean {
-  return proposal.id !== undefined && proposal.state === 'open' && batchUndoneAt(entry) === undefined
+/** 稿还待定、有 id，所在的运行没有整次撤销过、没有还原过。 */
+function isDrillProposalOpen(proposal: Pick<DrillProposal, 'id' | 'state'>, entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>, isRestored: boolean): boolean {
+  return proposal.id !== undefined && proposal.state === 'open' && batchUndoneAt(entry) === undefined && !isRestored
 }
 
 /**
@@ -430,11 +431,11 @@ function isDrillProposalWellFormed(p: DrillProposal, entry: Pick<PendingDecision
 
 /**
  * 交给用户的一份下钻稿此刻在条目上的样子：failed 条目读不出（不能当成不在），或稿不完整（isDrillProposalWellFormed）；
- * gone 条目或稿不在（没有 id 的旧稿认不出）；stale 已不是待定的，或运行整次撤销过。
+ * gone 条目或稿不在（没有 id 的旧稿认不出）；stale 已不是待定的，或运行整次撤销过、还原过。
  * receipt：条目上已有的这份稿的补回回执（op 就是稿的 id），上次采纳记下了、没走完时才有。
  * 只读、不占条目：界面交给模型改稿时也用它取账本里那份。
  */
-export async function proposalOf(entryId: string, proposalId: string, deps: Pick<ReviewDraftDeps, 'decisions'>): Promise<
+export async function proposalOf(entryId: string, proposalId: string, deps: Pick<ReviewDraftDeps, 'decisions' | 'isRunRestored'>): Promise<
   { kind: 'ok'; proposal: DrillProposal & Required<Pick<DrillProposal, 'basis'>>; label: string; receipt: RecoveredVersionReceipt | undefined } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }
 > {
   const checked = await deps.decisions.getChecked(entryId)
@@ -443,7 +444,7 @@ export async function proposalOf(entryId: string, proposalId: string, deps: Pick
   const proposal = entry?.drillDown?.proposals.find(p => p.id === proposalId)
   const label = entry?.workspaces?.[0]
   if (proposal === undefined || label === undefined) return { kind: 'gone' }
-  if (!isDrillProposalOpen(proposal, entry!)) return { kind: 'stale' }
+  if (!isDrillProposalOpen(proposal, entry!, await deps.isRunRestored(entryId))) return { kind: 'stale' }
   if (!isDrillProposalWellFormed(proposal, entry!)) return { kind: 'failed' }
   return { kind: 'ok', proposal: { ...proposal, basis: proposal.basis! }, label, receipt: entry!.recoveredVersions?.find(r => r.op === proposalId) }
 }

@@ -28,6 +28,7 @@ import type { Scope } from '../src/scope.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
 // 下钻补全的三处补充：单撤后只剩读不到的锚时条目的去留、整批撤销连同报告移出、边界未知的会话开窗时按时间重新定位。
 // 真文件、真操作日志、真写锁；宿主会话和模型是边界上的替身。
@@ -143,6 +144,15 @@ const undo = (decisionId: string, op?: string, context: { workspacePath: string 
   { decisionId, ...(op !== undefined ? { op } : {}) }, context,
   { store, decisions, snapshots, dreams, log: quiet, ignores: { unignoreIfSame: async () => false }, now: () => NOW },
 )
+/**
+ * 撤这次运行补回的那一版：下钻直接补回的是梦境自动整理，撤销不收，先标成采纳稿留下的（markAdopted），再按 op 撤（原来走整批撤销）。
+ * 标采纳给条目带上了回看补记报告，回执撤空后条目留着（原来整批撤空后移出账本）。
+ */
+const undoRecovered = async (context: { workspacePath: string | undefined } = { workspacePath: undefined }) => {
+  const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op
+  await markAdopted(decisions, 'run_1', [op])
+  return undo('run_1', op, context)
+}
 
 /** 决定的出处会话已经不在宿主的会话列表里：这个锚进报告的读不到清单。 */
 const GONE_DECISION = { id: 'mem_d', type: 'decision', name: '包管理器', content: '项目改用 pnpm。', summary: '用 pnpm', sourceTrail: [anchor('s_gone', [0, 3], sec(0))] }
@@ -169,16 +179,18 @@ async function recoveredWithUnreadable() {
 describe('撤销后条目的去留', () => {
   it('单撤最后一条补回回执后，报告里只剩读不到的锚：条目留着，报告原样', async () => {
     const entry = await recoveredWithUnreadable()
-    expect(await undo('run_1', entry.recoveredVersions![0]!.op)).toMatchObject({ kind: 'undone' })
+    expect(await undoRecovered()).toMatchObject({ kind: 'undone' })
     const left = (await entryOf('run_1'))!
     expect(left.recoveredVersions ?? []).toEqual([])
     expect(left.drillDown).toEqual(entry.drillDown)
   })
 
-  it('整批撤销带报告的批次：回执撤完，条目连同报告（读不到的锚）一起移出账本', async () => {
-    await recoveredWithUnreadable()
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
-    expect(await entryOf('run_1')).toBeUndefined()
+  it('整批撤销带报告的批次：请求回参数不合法，回执、报告（读不到的锚）和补回的那一版都不动', async () => {
+    const entry = await recoveredWithUnreadable()
+    const versions = (await store.history.list(layerOf((await store.locate('mem_p', GLOBAL))!), 'mem_p')).versions
+    expect(await undo('run_1')).toMatchObject({ kind: 'error', code: 'invalid-args' })
+    expect(await entryOf('run_1')).toEqual(entry)
+    expect((await store.history.list(layerOf((await store.locate('mem_p', GLOBAL))!), 'mem_p')).versions).toEqual(versions)
   })
 })
 
@@ -229,13 +241,13 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     const { filePath } = (await store.locate('mem_p', GLOBAL))!
     const original = await readFile(filePath, 'utf8')
     await writeFile(filePath, '---\nid: [\n---\n读不出')
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect(await undoRecovered()).toMatchObject({ kind: 'undone', skipped: 1 })
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
     await writeFile(filePath, original)
     expect(await recoveredIn(GLOBAL)).toHaveLength(1)
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undoRecovered()).toMatchObject({ kind: 'undone' })
     expect(await recoveredIn(GLOBAL)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   it('补回之后提升到全局、原项目又新建了同 id 的一条：原项目那份里没有这一版，到全局那份里按 op 找到删掉', async () => {
@@ -244,9 +256,9 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     await store.put({ ...rest, scope: 'global' }, W)
     await seed([{ ...PAGE, name: '另起的一条' }], W)
     expect(await recoveredIn(GLOBAL)).toHaveLength(1)
-    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
+    expect(await undoRecovered({ workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
     expect(await recoveredIn(GLOBAL)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   /** 补回版本 → 提升到全局 → 原项目新建同 id；返回带着那一版的全局文件路径和原文。 */
@@ -258,15 +270,15 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     const { filePath } = (await store.locate('mem_p', GLOBAL))!
     return { filePath, original: await readFile(filePath, 'utf8') }
   }
-  /** 坏着时撤：回执和条目留着、算进没撤的；修好后再撤：那一版删掉、条目移除。 */
+  /** 坏着时撤：回执和条目留着、算进没撤的；修好后再撤：那一版删掉、回执拿掉。 */
   const expectKeptThenUndone = async (repair: () => Promise<void>) => {
-    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect(await undoRecovered({ workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone', skipped: 1 })
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
     await repair()
     expect(await recoveredIn(GLOBAL)).toHaveLength(1)
-    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
+    expect(await undoRecovered({ workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone' })
     expect(await recoveredIn(GLOBAL)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   }
 
   it('提升到全局、原项目又新建同 id，全局那份写坏了：原项目那份里没有这一版也不算已不在，回执留着；修好后再撤才删掉', async () => {
@@ -285,23 +297,23 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     })
   })
 
-  it('提升到全局、原项目又新建同 id，各份都读得全、那一版已被别处删掉：确认已不在，回执拿掉、条目移除', async () => {
+  it('提升到全局、原项目又新建同 id，各份都读得全、那一版已被别处删掉：确认已不在，回执拿掉（条目因采纳稿的报告留着）', async () => {
     await promotedThenRecreated()
     const global = (await store.locate('mem_p', GLOBAL))!
     const [version] = await recoveredIn(GLOBAL)
     await store.history.remove(layerOf(global), 'mem_p', version!.versionId)
-    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect(await undoRecovered({ workspacePath: '/proj/a' })).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
-  it('那一版在读得出的副本里、同 id 的另一份写坏了：照样找到删掉，回执拿掉、条目移除', async () => {
+  it('那一版在读得出的副本里、同 id 的另一份写坏了：照样找到删掉，回执拿掉（条目因采纳稿的报告留着）', async () => {
     await recoverPage(W)
     await seed([{ ...PAGE, name: '全局另有一条' }], GLOBAL)
     await writeFile((await store.locate('mem_p', GLOBAL))!.filePath, '---\nid: [\n---\n读不出')
     expect(await recoveredIn(W)).toHaveLength(1)
-    expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
+    expect(await undoRecovered({ workspacePath: '/proj/a' })).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
     expect(await recoveredIn(W)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   /** 写入段里第一次核对副本清单之前（或之后）改动磁盘：模拟找那一版、核对清单、逐份确认之间文件被外部改动。段外的核对（撤销前的跨项目门）不触发。 */
@@ -340,10 +352,10 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
   it('找那一版时全局那份读不出、确认之前又读得出了：确认时看到那一版还在，照样找到删掉，回执拿掉', async () => {
     const { filePath, original } = await promotedThenRecreated()
     await writeFile(filePath, '---\nid: [\n---\n读不出')
-    const result = await atCensusInSection(() => writeFile(filePath, original), () => undo('run_1', undefined, { workspacePath: '/proj/a' }))
+    const result = await atCensusInSection(() => writeFile(filePath, original), () => undoRecovered({ workspacePath: '/proj/a' }))
     expect(result).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
     expect(await recoveredIn(GLOBAL)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   it('找那一版时版本文件读不了、确认之前又读得了：照样找到删掉，回执拿掉', async () => {
@@ -353,13 +365,13 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     const versionFile = join(loc.dir, HISTORY_DIR, 'mem_p', `${version!.versionId}.md`)
     await chmod(versionFile, 0o000)
     try {
-      const result = await atCensusInSection(() => chmod(versionFile, 0o600), () => undo('run_1'))
+      const result = await atCensusInSection(() => chmod(versionFile, 0o600), () => undoRecovered())
       expect(result).toEqual({ kind: 'undone', decisionId: 'run_1', restored: [] })
     } finally {
       await chmod(versionFile, 0o600).catch(() => {})
     }
     expect(await recoveredIn(GLOBAL)).toEqual([])
-    expect(await entryOf('run_1')).toBeUndefined()
+    expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
   it('副本清单列出的那份在逐份确认时定位不到了（清单之后被删掉）：不算确认已不在，回执留着、算进没撤的', async () => {
@@ -367,7 +379,7 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     const loc = (await store.locate('mem_p', GLOBAL))!
     const [version] = await recoveredIn(GLOBAL)
     await store.history.remove(layerOf(loc), 'mem_p', version!.versionId)
-    const result = await atCensusInSection(() => rm(loc.filePath), () => undo('run_1'), true)
+    const result = await atCensusInSection(() => rm(loc.filePath), () => undoRecovered(), true)
     expect(result).toMatchObject({ kind: 'undone', skipped: 1 })
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
   })
@@ -376,7 +388,7 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     await recoverPage()
     await rm((await store.locate('mem_p', GLOBAL))!.filePath)
     expect(await store.completeCopiesOf(['mem_p'])).toEqual(new Map([['mem_p', []]]))
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone', skipped: 1 })
+    expect(await undoRecovered()).toMatchObject({ kind: 'undone', skipped: 1 })
     expect((await entryOf('run_1'))!.recoveredVersions).toHaveLength(1)
   })
 
@@ -394,7 +406,7 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
       return section(fn)
     }
     try {
-      expect(await undo('run_1', undefined, { workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone', skipped: 1 })
+      expect(await undoRecovered({ workspacePath: '/proj/a' })).toMatchObject({ kind: 'undone', skipped: 1 })
     } finally {
       store.writeSection = section
     }
@@ -452,6 +464,8 @@ describe('运行收尾', () => {
     expect((await dream()).kind).toBe('completed')
     expect(fillPrompts).toHaveLength(4)
     expect(await proposalsOf()).toEqual(['mem_d'])
+    // 下钻直接补回的是自动整理，撤销不收：标成采纳稿留下的再撤
+    await markAdopted(decisions, 'run_1', [firstOp])
     expect(await undo('run_1', firstOp)).toMatchObject({ kind: 'undone' })
     const left = (await store.history.list(layerOf((await store.locate('mem_p', GLOBAL))!), 'mem_p')).versions
     expect(left.some(v => v.writes.some(w => w.op === firstOp))).toBe(false)

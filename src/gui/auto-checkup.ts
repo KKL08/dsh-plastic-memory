@@ -47,6 +47,8 @@ export interface AutoCheckupSchedulerDeps {
   onChecked?: () => Promise<void>
   /** 认领到、放掉一个范围之后调用：重写体检视图（进行中）。 */
   onClaimChanged?: () => Promise<void>
+  /** 记忆梦境的运行前快照：范围里有做到一半的还原或撤回时这次不体检（见 checkup-run.ts）。缺省不查。 */
+  dreamSnapshots?: CheckupRunDeps['dreamSnapshots']
   /** 体检之后的后续段（给冲突生成处理建议，一次最多 10 条）；缺省不生成。 */
   suggestions?: Pick<CheckupSuggestions, 'run'>
   now: () => number
@@ -235,6 +237,7 @@ export class AutoCheckupScheduler {
         scan: this.deps.dreams !== undefined ? { ...this.deps.scan, dreams: this.deps.dreams } : this.deps.scan, checkups: this.deps.checkups, views: this.deps.views,
         interval: (callback, delayMs) => this.deps.timer.interval(callback, delayMs),
         ...(this.deps.onClaimChanged !== undefined ? { onClaimChanged: this.deps.onClaimChanged } : {}),
+        ...(this.deps.dreamSnapshots !== undefined ? { dreamSnapshots: this.deps.dreamSnapshots } : {}),
         now: this.deps.now, log: this.log,
       })
       // 体检已经做完、认领已放掉：后续段在这里接着跑，卸载时同一个取消信号停下它（不等在途的模型调用）。

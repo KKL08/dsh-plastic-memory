@@ -79,6 +79,9 @@ function actionOf(command: MemoryCommand): Summary {
     case 'set-model-selection': return { key: 'chat.command.modelSelection' }
     case 'migrate-type': return { key: 'chat.command.migrateType', params: { name: command.from } }
     case 'run-dreams': return { key: 'chat.command.runDreams' }
+    case 'restore-dreams-run': return { key: command.preview === true ? 'chat.command.dreamsReport' : 'chat.command.restoreDreams' }
+    case 'resume-dreams-restore': return { key: command.choice === 'continue' ? 'chat.command.continueRestore' : 'chat.command.rollbackRestore' }
+    case 'undo-dreams-restore': return { key: command.preview === true ? 'chat.command.dreamsReport' : 'chat.command.undoRestore' }
     case 'set-dreams': return { key: 'chat.command.setDreams' }
     case 'set-session-review': return { key: 'chat.command.setSessionReview' }
     case 'list-review-sessions': return { key: 'chat.command.listReviewSessions' }

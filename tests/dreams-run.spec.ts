@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createGunzip } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryStore } from '../src/store.ts'
@@ -24,16 +27,22 @@ import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import type { Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { dreamsPlan } from '../src/tools/dreams-plan.ts'
+import { ask } from '../src/tools/dreams-tidy.ts'
+import { restoreNoteSection } from './helpers/restore-note.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { HISTORY_RETENTION_DEFAULTS } from '../src/retention.ts'
 import type { ScanCacheEntry } from '../src/governance/schema.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
-import { GLOBAL_DIR, INDEX_FILE } from '../src/storage/paths.ts'
+import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, INDEX_FILE, STATE_DIR } from '../src/storage/paths.ts'
+import { tarEntries } from '../src/storage/tar-stream.ts'
+import { DreamSnapshots, NEXT_RUN_NOTE_FILE, RESTORE_FILE, type NextRunNote } from '../src/governance/dream-snapshots.ts'
+import { atomicWrite } from '../src/storage/state-files.ts'
 import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
 import { organizeIndexStep } from '../src/tools/dreams-tidy.ts'
@@ -1105,7 +1114,7 @@ describe('批次条目与改动量上限', () => {
 })
 
 describe('单条撤销一组', () => {
-  it('撤一组里的一条回执：同组的一起撤，组不留半个；条目里不剩回执时移出账本', async () => {
+  it('撤一组里的一条回执（采纳稿留下的）：同组的一起撤，组不留半个；回执拿空，条目因采纳稿的报告留着', async () => {
     let w!: World
     w = world(() => [{
       name: 'merge', needsChanges: false,
@@ -1120,11 +1129,14 @@ describe('单条撤销一组', () => {
     expect((await runDreams(GLOBAL, auto, w.deps)).kind).toBe('completed')
     const receipts = await receiptsOfEntry(w.decisions, 'run_1')
     expect(receipts).toHaveLength(2)
+    // 撤销只收采纳稿的回执：组里的第二条标成采纳稿留下的（梦境自动的合并组本身撤不了，见 tests/gui-commands-dreams-undo.test.ts）
+    await markAdopted(w.decisions, 'run_1', [receipts[1]!.op])
     const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false }, now: w.deps.now }
     expect(await executeUndo({ decisionId: 'run_1', op: receipts[1]!.op }, { workspacePath: undefined }, undoDeps)).toMatchObject({ kind: 'undone' })
     expect(await w.store.get('mem_a', {})).toMatchObject({ content: '旧正文', status: 'active' })
     expect(await w.store.get('mem_b', {})).toMatchObject({ status: 'active' })
-    expect((await w.decisions.listSettled()).find(d => d.id === 'run_1')).toBeUndefined()
+    // 原来条目里不剩回执就移出账本；采纳稿一定带着回看补记报告或下钻稿，条目留着给报告看
+    expect((await w.decisions.listSettled()).find(d => d.id === 'run_1')?.changes ?? []).toEqual([])
   })
 })
 
@@ -1709,6 +1721,7 @@ describe('每次运行的结局记在它自己的批次条目上', () => {
     const end = await endOf(w, 'run_1')
     expect(end).toMatchObject({ state: 'partial', reason: 'failed' })
     const receipts = await receiptsOfEntry(w.decisions, 'run_1')
+    await markAdopted(w.decisions, 'run_1', [receipts[1]!.op])
     const undoDeps = { store: w.store, decisions: w.decisions, snapshots: w.snapshots, ignores: { unignoreIfSame: async () => false }, now: w.deps.now }
     expect(await executeUndo({ decisionId: 'run_1', op: receipts[1]!.op }, { workspacePath: undefined }, undoDeps)).toMatchObject({ kind: 'undone' })
     expect(await endOf(w, 'run_1')).toEqual(end)
@@ -1819,5 +1832,382 @@ describe('每次运行的结局记在它自己的批次条目上', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('运行前快照：一串运行拍一份', () => {
+  let root = ''
+  beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-dreams-snap-')) })
+  afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+
+  /**
+   * 真文件的存储；运行计划是「改一条」（shouldEdit 时改 mem_a，yieldsAfterEdit 时改完有会话开始跑；asksModel 时先经梦境各步共用的
+   * ask 问一次模型，系统提示词是 STEP_SYSTEM；fails 时最后抛错；每次都记下拿到的注意事项）加一步空的（之前查让路）。
+   */
+  function snapWorld() {
+    const w = world()
+    const stats = new InMemoryBatchKvTable<RecallStats>()
+    const store = new MemoryStore(new FileTable({ root, stats, log: quiet, now: () => T0 }), quiet, stats)
+    const switches = { isEnabled: true, shouldEdit: false, yieldsAfterEdit: 0, edits: 0, asksModel: false, fails: false, notes: [] as Array<string | undefined> }
+    const preRunSnapshots = new DreamSnapshots({
+      dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions: w.deps.decisions, atomicWrite,
+      retentionMs: () => 14 * DAY, isEnabled: () => switches.isEnabled, now: () => w.state.now, log: quiet,
+    })
+    const edit: DreamsStep = {
+      name: 'edit', needsChanges: false,
+      async run(ctx) {
+        switches.notes.push(ctx.restoreNote)
+        if (switches.asksModel) await ask(await ctx.llm(), { system: STEP_SYSTEM, user: '这一批' }, raw => raw, ctx)
+        if (switches.fails) throw new Error('这一步出错')
+        if (!switches.shouldEdit) return
+        // 改动量上限按一串累计：每次改还没改过的一条
+        const target = (await store.get(EDIT_ORDER[switches.edits++ % EDIT_ORDER.length]!, {}))!
+        await ctx.apply([editOp(target, `o_${w.state.now}`, `改于 ${w.state.now}`)])
+        if (switches.yieldsAfterEdit > 0) {
+          switches.yieldsAfterEdit--
+          w.state.activity.set('/proj/b', running(T0 - 5))
+        }
+      },
+    }
+    const after: DreamsStep = { name: 'after', needsChanges: false, async run() {} }
+    const deps = { ...w.deps, store, preRunSnapshots, plan: [edit, after] } satisfies DreamsRunDeps
+    const dir = join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR, createHash('sha1').update('global').digest('hex'))
+    const files = async () => (await readdir(dir).catch(() => [] as string[])).sort()
+    const note = async (chainId: string) => JSON.parse(await readFile(join(dir, `${chainId}.json`), 'utf8')) as Record<string, unknown>
+    return { ...w, store, switches, deps, dir, files, note, dreamSnapshots: () => preRunSnapshots }
+  }
+  const EDIT_ORDER = ['mem_a', 'mem_b', 'mem_c']
+  /** 「改一条」那一步问模型时原样的系统提示词。 */
+  const STEP_SYSTEM = '## 任务\n改一条记忆。'
+  /** 一份解析不了的记忆文件：按范围读时读不全。 */
+  const BROKEN = '---\nname: [\n---\n坏的'
+  async function seedA(w: ReturnType<typeof snapWorld>) {
+    for (const [id, name] of [['mem_a', '甲'], ['mem_b', '乙'], ['mem_c', '丙']] as const) {
+      await w.store.create(record({ id, name, content: '原来的', createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 }))
+    }
+  }
+
+  it('改了一条之后让路、两次，再做完：三次运行只拍一份包，说明里是三个运行 id；包里是第一次运行开始前的样子', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    w.switches.shouldEdit = true
+    w.switches.yieldsAfterEdit = 2
+    const before = await readFile(join(root, GLOBAL_DIR, '甲.md'), 'utf8')
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    w.state.activity.clear()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    w.state.activity.clear()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    expect(await w.note('run_1')).toMatchObject({ runIds: ['run_1', 'run_2', 'run_3'], count: 3 })
+    const packed = new Map<string, string>()
+    for await (const e of tarEntries(createReadStream(join(w.dir, 'run_1.tgz')).pipe(createGunzip()))) packed.set(e.path, e.data.toString('utf8'))
+    expect(packed.get(`${GLOBAL_DIR}/甲.md`)).toBe(before)
+    expect(await readFile(join(root, GLOBAL_DIR, '甲.md'), 'utf8')).not.toBe(before)
+    // 运行报告给每个批次条目带上它那一串的 id（界面按它合成一项）
+    const report = await readDreamsReport(GLOBAL, {
+      store: w.store, decisions: w.deps.decisions, snapshots: w.snapshots, checkups: { isInProgress: async () => false }, dreams: w.dreams, chains: w.deps.preRunSnapshots!,
+    })
+    if (report.status !== 'ready') throw new Error('报告应当读得出')
+    expect(report.runs.map(r => [r.entryId, r.chain])).toEqual([['run_3', 'run_1'], ['run_2', 'run_1'], ['run_1', 'run_1']])
+    // 做完之后再跑是新的一串
+    w.state.now += DAY
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect((await w.files()).filter(f => f.endsWith('.tgz'))).toEqual(['run_1.tgz', 'run_4.tgz'])
+  })
+
+  /** 甲的记忆文件改坏：frontmatter 里多一行不合法的 YAML，id 和别的字段照旧。返回改坏前的原文。 */
+  async function breakA(): Promise<string> {
+    const path = join(root, GLOBAL_DIR, '甲.md')
+    const good = await readFile(path, 'utf8')
+    await writeFile(path, good.replace(/^---\n/, '---\nbad: [unclosed\n'))
+    return good
+  }
+
+  /** 这份包里甲的记忆文件原文。 */
+  async function packedA(path: string): Promise<string | undefined> {
+    for await (const e of tarEntries(createReadStream(path).pipe(createGunzip()))) if (e.path === `${GLOBAL_DIR}/甲.md`) return e.data.toString('utf8')
+    return undefined
+  }
+
+  it('拍包前读全了、锁外复制之前甲被改坏：这次按读不全收掉，不留包（也不留临时包）；修好后下一次运行重拍，包里是好的', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    const readRaw = w.store.readRaw.bind(w.store)
+    let good: string | undefined
+    // 完整性检查（连归档整读一遍）刚读完，用户手改坏了甲
+    vi.spyOn(w.store, 'readRaw').mockImplementation(async (...args: Parameters<typeof w.store.readRaw>) => {
+      const out = await readRaw(...args)
+      if (good === undefined && args[1]?.includeArchive === true) good = await breakA()
+      return out
+    })
+    w.switches.shouldEdit = true
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+    expect(await w.files()).toEqual(['run_1.json'])
+    expect(w.switches.edits).toBe(0)
+    await writeFile(join(root, GLOBAL_DIR, '甲.md'), good!)
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    expect(await packedA(join(w.dir, 'run_1.tgz'))).toBe(good)
+  })
+
+  it('锁外复制时甲是好的、锁内复核之前被改坏（重读到的是坏的）：这次按读不全收掉，不留包（也不留临时包）', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    const writeSection = w.store.writeSection.bind(w.store)
+    let isBroken = false
+    // 复制完、进写入段做锁内复核之前（临时包已经写成）：用户手改坏了甲
+    vi.spyOn(w.store, 'writeSection').mockImplementation(async (fn) => {
+      if (!isBroken && (await readdir(w.dir).catch(() => [] as string[])).some(n => n.includes('.tgz.tmp-'))) {
+        isBroken = true
+        await breakA()
+      }
+      return writeSection(fn)
+    })
+    w.switches.shouldEdit = true
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+    expect(isBroken).toBe(true)
+    expect(await w.files()).toEqual(['run_1.json'])
+    expect(w.switches.edits).toBe(0)
+  })
+
+  it('第一次读不全：不拍、不往下做；修好后续跑时拍上', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    await writeFile(join(root, GLOBAL_DIR, '坏的.md'), BROKEN)
+    const maintain = vi.spyOn(w.store, 'maintain')
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+    expect(await w.files()).toEqual(['run_1.json'])
+    expect(maintain).not.toHaveBeenCalled()
+    await rm(join(root, GLOBAL_DIR, '坏的.md'))
+    w.switches.shouldEdit = true
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    expect(await w.note('run_1')).toMatchObject({ runIds: ['run_1', 'run_2'] })
+  })
+
+  it('第一次运行没写就让路：包留着；续跑改了一条、做完：包还在，是第一次运行开始前的样子', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    const before = await readFile(join(root, GLOBAL_DIR, '甲.md'), 'utf8')
+    w.state.activity.set('/proj/b', running(T0 - 5))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    w.state.activity.clear()
+    w.switches.shouldEdit = true
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    const packed = new Map<string, string>()
+    for await (const e of tarEntries(createReadStream(join(w.dir, 'run_1.tgz')).pipe(createGunzip()))) packed.set(e.path, e.data.toString('utf8'))
+    expect(packed.get(`${GLOBAL_DIR}/甲.md`)).toBe(before)
+    expect(await readFile(join(root, GLOBAL_DIR, '甲.md'), 'utf8')).not.toBe(before)
+  })
+
+  it('一串做完时删包出错：运行照样记成做完，日志说的是运行前快照没删成', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    const warnings: string[] = []
+    vi.spyOn(w.deps.preRunSnapshots, 'finish').mockRejectedValueOnce(new Error('EACCES'))
+    const deps = { ...w.deps, log: { ...quiet, warn: (m: string) => { warnings.push(m) } } }
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps)).kind).toBe('completed')
+    expect(warnings).toEqual([expect.stringContaining('运行前快照没删成')])
+    expect((await w.dreams.read()).records.get('global')?.completed?.runId).toBe('run_1')
+  })
+
+  it('续跑按梦境记录里的串 id 读说明：run_1 改了一条后让路，run_2 收尾 run_1、自己没写又让路，run_3 续跑——三次都在 run_1 那一串', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    const unfinished = async () => (await w.dreams.read()).records.get('global')?.unfinished
+    w.switches.shouldEdit = true
+    w.switches.yieldsAfterEdit = 1
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    w.state.activity.clear()
+    w.switches.shouldEdit = false
+    w.state.activity.set('/proj/b', running(T0 - 5))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    // run_1 的条目收掉了、run_2 没写：要收尾的条目空了，串 id 还是 run_1
+    expect(await unfinished()).toMatchObject({ runId: 'run_2', entryIds: [], chainId: 'run_1' })
+    w.state.activity.clear()
+    w.switches.shouldEdit = true
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    expect(await w.note('run_1')).toMatchObject({ runIds: ['run_1', 'run_2', 'run_3'] })
+    expect(await unfinished()).toBeUndefined()
+  })
+
+  it('上一版写的没做完的记录没有串 id：续跑照常跑，不补拍', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    w.switches.shouldEdit = true
+    w.state.activity.set('/proj/b', running(T0 - 5))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    const rec = (await w.records.get('global'))!
+    const { chainId: _chainId, ...old } = rec.unfinished!
+    await w.records.put('global', { ...rec, unfinished: old })
+    w.state.activity.clear()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    expect(await w.note('run_1')).toMatchObject({ runIds: ['run_1'] })
+  })
+
+  it('同目录有别的串的坏说明、这一串没有说明（开串时开关关着）：续跑照常跑、不补拍', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    w.switches.isEnabled = false
+    w.state.activity.set('/proj/b', running(T0 - 5))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    await mkdir(w.dir, { recursive: true })
+    await writeFile(join(w.dir, 'run_0.json'), '{坏的')
+    w.switches.isEnabled = true
+    w.switches.shouldEdit = true
+    w.state.activity.clear()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_0.json'])
+  })
+
+  it('这一串自己的说明坏了：续跑记不下开始，这次不跑', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    w.state.activity.set('/proj/b', running(T0 - 5))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    await writeFile(join(w.dir, 'run_1.json'), '{坏的')
+    w.state.activity.clear()
+    w.switches.shouldEdit = true
+    const before = await readFile(join(root, GLOBAL_DIR, '甲.md'), 'utf8')
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+    expect((await w.dreams.read()).records.get('global')?.unfinished?.runId).toBe('run_1')
+    expect(await readFile(join(root, GLOBAL_DIR, '甲.md'), 'utf8')).toBe(before)
+  })
+
+  it('这个范围有做到一半的还原（记录写着进行中）：梦境回 busy，不开串、不记开始；还原处理完之后照常运行', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    await mkdir(w.dir, { recursive: true })
+    const restoring = { formatVersion: 1, scopeKey: 'global', option: 'default', chains: ['run_0'], startedAt: T0, state: 'running', items: [], dreamOps: [], indexUndo: [], recovered: [] }
+    await writeFile(join(w.dir, RESTORE_FILE), JSON.stringify(restoring))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('busy')
+    expect((await w.records.get('global'))?.unfinished).toBeUndefined()
+    expect(await w.files()).toEqual([RESTORE_FILE])
+    await writeFile(join(w.dir, RESTORE_FILE), JSON.stringify({ ...restoring, state: 'completed' }))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+  })
+
+  describe('还原时写下的注意事项', () => {
+    const NOTE = '合并得太多，说的不是一回事的不要并'
+    /** 上一次还原写下的注意事项（落盘格式见 nextRunNoteSchema）。 */
+    async function plantNote(w: ReturnType<typeof snapWorld>) {
+      await mkdir(w.dir, { recursive: true })
+      const next: NextRunNote = { text: NOTE, chain: 'run_0', restoreStartedAt: T0 - 10, at: T0 - 5 }
+      await writeFile(join(w.dir, NEXT_RUN_NOTE_FILE), JSON.stringify(next))
+    }
+
+    it('这一串做完：带过的注意事项用掉了，删掉；下一串不再带，系统提示词回到原样', async () => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await plantNote(w)
+      const systems: string[] = []
+      w.state.resolved = { llm: { complete: async (prompt: { system: string }) => { systems.push(prompt.system); return 'ok' } }, isSelected: true, fellBack: false } as ResolvedLlm
+      w.switches.asksModel = true
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE])
+      expect(await w.files()).not.toContain(NEXT_RUN_NOTE_FILE)
+      w.state.now += DAY
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE, undefined])
+      expect(systems).toEqual([`${STEP_SYSTEM}\n\n${restoreNoteSection(NOTE)}`, STEP_SYSTEM])
+    })
+
+    it('出错、拿不到模型、让路：注意事项留着，续跑照带；这一串做完才用掉', async () => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await plantNote(w)
+      w.switches.fails = true
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBe(NOTE)
+      w.switches.fails = false
+      w.switches.asksModel = true
+      w.state.resolved = { llm: null, isSelected: false, fellBack: false }
+      w.state.now += DAY
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('model-unavailable')
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBe(NOTE)
+      w.switches.asksModel = false
+      w.switches.shouldEdit = true
+      w.switches.yieldsAfterEdit = 1
+      w.state.now += DAY
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBe(NOTE)
+      w.state.activity.clear()
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE, NOTE, NOTE, NOTE])
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBeUndefined()
+    })
+
+    it('运行前快照开关关着：注意事项照带、照样用掉（它不归这个开关管）', async () => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await plantNote(w)
+      w.switches.isEnabled = false
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE])
+      expect(await w.files()).toEqual([])
+    })
+
+    it.each([['不是 JSON', '{坏的'], ['对不上格式', '{"text":1}']])('注意事项文件读不出（%s）：这次按出错收，不往下做；界面上的失败原因里带着这个文件的路径', async (_case, text) => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await mkdir(w.dir, { recursive: true })
+      await writeFile(join(w.dir, NEXT_RUN_NOTE_FILE), text)
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+      expect(w.switches.notes).toEqual([])
+      expect((await rec(w)).lastResult?.cause).toMatchObject({ kind: 'error', message: `下次运行的注意事项读不出：${join(w.dir, NEXT_RUN_NOTE_FILE)}` })
+    })
+  })
+
+  it('一串做完一条都没改：删包，说明留着', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json'])
+  })
+
+  it('开关只在一串的第一次看：关着开始的串不拍，中途打开也不补；开着开始的串中途关掉照样拍', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    w.switches.shouldEdit = true
+    w.switches.isEnabled = false
+    w.state.activity.set('/proj/b', running(T0 - 5))
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+    w.switches.isEnabled = true
+    w.state.activity.clear()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual([])
+
+    w.state.now += DAY
+    w.state.activity.set('/proj/b', running(T0 - 5))
+    // 第一次就读不全，包没拍成；续跑时开关已关，这一串照样拍
+    await writeFile(join(root, GLOBAL_DIR, '坏的.md'), BROKEN)
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+    await rm(join(root, GLOBAL_DIR, '坏的.md'))
+    w.switches.isEnabled = false
+    w.state.activity.clear()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_3.json', 'run_3.tgz'])
   })
 })

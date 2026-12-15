@@ -53,6 +53,8 @@ import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, isStepSystem, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境处理矛盾：读出处、交给模型核实、代码判「有把握」「重要」、按档位处理。真文件、真操作日志、真写锁；
 // 宿主的会话日志、不回看名单、模型是替身。本机时区固定成新加坡（UTC+8）。
@@ -115,7 +117,8 @@ let reply: (user: string) => unknown | Promise<unknown>
 const llm: SemanticLlm = {
   model: 'stub',
   complete: async (prompt, _signal, onUsage) => {
-    if (prompt.system !== TIER_SYSTEM_PROMPT) {
+    // 按系统提示词严格认（见 isStepSystem）：带着还原时写下的意见时，它接在末尾
+    if (!isStepSystem(prompt.system, TIER_SYSTEM_PROMPT)) {
       tidyPrompts.push(prompt.user)
       return JSON.stringify({ operations: [] })
     }
@@ -320,6 +323,24 @@ const lastResult = async (scope = 'global') => (await dreams.read()).records.get
 const skippedItems = async (scope = 'global') => (await lastResult(scope))?.skipped?.items ?? []
 const undoDeps = (now = NOW) => ({ store, decisions, snapshots, dreams, log: quiet, ignores: { unignoreIfSame: async () => false }, now: () => now })
 const undo = (decisionId: string, now = NOW) => executeUndo({ decisionId }, { workspacePath: undefined }, undoDeps(now))
+/**
+ * 撤掉梦境这次运行写下的（原来对批次条目走整批撤销）：直接处理矛盾是梦境自动整理，撤销不收，先把每组第一条回执标成采纳稿留下的，
+ * 再按组逆序一组一组按 op 撤。全撤成回 undone，有一组撤不成就回那一次的结果；没有可撤的回不存在（同原来整批撤销）。
+ * isEntryDropped：撤完再把条目移出账本，模拟原来整批撤空后条目随之消失（标采纳带上的报告会让条目留着）。
+ * 采纳稿不会成组：撤矛盾处理那一组、记下撤过的结论在真实使用里已走不到，这里留着测这段机制。
+ */
+async function undoRun(decisionId: string, opts: { now?: number; isEntryDropped?: boolean } = {}) {
+  const changes = (await settledEntry(decisionId))?.changes ?? []
+  const firsts = changes.filter((c, i) => c.group === undefined || changes.findIndex(x => x.group === c.group) === i)
+  if (firsts.length === 0) return { kind: 'error' as const, code: 'not-found' as const }
+  await markAdopted(decisions, decisionId, firsts.map(c => c.op))
+  for (const c of firsts.reverse()) {
+    const r = await executeUndo({ decisionId, op: c.op }, { workspacePath: undefined }, undoDeps(opts.now))
+    if (r.kind !== 'undone') return r
+  }
+  if (opts.isEntryDropped === true) await store.writeSection(() => decisions.remove(decisionId))
+  return { kind: 'undone' as const }
+}
 const confirmDeps = (): ConfirmToolDeps => ({ store, decisions, snapshots, now: () => NOW, log: quiet, instructions: noInstructions })
 type Verdict = Extract<ConfirmArgs, { action: 'resolve' }>['verdict']
 const confirm = (decisionId: string, verdict: Verdict, current?: string, workspacePath?: string) => executeConfirm(
@@ -346,17 +367,40 @@ describe('有把握、不重要：两档都直接处理，账本里只列结果'
     expect(batch.dreamsResults).toEqual([{
       group, fromKind: 'conflict', change: 'state-change', newer: 'mem_new', older: 'mem_old', at: NOW,
       reason: '用户说从今天起改用 pnpm', excerpts: [{ sessionId: 's_mem_new', seq: 1, speaker: 'user', text: '从今天起改用 pnpm', at: NEW_AT }],
+      summary: '包管理器的说法对不上', memoryIds: ['mem_old', 'mem_new'],
     }])
   })
 
-  it('漏记的变化也按同样的规则处理，结果记着原是哪种发现', async () => {
+  it('上一次还原写下了意见：处理矛盾的系统提示词末尾单独一节带着它，用户消息里没有', async () => {
     const [old, neu] = await npmPair()
-    const entry = await report([old, neu], { kind: 'missed-change' })
+    await report([old, neu])
+    reply = confident()
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps([resolveFindingsStep(tierDeps())]), preRunSnapshots })).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expectRestoreNoteAtEnd(prompts[0]!.system, TIER_SYSTEM_PROMPT)
+    expect(prompts[0]!.user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：处理矛盾的系统提示词和常量全等，末尾不多一节', async () => {
+    const [old, neu] = await npmPair()
+    await report([old, neu])
+    reply = confident()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps([resolveFindingsStep(tierDeps())]))).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.system).toBe(TIER_SYSTEM_PROMPT)
+  })
+
+  it('漏记的变化也按同样的规则处理，结果记着原是哪种发现；成员顺序照原卡（还原时按它挂回）', async () => {
+    const [old, neu] = await npmPair()
+    const entry = await report([neu, old], { kind: 'missed-change' })
     reply = confident()
     await run()
     expect((await get('mem_old')).status).toBe('deleted')
     expect(await openEntry(entry.id)).toBeUndefined()
-    expect((await settledEntry('run_1'))!.dreamsResults?.[0]).toMatchObject({ fromKind: 'missed-change', change: 'state-change' })
+    expect((await settledEntry('run_1'))!.dreamsResults?.[0]).toMatchObject({
+      fromKind: 'missed-change', change: 'state-change', summary: '包管理器的说法对不上', memoryIds: ['mem_new', 'mem_old'],
+    })
   })
 
   it('纠错：改写旧的一方，旧内容只在撤销快照里；这次运行后面的逐条整理不再动它', async () => {
@@ -512,7 +556,7 @@ describe('有把握、重要', () => {
     await run()
     expect((await get('mem_old')).content).toBe('项目一直用 pnpm 管依赖')
     expect((await settledEntry('run_1'))!.changes?.some(c => c.memoryId === 'mem_old')).toBe(true)
-    const r = await undo('run_1', NOW + RETENTION_MS + 60_000)
+    const r = await undoRun('run_1', { now: NOW + RETENTION_MS + 60_000 })
     expect(r).toMatchObject({ kind: 'error', code: 'not-found', reason: 'expired' })
     expect((await get('mem_old')).content).toBe('项目一直用 pnpm 管依赖')
   })
@@ -1128,15 +1172,16 @@ describe('并发', () => {
     expect(await openEntry(entry.id)).toEqual(entry)
   })
 
-  it('处理到一半用户撤销了这次运行：后面的一对不再写，运行按出错收', async () => {
+  it('处理到一半这次运行写下的被撤掉、条目没了：后面的一对不再写，运行按出错收', async () => {
     const [a, b] = await npmPair({ prefix: 'first' })
     await report([a, b], { at: NOW - 10 })
     const [c, d] = await npmPair({ prefix: 'second' })
     const second = await report([c, d])
-    let undone: Awaited<ReturnType<typeof undo>> | undefined
+    let undone: Awaited<ReturnType<typeof undoRun>> | undefined
     reply = async (user) => {
       if (user.includes('second_old')) {
-        undone = await undo('run_1')
+        // 撤掉第一对的处理、条目随之移出账本（原来整批撤销的效果）
+        undone = await undoRun('run_1', { isEntryDropped: true })
         return confident({}, ['second_old', 'second_new'])(user)
       }
       return confident({}, ['first_old', 'first_new'])(user)
@@ -1190,7 +1235,7 @@ describe('撤过的结论不再重做', () => {
     reply = confident()
     await run()
     expect((await get('mem_old')).status).toBe('deleted')
-    expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+    expect(await undoRun('run_1')).toMatchObject({ kind: 'undone' })
     expect((await get('mem_old')).status).toBe('active')
     const again = await report([await get('mem_old'), await get('mem_new')])
     await run()
@@ -1788,7 +1833,8 @@ describe('用户操作落在随机时刻', () => {
                   isLanded = (await store.updateIfLive({ id: action === 'lock-old' ? 'mem_old' : 'mem_new' }, cur => ({ ...cur, locked: true }))) !== undefined
                   return
                 case 'undo':
-                  isLanded = (await undo('run_1')).kind === 'undone'
+                  // 撤销这次运行：撤掉已写下的、条目移出账本（原来整批撤销的效果）
+                  isLanded = (await undoRun('run_1', { isEntryDropped: true })).kind === 'undone'
                   return
                 case 're-report':
                   if (isDoneBefore) return

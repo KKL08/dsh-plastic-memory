@@ -48,7 +48,7 @@ export const DEFAULT_SECTION = {
   history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
   brewingDreams: {
     minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2000000, maxChangeRatio: 0.2,
-    tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5,
+    tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true,
   },
   index: { maxTopics: 30 },
   subagent: { maxSavesPerSession: 10 },

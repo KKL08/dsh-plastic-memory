@@ -1,11 +1,11 @@
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import type { MemoryRecord, MergedInto } from './record-schema.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { expandQueryTerms, matchScore } from './text.ts'
 import {
   byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
   type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
@@ -15,6 +15,9 @@ import { scopeKey, scopeOfMemory, type Scope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
+import { packEntries, packScopeDirs, purgeScopePack, readScopePack, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
+import { cleanStaleTmp, isAbandonedTmp } from './storage/stale-tmp.ts'
+import type { FileLocation } from './storage/frontmatter.ts'
 
 export type { MemoryLogger, MemoryTable, KeywordMatch, LocateTarget, LocateOptions, SessionTarget } from './storage/table.ts'
 
@@ -57,6 +60,11 @@ export interface DeleteOptions {
 export function markDeleted(r: MemoryRecord, now: number | undefined): MemoryRecord {
   if (now === undefined) return { ...r, status: 'deleted', updatedAt: Date.now() }
   return { ...r, status: 'deleted', updatedAt: now, deletedAt: r.deletedAt ?? now }
+}
+
+/** 一个作用域在文件里的位置：解出的记录按它带上作用域。 */
+function locOfScope(scope: Scope): FileLocation {
+  return scope.kind === 'global' ? { scope: 'global' } : { scope: 'workspace', workspacePath: scope.workspacePath }
 }
 
 function deleteTarget(record: Pick<MemoryRecord, 'workspacePath'>, opts: DeleteOptions): LocateTarget {
@@ -141,8 +149,8 @@ export class MemoryStore {
     return this.stepHandlers.has(kind)
   }
 
-  /** 起一个写入操作（id 现生成）：要把操作 id 写进记录里、又不直接碰存储层的调用方用。 */
-  newOp(init: { initiator?: string } = {}): WriteOp { return newWriteOp(init) }
+  /** 起一个写入操作（id 现生成）：要把操作 id 写进记录里、或带主题意图写，又不直接碰存储层的调用方用。 */
+  newOp(init: { initiator?: string; topic?: TopicIntent } = {}): WriteOp { return newWriteOp(init) }
 
   /** 带着 op 的那次写入落盘了：做掉它提交后的步骤（见 MemoryTable.finishOp）。没有操作日志的表在这里直接做。 */
   async finishOp(op: WriteOp, written?: MemoryRecord): Promise<void> {
@@ -265,6 +273,60 @@ export class MemoryStore {
     const records = read.records.map(l =>
       l.record.status === 'active' && dirname(l.filePath) !== l.dir ? { ...l, record: { ...l.record, status: 'deleted' as const } } : l)
     return { ...read, records, directoryNotes: [...directoryNotes, ...read.directoryNotes] }
+  }
+
+  /**
+   * 把一个作用域的记忆目录（全局是全局目录，项目是标着它的全部目录，同 readRaw）整份打包写到 dest（见 storage/scope-pack.ts），锁内复核在写入段里做。
+   * 项目还没写过、还没有目录时写一份空包。返回包里的记忆文件数。beforeReplace 在换上新包的同一个写入段里、换上之前做。
+   */
+  async packScope(scope: Scope, dest: string, beforeReplace?: () => Promise<void>): Promise<{ count: number }> {
+    const { dirs } = await this.dirsOf(scope)
+    return packScopeDirs(dirs, dest, locOfScope(scope), fn => this.writeSection(fn), beforeReplace)
+  }
+
+  /** 在一个写入段里清掉各个 dir 下判为遗弃的原子写临时文件（锁跨进程有效、写入进程已不在、放了超过 60 秒，见 storage/stale-tmp.ts）。 */
+  async clearAbandonedTmp(dirs: readonly string[], now: number): Promise<void> {
+    await this.writeSection(async () => {
+      const isExclusive = this.isExclusive()
+      for (const dir of dirs) await cleanStaleTmp(dir, (name, mtimeMs) => isAbandonedTmp(name, mtimeMs, isExclusive, now))
+    })
+  }
+
+  /**
+   * 流式读一份 packScope 拍的包：只留 ids 这几条记忆（按 id 找，不论在包里哪个目录）和它们的历史版本，
+   * 再加这个作用域此刻放主题索引的那个目录在包里的主题索引（见 storage/scope-pack.ts 的 readScopePack）。
+   */
+  async readScopePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<ScopePackRead> {
+    const dir = await this.indexDirOf(scope)
+    return readScopePack(path, ids, locOfScope(scope), dir === undefined ? undefined : basename(dir))
+  }
+
+  /**
+   * 流式按条目读一份 packScope 拍的包（见 storage/scope-pack.ts 的 packEntries）：全部记忆、历史版本（带目录名），
+   * 这个作用域此刻放主题索引的那个目录在包里的主题索引文件，和路径认不出所在记忆目录的条目。
+   */
+  async *packEntries(scope: Scope, path: string): AsyncGenerator<PackEntry> {
+    const dir = await this.indexDirOf(scope)
+    yield* packEntries(path, locOfScope(scope), dir === undefined ? undefined : basename(dir))
+  }
+
+  /**
+   * 彻底删除、密钥硬删之后，从一份 packScope 拍的包里去掉这几条记忆的原文（见 storage/scope-pack.ts 的 purgeScopePack）：
+   * 读包、写临时文件在段外，核对这份包没变之后换上新包（格式坏了的删掉）在写入段里做。
+   */
+  async purgePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<void> {
+    await purgeScopePack(path, ids, locOfScope(scope), fn => this.writeSection(fn))
+  }
+
+  /** 一个作用域的记忆目录（同 readRaw、packScope 的取法）：按目录换历史版本时，包里的目录名对回这里的目录。 */
+  async scopeDirs(scope: Scope): Promise<string[]> {
+    return (await this.dirsOf(scope)).dirs
+  }
+
+  /** 把一个作用域的主题索引整份换成 files（见 MemoryTable.replaceIndex）；没有主题索引的实现什么都不做。 */
+  async replaceIndex(scope: Scope, files: IndexFiles): Promise<void> {
+    const dir = await this.indexDirOf(scope)
+    if (dir !== undefined) await this.table.replaceIndex?.(dir, files)
   }
 
   /** 一个作用域的记忆目录（主题索引就在它下面）：全局是全局目录；项目还没有目录、或这个实现没有主题索引时为空。 */

@@ -15,6 +15,7 @@ import { isCompleteRead } from '../storage/table.ts'
 import { hasPendingReceipts } from '../tools/changeset.ts'
 import { batchUndoneAt } from '../tools/dreams-review.ts'
 import { memberDeletedOps } from '../tools/undo.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { DreamsReport, DreamsRunReport, RunBlockReason, ScopeOrAll } from './contract.ts'
 import { draftLookupScopes, expandDreamDrafts, type ExpandedDraft } from './dream-drafts.ts'
 
@@ -31,6 +32,8 @@ export interface DreamsReportDeps {
   dreams?: Pick<DreamsStore, 'read'>
   /** 会话标题；缺省或拿不到时不写标题（界面写「未命名会话」）。 */
   sessionTitleOf?: (sessionId: string) => Promise<string | undefined>
+  /** 运行前快照的说明：每次运行属于哪一串、那一串能不能还原、还原了没有，范围有没有做到一半的还原。缺省时这些都不带。 */
+  chains?: Pick<DreamSnapshots, 'runChains' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore'>
 }
 
 /**
@@ -52,10 +55,55 @@ export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps
   const missing = new Set<string>()
   for (const r of entries.flatMap(e => e.changes ?? [])) if (!(await recordsOf(scopeOfLedger(r.scopeKey), records, deps)).has(r.memoryId)) missing.add(r.memoryId)
   const gone = await goneEverywhere(missing, deps)
+  const chains = await deps.chains?.runChains() ?? new Map<string, { chain: string; restoredAt?: number; restoreNote?: string }>()
+  const scopes = [...new Map(entries.map(e => [e.workspaces![0]!, scopeOfLedger(e.workspaces![0]!)])).values()]
+  if (scope.kind !== 'all' && scopes.length === 0) scopes.push(scope)
+  // 能还原的串：这个范围没有没做完的运行时才有（没做完的会很快续跑，续跑的改动会落进已还原的一串）
+  const restorable = new Set<string>()
+  for (const at of scopes) {
+    if (deps.chains === undefined || !state.isComplete || state.records.get(scopeKey(at))?.unfinished !== undefined) continue
+    for (const chain of await deps.chains.restorableChains(at, listing)) restorable.add(chain)
+  }
   const runs: DreamsRunReport[] = []
-  for (const entry of entries) runs.push(await runReport(entry, state, records, gone, deps))
+  for (const entry of entries) {
+    const chain = chains.get(entry.id)
+    const run = await runReport(entry, state, records, gone, deps, chain?.restoredAt !== undefined)
+    runs.push({
+      ...run,
+      ...(chain?.restoredAt !== undefined && run.state !== 'running' ? { state: 'restored', restoredAt: chain.restoredAt } : {}),
+      ...(chain?.restoreNote !== undefined ? { restoreNote: chain.restoreNote } : {}),
+      ...(chain !== undefined ? { chain: chain.chain } : {}),
+      ...(chain !== undefined && restorable.has(chain.chain) ? { isRestorable: true as const } : {}),
+    })
+  }
   runs.sort((a, b) => b.at - a.at)
-  return { status: 'ready', isComplete: listing.isComplete, runs, retentionMs: deps.snapshots.retentionMs() }
+  const running: Array<{ scope: Scope; doing: 'restore' | 'rollback' | 'undo' }> = []
+  const interrupted = []
+  const undoing = []
+  const undos = []
+  for (const at of scopes) {
+    const found = await deps.chains?.interruptedRestore(at)
+    const stopped = await deps.chains?.interruptedUndo(at)
+    // 记录停在进行中或撤回中：范围被认领着就是正在做（同梦境的「正在运行」），没被认领才是中途停下了
+    const isClaimed = (found !== undefined || stopped !== undefined) && await deps.checkups.isInProgress(at)
+    if (found !== undefined) {
+      if (isClaimed) running.push({ scope: at, doing: found.isRollingBack === true ? 'rollback' : 'restore' })
+      else interrupted.push({ scope: at, startedAt: found.startedAt })
+    }
+    if (stopped !== undefined) {
+      if (isClaimed) running.push({ scope: at, doing: 'undo' })
+      else undoing.push({ scope: at, startedAt: stopped.startedAt })
+    }
+    const undo = await deps.chains?.undoableRestore(at, state.records.get(scopeKey(at)))
+    if (undo !== undefined) undos.push({ scope: at, ...undo })
+  }
+  return {
+    status: 'ready', isComplete: listing.isComplete, runs, retentionMs: deps.snapshots.retentionMs(),
+    ...(running.length > 0 ? { runningRestores: running } : {}),
+    ...(interrupted.length > 0 ? { interruptedRestores: interrupted } : {}),
+    ...(undoing.length > 0 ? { interruptedUndos: undoing } : {}),
+    ...(undos.length > 0 ? { restoreUndos: undos } : {}),
+  }
 }
 
 /** 账本里记范围的写法（同 scopeOfLedger 的反方向）：全局是范围键，项目是项目路径。 */
@@ -63,7 +111,7 @@ function ledgerLabel(scope: Scope): string {
   return scope.kind === 'workspace' ? scope.workspacePath : scopeKey(scope)
 }
 
-async function runReport(entry: PendingDecision, state: DreamsState, nameCache: RecordCache, gone: ReadonlySet<string>, deps: DreamsReportDeps): Promise<DreamsRunReport> {
+async function runReport(entry: PendingDecision, state: DreamsState, nameCache: RecordCache, gone: ReadonlySet<string>, deps: DreamsReportDeps, isRestored: boolean): Promise<DreamsRunReport> {
   const scope = scopeOfLedger(entry.workspaces![0]!)
   const record = state.records.get(scopeKey(scope))
   const changes = entry.changes ?? []
@@ -112,7 +160,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   const filledExcerpts = new Map((drill?.filled ?? []).map(f => [f.opId, f.excerpts]))
   // 稿的展开（能不能采纳、遮盖、目标）同待处理视图：先把稿的目标所在的范围读进缓存，再同步展开
   for (const at of draftLookupScopes(entry)) await recordsOf(at, nameCache, deps)
-  const drafts = expandDreamDrafts(entry, (at, id) => nameCache.get(scopeKey(at))?.byId.get(id), at => nameCache.get(scopeKey(at))?.isComplete === true)
+  const drafts = expandDreamDrafts(entry, (at, id) => nameCache.get(scopeKey(at))?.byId.get(id), at => nameCache.get(scopeKey(at))?.isComplete === true, isRestored)
   const reviewDrafts = new Map(drafts.flatMap(d => (d.source === 'review' ? [[d.index, d] as const] : [])))
   const drillDrafts = drafts.filter(d => d.source === 'drill')
   return {

@@ -1,6 +1,7 @@
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { isAbort, type SemanticLlm } from '../governance/semantic-scan.ts'
 import { buildOrganizePrompt, organizeBatches, organizeDirectory, organizeGroups, parseOrganizeOutput, type OrganizeMember } from '../governance/index-organize.ts'
 import { INDEX_RECEIPT_STEP, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
@@ -9,6 +10,7 @@ import { JSON_RETRY_HINT } from '../json-reply.ts'
 import { maskDiagnostic } from '../secrets.ts'
 import { ledgerLabel, type Scope } from '../scope.ts'
 import type { IndexFiles } from '../topic-index.ts'
+import type { BusyReason } from '../contract-codes.ts'
 import { holdCheckups, type IntervalTimer } from './checkup-run.ts'
 
 export interface OrganizeDeps {
@@ -21,10 +23,13 @@ export interface OrganizeDeps {
   now: () => number
   log: MemoryLogger
   onClaimChanged?: () => Promise<void> | void
+  /** 记忆梦境的运行前快照：这个范围有做到一半的还原或撤回时不整理（同梦境）。缺省不查。 */
+  dreamSnapshots?: Pick<DreamSnapshots, 'isRestoring'>
 }
 
 export type OrganizeOutcome =
-  | { kind: 'busy'; scope: Scope }
+  /** reason：不是别处占着，另有原因（见 BUSY_REASONS）。 */
+  | { kind: 'busy'; scope: Scope; reason?: BusyReason }
   /** 这个范围还没有主题索引（没有记忆）。 */
   | { kind: 'empty' }
   /** 模型没调成，一个操作都没做。 */
@@ -52,6 +57,8 @@ export async function runOrganize(input: { scope: Scope; llm: SemanticLlm; signa
   })
   if ('busy' in held) return { kind: 'busy', scope: held.busy }
   try {
+    // 有做到一半的还原或撤回：处理完之前不整理，和梦境一样回「范围正忙」（认领在 finally 里放掉）
+    if (await deps.dreamSnapshots?.isRestoring(scope) === true) return { kind: 'busy', scope, reason: 'restore-unfinished' }
     if (!deps.store.hasStep(INDEX_RECEIPT_STEP)) deps.store.registerSteps(ledgerSteps(deps.decisions, deps.log))
     await deps.store.maintain(scope)
     const load = async (): Promise<{ files: IndexFiles; members: Map<string, OrganizeMember> } | undefined> => {

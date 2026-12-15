@@ -123,6 +123,11 @@ export interface VersionHistory {
    * 按 id 排序就是按结束时间排序（id 由结束时刻生成，同一毫秒的带序号排在后面）。目录不存在为空；列不出（不存在以外的错误）照常抛出。
    */
   versionIds(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<string[]>
+  /**
+   * 这一层里这条记忆的版本文件原样的字节（按版本 id 排序），不解析：只比内容同不同的调用方不为解析付开销。
+   * 列目录时在、读时已经不在的跳过；别的读不出照常抛出。
+   */
+  versionFiles(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<Array<{ versionId: string; data: Buffer }>>
   /** 读这一层里这条记忆的某一版（只看这一层的这个目录，不找并进来的）。versionId 由调用方先按 VERSION_ID_PATTERN 校验过。 */
   read(layer: HistoryLayer, memoryId: string, versionId: string): Promise<VersionRead>
   /**
@@ -215,7 +220,8 @@ function encodeVersion(v: HistoryVersion): string {
   })
 }
 
-function decodeVersion(raw: string, path: string, versionId: string, loc: FileLocation): HistoryVersion | undefined {
+/** 解析一个版本文件的原文；解析不了（记录不合法、版本自己的键写坏了）返回 undefined。 */
+export function decodeVersion(raw: string, path: string, versionId: string, loc: FileLocation): HistoryVersion | undefined {
   const decoded = decodeFile(raw, { path, loc })
   if (!decoded.ok) return undefined
   const extras = { ...decoded.extras }
@@ -317,6 +323,13 @@ export class FileVersionHistory implements VersionHistory {
   async versionIds(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<string[]> {
     const names = await readdir(this.dirOf(layer, memoryId)).catch(ignoreMissing) ?? []
     return names.flatMap(name => VERSION_FILE_RE.exec(name)?.[1] ?? []).sort()
+  }
+
+  async versionFiles(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<Array<{ versionId: string; data: Buffer }>> {
+    const dir = this.dirOf(layer, memoryId)
+    const ids = await this.versionIds(layer, memoryId)
+    const read = await Promise.all(ids.map(versionId => readFile(join(dir, `${versionId}.md`)).catch(ignoreMissing)))
+    return ids.flatMap((versionId, i) => (read[i] === undefined ? [] : [{ versionId, data: read[i] }]))
   }
 
   async countVersions(dir: string, memoryId: string): Promise<number | undefined> {

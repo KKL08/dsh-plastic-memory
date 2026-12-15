@@ -34,6 +34,7 @@ import { noInstructions } from './helpers/instructions.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { messageFrom } from './helpers/session-log.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 
 const NOW = 1_800_000_000_000
 const OLD_AT = Date.UTC(2025, 2, 1, 2)
@@ -246,7 +247,12 @@ describe('梦境裁决与体检的衔接', () => {
       expect(await decisions.list()).toHaveLength(1)
       await run()
       expect((await get('mem_old')).status).toBe('deleted')
-      expect(await undo('run_1')).toMatchObject({ kind: 'undone' })
+      // 直接处理矛盾是梦境自动整理，撤销不收（原来整批撤销）：把那一组标成采纳稿留下的，按组里第一条撤，连同整组
+      const op = (await decisions.listSettled()).find(d => d.id === 'run_1')!.changes![0]!.op
+      await markAdopted(decisions, 'run_1', [op])
+      expect(await executeUndo({ decisionId: 'run_1', op }, { workspacePath: undefined }, {
+        store, decisions, snapshots, dreams, ignores: { unignoreIfSame: async () => false }, now: () => NOW, log: quiet,
+      })).toMatchObject({ kind: 'undone' })
       expect((await get('mem_old')).status).toBe('active')
       expect(await decisions.list()).toEqual([])
       await scan()

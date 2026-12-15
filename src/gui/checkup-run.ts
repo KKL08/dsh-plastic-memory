@@ -1,12 +1,14 @@
 import type { MemoryLogger } from '../store.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { RefreshableClaim } from '../kv-table.ts'
 import { genId } from '../governance/schema.ts'
 import { maskDiagnostic } from '../secrets.ts'
 import { runScan, type ScanCoreDeps, type ScanInput, type ScanNote, type ScanToolResult } from '../tools/scan.ts'
 import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
 import type { Scope } from '../scope.ts'
+import type { BusyReason } from '../contract-codes.ts'
 import { checkupKey, type CheckupCause, type CheckupResult, type PendingView } from './contract.ts'
 import { checkupResults, type CheckupTarget, type GlobalViews } from './views.ts'
 import type { ViewWriter } from './view-writer.ts'
@@ -92,6 +94,8 @@ export interface CheckupRunDeps {
   interval: IntervalTimer
   /** 认领到、放掉之后调用：重写体检视图（进行中）。 */
   onClaimChanged?: () => Promise<void> | void
+  /** 记忆梦境的运行前快照：认领到的范围里有做到一半的还原或撤回时不体检（同梦境）。缺省不查。 */
+  dreamSnapshots?: Pick<DreamSnapshots, 'isRestoring'>
   now: () => number
   log: MemoryLogger
 }
@@ -127,7 +131,8 @@ export type CheckupRunOutcome =
       /** 写进最近一次结果的体检标识（没写结果时缺省）：之后的后续段把用量补记到这次的结果上。 */
       checkupId?: string
     }
-  | { kind: 'busy'; scope: Scope }
+  /** reason：不是别处占着，另有原因（见 BUSY_REASONS）。 */
+  | { kind: 'busy'; scope: Scope; reason?: BusyReason }
   | { kind: 'cancelled' }
   | { kind: 'failed'; cause: CheckupCause }
   | { kind: 'model-unavailable'; cause: CheckupCause }
@@ -177,6 +182,10 @@ export async function runCheckup(input: CheckupRunInput, deps: CheckupRunDeps): 
       log: deps.log,
     })
     if ('busy' in held) return { kind: 'busy', scope: held.busy }
+    // 有做到一半的还原或撤回：处理完之前不体检，和梦境一样回「范围正忙」（认领在 finally 里放掉）
+    for (const scope of scopes) {
+      if (await deps.dreamSnapshots?.isRestoring(scope) === true) return { kind: 'busy', scope, reason: 'restore-unfinished' }
+    }
     if (input.confirmHeld !== undefined && !(await input.confirmHeld())) return { kind: 'cancelled' }
 
     // 新增条数是附带的：收集视图出错只记日志、不记结果，不挡体检本身

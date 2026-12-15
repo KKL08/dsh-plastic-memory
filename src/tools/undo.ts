@@ -1,6 +1,7 @@
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import { conclusionOfGroup } from '../governance/dreams-merge.ts'
+import { adoptedOpsOf } from '../governance/dream-snapshots.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { ReadInstructions } from '../governance/instructions.ts'
 import type { RuleEditWriteFailure } from '../contract-codes.ts'
@@ -172,7 +173,7 @@ async function undoRuleEdit(entry: PendingDecision, args: UndoArgs, deps: UndoDe
 
 /**
  * snapshotId：调用方看到的那次结清的改前快照，给了就在认领后核对，对不上（期间撤销后又重新裁决过）回 stale、什么都不动。
- * op：只撤条目里的这一条回执（回执上的 op，记忆梦境的批次条目才有）；属于一组的连同同组的一起撤。撤过之后整批只撤剩下的。
+ * op：只撤条目里的这一条回执（回执上的 op，记忆梦境的批次条目才有，且只收采纳稿的）；属于一组的连同同组的一起撤。
  */
 type UndoArgs = { decisionId: string; snapshotId?: string; allowCrossWorkspace?: boolean; op?: string; operationId?: string | undefined; keepId?: string | undefined }
 
@@ -272,80 +273,47 @@ async function undoIndexReceipts(entryId: string, scope: Scope, receipts: readon
 }
 
 /**
- * 撤销记忆梦境的一次运行：按回执逆序还原记忆字段（整批推演，有一条撤不了就都不动），再撤补回的历史版本。
- * 主题整理不随撤销还原：索引回执照记（运行记录从它取主题名），整批撤销不碰，按 op 指向它回参数不合法。
- * 有成员已彻底删除的组（见 memberDeletedOps）撤不了：整批撤销跳过它们、其余组照全有或全无撤，一组都撤不了时回 stale；按 op 撤到它们回 stale。
- * op 给了只撤那一条回执：记忆字段的回执属于一组的连同同组的。撤过的回执拿掉，之后整批撤销只撤剩下的。一条可撤的回执都没有时回不存在。
- * 记忆的回执都撤空、也没有索引回执和回看补记时移出账本；还有记忆的回执等着补记（文件已提交）时条目留着，整批撤销的结果里把它算进没撤的（skipped）。
+ * 撤销记忆梦境批次条目上用户采纳稿留下的一条回执（op 必带）：梦境自动整理的回执和不带 op 的整批请求回参数不合法，
+ * 自动整理整体退回走「还原到这次运行之前」。采纳的回执认法同还原清单（adoptedOpsOf）。
+ * 记忆字段的回执属于一组的连同同组的；补回的历史版本按回执删掉那一版。有成员已彻底删除的组撤不了，回 stale。
+ * 撤过的回执拿掉，条目留着（采纳稿所在的报告还要显示）。
  * 记忆的改动过跨项目门。
  */
 async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow: boolean | undefined, context: GovernanceContext, deps: UndoDeps): Promise<UndoResult> {
+  if (op === undefined) return error('invalid-args', `${entry.id} 是记忆梦境的一次运行，不能整批撤销；要退回这次运行，用「还原到这次运行之前」。未做任何改动`)
   // 中断留下的半个组先撤掉，撤完再按剩下的回执算
   if ((entry.openGroups?.length ?? 0) > 0) await settleOpenGroups(deps, { by: 'undo', own: entry.id })
   const current = (await deps.decisions.listSettled()).find(d => d.id === entry.id)
   if (current === undefined) return notFound(entry.id, 'no-entry')
   const all = current.changes ?? []
+  const change = all.find(r => r.op === op)
+  const rec = (current.recoveredVersions ?? []).find(r => r.op === op)
+  if (change === undefined && rec === undefined) {
+    if ((current.indexRun?.receipts ?? []).some(r => r.op === op)) return error('invalid-args', `${entry.id} 里的这一条是主题整理，主题整理不随撤销还原，未做任何改动`)
+    return notFound(`${entry.id} 里的这一条`, 'no-entry')
+  }
+  if (!adoptedOpsOf(current).has(op)) return error('invalid-args', `${entry.id} 里的这一条是梦境自动整理的，不能单独撤销；要退回这次运行，用「还原到这次运行之前」。未做任何改动`)
   const gone = await goneMemberIds(all, deps.store)
-  const deleted = memberDeletedOps(all, gone)
-  let changes = all.filter(r => !deleted.has(r.op))
-  let recovered = current.recoveredVersions ?? []
-  if (op !== undefined) {
-    const change = all.find(r => r.op === op)
-    const rec = recovered.find(r => r.op === op)
-    recovered = rec === undefined ? [] : [rec]
-    if (change === undefined && rec === undefined) {
-      if ((current.indexRun?.receipts ?? []).some(r => r.op === op)) return error('invalid-args', `${entry.id} 里的这一条是主题整理，主题整理不随撤销还原，未做任何改动`)
-      return notFound(`${entry.id} 里的这一条`, 'no-entry')
-    }
-    if (change !== undefined && deleted.has(change.op)) return memberDeleted(goneIn(all, change, gone))
-    changes = change === undefined ? [] : change.group === undefined ? [change] : changes.filter(r => r.group === change.group)
-  }
-  if (changes.length === 0 && recovered.length === 0) {
-    // 每一组都有成员已彻底删除：一组都撤不了，不能报成功
-    if (op === undefined && deleted.size > 0) return memberDeleted(all.find(r => gone.has(r.memoryId))!)
-    // 只剩回看补记的报告和稿：整批撤销照样标上已撤销（报告和稿留着）
-    if (op === undefined && current.sessionReview !== undefined) {
-      await deps.store.writeSection(() => deps.decisions.markBatchUndone(entry.id, deps.now?.() ?? Date.now()))
-      return { kind: 'undone', decisionId: entry.id, restored: [] }
-    }
-    return notFound(`${entry.id}（没有可撤的）`, 'no-entry')
-  }
+  if (change !== undefined && memberDeletedOps(all, gone).has(change.op)) return memberDeleted(goneIn(all, change, gone))
+  const changes = change === undefined ? [] : change.group === undefined ? [change] : all.filter(r => r.group === change.group)
   // 补回的版本和记忆的改动一起过跨项目门（补回的版本只看带着它的那份）：有一条不放行就都不动
-  if (recovered.length > 0) {
-    const targets = (await Promise.all(recovered.map(r => recoveredTarget(r, deps.store)))).flatMap(t => t.target === undefined ? [] : [t.target.found])
-    const rejected = gateRecords(targets.map(t => t.record), context, allow).rejected
+  if (rec !== undefined) {
+    const { target } = await recoveredTarget(rec, deps.store)
+    const rejected = gateRecords(target === undefined ? [] : [target.found.record], context, allow).rejected
     if (rejected.length > 0) return crossWorkspace(rejected)
   }
   const restored: string[] = []
   if (changes.length > 0) {
-    // 每撤完一个单位就记下：后面的回执撤不成时，已撤完的照样记下（它们的回执已拿掉，重试时补不回来）。
     // 合并组的结论：这一组还有回执等着补记的，手里的回执不全、组没撤完，不记
     const r = await revertReceipts(entry, changes, allow, context, deps, async (unit) => {
       const { group } = unit[0]!
       if (group !== undefined && !hasPendingReceipts(deps.store, entry.id, group)) await noteUndoneMerges(unit, deps)
-      await noteUndoneChanges(entry.id, unit, deps)
     })
     if (!Array.isArray(r)) return r
     restored.push(...r)
   }
-  let skipped = 0
-  for (const receipt of recovered) if (!(await undoRecoveredVersion(entry.id, receipt, allow, context, deps))) skipped++
-  // 回执都撤空了也先在写入段里看一眼有没有记忆的回执等着补记：有就留着条目，不然那次改动就没了撤销入口。
-  // 索引回执、有成员已彻底删除的组的回执留着条目：运行记录要靠它们列出主题整理和撤不了的那一组
-  const { isPending } = await deps.store.writeSection(async () => {
-    const found = (await deps.decisions.listSettled()).find(d => d.id === entry.id)
-    const hasReceipts = (found?.changes?.length ?? 0) > 0 || (found?.indexRun?.receipts.length ?? 0) > 0 || (found?.recoveredVersions?.length ?? 0) > 0
-    // 单撤之后，还没给用户看的下钻报告（交给用户的稿、读不到的锚）跟着条目留着；整批撤销连同报告一起拿掉
-    const hasNotes = (found?.drillDown?.proposals.length ?? 0) > 0 || (found?.drillDown?.unreadable.length ?? 0) > 0
-    // 整批撤销执行过就标上（撤没撤干净都标）：这次运行剩下的稿不能再采纳。回看补记的报告和稿不随撤销拿掉
-    const hasReview = found?.sessionReview !== undefined
-    if (found !== undefined && op === undefined) await deps.decisions.markBatchUndone(entry.id, deps.now?.() ?? Date.now())
-    const isEmpty = found !== undefined && !hasReceipts && !hasReview && (op === undefined || !hasNotes)
-    const pending = isEmpty && hasPendingReceipts(deps.store, entry.id)
-    if (isEmpty && !pending) await deps.decisions.remove(entry.id)
-    return { isPending: pending }
-  })
-  if (isPending && op === undefined) skipped++
+  const skipped = rec !== undefined && !(await undoRecoveredVersion(entry.id, rec, allow, context, deps)) ? 1 : 0
+  // 采纳的回执都带着回看补记或下钻报告（稿在上面），条目随报告留着，回执撤空了也不移出账本
   return { kind: 'undone', decisionId: entry.id, restored, ...(skipped > 0 ? { skipped } : {}) }
 }
 
@@ -457,20 +425,6 @@ async function noteUndoneMerges(receipts: readonly ChangeReceipt[], deps: UndoDe
     } catch (err) {
       log.warn('[plastic-memory] 撤销过的梦境合并没记上，以后可能再提一次', err)
     }
-  }
-}
-
-/**
- * 在批次条目上记下用户经梦境撤销撤成的这几条回执（一个单位），运行记录据此把它们列成已撤销。
- * 记不上（写入段里写不进）只记日志，撤销照样算成，后面的回执照样撤；这几项重取报告后不再列出。
- */
-async function noteUndoneChanges(entryId: string, receipts: readonly ChangeReceipt[], deps: UndoDeps): Promise<void> {
-  const at = deps.now?.() ?? Date.now()
-  const items = receipts.map(({ id, op, memoryId, scopeKey, kind, group }) => ({ id, op, memoryId, scopeKey, kind, ...(group !== undefined ? { group } : {}), at }))
-  try {
-    await deps.store.writeSection(() => deps.decisions.noteUndoneChanges(entryId, items))
-  } catch (err) {
-    (deps.log ?? console).warn('[plastic-memory] 撤过的梦境改动没记上，运行记录重取后不再列出这几项', err)
   }
 }
 

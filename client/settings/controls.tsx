@@ -162,11 +162,12 @@ const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:n
 /**
  * 居中弹层：挂到 body，Esc 与点遮罩关闭，打开时聚焦标了 data-autofocus 的控件（没有就第一个输入框，再没有就第一个控件），关闭后焦点回到打开它的元素。
  * aria-modal：Tab / Shift+Tab 在弹层里循环，焦点跑到外面时 Tab 拉回第一个控件。
- * 给了 onBack 时标题左边多一个「‹ 返回」：同一个弹层换内容（场景弹层里的类型表单），不叠第二层。
+ * 给了 onBack 时标题左边多一个「‹ 返回」：同一个弹层换内容（场景弹层里的类型表单），不叠第二层。给了 badge 时跟在标题后面（如「测试中」胶囊）。
  * 换内容时用 key 重挂，打开时的聚焦随之重来。
  */
-export function Dialog({ title, closeLabel, onClose, footer, children, onBack, backLabel }: {
+export function Dialog({ title, badge, closeLabel, onClose, footer, children, onBack, backLabel }: {
   title: string
+  badge?: ReactNode
   closeLabel: string
   onClose: () => void
   footer: ReactNode
@@ -211,6 +212,7 @@ export function Dialog({ title, closeLabel, onClose, footer, children, onBack, b
           <h2 className="pm-dialog-title">
             {onBack !== undefined ? <button type="button" className="pm-dialog-back" onClick={onBack}>{backLabel}</button> : null}
             {title}
+            {badge !== undefined ? <span className="pm-dialog-badge">{badge}</span> : null}
           </h2>
           <button type="button" className="pm-dialog-close" aria-label={closeLabel} onClick={() => { close.current() }}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3.5 3.5 7 7m0-7-7 7" /></svg>
@@ -256,6 +258,7 @@ body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--
 }
 .pm-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 22px 14px 0 24px; }
 .pm-dialog-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--pm-text); }
+.pm-dialog-badge { margin-left: 8px; vertical-align: 2px; }
 .pm-dialog-close {
   display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0;
   border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-text-2); cursor: pointer;

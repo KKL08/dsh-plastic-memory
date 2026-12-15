@@ -1,3 +1,5 @@
+import { lstat, readdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { errnoCode } from './state-files.ts'
 
 /**
@@ -43,4 +45,22 @@ export function isAbandonedTmp(name: string, mtimeMs: number, isLockExclusive: b
   const pid = TMP_SUFFIX_RE.exec(name)?.[1]
   if (pid === undefined || now - mtimeMs <= TMP_STALE_MS) return false
   return pidState(Number(pid)) === 'gone'
+}
+
+/**
+ * 清一个目录里判为遗弃的原子写残留（isAbandoned）：别的进程、或同进程里另一个锁降级的实例可能正写到改名之前，删掉它的临时文件会让那次写入失败。
+ * 本进程自己的残留留到本进程退出后由下一个进程清。不是普通文件的（名字像临时文件的符号链接、目录）不删：链接按自己算，不跟到目标去看年龄。
+ * 列不出目录、lstat 失败（文件已被改名走）静默跳过。
+ */
+export async function cleanStaleTmp(dir: string, isAbandoned: AbandonedTmpCheck): Promise<void> {
+  let names: string[]
+  try { names = await readdir(dir) } catch { return }
+  for (const name of names) {
+    if (!TMP_SUFFIX_RE.test(name)) continue
+    const path = join(dir, name)
+    try {
+      const info = await lstat(path)
+      if (info.isFile() && isAbandoned(name, info.mtimeMs)) await rm(path, { force: true })
+    } catch { /* 竞态消失 */ }
+  }
 }

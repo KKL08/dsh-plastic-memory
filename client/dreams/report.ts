@@ -97,10 +97,112 @@ export type Proposal = NonNullable<DreamsRunReport['drill']>['proposals'][number
 
 /**
  * 一次运行里等你看、能采纳或忽略的稿有几份（运行记录的「有 N 份稿等你看」）：回看补记交给你的、梦境推断出的补充都算。
- * 批次整批撤销过的没有；回看补记的稿要能采纳，推断补充要此刻能采纳（同服务端出卡的判断，没有 id 的旧补充不算）。
+ * 已还原的、批次整批撤销过的没有；回看补记的稿要能采纳，推断补充要此刻能采纳（同服务端出卡的判断，没有 id 的旧补充不算）。
  */
 export function draftCount(run: DreamsRunReport): number {
-  if (run.state === 'undone' || run.undoneAt !== undefined) return 0
+  if (run.state === 'undone' || run.state === 'restored' || run.undoneAt !== undefined) return 0
   return (run.review?.items ?? []).filter(item => item.draft !== undefined && item.isAdoptable).length
     + (run.drill?.proposals ?? []).filter(proposal => proposal.isAdoptable === true).length
+}
+
+/**
+ * 运行记录的一项：一串运行（同一个 chain）合成的一份报告。entryIds 是这一串的批次条目（新到旧），
+ * entryOf 按回执 op 找到它所在的批次条目（撤销按条目发）。没有串的、串里只有一次的原样一项。
+ */
+export interface RunItem {
+  run: DreamsRunReport
+  entryIds: readonly string[]
+  entryOf: (op: string) => string
+}
+
+/** 把报告里同一串的几次合成一项，按最后一次的时刻倒序。 */
+export function runItems(runs: readonly DreamsRunReport[]): RunItem[] {
+  const groups = new Map<string, DreamsRunReport[]>()
+  for (const run of runs) {
+    const key = run.chain ?? run.entryId
+    groups.set(key, [...(groups.get(key) ?? []), run])
+  }
+  return [...groups].map(([key, group]): RunItem => {
+    const sorted = [...group].sort((a, b) => b.at - a.at)
+    if (sorted.length === 1) return { run: sorted[0]!, entryIds: [sorted[0]!.entryId], entryOf: () => sorted[0]!.entryId }
+    const owner = new Map<string, string>()
+    for (const run of sorted) for (const op of receiptOps(run)) owner.set(op, run.entryId)
+    return { run: mergeChain(key, sorted), entryIds: sorted.map(r => r.entryId), entryOf: op => owner.get(op)! }
+  }).sort((a, b) => b.run.at - a.run.at)
+}
+
+/** 一次运行里能按 op 撤的回执。 */
+function receiptOps(run: DreamsRunReport): string[] {
+  const own = (x: { receiptOp?: string | undefined }) => (x.receiptOp === undefined ? [] : [x.receiptOp])
+  return [
+    ...run.changes.flatMap(c => [c.op, ...(c.ops ?? [])]),
+    ...run.results.flatMap(r => [...(r.op === undefined ? [] : [r.op]), ...(r.ops ?? [])]),
+    ...(run.undoneChanges ?? []).flatMap(u => [u.op, ...u.ops]),
+    ...(run.drill?.filled ?? []).flatMap(own), ...(run.drill?.proposals ?? []).flatMap(own), ...(run.review?.items ?? []).flatMap(own),
+  ]
+}
+
+/**
+ * 合成一串（sorted 新到旧）：时刻取最后一次；状态取最后一次没被整批撤销的那次，都撤了才是已整批撤销；改动、结果、补上的、稿按先后接起来，
+ * 用量、索引操作数、下钻数相加。被整批撤销过的那几次，稿不再算能采纳。处理矛盾的组号加上条目 id（各次的组号可能重）。
+ * 还原按整串算：还原的时刻、还原时写下的意见、能不能还原原样带过来（同一串的每次运行都带）。
+ */
+function mergeChain(chain: string, sorted: readonly DreamsRunReport[]): DreamsRunReport {
+  const latest = sorted[0]!
+  const live = sorted.filter(r => r.state !== 'undone' && r.undoneAt === undefined)
+  const head = live[0]
+  const ordered = [...sorted].reverse().map(r => (live.includes(r) ? r : closeDrafts(r)))
+  const drills = ordered.flatMap(r => (r.drill === undefined ? [] : [r.drill]))
+  const reviews = ordered.flatMap(r => (r.review === undefined ? [] : [r.review]))
+  const tokens = sorted.flatMap(r => (r.usageTokens === undefined ? [] : [r.usageTokens]))
+  const topics = [...new Set(ordered.flatMap(r => r.indexTopics ?? []))]
+  const undone = ordered.flatMap(r => r.undoneChanges ?? [])
+  const skipped = sorted.find(r => r.skipped !== undefined)?.skipped
+  return {
+    entryId: chain, chain, scope: latest.scope, at: latest.at,
+    state: head?.state ?? 'undone',
+    ...(head?.stopReason !== undefined ? { stopReason: head.stopReason } : {}),
+    ...(head?.stopCause !== undefined ? { stopCause: head.stopCause } : {}),
+    ...(head?.restoredAt !== undefined ? { restoredAt: head.restoredAt } : {}),
+    ...(head?.restoreNote !== undefined ? { restoreNote: head.restoreNote } : {}),
+    ...(sorted.some(r => r.isRestorable === true) ? { isRestorable: true as const } : {}),
+    ...(head === undefined && latest.undoneAt !== undefined ? { undoneAt: latest.undoneAt } : {}),
+    ...(head !== undefined && (live.length < sorted.length || sorted.some(r => r.isUndoIncomplete === true)) ? { isUndoIncomplete: true as const } : {}),
+    ...(tokens.length > 0 ? { usageTokens: tokens.reduce((a, b) => a + b, 0) } : {}),
+    // 跳过的操作只有最近一次运行带（梦境记录只存最近一次）
+    ...(skipped !== undefined ? { skipped } : {}),
+    names: Object.assign({}, ...ordered.map(r => r.names)) as Record<string, string>,
+    changes: ordered.flatMap(r => r.changes),
+    results: ordered.flatMap(r => r.results.map(x => ({ ...x, group: `${r.entryId}|${x.group}` }))),
+    ...(undone.length > 0 ? { undoneChanges: undone } : {}),
+    indexOps: ordered.reduce((n, r) => n + r.indexOps, 0),
+    ...(topics.length > 0 ? { indexTopics: topics } : {}),
+    ...(drills.length > 0
+      ? {
+        drill: {
+          drills: drills.reduce((n, d) => n + d.drills, 0), archivedSessionsRead: drills.reduce((n, d) => n + d.archivedSessionsRead, 0),
+          unreadable: drills.flatMap(d => d.unreadable), filled: drills.flatMap(d => d.filled), proposals: drills.flatMap(d => d.proposals),
+        },
+      }
+      : {}),
+    ...(reviews.length > 0
+      ? {
+        review: {
+          ...(reviews.at(-1)!.unavailable !== undefined ? { unavailable: reviews.at(-1)!.unavailable } : {}),
+          // 同一个会话在后面几次又看过：留最后一次的
+          sessions: [...new Map(reviews.flatMap(v => v.sessions).map(s => [s.sessionId, s])).values()],
+          items: reviews.flatMap(v => v.items),
+        },
+      }
+      : {}),
+  }
+}
+
+/** 被整批撤销过的一次：它的稿不再能采纳（同 draftCount 对整批撤销过的运行的口径）。 */
+function closeDrafts(run: DreamsRunReport): DreamsRunReport {
+  return {
+    ...run,
+    ...(run.review !== undefined ? { review: { ...run.review, items: run.review.items.map(i => ({ ...i, isAdoptable: false })) } } : {}),
+    ...(run.drill !== undefined ? { drill: { ...run.drill, proposals: run.drill.proposals.map(p => ({ ...p, isAdoptable: false })) } } : {}),
+  }
 }

@@ -12,9 +12,13 @@ import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
+import { DREAM_SNAPSHOT_FORMAT_VERSION, DreamSnapshots, RESTORE_FILE } from '../src/governance/dream-snapshots.ts'
+import { atomicWrite } from '../src/storage/state-files.ts'
+import { RETENTION_MS } from '../src/retention.ts'
+import { scopeKey } from '../src/scope.ts'
 import { CheckupCache, readExceptionRows } from '../src/storage/checkup-cache.ts'
 import { memberScanFingerprints } from '../src/governance/checkup-plan.ts'
-import { CHECKUP_CACHE_FILE } from '../src/storage/paths.ts'
+import { CHECKUP_CACHE_FILE, DREAM_SNAPSHOTS_DIR, STATE_DIR } from '../src/storage/paths.ts'
 import { AutoCheckupSettingStore } from '../src/governance/auto-checkups.ts'
 import { hostSemanticLlm, type HostModelRoute } from '../src/governance/host-llm.ts'
 import { ModelSelectionStore, createBackgroundLlmResolver } from '../src/governance/background-llm.ts'
@@ -213,8 +217,12 @@ function env(opts: {
     store, instructions, decisions: opts.suggestions.decisions?.(decisions) ?? decisions, checkups, views: writer, now: () => clock.now, log: { info() {}, warn() {}, error() {} },
   })
   const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+  const dreamSnapshots = new DreamSnapshots({
+    dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions, atomicWrite,
+    retentionMs: () => RETENTION_MS, isEnabled: () => true, now: () => clock.now, log: { warn() {} },
+  })
   const scheduler = new AutoCheckupScheduler({
-    dreams,
+    dreams, dreamSnapshots,
     scan: { store, registry, decisions, cache, ignores, instructions, ...(opts.checkupCache !== undefined ? { checkupCache: opts.checkupCache } : {}) },
     checkups,
     views: writer,
@@ -318,6 +326,29 @@ describe('自动体检调度：到期就在后台体检一次', () => {
     await e.advance(3 * AUTO_CHECKUP_INTERVAL_MS)
     expect(e.llm.requests).toHaveLength(1)
   })
+
+  for (const state of ['running', 'undoing'] as const) {
+    it(`范围里有做到一半的${state === 'running' ? '还原' : '撤回'}：到期了也不体检、不调模型、不写完成记录；还原记录不在了之后，下一次检查照常体检`, async () => {
+      const e = env()
+      await e.store.create(record({ id: 'mem_d', name: '讨论', content: 'discussion 的记忆', scope: 'workspace', workspacePath: DISCUSSION }))
+      await e.set(ws(DISCUSSION), 1)
+      const key = scopeKey(ws(DISCUSSION))
+      const file = join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR, createHash('sha1').update(key).digest('hex'), RESTORE_FILE)
+      await mkdir(join(file, '..'), { recursive: true })
+      await writeFile(file, JSON.stringify({
+        formatVersion: DREAM_SNAPSHOT_FORMAT_VERSION, scopeKey: key, option: 'default', chains: ['run_1'], startedAt: NOW - HOUR, state,
+        items: [], dreamOps: [], indexUndo: [], recovered: [],
+      }))
+      e.scheduler.start()
+      await e.advance(AUTO_CHECKUP_FIRST_CHECK_MS)
+      expect(e.llm.requests).toEqual([])
+      expect(await e.completed()).toEqual({})
+      await rm(file)
+      await e.advance(AUTO_CHECKUP_INTERVAL_MS)
+      expect(e.llm.requests).toHaveLength(1)
+      expect(Object.keys(await e.completed())).toEqual([checkupKey(ws(DISCUSSION))])
+    })
+  }
 
   it('dsh 关着时错过了好几个周期：打开后补跑一次，不按错过的次数连跑', async () => {
     const e = env()

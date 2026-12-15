@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
 import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
@@ -34,7 +34,7 @@ import { applyPlan, ensureTopicPage, insertMembers, isAbout, planForReplay, plan
 import { INDEX_DIR, INDEX_TOPICS_DIR, IndexChangedError, indexFilePath, readIndexFile, readIndexFiles, replaceIndexFile, writeIndexFiles } from './index-store.ts'
 import { removeEmptyTopicPages } from './empty-topics.ts'
 import { RETENTION_MS } from '../retention.ts'
-import { TMP_SUFFIX_RE, isAbandonedTmp, type AbandonedTmpCheck } from './stale-tmp.ts'
+import { cleanStaleTmp, isAbandonedTmp, type AbandonedTmpCheck } from './stale-tmp.ts'
 
 /** 软删记录清扫窗口的缺省值：与快照保留共用 retention.ts 的单一来源（两者必须一致）；运行时按 FileTableOptions.retentionMs。 */
 export const DELETED_RETENTION_MS = RETENTION_MS
@@ -1153,7 +1153,7 @@ export class FileTable implements MemoryTable {
         isComplete = isCompleteRead(reread)
       }
       const isAbandoned = this.abandonedTmpCheck()
-      for (const level of [sd.dir, archive, join(sd.dir, INDEX_DIR), join(sd.dir, INDEX_DIR, INDEX_TOPICS_DIR)]) await this.cleanStaleTmp(level, isAbandoned)
+      for (const level of [sd.dir, archive, join(sd.dir, INDEX_DIR), join(sd.dir, INDEX_DIR, INDEX_TOPICS_DIR)]) await cleanStaleTmp(level, isAbandoned)
     }
   }
 
@@ -1445,6 +1445,15 @@ export class FileTable implements MemoryTable {
     } catch (err) {
       this.log.warn(`[plastic-memory] 没能把搬走的记忆从原目录的主题索引里去掉，等这个目录下次维护（${describeError(err)}）`)
     }
+  }
+
+  async replaceIndex(dir: string, files: IndexFiles): Promise<void> {
+    await this.locked(async () => {
+      const before = await readIndexFiles(dir)
+      const deleted = Object.keys(before?.pages ?? {}).filter(name => files.pages[name] === undefined)
+      const written = await writeIndexFiles(dir, before, files, (filePath, text) => this.atomicWrite(filePath, text), deleted)
+      if (written.length > 0) await this.recordTopicPages(dir, files)
+    })
   }
 
   /** 落盘前遮一遍手写的文字：入口整份遮，主题页留着成员行。 */
@@ -1798,24 +1807,6 @@ export class FileTable implements MemoryTable {
     const isExclusive = this.isExclusive()
     const now = this.now()
     return (name, mtimeMs) => isAbandonedTmp(name, mtimeMs, isExclusive, now)
-  }
-
-  /**
-   * 只删判为遗弃的原子写残留（isAbandoned）：别的进程、或同进程里另一个锁降级的实例可能正写到改名之前，删掉它的临时文件会让那次写入失败。
-   * 本进程自己的残留留到本进程退出后由下一个进程清。不是普通文件的（名字像临时文件的符号链接、目录）不删：链接按自己算，不跟到目标去看年龄。
-   * 列不出目录、lstat 失败（文件已被改名走）静默跳过。
-   */
-  private async cleanStaleTmp(dir: string, isAbandoned: AbandonedTmpCheck): Promise<void> {
-    let names: string[]
-    try { names = await readdir(dir) } catch { return }
-    for (const name of names) {
-      if (!TMP_SUFFIX_RE.test(name)) continue
-      const path = join(dir, name)
-      try {
-        const info = await lstat(path)
-        if (info.isFile() && isAbandoned(name, info.mtimeMs)) await rm(path, { force: true })
-      } catch { /* 竞态消失 */ }
-    }
   }
 
   protected async atomicWrite(filePath: string, text: string): Promise<void> {

@@ -19,6 +19,7 @@ import { executeUndo } from '../src/tools/undo.ts'
 import { UNSORTED_TITLE, readIndex } from '../src/topic-index.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
+import { RESTORE_NOTE, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 「整理一次索引」从头到尾：真文件、真操作日志、真写锁，模型是按顺序吐预设回复的桩。
 
@@ -99,6 +100,16 @@ describe('整理一次索引', () => {
     expect(projection).toContain('发版')
     expect(projection).toContain('约定')
     expect((await checkups.list()).map(c => c.organizedAt)).toEqual([NOW])
+  })
+
+  it('这个范围有还原时写下、还没用掉的意见：手动整理主题不带它（它只给下一串梦境），也不用掉它', async () => {
+    const snaps = await snapshotsWithNote(root, global, { store, decisions })
+    const { llm, prompts } = modelOf([[ASSIGN_RELEASE, ASSIGN_CONVENTION]])
+    done(await organize(llm))
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.system).not.toContain(RESTORE_NOTE)
+    expect(prompts[0]!.system).not.toContain('## 用户这次的要求')
+    expect(await snaps.nextRunNote(global)).toBe(RESTORE_NOTE)
   })
 
   it('留一条回执齐全的记录：一个做成的操作一条，按做的先后；做完不再标「进行中」', async () => {

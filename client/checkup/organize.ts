@@ -54,9 +54,9 @@ type Shown = Pick<OrganizeState, 'result' | 'feedback' | 'revision'>
 
 const NOTHING: Shown = { result: undefined, feedback: undefined, revision: 0 }
 
-/** 没做成时原位写什么：busy 换成本地的说法。 */
+/** 没做成时原位写什么：busy 换成本地的说法；带了原因的 busy 照协议给的说法（已按原因换成本地说法）。 */
 function feedbackOf(outcome: Outcome): OrganizeFeedback | undefined {
-  if (outcome.kind === 'failed') return outcome.code === 'busy' ? BUSY : outcome
+  if (outcome.kind === 'failed') return outcome.code === 'busy' && outcome.busyReason === undefined ? BUSY : outcome
   return outcome.kind === 'handled-elsewhere' ? outcome : undefined
 }
 

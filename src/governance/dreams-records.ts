@@ -25,6 +25,14 @@ export type DreamsUnfinished = NonNullable<DreamsRecord['unfinished']>
 export type DreamsLastResult = NonNullable<DreamsRecord['lastResult']>
 export type ResolveCursor = NonNullable<DreamsRecord['resolveCursor']>
 
+/**
+ * 一次运行所在那一串的 id：上一次没有没做完的运行就是新的一串，取这次的运行 id；有就是续跑，沿用上一次记下的。
+ * 上一版写的没做完的记录没有串 id，续跑也没有。
+ */
+export function chainIdOf(previous: DreamsUnfinished | undefined, runId: string): string | undefined {
+  return previous === undefined ? runId : previous.chainId
+}
+
 export interface DreamsState {
   /** 为假：有条目读不出，开关和运行记录都不能当真。 */
   isComplete: boolean
@@ -174,7 +182,7 @@ export class DreamsStore {
   /**
    * 一次运行开始：记成没做完（原因先写 lost，进程之后任何时候退出，下次都按上次没做完处理）。
    * 运行 id 就是它在账本里的批次条目 id（用不用得上都先记下）；上一次留下还没收尾的条目 id 接着带在这条记录里，
-   * 收尾成了才由 stop / complete 去掉。上一次留下的已用名额（quotaUsed）同样接着带，做完才清。
+   * 收尾成了才由 stop / complete 去掉。上一次留下的已用名额（quotaUsed）同样接着带，做完才清。串 id 按 chainIdOf 记下，stop 不改它。
    * 返回上一次留下的没做完的运行（没有为 undefined）。持有这个范围的认领时调用。
    */
   async begin(scope: Scope, runId: string, startedAt: number): Promise<DreamsUnfinished | undefined> {
@@ -183,7 +191,9 @@ export class DreamsStore {
     await this.records.update(key, (cur) => {
       previous = cur?.unfinished
       const quota = previous?.quotaUsed !== undefined ? { quotaUsed: previous.quotaUsed } : {}
-      return { ...cur, id: key, unfinished: { runId, startedAt, stoppedAt: startedAt, reason: 'lost', entryIds: [...(previous?.entryIds ?? []), runId], ...quota } }
+      const chainId = chainIdOf(previous, runId)
+      const chain = chainId !== undefined ? { chainId } : {}
+      return { ...cur, id: key, unfinished: { runId, startedAt, stoppedAt: startedAt, reason: 'lost', entryIds: [...(previous?.entryIds ?? []), runId], ...quota, ...chain } }
     })
     return previous
   }

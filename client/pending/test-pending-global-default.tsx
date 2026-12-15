@@ -30,7 +30,7 @@ const actionsOf = (el: HTMLElement) => [...el.querySelectorAll(':scope .pm-pendi
 const kept = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'resolve' ? { ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } : { ok: true, cmd: command.cmd }) as MemoryCommandResult
 
 describe('默认态', () => {
-  it('标题、「全部记忆总览」里的「全局记忆」胶囊、全局记忆、项目列表、原话时点、建议块、说明、主按钮和右上角的「不再提醒」', () => {
+  it('标题、「总览」里的「全局记忆」胶囊、全局记忆、项目列表、原话时点、建议块、说明、主按钮和右上角的「不再提醒」', () => {
     setup([THREE])
     const el = cardEl()
     expect(within(el).getByText('全局记忆', { selector: '.pm-pending-scope *' })).toBeInTheDocument()
@@ -108,7 +108,7 @@ describe('默认态', () => {
   })
 })
 
-describe('只在全局记忆和「全部记忆总览」', () => {
+describe('只在全局记忆和「总览」', () => {
   const inScope = (scope: PageScope) => {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(THREE, tidy), health: scannedHealth(NOW) } })
     renderInShell(<PendingTab nav={createNavStore()} session={SESSION} scope={scope} workspacePath="/w/app" now={NOW} />, gateway)

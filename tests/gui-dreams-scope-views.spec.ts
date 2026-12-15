@@ -54,6 +54,14 @@ describe('体检视图和健康视图写出每个范围的职责', () => {
     expect(views.health.layers[0]).toMatchObject({ checkupDuty: 'full' })
   })
 
+  it('梦境总况带运行前快照的开关：关着写 false，没接开关按开着', async () => {
+    const e = world()
+    await e.store.create(record())
+    expect((await collectCheckupView({ ...e, isRestoreSnapshotsOn: () => false })).dreams?.restoreSnapshots).toBe(false)
+    expect((await collectCheckupView({ ...e, isRestoreSnapshotsOn: () => true })).dreams?.restoreSnapshots).toBe(true)
+    expect((await collectCheckupView(e)).dreams?.restoreSnapshots).toBe(true)
+  })
+
   it('没接梦境设置时同样按普通职责写出', async () => {
     const e = world()
     await e.store.create(record())

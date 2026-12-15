@@ -9,6 +9,7 @@ import { workspaceLabel } from '../src/tools/workspace-gate.ts'
 import { premiseDigest } from '../src/links.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { markAdopted } from './helpers/adopted-ops.ts'
 import type { Scope } from '../src/scope.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
@@ -37,12 +38,21 @@ async function dependOn(e: Env, id: string, name: string, target: string, at: Sc
 
 const quiet = { info() {}, warn() {}, error() {} }
 
-/** 记忆梦境的一次运行：按给的操作应用变更集，返回条目上的回执 op（按做的先后）。 */
+/**
+ * 记忆梦境的一次运行：按给的操作应用变更集，返回条目上的回执 op（按做的先后）。
+ * 回执都标成采纳稿留下的（撤销只收采纳稿的回执，见 helpers/adopted-ops.ts），这里测的是前提这道检查。
+ * 整批撤销已拿掉：要测「按撤完后的样子算」跨几条回执的，把这几条放进同一组、按 op 撤（连同整组）。
+ */
 async function dreamsRun(e: Env, ops: ChangeOp[], entryId = 'pd_run'): Promise<string[]> {
   await e.decisions.addDreamsRun(entryId, { summary: '梦境', workspace: 'global' }, NOW)
   await applyChangeset(ops, { entryId, by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
-  return ((await e.decisions.listSettled()).find(d => d.id === entryId)?.changes ?? []).map(c => c.op)
+  const receiptOps = ((await e.decisions.listSettled()).find(d => d.id === entryId)?.changes ?? []).map(c => c.op)
+  await markAdopted(e.decisions, entryId, receiptOps)
+  return receiptOps
 }
+
+/** 放进同一组的操作（梦境的组按 op 撤时整组一起撤，跨几条回执按整组撤完后的样子算）。 */
+const inGroup = (ops: ChangeOp[], group = 'g1'): ChangeOp[] => ops.map(op => ({ ...op, group }))
 
 /** 对一条现有记忆的改写操作（依据按 m 的样子）。 */
 function editOp(id: string, m: MemoryRecord, patch: ChangeOp['patch'], expect: ChangeOp['expect']): ChangeOp {
@@ -227,92 +237,93 @@ describe('预检通过之后、写回之前记下的依据：写入段里复核�
     expect(await e.store.get('mem_x', G)).toMatchObject({ scope: 'global', status: 'active' })
   })
 
-  it('回执引擎：整批第一条就复核不过，回 premise，x 不变', async () => {
+  it('回执引擎：按 op 撤，第一条就复核不过，回 premise，x 不变', async () => {
     const e = env({ withDreams: true })
     const op = await dreamsEditX(e)
     saveDependentAfterPrecheck(e, 'mem_x')
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock).toEqual({ op, memoryId: 'mem_x', reason: 'premise', dependents: [{ id: 'mem_y', name: '刚记下的决定' }], dependentCount: 1 })
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op })).undoBlock).toEqual({ op, memoryId: 'mem_x', reason: 'premise', dependents: [{ id: 'mem_y', name: '刚记下的决定' }], dependentCount: 1 })
     expect((await e.store.get('mem_x', G))!.content).toBe('用 tsup 构建。')
   })
 
-  it('回执引擎：前面已撤过一条时停在 kept-third-party，已撤的那条保持已撤，x 不变', async () => {
+  it('回执引擎：同一组里前面已撤过一条时停在 kept-third-party，已撤的那条保持已撤，x 不变', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_x', name: '构建', summary: '构建方式', content: '用 tsc 构建。' }))
     await e.store.create(record({ id: 'mem_a', name: '发布', summary: '发布方式', content: '用 npm 发布。' }))
     const [x, a] = [(await e.store.get('mem_x', G))!, (await e.store.get('mem_a', G))!]
-    // 逆序撤：先撤 a，再撤 x
-    await dreamsRun(e, [editOp('o1', x, { content: '用 tsup 构建。' }, { content: x.content }), editOp('o2', a, { content: '用 pnpm 发布。' }, { content: a.content })])
+    // 同一组按 op 撤时逆序撤：先撤 a，再撤 x
+    const [op] = await dreamsRun(e, inGroup([editOp('o1', x, { content: '用 tsup 构建。' }, { content: x.content }), editOp('o2', a, { content: '用 pnpm 发布。' }, { content: a.content })]))
     saveDependentAfterPrecheck(e, 'mem_x')
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock).toMatchObject({ memoryId: 'mem_x', reason: 'kept-third-party' })
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op })).undoBlock).toMatchObject({ memoryId: 'mem_x', reason: 'kept-third-party' })
     expect((await e.store.get('mem_a', G))!.content).toBe('用 npm 发布。')
     expect((await e.store.get('mem_x', G))!.content).toBe('用 tsup 构建。')
   })
 })
 
 describe('回执引擎：记忆梦境', () => {
-  it('梦境改了 x，y 把 x 的新版记成依据：逐条撤销和撤销全部都被拒，原因是 premise，x 不变', async () => {
+  it('梦境改了 x，y 把 x 的新版记成依据：按 op 撤被拒，原因是 premise；整批请求回参数不合法；x 不变', async () => {
     const e = env({ withDreams: true })
     const op = await dreamsEditX(e)
     await dependOn(e, 'mem_y', '依赖 x 的决定', 'mem_x', G)
 
     const block = { op, memoryId: 'mem_x', reason: 'premise', dependents: [{ id: 'mem_y', name: '依赖 x 的决定' }], dependentCount: 1 }
     expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op })).undoBlock).toEqual(block)
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock).toEqual(block)
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).code).toBe('invalid-args')
     expect((await e.store.get('mem_x', G))!.content).toBe('用 tsup 构建。')
   })
 
-  it('梦境新建的 n 被 y 记成依据：撤销全部被拒（撤销会让 n 不在用），n 还在用', async () => {
+  it('梦境新建的 n 被 y 记成依据：撤这一组被拒（撤销会让 n 不在用），n 还在用', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_x', name: '构建和发布', content: '用 tsc 构建，用 npm 发布。' }))
     const x = (await e.store.get('mem_x', G))!
     let n = 0
-    await dreamsRun(e, splitPlan({ group: 'g1', original: x, drafts: [{ name: '构建', summary: '用 tsc', content: '用 tsc 构建。', tags: [] }, { name: '发布', summary: '用 npm', content: '用 npm 发布。', tags: [] }], newId: () => `mem_n${++n}` }))
+    const [op] = await dreamsRun(e, splitPlan({ group: 'g1', original: x, drafts: [{ name: '构建', summary: '用 tsc', content: '用 tsc 构建。', tags: [] }, { name: '发布', summary: '用 npm', content: '用 npm 发布。', tags: [] }], newId: () => `mem_n${++n}` }))
     await dependOn(e, 'mem_y', '依赖构建的决定', 'mem_n1', G)
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock).toMatchObject({ memoryId: 'mem_n1', reason: 'premise', dependentCount: 1 })
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op })).undoBlock).toMatchObject({ memoryId: 'mem_n1', reason: 'premise', dependentCount: 1 })
     expect((await e.store.get('mem_n1', G))!.status).toBe('active')
   })
 
-  it('同一条记忆先改正文、后只改标签，y 记的是现在这一版：撤销全部被拒（按整批撤完后的样子算，不只看最后一条）', async () => {
+  it('同一组里同一条记忆先改正文、后只改标签，y 记的是现在这一版：撤这一组被拒（按整组撤完后的样子算，不只看最后一条）', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_x', name: '构建', summary: '构建方式', content: '用 tsc 构建。', tags: ['a'] }))
     const x = (await e.store.get('mem_x', G))!
     const mid = { ...x, content: '用 tsup 构建。' }
-    await dreamsRun(e, [editOp('o1', x, { content: mid.content }, { content: x.content }), editOp('o2', mid, { tags: ['b'] }, { tags: ['a'] })])
+    const [op] = await dreamsRun(e, inGroup([editOp('o1', x, { content: mid.content }, { content: x.content }), editOp('o2', mid, { tags: ['b'] }, { tags: ['a'] })]))
     await dependOn(e, 'mem_y', '依赖现在的', 'mem_x', G)
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock).toMatchObject({ memoryId: 'mem_x', reason: 'premise' })
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op })).undoBlock).toMatchObject({ memoryId: 'mem_x', reason: 'premise' })
     expect((await e.store.get('mem_x', G))!.content).toBe('用 tsup 构建。')
   })
 
-  it('同一条记忆先改正文、后只改标签，预检之后 y 才记下现在这一版：写入段里的复核同样按整批撤完后的样子算，撤销全部被拒', async () => {
+  it('同一组里同一条记忆先改正文、后只改标签，预检之后 y 才记下现在这一版：写入段里的复核同样按整组撤完后的样子算，撤这一组被拒', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_x', name: '构建', summary: '构建方式', content: '用 tsc 构建。', tags: ['a'] }))
     const x = (await e.store.get('mem_x', G))!
     const mid = { ...x, content: '用 tsup 构建。' }
-    await dreamsRun(e, [editOp('o1', x, { content: mid.content }, { content: x.content }), editOp('o2', mid, { tags: ['b'] }, { tags: ['a'] })])
+    const [op] = await dreamsRun(e, inGroup([editOp('o1', x, { content: mid.content }, { content: x.content }), editOp('o2', mid, { tags: ['b'] }, { tags: ['a'] })]))
     saveDependentAfterPrecheck(e, 'mem_x')
 
-    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run' })).undoBlock).toMatchObject({ memoryId: 'mem_x', reason: 'premise' })
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op })).undoBlock).toMatchObject({ memoryId: 'mem_x', reason: 'premise' })
     expect((await e.store.get('mem_x', G))!).toMatchObject({ content: '用 tsup 构建。', tags: ['b'] })
   })
 
-  it('x 在一次运行里先被改、后被并，y 记的是改过之后、并之前的中间版本：撤销全部不被挡，按整批撤完后的样子算', async () => {
+  it('x 在同一组里先被改、后被并，y 记的是改过之后、并之前的中间版本：撤这一组不被挡，按整组撤完后的样子算', async () => {
     const e = env({ withDreams: true })
     await e.store.create(record({ id: 'mem_x', name: '构建', summary: '构建方式', content: '用 tsc 构建。', tags: [] }))
     await e.store.create(record({ id: 'mem_l', name: '打包', summary: '打包方式', content: '用 rollup 打包。', tags: [] }))
     const [x, l] = [(await e.store.get('mem_x', G))!, (await e.store.get('mem_l', G))!]
     const middle = { ...x, content: '用 tsup 构建。' }
-    await dreamsRun(e, [
-      editOp('o1', x, { content: middle.content }, { content: x.content }),
-      ...mergePlan({ group: 'g1', keeper: middle, merged: [l], fused: { name: '构建和打包', summary: '构建打包方式', content: '用 tsup 构建和打包。', tags: [] } }),
-    ])
+    // 同一组的两步分两次应用，并的那一步按改过之后现读的 x 出操作；两次的回执都记在 g1 里，按 op 撤时整组一起撤
+    const [op] = await dreamsRun(e, inGroup([editOp('o1', x, { content: middle.content }, { content: x.content })]))
+    await applyChangeset(mergePlan({ group: 'g1', keeper: (await e.store.get('mem_x', G))!, merged: [l], fused: { name: '构建和打包', summary: '构建打包方式', content: '用 tsup 构建和打包。', tags: [] } }),
+      { entryId: 'pd_run', by: 'dreams', at: NOW, isSecretChecked: false }, { store: e.store, snapshots: e.snapshots, decisions: e.decisions, log: quiet })
+    expect((await e.decisions.listSettled()).find(d => d.id === 'pd_run')!.changes!.map(c => c.group)).toEqual(['g1', 'g1', 'g1'])
     expect((await e.store.get('mem_x', G))!.content).toBe('用 tsup 构建和打包。')
     await e.store.create(record({ id: 'mem_y', name: '依赖中间版本的决定', content: '因为 tsup', premises: [{ id: 'mem_x', digest: premiseDigest(middle) }] }))
 
-    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run' }))
+    ok(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: op! }))
     expect((await e.store.get('mem_x', G))!.content).toBe('用 tsc 构建。')
     expect((await e.store.get('mem_l', G))!.status).toBe('active')
   })
