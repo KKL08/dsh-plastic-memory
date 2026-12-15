@@ -76,6 +76,8 @@ function failureText(failure: RunFailure, t: Translate): string {
   if (failure.notRun !== undefined) return t('checkup.result.notRun', { reason: t(NOT_RUN_KEYS[failure.notRun]) })
   // 连接断了、结果不明：体检可能已经做完，和面板同一句中性说法，不写「体检没有完成」
   if (failure.code === 'outcome-unknown') return t('command.outcomeUnknown')
+  // 这个范围的记忆梦境还原没做完：和整理主题同一句
+  if (failure.busyReason === 'restore-unfinished') return t('dreams.restore.unfinishedBusy')
   return failure.code === 'llm-unavailable' ? t('checkup.result.llmUnavailable')
     : failure.code === 'selection-unreadable' ? t('checkup.result.selectionUnreadable')
       : failure.code === 'governance-disabled' ? t('settings.governanceOff')
@@ -121,7 +123,7 @@ export function ResultRow({ scope, nav, runs, seen, checkups, now }: {
     if (failure?.code === 'outcome-unknown') lines.push(<Line key="manual-failed">{failureText(failure, t)}</Line>)
   } else {
     const failure = runs.failure(scope)
-    if (failure !== undefined) lines.push(<Line key="manual-failed" title={failure.notRun === undefined && failure.code !== 'outcome-unknown' ? failure.detail : undefined}>{failureText(failure, t)}</Line>)
+    if (failure !== undefined) lines.push(<Line key="manual-failed" title={failure.notRun === undefined && failure.busyReason === undefined && failure.code !== 'outcome-unknown' ? failure.detail : undefined}>{failureText(failure, t)}</Line>)
     if (scope.kind === 'all') {
       const all = checkups?.allResult ?? null
       if (all !== null && !isResultSeen(seen, all.checkupId, key)) {

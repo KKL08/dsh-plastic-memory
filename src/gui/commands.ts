@@ -30,7 +30,7 @@ import type { DreamsStore } from '../governance/dreams-records.ts'
 import { restoreCounts, type DreamSnapshots, type RestoreItem } from '../governance/dream-snapshots.ts'
 import { listModelChoices, ModelSelectionUnreadable, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
 import { executeConfirm, type ConfirmOptions } from '../tools/confirm.ts'
-import { executeForget } from '../tools/forget.ts'
+import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
 import { executeUndo, restoreDeleted, type UndoOutcome } from '../tools/undo.ts'
@@ -135,10 +135,10 @@ export interface MemoryCommandDeps {
   getReadEvent?: () => ReadEventFn | null
   /** 记忆梦境的侧表：撤销梦境的合并组时记下撤销过的结论。缺省不记。 */
   dreams?: Pick<DreamsStore, 'noteUndoneMerges' | 'read'>
-  /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串、能不能还原、还原了没有；还原的两条命令用它。缺省不标，两条命令回 failed。 */
+  /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串、能不能还原、还原了没有；还原的两条命令用它；彻底删除之后按它清包；体检、整理主题前按它查有没有做到一半的还原。缺省不标，两条命令回 failed，不清包，体检、整理不查。 */
   dreamSnapshots?: Pick<DreamSnapshots,
     'runChains' | 'isRunRestored' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore' | 'isRestoring' | 'planRestore' | 'restore' | 'continueRestore' | 'rollbackRestore'
-    | 'undoCounts' | 'undoRestore'>
+    | 'undoCounts' | 'undoRestore' | 'packScopes' | 'purge'>
   dreamsConfig?: () => DreamsConfig
   /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
   dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>
@@ -256,6 +256,9 @@ const fail = (cmd: string | undefined, code: GuiErrorCode, detail?: string, reje
   ...(rejected !== undefined ? { rejected: rejected.map(r => ({ id: r.id, workspacePath: r.workspacePath })) } : {}),
   ...(detail !== undefined ? { detail } : {}),
 })
+
+/** 体检、整理主题遇到这个范围的还原或撤回没做完：回正忙并带原因，界面按原因换说法。 */
+const restoreUnfinished = (cmd: string): Err => ({ ...fail(cmd, 'busy', '上次的还原没做完。先到记忆梦境的运行记录里处理完，再回来。'), busyReason: 'restore-unfinished' })
 
 /** 带范围的命令先查项目路径：不是绝对路径回 invalid-args（读命令、写命令同一句说明）。 */
 function relativeScopeFailure(cmd: string, scope: { kind: string; workspacePath?: string }): Err | undefined {
@@ -404,17 +407,19 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if (context.delegationDepth > 0) return await refusedEarly(fail(command.cmd, 'subagent-readonly', '借用的会话是子 agent，记忆只读'))
   const now = deps.now?.() ?? Date.now()
   const gov = { workspacePath: context.workspacePath }
+  // 写入段之外才做的后续（彻底删除之后清快照包）：命令在段里登记，段结束后按登记的先后做
+  const afterSection: Array<() => Promise<void>> = []
   let result: MemoryCommandResult
   if ('decisionId' in command && CLAIMED_COMMANDS.has(command.cmd)) {
     // 两个标签页或两个宿主进程同时处理同一条（提升与留在本项目）：只让一条执行，另一条什么都不动
-    const claimed = await deps.decisions.withClaim(command.decisionId, () => dispatch(deps, command, gov, exec, now, grants))
+    const claimed = await deps.decisions.withClaim(command.decisionId, () => dispatch(deps, command, gov, exec, now, grants, afterSection))
     result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待处理发现 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
   } else if (SECTION_COMMANDS.has(command.cmd)) {
-    result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now, grants))
+    result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now, grants, afterSection))
   } else if (command.cmd === 'raise-conflict') {
     // 条目建了以后的失败都在 dispatch 里接住了；这里接住的只会在业务写入之前
     try {
-      result = await dispatch(deps, command, gov, exec, now, grants)
+      result = await dispatch(deps, command, gov, exec, now, grants, afterSection)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${logLine(message)}`)
@@ -423,13 +428,14 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   } else if (command.cmd === 'restore-dreams-run' || command.cmd === 'resume-dreams-restore' || command.cmd === 'undo-dreams-restore') {
     // 中途停下（认领被接手、写回时找不到要写的）时已经写回了一部分：接住回 failed，下面照失败也重写视图
     try {
-      result = await dispatch(deps, command, gov, exec, now, grants)
+      result = await dispatch(deps, command, gov, exec, now, grants, afterSection)
     } catch (error) {
       result = fail(command.cmd, 'failed', error instanceof Error ? error.message : String(error))
     }
   } else {
-    result = await dispatch(deps, command, gov, exec, now, grants)
+    result = await dispatch(deps, command, gov, exec, now, grants, afterSection)
   }
+  for (const job of afterSection) await job()
   // 改指令文件那一句、手动指出的矛盾的结果已经定了：视图重写出错不把它变成失败
   if (RULE_EDIT_COMMANDS.has(command.cmd) || command.cmd === 'raise-conflict' || (command.cmd === 'undo' && command.operationId !== undefined)) {
     if (result.ok ? command.cmd !== 'prepare-rule-edit' : isViewRewrittenAfterFailure(command.cmd, result.code)) await requestViewsSafely(deps)
@@ -780,9 +786,18 @@ async function dispatch(
   exec: ToolRunContext,
   now: number,
   grants: RuleEditGrants,
+  afterSection: Array<() => Promise<void>>,
 ): Promise<MemoryCommandResult> {
   const { cmd } = command
-  const executorDeps = { store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, relatedRecheck: deps.relatedRecheck, log: deps.log, instructions: deps.instructions, exceptions: deps.incremental?.checkupCache, now: () => now }
+  const executorDeps = {
+    store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, relatedRecheck: deps.relatedRecheck, log: deps.log, instructions: deps.instructions, exceptions: deps.incremental?.checkupCache, now: () => now,
+    ...(deps.dreamSnapshots !== undefined ? { dreamSnapshots: deps.dreamSnapshots } : {}),
+  }
+  /** 彻底删除之后清记忆梦境快照包里这几条的原文（见 purgeDreamPacks，deleted 是实际删掉的各份）：登记到写入段之后做；没接梦境快照时不清。 */
+  const purgePacksAfterSection = (ids: readonly string[], deleted: readonly DeletedCopy[]) => {
+    const dreamSnapshots = deps.dreamSnapshots
+    if (dreamSnapshots !== undefined) afterSection.push(() => purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(ids), deleted))
+  }
   const notFound = (what: string) => fail(cmd, 'not-found', `不存在或已处理：${what}`)
   /** 界面落后于磁盘（卡片版本对不上、要动的已经不在）：失败结果带上是哪几条，界面据此等视图换成最新内容。 */
   const behind = (code: 'stale' | 'not-found', memoryIds: readonly string[], detail: string): Err => ({ ...fail(cmd, code, detail), memoryIds: [...memoryIds] })
@@ -1427,6 +1442,7 @@ async function dispatch(
           }
           // 清掉这一份副本的条目，指向它的裁决撤销随之找不到；别的作用域里同 id 那一份的条目留着
           await clearDeleted(deps, [copyRefOf(rec)])
+          purgePacksAfterSection([rec.id], target !== undefined ? [{ id: rec.id, scope: target }] : [])
           return { ok: true, cmd, memoryIds: [rec.id] }
         }
         // 在用的只给密钥条目用：不含密钥的记忆 forget 会软删，与「彻底删除」的承诺不符
@@ -1443,6 +1459,7 @@ async function dispatch(
       if (!r.ok) return await notFoundOrMoved(fail(cmd, 'not-found', r.message))
       // 读到之后被别处改过或搬走：没删，不能报成功
       if (r.skipped.length > 0) return { ...fail(cmd, 'stale', `记忆 ${command.memoryId} 刚在别处被改过或移动，没有删除`), memoryIds: [command.memoryId] }
+      purgePacksAfterSection(r.hardDeleted, r.hardDeletedCopies)
       return { ok: true, cmd, memoryIds: r.forgotten, ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}) }
     }
 
@@ -1735,12 +1752,13 @@ async function dispatch(
         checkups: deps.checkups, views: deps.views,
         interval: deps.heartbeat ?? processInterval,
         onClaimChanged: () => deps.views.requestCheckups(),
+        ...(deps.dreamSnapshots !== undefined ? { dreamSnapshots: deps.dreamSnapshots } : {}),
         // 时钟现读：完成记录的完成时间是体检做完的时刻，不是命令开始的时刻
         now: () => deps.now?.() ?? Date.now(),
         log: deps.log ?? console,
       })
       switch (r.kind) {
-        case 'busy': return fail(cmd, 'busy', `${r.scope.kind === 'global' ? '全局' : r.scope.workspacePath} 正在体检，查完再来`)
+        case 'busy': return r.reason === 'restore-unfinished' ? restoreUnfinished(cmd) : fail(cmd, 'busy', `${r.scope.kind === 'global' ? '全局' : r.scope.workspacePath} 正在体检，查完再来`)
         // 插件卸载：认领之前就停了，或核心在写入检查点前停下了，这次没提交；其余取消是认领中途被别的进程接手
         case 'cancelled': return deps.signal?.aborted === true
           ? fail(cmd, 'failed', '插件已停用或重载，这次体检停下了，没有提交')
@@ -1781,11 +1799,12 @@ async function dispatch(
         interval: deps.heartbeat ?? processInterval,
         maxTopics: deps.maxTopics?.() ?? INDEX_MAX_TOPICS_DEFAULT,
         onClaimChanged: () => deps.views.requestCheckups(),
+        ...(deps.dreamSnapshots !== undefined ? { dreamSnapshots: deps.dreamSnapshots } : {}),
         now: () => deps.now?.() ?? Date.now(),
         log: deps.log ?? console,
       })
       switch (r.kind) {
-        case 'busy': return fail(cmd, 'busy', `${r.scope.kind === 'global' ? '全局' : r.scope.workspacePath} 正在体检或整理，做完再来`)
+        case 'busy': return r.reason === 'restore-unfinished' ? restoreUnfinished(cmd) : fail(cmd, 'busy', `${r.scope.kind === 'global' ? '全局' : r.scope.workspacePath} 正在体检或整理，做完再来`)
         case 'failed': return fail(cmd, 'failed', r.message)
         case 'empty': return { ok: true, cmd, organized: { applied: 0, skipped: 0 } }
       }

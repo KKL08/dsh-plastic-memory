@@ -1,6 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { executeForget, type ForgetResult, type ForgetToolDeps } from './forget.ts'
+import { executeForget, purgeDreamPacks, type DreamPackPurgeDeps, type ForgetResult, type ForgetToolDeps } from './forget.ts'
 import { toToolOutput } from './output.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from './workspace-gate.ts'
 import type { ContextHost } from './host-session.ts'
@@ -8,6 +8,8 @@ import { nearestIdHint } from '../nearest-id.ts'
 
 export interface ForgetToolBindingDeps extends ForgetToolDeps {
   host: ContextHost<GovernanceContext>
+  /** 记忆梦境的运行前快照：硬删了含密钥的记忆之后清快照包里它的原文。不给就不清。 */
+  dreamSnapshots?: DreamPackPurgeDeps['dreamSnapshots']
 }
 
 /**
@@ -29,7 +31,10 @@ export function createForgetTool(deps: ForgetToolBindingDeps): ToolDefinition {
     },
     execute: async (args, exec) => {
       const context = await deps.host.contextOf(exec)
-      const result = await executeForget(args, context, deps)
+      const { hardDeletedCopies, ...result } = await executeForget(args, context, deps)
+      // 硬删各自在写入段里做完了，清快照包在段外：实际删掉副本的范围照清，别的范围找不到这个 id 才清
+      const dreamSnapshots = deps.dreamSnapshots
+      if (dreamSnapshots !== undefined) await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(result.hardDeleted), hardDeletedCopies)
       // 定位不到的逐个附上最接近的 id：只给模型。执行器的 message 界面也直接显示，「用这个 id 重发」不该出现在那里
       const hint = nearestIdHint(deps.store, { kind: 'visible', workspacePath: context.workspacePath })
       let note = ''

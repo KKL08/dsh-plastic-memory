@@ -423,6 +423,13 @@ describe('概况行', () => {
     expect(overview()).toHaveTextContent('正在体检或整理')
   })
 
+  it('点下去回 busy、带还原没做完的原因：提示先去记忆梦境处理，不写「正在体检或整理」', async () => {
+    await setup(answer(topics(), c => ({ ok: false, cmd: c.cmd, code: 'busy', detail: '服务端原话', busyReason: 'restore-unfinished' })))
+    await act(async () => { fireEvent.click(within(overview()).getByRole('button', { name: '整理一次索引' })) })
+    expect(within(overview()).getByRole('alert')).toHaveTextContent('上次的还原没做完。先到记忆梦境的运行记录里处理完，再回来。')
+    expect(overview()).not.toHaveTextContent('正在体检或整理')
+  })
+
   it('还没有索引、一条读得到一条读不出：不写「还没按主题整理」，写有记忆读不出', async () => {
     await setup(answer(topics({ isComplete: false, organizedAt: null, groups: [unsorted(['u1'])] })), { views: { library: library([cards[5]!]) } })
     expect(screen.queryByText(/记忆还没按主题整理/)).toBeNull()

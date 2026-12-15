@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { z } from 'zod'
 import type { MemoryStore } from '../store.ts'
 import type { MemoryLogger } from '../storage/table.ts'
-import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { HistoryLayer } from '../storage/history.ts'
 import type { FileLocation } from '../storage/frontmatter.ts'
@@ -31,6 +31,9 @@ import { CONTENT_PATCH_FIELDS, fieldDigest, sha1, type ChangeReceipt } from './c
  *
  * 放在 .state/ 下：丢了补不回来的状态都在这里。不放进 .state/snapshots/：最近删除的恢复会在那里挑「最新一份含这条的快照」。
  * 0.2.0 不认识这个目录，写、维护、体检都不碰它。
+ *
+ * 目录里的文件改动（换上新包、删包、写和删说明、还原记录）一律在写入段里做：彻底删除之后的清包在段外读包、写临时文件，
+ * 换上新包前在段内核对包没变；拍包、还原、清扫、清包各自的改动因此一段一段来，谁也不把谁刚写的盖掉、删掉的复活。
  */
 
 /** 说明文件的格式版本；读到更高的版本时还原拒绝、提示升级。 */
@@ -58,10 +61,10 @@ export const dreamSnapshotNoteSchema = z.looseObject({
 })
 export type DreamSnapshotNote = z.infer<typeof dreamSnapshotNoteSchema>
 
-/** 还原要用的存储：拍包、读包、读这个范围、带范围写回、软删、主题索引、历史版本、维护。 */
+/** 还原要用的存储：拍包、读包、读这个范围、带范围写回、软删、主题索引、历史版本、维护；快照目录里的文件改动进它的写入段。 */
 export type RestoreStore = Pick<MemoryStore,
-  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'scopeDirs' | 'readRaw' | 'locate' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
-  | 'undoIndexPlan' | 'applyIndexOp' | 'readIndex' | 'replaceIndex' | 'history' | 'maintain'>
+  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'scopeDirs' | 'readRaw' | 'locate' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
+  | 'undoIndexPlan' | 'applyIndexOp' | 'readIndex' | 'replaceIndex' | 'history' | 'maintain' | 'writeSection'>
 
 export interface DreamSnapshotsOptions {
   /** 运行前快照的目录（`<记忆根>/.state/dream-snapshots`）。 */
@@ -357,18 +360,20 @@ export class DreamSnapshots {
 
   /**
    * 给这一串拍包：先清这个范围过期的和超出份数的运行前包，再拍（锁外复制、锁内复核，写成后改名到位），说明里补上拍的时刻和条数。
-   * 调用方先确认这个范围的记忆读得全；四样里有列得出、读不出的文件（失效的符号链接、没有权限）时抛错，不留包。
+   * 调用方先确认这个范围的记忆读得全；四样里有列得出、读不出的文件（失效的符号链接、没有权限），或进包的记忆文件解析不了时抛错，不留包。
    */
   async take(scope: Scope, chainId: string): Promise<void> {
     const dir = this.dirOf(scope)
     await mkdir(dir, { recursive: true })
-    await this.pruneDir(dir, (await this.notesIn(dir)).notes, this.opts.now(), PRE_RUN_PACKS_MAX - 1)
+    await this.inSection(async () => this.pruneDir(dir, (await this.notesIn(dir)).notes, this.opts.now(), PRE_RUN_PACKS_MAX - 1))
     const { count } = await this.opts.store.packScope(scope, join(dir, `${chainId}.tgz`))
     // 拍的时刻取包写成这一刻（锁内复核之后）
     const takenAt = this.opts.now()
-    const note = await this.readNote(dir, chainId)
-    if (note === undefined) throw new Error(`运行前快照的说明不见了：${join(dir, `${chainId}.json`)}`)
-    await this.writeNote(scope, chainId, { ...note, takenAt, count })
+    await this.inSection(async () => {
+      const note = await this.readNote(dir, chainId)
+      if (note === undefined) throw new Error(`运行前快照的说明不见了：${join(dir, `${chainId}.json`)}`)
+      await this.writeNote(scope, chainId, { ...note, takenAt, count })
+    })
   }
 
   /**
@@ -381,7 +386,7 @@ export class DreamSnapshots {
     const listing = await this.opts.decisions.listSettledChecked()
     if (!listing.isComplete) return
     const runIds = new Set(note.runIds)
-    if (!listing.entries.some(e => runIds.has(e.id) && hasReceipts(e))) await rm(join(this.dirOf(scope), `${chainId}.tgz`), { force: true })
+    if (!listing.entries.some(e => runIds.has(e.id) && hasReceipts(e))) await this.removeFile(join(this.dirOf(scope), `${chainId}.tgz`))
   }
 
   /**
@@ -395,29 +400,69 @@ export class DreamSnapshots {
     if (names.length === 0) return
     await this.opts.store.clearAbandonedTmp(names.map(name => join(this.opts.dir, name)), now)
     const ledger = await this.opts.decisions.listAllChecked()
-    for (const name of names) {
+    // 一个范围目录的判定和删除在同一个写入段里：读到的说明、还原记录和删的时候是同一个样子，删不到刚拍上、刚写上的
+    for (const name of names) await this.inSection(() => this.sweepDir(join(this.opts.dir, name), now, ledger))
+  }
+
+  /** 清扫一个范围目录（见 sweep），调用方在写入段里调用。 */
+  private async sweepDir(dir: string, now: number, ledger: { entries: PendingDecision[]; isComplete: boolean }): Promise<void> {
+    const { notes, broken } = await this.notesIn(dir)
+    this.warnBroken(broken)
+    // 做到一半的还原引用的串包不删：「继续还原」还要按它写回。还原记录读不出时不知道引用了哪些，这个范围的包这次不清，别的范围照常
+    let record: RestoreRecord | undefined
+    try {
+      record = await this.readRecordIn(dir)
+    } catch (error) {
+      this.opts.log.warn(`[plastic-memory] 还原记录读不出，这个范围的运行前包这次不清：${join(dir, RESTORE_FILE)}`, error)
+      return
+    }
+    if (record?.state === 'completed' && record.startedAt + this.opts.retentionMs() < now) {
+      await rm(join(dir, RESTORE_FILE), { force: true })
+      await rm(join(dir, RESTORE_PACK_FILE), { force: true })
+    }
+    // 没有还原记录的还原前包（拍完包、写记录之前进程没了）：修改时刻过了保留期就删
+    if (record === undefined) {
+      const packed = await stat(join(dir, RESTORE_PACK_FILE)).catch(noFile)
+      if (packed !== undefined && packed.mtimeMs + this.opts.retentionMs() < now) await rm(join(dir, RESTORE_PACK_FILE), { force: true })
+    }
+    await this.pruneDir(dir, notes, now, Infinity, new Set(record?.state === 'running' ? record.chains : []))
+    if (ledger.isComplete) await this.dropNotes(dir, notes, now, new Map(ledger.entries.map(e => [e.id, e])))
+  }
+
+  /**
+   * 有快照目录的各个范围（彻底删除之后按它们找要清的包）。范围取自目录里的说明，没有说得出的说明时取还原记录：
+   * 运行前包总和它那一串的说明在一起（说明在包删掉之后才清），还原前包总和还原记录在一起。读不出的说明跳过并告警，同 runChains；
+   * 认不出范围的目录（列不出、还原记录读不出又没有说明）这次不清，告警，别的范围照常。
+   */
+  async packScopes(): Promise<Scope[]> {
+    const out: Scope[] = []
+    for (const name of await readdir(this.opts.dir).catch(noDir)) {
       const dir = join(this.opts.dir, name)
-      const { notes, broken } = await this.notesIn(dir)
-      this.warnBroken(broken)
-      // 做到一半的还原引用的串包不删：「继续还原」还要按它写回。还原记录读不出时不知道引用了哪些，这个范围的包这次不清，别的范围照常
-      let record: RestoreRecord | undefined
       try {
-        record = await this.readRecordIn(dir)
+        const key = (await this.notesOfDir(dir))[0]?.note.scopeKey ?? (await this.readRecordIn(dir))?.scopeKey
+        if (key !== undefined) out.push(scopeOfLedger(key))
       } catch (error) {
-        this.opts.log.warn(`[plastic-memory] 还原记录读不出，这个范围的运行前包这次不清：${join(dir, RESTORE_FILE)}`, error)
-        continue
+        this.opts.log.warn(`[plastic-memory] 认不出这个快照目录属于哪个范围，里面的快照包这次不清：${dir}`, error)
       }
-      if (record?.state === 'completed' && record.startedAt + this.opts.retentionMs() < now) {
-        await rm(join(dir, RESTORE_FILE), { force: true })
-        await rm(join(dir, RESTORE_PACK_FILE), { force: true })
+    }
+    return out
+  }
+
+  /**
+   * 彻底删除、密钥硬删之后，从这个范围的各份运行前包和还原前包里去掉这几条记忆的原文（记忆文件、历史版本、主题页里的成员行），
+   * 一份一份串行流式重写（见 RestoreStore.purgePack）；格式坏了的包删掉。读包、写临时文件在段外：重写几份大包要好几秒，不拖住别的写入；
+   * 换上新包、删包在写入段里，先核对包没变。正在读包的还原（继续还原、回到还原前、撤回）读的仍是改名之前的那份文件。
+   * 每份包各自接住：一份清不成（没有权限、磁盘出错、写不进临时文件）告警，接着清下一份。
+   */
+  async purge(scope: Scope, ids: ReadonlySet<string>): Promise<void> {
+    const dir = this.dirOf(scope)
+    for (const name of (await readdir(dir).catch(noDir)).sort()) {
+      if (name !== RESTORE_PACK_FILE && !PACK_NAME_RE.test(name)) continue
+      try {
+        await this.opts.store.purgePack(scope, join(dir, name), ids)
+      } catch (error) {
+        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里的原文这次没清成：${join(dir, name)}`, error)
       }
-      // 没有还原记录的还原前包（拍完包、写记录之前进程没了）：修改时刻过了保留期就删
-      if (record === undefined) {
-        const packed = await stat(join(dir, RESTORE_PACK_FILE)).catch(noFile)
-        if (packed !== undefined && packed.mtimeMs + this.opts.retentionMs() < now) await rm(join(dir, RESTORE_PACK_FILE), { force: true })
-      }
-      await this.pruneDir(dir, notes, now, Infinity, new Set(record?.state === 'running' ? record.chains : []))
-      if (ledger.isComplete) await this.dropNotes(dir, notes, now, new Map(ledger.entries.map(e => [e.id, e])))
     }
   }
 
@@ -545,7 +590,7 @@ export class DreamSnapshots {
     const ids = [...new Set(auto.map(c => c.memoryId))]
     const { store } = this.opts
     const pack = await store.readScopePack(scope, packPath, new Set(ids))
-    this.checkPackFormat(note, pack.memoryCount, packPath)
+    this.checkPackFormat(pack, packPath)
     const packIndex = pack.index === undefined ? undefined : readIndex(pack.index)
     const items: RestoreItem[] = []
     for (const id of ids) {
@@ -605,8 +650,10 @@ export class DreamSnapshots {
     const packed = new Map<string, { isActive: boolean; isSame?: boolean; isRecallKept?: true }>()
     const packHistory = new Map<string, string[]>()
     let memoryCount = 0
+    let foreignCount = 0
     for await (const entry of store.packEntries(scope, packPath)) {
-      if (entry.kind === 'record') {
+      if (entry.kind === 'foreign') foreignCount++
+      else if (entry.kind === 'record') {
         memoryCount++
         const { record } = entry
         const now = current.get(record.id)
@@ -620,7 +667,7 @@ export class DreamSnapshots {
         packHistory.set(entry.memoryId, [...(packHistory.get(entry.memoryId) ?? []), bytesKey(entry.dirName, entry.versionId, entry.data)])
       }
     }
-    this.checkPackFormat(note, memoryCount, packPath)
+    this.checkPackFormat({ memoryCount, foreignCount }, packPath)
     const dirs = await store.scopeDirs(scope)
     const loc = locOf(scope)
     const items: RestoreItem[] = []
@@ -664,25 +711,32 @@ export class DreamSnapshots {
     return items
   }
 
-  /** 拍的时候有记忆、读出来一条都认不出：包的格式对不上（不是这一版拍的），照它还原会把梦境改过的都当成「从别处移进来的」放着不动。 */
-  private checkPackFormat(note: DreamSnapshotNote, memoryCount: number, packPath: string): void {
-    if ((note.count ?? 0) > 0 && memoryCount === 0) throw new Error(`运行前包里认不出记忆，格式对不上：${packPath}`)
+  /**
+   * 包里一条记忆都认不出、又有路径认不出所在记忆目录的条目：包的格式对不上（不是这一版拍的），照它还原会把梦境改过的都当成「从别处移进来的」放着不动。
+   * 一条记忆都没有、路径都认得出的不算：拍的时候范围里就没有记忆，或者包里的记忆在彻底删除时都清掉了。
+   */
+  private checkPackFormat(pack: { memoryCount: number; foreignCount: number }, packPath: string): void {
+    if (pack.memoryCount === 0 && pack.foreignCount > 0) throw new Error(`运行前包里认不出记忆，格式对不上：${packPath}`)
   }
 
   /**
    * 还原一串：清单算好后先给现状拍还原前包、写好还原记录（进行中），再按清单做。调用方已认领这个范围、确认读得全、没有做到一半的还原、没有梦境在跑或没做完。
    * unavailable：这一串此刻不能还原。signal 断了（认领被接手）在下一笔写之前抛出，还原记录留在进行中。
-   * 上一次做完的还原记录先删掉、再拍新的还原前包、最后写新的记录：中途停下时要么没有记录（上一次不能再撤回），要么记录和包是同一次的，
-   * 不会出现旧记录配新包、撤回拿错包。
+   * 新的还原前包拍成之后，删掉上一次做完的还原记录和换上新包在同一个写入段里，最后写新的记录：拍包失败时上一次的记录和包原样留着
+   * （照样能撤回）；拍成之后中途停下时没有记录（上一次不能再撤回），不会出现旧记录配新包、撤回拿错包。
    */
   async restore(scope: Scope, chainId: string, deps: RestoreDeps, signal?: AbortSignal, option: RestoreOption = 'default'): Promise<{ kind: 'unavailable' } | { kind: 'done'; record: RestoreRecord; laterRuns: number }> {
     const plan = await this.planRestore(scope, chainId, deps, option)
     if (plan === undefined) return { kind: 'unavailable' }
     const dir = this.dirOf(scope)
-    await rm(join(dir, RESTORE_FILE), { force: true })
-    await this.opts.store.packScope(scope, join(dir, RESTORE_PACK_FILE))
+    // 认领在拍包期间被接手：不换包、不删上一次的记录（接手的一方可能正要用它们）
+    await this.opts.store.packScope(scope, join(dir, RESTORE_PACK_FILE), async () => {
+      signal?.throwIfAborted()
+      await rm(join(dir, RESTORE_FILE), { force: true })
+    })
     const { laterRuns, ...rest } = plan
     const record: RestoreRecord = { ...rest, startedAt: this.opts.now(), state: 'running' }
+    signal?.throwIfAborted()
     await this.writeJson(scope, RESTORE_FILE, record)
     await this.applyRestore(scope, record, deps, signal)
     return { kind: 'done', record, laterRuns }
@@ -694,6 +748,9 @@ export class DreamSnapshots {
     if (was?.state !== 'running') return false
     const { rollbackStartedAt, ...record } = was
     if (rollbackStartedAt !== undefined) await this.writeJson(scope, RESTORE_FILE, record)
+    // 完整还原边读包边写：中断期间包坏了的话，报错之前吐出的条目已经写进去了。先把包读到底只做校验，坏了在写之前报错
+    // （默认还原在第一笔写之前本来就整包读一遍；第一次执行的完整还原在规划时读过）
+    if (record.option === 'full') for await (const _entry of this.opts.store.packEntries(scope, this.packPathOf(scope, record))) { /* 只校验 */ }
     await this.applyRestore(scope, record, deps, signal)
     return true
   }
@@ -768,17 +825,17 @@ export class DreamSnapshots {
     const dirByName = new Map(dirs.map(d => [basename(d), d]))
     const loc = locOf(scope)
     for (const id of ids) {
-      // 之后彻底删除的不重建
-      if ((await store.locate(id, scope)) === undefined) continue
-      // 清单里不跳过的，还原开始那一刻都在这个范围里，还原前包里都有
-      const packed = before.records.get(id)!.record
+      // 之后彻底删除的不重建；包里已经没有的（彻底删除时清掉了）同样按找不到的跳过
+      const packed = before.records.get(id)?.record
+      if (packed === undefined || (await store.locate(id, scope)) === undefined) continue
       const after = record.afterRecalls?.[id]
       signal?.throwIfAborted()
       await store.update({ id, workspacePath: packed.workspacePath }, current => withKept(packed, current, after !== undefined && fieldDigest(current, 'recall') !== after), scope)
     }
     const replaced = new Set(record.option === 'full' ? ids : [])
     for (const id of historyIds) {
-      if ((await store.locate(id, scope)) === undefined) continue
+      // 包里没有这条的（跳过了）不动它的历史版本：包里它的版本也清掉了，按包换就会全删
+      if ((ids.includes(id) && !before.records.has(id)) || (await store.locate(id, scope)) === undefined) continue
       const keep = new Set<string>()
       for (const { version, dirName } of before.history.get(id) ?? []) {
         // 历史版本跟着它在包里的目录写回；那个目录此刻已不属于这个范围（改了名）就没处可写
@@ -817,8 +874,10 @@ export class DreamSnapshots {
     signal?.throwIfAborted()
     await store.maintain(scope)
     await this.markRestored(scope, record.chains, undefined)
-    await rm(join(dir, RESTORE_FILE), { force: true })
-    await rm(join(dir, RESTORE_PACK_FILE), { force: true })
+    await this.inSection(async () => {
+      await rm(join(dir, RESTORE_FILE), { force: true })
+      await rm(join(dir, RESTORE_PACK_FILE), { force: true })
+    })
   }
 
   /** 按目录换历史版本时删掉多出来的：这条在这个范围各目录里、不在 keep（`目录名\n版本 id`）里的版本。 */
@@ -846,6 +905,11 @@ export class DreamSnapshots {
     return out
   }
 
+  /** 一次还原照着还原的运行前包：清单里最早那一串的。 */
+  private packPathOf(scope: Scope, record: RestoreRecord): string {
+    return join(this.dirOf(scope), `${record.chains[0]}.tgz`)
+  }
+
   /**
    * 按还原记录做一遍（第一次和「继续还原」共用，能重复执行）：按选项写回和处理主题、历史版本，软删要移进最近删除的，维护一次；
    * 各串写 restoredAt，之后各串的包删掉（它们拍的是已经不在的状态），记录改成已完成。
@@ -854,7 +918,7 @@ export class DreamSnapshots {
     const { store } = this.opts
     // 认领被接手：在下一笔写之前停下，记录留在进行中
     const guard = () => signal?.throwIfAborted()
-    const packPath = join(this.dirOf(scope), `${record.chains[0]}.tgz`)
+    const packPath = this.packPathOf(scope, record)
     if (record.option === 'full') await this.applyFull(scope, record, packPath, guard)
     else await this.applyDefault(scope, record, packPath, deps, guard)
     for (const item of record.items.filter(i => i.action === 'recently-deleted')) {
@@ -882,17 +946,20 @@ export class DreamSnapshots {
     }
     const completedAt = this.opts.now()
     await this.markRestored(scope, record.chains, completedAt, record.cascadedRunIds)
-    for (const chain of record.chains.slice(1)) await rm(join(this.dirOf(scope), `${chain}.tgz`), { force: true })
+    for (const chain of record.chains.slice(1)) await this.removeFile(join(this.dirOf(scope), `${chain}.tgz`))
     await this.writeJson(scope, RESTORE_FILE, { ...record, state: 'completed', completedAt, ...(afterIndex !== undefined ? { afterIndex } : {}), afterRecalls, afterContents })
   }
 
-  /** 默认还原的写回：先逆序撤主题整理，再写回、放回主题，拿掉梦境改动留下的和补回的历史版本。 */
+  /** 默认还原的写回：先读包，再逆序撤主题整理，再写回、放回主题，拿掉梦境改动留下的和补回的历史版本。 */
   private async applyDefault(scope: Scope, record: RestoreRecord, packPath: string, deps: RestoreDeps, guard: () => void): Promise<void> {
     const { store } = this.opts
     const listing = await deps.decisions.listSettledChecked()
     // 读不出的那条可能正带着要撤的主题整理回执：不当成没有，停下，记录留在进行中
     if (!listing.isComplete) throw new Error('待处理和运行记录读不全，还原先停下')
     const plans = new Map(listing.entries.flatMap(e => (e.indexRun?.receipts ?? []).map(r => [`${e.id}\n${r.op}`, r.plan] as const)))
+    // 此刻哪里都找不到的（中断之后被彻底删除）不重建。包在第一笔写之前读到底：「继续还原」时包坏了，在撤主题整理之前就报错
+    const located = await this.locatable(scope, record.items.filter(i => i.action === 'pack' || i.action === 'before-op'))
+    const pack = await store.readScopePack(scope, packPath, new Set(located.filter(i => i.action === 'pack').map(i => i.memoryId)))
     // 主题整理按回执逆序撤（之后又被改过、撤不动的由 undoIndexPlan 跳过）；条目上已没有这条回执的跳过
     for (const { entryId, op } of [...record.indexUndo].reverse()) {
       const plan = plans.get(`${entryId}\n${op}`)
@@ -900,16 +967,18 @@ export class DreamSnapshots {
       guard()
       await store.undoIndexPlan(scope, plan)
     }
-    // 此刻哪里都找不到的（中断之后被彻底删除）不重建
-    const writing = await this.locatable(scope, record.items.filter(i => i.action === 'pack' || i.action === 'before-op'))
-    const pack = await store.readScopePack(scope, packPath, new Set(writing.filter(i => i.action === 'pack').map(i => i.memoryId)))
-    const topics = await store.readIndex(scope)
-    for (const item of writing) {
+    const bases = new Map<string, MemoryRecord>()
+    for (const item of located) {
       const base = item.action === 'pack'
         ? pack.records.get(item.memoryId)?.record
         : (await deps.snapshots.get(item.snapshotId!))?.data.find(r => r.id === item.memoryId && r.redacted !== true)
-      // 清单算的时候包里有它、改前快照在：此刻没有了（包或快照被换掉、清掉）就停下，记录留在进行中
-      if (base === undefined) throw new Error(`还原要写回的 ${item.memoryId} 在运行前包或改前快照里找不到了`)
+      // 运行前包、改前快照里已经没有的（彻底删除时清掉、遮掉了）同样按找不到的跳过：不写回，主题和历史版本也不动
+      if (base !== undefined) bases.set(item.memoryId, base)
+    }
+    const writing = located.filter(i => bases.has(i.memoryId))
+    const topics = await store.readIndex(scope)
+    for (const item of writing) {
+      const base = bases.get(item.memoryId)!
       // 被拿回来的放回包里的主题（那个主题此刻还在时）；不在就按缺省规则放
       const place = item.place !== undefined && item.place.topic !== UNSORTED_TITLE && topics !== undefined
         && topicsNamed(readIndex(topics).topics, item.place.topic).length > 0 ? item.place.topic : undefined
@@ -978,7 +1047,7 @@ export class DreamSnapshots {
         guard()
         await store.history.write({ dir: at, loc }, version)
         keep.set(entry.memoryId, (keep.get(entry.memoryId) ?? new Set()).add(placeKey(entry.dirName, version.versionId)))
-      } else {
+      } else if (entry.kind === 'index') {
         index ??= { entry: '', pages: {} }
         if (entry.page === undefined) index.entry = entry.text
         else index.pages[entry.page] = entry.text
@@ -1044,7 +1113,7 @@ export class DreamSnapshots {
 
   /**
    * 清一个范围目录里的运行前包：过了保留期的删掉，剩下的按拍的时刻只留最新的 keep 份；pinned 里的串不删。说明留着。
-   * 拍的时刻取说明里的 takenAt；说明没补上 takenAt（包改名到位之后、写说明之前停下）或读不出的，取包文件的修改时刻。
+   * 拍的时刻取说明里的 takenAt；说明没补上 takenAt（包改名到位之后、写说明之前停下）或读不出的，取包文件的修改时刻。调用方在写入段里调用。
    */
   private async pruneDir(dir: string, notes: readonly ChainNote[], now: number, keep: number, pinned: ReadonlySet<string> = new Set()): Promise<void> {
     const takenAt = new Map(notes.map(n => [n.chainId, n.note.takenAt]))
@@ -1063,7 +1132,7 @@ export class DreamSnapshots {
 
   /**
    * 删掉用完的说明：拍过（有 takenAt）、包已经不在，这一串每个运行的批次条目都已不在账本里或过了撤销期。
-   * 没拍过的不删：开串到拍包之间、读不全停下等重试的串，批次条目还没建（第一次写时才建），删了说明这一串就再也拍不上包。
+   * 没拍过的不删：开串到拍包之间、读不全停下等重试的串，批次条目还没建（第一次写时才建），删了说明这一串就再也拍不上包。调用方在写入段里调用。
    */
   private async dropNotes(dir: string, notes: readonly ChainNote[], now: number, ledger: ReadonlyMap<string, PendingDecision>): Promise<void> {
     const names = new Set(await readdir(dir).catch(noDir))
@@ -1128,9 +1197,22 @@ export class DreamSnapshots {
     return this.writeJson(scope, `${chainId}.json`, note)
   }
 
-  private async writeJson(scope: Scope, name: string, value: unknown): Promise<void> {
+  /** 写说明、还原记录（原子写），在写入段里。 */
+  private writeJson(scope: Scope, name: string, value: unknown): Promise<void> {
     const dir = this.dirOf(scope)
-    await mkdir(dir, { recursive: true })
-    await this.opts.atomicWrite(join(dir, name), `${JSON.stringify(value)}\n`)
+    return this.inSection(async () => {
+      await mkdir(dir, { recursive: true })
+      await this.opts.atomicWrite(join(dir, name), `${JSON.stringify(value)}\n`)
+    })
+  }
+
+  /** 快照目录里的文件改动（换上新包、删包、写和删说明、还原记录）在写入段里做，见文件开头。 */
+  private inSection<T>(fn: () => Promise<T>): Promise<T> {
+    return this.opts.store.writeSection(fn)
+  }
+
+  /** 在写入段里删掉快照目录里的一个文件（不在就算了）。 */
+  private removeFile(path: string): Promise<void> {
+    return this.inSection(() => rm(path, { force: true }))
   }
 }

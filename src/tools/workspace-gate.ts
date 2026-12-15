@@ -7,7 +7,6 @@ import { hasSecret } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import type { CopyEvidence } from '../governance/premise-check.ts'
 import { isVisibleTo, type CopyRef } from '../governance/decisions.ts'
-import type { SnapshotRecord } from '../governance/schema.ts'
 
 /** 据定位结果做不可逆决定（脱敏）的地方用：没找到在写锁内确认，见 LocateOptions。 */
 const RECHECKED: LocateOptions = { isMissRechecked: true }
@@ -196,19 +195,20 @@ async function isMovedElsewhere(store: Pick<MemoryStore, 'get' | 'copiesOf'>, r:
  * target 作用域的，加上别的作用域里确定已不在的——那个作用域此刻定位不到这个 id，项目在目录清单里、连同归档整读读全了也没有这个 id，
  * 那是这条记忆换作用域（提升、移到项目）之前留下的。证据读完之后才落盘的快照里没见过的「作用域 + id」、缺作用域的记录，
  * 也算历史（沿用只看定位的判法）。
+ * target 为空时只认后一类（这次删掉的那几份也在其中）。
  * 别的作用域还定位得到这个 id 的，是那一份自己的历史，不算；说不准的（项目不在目录清单里、整读不全、整读出错，以及读全了有这个 id
  * 却没有一份记在这个作用域——一次整读当中目录标记被改到别的项目名下）也不算，原样留着。
  * 每个别的作用域先按 id 定位，定位不到才整读，每个作用域只整读一次。
  */
 export async function copyHistory(
-  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>, records: Iterable<SnapshotRecord>, ids: ReadonlySet<string>, target: Scope,
-): Promise<(record: SnapshotRecord) => boolean> {
+  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>, records: Iterable<Located>, ids: ReadonlySet<string>, target: Scope | undefined,
+): Promise<(record: Located) => boolean> {
   const key = (r: Located) => `${r.id}\0${workspaceLabel(r)}`
   const kept = new Set<string>()
   const checked = new Set<string>()
   const evidence = new Map<string, (id: string) => CopyEvidence>()
   for (const r of records) {
-    if (!ids.has(r.id) || isCopyOf(r, target) || checked.has(key(r))) continue
+    if (!ids.has(r.id) || (target !== undefined && isCopyOf(r, target)) || checked.has(key(r))) continue
     checked.add(key(r))
     const scope = scopeOfMemory(r)
     if (scope === undefined) continue

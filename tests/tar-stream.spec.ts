@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { createGunzip, createGzip } from 'node:zlib'
-import { tarChunks, tarEntries } from '../src/storage/tar-stream.ts'
+import { createGunzip, createGzip, gzipSync } from 'node:zlib'
+import { TarFormatError, tarChunks, tarEntries } from '../src/storage/tar-stream.ts'
 
 // 快照包用的流式 tar：我们写的包系统 tar 读得出，系统 tar 打的包我们读得出（路径和内容都对）。
 // 系统 tar 是进程边界：直接调本机的 tar；macOS 上关掉 AppleDouble 伴生文件，免得它往包里塞 ._ 条目；
@@ -82,5 +82,66 @@ describe('和系统 tar 互读', () => {
     const read = [...(await readPack(pack))]
     expect(read.map(([p]) => p)).toEqual(FILES.map(f => f.path))
     for (const [i, [, data]] of read.entries()) expect(isSame(data, FILES[i]!.data), FILES[i]!.path).toBe(true)
+  })
+})
+
+/** 整个 tar（不压缩）攒成一块：坏包用例在它上面截断、改字节。 */
+async function tarBytes(files: typeof FILES): Promise<Buffer> {
+  async function* entries() {
+    for (const f of files) yield { ...f, mtimeMs: Date.UTC(2026, 0, 2) }
+  }
+  const parts: Buffer[] = []
+  for await (const c of tarChunks(entries())) parts.push(Buffer.from(c))
+  return Buffer.concat(parts)
+}
+
+/** 把 tar 字节压成一份完整的 gzip 再按条目读：gzip 本身没坏，坏的只在 tar 里。 */
+async function readGzipped(tar: Buffer): Promise<Map<string, Buffer>> {
+  const out = new Map<string, Buffer>()
+  for await (const e of tarEntries(Readable.from([gzipSync(tar)]).pipe(createGunzip()))) out.set(e.path, Buffer.from(e.data))
+  return out
+}
+
+/** 改头里的一个字段后按规矩重算校验和：校验和对、字段本身不对。 */
+function rewriteField(h: Buffer, start: number, value: string): void {
+  h.write(value, start)
+  h.write('        ', 148)
+  let sum = 0
+  for (const b of h) sum += b
+  h.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148)
+}
+
+describe('读到坏包', () => {
+  it('解包流按很碎的块来（每块 7 字节）：条目照样拼对', async () => {
+    const files = FILES.filter(f => f.path !== 'big.bin')
+    const tar = await tarBytes(files)
+    const pieces = Array.from({ length: Math.ceil(tar.length / 7) }, (_, i) => tar.subarray(i * 7, i * 7 + 7))
+    const read: Array<[string, Buffer]> = []
+    for await (const e of tarEntries(Readable.from(pieces))) read.push([e.path, Buffer.from(e.data)])
+    expect(read.map(([p]) => p)).toEqual(files.map(f => f.path))
+    for (const [i, [, data]] of read.entries()) expect(isSame(data, files[i]!.data), files[i]!.path).toBe(true)
+  })
+
+  it('读到半截（gzip 完整、tar 在大文件中间断了）：报 TarFormatError，不当成读完', async () => {
+    const tar = await tarBytes(FILES)
+    await expect(readGzipped(tar.subarray(0, tar.length - 700_000))).rejects.toThrow(TarFormatError)
+  })
+
+  it('条目都完整、只少了结尾的全零块：也报 TarFormatError', async () => {
+    const tar = await tarBytes(FILES)
+    await expect(readGzipped(tar.subarray(0, tar.length - 1024))).rejects.toThrow(TarFormatError)
+  })
+
+  it('头部校验和不对（第二个条目的名字被改了一个字节）：报 TarFormatError', async () => {
+    const tar = await tarBytes(FILES)
+    // 第一个条目 a.md 的内容不满 512 字节，第二个头从 1024 开始
+    tar[1024] = tar[1024]! ^ 0x01
+    await expect(readGzipped(tar)).rejects.toThrow(TarFormatError)
+  })
+
+  it('size 字段不是八进制（校验和照算对）：报 TarFormatError，不卡死', async () => {
+    const tar = await tarBytes(FILES)
+    rewriteField(tar.subarray(1024, 1536), 124, 'zzzzzzzzzzz\0')
+    await expect(readGzipped(tar)).rejects.toThrow(TarFormatError)
   })
 })

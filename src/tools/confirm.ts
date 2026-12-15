@@ -20,7 +20,7 @@ import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
 import { scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
-import { executeForget } from './forget.ts'
+import { executeForget, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
@@ -46,6 +46,8 @@ export interface ConfirmToolDeps {
   relatedRecheck?: RelatedRecheckHook
   /** 例外表（体检结果库）：用户把冲突裁成例外之后写一行。不给就不写，等下一次体检同步。 */
   exceptions?: Pick<CheckupCache, 'putException'>
+  /** 记忆梦境的运行前快照：裁决物理删除了含密钥的败方之后，认领释放了再清快照包里它的原文（见 purgeDreamPacks）。不给就不清。 */
+  dreamSnapshots?: DreamPackPurgeDeps['dreamSnapshots']
 }
 
 /**
@@ -232,10 +234,14 @@ export async function executeConfirm(
   }
 
   // 先认领条目再裁决：两条相反的裁决同时到（两个标签页、两个宿主进程），只让一条删败方，另一条什么都不动
-  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options))
+  const hardDeleted: DeletedCopy[] = []
+  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options, hardDeleted))
   if (!claimed.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待处理发现 ${args.decisionId} 正在被另一次裁决处理，未做任何改动。` }
   }
+  // 认领在写锁里：清快照包放到释放之后
+  const dreamSnapshots = deps.dreamSnapshots
+  if (dreamSnapshots !== undefined) await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(hardDeleted.map(c => c.id)), hardDeleted)
   return claimed.value
 }
 
@@ -451,6 +457,7 @@ async function resolveClaimed(
   deps: ConfirmToolDeps,
   now: number,
   options: ConfirmOptions,
+  hardDeleted: DeletedCopy[],
 ): Promise<ConfirmResult> {
   let entry = await deps.decisions.get(args.decisionId)
   if (!entry) {
@@ -487,10 +494,10 @@ async function resolveClaimed(
     return paired.value
   }
 
-  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, scopeOf, options)
+  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, hardDeleted)
   // 要删一方的裁决再认领冲突身份：账本里同一对有两条条目时（旧版本并发挂账留下的，下次体检才收拢），两条相反的裁决
   // 各认领各的条目、都读到双方在用，会各删一方。认领之后才定位双方，后到的一条什么都不动
-  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, options))
+  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, hardDeleted))
   if (!paired.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
   }
@@ -601,6 +608,7 @@ async function resolveEntry(
   locate: (id: string) => Promise<MemoryRecord | undefined>,
   scopeOf: (id: string) => Scope,
   { adopt }: ConfirmOptions,
+  hardDeleted: DeletedCopy[],
 ): Promise<ConfirmResult> {
   const vertical = entry.baselineRef !== undefined
   // 账本里的条目也要过基数校验：跨项目重复至少两个不同 id，其余横向恰好两个，垂直恰好一个。旧版本写入的或
@@ -692,6 +700,8 @@ async function resolveEntry(
     if (forgot.hardDeleted.includes(toDelete.id)) {
       // 物理删除撤不回来：条目不留，界面上也不给撤销
       isHardDeleted = true
+      // 物理删掉的各份（败方那一份和存储连带删掉的）：认领释放之后按它清快照包
+      hardDeleted.push(...forgot.hardDeletedCopies)
       await deps.decisions.remove(entry.id)
       actions.push(`败方记忆 ${toDelete.id} 含高危密钥，已物理删除，不进最近删除、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证`)
     } else {

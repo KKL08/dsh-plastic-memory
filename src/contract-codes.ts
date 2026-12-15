@@ -154,6 +154,10 @@ export const RULE_EDIT_BLOCK_REASONS = [
 ] as const
 export type RuleEditBlockReason = (typeof RULE_EDIT_BLOCK_REASONS)[number]
 
+/** 体检、整理主题回正忙时另带的原因：restore-unfinished 是这个范围有做到一半的记忆梦境还原或撤回（处理完之前不体检、不整理）。 */
+export const BUSY_REASONS = ['restore-unfinished'] as const
+export type BusyReason = (typeof BUSY_REASONS)[number]
+
 /** 替换指令文件那一行没写成的原因：changed 写前重读发现文件变了，group 临时文件的组改不成原文件的，io 读写出错。都没写。 */
 export const RULE_EDIT_WRITE_FAILURES = ['changed', 'group', 'io'] as const
 export type RuleEditWriteFailure = (typeof RULE_EDIT_WRITE_FAILURES)[number]

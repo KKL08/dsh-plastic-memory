@@ -12,7 +12,7 @@
  */
 import {
   CROSS_WORKSPACE_COMMANDS, detectSecrets, OPEN_ITEM_COMMANDS, RULE_EDIT_COMMANDS,
-  type CrossWorkspaceCommand, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult,
+  type BusyReason, type CrossWorkspaceCommand, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult,
 } from '../../src/gui/contract.ts'
 import type { ExecutionResult, NotRunReason } from '../gateway.ts'
 import type { LocaleKey } from '../locales.ts'
@@ -29,11 +29,11 @@ type AllowSecretCommand = EditCommand | Extract<MemoryCommand, { cmd: 'apply-edi
  * undoBlock：撤销被挡住时挡在哪条记忆、为什么（记忆梦境的还带卡在哪一项 op）。
  */
 export type Failure =
-  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; params?: Record<string, string | number>; memoryIds?: string[]; undoBlock?: UndoBlock } & RuleEditFailure
-  | { kind: 'failed'; code?: GuiErrorCode; detail: string; isLocalized: false; memoryIds?: string[]; undoBlock?: UndoBlock } & RuleEditFailure
+  | { kind: 'failed'; code?: GuiErrorCode; detail: LocaleKey; isLocalized: true; params?: Record<string, string | number>; memoryIds?: string[]; undoBlock?: UndoBlock } & PassedFailureFields
+  | { kind: 'failed'; code?: GuiErrorCode; detail: string; isLocalized: false; memoryIds?: string[]; undoBlock?: UndoBlock } & PassedFailureFields
 
-/** 改指令文件里一句的失败结果照传的几项：凭据失效、不能改的原因、没写成的原因。 */
-type RuleEditFailure = Pick<Extract<MemoryCommandResult, { ok: false }>, 'isCredentialLost' | 'notEditable' | 'writeFailure'>
+/** 失败结果照传的几项：改指令文件里一句的凭据失效、不能改的原因、没写成的原因，体检和整理主题正忙的另有原因。 */
+type PassedFailureFields = Pick<Extract<MemoryCommandResult, { ok: false }>, 'isCredentialLost' | 'notEditable' | 'writeFailure' | 'busyReason'>
 
 /** 撤销被挡住时挡在哪条记忆、为什么（失败结果里照传）。 */
 export type UndoBlock = NonNullable<Extract<MemoryCommandResult, { ok: false }>['undoBlock']>
@@ -109,8 +109,10 @@ const OWN_TEXT_REASONS: ReadonlySet<UndoBlock['reason']> = new Set(['deleted', '
 export const hasOwnUndoText = (failure: Failure) => failure.undoBlock !== undefined && OWN_TEXT_REASONS.has(failure.undoBlock.reason)
 
 /** undoBlock：撤销被挡住的原因（失败结果里带的），撤销的 stale 按它选文案。 */
-function localKeyOf(command: MemoryCommand, code: GuiErrorCode, undoBlock?: UndoBlock): LocaleKey | undefined {
+function localKeyOf(command: MemoryCommand, code: GuiErrorCode, undoBlock?: UndoBlock, busyReason?: BusyReason): LocaleKey | undefined {
   if (command.cmd === 'raise-conflict' && code in RAISE_FAILURE_KEYS) return RAISE_FAILURE_KEYS[code as keyof typeof RAISE_FAILURE_KEYS]
+  // 体检、整理主题：这个范围的记忆梦境还原或撤回没做完
+  if (code === 'busy' && busyReason === 'restore-unfinished') return 'dreams.restore.unfinishedBusy'
   if ((code === 'stale' || code === 'not-found') && isTidyCommand(command)) return 'library.batch.stale'
   // 改梦境的稿：稿刚被采纳、忽略、整批撤销，或稿、细化的目标不在了
   if ((code === 'stale' || code === 'not-found') && command.cmd === 'draft-edit' && command.dreamDraft !== undefined) return 'dreams.drafts.draftChanged'
@@ -176,7 +178,7 @@ export function interpret(command: MemoryCommand, result: ExecutionResult): Outc
   // 改指令文件那一句的应用认领不到：凭据已用掉，卡上自己关掉确认块、写这次没有修改，可以重新准备
   // 「这两条互相矛盾」认领不到：没有建卡，说明原因、可以再试
   if ((code === 'claimed' && !RULE_EDIT_COMMANDS.has(command.cmd) && command.cmd !== 'raise-conflict') || (code === 'not-found' && OPEN_ITEM_COMMANDS.has(command.cmd))) return { kind: 'handled-elsewhere' }
-  const key = localKeyOf(command, code, result.undoBlock)
+  const key = localKeyOf(command, code, result.undoBlock, result.busyReason)
   const params = command.cmd === 'undo' && code === 'stale' && result.undoBlock !== undefined ? undoBlockedParamsOf(result.undoBlock) : undefined
   const ids = {
     ...(result.memoryIds !== undefined ? { memoryIds: result.memoryIds } : {}),
@@ -184,6 +186,7 @@ export function interpret(command: MemoryCommand, result: ExecutionResult): Outc
     ...(result.isCredentialLost !== undefined ? { isCredentialLost: result.isCredentialLost } : {}),
     ...(result.notEditable !== undefined ? { notEditable: result.notEditable } : {}),
     ...(result.writeFailure !== undefined ? { writeFailure: result.writeFailure } : {}),
+    ...(result.busyReason !== undefined ? { busyReason: result.busyReason } : {}),
   }
   return key !== undefined ? { ...local(code, key), ...(params !== undefined ? { params } : {}), ...ids } : { kind: 'failed', code, detail: result.detail ?? code, isLocalized: false, ...ids }
 }

@@ -1869,7 +1869,7 @@ describe('运行前快照：一串运行拍一份', () => {
     return { ...w, store, switches, deps, dir, files, note }
   }
   const EDIT_ORDER = ['mem_a', 'mem_b', 'mem_c']
-  /** 一份解析不了的记忆文件：按范围读时读不全（拍包本身照样拍得出）。 */
+  /** 一份解析不了的记忆文件：按范围读时读不全。 */
   const BROKEN = '---\nname: [\n---\n坏的'
   async function seedA(w: ReturnType<typeof snapWorld>) {
     for (const [id, name] of [['mem_a', '甲'], ['mem_b', '乙'], ['mem_c', '丙']] as const) {
@@ -1905,6 +1905,63 @@ describe('运行前快照：一串运行拍一份', () => {
     w.state.now += DAY
     expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
     expect((await w.files()).filter(f => f.endsWith('.tgz'))).toEqual(['run_1.tgz', 'run_4.tgz'])
+  })
+
+  /** 甲的记忆文件改坏：frontmatter 里多一行不合法的 YAML，id 和别的字段照旧。返回改坏前的原文。 */
+  async function breakA(): Promise<string> {
+    const path = join(root, GLOBAL_DIR, '甲.md')
+    const good = await readFile(path, 'utf8')
+    await writeFile(path, good.replace(/^---\n/, '---\nbad: [unclosed\n'))
+    return good
+  }
+
+  /** 这份包里甲的记忆文件原文。 */
+  async function packedA(path: string): Promise<string | undefined> {
+    for await (const e of tarEntries(createReadStream(path).pipe(createGunzip()))) if (e.path === `${GLOBAL_DIR}/甲.md`) return e.data.toString('utf8')
+    return undefined
+  }
+
+  it('拍包前读全了、锁外复制之前甲被改坏：这次按读不全收掉，不留包（也不留临时包）；修好后下一次运行重拍，包里是好的', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    const readRaw = w.store.readRaw.bind(w.store)
+    let good: string | undefined
+    // 完整性检查（连归档整读一遍）刚读完，用户手改坏了甲
+    vi.spyOn(w.store, 'readRaw').mockImplementation(async (...args: Parameters<typeof w.store.readRaw>) => {
+      const out = await readRaw(...args)
+      if (good === undefined && args[1]?.includeArchive === true) good = await breakA()
+      return out
+    })
+    w.switches.shouldEdit = true
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+    expect(await w.files()).toEqual(['run_1.json'])
+    expect(w.switches.edits).toBe(0)
+    await writeFile(join(root, GLOBAL_DIR, '甲.md'), good!)
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+    expect(await w.files()).toEqual(['run_1.json', 'run_1.tgz'])
+    expect(await packedA(join(w.dir, 'run_1.tgz'))).toBe(good)
+  })
+
+  it('锁外复制时甲是好的、锁内复核之前被改坏（重读到的是坏的）：这次按读不全收掉，不留包（也不留临时包）', async () => {
+    const w = snapWorld()
+    await enable(w)
+    await seedA(w)
+    const writeSection = w.store.writeSection.bind(w.store)
+    let isBroken = false
+    // 复制完、进写入段做锁内复核之前（临时包已经写成）：用户手改坏了甲
+    vi.spyOn(w.store, 'writeSection').mockImplementation(async (fn) => {
+      if (!isBroken && (await readdir(w.dir).catch(() => [] as string[])).some(n => n.includes('.tgz.tmp-'))) {
+        isBroken = true
+        await breakA()
+      }
+      return writeSection(fn)
+    })
+    w.switches.shouldEdit = true
+    expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+    expect(isBroken).toBe(true)
+    expect(await w.files()).toEqual(['run_1.json'])
+    expect(w.switches.edits).toBe(0)
   })
 
   it('第一次读不全：不拍、不往下做；修好后续跑时拍上', async () => {

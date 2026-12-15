@@ -381,6 +381,19 @@ describe('立即体检：体检中…', () => {
     expect(runButton()).toHaveTextContent('立即体检')
   })
 
+  it('命令回 busy、带还原没做完的原因：不显示「体检中…」，结果行写先去记忆梦境处理；体检视图重写后这句还在，再点一次照常发', async () => {
+    const { gateway } = open(GLOBAL, { respond: () => ({ ok: false, cmd: 'scan', code: 'busy', detail: '服务端原话', busyReason: 'restore-unfinished' }) })
+    await act(async () => { fireEvent.click(runButton()) })
+    expect(runButton()).toHaveTextContent('立即体检')
+    expect(runButton()).not.toHaveAttribute('aria-disabled')
+    const line = screen.getByText('上次的还原没做完。先到记忆梦境的运行记录里处理完，再回来。')
+    expect(line).not.toHaveAttribute('title')
+    act(() => { gateway.setView('checkups', checkups()) })
+    expect(screen.getByText('上次的还原没做完。先到记忆梦境的运行记录里处理完，再回来。')).toBeTruthy()
+    await act(async () => { fireEvent.click(runButton()) })
+    expect(gateway.executed.filter(e => e.command.cmd === 'scan')).toHaveLength(2)
+  })
+
   it('「全部记忆总览」回 busy：只有「全部记忆总览」显示「体检中…」，各范围照常可以体检', async () => {
     open({ kind: 'all' }, { respond: () => ({ ok: false, cmd: 'scan', code: 'busy', detail: '/w/blog 正在体检，查完再来' }) })
     await act(async () => { fireEvent.click(runButton()) })

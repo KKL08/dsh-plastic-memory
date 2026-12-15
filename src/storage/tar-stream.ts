@@ -10,6 +10,9 @@ const CHUNK_BYTES = 1 << 20
 /** ustar 头里名字字段的长度：更长的、或不是可打印 ASCII 的路径另带一个 pax 头。 */
 const NAME_BYTES = 100
 
+/** tar 本身不完整或坏了（读到半截、头部校验和不对、size 不合法）：调用方按读不出处理。 */
+export class TarFormatError extends Error {}
+
 /** 读出的一个普通文件条目。data 引用解包流的块，调用方用完即弃，要留着就自己拷一份。 */
 export interface TarEntry {
   path: string
@@ -159,24 +162,104 @@ function paxPath(data: Buffer): string | undefined {
   return path
 }
 
+/** 解包流的块排成的队列：取前 n 字节时落在第一块里就直接切，跨块才拼一次；跳过的字节不拷。 */
+class ByteQueue {
+  private parts: Buffer[] = []
+  private size = 0
+
+  /** 队里还有多少字节。 */
+  get length(): number {
+    return this.size
+  }
+
+  push(chunk: Buffer): void {
+    if (chunk.length === 0) return
+    this.parts.push(chunk)
+    this.size += chunk.length
+  }
+
+  /** 取出前 n 字节（调用方先确认 length 够）。 */
+  shift(n: number): Buffer {
+    const first = this.parts[0]
+    if (first !== undefined && first.length >= n) {
+      this.drop(n)
+      return first.subarray(0, n)
+    }
+    const out = Buffer.allocUnsafe(n)
+    let at = 0
+    while (at < n) {
+      const part = this.parts[0]!
+      const k = Math.min(n - at, part.length)
+      part.copy(out, at, 0, k)
+      this.drop(k)
+      at += k
+    }
+    return out
+  }
+
+  /** 丢掉前 n 字节（调用方先确认 length 够）。 */
+  drop(n: number): void {
+    this.size -= n
+    let left = n
+    while (left > 0) {
+      const part = this.parts[0]!
+      if (part.length > left) {
+        this.parts[0] = part.subarray(left)
+        return
+      }
+      this.parts.shift()
+      left -= part.length
+    }
+  }
+}
+
+/** 头里记的校验和对不对：按 tar 的规矩，把校验和那 8 字节当成空格，其余字节按无符号相加。 */
+function isChecksumValid(h: Buffer): boolean {
+  const recorded = field(h, 148, 8).trim()
+  if (!/^[0-7]+$/.test(recorded)) return false
+  let sum = 0
+  for (let i = 0; i < BLOCK; i++) sum += i >= 148 && i < 156 ? 0x20 : h[i]!
+  return sum === parseInt(recorded, 8)
+}
+
+/** 头里记的内容长度：只认八进制数字，别的写法（含空字段）当坏头。 */
+function sizeOf(h: Buffer): number {
+  const raw = field(h, 124, 12).trim()
+  if (!/^[0-7]+$/.test(raw)) throw new TarFormatError('tar 头里的 size 不是八进制数')
+  return parseInt(raw, 8)
+}
+
 /**
  * 按条目读 tar（输入通常是 createGunzip 解出来的流）：一次只攒一个条目，只吐普通文件；目录和别的种类跳过。
- * pax 扩展头的 path 盖过下一个条目的名字；ustar 的 prefix 字段拼在名字前面。读到结尾的全零块就停。
+ * pax 扩展头的 path 盖过下一个条目的名字；ustar 的 prefix 字段拼在名字前面。读到结尾的全零块就不再吐条目，
+ * 但把输入读到底才返回：gzip 的校验和、长度在流的末尾才核，中途坏掉的字节可能恰好解出一个全零块，不读到底就成了静默截断。
+ * 读到半截（流完了还没见到全零块）、头部校验和不对、size 不合法，抛 TarFormatError。
  */
 export async function* tarEntries(src: AsyncIterable<Buffer>): AsyncGenerator<TarEntry> {
-  let buf: Buffer = Buffer.alloc(0)
+  const queue = new ByteQueue()
+  let header: { h: Buffer; size: number } | undefined
   let pendingPath: string | undefined
+  let isEnded = false
   for await (const chunk of src) {
-    buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk])
-    while (buf.length >= BLOCK) {
-      const h = buf.subarray(0, BLOCK)
-      if (h.every(b => b === 0)) return
-      const size = parseInt(field(h, 124, 12).trim() || '0', 8)
-      const total = BLOCK + size + paddingOf(size)
-      if (buf.length < total) break
+    if (isEnded) continue
+    queue.push(chunk)
+    for (;;) {
+      if (header === undefined) {
+        if (queue.length < BLOCK) break
+        const h = queue.shift(BLOCK)
+        if (h.every(b => b === 0)) {
+          isEnded = true
+          break
+        }
+        if (!isChecksumValid(h)) throw new TarFormatError('tar 头的校验和不对')
+        header = { h, size: sizeOf(h) }
+      }
+      const { h, size } = header
+      if (queue.length < size + paddingOf(size)) break
+      const data = queue.shift(size)
+      queue.drop(paddingOf(size))
+      header = undefined
       const type = String.fromCharCode(h[156]!)
-      const data = buf.subarray(BLOCK, BLOCK + size)
-      buf = buf.subarray(total)
       if (type === 'x') {
         pendingPath = paxPath(data) ?? pendingPath
         continue
@@ -189,4 +272,5 @@ export async function* tarEntries(src: AsyncIterable<Buffer>): AsyncGenerator<Ta
       pendingPath = undefined
     }
   }
+  if (!isEnded) throw new TarFormatError('tar 包读到半截：没读到结尾的全零块')
 }

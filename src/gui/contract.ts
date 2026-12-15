@@ -4,7 +4,7 @@ import { sameScope, scopeKey, scopeOfMemory, scopeSchema, type Scope } from '../
 import type { LinkKind } from '../storage/table.ts'
 import {
   CHECKUP_CAUSE_KINDS, CHECKUP_INITIATORS, DIRECTORY_NOTE_CODES, IGNORABLE_ADVICE_TYPES, MODEL_CHANGE_KINDS, OVERFLOW_MODES, PROPOSAL_ACTIONS, RETIRED_SCAN_NOTE_CODES, SCAN_NOTE_CODES,
-  SUGGESTION_FAILURE_KINDS, RULE_EDIT_BLOCK_REASONS, RULE_EDIT_WRITE_FAILURES, PROPOSAL_SOURCES,
+  SUGGESTION_FAILURE_KINDS, RULE_EDIT_BLOCK_REASONS, RULE_EDIT_WRITE_FAILURES, PROPOSAL_SOURCES, BUSY_REASONS,
 } from '../contract-codes.ts'
 
 /**
@@ -239,6 +239,8 @@ export const suggestionSchema = z.object({
 export type Suggestion = z.infer<typeof suggestionSchema>
 /** 处理方案的来源：按建议，或按要求（名字定义在 contract-codes，账本同用）。 */
 export { PROPOSAL_SOURCES, type ProposalSource } from '../contract-codes.ts'
+/** 体检、整理主题回正忙时另带的原因（失败结果的 busyReason）。 */
+export { BUSY_REASONS, type BusyReason } from '../contract-codes.ts'
 
 /**
  * 按要求生成的处理方案的依据版本（draft-proposal 生成时读到的两条）：条目的冲突指纹，每条记忆的完整内容指纹（覆盖所有会写回的字段）
@@ -2395,6 +2397,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     notEditable: z.enum(RULE_EDIT_BLOCK_REASONS).optional(),
     /** write-failed：没写成的原因。 */
     writeFailure: z.enum(RULE_EDIT_WRITE_FAILURES).optional(),
+    /** scan、organize-index 的 busy：不是别处在体检或整理，而是另有原因（见 BUSY_REASONS），界面按它换说法。 */
+    busyReason: z.enum(BUSY_REASONS).optional(),
     /** pending：取结果的凭据，用 await-job 取。 */
     jobId: z.string().optional(),
   }),

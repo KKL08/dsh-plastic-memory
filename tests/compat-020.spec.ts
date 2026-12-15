@@ -9,7 +9,7 @@ import { splitFrontmatter } from '../src/storage/frontmatter.ts'
 import { STATE_CHANGE_VERSION, type HistoryVersion } from '../src/storage/history.ts'
 import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, HISTORY_DIR, STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { atomicWrite } from '../src/storage/state-files.ts'
-import { DreamSnapshots } from '../src/governance/dream-snapshots.ts'
+import { DreamSnapshots, RESTORE_FILE, RESTORE_PACK_FILE, restoreRecordSchema, type RestoreRecord } from '../src/governance/dream-snapshots.ts'
 import { INDEX_DIR } from '../src/storage/index-store.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
@@ -439,5 +439,46 @@ describe('降回 0.2.0', () => {
     expect((await back.history.list({ dir: dirs[1]!, loc: { scope: 'workspace', workspacePath: WS } }, w.id)).versions).toHaveLength(1)
     expect((await back.locate(w.id, wsScope))?.record.name).toBe('项目的一条')
     expect(await new SidecarStore({ root, schemas: sidecarSchemas, log: quiet }).dreams.get('global')).toMatchObject({ enabled: true, completed: { runId: 'run_1' } })
+  })
+
+  it('0.2.0 写一条、维护两层、全局体检一次：快照目录里两个范围的运行前包和说明、还原记录、还原前包一个文件不少、逐字节不变', async () => {
+    const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet, now: () => NOW })
+    const table = new FileTable({ root, stats: sidecar.recallStats, log: quiet, now: () => NOW })
+    const dirs = [join(root, GLOBAL_DIR), join(root, workspaceDirName(WS))]
+    await table.create(record({ name: '全局的一条' }))
+    await table.create(record({ name: '项目的一条', scope: 'workspace', workspacePath: WS }))
+    const store = new MemoryStore(table, quiet, sidecar.recallStats)
+    const snapDir = join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR)
+    const dreamSnapshots = new DreamSnapshots({
+      dir: snapDir, store, decisions: new PendingDecisionsStore(sidecar.pending), atomicWrite,
+      retentionMs: () => 14 * 86_400_000, isEnabled: () => true, now: () => NOW, log: quiet,
+    })
+    for (const [scope, runId] of [[global, 'run_1'], [wsScope, 'run_2']] as const) {
+      await store.writeSection(() => dreamSnapshots.begin(scope, runId, runId))
+      await dreamSnapshots.take(scope, runId)
+    }
+    // 项目范围做过一次还原：还原记录和还原前包
+    const wsDir = join(snapDir, createHash('sha1').update(WS).digest('hex'))
+    await store.packScope(wsScope, join(wsDir, RESTORE_PACK_FILE))
+    const restoreRecord: RestoreRecord = {
+      formatVersion: 1, scopeKey: WS, option: 'default', chains: ['run_2'], startedAt: NOW, state: 'completed', completedAt: NOW,
+      items: [], dreamOps: [], indexUndo: [], recovered: [],
+    }
+    await atomicWrite(join(wsDir, RESTORE_FILE), JSON.stringify(restoreRecordSchema.parse(restoreRecord)))
+    const snapshotFiles = async () => {
+      const out = new Map<string, string>()
+      for (const entry of await readdir(snapDir, { recursive: true, withFileTypes: true })) {
+        if (entry.isFile()) out.set(relative(snapDir, join(entry.parentPath, entry.name)), createHash('sha256').update(await readFile(join(entry.parentPath, entry.name))).digest('hex'))
+      }
+      return out
+    }
+    const before = await snapshotFiles()
+    expect([...before.keys()].map(p => p.split('/').pop()).sort()).toEqual([RESTORE_FILE, RESTORE_PACK_FILE, 'run_1.json', 'run_1.tgz', 'run_2.json', 'run_2.tgz'])
+
+    const old = await openRelease020Runtime({ root, now: () => NOW + 1 })
+    await old.table.create(record({ name: '降级后写的' }))
+    await old.table.maintain(dirs)
+    expect((await old.checkupGlobal()).kind).toBe('single')
+    expect(await snapshotFiles()).toEqual(before)
   })
 })

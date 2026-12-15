@@ -10,7 +10,8 @@ import {
   copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy,
   type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark,
 } from './workspace-gate.ts'
-import { ledgerLabel, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
+import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 
 /** memory_forget 工具的依赖，纯逻辑层与框架绑定层共用。 */
 export interface ForgetToolDeps {
@@ -53,6 +54,8 @@ export interface ForgetResult {
   forgotten: string[]
   /** 其中含密钥、已物理删除的 id：不进 .archive/、不可恢复，所有快照里的副本已脱敏。 */
   hardDeleted: string[]
+  /** 物理删掉的每一份和它所在的范围：删的那一份，加上存储报告连带删掉的同 id 副本（清记忆梦境快照包用，见 purgeDreamPacks）。 */
+  hardDeletedCopies: DeletedCopy[]
   missing: string[]
   /** missing 里定位不到（不是已删除）的 id：多半是抄错了，memory_forget 工具据此给模型附上最接近的 id。message 里不写。 */
   unlocated: string[]
@@ -115,7 +118,7 @@ export async function executeForget(
   if (found.length === 0) {
     const missingText = missing.length > 0 ? `没有找到可遗忘的记忆（${missing.join('、')}），可能 id 有误或已删除。` : '没有遗忘任何记忆。'
     return {
-      ok: false, forgotten: [], hardDeleted: [], skipped: [], missing, unlocated, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
+      ok: false, forgotten: [], hardDeleted: [], hardDeletedCopies: [], skipped: [], missing, unlocated, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
       message: `${missingText}${secretNote()}${wsNote}`,
     }
   }
@@ -140,6 +143,7 @@ export async function executeForget(
   const alsoRemoved: CopyRef[] = []
   const removedOf = (record: MemoryRecord, scopes: readonly Scope[]) => scopes.map(scope => ({ scopeKey: ledgerLabel(scope), memoryId: record.id }))
   const hardDeleted: string[] = []
+  const hardDeletedCopies: DeletedCopy[] = []
   // 指明了副本：删的时候也只认那个作用域，与定位同口径
   const deleteOpts = { at: options.target }
   const skipped: string[] = []
@@ -149,6 +153,9 @@ export async function executeForget(
       forgotten.push(record.id)
       hardDeleted.push(record.id)
       alsoRemoved.push(...removedOf(record, removedCopies))
+      const own = scopeOfMemory(record)
+      const scopes = own !== undefined ? [own, ...removedCopies] : removedCopies
+      hardDeletedCopies.push(...scopes.map(scope => ({ id: record.id, scope })))
     } else skipped.push(record.id)
   }
   // 读过之后另一个会话才写进密钥的：锁内按当前内容判出来，不软删
@@ -201,7 +208,7 @@ export async function executeForget(
     : ''
   const restoreNote = hardDeleted.length < forgotten.length ? `已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复。` : ''
   return {
-    ok: true, forgotten, hardDeleted, skipped, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
+    ok: true, forgotten, hardDeleted, hardDeletedCopies, skipped, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
     message: `已遗忘 ${forgotten.length} 条记忆${missingNote}。${hardNote}${restoreNote}${skippedNote}${secretNote()}${wsNote}`,
   }
 }
@@ -209,4 +216,50 @@ export async function executeForget(
 /** 锁内看到的当前内容与预读的那份内容不同，或换了位置（同 id 的另一层副本、被提升）。 */
 function isChangedSinceRead(current: MemoryRecord, read: MemoryRecord): boolean {
   return current.scope !== read.scope || current.workspacePath !== read.workspacePath || editFingerprint(current) !== editFingerprint(read)
+}
+
+/** 物理删掉的一份记忆：id 和它所在的范围。 */
+export interface DeletedCopy {
+  id: string
+  scope: Scope
+}
+
+/** 彻底删除后清包要用的：存储（按 copyHistory 判别的范围里这条还在不在）、记忆梦境的运行前快照、清不成时写告警的日志。 */
+export interface DreamPackPurgeDeps {
+  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>
+  dreamSnapshots: Pick<DreamSnapshots, 'packScopes' | 'purge'>
+  log: Pick<MemoryLogger, 'warn'>
+}
+
+/**
+ * 彻底删除、密钥硬删完成之后，清掉记忆梦境各份运行前包和还原前包里这几条的原文。在写入段之外调用，调用方等它清完再返回。
+ * 删除本身已经做完，清包不挡它：每份包清不成由 DreamSnapshots.purge 各自告警、接着清下一份，一个范围清不成告警、接着清下一个范围，
+ * 认不出范围的目录由 packScopes 告警跳过；找范围、判副本这一步出错也只写一条告警。调用方照常报删除成功。
+ * 清哪些范围的包：这次实际删掉了副本的范围（deleted）照清，不论快照目录里认不认得出它；别的范围（有快照目录的）按 copyHistory 的身份口径，此刻已经找不到这个 id 的清
+ * （换范围之前留下的）；还找得到这个 id（另一份同 id、还在用的记忆）、或说不准的范围不动。
+ * ids 是这次彻底删除的 id，deleted 里只列定位得到范围的那几份。
+ */
+export async function purgeDreamPacks(deps: DreamPackPurgeDeps, ids: ReadonlySet<string>, deleted: readonly DeletedCopy[]): Promise<void> {
+  if (ids.size === 0) return
+  try {
+    // 实际删掉副本的范围直接清，不靠从目录里认（那个范围唯一的说明读不出时认不出来）；目录只用来补别的范围
+    const scopes = [...new Map([...deleted.map(c => c.scope), ...await deps.dreamSnapshots.packScopes()].map(scope => [scopeKey(scope), scope])).values()]
+    const copiesIn = (scope: Scope) => [...ids].map(id => ({ id, ...(scope.kind === 'global' ? { scope: 'global' as const } : { scope: 'workspace' as const, workspacePath: scope.workspacePath }) }))
+    const keyOf = (scope: Scope, id: string) => `${scopeKey(scope)}\0${id}`
+    const deletedKeys = new Set(deleted.map(c => keyOf(c.scope, c.id)))
+    // 实际删掉副本的范围照清，不送去判：判它要把整个范围连归档读一遍
+    const toJudge = scopes.flatMap(scope => copiesIn(scope).filter(c => !deletedKeys.has(keyOf(scope, c.id))))
+    const isGone = await copyHistory(deps.store, toJudge, ids, undefined)
+    for (const scope of scopes) {
+      const purged = new Set(copiesIn(scope).filter(c => deletedKeys.has(keyOf(scope, c.id)) || isGone(c)).map(c => c.id))
+      if (purged.size === 0) continue
+      try {
+        await deps.dreamSnapshots.purge(scope, purged)
+      } catch (err) {
+        deps.log.warn(`[plastic-memory] 彻底删除已经做完，这个范围的记忆梦境快照包这次没清（${[...purged].join('、')}）`, err)
+      }
+    }
+  } catch (err) {
+    deps.log.warn(`[plastic-memory] 彻底删除已经做完，记忆梦境快照包里的原文没清成（${[...ids].join('、')}）`, err)
+  }
 }

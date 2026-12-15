@@ -571,7 +571,7 @@ export async function apply(ctx: Context, config: Config) {
     tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
   }))
   let disposeSearch = registerSearch()
-  registerWrite(createForgetTool({ store, snapshots, decisions, log: ctx.logger, host }))
+  registerWrite(createForgetTool({ store, snapshots, decisions, dreamSnapshots, log: ctx.logger, host }))
   // 快照的写入与恢复必须成对——治理关闭时 forget 仍会拍快照，若没有恢复入口，
   // 保留期内的快照就是死存储。故 memory_snapshot 放在治理开关之外，与 forget 一起常驻。
   registerWrite(createSnapshotTool({ store, snapshots, host }))
@@ -629,7 +629,7 @@ export async function apply(ctx: Context, config: Config) {
     if (!config.governance.enabled.get()) return
     governanceTools = [
       registerWrite(createConfirmTool({
-        store, decisions, snapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
+        store, decisions, snapshots, dreamSnapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
         tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       })),
       ...config.governance.toolLoading.get() === 'eager'
@@ -742,6 +742,7 @@ export async function apply(ctx: Context, config: Config) {
       timer: { timeout: (callback, delayMs) => timer.timeout(callback, delayMs), interval: (callback, delayMs) => timer.interval(callback, delayMs) },
       onChecked: async () => { await views?.requestCheckups() },
       onClaimChanged: async () => { await views?.requestCheckups() },
+      dreamSnapshots,
       suggestions: checkupSuggestions,
       now: () => Date.now(),
       log: ctx.logger,

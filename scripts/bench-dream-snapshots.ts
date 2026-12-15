@@ -4,6 +4,7 @@
  *   - 锁外复制字节的耗时；
  *   - 等写锁、锁内 stat 复核（含对不上的重读）的耗时；
  *   - 锁内复核之后重写包的耗时（另一进程在复制期间改过文件时才有）；
+ *   - 最后改名到位等写锁、锁内改名的耗时；
  *   - 拍包期间进程峰值（process.resourceUsage().maxRSS）比起步多多少；
  *   - 另一进程等写锁最长等了多久、有没有超时（写锁跨进程最多等 10 秒）。
  * 生成夹具放在子进程里做，不抬高本进程的峰值；跑完删除临时目录。另一进程有写入超时、或峰值增量超过 200MB 时退出码非 0。
@@ -150,20 +151,24 @@ async function main(): Promise<void> {
 
     const rssStart = process.resourceUsage().maxRSS
     const t0 = performance.now()
-    let copyEnd = 0
-    let lockIn = 0
-    let lockOut = 0
-    const { count } = await packScopeDirs([dir], dest, async (fn) => {
-      copyEnd = performance.now()
+    // 进写入段两次：头一次是锁内复核，第二次是最后改名到位
+    const enters: number[] = []
+    const ins: number[] = []
+    const outs: number[] = []
+    const { count } = await packScopeDirs([dir], dest, { scope: 'global' }, async (fn) => {
+      enters.push(performance.now())
       return lock.run(async () => {
-        lockIn = performance.now()
+        ins.push(performance.now())
         try {
           return await fn()
         } finally {
-          lockOut = performance.now()
+          outs.push(performance.now())
         }
       })
     })
+    const [copyEnd = 0, renameEnter = 0] = enters
+    const [lockIn = 0, renameIn = 0] = ins
+    const [lockOut = 0, renameOut = 0] = outs
     const end = performance.now()
     const rssEnd = process.resourceUsage().maxRSS
 
@@ -181,7 +186,8 @@ async function main(): Promise<void> {
     console.log(`| 锁外复制字节 | ${ms(copyEnd - t0)} |`)
     console.log(`| 等写锁 | ${ms(lockIn - copyEnd)} |`)
     console.log(`| 锁内 stat 复核（含重读对不上的） | ${ms(lockOut - lockIn)} |`)
-    console.log(`| 锁内复核之后重写包 | ${ms(end - lockOut)} |`)
+    console.log(`| 锁内复核之后重写包 | ${ms(renameEnter - lockOut)} |`)
+    console.log(`| 改名到位（等写锁、锁内改名） | ${ms(renameIn - renameEnter)}、${ms(renameOut - renameIn)} |`)
     console.log(`| 合计 | ${ms(end - t0)} |`)
     console.log(`| 包大小 | ${(size / MB).toFixed(1)} MB |`)
     console.log(`| 包里的记忆文件数 | ${count} |`)

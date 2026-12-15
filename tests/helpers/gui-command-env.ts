@@ -143,7 +143,7 @@ function env(opts: EnvOpts = {}) {
   const dreamSnapshots = opts.dreamSnapshots === undefined ? undefined : new DreamSnapshots({
     dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR),
     store, decisions, atomicWrite,
-    retentionMs: () => RETENTION_MS, isEnabled: opts.dreamSnapshots.isEnabled ?? (() => true), now: () => clock.now, log: { warn() {} },
+    retentionMs: () => RETENTION_MS, isEnabled: opts.dreamSnapshots.isEnabled ?? (() => true), now: () => clock.now, log: opts.log ?? { warn() {} },
   })
   const command = createMemoryCommand({
     ...(dreamSnapshots === undefined ? {} : { dreamSnapshots }),

@@ -15,7 +15,7 @@ import { scopeKey, scopeOfMemory, type Scope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
-import { packEntries, packScopeDirs, readScopePack, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
+import { packEntries, packScopeDirs, purgeScopePack, readScopePack, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
 import { cleanStaleTmp, isAbandonedTmp } from './storage/stale-tmp.ts'
 import type { FileLocation } from './storage/frontmatter.ts'
 
@@ -277,11 +277,11 @@ export class MemoryStore {
 
   /**
    * 把一个作用域的记忆目录（全局是全局目录，项目是标着它的全部目录，同 readRaw）整份打包写到 dest（见 storage/scope-pack.ts），锁内复核在写入段里做。
-   * 项目还没写过、还没有目录时写一份空包。返回包里的记忆文件数。
+   * 项目还没写过、还没有目录时写一份空包。返回包里的记忆文件数。beforeReplace 在换上新包的同一个写入段里、换上之前做。
    */
-  async packScope(scope: Scope, dest: string): Promise<{ count: number }> {
+  async packScope(scope: Scope, dest: string, beforeReplace?: () => Promise<void>): Promise<{ count: number }> {
     const { dirs } = await this.dirsOf(scope)
-    return packScopeDirs(dirs, dest, fn => this.writeSection(fn))
+    return packScopeDirs(dirs, dest, locOfScope(scope), fn => this.writeSection(fn), beforeReplace)
   }
 
   /** 在一个写入段里清掉各个 dir 下判为遗弃的原子写临时文件（锁跨进程有效、写入进程已不在、放了超过 60 秒，见 storage/stale-tmp.ts）。 */
@@ -303,11 +303,19 @@ export class MemoryStore {
 
   /**
    * 流式按条目读一份 packScope 拍的包（见 storage/scope-pack.ts 的 packEntries）：全部记忆、历史版本（带目录名），
-   * 和这个作用域此刻放主题索引的那个目录在包里的主题索引文件。
+   * 这个作用域此刻放主题索引的那个目录在包里的主题索引文件，和路径认不出所在记忆目录的条目。
    */
   async *packEntries(scope: Scope, path: string): AsyncGenerator<PackEntry> {
     const dir = await this.indexDirOf(scope)
     yield* packEntries(path, locOfScope(scope), dir === undefined ? undefined : basename(dir))
+  }
+
+  /**
+   * 彻底删除、密钥硬删之后，从一份 packScope 拍的包里去掉这几条记忆的原文（见 storage/scope-pack.ts 的 purgeScopePack）：
+   * 读包、写临时文件在段外，核对这份包没变之后换上新包（格式坏了的删掉）在写入段里做。
+   */
+  async purgePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<void> {
+    await purgeScopePack(path, ids, locOfScope(scope), fn => this.writeSection(fn))
   }
 
   /** 一个作用域的记忆目录（同 readRaw、packScope 的取法）：按目录换历史版本时，包里的目录名对回这里的目录。 */
