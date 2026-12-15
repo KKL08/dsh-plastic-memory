@@ -91,10 +91,13 @@ const joinPage = (header: string, rows: readonly Row[]) => header + rows.map(r =
 
 const memberIds = (text: string) => splitHeader(text).rows.flatMap(r => memberIdOf(r) ?? [])
 
+/** 成员行和空行之外的文字，行尾的 \r 不算。 */
+const textLines = (rows: readonly Row[]) => rows.filter(r => memberIdOf(r) === undefined && bare(r.line).trim() !== '').map(r => bare(r.line))
+const digestOf = (lines: readonly string[]) => createHash('sha1').update(lines.join('\n')).digest('hex').slice(0, 16)
 /** 一页里成员行和空行之外的文字（页头不算）：标题、曾用名、手写的备注。 */
-const bodyLines = (text: string) => splitHeader(text).rows.filter(r => memberIdOf(r) === undefined && bare(r.line).trim() !== '').map(r => bare(r.line))
-/** 那些文字的指纹：删页前拿它确认页里没有多出别人后来写的东西。 */
-const bodyDigest = (text: string) => createHash('sha1').update(bodyLines(text).join('\n')).digest('hex').slice(0, 16)
+const bodyLines = (text: string) => textLines(splitHeader(text).rows)
+/** 一页里成员行和空行之外的文字（见 bodyLines）的指纹：删页前拿它确认页里没有多出别人后来写的东西；撤回还原时拿它认拆出来的页之后有没有人写过字。 */
+export const bodyDigest = (text: string) => digestOf(bodyLines(text))
 
 /** 从一页里取出这些记忆的行（按页里的先后），并给出去掉它们之后的页。 */
 function takeMembers(text: string, ids: ReadonlySet<string>): { lines: Map<string, string>; rest: string } {
@@ -214,6 +217,16 @@ const joinEntry = (e: Entry) => joinPage(e.header, [...e.lead, ...e.sections.fla
 function sectionIndex(e: Entry, page: string, name: string): number {
   const linked = e.sections.findIndex(s => s.fileName === page)
   return linked !== -1 ? linked : e.sections.findIndex(s => s.fileName === undefined && keyOf(s.name) === keyOf(name))
+}
+
+/**
+ * 入口里这一页那一节（标题、说明、说明之外另写的段落）的指纹，口径同 bodyDigest：空行和行尾的 \r 不算。
+ * 撤回还原时拿它认这一页之后有没有人在入口里写过字；入口里没有这一节时是空文字的指纹。
+ */
+export function entrySectionDigest(entry: string, page: string, name: string): string {
+  const e = splitEntry(entry)
+  const at = sectionIndex(e, page, name)
+  return digestOf(at === -1 ? [] : textLines(e.sections[at]!.rows))
 }
 
 /** 说明那一段占的行：标题下第一段，围栏代码块和一级标题跳过不算。 */

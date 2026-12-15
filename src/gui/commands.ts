@@ -136,7 +136,9 @@ export interface MemoryCommandDeps {
   /** 记忆梦境的侧表：撤销梦境的合并组时记下撤销过的结论。缺省不记。 */
   dreams?: Pick<DreamsStore, 'noteUndoneMerges' | 'read'>
   /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串、能不能还原、还原了没有；还原的两条命令用它。缺省不标，两条命令回 failed。 */
-  dreamSnapshots?: Pick<DreamSnapshots, 'runChains' | 'isRunRestored' | 'restorableChains' | 'interruptedRestore' | 'isRestoring' | 'planRestore' | 'restore' | 'continueRestore' | 'rollbackRestore'>
+  dreamSnapshots?: Pick<DreamSnapshots,
+    'runChains' | 'isRunRestored' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore' | 'isRestoring' | 'planRestore' | 'restore' | 'continueRestore' | 'rollbackRestore'
+    | 'undoCounts' | 'undoRestore'>
   dreamsConfig?: () => DreamsConfig
   /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
   dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>
@@ -208,10 +210,16 @@ function isRunRestoredOf(deps: Pick<MemoryCommandDeps, 'dreamSnapshots'>): (runI
   return snaps === undefined ? async () => false : runId => snaps.isRunRestored(runId)
 }
 
-/** 还原清单换成命令结果里的条数和跳过的那几条。 */
-function restoreResult(items: readonly RestoreItem[]): NonNullable<Ok['dreamsRestore']> {
-  return { ...restoreCounts(items), skippedItems: items.flatMap(i => (i.action === 'skip' ? [{ memoryId: i.memoryId, reason: i.skip! }] : [])) }
+/** 还原清单换成命令结果里的条数和跳过的那几条；laterRuns 是一并还原的之后几次运行（没有时不带）。 */
+function restoreResult(items: readonly RestoreItem[], laterRuns: number): NonNullable<Ok['dreamsRestore']> {
+  return {
+    ...restoreCounts(items), skippedItems: items.flatMap(i => (i.action === 'skip' ? [{ memoryId: i.memoryId, reason: i.skip! }] : [])),
+    ...(laterRuns > 0 ? { laterRuns } : {}),
+  }
 }
+
+/** 完整还原只在项目范围有。 */
+const noFullOnGlobal = (cmd: MemoryCommand['cmd']) => fail(cmd, 'invalid-args', '全局范围没有完整还原，只能用默认选项')
 
 /** 依赖体检开关的子命令（对应四个治理工具的能力）；forget / restore / hard-delete / confirm / edit-memory / merge-memories /
  *  refresh-views 不受开关影响，撤销直接改、直接合并、模型改写与替代的 undo 也不受（见 isEditUndo）。 */
@@ -366,16 +374,24 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
       }),
     }
   }
-  // 还原的预览：只算确认框的条数，不写东西、不认领；拒绝的情形和还原一样（认领除外）
-  if (command.cmd === 'restore-dreams-run' && command.preview === true) {
+  // 还原、撤回的预览：只算确认框的条数，不写东西、不认领；拒绝的情形和真做一样（认领除外）
+  if ((command.cmd === 'restore-dreams-run' || command.cmd === 'undo-dreams-restore') && command.preview === true) {
     const relative = relativeScopeFailure(command.cmd, command.scope)
     if (relative !== undefined) return relative
     if (deps.dreamSnapshots === undefined || deps.dreams === undefined) return fail(command.cmd, 'failed', '记忆梦境还没准备好')
+    if (command.cmd === 'restore-dreams-run' && command.option === 'full' && command.scope.kind === 'global') return noFullOnGlobal(command.cmd)
     const refused = await restoreRefusal(command.cmd, command.scope, deps)
     if (refused !== undefined) return refused
-    const plan = await deps.dreamSnapshots.planRestore(command.scope, command.chain, { decisions: deps.decisions, snapshots: deps.snapshots })
+    if (command.cmd === 'undo-dreams-restore') {
+      const counts = await deps.dreamSnapshots.undoCounts(command.scope, (await deps.dreams.read()).records.get(scopeKey(command.scope)))
+      return counts === undefined ? fail(command.cmd, 'stale', '没有能撤回的还原') : { ok: true, cmd: command.cmd, dreamsRestoreUndo: counts }
+    }
+    // 完整还原的清单要逐条比历史版本，大的项目要算很久：确认框先拿默认选项的条数，选中完整还原时再单独预览它
+    const restoreDeps = { decisions: deps.decisions, snapshots: deps.snapshots }
+    const plan = await deps.dreamSnapshots.planRestore(command.scope, command.chain, restoreDeps, command.option)
     if (plan === undefined) return fail(command.cmd, 'stale', '这次运行此刻不能还原')
-    return { ok: true, cmd: command.cmd, dreamsRestore: restoreResult(plan.items) }
+    const counts = restoreResult(plan.items, plan.laterRuns)
+    return { ok: true, cmd: command.cmd, ...(command.option === 'full' ? { dreamsRestoreFull: counts } : { dreamsRestore: counts }) }
   }
   // 「这两条互相矛盾」的每个出口都重写视图（见 isViewRewrittenAfterFailure）；其余命令这两处照旧不重写
   const refusedEarly = async (refused: Err): Promise<Err> => {
@@ -404,7 +420,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
       ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${logLine(message)}`)
       result = fail(command.cmd, 'failed', message)
     }
-  } else if (command.cmd === 'restore-dreams-run' || command.cmd === 'resume-dreams-restore') {
+  } else if (command.cmd === 'restore-dreams-run' || command.cmd === 'resume-dreams-restore' || command.cmd === 'undo-dreams-restore') {
     // 中途停下（认领被接手、写回时找不到要写的）时已经写回了一部分：接住回 failed，下面照失败也重写视图
     try {
       result = await dispatch(deps, command, gov, exec, now, grants)
@@ -1809,12 +1825,14 @@ async function dispatch(
     }
 
     case 'restore-dreams-run':
-    case 'resume-dreams-restore': {
+    case 'resume-dreams-restore':
+    case 'undo-dreams-restore': {
       const relative = relativeScopeFailure(cmd, command.scope)
       if (relative !== undefined) return relative
       const snaps = deps.dreamSnapshots
       if (snaps === undefined || deps.dreams === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
       const scope = command.scope
+      if (command.cmd === 'restore-dreams-run' && command.option === 'full' && scope.kind === 'global') return noFullOnGlobal(cmd)
       // 先认领这个范围：和梦境、体检、整理互斥。认领被接手（心跳续不上、别处接手）：在下一笔写之前停下，还原记录留在进行中
       const controller = new AbortController()
       const held = await holdCheckups(deps.checkups, [scope], {
@@ -1833,11 +1851,22 @@ async function dispatch(
             : await snaps.rollbackRestore(scope, controller.signal)
           return isDone ? { ok: true, cmd } : fail(cmd, 'stale', '没有做到一半的还原')
         }
+        // 「继续撤回」：撤回中途停下的接着做（这个范围此刻标着撤回中，梦境没在运行）
+        if (command.cmd === 'undo-dreams-restore' && (await snaps.interruptedUndo(scope)) !== undefined) {
+          const unreadable = await unreadableRefusal(cmd, scope, deps)
+          if (unreadable !== undefined) return unreadable
+          const counts = await snaps.undoRestore(scope, undefined, controller.signal, command.restoredAt)
+          return counts === undefined ? fail(cmd, 'stale', '没有能撤回的还原') : { ok: true, cmd, dreamsRestoreUndo: counts }
+        }
         const refused = await restoreRefusal(cmd, scope, deps)
         if (refused !== undefined) return refused
-        const r = await snaps.restore(scope, command.chain, restoreDeps, controller.signal)
+        if (command.cmd === 'undo-dreams-restore') {
+          const counts = await snaps.undoRestore(scope, (await deps.dreams.read()).records.get(scopeKey(scope)), controller.signal, command.restoredAt)
+          return counts === undefined ? fail(cmd, 'stale', '没有能撤回的还原') : { ok: true, cmd, dreamsRestoreUndo: counts }
+        }
+        const r = await snaps.restore(scope, command.chain, restoreDeps, controller.signal, command.option ?? 'default')
         if (r.kind === 'unavailable') return fail(cmd, 'stale', '这次运行此刻不能还原')
-        return { ok: true, cmd, dreamsRestore: restoreResult(r.record.items) }
+        return { ok: true, cmd, dreamsRestore: restoreResult(r.record.items, r.laterRuns) }
       } finally {
         await held.release()
       }

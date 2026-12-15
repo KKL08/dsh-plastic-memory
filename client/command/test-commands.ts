@@ -61,6 +61,7 @@ export const SAMPLE_COMMANDS: { [K in MemoryCommand['cmd']]: Extract<MemoryComma
   'run-dreams': { cmd: 'run-dreams', scope: ws },
   'restore-dreams-run': { cmd: 'restore-dreams-run', scope: ws, chain: 'run_1' },
   'resume-dreams-restore': { cmd: 'resume-dreams-restore', scope: ws, choice: 'continue' },
+  'undo-dreams-restore': { cmd: 'undo-dreams-restore', scope: ws },
   'set-dreams': { cmd: 'set-dreams', scope: { kind: 'all' }, enabled: true },
   'set-session-review': { cmd: 'set-session-review', scope: ws, enabled: 'follow' },
   'list-review-sessions': { cmd: 'list-review-sessions', scope: ws },

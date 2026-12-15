@@ -24,6 +24,11 @@ export class InMemoryVersionHistory implements VersionHistory {
     return (this.versions.get(this.key(layer, memoryId)) ?? []).map(v => v.versionId).sort()
   }
 
+  /** 内存里没有文件：按 JSON 序列化当作字节。 */
+  async versionFiles(layer: Pick<HistoryLayer, 'dir'>, memoryId: string): Promise<Array<{ versionId: string; data: Buffer }>> {
+    return (await this.list({ ...layer, loc: { scope: 'global' } }, memoryId)).versions.map(v => ({ versionId: v.versionId, data: Buffer.from(JSON.stringify(v)) })).sort((a, b) => (a.versionId < b.versionId ? -1 : 1))
+  }
+
   async countVersions(dir: string, memoryId: string): Promise<number | undefined> {
     return (this.versions.get(this.key({ dir }, memoryId)) ?? []).length
   }

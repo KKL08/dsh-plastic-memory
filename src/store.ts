@@ -15,8 +15,9 @@ import { scopeKey, scopeOfMemory, type Scope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
-import { packScopeDirs, readScopePack, type ScopePackRead } from './storage/scope-pack.ts'
+import { packEntries, packScopeDirs, readScopePack, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
 import { cleanStaleTmp, isAbandonedTmp } from './storage/stale-tmp.ts'
+import type { FileLocation } from './storage/frontmatter.ts'
 
 export type { MemoryLogger, MemoryTable, KeywordMatch, LocateTarget, LocateOptions, SessionTarget } from './storage/table.ts'
 
@@ -59,6 +60,11 @@ export interface DeleteOptions {
 export function markDeleted(r: MemoryRecord, now: number | undefined): MemoryRecord {
   if (now === undefined) return { ...r, status: 'deleted', updatedAt: Date.now() }
   return { ...r, status: 'deleted', updatedAt: now, deletedAt: r.deletedAt ?? now }
+}
+
+/** 一个作用域在文件里的位置：解出的记录按它带上作用域。 */
+function locOfScope(scope: Scope): FileLocation {
+  return scope.kind === 'global' ? { scope: 'global' } : { scope: 'workspace', workspacePath: scope.workspacePath }
 }
 
 function deleteTarget(record: Pick<MemoryRecord, 'workspacePath'>, opts: DeleteOptions): LocateTarget {
@@ -292,8 +298,21 @@ export class MemoryStore {
    */
   async readScopePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<ScopePackRead> {
     const dir = await this.indexDirOf(scope)
-    const loc = scope.kind === 'global' ? { scope: 'global' as const } : { scope: 'workspace' as const, workspacePath: scope.workspacePath }
-    return readScopePack(path, ids, loc, dir === undefined ? undefined : basename(dir))
+    return readScopePack(path, ids, locOfScope(scope), dir === undefined ? undefined : basename(dir))
+  }
+
+  /**
+   * 流式按条目读一份 packScope 拍的包（见 storage/scope-pack.ts 的 packEntries）：全部记忆、历史版本（带目录名），
+   * 和这个作用域此刻放主题索引的那个目录在包里的主题索引文件。
+   */
+  async *packEntries(scope: Scope, path: string): AsyncGenerator<PackEntry> {
+    const dir = await this.indexDirOf(scope)
+    yield* packEntries(path, locOfScope(scope), dir === undefined ? undefined : basename(dir))
+  }
+
+  /** 一个作用域的记忆目录（同 readRaw、packScope 的取法）：按目录换历史版本时，包里的目录名对回这里的目录。 */
+  async scopeDirs(scope: Scope): Promise<string[]> {
+    return (await this.dirsOf(scope)).dirs
   }
 
   /** 把一个作用域的主题索引整份换成 files（见 MemoryTable.replaceIndex）；没有主题索引的实现什么都不做。 */

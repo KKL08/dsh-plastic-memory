@@ -163,14 +163,33 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
   else {
     // 改前版本过期：按这份报告读到时的保留期写
     const days = retentionDays(load.report.retentionMs)
-    // 有做到一半的还原的范围：处理完之前不能再还原，这个范围的运行都不出入口
+    // 有正在做或做到一半的还原、撤回的范围：做完、处理完之前不能再还原，这个范围的运行都不出入口
+    const running = load.report.runningRestores ?? []
     const interrupted = load.report.interruptedRestores ?? []
-    const blocked = new Set(interrupted.map(r => checkupKey(r.scope)))
+    const undoing = load.report.interruptedUndos ?? []
+    const blocked = new Set([...running, ...interrupted, ...undoing].map(r => checkupKey(r.scope)))
+    // 撤回挂在所选那一串上；那一串不在记录里了（批次条目先到期）就单独一块
+    const undos = load.report.restoreUndos ?? []
+    const undoOf = (run: DreamsRunReport) => undos.find(u => u.chain === run.chain && checkupKey(u.scope) === checkupKey(run.scope))
+    const shownChains = new Set(list.flatMap(({ run }) => (run.chain === undefined ? [] : [`${checkupKey(run.scope)}|${run.chain}`])))
+    const loose = undos.filter(u => !shownChains.has(`${checkupKey(u.scope)}|${u.chain}`))
     body = (
       <>
-        {/* 做到一半的还原排在最前：处理完之前这个范围不能再还原，梦境也不运行 */}
+        {/* 正在做的、做到一半的还原排在最前：做完、处理完之前这个范围不能再还原，梦境也不运行 */}
+        {running.map(r => (
+          <p key={checkupKey(r.scope)} className="pm-dreams-note" role="status">
+            {t(RUNNING_RESTORE_KEYS[r.doing])}
+            {scope.kind === 'all' ? <Chip variant="neutral">{scopeLabel(r.scope, t)}</Chip> : null}
+          </p>
+        ))}
         {interrupted.map(r => (
           <InterruptedRestore key={checkupKey(r.scope)} scope={r.scope} startedAt={r.startedAt} isScopeShown={scope.kind === 'all'} runner={runner} now={now} onChanged={onChanged} />
+        ))}
+        {undoing.map(r => (
+          <InterruptedUndo key={checkupKey(r.scope)} scope={r.scope} startedAt={r.startedAt} isScopeShown={scope.kind === 'all'} runner={runner} now={now} onChanged={onChanged} />
+        ))}
+        {loose.map(u => (
+          <LooseRestoreUndo key={checkupKey(u.scope)} undo={u} isScopeShown={scope.kind === 'all'} runner={runner} now={now} onChanged={onChanged} />
         ))}
         {!load.report.isComplete ? <p className="pm-dreams-note">{t('dreams.runs.partial')}</p> : null}
         {isOff && list.length > 0 ? <p className="pm-dreams-note">{t('dreams.runs.offNote')}</p> : null}
@@ -183,6 +202,7 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
                   key={r.entryId}
                   run={r}
                   isRestorable={r.isRestorable === true && !blocked.has(checkupKey(r.scope))}
+                  undo={undoOf(r)}
                   entryOf={entryOf}
                   scope={scope}
                   isFirst={i === 0}
@@ -209,6 +229,9 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
   )
 }
 
+/** 正在做的还原、回到还原前、撤回（报告里范围被认领着的那几样）各写哪一句。 */
+const RUNNING_RESTORE_KEYS = { restore: 'dreams.restore.running', rollback: 'dreams.restore.rollback.running', undo: 'dreams.restore.undo.running' } as const satisfies Record<string, LocaleKey>
+
 /**
  * 还原、处理做到一半的还原没做成时的说法：正忙换成本地说法；这一串此刻不能还原（或那次还原已经处理过）换成本地说法并重取报告；
  * 读不全等其余失败照服务端原话写。
@@ -222,7 +245,7 @@ const restoreFailure = (staleKey: LocaleKey, onChanged: () => void) => (failure:
 
 /**
  * 「上次还原没做完」：一个范围一块，写什么时候开始的；「继续还原」按还原记录接着做，「回到还原前」把清单里的记忆放回还原前的样子。
- * 两个按钮是同一个决定的两种答案，同一种样式。做成后重取报告，这一块随之消失。
+ * 两个按钮是同一个决定的两种答案，同一种样式。执行中写正在做哪一个，按钮都不可用。做成后重取报告，这一块随之消失。
  */
 function InterruptedRestore({ scope, startedAt, isScopeShown, runner, now, onChanged }: {
   scope: Scope
@@ -236,7 +259,10 @@ function InterruptedRestore({ scope, startedAt, isScopeShown, runner, now, onCha
   const t = useT()
   const titleId = useId()
   const key = `resume|${checkupKey(scope)}`
+  // 点的是哪一个：执行中按它写正在做什么
+  const [chosen, setChosen] = useState<'continue' | 'rollback'>('continue')
   const resume = (choice: 'continue' | 'rollback') => {
+    setChosen(choice)
     runner.run(key, { cmd: 'resume-dreams-restore', scope, choice }, { onOk: () => { onChanged() }, onFailed: restoreFailure('dreams.restore.resume.stale', onChanged) })
   }
   return (
@@ -247,11 +273,133 @@ function InterruptedRestore({ scope, startedAt, isScopeShown, runner, now, onCha
         {isScopeShown ? <Chip variant="neutral">{scopeLabel(scope, t)}</Chip> : null}
       </p>
       <p className="pm-dreams-note">{t('dreams.restore.interrupted.desc', { time: formatDayTime(startedAt, now, t) })}</p>
+      {runner.stateOf(key).kind === 'busy' ? <p className="pm-dreams-note" role="status">{t(chosen === 'continue' ? 'dreams.restore.running' : 'dreams.restore.rollback.running')}</p> : null}
       <div className="pm-dreams-interrupted-actions">
         <Button size="sm" unavailable={runner.unavailable(key)} onClick={() => { resume('continue') }}>{t('dreams.restore.continue')}</Button>
         <Button size="sm" unavailable={runner.unavailable(key)} onClick={() => { resume('rollback') }}>{t('dreams.restore.rollback')}</Button>
       </div>
       <CommandFeedback runner={runner} id={key} />
+    </div>
+  )
+}
+
+/** 「上次撤回没做完」：一个范围一块，写撤回什么时候开始的；只有「继续撤回」，按还原记录接着撤回，执行中写正在撤回。做成后重取报告，这一块随之消失。 */
+function InterruptedUndo({ scope, startedAt, isScopeShown, runner, now, onChanged }: {
+  scope: Scope
+  startedAt: number
+  /** 「全部」里写是哪个范围。 */
+  isScopeShown: boolean
+  runner: CommandRunner
+  now: number
+  onChanged: () => void
+}) {
+  const t = useT()
+  const titleId = useId()
+  const key = `undo-resume|${checkupKey(scope)}`
+  const resume = () => {
+    runner.run(key, { cmd: 'undo-dreams-restore', scope }, { onOk: () => { onChanged() }, onFailed: restoreFailure('dreams.restore.undo.resume.stale', onChanged) })
+  }
+  return (
+    <div className="pm-dreams-interrupted" role="group" aria-labelledby={titleId}>
+      <p id={titleId} className="pm-dreams-interrupted-title">
+        <StatusMarker kind="pending" />
+        {t('dreams.restore.undo.interrupted')}
+        {isScopeShown ? <Chip variant="neutral">{scopeLabel(scope, t)}</Chip> : null}
+      </p>
+      <p className="pm-dreams-note">{t('dreams.restore.undo.interrupted.desc', { time: formatDayTime(startedAt, now, t) })}</p>
+      {runner.stateOf(key).kind === 'busy' ? <p className="pm-dreams-note" role="status">{t('dreams.restore.undo.running')}</p> : null}
+      <div className="pm-dreams-interrupted-actions">
+        <Button size="sm" unavailable={runner.unavailable(key)} onClick={resume}>{t('dreams.restore.undo.continue')}</Button>
+      </div>
+      <CommandFeedback runner={runner} id={key} />
+    </div>
+  )
+}
+
+type RestoreUndoEntry = NonNullable<Extract<ReportLoad, { kind: 'ready' }>['report']['restoreUndos']>[number]
+
+/**
+ * 「撤回这次还原」：还原之后梦境又开始过新的一串时只写一句说明；否则先预览拿条数开确认框，确认后才撤回。
+ * 撤回做成后重取报告，「已还原」和这一块随之消失。
+ */
+function RestoreUndoControl({ undo, runner, onChanged }: { undo: RestoreUndoEntry; runner: CommandRunner; onChanged: () => void }) {
+  const t = useT()
+  const [counts, setCounts] = useState<NonNullable<Ok['dreamsRestoreUndo']>>()
+  const root = useRef<HTMLDivElement>(null)
+  const scope = undo.scope
+  const previewKey = `undo-restore-preview|${checkupKey(scope)}`
+  const key = `undo-restore|${checkupKey(scope)}`
+  if (undo.isSuperseded === true) return <p className="pm-dreams-note">{t('dreams.restore.undo.superseded')}</p>
+  const open = () => {
+    runner.run(previewKey, { cmd: 'undo-dreams-restore', scope, preview: true }, {
+      onOk: (r) => { setCounts(r.dreamsRestoreUndo) },
+      onFailed: restoreFailure('dreams.restore.undo.stale', onChanged),
+    })
+  }
+  const confirm = () => {
+    // 焦点先回到入口再关框：入口随重取消失时，焦点就近落在这一串里（keepFocusInPlace）
+    root.current?.querySelector<HTMLButtonElement>('.pm-dreams-restore-undo')?.focus()
+    setCounts(undefined)
+    // 带上确认框看到的是哪一次还原：期间别处又还原过一次时，后端回 stale，不去撤那一次
+    runner.run(key, { cmd: 'undo-dreams-restore', scope, restoredAt: undo.restoredAt }, { onOk: () => { onChanged() }, onFailed: restoreFailure('dreams.restore.undo.stale', onChanged) })
+  }
+  return (
+    <div ref={root} className="pm-dreams-undo-restore">
+      <div className="pm-dreams-restore-tail">
+        {runner.stateOf(key).kind === 'busy' ? <p className="pm-dreams-note" role="status">{t('dreams.restore.undo.running')}</p> : null}
+        <Button size="sm" className="pm-dreams-restore-undo" unavailable={runner.unavailable(previewKey) ?? runner.unavailable(key)} onClick={open}>
+          {t('dreams.restore.undo')}
+        </Button>
+      </div>
+      <CommandFeedback runner={runner} id={previewKey} />
+      <CommandFeedback runner={runner} id={key} />
+      {counts !== undefined ? <UndoRestoreDialog counts={counts} onCancel={() => { setCounts(undefined) }} onConfirm={confirm} /> : null}
+    </div>
+  )
+}
+
+/** 撤回的确认框：还原动过的几条回到还原之前、还原之后新存的不受影响；之后又改过的接在后面。焦点先在「取消」。 */
+function UndoRestoreDialog({ counts, onCancel, onConfirm }: { counts: NonNullable<Ok['dreamsRestoreUndo']>; onCancel: () => void; onConfirm: () => void }) {
+  const t = useT()
+  const { restored: n, changedAfter: k } = counts
+  const effect = t(n === 1 ? 'dreams.restore.undo.effect.one' : 'dreams.restore.undo.effect', { n: formatNumber(n) })
+  return (
+    <Dialog
+      title={t('dreams.restore.undo')}
+      badge={<Chip variant="neutral">{t('dreams.restore.beta')}</Chip>}
+      closeLabel={t('dreams.restore.close')}
+      onClose={onCancel}
+      footer={(
+        <>
+          <Button data-autofocus onClick={onCancel}>{t('dreams.restore.cancel')}</Button>
+          <Button variant="danger" onClick={onConfirm}>{t('dreams.restore.undo.confirm')}</Button>
+        </>
+      )}
+    >
+      <div className="pm-restore-text">
+        <p>{k > 0 ? t('conflict.twoSentences', { first: effect, second: t(k === 1 ? 'dreams.restore.undo.changedAfter.one' : 'dreams.restore.undo.changedAfter', { k: formatNumber(k) }) }) : effect}</p>
+      </div>
+    </Dialog>
+  )
+}
+
+/** 所选那一串已不在运行记录里（批次条目先到期）时的撤回：单独一块，写什么时候还原的。 */
+function LooseRestoreUndo({ undo, isScopeShown, runner, now, onChanged }: {
+  undo: RestoreUndoEntry
+  isScopeShown: boolean
+  runner: CommandRunner
+  now: number
+  onChanged: () => void
+}) {
+  const t = useT()
+  const titleId = useId()
+  return (
+    <div className="pm-dreams-interrupted pm-dreams-loose-undo" role="group" aria-labelledby={titleId}>
+      <p id={titleId} className="pm-dreams-interrupted-title">
+        {t('dreams.restore.undo.loose', { time: formatDayTime(undo.restoredAt, now, t) })}
+        {isScopeShown ? <Chip variant="neutral">{scopeLabel(undo.scope, t)}</Chip> : null}
+      </p>
+      <RestoreUndoControl undo={undo} runner={runner} onChanged={onChanged} />
     </div>
   )
 }
@@ -344,11 +492,13 @@ type Row = {
 /** 还原的条数（预览和真的还原回的是同一份，和实际写回取自同一份清单）。 */
 type RestoreOutcome = NonNullable<Ok['dreamsRestore']>
 
-function Run({ run, isRestorable, entryOf, scope, isFirst, runner, retentionDays, focusNonce, now, onChanged, onShowDrafts }: {
+function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retentionDays, focusNonce, now, onChanged, onShowDrafts }: {
   /** 这一项的报告（一串合成的，见 runItems）。 */
   run: DreamsRunReport
   /** 出不出「还原到这次运行之前」：这一串此刻能还原，且这个范围没有做到一半的还原。 */
   isRestorable: boolean
+  /** 这一串是上一次还原所选的那一串时，「撤回这次还原」。 */
+  undo: RestoreUndoEntry | undefined
   /** 回执所在的批次条目：采纳稿的单撤按它发。 */
   entryOf: (op: string) => string
   scope: PageScope
@@ -363,8 +513,9 @@ function Run({ run, isRestorable, entryOf, scope, isFirst, runner, retentionDays
   const t = useT()
   const [isOpen, setOpen] = useState(isFirst)
   const [isAllRows, setAllRows] = useState(false)
-  // 还原预览拿到的条数：有就开着确认框
-  const [preview, setPreview] = useState<RestoreOutcome>()
+  // 还原预览拿到的条数（完整还原的选中时才单独预览）：有就开着确认框；openId 认这是第几次打开的框，完整还原的条数只挂到算它的那一次上
+  const [preview, setPreview] = useState<{ counts: RestoreOutcome; openId: number; full?: RestoreOutcome | undefined }>()
+  const dialogOpens = useRef(0)
   // 这次停留里还原做成时跳过的几条：重取后的报告不带，按命令结果列
   const [skipped, setSkipped] = useState<RestoreOutcome['skippedItems']>()
   // 这次停留里单撤做成的：重取前这一行先写已撤销
@@ -390,6 +541,7 @@ function Run({ run, isRestorable, entryOf, scope, isFirst, runner, retentionDays
   const review = run.review
   const filled = run.drill?.filled ?? []
   const previewKey = `restore-preview|${run.entryId}`
+  const fullPreviewKey = `restore-preview-full|${run.entryId}|${preview?.openId ?? 0}`
   const restoreKey = `restore|${run.entryId}`
 
   const undoOne = (key: string, op: string, memoryId: string | undefined) => {
@@ -404,15 +556,24 @@ function Run({ run, isRestorable, entryOf, scope, isFirst, runner, retentionDays
   // 还原：先预览拿条数开确认框，确认后才真的还原
   const openRestore = () => {
     runner.run(previewKey, { cmd: 'restore-dreams-run', scope: run.scope, chain: run.chain!, preview: true }, {
-      onOk: (r) => { setPreview(r.dreamsRestore) },
+      onOk: (r) => { if (r.dreamsRestore !== undefined) setPreview({ counts: r.dreamsRestore, openId: ++dialogOpens.current }) },
       onFailed: restoreFailure('dreams.restore.stale', onChanged),
     })
   }
-  const restore = () => {
+  // 选中完整还原：它的条数要逐条比历史版本，这时才单独预览（已经拿到的不再取）
+  const countFull = () => {
+    if (preview === undefined || preview.full !== undefined || runner.stateOf(fullPreviewKey).kind === 'busy') return
+    const { openId } = preview
+    runner.run(fullPreviewKey, { cmd: 'restore-dreams-run', scope: run.scope, chain: run.chain!, preview: true, option: 'full' }, {
+      onOk: (r) => { const full = r.dreamsRestoreFull; if (full !== undefined) setPreview(p => (p?.openId === openId ? { ...p, full } : p)) },
+      onFailed: restoreFailure('dreams.restore.stale', onChanged),
+    })
+  }
+  const restore = (option: RestoreChoice) => {
     // 焦点先回到入口再关框：入口随重取消失时，焦点就近落在这一串里（keepFocusInPlace）
     root.current?.querySelector<HTMLButtonElement>('.pm-dreams-restore')?.focus()
     setPreview(undefined)
-    runner.run(restoreKey, { cmd: 'restore-dreams-run', scope: run.scope, chain: run.chain! }, {
+    runner.run(restoreKey, { cmd: 'restore-dreams-run', scope: run.scope, chain: run.chain!, ...(option === 'full' ? { option } : {}) }, {
       onOk: (r) => { setSkipped(r.dreamsRestore?.skippedItems); onChanged() },
       onFailed: restoreFailure('dreams.restore.stale', onChanged),
     })
@@ -554,25 +715,63 @@ function Run({ run, isRestorable, entryOf, scope, isFirst, runner, retentionDays
                 </div>
               )
               : null}
+            {undo !== undefined ? <RestoreUndoControl undo={undo} runner={runner} onChanged={onChanged} /> : null}
             {skipped !== undefined && skipped.length > 0 ? <RestoreSkipped run={run} items={skipped} /> : null}
             <CommandFeedback runner={runner} id={previewKey} />
             <CommandFeedback runner={runner} id={restoreKey} />
           </div>
         )
         : null}
-      {preview !== undefined ? <RestoreDialog counts={preview} onCancel={() => { setPreview(undefined) }} onConfirm={restore} /> : null}
+      {preview !== undefined
+        ? (
+          <RestoreDialog
+            counts={preview.counts} isFullOffered={run.scope.kind === 'workspace'} full={preview.full}
+            isCountingFull={runner.stateOf(fullPreviewKey).kind === 'busy'} onChooseFull={countFull}
+            onCancel={() => { runner.cancel(fullPreviewKey); setPreview(undefined) }} onConfirm={restore}
+          />
+        )
+        : null}
     </li>
   )
 }
 
+/** 确认框里选的还原：默认选项保留之后新存的记忆，full 是完整还原。 */
+type RestoreChoice = 'default' | 'full'
+
 /**
- * 还原的确认框：标题旁「测试中」，下一行说还原前会留一份现在的样子；默认选项的说明写动过的几条回到运行前、新建的几条移到最近删除
- * （为 0 的半句省掉），之后又改过的接在后面，不会还原的另起一句。按钮「取消」「还原」（危险样式），焦点先在「取消」。
+ * 还原的确认框：标题旁「测试中」，下一行说还原前会留一份现在的样子。两个选项各有标题和说明（项目范围才有完整还原；全局只有默认选项，不给单选），
+ * 默认选中「保留之后新存的记忆」。完整还原的条数选中时才算：没算出来之前它的说明不带条数，算着时写正在算、没算成时写没算出，两种都让「还原」不可用。
+ * 还原更早的一串时说之后几次一并还原；有跳过的另起一句（按选中的选项算）。按钮「取消」「还原」（危险样式），焦点先在「取消」。
  */
-function RestoreDialog({ counts, onCancel, onConfirm }: { counts: RestoreOutcome; onCancel: () => void; onConfirm: () => void }) {
+function RestoreDialog({ counts, isFullOffered, full, isCountingFull, onChooseFull, onCancel, onConfirm }: {
+  counts: RestoreOutcome
+  /** 有没有完整还原（项目范围才有）。 */
+  isFullOffered: boolean
+  /** 完整还原的条数；选中之前、还在算、没算成时没有。 */
+  full: RestoreOutcome | undefined
+  /** 正在算完整还原的条数。 */
+  isCountingFull: boolean
+  /** 选中完整还原：去算它的条数。 */
+  onChooseFull: () => void
+  onCancel: () => void
+  onConfirm: (option: RestoreChoice) => void
+}) {
   const t = useT()
-  const effect = restoreEffect(t, counts)
+  const name = useId()
+  const [choice, setChoice] = useState<RestoreChoice>('default')
+  // 选了完整还原、条数还没有（在算或没算成）：「还原」不可用，悬停说明同框里那一句
+  const isWaiting = choice === 'full' && full === undefined
+  const waitingText = isCountingFull ? t('dreams.restore.full.counting') : t('dreams.restore.full.failed')
+  const chosen = choice === 'full' ? full : counts
   const k = counts.changedAfter
+  const keepText = k > 0
+    ? t('conflict.twoSentences', { first: restoreEffect(t, counts), second: t(k === 1 ? 'dreams.restore.changedAfter.one' : 'dreams.restore.changedAfter', { k: formatNumber(k) }) })
+    : restoreEffect(t, counts)
+  const options: ReadonlyArray<{ value: RestoreChoice; title: string; text: string }> = [
+    { value: 'default', title: t('dreams.restore.option.keep'), text: keepText },
+    ...(isFullOffered ? [{ value: 'full' as const, title: t('dreams.restore.option.full'), text: full !== undefined ? fullEffect(t, full) : t('dreams.restore.full.uncounted') }] : []),
+  ]
+  const later = counts.laterRuns ?? 0
   return (
     <Dialog
       title={t('dreams.restore.title')}
@@ -582,17 +781,53 @@ function RestoreDialog({ counts, onCancel, onConfirm }: { counts: RestoreOutcome
       footer={(
         <>
           <Button data-autofocus onClick={onCancel}>{t('dreams.restore.cancel')}</Button>
-          <Button variant="danger" onClick={onConfirm}>{t('dreams.restore.confirm')}</Button>
+          <Button variant="danger" unavailable={isWaiting ? waitingText : undefined} onClick={() => { onConfirm(choice) }}>{t('dreams.restore.confirm')}</Button>
         </>
       )}
     >
       <div className="pm-restore-text">
         <p className="pm-restore-lead">{t('dreams.restore.lead')}</p>
-        <p>{k > 0 ? t('conflict.twoSentences', { first: effect, second: t(k === 1 ? 'dreams.restore.changedAfter.one' : 'dreams.restore.changedAfter', { k: formatNumber(k) }) }) : effect}</p>
-        {counts.skipped > 0 ? <p>{t(counts.skipped === 1 ? 'dreams.restore.skipped.one' : 'dreams.restore.skipped', { n: formatNumber(counts.skipped) })}</p> : null}
+        {options.length > 1
+          ? (
+            <div className="pm-restore-options" role="radiogroup" aria-label={t('dreams.restore.options')}>
+              {options.map(o => (
+                <label key={o.value} className={choice === o.value ? 'pm-restore-option pm-restore-option--selected' : 'pm-restore-option'}>
+                  <input
+                    type="radio" name={name} className="pm-restore-radio" checked={choice === o.value}
+                    aria-labelledby={`${name}-${o.value}-title`} aria-describedby={`${name}-${o.value}`}
+                    onChange={() => { setChoice(o.value); if (o.value === 'full') onChooseFull() }}
+                  />
+                  <span className="pm-restore-option-title" id={`${name}-${o.value}-title`}>{o.title}</span>
+                  <span className="pm-restore-option-text" id={`${name}-${o.value}`}>{o.text}</span>
+                </label>
+              ))}
+            </div>
+          )
+          : (
+            <div className="pm-restore-option pm-restore-option--only">
+              <span className="pm-restore-option-title">{options[0]!.title}</span>
+              <span className="pm-restore-option-text">{options[0]!.text}</span>
+            </div>
+          )}
+        {isWaiting ? (isCountingFull ? <p role="status">{waitingText}</p> : <p className="pm-pending-error" role="alert">{waitingText}</p>) : null}
+        {later > 0 ? <p>{t(later === 1 ? 'dreams.restore.laterRuns.one' : 'dreams.restore.laterRuns', { k: formatNumber(later) })}</p> : null}
+        {chosen !== undefined && chosen.skipped > 0 ? <p>{t(chosen.skipped === 1 ? 'dreams.restore.skipped.one' : 'dreams.restore.skipped', { n: formatNumber(chosen.skipped) })}</p> : null}
       </div>
     </Dialog>
   )
+}
+
+/** 完整还原的说明：之后新存的几条移到最近删除、之后改过的几条回到当时的样子，为 0 的半句省掉。英文按单复数取句子。 */
+function fullEffect(t: Translate, { restored: m, created: n }: RestoreOutcome): string {
+  const params = { n: formatNumber(n), m: formatNumber(m) }
+  if (n > 0 && m > 0) {
+    const key: LocaleKey = n === 1 ? (m === 1 ? 'dreams.restore.full.oneEach' : 'dreams.restore.full.oneNew')
+      : m === 1 ? 'dreams.restore.full.oneChanged' : 'dreams.restore.full'
+    return t(key, params)
+  }
+  if (n > 0) return t(n === 1 ? 'dreams.restore.full.newOnly.one' : 'dreams.restore.full.newOnly', params)
+  if (m > 0) return t(m === 1 ? 'dreams.restore.full.changedOnly.one' : 'dreams.restore.full.changedOnly', params)
+  return t('dreams.restore.full.none')
 }
 
 /** 默认选项的说明：动过的、新建的各有几条，为 0 的半句省掉；都没有时说没有要还原的记忆。英文按单复数取句子。 */
@@ -615,6 +850,8 @@ const SKIP_REASON_KEYS: Readonly<Record<string, LocaleKey>> = {
   'user-deleted': 'dreams.restore.skip.userDeleted',
   // 运行之后新存、被梦境动过，那次改动的改前快照已经不在了
   'no-snapshot': 'dreams.restore.skip.noSnapshot',
+  // 完整还原：运行之前就有、从别的范围移进来的
+  'moved-in': 'dreams.restore.skip.movedIn',
 }
 
 /** 还原做成后跳过的几条：每条写名字和原因。 */
@@ -962,5 +1199,22 @@ export const runReportCss = `
 .pm-restore-text { display: flex; flex-direction: column; gap: 8px; }
 .pm-restore-text > p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--pm-text); }
 .pm-restore-text > .pm-restore-lead { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+/* 还原的两个选项：单选卡，整个卡身是单选框（透明的 radio 盖满卡身），没有圆点；选中是平台底色加细描边（同设置页的场景卡） */
+.pm-restore-options { display: flex; flex-direction: column; gap: 8px; }
+.pm-restore-option {
+  position: relative; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-md, 12px);
+  transition: border-color .16s, background .16s;
+}
+.pm-restore-option--selected { border-color: var(--pm-line-selected); background: var(--pm-bg-block); }
+.pm-restore-option--only { border-color: transparent; background: var(--pm-bg-block); }
+.pm-restore-option:not(.pm-restore-option--selected):not(.pm-restore-option--only):has(.pm-restore-radio:hover) { background: var(--pm-hover); }
+.pm-restore-option:has(.pm-restore-radio:focus-visible) { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 2px; }
+.pm-restore-radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.pm-restore-option-title { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--pm-text); }
+.pm-restore-option-text { font-size: 13px; line-height: 1.6; color: var(--pm-text-2); }
+.pm-dreams-undo-restore { display: flex; flex-direction: column; gap: 6px; }
+/* 单独一块的撤回：标题前没有状态点，内容不缩进；按钮跟着标题靠左 */
+.pm-dreams-loose-undo > :not(.pm-dreams-interrupted-title) { margin-left: 0; }
+.pm-dreams-loose-undo .pm-dreams-restore-tail { justify-content: flex-start; }
 .pm-dreams-code { font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; }
 `

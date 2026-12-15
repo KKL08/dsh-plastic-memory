@@ -33,7 +33,7 @@ export interface DreamsReportDeps {
   /** 会话标题；缺省或拿不到时不写标题（界面写「未命名会话」）。 */
   sessionTitleOf?: (sessionId: string) => Promise<string | undefined>
   /** 运行前快照的说明：每次运行属于哪一串、那一串能不能还原、还原了没有，范围有没有做到一半的还原。缺省时这些都不带。 */
-  chains?: Pick<DreamSnapshots, 'runChains' | 'restorableChains' | 'interruptedRestore'>
+  chains?: Pick<DreamSnapshots, 'runChains' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore'>
 }
 
 /**
@@ -76,14 +76,32 @@ export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps
     })
   }
   runs.sort((a, b) => b.at - a.at)
+  const running: Array<{ scope: Scope; doing: 'restore' | 'rollback' | 'undo' }> = []
   const interrupted = []
+  const undoing = []
+  const undos = []
   for (const at of scopes) {
     const found = await deps.chains?.interruptedRestore(at)
-    if (found !== undefined) interrupted.push({ scope: at, startedAt: found.startedAt })
+    const stopped = await deps.chains?.interruptedUndo(at)
+    // 记录停在进行中或撤回中：范围被认领着就是正在做（同梦境的「正在运行」），没被认领才是中途停下了
+    const isClaimed = (found !== undefined || stopped !== undefined) && await deps.checkups.isInProgress(at)
+    if (found !== undefined) {
+      if (isClaimed) running.push({ scope: at, doing: found.isRollingBack === true ? 'rollback' : 'restore' })
+      else interrupted.push({ scope: at, startedAt: found.startedAt })
+    }
+    if (stopped !== undefined) {
+      if (isClaimed) running.push({ scope: at, doing: 'undo' })
+      else undoing.push({ scope: at, startedAt: stopped.startedAt })
+    }
+    const undo = await deps.chains?.undoableRestore(at, state.records.get(scopeKey(at)))
+    if (undo !== undefined) undos.push({ scope: at, ...undo })
   }
   return {
     status: 'ready', isComplete: listing.isComplete, runs, retentionMs: deps.snapshots.retentionMs(),
+    ...(running.length > 0 ? { runningRestores: running } : {}),
     ...(interrupted.length > 0 ? { interruptedRestores: interrupted } : {}),
+    ...(undoing.length > 0 ? { interruptedUndos: undoing } : {}),
+    ...(undos.length > 0 ? { restoreUndos: undos } : {}),
   }
 }
 

@@ -1421,6 +1421,14 @@ const changeDetailSchema = z.object({
   after: z.record(z.string(), z.string()), afterStates: z.record(z.string(), z.string()).optional(),
 })
 
+/** 还原的条数（restore-dreams-run 的结果，见 dreamsRestore）。 */
+const restoreCountsSchema = z.object({
+  restored: z.number().int().nonnegative(), created: z.number().int().nonnegative(),
+  changedAfter: z.number().int().nonnegative(), skipped: z.number().int().nonnegative(),
+  skippedItems: z.array(z.object({ memoryId: z.string(), reason: z.string() })),
+  laterRuns: z.number().int().positive().optional(),
+})
+
 /**
  * 运行报告里一项撤不了的原因（打开视图时预先算，以点下时 undo 的结果为准）：expired 改前版本已过保留期；changed 之后又改过，
  * 单撤会冲掉之后的改动；deleted 有一条此刻在最近删除里，恢复后才能撤；member-deleted 这一组有记忆已经彻底删除。前提不预先算，点下时才判。
@@ -1539,8 +1547,20 @@ export type DreamsRunReport = z.infer<typeof dreamsRunReportSchema>
 export const dreamsReportSchema = z.discriminatedUnion('status', [
   z.object({
     status: z.literal('ready'), isComplete: z.boolean(), runs: z.array(dreamsRunReportSchema), retentionMs: z.number(),
-    /** 做到一半的还原（「上次还原没做完」）：哪个范围、什么时候开始的。 */
+    /**
+     * 正在做的还原、回到还原前、撤回（还原记录是进行中或撤回中，且这个范围此刻被认领着）：哪个范围、在做哪一样。
+     * 这些范围不出现在 interruptedRestores、interruptedUndos 里。
+     */
+    runningRestores: z.array(z.object({ scope: scopeSchema, doing: z.enum(['restore', 'rollback', 'undo']) })).optional(),
+    /** 做到一半的还原（「上次还原没做完」，范围此刻没被认领）：哪个范围、什么时候开始的。 */
     interruptedRestores: z.array(z.object({ scope: scopeSchema, startedAt: z.number() })).optional(),
+    /** 做到一半的撤回（「上次撤回没做完」，范围此刻没被认领）：哪个范围、撤回什么时候开始的。 */
+    interruptedUndos: z.array(z.object({ scope: scopeSchema, startedAt: z.number() })).optional(),
+    /**
+     * 能「撤回这次还原」的还原（每个范围最多一次）：chain 是所选的那一串，restoredAt 是还原完成的时刻。不看那一串的运行还在不在报告里
+     * （批次条目可能先到期）。isSuperseded：还原之后这个范围的梦境又开始过新的一串，不能再撤回，界面写一句说明。
+     */
+    restoreUndos: z.array(z.object({ scope: scopeSchema, chain: z.string(), restoredAt: z.number(), isSuperseded: z.literal(true).optional() })).optional(),
   }),
   z.object({ status: z.literal('unreadable') }),
 ])
@@ -2002,13 +2022,24 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    */
   z.object({ cmd: z.literal('run-dreams'), scope: scopeSchema, force: z.literal(true).optional() }),
   /**
-   * 默认还原记忆梦境的一串运行（chain 是串的 id，同运行报告的 chain）：梦境自动动过的记忆回到运行前，梦境新建的移进最近删除，之后新存的不动。
-   * preview 为真时只算确认框的条数（dreamsRestore），什么都不写。这一串此刻不能还原回 stale；范围正在体检、整理、做梦，有没做完的运行、
-   * 回执等着补记、有做到一半的还原时回 busy；范围读不全回 failed（先修好读不出的文件）。项目路径要是绝对路径。
+   * 还原记忆梦境的一串运行（chain 是串的 id，同运行报告的 chain），之后各串一并还原。option 缺省是默认选项：梦境自动动过的记忆回到运行前，
+   * 梦境新建的移进最近删除，之后新存的不动；full 是完整还原：这个项目整个回到运行前（只在项目范围有，全局范围回 invalid-args）。
+   * preview 为真时只算确认框的条数，什么都不写：按 option 算一种，缺省给 dreamsRestore（默认选项的），full 给 dreamsRestoreFull（完整还原的条数要逐条比历史版本，选中时才单独算）。这一串此刻不能还原回 stale；
+   * 范围正在体检、整理、做梦，有没做完的运行、回执等着补记、有做到一半的还原时回 busy；范围读不全回 failed（先修好读不出的文件）。项目路径要是绝对路径。
    */
-  z.object({ cmd: z.literal('restore-dreams-run'), scope: scopeSchema, chain: z.string(), preview: z.literal(true).optional() }),
+  z.object({
+    cmd: z.literal('restore-dreams-run'), scope: scopeSchema, chain: z.string(), preview: z.literal(true).optional(), option: z.literal('full').optional(),
+  }),
   /** 处理做到一半的还原：continue 按还原记录接着做，rollback 回到还原前。没有做到一半的还原回 stale，范围正忙回 busy。 */
   z.object({ cmd: z.literal('resume-dreams-restore'), scope: scopeSchema, choice: z.enum(['continue', 'rollback']) }),
+  /**
+   * 撤回这个范围上一次做完的还原：只把还原清单里的记忆放回还原前，还原之后新存、新改的清单外记忆不动；各串回到没还原过的样子。
+   * preview 为真时只算确认框的条数（dreamsRestoreUndo），什么都不写。没有能撤回的还原（没还原过、还原前包过了保留期、还原之后梦境开始过新的一串）回 stale；
+   * 范围正忙回 busy；范围读不全回 failed。不受运行前快照开关影响。
+   * restoredAt 是确认框看到的那次还原完成的时刻（报告里 restoreUndos 的 restoredAt）：认领之后和还原记录对不上（期间另一个标签页又还原了一次）回 stale；
+   * 「继续撤回」入口手里没有这个值，不带。
+   */
+  z.object({ cmd: z.literal('undo-dreams-restore'), scope: scopeSchema, preview: z.literal(true).optional(), restoredAt: z.number().optional() }),
   /** 改一个范围的记忆梦境开关：true / false 是单独设置，follow 改回跟随「全部」（「全部」不收 follow）。不受体检开关影响。 */
   z.object({ cmd: z.literal('set-dreams'), scope: scopeOrAllSchema, enabled: z.union([z.boolean(), z.literal(AUTO_CHECKUP_FOLLOW)]) })
     .refine(c => c.scope.kind !== 'all' || c.enabled !== AUTO_CHECKUP_FOLLOW, { message: '「全部」没有可跟随的范围' }),
@@ -2172,7 +2203,7 @@ export const RULE_EDIT_COMMANDS: ReadonlySet<string> = new Set(['prepare-rule-ed
  * 任何失败之后都重写视图的命令：改指令文件里一句的两步，「这两条互相矛盾」，梦境运行的还原和它的继续、回到还原前
  * （中途停下时已经写回了一部分）。
  */
-const REWRITE_ON_FAILURE_COMMANDS: ReadonlySet<string> = new Set([...RULE_EDIT_COMMANDS, 'raise-conflict', 'restore-dreams-run', 'resume-dreams-restore'])
+const REWRITE_ON_FAILURE_COMMANDS: ReadonlySet<string> = new Set([...RULE_EDIT_COMMANDS, 'raise-conflict', 'restore-dreams-run', 'resume-dreams-restore', 'undo-dreams-restore'])
 
 /**
  * 失败之后服务端会重写一次视图、客户端随之重读：界面落后于磁盘的失败码；改指令文件里一句的两步命令、「这两条互相矛盾」的任何失败
@@ -2268,14 +2299,15 @@ const commandResultShapes = z.discriminatedUnion('ok', [
       decisionId: z.string(), itemId: z.string(), outcome: z.enum(REVIEW_DRAFT_OUTCOMES), memoryId: z.string().optional(), receiptOp: z.string().optional(),
     })).optional(),
     /**
-     * restore-dreams-run：这次还原（或预览）的条数，和实际写回取自同一份清单。restored 回到运行前，created 梦境新建、移进最近删除，
-     * changedAfter 其中之后又改过，skipped 不会还原（已彻底删除、换了位置或已被你删除）；skippedItems 是跳过的那几条和原因（开放取值）。
+     * restore-dreams-run：这次还原（或预览）的条数，和实际写回用同一套规划。restored 回到运行前（完整还原是之后改过、回到当时样子的），
+     * created 移进最近删除（梦境新建的；完整还原是之后新存的），changedAfter 其中之后又改过（只有默认选项算），skipped 不会还原
+     * （已彻底删除、换了位置或已被你删除）；skippedItems 是跳过的那几条和原因（开放取值）；laterRuns 是一并还原的之后几次运行，没有时不带。
      */
-    dreamsRestore: z.object({
-      restored: z.number().int().nonnegative(), created: z.number().int().nonnegative(),
-      changedAfter: z.number().int().nonnegative(), skipped: z.number().int().nonnegative(),
-      skippedItems: z.array(z.object({ memoryId: z.string(), reason: z.string() })),
-    }).optional(),
+    dreamsRestore: restoreCountsSchema.optional(),
+    /** restore-dreams-run 带 option: full 的预览：完整还原的条数，形状同 dreamsRestore。 */
+    dreamsRestoreFull: restoreCountsSchema.optional(),
+    /** undo-dreams-restore：放回还原前的条数（清单里此刻还在的）和其中还原之后又改过撤回会改回的部分的（只上锁、调注入档位的不算）。 */
+    dreamsRestoreUndo: z.object({ restored: z.number().int().nonnegative(), changedAfter: z.number().int().nonnegative() }).optional(),
     /** dreams-report：运行报告。 */
     dreamsReport: dreamsReportSchema.optional(),
     /** prepare-rule-edit：凭据 id 和确认块要显示的内容（发现路径；真实路径和它不同时另给；改前改后整行；所在小节的标题路径）。 */

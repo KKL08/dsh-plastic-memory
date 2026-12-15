@@ -214,28 +214,34 @@ function splitPackPath(path: string): { dirName: string; rel: string } | undefin
 
 /** 从一份包里读出的一条记忆：记录（按位置定状态，.archive/ 里的算已删）和它在包里所在的记忆目录名。 */
 export interface PackedRecord { record: MemoryRecord; dirName: string }
+/** 包里一条记忆的一个历史版本和它所在的记忆目录名（`<目录名>/.history/<id>/`）：按目录换历史版本时写回那个目录。 */
+export interface PackedVersion { version: HistoryVersion; dirName: string }
 
 /**
- * readScopePack 的结果：要的那几条记忆、它们的历史版本（按版本 id 排），和 indexDirName 那个目录的主题索引（包里没有时为空）；
+ * readScopePack 的结果：要的那几条记忆、它们的历史版本（按版本 id 排，带所在目录名），和 indexDirName 那个目录的主题索引（包里没有时为空）；
  * memoryCount 是包里认得出的记忆文件数（不论要不要），拍的时候有记忆、这里是 0 就是包的格式对不上。
  */
 export interface ScopePackRead {
   records: Map<string, PackedRecord>
-  history: Map<string, HistoryVersion[]>
+  history: Map<string, PackedVersion[]>
   index?: IndexFiles
   memoryCount: number
 }
 
 /**
- * 流式读一份范围包：逐个条目解出，只留 ids 里这几条记忆的文件和 .history/、indexDirName 目录下 _index/ 的文件，不把整份包读进内存。
- * 记忆按 id 找，不论在哪个目录（记忆文件名不是 id，每个记忆文件都要解析一遍认 id）。解析不了的条目跳过：
- * 拍包时它在范围里就是读不出的，还原认的是解析得出的那些。loc 是这个范围的位置，解出的记录按它带上作用域。
+ * 包里按条目解出的一项：record 是一个解析得出的记忆文件；history 是一个历史版本（version() 现解析，解析不了为 undefined：
+ * 只要其中几条的调用方不为别的版本付解析的开销；data 是版本文件原样的字节）；index 是 indexDirName 那个目录下 _index/ 的一个文件（page 为空是入口文件）。
  */
-export async function readScopePack(path: string, ids: ReadonlySet<string>, loc: FileLocation, indexDirName: string | undefined): Promise<ScopePackRead> {
-  const records = new Map<string, PackedRecord>()
-  const history = new Map<string, HistoryVersion[]>()
-  let index: IndexFiles | undefined
-  let memoryCount = 0
+export type PackEntry =
+  | ({ kind: 'record' } & PackedRecord)
+  | { kind: 'history'; dirName: string; memoryId: string; versionId: string; data: Buffer; version: () => HistoryVersion | undefined }
+  | { kind: 'index'; page?: string; text: string }
+
+/**
+ * 流式按条目读一份范围包，不把整份包读进内存。解析不了的记忆文件跳过：拍包时它在范围里就是读不出的，还原认的是解析得出的那些。
+ * loc 是这个范围的位置，解出的记录按它带上作用域；只吐 indexDirName 那个目录的主题索引。
+ */
+export async function* packEntries(path: string, loc: FileLocation, indexDirName: string | undefined): AsyncGenerator<PackEntry> {
   for await (const entry of tarEntries(gunzipped(path))) {
     const at = splitPackPath(entry.path)
     if (at === undefined) continue
@@ -243,23 +249,46 @@ export async function readScopePack(path: string, ids: ReadonlySet<string>, loc:
     if (isMemoryPath(entry.path)) {
       const decoded = decodeFile(entry.data.toString('utf8'), { path: entry.path, loc, mtimeMs: entry.mtimeMs })
       if (!decoded.ok) continue
-      memoryCount++
-      if (!ids.has(decoded.record.id)) continue
       const isArchived = parts[0] === ARCHIVE_DIR
-      const record = isArchived && decoded.record.status === 'active' ? { ...decoded.record, status: 'deleted' as const } : decoded.record
-      records.set(record.id, { record, dirName: at.dirName })
+      // 提交标记是写路径记的，不算记录内容：同记忆表读文件时去掉，包里的和现在的才比得上
+      const { lastWriteOp: _mark, ...own } = decoded.record
+      const record = isArchived && own.status === 'active' ? { ...own, status: 'deleted' as const } : own
+      yield { kind: 'record', record, dirName: at.dirName }
     } else if (parts[0] === HISTORY_DIR && parts.length === 3) {
-      const memoryId = decodeURIComponent(parts[1]!)
       const versionId = /^(.+)\.md$/.exec(parts[2]!)?.[1]
-      if (!ids.has(memoryId) || versionId === undefined) continue
-      const version = decodeVersion(entry.data.toString('utf8'), entry.path, versionId, loc)
-      if (version !== undefined) history.set(memoryId, [...(history.get(memoryId) ?? []), version])
+      if (versionId === undefined) continue
+      const { data } = entry
+      yield { kind: 'history', dirName: at.dirName, memoryId: decodeURIComponent(parts[1]!), versionId, data, version: () => decodeVersion(data.toString('utf8'), entry.path, versionId, loc) }
     } else if (parts[0] === INDEX_DIR && at.dirName === indexDirName) {
-      index ??= { entry: '', pages: {} }
-      if (parts.length === 2 && parts[1] === INDEX_ENTRY_FILE) index.entry = entry.data.toString('utf8')
-      else if (parts.length === 3 && parts[1] === INDEX_TOPICS_DIR) index.pages[parts[2]!] = entry.data.toString('utf8')
+      if (parts.length === 2 && parts[1] === INDEX_ENTRY_FILE) yield { kind: 'index', text: entry.data.toString('utf8') }
+      else if (parts.length === 3 && parts[1] === INDEX_TOPICS_DIR) yield { kind: 'index', page: parts[2]!, text: entry.data.toString('utf8') }
     }
   }
-  for (const versions of history.values()) versions.sort((a, b) => a.versionId.localeCompare(b.versionId))
+}
+
+/**
+ * 流式读一份范围包：只留 ids 里这几条记忆的文件和历史版本、indexDirName 目录下 _index/ 的文件，不把整份包读进内存。
+ * 记忆按 id 找，不论在哪个目录（记忆文件名不是 id，每个记忆文件都要解析一遍认 id）。
+ */
+export async function readScopePack(path: string, ids: ReadonlySet<string>, loc: FileLocation, indexDirName: string | undefined): Promise<ScopePackRead> {
+  const records = new Map<string, PackedRecord>()
+  const history = new Map<string, PackedVersion[]>()
+  let index: IndexFiles | undefined
+  let memoryCount = 0
+  for await (const entry of packEntries(path, loc, indexDirName)) {
+    if (entry.kind === 'record') {
+      memoryCount++
+      if (ids.has(entry.record.id)) records.set(entry.record.id, { record: entry.record, dirName: entry.dirName })
+    } else if (entry.kind === 'history') {
+      if (!ids.has(entry.memoryId)) continue
+      const version = entry.version()
+      if (version !== undefined) history.set(entry.memoryId, [...(history.get(entry.memoryId) ?? []), { version, dirName: entry.dirName }])
+    } else {
+      index ??= { entry: '', pages: {} }
+      if (entry.page === undefined) index.entry = entry.text
+      else index.pages[entry.page] = entry.text
+    }
+  }
+  for (const versions of history.values()) versions.sort((a, b) => a.version.versionId.localeCompare(b.version.versionId))
   return { records, history, ...(index !== undefined ? { index } : {}), memoryCount }
 }
