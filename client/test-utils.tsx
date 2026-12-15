@@ -55,7 +55,9 @@ export function fakeHostContext<E extends object = object>(
   const t = createTranslator(zh) as (key: string) => string
   return {
     inject(deps: string[], fn: (scope: HostContext) => void) {
-      if (deps.every(dep => (this as unknown as Record<string, unknown>)[dep] !== undefined)) fn(this)
+      // 服务名可以带点（remote.desktopFiles）：照 cordis 的子服务逐段取
+      const has = (dep: string) => dep.split('.').reduce<unknown>((at, key) => (at as Record<string, unknown> | undefined)?.[key], this) !== undefined
+      if (deps.every(has)) fn(this)
     },
     effect: vi.fn((execute: () => () => void) => { execute() }),
     slots: {

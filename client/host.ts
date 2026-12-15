@@ -191,9 +191,15 @@ export interface HostContext extends Partial<OptionalServices> {
     workspaceFiles: {
       read(sessionId: string, path: string, range: { offset?: number; limit?: number }): Promise<RemoteResult<WorkspaceFileText>>
     }
-    /** dsh-api-session-controller 的 openWorkspacePath：不带会话，宿主核对路径后交给本机打开或在文件管理器里显示。 */
-    session: {
-      openWorkspacePath(request: { path: string; action?: 'reveal' }): Promise<RemoteResult<unknown>>
+    /**
+     * 不带会话，宿主核对路径后交给本机打开或在文件管理器里显示。DeepSeek Harness 0.2.x 是 session.openWorkspacePath，
+     * 0.3.0 起移到 desktopFiles.open，参数和结果相同；哪个在用哪个。
+     */
+    session?: {
+      openWorkspacePath?(request: { path: string; action?: 'reveal' }): Promise<RemoteResult<unknown>>
+    }
+    desktopFiles?: {
+      open(request: { path: string; action?: 'reveal' }): Promise<RemoteResult<unknown>>
     }
   }
 }
