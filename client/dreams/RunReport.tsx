@@ -406,13 +406,13 @@ function LooseRestoreUndo({ undo, isScopeShown, runner, now, onChanged }: {
 }
 
 /**
- * 一次运行动到了几条记忆：直接做了的、撤过的、处理矛盾实际改到的、补上的、采纳过的稿、回看补记写下的，按记忆去重。
+ * 一次运行动到了几条记忆：直接做了的（成组的数组里每条回执的记忆）、撤过的、处理矛盾实际改到的、补上的、采纳过的稿、回看补记写下的，按记忆去重。
  * 运行记录里这次的概要和梦境页概览卡的「整理了 N 条」都按它数。
  */
 export function changedMemoryCount(run: DreamsRunReport): number {
   const withId = (list: ReadonlyArray<{ memoryId?: string | undefined }>) => list.flatMap(x => (x.memoryId === undefined ? [] : [x.memoryId]))
   return new Set([
-    ...run.changes.map(c => c.memoryId),
+    ...run.changes.flatMap(c => [c.memoryId, ...(c.details ?? []).map(d => d.memoryId)]),
     ...(run.undoneChanges ?? []).map(u => u.memoryId),
     ...run.results.flatMap(r => r.targets ?? []),
     ...withId(run.drill?.filled ?? []),

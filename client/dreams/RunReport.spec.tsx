@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { DREAMS_RESTORE_NOTE_MAX, GUI_VIEW_VERSION, RETENTION_MS, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope } from '../../src/gui/contract.ts'
 import { formatCalendarDay, formatDayTime, createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
+import { changedMemoryCount } from './RunReport.tsx'
 import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, drillOf, overview, proposal, renderDreams, reportResult, reviewOf, run, scopeDreams, type Proposal } from './test-fixtures.tsx'
 
 const block = () => screen.getByRole('region', { name: '运行记录' })
@@ -138,6 +139,17 @@ describe('逐项', () => {
   it('概要的「改了几条记忆」按记忆数：同一条记忆的几项改动只算一条', async () => {
     renderDreams({ report: reportResult([run({ names, changes: [change(), change({ op: 'op2', kind: 'link' }), change({ op: 'op3', memoryId: 'm2' })] })]) })
     await waitFor(() => { expect(runs()[0]).toHaveTextContent('改了 2 条记忆') })
+  })
+
+  it('合并组按组里每条回执的记忆数：两条并成一条算动了 2 条，概览卡的「整理了」同数', async () => {
+    const merged = change({
+      op: 'op1', ops: ['op1', 'op2'], memoryId: 'm1', group: 'g1',
+      details: [{ memoryId: 'm1', kind: 'edit', fields: ['content'], after: {} }, { memoryId: 'm2', kind: 'forget', fields: [], after: {} }],
+    })
+    renderDreams({ report: reportResult([run({ names, changes: [merged] })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('改了 2 条记忆') })
+    // 概览卡的「整理了 N 条」用同一个函数数
+    expect(changedMemoryCount(run({ changes: [merged] }))).toBe(2)
   })
 
   it.each([
