@@ -14,12 +14,12 @@ import { isQuickCorrection } from './storage/usage-signals.ts'
 import { INDEX_RECEIPT_STEP, indexReceiptStep, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep } from './governance/op-steps.ts'
 import { linkShapeProblem, mergeLinks, resolveLinks, type ResolvedLinks } from './links.ts'
 import { nearestIdHint } from './nearest-id.ts'
-import { ledgerLabel, scopeOfMemory, type Scope } from './scope.ts'
+import { ledgerLabel, scopeAt, scopeOfMemory, type Scope } from './scope.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import type { PendingDecisionsStore } from './governance/decisions.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
 import { retentionDays } from './retention.ts'
-import { maskSecrets, detectSecrets, guideName, maskSecretSurface } from './secrets.ts'
+import { maskSecrets, detectSecrets, guideName, maskSecretSurface, secretValues } from './secrets.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { runCreateGate, type SimilarMemory } from './create-gate.ts'
 import type { QueryTokenizerOptions } from './search/jieba-segmenter.ts'
@@ -116,12 +116,14 @@ export type PipelineResult =
  * 同一个拒绝码下再分的内部子码：只给测试和日志区分分支，不是工具契约的稳定标识符（稳定码见 contract-codes.ts）。
  * changed-after-read：update 读到目标之后、写入之前，目标被别处改过或删掉了，这次没写。
  * target-superseded：update 的目标已被取代（回 target-missing），原因指出取代它的那条。
+ * supersede-target-missing：supersedes 里有定位不到的 id（回 target-missing），整条没写，原因逐个列出并附最接近的候选。
  * subagent-*：子 agent 写入约束的各条（都回 subagent-restricted），见 checkSubagentWrite。
  * subagent-message-ref：子 agent 的 messageRef 引用了别的会话（核对见 tools/quote-ref.ts）：带回主会话，不提示重发。
  */
 export type SaveRejectSubcode =
   | 'changed-after-read'
   | 'target-superseded'
+  | 'supersede-target-missing'
   | 'subagent-source-mode'
   | 'subagent-type'
   | 'subagent-supersedes'
@@ -267,6 +269,22 @@ async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | 
     return { code: 'target-missing', subcode: 'target-superseded', reason: await supersededGuide(target, deps.store) }
   }
   return { target }
+}
+
+/**
+ * supersedes 里有定位不到的 id 时回给模型的原因：逐个列出，各附最接近的候选（hint 由调用方按本次写入的作用域建好），
+ * 并说明其余接替目标这次都没处理。原值按两级口径查这次 supersedes 的拼接串（和密钥检查同一种拼法）：疑似密钥带 allowSecret
+ * 能过密钥检查，逐项遮又认不出拆在两项里的凭据，所以拼接串命中任何一级，所有项都只报第几项。
+ */
+async function supersedeMissingGuide(supersedes: readonly string[], missing: readonly string[], hint: (id: string) => Promise<string>): Promise<Rejection> {
+  const isEchoSafe = secretValues(supersedes.join(' '), { severity: 'suspected' }).length === 0
+  const lines: string[] = []
+  for (const id of missing) lines.push(`- ${isEchoSafe ? id : `第 ${supersedes.indexOf(id) + 1} 项`}：${await hint(id)}`)
+  return {
+    code: 'target-missing',
+    subcode: 'supersede-target-missing',
+    reason: `supersedes 里这些 id 找不到记忆，其余接替目标这次都没处理：\n${lines.join('\n')}\n改正上面的 id 后，连同其余接替目标整条重发；确实没有对应记忆的，从 supersedes 里去掉。`,
+  }
 }
 
 /** 已被取代的目标最多列几条取代者。 */
@@ -847,8 +865,9 @@ export async function runSavePipeline(
   const isCorroboration = change === 'corroborate'
 
   // 本次要标 superseded 的旧记忆：目标必须与本次写入记录同属一个作用域——跨作用域替代会绕过用户确认闸、无快照、无复活路径，
-  // 作用域不同的目标跳过不置 superseded，仅给一条警告。目标不存在维持静默跳过；只替代在用的，已删除的留在最近删除、
-  // 照常过期清走，已被取代的原样不动。本次写入记录的作用域此时已定：update 继承目标，create 落当前项目（global 已降级为候选）。
+  // 作用域不同的目标跳过不置 superseded，仅给一条警告。定位不到的记下来，过了密钥检查整条拒绝（不拒绝的话，抄错的 id 会留在落盘的参数里，
+  // 旧条目照样有效，新旧两套同时生效）；只替代在用的，已删除的留在最近删除、照常过期清走，已被取代的原样不动。
+  // 本次写入记录的作用域此时已定：update 继承目标，create 落当前项目（global 已降级为候选）。
   const writeScope = candidate.action === 'update'
     ? { scope: target!.scope, workspacePath: target!.workspacePath }
     : { scope, workspacePath: scope === 'workspace' ? deps.workspacePath : undefined }
@@ -856,8 +875,10 @@ export async function runSavePipeline(
     && (writeScope.scope !== 'workspace' || old.workspacePath === writeScope.workspacePath)
   let replaced: MemoryRecord[] = []
   let hasCrossScopeSupersede = false
+  const missingSupersedes: string[] = []
   for (const oldId of new Set(candidate.supersedes ?? [])) {
     const old = await store.get(oldId, { workspacePath: deps.workspacePath })
+    if (old === undefined) missingSupersedes.push(oldId)
     if (old === undefined || old.id === target?.id) continue
     if (!isSameScope(old)) hasCrossScopeSupersede = true
     else if (old.status === 'active') replaced.push(old)
@@ -882,7 +903,8 @@ export async function runSavePipeline(
     const gate = await runCreateGate({
       topicMemberIds,
       name: candidate.name, summary: candidate.summary, content: candidate.content,
-      workspacePath: deps.workspacePath!, skipDuplicate: candidate.force === true,
+      // 有定位不到的接替目标时这次一定拒绝，不先报重复：抄错 id 对应的旧条目正好和新内容相近，报重复会盖住「id 错了」
+      workspacePath: deps.workspacePath!, skipDuplicate: candidate.force === true || missingSupersedes.length > 0,
       excludeIds: new Set(replaced.map(r => r.id)),
       ...(deps.delegation ? { subagentSessionId: session.id } : {}),
     }, { store, tokenizer: deps.tokenizer, now: () => now })
@@ -997,6 +1019,12 @@ export async function runSavePipeline(
   const gate = secretGate(candidate)
   if ('rejected' in gate) return gate.rejected
   let suspected = gate.suspected
+  // 接替目标定位不到：排在密钥检查之后（误填的密钥先按密钥拒），allowSecret 不放行它；候选只在本次写入的作用域里找，
+  // 跨作用域的本来就接替不上，更新目标自己也不推荐
+  if (missingSupersedes.length > 0) {
+    const hint = nearestIdHint(store, scopeAt(writeScope.workspacePath), new Set(target === undefined ? [] : [target.id]))
+    return { kind: 'rejected', ...await supersedeMissingGuide(candidate.supersedes!, missingSupersedes, hint) }
+  }
 
   // 从拍快照到记账本是一条记忆的一次改动，整段在一个写入段里：中途拿锁超时不会写了文件却没留撤销，
   // 同进程别的写入也插不进中间。段内只读写文件，不等模型

@@ -264,14 +264,18 @@ describe('runSavePipeline', () => {
     expect((await store.get(live.record.id))!.status).toBe('superseded')
   })
 
-  it('supersedes 里含高危密钥时拒存、不落盘；疑似密钥要 allowSecret', async () => {
+  it('supersedes 里含高危密钥时拒存、不落盘；疑似密钥要 allowSecret，放行后它定位不到，整条拒绝、不回显原值', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const critical = await runSavePipeline(candidate({ supersedes: [FAKE_SECRET.sk] }), deps(store))
     expect(critical).toMatchObject({ kind: 'rejected', code: 'secret-critical' })
     expect(await store.query({ status: ['active', 'superseded', 'deleted'] })).toEqual([])
     const suspected = candidate({ supersedes: ['password=hunter2hunter2'] })
     expect(await runSavePipeline(suspected, deps(store))).toMatchObject({ kind: 'rejected', code: 'secret-suspected' })
-    expect((await runSavePipeline({ ...suspected, allowSecret: true }, deps(store))).kind).toBe('saved')
+    const allowed = await runSavePipeline({ ...suspected, allowSecret: true }, deps(store))
+    expect(allowed).toMatchObject({ kind: 'rejected', code: 'target-missing', subcode: 'supersede-target-missing' })
+    expect(renderSaveResult(allowed)).not.toContain('hunter2')
+    expect(renderSaveResult(allowed)).toContain('第 1 项')
+    expect(await store.query({ status: ['active', 'superseded', 'deleted'] })).toEqual([])
   })
 
   // supersedes 目标必须与本次写入记录同属一个作用域
@@ -809,16 +813,31 @@ describe('runSavePipeline：模型改写的兜底', () => {
     expect((await e.decisions.listSettled()).map(d => d.kind).sort()).toEqual(['rewrite', 'supersede'])
   })
 
-  it('跨作用域、不存在、已是 superseded 的替代目标不拍快照、不记账（结果照旧）', async () => {
+  it('跨作用域、已是 superseded 的替代目标不拍快照、不记账（结果照旧）', async () => {
+    const e = guarded()
+    const already = await seed(e.store, { name: '早被替代' })
+    await e.store.put({ ...already, status: 'superseded' })
+    await e.store.put({ ...already, id: 'mem_global', scope: 'global', workspacePath: undefined } as never)
+    const r = await runSavePipeline(candidate({ scope: 'workspace', name: '新事实', content: '完全不同的新说法', force: true, supersedes: ['mem_global', already.id] }), e.deps)
+    if (r.kind !== 'saved') throw new Error(r.kind)
+    expect(r.warnings?.map(w => w.code)).toEqual(['cross-bucket-supersede'])
+    // 警告指向 memory_scan、memory_promote，它们默认不在工具列表里：写明先调入口
+    expect(r.warnings?.[0]?.text).toContain('memory_load_tools')
+    expect(await e.snapshots.list()).toEqual([])
+    expect(await e.decisions.listSettled()).toEqual([])
+  })
+
+  it('替代目标里有不存在的：整条拒绝，同批跨作用域、已被取代的目标都原样，不拍快照、不记账', async () => {
     const e = guarded()
     const already = await seed(e.store, { name: '早被替代' })
     await e.store.put({ ...already, status: 'superseded' })
     await e.store.put({ ...already, id: 'mem_global', scope: 'global', workspacePath: undefined } as never)
     const r = await runSavePipeline(candidate({ scope: 'workspace', name: '新事实', content: '完全不同的新说法', force: true, supersedes: ['mem_global', 'mem_ghost', already.id] }), e.deps)
-    if (r.kind !== 'saved') throw new Error(r.kind)
-    expect(r.warnings?.map(w => w.code)).toEqual(['cross-bucket-supersede'])
-    // 警告指向 memory_scan、memory_promote，它们默认不在工具列表里：写明先调入口
-    expect(r.warnings?.[0]?.text).toContain('memory_load_tools')
+    expect(r).toMatchObject({ kind: 'rejected', code: 'target-missing', subcode: 'supersede-target-missing' })
+    expect(renderSaveResult(r)).toContain('mem_ghost')
+    expect((await e.store.get('mem_global'))!.status).toBe('active')
+    expect((await e.store.get(already.id))!.status).toBe('superseded')
+    expect(await e.store.query({ status: ['active'], scope: { kind: 'workspace', workspacePath: '/proj' } })).toEqual([])
     expect(await e.snapshots.list()).toEqual([])
     expect(await e.decisions.listSettled()).toEqual([])
   })
