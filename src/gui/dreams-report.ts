@@ -55,7 +55,7 @@ export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps
   const missing = new Set<string>()
   for (const r of entries.flatMap(e => e.changes ?? [])) if (!(await recordsOf(scopeOfLedger(r.scopeKey), records, deps)).has(r.memoryId)) missing.add(r.memoryId)
   const gone = await goneEverywhere(missing, deps)
-  const chains = await deps.chains?.runChains() ?? new Map<string, { chain: string; restoredAt?: number }>()
+  const chains = await deps.chains?.runChains() ?? new Map<string, { chain: string; restoredAt?: number; restoreNote?: string }>()
   const scopes = [...new Map(entries.map(e => [e.workspaces![0]!, scopeOfLedger(e.workspaces![0]!)])).values()]
   if (scope.kind !== 'all' && scopes.length === 0) scopes.push(scope)
   // 能还原的串：这个范围没有没做完的运行时才有（没做完的会很快续跑，续跑的改动会落进已还原的一串）
@@ -71,6 +71,7 @@ export async function readDreamsReport(scope: ScopeOrAll, deps: DreamsReportDeps
     runs.push({
       ...run,
       ...(chain?.restoredAt !== undefined && run.state !== 'running' ? { state: 'restored', restoredAt: chain.restoredAt } : {}),
+      ...(chain?.restoreNote !== undefined ? { restoreNote: chain.restoreNote } : {}),
       ...(chain !== undefined ? { chain: chain.chain } : {}),
       ...(chain !== undefined && restorable.has(chain.chain) ? { isRestorable: true as const } : {}),
     })

@@ -36,6 +36,7 @@ import type { ReadInstructions } from '../src/governance/instructions.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, isStepSystem, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境运行里的增量体检（测试切入点：一次梦境运行 runDreams，计划里是体检和处理矛盾两步）。记忆是真文件、侧表是真的
 // SidecarStore、同一把记忆根写锁，认领是真的体检认领；宿主会话和模型是替身。本机时区固定成新加坡（UTC+8）。
@@ -82,7 +83,8 @@ let poll: (() => void) | undefined
 const dreamsModel: SemanticLlm = {
   model: 'dreams-model',
   complete: async (prompt, signal, onUsage) => {
-    if (prompt.system !== TIER_SYSTEM_PROMPT) return checkupModel.complete(prompt, signal, onUsage)
+    // 按处理矛盾的系统提示词严格认（见 isStepSystem）：带着还原时写下的意见时，它接在末尾
+    if (!isStepSystem(prompt.system, TIER_SYSTEM_PROMPT)) return checkupModel.complete(prompt, signal, onUsage)
     tierCalls++
     const cite = /\[#(\d+)\][^\n]*改用 pnpm/.exec(prompt.user)
     return JSON.stringify({
@@ -190,6 +192,32 @@ async function run(by: 'manual' | 'auto' = 'manual', before: DreamsStep[] = []):
 const lastResult = async () => (await dreams.read()).records.get('global')?.lastResult
 const checkupSkips = async () => ((await lastResult())?.skipped?.items ?? []).filter(i => i.step === 'checkup').map(i => i.reason)
 const stepStates = (r: DreamsRunResult) => Object.fromEntries(r.steps.map(s => [s.name, s.state]))
+
+describe('还原时写下的意见', () => {
+  it('体检一步不带它（批结果有缓存、和独立体检共用），同一次运行里处理矛盾那一步带着', async () => {
+    await dreams.setEnabled('all', true)
+    await npmPair()
+    const systems: string[] = []
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    const base = deps(plan())
+    const recording: DreamsRunDeps = {
+      ...base, preRunSnapshots,
+      resolveLlm: async () => {
+        const resolved = await base.resolveLlm()
+        const model = resolved.llm
+        return model === null ? resolved : { ...resolved, llm: { ...model, complete: (prompt, ...rest) => { systems.push(prompt.system); return model.complete(prompt, ...rest) } } }
+      },
+    }
+    expect((await runDreams(GLOBAL, { by: 'manual' }, recording)).kind).toBe('completed')
+    expect(tierCalls).toBe(1)
+    const tierSystems = systems.filter(system => isStepSystem(system, TIER_SYSTEM_PROMPT))
+    const checkupSystems = systems.filter(system => !isStepSystem(system, TIER_SYSTEM_PROMPT))
+    expect(checkupSystems.length).toBeGreaterThan(0)
+    for (const system of checkupSystems) expect(system).not.toContain(RESTORE_NOTE)
+    expect(tierSystems).toHaveLength(1)
+    expectRestoreNoteAtEnd(tierSystems[0]!, TIER_SYSTEM_PROMPT)
+  })
+})
 
 describe('梦境开着、自动体检关着：一次运行自己查出新写入的矛盾，同一次运行里处理', () => {
   it.each(['manual', 'auto'] as const)('不重要的一对（%s 触发）：体检挂账，处理矛盾那一步直接处理掉', async (by) => {

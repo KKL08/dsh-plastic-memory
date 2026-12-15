@@ -379,8 +379,9 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           if (result.groups?.find(g => g.group === group)?.state !== 'applied') continue
           // 每一步都不用写：本来就没事可做，只记明细
           if (!result.outcomes.some(o => o.kind === 'applied')) { ctx.skip({ kind: 'resolve', target: entry.id, reason: 'no-change', isCounted: false }); continue }
+          // 连同处理掉的那张卡的描述和成员顺序：还原这次运行时按它们把卡挂回去（current 已过 checkFinding）
           await ctx.recordResult({ group, fromKind, change, newer: newer.id, older: older.id, at: deps.now(),
-            ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound, ...boundAt })
+            ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound, ...boundAt, summary: current!.summary, memoryIds: [...current!.memoryIds] })
           if (change === 'correct') ctx.holdForNextRun([older.id])
         } finally { await release() }
       }

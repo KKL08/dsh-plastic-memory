@@ -33,6 +33,7 @@ import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境合并零碎记忆。真文件、真操作日志、真写锁；模型是按次回复的桩。
 
@@ -136,6 +137,8 @@ function deps(extra: DreamsStep[] = [], after: DreamsStep[] = []): DreamsRunDeps
 }
 const dream = (scope: Scope = GLOBAL, extra: DreamsStep[] = []) => runDreams(scope, { by: 'manual' }, deps(extra))
 /** 合并之后接着逐条整理的运行（和插件里的运行计划同一个顺序）。 */
+/** 合并一步原样的系统提示词（拼装函数不带还原时写下的意见，它和这一批是哪些记忆无关）。 */
+const mergeSystem = async () => buildMergePrompt((await store.readIndex(GLOBAL))!, new Map(), new Set()).system
 const tidyStep = () => tidyMemoriesStep({ store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' })
 const dreamThenTidy = () => runDreams(GLOBAL, { by: 'manual' }, deps([], [tidyStep()]))
 
@@ -197,6 +200,24 @@ describe('合并', () => {
     // 被合并的原件留了撤销快照
     const forget = changes.find(c => c.kind === 'forget')!
     expect((await snapshots.get(forget.snapshotId!))?.data.map(x => [x.id, x.content])).toEqual([['mem_b', '发版要打 tag的正文']])
+  })
+
+  it('上一次还原写下了意见：合并的系统提示词末尾单独一节带着它，用户消息里没有', async () => {
+    await seed(THREE)
+    replies = [[MERGE_AB]]
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps(), preRunSnapshots })).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expectRestoreNoteAtEnd(prompts[0]!.system, await mergeSystem())
+    expect(prompts[0]!.user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：合并的系统提示词和拼装函数给的原样全等，末尾不多一节', async () => {
+    await seed(THREE)
+    replies = [[MERGE_AB]]
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps())).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.system).toBe(await mergeSystem())
   })
 
   it('交给模型的记忆按 JSON 给出：正文里像标题、围栏的行折在字符串里，疑似密钥遮住', async () => {

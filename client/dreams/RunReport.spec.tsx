@@ -1,7 +1,7 @@
 // 运行记录：每次运行的状态、采纳稿的单撤、还原到这次运行之前、上次还原没做完、上次撤回没做完、回看补记按会话的结果。
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { GUI_VIEW_VERSION, RETENTION_MS, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope } from '../../src/gui/contract.ts'
+import { DREAMS_RESTORE_NOTE_MAX, GUI_VIEW_VERSION, RETENTION_MS, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope } from '../../src/gui/contract.ts'
 import { formatCalendarDay, formatDayTime, createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, drillOf, overview, proposal, renderDreams, reportResult, reviewOf, run, scopeDreams, type Proposal } from './test-fixtures.tsx'
@@ -571,6 +571,87 @@ describe('还原到这次运行之前', () => {
       if (answer.ok === false && answer.code === 'stale') await waitFor(() => { expect(commands().filter(c => c.cmd === 'dreams-report').length).toBeGreaterThan(reports) })
       unmount()
     }
+  })
+
+  it('确认框里有「这次整理哪里不满意？（选填）」输入框：带示例和说明，焦点仍在「取消」；写了的意见随还原命令发出（去掉首尾空白），只写空白不带', async () => {
+    const cases: Array<[string | undefined, string | undefined]> = [['  合并得太多，说的不是一回事的不要并\n', '合并得太多，说的不是一回事的不要并'], ['  \n', undefined], [undefined, undefined]]
+    for (const [typed, sent] of cases) {
+      const { unmount, commands } = renderDreams({ report: reportResult([restorable()]), respond: respondWith(counts()) })
+      await waitFor(() => { expect(runs()).toHaveLength(1) })
+      fireEvent.click(entry())
+      const box = await screen.findByRole('dialog', { name: TITLE })
+      const note = within(box).getByRole('textbox', { name: '这次整理哪里不满意？（选填）' })
+      expect(note).toHaveAttribute('placeholder', '例如：合并得太多，说的不是一回事的不要并')
+      expect(box).toHaveTextContent('下次整理时会参考。不写的话，下次可能做出相同的整理。')
+      expect(within(box).getByRole('button', { name: '取消' })).toHaveFocus()
+      if (typed !== undefined) fireEvent.change(note, { target: { value: typed } })
+      fireEvent.click(within(box).getByRole('button', { name: '还原' }))
+      expect(commands().filter(c => c.cmd === 'restore-dreams-run' && c.preview !== true)).toEqual([
+        { cmd: 'restore-dreams-run', scope: APP, chain: 'pd_run1', ...(sent !== undefined ? { note: sent } : {}) },
+      ])
+      unmount()
+    }
+  })
+
+  it(`意见最多 ${DREAMS_RESTORE_NOTE_MAX} 字：多出的打不进去（按字数算，表情不拆开）`, async () => {
+    renderDreams({ report: reportResult([restorable()]), respond: respondWith(counts()) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    fireEvent.click(entry())
+    const note = within(await screen.findByRole('dialog', { name: TITLE })).getByRole('textbox', { name: '这次整理哪里不满意？（选填）' })
+    fireEvent.change(note, { target: { value: '😀'.repeat(DREAMS_RESTORE_NOTE_MAX + 3) } })
+    expect([...(note as HTMLTextAreaElement).value]).toHaveLength(DREAMS_RESTORE_NOTE_MAX)
+    expect((note as HTMLTextAreaElement).value).toBe('😀'.repeat(DREAMS_RESTORE_NOTE_MAX))
+  })
+
+  it('这次运行处理过矛盾：确认框加一句会重新出现在待处理里；没处理过不写', async () => {
+    for (const [c, isShown] of [[counts({ findings: 2 }), true], [counts(), false]] as const) {
+      const { unmount } = renderDreams({ report: reportResult([restorable()]), respond: respondWith(c) })
+      await waitFor(() => { expect(runs()).toHaveLength(1) })
+      fireEvent.click(entry())
+      const box = await screen.findByRole('dialog', { name: TITLE })
+      if (isShown) expect(box).toHaveTextContent('这次运行处理掉的矛盾会重新出现在待处理里。')
+      else expect(box).not.toHaveTextContent('矛盾')
+      unmount()
+    }
+  })
+
+  it('还原时写了意见的一串：正文开头写「还原时的说明：……」；没写的不出这一行', async () => {
+    const note = '合并得太多，说的不是一回事的不要并'
+    const { unmount } = renderDreams({ report: reportResult([run({ chain: 'pd_run1', state: 'restored', restoredAt: NOW - 60_000, restoreNote: note, names, changes: [change()] })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    const body = runs()[0]!.querySelector('.pm-dreams-run-body')!
+    expect(body.firstElementChild).toHaveTextContent(`还原时的说明：${note}`)
+    unmount()
+    renderDreams({ report: reportResult([run({ chain: 'pd_run1', state: 'restored', restoredAt: NOW - 60_000, names, changes: [change()] })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(runs()[0]).not.toHaveTextContent('还原时的说明')
+  })
+
+  it('一串里有几次运行：还原时的说明在合成的那一项上写一次', async () => {
+    const note = '合并得太多'
+    const at = NOW - 60_000
+    renderDreams({
+      report: reportResult([
+        run({ entryId: 'pd_run2', chain: 'pd_run1', at: NOW - 1_000, state: 'restored', restoredAt: at, restoreNote: note, names, changes: [change({ op: 'op2' })] }),
+        run({ entryId: 'pd_run1', chain: 'pd_run1', at: NOW - 2_000, state: 'restored', restoredAt: at, restoreNote: note, names, changes: [change()] }),
+      ]),
+    })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(runs()[0]!.textContent!.split('还原时的说明').length - 1).toBe(1)
+    expect(runs()[0]).toHaveTextContent(`还原时的说明：${note}`)
+  })
+
+  it('英文界面：输入框、示例、说明、矛盾那一句和运行记录里的说明', async () => {
+    const { unmount } = renderDreams({ locale: 'en', report: reportResult([restorable()]), respond: respondWith(counts({ findings: 1 })) })
+    fireEvent.click(await within(await screen.findByRole('region', { name: 'Runs' })).findByRole('button', { name: 'Restore to before this run' }))
+    const box = await screen.findByRole('dialog', { name: 'Restore to before this run' })
+    const note = within(box).getByRole('textbox', { name: 'What was wrong with this tidy-up? (optional)' })
+    expect(note).toHaveAttribute('placeholder', "For example: it merged too much — don't merge memories that are about different things")
+    expect(box).toHaveTextContent("The next tidy-up will take this into account. If you leave it blank, the next one may make the same changes.")
+    expect(box).toHaveTextContent('Contradictions this run resolved will show up in To do again.')
+    unmount()
+    renderDreams({ locale: 'en', report: reportResult([run({ chain: 'pd_run1', state: 'restored', restoredAt: NOW - 60_000, restoreNote: 'Too much merging', names, changes: [change()] })]) })
+    expect(await screen.findByRole('region', { name: 'Runs' })).toHaveTextContent('Restore note: Too much merging')
   })
 
   it('已还原的一串：不写稿等你看，没有入口；采纳稿那一行仍能单撤（采纳不在还原清单里）', async () => {

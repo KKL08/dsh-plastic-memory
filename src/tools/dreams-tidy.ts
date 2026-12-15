@@ -8,7 +8,7 @@ import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { JSON_RETRY_HINT } from '../json-reply.ts'
 import type { IndexFiles } from '../topic-index.ts'
 import { isCompleteRead } from '../storage/table.ts'
-import { DREAMS_APPLY_MAX_OPS, incompleteScopeError, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
+import { DREAMS_APPLY_MAX_OPS, incompleteScopeError, withRestoreNote, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
 /**
  * 记忆梦境的整理步骤：整理主题索引（归主题、改名、合并、调顺序、改说明，和手动「整理一次索引」同一套提示词和操作），
@@ -33,10 +33,14 @@ export interface TidyStepDeps {
 /** 整理主题索引一步的依赖：走完全部批次后记一次「整理过」，主题页的「上次整理」读它。 */
 export type OrganizeIndexStepDeps = TidyStepDeps & { checkups: Pick<CheckupRecordStore, 'recordOrganized'> }
 
-/** 问一批：回复读不出时重问一次；还读不出返回 undefined。模型出错原样抛出。用量随回调记进这次运行。 */
+/**
+ * 问一批：回复读不出时重问一次；还读不出返回 undefined。模型出错原样抛出。用量随回调记进这次运行。
+ * 这次运行带着还原时写下的意见时，接在系统提示词末尾（拼装函数不带它：界面上的手动整理主题也用同一个拼装函数）。
+ */
 export async function ask<T>(llm: SemanticLlm, prompt: { system: string; user: string }, parse: (raw: string) => T | undefined, ctx: DreamsStepContext): Promise<T | undefined> {
+  const asked = withRestoreNote(prompt, ctx.restoreNote)
   for (let attempt = 0; attempt < 2; attempt++) {
-    const raw = await llm.complete(attempt === 0 ? prompt : { ...prompt, user: prompt.user + JSON_RETRY_HINT }, ctx.signal, (tokens) => { void ctx.addUsage(tokens) })
+    const raw = await llm.complete(attempt === 0 ? asked : { ...asked, user: asked.user + JSON_RETRY_HINT }, ctx.signal, (tokens) => { void ctx.addUsage(tokens) })
     const parsed = parse(raw)
     if (parsed !== undefined) return parsed
     if (ctx.shouldStop()) return undefined

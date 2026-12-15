@@ -39,6 +39,7 @@ import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, isStepSystem, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境整理中的下钻补全。真文件、真操作日志、真写锁、真「不回看」清单；宿主会话和模型是边界上的替身。
 
@@ -100,6 +101,9 @@ let requestReplies: Reply[]
 let fillReplies: Reply[]
 let requestPrompts: string[]
 let fillPrompts: string[]
+/** 两段调用各自的系统提示词（按次记）。 */
+let requestSystems: string[]
+let fillSystems: string[]
 const reply = async (queue: Reply[]): Promise<string> => {
   const next = queue.shift()
   const value = typeof next === 'function' ? await (next as () => unknown)() : next
@@ -109,12 +113,15 @@ const llm: SemanticLlm = {
   model: 'stub',
   complete: async (prompt, _signal, onUsage) => {
     onUsage?.(10)
-    if (prompt.system === DRILL_REQUEST_SYSTEM_PROMPT) {
+    // 按系统提示词严格认（见 isStepSystem）：带着还原时写下的意见时，它接在末尾
+    if (isStepSystem(prompt.system, DRILL_REQUEST_SYSTEM_PROMPT)) {
       requestPrompts.push(prompt.user)
+      requestSystems.push(prompt.system)
       return reply(requestReplies)
     }
-    if (prompt.system === DRILL_FILL_SYSTEM_PROMPT) {
+    if (isStepSystem(prompt.system, DRILL_FILL_SYSTEM_PROMPT)) {
       fillPrompts.push(prompt.user)
+      fillSystems.push(prompt.system)
       return reply(fillReplies.length > 0 ? fillReplies : [{ result: 'none' }])
     }
     return '{}'
@@ -172,6 +179,8 @@ async function setup() {
   fillReplies = []
   requestPrompts = []
   fillPrompts = []
+  requestSystems = []
+  fillSystems = []
   maxDrills = 5
   runSeq = 0
 }
@@ -282,6 +291,27 @@ describe('补缺口：依据是用户原话的直接写', () => {
       filled: [{ memoryId: 'mem_d', gap: 'missing-basis', kind: 'refine', opId: entry.changes![0]!.id, excerpts: [{ sessionId: 's1', seq: 1, speaker: 'user', text: USER_REASON }] }],
     })
     expect(readCalls).toEqual(['s1'])
+  })
+
+  it('上一次还原写下了意见：请求、补写两次调用的系统提示词末尾单独一节都带着它，用户消息里没有', async () => {
+    await seed([DECISION])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [REFINE_FROM_USER]
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps(), preRunSnapshots })).kind).toBe('completed')
+    expect([requestSystems.length, fillSystems.length]).toEqual([1, 1])
+    expectRestoreNoteAtEnd(requestSystems[0]!, DRILL_REQUEST_SYSTEM_PROMPT)
+    expectRestoreNoteAtEnd(fillSystems[0]!, DRILL_FILL_SYSTEM_PROMPT)
+    for (const user of [...requestPrompts, ...fillPrompts]) expect(user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：请求、补写两次调用的系统提示词和常量全等，末尾不多一节', async () => {
+    await seed([DECISION])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [REFINE_FROM_USER]
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps())).kind).toBe('completed')
+    expect(requestSystems).toEqual([DRILL_REQUEST_SYSTEM_PROMPT])
+    expect(fillSystems).toEqual([DRILL_FILL_SYSTEM_PROMPT])
   })
 
   it('请求阶段：代码标出的缺口交给模型；补写阶段：原对话原样（不遮盖）包在引用标签里、带编号', async () => {

@@ -211,10 +211,10 @@ function isRunRestoredOf(deps: Pick<MemoryCommandDeps, 'dreamSnapshots'>): (runI
 }
 
 /** 还原清单换成命令结果里的条数和跳过的那几条；laterRuns 是一并还原的之后几次运行（没有时不带）。 */
-function restoreResult(items: readonly RestoreItem[], laterRuns: number): NonNullable<Ok['dreamsRestore']> {
+function restoreResult(items: readonly RestoreItem[], laterRuns: number, findings: number): NonNullable<Ok['dreamsRestore']> {
   return {
     ...restoreCounts(items), skippedItems: items.flatMap(i => (i.action === 'skip' ? [{ memoryId: i.memoryId, reason: i.skip! }] : [])),
-    ...(laterRuns > 0 ? { laterRuns } : {}),
+    ...(laterRuns > 0 ? { laterRuns } : {}), ...(findings > 0 ? { findings } : {}),
   }
 }
 
@@ -393,7 +393,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
     const restoreDeps = { decisions: deps.decisions, snapshots: deps.snapshots }
     const plan = await deps.dreamSnapshots.planRestore(command.scope, command.chain, restoreDeps, command.option)
     if (plan === undefined) return fail(command.cmd, 'stale', '这次运行此刻不能还原')
-    const counts = restoreResult(plan.items, plan.laterRuns)
+    const counts = restoreResult(plan.items, plan.laterRuns, plan.findings?.length ?? 0)
     return { ok: true, cmd: command.cmd, ...(command.option === 'full' ? { dreamsRestoreFull: counts } : { dreamsRestore: counts }) }
   }
   // 「这两条互相矛盾」的每个出口都重写视图（见 isViewRewrittenAfterFailure）；其余命令这两处照旧不重写
@@ -1883,9 +1883,10 @@ async function dispatch(
           const counts = await snaps.undoRestore(scope, (await deps.dreams.read()).records.get(scopeKey(scope)), controller.signal, command.restoredAt)
           return counts === undefined ? fail(cmd, 'stale', '没有能撤回的还原') : { ok: true, cmd, dreamsRestoreUndo: counts }
         }
-        const r = await snaps.restore(scope, command.chain, restoreDeps, controller.signal, command.option ?? 'default')
+        const note = command.note?.trim()
+        const r = await snaps.restore(scope, command.chain, restoreDeps, controller.signal, command.option ?? 'default', note === '' ? undefined : note)
         if (r.kind === 'unavailable') return fail(cmd, 'stale', '这次运行此刻不能还原')
-        return { ok: true, cmd, dreamsRestore: restoreResult(r.record.items, r.laterRuns) }
+        return { ok: true, cmd, dreamsRestore: restoreResult(r.record.items, r.laterRuns, r.record.findings?.length ?? 0) }
       } finally {
         await held.release()
       }

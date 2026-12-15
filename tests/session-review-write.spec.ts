@@ -7,9 +7,11 @@ import { mergeFragmentsStep } from '../src/tools/dreams-merge.ts'
 import { sessionReviewStep } from '../src/tools/dreams-review.ts'
 import {
   ENGLISH, GLOBAL, NOW, PNPM, SAY_ENGLISH, W, activeOf, dream, dropWorld, enableReview, entry, entryOf, intercept, ledgerEntry, logOf, markOf,
-  newWorld, relate, reportOf, reviewDeps, runDeps, sec, seed, turn, undo, user, type ReviewWorld,
+  newWorld, relate, reportOf, reviewDeps, runDeps, sec, seed, turn, undo, user, REVIEW_SYSTEM, type ReviewWorld,
 } from './helpers/session-review-world.ts'
+import { REVIEW_RELATION_SYSTEM_PROMPT } from '../src/governance/session-review.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, snapshotsWithNote } from './helpers/restore-note.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
 import { findMemoryCandidates } from '../src/search/memory-candidates.ts'
 
@@ -151,6 +153,27 @@ describe('和已有记忆的关系', () => {
     await dream(w)
     expect(w.relationPrompts).toEqual([])
     expect(await activeOf(w)).toHaveLength(2)
+  })
+
+  it('上一次还原写下了意见：找结论、问关系两次调用的系统提示词末尾单独一节都带着它，用户消息里没有', async () => {
+    await seed(w, [similar])
+    w.reviewReplies.push({ items: [ENGLISH] })
+    w.relationReplies.push({ relations: [{ item: 1, relation: 'new' }] })
+    const preRunSnapshots = await snapshotsWithNote(w.root, W, { store: w.store, decisions: w.decisions })
+    expect((await runDreams(W, { by: 'manual' }, { ...runDeps(w), preRunSnapshots })).kind).toBe('completed')
+    expect([w.reviewSystems.length, w.relationSystems.length]).toEqual([1, 1])
+    expectRestoreNoteAtEnd(w.reviewSystems[0]!, REVIEW_SYSTEM)
+    expectRestoreNoteAtEnd(w.relationSystems[0]!, REVIEW_RELATION_SYSTEM_PROMPT)
+    for (const user of [...w.reviewPrompts, ...w.relationPrompts]) expect(user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：找结论、问关系两次调用的系统提示词和常量全等，末尾不多一节', async () => {
+    await seed(w, [similar])
+    w.reviewReplies.push({ items: [ENGLISH] })
+    w.relationReplies.push({ relations: [{ item: 1, relation: 'new' }] })
+    expect((await runDreams(W, { by: 'manual' }, runDeps(w))).kind).toBe('completed')
+    expect(w.reviewSystems).toEqual([REVIEW_SYSTEM])
+    expect(w.relationSystems).toEqual([REVIEW_RELATION_SYSTEM_PROMPT])
   })
 
   it('只有相近、模型判 new：新建', async () => {

@@ -54,6 +54,7 @@ import { messageFrom } from './helpers/session-log.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, isStepSystem, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境处理矛盾：读出处、交给模型核实、代码判「有把握」「重要」、按档位处理。真文件、真操作日志、真写锁；
 // 宿主的会话日志、不回看名单、模型是替身。本机时区固定成新加坡（UTC+8）。
@@ -116,7 +117,8 @@ let reply: (user: string) => unknown | Promise<unknown>
 const llm: SemanticLlm = {
   model: 'stub',
   complete: async (prompt, _signal, onUsage) => {
-    if (prompt.system !== TIER_SYSTEM_PROMPT) {
+    // 按系统提示词严格认（见 isStepSystem）：带着还原时写下的意见时，它接在末尾
+    if (!isStepSystem(prompt.system, TIER_SYSTEM_PROMPT)) {
       tidyPrompts.push(prompt.user)
       return JSON.stringify({ operations: [] })
     }
@@ -365,17 +367,40 @@ describe('有把握、不重要：两档都直接处理，账本里只列结果'
     expect(batch.dreamsResults).toEqual([{
       group, fromKind: 'conflict', change: 'state-change', newer: 'mem_new', older: 'mem_old', at: NOW,
       reason: '用户说从今天起改用 pnpm', excerpts: [{ sessionId: 's_mem_new', seq: 1, speaker: 'user', text: '从今天起改用 pnpm', at: NEW_AT }],
+      summary: '包管理器的说法对不上', memoryIds: ['mem_old', 'mem_new'],
     }])
   })
 
-  it('漏记的变化也按同样的规则处理，结果记着原是哪种发现', async () => {
+  it('上一次还原写下了意见：处理矛盾的系统提示词末尾单独一节带着它，用户消息里没有', async () => {
     const [old, neu] = await npmPair()
-    const entry = await report([old, neu], { kind: 'missed-change' })
+    await report([old, neu])
+    reply = confident()
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps([resolveFindingsStep(tierDeps())]), preRunSnapshots })).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expectRestoreNoteAtEnd(prompts[0]!.system, TIER_SYSTEM_PROMPT)
+    expect(prompts[0]!.user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：处理矛盾的系统提示词和常量全等，末尾不多一节', async () => {
+    const [old, neu] = await npmPair()
+    await report([old, neu])
+    reply = confident()
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps([resolveFindingsStep(tierDeps())]))).kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.system).toBe(TIER_SYSTEM_PROMPT)
+  })
+
+  it('漏记的变化也按同样的规则处理，结果记着原是哪种发现；成员顺序照原卡（还原时按它挂回）', async () => {
+    const [old, neu] = await npmPair()
+    const entry = await report([neu, old], { kind: 'missed-change' })
     reply = confident()
     await run()
     expect((await get('mem_old')).status).toBe('deleted')
     expect(await openEntry(entry.id)).toBeUndefined()
-    expect((await settledEntry('run_1'))!.dreamsResults?.[0]).toMatchObject({ fromKind: 'missed-change', change: 'state-change' })
+    expect((await settledEntry('run_1'))!.dreamsResults?.[0]).toMatchObject({
+      fromKind: 'missed-change', change: 'state-change', summary: '包管理器的说法对不上', memoryIds: ['mem_new', 'mem_old'],
+    })
   })
 
   it('纠错：改写旧的一方，旧内容只在撤销快照里；这次运行后面的逐条整理不再动它', async () => {

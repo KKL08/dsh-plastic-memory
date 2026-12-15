@@ -202,6 +202,12 @@ export const dreamsResultSchema = z.object({
   olderBoundNote: z.string().optional(),
   olderBoundAt: optionalInstant,
   at: z.number(),
+  /**
+   * 处理掉的那张卡的发现描述和成员顺序（还原这次运行时按它们把卡重新挂回待处理）。升级前写的结果没有，那样的运行还原时不挂卡；
+   * 上一个发布版读到时丢掉这两项。
+   */
+  summary: z.string().optional(),
+  memoryIds: z.array(z.string()).optional(),
 })
 export type DreamsResult = z.infer<typeof dreamsResultSchema>
 

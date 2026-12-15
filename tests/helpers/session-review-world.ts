@@ -26,6 +26,10 @@ import { executeUndo } from '../../src/tools/undo.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './in-memory-kv.ts'
 import { record } from './record.ts'
 import { messageFrom } from './session-log.ts'
+import { isStepSystem } from './restore-note.ts'
+
+/** 测试世界场景（通用五类）里找结论那次调用的系统提示词。 */
+export const REVIEW_SYSTEM = reviewSystemPrompt(BUILTIN_TYPES)
 
 // 回看补记的测试世界：真文件、真操作日志、真写锁、真「不回看」清单、真侧表；宿主会话和模型是边界上的替身。
 
@@ -85,6 +89,9 @@ export interface ReviewWorld {
   relationReplies: Reply[]
   reviewPrompts: string[]
   relationPrompts: string[]
+  /** 两段调用各自的系统提示词（按次记）。 */
+  reviewSystems: string[]
+  relationSystems: string[]
   llm: SemanticLlm
   /** 步骤用的存储、侧表（可替换来插屏障）。 */
   stepStore: MemoryStore
@@ -125,7 +132,7 @@ export async function newWorld(): Promise<ReviewWorld> {
     archived: new Set<string>(),
     isNoReviewBroken: false,
     readCalls: [], archivedCalls: 0,
-    reviewReplies: [], relationReplies: [], reviewPrompts: [], relationPrompts: [],
+    reviewReplies: [], relationReplies: [], reviewPrompts: [], relationPrompts: [], reviewSystems: [], relationSystems: [],
     stepStore: store,
     config: { ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: 1 },
     isBusy: false, polls: [], runSeq: 0, runErrors: [], switchAt: OPENED_AT, after: [], claims: new InMemoryKvTable<{ id: string }>(),
@@ -162,18 +169,19 @@ export async function newWorld(): Promise<ReviewWorld> {
     const value = typeof next === 'function' ? await (next as (u: string) => unknown)(user) : next
     return typeof value === 'string' ? value : JSON.stringify(value)
   }
-  // 找结论的调用按测试世界场景（通用五类）的系统提示词认
-  const reviewSystem = reviewSystemPrompt(BUILTIN_TYPES)
+  // 找结论的调用按测试世界场景（通用五类）的系统提示词认（带着还原时写下的意见时，它接在末尾；认法见 isStepSystem）
   w.llm = {
     model: 'stub',
     complete: async (prompt, _signal, onUsage) => {
       onUsage?.(10)
-      if (prompt.system === reviewSystem) {
+      if (isStepSystem(prompt.system, REVIEW_SYSTEM)) {
         w.reviewPrompts.push(prompt.user)
+        w.reviewSystems.push(prompt.system)
         return reply(w.reviewReplies, prompt.user, { items: [] })
       }
-      if (prompt.system === REVIEW_RELATION_SYSTEM_PROMPT) {
+      if (isStepSystem(prompt.system, REVIEW_RELATION_SYSTEM_PROMPT)) {
         w.relationPrompts.push(prompt.user)
+        w.relationSystems.push(prompt.system)
         return reply(w.relationReplies, prompt.user, { relations: [] })
       }
       return '{}'

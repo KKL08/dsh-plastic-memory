@@ -31,6 +31,8 @@ import { markAdopted } from './helpers/adopted-ops.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { dreamsPlan } from '../src/tools/dreams-plan.ts'
+import { ask } from '../src/tools/dreams-tidy.ts'
+import { restoreNoteSection } from './helpers/restore-note.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { HISTORY_RETENTION_DEFAULTS } from '../src/retention.ts'
 import type { ScanCacheEntry } from '../src/governance/schema.ts'
@@ -39,7 +41,7 @@ import { FileTable } from '../src/storage/file-table.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
 import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, INDEX_FILE, STATE_DIR } from '../src/storage/paths.ts'
 import { tarEntries } from '../src/storage/tar-stream.ts'
-import { DreamSnapshots, RESTORE_FILE } from '../src/governance/dream-snapshots.ts'
+import { DreamSnapshots, NEXT_RUN_NOTE_FILE, RESTORE_FILE, type NextRunNote } from '../src/governance/dream-snapshots.ts'
 import { atomicWrite } from '../src/storage/state-files.ts'
 import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
@@ -1838,12 +1840,15 @@ describe('运行前快照：一串运行拍一份', () => {
   beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-dreams-snap-')) })
   afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
-  /** 真文件的存储；运行计划是「改一条」（shouldEdit 时改 mem_a，yieldsAfterEdit 时改完有会话开始跑）加一步空的（之前查让路）。 */
+  /**
+   * 真文件的存储；运行计划是「改一条」（shouldEdit 时改 mem_a，yieldsAfterEdit 时改完有会话开始跑；asksModel 时先经梦境各步共用的
+   * ask 问一次模型，系统提示词是 STEP_SYSTEM；fails 时最后抛错；每次都记下拿到的注意事项）加一步空的（之前查让路）。
+   */
   function snapWorld() {
     const w = world()
     const stats = new InMemoryBatchKvTable<RecallStats>()
     const store = new MemoryStore(new FileTable({ root, stats, log: quiet, now: () => T0 }), quiet, stats)
-    const switches = { isEnabled: true, shouldEdit: false, yieldsAfterEdit: 0, edits: 0 }
+    const switches = { isEnabled: true, shouldEdit: false, yieldsAfterEdit: 0, edits: 0, asksModel: false, fails: false, notes: [] as Array<string | undefined> }
     const preRunSnapshots = new DreamSnapshots({
       dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions: w.deps.decisions, atomicWrite,
       retentionMs: () => 14 * DAY, isEnabled: () => switches.isEnabled, now: () => w.state.now, log: quiet,
@@ -1851,6 +1856,9 @@ describe('运行前快照：一串运行拍一份', () => {
     const edit: DreamsStep = {
       name: 'edit', needsChanges: false,
       async run(ctx) {
+        switches.notes.push(ctx.restoreNote)
+        if (switches.asksModel) await ask(await ctx.llm(), { system: STEP_SYSTEM, user: '这一批' }, raw => raw, ctx)
+        if (switches.fails) throw new Error('这一步出错')
         if (!switches.shouldEdit) return
         // 改动量上限按一串累计：每次改还没改过的一条
         const target = (await store.get(EDIT_ORDER[switches.edits++ % EDIT_ORDER.length]!, {}))!
@@ -1866,9 +1874,11 @@ describe('运行前快照：一串运行拍一份', () => {
     const dir = join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR, createHash('sha1').update('global').digest('hex'))
     const files = async () => (await readdir(dir).catch(() => [] as string[])).sort()
     const note = async (chainId: string) => JSON.parse(await readFile(join(dir, `${chainId}.json`), 'utf8')) as Record<string, unknown>
-    return { ...w, store, switches, deps, dir, files, note }
+    return { ...w, store, switches, deps, dir, files, note, dreamSnapshots: () => preRunSnapshots }
   }
   const EDIT_ORDER = ['mem_a', 'mem_b', 'mem_c']
+  /** 「改一条」那一步问模型时原样的系统提示词。 */
+  const STEP_SYSTEM = '## 任务\n改一条记忆。'
   /** 一份解析不了的记忆文件：按范围读时读不全。 */
   const BROKEN = '---\nname: [\n---\n坏的'
   async function seedA(w: ReturnType<typeof snapWorld>) {
@@ -2091,6 +2101,81 @@ describe('运行前快照：一串运行拍一份', () => {
     expect(await w.files()).toEqual([RESTORE_FILE])
     await writeFile(join(w.dir, RESTORE_FILE), JSON.stringify({ ...restoring, state: 'completed' }))
     expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+  })
+
+  describe('还原时写下的注意事项', () => {
+    const NOTE = '合并得太多，说的不是一回事的不要并'
+    /** 上一次还原写下的注意事项（落盘格式见 nextRunNoteSchema）。 */
+    async function plantNote(w: ReturnType<typeof snapWorld>) {
+      await mkdir(w.dir, { recursive: true })
+      const next: NextRunNote = { text: NOTE, chain: 'run_0', restoreStartedAt: T0 - 10, at: T0 - 5 }
+      await writeFile(join(w.dir, NEXT_RUN_NOTE_FILE), JSON.stringify(next))
+    }
+
+    it('这一串做完：带过的注意事项用掉了，删掉；下一串不再带，系统提示词回到原样', async () => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await plantNote(w)
+      const systems: string[] = []
+      w.state.resolved = { llm: { complete: async (prompt: { system: string }) => { systems.push(prompt.system); return 'ok' } }, isSelected: true, fellBack: false } as ResolvedLlm
+      w.switches.asksModel = true
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE])
+      expect(await w.files()).not.toContain(NEXT_RUN_NOTE_FILE)
+      w.state.now += DAY
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE, undefined])
+      expect(systems).toEqual([`${STEP_SYSTEM}\n\n${restoreNoteSection(NOTE)}`, STEP_SYSTEM])
+    })
+
+    it('出错、拿不到模型、让路：注意事项留着，续跑照带；这一串做完才用掉', async () => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await plantNote(w)
+      w.switches.fails = true
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBe(NOTE)
+      w.switches.fails = false
+      w.switches.asksModel = true
+      w.state.resolved = { llm: null, isSelected: false, fellBack: false }
+      w.state.now += DAY
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('model-unavailable')
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBe(NOTE)
+      w.switches.asksModel = false
+      w.switches.shouldEdit = true
+      w.switches.yieldsAfterEdit = 1
+      w.state.now += DAY
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('yielded')
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBe(NOTE)
+      w.state.activity.clear()
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE, NOTE, NOTE, NOTE])
+      expect(await w.dreamSnapshots().nextRunNote(GLOBAL)).toBeUndefined()
+    })
+
+    it('运行前快照开关关着：注意事项照带、照样用掉（它不归这个开关管）', async () => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await plantNote(w)
+      w.switches.isEnabled = false
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('completed')
+      expect(w.switches.notes).toEqual([NOTE])
+      expect(await w.files()).toEqual([])
+    })
+
+    it.each([['不是 JSON', '{坏的'], ['对不上格式', '{"text":1}']])('注意事项文件读不出（%s）：这次按出错收，不往下做；界面上的失败原因里带着这个文件的路径', async (_case, text) => {
+      const w = snapWorld()
+      await enable(w)
+      await seedA(w)
+      await mkdir(w.dir, { recursive: true })
+      await writeFile(join(w.dir, NEXT_RUN_NOTE_FILE), text)
+      expect((await runDreams(GLOBAL, { by: 'manual' }, w.deps)).kind).toBe('failed')
+      expect(w.switches.notes).toEqual([])
+      expect((await rec(w)).lastResult?.cause).toMatchObject({ kind: 'error', message: `下次运行的注意事项读不出：${join(w.dir, NEXT_RUN_NOTE_FILE)}` })
+    })
   })
 
   it('一串做完一条都没改：删包，说明留着', async () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { MemoryStore } from '../store.ts'
 import type { MemoryLogger } from '../storage/table.ts'
@@ -9,12 +10,13 @@ import type { MemoryRecord } from '../record-schema.ts'
 import type { HistoryLayer } from '../storage/history.ts'
 import type { FileLocation } from '../storage/frontmatter.ts'
 import type { DreamsRecord } from '../storage/schema.ts'
-import { readIndex, topicsNamed, UNSORTED_TITLE, type IndexFiles } from '../topic-index.ts'
+import { memberKey, readIndex, topicsNamed, UNSORTED_TITLE, withoutMemberKeys, type IndexFiles } from '../topic-index.ts'
 import { isSameRecord } from '../commit-change.ts'
 import { editedPages, undoTopicOps } from './restore-topics.ts'
-import type { PendingDecisionsStore } from './decisions.ts'
+import { conflictFingerprint, type PendingDecisionsStore } from './decisions.ts'
+import { memberScanFingerprints } from './checkup-plan.ts'
 import type { SnapshotStore } from './snapshots.ts'
-import { kindOf, type PendingDecision } from './schema.ts'
+import { kindOf, TIER_FINDING_KINDS, type PendingDecision } from './schema.ts'
 import { isUndoExpired } from './undo-rules.ts'
 import { CONTENT_PATCH_FIELDS, fieldDigest, sha1, type ChangeReceipt } from './changeset.ts'
 
@@ -26,6 +28,7 @@ import { CONTENT_PATCH_FIELDS, fieldDigest, sha1, type ChangeReceipt } from './c
  *   .state/dream-snapshots/<sha1(范围键)>/<串的第一个运行 id>.json   说明（dreamSnapshotNoteSchema）
  *   .state/dream-snapshots/<sha1(范围键)>/restore.json                还原记录（restoreRecordSchema），每个范围最多一份
  *   .state/dream-snapshots/<sha1(范围键)>/restore.tgz                 还原前包：还原动手前给现状拍的同样一份包，「回到还原前」和「撤回这次还原」用
+ *   .state/dream-snapshots/<sha1(范围键)>/next-run-note.json          下次运行的注意事项（nextRunNoteSchema）：还原时用户写下的意见，每个范围最多一份
  *
  * 同一个目录里还会有别的文件（还原用的），只有文件名是运行 id 的才是运行前包和说明。
  *
@@ -90,6 +93,16 @@ const NOTE_NAME_RE = new RegExp(`^(${RUN_ID_PATTERN})\\.json$`)
 /** 还原记录和还原前包的文件名（在范围目录里，和各串的说明、包并列）。 */
 export const RESTORE_FILE = 'restore.json'
 export const RESTORE_PACK_FILE = 'restore.tgz'
+/** 下次运行的注意事项的文件名（在范围目录里，和各串的说明、包并列；不是运行 id 的样子，清扫、清包都不当它是包或说明）。 */
+export const NEXT_RUN_NOTE_FILE = 'next-run-note.json'
+
+/**
+ * 下次运行的注意事项：还原时用户写下的意见原文（text），来自哪次还原（所选那一串 chain、那次还原开始的时刻 restoreStartedAt，
+ * 撤回、回到还原前按它认是不是自己写下的），写下的时刻（at）。下一串运行的每次运行都照带进提示词，这一串做完时删掉；
+ * 同一范围再还原并写了新的，新的替换旧的。认不出的键原样留着。
+ */
+export const nextRunNoteSchema = z.looseObject({ text: z.string(), chain: z.string(), restoreStartedAt: z.number(), at: z.number() })
+export type NextRunNote = z.infer<typeof nextRunNoteSchema>
 
 /**
  * 还原跳过一条的原因：gone 哪里都找不到实体（已彻底删除、到期清掉）；moved 换了范围；user-deleted 之后被用户删进最近删除；
@@ -126,6 +139,10 @@ export const restoreItemSchema = z.object({
 })
 export type RestoreItem = z.infer<typeof restoreItemSchema>
 
+/** 还原后要重新挂回待处理的一张卡：梦境处理掉的那张的种类、发现描述、成员（按原卡的顺序）。 */
+export const restoreFindingSchema = z.object({ kind: z.enum(TIER_FINDING_KINDS), summary: z.string(), memoryIds: z.array(z.string()) })
+export type RestoreFinding = z.infer<typeof restoreFindingSchema>
+
 /**
  * 还原记录：第一笔写入之前写好，全部做完（写回、主题、历史、维护、各串的 restoredAt）才改成 completed，completedAt 是那一刻（同各串的 restoredAt）；
  * 撤回开始时改成 undoing（撤回中），undoStartedAt 是那一刻，undoCounts 是那一刻确认框给的条数（「继续撤回」做完照它报），撤回做完删掉整份记录。
@@ -135,7 +152,7 @@ export type RestoreItem = z.infer<typeof restoreItemSchema>
  * cascadedRunIds 是连带还原到的、没有说明文件的之后各次运行。
  * option 是选的哪种还原。chains 是被还原的各串：第一个是所选的那一串（按它的包还原），后面是一并还原的之后各串；dreamOps 是这几串梦境自动操作的 id（拿掉写回的记忆里这些操作留下的历史版本）；
  * indexUndo 是要按逆序撤的主题整理回执（批次条目 id 和操作 id，计划从条目上取）；recovered 是要拿掉的补回历史版本；
- * note 是用户这次写的意见原文（选填）。认不出的键原样留着。
+ * note 是用户这次写的意见原文（选填）；findings 是这几串梦境处理掉、还原时要重新挂回待处理的矛盾。认不出的键原样留着。
  */
 export const restoreRecordSchema = z.looseObject({
   formatVersion: z.number().int().positive(),
@@ -157,10 +174,11 @@ export const restoreRecordSchema = z.looseObject({
   dreamOps: z.array(z.string()),
   indexUndo: z.array(z.object({ entryId: z.string(), op: z.string() })),
   recovered: z.array(z.object({ memoryId: z.string(), op: z.string() })),
+  findings: z.array(restoreFindingSchema).optional(),
 })
 export type RestoreRecord = z.infer<typeof restoreRecordSchema>
 /** 还原记录里动手前就定下的部分（确认框的预览就是它）；laterRuns 是一并还原的之后几次运行（一串算一次），只给确认框，不落盘。 */
-export type RestorePlan = Pick<RestoreRecord, 'formatVersion' | 'scopeKey' | 'option' | 'chains' | 'cascadedRunIds' | 'items' | 'dreamOps' | 'indexUndo' | 'recovered'> & { laterRuns: number }
+export type RestorePlan = Pick<RestoreRecord, 'formatVersion' | 'scopeKey' | 'option' | 'chains' | 'cascadedRunIds' | 'items' | 'dreamOps' | 'indexUndo' | 'recovered' | 'findings'> & { laterRuns: number }
 
 /** 「撤回这次还原」的入口：chain 是所选的那一串，restoredAt 是还原完成的时刻；isSuperseded 是还原之后这个范围的梦境又开始过新的一串，不能再撤回。 */
 export interface RestoreUndo { chain: string; restoredAt: number; isSuperseded?: true }
@@ -171,9 +189,9 @@ export interface RestoreUndoCounts { restored: number; changedAfter: number }
 /** 确认框的条数（和实际写回取自同一份清单）：restored 回到运行前的，created 移进最近删除的，changedAfter 其中之后又改过的，skipped 跳过的（从别的范围移进来的不算）。 */
 export interface RestoreCounts { restored: number; created: number; changedAfter: number; skipped: number }
 
-/** 还原、预览、继续、回到还原前要的账本和改前快照。 */
+/** 还原、预览、继续、回到还原前要的账本（读批次条目、重新挂卡）和改前快照。 */
 export interface RestoreDeps {
-  decisions: Pick<PendingDecisionsStore, 'listSettledChecked'>
+  decisions: Pick<PendingDecisionsStore, 'listSettledChecked' | 'upsert'>
   snapshots: Pick<SnapshotStore, 'capture' | 'get'>
 }
 
@@ -453,6 +471,7 @@ export class DreamSnapshots {
    * 一份一份串行流式重写（见 RestoreStore.purgePack）；格式坏了的包删掉。读包、写临时文件在段外：重写几份大包要好几秒，不拖住别的写入；
    * 换上新包、删包在写入段里，先核对包没变。正在读包的还原（继续还原、回到还原前、撤回）读的仍是改名之前的那份文件。
    * 每份包各自接住：一份清不成（没有权限、磁盘出错、写不进临时文件）告警，接着清下一份。
+   * 各份包清完再清同一范围的还原记录（见 purgeRecord）：它存着还原做完那一刻的主题页（成员行里有名称和摘要）和要挂回的卡（发现描述可能引用它）。
    */
   async purge(scope: Scope, ids: ReadonlySet<string>): Promise<void> {
     const dir = this.dirOf(scope)
@@ -464,18 +483,43 @@ export class DreamSnapshots {
         this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里的原文这次没清成：${join(dir, name)}`, error)
       }
     }
+    await this.inSection(() => this.purgeRecord(dir, ids))
   }
 
   /**
-   * 运行记录各次运行所在的串和那一串的还原时刻：运行 id → { 串 id, restoredAt }。说明的范围键和目录名对不上的不认，读不出的跳过并告警。
+   * 从一个范围的还原记录里去掉这几条的原文：还原做完那一刻的主题索引（afterIndex）各文件里它们的成员行，要挂回的卡里含它们的整张（findings）。
+   * 撤回时它们已经不在，三方比对和挂卡都不受影响。没有还原记录、没有可去的时什么都不写。调用方在写入段里调用。
+   */
+  private async purgeRecord(dir: string, ids: ReadonlySet<string>): Promise<void> {
+    const record = await this.readRecordIn(dir)
+    if (record === undefined) return
+    const keys = new Set([...ids].map(memberKey))
+    const strip = (text: string) => withoutMemberKeys(text, keys)
+    const { findings: oldFindings, afterIndex: oldIndex, ...rest } = record
+    const afterIndex = oldIndex === undefined ? undefined : {
+      entry: strip(oldIndex.entry),
+      pages: Object.fromEntries(Object.entries(oldIndex.pages).map(([page, text]) => [page, strip(text)])),
+    }
+    const findings = (oldFindings ?? []).filter(f => !f.memoryIds.some(id => ids.has(id)))
+    const next: RestoreRecord = { ...rest, ...(afterIndex !== undefined ? { afterIndex } : {}), ...(findings.length > 0 ? { findings } : {}) }
+    if (isDeepStrictEqual(next, record)) return
+    await this.opts.atomicWrite(join(dir, RESTORE_FILE), `${JSON.stringify(next)}\n`)
+  }
+
+  /**
+   * 运行记录各次运行所在的串、那一串的还原时刻和还原时写下的意见原文：运行 id → { 串 id, restoredAt, restoreNote }。说明的范围键和目录名对不上的不认，读不出的跳过并告警。
    * 稿能不能采纳、报告的「已还原」都按它：还原完成后各串的说明上有 restoredAt。连带还原到的、没有说明的运行（所选那一串说明上的 cascadedRunIds）
    * 自成一串（串 id 就是运行 id），restoredAt 同所选那一串。
    */
-  async runChains(): Promise<Map<string, { chain: string; restoredAt?: number }>> {
-    const out = new Map<string, { chain: string; restoredAt?: number }>()
+  async runChains(): Promise<Map<string, { chain: string; restoredAt?: number; restoreNote?: string }>> {
+    const out = new Map<string, { chain: string; restoredAt?: number; restoreNote?: string }>()
     for (const name of await readdir(this.opts.dir).catch(noDir)) {
       for (const { chainId, note } of await this.notesOfDir(join(this.opts.dir, name))) {
-        for (const runId of note.runIds) out.set(runId, { chain: chainId, ...(note.restoredAt !== undefined ? { restoredAt: note.restoredAt } : {}) })
+        for (const runId of note.runIds) {
+          out.set(runId, {
+            chain: chainId, ...(note.restoredAt !== undefined ? { restoredAt: note.restoredAt } : {}), ...(note.restoreNote !== undefined ? { restoreNote: note.restoreNote } : {}),
+          })
+        }
         if (note.restoredAt === undefined) continue
         for (const runId of note.cascadedRunIds ?? []) out.set(runId, { chain: runId, restoredAt: note.restoredAt })
       }
@@ -486,6 +530,16 @@ export class DreamSnapshots {
   /** 这次运行所在的那一串已还原：稿的采纳判定用它。 */
   async isRunRestored(runId: string): Promise<boolean> {
     return (await this.runChains()).get(runId)?.restoredAt !== undefined
+  }
+
+  /** 这个范围下次运行的注意事项（还原时用户写下的意见原文）；没有时为空。读不出、对不上格式的照旧抛出。不看开关。 */
+  async nextRunNote(scope: Scope): Promise<string | undefined> {
+    return (await this.readNextRunNote(this.dirOf(scope)))?.text
+  }
+
+  /** 这一串以做完收尾：注意事项用掉了，删掉。 */
+  spendNextRunNote(scope: Scope): Promise<void> {
+    return this.removeFile(join(this.dirOf(scope), NEXT_RUN_NOTE_FILE))
   }
 
   /**
@@ -553,6 +607,9 @@ export class DreamSnapshots {
     const { entries, chains, cascadedRunIds, laterRuns } = this.cascadeOf(scope, notes, note, listing.entries)
     const auto = entries.flatMap(e => { const adopted = adoptedOpsOf(e); return (e.changes ?? []).filter(c => !adopted.has(c.op)) })
     const recovered = entries.flatMap(e => { const adopted = adoptedOpsOf(e); return (e.recoveredVersions ?? []).filter(r => !adopted.has(r.op)) })
+    // 处理矛盾的结果里记了发现描述和成员顺序的才挂得回去：升级前的运行没有这两样，不挂
+    const findings = entries.flatMap(e => (e.dreamsResults ?? []).flatMap(r => (r.summary === undefined || r.memoryIds === undefined ? []
+      : [{ kind: r.fromKind, summary: r.summary, memoryIds: r.memoryIds }])))
     const packPath = join(this.dirOf(scope), `${chainId}.tgz`)
     const items = option === 'full' ? await this.planFull(scope, note, packPath, auto) : await this.planDefault(scope, note, packPath, auto, deps)
     return {
@@ -560,6 +617,7 @@ export class DreamSnapshots {
       dreamOps: [...new Set(auto.map(c => c.op))],
       indexUndo: entries.flatMap(e => (e.indexRun?.receipts ?? []).map(r => ({ entryId: e.id, op: r.op }))),
       recovered: recovered.map(r => ({ memoryId: r.memoryId, op: r.op })),
+      ...(findings.length > 0 ? { findings } : {}),
       laterRuns,
     }
   }
@@ -724,8 +782,9 @@ export class DreamSnapshots {
    * unavailable：这一串此刻不能还原。signal 断了（认领被接手）在下一笔写之前抛出，还原记录留在进行中。
    * 新的还原前包拍成之后，删掉上一次做完的还原记录和换上新包在同一个写入段里，最后写新的记录：拍包失败时上一次的记录和包原样留着
    * （照样能撤回）；拍成之后中途停下时没有记录（上一次不能再撤回），不会出现旧记录配新包、撤回拿错包。
+   * note 是用户这次写的意见原文（调用方已去掉首尾空白，空的不传）：记进还原记录，做完时写进所选那一串的说明和下次运行的注意事项。
    */
-  async restore(scope: Scope, chainId: string, deps: RestoreDeps, signal?: AbortSignal, option: RestoreOption = 'default'): Promise<{ kind: 'unavailable' } | { kind: 'done'; record: RestoreRecord; laterRuns: number }> {
+  async restore(scope: Scope, chainId: string, deps: RestoreDeps, signal?: AbortSignal, option: RestoreOption = 'default', note?: string): Promise<{ kind: 'unavailable' } | { kind: 'done'; record: RestoreRecord; laterRuns: number }> {
     const plan = await this.planRestore(scope, chainId, deps, option)
     if (plan === undefined) return { kind: 'unavailable' }
     const dir = this.dirOf(scope)
@@ -735,7 +794,7 @@ export class DreamSnapshots {
       await rm(join(dir, RESTORE_FILE), { force: true })
     })
     const { laterRuns, ...rest } = plan
-    const record: RestoreRecord = { ...rest, startedAt: this.opts.now(), state: 'running' }
+    const record: RestoreRecord = { ...rest, ...(note !== undefined ? { note } : {}), startedAt: this.opts.now(), state: 'running' }
     signal?.throwIfAborted()
     await this.writeJson(scope, RESTORE_FILE, record)
     await this.applyRestore(scope, record, deps, signal)
@@ -801,8 +860,7 @@ export class DreamSnapshots {
     }
     const counts = await this.undoCounts(scope, dreams)
     if (counts === undefined) return undefined
-    const record: RestoreRecord = { ...was!, state: 'undoing', undoStartedAt: this.opts.now(), undoCounts: counts }
-    await this.writeJson(scope, RESTORE_FILE, record)
+    const record = await this.updateRecord(scope, current => ({ ...current, state: 'undoing', undoStartedAt: this.opts.now(), undoCounts: counts }))
     await this.revert(scope, record, 'undo', signal)
     return counts
   }
@@ -813,7 +871,7 @@ export class DreamSnapshots {
    * - rollback（做到一半的还原）：注入档位回到包里的；主题索引换回包里的，包的索引里没有、此刻在索引里的记忆（还原之后新存的）换完后放回原来的主题，
    *   那个主题在包的索引里没有时留在「未整理」。
    * - undo（做完的还原）：注入档位在还原之后又改过的留现值；主题索引按三方比对（见 undoTopicOps），只改回还原之后没人动过的。
-   * 最后清掉各串的 restoredAt、意见原文和连带的运行，删掉还原记录和还原前包。
+   * 最后清掉各串的 restoredAt、意见原文和连带的运行，删掉这次还原写下的下次运行的注意事项（还没被用掉时），删掉还原记录和还原前包。
    */
   private async revert(scope: Scope, record: RestoreRecord, mode: 'rollback' | 'undo', signal: AbortSignal | undefined): Promise<void> {
     const { store } = this.opts
@@ -875,6 +933,9 @@ export class DreamSnapshots {
     await store.maintain(scope)
     await this.markRestored(scope, record.chains, undefined)
     await this.inSection(async () => {
+      // 先前那次还原写下、这次没替换掉的注意事项不是这次的，留着
+      const next = await this.readNextRunNote(dir)
+      if (next?.chain === record.chains[0] && next.restoreStartedAt === record.startedAt) await rm(join(dir, NEXT_RUN_NOTE_FILE), { force: true })
       await rm(join(dir, RESTORE_FILE), { force: true })
       await rm(join(dir, RESTORE_PACK_FILE), { force: true })
     })
@@ -912,7 +973,8 @@ export class DreamSnapshots {
 
   /**
    * 按还原记录做一遍（第一次和「继续还原」共用，能重复执行）：按选项写回和处理主题、历史版本，软删要移进最近删除的，维护一次；
-   * 各串写 restoredAt，之后各串的包删掉（它们拍的是已经不在的状态），记录改成已完成。
+   * 梦境处理掉的矛盾重新挂回待处理；各串写 restoredAt（所选那一串另写意见原文），有意见时写下次运行的注意事项，之后各串的包删掉
+   * （它们拍的是已经不在的状态），记录改成已完成。
    */
   private async applyRestore(scope: Scope, record: RestoreRecord, deps: RestoreDeps, signal: AbortSignal | undefined): Promise<void> {
     const { store } = this.opts
@@ -944,10 +1006,15 @@ export class DreamSnapshots {
       afterRecalls[item.memoryId] = fieldDigest(current, 'recall')
       afterContents[item.memoryId] = contentDigest(current)
     }
+    await this.reraiseFindings(scope, record, deps, guard)
     const completedAt = this.opts.now()
-    await this.markRestored(scope, record.chains, completedAt, record.cascadedRunIds)
+    await this.markRestored(scope, record.chains, completedAt, record.cascadedRunIds, record.note)
+    if (record.note !== undefined) {
+      const next: NextRunNote = { text: record.note, chain: record.chains[0]!, restoreStartedAt: record.startedAt, at: completedAt }
+      await this.writeJson(scope, NEXT_RUN_NOTE_FILE, next)
+    }
     for (const chain of record.chains.slice(1)) await this.removeFile(join(this.dirOf(scope), `${chain}.tgz`))
-    await this.writeJson(scope, RESTORE_FILE, { ...record, state: 'completed', completedAt, ...(afterIndex !== undefined ? { afterIndex } : {}), afterRecalls, afterContents })
+    await this.updateRecord(scope, current => ({ ...current, state: 'completed', completedAt, ...(afterIndex !== undefined ? { afterIndex } : {}), afterRecalls, afterContents }))
   }
 
   /** 默认还原的写回：先读包，再逆序撤主题整理，再写回、放回主题，拿掉梦境改动留下的和补回的历史版本。 */
@@ -1084,13 +1151,33 @@ export class DreamSnapshots {
     await this.opts.store.applyIndexOp(scope, { kind: 'order-members', topic: isUnsorted ? UNSORTED_TITLE : topic!.name, order }, { maxTopics: Infinity })
   }
 
-  /** 给这几串的说明写上（at 为空时清掉）还原完成的时刻；清掉时意见原文一起清掉。 */
-  private async markRestored(scope: Scope, chains: readonly string[], at: number | undefined, cascadedRunIds?: readonly string[]): Promise<void> {
+  /**
+   * 把这几串梦境处理掉的矛盾重新挂回待处理：两条此刻都在这个范围里、都在用的才挂，按原卡的种类、描述和成员顺序，指纹按此刻的两条算，
+   * 不带处理建议（同一张新发现的卡）。同一对已经挂着（「继续还原」重做到这里）时按挂账的规则更新那一张，不多出一张。
+   */
+  private async reraiseFindings(scope: Scope, record: RestoreRecord, deps: RestoreDeps, guard: () => void): Promise<void> {
+    const label = ledgerLabel(scope)
+    for (const finding of record.findings ?? []) {
+      const live = await Promise.all(finding.memoryIds.map(id => this.opts.store.get(id, scope)))
+      if (live.some(r => r?.status !== 'active')) continue
+      const records = live as MemoryRecord[]
+      guard()
+      await deps.decisions.upsert({
+        ...(finding.kind !== 'conflict' ? { kind: finding.kind } : {}), memoryIds: [...finding.memoryIds], summary: finding.summary,
+        workspaces: finding.memoryIds.map(() => label), fingerprint: conflictFingerprint(records), memberScanFingerprints: memberScanFingerprints(records),
+      }, this.opts.now())
+    }
+  }
+
+  /** 给这几串的说明写上（at 为空时清掉）还原完成的时刻，所选那一串另写意见原文（给了时）；清掉时意见原文一起清掉。 */
+  private async markRestored(scope: Scope, chains: readonly string[], at: number | undefined, cascadedRunIds?: readonly string[], restoreNote?: string): Promise<void> {
     for (const { chainId, note } of await this.notesOf(scope)) {
       if (!chains.includes(chainId)) continue
       const { restoredAt: _was, restoreNote: _note, cascadedRunIds: _cascaded, ...rest } = note
-      const cascaded = chainId === chains[0] && cascadedRunIds !== undefined && cascadedRunIds.length > 0 ? { cascadedRunIds: [...cascadedRunIds] } : {}
-      await this.writeNote(scope, chainId, at === undefined ? rest : { ...note, restoredAt: at, ...cascaded })
+      const isChosen = chainId === chains[0]
+      const cascaded = isChosen && cascadedRunIds !== undefined && cascadedRunIds.length > 0 ? { cascadedRunIds: [...cascadedRunIds] } : {}
+      const noted = isChosen && restoreNote !== undefined ? { restoreNote } : {}
+      await this.writeNote(scope, chainId, at === undefined ? rest : { ...note, restoredAt: at, ...cascaded, ...noted })
     }
   }
 
@@ -1108,6 +1195,21 @@ export class DreamSnapshots {
       return restoreRecordSchema.parse(JSON.parse(raw))
     } catch (err) {
       throw new Error(`还原记录读不出：${path}`, { cause: err })
+    }
+  }
+
+  /**
+   * 一个范围目录里的下次运行的注意事项；没有时为空。读不出、对不上格式的照旧抛出，报错里带上文件路径：
+   * 这一份读不出时梦境每次都按出错收、撤回也做不下去，用户照着路径删掉这个文件就能恢复（失败原因里的原话就是这句）。
+   */
+  private async readNextRunNote(dir: string): Promise<NextRunNote | undefined> {
+    const path = join(dir, NEXT_RUN_NOTE_FILE)
+    const raw = await readFile(path, 'utf8').catch(noFile)
+    if (raw === undefined) return undefined
+    try {
+      return nextRunNoteSchema.parse(JSON.parse(raw))
+    } catch (err) {
+      throw new Error(`下次运行的注意事项读不出：${path}`, { cause: err })
     }
   }
 
@@ -1203,6 +1305,21 @@ export class DreamSnapshots {
     return this.inSection(async () => {
       await mkdir(dir, { recursive: true })
       await this.opts.atomicWrite(join(dir, name), `${JSON.stringify(value)}\n`)
+    })
+  }
+
+  /**
+   * 改写还原记录：在写入段里重读此刻的记录，按 change 给出整份再写。手里那份记录读得早，期间彻底删除可能已经从记录上
+   * 去掉了含那几条记忆的卡和主题页里的成员行（purgeRecord，同在写入段里），拿此刻的记录来改，去掉的不会被带回来。
+   */
+  private async updateRecord(scope: Scope, change: (current: RestoreRecord) => RestoreRecord): Promise<RestoreRecord> {
+    const dir = this.dirOf(scope)
+    return this.inSection(async () => {
+      const current = await this.readRecordIn(dir)
+      if (current === undefined) throw new Error(`还原记录不见了：${join(dir, RESTORE_FILE)}`)
+      const next = change(current)
+      await this.opts.atomicWrite(join(dir, RESTORE_FILE), `${JSON.stringify(next)}\n`)
+      return next
     })
   }
 

@@ -30,7 +30,7 @@ import {
 import { applyChangeset } from './changeset.ts'
 import type { HostSession, HostSessionEntry } from './host-session.ts'
 import type { RevisedDraft } from '../gui/contract.ts'
-import { DreamsRunTakenOver, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
+import { DreamsRunTakenOver, withRestoreNote, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
 /**
  * 记忆梦境的回看补记：按会话水位往后读用户最近的对话，把用户明确说过、没存成记忆的补记下来，或给已有的记忆补一个出处。
@@ -165,9 +165,12 @@ function isOverlapping(a: readonly [number, number], b: readonly [number, number
   return a[0] <= b[1] && b[0] <= a[1]
 }
 
-/** 问一次模型、解析一次，不重问（每批的两次调用各最多一次）：回复读不出为 undefined。模型出错原样抛出。用量随回调记进这一步。 */
+/**
+ * 问一次模型、解析一次，不重问（每批的两次调用各最多一次）：回复读不出为 undefined。模型出错原样抛出。用量随回调记进这一步。
+ * 这次运行带着还原时写下的意见时，接在系统提示词末尾。
+ */
 async function askOnce<T>(llm: SemanticLlm, prompt: { system: string; user: string }, parse: (raw: string) => T | undefined, ctx: DreamsStepContext): Promise<T | undefined> {
-  return parse(await llm.complete(prompt, ctx.signal, (tokens) => { void ctx.addUsage(tokens) }))
+  return parse(await llm.complete(withRestoreNote(prompt, ctx.restoreNote), ctx.signal, (tokens) => { void ctx.addUsage(tokens) }))
 }
 
 /**

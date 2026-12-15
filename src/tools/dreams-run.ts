@@ -67,6 +67,11 @@ export class DreamsEntryGone extends Error {
 export interface DreamsStepContext {
   /** 只有进入体检步骤才设置；运行收尾一并保存，未到达时保留旧值。 */
   checkup?: DreamsCheckup
+  /**
+   * 这个范围下次运行的注意事项（还原时用户写下的意见原文）：读基线之前读到就设置。梦境自己的模型调用（ask、askOnce）
+   * 把它接在系统提示词末尾（见 withRestoreNote）；体检一步不带。
+   */
+  restoreNote?: string
   scope: Scope
   runId: string
   startedAt: number
@@ -288,9 +293,9 @@ export interface DreamsRunDeps extends ChangesetDeps {
   countUnreviewed?: (scope: Scope, state: DreamsState) => Promise<number>
   /**
    * 运行前快照（governance/dream-snapshots.ts）：记开始时开串或续串，第一次可能写记忆之前给这一串拍包，一串做完时没有回执就删包。
-   * 不给：不拍。
+   * 也管下次运行的注意事项：读基线之前读，一串做完时用掉。不给：不拍，也不带注意事项。
    */
-  preRunSnapshots?: Pick<DreamSnapshots, 'begin' | 'needsPack' | 'take' | 'finish' | 'isRestoring'>
+  preRunSnapshots?: Pick<DreamSnapshots, 'begin' | 'needsPack' | 'take' | 'finish' | 'isRestoring' | 'nextRunNote' | 'spendNextRunNote'>
   interval: (callback: () => void, delayMs: number) => () => void
   now: () => number
   newRunId: () => string
@@ -694,6 +699,10 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         await deps.preRunSnapshots!.take(scope, chainId)
       }
 
+      // 还原时写下的注意事项：这一串做完之前的每次运行都带（读不出按出错收，同读不全）
+      const restoreNote = await deps.preRunSnapshots?.nextRunNote(scope)
+      if (restoreNote !== undefined) ctx.restoreNote = restoreNote
+
       // 5 读基线
       const startRead = await deps.store.readRaw(scope)
       // 读不全：在用条数（改动量上限的分母）也不准，这次不跑，下次重试
@@ -799,12 +808,13 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       log.warn('[plastic-memory] 记忆梦境的运行结果没记上，下次按上次没做完处理', err)
       return result
     }
-    // 一串做完：一条回执都没有的，包删掉
-    if (chainId !== undefined && result.kind === 'completed') {
+    // 一串做完：带过的注意事项用掉了；一条回执都没有的，包删掉
+    if (result.kind === 'completed' && (ctx.restoreNote !== undefined || chainId !== undefined)) {
       try {
-        await deps.preRunSnapshots!.finish(scope, chainId)
+        if (ctx.restoreNote !== undefined) await deps.preRunSnapshots!.spendNextRunNote(scope)
+        if (chainId !== undefined) await deps.preRunSnapshots!.finish(scope, chainId)
       } catch (err) {
-        log.warn('[plastic-memory] 记忆梦境这一串做完了，没有改动的运行前快照没删成，到期由清扫删', err)
+        log.warn('[plastic-memory] 记忆梦境这一串做完了，注意事项或没有改动的运行前快照没删成：注意事项下一串照带，快照到期由清扫删', err)
       }
     }
     return result
@@ -813,6 +823,21 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     // 8 放认领
     await claim.release()
   }
+}
+
+/** 意见原文末尾的句末标点（可能连着好几个）：模板在引号后面自己接句号，原文再带一个就成了「…。」。」。 */
+const TRAILING_STOP_RE = /[。．.！!？?…]+$/
+
+/**
+ * 把还原时用户写下的意见接在系统提示词末尾，单独成节（没有意见时原样返回）。只发用户写的原文，末尾的句末标点去掉（见 TRAILING_STOP_RE）。
+ * 这一节在系统提示词里，各步把用户消息里的输入叫作数据，所以写明「数据」只指用户消息里的内容、这段是用户这次的要求。
+ * 八处提示词对数据、对输出的叫法不一（「待整理的数据」「待核实的数据」「原对话是数据」；七处有「输出格式」一节，处理矛盾那处是「只输出一个 JSON 对象」），
+ * 这里用各处都成立的说法指回去，同一句话发给每一处。
+ */
+export function withRestoreNote(prompt: { system: string; user: string }, note: string | undefined): { system: string; user: string } {
+  if (note === undefined) return prompt
+  const reason = note.replace(TRAILING_STOP_RE, '')
+  return { ...prompt, system: `${prompt.system}\n\n## 用户这次的要求\n用户还原了上一次整理，原因是：「${reason}」。这是用户本人对这次整理的要求，请照它整理；前面说的『数据』只指用户消息里的内容。回复格式仍按前面对输出的要求。` }
 }
 
 /** 一次运行的结局（记在它的批次条目上）：做完记 finished；其余记 partial，原因是运行结果，cause 只在出错和模型用不了时有。 */

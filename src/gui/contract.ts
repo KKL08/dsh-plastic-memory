@@ -1429,6 +1429,8 @@ const restoreCountsSchema = z.object({
   changedAfter: z.number().int().nonnegative(), skipped: z.number().int().nonnegative(),
   skippedItems: z.array(z.object({ memoryId: z.string(), reason: z.string() })),
   laterRuns: z.number().int().positive().optional(),
+  /** 梦境处理掉、这次还原会重新挂回待处理的矛盾数；没有时不带（升级前的运行不挂，不算）。 */
+  findings: z.number().int().positive().optional(),
 })
 
 /**
@@ -1455,6 +1457,8 @@ export const dreamsRunReportSchema = z.object({
   undoneAt: z.number().optional(),
   /** 这一串还原完成的时刻（state 是 restored）。 */
   restoredAt: z.number().optional(),
+  /** 还原这一串时用户写下的意见原文（所选的那一串才有），撤回还原时清掉。 */
+  restoreNote: z.string().optional(),
   isRestorable: z.literal(true).optional(),
   /** 整次撤销执行过但还有回执留着（撤不了的跳过了）：state 不写 undone，剩下的照常能撤；界面写明上次整批撤销没撤完。 */
   isUndoIncomplete: z.literal(true).optional(),
@@ -1767,6 +1771,8 @@ export const MEMORY_RPC_PING = 'ping'
  */
 /** 「这两条互相矛盾」的补充说明最多几个码点（去首尾空白后）。 */
 export const RAISE_NOTE_MAX = 500
+/** 还原时写下的「这次整理哪里不满意」最多几个码点（去首尾空白后）：同「这两条互相矛盾」的补充说明，一两段话放得下。 */
+export const DREAMS_RESTORE_NOTE_MAX = 500
 /** raise-conflict 的结果：existing 这一对已有未决条目；created 建了（或重开、写回）；created-gone 建了之后被处理、删掉或改判成冲突以外的种类。 */
 export const RAISE_OUTCOMES = ['existing', 'created', 'created-gone'] as const
 /** raise-conflict 建了条目时卡上的建议：ready 有建议；not-conflict 建议是都保留；none 暂时没有；held 按「重要、等你定」放回，卡上是梦境之前的方案。 */
@@ -2028,10 +2034,13 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * 梦境新建的移进最近删除，之后新存的不动；full 是完整还原：这个项目整个回到运行前（只在项目范围有，全局范围回 invalid-args）。
    * preview 为真时只算确认框的条数，什么都不写：按 option 算一种，缺省给 dreamsRestore（默认选项的），full 给 dreamsRestoreFull（完整还原的条数要逐条比历史版本，选中时才单独算）。这一串此刻不能还原回 stale；
    * 范围正在体检、整理、做梦，有没做完的运行、回执等着补记、有做到一半的还原时回 busy；范围读不全回 failed（先修好读不出的文件）。项目路径要是绝对路径。
+   * note 是确认框里用户写的「这次整理哪里不满意」（选填，最多 DREAMS_RESTORE_NOTE_MAX 字，去掉首尾空白后为空算没写）：存成这个范围下一次运行的注意事项，
+   * 原文记在所选那一串上，运行记录里显示；预览不看它。
    */
   z.object({
     cmd: z.literal('restore-dreams-run'), scope: scopeSchema, chain: z.string(), preview: z.literal(true).optional(), option: z.literal('full').optional(),
-  }),
+    note: z.string().optional(),
+  }).refine(c => [...(c.note ?? '').trim()].length <= DREAMS_RESTORE_NOTE_MAX, { message: `note 超过 ${DREAMS_RESTORE_NOTE_MAX} 个字符` }),
   /** 处理做到一半的还原：continue 按还原记录接着做，rollback 回到还原前。没有做到一半的还原回 stale，范围正忙回 busy。 */
   z.object({ cmd: z.literal('resume-dreams-restore'), scope: scopeSchema, choice: z.enum(['continue', 'rollback']) }),
   /**

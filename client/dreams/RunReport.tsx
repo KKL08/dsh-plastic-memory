@@ -13,7 +13,7 @@
  * - 模型写的理由、会话标题、记忆名按纯文本显示；不认识的种类、状态、原因走通用文案并带原文代码。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
-import { checkupKey, retentionDays, type DreamsRunReport, type RunBlockReason, type Scope } from '../../src/gui/contract.ts'
+import { DREAMS_RESTORE_NOTE_MAX, checkupKey, retentionDays, type DreamsRunReport, type RunBlockReason, type Scope } from '../../src/gui/contract.ts'
 import { CommandFeedback } from '../command/confirm.tsx'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import type { Failure, Ok, UndoBlock } from '../command/protocol.ts'
@@ -21,6 +21,7 @@ import type { BorrowedSession } from '../gateway.ts'
 import { formatCalendarDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
+import { RequestBox } from '../pending/model-edit.tsx'
 import { RECALL_MODES } from '../settings/config.ts'
 import { Dialog } from '../settings/controls.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -569,11 +570,12 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
       onFailed: restoreFailure('dreams.restore.stale', onChanged),
     })
   }
-  const restore = (option: RestoreChoice) => {
+  const restore = (option: RestoreChoice, note: string) => {
     // 焦点先回到入口再关框：入口随重取消失时，焦点就近落在这一串里（keepFocusInPlace）
     root.current?.querySelector<HTMLButtonElement>('.pm-dreams-restore')?.focus()
     setPreview(undefined)
-    runner.run(restoreKey, { cmd: 'restore-dreams-run', scope: run.scope, chain: run.chain!, ...(option === 'full' ? { option } : {}) }, {
+    const trimmed = note.trim()
+    runner.run(restoreKey, { cmd: 'restore-dreams-run', scope: run.scope, chain: run.chain!, ...(option === 'full' ? { option } : {}), ...(trimmed !== '' ? { note: trimmed } : {}) }, {
       onOk: (r) => { setSkipped(r.dreamsRestore?.skippedItems); onChanged() },
       onFailed: restoreFailure('dreams.restore.stale', onChanged),
     })
@@ -677,6 +679,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
       {isOpen
         ? (
           <div id={bodyId} className="pm-dreams-run-body">
+            {run.restoreNote !== undefined ? <p className="pm-dreams-note">{t('dreams.runs.restoreNote', { note: run.restoreNote })}</p> : null}
             {run.skipped !== undefined ? <SkippedNote skipped={run.skipped} /> : null}
             {isUndone && review?.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}
             {rows.length > 0
@@ -741,7 +744,9 @@ type RestoreChoice = 'default' | 'full'
 /**
  * 还原的确认框：标题旁「测试中」，下一行说还原前会留一份现在的样子。两个选项各有标题和说明（项目范围才有完整还原；全局只有默认选项，不给单选），
  * 默认选中「保留之后新存的记忆」。完整还原的条数选中时才算：没算出来之前它的说明不带条数，算着时写正在算、没算成时写没算出，两种都让「还原」不可用。
- * 还原更早的一串时说之后几次一并还原；有跳过的另起一句（按选中的选项算）。按钮「取消」「还原」（危险样式），焦点先在「取消」。
+ * 还原更早的一串时说之后几次一并还原；有跳过的另起一句（按选中的选项算）；这次运行处理过矛盾时说它们会重新出现在待处理里。
+ * 末尾是选填的「这次整理哪里不满意？」（最多 DREAMS_RESTORE_NOTE_MAX 字，超出的打不进去），写了的随还原发出，下一串运行照它整理。
+ * 按钮「取消」「还原」（危险样式），焦点先在「取消」。
  */
 function RestoreDialog({ counts, isFullOffered, full, isCountingFull, onChooseFull, onCancel, onConfirm }: {
   counts: RestoreOutcome
@@ -754,11 +759,12 @@ function RestoreDialog({ counts, isFullOffered, full, isCountingFull, onChooseFu
   /** 选中完整还原：去算它的条数。 */
   onChooseFull: () => void
   onCancel: () => void
-  onConfirm: (option: RestoreChoice) => void
+  onConfirm: (option: RestoreChoice, note: string) => void
 }) {
   const t = useT()
   const name = useId()
   const [choice, setChoice] = useState<RestoreChoice>('default')
+  const [note, setNote] = useState('')
   // 选了完整还原、条数还没有（在算或没算成）：「还原」不可用，悬停说明同框里那一句
   const isWaiting = choice === 'full' && full === undefined
   const waitingText = isCountingFull ? t('dreams.restore.full.counting') : t('dreams.restore.full.failed')
@@ -781,7 +787,7 @@ function RestoreDialog({ counts, isFullOffered, full, isCountingFull, onChooseFu
       footer={(
         <>
           <Button data-autofocus onClick={onCancel}>{t('dreams.restore.cancel')}</Button>
-          <Button variant="danger" unavailable={isWaiting ? waitingText : undefined} onClick={() => { onConfirm(choice) }}>{t('dreams.restore.confirm')}</Button>
+          <Button variant="danger" unavailable={isWaiting ? waitingText : undefined} onClick={() => { onConfirm(choice, note) }}>{t('dreams.restore.confirm')}</Button>
         </>
       )}
     >
@@ -812,6 +818,14 @@ function RestoreDialog({ counts, isFullOffered, full, isCountingFull, onChooseFu
         {isWaiting ? (isCountingFull ? <p role="status">{waitingText}</p> : <p className="pm-pending-error" role="alert">{waitingText}</p>) : null}
         {later > 0 ? <p>{t(later === 1 ? 'dreams.restore.laterRuns.one' : 'dreams.restore.laterRuns', { k: formatNumber(later) })}</p> : null}
         {chosen !== undefined && chosen.skipped > 0 ? <p>{t(chosen.skipped === 1 ? 'dreams.restore.skipped.one' : 'dreams.restore.skipped', { n: formatNumber(chosen.skipped) })}</p> : null}
+        {(counts.findings ?? 0) > 0 ? <p>{t('dreams.restore.findings')}</p> : null}
+        <div className="pm-restore-note">
+          <RequestBox
+            id={name} label={t('dreams.restore.note.label')} value={note} placeholder={t('dreams.restore.note.placeholder')} autoFocus={false}
+            onChange={(value) => { setNote([...value].slice(0, DREAMS_RESTORE_NOTE_MAX).join('')) }}
+          />
+          <p className="pm-restore-note-hint">{t('dreams.restore.note.hint')}</p>
+        </div>
       </div>
     </Dialog>
   )
@@ -1212,6 +1226,8 @@ export const runReportCss = `
 .pm-restore-radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .pm-restore-option-title { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--pm-text); }
 .pm-restore-option-text { font-size: 13px; line-height: 1.6; color: var(--pm-text-2); }
+.pm-restore-note { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.pm-restore-note > .pm-restore-note-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-dreams-undo-restore { display: flex; flex-direction: column; gap: 6px; }
 /* 单独一块的撤回：标题前没有状态点，内容不缩进；按钮跟着标题靠左 */
 .pm-dreams-loose-undo > :not(.pm-dreams-interrupted-title) { margin-left: 0; }

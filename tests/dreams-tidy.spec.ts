@@ -17,6 +17,7 @@ import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { DREAMS_DEFAULTS } from '../src/governance/dreams-gate.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { buildTidyPrompt, parseTidyOutput } from '../src/governance/dreams-tidy.ts'
+import { buildOrganizePrompt } from '../src/governance/index-organize.ts'
 import { basisOf } from '../src/governance/changeset.ts'
 import { countDreamChanges, maintainStep, runDreams, type DreamsRunDeps } from '../src/tools/dreams-run.ts'
 import { organizeIndexStep, tidyMemoriesStep } from '../src/tools/dreams-tidy.ts'
@@ -29,6 +30,7 @@ import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
+import { RESTORE_NOTE, expectRestoreNoteAtEnd, snapshotsWithNote } from './helpers/restore-note.ts'
 
 // 记忆梦境的整理：整理主题索引、逐条整理记忆。真文件、真操作日志、真写锁；模型是按提示词种类依次回复的桩。
 
@@ -119,6 +121,9 @@ afterEach(async () => {
 
 /** 类型默认的注入档位：用例里的记忆都是 knowledge，默认 search。 */
 const typeRecall = (): RecallTier => 'search'
+/** 两步原样的系统提示词（拼装函数不带还原时写下的意见，它和这一批是哪些记忆无关）；整理主题的主题数上限同下面的步骤依赖。 */
+const ORGANIZE_SYSTEM = buildOrganizePrompt([], [], 30).system
+const tidySystem = async () => buildTidyPrompt((await store.readIndex(GLOBAL))!, new Map(), new Set(), typeRecall).system
 
 function deps(): DreamsRunDeps {
   const claims = new InMemoryKvTable<{ id: string }>()
@@ -221,6 +226,38 @@ describe('归主题与直接处理', () => {
     expect(entry.kind).toBe('brewing-dreams-run')
     expect(entry.indexRun?.receipts.map(x => [x.plan.kind, x.isConfirmed])).toEqual([['assign', true], ['assign', true]])
     expect(entry.changes?.map(x => [x.memoryId, x.kind])).toEqual([['mem_a', 'edit'], ['mem_a', 'link'], ['mem_c', 'set-recall']])
+  })
+
+  it('上一次还原写下了意见：整理主题、逐条整理的系统提示词末尾单独一节都带着它，用户消息里没有', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    replies.tidy = [TIDY]
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps(), preRunSnapshots })).kind).toBe('completed')
+    expect([prompts.organize.length, prompts.tidy.length]).toEqual([1, 1])
+    expectRestoreNoteAtEnd(prompts.organize[0]!.system, ORGANIZE_SYSTEM)
+    expectRestoreNoteAtEnd(prompts.tidy[0]!.system, await tidySystem())
+    for (const prompt of [prompts.organize[0]!, prompts.tidy[0]!]) expect(prompt.user).not.toContain(RESTORE_NOTE)
+  })
+
+  it('没有还原时写下的意见：整理主题、逐条整理的系统提示词和拼装函数给的原样全等，末尾不多一节', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    replies.tidy = [TIDY]
+    expect((await dream()).kind).toBe('completed')
+    expect([prompts.organize.length, prompts.tidy.length]).toEqual([1, 1])
+    expect(prompts.organize[0]!.system).toBe(ORGANIZE_SYSTEM)
+    expect(prompts.tidy[0]!.system).toBe(await tidySystem())
+  })
+
+  it('回复读不出、重问一次：重问的系统提示词同样带着意见', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    replies.tidy = ['读不出的回复', TIDY]
+    const preRunSnapshots = await snapshotsWithNote(root, GLOBAL, { store, decisions })
+    expect((await runDreams(GLOBAL, { by: 'manual' }, { ...deps(), preRunSnapshots })).kind).toBe('completed')
+    expect(prompts.tidy).toHaveLength(2)
+    expectRestoreNoteAtEnd(prompts.tidy[1]!.system, await tidySystem())
   })
 
   it('交给模型的记忆按 JSON 给出，正文里的疑似密钥遮住；模型写回的摘要同样遮住', async () => {
