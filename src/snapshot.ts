@@ -1,6 +1,6 @@
 import { effectiveRecall, isPendingDelegated, type MemoryRecord, type RecallTier } from './record-schema.ts'
 import type { TypeRegistry } from './type-registry.ts'
-import { sourceNote, formatIndexLine, recentChangeNote, unattendedNote } from './index-line.ts'
+import { injectionText, sourceNote, formatIndexLine, recentChangeNote, unattendedNote } from './index-line.ts'
 import { workspaceDirName, GLOBAL_DIR, INDEX_FILE, ARCHIVE_DIR } from './storage/paths.ts'
 import { evidenceGuidance, hasDialogueSource, type EvidenceLookupLevel } from './evidence-guidance.ts'
 import { stalenessNote, withinValidity } from './record-freshness.ts'
@@ -81,11 +81,15 @@ export function overflowLevel(mode: OverflowMode, usedTokens: number, budget: nu
   return { mode, tier: relaxedTier(usedTokens, budget) }
 }
 
-/** 各类记忆怎么用：带入了的类型按首次出现的顺序各一行，没写用法的跳过；一行都没有时不出这一段。 */
+/**
+ * 各类记忆怎么用：带入了的类型按首次出现的顺序各一行，没写用法或折完只剩空的跳过；一行都没有时不出这一段。
+ * 用法可以是用户写的（自建、改过的预设和通用类型），折成一行，换行、标题行、代码围栏不会打乱快照的结构。
+ */
 function usageNote(registry: TypeRegistry, types: readonly string[]): string | undefined {
   const lines = [...new Set(types)].flatMap(type => {
     const def = registry.get(type)
-    return def.howToUse ? [`- ${def.label}：${def.howToUse}`] : []
+    const usage = injectionText(def.howToUse ?? '')
+    return usage ? [`- ${def.label}：${usage}`] : []
   })
   return lines.length > 0 ? `\n${TYPE_USAGE_HEADING}\n${lines.join('\n')}` : undefined
 }

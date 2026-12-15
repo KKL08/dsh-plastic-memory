@@ -80,6 +80,7 @@ export const settingsZh = {
   'settings.types.periodResetAria': '{name}的确认周期恢复默认',
   'settings.types.periodInvalid': '填 1 到 {max} 的整数。',
   'settings.types.periodDays': '{n} 天',
+  'settings.types.fieldResetAria': '{name}的{field}恢复默认',
 
   'settings.sceneDialog.addTitle': '新建场景',
   'settings.sceneDialog.editTitle': '编辑场景',
@@ -100,7 +101,6 @@ export const settingsZh = {
   'settings.sceneDialog.autoPick': '建好后自动勾进「{name}」，所有场景都能勾选它。',
 
   'settings.type.addTitle': '新建类型',
-  'settings.type.editTitle': '编辑类型',
   'settings.type.label': '中文名',
   'settings.type.labelHint': '例如「术语」。',
   'settings.type.name': '英文名',
@@ -146,6 +146,7 @@ export const settingsZh = {
   'settings.type.removeConfirm': '删除',
   'settings.type.removeBlocked': '「{scene}」只剩这一类，先给它加别的类型再删。',
   'settings.type.error.decay-invalid': '填 1 到 {max} 的整数，或者留空。',
+  'settings.type.namesLocked': '通用类型的中文名和英文名不能改。',
 
   'settings.budget.label': '带入上限（token）',
   'settings.budget.hint': '每次对话开头自动带入的记忆最多用多少 token。',
@@ -225,7 +226,7 @@ export const settingsZh = {
   'settings.confirm.reset': '恢复默认{names}',
   'settings.confirm.restored': '恢复{names}',
   'settings.confirm.presets': '预设类型',
-  'settings.confirm.periods': '通用类型的确认周期',
+  'settings.confirm.generalTypes': '通用类型',
   'settings.confirm.period': '{name}{from} → {to}',
   'settings.confirm.current': '当前场景',
   'settings.confirm.scenes': '场景',
@@ -465,6 +466,7 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   'settings.types.periodResetAria': 'Restore default confirmation period of {name}',
   'settings.types.periodInvalid': 'Enter a whole number from 1 to {max}.',
   'settings.types.periodDays': '{n} days',
+  'settings.types.fieldResetAria': 'Restore default for {field} of {name}',
 
   'settings.sceneDialog.addTitle': 'New scene',
   'settings.sceneDialog.editTitle': 'Edit scene',
@@ -485,7 +487,6 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   'settings.sceneDialog.autoPick': 'Ticked in “{name}” once created; every scene can use it.',
 
   'settings.type.addTitle': 'New type',
-  'settings.type.editTitle': 'Edit type',
   'settings.type.label': 'Display name',
   'settings.type.labelHint': 'For example “Domain term”.',
   'settings.type.name': 'Identifier',
@@ -531,6 +532,7 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   'settings.type.removeConfirm': 'Delete',
   'settings.type.removeBlocked': '“{scene}” has only this type left. Add another type to it first.',
   'settings.type.error.decay-invalid': 'Enter a whole number from 1 to {max}, or leave it empty.',
+  'settings.type.namesLocked': 'A general type’s display name and identifier can’t be changed.',
 
   'settings.budget.label': 'Limit (tokens)',
   'settings.budget.hint': 'Maximum tokens for memories brought in at the start of each chat.',
@@ -610,7 +612,7 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   'settings.confirm.reset': 'restored the default of {names}',
   'settings.confirm.restored': 'restored {names}',
   'settings.confirm.presets': 'Preset types',
-  'settings.confirm.periods': 'Confirmation period of general types',
+  'settings.confirm.generalTypes': 'General types',
   'settings.confirm.period': '{name} {from} → {to}',
   'settings.confirm.current': 'Current scene',
   'settings.confirm.scenes': 'Scenes',

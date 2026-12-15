@@ -33,7 +33,7 @@ export const PRESET_TYPE_NAMES = ['procedure', 'decision'] as const
 export const RETIRED_TYPE_NAMES = ['commitment', 'person'] as const
 
 export type PresetTypeName = (typeof PRESET_TYPE_NAMES)[number]
-type BuiltinTypeName = (typeof BUILTIN_TYPE_NAMES)[number]
+export type BuiltinTypeName = (typeof BUILTIN_TYPE_NAMES)[number]
 
 function isBuiltinType(name: string): name is BuiltinTypeName {
   return (BUILTIN_TYPE_NAMES as readonly string[]).includes(name)
@@ -315,6 +315,46 @@ export function withDecayDays(fields: Periods, name: string, days: number | null
   return { customTypes: isDefault ? others : { ...fields.customTypes, [name]: next } }
 }
 
+// —— 通用类型的定义 ——
+
+/** 通用类型能改的字段（src/type-registry.ts BUILTIN_OVERRIDE_FIELDS）：中文名、英文名锁定，确认周期另存在 builtinDecayDays。 */
+const BUILTIN_OVERRIDE_FIELDS = ['description', 'whenToSave', 'howToUse', 'recall', 'governancePriority'] as const
+
+/** 一类通用类型改过的字段；没写的按出厂，写了空串也按用户写的。 */
+export type BuiltinTypeOverride = Partial<Pick<CustomType, (typeof BUILTIN_OVERRIDE_FIELDS)[number]>>
+
+/** 从一份定义里挑出五个字段里和出厂不同的（按键在不在取值）。 */
+function overrideOf(type: BuiltinTypeOverride, factory: CustomType): BuiltinTypeOverride {
+  return Object.fromEntries(BUILTIN_OVERRIDE_FIELDS
+    .filter(field => Object.hasOwn(type, field) && type[field] !== factory[field])
+    .map(field => [field, type[field]]))
+}
+
+/** 通用类型现在的定义：出厂定义套上改过的字段和确认周期。 */
+export function builtinTypeOf(fields: Pick<SettingsFields, 'builtinTypeOverrides' | 'builtinDecayDays'>, name: BuiltinTypeName): CustomType {
+  const override = Object.hasOwn(fields.builtinTypeOverrides, name) ? fields.builtinTypeOverrides[name]! : {}
+  return { ...TYPE_DEFINITIONS[name], ...override, decayDays: decayDaysOf({ customTypes: {}, builtinDecayDays: fields.builtinDecayDays }, name) }
+}
+
+/** 通用类型改过没有：五个字段或确认周期有一项和出厂不同（「已改」据此显示，同预设的 isPresetTypeEdited）。 */
+export function isBuiltinTypeEdited(fields: Pick<SettingsFields, 'builtinTypeOverrides' | 'builtinDecayDays'>, name: BuiltinTypeName): boolean {
+  return !sameType(builtinTypeOf(fields, name), TYPE_DEFINITIONS[name])
+}
+
+/**
+ * 把一类通用类型改成 type，返回改到的 builtinTypeOverrides、builtinDecayDays：五个字段只存和出厂不同的，一个不剩就去掉这一项；
+ * 周期经 withDecayDays。type 的中文名不看（锁定）。
+ */
+export function withBuiltinType(fields: Pick<SettingsFields, 'builtinTypeOverrides' | 'builtinDecayDays'>, name: BuiltinTypeName, type: CustomType):
+  Pick<SettingsFields, 'builtinTypeOverrides' | 'builtinDecayDays'> {
+  const { [name]: _old, ...others } = fields.builtinTypeOverrides
+  const override = overrideOf(type, TYPE_DEFINITIONS[name])
+  return {
+    builtinTypeOverrides: Object.keys(override).length > 0 ? { ...others, [name]: override } : others,
+    builtinDecayDays: withDecayDays({ customTypes: {}, builtinDecayDays: fields.builtinDecayDays }, name, type.decayDays).builtinDecayDays!,
+  }
+}
+
 /** 确认周期的输入：只收 1 到 DECAY_DAYS_MAX 的整数；不合法为 undefined。 */
 export function parseDecayDays(text: string): number | undefined {
   const n = parsePositiveInt(text)
@@ -386,6 +426,8 @@ export interface SettingsFields {
   removedPresets: string[]
   /** 通用类型改过的确认周期（天），按类型名；没改的不在这里。 */
   builtinDecayDays: Record<string, number>
+  /** 通用类型改过的五个字段（builtinTypeOverrides），按类型名；只放和出厂不同的字段，一个不剩的类型不在这里。 */
+  builtinTypeOverrides: Record<string, BuiltinTypeOverride>
   budget: string
   overflow: (typeof OVERFLOW_MODES)[number]
   evidence: (typeof EVIDENCE_LEVELS)[number]
@@ -426,9 +468,9 @@ export interface SettingsFields {
 }
 
 /** 不按单个值比较、写入的几项（见 buildOps）。 */
-export type ListFields = 'scenes' | 'customTypes' | 'removedPresets' | 'builtinDecayDays' | 'dreamsFocusTypes'
+export type ListFields = 'scenes' | 'customTypes' | 'removedPresets' | 'builtinDecayDays' | 'builtinTypeOverrides' | 'dreamsFocusTypes'
 
-/** 各字段在配置段里的路径（scenes、customTypes、builtinDecayDays 按键逐条写，removedPresets、dreamsFocusTypes 整段写，见 buildOps）。用户词典路径不进表单：只在配置文件或对话里改。 */
+/** 各字段在配置段里的路径（scenes、customTypes、builtinDecayDays、builtinTypeOverrides 按键逐条写，removedPresets、dreamsFocusTypes 整段写，见 buildOps）。用户词典路径不进表单：只在配置文件或对话里改。 */
 const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   template: ['template'],
   budget: ['snapshotTokenBudget'],
@@ -459,7 +501,7 @@ export const DREAMS_TIERS = ['gatekeep', 'trust'] as const
 export const DREAMS_FOCUS_DEFAULT: readonly string[] = ['preference', 'profile', 'decision']
 
 const DEFAULTS: SettingsFields = {
-  template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, budget: '4000', overflow: 'relax',
+  template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, builtinTypeOverrides: {}, budget: '4000', overflow: 'relax',
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global',
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
@@ -649,6 +691,21 @@ function builtinDecayDaysOf(value: unknown): Record<string, number> {
 }
 
 /**
+ * 配置段里的 builtinTypeOverrides：和服务端类型表认同一批，只认通用类型名、只取 BUILTIN_OVERRIDE_FIELDS 五项（宿主解析不严格，手写的 label、decayDays 会留在解析结果里）。
+ * 值的类型由配置 schema 校验。写的就是出厂值的字段去掉，算没改过，理由同 builtinDecayDaysOf。
+ */
+function builtinTypeOverridesOf(value: unknown): Record<string, BuiltinTypeOverride> {
+  if (typeof value !== 'object' || value === null) return {}
+  const overrides: Record<string, BuiltinTypeOverride> = {}
+  for (const [name, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (!isBuiltinType(name) || typeof entry !== 'object' || entry === null) continue
+    const picked = overrideOf(entry as BuiltinTypeOverride, TYPE_DEFINITIONS[name])
+    if (Object.keys(picked).length > 0) overrides[name] = picked
+  }
+  return overrides
+}
+
+/**
  * 配置段 → 表单字段。宿主给的是解析过的值，取不到时回落到 schema 默认值。
  * 当前场景指向不存在的场景时服务端按通用运行，这里也显示通用。
  * @param user 宿主快照的用户层：重要记忆的类型只有在这里出现才算用户存过，解析值里的那一份可能只是 schema 默认值。
@@ -665,6 +722,7 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     customTypes: typeof types === 'object' && types !== null ? types as Record<string, CustomType> : {},
     removedPresets: removedPresetsOf(at(section, ['removedPresetTypes'])),
     builtinDecayDays: builtinDecayDaysOf(at(section, ['builtinDecayDays'])),
+    builtinTypeOverrides: builtinTypeOverridesOf(at(section, ['builtinTypeOverrides'])),
     budget: typeof budget === 'number' ? String(budget) : DEFAULTS.budget,
     overflow: oneOf(OVERFLOW_MODES, at(section, PATHS.overflow), DEFAULTS.overflow),
     evidence: oneOf(EVIDENCE_LEVELS, at(section, PATHS.evidence), DEFAULTS.evidence),
@@ -771,6 +829,10 @@ function sameType(a: CustomType | undefined, b: CustomType | undefined): boolean
     && Object.keys(a).length === Object.keys(b).length
 }
 
+function sameOverride(a: BuiltinTypeOverride | undefined, b: BuiltinTypeOverride): boolean {
+  return a !== undefined && Object.keys(a).length === Object.keys(b).length && BUILTIN_OVERRIDE_FIELDS.every(k => a[k] === b[k])
+}
+
 /**
  * 草稿 → 一次提交的操作。只写和已存值不同的字段；scenes、customTypes 按键 set / unset，不整段覆盖
  * （宿主 unset 字典里的键时从 schema 默认值起算再删，删掉的出厂场景不会被补回）。
@@ -800,6 +862,12 @@ export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: 
   }
   for (const name of Object.keys(saved.builtinDecayDays)) {
     if (!Object.hasOwn(draft.builtinDecayDays, name)) ops.push({ op: 'unset', path: ['builtinDecayDays', name] })
+  }
+  for (const [name, override] of Object.entries(draft.builtinTypeOverrides)) {
+    if (!sameOverride(saved.builtinTypeOverrides[name], override)) ops.push({ op: 'set', path: ['builtinTypeOverrides', name], value: override })
+  }
+  for (const name of Object.keys(saved.builtinTypeOverrides)) {
+    if (!Object.hasOwn(draft.builtinTypeOverrides, name)) ops.push({ op: 'unset', path: ['builtinTypeOverrides', name] })
   }
   if (isFocusTypesChanged(saved, draft, counts)) ops.push({ op: 'set', path: DREAMS_FOCUS_PATH, value: [...focusTypesIn(draft, counts)] })
   if (!sameSet(saved.removedPresets, draft.removedPresets)) {
@@ -846,6 +914,25 @@ export function presetTypeChanges(saved: Pool, draft: Pool): { edited: string[];
   return parts
 }
 
+/** 一类通用类型这次怎么变的（保存确认框那一行逐类写一种）。 */
+export type BuiltinTypeChange =
+  | { name: BuiltinTypeName; kind: 'reset' | 'edited' }
+  | { name: BuiltinTypeName; kind: 'period'; from: number | null; to: number | null }
+
+/**
+ * 通用类型的改动，按类型顺序：改完和出厂完全一样的是恢复默认；否则五个字段有变化的是改了；否则只有周期变了，带前后天数。
+ */
+export function builtinTypeChanges(saved: SettingsFields, draft: SettingsFields): BuiltinTypeChange[] {
+  return BUILTIN_TYPE_NAMES.flatMap((name): BuiltinTypeChange[] => {
+    const before = builtinTypeOf(saved, name)
+    const after = builtinTypeOf(draft, name)
+    if (sameType(before, after)) return []
+    if (!isBuiltinTypeEdited(draft, name)) return [{ name, kind: 'reset' }]
+    if (BUILTIN_OVERRIDE_FIELDS.some(field => before[field] !== after[field])) return [{ name, kind: 'edited' }]
+    return [{ name, kind: 'period', from: before.decayDays, to: after.decayDays }]
+  })
+}
+
 // —— 自定义类型 ——
 
 /** 弹层草稿：选择项未选时为空串，确认周期是原文。 */
@@ -867,7 +954,10 @@ export const EMPTY_TYPE_DRAFT: CustomTypeDraft = {
   name: '', label: '', description: '', whenToSave: '', howToUse: '', recall: 'search', governancePriority: 'medium', decayDays: '',
 }
 
-export function draftOf(name: string, type: CustomType): CustomTypeDraft {
+/** 从一类现有定义预填的草稿：两个选择项一定有值。通用类型的表单只用它（档位只会换成另一档，不会变回未选）。 */
+export type FilledTypeDraft = CustomTypeDraft & Pick<CustomType, 'recall' | 'governancePriority'>
+
+export function draftOf(name: string, type: CustomType): FilledTypeDraft {
   return { name, ...type, howToUse: type.howToUse ?? '', decayDays: type.decayDays === null ? '' : String(type.decayDays) }
 }
 
@@ -905,6 +995,29 @@ export function validateTypeDraft(draft: CustomTypeDraft, taken: {
     type: {
       label: draft.label.trim(), description: draft.description.trim(), whenToSave: draft.whenToSave.trim(),
       ...(howToUse === '' ? {} : { howToUse }),
+      recall: draft.recall, decayDays, governancePriority: draft.governancePriority,
+    },
+  }
+}
+
+/**
+ * 校验通用类型的表单草稿（不走 validateTypeDraft：它对通用类型名必报重名）。说明、什么时候记去掉首尾空白后必填；
+ * 确认周期出厂有的不能留空，出厂没有的能留空。中文名、英文名只读，取出厂的。通过时给这一类的完整定义，五个文字字段去掉首尾空白。
+ */
+export function validateBuiltinTypeDraft(name: BuiltinTypeName, draft: FilledTypeDraft):
+  { ok: true; type: CustomType } | { ok: false; errors: Partial<Record<keyof CustomTypeDraft, CustomTypeError>> } {
+  const factory = TYPE_DEFINITIONS[name]
+  const errors: Partial<Record<keyof CustomTypeDraft, CustomTypeError>> = {}
+  for (const key of ['description', 'whenToSave'] as const) {
+    if (draft[key].trim() === '') errors[key] = 'required'
+  }
+  const decayDays = parsePeriodText(draft.decayDays, factory.decayDays === null)
+  if (decayDays === undefined) return { ok: false, errors: { ...errors, decayDays: 'decay-invalid' } }
+  if (Object.keys(errors).length > 0) return { ok: false, errors }
+  return {
+    ok: true,
+    type: {
+      label: factory.label, description: draft.description.trim(), whenToSave: draft.whenToSave.trim(), howToUse: draft.howToUse.trim(),
       recall: draft.recall, decayDays, governancePriority: draft.governancePriority,
     },
   }

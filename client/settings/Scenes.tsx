@@ -1,27 +1,27 @@
 /**
  * 「记什么」的两组小卡和场景弹层（卡片网格同宿主设置页的 Agent 预设：卡身是选择区，操作放在细线下的卡脚，新建是网格下的虚线条）：
  * - 场景：单选卡，点卡身切换；通用场景不能编辑，没有卡脚。
- * - 记忆类型：类型池里每一类一张卡，写哪些场景在用、存了几条和确认周期（卡上只读），分三组：通用五类的弹层只能改确认周期，定义只读；预设能编辑（英文名不变）、
+ * - 记忆类型：类型池里每一类一张卡，写哪些场景在用、存了几条和确认周期（卡上只读），分三组：通用五类能编辑（中文名、英文名不变），不能删，
+ *   要回到出厂在表单里逐项点「恢复默认」；预设能编辑（英文名不变）、
  *   恢复默认、删除，删掉的在组末一行、能恢复；我加的能编辑、删除。删除都是原位确认，确认后直接改草稿。
  * 场景弹层是一个 Dialog，换两种内容：勾选（场景名 + 类型清单）、类型表单。弹层是一次事务：里面的改动
  * （勾选、新建 / 改 / 删类型、类型迁移）先留在弹层里，「确定」时一起并进页面草稿，「取消」、Esc、关闭全部撤销。
- * 从记忆类型列表打开的只有类型表单，确定后直接并进页面草稿。确认周期只在表单里改：预设和我加的在类型表单，通用五类在它们的弹层。
+ * 从记忆类型列表打开的只有类型表单，确定后直接并进页面草稿。确认周期只在表单里改，通用五类的表单是单独的弹层（GeneralTypeDialog）。
  * 换场景、删类型后不再新增哪几类，由保存确认框写（SettingsPage）。
  */
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useT, type Translate } from '../i18n.tsx'
-import type { LocaleKey } from '../locales.ts'
 import { Button } from '../ui/Button.tsx'
 import {
   BUILTIN_TYPE_NAMES, EMPTY_TYPE_DRAFT, GENERAL_SCENE, MAX_SCENES, PRESET_TYPE_NAMES, SCENE_MAX_TYPES, TYPE_DEFINITIONS,
-  decayDaysOf, draftOf, forgetMigrations, isPresetEdited, isPresetScene, isPresetType, isPresetTypeEdited, keepMigrations,
-  memoryCountOf, nextSceneId, parsePeriodText, pendingNames, presetSceneTypes, removeType, renameMigrations, renameType, restorePresetType,
-  sceneTypes, scenesUsing, validateSceneDraft, validateTypeDraft, withDecayDays,
-  type CustomType, type CustomTypeDraft, type MigrationAction, type Migrations, type Pool, type Scene, type SettingsFields,
+  builtinTypeOf, decayDaysOf, draftOf, forgetMigrations, isBuiltinTypeEdited, isPresetEdited, isPresetScene, isPresetType, isPresetTypeEdited, keepMigrations,
+  memoryCountOf, nextSceneId, pendingNames, presetSceneTypes, removeType, renameMigrations, renameType, restorePresetType,
+  sceneTypes, scenesUsing, validateBuiltinTypeDraft, validateSceneDraft, validateTypeDraft, withBuiltinType,
+  type BuiltinTypeName, type CustomType, type CustomTypeDraft, type FilledTypeDraft, type MigrationAction, type Migrations, type Pool, type Scene, type SettingsFields,
 } from './config.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { Dialog, TextField } from './controls.tsx'
-import { PeriodField, TypeFormFields, isPeriodInvalid } from './CustomTypes.tsx'
+import { TypeFormFields, isPeriodInvalid } from './CustomTypes.tsx'
 import { typeLabel } from '../type-label.ts'
 
 type DefinedType = keyof typeof TYPE_DEFINITIONS
@@ -79,7 +79,7 @@ function hasMemories(name: string, saved: SettingsFields, migrations: Migrations
 /** 页面上一次只开一个原位确认：删场景或删类型。 */
 type Removing = { kind: 'scene' | 'type'; id: string }
 
-type DialogMode = { kind: 'scene'; id?: string } | { kind: 'type'; name?: string } | { kind: 'general'; name: DefinedType }
+type DialogMode = { kind: 'scene'; id?: string } | { kind: 'type'; name?: string } | { kind: 'general'; name: BuiltinTypeName }
 
 export function SceneSection({ fields, saved, migrations, counts, canMigrate, disabled, now, onChange }: {
   fields: SettingsFields
@@ -172,7 +172,7 @@ export function SceneSection({ fields, saved, migrations, counts, canMigrate, di
     const label = typeLabel(t, name, { customTypes: fields.customTypes })
     const isBuiltin = BUILTIN.includes(name)
     const isPreset = isPresetType(name)
-    const isEdited = isPresetTypeEdited(name, fields.customTypes)
+    const isEdited = isBuiltin ? isBuiltinTypeEdited(fields, name as BuiltinTypeName) : isPresetTypeEdited(name, fields.customTypes)
     const users = sceneIds.filter(sid => sceneTypes(fields, sid).includes(name)).map(sid => sceneLabel(t, sid, fields.scenes))
     const usage = users.length > 0 ? t('settings.types.usedBy', { names: users.join(t('settings.scene.listSep')) }) : t('settings.types.unused')
     const n = countOf(name, migrations, counts)
@@ -185,7 +185,7 @@ export function SceneSection({ fields, saved, migrations, counts, canMigrate, di
     if (isBuiltin) {
       foot = (
         <Button variant="quiet" disabled={disabled} aria-label={t('settings.types.editAria', { name: label })}
-          onClick={() => { openDialog({ kind: 'general', name: name as DefinedType }) }}>{t('settings.types.edit')}</Button>
+          onClick={() => { openDialog({ kind: 'general', name: name as BuiltinTypeName }) }}>{t('settings.types.edit')}</Button>
       )
     } else if (isRemoving('type', name)) {
       foot = (
@@ -289,10 +289,10 @@ export function SceneSection({ fields, saved, migrations, counts, canMigrate, di
       {dialog?.kind === 'general'
         ? (
           <GeneralTypeDialog
-            name={dialog.name} days={decayDaysOf(fields, dialog.name)} onCancel={() => { setDialog(undefined) }}
+            name={dialog.name} type={builtinTypeOf(fields, dialog.name)} onCancel={() => { setDialog(undefined) }}
             onConfirm={(next) => {
               setDialog(undefined)
-              if (next !== decayDaysOf(fields, dialog.name)) onChange(withDecayDays(fields, dialog.name, next))
+              onChange(withBuiltinType(fields, dialog.name, next))
             }}
           />
         )
@@ -452,7 +452,7 @@ function SceneDialog({ mode, fields, saved, migrations: initialMigrations, count
     const set = (patch: Partial<CustomTypeDraft>) => { setView({ ...form, draft: { ...form.draft, ...patch }, isAsking: false }) }
     const errors = form.attempted ? (() => { const r = validateTypeDraft(form.draft, takenFor(form.original)); return r.ok ? undefined : r.errors })() : undefined
     const back = mode.kind === 'type' ? onCancel : () => { setView(home) }
-    title = t(form.original === undefined ? 'settings.type.addTitle' : 'settings.type.editTitle')
+    title = form.original === undefined ? t('settings.type.addTitle') : label(form.original)
     onBack = mode.kind === 'type' ? undefined : back
     content = <TypeFormFields draft={form.draft} errors={errors} isNameLocked={form.original !== undefined && isPresetType(form.original)} onChange={set} />
     if (form.isAsking && form.original !== undefined) {
@@ -575,51 +575,42 @@ function SceneDialog({ mode, fields, saved, migrations: initialMigrations, count
 }
 
 /**
- * 通用类型的弹层：定义逐项写出原文（模型看到的就是这些），只读；下面只有确认周期能改，和出厂不同时给「恢复默认」。
- * 和类型表单一样是一次事务：「确定」时周期才进页面草稿，「取消」、Esc、关闭都不留改动；周期填错时「确定」置灰。
- * 出厂不用定期确认的能留空（回到不用定期确认），出厂有周期的不能留空：配置里没有给它们关掉提醒的写法。
+ * 通用类型的弹层：和预设、我加的类型同一张表单，中文名、英文名只读，其余预填现在的定义；和出厂不同的字段在项名右边给「恢复默认」。
+ * 是一次事务：「确定」时才进页面草稿，「取消」、Esc、关闭都不留改动。说明、什么时候记必填，第一次点「确定」后提示；
+ * 确认周期填错时「确定」置灰，出厂有周期的两类不能留空。
  */
-function GeneralTypeDialog({ name, days, onCancel, onConfirm }: {
-  name: DefinedType
-  days: number | null
+function GeneralTypeDialog({ name, type, onCancel, onConfirm }: {
+  name: BuiltinTypeName
+  /** 这一类现在的定义（草稿里改过的套上了）。 */
+  type: CustomType
   onCancel: () => void
-  onConfirm: (days: number | null) => void
+  onConfirm: (type: CustomType) => void
 }) {
   const t = useT()
-  const id = useId()
-  const def = TYPE_DEFINITIONS[name]
   const label = typeLabel(t, name, {})
-  const [text, setText] = useState(days === null ? '' : String(days))
-  const canBeNone = def.decayDays === null
-  const value = parsePeriodText(text, canBeNone)
-  const rows: ReadonlyArray<[LocaleKey, ReactNode]> = [
-    ['settings.type.label', def.label],
-    ['settings.type.name', <code className="pm-scene-code">{name}</code>],
-    ['settings.type.description', def.description],
-    ['settings.type.whenToSave', def.whenToSave],
-    ['settings.type.howToUse', def.howToUse],
-    ['settings.type.recall', t(`settings.type.recall.${def.recall}`)],
-    ['settings.type.priority', t(`settings.type.priority.${def.governancePriority}`)],
-  ]
+  const factory = TYPE_DEFINITIONS[name]
+  const canBeNone = factory.decayDays === null
+  const [draft, setDraft] = useState(() => draftOf(name, type))
+  const [isAttempted, setAttempted] = useState(false)
+  const result = validateBuiltinTypeDraft(name, draft)
+  const confirm = () => {
+    if (!result.ok) { setAttempted(true); return }
+    onConfirm(result.type)
+  }
   const footer = (
     <>
       <Button onClick={onCancel}>{t('settings.sceneDialog.cancel')}</Button>
-      <Button variant="primary" disabled={isPeriodInvalid(text, canBeNone)} onClick={() => { if (value !== undefined) onConfirm(value) }}>
-        {t('settings.sceneDialog.confirm')}
-      </Button>
+      <Button variant="primary" disabled={isPeriodInvalid(draft.decayDays, canBeNone)} onClick={confirm}>{t('settings.sceneDialog.confirm')}</Button>
     </>
   )
   return (
     <Dialog title={label} closeLabel={t('settings.sceneDialog.close')} onClose={onCancel} footer={footer}>
       <div className="pm-scene-view">
-        <dl className="pm-type-view">
-          {rows.map(([key, row]) => <div key={key}><dt>{t(key)}</dt><dd>{row}</dd></div>)}
-        </dl>
-        <PeriodField
-          id={`${id}-period`} value={text} canBeNone={canBeNone} onChange={setText}
-          reset={value === def.decayDays
-            ? undefined
-            : { label: t('settings.types.periodResetAria', { name: label }), onClick: () => { setText(def.decayDays === null ? '' : String(def.decayDays)) } }}
+        <TypeFormFields
+          draft={draft} errors={isAttempted && !result.ok ? result.errors : undefined} isNameLocked isLabelLocked canBeNone={canBeNone}
+          defaults={{ draft: draftOf(name, factory), typeLabel: label }}
+          // 表单的两个选择项只会换成另一档，不会变回未选，草稿始终是填满的
+          onChange={(patch) => { setDraft(prev => ({ ...prev, ...patch }) as FilledTypeDraft) }}
         />
       </div>
     </Dialog>
@@ -758,12 +749,8 @@ export const scenesCss = `
 .pm-tile-removed + .pm-tile-removed { margin-top: 4px; }
 .pm-tile-removed .pm-sep { margin: 0; }
 .pm-tile-removed .pm-link { font-weight: 600; }
-.pm-period-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.pm-period-head .pm-link { font-size: 12px; }
-.pm-type-view { display: flex; flex-direction: column; gap: 12px; margin: 0; }
-.pm-type-view div { display: flex; flex-direction: column; gap: 2px; }
-.pm-type-view dt { font-size: 12px; font-weight: 500; line-height: 1.5; color: var(--pm-text-2); }
-.pm-type-view dd { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
+.pm-field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.pm-field-head .pm-link { font-size: 12px; }
 .pm-scene-add-type { align-self: flex-start; margin-top: 4px; font-size: 13px; }
 .pm-scene-foot-note { margin-right: auto; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
 .pm-scene-confirm { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }

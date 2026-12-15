@@ -89,6 +89,17 @@ Upgrading from 0.2.1-beta.2:
 - On update, `validTo: ""` clears a memory's expiry, the same way
   `factTime: ""` does.
 
+#### Settings
+- The five general memory types (Profile, Preference, Facts & lessons,
+  Project, Reference) can now be edited under What to remember › Memory
+  types: everything except the display name and identifier, including the
+  confirmation period. A changed field shows Restore default beside its
+  label, and a changed type shows Edited on its card. General types still
+  can't be deleted.
+- Only the fields you change are saved, in the new `builtinTypeOverrides`
+  config key, so fields you leave alone still pick up improved built-in
+  text in later releases.
+
 ### Changed
 
 #### Memory page
@@ -152,6 +163,14 @@ Upgrading from 0.2.1-beta.2:
   length per search keeps only its default and range; how DeepSeek
   Harness's tool result pruning threshold caps it is in the configuration
   guide.
+- In all memory type forms, read-only boxes keep the normal text color on
+  a set-apart background, multi-line boxes grow with their content up to
+  about eight lines, and the edit dialog is titled with the type's name.
+
+#### Loaded memories
+- The "how to use" lines in the loaded memory snapshot are folded to one
+  line each, so line breaks or headings in a type's usage text no longer
+  disturb the snapshot.
 
 #### Saving and history
 - `memory_save` no longer saves a content update that leaves out `change`.

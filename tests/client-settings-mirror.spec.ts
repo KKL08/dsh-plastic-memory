@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { parse } from 'yaml'
 import {
   BUILTIN_TYPE_NAMES, ENTRY_ID, OVERFLOW_MODES, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES, PRESET_TYPE_NAMES, PROMOTE_TARGETS,
-  RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, fieldsOf, removeType, toPluginConfig, withDecayDays,
+  RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, builtinTypeOf, fieldsOf, removeType, toPluginConfig, withBuiltinType, withDecayDays,
   DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_OUTPUT_FLOOR_CHARS, STEP_RANGES, focusTypesIn,
 } from '../client/settings/config.ts'
 import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../src/governance/dreams-tiers.ts'
@@ -97,6 +97,24 @@ describe('设置页手抄的服务端常量', () => {
       template: 'office', customTypes: config.customTypes.get(), builtinDecayDays: config.builtinDecayDays.get(),
     })
     expect([registry.get('project').decayDays, registry.get('decision').decayDays, registry.get('knowledge').decayDays]).toEqual([30, 60, 90])
+    expect(registry.warnings).toEqual([])
+  })
+
+  it('通用类型的改动写进 Config：服务端类型表拿到的定义和设置页 builtinTypeOf 一致，清空用法是空串', () => {
+    const saved = fieldsOf({})
+    const edited = {
+      ...TYPE_DEFINITIONS.project, description: '我手上的项目', howToUse: '', recall: 'core' as const, governancePriority: 'medium' as const, decayDays: 14,
+    }
+    const draft = { ...saved, ...withBuiltinType(saved, 'project', edited) }
+    const config = new Config(applyOps({}, buildOps(saved, draft)!) as never)
+    const registry = buildTypeRegistry({
+      template: 'office', customTypes: config.customTypes.get(),
+      builtinDecayDays: config.builtinDecayDays.get(), builtinTypeOverrides: config.builtinTypeOverrides.get(),
+    })
+    const { name, ...server } = registry.get('project')
+    expect(name).toBe('project')
+    expect(server).toEqual(builtinTypeOf(draft, 'project'))
+    expect(server).toEqual(edited)
     expect(registry.warnings).toEqual([])
   })
 

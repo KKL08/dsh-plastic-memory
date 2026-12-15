@@ -252,6 +252,27 @@ describe('索引与引导', () => {
       expect(a.tokens.fixed).toBeGreaterThan(b.tokens.fixed)
     })
 
+    it('用户写的用法带换行、标题行时折成一行：仍是一行一类，不打乱快照结构', () => {
+      const edited = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides: { preference: { howToUse: '照做。\n\n## 例外\n  用户这次另有要求时按这次的' } } })
+      const { text } = assembleSnapshot({ ...base, registry: edited, records: [know, pref] })
+      expect(text).toContain(`${TYPE_USAGE_HEADING}\n- 行为偏好：照做。 ## 例外 用户这次另有要求时按这次的\n- ${registry.get('knowledge').label}：`)
+      expect(text).not.toMatch(/^## 例外/m)
+    })
+
+    it('通用类型的用法改成空串：这一类不出用法行，其余照常', () => {
+      const edited = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides: { preference: { howToUse: '' } } })
+      const { text } = assembleSnapshot({ ...base, registry: edited, records: [know, pref] })
+      expect(text).toContain(`${TYPE_USAGE_HEADING}\n- ${registry.get('knowledge').label}：${registry.get('knowledge').howToUse}`)
+      expect(text).not.toContain(`- ${registry.get('preference').label}：`)
+    })
+
+    it('用法只有空白：这一类不出用法行', () => {
+      const edited = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides: { preference: { howToUse: '  \n ' } } })
+      const { text } = assembleSnapshot({ ...base, registry: edited, records: [know, pref] })
+      expect(text).toContain(`${TYPE_USAGE_HEADING}\n- ${registry.get('knowledge').label}：${registry.get('knowledge').howToUse}`)
+      expect(text).not.toContain(`- ${registry.get('preference').label}：`)
+    })
+
     it('带入的类型都没写用法、或记忆全被上限截掉时，不出这一段', () => {
       const custom = buildTypeRegistry({ template: 'custom', customTypes: { term: { label: '术语', description: 'd', whenToSave: 'w', recall: 'search', decayDays: null, governancePriority: 'medium' } }, scenes: {} })
       expect(assembleSnapshot({ ...base, registry: custom, records: [record({ id: 'mem_t', type: 'term', name: '灰度' })] }).text).not.toContain(TYPE_USAGE_HEADING)

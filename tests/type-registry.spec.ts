@@ -345,3 +345,70 @@ describe('通用类型的确认周期', () => {
     expect(registry.warnings.join('\n')).toMatch(/project[\s\S]*knowledge[\s\S]*reference/)
   })
 })
+
+describe('通用类型的改动 builtinTypeOverrides', () => {
+  const factory = (name: string) => BUILTIN_TYPES.find(t => t.name === name)!
+
+  it('按字段覆盖，没写的字段用出厂值；和 builtinDecayDays 同时生效，当前场景没有它时读到的也是改过的', () => {
+    const overrides = {
+      project: { description: '我手上各件事的进度', recall: 'core' as const },
+      profile: { whenToSave: '用户说到自己时', howToUse: '按用户背景回答', governancePriority: 'high' as const },
+    }
+    const registry = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides: overrides, builtinDecayDays: { project: 30 } })
+    expect(registry.get('project')).toEqual({ ...factory('project'), description: '我手上各件事的进度', recall: 'core', decayDays: 30 })
+    expect(registry.all().find(t => t.name === 'project')).toEqual(registry.get('project'))
+    expect(registry.get('profile')).toEqual({ ...factory('profile'), whenToSave: '用户说到自己时', howToUse: '按用户背景回答', governancePriority: 'high' })
+    expect(registry.get('knowledge')).toEqual(factory('knowledge'))
+    expect(registry.warnings).toEqual([])
+
+    const writing = buildTypeRegistry({
+      template: 'scene-1', customTypes: {}, builtinTypeOverrides: overrides,
+      scenes: { 'scene-1': { label: '写作', types: ['preference'] } },
+    })
+    expect(writing.has('project')).toBe(false)
+    expect(writing.get('project').recall).toBe('core')
+  })
+
+  it('空对象、某类写成空对象都等于没改', () => {
+    const plain = buildTypeRegistry({ template: 'coding', customTypes: {} })
+    for (const builtinTypeOverrides of [{}, { project: {} }] as Record<string, object>[]) {
+      const registry = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides })
+      expect(registry.all()).toEqual(plain.all())
+      expect(registry.renderSaveDescription()).toBe(plain.renderSaveDescription())
+      expect(registry.warnings).toEqual([])
+    }
+  })
+
+  it('不是通用类型的名字（预设、退役、不存在的）：忽略并警告，那些类型按原定义', () => {
+    const registry = buildTypeRegistry({
+      template: 'office', customTypes: {},
+      builtinTypeOverrides: { decision: { description: '改预设' }, commitment: { description: '改退役' }, ghost: { description: '不存在' } },
+    })
+    expect(registry.get('decision')).toEqual(PRESET_TYPES.find(t => t.name === 'decision'))
+    expect(registry.get('commitment')).toEqual(RETIRED_TYPES.find(t => t.name === 'commitment'))
+    expect(registry.warnings).toEqual(['builtinTypeOverrides 里的 decision、commitment、ghost 不是通用类型，已忽略'])
+  })
+
+  it('只取说明、什么时候记、带入后怎么用、召回档位、治理优先级五项：手写的中文名、英文名、确认周期不生效', () => {
+    const registry = buildTypeRegistry({
+      template: 'coding', customTypes: {},
+      builtinTypeOverrides: { project: { description: '新说明', label: '我的项目', name: 'proj', decayDays: 1 } as never },
+    })
+    expect(registry.get('project')).toEqual({ ...factory('project'), description: '新说明' })
+    expect(registry.has('proj')).toBe(false)
+  })
+
+  it('带入后怎么用写成空串：按空串生效，不退回出厂用法', () => {
+    const registry = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides: { knowledge: { howToUse: '' } } })
+    expect(registry.get('knowledge').howToUse).toBe('')
+  })
+
+  it('memory_save 的说明里是用户写的说明和什么时候记，不再是出厂那份', () => {
+    const text = buildTypeRegistry({
+      template: 'coding', customTypes: {},
+      builtinTypeOverrides: { profile: { description: '我自己的背景', whenToSave: '我提到自己的时候' } },
+    }).renderSaveDescription()
+    expect(text).toContain('- profile（用户画像）：我自己的背景\n  什么时候记：我提到自己的时候')
+    expect(text).not.toContain(factory('profile').description)
+  })
+})

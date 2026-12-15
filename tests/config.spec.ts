@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
+import z from '@deepseek-ai/schemastery'
 import { Config } from '../src/index.ts'
-import { PRESET_SCENES } from '../src/type-registry.ts'
+import { BUILTIN_TYPES, PRESET_SCENES, buildTypeRegistry } from '../src/type-registry.ts'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
@@ -48,6 +49,7 @@ describe('Config schema', () => {
       scenes: PRESET_SCENES,
       removedPresetTypes: [],
       builtinDecayDays: {},
+      builtinTypeOverrides: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false, toolLoading: 'on-demand' },
       search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
       retention: { days: 14 },
@@ -64,7 +66,7 @@ describe('Config schema', () => {
   it('进 GUI 的字段是 volatile 引用（用时 .get()），writeMode 与 memoryRoot 不是', () => {
     const value = new Config({} as never)
     const refs = [
-      value.template, value.customTypes, value.scenes, value.removedPresetTypes, value.builtinDecayDays, value.snapshotTokenBudget, value.snapshotOverflow, value.evidenceLookup,
+      value.template, value.customTypes, value.scenes, value.removedPresetTypes, value.builtinDecayDays, value.builtinTypeOverrides, value.snapshotTokenBudget, value.snapshotOverflow, value.evidenceLookup,
       value.governance.enabled, value.governance.health.sensitivity, value.governance.globalPromoteTarget, value.governance.scan.tokenCap, value.governance.toolLoading,
       value.subagent.maxSavesPerSession, value.accent,
     ]
@@ -127,6 +129,32 @@ describe('Config schema', () => {
     expect(new Config({} as never).builtinDecayDays.get()).toEqual({})
     expect(new Config(parse('builtinDecayDays:\n  project: 30\n') as never).builtinDecayDays.get()).toEqual({ project: 30 })
     expect(() => new Config({ builtinDecayDays: { project: 'monthly' } } as never)).toThrow()
+  })
+
+  it('通用类型的改动 builtinTypeOverrides：默认不改，五个字段都选填，取值和 customTypes 同名字段一样校验', () => {
+    expect(new Config({} as never).builtinTypeOverrides.get()).toEqual({})
+    const yaml = 'builtinTypeOverrides:\n  project:\n    recall: core\n    howToUse: ""\n  profile:\n    description: 我的背景\n    whenToSave: 说到自己时\n    governancePriority: high\n'
+    expect(new Config(parse(yaml) as never).builtinTypeOverrides.get()).toEqual({
+      project: { recall: 'core', howToUse: '' },
+      profile: { description: '我的背景', whenToSave: '说到自己时', governancePriority: 'high' },
+    })
+    expect(() => new Config({ builtinTypeOverrides: { project: { recall: 'always' } } } as never)).toThrow()
+    expect(() => new Config({ builtinTypeOverrides: { project: { governancePriority: 'urgent' } } } as never)).toThrow()
+    expect(() => new Config({ builtinTypeOverrides: { project: { description: 3 } } } as never)).toThrow()
+  })
+
+  it('还不认识 builtinTypeOverrides 的旧版本读到带它的配置：照常加载、这一项原样留着，类型表按出厂', () => {
+    // 旧版本的 schema = 现在的 schema 去掉这个键
+    const { builtinTypeOverrides: _added, ...olderFields } = Config.dict!
+    const OlderConfig = z.object(olderFields)
+    const raw = { template: 'coding', builtinDecayDays: { project: 30 }, builtinTypeOverrides: { project: { description: '我改的说明', recall: 'core' } } }
+    const older = new OlderConfig(raw as never) as unknown as Config & { builtinTypeOverrides: unknown }
+    expect(older.builtinTypeOverrides).toEqual({ project: { description: '我改的说明', recall: 'core' } })
+    const registry = buildTypeRegistry({
+      template: older.template.get(), customTypes: older.customTypes.get(), scenes: older.scenes.get(),
+      removedPresetTypes: older.removedPresetTypes.get(), builtinDecayDays: older.builtinDecayDays.get(),
+    })
+    expect(registry.get('project')).toEqual({ ...BUILTIN_TYPES.find(t => t.name === 'project'), decayDays: 30 })
   })
 
   it('自定义类型的 howToUse 选填：写了原样读回，不写就没有这一项', () => {

@@ -7,6 +7,7 @@ import {
   OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
   DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf,
   STEP_RANGES, editedFields, stepInRange, stepDreamsCap,
+  builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf,
 } from './config.ts'
 import { DEFAULT_SECTION } from './config-form.fake.ts'
 
@@ -233,6 +234,86 @@ describe('确认周期', () => {
   it('输入框原文：能留空的类型留空是不用定期确认，不能留空的留空和填错一样不收', () => {
     expect([parsePeriodText(' ', true), parsePeriodText('', false)]).toEqual([null, undefined])
     expect([parsePeriodText('30', true), parsePeriodText('30', false), parsePeriodText('0', true)]).toEqual([30, 30, undefined])
+  })
+})
+
+describe('通用类型的编辑', () => {
+  it('读配置只取通用类型名下的五个字段：中文名、确认周期等手写的键和不认识的类型名都不取；写的就是出厂值的算没改过', () => {
+    const fields = fieldsOf({ builtinTypeOverrides: {
+      profile: { description: '我的画像', label: '画像', decayDays: 3, name: 'x' },
+      project: { recall: 'core', howToUse: '', governancePriority: TYPE_DEFINITIONS.project.governancePriority },
+      decision: { description: 'd' }, ghost: { description: 'd' },
+    } })
+    expect(fields.builtinTypeOverrides).toEqual({ profile: { description: '我的画像' }, project: { recall: 'core', howToUse: '' } })
+    expect(fieldsOf({}).builtinTypeOverrides).toEqual({})
+    expect(builtinTypeOf(fields, 'profile')).toEqual({ ...TYPE_DEFINITIONS.profile, description: '我的画像' })
+    expect(builtinTypeOf(fields, 'project')).toEqual({ ...TYPE_DEFINITIONS.project, recall: 'core', howToUse: '' })
+  })
+
+  it('存法：和出厂相同的字段不写；清空「带入后怎么用」写出空串；按键 set，字段全恢复后 unset', () => {
+    const saved = base()
+    const edited = { ...saved, ...withBuiltinType(saved, 'project', { ...TYPE_DEFINITIONS.project, description: '新说明', howToUse: '', recall: 'core' }) }
+    expect(edited.builtinTypeOverrides).toEqual({ project: { description: '新说明', howToUse: '', recall: 'core' } })
+    expect(edited.builtinDecayDays).toEqual({})
+    expect(buildOps(saved, edited)).toEqual([
+      { op: 'set', path: ['builtinTypeOverrides', 'project'], value: { description: '新说明', howToUse: '', recall: 'core' } },
+    ])
+
+    const stored = base({ builtinTypeOverrides: { project: { recall: 'core' }, profile: { description: 'x' } }, builtinDecayDays: { project: 30 } })
+    const reset = { ...stored, ...withBuiltinType(stored, 'project', TYPE_DEFINITIONS.project) }
+    expect(reset.builtinTypeOverrides).toEqual({ profile: { description: 'x' } })
+    expect(reset.builtinDecayDays).toEqual({})
+    expect(buildOps(stored, reset)).toEqual([
+      { op: 'unset', path: ['builtinDecayDays', 'project'] },
+      { op: 'unset', path: ['builtinTypeOverrides', 'project'] },
+    ])
+  })
+
+  it('周期照旧写进 builtinDecayDays，五个字段没变时不碰 builtinTypeOverrides', () => {
+    const saved = base()
+    const draft = { ...saved, ...withBuiltinType(saved, 'knowledge', { ...TYPE_DEFINITIONS.knowledge, decayDays: 30 }) }
+    expect(buildOps(saved, draft)).toEqual([{ op: 'set', path: ['builtinDecayDays', 'knowledge'], value: 30 }])
+  })
+
+  it('「已改」按和出厂比：五个字段或确认周期有一项不同才算；配置里写的就是出厂值不算', () => {
+    expect(isBuiltinTypeEdited(base(), 'project')).toBe(false)
+    expect(isBuiltinTypeEdited(base({ builtinTypeOverrides: { project: { howToUse: '' } } }), 'project')).toBe(true)
+    expect(isBuiltinTypeEdited(base({ builtinDecayDays: { project: 30 } }), 'project')).toBe(true)
+    expect(isBuiltinTypeEdited(base({ builtinTypeOverrides: { profile: { recall: 'passive' } } }), 'project')).toBe(false)
+    expect(isBuiltinTypeEdited(fieldsOf({ builtinTypeOverrides: { project: { recall: TYPE_DEFINITIONS.project.recall } } }), 'project')).toBe(false)
+    // 绕开读取时的剥离、直接构造：覆盖或周期写的是出厂值，也不算改过
+    expect(isBuiltinTypeEdited(base({ builtinTypeOverrides: { project: { recall: TYPE_DEFINITIONS.project.recall } } }), 'project')).toBe(false)
+    expect(isBuiltinTypeEdited(base({ builtinDecayDays: { project: TYPE_DEFINITIONS.project.decayDays! } }), 'project')).toBe(false)
+  })
+
+  it('表单校验另走一条：说明、什么时候记去掉空白后必填；出厂有周期的不能留空，其余能留空；中文名、英文名不查', () => {
+    const draft = draftOf('project', TYPE_DEFINITIONS.project)
+    expect(validateBuiltinTypeDraft('project', draft)).toEqual({ ok: true, type: TYPE_DEFINITIONS.project })
+    expect(validateBuiltinTypeDraft('project', { ...draft, description: '  ', whenToSave: '', decayDays: '' }))
+      .toEqual({ ok: false, errors: { description: 'required', whenToSave: 'required', decayDays: 'decay-invalid' } })
+    expect(validateBuiltinTypeDraft('profile', { ...draftOf('profile', TYPE_DEFINITIONS.profile), decayDays: '' }))
+      .toEqual({ ok: true, type: TYPE_DEFINITIONS.profile })
+    expect(validateBuiltinTypeDraft('profile', { ...draftOf('profile', TYPE_DEFINITIONS.profile), decayDays: '0' }))
+      .toEqual({ ok: false, errors: { decayDays: 'decay-invalid' } })
+  })
+
+  it('五个文字字段存之前去掉首尾空白：清空用法时残留的空白存成空串，末尾多的空白不算改过', () => {
+    const draft = draftOf('project', TYPE_DEFINITIONS.project)
+    const result = validateBuiltinTypeDraft('project', { ...draft, description: `${draft.description}\n `, howToUse: ' \n' })
+    expect(result).toEqual({ ok: true, type: { ...TYPE_DEFINITIONS.project, howToUse: '' } })
+    const saved = base()
+    if (result.ok) expect(withBuiltinType(saved, 'project', result.type).builtinTypeOverrides).toEqual({ project: { howToUse: '' } })
+  })
+
+  it('确认框那一行逐类只写一种：回到出厂写恢复默认；否则五个字段变了写改了；否则只写周期的前后', () => {
+    const saved = base({ builtinTypeOverrides: { profile: { description: 'x' } }, builtinDecayDays: { profile: 30 } })
+    const draft = base({ builtinTypeOverrides: { preference: { recall: 'search' } }, builtinDecayDays: { knowledge: 30, preference: 10 } })
+    expect(builtinTypeChanges(saved, draft)).toEqual([
+      { name: 'profile', kind: 'reset' },
+      { name: 'preference', kind: 'edited' },
+      { name: 'knowledge', kind: 'period', from: 90, to: 30 },
+    ])
+    expect(builtinTypeChanges(saved, saved)).toEqual([])
   })
 })
 
