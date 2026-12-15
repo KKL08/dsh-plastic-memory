@@ -37,6 +37,9 @@ Upgrading from 0.2.1-beta.2:
   one; a run is now restored as a whole. Runs from before this release have
   no pre-run snapshot, so they can't be restored. Drafts you adopted can
   still be undone.
+- This release is also tested on DeepSeek Harness v0.3.0-rc.2. That version
+  needs Node.js 24.22.3 or later in the 24 line, or 26.13.1 or later; the
+  plugin's own requirement is unchanged.
 
 ### Added
 
@@ -249,6 +252,9 @@ Upgrading from 0.2.1-beta.2:
   `scripts/eval-change-kind.ts`) runs hand-written samples through
   `memory_save` against a real model and scores which change kind it picks;
   it runs only by hand or from a manually started GitHub Actions workflow.
+- Development and CI now run against DeepSeek Harness v0.3.0-rc.2; a
+  separate job still runs the same suite on v0.2.2-rc.1, the oldest
+  supported version.
 
 ### Fixed
 
@@ -276,6 +282,14 @@ Upgrading from 0.2.1-beta.2:
 - A Brewing Dreams run that merged memories counted one changed memory for
   the whole merge in the run summary and the overview card. It now counts
   every memory in the merge.
+- On DeepSeek Harness v0.3.0, Open file, Open folder and Show in Finder on
+  the Memory page and in Settings did nothing. They now work; earlier
+  versions of DeepSeek Harness are unaffected.
+- On DeepSeek Harness v0.3.0, a to-do reminder, plugin reference, timeline
+  priority notice or computer-use notice placed just before your message
+  could make the turn count as not started by you, so `memory_save` would
+  not record what you said as stated by you. These notices were also
+  searchable as if they were chat messages. Both are fixed.
 
 ## [0.2.1-beta.2] - 2026-12-12
 
