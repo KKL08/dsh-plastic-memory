@@ -142,6 +142,13 @@ describe('五种改动性质一套说法', () => {
     expect(parameters().properties.supersedes!.description).toMatch(/被这条整个接替的旧记忆[^。]*随即失效/)
   })
 
+  it('supersedes 讲找不到的后果：id 找不到整条不保存；update 显式传入时这个字段改成实际接替上的', () => {
+    expect(block('旧内容去哪：')).toMatch(/supersedes 接替的旧记忆会失效、搜不到。[^。]*id 找不到[^。]*整条不保存/)
+    const supersedes = parameters().properties.supersedes!.description
+    expect(supersedes).toMatch(/也搜不到。[^。]*id 找不到[^。]*整条不保存/)
+    expect(supersedes).toMatch(/update[^。]*传[^。]*实际接替上的/)
+  })
+
   it('全部文字里没有拿不准按状态变化、值变了填 state-change 这类兜底说法', () => {
     for (const text of allSaveTexts()) {
       expect(text).not.toMatch(/拿不准[^。]*state-change/)

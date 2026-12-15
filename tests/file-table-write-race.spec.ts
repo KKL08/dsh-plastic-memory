@@ -15,6 +15,7 @@ import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { executeConfirm } from '../src/tools/confirm.ts'
 import { executePromote } from '../src/tools/promote.ts'
 import { globalConfirmCode, runSavePipeline } from '../src/pipeline.ts'
+import { renderSaveResult } from '../src/tools/save.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
@@ -376,6 +377,49 @@ describe('memory_save supersedes：读到旧记忆之后、置 superseded 之前
     expect(r.kind).toBe('saved')
     vi.restoreAllMocks()
     expect((await store.get(old.record.id, { workspacePath: '/proj' }))!.status).toBe('active')
+  })
+
+  it.each([
+    ['新建', false],
+    ['更新', true],
+  ])('%s：其间被别的会话改写过的目标不进主记录，回执写它写入时被别处改动', async (_label, isUpdate) => {
+    const store = new MemoryStore(newTable(), undefined, new InMemoryBatchKvTable())
+    const deps = { store, registry, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), workspacePath: '/proj' as string | undefined, session: { id: 's1', lastSeq: 42 } }
+    const old = await runSavePipeline(candidate({ content: '旧说法' }), deps)
+    const live = await runSavePipeline(candidate({ name: '另一条旧的', content: '另一件事的旧说法', force: true }), deps)
+    const target = await runSavePipeline(candidate({ name: '要更新的', content: '要更新的说法', force: true }), deps)
+    if (old.kind !== 'saved' || live.kind !== 'saved' || target.kind !== 'saved') throw new Error('seed')
+    afterGet(store, old.record.id, loc => store.update(loc.record, r => ({ ...r, content: '别的会话改的', updatedAt: later })).then(() => {}))
+    const supersedes = [old.record.id, live.record.id]
+    const r = await runSavePipeline(isUpdate
+      ? candidate({ action: 'update', change: 'correct', id: target.record.id, name: '要更新的', content: '改过的说法', supersedes })
+      : candidate({ content: '完全不同的新说法', force: true, supersedes }), deps)
+    vi.restoreAllMocks()
+    if (r.kind !== 'saved' && r.kind !== 'updated') throw new Error(r.kind)
+    expect((await store.get(r.record.id, { workspacePath: '/proj' }))!.supersedes).toEqual([live.record.id])
+    expect(renderSaveResult(r)).toContain(`${old.record.id} 写入时被别处改动，没有接替。`)
+    expect((await store.get(old.record.id, { workspacePath: '/proj' }))!.status).toBe('active')
+  })
+})
+
+describe('memory_save update 带 supersedes：读到目标之后、写入之前它的 supersedes 被别处改过', () => {
+  const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
+  const later = 1_700_000_005_000
+
+  it('别的写入给它记上了已失效的 A，再传 A：按写入时的原记录判原有关系保留', async () => {
+    const store = new MemoryStore(newTable(), undefined, new InMemoryBatchKvTable())
+    const deps = { store, registry, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), workspacePath: '/proj' as string | undefined, session: { id: 's1', lastSeq: 42 } }
+    const a = await runSavePipeline(candidate({ content: '旧说法' }), deps)
+    if (a.kind !== 'saved') throw new Error(a.kind)
+    const successor = await runSavePipeline(candidate({ name: '真正的接替者', content: '完全不同的新说法', force: true, supersedes: [a.record.id] }), deps)
+    const target = await runSavePipeline(candidate({ name: '要更新的', content: '要更新的说法', force: true }), deps)
+    if (successor.kind !== 'saved' || target.kind !== 'saved') throw new Error('seed')
+    afterGet(store, target.record.id, loc => store.update(loc.record, r => ({ ...r, supersedes: [a.record.id], updatedAt: later })).then(() => {}))
+    const r = await runSavePipeline(candidate({ action: 'update', change: 'correct', id: target.record.id, name: '要更新的', content: '改过的说法', supersedes: [a.record.id] }), deps)
+    vi.restoreAllMocks()
+    if (r.kind !== 'updated') throw new Error(r.kind)
+    expect((await store.get(target.record.id, { workspacePath: '/proj' }))!.supersedes).toEqual([a.record.id])
+    expect(renderSaveResult(r)).toContain(`${a.record.id} 已失效，原有关系保留。`)
   })
 })
 

@@ -119,7 +119,7 @@ const saveGuide = (allowMessageRef: boolean) => `在任务过程中主动记下�
 change 按顺序问：
 ${CHANGE_KIND_QUESTIONS}
 
-旧内容去哪：state-change 和 replace 把旧正文存成历史版本，memory_search 用 id 配 history 能读到。关键词检索只比对现在的内容，以及变化记录（最多留 ${CHANGE_TRAIL_CAP} 条）里 previous 摘的那句，命中那句时给的也是现在的内容。supersedes 接替的旧记忆会失效、搜不到。旧状态以后还要作为一条记忆被查到，就把新状态另建一条，用 related 连上；旧那条里现在不成立的部分照上面第 3 问改。
+旧内容去哪：state-change 和 replace 把旧正文存成历史版本，memory_search 用 id 配 history 能读到。关键词检索只比对现在的内容，以及变化记录（最多留 ${CHANGE_TRAIL_CAP} 条）里 previous 摘的那句，命中那句时给的也是现在的内容。supersedes 接替的旧记忆会失效、搜不到。有 id 找不到时整条不保存。旧状态以后还要作为一条记忆被查到，就把新状态另建一条，用 related 连上；旧那条里现在不成立的部分照上面第 3 问改。
 
 正文写法：
 - 结论在前；原因、依据这类补充接在句号后，写在同一段，不加括号补注。
