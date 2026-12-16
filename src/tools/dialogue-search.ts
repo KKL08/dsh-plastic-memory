@@ -160,10 +160,11 @@ export const COVERAGE_ORDER_MAX_TERMS = 8
 /** 按码点限制原话查询长度，控制计数和全文表达式的大小。 */
 export const DIALOGUE_QUERY_MAX_CHARS = 2048
 /**
- * 首轮挑段时重新分词的文字量上限（token），扩查每一路是它的三分之一。挑段的耗时和文字量成正比，平常的候选池碰不到它，
- * 只防 300 条都是长消息这种极端情况。只限挑段；融合时按原查询给扩查消息算命中项的分词另计。
+ * 首轮挑段时重新分词的文字量上限（token），扩查每一路是它的三分之一。挑段的耗时和文字量成正比，用这个上限控制一次检索在本机挑段的耗时；
+ * 到了上限，后面的消息给第 0 段、不丢。它不管送给模型的原话量（那由原话 token 上限和整次输出字数上限管）。
+ * 只限挑段；融合时按原查询给扩查消息算命中项的分词另计。
  */
-export const DIALOGUE_EVIDENCE_MAX_TOKENS = 200_000
+export const DIALOGUE_EVIDENCE_MAX_TOKENS = 100_000
 /** 扩查每一路挑段的文字量上限：几路扩查加起来和首轮同一个量级。 */
 export const DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS = Math.floor(DIALOGUE_EVIDENCE_MAX_TOKENS / 3)
 

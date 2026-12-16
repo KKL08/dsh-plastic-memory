@@ -855,11 +855,11 @@ describe('检索', () => {
   })
 
   describe('挑段的文字量上限', () => {
-    /** 20 段约 5940 token 的消息：第 5 段带检索词，其余是 297 token 的汉字段。 */
-    const long = (words: string) => Array.from({ length: 20 }, (_, i) => i === 5 ? `${words} ${'汉'.repeat(475)}` : '汉'.repeat(495))
+    /** 10 段约 2970 token 的消息：第 5 段带检索词，其余是 297 token 的汉字段。 */
+    const long = (words: string) => Array.from({ length: 10 }, (_, i) => i === 5 ? `${words} ${'汉'.repeat(475)}` : '汉'.repeat(495))
     const picked = (m: DialogueMessageCandidate) => m.segments.map(s => [s.segment, s.matched])
 
-    it('60 条约 6000 token 的候选：首轮前 34 条正常挑段，后 26 条给第 0 段、命中项为空，60 条都在、档位和命中项不变', () => {
+    it('60 条约 3000 token 的候选：首轮前 34 条正常挑段，后 26 条给第 0 段、命中项为空，60 条都在、档位和命中项不变', () => {
       const texts = long('needle anchor')
       const tokens = texts.reduce((sum, text) => sum + tokenTenths(text), 0) / 10
       expect(tokens).toBeGreaterThan(DIALOGUE_EVIDENCE_MAX_TOKENS / 34)
@@ -868,7 +868,7 @@ describe('检索', () => {
       put('s', Array.from({ length: 60 }, () => texts))
       const result = run('needle anchor')
       expect(result.messages).toHaveLength(60)
-      expect(result.messages.every(m => m.tier === 'all' && m.matched.join() === 'needle,anchor' && m.segmentCount === 20)).toBe(true)
+      expect(result.messages.every(m => m.tier === 'all' && m.matched.join() === 'needle,anchor' && m.segmentCount === 10)).toBe(true)
       expect(result.messages.map(picked)).toEqual([
         ...Array.from({ length: 34 }, () => [[5, ['needle', 'anchor']]]),
         ...Array.from({ length: 26 }, () => [[0, []]]),

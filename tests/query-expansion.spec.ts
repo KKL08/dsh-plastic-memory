@@ -64,7 +64,7 @@ const NEIGHBOR_20 = '闲聊 二十轮的旁话'
 const WEAK_MANY = Array.from({ length: 20 }, (_, i) => `k${i + 1}`)
 const BIG_TEXT = `限流 阈值 ${'丙'.repeat(461)}`
 const HUGE_TURNS = 14
-const HUGE_TEXT = `${'汉'.repeat(2600)} qzexpand ${'汉'.repeat(7300)}`
+const HUGE_TEXT = `${'汉'.repeat(1300)} qzexpand ${'汉'.repeat(3650)}`
 
 function logs(): Record<string, SessionLog> {
   return {
@@ -1372,7 +1372,7 @@ describe('候选补读时全部消失', () => {
   })
 })
 
-it('扩查那一路挑段按扩查的文字量上限算：14 条约 6000 token 的消息，前 12 条给出命中段，其余给第 0 段', async () => {
+it('扩查那一路挑段按扩查的文字量上限算：14 条约 3000 token 的消息，前 12 条给出命中段，其余给第 0 段', async () => {
   const { deps } = await setup({ sessions: ['huge', 'cur'], source: 'dialogue', reply: textReply('qzexpand'), budget: 30_000 })
   const state = db.state()
   if (state.status === 'none') throw new Error('未建库')
