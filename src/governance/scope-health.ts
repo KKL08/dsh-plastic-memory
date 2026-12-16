@@ -393,6 +393,8 @@ export function coverageText(c: CheckupCoverage, opts: { isLastCheckup?: boolean
     const stop = opts.isLastCheckup === true ? undefined : COVERAGE_STOP_TEXT[c.stopped]
     if (stop !== undefined) parts.push(stop)
   }
+  // 待比只在多批轮里有；不管这次发了几批都写，比完了不提
+  if (c.pairs !== undefined && c.pairs.pending > 0) parts.push(`相关记忆的组合还有 ${c.pairs.pending} 组没比（共 ${c.pairs.total} 组），下次体检接着比`)
   if (c.oldestCheckedAt !== null) parts.push(`最久一次检查在 ${localDay(c.oldestCheckedAt)}`)
   if (c.baseline === 'unavailable') parts.push('指令文件取不到，没对照')
   if (c.baseline === 'truncated') parts.push('指令文件未读全或规则超过发送上限，只对照了其中一部分')

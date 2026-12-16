@@ -69,7 +69,7 @@ describe('部分覆盖', () => {
     const lines = text(r).split('\n')
     expect(lines[0]).toContain('其中 2 个范围的内容检查没覆盖全（见各行）')
     expect(lines.find(l => l.startsWith('- global：'))).toContain('｜内容检查共 3 条，这次查了 1 条；从没查过 2 条')
-    expect(lines.find(l => l.startsWith(`- ${PROJECT}：`))).toContain('｜内容检查共 4 条（含全局 3 条），这次查了 0 条；从没查过 4 条；这次没轮到，下次再查')
+    expect(lines.find(l => l.startsWith(`- ${PROJECT}：`))).toContain('｜内容检查共 4 条（含全局 3 条），这次查了 0 条；从没查过 1 条；这次没轮到，下次再查')
   })
 
   it('memory_health 单范围：带覆盖一行、写明是上次体检的，不说「记忆库健康」，给一条「覆盖不全」的建议', async () => {

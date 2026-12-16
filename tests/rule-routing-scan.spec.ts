@@ -208,6 +208,24 @@ async function twoBatches(opts: { longRule?: string; ids?: string[] } = {}) {
   return { w, m: ruleModel() }
 }
 
+it('两条规则单独装得下、同批挤掉一条时，自身都算查过，零调用仍报截断', async () => {
+  const w = await world()
+  w.layers.global = [w.file('global', `apple ${'x'.repeat(36_000)}\n\norange ${'y'.repeat(36_000)}`)]
+  await w.put({ id: 'mem_a', content: 'apple' })
+  await w.put({ id: 'mem_b', content: 'orange' })
+  await w.put({ id: 'mem_pad', content: '垫'.repeat(51_000) })
+  const m = ruleModel()
+  for (let i = 0; i < 2; i++) {
+    const result = await w.scan(GLOBAL, m)
+    expect(m.calls).toHaveLength(2)
+    expect(m.calls.find(c => c.ids.includes('mem_a'))!.rules).toHaveLength(1)
+    expect(result.kind === 'single' && result.rounds![0]!.coverage).toMatchObject({
+      baseline: 'truncated', checkedNow: i === 0 ? 3 : 0, never: 0, changed: 0, awaiting: 0, stopped: 'done',
+    })
+    expect(result.kind === 'single' && result.notes.map(n => n.code)).toContain('baseline-truncated')
+  }
+})
+
 describe('全部重查做完之前不路由', () => {
   it('那一次全带；被上限打断后下一次普通体检仍全带、已查完的批命中、不重记水位；全部查完后的下一次恢复路由', async () => {
     const { w, m } = await twoBatches({ ids: ['mem_b1', 'mem_b2', 'mem_b3'] })
@@ -226,8 +244,13 @@ describe('全部重查做完之前不路由', () => {
 
     w.e.tokenCap.value = undefined
     await w.scan(GLOBAL, m)
-    // 三批都和规则没有共同词：路由后一条都不带
-    expect(m.calls.slice(3).map(c => [c.ids[0], c.rules.length])).toEqual([['mem_b1', 0], ['mem_b2', 0], ['mem_b3', 0]])
+    // 全带行已经覆盖路由所需的全部规则。改动一条后只重发它，验证已经恢复路由。
+    expect(m.calls).toHaveLength(3)
+    expect(w.e.db.readRound('global')!.recheckBefore).toBe(0)
+    const b1 = (await w.e.store.get('mem_b1', GLOBAL))!
+    await w.e.store.put({ ...b1, content: `${b1.content}改` })
+    await w.scan(GLOBAL, m)
+    expect(m.calls.slice(3).map(c => [c.ids[0], c.rules.length])).toEqual([['mem_b1', 0]])
     expect(m.calls.at(-1)!.user).toContain('这一批没有挑出相关的规则条')
   })
 
@@ -269,31 +292,72 @@ describe('全部重查做完之前不路由', () => {
     expect(m.calls.map(c => c.rules.length)).toEqual([21, 21])
   })
 
-  it('规则长期超过上限（覆盖一直只查了一部分）：全部重查做完后也恢复路由；之后记忆改了，整轮回到全带直到查完', async () => {
-    // 这条超长规则和两条记忆都有共同词：入选了却装不下，路由时覆盖照样只查了一部分，水位一直留着
+  it('规则长期超过上限时，必查做完就清水位，恢复路由后改一条只按路由重查它', async () => {
+    // 这条超长规则和两条记忆都有共同词：入选了却装不下，路由时覆盖照样只查了一部分，但不挡清水位
     const { w, m } = await twoBatches({ longRule: `记记 ${'x'.repeat(70_000)}` })
     w.e.tokenCap.value = 1
     await w.scan(GLOBAL, m, { isFullRecheck: true })
+    expect(w.e.db.readRound('global')!.recheckBefore).toBeGreaterThan(0)
     await w.scan(GLOBAL, m)
+    expect(w.e.db.readRound('global')!.recheckBefore).toBe(0)
     expect(m.calls.map(c => c.ids[0])).toEqual(['mem_b1', 'mem_b2'])
     w.e.tokenCap.value = undefined
     const r = await w.scan(GLOBAL, m)
-    // 超长规则入选了却装不下，「统一用 pnpm」和记忆没有共同词：两批都一条不带
-    expect(m.calls.slice(2).map(c => c.rules)).toEqual([[], []])
+    // 超长规则入选却装不下。自身检查已经有证据，零调用时仍要报截断。
+    expect(m.calls.slice(2)).toEqual([])
     expect(r.kind === 'single' && r.rounds![0]!.coverage.baseline).toBe('truncated')
-    expect(w.e.db.readRound('global')!.recheckBefore).toBeGreaterThan(0)
-    // 什么都没变：路由的两批都命中
+    expect(w.e.db.readRound('global')!.recheckBefore).toBe(0)
+    // 按全带会多发前面的规则；改成一条匹配记忆但仍被超长规则挡住的新规则，只有路由能带出来。
+    w.layers.global = [w.file('global', `统一用 pnpm\n\n记记 ${'x'.repeat(70_000)}\n\n记记缩进\n\n${filler(20)}`)]
+    await w.scan(GLOBAL, m)
+    expect(m.calls.slice(2).map(c => c.rules)).toEqual([['记记缩进'], ['记记缩进']])
     await w.scan(GLOBAL, m)
     expect(m.calls).toHaveLength(4)
-    // 记忆改了：按全带算的键在水位之后没有命中行，整轮回到全带（全带时超长规则挡住了链，只带出它前面那条）
+    // 水位已清，改动只触发路由选中的规则。
     const b1 = (await w.e.store.get('mem_b1', GLOBAL))!
     await w.e.store.put({ ...b1, content: `${b1.content}改` })
     await w.scan(GLOBAL, m)
-    expect(m.calls.slice(4).map(c => [c.ids[0], c.rules])).toEqual([['mem_b1', ['统一用 pnpm']]])
+    expect(m.calls.slice(4).map(c => [c.ids[0], c.rules])).toEqual([['mem_b1', ['记记缩进']]])
   })
 })
 
 describe('清账按这一批实际带出的认', () => {
+  it('项目轮把全局记忆交给全局轮后，改全局规则只重发全局轮，项目照常清旧账', async () => {
+    const { w, W, m } = await routedProject()
+    await w.put({ id: 'mem_global', content: '全'.repeat(51_000), summary: '', source: undefined })
+    w.layers.global = [w.file('global', '全全规则')]
+    await w.scan('checkup', m)
+    expect(await w.ruleEntries()).toHaveLength(1)
+    const from = m.calls.length
+    w.layers.global = [w.file('global', '全全新规则')]
+    await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '前端目录用 pnpm' })
+    m.findings = []
+    const result = await w.scan('checkup', m)
+    expect(m.calls.slice(from).map(c => c.ids).sort()).toEqual([['mem_global'], ['mem_w']])
+    expect(result.kind === 'checkup' && result.rounds!.find(x => x.scope.kind === 'workspace')).toMatchObject({
+      closing: 'complete', coverage: { total: 2, globalTotal: 1, checkedNow: 1, never: 0, changed: 0, awaiting: 0 },
+    })
+    expect(await w.ruleEntries()).toEqual([])
+    w.layers.global = [w.file('global', '全全又改')]
+    await w.scan('checkup', m)
+    expect(m.calls.slice(from + 2).map(c => c.ids)).toEqual([['mem_global']])
+  })
+
+  it('项目轮自己查过的全局记忆，只改全局层规则不重发它', async () => {
+    const w = await world()
+    const W = await w.project('w')
+    w.layers[W] = [w.file(W, '本项目采用两格缩进')]
+    w.layers.global = [w.file('global', '全局指令')]
+    await w.put({ id: 'mem_global', content: '全'.repeat(27_000) })
+    await w.put({ id: 'mem_local', content: '本'.repeat(27_000), scope: 'workspace', workspacePath: W })
+    const m = ruleModel()
+    await w.scan(ws(W), m)
+    expect(m.calls.flatMap(c => c.ids).sort()).toEqual(['mem_global', 'mem_local'])
+    w.layers.global = [w.file('global', '改过的全局指令')]
+    await w.scan(ws(W), m)
+    expect(m.calls.slice(2).map(c => c.ids)).toEqual([['mem_local']])
+  })
+
   it('已挂账的规则必带：记忆改得和规则毫无共同词、模型没再报 → 清；模型又报 → 留', async () => {
     const { w, W, m } = await routedProject()
     await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '前端目录用 yarn' })

@@ -25,6 +25,7 @@ import { scopeKey, type Scope } from '../src/scope.ts'
 import { workspaceDirName } from '../src/storage/paths.ts'
 import { ruleId } from '../src/governance/instruction-rules.ts'
 import { memberScanFingerprints, semanticKeyPrefix } from '../src/governance/checkup-plan.ts'
+import type { CheckupCacheRow } from '../src/storage/checkup-cache.ts'
 import { SEMANTIC_PROMPT_VERSION } from '../src/governance/semantic-scan.ts'
 
 // 对规则条的纵向账本：按（记忆副本，层，文件，规则）挂账、归属、清账
@@ -970,6 +971,11 @@ describe('新版本不再写旧形状的纵向条目', () => {
   })
 })
 
+/** 库里一行结论里的发现（原样，不过校验）。 */
+const findingsOf = (row: CheckupCacheRow) => (row.result as { findings: Array<Record<string, unknown>> }).findings
+/** 把库里一行结论里的发现换掉，模型上下文和规则清单照旧：模拟外部改写库里的发现。 */
+const withFindings = (row: CheckupCacheRow, findings: unknown[]) => ({ ...(row.result as object), findings })
+
 describe('提示词版本 5 写下的批结果不再用', () => {
   /** 全局记忆 mem_g 和 W 的规则矛盾；W 有自己的一条记忆。第一次体检后把 W 那一轮的行改写成上一个版本写下的样子（键没有版本前缀、结果按旧规则滤掉了纵向发现）。 */
   async function withV5Row(result: unknown[] = []) {
@@ -982,7 +988,7 @@ describe('提示词版本 5 写下的批结果不再用', () => {
     const [row] = w.e.db.readRound(W)!.rows
     expect(row!.key.startsWith(semanticKeyPrefix(SEMANTIC_PROMPT_VERSION))).toBe(true)
     const old = row!.key.slice(semanticKeyPrefix(SEMANTIC_PROMPT_VERSION).length)
-    w.e.db.write(W, { ...row!, key: old, result })
+    w.e.db.write(W, { ...row!, key: old, result: withFindings(row!, result) })
     w.e.db.prune(W, new Set([old]), 0)
     expect(w.e.db.readRound(W)!.rows.map(r => r.key)).toEqual([old])
     return { w, W, row: row! }
@@ -1004,7 +1010,7 @@ describe('提示词版本 5 写下的批结果不再用', () => {
     await w.scan(ws(W), failing)
     expect((await w.e.view(ws(W)))!.findings.map(f => f.summary)).not.toContain('旧行里的重复')
 
-    w.e.db.write(W, { ...row, result: [finding] })
+    w.e.db.write(W, { ...row, result: withFindings(row, [finding]) })
     w.layers[W] = [w.file(W, '统一用 pnpm\n\n提交前跑测试\n\n缩进两格')]
     await w.scan(ws(W), failing)
     expect((await w.e.view(ws(W)))!.findings.map(f => f.summary)).toContain('旧行里的重复')
@@ -1020,7 +1026,7 @@ describe('发现说的记忆副本和预读里那一份对不上', () => {
     const m = ruleModel([{ type: 'conflict', id: 'mem_w', rule: '缩进两格' }])
     await w.scan(ws(W), m)
     const [entry] = await w.ruleEntries()
-    const reported = (w.e.db.readRound(W)!.rows[0]!.result as Array<Record<string, unknown>>)[0]!
+    const reported = findingsOf(w.e.db.readRound(W)!.rows[0]!)[0]!
     expect(reported).toMatchObject({ memoryScope: W, baselineTarget: { file: 'CLAUDE.md' } })
     // CLAUDE.md 删掉了；这一轮账本表暂时给不出修订号，没有清
     w.layers[W] = [w.file(W, '统一用 pnpm')]
@@ -1032,7 +1038,7 @@ describe('发现说的记忆副本和预读里那一份对不上', () => {
     expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry!.id])
     // 这一轮的批结论里塞进一条说 mem_w 是全局副本、对着 CLAUDE.md 那条规则的发现（库是外部可写的）
     const [row] = w.e.db.readRound(W)!.rows
-    w.e.db.write(W, { ...row!, result: [{ ...reported, memoryScope: 'global' }] })
+    w.e.db.write(W, { ...row!, result: withFindings(row!, [{ ...reported, memoryScope: 'global' }]) })
     await w.scan(ws(W), m)
     expect(m.calls).toHaveLength(2)
     expect((await w.ruleEntries()).map(d => [d.id, d.workspaces])).toEqual([[entry!.id, [W]]])
@@ -1146,7 +1152,7 @@ describe('批缓存里结构坏了的规则条发现', () => {
     const m = ruleModel([{ type: 'conflict', id: 'mem_w', rule: '统一用 pnpm' }])
     await w.scan(ws(W), m)
     const [entry] = await w.ruleEntries()
-    const reported = (w.e.db.readRound(W)!.rows[0]!.result as Array<Record<string, unknown>>)[0]!
+    const reported = findingsOf(w.e.db.readRound(W)!.rows[0]!)[0]!
     expect(reported).toMatchObject({ memoryIds: ['mem_w'], baselineRef: expect.any(String) })
     // 记忆改过，这一轮没再报；账本表这一轮给不出修订号，旧条目留着，批结论记下了这一版记忆
     await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '前端目录还是用 yarn' })
@@ -1158,7 +1164,7 @@ describe('批缓存里结构坏了的规则条发现', () => {
     expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry!.id])
     // 库是外部可写的：这一批的结论换成结构不对的发现
     const [row] = w.e.db.readRound(W)!.rows
-    w.e.db.write(W, { ...row!, result: [tamper(reported)].flat() })
+    w.e.db.write(W, { ...row!, result: withFindings(row!, [tamper(reported)].flat()) })
     m.findings = [{ type: 'conflict', id: 'mem_w', rule: '统一用 pnpm' }]
     const calls = m.calls.length
     await w.scan(ws(W), m)
@@ -1181,7 +1187,7 @@ describe('同一批里有一条身份不明的规则条发现', () => {
     const m = ruleModel([{ type: 'conflict', id: 'mem_w', rule: '统一用 pnpm' }])
     await w.scan(ws(W), m)
     const [entry] = await w.ruleEntries()
-    const reported = (w.e.db.readRound(W)!.rows[0]!.result as Array<Record<string, unknown>>)[0]!
+    const reported = findingsOf(w.e.db.readRound(W)!.rows[0]!)[0]!
     await change(w, W)
     m.findings = []
     const table = w.e.pending as unknown as { revision?: (key: string) => Promise<string | undefined> }
@@ -1204,7 +1210,7 @@ describe('同一批里有一条身份不明的规则条发现', () => {
       (w, W) => [w.file(W, '统一用 pnpm\n\n缩进两格')],
       async (w, W) => { await w.put({ id: 'mem_w', scope: 'workspace', workspacePath: W, content: '前端目录还是用 yarn' }) },
     )
-    w.e.db.write(W, { ...row, result: [unknownOn(reported, W, 'AGENTS.md')] })
+    w.e.db.write(W, { ...row, result: withFindings(row, [unknownOn(reported, W, 'AGENTS.md')]) })
     await w.scan(ws(W), m)
     expect(m.calls).toHaveLength(2)
     expect((await w.ruleEntries()).map(d => d.id)).toContain(entry.id)
@@ -1216,7 +1222,7 @@ describe('同一批里有一条身份不明的规则条发现', () => {
       async (w, W) => { w.layers[W] = [w.file(W, '统一用 pnpm\n\n缩进两格'), w.file(W, '统一用 pnpm\n\n缩进两格', { file: 'CLAUDE.md', keeper: 'AGENTS.md' })] },
     )
     expect(entry.baselineTarget!.file).toBe('CLAUDE.md')
-    w.e.db.write(W, { ...row, result: [unknownOn(reported, W, 'AGENTS.md')] })
+    w.e.db.write(W, { ...row, result: withFindings(row, [unknownOn(reported, W, 'AGENTS.md')]) })
     await w.scan(ws(W), m)
     expect(m.calls).toHaveLength(2)
     expect((await w.ruleEntries()).map(d => d.id)).toContain(entry.id)

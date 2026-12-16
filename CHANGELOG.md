@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Upgrading from 0.2.1-beta.3:
+
+- The first checkup after upgrading checks every active memory again.
+  What doesn't fit in one checkup's token limit continues in the next
+  ones.
+
+### Added
+
+- The Token limit per checkup (`governance.scan.tokenCap`,
+  100,000–1,000,000, default 200,000) can now be changed under How to
+  manage › Checkups; it was config-file only. The checkup Overview links
+  to it when related pairs are left to compare.
+
+### Changed
+
+- In larger libraries, checkups put related memories in the same batch
+  and send only what hasn't been checked yet. A checkup counts as done
+  once every memory has been checked; related pairs still left to
+  compare carry over to the next checkup and are shown in the checkup
+  Overview, `memory_scan` and `memory_health`.
+
 ## [0.2.1-beta.3] - 2026-12-16
 
 Upgrading from 0.2.1-beta.2:

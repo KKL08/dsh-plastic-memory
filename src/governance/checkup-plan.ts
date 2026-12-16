@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { CheckupCacheRow } from '../storage/checkup-cache.ts'
-import { scopeKey, type Scope } from '../scope.ts'
+import { GLOBAL_SCOPE_KEY, scopeKey, type Scope } from '../scope.ts'
 import { uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
 import type { BatchRules } from './rule-routing.ts'
+import type { InstructionRule } from './instruction-rules.ts'
+import { instructionText, type InstructionTarget } from './instructions.ts'
 import { findingKey, type SemanticLlm } from './semantic-scan.ts'
 import type { CrossWsDuplicate } from './cross-ws.ts'
 import { findingSchema, type BaselineTarget, type Finding } from './schema.ts'
@@ -39,7 +41,8 @@ export function instructionState(rules: BatchRules): InstructionState {
  * 跨项目比较不看指令文件，instructions 给 null。
  */
 export function checkContext(promptVersion: number, llm: Pick<SemanticLlm, 'provider' | 'model' | 'reasoningEffort'>, instructions: InstructionState | null): string {
-  return JSON.stringify([promptVersion, llm.provider ?? '', llm.model ?? '', llm.reasoningEffort ?? '', ...(instructions === null ? [] : [instructions])])
+  const m = modelContext(promptVersion, llm)
+  return JSON.stringify([m.promptVersion, m.provider, m.model, m.reasoningEffort, ...(instructions === null ? [] : [instructions])])
 }
 
 /** 批的一个成员：副本身份（changeset.ts copyKey，作用域取预读实际选中的那份）和它的记忆行指纹（changeset.ts scanLineFingerprint）。 */
@@ -93,20 +96,76 @@ export function roundOf(scope: Scope): string {
   return scopeKey(scope)
 }
 
-/** 普通轮一行的结论：这一批的发现。 */
-export type FindingsRow = CheckupCacheRow & { result: Finding[] }
+const modelContextSchema = z.object({ promptVersion: z.number(), provider: z.string(), model: z.string(), reasoningEffort: z.string() })
+
+/** 一次调用的模型上下文：判断上下文（checkContext）里除指令文件状态之外的部分，拿不到的取空串。 */
+export type ModelContext = z.infer<typeof modelContextSchema>
+
+export function modelContext(promptVersion: number, llm: Pick<SemanticLlm, 'provider' | 'model' | 'reasoningEffort'>): ModelContext {
+  return { promptVersion, provider: llm.provider ?? '', model: llm.model ?? '', reasoningEffort: llm.reasoningEffort ?? '' }
+}
+
+const rowRuleSchema = z.object({ layer: z.string(), file: z.string(), ruleId: z.string(), digest: z.string() })
+
+/**
+ * 一行带出的一条规则：层、文件、规则的内容标识（ruleId），和发给模型的那段文字的摘要（ruleDigest）。
+ * 不存整轮的顺序号 R<n>：文件里插删一条规则，后面的顺序号全变，规则本身没变。
+ */
+export type RowRule = z.infer<typeof rowRuleSchema>
+
+/**
+ * 一条规则发给模型的文字的摘要：遮盖后的标题路径加遮盖后的规则正文（和 instructions.ts ruleSectionLine 写进提示词的两段相同，不含顺序号）。
+ * 正文、标题路径任一变了摘要就变；规则身份 ruleId 只看归一后的正文，标题路径变了它不变，所以另存这个摘要。
+ */
+export function ruleDigest(rule: InstructionRule): string {
+  return sha1([instructionText(rule.headings.join(' / ')), instructionText(rule.text)])
+}
+
+/** 一条带出的规则写进行里的样子。 */
+export function rowRule(t: InstructionTarget): RowRule {
+  return { layer: t.source.layer, file: t.source.file, ruleId: t.rule.ruleId, digest: ruleDigest(t.rule) }
+}
+
+/** 一批最终带出的规则清单（发给模型的那些，按规则段里的顺序）；没有指令文件、层取不到为空。 */
+export function rowRules(rules: BatchRules): RowRule[] {
+  return rules.kind === 'found' ? rules.prompt.targets.map(rowRule) : []
+}
+
+/**
+ * 一批被挤掉的规则清单：路由装包时该带、因同批合起来超限没装下的（rule-routing.ts MissedRules 的必带和其余）。
+ * 记下它才分得清「被挤掉」和「本不该带」：前者这条记忆照样算查过，只标截断。
+ * 不路由时为空：全带装法的「没装下」是链在截断点之后的全部规则，和同批其他成员无关；记进来会让之后路由时
+ * 从没和这条记忆一起发过的规则也算覆盖到。
+ */
+export function missedRules(rules: BatchRules, isRouted: boolean): RowRule[] {
+  return isRouted && rules.kind === 'found' ? [...rules.missed.required, ...rules.missed.others].map(rowRule) : []
+}
+
+const rowConclusionSchema = z.object({
+  findings: z.array(findingSchema), model: modelContextSchema, rules: z.array(rowRuleSchema), missed: z.array(rowRuleSchema), scanStartedAt: z.number(),
+})
+
+/**
+ * 普通轮一行的结论：这一批的发现、这次调用的模型上下文、带出的和被挤掉的规则清单、写它的那次体检的开始时刻。
+ * 后几样让这一行能脱离批的键，单独当证据用（见 checkup-evidence.ts）；体检开始时刻用来分辨两行是不是同一次体检写的。
+ * 旧版本写的行结论是发现的数组，过不了这里的校验；这里写的对象也过不了旧版本的校验。两边都当没有，库不用删。
+ */
+export type RowConclusion = z.infer<typeof rowConclusionSchema>
+
+/** 普通轮一行（结构校验过的）。 */
+export type FindingsRow = CheckupCacheRow & { result: RowConclusion }
 /** 跨项目比较一行的结论：它自己的结果结构。 */
 export type CrossWsRow = CheckupCacheRow & { result: CrossWsDuplicate[] }
 
 const crossWsDuplicatesSchema = z.array(z.object({ topic: z.string(), workspaces: z.array(z.string()), suggestion: z.string(), memoryIds: z.array(z.string()).optional(), promote: z.string().optional() }))
 
-/** 普通轮的行过结构校验：结论是发现的数组，每条发现引用的记忆 id 都在这一行的成员里。过不了的不要。 */
+/** 普通轮的行过结构校验：结论是 RowConclusion，每条发现引用的记忆 id 都在这一行的成员里。过不了的不要。 */
 export function findingsRows(rows: readonly CheckupCacheRow[]): FindingsRow[] {
   return rows.flatMap((row) => {
-    const parsed = z.array(findingSchema).safeParse(row.result)
+    const parsed = rowConclusionSchema.safeParse(row.result)
     if (!parsed.success) return []
     const ids = new Set(row.members.map(([copy]) => memberIdOf(copy)))
-    return parsed.data.every(f => f.memoryIds.length > 0 && f.memoryIds.every(id => ids.has(id))) ? [{ ...row, result: parsed.data }] : []
+    return parsed.data.findings.every(f => f.memoryIds.length > 0 && f.memoryIds.every(id => ids.has(id))) ? [{ ...row, result: parsed.data }] : []
   })
 }
 
@@ -145,66 +204,16 @@ export function resolveTokenCap(raw: unknown): { cap: number; isInvalid: boolean
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? { cap: raw, isInvalid: false } : { cap: SCAN_TOKEN_CAP_DEFAULT, isInvalid: true }
 }
 
-/** 计划里的一批：发给模型的估算 token（系统提示加用户消息）、命中的那一行（没命中为 undefined）。 */
-export interface PlannedBatch {
-  cost: number
-  hit: CheckupCacheRow | undefined
-}
-
-/** 计划里的一轮：轮的顺序按上次写完成记录的时间（没有为 null），相同时全局在前、项目按路径。 */
-export interface PlannedRound {
-  round: string
-  scope: Scope
-  lastCompletedAt: number | null
-  batches: readonly PlannedBatch[]
-}
-
 export type PlanStep =
   | { kind: 'batch'; round: string; index: number; isRefresh: boolean }
   | { kind: 'cross-ws' }
 
-/**
- * 一次体检发哪些批、按什么顺序（各轮和跨项目比较共用一个上限）：
- * 1. 各轮没命中的批轮流取：轮按上次写完成记录的时间从旧到新（没有的最前；相同时全局在前、项目按路径），一轮取一批再到下一轮；轮内按分批的顺序。
- * 2. 跨项目比较（给了且没命中时）。
- * 3. 刷新：命中但查得早于 REFRESH_AFTER_MS 的批，按检查时间从旧到新，只用剩下的预算。
- * 上限按每批的估算累计：累计超过上限的那一批及之后的都不发（isCapped）。整次发出的第一批不受上限限制（只这一批），刷新批不享受。
- * 刷新放不下就停，不保证进度。
- */
-export function planCheckup(input: { rounds: readonly PlannedRound[]; crossWs?: { cost: number; isHit: boolean }; cap: number; now: number }): { steps: PlanStep[]; isCapped: boolean } {
-  const rounds = [...input.rounds].sort(compareRounds)
-  const queues = rounds.map(r => r.batches.flatMap((b, index) => (b.hit === undefined ? [{ kind: 'batch' as const, round: r.round, index, isRefresh: false, cost: b.cost }] : [])))
-  const primary: Array<PlanStep & { cost: number }> = []
-  for (let i = 0; queues.some(q => q.length > i); i++) for (const q of queues) if (q[i] !== undefined) primary.push(q[i]!)
-  if (input.crossWs !== undefined && !input.crossWs.isHit) primary.push({ kind: 'cross-ws', cost: input.crossWs.cost })
-
-  const steps: PlanStep[] = []
-  let spent = 0
-  for (const { cost, ...step } of primary) {
-    if (steps.length > 0 && spent + cost > input.cap) return { steps, isCapped: true }
-    steps.push(step)
-    spent += cost
-  }
-  const due = rounds.flatMap(r => r.batches.flatMap((b, index) => (b.hit !== undefined && b.hit.checkedAt < input.now - REFRESH_AFTER_MS
-    ? [{ round: r.round, index, cost: b.cost, checkedAt: b.hit.checkedAt }]
-    : [])))
-  // 稳定排序：检查时间相同的按轮的顺序、轮内顺序
-  due.sort((a, b) => a.checkedAt - b.checkedAt)
-  for (const { round, index, cost } of due) {
-    if (spent + cost > input.cap) break
-    steps.push({ kind: 'batch', round, index, isRefresh: true })
-    spent += cost
-  }
-  return { steps, isCapped: false }
-}
-
-function compareRounds(a: PlannedRound, b: PlannedRound): number {
-  const at = (r: PlannedRound) => r.lastCompletedAt ?? -Infinity
+/** 轮的先后：上次做完得早的在前，没做完过的最前；同时刻全局轮在前，其余按作用域键。key 是作用域标准键。 */
+export function compareRoundKeys(a: { key: string; lastCompletedAt: number | null }, b: { key: string; lastCompletedAt: number | null }): number {
+  const at = (r: { lastCompletedAt: number | null }) => r.lastCompletedAt ?? -Infinity
   if (at(a) !== at(b)) return at(a) - at(b)
-  if (a.scope.kind !== b.scope.kind) return a.scope.kind === 'global' ? -1 : 1
-  const pa = scopeKey(a.scope)
-  const pb = scopeKey(b.scope)
-  return pa < pb ? -1 : pa > pb ? 1 : 0
+  if ((a.key === GLOBAL_SCOPE_KEY) !== (b.key === GLOBAL_SCOPE_KEY)) return a.key === GLOBAL_SCOPE_KEY ? -1 : 1
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
 }
 
 // —— 一轮的结果：覆盖、发布、收尾 ——
@@ -238,7 +247,7 @@ export function checkedTogether<B extends BatchOutcome & { rules: BatchRules }>(
 
 /**
  * 一轮的覆盖（口径见 gui/contract.ts checkupCoverageSchema）。history 是库里这一轮全部过了结构校验的行，库这次读不了为 undefined。
- * 停在哪：没有缺结果的批是 done；整次停在模型用不了时照它；这一轮没命中的批一批都没发过是 not-reached；其余照整次停下的原因。
+ * 未查按副本算，发送失败按批算。待比批失败照常记失败，不把已经查过的成员算成未查。
  */
 export function coverageOf(input: {
   isReadComplete: boolean
@@ -246,28 +255,33 @@ export function coverageOf(input: {
   total: number
   globalTotal?: number
   batches: readonly BatchOutcome[]
+  /** 缺自身检查的副本及其当前指纹。 */
+  missingSelf: ReadonlyMap<string, string>
+  /** 缺自身检查或必带组合的副本，两端重复只算一次。 */
+  unresolved: ReadonlySet<string>
+  /** 仍能证明自身检查、组合或现行发现的历史行，不含本次新写的行。 */
+  used: readonly CheckupCacheRow[]
+  pairs?: CheckupCoverage['pairs']
   history: readonly CheckupCacheRow[] | undefined
   runStop: RunStop
 }): CheckupCoverage {
-  const { batches, history } = input
-  const unresolved = new Map<string, string>()
-  for (const b of batches) if (!isBatchValid(b)) for (const [copy, fp] of b.members) unresolved.set(copy, fp)
+  const { batches, history, missingSelf, unresolved, used } = input
   const checked = new Set(batches.flatMap(b => (b.sent === 'ok' ? b.members.map(([copy]) => copy) : [])))
   let never = 0
   let changed = 0
-  let awaiting = 0
-  for (const [copy, fp] of unresolved) {
+  let awaiting = unresolved.size - missingSelf.size
+  for (const [copy, fp] of missingSelf) {
     const seen = history?.flatMap(row => row.members.filter(([c]) => c === copy).map(([, f]) => f)) ?? []
     if (seen.includes(fp)) awaiting++
     else if (seen.length > 0) changed++
     else never++
   }
-  const kept = batches.flatMap(b => (b.hit !== undefined && b.sent !== 'ok' ? [b.hit.checkedAt] : []))
-  const isAttempted = batches.some(b => b.hit === undefined && b.sent !== undefined)
-  const stopped: CheckupCoverage['stopped'] = unresolved.size === 0 ? 'done'
-    : input.runStop === 'model-unavailable' ? input.runStop
-      : !isAttempted ? 'not-reached'
-        : input.runStop === 'done' ? 'cap' : input.runStop
+  const isAttempted = batches.some(b => b.sent !== undefined)
+  const stopped: CheckupCoverage['stopped'] = batches.some(b => b.sent === 'failed') ? input.runStop
+    : unresolved.size === 0 ? 'done'
+      : input.runStop === 'model-unavailable' ? input.runStop
+        : !isAttempted ? 'not-reached'
+          : input.runStop === 'done' ? 'cap' : input.runStop
   return {
     isReadComplete: input.isReadComplete,
     baseline: input.baseline,
@@ -275,15 +289,16 @@ export function coverageOf(input: {
     ...(input.globalTotal !== undefined ? { globalTotal: input.globalTotal } : {}),
     checkedNow: checked.size,
     ...(history === undefined ? { never: never + changed + awaiting, changed: 0, awaiting: 0, isHistoryUnknown: true as const } : { never, changed, awaiting }),
-    oldestCheckedAt: kept.length > 0 ? Math.min(...kept) : null,
+    ...(input.pairs && { pairs: input.pairs }),
+    oldestCheckedAt: used.length > 0 ? Math.min(...used.map(row => row.checkedAt)) : null,
     stopped,
   }
 }
 
 /**
- * 沿用的发现：库里这一轮过时的行（键对不上当前任何一批）或被全部重查作废的行里的发现，它引用的每条记忆现在的扫描指纹
- * 等于那一行记的（currentOf 返回 'unread' 的是范围读不全时读不到的，算相等），并且至少有一条这次没有有效结果
- * （在没有有效结果的批里，或读不到）；查得更晚的行已经查过这组记忆（成员指纹和现在一致）的，旧行里的发现不再沿用。
+ * 沿用的发现：库里这一轮不算有效的行（键不在 currentKeys 里，或被全部重查作废）里的发现，以及有效行里涉及暂时读不到的成员或规则变化后还没重查的发现。
+ * 它引用的每条记忆现在的扫描指纹等于那一行记的（currentOf 返回 'unread' 的是范围读不全时读不到的，算相等），并且至少有一条
+ * 这次没有结果（在 unresolved 里，或读不到）；查得更晚的行已经查过这组记忆（成员指纹和现在一致）的，旧行里的发现不再沿用。
  * 沿用的只进视图，不重新挂账。
  */
 export function carriedFindings(input: {
@@ -292,28 +307,40 @@ export function carriedFindings(input: {
   recheckBefore: number
   /** 一份副本现在的扫描指纹（过了语义检查准入的）；读不全时读不到的为 'unread'；没有了（删了、过期了）为 undefined。 */
   currentOf: (copy: string) => string | 'unread' | undefined
-  /** 这次没有有效结果的批里的副本。 */
+  /** 这次没有拿到有效结果的副本。 */
   unresolved: ReadonlySet<string>
+  /** 有效行里的规则变了，且所涉记忆自身还没拿到新结果。 */
+  isRulePending: (row: FindingsRow, copy: string, target: BaselineTarget) => boolean
+  /** 这次查成功的各批成员：库里读来的行看不到它们。 */
+  checkedNow: readonly (readonly BatchMember[])[]
 }): Finding[] {
   const out: Finding[] = []
   const isCurrent = (copy: string, fp: string) => {
     const now = input.currentOf(copy)
     return now === 'unread' || now === fp
   }
-  // 更新的行查过同一组记忆（成员指纹和现在一致）：更旧的行里关于它们的发现已被那次检查取代
-  const isSuperseded = (row: FindingsRow, copies: readonly string[]) => input.rows.some(newer => newer.checkedAt > row.checkedAt
-    && copies.every(copy => newer.members.some(([c, fp]) => c === copy && isCurrent(c, fp))))
+  // 更新的行或这次查成功的批查过同一组记忆（成员指纹和现在一致）：更旧的行里关于它们的发现已被那次检查取代
+  const hasAll = (members: readonly BatchMember[], copies: readonly string[]) =>
+    copies.every(copy => members.some(([c, fp]) => c === copy && isCurrent(c, fp)))
+  const isSuperseded = (row: FindingsRow, copies: readonly string[]) =>
+    input.checkedNow.some(members => hasAll(members, copies))
+    || input.rows.some(newer => newer.checkedAt > row.checkedAt && hasAll(newer.members, copies))
   for (const row of input.rows) {
-    if (input.currentKeys.has(row.key) && row.checkedAt >= input.recheckBefore) continue
+    const isCurrentRow = input.currentKeys.has(row.key) && row.checkedAt >= input.recheckBefore
     const copyOf = new Map<string, readonly [string, string]>()
     for (const member of row.members) {
       const id = memberIdOf(member[0])
       if (id !== undefined && !copyOf.has(id)) copyOf.set(id, member)
     }
-    for (const f of row.result) {
+    for (const f of row.result.findings) {
       const refs = f.memoryIds.map(id => copyOf.get(id)!)
+      // 有效行逐条复核，不能因为同批里有别的记忆待查，就把整行的发现都沿用。
+      const hasUnread = refs.some(([copy]) => input.currentOf(copy) === 'unread')
+      if (isCurrentRow && !hasUnread) {
+        if (!f.baselineTarget || !input.isRulePending(row, refs[0]![0], f.baselineTarget)) continue
+      }
       const isSame = refs.every(([copy, fp]) => isCurrent(copy, fp))
-      const isPending = refs.some(([copy]) => input.unresolved.has(copy) || input.currentOf(copy) === 'unread')
+      const isPending = hasUnread || refs.some(([copy]) => input.unresolved.has(copy))
       if (isSame && isPending && !isSuperseded(row, refs.map(([copy]) => copy))) out.push(f)
     }
   }

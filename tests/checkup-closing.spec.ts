@@ -15,13 +15,14 @@ import { ViewWriter, collectCheckupView, collectGlobalViews } from '../src/gui/v
 import { runCheckup, type CheckupRunDeps, type CheckupRunInput } from '../src/gui/checkup-run.ts'
 import { checkupKey, memoryCommandSchema } from '../src/gui/contract.ts'
 import type { PendingTable } from '../src/governance/decisions.ts'
-import type { ReadInstructions } from '../src/governance/instructions.ts'
+import type { InstructionFiles, ReadInstructions } from '../src/governance/instructions.ts'
 import type { ScanCacheEntry } from '../src/governance/schema.ts'
 import type { CasKvTable } from '../src/kv-table.ts'
 import { renderScanResult, runScan } from '../src/tools/scan.ts'
 import { executeHealth, renderHealthResult } from '../src/tools/health.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { scopeCacheKey, type Scope } from '../src/scope.ts'
+import { findingsRows } from '../src/governance/checkup-plan.ts'
 import { checkupRecordSchema } from '../src/storage/schema.ts'
 import { loadRelease020Schemas } from './helpers/release-020.ts'
 
@@ -231,7 +232,7 @@ describe('收尾表：七行', () => {
     expect((await e.run({ target: { kind: 'all' }, llm: stubModel() })).kind).toBe('done')
     const rec = await e.recordOf(PROJ)
     expect(rec?.completed).toBeUndefined()
-    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', checkedNow: 0, total: 4, globalTotal: 3, never: 4 })
+    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', checkedNow: 0, total: 4, globalTotal: 3, never: 1, changed: 0, awaiting: 0 })
     expect(rec?.continueAt).toBe(NOW + DAY_MS)
     const view = await e.viewOf(PROJ)
     expect([view.lastCheckupAt, view.nextCheckupAt, view.isDue]).toEqual([null, NOW + DAY_MS, false])
@@ -249,7 +250,7 @@ describe('收尾表：七行', () => {
     await e.run({ target: { kind: 'all' }, llm: stubModel({ model: 'model-b' }) })
     const rec = await e.recordOf(PROJ)
     expect(rec?.completed).toEqual(before)
-    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', never: 0, changed: 0, awaiting: 4 })
+    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', total: 4, globalTotal: 3, checkedNow: 0, never: 0, changed: 0, awaiting: 1 })
     expect(rec?.continueAt).toBe(NOW + 1000 + DAY_MS)
   })
 
@@ -447,6 +448,20 @@ describe('最近一次读不全之后', () => {
   })
 })
 
+it('单批规则被截断时仍按原口径完成，不加组合数、不清重查水位', async () => {
+  const e = env({ instructions: instructionsOf({ global: '统一用 pnpm\n\n' + '长'.repeat(30_000) }) })
+  await e.store.put(record({ id: 'mem_single' }))
+  const llm = stubModel()
+  await e.run({ target: GLOBAL, llm, isFullRecheck: true })
+  const coverage = (await e.recordOf(GLOBAL))!.completed!.coverage!
+  expect(coverage).toStrictEqual({
+    isReadComplete: true, baseline: 'truncated', total: 1, checkedNow: 1,
+    never: 0, changed: 0, awaiting: 0, oldestCheckedAt: null, stopped: 'done',
+  })
+  expect(e.db.readRound('global')!.recheckBefore).toBe(NOW)
+  expect(llm.calls).toEqual([['mem_single']])
+})
+
 describe('和 0.2.0 共存', () => {
   it('这一版写的体检记录（完成记录和最近结果带覆盖、约的接着查）和视图，0.2.0 照常解析；落盘的说明码、发起方、原因没有新值', async () => {
     const old = await loadRelease020Schemas()
@@ -547,5 +562,247 @@ describe('记忆目录列不出的项目', () => {
     } finally {
       await chmod(dir, 0o700)
     }
+  })
+})
+
+describe('多批体检的组合和收尾', () => {
+  // 每批恰好装两条。四条同类型记忆共有六对，前两批查完自身，余下四对要跨批比较。
+  async function four(e: Env, required = false) {
+    const ids = ['mem_a', 'mem_b', 'mem_c', 'mem_d']
+    for (const [i, id] of ids.entries()) {
+      await e.store.put(record({ id, content: '记'.repeat(20_000), ...(required ? { related: ids.slice(i + 1) } : {}) }))
+    }
+  }
+
+  it('上限只够自身检查时照常写完成记录，剩余组合下次接着比', async () => {
+    const e = env({ tokenCap: 60_000 })
+    await four(e)
+    const llm = stubModel()
+    await e.run({ target: GLOBAL, llm })
+    expect(llm.calls.map(ids => ids.length)).toEqual([2, 2])
+    const rec = (await e.recordOf(GLOBAL))!
+    expect(rec.completed?.coverage).toMatchObject({
+      checkedNow: 4, never: 0, changed: 0, awaiting: 0, stopped: 'done', oldestCheckedAt: null, pairs: { total: 6, pending: 4 },
+    })
+    expect(rec.lastResult?.coverage).toEqual(rec.completed?.coverage)
+    // 约了续查，但这个范围仅手动：自动体检不按它到期
+    expect((await e.viewOf(GLOBAL)).nextCheckupAt).toBeNull()
+    e.clock.now += 1000
+    e.tokenCap.value = undefined
+    await e.run({ target: GLOBAL, llm })
+    expect((await e.recordOf(GLOBAL))!.completed?.coverage).toMatchObject({ oldestCheckedAt: NOW, pairs: { total: 6, pending: 0 } })
+    expect(e.db.readRound('global')!.rows).toHaveLength(6)
+  })
+
+  it('多批轮全部重查时指令文件取不到，必查做完也不清全部重查水位', async () => {
+    let files: string | InstructionFiles = '统一用 pnpm'
+    const e = env({ instructions: instructionsOf({ global: () => files }) })
+    await four(e)
+    await e.run({ target: GLOBAL, llm: stubModel() })
+    e.clock.now += 1000
+    files = { kind: 'unavailable', reason: '读不了' }
+    await e.run({ target: GLOBAL, llm: stubModel(), isFullRecheck: true })
+    // 应带为空时不带规则的检查也算查过，但这不等于按全带重查完了：水位留着，文件恢复后照旧按全带查
+    expect(e.db.readRound('global')!.recheckBefore).toBe(NOW + 1000)
+  })
+
+  it('上限拦住必带组合时两端等着查，全部重查续完才清水位和旧行', async () => {
+    const e = env()
+    await four(e, true)
+    await e.run({ target: GLOBAL, llm: stubModel({ model: 'old' }) })
+    expect(e.db.readRound('global')!.rows).toHaveLength(6)
+    e.clock.now += 1000
+    e.tokenCap.value = 60_000
+    const llm = stubModel()
+    await e.run({ target: GLOBAL, llm, isFullRecheck: true })
+    expect(llm.calls).toHaveLength(2)
+    expect((await e.recordOf(GLOBAL))!.completed?.coverage).toMatchObject({
+      stopped: 'cap', never: 0, changed: 0, awaiting: 4, checkedNow: 4, pairs: { total: 6, pending: 4 },
+    })
+    const partial = e.db.readRound('global')!
+    expect(partial.recheckBefore).toBe(NOW + 1000)
+    expect(partial.rows.filter(row => row.checkedAt === NOW)).toHaveLength(6)
+    e.clock.now += 1000
+    e.tokenCap.value = undefined
+    await e.run({ target: GLOBAL, llm })
+    expect(llm.calls).toHaveLength(6)
+    expect((await e.recordOf(GLOBAL))!.completed?.coverage).toMatchObject({
+      stopped: 'done', awaiting: 0, oldestCheckedAt: NOW + 1000, pairs: { total: 6, pending: 0 },
+    })
+    const done = e.db.readRound('global')!
+    expect(done.recheckBefore).toBe(0)
+    expect(done.rows.map(row => row.checkedAt).sort()).toEqual([1000, 1000, 2000, 2000, 2000, 2000].map(ms => NOW + ms))
+  })
+
+  it.each(['auto', 'manual'] as const)('开了自动体检时，%s 发起的体检因上限剩下待比组合，约一天后续查', async by => {
+    const e = env({ tokenCap: 60_000 })
+    await e.autoCheckups.set({ kind: 'all' }, 7)
+    await four(e)
+    const llm = stubModel()
+    await e.run({ target: GLOBAL, by, llm })
+    expect((await e.recordOf(GLOBAL))!.continueAt).toBe(NOW + DAY_MS)
+    expect((await e.viewOf(GLOBAL)).nextCheckupAt).toBe(NOW + DAY_MS)
+    e.clock.now += DAY_MS
+    e.tokenCap.value = undefined
+    await e.run({ target: GLOBAL, by: 'auto', llm })
+    expect(await e.recordOf(GLOBAL)).not.toHaveProperty('continueAt')
+    expect((await e.viewOf(GLOBAL)).nextCheckupAt).toBe(NOW + 8 * DAY_MS)
+  })
+
+  it('分了批的说明写明按相关性组批；还剩几组待比写在覆盖里，这次只发一批或零批也写，比完了不写', async () => {
+    const e = env({ tokenCap: 60_000 })
+    await four(e)
+    const llm = stubModel()
+    const scan = () => runScan({ target: { kind: 'scope', scope: GLOBAL }, layers: 'full', llm, startedAt: e.clock.now }, { ...e.deps.scan, now: e.deps.now })
+    const once = async () => {
+      const r = await scan()
+      if (r.kind !== 'single') throw new Error('应为单范围结果')
+      return { note: r.notes.find(n => n.code === 'semantic-batched')?.text, coverage: renderScanResult(r), sent: llm.calls.length }
+    }
+    const first = await once()
+    expect(first.note).toMatch(/记忆较多，语义层分 2 批检查，相关的记忆放在同一批比较$/)
+    expect(first.coverage).toContain('相关记忆的组合还有 4 组没比')
+    // 上限压到只够首批：这次只发一批，不出分批说明，覆盖里照样写还剩几组
+    e.clock.now += 1000
+    e.tokenCap.value = 1
+    const before = llm.calls.length
+    const second = await once()
+    expect(second.sent - before).toBeLessThanOrEqual(1)
+    expect(second.note).toBeUndefined()
+    expect(second.coverage).toMatch(/相关记忆的组合还有 \d+ 组没比/)
+    e.clock.now += 1000
+    e.tokenCap.value = undefined
+    const done = await once()
+    expect(done.coverage).not.toContain('相关记忆的组合')
+  })
+
+  it('只有实际发出的批计入批数，单批和零调用都不报分批', async () => {
+    const e = env({ tokenCap: 60_000 })
+    await four(e)
+    const llm = stubModel()
+    const scan = () => runScan({ target: { kind: 'scope', scope: GLOBAL }, layers: 'full', llm, startedAt: e.clock.now }, { ...e.deps.scan, now: e.deps.now })
+    const first = await scan()
+    if (first.kind !== 'single') throw new Error('应为单范围结果')
+    expect(first.semanticBatches).toBe(2)
+    expect(first.notes.find(n => n.code === 'semantic-batched')?.text).toContain('分 2 批')
+    e.tokenCap.value = 1
+    const next = await scan()
+    expect(llm.calls).toHaveLength(3)
+    expect(next).not.toHaveProperty('semanticBatches')
+    e.tokenCap.value = undefined
+    await scan()
+    expect(await scan()).not.toHaveProperty('semanticBatches')
+    expect(llm.calls).toHaveLength(6)
+  })
+
+  it('旧完成记录有覆盖但没有组合数，读回保留原字段且不补零', () => {
+    const completed = {
+      startedAt: NOW, completedAt: NOW, by: 'manual',
+      coverage: { isReadComplete: true, baseline: 'none', total: 4, checkedNow: 2, never: 2, changed: 0, awaiting: 0, oldestCheckedAt: null, stopped: 'cap' },
+    }
+    expect(checkupRecordSchema.parse({ id: 'global', completed }).completed).toStrictEqual(completed)
+  })
+
+  it('修好的记忆上次已和规则一起查过，这次只查其他记忆且待比有剩，照样清掉旧账', async () => {
+    const e = env({ instructions: instructionsOf({ global: '统一用 pnpm' }) })
+    const fixed = bigRecord({ id: 'mem_fixed', content: '旧'.repeat(51_000) })
+    await e.store.put(fixed)
+    await e.store.put(bigRecord({ id: 'mem_pad', content: '垫'.repeat(51_000) }))
+    const llm = stubModel({ findings: [{ type: 'conflict', ids: [fixed.id], rule: 'R1' }] })
+    await e.run({ target: GLOBAL, llm })
+    expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([[fixed.id]])
+    e.clock.now += 1000
+    await e.store.put({ ...fixed, content: '新'.repeat(51_000) })
+    llm.findings = []
+    // 修复后的检查已经写库，在清账前停下。
+    await expect(runScan({
+      target: { kind: 'scope', scope: GLOBAL }, layers: 'full', llm, startedAt: e.clock.now,
+      shouldStop: () => e.db.readRound('global')!.rows.some(row => row.checkedAt === e.clock.now),
+    }, { ...e.deps.scan, now: e.deps.now })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await e.decisions.list()).toHaveLength(1)
+    const from = llm.calls.length
+    e.clock.now += 1000
+    e.tokenCap.value = 60_000
+    await four(e)
+    await e.run({ target: GLOBAL, llm })
+    expect(llm.calls.slice(from).flat().sort()).toEqual(['mem_a', 'mem_b', 'mem_c', 'mem_d'])
+    expect((await e.recordOf(GLOBAL))!.completed?.coverage).toMatchObject({ stopped: 'done', pairs: { pending: 4 } })
+    expect(await e.decisions.list()).toEqual([])
+  })
+
+  it('待比批失败时保留失败收尾，不把查完自身的成员重新计入未查', async () => {
+    const e = env()
+    await four(e)
+    const llm = stubModel()
+    llm.fail = (_, call) => call > 2 ? 'unparseable' : undefined
+    await e.run({ target: GLOBAL, llm })
+    const rec = (await e.recordOf(GLOBAL))!
+    expect(rec).not.toHaveProperty('completed')
+    expect(rec.lastResult?.coverage).toMatchObject({
+      stopped: 'batch-failed', never: 0, changed: 0, awaiting: 0, pairs: { total: 6, pending: 4 },
+    })
+  })
+
+  it('冷启动时自身已查、仅必带组合未比的两端都记为等着查', async () => {
+    const e = env({ tokenCap: 60_000 })
+    await four(e, true)
+    await e.run({ target: GLOBAL, llm: stubModel() })
+    expect((await e.recordOf(GLOBAL))!.completed?.coverage).toMatchObject({
+      stopped: 'cap', checkedNow: 4, never: 0, changed: 0, awaiting: 4,
+    })
+  })
+
+  it('一端改过、必带组合没轮到时保留旧发现的行，重新比完才删', async () => {
+    const e = env()
+    await four(e)
+    const llm = stubModel({ findings: [{ type: 'conflict', ids: ['mem_a', 'mem_b'] }] })
+    await e.run({ target: GLOBAL, llm })
+    const prior = findingsRows(e.db.readRound('global')!.rows).find(row => row.result.findings.length)!
+    expect(prior.result).toMatchObject({ findings: [{ memoryIds: ['mem_a', 'mem_b'] }] })
+    e.clock.now += 1000
+    const a = (await e.store.get('mem_a'))!
+    await e.store.put({ ...a, summary: '修正' })
+    await e.store.put(bigRecord({ id: 'mem_0', content: '先'.repeat(51_000) }))
+    e.tokenCap.value = 1
+    llm.findings = []
+    await e.run({ target: GLOBAL, llm })
+    expect(llm.calls.at(-1)).toEqual(['mem_0'])
+    expect(findingsRows(e.db.readRound('global')!.rows)).toContainEqual(prior)
+    e.clock.now += 1000
+    e.tokenCap.value = undefined
+    const from = llm.calls.length
+    await e.run({ target: GLOBAL, llm })
+    expect(llm.calls[from]!.slice().sort()).toEqual(['mem_a', 'mem_b'])
+    expect(e.db.readRound('global')!.rows.map(row => row.key)).not.toContain(prior.key)
+  })
+
+  it('整次上限停在别的项目时，已完成的全局轮仍按自己的待比数约续查', async () => {
+    const e = env({ tokenCap: 90_000 })
+    await four(e)
+    for (const id of ['mem_p1', 'mem_p2']) {
+      await e.store.put(bigRecord({ id, content: '本'.repeat(51_000), scope: 'workspace', workspacePath: PROJECT }))
+    }
+    await e.autoCheckups.set(GLOBAL, 7)
+    await e.run({ target: { kind: 'all' }, llm: stubModel() })
+    expect((await e.recordOf(PROJ))!.completed?.coverage).toMatchObject({ stopped: 'cap', never: 1, globalTotal: 4 })
+    const global = (await e.recordOf(GLOBAL))!
+    expect(global.completed?.coverage).toMatchObject({ stopped: 'done', pairs: { pending: 4 } })
+    expect(global.continueAt).toBe(NOW + DAY_MS)
+  })
+
+  it('必查做完但视图已被更新的扫描取代，旧行和水位都留给那次扫描清', async () => {
+    const e = env()
+    await four(e)
+    await e.run({ target: GLOBAL, llm: stubModel({ model: 'old' }) })
+    const id = scopeCacheKey(GLOBAL)
+    const view = (await e.cache.get(id))!
+    await e.cache.update(id, () => ({ ...view, scannedAt: NOW + 2000 }))
+    e.clock.now += 1000
+    e.tokenCap.value = 60_000
+    await e.run({ target: GLOBAL, llm: stubModel(), isFullRecheck: true })
+    const kept = e.db.readRound('global')!
+    expect(kept.recheckBefore).toBe(NOW + 1000)
+    expect(kept.rows.filter(row => row.checkedAt === NOW)).toHaveLength(6)
+    expect(kept.rows.filter(row => row.checkedAt === NOW + 1000)).toHaveLength(2)
   })
 })

@@ -597,16 +597,17 @@ describe('检索输出上限、梦境四个门槛：读值同服务端', () => {
   })
 })
 
-describe('五个步进项的步进', () => {
-  const { searchOutputBudget: search, dreamsIntervalDays: days, dreamsMinChanges: changes, dreamsMinMessages: messages, dreamsIdleMinutes: idle } = STEP_RANGES
+describe('六个步进项的步进', () => {
+  const { searchOutputBudget: search, dreamsIntervalDays: days, dreamsMinChanges: changes, dreamsMinMessages: messages, dreamsIdleMinutes: idle, scanTokenCap: cap } = STEP_RANGES
 
-  it('范围、一步：检索 3,000–8,000 一步 1,000；间隔 1–30 天一步 1；变化 10–200、新消息 10–500 一步 10；空闲 5–120 分钟一步 5', () => {
+  it('范围、一步：检索 3,000–8,000 一步 1,000；间隔 1–30 天一步 1；变化 10–200、新消息 10–500 一步 10；空闲 5–120 分钟一步 5；体检上限 10 万–100 万一步 5 万', () => {
     expect(STEP_RANGES).toEqual({
       searchOutputBudget: { min: 3000, max: 8000, step: 1000 },
       dreamsIntervalDays: { min: 1, max: 30, step: 1 },
       dreamsMinChanges: { min: 10, max: 200, step: 10 },
       dreamsMinMessages: { min: 10, max: 500, step: 10 },
       dreamsIdleMinutes: { min: 5, max: 120, step: 5 },
+      scanTokenCap: { min: 100_000, max: 1_000_000, step: 50_000 },
     })
   })
 
@@ -616,6 +617,7 @@ describe('五个步进项的步进', () => {
     expect([stepInRange(50, 1, messages), stepInRange(500, 1, messages)]).toEqual([60, 500])
     expect([stepInRange(30, 1, idle), stepInRange(30, -1, idle), stepInRange(5, -1, idle), stepInRange(120, 1, idle)]).toEqual([35, 25, 5, 120])
     expect([stepInRange(8000, -1, search), stepInRange(3000, 1, search), stepInRange(3000, -1, search), stepInRange(8000, 1, search)]).toEqual([7000, 4000, 3000, 8000])
+    expect([stepInRange(200_000, 1, cap), stepInRange(200_000, -1, cap), stepInRange(100_000, -1, cap), stepInRange(1_000_000, 1, cap)]).toEqual([250_000, 150_000, 100_000, 1_000_000])
   })
 
   it('不在整格上的值先落到相邻整格：0.5 天加是 1 天，29.5 天加是 30、减是 29，25 条加是 30、减是 20', () => {

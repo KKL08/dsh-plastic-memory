@@ -6,6 +6,7 @@
  * 改动先暂存，四页共用一个保存行，吸在可视区底部、写还有几项没保存、在哪几页；有改动的标签上带一个小圆点。
  * 点保存先弹窗列出改了哪几项和保存后的影响（不再新增哪几类、已开着的对话重新带入记忆），确认后一次提交（useSettingsDraft）。
  * 模型选择、删除对话原文记录库立即执行，不进保存行。
+ * 记忆页体检结果里的「改 token 上限」经导航 store 直达「怎么管」体检小节的单次体检 token 上限（SettingsFocus）。
  * 体检开关 `governance.enabled` 只在配置文件里改，界面上不放；配置文件关掉体检时依赖它的几项置灰保留、说明换成原因，不隐藏。
  * 项的顺序：先放不设就用不了的（模型、入口），再放常调的，实验性的单项放最后。
  */
@@ -16,7 +17,7 @@ import { useGateway } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { dreamsSetting } from '../dreams/report.ts'
-import { ALL_SCOPE, type NavTarget } from '../nav.ts'
+import { ALL_SCOPE, type NavStore, type NavTarget, type SettingsFocus } from '../nav.ts'
 import { isMac } from '../path.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
@@ -48,16 +49,23 @@ const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'searchOutputBudget', 'evidence', 'memoryQuotes'],
   manage: [
     'dreamsTier', 'dreamsFocusTypes', 'dreamsIntervalDays', 'dreamsWeeklyCap', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes',
-    'promoteTarget', 'sensitivity', 'historyCleanup',
+    'scanTokenCap', 'promoteTarget', 'sensitivity', 'historyCleanup',
   ],
   look: ['accent', 'timelineView'],
 }
 
-export function SettingsPage({ form, onOpenMemoryPage, now }: {
+/** 记忆页能直达的项在哪个页签、是哪个步进项。 */
+const FOCUS_TARGETS: Record<SettingsFocus, { tab: Tab; field: StepField }> = {
+  checkupTokenCap: { tab: 'manage', field: 'scanTokenCap' },
+}
+
+export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   form: ConfigForm
   /** 经导航 store 直达记忆页：状态卡给范围加视图，最近删除入口给旧目标。 */
   onOpenMemoryPage: (target: NavTarget) => void
   now?: number
+  /** 记忆页经 openSettings 记下的直达项从这里取：挂上时取一次，已挂着时随通知再取。 */
+  nav?: Pick<NavStore, 'subscribe' | 'takeSettingsFocus'>
 }) {
   const t = useT()
   const id = useId()
@@ -90,6 +98,29 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
     if (!isFocusingFooter.current || isConfirming) return
     isFocusingFooter.current = false
     root.current?.querySelector<HTMLElement>('.pm-form-footer')?.focus()
+  })
+  // 记忆页直达某一项：切到它的页签；配置读到、那一项画出来后滚过去，焦点落在它第一个能点的按钮上
+  const [focus, setFocus] = useState<SettingsFocus | undefined>(undefined)
+  useEffect(() => {
+    if (nav === undefined) return
+    const take = () => {
+      const next = nav.takeSettingsFocus()
+      if (next === undefined) return
+      setTab(FOCUS_TARGETS[next].tab)
+      setFocus(next)
+    }
+    take()
+    return nav.subscribe(take)
+  }, [nav])
+  useEffect(() => {
+    if (focus === undefined) return
+    const item = document.getElementById(`${id}-step-${FOCUS_TARGETS[focus].field}`)?.closest<HTMLElement>('.pm-setting')
+    if (item == null) return
+    setFocus(undefined)
+    item.scrollIntoView?.({ block: 'center' })
+    // 从「改 token 上限」来的要调高：焦点落在最后一个能点的按钮（加号），到了上限才落在减号
+    const buttons = item.querySelectorAll<HTMLElement>('button:not(:disabled)')
+    buttons[buttons.length - 1]?.focus()
   })
   // 「前往存储」：切到「怎么管」、面板显示出来之后把焦点放到删除按钮上
   const isFocusingRecords = useRef(false)
@@ -288,6 +319,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now }: {
               )}
             </SettingsHinted>
           </SettingsItem>
+          {/* 记忆页体检结果的「改 token 上限」直达这一项（SettingsFocus checkupTokenCap） */}
+          <StepItem id={id} field="scanTokenCap" fields={f} locked={locked} offHint={governanceOn ? undefined : offHint} edit={edit} />
           <SettingsItem
             label={t('settings.target.label')}
             hint={!governanceOn ? offHint : <>{t('settings.target.lead')}<br />{t('settings.target.pluginHint')}<br />{t('settings.target.agentsHint')}</>}
@@ -442,7 +475,7 @@ const onOff = (t: Translate, isOn: boolean) => t(isOn ? 'settings.on' : 'setting
 const SEARCH_ADVANCED = ['searchOutputBudget'] as const
 const DREAMS_ADVANCED = ['dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes'] as const
 
-/** 五个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000，没有）、两个按钮的读屏名、说明。 */
+/** 六个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000、体检上限按 token 计，都没有）、两个按钮的读屏名、说明。 */
 const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint: LocaleKey }> = {
   searchOutputBudget: {
     label: 'settings.searchOutput.label', value: 'settings.searchOutput.value',
@@ -464,6 +497,10 @@ const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOn
     label: 'settings.dreamsIdle.label', value: 'settings.dreamsIdle.value', valueOne: 'settings.dreamsIdle.value.one',
     less: 'settings.dreamsIdle.less', more: 'settings.dreamsIdle.more', hint: 'settings.dreamsIdle.hint',
   },
+  scanTokenCap: {
+    label: 'settings.scanTokenCap.label', value: 'settings.scanTokenCap.value',
+    less: 'settings.scanTokenCap.less', more: 'settings.scanTokenCap.more', hint: 'settings.scanTokenCap.hint',
+  },
 }
 
 /** 步进项的值：照实写，配置文件里写的小数（0.5 天）照显示，不像 formatNumber 那样取整。 */
@@ -473,7 +510,7 @@ function stepValueText(t: Translate, field: StepField, n: number): string {
 }
 
 /**
- * 五个步进项之一：值、范围、一步取 STEP_RANGES，读出的值照实显示（范围外的也是），点一下落到范围里相邻的整格。
+ * 六个步进项之一：值、范围、一步取 STEP_RANGES，读出的值照实显示（范围外的也是），点一下落到范围里相邻的整格。
  * isEdited 时项名后带「已改」小标签（只用于「高级」折叠区里的项）。offHint 是用不上的原因：给了就整项置灰、说明换成它。
  */
 function StepItem({ id, field, fields, hint, isEdited = false, locked, offHint, edit }: {
@@ -595,6 +632,7 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   dreamsMinChanges: 'settings.dreamsChanges.label',
   dreamsMinMessages: 'settings.dreamsMessages.label',
   dreamsIdleMinutes: 'settings.dreamsIdle.label',
+  scanTokenCap: 'settings.scanTokenCap.label',
   promoteTarget: 'settings.target.label',
   sensitivity: 'settings.sensitivity.label',
   // 开关名带实际生效的天数，确认框那一行由 changeLines 换成同一个名字
@@ -625,6 +663,7 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>,
     case 'dreamsMinChanges':
     case 'dreamsMinMessages':
     case 'dreamsIdleMinutes':
+    case 'scanTokenCap':
       return stepValueText(t, key, fields[key])
   }
 }

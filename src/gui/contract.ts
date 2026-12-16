@@ -638,9 +638,9 @@ export type DreamsCoverage = z.infer<typeof dreamsCoverageSchema>
  * 一次体检对一个范围的覆盖（内容检查）。落在体检记录的完成记录和最近一次结果里，透传到健康视图、体检视图。
  * - total：这个范围过了语义检查准入（在用、没过期）的记忆数，项目含全局记忆，其中全局几条记在 globalTotal；口径和健康视图的条数不同。
  * - checkedNow：这次发给模型并查成功的记忆数。
- * - 这次没有有效结果的那些批里的记忆分三种：never 从没查过、changed 改过还没重查、awaiting 内容没变、等着重查（换了模型或指令文件、点了全部重查）。
+ * - 自身检查或必带组合还没有结果的记忆分三种：never 从没查过、changed 改过还没重查、awaiting 内容没变、等着重查（换了模型或指令文件、点了全部重查）。
  *   isHistoryUnknown：查过的记录这次读不了，三种分不出，都记在 never（文字统称「还没查」）。
- * - oldestCheckedAt：这次直接用上次结果（命中）的批里最早的一次检查时间；没有为 null。
+ * - oldestCheckedAt：本轮用作证据的历史行里最早的一次检查时间；没有为 null。
  * 新增字段都可选；枚举在读的一侧放开：以后加了取值，这一版读到不认识的按最保守的意思处理，整条记录照常解析。
  */
 export const checkupCoverageSchema = z.object({
@@ -652,6 +652,8 @@ export const checkupCoverageSchema = z.object({
   never: z.number().int().nonnegative(),
   changed: z.number().int().nonnegative(),
   awaiting: z.number().int().nonnegative(),
+  /** 多批轮里的候选组合总数和还没比的数量，含必带组合。单批轮和旧记录没有这一项。 */
+  pairs: z.object({ total: z.number().int().nonnegative(), pending: z.number().int().nonnegative() }).optional(),
   oldestCheckedAt: z.number().nullable(),
   stopped: z.enum(COVERAGE_STOPS).catch('not-reached'),
   isHistoryUnknown: z.literal(true).optional(),

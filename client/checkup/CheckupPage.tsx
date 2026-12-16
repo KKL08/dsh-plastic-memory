@@ -3,7 +3,8 @@
  * 1. 概览卡：一句结论（查了 N 条记忆、M 件需要你决策；从没体检过写「还没体检过」；覆盖没全或待处理读不全时不说「没有要你决定的事」），
  *    标题下没开梦境时写「上次体检后有 N 条新增或改动」（0 不写），再下面是结果行（进行中、完成、失败，见 ResultLines.tsx）；
  *    右上「立即体检」和「⋯」（全部重查）；三项状态：上次体检（开了梦境叫上次检查）、下次体检、上次用量；
- *    状态下面依次是梦境检查状态、覆盖没全、待处理读不全的说明。项目没有记忆时只写一句，不出状态和说明。
+ *    状态下面依次是梦境检查状态、覆盖没全、相关记忆的组合（已比、待比；待比不为 0 时下一行提示再体检接着比、可调高 token 上限，带去设置的入口）、
+ *    待处理读不全的说明。项目没有记忆时只写一句，不出状态和说明。
  * 2. 需要你决策的事：只列体检来源（DecisionBlock）；点开任一档也算看过结果行。项目没有记忆时只在有体检交来的事时出。
  * 3. 健康分明细（项目没有记忆时不出）：分数和「共扣 N 分」，点开列扣分来源；有密钥写「暂不打分 · 密钥处理后恢复」。
  * 4. 体检设置：「自动体检」一行；开了记忆梦境的范围是不能改的「无」，下面一句说明，接上关掉梦境后按什么频率查。
@@ -19,7 +20,7 @@ import { isViewLoading, viewData, type BorrowedSession, type ViewState } from '.
 import { ViewMessage } from '../library/shared.tsx'
 import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { allScopesSub, isInScope, scopeLabel, useSectionJump, type NavStore, type PageScope } from '../nav.ts'
+import { allScopesSub, isInScope, scopeLabel, useCanOpen, useSectionJump, type NavStore, type PageScope } from '../nav.ts'
 import { DecisionBlock, itemsFrom, useDecisionsShown } from '../pending/DecisionBlock.tsx'
 import { DisclosureRow } from '../ui/DisclosureRow.tsx'
 import { Module } from '../ui/Module.tsx'
@@ -93,6 +94,7 @@ export function CheckupPage({ scope, nav, session, runs, seen, healthState, chec
     : null
   const settingsHeading = useRef<HTMLHeadingElement>(null)
   useSectionJump(nav, 'settings', settingsHeading)
+  const canOpenSettings = useCanOpen(nav, 'settings')
   // M：这个范围里来源是体检的三档合计
   const decisions = pending === undefined ? 0 : itemsFrom(pending.items, 'checkup', scope).length
   const isDecisionsShown = useDecisionsShown(decisions > 0, scope)
@@ -166,6 +168,8 @@ export function CheckupPage({ scope, nav, session, runs, seen, healthState, chec
     // 没开梦境：上次体检后的新增和改动（随记忆改动更新），覆盖行里停在体检那一刻的「改过还没重查」就不再写；梦境每次运行自己会写记忆，不写这个数
     const isDreams = isDreamsScope(entry?.checkupDuty)
     const changed = isDreams || isNever ? undefined : scopeHealth?.changedSinceCheckup
+    // 相关记忆的组合只有一轮装不下一批时才有；「全部」不写（各范围的组合不相加，项目轮里含全局记忆）
+    const pairs = coverage?.pairs
     summary = (
       <SummaryCard
         title={title}
@@ -178,10 +182,21 @@ export function CheckupPage({ scope, nav, session, runs, seen, healthState, chec
         )}
         actions={actions}
         stats={health === undefined ? [] : scopeStats(entry, lastAt, now, t)}
-        foot={dreams === undefined && isCoverageClear(coverage) && incomplete === null ? null : (
+        foot={dreams === undefined && isCoverageClear(coverage) && pairs === undefined && incomplete === null ? null : (
           <>
             {dreams === undefined ? null : <p className="pm-summary-note">{dreams}</p>}
             {isCoverageClear(coverage) ? null : <p className="pm-summary-note">{joined(coverageParts(coverage!, now, t, { withoutChanged: !isDreams }))}</p>}
+            {pairs === undefined ? null : (
+              <p className="pm-summary-note">{t('checkup.status.pairs', { done: formatNumber(pairs.total - pairs.pending), pending: formatNumber(pairs.pending) })}</p>
+            )}
+            {pairs === undefined || pairs.pending === 0 ? null : (
+              <p className="pm-summary-note">
+                {t('checkup.status.pairs.more')}
+                {canOpenSettings
+                  ? <>{' '}<button type="button" className="pm-link" onClick={() => { nav.openSettings('checkupTokenCap') }}>{t('checkup.status.pairs.settings')}</button></>
+                  : null}
+              </p>
+            )}
             {incomplete}
           </>
         )}

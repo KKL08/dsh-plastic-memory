@@ -26,7 +26,7 @@ export function createSettingsCard(ctx: HostContext, configForms: ConfigFormsSer
     if (props.view !== 'page') return null
     return (
       <PanelShell gateway={gateway} t={t} extraCss={SETTINGS_CSS}>
-        <SettingsPage form={form} onOpenMemoryPage={(target) => { openMemoryPage(ctx, nav, target) }} />
+        <SettingsPage form={form} onOpenMemoryPage={(target) => { openMemoryPage(ctx, nav, target) }} nav={nav} />
       </PanelShell>
     )
   }

@@ -1,12 +1,13 @@
 // 插件设置页：四个标签页各自的渲染、revision 冻结与冲突提示、非法值、配置文件关掉体检时置灰、状态卡。场景与类型见 Scenes.spec.tsx。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type ModelSelection, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import type { ViewState } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { createNavStore } from '../nav.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
@@ -999,6 +1000,80 @@ describe('体检小节的「自动体检」', () => {
     expect(item()).toHaveClass('pm-setting--disabled')
     expect(item().querySelector('.pm-setting-hint')).toHaveTextContent(/^体检已在配置文件里关闭$/)
     expect(within(item()).getByRole('button', { name: '去记忆页「记忆体检」 ›' })).toBeDisabled()
+  })
+})
+
+describe('体检小节的「单次体检的 token 上限」', () => {
+  const checkupPart = () => screen.getByRole('heading', { level: 3, name: '体检' }).closest('section')!
+  const cap = () => within(checkupPart()).getByRole('group', { name: '单次体检的 token 上限' })
+  const less = () => within(cap()).getByRole('button', { name: '少 5 万' })
+  const more = () => within(cap()).getByRole('button', { name: '多 5 万' })
+  const capValue = (tokenCap: unknown) => section({ governance: { ...DEFAULT_SECTION.governance, scan: { tokenCap } } })
+  const HINT = '一次体检最多发给模型多少 token（估算），记忆梦境里的体检也按它算。查不完的留到下一次体检接着查；调高能一次查更多，用量也更多。默认 200,000，可调 100,000–1,000,000。'
+
+  it('缺省 200,000 token，说明写清是什么、查不完怎么办、范围；加一次 250,000，保存确认写前后值，只写 governance.scan.tokenCap', async () => {
+    const { form } = setup()
+    open('怎么管')
+    expect(cap()).toHaveTextContent('200,000 token')
+    expect(cap()).toHaveAccessibleDescription(HINT)
+    fireEvent.click(more())
+    expect(cap()).toHaveTextContent('250,000 token')
+    expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
+    fireEvent.click(save())
+    expect(within(confirmDialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual(['单次体检的 token 上限：200,000 token → 250,000 token'])
+    await act(async () => { fireEvent.click(within(confirmDialog()).getByRole('button', { name: '保存' })) })
+    await waitFor(() => { expect(form.calls).toHaveLength(1) })
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['governance', 'scan', 'tokenCap'], value: 250_000 }])
+  })
+
+  it('配置文件里写 0 或负数：显示服务端实际用的 200,000；写 1,500,000：照实显示，加号置灰，减一次回到 1,000,000', () => {
+    setup({ value: capValue(0) })
+    open('怎么管')
+    expect(cap()).toHaveTextContent('200,000 token')
+    cleanup()
+    setup({ value: capValue(1_500_000) })
+    open('怎么管')
+    expect(cap()).toHaveTextContent('1,500,000 token')
+    expect(more()).toBeDisabled()
+    fireEvent.click(less())
+    expect(cap()).toHaveTextContent('1,000,000 token')
+  })
+
+  it('配置文件关掉体检：置灰，说明换成原因', () => {
+    setup({ value: section({ governance: { ...DEFAULT_SECTION.governance, enabled: false } }) })
+    open('怎么管')
+    expect(cap().closest('.pm-setting')).toHaveClass('pm-setting--disabled')
+    expect(cap()).toHaveAccessibleDescription('体检已在配置文件里关闭')
+    for (const button of within(cap()).getAllByRole('button')) expect(button).toBeDisabled()
+  })
+
+  it('从记忆页的「改 token 上限」进来：切到「怎么管」，焦点落在这一项的加号上；页面已开着时再点一次也翻过去', async () => {
+    const nav = createNavStore(undefined, { openSettings: vi.fn() })
+    nav.openSettings('checkupTokenCap')
+    const form = createFakeConfigForm()
+    renderInShell(<SettingsPage form={form} onOpenMemoryPage={vi.fn()} now={NOW} nav={nav} />, createFakeGateway({ views: { pending: pending(), health: health(NOW), library: library(3) } }))
+    expect(screen.getByRole('tab', { name: /^怎么管/ })).toHaveAttribute('aria-selected', 'true')
+    // 进来是为了调高：焦点落在加号上
+    await waitFor(() => { expect(document.activeElement).toBe(within(cap()).getByRole('button', { name: '多 5 万' })) })
+    expect(nav.takeSettingsFocus()).toBeUndefined()
+    open('记什么')
+    act(() => { nav.openSettings('checkupTokenCap') })
+    expect(screen.getByRole('tab', { name: /^怎么管/ })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => { expect(cap()).toContainElement(document.activeElement as HTMLElement) })
+  })
+
+  it('设置页没挂上时记号没人取走：之后从别的入口打开设置（不带要跳的项），清掉旧记号', () => {
+    const nav = createNavStore(undefined, { openSettings: vi.fn() })
+    nav.openSettings('checkupTokenCap')
+    nav.openSettings()
+    expect(nav.takeSettingsFocus()).toBeUndefined()
+  })
+
+  it('英文', () => {
+    const enT = createTranslator(en)
+    expect(enT('settings.scanTokenCap.label')).toBe('Token limit per checkup')
+    expect(enT('settings.scanTokenCap.value', { n: '200,000' })).toBe('200,000 tokens')
+    expect(enT('settings.scanTokenCap.hint')).toBe('The most tokens (estimated) one checkup sends to the model; checkups inside Brewing Dreams use it too. Whatever doesn’t fit continues in the next checkup. Raising it checks more at once and uses more tokens. Default 200,000; adjustable from 100,000 to 1,000,000.')
   })
 })
 
