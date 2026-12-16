@@ -1,5 +1,5 @@
 /**
- * 离线体检基线和候选召回，只用合成记忆，无需凭据。默认跑全部档位并在千条档附等长对照。
+ * 离线体检基线、候选召回和组批用量，只用合成记忆，无需凭据。默认跑全部档位并在千条档附等长对照。
  *   pnpm bench:checkup --tier all
  *   node scripts/bench-checkup-baseline.ts --tier 1k --seed 42 --out result.md
  * --tier 可选 300、1k、3k、all。指定 --out 时将终端表格同时写入该文件。
@@ -13,6 +13,7 @@ import { buildSemanticPrompt, planSemanticBatches, SEMANTIC_PROMPT_VERSION } fro
 import { estimateTokens } from '../src/snapshot.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { GLOBAL_SCOPE_KEY } from '../src/scope.ts'
+import { batchRows, checkupChanges } from './bench-checkup-batches.ts'
 import { candidateRows } from './bench-checkup-candidates.ts'
 import type { CheckupPair } from './bench-checkup-fixtures.ts'
 import { generateCheckupFixture, generateUniformCheckupRecords } from './bench-checkup-fixtures.ts'
@@ -95,23 +96,7 @@ export function measureCheckupBaseline(records: MemoryRecord[], pairs: CheckupPa
     const rounds = plan(changed)
     return { ...cost(rounds, cached), planned: rounds.reduce((sum, item) => sum + item.batches.length, 0) }
   }
-  const rename = (id: string) => resend(records.map(record => record.id === id
-    ? { ...record, summary: '新' + record.summary.slice(1) } : record))
-  const inbound = new Map<string, number>()
-  for (const record of records) {
-    for (const id of record.related ?? []) inbound.set(id, (inbound.get(id) ?? 0) + 1)
-  }
-  const hot = [...inbound].sort((left, right) => right[1] - left[1])[0]
-  const [first, ...rest] = records
-  const createdAt = records.at(-1)!.createdAt + 60_000
-  const added = { ...first, id: 'memo-added', createdAt, updatedAt: createdAt, lastConfirmedAt: createdAt }
-  const changes = {
-    等长改: rename(first.id),
-    加长: resend([{ ...first, content: first.content + '按原图比例缩放预览图。'.repeat(40) }, ...rest]),
-    删除: resend(rest),
-    新增: resend([...records, added]),
-    ...(hot && { 改热门: rename(hot[0]) }),
-  }
+  const changes = checkupChanges(records, resend)
   return { total, together: covered.size, categories, pairResults, attributes, cold: cost(original, new Set()), changes }
 }
 
@@ -152,7 +137,7 @@ if (import.meta.main) {
     const fixture = generateCheckupFixture(count, seed)
     const { records, pairs } = fixture
     const result = measureCheckupBaseline(records, pairs)
-    recall.push(...candidateRows(fixture, result.pairResults))
+    recall.push(...candidateRows(fixture, result.pairResults), ...batchRows(fixture))
     rows.push(...tableRows(`混合 ${count}`, result))
     for (const [name, counts] of Object.entries(result.attributes)) {
       attributeRows.push(`| 混合 ${count} | ${name} | ${counts.together} | ${counts.apart} |`)

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { CheckupCacheRow } from '../storage/checkup-cache.ts'
-import { scopeKey, type Scope } from '../scope.ts'
+import { GLOBAL_SCOPE_KEY, scopeKey, type Scope } from '../scope.ts'
 import { uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
 import type { BatchRules } from './rule-routing.ts'
 import type { InstructionRule } from './instruction-rules.ts'
@@ -258,12 +258,15 @@ export function planCheckup(input: { rounds: readonly PlannedRound[]; crossWs?: 
 }
 
 function compareRounds(a: PlannedRound, b: PlannedRound): number {
-  const at = (r: PlannedRound) => r.lastCompletedAt ?? -Infinity
+  return compareRoundKeys({ key: scopeKey(a.scope), lastCompletedAt: a.lastCompletedAt }, { key: scopeKey(b.scope), lastCompletedAt: b.lastCompletedAt })
+}
+
+/** 轮的先后：上次做完得早的在前，没做完过的最前；同时刻全局轮在前，其余按作用域键。key 是作用域标准键。 */
+export function compareRoundKeys(a: { key: string; lastCompletedAt: number | null }, b: { key: string; lastCompletedAt: number | null }): number {
+  const at = (r: { lastCompletedAt: number | null }) => r.lastCompletedAt ?? -Infinity
   if (at(a) !== at(b)) return at(a) - at(b)
-  if (a.scope.kind !== b.scope.kind) return a.scope.kind === 'global' ? -1 : 1
-  const pa = scopeKey(a.scope)
-  const pb = scopeKey(b.scope)
-  return pa < pb ? -1 : pa > pb ? 1 : 0
+  if ((a.key === GLOBAL_SCOPE_KEY) !== (b.key === GLOBAL_SCOPE_KEY)) return a.key === GLOBAL_SCOPE_KEY ? -1 : 1
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
 }
 
 // —— 一轮的结果：覆盖、发布、收尾 ——

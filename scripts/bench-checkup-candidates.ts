@@ -6,21 +6,9 @@ import { memberLine } from '../src/topic-index.ts'
 import type { CheckupPair } from './bench-checkup-fixtures.ts'
 import { generateCheckupFixture } from './bench-checkup-fixtures.ts'
 
-/** 按标注所属轮检查召回，必带对另从夹具的关联链接取，避免用候选反推分母。 */
-export function measureCheckupCandidates({ records, pairs, topics }: ReturnType<typeof generateCheckupFixture>) {
+/** 在各轮用同一份夹具的主题页和可见集合，供召回与组批评测共用。 */
+export function* candidateRounds({ records, topics }: Pick<ReturnType<typeof generateCheckupFixture>, 'records' | 'topics'>) {
   const termCache = new WeakMap()
-  const recalled = new Set<CheckupPair>()
-  const copies = new Map(records.map(record => [record.id, memberCopyKey(record)]))
-  const key = (a: string, b: string) => JSON.stringify([a, b].sort())
-  const categories: Record<string, { total: number; hits: number }> = {}
-  function count(name: string, hit: boolean) {
-    const value = categories[name] ??= { total: 0, hits: 0 }
-    value.total++
-    if (hit) value.hits++
-  }
-
-  let total = 0
-  let maxLimited = 0
   for (const round of new Set(records.map(r => r.workspacePath ?? GLOBAL_SCOPE_KEY))) {
     const scope = scopeOfLedger(round)
     const own = records.filter(r => isInScope(r, scope))
@@ -34,6 +22,25 @@ export function measureCheckupCandidates({ records, pairs, topics }: ReturnType<
     }
     const visible = records.filter(r => r.scope === 'global' || r.workspacePath === round)
     const candidates = checkupCandidates({ records: visible, scope, termCache, pending: [], findings: [], index: { entry: '', pages } })
+    yield { round, scope, own, records: visible, candidates }
+  }
+}
+
+/** 按标注所属轮检查召回，必带对另从夹具的关联链接取，避免用候选反推分母。 */
+export function measureCheckupCandidates({ records, pairs, topics }: ReturnType<typeof generateCheckupFixture>) {
+  const recalled = new Set<CheckupPair>()
+  const copies = new Map(records.map(record => [record.id, memberCopyKey(record)]))
+  const key = (a: string, b: string) => JSON.stringify([a, b].sort())
+  const categories: Record<string, { total: number; hits: number }> = {}
+  function count(name: string, hit: boolean) {
+    const value = categories[name] ??= { total: 0, hits: 0 }
+    value.total++
+    if (hit) value.hits++
+  }
+
+  let total = 0
+  let maxLimited = 0
+  for (const { round, own, candidates } of candidateRounds({ records, topics })) {
     total += candidates.length
     const selected = new Map(candidates.map(pair => [key(pair.left, pair.right), pair]))
     const lookup = (a: string, b: string) => selected.get(key(copies.get(a)!, copies.get(b)!))
