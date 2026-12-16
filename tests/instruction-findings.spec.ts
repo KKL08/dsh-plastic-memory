@@ -5,7 +5,7 @@ import { copyKey } from '../src/governance/changeset.ts'
 import { instructionPrompt, isRuleReadComplete } from '../src/governance/instructions.ts'
 import { instructionFixture } from './helpers/instructions.ts'
 import { parseSemanticFindings, findingKey, buildSemanticPrompt, SEMANTIC_PROMPT_VERSION } from '../src/governance/semantic-scan.ts'
-import { instructionState, findingsRows, publishedFindings } from '../src/governance/checkup-plan.ts'
+import { instructionState, findingsRows, modelContext, publishedFindings } from '../src/governance/checkup-plan.ts'
 import { findingSchema, scanCacheSchema } from '../src/governance/schema.ts'
 import { loadRelease020Schemas } from './helpers/release-020.ts'
 
@@ -47,9 +47,9 @@ it('相同前缀长规则按身份去重，缓存解析保留新字段', () => {
   expect(found[0]!.baselineRef).toBe(found[1]!.baselineRef)
   expect(findingKey(found[0]!)).not.toBe(findingKey(found[1]!))
   expect(publishedFindings([found], [])).toHaveLength(2)
-  const rows = findingsRows([{ key: 'k', checkedAt: 1, members: [[copyKey({ scopeKey: 'global', memoryId: 'm' }), 'fp']], result: found }])
+  const rows = findingsRows([{ key: 'k', checkedAt: 1, members: [[copyKey({ scopeKey: 'global', memoryId: 'm' }), 'fp']], result: { findings: found, model: modelContext(SEMANTIC_PROMPT_VERSION, {}), rules: [], missed: [], scanStartedAt: 1 } }])
   expect(findingSchema.parse(found[0])).toEqual(found[0])
-  expect(rows[0]?.result).toEqual(found)
+  expect(rows[0]?.result.findings).toEqual(found)
 })
 
 it('指令文件读没读全只看读取状态：宿主省略、截断、渲染变化都不算，读不出才算', () => {

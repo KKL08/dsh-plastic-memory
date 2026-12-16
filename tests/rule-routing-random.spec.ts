@@ -79,7 +79,7 @@ function refSelected(r: MemoryRecord, rules: readonly RefRule[], required: Reado
 
 const sameRule = (rule: RefRule, t: { file: string; ruleId: string }) => rule.file === t.file && rule.ruleId === t.ruleId
 
-interface RefRow { members: [string, string][]; result: { memoryIds: string[]; baselineTarget?: { file: string; ruleId: string } }[] }
+interface RefRow { members: [string, string][]; result: { findings: { memoryIds: string[]; baselineTarget?: { file: string; ruleId: string } }[] } }
 
 /** 参考实现：一批带出的规则（挑出的和必带的合起来，按文件、文件内顺序；不会超过上限）。 */
 function refBatch(batch: readonly MemoryRecord[], rules: readonly RefRule[], entries: readonly PendingDecision[], history: readonly RefRow[]): RefRule[] {
@@ -102,7 +102,7 @@ function refRequired(r: MemoryRecord, rules: readonly RefRule[], entries: readon
   }
   for (const row of history) {
     if (row.members.find(([c]) => c === copy)?.[1] !== scanLineFingerprint(r)) continue
-    for (const f of row.result) {
+    for (const f of row.result.findings) {
       if (f.baselineTarget === undefined || f.memoryIds[0] !== r.id) continue
       for (const rule of rules) if (sameRule(rule, f.baselineTarget)) required.add(rule)
     }

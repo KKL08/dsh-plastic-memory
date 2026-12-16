@@ -5,6 +5,8 @@ import type { CheckupCacheRow } from '../storage/checkup-cache.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
 import type { BatchRules } from './rule-routing.ts'
+import type { InstructionRule } from './instruction-rules.ts'
+import { instructionText, type InstructionTarget } from './instructions.ts'
 import { findingKey, type SemanticLlm } from './semantic-scan.ts'
 import type { CrossWsDuplicate } from './cross-ws.ts'
 import { findingSchema, type BaselineTarget, type Finding } from './schema.ts'
@@ -39,7 +41,8 @@ export function instructionState(rules: BatchRules): InstructionState {
  * 跨项目比较不看指令文件，instructions 给 null。
  */
 export function checkContext(promptVersion: number, llm: Pick<SemanticLlm, 'provider' | 'model' | 'reasoningEffort'>, instructions: InstructionState | null): string {
-  return JSON.stringify([promptVersion, llm.provider ?? '', llm.model ?? '', llm.reasoningEffort ?? '', ...(instructions === null ? [] : [instructions])])
+  const m = modelContext(promptVersion, llm)
+  return JSON.stringify([m.promptVersion, m.provider, m.model, m.reasoningEffort, ...(instructions === null ? [] : [instructions])])
 }
 
 /** 批的一个成员：副本身份（changeset.ts copyKey，作用域取预读实际选中的那份）和它的记忆行指纹（changeset.ts scanLineFingerprint）。 */
@@ -93,20 +96,76 @@ export function roundOf(scope: Scope): string {
   return scopeKey(scope)
 }
 
-/** 普通轮一行的结论：这一批的发现。 */
-export type FindingsRow = CheckupCacheRow & { result: Finding[] }
+const modelContextSchema = z.object({ promptVersion: z.number(), provider: z.string(), model: z.string(), reasoningEffort: z.string() })
+
+/** 一次调用的模型上下文：判断上下文（checkContext）里除指令文件状态之外的部分，拿不到的取空串。 */
+export type ModelContext = z.infer<typeof modelContextSchema>
+
+export function modelContext(promptVersion: number, llm: Pick<SemanticLlm, 'provider' | 'model' | 'reasoningEffort'>): ModelContext {
+  return { promptVersion, provider: llm.provider ?? '', model: llm.model ?? '', reasoningEffort: llm.reasoningEffort ?? '' }
+}
+
+const rowRuleSchema = z.object({ layer: z.string(), file: z.string(), ruleId: z.string(), digest: z.string() })
+
+/**
+ * 一行带出的一条规则：层、文件、规则的内容标识（ruleId），和发给模型的那段文字的摘要（ruleDigest）。
+ * 不存整轮的顺序号 R<n>：文件里插删一条规则，后面的顺序号全变，规则本身没变。
+ */
+export type RowRule = z.infer<typeof rowRuleSchema>
+
+/**
+ * 一条规则发给模型的文字的摘要：遮盖后的标题路径加遮盖后的规则正文（和 instructions.ts ruleSectionLine 写进提示词的两段相同，不含顺序号）。
+ * 正文、标题路径任一变了摘要就变；规则身份 ruleId 只看归一后的正文，标题路径变了它不变，所以另存这个摘要。
+ */
+export function ruleDigest(rule: InstructionRule): string {
+  return sha1([instructionText(rule.headings.join(' / ')), instructionText(rule.text)])
+}
+
+/** 一条带出的规则写进行里的样子。 */
+export function rowRule(t: InstructionTarget): RowRule {
+  return { layer: t.source.layer, file: t.source.file, ruleId: t.rule.ruleId, digest: ruleDigest(t.rule) }
+}
+
+/** 一批最终带出的规则清单（发给模型的那些，按规则段里的顺序）；没有指令文件、层取不到为空。 */
+export function rowRules(rules: BatchRules): RowRule[] {
+  return rules.kind === 'found' ? rules.prompt.targets.map(rowRule) : []
+}
+
+/**
+ * 一批被挤掉的规则清单：路由装包时该带、因同批合起来超限没装下的（rule-routing.ts MissedRules 的必带和其余）。
+ * 记下它才分得清「被挤掉」和「本不该带」：前者这条记忆照样算查过，只标截断。
+ * 不路由时为空：全带装法的「没装下」是链在截断点之后的全部规则，和同批其他成员无关；记进来会让之后路由时
+ * 从没和这条记忆一起发过的规则也算覆盖到。
+ */
+export function missedRules(rules: BatchRules, isRouted: boolean): RowRule[] {
+  return isRouted && rules.kind === 'found' ? [...rules.missed.required, ...rules.missed.others].map(rowRule) : []
+}
+
+const rowConclusionSchema = z.object({
+  findings: z.array(findingSchema), model: modelContextSchema, rules: z.array(rowRuleSchema), missed: z.array(rowRuleSchema), scanStartedAt: z.number(),
+})
+
+/**
+ * 普通轮一行的结论：这一批的发现、这次调用的模型上下文、带出的和被挤掉的规则清单、写它的那次体检的开始时刻。
+ * 后几样让这一行能脱离批的键，单独当证据用（见 checkup-evidence.ts）；体检开始时刻用来分辨两行是不是同一次体检写的。
+ * 旧版本写的行结论是发现的数组，过不了这里的校验；这里写的对象也过不了旧版本的校验。两边都当没有，库不用删。
+ */
+export type RowConclusion = z.infer<typeof rowConclusionSchema>
+
+/** 普通轮一行（结构校验过的）。 */
+export type FindingsRow = CheckupCacheRow & { result: RowConclusion }
 /** 跨项目比较一行的结论：它自己的结果结构。 */
 export type CrossWsRow = CheckupCacheRow & { result: CrossWsDuplicate[] }
 
 const crossWsDuplicatesSchema = z.array(z.object({ topic: z.string(), workspaces: z.array(z.string()), suggestion: z.string(), memoryIds: z.array(z.string()).optional(), promote: z.string().optional() }))
 
-/** 普通轮的行过结构校验：结论是发现的数组，每条发现引用的记忆 id 都在这一行的成员里。过不了的不要。 */
+/** 普通轮的行过结构校验：结论是 RowConclusion，每条发现引用的记忆 id 都在这一行的成员里。过不了的不要。 */
 export function findingsRows(rows: readonly CheckupCacheRow[]): FindingsRow[] {
   return rows.flatMap((row) => {
-    const parsed = z.array(findingSchema).safeParse(row.result)
+    const parsed = rowConclusionSchema.safeParse(row.result)
     if (!parsed.success) return []
     const ids = new Set(row.members.map(([copy]) => memberIdOf(copy)))
-    return parsed.data.every(f => f.memoryIds.length > 0 && f.memoryIds.every(id => ids.has(id))) ? [{ ...row, result: parsed.data }] : []
+    return parsed.data.findings.every(f => f.memoryIds.length > 0 && f.memoryIds.every(id => ids.has(id))) ? [{ ...row, result: parsed.data }] : []
   })
 }
 
@@ -310,7 +369,7 @@ export function carriedFindings(input: {
       const id = memberIdOf(member[0])
       if (id !== undefined && !copyOf.has(id)) copyOf.set(id, member)
     }
-    for (const f of row.result) {
+    for (const f of row.result.findings) {
       const refs = f.memoryIds.map(id => copyOf.get(id)!)
       const isSame = refs.every(([copy, fp]) => isCurrent(copy, fp))
       const isPending = refs.some(([copy]) => input.unresolved.has(copy) || input.currentOf(copy) === 'unread')

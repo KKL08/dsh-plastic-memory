@@ -7,7 +7,7 @@ import { checkupEnv, bigRecord, stubModel, findingKeys, CHECKUP_NOW, DAY_MS, typ
 import { record } from './helpers/record.ts'
 import { ARCHIVE_DIR, CHECKUP_CACHE_FILE, GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
-import { CROSS_WS_ROUND, REFRESH_AFTER_MS, SCAN_TOKEN_CAP_DEFAULT } from '../src/governance/checkup-plan.ts'
+import { CROSS_WS_ROUND, REFRESH_AFTER_MS, ruleDigest, SCAN_TOKEN_CAP_DEFAULT } from '../src/governance/checkup-plan.ts'
 import { renderScanResult, runScan, type CheckupScanResult, type ScanToolResult, type SingleScanResult } from '../src/tools/scan.ts'
 import { checkupKey, isFullyCovered } from '../src/gui/contract.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -16,7 +16,7 @@ import { executeConfirm } from '../src/tools/confirm.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import type { MemorySnapshot } from '../src/governance/schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
-import { instructionFixture, instructionsOf, noInstructions } from './helpers/instructions.ts'
+import { instructionFixture, instructionsOf, noInstructions, partialInstructionFixture } from './helpers/instructions.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
@@ -294,12 +294,34 @@ describe('刷新失败', () => {
 })
 
 describe('库', () => {
-  it('行的结构校验：JSON 坏了、result_json 是 {}、members_json 是 null、发现引用了批外的 id、checked_at 非法 → 都当没命中重发', async () => {
+  it('一次体检写下的各行带着同一个体检开始时刻、这一批带出的规则；全带装法装不下的不记成被挤掉', async () => {
+    const files = partialInstructionFixture('用 npm')
+    const e = await env({ instructions: instructionsOf({ global: files }) })
+    await threeBatches(e)
+    const startedAt = e.clock.now - 500
+    // 全部重查时全带：前一条带出，后一条（单条超过上限）装不下，但不是被同批挤掉
+    await e.scan({ llm: stubModel(), startedAt, isFullRecheck: true })
+    const rows = e.db.readRound('global')!.rows
+    expect(rows).toHaveLength(3)
+    const [npm] = files.files[0]!.rules
+    for (const row of rows) {
+      expect(row.checkedAt).toBe(e.clock.now)
+      expect(row.result).toMatchObject({
+        scanStartedAt: startedAt,
+        rules: [{ layer: 'global', file: 'AGENTS.md', ruleId: npm!.ruleId, digest: ruleDigest(npm!) }],
+        missed: [],
+      })
+    }
+  })
+
+  it('行的结构校验：JSON 坏了、result_json 是 {}、结论是旧格式的发现数组、members_json 是 null、发现引用了批外的 id、checked_at 非法 → 都当没命中重发', async () => {
     const corruptions = [
       "UPDATE checks SET result_json = '{坏'",
       "UPDATE checks SET result_json = '{}'",
+      // 旧版本写下的行：结论只是发现的数组
+      "UPDATE checks SET result_json = json_extract(result_json, '$.findings')",
       "UPDATE checks SET members_json = 'null'",
-      `UPDATE checks SET result_json = '${JSON.stringify([{ type: 'unclear', layer: 'semantic', severity: 'info', memoryIds: ['mem_elsewhere'], summary: 'x', suggestedAction: 'y' }])}'`,
+      `UPDATE checks SET result_json = json_set(result_json, '$.findings', json('${JSON.stringify([{ type: 'unclear', layer: 'semantic', severity: 'info', memoryIds: ['mem_elsewhere'], summary: 'x', suggestedAction: 'y' }])}'))`,
       'UPDATE checks SET checked_at = -5',
       "UPDATE checks SET checked_at = 'later'",
     ]
@@ -1323,7 +1345,7 @@ describe('规则条身份和不完整覆盖', () => {
       expect(isFullyCovered(coverageOf(result))).toBe(true)
       expect((await e.decisions.list()).map(d => d.kind)).toEqual(['rule-conflict'])
       expect(e.db.readRound('global')!.rows).toHaveLength(1)
-      expect(e.db.readRound('global')!.rows[0]!.result).toEqual([expect.objectContaining({ memoryIds: ['mem_rule'], baselineTarget: expect.objectContaining({ layer: 'global' }) })])
+      expect(e.db.readRound('global')!.rows[0]!.result).toEqual(expect.objectContaining({ findings: [expect.objectContaining({ memoryIds: ['mem_rule'], baselineTarget: expect.objectContaining({ layer: 'global' }) })] }))
     }
     expect(m.calls).toHaveLength(1)
     expect(notes[1]).toEqual(notes[0])

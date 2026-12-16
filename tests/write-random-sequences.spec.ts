@@ -359,8 +359,8 @@ async function expectViewExplained(e: CheckupEnv, read: readonly MemoryRecord[],
   const validRows = rows.filter(r => r.checkedAt >= round.recheckBefore && batches.some(b => same(b, r.members)))
   const unresolved = new Set(batches.filter(b => !validRows.some(r => same(b, r.members))).flat().map(([copy]) => copy))
   const current = new Map(batches.flat())
-  const valid = new Set(validRows.flatMap(r => r.result.map(findingKey)))
-  const carried = new Set(rows.filter(r => !validRows.includes(r)).flatMap(r => r.result.filter(f => {
+  const valid = new Set(validRows.flatMap(r => r.result.findings.map(findingKey)))
+  const carried = new Set(rows.filter(r => !validRows.includes(r)).flatMap(r => r.result.findings.filter(f => {
     const refs = f.memoryIds.map(id => r.members.find(([copy]) => memberIdOf(copy) === id)!)
     return refs.every(([copy, fp]) => current.get(copy) === fp) && refs.some(([copy]) => unresolved.has(copy))
   }).map(findingKey)))

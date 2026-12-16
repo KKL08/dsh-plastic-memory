@@ -23,8 +23,8 @@ import {
 } from '../governance/semantic-scan.ts'
 import {
   batchKey, batchMembers, carriedFindings, checkContext, checkedTogether, closingRow, coverageOf, crossWsRows, findingsRows, instructionState, isBatchValid,
-  isCompletionRow, isHit, memberCopyKey, memberScanFingerprints, planCheckup, publishedFindings, resolveTokenCap, roundOf, semanticKeyPrefix, CROSS_WS_ROUND,
-  type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RunStop,
+  isCompletionRow, isHit, memberCopyKey, memberScanFingerprints, missedRules, modelContext, planCheckup, publishedFindings, resolveTokenCap, roundOf, rowRules, semanticKeyPrefix, CROSS_WS_ROUND,
+  type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RowConclusion, type RunStop,
 } from '../governance/checkup-plan.ts'
 import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
 import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
@@ -324,6 +324,8 @@ interface SemanticRound {
   /** 库里这一轮过了结构校验的行；库这次读不了为 undefined。 */
   history: FindingsRow[] | undefined
   recheckBefore: number
+  /** 这一轮的规则条按记忆挑着带（路由）；整轮全带时为 false。 */
+  isRouted: boolean
   /** 过了准入的记忆现在的扫描指纹，按副本身份。 */
   current: ReadonlyMap<string, string>
   /** 这一轮没查成的那一批的原因。 */
@@ -405,7 +407,7 @@ async function prepareRound(input: {
   // 只认这个提示词版本写下的行：别的版本的结论不命中、不沿用、不算查过、不当必带来源；对规则条的发现在这一轮配不成一格的，整行按解析不了处理
   const prefix = semanticKeyPrefix(SEMANTIC_PROMPT_VERSION)
   const history = read === undefined ? undefined
-    : findingsRows(read.rows).filter(row => row.key.startsWith(prefix) && row.result.every(f => isRuleFindingFor(f, scope)))
+    : findingsRows(read.rows).filter(row => row.key.startsWith(prefix) && row.result.findings.every(f => isRuleFindingFor(f, scope)))
   const recheckBefore = Math.max(read?.recheckBefore ?? 0, input.recheckAt ?? 0)
   const rows = new Map(history?.map(row => [row.key, row]))
   const current = new Map(input.records.map(r => [memberCopyKey(r), scanLineFingerprint(r)]))
@@ -424,7 +426,9 @@ async function prepareRound(input: {
   // 有水位时才按全带算一遍各批的键：看全部重查做完没有
   const isRecheckDone = input.recheckAt === undefined
     && (recheckBefore === 0 || planned.every(records => batchOf(records, compatRules(files)).hit !== undefined))
-  const routed = prepareRoundRules({ files, scope, batches: planned, isRouteAllowed: isRecheckDone, entries: input.ledger, history, current })
+  const routed = prepareRoundRules({ files, scope, batches: planned, isRouteAllowed: isRecheckDone, entries: input.ledger,
+    history: history?.map(row => ({ members: row.members, result: row.result.findings })), current,
+  })
   if (routed.fallback === 'required-unknown' || routed.fallback === 'error') {
     input.log.warn(`[plastic-memory] ${logLine(round)} 的规则条这次全带：${routed.fallback === 'error' ? '挑选规则时出错' : '账本或体检结果库读不全，算不出必带的规则'}`, routed.error)
   }
@@ -433,7 +437,7 @@ async function prepareRound(input: {
   return {
     scope, round, isReadComplete: input.isReadComplete, files,
     total: input.records.length, ...(globalTotal !== undefined ? { globalTotal } : {}),
-    batches, history, recheckBefore, current,
+    batches, history, recheckBefore, current, isRouted: routed.fallback === undefined,
   }
 }
 
@@ -667,7 +671,7 @@ async function clearRuleEntries(input: {
   const { deps, round, byId, skippedPairs } = input
   const files = round.files
   // 有身份不明的规则条发现的批，不当 c、d 的证据：它说的可能是这份副本
-  const isReliable = (b: RoundBatch) => (b.sent === 'ok' ? b.findings! : b.hit!.result).every(f => f.baselineTarget === undefined || ruleFindingCopy(f, round.scope, byId) !== undefined)
+  const isReliable = (b: RoundBatch) => (b.sent === 'ok' ? b.findings! : b.hit!.result.findings).every(f => f.baselineTarget === undefined || ruleFindingCopy(f, round.scope, byId) !== undefined)
   const sentIn = (copy: string, t: BaselineTarget) => checkedTogether(round.batches, copy, t, isReliable)
   const owner = ledgerLabel(round.scope)
   const snaps = await deps.decisions.ruleEntrySnapshots(e => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer) === owner)
@@ -1125,7 +1129,10 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     // 写不进去：这一批的结论留在内存里照常用（库自己记日志），下次重查
     // 检查时刻不早于这一轮的全部重查时刻：同一毫秒里点的全部重查，这次查的照样算数
     const checkedAt = Math.max(clock(), round.recheckBefore)
-    if (resultsDb !== undefined && !resultsDb.write(round.round, { key: batch.key, checkedAt, members: batch.members, result: retained })) round.isDbWriteFailed = true
+    const result: RowConclusion = {
+      findings: retained, model: modelContext(SEMANTIC_PROMPT_VERSION, semanticLlm), rules: rowRules(batch.rules), missed: missedRules(batch.rules, round.isRouted), scanStartedAt: now,
+    }
+    if (resultsDb !== undefined && !resultsDb.write(round.round, { key: batch.key, checkedAt, members: batch.members, result })) round.isDbWriteFailed = true
   }
 
   // —— 每一轮：覆盖、挂账、写视图（提交点） ——
@@ -1181,7 +1188,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       ...(round.globalTotal !== undefined ? { globalTotal: round.globalTotal } : {}),
       batches: round.batches, history: round.history, runStop,
     })
-    const valid = round.batches.filter(isBatchValid).map(b => (b.sent === 'ok' ? b.findings! : b.hit!.result))
+    const valid = round.batches.filter(isBatchValid).map(b => (b.sent === 'ok' ? b.findings! : b.hit!.result.findings))
     const carried = round.history === undefined ? [] : carriedFindings({
       rows: round.history, currentKeys: new Set(round.batches.map(b => b.key)), recheckBefore: round.recheckBefore,
       currentOf: copy => round.current.get(copy) ?? (isMemberUnread(copy) ? 'unread' : undefined),
