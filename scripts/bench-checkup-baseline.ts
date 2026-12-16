@@ -1,5 +1,5 @@
 /**
- * 离线体检基线，只用合成记忆，无需凭据。默认跑全部档位并在千条档附等长对照。
+ * 离线体检基线和候选召回，只用合成记忆，无需凭据。默认跑全部档位并在千条档附等长对照。
  *   pnpm bench:checkup --tier all
  *   node scripts/bench-checkup-baseline.ts --tier 1k --seed 42 --out result.md
  * --tier 可选 300、1k、3k、all。指定 --out 时将终端表格同时写入该文件。
@@ -13,6 +13,7 @@ import { buildSemanticPrompt, planSemanticBatches, SEMANTIC_PROMPT_VERSION } fro
 import { estimateTokens } from '../src/snapshot.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { GLOBAL_SCOPE_KEY } from '../src/scope.ts'
+import { candidateRows } from './bench-checkup-candidates.ts'
 import type { CheckupPair } from './bench-checkup-fixtures.ts'
 import { generateCheckupFixture, generateUniformCheckupRecords } from './bench-checkup-fixtures.ts'
 
@@ -144,18 +145,21 @@ if (import.meta.main) {
     '| 库 | 分类或变动 | 同批对/总对 或 失效批/计划批 | 同批占比或发送条次 | 输入 token |',
     '|---|---|---:|---:|---:|',
   ]
+  const recall: string[] = []
   const attributeRows = ['', '| 库 | 属性 | 现状同批 | 现状不同批 |', '|---|---|---:|---:|']
   for (const [tier, count] of Object.entries(tiers)) {
     if (values.tier !== 'all' && values.tier !== tier) continue
-    const { records, pairs } = generateCheckupFixture(count, seed)
+    const fixture = generateCheckupFixture(count, seed)
+    const { records, pairs } = fixture
     const result = measureCheckupBaseline(records, pairs)
+    recall.push(...candidateRows(fixture, result.pairResults))
     rows.push(...tableRows(`混合 ${count}`, result))
     for (const [name, counts] of Object.entries(result.attributes)) {
       attributeRows.push(`| 混合 ${count} | ${name} | ${counts.together} | ${counts.apart} |`)
     }
     if (count === 1000) rows.push(...tableRows('全局等长 1000', measureCheckupBaseline(generateUniformCheckupRecords(), [])))
   }
-  const output = rows.concat(attributeRows).join('\n') + '\n'
+  const output = rows.concat(attributeRows, recall).join('\n') + '\n'
   process.stdout.write(output)
   if (values.out) writeFileSync(values.out, output)
 }
