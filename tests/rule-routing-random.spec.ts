@@ -4,7 +4,10 @@ import { checkupEnv, CHECKUP_NOW, type CheckupEnv } from './helpers/checkup-env.
 import { layeredInstructions, withRenderedInstructions } from './helpers/instructions.ts'
 import { record } from './helpers/record.ts'
 import { ruleId } from '../src/governance/instruction-rules.ts'
-import { memberCopyKey, memberScanFingerprints, semanticKeyPrefix } from '../src/governance/checkup-plan.ts'
+import { packCheckupRound } from '../src/governance/checkup-batches.ts'
+import { checkupCandidates } from '../src/governance/checkup-candidates.ts'
+import { currentRuleDigests, evidenceOf } from '../src/governance/checkup-evidence.ts'
+import { findingsRows, memberCopyKey, memberScanFingerprints, modelContext, semanticKeyPrefix } from '../src/governance/checkup-plan.ts'
 import { scanLineFingerprint } from '../src/governance/changeset.ts'
 import { conflictFingerprint } from '../src/governance/decisions.ts'
 import { planSemanticBatches, SEMANTIC_PROMPT_VERSION, type SemanticLlm } from '../src/governance/semantic-scan.ts'
@@ -79,7 +82,7 @@ function refSelected(r: MemoryRecord, rules: readonly RefRule[], required: Reado
 
 const sameRule = (rule: RefRule, t: { file: string; ruleId: string }) => rule.file === t.file && rule.ruleId === t.ruleId
 
-interface RefRow { members: [string, string][]; result: { findings: { memoryIds: string[]; baselineTarget?: { file: string; ruleId: string } }[] } }
+interface RefRow { members: (readonly [string, string])[]; result: { findings: { memoryIds: string[]; baselineTarget?: { file: string; ruleId: string } }[] } }
 
 /** 参考实现：一批带出的规则（挑出的和必带的合起来，按文件、文件内顺序；不会超过上限）。 */
 function refBatch(batch: readonly MemoryRecord[], rules: readonly RefRule[], entries: readonly PendingDecision[], history: readonly RefRow[]): RefRule[] {
@@ -218,16 +221,34 @@ describe('随机序列对照参考实现', () => {
       }
 
       // 参考实现的输入：体检开头的记忆、规则、未决条目和库里这个提示词版本写下的批结论
-      const records = [...model.memories.values()]
+      const scope = { kind: 'global' } as const
+      const records = (await e.store.readRaw(scope)).records.map(({ record }) => model.memories.get(record.id)!)
       const rules = refRules(model)
       const before = (await unresolved()).filter(d => model.memories.has(d.memoryIds[0]!))
       const prefix = semanticKeyPrefix(SEMANTIC_PROMPT_VERSION)
-      const history = (e.db.readRound('global')?.rows ?? []).filter(row => row.key.startsWith(prefix)) as unknown as RefRow[]
-      const batches = planSemanticBatches(records).map(batch => ({ batch, rules: refBatch(batch, rules, before, history) }))
+      const history = findingsRows(e.db.readRound('global')!.rows.filter(row => row.key.startsWith(prefix)))
+      const original = planSemanticBatches(records)
+      const multi = original.length > 1
+      // 这里只测带哪些规则。多批按候选计划给出成员，逐条试装和整批配规则均用独立的挑选结果对照。
+      const singles = records.map(r => ({ batch: [r], rules: refBatch([r], rules, before, history) }))
+      const carry = new Map(singles.map(({ batch, rules }) => {
+        const fit = rules.map(({ file, ruleId }) => ({ layer: 'global', file, ruleId }))
+        return [memberCopyKey(batch[0]), { fit, due: fit }]
+      }))
+      const evidence = evidenceOf({
+        rows: history, model: modelContext(SEMANTIC_PROMPT_VERSION, llm), recheckBefore: 0, carry,
+        current: new Map(records.map(r => [memberCopyKey(r), scanLineFingerprint(r)])), rules: currentRuleDigests(await read(scope)),
+      })
+      const planned = multi ? packCheckupRound({
+        records, evidence, now: e.clock.now,
+        candidates: checkupCandidates({ records, scope, index: { entry: '', pages: {} }, pending: [], findings: [] }),
+      }).map(b => b.records) : original
+      const batches = planned.map(batch => ({ batch, rules: refBatch(batch, rules, before, history) }))
       for (const { batch, rules: carried } of batches) {
         stats.requiredOnly += carried.filter(rule => !batch.some(r => refSelected(r, rules, refRequired(r, rules, before, history)).includes(rule))).length
       }
-      const expectedFindings = batches.flatMap(({ batch, rules: carried }) => batch.flatMap(r => carried.filter(rule => isConflict(r, rule.text))
+      // 没重发的记忆仍有现行发现。这里没有截断，真矛盾有共同词，逐条对照也应找全。
+      const expectedFindings = (multi ? [...singles, ...batches] : batches).flatMap(({ batch, rules: carried }) => batch.flatMap(r => carried.filter(rule => isConflict(r, rule.text))
         .map(rule => `${r.id}|${rule.file}|${rule.ruleId}`)))
       const carriedPair = (d: PendingDecision) => batches.some(({ batch, rules: carried }) => batch.some(r => r.id === d.memoryIds[0]) && carried.some(rule => sameRule(rule, d.baselineTarget!)))
       const isStale = (d: PendingDecision) => {
@@ -250,8 +271,15 @@ describe('随机序列对照参考实现', () => {
 
       // 这次体检准备阶段真实给出的每批 targets（规则号、层、文件、规则身份及顺序）和参考实现一致
       const rounds = prepared.splice(0)
-      expect(rounds.length, label).toBe(1)
-      const [round] = rounds
+      expect(rounds.length, label).toBe(multi ? 2 : 1)
+      if (multi) {
+        const trial = rounds[0]
+        expect(trial.out.fallback, label).toBeUndefined()
+        expect(trial.batches.map(rs => rs.map(r => r.id)), label).toEqual(records.map(r => [r.id]))
+        expect(trial.out.batches.map(b => b.kind === 'found' && b.prompt.targets.map(t => t.id)), label)
+          .toEqual(singles.map(s => s.rules.map(rule => rule.id)))
+      }
+      const round = rounds.at(-1)!
       expect(round!.out.fallback, label).toBeUndefined()
       const targetsBy = new Map(round!.batches.map((records, i) => {
         const rules = round!.out.batches[i]!
@@ -272,6 +300,7 @@ describe('随机序列对照参考实现', () => {
         else expect(lastSent.get(k), `${label} 命中的批 ${k}`).toEqual(texts)
       }
       expect(sent.length, label).toBeLessThanOrEqual(batches.length)
+      if (multi) expect(sent.map(c => key(c.ids)), label).toEqual(planned.map(batch => key(batch.map(r => r.id))))
       for (const c of sent) lastSent.set(key(c.ids), c.rules)
       stats.hits += batches.length - sent.length
       stats.cleared += cleared.length

@@ -273,7 +273,18 @@ describe('executeScan 单层模式', () => {
     expect(users.length).toBeGreaterThan(1)
     expect(r.semanticBatches).toBe(users.length)
     expect(r.notes.find(n => n.code === 'semantic-batched')?.text).toContain(`分 ${users.length} 批`)
-    expect(users.flatMap(u => [...u.matchAll(/id=(mem_\d+)/g)].map(m => m[1])).sort()).toEqual(['mem_0', 'mem_1', 'mem_2', 'mem_3', 'mem_4', 'mem_5'])
+    // 自身检查前两批各查一遍，后续待比允许跨批重复。小类型的十五对都要同屏。
+    const batches = users.map(u => [...u.matchAll(/^- id=(mem_\d+)/gm)].map(m => m[1]))
+    const ids = ['mem_0', 'mem_1', 'mem_2', 'mem_3', 'mem_4', 'mem_5']
+    expect(batches.slice(0, 2).flat().sort()).toEqual(ids)
+    for (const batch of batches) {
+      expect(new Set(batch).size).toBe(batch.length)
+      expect(batch.length).toBeLessThanOrEqual(4)
+      expect(batch.every(id => ids.includes(id))).toBe(true)
+    }
+    for (const [i, id] of ids.entries()) for (const other of ids.slice(i + 1)) {
+      expect(batches.some(batch => batch.includes(id) && batch.includes(other))).toBe(true)
+    }
     expect(r.semanticCachedAt).toBe(9000)
   })
 

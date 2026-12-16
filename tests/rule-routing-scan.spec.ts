@@ -226,8 +226,13 @@ describe('全部重查做完之前不路由', () => {
 
     w.e.tokenCap.value = undefined
     await w.scan(GLOBAL, m)
-    // 三批都和规则没有共同词：路由后一条都不带
-    expect(m.calls.slice(3).map(c => [c.ids[0], c.rules.length])).toEqual([['mem_b1', 0], ['mem_b2', 0], ['mem_b3', 0]])
+    // 全带行已经覆盖路由所需的全部规则。改动一条后只重发它，验证已经恢复路由。
+    expect(m.calls).toHaveLength(3)
+    expect(w.e.db.readRound('global')!.recheckBefore).toBe(0)
+    const b1 = (await w.e.store.get('mem_b1', GLOBAL))!
+    await w.e.store.put({ ...b1, content: `${b1.content}改` })
+    await w.scan(GLOBAL, m)
+    expect(m.calls.slice(3).map(c => [c.ids[0], c.rules.length])).toEqual([['mem_b1', 0]])
     expect(m.calls.at(-1)!.user).toContain('这一批没有挑出相关的规则条')
   })
 
@@ -278,14 +283,17 @@ describe('全部重查做完之前不路由', () => {
     expect(m.calls.map(c => c.ids[0])).toEqual(['mem_b1', 'mem_b2'])
     w.e.tokenCap.value = undefined
     const r = await w.scan(GLOBAL, m)
-    // 超长规则入选了却装不下，「统一用 pnpm」和记忆没有共同词：两批都一条不带
-    expect(m.calls.slice(2).map(c => c.rules)).toEqual([[], []])
+    // 超长规则入选却装不下。自身检查已经有证据，零调用时仍要报截断。
+    expect(m.calls.slice(2)).toEqual([])
     expect(r.kind === 'single' && r.rounds![0]!.coverage.baseline).toBe('truncated')
     expect(w.e.db.readRound('global')!.recheckBefore).toBeGreaterThan(0)
-    // 什么都没变：路由的两批都命中
+    // 按全带会多发前面的规则；改成一条匹配记忆但仍被超长规则挡住的新规则，只有路由能带出来。
+    w.layers.global = [w.file('global', `统一用 pnpm\n\n记记 ${'x'.repeat(70_000)}\n\n记记缩进\n\n${filler(20)}`)]
+    await w.scan(GLOBAL, m)
+    expect(m.calls.slice(2).map(c => c.rules)).toEqual([['记记缩进'], ['记记缩进']])
     await w.scan(GLOBAL, m)
     expect(m.calls).toHaveLength(4)
-    // 记忆改了：按全带算的键在水位之后没有命中行，整轮回到全带（全带时超长规则挡住了链，只带出它前面那条）
+    // 记忆改了，水位后缺全带证据，重新按全带查改过的一条。
     const b1 = (await w.e.store.get('mem_b1', GLOBAL))!
     await w.e.store.put({ ...b1, content: `${b1.content}改` })
     await w.scan(GLOBAL, m)

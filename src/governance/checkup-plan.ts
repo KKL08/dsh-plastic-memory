@@ -204,62 +204,9 @@ export function resolveTokenCap(raw: unknown): { cap: number; isInvalid: boolean
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? { cap: raw, isInvalid: false } : { cap: SCAN_TOKEN_CAP_DEFAULT, isInvalid: true }
 }
 
-/** 计划里的一批：发给模型的估算 token（系统提示加用户消息）、命中的那一行（没命中为 undefined）。 */
-export interface PlannedBatch {
-  cost: number
-  hit: CheckupCacheRow | undefined
-}
-
-/** 计划里的一轮：轮的顺序按上次写完成记录的时间（没有为 null），相同时全局在前、项目按路径。 */
-export interface PlannedRound {
-  round: string
-  scope: Scope
-  lastCompletedAt: number | null
-  batches: readonly PlannedBatch[]
-}
-
 export type PlanStep =
   | { kind: 'batch'; round: string; index: number; isRefresh: boolean }
   | { kind: 'cross-ws' }
-
-/**
- * 一次体检发哪些批、按什么顺序（各轮和跨项目比较共用一个上限）：
- * 1. 各轮没命中的批轮流取：轮按上次写完成记录的时间从旧到新（没有的最前；相同时全局在前、项目按路径），一轮取一批再到下一轮；轮内按分批的顺序。
- * 2. 跨项目比较（给了且没命中时）。
- * 3. 刷新：命中但查得早于 REFRESH_AFTER_MS 的批，按检查时间从旧到新，只用剩下的预算。
- * 上限按每批的估算累计：累计超过上限的那一批及之后的都不发（isCapped）。整次发出的第一批不受上限限制（只这一批），刷新批不享受。
- * 刷新放不下就停，不保证进度。
- */
-export function planCheckup(input: { rounds: readonly PlannedRound[]; crossWs?: { cost: number; isHit: boolean }; cap: number; now: number }): { steps: PlanStep[]; isCapped: boolean } {
-  const rounds = [...input.rounds].sort(compareRounds)
-  const queues = rounds.map(r => r.batches.flatMap((b, index) => (b.hit === undefined ? [{ kind: 'batch' as const, round: r.round, index, isRefresh: false, cost: b.cost }] : [])))
-  const primary: Array<PlanStep & { cost: number }> = []
-  for (let i = 0; queues.some(q => q.length > i); i++) for (const q of queues) if (q[i] !== undefined) primary.push(q[i]!)
-  if (input.crossWs !== undefined && !input.crossWs.isHit) primary.push({ kind: 'cross-ws', cost: input.crossWs.cost })
-
-  const steps: PlanStep[] = []
-  let spent = 0
-  for (const { cost, ...step } of primary) {
-    if (steps.length > 0 && spent + cost > input.cap) return { steps, isCapped: true }
-    steps.push(step)
-    spent += cost
-  }
-  const due = rounds.flatMap(r => r.batches.flatMap((b, index) => (b.hit !== undefined && b.hit.checkedAt < input.now - REFRESH_AFTER_MS
-    ? [{ round: r.round, index, cost: b.cost, checkedAt: b.hit.checkedAt }]
-    : [])))
-  // 稳定排序：检查时间相同的按轮的顺序、轮内顺序
-  due.sort((a, b) => a.checkedAt - b.checkedAt)
-  for (const { round, index, cost } of due) {
-    if (spent + cost > input.cap) break
-    steps.push({ kind: 'batch', round, index, isRefresh: true })
-    spent += cost
-  }
-  return { steps, isCapped: false }
-}
-
-function compareRounds(a: PlannedRound, b: PlannedRound): number {
-  return compareRoundKeys({ key: scopeKey(a.scope), lastCompletedAt: a.lastCompletedAt }, { key: scopeKey(b.scope), lastCompletedAt: b.lastCompletedAt })
-}
 
 /** 轮的先后：上次做完得早的在前，没做完过的最前；同时刻全局轮在前，其余按作用域键。key 是作用域标准键。 */
 export function compareRoundKeys(a: { key: string; lastCompletedAt: number | null }, b: { key: string; lastCompletedAt: number | null }): number {
@@ -343,9 +290,9 @@ export function coverageOf(input: {
 }
 
 /**
- * 沿用的发现：库里这一轮过时的行（键对不上当前任何一批）或被全部重查作废的行里的发现，它引用的每条记忆现在的扫描指纹
- * 等于那一行记的（currentOf 返回 'unread' 的是范围读不全时读不到的，算相等），并且至少有一条这次没有有效结果
- * （在没有有效结果的批里，或读不到）；查得更晚的行已经查过这组记忆（成员指纹和现在一致）的，旧行里的发现不再沿用。
+ * 沿用的发现：库里这一轮不算有效的行（键不在 currentKeys 里，或被全部重查作废）里的发现，以及有效行里涉及暂时读不到的成员的发现。
+ * 它引用的每条记忆现在的扫描指纹等于那一行记的（currentOf 返回 'unread' 的是范围读不全时读不到的，算相等），并且至少有一条
+ * 这次没有结果（在 unresolved 里，或读不到）；查得更晚的行已经查过这组记忆（成员指纹和现在一致）的，旧行里的发现不再沿用。
  * 沿用的只进视图，不重新挂账。
  */
 export function carriedFindings(input: {
@@ -354,7 +301,7 @@ export function carriedFindings(input: {
   recheckBefore: number
   /** 一份副本现在的扫描指纹（过了语义检查准入的）；读不全时读不到的为 'unread'；没有了（删了、过期了）为 undefined。 */
   currentOf: (copy: string) => string | 'unread' | undefined
-  /** 这次没有有效结果的批里的副本。 */
+  /** 这次没有拿到有效结果的副本。 */
   unresolved: ReadonlySet<string>
 }): Finding[] {
   const out: Finding[] = []
@@ -366,7 +313,7 @@ export function carriedFindings(input: {
   const isSuperseded = (row: FindingsRow, copies: readonly string[]) => input.rows.some(newer => newer.checkedAt > row.checkedAt
     && copies.every(copy => newer.members.some(([c, fp]) => c === copy && isCurrent(c, fp))))
   for (const row of input.rows) {
-    if (input.currentKeys.has(row.key) && row.checkedAt >= input.recheckBefore) continue
+    const isCurrentRow = input.currentKeys.has(row.key) && row.checkedAt >= input.recheckBefore
     const copyOf = new Map<string, readonly [string, string]>()
     for (const member of row.members) {
       const id = memberIdOf(member[0])
@@ -374,8 +321,11 @@ export function carriedFindings(input: {
     }
     for (const f of row.result.findings) {
       const refs = f.memoryIds.map(id => copyOf.get(id)!)
+      // 有效行的发现按证据复核。只有发现本身涉及暂时读不到的成员，才过渡沿用，不能放宽到整行。
+      const hasUnread = refs.some(([copy]) => input.currentOf(copy) === 'unread')
+      if (isCurrentRow && !hasUnread) continue
       const isSame = refs.every(([copy, fp]) => isCurrent(copy, fp))
-      const isPending = refs.some(([copy]) => input.unresolved.has(copy) || input.currentOf(copy) === 'unread')
+      const isPending = hasUnread || refs.some(([copy]) => input.unresolved.has(copy))
       if (isSame && isPending && !isSuperseded(row, refs.map(([copy]) => copy))) out.push(f)
     }
   }

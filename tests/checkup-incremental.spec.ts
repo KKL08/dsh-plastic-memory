@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { checkupEnv, bigRecord, stubModel, findingKeys, CHECKUP_NOW, DAY_MS, type CheckupEnv, type StubModel } from './helpers/checkup-env.ts'
 import { record } from './helpers/record.ts'
 import { ARCHIVE_DIR, CHECKUP_CACHE_FILE, GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
@@ -71,12 +72,16 @@ function unreadableArchive(e: CheckupEnv): void {
   writeFileSync(join(e.memoryRoot, GLOBAL_DIR, ARCHIVE_DIR), '')
 }
 
-/**
- * 三批：A = 长记忆 b1 + 一对冲突 s1a、s1b；B = 长记忆 b2 + 一对冲突 s2a、s2b；C = 长记忆 b3。同类型按创建时间连续切开。
- */
+// 三组各自装满一批。不同组的记忆没有共同词、会话或类型，避免跨组待比影响上限和沿用的断言。
 async function pairedBatches(e: CheckupEnv): Promise<void> {
-  const rows: Array<[string, number, boolean]> = [['mem_b1', 1, true], ['mem_s1a', 2, false], ['mem_s1b', 3, false], ['mem_b2', 4, true], ['mem_s2a', 5, false], ['mem_s2b', 6, false], ['mem_b3', 7, true]]
-  for (const [id, createdAt, isBig] of rows) await e.store.put(isBig ? bigRecord({ id, createdAt }) : record({ id, name: id, content: `${id} 的正文`, createdAt }))
+  for (const [i, type] of ['knowledge', 'preference', 'profile'].entries()) {
+    const word = ['甲', '乙', '丙'][i]
+    const ids = [`mem_b${i + 1}`, ...(i === 2 ? [] : [`mem_s${i + 1}a`, `mem_s${i + 1}b`])]
+    for (const [j, id] of ids.entries()) {
+      await e.store.put(record({ id, name: ['alpha', 'bravo', 'charlie'][i], type, summary: '', source: undefined, createdAt: i * 3 + j + 1,
+        content: word.repeat(j === 0 ? 27_000 : 11_000) }))
+    }
+  }
 }
 const PAIR_FINDINGS = [
   { type: 'conflict' as const, ids: ['mem_s1a', 'mem_s1b'] },
@@ -682,7 +687,7 @@ describe('上限、沿用', () => {
     }
   })
 
-  it('改了指令文件后被上限打断：没查到的批的旧发现还在视图里，覆盖记「等着重查」，这些发现没有被重新挂账', async () => {
+  it.each(['沿用模型', '换模型'])('修改指令文件后被上限打断（%s），两条记忆的发现只有在模型上下文有效时才重新挂账', async mode => {
     let rules = '规则一'
     const e = await env({ instructions: instructionsOf({ global: () => rules }) })
     await pairedBatches(e)
@@ -695,16 +700,19 @@ describe('上限、沿用', () => {
     rules = '规则二'
     e.tokenCap.value = 1
     e.clock.now += 1000
-    const r = await e.scan({ llm: m })
+    const llm = mode === '换模型' ? { ...m, model: 'model-b' } : m
+    const r = single(await e.scan({ llm }))
+    expect(r.pendingDecisions.items.map(d => d.memoryIds.join('+')).sort()).toEqual(mode === '换模型'
+      ? ['mem_s1a+mem_s1b'] : ['mem_s1a+mem_s1b', 'mem_s2a+mem_s2b'])
     expect(m.calls).toHaveLength(4)
     expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_s1a+mem_s1b', 'conflict:mem_s2a+mem_s2b'])
     expect(coverageOf(r)).toMatchObject({ stopped: 'cap', never: 0, changed: 0, awaiting: 4 })
     const ledgerAfter = await e.decisions.list()
-    // 没查到的那对：条目原样（没有被重新挂账）
+    // 没查到的第二对不改原有条目。
     expect(ledgerAfter.find(d => d.id === pairOf(['mem_s2a']).id)).toEqual(pairOf(['mem_s2a']))
   })
 
-  it('沿用的冲突已被裁决过：视图里照旧有（读侧按账本核对），memory_scan 的返回里不再列出', async () => {
+  it('指令文件变化后，已裁决的现行冲突照旧进视图，返回里不再列出', async () => {
     let rules = '规则一'
     const e = await env({ instructions: instructionsOf({ global: () => rules }) })
     await pairedBatches(e)
@@ -714,7 +722,7 @@ describe('上限、沿用', () => {
     expect((await executeConfirm({ action: 'resolve', decisionId: settled.id, verdict: 'keep-both' }, { workspacePath: undefined }, {
       store: e.store, decisions: e.decisions, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), instructions: noInstructions, now: () => e.clock.now,
     })).kind).toBe('resolved')
-    // 指令文件改了、上限只够一批：s2 那一对所在的批没查到，它的冲突是沿用的
+    // 指令文件改了、上限只够一批：第二对没重查，仍按有效行进挂账复核
     rules = '规则二'
     e.tokenCap.value = 1
     e.clock.now += 1000
@@ -789,16 +797,16 @@ describe('上限、沿用', () => {
     await pairedBatches(e)
     const m = stubModel({ findings: PAIR_FINDINGS })
     await e.scan({ llm: m })
-    // b1 改了（A 没命中），s2a 改了、新记忆 n1 进了 B（B 没命中）；上限只够一批：A 发、B 没查到
+    // 三条必查记忆两两装不进同一批。首批只查 b1，第二对的必带组合没比，没改的 s2b 也等着查。
     const b1 = (await e.store.get('mem_b1'))!
     const s2a = (await e.store.get('mem_s2a'))!
     await e.store.put({ ...b1, content: `${b1.content}改` })
-    await e.store.put({ ...s2a, content: '改过的正文' })
-    await e.store.put(record({ id: 'mem_n1', name: 'mem_n1', createdAt: 5 }))
+    await e.store.put({ ...s2a, content: '改过的正文'.repeat(5400) })
+    await e.store.put(bigRecord({ id: 'mem_n1', name: 'zulu', createdAt: 5 }))
     e.tokenCap.value = 1
     e.clock.now += 1000
     const r = await e.scan({ llm: m })
-    expect(coverageOf(r)).toMatchObject({ stopped: 'cap', never: 1, changed: 1, awaiting: 2 })
+    expect(coverageOf(r)).toMatchObject({ stopped: 'cap', checkedNow: 1, never: 1, changed: 1, awaiting: 1 })
     expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_s1a+mem_s1b'])
   })
 
@@ -1374,4 +1382,210 @@ it('宿主渲染和现读不一致不影响覆盖，也不修改共享读取结�
   const result = await e.scan({ llm: stubModel() })
   expect(coverageOf(result).baseline).toBe('read')
   expect(files).toEqual(before)
+})
+
+it('项目整轮装得下时，固定回复下的完整提示词和调用次数保持不变', async () => {
+  const workspacePath = '/work/p'
+  const e = await env({ instructions: instructionsOf({ [workspacePath]: '缩进两格' }) })
+  await e.store.put(record({ id: 'mem_g', name: '全局' }))
+  const local = record({ id: 'mem_p', name: '本地', scope: 'workspace', workspacePath, updatedAt: 2 })
+  await e.store.put(local)
+  // 第三条类型不同、和另两条没有共同词：分批逻辑只会重发改过的那条，整批路径则三条一起重发。
+  await e.store.put(record({ id: 'mem_q', type: 'reference', name: '旁支', content: '无关', scope: 'workspace', workspacePath, updatedAt: 3 }))
+  const calls: string[] = []
+  const llm: SemanticLlm = { complete: async ({ system, user }) => {
+    calls.push(createHash('sha256').update(JSON.stringify([system, user])).digest('hex'))
+    return '{"findings":[]}'
+  } }
+  const scan = () => e.scan({ target: { kind: 'scope', scope: { kind: 'workspace', workspacePath } }, llm })
+  await scan()
+  await scan()
+  expect(calls).toHaveLength(1)
+  await e.store.put({ ...local, summary: '变更摘要' })
+  await scan()
+  // 两次完整请求的摘要分别锁住首次发送和改动后的整批重发。
+  expect(calls).toEqual([
+    '886a910c4aa5e38f1b787cab338a4e014dd4a2663e8b4086366a11ca31fa18dd',
+    'e3755fc22e843784d946d2c4b41c374680acae4f0b05999f0074badf2c890334',
+  ])
+})
+
+it('多批时，跨类型且相隔很远的关联记忆同屏，冲突进入视图和待处理', async () => {
+  const e = await env()
+  const first = record({ id: 'mem_early', createdAt: 1, content: '甲'.repeat(16_000), related: ['mem_late'] })
+  const last = record({ id: 'mem_late', type: 'preference', createdAt: CHECKUP_NOW, content: '乙'.repeat(16_000) })
+  for (const r of [first, bigRecord({ id: 'mem_middle', createdAt: 2 }), last]) await e.store.put(r)
+  const m = stubModel({ findings: [{ type: 'conflict', ids: [first.id, last.id] }] })
+  await e.scan({ llm: m })
+  expect(m.calls.some(ids => ids.includes(first.id) && ids.includes(last.id))).toBe(true)
+  expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_early+mem_late'])
+  expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([[first.id, last.id]])
+})
+
+it('多批只改一条时只发含它的批，别的冲突仍进视图和待处理，下一次无需重发', async () => {
+  const e = await env()
+  const c = record({ id: 'mem_c', type: 'preference', source: undefined, name: '丙', summary: '', content: '丙' })
+  await e.store.put(c)
+  await e.store.put(bigRecord({ id: 'mem_pad', content: '字'.repeat(51_000) }))
+  const [x, y] = ['mem_x', 'mem_y'].map(id => record({ id, name: id }))
+  await e.store.put(x)
+  await e.store.put(y)
+  const m = stubModel({ findings: [{ type: 'conflict', ids: [x.id, y.id] }] })
+  await e.scan({ llm: m })
+  expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_x+mem_y'])
+  expect(m.calls.some(ids => [c, x, y].every(r => ids.includes(r.id)))).toBe(true)
+  const from = m.calls.length
+  await e.store.put({ ...c, summary: '改动' })
+  e.clock.now += 1000
+  const r = single(await e.scan({ llm: m }))
+  expect(m.calls.slice(from)).toEqual([[c.id]])
+  expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_x+mem_y'])
+  expect(r.pendingDecisions.items.map(d => d.memoryIds)).toEqual([[x.id, y.id]])
+  await e.scan({ llm: m })
+  expect(m.calls).toHaveLength(from + 1)
+})
+
+describe('多批项目轮里的全局记忆', () => {
+  const workspacePath = '/work/app'
+  const scope: Scope = { kind: 'workspace', workspacePath }
+  const project = { kind: 'scope' as const, scope }
+  const all = { kind: 'checkup' as const, workspaces: [workspacePath] }
+  async function prepare(instructions = noInstructions) {
+    const e = await env({ instructions })
+    await e.store.put(bigRecord({ id: 'mem_global' }))
+    await e.store.put(bigRecord({ id: 'mem_local', scope: 'workspace', workspacePath }))
+    return e
+  }
+
+  it('全库体检没有项目规则时只在全局轮查自身，跨层组合仍在项目轮比较', async () => {
+    const e = await prepare()
+    await e.store.put(record({ id: 'mem_link', scope: 'workspace', workspacePath, related: ['mem_global'] }))
+    const m = stubModel()
+    const r = await e.scan({ target: all, llm: m })
+    expect(m.calls.filter(ids => ids.length === 1 && ids.includes('mem_global'))).toHaveLength(1)
+    expect(m.calls.some(ids => ids.includes('mem_link') && ids.includes('mem_global'))).toBe(true)
+    expect(isFullyCovered(coverageOf(r, scope))).toBe(true)
+    const simple = await prepare()
+    const plain = stubModel()
+    const result = await simple.scan({ target: all, llm: plain })
+    expect(plain.calls).toEqual([['mem_global'], ['mem_local']])
+    expect(isFullyCovered(coverageOf(result, scope))).toBe(true)
+  })
+
+  it('单项目只有全局轮自身证据仍有效时才省查，换模型、重查水位、规则变化和这次全部重查都使旧证据失效', async () => {
+    for (const mode of ['未查', '已查', '换模型', '重查', '规则变化', '全部重查']) {
+      let text = '统一缩进'
+      const e = await prepare(instructionsOf({ global: () => text }))
+      if (mode !== '未查') await e.scan({ llm: stubModel() })
+      e.clock.now += 1000
+      if (mode === '重查') e.db.markRecheck(['global'], e.clock.now)
+      if (mode === '规则变化') text = '改成四格'
+      const m = stubModel(mode === '换模型' ? { model: 'model-b' } : {})
+      const r = await e.scan({ target: project, llm: m, isFullRecheck: mode === '全部重查' })
+      expect(sentIds(m), mode).toEqual(new Set(mode === '已查' ? ['mem_local'] : ['mem_global', 'mem_local']))
+      expect(isFullyCovered(coverageOf(r, scope)), mode).toBe(true)
+    }
+  })
+
+  it('能带项目规则时两轮都要查全局记忆自身', async () => {
+    const e = await prepare(instructionsOf({ [workspacePath]: '缩进两格' }))
+    const m = stubModel()
+    await e.scan({ target: all, llm: m })
+    expect(m.calls.flat().sort()).toEqual(['mem_global', 'mem_global', 'mem_local'])
+  })
+})
+
+describe('多批重用现行发现', () => {
+  async function conflict(e: CheckupEnv) {
+    await e.store.put(record({ id: 'mem_left', name: '左边', content: '甲' }))
+    await e.store.put(record({ id: 'mem_right', name: '右边', content: '乙' }))
+    await e.store.put(bigRecord({ id: 'mem_pad', content: '长'.repeat(51_000) }))
+    return stubModel({ findings: [{ type: 'conflict', ids: ['mem_left', 'mem_right'] }] })
+  }
+
+  it('所有批都写库后提交前叫停，下一次零调用补上冲突和视图', async () => {
+    const e = await env()
+    const m = await conflict(e)
+    await expect(e.scan({ llm: m, shouldStop: () => e.db.readRound('global')!.rows.length === 2 })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await e.decisions.list()).toEqual([])
+    expect(await e.view(GLOBAL)).toBeUndefined()
+    expect(m.calls).toHaveLength(2)
+    e.clock.now += 1000
+    const r = single(await e.scan({ llm: m }))
+    expect(m.calls).toHaveLength(2)
+    expect(r.pendingDecisions.created).toBe(1)
+    expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([['mem_left', 'mem_right']])
+    expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_left+mem_right'])
+  })
+
+  it('裁决删掉的一方从最近删除恢复后，零调用也会重新挂账', async ({ onTestFinished }) => {
+    // 最近删除的保留期按存储时钟算，让它和体检用同一个起点。
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(CHECKUP_NOW)
+    const e = await env({ isLedgerLocked: true })
+    const m = await conflict(e)
+    await e.scan({ llm: m })
+    const [entry] = await e.decisions.list()
+    const result = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: undefined }, {
+      store: e.store, decisions: e.decisions, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), instructions: noInstructions, now: () => e.clock.now,
+    })
+    expect(result.kind).toBe('resolved')
+    expect(await e.decisions.list()).toEqual([])
+    expect((await e.store.get('mem_right'))!.status).toBe('deleted')
+    e.clock.now += 1000
+    expect(await e.store.restoreArchived({ id: 'mem_right' }, { at: GLOBAL, now: e.clock.now })).toBe(true)
+    await e.scan({ llm: m })
+    expect(m.calls).toHaveLength(2)
+    expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([['mem_left', 'mem_right']])
+    expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_left+mem_right'])
+  })
+})
+
+it.each(['未决条目', '有效行', '换模型前的行'])('改过的一端没有共同词时，按%s判断是否要把两条记忆放在一起', async source => {
+  const e = await env()
+  const x = record({ id: 'mem_x', name: '甲', summary: '', content: '西', source: undefined })
+  const y = record({ id: 'mem_y', name: '乙', summary: '', content: '东', source: undefined, type: 'profile' })
+  for (const r of [x, y, bigRecord({ id: 'mem_z', content: '长'.repeat(51_000) })]) await e.store.put(r)
+  const m = stubModel({ findings: [{ type: 'conflict', ids: [x.id, y.id] }] })
+  await e.scan({ llm: m })
+  const [entry] = await e.decisions.list()
+  if (source !== '未决条目') await e.pending.delete(entry.id)
+  if (source !== '有效行') {
+    // 只保留当前上下文的零发现行。对照组再放回旧上下文的冲突行，单独验证它不提供必带组合。
+    const previous = e.db.readRound('global')!.rows
+    e.clock.now += 1000
+    await e.scan({ llm: stubModel({ model: 'model-b' }) })
+    if (source === '换模型前的行') for (const row of previous) expect(e.db.write('global', row)).toBe(true)
+  }
+  await e.store.put({ ...x, content: '南' })
+  e.clock.now += 1000
+  const next = stubModel({ model: source === '有效行' ? 'model-a' : 'model-b' })
+  await e.scan({ llm: next })
+  expect(next.calls).toEqual(source === '换模型前的行' ? [[x.id]] : [[x.id, y.id]])
+})
+
+it('多批里同一行有读不到的成员，只沿用涉及它的旧发现，不复活规则已变的发现', async () => {
+  let text = '统一用 pnpm'
+  const e = await env({ instructions: instructionsOf({ global: () => text }) })
+  await threeBatches(e)
+  const hidden = record({ id: 'mem_hidden', name: 'hidden' })
+  await e.store.put(hidden)
+  const m = stubModel({ findings: [
+    { type: 'unclear', ids: [hidden.id] },
+    { type: 'conflict', ids: ['mem_b1'], rule: 'R1' },
+  ] })
+  await e.scan({ llm: m })
+  expect(m.calls.some(ids => ids.includes(hidden.id) && ids.includes('mem_b1'))).toBe(true)
+  expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_b1', 'unclear:mem_hidden'])
+  await e.store.hardDelete(hidden)
+  await e.store.put(bigRecord({ id: 'mem_first', name: 'alpha' }))
+  unreadableArchive(e)
+  text = '统一用 yarn'
+  e.clock.now += 1000
+  e.tokenCap.value = 1
+  const next = stubModel()
+  await e.scan({ llm: next })
+  expect(next.calls).toEqual([['mem_first']])
+  expect(findingKeys(await e.view(GLOBAL))).toEqual(['unclear:mem_hidden'])
 })

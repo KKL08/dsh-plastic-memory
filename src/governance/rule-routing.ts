@@ -187,15 +187,28 @@ function withNothingPicked(prompt: InstructionPrompt, numbered: readonly Numbere
 /** 路由时一条候选：是不是必带、选中它的不同副本数、这些副本的交集分数和。 */
 interface Candidate { isRequired: boolean; selectors: number; scoreSum: number }
 
+// 一轮的编号和规则行固定。逐条试装和按批装包都复用它们，避免每试一条就重新遮盖整段规则。
+function ruleLayout(numbered: NumberedFile[]) {
+  const order = new Map<string, { target: InstructionTarget; index: number; text: string; bytes: number }>()
+  for (const { source, rules } of numbered) {
+    if (!isFileClearable(source)) continue
+    for (const target of rules) {
+      const text = ruleSectionLine(target)
+      order.set(target.id, { target, index: order.size, text, bytes: Buffer.byteLength(text) })
+    }
+  }
+  return { numbered, order }
+}
+type RuleLayout = ReturnType<typeof ruleLayout>
+
 /**
  * 路由时装一批：候选是批内各成员入选和必带的并集。两条链（全局层、项目层）各 INSTRUCTION_MAX_BYTES，预算含文件抬头、标题行、规则号和正文；
  * 每份文件在它第一条规则装进去时扣一次抬头，装不下不扣。先装必带（按发现顺序、文件内顺序），再装其余（选中它的副本多的在前、分数和高的在前，
  * 再按发现顺序、文件内顺序）；一条装不下就跳过它接着试后面的。装完按发现顺序、文件内顺序输出。
  */
-function packRouted(numbered: readonly NumberedFile[], candidates: ReadonlyMap<string, Candidate>): { prompt: InstructionPrompt; missed: MissedRules } {
-  const order = new Map<string, { target: InstructionTarget; file: number; index: number }>()
-  numbered.forEach((n, file) => n.rules.forEach((target, index) => order.set(target.id, { target, file, index })))
-  const position = (a: string, b: string) => order.get(a)!.file - order.get(b)!.file || order.get(a)!.index - order.get(b)!.index
+function packRouted(layout: RuleLayout, candidates: ReadonlyMap<string, Candidate>): { prompt: InstructionPrompt; missed: MissedRules } {
+  const { numbered, order } = layout
+  const position = (a: string, b: string) => order.get(a)!.index - order.get(b)!.index
   const ids = [...candidates.keys()]
   const required = ids.filter(id => candidates.get(id)!.isRequired).sort(position)
   const others = ids.filter(id => !candidates.get(id)!.isRequired).sort((a, b) =>
@@ -205,9 +218,9 @@ function packRouted(numbered: readonly NumberedFile[], candidates: ReadonlyMap<s
   const packed: string[] = []
   const missed: MissedRules = { required: [], others: [] }
   for (const id of [...required, ...others]) {
-    const { target } = order.get(id)!
+    const { target, bytes } = order.get(id)!
     const chain = target.source.layer === GLOBAL_SCOPE_KEY
-    const cost = Buffer.byteLength(ruleSectionLine(target)) + (charged.has(target.source) ? 0 : Buffer.byteLength(ruleSectionHeader(target.source)))
+    const cost = bytes + (charged.has(target.source) ? 0 : Buffer.byteLength(ruleSectionHeader(target.source)))
     if (cost > remaining.get(chain)!) {
       (candidates.get(id)!.isRequired ? missed.required as InstructionTarget[] : missed.others as InstructionTarget[]).push(target)
       continue
@@ -219,13 +232,16 @@ function packRouted(numbered: readonly NumberedFile[], candidates: ReadonlyMap<s
   const targets = packed.sort(position).map(id => order.get(id)!.target)
   const text = numbered.map(({ source }) => {
     const lines = targets.filter(t => t.source === source)
-    return lines.length === 0 ? '' : ruleSectionHeader(source) + lines.map(ruleSectionLine).join('')
+    return lines.length === 0 ? '' : ruleSectionHeader(source) + lines.map(t => order.get(t.id)!.text).join('')
   }).join('')
   return { prompt: withNothingPicked({ text, targets }, numbered), missed }
 }
 
 /** 路由时一批的规则条：成员入选的和必带的，按 packRouted 装。 */
-function routeBatch(numbered: readonly NumberedFile[], records: readonly MemoryRecord[], scope: Scope, required: ReadonlyMap<string, ReadonlySet<string>>): BatchRules {
+function routeBatch(
+  layout: RuleLayout, records: readonly MemoryRecord[], scope: Scope,
+  required: ReadonlyMap<string, ReadonlySet<string>>, selected: Map<MemoryRecord, Map<string, number>>,
+): BatchRules {
   const candidates = new Map<string, Candidate>()
   const candidate = (id: string) => {
     let c = candidates.get(id)
@@ -234,14 +250,16 @@ function routeBatch(numbered: readonly NumberedFile[], records: readonly MemoryR
   }
   for (const r of records) {
     const own = required.get(copyKey({ scopeKey: r.scope === 'global' ? GLOBAL_SCOPE_KEY : r.workspacePath!, memoryId: r.id })) ?? new Set<string>()
-    for (const [id, score] of selectRules(r, numbered, scope, own)) {
+    let scores = selected.get(r)
+    if (!scores) selected.set(r, scores = selectRules(r, layout.numbered, scope, own))
+    for (const [id, score] of scores) {
       const c = candidate(id)
       c.selectors++
       c.scoreSum += score
     }
     for (const id of own) candidate(id).isRequired = true
   }
-  return { kind: 'found', ...packRouted(numbered, candidates) }
+  return { kind: 'found', ...packRouted(layout, candidates) }
 }
 
 /**
@@ -253,6 +271,8 @@ export function prepareRoundRules(input: {
   files: InstructionFiles
   scope: Scope
   batches: readonly (readonly MemoryRecord[])[]
+  /** 同一轮的逐条试装和各批装包共用，按记录对象记入选分数。跨轮时规则编号和必带集合会变。 */
+  selected?: Map<MemoryRecord, Map<string, number>>
   isRouteAllowed: boolean
   /** 同一次 listAllChecked 的条目；读不全或读取抛错为 undefined。 */
   entries: readonly PendingDecision[] | undefined
@@ -270,7 +290,9 @@ export function prepareRoundRules(input: {
   try {
     const numbered = numberedRules(files.files)
     const required = requiredRules({ scope: input.scope, numbered, entries: input.entries, history: input.history, current: input.current })
-    return { batches: input.batches.map(records => routeBatch(numbered, records, input.scope, required)) }
+    const layout = ruleLayout(numbered)
+    const selected = input.selected ?? new Map()
+    return { batches: input.batches.map(records => routeBatch(layout, records, input.scope, required, selected)) }
   } catch (error) {
     return { batches: compat(), fallback: 'error', error }
   }

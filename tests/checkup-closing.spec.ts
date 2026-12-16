@@ -231,7 +231,7 @@ describe('收尾表：七行', () => {
     expect((await e.run({ target: { kind: 'all' }, llm: stubModel() })).kind).toBe('done')
     const rec = await e.recordOf(PROJ)
     expect(rec?.completed).toBeUndefined()
-    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', checkedNow: 0, total: 4, globalTotal: 3, never: 4 })
+    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', checkedNow: 0, total: 4, globalTotal: 3, never: 1, changed: 0, awaiting: 0 })
     expect(rec?.continueAt).toBe(NOW + DAY_MS)
     const view = await e.viewOf(PROJ)
     expect([view.lastCheckupAt, view.nextCheckupAt, view.isDue]).toEqual([null, NOW + DAY_MS, false])
@@ -249,7 +249,7 @@ describe('收尾表：七行', () => {
     await e.run({ target: { kind: 'all' }, llm: stubModel({ model: 'model-b' }) })
     const rec = await e.recordOf(PROJ)
     expect(rec?.completed).toEqual(before)
-    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', never: 0, changed: 0, awaiting: 4 })
+    expect(rec?.lastResult?.coverage).toMatchObject({ stopped: 'not-reached', total: 4, globalTotal: 3, checkedNow: 0, never: 0, changed: 0, awaiting: 1 })
     expect(rec?.continueAt).toBe(NOW + 1000 + DAY_MS)
   })
 

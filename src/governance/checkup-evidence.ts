@@ -69,6 +69,8 @@ export function rulesToCarry(input: {
   scope: Scope
   /** 这一轮过了准入的记忆。 */
   records: readonly MemoryRecord[]
+  /** 同 prepareRoundRules，共用本轮的入选分数。 */
+  selected?: Map<MemoryRecord, Map<string, number>>
   /** 同 prepareRoundRules：全部重查没做完时为假。 */
   isRouteAllowed: boolean
   entries: readonly PendingDecision[] | undefined
@@ -82,9 +84,9 @@ export function rulesToCarry(input: {
     if (rules.kind !== 'found') return [memberCopyKey(r), { due: [], fit: [] }]
     const isOwn = (t: InstructionTarget) => !(input.scope.kind === 'workspace' && r.scope === 'global' && t.source.layer === GLOBAL_SCOPE_KEY)
     const ref = (t: InstructionTarget): RuleRef => ({ layer: t.source.layer, file: t.source.file, ruleId: t.rule.ruleId })
-    const fit = rules.prompt.targets.filter(isOwn)
-    const due = [...fit, ...rules.missed.required.filter(isOwn), ...rules.missed.others.filter(isOwn)]
-    return [memberCopyKey(r), { due: due.map(ref), fit: fit.map(ref) }]
+    const fit = rules.prompt.targets.filter(isOwn).map(ref)
+    const due = [...fit, ...rules.missed.required.filter(isOwn).map(ref), ...rules.missed.others.filter(isOwn).map(ref)]
+    return [memberCopyKey(r), { due, fit }]
   }))
 }
 
