@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,10 +7,11 @@ import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import { createContextFilter, finishDialogue, retrieveDialogue, renderDialogueSearch, runPath } from '../src/tools/dialogue-search.ts'
 import type { DialogueFusionInput, DialogueSearchDeps } from '../src/tools/dialogue-search.ts'
-import type { SearchContext } from '../src/tools/search.ts'
+import { renderSearchResult, type SearchContext } from '../src/tools/search.ts'
+import { finalizeSearch } from '../src/tools/search-budget.ts'
 import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
 import { segmentKey, isWeakOrder } from '../src/search/dialogue-rank.ts'
-import { DIALOGUE_LOW_COVERAGE_NOTE, SAME_AS_MEMORY_NOTE, omittedNote } from '../src/search/dialogue-format.ts'
+import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, SAME_AS_MEMORY_NOTE, omittedNote } from '../src/search/dialogue-format.ts'
 import { quoteTurnKey } from '../src/search/memory-quotes.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { sqliteProbe, type SqliteProbe } from './helpers/sqlite-probe.ts'
@@ -41,7 +42,7 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
   const deps: DialogueSearchDeps = { store: db, host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, handle: { surface: { nodes } } } }
-  const retrieve = () => retrieveDialogue({ query }, context, deps, createContextFilter(context))
+  const retrieve = (q = query) => retrieveDialogue({ query: q }, context, deps, createContextFilter(context))
   const retrieval = await retrieve()
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const finish = (budget = 1500, input: DialogueFusionInput = {}) => finishDialogue(retrieval, { ...deps, budget: () => budget }, input)
@@ -299,4 +300,150 @@ it('已附命中随附原话去留计省略，独立回收只删独立段', asyn
   expect(refit.reassemble(1, () => true, attachedKeys, true).omitted).toBe(omittedNote(1))
   expect(refit.reassemble(0, () => true, attachedKeys, true).omitted).toBe(omittedNote(2))
   expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(3))
+})
+
+describe('补位消息的装填', () => {
+  type Retrieval = Awaited<ReturnType<typeof setup>>['retrieval']
+  /** 同一次检索拿掉补位消息，就是补位前的输入。 */
+  const withoutFill = (retrieval: Retrieval): Retrieval => ({ ...retrieval, messages: retrieval.messages.slice(0, retrieval.messages.length - retrieval.fillCount), fillCount: 0 })
+  /** 补位前后各装一次，用同样的预算和融合输入。 */
+  async function both(rows: Row[], budget: number, input: DialogueFusionInput = {}, query = 'alpha beta') {
+    const { retrieval, deps } = await setup(rows, query)
+    expect(retrieval.fillCount).toBeGreaterThan(0)
+    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => budget }, input)
+    return { before: await run(withoutFill(retrieval)), after: await run(retrieval), retrieval }
+  }
+  /** 全中的回答前面那条提问只含 alpha，是补位候选；隔开很远还有一条只含 beta 的补位消息。 */
+  const ANSWER_ROWS = [
+    row(0, 1, 'alpha 该怎么配', { speaker: 'user' }), row(0, 2, 'alpha beta 这样配'), row(0, 3, '谢谢', { speaker: 'user' }),
+    row(20, 21, '后来呢', { speaker: 'user' }), row(20, 22, 'beta 后来又改了'), row(20, 23, '好', { speaker: 'user' }),
+  ]
+
+  it('全中消息的前一条是补位候选时照旧作为前后轮给出，全中那批的窗口和说明补位前后逐字相同', async () => {
+    const { before, after } = await both(ANSWER_ROWS, 1500)
+    expect(before.windows[0]!.messages.map(message => [message.seq, message.isHit])).toEqual([[1, false], [2, true], [3, false]])
+    expect(after.windows.slice(0, before.windows.length)).toEqual(before.windows)
+    expect(after.windows.slice(before.windows.length).map(window => window.messages.map(message => [message.seq, message.isHit]))).toEqual([[[21, false], [22, true], [23, false]]])
+    expect(after.notes).toEqual(before.notes)
+    expect([after.omitted, after.givenBefore]).toEqual([before.omitted, before.givenBefore])
+  })
+
+  it('记忆把一条长补位消息抬到第一名时，它也只用全中那批装完后剩下的预算，装不下就不给', async () => {
+    // 全中那批约一百 token，补位消息约两百四十 token，合起来超过三百的预算
+    const rows = [ANSWER_ROWS[0]!, row(0, 2, 'alpha beta ' + '答'.repeat(150)), ANSWER_ROWS[2]!, row(20, 22, 'beta ' + '长'.repeat(400))]
+    const memory = { name: 'memory', items: [{ id: 'm', target: quoteTurnKey('s', 20), rank: 1 }] }
+    const { before, after, retrieval } = await both(rows, 300, { memory })
+    expect(before.windows.flatMap(window => window.messages).map(message => message.seq)).toEqual([1, 2, 3])
+    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
+    // 预算够时补位消息排在全中那批后面给出
+    const { deps } = await setup(rows)
+    const roomy = await finishDialogue(retrieval, { ...deps, budget: () => 1500 }, { memory })
+    expect(roomy.windows.map(window => window.messages.filter(message => message.isHit).map(message => message.seq))).toEqual([[2], [22]])
+    expect(roomy.windows.map(window => window.rank)).toEqual([1, 0])
+  })
+
+  it('全中那批有命中装不下时，更短的补位消息也不装', async () => {
+    const rows = [...ANSWER_ROWS.slice(0, 3), ...[4, 5, 6, 7].map(seq => row(0, seq, '闲话', { speaker: 'user' })), row(10, 12, 'alpha beta ' + '长'.repeat(300)), row(10, 12, 'alpha beta ' + '长'.repeat(300), { segment: 1 }), ...[13, 14, 15, 16].map(seq => row(10, seq, '闲话', { speaker: 'user' })), ANSWER_ROWS[4]!]
+    const { before, after } = await both(rows, 300)
+    expect(before.fill!.usedTokens).toBeLessThan(250)
+    expect(after.windows.flatMap(window => window.messages).some(message => message.seq === 22)).toBe(false)
+    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
+  })
+
+  it('扩查也找到的补位消息仍和全中那批一起按名次装，装不下计入没有列出的条数', async () => {
+    const rows = [ANSWER_ROWS[0]!, row(0, 2, 'alpha beta ' + '答'.repeat(150)), ANSWER_ROWS[2]!, row(20, 22, 'beta ' + '长'.repeat(400))]
+    const { retrieval, deps } = await setup(rows)
+    const expansions = [{ name: 'expansion-0', order: retrieval.messages.filter(message => message.seq === 22) }]
+    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 300 }, { expansions })
+    const before = await run(withoutFill(retrieval))
+    const after = await run(retrieval)
+    expect(before.omitted).toBe(omittedNote(1))
+    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
+  })
+
+  it('扩查也找到的补位消息不靠补位多拿原查询那一路的分数：全中五条都是仅子串命中、扩查触发时，名次和输出都和补位前一样', async () => {
+    // 「写锁」在「抄写锁定」里只是跨词边界的子串，全中那批都是仅子串档，扩查照旧触发；每处后面隔四条闲话，互不合窗
+    const group = (turn: number, text: string) => [row(turn, turn + 1, text), ...[2, 3, 4, 5].map(k => row(turn, turn + k, '闲话', { speaker: 'user' }))]
+    const rows = [...Array.from({ length: 5 }, (_, i) => group(i * 10, '抄写锁定 timeout 第' + i + '处')).flat(), ...group(100, 'timeout 另一回')]
+    const { retrieval, deps } = await setup(rows, '写锁 timeout')
+    expect(retrieval.fillCount).toBeGreaterThan(0)
+    const expansions = [{ name: 'expansion-0', order: retrieval.messages.filter(message => message.seq === 101) }]
+    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { expansions })
+    const before = await run(withoutFill(retrieval))
+    const after = await run(retrieval)
+    expect(after.windows.map(window => [window.rank, window.messages.filter(message => message.isHit).map(message => message.seq)]))
+      .toEqual(before.windows.map(window => [window.rank, window.messages.filter(message => message.isHit).map(message => message.seq)]))
+    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
+  })
+
+  it('记忆投到同一轮时先投补位那批以外的消息：扩查找到的消息不因同轮多了补位消息而丢掉记忆那份分', async () => {
+    const group = (turn: number, text: string) => [row(turn, turn + 1, text), ...[2, 3, 4, 5].map(k => row(turn, turn + k, '闲话', { speaker: 'user' }))]
+    const rows = [...Array.from({ length: 5 }, (_, i) => group(i * 10, '抄写锁定 timeout 第' + i + '处')).flat(),
+      row(500, 501, 'timeout 只有一项'), row(500, 502, 'gamma 扩查找到的'), ...[503, 504, 505].map(seq => row(500, seq, '闲话', { speaker: 'user' }))]
+    const { retrieval, deps, retrieve } = await setup(rows, '写锁 timeout')
+    expect(retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(message => message.seq)).toContain(501)
+    const found = await retrieve('gamma')
+    if (found.kind !== 'ready') throw new Error('未就绪')
+    const expansions = [{ name: 'expansion-0', order: found.messages }]
+    const memory = { name: 'memory', items: [{ id: 'm', target: quoteTurnKey('s', 500), rank: 1 }] }
+    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { expansions, memory })
+    const before = await run(withoutFill(retrieval))
+    const after = await run(retrieval)
+    const hitsOf = (result: Result) => result.windows.map(window => window.messages.filter(message => message.isHit).map(message => message.seq))
+    expect(hitsOf(before).flat()).toContain(502)
+    expect(hitsOf(after).slice(0, hitsOf(before).length)).toEqual(hitsOf(before))
+  })
+
+  it('整次输出字数上限先减补位段：只减补位段就够时不出上限说明，全中那批一段不少', async () => {
+    const { before, after } = await both(ANSWER_ROWS, 1500)
+    expect(after.fill!.units.length).toBeGreaterThan(before.fill!.units.length)
+    const finalize = (dialogue: Result, chars: number) => renderSearchResult(finalizeSearch({ hits: [], dialogue, onlyDialogue: true }, { chars, threshold: { kind: 'none' }, configuredChars: chars }, renderSearchResult))
+    const unlimited = finalize(before, 1_000_000)
+    // 上限正好等于补位前的输出：补位前不降级，补位后减掉补位段就回到补位前
+    expect(finalize(before, [...unlimited].length)).toBe(unlimited)
+    expect(finalize(after, [...unlimited].length)).toBe(unlimited)
+    // 上限再紧一点、补位前也要减全中的段：补位后减完补位段再减同样的段，说明里的段数只计全中那批
+    const tight = finalize(before, [...unlimited].length - 1)
+    expect(tight).toMatch(/本次输出上限 \d+ 字：\d+ 段其他原话已省略/)
+    expect(finalize(after, [...unlimited].length - 1)).toBe(tight)
+  })
+
+  it('全中那批占满五个窗口时补位消息一条不给，没有列出的条数只计全中那批', async () => {
+    // 七处全中、三处补位，每处后面隔四条闲话，互不合窗
+    const group = (turn: number, text: string) => [row(turn, turn + 1, text), ...[2, 3, 4, 5].map(k => row(turn, turn + k, '闲话', { speaker: 'user' }))]
+    const rows = [
+      ...Array.from({ length: 7 }, (_, i) => group(i * 10, 'alpha beta 第' + i + '处')).flat(),
+      ...Array.from({ length: 3 }, (_, i) => group(100 + i * 10, 'alpha 只有一项 ' + i)).flat(),
+    ]
+    const { before, after } = await both(rows, 1500)
+    expect(before.omitted).toBe(omittedNote(2))
+    expect(after.windows).toEqual(before.windows)
+    expect([after.omitted, after.notes]).toEqual([before.omitted, before.notes])
+  })
+
+  it('全中那批是仅子串命中时，记忆把补位消息抬到第一名也照旧给仅子串那句说明', async () => {
+    // 「写锁」在「抄写锁定」里只是跨词边界的子串
+    const rows = [row(0, 2, '抄写锁定 timeout'), ...[3, 4, 5, 6].map(seq => row(0, seq, '闲话', { speaker: 'user' })), row(20, 22, 'timeout 另一回')]
+    const memory = { name: 'memory', items: [{ id: 'm', target: quoteTurnKey('s', 20), rank: 1 }] }
+    const { before, after } = await both(rows, 1500, { memory }, '写锁 timeout')
+    expect(before.notes).toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
+    expect(after.windows.map(window => window.rank)).toEqual([1, 0])
+    expect(after.notes).toEqual(before.notes)
+  })
+
+  it('本会话给过全文的补位消息不列进已给过的说明', async () => {
+    const wasGiven = (segment: { seq: number }) => segment.seq === 22
+    const { before, after } = await both(ANSWER_ROWS, 1500, { wasGiven })
+    expect(after.windows).toEqual(before.windows)
+    expect([after.givenBefore, after.omitted, after.notes]).toEqual([before.givenBefore, before.omitted, before.notes])
+  })
+
+  it('收尾缩减删掉的补位消息不计入没有列出的条数', async () => {
+    const { after } = await both(ANSWER_ROWS, 1500)
+    const refit = after.refit!
+    const units = after.fill!.units.map(unit => [unit.seq, unit.isHit])
+    expect(units).toEqual([[2, true], [1, false], [3, false], [22, true], [21, false], [23, false]])
+    expect(refit.reassemble(3, () => true, new Set(), false).omitted).toBeUndefined()
+    expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(1))
+  })
 })

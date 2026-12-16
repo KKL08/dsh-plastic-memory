@@ -93,7 +93,11 @@ it('七十段当前上下文命中在全词查询的 LIMIT 前排除，另一会
   if (result.kind !== 'ready') throw new Error('未检索')
   expect(result.messages).toMatchObject([{ sessionId: 'other', tier: 'all' }])
   expect(result.messages).toHaveLength(1)
-  expect(query).toHaveBeenCalledTimes(1)
+  // 第二次是补位的放宽查询：同样在 LIMIT 前排除上下文，查到的只有已在全中里的那条
+  expect(query).toHaveBeenCalledTimes(2)
+  for (const call of query.mock.calls) expect(call[2].excludeMessages).toEqual({ sessionId: 'cur', seqs: Array.from({ length: 70 }, (_, i) => i + 1) })
+  expect(query.mock.results[1]!.value).toMatchObject([{ sessionId: 'other', seq: 11 }])
+  expect(result.fillCount).toBe(0)
 })
 
 it.each([
@@ -214,7 +218,7 @@ it('放宽后的排除计数只用保留词的 OR 查询，扩查不重复计数
   expect(count.mock.calls[0]!.slice(0, 2)).toEqual([gen, ['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR ')])
   const { queryAndRank, messageReader, DIALOGUE_EVIDENCE_MAX_TOKENS } = await import('../src/tools/dialogue-search.ts')
   const filter = createContextFilter(context)
-  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS)
+  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS, true)
   expect(count).toHaveBeenCalledTimes(1)
 })
 

@@ -1,5 +1,5 @@
 import type { DialogueNeighbor, DialogueNeighbors } from '../storage/dialogue-records.ts'
-import { hasAllTerms, segmentKey } from './dialogue-rank.ts'
+import { hasAllTerms, messageKey, segmentKey } from './dialogue-rank.ts'
 import type { DialogueSegment, FilledDialogueSegment, FusedDialogueMessage } from './dialogue-rank.ts'
 
 /** 默认保留五个独立窗口，在上下文跨度与原话预算之间取舍。 */
@@ -9,6 +9,8 @@ export const NEIGHBOR_MAX_CHARS = 200
 /** 输入已完成消息融合、权限过滤和附属轮归属；装填不再判档。 */
 export interface BuildWindowsInput {
   messages: readonly FusedDialogueMessage[]
+  /** 补位那批：messages 装完之后才用剩下的预算和窗口名额装，没装上的不计入 omitted。 */
+  fillMessages: readonly FusedDialogueMessage[]
   neighbors: ReadonlyMap<string, DialogueNeighbors>
   budgetTokens: number
   attachedTurns: ReadonlySet<string>
@@ -61,8 +63,11 @@ export interface DialogueWindowFill {
   /** 合并消息中已计入 omitted 的消息键，附原话拿掉时不重复计数。 */
   omittedMerged: ReadonlySet<string>
   usedTokens: number
+  /** 补位那批的消息键：收尾缩减时整条删掉的补位消息不计入 omitted，查询说明也只看这批之外的命中。 */
+  fillKeys: ReadonlySet<string>
+  /** units 末尾补位那批装进的段数（含补位消息的邻居）：整次输出字数上限先减这些段，减它们不算降级。 */
+  fillUnits: number
 }
-const messageKey = (row: { sessionId: string; seq: number }) => JSON.stringify([row.sessionId, row.seq])
 const turnKey = (row: { sessionId: string; turnSeq: number }) => JSON.stringify([row.sessionId, row.turnSeq])
 type Destination = 'hidden' | 'given' | 'merged' | 'independent'
 interface MessagePlan {
@@ -89,20 +94,26 @@ function orderedWindow(window: DialogueWindow): DialogueWindow {
   })) }
 }
 
-/** 先定归属与窗口，再按融合名次装命中，最后装邻居。 */
-export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
-  const plans: MessagePlan[] = input.messages.map(message => {
-    const isAttached = input.attachedTurns.has(turnKey(message))
-    const remaining = message.segments.filter(segment => !input.given.has(segmentKey(segment)))
-    const pending = remaining.filter(segment => !input.alreadyGiven.has(segmentKey(segment)))
-    let destination: Destination
-    if (isAttached && !hasAllTerms(message.tier)) destination = 'hidden'
-    // 这次附出了命中段的按并到记忆下面走：附原话可能在收尾被去掉，那时由重组再判列进说明行还是计入没有列出
-    else if (remaining.length === message.segments.length && pending.length === 0) destination = 'given'
-    else if (isAttached) destination = 'merged'
-    else destination = 'independent'
-    return { message, destination, pending, neighbors: input.neighbors.get(messageKey(message)), window: undefined, loaded: false }
-  })
+function planOf(message: FusedDialogueMessage, input: BuildWindowsInput): MessagePlan {
+  const isAttached = input.attachedTurns.has(turnKey(message))
+  const remaining = message.segments.filter(segment => !input.given.has(segmentKey(segment)))
+  const pending = remaining.filter(segment => !input.alreadyGiven.has(segmentKey(segment)))
+  let destination: Destination
+  if (isAttached && !hasAllTerms(message.tier)) destination = 'hidden'
+  // 这次附出了命中段的按并到记忆下面走：附原话可能在收尾被去掉，那时由重组再判列进说明行还是计入没有列出
+  else if (remaining.length === message.segments.length && pending.length === 0) destination = 'given'
+  else if (isAttached) destination = 'merged'
+  else destination = 'independent'
+  return { message, destination, pending, neighbors: input.neighbors.get(messageKey(message)), window: undefined, loaded: false }
+}
+
+/**
+ * 一批消息分窗并装填：先按名次装命中，再装邻居，装不下整段停。最多开 maxWindows 个窗口。
+ * candidateKeys 里的消息不当邻居装。会就地改写 result（预算、独立段、合并段）和 loadedNeighbors（装入的邻居，供后一批跳过）；
+ * 交回本批开的窗口，和预算是否在本批用完。
+ */
+function packBatch(plans: readonly MessagePlan[], maxWindows: number, candidateKeys: ReadonlySet<string>, loadedNeighbors: Set<string>,
+  input: BuildWindowsInput, result: DialogueWindowFill): { windows: DialogueWindow[]; isExhausted: boolean } {
   const independent = plans.filter(plan => plan.destination === 'independent')
   const ranges = independent.map(({ message, neighbors }) => {
     const coverage = [message.seq, neighbors?.before?.seq, neighbors?.after?.seq].filter(seq => seq !== undefined)
@@ -128,27 +139,23 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
     component.push(independent[i]!)
     components.set(root, component)
   }
-  const windows = [...components.values()].sort((a, b) => a[0]!.message.rank - b[0]!.message.rank).slice(0, input.maxWindows).map(component => {
+  const windows = [...components.values()].sort((a, b) => a[0]!.message.rank - b[0]!.message.rank).slice(0, maxWindows).map(component => {
     const first = component[0]!.message
     const window: DialogueWindow = { sessionId: first.sessionId, rank: first.rank, messages: [] }
     for (const plan of component) plan.window = window
     return window
   })
-  const result: DialogueWindowFill = {
-    windows: [], units: [], merged: [],
-    attachedHits: plans.flatMap(({ message, destination }) => destination === 'merged' ? message.segments.filter(segment => input.given.has(segmentKey(segment))).map(segment => ({
-      ...segment, hitTurnSeq: message.turnSeq, isHit: true, isClipped: false, rank: message.rank, tier: message.tier, via: message.via, originalMatched: message.originalMatched, segmentCount: message.segmentCount, costTokens: 0,
-    })) : []),
-    givenBefore: plans.filter(plan => plan.destination === 'given').map(({ message }) => ({ sessionId: message.sessionId, seq: message.seq })),
-    omitted: 0, omittedMerged: new Set(), usedTokens: 0,
-  }
+  let isExhausted = false
   hits: for (const plan of plans) {
     if (plan.destination !== 'merged' && plan.window === undefined) continue
     const message = plan.message
     const segments: DialogueWindowSegment[] = []
     for (const segment of plan.pending) {
       const costTokens = input.costOf(segment)
-      if (result.usedTokens + costTokens > input.budgetTokens) break hits
+      if (result.usedTokens + costTokens > input.budgetTokens) {
+        isExhausted = true
+        break hits
+      }
       result.usedTokens += costTokens
       plan.loaded = true
       if (plan.destination === 'merged') {
@@ -168,8 +175,6 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
       })
     }
   }
-  const candidateKeys = new Set(input.messages.map(messageKey))
-  const loadedNeighbors = new Set<string>()
   neighbors: for (const plan of plans) {
     if (plan.destination !== 'independent' || !plan.loaded) continue
     const sides: Array<[DialogueNeighbor | undefined, number | undefined]> = [
@@ -184,7 +189,10 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
       const isClipped = points.length > NEIGHBOR_MAX_CHARS
       const text = isClipped ? points.slice(0, NEIGHBOR_MAX_CHARS).join('') + '…' : neighbor.text
       const costTokens = input.costOf({ ...neighbor, text })
-      if (result.usedTokens + costTokens > input.budgetTokens) break neighbors
+      if (result.usedTokens + costTokens > input.budgetTokens) {
+        isExhausted = true
+        break neighbors
+      }
       result.usedTokens += costTokens
       loadedNeighbors.add(key)
       result.units.push({ ...neighbor, isHit: false, isFull: !isClipped, windowRank: plan.window!.rank, ownerSeq: plan.message.seq, costTokens })
@@ -196,6 +204,34 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
       })
     }
   }
+  return { windows, isExhausted }
+}
+
+/**
+ * 先定归属与窗口，再按融合名次装命中，最后装邻居。messages 那批先装完（命中和邻居），装法和没有补位时一样：
+ * 补位消息不算它的候选，是它的邻居就仍当邻居给出。预算没用完时，补位那批再用剩下的预算和窗口名额照同样的规则装，
+ * 已当邻居给出的不再当命中，窗口排在先装那批的后面。没装上的补位消息不计入 omitted，也不列进已给过。
+ */
+export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
+  const plans = input.messages.map(message => planOf(message, input))
+  const result: DialogueWindowFill = {
+    windows: [], units: [], merged: [],
+    attachedHits: plans.flatMap(({ message, destination }) => destination === 'merged' ? message.segments.filter(segment => input.given.has(segmentKey(segment))).map(segment => ({
+      ...segment, hitTurnSeq: message.turnSeq, isHit: true, isClipped: false, rank: message.rank, tier: message.tier, via: message.via, originalMatched: message.originalMatched, segmentCount: message.segmentCount, costTokens: 0,
+    })) : []),
+    givenBefore: plans.filter(plan => plan.destination === 'given').map(({ message }) => ({ sessionId: message.sessionId, seq: message.seq })),
+    omitted: 0, omittedMerged: new Set(), usedTokens: 0, fillKeys: new Set(input.fillMessages.map(messageKey)), fillUnits: 0,
+  }
+  const loadedNeighbors = new Set<string>()
+  const first = packBatch(plans, input.maxWindows, new Set(input.messages.map(messageKey)), loadedNeighbors, input, result)
+  const windows = first.windows
+  const firstUnits = result.units.length
+  if (!first.isExhausted) {
+    const fillPlans = input.fillMessages.filter(message => !loadedNeighbors.has(messageKey(message))).map(message => planOf(message, input))
+    const candidateKeys = new Set([...input.messages, ...input.fillMessages].map(messageKey))
+    windows.push(...packBatch(fillPlans, input.maxWindows - windows.length, candidateKeys, loadedNeighbors, input, result).windows)
+  }
+  result.fillUnits = result.units.length - firstUnits
   result.attachedHits.push(...result.merged)
   result.windows = windows.filter(window => window.messages.some(message => message.isHit)).map(orderedWindow)
   const omitted = plans.filter(plan => (plan.destination === 'independent' || plan.destination === 'merged') && plan.pending.length > 0 && !plan.loaded)
@@ -213,10 +249,10 @@ export function trimWindows(fill: DialogueWindowFill, keep: number): DialogueWin
     const messages = window.messages.flatMap(message => {
       const segments = message.segments.filter(segment => selected.has(segmentKey(segment)))
       if (segments.length > 0) return [{ ...message, segments }]
-      if (message.isHit) omitted++
+      if (message.isHit && !fill.fillKeys.has(messageKey(message))) omitted++
       return []
     })
     return orderedWindow({ ...window, messages })
   }).filter(window => window.messages.some(message => message.isHit))
-  return { ...fill, windows, units, omitted, usedTokens: [...units, ...fill.merged].reduce((sum, unit) => sum + unit.costTokens, 0) }
+  return { ...fill, windows, units, omitted, fillUnits: Math.max(0, fill.fillUnits - (fill.units.length - units.length)), usedTokens: [...units, ...fill.merged].reduce((sum, unit) => sum + unit.costTokens, 0) }
 }

@@ -437,6 +437,6 @@ it('三千码点的查询先截断再检索和计数，输出与前两千零四�
   expect(truncated.relaxation).toEqual(direct.relaxation)
   const filter = createContextFilter(context)
   const tokenizer = await deps.dialogue!.tokenizer()
-  const run = (text: string) => queryAndRank(text, tokenizer, db, 1, ['s'], false, filter.excludeMessages, messageReader(db, 1, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS)
+  const run = (text: string) => queryAndRank(text, tokenizer, db, 1, ['s'], false, filter.excludeMessages, messageReader(db, 1, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS, true)
   expect(run(query)).toEqual(run(prefix))
 })

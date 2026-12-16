@@ -42,7 +42,7 @@ function rank(hits: Hit[], tokenizer: DialogueTokenizer, query = 'alpha beta', a
 
 function fill(order: ReturnType<typeof rank>, budgetTokens: number, neighbors = new Map<string, DialogueNeighbors>()) {
   return buildWindows({
-    messages: order.map((message, rank) => ({ ...message, rank, via: ['original'], originalMatched: message.matched })),
+    messages: order.map((message, rank) => ({ ...message, rank, via: ['original'], originalMatched: message.matched })), fillMessages: [],
     neighbors, budgetTokens, attachedTurns: new Set(), given: new Set(), alreadyGiven: new Set(),
     costOf: segment => estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS,
   })

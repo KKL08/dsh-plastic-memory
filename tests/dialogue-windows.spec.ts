@@ -18,7 +18,7 @@ function neighborsFor(messages: readonly FusedDialogueMessage[], sequences: Reco
     return [messageKey(m), { before: before[0] === undefined ? undefined : neighbor(before[0], m.sessionId), beforeBeyond: before[1], after: after[0] === undefined ? undefined : neighbor(after[0], m.sessionId), afterBeyond: after[1] }]
   }))
 }
-const inputOf = (messages: readonly FusedDialogueMessage[], rest: Partial<BuildWindowsInput> = {}): BuildWindowsInput => ({ messages, neighbors: new Map(), budgetTokens: 1000, attachedTurns: new Set(), given: new Set(), alreadyGiven: new Set(), costOf: s => [...s.text].length, maxWindows: DIALOGUE_MAX_WINDOWS, ...rest })
+const inputOf = (messages: readonly FusedDialogueMessage[], rest: Partial<BuildWindowsInput> = {}): BuildWindowsInput => ({ messages, fillMessages: [], neighbors: new Map(), budgetTokens: 1000, attachedTurns: new Set(), given: new Set(), alreadyGiven: new Set(), costOf: s => [...s.text].length, maxWindows: DIALOGUE_MAX_WINDOWS, ...rest })
 const hitsOf = (fill: DialogueWindowFill) => fill.units.filter(u => u.isHit).map(u => [u.sessionId, u.seq, u.segment])
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 
@@ -149,7 +149,7 @@ it('直接收尾独立段时保留前缀、重算命中词和费用', () => {
       matched: ['甲', '乙'], segmentCount: 2, givenSegments: 2, gapBefore: false, adjacentSeqs: [],
     }] }],
     units: [first, second].map((s, i) => ({ ...s, isHit: true, isFull: true, windowRank: 0, ownerSeq: 1, costTokens: i })),
-    merged: [], attachedHits: [], givenBefore: [{ sessionId: 'old', seq: 9 }], omitted: 0, omittedMerged: new Set(), usedTokens: 1,
+    merged: [], attachedHits: [], givenBefore: [{ sessionId: 'old', seq: 9 }], omitted: 0, omittedMerged: new Set(), usedTokens: 1, fillKeys: new Set(), fillUnits: 0,
   }
   const trimmed = trimWindows(fill, 1)
   expect(trimmed.units).toEqual([fill.units[0]])
@@ -157,6 +157,14 @@ it('直接收尾独立段时保留前缀、重算命中词和费用', () => {
   expect(trimmed.usedTokens).toBe(0)
   expect(trimmed.givenBefore).toEqual(fill.givenBefore)
   expect(trimWindows(fill, 0)).toEqual({ ...fill, windows: [], units: [], omitted: 1, usedTokens: 0 })
+})
+it('收尾裁掉的段先从补位那批扣，补位段数跟着减', () => {
+  const full = message(1, 0, 's'), partial = message(1, 1, 't')
+  const fill = buildWindows(inputOf([full], { fillMessages: [partial] }))
+  expect(fill).toMatchObject({ units: [{ sessionId: 's' }, { sessionId: 't' }], fillUnits: 1 })
+  expect(trimWindows(fill, 2).fillUnits).toBe(1)
+  expect(trimWindows(fill, 1).fillUnits).toBe(0)
+  expect(trimWindows(fill, 0).fillUnits).toBe(0)
 })
 it.each([199, 200, 201, 400])('邻居有 %i 个码点时只给前二百码点，按输出文字计费', length => {
   const a = message(2), raw = '😀'.repeat(length)
@@ -284,7 +292,7 @@ it('没有邻居表或条目时命中各自成窗，空输入交回空结果', (
   const fill = buildWindows(inputOf([message(1), message(2, 1)]))
   expect(fill.windows).toHaveLength(2)
   expect(fill.units.every(u => u.isHit)).toBe(true)
-  expect(buildWindows(inputOf([]))).toEqual({ windows: [], units: [], merged: [], attachedHits: [], givenBefore: [], omitted: 0, omittedMerged: new Set(), usedTokens: 0 })
+  expect(buildWindows(inputOf([]))).toEqual({ windows: [], units: [], merged: [], attachedHits: [], givenBefore: [], omitted: 0, omittedMerged: new Set(), usedTokens: 0, fillKeys: new Set(), fillUnits: 0 })
 })
 it('多段按输入顺序争预算，输出按段号并标记不连续处', () => {
   const a = message(1, 0, 's', { segments: [part(1, 2, '乙', 's', ['乙']), part(1, 0, '甲')], segmentCount: 3 })

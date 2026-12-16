@@ -222,15 +222,15 @@ async function run(job: Job) {
         values[`${key}P50`] = samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2
         values[`${key}P95`] = samples[Math.ceil(samples.length * .95) - 1]
       }
-      // 检索本身：全词一次；放宽时全词与 OR 共两次，融合后不再查分。
-      for (const [key, query, calls] of [['queryAll', 'alpha beta', 1], ['queryAny', 'alpha absentword', 2]] as const) {
+      // 检索本身：全词一次，再接一条 OR（全词命中时是补位，没有时是放宽），各计数一次；融合后不再查分。
+      for (const [key, query, calls] of [['queryAll', 'alpha beta', 2], ['queryAny', 'alpha absentword', 2]] as const) {
         await measure(key, async () => {
           db.searches = 0
           db.counts = 0
           const result = await searchDialogue({ query }, context, dialogue)
           assert.equal(result.kind, 'ready')
-          assert.equal(db.searches, calls, '应走全词查询或全词后接一条 OR 的路径')
-          assert.equal(db.counts, key === 'queryAny' ? 1 : 0, '全词命中不计数，需要放宽时只统计一次')
+          assert.equal(db.searches, calls, '应走全词查询后接一条 OR 的路径')
+          assert.equal(db.counts, 1, '补位或放宽都只统计一次')
           assert.equal(result.relaxation?.isRelaxed, key === 'queryAny')
         })
       }
@@ -335,7 +335,7 @@ async function run(job: Job) {
             assert.equal(windowMessages.length, 300, '大档应取满窗口消息')
             assert.equal(windowMessages.reduce((n, message) => n + message.segments.length, 0), 1200, '窗口输入应有四段消息')
           }
-          const windowInput = { messages: windowMessages, neighbors: db.neighborsOf(state.read.gen, longMessages, {}),
+          const windowInput = { messages: windowMessages, fillMessages: [], neighbors: db.neighborsOf(state.read.gen, longMessages, {}),
             budgetTokens: Infinity, attachedTurns: new Set<string>(), given: new Set<string>(), alreadyGiven: new Set<string>(),
             costOf: (segment: { text: string }) => estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS }
           await measure('windows', async () => { buildWindows(windowInput) })

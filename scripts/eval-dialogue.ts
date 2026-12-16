@@ -48,8 +48,8 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import { executeSearch, expandedRetrieval, renderSearchResult, type SearchToolDeps } from '../src/tools/search.ts'
 import { executeSource, MESSAGE_REF_TEXT_CAP } from '../src/tools/source.ts'
-import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, listSessionTable, type DialogueFusionInput, type FinishedDialogue } from '../src/tools/dialogue-search.ts'
-import { memoryBridgeCandidates, parseExpansionGroups, EXPANSION_LANE_WEIGHT, EXPANSION_PINNED_MESSAGES, EXPANSION_FAILED_NOTE } from '../src/tools/query-expansion.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, listSessionTable, expansionPinnedCount, fusionInputOf, type DialogueFusionInput, type FinishedDialogue } from '../src/tools/dialogue-search.ts'
+import { memoryBridgeCandidates, parseExpansionGroups, EXPANSION_LANE_WEIGHT, EXPANSION_FAILED_NOTE } from '../src/tools/query-expansion.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { findMemoryCandidates, type MemoryCandidate } from '../src/search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from '../src/tools/memory-quotes.ts'
@@ -358,7 +358,7 @@ export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Prom
   const refs = [...new Set(messages.filter(message => message.matched.length > 0).map(key))]
   const backgroundRefs = [...new Set(messages.filter(message => message.matched.length === 0).map(key))]
   const attachedRefs = [...new Set(blocks.flatMap(block => block?.turns.flatMap(turn => turn.view.messages.map(message => key({ sessionId: turn.view.sessionId, seq: message.seq }))) ?? []))]
-  const candidates = fuseMessages({ original: retrieval.messages, expansions: input.expansions, memory: input.memory, originalQuery: retrieval.query, tokenizer, expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: EXPANSION_PINNED_MESSAGES })
+  const candidates = fuseMessages({ ...fusionInputOf(retrieval, input.expansions), expansions: input.expansions, memory: input.memory, originalQuery: retrieval.query, tokenizer, expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: expansionPinnedCount(retrieval) })
   const quoted = blocks.flatMap(block => block?.turns.flatMap(turn => turn.view.messages.filter(message => !message.isSameAsMemory).map(message => message.text)) ?? [])
   // 每组补搜里答案的名次、按产品分词这组词有哪些出现在答案消息里（消息任一段命中就算）。
   const answerSegments = (answer: { sessionId: string; seq: number }) => d.store.segmentsOf(retrieval.gen, answer.sessionId, answer.seq, answer.seq)

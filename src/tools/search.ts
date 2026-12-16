@@ -901,7 +901,7 @@ async function expansionRequest(query: string, state: ExpansionState, first: Fin
 export function expandedRetrieval(groups: string[], state: ExpansionState) {
   const { retrieval, dialogue, tokenizer, input } = state
   const rounds = groups.map(query => queryAndRank(query, tokenizer, dialogue.store, retrieval.gen, [...retrieval.allowed], retrieval.includeTools, retrieval.contextFilter.excludeMessages,
-    messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext), DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS))
+    messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext), DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS, false))
   // 补读后一条不剩的状态各路取「或」带到最终收尾；各路都没给出消息时按首轮的输入重做，只多带这个状态
   const isRereadEmpty = retrieval.isRereadEmpty || rounds.some(round => round.isRereadEmpty)
   if (rounds.every(round => round.messages.length === 0)) return isRereadEmpty && !retrieval.isRereadEmpty ? { retrieval: { ...retrieval, isRereadEmpty }, input } : undefined
