@@ -1565,7 +1565,8 @@ it.each(['未决条目', '有效行', '换模型前的行'])('改过的一端没
   expect(next.calls).toEqual(source === '换模型前的行' ? [[x.id]] : [[x.id, y.id]])
 })
 
-it('多批里同一行有读不到的成员，只沿用涉及它的旧发现，不复活规则已变的发现', async () => {
+it.each(['同批成员读不到', '正文变化', '只改标题'])('规则变了但上限没轮到时只沿用到视图，查完撤下（%s）', async mode => {
+  const unread = mode === '同批成员读不到'
   let text = '统一用 pnpm'
   const e = await env({ instructions: instructionsOf({ global: () => text }) })
   await threeBatches(e)
@@ -1578,14 +1579,22 @@ it('多批里同一行有读不到的成员，只沿用涉及它的旧发现，�
   await e.scan({ llm: m })
   expect(m.calls.some(ids => ids.includes(hidden.id) && ids.includes('mem_b1'))).toBe(true)
   expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_b1', 'unclear:mem_hidden'])
-  await e.store.hardDelete(hidden)
-  await e.store.put(bigRecord({ id: 'mem_first', name: 'alpha' }))
-  unreadableArchive(e)
-  text = '统一用 yarn'
+  if (unread) {
+    await e.store.hardDelete(hidden)
+    unreadableArchive(e)
+  }
+  await e.store.put(bigRecord({ id: 'mem_first', name: 'alpha', content: '先'.repeat(51_000) }))
+  text = mode === '只改标题' ? '# 开发环境\n\n统一用 pnpm' : '统一用 yarn'
   e.clock.now += 1000
   e.tokenCap.value = 1
   const next = stubModel()
-  await e.scan({ llm: next })
+  const partial = single(await e.scan({ llm: next }))
   expect(next.calls).toEqual([['mem_first']])
-  expect(findingKeys(await e.view(GLOBAL))).toEqual(['unclear:mem_hidden'])
+  expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_b1', 'unclear:mem_hidden'])
+  expect(partial.pendingDecisions.items).toEqual([])
+  expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([['mem_b1']])
+  e.clock.now += 1000
+  e.tokenCap.value = undefined
+  await e.scan({ llm: next })
+  expect(findingKeys(await e.view(GLOBAL))).toEqual(unread ? ['unclear:mem_hidden'] : [])
 })

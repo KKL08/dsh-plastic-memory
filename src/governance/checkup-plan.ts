@@ -247,7 +247,7 @@ export function checkedTogether<B extends BatchOutcome & { rules: BatchRules }>(
 
 /**
  * 一轮的覆盖（口径见 gui/contract.ts checkupCoverageSchema）。history 是库里这一轮全部过了结构校验的行，库这次读不了为 undefined。
- * 停在哪：没有缺结果的批是 done；整次停在模型用不了时照它；这一轮没命中的批一批都没发过是 not-reached；其余照整次停下的原因。
+ * 未查按副本算，发送失败按批算。待比批失败照常记失败，不把已经查过的成员算成未查。
  */
 export function coverageOf(input: {
   isReadComplete: boolean
@@ -255,28 +255,33 @@ export function coverageOf(input: {
   total: number
   globalTotal?: number
   batches: readonly BatchOutcome[]
+  /** 缺自身检查的副本及其当前指纹。 */
+  missingSelf: ReadonlyMap<string, string>
+  /** 缺自身检查或必带组合的副本，两端重复只算一次。 */
+  unresolved: ReadonlySet<string>
+  /** 仍能证明自身检查、组合或现行发现的历史行，不含本次新写的行。 */
+  used: readonly CheckupCacheRow[]
+  pairs?: CheckupCoverage['pairs']
   history: readonly CheckupCacheRow[] | undefined
   runStop: RunStop
 }): CheckupCoverage {
-  const { batches, history } = input
-  const unresolved = new Map<string, string>()
-  for (const b of batches) if (!isBatchValid(b)) for (const [copy, fp] of b.members) unresolved.set(copy, fp)
+  const { batches, history, missingSelf, unresolved, used } = input
   const checked = new Set(batches.flatMap(b => (b.sent === 'ok' ? b.members.map(([copy]) => copy) : [])))
   let never = 0
   let changed = 0
-  let awaiting = 0
-  for (const [copy, fp] of unresolved) {
+  let awaiting = unresolved.size - missingSelf.size
+  for (const [copy, fp] of missingSelf) {
     const seen = history?.flatMap(row => row.members.filter(([c]) => c === copy).map(([, f]) => f)) ?? []
     if (seen.includes(fp)) awaiting++
     else if (seen.length > 0) changed++
     else never++
   }
-  const kept = batches.flatMap(b => (b.hit !== undefined && b.sent !== 'ok' ? [b.hit.checkedAt] : []))
-  const isAttempted = batches.some(b => b.hit === undefined && b.sent !== undefined)
-  const stopped: CheckupCoverage['stopped'] = unresolved.size === 0 ? 'done'
-    : input.runStop === 'model-unavailable' ? input.runStop
-      : !isAttempted ? 'not-reached'
-        : input.runStop === 'done' ? 'cap' : input.runStop
+  const isAttempted = batches.some(b => b.sent !== undefined)
+  const stopped: CheckupCoverage['stopped'] = batches.some(b => b.sent === 'failed') ? input.runStop
+    : unresolved.size === 0 ? 'done'
+      : input.runStop === 'model-unavailable' ? input.runStop
+        : !isAttempted ? 'not-reached'
+          : input.runStop === 'done' ? 'cap' : input.runStop
   return {
     isReadComplete: input.isReadComplete,
     baseline: input.baseline,
@@ -284,13 +289,14 @@ export function coverageOf(input: {
     ...(input.globalTotal !== undefined ? { globalTotal: input.globalTotal } : {}),
     checkedNow: checked.size,
     ...(history === undefined ? { never: never + changed + awaiting, changed: 0, awaiting: 0, isHistoryUnknown: true as const } : { never, changed, awaiting }),
-    oldestCheckedAt: kept.length > 0 ? Math.min(...kept) : null,
+    ...(input.pairs && { pairs: input.pairs }),
+    oldestCheckedAt: used.length > 0 ? Math.min(...used.map(row => row.checkedAt)) : null,
     stopped,
   }
 }
 
 /**
- * 沿用的发现：库里这一轮不算有效的行（键不在 currentKeys 里，或被全部重查作废）里的发现，以及有效行里涉及暂时读不到的成员的发现。
+ * 沿用的发现：库里这一轮不算有效的行（键不在 currentKeys 里，或被全部重查作废）里的发现，以及有效行里涉及暂时读不到的成员或规则变化后还没重查的发现。
  * 它引用的每条记忆现在的扫描指纹等于那一行记的（currentOf 返回 'unread' 的是范围读不全时读不到的，算相等），并且至少有一条
  * 这次没有结果（在 unresolved 里，或读不到）；查得更晚的行已经查过这组记忆（成员指纹和现在一致）的，旧行里的发现不再沿用。
  * 沿用的只进视图，不重新挂账。
@@ -303,15 +309,22 @@ export function carriedFindings(input: {
   currentOf: (copy: string) => string | 'unread' | undefined
   /** 这次没有拿到有效结果的副本。 */
   unresolved: ReadonlySet<string>
+  /** 有效行里的规则变了，且所涉记忆自身还没拿到新结果。 */
+  isRulePending: (row: FindingsRow, copy: string, target: BaselineTarget) => boolean
+  /** 这次查成功的各批成员：库里读来的行看不到它们。 */
+  checkedNow: readonly (readonly BatchMember[])[]
 }): Finding[] {
   const out: Finding[] = []
   const isCurrent = (copy: string, fp: string) => {
     const now = input.currentOf(copy)
     return now === 'unread' || now === fp
   }
-  // 更新的行查过同一组记忆（成员指纹和现在一致）：更旧的行里关于它们的发现已被那次检查取代
-  const isSuperseded = (row: FindingsRow, copies: readonly string[]) => input.rows.some(newer => newer.checkedAt > row.checkedAt
-    && copies.every(copy => newer.members.some(([c, fp]) => c === copy && isCurrent(c, fp))))
+  // 更新的行或这次查成功的批查过同一组记忆（成员指纹和现在一致）：更旧的行里关于它们的发现已被那次检查取代
+  const hasAll = (members: readonly BatchMember[], copies: readonly string[]) =>
+    copies.every(copy => members.some(([c, fp]) => c === copy && isCurrent(c, fp)))
+  const isSuperseded = (row: FindingsRow, copies: readonly string[]) =>
+    input.checkedNow.some(members => hasAll(members, copies))
+    || input.rows.some(newer => newer.checkedAt > row.checkedAt && hasAll(newer.members, copies))
   for (const row of input.rows) {
     const isCurrentRow = input.currentKeys.has(row.key) && row.checkedAt >= input.recheckBefore
     const copyOf = new Map<string, readonly [string, string]>()
@@ -321,9 +334,11 @@ export function carriedFindings(input: {
     }
     for (const f of row.result.findings) {
       const refs = f.memoryIds.map(id => copyOf.get(id)!)
-      // 有效行的发现按证据复核。只有发现本身涉及暂时读不到的成员，才过渡沿用，不能放宽到整行。
+      // 有效行逐条复核，不能因为同批里有别的记忆待查，就把整行的发现都沿用。
       const hasUnread = refs.some(([copy]) => input.currentOf(copy) === 'unread')
-      if (isCurrentRow && !hasUnread) continue
+      if (isCurrentRow && !hasUnread) {
+        if (!f.baselineTarget || !input.isRulePending(row, refs[0]![0], f.baselineTarget)) continue
+      }
       const isSame = refs.every(([copy, fp]) => isCurrent(copy, fp))
       const isPending = hasUnread || refs.some(([copy]) => input.unresolved.has(copy))
       if (isSame && isPending && !isSuperseded(row, refs.map(([copy]) => copy))) out.push(f)

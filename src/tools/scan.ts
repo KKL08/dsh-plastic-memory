@@ -24,11 +24,11 @@ import {
 import {
   batchKey, batchMembers, carriedFindings, checkContext, checkedTogether, closingRow, coverageOf, crossWsRows, findingsRows, instructionState, isBatchValid,
   isCompletionRow, isHit, memberCopyKey, memberIdOf, memberScanFingerprints, missedRules, modelContext, publishedFindings, REFRESH_AFTER_MS, resolveTokenCap, roundOf, rowRules, semanticKeyPrefix, CROSS_WS_ROUND,
-  type BatchMember, type BatchOutcome, type ClosingRow, type CrossWsRow, type FindingsRow, type RowConclusion, type RunStop,
+  type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RowConclusion, type RunStop,
 } from '../governance/checkup-plan.ts'
 import { fitsCheckupBatch, packCheckupRound, planCheckupRun, type CheckupBatch } from '../governance/checkup-batches.ts'
 import { checkupCandidates, type CandidateInput, type CheckupCandidate } from '../governance/checkup-candidates.ts'
-import { currentRuleDigests, evidenceOf, rulesToCarry, type EvidenceInput } from '../governance/checkup-evidence.ts'
+import { currentRuleDigests, evidenceOf, ruleKey, rulesToCarry, type Evidence, type EvidenceInput } from '../governance/checkup-evidence.ts'
 import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
 import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
 import { exceptionRows, exceptionSourceOf, ruleState } from '../governance/rule-exceptions.ts'
@@ -323,6 +323,7 @@ interface SemanticRound {
   total: number
   globalTotal?: number
   batches: RoundBatch[]
+  sentCount: number
   /** 多批轮按成员指纹判断，单批轮只认整批键。 */
   related?: { evidence: EvidenceInput; candidates: CheckupCandidate[]; delegated: ReadonlySet<string> }
   /** 库里这一轮过了结构校验的行；库这次读不了为 undefined。 */
@@ -351,6 +352,8 @@ interface RoundCommit {
   isSuperseded: boolean
   /** 清库时保留仍在证明本轮检查或现行发现的行。 */
   keep: Set<string>
+  /** 多批轮清账要核对历史行里当时带出的规则。 */
+  checked: Evidence | undefined
 }
 
 /**
@@ -530,7 +533,7 @@ async function prepareRound(input: RoundInput): Promise<SemanticRound> {
   return {
     scope, round, isReadComplete: input.isReadComplete, files, related,
     total: records.length, ...(globalTotal !== undefined ? { globalTotal } : {}),
-    batches, history, recheckBefore, current, isRouted: routed.fallback === undefined,
+    batches, sentCount: 0, history, recheckBefore, current, isRouted: routed.fallback === undefined,
   }
 }
 
@@ -578,14 +581,21 @@ function prepareCrossWs(
  * 指令文件状态 → 覆盖里的写法：有读不出的文件、或任何一批有没带上的规则（装不下的必带、入选或全带时的可外发规则），就是只查了一部分。
  * 路由本身不带没入选的规则，不算只查了一部分。
  */
-function baselineOf(round: SemanticRound): CheckupCoverage['baseline'] {
+function baselineOf(round: SemanticRound, checked: Evidence | undefined): CheckupCoverage['baseline'] {
   const { files, batches, related } = round
   if (files.kind !== 'found') return files.kind
-  // 可能没有新批，单条装不下的规则仍然是截断。
-  if (related) {
-    for (const carry of related.evidence.carry.values()) if (carry.due.length > carry.fit.length) return 'truncated'
+  if (!isRuleReadComplete(files)) return 'truncated'
+  if (!related) return batches.some(b => hasMissedRules(b.rules)) ? 'truncated' : 'read'
+  if (!round.isRouted) return hasMissedRules(compatRules(files)) ? 'truncated' : 'read'
+  // 只看这条记忆应带的规则。历史行里同批其他成员被挤掉的规则不影响它。
+  for (const [copy, carry] of related.evidence.carry) {
+    if (carry.due.length > carry.fit.length) return 'truncated'
+    const missed = checked!.selfChecked(copy)?.result.missed
+    if (!missed?.length) continue
+    const due = new Set(carry.due.map(ruleKey))
+    if (missed.some(r => due.has(ruleKey(r)))) return 'truncated'
   }
-  return isRuleReadComplete(files) && !batches.some(b => hasMissedRules(b.rules)) ? 'read' : 'truncated'
+  return 'read'
 }
 
 // 整轮一批只认整批命中。多批轮把这次成功的行和历史行一起核对，写库失败也用内存中的结论。
@@ -593,30 +603,37 @@ function roundResults(round: SemanticRound) {
   const { batches, related } = round
   if (!related) {
     const keys = new Set(batches.map(b => b.key))
-    return { outcomes: batches, valid: batches.filter(isBatchValid).map(b => (b.written ?? b.hit)!.result.findings), keys, keep: keys }
+    const missingSelf = new Map(batches.filter(b => !isBatchValid(b)).flatMap(b => b.members))
+    const used = batches.flatMap(b => b.hit && !b.written ? [b.hit] : [])
+    const valid = batches.filter(isBatchValid).map(b => (b.written ?? b.hit)!.result.findings)
+    return { missingSelf, unresolved: new Set(missingSelf.keys()), used, valid, keys, keep: keys }
   }
   const written = batches.flatMap(b => b.written ? [b.written] : [])
-  const rows = [...written, ...related.evidence.rows]
+  // 同键写入会覆盖旧行，内存里的证据也只取新行。
+  const replaced = new Set(written.map(row => row.key))
+  const history = related.evidence.rows.filter(row => !replaced.has(row.key))
+  const rows = [...written, ...history]
   const checked = evidenceOf({ ...related.evidence, rows })
-  const outcomes: BatchOutcome[] = batches.filter(b => b.sent !== undefined)
-  const missing = new Set<string>()
+  const missingSelf = new Map<string, string>()
   for (const [copy, fp] of round.current) {
-    if (related.delegated.has(copy)) continue
-    const hit = checked.selfChecked(copy)
-    if (!hit) missing.add(copy)
-    else if (!written.includes(hit)) outcomes.push({ members: [[copy, fp]], hit })
+    if (!related.delegated.has(copy) && !checked.selfChecked(copy)) missingSelf.set(copy, fp)
   }
+  const unresolved = new Set(missingSelf.keys())
+  const pairs = { total: related.candidates.length, pending: 0 }
   for (const p of related.candidates) {
-    if (p.isRequired && !checked.pairChecked(p.left, p.right)) {
-      missing.add(p.left)
-      missing.add(p.right)
+    if (checked.pairChecked(p.left, p.right)) continue
+    pairs.pending++
+    if (p.isRequired) {
+      unresolved.add(p.left)
+      unresolved.add(p.right)
     }
   }
-  for (const copy of missing) outcomes.push({ members: [[copy, round.current.get(copy)!]], hit: undefined })
   const keys = new Set(checked.valid.map(row => row.key))
   const valid = checked.valid.length ? [checked.findings()] : []
   const keep = checked.rowsInUse({ pairs: related.candidates.map(p => [p.left, p.right] as const) })
-  return { outcomes, valid, keys, keep }
+  // 有些行只证明两条记忆比过，或者仍有现行发现，也算本次沿用的检查。
+  const used = history.filter(row => keep.has(row.key))
+  return { missingSelf, unresolved, used, valid, keys, keep, pairs, checked }
 }
 
 /**
@@ -787,6 +804,7 @@ function isGlobalVertical(f: Finding): boolean {
 async function clearRuleEntries(input: {
   deps: Pick<ScanCoreDeps, 'store' | 'decisions' | 'instructions'>
   round: SemanticRound
+  checked: Evidence | undefined
   byId: ReadonlyMap<string, MemoryRecord>
   skippedPairs: ReadonlySet<string>
   checkpoint: () => void
@@ -795,8 +813,11 @@ async function clearRuleEntries(input: {
   const { deps, round, byId, skippedPairs } = input
   const files = round.files
   // 有身份不明的规则条发现的批，不当 c、d 的证据：它说的可能是这份副本
-  const isReliable = (b: RoundBatch) => (b.written ?? b.hit)!.result.findings.every(f => f.baselineTarget === undefined || ruleFindingCopy(f, round.scope, byId) !== undefined)
-  const sentIn = (copy: string, t: BaselineTarget) => checkedTogether(round.batches, copy, t, isReliable)
+  const isReliable = (row: FindingsRow) => row.result.findings.every(f => f.baselineTarget === undefined || ruleFindingCopy(f, round.scope, byId) !== undefined)
+  const sentIn = (copy: string, t: BaselineTarget) => {
+    if (input.checked) return input.checked.checkedTogether(copy, t, isReliable)
+    return checkedTogether(round.batches, copy, t, b => isReliable((b.written ?? b.hit)!))
+  }
   const owner = ledgerLabel(round.scope)
   const snaps = await deps.decisions.ruleEntrySnapshots(e => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer) === owner)
   for (const snap of snaps) {
@@ -821,7 +842,7 @@ async function clearRuleEntries(input: {
     let confirm: (() => Promise<boolean>) | undefined
     let reason = ''
     const batch = sentIn(copy, t)
-    const record = batch?.records.find(r => memberCopyKey(r) === copy)
+    const record = byId.get(id)
     if (isRuleGoneFrom(files)) {
       reason = '规则已不在文件里'
       confirm = async () => isRuleGoneFrom(await deps.instructions(round.scope))
@@ -926,14 +947,13 @@ async function syncExceptionsOf(
 }
 
 /** 指令文件的说明：取不到时垂直冲突没查，有读不出的文件或有没带上的规则时只对照了一部分（同 baselineOf）；没有指令文件是常态，不说明。 */
-function instructionNotes(round: SemanticRound): ScanNote[] {
-  const { files } = round
+function instructionNotes(files: InstructionFiles, baseline: CheckupCoverage['baseline']): ScanNote[] {
   if (files.kind === 'unavailable') {
     // 原因是读取时的报错原话，同其他诊断文字先遮密钥
     const reason = maskDiagnostic(files.reason)
     return [{ code: 'baseline-missing', text: `取不到 AGENTS.md / CLAUDE.md（${reason}），垂直冲突检测未执行`, cause: { kind: 'error', message: reason } }]
   }
-  if (baselineOf(round) === 'truncated') return [{ code: 'baseline-truncated', text: '有指令文件读不全或超过长度上限，垂直冲突只对照了其中一部分' }]
+  if (baseline === 'truncated') return [{ code: 'baseline-truncated', text: '有指令文件读不全或超过长度上限，垂直冲突只对照了其中一部分' }]
   return []
 }
 
@@ -1234,6 +1254,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const versions = new Map<string, number | 'unknown'>(await Promise.all(batch.records.map(async r => {
       return [r.id, await deps.store.history.countVersions(dirname(viewOf(round.scope).filePaths.get(r.id)!), r.id) ?? 'unknown'] as const
     })))
+    round.sentCount++
     let found = await scanBatch(batch.records, rulePrompt(batch.rules), semanticLlm, signal, onUsage, projectOf(round.scope), versions)
     if (shouldStop()) throw stopped()
     // 刷新是顺带做的：这一批的旧结论照常有效，没做成（不管什么原因）只记日志，不算这次体检停下；
@@ -1304,10 +1325,12 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       ledgers.set(scopeKey(scope), { ...premiseLedger, findings: [...ruleFindings, ...premiseLedger.findings] })
       continue
     }
-    notes.push(...instructionNotes(round))
-    if (round.batches.length > 1 && round.failure === undefined) {
-      semanticBatches += round.batches.length
-      notes.push({ code: 'semantic-batched', text: `${scopeKey(scope)} 记忆较多，语义层分 ${round.batches.length} 批检查，不同批之间的冲突和重复可能查不出` })
+    const { valid, keys, keep, checked, ...checks } = roundResults(round)
+    const baseline = baselineOf(round, checked)
+    notes.push(...instructionNotes(round.files, baseline))
+    if (round.sentCount > 1) {
+      semanticBatches += round.sentCount
+      notes.push({ code: 'semantic-batched', text: `${scopeKey(scope)} 记忆较多，语义层分 ${round.sentCount} 批检查，优先把相关记忆放在一起比较` })
     }
     if (round.failure !== undefined) {
       const failure = round.failure
@@ -1316,16 +1339,22 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         ? { code: 'model-unavailable', text: `模型现在用不了（${failure.message ?? failure.hostCode}），没查到的记忆下次体检再查`, cause: failure }
         : { code: 'semantic-failed', text: '语义分析有一批没做成（LLM 调用出错或输出无法解析，已重试一次），没查到的记忆下次体检再查', cause: failure })
     }
-    const { outcomes, valid, keys, keep } = roundResults(round)
     const coverage = coverageOf({
-      isReadComplete: round.isReadComplete, baseline: baselineOf(round), total: round.total,
+      isReadComplete: round.isReadComplete, baseline, total: round.total,
       ...(round.globalTotal !== undefined ? { globalTotal: round.globalTotal } : {}),
-      batches: outcomes, history: round.history, runStop,
+      batches: round.batches, history: round.history, runStop, ...checks,
     })
     const carried = round.history === undefined ? [] : carriedFindings({
       rows: round.history, currentKeys: keys, recheckBefore: round.recheckBefore,
       currentOf: copy => round.current.get(copy) ?? (isMemberUnread(copy) ? 'unread' : undefined),
-      unresolved: new Set(outcomes.filter(b => !isBatchValid(b)).flatMap(b => b.members.map(([copy]) => copy))),
+      isRulePending: (row, copy, target) => {
+        const rules = round.related?.evidence.rules
+        if (!rules || !checks.missingSelf.has(copy)) return false
+        const key = ruleKey(target)
+        return row.result.rules.some(r => ruleKey(r) === key && r.digest !== rules.get(key))
+      },
+      unresolved: checks.unresolved,
+      checkedNow: round.batches.filter(b => b.sent === 'ok').map(b => b.members),
     })
     let storageFailure: CheckupCause | undefined
     let isSuperseded = false
@@ -1361,7 +1390,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const closing = closingRow(coverage, storageFailure !== undefined)
     const cause = storageFailure ?? (closing === 'failed' || closing === 'model-unavailable' ? round.failure ?? runFailure : undefined)
     results.set(scopeKey(scope), { scope, coverage, closing, ...(cause !== undefined ? { cause } : {}) })
-    commits.set(round.round, { keep, isCommitted: storageFailure === undefined, isDbWritten: round.isDbWriteFailed !== true, isSuperseded })
+    commits.set(round.round, { keep, checked, isCommitted: storageFailure === undefined, isDbWritten: round.isDbWriteFailed !== true, isSuperseded })
   }
   // 没有内容检查的范围（只有规则层）没有要提交的，算提交了；有内容检查的范围至少一轮提交成了才报
   if (scopes.some(scope => commits.get(scopeKey(scope))?.isCommitted ?? true)) run.onCommitted?.()
@@ -1372,11 +1401,15 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const commit = commits.get(round.round)
     return commit !== undefined && commit.isCommitted && !commit.isSuperseded
   }
-  const isSettledFully = (round: SemanticRound) => isPublished(round) && isFullyCovered(results.get(round.round)!.coverage)
   for (const round of rounds) {
     if (shouldStop()) throw stopped()
-    if (round.history === undefined || !isSettledFully(round) || !commits.get(round.round)!.isDbWritten) continue
-    resultsDb?.prune(round.round, commits.get(round.round)!.keep, round.recheckBefore, now)
+    const commit = commits.get(round.round)!
+    if (round.history === undefined || !isPublished(round) || !commit.isDbWritten) continue
+    // 多批轮只要范围读全、必查做完就能清库和水位，规则截断和剩余待比都不挡。
+    const { coverage } = results.get(round.round)!
+    // 指令文件取不到时应带为空，不带规则的行也算查过，不能当成全部重查做完（和清规则旧账同一条件）
+    if (round.related ? !coverage.isReadComplete || round.files.kind === 'unavailable' || uncheckedCount(coverage) > 0 : !isFullyCovered(coverage)) continue
+    resultsDb?.prune(round.round, commit.keep, round.recheckBefore, now)
   }
   // 前提修好之后收掉已挂的依据已变：只在规则层跑了、这个范围读全了、没有读不出的文件（项目连同全局）时收，
   // 锁内按条目记下的那两份副本现读、判定为已修好，再各读一遍对得上（两份证据属于同一时刻）才删
@@ -1422,7 +1455,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const coverage = results.get(round.round)!.coverage
     if (!isPublished(round) || uncheckedCount(coverage) !== 0 || runStop !== 'done' || !round.isReadComplete || round.files.kind === 'unavailable') continue
     const skippedPairs = ledgers.get(round.round)!.skippedPairs
-    await afterCommit('清掉已不成立的规则条冲突', () => clearRuleEntries({ deps, round, byId: viewOf(round.scope).byId, skippedPairs, checkpoint, log }))
+    await afterCommit('清掉已不成立的规则条冲突', () => clearRuleEntries({ deps, round, checked: commits.get(round.round)!.checked, byId: viewOf(round.scope).byId, skippedPairs, checkpoint, log }))
   }
   if (shouldStop()) throw stopped()
   await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
@@ -1449,15 +1482,20 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const checkups = deps.checkups
     // 约下次接着查只给界面手动体检、自动体检（它们按约的时间排自动体检）；memory_scan 不约
     const isScheduling = run.by === 'manual' || run.by === 'auto'
+    // 自动体检开跑前已确认到期。手动查全部时，各范围可能有不同的频率。
+    const limited = runStop === 'cap' || (runStop === 'done' && plan.stoppedAt === 'pending')
+    // 和到上限一样只管约；有效频率是仅手动的范围，自动体检的到期计算不看约的时间（auto-checkups.ts autoCheckupDue）
+    const hasPending = (coverage: CheckupCoverage) => limited && (coverage.pairs?.pending ?? 0) > 0
     for (const { scope, closing, coverage } of results.values()) {
       if (shouldStop()) throw stopped()
       // 有没命中的批但一批都没轮到：完成记录不写（上次的留着），约一天后接着查，免得自动体检每轮都来
       if (closing === 'not-reached' && isScheduling) await afterCommit('写体检记录', () => checkups.recordContinue(scope, now + CONTINUE_AFTER_MS, now))
       if (!isCompletionRow(closing)) continue
       // 到了上限停下、还有没查到的：完成记录照写（覆盖如实），约完成后一天接着查
+      const resumePairs = isScheduling && hasPending(coverage)
       const completedAt = clock()
       await afterCommit('写体检记录', () => checkups.complete([scope], { startedAt: now, completedAt, by: run.by ?? 'agent', coverage },
-        closing === 'capped' && isScheduling ? completedAt + CONTINUE_AFTER_MS : undefined))
+        (closing === 'capped' && isScheduling) || resumePairs ? completedAt + CONTINUE_AFTER_MS : undefined))
     }
   }
   for (const scope of scopes) run.onScopeNotes?.(scope, notesOf(scope))
