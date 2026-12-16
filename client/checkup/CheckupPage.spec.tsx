@@ -621,7 +621,7 @@ describe('结果行：体检完成', () => {
     const rows = [...live().querySelectorAll('p')].map(p => p.textContent)
     expect(rows[0]).toMatch(/^体检完成：新增 1 件待处理 ›\s*·\s*新增 1 件建议关注 ›\s*·\s*本次用了约 3,120 token$/)
     expect(rows.slice(1)).toEqual([
-      '记忆较多，分批检查，不同批之间的冲突和重复可能查不出。',
+      '记忆较多，分批检查，相关的记忆放在同一批里比。',
       '指令文件未读全或规则超过发送上限，只对照了其中一部分。',
     ])
     expect(within(live()).getByRole('button', { name: '新增 1 件待处理 ›' })).toBeInTheDocument()
@@ -1405,5 +1405,72 @@ describe('内容检查覆盖', () => {
     expect(coverageParts(own, NOW, createTranslator(en))).toEqual(['Content check covers 1 memory', '0 checked this time', '1 never checked', 'oldest check: Just now'])
     expect(coverageParts({ ...one, globalTotal: 1 }, NOW, createTranslator(en))[0]).toBe('Content check covers 1 memory (1 in global memories)')
     expect(coverageParts(own, NOW, createTranslator(zh))).toEqual(['内容检查共 1 条', '这次查了 0 条', '1 条从没查过', '最久一次检查：刚刚'])
+  })
+})
+
+describe('相关记忆的组合：已比、待比', () => {
+  const full = { isReadComplete: true, baseline: 'none', total: 9, checkedNow: 9, never: 0, changed: 0, awaiting: 0, oldestCheckedAt: NOW - 3 * DAY, stopped: 'done' } as const
+  const PAIRS_HINT = '下次体检会接着比剩下的；调高单次体检的 token 上限，一次能比更多。'
+  /** 带设置出口打开 app 的体检页。 */
+  function openWithSettings(coverage: CheckupResult['coverage'], { hasExit = true }: { hasExit?: boolean } = {}) {
+    const openSettings = vi.fn()
+    const nav = createNavStore(undefined, hasExit ? { openSettings } : {})
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'checkup', scope: APP })
+    const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, health: health({ app: { coverage } }), checkups: checkups({ scopes: { '/w/app': { lastResult: result({ coverage }) } } }) } })
+    renderInShell(<MemoryPage nav={nav} />, gateway)
+    return { nav, openSettings }
+  }
+  const pairsLink = () => within(card()).queryByRole('button', { name: '改 token 上限 ›' })
+
+  it('待比不为 0：概览卡说明里写已比、待比，下面一行提示下次体检接着比、调高 token 上限，带去设置的入口', () => {
+    const { nav, openSettings } = openWithSettings({ ...full, pairs: { total: 40, pending: 10 } })
+    expect(foot()).toHaveTextContent('相关记忆的组合：已比 30，待比 10')
+    expect(foot()).toHaveTextContent(PAIRS_HINT)
+    fireEvent.click(pairsLink()!)
+    expect(openSettings).toHaveBeenCalledTimes(1)
+    expect(nav.takeSettingsFocus()).toBe('checkupTokenCap')
+    // 取完即清
+    expect(nav.takeSettingsFocus()).toBeUndefined()
+  })
+
+  it('待比为 0：只写已比、待比，不出提示和入口', () => {
+    openWithSettings({ ...full, pairs: { total: 40, pending: 0 } })
+    expect(foot()).toHaveTextContent(/^相关记忆的组合：已比 40，待比 0$/)
+    expect(foot()).not.toHaveTextContent('下次体检会接着比')
+    expect(pairsLink()).toBeNull()
+  })
+
+  it('没有这组数（一批装得下、旧版本写的记录）：不写组合这一行', () => {
+    openWithSettings(full)
+    expect(foot()).toBeNull()
+    cleanup()
+    localStorage.clear()
+    openWithSettings({ ...full, never: 2, stopped: 'cap' })
+    expect(foot()).not.toHaveTextContent('相关记忆的组合')
+  })
+
+  it('宿主没有打开插件设置的出口：提示照写，不出入口', () => {
+    openWithSettings({ ...full, pairs: { total: 40, pending: 10 } }, { hasExit: false })
+    expect(foot()).toHaveTextContent(PAIRS_HINT)
+    expect(pairsLink()).toBeNull()
+  })
+
+  it('「总览」不写组合这一行（各范围的组合不相加）', () => {
+    const coverage = { ...full, pairs: { total: 40, pending: 10 } }
+    open({ view: 'checkup', scope: { kind: 'all' } }, { views: { health: health({ app: { coverage } }) } })
+    expect(card()).not.toHaveTextContent('相关记忆的组合')
+  })
+
+  it('分了批的说明按新口径写：相关的记忆放在同一批里比', () => {
+    open(APP, { views: { checkups: checkups({ scopes: { '/w/app': { lastResult: result({ notes: [{ code: 'semantic-batched' }] }) } } }) } })
+    expect(live()).toHaveTextContent('记忆较多，分批检查，相关的记忆放在同一批里比。')
+  })
+
+  it('英文文案', () => {
+    const t = createTranslator(en)
+    expect(t('checkup.status.pairs', { done: '30', pending: '10' })).toBe('Related memory pairs: 30 compared, 10 left to compare')
+    expect(t('checkup.status.pairs.more')).toBe('The next checkup continues with the rest; raise the per-checkup token limit to compare more at once.')
+    expect(t('checkup.status.pairs.settings')).toBe('Change token limit ›')
+    expect(t('checkup.result.note.semanticBatched')).toBe('Many memories, so the content was checked in batches, with related memories in the same batch.')
   })
 })

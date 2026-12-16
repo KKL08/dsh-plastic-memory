@@ -465,6 +465,8 @@ export interface SettingsFields {
   dreamsMinMessages: number
   /** 自动运行要求的最短空闲时间（brewingDreams.idleMinutes，分钟）。 */
   dreamsIdleMinutes: number
+  /** 一次体检发给模型的 token 上限（governance.scan.tokenCap），已按服务端的口径读（scanTokenCapOf）。 */
+  scanTokenCap: number
 }
 
 /** 不按单个值比较、写入的几项（见 buildOps）。 */
@@ -492,6 +494,7 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   dreamsMinChanges: ['brewingDreams', 'minChanges'],
   dreamsMinMessages: ['brewingDreams', 'minNewMessages'],
   dreamsIdleMinutes: ['brewingDreams', 'idleMinutes'],
+  scanTokenCap: ['governance', 'scan', 'tokenCap'],
 }
 
 const DREAMS_FOCUS_PATH = ['brewingDreams', 'focusTypes']
@@ -507,6 +510,7 @@ const DEFAULTS: SettingsFields = {
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
   searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
+  scanTokenCap: 200_000,
 }
 
 /** 各类型名下的记忆条数（全库：全部记忆加最近删除，只含有记忆的类型）；还没读到时 undefined。 */
@@ -613,21 +617,30 @@ function searchOutputBudgetOf(value: unknown): number {
   return Math.max(SEARCH_OUTPUT_FLOOR_CHARS, Math.floor(value))
 }
 
+/** 配置里的体检 token 上限 → 服务端实际用的值（src/governance/checkup-plan.ts resolveTokenCap 的口径：不是正的有限数就按缺省，镜像测试守一致）。 */
+function scanTokenCapOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : DEFAULTS.scanTokenCap
+}
+
 /** 配置里的梦境门槛 → 服务端实际用的值（resolveDreamsConfig 的口径：不是有限正数就按缺省，范围外的正数和小数照用）。 */
 function dreamsThresholdOf(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
 }
 
-/** 设置页上按 STEP_RANGES 步进的五项：检索输出上限、梦境四个门槛。 */
-export type StepField = 'searchOutputBudget' | 'dreamsIntervalDays' | 'dreamsMinChanges' | 'dreamsMinMessages' | 'dreamsIdleMinutes'
+/** 设置页上按 STEP_RANGES 步进的六项：检索输出上限、梦境四个门槛、单次体检的 token 上限。 */
+export type StepField = 'searchOutputBudget' | 'dreamsIntervalDays' | 'dreamsMinChanges' | 'dreamsMinMessages' | 'dreamsIdleMinutes' | 'scanTokenCap'
 
-/** 五个步进项能调的范围和一步（用户定的推荐范围；缺省都在范围里，缺省值见 DEFAULTS，梦境四项同 src/governance/dreams-gate.ts DREAMS_DEFAULTS）。 */
+/**
+ * 六个步进项能调的范围和一步（缺省都在范围里，缺省值见 DEFAULTS，梦境四项同 src/governance/dreams-gate.ts DREAMS_DEFAULTS）。
+ * 前五项是用户定的推荐范围。体检上限：缺省 20 万（1,000 条记忆整库过一遍约 19 万），上端 100 万给大库一次多查，下端 10 万给想省用量的人。
+ */
 export const STEP_RANGES: Readonly<Record<StepField, StepRange>> = {
   searchOutputBudget: { min: SEARCH_OUTPUT_FLOOR_CHARS, max: SEARCH_OUTPUT_DEFAULT_CHARS, step: 1000 },
   dreamsIntervalDays: { min: 1, max: 30, step: 1 },
   dreamsMinChanges: { min: 10, max: 200, step: 10 },
   dreamsMinMessages: { min: 10, max: 500, step: 10 },
   dreamsIdleMinutes: { min: 5, max: 120, step: 5 },
+  scanTokenCap: { min: 100_000, max: 1_000_000, step: 50_000 },
 }
 
 /**
@@ -743,6 +756,7 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     dreamsMinChanges: dreamsThresholdOf(at(section, PATHS.dreamsMinChanges), DEFAULTS.dreamsMinChanges),
     dreamsMinMessages: dreamsThresholdOf(at(section, PATHS.dreamsMinMessages), DEFAULTS.dreamsMinMessages),
     dreamsIdleMinutes: dreamsThresholdOf(at(section, PATHS.dreamsIdleMinutes), DEFAULTS.dreamsIdleMinutes),
+    scanTokenCap: scanTokenCapOf(at(section, PATHS.scanTokenCap)),
   }
 }
 

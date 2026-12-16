@@ -649,6 +649,33 @@ describe('多批体检的组合和收尾', () => {
     expect((await e.viewOf(GLOBAL)).nextCheckupAt).toBe(NOW + 8 * DAY_MS)
   })
 
+  it('分了批的说明写明按相关性组批；还剩几组待比写在覆盖里，这次只发一批或零批也写，比完了不写', async () => {
+    const e = env({ tokenCap: 60_000 })
+    await four(e)
+    const llm = stubModel()
+    const scan = () => runScan({ target: { kind: 'scope', scope: GLOBAL }, layers: 'full', llm, startedAt: e.clock.now }, { ...e.deps.scan, now: e.deps.now })
+    const once = async () => {
+      const r = await scan()
+      if (r.kind !== 'single') throw new Error('应为单范围结果')
+      return { note: r.notes.find(n => n.code === 'semantic-batched')?.text, coverage: renderScanResult(r), sent: llm.calls.length }
+    }
+    const first = await once()
+    expect(first.note).toMatch(/记忆较多，语义层分 2 批检查，相关的记忆放在同一批比较$/)
+    expect(first.coverage).toContain('相关记忆的组合还有 4 组没比')
+    // 上限压到只够首批：这次只发一批，不出分批说明，覆盖里照样写还剩几组
+    e.clock.now += 1000
+    e.tokenCap.value = 1
+    const before = llm.calls.length
+    const second = await once()
+    expect(second.sent - before).toBeLessThanOrEqual(1)
+    expect(second.note).toBeUndefined()
+    expect(second.coverage).toMatch(/相关记忆的组合还有 \d+ 组没比/)
+    e.clock.now += 1000
+    e.tokenCap.value = undefined
+    const done = await once()
+    expect(done.coverage).not.toContain('相关记忆的组合')
+  })
+
   it('只有实际发出的批计入批数，单批和零调用都不报分批', async () => {
     const e = env({ tokenCap: 60_000 })
     await four(e)

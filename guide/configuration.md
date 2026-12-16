@@ -20,7 +20,7 @@
 | `governance.enabled`             | `true`            | 是否启用主动治理层（体检、健康分、冲突裁决、提权、子 agent 写入等），只能在配置文件里改 |
 | `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化、被纠正或被替换（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |
 | `governance.toolLoading`         | `'on-demand'`     | 体检、健康分、提升三个工具（`memory_scan`、`memory_health`、`memory_promote`）什么时候给模型：`on-demand` 对话开头不加载，模型要用时先调 `memory_load_tools`，它返回之后这个对话里可用，新开或恢复的对话要再调一次；`eager` 一开始就全部加载，没有 `memory_load_tools`。只能在配置文件里改，改了当场生效 |
-| `governance.scan.tokenCap`       | `200000`          | 一次体检最多发给模型多少 token（估算），放不下的部分留给之后的体检接着查；填正数，`0` 或负数按默认（只能在配置文件里改） |
+| `governance.scan.tokenCap`       | `200000`          | 一次体检最多发给模型多少 token（估算），记忆梦境里的体检也按它算；放不下的部分留给之后的体检接着查。填正数，`0` 或负数按默认。设置页「怎么管 › 体检」里可以在 100,000 到 1,000,000 之间调 |
 | `governance.health.sensitivity`  | `'normal'`        | 健康警报灵敏度：`conservative` / `normal` / `proactive`              |
 | `governance.globalPromoteTarget` | `'plugin-global'` | 提权目标：`plugin-global`（插件全局域）或 `agents-md`（`${DSH_HOME:-~/.dsh}/AGENTS.md`） |
 | `retention.days`                 | `14`              | 最近删除的记忆和改前快照（撤销）保留几天，填正整数（只能在配置文件里改）。调小后，已超过新天数的已删记忆和撤销记录不能再恢复，下一次清理时清掉 |

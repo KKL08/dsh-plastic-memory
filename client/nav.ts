@@ -120,6 +120,9 @@ export function toNavTarget(target: NavTarget | LegacyNavTarget): NavTarget {
 /** 依赖宿主可选服务的出口：插件页里本插件的配置（pluginNavigation）、当前会话右侧栏的记忆 tab（sidebarRightTabs + sidebarRight）。 */
 export type HostExit = 'settings' | 'sidebarTab'
 
+/** 插件设置页里能直达的项：checkupTokenCap 是「怎么管」体检小节的单次体检 token 上限。 */
+export type SettingsFocus = 'checkupTokenCap'
+
 export interface NavStore {
   get(): NavTarget
   subscribe(fn: () => void): () => void
@@ -134,8 +137,13 @@ export interface NavStore {
   takeEntry(): boolean
   /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）、定位那一张卡（decisionId）和梦境页的那一块（section）不沿用。 */
   update(patch: Partial<NavTarget>): void
-  /** 跳到宿主插件页里本插件的配置（记忆页的「设置」）；出口不可用时什么都不做。 */
-  openSettings(): void
+  /**
+   * 跳到宿主插件页里本插件的配置（记忆页的「设置」）；出口不可用时什么都不做。
+   * 给了 focus 时先记下，设置页挂上（或已挂着时收到通知）后取走、翻到那一项：宿主打开插件页只认包名，带不了别的。
+   */
+  openSettings(focus?: SettingsFocus): void
+  /** 设置页用：取走 openSettings 记下的那一项（取完即清）；没有为 undefined。 */
+  takeSettingsFocus(): SettingsFocus | undefined
   /** 打开当前会话右侧栏的记忆 tab；出口不可用时什么都不做。 */
   openSidebarTab(): void
   /** 出口现在能不能用（对应的宿主服务在不在）。 */
@@ -150,6 +158,7 @@ export function createNavStore(
 ): NavStore {
   let target = initial
   let entered = false
+  let settingsFocus: SettingsFocus | undefined
   const exits: Partial<Record<HostExit, () => void>> = { settings: opts.openSettings, sidebarTab: opts.openSidebarTab }
   const listeners = new Set<() => void>()
   const notify = () => { for (const fn of listeners) fn() }
@@ -164,7 +173,15 @@ export function createNavStore(
       const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, section: _section, ...rest } = target
       set({ ...rest, ...patch })
     },
-    openSettings: () => { exits.settings?.() },
+    openSettings(focus) {
+      const open = exits.settings
+      if (open === undefined) return
+      // 不带要跳的项也覆盖一次，免得上一次没被取走的记号把这次带偏
+      settingsFocus = focus
+      if (focus !== undefined) notify()
+      open()
+    },
+    takeSettingsFocus() { const focus = settingsFocus; settingsFocus = undefined; return focus },
     openSidebarTab: () => { exits.sidebarTab?.() },
     canOpen: exit => exits[exit] !== undefined,
     provide(exit, open) { exits[exit] = open; notify() },

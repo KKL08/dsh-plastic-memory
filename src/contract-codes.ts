@@ -99,7 +99,7 @@ export type WarningCode =
 export const SCAN_NOTE_CODES = [
   'semantic-unavailable',    // layers=full 但拿不到 LLM，只返回规则层
   'no-layer-executed',       // layers=semantic 且拿不到 LLM，什么都没跑
-  'semantic-batched',        // 记忆超出一次调用的 token 预算，语义层分批检查，跨批的成对问题可能漏
+  'semantic-batched',        // 记忆超出一次调用的 token 预算，语义层按相关性分批检查，没比完的相关组合下次体检接着比
   'semantic-failed',         // LLM 抛异常或两次输出无法解析，未更新语义缓存
   'model-unavailable',       // 模型用不了：宿主报未登录或缺凭据（gui/contract.ts MODEL_UNAVAILABLE_HOST_CODES），未更新语义缓存；不算失败
   'baseline-missing',        // 指令文件（AGENTS.md / CLAUDE.md）取不到，这个作用域的垂直冲突检测未执行

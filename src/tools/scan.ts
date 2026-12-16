@@ -1330,7 +1330,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     notes.push(...instructionNotes(round.files, baseline))
     if (round.sentCount > 1) {
       semanticBatches += round.sentCount
-      notes.push({ code: 'semantic-batched', text: `${scopeKey(scope)} 记忆较多，语义层分 ${round.sentCount} 批检查，优先把相关记忆放在一起比较` })
+      notes.push({ code: 'semantic-batched', text: `${scopeKey(scope)} 记忆较多，语义层分 ${round.sentCount} 批检查，相关的记忆放在同一批比较` })
     }
     if (round.failure !== undefined) {
       const failure = round.failure

@@ -13,6 +13,7 @@ import { DIALOGUE_BUDGET_DEFAULT as SERVER_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP 
 import { applyOps, DEFAULT_SECTION } from '../client/settings/config-form.fake.ts'
 import { Config } from '../src/index.ts'
 import { SENSITIVITY_PRESETS } from '../src/governance/health-presets.ts'
+import { resolveTokenCap, SCAN_TOKEN_CAP_DEFAULT } from '../src/governance/checkup-plan.ts'
 import { SEARCH_BUDGET_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS as SERVER_OUTPUT_DEFAULT, outputCharBudgetOf } from '../src/tools/search-budget.ts'
 import { BUILTIN_TYPES, PRESET_SCENES, PRESET_TYPES, RETIRED_TYPES, buildTypeRegistry } from '../src/type-registry.ts'
 
@@ -159,6 +160,19 @@ describe('设置页手抄的服务端常量', () => {
     const saved = fieldsOf({})
     const written = applyOps({}, buildOps(saved, { ...saved, dreamsWeeklyCap: 4_500_000 })!)
     expect(new Config(written as never).brewingDreams.weeklyTokenCap.get()).toBe(4_500_000)
+  })
+
+  it('单次体检的 token 上限：缺省与服务端常量和 Config 一致，在设置页范围里；读值和服务端对同一组输入一致；写进 Config 原样读回', () => {
+    expect(fieldsOf({}).scanTokenCap).toBe(SCAN_TOKEN_CAP_DEFAULT)
+    expect(fieldsOf({}).scanTokenCap).toBe(new Config({} as never).governance.scan.tokenCap.get())
+    expect(STEP_RANGES.scanTokenCap.min).toBeLessThanOrEqual(SCAN_TOKEN_CAP_DEFAULT)
+    expect(STEP_RANGES.scanTokenCap.max).toBeGreaterThanOrEqual(SCAN_TOKEN_CAP_DEFAULT)
+    for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, 'abc', 0, -5, 1, 123_456.5, 1_500_000]) {
+      expect(fieldsOf({ governance: { scan: { tokenCap: raw } } }).scanTokenCap).toBe(resolveTokenCap(raw).cap)
+    }
+    const saved = fieldsOf({})
+    const written = applyOps({}, buildOps(saved, { ...saved, scanTokenCap: 350_000 })!)
+    expect(new Config(written as never).governance.scan.tokenCap.get()).toBe(350_000)
   })
 
   it('检索输出上限：下限、缺省与服务端常量和 Config 一致，也是设置页能调的两端；读值和服务端对同一组输入一致；写进 Config 原样读回', () => {
