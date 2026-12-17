@@ -16,7 +16,9 @@ import { apply, Config, inject } from '../src/index.ts'
 import { SidecarStore, STATE_DIR, RECALL_STATS_FILE } from '../src/storage/sidecar.ts'
 import { KV_IMPORT_MARKER } from '../src/storage/legacy-kv-import.ts'
 import { kvImportMarkerSchema } from '../src/storage/schema.ts'
-import { WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
+import { vectorPath } from '../src/vector/identity.ts'
+import { VectorStore } from '../src/vector/store.ts'
+import { WORKSPACE_MARKER, workspaceDirName, localStateDir } from '../src/storage/paths.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { indexedIds, isIndexPath } from './helpers/topic-index.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
@@ -711,6 +713,24 @@ describe('自动体检接线', () => {
       dreamsRounds.mockRestore()
     }
   }
+
+  it('语义检索默认关闭，启动并推进多轮计时器后没有向量文件或外发请求', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const timer = fakeTimer()
+    const ctx = mockCtx({ timer })
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('意外外发'))
+    try {
+      await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
+      const intervals = timer.timers.filter(t => t.every && t.isLive)
+      expect(intervals.length).toBeGreaterThan(0)
+      for (let i = 0; i < 3; i++) for (const t of intervals) await t.callback()
+      await ctx.dispose()
+      const dir = localStateDir(memoryRoot)
+      await mkdir(dir, { recursive: true })
+      expect((await readdir(dir)).filter(name => name.startsWith('vectors-'))).toEqual([])
+      expect(fetcher).not.toHaveBeenCalled()
+    } finally { fetcher.mockRestore() }
+  })
 
   it('到期的范围在后台体检：不借会话，用宿主当前的默认模型，写自动体检的完成记录；卸载后定时器停掉', async () => {
     const memoryRoot = await seedMemory(await makeTmpRoot())
@@ -2166,6 +2186,23 @@ describe('配置热生效（loader/volatile-update）', () => {
     isRegisterBroken = true
     await expect(ctx.listeners.get('loader/volatile-update')!([['governance', 'enabled']])).resolves.toBeUndefined()
     expect(errors.some(args => args.some(a => a instanceof Error && a.message === '宿主拒绝注册工具'))).toBe(true)
+  })
+
+  it('热更新换模型、关语义检索时，即使本次启动还没打开向量库也删除旧文件', async () => {
+    const semantic = { enabled: true, model: 'a', baseUrl: 'http://localhost/v1' }
+    const t = await setup({ search: { semantic } })
+    const dir = localStateDir(t.memoryRoot)
+    const next = { ...semantic, model: 'b' }
+    for (const source of [semantic, next]) {
+      const store = new VectorStore(dir, source)
+      store.setMode({ dimensions: 2, sendDimensions: false })
+      store.close()
+    }
+    await t.update({ search: { semantic: next } })
+    await expect(stat(vectorPath(dir, semantic))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await stat(vectorPath(dir, next))).isFile()).toBe(true)
+    await t.update({ search: { semantic: { ...next, enabled: false } } })
+    await expect(stat(vectorPath(dir, next))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('改上限、超限处理、溯源档位后，同一会话下一次组装就按新值（不等压缩）', async () => {

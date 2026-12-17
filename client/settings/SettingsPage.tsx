@@ -608,8 +608,11 @@ function useModelChoices(sessionId: string | undefined, isNeeded: boolean): Mode
   return loaded !== undefined && loaded.sessionId === sessionId ? loaded.choices : undefined
 }
 
+// 语义检索配置只在配置文件里改，确认框只列页面上能编辑的字段。
+type VisibleField = Exclude<keyof SettingsFields, 'semanticEnabled' | 'semanticBaseUrl' | 'semanticModel' | 'semanticApiKeyRef'>
+
 /** 确认弹窗的行，按页面上的顺序；值写成界面上的叫法。 */
-const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
+const FIELD_LABELS: Record<VisibleField, LocaleKey> = {
   template: 'settings.confirm.current',
   scenes: 'settings.confirm.scenes',
   removedPresets: 'settings.confirm.presets',
@@ -641,7 +644,7 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   timelineView: 'settings.timeline.label',
 }
 
-function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>, fields: SettingsFields): string {
+function valueText(t: Translate, key: Exclude<VisibleField, ListFields>, fields: SettingsFields): string {
   switch (key) {
     case 'template': return sceneLabel(t, fields.template, fields.scenes)
     case 'budget': return String(parsePositiveInt(fields.budget) ?? fields.budget)
@@ -691,7 +694,7 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
   // 改过的预设存在 customTypes 里，所以 customTypes 变了也要看预设那一行；通用类型同理，两项都写在 builtinDecayDays 那一行
   const isChanged = (key: keyof SettingsFields) => changed.has(key)
     || (key === 'removedPresets' && changed.has('customTypes')) || (key === 'builtinDecayDays' && changed.has('builtinTypeOverrides'))
-  const lines = (Object.keys(FIELD_LABELS) as (keyof SettingsFields)[]).filter(isChanged).map((key) => {
+  const lines = (Object.keys(FIELD_LABELS) as VisibleField[]).filter(isChanged).map((key) => {
     let change: string
     if (key === 'removedPresets') {
       const parts = presetTypeChanges(saved, fields)

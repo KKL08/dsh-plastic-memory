@@ -1,0 +1,86 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { VectorStore, VectorStoreUnavailable } from '../src/vector/store.ts'
+import { vectorPath } from '../src/vector/identity.ts'
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  return { ...fs, statSync: vi.fn(fs.statSync), rmSync: vi.fn(fs.rmSync) }
+})
+
+const source = { baseUrl: 'https://embed.test', model: 'test' }
+const mode = { dimensions: 2, sendDimensions: false }
+let dir: string
+let path: string
+let store: VectorStore
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'pm-vector-'))
+  path = vectorPath(dir, source)
+  store = new VectorStore(dir, source)
+})
+afterEach(() => {
+  store.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+it('第一次用才建库，重开能读到实测维度和请求方式，结构版本不符重建', () => {
+  expect(existsSync(path)).toBe(false)
+  expect(store.mode()).toBeUndefined()
+  store.setMode(mode)
+  store.close()
+  expect(store.mode()).toEqual(mode)
+  store.close()
+  const db = new DatabaseSync(path)
+  try {
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(r => r.name))
+      .toEqual(['memory_vectors', 'meta', 'segment_refs', 'segment_sessions', 'segment_vectors', 'skipped', 'status'])
+    db.exec('UPDATE meta SET version = 99')
+  } finally { db.close() }
+  expect(store.mode()).toBeUndefined()
+})
+
+it('库忙只让这次不可用，释放锁后原数据还在', () => {
+  store.setMode(mode)
+  const db = new DatabaseSync(path)
+  try {
+    db.exec('BEGIN EXCLUSIVE')
+    expect(() => store.mode()).toThrow(VectorStoreUnavailable)
+  } finally { db.close() }
+  expect(store.mode()).toEqual(mode)
+})
+
+it('损坏的库本次不可用，下次按空库打开', () => {
+  writeFileSync(path, '损坏的库文件')
+  expect(() => store.mode()).toThrow(VectorStoreUnavailable)
+  expect(store.mode()).toBeUndefined()
+})
+
+it('复核在途批次时路径不可读，按本次库不可用处理', () => {
+  const ticket = store.begin()
+  const stat = vi.mocked(statSync).mockImplementationOnce(() => { throw new Error('无法访问文件') })
+  try {
+    expect(() => store.isCurrent(ticket)).toThrow(VectorStoreUnavailable)
+  } finally { stat.mockRestore() }
+})
+
+it('损坏的库无法删除时仍按库不可用处理', () => {
+  writeFileSync(path, '损坏的库文件')
+  const remove = vi.mocked(rmSync).mockImplementationOnce(() => { throw new Error('无法删除文件') })
+  try {
+    expect(() => store.mode()).toThrow(VectorStoreUnavailable)
+    expect(existsSync(path)).toBe(true)
+  } finally { remove.mockRestore() }
+})
+
+it('已有旧表但结构版本为零时也重建', () => {
+  const db = new DatabaseSync(path)
+  try {
+    db.exec('CREATE TABLE meta (version INTEGER); INSERT INTO meta VALUES (0)')
+  } finally { db.close() }
+  expect(store.mode()).toBeUndefined()
+  store.setMode(mode)
+  expect(store.mode()).toEqual(mode)
+})

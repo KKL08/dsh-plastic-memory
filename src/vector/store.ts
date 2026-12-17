@@ -1,0 +1,217 @@
+import { mkdirSync, rmSync, statSync } from 'node:fs'
+import { dirname } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { inTransaction, isSqliteBusy, isSqliteCorrupt, loadSqliteQuietly } from '../storage/root-lock.ts'
+import { describeError } from '../storage/state-files.ts'
+import { vectorPath } from './identity.ts'
+import type { EmbeddingMode, VectorSource } from './identity.ts'
+
+// 派生库可以从原文重建，表结构变动时换版本。
+const SCHEMA_VERSION = 1
+const SCHEMA = `
+  CREATE TABLE meta (version INTEGER, base_url TEXT, model TEXT, dimensions INTEGER, send_dimensions INTEGER);
+  CREATE TABLE memory_vectors (copy_key TEXT PRIMARY KEY, fingerprint TEXT, vec BLOB);
+  CREATE TABLE segment_vectors (text_hash TEXT PRIMARY KEY, vec BLOB);
+  CREATE TABLE segment_sessions (gen INTEGER, session_id TEXT, revision INTEGER, max_seq INTEGER, is_scanned INTEGER,
+    PRIMARY KEY (gen, session_id));
+  CREATE TABLE segment_refs (gen INTEGER, session_id TEXT, seq INTEGER, segment INTEGER, text_hash TEXT,
+    PRIMARY KEY (gen, session_id, seq, segment));
+  CREATE TABLE skipped (kind TEXT, key TEXT, reason TEXT, PRIMARY KEY (kind, key));
+  CREATE TABLE status (reason TEXT, failed_at INTEGER);
+  PRAGMA user_version = ${SCHEMA_VERSION};
+`
+
+/** 同一个记忆在不同作用域有不同的副本键。指纹由本次读到的嵌入输入计算。 */
+export interface MemoryCopy {
+  copyKey: string
+  fingerprint: string
+}
+
+/** 拒收的键跟内容走，原话段按原文哈希复用，记忆按实际发送的文本算指纹。 */
+export type VectorKey = { kind: 'memory'; copyKey: string; key: string } | { kind: 'segment'; key: string }
+
+function vector(blob: Uint8Array) {
+  return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / Float32Array.BYTES_PER_ELEMENT)
+}
+
+/** 库忙或损坏只影响这次向量计算，调用方保留已有的关键词结果。 */
+export class VectorStoreUnavailable extends Error {}
+
+// 文件身份核对、删除坏库也可能遇到访问错误，和数据库读写共用同一个失败出口。
+function accessStore<T>(operation: () => T): T {
+  try {
+    return operation()
+  } catch (err) {
+    if (err instanceof VectorStoreUnavailable) throw err
+    throw new VectorStoreUnavailable(isSqliteBusy(err) ? '正被别的连接占着' : describeError(err))
+  }
+}
+
+/** 一个来源一个派生库，首次读写才打开。卸载只关连接，关闭开关或换源才删文件。 */
+export class VectorStore {
+  private readonly path: string
+  private readonly source: VectorSource
+  private db?: DatabaseSync
+  private file?: { dev: bigint; ino: bigint }
+  private batch = 0
+  private expiredThrough = 0
+
+  constructor(dir: string, source: VectorSource) {
+    this.path = vectorPath(dir, source)
+    this.source = source
+  }
+
+  close() {
+    this.expiredThrough = this.batch
+    this.db?.close()
+    this.db = undefined
+  }
+
+  remove() {
+    this.close()
+    accessStore(() => {
+      for (const suffix of ['', '-journal', '-wal', '-shm']) rmSync(this.path + suffix, { force: true })
+    })
+  }
+
+  mode(): EmbeddingMode | undefined {
+    return this.run(db => {
+      const row = db.prepare('SELECT dimensions, send_dimensions FROM meta').get()!
+      if (row.dimensions === null) return
+      return { dimensions: Number(row.dimensions), sendDimensions: row.send_dimensions === 1 }
+    })
+  }
+
+  /** 允许同一身份并行查询。换文件或换维度才整批作废，后发查询不会挤掉先发的查询。 */
+  begin() {
+    const mode = this.mode()
+    return { batch: ++this.batch, mode }
+  }
+
+  isCurrent(ticket: { batch: number; mode?: EmbeddingMode }) {
+    return ticket.batch > this.expiredThrough && this.sameFile() && this.mode()?.dimensions === ticket.mode?.dimensions
+  }
+
+  private sameFile() {
+    const stat = accessStore(() => statSync(this.path, { bigint: true, throwIfNoEntry: false }))
+    return stat && this.file?.dev === stat.dev && this.file.ino === stat.ino
+  }
+
+  setMode(mode: EmbeddingMode) {
+    this.run(db => inTransaction(db, () => {
+      const previous = db.prepare('SELECT dimensions FROM meta').get()!.dimensions
+      if (previous !== null && previous !== mode.dimensions) {
+        db.exec(`
+          DELETE FROM memory_vectors; DELETE FROM segment_vectors; DELETE FROM segment_refs;
+          DELETE FROM segment_sessions; DELETE FROM skipped; DELETE FROM status;
+        `)
+        this.expiredThrough = this.batch
+      }
+      db.prepare('UPDATE meta SET dimensions = ?, send_dimensions = ?').run(mode.dimensions, Number(mode.sendDimensions))
+    }))
+  }
+
+  pending<T extends VectorKey>(items: T[]) {
+    return this.run(db => {
+      const skipped = db.prepare('SELECT 1 FROM skipped WHERE kind = ? AND key = ?')
+      const embedded = db.prepare('SELECT 1 FROM segment_vectors WHERE text_hash = ?')
+      const seen = new Set<string>()
+      return items.filter(item => {
+        if (skipped.get(item.kind, item.key)) return false
+        if (item.kind === 'memory') return true
+        if (seen.has(item.key) || embedded.get(item.key)) return false
+        seen.add(item.key)
+        return true
+      })
+    })
+  }
+
+  recordFailure(reason: string) {
+    this.run(db => inTransaction(db, () => {
+      db.exec('DELETE FROM status')
+      db.prepare('INSERT INTO status VALUES (?, ?)').run(reason, Date.now())
+    }))
+  }
+
+  skip({ kind, key }: VectorKey, status: number) {
+    this.run(db => db.prepare('INSERT OR REPLACE INTO skipped VALUES (?, ?, ?)').run(kind, key, String(status)))
+  }
+
+  write(keys: VectorKey[], vectors: Float32Array[]) {
+    this.run(db => inTransaction(db, () => {
+      const memory = db.prepare('INSERT OR REPLACE INTO memory_vectors VALUES (?, ?, ?)')
+      const segment = db.prepare('INSERT OR REPLACE INTO segment_vectors VALUES (?, ?)')
+      for (const [i, item] of keys.entries()) {
+        const bytes = new Uint8Array(vectors[i].buffer, vectors[i].byteOffset, vectors[i].byteLength)
+        if (item.kind === 'memory') memory.run(item.copyKey, item.key, bytes)
+        else segment.run(item.key, bytes)
+      }
+    }))
+  }
+
+  memories(copies: readonly MemoryCopy[]) {
+    return this.run(db => {
+      const select = db.prepare('SELECT vec FROM memory_vectors WHERE copy_key = ? AND fingerprint = ?')
+      const found = new Map<string, Float32Array>()
+      for (const { copyKey, fingerprint } of copies) {
+        const row = select.get(copyKey, fingerprint)
+        if (row) found.set(copyKey, vector(row.vec as Uint8Array))
+      }
+      return found
+    })
+  }
+
+  /** 按消息、段号顺序取一页，不在让出事件循环时持有读锁。 */
+  *segments(gen: number, sessionId: string, revision: number) {
+    let seq = -1
+    let segment = -1
+    for (;;) {
+      const rows = this.run(db => db.prepare(`
+        SELECT r.seq, r.segment, v.vec FROM segment_sessions s
+        JOIN segment_refs r USING (gen, session_id) JOIN segment_vectors v USING (text_hash)
+        WHERE s.gen = ? AND s.session_id = ? AND s.revision = ? AND (r.seq, r.segment) > (?, ?)
+        ORDER BY r.seq, r.segment LIMIT 512
+      `).all(gen, sessionId, revision, seq, segment)) as { seq: number; segment: number; vec: Uint8Array }[]
+      if (!rows.length) return
+      for (const row of rows) {
+        seq = row.seq
+        segment = row.segment
+        yield { seq, vec: vector(row.vec) }
+      }
+    }
+  }
+
+  private run<T>(fn: (db: DatabaseSync) => T): T {
+    return accessStore(() => {
+      try {
+        return fn(this.open())
+      } catch (err) {
+        this.close()
+        if (isSqliteCorrupt(err)) this.remove()
+        throw err
+      }
+    })
+  }
+
+  private open(): DatabaseSync {
+    if (this.db && this.sameFile()) return this.db
+    this.close()
+    const sqlite = loadSqliteQuietly()
+    if (!sqlite) throw new VectorStoreUnavailable('node:sqlite 不可用')
+    mkdirSync(dirname(this.path), { recursive: true })
+    const db = this.db = new sqlite.DatabaseSync(this.path)
+    this.file = statSync(this.path, { bigint: true })
+    db.exec('PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = OFF; PRAGMA secure_delete = ON')
+    const version = db.prepare('PRAGMA user_version').get()!.user_version
+    if (version === 0 && !db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()) {
+      inTransaction(db, () => {
+        db.exec(SCHEMA)
+        db.prepare('INSERT INTO meta VALUES (?, ?, ?, NULL, NULL)').run(SCHEMA_VERSION, this.source.baseUrl, this.source.model)
+      })
+    } else if (version !== SCHEMA_VERSION || db.prepare('SELECT version FROM meta').get()?.version !== SCHEMA_VERSION) {
+      this.remove()
+      return this.open()
+    }
+    return db
+  }
+}

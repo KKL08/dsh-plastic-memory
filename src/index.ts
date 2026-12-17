@@ -13,6 +13,7 @@ import { SidecarStore } from './storage/sidecar.ts'
 import { createRootLock } from './storage/root-lock.ts'
 import type { LegacyKvTables } from './storage/legacy-kv-import.ts'
 import { localStateDir, OP_JOURNAL_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, CHECKUP_CACHE_FILE, resolveMemoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR } from './storage/paths.ts'
+import { VectorLayer } from './vector/lifecycle.ts'
 import { DialogueRecordStore } from './storage/dialogue-records.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from './tools/dialogue-catchup.ts'
 import { NoReviewList } from './storage/no-review.ts'
@@ -132,6 +133,13 @@ export interface Config {
     toolLoading: Volatile<'on-demand' | 'eager'>
   }
   search: {
+    /** 嵌入接口只保存凭据引用，发送请求时向宿主取值。 */
+    semantic: {
+      enabled: Volatile<boolean>
+      baseUrl: Volatile<string>
+      model: Volatile<string>
+      apiKeyRef: Volatile<string>
+    }
     /** jieba 用户词典（每行「词 词频 词性」）的绝对路径，追加在主词典之上；不设只用主词典。改了下一次搜索生效。 */
     userDictionaryPath: Volatile<string | undefined>
     /** memory_search 查哪里：memory 只查记忆，dialogue 只查过往对话的原话，both 两者（缺省）。 */
@@ -250,6 +258,12 @@ export const Config = z.object({
     toolLoading: z.union(['on-demand', 'eager'] as const).default('on-demand').volatile(),
   }),
   search: z.object({
+    semantic: z.object({
+      enabled: z.boolean().default(false).volatile(),
+      baseUrl: z.string().default('').volatile(),
+      model: z.string().default('').volatile(),
+      apiKeyRef: z.string().role('credential-ref').default('PLASTIC_MEMORY_EMBEDDING_API_KEY').volatile(),
+    }),
     userDictionaryPath: z.string().volatile(),
     source: z.union(SEARCH_SOURCES).default('both').volatile(),
     dialogueTokenBudget: z.number().default(DIALOGUE_BUDGET_DEFAULT).volatile(),
@@ -373,6 +387,16 @@ export async function apply(ctx: Context, config: Config) {
   // 派生索引库同样在记忆根之外、每台机器一份：存的都能从记忆文件重算，不可用时查找改回逐个读文件
   const derivedIndex = new DerivedIndex({ path: join(localStateDir(memoryRoot), DERIVED_INDEX_FILE), log: ctx.logger })
   ctx.effect(() => () => { derivedIndex.close() }, 'plastic-memory: derived index')
+  const semantic = config.search.semantic
+  const vectors = new VectorLayer(localStateDir(memoryRoot), async () => {
+    const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
+    return (await credentials?.resolve(semantic.apiKeyRef.get()))?.value
+  })
+  const configureVectors = () => vectors.configure({
+    enabled: semantic.enabled.get(), baseUrl: semantic.baseUrl.get(), model: semantic.model.get(),
+  })
+  configureVectors()
+  ctx.effect(() => () => { vectors.close() }, 'plastic-memory: vectors')
   // 体检结果库也在记忆根之外、每台机器一份：存内容检查按批的结论，丢了只多花 token。token 上限每次体检现读配置
   const checkupCachePath = join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE)
   const checkupCache = new CheckupCache({ path: checkupCachePath, log: ctx.logger })
@@ -842,6 +866,7 @@ export async function apply(ctx: Context, config: Config) {
   }
   const onVolatileUpdate = async (paths: readonly (readonly string[])[]) => {
     const changed = (...keys: string[]) => paths.some(path => keys.includes(path.join('.')))
+    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model')) configureVectors()
     // 决定类型表的配置：变了重建类型表，冻结快照也过期
     const typeKeys = ['template', 'customTypes', 'scenes', 'removedPresetTypes', 'builtinDecayDays', 'builtinTypeOverrides']
     if (changed(...typeKeys)) {

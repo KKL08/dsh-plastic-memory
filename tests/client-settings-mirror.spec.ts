@@ -219,3 +219,16 @@ describe('设置页手抄的服务端常量', () => {
     expect(buildOps(stored, { ...stored, dreamsFocusTypes: ['decision', 'profile', 'preference'] })).toEqual([])
   })
 })
+
+it('语义检索默认关闭，四个热更新字段能从配置草稿往返，密钥只存引用名', () => {
+  const saved = fieldsOf({})
+  expect(saved).toMatchObject({
+    semanticEnabled: false, semanticBaseUrl: '', semanticModel: '', semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
+  })
+  const draft = { ...saved, semanticEnabled: true, semanticBaseUrl: 'https://embed.test', semanticModel: 'test', semanticApiKeyRef: 'OTHER' }
+  const written = applyOps({}, buildOps(saved, draft)!)
+  expect(written).toEqual({ search: { semantic: { enabled: true, baseUrl: 'https://embed.test', model: 'test', apiKeyRef: 'OTHER' } } })
+  expect(fieldsOf(written)).toEqual(draft)
+  const refs = new Config(written as never).search.semantic
+  expect([refs.enabled.get(), refs.baseUrl.get(), refs.model.get(), refs.apiKeyRef.get()]).toEqual([true, 'https://embed.test', 'test', 'OTHER'])
+})

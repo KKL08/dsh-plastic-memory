@@ -51,7 +51,7 @@ describe('Config schema', () => {
       builtinDecayDays: {},
       builtinTypeOverrides: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false, toolLoading: 'on-demand' },
-      search: { source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
+      search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
       retention: { days: 14 },
       history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true },
@@ -237,7 +237,7 @@ describe('Config schema', () => {
 
   it('附在记忆下面的原话上限、带原话的条数、切段大小不是配置项', () => {
     const keys = Object.keys(new Config({} as never).search).sort()
-    expect(keys).toEqual(['dialogueTokenBudget', 'dialogueToolResults', 'memoryQuotes', 'outputCharBudget', 'queryExpansion', 'source', 'userDictionaryPath'])
+    expect(keys).toEqual(['dialogueTokenBudget', 'dialogueToolResults', 'memoryQuotes', 'outputCharBudget', 'queryExpansion', 'semantic', 'source', 'userDictionaryPath'])
   })
 })
 

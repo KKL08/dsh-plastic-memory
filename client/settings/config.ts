@@ -439,6 +439,10 @@ export interface SettingsFields {
   memoryQuotes: boolean
   /** 每次检索带的其他原话（search.dialogueTokenBudget，token），已按服务端的口径取整。 */
   dialogueBudget: number
+  semanticEnabled: boolean
+  semanticBaseUrl: string
+  semanticModel: string
+  semanticApiKeyRef: string
   /** 扩查（search.queryExpansion）。 */
   queryExpansion: boolean
   /** 自动清理超过保留期的历史版本（history.cleanupOldVersions）。 */
@@ -483,6 +487,10 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   searchSource: ['search', 'source'],
   memoryQuotes: ['search', 'memoryQuotes'],
   dialogueBudget: ['search', 'dialogueTokenBudget'],
+  semanticEnabled: ['search', 'semantic', 'enabled'],
+  semanticBaseUrl: ['search', 'semantic', 'baseUrl'],
+  semanticModel: ['search', 'semantic', 'model'],
+  semanticApiKeyRef: ['search', 'semantic', 'apiKeyRef'],
   queryExpansion: ['search', 'queryExpansion'],
   historyCleanup: ['history', 'cleanupOldVersions'],
   accent: ['accent'],
@@ -506,6 +514,10 @@ export const DREAMS_FOCUS_DEFAULT: readonly string[] = ['preference', 'profile',
 const DEFAULTS: SettingsFields = {
   template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, builtinTypeOverrides: {}, budget: '4000', overflow: 'relax',
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global',
+  semanticEnabled: false,
+  semanticBaseUrl: '',
+  semanticModel: '',
+  semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
@@ -744,6 +756,10 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     searchSource: oneOf(SEARCH_SOURCES, at(section, PATHS.searchSource), DEFAULTS.searchSource),
     memoryQuotes: booleanOr(at(section, PATHS.memoryQuotes), DEFAULTS.memoryQuotes),
     dialogueBudget: dialogueBudgetOf(at(section, PATHS.dialogueBudget)),
+    semanticEnabled: booleanOr(at(section, PATHS.semanticEnabled), DEFAULTS.semanticEnabled),
+    semanticBaseUrl: stringOr(at(section, PATHS.semanticBaseUrl), DEFAULTS.semanticBaseUrl),
+    semanticModel: stringOr(at(section, PATHS.semanticModel), DEFAULTS.semanticModel),
+    semanticApiKeyRef: stringOr(at(section, PATHS.semanticApiKeyRef), DEFAULTS.semanticApiKeyRef),
     queryExpansion: booleanOr(at(section, PATHS.queryExpansion), DEFAULTS.queryExpansion),
     historyCleanup: booleanOr(at(section, PATHS.historyCleanup), DEFAULTS.historyCleanup),
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
