@@ -4,7 +4,11 @@ import { isSemanticAdmitted } from '../governance/semantic-scan.ts'
 import { GLOBAL_SCOPE_KEY, scopeOfLedger } from '../scope.ts'
 import { isCompleteRead, isIncompleteNote, resolveLiveFirst } from '../storage/table.ts'
 import type { MemoryStore } from '../store.ts'
-import { memoryFingerprint, memoryText } from './embedding.ts'
+import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
+import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
+import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
+import type { NoReviewList } from '../storage/no-review.ts'
+import { BATCH_SIZE, memoryFingerprint, memoryText, textHash } from './embedding.ts'
 import type { VectorLayer } from './lifecycle.ts'
 import type { VectorKey, VectorStore } from './store.ts'
 
@@ -13,17 +17,25 @@ const SLICE_MS = 4_000
 // 新建和手改文件没有统一通知，每五分钟对账一次，避免每一拍都扫全部目录。
 const RECONCILE_MS = 5 * 60_000
 
-/** 宿主定时推进记忆向量。按作用域分开取舍，同 id 的项目和全局副本都要收录。 */
-export class MemoryBackfill {
+interface DialogueSource {
+  store: Pick<DialogueRecordStore, 'state' | 'sessionIds' | 'session' | 'messageSeqsAfter' | 'indexedSegmentsOf'>
+  noReview: NoReviewList
+  isEnabled(): boolean
+}
+
+/** 记忆和原话共用宿主拍子、单飞和发批预算。 */
+export class VectorBackfill {
   private readonly store: MemoryStore
   private readonly vectors: VectorLayer
+  private readonly dialogue: DialogueSource
   private nextCheckAt = 0
   private source?: AbortSignal
   private isAdvancing = false
   // 跨拍只留副本键，发送前重新读当前文本。
   private readonly queue = new Map<string, Set<string>>()
 
-  constructor(store: MemoryStore, vectors: VectorLayer) {
+  constructor(store: MemoryStore, vectors: VectorLayer, dialogue: DialogueSource) {
+    this.dialogue = dialogue
     this.store = store
     this.vectors = vectors
   }
@@ -47,9 +59,97 @@ export class MemoryBackfill {
           if (!completed) return
           this.queue.delete(key)
         }
+        if (!this.dialogue.isEnabled() || signal.aborted || Date.now() >= deadline) return
+        try {
+          await this.advanceDialogue(db, signal, deadline)
+        } catch (err) {
+          // 和对话库后台推进一样，库忙或损坏只影响这一拍。存储层负责记录故障。
+          if (!(err instanceof DialogueStoreUnavailable)) throw err
+        }
       })
     } finally {
       this.isAdvancing = false
+    }
+  }
+
+  private async advanceDialogue(db: VectorStore, signal: AbortSignal, deadline: number) {
+    const { store, noReview, isEnabled } = this.dialogue
+    const marked = await noReview.sessionIds().catch(() => undefined)
+    if (!marked || signal.aborted || !isEnabled()) return
+    const state = store.state()
+    const gen = state.status === 'none' ? undefined : state.read.gen
+    const sessions = new Map<string, number>()
+    if (gen !== undefined) for (const sessionId of store.sessionIds(gen)) {
+      if (marked.has(sessionId)) continue
+      const session = store.session(gen, sessionId)
+      if (session && !session.isRemoved) sessions.set(sessionId, session.revision)
+    }
+    const progress = new Map<string, { maxSeq: number; scanned: number }>()
+    for (const row of db.segmentSessions()) {
+      if (row.gen !== gen || sessions.get(row.sessionId) !== row.revision) db.removeSegmentSession(row.gen, row.sessionId)
+      else progress.set(row.sessionId, row)
+    }
+    if (gen === undefined) return
+    for (const [sessionId, revision] of sessions) {
+      const previous = progress.get(sessionId)
+      let after = previous?.maxSeq ?? -1
+      for (;;) {
+        if (Date.now() >= deadline) return
+        const seqs = store.messageSeqsAfter(gen, sessionId, after, BATCH_SIZE)
+        if (!seqs.length && previous?.scanned && previous.maxSeq === after) break
+        const refs = seqs.flatMap(seq => store.indexedSegmentsOf(gen, sessionId, seq, MESSAGE_INDEX_RULE).segments
+          .filter(s => s.speaker === 'user' || s.speaker === 'assistant')
+          .map(s => ({ seq, segment: s.segment, hash: textHash(s.text) })))
+        after = seqs.at(-1) ?? after
+        const scanned = seqs.length < BATCH_SIZE
+        db.appendReferences(gen, sessionId, revision, after, scanned, refs)
+        // 照对话库后台推进，每批写完让出一次（会话多而短时也一样），同步工作量按批封顶
+        await new Promise(resolve => setImmediate(resolve))
+        if (signal.aborted || !isEnabled()) return
+        if (scanned) break
+      }
+    }
+    // 只有完整走完会话表（包括最后一批）才允许删孤儿。跨拍续扫在上面提前返回。
+    const current = store.state()
+    if (current.status === 'none' || current.read.gen !== gen) return
+    if (current.status === 'ready') db.removeOrphanSegments()
+    await this.sendDialogue(db, gen, signal, deadline)
+  }
+
+  private async sendDialogue(db: VectorStore, gen: number, signal: AbortSignal, deadline: number) {
+    const { store, noReview, isEnabled } = this.dialogue
+    while (!signal.aborted && isEnabled() && Date.now() < deadline) {
+      const rows = db.missingSegments(gen, BATCH_SIZE)
+      if (!rows.length) return
+      const items = []
+      for (const row of rows) {
+        const { segments } = store.indexedSegmentsOf(gen, row.sessionId, row.seq, MESSAGE_INDEX_RULE)
+        const segment = segments[row.segment]
+        if (!segment || textHash(segment.text) !== row.hash) {
+          // 等上一批回包时会话被移出或重收，连同这份修订已嵌过的段一起撤掉。
+          db.removeSegmentSession(gen, row.sessionId)
+          return
+        }
+        items.push({ kind: 'segment' as const, text: segment.text })
+      }
+      // 每次实际发送（包括拆批和维度协商）都在取得凭据后现读权限。按段哈希去重前的会话都要核对。
+      const canSend = async (batch: VectorKey[]) => {
+        const hashes = new Set(batch.map(item => item.key))
+        const revisions = new Map(rows.filter(row => hashes.has(row.hash)).map(row => [row.sessionId, row.revision]))
+        const denied = new Set<string>()
+        await Promise.all([...revisions.keys()].map(async id => {
+          if (await noReview.isMarkedNoReview(id).catch(() => true)) denied.add(id)
+        }))
+        if (signal.aborted || !isEnabled()) return false
+        const current = store.state()
+        for (const [id, revision] of revisions) {
+          const session = current.status !== 'none' && current.read.gen === gen ? store.session(gen, id) : undefined
+          if (!session || session.isRemoved || session.revision !== revision) denied.add(id)
+        }
+        for (const id of denied) db.removeSegmentSession(gen, id)
+        return !denied.size && Date.now() < deadline
+      }
+      if (!await this.vectors.embed(items, signal, canSend)) return
     }
   }
 

@@ -127,6 +127,54 @@ export class VectorStore {
     }))
   }
 
+  /** 对账以会话为单位。修订号跨重建仍能区分同代、同名的会话。 */
+  segmentSessions() {
+    return this.run(db => db.prepare('SELECT gen, session_id AS sessionId, revision, max_seq AS maxSeq, is_scanned AS scanned FROM segment_sessions').all() as
+      Array<{ gen: number; sessionId: string; revision: number; maxSeq: number; scanned: number }>)
+  }
+
+  /** 撤权只删该会话的引用。别的会话和下一代都可能复用同一段向量。 */
+  removeSegmentSession(gen: number, sessionId: string) {
+    this.run(db => inTransaction(db, () => {
+      db.prepare('DELETE FROM segment_refs WHERE gen = ? AND session_id = ?').run(gen, sessionId)
+      db.prepare('DELETE FROM segment_sessions WHERE gen = ? AND session_id = ?').run(gen, sessionId)
+    }))
+  }
+
+  /** 一条消息的全部引用和会话进度一起提交，重试从下一条消息开始。 */
+  appendReferences(gen: number, sessionId: string, revision: number, maxSeq: number, scanned: boolean,
+    refs: Array<{ seq: number; segment: number; hash: string }>) {
+    this.run(db => inTransaction(db, () => {
+      const add = db.prepare('INSERT OR REPLACE INTO segment_refs VALUES (?, ?, ?, ?, ?)')
+      for (const ref of refs) add.run(gen, sessionId, ref.seq, ref.segment, ref.hash)
+      db.prepare('INSERT OR REPLACE INTO segment_sessions VALUES (?, ?, ?, ?, ?)').run(gen, sessionId, revision, maxSeq, Number(scanned))
+    }))
+  }
+
+  /** 用户删掉对话记录：原话这一侧全部清掉，记忆向量不动。 */
+  removeDialogue() {
+    this.run(db => inTransaction(db, () => {
+      for (const table of ['segment_refs', 'segment_sessions', 'segment_vectors']) db.exec(`DELETE FROM ${table}`)
+      db.prepare("DELETE FROM skipped WHERE kind = 'segment'").run()
+    }))
+  }
+
+  /** 调用方已遍历当前可读代的全部会话，换代时尚未重建的引用不能算孤儿。 */
+  removeOrphanSegments() {
+    this.run(db => db.exec('DELETE FROM segment_vectors WHERE text_hash NOT IN (SELECT text_hash FROM segment_refs)'))
+  }
+
+  /** 引用就是待嵌入清单。只读一批缺向量的段，重启或发批失败后可以接着发。 */
+  missingSegments(gen: number, limit: number) {
+    return this.run(db => db.prepare(`
+      SELECT r.session_id AS sessionId, s.revision, r.seq, r.segment, r.text_hash AS hash
+      FROM segment_refs r JOIN segment_sessions s USING (gen, session_id)
+      WHERE r.gen = ? AND NOT EXISTS (SELECT 1 FROM segment_vectors WHERE text_hash = r.text_hash)
+        AND NOT EXISTS (SELECT 1 FROM skipped WHERE kind = 'segment' AND key = r.text_hash)
+      ORDER BY r.session_id, r.seq, r.segment LIMIT ?
+    `).all(gen, limit) as Array<{ sessionId: string; revision: number; seq: number; segment: number; hash: string }>)
+  }
+
   pending<T extends VectorKey>(items: T[]) {
     return this.run(db => {
       const skipped = db.prepare('SELECT 1 FROM skipped WHERE kind = ? AND key = ?')
@@ -194,7 +242,7 @@ export class VectorStore {
       for (const row of rows) {
         seq = row.seq
         segment = row.segment
-        yield { seq, vec: vector(row.vec) }
+        yield { seq, segment, vec: vector(row.vec) }
       }
     }
   }

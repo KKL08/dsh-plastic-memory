@@ -15,7 +15,7 @@ import type { MemoryStore, QueryScope } from '../store.ts'
 import type { SearchNoteCode } from '../contract-codes.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import { QUERY_TIMEOUT_MS } from '../vector/embedding.ts'
-import type { VectorLayer } from '../vector/lifecycle.ts'
+import type { VectorLayer, VectorSearch } from '../vector/lifecycle.ts'
 import { semanticMemoryCandidates } from './semantic-memory.ts'
 import type { SearchTier } from '../search/ranking.ts'
 import type { MemoryCandidate, MemoryTermHitCount } from '../search/memory-candidates.ts'
@@ -91,7 +91,12 @@ export interface SearchToolDeps {
  * 一次检索固定的裁剪阈值和会话身份，收尾登记与去重使用同一份。handle 和 wasGiven 在共享的取上下文处拿到上下文后才设：
  * 只查原话的路径不跑记忆检索，也要认得同一会话。wasGiven 是整次检索判「这一段原话给过全文」的唯一函数。
  */
-interface SearchRun { threshold: PrunerThreshold; semanticDeadline?: number; handle?: object; wasGiven?: SegmentGiven }
+interface SearchRun {
+  threshold: PrunerThreshold
+  handle?: object
+  wasGiven?: SegmentGiven
+  semantic?: { deadline: number; search?: Promise<VectorSearch | undefined> }
+}
 
 /**
  * 原话段「本会话给过全文」的判定，按这次检索开头读的阈值。没有账本、没有句柄、阈值未知时恒为假：
@@ -522,12 +527,13 @@ async function executeMemorySearch(
   const isDirect = found.isDirectHit
   const { tokens, legacyTerms, groups } = found.diagnostics
   const vectors = deps.vectors
-  const remainingMs = run.semanticDeadline === undefined ? QUERY_TIMEOUT_MS : run.semanticDeadline - (deps.now ?? Date.now)()
+  const remainingMs = run.semantic === undefined ? QUERY_TIMEOUT_MS : run.semantic.deadline - Date.now()
   if (vectors?.isEnabled && remainingMs > 0 && a.match !== 'all' && !isDirect && (tokens.length > 0 || legacyTerms.length > 0)) {
     // 包括整范围读取和融合在内，向量一路超时或出错都不影响已经算完的关键词结果。
-    const semantic = await runPath('semantic', () => semanticMemoryCandidates(
-      { query: a.query!, scope: scopeFilter, types: a.types }, found, deps.store, vectors, exec.signal, Date.now() + remainingMs,
-    ), remainingMs, Date.now)
+    const semantic = await runPath('semantic', async () => {
+      const search = await (run.semantic?.search ?? vectors.prepareQuery(a.query!, exec.signal, Date.now() + remainingMs))
+      return search ? semanticMemoryCandidates({ scope: scopeFilter, types: a.types }, found, deps.store, search) : ranked
+    }, remainingMs, Date.now)
     if (semantic.ok) ranked = semantic.value
   }
   const typesNote = found.diagnostics.missingTypeCounts === undefined ? undefined : missingTypesNote(a.types!, found.diagnostics.missingTypeCounts, deps.registry)
@@ -565,11 +571,15 @@ async function executeMemorySearch(
       termLine = termHitNote(found.diagnostics.termHits)
       return [text, termLine].filter(x => x !== undefined).join('\n')
     }
+    // 说明码和计数跨页共用。混排时点明是哪类结果，避免把语义补入也说成字面命中。
+    const hasSemantic = listed.some(e => e.tier === 'semantic')
     const first = current.find(e => e.tier === 'partial')
     const verdict = first === undefined ? undefined : judgeTopHit(groups, tokens, first.tokenHits)
     if (allNoHit) note = { noteCode: 'all-no-hit', note: [withCounts(ALL_NO_HIT_NOTE), ANY_MATCH_HINT].join('\n') }
-    else if (current.length === 0) note = { noteCode: 'prior-state-only', note: withCounts(PRIOR_STATE_ONLY_NOTE) }
-    else if (verdict === undefined) note = { noteCode: 'substring-fallback', note: withCounts(SUBSTRING_FALLBACK_NOTE) }
+    else if (current.length === 0) note = { noteCode: 'prior-state-only', note: withCounts(hasSemantic
+      ? '带旧状态摘录的记忆只在以前的状态里命中了查询词，正文是现在的内容。' : PRIOR_STATE_ONLY_NOTE) }
+    else if (verdict === undefined) note = { noteCode: 'substring-fallback', note: withCounts(hasSemantic
+      ? `没有记忆命中关键词，标有「仅子串命中」的记忆只匹配了查询原文的片段。${RETRY_HINT}` : SUBSTRING_FALLBACK_NOTE) }
     else if (verdict.weak) note = { noteCode: 'low-coverage', note: withCounts(LOW_COVERAGE_NOTE) }
     else if (verdict.missingKeywords.length > 0) note = { noteCode: 'or-fallback', note: withCounts(OR_FALLBACK_NOTE) }
     else note = { noteCode: 'or-fallback', note: OR_FALLBACK_NOTE }
@@ -774,6 +784,8 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   if (asked === 'dialogue' && configured !== 'memory' && args.offset !== undefined) return { hits: [], noteCode: 'invalid-args', note: '原话检索不翻页，请去掉 offset；要看更多原话，换更具体的关键词再搜。' }
   // 带原话开不开只在开头读一次：检索中途改了设置，下次检索才生效
   const isQuoting = deps.memoryQuotes?.() === true && deps.dialogue !== undefined && hasQuery
+  // 只查记忆也可能需要附原话。先预留装填时间，等排除直达和零词浏览后再发请求。
+  if (isQuoting && deps.vectors?.isEnabled) run.semantic = { deadline: Date.now() + QUERY_TIMEOUT_MS }
   if (configured === 'memory' || source === 'memory') {
     let listing: MemoryListing | undefined
     const found = await executeMemorySearch(args, exec, deps, run, isQuoting ? listed => { listing = listed } : undefined)
@@ -793,8 +805,15 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     const outcome = listing === undefined || listing.top.length === 0 ? memories : await withMemoryQuotes(memories, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter, run.wasGiven!)
     return { ...outcome, dialogueText, onlyDialogue: false }
   }
-  // 合查要等记忆名次才能装填原话。两路从同一时刻起算，给原话留出装填时间。
-  if (source === 'both' && deps.vectors?.isEnabled) run.semanticDeadline = deadline - DIALOGUE_PATH_BUDGET_MS + QUERY_TIMEOUT_MS
+  // 与追库和关键词召回并行。合查两路、原话不可用时退回的记忆检索都只等这一次请求。
+  const vectors = deps.vectors
+  if (vectors?.isEnabled) {
+    const budget = Math.min(QUERY_TIMEOUT_MS, deadline - now())
+    const until = Date.now() + budget
+    const search = runPath('embedding', () => vectors.prepareQuery(query, exec.signal, until), budget, Date.now)
+      .then(result => result.ok ? result.value : undefined)
+    run.semantic = { deadline: until, search }
+  }
   const sharedDeps = deps
   let listing: MemoryListing | undefined
   let memoryTask: ReturnType<typeof executeMemorySearch> | undefined
@@ -806,6 +825,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     const ctx = await contextOf()
     const retrieval = await retrieveDialogue({ query }, ctx, dialogue, contextFilter)
     if (retrieval.kind !== 'ready') return { result: retrieval }
+    const semantic = run.semantic && semanticDialogue(run.semantic, retrieval, dialogue)
     const tokenizer = await dialogue.tokenizer()
     if (source === 'dialogue') {
       const remainingMs = deadline - (DIALOGUE_PATH_BUDGET_MS - MEMORY_BRIDGE_DEADLINE_MS) - now()
@@ -818,12 +838,13 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
           const { lane } = memoryLane(top, query, { store: dialogue.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
           return { top, lane }
         }, remainingMs, now) : undefined
+      const candidates = await semantic
       // 隔离单元返回也会让出；装填前复核，保持首轮库不可用的返回形状。
       const current = dialogue.store.state()
       if (current.status === 'none' || current.read.gen !== retrieval.gen) return { result: { kind: 'unavailable' as const, notes: [], windows: [] } }
       const top = bridge?.ok ? bridge.value?.top ?? [] : []
       const lane = bridge?.ok ? bridge.value?.lane : undefined
-      const input: DialogueFusionInput = { ...lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}, wasGiven: run.wasGiven! }
+      const input: DialogueFusionInput = { semantic: candidates, ...lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}, wasGiven: run.wasGiven! }
       return { result: await finishDialogue(retrieval, dialogue, input), expansionInput: { retrieval, dialogue, ctx, tokenizer, input, top } }
     }
     // 两路候选都出自这一次检索：记忆取自这次读盘，原话取自这次追到的库；融合时不再读记忆
@@ -837,7 +858,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     // 已附在记忆下面的轮对应附它的那条记忆
     for (const [i, block] of blocks.entries()) for (const t of block?.turns ?? []) related.set(t.key, top[i]!.record)
     const input: DialogueFusionInput = {
-      memory: lane,
+      semantic: await semantic, memory: lane,
       attached: new Set(blocks.flatMap(b => b?.turns.map(t => t.key) ?? [])),
       given: new Set(blocks.flatMap(b => b?.turns.flatMap(t => t.view.messages.map(m => segmentKey({ sessionId: t.view.sessionId, seq: m.seq, segment: m.segment }))) ?? [])),
       related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: shown.some(c => c.record === record && c.isExcerpt) ? undefined : record.content, memory: record }])),
@@ -870,6 +891,28 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   const { quotes } = path.value
   const withQuotes = quotes !== undefined ? withQuoteBlocks(memoryOutcome, quotes, result.merged) : memoryOutcome
   return { ...withQuotes, dialogueText, dialogue: result, onlyDialogue: false, ...usage }
+}
+
+// 按消息取前五十名，保证多段长消息只占一个位置。
+const SEMANTIC_MESSAGE_LIMIT = 50
+
+async function semanticDialogue(query: NonNullable<SearchRun['semantic']>, retrieval: DialogueRetrieval, dialogue: DialogueSearchDeps) {
+  const remaining = query.deadline - Date.now()
+  if (remaining <= 0) return
+  const result = await runPath('semantic', async () => {
+    const search = await query.search
+    if (!search) return
+    const { gen, allowed } = retrieval
+    const sessions = [...allowed].flatMap(sessionId => {
+      const session = dialogue.store.session(gen, sessionId)
+      return session && !session.isRemoved ? [{ sessionId, revision: session.revision }] : []
+    })
+    const hits = await search({ dialogue: { gen, sessions, excludeMessages: retrieval.contextFilter.excludeMessages } }, SEMANTIC_MESSAGE_LIMIT)
+    if (!hits?.messages.length) return
+    const revisions = new Map(sessions.map(s => [s.sessionId, s.revision]))
+    return { deadline: query.deadline, hits: hits.messages.map(hit => ({ ...hit, revision: revisions.get(hit.sessionId)! })) }
+  }, remaining, Date.now)
+  return result.ok ? result.value : undefined
 }
 
 interface ExpansionState {
@@ -920,7 +963,7 @@ export function expandedRetrieval(groups: string[], state: ExpansionState) {
     messageReader(dialogue.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext), DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS, false))
   // 补读后一条不剩的状态各路取「或」带到最终收尾；各路都没给出消息时按首轮的输入重做，只多带这个状态
   const isRereadEmpty = retrieval.isRereadEmpty || rounds.some(round => round.isRereadEmpty)
-  if (rounds.every(round => round.messages.length === 0)) return isRereadEmpty && !retrieval.isRereadEmpty ? { retrieval: { ...retrieval, isRereadEmpty }, input } : undefined
+  if (rounds.every(round => round.messages.length === 0)) return isRereadEmpty && !retrieval.isRereadEmpty ? { retrieval: { ...retrieval, isRereadEmpty }, input: { ...input, expansions: [] } } : undefined
   return { retrieval: { ...retrieval, isRereadEmpty }, input: { ...input, expansions: rounds.map((round, i) => ({ name: `expansion-${i}`, order: round.messages })) } }
 }
 async function expandDialogue(query: string, exec: ToolRunContext, deps: ExpansionDeps, state: ExpansionState, first: FinishedDialogue): Promise<{ result: FinishedDialogue; usageTokens?: number }> {

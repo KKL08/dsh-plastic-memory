@@ -8,7 +8,7 @@ import type { TopicCandidateSet } from '../search/topic-context.ts'
 import type { MemoryCandidate, MemoryCandidateQuery } from '../search/memory-candidates.ts'
 import type { MemoryStore } from '../store.ts'
 import { memoryFingerprint } from '../vector/embedding.ts'
-import type { VectorLayer } from '../vector/lifecycle.ts'
+import type { VectorSearch } from '../vector/lifecycle.ts'
 
 // 给纯语义补入和已有关键词命中都留出候选。
 const VECTOR_LIMIT = 20
@@ -24,11 +24,11 @@ function laneItems(keys: readonly string[]) {
 
 /** 向量命中按副本回到本次读取的记忆，接口不可用时保留关键词原序。 */
 export async function semanticMemoryCandidates(
-  { query, scope, types }: MemoryCandidateQuery, found: TopicCandidateSet,
-  store: MemoryStore, vectors: VectorLayer, signal: AbortSignal, deadline: number,
+  { scope, types }: Pick<MemoryCandidateQuery, 'scope' | 'types'>, found: TopicCandidateSet,
+  store: MemoryStore, search: VectorSearch,
 ): Promise<readonly MemoryCandidate[]> {
   const byCopy = new Map<string, MemoryCandidate>()
-  const result = await vectors.search(query, async () => {
+  const result = await search(async () => {
     const workspacePath = scope.kind === 'global' ? undefined : scope.workspacePath
     const records = found.topicMembers ?? (await store.readRaw(scope)).records
     const filtered = types?.length ? records.filter(l => types.includes(l.record.type)) : records
@@ -45,7 +45,7 @@ export async function semanticMemoryCandidates(
       return { copyKey, fingerprint: memoryFingerprint(candidate.record) }
     })
     return { memories }
-  }, VECTOR_LIMIT, signal, deadline)
+  }, VECTOR_LIMIT)
   if (!result?.memories.length) return found.candidates
   // 旧状态独立排在末尾。待确认的关键词命中保留原序，纯语义补入的再按委派深度归段。
   const prior = found.candidates.filter(c => c.tier === 'prior-state')

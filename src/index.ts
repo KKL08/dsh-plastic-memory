@@ -13,7 +13,7 @@ import { SidecarStore } from './storage/sidecar.ts'
 import { createRootLock } from './storage/root-lock.ts'
 import type { LegacyKvTables } from './storage/legacy-kv-import.ts'
 import { localStateDir, OP_JOURNAL_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, CHECKUP_CACHE_FILE, resolveMemoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR } from './storage/paths.ts'
-import { MemoryBackfill } from './vector/backfill.ts'
+import { VectorBackfill } from './vector/backfill.ts'
 import { VectorLayer } from './vector/lifecycle.ts'
 import { DialogueRecordStore } from './storage/dialogue-records.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from './tools/dialogue-catchup.ts'
@@ -484,8 +484,9 @@ export async function apply(ctx: Context, config: Config) {
   // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
   const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
   const isDialogueEnabled = () => config.search.source.get() !== 'memory' || config.search.memoryQuotes.get()
+  const dialogueStore = new DialogueRecordStore({ path: join(localStateDir(memoryRoot), DIALOGUE_RECORDS_FILE), log: ctx.logger })
   const dialogueCatchup = new DialogueCatchup({
-    store: new DialogueRecordStore({ path: join(localStateDir(memoryRoot), DIALOGUE_RECORDS_FILE), log: ctx.logger }),
+    store: dialogueStore,
     host,
     noReview,
     tokenizer: () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger }),
@@ -716,7 +717,7 @@ export async function apply(ctx: Context, config: Config) {
       memoryRoot, store, decisions, snapshots, relatedRecheck, cache: scanCache, checkups, autoCheckups, selections, ignores, holds, registry, agentsMd, views: writer, instructions, dreams, dreamsConfig: () => dreamsConfig().config, incremental,
       resolveCheckupLlm: () => resolveBackgroundLlm('checkup'),
       onAutoCheckupChanged: () => void scheduler?.recheck(),
-      deleteDialogueRecords: () => dialogueCatchup.destroy(),
+      deleteDialogueRecords: () => { dialogueCatchup.destroy(); void vectors.removeDialogue() },
       dialogueRecords: dialogueCatchup.readStore,
       suggestions: checkupSuggestions, signal: unload.signal,
       host, log: ctx.logger,
@@ -842,7 +843,7 @@ export async function apply(ctx: Context, config: Config) {
     dreamsCreated.start()
     created.start()
     // 两项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
-    const backfill = new MemoryBackfill(store, vectors)
+    const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled })
     let isAdvancing = false
     const stopAdvancing = timer.interval(() => {
       if (!isAdvancing && isDialogueEnabled()) {

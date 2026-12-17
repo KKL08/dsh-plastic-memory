@@ -85,7 +85,7 @@ it('原话在允许的代、会话和修订内按消息取最高分，和记忆�
   const dialogue = { gen: 2, sessions: [{ sessionId: 'a', revision: 2 }, { sessionId: 'b', revision: 99 }] }
   fetcher.mockResolvedValueOnce(response([1, 0]))
   expect(await layer.search('查询', { memories: copies, dialogue }, 2)).toEqual({
-    memories: ['乙', '甲'], messages: [{ sessionId: 'a', seq: 2 }, { sessionId: 'a', seq: 1 }],
+    memories: ['乙', '甲'], messages: [{ sessionId: 'a', seq: 2, segment: 1 }, { sessionId: 'a', seq: 1, segment: 0 }],
   })
   expect(fetcher).toHaveBeenCalledTimes(1)
 })

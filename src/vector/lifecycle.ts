@@ -8,8 +8,21 @@ import type { MemoryCopy, VectorKey } from './store.ts'
 /** 范围由调用方按这次检索的权限给出。合查共用同一个查询向量。 */
 export interface VectorScope {
   memories?: readonly MemoryCopy[]
-  dialogue?: { gen: number; sessions: readonly { sessionId: string; revision: number }[] }
+  dialogue?: {
+    gen: number
+    sessions: readonly { sessionId: string; revision: number }[]
+    /** 在取前几名之前排除当前上下文里的消息。 */
+    excludeMessages?: { sessionId: string; seqs: readonly number[] }
+  }
 }
+
+type QueryScope = VectorScope | (() => Promise<VectorScope>)
+
+/** 同一查询可在记忆和原话各自的范围就绪后分别取名次，共用一次请求和截止时间。 */
+export type VectorSearch = (scope: QueryScope, k: number) => Promise<{
+  memories: string[]
+  messages: Array<{ sessionId: string; seq: number; segment: number }>
+} | undefined>
 
 /** 这里只接收调用方选好的文本，收录和对账由调用方负责。 */
 export type VectorInput = { kind: 'memory'; copyKey: string; text: string } | { kind: 'segment'; text: string }
@@ -101,6 +114,11 @@ export class VectorLayer {
     }
   }
 
+  /** 删对话记录时一并删掉原话的派生数据。没开语义检索时没有库；库忙或损坏时这次不删。 */
+  removeDialogue() {
+    return this.run(undefined, async current => current.store.removeDialogue())
+  }
+
   /** 让后台对账跟请求共用当前来源、停用信号和库不可用的处理。 */
   runBackfill(work: (store: VectorStore, signal: AbortSignal) => Promise<void>) {
     if (this.current?.client.isPaused) return
@@ -133,11 +151,16 @@ export class VectorLayer {
   }
 
   /** 两种范围各取前 k 名。原话按消息合并，一条消息只取分数最高的段。 */
-  search(text: string, scope: VectorScope | (() => Promise<VectorScope>), k: number, caller?: AbortSignal, deadline = Date.now() + QUERY_TIMEOUT_MS) {
+  async search(text: string, scope: QueryScope, k: number, caller?: AbortSignal, deadline = Date.now() + QUERY_TIMEOUT_MS) {
+    const search = await this.prepareQuery(text, caller, deadline)
+    return search?.(scope, k)
+  }
+
+  /** 先请求查询向量。返回的读口仅对发出请求时的来源、文件和维度有效。 */
+  prepareQuery(text: string, caller: AbortSignal | undefined, deadline: number): Promise<VectorSearch | undefined> {
     return this.run(caller, async (current, signal, ticket) => {
       const { mode } = ticket
       const valid = () => !signal.aborted && Date.now() < deadline && current.store.isCurrent(ticket)
-      const shouldYield = workBudget()
       if (!mode || Date.now() >= deadline) return
       const query = await current.client.query(text, mode, signal, deadline)
       if (!valid()) return
@@ -145,40 +168,51 @@ export class VectorLayer {
         current.store.setMode({ dimensions: query.length, sendDimensions: false })
         return
       }
-      // 查询失败时省掉不带预筛的整范围读取。读取期间也可能发生换源。
-      const range = typeof scope === 'function' ? await scope() : scope
-      if (!valid()) return
-      const memories: Scored<string>[] = []
-      for (const [key, vec] of current.store.memories(range.memories ?? [])) {
-        keep(memories, key, dot(query, vec), k)
-        if (shouldYield(query.length)) {
-          await setImmediate()
-          if (!valid()) return
-        }
-      }
-      const messages: Scored<{ sessionId: string; seq: number }>[] = []
-      const dialogue = range.dialogue
-      if (dialogue) {
-        for (const { sessionId, revision } of dialogue.sessions) {
-          let seq: number | undefined
-          let best = -Infinity
-          for (const row of current.store.segments(dialogue.gen, sessionId, revision)) {
-            if (row.seq !== seq) {
-              if (seq !== undefined) keep(messages, { sessionId, seq }, best, k)
-              seq = row.seq
-              best = -Infinity
-            }
-            best = Math.max(best, dot(query, row.vec))
-            if (shouldYield(query.length)) {
-              await setImmediate()
-              if (!valid()) return
-            }
+      return (scope, k) => this.run(signal, async () => {
+        if (!valid()) return
+        const shouldYield = workBudget()
+        // 查询失败时省掉不带预筛的整范围读取。读取期间也可能发生换源。
+        const range = typeof scope === 'function' ? await scope() : scope
+        if (!valid()) return
+        const memories: Scored<string>[] = []
+        for (const [key, vec] of current.store.memories(range.memories ?? [])) {
+          keep(memories, key, dot(query, vec), k)
+          if (shouldYield(query.length)) {
+            await setImmediate()
+            if (!valid()) return
           }
-          if (seq !== undefined) keep(messages, { sessionId, seq }, best, k)
         }
-      }
-      if (!valid()) return
-      return { memories: memories.map(row => row.id), messages: messages.map(row => row.id) }
+        const messages: Scored<{ sessionId: string; seq: number; segment: number }>[] = []
+        const dialogue = range.dialogue
+        if (dialogue) {
+          for (const { sessionId, revision } of dialogue.sessions) {
+            const excluded = sessionId === dialogue.excludeMessages?.sessionId ? new Set(dialogue.excludeMessages.seqs) : undefined
+            let seq: number | undefined
+            let best = -Infinity
+            let segment = 0
+            for (const row of current.store.segments(dialogue.gen, sessionId, revision)) {
+              if (excluded?.has(row.seq)) continue
+              if (row.seq !== seq) {
+                if (seq !== undefined) keep(messages, { sessionId, seq, segment }, best, k)
+                seq = row.seq
+                best = -Infinity
+              }
+              const score = dot(query, row.vec)
+              if (score > best) {
+                best = score
+                segment = row.segment
+              }
+              if (shouldYield(query.length)) {
+                await setImmediate()
+                if (!valid()) return
+              }
+            }
+            if (seq !== undefined) keep(messages, { sessionId, seq, segment }, best, k)
+          }
+        }
+        if (!valid()) return
+        return { memories: memories.map(row => row.id), messages: messages.map(row => row.id) }
+      })
     })
   }
 

@@ -16,7 +16,8 @@ const REQUESTED_DIMENSIONS = 512
 // 给接口的上下文留余量，短句再按条数封顶。
 const INPUT_TOKENS = 2_000
 const BATCH_TOKENS = 20_000
-const BATCH_SIZE = 64
+/** 按请求条数上限取待发段，过长的一批再按 token 上限拆分。 */
+export const BATCH_SIZE = 64
 const INPUT_REJECTIONS = [400, 413, 422]
 
 /** 指纹也要用实际发送的文本。先遮盖完整凭据，避免截到一半后识别不出来。 */

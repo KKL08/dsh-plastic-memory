@@ -697,15 +697,22 @@ it('合查时上下文读了九百毫秒，向量超时仍保留记忆和原话�
       return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }
     })
     timeout.mockClear()
+    let elapsed = 0
     fetcher.mockImplementationOnce(async (_, init) => {
-      vi.advanceTimersByTime(timeout.mock.calls[0][0])
+      // 请求和上下文读取并行，取到凭据时只剩三百毫秒。
+      elapsed = Date.now() - SOURCE_TIME
+      vi.advanceTimersByTime(300)
       init!.signal!.throwIfAborted()
       throw new Error('请求未按时取消')
     })
     const { result, text } = await run({ ...deps, now: Date.now, vectors })
     expect(result.hits.map(hit => hit.id)).toEqual([r.id])
     expect(text).toContain('写锁要在提交前拿')
-    expect(timeout.mock.calls).toEqual([[300]])
+    expect(elapsed).toBe(900)
+    expect(fetcher.mock.calls[1][1]!.signal!.aborted).toBe(true)
+    expect(timeout.mock.calls).toEqual([[1200]])
+    expect(Date.now() - SOURCE_TIME).toBe(1200)
+    expect(fetcher).toHaveBeenCalledTimes(2)
   } finally {
     vectors.close()
     vi.restoreAllMocks()

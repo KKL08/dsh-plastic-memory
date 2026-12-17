@@ -349,6 +349,8 @@ export async function retrieveDialogue(args: { query: string }, context: SearchC
 export interface DialogueFusionInput {
   /** 记忆的名次仍按轮传入，融合时投到该轮最靠前的命中消息。 */
   memory?: FusionLane
+  /** 重装填只沿用向量名次和定位，不保留首轮读到的正文。 */
+  semantic?: { deadline: number; hits: Array<{ sessionId: string; revision: number; seq: number; segment: number }> }
   /** 每路扩查按自己的查询判档，首轮原话顺序保持不变。 */
   expansions?: Array<{ name: string; order: DialogueMessageCandidate[] }>
   /** 别处已经给出的段（附在记忆下面的原话）：不再给、不计费。 */
@@ -398,24 +400,60 @@ export function expansionPinnedCount(retrieval: Pick<DialogueRetrieval, 'message
 }
 
 /**
- * 融合用的首轮两份：original 是原查询这一路，fillKeys 是补位那批（补位补进、扩查各路都没找到的消息键）。
- * 扩查也找到的补位消息不进原查询这一路，也不算补位那批：融合分和补位前一样只来自扩查，和全中那批一起按名次装。
+ * 补位消息也被扩查或向量找到时随主批装填，只给新路的票。仅向量把它带回来时保留补位挑出的关键词证据。
  * 按产品口径重算融合的脚本也用这一份。
  */
-export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'>, expansions: DialogueFusionInput['expansions'] = []): { original: DialogueMessageCandidate[]; fillKeys: Set<string> } {
-  const expansionKeys = new Set(expansions.flatMap(expansion => expansion.order.map(messageKey)))
-  const filled = retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(messageKey)
-  const fillKeys = new Set(filled.filter(key => !expansionKeys.has(key)))
-  const dropped = new Set(filled.filter(key => expansionKeys.has(key)))
-  return { original: retrieval.messages.filter(message => !dropped.has(messageKey(message))), fillKeys }
+export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'>, expansions: DialogueFusionInput['expansions'] = [], semantic: DialogueMessageCandidate[] = []) {
+  const main = new Set([...expansions.flatMap(expansion => expansion.order.map(messageKey)), ...semantic.map(messageKey)])
+  const filled = new Map(retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(m => [messageKey(m), m]))
+  const fillKeys = new Set([...filled.keys()].filter(key => !main.has(key)))
+  return {
+    original: retrieval.messages.filter(m => !filled.has(messageKey(m)) || fillKeys.has(messageKey(m))),
+    fillKeys,
+    semantic: semantic.map(m => filled.get(messageKey(m)) ?? m),
+  }
+}
+
+function fusedOrder(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, input: DialogueFusionInput) {
+  const fuse = (semantic: DialogueMessageCandidate[]) => {
+    const lanes = fusionInputOf(retrieval, input.expansions, semantic)
+    const messages = fuseMessages({ ...lanes, expansions: input.expansions, memory: input.memory,
+      expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: expansionPinnedCount(retrieval), originalQuery: retrieval.query, tokenizer: retrieval.tokenizer })
+    return { messages, fillKeys: lanes.fillKeys }
+  }
+  const { semantic, expansions } = input
+  if (!semantic) return fuse([])
+  // 扩查复用首轮已到手的名次。等待期间会话可能被移出或重收，按修订核对后用本轮读取器取段。
+  try {
+    const messageOf = expansions
+      ? messageReader(deps.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext)
+      : retrieval.messageOf
+    const candidates = semantic.hits.flatMap(hit => {
+      const session = deps.store.session(retrieval.gen, hit.sessionId)
+      if (!session || session.isRemoved || session.revision !== hit.revision) return []
+      const { segments, segmentCount } = messageOf(hit)
+      const segment = segments.find(s => s.segment === hit.segment)
+      if (!segment) return []
+      const { sessionId, seq, turnSeq, at, speaker } = segment
+      return [{ sessionId, seq, turnSeq, at, speaker, tier: 'partial' as const, matched: [], matchedTermCount: 0, score: 0,
+        segments: [{ ...segment, matched: [] }], segmentCount }]
+    })
+    const order = fuse(candidates)
+    if (expansions || Date.now() < semantic.deadline) return order
+  } catch {
+    // 向量命中补读或融合失败，仍用已算好的关键词候选装填。
+  }
+  // 同一次调用的扩查会复用 input，首轮放弃的向量名次也要一并撤掉。
+  delete input.semantic
+  return fuse([])
 }
 
 /** 按消息融合、一次取邻居，再分窗装填；取邻居失败只舍弃邻居。 */
 export async function finishDialogue(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, input: DialogueFusionInput = {}): Promise<FinishedDialogue> {
   const related = input.related ?? new Map<string, RelatedMemory>()
-  const { original, fillKeys } = fusionInputOf(retrieval, input.expansions)
-  const messages = fuseMessages({ original, fillKeys, expansions: input.expansions, memory: input.memory,
-    expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: expansionPinnedCount(retrieval), originalQuery: retrieval.query, tokenizer: retrieval.tokenizer })
+  const { messages, fillKeys } = fusedOrder(retrieval, deps, input)
+  const pure = new Set(messages.filter(m => m.via.includes('semantic') && !m.matched.length).map(messageKey))
+  const hasKeywords = messages.length > pure.size
   let neighbors: ReturnType<DialogueSearchDeps['store']['neighborsOf']> = new Map()
   if (!retrieval.backgroundRead.failed) {
     try {
@@ -445,7 +483,8 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     // 说明只看全中那批（补位消息之外的）：补位消息被记忆抬到最前、或全中那批一条没给出时，说明和不补位时一样
     const hits = windows.flatMap(window => window.messages.filter(message => message.isHit)).filter(message => !fill.fillKeys.has(messageKey(message)))
     const mergedHits = trimmed.attachedHits.filter(segment => shownQuotes.has(segmentKey(segment)))
-    const first = [...hits, ...mergedHits].sort((a, b) => a.rank - b.rank)[0]
+    const shown = [...hits, ...mergedHits]
+    const first = shown.filter(m => !pure.has(messageKey(m))).sort((a, b) => a.rank - b.rank)[0]
     const notes = [...retrieval.notes]
     const { relaxation, tokenizer, query } = retrieval
     const terms = [...new Set(dialogueTerms(query, tokenizer))]
@@ -458,9 +497,13 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     }
     // 找到过候选、补读后一路不剩：库里有过命中，不下「没有」的结论；全中那批最终一条原话都没给出（独立的和附在记忆下面的）时说明原因
     if (retrieval.isRereadEmpty) {
-      if (hits.length === 0 && !hasQuoteInFull) notes.push(DIALOGUE_REREAD_EMPTY_NOTE)
-    } else if (messages.length === 0 && retrieval.isComplete) notes.push(DIALOGUE_NO_HIT)
-    if (relaxation.counts && (retrieval.isComplete || messages.length > 0) && (relaxation.isRelaxed || messages.length === 0)) {
+      if (hits.every(m => pure.has(messageKey(m))) && !hasQuoteInFull) notes.push(DIALOGUE_REREAD_EMPTY_NOTE)
+    } else if (!hasKeywords && retrieval.isComplete) {
+      notes.push(pure.size ? '按查询词没有找到原话。' : DIALOGUE_NO_HIT)
+    }
+    const semanticRefs = shown.filter(m => pure.has(messageKey(m))).map(formatMessageRef)
+    if (semanticRefs.length) notes.push(`这几条按意思相近找到，没有命中查询词（${semanticRefs.join('、')}）。`)
+    if (relaxation.counts && (retrieval.isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
       const termNote = dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
       if (termNote) notes.push(termNote)
     }

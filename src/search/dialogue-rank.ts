@@ -157,6 +157,8 @@ export interface RankMessagesInput {
 /** 各路先按自己的查询排序；记忆路的键仍是轮。 */
 export interface FuseMessagesInput {
   original: readonly DialogueMessageCandidate[]
+  /** 已按最高段相似度排好的一路，每条消息只投一票。 */
+  semantic?: readonly DialogueMessageCandidate[]
   expansions?: Array<{ name: string; order: DialogueMessageCandidate[] }>
   memory?: FusionLane
   /** 补位那批的消息键：记忆投到同一轮时先投这批以外的消息。 */
@@ -238,14 +240,19 @@ export function projectMemoryLane(lane: FusionLane, order: readonly DialogueMess
     return turn === undefined ? [] : [{ ...item, target: turn }]
   }) }
 }
-/** 先合原话各路，再投影记忆；有扩查时固定首轮头部。 */
+// 向量票只作补充，权重低于原查询和扩查。
+const SEMANTIC_WEIGHT = 0.5
+// 限制没有关键词证据的消息，避免它们占满输出窗口。
+const SEMANTIC_LIMIT = 3
+
+/** 先合原话各路，再投影记忆；有效扩查优先决定固定条数。 */
 export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
-  const { original, expansions = [], memory, fillKeys = new Set<string>(), expansionWeight, pinnedCount, originalQuery, tokenizer } = input
+  const { original, expansions = [], semantic = [], memory, fillKeys = new Set<string>(), expansionWeight, pinnedCount, originalQuery, tokenizer } = input
   const ranker = createSegmentRanker(originalQuery, tokenizer)
   const terms = [...new Set(ranker.terms)]
   const originalKeys = new Set(original.map(messageKey))
   const merged = new Map<string, DialogueMessageCandidate>()
-  for (const order of [original, ...expansions.map(expansion => expansion.order)]) {
+  for (const order of [original, ...expansions.map(expansion => expansion.order), semantic]) {
     for (const message of order) {
       const key = messageKey(message)
       let owner = merged.get(key)
@@ -267,7 +274,9 @@ export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
     }
   }
   const lanes = [dialogueLaneOf(original, 'original'), ...expansions.map(expansion => dialogueLaneOf(expansion.order, expansion.name, expansionWeight))]
-  const pinned = expansions.length > 0 ? { lane: 'original', count: pinnedCount } : undefined
+  if (semantic.length) lanes.push(dialogueLaneOf(semantic, 'semantic', SEMANTIC_WEIGHT))
+  const count = expansions.length ? pinnedCount : semantic.length ? original.slice(0, pinnedCount).filter(m => hasAllTerms(m.tier)).length : 0
+  const pinned = count ? { lane: 'original', count } : undefined
   let fused = fuseLanes(lanes, pinned)
   if (memory) {
     // 补位那批排到后面再投：这一轮只有补位消息时才投给补位消息，其余消息拿到的记忆分和补位前一样
@@ -275,10 +284,14 @@ export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
     const projected = projectMemoryLane(memory, [...order.filter(message => !fillKeys.has(messageKey(message))), ...order.filter(message => fillKeys.has(messageKey(message)))])
     fused = fuseLanes([...lanes, { ...projected, weight: 1 }], pinned)
   }
-  return fused.map((entry, rank) => {
+  const pure = new Set(semantic.filter(m => m.matched.length === 0).map(messageKey))
+  for (const lane of expansions) for (const message of lane.order) pure.delete(messageKey(message))
+  for (const key of originalKeys) pure.delete(key)
+  let added = 0
+  return fused.filter(entry => !pure.has(entry.target) || ++added <= SEMANTIC_LIMIT).map((entry, rank) => {
     const message = merged.get(entry.target)!
     const present = new Set<string>()
-    if (!originalKeys.has(entry.target)) {
+    if (!originalKeys.has(entry.target) && !pure.has(entry.target)) {
       for (const segment of message.segments) {
         const matches = ranker.termMatches(segment.text)
         for (let i = 0; i < terms.length; i++) if (matches[i] !== 'none') present.add(terms[i]!)

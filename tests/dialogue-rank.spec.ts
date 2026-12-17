@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate } from '../src/search/dialogue-rank.ts'
+import { expansionPinnedCount, fusionInputOf } from '../src/tools/dialogue-search.ts'
+import { fuseMessages, messageKey, rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
 import type { DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
@@ -225,4 +226,41 @@ describe('多路按名次融合', () => {
     expect(fuseLanes(lanes, { lane: 'dialogue', count: 1 }).map(f => f.target)).toEqual(['a', 'c', 'b'])
     expect(fuseLanes(lanes, { lane: 'memory', count: 1 }).map(f => f.target)).toEqual(['c', 'b', 'a'])
   })
+})
+
+async function fuseSemantic(texts: string[], semanticIds: string, fillCount = 0, expansionIds = '') {
+  const tokenizer = await dialogueTokenizer()
+  const messages = rank(texts.map((text, i) => hit('abcdef'[i], 1, text)), tokenizer)
+  const order = (ids: string, text: string) => [...ids].map(id => rank([hit(id, 1, text)], tokenizer)[0]!)
+  const semantic = order(semanticIds, '相关原话')
+  const expansions = expansionIds ? [{ name: 'expansion', order: order(expansionIds, 'beta') }] : []
+  const retrieval = { messages, fillCount }
+  const lanes = fusionInputOf(retrieval, expansions, semantic)
+  const fused = fuseMessages({ ...lanes, expansions, expansionWeight: 0.9, pinnedCount: expansionPinnedCount(retrieval), originalQuery: 'alpha beta', tokenizer })
+  return { fused, ids: fused.map(m => m.sessionId).join(''), fillKeys: lanes.fillKeys }
+}
+
+it('缺词时向量可把第四条提到最前，有有效扩查时只固定首轮前三条', async () => {
+  const partial = Array(4).fill('alpha')
+  expect((await fuseSemantic(partial, 'd')).ids).toBe('dabc')
+  expect((await fuseSemantic(partial, 'd', 0, 'd')).ids).toBe('abcd')
+  expect((await fuseSemantic(Array(5).fill('alpha beta'), 'e')).ids).toBe('abced')
+})
+
+it('向量或扩查也命中的补位消息只按新路计分，仍保留原来的关键词证据', async () => {
+  const texts = ['alpha beta', 'alpha', 'alpha', 'alpha', 'alpha']
+  const { fused, ids, fillKeys } = await fuseSemantic(texts, 'bc', 4, 'ce')
+  expect(ids).toBe('acdeb')
+  expect([...fillKeys]).toEqual([messageKey(fused[2])])
+  expect(fused[1].via).toEqual(['expansion', 'semantic'])
+  expect(fused[4]).toMatchObject({ via: ['semantic'], matched: ['alpha'] })
+})
+
+it('向量与原查询或扩查重合不占三条纯语义名额，纯语义消息没有关键词证据', async () => {
+  const { fused, ids } = await fuseSemantic(['alpha'], 'abcde', 0, 'bf')
+  expect(ids).toBe('abfcde')
+  expect(fused[0].via).toEqual(['original', 'semantic'])
+  expect(fused[1].via).toEqual(['expansion', 'semantic'])
+  expect(fused[3]).toMatchObject({ tier: 'partial', matched: [], originalMatched: [], via: ['semantic'] })
+  expect((await fuseSemantic([], 'abcdef')).ids).toBe('abc')
 })

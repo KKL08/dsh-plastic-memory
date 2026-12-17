@@ -24,3 +24,9 @@ export function useVectorClock(now: number) {
     return controller.signal
   })
 }
+
+/** 同分向量使结果只取决于放行范围和消息顺序，响应条数按实际请求生成。 */
+export async function equalEmbeddings(_url: Parameters<typeof fetch>[0], init?: RequestInit) {
+  const input: string[] = JSON.parse(String(init!.body)).input
+  return Response.json({ data: input.map((_, index) => ({ index, embedding: [1, 0] })) })
+}

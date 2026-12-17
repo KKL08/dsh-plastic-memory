@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memberCopyKey } from '../src/governance/checkup-plan.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
+import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
+import { NoReviewList } from '../src/storage/no-review.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
 import type { RecallStats } from '../src/storage/schema.ts'
 import { MemoryStore } from '../src/store.ts'
-import { MemoryBackfill } from '../src/vector/backfill.ts'
+import { VectorBackfill } from '../src/vector/backfill.ts'
 import { memoryFingerprint } from '../src/vector/embedding.ts'
 import { VectorLayer } from '../src/vector/lifecycle.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
@@ -29,7 +31,7 @@ const resolveKey = vi.fn<() => Promise<string | undefined>>()
 let root: string
 let store: MemoryStore
 let vectors: VectorLayer
-let backfill: MemoryBackfill
+let backfill: VectorBackfill
 let time: number
 
 function success(input: string[]) {
@@ -45,7 +47,10 @@ beforeEach(async () => {
   store = new MemoryStore(new FileTable({ root, stats, now: () => time }), undefined, stats)
   vectors = new VectorLayer(join(root, '.state'), resolveKey.mockResolvedValue(undefined))
   vectors.configure(source)
-  backfill = new MemoryBackfill(store, vectors)
+  backfill = new VectorBackfill(store, vectors, {
+    store: new DialogueRecordStore({ path: join(root, 'records'), log: { info() {}, warn() {}, error() {} } }),
+    noReview: new NoReviewList(root), isEnabled: () => false,
+  })
   vi.stubGlobal('fetch', fetcher.mockImplementation(async (_, init) => success(JSON.parse(String(init!.body)).input)))
 })
 
