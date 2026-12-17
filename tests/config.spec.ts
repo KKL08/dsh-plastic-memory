@@ -51,7 +51,7 @@ describe('Config schema', () => {
       builtinDecayDays: {},
       builtinTypeOverrides: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false, toolLoading: 'on-demand' },
-      search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
+      search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, dialogueToolResults: false, outputCharBudget: 8000 },
       retention: { days: 14 },
       history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true },
@@ -217,9 +217,14 @@ describe('Config schema', () => {
       expect(config.search.source.get()).toBe('both')
       expect(config.search.dialogueTokenBudget.get()).toBe(1500)
       expect(config.search.memoryQuotes.get()).toBe(true)
-      expect(config.search.queryExpansion.get()).toBe(true)
       expect(config.search.dialogueToolResults.get()).toBe(false)
     }
+  })
+
+  it('旧配置保留 queryExpansion 为 false 时仍能加载检索设置', () => {
+    const config = new Config({ search: { queryExpansion: false } } as never)
+    expect(config.search.source.get()).toBe('both')
+    expect(config.search).toHaveProperty('queryExpansion', false)
   })
 
   it('检索来源只收三个取值；记忆带原话是布尔值；这几个键 YAML 可配、volatile', () => {
@@ -227,7 +232,6 @@ describe('Config schema', () => {
     expect(config.search.source.get()).toBe('both')
     expect(config.search.dialogueTokenBudget.get()).toBe(2400)
     expect(config.search.memoryQuotes.get()).toBe(true)
-    expect(config.search.queryExpansion.get()).toBe(false)
     expect(config.search.dialogueToolResults.get()).toBe(false)
     expect(new Config({ search: { source: 'dialogue' } } as never).search.source.get()).toBe('dialogue')
     expect(() => new Config({ search: { source: 'raw' } } as never)).toThrow()
@@ -237,7 +241,7 @@ describe('Config schema', () => {
 
   it('附在记忆下面的原话上限、带原话的条数、切段大小不是配置项', () => {
     const keys = Object.keys(new Config({} as never).search).sort()
-    expect(keys).toEqual(['dialogueTokenBudget', 'dialogueToolResults', 'memoryQuotes', 'outputCharBudget', 'queryExpansion', 'semantic', 'source', 'userDictionaryPath'])
+    expect(keys).toEqual(['dialogueTokenBudget', 'dialogueToolResults', 'memoryQuotes', 'outputCharBudget', 'semantic', 'source', 'userDictionaryPath'])
   })
 })
 

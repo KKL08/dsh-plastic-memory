@@ -81,7 +81,7 @@ export function rankSegments<T extends { text: string }>(segments: readonly T[],
 export const RRF_K = 60
 /**
  * 融合的一路：每个候选给稳定身份、融合目标、这一路里的名次（1 起，可以并列）。原始分数留在各路内部。
- * weight：这一路的 1/(k+名次) 乘的系数，缺省 1；扩查的各路比原查询低。
+ * weight：这一路的 1/(k+名次) 乘的系数，缺省 1。
  */
 export interface FusionLane { name: string; items: ReadonlyArray<{ id: string; target: string; rank: number }>; weight?: number }
 /** 融合结果的一个目标：合并后的分数，和来自哪几路的哪些候选（按各自的名次）。 */
@@ -89,16 +89,14 @@ export interface FusedTarget { target: string; score: number; sources: Array<{ l
 
 /**
  * 多路按名次合并（RRF）：每一路里每个目标取它最好的候选的名次，各路的 weight/(k+名次) 相加（weight 缺省 1），不比原始分数；名次用候选给的值，并列的同分。
- * pinned 指定一路的前几个目标固定在最前、按那一路的顺序，其余按合并分数排；分数相同时先出现的在前。
+ * 按合并分数排序，分数相同时先出现的在前。
  */
-export function fuseLanes(lanes: readonly FusionLane[], pinned?: { lane: string; count: number }): FusedTarget[] {
+export function fuseLanes(lanes: readonly FusionLane[]): FusedTarget[] {
   const fused = new Map<string, FusedTarget & { order: number }>()
-  const laneOrders = new Map<string, string[]>()
   for (const lane of lanes) {
     const best = new Map<string, number>()
     for (const item of lane.items) if (!best.has(item.target) || item.rank < best.get(item.target)!) best.set(item.target, item.rank)
     const order = [...best.entries()].sort((a, b) => a[1] - b[1])
-    laneOrders.set(lane.name, order.map(([target]) => target))
     for (const [target, rank] of order) {
       let entry = fused.get(target)
       if (!entry) fused.set(target, entry = { target, score: 0, sources: [], order: fused.size })
@@ -110,9 +108,7 @@ export function fuseLanes(lanes: readonly FusionLane[], pinned?: { lane: string;
     const items = lanes.flatMap(lane => lane.items.filter(item => item.target === entry.target).map(item => ({ lane: lane.name, id: item.id, rank: item.rank })))
     entry.sources = items.sort((a, b) => a.rank - b.rank).map(({ lane, id }) => ({ lane, id }))
   }
-  const head = pinned === undefined ? [] : (laneOrders.get(pinned.lane) ?? []).slice(0, Math.max(0, pinned.count))
-  const ordered = [...head.map(target => fused.get(target)!), ...ranked.filter(entry => !head.includes(entry.target))]
-  return ordered.map(({ target, score, sources }) => ({ target, score, sources }))
+  return ranked.map(({ target, score, sources }) => ({ target, score, sources }))
 }
 
 const turnKey = (turn: { sessionId: string; turnSeq: number }) => JSON.stringify([turn.sessionId, turn.turnSeq])
@@ -159,12 +155,9 @@ export interface FuseMessagesInput {
   original: readonly DialogueMessageCandidate[]
   /** 已按最高段相似度排好的一路，每条消息只投一票。 */
   semantic?: readonly DialogueMessageCandidate[]
-  expansions?: Array<{ name: string; order: DialogueMessageCandidate[] }>
   memory?: FusionLane
   /** 补位那批的消息键：记忆投到同一轮时先投这批以外的消息。 */
   fillKeys?: ReadonlySet<string>
-  expansionWeight: number
-  pinnedCount: number
   originalQuery: string
   tokenizer: DialogueTokenizer
 }
@@ -220,10 +213,6 @@ export function createMessageRanker(input: Omit<RankMessagesInput, 'candidates' 
 export function rankMessages(input: RankMessagesInput): DialogueMessageCandidate[] {
   return createMessageRanker(input).rank(input.candidates, input.relaxedTerms)
 }
-/** 没有整词全中消息时首轮为弱，空顺序也算弱。 */
-export function isWeakOrder(messages: ReadonlyArray<Pick<DialogueMessageCandidate, 'tier'>>): boolean {
-  return !messages.some(message => message.tier === 'all')
-}
 /** 原话顺序转换为消息名次，从一开始，不并列。 */
 export function dialogueLaneOf(order: readonly DialogueMessageCandidate[], name: string, weight?: number): FusionLane {
   return { name, weight, items: order.map((message, i) => ({ id: messageKey(message), target: messageKey(message), rank: i + 1 })) }
@@ -240,19 +229,19 @@ export function projectMemoryLane(lane: FusionLane, order: readonly DialogueMess
     return turn === undefined ? [] : [{ ...item, target: turn }]
   }) }
 }
-// 向量票只作补充，权重低于原查询和扩查。
-const SEMANTIC_WEIGHT = 0.5
+// 同名次的向量命中和关键词命中贡献相同。
+const SEMANTIC_WEIGHT = 1
 // 限制没有关键词证据的消息，避免它们占满输出窗口。
 const SEMANTIC_LIMIT = 3
 
-/** 先合原话各路，再投影记忆；有效扩查优先决定固定条数。 */
+/** 先合原话各路，再投影记忆。 */
 export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
-  const { original, expansions = [], semantic = [], memory, fillKeys = new Set<string>(), expansionWeight, pinnedCount, originalQuery, tokenizer } = input
+  const { original, semantic = [], memory, fillKeys = new Set<string>(), originalQuery, tokenizer } = input
   const ranker = createSegmentRanker(originalQuery, tokenizer)
   const terms = [...new Set(ranker.terms)]
   const originalKeys = new Set(original.map(messageKey))
   const merged = new Map<string, DialogueMessageCandidate>()
-  for (const order of [original, ...expansions.map(expansion => expansion.order), semantic]) {
+  for (const order of [original, semantic]) {
     for (const message of order) {
       const key = messageKey(message)
       let owner = merged.get(key)
@@ -273,19 +262,16 @@ export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
       }
     }
   }
-  const lanes = [dialogueLaneOf(original, 'original'), ...expansions.map(expansion => dialogueLaneOf(expansion.order, expansion.name, expansionWeight))]
+  const lanes = [dialogueLaneOf(original, 'original')]
   if (semantic.length) lanes.push(dialogueLaneOf(semantic, 'semantic', SEMANTIC_WEIGHT))
-  const count = expansions.length ? pinnedCount : semantic.length ? original.slice(0, pinnedCount).filter(m => hasAllTerms(m.tier)).length : 0
-  const pinned = count ? { lane: 'original', count } : undefined
-  let fused = fuseLanes(lanes, pinned)
+  let fused = fuseLanes(lanes)
   if (memory) {
     // 补位那批排到后面再投：这一轮只有补位消息时才投给补位消息，其余消息拿到的记忆分和补位前一样
     const order = fused.map(entry => merged.get(entry.target)!)
     const projected = projectMemoryLane(memory, [...order.filter(message => !fillKeys.has(messageKey(message))), ...order.filter(message => fillKeys.has(messageKey(message)))])
-    fused = fuseLanes([...lanes, { ...projected, weight: 1 }], pinned)
+    fused = fuseLanes([...lanes, { ...projected, weight: 1 }])
   }
   const pure = new Set(semantic.filter(m => m.matched.length === 0).map(messageKey))
-  for (const lane of expansions) for (const message of lane.order) pure.delete(messageKey(message))
   for (const key of originalKeys) pure.delete(key)
   let added = 0
   return fused.filter(entry => !pure.has(entry.target) || ++added <= SEMANTIC_LIMIT).map((entry, rank) => {

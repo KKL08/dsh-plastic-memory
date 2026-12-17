@@ -44,11 +44,11 @@ async function setup() {
   const filler = (n = 20) => add('filler', Array.from({ length: n }, () => ({ text: 'unrelated' })))
   const run = (query: string, nodes: number[] = [], includeTools = false, allowed = sessions) => {
     const filter = createContextFilter({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 10000, handle: { surface: { nodes } } } })
-    return queryAndRank(query, tokenizer, db, gen, allowed, includeTools, filter.excludeMessages, messageReader(db, gen, includeTools, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS, false)
+    return queryAndRank(query, tokenizer, db, gen, allowed, includeTools, filter.excludeMessages, messageReader(db, gen, includeTools, filter.isInContext), false)
   }
   /** 首轮原查询：有全中时补位。 */
-  const first = (query: string, evidenceMaxTokens = DIALOGUE_EVIDENCE_MAX_TOKENS) =>
-    queryAndRank(query, tokenizer, db, gen, sessions, false, undefined, messageReader(db, gen, false, () => false), evidenceMaxTokens, true)
+  const first = (query: string) =>
+    queryAndRank(query, tokenizer, db, gen, sessions, false, undefined, messageReader(db, gen, false, () => false), true)
   const search = vi.spyOn(db, 'search')
   return { tokenizer, gen, sessions, add, filler, run, first, search }
 }
@@ -106,7 +106,7 @@ describe('首轮补位', () => {
     expect(result.fillCount).toBe(1)
   })
 
-  it('全中那批只有仅子串档时同样补位，扩查是否触发不变', async () => {
+  it('全中那批只有仅子串档时同样补位，首条仍是子串档', async () => {
     const { add, filler, run, first } = await setup()
     filler()
     add('all', [{ text: '抄写锁定 alpha' }])
@@ -114,11 +114,11 @@ describe('首轮补位', () => {
     const plain = run('写锁 alpha')
     const result = first('写锁 alpha')
     expect(result.messages.map(message => [message.sessionId, message.tier])).toEqual([['all', 'substring'], ['part', 'partial']])
-    expect(ranking.isWeakOrder(result.messages)).toBe(ranking.isWeakOrder(plain.messages))
-    expect(ranking.isWeakOrder(result.messages)).toBe(true)
+    expect(result.messages[0].tier).toBe(plain.messages[0].tier)
+    expect(result.messages.map(m => m.tier)).toEqual(['substring', 'partial'])
   })
 
-  it('补位不改放宽信息、实际查询式和扩查触发：relaxation 各字段和不补时相同，计数不交出去', async () => {
+  it('补位不改放宽信息、实际查询式和全中档位：relaxation 各字段和不补时相同，计数不交出去', async () => {
     const { add, filler, run, first } = await setup()
     filler()
     add('all', [{ text: 'alpha beta' }])
@@ -131,7 +131,7 @@ describe('首轮补位', () => {
     expect(result.relaxation).toEqual(plain.relaxation)
     expect(result.relaxation).toEqual({ isRelaxed: false, terms: [], commonTerms: [], counts: undefined, isLimited: false, partialMessages: 0 })
     expect(result.actualMatch).toBe(plain.actualMatch)
-    expect(ranking.isWeakOrder(result.messages)).toBe(false)
+    expect(result.messages.map(m => m.tier)).toEqual(['all', 'partial'])
   })
 
   it('补位消息按保留项给段排序，全中消息按全部检索项排序', async () => {
@@ -176,13 +176,19 @@ describe('首轮补位', () => {
   })
 
   it('两批共用挑段的文字量上限，全中那批先用：用完后补位消息给第 0 段、不丢', async () => {
-    const { add, filler, first } = await setup()
+    const { add, filler, first, tokenizer, gen, sessions } = await setup()
     filler()
     add('all', [{ text: 'gamma ', seq: 1, turnSeq: 0 }, { text: 'alpha beta', seq: 1, turnSeq: 0, segment: 1 }])
     add('part', [{ text: 'gamma ', seq: 1, turnSeq: 0 }, { text: 'alpha', seq: 1, turnSeq: 0, segment: 1 }])
     const picked = (result: ReturnType<typeof first>) => result.messages.map(message => [message.sessionId, message.segments.map(segment => [segment.segment, segment.matched])])
     expect(picked(first('alpha beta'))).toEqual([['all', [[1, ['alpha', 'beta']]]], ['part', [[1, ['alpha']]]]])
-    expect(picked(first('alpha beta', 1))).toEqual([['all', [[1, ['alpha', 'beta']]]], ['part', [[0, []]]]])
+    const read = messageReader(db, gen, false, () => false)
+    const exhausted = queryAndRank('alpha beta', tokenizer, db, gen, sessions, false, undefined, hit => {
+      const message = read(hit)
+      if (hit.sessionId === 'all') message.segments[0].text = '汉'.repeat(2 * DIALOGUE_EVIDENCE_MAX_TOKENS)
+      return message
+    }, true)
+    expect(picked(exhausted)).toEqual([['all', [[1, ['alpha', 'beta']]]], ['part', [[0, []]]]])
   })
 })
 
@@ -605,7 +611,7 @@ it('两次读取之间消息重收、内容换了：补读读得到就留下，�
     db.removeSession('answer')
     add('answer', [{ text: 'beta', seq: 1, segment: 0 }])
     return db.indexedSegmentsOf(gen, hit.sessionId, hit.seq, MESSAGE_INDEX_RULE)
-  }, DIALOGUE_EVIDENCE_MAX_TOKENS, false)
+  }, false)
   expect(search.mock.results[1]!.value).toMatchObject([{ sessionId: 'answer', seq: 1 }])
   expect(db.segmentsOf(gen, 'answer', 1, 1).map(row => [row.segment, row.text])).toEqual([[0, 'beta']])
   expect(result.messages).toHaveLength(1)
@@ -616,7 +622,7 @@ it('两次读取之间消息重收、内容换了：补读读得到就留下，�
   const gone = queryAndRank('alpha', tokenizer, db, gen, sessions, false, undefined, hit => {
     db.removeSession('answer')
     return db.indexedSegmentsOf(gen, hit.sessionId, hit.seq, MESSAGE_INDEX_RULE)
-  }, DIALOGUE_EVIDENCE_MAX_TOKENS, false)
+  }, false)
   expect(gone.messages).toEqual([])
   expect(gone.isRereadEmpty).toBe(true)
 })

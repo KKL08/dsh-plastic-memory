@@ -92,7 +92,10 @@ it('关键词预筛之外的记忆按意思相近补入，标出依据，不报�
   const result = await search({ query: 'release' })
   expect(result.hits).toMatchObject([{ id: 'mem_one', basis: 'semantic', content: '发布核对清单' }])
   expect(result.noteCode).toBeUndefined()
-  expect(renderSearchResult(result)).toContain('按意思相近找到，没有命中查询词')
+  expect(renderSearchResult(result)).toBe([
+    `[mem_one] knowledge｜摘要 · 按意思相近（向量近似）找到，没有命中查询词 · ${join(root, GLOBAL_DIR, 'mem_one.md')}`,
+    '发布核对清单',
+  ].join('\n'))
   expect(renderSearchResult(result)).not.toMatch(/子串|放宽|没有匹配的记忆|各关键词命中/)
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body)).input).toEqual(['release'])
@@ -154,16 +157,16 @@ it('纯语义只保留前三条，关键词和向量同时命中只计一次，�
   expect((await page(4)).hits).toEqual([])
 })
 
-it('两路按名次融合，连续全中只固定前三条，向量只取前二十份副本', async () => {
+it('两路按名次融合，全中也按融合分数排序，向量只取前二十份副本', async () => {
   const rows = Array.from({ length: 25 }, (_, i): [MemoryRecord, number[]] => [
     memory('mem_' + i, 'release', { lastConfirmedAt: now - i }), [1, 25 - i],
   ])
   await seed(rows)
   const result = await search({ query: 'release', limit: 30 })
   const ids = result.hits.map(h => h.id)
-  expect(ids.slice(0, 3)).toEqual(['mem_0', 'mem_1', 'mem_2'])
+  expect(ids.slice(0, 20)).toEqual([24, 23, 22, 21, 20, 5, 19, 6, 18, 7, 17, 8, 16, 9, 15, 10, 14, 11, 13, 12].map(i => 'mem_' + i))
   expect(ids).toHaveLength(25)
-  expect(ids.slice(3)).toEqual([...rows.slice(5).map(([r]) => r.id), 'mem_3', 'mem_4'])
+  expect(ids.slice(20)).toEqual(rows.slice(0, 5).map(([r]) => r.id))
 })
 
 it('没有连续全中时不固定头部，只有关键词命中的第一条被双路命中超过', async () => {
@@ -209,7 +212,7 @@ it('预筛选中的全局副本不被同 id 的项目向量替换或加分', asy
   await write(global)
   await write(memory('mem_first', 'release release release'))
   const result = await search({ query: 'release checklist' })
-  expect(result.hits.map(h => h.content)).toEqual(['release release release', 'release', '语义补入'])
+  expect(result.hits.map(h => h.content)).toEqual(['release release release', '语义补入', 'release'])
 })
 
 it('待确认副本按深度后置，旧状态在最后，向量加分不跨段', async () => {
@@ -239,7 +242,7 @@ it('向量一路抛错时沿用原来的关键词结果', async () => {
 it('只剩一行仍需裁短摘要时，保留按意思相近找到的说明', async () => {
   await seed([[memory('mem_long', '核对单', { summary: '摘要'.repeat(1800) }), [1, 0]]])
   const result = await search({ query: 'release' }, 3000)
-  expect(renderSearchResult(result)).toContain('按意思相近找到，没有命中查询词')
+  expect(renderSearchResult(result)).toContain(' · 按意思相近（向量近似）找到，没有命中查询词')
   expect(renderSearchResult(result).length).toBeLessThanOrEqual(3000)
 })
 
@@ -271,4 +274,22 @@ it('旧状态和纯语义混排时，页头只把带旧状态摘录的记忆归�
   expect(result.hits.map(hit => hit.id)).toEqual(['mem_extra', 'mem_old'])
   expect(result.note).toContain('带旧状态摘录的记忆')
   expect(result.note).not.toContain('以下记忆')
+})
+
+it('记忆关键词和向量等权，同名次关键词在前，纯向量第一超过关键词第二', async () => {
+  await seed([[memory('mem_x', '发布指南'), [1, 0]]])
+  await write(memory('mem_z', 'release release release'))
+  await write(memory('mem_y', 'release'))
+  const result = await search({ query: 'release checklist' })
+  expect(result.hits.map(h => h.id)).toEqual(['mem_z', 'mem_x', 'mem_y'])
+})
+
+it('记忆关键词第一全中，第二同时是向量第一时排到最前', async () => {
+  const second = memory('mem_second', 'release')
+  await write(memory('mem_first', 'release release release'))
+  await write(second)
+  const ids = async () => (await search({ query: 'release' })).hits.map(h => h.id)
+  expect(await ids()).toEqual(['mem_first', 'mem_second'])
+  await seed([[second, [1, 0]]])
+  expect(await ids()).toEqual(['mem_second', 'mem_first'])
 })

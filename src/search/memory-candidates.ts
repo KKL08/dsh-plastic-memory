@@ -81,7 +81,7 @@ export interface MemoryCandidateQuery {
   includesNotYetInEffect?: boolean
   /**
    * 补旧状态命中（缺省不补）：只有 memory_search 的普通记忆检索传。当前内容的三档结果和顺序不变，
-   * 只对它们之外的记忆看变化记录（见 CandidateTier）。新建判重、梦境回看、扩查、子 agent 成组接受不传：它们比的是现在的内容。
+   * 只对它们之外的记忆看变化记录（见 CandidateTier）。新建判重、梦境回看、语义桥、子 agent 成组接受不传：它们比的是现在的内容。
    */
   includesPriorState?: boolean
 }

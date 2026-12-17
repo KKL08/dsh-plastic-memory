@@ -10,7 +10,7 @@ import type { DialogueFusionInput, DialogueSearchDeps } from '../src/tools/dialo
 import { renderSearchResult, type SearchContext } from '../src/tools/search.ts'
 import { finalizeSearch } from '../src/tools/search-budget.ts'
 import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
-import { segmentKey, isWeakOrder } from '../src/search/dialogue-rank.ts'
+import { segmentKey } from '../src/search/dialogue-rank.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, SAME_AS_MEMORY_NOTE, omittedNote } from '../src/search/dialogue-format.ts'
 import { quoteTurnKey } from '../src/search/memory-quotes.ts'
 import { estimateTokens } from '../src/snapshot.ts'
@@ -161,16 +161,13 @@ it('放宽时已附缺词消息隐藏，未附的缺词消息照给', async () =
   expect(messages(result)[0]).toMatchObject({ isHit: true, givenSegments: 1, segmentCount: 2 })
 })
 
-it('批量读邻居首次抛错后保留所有命中，扩查阶段也不再读邻居', async () => {
-  const { finish, retrieval, deps } = await setup([row(0, 1, '邻居', { speaker: 'user' }), row(0, 2, 'alpha beta'), row(20, 21, 'alpha beta')], 'alpha beta gamma')
+it('批量读邻居抛错后保留所有命中，只读一次邻居', async () => {
+  const { finish } = await setup([row(0, 1, '邻居', { speaker: 'user' }), row(0, 2, 'alpha beta'), row(20, 21, 'alpha beta')], 'alpha beta gamma')
   const neighbors = vi.spyOn(db, 'neighborsOf').mockImplementation(() => { throw new Error('邻居不可读') })
   const first = await finish()
   expect(ids(first).toSorted()).toEqual(['21:0', '2:0'])
   expect(neighbors).toHaveBeenCalledTimes(1)
   expect(neighbors.mock.calls[0]![1].toSorted((a, b) => a.seq - b.seq)).toEqual([{ sessionId: 's', seq: 2 }, { sessionId: 's', seq: 21 }])
-  const expanded = await finishDialogue({ ...retrieval }, deps, { expansions: [{ name: 'expansion-0', order: retrieval.messages }] })
-  expect(ids(expanded)).toEqual(ids(first))
-  expect(neighbors).toHaveBeenCalledTimes(1)
 })
 
 it('补读整条消息抛错沿原话失败路径返回', async () => {
@@ -191,10 +188,10 @@ it('收尾时还留一段的命中算节选，只有完全省掉的命中计入�
   expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(2))
 })
 
-it('消息命中并集供原查询说明使用，没有整词全中的顺序会触发扩查', async () => {
+it('消息命中并集供原查询说明使用，缺词时保留部分命中档', async () => {
   const { retrieval, finish } = await setup([row(0, 1, 'alpha '), row(0, 1, 'beta', { segment: 1 })], 'alpha beta gamma')
   expect(retrieval.messages[0]).toMatchObject({ tier: 'partial', matched: ['alpha', 'beta'] })
-  expect(isWeakOrder(retrieval.messages)).toBe(true)
+  expect(retrieval.messages.map(m => m.tier)).toEqual(['partial'])
   expect((await finish()).notes).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
 })
 
@@ -350,43 +347,48 @@ describe('补位消息的装填', () => {
     expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
   })
 
-  it('扩查也找到的补位消息仍和全中那批一起按名次装，装不下计入没有列出的条数', async () => {
+  const vectorHit = (gen: number, seq: number) => ({
+    deadline: Infinity, hits: [{ sessionId: 's', revision: db.session(gen, 's')!.revision, seq, segment: 0 }],
+  })
+
+  it('向量也找到的补位消息仍和全中那批一起按名次装，装不下计入没有列出的条数', async () => {
     const rows = [ANSWER_ROWS[0]!, row(0, 2, 'alpha beta ' + '答'.repeat(150)), ANSWER_ROWS[2]!, row(20, 22, 'beta ' + '长'.repeat(400))]
     const { retrieval, deps } = await setup(rows)
-    const expansions = [{ name: 'expansion-0', order: retrieval.messages.filter(message => message.seq === 22) }]
-    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 300 }, { expansions })
+    const semantic = vectorHit(retrieval.gen, 22)
+    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 300 }, { semantic })
     const before = await run(withoutFill(retrieval))
     const after = await run(retrieval)
     expect(before.omitted).toBe(omittedNote(1))
     expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
   })
 
-  it('扩查也找到的补位消息不靠补位多拿原查询那一路的分数：全中五条都是仅子串命中、扩查触发时，名次和输出都和补位前一样', async () => {
-    // 「写锁」在「抄写锁定」里只是跨词边界的子串，全中那批都是仅子串档，扩查照旧触发；每处后面隔四条闲话，互不合窗
+  it('向量也找到的补位消息不靠补位多拿原查询那一路的分数：全中五条都是仅子串命中时，名次不变，补位保留关键词证据', async () => {
+    // 「写锁」在「抄写锁定」里只是跨词边界的子串，全中那批都是仅子串档；每处后面隔四条闲话，互不合窗
     const group = (turn: number, text: string) => [row(turn, turn + 1, text), ...[2, 3, 4, 5].map(k => row(turn, turn + k, '闲话', { speaker: 'user' }))]
     const rows = [...Array.from({ length: 5 }, (_, i) => group(i * 10, '抄写锁定 timeout 第' + i + '处')).flat(), ...group(100, 'timeout 另一回')]
     const { retrieval, deps } = await setup(rows, '写锁 timeout')
     expect(retrieval.fillCount).toBeGreaterThan(0)
-    const expansions = [{ name: 'expansion-0', order: retrieval.messages.filter(message => message.seq === 101) }]
-    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { expansions })
+    const semantic = vectorHit(retrieval.gen, 101)
+    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { semantic })
     const before = await run(withoutFill(retrieval))
     const after = await run(retrieval)
     expect(after.windows.map(window => [window.rank, window.messages.filter(message => message.isHit).map(message => message.seq)]))
       .toEqual(before.windows.map(window => [window.rank, window.messages.filter(message => message.isHit).map(message => message.seq)]))
-    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
+    const note = '这几条按意思相近（向量近似）找到，没有命中查询词（s#101）。\n'
+    expect(renderDialogueSearch(before)).toContain(note)
+    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before).replace(note, '')
+      .replace('timeout 另一回〔引用 s#101〕', 'timeout 另一回 命中：timeout〔引用 s#101〕'))
   })
 
-  it('记忆投到同一轮时先投补位那批以外的消息：扩查找到的消息不因同轮多了补位消息而丢掉记忆那份分', async () => {
+  it('记忆投到同一轮时先投补位那批以外的消息：向量找到的消息不因同轮多了补位消息而丢掉记忆那份分', async () => {
     const group = (turn: number, text: string) => [row(turn, turn + 1, text), ...[2, 3, 4, 5].map(k => row(turn, turn + k, '闲话', { speaker: 'user' }))]
     const rows = [...Array.from({ length: 5 }, (_, i) => group(i * 10, '抄写锁定 timeout 第' + i + '处')).flat(),
-      row(500, 501, 'timeout 只有一项'), row(500, 502, 'gamma 扩查找到的'), ...[503, 504, 505].map(seq => row(500, seq, '闲话', { speaker: 'user' }))]
-    const { retrieval, deps, retrieve } = await setup(rows, '写锁 timeout')
+      row(500, 501, 'timeout 只有一项'), row(500, 502, 'gamma 向量找到的'), ...[503, 504, 505].map(seq => row(500, seq, '闲话', { speaker: 'user' }))]
+    const { retrieval, deps } = await setup(rows, '写锁 timeout')
     expect(retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(message => message.seq)).toContain(501)
-    const found = await retrieve('gamma')
-    if (found.kind !== 'ready') throw new Error('未就绪')
-    const expansions = [{ name: 'expansion-0', order: found.messages }]
+    const semantic = vectorHit(retrieval.gen, 502)
     const memory = { name: 'memory', items: [{ id: 'm', target: quoteTurnKey('s', 500), rank: 1 }] }
-    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { expansions, memory })
+    const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { semantic, memory })
     const before = await run(withoutFill(retrieval))
     const after = await run(retrieval)
     const hitsOf = (result: Result) => result.windows.map(window => window.messages.filter(message => message.isHit).map(message => message.seq))
@@ -429,6 +431,13 @@ describe('补位消息的装填', () => {
     expect(before.notes).toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
     expect(after.windows.map(window => window.rank)).toEqual([1, 0])
     expect(after.notes).toEqual(before.notes)
+  })
+
+  it('整词全中的消息给过全文、只给出仅子串那条时照旧给仅子串那句说明', async () => {
+    const { retrieval, deps } = await setup([row(0, 2, '写锁 timeout'), row(20, 22, '抄写锁定 timeout')], '写锁 timeout')
+    const finish = (wasGiven?: (segment: { seq: number }) => boolean) => finishDialogue(retrieval, { ...deps, budget: () => 1500 }, wasGiven ? { wasGiven } : {})
+    expect((await finish()).notes).not.toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
+    expect((await finish(segment => segment.seq === 2)).notes).toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
   })
 
   it('本会话给过全文的补位消息不列进已给过的说明', async () => {

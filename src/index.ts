@@ -150,8 +150,6 @@ export interface Config {
     dialogueTokenBudget: Volatile<number>
     /** 命中的记忆是否带上出处那一轮的一问一答。缺省开。 */
     memoryQuotes: Volatile<boolean>
-    /** 原话第一轮结果弱时，是否让模型从原话里挑词再搜一次。只在 source 含原话时起作用。 */
-    queryExpansion: Volatile<boolean>
     /** 原话检索是否包含工具结果（库里只收报错和短输出）。只在查询时过滤，切换不重建对话记录库。 */
     dialogueToolResults: Volatile<boolean>
     /**
@@ -270,7 +268,6 @@ export const Config = z.object({
     source: z.union(SEARCH_SOURCES).default('both').volatile(),
     dialogueTokenBudget: z.number().default(DIALOGUE_BUDGET_DEFAULT).volatile(),
     memoryQuotes: z.boolean().default(true).volatile(),
-    queryExpansion: z.boolean().default(true).volatile(),
     dialogueToolResults: z.boolean().default(false).volatile(),
     outputCharBudget: z.number().default(SEARCH_OUTPUT_DEFAULT_CHARS).volatile(),
   }),
@@ -585,7 +582,6 @@ export async function apply(ctx: Context, config: Config) {
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
   const registerSearch = () => ctx.tools.register(createSearchTool({
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
-    expansion: { isEnabled: () => config.search.queryExpansion.get(), host, selections },
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
     outputBudget: () => config.search.outputCharBudget.get(),

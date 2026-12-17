@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { expansionPinnedCount, fusionInputOf } from '../src/tools/dialogue-search.ts'
+import { fusionInputOf } from '../src/tools/dialogue-search.ts'
 import { fuseMessages, messageKey, rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
@@ -215,52 +215,71 @@ describe('多路按名次融合', () => {
   })
 
   it('三路以上照样合并，原始分数不参与', () => {
-    const fused = fuseLanes([lane('dialogue', ['a', 'b']), lane('memory', ['b', 'c']), lane('expansion', ['c', 'b'])])
+    const fused = fuseLanes([lane('dialogue', ['a', 'b']), lane('memory', ['b', 'c']), lane('semantic', ['c', 'b'])])
     expect(fused.map(f => f.target)).toEqual(['b', 'c', 'a'])
-    expect(fused.find(f => f.target === 'b')!.sources.map(s => s.lane)).toEqual(['memory', 'dialogue', 'expansion'])
+    expect(fused.find(f => f.target === 'b')!.sources.map(s => s.lane)).toEqual(['memory', 'dialogue', 'semantic'])
   })
 
-  it('哪一路的前几名固定是参数：换固定的那一路，头部跟着变', () => {
+  it('任一路的第一名都能被双路命中超过', () => {
     const lanes = [lane('dialogue', ['a', 'b', 'c']), lane('memory', ['c', 'b'])]
     expect(fuseLanes(lanes).map(f => f.target)).toEqual(['c', 'b', 'a'])
-    expect(fuseLanes(lanes, { lane: 'dialogue', count: 1 }).map(f => f.target)).toEqual(['a', 'c', 'b'])
-    expect(fuseLanes(lanes, { lane: 'memory', count: 1 }).map(f => f.target)).toEqual(['c', 'b', 'a'])
   })
 })
 
-async function fuseSemantic(texts: string[], semanticIds: string, fillCount = 0, expansionIds = '') {
+async function fuseSemantic(texts: string[], semanticIds: string, fillCount = 0) {
   const tokenizer = await dialogueTokenizer()
   const messages = rank(texts.map((text, i) => hit('abcdef'[i], 1, text)), tokenizer)
   const order = (ids: string, text: string) => [...ids].map(id => rank([hit(id, 1, text)], tokenizer)[0]!)
   const semantic = order(semanticIds, '相关原话')
-  const expansions = expansionIds ? [{ name: 'expansion', order: order(expansionIds, 'beta') }] : []
   const retrieval = { messages, fillCount }
-  const lanes = fusionInputOf(retrieval, expansions, semantic)
-  const fused = fuseMessages({ ...lanes, expansions, expansionWeight: 0.9, pinnedCount: expansionPinnedCount(retrieval), originalQuery: 'alpha beta', tokenizer })
+  const lanes = fusionInputOf(retrieval, semantic)
+  const fused = fuseMessages({ ...lanes, originalQuery: 'alpha beta', tokenizer })
   return { fused, ids: fused.map(m => m.sessionId).join(''), fillKeys: lanes.fillKeys }
 }
 
-it('缺词时向量可把第四条提到最前，有有效扩查时只固定首轮前三条', async () => {
+it('向量可以把缺词第四条或全中第五条提到最前', async () => {
   const partial = Array(4).fill('alpha')
   expect((await fuseSemantic(partial, 'd')).ids).toBe('dabc')
-  expect((await fuseSemantic(partial, 'd', 0, 'd')).ids).toBe('abcd')
-  expect((await fuseSemantic(Array(5).fill('alpha beta'), 'e')).ids).toBe('abced')
+  expect((await fuseSemantic(Array(5).fill('alpha beta'), 'e')).ids).toBe('eabcd')
 })
 
-it('向量或扩查也命中的补位消息只按新路计分，仍保留原来的关键词证据', async () => {
+it('向量也命中的补位消息只按新路计分，仍保留原来的关键词证据', async () => {
   const texts = ['alpha beta', 'alpha', 'alpha', 'alpha', 'alpha']
-  const { fused, ids, fillKeys } = await fuseSemantic(texts, 'bc', 4, 'ce')
-  expect(ids).toBe('acdeb')
-  expect([...fillKeys]).toEqual([messageKey(fused[2])])
-  expect(fused[1].via).toEqual(['expansion', 'semantic'])
-  expect(fused[4]).toMatchObject({ via: ['semantic'], matched: ['alpha'] })
+  const { fused, ids, fillKeys } = await fuseSemantic(texts, 'bc', 4)
+  expect(ids).toBe('abdce')
+  expect([...fillKeys]).toEqual([messageKey(fused[2]), messageKey(fused[4])])
+  for (const i of [1, 3]) expect(fused[i]).toMatchObject({ via: ['semantic'], matched: ['alpha'] })
 })
 
-it('向量与原查询或扩查重合不占三条纯语义名额，纯语义消息没有关键词证据', async () => {
-  const { fused, ids } = await fuseSemantic(['alpha'], 'abcde', 0, 'bf')
-  expect(ids).toBe('abfcde')
+it('向量与原查询重合不占三条纯语义名额，纯语义消息没有关键词证据', async () => {
+  const { fused, ids } = await fuseSemantic(['alpha'], 'abcde')
+  expect(ids).toBe('abcd')
   expect(fused[0].via).toEqual(['original', 'semantic'])
-  expect(fused[1].via).toEqual(['expansion', 'semantic'])
   expect(fused[3]).toMatchObject({ tier: 'partial', matched: [], originalMatched: [], via: ['semantic'] })
   expect((await fuseSemantic([], 'abcdef')).ids).toBe('abc')
+})
+
+it('原话关键词和向量等权，同名次关键词在前，纯向量第一超过关键词第二', async () => {
+  expect((await fuseSemantic(['alpha', 'alpha'], 'c')).ids).toBe('acb')
+})
+
+it('原话关键词第一全中，第二同时是向量第一时排到最前', async () => {
+  expect((await fuseSemantic(['alpha beta', 'alpha beta'], 'b')).ids).toBe('ba')
+})
+
+describe('融合时各路的权重', () => {
+  const lanes = (weight?: number) => [
+    { name: 'dialogue', items: [{ id: 's1', target: 't1', rank: 2 }] },
+    { name: 'semantic', items: [{ id: 's2', target: 't2', rank: 1 }], ...(weight === undefined ? {} : { weight }) },
+  ]
+  it('权重低的一路名次再靠前，也排在原查询那一路后面', () => {
+    const fused = fuseLanes(lanes(0.5))
+    expect(fused.map(f => f.target)).toEqual(['t1', 't2'])
+    expect(fused[1]!.score).toBeCloseTo(0.5 / (RRF_K + 1), 12)
+    expect(fused[0]!.score).toBeCloseTo(1 / (RRF_K + 2), 12)
+  })
+  it('不给权重和给 1 一样', () => {
+    expect(fuseLanes(lanes())).toEqual(fuseLanes(lanes(1)))
+    expect(fuseLanes(lanes()).map(f => f.target)).toEqual(['t2', 't1'])
+  })
 })

@@ -297,19 +297,6 @@ async function run(job: Job) {
       if (job.corpus === 'shaped') {
         const searchDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both' as const, memoryQuotes: () => true }
         const exec = { signal: new AbortController().signal } as ToolRunContext
-        const { ModelSelectionStore } = await import('../src/governance/background-llm.ts')
-        let expansionCalls = 0
-        const expansion = { isEnabled: () => true, selections: new ModelSelectionStore(new InMemoryKvTable()), wait: () => new Promise<void>(() => {}), host: {
-          llmOf: () => ({ complete: async () => { expansionCalls++; return [SHAPED_QUERIES.q2, SHAPED_QUERIES.q5, SHAPED_QUERIES.pressure].join('\n') } }),
-          llmForRoute: () => null, modelCatalog: () => undefined, readSessionLog: host.readSessionLog,
-        } }
-        await measure('expanded', async () => {
-          expansionCalls = 0
-          const result = await executeSearch({ query: 'absentword', source: 'dialogue' }, exec, { ...searchDeps, expansion })
-          assert.equal(expansionCalls, 1, '完整扩查链调用一次关键词生成')
-          assert(result.dialogueText?.includes('<past-dialogue>'), '三组固定词应补到原话')
-          assert(!result.dialogueText!.includes('这次没能按相关的词补搜'), '扩查应完成')
-        })
         // 全文匹配规模另开只读连接数，不带 LIMIT，也不计入耗时。
         const fts = new DatabaseSync(job.db, { readOnly: true })
         try {

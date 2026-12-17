@@ -12,11 +12,9 @@ import type { VectorSearch } from '../vector/lifecycle.ts'
 
 // 给纯语义补入和已有关键词命中都留出候选。
 const VECTOR_LIMIT = 20
-// 单路相似度不足以压过靠前的关键词命中，纯语义补入还要限制总量。
-const VECTOR_WEIGHT = 0.5
+// 向量与关键词同权，纯语义命中只占部分名额。
+const VECTOR_WEIGHT = 1
 const SEMANTIC_LIMIT = 3
-// 仅保护排在最前面的连续全中项，让后面的双路命中有机会靠前。
-const PINNED_LIMIT = 3
 
 function laneItems(keys: readonly string[]) {
   return keys.map((target, i) => ({ target, id: target, rank: i + 1 }))
@@ -55,12 +53,10 @@ export async function semanticMemoryCandidates(
     const c = byCopy.get(target)!
     return c.tier === 'semantic' || (c.tier !== 'prior-state' && !isPendingDelegated(c.record))
   })
-  let count = 0
-  while (count < PINNED_LIMIT && current[count]?.tier === 'all' && !isPendingDelegated(current[count].record)) count++
   const fused = fuseLanes([
     { name: 'keyword', items: laneItems(keywords) },
     { name: 'semantic', items: semantic, weight: VECTOR_WEIGHT },
-  ], { lane: 'keyword', count })
+  ])
   let added = 0
   const ranked = pendingLast(fused.map(row => byCopy.get(row.target)!))
   return [...ranked.filter(c => c.tier !== 'semantic' || ++added <= SEMANTIC_LIMIT), ...prior]

@@ -14,14 +14,12 @@ import type { RawEvent } from '../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import {
-  createContextFilter, finishDialogue, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS,
+  createContextFilter, finishDialogue, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS,
   type DialogueFusionInput, type DialogueRetrieval, type DialogueSearchDeps,
 } from '../src/tools/dialogue-search.ts'
 import { fuseMessages, termMatchesOf, type DialogueMessageCandidate } from '../src/search/dialogue-rank.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_REREAD_EMPTY_NOTE, omittedNote } from '../src/search/dialogue-format.ts'
-import { EXPANSION_LANE_WEIGHT, EXPANSION_PINNED_MESSAGES } from '../src/tools/query-expansion.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
-import { expandedRetrieval } from '../src/tools/search.ts'
 
 // 全文索引一条消息一行：存储层用真 node:sqlite、临时目录，三列索引词手写（空格分开的词），分词器另测。
 
@@ -465,11 +463,11 @@ const wColumns = (path: string) => {
 }
 const pending = (store: DialogueRecordStore) => { const s = store.state(); return s.status === 'none' ? 'none' : s.write.wRewriteAfter }
 
-/** 没有当前会话参与的一次查询：查库、定档、挑段；默认不补位（扩查各路的口径），fill 为 true 时按首轮原查询补位。 */
-function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], query: string, opts: { includeTools?: boolean; evidence?: number; fill?: boolean } = {}) {
+/** 没有当前会话参与的一次查询：查库、定档、挑段；默认不补位，fill 为 true 时按首轮原查询补位。 */
+function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], query: string, opts: { includeTools?: boolean; fill?: boolean } = {}) {
   const includeTools = opts.includeTools ?? false
   const filter = createContextFilter(ELSEWHERE)
-  return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(store, gen, includeTools, filter.isInContext), opts.evidence ?? DIALOGUE_EVIDENCE_MAX_TOKENS, opts.fill ?? false)
+  return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(store, gen, includeTools, filter.isInContext), opts.fill ?? false)
 }
 const ELSEWHERE = { workspacePath: '/w/app', session: { id: 'elsewhere', lastSeq: 0, handle: { surface: { nodes: [] } } } }
 
@@ -595,7 +593,7 @@ describe('检索', () => {
       })
       if (!ok) throw new Error('提交失败')
     }
-    const run = (query: string, opts: { includeTools?: boolean; evidence?: number; fill?: boolean } = {}) => rank(store, gen, t, sessions, query, opts)
+    const run = (query: string, opts: { includeTools?: boolean; fill?: boolean } = {}) => rank(store, gen, t, sessions, query, opts)
     return { store, gen, sessions, put, run, finish: (ranked: ReturnType<typeof run>, input?: DialogueFusionInput) => finish(store, gen, t, sessions, ranked, input) }
   }
   const fillers = (n: number, text = '闲聊几句') => Array.from({ length: n }, (_, i) => [`${text} ${i}`])
@@ -705,7 +703,7 @@ describe('检索', () => {
         const target = result.messages.find(m => m.seq === 1)!
         expect(target).toMatchObject({ tier: 'partial', matched: ['alpha', 'beta'], matchedTermCount: 1 })
         expect(target.segments.map(s => s.matched)).toEqual([['alpha', 'beta']])
-        const fused = fuseMessages({ original: result.messages, expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: EXPANSION_PINNED_MESSAGES, originalQuery: result.query, tokenizer })
+        const fused = fuseMessages({ original: result.messages, originalQuery: result.query, tokenizer })
         expect(fused.find(m => m.seq === 1)!.originalMatched).toEqual(['alpha', 'beta'])
         if (extraTerms === 0) {
           const finished = await finish(result)
@@ -884,28 +882,20 @@ describe('检索', () => {
       expect(result.messages.every(m => picked(m).join() === [[1, ['needle']]].join())).toBe(true)
     })
 
-    it('扩查路（上限三分之一）前 12 条正常挑段；融合、装填和最终说明按实际给出的段算，「另有 N 条」等于没给出的消息数', async () => {
+    it('融合、装填和最终说明按实际给出的段算，「另有 N 条」等于没给出的消息数', async () => {
       const { put, run, finish } = library()
       put('orig', Array.from({ length: 60 }, () => long('needle anchor')))
-      put('more', Array.from({ length: 60 }, () => long('other needle')))
+      put('more', Array.from({ length: 60 }, () => long('needle anchor')))
       const original = run('needle anchor')
-      expect(original.messages.map(m => m.sessionId)).toEqual(Array(60).fill('orig'))
-      const expansion = run('other', { evidence: DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS })
-      expect(expansion.messages).toHaveLength(60)
-      expect(expansion.messages.map(picked)).toEqual([
-        ...Array.from({ length: 12 }, () => [[5, ['other']]]),
-        ...Array.from({ length: 48 }, () => [[0, []]]),
-      ])
-      const fused = fuseMessages({ original: original.messages, expansions: [{ name: 'e1', order: expansion.messages }], expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: EXPANSION_PINNED_MESSAGES, originalQuery: original.query, tokenizer })
+      const fused = fuseMessages({ original: original.messages, originalQuery: original.query, tokenizer })
       expect(fused).toHaveLength(120)
-      const source = new Map([...original.messages, ...expansion.messages].map(m => [keyOf(m), m]))
+      const source = new Map(original.messages.map(m => [keyOf(m), m]))
       for (const message of fused) {
         const from = source.get(keyOf(message))!
+        expect(message.originalMatched).toEqual(from.matched)
         expect([message.tier, message.matched, message.score]).toEqual([from.tier, from.matched, from.score])
-        // 扩查独有的消息按选中的段算原查询的命中项：段换成第 0 段后没有 needle
-        if (message.sessionId === 'more') expect(message.originalMatched).toEqual(picked(from)[0]![0] === 5 ? ['needle'] : [])
       }
-      const finished = await finish(original, { expansions: [{ name: 'e1', order: expansion.messages }] })
+      const finished = await finish(original)
       const hits = finished.windows.flatMap(w => w.messages).filter(m => m.isHit)
       expect(hits.length).toBeGreaterThan(0)
       for (const hit of hits) expect(hit.matched).toEqual([...new Set(hit.segments.flatMap(s => s.matched))])
@@ -927,23 +917,21 @@ describe('检索', () => {
       return { ...lib, original }
     }
 
-    it('扩查固定在最前的只取全中那批：全中只有一条就只固定一条，补位消息按融合分数排', async () => {
-      const { store, put, run, original, finish } = filledLibrary()
+    it('向量第一和关键词第一同分，排在补位消息前面', async () => {
+      const { store, gen, put, original, finish } = filledLibrary()
       const [, firstFill, secondFill] = original.messages
-      put('px', [['gamma 扩查找到的']])
-      const found = run('gamma').messages
+      put('px', [['gamma 向量找到的']])
       const neighbors = vi.spyOn(store, 'neighborsOf')
-      // 两路扩查都把一条新消息排第一：它的融合分数超过两条补位消息，补位消息没被固定，排到它后面；全中那条固定在最前
-      await finish(original, { expansions: [{ name: 'e1', order: found }, { name: 'e2', order: found }] })
+      await finish(original, { semantic: { deadline: Infinity, hits: [{ sessionId: 'px', revision: store.session(gen, 'px')!.revision, seq: 1, segment: 0 }] } })
       expect(neighbors.mock.lastCall![1].map(keyOf)).toEqual(['full#1', 'px#1', keyOf(firstFill!), keyOf(secondFill!)])
     })
 
-    it('扩查也找到的补位消息只按扩查给分：不靠补位多拿原查询那一路的分数，排在原查询那一路的补位消息后面', async () => {
-      const { store, original, finish } = filledLibrary()
+    it('向量也找到的补位消息只按向量给分，不靠补位多拿关键词分数', async () => {
+      const { store, gen, original, finish } = filledLibrary()
       const [, firstFill, secondFill] = original.messages
       const neighbors = vi.spyOn(store, 'neighborsOf')
-      await finish(original, { expansions: [{ name: 'e1', order: [secondFill!] }] })
-      expect(neighbors.mock.lastCall![1].map(keyOf)).toEqual(['full#1', keyOf(firstFill!), keyOf(secondFill!)])
+      await finish(original, { semantic: { deadline: Infinity, hits: [{ sessionId: secondFill.sessionId, revision: store.session(gen, secondFill.sessionId)!.revision, seq: secondFill.seq, segment: 0 }] } })
+      expect(neighbors.mock.lastCall![1].map(keyOf)).toEqual(['full#1', keyOf(secondFill!), keyOf(firstFill!)])
     })
 
     it('全中那批补读后一条不剩、补位消息读到了：照旧说明原话读取时有变动，补位消息照常给出', async () => {
@@ -965,17 +953,14 @@ describe('检索', () => {
       expect(finished.windows.flatMap(w => w.messages).filter(m => m.isHit).map(keyOf)).toEqual(['pa#1'])
     })
 
-    it('扩查各路只看自己的查询，不补位', () => {
-      const { store, gen, sessions, original } = filledLibrary()
+    it('关闭补位时只查全中消息', () => {
+      const { store, run } = filledLibrary()
       const search = vi.spyOn(store, 'search')
       const counts = vi.spyOn(store, 'countMessages')
-      const expanded = expandedRetrieval(['alpha beta'], {
-        retrieval: retrievalOf(store, gen, tokenizer, sessions, original), dialogue: { store } as unknown as DialogueSearchDeps,
-        ctx: undefined as never, tokenizer, input: {}, top: [],
-      })
+      const result = run('alpha beta')
       expect(search).toHaveBeenCalledTimes(1)
       expect(counts).not.toHaveBeenCalled()
-      expect(expanded!.input.expansions![0]!.order.map(m => [m.sessionId, m.tier])).toEqual([['full', 'all']])
+      expect(result.messages.map(m => [m.sessionId, m.tier])).toEqual([['full', 'all']])
     })
   })
 })
@@ -984,9 +969,9 @@ describe('检索', () => {
 function retrievalOf(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], ranked: ReturnType<typeof rank>): DialogueRetrieval {
   const contextFilter = createContextFilter(ELSEWHERE)
   return {
-    kind: 'ready', query: ranked.query, tokenizer: t, gen, notes: [], isComplete: true, includeTools: false, contextFilter, allowed: new Set(sessionIds),
+    kind: 'ready', query: ranked.query, tokenizer: t, gen, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds),
     messages: ranked.messages, fillCount: ranked.fillCount, isRereadEmpty: ranked.isRereadEmpty, includesCurrent: false, relaxation: ranked.relaxation,
-    messageOf: messageReader(store, gen, false, contextFilter.isInContext), backgroundRead: { failed: false },
+    messageOf: messageReader(store, gen, false, contextFilter.isInContext),
   }
 }
 

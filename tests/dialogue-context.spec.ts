@@ -207,7 +207,7 @@ it('上下文没有匹配消息时不加排除说明，读不到上下文时不�
   expect(unknown.notes.join('')).toContain(NOTE)
 })
 
-it('放宽后的排除计数只用保留词的 OR 查询，扩查不重复计数', async () => {
+it('放宽后的排除计数只用保留词的 OR 查询，单独查候选不重复计数', async () => {
   const { context, dialogue, add, tokenizer, gen } = await setup({ surface: { nodes: [11, 12] } })
   db.removeSession('cur'); db.removeSession('other')
   add('cur', [{ seq: 11, turnSeq: 10, text: 'alpha' }, { seq: 12, turnSeq: 10, text: 'beta' }])
@@ -216,9 +216,9 @@ it('放宽后的排除计数只用保留词的 OR 查询，扩查不重复计数
   const result = await searchDialogue({ query: 'alpha beta absentword' }, context, dialogue)
   expect(result.notes).toContain('当前对话里还有 2 条消息也含这些词，它们还在上下文里，没有列出。')
   expect(count.mock.calls[0]!.slice(0, 2)).toEqual([gen, ['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR ')])
-  const { queryAndRank, messageReader, DIALOGUE_EVIDENCE_MAX_TOKENS } = await import('../src/tools/dialogue-search.ts')
+  const { queryAndRank, messageReader } = await import('../src/tools/dialogue-search.ts')
   const filter = createContextFilter(context)
-  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS, true)
+  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext), true)
   expect(count).toHaveBeenCalledTimes(1)
 })
 

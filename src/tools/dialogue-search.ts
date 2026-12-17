@@ -10,7 +10,6 @@ import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omi
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill } from '../search/dialogue-windows.ts'
 import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
-import { EXPANSION_LANE_WEIGHT, EXPANSION_PINNED_MESSAGES } from './query-expansion.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
 import type { HostSession, HostSessionEntry } from './host-session.ts'
@@ -98,7 +97,7 @@ export function createContextFilter(context: SearchContext): DialogueContextFilt
 /** 一条消息进索引的可见段和总段数。 */
 export type MessageOf = (message: Pick<DialogueSegment, 'sessionId' | 'seq'>) => { segments: DialogueSegment[]; segmentCount: number }
 
-/** 按会话和消息缓存进索引的可见段；每轮检索新建读取器，扩查不沿用首轮缓存。 */
+/** 按会话和消息缓存进索引的可见段，每次检索新建读取器。 */
 export function messageReader(store: DialogueSearchDeps['store'], gen: number, includeTools: boolean, isInContext: DialogueContextFilter['isInContext']): MessageOf {
   const messages = new Map<string, ReturnType<MessageOf>>()
   return message => {
@@ -160,13 +159,10 @@ export const COVERAGE_ORDER_MAX_TERMS = 8
 /** 按码点限制原话查询长度，控制计数和全文表达式的大小。 */
 export const DIALOGUE_QUERY_MAX_CHARS = 2048
 /**
- * 首轮挑段时重新分词的文字量上限（token），扩查每一路是它的三分之一。挑段的耗时和文字量成正比，用这个上限控制一次检索在本机挑段的耗时；
+ * 首轮挑段时重新分词的文字量上限（token）。挑段的耗时和文字量成正比，用这个上限控制一次检索在本机挑段的耗时；
  * 到了上限，后面的消息给第 0 段、不丢。它不管送给模型的原话量（那由原话 token 上限和整次输出字数上限管）。
- * 只限挑段；融合时按原查询给扩查消息算命中项的分词另计。
  */
 export const DIALOGUE_EVIDENCE_MAX_TOKENS = 100_000
-/** 扩查每一路挑段的文字量上限：几路扩查加起来和首轮同一个量级。 */
-export const DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS = Math.floor(DIALOGUE_EVIDENCE_MAX_TOKENS / 3)
 
 /** 首轮放宽信息供输出说明使用；全词命中或空查询时 counts 为 undefined（全词命中且补位时也计数，但只用来挑补位的保留项，不放进这里）。 */
 export interface DialogueRelaxation {
@@ -178,7 +174,7 @@ export interface DialogueRelaxation {
   /** 条数顺序对应原查询去重后的检索项。 */
   counts: DialogueMessageCounts | undefined
   isLimited: boolean
-  /** 首轮候选中的缺词消息数，扩查说明沿用这一数量。 */
+  /** 首轮候选中的缺词消息数。 */
   partialMessages: number
 }
 
@@ -227,16 +223,15 @@ function relaxedQuery(store: DialogueSearchDeps['store'], gen: number, terms: st
 }
 
 /**
- * 同一查询口径供首轮和扩查复用，所有读库同步完成。档位由查询定：全中查询交回的消息，整词式也命中的是全中、其余是仅子串；
+ * 所有读库同步完成。档位由查询定：全中查询交回的消息，整词式也命中的是全中、其余是仅子串；
  * 放宽查询交回的是缺词。之后挑段不改档位。isRereadEmpty：查询本身（不含补位）找到过候选、补读之后一条都不剩，说明里不能下「没有命中」的结论；
  * 补位消息读到了也照样是 true，全中那批的说明和不补位时一样。
  * fill：首轮原查询传 true。检索项至少两个、全中查询交回了消息且不到候选上限时，照放宽的做法再查一次含部分检索项的消息，
  * 去掉和全中重复的，接在全中那批后面（缺词档，交回的 fillCount 是条数）；全中那批的名次、挑段和 relaxation 都和不补时一样。
- * 扩查各路传 false：只看自己的查询，不补位。
  */
 export function queryAndRank(
   query: string, tokenizer: DialogueTokenizer, store: DialogueSearchDeps['store'], gen: number, sessionIds: string[], includeTools: boolean,
-  excludeMessages: DialogueSearchOptions['excludeMessages'], messageOf: MessageOf, evidenceMaxTokens: number, fill: boolean,
+  excludeMessages: DialogueSearchOptions['excludeMessages'], messageOf: MessageOf, fill: boolean,
 ) {
   query = [...query].slice(0, DIALOGUE_QUERY_MAX_CHARS).join('')
   const match = tokenizer.match(query)
@@ -269,7 +264,7 @@ export function queryAndRank(
     fillTerms = relaxed.terms
   }
   // 全中那批先挑段，补位那批按保留项挑、只用剩下的文字量
-  const ranker = createMessageRanker({ messageOf, query, tokenizer, evidenceMaxTokens })
+  const ranker = createMessageRanker({ messageOf, query, tokenizer, evidenceMaxTokens: DIALOGUE_EVIDENCE_MAX_TOKENS })
   const ranked = ranker.rank(candidates, relaxation.isRelaxed ? relaxation.terms : undefined)
   const fillMessages = ranker.rank(fillCandidates, fillTerms)
   if (relaxation.isRelaxed) relaxation.partialMessages = ranked.length
@@ -289,27 +284,24 @@ export type DialogueUnready = DialogueSearchResult & { kind: 'off' | 'unavailabl
 /** 查库、排好分档的一次原话检索：融合和装填之前的那一半，都出自同一次读库。 */
 export interface DialogueRetrieval {
   kind: 'ready'
-  /** 首轮原查询和分词器，扩查选片段仍沿用它们。 */
+  /** 首轮原查询和分词器。 */
   query: string
   tokenizer: DialogueTokenizer
   gen: number
   notes: string[]
   isComplete: boolean
-  includeTools: boolean
   contextFilter: DialogueContextFilter
   /** 这次检索现查会话表放行的会话。 */
   allowed: ReadonlySet<string>
   messages: DialogueMessageCandidate[]
   /** messages 最后这么多条是补位补进的缺词消息，前面的是首轮查询本身交回的（全中，或没有全中时放宽查到的）。 */
   fillCount: number
-  /** 首轮查询本身（不含补位）或某一路扩查找到过候选，补读之后一条都不剩（期间会话被移出或重收）。 */
+  /** 首轮查询本身（不含补位）找到过候选，补读之后一条都不剩（期间会话被移出或重收）。 */
   isRereadEmpty: boolean
   /** 当前会话在统计范围内，含已在上下文中的消息。 */
   includesCurrent: boolean
   relaxation: DialogueRelaxation
   messageOf: MessageOf
-  /** 首轮和扩查共用，首次邻居读取失败后本次检索不再读邻居。 */
-  backgroundRead: { failed: boolean }
 }
 
 /** 追水位、放行、查库、排序；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
@@ -336,23 +328,21 @@ export async function retrieveDialogue(args: { query: string }, context: SearchC
   }
   const includeTools = deps.includeTools?.() ?? false
   const messageOf = messageReader(deps.store, gen, includeTools, contextFilter.isInContext)
-  const { messages, fillCount, relaxation, actualMatch, query, isRereadEmpty } = queryAndRank(args.query, tokenizer, deps.store, gen, sessionIds, includeTools, contextFilter.excludeMessages, messageOf, DIALOGUE_EVIDENCE_MAX_TOKENS, true)
+  const { messages, fillCount, relaxation, actualMatch, query, isRereadEmpty } = queryAndRank(args.query, tokenizer, deps.store, gen, sessionIds, includeTools, contextFilter.excludeMessages, messageOf, true)
   if (query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
   if (actualMatch !== undefined && contextFilter.excludeMessages !== undefined && sessionIds.includes(context.session.id)) {
     const excluded = deps.store.countExcluded(gen, actualMatch, { speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages: contextFilter.excludeMessages })
     if (excluded > 0) notes.push(excludedMessagesNote(excluded))
   }
-  return { kind: 'ready', query, tokenizer, gen, notes, isComplete, includeTools, contextFilter, allowed: new Set(sessionIds), messages, fillCount, isRereadEmpty, relaxation, includesCurrent: sessionIds.includes(context.session.id), messageOf, backgroundRead: { failed: false } }
+  return { kind: 'ready', query, tokenizer, gen, notes, isComplete, contextFilter, allowed: new Set(sessionIds), messages, fillCount, isRereadEmpty, relaxation, includesCurrent: sessionIds.includes(context.session.id), messageOf }
 }
 
 /** 融合和装填时别的路带来的东西；只查原话时都没有。 */
 export interface DialogueFusionInput {
   /** 记忆的名次仍按轮传入，融合时投到该轮最靠前的命中消息。 */
   memory?: FusionLane
-  /** 重装填只沿用向量名次和定位，不保留首轮读到的正文。 */
+  /** 向量只提供名次和定位，补读前核对会话修订号。 */
   semantic?: { deadline: number; hits: Array<{ sessionId: string; revision: number; seq: number; segment: number }> }
-  /** 每路扩查按自己的查询判档，首轮原话顺序保持不变。 */
-  expansions?: Array<{ name: string; order: DialogueMessageCandidate[] }>
   /** 别处已经给出的段（附在记忆下面的原话）：不再给、不计费。 */
   given?: ReadonlySet<string>
   /** 已附在记忆下面的轮：这些轮里装进来的段并到记忆下面，不在原话段里出现，也不再带前后轮。 */
@@ -362,7 +352,7 @@ export interface DialogueFusionInput {
    * 记忆这次只给了节选时正文是 undefined，不判从略。
    */
   related?: ReadonlyMap<string, RelatedMemory>
-  /** 这一段原话本会话里给过全文（内容没变）：不再给正文。整次检索同一个判定，首轮和扩查重组用同一个；没传时都算没给过。 */
+  /** 这一段原话本会话里给过全文（内容没变）：不再给正文。没传时都算没给过。 */
   wasGiven?: SegmentGiven
 }
 
@@ -379,8 +369,6 @@ export interface DialogueRefit {
   segments: number
   /** segments 里末尾补位那批的段数：整次输出字数上限先减它们，减掉不出上限说明。 */
   fillSegments: number
-  /** 草稿说明条数，收尾保留调用方随后追加的扩查说明。 */
-  noteCount: number
   fill: DialogueWindowFill
   /**
    * shownQuotes：最终还显示着的附原话段（含从略的），「第一条」和没列出的条数按它算。
@@ -394,17 +382,12 @@ export interface DialogueRefit {
 /** 原话一路的输出，附带要并入记忆的段和收尾入口。 */
 export type FinishedDialogue = DialogueSearchResult & { merged: DialogueWindowFill['merged']; refit?: DialogueRefit }
 
-/** 扩查时固定在最前的首轮消息数：只从首轮查询本身交回的那批里取，补位消息不固定，不足就少固定。 */
-export function expansionPinnedCount(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'>): number {
-  return Math.min(EXPANSION_PINNED_MESSAGES, retrieval.messages.length - retrieval.fillCount)
-}
-
 /**
- * 补位消息也被扩查或向量找到时随主批装填，只给新路的票。仅向量把它带回来时保留补位挑出的关键词证据。
+ * 向量也找到的补位消息随主批装填，只计向量名次，保留补位挑出的关键词证据。
  * 按产品口径重算融合的脚本也用这一份。
  */
-export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'>, expansions: DialogueFusionInput['expansions'] = [], semantic: DialogueMessageCandidate[] = []) {
-  const main = new Set([...expansions.flatMap(expansion => expansion.order.map(messageKey)), ...semantic.map(messageKey)])
+export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'>, semantic: DialogueMessageCandidate[] = []) {
+  const main = new Set(semantic.map(messageKey))
   const filled = new Map(retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(m => [messageKey(m), m]))
   const fillKeys = new Set([...filled.keys()].filter(key => !main.has(key)))
   return {
@@ -416,22 +399,18 @@ export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'f
 
 function fusedOrder(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, input: DialogueFusionInput) {
   const fuse = (semantic: DialogueMessageCandidate[]) => {
-    const lanes = fusionInputOf(retrieval, input.expansions, semantic)
-    const messages = fuseMessages({ ...lanes, expansions: input.expansions, memory: input.memory,
-      expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: expansionPinnedCount(retrieval), originalQuery: retrieval.query, tokenizer: retrieval.tokenizer })
+    const lanes = fusionInputOf(retrieval, semantic)
+    const messages = fuseMessages({ ...lanes, memory: input.memory,
+      originalQuery: retrieval.query, tokenizer: retrieval.tokenizer })
     return { messages, fillKeys: lanes.fillKeys }
   }
-  const { semantic, expansions } = input
+  const { semantic } = input
   if (!semantic) return fuse([])
-  // 扩查复用首轮已到手的名次。等待期间会话可能被移出或重收，按修订核对后用本轮读取器取段。
   try {
-    const messageOf = expansions
-      ? messageReader(deps.store, retrieval.gen, retrieval.includeTools, retrieval.contextFilter.isInContext)
-      : retrieval.messageOf
     const candidates = semantic.hits.flatMap(hit => {
       const session = deps.store.session(retrieval.gen, hit.sessionId)
       if (!session || session.isRemoved || session.revision !== hit.revision) return []
-      const { segments, segmentCount } = messageOf(hit)
+      const { segments, segmentCount } = retrieval.messageOf(hit)
       const segment = segments.find(s => s.segment === hit.segment)
       if (!segment) return []
       const { sessionId, seq, turnSeq, at, speaker } = segment
@@ -439,12 +418,10 @@ function fusedOrder(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, inpu
         segments: [{ ...segment, matched: [] }], segmentCount }]
     })
     const order = fuse(candidates)
-    if (expansions || Date.now() < semantic.deadline) return order
+    if (Date.now() < semantic.deadline) return order
   } catch {
     // 向量命中补读或融合失败，仍用已算好的关键词候选装填。
   }
-  // 同一次调用的扩查会复用 input，首轮放弃的向量名次也要一并撤掉。
-  delete input.semantic
   return fuse([])
 }
 
@@ -455,11 +432,9 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
   const pure = new Set(messages.filter(m => m.via.includes('semantic') && !m.matched.length).map(messageKey))
   const hasKeywords = messages.length > pure.size
   let neighbors: ReturnType<DialogueSearchDeps['store']['neighborsOf']> = new Map()
-  if (!retrieval.backgroundRead.failed) {
-    try {
-      neighbors = deps.store.neighborsOf(retrieval.gen, messages.map(({ sessionId, seq }) => ({ sessionId, seq })), { excludeMessages: retrieval.contextFilter.excludeMessages })
-    } catch { retrieval.backgroundRead.failed = true }
-  }
+  try {
+    neighbors = deps.store.neighborsOf(retrieval.gen, messages.map(({ sessionId, seq }) => ({ sessionId, seq })), { excludeMessages: retrieval.contextFilter.excludeMessages })
+  } catch { /* 邻居不可读时仍给出命中消息。 */ }
   // 命中段和邻居里本会话给过全文的：在分窗之前筛掉，不进窗口、不占名额
   const wasGiven = input.wasGiven ?? (() => false)
   const alreadyGiven = new Set([...messages.flatMap(message => message.segments), ...[...neighbors.values()].flatMap(n => [n.before, n.after])]
@@ -489,7 +464,10 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     const { relaxation, tokenizer, query } = retrieval
     const terms = [...new Set(dialogueTerms(query, tokenizer))]
     if (first !== undefined) {
-      if (!relaxation.isRelaxed && first.via.includes('original') && first.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
+      // 向量或记忆可能把子串命中排到整词命中之前，说明按给出的消息里关键词名次最前的一条判。
+      const keywordRank = new Map(retrieval.messages.map((message, i) => [messageKey(message), i]))
+      const lead = shown.filter(m => keywordRank.has(messageKey(m))).sort((a, b) => keywordRank.get(messageKey(a))! - keywordRank.get(messageKey(b))!)[0]
+      if (!relaxation.isRelaxed && lead?.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
       if (relaxation.isRelaxed && messages.length > 0) {
         const weak = judgeTopHit(groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer)), terms, terms.map(term => first.originalMatched.includes(term))).weak
         notes.push(weak ? DIALOGUE_LOW_COVERAGE_NOTE : DIALOGUE_OR_FALLBACK_NOTE)
@@ -502,7 +480,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
       notes.push(pure.size ? '按查询词没有找到原话。' : DIALOGUE_NO_HIT)
     }
     const semanticRefs = shown.filter(m => pure.has(messageKey(m))).map(formatMessageRef)
-    if (semanticRefs.length) notes.push(`这几条按意思相近找到，没有命中查询词（${semanticRefs.join('、')}）。`)
+    if (semanticRefs.length) notes.push(`这几条按意思相近（向量近似）找到，没有命中查询词（${semanticRefs.join('、')}）。`)
     if (relaxation.counts && (retrieval.isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
       const termNote = dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
       if (termNote) notes.push(termNote)
@@ -523,7 +501,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
   const drafted = new Set([...input.given ?? [], ...fill.merged.map(segmentKey)])
   const initial = reassemble(fill.units.length, memory => [...related.values()].some(r => r.memory === memory && r.content !== undefined), drafted, drafted.size > 0)
   return { kind: 'ready', notes: initial.notes, windows: initial.windows, omitted: initial.omitted, ...(initial.givenBefore === undefined ? {} : { givenBefore: initial.givenBefore }), fill, relaxation: retrieval.relaxation,
-    merged: fill.merged, refit: { segments: fill.units.length, fillSegments: fill.fillUnits, noteCount: initial.notes.length, fill, reassemble } }
+    merged: fill.merged, refit: { segments: fill.units.length, fillSegments: fill.fillUnits, fill, reassemble } }
 }
 
 /** 只查原话也走消息融合和窗口装填。 */

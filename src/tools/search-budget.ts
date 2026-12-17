@@ -391,7 +391,7 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
     ...(quoteNote !== '' ? { quoteNote } : {}),
     ...(st.isMatchedDropped ? { matchedTopics: undefined } : {}),
     ...(o.catalog !== undefined ? { catalog: st.catalogKept > 0 ? o.catalog.slice(0, st.catalogKept) : undefined } : {}),
-    ...(dialogue !== undefined ? { dialogueText: renderDialogueSearch(finalDialogue === undefined ? dialogue : { ...dialogue, ...finalDialogue, notes: [...finalDialogue.notes, ...dialogue.notes.slice(dialogue.refit!.noteCount)] }) } : {}),
+    ...(dialogue !== undefined ? { dialogueText: renderDialogueSearch(finalDialogue === undefined ? dialogue : { ...dialogue, ...finalDialogue }) } : {}),
     ...(o.history !== undefined ? { history: historyOut(o.history, st) } : {}),
     // 因长度省掉了行：下一页的 offset 按本页起点加实际给出的版数重算，省掉的几版落到下一页，不漏不重
     ...(o.history !== undefined && st.historyKept < o.history.versions.length

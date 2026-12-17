@@ -414,7 +414,7 @@ it('两千零四十八个不同单字走完整原话检索后仍能查库', asyn
 
 it('三千码点的查询先截断再检索和计数，输出与前两千零四十八码点一致且带说明', async () => {
   const { deps, host } = await setup()
-  const { searchDialogue, queryAndRank, messageReader, createContextFilter, DIALOGUE_EVIDENCE_MAX_TOKENS } = await import('../src/tools/dialogue-search.ts')
+  const { searchDialogue, queryAndRank, messageReader, createContextFilter } = await import('../src/tools/dialogue-search.ts')
   const prefix = `部署 ${'𠀀 '.repeat(1022)}a`
   expect([...prefix]).toHaveLength(2048)
   const query = prefix + 'z'.repeat(952)
@@ -437,6 +437,6 @@ it('三千码点的查询先截断再检索和计数，输出与前两千零四�
   expect(truncated.relaxation).toEqual(direct.relaxation)
   const filter = createContextFilter(context)
   const tokenizer = await deps.dialogue!.tokenizer()
-  const run = (text: string) => queryAndRank(text, tokenizer, db, 1, ['s'], false, filter.excludeMessages, messageReader(db, 1, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS, true)
+  const run = (text: string) => queryAndRank(text, tokenizer, db, 1, ['s'], false, filter.excludeMessages, messageReader(db, 1, false, filter.isInContext), true)
   expect(run(query)).toEqual(run(prefix))
 })
