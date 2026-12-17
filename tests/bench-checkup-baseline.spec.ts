@@ -11,6 +11,9 @@ import { buildSemanticPrompt, planSemanticBatches, semanticMemoryLine } from '..
 import { estimateTokens } from '../src/snapshot.ts'
 import { anchorTerms } from '../src/search/ranking.ts'
 
+// 常规单测只核 300 条档；1000、3000 条档在 CI 的规模基准任务里带 PM_BENCH_ALL_TIERS=1 跑。
+const TIERS = process.env.PM_BENCH_ALL_TIERS === '1' ? [300, 1000, 3000] : [300]
+
 function smallFixture() {
   const fixture = generateCheckupFixture(300, 42)
   const { pairs } = fixture
@@ -48,8 +51,8 @@ it('五种变动各自对照原库，项目热门记忆只重发本轮，按完�
   expect(JSON.stringify(records)).toBe(before)
 })
 
-it('每档七类各有至少五十对，按所属轮次能找回两端并核实分类', () => {
-  for (const count of [300, 1000, 3000]) {
+it('各档七类各有至少五十对，按所属轮次能找回两端并核实分类', () => {
+  for (const count of TIERS) {
     const { records, pairs, topics, hotId } = generateCheckupFixture(count, 42)
     const byId = new Map(records.map(record => [record.id, record]))
     expect(hotId).not.toBe(records[0].id)
@@ -121,26 +124,30 @@ it('每档七类各有至少五十对，按所属轮次能找回两端并核实�
 })
 
 it('命令行与指定文件输出同一份表，各节的表头和行都在（只报数，不核读数）', () => {
+  // 全局等长库只在 1000 条档生成，那几行随大档一起核
+  const count = TIERS.includes(1000) ? 1000 : 300
   const dir = mkdtempSync(join(tmpdir(), 'checkup-'))
   try {
     const path = join(dir, 'result.md')
-    const output = execFileSync(process.execPath, ['scripts/bench-checkup-baseline.ts', '--tier', '1k', '--out', path], { encoding: 'utf8' })
-    expect(output).toMatch(/^\| 混合 1000 \| 无共同词（相邻） \| \d+\/\d+ \|/m)
-    expect(output).toMatch(/^\| 混合 1000 \| 无共同词（远隔或跨类型） \| \d+\/\d+ \|/m)
+    const output = execFileSync(process.execPath, ['scripts/bench-checkup-baseline.ts', '--tier', count === 1000 ? '1k' : '300', '--out', path], { encoding: 'utf8' })
+    expect(output).toMatch(new RegExp(`^\\| 混合 ${count} \\| 无共同词（相邻） \\| \\d+/\\d+ \\|`, 'm'))
+    expect(output).toMatch(new RegExp(`^\\| 混合 ${count} \\| 无共同词（远隔或跨类型） \\| \\d+/\\d+ \\|`, 'm'))
     expect(output).toContain('| 库 | 属性 | 现状同批 | 现状不同批 |')
-    expect(output).toMatch(/^\| 混合 1000 \| 跨主题 \| \d+ \| \d+ \|/m)
-    expect(output).toMatch(/^\| 混合 1000 \| 相邻 \| \d+\/\d+ \|/m)
-    expect(output).toMatch(/^\| 全局等长 1000 \| 全部组合 \| \d+\/\d+ \| [\d.]+% \|/m)
-    expect(output).toMatch(/^\| 全局等长 1000 \| 等长改 \| \d+\/\d+ \| \d+ \|/m)
-    expect(output).toMatch(/^\| 全局等长 1000 \| 加长 \| \d+\/\d+ \| \d+ \|/m)
+    expect(output).toMatch(new RegExp(`^\\| 混合 ${count} \\| 跨主题 \\| \\d+ \\| \\d+ \\|`, 'm'))
+    expect(output).toMatch(new RegExp(`^\\| 混合 ${count} \\| 相邻 \\| \\d+/\\d+ \\|`, 'm'))
+    if (count === 1000) {
+      expect(output).toMatch(/^\| 全局等长 1000 \| 全部组合 \| \d+\/\d+ \| [\d.]+% \|/m)
+      expect(output).toMatch(/^\| 全局等长 1000 \| 等长改 \| \d+\/\d+ \| \d+ \|/m)
+      expect(output).toMatch(/^\| 全局等长 1000 \| 加长 \| \d+\/\d+ \| \d+ \|/m)
+    }
     expect(readFileSync(path, 'utf8')).toBe(output)
   } finally {
     rmSync(dir, { recursive: true })
   }
-}, 60_000)
+})
 
-it('三档库按种子逐字复现记忆和标注，换种子会改变记忆', () => {
-  for (const count of [300, 1000, 3000]) {
+it('各档库按种子逐字复现记忆和标注，换种子会改变记忆', () => {
+  for (const count of TIERS) {
     const fixture = generateCheckupFixture(count, 42)
     expect(fixture.records).toHaveLength(count)
     expect(fixture.records.every(record => memoryRecordSchema.safeParse(record).success)).toBe(true)
@@ -212,7 +219,7 @@ it('按完整送检字段独立复算最稀有共同词，普通画册另有十�
   }
 })
 
-it.each([300, 1000, 3000])('%i 条库按属性交叉计数，每项至少四十对现状不同批', count => {
+it.each(TIERS)('%i 条库按属性交叉计数，每项至少四十对现状不同批', count => {
   const { records, pairs } = generateCheckupFixture(count, 42)
   const { pairResults, attributes } = measureCheckupBaseline(records, pairs)
   const samples = {
@@ -228,7 +235,7 @@ it.each([300, 1000, 3000])('%i 条库按属性交叉计数，每项至少四十�
   }
 })
 
-it.each([300, 1000, 3000])('%i 条库的共同词标注覆盖跨层和项目内部，各组库尾另分主题', count => {
+it.each(TIERS)('%i 条库的共同词标注覆盖跨层和项目内部，各组库尾另分主题', count => {
   const { records, pairs, topics, groups } = generateCheckupFixture(count, 42)
   const byId = new Map(records.map(r => [r.id, r]))
   const common = pairs.filter(p => p.rarestSharedTermCount)
@@ -315,7 +322,7 @@ function recallByOrder(count: number) {
   })
 }
 
-it.each([300, 1000, 3000])('%i 条库各类召回不随并列顺序改变（加不加数字版本加权都一样）', count => {
+it.each(TIERS)('%i 条库各类召回不随并列顺序改变（加不加数字版本加权都一样）', count => {
   const [asc, desc, weightedAsc, weightedDesc] = recallByOrder(count)
   expect(asc).toEqual(desc)
   expect(weightedAsc).toEqual(weightedDesc)

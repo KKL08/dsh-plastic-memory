@@ -15,6 +15,8 @@ export default defineConfig({
   test: {
     // 超过 1 秒的用例在默认 reporter 里标出来，慢文件一眼可见
     slowTestThreshold: 1000,
+    // CI 机器只有 4 核，不少用例的耗时接近默认的 5 秒上限，容易随机超时
+    testTimeout: 20_000,
     // 任何测试文件导入前建本轮隔离根，把 HOME、XDG_*、DSH_HOME 等指进去，结束时查假家目录（见 tests/home-guard.ts）
     globalSetup: ['tests/home-guard.ts'],
     // setupFiles 按列表顺序跑，守卫排第一才先于别的 setup；这一项只在根配置生效，写在 project 里不起作用
