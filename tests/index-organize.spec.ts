@@ -72,8 +72,13 @@ describe('成员分组和分批', () => {
 
   it('一批装到文字量上限为止，装不下另起一批；每条记忆恰好在一批里', () => {
     expect(organizeBatches(files(), ALL)).toEqual([['mem_d', 'mem_a', 'mem_b', 'mem_c']])
-    const small = organizeBatches(files(), ALL, 1)
+    const small = organizeBatches(files(), ALL, undefined, 1)
     expect(small).toEqual([['mem_d'], ['mem_a'], ['mem_b'], ['mem_c']])
+  })
+
+  it('只分指定的成员，顺序照旧；一条都不剩时没有批', () => {
+    expect(organizeBatches(files(), ALL, new Set(['mem_c', 'mem_d']))).toEqual([['mem_d', 'mem_c']])
+    expect(organizeBatches(files(), ALL, new Set())).toEqual([])
   })
 })
 

@@ -86,13 +86,14 @@ export function organizeGroups(files: IndexFiles, members: ReadonlyMap<string, O
 
 /**
  * 成员分批（每批是一组记忆 id）：先是「未整理」，再按主题的当前顺序；一批装到文字量上限为止，一个主题太大就拆成几批。
+ * only 给了就只分其中的成员（同 organizeGroups）。
  * 分批只做一次；问模型前按那时的索引把这批成员重新分组（organizeGroups），前面几批挪过的成员看到的是新位置。
  */
-export function organizeBatches(files: IndexFiles, members: ReadonlyMap<string, OrganizeMember>, budget = ORGANIZE_BATCH_CHARS): string[][] {
+export function organizeBatches(files: IndexFiles, members: ReadonlyMap<string, OrganizeMember>, only?: ReadonlySet<string>, budget = ORGANIZE_BATCH_CHARS): string[][] {
   const batches: string[][] = []
   let batch: string[] = []
   let used = 0
-  for (const group of organizeGroups(files, members)) {
+  for (const group of organizeGroups(files, members, only)) {
     for (const row of group.members) {
       const size = JSON.stringify(row).length
       if (batch.length > 0 && used + size > budget) {

@@ -380,6 +380,63 @@ describe('记下整理过（主题页的「上次整理」）', () => {
   })
 })
 
+describe('整理主题只发有变化的记忆', () => {
+  /** 这一次问模型时「这一批的成员」里的记忆 id，按出现顺序。 */
+  const shownIds = (prompt: { user: string }) =>
+    (JSON.parse(prompt.user.split('## 这一批的成员\n')[1]!) as Array<{ members: Array<{ id: string }> }>).flatMap(g => g.members.map(m => m.id))
+  const ALL_SORTED = [...ASSIGN, { op: 'assign', memoryIds: ['mem_d'], from: UNSORTED_TITLE, to: '设计', about: '设计取舍。' }]
+  const edit = (id: string) => store.updateIfLive({ id }, cur => ({ ...cur, content: `${cur.content}，又补了一句`, updatedAt: NOW + 5 }))
+
+  it('有基线、只有两条变了、未整理组为空：先问一次只有目录的，再只发这两条', async () => {
+    await seed(FOUR)
+    replies.organize = [ALL_SORTED]
+    expect((await dream()).kind).toBe('completed')
+    expect((await layout())[UNSORTED_TITLE]).toEqual([])
+    await edit('mem_a')
+    await edit('mem_c')
+    prompts.organize = []
+    expect((await dream()).kind).toBe('completed')
+    expect(prompts.organize).toHaveLength(2)
+    expect(shownIds(prompts.organize[0]!)).toEqual([])
+    expect(shownIds(prompts.organize[1]!).sort()).toEqual(['mem_a', 'mem_c'])
+  })
+
+  it('没有基线（第一次运行）：照旧先问目录，再把全部在用的记忆按「未整理」、主题顺序发出', async () => {
+    await seed(FOUR)
+    await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '已有主题', memoryIds: ['mem_b'] }, { maxTopics: 30 })
+    expect((await dream()).kind).toBe('completed')
+    expect(prompts.organize).toHaveLength(2)
+    expect(shownIds(prompts.organize[0]!)).toEqual([])
+    expect(prompts.organize[1]!.user).toContain('## 这一批的成员\n[{"topic":"未整理","members":[{"id":"mem_d","name":"写锁设计","summary":"写锁设计的摘要"')
+    expect(shownIds(prompts.organize[1]!)).toEqual(['mem_d', 'mem_a', 'mem_c', 'mem_b'])
+  })
+
+  it('未整理组里的记忆没变也照样发', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    expect((await dream()).kind).toBe('completed')
+    expect((await layout())[UNSORTED_TITLE]).toEqual(['mem_d'])
+    await edit('mem_a')
+    prompts.organize = []
+    expect((await dream()).kind).toBe('completed')
+    expect(prompts.organize).toHaveLength(2)
+    expect(shownIds(prompts.organize[1]!).sort()).toEqual(['mem_a', 'mem_d'])
+  })
+
+  it('一条要发的成员都没有（只删了一条）：这一步不调模型，照样记下整理过', async () => {
+    await seed(FOUR)
+    replies.organize = [ALL_SORTED]
+    expect((await dream()).kind).toBe('completed')
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    await store.softDelete({ id: 'mem_b' })
+    prompts.organize = []
+    const r = await dream()
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(prompts.organize).toHaveLength(0)
+    expect(await organizedAt()).toBe(NOW)
+  })
+})
+
 describe('模型给的操作', () => {
   it('整理主题时，模型对没给它看过的记忆提的归组丢掉，列进结果', async () => {
     await seed(FOUR)
