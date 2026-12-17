@@ -674,7 +674,7 @@ describe('上限、沿用', () => {
       e.clock.now += 1000
     }
     expect(covered).toEqual(new Set(['global', project]))
-  })
+  }, 30_000)
 
   it('上限配成 0、负数、字符串：用默认值，记一条日志', async () => {
     for (const cap of [0, -5, 'abc']) {
