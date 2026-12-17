@@ -146,6 +146,35 @@ describe('首轮补位', () => {
     expect(result.messages.map(message => message.segments.map(segment => segment.segment))).toEqual([[1, 0], [1, 0]])
   })
 
+  it('全中那批到了候选上限 300 条时不发补位查询、不计数，结果和不补位时逐字相同', async () => {
+    const { add, filler, run, first, search } = await setup()
+    // 填充消息够多，alpha、beta 都不到三成、不算常见词，没到上限时两项都会 OR 起来补位
+    filler(1100)
+    add('all', Array.from({ length: 300 }, (_, i) => ({ text: `alpha beta ${i}` })))
+    add('part', [{ text: 'alpha' }])
+    const plain = run('alpha beta')
+    search.mockClear()
+    const counts = vi.spyOn(db, 'countMessages')
+    const filled = first('alpha beta')
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(counts).not.toHaveBeenCalled()
+    expect(filled.messages).toHaveLength(300)
+    expect(filled).toEqual(plain)
+  })
+
+  it('全中那批 299 条、没到候选上限时照旧补位', async () => {
+    const { add, filler, first, search } = await setup()
+    filler(1100)
+    add('all', Array.from({ length: 299 }, (_, i) => ({ text: `alpha beta ${i}` })))
+    add('part', [{ text: 'alpha' }])
+    const counts = vi.spyOn(db, 'countMessages')
+    const filled = first('alpha beta')
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(counts).toHaveBeenCalledTimes(1)
+    expect(refs(filled.messages.slice(299))).toEqual(['part:1'])
+    expect(filled.fillCount).toBe(1)
+  })
+
   it('两批共用挑段的文字量上限，全中那批先用：用完后补位消息给第 0 段、不丢', async () => {
     const { add, filler, first } = await setup()
     filler()

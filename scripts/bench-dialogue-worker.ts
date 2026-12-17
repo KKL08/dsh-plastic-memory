@@ -10,7 +10,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { DialogueRecordStore, type DialogueMessageHit } from '../src/storage/dialogue-records.ts'
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
-import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
 import { segmentKey, type FusedDialogueMessage } from '../src/search/dialogue-rank.ts'
 import { FullTextLedger } from '../src/search/full-text-ledger.ts'
 import { buildWindows, DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
@@ -222,15 +222,17 @@ async function run(job: Job) {
         values[`${key}P50`] = samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2
         values[`${key}P95`] = samples[Math.ceil(samples.length * .95) - 1]
       }
-      // 检索本身：全词一次，再接一条 OR（全词命中时是补位，没有时是放宽），各计数一次；融合后不再查分。
-      for (const [key, query, calls] of [['queryAll', 'alpha beta', 2], ['queryAny', 'alpha absentword', 2]] as const) {
+      // 检索本身：全词一次，再接一条 OR（全词命中时是补位，没有时是放宽），各计数一次；全词已取满候选上限时不补位，只查一次、不计数。融合后不再查分。
+      for (const [key, query] of [['queryAll', 'alpha beta'], ['queryAny', 'alpha absentword']] as const) {
         await measure(key, async () => {
           db.searches = 0
           db.counts = 0
+          const first = db.returned.length
           const result = await searchDialogue({ query }, context, dialogue)
           assert.equal(result.kind, 'ready')
-          assert.equal(db.searches, calls, '应走全词查询后接一条 OR 的路径')
-          assert.equal(db.counts, 1, '补位或放宽都只统计一次')
+          const isFull = db.returned[first]!.hits.length === DIALOGUE_CANDIDATE_LIMIT
+          assert.equal(db.searches, isFull ? 1 : 2, isFull ? '全词取满候选上限时只走全词查询' : '应走全词查询后接一条 OR 的路径')
+          assert.equal(db.counts, isFull ? 0 : 1, isFull ? '全词取满候选上限时不计数' : '补位或放宽都只统计一次')
           assert.equal(result.relaxation?.isRelaxed, key === 'queryAny')
         })
       }

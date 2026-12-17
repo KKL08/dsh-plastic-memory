@@ -168,7 +168,7 @@ export const DIALOGUE_EVIDENCE_MAX_TOKENS = 100_000
 /** 扩查每一路挑段的文字量上限：几路扩查加起来和首轮同一个量级。 */
 export const DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS = Math.floor(DIALOGUE_EVIDENCE_MAX_TOKENS / 3)
 
-/** 首轮放宽信息供输出说明使用；全词命中或空查询时 counts 为 undefined（全词命中时补位也计数，但只用来挑补位的保留项，不放进这里）。 */
+/** 首轮放宽信息供输出说明使用；全词命中或空查询时 counts 为 undefined（全词命中且补位时也计数，但只用来挑补位的保留项，不放进这里）。 */
 export interface DialogueRelaxation {
   isRelaxed: boolean
   /** 实际参与放宽的检索项，按原查询顺序。 */
@@ -230,7 +230,7 @@ function relaxedQuery(store: DialogueSearchDeps['store'], gen: number, terms: st
  * 同一查询口径供首轮和扩查复用，所有读库同步完成。档位由查询定：全中查询交回的消息，整词式也命中的是全中、其余是仅子串；
  * 放宽查询交回的是缺词。之后挑段不改档位。isRereadEmpty：查询本身（不含补位）找到过候选、补读之后一条都不剩，说明里不能下「没有命中」的结论；
  * 补位消息读到了也照样是 true，全中那批的说明和不补位时一样。
- * fill：首轮原查询传 true。检索项至少两个、全中查询交回了消息时，照放宽的做法再查一次含部分检索项的消息，
+ * fill：首轮原查询传 true。检索项至少两个、全中查询交回了消息且不到候选上限时，照放宽的做法再查一次含部分检索项的消息，
  * 去掉和全中重复的，接在全中那批后面（缺词档，交回的 fillCount 是条数）；全中那批的名次、挑段和 relaxation 都和不补时一样。
  * 扩查各路传 false：只看自己的查询，不补位。
  */
@@ -248,7 +248,8 @@ export function queryAndRank(
   // 分词器降级时没有整词式，全中查询交回的都算全中
   const all = match ? store.search(gen, match.all, { ...opts, ...match.whole === undefined ? {} : { whole: match.whole } }) : []
   let candidates = all.map(hit => toCandidate(hit, { tier: hit.isWhole === false ? 'substring' : 'all', matched: terms, matchedTermCount: terms.length }))
-  const shouldFill = fill && terms.length >= 2 && all.length > 0
+  // 全中已取满候选上限时补位消息排在这一批之后、进不了输出，不再多花一次放宽查询和计数
+  const shouldFill = fill && terms.length >= 2 && all.length > 0 && all.length < DIALOGUE_CANDIDATE_LIMIT
   const counts = match && (all.length === 0 || shouldFill) ? store.countMessages(gen, expressions, opts) : undefined
   const relaxation: DialogueRelaxation = {
     isRelaxed: terms.length >= 2 && all.length === 0,
