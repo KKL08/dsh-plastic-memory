@@ -4,7 +4,7 @@
  *   node scripts/bench-checkup-baseline.ts --tier 1k --seed 42 --out result.md
  * --tier 可选 300、1k、3k、all。指定 --out 时将终端表格同时写入该文件。
  * 300 条档的远隔只按创建序号判断，实际送检时中间隔的记录较少，仍可能同批。
- * 等长改替换首条摘要首字，加长追加首条正文，新增在末尾加入首条的副本，改热门替换被关联最多的摘要首字。
+ * 等长改替换首条正文首字，加长追加首条正文，新增在末尾加入首条的副本，改热门替换被关联最多的正文首字。
  */
 import { writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'

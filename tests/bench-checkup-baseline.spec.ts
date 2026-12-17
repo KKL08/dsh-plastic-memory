@@ -45,7 +45,7 @@ it('五种变动各自对照原库，项目热门记忆只重发本轮，按完�
   expect(changes.加长.tokens).toBeGreaterThan(cold.tokens)
   expect(changes.删除).toMatchObject({ batches: 3, records: 6 })
   expect(changes.新增).toMatchObject({ batches: 3, records: 12 })
-  const edited = { ...records[2], summary: '新' + records[2].summary.slice(1) }
+  const edited = { ...records[2], content: '新' + records[2].content.slice(1) }
   const prompt = buildSemanticPrompt([records[0], records[1], edited, records[4]], null, '/atlas')
   expect(changes.改热门).toEqual({ planned: 3, batches: 1, records: 4, tokens: estimateTokens(prompt.system) + estimateTokens(prompt.user) })
   expect(JSON.stringify(records)).toBe(before)

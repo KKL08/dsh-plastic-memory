@@ -113,6 +113,23 @@ describe('应用', () => {
     expect((await now(w)).changeTrail).toBeUndefined()
   })
 
+  it('回执算不算内容改动：改正文、改摘要算；补证、建关联、调注入档位、新建都不算', async () => {
+    const w = world()
+    const read = await seed(w)
+    const other = await seed(w, { id: 'mem_b', name: '乙' })
+    await run(w, [
+      op(read, 'o1', { kind: 'edit', patch: { content: '新正文' }, expect: { content: '旧正文' } }),
+      op(other, 'o2', { kind: 'edit', patch: { summary: '新摘要' }, expect: { summary: '旧摘要' } }),
+      op(other, 'o3', { kind: 'corroborate' }),
+      op(other, 'o4', { kind: 'link', links: { add: { related: ['mem_a'] } } }),
+      op(other, 'o5', { kind: 'set-recall', patch: { recall: 'never' }, expect: { recall: null } }),
+      op(other, 'o6', { kind: 'create', memoryId: 'mem_new', from: { memoryId: 'mem_b', scopeKey: 'global' }, draft: { name: '拆出的', summary: '拆出的摘要', content: '拆出的正文', tags: [] } }),
+    ])
+    expect((await receiptsOfEntry(w.decisions, ENTRY)).map(c => [c.id, c.isContent])).toEqual([
+      ['o1', true], ['o2', true], ['o3', false], ['o4', false], ['o5', false], ['o6', false],
+    ])
+  })
+
   it('一个操作改注入档位、期间别处追加了关联，后一个建关联操作落盘后两边的关联都在', async () => {
     const w = world()
     const read = await seed(w)

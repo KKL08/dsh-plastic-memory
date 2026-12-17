@@ -115,7 +115,7 @@ describe('命中与重查', () => {
     expect((await e.view(GLOBAL))!.findings.map(f => f.summary)).toEqual(['model-a 查出的问题', 'model-a 查出的问题', 'model-a 查出的问题'])
   })
 
-  it('什么都没变：不调模型，视图不变；改名称、摘要、正文、类型、事实时间、有效期任一项，它所在的批重发；只改标签不重发', async () => {
+  it('什么都没变：不调模型，视图不变；改名称、正文、类型、事实时间、有效期任一项，它所在的批重发；只改摘要、只改标签都不重发', async () => {
     const e = await env()
     const target = record({ id: 'mem_t', name: '原名', content: '原文', type: 'knowledge' })
     await e.store.put(target)
@@ -130,7 +130,7 @@ describe('命中与重查', () => {
     expect(findingKeys(await e.view(GLOBAL))).toEqual(findingKeys(before))
 
     const changes: Array<Partial<MemoryRecord>> = [
-      { name: '新名' }, { summary: '新摘要' }, { content: '新正文' }, { type: 'preference' }, { factTime: '2026-11' },
+      { name: '新名' }, { content: '新正文' }, { type: 'preference' }, { factTime: '2026-11' },
       { validTo: CHECKUP_NOW + 365 * DAY_MS }, { validFrom: CHECKUP_NOW + 30 * DAY_MS },
     ]
     let current = target
@@ -142,11 +142,14 @@ describe('命中与重查', () => {
       await e.scan({ llm: m })
       expect(sentIds(m, from).has('mem_t'), JSON.stringify(change)).toBe(true)
     }
-    await e.store.put({ ...current, tags: ['新标签'] })
-    const from = m.calls.length
-    e.clock.now += 1000
-    await e.scan({ llm: m })
-    expect(m.calls.length).toBe(from)
+    for (const change of [{ summary: '新摘要' }, { tags: ['新标签'] }] as Array<Partial<MemoryRecord>>) {
+      current = { ...current, ...change }
+      await e.store.put(current)
+      const from = m.calls.length
+      e.clock.now += 1000
+      await e.scan({ llm: m })
+      expect(m.calls.length, JSON.stringify(change)).toBe(from)
+    }
   })
 
   it('补证只换了模型看不到的（出处会话、事件区间、取代关系，来源方式和改动性质不变）：批照常命中，不调模型', async () => {
@@ -1132,7 +1135,7 @@ describe('跨项目', () => {
     await e.scan({ llm: m, target: all })
     // 一个项目改了：它那一轮没命中，跨项目也没命中；上限只够那一批
     const p1 = (await e.store.get('mem_p1'))!
-    await e.store.put({ ...p1, summary: '用 pnpm 9' })
+    await e.store.put({ ...p1, summary: '用 pnpm 9', factTime: '2026-11' })
     e.tokenCap.value = 1
     e.clock.now += 1000
     const r = checkup(await e.scan({ llm: m, target: all }))
@@ -1198,7 +1201,7 @@ describe('调用方叫停、不做到期刷新', () => {
     expect(used).toEqual([7, 7, 7])
     expect(r.kind === 'single' && r.usageTokens).toBe(21)
     used.length = 0
-    await threeBatches(e, { summary: '改过' })
+    await threeBatches(e, { factTime: '2026-11' })
     const stopped = e.scan({ llm, onUsage: tokens => { used.push(tokens) }, shouldStop: () => m.calls.length >= 4 })
     await expect(stopped).rejects.toSatisfy(isAbortError)
     expect(used).toEqual([7])
@@ -1401,12 +1404,12 @@ it('项目整轮装得下时，固定回复下的完整提示词和调用次数�
   await scan()
   await scan()
   expect(calls).toHaveLength(1)
-  await e.store.put({ ...local, summary: '变更摘要' })
+  await e.store.put({ ...local, factTime: '2026-11' })
   await scan()
   // 两次完整请求的摘要分别锁住首次发送和改动后的整批重发。
   expect(calls).toEqual([
     '886a910c4aa5e38f1b787cab338a4e014dd4a2663e8b4086366a11ca31fa18dd',
-    'e3755fc22e843784d946d2c4b41c374680acae4f0b05999f0074badf2c890334',
+    'd70f83b416377dd1db1ee17884897e181c0583b9a9a58288dbe6fd2ede6ce380',
   ])
 })
 
@@ -1435,7 +1438,7 @@ it('多批只改一条时只发含它的批，别的冲突仍进视图和待处�
   expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_x+mem_y'])
   expect(m.calls.some(ids => [c, x, y].every(r => ids.includes(r.id)))).toBe(true)
   const from = m.calls.length
-  await e.store.put({ ...c, summary: '改动' })
+  await e.store.put({ ...c, factTime: '2026-11' })
   e.clock.now += 1000
   const r = single(await e.scan({ llm: m }))
   expect(m.calls.slice(from)).toEqual([[c.id]])

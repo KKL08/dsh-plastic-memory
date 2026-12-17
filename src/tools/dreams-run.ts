@@ -90,7 +90,7 @@ export interface DreamsStepContext {
    * 写成了的记忆顺手记进这次运行的基线：梦境自己的改动下次不算「内容变了」。
    * 这次运行的条目中途被撤销、移出账本了：抛 DreamsEntryGone，这次运行按出错收（不再往下写）。
    */
-  apply(ops: readonly ChangeOp[], opts?: Pick<ApplyOptions, 'anchor' | 'fingerprint' | 'isSecret' | 'afterCommit'>): Promise<ApplyResult>
+  apply(ops: readonly ChangeOp[], opts?: Pick<ApplyOptions, 'anchor' | 'fingerprint' | 'isSecret' | 'afterCommit' | 'isEditMeta'>): Promise<ApplyResult>
   /**
    * 对这个范围的主题索引做一个操作（见 MemoryStore.applyIndexOp）：回执记到这次运行的条目上，提交点是第一个改写的索引文件。
    * 落盘前按当下的索引核对，对不上的跳过，什么都不写。条目中途被撤销了抛 DreamsEntryGone。

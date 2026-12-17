@@ -70,6 +70,11 @@ export interface ApplyOptions {
    * 只对真写了文件的操作记（改写、软删、新建）；核对不用写的（no-change、keep）没有提交，不记。缺省没有。
    */
   afterCommit?: (op: ChangeOp) => readonly OpStep[]
+  /**
+   * 这一批的 edit 按元数据落盘（同注入档位、关联）：不动修改时间、最近一次内容改动和确认时间，不触发关联复查，回执不算内容改动。
+   * 只有记忆梦境逐条整理传：它的 edit 只刷新摘要和标签，摘要从正文提炼、标签是检索辅助，都不是内容本身。缺省按改动性质落盘。
+   */
+  isEditMeta?: boolean
 }
 
 /**
@@ -477,8 +482,9 @@ async function applyInSection(
       // 清空的字段去掉这个键，不留空数组
       return { fields: { related: related.length > 0 ? related : undefined, premises: premises.length > 0 ? premises : undefined } }
     }
-    // 注入档位、关联和前提是元数据：不动修改时间和最近一次内容改动
-    const kind = check.kind === 'corroborate' ? 'corroborate' : check.kind === 'link' || opKind === 'set-recall' ? 'meta' : changeKindOf(op)
+    // 注入档位、关联和前提是元数据：不动修改时间和最近一次内容改动；调用方声明按元数据落盘的 edit 同样
+    const isMeta = check.kind === 'link' || opKind === 'set-recall' || (opKind === 'edit' && opts.isEditMeta === true)
+    const kind = check.kind === 'corroborate' ? 'corroborate' : isMeta ? 'meta' : changeKindOf(op)
     const r = await commitChange<OpOutcome>({
       target,
       scope,

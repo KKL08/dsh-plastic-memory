@@ -190,7 +190,8 @@ export const tidyMemoriesStep = (deps: TidyStepDeps): DreamsStep => ({
       }
       for (const d of parsed.dropped) ctx.skip({ ...d, reason: UNUSABLE })
       for (const chunk of chunksByTarget(parsed.ops)) {
-        const r = await ctx.apply(chunk)
+        // 这一步的 edit 只刷新摘要和标签：按元数据落盘，不算内容改动，下一次体检不因它重查
+        const r = await ctx.apply(chunk, { isEditMeta: true })
         ctx.markUnprocessed(r.outcomes.flatMap(o => (o.kind === 'skipped' && o.reason === 'quota' ? [o.memoryId] : [])))
         if (ctx.shouldStop()) return
       }

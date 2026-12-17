@@ -22,6 +22,7 @@ import { basisOf } from '../src/governance/changeset.ts'
 import { countDreamChanges, maintainStep, runDreams, type DreamsRunDeps } from '../src/tools/dreams-run.ts'
 import { organizeIndexStep, tidyMemoriesStep } from '../src/tools/dreams-tidy.ts'
 import { executeUndo } from '../src/tools/undo.ts'
+import { revertChange } from '../src/tools/changeset.ts'
 import { UNSORTED_TITLE, readIndex } from '../src/topic-index.ts'
 import type { MemoryRecord, RecallTier } from '../src/record-schema.ts'
 import { GLOBAL_DIR } from '../src/storage/paths.ts'
@@ -218,7 +219,9 @@ describe('归主题与直接处理', () => {
     expect(await layout()).toEqual({ 发版: ['mem_a', 'mem_b'], 约定: ['mem_c'], [UNSORTED_TITLE]: ['mem_d'] })
     const a = await get('mem_a')
     // 新摘要折成一行
-    expect(a).toMatchObject({ summary: '发版前先跑全套 再打 tag', tags: ['发版', 'release'], related: ['mem_b'], lastChange: { by: 'dreams' } })
+    expect(a).toMatchObject({ summary: '发版前先跑全套 再打 tag', tags: ['发版', 'release'], related: ['mem_b'] })
+    // 刷新摘要、建关联都按元数据落盘：不写最近一次内容改动
+    expect(a.lastChange).toBeUndefined()
     expect((await get('mem_c')).recall).toBe('passive')
     // 不认识的档位不做
     expect((await get('mem_d')).recall).toBeUndefined()
@@ -781,6 +784,21 @@ describe('撤销', () => {
     expect(await undo('run_1', first!.op)).toMatchObject({ kind: 'error', code: 'invalid-args' })
     expect(await layout()).toEqual(organized)
     expect((await entryOf('run_1'))?.indexRun?.receipts).toHaveLength(2)
+  })
+
+  it('刷新摘要和标签按元数据落盘：修改时间、最近一次内容改动不变；回执不算内容改动，按它能把摘要和标签还原', async () => {
+    const earlier = { updatedAt: NOW - DAY, lastConfirmedAt: NOW - DAY, lastChange: { kind: 'refine' as const, at: NOW - DAY, op: 'op_before', by: 'gui' } }
+    await seed(FOUR, earlier)
+    const before = await get('mem_a')
+    replies.tidy = [[{ op: 'refresh', id: 'mem_a', summary: '甲的新摘要', tags: ['新标签'] }]]
+    expect((await dream()).kind).toBe('completed')
+    const after = await get('mem_a')
+    expect(after).toMatchObject({ summary: '甲的新摘要', tags: ['新标签'], updatedAt: before.updatedAt, lastConfirmedAt: before.lastConfirmedAt })
+    expect(after.lastChange).toEqual(before.lastChange)
+    const receipt = (await entryOf('run_1'))!.changes!.find(x => x.kind === 'edit')!
+    expect(receipt.isContent).toBe(false)
+    expect(await revertChange('run_1', receipt, { by: 'gui' }, { store, snapshots, decisions })).toMatchObject({ kind: 'reverted' })
+    expect(await get('mem_a')).toMatchObject({ summary: before.summary, tags: before.tags, updatedAt: before.updatedAt, lastChange: before.lastChange })
   })
 
   it('同一条先刷新摘要再建关联：只单撤刷新摘要那条，关联留着', async () => {

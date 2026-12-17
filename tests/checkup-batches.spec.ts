@@ -54,7 +54,7 @@ describe('按一轮的证据组批', () => {
   const ids = (batches: ReturnType<typeof pack>) => batches.map(batch => [batch.kind, batch.records.map(r => r.id).sort().join('')])
 
   it('只改一条时必查先带必带对，再带高分候选，别人的待比另装', () => {
-    const before = row([{ ...a, summary: '旧' }, b, c])
+    const before = row([{ ...a, factTime: '2026-11' }, b, c])
     const candidates = [pair(d, e, 9), pair(a, b, 8), pair(a, e, 7), pair(a, c, 1, true)]
     expect(ids(pack([a, b, c, d, e], candidates, [before, row([d]), row([e])]))).toEqual([
       ['required', 'abc'], ['pending', 'ade'],

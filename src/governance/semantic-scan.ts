@@ -132,6 +132,7 @@ const LINE_FIELDS: Record<ScanContentField, (r: MemoryRecord) => string | undefi
 /**
  * 记忆列表里的一条（明确密钥已遮）。分批按它估算 token，与发给模型的文字同一口径。内容字段出自 SCAN_CONTENT_FIELDS。
  * 标签不发给模型，遮盖时也不带上：只改标签时这一行不变，和批的键一致。
+ * 摘要照样写进这一行，但批的键（changeset.ts scanLineFingerprint）不含它：只改摘要时这一批照旧命中、不重发。
  */
 export function semanticMemoryLine(record: MemoryRecord): string {
   const r = maskSecretSurface({ ...record, tags: [] })
