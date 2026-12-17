@@ -15,6 +15,7 @@ import type { LegacyKvTables } from './storage/legacy-kv-import.ts'
 import { localStateDir, OP_JOURNAL_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, CHECKUP_CACHE_FILE, resolveMemoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR } from './storage/paths.ts'
 import { VectorBackfill } from './vector/backfill.ts'
 import { VectorLayer } from './vector/lifecycle.ts'
+import { createSemanticSettings } from './gui/semantic-settings.ts'
 import { DialogueRecordStore } from './storage/dialogue-records.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from './tools/dialogue-catchup.ts'
 import { NoReviewList } from './storage/no-review.ts'
@@ -389,10 +390,11 @@ export async function apply(ctx: Context, config: Config) {
   const derivedIndex = new DerivedIndex({ path: join(localStateDir(memoryRoot), DERIVED_INDEX_FILE), log: ctx.logger })
   ctx.effect(() => () => { derivedIndex.close() }, 'plastic-memory: derived index')
   const semantic = config.search.semantic
-  const vectors = new VectorLayer(localStateDir(memoryRoot), async () => {
+  const resolveEmbeddingKey = async () => {
     const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
     return (await credentials?.resolve(semantic.apiKeyRef.get()))?.value
-  })
+  }
+  const vectors = new VectorLayer(localStateDir(memoryRoot), resolveEmbeddingKey)
   const configureVectors = () => vectors.configure({
     enabled: semantic.enabled.get(), baseUrl: semantic.baseUrl.get(), model: semantic.model.get(),
   })
@@ -719,6 +721,10 @@ export async function apply(ctx: Context, config: Config) {
       onAutoCheckupChanged: () => void scheduler?.recheck(),
       deleteDialogueRecords: () => { dialogueCatchup.destroy(); void vectors.removeDialogue() },
       dialogueRecords: dialogueCatchup.readStore,
+      semantic: createSemanticSettings({
+        vectors, store, dialogue: { store: dialogueCatchup.readStore, noReview, isEnabled: isDialogueEnabled },
+        savedBaseUrl: () => semantic.baseUrl.get(), resolveKey: resolveEmbeddingKey,
+      }),
       suggestions: checkupSuggestions, signal: unload.signal,
       host, log: ctx.logger,
       isGovernanceEnabled: () => config.governance.enabled.get(),

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { jsonObjectIn } from '../json-reply.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskSecrets } from '../secrets.ts'
 import { tokenTenths } from '../snapshot-index.ts'
@@ -19,6 +20,22 @@ const BATCH_TOKENS = 20_000
 /** 按请求条数上限取待发段，过长的一批再按 token 上限拆分。 */
 export const BATCH_SIZE = 64
 const INPUT_REJECTIONS = [400, 413, 422]
+
+function reportsMissingModel(raw: string, model: string) {
+  // 接口可能把原输入回显在同一个对象里，只看错误码和错误消息。
+  type Failure = { code?: unknown; type?: unknown; message?: unknown }
+  const body = jsonObjectIn(raw) as (Failure & { error?: string | Failure }) | undefined
+  const error = raw.trimStart().startsWith('{') ? body?.error ?? body : raw
+  const fields = typeof error === 'string' ? [error] : [error?.code, error?.type, error?.message]
+  return fields.some(field => {
+    if (typeof field !== 'string') return false
+    if (/\bmodel[_ -]?not[_ -]?found\b/i.test(field)) return true
+    // 带名称时核对请求的模型，避免把维度等参数缺失也当成模型不存在。
+    const match = /\bmodel(?:\s+(\S+))?\s+(?:not found|does not exist)\b/i.exec(field)
+      ?? /模型\s*(\S*?)\s*不存在/.exec(field)
+    return match !== null && (!match[1] || match[1].replace(/^["'`]|["'`]$/g, '') === model)
+  })
+}
 
 /** 指纹也要用实际发送的文本。先遮盖完整凭据，避免截到一半后识别不出来。 */
 export function embeddingInput(text: string) {
@@ -49,9 +66,15 @@ export function textHash(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
+/** 进度和规模按同一份外发文本计算，只做一次遮盖和截断。 */
+export function memoryEmbeddingInfo(record: MemoryRecord) {
+  const input = embeddingInput(memoryText(record))
+  return { fingerprint: textHash(input.text), tokens: input.tokens }
+}
+
 /** 只要本次读到的外发文本变了，旧向量就不能参与排序。 */
 export function memoryFingerprint(record: MemoryRecord): string {
-  return textHash(embeddingInput(memoryText(record)).text)
+  return memoryEmbeddingInfo(record).fingerprint
 }
 
 type EmbeddingInput = ReturnType<typeof embeddingInput>
@@ -65,10 +88,12 @@ type EmbeddingBatch =
 /** 整批不可用，调用方可据状态码区分输入拒收和服务故障。 */
 export class EmbeddingUnavailable extends Error {
   readonly status?: number
+  readonly isModelMissing: boolean
 
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, isModelMissing = false) {
     super(message)
     this.status = status
+    this.isModelMissing = isModelMissing
   }
 }
 
@@ -102,6 +127,8 @@ export class EmbeddingClient {
   private pausedUntil = 0
   private probing = false
   private sending = false
+  // 协商时带维度被拒过：重发被本拍预算挡下时，下一拍直接不带维度
+  private rejectsDimensions = false
   // 超时可能跨过本拍的预算。只保留未发完的分批大小，下一拍按新读到的正文续发。
   private readonly remainingSizes: number[] = []
   private readonly source: VectorSource
@@ -155,12 +182,14 @@ export class EmbeddingClient {
         } catch (err) {
           const timeout = err instanceof DOMException && err.name === 'TimeoutError'
           if (signal?.aborted) throw err
-          if (part.length > 1 && (timeout || isRejected(err))) {
+          // 维度协商结束后，模型不存在是整个来源的问题，不能把每条内容记成拒收。
+          const rejected = isRejected(err) && !err.isModelMissing
+          if (part.length > 1 && (timeout || rejected)) {
             const mid = Math.floor(part.length / 2)
             pending.push(part.slice(mid), part.slice(0, mid))
             continue
           }
-          if (!isRejected(err)) {
+          if (!rejected) {
             // 单条超时也要保留这次分批，下一拍从这一条续发。
             if (canSend) this.remainingSizes.push(...pending.map(batch => batch.length), part.length)
             throw err
@@ -178,17 +207,14 @@ export class EmbeddingClient {
   }
 
   private async measure(input: string[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: () => Promise<boolean>) {
-    let requested = mode === undefined ? REQUESTED_DIMENSIONS : mode.sendDimensions ? mode.dimensions : undefined
-    let vectors: Float32Array[]
+    const requested = mode === undefined ? this.rejectsDimensions ? undefined : 'probe' : mode.sendDimensions ? mode.dimensions : undefined
     try {
-      vectors = await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal, canSend)
+      return await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal, canSend)
     } catch (err) {
-      if (mode || !isRejected(err)) throw err
-      requested = undefined
-      vectors = await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal, canSend)
+      if (mode || requested !== 'probe' || !isRejected(err)) throw err
+      this.rejectsDimensions = true
+      return this.request(input, undefined, BACKGROUND_TIMEOUT_MS, signal, canSend)
     }
-    const dimensions = vectors[0].length
-    return { vectors, mode: { dimensions, sendDimensions: requested === dimensions } }
   }
 
   /** 查询只发一次。调用方可给出更早的截止时刻，数据库扫描继续沿用它。 */
@@ -198,10 +224,10 @@ export class EmbeddingClient {
     if (probe) this.probing = true
     try {
       const dimensions = mode.sendDimensions ? mode.dimensions : undefined
-      const [vector] = await this.request([embeddingInput(text).text], dimensions, Math.max(0, deadline - Date.now()), signal)
+      const { vectors } = await this.request([embeddingInput(text).text], dimensions, Math.max(0, deadline - Date.now()), signal)
       // 暂停期间，先前在途的查询不再改变暂停窗口，只有到点的试探能重置它。
       if (probe || !this.pausedUntil) this.failures = this.pausedUntil = 0
-      return vector
+      return vectors[0]
     } catch (err) {
       if (!signal?.aborted && (probe || !this.pausedUntil) && ++this.failures >= FAILURE_LIMIT) this.pausedUntil = Date.now() + PAUSE_MS
       throw err
@@ -210,7 +236,8 @@ export class EmbeddingClient {
     }
   }
 
-  private async request(input: string[], dimensions: number | undefined, timeoutMs: number, caller?: AbortSignal, canSend?: () => Promise<boolean>) {
+  private async request(input: string[], requested: number | 'probe' | undefined, timeoutMs: number, caller?: AbortSignal, canSend?: () => Promise<boolean>) {
+    const dimensions = requested === 'probe' ? REQUESTED_DIMENSIONS : requested
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = caller ? AbortSignal.any([timeout, caller]) : timeout
     signal.throwIfAborted()
@@ -233,12 +260,24 @@ export class EmbeddingClient {
       throw new EmbeddingUnavailable('无法连接嵌入接口')
     })
     signal.throwIfAborted()
-    if (!response.ok) throw new EmbeddingUnavailable(`嵌入请求失败（${response.status}）`, response.status)
-    const body = await response.json().catch(() => {
+    const invalidResponse = () => {
       signal.throwIfAborted()
       throw new EmbeddingUnavailable('接口返回的向量无效')
-    }) as { data?: unknown } | null
+    }
+    if (!response.ok) {
+      const { status } = response
+      // 协商被拒时直接退回原生维度，只有最终回包能说明模型是否存在。
+      // 回包可能带有输入原文，错误和状态里只留类别和状态码。
+      const missing = requested !== 'probe' && INPUT_REJECTIONS.includes(status) &&
+        reportsMissingModel(await response.text().catch(invalidResponse), this.source.model)
+      signal.throwIfAborted()
+      const reason = missing ? '嵌入模型不存在' : '嵌入请求失败'
+      throw new EmbeddingUnavailable(`${reason}（${status}）`, status, missing)
+    }
+    const body = await response.json().catch(invalidResponse) as { data?: unknown } | null
     signal.throwIfAborted()
-    return decode(body?.data, input.length)
+    const vectors = decode(body?.data, input.length)
+    const actual = vectors[0].length
+    return { vectors, mode: { dimensions: actual, sendDimensions: dimensions === actual } }
   }
 }

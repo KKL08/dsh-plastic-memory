@@ -201,7 +201,23 @@ export interface HostContext extends Partial<OptionalServices> {
     desktopFiles?: {
       open(request: { path: string; action?: 'reveal' }): Promise<RemoteResult<unknown>>
     }
+    /**
+     * 宿主凭据库：按引用名写、删、读状态，值从不回传。
+     * 要申请才读得到（`remote.credentials`）；客户端组装里一直挂着，宿主下界上已有。
+     */
+    credentials?: {
+      describe(refs: string[]): Promise<RemoteResult<Record<string, HostCredentialState>>>
+      set(ref: string, value: string): Promise<RemoteResult<void>>
+      unset(ref: string): Promise<RemoteResult<void>>
+    }
   }
+}
+
+/** 凭据库里一个引用名的状态：configured 有值；writable 能不能在这里写；source 值从哪来（file 是凭据文件，env、project-env、user-env 是环境变量或 .env，宿主对它们也报 writable）。 */
+export interface HostCredentialState {
+  configured: boolean
+  writable: boolean
+  source?: string
 }
 
 /** 右侧栏 tab 注册时的子上下文（sidebarRightTabs + sidebarRight 都在）。 */

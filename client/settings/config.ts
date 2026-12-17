@@ -20,7 +20,7 @@ export type { ConfigForm, ConfigFormSnapshot, ConfigPathOp } from '../host.ts'
 
 import {
   ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, HISTORY_RETENTION_DEFAULTS, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES,
-  resolveHistoryRetention, resolveRetentionMs, retentionDays,
+  parseEmbeddingUrl, resolveHistoryRetention, resolveRetentionMs, retentionDays,
 } from '../../src/gui/contract.ts'
 
 export { ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
@@ -863,6 +863,19 @@ function sameOverride(a: BuiltinTypeOverride | undefined, b: BuiltinTypeOverride
   return a !== undefined && Object.keys(a).length === Object.keys(b).length && BUILTIN_OVERRIDE_FIELDS.every(k => a[k] === b[k])
 }
 
+const SEMANTIC_FIELDS = ['semanticEnabled', 'semanticBaseUrl', 'semanticModel'] as const
+
+/**
+ * 语义检索那几项哪一项不能存：地址填了就要合要求（http、https，不带用户名密码、查询串和片段）；开启时地址、模型都不能空着。
+ * 改了这几项而有一项不能存时，保存锁住（buildOps 返回 undefined）。
+ */
+export function semanticProblem(f: Pick<SettingsFields, 'semanticEnabled' | 'semanticBaseUrl' | 'semanticModel'>): 'baseUrl' | 'model' | undefined {
+  const url = f.semanticBaseUrl.trim()
+  if ((url !== '' || f.semanticEnabled) && parseEmbeddingUrl(url) === undefined) return 'baseUrl'
+  if (f.semanticEnabled && f.semanticModel.trim() === '') return 'model'
+  return undefined
+}
+
 /**
  * 草稿 → 一次提交的操作。只写和已存值不同的字段；scenes、customTypes 按键 set / unset，不整段覆盖
  * （宿主 unset 字典里的键时从 schema 默认值起算再删，删掉的出厂场景不会被补回）。
@@ -871,8 +884,13 @@ function sameOverride(a: BuiltinTypeOverride | undefined, b: BuiltinTypeOverride
  */
 export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: MemoryCounts): ConfigPathOp[] | undefined {
   const ops: ConfigPathOp[] = []
+  if (SEMANTIC_FIELDS.some(key => draft[key] !== saved[key]) && semanticProblem(draft) !== undefined) return undefined
   for (const key of Object.keys(PATHS) as (keyof typeof PATHS)[]) {
     if (draft[key] === saved[key]) continue
+    if (key === 'semanticBaseUrl' || key === 'semanticModel') {
+      if (draft[key].trim() !== saved[key]) ops.push({ op: 'set', path: PATHS[key], value: draft[key].trim() })
+      continue
+    }
     if (key === 'budget') {
       const n = parsePositiveInt(draft.budget)
       if (n === undefined) return undefined

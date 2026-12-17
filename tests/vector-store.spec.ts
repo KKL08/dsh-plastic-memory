@@ -98,3 +98,25 @@ it('已有旧表但结构版本为零时也重建', () => {
   store.setMode(mode)
   expect(store.mode()).toEqual(mode)
 })
+
+it('删掉对话记录时只清原话的向量、引用、进度和跳过记录，记忆向量留着', async () => {
+  const layer = new VectorLayer(dir, async () => undefined)
+  layer.configure({ ...source, enabled: true })
+  const v = new Float32Array([1, 0])
+  store.setMode(mode)
+  store.write([{ kind: 'memory', copyKey: 'm1', key: 'fp1' }, { kind: 'segment', key: 'h1' }], [v, v])
+  store.appendReferences(1, 's', 1, 3, true, [{ seq: 1, segment: 0, hash: 'h1' }])
+  store.skip({ kind: 'segment', key: 'h2' }, 413)
+  store.skip({ kind: 'memory', copyKey: 'm2', key: 'fp2' }, 413)
+  store.close()
+  await layer.removeDialogue()
+  layer.close()
+  expect(store.segmentSessions()).toEqual([])
+  expect(store.embeddedSegments(1, [{ sessionId: 's', revision: 1 }])).toBe(0)
+  expect(store.memories([{ copyKey: 'm1', fingerprint: 'fp1' }]).size).toBe(1)
+  expect(store.skippedCount()).toBe(1)
+  const db = new DatabaseSync(path)
+  try {
+    expect(db.prepare('SELECT COUNT(*) AS n FROM segment_vectors').get()!.n).toBe(0)
+  } finally { db.close() }
+})

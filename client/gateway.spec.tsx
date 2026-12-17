@@ -1547,6 +1547,35 @@ describe('createHostGateway', () => {
     open.mockResolvedValueOnce({ ok: false, error: { code: 'gateway/bad-request', message: 'no' } } as never)
     expect(await gateway.openPath('/m/none.md', 'open')).toBe(false)
   })
+
+  it('凭据走宿主凭据库：读状态只按引用名问、不拿值；写、删之后重读一次', async () => {
+    let configured = false
+    const describe = vi.fn(async (refs: string[]) => ({ ok: true as const, value: Object.fromEntries(refs.map(ref => [ref, { configured, writable: true, source: 'store' }])) }))
+    const set = vi.fn(async () => { configured = true; return { ok: true as const, value: undefined } })
+    const unset = vi.fn(async () => { configured = false; return { ok: true as const, value: undefined } })
+    const gateway = createHostGateway(fakeCtx({ remote: { credentials: { describe, set, unset } } }))(props)
+    const { result } = renderHook(() => gateway.useCredential('EMBED_KEY'))
+    await waitFor(() => { expect(result.current.state).toEqual({ configured: false, writable: true, source: 'store' }) })
+    expect(await act(() => result.current.set('sk-test'))).toBe(true)
+    await waitFor(() => { expect(result.current.state?.configured).toBe(true) })
+    expect(await act(() => result.current.unset())).toBe(true)
+    await waitFor(() => { expect(result.current.state?.configured).toBe(false) })
+    expect(set.mock.calls).toEqual([['EMBED_KEY', 'sk-test']])
+    expect(unset.mock.calls).toEqual([['EMBED_KEY']])
+    expect(describe.mock.calls.every(([refs]) => refs.length === 1 && refs[0] === 'EMBED_KEY')).toBe(true)
+  })
+
+  it('宿主没给凭据通道：状态为 undefined，写、删都是 false；宿主拒绝写入也是 false', async () => {
+    const absent = createHostGateway(fakeCtx())(props)
+    const { result } = renderHook(() => absent.useCredential('EMBED_KEY'))
+    expect(result.current.state).toBeUndefined()
+    expect(await act(() => result.current.set('sk-test'))).toBe(false)
+    const refused = vi.fn(async () => ({ ok: false as const, error: { code: 'gateway/internal', message: 'no' } }))
+    const gateway = createHostGateway(fakeCtx({ remote: { credentials: { describe: refused, set: refused, unset: refused } } }))(props)
+    const { result: other } = renderHook(() => gateway.useCredential('EMBED_KEY'))
+    expect(await act(() => other.current.unset())).toBe(false)
+    expect(other.current.state).toBeUndefined()
+  })
 })
 
 describe('面板动作的通道', () => {

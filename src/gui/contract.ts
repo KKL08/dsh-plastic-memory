@@ -1780,6 +1780,66 @@ export const RAISE_OUTCOMES = ['existing', 'created', 'created-gone'] as const
 /** raise-conflict 建了条目时卡上的建议：ready 有建议；not-conflict 建议是都保留；none 暂时没有；held 按「重要、等你定」放回，卡上是梦境之前的方案。 */
 export const RAISE_SUGGESTIONS = ['ready', 'not-conflict', 'none', 'held'] as const
 
+// —— 语义检索 ——
+
+/** 本机 Ollama 的默认地址：设置页「检测本机 Ollama」探它，采用建议时把它填进接口地址（服务端按回环地址补 /v1）。 */
+export const OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
+
+/** 嵌入接口地址能用时交回解析结果：http、https 的绝对地址，不带用户名密码、查询串和片段（空的 ? 和 # 也算），免得拼出的路径落进参数里。服务端定身份和设置页校验共用这一处。 */
+export function parseEmbeddingUrl(text: string): URL | undefined {
+  const url = URL.parse(text)
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(text)) return
+  return url
+}
+
+/** 回环地址，和宿主代理直连的口径一致。解析后的地址里，映射的 IPv4 回环写成十六进制。 */
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/\.$/, '')
+  return host === 'localhost' || host.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(host)
+    || host === '[::1]' || host === '[::]' || host === '0.0.0.0' || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]+\]$/.test(host)
+}
+
+/**
+ * 嵌入请求失败的种类：unreachable 连不上，timeout 超时，auth key 不对（401、403），model 没有这个模型（404 或接口明确报模型不存在），
+ * http 其他状态码（code），invalid-response 回的不是能用的向量，credential 宿主凭据库读不出，invalid-url 地址不合要求，other 认不出的原因。
+ */
+export const SEMANTIC_FAILURES = ['unreachable', 'timeout', 'auth', 'model', 'http', 'invalid-response', 'credential', 'invalid-url', 'other'] as const
+const semanticFailureSchema = z.object({ kind: z.enum(SEMANTIC_FAILURES), code: z.number().int().optional() })
+export type SemanticFailure = z.infer<typeof semanticFailureSchema>
+
+const embeddedCountSchema = z.object({ embedded: z.number().int().nonnegative(), total: z.number().int().nonnegative() })
+
+/**
+ * 设置页的语义检索状态和规模：total 是现在符合收录条件的记忆条数、原话段数，tokens 是它们全部发出去的估算；
+ * embedded 是已有当前向量的；segments 为 null 时原话收录关着，不发原话。开关关着时 embedded、skipped 都是 0，没有 failure。
+ */
+export const semanticStateSchema = z.object({
+  memories: embeddedCountSchema,
+  segments: embeddedCountSchema.nullable(),
+  tokens: z.number().int().nonnegative(),
+  /** 被接口拒收、跳过的条数。 */
+  skipped: z.number().int().nonnegative(),
+  /** 上次失败的原因和时刻。 */
+  failure: semanticFailureSchema.extend({ at: z.number() }).optional(),
+  /** 接口连续出错，后台和查询都暂停着。 */
+  isPaused: z.boolean(),
+})
+export type SemanticState = z.infer<typeof semanticStateSchema>
+
+/** 测试连接的结果：连上了交回接口实际给的向量维度，没连上交回原因。 */
+export const semanticTestSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ok'), dimensions: z.number().int().positive() }),
+  z.object({ status: z.literal('failed'), failure: semanticFailureSchema }),
+])
+export type SemanticTest = z.infer<typeof semanticTestSchema>
+
+/** 本机 Ollama 的检测结果：models 是已装的全部模型，suggested 是其中建议用来嵌入的。 */
+export const ollamaDetectionSchema = z.discriminatedUnion('found', [
+  z.object({ found: z.literal(false) }),
+  z.object({ found: z.literal(true), models: z.array(z.string()), suggested: z.array(z.string()) }),
+])
+export type OllamaDetection = z.infer<typeof ollamaDetectionSchema>
+
 export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('info') }),
   /**
@@ -2096,6 +2156,20 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   /** 读对话记录库的状态（设置页打开时、删库之后各现取一次），结果在 dialogueRecords。只读，不建库；库读不出回 failed。 */
   z.object({ cmd: z.literal('dialogue-records-state') }),
   /**
+   * 设置页「测试连接」：用一句固定的测试文本向这个地址和模型请求一次嵌入，结果在 semanticTest。不建向量库，不发记忆和原话。
+   * 地址和已保存的不同（已保存的不为空）时不带已存的 key：key 只发给存它时的那个地址。
+   */
+  // apiKey：设置页框里还没保存的 key，只经插件自己的通道发（见客户端网关），不写盘、不回传
+  z.object({ cmd: z.literal('semantic-test'), baseUrl: z.string(), model: z.string(), apiKey: z.string().min(1).optional() }),
+  /** 设置页「检测本机 Ollama」：向 127.0.0.1:11434 要一次已装模型的列表，结果在 ollama。只在用户点的时候发。 */
+  z.object({ cmd: z.literal('semantic-ollama') }),
+  /** 设置页的语义检索状态和开启前的规模估算，结果在 semanticState。只读：开关关着时不建向量库、不发请求。 */
+  z.object({
+    cmd: z.literal('semantic-state'),
+    /** 确认框估算按草稿里的收录范围。读取日常进度时省略，沿用已保存的设置。 */
+    estimateDialogue: z.boolean().optional(),
+  }),
+  /**
    * 设置页改名或删除自建类型时处理已有记忆（全库：全局和所有项目，等同 allowCrossWorkspace）。retype 把这一类的记忆
    * （在用的和最近删除里的）改成 to，不刷新更新、确认时间；forget 把在用的这一类移到最近删除，含密钥的不动、计数返回。
    * 重复执行只处理还是 from 的记忆。from 不限格式：配置文件里手写的类型名也要能迁走。
@@ -2363,6 +2437,12 @@ const commandResultShapes = z.discriminatedUnion('ok', [
       z.object({ status: z.enum(['none', 'ready', 'rebuilding']) }),
       z.object({ status: z.literal('building'), sessions: z.number().int().nonnegative() }),
     ]).optional(),
+    /** semantic-test：连上了交回向量维度，没连上交回原因。 */
+    semanticTest: semanticTestSchema.optional(),
+    /** semantic-ollama：本机 Ollama 有没有、装了哪些模型。 */
+    ollama: ollamaDetectionSchema.optional(),
+    /** semantic-state：语义检索的进度和规模。 */
+    semanticState: semanticStateSchema.optional(),
     /** migrate-type：这次改了类型或移到最近删除的条数。 */
     migrated: z.number().int().nonnegative().optional(),
     /** migrate-type forget：含密钥、没有移动的条数。 */

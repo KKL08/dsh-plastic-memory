@@ -125,6 +125,23 @@ export class VectorLayer {
     return this.run(undefined, (current, signal) => work(current.store, signal))
   }
 
+  /**
+   * 设置页的进度：给定副本里有当前向量的条数、这一代已有向量的原话段数、跳过数、上次失败和是否暂停。
+   * 没启用时为 undefined，不碰库文件。库忙或损坏照常抛 VectorStoreUnavailable。
+   */
+  status(copies: readonly MemoryCopy[], dialogue: VectorScope['dialogue']) {
+    const current = this.current
+    if (!current) return
+    const { store, client } = current
+    return {
+      memories: store.memories(copies).size,
+      segments: dialogue === undefined ? 0 : store.embeddedSegments(dialogue.gen, dialogue.sessions),
+      skipped: store.skippedCount(),
+      failure: store.lastFailure(),
+      isPaused: client.isPaused,
+    }
+  }
+
   /** 每批回包后先核对发出时的库，核对通过才写，停用后不继续发剩余批次。 */
   embed(items: VectorInput[], caller?: AbortSignal, canSend?: (batch: VectorKey[]) => Promise<boolean>) {
     return this.run(caller, async (current, signal, ticket) => {

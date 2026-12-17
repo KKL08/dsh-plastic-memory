@@ -47,6 +47,7 @@ import { dialogueRecordsCss } from './settings/DialogueRecords.tsx'
 import { modelPickerCss } from './settings/ModelPicker.tsx'
 import { scenesCss } from './settings/Scenes.tsx'
 import { settingsPageCss } from './settings/SettingsPage.tsx'
+import { semanticSearchCss } from './settings/SemanticSearch.tsx'
 import { sidebarTabCss } from './sidebar/SidebarTab.tsx'
 import { dismissButtonCss } from './ui/DismissButton.tsx'
 import { disclosureRowCss } from './ui/DisclosureRow.tsx'
@@ -61,7 +62,7 @@ export const SLOT_STYLES = {
   },
   sidebar: { confirmCss, modelChangeCss, sidebarTabCss },
   chat: { confirmCss, modelChangeCss, savedMemoriesCardCss },
-  settings: { settingsCss, healthBannerCss, controlsCss, modelPickerCss, scenesCss, settingsPageCss, dialogueRecordsCss },
+  settings: { settingsCss, healthBannerCss, controlsCss, modelPickerCss, scenesCss, settingsPageCss, dialogueRecordsCss, semanticSearchCss },
   composer: { memoryButtonCss },
 }
 

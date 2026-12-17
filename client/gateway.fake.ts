@@ -5,7 +5,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type { MemoryCommand, MemoryCommandResult } from '../src/gui/contract.ts'
 import { createDeletionStore } from './deletions.ts'
-import type { BorrowedSession, CurrentWorkspace, MemoryGateway, ModelState, PluginConfig, ViewMap, ViewName, ViewState } from './gateway.ts'
+import type { BorrowedSession, CurrentWorkspace, HostCredentialState, MemoryGateway, ModelState, PluginConfig, ViewMap, ViewName, ViewState } from './gateway.ts'
 
 export interface FakeGatewayInit {
   session?: BorrowedSession
@@ -22,7 +22,16 @@ export interface FakeGatewayInit {
   files?: Record<string, string>
   /** 借来的会话的模型名；null = 拿不到模型；缺省 = 可用但不知道名字。 */
   model?: string | null
+  /** 凭据库里已有的引用名状态；没列的按没设置、能写。null = 宿主没给凭据通道。 */
+  credentials?: Record<string, HostCredentialState> | null
+  /** 凭据写入、删除的返回；缺省 true。 */
+  credentialOk?: boolean
+  /** 每次写、删凭据时调用，等它返回（Promise 则等它完成）再改状态、交回结果：测试用来核对和别的写入谁先谁后。 */
+  onCredentialWrite?: (write: CredentialWrite) => void | Promise<void>
 }
+
+/** 一次凭据写入或删除；set 带着写进去的测试值。 */
+export type CredentialWrite = { op: 'set'; ref: string; value: string } | { op: 'unset'; ref: string }
 
 export interface FakeGateway extends MemoryGateway {
   /** 发出过的命令，按顺序。 */
@@ -39,6 +48,8 @@ export interface FakeGateway extends MemoryGateway {
   readonly modelRequests: string[]
   /** useFreshViews 请求刷新的会话 id：每次打开一次（宿主实现在这时发 refresh-views）。 */
   readonly freshRequests: string[]
+  /** 凭据写入、删除，按顺序。 */
+  readonly credentialWrites: CredentialWrite[]
   setConfigValue(config: PluginConfig | undefined): void
   setSession(session: BorrowedSession): void
   setCurrentWorkspace(path: string | undefined | { status: 'loading' }): void
@@ -73,6 +84,16 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
   const reads: string[] = []
   const modelRequests: string[] = []
   const freshRequests: string[] = []
+  const credentialWrites: CredentialWrite[] = []
+  const credentials = init.credentials === null ? undefined : new Map(Object.entries(init.credentials ?? {}))
+  const writeCredential = async (write: CredentialWrite) => {
+    await init.onCredentialWrite?.(write)
+    credentialWrites.push(write)
+    if (credentials === undefined || init.credentialOk === false) return false
+    credentials.set(write.ref, { configured: write.op === 'set', writable: true })
+    bump()
+    return true
+  }
   let config = init.config
   // 各会话已知的模型状态，同宿主实现：问过（useModel 默认会问）才知道
   const models = new Map<string, ModelState>()
@@ -95,6 +116,16 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
     reads,
     modelRequests,
     freshRequests,
+    credentialWrites,
+    useCredential(ref) {
+      useRevision()
+      const state = credentials === undefined ? undefined : credentials.get(ref) ?? { configured: false, writable: true }
+      return {
+        state,
+        async set(value) { return writeCredential({ op: 'set', ref, value }) },
+        async unset() { return writeCredential({ op: 'unset', ref }) },
+      }
+    },
     setConfigValue(next) { config = next; bump() },
     useConfig() {
       useRevision()

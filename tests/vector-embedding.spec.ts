@@ -83,6 +83,17 @@ it.each(['支持', '拒绝', '忽略'])('接口%s指定维度时，后续请求�
   expect(bodies().map(b => b.dimensions)).toEqual(behavior === '拒绝' ? [512, undefined, undefined] : [512, supported ? 512 : undefined])
 })
 
+it('带维度被拒、本拍没来得及重发：下一拍直接不带维度', async () => {
+  const client = setup()
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 400 })).mockResolvedValue(response([1, 0]))
+  let allowed = 1
+  const canSend = async () => allowed-- > 0
+  await expect(collect(client.embed(['甲'].map(embeddingInput), undefined, undefined, canSend))).rejects.toThrow('本轮回填暂停')
+  const [batch] = await collect(client.embed(['甲'].map(embeddingInput), undefined, undefined, async () => true))
+  expect(batch.mode).toEqual(native)
+  expect(bodies().map(b => b.dimensions)).toEqual([512, undefined])
+})
+
 it('首次后台请求直接协商维度，成功的向量留给这批使用', async () => {
   const client = setup()
   fetcher.mockResolvedValueOnce(response([1, 0]))

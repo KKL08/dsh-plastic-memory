@@ -227,6 +227,29 @@ export class VectorStore {
     })
   }
 
+  /** 每份引用计一段。只算当前会话修订已经扫到的部分，同文复用向量也各算一段。 */
+  embeddedSegments(gen: number, sessions: readonly { sessionId: string; revision: number }[]) {
+    return this.run(db => {
+      const count = db.prepare(`
+        SELECT COUNT(*) AS n FROM segment_sessions s
+        JOIN segment_refs r USING (gen, session_id) JOIN segment_vectors v USING (text_hash)
+        WHERE s.gen = ? AND s.session_id = ? AND s.revision = ? AND r.seq <= s.max_seq
+      `)
+      return sessions.reduce((sum, s) => sum + Number(count.get(gen, s.sessionId, s.revision)!.n), 0)
+    })
+  }
+
+  skippedCount() {
+    return this.run(db => Number(db.prepare('SELECT COUNT(*) AS n FROM skipped').get()!.n))
+  }
+
+  lastFailure(): { reason: string; at: number } | undefined {
+    return this.run(db => {
+      const row = db.prepare('SELECT reason, failed_at FROM status').get()
+      return row && { reason: String(row.reason), at: Number(row.failed_at) }
+    })
+  }
+
   /** 按消息、段号顺序取一页，不在让出事件循环时持有读锁。 */
   *segments(gen: number, sessionId: string, revision: number) {
     let seq = -1

@@ -165,7 +165,7 @@ describe('「怎么用」：带入、检索、核对', () => {
     setup()
     open('怎么用')
     const sections = within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)
-    expect(sections).toEqual(['带入', '检索', '记忆溯源'])
+    expect(sections).toEqual(['带入', '检索', '记忆溯源', '语义检索'])
     expect(within(panel()).getByText('新对话开始时和对话自动压缩后，自动带入的记忆。').closest('.pm-group-card')).toBeNull()
     const names = [...panel().querySelectorAll('.pm-sec-title, .pm-setting-label')].map(el => el.textContent).join('|')
     expect(names).not.toMatch(/高级设置|检索输出长度/)
@@ -643,7 +643,7 @@ describe('英文文案', () => {
     const tabs = within(screen.getByRole('tablist', { name: 'Settings sections' }))
     expect(tabs.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['What to remember', 'How to use', 'How to manage', 'Other settings'])
     fireEvent.click(tabs.getByRole('tab', { name: 'How to use' }))
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources', 'Semantic search'])
     expect(screen.getByRole('switch', { name: 'Attach source quotes to memories' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Past-conversation passages per search' })).toHaveTextContent('5 passages (about 1,500 tokens)')
     expect(screen.getByRole('switch', { name: 'Past-conversation expansion' })).toBeInTheDocument()
@@ -661,10 +661,11 @@ describe('小节和项的顺序', () => {
   it('怎么用：带入、检索、记忆溯源；附带出处原话排在核对之后', () => {
     setup()
     open('怎么用')
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源', '语义检索'])
     expect(labelsOf('带入')).toEqual(['带入上限（token）', '超出上限时'])
     expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '原话扩查', '扩查用的模型', '每次检索最多返回'])
     expect(labelsOf('记忆溯源')).toEqual(['核对溯源策略', '记忆附带出处原话'])
+    expect(labelsOf('语义检索')).toEqual(['开启语义检索', '接口地址', '模型', 'API key', '测试连接'])
   })
 
   it('怎么管：记忆梦境、体检、存储，各节的项按先卡点后常调的顺序', () => {

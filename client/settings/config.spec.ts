@@ -7,7 +7,7 @@ import {
   OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
   DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf,
   STEP_RANGES, editedFields, stepInRange, stepDreamsCap,
-  builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf,
+  builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf, semanticProblem,
 } from './config.ts'
 import { DEFAULT_SECTION } from './config-form.fake.ts'
 
@@ -677,6 +677,40 @@ describe('检索输出上限、梦境四个门槛的写入', () => {
 
   it('配置里的坏值没动就不写回，改了别的项也一样', () => {
     const saved = fieldsOf({ brewingDreams: { minIntervalDays: 0, minChanges: -5 }, search: { outputCharBudget: Number.NaN } })
+    expect(buildOps(saved, { ...saved, accent: 'blue-whale' })).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
+  })
+})
+
+describe('语义检索的写入和校验', () => {
+  it('接口地址或模型空着不能开启：保存锁住，按缺的那项报', () => {
+    const saved = base()
+    expect(semanticProblem({ ...saved, semanticEnabled: true })).toBe('baseUrl')
+    expect(semanticProblem({ ...saved, semanticEnabled: true, semanticBaseUrl: 'https://embed.test/v1', semanticModel: '  ' })).toBe('model')
+    expect(buildOps(saved, { ...saved, semanticEnabled: true, semanticBaseUrl: 'https://embed.test/v1' })).toBeUndefined()
+    expect(buildOps(saved, { ...saved, semanticEnabled: true, semanticModel: 'emb' })).toBeUndefined()
+  })
+
+  it('地址不合要求时不管开没开都锁住保存；关着时地址、模型可以空着', () => {
+    const saved = base()
+    for (const url of ['embed.test', 'ftp://embed.test', 'https://u:p@embed.test', 'https://embed.test/v1?x=1']) {
+      expect(semanticProblem({ ...saved, semanticBaseUrl: url })).toBe('baseUrl')
+      expect(buildOps(saved, { ...saved, semanticBaseUrl: url })).toBeUndefined()
+    }
+    expect(semanticProblem(saved)).toBeUndefined()
+    expect(buildOps(saved, { ...saved, semanticModel: 'emb' })).toEqual([{ op: 'set', path: ['search', 'semantic', 'model'], value: 'emb' }])
+  })
+
+  it('开启时写开关、去掉首尾空白的地址和模型', () => {
+    const saved = base()
+    expect(buildOps(saved, { ...saved, semanticEnabled: true, semanticBaseUrl: ' http://127.0.0.1:11434 ', semanticModel: ' bge-m3:latest ' })).toEqual([
+      { op: 'set', path: ['search', 'semantic', 'enabled'], value: true },
+      { op: 'set', path: ['search', 'semantic', 'baseUrl'], value: 'http://127.0.0.1:11434' },
+      { op: 'set', path: ['search', 'semantic', 'model'], value: 'bge-m3:latest' },
+    ])
+  })
+
+  it('配置里已经开着、地址是空的：没动语义检索那几项时不挡别的保存', () => {
+    const saved = fieldsOf({ search: { semantic: { enabled: true, baseUrl: '' } } })
     expect(buildOps(saved, { ...saved, accent: 'blue-whale' })).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
   })
 })
