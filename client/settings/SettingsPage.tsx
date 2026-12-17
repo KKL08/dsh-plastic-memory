@@ -48,7 +48,7 @@ type Tab = (typeof TABS)[number]
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays', 'builtinTypeOverrides'],
   how: [
-    'budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'searchOutputBudget', 'evidence', 'memoryQuotes',
+    'budget', 'overflow', 'searchSource', 'dialogueBudget', 'searchOutputBudget', 'evidence', 'memoryQuotes',
     'semanticEnabled', 'semanticBaseUrl', 'semanticModel',
   ],
   manage: [
@@ -98,10 +98,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   const [keyDraft, setKeyDraft] = useState<KeyDraft>(NO_KEY_DRAFT)
   const [keyFailure, setKeyFailure] = useState<'save' | 'clear' | undefined>(undefined)
   const governanceOn = governanceEnabled(snapshot.value)
-  // 扩查用得上（按草稿）：检索来源含原话、扩查开着
-  const isExpansionUsable = f.searchSource !== 'memory' && f.queryExpansion
-  // 配置还在读时不知道用不用得上，先不问
-  const choices = useModelChoices(sessionId, snapshot.status !== 'loading' && (governanceOn || isExpansionUsable))
+  // 模型选择器（体检、记忆梦境）只在体检开着时用得上；配置还在读时不知道用不用得上，先不问
+  const choices = useModelChoices(sessionId, snapshot.status !== 'loading' && governanceOn)
   const root = useRef<HTMLDivElement>(null)
   // 确认框里点了保存：弹层关掉时保存按钮正置灰（保存中、存完没有改动），焦点还不回去，改落到保存行
   const isFocusingFooter = useRef(false)
@@ -144,7 +142,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
 
   const locked = !snapshot.writable || draft.saving
   const offHint = t('settings.governanceOff')
-  // 只查记忆时原话那几项只置灰、保留各自的说明，原因写在检索策略的说明末尾
+  // 只查记忆时原话的段数只置灰、保留自己的说明，原因写在检索策略的说明末尾
   const isMemoryOnly = f.searchSource === 'memory'
   const budgetInvalid = f.budget !== saved.budget && parsePositiveInt(f.budget) === undefined
   const sensitivity = SENSITIVITY_NUMBERS[f.sensitivity]
@@ -295,23 +293,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               onStep={(direction) => { edit({ dialogueBudget: stepDialogueBudget(f.dialogueBudget, direction) }) }}
             />
           </SettingsItem>
-          <SettingsSwitchItem
-            label={t('settings.expansion.label')}
-            htmlFor={`${id}-expansion`}
-            hint={t('settings.expansion.hint')}
-            disabled={isMemoryOnly}
-          >
-            <Switch id={`${id}-expansion`} checked={f.queryExpansion} disabled={locked || isMemoryOnly} onChange={(queryExpansion) => { edit({ queryExpansion }) }} />
-          </SettingsSwitchItem>
-          <ModelSelectionItem
-            id={`${id}-expansion-model`}
-            selectionKey="expansion"
-            choices={choices}
-            offHint={!f.queryExpansion ? t('settings.expansionModel.off') : undefined}
-            disabled={isMemoryOnly}
-            sub
-          />
-          {/* 只查记忆时也起作用（记忆检索同样受它限制），不跟着原话那几项置灰 */}
+          {/* 只查记忆时也起作用（记忆检索同样受它限制），不跟着原话的段数置灰 */}
           <SettingsAdvanced edited={searchEdited.length}>
             <StepItem id={id} field="searchOutputBudget" fields={f} isEdited={searchEdited.includes('searchOutputBudget')} locked={locked} edit={edit} />
           </SettingsAdvanced>
@@ -661,7 +643,7 @@ function passagesText(t: Translate, budget: number): string {
 }
 
 /**
- * 能选的模型：打开设置页、第一次有模型选择器用得上时问一次（list-models），体检和扩查两个选择器共用。
+ * 能选的模型：打开设置页、第一次有模型选择器用得上时问一次（list-models），体检和记忆梦境两个选择器共用。
  * 换了会话按新会话重问，之前会话的回复晚到不算数；undefined = 还没问、还在读或会话没了。
  */
 function useModelChoices(sessionId: string | undefined, isNeeded: boolean): ModelChoices | 'failed' | undefined {
@@ -700,7 +682,6 @@ const FIELD_LABELS: Record<VisibleField, LocaleKey> = {
   overflow: 'settings.overflow.label',
   searchSource: 'settings.source.label',
   dialogueBudget: 'settings.dialogueBudget.label',
-  queryExpansion: 'settings.expansion.label',
   searchOutputBudget: 'settings.searchOutput.label',
   evidence: 'settings.evidence.label',
   memoryQuotes: 'settings.quotes.label',
@@ -734,7 +715,6 @@ function valueText(t: Translate, key: Exclude<VisibleField, ListFields>, fields:
     case 'searchSource': return t(`settings.source.${fields.searchSource}`)
     case 'memoryQuotes': return onOff(t, fields.memoryQuotes)
     case 'dialogueBudget': return passagesText(t, fields.dialogueBudget) + t('settings.dialogueBudget.tokens', { tokens: formatNumber(fields.dialogueBudget) })
-    case 'queryExpansion': return onOff(t, fields.queryExpansion)
     case 'historyCleanup': return onOff(t, fields.historyCleanup)
     case 'accent': return t(`settings.accent.${fields.accent}`)
     case 'timelineView': return onOff(t, fields.timelineView)
@@ -879,12 +859,11 @@ function MigrationNote({ draft }: { draft: ReturnType<typeof useSettingsDraft> }
 /** 两个模型选择项各自的文案：标签、「跟随」的叫法、能选时的说明、读不出时的说明。 */
 const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; unreadable: LocaleKey }> = {
   checkup: { label: 'settings.checkupModel.label', follow: 'settings.checkupModel.follow', hint: 'settings.checkupModel.hint', unreadable: 'settings.checkupModel.unreadable' },
-  expansion: { label: 'settings.expansionModel.label', follow: 'settings.expansionModel.follow', hint: 'settings.expansionModel.hint', unreadable: 'settings.expansionModel.unreadable' },
   dreams: { label: 'settings.dreamsModel.label', follow: 'settings.dreamsModel.follow', hint: 'settings.dreamsModel.hint', unreadable: 'settings.dreamsModel.unreadable' },
 }
 
 /**
- * 模型选择一项：体检用的模型（自动体检和记忆页的立即体检都用它）、扩查用的模型。改了立即存，不进保存行：
+ * 模型选择一项：体检用的模型（自动体检和记忆页的立即体检都用它）、记忆梦境用的模型。改了立即存，不进保存行：
  * 存在插件的共享设置里（set-model-selection，按 selectionKey 分开存），几个 DeepSeek Harness 进程读同一份。
  * 当前值取体检视图的 selections；视图还在读、没读到、没有 selections（上一个发布版的进程写的）时不知道存的是什么，显示「正在读取…」「无法确认当前选择」并置灰，不当成跟随。
  * 存的选择读不出时显示「读不出当前选择」加一句说明，重新选一次就恢复。
@@ -894,15 +873,12 @@ const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: Loca
  * 刚选的值先显示出来，直到以视图为准：最后一次保存没存上时退回视图里的值并提示；连接断了、结果不明时同样以视图为准，写一句中性说法；
  * 存好之后视图再变一次（这里存好后重写、或别的窗口改了）就以视图为准。在途或排着的保存回来之前，视图怎么变都先显示刚选的。
  */
-function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = false, sub = false }: {
+function ModelSelectionItem({ id, selectionKey, choices, offHint }: {
   id: string
   selectionKey: ModelSelectionKey
   choices: ModelChoices | 'failed' | undefined
-  /** 用不上的原因（体检关了、扩查关了…）；undefined = 用得上。 */
+  /** 用不上的原因（体检关了…）；undefined = 用得上。 */
   offHint: string | undefined
-  /** 用不上、原因写在别处（只查记忆时扩查用的模型）：只置灰，保留原说明。 */
-  disabled?: boolean
-  sub?: boolean
 }) {
   const t = useT()
   const gateway = useGateway()
@@ -948,7 +924,7 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
     if (saving.current !== undefined) saving.current.next = { sessionId, value: next }
     else save(sessionId, next)
   }
-  const isOff = offHint !== undefined || disabled
+  const isOff = offHint !== undefined
   const value = isKnown && chosen !== undefined ? chosen.value : saved
   const hint = offHint ?? (sessionId === undefined ? t('settings.checkupModel.noSession') : t(text.hint))
   // 列表、保存、读不出的提示只在能选的时候写：会话没了、用不上时说明已经换成原因
@@ -957,7 +933,7 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
   const unread = choices === undefined || choices === 'failed' ? [] : choices.filter(p => p.listFailed === true)
   const isListFailed = choices === 'failed' || (unread.length > 0 && unread.length === choices?.length)
   return (
-    <SettingsItem label={t(text.label)} htmlFor={id} hint={hint} disabled={isOff} sub={sub}>
+    <SettingsItem label={t(text.label)} htmlFor={id} hint={hint} disabled={isOff}>
       <ModelPicker
         id={id}
         label={t(text.label)}

@@ -187,7 +187,7 @@ export interface CheckupSourceDeps {
   store: Pick<MemoryStore, 'listWorkspaceDirs'>
   checkups: Pick<CheckupRecordStore, 'list' | 'isInProgress'>
   autoCheckups: Pick<AutoCheckupSettingStore, 'read'>
-  /** 后台模型的选择表：体检视图写出自动体检、扩查选的模型；缺省当没选。 */
+  /** 后台模型的选择表：体检视图写出自动体检、梦境选的模型；缺省当没选。 */
   selections?: Pick<ModelSelectionStore, 'read'>
   /** 语义缓存：还没有完成记录（升级前体检过）的范围，上次体检暂取缓存的时间。 */
   cache: KvTable<ScanCacheEntry>
@@ -205,8 +205,8 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
   const now = deps.now?.() ?? Date.now()
   const listing = await deps.store.listWorkspaceDirs()
   const checkable = new Set(checkupScanWorkspaces(listing))
-  const [settings, records, checkup, expansion, dreamsModel, dreamsState] = await Promise.all([
-    deps.autoCheckups.read(), deps.checkups.list(), deps.selections?.read('checkup') ?? null, deps.selections?.read('expansion') ?? null,
+  const [settings, records, checkup, dreamsModel, dreamsState] = await Promise.all([
+    deps.autoCheckups.read(), deps.checkups.list(), deps.selections?.read('checkup') ?? null,
     deps.selections?.read('dreams') ?? null, deps.dreams === undefined ? undefined : readCheckupDuties(deps.dreams),
   ])
   // 单独设了记忆梦境或回看补记的项目也列上（还没有记忆时界面才看得到它的开关）
@@ -226,7 +226,8 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
     now, governanceEnabled: deps.isGovernanceEnabled?.() ?? true, settings, scopes,
     isCheckable: scope => scope.kind === 'global' || checkable.has(scope.workspacePath),
     lastCheckupAt: scope => last.get(scope) ?? null, isInProgress: scope => inProgress.has(scope), record: scope => byKey.get(checkupKey(scope)),
-    allRecord: byKey.get(SCOPE_KEYS.all), selections: { checkup, expansion, dreams: dreamsModel },
+    // 扩查一项照旧写 null：上一个发布版的进程读同一份视图，要求它在（contract.ts checkupViewSchema）
+    allRecord: byKey.get(SCOPE_KEYS.all), selections: { checkup, expansion: null, dreams: dreamsModel },
   })
 }
 

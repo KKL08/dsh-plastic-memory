@@ -77,13 +77,13 @@ describe('选择的存取：不绑具体键', () => {
     const { selections } = setup()
     expect(await selections.read('checkup')).toBeNull()
     await selections.set('checkup', { provider: 'provider-x', model: 'model-a', reasoningEffort: 'low' })
-    await selections.set('expansion', { provider: 'provider-y', model: 'model-b' })
+    await selections.set('dreams', { provider: 'provider-y', model: 'model-b' })
     expect(await selections.read('checkup')).toEqual({ provider: 'provider-x', model: 'model-a', reasoningEffort: 'low' })
-    expect(await selections.read('expansion')).toEqual({ provider: 'provider-y', model: 'model-b' })
+    expect(await selections.read('dreams')).toEqual({ provider: 'provider-y', model: 'model-b' })
     await selections.set('checkup', null)
     expect(await selections.read('checkup')).toBeNull()
     await selections.set('checkup', null)
-    expect(await selections.read('expansion')).toEqual({ provider: 'provider-y', model: 'model-b' })
+    expect(await selections.read('dreams')).toEqual({ provider: 'provider-y', model: 'model-b' })
   })
 
   it('几个进程读到同一个：一个进程存的选择，另一个进程的选择表（同一个记忆根）现读就是它', async () => {
@@ -291,17 +291,16 @@ describe('选择文件在、却读不出', () => {
   })
 
   // root 读得了没有读权限的文件
-  it.skipIf(process.getuid?.() === 0)('第三个键（检索扩查）读不出：不退到调用方给的退回目标', async () => {
+  it.skipIf(process.getuid?.() === 0)('调用方自给退回目标、链上的选择读不出：不退到调用方给的退回目标', async () => {
     const s = counted()
-    await breakModelSelection(root, 'expansion', 'no-permission')
-    await expect(resolveSelection(['expansion'], s.deps, s.fallback)).rejects.toBeInstanceOf(ModelSelectionUnreadable)
+    await breakModelSelection(root, 'dreams', 'no-permission')
+    await expect(resolveSelection(['dreams'], s.deps, s.fallback)).rejects.toBeInstanceOf(ModelSelectionUnreadable)
     expect(s.calls).toEqual({ llmFor: 0, defaultLlm: 0, fallback: 0, catalog: 0 })
   })
 
   it.each([
     ['checkup', '设置里为体检选的模型读不出来，这次没有调用模型。可以在设置里重新选一次'],
     ['dreams', '设置里为记忆梦境选的模型读不出来，这次没有调用模型'],
-    ['expansion', '设置里为扩查选的模型读不出来，这次没有调用模型。可以在设置里重新选一次'],
   ] as const)('%s 读不出时的说明用界面上的功能名，不露出选择键', async (key, message) => {
     const s = counted()
     await breakModelSelection(root, key, 'bad-json')
@@ -321,14 +320,14 @@ describe('选择文件在、却读不出', () => {
 })
 
 describe('通用解析：别的键、别的退回目标', () => {
-  it('第三个键用自己的退回目标（如主对话的模型）：没选用它、不算退回；选的失效也退到它', async () => {
+  it('调用方给自己的退回目标：没选用它、不算退回；选的失效也退到它', async () => {
     const s = setup()
     const main = () => hostSemanticLlm(s.host.service, { provider: 'provider-y', model: 'model-b' })
-    const unset = await resolveSelection(['expansion'], s.deps, main)
+    const unset = await resolveSelection(['dreams'], s.deps, main)
     expect(unset.fellBack).toBe(false)
     expect(await s.call(unset)).toMatchObject({ provider: 'provider-y', model: 'model-b' })
-    await s.selections.set('expansion', { provider: 'provider-x', model: 'model-gone' })
-    const gone = await resolveSelection(['expansion'], s.deps, main)
+    await s.selections.set('dreams', { provider: 'provider-x', model: 'model-gone' })
+    const gone = await resolveSelection(['dreams'], s.deps, main)
     expect(gone).toMatchObject({ fellBack: true, reason: 'model-gone' })
     expect(await s.call(gone)).toMatchObject({ provider: 'provider-y', model: 'model-b' })
   })

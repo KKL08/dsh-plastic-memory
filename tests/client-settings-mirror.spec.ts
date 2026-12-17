@@ -37,7 +37,7 @@ describe('设置页手抄的服务端常量', () => {
     expect(fieldsOf({ scenes: new Config({} as never).scenes.get() }).scenes).toEqual(PRESET_SCENES)
   })
 
-  it('设置页夹具保留旧键，其他默认值与空配置解析结果一致', () => {
+  it('设置页测试用的假配置段和 Config 对空配置解析出的整份默认值一致', () => {
     // 宿主发给设置页的是解析后的普通值；Config 在进程内给的是可变包装，逐层取出原值再比
     const plain = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(plain)
@@ -45,9 +45,7 @@ describe('设置页手抄的服务端常量', () => {
       if (typeof (value as { get?: unknown }).get === 'function') return plain((value as { get: () => unknown }).get())
       return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)]))
     }
-    const { queryExpansion, ...search } = DEFAULT_SECTION.search
-    expect(queryExpansion).toBe(true)
-    expect({ ...DEFAULT_SECTION, search }).toEqual(plain(new Config({} as never)))
+    expect(DEFAULT_SECTION).toEqual(plain(new Config({} as never)))
   })
 
   it('超限处理、提升去处的取值与 Config 里的可选值一致', () => {
@@ -136,7 +134,6 @@ describe('设置页手抄的服务端常量', () => {
   it('原话检索几项的缺省值与 Config 一致；一段的大小、缺省上限与服务端一致', () => {
     const config = new Config({} as never)
     const fields = fieldsOf({})
-    expect(fields.queryExpansion).toBe(DEFAULT_SECTION.search.queryExpansion)
     expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get(), budget: config.search.dialogueTokenBudget.get() })
       .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes, budget: fields.dialogueBudget })
     expect([DIALOGUE_BUDGET_STEP, DIALOGUE_BUDGET_DEFAULT]).toEqual([SERVER_BUDGET_STEP, SERVER_BUDGET_DEFAULT])

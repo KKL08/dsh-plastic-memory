@@ -169,7 +169,7 @@ describe('apply', () => {
     const session = { ...props(state), sessionId: 's1', useProjection: () => undefined }
     const lines = () => vi.mocked(ctx.remote.commands.execute).mock.calls.map(([, line]) => line)
     const { unmount } = render(<><Page {...props(state)} /><Dock {...session} /><Side {...session} /><Settings {...props(state)} view="page" /></>)
-    // 设置页另列一次能选的模型（体检和扩查的模型选择）、取一次对话记录库的状态
+    // 设置页另列一次能选的模型（体检和记忆梦境的模型选择）、取一次对话记录库的状态
     await waitFor(() => expect(lines().sort()).toEqual(['/memory dialogue-records-state', '/memory list-models', '/memory refresh-views']))
     unmount()
     render(<Dock {...session} />)

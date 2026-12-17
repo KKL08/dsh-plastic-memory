@@ -1268,10 +1268,10 @@ export type CheckupResult = z.infer<typeof checkupResultSchema>
 // —— 后台模型的选择 ——
 
 /**
- * 选择键：另调模型的功能各一个（自动体检、记忆梦境、原话检索的扩查）。一个键存一份选择，几个宿主进程共用；
- * 没有这个键的选择 = 跟随（自动体检跟随默认模型，梦境跟随自动体检，见 governance/background-llm.ts；扩查跟随主对话的模型，见 tools/query-expansion.ts）。
+ * 选择键：另调模型的后台功能各一个（自动体检、记忆梦境）。一个键存一份选择，几个宿主进程共用；
+ * 没有这个键的选择 = 跟随（自动体检跟随默认模型，梦境跟随自动体检，见 governance/background-llm.ts）。
  */
-export const MODEL_SELECTION_KEYS = ['checkup', 'dreams', 'expansion'] as const
+export const MODEL_SELECTION_KEYS = ['checkup', 'dreams'] as const
 export type ModelSelectionKey = (typeof MODEL_SELECTION_KEYS)[number]
 
 /**
@@ -1611,11 +1611,16 @@ export const checkupViewSchema = z.object({
    */
   model: modelSelectionSchema.nullable().optional(),
   /**
-   * 设置页两个模型选择器的当前值（选择键 checkup、expansion），能分出「读不出」。读不出时 model 仍写 null：上一个发布版只认 model。
-   * 可缺省：上一个发布版的进程写的视图没有。读的一方不按 model 或「没选」猜，设置页两个选择器写「无法确认当前选择」并置灰，等这一版重写视图。
+   * 设置页模型选择器的当前值（选择键 checkup、dreams），能分出「读不出」。读不出时 model 仍写 null：上一个发布版只认 model。
+   * 可缺省：上一个发布版的进程写的视图没有。读的一方不按 model 或「没选」猜，设置页的选择器写「无法确认当前选择」并置灰，等这一版重写视图。
    */
   selections: z.object({
-    checkup: selectionReadSchema, expansion: selectionReadSchema,
+    checkup: selectionReadSchema,
+    /**
+     * 不再使用的一项（原话检索扩查的选择）：写出时固定为 null，读的一方不看它。
+     * 可缺省，不换版本号：上一个发布版的进程和这一版共用视图文件，它要求这一项必填；等视图下次换版本号时删掉。
+     */
+    expansion: selectionReadSchema.optional(),
     /** 记忆梦境选的模型（选择键 dreams）。可缺省：上一个发布版的进程写的视图没有，读的一方按「无法确认」处理。 */
     dreams: selectionReadSchema.optional(),
   }).optional(),

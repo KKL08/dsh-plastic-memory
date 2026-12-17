@@ -43,7 +43,7 @@ export const DEFAULT_SECTION = {
   },
   removedPresetTypes: [], builtinDecayDays: {}, builtinTypeOverrides: {},
   governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200000 }, relatedRecheck: false, toolLoading: 'on-demand' },
-  search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, queryExpansion: true, dialogueToolResults: false, outputCharBudget: 8000 },
+  search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, dialogueToolResults: false, outputCharBudget: 8000 },
   retention: { days: 14 },
   history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
   brewingDreams: {

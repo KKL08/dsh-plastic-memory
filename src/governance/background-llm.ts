@@ -5,8 +5,7 @@ import type { SemanticLlm } from './semantic-scan.ts'
 
 /**
  * 后台调模型时用哪个模型：选择的存取、「还在不在」的校验、按选择链解析。
- * 存取和校验不绑具体的选择键，解析的退回目标由调用方给：自动体检、梦境退到宿主默认模型（createBackgroundLlmResolver），
- * 别的功能可以用自己的键和退回目标（resolveSelection）。
+ * 存取和校验不绑具体的选择键；自动体检、梦境经 createBackgroundLlmResolver 解析，退到宿主默认模型。
  */
 
 /** 宿主 llm 服务里列提供方、列模型、读模型详情的部分（ctx.get('llm') 的结构子集，下界 0.2.2-rc.1 起都有）。 */
@@ -17,18 +16,18 @@ export interface HostModelCatalog {
 }
 
 /** 说明里各选择键对应的功能，用界面和插件其他说明里的叫法。 */
-const SELECTION_FEATURES: Record<ModelSelectionKey, string> = { checkup: '体检', dreams: '记忆梦境', expansion: '扩查' }
+const SELECTION_FEATURES: Record<ModelSelectionKey, string> = { checkup: '体检', dreams: '记忆梦境' }
 
 /**
  * 选择文件在、却读不出（没有读权限、内容坏了、读到半个文件）：不知道用户选了哪个，这次不调模型，
  * 交给各入口按自己的失败处理报出来；不当成没选，也不清、不改这份选择。
- * 说明会显示给用户：用功能名，不露出选择键；设置页有体检和扩查的模型选择器，只对这两个说去设置里重选。
+ * 说明会显示给用户：用功能名，不露出选择键；只对体检说去设置里重选。
  */
 export class ModelSelectionUnreadable extends Error {
   /** 记进体检失败原因的 code，界面按它出中英文说明。 */
   readonly code = 'selection-unreadable' as const
   constructor(key: ModelSelectionKey) {
-    super(`设置里为${SELECTION_FEATURES[key]}选的模型读不出来，这次没有调用模型${key === 'checkup' || key === 'expansion' ? '。可以在设置里重新选一次' : ''}`)
+    super(`设置里为${SELECTION_FEATURES[key]}选的模型读不出来，这次没有调用模型${key === 'checkup' ? '。可以在设置里重新选一次' : ''}`)
     this.name = 'ModelSelectionUnreadable'
   }
 }
@@ -53,7 +52,7 @@ export class ModelSelectionStore {
 
   /**
    * 调模型前读这个键的选择：没存（跟随）为 undefined；文件在却读不出时抛 ModelSelectionUnreadable。
-   * 「没设置」和「读不出」只在这里分，体检、梦境、检索扩查解析模型都经它。
+   * 「没设置」和「读不出」只在这里分，体检、梦境解析模型都经它。
    */
   async getForCall(key: ModelSelectionKey): Promise<ModelSelection | undefined> {
     const { value, isReadable } = await this.table.getChecked(key)
@@ -132,17 +131,14 @@ export async function resolveSelection(chain: readonly ModelSelectionKey[], deps
   return { llm: fallback(), isSelected: false, fellBack: reason !== undefined, ...(reason === undefined ? {} : { reason }) }
 }
 
-/** 退到宿主默认模型的后台功能的选择键；扩查的键不在这里，它退到主对话的模型（resolveSelection 由调用方给退回目标）。 */
-export type BackgroundSelectionKey = Exclude<ModelSelectionKey, 'expansion'>
-
 /** 后台功能的选择链：自动体检只看自己的键；梦境先看自己的，没选或失效就跟随自动体检。链尽头都是宿主默认模型。 */
-const BACKGROUND_CHAINS: Record<BackgroundSelectionKey, readonly BackgroundSelectionKey[]> = {
+const BACKGROUND_CHAINS: Record<ModelSelectionKey, readonly ModelSelectionKey[]> = {
   checkup: ['checkup'],
   dreams: ['dreams', 'checkup'],
 }
 
 /** 不经会话的后台功能（自动体检、梦境）用哪个模型：开跑前现读选择、现查还在不在，失效一路退到宿主默认模型。 */
-export function createBackgroundLlmResolver(deps: SelectionDeps & { defaultLlm: () => SemanticLlm | null }): (selection: BackgroundSelectionKey) => Promise<ResolvedLlm> {
+export function createBackgroundLlmResolver(deps: SelectionDeps & { defaultLlm: () => SemanticLlm | null }): (selection: ModelSelectionKey) => Promise<ResolvedLlm> {
   return selection => resolveSelection(BACKGROUND_CHAINS[selection], deps, deps.defaultLlm)
 }
 

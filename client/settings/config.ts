@@ -443,8 +443,6 @@ export interface SettingsFields {
   semanticBaseUrl: string
   semanticModel: string
   semanticApiKeyRef: string
-  /** 扩查（search.queryExpansion）。 */
-  queryExpansion: boolean
   /** 自动清理超过保留期的历史版本（history.cleanupOldVersions）。 */
   historyCleanup: boolean
   accent: (typeof ACCENTS)[number]
@@ -491,7 +489,6 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   semanticBaseUrl: ['search', 'semantic', 'baseUrl'],
   semanticModel: ['search', 'semantic', 'model'],
   semanticApiKeyRef: ['search', 'semantic', 'apiKeyRef'],
-  queryExpansion: ['search', 'queryExpansion'],
   historyCleanup: ['history', 'cleanupOldVersions'],
   accent: ['accent'],
   timelineView: ['timelineView'],
@@ -518,7 +515,7 @@ const DEFAULTS: SettingsFields = {
   semanticBaseUrl: '',
   semanticModel: '',
   semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
-  searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
+  searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
   searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
@@ -760,7 +757,6 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     semanticBaseUrl: stringOr(at(section, PATHS.semanticBaseUrl), DEFAULTS.semanticBaseUrl),
     semanticModel: stringOr(at(section, PATHS.semanticModel), DEFAULTS.semanticModel),
     semanticApiKeyRef: stringOr(at(section, PATHS.semanticApiKeyRef), DEFAULTS.semanticApiKeyRef),
-    queryExpansion: booleanOr(at(section, PATHS.queryExpansion), DEFAULTS.queryExpansion),
     historyCleanup: booleanOr(at(section, PATHS.historyCleanup), DEFAULTS.historyCleanup),
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
     timelineView: booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView),
