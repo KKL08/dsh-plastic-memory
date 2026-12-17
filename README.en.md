@@ -28,7 +28,7 @@ A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/
 - **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
 - **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Comparisons with `AGENTS.md` and `CLAUDE.md` go rule by rule, and memory conflicts are now split into contradictions, exceptions and missed changes.
 - **More flexible settings**: the settings page now has four tabs: What to remember, How to use, How to manage and Other settings. New options fall into four groups:
-  - **Model choice**: checkups, Brewing Dreams and query expansion can each use their own model and reasoning effort.
+  - **Model choice**: checkups and Brewing Dreams can each use their own model and reasoning effort.
   - **Search strategy**: search memory files only, past conversations only, or both.
   - **Brewing Dreams policy**: before changing an important memory, it asks for your approval first by default, or you can have it make the change directly, and you can restore the run if you don't like the result; you can also choose which memory types count as important. It can run on all memories, global memories only, or a single project.
   - **Version history**: every version is kept by default, or turn on automatic cleanup to keep only the last few days of versions (14 by default); versions a decision is based on are always kept.
@@ -159,11 +159,10 @@ Bug reports and feature suggestions are welcome in [Issues](https://github.com/K
 - Memories are stored as local files on your device, by default under `~/.dsh/memories`.
 - Search also covers the text of your past conversations by default, so the plugin keeps a second copy of it on this machine (the conversation archive), matching DeepSeek Harness's session logs, by default under `~/.dsh/plastic-memory/` and outside the memory folder. If you don't need it, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then delete it there.
 - The same folder holds a few more files used only on this machine: an operation log (writes that have not finished), a lookup file (memory IDs and file names) and usage counts, none of which contain memory text, plus checkup results, which hold the conclusions of checkups.
-- The following is sent to the model service you set up in DeepSeek Harness; checkups, Brewing Dreams and query expansion can each use a different model, chosen on the settings page:
+- The following is sent to the model service you set up in DeepSeek Harness; checkups and Brewing Dreams can each use a different model, chosen on the settings page:
   - **In a chat**: memories brought in and past-conversation text returned by search.
   - **Checkups**: the memories being checked, the instruction files they are compared with, and the source conversations read to verify a contradiction.
   - **Brewing Dreams**: the memories it tidies and the conversations it reads.
-  - **Query expansion**: the search terms, your message in this turn and the past-conversation excerpts found in the first pass.
 - The plugin blocks secrets (such as `sk-…`) from being written; content that looks like a secret is saved only after you confirm. Secrets already in your memories, or written by accident, are masked when brought into a chat or shown in the interface, and checkups flag them as the highest-priority risk.
 
 ## Where the name comes from
