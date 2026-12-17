@@ -14,6 +14,9 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { MemoryStore, QueryScope } from '../store.ts'
 import type { SearchNoteCode } from '../contract-codes.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
+import { QUERY_TIMEOUT_MS } from '../vector/embedding.ts'
+import type { VectorLayer } from '../vector/lifecycle.ts'
+import { semanticMemoryCandidates } from './semantic-memory.ts'
 import type { SearchTier } from '../search/ranking.ts'
 import type { MemoryCandidate, MemoryTermHitCount } from '../search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from './memory-quotes.ts'
@@ -60,6 +63,7 @@ export interface SessionRecall {
 export interface SearchToolDeps {
   /** 没传时按只查记忆（配置的缺省是两者）；配置热更新每次现读。 */
   searchSource?: () => SearchSource
+  vectors?: VectorLayer
   dialogue?: DialogueSearchDeps
   /** 记忆带原话：开着时带关键词的检索给排名靠前的记忆附出处那一轮的一问一答。没传时按关；每次现读。 */
   memoryQuotes?: () => boolean
@@ -87,7 +91,7 @@ export interface SearchToolDeps {
  * 一次检索固定的裁剪阈值和会话身份，收尾登记与去重使用同一份。handle 和 wasGiven 在共享的取上下文处拿到上下文后才设：
  * 只查原话的路径不跑记忆检索，也要认得同一会话。wasGiven 是整次检索判「这一段原话给过全文」的唯一函数。
  */
-interface SearchRun { threshold: PrunerThreshold; handle?: object; wasGiven?: SegmentGiven }
+interface SearchRun { threshold: PrunerThreshold; semanticDeadline?: number; handle?: object; wasGiven?: SegmentGiven }
 
 /**
  * 原话段「本会话给过全文」的判定，按这次检索开头读的阈值。没有账本、没有句柄、阈值未知时恒为假：
@@ -124,8 +128,8 @@ export interface SearchArgs {
   offset?: number
 }
 
-/** 命中依据：这条结果是怎么找到的。开放取值，首版只有这两种；读的一侧遇到不认识的值照常显示结果。 */
-export const MATCH_BASIS = { keyword: 'keyword', topic: 'topic' } as const
+/** 命中依据：这条结果是怎么找到的。开放取值，读的一侧遇到不认识的值照常显示结果。 */
+export const MATCH_BASIS = { keyword: 'keyword', topic: 'topic', semantic: 'semantic' } as const
 
 /** 结果里主题前面的作用域标注。 */
 export const TOPIC_SCOPE_LABEL = { workspace: '本项目', global: '全局' } as const satisfies Record<TopicScope, string>
@@ -196,7 +200,7 @@ export interface SearchHit {
   recentChange?: string
   /** 所属主题：范围内有主题信息、且这条在某个主题或「未整理」里时才有。 */
   topic?: HitTopic
-  /** 命中依据（MATCH_BASIS 的取值，开放）：范围内有主题信息时才有。 */
+  /** 命中依据（MATCH_BASIS 的取值，开放）：纯语义命中或范围内有主题信息时给出。 */
   basis?: string
   /** 输出长度到了上限、这条只给头行时才有：不带正文，渲染时头行后面不换行。 */
   isHeadOnly?: boolean
@@ -514,9 +518,18 @@ async function executeMemorySearch(
       ...(topicNote !== '' ? { topicNote } : {}),
     }
   }
-  const ranked = found.candidates
+  let ranked = found.candidates
   const isDirect = found.isDirectHit
   const { tokens, legacyTerms, groups } = found.diagnostics
+  const vectors = deps.vectors
+  const remainingMs = run.semanticDeadline === undefined ? QUERY_TIMEOUT_MS : run.semanticDeadline - (deps.now ?? Date.now)()
+  if (vectors?.isEnabled && remainingMs > 0 && a.match !== 'all' && !isDirect && (tokens.length > 0 || legacyTerms.length > 0)) {
+    // 包括整范围读取和融合在内，向量一路超时或出错都不影响已经算完的关键词结果。
+    const semantic = await runPath('semantic', () => semanticMemoryCandidates(
+      { query: a.query!, scope: scopeFilter, types: a.types }, found, deps.store, vectors, exec.signal, Date.now() + remainingMs,
+    ), remainingMs, Date.now)
+    if (semantic.ok) ranked = semantic.value
+  }
   const typesNote = found.diagnostics.missingTypeCounts === undefined ? undefined : missingTypesNote(a.types!, found.diagnostics.missingTypeCounts, deps.registry)
   // 全命中档（置顶的 id 直达不滤），旧状态命中也是全部词项命中，一并留下。没有可打分 token 时 match 不起作用：留空时全在全命中档，
   // 只有噪声词项时记忆靠旧词项进子串档，没有东西可以「全部命中」，照滤会平白搜空
@@ -536,7 +549,8 @@ async function executeMemorySearch(
   // 附逐词命中条数（范围内全部候选）；缺的是哪些词由逐条命中说明给出。
   // 查询恰是某条记忆的 id：它已置顶，就是要找的那条，不出说明码。
   // 旧状态命中不参与这三码的判定；返回列表里只有旧状态命中时出 prior-state-only，同样附逐词命中条数
-  const current = firstPage.filter(e => e.tier !== 'prior-state')
+  const keywordPage = firstPage.filter(e => e.tier !== 'semantic')
+  const current = keywordPage.filter(e => e.tier !== 'prior-state')
   const hasTier = (tier: SearchTier) => current.some(e => e.tier === tier)
   // match: all 搜空 → all-no-hit（返回列表为空，与上面三码互斥）；all 有结果时列表只剩全命中档，三码自然不出。
   // 范围内没有任何命中时换 any 也是空，不出此码，和 any 一样是不带码的空结果
@@ -546,7 +560,7 @@ async function executeMemorySearch(
     typesNote === undefined ? undefined : { noteCode: 'types-no-records', note: typesNote }
   // 逐词命中那一行单独记下：输出超长时它是可省的说明
   let termLine: string | undefined
-  if (note === undefined && (allNoHit || (firstPage.length > 0 && !hasTier('all') && !isDirect))) {
+  if (note === undefined && (allNoHit || (keywordPage.length > 0 && !hasTier('all') && !isDirect))) {
     const withCounts = (text: string) => {
       termLine = termHitNote(found.diagnostics.termHits)
       return [text, termLine].filter(x => x !== undefined).join('\n')
@@ -609,13 +623,13 @@ async function executeMemorySearch(
       const changeNotes = searchChangeNotes(h, priorState)
       const recentChange = form === 'note' ? undefined : changeNotes.recent
       return {
-        ...(hasTopics ? { basis: MATCH_BASIS.keyword } : {}),
+        ...(tier === 'semantic' ? { basis: MATCH_BASIS.semantic } : hasTopics ? { basis: MATCH_BASIS.keyword } : {}),
         ...(topic !== undefined ? { topic: { scope: topic.ref.scope, name: topic.ref.name, others: topic.ref.count - Number(topic.usableIds.has(h.id)) } } : {}),
         id: h.id, type: h.type, summary: masked.summary,
         content,
         sourceNote: sourceNote(h),
         stalenessNote: stalenessNote(h, deps.registry.get(h.type).decayDays, now),
-        matchNote: tier === 'prior-state' ? '' : matchNoteOf(tier, terms),
+        matchNote: tier === 'semantic' ? ' · 按意思相近找到，没有命中查询词' : tier === 'prior-state' ? '' : matchNoteOf(tier, terms),
         ...(changeNotes.prior !== undefined ? { priorState: changeNotes.prior } : {}),
         ...(tier === 'partial' ? { matchedTerms: terms } : {}),
         ...(path !== undefined ? { path } : {}),
@@ -779,6 +793,8 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     const outcome = listing === undefined || listing.top.length === 0 ? memories : await withMemoryQuotes(memories, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter, run.wasGiven!)
     return { ...outcome, dialogueText, onlyDialogue: false }
   }
+  // 合查要等记忆名次才能装填原话。两路从同一时刻起算，给原话留出装填时间。
+  if (source === 'both' && deps.vectors?.isEnabled) run.semanticDeadline = deadline - DIALOGUE_PATH_BUDGET_MS + QUERY_TIMEOUT_MS
   const sharedDeps = deps
   let listing: MemoryListing | undefined
   let memoryTask: ReturnType<typeof executeMemorySearch> | undefined

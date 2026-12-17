@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import type { MemoryRecord } from '../record-schema.ts'
 import { maskSecrets } from '../secrets.ts'
 import { tokenTenths } from '../snapshot-index.ts'
 import type { EmbeddingMode, VectorSource } from './identity.ts'
@@ -31,7 +33,29 @@ export function embeddingInput(text: string) {
   return { text: masked.slice(0, end), tokens: Math.ceil(used / 10) }
 }
 
+// 先只嵌入自然语言字段，避免短标签重复影响相似度。
+const INCLUDE_TAGS = false
+
+/** 回填和检索共用同一种拼法。文件路径、作用域和出处都不属于嵌入文本。 */
+export function memoryText(record: MemoryRecord): string {
+  const fields = [record.name, record.summary, record.content]
+  if (INCLUDE_TAGS) fields.push(...record.tags)
+  return fields.join('\n')
+}
+
+/** 记忆用遮盖、截断后的文本，原话段用原文，二者都按字节计算摘要。 */
+export function textHash(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+/** 只要本次读到的外发文本变了，旧向量就不能参与排序。 */
+export function memoryFingerprint(record: MemoryRecord): string {
+  return textHash(embeddingInput(memoryText(record)).text)
+}
+
 type EmbeddingInput = ReturnType<typeof embeddingInput>
+
+type BatchCheck = (offset: number, count: number) => Promise<boolean>
 
 type EmbeddingBatch =
   | { offset: number; vectors: Float32Array[]; mode: EmbeddingMode; skipped?: never }
@@ -63,12 +87,10 @@ function decode(data: unknown, count: number): Float32Array[] {
     const values = row?.embedding
     if (!Number.isInteger(index) || index < 0 || index >= count || vectors[index]) throw invalid
     if (!Array.isArray(values) || values.length !== data[0].embedding.length || !values.every(Number.isFinite)) throw invalid
-    // 先缩放到最大分量为 1，有限数的范数也可能超出浮点数范围。
-    let scale = 0
-    for (const value of values) scale = Math.max(scale, Math.abs(value))
-    if (!scale) throw invalid
-    const norm = Math.sqrt(values.reduce((sum, value) => sum + (value / scale) ** 2, 0))
-    vectors[index] = Float32Array.from(values, value => value / scale / norm)
+    // 分量都有限时平方和仍可能溢出，范数必须是有限正数。
+    const norm = Math.sqrt(values.reduce((sum, value) => sum + value ** 2, 0))
+    if (!(norm > 0 && Number.isFinite(norm))) throw invalid
+    vectors[index] = Float32Array.from(values, value => value / norm)
   }
   return vectors
 }
@@ -79,6 +101,8 @@ export class EmbeddingClient {
   private pausedUntil = 0
   private probing = false
   private sending = false
+  // 超时可能跨过本拍的预算。只保留未发完的分批大小，下一拍按新读到的正文续发。
+  private readonly remainingSizes: number[] = []
   private readonly source: VectorSource
   private readonly resolveKey: () => Promise<string | undefined>
 
@@ -87,27 +111,33 @@ export class EmbeddingClient {
     this.resolveKey = resolveKey
   }
 
+  /** 暂停期间既不发请求，也不启动后台对账。 */
+  get isPaused() {
+    return this.probing || Date.now() < this.pausedUntil
+  }
+
   /** 连接测试只发固定文本，不碰用户数据。 */
   async testConnection() {
     return (await this.measure([embeddingInput('测试连接').text], undefined)).mode
   }
 
   /** 用 embeddingInput 准备输入。按顺序交回成功的批次或单条拒收的状态码。offset 是原输入列表里的起点。 */
-  async *embed(texts: EmbeddingInput[], mode: EmbeddingMode | undefined, signal?: AbortSignal): AsyncGenerator<EmbeddingBatch> {
+  async *embed(texts: EmbeddingInput[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: BatchCheck): AsyncGenerator<EmbeddingBatch> {
     if (this.sending) throw new EmbeddingPaused('上一批还在处理')
     this.sending = true
     try {
-      yield* this.batches(texts, mode, signal)
+      yield* this.batches(texts, mode, signal, canSend)
     } finally {
       this.sending = false
     }
   }
 
-  private async *batches(texts: EmbeddingInput[], mode: EmbeddingMode | undefined, signal?: AbortSignal) {
+  private async *batches(texts: EmbeddingInput[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: BatchCheck) {
     for (let offset = 0; offset < texts.length;) {
+      const limit = this.remainingSizes.pop() ?? BATCH_SIZE
       const input: string[] = []
       let tokens = 0
-      while (offset + input.length < texts.length && input.length < BATCH_SIZE) {
+      while (offset + input.length < texts.length && input.length < limit) {
         const item = texts[offset + input.length]
         tokens += item.tokens
         if (tokens > BATCH_TOKENS) break
@@ -116,20 +146,24 @@ export class EmbeddingClient {
       // 栈里只留尚未发送的半批，先处理左半边，让调用方按输入顺序逐批落盘。
       const pending = [input]
       while (pending.length) {
-        if (this.probing || Date.now() < this.pausedUntil) throw new EmbeddingPaused('嵌入请求暂停')
+        if (this.isPaused) throw new EmbeddingPaused('嵌入请求暂停')
         const part = pending.pop()!
         let batch
         try {
-          batch = await this.measure(part, mode, signal)
+          batch = await this.measure(part, mode, signal, canSend && (() => canSend(offset, part.length)))
         } catch (err) {
           const timeout = err instanceof DOMException && err.name === 'TimeoutError'
-          if (signal?.aborted || (!isRejected(err) && !timeout)) throw err
-          if (part.length > 1) {
+          if (signal?.aborted) throw err
+          if (part.length > 1 && (timeout || isRejected(err))) {
             const mid = Math.floor(part.length / 2)
             pending.push(part.slice(mid), part.slice(0, mid))
             continue
           }
-          if (!isRejected(err)) throw err
+          if (!isRejected(err)) {
+            // 单条超时也要保留这次分批，下一拍从这一条续发。
+            if (canSend) this.remainingSizes.push(...pending.map(batch => batch.length), part.length)
+            throw err
+          }
           yield { offset, skipped: err.status }
           offset++
           continue
@@ -139,17 +173,18 @@ export class EmbeddingClient {
         offset += part.length
       }
     }
+    this.remainingSizes.length = 0
   }
 
-  private async measure(input: string[], mode: EmbeddingMode | undefined, signal?: AbortSignal) {
+  private async measure(input: string[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: () => Promise<boolean>) {
     let requested = mode === undefined ? REQUESTED_DIMENSIONS : mode.sendDimensions ? mode.dimensions : undefined
     let vectors: Float32Array[]
     try {
-      vectors = await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal)
+      vectors = await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal, canSend)
     } catch (err) {
       if (mode || !isRejected(err)) throw err
       requested = undefined
-      vectors = await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal)
+      vectors = await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal, canSend)
     }
     const dimensions = vectors[0].length
     return { vectors, mode: { dimensions, sendDimensions: requested === dimensions } }
@@ -157,7 +192,7 @@ export class EmbeddingClient {
 
   /** 查询只发一次。调用方可给出更早的截止时刻，数据库扫描继续沿用它。 */
   async query(text: string, mode: EmbeddingMode, signal?: AbortSignal, deadline = Date.now() + QUERY_TIMEOUT_MS) {
-    if (this.probing || Date.now() < this.pausedUntil) throw new EmbeddingPaused('嵌入请求暂停')
+    if (this.isPaused) throw new EmbeddingPaused('嵌入请求暂停')
     const probe = this.failures >= FAILURE_LIMIT
     if (probe) this.probing = true
     try {
@@ -174,7 +209,7 @@ export class EmbeddingClient {
     }
   }
 
-  private async request(input: string[], dimensions: number | undefined, timeoutMs: number, caller?: AbortSignal) {
+  private async request(input: string[], dimensions: number | undefined, timeoutMs: number, caller?: AbortSignal, canSend?: () => Promise<boolean>) {
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = caller ? AbortSignal.any([timeout, caller]) : timeout
     signal.throwIfAborted()
@@ -183,6 +218,8 @@ export class EmbeddingClient {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     })
     const key = await Promise.race([cancelled, this.resolveKey().catch(() => { throw new EmbeddingUnavailable('凭据读取失败') })])
+    // 每笔请求单独复核，包括协商退回和拆批后的请求。等凭据期间记忆可能已经被删。
+    if (canSend && (signal.aborted || !await canSend() || this.isPaused)) throw new EmbeddingPaused('本轮回填暂停')
     signal.throwIfAborted()
     // 让请求本身解析请求头，凭据格式错误也走下面的脱敏错误路径。
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }

@@ -45,6 +45,8 @@ const ALLOWED_EXCEPTIONS: ReadonlyArray<{ from: string; to: string; reason: stri
 function layerOf(mod: string): LayerName | undefined {
   if (mod === 'vector/identity') return 'leaf'
   if (mod === 'vector/store') return 'storage'
+  // 回填和体检预读一样，协调作用域读取、准入规则和派生库。
+  if (mod === 'vector/backfill') return 'executor'
   if (LEAF_MODULES.has(mod)) return 'leaf'
   if (MEMORY_MODULES.has(mod)) return 'memory'
   if (ENTRY_MODULES.has(mod)) return 'entry'

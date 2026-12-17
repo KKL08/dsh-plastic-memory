@@ -8,6 +8,8 @@ import type { EmbeddingMode, VectorSource } from './identity.ts'
 
 // 派生库可以从原文重建，表结构变动时换版本。
 const SCHEMA_VERSION = 1
+/** 跨进程报忙时等多久，照对话库。 */
+const BUSY_TIMEOUT_MS = 200
 const SCHEMA = `
   CREATE TABLE meta (version INTEGER, base_url TEXT, model TEXT, dimensions INTEGER, send_dimensions INTEGER);
   CREATE TABLE memory_vectors (copy_key TEXT PRIMARY KEY, fingerprint TEXT, vec BLOB);
@@ -94,7 +96,7 @@ export class VectorStore {
 
   private sameFile() {
     const stat = accessStore(() => statSync(this.path, { bigint: true, throwIfNoEntry: false }))
-    return stat && this.file?.dev === stat.dev && this.file.ino === stat.ino
+    return stat !== undefined && this.file?.dev === stat.dev && this.file.ino === stat.ino
   }
 
   setMode(mode: EmbeddingMode) {
@@ -111,14 +113,30 @@ export class VectorStore {
     }))
   }
 
+  /** 对账只需要键和指纹，避免把整库向量读进内存。 */
+  memoryFingerprints() {
+    return this.run(db => db.prepare('SELECT copy_key AS copyKey, fingerprint FROM memory_vectors').all() as unknown as MemoryCopy[])
+  }
+
+  /** 调用方只传本次读全的作用域里已经移除的副本。 */
+  removeMemories(keys: string[]) {
+    if (!keys.length) return
+    this.run(db => inTransaction(db, () => {
+      const remove = db.prepare('DELETE FROM memory_vectors WHERE copy_key = ?')
+      for (const key of keys) remove.run(key)
+    }))
+  }
+
   pending<T extends VectorKey>(items: T[]) {
     return this.run(db => {
       const skipped = db.prepare('SELECT 1 FROM skipped WHERE kind = ? AND key = ?')
+      // 上一拍可能只落了队首几批，接着推进时不重复发送。
+      const memory = db.prepare('SELECT 1 FROM memory_vectors WHERE copy_key = ? AND fingerprint = ?')
       const embedded = db.prepare('SELECT 1 FROM segment_vectors WHERE text_hash = ?')
       const seen = new Set<string>()
       return items.filter(item => {
         if (skipped.get(item.kind, item.key)) return false
-        if (item.kind === 'memory') return true
+        if (item.kind === 'memory') return !memory.get(item.copyKey, item.key)
         if (seen.has(item.key) || embedded.get(item.key)) return false
         seen.add(item.key)
         return true
@@ -201,7 +219,7 @@ export class VectorStore {
     mkdirSync(dirname(this.path), { recursive: true })
     const db = this.db = new sqlite.DatabaseSync(this.path)
     this.file = statSync(this.path, { bigint: true })
-    db.exec('PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = OFF; PRAGMA secure_delete = ON')
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = OFF; PRAGMA secure_delete = ON`)
     const version = db.prepare('PRAGMA user_version').get()!.user_version
     if (version === 0 && !db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()) {
       inTransaction(db, () => {

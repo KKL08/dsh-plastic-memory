@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { VectorStore, VectorStoreUnavailable } from '../src/vector/store.ts'
 import { vectorPath } from '../src/vector/identity.ts'
+import { VectorLayer } from '../src/vector/lifecycle.ts'
 
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>()
@@ -73,6 +74,19 @@ it('损坏的库无法删除时仍按库不可用处理', () => {
     expect(() => store.mode()).toThrow(VectorStoreUnavailable)
     expect(existsSync(path)).toBe(true)
   } finally { remove.mockRestore() }
+})
+
+it('换模型时旧文件删不掉：新来源照样生效', () => {
+  const layer = new VectorLayer(dir, async () => undefined)
+  layer.configure({ enabled: true, ...source })
+  const remove = vi.mocked(rmSync).mockImplementation(() => { throw new Error('无法删除文件') })
+  try {
+    expect(() => layer.configure({ enabled: true, ...source, model: 'other' })).toThrow()
+    expect(layer.isEnabled).toBe(true)
+  } finally {
+    remove.mockRestore()
+    layer.close()
+  }
 })
 
 it('已有旧表但结构版本为零时也重建', () => {

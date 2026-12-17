@@ -1,5 +1,6 @@
 import { groupTopics, usableMembers, topicDisplayName } from '../topic-members.ts'
 import { readIndex, topicsNamed, type IndexFiles } from '../topic-index.ts'
+import type { LocatedRecord } from '../storage/table.ts'
 import { resolveLiveFirst } from '../storage/table.ts'
 import { isPendingDelegated } from '../record-schema.ts'
 import { candidateTermHits, findMemoryCandidates } from './memory-candidates.ts'
@@ -58,6 +59,12 @@ export interface TopicCandidateDeps extends MemoryCandidateDeps {
   store: Pick<MemoryStore, 'readRaw' | 'readIndex'>
 }
 
+/** 主题内检索复用已读到的可用成员和文件路径，保留关键词预筛未命中的成员。 */
+export interface TopicCandidateSet extends MemoryCandidateSet {
+  topics: TopicContext
+  topicMembers?: LocatedRecord[]
+}
+
 /**
  * 带主题信息的取候选。先读范围内各作用域磁盘上当下的主题索引；按主题列出只整范围读一次，其余调用经 findMemoryCandidates 取候选：
  * - 没给 topic：candidates、isDirectHit、diagnostics 原样是 findMemoryCandidates 的结果，只加上 topics；
@@ -69,7 +76,7 @@ export interface TopicCandidateDeps extends MemoryCandidateDeps {
  * 没给 topic、且范围内每个作用域都还没有索引文件（readIndex 全回 undefined、没有抛错的）时不多读盘、不出主题信息；
  * 其余关键词检索按同一范围不带预筛、不带类型再读一次记录，用来分组、计数、找每行指向的记忆、看项目目录读不读得出。
  */
-export async function findTopicCandidates(q: TopicCandidateQuery, deps: TopicCandidateDeps): Promise<MemoryCandidateSet & { topics: TopicContext }> {
+export async function findTopicCandidates(q: TopicCandidateQuery, deps: TopicCandidateDeps): Promise<TopicCandidateSet> {
   const hint = q.scope.kind === 'global' ? undefined : q.scope.workspacePath
   const scopes: TopicScope[] = q.scope.kind === 'global' ? ['global'] : q.scope.kind === 'workspace' ? ['workspace'] : hint !== undefined ? ['workspace', 'global'] : ['global']
   const files = new Map<TopicScope, IndexFiles | undefined>()
@@ -122,6 +129,8 @@ export async function findTopicCandidates(q: TopicCandidateQuery, deps: TopicCan
   const { missingTypeCounts: _missingTypeCounts, ...diagnostics } = base.diagnostics
   return {
     ...base, topics, candidates,
+    // 同一次主题读取给语义召回复用，保证别的主题连向量候选也不进。
+    topicMembers: located.filter(l => memberKeys.has(`${scopeOf(l.record)}\0${l.record.id}`)),
     isDirectHit: q.query.trim() !== '' && base.isDirectHit && candidates[0] === base.candidates[0],
     diagnostics: { ...diagnostics, termHits: candidateTermHits(diagnostics.groups, diagnostics.tokens, candidates) },
   }

@@ -55,6 +55,7 @@ it.each([
   ['分量不是数', [0, 1], [null, 1]],
   ['非有限数', [0, 1], [Infinity, 1]],
   ['零向量', [0, 1], [0, 0]],
+  ['平方和溢出', [0, 1], [1.7e308, 1.7e308]],
 ] as const)('%s 让整批作废', async (_, indices, bad) => {
   const client = setup()
   const data = indices.map((index, i) => ({ index, embedding: i ? bad : [1, 0] }))
@@ -241,8 +242,3 @@ it('较早发出的查询迟到成功，不能取消连续失败刚触发的暂�
   expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
-it('分量都有限但平方和溢出时，入库的向量仍为单位向量', async () => {
-  const client = setup()
-  fetcher.mockResolvedValueOnce(response([1.7e308, 1.7e308]))
-  expect(await client.query('甲', native)).toEqual(new Float32Array([Math.SQRT1_2, Math.SQRT1_2]))
-})

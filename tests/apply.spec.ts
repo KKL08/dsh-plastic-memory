@@ -16,6 +16,7 @@ import { apply, Config, inject } from '../src/index.ts'
 import { SidecarStore, STATE_DIR, RECALL_STATS_FILE } from '../src/storage/sidecar.ts'
 import { KV_IMPORT_MARKER } from '../src/storage/legacy-kv-import.ts'
 import { kvImportMarkerSchema } from '../src/storage/schema.ts'
+import { useVectorClock } from './helpers/vector.ts'
 import { vectorPath } from '../src/vector/identity.ts'
 import { VectorStore } from '../src/vector/store.ts'
 import { WORKSPACE_MARKER, workspaceDirName, localStateDir } from '../src/storage/paths.ts'
@@ -714,13 +715,77 @@ describe('自动体检接线', () => {
     }
   }
 
-  it('语义检索默认关闭，启动并推进多轮计时器后没有向量文件或外发请求', async () => {
-    const memoryRoot = await makeTmpRoot()
+  it('后台嵌入遇到意外错误时只警告，这一拍正常结束，下一拍继续', async () => {
+    const timer = fakeTimer()
+    const ctx = mockCtx({ timer })
+    const warn = vi.fn()
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const semantic = { enabled: true, baseUrl: 'https://embed.test', model: 'test' }
+    const timeout = useVectorClock(1_700_000_000_000)
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => { throw new Error('外部异常原文') })
+      .mockImplementation(async () => Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+    try {
+      await apply({ ...ctx, logger: { info() {}, warn, error() {} } } as never,
+        new Config({ memoryRoot, search: { semantic, source: 'memory', memoryQuotes: false } } as never))
+      const tick = timer.timers.find(t => t.every && t.isLive && t.delayMs === 5000)!
+      warn.mockClear()
+      await tick.callback()
+      expect(warn.mock.calls).toEqual([[expect.stringContaining('后台嵌入')]])
+      expect(warn.mock.calls[0][0]).not.toContain('外部异常原文')
+      await tick.callback()
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      await ctx.dispose()
+      fetcher.mockRestore()
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('只查记忆时五秒首拍回填，注册的检索工具复用同一来源，每次请求现取凭据', async () => {
+    const timer = fakeTimer()
+    const base = mockCtx({ timer })
+    const resolve = vi.fn(async (_ref: string) => ({ value: 'test' }))
+    type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
+    const defs = new Map<string, ToolDef>()
+    const ctx = {
+      ...base, tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } },
+      get: (name: string) => name === 'credentials' ? { resolve } : base.get(name),
+      logger: { info() {}, warn() {}, error() {} },
+    }
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const semantic = { enabled: true, baseUrl: 'https://embed.test', model: 'test', apiKeyRef: 'TEST_REF' }
+    const timeout = useVectorClock(1_700_000_000_000)
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+    try {
+      await apply(ctx as never, new Config({ memoryRoot, search: { semantic, source: 'memory', memoryQuotes: false } } as never))
+      const search = () => defs.get('memory_search')!.execute({ query: 'release' }, fakeExec())
+      expect(await search()).toMatchObject({ hits: [] })
+      expect(fetcher).not.toHaveBeenCalled()
+      const ticks = timer.timers.filter(t => t.every && t.isLive && t.delayMs === 5000)
+      for (const tick of ticks) await tick.callback()
+      expect(await search()).toMatchObject({ hits: [{ id: 'mem_seed', basis: 'semantic' }] })
+      expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).input)).toEqual([['条目\n摘要\n内容'], ['release']])
+      expect(resolve.mock.calls).toEqual([['TEST_REF'], ['TEST_REF']])
+      await ctx.dispose()
+      expect(ticks.every(t => !t.isLive)).toBe(true)
+    } finally {
+      fetcher.mockRestore()
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('语义检索默认关闭：填了地址和模型、有记忆可嵌，推进多轮计时器后仍没有向量文件或外发请求', async () => {
+    const memoryRoot = await seedMemory(await makeTmpRoot())
     const timer = fakeTimer()
     const ctx = mockCtx({ timer })
     const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('意外外发'))
     try {
-      await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
+      const semantic = { baseUrl: 'https://embed.test', model: 'test' }
+      await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot, search: { semantic } } as never))
       const intervals = timer.timers.filter(t => t.every && t.isLive)
       expect(intervals.length).toBeGreaterThan(0)
       for (let i = 0; i < 3; i++) for (const t of intervals) await t.callback()

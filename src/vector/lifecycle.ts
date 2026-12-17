@@ -1,10 +1,9 @@
-import { createHash } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
-import { EmbeddingClient, EmbeddingPaused, EmbeddingUnavailable, QUERY_TIMEOUT_MS, embeddingInput } from './embedding.ts'
+import { EmbeddingClient, EmbeddingPaused, EmbeddingUnavailable, QUERY_TIMEOUT_MS, embeddingInput, textHash } from './embedding.ts'
 import { vectorSource } from './identity.ts'
 import type { VectorSource } from './identity.ts'
 import { VectorStore, VectorStoreUnavailable } from './store.ts'
-import type { MemoryCopy } from './store.ts'
+import type { MemoryCopy, VectorKey } from './store.ts'
 
 /** 范围由调用方按这次检索的权限给出。合查共用同一个查询向量。 */
 export interface VectorScope {
@@ -62,14 +61,19 @@ export class VectorLayer {
     this.resolveKey = resolveKey
   }
 
+  /** 关闭或地址不可用时，调用方连向量一路的读盘和计时都省掉。 */
+  get isEnabled() {
+    return this.current !== undefined
+  }
+
   configure(config: VectorSource & { enabled: boolean }) {
     const source = config.enabled && vectorSource(config.baseUrl, config.model)
     const previous = this.current
     if (previous && source && previous.source.baseUrl === source.baseUrl && previous.source.model === source.model) return
-    this.current = undefined
+    this.current = source ? { source, stop: new AbortController(), store: new VectorStore(this.dir, source), client: new EmbeddingClient(source, this.resolveKey) } : undefined
     previous?.stop.abort()
+    // 新来源先就位：删旧文件失败（如状态目录只读）只留下一个孤儿文件，不挡新来源
     previous?.store.remove()
-    if (source) this.current = { source, stop: new AbortController(), store: new VectorStore(this.dir, source), client: new EmbeddingClient(source, this.resolveKey) }
   }
 
   close() {
@@ -97,16 +101,24 @@ export class VectorLayer {
     }
   }
 
+  /** 让后台对账跟请求共用当前来源、停用信号和库不可用的处理。 */
+  runBackfill(work: (store: VectorStore, signal: AbortSignal) => Promise<void>) {
+    if (this.current?.client.isPaused) return
+    return this.run(undefined, (current, signal) => work(current.store, signal))
+  }
+
   /** 每批回包后先核对发出时的库，核对通过才写，停用后不继续发剩余批次。 */
-  embed(items: VectorInput[], caller?: AbortSignal) {
+  embed(items: VectorInput[], caller?: AbortSignal, canSend?: (batch: VectorKey[]) => Promise<boolean>) {
     return this.run(caller, async (current, signal, ticket) => {
       const { client, store } = current
       const pending = store.pending(items.map(item => {
         const input = embeddingInput(item.text)
         const text = item.kind === 'memory' ? input.text : item.text
-        return { ...item, input, key: createHash('sha256').update(text).digest('hex') }
+        return { ...item, input, key: textHash(text) }
       }))
-      for await (const batch of client.embed(pending.map(item => item.input), ticket.mode, signal)) {
+      const check = canSend && (async (offset: number, count: number) =>
+        await canSend(pending.slice(offset, offset + count)) && store.isCurrent(ticket))
+      for await (const batch of client.embed(pending.map(item => item.input), ticket.mode, signal, check)) {
         if (!store.isCurrent(ticket)) return
         if (batch.skipped !== undefined) {
           store.skip(pending[batch.offset], batch.skipped)
@@ -116,12 +128,12 @@ export class VectorLayer {
         }
         Object.assign(ticket, store.begin())
       }
+      return true
     })
   }
 
   /** 两种范围各取前 k 名。原话按消息合并，一条消息只取分数最高的段。 */
-  search(text: string, scope: VectorScope, k: number, caller?: AbortSignal) {
-    const deadline = Date.now() + QUERY_TIMEOUT_MS
+  search(text: string, scope: VectorScope | (() => Promise<VectorScope>), k: number, caller?: AbortSignal, deadline = Date.now() + QUERY_TIMEOUT_MS) {
     return this.run(caller, async (current, signal, ticket) => {
       const { mode } = ticket
       const valid = () => !signal.aborted && Date.now() < deadline && current.store.isCurrent(ticket)
@@ -133,8 +145,11 @@ export class VectorLayer {
         current.store.setMode({ dimensions: query.length, sendDimensions: false })
         return
       }
+      // 查询失败时省掉不带预筛的整范围读取。读取期间也可能发生换源。
+      const range = typeof scope === 'function' ? await scope() : scope
+      if (!valid()) return
       const memories: Scored<string>[] = []
-      for (const [key, vec] of current.store.memories(scope.memories ?? [])) {
+      for (const [key, vec] of current.store.memories(range.memories ?? [])) {
         keep(memories, key, dot(query, vec), k)
         if (shouldYield(query.length)) {
           await setImmediate()
@@ -142,7 +157,7 @@ export class VectorLayer {
         }
       }
       const messages: Scored<{ sessionId: string; seq: number }>[] = []
-      const dialogue = scope.dialogue
+      const dialogue = range.dialogue
       if (dialogue) {
         for (const { sessionId, revision } of dialogue.sessions) {
           let seq: number | undefined

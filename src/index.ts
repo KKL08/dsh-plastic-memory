@@ -13,6 +13,7 @@ import { SidecarStore } from './storage/sidecar.ts'
 import { createRootLock } from './storage/root-lock.ts'
 import type { LegacyKvTables } from './storage/legacy-kv-import.ts'
 import { localStateDir, OP_JOURNAL_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, CHECKUP_CACHE_FILE, resolveMemoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR } from './storage/paths.ts'
+import { MemoryBackfill } from './vector/backfill.ts'
 import { VectorLayer } from './vector/lifecycle.ts'
 import { DialogueRecordStore } from './storage/dialogue-records.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from './tools/dialogue-catchup.ts'
@@ -580,7 +581,7 @@ export async function apply(ctx: Context, config: Config) {
   const fullTextLedger = new FullTextLedger()
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
   const registerSearch = () => ctx.tools.register(createSearchTool({
-    store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger,
+    store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
     expansion: { isEnabled: () => config.search.queryExpansion.get(), host, selections },
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
@@ -840,12 +841,18 @@ export async function apply(ctx: Context, config: Config) {
     dreamsScheduler = dreamsCreated
     dreamsCreated.start()
     created.start()
-    // 对话记录库的后台推进：一次只跑一段，上一段没跑完这一拍就跳过；功能关着时什么都不做
+    // 两项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
+    const backfill = new MemoryBackfill(store, vectors)
     let isAdvancing = false
     const stopAdvancing = timer.interval(() => {
-      if (isAdvancing || !isDialogueEnabled()) return
-      isAdvancing = true
-      void dialogueCatchup.advance(CATCHUP_BACKGROUND_BUDGET_MS).finally(() => { isAdvancing = false })
+      if (!isAdvancing && isDialogueEnabled()) {
+        isAdvancing = true
+        void dialogueCatchup.advance(CATCHUP_BACKGROUND_BUDGET_MS).finally(() => { isAdvancing = false })
+      }
+      // 宿主计时器不接收回调的返回值，异常要在这一拍内处理。
+      if (vectors.isEnabled) return backfill.advance().catch(() => {
+        ctx.logger.warn('[plastic-memory] 后台嵌入出错，下一拍继续。')
+      })
     }, CATCHUP_BACKGROUND_INTERVAL_MS)
     return async () => {
       stopAdvancing()
@@ -866,7 +873,14 @@ export async function apply(ctx: Context, config: Config) {
   }
   const onVolatileUpdate = async (paths: readonly (readonly string[])[]) => {
     const changed = (...keys: string[]) => paths.some(path => keys.includes(path.join('.')))
-    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model')) configureVectors()
+    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model')) {
+      try {
+        configureVectors()
+      } catch (err) {
+        // 旧来源的向量文件删不掉：新来源已经生效，同一次热更新的其余配置照常处理
+        ctx.logger.error('[plastic-memory] 删除旧的向量文件失败:', err)
+      }
+    }
     // 决定类型表的配置：变了重建类型表，冻结快照也过期
     const typeKeys = ['template', 'customTypes', 'scenes', 'removedPresetTypes', 'builtinDecayDays', 'builtinTypeOverrides']
     if (changed(...typeKeys)) {

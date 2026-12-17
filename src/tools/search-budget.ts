@@ -5,7 +5,7 @@ import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '..
 import { finalQuoteBlock, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
 import { renderDialogueSearch, type FinishedDialogue, type FullDialogueSegment } from './dialogue-search.ts'
 import { historyPageNote, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
-import { memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
+import { MATCH_BASIS, memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
 
 /**
  * memory_search 的输出预算：宿主在上下文压力下会把超过阈值的旧工具结果裁成头尾两段，
@@ -430,10 +430,10 @@ function hitOut(h: SearchHit, st: FitState, i: number, block: MemoryQuoteBlock |
 
 /**
  * 只剩一条仍超上限时依次去掉：匹配词 → 主题段 → 历史版本数和最近变化（同一级） → 摘要截短 → 路径 → 出处和陈旧标注 → 摘要。
- * `[id] 类型｜` 不动；旧状态命中那一句也不动：它是这条出现在结果里的原因，去掉后正文和查询对不上。
+ * `[id] 类型｜` 不动；旧状态和纯语义命中的说明也不动：它是这条出现在结果里的原因，去掉后正文和查询对不上。
  */
 function shortenHead(hit: SearchHit, level: number): void {
-  if (level >= 1) hit.matchNote = ''
+  if (level >= 1 && hit.basis !== MATCH_BASIS.semantic) hit.matchNote = ''
   if (level >= 2) delete hit.topic
   if (level >= 3) {
     delete hit.versionCount

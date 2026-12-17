@@ -16,10 +16,10 @@ import type { TopicContext } from './topic-context.ts'
  */
 
 /**
- * 候选的命中类别：当前内容的三档（见 SearchTier），或旧状态命中（prior-state）：当前内容一个档都不在，
+ * 纯语义命中（semantic）由检索融合补入，关键词召回只产生当前内容的三档（见 SearchTier）或旧状态命中（prior-state）：当前内容一个档都不在，
  * 变化记录里某一条「之前是什么」覆盖了查询的全部有效词项。旧状态命中只在查询带 includesPriorState 时出现，排在所有当前内容命中之后。
  */
-export type CandidateTier = SearchTier | 'prior-state'
+export type CandidateTier = SearchTier | 'prior-state' | 'semantic'
 
 /** 一条候选。record 是读盘原样，名称、摘要、正文都还没遮盖密钥，输出前由调用方遮。 */
 export interface MemoryCandidate {
