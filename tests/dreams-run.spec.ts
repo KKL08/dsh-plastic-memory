@@ -25,7 +25,7 @@ import type { CheckupRecord, DreamMarks, DreamsRecord } from '../src/storage/sch
 import { RootLockTimeoutError } from '../src/errors.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
-import type { Scope } from '../src/scope.ts'
+import { scopeKey, type Scope } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
@@ -52,7 +52,7 @@ import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { readIndex } from '../src/topic-index.ts'
 import { breakTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
 import { readDreamsReport } from '../src/gui/dreams-report.ts'
-import { ENGLISH, NOW, W, dropWorld, enableReview, newWorld, relate, reviewDeps, runDeps, seed as seedReview } from './helpers/session-review-world.ts'
+import { ENGLISH, NOW, W, dropWorld, enableReview, newWorld, relate, reviewDeps, runDeps, seed as seedReview, type ReviewWorld } from './helpers/session-review-world.ts'
 
 // 记忆梦境的一次运行：认领、认领后确认、记开始、收尾上次的、读基线、逐步做、记结果、放认领
 
@@ -466,6 +466,7 @@ describe('没做完', () => {
       const saved = await rec(w)
       expect(saved.unfinished?.reason).toBe('failed')
       expect(saved.failure?.count).toBe(1)
+      expect(saved.lastResult?.cause).toMatchObject({ step: 'ask', kind: 'error', code: 'selection-unreadable', message: expect.stringContaining('可以在设置里重新选一次') })
       expect(await readFile(file.path, 'utf8')).toBe(file.text)
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -1140,6 +1141,40 @@ describe('单条撤销一组', () => {
   })
 })
 
+function fullPlan(r: ReviewWorld) {
+  const host = r.host
+  return dreamsPlan({
+    tidy: { store: r.store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
+    merge: { store: r.store, dreams: r.dreams },
+    checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
+    drill: { store: r.store, decisions: r.decisions, host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
+    resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW },
+    thin: { store: r.store, snapshots: r.snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: quiet },
+    review: reviewDeps(r),
+  })
+}
+
+it('没有新变化时手动运行，只有内置体检取模型，选择读不出时整次梦境失败', async () => {
+  const r = await newWorld()
+  try {
+    await r.dreams.setEnabled(W, true)
+    const selections = new ModelSelectionStore(new SidecarStore({ root: r.root, schemas: sidecarSchemas }).modelSelections)
+    await breakModelSelection(r.root, 'dreams', 'bad-json')
+    const resolve = createBackgroundLlmResolver({
+      selections, catalog: () => undefined, llmFor: () => r.llm, defaultLlm: () => r.llm,
+    })
+    const result = await runDreams(W, { by: 'manual' }, { ...runDeps(r), plan: fullPlan(r), resolveLlm: () => resolve('dreams') })
+    expect(result.kind).toBe('failed')
+    expect(result.steps).toContainEqual({ name: 'organize-index', state: 'skipped' })
+    const saved = (await r.dreams.read()).records.get(scopeKey(W))
+    expect(saved?.checkup?.closing).toBe('failed')
+    expect(saved?.lastResult?.cause).toEqual({ step: 'checkup', kind: 'error', code: 'selection-unreadable' })
+    expect(saved?.lastResult?.skipped?.total).toBe(1)
+  } finally {
+    await dropWorld(r)
+  }
+})
+
 describe('合并之后的步骤不碰留给下次的保留方', () => {
   it('整条运行计划跑一次：合并写下之后到运行结束，留下的那条记忆文件原文不变', async () => {
     const r = await newWorld()
@@ -1164,16 +1199,7 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
           return base.complete(prompt, signal, onUsage)
         },
       }
-      const host = r.host
-      const plan = dreamsPlan({
-        tidy: { store: r.store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
-        merge: { store: r.store, dreams: r.dreams },
-        checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
-        drill: { store: r.store, decisions: r.decisions, host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
-        resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW },
-        thin: { store: r.store, snapshots: r.snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: quiet },
-        review: reviewDeps(r),
-      })
+      const plan = fullPlan(r)
       const fileOf = async () => readFile((await r.store.locate(keeper.id, W))!.filePath, 'utf8')
       // 合并写下之后，每一步做完记下保留方的文件原文
       const seen: Array<[string, string]> = []
