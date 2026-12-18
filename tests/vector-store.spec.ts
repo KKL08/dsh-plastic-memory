@@ -43,6 +43,15 @@ it('第一次用才建库，重开能读到实测维度和请求方式，结构�
   expect(store.mode()).toBeUndefined()
 })
 
+it('失败原因是 JSON 但不符合契约时保留时间，类别为其他', () => {
+  store.begin()
+  const db = new DatabaseSync(path)
+  try {
+    db.prepare('INSERT INTO status VALUES (?, ?)').run(JSON.stringify({ kind: 'auth', code: '401' }), 123456)
+  } finally { db.close() }
+  expect(store.lastFailure()).toStrictEqual({ kind: 'other', at: 123456 })
+})
+
 it('库忙只让这次不可用，释放锁后原数据还在', () => {
   store.setMode(mode)
   const db = new DatabaseSync(path)

@@ -1,4 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
+import type { SemanticFailure } from '../gui/contract.ts'
 import { EmbeddingClient, EmbeddingPaused, EmbeddingUnavailable, QUERY_TIMEOUT_MS, embeddingInput, textHash } from './embedding.ts'
 import { vectorSource } from './identity.ts'
 import type { VectorSource } from './identity.ts'
@@ -107,9 +108,11 @@ export class VectorLayer {
         return await work(current, signal, ticket)
       } catch (err) {
         if (signal.aborted || err instanceof EmbeddingPaused) return
-        const timeout = err instanceof DOMException && err.name === 'TimeoutError'
-        if (!(err instanceof EmbeddingUnavailable) && !timeout) throw err
-        if (current.store.isCurrent(ticket)) current.store.recordFailure(timeout ? '嵌入请求超时' : err.message)
+        let failure: SemanticFailure
+        if (err instanceof EmbeddingUnavailable) failure = err.failure
+        else if (err instanceof DOMException && err.name === 'TimeoutError') failure = { kind: 'timeout' }
+        else throw err
+        if (current.store.isCurrent(ticket)) current.store.recordFailure(failure)
       }
     } catch (err) {
       if (!(err instanceof VectorStoreUnavailable)) throw err

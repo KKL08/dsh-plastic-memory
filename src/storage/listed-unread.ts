@@ -23,14 +23,14 @@ export async function classifyListedUnread(paths: readonly string[]): Promise<Qu
     try {
       probe = await probePath(path)
     } catch (err) {
-      entries.push({ path, error: maskDiagnostic(err instanceof Error ? err.message : String(err)) })
+      entries.push({ path, stage: 'read', error: maskDiagnostic(err instanceof Error ? err.message : String(err)) })
       continue
     }
     if (probe.kind === 'broken-link') {
       const target = probe.target === undefined ? '?' : await absoluteLinkTarget(path, probe.target)
-      entries.push({ path, error: maskDiagnostic(`符号链接指向的文件不在 / Symbolic link target is missing：${path} → ${target}`) })
+      entries.push({ path, stage: 'read', error: maskDiagnostic(`符号链接指向的文件不在 / Symbolic link target is missing：${path} → ${target}`) })
     } else if (probe.kind === 'present' && !probe.stats.isFile() && !probe.stats.isDirectory()) {
-      entries.push({ path, error: maskDiagnostic(`不是普通文件 / Not a regular file：${path}`) })
+      entries.push({ path, stage: 'read', error: maskDiagnostic(`不是普通文件 / Not a regular file：${path}`) })
     }
   }
   return entries

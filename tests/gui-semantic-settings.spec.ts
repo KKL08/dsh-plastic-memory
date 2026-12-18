@@ -1,17 +1,21 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSemanticSettings, type SemanticSettingsDeps } from '../src/gui/semantic-settings.ts'
+import { memoryCommandResultSchema } from '../src/gui/contract.ts'
+import type { SemanticFailure } from '../src/gui/contract.ts'
+import { createSemanticSettings, type SemanticSettings, type SemanticSettingsDeps } from '../src/gui/semantic-settings.ts'
 import { memberCopyKey } from '../src/governance/checkup-plan.ts'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
+import { GLOBAL_DIR } from '../src/storage/paths.ts'
 import { MemoryStore } from '../src/store.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { VectorBackfill } from '../src/vector/backfill.ts'
 import { VectorLayer } from '../src/vector/lifecycle.ts'
 import { vectorPath } from '../src/vector/identity.ts'
+import { env, ok, root } from './helpers/gui-command-env.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { record } from './helpers/record.ts'
@@ -67,6 +71,18 @@ const vector = (n: number) => Array.from({ length: n }, (_, i) => (i === 0 ? 1 :
 const embedded = (dimensions: number) => Response.json({ data: [{ index: 0, embedding: vector(dimensions) }] })
 const authOf = (call: number) => new Headers(fetcher.mock.calls[call]![1]!.headers).get('Authorization')
 
+const source = { enabled: true, baseUrl: 'https://embed.test/v1', model: 'emb' }
+
+async function expectRecorded(settings: SemanticSettings, failure: SemanticFailure) {
+  const db = new DatabaseSync(vectorPath(dir, source))
+  try {
+    const reason = String(db.prepare('SELECT reason FROM status').get()!.reason)
+    expect(reason).not.toContain('接口内部细节')
+    expect(JSON.parse(reason)).toStrictEqual(failure)
+  } finally { db.close() }
+  expect((await settings.state())!.failure).toStrictEqual({ ...failure, at: expect.any(Number) })
+}
+
 describe('测试连接', () => {
   it('成功时报接口实际给的维度；只发一句固定的测试文本，请求拒绝跳转', async () => {
     fetcher.mockResolvedValueOnce(embedded(512))
@@ -90,11 +106,16 @@ describe('测试连接', () => {
     ['403 也是 key 不对', () => fetcher.mockResolvedValueOnce(new Response('', { status: 403 })), { kind: 'auth', code: 403 }],
     ['404 是没有这个模型', () => fetcher.mockResolvedValueOnce(new Response('', { status: 404 })), { kind: 'model', code: 404 }],
     ['别的状态码原样给出', () => fetcher.mockResolvedValueOnce(new Response('', { status: 503 })), { kind: 'http', code: 503 }],
+    ['回包不是 JSON', () => fetcher.mockResolvedValueOnce(new Response('<html>')), { kind: 'invalid-response' }],
     ['回的不是向量', () => fetcher.mockResolvedValueOnce(Response.json({ data: [] })), { kind: 'invalid-response' }],
   ] as const)('%s', async (_, arrange, failure) => {
     arrange()
     const { settings } = setup()
     expect(await settings.test('https://embed.test/v1', 'emb')).toEqual({ status: 'failed', failure })
+    arrange()
+    vectors.configure(source)
+    await vectors.embed([{ kind: 'segment', text: '甲' }])
+    await expectRecorded(settings, failure)
   })
 
   it.each([
@@ -137,7 +158,7 @@ describe('测试连接', () => {
     await vectors.embed([{ kind: 'segment', text: '甲' }, { kind: 'segment', text: '乙' }])
     expect(await settings.state()).toMatchObject({ failure: { kind: 'model', code: 400 }, skipped: 0 })
     expect(fetcher).toHaveBeenCalledTimes(2)
-    expect(vectors.status([], undefined)?.failure?.reason).not.toContain('接口内部细节')
+    await expectRecorded(settings, { kind: 'model', code: 400 })
   })
 
   it('三十秒没有回应报超时', async () => {
@@ -145,11 +166,19 @@ describe('测试连接', () => {
     fetcher.mockImplementation(async (_, init) => { init!.signal!.throwIfAborted(); throw new Error('未传入超时信号') })
     const { settings } = setup()
     expect(await settings.test('https://embed.test/v1', 'emb')).toEqual({ status: 'failed', failure: { kind: 'timeout' } })
+    vectors.configure(source)
+    await vectors.embed([{ kind: 'segment', text: '甲' }])
+    await expectRecorded(settings, { kind: 'timeout' })
   })
 
   it('宿主凭据库读不出：报凭据读不出，不发请求', async () => {
-    const { settings } = setup({ resolveKey: async () => { throw new Error('权限过宽') } })
+    const resolveKey = async () => { throw new Error('权限过宽') }
+    vectors = new VectorLayer(dir, resolveKey)
+    const { settings } = setup({ resolveKey })
     expect(await settings.test('https://embed.test/v1', 'emb')).toEqual({ status: 'failed', failure: { kind: 'credential' } })
+    vectors.configure(source)
+    await vectors.embed([{ kind: 'segment', text: '甲' }])
+    await expectRecorded(settings, { kind: 'credential' })
     expect(fetcher).not.toHaveBeenCalled()
   })
 
@@ -248,7 +277,68 @@ function addSession(store: DialogueRecordStore, sessionId: string, messages: Arr
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
+describe('估算记忆规模', () => {
+  async function prepare() {
+    const e = env({ semantic: store => setup({ store }).settings })
+    await e.store.create(record({ id: 'm1', name: '发布', summary: '核对', content: '清单' }))
+    return e
+  }
+
+  async function expectFailed(e: ReturnType<typeof env>) {
+    const reply = await e.command.handler({ rawInput: ' semantic-state', agent: {} })
+    expect(reply.kind).toBe('error')
+    const result = JSON.parse(reply.text!)
+    // 契约解析会滤掉失败回包的额外字段，直接核对原始回包。
+    expect(result).not.toHaveProperty('semanticState')
+    expect(memoryCommandResultSchema.parse(result)).toMatchObject({ ok: false, cmd: 'semantic-state', code: 'failed' })
+  }
+
+  it('列出的记忆文件是断链时回失败，不报部分条数', async () => {
+    const e = await prepare()
+    symlinkSync('gone.md', join(root, GLOBAL_DIR, 'broken.md'))
+    await expectFailed(e)
+  })
+
+  it('全局目录读不了时回失败', async () => {
+    const e = env({ semantic: store => setup({ store }).settings })
+    symlinkSync('gone', join(root, GLOBAL_DIR))
+    await expectFailed(e)
+  })
+
+  it('项目目录缺标记时回失败', async () => {
+    const e = await prepare()
+    mkdirSync(join(root, 'project'))
+    await expectFailed(e)
+  })
+
+  it('有效记忆文件读不了时回失败，恢复可读后计入条数和 token', async () => {
+    const e = await prepare()
+    const [{ filePath }] = (await e.store.readRaw(undefined)).records
+    chmodSync(filePath, 0o000)
+    await expectFailed(e)
+    chmodSync(filePath, 0o600)
+    expect(ok(await e.run({ cmd: 'semantic-state' })).semanticState).toMatchObject({ memories: { total: 1 }, tokens: 5 })
+  })
+
+  it('只有解析失败的文件需要隔离时，照常估算其余记忆', async () => {
+    const e = await prepare()
+    writeFileSync(join(root, GLOBAL_DIR, 'bad.md'), '没有 frontmatter')
+    expect(ok(await e.run({ cmd: 'semantic-state' })).semanticState).toMatchObject({ memories: { total: 1 }, tokens: 5 })
+  })
+})
+
 describe('状态和规模', () => {
+  it('上次失败只存了中文说明时显示原因不明，保留失败时间', async () => {
+    const { settings } = setup()
+    vectors.configure(source)
+    await settings.state()
+    const db = new DatabaseSync(vectorPath(dir, source))
+    try {
+      db.prepare('INSERT INTO status VALUES (?, ?)').run('嵌入请求失败（401）', 123456)
+    } finally { db.close() }
+    expect((await settings.state())!.failure).toStrictEqual({ kind: 'other', at: 123456 })
+  })
+
   it('记忆已算的指纹与回填实际落盘一致，遮盖和截断后的内容没变就仍算已完成', async () => {
     useVectorClock(1000)
     const { settings, store, dialogue, noReview } = setup()
@@ -257,11 +347,11 @@ describe('状态和规模', () => {
     await store.create(r)
     fetcher.mockImplementation(equalEmbeddings)
     await new VectorBackfill(store, vectors, { store: dialogue, noReview, isEnabled: () => false }).advance()
-    expect((await settings.state()).memories).toEqual({ embedded: 1, total: 1 })
+    expect((await settings.state())!.memories).toEqual({ embedded: 1, total: 1 })
     await store.update(r, () => ({ ...r, content: r.content + '截断外' }))
-    expect((await settings.state()).memories).toEqual({ embedded: 1, total: 1 })
+    expect((await settings.state())!.memories).toEqual({ embedded: 1, total: 1 })
     await store.update(r, current => ({ ...current, summary: '改过的摘要' }))
-    expect((await settings.state()).memories).toEqual({ embedded: 0, total: 1 })
+    expect((await settings.state())!.memories).toEqual({ embedded: 0, total: 1 })
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
@@ -283,7 +373,7 @@ describe('状态和规模', () => {
     addSession(dialogue, 's1', [{ speaker: 'user', texts: ['甲'] }])
     setDialogue(false)
     const spy = vi.spyOn(dialogue, 'state')
-    expect((await settings.state()).segments).toBeNull()
+    expect((await settings.state())!.segments).toBeNull()
     expect(spy).not.toHaveBeenCalled()
   })
 
@@ -292,21 +382,21 @@ describe('状态和规模', () => {
     addSession(dialogue, 's1', [{ speaker: 'user', texts: ['甲乙'] }])
     setDialogue(false)
     expect(await settings.state(true)).toMatchObject({ segments: { embedded: 0, total: 1 }, tokens: 2 })
-    expect((await settings.state()).segments).toBeNull()
+    expect((await settings.state())!.segments).toBeNull()
     setDialogue(true)
     expect(await settings.state(false)).toMatchObject({ segments: null, tokens: 0 })
-    expect((await settings.state()).segments).toEqual({ embedded: 0, total: 1 })
+    expect((await settings.state())!.segments).toEqual({ embedded: 0, total: 1 })
   })
 
   it('不回看的会话、被移出的会话不算；对话库没建时原话为 0', async () => {
     const { settings, dialogue, noReview } = setup()
-    expect((await settings.state()).segments).toEqual({ embedded: 0, total: 0 })
+    expect((await settings.state())!.segments).toEqual({ embedded: 0, total: 0 })
     addSession(dialogue, 's1', [{ speaker: 'user', texts: ['甲'] }])
     addSession(dialogue, 's2', [{ speaker: 'user', texts: ['乙'] }])
     addSession(dialogue, 's3', [{ speaker: 'user', texts: ['丙'] }])
     await noReview.mark('s2', 1000)
     dialogue.removeSession('s3')
-    expect((await settings.state()).segments).toEqual({ embedded: 0, total: 1 })
+    expect((await settings.state())!.segments).toEqual({ embedded: 0, total: 1 })
   })
 
   it('一条消息只算进了全文索引的那些段', async () => {
@@ -314,7 +404,7 @@ describe('状态和规模', () => {
     // 每段 300 个汉字约 180 token：一条消息进索引的累计上限 6000 token，第 34 段起不算
     const long = Array.from({ length: 40 }, () => '汉'.repeat(300))
     addSession(dialogue, 's1', [{ speaker: 'user', texts: long }])
-    expect((await settings.state()).segments).toEqual({ embedded: 0, total: 33 })
+    expect((await settings.state())!.segments).toEqual({ embedded: 0, total: 33 })
   })
 
   it('消息分页后仍按进索引的段估算，跨页不漏末条也不多算工具段', async () => {
@@ -372,7 +462,7 @@ describe('状态和规模', () => {
     db.prepare('INSERT INTO segment_refs VALUES (?, ?, ?, ?, ?)').run(gen + 1, 's1', 0, 0, 'h1')
     db.prepare('INSERT INTO skipped VALUES (?, ?, ?)').run('memory', 'k1', '400')
     db.close()
-    const state = await settings.state()
+    const state = (await settings.state())!
     expect(state).toMatchObject({ memories: { embedded: 1, total: 3 }, segments: { embedded: 1, total: 2 }, skipped: 1, isPaused: false })
     expect(state.failure).toEqual({ kind: 'unreachable', at: expect.any(Number) })
   })
@@ -385,9 +475,9 @@ describe('状态和规模', () => {
     await vectors.embed([{ kind: 'segment', text: '定下维度' }])
     fetcher.mockResolvedValue(new Response('', { status: 401 }))
     await vectors.search('甲', {}, 5)
-    expect((await settings.state()).isPaused).toBe(false)
+    expect((await settings.state())!.isPaused).toBe(false)
     await vectors.search('乙', {}, 5)
-    const state = await settings.state()
+    const state = (await settings.state())!
     expect(state.isPaused).toBe(true)
     expect(state.failure).toMatchObject({ kind: 'auth', code: 401 })
   })

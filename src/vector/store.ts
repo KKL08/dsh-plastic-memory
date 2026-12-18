@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { semanticFailureSchema, type SemanticFailure } from '../gui/contract.ts'
 import { inTransaction, isSqliteBusy, isSqliteCorrupt, loadSqliteQuietly } from '../storage/root-lock.ts'
 import { describeError } from '../storage/state-files.ts'
 import { vectorPath } from './identity.ts'
@@ -31,6 +32,17 @@ export interface MemoryCopy {
 
 /** 拒收的键跟内容走，原话段按原文哈希复用，记忆按实际发送的文本算指纹。 */
 export type VectorKey = { kind: 'memory'; copyKey: string; key: string } | { kind: 'segment'; key: string }
+
+function failureOf(reason: string): SemanticFailure {
+  let value: unknown
+  try {
+    value = JSON.parse(reason)
+  } catch {
+    // 旧库只存了中文说明。
+    return { kind: 'other' }
+  }
+  return semanticFailureSchema.safeParse(value).data ?? { kind: 'other' }
+}
 
 function vector(blob: Uint8Array) {
   return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / Float32Array.BYTES_PER_ELEMENT)
@@ -192,10 +204,10 @@ export class VectorStore {
     })
   }
 
-  recordFailure(reason: string) {
+  recordFailure({ kind, code }: SemanticFailure) {
     this.run(db => inTransaction(db, () => {
       db.exec('DELETE FROM status')
-      db.prepare('INSERT INTO status VALUES (?, ?)').run(reason, Date.now())
+      db.prepare('INSERT INTO status VALUES (?, ?)').run(JSON.stringify({ kind, code }), Date.now())
     }))
   }
 
@@ -243,10 +255,10 @@ export class VectorStore {
     return this.run(db => Number(db.prepare('SELECT COUNT(*) AS n FROM skipped').get()!.n))
   }
 
-  lastFailure(): { reason: string; at: number } | undefined {
+  lastFailure(): (SemanticFailure & { at: number }) | undefined {
     return this.run(db => {
       const row = db.prepare('SELECT reason, failed_at FROM status').get()
-      return row && { reason: String(row.reason), at: Number(row.failed_at) }
+      return row && { ...failureOf(String(row.reason)), at: Number(row.failed_at) }
     })
   }
 

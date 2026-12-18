@@ -233,7 +233,7 @@ export function decodeFile(raw: string, ctx: { path: string; loc: FileLocation }
   try {
     return { ok: true, ...decodeRecord(splitFrontmatter(raw), ctx.loc, { relPath: ctx.relPath, mtimeMs: ctx.mtimeMs }) }
   } catch (e) {
-    return { ok: false, path: ctx.path, error: e instanceof Error ? e.message : String(e) }
+    return { ok: false, path: ctx.path, stage: 'decode', error: e instanceof Error ? e.message : String(e) }
   }
 }
 

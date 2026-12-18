@@ -375,11 +375,12 @@ describe('decodeFile：解析失败返回隔离条目而不是抛', () => {
     ['坏 YAML', '---\nname: [未闭合\n---\n正文'],
     ['schema 不过', '---\ntype: knowledge\n---\n\nc'],
     ['时间戳坏', '---\nname: n\ntype: knowledge\ncreatedAt: 昨天\n---\n\nc'],
-  ])('%s → { ok: false, path, error }', (_label, raw) => {
+  ])('%s 时把隔离条目标为解析失败', (_label, raw) => {
     const out = decodeFile(raw, { path, loc: GLOBAL, relPath: 'global/坏.md', mtimeMs: MTIME })
     expect(out.ok).toBe(false)
     if (out.ok) return
     expect(out.path).toBe(path)
+    expect(out.stage).toBe('decode')
     expect(typeof out.error).toBe('string')
     expect(out.error.length).toBeGreaterThan(0)
   })

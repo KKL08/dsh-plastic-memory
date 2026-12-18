@@ -187,7 +187,7 @@ it('查询不可用时和零命中区分开，失败状态只记录原因和时�
     expect(await layer.search('查询', { memories: copies }, 1)).toBeUndefined()
     const db = new DatabaseSync(path)
     try {
-      expect(db.prepare('SELECT * FROM status').all()).toEqual([{ reason: '嵌入请求失败（429）', failed_at: 123456 }])
+      expect(db.prepare('SELECT * FROM status').all()).toEqual([{ reason: JSON.stringify({ kind: 'http', code: 429 }), failed_at: 123456 }])
     } finally { db.close() }
     fetcher.mockResolvedValueOnce(response([1, 0]))
     expect(await layer.search('查询', { memories: copies.slice(2) }, 1)).toEqual({ memories: [], messages: [] })
@@ -274,7 +274,7 @@ it('暂停期间保留上一次真实请求的失败原因', async () => {
   expect(fetcher).toHaveBeenCalledTimes(2)
   const db = new DatabaseSync(path)
   try {
-    expect(db.prepare('SELECT reason FROM status').get()?.reason).toBe('嵌入请求失败（503）')
+    expect(db.prepare('SELECT reason FROM status').get()?.reason).toBe(JSON.stringify({ kind: 'http', code: 503 }))
   } finally { db.close() }
 })
 

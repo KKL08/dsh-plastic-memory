@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, stat, chmod, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, stat, chmod, readdir, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable, DELETED_RETENTION_MS } from '../src/storage/file-table.ts'
@@ -66,6 +66,15 @@ it('MEMORY.md 被跳过不算 malformed；坏文件随读取返回隔离条目�
   const { quarantined } = await t.readScope([globalDir()])
   expect(quarantined).toHaveLength(1)
   expect(quarantined[0].path).toContain('bad.md')
+  expect(quarantined[0].stage).toBe('decode')
+})
+
+it('链接成环时把隔离条目标为读取失败', async () => {
+  await mkdir(globalDir())
+  const path = join(globalDir(), 'loop.md')
+  await symlink('loop.md', path)
+  const { quarantined } = await open().readScope([globalDir()])
+  expect(quarantined).toEqual([{ path, stage: 'read', error: expect.stringMatching(/^ELOOP:/) }])
 })
 
 it('同 id 两处 → 读到 updatedAt 新者，旧文件保留（读路径零写入；物理清理留给写路径）', async () => {
