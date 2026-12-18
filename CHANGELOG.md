@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.1-beta.4] - 2026-12-18
 
 Upgrading from 0.2.1-beta.3:
 
@@ -69,8 +69,8 @@ Upgrading from 0.2.1-beta.3:
 ### Removed
 
 - Query expansion and its model choice in Settings. It made an extra
-  model call when keyword matches were weak; searches now return the
-  first pass directly.
+  model call when keyword matches were weak; searches now return their
+  results without it.
 
 ## [0.2.1-beta.3] - 2026-12-16
 
