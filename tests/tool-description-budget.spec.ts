@@ -349,6 +349,7 @@ describe('memory_search 说明的关键事实', () => {
   })
 
   it('原话不翻页，引用交给 memory_source，中英文写法不互通', () => {
+    expect(search.description).not.toContain('补搜')
     expect(all).toContain('原话不翻页')
     expect(search.description).toContain('memory_source')
     expect(search.description).toContain('中英文写法不互通')

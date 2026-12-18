@@ -20,7 +20,7 @@ export type { ConfigForm, ConfigFormSnapshot, ConfigPathOp } from '../host.ts'
 
 import {
   ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, HISTORY_RETENTION_DEFAULTS, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES,
-  resolveHistoryRetention, resolveRetentionMs, retentionDays,
+  parseEmbeddingUrl, resolveHistoryRetention, resolveRetentionMs, retentionDays,
 } from '../../src/gui/contract.ts'
 
 export { ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
@@ -439,8 +439,10 @@ export interface SettingsFields {
   memoryQuotes: boolean
   /** 每次检索带的其他原话（search.dialogueTokenBudget，token），已按服务端的口径取整。 */
   dialogueBudget: number
-  /** 扩查（search.queryExpansion）。 */
-  queryExpansion: boolean
+  semanticEnabled: boolean
+  semanticBaseUrl: string
+  semanticModel: string
+  semanticApiKeyRef: string
   /** 自动清理超过保留期的历史版本（history.cleanupOldVersions）。 */
   historyCleanup: boolean
   accent: (typeof ACCENTS)[number]
@@ -483,7 +485,10 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   searchSource: ['search', 'source'],
   memoryQuotes: ['search', 'memoryQuotes'],
   dialogueBudget: ['search', 'dialogueTokenBudget'],
-  queryExpansion: ['search', 'queryExpansion'],
+  semanticEnabled: ['search', 'semantic', 'enabled'],
+  semanticBaseUrl: ['search', 'semantic', 'baseUrl'],
+  semanticModel: ['search', 'semantic', 'model'],
+  semanticApiKeyRef: ['search', 'semantic', 'apiKeyRef'],
   historyCleanup: ['history', 'cleanupOldVersions'],
   accent: ['accent'],
   timelineView: ['timelineView'],
@@ -506,7 +511,11 @@ export const DREAMS_FOCUS_DEFAULT: readonly string[] = ['preference', 'profile',
 const DEFAULTS: SettingsFields = {
   template: 'custom', scenes: PRESET_SCENES, customTypes: {}, removedPresets: [], builtinDecayDays: {}, builtinTypeOverrides: {}, budget: '4000', overflow: 'relax',
   evidence: 'strict', sensitivity: 'normal', promoteTarget: 'plugin-global',
-  searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
+  semanticEnabled: false,
+  semanticBaseUrl: '',
+  semanticModel: '',
+  semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
+  searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
   searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
@@ -744,7 +753,10 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     searchSource: oneOf(SEARCH_SOURCES, at(section, PATHS.searchSource), DEFAULTS.searchSource),
     memoryQuotes: booleanOr(at(section, PATHS.memoryQuotes), DEFAULTS.memoryQuotes),
     dialogueBudget: dialogueBudgetOf(at(section, PATHS.dialogueBudget)),
-    queryExpansion: booleanOr(at(section, PATHS.queryExpansion), DEFAULTS.queryExpansion),
+    semanticEnabled: booleanOr(at(section, PATHS.semanticEnabled), DEFAULTS.semanticEnabled),
+    semanticBaseUrl: stringOr(at(section, PATHS.semanticBaseUrl), DEFAULTS.semanticBaseUrl),
+    semanticModel: stringOr(at(section, PATHS.semanticModel), DEFAULTS.semanticModel),
+    semanticApiKeyRef: stringOr(at(section, PATHS.semanticApiKeyRef), DEFAULTS.semanticApiKeyRef),
     historyCleanup: booleanOr(at(section, PATHS.historyCleanup), DEFAULTS.historyCleanup),
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
     timelineView: booleanOr(at(section, PATHS.timelineView), DEFAULTS.timelineView),
@@ -847,6 +859,19 @@ function sameOverride(a: BuiltinTypeOverride | undefined, b: BuiltinTypeOverride
   return a !== undefined && Object.keys(a).length === Object.keys(b).length && BUILTIN_OVERRIDE_FIELDS.every(k => a[k] === b[k])
 }
 
+const SEMANTIC_FIELDS = ['semanticEnabled', 'semanticBaseUrl', 'semanticModel'] as const
+
+/**
+ * 语义检索那几项哪一项不能存：地址填了就要合要求（http、https，不带用户名密码、查询串和片段）；开启时地址、模型都不能空着。
+ * 改了这几项而有一项不能存时，保存锁住（buildOps 返回 undefined）。
+ */
+export function semanticProblem(f: Pick<SettingsFields, 'semanticEnabled' | 'semanticBaseUrl' | 'semanticModel'>): 'baseUrl' | 'model' | undefined {
+  const url = f.semanticBaseUrl.trim()
+  if ((url !== '' || f.semanticEnabled) && parseEmbeddingUrl(url) === undefined) return 'baseUrl'
+  if (f.semanticEnabled && f.semanticModel.trim() === '') return 'model'
+  return undefined
+}
+
 /**
  * 草稿 → 一次提交的操作。只写和已存值不同的字段；scenes、customTypes 按键 set / unset，不整段覆盖
  * （宿主 unset 字典里的键时从 schema 默认值起算再删，删掉的出厂场景不会被补回）。
@@ -855,8 +880,13 @@ function sameOverride(a: BuiltinTypeOverride | undefined, b: BuiltinTypeOverride
  */
 export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: MemoryCounts): ConfigPathOp[] | undefined {
   const ops: ConfigPathOp[] = []
+  if (SEMANTIC_FIELDS.some(key => draft[key] !== saved[key]) && semanticProblem(draft) !== undefined) return undefined
   for (const key of Object.keys(PATHS) as (keyof typeof PATHS)[]) {
     if (draft[key] === saved[key]) continue
+    if (key === 'semanticBaseUrl' || key === 'semanticModel') {
+      if (draft[key].trim() !== saved[key]) ops.push({ op: 'set', path: PATHS[key], value: draft[key].trim() })
+      continue
+    }
     if (key === 'budget') {
       const n = parsePositiveInt(draft.budget)
       if (n === undefined) return undefined

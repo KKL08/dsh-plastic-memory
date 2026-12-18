@@ -170,24 +170,21 @@ it('最终收尾先去邻居再去末位命中，省略条数按留下的命中�
   expect(fullSegments).toEqual([{ key: '["a",1,0]', text: 'alpha ' + '甲'.repeat(250) }])
 })
 
-it('扩查固定首轮原话前三条消息，记忆抬高的消息不占固定位置', async () => {
-  const { search, deps } = await setup([
-    ...Array.from({ length: 4 }, (_, i) => ({ sessionId: `hit${i}`, seq: 1, text: 'alpha ' + '字'.repeat(i * 20 + 1) })),
-    { sessionId: 'extra', seq: 1, text: 'gamma delta' },
-  ])
-  const original = renderDialogueSearch(await search('alpha beta')).match(/〔引用 [^〕]+〕/g)!.slice(0, 3)
-  const { record } = await import('./helpers/record.ts')
-  await deps.store.put(record({ id: 'mem_bridge', content: 'alpha beta', name: 'alpha beta', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 'hit3', eventRange: [1, 1], sourceMode: 'user-explicit' } }))
-  const { ModelSelectionStore } = await import('../src/governance/background-llm.ts')
-  const { InMemoryKvTable } = await import('./helpers/in-memory-kv.ts')
-  deps.expansion = { isEnabled: () => true, selections: new ModelSelectionStore(new InMemoryKvTable()), wait: () => new Promise(() => {}), host: {
-    llmOf: () => ({ complete: async () => 'gamma delta' }), llmForRoute: () => null, modelCatalog: () => undefined, readSessionLog: async () => null,
-  } }
-  const result = renderSearchResult(await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps))
-  expect(result.match(/〔引用 [^〕]+〕/g)!.slice(0, 3)).toEqual(original)
-  expect(result).toContain('gamma delta')
+it('原话没有全中时不调用模型，不上报用量，逐字返回首轮结果', async () => {
+  const { execute, deps } = await setup([{ seq: 1, text: 'alpha' }, { sessionId: 'extra', seq: 1, text: 'gamma' }])
+  const first = renderSearchResult(await execute('alpha beta'))
+  expect(first).toContain(DIALOGUE_OR_FALLBACK_NOTE)
+  const complete = vi.fn(async () => 'gamma')
+  const llmOf = vi.fn(() => ({ complete }))
+  const host = { ...deps.host, llmOf, llmForRoute: llmOf, modelCatalog: () => undefined, readSessionLog: async () => null }
+  const legacy = { isEnabled: () => true, selections: { getForCall: async () => undefined }, host }
+  const wired = { ...deps, host, expansion: legacy }
+  const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), wired)
+  expect(llmOf).not.toHaveBeenCalled()
+  expect(complete).not.toHaveBeenCalled()
+  expect(result).not.toHaveProperty('usageTokens')
+  expect(renderSearchResult(result)).toBe(first)
 })
-
 
 it('已附的跨段全词命中按全中处理、不加放宽说明，移除附原话后重算省略数', async () => {
   const { deps } = await setup([{ seq: 1, text: 'alpha ' + '原'.repeat(4500) }, { seq: 1, segment: 1, text: 'beta' }])
@@ -255,14 +252,6 @@ it('原本全已附的子串命中参与说明，附原话拿掉后只计一次�
   expect(final.dialogueText).not.toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
 })
 
-async function expandWith(deps: SearchToolDeps, complete: NonNullable<SearchToolDeps['expansion']>['host']['llmOf']) {
-  const { ModelSelectionStore } = await import('../src/governance/background-llm.ts')
-  const { InMemoryKvTable } = await import('./helpers/in-memory-kv.ts')
-  deps.expansion = { isEnabled: () => true, selections: new ModelSelectionStore(new InMemoryKvTable()), wait: () => new Promise(() => {}), host: {
-    llmOf: complete, llmForRoute: () => null, modelCatalog: () => undefined, readSessionLog: async () => null,
-  } }
-}
-
 it('记忆只抬高同轮排序最前的消息，未命中轮不进入独立原话', async () => {
   const { deps, search } = await setup([
     { sessionId: 'best', seq: 1, text: 'alpha beta' },
@@ -281,7 +270,7 @@ it('记忆只抬高同轮排序最前的消息，未命中轮不进入独立原�
   const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, deps.dialogue!, createContextFilter(context))
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const { memoryLane } = await import('../src/tools/memory-quotes.ts')
-  const { memoryBridgeCandidates } = await import('../src/tools/query-expansion.ts')
+  const { memoryBridgeCandidates } = await import('../src/tools/memory-bridge.ts')
   const { lane } = memoryLane(await memoryBridgeCandidates({ query: 'alpha beta' }, '/proj', deps), 'alpha beta', { store: db, gen: retrieval.gen, tokenizer: retrieval.tokenizer, allowed: retrieval.allowed })
   expect(lane.items).toHaveLength(2)
   const fused = await finishDialogue(retrieval, deps.dialogue!, { memory: lane })
@@ -297,25 +286,6 @@ it.each([
   const { search } = await setup([{ seq: 1, text }])
   const format = await import('../src/search/dialogue-format.ts')
   expect((await search(query)).notes).toContain(format[note])
-})
-
-it('扩查全中消息只含一个原检索项时按原查询判弱', async () => {
-  const { deps } = await setup([{ seq: 1, text: 'alpha gamma delta' }])
-  const query = 'alpha beta missing other'
-  await expandWith(deps, () => ({ complete: async () => 'gamma delta' }))
-  const text = renderSearchResult(await executeSearch({ query, source: 'dialogue' }, fakeExec(), deps))
-  const { DIALOGUE_LOW_COVERAGE_NOTE } = await import('../src/search/dialogue-format.ts')
-  expect(text).toContain('alpha gamma delta')
-  expect(text).toContain(DIALOGUE_LOW_COVERAGE_NOTE)
-})
-
-it('单词零命中后扩查得到子串消息，不写首轮子串说明', async () => {
-  const { deps } = await setup([{ seq: 1, text: '抄写锁定' }])
-  await expandWith(deps, () => ({ complete: async () => '写锁' }))
-  const text = renderSearchResult(await executeSearch({ query: 'missing', source: 'dialogue' }, fakeExec(), deps))
-  const { DIALOGUE_SUBSTRING_FALLBACK_NOTE } = await import('../src/search/dialogue-format.ts')
-  expect(text).toContain('抄写锁定')
-  expect(text).not.toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
 })
 
 it('三千码点查询的说明和逐词条数只读前两千零四十八码点', async () => {
@@ -335,13 +305,12 @@ it('补读消息抛错走暂时查不了，补读后已删除的消息不出现'
   expect(renderSearchResult(await execute('alpha'))).not.toContain('〔引用 s#1〕')
 })
 
-it('邻居首轮读取失败后扩查不再读取，补搜命中仍给出', async () => {
+it('邻居读取失败时只读一次，命中仍给出', async () => {
   const { deps } = await setup([{ seq: 1, text: 'alpha' }, { sessionId: 'extra', seq: 1, text: 'gamma' }])
   let attempts = 0
   beforeSql = sql => { if (sql.includes('WITH targets AS')) { attempts++; throw new Error('邻居不可读') } }
-  await expandWith(deps, () => ({ complete: async () => 'gamma' }))
   const text = renderSearchResult(await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps))
-  expect(text).toContain('gamma')
+  expect(text).toContain('助手：alpha')
   expect(text).not.toContain('暂时查不了')
   expect(attempts).toBe(1)
 })
@@ -355,16 +324,14 @@ it('同会话分开的窗口共用标题，消息断点显示间隔', async () =
   expect(text).toContain(DIALOGUE_SEGMENT_GAP)
 })
 
-it('扩查独有的第一条按原查询命中词写说明，已附缺词消息不挤占独立窗口', async () => {
+it('独立窗口第一条按原查询命中词写说明，已附缺词消息不挤占独立窗口', async () => {
   const { deps } = await setup([
     { seq: 1, text: 'beta' },
     { sessionId: 'extra', seq: 1, text: 'alpha gamma delta' },
-    ...Array.from({ length: 40 }, (_, i) => ({ sessionId: 'common', seq: i + 1, text: 'alpha' })),
   ])
   const { record } = await import('./helpers/record.ts')
   await deps.store.put(record({ name: 'alpha beta', content: 'alpha beta', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [1, 1], sourceMode: 'user-explicit' } }))
   deps.memoryQuotes = () => true
-  await expandWith(deps, () => ({ complete: async () => 'gamma delta' }))
   const result = await executeSearch({ query: 'alpha beta', source: 'both' }, fakeExec(), deps)
   const { DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE } = await import('../src/search/dialogue-format.ts')
   expect(result.hits[0]!.quote).toContain('beta')
@@ -373,26 +340,21 @@ it('扩查独有的第一条按原查询命中词写说明，已附缺词消息�
   expect(result.dialogueText).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
 })
 
-it('扩查请求的已附命中沿用从略文字，不重新带入从略正文', async () => {
+it('记忆正文与已附命中相同时附原话从略', async () => {
   const { deps } = await setup([{ seq: 1, text: '抄写锁定' }])
   const { record } = await import('./helpers/record.ts')
   await deps.store.put(record({ name: '写锁', content: '抄写锁定', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [1, 1], sourceMode: 'user-explicit' } }))
   deps.memoryQuotes = () => true
-  let request = ''
-  await expandWith(deps, () => ({ complete: async input => { request = input.user; return 'missing' } }))
   const result = await executeSearch({ query: '写锁', source: 'both' }, fakeExec(), deps)
   expect(result.hits[0]!.quote).toContain(SAME_AS_MEMORY_NOTE)
-  expect(request).toContain(SAME_AS_MEMORY_NOTE)
-  expect(request).not.toContain('抄写锁定')
+  expect(result.hits[0]!.quote).not.toContain('抄写锁定')
 })
 
-it('首轮候选被上下文排除后，扩查第一条按原查询实际命中判覆盖', async () => {
+it('首轮候选被上下文排除后，剩余第一条按原查询实际命中判覆盖', async () => {
   const { deps, context } = await setup([
     { seq: 1, text: 'beta' }, { sessionId: 'extra', seq: 1, text: 'alpha gamma delta' },
-    ...Array.from({ length: 40 }, (_, i) => ({ sessionId: 'common', seq: i + 1, text: 'alpha' })),
   ])
   context.session.handle = { surface: { nodes: [1] } }
-  await expandWith(deps, () => ({ complete: async () => 'gamma delta' }))
   const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps)
   const { DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE } = await import('../src/search/dialogue-format.ts')
   expect(result.dialogueText).toContain('alpha gamma delta')
@@ -400,20 +362,17 @@ it('首轮候选被上下文排除后，扩查第一条按原查询实际命中�
   expect(result.dialogueText).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
 })
 
-it('已附缺词命中不参与首条说明和扩查节选，拿掉附原话也不计省略', async () => {
+it('已附缺词命中不参与首条说明，拿掉附原话也不计省略', async () => {
   const { deps } = await setup([{ seq: 1, text: 'alpha 缺词原话 ' + 'x'.repeat(3300) }])
   const { record } = await import('./helpers/record.ts')
   const { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK_NOTE } = await import('../src/search/dialogue-format.ts')
   const memory = record({ id: 'mem_partial', name: 'alpha beta', content: 'alpha beta 记忆', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [1, 1], sourceMode: 'user-explicit' } })
   await deps.store.put(memory)
   deps.memoryQuotes = () => true
-  let request = ''
-  await expandWith(deps, () => ({ complete: async input => { request = input.user; return 'missing' } }))
   const full = await executeSearch({ query: 'alpha beta', source: 'both' }, fakeExec(), deps)
   expect(full.hits[0]!.quote).toContain('alpha 缺词原话')
   expect.soft(full.dialogueText).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
   expect.soft(full.dialogueText).not.toContain(DIALOGUE_OR_FALLBACK_NOTE)
-  expect.soft(request).not.toContain('alpha 缺词原话')
   deps.host.toolResultPrunerOf = () => ({ config: { thresholdChars: 3158 } })
   await deps.store.put({ ...memory, content: 'alpha beta ' + '长'.repeat(10000) })
   const trimmed = await executeSearch({ query: 'alpha beta', source: 'both' }, fakeExec(), deps)
@@ -443,16 +402,6 @@ it('同一已附消息的待装段超预算且附原话被拿掉时只计一次�
   expect(final.dialogueText).not.toContain('另有 2 条命中没有列出')
 })
 
-it('超过两千零四十八码点的查询在扩查请求中保留原文', async () => {
-  const { deps } = await setup([{ seq: 1, text: 'alpha' }])
-  const query = 'alpha beta ' + '𠮷'.repeat(2040) + ' 查询尾部'
-  let request = ''
-  await expandWith(deps, () => ({ complete: async input => { request = input.user; return 'missing' } }))
-  await executeSearch({ query, source: 'dialogue' }, fakeExec(), deps)
-  const { EXPANSION_QUERY_LEAD } = await import('../src/tools/query-expansion.ts')
-  expect(request.split('\n\n')[0]).toBe(EXPANSION_QUERY_LEAD + '\n' + query)
-})
-
 it('超出附原话名额的独立命中与记忆正文相同时免计费且不进全文清单', async () => {
   const { MEMORY_QUOTE_LIMIT } = await import('../src/search/memory-quotes.ts')
   const rows = Array.from({ length: MEMORY_QUOTE_LIMIT + 1 }, (_, i) => ({ sessionId: `quote${i}`, seq: 1, text: `alpha 正文${i}` }))
@@ -480,41 +429,22 @@ it('超出附原话名额的独立命中与记忆正文相同时免计费且不�
   expect(fullSegments).toEqual([{ key: '["independent",1,0]', text: 'alpha 独立正文' }])
 })
 
-it('首轮只有一条命中时扩查节选仍不带窗口两侧的邻居', async () => {
+it('只有一条命中时仍带上窗口两侧的邻居', async () => {
   const { deps } = await setup([{ seq: 1, text: '前邻居独有文字' }, { seq: 2, text: 'alpha 命中正文' }, { seq: 3, text: '后邻居独有文字' }])
-  let request = ''
-  await expandWith(deps, () => ({ complete: async input => { request = input.user; return 'missing' } }))
   const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps)
   expect(result.dialogueText).toContain('前邻居独有文字')
   expect(result.dialogueText).toContain('后邻居独有文字')
-  const { EXPANSION_EXCERPTS_LEAD } = await import('../src/tools/query-expansion.ts')
-  const excerpts = request.split(EXPANSION_EXCERPTS_LEAD)[1]!
-  expect(excerpts).toContain('alpha 命中正文')
-  expect(excerpts).not.toContain('前邻居独有文字')
-  expect(excerpts).not.toContain('后邻居独有文字')
+  expect(result.dialogueText).toContain('alpha 命中正文')
 })
 
-it.each(['模型调用', '解析', '查库'] as const)('扩查%s失败退回首轮时，全文清单仍是首轮实际给出的段', async failure => {
+it('原话缺词时全文清单只登记实际给出的段', async () => {
   const { deps } = await setup([
     { seq: 1, text: '前'.repeat(250) }, { seq: 2, text: 'alpha 首段' }, { seq: 2, segment: 1, text: 'alpha 末段' },
-    { seq: 3, text: '短邻居' }, { sessionId: 'extra', seq: 1, text: 'gamma 扩查正文' },
+    { seq: 3, text: '短邻居' }, { sessionId: 'extra', seq: 1, text: 'gamma 无关正文' },
   ])
   const finalization = vi.spyOn(searchBudget, 'finalizeSearch')
   await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps)
-  let calls = 0
-  let failedReads = 0
-  await expandWith(deps, () => ({ complete: async () => {
-    calls++
-    if (failure === '模型调用') throw new Error('模型不可用')
-    if (failure === '解析') return ''
-    beforeSql = sql => { if (sql.includes('messages_fts MATCH')) { failedReads++; throw new Error('扩查不可读') } }
-    return 'gamma'
-  } }))
-  const final = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps)
-  expect(calls).toBe(1)
-  expect(failedReads).toBe(failure === '查库' ? 1 : 0)
-  const { EXPANSION_FAILED_NOTE } = await import('../src/tools/query-expansion.ts')
-  expect(final.dialogueText).toContain(EXPANSION_FAILED_NOTE)
+  await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps)
   expect(finalization).toHaveBeenCalledTimes(2)
   const drafts = finalization.mock.calls.map(([draft]) => draft)
   finalization.mockRestore()

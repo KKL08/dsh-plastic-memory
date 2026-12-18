@@ -134,8 +134,8 @@ describe('设置页手抄的服务端常量', () => {
   it('原话检索几项的缺省值与 Config 一致；一段的大小、缺省上限与服务端一致', () => {
     const config = new Config({} as never)
     const fields = fieldsOf({})
-    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get(), budget: config.search.dialogueTokenBudget.get(), expansion: config.search.queryExpansion.get() })
-      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes, budget: fields.dialogueBudget, expansion: fields.queryExpansion })
+    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get(), budget: config.search.dialogueTokenBudget.get() })
+      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes, budget: fields.dialogueBudget })
     expect([DIALOGUE_BUDGET_STEP, DIALOGUE_BUDGET_DEFAULT]).toEqual([SERVER_BUDGET_STEP, SERVER_BUDGET_DEFAULT])
     expect(dialogueBudgetOf(1650)).toBe(fieldsOf({ search: { dialogueTokenBudget: 1650 } }).dialogueBudget)
     expect(dialogueBudgetOf(100)).toBe(fieldsOf({ search: { dialogueTokenBudget: 100 } }).dialogueBudget)
@@ -218,4 +218,17 @@ describe('设置页手抄的服务端常量', () => {
     const stored = fieldsOf(layer, layer)
     expect(buildOps(stored, { ...stored, dreamsFocusTypes: ['decision', 'profile', 'preference'] })).toEqual([])
   })
+})
+
+it('语义检索默认关闭，四个热更新字段能从配置草稿往返，密钥只存引用名', () => {
+  const saved = fieldsOf({})
+  expect(saved).toMatchObject({
+    semanticEnabled: false, semanticBaseUrl: '', semanticModel: '', semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
+  })
+  const draft = { ...saved, semanticEnabled: true, semanticBaseUrl: 'https://embed.test', semanticModel: 'test', semanticApiKeyRef: 'OTHER' }
+  const written = applyOps({}, buildOps(saved, draft)!)
+  expect(written).toEqual({ search: { semantic: { enabled: true, baseUrl: 'https://embed.test', model: 'test', apiKeyRef: 'OTHER' } } })
+  expect(fieldsOf(written)).toEqual(draft)
+  const refs = new Config(written as never).search.semantic
+  expect([refs.enabled.get(), refs.baseUrl.get(), refs.model.get(), refs.apiKeyRef.get()]).toEqual([true, 'https://embed.test', 'test', 'OTHER'])
 })

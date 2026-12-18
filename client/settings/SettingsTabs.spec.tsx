@@ -23,7 +23,7 @@ const health = (): HealthView => ({
   layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
 })
 const pending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} })
-const checkups = (selections?: { checkup: SelectionRead; expansion: SelectionRead }, model: CheckupView['model'] = null): CheckupView => ({
+const checkups = (selections?: { checkup: SelectionRead; expansion?: SelectionRead; dreams?: SelectionRead }, model: CheckupView['model'] = null): CheckupView => ({
   version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model, scopes: [], ...(selections !== undefined ? { selections } : {}),
 })
 
@@ -165,56 +165,77 @@ describe('「怎么用」：带入、检索、核对', () => {
     setup()
     open('怎么用')
     const sections = within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)
-    expect(sections).toEqual(['带入', '检索', '记忆溯源'])
+    expect(sections).toEqual(['带入', '检索', '记忆溯源', '语义检索'])
     expect(within(panel()).getByText('新对话开始时和对话自动压缩后，自动带入的记忆。').closest('.pm-group-card')).toBeNull()
     const names = [...panel().querySelectorAll('.pm-sec-title, .pm-setting-label')].map(el => el.textContent).join('|')
     expect(names).not.toMatch(/高级设置|检索输出长度/)
     expect(screen.queryByRole('switch', { name: /工具结果/ })).toBeNull()
   })
 
-  it('检索小节的顺序：检索策略、段数、原话扩查、扩查用的模型（缩进的子项），节末「高级」里是每次检索最多返回；卡下没有脚注', () => {
+  it('检索小节的顺序：检索策略、段数，节末「高级」里是每次检索最多返回；没有缩进的子项，卡下没有脚注', () => {
     setup()
     open('怎么用')
     const search = within(panel()).getByRole('heading', { name: '检索' }).closest('section')!
     const labels = [...search.querySelectorAll('.pm-setting-label')].map(el => el.textContent)
-    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '原话扩查', '扩查用的模型', '每次检索最多返回'])
-    expect(search.querySelectorAll('.pm-setting--sub .pm-setting-label')[0]).toHaveTextContent('扩查用的模型')
+    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回'])
+    expect(search.querySelector('.pm-setting--sub')).toBeNull()
     expect(search.lastElementChild).toHaveClass('pm-group-card')
   })
 
-  it('旧配置文件（没有 search 段）打开不报错：检索策略两路都查、附带原话开、5 段、扩查开、扩查用的模型跟随对话的模型', async () => {
+  it('设置页没有原话扩查的开关和扩查用的模型；体检、记忆梦境的模型选择照常列模型、能选', async () => {
+    const { gateway } = setup({ view: checkups({ checkup: null, expansion: null, dreams: null }) })
+    for (const name of ['记什么', '怎么用', '怎么管', '其他设置']) {
+      open(name)
+      expect(panel().textContent).not.toMatch(/扩查/)
+      expect(screen.queryByRole('switch', { name: /扩查/ })).toBeNull()
+      expect(screen.queryByRole('combobox', { name: /扩查/ })).toBeNull()
+    }
+    open('怎么管')
+    const checkup = screen.getByRole('combobox', { name: '体检用的模型' }) as HTMLSelectElement
+    const dreams = screen.getByRole('combobox', { name: '记忆梦境用的模型' }) as HTMLSelectElement
+    await waitFor(() => { expect(checkup.querySelectorAll('optgroup')).toHaveLength(2) })
+    expect(dreams.querySelectorAll('optgroup')).toHaveLength(2)
+    expect([checkup.disabled, dreams.disabled]).toEqual([false, false])
+    expect(checkup.selectedOptions[0]).toHaveTextContent('跟随默认模型')
+    expect(dreams.selectedOptions[0]).toHaveTextContent('跟随体检用的模型')
+    const pro = [...dreams.querySelectorAll('option')].find(o => o.textContent === 'DeepSeek Pro')!
+    await act(async () => { fireEvent.change(dreams, { target: { value: pro.value } }) })
+    expect(sent(gateway, 'set-model-selection')).toEqual([{ cmd: 'set-model-selection', key: 'dreams', selection: { provider: 'deepseek-official', model: 'deepseek-pro' } }])
+  })
+
+  it('旧配置文件（没有 search 段）打开不报错：检索策略两路都查、附带原话开、8 段', async () => {
     setup()
     open('怎么用')
     expect(seg('检索策略', '两路都查')).toHaveAttribute('aria-selected', 'true')
     expect(sw('记忆附带出处原话')).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('group', { name: '每次检索最多几段原话' })).toHaveTextContent('5 段（约 1,500 token）')
-    expect(sw('原话扩查')).toHaveAttribute('aria-checked', 'true')
-    const picker = screen.getByRole('combobox', { name: '扩查用的模型' }) as HTMLSelectElement
-    expect(picker.selectedOptions[0]).toHaveTextContent('跟随对话的模型')
+    expect(screen.getByRole('group', { name: '每次检索最多几段原话' })).toHaveTextContent('8 段（约 2,400 token）')
   })
 
-  it('读配置里写的值', () => {
-    setup({ value: section({ search: { source: 'dialogue', memoryQuotes: false, dialogueTokenBudget: 2400, queryExpansion: false } }) })
+  it('读配置里写的值；旧配置留着的 queryExpansion 不出开关，保存别的检索项时原样留着、不写不删', async () => {
+    const { form } = setup({ value: section({ search: { source: 'dialogue', memoryQuotes: false, dialogueTokenBudget: 2400, queryExpansion: false } }) })
     open('怎么用')
     expect(seg('检索策略', '只查原话')).toHaveAttribute('aria-selected', 'true')
     expect(sw('记忆附带出处原话')).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByRole('group', { name: '每次检索最多几段原话' })).toHaveTextContent('8 段（约 2,400 token）')
-    expect(sw('原话扩查')).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByRole('switch', { name: /扩查/ })).toBeNull()
+    fireEvent.click(seg('检索策略', '两路都查'))
+    await clickSave(form)
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'source'], value: 'both' }])
+    expect(form.value.search).toMatchObject({ source: 'both', queryExpansion: false })
   })
 
-  it('检索策略、附带原话、扩查改了进草稿，保存写各自的配置键；确认框用新的项名', async () => {
+  it('检索策略、附带原话改了进草稿，保存写各自的配置键；确认框用新的项名', async () => {
     const { form } = setup()
     open('怎么用')
     fireEvent.click(seg('检索策略', '只查原话'))
     fireEvent.click(sw('记忆附带出处原话'))
-    fireEvent.click(sw('原话扩查'))
     expect(sw('记忆附带出处原话')).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(save())
-    expect(confirmLines()).toEqual(['检索策略：两路都查 → 只查原话', '原话扩查：开 → 关', '记忆附带出处原话：开 → 关'])
+    expect(confirmLines()).toEqual(['检索策略：两路都查 → 只查原话', '记忆附带出处原话：开 → 关'])
     // 检索策略、附带原话会让开着的对话重新带入记忆
     expect(screen.getByText(/重新带入记忆/)).toBeInTheDocument()
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
-    expect(form.value.search).toMatchObject({ source: 'dialogue', memoryQuotes: false, queryExpansion: false })
+    expect(form.value.search).toMatchObject({ source: 'dialogue', memoryQuotes: false })
   })
 
   it('「附带原话」只是一个开关，没有分档', () => {
@@ -231,8 +252,8 @@ describe('「怎么用」：带入、检索、核对', () => {
     const more = () => within(group()).getByRole('button', { name: '多一段' })
     const less = () => within(group()).getByRole('button', { name: '少一段' })
     fireEvent.click(more())
-    expect(group()).toHaveTextContent('6 段（约 1,800 token）')
-    for (let i = 0; i < 4; i += 1) fireEvent.click(more())
+    expect(group()).toHaveTextContent('9 段（约 2,700 token）')
+    fireEvent.click(more())
     expect(group()).toHaveTextContent('10 段（约 3,000 token）')
     expect(more()).toBeDisabled()
     for (let i = 0; i < 8; i += 1) fireEvent.click(less())
@@ -240,26 +261,17 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(less()).toBeDisabled()
     fireEvent.click(more())
     fireEvent.click(save())
-    expect(confirmLines()).toEqual(['每次检索最多几段原话：5 段（约 1,500 token） → 3 段（约 900 token）'])
+    expect(confirmLines()).toEqual(['每次检索最多几段原话：8 段（约 2,400 token） → 3 段（约 900 token）'])
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'dialogueTokenBudget'], value: 900 }])
   })
 
-  it('检索策略是「只查记忆」：段数、原话扩查、扩查用的模型置灰，三项不再各写一遍用不上', () => {
+  it('检索策略是「只查记忆」：段数置灰，不再写一遍用不上', () => {
     setup({ value: section({ search: { source: 'memory' } }) })
     open('怎么用')
     expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
-    expect(sw('原话扩查')).toBeDisabled()
-    expect(screen.getByRole('combobox', { name: '扩查用的模型' })).toBeDisabled()
     expect(screen.queryByText('检索策略是「只查记忆」时用不上。')).toBeNull()
-  })
-
-  it('扩查关着：扩查用的模型置灰，说明「扩查关着时用不上。」', () => {
-    setup({ value: section({ search: { queryExpansion: false } }) })
-    open('怎么用')
-    expect(screen.getByRole('combobox', { name: '扩查用的模型' })).toBeDisabled()
-    expect(screen.getByText('原话扩查关着时用不上。')).toBeInTheDocument()
   })
 
   it('核对的「i」跟着「记忆附带出处原话」换：开着时弹出多一段先看附带的原话', () => {
@@ -277,19 +289,8 @@ describe('「怎么用」：带入、检索、核对', () => {
   })
 })
 
-describe('扩查用的模型', () => {
-  it('当前值取体检视图里扩查的选择；选一个立即存（扩查的键），不进保存行', async () => {
-    const { gateway } = setup({ view: checkups({ checkup: null, expansion: { provider: 'provider-x', model: 'model-x' } }) })
-    open('怎么用')
-    const picker = () => screen.getByRole('combobox', { name: '扩查用的模型' }) as HTMLSelectElement
-    await waitFor(() => { expect(picker().selectedOptions[0]).toHaveTextContent('Model X') })
-    const pro = [...picker().querySelectorAll('option')].find(o => o.textContent === 'DeepSeek Pro')!
-    await act(async () => { fireEvent.change(picker(), { target: { value: pro.value } }) })
-    expect(sent(gateway, 'set-model-selection')).toEqual([{ cmd: 'set-model-selection', key: 'expansion', selection: { provider: 'deepseek-official', model: 'deepseek-pro' } }])
-    expect(screen.queryByText(/项改动未保存/)).toBeNull()
-  })
-
-  it('两个模型选择器共用一次列模型', async () => {
+describe('模型选择器', () => {
+  it('体检、记忆梦境两个模型选择器共用一次列模型', async () => {
     const { gateway } = setup()
     await waitFor(() => { expect(sent(gateway, 'list-models')).toHaveLength(1) })
     open('怎么管')
@@ -299,28 +300,23 @@ describe('扩查用的模型', () => {
 
   it('上一个发布版写的体检视图（没有 selections）：两个选择器都写「无法确认当前选择」、置灰，不按 model 猜、不显示成跟随', async () => {
     setup({ view: checkups(undefined, { provider: 'provider-x', model: 'model-x' }) })
-    open('怎么用')
-    const expansion = screen.getByRole('combobox', { name: '扩查用的模型' }) as HTMLSelectElement
-    await waitFor(() => { expect(expansion.selectedOptions[0]).toHaveTextContent('无法确认当前选择') })
-    expect(expansion).toBeDisabled()
     open('怎么管')
     const checkup = screen.getByRole('combobox', { name: '体检用的模型' }) as HTMLSelectElement
-    expect(checkup.selectedOptions[0]).toHaveTextContent('无法确认当前选择')
+    await waitFor(() => { expect(checkup.selectedOptions[0]).toHaveTextContent('无法确认当前选择') })
     expect(checkup).toBeDisabled()
+    const dreams = screen.getByRole('combobox', { name: '记忆梦境用的模型' }) as HTMLSelectElement
+    expect(dreams.selectedOptions[0]).toHaveTextContent('无法确认当前选择')
+    expect(dreams).toBeDisabled()
   })
 })
 
 describe('模型选择读不出', () => {
-  it('体检用的模型、扩查用的模型：显示「读不出当前选择」加一句说明，不显示成跟随', async () => {
-    setup({ view: checkups({ checkup: 'unreadable', expansion: 'unreadable' }) })
+  it('体检用的模型：显示「读不出当前选择」加一句说明，不显示成跟随', async () => {
+    setup({ view: checkups({ checkup: 'unreadable', expansion: null }) })
     open('怎么管')
     const checkup = screen.getByRole('combobox', { name: '体检用的模型' }) as HTMLSelectElement
     await waitFor(() => { expect(checkup.selectedOptions[0]).toHaveTextContent('读不出当前选择') })
     expect(screen.getByText('保存的模型选择读不出，体检先停下。重新选一次就能恢复。')).toBeInTheDocument()
-    open('怎么用')
-    const expansion = screen.getByRole('combobox', { name: '扩查用的模型' }) as HTMLSelectElement
-    expect(expansion.selectedOptions[0]).toHaveTextContent('读不出当前选择')
-    expect(screen.getByText('保存的模型选择读不出，扩查先停下。重新选一次就能恢复。')).toBeInTheDocument()
   })
 
   it('重新选一次：存下新选的，视图换成读得出的值后说明消失；选「跟随」也算重选', async () => {
@@ -643,11 +639,9 @@ describe('英文文案', () => {
     const tabs = within(screen.getByRole('tablist', { name: 'Settings sections' }))
     expect(tabs.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['What to remember', 'How to use', 'How to manage', 'Other settings'])
     fireEvent.click(tabs.getByRole('tab', { name: 'How to use' }))
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources', 'Semantic search'])
     expect(screen.getByRole('switch', { name: 'Attach source quotes to memories' })).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Past-conversation passages per search' })).toHaveTextContent('5 passages (about 1,500 tokens)')
-    expect(screen.getByRole('switch', { name: 'Past-conversation expansion' })).toBeInTheDocument()
-    expect((screen.getByRole('combobox', { name: 'Model for query expansion' }) as HTMLSelectElement).selectedOptions[0]).toHaveTextContent("Follow the chat's model")
+    expect(screen.getByRole('group', { name: 'Past-conversation passages per search' })).toHaveTextContent('8 passages (about 2,400 tokens)')
     fireEvent.click(tabs.getByRole('tab', { name: 'How to manage' }))
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brewing Dreams Experimental', 'Checkups', 'Storage'])
     expect(await screen.findByText('Building in the background: 1 session added')).toBeInTheDocument()
@@ -661,10 +655,11 @@ describe('小节和项的顺序', () => {
   it('怎么用：带入、检索、记忆溯源；附带出处原话排在核对之后', () => {
     setup()
     open('怎么用')
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源', '语义检索'])
     expect(labelsOf('带入')).toEqual(['带入上限（token）', '超出上限时'])
-    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '原话扩查', '扩查用的模型', '每次检索最多返回'])
+    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回'])
     expect(labelsOf('记忆溯源')).toEqual(['核对溯源策略', '记忆附带出处原话'])
+    expect(labelsOf('语义检索')).toEqual(['开启语义检索', '接口地址', '模型', 'API key', '测试连接'])
   })
 
   it('怎么管：记忆梦境、体检、存储，各节的项按先卡点后常调的顺序', () => {
@@ -692,20 +687,14 @@ describe('小节和项的顺序', () => {
 describe('检索策略和溯源的说明', () => {
   const hintOf = (label: string) => within(panel()).getByText(label, { selector: '.pm-setting-label' }).closest('.pm-setting')!.querySelector('.pm-setting-hint')!
 
-  it('只查记忆：段数、扩查、扩查用的模型只置灰、保留各自的说明，原因写在检索策略的说明末尾', () => {
+  it('只查记忆：段数只置灰、保留自己的说明，原因写在检索策略的说明末尾', () => {
     setup({ value: section({ search: { source: 'memory' } }) })
     open('怎么用')
     expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
-    expect(sw('原话扩查')).toBeDisabled()
-    expect(screen.getByRole('combobox', { name: '扩查用的模型' })).toBeDisabled()
     expect(hintOf('每次检索最多几段原话')).toHaveTextContent(/^每次检索最多给 Agent 几段原话。/)
-    expect(hintOf('原话扩查')).toHaveTextContent(/^原话检索没找到所有关键词都对上的片段时/)
-    expect(hintOf('扩查用的模型')).toHaveTextContent(/^选的模型用不了时，改用当前对话的模型/)
-    for (const label of ['每次检索最多几段原话', '原话扩查', '扩查用的模型']) {
-      expect(hintOf(label).closest('.pm-setting')).toHaveClass('pm-setting--disabled')
-    }
+    expect(hintOf('每次检索最多几段原话').closest('.pm-setting')).toHaveClass('pm-setting--disabled')
     expect(screen.queryByText(/时用不上。$/)).toBeNull()
-    expect(hintOf('检索策略')).toHaveTextContent(/如果选择只查记忆时，下面几项有关原话查找的设置默认失效。$/)
+    expect(hintOf('检索策略')).toHaveTextContent(/选只查记忆时，下面的原话段数不起作用。$/)
   })
 
   it('只查原话：记忆附带出处原话换成很少用得上的说明，开关照常能改', () => {

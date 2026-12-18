@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
@@ -11,10 +10,7 @@ import { executeSource, renderSourceResult } from '../src/tools/source.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
-import { createCordisHostSession } from '../src/cordis-host-session.ts'
-import { ModelSelectionStore } from '../src/governance/background-llm.ts'
 import { FullTextLedger } from '../src/search/full-text-ledger.ts'
-import type { ExpansionDeps } from '../src/tools/query-expansion.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import {
@@ -24,13 +20,16 @@ import { DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
 import { renderMemoryQuote } from '../src/search/memory-quotes.ts'
 import { segmentKey } from '../src/search/dialogue-rank.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
-import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
+import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
+import { VectorBackfill } from '../src/vector/backfill.ts'
+import { VectorLayer } from '../src/vector/lifecycle.ts'
+import { equalEmbeddings, useVectorClock } from './helpers/vector.ts'
 import { record } from './helpers/record.ts'
 
 // 同一个会话里给过全文的原话段，下一次检索只留一句带引用的说明。走真实的 executeSearch 接线：
-// 对话记录库、追库、会话表、记忆库都是真的，只在宿主边界（会话日志、会话清单、模型服务、裁剪服务）替身。
+// 对话记录库、追库、会话表、记忆库都是真的，只在宿主边界（会话日志、会话清单、裁剪服务）替身。
 
 const LOG = { info() {}, warn() {}, error() {} }
 const at = (seq: number) => SOURCE_TIME + seq
@@ -38,12 +37,9 @@ const turn = (seq: number) => event(seq, 'turn/start')
 const logOf = (id: string, events: RawEvent[]): SessionLog => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events })
 const LONG = (ch: string, n = 400) => ch.repeat(n)
 /** 八个会话各一条命中，比默认的窗口数多三个。 */
-const MANY = Array.from({ length: 8 }, (_, i) => `w${i + 1}`)
+const MANY = Array.from({ length: DIALOGUE_MAX_WINDOWS + 3 }, (_, i) => `w${i + 1}`)
 /** 三段的一条消息：每段都含检索词，每段约两百多 token。 */
 const THREE_PARTS = ['甲', '乙', '丙'].map(ch => `写锁 ${LONG(ch, 400)}`).join('\n\n')
-/** 二十个弱命中和只有扩查的词搜得到的一条，扩查用例用。 */
-const WEAK_MANY = Array.from({ length: 20 }, (_, i) => `k${i + 1}`)
-const BIG_TEXT = `限流 阈值 ${'丙'.repeat(461)}`
 /** 五个会话各一条两段的长消息，独立原话合计超过输出上限。 */
 const LADDER = ['l1', 'l2', 'l3', 'l4', 'l5']
 const ladderParts = (i: number) => [`写锁 ${LONG('午未申酉戌'[i]!, 440)}`, `写锁 ${LONG('子丑寅卯辰'[i]!, 440)}`]
@@ -67,9 +63,6 @@ function logs(): Record<string, SessionLog> {
     q: logOf('q', [turn(10), user(11, '写锁怎么配置'), assistant(12, '写锁要在提交前拿，拿锁顺序固定'), assistant(13, '写锁 另外补一句：超时三十秒')]),
     // 降级用例：五条两段的长消息
     ...Object.fromEntries(LADDER.map((id, i) => [id, logOf(id, [turn(10), user(11, ladderParts(i).join('\n\n'))])])),
-    // 扩查用例
-    ...Object.fromEntries(WEAK_MANY.map(id => [id, logOf(id, [turn(10), user(11, `写锁 ${'甲'.repeat(464)}`)])])),
-    big: logOf('big', [turn(10), user(11, BIG_TEXT)]),
     // 三段的一条消息：第 1 段和第 3 段各含记忆名和一个别的词
     tri: logOf('tri', [turn(10), user(11, TRI_PARTS.join('\n\n'))]),
   }
@@ -80,18 +73,12 @@ const anchored = (sessionId: string, range: [number, number], partial: Partial<M
   return record({ scope: 'workspace', workspacePath: '/proj', ...partial, source: { sessionId, eventRange: range, sourceMode: 'user-explicit' }, sourceTrail: [anchor] })
 }
 
-type Reply = (req: GenerateOptions) => AsyncIterable<StreamChunk>
-const chunks = (list: unknown[]): AsyncIterable<StreamChunk> => (async function* () { for (const c of list) yield c as StreamChunk })()
-const textReply = (text: string): Reply => () => chunks([{ type: 'text-delta', index: 0, text }, { type: 'finish', reason: { kind: 'stop' } }])
-
 interface SetupOptions {
   sessions: string[]
   source?: 'memory' | 'dialogue' | 'both'
   quotes?: boolean
   records?: MemoryRecord[]
   budget?: number
-  /** 给了就开扩查，模型回这段文字。 */
-  reply?: string
   /** 上下文晚一个事件循环才返回。 */
   isContextLate?: boolean
   isLedgerMissing?: boolean
@@ -110,7 +97,7 @@ async function setup(opts: SetupOptions) {
   const state: { handle: object | undefined; service: unknown; isListBroken: boolean } = { handle: { surface: { nodes: [] } }, service: undefined, isListBroken: false }
   const contextOf = async (): Promise<SearchContext> => {
     if (opts.isContextLate) await new Promise(resolve => setImmediate(resolve))
-    return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 102, turnStartSeq: 100, ...(state.handle === undefined ? {} : { handle: state.handle }) } }
+    return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 102, ...(state.handle === undefined ? {} : { handle: state.handle }) } }
   }
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
@@ -132,22 +119,6 @@ async function setup(opts: SetupOptions) {
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   for (const r of opts.records ?? []) await store.put(r)
   const ledger = new FullTextLedger()
-  let expansion: ExpansionDeps | undefined
-  if (opts.reply !== undefined) {
-    const service = {
-      listProviders: () => [{ id: 'p1', name: 'P1' }],
-      listModels: async () => [{ id: 'm1', name: 'M' }],
-      resolveModelInfo: async () => ({}),
-      stream: textReply(opts.reply),
-    }
-    const cordis = createCordisHostSession({ lookup: name => name === 'llm' ? service : undefined, logger: { warn() {} }, resolveCwd: async cwd => cwd })
-    expansion = {
-      isEnabled: () => true,
-      host: { llmOf: cordis.llmOf, llmForRoute: cordis.llmForRoute, modelCatalog: cordis.modelCatalog, readSessionLog: host.readSessionLog },
-      selections: new ModelSelectionStore(new InMemoryKvTable()),
-      wait: () => new Promise<void>(() => {}),
-    }
-  }
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
@@ -156,7 +127,6 @@ async function setup(opts: SetupOptions) {
       store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
-    ...(expansion === undefined ? {} : { expansion }),
   }
   const exec = fakeExec({ agent: { session: { header: { id: 'cur' }, requestHeader: () => ({ config: { provider: 'p1', model: 'm1' } }) }, options: {} } as never })
   const search = async (query: string, args: Partial<SearchArgs> = {}, override: Partial<SearchToolDeps> = {}) => {
@@ -165,7 +135,7 @@ async function setup(opts: SetupOptions) {
   }
   const sourceDeps = { store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true, dialogueToolResults: () => false }
   const source = async (messageRef: string) => renderSourceResult(await executeSource({ messageRef }, { workspacePath: '/proj', session: { id: 'cur' } }, sourceDeps))
-  return { deps, state, ledger, search, source, all }
+  return { deps, state, ledger, search, source, all, noReview }
 }
 
 /** 一条消息正文在库里的样子：日志里这条消息的文字。 */
@@ -337,7 +307,7 @@ describe('窗口和名额', () => {
   /** 结果里出现的会话（按会话头）。 */
   const sessionsIn = (text: string) => MANY.filter(id => text.includes(`会话${id} ·`))
 
-  it('前几个窗口的命中都给过、后面还有新的命中：后面的补上来；说明行最多列五个引用、多的写明几个没列', async () => {
+  it('前几个窗口的命中都给过、后面还有新的命中：后面的补上来；说明行列出的引用有上限、多的写明几个没列', async () => {
     const { search } = await setup({ sessions: MANY, source: 'dialogue' })
     const first = await search('写锁')
     const firstShown = sessionsIn(first.dialogueText)
@@ -357,7 +327,7 @@ describe('窗口和名额', () => {
     expect(all).toContain(`有 ${MANY.length} 条消息命中的段在本会话里已经给过全文`)
     expect(occurrences(all, '#11')).toBe(GIVEN_BEFORE_MAX_REFS)
     expect(all).toContain(`（只列前 ${GIVEN_BEFORE_MAX_REFS} 个，其余 ${MANY.length - GIVEN_BEFORE_MAX_REFS} 个没有列出）`)
-    // 引用按名次：第一次排在前面的五条
+    // 引用按名次：第一次排在前面的那几条
     expect(firstShown.every(id => all.includes(`${id}#11`))).toBe(true)
   })
 
@@ -499,18 +469,20 @@ describe('句柄、入口和失败', () => {
     expect((await search('写锁')).dialogueText).toContain(textOf(all, 'p1', 11))
   })
 
-  it('扩查发生时只登记最终输出的那一份：首轮草稿里有、最终没有的段不登记', async () => {
-    const { search, state, ledger, all } = await setup({ sessions: [...WEAK_MANY, 'big'], source: 'dialogue', budget: 3000, reply: '限流 阈值\n限流\n阈值' })
-    const base = await search('写锁 部署', {}, { expansion: undefined })
+  it('输出预算裁掉的原话段不登记，只登记最终给出的段', async () => {
+    const { search, state, ledger } = await setup({ sessions: LADDER, source: 'dialogue', budget: 3000 })
+    state.service = { config: { thresholdChars: 8192 } }
+    const base = await search('写锁')
     state.handle = { surface: { nodes: [] } }
-    const expanded = await search('写锁 部署')
-    expect(expanded.dialogueText).toContain(BIG_TEXT)
-    const inBase = WEAK_MANY.filter(id => base.dialogueText.includes(`${id}#11`))
-    const inFinal = WEAK_MANY.filter(id => expanded.dialogueText.includes(`${id}#11`))
-    const draftOnly = inBase.filter(id => !inFinal.includes(id))
-    expect(draftOnly.length).toBeGreaterThan(0)
-    for (const id of draftOnly) expect(ledger.hasSegment(state.handle!, segmentOf(all, id, 11), Infinity)).toBe(false)
-    for (const id of [...inFinal, 'big']) expect(ledger.hasSegment(state.handle!, segmentOf(all, id, 11), Infinity)).toBe(true)
+    state.service = { config: { thresholdChars: 3300 } }
+    const final = await search('写锁')
+    const segments = LADDER.flatMap(sessionId => db.segmentsOf(1, sessionId, 11, 11))
+    const shown = segments.filter(s => final.dialogueText.includes(s.text))
+    const dropped = segments.filter(s => base.dialogueText.includes(s.text) && !shown.includes(s))
+    expect(dropped.length).toBeGreaterThan(0)
+    expect(shown.length).toBeGreaterThan(0)
+    for (const segment of dropped) expect(ledger.hasSegment(state.handle!, segment, Infinity)).toBe(false)
+    for (const segment of shown) expect(ledger.hasSegment(state.handle!, segment, Infinity)).toBe(true)
   })
 })
 
@@ -526,15 +498,27 @@ describe('和补读为空的说明并存', () => {
   }
 
   it('命中全部给过、没有窗口，同时补读为空：两句都出，不出没有找到', async () => {
-    const { search } = await setup({ sessions: ['a', 'b', 'd'], source: 'dialogue', reply: '限流 阈值' })
-    await search('限流 阈值', {}, { expansion: undefined })
-    removeAfterSearch(['d'])
-    // 首轮的候选补读前全被移出；扩查搜到的 d 上次给过
-    const { dialogueText } = await search('写锁 部署')
-    expect(dialogueText).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
-    expect(givenBeforeLine(dialogueText)).toBe(givenBeforeNote(['d#11']))
-    expect(dialogueText).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
-    expect(dialogueText).not.toContain(DIALOGUE_NO_HIT)
+    const { search, deps, noReview } = await setup({ sessions: ['b', 'd'], source: 'dialogue' })
+    await search('限流 阈值')
+    await noReview.mark('cur', 1000)
+    useVectorClock(SOURCE_TIME)
+    vi.stubGlobal('fetch', equalEmbeddings)
+    const vectors = new VectorLayer(dir, async () => undefined)
+    try {
+      vectors.configure({ enabled: true, baseUrl: 'https://embed.test', model: 'test' })
+      await new VectorBackfill(deps.store, vectors, { store: db, noReview, isEnabled: () => true }).advance()
+      removeAfterSearch(['d'])
+      const { dialogueText } = await search('写锁 部署', {}, { vectors })
+      expect(dialogueText).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+      expect(givenBeforeLine(dialogueText)).toBe(givenBeforeNote(['d#11']))
+      expect(dialogueText).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
+      expect(dialogueText).not.toContain(DIALOGUE_NO_HIT)
+    } finally {
+      vectors.close()
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
   })
 
   it('附原话里唯一的段是给过的、同时补读为空：出补读那句', async () => {

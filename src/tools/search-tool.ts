@@ -60,7 +60,6 @@ export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
       '- 原话照当时的原文给，可能含密钥等敏感内容。',
       '- 很长的消息只有开头能搜到。结果里每条消息带引用，memory_source 带上引用能读整条和前后各一轮。',
       '- 原话不翻页，连着搜有次数上限。',
-      '- 没有消息含全部关键词时，可能用模型生成相关的词再补搜一轮。',
     ].join('\n'),
     parameters: {
       source: SEARCH_SOURCE_PARAMETER,

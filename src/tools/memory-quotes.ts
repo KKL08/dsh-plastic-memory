@@ -46,7 +46,7 @@ export interface MemoryQuoteBlock {
 
 const LAST_SEQ = Number.MAX_SAFE_INTEGER
 
-/** quotes 和传进来的候选逐条对应（只到前 MEMORY_QUOTE_LIMIT 条）；note 是整路的说明，只出一次。 */
+/** quotes 和传进来的候选逐条对应（纯向量记忆保留位置，不占名额）；note 是整路的说明，只出一次。 */
 export interface MemoryQuotes { quotes: Array<MemoryQuoteBlock | undefined>; note?: string }
 
 /** 渲染一条记忆下面附的文字；没有可写的返回 undefined。 */
@@ -152,13 +152,19 @@ type AnchorOutcome =
 /**
  * 给候选里排名靠前的记忆取出处原话。query 是这次检索的查询，和记忆正文一起用来在一轮里挑段。
  * isExcerpt：这条记忆这次只给了节选，不拿它的正文判哪段原话和它相同。
- * contextFilter：调用方在检索开始时读取的上下文快照，和候选、背景、扩查共用。
+ * contextFilter：调用方在检索开始时读取的上下文快照，候选和背景共用这份快照。
  * readGen：原话要和别处已经取好的段对得上时传那些段所在的一代（融合时是原话检索读的那一代）；库没了或已经切到别的一代，这次不附原话。
  */
 export async function quoteMemories(
   candidates: ReadonlyArray<{ record: MemoryRecord; tier: CandidateTier; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, readGen?: number,
 ): Promise<MemoryQuotes> {
-  const top = candidates.slice(0, MEMORY_QUOTE_LIMIT)
+  // 引用按下标接回检索结果，纯向量记忆要留在原位。
+  let end = 0
+  let count = 0
+  while (end < candidates.length && count < MEMORY_QUOTE_LIMIT) {
+    if (candidates[end++].tier !== 'semantic') count++
+  }
+  const top = candidates.slice(0, end)
   const anchors = top.map(c => c.tier === 'all' ? anchorsOf(c.record) : [])
   if (anchors.every(list => list.length === 0)) return { quotes: [] }
   const [table, tokenizer] = await Promise.all([deps.sessionTable(), deps.tokenizer()])

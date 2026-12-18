@@ -14,7 +14,7 @@ import { createAgentsMdWriter } from '../../src/storage/agents-md.ts'
 import { DREAM_SNAPSHOTS_DIR, STATE_DIR } from '../../src/storage/paths.ts'
 import { DreamSnapshots } from '../../src/governance/dream-snapshots.ts'
 import { atomicWrite } from '../../src/storage/state-files.ts'
-import { type MemoryLogger, type MemoryTable } from '../../src/store.ts'
+import { type MemoryLogger, type MemoryStore, type MemoryTable } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { type PendingTable } from '../../src/governance/decisions.ts'
 import { AdviceIgnoreStore } from '../../src/governance/advice-ignores.ts'
@@ -22,7 +22,7 @@ import type { SemanticLlm } from '../../src/governance/semantic-scan.ts'
 import { ModelSelectionStore, type HostModelCatalog, type ResolvedLlm } from '../../src/governance/background-llm.ts'
 import { RETENTION_MS } from '../../src/retention.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../../src/gui/view-writer.ts'
-import { createMemoryCommand, type DreamsRunner } from '../../src/gui/commands.ts'
+import { createMemoryCommand, type DreamsRunner, type MemoryCommandDeps } from '../../src/gui/commands.ts'
 import { relatedRecheckHook } from '../../src/tools/related-recheck.ts'
 import { CheckupSuggestions } from '../../src/gui/checkup-suggestions.ts'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, MEMORY_COMMAND_NAME, encodeMemoryCommand, checkupViewSchema, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
@@ -82,6 +82,8 @@ interface EnvOpts {
   catalog?: HostModelCatalog
   /** 对话记录库（dialogue-records-state 读它的状态）；缺省当没接。 */
   dialogueRecords?: DialogueRecordStore
+  /** 设置页语义检索的三条命令用的服务端；按这个环境的记忆库建，缺省当没接。 */
+  semantic?: (store: MemoryStore) => NonNullable<MemoryCommandDeps['semantic']>
   /** 沿关联发复查信号的实验开关；给了就照接线层那样接上钩子，缺省不接。 */
   isRelatedRecheckOn?: () => boolean
   /** 宿主给得出标题的会话（会话 id → 标题）；缺省当宿主不给标题。 */
@@ -176,6 +178,7 @@ function env(opts: EnvOpts = {}) {
     isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
     ...(suggestions !== undefined ? { suggestions } : {}),
     ...(opts.dialogueRecords !== undefined ? { dialogueRecords: opts.dialogueRecords } : {}),
+    ...(opts.semantic !== undefined ? { semantic: opts.semantic(store) } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.isRelatedRecheckOn !== undefined ? { relatedRecheck: relatedRecheckHook({ decisions, isEnabled: opts.isRelatedRecheckOn, log: { info() {}, warn() {}, error() {} } }) } : {}),
     now: () => clock.now,

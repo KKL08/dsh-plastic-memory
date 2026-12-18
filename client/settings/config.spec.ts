@@ -7,7 +7,7 @@ import {
   OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
   DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf,
   STEP_RANGES, editedFields, stepInRange, stepDreamsCap,
-  builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf,
+  builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf, semanticProblem,
 } from './config.ts'
 import { DEFAULT_SECTION } from './config-form.fake.ts'
 
@@ -447,16 +447,17 @@ describe('类型表单里的说明跟着注入的样子写', () => {
 })
 
 describe('检索和体检的新设置项', () => {
-  it('旧配置文件没有 search 段：按缺省值显示（两者都查、附带原话开、5 段、扩查开）', () => {
-    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true })
-    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true })
+  it('旧配置文件没有 search 段：按缺省值显示（两者都查、附带原话开、8 段）', () => {
+    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
+    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
   })
 
-  it('读配置里写的值；不认识的取值按缺省', () => {
-    expect(fieldsOf({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 2400, queryExpansion: false } }))
-      .toMatchObject({ searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2400, queryExpansion: false })
-    expect(fieldsOf({ search: { source: 'web', memoryQuotes: 'yes', dialogueTokenBudget: '900', queryExpansion: 1 } }))
-      .toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, queryExpansion: true })
+  it('读配置里写的值；不认识的取值按缺省；旧配置留着的 queryExpansion 不读进草稿', () => {
+    const old = fieldsOf({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 1800, queryExpansion: false } })
+    expect(old).toMatchObject({ searchSource: 'memory', memoryQuotes: false, dialogueBudget: 1800 })
+    expect(old).not.toHaveProperty('queryExpansion')
+    expect(fieldsOf({ search: { source: 'web', memoryQuotes: 'yes', dialogueTokenBudget: '900' } }))
+      .toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
   })
 
   it('其他原话的上限按服务端的口径显示：不是 300 的倍数向下取整，最少一段', () => {
@@ -476,11 +477,10 @@ describe('检索和体检的新设置项', () => {
 
   it('改了写各自的路径，没改的不写', () => {
     const saved = base()
-    expect(buildOps(saved, { ...saved, searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2100, queryExpansion: false })).toEqual([
+    expect(buildOps(saved, { ...saved, searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2100 })).toEqual([
       { op: 'set', path: ['search', 'source'], value: 'memory' },
       { op: 'set', path: ['search', 'memoryQuotes'], value: false },
       { op: 'set', path: ['search', 'dialogueTokenBudget'], value: 2100 },
-      { op: 'set', path: ['search', 'queryExpansion'], value: false },
     ])
     expect(buildOps(saved, base())).toEqual([])
   })
@@ -677,6 +677,40 @@ describe('检索输出上限、梦境四个门槛的写入', () => {
 
   it('配置里的坏值没动就不写回，改了别的项也一样', () => {
     const saved = fieldsOf({ brewingDreams: { minIntervalDays: 0, minChanges: -5 }, search: { outputCharBudget: Number.NaN } })
+    expect(buildOps(saved, { ...saved, accent: 'blue-whale' })).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
+  })
+})
+
+describe('语义检索的写入和校验', () => {
+  it('接口地址或模型空着不能开启：保存锁住，按缺的那项报', () => {
+    const saved = base()
+    expect(semanticProblem({ ...saved, semanticEnabled: true })).toBe('baseUrl')
+    expect(semanticProblem({ ...saved, semanticEnabled: true, semanticBaseUrl: 'https://embed.test/v1', semanticModel: '  ' })).toBe('model')
+    expect(buildOps(saved, { ...saved, semanticEnabled: true, semanticBaseUrl: 'https://embed.test/v1' })).toBeUndefined()
+    expect(buildOps(saved, { ...saved, semanticEnabled: true, semanticModel: 'emb' })).toBeUndefined()
+  })
+
+  it('地址不合要求时不管开没开都锁住保存；关着时地址、模型可以空着', () => {
+    const saved = base()
+    for (const url of ['embed.test', 'ftp://embed.test', 'https://u:p@embed.test', 'https://embed.test/v1?x=1']) {
+      expect(semanticProblem({ ...saved, semanticBaseUrl: url })).toBe('baseUrl')
+      expect(buildOps(saved, { ...saved, semanticBaseUrl: url })).toBeUndefined()
+    }
+    expect(semanticProblem(saved)).toBeUndefined()
+    expect(buildOps(saved, { ...saved, semanticModel: 'emb' })).toEqual([{ op: 'set', path: ['search', 'semantic', 'model'], value: 'emb' }])
+  })
+
+  it('开启时写开关、去掉首尾空白的地址和模型', () => {
+    const saved = base()
+    expect(buildOps(saved, { ...saved, semanticEnabled: true, semanticBaseUrl: ' http://127.0.0.1:11434 ', semanticModel: ' bge-m3:latest ' })).toEqual([
+      { op: 'set', path: ['search', 'semantic', 'enabled'], value: true },
+      { op: 'set', path: ['search', 'semantic', 'baseUrl'], value: 'http://127.0.0.1:11434' },
+      { op: 'set', path: ['search', 'semantic', 'model'], value: 'bge-m3:latest' },
+    ])
+  })
+
+  it('配置里已经开着、地址是空的：没动语义检索那几项时不挡别的保存', () => {
+    const saved = fieldsOf({ search: { semantic: { enabled: true, baseUrl: '' } } })
     expect(buildOps(saved, { ...saved, accent: 'blue-whale' })).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
   })
 })

@@ -74,6 +74,7 @@ import { adoptReviewDraft, dismissReviewDraft, draftOf, listReviewSessions, type
 import { adoptDrillProposal, dismissDrillProposal, proposalOf } from '../tools/dreams-drill.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { readDreamsReport } from './dreams-report.ts'
+import type { SemanticSettings } from './semantic-settings.ts'
 
 const VERSION_ID_RE = new RegExp(`^${VERSION_ID_PATTERN}$`)
 
@@ -101,6 +102,8 @@ export interface MemoryCommandDeps {
   deleteDialogueRecords?: () => void
   /** dialogue-records-state 读它的状态；缺省按还没建（没接对话记录库）。 */
   dialogueRecords?: Pick<DialogueRecordStore, 'probe'>
+  /** 设置页语义检索的三条命令（semantic-test、semantic-ollama、semantic-state）；缺省回 failed（没接向量层）。 */
+  semantic?: Pick<SemanticSettings, 'test' | 'detectOllama' | 'state'>
   /** set-auto-checkup 写完设置表、重写体检视图后调用：本进程的自动体检调度立刻重算。缺省不通知（没有调度器）。 */
   onAutoCheckupChanged?: () => void
   /** scan 持有范围认领期间的心跳计时；缺省用进程自己的 setInterval。 */
@@ -126,7 +129,7 @@ export interface MemoryCommandDeps {
   /** 按作用域取指令文件（AGENTS.md / CLAUDE.md）：体检、垂直冲突的建议与采纳都按记忆对应的那份，和借来的会话在哪个项目无关。 */
   instructions: ReadInstructions
   /** 增量体检：体检结果库和整次的 token 上限（见 tools/scan.ts ScanToolDeps）。缺省每次整批重查、用默认上限。 */
-  incremental?: Pick<ScanCoreDeps, 'checkupCache' | 'tokenCap' | 'sources' | 'isRelatedRecheckEnabled'>
+  incremental?: Pick<ScanCoreDeps, 'checkupCache' | 'vectors' | 'tokenCap' | 'sources' | 'isRelatedRecheckEnabled'>
   /** 体检开关（用时读配置）；关闭时治理类子命令返回 governance-disabled。缺省视为开启。 */
   isGovernanceEnabled?: () => boolean
   /** 旧 KV 导入是否已结清（导完且旧行已删）；缺省视为已结清。没结清时彻底删除回 failed：续传会把旧快照里的明文放回来。 */
@@ -325,6 +328,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   // 只读，和借来的会话无关：子 agent 会话也能列
   if (command.cmd === 'list-models') return { ok: true, cmd: command.cmd, providers: await listModelChoices(deps.host.modelCatalog?.()) }
   if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
+  // 设置页的语义检索：只读、和借来的会话无关，不受体检开关影响
+  if (command.cmd === 'semantic-test' || command.cmd === 'semantic-ollama' || command.cmd === 'semantic-state') return await semanticCommand(deps.semantic, command)
   // 记忆详情：只读、打开时现取，和借来的会话无关，不受体检开关影响
   if (command.cmd === 'memory-detail') {
     const undo = { decisions: deps.decisions, snapshots: deps.snapshots, now: deps.now?.() ?? Date.now() }
@@ -746,6 +751,18 @@ async function settleBatch(
 /** 定位到的记忆都在同一个作用域。 */
 const isOneScope = (records: readonly MemoryRecord[]) => new Set(records.map(r => scopeKey(scopeAt(r.workspacePath)))).size <= 1
 
+/** 设置页语义检索的三条命令：结果原样交回。 */
+async function semanticCommand(
+  semantic: MemoryCommandDeps['semantic'],
+  command: Extract<MemoryCommand, { cmd: 'semantic-test' | 'semantic-ollama' | 'semantic-state' }>,
+): Promise<MemoryCommandResult> {
+  const { cmd } = command
+  if (semantic === undefined) return fail(cmd, 'failed', '语义检索没有接上')
+  if (cmd === 'semantic-test') return { ok: true, cmd, semanticTest: await semantic.test(command.baseUrl, command.model, command.apiKey) }
+  if (cmd === 'semantic-ollama') return { ok: true, cmd, ollama: await semantic.detectOllama() }
+  return { ok: true, cmd, semanticState: await semantic.state(command.estimateDialogue) }
+}
+
 /** 对话记录库的状态：只读，库文件还不存在时不建它；库读不出时回 failed，界面显示读不到，不当成没建。 */
 function dialogueRecordsState(store: MemoryCommandDeps['dialogueRecords']): MemoryCommandResult {
   const cmd = 'dialogue-records-state'
@@ -781,7 +798,7 @@ async function info(deps: MemoryCommandDeps, sessionId: string): Promise<Ok> {
 
 async function dispatch(
   deps: MemoryCommandDeps,
-  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' | 'await-job' }>,
+  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'semantic-test' | 'semantic-ollama' | 'semantic-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' | 'await-job' }>,
   gov: GovernanceContext,
   exec: ToolRunContext,
   now: number,

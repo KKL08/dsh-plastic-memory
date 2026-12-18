@@ -18,14 +18,21 @@ import {
   type PendingView, type SessionView, type WorkspaceMapView,
 } from '../src/gui/contract.ts'
 import type {
-  CommandExecution, ConfigForm, ConfigFormSnapshot, HostContext, RemoteResult, RootStandardProps,
+  CommandExecution, ConfigForm, ConfigFormSnapshot, HostContext, HostCredentialState, RemoteResult, RootStandardProps,
 } from './host.ts'
 import { createDeletionStore, type Deletions } from './deletions.ts'
 import { NS, type LocaleKey } from './locales.ts'
 import { pickSession, selectedSessionId, workspaceOf, type BorrowedSession, type WorkspaceMap } from './session-pick.ts'
 import { configuredRoot, ENTRY_ID, toPluginConfig, type PluginConfig } from './settings/config.ts'
 
-export type { BorrowedSession, Deletions, PluginConfig, WorkspaceMap }
+export type { BorrowedSession, Deletions, HostCredentialState, PluginConfig, WorkspaceMap }
+
+/** 宿主凭据库里一个引用名：state 是读到的状态（凭据通道还没到、读不出时为 undefined），写、删宿主接受为 true，之后重读一次状态。 */
+export interface Credential {
+  state: HostCredentialState | undefined
+  set(value: string): Promise<boolean>
+  unset(): Promise<boolean>
+}
 
 export interface ViewMap {
   pending: PendingView
@@ -102,6 +109,8 @@ export interface MemoryGateway {
   readFile(sessionId: string, path: string): Promise<string | undefined>
   /** 用默认应用打开宿主上的文件，或在文件管理器中显示；宿主接受为 true。 */
   openPath(path: string, action?: 'open' | 'reveal'): Promise<boolean>
+  /** hook：宿主凭据库里一个引用名的状态和写、删（值从不回传，也不经 `/memory` 命令）。 */
+  useCredential(ref: string): Credential
 }
 
 /** unknown：还没问到、或没有会话，按可用处理；unavailable：服务端说借来的会话拿不到模型；model 缺省 = 不知道名字。 */
@@ -127,6 +136,9 @@ export const PROBE_INCOMPLETE = 'client/probe-incomplete'
  * 解码成 outcome-unknown。探活没走完不算（那时什么都还没发出去，见 PROBE_INCOMPLETE）。
  */
 export const CONNECTION_LOST = 'thrown'
+
+/** 带着没保存的 key 的命令遇到插件通道不通时的错误码（客户端自己给的）：什么都没发出去。 */
+export const OWN_CHANNEL_ONLY = 'client/own-channel-only'
 
 /** 什么都没执行的几种失败：会话在别的窗口打开着、会话正忙（宿主拒绝时带的错误码），通道探活没走完。界面换成本地说法。 */
 export type NotRunReason = 'writer-held' | 'agent-busy' | 'probe-incomplete'
@@ -221,7 +233,8 @@ type ConfigFormsService = NonNullable<HostContext['configForms']>
  */
 interface RootState { memoryRoot?: string; error?: string; refreshes: number; isRefreshFailed?: boolean }
 
-type RunLine = (sessionId: string, line: string) => Promise<RemoteResult<CommandExecution | undefined>>
+/** ownChannelOnly：命令里带着还没保存的 key，通道不通时不借会话执行（借会话会在对话里留下命令原文）。 */
+type RunLine = (sessionId: string, line: string, ownChannelOnly?: boolean) => Promise<RemoteResult<CommandExecution | undefined>>
 type RpcCaller = NonNullable<HostContext['connection']>['rpc']
 
 const COMMAND_PREFIX = `/${MEMORY_COMMAND_NAME}`
@@ -524,17 +537,20 @@ export function createHostGateway(ctx: HostContext): BindGateway {
    * 面板的动作走插件自己的通道：不经过会话，对话里不留命令记录。宿主没有连接服务、或通道探不通时才借会话执行命令。
    * 通道通着之后的失败不改走命令：那一次可能已经在服务端执行了。
    */
-  const route: RunLine = async (sessionId, line) => {
+  const route: RunLine = async (sessionId, line, ownChannelOnly) => {
     const caller = rpc
     const unloaded = rpcUnloaded
-    if (caller === undefined || unloaded === undefined) return await viaCommand(sessionId, line)
+    const fallback = () => ownChannelOnly === true
+      ? Promise.resolve({ ok: false as const, error: { code: OWN_CHANNEL_ONLY, message: 'memory channel is not available' } })
+      : viaCommand(sessionId, line)
+    if (caller === undefined || unloaded === undefined) return await fallback()
     const probing = reachable ??= probe(caller)
     const channel = await probing
     if (channel === 'unknown') {
       if (reachable === probing) reachable = undefined
       return { ok: false, error: { code: PROBE_INCOMPLETE, message: 'memory channel probe did not complete' } }
     }
-    if (channel === 'down') return await viaCommand(sessionId, line)
+    if (channel === 'down') return await fallback()
     let first: RemoteResult<CommandExecution | undefined>
     try {
       first = decodeRpc(await caller.call(MEMORY_RPC_CHANNEL, MEMORY_RPC_RUN, { sessionId, input: line.slice(COMMAND_PREFIX.length).trimStart() }))
@@ -547,8 +563,8 @@ export function createHostGateway(ctx: HostContext): BindGateway {
     return jobId === null ? connectionLost('pending without a job id') : await awaitJob(caller, unloaded, sessionId, jobId)
   }
   /** 结果不明（连接断了）：挂着的视图都重读一次已有的文件，以视图为准；不请服务端重写，也不重发命令。 */
-  const run: RunLine = async (sessionId, line) => {
-    const r = await route(sessionId, line)
+  const run: RunLine = async (sessionId, line, ownChannelOnly) => {
+    const r = await route(sessionId, line, ownChannelOnly)
     if (!r.ok && r.error.code === CONNECTION_LOST) notifyReads()
     return r
   }
@@ -564,7 +580,8 @@ export function createHostGateway(ctx: HostContext): BindGateway {
   const getSucceeded = () => succeeded
   const notifyReads = () => { succeeded++; for (const fn of succeededListeners) fn() }
   const execute: MemoryGateway['execute'] = async (sessionId, command) => {
-    const result = decodeExecution(command.cmd, await run(sessionId, encodeMemoryCommand(command)))
+    const hasKey = command.cmd === 'semantic-test' && command.apiKey !== undefined
+    const result = decodeExecution(command.cmd, await run(sessionId, encodeMemoryCommand(command), hasKey))
     deletions.record(command, result)
     // 结果不明时 run 已经通知过（见上面的 run），这里不再算一次
     if (result.ok || (result.code !== 'outcome-unknown' && isViewRewrittenAfterFailure(command.cmd, result.code))) notifyReads()
@@ -618,6 +635,33 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       return () => { if (openOnDesktop === open) openOnDesktop = undefined }
     }, 'plastic-memory: gateway desktop files')
   })
+  // 凭据库（remote.credentials）要申请才读得到；就位、离开都递增版本号，读状态的 hook 跟着重读
+  type Credentials = NonNullable<HostContext['remote']['credentials']>
+  let credentials: Credentials | undefined
+  let credentialsVersion = 0
+  const credentialListeners = new Set<() => void>()
+  const credentialsChanged = () => { credentialsVersion++; for (const fn of credentialListeners) fn() }
+  const subscribeCredentials = (fn: () => void) => { credentialListeners.add(fn); return () => { credentialListeners.delete(fn) } }
+  const getCredentialsVersion = () => credentialsVersion
+  ctx.inject(['remote.credentials'], (scope) => {
+    scope.effect(() => {
+      const service = scope.remote.credentials!
+      credentials = service
+      credentialsChanged()
+      return () => { if (credentials !== service) return; credentials = undefined; credentialsChanged() }
+    }, 'plastic-memory: gateway credentials')
+  })
+  const describeCredential = async (ref: string): Promise<HostCredentialState | undefined> => {
+    try {
+      const r = await credentials?.describe([ref])
+      return r?.ok === true ? r.value[ref] : undefined
+    } catch { return undefined }
+  }
+  const writeCredential = async (write: (service: Credentials) => Promise<RemoteResult<void>>): Promise<boolean> => {
+    try {
+      return credentials !== undefined && (await write(credentials)).ok
+    } catch { return false }
+  }
   ctx.inject(['configForms'], (scope) => {
     scope.effect(() => {
       const service = scope.configForms
@@ -736,6 +780,30 @@ export function createHostGateway(ctx: HostContext): BindGateway {
           const r = await ctx.remote.workspaceFiles.read(sessionId, path, {})
           return r.ok ? r.value.text : undefined
         } catch { return undefined }
+      },
+      useCredential(ref) {
+        const version = useSyncExternalStore(subscribeCredentials, getCredentialsVersion)
+        const [read, setRead] = useState<{ ref: string; state: HostCredentialState | undefined }>({ ref, state: undefined })
+        const [reads, setReads] = useState(0)
+        useEffect(() => {
+          let isCurrent = true
+          void describeCredential(ref).then((state) => { if (isCurrent) setRead({ ref, state }) })
+          return () => { isCurrent = false }
+        }, [ref, version, reads])
+        const state = read.ref === ref ? read.state : undefined
+        return useMemo(() => ({
+          state,
+          async set(value) {
+            const ok = await writeCredential(service => service.set(ref, value))
+            setReads(n => n + 1)
+            return ok
+          },
+          async unset() {
+            const ok = await writeCredential(service => service.unset(ref))
+            setReads(n => n + 1)
+            return ok
+          },
+        }), [ref, state])
       },
       async openPath(path, action) {
         try {

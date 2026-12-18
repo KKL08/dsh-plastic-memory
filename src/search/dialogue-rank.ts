@@ -81,7 +81,7 @@ export function rankSegments<T extends { text: string }>(segments: readonly T[],
 export const RRF_K = 60
 /**
  * 融合的一路：每个候选给稳定身份、融合目标、这一路里的名次（1 起，可以并列）。原始分数留在各路内部。
- * weight：这一路的 1/(k+名次) 乘的系数，缺省 1；扩查的各路比原查询低。
+ * weight：这一路的 1/(k+名次) 乘的系数，缺省 1。
  */
 export interface FusionLane { name: string; items: ReadonlyArray<{ id: string; target: string; rank: number }>; weight?: number }
 /** 融合结果的一个目标：合并后的分数，和来自哪几路的哪些候选（按各自的名次）。 */
@@ -89,16 +89,14 @@ export interface FusedTarget { target: string; score: number; sources: Array<{ l
 
 /**
  * 多路按名次合并（RRF）：每一路里每个目标取它最好的候选的名次，各路的 weight/(k+名次) 相加（weight 缺省 1），不比原始分数；名次用候选给的值，并列的同分。
- * pinned 指定一路的前几个目标固定在最前、按那一路的顺序，其余按合并分数排；分数相同时先出现的在前。
+ * 按合并分数排序，分数相同时先出现的在前。
  */
-export function fuseLanes(lanes: readonly FusionLane[], pinned?: { lane: string; count: number }): FusedTarget[] {
+export function fuseLanes(lanes: readonly FusionLane[]): FusedTarget[] {
   const fused = new Map<string, FusedTarget & { order: number }>()
-  const laneOrders = new Map<string, string[]>()
   for (const lane of lanes) {
     const best = new Map<string, number>()
     for (const item of lane.items) if (!best.has(item.target) || item.rank < best.get(item.target)!) best.set(item.target, item.rank)
     const order = [...best.entries()].sort((a, b) => a[1] - b[1])
-    laneOrders.set(lane.name, order.map(([target]) => target))
     for (const [target, rank] of order) {
       let entry = fused.get(target)
       if (!entry) fused.set(target, entry = { target, score: 0, sources: [], order: fused.size })
@@ -110,9 +108,7 @@ export function fuseLanes(lanes: readonly FusionLane[], pinned?: { lane: string;
     const items = lanes.flatMap(lane => lane.items.filter(item => item.target === entry.target).map(item => ({ lane: lane.name, id: item.id, rank: item.rank })))
     entry.sources = items.sort((a, b) => a.rank - b.rank).map(({ lane, id }) => ({ lane, id }))
   }
-  const head = pinned === undefined ? [] : (laneOrders.get(pinned.lane) ?? []).slice(0, Math.max(0, pinned.count))
-  const ordered = [...head.map(target => fused.get(target)!), ...ranked.filter(entry => !head.includes(entry.target))]
-  return ordered.map(({ target, score, sources }) => ({ target, score, sources }))
+  return ranked.map(({ target, score, sources }) => ({ target, score, sources }))
 }
 
 const turnKey = (turn: { sessionId: string; turnSeq: number }) => JSON.stringify([turn.sessionId, turn.turnSeq])
@@ -157,16 +153,18 @@ export interface RankMessagesInput {
 /** 各路先按自己的查询排序；记忆路的键仍是轮。 */
 export interface FuseMessagesInput {
   original: readonly DialogueMessageCandidate[]
-  expansions?: Array<{ name: string; order: DialogueMessageCandidate[] }>
+  /** 已按最高段相似度排好的一路，每条消息只投一票。 */
+  semantic?: readonly DialogueMessageCandidate[]
   memory?: FusionLane
-  expansionWeight: number
-  pinnedCount: number
+  /** 补位那批的消息键：记忆投到同一轮时先投这批以外的消息。 */
+  fillKeys?: ReadonlySet<string>
   originalQuery: string
   tokenizer: DialogueTokenizer
 }
 /** 融合保留归属路的判档，另列相对首轮查询的命中词。 */
 export interface FusedDialogueMessage extends DialogueMessageCandidate { rank: number; via: string[]; originalMatched: string[] }
-const messageKey = (message: Pick<DialogueMessageCandidate, 'sessionId' | 'seq'>) => JSON.stringify([message.sessionId, message.seq])
+/** 一条消息的身份键（会话、序号）：去重、融合、装填都按它认同一条消息。 */
+export const messageKey = (message: Pick<DialogueMessageCandidate, 'sessionId' | 'seq'>) => JSON.stringify([message.sessionId, message.seq])
 function tierOf(matches: readonly TermMatch[], degraded: boolean): SearchTier {
   return matches.length > 0 && matches.every(match => match !== 'none')
     ? degraded || matches.every(match => match === 'whole') ? 'all' : 'substring'
@@ -182,34 +180,38 @@ export function termMatchesOf(text: string, query: string, tokenizer: DialogueTo
  * 每段先逐项匹配，再和消息的命中项取交集（硬切造出来、消息并不含的假词不算证据），只留交集非空的段：
  * 交集项数多的在前（放宽时只数保留项），再按段号。一段都对不上时给第 0 段，段的命中项为空。
  * 挑段要把文字重新分词：累计文字量到 evidenceMaxTokens 之后不再开始下一条的挑段，后面的直接给第 0 段，一条不丢。
+ * 交回的 rank 可分批调用，各批按自己的 relaxedTerms 给段排序，文字量上限各批共用、按调用先后累计。
  */
-export function rankMessages(input: RankMessagesInput): DialogueMessageCandidate[] {
-  const { candidates, messageOf, query, tokenizer, relaxedTerms, evidenceMaxTokens } = input
+export function createMessageRanker(input: Omit<RankMessagesInput, 'candidates' | 'relaxedTerms'>) {
+  const { messageOf, query, tokenizer, evidenceMaxTokens } = input
   const ranker = createSegmentRanker(query, tokenizer)
   const terms = [...new Set(ranker.terms)]
-  const weightOf = (segment: DialogueMessageSegment) => relaxedTerms === undefined ? segment.matched.length : segment.matched.filter(term => relaxedTerms.includes(term)).length
-  const result: DialogueMessageCandidate[] = []
   let usedTenths = 0
-  for (const candidate of candidates) {
-    const { segments, segmentCount } = messageOf(candidate)
-    if (segments.length === 0) continue
-    const picked: DialogueMessageSegment[] = []
-    if (usedTenths < evidenceMaxTokens * 10) {
-      for (const segment of segments) {
-        usedTenths += tokenTenths(segment.text)
-        const matches = ranker.termMatches(segment.text)
-        const matched = terms.filter((term, i) => matches[i] !== 'none' && candidate.matched.includes(term))
-        if (matched.length > 0) picked.push({ ...segment, matched })
+  const rank = (candidates: readonly DialogueQueryCandidate[], relaxedTerms?: readonly string[]): DialogueMessageCandidate[] => {
+    const weightOf = (segment: DialogueMessageSegment) => relaxedTerms === undefined ? segment.matched.length : segment.matched.filter(term => relaxedTerms.includes(term)).length
+    const result: DialogueMessageCandidate[] = []
+    for (const candidate of candidates) {
+      const { segments, segmentCount } = messageOf(candidate)
+      if (segments.length === 0) continue
+      const picked: DialogueMessageSegment[] = []
+      if (usedTenths < evidenceMaxTokens * 10) {
+        for (const segment of segments) {
+          usedTenths += tokenTenths(segment.text)
+          const matches = ranker.termMatches(segment.text)
+          const matched = terms.filter((term, i) => matches[i] !== 'none' && candidate.matched.includes(term))
+          if (matched.length > 0) picked.push({ ...segment, matched })
+        }
+        picked.sort((a, b) => weightOf(b) - weightOf(a) || a.segment - b.segment)
       }
-      picked.sort((a, b) => weightOf(b) - weightOf(a) || a.segment - b.segment)
+      result.push({ ...candidate, segments: picked.length > 0 ? picked : [{ ...segments[0]!, matched: [] }], segmentCount })
     }
-    result.push({ ...candidate, segments: picked.length > 0 ? picked : [{ ...segments[0]!, matched: [] }], segmentCount })
+    return result
   }
-  return result
+  return { rank }
 }
-/** 没有整词全中消息时首轮为弱，空顺序也算弱。 */
-export function isWeakOrder(messages: ReadonlyArray<Pick<DialogueMessageCandidate, 'tier'>>): boolean {
-  return !messages.some(message => message.tier === 'all')
+/** 一批候选挑段，规则见 createMessageRanker。 */
+export function rankMessages(input: RankMessagesInput): DialogueMessageCandidate[] {
+  return createMessageRanker(input).rank(input.candidates, input.relaxedTerms)
 }
 /** 原话顺序转换为消息名次，从一开始，不并列。 */
 export function dialogueLaneOf(order: readonly DialogueMessageCandidate[], name: string, weight?: number): FusionLane {
@@ -227,14 +229,19 @@ export function projectMemoryLane(lane: FusionLane, order: readonly DialogueMess
     return turn === undefined ? [] : [{ ...item, target: turn }]
   }) }
 }
-/** 先合原话各路，再投影记忆；有扩查时固定首轮头部。 */
+// 同名次的向量命中和关键词命中贡献相同。
+const SEMANTIC_WEIGHT = 1
+// 限制没有关键词证据的消息，避免它们占满输出窗口。
+const SEMANTIC_LIMIT = 5
+
+/** 先合原话各路，再投影记忆。 */
 export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
-  const { original, expansions = [], memory, expansionWeight, pinnedCount, originalQuery, tokenizer } = input
+  const { original, semantic = [], memory, fillKeys = new Set<string>(), originalQuery, tokenizer } = input
   const ranker = createSegmentRanker(originalQuery, tokenizer)
   const terms = [...new Set(ranker.terms)]
   const originalKeys = new Set(original.map(messageKey))
   const merged = new Map<string, DialogueMessageCandidate>()
-  for (const order of [original, ...expansions.map(expansion => expansion.order)]) {
+  for (const order of [original, semantic]) {
     for (const message of order) {
       const key = messageKey(message)
       let owner = merged.get(key)
@@ -255,18 +262,22 @@ export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
       }
     }
   }
-  const lanes = [dialogueLaneOf(original, 'original'), ...expansions.map(expansion => dialogueLaneOf(expansion.order, expansion.name, expansionWeight))]
-  const pinned = expansions.length > 0 ? { lane: 'original', count: pinnedCount } : undefined
-  let fused = fuseLanes(lanes, pinned)
+  const lanes = [dialogueLaneOf(original, 'original')]
+  if (semantic.length) lanes.push(dialogueLaneOf(semantic, 'semantic', SEMANTIC_WEIGHT))
+  let fused = fuseLanes(lanes)
   if (memory) {
+    // 补位那批排到后面再投：这一轮只有补位消息时才投给补位消息，其余消息拿到的记忆分和补位前一样
     const order = fused.map(entry => merged.get(entry.target)!)
-    const projected = projectMemoryLane(memory, order)
-    fused = fuseLanes([...lanes, { ...projected, weight: 1 }], pinned)
+    const projected = projectMemoryLane(memory, [...order.filter(message => !fillKeys.has(messageKey(message))), ...order.filter(message => fillKeys.has(messageKey(message)))])
+    fused = fuseLanes([...lanes, { ...projected, weight: 1 }])
   }
-  return fused.map((entry, rank) => {
+  const pure = new Set(semantic.filter(m => m.matched.length === 0).map(messageKey))
+  for (const key of originalKeys) pure.delete(key)
+  let added = 0
+  return fused.filter(entry => !pure.has(entry.target) || ++added <= SEMANTIC_LIMIT).map((entry, rank) => {
     const message = merged.get(entry.target)!
     const present = new Set<string>()
-    if (!originalKeys.has(entry.target)) {
+    if (!originalKeys.has(entry.target) && !pure.has(entry.target)) {
       for (const segment of message.segments) {
         const matches = ranker.termMatches(segment.text)
         for (let i = 0; i < terms.length; i++) if (matches[i] !== 'none') present.add(terms[i]!)

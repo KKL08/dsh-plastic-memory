@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { createSegmentRanker, termMatchesOf, rankSegments, rankMessages, isWeakOrder, dialogueLaneOf, projectMemoryLane, fuseMessages, fuseLanes } from '../src/search/dialogue-rank.ts'
+import { createSegmentRanker, termMatchesOf, rankSegments, rankMessages, dialogueLaneOf, projectMemoryLane, fuseMessages, fuseLanes } from '../src/search/dialogue-rank.ts'
 import type { DialogueMessageCandidate, DialogueMessageSegment, DialogueQueryCandidate, FuseMessagesInput, FusionLane } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, words } from '../src/search/dialogue-tokenizer.ts'
 import type { DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
@@ -28,7 +28,7 @@ const EVIDENCE = 200_000
 const message = (seq: number, overrides: Partial<DialogueMessageCandidate> = {}): DialogueMessageCandidate => ({ sessionId: 's', seq, turnSeq: seq, at: undefined, speaker: 'user', tier: 'all', matched: ['alpha'], matchedTermCount: 1, score: -1, segments: [{ ...part(0), seq, turnSeq: seq }], segmentCount: 1, ...overrides })
 const key = (row: { sessionId: string; seq: number }) => JSON.stringify([row.sessionId, row.seq])
 const memory = (turns: number[]): FusionLane => ({ name: 'memory', items: turns.map((turnSeq, i) => ({ id: `m${i}`, target: JSON.stringify(['s', turnSeq]), rank: i + 1 })) })
-const fuse = (original: DialogueMessageCandidate[], rest: Partial<FuseMessagesInput> = {}) => fuseMessages({ original, originalQuery: 'alpha beta', tokenizer: dictionary, expansionWeight: 0.5, pinnedCount: 3, ...rest })
+const fuse = (original: DialogueMessageCandidate[], rest: Partial<FuseMessagesInput> = {}) => fuseMessages({ original, originalQuery: 'alpha beta', tokenizer: dictionary, ...rest })
 const nextOf = (seed: number) => (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n }
 
 it('逐项匹配区分整词、二元组、单字、标识符和降级词', () => {
@@ -71,7 +71,7 @@ it.each([1, 2, 3])('种子 %i 的 100 组随机段和查询逐项保持段排序
     for (const tokenizer of [dictionary, degraded]) expect(rankSegments(rows, query, tokenizer)).toEqual(referenceRankSegments(rows, query, tokenizer))
   }
 })
-it('五十条四段消息共用一次查询分词，扩查消息对首轮也只分词一次', () => {
+it('五十条四段消息共用一次查询分词，向量消息对首轮也只分词一次', () => {
   let calls = 0
   const tokenizer = { ...dictionary, match(query: string) { calls++; return dictionary.match(query) } }
   const rows = Array.from({ length: 50 }, (_, seq) => Array.from({ length: 4 }, (_, segment) => hit(seq, segment, segment % 2 ? 'beta' : 'alpha')))
@@ -80,7 +80,7 @@ it('五十条四段消息共用一次查询分词，扩查消息对首轮也只�
   expect(ranked).toHaveLength(50)
   expect(ranked.every(row => row.segments.length === 4)).toBe(true)
   calls = 0
-  expect(fuse([], { tokenizer, expansions: [{ name: 'expanded', order: ranked }] })).toHaveLength(50)
+  expect(fuse([], { tokenizer, semantic: ranked })).toHaveLength(50)
   expect(calls).toBe(1)
 })
 
@@ -130,11 +130,11 @@ it('段逐项全不匹配时给第 0 段、段的命中词为空，档位和命�
   const supplemented = rankMessages({ candidates: [candidate(1, { tier: 'all', matched: ['istanbul'], score: -2 })], messageOf: read([only, supplement]), query, tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
   expect(supplemented[0]!.segments).toEqual([{ ...supplement, matched: ['istanbul'] }])
 
-  const expansions = [{ name: 'expanded', order: ranked }]
-  const expanded = fuse([], { originalQuery: query, expansions })
+  const semantic = ranked
+  const vectorHit = fuse([], { originalQuery: query, semantic })
   const original = fuse(ranked, { originalQuery: query })
-  const shared = fuse(ranked, { originalQuery: query, expansions })
-  for (const result of [expanded, original, shared]) {
+  const shared = fuse(ranked, { originalQuery: query, semantic })
+  for (const result of [vectorHit, original, shared]) {
     expect(result).toHaveLength(1)
     expect(result[0]).toMatchObject({ tier: 'partial', matched: [], matchedTermCount: 0, originalMatched: [] })
     expect(result[0]!.segments).toEqual([{ ...only, matched: [] }])
@@ -173,14 +173,9 @@ describe('消息原话顺序', () => {
     expect(ranked[1]!.segments.map(s => [s.segment, s.matched])).toEqual([[1, ['gamma']], [0, ['alpha', 'beta']]])
   })
 })
-it('空顺序和无全中消息为弱，任一全中消息使首轮不弱', () => {
-  expect(isWeakOrder([])).toBe(true)
-  expect(isWeakOrder([{ tier: 'substring' }, { tier: 'partial' }])).toBe(true)
-  expect(isWeakOrder([{ tier: 'substring' }, { tier: 'all' }])).toBe(false)
-})
 it('原话路从一递增名次并保留指定权重和消息身份', () => {
   const order = [message(2), message(1)]
-  expect(dialogueLaneOf(order, 'expanded', 0.5)).toEqual({ name: 'expanded', weight: 0.5, items: order.map((m, i) => ({ id: key(m), target: key(m), rank: i + 1 })) })
+  expect(dialogueLaneOf(order, 'semantic', 0.5)).toEqual({ name: 'semantic', weight: 0.5, items: order.map((m, i) => ({ id: key(m), target: key(m), rank: i + 1 })) })
   expect(dialogueLaneOf(order, 'original').weight ?? 1).toBe(1)
 })
 it('记忆投给同轮最前消息，丢掉无候选轮且同路重复只计最好名次', () => {
@@ -198,28 +193,28 @@ it('只有首轮时顺序不变，加入记忆时按记忆名次融合且无固�
   expect(fuse(order).map(m => [m.seq, m.rank, m.via, m.originalMatched])).toEqual(order.map((m, rank) => [m.seq, rank, ['original'], m.matched]))
   expect(fuse(order, { memory: memory([3]) }).map(m => m.seq)).toEqual([3, 1, 2])
 })
-it('扩查把后排抬高时仍固定首轮前三条，扩查独有消息也进入结果', () => {
+it('向量能把后排抬到最前，向量独有消息也进入结果', () => {
   const original = [1, 2, 3, 4, 5].map(n => message(n))
-  const result = fuse(original, { expansions: [{ name: 'expanded', order: [message(5), message(6), message(4)] }] })
-  expect(result.map(m => m.seq)).toEqual([1, 2, 3, 5, 4, 6])
-  expect(result.find(m => m.seq === 6)!.via).toEqual(['expanded'])
+  const result = fuse(original, { semantic: [message(5), message(6), message(4)] })
+  expect(result.map(m => m.seq)).toEqual([5, 4, 1, 2, 6, 3])
+  expect(result.find(m => m.seq === 6)!.via).toEqual(['semantic'])
 })
-it('首轮为空时记忆投到扩查命中的轮', () => {
-  const result = fuse([], { expansions: [{ name: 'expanded', order: [message(1), message(2)] }], memory: memory([2, 99]) })
-  expect(result.map(m => [m.seq, m.via])).toEqual([[2, ['memory', 'expanded']], [1, ['expanded']]])
+it('首轮为空时记忆投到向量命中的轮', () => {
+  const result = fuse([], { semantic: [message(1), message(2)], memory: memory([2, 99]) })
+  expect(result.map(m => [m.seq, m.via])).toEqual([[2, ['memory', 'semantic']], [1, ['semantic']]])
 })
-it('同轮第五条经扩查超过第四条时记忆投给第五条', () => {
+it('同轮第五条经向量超过第四条时记忆投给第五条', () => {
   const original = [1, 2, 3, 4, 5].map(n => message(n, { turnSeq: n >= 4 ? 4 : n }))
-  const result = fuse(original, { expansions: [{ name: 'expanded', order: [original[4]!] }], memory: memory([4]) })
-  expect(result.map(m => m.seq)).toEqual([1, 2, 3, 5, 4])
+  const result = fuse(original, { semantic: [original[4]!], memory: memory([4]) })
+  expect(result.map(m => m.seq)).toEqual([5, 1, 2, 3, 4])
   expect(result.find(m => m.seq === 5)!.via).toContain('memory')
   expect(result.find(m => m.seq === 4)!.via).not.toContain('memory')
 })
 it('跨路段按归属路在前追加，保留归属判档并合并同段的命中词', () => {
   const owner = message(1, { tier: 'partial', score: -1, matched: ['alpha'], matchedTermCount: 1, segmentCount: 5, segments: [part(2), part(0, 'alpha')] })
-  const expanded = message(1, { tier: 'all', score: -100, matched: ['beta'], matchedTermCount: 9, segmentCount: 7, segments: [part(1, 'beta', ['beta']), part(0, 'alpha', ['beta'])] })
+  const vectorHit = message(1, { tier: 'all', score: -100, matched: ['beta'], matchedTermCount: 9, segmentCount: 7, segments: [part(1, 'beta', ['beta']), part(0, 'alpha', ['beta'])] })
   const last = message(1, { segments: [part(3), part(1)] })
-  const input = { expansions: [{ name: 'first', order: [expanded] }, { name: 'second', order: [last] }] }
+  const input = { semantic: [vectorHit, last] }
   const snapshot = structuredClone({ owner, input })
   const result = fuse([owner], input)
   expect(result).toHaveLength(1)
@@ -228,29 +223,9 @@ it('跨路段按归属路在前追加，保留归属判档并合并同段的命�
   expect(result[0]!.segments[1]).toMatchObject({ matched: ['alpha', 'beta'] })
   expect(result[0]!.segments[2]!.matched).toEqual(['beta', 'alpha'])
   expect({ owner, input }).toEqual(snapshot)
-  const expansionOnly = fuse([], input)[0]!
-  expect(expansionOnly).toMatchObject({ tier: 'all', score: -100, matched: ['beta'], matchedTermCount: 9, segmentCount: 7 })
-  expect(expansionOnly.segments.map(s => s.segment)).toEqual([1, 0, 3])
-})
-it('扩查全中保留自己的档位，相对首轮只记录实际出现的检索项', () => {
-  const expanded = message(1, { matched: ['gamma', 'delta'], matchedTermCount: 2, segments: [part(0, 'gamma delta alpha', ['gamma', 'delta'])] })
-  const result = fuse([], { expansions: [{ name: 'expanded', order: [expanded] }] })[0]!
-  expect(result.tier).toBe('all')
-  expect(result.matched).toEqual(['gamma', 'delta'])
-  expect(result.originalMatched).toEqual(['alpha'])
-})
-it('扩查两路各命中一段时，首轮命中词取全部段的并集并按首轮查询排序', () => {
-  const rows = [hit(1, 0, 'gamma beta'), hit(1, 1, 'delta alpha')]
-  const first = rankMessages({ candidates: [candidate(1, { matched: ['gamma'] })], messageOf: read(rows), query: 'gamma', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
-  const second = rankMessages({ candidates: [candidate(1, { matched: ['delta'] })], messageOf: read(rows), query: 'delta', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
-  const result = fuse([], { originalQuery: 'alpha beta', expansions: [{ name: 'first', order: first }, { name: 'second', order: second }] })
-  expect(result).toHaveLength(1)
-  expect(result[0]!.segments).toEqual([
-    { ...rows[0]!, matched: ['gamma'] },
-    { ...rows[1]!, matched: ['delta'] },
-  ])
-  expect(result[0]!.matched).toEqual(['gamma'])
-  expect(result[0]!.originalMatched).toEqual(['alpha', 'beta'])
+  const semanticOnly = fuse([], input)[0]!
+  expect(semanticOnly).toMatchObject({ tier: 'all', score: -100, matched: ['beta'], matchedTermCount: 9, segmentCount: 7 })
+  expect(semanticOnly.segments.map(s => s.segment)).toEqual([1, 0, 3])
 })
 it.each([1, 2, 3, 4, 5])('种子 %i 的 200 组融合保持消息唯一、集合完整和结果确定', seed => {
   const next = nextOf(seed)
@@ -258,12 +233,12 @@ it.each([1, 2, 3, 4, 5])('种子 %i 的 200 组融合保持消息唯一、集合
     const pool = Array.from({ length: 1 + next(12) }, (_, seq) => message(seq, { sessionId: next(2) ? 's' : 'other', turnSeq: Math.floor(seq / 2) }))
     const order = () => pool.filter(() => next(3) > 0).map(m => ({ m, sort: next(1000) })).sort((a, b) => a.sort - b.sort).map(x => x.m)
     const original = order()
-    const expansions = Array.from({ length: next(4) }, (_, j) => ({ name: `expanded-${j}`, order: order() }))
-    const input = { expansions, ...(next(2) ? { memory: memory([0, 1, 99]) } : {}) }
+    const semantic = order()
+    const input = { semantic, ...(next(2) ? { memory: memory([0, 1, 99]) } : {}) }
     const result = fuse(original, input)
     const identities = result.map(key)
     expect(new Set(identities).size).toBe(identities.length)
-    expect(new Set(identities)).toEqual(new Set([...original, ...expansions.flatMap(e => e.order)].map(key)))
+    expect(new Set(identities)).toEqual(new Set([...original, ...semantic].map(key)))
     expect(fuse(original, input)).toEqual(result)
   }
 })

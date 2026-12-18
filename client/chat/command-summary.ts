@@ -58,6 +58,9 @@ function actionOf(command: MemoryCommand): Summary {
     case 'hard-delete': return { key: 'chat.command.hardDelete' }
     case 'delete-dialogue-records': return { key: 'chat.command.deleteDialogueRecords' }
     case 'dialogue-records-state': return { key: 'chat.command.dialogueRecordsState' }
+    case 'semantic-test': return { key: 'chat.command.semanticTest' }
+    case 'semantic-ollama': return { key: 'chat.command.semanticOllama' }
+    case 'semantic-state': return { key: 'chat.command.semanticState' }
     case 'confirm': return { key: 'chat.command.confirm' }
     case 'edit-memory': return { key: 'chat.command.edit' }
     case 'merge-memories': return { key: 'chat.command.merge' }

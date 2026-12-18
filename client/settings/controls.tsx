@@ -11,7 +11,7 @@ import { Icon } from '../ui/Icon.tsx'
 import { SettingsHint, useSettingsHintId } from '../ui/Settings.tsx'
 
 /** 文本输入；`error` 非空时描红并在下方就地写原因（替换说明和句末的「i」）。 */
-export function TextField({ id, value, onChange, error, hint, info, multiline = false, readOnly = false, disabled = false, inputMode }: {
+export function TextField({ id, value, onChange, error, hint, info, multiline = false, readOnly = false, disabled = false, inputMode, isSecret = false, label }: {
   id: string
   value: string
   onChange: (text: string) => void
@@ -23,6 +23,10 @@ export function TextField({ id, value, onChange, error, hint, info, multiline = 
   readOnly?: boolean
   disabled?: boolean
   inputMode?: 'numeric'
+  /** 密码框：输入不回显，浏览器不自动填、不记。 */
+  isSecret?: boolean
+  /** 没有对应 label 元素时的读屏名字。 */
+  label?: string
 }) {
   const messageId = `${id}-message`
   const described = [error !== undefined || hint !== undefined ? messageId : undefined, useSettingsHintId()].filter(Boolean).join(' ')
@@ -30,13 +34,14 @@ export function TextField({ id, value, onChange, error, hint, info, multiline = 
     id, value, readOnly, disabled,
     className: multiline ? 'pm-input pm-input--multiline' : 'pm-input',
     'aria-describedby': described === '' ? undefined : described,
+    ...(label !== undefined ? { 'aria-label': label } : {}),
     ...(error !== undefined ? { 'aria-invalid': true } : {}),
   }
   return (
     <>
       {multiline
         ? <textarea rows={2} {...props} onChange={(event) => { onChange(event.target.value) }} />
-        : <input type="text" inputMode={inputMode} {...props} onChange={(event) => { onChange(event.target.value) }} />}
+        : <input type={isSecret ? 'password' : 'text'} inputMode={inputMode} {...(isSecret ? { autoComplete: 'new-password' } : {})} {...props} onChange={(event) => { onChange(event.target.value) }} />}
       {error !== undefined
         ? <p id={messageId} className="pm-input-invalid" role="status">{error}</p>
         : hint !== undefined ? <SettingsHint id={messageId} info={info}>{hint}</SettingsHint> : null}

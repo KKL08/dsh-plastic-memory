@@ -10,7 +10,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { DialogueRecordStore, type DialogueMessageHit } from '../src/storage/dialogue-records.ts'
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
-import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_PATH_BUDGET_MS } from '../src/tools/dialogue-search.ts'
 import { segmentKey, type FusedDialogueMessage } from '../src/search/dialogue-rank.ts'
 import { FullTextLedger } from '../src/search/full-text-ledger.ts'
 import { buildWindows, DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
@@ -222,15 +222,17 @@ async function run(job: Job) {
         values[`${key}P50`] = samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2
         values[`${key}P95`] = samples[Math.ceil(samples.length * .95) - 1]
       }
-      // 检索本身：全词一次；放宽时全词与 OR 共两次，融合后不再查分。
-      for (const [key, query, calls] of [['queryAll', 'alpha beta', 1], ['queryAny', 'alpha absentword', 2]] as const) {
+      // 检索本身：全词一次，再接一条 OR（全词命中时是补位，没有时是放宽），各计数一次；全词已取满候选上限时不补位，只查一次、不计数。融合后不再查分。
+      for (const [key, query] of [['queryAll', 'alpha beta'], ['queryAny', 'alpha absentword']] as const) {
         await measure(key, async () => {
           db.searches = 0
           db.counts = 0
+          const first = db.returned.length
           const result = await searchDialogue({ query }, context, dialogue)
           assert.equal(result.kind, 'ready')
-          assert.equal(db.searches, calls, '应走全词查询或全词后接一条 OR 的路径')
-          assert.equal(db.counts, key === 'queryAny' ? 1 : 0, '全词命中不计数，需要放宽时只统计一次')
+          const isFull = db.returned[first]!.hits.length === DIALOGUE_CANDIDATE_LIMIT
+          assert.equal(db.searches, isFull ? 1 : 2, isFull ? '全词取满候选上限时只走全词查询' : '应走全词查询后接一条 OR 的路径')
+          assert.equal(db.counts, isFull ? 0 : 1, isFull ? '全词取满候选上限时不计数' : '补位或放宽都只统计一次')
           assert.equal(result.relaxation?.isRelaxed, key === 'queryAny')
         })
       }
@@ -295,19 +297,6 @@ async function run(job: Job) {
       if (job.corpus === 'shaped') {
         const searchDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both' as const, memoryQuotes: () => true }
         const exec = { signal: new AbortController().signal } as ToolRunContext
-        const { ModelSelectionStore } = await import('../src/governance/background-llm.ts')
-        let expansionCalls = 0
-        const expansion = { isEnabled: () => true, selections: new ModelSelectionStore(new InMemoryKvTable()), wait: () => new Promise<void>(() => {}), host: {
-          llmOf: () => ({ complete: async () => { expansionCalls++; return [SHAPED_QUERIES.q2, SHAPED_QUERIES.q5, SHAPED_QUERIES.pressure].join('\n') } }),
-          llmForRoute: () => null, modelCatalog: () => undefined, readSessionLog: host.readSessionLog,
-        } }
-        await measure('expanded', async () => {
-          expansionCalls = 0
-          const result = await executeSearch({ query: 'absentword', source: 'dialogue' }, exec, { ...searchDeps, expansion })
-          assert.equal(expansionCalls, 1, '完整扩查链调用一次关键词生成')
-          assert(result.dialogueText?.includes('<past-dialogue>'), '三组固定词应补到原话')
-          assert(!result.dialogueText!.includes('这次没能按相关的词补搜'), '扩查应完成')
-        })
         // 全文匹配规模另开只读连接数，不带 LIMIT，也不计入耗时。
         const fts = new DatabaseSync(job.db, { readOnly: true })
         try {
@@ -335,7 +324,7 @@ async function run(job: Job) {
             assert.equal(windowMessages.length, 300, '大档应取满窗口消息')
             assert.equal(windowMessages.reduce((n, message) => n + message.segments.length, 0), 1200, '窗口输入应有四段消息')
           }
-          const windowInput = { messages: windowMessages, neighbors: db.neighborsOf(state.read.gen, longMessages, {}),
+          const windowInput = { messages: windowMessages, fillMessages: [], neighbors: db.neighborsOf(state.read.gen, longMessages, {}),
             budgetTokens: Infinity, attachedTurns: new Set<string>(), given: new Set<string>(), alreadyGiven: new Set<string>(),
             costOf: (segment: { text: string }) => estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS }
           await measure('windows', async () => { buildWindows(windowInput) })

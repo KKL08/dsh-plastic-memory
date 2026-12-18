@@ -315,7 +315,7 @@ describe('带入上限：常驻一句，默认值和算法收进「i」', () => 
 })
 
 describe('检索策略：常驻写怎么选，两路各是什么收进「i」', () => {
-  const HINT = '默认两路一起查，也可以只开一路；如果选择只查记忆时，下面几项有关原话查找的设置默认失效。'
+  const HINT = '默认两路一起查，也可以只开一路；选只查记忆时，下面的原话段数不起作用。'
   const INFO = '记忆文件是从对话中提炼出来的信息，记哪些内容在「记什么」模块里设置；原话是你和 Agent 过往对话的原文，补充更全面的上下文信息。'
   const control = () => screen.getByRole('tablist', { name: '检索策略' })
   const item = () => control().closest('.pm-setting') as HTMLElement
@@ -334,7 +334,7 @@ describe('检索策略：常驻写怎么选，两路各是什么收进「i」', 
     render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to use' }))
     const strategy = screen.getByRole('tablist', { name: 'Search strategy' })
-    expect(strategy).toHaveAccessibleDescription('Both sources are searched by default, or you can use just one; with Memories only, the past-conversation settings below are switched off.')
+    expect(strategy).toHaveAccessibleDescription('Both sources are searched by default, or you can use just one; with Memories only, the passage count below is switched off.')
     fireEvent.click(within(strategy.closest('.pm-setting') as HTMLElement).getByRole('button', { name: 'About search strategy' }))
     expect(screen.getByText(/^Memory files hold information distilled from your chats;/)).toBeInTheDocument()
   })
@@ -575,8 +575,7 @@ describe('体检用的模型', () => {
       respond: opts.respond ?? (command => command.cmd === 'list-models' ? { ok: true, cmd: command.cmd, providers: CHOICES } : { ok: true, cmd: command.cmd }),
       ...(opts.session === 'none' ? { session: { kind: 'none' } as const } : {}),
     })
-    // 检索只查记忆：扩查用的模型置灰、不写列表和保存的提示，这里只看体检用的模型
-    const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), ...opts.value, search: { source: 'memory' } } })
+    const form = createFakeConfigForm({ value: { ...structuredClone(DEFAULT_SECTION), ...opts.value } })
     renderInShell(<SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} />, gateway)
     open('怎么管')
     return { gateway, form, picker: () => screen.getByRole('combobox', { name: '体检用的模型' }) }
@@ -678,7 +677,7 @@ describe('体检用的模型', () => {
     expect(gateway.executed).toEqual([])
   })
 
-  it('配置文件关掉体检：置灰保留，说明换成原因；扩查也用不上时不列模型', () => {
+  it('配置文件关掉体检：置灰保留，说明换成原因；不列模型', () => {
     const { gateway, picker } = setupModel({ value: section({ governance: { enabled: false, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } }) })
     expect(picker()).toBeDisabled()
     const item = picker().closest('.pm-setting')!
@@ -687,7 +686,7 @@ describe('体检用的模型', () => {
     expect(sent(gateway, 'list-models')).toEqual([])
   })
 
-  it('配置还在读：先不列模型（读到之前不知道体检、扩查用不用得上）', () => {
+  it('配置还在读：先不列模型（读到之前不知道体检用不用得上）', () => {
     const gateway = createFakeGateway({ views: { pending: pending(), health: health(NOW), library: library(3), checkups: checkups(null) } })
     const loading = { status: 'loading' as const, value: undefined, revision: undefined, writable: false }
     const form = { ...createFakeConfigForm(), getSnapshot: () => loading }
@@ -1089,9 +1088,9 @@ describe('怎么用 › 检索的「高级」：每次检索最多返回', () =>
   it('「高级」在检索卡最后、默认收起；点开后缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位、默认和范围，没有「i」', () => {
     setup()
     open('怎么用')
-    // 折叠区外最后一项是扩查用的模型，之后是折叠行和紧跟的折叠区（卡里最后一个元素）
+    // 折叠区外最后一项是段数，之后是折叠行和紧跟的折叠区（卡里最后一个元素）
     const labels = [...searchPart().querySelectorAll('.pm-group-card > .pm-setting .pm-setting-label')].map(el => el.textContent)
-    expect(labels.at(-1)).toBe('扩查用的模型')
+    expect(labels.at(-1)).toBe('每次检索最多几段原话')
     const row = advanced().closest('.pm-setting')!
     expect(row.nextElementSibling).toBe(searchPart().querySelector('.pm-group-card')!.lastElementChild)
     expect(advanced()).toHaveAttribute('aria-expanded', 'false')

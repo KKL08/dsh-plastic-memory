@@ -32,6 +32,7 @@ import {
 } from './config.ts'
 import { Dialog, InfoPopover, Stepper, Switch, TextField } from './controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
+import { NO_KEY_DRAFT, SemanticNotice, SemanticSection, isKeyClearable, isKeyDraftDirty, isKeyFromEnv, isReceiverChanged, useSemanticState, type KeyDraft } from './SemanticSearch.tsx'
 import { ModelPicker, type PickerValue } from './ModelPicker.tsx'
 import { SceneSection, sceneLabel, typeNames } from './Scenes.tsx'
 import { typeLabel } from '../type-label.ts'
@@ -46,7 +47,10 @@ type Tab = (typeof TABS)[number]
 /** 每页管哪几项：标签上的小圆点、保存行里的「在哪几页」按它算；类型迁移算「记什么」。 */
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays', 'builtinTypeOverrides'],
-  how: ['budget', 'overflow', 'searchSource', 'dialogueBudget', 'queryExpansion', 'searchOutputBudget', 'evidence', 'memoryQuotes'],
+  how: [
+    'budget', 'overflow', 'searchSource', 'dialogueBudget', 'searchOutputBudget', 'evidence', 'memoryQuotes',
+    'semanticEnabled', 'semanticBaseUrl', 'semanticModel',
+  ],
   manage: [
     'dreamsTier', 'dreamsFocusTypes', 'dreamsIntervalDays', 'dreamsWeeklyCap', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes',
     'scanTokenCap', 'promoteTarget', 'sensitivity', 'historyCleanup',
@@ -86,11 +90,16 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   const [isConfirming, setConfirming] = useState(false)
   const isRecordsInUse = isDialogueInUse(saved)
   const records = useDialogueRecords(sessionId, isRecordsInUse)
+  const credential = gateway.useCredential(draft.saved.semanticApiKeyRef)
+  const semantic = useSemanticState(sessionId, draft.saved.semanticEnabled)
+  // 草稿可能同时开关原话收录，取消确认后进度仍要显示已保存的范围。
+  const estimate = useSemanticState(sessionId, false)
+  const [isKeyNotCleared, setKeyNotCleared] = useState(false)
+  const [keyDraft, setKeyDraft] = useState<KeyDraft>(NO_KEY_DRAFT)
+  const [keyFailure, setKeyFailure] = useState<'save' | 'clear' | undefined>(undefined)
   const governanceOn = governanceEnabled(snapshot.value)
-  // 扩查用得上（按草稿）：检索来源含原话、扩查开着
-  const isExpansionUsable = f.searchSource !== 'memory' && f.queryExpansion
-  // 配置还在读时不知道用不用得上，先不问
-  const choices = useModelChoices(sessionId, snapshot.status !== 'loading' && (governanceOn || isExpansionUsable))
+  // 模型选择器（体检、记忆梦境）只在体检开着时用得上；配置还在读时不知道用不用得上，先不问
+  const choices = useModelChoices(sessionId, snapshot.status !== 'loading' && governanceOn)
   const root = useRef<HTMLDivElement>(null)
   // 确认框里点了保存：弹层关掉时保存按钮正置灰（保存中、存完没有改动），焦点还不回去，改落到保存行
   const isFocusingFooter = useRef(false)
@@ -133,13 +142,23 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
 
   const locked = !snapshot.writable || draft.saving
   const offHint = t('settings.governanceOff')
-  // 只查记忆时原话那几项只置灰、保留各自的说明，原因写在检索策略的说明末尾
+  // 只查记忆时原话的段数只置灰、保留自己的说明，原因写在检索策略的说明末尾
   const isMemoryOnly = f.searchSource === 'memory'
   const budgetInvalid = f.budget !== saved.budget && parsePositiveInt(f.budget) === undefined
   const sensitivity = SENSITIVITY_NUMBERS[f.sensitivity]
   const searchEdited = editedFields(f, SEARCH_ADVANCED)
   const rules = retentionRulesOf(snapshot.value)
   const dropped = droppedTypes(saved, f, draft.migrations)
+  // 开启、开着时换接口：确认框里带外发提醒和规模估算，估算回来前不让存
+  const isSemanticNotice = f.semanticEnabled && (!saved.semanticEnabled || f.semanticBaseUrl.trim() !== saved.semanticBaseUrl.trim())
+  // 换了接收方：已存的 key 要在新地址写进配置之前清掉；读不到 key 的状态时也先清，清不掉就不存
+  const key = credential.state
+  const isClearingKey = isReceiverChanged(saved, f) && (key === undefined || isKeyClearable(key))
+  const isKeyDirty = isKeyDraftDirty(keyDraft)
+  // 点了「清除」：保存时清掉已存的 key（换了地址时上面那条已经会清）
+  const isUnsettingKey = isClearingKey || keyDraft.isClearing
+  // 来自环境变量的 key 在这里清不掉，换地址后照样发给新地址
+  const isEnvKeyFollowing = isReceiverChanged(saved, f) && key !== undefined && isKeyFromEnv(key)
   /** 确认框里改动列表下面的影响：不再新增哪几类、已开着的对话重新带入记忆。 */
   const effects = [
     ...(dropped.length > 0 ? [t('settings.scene.dropHint', { types: typeNames(t, dropped.map(n => typeLabel(t, n, { customTypes: saved.customTypes }))) })] : []),
@@ -149,12 +168,25 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
       ? [t(rules.historyDays === 1 ? 'settings.history.effect.one' : 'settings.history.effect', { days: rules.historyDays })]
       : []),
     ...(draft.changed.has('dreamsTier') || draft.changed.has('dreamsFocusTypes') ? [t('settings.dreams.effect')] : []),
+    // 文件里的值会遮住同名环境变量，清除前宿主只能告诉我们当前生效的来源。
+    ...(isClearingKey ? [t('settings.semantic.effectClearKey')] : []),
+    ...(isUnsettingKey && keyDraft.text.trim() === '' ? [t('settings.semantic.effectFallbackKey', { ref: saved.semanticApiKeyRef })] : []),
+    ...(isEnvKeyFollowing ? [t('settings.semantic.effectEnvKey', { ref: saved.semanticApiKeyRef })] : []),
+    ...(saved.semanticEnabled && !f.semanticEnabled ? [t('settings.semantic.effectOff')] : []),
+    // 开着、只换了模型：外发对象没变，不再过外发提醒，只说旧向量要删掉重算
+    ...(saved.semanticEnabled && f.semanticEnabled && !isSemanticNotice && f.semanticModel.trim() !== saved.semanticModel.trim()
+      ? [t('settings.semantic.effectModel')]
+      : []),
   ]
   const historyLabel = historyLabelText(t, rules.historyDays)
-  const changes = draft.dirty ? changeLines(t, saved, f, draft.changed, draft.migrations, counts, historyLabel) : []
+  const changes = [
+    ...(draft.dirty ? changeLines(t, saved, f, draft.changed, draft.migrations, counts, historyLabel) : []),
+    ...(isKeyDirty ? [t('settings.confirm.item', { label: t('settings.semantic.changeKey'), change: t(keyDraft.text.trim() !== '' ? 'settings.semantic.changeKeySet' : 'settings.semantic.changeKeyClear') })] : []),
+  ]
   const dirtyTabs = changes.length === 0
     ? []
-    : TABS.filter(name => TAB_FIELDS[name].some(key => draft.changed.has(key)) || (name === 'what' && Object.keys(draft.migrations).length > 0))
+    : TABS.filter(name => TAB_FIELDS[name].some(key => draft.changed.has(key)) || (name === 'what' && Object.keys(draft.migrations).length > 0) || (name === 'how' && isKeyDirty))
+  const discard = () => { draft.discard(); setKeyDraft(NO_KEY_DRAFT); setKeyFailure(undefined) }
   const tabLabel = (name: Tab) => t(`settings.group.${name}`)
   const tabItem = (name: Tab): SegmentedTab<Tab> => ({
     value: name,
@@ -162,12 +194,28 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     panelId: `${id}-panel-${name}`,
     label: <>{tabLabel(name)}{dirtyTabs.includes(name) ? <span className="pm-dirty-dot" role="img" aria-label={t('settings.tabs.dirty')} /> : null}</>,
   })
-  const onConfirmSave = () => {
+  const onConfirmSave = async () => {
     isFocusingFooter.current = true
     setConfirming(false)
+    setKeyNotCleared(false)
+    setKeyFailure(undefined)
+    // 旧 key 先清掉再写新地址：配置一写进去，服务端就按新地址发请求
+    if (isUnsettingKey && !await credential.unset()) {
+      if (isClearingKey) setKeyNotCleared(true)
+      else setKeyFailure('clear')
+      return
+    }
     // 这次保存让对话原文记录库从用得上变成用不上：存好后原位问要不要删（库本来就没建时不问）
     const isDroppingRecords = isDialogueInUse(saved) && !isDialogueInUse(f)
-    void draft.save().then((ok) => { if (ok && isDroppingRecords) records.offerDelete() })
+    const isSemanticOn = f.semanticEnabled
+    const ok = draft.dirty ? await draft.save() : true
+    if (!ok) return
+    if (isDroppingRecords) records.offerDelete()
+    // 新 key 在地址写进配置之后写：和地址一起落盘，不会先存着等别的地址来用
+    const text = keyDraft.text.trim()
+    if (text !== '' && !await credential.set(text)) setKeyFailure('save')
+    else setKeyDraft(NO_KEY_DRAFT)
+    if (isSemanticOn) void semantic.load()
   }
   const panels: Record<Tab, ReactNode> = {
     what: (
@@ -245,23 +293,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               onStep={(direction) => { edit({ dialogueBudget: stepDialogueBudget(f.dialogueBudget, direction) }) }}
             />
           </SettingsItem>
-          <SettingsSwitchItem
-            label={t('settings.expansion.label')}
-            htmlFor={`${id}-expansion`}
-            hint={t('settings.expansion.hint')}
-            disabled={isMemoryOnly}
-          >
-            <Switch id={`${id}-expansion`} checked={f.queryExpansion} disabled={locked || isMemoryOnly} onChange={(queryExpansion) => { edit({ queryExpansion }) }} />
-          </SettingsSwitchItem>
-          <ModelSelectionItem
-            id={`${id}-expansion-model`}
-            selectionKey="expansion"
-            choices={choices}
-            offHint={!f.queryExpansion ? t('settings.expansionModel.off') : undefined}
-            disabled={isMemoryOnly}
-            sub
-          />
-          {/* 只查记忆时也起作用（记忆检索同样受它限制），不跟着原话那几项置灰 */}
+          {/* 只查记忆时也起作用（记忆检索同样受它限制），不跟着原话的段数置灰 */}
           <SettingsAdvanced edited={searchEdited.length}>
             <StepItem id={id} field="searchOutputBudget" fields={f} isEdited={searchEdited.includes('searchOutputBudget')} locked={locked} edit={edit} />
           </SettingsAdvanced>
@@ -286,6 +318,22 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
             <Switch id={`${id}-quotes`} checked={f.memoryQuotes} disabled={locked} onChange={(memoryQuotes) => { edit({ memoryQuotes }) }} />
           </SettingsSwitchItem>
         </SettingsSection>
+        <SemanticSection
+          id={id}
+          fields={f}
+          saved={saved}
+          edit={edit}
+          lockedReason={!snapshot.writable ? t('settings.readOnly') : draft.saving ? t('settings.semantic.busy') : undefined}
+          sessionId={sessionId}
+          credential={credential}
+          keyDraft={keyDraft}
+          onKeyDraft={(next) => { setKeyDraft(next); setKeyFailure(undefined) }}
+          keyFailure={keyFailure}
+          progress={semantic.state}
+          onRefresh={() => { void semantic.load() }}
+          isKeyNotCleared={isKeyNotCleared}
+          now={now ?? Date.now()}
+        />
       </>
     ),
     manage: (
@@ -405,12 +453,15 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
       <StatusCard governanceEnabled={governanceOn} onOpen={onOpenMemoryPage} {...(now !== undefined ? { now } : {})} />
       <SettingsForm
         state={{
-          available: snapshot.status === 'ready', writable: snapshot.writable, dirty: draft.dirty,
+          available: snapshot.status === 'ready', writable: snapshot.writable, dirty: draft.dirty || isKeyDirty,
           invalid: draft.invalid, saving: draft.saving, failed: draft.outcome === 'failed',
         }}
         pending={changes.length > 0 ? t('settings.unsavedIn', { n: changes.length, tabs: dirtyTabs.map(tabLabel).join(t('settings.scene.listSep')) }) : undefined}
-        onSave={() => { setConfirming(true) }}
-        onDiscard={draft.discard}
+        onSave={() => {
+          setConfirming(true)
+          if (isSemanticNotice) void estimate.load(isDialogueInUse(f))
+        }}
+        onDiscard={discard}
       >
         <div className="pm-settings-tabs">
           <SegmentedTabs
@@ -430,7 +481,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
           ? (
             <div className="pm-settings-conflict" role="alert">
               <p>{t('settings.conflict')}</p>
-              <Button onClick={draft.discard}>{t('settings.conflict.reload')}</Button>
+              <Button onClick={discard}>{t('settings.conflict.reload')}</Button>
             </div>
           )
           : null}
@@ -454,13 +505,20 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
             footer={(
               <>
                 <Button onClick={() => { setConfirming(false) }}>{t('settings.confirm.cancel')}</Button>
-                <Button variant="primary" onClick={onConfirmSave}>{t('settings.confirm.save')}</Button>
+                <Button
+                  variant="primary"
+                  unavailable={isSemanticNotice && (estimate.state.status === 'loading' || estimate.state.status === 'idle') ? t('settings.semantic.confirmScaleLoading') : undefined}
+                  onClick={() => { void onConfirmSave() }}
+                >
+                  {t('settings.confirm.save')}
+                </Button>
               </>
             )}
           >
             <ul className="pm-settings-changes">
               {changes.map(line => <li key={line}>{line}</li>)}
             </ul>
+            {isSemanticNotice ? <SemanticNotice baseUrl={f.semanticBaseUrl} estimate={estimate.state} /> : null}
             {effects.length > 0 ? <div className="pm-settings-effects">{effects.map(text => <p key={text}>{text}</p>)}</div> : null}
           </Dialog>
         )
@@ -585,7 +643,7 @@ function passagesText(t: Translate, budget: number): string {
 }
 
 /**
- * 能选的模型：打开设置页、第一次有模型选择器用得上时问一次（list-models），体检和扩查两个选择器共用。
+ * 能选的模型：打开设置页、第一次有模型选择器用得上时问一次（list-models），体检和记忆梦境两个选择器共用。
  * 换了会话按新会话重问，之前会话的回复晚到不算数；undefined = 还没问、还在读或会话没了。
  */
 function useModelChoices(sessionId: string | undefined, isNeeded: boolean): ModelChoices | 'failed' | undefined {
@@ -608,8 +666,11 @@ function useModelChoices(sessionId: string | undefined, isNeeded: boolean): Mode
   return loaded !== undefined && loaded.sessionId === sessionId ? loaded.choices : undefined
 }
 
+// key 的引用名只在配置文件里改，确认框只列页面上能编辑的字段。
+type VisibleField = Exclude<keyof SettingsFields, 'semanticApiKeyRef'>
+
 /** 确认弹窗的行，按页面上的顺序；值写成界面上的叫法。 */
-const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
+const FIELD_LABELS: Record<VisibleField, LocaleKey> = {
   template: 'settings.confirm.current',
   scenes: 'settings.confirm.scenes',
   removedPresets: 'settings.confirm.presets',
@@ -621,7 +682,6 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   overflow: 'settings.overflow.label',
   searchSource: 'settings.source.label',
   dialogueBudget: 'settings.dialogueBudget.label',
-  queryExpansion: 'settings.expansion.label',
   searchOutputBudget: 'settings.searchOutput.label',
   evidence: 'settings.evidence.label',
   memoryQuotes: 'settings.quotes.label',
@@ -639,9 +699,12 @@ const FIELD_LABELS: Record<keyof SettingsFields, LocaleKey> = {
   historyCleanup: 'settings.history.labelUnusable',
   accent: 'settings.accent.label',
   timelineView: 'settings.timeline.label',
+  semanticEnabled: 'settings.section.semantic',
+  semanticBaseUrl: 'settings.semantic.changeBaseUrl',
+  semanticModel: 'settings.semantic.changeModel',
 }
 
-function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>, fields: SettingsFields): string {
+function valueText(t: Translate, key: Exclude<VisibleField, ListFields>, fields: SettingsFields): string {
   switch (key) {
     case 'template': return sceneLabel(t, fields.template, fields.scenes)
     case 'budget': return String(parsePositiveInt(fields.budget) ?? fields.budget)
@@ -652,10 +715,13 @@ function valueText(t: Translate, key: Exclude<keyof SettingsFields, ListFields>,
     case 'searchSource': return t(`settings.source.${fields.searchSource}`)
     case 'memoryQuotes': return onOff(t, fields.memoryQuotes)
     case 'dialogueBudget': return passagesText(t, fields.dialogueBudget) + t('settings.dialogueBudget.tokens', { tokens: formatNumber(fields.dialogueBudget) })
-    case 'queryExpansion': return onOff(t, fields.queryExpansion)
     case 'historyCleanup': return onOff(t, fields.historyCleanup)
     case 'accent': return t(`settings.accent.${fields.accent}`)
     case 'timelineView': return onOff(t, fields.timelineView)
+    case 'semanticEnabled': return onOff(t, fields.semanticEnabled)
+    case 'semanticBaseUrl':
+    case 'semanticModel':
+      return fields[key].trim() === '' ? t('settings.semantic.empty') : fields[key].trim()
     case 'dreamsWeeklyCap': return capText(t, fields.dreamsWeeklyCap)
     case 'dreamsTier': return isTier(fields.dreamsTier) ? t(`settings.dreamsTier.${fields.dreamsTier}`) : t('settings.history.unknownValue', { value: fields.dreamsTier })
     case 'searchOutputBudget':
@@ -691,7 +757,7 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
   // 改过的预设存在 customTypes 里，所以 customTypes 变了也要看预设那一行；通用类型同理，两项都写在 builtinDecayDays 那一行
   const isChanged = (key: keyof SettingsFields) => changed.has(key)
     || (key === 'removedPresets' && changed.has('customTypes')) || (key === 'builtinDecayDays' && changed.has('builtinTypeOverrides'))
-  const lines = (Object.keys(FIELD_LABELS) as (keyof SettingsFields)[]).filter(isChanged).map((key) => {
+  const lines = (Object.keys(FIELD_LABELS) as VisibleField[]).filter(isChanged).map((key) => {
     let change: string
     if (key === 'removedPresets') {
       const parts = presetTypeChanges(saved, fields)
@@ -793,12 +859,11 @@ function MigrationNote({ draft }: { draft: ReturnType<typeof useSettingsDraft> }
 /** 两个模型选择项各自的文案：标签、「跟随」的叫法、能选时的说明、读不出时的说明。 */
 const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; unreadable: LocaleKey }> = {
   checkup: { label: 'settings.checkupModel.label', follow: 'settings.checkupModel.follow', hint: 'settings.checkupModel.hint', unreadable: 'settings.checkupModel.unreadable' },
-  expansion: { label: 'settings.expansionModel.label', follow: 'settings.expansionModel.follow', hint: 'settings.expansionModel.hint', unreadable: 'settings.expansionModel.unreadable' },
   dreams: { label: 'settings.dreamsModel.label', follow: 'settings.dreamsModel.follow', hint: 'settings.dreamsModel.hint', unreadable: 'settings.dreamsModel.unreadable' },
 }
 
 /**
- * 模型选择一项：体检用的模型（自动体检和记忆页的立即体检都用它）、扩查用的模型。改了立即存，不进保存行：
+ * 模型选择一项：体检用的模型（自动体检和记忆页的立即体检都用它）、记忆梦境用的模型。改了立即存，不进保存行：
  * 存在插件的共享设置里（set-model-selection，按 selectionKey 分开存），几个 DeepSeek Harness 进程读同一份。
  * 当前值取体检视图的 selections；视图还在读、没读到、没有 selections（上一个发布版的进程写的）时不知道存的是什么，显示「正在读取…」「无法确认当前选择」并置灰，不当成跟随。
  * 存的选择读不出时显示「读不出当前选择」加一句说明，重新选一次就恢复。
@@ -808,15 +873,12 @@ const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: Loca
  * 刚选的值先显示出来，直到以视图为准：最后一次保存没存上时退回视图里的值并提示；连接断了、结果不明时同样以视图为准，写一句中性说法；
  * 存好之后视图再变一次（这里存好后重写、或别的窗口改了）就以视图为准。在途或排着的保存回来之前，视图怎么变都先显示刚选的。
  */
-function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = false, sub = false }: {
+function ModelSelectionItem({ id, selectionKey, choices, offHint }: {
   id: string
   selectionKey: ModelSelectionKey
   choices: ModelChoices | 'failed' | undefined
-  /** 用不上的原因（体检关了、扩查关了…）；undefined = 用得上。 */
+  /** 用不上的原因（体检关了…）；undefined = 用得上。 */
   offHint: string | undefined
-  /** 用不上、原因写在别处（只查记忆时扩查用的模型）：只置灰，保留原说明。 */
-  disabled?: boolean
-  sub?: boolean
 }) {
   const t = useT()
   const gateway = useGateway()
@@ -862,7 +924,7 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
     if (saving.current !== undefined) saving.current.next = { sessionId, value: next }
     else save(sessionId, next)
   }
-  const isOff = offHint !== undefined || disabled
+  const isOff = offHint !== undefined
   const value = isKnown && chosen !== undefined ? chosen.value : saved
   const hint = offHint ?? (sessionId === undefined ? t('settings.checkupModel.noSession') : t(text.hint))
   // 列表、保存、读不出的提示只在能选的时候写：会话没了、用不上时说明已经换成原因
@@ -871,7 +933,7 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint, disabled = fal
   const unread = choices === undefined || choices === 'failed' ? [] : choices.filter(p => p.listFailed === true)
   const isListFailed = choices === 'failed' || (unread.length > 0 && unread.length === choices?.length)
   return (
-    <SettingsItem label={t(text.label)} htmlFor={id} hint={hint} disabled={isOff} sub={sub}>
+    <SettingsItem label={t(text.label)} htmlFor={id} hint={hint} disabled={isOff}>
       <ModelPicker
         id={id}
         label={t(text.label)}

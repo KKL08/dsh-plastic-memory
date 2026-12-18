@@ -232,7 +232,7 @@ it('只有原话时不计记忆召回', async () => {
   deps.sessionRecall = { injectedCore: () => undefined, markRecalled }
   await search(deps, 'dialogue'); expect(markRecalled).not.toHaveBeenCalled()
 })
-it.each([[undefined, 6], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] as const)('预算配置 %s 按三百取整，分段按序拼回，引用展开整条消息', async (configured, expectedSegments) => {
+it.each([[undefined, 9], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] as const)('预算配置 %s 按三百取整，分段按序拼回，引用展开整条消息', async (configured, expectedSegments) => {
   const { deps, host, noReview, workspaceOf, gen, tokenizer } = await setup()
   const id = 'long'
   const parts = Array.from({ length: 12 }, (_, i) => `部署${i}` + '甲'.repeat(398))
@@ -243,7 +243,7 @@ it.each([[undefined, 6], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] a
   deps.dialogue!.budget = () => configured ?? NaN
   const { searchDialogue } = await import('../src/tools/dialogue-search.ts')
   const result = await searchDialogue({ query: '部署' }, { workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } }, deps.dialogue!)
-  expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? 1500)
+  expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? 2400)
   const message = result.windows[0]!.messages[0]!
   expect(message.at).toBe(1000)
   expect(message.segmentCount).toBe(12)
@@ -414,7 +414,7 @@ it('两千零四十八个不同单字走完整原话检索后仍能查库', asyn
 
 it('三千码点的查询先截断再检索和计数，输出与前两千零四十八码点一致且带说明', async () => {
   const { deps, host } = await setup()
-  const { searchDialogue, queryAndRank, messageReader, createContextFilter, DIALOGUE_EVIDENCE_MAX_TOKENS } = await import('../src/tools/dialogue-search.ts')
+  const { searchDialogue, queryAndRank, messageReader, createContextFilter } = await import('../src/tools/dialogue-search.ts')
   const prefix = `部署 ${'𠀀 '.repeat(1022)}a`
   expect([...prefix]).toHaveLength(2048)
   const query = prefix + 'z'.repeat(952)
@@ -437,6 +437,6 @@ it('三千码点的查询先截断再检索和计数，输出与前两千零四�
   expect(truncated.relaxation).toEqual(direct.relaxation)
   const filter = createContextFilter(context)
   const tokenizer = await deps.dialogue!.tokenizer()
-  const run = (text: string) => queryAndRank(text, tokenizer, db, 1, ['s'], false, filter.excludeMessages, messageReader(db, 1, false, filter.isInContext), DIALOGUE_EVIDENCE_MAX_TOKENS)
+  const run = (text: string) => queryAndRank(text, tokenizer, db, 1, ['s'], false, filter.excludeMessages, messageReader(db, 1, false, filter.isInContext), true)
   expect(run(query)).toEqual(run(prefix))
 })

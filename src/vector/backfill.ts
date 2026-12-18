@@ -1,0 +1,214 @@
+import { memberCopyKey } from '../governance/checkup-plan.ts'
+import { parseCopyKey } from '../governance/changeset.ts'
+import { isSemanticAdmitted } from '../governance/semantic-scan.ts'
+import { GLOBAL_SCOPE_KEY, scopeOfLedger } from '../scope.ts'
+import { isCompleteRead, isIncompleteNote, resolveLiveFirst } from '../storage/table.ts'
+import type { MemoryStore } from '../store.ts'
+import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
+import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
+import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
+import type { NoReviewList } from '../storage/no-review.ts'
+import { BATCH_SIZE, memoryFingerprint, memoryText, textHash } from './embedding.ts'
+import type { VectorLayer } from './lifecycle.ts'
+import type { VectorKey, VectorStore } from './store.ts'
+
+// 一拍五秒，四秒后不再发下一批。在途请求仍按单次请求的时限收尾。
+const SLICE_MS = 4_000
+// 新建和手改文件没有统一通知，每五分钟对账一次，避免每一拍都扫全部目录。
+const RECONCILE_MS = 5 * 60_000
+
+interface DialogueSource {
+  store: Pick<DialogueRecordStore, 'state' | 'sessionIds' | 'session' | 'messageSeqsAfter' | 'indexedSegmentsOf'>
+  noReview: NoReviewList
+  isEnabled(): boolean
+}
+
+/** 记忆和原话共用宿主拍子、单飞和发批预算。 */
+export class VectorBackfill {
+  private readonly store: MemoryStore
+  private readonly vectors: VectorLayer
+  private readonly dialogue: DialogueSource
+  private nextCheckAt = 0
+  private source?: AbortSignal
+  private isAdvancing = false
+  // 跨拍只留副本键，发送前重新读当前文本。
+  private readonly queue = new Map<string, Set<string>>()
+
+  constructor(store: MemoryStore, vectors: VectorLayer, dialogue: DialogueSource) {
+    this.dialogue = dialogue
+    this.store = store
+    this.vectors = vectors
+  }
+
+  async advance() {
+    if (this.isAdvancing) return
+    this.isAdvancing = true
+    try {
+      await this.vectors.runBackfill(async (db, signal) => {
+        const start = Date.now()
+        if (this.source !== signal || start >= this.nextCheckAt) {
+          await this.reconcile(db, signal)
+          if (signal.aborted) return
+          this.source = signal
+          this.nextCheckAt = start + RECONCILE_MS
+        }
+        const deadline = start + SLICE_MS
+        for (const [key, pending] of this.queue) {
+          if (signal.aborted || Date.now() >= deadline) return
+          const completed = await this.sendScope(key, pending, signal, deadline)
+          if (!completed) return
+          this.queue.delete(key)
+        }
+        if (!this.dialogue.isEnabled() || signal.aborted || Date.now() >= deadline) return
+        try {
+          await this.advanceDialogue(db, signal, deadline)
+        } catch (err) {
+          // 和对话库后台推进一样，库忙或损坏只影响这一拍。存储层负责记录故障。
+          if (!(err instanceof DialogueStoreUnavailable)) throw err
+        }
+      })
+    } finally {
+      this.isAdvancing = false
+    }
+  }
+
+  private async advanceDialogue(db: VectorStore, signal: AbortSignal, deadline: number) {
+    const { store, noReview, isEnabled } = this.dialogue
+    const marked = await noReview.sessionIds().catch(() => undefined)
+    if (!marked || signal.aborted || !isEnabled()) return
+    const state = store.state()
+    const gen = state.status === 'none' ? undefined : state.read.gen
+    const sessions = new Map<string, number>()
+    if (gen !== undefined) for (const sessionId of store.sessionIds(gen)) {
+      if (marked.has(sessionId)) continue
+      const session = store.session(gen, sessionId)
+      if (session && !session.isRemoved) sessions.set(sessionId, session.revision)
+    }
+    const progress = new Map<string, { maxSeq: number; scanned: number }>()
+    for (const row of db.segmentSessions()) {
+      if (row.gen !== gen || sessions.get(row.sessionId) !== row.revision) db.removeSegmentSession(row.gen, row.sessionId)
+      else progress.set(row.sessionId, row)
+    }
+    if (gen === undefined) return
+    for (const [sessionId, revision] of sessions) {
+      const previous = progress.get(sessionId)
+      let after = previous?.maxSeq ?? -1
+      for (;;) {
+        if (Date.now() >= deadline) return
+        const seqs = store.messageSeqsAfter(gen, sessionId, after, BATCH_SIZE)
+        if (!seqs.length && previous?.scanned && previous.maxSeq === after) break
+        const refs = seqs.flatMap(seq => store.indexedSegmentsOf(gen, sessionId, seq, MESSAGE_INDEX_RULE).segments
+          .filter(s => s.speaker === 'user' || s.speaker === 'assistant')
+          .map(s => ({ seq, segment: s.segment, hash: textHash(s.text) })))
+        after = seqs.at(-1) ?? after
+        const scanned = seqs.length < BATCH_SIZE
+        db.appendReferences(gen, sessionId, revision, after, scanned, refs)
+        // 照对话库后台推进，每批写完让出一次（会话多而短时也一样），同步工作量按批封顶
+        await new Promise(resolve => setImmediate(resolve))
+        if (signal.aborted || !isEnabled()) return
+        if (scanned) break
+      }
+    }
+    // 只有完整走完会话表（包括最后一批）才允许删孤儿。跨拍续扫在上面提前返回。
+    const current = store.state()
+    if (current.status === 'none' || current.read.gen !== gen) return
+    if (current.status === 'ready') db.removeOrphanSegments()
+    await this.sendDialogue(db, gen, signal, deadline)
+  }
+
+  private async sendDialogue(db: VectorStore, gen: number, signal: AbortSignal, deadline: number) {
+    const { store, noReview, isEnabled } = this.dialogue
+    while (!signal.aborted && isEnabled() && Date.now() < deadline) {
+      const rows = db.missingSegments(gen, BATCH_SIZE)
+      if (!rows.length) return
+      const items = []
+      for (const row of rows) {
+        const { segments } = store.indexedSegmentsOf(gen, row.sessionId, row.seq, MESSAGE_INDEX_RULE)
+        const segment = segments[row.segment]
+        if (!segment || textHash(segment.text) !== row.hash) {
+          // 等上一批回包时会话被移出或重收，连同这份修订已嵌过的段一起撤掉。
+          db.removeSegmentSession(gen, row.sessionId)
+          return
+        }
+        items.push({ kind: 'segment' as const, text: segment.text })
+      }
+      // 每次实际发送（包括拆批和维度协商）都在取得凭据后现读权限。按段哈希去重前的会话都要核对。
+      const canSend = async (batch: VectorKey[]) => {
+        const hashes = new Set(batch.map(item => item.key))
+        const revisions = new Map(rows.filter(row => hashes.has(row.hash)).map(row => [row.sessionId, row.revision]))
+        const denied = new Set<string>()
+        await Promise.all([...revisions.keys()].map(async id => {
+          if (await noReview.isMarkedNoReview(id).catch(() => true)) denied.add(id)
+        }))
+        if (signal.aborted || !isEnabled()) return false
+        const current = store.state()
+        for (const [id, revision] of revisions) {
+          const session = current.status !== 'none' && current.read.gen === gen ? store.session(gen, id) : undefined
+          if (!session || session.isRemoved || session.revision !== revision) denied.add(id)
+        }
+        for (const id of denied) db.removeSegmentSession(gen, id)
+        return !denied.size && Date.now() < deadline
+      }
+      if (!await this.vectors.embed(items, signal, canSend)) return
+    }
+  }
+
+  private async readScope(key: string) {
+    const read = await this.store.readRaw(scopeOfLedger(key))
+    const records = new Map(resolveLiveFirst(read.records).map(l => [memberCopyKey(l.record), l.record]))
+    return { records, complete: isCompleteRead(read) }
+  }
+
+  private async sendScope(key: string, pending: Set<string>, signal: AbortSignal, deadline: number) {
+    const { records } = await this.readScope(key)
+    if (signal.aborted || Date.now() >= deadline) return
+    const items = []
+    for (const copyKey of pending) {
+      const record = records.get(copyKey)
+      if (record && isSemanticAdmitted(record, Date.now())) {
+        items.push({ kind: 'memory' as const, copyKey, text: memoryText(record) })
+      }
+    }
+    // 复核不过就结束这一拍，下一拍从仍可用的副本重新组批，已写入的向量不会重发。
+    const canSend = async (batch: VectorKey[]) => {
+      if (Date.now() >= deadline) return false
+      const current = await this.readScope(key)
+      const valid = batch.every(item => {
+        const record = item.kind === 'memory' && current.records.get(item.copyKey)
+        return record && isSemanticAdmitted(record, Date.now()) && memoryFingerprint(record) === item.key
+      })
+      return valid && Date.now() < deadline
+    }
+    return this.vectors.embed(items, signal, canSend)
+  }
+
+  private async reconcile(db: VectorStore, signal: AbortSignal) {
+    this.queue.clear()
+    const listing = await this.store.listWorkspaceDirs()
+    if (signal.aborted) return
+    const scopes = new Set([GLOBAL_SCOPE_KEY, ...listing.entries.map(e => e.workspacePath)])
+    const stored = new Map<string, Map<string, string>>()
+    for (const { copyKey, fingerprint } of db.memoryFingerprints()) {
+      const { scopeKey } = parseCopyKey(copyKey)!
+      if (!stored.has(scopeKey)) stored.set(scopeKey, new Map())
+      stored.get(scopeKey)!.set(copyKey, fingerprint)
+    }
+    // 整个项目目录可能已经移除。清单不全时，不能据此判定没列出来的项目已经不存在。
+    if (!listing.directoryNotes.some(isIncompleteNote)) for (const key of stored.keys()) scopes.add(key)
+    for (const key of scopes) {
+      const { records, complete } = await this.readScope(key)
+      if (signal.aborted) return
+      const existing = stored.get(key)
+      const pending = new Set<string>()
+      for (const [copyKey, record] of records) {
+        if (!isSemanticAdmitted(record, Date.now())) continue
+        if (existing?.get(copyKey) !== memoryFingerprint(record)) {
+          pending.add(copyKey)
+        }
+        existing?.delete(copyKey)
+      }
+      if (existing && complete) db.removeMemories([...existing.keys()])
+      if (pending.size) this.queue.set(key, pending)
+    }
+  }
+}

@@ -13,6 +13,9 @@ import { SidecarStore } from './storage/sidecar.ts'
 import { createRootLock } from './storage/root-lock.ts'
 import type { LegacyKvTables } from './storage/legacy-kv-import.ts'
 import { localStateDir, OP_JOURNAL_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, CHECKUP_CACHE_FILE, resolveMemoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR } from './storage/paths.ts'
+import { VectorBackfill } from './vector/backfill.ts'
+import { VectorLayer } from './vector/lifecycle.ts'
+import { createSemanticSettings } from './gui/semantic-settings.ts'
 import { DialogueRecordStore } from './storage/dialogue-records.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from './tools/dialogue-catchup.ts'
 import { NoReviewList } from './storage/no-review.ts'
@@ -132,6 +135,13 @@ export interface Config {
     toolLoading: Volatile<'on-demand' | 'eager'>
   }
   search: {
+    /** 嵌入接口只保存凭据引用，发送请求时向宿主取值。 */
+    semantic: {
+      enabled: Volatile<boolean>
+      baseUrl: Volatile<string>
+      model: Volatile<string>
+      apiKeyRef: Volatile<string>
+    }
     /** jieba 用户词典（每行「词 词频 词性」）的绝对路径，追加在主词典之上；不设只用主词典。改了下一次搜索生效。 */
     userDictionaryPath: Volatile<string | undefined>
     /** memory_search 查哪里：memory 只查记忆，dialogue 只查过往对话的原话，both 两者（缺省）。 */
@@ -140,8 +150,6 @@ export interface Config {
     dialogueTokenBudget: Volatile<number>
     /** 命中的记忆是否带上出处那一轮的一问一答。缺省开。 */
     memoryQuotes: Volatile<boolean>
-    /** 原话第一轮结果弱时，是否让模型从原话里挑词再搜一次。只在 source 含原话时起作用。 */
-    queryExpansion: Volatile<boolean>
     /** 原话检索是否包含工具结果（库里只收报错和短输出）。只在查询时过滤，切换不重建对话记录库。 */
     dialogueToolResults: Volatile<boolean>
     /**
@@ -250,11 +258,16 @@ export const Config = z.object({
     toolLoading: z.union(['on-demand', 'eager'] as const).default('on-demand').volatile(),
   }),
   search: z.object({
+    semantic: z.object({
+      enabled: z.boolean().default(false).volatile(),
+      baseUrl: z.string().default('').volatile(),
+      model: z.string().default('').volatile(),
+      apiKeyRef: z.string().role('credential-ref').default('PLASTIC_MEMORY_EMBEDDING_API_KEY').volatile(),
+    }),
     userDictionaryPath: z.string().volatile(),
     source: z.union(SEARCH_SOURCES).default('both').volatile(),
     dialogueTokenBudget: z.number().default(DIALOGUE_BUDGET_DEFAULT).volatile(),
     memoryQuotes: z.boolean().default(true).volatile(),
-    queryExpansion: z.boolean().default(true).volatile(),
     dialogueToolResults: z.boolean().default(false).volatile(),
     outputCharBudget: z.number().default(SEARCH_OUTPUT_DEFAULT_CHARS).volatile(),
   }),
@@ -373,6 +386,17 @@ export async function apply(ctx: Context, config: Config) {
   // 派生索引库同样在记忆根之外、每台机器一份：存的都能从记忆文件重算，不可用时查找改回逐个读文件
   const derivedIndex = new DerivedIndex({ path: join(localStateDir(memoryRoot), DERIVED_INDEX_FILE), log: ctx.logger })
   ctx.effect(() => () => { derivedIndex.close() }, 'plastic-memory: derived index')
+  const semantic = config.search.semantic
+  const resolveEmbeddingKey = async () => {
+    const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
+    return (await credentials?.resolve(semantic.apiKeyRef.get()))?.value
+  }
+  const vectors = new VectorLayer(localStateDir(memoryRoot), resolveEmbeddingKey)
+  const configureVectors = () => vectors.configure({
+    enabled: semantic.enabled.get(), baseUrl: semantic.baseUrl.get(), model: semantic.model.get(),
+  })
+  configureVectors()
+  ctx.effect(() => () => { vectors.close() }, 'plastic-memory: vectors')
   // 体检结果库也在记忆根之外、每台机器一份：存内容检查按批的结论，丢了只多花 token。token 上限每次体检现读配置
   const checkupCachePath = join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE)
   const checkupCache = new CheckupCache({ path: checkupCachePath, log: ctx.logger })
@@ -459,8 +483,9 @@ export async function apply(ctx: Context, config: Config) {
   // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
   const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
   const isDialogueEnabled = () => config.search.source.get() !== 'memory' || config.search.memoryQuotes.get()
+  const dialogueStore = new DialogueRecordStore({ path: join(localStateDir(memoryRoot), DIALOGUE_RECORDS_FILE), log: ctx.logger })
   const dialogueCatchup = new DialogueCatchup({
-    store: new DialogueRecordStore({ path: join(localStateDir(memoryRoot), DIALOGUE_RECORDS_FILE), log: ctx.logger }),
+    store: dialogueStore,
     host,
     noReview,
     tokenizer: () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger }),
@@ -556,8 +581,7 @@ export async function apply(ctx: Context, config: Config) {
   const fullTextLedger = new FullTextLedger()
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
   const registerSearch = () => ctx.tools.register(createSearchTool({
-    store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger,
-    expansion: { isEnabled: () => config.search.queryExpansion.get(), host, selections },
+    store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
     outputBudget: () => config.search.outputCharBudget.get(),
@@ -588,7 +612,7 @@ export async function apply(ctx: Context, config: Config) {
   }
   const findingSources = { readEvent: getReadEvent, noReview }
   const incremental = {
-    checkupCache, tokenCap: () => config.governance.scan.tokenCap.get(), sources: findingSources,
+    checkupCache, vectors, tokenCap: () => config.governance.scan.tokenCap.get(), sources: findingSources,
     isRelatedRecheckEnabled: () => config.governance.relatedRecheck.get(),
   }
   ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
@@ -691,8 +715,12 @@ export async function apply(ctx: Context, config: Config) {
       memoryRoot, store, decisions, snapshots, relatedRecheck, cache: scanCache, checkups, autoCheckups, selections, ignores, holds, registry, agentsMd, views: writer, instructions, dreams, dreamsConfig: () => dreamsConfig().config, incremental,
       resolveCheckupLlm: () => resolveBackgroundLlm('checkup'),
       onAutoCheckupChanged: () => void scheduler?.recheck(),
-      deleteDialogueRecords: () => dialogueCatchup.destroy(),
+      deleteDialogueRecords: () => { dialogueCatchup.destroy(); void vectors.removeDialogue() },
       dialogueRecords: dialogueCatchup.readStore,
+      semantic: createSemanticSettings({
+        vectors, store, dialogue: { store: dialogueCatchup.readStore, noReview, isEnabled: isDialogueEnabled },
+        savedBaseUrl: () => semantic.baseUrl.get(), resolveKey: resolveEmbeddingKey,
+      }),
       suggestions: checkupSuggestions, signal: unload.signal,
       host, log: ctx.logger,
       isGovernanceEnabled: () => config.governance.enabled.get(),
@@ -816,12 +844,18 @@ export async function apply(ctx: Context, config: Config) {
     dreamsScheduler = dreamsCreated
     dreamsCreated.start()
     created.start()
-    // 对话记录库的后台推进：一次只跑一段，上一段没跑完这一拍就跳过；功能关着时什么都不做
+    // 两项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
+    const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled })
     let isAdvancing = false
     const stopAdvancing = timer.interval(() => {
-      if (isAdvancing || !isDialogueEnabled()) return
-      isAdvancing = true
-      void dialogueCatchup.advance(CATCHUP_BACKGROUND_BUDGET_MS).finally(() => { isAdvancing = false })
+      if (!isAdvancing && isDialogueEnabled()) {
+        isAdvancing = true
+        void dialogueCatchup.advance(CATCHUP_BACKGROUND_BUDGET_MS).finally(() => { isAdvancing = false })
+      }
+      // 宿主计时器不接收回调的返回值，异常要在这一拍内处理。
+      if (vectors.isEnabled) return backfill.advance().catch(() => {
+        ctx.logger.warn('[plastic-memory] 后台嵌入出错，下一拍继续。')
+      })
     }, CATCHUP_BACKGROUND_INTERVAL_MS)
     return async () => {
       stopAdvancing()
@@ -842,6 +876,14 @@ export async function apply(ctx: Context, config: Config) {
   }
   const onVolatileUpdate = async (paths: readonly (readonly string[])[]) => {
     const changed = (...keys: string[]) => paths.some(path => keys.includes(path.join('.')))
+    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model')) {
+      try {
+        configureVectors()
+      } catch (err) {
+        // 旧来源的向量文件删不掉：新来源已经生效，同一次热更新的其余配置照常处理
+        ctx.logger.error('[plastic-memory] 删除旧的向量文件失败:', err)
+      }
+    }
     // 决定类型表的配置：变了重建类型表，冻结快照也过期
     const typeKeys = ['template', 'customTypes', 'scenes', 'removedPresetTypes', 'builtinDecayDays', 'builtinTypeOverrides']
     if (changed(...typeKeys)) {

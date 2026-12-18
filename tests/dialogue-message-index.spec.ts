@@ -14,12 +14,12 @@ import type { RawEvent } from '../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import {
-  createContextFilter, finishDialogue, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS,
+  createContextFilter, finishDialogue, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS,
   type DialogueFusionInput, type DialogueRetrieval, type DialogueSearchDeps,
+  DIALOGUE_CANDIDATE_LIMIT,
 } from '../src/tools/dialogue-search.ts'
 import { fuseMessages, termMatchesOf, type DialogueMessageCandidate } from '../src/search/dialogue-rank.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_REREAD_EMPTY_NOTE, omittedNote } from '../src/search/dialogue-format.ts'
-import { EXPANSION_LANE_WEIGHT, EXPANSION_PINNED_MESSAGES } from '../src/tools/query-expansion.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
 
 // 全文索引一条消息一行：存储层用真 node:sqlite、临时目录，三列索引词手写（空格分开的词），分词器另测。
@@ -464,11 +464,11 @@ const wColumns = (path: string) => {
 }
 const pending = (store: DialogueRecordStore) => { const s = store.state(); return s.status === 'none' ? 'none' : s.write.wRewriteAfter }
 
-/** 没有当前会话参与的一次首轮查询：查库、定档、挑段。 */
-function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], query: string, opts: { includeTools?: boolean; evidence?: number } = {}) {
+/** 没有当前会话参与的一次查询：查库、定档、挑段；默认不补位，fill 为 true 时按首轮原查询补位。 */
+function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], query: string, opts: { includeTools?: boolean; fill?: boolean } = {}) {
   const includeTools = opts.includeTools ?? false
   const filter = createContextFilter(ELSEWHERE)
-  return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(store, gen, includeTools, filter.isInContext), opts.evidence ?? DIALOGUE_EVIDENCE_MAX_TOKENS)
+  return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(store, gen, includeTools, filter.isInContext), opts.fill ?? false)
 }
 const ELSEWHERE = { workspacePath: '/w/app', session: { id: 'elsewhere', lastSeq: 0, handle: { surface: { nodes: [] } } } }
 
@@ -594,7 +594,7 @@ describe('检索', () => {
       })
       if (!ok) throw new Error('提交失败')
     }
-    const run = (query: string, opts: { includeTools?: boolean; evidence?: number } = {}) => rank(store, gen, t, sessions, query, opts)
+    const run = (query: string, opts: { includeTools?: boolean; fill?: boolean } = {}) => rank(store, gen, t, sessions, query, opts)
     return { store, gen, sessions, put, run, finish: (ranked: ReturnType<typeof run>, input?: DialogueFusionInput) => finish(store, gen, t, sessions, ranked, input) }
   }
   const fillers = (n: number, text = '闲聊几句') => Array.from({ length: n }, (_, i) => [`${text} ${i}`])
@@ -612,7 +612,7 @@ describe('检索', () => {
     expect(result.messages.map(m => [keyOf(m), m.tier, m.matched]).sort()).toEqual([['single#1', 'all', ['alpha', 'beta']], ['split#1', 'all', ['alpha', 'beta']]])
   })
 
-  it('每项都是整词的消息全中、有一项只是词的一部分的仅子串，全中排前；三百多条仅子串的消息分数更好也压不掉它', () => {
+  it('每项都是整词的消息全中、有一项只是词的一部分的仅子串，全中排前；超过候选上限的仅子串消息分数更好也压不掉它', () => {
     // 用分词器实际分出的结果造：「加上写锁」里「写锁」成词，「抄写锁定」里只是跨词边界的子串
     expect(tokenizer.columns('加上写锁').w.split(' ')).toContain('写锁')
     expect(tokenizer.columns('抄写锁定').w.split(' ')).not.toContain('写锁')
@@ -621,7 +621,7 @@ describe('检索', () => {
     put('whole', [[`加上写锁 timeout ${'padding '.repeat(1000)}`]])
     put('part', Array.from({ length: 320 }, () => ['抄写锁定 timeout']))
     const result = run('写锁 timeout')
-    expect(result.messages).toHaveLength(300)
+    expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
     expect(result.messages[0]).toMatchObject({ sessionId: 'whole', tier: 'all' })
     expect(result.messages.slice(1).every(m => m.sessionId === 'part' && m.tier === 'substring')).toBe(true)
     expect(result.messages[0]!.score).toBeGreaterThan(result.messages[1]!.score)
@@ -636,13 +636,13 @@ describe('检索', () => {
     expect(run('写锁').messages.map(m => [keyOf(m), m.tier]).sort()).toEqual([['s#1', 'all'], ['s#2', 'all']])
   })
 
-  it('一条长消息 50 段都整词命中、另有 400 条只是子串命中：候选是 300 条不同的消息，长消息只占一条', () => {
+  it('一条长消息 50 段都整词命中、另有 400 条只是子串命中：候选是上限条数的不同消息，长消息只占一条', () => {
     const { put, run } = library()
     put('long', [Array.from({ length: 50 }, (_, i) => `加上写锁 第${i}段。`)])
     put('part', Array.from({ length: 400 }, () => ['抄写锁定']))
     const result = run('写锁')
-    expect(result.messages).toHaveLength(300)
-    expect(new Set(result.messages.map(keyOf)).size).toBe(300)
+    expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
+    expect(new Set(result.messages.map(keyOf)).size).toBe(DIALOGUE_CANDIDATE_LIMIT)
     expect(result.messages.filter(m => m.sessionId === 'long')).toHaveLength(1)
     expect(result.messages[0]).toMatchObject({ sessionId: 'long', tier: 'all', segmentCount: 50 })
   })
@@ -677,14 +677,14 @@ describe('检索', () => {
       expect(result.messages.find(m => m.sessionId === 'bing')).toMatchObject({ matched: ['gamma'], matchedTermCount: 1 })
     })
 
-    it('保留 9 项、超过 300 条命中：只在取回的 300 条里按命中项数排（池外命中更多的不保证进来）', () => {
+    it('保留 9 项、命中超过候选上限：只在取回的候选里按命中项数排（池外命中更多的不保证进来）', () => {
       const { put, run } = library()
       const terms = Array.from({ length: 9 }, (_, i) => `qzterm${String.fromCharCode(97 + i)}`)
       put('filler', fillers(400))
       put('many', Array.from({ length: 320 }, (_, i) => [`${terms[i % 9]} ${i % 3 === 0 ? terms[(i + 1) % 9] : ''}`]))
       const result = run(terms.join(' '))
       expect(result.relaxation).toMatchObject({ isRelaxed: true, isLimited: true })
-      expect(result.messages).toHaveLength(300)
+      expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
       const counts = result.messages.map(m => m.matchedTermCount)
       expect(counts).toEqual(counts.toSorted((a, b) => b - a))
       expect(counts[0]).toBe(2)
@@ -704,7 +704,7 @@ describe('检索', () => {
         const target = result.messages.find(m => m.seq === 1)!
         expect(target).toMatchObject({ tier: 'partial', matched: ['alpha', 'beta'], matchedTermCount: 1 })
         expect(target.segments.map(s => s.matched)).toEqual([['alpha', 'beta']])
-        const fused = fuseMessages({ original: result.messages, expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: EXPANSION_PINNED_MESSAGES, originalQuery: result.query, tokenizer })
+        const fused = fuseMessages({ original: result.messages, originalQuery: result.query, tokenizer })
         expect(fused.find(m => m.seq === 1)!.originalMatched).toEqual(['alpha', 'beta'])
         if (extraTerms === 0) {
           const finished = await finish(result)
@@ -855,11 +855,11 @@ describe('检索', () => {
   })
 
   describe('挑段的文字量上限', () => {
-    /** 20 段约 5940 token 的消息：第 5 段带检索词，其余是 297 token 的汉字段。 */
-    const long = (words: string) => Array.from({ length: 20 }, (_, i) => i === 5 ? `${words} ${'汉'.repeat(475)}` : '汉'.repeat(495))
+    /** 10 段约 2970 token 的消息：第 5 段带检索词，其余是 297 token 的汉字段。 */
+    const long = (words: string) => Array.from({ length: 10 }, (_, i) => i === 5 ? `${words} ${'汉'.repeat(475)}` : '汉'.repeat(495))
     const picked = (m: DialogueMessageCandidate) => m.segments.map(s => [s.segment, s.matched])
 
-    it('60 条约 6000 token 的候选：首轮前 34 条正常挑段，后 26 条给第 0 段、命中项为空，60 条都在、档位和命中项不变', () => {
+    it('60 条约 3000 token 的候选：首轮前 34 条正常挑段，后 26 条给第 0 段、命中项为空，60 条都在、档位和命中项不变', () => {
       const texts = long('needle anchor')
       const tokens = texts.reduce((sum, text) => sum + tokenTenths(text), 0) / 10
       expect(tokens).toBeGreaterThan(DIALOGUE_EVIDENCE_MAX_TOKENS / 34)
@@ -868,59 +868,117 @@ describe('检索', () => {
       put('s', Array.from({ length: 60 }, () => texts))
       const result = run('needle anchor')
       expect(result.messages).toHaveLength(60)
-      expect(result.messages.every(m => m.tier === 'all' && m.matched.join() === 'needle,anchor' && m.segmentCount === 20)).toBe(true)
+      expect(result.messages.every(m => m.tier === 'all' && m.matched.join() === 'needle,anchor' && m.segmentCount === 10)).toBe(true)
       expect(result.messages.map(picked)).toEqual([
         ...Array.from({ length: 34 }, () => [[5, ['needle', 'anchor']]]),
         ...Array.from({ length: 26 }, () => [[0, []]]),
       ])
     })
 
-    it('300 条约 300 token 的候选全部正常挑段', () => {
+    it('候选上限条数、每条约 300 token 的候选全部正常挑段', () => {
       const { put, run } = library()
-      put('s', Array.from({ length: 300 }, () => ['汉'.repeat(250), `needle ${'汉'.repeat(230)}`]))
+      put('s', Array.from({ length: DIALOGUE_CANDIDATE_LIMIT }, () => ['汉'.repeat(250), `needle ${'汉'.repeat(230)}`]))
       const result = run('needle')
-      expect(result.messages).toHaveLength(300)
+      expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
       expect(result.messages.every(m => picked(m).join() === [[1, ['needle']]].join())).toBe(true)
     })
 
-    it('扩查路（上限三分之一）前 12 条正常挑段；融合、装填和最终说明按实际给出的段算，「另有 N 条」等于没给出的消息数', async () => {
+    it('融合、装填和最终说明按实际给出的段算，「另有 N 条」等于没给出的消息数', async () => {
       const { put, run, finish } = library()
-      put('orig', Array.from({ length: 60 }, () => long('needle anchor')))
-      put('more', Array.from({ length: 60 }, () => long('other needle')))
+      put('orig', Array.from({ length: 50 }, () => long('needle anchor')))
+      put('more', Array.from({ length: 50 }, () => long('needle anchor')))
       const original = run('needle anchor')
-      expect(original.messages.map(m => m.sessionId)).toEqual(Array(60).fill('orig'))
-      const expansion = run('other', { evidence: DIALOGUE_EXPANSION_EVIDENCE_MAX_TOKENS })
-      expect(expansion.messages).toHaveLength(60)
-      expect(expansion.messages.map(picked)).toEqual([
-        ...Array.from({ length: 12 }, () => [[5, ['other']]]),
-        ...Array.from({ length: 48 }, () => [[0, []]]),
-      ])
-      const fused = fuseMessages({ original: original.messages, expansions: [{ name: 'e1', order: expansion.messages }], expansionWeight: EXPANSION_LANE_WEIGHT, pinnedCount: EXPANSION_PINNED_MESSAGES, originalQuery: original.query, tokenizer })
-      expect(fused).toHaveLength(120)
-      const source = new Map([...original.messages, ...expansion.messages].map(m => [keyOf(m), m]))
+      const fused = fuseMessages({ original: original.messages, originalQuery: original.query, tokenizer })
+      expect(fused).toHaveLength(100)
+      const source = new Map(original.messages.map(m => [keyOf(m), m]))
       for (const message of fused) {
         const from = source.get(keyOf(message))!
+        expect(message.originalMatched).toEqual(from.matched)
         expect([message.tier, message.matched, message.score]).toEqual([from.tier, from.matched, from.score])
-        // 扩查独有的消息按选中的段算原查询的命中项：段换成第 0 段后没有 needle
-        if (message.sessionId === 'more') expect(message.originalMatched).toEqual(picked(from)[0]![0] === 5 ? ['needle'] : [])
       }
-      const finished = await finish(original, { expansions: [{ name: 'e1', order: expansion.messages }] })
+      const finished = await finish(original)
       const hits = finished.windows.flatMap(w => w.messages).filter(m => m.isHit)
       expect(hits.length).toBeGreaterThan(0)
       for (const hit of hits) expect(hit.matched).toEqual([...new Set(hit.segments.flatMap(s => s.matched))])
-      expect(finished.omitted).toBe(omittedNote(120 - new Set(hits.map(keyOf)).size))
+      expect(finished.omitted).toBe(omittedNote(100 - new Set(hits.map(keyOf)).size))
+    })
+  })
+
+  describe('首轮补位', () => {
+    /** 一条全中、两条各含一项的消息，首轮补位后是全中在前、两条补位在后。 */
+    const filledLibrary = () => {
+      const lib = library()
+      lib.put('filler', fillers(20))
+      lib.put('full', [['alpha beta 都在']])
+      lib.put('pa', [['alpha 只说了一项']])
+      lib.put('pb', [['beta 只说了一项']])
+      const original = lib.run('alpha beta', { fill: true })
+      expect(original.messages.map(m => [m.sessionId, m.tier])).toEqual([['full', 'all'], ...original.messages.slice(1).map(m => [m.sessionId, 'partial'])])
+      expect(original.messages.slice(1).map(m => m.sessionId).toSorted()).toEqual(['pa', 'pb'])
+      return { ...lib, original }
+    }
+
+    it('向量第一和关键词第一同分，排在补位消息前面', async () => {
+      const { store, gen, put, original, finish } = filledLibrary()
+      const [, firstFill, secondFill] = original.messages
+      put('px', [['gamma 向量找到的']])
+      const neighbors = vi.spyOn(store, 'neighborsOf')
+      await finish(original, { semantic: { deadline: Infinity, hits: [{ sessionId: 'px', revision: store.session(gen, 'px')!.revision, seq: 1, segment: 0 }] } })
+      expect(neighbors.mock.lastCall![1].map(keyOf)).toEqual(['full#1', 'px#1', keyOf(firstFill!), keyOf(secondFill!)])
+    })
+
+    it('向量也找到的补位消息只按向量给分，不靠补位多拿关键词分数', async () => {
+      const { store, gen, original, finish } = filledLibrary()
+      const [, firstFill, secondFill] = original.messages
+      const neighbors = vi.spyOn(store, 'neighborsOf')
+      await finish(original, { semantic: { deadline: Infinity, hits: [{ sessionId: secondFill.sessionId, revision: store.session(gen, secondFill.sessionId)!.revision, seq: secondFill.seq, segment: 0 }] } })
+      expect(neighbors.mock.lastCall![1].map(keyOf)).toEqual(['full#1', keyOf(secondFill!), keyOf(firstFill!)])
+    })
+
+    it('全中那批补读后一条不剩、补位消息读到了：照旧说明原话读取时有变动，补位消息照常给出', async () => {
+      const { store, put, run, finish } = library()
+      put('filler', fillers(20))
+      put('full', [['alpha beta 都在']])
+      put('pa', [['alpha 只说了一项']])
+      const search = store.search.bind(store)
+      vi.spyOn(store, 'search').mockImplementationOnce((...args) => {
+        const hits = search(...args)
+        store.removeSession('full')
+        return hits
+      })
+      const result = run('alpha beta', { fill: true })
+      expect([result.messages.map(keyOf), result.fillCount, result.isRereadEmpty]).toEqual([['pa#1'], 1, true])
+      const finished = await finish(result)
+      expect(finished.notes).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+      expect(finished.notes).not.toContain(DIALOGUE_NO_HIT)
+      expect(finished.windows.flatMap(w => w.messages).filter(m => m.isHit).map(keyOf)).toEqual(['pa#1'])
+    })
+
+    it('关闭补位时只查全中消息', () => {
+      const { store, run } = filledLibrary()
+      const search = vi.spyOn(store, 'search')
+      const counts = vi.spyOn(store, 'countMessages')
+      const result = run('alpha beta')
+      expect(search).toHaveBeenCalledTimes(1)
+      expect(counts).not.toHaveBeenCalled()
+      expect(result.messages.map(m => [m.sessionId, m.tier])).toEqual([['full', 'all']])
     })
   })
 })
 
+/** 把首轮查询的结果当作一次检索。 */
+function retrievalOf(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], ranked: ReturnType<typeof rank>): DialogueRetrieval {
+  const contextFilter = createContextFilter(ELSEWHERE)
+  return {
+    kind: 'ready', query: ranked.query, tokenizer: t, gen, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds),
+    messages: ranked.messages, fillCount: ranked.fillCount, isRereadEmpty: ranked.isRereadEmpty, includesCurrent: false, relaxation: ranked.relaxation,
+    messageOf: messageReader(store, gen, false, contextFilter.isInContext),
+  }
+}
+
 /** 拿首轮查询的结果走融合、装填和最终说明。 */
 function finish(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], ranked: ReturnType<typeof rank>, input?: DialogueFusionInput) {
-  const contextFilter = createContextFilter(ELSEWHERE)
-  const retrieval: DialogueRetrieval = {
-    kind: 'ready', query: ranked.query, tokenizer: t, gen, notes: [], isComplete: true, includeTools: false, contextFilter, allowed: new Set(sessionIds),
-    messages: ranked.messages, isRereadEmpty: ranked.isRereadEmpty, includesCurrent: false, relaxation: ranked.relaxation,
-    messageOf: messageReader(store, gen, false, contextFilter.isInContext), backgroundRead: { failed: false },
-  }
+  const retrieval = retrievalOf(store, gen, t, sessionIds, ranked)
   const unused = async () => { throw new Error('融合和装填不该调到这里') }
   const deps: DialogueSearchDeps = {
     store, catchup: { beforeSearch: unused, isOutOfScope: () => false }, host: { listSessions: unused, sessionTitleOf: async () => undefined },

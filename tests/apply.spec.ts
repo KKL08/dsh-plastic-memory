@@ -16,7 +16,10 @@ import { apply, Config, inject } from '../src/index.ts'
 import { SidecarStore, STATE_DIR, RECALL_STATS_FILE } from '../src/storage/sidecar.ts'
 import { KV_IMPORT_MARKER } from '../src/storage/legacy-kv-import.ts'
 import { kvImportMarkerSchema } from '../src/storage/schema.ts'
-import { WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
+import { checkupVectorFixture, useVectorClock, writeMemoryFile } from './helpers/vector.ts'
+import { vectorPath } from '../src/vector/identity.ts'
+import { VectorStore } from '../src/vector/store.ts'
+import { WORKSPACE_MARKER, workspaceDirName, localStateDir } from '../src/storage/paths.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { indexedIds, isIndexPath } from './helpers/topic-index.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
@@ -711,6 +714,88 @@ describe('自动体检接线', () => {
       dreamsRounds.mockRestore()
     }
   }
+
+  it('后台嵌入遇到意外错误时只警告，这一拍正常结束，下一拍继续', async () => {
+    const timer = fakeTimer()
+    const ctx = mockCtx({ timer })
+    const warn = vi.fn()
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const semantic = { enabled: true, baseUrl: 'https://embed.test', model: 'test' }
+    const timeout = useVectorClock(1_700_000_000_000)
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => { throw new Error('外部异常原文') })
+      .mockImplementation(async () => Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+    try {
+      await apply({ ...ctx, logger: { info() {}, warn, error() {} } } as never,
+        new Config({ memoryRoot, search: { semantic, source: 'memory', memoryQuotes: false } } as never))
+      const tick = timer.timers.find(t => t.every && t.isLive && t.delayMs === 5000)!
+      warn.mockClear()
+      await tick.callback()
+      expect(warn.mock.calls).toEqual([[expect.stringContaining('后台嵌入')]])
+      expect(warn.mock.calls[0][0]).not.toContain('外部异常原文')
+      await tick.callback()
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      await ctx.dispose()
+      fetcher.mockRestore()
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('只查记忆时五秒首拍回填，注册的检索工具复用同一来源，每次请求现取凭据', async () => {
+    const timer = fakeTimer()
+    const base = mockCtx({ timer })
+    const resolve = vi.fn(async (_ref: string) => ({ value: 'test' }))
+    type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
+    const defs = new Map<string, ToolDef>()
+    const ctx = {
+      ...base, tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } },
+      get: (name: string) => name === 'credentials' ? { resolve } : base.get(name),
+      logger: { info() {}, warn() {}, error() {} },
+    }
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const semantic = { enabled: true, baseUrl: 'https://embed.test', model: 'test', apiKeyRef: 'TEST_REF' }
+    const timeout = useVectorClock(1_700_000_000_000)
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+    try {
+      await apply(ctx as never, new Config({ memoryRoot, search: { semantic, source: 'memory', memoryQuotes: false } } as never))
+      const search = () => defs.get('memory_search')!.execute({ query: 'release' }, fakeExec())
+      expect(await search()).toMatchObject({ hits: [] })
+      expect(fetcher).not.toHaveBeenCalled()
+      const ticks = timer.timers.filter(t => t.every && t.isLive && t.delayMs === 5000)
+      for (const tick of ticks) await tick.callback()
+      expect(await search()).toMatchObject({ hits: [{ id: 'mem_seed', basis: 'semantic' }] })
+      expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).input)).toEqual([['条目\n摘要\n内容'], ['release']])
+      expect(resolve.mock.calls).toEqual([['TEST_REF'], ['TEST_REF']])
+      await ctx.dispose()
+      expect(ticks.every(t => !t.isLive)).toBe(true)
+    } finally {
+      fetcher.mockRestore()
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('语义检索默认关闭：填了地址和模型、有记忆可嵌，推进多轮计时器后仍没有向量文件或外发请求', async () => {
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const timer = fakeTimer()
+    const ctx = mockCtx({ timer })
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('意外外发'))
+    try {
+      const semantic = { baseUrl: 'https://embed.test', model: 'test' }
+      await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot, search: { semantic } } as never))
+      const intervals = timer.timers.filter(t => t.every && t.isLive)
+      expect(intervals.length).toBeGreaterThan(0)
+      for (let i = 0; i < 3; i++) for (const t of intervals) await t.callback()
+      await ctx.dispose()
+      const dir = localStateDir(memoryRoot)
+      await mkdir(dir, { recursive: true })
+      expect((await readdir(dir)).filter(name => name.startsWith('vectors-'))).toEqual([])
+      expect(fetcher).not.toHaveBeenCalled()
+    } finally { fetcher.mockRestore() }
+  })
 
   it('到期的范围在后台体检：不借会话，用宿主当前的默认模型，写自动体检的完成记录；卸载后定时器停掉', async () => {
     const memoryRoot = await seedMemory(await makeTmpRoot())
@@ -1707,6 +1792,27 @@ describe('注入链接线', () => {
  * makeSemanticLlm 走三层解析的第二层拿到路由，才会真的调 stream。
  */
 describe('语义扫描请求形状', () => {
+  it.each([false, true])('语义检索开关为 %s 时，注册的体检工具按开关选取已有向量', async enabled => {
+    const memoryRoot = await makeTmpRoot()
+    const { records, source, seed } = checkupVectorFixture(localStateDir(memoryRoot))
+    for (const r of records) await writeMemoryFile(memoryRoot, r)
+    seed()
+    type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
+    const defs = new Map<string, ToolDef>()
+    const base = mockCtx()
+    const ctx = {
+      ...base, tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } },
+      logger: { info() {}, warn() {}, error() {} },
+    }
+    const search = { semantic: { ...source, enabled } }
+    await apply(ctx as never, new Config({ memoryRoot, search, governance: { toolLoading: 'eager' } } as never))
+    const session = { header: { id: 'sess-1', cwd: await makeTmpRoot() }, seq: 0, requestHeader: () => undefined }
+    const exec = fakeExec({ agent: { session, options: { provider: 'stub', model: 'test' } } as unknown as ToolRunContext['agent'] })
+    await defs.get('memory_scan')!.execute({ scope: 'all', layers: 'semantic' }, exec)
+    const batches = base.llmRequests.map(req => JSON.stringify(req.messages).match(/mem_(?:alpha|bravo|charlie)/g))
+    expect(batches).toEqual(enabled ? [['mem_alpha', 'mem_charlie'], ['mem_bravo']] : [['mem_alpha', 'mem_bravo'], ['mem_charlie']])
+  })
+
   it('memory_scan 语义层发出的 messages[0] 是 RequestUserInput：只有 role 与 content', async () => {
     type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
     const defs = new Map<string, ToolDef>()
@@ -2166,6 +2272,23 @@ describe('配置热生效（loader/volatile-update）', () => {
     isRegisterBroken = true
     await expect(ctx.listeners.get('loader/volatile-update')!([['governance', 'enabled']])).resolves.toBeUndefined()
     expect(errors.some(args => args.some(a => a instanceof Error && a.message === '宿主拒绝注册工具'))).toBe(true)
+  })
+
+  it('热更新换模型、关语义检索时，即使本次启动还没打开向量库也删除旧文件', async () => {
+    const semantic = { enabled: true, model: 'a', baseUrl: 'http://localhost/v1' }
+    const t = await setup({ search: { semantic } })
+    const dir = localStateDir(t.memoryRoot)
+    const next = { ...semantic, model: 'b' }
+    for (const source of [semantic, next]) {
+      const store = new VectorStore(dir, source)
+      store.setMode({ dimensions: 2, sendDimensions: false })
+      store.close()
+    }
+    await t.update({ search: { semantic: next } })
+    await expect(stat(vectorPath(dir, semantic))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await stat(vectorPath(dir, next))).isFile()).toBe(true)
+    await t.update({ search: { semantic: { ...next, enabled: false } } })
+    await expect(stat(vectorPath(dir, next))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('改上限、超限处理、溯源档位后，同一会话下一次组装就按新值（不等压缩）', async () => {

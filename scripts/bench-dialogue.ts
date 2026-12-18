@@ -144,8 +144,6 @@ const queryItems = (kind: ShapedQueryKind) => {
 /** shaped 语料会话档多出的行。 */
 export const SHAPED_TIER_ITEMS = {
   ...queryItems('q2'), ...queryItems('q5'), ...queryItems('q20'), ...queryItems('pressure'),
-  expandedP50: { label: '原查询加三组固定扩查词端到端中位数', unit: 'ms' },
-  expandedP95: { label: '原查询加三组固定扩查词端到端 p95', unit: 'ms' },
   neighbors300P50: { label: '取邻居（最多 300 个目标）中位数', unit: 'ms' },
   neighbors300P95: { label: '取邻居（最多 300 个目标）p95', unit: 'ms' },
   neighbors1200P50: { label: '取邻居（最多 1200 个目标）中位数', unit: 'ms' },

@@ -6,10 +6,14 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
+import { DialogueCallCap, DIALOGUE_CALL_LIMIT } from '../src/tools/dialogue-call-cap.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS } from '../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, type SearchContext, type SearchToolDeps } from '../src/tools/search.ts'
 import { Config } from '../src/index.ts'
 import { NoReviewList } from '../src/storage/no-review.ts'
+import { memberCopyKey } from '../src/governance/checkup-plan.ts'
+import { memoryText } from '../src/vector/embedding.ts'
+import { VectorLayer } from '../src/vector/lifecycle.ts'
 import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { toToolOutput } from '../src/output.ts'
@@ -25,6 +29,7 @@ import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { useVectorClock } from './helpers/vector.ts'
 import { messageBatch } from './helpers/dialogue-batch.ts'
 
 // 检索来源是「两者」时记忆和原话在一次检索里融合：原话段按名次合并排序，同一轮只在一处输出，两份原话预算分开记账。
@@ -62,7 +67,7 @@ function logs(): Record<string, SessionLog> {
     // 每轮一问一答合计约 400 token：三轮合起来超过附原话的预算
     big: logOf('big', [10, 20, 30].flatMap(n => [turn(n), user(n + 1, `写锁${'甲'.repeat(450)}`), assistant(n + 2, `写锁${'乙'.repeat(200)}`)])),
     // 八轮各约 270 token 的命中：合起来超过其他原话的预算
-    many: logOf('many', [10, 20, 30, 40, 50, 60, 70, 80].flatMap(n => [turn(n), user(n + 1, `写锁${'丙'.repeat(450)}`)])),
+    many: logOf('many', [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].flatMap(n => [turn(n), user(n + 1, `写锁${'丙'.repeat(450)}`)])),
     // 各约 270 token：第 10、20 轮两个词都有，第 40 轮只有「写锁」
     q: logOf('q', [turn(10), user(11, `写锁 事务 ${'丁'.repeat(440)}`), turn(20), user(21, `写锁 事务 ${'戊'.repeat(440)}`), turn(40), user(41, `写锁 ${'己'.repeat(440)}`)]),
     // 第 10 轮的回答切成两段、各含两个词，第 20 轮一段、两个词各一次，整条比第 10 轮弱；三段各约 250 token
@@ -485,18 +490,18 @@ describe('两份预算', () => {
     anchored('big', [30, 32], { id: 'mem_3', name: '写锁三', content: '写锁 第三条' }),
   ]
 
-  it.each([[undefined, DIALOGUE_BUDGET_DEFAULT], [600, 600]] as const)('上限 %s：记忆带出的不超过 1000，原话检索命中的不超过上限，合计不超过 2500', async (configured, limit) => {
+  it.each([[undefined, DIALOGUE_BUDGET_DEFAULT], [600, 600]] as const)('上限 %s：记忆带出的不超过 1000，原话检索命中的不超过上限，合计不超过两者之和', async (configured, limit) => {
     const { deps } = await setup(records(), { sessions: ['big', 'many'], ...(configured === undefined ? {} : { budget: configured }) })
-    // 真的超限：三条记忆要附的原话超过 1000，八轮命中超过上限
+    // 真的超限：三条记忆要附的原话超过 1000，十轮命中超过上限
     expect(3 * (estimateTokens(`写锁${'甲'.repeat(450)}`) + estimateTokens(`写锁${'乙'.repeat(200)}`))).toBeGreaterThan(MEMORY_QUOTE_BUDGET_TOKENS)
-    expect(8 * estimateTokens(`写锁${'丙'.repeat(450)}`)).toBeGreaterThan(limit)
+    expect(10 * estimateTokens(`写锁${'丙'.repeat(450)}`)).toBeGreaterThan(limit)
     const { result } = await run(deps)
     const quoted = tokensOf(result.hits.flatMap(h => bodiesOf(h.quote)))
     const dialogue = tokensOf(bodiesOf(result.dialogueText))
     expect(quoted).toBeGreaterThan(0); expect(dialogue).toBeGreaterThan(0)
     expect(quoted).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
     expect(dialogue).toBeLessThanOrEqual(limit)
-    expect(quoted + dialogue).toBeLessThanOrEqual(2500)
+    expect(quoted + dialogue).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS + limit)
     expect(result.dialogueText!.split('\n').at(-1)).toMatch(/^另有 [1-9]\d* 条命中没有列出/)
   })
 
@@ -639,4 +644,78 @@ it.each(['memory', 'both'] as const)('来源 %s 的 partial 记忆不附原话',
   const partial = await executeSearch({ query: 'redblue absent' }, fakeExec(), deps)
   expect(partial.hits[0]!.matchNote).toContain('匹配：')
   expect(partial.hits[0]!.quote).toBeUndefined()
+})
+
+it.each(['只查记忆', '合查翻页', '原话名额用完'])('%s 仍要附原话时，读取上下文的时间也计入向量时限', async kind => {
+  const r = anchored('a', [10, 12], { id: 'mem_lock', content: '写锁' })
+  const later = kind === '合查翻页'
+  const rows = later ? [record({ id: 'mem_top', content: '写锁 写锁 写锁' }), r] : [r]
+  const { deps, host } = await setup(rows, { sessions: ['a'] })
+  const vectors = new VectorLayer(dir, async () => undefined)
+  const timeout = useVectorClock(SOURCE_TIME)
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+  const session = {}
+  const callCap = new DialogueCallCap()
+  callCap.observe(session, { type: 'turn/start' })
+  if (kind === '原话名额用完') for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) callCap.claim(session)
+  try {
+    vectors.configure({ enabled: true, model: 'test', baseUrl: 'https://embed.test' })
+    await vectors.embed([{ kind: 'memory', copyKey: memberCopyKey(r), text: memoryText(r) }])
+    timeout.mockClear()
+    host.contextOf.mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(900)
+      return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }
+    })
+    fetcher.mockImplementationOnce(async (_, init) => {
+      vi.advanceTimersByTime(timeout.mock.calls[0][0])
+      init!.signal!.throwIfAborted()
+      throw new Error('请求未按时取消')
+    })
+    const outcome = await executeSearch({ query: '写锁', source: kind === '只查记忆' ? 'memory' : 'both', limit: 1, offset: later ? 1 : 0 },
+      fakeExec({ agent: { session } as never }), { ...deps, callCap, now: Date.now, vectors })
+    expect(outcome.hits.map(hit => hit.id)).toEqual([r.id])
+    expect(renderSearchResult(outcome)).toContain('写锁要在提交前拿')
+    expect(timeout.mock.calls).toEqual([[300]])
+  } finally {
+    vectors.close()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  }
+})
+
+it('合查时上下文读了九百毫秒，向量超时仍保留记忆和原话的关键词结果', async () => {
+  const r = record({ id: 'mem_lock', content: '写锁' })
+  const { deps, host } = await setup([r], { sessions: ['a'], quotes: false })
+  const vectors = new VectorLayer(dir, async () => undefined)
+  const timeout = useVectorClock(SOURCE_TIME)
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+  try {
+    vectors.configure({ enabled: true, model: 'test', baseUrl: 'https://embed.test' })
+    await vectors.embed([{ kind: 'memory', copyKey: memberCopyKey(r), text: memoryText(r) }])
+    host.contextOf.mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(900)
+      return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }
+    })
+    timeout.mockClear()
+    let elapsed = 0
+    fetcher.mockImplementationOnce(async (_, init) => {
+      // 请求和上下文读取并行，取到凭据时只剩三百毫秒。
+      elapsed = Date.now() - SOURCE_TIME
+      vi.advanceTimersByTime(300)
+      init!.signal!.throwIfAborted()
+      throw new Error('请求未按时取消')
+    })
+    const { result, text } = await run({ ...deps, now: Date.now, vectors })
+    expect(result.hits.map(hit => hit.id)).toEqual([r.id])
+    expect(text).toContain('写锁要在提交前拿')
+    expect(elapsed).toBe(900)
+    expect(fetcher.mock.calls[1][1]!.signal!.aborted).toBe(true)
+    expect(timeout.mock.calls).toEqual([[1200]])
+    expect(Date.now() - SOURCE_TIME).toBe(1200)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  } finally {
+    vectors.close()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  }
 })

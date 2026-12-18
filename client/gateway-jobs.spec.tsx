@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { GUI_VIEW_VERSION, MEMORY_RPC_PING, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
 import * as deletionsModule from './deletions.ts'
-import { createHostGateway, fileAddress, MEMORY_ROOT_KEY, type MemoryGateway } from './gateway.ts'
+import { createHostGateway, fileAddress, MEMORY_ROOT_KEY, OWN_CHANNEL_ONLY, type MemoryGateway } from './gateway.ts'
 import type { CommandExecution, RemoteResult, ResourceSnapshot, SessionListState, WorkspaceFileStat } from './host.ts'
 import { fakeHostContext } from './test-utils.tsx'
 
@@ -402,6 +402,20 @@ describe('首个请求在传输中断开', () => {
     const s = setup(new TypeError('Failed to fetch'))
     expect(await s.gateway.execute('s1', forget)).toEqual({ ok: false, cmd: 'forget', code: 'outcome-unknown' })
     expect(s.execute).not.toHaveBeenCalled()
+  })
+
+  it('带着没保存的 key 的测试命令：插件通道不在时不借会话执行，key 不进对话', async () => {
+    const s = setup(new Error('不该走通道'), [], { hasChannel: false })
+    const result = await s.gateway.execute('s1', { cmd: 'semantic-test', baseUrl: 'https://embed.test/v1', model: 'emb', apiKey: 'sk-test-only' })
+    expect(result.ok).toBe(false)
+    expect(!result.ok && result.detail?.startsWith(OWN_CHANNEL_ONLY)).toBe(true)
+    expect(s.execute).not.toHaveBeenCalled()
+  })
+
+  it('没带 key 的测试命令：插件通道不在时照常借会话执行', async () => {
+    const s = setup(new Error('不该走通道'), [], { hasChannel: false })
+    await s.gateway.execute('s1', { cmd: 'semantic-test', baseUrl: 'https://embed.test/v1', model: 'emb' })
+    expect(s.execute).toHaveBeenCalledTimes(1)
   })
 
   it('借会话执行命令：抛 Failed to fetch 同样给出 outcome-unknown', async () => {

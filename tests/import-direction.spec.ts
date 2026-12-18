@@ -25,6 +25,7 @@ const LEAF_MODULES = new Set([
 const MEMORY_MODULES = new Set([
   'pipeline', 'create-gate', 'store', 'snapshot', 'snapshot-index', 'snapshot-message', 'runtime', 'type-registry', 'evidence-guidance', 'search/ranking', 'search/coverage',
   'search/window', 'search/full-text-ledger', 'search/dialogue-rank', 'search/dialogue-windows', 'search/memory-quotes', 'search/segments', 'search/dialogue-intake', 'search/memory-candidates', 'search/dialogue-format', 'change', 'commit-change', 'merged-history', 'session-id', 'links',
+  'vector/embedding', 'vector/lifecycle',
   'topic-members', 'search/topic-context', 'history-thinning', 'nearest-id',
 ])
 // 接线层：index.ts、交给 ctx.storageDomain.open 的域定义、宿主会话适配器（后两个只被 index.ts 用）
@@ -42,6 +43,10 @@ const ALLOWED_EXCEPTIONS: ReadonlyArray<{ from: string; to: string; reason: stri
 ]
 
 function layerOf(mod: string): LayerName | undefined {
+  if (mod === 'vector/identity') return 'leaf'
+  if (mod === 'vector/store') return 'storage'
+  // 回填和体检预读一样，协调作用域读取、准入规则和派生库。
+  if (mod === 'vector/backfill') return 'executor'
   if (LEAF_MODULES.has(mod)) return 'leaf'
   if (MEMORY_MODULES.has(mod)) return 'memory'
   if (ENTRY_MODULES.has(mod)) return 'entry'

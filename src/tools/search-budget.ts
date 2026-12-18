@@ -5,7 +5,7 @@ import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '..
 import { finalQuoteBlock, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
 import { renderDialogueSearch, type FinishedDialogue, type FullDialogueSegment } from './dialogue-search.ts'
 import { historyPageNote, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
-import { memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
+import { MATCH_BASIS, memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
 
 /**
  * memory_search 的输出预算：宿主在上下文压力下会把超过阈值的旧工具结果裁成头尾两段，
@@ -241,8 +241,8 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
   if (budget !== undefined) {
     const measure = () => codePointLength(render(materialize(outcome, state, budget).result))
     if (measure() > budget.chars) {
-      for (const _ of ladder(outcome, state)) {
-        state.isChanged = true
+      for (const step of ladder(outcome, state)) {
+        if (step !== 'fill') state.isChanged = true
         if (measure() <= budget.chars) break
       }
       state.isOver = measure() > budget.chars
@@ -264,11 +264,15 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
   return result
 }
 
-/** 降级的各步，按这个顺序：独立原话 → 可省的说明 → 记忆命中降级 → 截条数 → 缩短头行。每 yield 一次是一步。 */
-function* ladder(o: DraftOutcome, st: FitState): Generator<void> {
+/**
+ * 降级的各步，按这个顺序：独立原话 → 可省的说明 → 记忆命中降级 → 截条数 → 缩短头行。每 yield 一次是一步。
+ * 独立原话先减末尾补位那批的段，这几步交回 'fill'：补位段本来就只用剩下的预算，减掉不算降级。
+ */
+function* ladder(o: DraftOutcome, st: FitState): Generator<'fill' | undefined> {
+  const fullSegments = fullDialogueSegments(o)
   while (st.dialogueKept > 0) {
     st.dialogueKept--
-    yield
+    yield st.dialogueKept >= fullSegments ? 'fill' : undefined
   }
   while (st.catalogKept > 0) {
     st.catalogKept--
@@ -387,7 +391,7 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
     ...(quoteNote !== '' ? { quoteNote } : {}),
     ...(st.isMatchedDropped ? { matchedTopics: undefined } : {}),
     ...(o.catalog !== undefined ? { catalog: st.catalogKept > 0 ? o.catalog.slice(0, st.catalogKept) : undefined } : {}),
-    ...(dialogue !== undefined ? { dialogueText: renderDialogueSearch(finalDialogue === undefined ? dialogue : { ...dialogue, ...finalDialogue, notes: [...finalDialogue.notes, ...dialogue.notes.slice(dialogue.refit!.noteCount)] }) } : {}),
+    ...(dialogue !== undefined ? { dialogueText: renderDialogueSearch(finalDialogue === undefined ? dialogue : { ...dialogue, ...finalDialogue }) } : {}),
     ...(o.history !== undefined ? { history: historyOut(o.history, st) } : {}),
     // 因长度省掉了行：下一页的 offset 按本页起点加实际给出的版数重算，省掉的几版落到下一页，不漏不重
     ...(o.history !== undefined && st.historyKept < o.history.versions.length
@@ -426,10 +430,10 @@ function hitOut(h: SearchHit, st: FitState, i: number, block: MemoryQuoteBlock |
 
 /**
  * 只剩一条仍超上限时依次去掉：匹配词 → 主题段 → 历史版本数和最近变化（同一级） → 摘要截短 → 路径 → 出处和陈旧标注 → 摘要。
- * `[id] 类型｜` 不动；旧状态命中那一句也不动：它是这条出现在结果里的原因，去掉后正文和查询对不上。
+ * `[id] 类型｜` 不动；旧状态和纯语义命中的说明也不动：它是这条出现在结果里的原因，去掉后正文和查询对不上。
  */
 function shortenHead(hit: SearchHit, level: number): void {
-  if (level >= 1) hit.matchNote = ''
+  if (level >= 1 && hit.basis !== MATCH_BASIS.semantic) hit.matchNote = ''
   if (level >= 2) delete hit.topic
   if (level >= 3) {
     delete hit.versionCount
@@ -478,6 +482,9 @@ function browseLine(id: string, d: BrowseRowDraft, level: number): string {
   return formatIndexLine(record, { passive: level >= 5, ...(level < 3 && d.file !== undefined ? { file: d.file } : {}), note: d.note })
 }
 
+/** 独立原话里补位那批之外的段数：上限说明的「段其他原话已省略」只计这些。 */
+const fullDialogueSegments = (o: DraftOutcome) => (o.dialogue?.refit?.segments ?? 0) - (o.dialogue?.refit?.fillSegments ?? 0)
+
 /** 降级生效时开头说明区的一行：缩短、省略了什么，怎么取全文；例外目标照给时写明超出上限。 */
 function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: readonly SearchHit[]): string | undefined {
   const pinned = o.version !== undefined || o.hits.some(h => h.draft?.isPinned === true)
@@ -499,7 +506,7 @@ function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: r
     moved > 0 ? `${moved} 条移到下一页` : undefined,
     browseTotal - st.browseKept > 0 ? `${browseTotal - st.browseKept} 条移到下一页` : undefined,
     quotes > 0 ? `${quotes} 条记忆附的出处原话已省略，可用 memory_source 传记忆 id 回查` : undefined,
-    st.dialogueKept < (o.dialogue?.refit?.segments ?? 0) ? `${(o.dialogue?.refit?.segments ?? 0) - st.dialogueKept} 段其他原话已省略` : undefined,
+    st.dialogueKept < fullDialogueSegments(o) ? `${fullDialogueSegments(o) - st.dialogueKept} 段其他原话已省略` : undefined,
     reasonsDropped > 0 ? `${reasonsDropped} 个版本的原因已省略，要看原因用 id 配 version 读那一版` : undefined,
     omittedVersions > 0 ? `${omittedVersions} 个版本移到下一页` : undefined,
     st.isHistoryIdOnly ? '1 个版本只留版本标识' : undefined,
