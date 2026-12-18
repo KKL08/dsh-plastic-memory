@@ -6,7 +6,7 @@ import { deriveFileId, DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, HISTORY_DIR, STATE_DIR, 
 import { applyChangeset } from '../src/tools/changeset.ts'
 import { basisOf, type ChangeOp } from '../src/governance/changeset.ts'
 import { mergePlan } from '../src/governance/changeset-plans.ts'
-import { readIndex, UNSORTED_TITLE } from '../src/topic-index.ts'
+import { readIndex, UNSORTED_PAGE, UNSORTED_TITLE } from '../src/topic-index.ts'
 import type { IndexOp } from '../src/topic-ops.ts'
 import { scopeKey, type Scope } from '../src/scope.ts'
 import { STATE_CHANGE_VERSION, type HistoryVersion } from '../src/storage/history.ts'
@@ -17,6 +17,7 @@ import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { env, err, ok, root } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
 import { writeTopicIndex } from './helpers/topic-fixture.ts'
+import { INDEX_DIR, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import { atomicWrite } from '../src/storage/state-files.ts'
 import { packDirs } from './helpers/scope-pack-fixture.ts'
 import { packEntries } from '../src/storage/scope-pack.ts'
@@ -29,6 +30,18 @@ import { RETENTION_MS } from '../src/retention.ts'
 
 // 记忆梦境的默认还原：走界面命令 restore-dreams-run、resume-dreams-restore，真实临时目录和侧表。
 // 运行前包真拍（目录名前缀）；梦境的改动按变更集真实写下，回执记在批次条目上。
+
+const failure = vi.hoisted(() => ({ page: '' }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    async rm(...args: Parameters<typeof fs.rm>) {
+      if (args[0] === failure.page) throw new Error('删页失败')
+      return fs.rm(...args)
+    },
+  }
+})
 
 const G: Scope = { kind: 'global' }
 const quiet = { info() {}, warn() {}, error() {} }
@@ -1695,6 +1708,17 @@ describe('有做到一半的还原或撤回时体检、整理主题不运行', (
 })
 
 describe('撤回时的主题：只改回还原之后没人动过的', () => {
+  it('撤回默认还原后，主题先后回到还原前', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await dream(e, 'run_1', run => indexOp(e, run, { kind: 'order-topics', order: ['工具', '发版'] }))
+    const before = await topicsOf(e)
+    ok(await restore(e, chain))
+    expect((await topicsOf(e)).topics.map(t => t.name)).toEqual(['发版', '工具'])
+    ok(await undoRestore(e))
+    expect(await topicsOf(e)).toEqual(before)
+  })
+
   it('全局：还原之后挪了主题、改了主题名、新建主题放进新存的记忆，撤回后这三样都在；被还原改过、之后没人动的回到还原前', async () => {
     const e = world()
     await seed(e)
@@ -1879,6 +1903,49 @@ describe('完整还原', () => {
   const full = (e: Env, chain: string) => e.run({ cmd: 'restore-dreams-run', scope: WS, chain, option: 'full' })
   const layerOf = async (e: Env) => ({ dir: (await e.store.scopeDirs(WS))[0]!, loc: ws })
   const fullWorld = () => world({ workspacePath: '/proj/full' })
+
+  /** 运行前「杂项」里有戊，还原前戊在「未整理」。「留空」两次都在。 */
+  async function restoredTopics() {
+    const e = fullWorld()
+    await seed(e, WS)
+    const { dir } = await layerOf(e)
+    const pages = [
+      { name: '发版', members: ['mem_a', 'mem_b'] },
+      { name: '工具', members: ['mem_c', 'mem_d'] },
+      { name: '留空', about: '说明', members: [] },
+    ]
+    await writeTopicIndex(dir, [...pages, { name: '杂项', members: ['mem_e'] }])
+    // 运行前每条记忆都有主题，索引里可以还没有「未整理」页。
+    await rm(join(dir, INDEX_DIR, INDEX_TOPICS_DIR, UNSORTED_PAGE))
+    const chain = await dream(e, 'run_1', async run => {
+      await writeTopicIndex(dir, pages, ['mem_e'])
+      await indexOp(e, run, { kind: 'order-topics', order: ['工具', '发版', '留空'] }, WS)
+    }, WS)
+    const before = await topicsOf(e, WS)
+    ok(await full(e, chain))
+    expect((await topicsOf(e, WS)).topics.map(t => t.name)).toEqual(['发版', '工具', '留空', '杂项'])
+    return { e, before, dir }
+  }
+
+  it('撤回完整还原后成员归回「未整理」、重建页消失、主题先后复原，原有空页保留', async () => {
+    const { e, before } = await restoredTopics()
+    ok(await e.run({ cmd: 'undo-dreams-restore', scope: WS }))
+    expect(await topicsOf(e, WS)).toEqual(before)
+  })
+
+  it('重建页删除失败时停在撤回中，继续撤回能删掉已经空了的页', async () => {
+    const { e, before, dir } = await restoredTopics()
+    const dreams = (await e.dreams!.read()).records.get(scopeKey(WS))
+    failure.page = join(dir, INDEX_DIR, INDEX_TOPICS_DIR, 't3.md')
+    try {
+      await expect(e.dreamSnapshots!.undoRestore(WS, dreams)).rejects.toThrow('删页失败')
+    } finally {
+      failure.page = ''
+    }
+    expect(JSON.parse(await readFile(join(restoreDir(WS), 'restore.json'), 'utf8')).state).toBe('undoing')
+    ok(await e.run({ cmd: 'undo-dreams-restore', scope: WS }))
+    expect(await topicsOf(e, WS)).toEqual(before)
+  })
 
   it('不带目录名前缀的旧格式包：预览、还原都报格式对不上，什么都不写', async () => {
     const e = fullWorld()

@@ -348,6 +348,12 @@ export class MemoryStore {
     return this.table.applyIndexOp!(dir, op, opts)
   }
 
+  /** 撤回还原时只去掉这个作用域里指定的空主题。 */
+  async removeEmptyTopicPages(scope: Scope, pages: ReadonlySet<string>): Promise<void> {
+    const dir = await this.indexDirOf(scope)
+    if (dir !== undefined) await this.table.removeEmptyTopicPages!(dir, pages)
+  }
+
   /** 主题数快到上限时去掉一个作用域的空主题（见 MemoryTable.removeEmptyTopics）；这个实现没有主题索引时什么都不做，返回 undefined。 */
   async removeEmptyTopics(scope: Scope, maxTopics: number): Promise<string[] | undefined> {
     const dir = await this.indexDirOf(scope)

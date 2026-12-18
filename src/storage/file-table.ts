@@ -30,7 +30,7 @@ import { FileVersionHistory, carryMergedHistory, layerOf, type VersionHistory } 
 import { maskDiagnostic, maskSecrets } from '../secrets.ts'
 import { isPendingDelegated } from '../record-schema.ts'
 import { UNSORTED_PAGE, UNSORTED_TITLE, resolveTopic, scan, MEMBER_RE, memberKey, memberLine, orderedPages, maskIndexText, memberKeys, memberLines, placeholderIds, readIndex, reconcileIndex, renderProjection, stampOf, withMemberLinesAppended, withMemberText, withStamp, withoutMember, withoutMemberKeys, withoutMemberText, type IndexFiles, type IndexedMemory } from '../topic-index.ts'
-import { applyPlan, ensureTopicPage, insertMembers, isAbout, planForReplay, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan } from '../topic-ops.ts'
+import { applyPlan, emptyTopicRemoval, ensureTopicPage, insertMembers, isAbout, planForReplay, planIndexOp, targetOf, undoPlan, type IndexOp, type IndexPlan } from '../topic-ops.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR, IndexChangedError, indexFilePath, readIndexFile, readIndexFiles, replaceIndexFile, writeIndexFiles } from './index-store.ts'
 import { removeEmptyTopicPages } from './empty-topics.ts'
 import { RETENTION_MS } from '../retention.ts'
@@ -1489,7 +1489,7 @@ export class FileTable implements MemoryTable {
         if (raw === undefined || activeIds === undefined) return { kind: 'skipped', code: 'no-index', reason: '这个目录还没有主题索引' }
         // 按遮过密钥的索引定计划：计划里带的改前文字（曾用名、说明、整页）会存进回执
         const before = this.maskIndex(raw)
-        const planned = planIndexOp(before, safe, { maxTopics: opts.maxTopics, activeIds, now: this.now() })
+        const planned = planIndexOp(before, safe, { maxTopics: opts.maxTopics, allowUnsorted: opts.allowUnsorted, activeIds, now: this.now() })
         if (planned.kind === 'skipped') return planned
         const { plan } = planned
         const target = targetOf(plan)
@@ -1519,6 +1519,18 @@ export class FileTable implements MemoryTable {
         return { kind: 'applied', op: id, plan }
       }
       return { kind: 'skipped', code: 'index-busy', reason: '索引文件一直在被改，这一次没做' }
+    })
+  }
+
+  /** 撤回还原时在写入段里重查指定页，删页失败交给调用方处理。 */
+  async removeEmptyTopicPages(dir: string, pages: ReadonlySet<string>): Promise<void> {
+    await this.locked(async () => {
+      const raw = await readIndexFiles(dir)
+      if (raw === undefined) return
+      const removal = emptyTopicRemoval(this.maskIndex(raw), pages)
+      if (removal.deleted.length === 0) return
+      await writeIndexFiles(dir, raw, removal.files, (path, text) => this.atomicWrite(path, text), removal.deleted)
+      await this.recordTopicPages(dir, removal.files)
     })
   }
 

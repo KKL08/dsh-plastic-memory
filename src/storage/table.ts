@@ -337,6 +337,8 @@ export interface MemoryTable {
    * 下次再判。不写操作日志，不写回执。
    */
   removeEmptyTopics?(dir: string, maxTopics: number): Promise<string[] | undefined>
+  /** 撤回还原时只删指定页中仍为空的主题，写入失败向上抛。 */
+  removeEmptyTopicPages?(dir: string, pages: ReadonlySet<string>): Promise<void>
   /** 在写入段里把一个记忆目录的主题索引整份换成 files：多出来的主题页删掉。还原梦境运行的「回到还原前」用。 */
   replaceIndex?(dir: string, files: IndexFiles): Promise<void>
   /** 撤销一个做过的索引操作：这一步写下的效果还在才撤，不在了返回 stale、什么都不动。 */
@@ -369,6 +371,8 @@ export type IndexOpOutcome =
   | { kind: 'skipped'; code: IndexSkipCode; reason: string }
 export type IndexUndoOutcome = { kind: 'undone'; op: string } | { kind: 'stale'; reason: string }
 export interface IndexOpOptions {
+  /** 撤回还原时允许把成员放回「未整理」。 */
+  allowUnsorted?: boolean
   /** 主题数上限。 */
   maxTopics: number
   /**
