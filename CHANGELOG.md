@@ -11,6 +11,11 @@ Upgrading from 0.2.1-beta.3:
 - The first checkup after upgrading checks every active memory again.
   What doesn't fit in one checkup's token limit continues in the next
   ones.
+- `search.queryExpansion` is no longer read. You can delete it from the
+  config file.
+- If you never changed Past-conversation passages per search, each
+  search now returns up to about 2,400 tokens of past conversation
+  instead of 1,500.
 
 ### Added
 
@@ -18,6 +23,19 @@ Upgrading from 0.2.1-beta.3:
   100,000–1,000,000, default 200,000) can now be changed under How to
   manage › Checkups; it was config-file only. The checkup Overview links
   to it when related pairs are left to compare.
+- Optional semantic search, off by default, finds memories and past
+  messages that use different words from your query. Set it up under
+  How to use › Semantic search: enter an OpenAI-compatible embedding
+  endpoint or detect a local Ollama service, test the connection, and
+  review what will be sent and the estimated tokens before turning it
+  on. Matches found by meaning are labeled and ranked together with
+  keyword matches.
+- Memories and past messages are sent to the endpoint you set to
+  compute embeddings. Turning semantic search off or switching
+  endpoints deletes the stored embeddings.
+- With semantic search on, checkups, including those in Brewing Dreams,
+  also use the saved embeddings to put related memories that share few
+  words in the same batch.
 
 ### Changed
 
@@ -33,6 +51,11 @@ Upgrading from 0.2.1-beta.3:
 - When Brewing Dreams refreshes a memory's summary or tags, the memory's
   update time and last change stay as they were, and the next checkup no
   longer checks it again for that alone.
+- Past-conversation search now also returns messages that contain only
+  some of your query words, after those that contain all of them, so
+  answers spread over several conversations are no longer dropped.
+- Each search returns up to about 2,400 tokens of past conversation
+  (was 1,500) in up to eight excerpts (was five).
 
 ### Fixed
 
@@ -41,6 +64,12 @@ Upgrading from 0.2.1-beta.3:
   topics the restore rebuilt only for them are removed, and topic
   order returns to how it was. Changes you made after the restore
   stay. Before, all three stayed as the restore left them.
+
+### Removed
+
+- Query expansion and its model choice in Settings. It made an extra
+  model call when keyword matches were weak; searches now return the
+  first pass directly.
 
 ## [0.2.1-beta.3] - 2026-12-16
 
