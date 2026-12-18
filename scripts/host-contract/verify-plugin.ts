@@ -25,6 +25,9 @@
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 以及 550 带认证类型时仍归 AUTH。
+ * 在真会话里执行 /compact，下一轮请求在用户原话前带上完整快照（H39，无 key）。
+ * 第二轮请求超出上下文窗口，宿主压缩后重试同一步，请求重新带上完整快照（H40，无 key）。
+ * 工具执行后宿主自动压缩，下一步没有新消息时，插件在会话末尾补发完整快照（H41，无 key）。
  *
  * 只用可擦除的 TypeScript 语法（engines 要求的 Node 22.19+/24 原生 strip-types 直接加载，不需要构建）。
  */
@@ -95,7 +98,7 @@ type Sessions = {
 type SessionLike = {
   header: { id: string; cwd?: string; delegationDepth?: number; parentSession?: string }; seq: number
   append(type: string, data: unknown, opts?: unknown): { seq: number }
-  deriveMessages(): Array<{ source: { kind: string }; content?: Array<{ type: string; text?: string }> }>
+  deriveMessages(): Array<{ source: { kind: string; form?: string }; content?: Array<{ type: string; text?: string }> }>
 }
 /** H15 读 pre-step 返回的 decision：只看消息来源与正文文本。 */
 type DecisionLike = { kind: string; messages?: Array<{ source: { kind: string }; content: Array<{ type: string; text?: string }> }> }
@@ -109,7 +112,7 @@ type AgentHandle = { agent: LiveAgent; dispose(): Promise<void> }
 type Agents = {
   create(options: {
     sessionId: string; meta?: { cwd?: string; parentSession?: string; isSeeded?: boolean; origin?: 'subagent'; delegationDepth?: number }
-    seed?: readonly unknown[]; inheritedEventCount?: number; agentOptions?: ModelOpts
+    seed?: readonly unknown[]; inheritedEventCount?: number; agentOptions?: ModelOpts & { maxTokens?: number }
   }): Promise<AgentHandle>
   resume(options: { resumeSessionId: string; agentOptions?: ModelOpts }): Promise<AgentHandle>
   get(id: string): LiveAgent | undefined
@@ -573,6 +576,82 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const raw = await probe()
         return { ok: raw.code === 'AUTH' && requestsSince(start, 550), detail: `raw: code=${raw.code} requestsMatch=${requestsSince(start, 550)}` }
       })
+      const checkCompaction = async (scenario: 'manual' | 'overflow' | 'pressure') => {
+        fixture.mode = 'compaction'
+        fixture.compactionInputs = []
+        const ws = mkWs(scenario)
+        const memory = '发布前先核对离线安装包的校验和'
+        await call('memory_save', { action: 'create', ...MEMORY_BASE, type: 'preference', name: '发布约定', summary: memory, content: memory }, mkExec(ws))
+        const agents = ctx.get('agents') as Agents | undefined
+        const commands = ctx.get('commands') as Commands | undefined
+        if (!agents || !commands) return { ok: false, detail: `前提缺失 agents=${!!agents} commands=${!!commands}` }
+        // 仅自动压缩用例调高输出预算。窗口 1,048,576，扣掉预留量和宿主的 65,536 余量，压缩阈值为 65,536。
+        const agentOptions = scenario === 'pressure' ? { ...sel, maxTokens: 917_504 } : sel
+        const handle = await agents.create({ sessionId: randomUUID(), meta: { cwd: ws }, agentOptions })
+        try {
+          const { agent } = handle
+          const turn = async (text: string) => {
+            agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+            await agent.whenIdle()
+          }
+          const isSnapshot = (message: unknown) => {
+            const { source } = message as { source: { kind: string; form?: string } }
+            return source.kind === 'plastic-memory' && source.form === 'snapshot'
+          }
+          const snapshot = () => agent.session.deriveMessages().find(isSnapshot)
+          const snapshotBody = () => snapshot()?.content?.map(b => b.text).join('')
+          const hasCheckpoint = () => agent.session.deriveMessages().some(m => m.source.kind === 'compact-checkpoint')
+          // 自动压缩会保留消息预算的 16%（约 21k tokens）。首轮原话每四字计一个 token，保住它和后面的运行时上下文，只压掉前面的快照。
+          const notes = scenario === 'pressure' ? '项目资料'.repeat(22_000) : ''
+          await turn('请整理项目约定' + notes)
+          const original = snapshotBody()
+          if (!original?.includes(memory)) return { ok: false, detail: '首轮快照缺少目标记忆' }
+          const next = '继续整理发布步骤'
+          if (scenario === 'manual') {
+            const compact = await commands.execute(agent, '/compact', [], new AbortController().signal)
+            // 没有可压缩的历史时命令也会成功，必须看到检查点替换了旧快照。
+            if (compact?.result.kind !== 'success' || !hasCheckpoint() || snapshot()) {
+              return { ok: false, detail: `旧快照未被替换：${compact?.result.text}` }
+            }
+            await turn(next)
+            const input = fixture.compactionInputs.find(text => text.includes(next))
+            const isBeforeUser = input?.slice(0, input.indexOf(next)).includes(original)
+            const isIntact = snapshotBody() === original
+            return { ok: isIntact && isBeforeUser === true, detail: `快照一致=${isIntact} 完整快照在用户原话前=${isBeforeUser}` }
+          }
+          // 这两条路径的原话都已写入会话，补发的快照追加在它后面。
+          fixture.mode = scenario
+          const start = fixture.requests.length
+          await turn(next)
+          const attempts = fixture.compactionInputs.filter(text => text.includes(next))
+          const resumed = attempts[1]
+          const isResent = hasCheckpoint() && snapshotBody() === original
+            && resumed !== undefined && resumed.indexOf(original) > resumed.indexOf(next)
+          if (scenario === 'pressure') {
+            const query = ctx.get('sessionQuery') as SessionQueryShape
+            const { events } = await query.readSession(agent.id)
+            // 空 decision 直接追加，发生在 step/start 前；随 decision 前插的消息要到 step/start 后才落入会话。
+            const end = events.findIndex(e => e.type === 'compaction/end')
+            const appended = events.findIndex((e, i) => i > end && e.type === 'user/message' && isSnapshot(e.data))
+            const step = events.findIndex((e, i) => i > end && e.type === 'step/start')
+            const isAppended = end >= 0 && appended > end && appended < step
+            return {
+              ok: isResent && isAppended,
+              detail: `检查点=${hasCheckpoint()} 步前追加=${isAppended} 请求补发=${isResent}`,
+            }
+          }
+          const hasOverflow = fixture.requests.slice(start).some(r => r.status === 400)
+          return {
+            ok: hasOverflow && isResent,
+            detail: `超限=${hasOverflow} 检查点=${hasCheckpoint()} 请求次数=${attempts.length} 重试补发=${isResent}`,
+          }
+        } finally {
+          await handle.dispose()
+        }
+      }
+      await attempt('H39-SNAPSHOT-AFTER-COMPACTION', () => checkCompaction('manual'))
+      await attempt('H40-SNAPSHOT-AFTER-OVERFLOW', () => checkCompaction('overflow'))
+      await attempt('H41-SNAPSHOT-AFTER-TOOL', () => checkCompaction('pressure'))
       await attempt('H18-HTTP-REQUESTS', async () => {
         const records = fixture.requests
         const models = records.filter(r => r.url === expected.modelsUrl && r.method === 'GET')
