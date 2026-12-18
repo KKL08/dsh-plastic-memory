@@ -14,7 +14,7 @@ import type { RawEvent } from '../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import {
-  createContextFilter, finishDialogue, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS,
+  createContextFilter, finishDialogue, renderDialogueSearch, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS,
   type DialogueFusionInput, type DialogueRetrieval, type DialogueSearchDeps,
   DIALOGUE_CANDIDATE_LIMIT,
 } from '../src/tools/dialogue-search.ts'
@@ -627,6 +627,43 @@ describe('检索', () => {
     expect(result.messages[0]!.score).toBeGreaterThan(result.messages[1]!.score)
   })
 
+  it.each([
+    { where: '展示段', segments: ['alpha beta 候选以外的长消息'], line: 'alpha beta 候选以外的长消息 命中：alpha、beta〔引用 v#1〕' },
+    { where: '未展示段', segments: ['alpha beta 在前一段。', '只展示后一段'], line: '只展示后一段〔引用 v#1〕' },
+  ])('全中取满一百条后，向量找回的消息在$where含全部查询词，说明按整条消息写，只列展示段命中的词', async ({ segments, line }) => {
+    const { store, gen, put, run, finish } = library()
+    put('full', Array.from({ length: 100 }, () => ['alpha beta']))
+    put('v', [segments])
+    const result = run('alpha alpha beta', { fill: true })
+    expect(result.messages).toHaveLength(100)
+    expect(result.messages.every(m => m.sessionId === 'full' && m.tier === 'all')).toBe(true)
+    const hits = [{ sessionId: 'v', revision: store.session(gen, 'v')!.revision, seq: 1, segment: segments.length - 1 }]
+    const finished = await finish(result, { semantic: { deadline: Infinity, hits } })
+    expect(finished.windows.flatMap(w => w.messages).find(m => m.sessionId === 'v'))
+      .toMatchObject({ tier: 'partial', rank: 1, via: ['semantic'], originalMatched: [] })
+    const text = renderDialogueSearch(finished)
+    expect(text).toContain('这几条按意思相近（向量近似）找到，按查询词没有排进候选（v#1）。')
+    expect(text).not.toContain('没有命中查询词')
+    expect(text).toContain(line)
+    expect(text).not.toContain('在前一段。')
+  })
+
+  it('五十条向量消息各有四段，整批只多做一次查询分词', async () => {
+    let calls = 0
+    const { store, gen, put, run, finish } = library({ ...tokenizer, match(query) { calls++; return tokenizer.match(query) } })
+    put('v', Array.from({ length: 50 }, () => ['第一段。', '第二段。', '第三段。', '第四段。']))
+    const result = run('alpha beta')
+    const revision = store.session(gen, 'v')!.revision
+    const hits = Array.from({ length: 50 }, (_, i) => ({ sessionId: 'v', revision, seq: i + 1, segment: 0 }))
+    calls = 0
+    await finish(result)
+    const baseline = calls
+    calls = 0
+    const finished = await finish(result, { semantic: { deadline: Infinity, hits } })
+    expect(calls - baseline).toBe(1)
+    expect(finished.windows.flatMap(w => w.messages).filter(m => m.isHit)).toHaveLength(5)
+  })
+
   it('分词器降级时全中查询交回的都算全中', async () => {
     resetJieba({ importJieba: async () => { throw new Error('分词组件不可用') }, readMainDictionary: () => new Uint8Array() })
     const degraded = await dialogueTokenizer({ log: { warn() {} } })
@@ -704,7 +741,7 @@ describe('检索', () => {
         const target = result.messages.find(m => m.seq === 1)!
         expect(target).toMatchObject({ tier: 'partial', matched: ['alpha', 'beta'], matchedTermCount: 1 })
         expect(target.segments.map(s => s.matched)).toEqual([['alpha', 'beta']])
-        const fused = fuseMessages({ original: result.messages, originalQuery: result.query, tokenizer })
+        const fused = fuseMessages({ original: result.messages, promotedFillKeys: new Set() })
         expect(fused.find(m => m.seq === 1)!.originalMatched).toEqual(['alpha', 'beta'])
         if (extraTerms === 0) {
           const finished = await finish(result)
@@ -825,6 +862,21 @@ describe('检索', () => {
     expect(window.segments.filter(s => s.segment === 0 || s.matched.length === 0)).toEqual([])
   })
 
+  it('向量选中硬切后以 foo 结尾的段，整条消息只有 foobar 时不列命中词', async () => {
+    const { store, gen, put, run, finish } = library()
+    const segments = splitIntoSegments(' '.repeat(997) + 'foobar')
+    expect(segments[0].endsWith('foo')).toBe(true)
+    put('v', [segments])
+    const result = run('foo')
+    expect(result.messages).toEqual([])
+    const hits = [{ sessionId: 'v', revision: store.session(gen, 'v')!.revision, seq: 1, segment: 0 }]
+    const text = renderDialogueSearch(await finish(result, { semantic: { deadline: Infinity, hits } }))
+    expect(text).toContain('这几条按意思相近（向量近似）找到，没有命中查询词（v#1）。')
+    expect(text).not.toContain('按查询词没有排进候选')
+    expect(text).toContain('foo〔引用 v#1〕')
+    expect(text).not.toContain('命中：')
+  })
+
   it('一段都对不上（foo_q́bar 对 qbar）：消息在结果里、档位和命中项按索引给，给第 0 段、段和窗口的命中项为空，不抛错', async () => {
     const { put, run, finish } = library()
     put('s', [['foo_q́bar 的取值'], ...fillers(5)])
@@ -888,7 +940,7 @@ describe('检索', () => {
       put('orig', Array.from({ length: 50 }, () => long('needle anchor')))
       put('more', Array.from({ length: 50 }, () => long('needle anchor')))
       const original = run('needle anchor')
-      const fused = fuseMessages({ original: original.messages, originalQuery: original.query, tokenizer })
+      const fused = fuseMessages({ original: original.messages, promotedFillKeys: new Set() })
       expect(fused).toHaveLength(100)
       const source = new Map(original.messages.map(m => [keyOf(m), m]))
       for (const message of fused) {
@@ -933,6 +985,22 @@ describe('检索', () => {
       const neighbors = vi.spyOn(store, 'neighborsOf')
       await finish(original, { semantic: { deadline: Infinity, hits: [{ sessionId: secondFill.sessionId, revision: store.session(gen, secondFill.sessionId)!.revision, seq: secondFill.seq, segment: 0 }] } })
       expect(neighbors.mock.lastCall![1].map(keyOf)).toEqual(['full#1', keyOf(secondFill!), keyOf(firstFill!)])
+    })
+
+    it('补位消息的词跨段才凑齐，和向量重合时只按向量排名，保留消息证据且不占纯向量名额', async () => {
+      const { store, gen, put, run, finish } = library()
+      put('s', [['alpha beta'], ['al', 'pha'], ...fillers(10)])
+      const result = run('alpha beta', { fill: true })
+      expect(result.fillCount).toBe(1)
+      expect(result.messages[1]).toMatchObject({ seq: 2, matched: ['alpha'], segments: [{ matched: [] }] })
+      const revision = store.session(gen, 's')!.revision
+      const hits = [2, 3, 4, 5, 6, 7].map(seq => ({ sessionId: 's', revision, seq, segment: 0 }))
+      const finished = await finish(result, { semantic: { deadline: Infinity, hits } })
+      const shown = finished.windows.flatMap(w => w.messages).filter(m => m.isHit)
+      expect(shown.find(m => m.seq === 2)).toMatchObject({ rank: 1, via: ['semantic'], originalMatched: ['alpha'], matched: [] })
+      expect(renderDialogueSearch(finished).split('\n').filter(line => line.includes('向量近似'))).toEqual([
+        '这几条按意思相近（向量近似）找到，没有命中查询词（s#3、s#4、s#5、s#6、s#7）。',
+      ])
     })
 
     it('全中那批补读后一条不剩、补位消息读到了：照旧说明原话读取时有变动，补位消息照常给出', async () => {

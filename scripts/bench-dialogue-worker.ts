@@ -317,7 +317,7 @@ async function run(job: Job) {
             const matched = [...new Set(segments.flatMap(segment => segment.matched))]
             return { sessionId: first.sessionId, seq: first.seq, turnSeq: first.turnSeq, at: first.at, speaker: first.speaker,
               tier: 'all', matched, matchedTermCount: matched.length, score: -1, segments, segmentCount: rows.length,
-              rank, via: ['original'], originalMatched: matched }
+              rank, via: ['original'], isPureSemantic: false, originalMatched: matched }
           })
           if (job.count >= 5_000) {
             assert.equal(targets.length, 1200, '大档应取满邻居目标')

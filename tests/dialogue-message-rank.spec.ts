@@ -28,7 +28,7 @@ const EVIDENCE = 200_000
 const message = (seq: number, overrides: Partial<DialogueMessageCandidate> = {}): DialogueMessageCandidate => ({ sessionId: 's', seq, turnSeq: seq, at: undefined, speaker: 'user', tier: 'all', matched: ['alpha'], matchedTermCount: 1, score: -1, segments: [{ ...part(0), seq, turnSeq: seq }], segmentCount: 1, ...overrides })
 const key = (row: { sessionId: string; seq: number }) => JSON.stringify([row.sessionId, row.seq])
 const memory = (turns: number[]): FusionLane => ({ name: 'memory', items: turns.map((turnSeq, i) => ({ id: `m${i}`, target: JSON.stringify(['s', turnSeq]), rank: i + 1 })) })
-const fuse = (original: DialogueMessageCandidate[], rest: Partial<FuseMessagesInput> = {}) => fuseMessages({ original, originalQuery: 'alpha beta', tokenizer: dictionary, ...rest })
+const fuse = (original: DialogueMessageCandidate[], rest: Partial<FuseMessagesInput> = {}) => fuseMessages({ original, promotedFillKeys: new Set(), ...rest })
 const nextOf = (seed: number) => (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n }
 
 it('逐项匹配区分整词、二元组、单字、标识符和降级词', () => {
@@ -71,7 +71,7 @@ it.each([1, 2, 3])('种子 %i 的 100 组随机段和查询逐项保持段排序
     for (const tokenizer of [dictionary, degraded]) expect(rankSegments(rows, query, tokenizer)).toEqual(referenceRankSegments(rows, query, tokenizer))
   }
 })
-it('五十条四段消息共用一次查询分词，向量消息对首轮也只分词一次', () => {
+it('五十条四段消息共用一次查询分词，向量也找到的补位消息直接沿用命中词', () => {
   let calls = 0
   const tokenizer = { ...dictionary, match(query: string) { calls++; return dictionary.match(query) } }
   const rows = Array.from({ length: 50 }, (_, seq) => Array.from({ length: 4 }, (_, segment) => hit(seq, segment, segment % 2 ? 'beta' : 'alpha')))
@@ -79,9 +79,9 @@ it('五十条四段消息共用一次查询分词，向量消息对首轮也只�
   expect(calls).toBe(1)
   expect(ranked).toHaveLength(50)
   expect(ranked.every(row => row.segments.length === 4)).toBe(true)
-  calls = 0
-  expect(fuse([], { tokenizer, semantic: ranked })).toHaveLength(50)
-  expect(calls).toBe(1)
+  const fused = fuse([], { semantic: ranked, promotedFillKeys: new Set(ranked.map(key)) })
+  expect(fused).toHaveLength(50)
+  expect(fused.map(m => m.originalMatched)).toEqual(ranked.map(m => m.matched))
 })
 
 it('档位、命中项和分数照查询给的，各段只记录自己命中、且消息也命中的词', () => {
@@ -131,9 +131,9 @@ it('段逐项全不匹配时给第 0 段、段的命中词为空，档位和命�
   expect(supplemented[0]!.segments).toEqual([{ ...supplement, matched: ['istanbul'] }])
 
   const semantic = ranked
-  const vectorHit = fuse([], { originalQuery: query, semantic })
-  const original = fuse(ranked, { originalQuery: query })
-  const shared = fuse(ranked, { originalQuery: query, semantic })
+  const vectorHit = fuse([], { semantic })
+  const original = fuse(ranked)
+  const shared = fuse(ranked, { semantic })
   for (const result of [vectorHit, original, shared]) {
     expect(result).toHaveLength(1)
     expect(result[0]).toMatchObject({ tier: 'partial', matched: [], matchedTermCount: 0, originalMatched: [] })
@@ -234,7 +234,9 @@ it.each([1, 2, 3, 4, 5])('种子 %i 的 200 组融合保持消息唯一、集合
     const order = () => pool.filter(() => next(3) > 0).map(m => ({ m, sort: next(1000) })).sort((a, b) => a.sort - b.sort).map(x => x.m)
     const original = order()
     const semantic = order()
-    const input = { semantic, ...(next(2) ? { memory: memory([0, 1, 99]) } : {}) }
+    // 这批消息都有关键词证据，原查询之外的按向量也找到的补位消息传入，全部参与融合。
+    const promotedFillKeys = new Set(semantic.filter(m => !original.includes(m)).map(key))
+    const input = { semantic, promotedFillKeys, ...(next(2) ? { memory: memory([0, 1, 99]) } : {}) }
     const result = fuse(original, input)
     const identities = result.map(key)
     expect(new Set(identities).size).toBe(identities.length)

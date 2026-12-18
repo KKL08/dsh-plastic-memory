@@ -375,10 +375,10 @@ describe('补位消息的装填', () => {
     const after = await run(retrieval)
     expect(after.windows.map(window => [window.rank, window.messages.filter(message => message.isHit).map(message => message.seq)]))
       .toEqual(before.windows.map(window => [window.rank, window.messages.filter(message => message.isHit).map(message => message.seq)]))
-    const note = '这几条按意思相近（向量近似）找到，没有命中查询词（s#101）。\n'
+    const note = '这几条按意思相近（向量近似）找到，按查询词没有排进候选（s#101）。\n'
     expect(renderDialogueSearch(before)).toContain(note)
-    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before).replace(note, '')
-      .replace('timeout 另一回〔引用 s#101〕', 'timeout 另一回 命中：timeout〔引用 s#101〕'))
+    expect(renderDialogueSearch(before)).toContain('timeout 另一回 命中：timeout〔引用 s#101〕')
+    expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before).replace(note, ''))
   })
 
   it('记忆投到同一轮时先投补位那批以外的消息：向量找到的消息不因同轮多了补位消息而丢掉记忆那份分', async () => {

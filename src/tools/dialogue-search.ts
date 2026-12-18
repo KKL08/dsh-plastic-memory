@@ -2,7 +2,7 @@ import type { DialogueSpeaker } from '../contract-codes.ts'
 import type { DialogueRecordStore, DialogueSearchOptions, DialogueMessageCounts, DialogueMessageHit } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { DIALOGUE_BM25_WEIGHTS } from '../search/dialogue-tokenizer.ts'
-import { createMessageRanker, fuseMessages, messageKey, segmentKey, dialogueTerms } from '../search/dialogue-rank.ts'
+import { createMessageRanker, createSegmentRanker, fuseMessages, messageKey, segmentKey, dialogueTerms } from '../search/dialogue-rank.ts'
 import type { DialogueSegment, DialogueMessageCandidate, DialogueQueryCandidate, FusedDialogueMessage, FusionLane } from '../search/dialogue-rank.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { isSameAsMemory, quoteTurnKey } from '../search/memory-quotes.ts'
@@ -389,10 +389,13 @@ export type FinishedDialogue = DialogueSearchResult & { merged: DialogueWindowFi
 export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'>, semantic: DialogueMessageCandidate[] = []) {
   const main = new Set(semantic.map(messageKey))
   const filled = new Map(retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(m => [messageKey(m), m]))
-  const fillKeys = new Set([...filled.keys()].filter(key => !main.has(key)))
+  const fillKeys = new Set<string>()
+  const promotedFillKeys = new Set<string>()
+  for (const key of filled.keys()) (main.has(key) ? promotedFillKeys : fillKeys).add(key)
   return {
-    original: retrieval.messages.filter(m => !filled.has(messageKey(m)) || fillKeys.has(messageKey(m))),
+    original: retrieval.messages.filter(m => !promotedFillKeys.has(messageKey(m))),
     fillKeys,
+    promotedFillKeys,
     semantic: semantic.map(m => filled.get(messageKey(m)) ?? m),
   }
 }
@@ -400,25 +403,38 @@ export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'f
 function fusedOrder(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, input: DialogueFusionInput) {
   const fuse = (semantic: DialogueMessageCandidate[]) => {
     const lanes = fusionInputOf(retrieval, semantic)
-    const messages = fuseMessages({ ...lanes, memory: input.memory,
-      originalQuery: retrieval.query, tokenizer: retrieval.tokenizer })
+    const messages = fuseMessages({ ...lanes, memory: input.memory })
     return { messages, fillKeys: lanes.fillKeys }
   }
   const { semantic } = input
   if (!semantic) return fuse([])
   try {
-    const candidates = semantic.hits.flatMap(hit => {
+    const keywordKeys = new Set(retrieval.messages.map(messageKey))
+    const ranker = createSegmentRanker(retrieval.query, retrieval.tokenizer)
+    const terms = [...new Set(ranker.terms)]
+    const reads = semantic.hits.flatMap(hit => {
       const session = deps.store.session(retrieval.gen, hit.sessionId)
       if (!session || session.isRemoved || session.revision !== hit.revision) return []
       const { segments, segmentCount } = retrieval.messageOf(hit)
       const segment = segments.find(s => s.segment === hit.segment)
-      if (!segment) return []
-      const { sessionId, seq, turnSeq, at, speaker } = segment
-      return [{ sessionId, seq, turnSeq, at, speaker, tier: 'partial' as const, matched: [], matchedTermCount: 0, score: 0,
-        segments: [{ ...segment, matched: [] }], segmentCount }]
+      return segment ? [{ hit, segments, segment, segmentCount }] : []
     })
-    const order = fuse(candidates)
-    if (Date.now() < semantic.deadline) return order
+    // 截止时间按补读完成那一刻判，补算命中词不占向量一路的预算。
+    if (Date.now() >= semantic.deadline) return fuse([])
+    const candidates = reads.map(({ hit, segments, segment, segmentCount }) => {
+      const { sessionId, seq, turnSeq, at, speaker } = segment
+      let matched: string[] = []
+      let segmentMatched: string[] = []
+      if (!keywordKeys.has(messageKey(hit))) {
+        const matches = ranker.termMatches(segments.map(s => s.text).join(''))
+        matched = terms.filter((_, i) => matches[i] !== 'none')
+        const selected = segments.length === 1 ? matches : ranker.termMatches(segment.text)
+        segmentMatched = terms.filter((_, i) => matches[i] !== 'none' && selected[i] !== 'none')
+      }
+      return { sessionId, seq, turnSeq, at, speaker, tier: 'partial' as const, matched, matchedTermCount: matched.length, score: 0,
+        segments: [{ ...segment, matched: segmentMatched }], segmentCount }
+    })
+    return fuse(candidates)
   } catch {
     // 向量命中补读或融合失败，仍用已算好的关键词候选装填。
   }
@@ -429,7 +445,7 @@ function fusedOrder(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, inpu
 export async function finishDialogue(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, input: DialogueFusionInput = {}): Promise<FinishedDialogue> {
   const related = input.related ?? new Map<string, RelatedMemory>()
   const { messages, fillKeys } = fusedOrder(retrieval, deps, input)
-  const pure = new Set(messages.filter(m => m.via.includes('semantic') && !m.matched.length).map(messageKey))
+  const pure = new Map(messages.filter(m => m.isPureSemantic).map(m => [messageKey(m), m]))
   const hasKeywords = messages.length > pure.size
   let neighbors: ReturnType<DialogueSearchDeps['store']['neighborsOf']> = new Map()
   try {
@@ -479,8 +495,14 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     } else if (!hasKeywords && retrieval.isComplete) {
       notes.push(pure.size ? '按查询词没有找到原话。' : DIALOGUE_NO_HIT)
     }
-    const semanticRefs = shown.filter(m => pure.has(messageKey(m))).map(formatMessageRef)
+    const semanticRefs: string[] = []
+    const outsideRefs: string[] = []
+    for (const hit of shown) {
+      const message = pure.get(messageKey(hit))
+      if (message) (message.matched.length ? outsideRefs : semanticRefs).push(formatMessageRef(hit))
+    }
     if (semanticRefs.length) notes.push(`这几条按意思相近（向量近似）找到，没有命中查询词（${semanticRefs.join('、')}）。`)
+    if (outsideRefs.length) notes.push(`这几条按意思相近（向量近似）找到，按查询词没有排进候选（${outsideRefs.join('、')}）。`)
     if (relaxation.counts && (retrieval.isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
       const termNote = dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
       if (termNote) notes.push(termNote)

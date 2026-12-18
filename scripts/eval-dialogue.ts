@@ -213,7 +213,7 @@ export async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps)
   const refs = [...new Set(messages.filter(message => message.matched.length > 0).map(key))]
   const backgroundRefs = [...new Set(messages.filter(message => message.matched.length === 0).map(key))]
   const attachedRefs = [...new Set(blocks.flatMap(block => block?.turns.flatMap(turn => turn.view.messages.map(message => key({ sessionId: turn.view.sessionId, seq: message.seq }))) ?? []))]
-  const candidates = fuseMessages({ ...fusionInputOf(retrieval), memory: input.memory, originalQuery: retrieval.query, tokenizer })
+  const candidates = fuseMessages({ ...fusionInputOf(retrieval), memory: input.memory })
   const quoted = blocks.flatMap(block => block?.turns.flatMap(turn => turn.view.messages.filter(message => !message.isSameAsMemory).map(message => message.text)) ?? [])
   const shape = q.answers.map(answer => {
     const rank = candidates.findIndex(turn => turn.sessionId === answer.sessionId && turn.seq === answer.seq) + 1

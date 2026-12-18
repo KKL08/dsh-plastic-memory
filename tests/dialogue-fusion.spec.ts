@@ -398,6 +398,18 @@ describe('原话向量', () => {
     expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body))).toEqual({ model: 'test', input: ['release'] })
   })
 
+  it('放宽时只含常见词的向量消息列出该词，和没有命中查询词的消息分开说明', async () => {
+    const { deps } = await indexed({ sessions: ['b', 'c', 'd', 'e'], source: 'dialogue' })
+    const { text } = await run(deps, '部署 写锁')
+    expect(text.split('\n').filter(line => line.includes('向量近似'))).toEqual([
+      '这几条按意思相近（向量近似）找到，没有命中查询词（d#11）。',
+      '这几条按意思相近（向量近似）找到，按查询词没有排进候选（b#11、e#11）。',
+    ])
+    expect(text).toContain('部署脚本放在 ops 目录 命中：部署〔引用 b#11〕')
+    expect(text).toContain('部署前先跑测试 命中：部署〔引用 e#11〕')
+    expect(text).toContain(LIMIT_TEXT + '〔引用 d#11〕')
+  })
+
   it('向量把子串消息提到整词全中之前时不提示关键词不完整', async () => {
     const { deps } = await indexed({ sessions: ['subword', 'v', 'whole'], source: 'dialogue' })
     const ids = ['whole', 'subword']

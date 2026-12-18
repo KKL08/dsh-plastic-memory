@@ -43,7 +43,7 @@ function rank(hits: Hit[], tokenizer: DialogueTokenizer, query = 'alpha beta', a
 
 function fill(order: ReturnType<typeof rank>, budgetTokens: number, neighbors = new Map<string, DialogueNeighbors>()) {
   return buildWindows({
-    messages: order.map((message, rank) => ({ ...message, rank, via: ['original'], originalMatched: message.matched })), fillMessages: [],
+    messages: order.map((message, rank) => ({ ...message, rank, via: ['original'], isPureSemantic: false, originalMatched: message.matched })), fillMessages: [],
     neighbors, budgetTokens, attachedTurns: new Set(), given: new Set(), alreadyGiven: new Set(),
     costOf: segment => estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS,
   })
@@ -233,7 +233,7 @@ async function fuseSemantic(texts: string[], semanticIds: string, fillCount = 0)
   const semantic = order(semanticIds, '相关原话')
   const retrieval = { messages, fillCount }
   const lanes = fusionInputOf(retrieval, semantic)
-  const fused = fuseMessages({ ...lanes, originalQuery: 'alpha beta', tokenizer })
+  const fused = fuseMessages(lanes)
   return { fused, ids: fused.map(m => m.sessionId).join(''), fillKeys: lanes.fillKeys }
 }
 
@@ -257,6 +257,16 @@ it('向量与原查询重合不占五条纯语义名额，纯语义消息没有�
   expect(fused[0].via).toEqual(['original', 'semantic'])
   expect(fused[3]).toMatchObject({ tier: 'partial', matched: [], originalMatched: [], via: ['semantic'] })
   expect((await fuseSemantic([], 'abcdefgh')).ids).toBe('abcde')
+})
+
+it('六条向量独有消息有的含查询词，仍只留记忆投影后排名前五的消息', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const semantic = [...'abcdef'].map((id, i) => rank([hit(id, 1, i % 2 ? '相关原话' : 'alpha')], tokenizer)[0]!)
+  const memory = { name: 'memory', items: [{ id: 'm', target: JSON.stringify(['f', 0]), rank: 1 }] }
+  const fused = fuseMessages({ ...fusionInputOf({ messages: [], fillCount: 0 }, semantic), memory })
+  expect(fused.map(m => m.sessionId)).toEqual(['f', 'a', 'b', 'c', 'd'])
+  expect(fused.every(m => m.isPureSemantic && m.originalMatched.length === 0)).toBe(true)
+  expect(fused[1].matched).toEqual(['alpha'])
 })
 
 it('原话关键词和向量等权，同名次关键词在前，纯向量第一超过关键词第二', async () => {
