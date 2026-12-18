@@ -35,7 +35,7 @@
 
 <table align="center">
   <tr>
-    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="记忆页的记忆梦境视图" width="100%"><br>记忆梦境：每次整理了什么，不满意可以整次还原</td>
+    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="记忆页的记忆梦境视图" width="100%"><br>记忆梦境：自动整理维护记忆内容</td>
     <td align="center" width="50%"><img src="assets/screenshots/settings-search.png" alt="设置页的检索策略" width="100%"><br>检索：只查记忆、只查原话，或两路都查</td>
   </tr>
 </table>
