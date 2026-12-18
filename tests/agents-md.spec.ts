@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { chmod, readFile, writeFile, mkdir, readdir } from 'node:fs/promises'
+import { chmod, readFile, writeFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
 import { agentsMdPath, createAgentsMdWriter } from '../src/storage/agents-md.ts'
@@ -26,10 +26,10 @@ describe('createAgentsMdWriter.append', () => {
   let dir: string
   let file: string
   beforeEach(async () => {
-    dir = join(tmpdir(), `dsh-agents-md-${process.pid}-${Math.floor(performance.now() * 1000)}`)
-    await mkdir(dir, { recursive: true })
+    dir = await mkdtemp(join(tmpdir(), 'dsh-agents-md-'))
     file = join(dir, 'AGENTS.md')
   })
+  afterEach(() => rm(dir, { recursive: true, force: true }))
 
   it('文件不存在时建区块并含该行', async () => {
     await createAgentsMdWriter(file).append('用户偏好 pnpm')

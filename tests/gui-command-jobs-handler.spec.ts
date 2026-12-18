@@ -299,7 +299,14 @@ describe('跑得久的命令转成任务', () => {
   it('插件卸载：挂着的 await-job 回 job-gone，之后落定的结果取不到', async () => {
     const slow = slowRunner()
     const unload = new AbortController()
-    const e = env({ dreamsRunner: () => slow.runner, signal: unload.signal })
+    const rewritten = gate()
+    const e = env({
+      dreamsRunner: () => slow.runner, signal: unload.signal,
+      wrapViews: writer => ({
+        request: names => writer.request(names).finally(rewritten.open),
+        rewriteAll: () => writer.rewriteAll(), collectViews: () => writer.collectViews(), requestCheckups: () => writer.requestCheckups(),
+      }),
+    })
     const run = caller(e.command.handler, true)
     const first = run({ cmd: 'run-dreams', scope: W })
     await vi.advanceTimersByTimeAsync(GRACE_MS)
@@ -309,6 +316,8 @@ describe('跑得久的命令转成任务', () => {
     unload.abort()
     expect(await waiting).toEqual({ ok: false, cmd: 'await-job', code: 'job-gone' })
     slow.settle(completed)
+    // 卸载只清任务表，仍要等后台视图写完，才能删临时目录。
+    await rewritten.passed
     await vi.advanceTimersByTimeAsync(0)
     expect(await run({ cmd: 'await-job', jobId })).toEqual({ ok: false, cmd: 'await-job', code: 'job-gone' })
   })
