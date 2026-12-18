@@ -56,6 +56,7 @@ Upgrading from 0.2.1-beta.3:
   answers spread over several conversations are no longer dropped.
 - Each search returns up to about 2,400 tokens of past conversation
   (was 1,500) in up to eight excerpts (was five).
+- Development and CI now run against DeepSeek Harness v0.3.0-rc.4.
 
 ### Fixed
 

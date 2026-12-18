@@ -101,7 +101,7 @@ Everyone works with agents in their own way, and memory shouldn't be a rigid pre
 
 ## Installation
 
-Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.3.0-rc.2. The plugin is published as the npm package `dsh-plastic-memory`; installing it with the commands below is recommended and quick. Both the desktop app and the web version are supported; the desktop app currently gives the best experience.
+Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.3.0-rc.4. The plugin is published as the npm package `dsh-plastic-memory`; installing it with the commands below is recommended and quick. Both the desktop app and the web version are supported; the desktop app currently gives the best experience.
 
 **Desktop app (recommended)**: open the Plugins page in the sidebar, click Add plugin, enter the package name `dsh-plastic-memory` and confirm.
 
