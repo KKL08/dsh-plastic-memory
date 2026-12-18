@@ -386,11 +386,11 @@ describe('原话向量', () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 
-  it.each(['dialogue', 'both'] as const)('来源 %s 时无共同词也能找到三条原话，查询只发一次，逐词统计只算关键词', async source => {
+  it.each(['dialogue', 'both'] as const)('来源 %s 时无共同词也能找到四条原话，查询只发一次，逐词统计只算关键词', async source => {
     const { deps } = await indexed({ sessions: ['b', 'c', 'd', 'e'], source, records: [record({ id: 'mem_deploy', content: '发布' })] })
     const { text, result } = await run(deps, 'release')
-    expect(sessionOrder(text, ['b', 'c', 'd', 'e'])).toEqual(['b', 'c', 'd'])
-    expect(text.split('\n')).toContain('这几条按意思相近（向量近似）找到，没有命中查询词（b#11、c#11、d#11）。')
+    expect(sessionOrder(text, ['b', 'c', 'd', 'e'])).toEqual(['b', 'c', 'd', 'e'])
+    expect(text.split('\n')).toContain('这几条按意思相近（向量近似）找到，没有命中查询词（b#11、c#11、d#11、e#11）。')
     expect(text).toContain('release 0')
     expect(text).not.toMatch(/放宽|完整的词|命中：release/)
     if (source === 'both') expect(result.hits).toMatchObject([{ id: 'mem_deploy', basis: 'semantic' }])

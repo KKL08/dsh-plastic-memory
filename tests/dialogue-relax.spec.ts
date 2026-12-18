@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DialogueRecordStore, type DialogueSegmentInput } from '../src/storage/dialogue-records.ts'
 import { dialogueTokenizer, DIALOGUE_BM25_WEIGHTS, words } from '../src/search/dialogue-tokenizer.ts'
-import { createContextFilter, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS } from '../src/tools/dialogue-search.ts'
+import { createContextFilter, messageReader, queryAndRank, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS } from '../src/tools/dialogue-search.ts'
 import { messageBatch } from './helpers/dialogue-batch.ts'
 import { sqliteProbe, type SqliteProbe } from './helpers/sqlite-probe.ts'
 import { MESSAGE_INDEX_RULE, splitIntoSegments } from '../src/search/segments.ts'
@@ -146,11 +146,11 @@ describe('首轮补位', () => {
     expect(result.messages.map(message => message.segments.map(segment => segment.segment))).toEqual([[1, 0], [1, 0]])
   })
 
-  it('全中那批到了候选上限 300 条时不发补位查询、不计数，结果和不补位时逐字相同', async () => {
+  it('全中那批到了候选上限时不发补位查询、不计数，结果和不补位时逐字相同', async () => {
     const { add, filler, run, first, search } = await setup()
     // 填充消息够多，alpha、beta 都不到三成、不算常见词，没到上限时两项都会 OR 起来补位
     filler(1100)
-    add('all', Array.from({ length: 300 }, (_, i) => ({ text: `alpha beta ${i}` })))
+    add('all', Array.from({ length: DIALOGUE_CANDIDATE_LIMIT }, (_, i) => ({ text: `alpha beta ${i}` })))
     add('part', [{ text: 'alpha' }])
     const plain = run('alpha beta')
     search.mockClear()
@@ -158,20 +158,20 @@ describe('首轮补位', () => {
     const filled = first('alpha beta')
     expect(search).toHaveBeenCalledTimes(1)
     expect(counts).not.toHaveBeenCalled()
-    expect(filled.messages).toHaveLength(300)
+    expect(filled.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
     expect(filled).toEqual(plain)
   })
 
-  it('全中那批 299 条、没到候选上限时照旧补位', async () => {
+  it('全中那批比候选上限少一条时照旧补位', async () => {
     const { add, filler, first, search } = await setup()
     filler(1100)
-    add('all', Array.from({ length: 299 }, (_, i) => ({ text: `alpha beta ${i}` })))
+    add('all', Array.from({ length: DIALOGUE_CANDIDATE_LIMIT - 1 }, (_, i) => ({ text: `alpha beta ${i}` })))
     add('part', [{ text: 'alpha' }])
     const counts = vi.spyOn(db, 'countMessages')
     const filled = first('alpha beta')
     expect(search).toHaveBeenCalledTimes(2)
     expect(counts).toHaveBeenCalledTimes(1)
-    expect(refs(filled.messages.slice(299))).toEqual(['part:1'])
+    expect(refs(filled.messages.slice(DIALOGUE_CANDIDATE_LIMIT - 1))).toEqual(['part:1'])
     expect(filled.fillCount).toBe(1)
   })
 
@@ -307,7 +307,7 @@ it('放宽只发一条 OR 查询，同一段只保留一次并使用 OR 分数',
   expect(search).toHaveBeenCalledTimes(2)
   const relaxed = search.mock.calls[1]!
   expect(relaxed[1]).toBe([tokenizer.match('alpha')!.all, tokenizer.match('beta')!.all].join(' OR '))
-  expect(relaxed[2].limit).toBe(300)
+  expect(relaxed[2].limit).toBe(DIALOGUE_CANDIDATE_LIMIT)
   expect(keys(result.messages.flatMap(message => message.segments)).toSorted()).toEqual(['answer:1:0', 'answer:2:0', 'answer:3:0'])
   const alpha = db.search(gen, tokenizer.match('alpha')!.all, { limit: 100, weights: DIALOGUE_BM25_WEIGHTS, sessionIds: sessions })
   const beta = db.search(gen, tokenizer.match('beta')!.all, { limit: 100, weights: DIALOGUE_BM25_WEIGHTS, sessionIds: sessions })
@@ -434,7 +434,7 @@ it('放宽查询排除当前上下文，相同序号的其他会话仍可返回'
   const result = run('alpha beta', [1, 2])
   expect(result.messages.map(message => message.sessionId)).toEqual(['other'])
   expect(search.mock.calls[1]![1]).toBe(['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR '))
-  expect(search.mock.calls[1]![2].limit).toBe(300)
+  expect(search.mock.calls[1]![2].limit).toBe(DIALOGUE_CANDIDATE_LIMIT)
   for (const [, , opts] of search.mock.calls) expect(opts.excludeMessages).toEqual({ sessionId: 'cur', seqs: [1, 2] })
 })
 
@@ -464,14 +464,14 @@ it.each(['总数', '逐词计数', '放宽查询', '全中查询', '整条消息
   expect(result).toEqual({ ok: false, name: 'dialogue', timedOut: false })
 })
 
-it('全中查询保留三百段候选，超过六十段的命中仍可返回', async () => {
+it('全中查询保留到候选上限，超过六十段的命中仍可返回', async () => {
   const { add, run, search } = await setup()
   add('s', Array.from({ length: 305 }, () => ({ text: 'alpha beta' })))
   const result = run('alpha beta')
-  expect(result.messages).toHaveLength(300)
-  expect(search.mock.results[0]!.value).toHaveLength(300)
+  expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
+  expect(search.mock.results[0]!.value).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
   expect(search).toHaveBeenCalledTimes(1)
-  expect(search.mock.calls[0]![2].limit).toBe(300)
+  expect(search.mock.calls[0]![2].limit).toBe(DIALOGUE_CANDIDATE_LIMIT)
 })
 
 it.each(['同一段', '不同段'])('两个词在长回答的%s时，消息命中项数让它进入候选并排在单词消息前', async placement => {

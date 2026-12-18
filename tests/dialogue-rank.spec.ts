@@ -251,12 +251,12 @@ it('向量也命中的补位消息只按新路计分，仍保留原来的关键�
   for (const i of [1, 3]) expect(fused[i]).toMatchObject({ via: ['semantic'], matched: ['alpha'] })
 })
 
-it('向量与原查询重合不占三条纯语义名额，纯语义消息没有关键词证据', async () => {
-  const { fused, ids } = await fuseSemantic(['alpha'], 'abcde')
-  expect(ids).toBe('abcd')
+it('向量与原查询重合不占五条纯语义名额，纯语义消息没有关键词证据', async () => {
+  const { fused, ids } = await fuseSemantic(['alpha'], 'abcdefg')
+  expect(ids).toBe('abcdef')
   expect(fused[0].via).toEqual(['original', 'semantic'])
   expect(fused[3]).toMatchObject({ tier: 'partial', matched: [], originalMatched: [], via: ['semantic'] })
-  expect((await fuseSemantic([], 'abcdef')).ids).toBe('abc')
+  expect((await fuseSemantic([], 'abcdefgh')).ids).toBe('abcde')
 })
 
 it('原话关键词和向量等权，同名次关键词在前，纯向量第一超过关键词第二', async () => {

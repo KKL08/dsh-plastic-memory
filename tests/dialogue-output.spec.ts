@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DialogueRecordStore, type DialogueSegmentInput } from '../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
-import { createContextFilter, finishDialogue, retrieveDialogue, renderDialogueSearch } from '../src/tools/dialogue-search.ts'
+import { createContextFilter, DIALOGUE_CANDIDATE_LIMIT, finishDialogue, retrieveDialogue, renderDialogueSearch } from '../src/tools/dialogue-search.ts'
 import type { DialogueFusionInput, DialogueSearchDeps } from '../src/tools/dialogue-search.ts'
 import { renderSearchResult, type SearchContext } from '../src/tools/search.ts'
 import { finalizeSearch } from '../src/tools/search-budget.ts'
@@ -116,14 +116,14 @@ it('放宽计数来自范围内消息，候选之外的命中也计入并点名�
   expect(text).toContain('命中：alpha、beta')
 })
 
-it.each([5, 70, 301])('首轮有 %s 条缺词消息时保留候选池上限，不加缺词条数说明', async count => {
+it.each([5, 70, DIALOGUE_CANDIDATE_LIMIT + 1])('首轮有 %s 条缺词消息时保留候选池上限，不加缺词条数说明', async count => {
   const { finish, retrieval } = await setup(Array.from({ length: count }, (_, i) => row(i * 10, i * 10 + 1, 'alpha')), 'alpha beta gamma')
   const text = renderDialogueSearch(await finish())
   expect(text).not.toContain('只含部分关键词')
   expect(text).not.toContain('下面只列前')
-  expect(retrieval.messages).toHaveLength(Math.min(count, 300))
-  expect(retrieval.relaxation.partialMessages).toBe(Math.min(count, 300))
-  expect(retrieval.relaxation.isLimited).toBe(count > 300)
+  expect(retrieval.messages).toHaveLength(Math.min(count, DIALOGUE_CANDIDATE_LIMIT))
+  expect(retrieval.relaxation.partialMessages).toBe(Math.min(count, DIALOGUE_CANDIDATE_LIMIT))
+  expect(retrieval.relaxation.isLimited).toBe(count > DIALOGUE_CANDIDATE_LIMIT)
 })
 
 it('第一名在不同段里含全部词时按全中给出、不加放宽说明，候选按查询顺序、展示按给出的段序合并命中词', async () => {

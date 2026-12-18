@@ -232,7 +232,7 @@ export function projectMemoryLane(lane: FusionLane, order: readonly DialogueMess
 // 同名次的向量命中和关键词命中贡献相同。
 const SEMANTIC_WEIGHT = 1
 // 限制没有关键词证据的消息，避免它们占满输出窗口。
-const SEMANTIC_LIMIT = 3
+const SEMANTIC_LIMIT = 5
 
 /** 先合原话各路，再投影记忆。 */
 export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {

@@ -153,7 +153,7 @@ export function shareDialogueReads(deps: DialogueSearchDeps): DialogueSearchDeps
 /** 放宽时剔除覆盖三成消息的常见词，避免常见单字占满候选。 */
 export const COMMON_TERM_RATIO = 0.3
 /** 全中查询和放宽查询各取最多这么多条消息。 */
-export const DIALOGUE_CANDIDATE_LIMIT = 300
+export const DIALOGUE_CANDIDATE_LIMIT = 100
 /** 消息命中项数排序的项数上限，由基准定。 */
 export const COVERAGE_ORDER_MAX_TERMS = 8
 /** 按码点限制原话查询长度，控制计数和全文表达式的大小。 */
@@ -214,7 +214,7 @@ function relaxedQuery(store: DialogueSearchDeps['store'], gen: number, terms: st
     const matched = terms.filter((_, i) => isHit(i))
     return toCandidate(row, { tier: 'partial', matched, matchedTermCount: kept.filter(isHit).length })
   })
-  // 保留项太多时 SQL 只按 bm25 取回，在这 300 条里按保留项命中数重排，同数保持 bm25 的顺序
+  // 保留项太多时 SQL 只按 bm25 取回，在取回的候选里按保留项命中数重排，同数保持 bm25 的顺序
   if (!isCoverageOrder) candidates.sort((a, b) => b.matchedTermCount - a.matchedTermCount)
   return {
     candidates, match, isLimited: rows.length === DIALOGUE_CANDIDATE_LIMIT,

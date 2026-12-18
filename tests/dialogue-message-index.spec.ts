@@ -16,6 +16,7 @@ import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import {
   createContextFilter, finishDialogue, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS,
   type DialogueFusionInput, type DialogueRetrieval, type DialogueSearchDeps,
+  DIALOGUE_CANDIDATE_LIMIT,
 } from '../src/tools/dialogue-search.ts'
 import { fuseMessages, termMatchesOf, type DialogueMessageCandidate } from '../src/search/dialogue-rank.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_REREAD_EMPTY_NOTE, omittedNote } from '../src/search/dialogue-format.ts'
@@ -611,7 +612,7 @@ describe('检索', () => {
     expect(result.messages.map(m => [keyOf(m), m.tier, m.matched]).sort()).toEqual([['single#1', 'all', ['alpha', 'beta']], ['split#1', 'all', ['alpha', 'beta']]])
   })
 
-  it('每项都是整词的消息全中、有一项只是词的一部分的仅子串，全中排前；三百多条仅子串的消息分数更好也压不掉它', () => {
+  it('每项都是整词的消息全中、有一项只是词的一部分的仅子串，全中排前；超过候选上限的仅子串消息分数更好也压不掉它', () => {
     // 用分词器实际分出的结果造：「加上写锁」里「写锁」成词，「抄写锁定」里只是跨词边界的子串
     expect(tokenizer.columns('加上写锁').w.split(' ')).toContain('写锁')
     expect(tokenizer.columns('抄写锁定').w.split(' ')).not.toContain('写锁')
@@ -620,7 +621,7 @@ describe('检索', () => {
     put('whole', [[`加上写锁 timeout ${'padding '.repeat(1000)}`]])
     put('part', Array.from({ length: 320 }, () => ['抄写锁定 timeout']))
     const result = run('写锁 timeout')
-    expect(result.messages).toHaveLength(300)
+    expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
     expect(result.messages[0]).toMatchObject({ sessionId: 'whole', tier: 'all' })
     expect(result.messages.slice(1).every(m => m.sessionId === 'part' && m.tier === 'substring')).toBe(true)
     expect(result.messages[0]!.score).toBeGreaterThan(result.messages[1]!.score)
@@ -635,13 +636,13 @@ describe('检索', () => {
     expect(run('写锁').messages.map(m => [keyOf(m), m.tier]).sort()).toEqual([['s#1', 'all'], ['s#2', 'all']])
   })
 
-  it('一条长消息 50 段都整词命中、另有 400 条只是子串命中：候选是 300 条不同的消息，长消息只占一条', () => {
+  it('一条长消息 50 段都整词命中、另有 400 条只是子串命中：候选是上限条数的不同消息，长消息只占一条', () => {
     const { put, run } = library()
     put('long', [Array.from({ length: 50 }, (_, i) => `加上写锁 第${i}段。`)])
     put('part', Array.from({ length: 400 }, () => ['抄写锁定']))
     const result = run('写锁')
-    expect(result.messages).toHaveLength(300)
-    expect(new Set(result.messages.map(keyOf)).size).toBe(300)
+    expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
+    expect(new Set(result.messages.map(keyOf)).size).toBe(DIALOGUE_CANDIDATE_LIMIT)
     expect(result.messages.filter(m => m.sessionId === 'long')).toHaveLength(1)
     expect(result.messages[0]).toMatchObject({ sessionId: 'long', tier: 'all', segmentCount: 50 })
   })
@@ -676,14 +677,14 @@ describe('检索', () => {
       expect(result.messages.find(m => m.sessionId === 'bing')).toMatchObject({ matched: ['gamma'], matchedTermCount: 1 })
     })
 
-    it('保留 9 项、超过 300 条命中：只在取回的 300 条里按命中项数排（池外命中更多的不保证进来）', () => {
+    it('保留 9 项、命中超过候选上限：只在取回的候选里按命中项数排（池外命中更多的不保证进来）', () => {
       const { put, run } = library()
       const terms = Array.from({ length: 9 }, (_, i) => `qzterm${String.fromCharCode(97 + i)}`)
       put('filler', fillers(400))
       put('many', Array.from({ length: 320 }, (_, i) => [`${terms[i % 9]} ${i % 3 === 0 ? terms[(i + 1) % 9] : ''}`]))
       const result = run(terms.join(' '))
       expect(result.relaxation).toMatchObject({ isRelaxed: true, isLimited: true })
-      expect(result.messages).toHaveLength(300)
+      expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
       const counts = result.messages.map(m => m.matchedTermCount)
       expect(counts).toEqual(counts.toSorted((a, b) => b - a))
       expect(counts[0]).toBe(2)
@@ -874,21 +875,21 @@ describe('检索', () => {
       ])
     })
 
-    it('300 条约 300 token 的候选全部正常挑段', () => {
+    it('候选上限条数、每条约 300 token 的候选全部正常挑段', () => {
       const { put, run } = library()
-      put('s', Array.from({ length: 300 }, () => ['汉'.repeat(250), `needle ${'汉'.repeat(230)}`]))
+      put('s', Array.from({ length: DIALOGUE_CANDIDATE_LIMIT }, () => ['汉'.repeat(250), `needle ${'汉'.repeat(230)}`]))
       const result = run('needle')
-      expect(result.messages).toHaveLength(300)
+      expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
       expect(result.messages.every(m => picked(m).join() === [[1, ['needle']]].join())).toBe(true)
     })
 
     it('融合、装填和最终说明按实际给出的段算，「另有 N 条」等于没给出的消息数', async () => {
       const { put, run, finish } = library()
-      put('orig', Array.from({ length: 60 }, () => long('needle anchor')))
-      put('more', Array.from({ length: 60 }, () => long('needle anchor')))
+      put('orig', Array.from({ length: 50 }, () => long('needle anchor')))
+      put('more', Array.from({ length: 50 }, () => long('needle anchor')))
       const original = run('needle anchor')
       const fused = fuseMessages({ original: original.messages, originalQuery: original.query, tokenizer })
-      expect(fused).toHaveLength(120)
+      expect(fused).toHaveLength(100)
       const source = new Map(original.messages.map(m => [keyOf(m), m]))
       for (const message of fused) {
         const from = source.get(keyOf(message))!
@@ -899,7 +900,7 @@ describe('检索', () => {
       const hits = finished.windows.flatMap(w => w.messages).filter(m => m.isHit)
       expect(hits.length).toBeGreaterThan(0)
       for (const hit of hits) expect(hit.matched).toEqual([...new Set(hit.segments.flatMap(s => s.matched))])
-      expect(finished.omitted).toBe(omittedNote(120 - new Set(hits.map(keyOf)).size))
+      expect(finished.omitted).toBe(omittedNote(100 - new Set(hits.map(keyOf)).size))
     })
   })
 
