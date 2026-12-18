@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import type { PendingDecisionsStore, PendingTable } from '../src/governance/decisions.ts'
 import { executeUndo } from '../src/tools/undo.ts'
@@ -51,6 +51,7 @@ describe('撤销改指令文件里的一句', () => {
     const c = await ruleCard()
     const operationId = await applied(c)
     const dir = await mkdtemp(join(tmpdir(), 'pm-rule-edit-elsewhere-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
     const layer = where === 'global' ? GLOBAL_SCOPE_KEY : join(dir, 'other')
     if (where === 'project') await mkdir(layer)
     const path = join(where === 'global' ? dir : layer, 'AGENTS.md')

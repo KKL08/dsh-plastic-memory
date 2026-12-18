@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { afterAll } from 'vitest'
 import { ruleId } from '../../src/governance/instruction-rules.ts'
 import type { ReadInstructions } from '../../src/governance/instructions.ts'
 import { GLOBAL_SCOPE_KEY, scopeKey } from '../../src/scope.ts'
@@ -24,9 +25,16 @@ export function listingOf(files: () => readonly ListedFile[]): ReadInstructions 
   })
 }
 
+// 有的夹具在收集用例时就建项目，统一等测试文件跑完再删。
+const roots: string[] = []
+afterAll(async () => {
+  await Promise.all(roots.map(root => rm(root, { recursive: true, force: true })))
+})
+
 /** 一个临时项目目录和它的 AGENTS.md：写入给定原文，清单里列这一份（项目层）。 */
 export async function projectFile(text: string | Buffer, name = 'AGENTS.md') {
   const root = await mkdtemp(join(tmpdir(), 'pm-rule-edit-'))
+  roots.push(root)
   const project = join(root, 'project')
   await mkdir(project)
   const path = join(project, name)

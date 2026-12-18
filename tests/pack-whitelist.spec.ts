@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { isolationRoot } from './home-guard.ts'
 
 const script = resolve('scripts/check-pack-whitelist.sh')
 const realPkg = JSON.parse(readFileSync('package.json', 'utf8')) as Record<string, unknown> & {
@@ -39,7 +40,9 @@ function packageCopy(edit: (pkg: typeof realPkg) => void = () => {}, extraFiles:
 }
 
 function check(cwd: string, ...args: string[]) {
-  const r = spawnSync('bash', [script, ...args], { cwd, encoding: 'utf8' })
+  const r = spawnSync('bash', [script, ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, NODE_COMPILE_CACHE: join(isolationRoot(), 'node-compile-cache') },
+  })
   return { status: r.status, output: `${r.stdout}${r.stderr}` }
 }
 

@@ -1,8 +1,9 @@
-import { promises as realFs, rmSync } from 'node:fs'
+import { promises as realFs } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import fc from 'fast-check'
+import { afterAll } from 'vitest'
 
 /**
  * 交错测试夹具：让 fast-check 的调度器决定文件系统调用的全序。
@@ -349,18 +350,19 @@ async function observe<W, Op>(subject: Subject<W, Op>, w: W, root: string, outco
   }
 }
 
-/** 铺好的初始盘面：seedKey → 模板目录。进程退出时删掉。 */
+/** 铺好的初始盘面：seedKey → 模板目录。测试文件跑完后删掉。 */
 const templates = new Map<string, Promise<string>>()
-let templateParent: string | undefined
 let templateParentReady: Promise<string> | undefined
-process.once('exit', () => { if (templateParent !== undefined) rmSync(templateParent, { recursive: true, force: true }) })
+afterAll(async () => {
+  if (templateParentReady !== undefined) await realFs.rm(await templateParentReady, { recursive: true, force: true })
+})
 
 async function templateFor<W, Op>(subject: Subject<W, Op>, key: string): Promise<string> {
   const cache = currentCase.getStore()?.templates ?? templates
   let dir = cache.get(key)
   if (dir === undefined) {
     dir = (async () => {
-      templateParentReady ??= realFs.mkdtemp(join(tmpdir(), 'pm-interleave-seed-')).then(path => realFs.realpath(path)).then(path => { templateParent = path; return path })
+      templateParentReady ??= realFs.mkdtemp(join(tmpdir(), 'pm-interleave-seed-')).then(path => realFs.realpath(path))
       const root = await realFs.mkdtemp(join(await templateParentReady, 's-'))
       await subject.seed(await subject.world(root, undefined), root)
       return root

@@ -1,10 +1,10 @@
 // 插件页卡片图标：宿主读 package.json 顶层 icon（相对包根，SVG/PNG/JPEG/WebP，不超过 256 KiB），
 // 文件必须随包发布，两份发布清单（package.json files 与 publish-shape 改写）都要带上。
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { icon?: string; files: string[] }
 
@@ -18,7 +18,9 @@ describe('插件图标', () => {
 
   it('图标在两份发布清单里', () => {
     expect(pkg.files).toContain('assets/icon.svg')
-    const out = join(mkdtempSync(join(tmpdir(), 'pm-shape-')), 'package.json')
+    const dir = mkdtempSync(join(tmpdir(), 'pm-shape-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const out = join(dir, 'package.json')
     execFileSync(process.execPath, ['scripts/publish-shape.cjs', 'package.json', out])
     const shaped = JSON.parse(readFileSync(out, 'utf8')) as { icon?: string; files: string[] }
     expect(shaped.files).toContain('assets/icon.svg')
@@ -45,7 +47,9 @@ describe('插件页详情文档', () => {
   it('文档里的本地图片都在两份发布清单里', () => {
     const images = docs.flatMap(({ detail }) =>
       [...readFileSync(detail!, 'utf8').matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)].map(m => m[1]!).filter(src => !/^[a-z]+:/i.test(src)))
-    const out = join(mkdtempSync(join(tmpdir(), 'pm-shape-')), 'package.json')
+    const dir = mkdtempSync(join(tmpdir(), 'pm-shape-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const out = join(dir, 'package.json')
     execFileSync(process.execPath, ['scripts/publish-shape.cjs', 'package.json', out])
     const shaped = JSON.parse(readFileSync(out, 'utf8')) as { files: string[] }
     for (const src of images) {

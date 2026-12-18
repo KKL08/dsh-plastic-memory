@@ -15,8 +15,8 @@ export interface HttpFixtureConfig {
   sentinel: string
 }
 
-/** 成功流验证体检落盘；两种 550 正文分别验证状态码分类和认证类型的优先级；suggestion 核对出处后回固定的处理建议。 */
-export type HttpFixtureMode = 'success' | 'auth' | 'server' | 'auth-type' | 'suggestion'
+/** 成功流验证体检落盘；两种 550 正文分别验证状态码分类和认证类型的优先级；suggestion 核对出处后回固定的处理建议；compaction、overflow、pressure 用于压缩后补发快照，overflow 和 pressure 只影响一次对话请求，摘要和后续请求照常回文本。 */
+export type HttpFixtureMode = 'success' | 'auth' | 'server' | 'auth-type' | 'suggestion' | 'compaction' | 'overflow' | 'pressure'
 
 /** HTTP 实收值；provider 是 URL 对应的官方路由，GET 没有模型字段。 */
 export interface HttpRequestRecord {
@@ -39,6 +39,8 @@ export interface HttpFixture {
   expectedSources: readonly [string, string] | undefined
   /** suggestion 模式下每个对话请求缺了哪几段出处（如「记忆 A 的出处」）；空数组表示两段都带着。 */
   sourceChecks: string[][]
+  /** 压缩前后各次请求的用户消息正文，供验证插件核对下一轮实际发出的快照。 */
+  compactionInputs: string[]
   fetch: typeof fetch
 }
 
@@ -63,14 +65,16 @@ export function createHttpFixtureConfig(): HttpFixtureConfig {
 /** 不保存原 fetch，因此未匹配的 URL 或方法没有放行外网的路径。 */
 export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
   const fixture: HttpFixture = {
-    config, mode: 'auth', requests: [], expectedSources: undefined, sourceChecks: [],
+    config, mode: 'auth', requests: [], expectedSources: undefined, sourceChecks: [], compactionInputs: [],
     fetch: async (input, init) => {
       const request = new Request(input, init)
       const { url, method } = request
       const isModels = url === config.modelsUrl && method === 'GET'
       const isMessages = url === config.messagesUrl && method === 'POST'
       const matched = isModels || isMessages
-      const status = matched ? (isModels || fixture.mode === 'auth' ? 401 : fixture.mode === 'success' || fixture.mode === 'suggestion' ? 200 : 550) : null
+      const { mode } = fixture
+      const status = !matched ? null : isModels || mode === 'auth' ? 401
+        : mode === 'server' || mode === 'auth-type' ? 550 : mode === 'overflow' ? 400 : 200
       const body = await request.text()
       const model = isMessages && body !== '' ? (JSON.parse(body) as { model?: string }).model ?? null : null
       fixture.requests.push({
@@ -78,9 +82,18 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
         provider: matched ? config.provider : null, model, matched, status,
       })
       if (status === null) throw new Error(`未匹配的 HTTP 请求：${method} ${url}`)
-      if (isMessages && fixture.mode === 'success') return semanticResponse(body, config.model)
-      if (isMessages && fixture.mode === 'suggestion') return suggestionResponse(body, config.model, fixture)
-      const type = isModels || fixture.mode !== 'server' ? 'authentication_error' : 'api_error'
+      if (isMessages && mode === 'success') return semanticResponse(body, config.model)
+      if (isMessages && mode === 'suggestion') return suggestionResponse(body, config.model, fixture)
+      if (isMessages && (mode === 'compaction' || mode === 'overflow' || mode === 'pressure')) {
+        fixture.compactionInputs.push(userTextOf(body))
+        fixture.mode = 'compaction'
+        if (mode === 'overflow') {
+          return Response.json({ error: { type: 'invalid_request_error', message: 'context_length_exceeded' } }, { status })
+        }
+        if (mode === 'pressure') return replyStream({ tool: 'memory_health' }, config.model)
+        return replyStream('已整理项目约定。', config.model)
+      }
+      const type = isModels || mode !== 'server' ? 'authentication_error' : 'api_error'
       return Response.json({ error: { type, message: config.sentinel } }, { status })
     },
   }
@@ -96,7 +109,7 @@ function userTextOf(body: string): string {
 function semanticResponse(body: string, model: string): Response {
   const id = /^- id=(\S+) type=/m.exec(userTextOf(body))?.[1]
   if (id === undefined) throw new Error('成功响应需要语义扫描请求中的记忆 ID')
-  return textStream(JSON.stringify({ findings: [{
+  return replyStream(JSON.stringify({ findings: [{
     type: 'unclear', memoryIds: [id], summary: '这条约定的适用范围尚不明确', suggestedAction: '补充适用范围和执行条件',
   }] }), model)
 }
@@ -113,17 +126,20 @@ function suggestionResponse(body: string, model: string, fixture: HttpFixture): 
     .filter((heading, i) => !sections.some(s => s.startsWith(`## ${heading}\n`) && s.includes(JSON.stringify(expected[i]))))
   fixture.sourceChecks.push(missing)
   if (missing.length > 0) throw new Error(`建议请求缺出处：${missing.join('、')}`)
-  return textStream(JSON.stringify(FIXED_SUGGESTION), model)
+  return replyStream(JSON.stringify(FIXED_SUGGESTION), model)
 }
 
-/** 把一段模型输出包成完整的流式响应：开头、一个文本块、结束原因 end_turn，用量合计 30。 */
-function textStream(text: string, model: string): Response {
+/** 工具调用报告的输入用量达到该会话的压缩阈值，下一步由宿主自动压缩。普通文本流仍计 30。 */
+function replyStream(reply: string | { tool: string }, model: string): Response {
+  const isTool = typeof reply !== 'string'
+  const block = isTool ? { type: 'tool_use', id: 'call_health', name: reply.tool, input: {} } : { type: 'text', text: '' }
+  const delta = isTool ? { type: 'input_json_delta', partial_json: '{}' } : { type: 'text_delta', text: reply }
   const events = [
-    { type: 'message_start', message: { id: 'msg_checkup', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
-    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'message_start', message: { id: 'msg_checkup', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: isTool ? 65_536 : 10, output_tokens: 0 } } },
+    { type: 'content_block_start', index: 0, content_block: block },
+    { type: 'content_block_delta', index: 0, delta },
     { type: 'content_block_stop', index: 0 },
-    { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } },
+    { type: 'message_delta', delta: { stop_reason: isTool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } },
     { type: 'message_stop' },
   ]
   return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
