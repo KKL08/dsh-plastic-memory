@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Past-conversation passages that semantic search found now list the
+  query terms they contain. They used to say no query term matched, even
+  when the message contained some.
+- The estimate shown before turning on semantic search, or switching its
+  endpoint, is no longer understated when some memory files or folders
+  can't be read. The dialog and the progress line now say it isn't
+  available this time.
+- When Brewing Dreams can't read its saved model choice, the run is now
+  marked as failed and the overview asks you to choose the model again
+  in Settings. Before, the run could finish as if nothing went wrong,
+  or show only a generic error.
+
 ## [0.2.1-beta.4] - 2026-12-18
 
 Upgrading from 0.2.1-beta.3:
