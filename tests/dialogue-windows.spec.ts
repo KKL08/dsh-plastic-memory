@@ -37,11 +37,12 @@ it('靠后的桥接消息把两侧连成一个窗口', () => {
   expect(fill.windows[0]!.rank).toBe(0)
   expect(fill.windows[0]!.messages.filter(m => m.isHit).map(m => m.seq)).toEqual([2, 5, 8])
 })
-it('只留最好的五个窗口，靠后的同窗命中不另占名额', () => {
-  const messages = [2, 12, 22, 32, 42, 52, 3].map((seq, rank) => message(seq, rank))
-  const fill = buildWindows(inputOf(messages, { neighbors: neighborsFor(messages, { s: range(0, 55) }) }))
-  expect(fill.windows.map(w => w.rank)).toEqual([0, 1, 2, 3, 4])
-  expect(hitsOf(fill).map(h => h[1])).toEqual([2, 12, 22, 32, 42, 3])
+it('只留最好的几个窗口，靠后的同窗命中不另占名额', () => {
+  const spaced = Array.from({ length: DIALOGUE_MAX_WINDOWS + 1 }, (_, i) => 2 + i * 10)
+  const messages = [...spaced, 3].map((seq, rank) => message(seq, rank))
+  const fill = buildWindows(inputOf(messages, { neighbors: neighborsFor(messages, { s: range(0, spaced.at(-1)! + 3) }) }))
+  expect(fill.windows.map(w => w.rank)).toEqual(Array.from({ length: DIALOGUE_MAX_WINDOWS }, (_, i) => i))
+  expect(hitsOf(fill).map(h => h[1])).toEqual([...spaced.slice(0, DIALOGUE_MAX_WINDOWS), 3])
   expect(fill.omitted).toBe(1)
 })
 it('三十条相邻命中只占一窗，另一会话的第二名先装', () => {
@@ -132,10 +133,11 @@ it('任何候选消息都不当邻居，包括未装入和名额之外的候选'
   expect(buildWindows(inputOf([a, attached], { neighbors: new Map([[messageKey(a), { after: neighbor(2) }]]), attachedTurns: new Set([turnKey(attached)]) })).units.map(u => u.seq)).toEqual([1])
 })
 it('名额之外的窗口含相邻候选时，两条候选都不以邻居输出', () => {
-  const messages = [...range(1, 5).map((seq, rank) => message(seq, rank, `other${seq}`)), message(10, 5), message(11, 6)]
+  const others = range(1, DIALOGUE_MAX_WINDOWS)
+  const messages = [...others.map((seq, rank) => message(seq, rank, `other${seq}`)), message(10, DIALOGUE_MAX_WINDOWS), message(11, DIALOGUE_MAX_WINDOWS + 1)]
   const neighbors = neighborsFor(messages.filter(m => m.sessionId === 's'), { s: range(9, 12) })
   const fill = buildWindows(inputOf(messages, { neighbors }))
-  expect(fill.windows.map(w => w.sessionId)).toEqual(['other1', 'other2', 'other3', 'other4', 'other5'])
+  expect(fill.windows.map(w => w.sessionId)).toEqual(others.map(seq => `other${seq}`))
   expect(fill.units.filter(u => u.sessionId === 's')).toEqual([])
   expect(fill.omitted).toBe(2)
 })

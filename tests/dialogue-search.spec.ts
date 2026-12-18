@@ -232,7 +232,7 @@ it('只有原话时不计记忆召回', async () => {
   deps.sessionRecall = { injectedCore: () => undefined, markRecalled }
   await search(deps, 'dialogue'); expect(markRecalled).not.toHaveBeenCalled()
 })
-it.each([[undefined, 6], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] as const)('预算配置 %s 按三百取整，分段按序拼回，引用展开整条消息', async (configured, expectedSegments) => {
+it.each([[undefined, 9], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] as const)('预算配置 %s 按三百取整，分段按序拼回，引用展开整条消息', async (configured, expectedSegments) => {
   const { deps, host, noReview, workspaceOf, gen, tokenizer } = await setup()
   const id = 'long'
   const parts = Array.from({ length: 12 }, (_, i) => `部署${i}` + '甲'.repeat(398))
@@ -243,7 +243,7 @@ it.each([[undefined, 6], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] a
   deps.dialogue!.budget = () => configured ?? NaN
   const { searchDialogue } = await import('../src/tools/dialogue-search.ts')
   const result = await searchDialogue({ query: '部署' }, { workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } }, deps.dialogue!)
-  expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? 1500)
+  expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? 2400)
   const message = result.windows[0]!.messages[0]!
   expect(message.at).toBe(1000)
   expect(message.segmentCount).toBe(12)

@@ -37,7 +37,7 @@ const turn = (seq: number) => event(seq, 'turn/start')
 const logOf = (id: string, events: RawEvent[]): SessionLog => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events })
 const LONG = (ch: string, n = 400) => ch.repeat(n)
 /** 八个会话各一条命中，比默认的窗口数多三个。 */
-const MANY = Array.from({ length: 8 }, (_, i) => `w${i + 1}`)
+const MANY = Array.from({ length: DIALOGUE_MAX_WINDOWS + 3 }, (_, i) => `w${i + 1}`)
 /** 三段的一条消息：每段都含检索词，每段约两百多 token。 */
 const THREE_PARTS = ['甲', '乙', '丙'].map(ch => `写锁 ${LONG(ch, 400)}`).join('\n\n')
 /** 五个会话各一条两段的长消息，独立原话合计超过输出上限。 */
@@ -307,7 +307,7 @@ describe('窗口和名额', () => {
   /** 结果里出现的会话（按会话头）。 */
   const sessionsIn = (text: string) => MANY.filter(id => text.includes(`会话${id} ·`))
 
-  it('前几个窗口的命中都给过、后面还有新的命中：后面的补上来；说明行最多列五个引用、多的写明几个没列', async () => {
+  it('前几个窗口的命中都给过、后面还有新的命中：后面的补上来；说明行列出的引用有上限、多的写明几个没列', async () => {
     const { search } = await setup({ sessions: MANY, source: 'dialogue' })
     const first = await search('写锁')
     const firstShown = sessionsIn(first.dialogueText)
@@ -327,7 +327,7 @@ describe('窗口和名额', () => {
     expect(all).toContain(`有 ${MANY.length} 条消息命中的段在本会话里已经给过全文`)
     expect(occurrences(all, '#11')).toBe(GIVEN_BEFORE_MAX_REFS)
     expect(all).toContain(`（只列前 ${GIVEN_BEFORE_MAX_REFS} 个，其余 ${MANY.length - GIVEN_BEFORE_MAX_REFS} 个没有列出）`)
-    // 引用按名次：第一次排在前面的五条
+    // 引用按名次：第一次排在前面的那几条
     expect(firstShown.every(id => all.includes(`${id}#11`))).toBe(true)
   })
 

@@ -2,8 +2,8 @@ import type { DialogueNeighbor, DialogueNeighbors } from '../storage/dialogue-re
 import { hasAllTerms, messageKey, segmentKey } from './dialogue-rank.ts'
 import type { DialogueSegment, FilledDialogueSegment, FusedDialogueMessage } from './dialogue-rank.ts'
 
-/** 默认保留五个独立窗口，在上下文跨度与原话预算之间取舍。 */
-export const DIALOGUE_MAX_WINDOWS = 5
+/** 默认保留八个独立窗口，在上下文跨度与原话预算之间取舍。 */
+export const DIALOGUE_MAX_WINDOWS = 8
 /** 邻居只提供开头二百码点，把主要预算留给命中正文。 */
 export const NEIGHBOR_MAX_CHARS = 200
 /** 输入已完成消息融合、权限过滤和附属轮归属；装填不再判档。 */

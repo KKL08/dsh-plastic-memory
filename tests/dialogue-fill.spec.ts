@@ -16,6 +16,7 @@ import { quoteTurnKey } from '../src/search/memory-quotes.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { sqliteProbe, type SqliteProbe } from './helpers/sqlite-probe.ts'
 import { messageBatch } from './helpers/dialogue-batch.ts'
+import { DIALOGUE_MAX_WINDOWS } from '../src/search/dialogue-windows.ts'
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
 let db: DialogueRecordStore
@@ -67,8 +68,8 @@ it('各名命中都给匹配段和相邻消息，同消息未匹配段不会自�
   expect(messages(result).find(message => message.seq === 11)).toMatchObject({ isHit: false })
 })
 
-it.each(['alpha beta gamma', 'alpha beta gamma delta epsilon'])('查询 %s 的缺词消息给全文，省略按五个窗口计', async query => {
-  // 每组之间留四条对话，保证五个窗口上限不会被邻接合窗掩盖。
+it.each(['alpha beta gamma', 'alpha beta gamma delta epsilon'])('查询 %s 的缺词消息给全文，省略按窗口上限计', async query => {
+  // 每组之间留四条对话，保证窗口上限不会被邻接合窗掩盖。
   const rows = Array.from({ length: 10 }, (_, i) => [
     row(i, i * 10 + 1, '前面的问话', { speaker: 'user' }),
     row(i, i * 10 + 2, 'alpha beta ' + '余'.repeat(40)),
@@ -77,11 +78,11 @@ it.each(['alpha beta gamma', 'alpha beta gamma delta epsilon'])('查询 %s 的�
   ]).flat()
   const { finish } = await setup(rows, query)
   const result = await finish()
-  expect(result.windows).toHaveLength(5)
-  expect(result.fill!.units.filter(segment => segment.isHit)).toHaveLength(5)
-  expect(result.fill!.units.filter(segment => !segment.isHit)).toHaveLength(10)
+  expect(result.windows).toHaveLength(DIALOGUE_MAX_WINDOWS)
+  expect(result.fill!.units.filter(segment => segment.isHit)).toHaveLength(DIALOGUE_MAX_WINDOWS)
+  expect(result.fill!.units.filter(segment => !segment.isHit)).toHaveLength(2 * DIALOGUE_MAX_WINDOWS)
   expect(result.fill!.units.every(segment => segment.isFull)).toBe(true)
-  expect(result.fill!.omitted).toBe(5)
+  expect(result.fill!.omitted).toBe(10 - DIALOGUE_MAX_WINDOWS)
 })
 
 it.each(['assistant', 'user', 'tool'])('命中 %s 时带紧邻的用户或助手消息', async speaker => {
@@ -410,12 +411,12 @@ describe('补位消息的装填', () => {
     expect(finalize(after, [...unlimited].length - 1)).toBe(tight)
   })
 
-  it('全中那批占满五个窗口时补位消息一条不给，没有列出的条数只计全中那批', async () => {
-    // 七处全中、三处补位，每处后面隔四条闲话，互不合窗
+  it('全中那批占满窗口时补位消息一条不给，没有列出的条数只计全中那批', async () => {
+    // 全中比窗口上限多两处、三处补位，每处后面隔四条闲话，互不合窗
     const group = (turn: number, text: string) => [row(turn, turn + 1, text), ...[2, 3, 4, 5].map(k => row(turn, turn + k, '闲话', { speaker: 'user' }))]
     const rows = [
-      ...Array.from({ length: 7 }, (_, i) => group(i * 10, 'alpha beta 第' + i + '处')).flat(),
-      ...Array.from({ length: 3 }, (_, i) => group(100 + i * 10, 'alpha 只有一项 ' + i)).flat(),
+      ...Array.from({ length: DIALOGUE_MAX_WINDOWS + 2 }, (_, i) => group(i * 10, 'alpha beta 第' + i + '处')).flat(),
+      ...Array.from({ length: 3 }, (_, i) => group(200 + i * 10, 'alpha 只有一项 ' + i)).flat(),
     ]
     const { before, after } = await both(rows, 1500)
     expect(before.omitted).toBe(omittedNote(2))

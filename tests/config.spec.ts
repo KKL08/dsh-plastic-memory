@@ -51,7 +51,7 @@ describe('Config schema', () => {
       builtinDecayDays: {},
       builtinTypeOverrides: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false, toolLoading: 'on-demand' },
-      search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 1500, memoryQuotes: true, dialogueToolResults: false, outputCharBudget: 8000 },
+      search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 2400, memoryQuotes: true, dialogueToolResults: false, outputCharBudget: 8000 },
       retention: { days: 14 },
       history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true },
@@ -215,7 +215,7 @@ describe('Config schema', () => {
     for (const raw of [{}, { search: {} }, parse('search:\n  userDictionaryPath: /opt/dict/domain.txt\n')]) {
       const config = new Config(raw as never)
       expect(config.search.source.get()).toBe('both')
-      expect(config.search.dialogueTokenBudget.get()).toBe(1500)
+      expect(config.search.dialogueTokenBudget.get()).toBe(2400)
       expect(config.search.memoryQuotes.get()).toBe(true)
       expect(config.search.dialogueToolResults.get()).toBe(false)
     }

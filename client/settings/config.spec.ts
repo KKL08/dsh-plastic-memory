@@ -447,17 +447,17 @@ describe('类型表单里的说明跟着注入的样子写', () => {
 })
 
 describe('检索和体检的新设置项', () => {
-  it('旧配置文件没有 search 段：按缺省值显示（两者都查、附带原话开、5 段）', () => {
-    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500 })
-    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500 })
+  it('旧配置文件没有 search 段：按缺省值显示（两者都查、附带原话开、8 段）', () => {
+    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
+    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
   })
 
   it('读配置里写的值；不认识的取值按缺省；旧配置留着的 queryExpansion 不读进草稿', () => {
-    const old = fieldsOf({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 2400, queryExpansion: false } })
-    expect(old).toMatchObject({ searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2400 })
+    const old = fieldsOf({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 1800, queryExpansion: false } })
+    expect(old).toMatchObject({ searchSource: 'memory', memoryQuotes: false, dialogueBudget: 1800 })
     expect(old).not.toHaveProperty('queryExpansion')
     expect(fieldsOf({ search: { source: 'web', memoryQuotes: 'yes', dialogueTokenBudget: '900' } }))
-      .toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500 })
+      .toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
   })
 
   it('其他原话的上限按服务端的口径显示：不是 300 的倍数向下取整，最少一段', () => {

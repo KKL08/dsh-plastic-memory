@@ -515,7 +515,7 @@ const DEFAULTS: SettingsFields = {
   semanticBaseUrl: '',
   semanticModel: '',
   semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
-  searchSource: 'both', memoryQuotes: true, dialogueBudget: 1500, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
+  searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
   searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,

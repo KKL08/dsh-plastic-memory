@@ -67,7 +67,7 @@ function logs(): Record<string, SessionLog> {
     // 每轮一问一答合计约 400 token：三轮合起来超过附原话的预算
     big: logOf('big', [10, 20, 30].flatMap(n => [turn(n), user(n + 1, `写锁${'甲'.repeat(450)}`), assistant(n + 2, `写锁${'乙'.repeat(200)}`)])),
     // 八轮各约 270 token 的命中：合起来超过其他原话的预算
-    many: logOf('many', [10, 20, 30, 40, 50, 60, 70, 80].flatMap(n => [turn(n), user(n + 1, `写锁${'丙'.repeat(450)}`)])),
+    many: logOf('many', [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].flatMap(n => [turn(n), user(n + 1, `写锁${'丙'.repeat(450)}`)])),
     // 各约 270 token：第 10、20 轮两个词都有，第 40 轮只有「写锁」
     q: logOf('q', [turn(10), user(11, `写锁 事务 ${'丁'.repeat(440)}`), turn(20), user(21, `写锁 事务 ${'戊'.repeat(440)}`), turn(40), user(41, `写锁 ${'己'.repeat(440)}`)]),
     // 第 10 轮的回答切成两段、各含两个词，第 20 轮一段、两个词各一次，整条比第 10 轮弱；三段各约 250 token
@@ -490,18 +490,18 @@ describe('两份预算', () => {
     anchored('big', [30, 32], { id: 'mem_3', name: '写锁三', content: '写锁 第三条' }),
   ]
 
-  it.each([[undefined, DIALOGUE_BUDGET_DEFAULT], [600, 600]] as const)('上限 %s：记忆带出的不超过 1000，原话检索命中的不超过上限，合计不超过 2500', async (configured, limit) => {
+  it.each([[undefined, DIALOGUE_BUDGET_DEFAULT], [600, 600]] as const)('上限 %s：记忆带出的不超过 1000，原话检索命中的不超过上限，合计不超过两者之和', async (configured, limit) => {
     const { deps } = await setup(records(), { sessions: ['big', 'many'], ...(configured === undefined ? {} : { budget: configured }) })
-    // 真的超限：三条记忆要附的原话超过 1000，八轮命中超过上限
+    // 真的超限：三条记忆要附的原话超过 1000，十轮命中超过上限
     expect(3 * (estimateTokens(`写锁${'甲'.repeat(450)}`) + estimateTokens(`写锁${'乙'.repeat(200)}`))).toBeGreaterThan(MEMORY_QUOTE_BUDGET_TOKENS)
-    expect(8 * estimateTokens(`写锁${'丙'.repeat(450)}`)).toBeGreaterThan(limit)
+    expect(10 * estimateTokens(`写锁${'丙'.repeat(450)}`)).toBeGreaterThan(limit)
     const { result } = await run(deps)
     const quoted = tokensOf(result.hits.flatMap(h => bodiesOf(h.quote)))
     const dialogue = tokensOf(bodiesOf(result.dialogueText))
     expect(quoted).toBeGreaterThan(0); expect(dialogue).toBeGreaterThan(0)
     expect(quoted).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
     expect(dialogue).toBeLessThanOrEqual(limit)
-    expect(quoted + dialogue).toBeLessThanOrEqual(2500)
+    expect(quoted + dialogue).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS + limit)
     expect(result.dialogueText!.split('\n').at(-1)).toMatch(/^另有 [1-9]\d* 条命中没有列出/)
   })
 

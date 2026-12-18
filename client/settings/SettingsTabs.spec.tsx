@@ -203,12 +203,12 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(sent(gateway, 'set-model-selection')).toEqual([{ cmd: 'set-model-selection', key: 'dreams', selection: { provider: 'deepseek-official', model: 'deepseek-pro' } }])
   })
 
-  it('旧配置文件（没有 search 段）打开不报错：检索策略两路都查、附带原话开、5 段', async () => {
+  it('旧配置文件（没有 search 段）打开不报错：检索策略两路都查、附带原话开、8 段', async () => {
     setup()
     open('怎么用')
     expect(seg('检索策略', '两路都查')).toHaveAttribute('aria-selected', 'true')
     expect(sw('记忆附带出处原话')).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('group', { name: '每次检索最多几段原话' })).toHaveTextContent('5 段（约 1,500 token）')
+    expect(screen.getByRole('group', { name: '每次检索最多几段原话' })).toHaveTextContent('8 段（约 2,400 token）')
   })
 
   it('读配置里写的值；旧配置留着的 queryExpansion 不出开关，保存别的检索项时原样留着、不写不删', async () => {
@@ -252,8 +252,8 @@ describe('「怎么用」：带入、检索、核对', () => {
     const more = () => within(group()).getByRole('button', { name: '多一段' })
     const less = () => within(group()).getByRole('button', { name: '少一段' })
     fireEvent.click(more())
-    expect(group()).toHaveTextContent('6 段（约 1,800 token）')
-    for (let i = 0; i < 4; i += 1) fireEvent.click(more())
+    expect(group()).toHaveTextContent('9 段（约 2,700 token）')
+    fireEvent.click(more())
     expect(group()).toHaveTextContent('10 段（约 3,000 token）')
     expect(more()).toBeDisabled()
     for (let i = 0; i < 8; i += 1) fireEvent.click(less())
@@ -261,7 +261,7 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(less()).toBeDisabled()
     fireEvent.click(more())
     fireEvent.click(save())
-    expect(confirmLines()).toEqual(['每次检索最多几段原话：5 段（约 1,500 token） → 3 段（约 900 token）'])
+    expect(confirmLines()).toEqual(['每次检索最多几段原话：8 段（约 2,400 token） → 3 段（约 900 token）'])
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'dialogueTokenBudget'], value: 900 }])
@@ -641,7 +641,7 @@ describe('英文文案', () => {
     fireEvent.click(tabs.getByRole('tab', { name: 'How to use' }))
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources', 'Semantic search'])
     expect(screen.getByRole('switch', { name: 'Attach source quotes to memories' })).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Past-conversation passages per search' })).toHaveTextContent('5 passages (about 1,500 tokens)')
+    expect(screen.getByRole('group', { name: 'Past-conversation passages per search' })).toHaveTextContent('8 passages (about 2,400 tokens)')
     fireEvent.click(tabs.getByRole('tab', { name: 'How to manage' }))
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brewing Dreams Experimental', 'Checkups', 'Storage'])
     expect(await screen.findByText('Building in the background: 1 session added')).toBeInTheDocument()

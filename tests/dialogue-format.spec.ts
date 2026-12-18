@@ -110,9 +110,9 @@ describe('标注的固定写法', () => {
 })
 
 describe('原话 token 上限', () => {
-  it('一步是一段的大小，缺省 1500', () => {
+  it('一步是一段的大小，缺省 2400', () => {
     expect(DIALOGUE_BUDGET_STEP).toBe(SEGMENT_MAX_TOKENS)
-    expect(DIALOGUE_BUDGET_DEFAULT).toBe(1500)
+    expect(DIALOGUE_BUDGET_DEFAULT).toBe(2400)
     expect(DIALOGUE_BUDGET_DEFAULT % DIALOGUE_BUDGET_STEP).toBe(0)
   })
 
@@ -123,8 +123,8 @@ describe('原话 token 上限', () => {
     expect(dialogueBudgetOf(299)).toBe(300)
     expect(dialogueBudgetOf(0)).toBe(300)
     expect(dialogueBudgetOf(-900)).toBe(300)
-    expect(dialogueBudgetOf(Number.NaN)).toBe(1500)
-    expect(dialogueBudgetOf(Number.POSITIVE_INFINITY)).toBe(1500)
+    expect(dialogueBudgetOf(Number.NaN)).toBe(2400)
+    expect(dialogueBudgetOf(Number.POSITIVE_INFINITY)).toBe(2400)
   })
 })
 

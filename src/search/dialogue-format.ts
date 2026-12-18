@@ -14,7 +14,7 @@ export const DIALOGUE_STORE_FILE = 'dialogue-records.sqlite'
 /** 原话 token 上限的一步：一段的大小。设置页按步调，配置里存它的整数倍。 */
 export const DIALOGUE_BUDGET_STEP = SEGMENT_MAX_TOKENS
 /** 「其他原话」这一部分一次检索的 token 上限，缺省值。 */
-export const DIALOGUE_BUDGET_DEFAULT = 1500
+export const DIALOGUE_BUDGET_DEFAULT = 2400
 
 /** 配置里写的上限换成实际用的值：向下取到一步的整数倍，最少一步；不是数字时用缺省值。 */
 export function dialogueBudgetOf(configured: number): number {
@@ -110,7 +110,7 @@ export const SAME_AS_MEMORY_NOTE = '（和记忆正文相同，不计大小写�
 export const GIVEN_BEFORE_NOTE = '（本会话里已给过，从略）'
 
 /** 已给过的命中在说明行里最多列几个引用；和默认最多给几个原话窗口取同一个数。 */
-export const GIVEN_BEFORE_MAX_REFS = 5
+export const GIVEN_BEFORE_MAX_REFS = 8
 
 /**
  * 原话段末尾的一行：这些消息命中的段本会话前面已经给过全文，这次不再给正文。refs 按名次排，条数按 refs 的长度写；
