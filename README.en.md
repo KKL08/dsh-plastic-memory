@@ -35,7 +35,7 @@ A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/
 
 <table align="center">
   <tr>
-    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="The Brewing Dreams view on the Memory page" width="100%"><br>Brewing Dreams: what each run changed, and restoring a run you don't like</td>
+    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="The Brewing Dreams view on the Memory page" width="100%"><br>Brewing Dreams: keeps your memories organized</td>
     <td align="center" width="50%"><img src="assets/screenshots/settings-search.png" alt="Search strategy in settings" width="100%"><br>Search: memories only, past conversations only, or both</td>
   </tr>
 </table>
