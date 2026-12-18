@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { checkupEnv, bigRecord, stubModel, findingKeys, CHECKUP_NOW, DAY_MS, type CheckupEnv, type StubModel } from './helpers/checkup-env.ts'
+import { vectorPath } from '../src/vector/identity.ts'
+import { checkupVectorFixture } from './helpers/vector.ts'
 import { record } from './helpers/record.ts'
 import { ARCHIVE_DIR, CHECKUP_CACHE_FILE, GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../src/storage/paths.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
@@ -87,6 +89,46 @@ const PAIR_FINDINGS = [
   { type: 'conflict' as const, ids: ['mem_s1a', 'mem_s1b'] },
   { type: 'conflict' as const, ids: ['mem_s2a', 'mem_s2b'] },
 ]
+
+it.each([false, true])('整轮装得下一批时开关为 %s，成员和顺序不变，也不打开向量库', async enabled => {
+  const e = await env()
+  const { records, source, vectors } = checkupVectorFixture(e.root)
+  const llm = stubModel()
+  try {
+    for (const r of records.slice(0, 2)) await e.store.put(r)
+    vectors.configure({ ...source, enabled })
+    e.deps.vectors = vectors
+    await e.scan({ llm })
+    expect(llm.calls).toEqual([['mem_alpha', 'mem_bravo']])
+    expect(existsSync(vectorPath(e.root, source))).toBe(false)
+  } finally { vectors.close() }
+})
+
+it('分批体检只补比新召回的近邻，已有判断继续沿用，全程不请求嵌入接口', async () => {
+  const e = await env()
+  const { records, source, vectors, seed } = checkupVectorFixture(e.root)
+  const llm = stubModel()
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('体检只读本地向量'))
+  try {
+    for (const r of records) await e.store.put(r)
+    e.deps.vectors = vectors
+    await e.scan({ llm })
+    expect(llm.calls).toEqual([['mem_alpha', 'mem_bravo'], ['mem_charlie']])
+    expect(existsSync(vectorPath(e.root, source))).toBe(false)
+    vectors.configure(source)
+    await e.scan({ llm })
+    expect(llm.calls).toHaveLength(2)
+    seed()
+    await e.scan({ llm })
+    expect(llm.calls.slice(2)).toEqual([['mem_alpha', 'mem_charlie']])
+    await e.scan({ llm })
+    expect(llm.calls).toHaveLength(3)
+    expect(fetcher).not.toHaveBeenCalled()
+  } finally {
+    fetcher.mockRestore()
+    vectors.close()
+  }
+})
 
 describe('命中与重查', () => {
   it('模型桩的输出依赖上下文：换模型后重查，视图是新模型的结果；换回去且旧行还在 → 不调模型，视图是旧模型那次的结果', async () => {

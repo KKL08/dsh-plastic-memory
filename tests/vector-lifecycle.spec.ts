@@ -206,6 +206,19 @@ it('关闭发生在取凭据期间时，排队中的正文不外发', async () =
   expect(existsSync(path)).toBe(false)
 })
 
+it.each(['全部准入', '只有一份项目记忆'])('三千份低维向量在%s时也会在近邻计算途中让出，取消后不返回半份排名', async kind => {
+  const rows = Array.from({ length: 3000 }, (_, i) => ({ copyKey: String(i), fingerprint: 'f' }))
+  const vector = new Float32Array([1, 0])
+  store.setMode(mode)
+  store.write(rows.map(row => ({ kind: 'memory', copyKey: row.copyKey, key: row.fingerprint })), rows.map(() => vector))
+  const caller = new AbortController()
+  setImmediate(() => caller.abort())
+  // 项目轮中两份全局记忆不能配对，绝大多数计算都花在判准入上。
+  const eligible = kind === '全部准入' ? undefined : (left: string, right: string) => left === '0' || right === '0'
+  const result = await layer.neighbors(rows, 4, caller.signal, eligible)
+  expect(result === undefined).toBe(true)
+})
+
 it('近邻计算按乘加次数让出，少量高维副本也能在计算途中取消', async () => {
   const rows = Array.from({ length: 105 }, (_, i) => ({ copyKey: String(i), fingerprint: 'f' }))
   const vector = new Float32Array(2048)

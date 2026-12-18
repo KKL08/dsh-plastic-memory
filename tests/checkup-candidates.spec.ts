@@ -1,13 +1,19 @@
 import { createHash } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { measureCheckupCandidates, withLongSummaries } from '../scripts/bench-checkup-candidates.ts'
 import { generateCheckupFixture } from '../scripts/bench-checkup-fixtures.ts'
 import type { CandidateInput, Source } from '../src/governance/checkup-candidates.ts'
-import { CHECKUP_CANDIDATE_LIMIT, checkupCandidates, isCheckupOversized } from '../src/governance/checkup-candidates.ts'
+import { CHECKUP_CANDIDATE_LIMIT, checkupCandidates, isCheckupOversized, prepareCheckupPairs } from '../src/governance/checkup-candidates.ts'
 import { memberCopyKey } from '../src/governance/checkup-plan.ts'
 import { semanticMemoryLine, SEMANTIC_BATCH_TOKEN_BUDGET } from '../src/governance/semantic-scan.ts'
 import { estimateTokens, tokenTenths } from '../src/snapshot.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
+import { memoryFingerprint } from '../src/vector/embedding.ts'
+import { VectorLayer } from '../src/vector/lifecycle.ts'
+import { VectorStore } from '../src/vector/store.ts'
 import { record } from './helpers/record.ts'
 
 function note(id: string, fields: Partial<MemoryRecord> = {}) {
@@ -19,6 +25,25 @@ function candidates(records: MemoryRecord[], options: Partial<CandidateInput> = 
     records, scope: { kind: 'global' }, pending: [], findings: [], index: { entry: '', pages: {} }, ...options,
   })
 }
+
+it('无共同词的两份记忆靠向量互选，只留一个普通组合', () => {
+  const records = [note('a', { content: 'checkout' }), note('b', { content: '结账' })]
+  const [left, right] = records.map(memberCopyKey)
+  expect(candidates(records)).toEqual([])
+  const neighbors = new Map([[left, [right]], [right, [left]]])
+  expect(candidates(records, { neighbors })).toEqual([{ left, right, score: 0, sources: ['vector'], isRequired: false }])
+})
+
+it('向量自选的四对和别人单向选来的十二对分开计数', () => {
+  const center = note('center')
+  const leaves = Array.from({ length: 20 }, (_, i) => note('leaf' + i))
+  const key = memberCopyKey(center)
+  const neighbors = new Map(leaves.map(r => [memberCopyKey(r), [key]]))
+  neighbors.set(key, leaves.slice(0, 4).map(memberCopyKey))
+  const result = candidates([center, ...leaves], { neighbors })
+  expect(result).toHaveLength(16)
+  expect(result.map(p => p.right)).toEqual(expect.arrayContaining(neighbors.get(key)!))
+})
 
 it('未决和历史发现按副本合并，前提、相关、取代链接正反只走一跳', () => {
   const a = note('a', { related: ['b', 'absent'] })
@@ -105,6 +130,48 @@ it('同一稀有词两侧各有独有取值才加权，识别端口和版本尾�
   expect(score('cache mem_8100', 'cache mem_8200')).toBe(score('cache mem alpha', 'cache mem beta'))
   expect(score('cache mem_manual-1', 'cache mem_manual-2')).toBe(score('cache mem manual alpha', 'cache mem manual beta'))
   expect(score('cache mem_manual-8100', 'cache mem_manual-8200')).toBe(score('cache mem manual alpha', 'cache mem manual beta'))
+})
+
+it('先排除全局对、超预算对、必带和小类型，再取最近四份有当前向量的项目副本', async () => {
+  const center = note('center', { related: ['link'], content: '甲'.repeat(26_000) })
+  const local = (id: string, patch: Partial<MemoryRecord> = {}) => note(id, { scope: 'workspace', workspacePath: '/atlas', ...patch })
+  const blocked = [note('global'), local('large', { content: '乙'.repeat(26_000) }), local('link'),
+    local('pending'), local('finding'), local('same', { type: center.type }), local('stale'), local('missing')]
+  const others = Array.from({ length: 6 }, (_, i) => local('other' + i))
+  const records = [center, ...blocked, ...others]
+  const key = memberCopyKey(center)
+  const input: CandidateInput = {
+    scope: workspace, records, index: { entry: '', pages: {} },
+    pending: [[key, memberCopyKey(blocked[3])]], findings: [[key, memberCopyKey(blocked[4])]],
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'pm-neighbors-'))
+  const source = { baseUrl: 'https://embed.test', model: 'test', enabled: true }
+  const store = new VectorStore(dir, source)
+  const vectors = new VectorLayer(dir, async () => undefined)
+  try {
+    vectors.configure(source)
+    store.setMode({ dimensions: 2, sendDimensions: false })
+    const present = records.filter(r => r.id !== 'missing')
+    // 被排除的几份与中心同向，剩余六份按角度从远到近排列。
+    store.write(present.map(r => ({
+      kind: 'memory', copyKey: memberCopyKey(r), key: memoryFingerprint(r.id === 'stale' ? { ...r, content: '旧' } : r),
+    })), present.map(r => {
+      const angle = others.includes(r) ? (6 - others.indexOf(r)) / 10 : 0
+      return new Float32Array([Math.cos(angle), Math.sin(angle)])
+    }))
+    const pairs = prepareCheckupPairs(input)
+    const neighbors = await pairs.neighbors(vectors)
+    expect(neighbors?.get(key)).toEqual(others.slice(2).reverse().map(memberCopyKey))
+    expect(neighbors?.has(memberCopyKey(blocked[6]))).toBe(false)
+    expect(neighbors?.has(memberCopyKey(blocked[7]))).toBe(false)
+    const result = checkupCandidates({ ...input, neighbors }, pairs)
+    expect(result.filter(p => p.isRequired)).toHaveLength(3)
+    expect(result.filter(p => p.sources.includes('small-type'))).toHaveLength(1)
+  } finally {
+    store.close()
+    vectors.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 it('项目轮全局记忆的八个关键词名额全留给项目，必带不占名额', () => {

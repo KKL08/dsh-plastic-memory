@@ -16,7 +16,7 @@ import { apply, Config, inject } from '../src/index.ts'
 import { SidecarStore, STATE_DIR, RECALL_STATS_FILE } from '../src/storage/sidecar.ts'
 import { KV_IMPORT_MARKER } from '../src/storage/legacy-kv-import.ts'
 import { kvImportMarkerSchema } from '../src/storage/schema.ts'
-import { useVectorClock } from './helpers/vector.ts'
+import { checkupVectorFixture, useVectorClock, writeMemoryFile } from './helpers/vector.ts'
 import { vectorPath } from '../src/vector/identity.ts'
 import { VectorStore } from '../src/vector/store.ts'
 import { WORKSPACE_MARKER, workspaceDirName, localStateDir } from '../src/storage/paths.ts'
@@ -1792,6 +1792,27 @@ describe('注入链接线', () => {
  * makeSemanticLlm 走三层解析的第二层拿到路由，才会真的调 stream。
  */
 describe('语义扫描请求形状', () => {
+  it.each([false, true])('语义检索开关为 %s 时，注册的体检工具按开关选取已有向量', async enabled => {
+    const memoryRoot = await makeTmpRoot()
+    const { records, source, seed } = checkupVectorFixture(localStateDir(memoryRoot))
+    for (const r of records) await writeMemoryFile(memoryRoot, r)
+    seed()
+    type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
+    const defs = new Map<string, ToolDef>()
+    const base = mockCtx()
+    const ctx = {
+      ...base, tools: { register: (def: ToolDef) => { defs.set(def.name, def); return () => {} } },
+      logger: { info() {}, warn() {}, error() {} },
+    }
+    const search = { semantic: { ...source, enabled } }
+    await apply(ctx as never, new Config({ memoryRoot, search, governance: { toolLoading: 'eager' } } as never))
+    const session = { header: { id: 'sess-1', cwd: await makeTmpRoot() }, seq: 0, requestHeader: () => undefined }
+    const exec = fakeExec({ agent: { session, options: { provider: 'stub', model: 'test' } } as unknown as ToolRunContext['agent'] })
+    await defs.get('memory_scan')!.execute({ scope: 'all', layers: 'semantic' }, exec)
+    const batches = base.llmRequests.map(req => JSON.stringify(req.messages).match(/mem_(?:alpha|bravo|charlie)/g))
+    expect(batches).toEqual(enabled ? [['mem_alpha', 'mem_charlie'], ['mem_bravo']] : [['mem_alpha', 'mem_bravo'], ['mem_charlie']])
+  })
+
   it('memory_scan 语义层发出的 messages[0] 是 RequestUserInput：只有 role 与 content', async () => {
     type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
     const defs = new Map<string, ToolDef>()

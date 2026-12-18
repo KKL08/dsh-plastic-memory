@@ -2,6 +2,11 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { vi } from 'vitest'
 import type { MemoryRecord } from '../../src/record-schema.ts'
+import { memberCopyKey } from '../../src/governance/checkup-plan.ts'
+import { memoryFingerprint } from '../../src/vector/embedding.ts'
+import { VectorLayer } from '../../src/vector/lifecycle.ts'
+import { VectorStore } from '../../src/vector/store.ts'
+import { record } from './record.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 
@@ -29,4 +34,22 @@ export function useVectorClock(now: number) {
 export async function equalEmbeddings(_url: Parameters<typeof fetch>[0], init?: RequestInit) {
   const input: string[] = JSON.parse(String(init!.body)).input
   return Response.json({ data: input.map((_, index) => ({ index, embedding: [1, 0] })) })
+}
+
+/** 三份不同类型、没有共同词的记忆，每批放得下两份。只给首尾两份写入同向向量。 */
+export function checkupVectorFixture(dir: string) {
+  const records = ['knowledge', 'preference', 'profile'].map((type, i) => {
+    const name = ['alpha', 'bravo', 'charlie'][i]
+    return record({ id: 'mem_' + name, name, type, summary: name, source: undefined, content: '甲乙丙'[i].repeat(21_000) })
+  })
+  const source = { enabled: true, baseUrl: 'https://embed.test', model: 'test' }
+  const vectors = new VectorLayer(dir, async () => undefined)
+  function seed() {
+    const store = new VectorStore(dir, source)
+    store.setMode({ dimensions: 2, sendDimensions: false })
+    const pair = [records[0], records[2]]
+    store.write(pair.map(r => ({ kind: 'memory', copyKey: memberCopyKey(r), key: memoryFingerprint(r) })), pair.map(() => new Float32Array([1, 0])))
+    store.close()
+  }
+  return { records, source, vectors, seed }
 }

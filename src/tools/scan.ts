@@ -27,7 +27,7 @@ import {
   type BatchMember, type ClosingRow, type CrossWsRow, type FindingsRow, type RowConclusion, type RunStop,
 } from '../governance/checkup-plan.ts'
 import { fitsCheckupBatch, packCheckupRound, planCheckupRun, type CheckupBatch } from '../governance/checkup-batches.ts'
-import { checkupCandidates, type CandidateInput, type CheckupCandidate } from '../governance/checkup-candidates.ts'
+import { checkupCandidates, prepareCheckupPairs, type CandidateInput, type CheckupCandidate } from '../governance/checkup-candidates.ts'
 import { currentRuleDigests, evidenceOf, ruleKey, rulesToCarry, type Evidence, type EvidenceInput } from '../governance/checkup-evidence.ts'
 import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
 import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
@@ -57,8 +57,11 @@ import { premiseDigest } from '../links.ts'
 import { injectionText } from '../index-line.ts'
 import { checkupDuty, pairOwner, readCheckupDuties, dreamsScopeStatus, dreamsCoverageText, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
+import type { VectorLayer } from '../vector/lifecycle.ts'
 
 export interface ScanToolDeps {
+  /** 多批轮只读本地近邻，整轮能装下时不访问向量库。 */
+  vectors?: Pick<VectorLayer, 'isEnabled' | 'neighbors'>
   dreams?: Pick<DreamsStore, 'read'>
   dreamsConfig?: () => DreamsConfig
   store: MemoryStore
@@ -404,6 +407,8 @@ interface RoundInput {
   log: MemoryLogger
   now: number
   store: MemoryStore
+  vectors: ScanCoreDeps['vectors']
+  signal?: AbortSignal
   termCache: CandidateInput['termCache']
   hasGlobalRound: boolean
 }
@@ -517,10 +522,13 @@ async function prepareRound(input: RoundInput): Promise<SemanticRound> {
     const evidence = roundEvidence(input, data)
     const delegated = await delegatedCopies(input, evidence)
     const checked = evidenceOf(evidence)
-    const candidates = checkupCandidates({
+    const selection = {
       scope, records, pending: pendingPairs(input.ledger ?? []), findings: findingPairs(checked.valid),
       index: await input.store.readIndex(scope) ?? { entry: '', pages: {} }, termCache: input.termCache,
-    })
+    }
+    const pairs = prepareCheckupPairs(selection)
+    const neighbors = input.vectors?.isEnabled ? await pairs.neighbors(input.vectors, input.signal) : undefined
+    const candidates = checkupCandidates({ ...selection, neighbors }, pairs)
     related = { evidence, candidates, delegated }
     planned = packCheckupRound({ records, candidates, evidence: checked, delegated, now })
   }
@@ -1214,7 +1222,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       signal?.throwIfAborted()
       rounds.push(await prepareRound({
         scope, records: inputOf(scope).filter(r => isSemanticAdmitted(r, now)), isReadComplete: isReadCompleteFor(scope),
-        llm: semanticLlm, instructions, registry: deps.registry, resultsDb, now, store: deps.store, termCache,
+        llm: semanticLlm, instructions, registry: deps.registry, resultsDb, now, store: deps.store, termCache, vectors: deps.vectors, signal,
         hasGlobalRound: checkup, ...(recheckAt !== undefined ? { recheckAt } : {}), ledger, log,
       }))
     }

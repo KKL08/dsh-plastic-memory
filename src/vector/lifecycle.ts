@@ -46,11 +46,13 @@ function keep<T>(best: Scored<T>[], id: T, score: number, k: number) {
 
 // 高维向量每行更贵，用乘加次数控制连续占用主线程的时长。
 const YIELD_WORK = 10_000_000
+// 两端各查一次副本位置，再判一次组合准入，按本机量得约合 25 次乘加。项目轮里大多数对可能到不了点积这一步。
+const PAIR_WORK = 25
 
 function workBudget() {
   let work = 0
-  return (dimensions: number) => {
-    work += dimensions
+  return (units: number) => {
+    work += units
     if (work < YIELD_WORK) return false
     work = 0
     return true
@@ -233,8 +235,8 @@ export class VectorLayer {
     })
   }
 
-  /** 只算本次有效副本之间的近邻，缺失和指纹过期的副本单列。 */
-  neighbors(copies: readonly MemoryCopy[], k: number, caller?: AbortSignal) {
+  /** 只算本次有效副本之间的近邻，缺失和指纹过期的副本单列。组合准入对两端对称，在截取名次前判断。 */
+  neighbors(copies: readonly MemoryCopy[], k: number, caller?: AbortSignal, eligible?: (left: string, right: string) => boolean) {
     return this.run(caller, async (current, signal, ticket) => {
       const shouldYield = workBudget()
       const found = current.store.memories(copies)
@@ -244,10 +246,13 @@ export class VectorLayer {
         const a = rows[i]
         for (let j = i + 1; j < rows.length; j++) {
           const b = rows[j]
-          const score = dot(a.vec, b.vec)
-          keep(a.best, b.key, score, k)
-          keep(b.best, a.key, score, k)
-          if (shouldYield(a.vec.length)) {
+          const admitted = !eligible || eligible(a.key, b.key)
+          if (admitted) {
+            const score = dot(a.vec, b.vec)
+            keep(a.best, b.key, score, k)
+            keep(b.best, a.key, score, k)
+          }
+          if (shouldYield(PAIR_WORK + (admitted ? a.vec.length : 0))) {
             await setImmediate()
             if (signal.aborted || !current.store.isCurrent(ticket)) return
           }

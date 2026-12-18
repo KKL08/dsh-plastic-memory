@@ -6,6 +6,8 @@ import type { Scope } from '../scope.ts'
 import { anchorTerms } from '../search/ranking.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { IndexFiles } from '../topic-index.ts'
+import { memoryFingerprint } from '../vector/embedding.ts'
+import type { VectorLayer } from '../vector/lifecycle.ts'
 import { groupTopics } from '../topic-members.ts'
 import { memberCopyKey } from './checkup-plan.ts'
 import { semanticMemoryLine, SEMANTIC_BATCH_TOKEN_BUDGET } from './semantic-scan.ts'
@@ -15,6 +17,8 @@ import { meaningfulTerms } from './session-review.ts'
 const KEYWORD_LIMIT = 8
 // 同主题、同会话只提供间接线索，合用关键词一半的名额。
 const CONTEXT_LIMIT = 4
+// 和主题、会话合计的名额相同，给没有共同词的组合单留一份名额。
+const VECTOR_LIMIT = 4
 // 仅在少数记录里出现的共同词才适合识别主体，避免大类通用词触发取值加权。
 const RARE_TERM_LIMIT = 8
 // 同一主体出现两种取值，按多命中一份相同线索计分，优先于只重复主体的记录。
@@ -23,16 +27,16 @@ const VALUE_BOOST = 2
 const SMALL_TYPE_LIMIT = 50
 
 /**
- * 每轮每个副本「被别人选中」的普通组合最多留几个。自己选的（关键词 8、主题会话 4）不占这个名额，
- * 两端都是自己选的组合一定留；所以一个副本牵涉的普通组合最多 24 个，必带和小类型另算。
+ * 每轮每个副本「被别人选中」的普通组合最多留几个。自己选的（关键词 8、主题会话 4、向量 4）不占这个名额，
+ * 两端都是自己选的组合一定留；所以一个副本牵涉的普通组合最多 28 个，必带和小类型另算。
  */
 export const CHECKUP_CANDIDATE_LIMIT = 12
 
 type Pair = readonly [left: string, right: string]
-type Pick = { left: boolean; right: boolean }
+type PairPick = { left: boolean; right: boolean }
 
 /** 一个组合可由多个来源共同选中。 */
-export type Source = 'pending' | 'finding' | 'link' | 'small-type' | 'keyword' | 'topic' | 'session'
+export type Source = 'pending' | 'finding' | 'link' | 'small-type' | 'keyword' | 'topic' | 'session' | 'vector'
 
 /** 一轮准入后的可见记忆，同一 id 只留本轮选中的副本。两类必带对都用 memberCopyKey，不带指纹。 */
 export interface CandidateInput {
@@ -42,6 +46,8 @@ export interface CandidateInput {
   findings: readonly Pair[]
   /** 本轮作用域自己的主题索引。 */
   index: IndexFiles
+  /** 按副本键给出本轮已过准入和自选名额限制的近邻。 */
+  neighbors?: ReadonlyMap<string, readonly string[]>
   /** 同一次体检的各轮共用，按记录对象复用分词。记录须保持不变，体检结束即弃，不缓存轮内词频。 */
   termCache?: WeakMap<MemoryRecord, ReturnType<typeof termsOf>>
 }
@@ -121,7 +127,7 @@ function offer(best: number[], j: number, limit: number, compare: (a: number, b:
 }
 
 // 一端没选它、而那一端被别人选中的名额已满，就不留：热门记忆的组合数有界，它自己选的不会被反向入选挤掉。
-function limitCandidates(pairs: CheckupCandidate[], picks: ReadonlyMap<CheckupCandidate, Pick>, tie: (pair: CheckupCandidate) => number) {
+function limitCandidates(pairs: CheckupCandidate[], picks: ReadonlyMap<CheckupCandidate, PairPick>, tie: (pair: CheckupCandidate) => number) {
   const inbound = new Map<string, number>()
   const room = (copy: string, picked: boolean) => picked || (inbound.get(copy) ?? 0) < CHECKUP_CANDIDATE_LIMIT
   return pairs.sort((a, b) => b.score - a.score || tie(a) - tie(b)).filter(pair => {
@@ -134,15 +140,15 @@ function limitCandidates(pairs: CheckupCandidate[], picks: ReadonlyMap<CheckupCa
   })
 }
 
-/** 在内存中选出本轮要比较的副本对，按分数降序返回，必带与否看 isRequired。 */
-export function checkupCandidates(input: CandidateInput): CheckupCandidate[] {
+/** 先选必带和小类型，供各路共用同一轮的准入和已选组合。每轮只用一次。 */
+export function prepareCheckupPairs(input: CandidateInput) {
   const entries = input.records.map(record => ({ record, copy: memberCopyKey(record), cost: estimateTokens(semanticMemoryLine(record)) }))
     .filter(entry => !isCheckupOversized(entry.cost))
     .sort((a, b) => a.copy < b.copy ? -1 : a.copy > b.copy ? 1 : 0)
   const byCopy = new Map(entries.map(({ copy }, i) => [copy, i]))
   const byId = new Map(entries.map(({ record }, i) => [record.id, i]))
   const pairs = new Map<number, CheckupCandidate>()
-  const picks = new Map<CheckupCandidate, Pick>()
+  const picks = new Map<CheckupCandidate, PairPick>()
 
   function eligible(i: number, j: number) {
     const a = entries[i]
@@ -167,8 +173,8 @@ export function checkupCandidates(input: CandidateInput): CheckupCandidate[] {
       pairs.set(key, current)
       picks.set(current, { left: false, right: false })
     } else if (!current.sources.includes(source)) current.sources.push(source)
-    // 关键词、主题、会话三路由 i 这一端选出。
-    if (source === 'keyword' || source === 'topic' || source === 'session') {
+    // 关键词、主题、会话、向量四路由 i 这一端选出。
+    if (source === 'keyword' || source === 'topic' || source === 'session' || source === 'vector') {
       const pick = picks.get(current)!
       if (i === left) pick.left = true
       else pick.right = true
@@ -196,6 +202,25 @@ export function checkupCandidates(input: CandidateInput): CheckupCandidate[] {
     })
   }
 
+  const isChosen = (pair: CheckupCandidate | undefined) => pair !== undefined && (pair.isRequired || pair.sources.includes('small-type'))
+  async function neighbors(vectors: Pick<VectorLayer, 'neighbors'>, signal?: AbortSignal) {
+    const copies = entries.map(({ copy, record }) => ({ copyKey: copy, fingerprint: memoryFingerprint(record) }))
+    const result = await vectors.neighbors(copies, VECTOR_LIMIT, signal, (left, right) => {
+      const i = byCopy.get(left)!
+      const j = byCopy.get(right)!
+      return eligible(i, j) && !isChosen(pairs.get(pairKey(i, j)))
+    })
+    return result?.neighbors
+  }
+  return { entries, byCopy, byId, pairs, picks, eligible, pairKey, add, isChosen, neighbors }
+}
+
+/**
+ * 在内存中选出本轮要比较的副本对，按分数降序返回，必带与否看 isRequired。
+ * 传入 prepared 时须与本轮输入对应，选对会更新其中的来源和名额记录，不能复用。
+ */
+export function checkupCandidates(input: CandidateInput, prepared = prepareCheckupPairs(input)): CheckupCandidate[] {
+  const { entries, byCopy, byId, pairs, picks, eligible, pairKey, add, isChosen } = prepared
   const records = entries.map(entry => entry.record)
   const topics = new Map<number, number[]>()
   for (const group of groupTopics(input.index, records.filter(r => isInScope(r, input.scope)))) {
@@ -221,7 +246,6 @@ export function checkupCandidates(input: CandidateInput): CheckupCandidate[] {
     input.termCache?.set(record, result)
     return result
   })
-  const isChosen = (pair: CheckupCandidate | undefined) => pair !== undefined && (pair.isRequired || pair.sources.includes('small-type'))
   const lists = keywordIndex(words)
   // 用两端的文字哈希破平手，文字相同时再用 id 哈希，避免项目路径和编号顺序影响排名。
   const tie = (i: number, j: number) =>
@@ -271,6 +295,10 @@ export function checkupCandidates(input: CandidateInput): CheckupCandidate[] {
       else offer(context, j, CONTEXT_LIMIT, compareContext)
     }
     for (const j of context) addContext(j)
+    for (const copy of input.neighbors?.get(entries[i].copy) ?? []) {
+      const j = byCopy.get(copy)!
+      add(i, j, 'vector', scores[j])
+    }
     for (const j of touched) {
       scores[j] = 0
       rare[j] = 0

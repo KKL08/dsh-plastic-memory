@@ -612,7 +612,7 @@ export async function apply(ctx: Context, config: Config) {
   }
   const findingSources = { readEvent: getReadEvent, noReview }
   const incremental = {
-    checkupCache, tokenCap: () => config.governance.scan.tokenCap.get(), sources: findingSources,
+    checkupCache, vectors, tokenCap: () => config.governance.scan.tokenCap.get(), sources: findingSources,
     isRelatedRecheckEnabled: () => config.governance.relatedRecheck.get(),
   }
   ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),

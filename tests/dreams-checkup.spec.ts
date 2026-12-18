@@ -29,6 +29,7 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import type { MemoryRecord, SourceAnchor } from '../src/record-schema.ts'
 import type { SessionLog } from '../src/session-log.ts'
 import { scopeCacheKey, scopeKey, type Scope } from '../src/scope.ts'
+import { checkupVectorFixture } from './helpers/vector.ts'
 import { bigRecord, stubModel, type StubModel } from './helpers/checkup-env.ts'
 import { findingModel } from './helpers/finding-model.ts'
 import { instructionsOf, noInstructions } from './helpers/instructions.ts'
@@ -432,6 +433,19 @@ describe('体检步骤的独立记录和模型', () => {
   })
 })
 
+
+it('梦境里的体检也把没有共同词的向量近邻放进同一批', async () => {
+  await dreams.setEnabled(GLOBAL, true)
+  const { records, source, vectors, seed } = checkupVectorFixture(root)
+  for (const r of records) await store.put(r)
+  seed()
+  vectors.configure(source)
+  try {
+    const steps = [checkupStep({ scan: { ...scanDeps(), vectors } })]
+    expect((await runDreams(GLOBAL, { by: 'manual' }, deps(steps))).kind).toBe('completed')
+    expect(checkupModel.calls).toEqual([['mem_alpha', 'mem_charlie'], ['mem_bravo']])
+  } finally { vectors.close() }
+})
 
 it('体检到上限后自动运行免变化门槛且仅补未命中批', async () => {
   await dreams.setEnabled(GLOBAL, true)
