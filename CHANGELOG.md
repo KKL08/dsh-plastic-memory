@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Testing: `pnpm host:contract` now also checks that the memory snapshot
+  reaches the model again after DeepSeek Harness compacts a
+  conversation, whether by `/compact`, a retry after a context-window
+  overflow, or automatic compaction during a tool loop. The unit tests
+  no longer leave temporary directories behind.
+
 ### Fixed
 
 - Past-conversation passages that semantic search found now list the
