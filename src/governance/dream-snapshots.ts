@@ -67,7 +67,7 @@ export type DreamSnapshotNote = z.infer<typeof dreamSnapshotNoteSchema>
 /** 还原要用的存储：拍包、读包、读这个范围、带范围写回、软删、主题索引、历史版本、维护；快照目录里的文件改动进它的写入段。 */
 export type RestoreStore = Pick<MemoryStore,
   'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'scopeDirs' | 'readRaw' | 'locate' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
-  | 'undoIndexPlan' | 'applyIndexOp' | 'readIndex' | 'replaceIndex' | 'history' | 'maintain' | 'writeSection'>
+  | 'undoIndexPlan' | 'applyIndexOp' | 'removeEmptyTopicPages' | 'readIndex' | 'replaceIndex' | 'history' | 'maintain' | 'writeSection'>
 
 export interface DreamSnapshotsOptions {
   /** 运行前快照的目录（`<记忆根>/.state/dream-snapshots`）。 */
@@ -911,9 +911,14 @@ export class DreamSnapshots {
       await store.maintain(scope)
       const now = await store.readIndex(scope)
       if (before.index !== undefined && record.afterIndex !== undefined && now !== undefined) {
-        for (const op of undoTopicOps(readIndex(before.index), readIndex(record.afterIndex), readIndex(now), editedPages(record.afterIndex, now))) {
+        const { ops, removePages } = undoTopicOps(readIndex(before.index), readIndex(record.afterIndex), readIndex(now), editedPages(record.afterIndex, now))
+        for (const op of ops) {
           signal?.throwIfAborted()
-          await store.applyIndexOp(scope, op, { maxTopics: Infinity })
+          await store.applyIndexOp(scope, op, { maxTopics: Infinity, allowUnsorted: true })
+        }
+        if (removePages.size > 0) {
+          signal?.throwIfAborted()
+          await store.removeEmptyTopicPages(scope, removePages)
         }
       }
     } else if (before.index !== undefined) {

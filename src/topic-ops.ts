@@ -60,6 +60,8 @@ export type IndexSkipCode =
 export type PlanResult = { kind: 'planned'; plan: IndexPlan } | { kind: 'skipped'; code: IndexSkipCode; reason: string }
 
 export interface PlanContext {
+  /** 撤回还原时允许把成员放回「未整理」。 */
+  allowUnsorted?: boolean
   /** 主题数上限。 */
   maxTopics: number
   /** 还在用的记忆：不在里面的不搬。 */
@@ -361,7 +363,9 @@ export function planIndexOp(files: IndexFiles, op: IndexOp, ctx: PlanContext): P
     case 'assign': {
       const fromPage = keyOf(op.from) === keyOf(UNSORTED_TITLE) ? UNSORTED_PAGE : findTopic(files, op.from)?.fileName
       if (fromPage === undefined || files.pages[fromPage] === undefined) return skipped('topic-gone', `主题「${op.from}」不在了`)
-      const target = resolveTopic(files, op.to, ctx.maxTopics)
+      const target = ctx.allowUnsorted && op.to === UNSORTED_TITLE
+        ? { kind: 'existing' as const, fileName: UNSORTED_PAGE, name: UNSORTED_TITLE }
+        : resolveTopic(files, op.to, ctx.maxTopics)
       if (target.kind === 'invalid') return skipped('bad-name', `「${op.to}」不能当主题名`)
       if (target.kind === 'full') return skipped('topics-full', `主题数已到上限，没有新建「${op.to.trim()}」`)
       if (target.fileName === fromPage) return skipped('unchanged', '已经在这个主题里')
@@ -488,7 +492,7 @@ function reorder<T>(items: readonly T[], keyOfItem: (item: T) => string | undefi
   return out
 }
 
-/** 建出缺失的主题页并补齐入口；已有的页和入口节原样保留，说明由入口格式化统一折行。 */
+/** 建出缺失的主题页，除「未整理」外补齐入口；已有的页和入口节原样保留，说明由入口格式化统一折行。 */
 export function ensureTopicPage(files: IndexFiles, plan: Pick<Extract<IndexPlan, { kind: 'assign' }>, 'page' | 'name' | 'about' | 'createdAt'>): IndexFiles {
   let next = files
   if (next.pages[plan.page] === undefined) {
@@ -496,6 +500,8 @@ export function ensureTopicPage(files: IndexFiles, plan: Pick<Extract<IndexPlan,
     const text = `# ${plan.name}${eol}${eol}`
     next = { ...next, pages: { ...next.pages, [plan.page]: plan.createdAt === undefined ? text : withCreatedAt(text, plan.createdAt) } }
   }
+  // 首次归回「未整理」也要建页，但它不占入口里的主题位置。
+  if (plan.page === UNSORTED_PAGE) return next
   const entry = splitEntry(next.entry)
   if (sectionIndex(entry, plan.page, plan.name) === -1) {
     next = { ...next, entry: joinEntry(insertSection(entry, newSection(plan.page, plan.name, plan.about ?? ''), entry.sections.length)) }
@@ -511,8 +517,8 @@ export function applyPlan(files: IndexFiles, plan: IndexPlan): AppliedIndex {
   switch (plan.kind) {
     case 'assign': {
       let next = files
-      if (!plan.isNew && next.pages[plan.page] === undefined) return { files, deleted: [] }
-      if (plan.isNew) next = ensureTopicPage(next, plan)
+      if (plan.isNew || plan.page === UNSORTED_PAGE) next = ensureTopicPage(next, plan)
+      else if (next.pages[plan.page] === undefined) return { files, deleted: [] }
       next = moveInto(next, plan.page, plan.moved, 'top')
       return { files: next, deleted: [] }
     }
@@ -606,15 +612,17 @@ function isBareSection(section: Section): boolean {
 
 /**
  * 算出要去掉的空主题页和入口里要跟着拿掉的节，返回去掉之后的索引；deleted 按 orderedPages 的先后排。
+ * 传入 candidates 时只检查集合里的页。
  * 一页要同时满足：不是「未整理」，页里只剩标题和曾用名（见 isBarePage），入口里链到它的每一节都只有标题和一行说明。
  * - 链到这一页的每一节都跟着去掉（只删一节的话，另一节会永远孤立在入口里）。
  * - 纯名字标题不动；入口里没有链到它的节就只删页。
  */
-export function emptyTopicRemoval(files: IndexFiles): AppliedIndex {
+export function emptyTopicRemoval(files: IndexFiles, candidates?: ReadonlySet<string>): AppliedIndex {
   const entry = splitEntry(files.entry)
   const topics = orderedPages(files)
   const linkedOf = (page: string) => entry.sections.flatMap((s, i) => (s.fileName === page ? [i] : []))
   const doomed = new Set(topics
+    .filter(t => candidates === undefined || candidates.has(t.fileName))
     .filter(t => isBarePage(files.pages[t.fileName]!) && linkedOf(t.fileName).every(i => isBareSection(entry.sections[i]!)))
     .map(t => t.fileName))
   const gone = new Set([...doomed].flatMap(linkedOf))

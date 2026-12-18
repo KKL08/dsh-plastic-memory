@@ -34,6 +34,14 @@ Upgrading from 0.2.1-beta.3:
   update time and last change stay as they were, and the next checkup no
   longer checks it again for that alone.
 
+### Fixed
+
+- Undo this restore in Brewing Dreams now also puts topics back.
+  Memories that were in Unsorted before the restore return there,
+  topics the restore rebuilt only for them are removed, and topic
+  order returns to how it was. Changes you made after the restore
+  stay. Before, all three stayed as the restore left them.
+
 ## [0.2.1-beta.3] - 2026-12-16
 
 Upgrading from 0.2.1-beta.2:

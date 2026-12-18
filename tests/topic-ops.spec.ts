@@ -47,6 +47,24 @@ const undone = (files: IndexFiles, plan: IndexPlan) => {
 const expectSettled = (files: IndexFiles) => expect(reconcileIndex(files, ALL).files).toEqual(files)
 
 describe('归主题', () => {
+  it('只有显式允许时才能归到「未整理」，成员放在页首', () => {
+    const op: IndexOp = { kind: 'assign', memoryIds: ['mem_a'], from: '发版', to: UNSORTED_TITLE }
+    expect(planIndexOp(base(), op, ctx())).toMatchObject({ kind: 'skipped', code: 'bad-name' })
+    const plan = planned(base(), op, ctx({ allowUnsorted: true }))
+    expect(plan).toEqual({ kind: 'assign', page: UNSORTED_PAGE, name: UNSORTED_TITLE, isNew: false, moved: [{ id: 'mem_a', from: '发版.md', at: 0 }] })
+    expect(members(applyPlan(base(), plan).files)).toEqual({ 发版: ['mem_d'], 约定: ['mem_b'], [UNSORTED_TITLE]: ['mem_a', 'mem_c'] })
+  })
+
+  it('首次归回「未整理」时写出成员页，入口不新增主题', () => {
+    const files = base()
+    delete files.pages[UNSORTED_PAGE]
+    const plan = planned(files, { kind: 'assign', memoryIds: ['mem_a'], from: '发版', to: UNSORTED_TITLE }, ctx({ allowUnsorted: true }))
+    const next = applyPlan(files, plan).files
+    expect(plan).toMatchObject({ page: UNSORTED_PAGE, isNew: false })
+    expect(next.pages[UNSORTED_PAGE]).toBe(page(UNSORTED_TITLE, memberLine(A)))
+    expect(next.entry).toBe(files.entry)
+  })
+
   it('从「未整理」归到现有主题：行原样搬到目标页最前，源页不留', () => {
     const plan = planned(base(), { kind: 'assign', memoryIds: ['mem_c'], from: UNSORTED_TITLE, to: '约定' })
     expect(plan).toMatchObject({ kind: 'assign', page: '约定.md', isNew: false, moved: [{ id: 'mem_c', from: UNSORTED_PAGE, at: 0 }] })
