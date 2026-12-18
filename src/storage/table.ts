@@ -62,8 +62,8 @@ export interface MemoryLogger {
   error(message: string, detail?: unknown): void
 }
 
-/** 解析失败的文件：不抛，随本次读取返回（health / scan 据此出 malformed finding）。 */
-export interface QuarantineEntry { path: string; error: string }
+/** 隔离条目随读取结果返回。read 表示没读到内容，decode 表示读到了但解析失败。 */
+export interface QuarantineEntry { path: string; stage: 'read' | 'decode'; error: string }
 
 /** 目录级说明（info 级）：按文件或目录带路径返回，调用方按目录归层。 */
 export interface DirectoryNote extends CodedNote<DirectoryNoteCode> {

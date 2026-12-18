@@ -158,11 +158,17 @@ export interface FuseMessagesInput {
   memory?: FusionLane
   /** 补位那批的消息键：记忆投到同一轮时先投这批以外的消息。 */
   fillKeys?: ReadonlySet<string>
-  originalQuery: string
-  tokenizer: DialogueTokenizer
+  /** 向量也找到、改用补位候选的消息只计向量分，不占纯向量名额。 */
+  promotedFillKeys: ReadonlySet<string>
 }
 /** 融合保留归属路的判档，另列相对首轮查询的命中词。 */
-export interface FusedDialogueMessage extends DialogueMessageCandidate { rank: number; via: string[]; originalMatched: string[] }
+export interface FusedDialogueMessage extends DialogueMessageCandidate {
+  rank: number
+  via: string[]
+  /** 只由向量找回，计入纯向量名额，即使正文含查询词。 */
+  isPureSemantic: boolean
+  originalMatched: string[]
+}
 /** 一条消息的身份键（会话、序号）：去重、融合、装填都按它认同一条消息。 */
 export const messageKey = (message: Pick<DialogueMessageCandidate, 'sessionId' | 'seq'>) => JSON.stringify([message.sessionId, message.seq])
 function tierOf(matches: readonly TermMatch[], degraded: boolean): SearchTier {
@@ -231,14 +237,12 @@ export function projectMemoryLane(lane: FusionLane, order: readonly DialogueMess
 }
 // 同名次的向量命中和关键词命中贡献相同。
 const SEMANTIC_WEIGHT = 1
-// 限制没有关键词证据的消息，避免它们占满输出窗口。
+// 限制只由向量找回的消息，避免它们占满输出窗口。
 const SEMANTIC_LIMIT = 5
 
 /** 先合原话各路，再投影记忆。 */
 export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
-  const { original, semantic = [], memory, fillKeys = new Set<string>(), originalQuery, tokenizer } = input
-  const ranker = createSegmentRanker(originalQuery, tokenizer)
-  const terms = [...new Set(ranker.terms)]
+  const { original, semantic = [], memory, fillKeys = new Set<string>() } = input
   const originalKeys = new Set(original.map(messageKey))
   const merged = new Map<string, DialogueMessageCandidate>()
   for (const order of [original, semantic]) {
@@ -271,18 +275,11 @@ export function fuseMessages(input: FuseMessagesInput): FusedDialogueMessage[] {
     const projected = projectMemoryLane(memory, [...order.filter(message => !fillKeys.has(messageKey(message))), ...order.filter(message => fillKeys.has(messageKey(message)))])
     fused = fuseLanes([...lanes, { ...projected, weight: 1 }])
   }
-  const pure = new Set(semantic.filter(m => m.matched.length === 0).map(messageKey))
-  for (const key of originalKeys) pure.delete(key)
+  const pure = new Set(semantic.map(messageKey).filter(key => !originalKeys.has(key) && !input.promotedFillKeys.has(key)))
   let added = 0
   return fused.filter(entry => !pure.has(entry.target) || ++added <= SEMANTIC_LIMIT).map((entry, rank) => {
     const message = merged.get(entry.target)!
-    const present = new Set<string>()
-    if (!originalKeys.has(entry.target) && !pure.has(entry.target)) {
-      for (const segment of message.segments) {
-        const matches = ranker.termMatches(segment.text)
-        for (let i = 0; i < terms.length; i++) if (matches[i] !== 'none') present.add(terms[i]!)
-      }
-    }
-    return { ...message, rank, via: [...new Set(entry.sources.map(source => source.lane))], originalMatched: originalKeys.has(entry.target) ? message.matched : terms.filter(term => present.has(term)) }
+    const isPureSemantic = pure.has(entry.target)
+    return { ...message, rank, via: [...new Set(entry.sources.map(source => source.lane))], isPureSemantic, originalMatched: isPureSemantic ? [] : message.matched }
   })
 }

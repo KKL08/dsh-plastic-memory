@@ -29,8 +29,8 @@ describe('classifyListedUnread', () => {
     await symlink('../elsewhere/gone.md', rel)
     await symlink(join(dir, 'missing.md'), abs)
     expect(await classifyListedUnread([rel, abs])).toEqual([
-      { path: rel, error: `符号链接指向的文件不在 / Symbolic link target is missing：${rel} → ${join(await realpath(dir), '..', 'elsewhere', 'gone.md')}` },
-      { path: abs, error: `符号链接指向的文件不在 / Symbolic link target is missing：${abs} → ${join(dir, 'missing.md')}` },
+      { path: rel, stage: 'read', error: `符号链接指向的文件不在 / Symbolic link target is missing：${rel} → ${join(await realpath(dir), '..', 'elsewhere', 'gone.md')}` },
+      { path: abs, stage: 'read', error: `符号链接指向的文件不在 / Symbolic link target is missing：${abs} → ${join(dir, 'missing.md')}` },
     ])
   })
 
@@ -41,7 +41,7 @@ describe('classifyListedUnread', () => {
     await symlink('../x.md', join(dir, 'real', 'g', 'r.md'))
     const viaLink = join(dir, 'via', 'g', 'r.md')
     expect(await classifyListedUnread([viaLink])).toEqual([
-      { path: viaLink, error: `符号链接指向的文件不在 / Symbolic link target is missing：${viaLink} → ${join(await realpath(dir), 'real', 'x.md')}` },
+      { path: viaLink, stage: 'read', error: `符号链接指向的文件不在 / Symbolic link target is missing：${viaLink} → ${join(await realpath(dir), 'real', 'x.md')}` },
     ])
   })
 
@@ -58,8 +58,8 @@ describe('classifyListedUnread', () => {
     execFileSync('mkfifo', [pipe])
     await symlink('pipe.md', link)
     expect(await classifyListedUnread([pipe, link])).toEqual([
-      { path: pipe, error: `不是普通文件 / Not a regular file：${pipe}` },
-      { path: link, error: `不是普通文件 / Not a regular file：${link}` },
+      { path: pipe, stage: 'read', error: `不是普通文件 / Not a regular file：${pipe}` },
+      { path: link, stage: 'read', error: `不是普通文件 / Not a regular file：${link}` },
     ])
   })
 
@@ -69,6 +69,7 @@ describe('classifyListedUnread', () => {
     const [entry, ...rest] = await classifyListedUnread([loop])
     expect(rest).toEqual([])
     expect(entry!.path).toBe(loop)
+    expect(entry!.stage).toBe('read')
     expect(entry!.error).toMatch(/^ELOOP: .*loop\.md/)
   })
 

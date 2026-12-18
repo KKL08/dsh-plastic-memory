@@ -10,7 +10,7 @@ import type { DreamsEnd, DreamsResult, SessionReviewReport } from '../governance
 import { CHANGE_RECEIPT_STEP, INDEX_RECEIPT_STEP, changeReceiptStep, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
 import { isCompleteRead, newWriteOp, type IndexOpOutcome, type LocatedFile, type OpStep } from '../storage/table.ts'
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
-import type { ResolvedLlm } from '../governance/background-llm.ts'
+import { ModelSelectionUnreadable, type ResolvedLlm } from '../governance/background-llm.ts'
 import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
 import type { DreamsCause } from '../gui/contract.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
@@ -855,7 +855,7 @@ function thrownCause(err: unknown, isModelCall: boolean): DreamsCause {
     return { ...failure, ...(failure.message !== undefined ? { message: clipped(failure.message) } : {}) }
   }
   if (err instanceof DreamsModelUnavailable) return { kind: 'no-model' }
-  return { kind: 'error', message: clipped(maskDiagnostic(err instanceof Error ? err.message : String(err))) }
+  return { kind: 'error', ...(err instanceof ModelSelectionUnreadable ? { code: err.code } : {}), message: clipped(maskDiagnostic(err instanceof Error ? err.message : String(err))) }
 }
 
 function clipped(message: string): string {

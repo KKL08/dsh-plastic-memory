@@ -209,6 +209,15 @@ describe('概览卡', () => {
       expect(line()).not.toHaveAttribute('title')
     })
 
+    it.each([
+      ['zh', '没做完：设置里保存的模型选择读不出，到设置页重新选一次就能恢复'],
+      ['en', "didn't finish: the model choice saved in settings couldn't be read; choose again on the Settings page to fix it"],
+    ] as const)('%s 界面模型选择读不出时，概览提示去设置页重选', (locale, text) => {
+      const run = { state: 'failed', at, failureCount: 1, cause: { kind: 'error', code: 'selection-unreadable' } } as const
+      renderDreams({ locale, view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run }) } }) })
+      expect(line()).toHaveTextContent(text)
+    })
+
     it('英文界面：原因嵌在句中', () => {
       renderDreams({ locale: 'en', view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'failed', at, failureCount: 2, cause: { kind: 'model-error', hostCode: 'RATE_LIMIT' } } }) } }) })
       expect(screen.getByText(/didn't finish/)).toHaveTextContent("didn't finish: rate limited (2 in a row). It retries when conditions are met.")

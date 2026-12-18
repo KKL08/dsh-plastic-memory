@@ -1809,7 +1809,8 @@ export function isLoopbackHost(hostname: string): boolean {
  * http 其他状态码（code），invalid-response 回的不是能用的向量，credential 宿主凭据库读不出，invalid-url 地址不合要求，other 认不出的原因。
  */
 export const SEMANTIC_FAILURES = ['unreachable', 'timeout', 'auth', 'model', 'http', 'invalid-response', 'credential', 'invalid-url', 'other'] as const
-const semanticFailureSchema = z.object({ kind: z.enum(SEMANTIC_FAILURES), code: z.number().int().optional() })
+/** 测试连接和后台失败记录共用的类别与状态码。 */
+export const semanticFailureSchema = z.object({ kind: z.enum(SEMANTIC_FAILURES), code: z.number().int().optional() })
 export type SemanticFailure = z.infer<typeof semanticFailureSchema>
 
 const embeddedCountSchema = z.object({ embedded: z.number().int().nonnegative(), total: z.number().int().nonnegative() })

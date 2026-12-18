@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { SemanticFailure } from '../gui/contract.ts'
 import { jsonObjectIn } from '../json-reply.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskSecrets } from '../secrets.ts'
@@ -87,25 +88,29 @@ type EmbeddingBatch =
 
 /** 整批不可用，调用方可据状态码区分输入拒收和服务故障。 */
 export class EmbeddingUnavailable extends Error {
+  readonly failure: SemanticFailure
   readonly status?: number
-  readonly isModelMissing: boolean
 
-  constructor(message: string, status?: number, isModelMissing = false) {
+  constructor(message: string, failure: SemanticFailure) {
     super(message)
-    this.status = status
-    this.isModelMissing = isModelMissing
+    this.failure = failure
+    this.status = failure.code
   }
 }
 
 /** 暂停或已有一批在途时没有发请求，保留上次接口故障的记录。 */
-export class EmbeddingPaused extends EmbeddingUnavailable {}
+export class EmbeddingPaused extends EmbeddingUnavailable {
+  constructor(message: string) {
+    super(message, { kind: 'other' })
+  }
+}
 
 function isRejected(err: unknown): err is EmbeddingUnavailable & { status: number } {
   return err instanceof EmbeddingUnavailable && err.status !== undefined && INPUT_REJECTIONS.includes(err.status)
 }
 
 function decode(data: unknown, count: number): Float32Array[] {
-  const invalid = new EmbeddingUnavailable('接口返回的向量无效')
+  const invalid = new EmbeddingUnavailable('接口返回的向量无效', { kind: 'invalid-response' })
   if (!Array.isArray(data) || data.length !== count) throw invalid
   const vectors: Float32Array[] = []
   for (const row of data) {
@@ -183,7 +188,7 @@ export class EmbeddingClient {
           const timeout = err instanceof DOMException && err.name === 'TimeoutError'
           if (signal?.aborted) throw err
           // 维度协商结束后，模型不存在是整个来源的问题，不能把每条内容记成拒收。
-          const rejected = isRejected(err) && !err.isModelMissing
+          const rejected = isRejected(err) && err.failure.kind !== 'model'
           if (part.length > 1 && (timeout || rejected)) {
             const mid = Math.floor(part.length / 2)
             pending.push(part.slice(mid), part.slice(0, mid))
@@ -245,7 +250,7 @@ export class EmbeddingClient {
     const cancelled = new Promise<never>((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     })
-    const key = await Promise.race([cancelled, this.resolveKey().catch(() => { throw new EmbeddingUnavailable('凭据读取失败') })])
+    const key = await Promise.race([cancelled, this.resolveKey().catch(() => { throw new EmbeddingUnavailable('凭据读取失败', { kind: 'credential' }) })])
     // 每笔请求单独复核，包括协商退回和拆批后的请求。等凭据期间记忆可能已经被删。
     if (canSend && (signal.aborted || !await canSend() || this.isPaused)) throw new EmbeddingPaused('本轮回填暂停')
     signal.throwIfAborted()
@@ -257,12 +262,12 @@ export class EmbeddingClient {
       body: JSON.stringify({ model: this.source.model, input, dimensions }),
     }).catch(() => {
       signal.throwIfAborted()
-      throw new EmbeddingUnavailable('无法连接嵌入接口')
+      throw new EmbeddingUnavailable('无法连接嵌入接口', { kind: 'unreachable' })
     })
     signal.throwIfAborted()
     const invalidResponse = () => {
       signal.throwIfAborted()
-      throw new EmbeddingUnavailable('接口返回的向量无效')
+      throw new EmbeddingUnavailable('接口返回的向量无效', { kind: 'invalid-response' })
     }
     if (!response.ok) {
       const { status } = response
@@ -272,7 +277,8 @@ export class EmbeddingClient {
         reportsMissingModel(await response.text().catch(invalidResponse), this.source.model)
       signal.throwIfAborted()
       const reason = missing ? '嵌入模型不存在' : '嵌入请求失败'
-      throw new EmbeddingUnavailable(`${reason}（${status}）`, status, missing)
+      const kind = missing || status === 404 ? 'model' : status === 401 || status === 403 ? 'auth' : 'http'
+      throw new EmbeddingUnavailable(`${reason}（${status}）`, { kind, code: status })
     }
     const body = await response.json().catch(invalidResponse) as { data?: unknown } | null
     signal.throwIfAborted()

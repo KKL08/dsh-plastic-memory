@@ -21,13 +21,13 @@ const SELECTION_FEATURES: Record<ModelSelectionKey, string> = { checkup: '体检
 /**
  * 选择文件在、却读不出（没有读权限、内容坏了、读到半个文件）：不知道用户选了哪个，这次不调模型，
  * 交给各入口按自己的失败处理报出来；不当成没选，也不清、不改这份选择。
- * 说明会显示给用户：用功能名，不露出选择键；只对体检说去设置里重选。
+ * 说明会显示给用户：用功能名，不露出选择键，提示去设置里重选。
  */
 export class ModelSelectionUnreadable extends Error {
-  /** 记进体检失败原因的 code，界面按它出中英文说明。 */
+  /** 记进体检和梦境失败原因的 code，界面按它出中英文说明。 */
   readonly code = 'selection-unreadable' as const
   constructor(key: ModelSelectionKey) {
-    super(`设置里为${SELECTION_FEATURES[key]}选的模型读不出来，这次没有调用模型${key === 'checkup' ? '。可以在设置里重新选一次' : ''}`)
+    super(`设置里为${SELECTION_FEATURES[key]}选的模型读不出来，这次没有调用模型。可以在设置里重新选一次`)
     this.name = 'ModelSelectionUnreadable'
   }
 }

@@ -760,7 +760,9 @@ async function semanticCommand(
   if (semantic === undefined) return fail(cmd, 'failed', '语义检索没有接上')
   if (cmd === 'semantic-test') return { ok: true, cmd, semanticTest: await semantic.test(command.baseUrl, command.model, command.apiKey) }
   if (cmd === 'semantic-ollama') return { ok: true, cmd, ollama: await semantic.detectOllama() }
-  return { ok: true, cmd, semanticState: await semantic.state(command.estimateDialogue) }
+  const semanticState = await semantic.state(command.estimateDialogue)
+  if (semanticState === undefined) return fail(cmd, 'failed', '这次没能读全记忆')
+  return { ok: true, cmd, semanticState }
 }
 
 /** 对话记录库的状态：只读，库文件还不存在时不建它；库读不出时回 failed，界面显示读不到，不当成没建。 */

@@ -460,7 +460,7 @@ export class FileTable implements MemoryTable {
         unread?.push(filePath)
         return undefined
       }
-      return { quarantined: { path: filePath, error: maskDiagnostic(err instanceof Error ? err.message : String(err)) } }
+      return { quarantined: { path: filePath, stage: 'read', error: maskDiagnostic(err instanceof Error ? err.message : String(err)) } }
     }
     if (!this.passesPrefilter(raw, filePath, prefilter)) {
       if (cached === undefined) cache?.store(filePath, sig, loc, readStartedAt, { raw })
@@ -476,7 +476,7 @@ export class FileTable implements MemoryTable {
     if (!outcome.ok) {
       // 伴生文件 / 锁文件形态的名字解析不出就不是记忆（伴生文件是二进制），静默跳过
       if (isCompanionLikeFileName(basename(filePath))) return undefined
-      return { quarantined: { path: outcome.path, error: outcome.error } }
+      return { quarantined: { path: outcome.path, stage: outcome.stage, error: outcome.error } }
     }
     const mtimeMs = sig.mtimeMs
     const row = statsRows.get(outcome.record.id)

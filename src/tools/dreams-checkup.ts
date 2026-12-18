@@ -1,3 +1,4 @@
+import { ModelSelectionUnreadable } from '../governance/background-llm.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { isFullyCovered } from '../gui/contract.ts'
 import { DreamsModelUnavailable } from './dreams-run.ts'
@@ -22,7 +23,7 @@ export interface CheckupStepDeps {
 /**
  * 运行计划里的体检一步（排在合并零碎记忆之后、下钻补全之前）。每次都做（不看有没有新变化）：没变的批命中库里的结论，不调模型。
  * 梦境整次运行占着这个范围的体检认领，手动、自动体检这期间拿不到认领；这里直接调体检核心，不另认领。
- * 没做成不中止这次运行，记一条跳过（kind checkup），后面的步骤照常处理账本里已有的发现：取模型出错、体检出错记 failed，
+ * 模型选择读不出时整次梦境记失败。其余情况没做成不中止这次运行，记一条跳过（kind checkup），后面的步骤照常处理账本里已有的发现：取模型出错、体检出错记 failed，
  * 拿不到模型记 model-unavailable，体检核心报错记 error，这一轮收尾不是 complete 的记收尾码（capped、failed、model-unavailable 等）。
  * 范围里没有要查的内容（没有轮）算做完。用量按每次模型调用记进这次运行；token 上限照体检的配置排批。
  * 让路、认领被接手时体检核心在写入检查点停下（抛 ScanStopped），这一步正常返回，由运行按让路收；
@@ -42,9 +43,14 @@ export const checkupStep = (deps: CheckupStepDeps): DreamsStep => ({
     try {
       llm = await ctx.llm()
     } catch (err) {
-      log.warn('[plastic-memory] 记忆梦境里的体检取不到模型，这次跳过', err)
       const closing = err instanceof DreamsModelUnavailable ? 'model-unavailable' : 'failed'
       finish(closing)
+      if (err instanceof ModelSelectionUnreadable) {
+        log.warn('[plastic-memory] 记忆梦境里的体检读不出模型选择', err)
+        ctx.fail(err.code)
+        return
+      }
+      log.warn('[plastic-memory] 记忆梦境里的体检取不到模型，这次跳过', err)
       skip(closing)
       return
     }

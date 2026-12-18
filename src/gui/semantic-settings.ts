@@ -3,13 +3,14 @@
  * 三样都只在设置页打开或用户点击时做；测试连接只发一句固定文本，三样都不建向量库、不启动回填。
  */
 import { setImmediate } from 'node:timers/promises'
-import { OLLAMA_BASE_URL, type OllamaDetection, type SemanticFailure, type SemanticState, type SemanticTest } from './contract.ts'
+import { OLLAMA_BASE_URL, type OllamaDetection, type SemanticState, type SemanticTest } from './contract.ts'
 import { memberCopyKey } from '../governance/checkup-plan.ts'
 import { isSemanticAdmitted } from '../governance/semantic-scan.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { tokenTenths } from '../snapshot-index.ts'
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
+import { isIncompleteNote } from '../storage/table.ts'
 import type { MemoryStore } from '../store.ts'
 import { BATCH_SIZE, EmbeddingClient, EmbeddingUnavailable, memoryEmbeddingInfo } from '../vector/embedding.ts'
 import { vectorSource } from '../vector/identity.ts'
@@ -34,21 +35,6 @@ export interface SemanticSettingsDeps {
   /** 每次现取已存的 key；取不到为 undefined。 */
   resolveKey: () => Promise<string | undefined>
   now?: () => number
-}
-
-/**
- * 嵌入失败的原因按嵌入客户端写下的说法归类。后台失败只存了这句说法（向量库 status 表），测试连接的错误也是同一批说法，两处共用这一份归类。
- */
-export function semanticFailureOf(reason: string): SemanticFailure {
-  if (reason === '无法连接嵌入接口') return { kind: 'unreachable' }
-  if (reason === '嵌入请求超时') return { kind: 'timeout' }
-  if (reason === '接口返回的向量无效') return { kind: 'invalid-response' }
-  if (reason === '凭据读取失败') return { kind: 'credential' }
-  const status = /^嵌入(请求失败|模型不存在)（(\d+)）$/.exec(reason)
-  if (!status) return { kind: 'other' }
-  const code = Number(status[2])
-  if (code === 404 || status[1] === '模型不存在') return { kind: 'model', code }
-  return { kind: code === 401 || code === 403 ? 'auth' : 'http', code }
 }
 
 /** 设置页「语义检索」的三条命令背后的服务端：测试连接、检测本机 Ollama、进度和规模。 */
@@ -109,7 +95,7 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
         return { status: 'ok', dimensions: (await client.testConnection()).dimensions }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'TimeoutError') return { status: 'failed', failure: { kind: 'timeout' } }
-        if (err instanceof EmbeddingUnavailable) return { status: 'failed', failure: semanticFailureOf(err.message) }
+        if (err instanceof EmbeddingUnavailable) return { status: 'failed', failure: err.failure }
         throw err
       }
     },
@@ -124,12 +110,14 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
       return { found: true, models, suggested: models.filter(name => SUGGESTED_OLLAMA.test(name)) }
     },
 
-    /** 进度按已存配置计算，确认框按草稿决定是否估算原话。已嵌数只算和当前内容对得上的向量。 */
-    async state(includeDialogue = deps.dialogue.isEnabled()): Promise<SemanticState> {
+    /** 进度按已存配置计算，确认框按草稿决定是否估算原话。已嵌数只算和当前内容对得上的向量。暂时读不全时返回 undefined。 */
+    async state(includeDialogue = deps.dialogue.isEnabled()): Promise<SemanticState | undefined> {
       const at = now()
       const copies: MemoryCopy[] = []
       let tokens = 0
-      for (const { record } of (await deps.store.readRaw(undefined)).records) {
+      const read = await deps.store.readRaw(undefined)
+      if (read.listedUnread?.length || read.directoryNotes.some(isIncompleteNote) || read.quarantined.some(entry => entry.stage === 'read')) return
+      for (const { record } of read.records) {
         if (!isSemanticAdmitted(record, at)) continue
         const input = memoryEmbeddingInfo(record)
         tokens += input.tokens
@@ -142,7 +130,7 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
         segments: dialogue === undefined ? null : { embedded: progress?.segments ?? 0, total: dialogue.total },
         tokens: tokens + (dialogue?.tokens ?? 0),
         skipped: progress?.skipped ?? 0,
-        ...progress?.failure !== undefined ? { failure: { ...semanticFailureOf(progress.failure.reason), at: progress.failure.at } } : {},
+        ...progress?.failure !== undefined ? { failure: progress.failure } : {},
         isPaused: progress?.isPaused ?? false,
       }
     },
