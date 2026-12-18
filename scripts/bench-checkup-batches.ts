@@ -12,7 +12,7 @@ import type { generateCheckupFixture } from './bench-checkup-fixtures.ts'
 /** 基线和组批用同一组变动，每种只改原库的一条，按全库唯一的记忆 id 跟踪。 */
 export function checkupChanges<T>(records: MemoryRecord[], resend: (changed: MemoryRecord[], id: string) => T) {
   const rename = (id: string) => resend(records.map(record => record.id === id
-    ? { ...record, summary: '新' + record.summary.slice(1) } : record), id)
+    ? { ...record, content: '新' + record.content.slice(1) } : record), id)
   const inbound = new Map<string, number>()
   for (const record of records) {
     for (const id of record.related ?? []) inbound.set(id, (inbound.get(id) ?? 0) + 1)

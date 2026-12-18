@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { applyChange } from '../src/change.ts'
 import {
-  advance, basisOf, changeOpSchema, changeReceiptSchema, checkOp, copyKey, hasForeignSecret, parseCopyKey, newProgress, receiptOf, revertBlock, reverted, scanFingerprint, scopeKeyOf,
+  advance, basisOf, changeOpSchema, changeReceiptSchema, checkOp, copyKey, hasForeignSecret, parseCopyKey, newProgress, receiptOf, revertBlock, reverted, scanFingerprint, scanLineFingerprint, scopeKeyOf,
   type ChangeOp, type CheckInput,
 } from '../src/governance/changeset.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
@@ -51,6 +51,16 @@ describe('扫描指纹', () => {
       { tags: ['y'] }, { recall: 'never' }, { related: ['mem_b'] }, { locked: true }, { lastConfirmedAt: T0 + 9 }, { lastWriteOp: 'op_9' }, { content: '一\r\n二' },
     ]
     for (const v of same) expect(scanFingerprint({ ...r, ...v }), JSON.stringify(v)).toBe(fp)
+  })
+})
+
+describe('记忆行指纹', () => {
+  it('只有摘要不同的两份记录指纹相同；正文、名称、有效期任一项不同则不同', () => {
+    const r = base()
+    const fp = scanLineFingerprint(r)
+    expect(scanLineFingerprint({ ...r, summary: '梦境刷新后的摘要' })).toBe(fp)
+    const variants: Array<Partial<MemoryRecord>> = [{ content: '别的' }, { name: '别的' }, { validFrom: T0 }, { validTo: T0 + 60_000 }]
+    for (const v of variants) expect(scanLineFingerprint({ ...r, ...v }), JSON.stringify(v)).not.toBe(fp)
   })
 })
 

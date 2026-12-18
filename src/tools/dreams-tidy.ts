@@ -6,7 +6,7 @@ import { buildTidyPrompt, parseTidyOutput, tidyBatches } from '../governance/dre
 import { buildOrganizePrompt, organizeBatches, organizeDirectory, organizeGroups, parseOrganizeOutput, type OrganizeMember } from '../governance/index-organize.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { JSON_RETRY_HINT } from '../json-reply.ts'
-import type { IndexFiles } from '../topic-index.ts'
+import { readIndex, type IndexFiles } from '../topic-index.ts'
 import { isCompleteRead } from '../storage/table.ts'
 import { DREAMS_APPLY_MAX_OPS, incompleteScopeError, withRestoreNote, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
@@ -70,6 +70,7 @@ export const unreadError = (count: number) => new Error(`有 ${count} 批模型�
 
 /**
  * 整理主题索引：先看主题目录（已有主题时），再按批看成员怎么归。只挪索引行，不受改动量上限约束。
+ * 成员只发上次做完之后变了的（没有基线时全算变了）和还在「未整理」里的；一条要发的都没有时目录也不问，直接记下整理过（界面上的手动整理照旧全量）。
  * 全部批次走完（有批读不出也算，同手动整理）记下整理过的时刻；中途要停、模型出错、没有在用的记忆都走不到那里，不记。
  */
 export const organizeIndexStep = (deps: OrganizeIndexStepDeps): DreamsStep => ({
@@ -83,8 +84,16 @@ export const organizeIndexStep = (deps: OrganizeIndexStepDeps): DreamsStep => ({
       const members = new Map([...records.values()].map(r => [r.id, { id: r.id, name: r.name, summary: r.summary, updatedAt: r.updatedAt }]))
       return { files, records, members }
     }
+    const toSend = (state: { files: IndexFiles; members: Map<string, OrganizeMember> }) => {
+      const unsorted = new Set(readIndex(state.files).unsorted)
+      return new Set([...state.members.keys()].filter(id => ctx.isChanged(id) || unsorted.has(id)))
+    }
     const first = await load()
     if (first === undefined || first.members.size === 0) return
+    if (organizeBatches(first.files, first.members, toSend(first)).length === 0) {
+      await deps.checkups.recordOrganized(ctx.scope, deps.now())
+      return
+    }
     const llm = await ctx.llm()
     let unread = 0
     let applied = 0
@@ -115,7 +124,7 @@ export const organizeIndexStep = (deps: OrganizeIndexStepDeps): DreamsStep => ({
       // 还没有主题时没有目录可调，直接看成员
       if (organizeDirectory(first.files, first.members, deps.now()).length > 0 && !(await round(undefined))) return
       const after = await load()
-      for (const batch of after === undefined ? [] : organizeBatches(after.files, after.members)) {
+      for (const batch of after === undefined ? [] : organizeBatches(after.files, after.members, toSend(after))) {
         if (!(await round(new Set(batch)))) return
       }
     } finally {
@@ -181,7 +190,8 @@ export const tidyMemoriesStep = (deps: TidyStepDeps): DreamsStep => ({
       }
       for (const d of parsed.dropped) ctx.skip({ ...d, reason: UNUSABLE })
       for (const chunk of chunksByTarget(parsed.ops)) {
-        const r = await ctx.apply(chunk)
+        // 这一步的 edit 只刷新摘要和标签：按元数据落盘，不算内容改动，下一次体检不因它重查
+        const r = await ctx.apply(chunk, { isEditMeta: true })
         ctx.markUnprocessed(r.outcomes.flatMap(o => (o.kind === 'skipped' && o.reason === 'quota' ? [o.memoryId] : [])))
         if (ctx.shouldStop()) return
       }

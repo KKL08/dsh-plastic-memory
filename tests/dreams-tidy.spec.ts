@@ -22,6 +22,7 @@ import { basisOf } from '../src/governance/changeset.ts'
 import { countDreamChanges, maintainStep, runDreams, type DreamsRunDeps } from '../src/tools/dreams-run.ts'
 import { organizeIndexStep, tidyMemoriesStep } from '../src/tools/dreams-tidy.ts'
 import { executeUndo } from '../src/tools/undo.ts'
+import { revertChange } from '../src/tools/changeset.ts'
 import { UNSORTED_TITLE, readIndex } from '../src/topic-index.ts'
 import type { MemoryRecord, RecallTier } from '../src/record-schema.ts'
 import { GLOBAL_DIR } from '../src/storage/paths.ts'
@@ -218,7 +219,9 @@ describe('归主题与直接处理', () => {
     expect(await layout()).toEqual({ 发版: ['mem_a', 'mem_b'], 约定: ['mem_c'], [UNSORTED_TITLE]: ['mem_d'] })
     const a = await get('mem_a')
     // 新摘要折成一行
-    expect(a).toMatchObject({ summary: '发版前先跑全套 再打 tag', tags: ['发版', 'release'], related: ['mem_b'], lastChange: { by: 'dreams' } })
+    expect(a).toMatchObject({ summary: '发版前先跑全套 再打 tag', tags: ['发版', 'release'], related: ['mem_b'] })
+    // 刷新摘要、建关联都按元数据落盘：不写最近一次内容改动
+    expect(a.lastChange).toBeUndefined()
     expect((await get('mem_c')).recall).toBe('passive')
     // 不认识的档位不做
     expect((await get('mem_d')).recall).toBeUndefined()
@@ -377,6 +380,63 @@ describe('记下整理过（主题页的「上次整理」）', () => {
     const r = await dream()
     expect(organizeStep(r)).toMatchObject({ state: 'skipped' })
     expect(await organizedAt()).toBe(NOW - DAY)
+  })
+})
+
+describe('整理主题只发有变化的记忆', () => {
+  /** 这一次问模型时「这一批的成员」里的记忆 id，按出现顺序。 */
+  const shownIds = (prompt: { user: string }) =>
+    (JSON.parse(prompt.user.split('## 这一批的成员\n')[1]!) as Array<{ members: Array<{ id: string }> }>).flatMap(g => g.members.map(m => m.id))
+  const ALL_SORTED = [...ASSIGN, { op: 'assign', memoryIds: ['mem_d'], from: UNSORTED_TITLE, to: '设计', about: '设计取舍。' }]
+  const edit = (id: string) => store.updateIfLive({ id }, cur => ({ ...cur, content: `${cur.content}，又补了一句`, updatedAt: NOW + 5 }))
+
+  it('有基线、只有两条变了、未整理组为空：先问一次只有目录的，再只发这两条', async () => {
+    await seed(FOUR)
+    replies.organize = [ALL_SORTED]
+    expect((await dream()).kind).toBe('completed')
+    expect((await layout())[UNSORTED_TITLE]).toEqual([])
+    await edit('mem_a')
+    await edit('mem_c')
+    prompts.organize = []
+    expect((await dream()).kind).toBe('completed')
+    expect(prompts.organize).toHaveLength(2)
+    expect(shownIds(prompts.organize[0]!)).toEqual([])
+    expect(shownIds(prompts.organize[1]!).sort()).toEqual(['mem_a', 'mem_c'])
+  })
+
+  it('没有基线（第一次运行）：照旧先问目录，再把全部在用的记忆按「未整理」、主题顺序发出', async () => {
+    await seed(FOUR)
+    await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '已有主题', memoryIds: ['mem_b'] }, { maxTopics: 30 })
+    expect((await dream()).kind).toBe('completed')
+    expect(prompts.organize).toHaveLength(2)
+    expect(shownIds(prompts.organize[0]!)).toEqual([])
+    expect(prompts.organize[1]!.user).toContain('## 这一批的成员\n[{"topic":"未整理","members":[{"id":"mem_d","name":"写锁设计","summary":"写锁设计的摘要"')
+    expect(shownIds(prompts.organize[1]!)).toEqual(['mem_d', 'mem_a', 'mem_c', 'mem_b'])
+  })
+
+  it('未整理组里的记忆没变也照样发', async () => {
+    await seed(FOUR)
+    replies.organize = [ASSIGN]
+    expect((await dream()).kind).toBe('completed')
+    expect((await layout())[UNSORTED_TITLE]).toEqual(['mem_d'])
+    await edit('mem_a')
+    prompts.organize = []
+    expect((await dream()).kind).toBe('completed')
+    expect(prompts.organize).toHaveLength(2)
+    expect(shownIds(prompts.organize[1]!).sort()).toEqual(['mem_a', 'mem_d'])
+  })
+
+  it('一条要发的成员都没有（只删了一条）：这一步不调模型，照样记下整理过', async () => {
+    await seed(FOUR)
+    replies.organize = [ALL_SORTED]
+    expect((await dream()).kind).toBe('completed')
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    await store.softDelete({ id: 'mem_b' })
+    prompts.organize = []
+    const r = await dream()
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(prompts.organize).toHaveLength(0)
+    expect(await organizedAt()).toBe(NOW)
   })
 })
 
@@ -724,6 +784,21 @@ describe('撤销', () => {
     expect(await undo('run_1', first!.op)).toMatchObject({ kind: 'error', code: 'invalid-args' })
     expect(await layout()).toEqual(organized)
     expect((await entryOf('run_1'))?.indexRun?.receipts).toHaveLength(2)
+  })
+
+  it('刷新摘要和标签按元数据落盘：修改时间、最近一次内容改动不变；回执不算内容改动，按它能把摘要和标签还原', async () => {
+    const earlier = { updatedAt: NOW - DAY, lastConfirmedAt: NOW - DAY, lastChange: { kind: 'refine' as const, at: NOW - DAY, op: 'op_before', by: 'gui' } }
+    await seed(FOUR, earlier)
+    const before = await get('mem_a')
+    replies.tidy = [[{ op: 'refresh', id: 'mem_a', summary: '甲的新摘要', tags: ['新标签'] }]]
+    expect((await dream()).kind).toBe('completed')
+    const after = await get('mem_a')
+    expect(after).toMatchObject({ summary: '甲的新摘要', tags: ['新标签'], updatedAt: before.updatedAt, lastConfirmedAt: before.lastConfirmedAt })
+    expect(after.lastChange).toEqual(before.lastChange)
+    const receipt = (await entryOf('run_1'))!.changes!.find(x => x.kind === 'edit')!
+    expect(receipt.isContent).toBe(false)
+    expect(await revertChange('run_1', receipt, { by: 'gui' }, { store, snapshots, decisions })).toMatchObject({ kind: 'reverted' })
+    expect(await get('mem_a')).toMatchObject({ summary: before.summary, tags: before.tags, updatedAt: before.updatedAt, lastChange: before.lastChange })
   })
 
   it('同一条先刷新摘要再建关联：只单撤刷新摘要那条，关联留着', async () => {

@@ -26,6 +26,13 @@ Upgrading from 0.2.1-beta.3:
   once every memory has been checked; related pairs still left to
   compare carry over to the next checkup and are shown in the checkup
   Overview, `memory_scan` and `memory_health`.
+- When organizing topics, Brewing Dreams now sends the model only the
+  memories that changed since its last completed run, plus any still
+  unsorted, so runs on a mostly unchanged library use fewer tokens.
+  Organize index on the Memory page still looks at every memory.
+- When Brewing Dreams refreshes a memory's summary or tags, the memory's
+  update time and last change stay as they were, and the next checkup no
+  longer checks it again for that alone.
 
 ## [0.2.1-beta.3] - 2026-12-16
 

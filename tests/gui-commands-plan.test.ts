@@ -1235,6 +1235,21 @@ describe('apply-edits（整理所选：应用全部）', () => {
     expect(libraryViewSchema.parse(await e.readView('library')).layers.flatMap(l => l.items).find(m => m.id === 'mem_c')?.content).toBe('mem_c 改写后')
   })
 
+  it('只改一条的摘要：修改时间和最近一次内容改动照旧更新，这一批照旧能撤销', async () => {
+    const e = env()
+    await seed(e)
+    const read = (await locateCopy(e.store, 'mem_c', wsScope))!
+    e.clock.now = LATER
+    const body = ok(await apply(e, { ops: [await edit(e, 'mem_c', { content: read.content, name: read.name, tags: read.tags, summary: '只改摘要' })] }))
+    const written = (await locateCopy(e.store, 'mem_c', wsScope))!
+    expect(written).toMatchObject({ summary: '只改摘要', content: read.content, updatedAt: LATER, lastChange: { kind: 'refine', by: 'gui', at: LATER } })
+    const [receipt] = (await allEntries(e)).find(d => d.id === body.decisionId)!.changes!
+    expect(receipt).toMatchObject({ fields: ['summary'], isContent: true })
+    ok(await e.run({ cmd: 'undo', decisionId: body.decisionId! }))
+    const back = (await locateCopy(e.store, 'mem_c', wsScope))!
+    expect([back.summary, back.updatedAt, back.lastChange]).toEqual([read.summary, read.updatedAt, read.lastChange])
+  })
+
   it('待确认的子 agent 记忆被改写：算用户升档（同直接改）', async () => {
     const e = env()
     await seed(e)

@@ -422,11 +422,13 @@ describe('撤销过的结论', () => {
     replies = [[MERGE_AB]]
     await dream()
     expect(await undoAll('run_1')).toMatchObject({ kind: 'undone' })
-    // 下一次运行：合并这一步被拦下，逐条整理刷新了甲的摘要和标签（改动性质记成细化）
+    const undone = await get('mem_a')
+    // 下一次运行：合并这一步被拦下，逐条整理刷新了甲的摘要和标签（按元数据落盘，最近一次内容改动不变）
     replies = [[MERGE_AB]]
     tidyReplies = [[{ op: 'refresh', id: 'mem_a', summary: '整理后的摘要', tags: ['发版', '整理后'] }]]
     expect((await dreamThenTidy()).kind).toBe('completed')
-    expect(await get('mem_a')).toMatchObject({ summary: '整理后的摘要', lastChange: { kind: 'refine', by: 'dreams' } })
+    const tidied = await get('mem_a')
+    expect([tidied.summary, tidied.tags, tidied.lastChange]).toEqual(['整理后的摘要', ['发版', '整理后'], undone.lastChange])
     // 之后同一主题又有变化，模型又给出同一组：仍然拦下
     await store.updateIfLive({ id: 'mem_c' }, cur => ({ ...cur, content: '回复语言改成中文', updatedAt: NOW + 5 }))
     replies = [[MERGE_AB]]

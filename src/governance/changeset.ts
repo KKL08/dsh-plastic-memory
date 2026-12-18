@@ -19,7 +19,10 @@ export const CHANGE_OP_KINDS = ['edit', 'forget', 'keep', 'corroborate', 'set-va
 export const RESERVED_OP_KINDS = ['version', 'merge', 'split', 'move-scope', 'mark-exception', 'set-topic'] as const
 export type ChangeOpKind = (typeof CHANGE_OP_KINDS)[number]
 
-/** 补丁能改的字段。内容字段的改动记进最近一次内容改动；注入档位是元数据，不记。 */
+/**
+ * 补丁能改的字段。内容字段的改动记进最近一次内容改动；注入档位是元数据，不记。
+ * 例外：记忆梦境逐条整理刷新摘要、标签的 edit 按元数据落盘、不记（见 ApplyOptions.isEditMeta），别处改这两个字段照旧记。
+ */
 export const CONTENT_PATCH_FIELDS = ['name', 'summary', 'content', 'tags', 'factTime', 'validFrom', 'validTo'] as const
 export const PATCH_FIELDS = [...CONTENT_PATCH_FIELDS, 'recall'] as const
 export type PatchField = (typeof PATCH_FIELDS)[number]
@@ -138,13 +141,14 @@ export function scanContentFingerprint(r: MemoryRecord): string {
 }
 
 /**
- * 记忆行指纹：体检模型那一行里出现的全部字段（SCAN_CONTENT_FIELDS，加记录时间、最新出处的来源方式、归一后的最近一次改动性质）。
- * 体检批的缓存键用它：行里的任一项变了，这一批重发给模型。已裁决冲突各成员的指纹不用它（见 scanContentFingerprint）。
+ * 记忆行指纹：体检模型那一行里除摘要以外的字段（SCAN_CONTENT_FIELDS 去掉 summary，加记录时间、最新出处的来源方式、归一后的最近一次改动性质）。
+ * 体检批的缓存键用它：这些项任一变了，这一批重发给模型。摘要照样写进发给模型的那一行，但它是从正文提炼的、不是体检判断的依据，
+ * 只改摘要（梦境刷新摘要）不让这一批重查。已裁决冲突各成员的指纹不用它（见 scanContentFingerprint）。
  */
 export function scanLineFingerprint(r: MemoryRecord): string {
   const latest = anchorsOf(r)[0]
   return sha1({
-    ...Object.fromEntries(SCAN_CONTENT_FIELDS.map(field => [field, scanFieldValue(r, field)])),
+    ...Object.fromEntries(SCAN_CONTENT_FIELDS.filter(field => field !== 'summary').map(field => [field, scanFieldValue(r, field)])),
     recordedAt: new Date(r.createdAt).toISOString().slice(0, 16) + 'Z',
     sourceMode: latest === undefined ? null : anchorSourceMode(latest),
     lastChange: readChangeKind(r.lastChange?.kind) ?? null,
@@ -432,8 +436,10 @@ export function receiptOf(
     ...(written.status === 'deleted' && written.deletedAt !== undefined ? { deletedAt: written.deletedAt } : {}),
     ...(input.snapshotId !== undefined ? { snapshotId: input.snapshotId } : {}),
     ...(input.links !== undefined ? { links: input.links } : {}),
-    // 新建的回执记了内容字段的摘要，但它不是一次内容改动：撤销是把这条删掉，不按最近一次内容改动核对
-    isContent: input.kind !== 'create' && input.fields.some(field => (CONTENT_PATCH_FIELDS as readonly string[]).includes(field)),
+    // 新建的回执记了内容字段的摘要，但它不是一次内容改动：撤销是把这条删掉，不按最近一次内容改动核对。
+    // 按元数据落盘的 edit（梦境刷新摘要）没写最近一次内容改动，同样不算：撤销时不拿它的 op 核对最近一次内容改动
+    isContent: input.kind !== 'create' && written.lastChange?.op === input.op
+      && input.fields.some(field => (CONTENT_PATCH_FIELDS as readonly string[]).includes(field)),
     trail: trailDigest(written),
     confirmedAt: written.lastConfirmedAt,
     ...(input.group !== undefined ? { group: input.group } : {}),

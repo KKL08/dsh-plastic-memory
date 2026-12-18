@@ -619,12 +619,12 @@ describe('旧扫描不再清掉新缓存、不覆盖失败状态', () => {
     const m = stubModel()
     m.crossReply = JSON.stringify({ duplicates: [{ topic: '包管理器', workspaces: [P1, P2], suggestion: '提一条全局' }] })
     await e.scan({ llm: m, target: all })
-    await edit(e, 'mem_p1', { summary: '用 pnpm 8' })
+    await edit(e, 'mem_p1', { summary: '用 pnpm 8', factTime: '2026-11' })
     e.clock.now += 1000
     const slow = pauseFirstCall(m)
     const stale = e.scan({ llm: slow.llm, target: all })
     await slow.reached
-    await edit(e, 'mem_p1', { summary: '用 pnpm 9' })
+    await edit(e, 'mem_p1', { summary: '用 pnpm 9', factTime: '2026-12' })
     e.clock.now += 1000
     await e.scan({ llm: m, target: all })
     const newer = e.clock.now
@@ -700,12 +700,12 @@ describe('旧扫描不再清掉新缓存、不覆盖失败状态', () => {
     const m = stubModel()
     m.crossReply = JSON.stringify({ duplicates: [{ topic: '包管理器', workspaces: [P1, P2], suggestion: '提一条全局' }] })
     await e.scan({ llm: m, target: all })
-    await edit(e, 'mem_p1', { summary: '用 pnpm 8' })
+    await edit(e, 'mem_p1', { summary: '用 pnpm 8', factTime: '2026-11' })
     e.clock.now += 1000
     const slow = pauseFirstCall(m)
     const stale = e.scan({ llm: slow.llm, target: all })
     await slow.reached
-    await edit(e, 'mem_p1', { summary: '用 pnpm 9' })
+    await edit(e, 'mem_p1', { summary: '用 pnpm 9', factTime: '2026-12' })
     e.clock.now += 1000
     await e.scan({ llm: m, target: all })
     const cross = keysOf(e, CROSS_WS_ROUND)

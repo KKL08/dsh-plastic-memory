@@ -761,7 +761,7 @@ describe('多批体检的组合和收尾', () => {
     expect(prior.result).toMatchObject({ findings: [{ memoryIds: ['mem_a', 'mem_b'] }] })
     e.clock.now += 1000
     const a = (await e.store.get('mem_a'))!
-    await e.store.put({ ...a, summary: '修正' })
+    await e.store.put({ ...a, factTime: '2026-11' })
     await e.store.put(bigRecord({ id: 'mem_0', content: '先'.repeat(51_000) }))
     e.tokenCap.value = 1
     llm.findings = []
