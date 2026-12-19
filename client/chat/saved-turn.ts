@@ -23,8 +23,8 @@ export interface SavedMemory {
    * 交付卡按改前快照应用这些 edits 算出改后的样子。
    */
   edit?: EditArgs
-  /** 参数里要替代的旧记忆 id（去重）；视图里认不出这次替代（已过保留窗口）时交付卡据此写过期说明。 */
-  supersedes?: readonly string[]
+  /** 回执里实际接替的条数，改前快照过期后用。 */
+  supersededCount: number
 }
 
 export interface EditArgs {
@@ -67,10 +67,6 @@ export interface SavedTurnDefinition {
   buildLocationData(context: { state: State | undefined }, scope: string, previous: unknown):
     { kind: 'turn'; turn: number; key: string; value: SavedTurnData } | null
 }
-
-/** 参数里的 supersedes：只认字符串数组，去重。 */
-const supersedesOf = (value: unknown): string[] =>
-  Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string'))] : []
 
 const isEdit = (value: unknown): value is SaveEdit => {
   const e = value as Partial<SaveEdit> | null
@@ -120,14 +116,13 @@ export const savedTurnDefinition: SavedTurnDefinition = {
     if (memory === undefined) return state
     const isUpdate = parseSaveResult(text)?.kind === 'updated'
     const edit = isUpdate ? editArgsOf(args) : undefined
-    const supersedes = supersedesOf(args?.supersedes)
     return {
       ...state,
       saved: [...state.saved, {
         callId: String(message.source.callId), seq: event.seq, memory,
         ...(isUpdate ? { isUpdate: true as const } : {}),
         ...(edit !== undefined ? { edit } : {}),
-        ...(supersedes.length > 0 ? { supersedes } : {}),
+        supersededCount: text.split('\n').filter(line => line.startsWith('已接替 ')).length,
       }],
     }
   },

@@ -93,7 +93,7 @@ const NOT_SUPERSEDED_TEXT: Record<Exclude<SupersedeResult, 'superseded'>, string
   changed: '写入时被别处改动，没有接替。',
 }
 
-/** supersedes 一项的回执句。 */
+/** supersedes 一项的回执句。对话卡按「已接替 」开头的行数统计实际接替的条数。 */
 const supersedeLine = (o: SupersedeOutcome): string => o.result === 'superseded'
   ? `已接替 ${o.label}（${o.name}），旧条目不再带入。`
   : `${o.label} ${NOT_SUPERSEDED_TEXT[o.result]}`

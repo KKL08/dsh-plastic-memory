@@ -3,10 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type ModelSelection, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
-import type { ViewState } from '../gateway.ts'
+import { createHostGateway, type ViewState } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
-import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { fakeHostContext, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { createNavStore } from '../nav.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
@@ -108,18 +108,20 @@ describe('四个标签页的渲染', () => {
     expect(screen.queryByRole('textbox', { name: '记忆文件位置' })).toBeNull()
   })
 
-  it('其他设置：主题色两档，默认艾拉主题色；改成大肥鱼主题色确认后写 accent', async () => {
-    const { form } = setup()
+  it('其他设置：主题色两档，默认艾拉主题色；改成大肥鱼主题色确认后写 accent，不重读凭据', async () => {
+    const { form, gateway } = setup()
     open('其他设置')
     expect(screen.getByRole('tabpanel', { name: '其他设置' })).toBeInTheDocument()
     expect(tab('主题色', '艾拉主题色')).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(tab('主题色', '大肥鱼主题色'))
+    const reads = gateway.credentialReads.length
     fireEvent.click(save())
     expect(within(confirmDialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual(['主题色：艾拉主题色 → 大肥鱼主题色'])
     expect(within(confirmDialog()).queryByText(/重新带入记忆/)).toBeNull()
     await act(async () => { fireEvent.click(within(confirmDialog()).getByRole('button', { name: '保存' })) })
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
+    expect(gateway.credentialReads).toHaveLength(reads)
     expect(screen.queryByText(/重新带入记忆/)).toBeNull()
   })
 
@@ -142,6 +144,37 @@ describe('四个标签页的渲染', () => {
 })
 
 describe('保存：revision 冻结、冲突、非法值', () => {
+  it.each([
+    { before: false, after: undefined, result: '读不出状态，清除失败就不写地址' },
+    { before: true, after: false, result: '另一窗口已清除，直接写地址' },
+  ])('换地址时向宿主重读 key，$result', async ({ before, after }) => {
+    const value = structuredClone(DEFAULT_SECTION)
+    value.search.semantic.baseUrl = 'https://old.test/v1'
+    const ref = value.search.semantic.apiKeyRef
+    const form = createFakeConfigForm({ value })
+    const refused = { ok: false as const, error: { code: 'gateway/internal', message: '读写失败' } }
+    const status = (configured: boolean) => ({ ok: true, value: { [ref]: { configured, writable: true } } })
+    const describe = vi.fn().mockResolvedValueOnce(status(before)).mockResolvedValue(after === undefined ? refused : status(after))
+    const unset = vi.fn(async () => refused)
+    const gateway = createHostGateway(fakeHostContext({ remote: { credentials: { describe, unset, set: vi.fn() } } }))({
+      useSessions: selector => selector({ ids: [], byId: {}, phase: 'ready' }),
+      useResource: () => ({ status: 'none', value: undefined, failure: undefined }),
+    })
+    render(<PanelShell gateway={gateway} t={t}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    open('怎么用')
+    expect(await screen.findByText(before ? '已设置' : '未设置')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('接口地址'), { target: { value: 'https://new.test/v1' } })
+    await act(async () => { fireEvent.click(save()) })
+    expect(describe.mock.calls).toEqual([[[ref]], [[ref]]])
+    const box = within(confirmDialog())
+    const notice = '接口地址改了，已存的 key 会先清除。'
+    if (after === undefined) expect(box.getByText(notice)).toBeInTheDocument()
+    else expect(box.queryByText(notice)).toBeNull()
+    await act(async () => { fireEvent.click(box.getByRole('button', { name: '保存' })) })
+    expect(unset.mock.calls).toEqual(after === undefined ? [[ref]] : [])
+    expect(form.calls).toHaveLength(after === undefined ? 0 : 1)
+  })
+
   it('点保存先弹窗列出改了哪几项（名称：旧值 → 新值），取消不提交、草稿保留', () => {
     const { form } = setup({ value: { ...structuredClone(DEFAULT_SECTION), template: 'coding' } })
     fireEvent.click(radio('办公'))

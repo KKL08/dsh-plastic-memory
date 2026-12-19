@@ -48,6 +48,10 @@ export interface FakeGateway extends MemoryGateway {
   readonly modelRequests: string[]
   /** useFreshViews 请求刷新的会话 id：每次打开一次（宿主实现在这时发 refresh-views）。 */
   readonly freshRequests: string[]
+  /** 主动重读的引用名，不含打开页面时的初始状态。 */
+  readonly credentialReads: string[]
+  /** 模拟另一窗口改了凭据，当前窗口到下次重读才看得到。 */
+  setNextCredentialRead(result: Promise<HostCredentialState>): void
   /** 凭据写入、删除，按顺序。 */
   readonly credentialWrites: CredentialWrite[]
   setConfigValue(config: PluginConfig | undefined): void
@@ -84,6 +88,8 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
   const reads: string[] = []
   const modelRequests: string[] = []
   const freshRequests: string[] = []
+  const credentialReads: string[] = []
+  let nextCredentialRead: Promise<HostCredentialState> | undefined
   const credentialWrites: CredentialWrite[] = []
   const credentials = init.credentials === null ? undefined : new Map(Object.entries(init.credentials ?? {}))
   const writeCredential = async (write: CredentialWrite) => {
@@ -116,12 +122,23 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
     reads,
     modelRequests,
     freshRequests,
+    credentialReads,
+    setNextCredentialRead(result) { nextCredentialRead = result },
     credentialWrites,
     useCredential(ref) {
       useRevision()
       const state = credentials === undefined ? undefined : credentials.get(ref) ?? { configured: false, writable: true }
       return {
         state,
+        async refresh() {
+          credentialReads.push(ref)
+          const result = nextCredentialRead
+          nextCredentialRead = undefined
+          if (result !== undefined) {
+            credentials?.set(ref, await result)
+            bump()
+          }
+        },
         async set(value) { return writeCredential({ op: 'set', ref, value }) },
         async unset() { return writeCredential({ op: 'unset', ref }) },
       }
