@@ -5,7 +5,7 @@ import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryComman
 import { createFakeGateway } from '../gateway.fake.ts'
 import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
-import { nextSceneId, TYPE_DEFINITIONS } from './config.ts'
+import { BUILTIN_TYPE_NAMES, nextSceneId, PRESET_TYPE_NAMES, TYPE_DEFINITIONS } from './config.ts'
 import { controlsCss } from './controls.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 import { createTranslator } from '../i18n.tsx'
@@ -1121,6 +1121,131 @@ describe('确认周期', () => {
     fireEvent.click(button('Edit Profile'))
     const f = dialog('Profile')
     expect(within(f).getByRole('textbox', { name: 'Confirmation period (days)' })).toHaveAccessibleDescription('Unconfirmed for longer than this, it is marked as possibly outdated. Leave empty for no regular confirmation.')
+  })
+})
+
+describe('类型表单的中英文说明', () => {
+  it('通用五类和两类预设的每段出厂文字都有英文，中文沿用原文', () => {
+    for (const name of [...BUILTIN_TYPE_NAMES, ...PRESET_TYPE_NAMES]) {
+      for (const field of ['description', 'whenToSave', 'howToUse'] as const) {
+        const original = TYPE_DEFINITIONS[name][field]
+        if (!original) continue
+        const key = `type.${name}.${field}` as const
+        expect(en[key], key).toMatch(/[a-z]/i)
+        expect(en[key], key).not.toMatch(/\p{Script=Han}/u)
+        expect(zh[key], key).toBe(original)
+      }
+    }
+  })
+
+  function openEnglish(form = createFakeConfigForm()) {
+    const gateway = createFakeGateway({ views: { library: library([]) } })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    return form
+  }
+
+  async function saveEnglish(form: FakeConfigForm) {
+    fireEvent.click(button('Save'))
+    await act(async () => { fireEvent.click(button('Save', dialog('Save these changes?'))) })
+    await waitFor(() => { expect(form.calls).toHaveLength(1) })
+    return form.calls[0]!.ops
+  }
+
+  function expectEnglishDefaults(f: HTMLElement, name: 'project' | 'decision') {
+    for (const field of ['description', 'whenToSave', 'howToUse'] as const) {
+      expect(within(f).getByLabelText(en[`settings.type.${field}`])).toHaveValue(en[`type.${name}.${field}`])
+    }
+  }
+
+  it.each(['project', 'decision'] as const)('英文界面打开 %s 时三段都是英文，直接确定后保存不写类型配置', async name => {
+    const form = openEnglish()
+    const label = en[`type.${name}`]
+    fireEvent.click(button(`Edit ${label}`))
+    const f = dialog(label)
+    expectEnglishDefaults(f, name)
+    fireEvent.click(button('OK', f))
+    expect(button('Save')).toBeDisabled()
+    // 换场景让页面能保存，核对实际写入的配置。
+    fireEvent.click(radio('Coding'))
+    expect(await saveEnglish(form)).toEqual([{ op: 'set', path: ['template'], value: 'coding' }])
+  })
+
+  it('中文界面保存的原文切到英文后仍保留，只有没改过的字段显示英文', async () => {
+    const { form, unmount } = setup()
+    fireEvent.click(button('编辑 项目信息'))
+    const f = dialog('项目信息')
+    expect(within(f).getByLabelText('说明')).toHaveValue(TYPE_DEFINITIONS.project.description)
+    fireEvent.change(within(f).getByLabelText('什么时候记'), { target: { value: '计划有变时' } })
+    fireEvent.click(button('确定', f))
+    await clickSave(form)
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinTypeOverrides', 'project'], value: { whenToSave: '计划有变时' } }])
+    unmount()
+    openEnglish(form)
+    fireEvent.click(button('Edit Project'))
+    const project = within(dialog('Project'))
+    expect(project.getByLabelText('When to save')).toHaveValue('计划有变时')
+    expect(project.getByLabelText('Description')).toHaveValue(en['type.project.description'])
+    expect(project.getByLabelText('How to use once brought in')).toHaveValue(en['type.project.howToUse'])
+  })
+
+  it('英文界面只改项目说明，保存时只写用户的英文，其他字段首尾空白不算改动', async () => {
+    const form = openEnglish()
+    fireEvent.click(button('Edit Project'))
+    const f = dialog('Project')
+    fireEvent.change(within(f).getByLabelText('Description'), { target: { value: 'Active research projects.' } })
+    fireEvent.change(within(f).getByLabelText('When to save'), { target: { value: `  ${en['type.project.whenToSave']}\n` } })
+    fireEvent.click(button('OK', f))
+    expect(await saveEnglish(form)).toEqual([{ op: 'set', path: ['builtinTypeOverrides', 'project'], value: { description: 'Active research projects.' } }])
+  })
+
+  it('英文界面改项目说明才出现恢复默认，恢复后填回英文且没有配置改动', () => {
+    const form = openEnglish()
+    fireEvent.click(button('Edit Project'))
+    const f = dialog('Project')
+    const description = within(f).getByLabelText('Description')
+    expect(within(f).queryByRole('button', { name: /Restore default/ })).toBeNull()
+    fireEvent.change(description, { target: { value: 'Temporary change' } })
+    fireEvent.click(button('Restore default for Description of Project', f))
+    expect(description).toHaveValue(en['type.project.description'])
+    expect(within(f).queryByRole('button', { name: /Restore default/ })).toBeNull()
+    fireEvent.click(button('OK', f))
+    expect(button('Save')).toBeDisabled()
+    expect(form.calls).toHaveLength(0)
+  })
+
+  it.each([
+    { field: 'Confirmation period (days)', value: '60', change: { decayDays: 60 } },
+    { field: 'When to save', value: 'Only after a vote.', change: { whenToSave: 'Only after a vote.' } },
+  ])('英文界面只改决定的 $field，保存时其余字段保留中文出厂值，重开和整类恢复时按字段显示英文', async ({ field, value, change }) => {
+    const form = openEnglish()
+    fireEvent.click(button('Edit Decision'))
+    const f = dialog('Decision')
+    fireEvent.change(within(f).getByLabelText(field), { target: { value } })
+    fireEvent.change(within(f).getByLabelText('Description'), { target: { value: ` ${en['type.decision.description']} ` } })
+    fireEvent.click(button('OK', f))
+    expect(await saveEnglish(form)).toEqual([{ op: 'set', path: ['customTypes', 'decision'], value: { ...TYPE_DEFINITIONS.decision, ...change } }])
+
+    fireEvent.click(button('Edit 决定'))
+    const reopened = within(dialog('决定'))
+    expect(reopened.getByLabelText('Description')).toHaveValue(en['type.decision.description'])
+    expect(reopened.getByLabelText('When to save')).toHaveValue(change.whenToSave ?? en['type.decision.whenToSave'])
+    expect(reopened.getByLabelText('How to use once brought in')).toHaveValue(en['type.decision.howToUse'])
+    expect(reopened.queryByRole('button', { name: /Restore default/ })).toBeNull()
+    fireEvent.click(button('Cancel', dialog('决定')))
+    fireEvent.click(button('Restore default for 决定'))
+    fireEvent.click(button('Edit Decision'))
+    expectEnglishDefaults(dialog('Decision'), 'decision')
+  })
+
+  it('中文界面输入与英文默认说明相同的文字，照常保存用户原文', async () => {
+    const { form } = setup()
+    fireEvent.click(button('编辑 项目信息'))
+    const f = dialog('项目信息')
+    const description = en['type.project.description']
+    fireEvent.change(within(f).getByLabelText('说明'), { target: { value: description } })
+    fireEvent.click(button('确定', f))
+    await clickSave(form)
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinTypeOverrides', 'project'], value: { description } }])
   })
 })
 
