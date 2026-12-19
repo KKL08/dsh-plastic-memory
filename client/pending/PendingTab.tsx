@@ -171,6 +171,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
             />
           )}
           adviceTail={ignoredBlock}
+          pickedSource={source}
           isSourceTagged={hasBothSources && source === 'all'}
           canPickDrafts={source === 'dreams' || (!hasBothSources && sourceCount.dreams > 0)}
         />

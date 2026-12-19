@@ -148,6 +148,7 @@ export function DecisionBlock({ nav, session, scope, source, pendingState: pendi
         onShownNew={onShownNew}
         empty={<p className="pm-decision-empty">{t('checkup.status.all.clear')}</p>}
         adviceTail={null}
+        pickedSource={source}
         canPickDrafts={source === 'dreams'}
         tiers={{ open, onToggle: toggle, summary: level => tierSummary(t, scope, items.filter(item => item.level === level)) }}
       />

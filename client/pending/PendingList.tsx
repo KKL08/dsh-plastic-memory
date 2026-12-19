@@ -10,14 +10,16 @@
  * 留下的只剩结果卡时，档上方写「都处理完了」。建议关注一档底部接调用方给的 adviceTail（「不再提醒」列表）；这一档不画时它接在最后一档下面。
  * 需处理档名下两条以上没有建议时有「全部补上」那一行（SuggestAll）；它正在生成的那一条，卡上的建议块写「正在生成」。
  * 列表只管卡怎么出、怎么处理：哪张卡闪、谁接焦点、哪些算「新」、空了显示什么，都由调用方给。
- * 调用方说「建议关注」此刻全是梦境稿时（canPickDrafts），档名行右侧出「全选」，进入批量选择（DraftBatchHead）：稿卡的图标位换成勾选框，
- * 档名行换成「已选 N 份 · 取消 · 忽略所选 · 采纳所选」，这一档的卡全部露出；一次发一条 review-drafts，回来后退出选择，做成的稿在原位收成结果行，
- * 没做成的卡留着、卡上写原因（同单张处理），档名行写这次的汇总。批量的结果行、汇总和单张的「最近一次处理」一样，下一次单张处理（含撤销）做成了就收起。
+ * 调用方说「建议关注」此刻全是梦境稿时（canPickDrafts），档名行右侧出「全选」，进入批量选择：稿卡的图标位换成勾选框，
+ * 档名行换成「已选 N 份 · 取消 · 忽略所选 · 采纳所选」，这一档的卡全部露出；一次发一条 review-drafts。
+ * 不是梦境稿批量、且有两张以上「很久没确认」时出「批量确认」：只有这类卡出勾选框，档名行换成「已选 N 条 · 取消 · 确认仍然有效」，
+ * 一次发一条 confirm-memories。两种批量操作共用选择、焦点和结果行。
+ * 批量做成的卡在原位收成结果行，没做成的卡还在时写出原因。下一次单张处理（含撤销）做成后收起批量结果和汇总。
  * 体检页、梦境页的「需要你决策的事」用分档行（tiers）：每档一行可展开的档名行（图标、档名、件数、右侧一句概括、箭头），
  * 展开状态由调用方管，默认收起；点开在原位出卡、播一次入场，三档都先露 5 张。收着的档里的卡不算显示过。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
-import { MAX_REVIEW_DRAFTS, PENDING_LEVELS, pendingItemKey, pendingItemScopes, pendingItemSource, retentionDays, scopeOfMemory, type LibraryView, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
+import { MAX_REVIEW_DRAFTS, PENDING_LEVELS, pendingItemKey, pendingItemScopes, pendingItemSource, retentionDays, scopeKey, scopeOfMemory, type LibraryView, type MemoryCommand, type PendingItem, type PendingLevel, type PendingSource, type PendingView } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type ViewState } from '../gateway.ts'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -53,9 +55,17 @@ interface Recent { item: PendingItem; index: number; outcome: Outcome; undone: b
 /** 没有生效的那次动作：哪一条（标题写进说明，卡片没了也认得出）、在列表里的位置、在哪一组。 */
 interface Refused { key: string; index: number; title: string; level: PendingLevel }
 
+type Advice = Extract<PendingItem, { kind: 'advice' }>
 type Draft = Extract<PendingItem, { kind: 'dreams-draft' }>
-/** 批量处理后留在原位的一份稿的结果行（同 Recent，只是稿）。 */
-interface BatchResult { item: Draft; index: number; outcome: DraftDone }
+/** 批量做成的每一项都留在原位，结果行和单张共用。 */
+type BatchResult = Pick<Recent, 'item' | 'index' | 'outcome'>
+type BatchRefusal = { draft?: DraftRefusal; notice?: string }
+
+/** 视图按建议类型和 id 去重，确认后另一层的同 id 副本可能露出来。勾选与结果只属于当时那份。 */
+function batchKey(item: PendingItem): string {
+  const key = pendingItemKey(item)
+  return item.kind === 'advice' && item.type === 'stale' ? `${key}:${scopeKey(scopeOfMemory(item.memories[0]!)!)}` : key
+}
 
 /**
  * 一行：待处理项的卡，或原位的结果卡、没有生效的说明。isItem 的行才算进组标题的条数；isNew 的行带「新」。
@@ -74,7 +84,7 @@ export interface TierRows { open: ReadonlySet<PendingLevel>; onToggle: (level: P
  * 待处理卡片列表。卡种分发、命令进行中的卡、刚处理的结果卡和撤销、展开其余、入场动效都在这里；
  * 调用方给出要列的条目、哪些算「新」、哪张卡闪，以及空了显示什么。
  */
-export function PendingList({ nav, session, scope, workspacePath, pending, items, now, rootRef, isNew, flashOf, takesFocus, onShownNew, empty, adviceTail, isSourceTagged = false, canPickDrafts = false, tiers }: {
+export function PendingList({ nav, session, scope, workspacePath, pending, items, now, rootRef, isNew, flashOf, takesFocus, onShownNew, empty, adviceTail, pickedSource, isSourceTagged = false, canPickDrafts = false, tiers }: {
   nav: NavStore
   session: BorrowedSession
   /** 左栏选中的范围：「全部」里每张卡带范围名胶囊。 */
@@ -102,6 +112,8 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   adviceTail: ReactElement | null
   /** 卡标题后标来源（「体检」「记忆梦境」）：两种来源的事都有、来源选着「全部」时为真。 */
   isSourceTagged?: boolean
+  /** 列表当前显示的来源。筛选控件收起时显示全部。 */
+  pickedSource: PendingSource | 'all'
   /** 「建议关注」此刻全是梦境稿（来源筛到记忆梦境，或这个范围只有梦境来源）：档名行出「全选」，可以批量处理。 */
   canPickDrafts?: boolean
   /** 用分档行（体检页、梦境页）；不给时是待处理页的排法。 */
@@ -147,17 +159,19 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [isConfirming, setConfirming] = useState(false)
   const [summary, setSummary] = useState<string | undefined>(undefined)
-  /** 上一次批量做成的稿（原位的结果行）、没做成的稿（卡上写原因），按条目 key。 */
+  /** 批量做成的卡留结果行，没做成的卡写原因。 */
   const [batchResults, setBatchResults] = useState<ReadonlyMap<string, BatchResult>>(new Map())
-  const [batchRefusals, setBatchRefusals] = useState<ReadonlyMap<string, DraftRefusal>>(new Map())
-  // 换到不能批量的来源：退出选择，回来时从「全选」重新开始
+  const [batchRefusals, setBatchRefusals] = useState<ReadonlyMap<string, BatchRefusal>>(new Map())
+  // 换来源或换批量操作都要重新选，候选数随视图变化不清汇总。
   useEffect(() => {
-    if (canPickDrafts) return
     setSelecting(false)
     setPicked(new Set())
     setConfirming(false)
-    setSummary(undefined)
-  }, [canPickDrafts])
+  }, [pickedSource, canPickDrafts])
+  // 只剩一种来源时，筛选自动回到「全部」，保留刚完成的批量汇总。
+  useEffect(() => {
+    if (pickedSource !== 'all' || isSourceTagged) setSummary(undefined)
+  }, [pickedSource, isSourceTagged])
   const done = (next: Recent) => { setRecent(next); setRefused(undefined); setBatchResults(new Map()); setSummary(undefined) }
   const refuse = (item: PendingItem, index: number) => () => { setRefused({ key: pendingItemKey(item), index, title: titleOf(item, t, session), level: item.level }) }
   const scopeNames = (item: PendingItem): readonly string[] => scope.kind !== 'all' ? [] : pendingItemScopes(item).map(s => scopeLabel(s, t))
@@ -191,53 +205,76 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   if (pending.status !== 'ready' && recent === undefined) return <ViewMessage state={pending} idle={t('session.none.title')} className="pm-page-placeholder" />
 
   // 视图还没重写时刚处理的条目仍在里面：先藏起来，原位放结果卡
-  // 批量做成的稿同样先藏起来，原位放结果行
+  // 批量做成的卡同样先藏起来，原位放结果行
   const listed = items.filter(i => (recent === undefined || (recent.undone && (!isHeldUndo || backInView)) || isSuperseded || pendingItemKey(i) !== recentKey)
-    && !batchResults.has(pendingItemKey(i)))
-  const isPicking = isSelecting && canPickDrafts
-  // 能勾的稿：建议关注里列着、此刻没有命令在途的梦境稿
-  const pickable = listed.filter((i): i is Draft => i.kind === 'dreams-draft' && i.level === FOLDED_LEVEL && !sending.has(pendingItemKey(i)))
+    && !batchResults.has(batchKey(i)))
+  const stale = listed.filter((i): i is Advice => i.kind === 'advice' && i.type === 'stale' && !sending.has(pendingItemKey(i)))
+  const drafts = listed.filter((i): i is Draft => i.kind === 'dreams-draft' && i.level === FOLDED_LEVEL && !sending.has(pendingItemKey(i)))
+  const pickable: (Draft | Advice)[] = canPickDrafts ? drafts : stale
+  const canSelect = canPickDrafts ? drafts.length > 0 : stale.length >= 2
   const toggle = (key: string) => {
     setSummary(undefined)
     setPicked((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next })
   }
   const sourceName = (item: PendingItem): string | undefined => (isSourceTagged ? t(`pending.source.tag.${pendingItemSource(item)}`) : undefined)
   /**
-   * 批量采纳或忽略勾上的稿：一条 review-drafts，命令在途时这几张卡留在原位、按钮不可用；回来后退出选择，做成的收成结果行，
+   * 一次只发一条批量命令，命令在途时这几张卡留在原位、按钮不可用；回来后退出选择，做成的收成结果行，
    * 没做成的卡上写原因（忽略时稿刚在别处处理过的不写，视图会拿掉它），档名行写汇总。结果不明时只写一句中性说法。
    */
-  const runBatch = (action: 'adopt' | 'dismiss') => {
-    const drafts = pickable.filter(d => picked.has(pendingItemKey(d)))
+  const runBatch = (action: 'adopt' | 'dismiss' | 'confirm') => {
+    const chosen = (item: PendingItem) => picked.has(batchKey(item))
+    const chosenDrafts = drafts.filter(chosen)
+    const chosenStale = stale.filter(chosen)
+    const selected = action === 'confirm' ? chosenStale : chosenDrafts
     setConfirming(false)
     setPicked(new Set())
-    if (session.kind !== 'ready' || drafts.length === 0) return
-    const placed = drafts.map(item => ({ item, key: pendingItemKey(item), index: listed.indexOf(item) }))
+    if (session.kind !== 'ready' || selected.length === 0) return
+    const placed = selected.map(item => ({ item, key: pendingItemKey(item), index: listed.indexOf(item) }))
     const settle = (next: (prev: Map<string, { item: PendingItem; index: number }>) => void) => { setSending((prev) => { const map = new Map(prev); next(map); return map }) }
     settle((map) => { for (const { item, key, index } of placed) map.set(key, { item, index }) })
-    setBatchRefusals((prev) => { const next = new Map(prev); for (const { key } of placed) next.delete(key); return next })
+    setBatchRefusals((prev) => { const next = new Map(prev); for (const { item } of placed) next.delete(batchKey(item)); return next })
     setSummary(undefined)
-    void gateway.execute(session.sessionId, { cmd: 'review-drafts', action, items: drafts.map(d => d.ref) }).catch(() => undefined).then((r) => {
+    const command: MemoryCommand = action === 'confirm'
+      ? { cmd: 'confirm-memories', items: chosenStale.map(item => {
+        const memory = item.memories[0]!
+        return { memoryId: memory.id, layer: scopeOfMemory(memory)! }
+      }) }
+      : { cmd: 'review-drafts', action, items: chosenDrafts.map(d => d.ref) }
+    void gateway.execute(session.sessionId, command).catch(() => undefined).then((r) => {
       settle((map) => { for (const { key } of placed) map.delete(key) })
       setSelecting(false)
       if (r !== undefined && isOutcomeUnknown(r)) { setSummary(t('command.outcomeUnknown')); return }
       const results = r?.ok === true ? r.reviewDrafts : undefined
       const outcomes: Array<DraftDone | DraftRefusal> = []
-      const adopted = new Map<string, BatchResult>()
-      const refusals = new Map<string, DraftRefusal>()
-      // 逐份结果的顺序同命令里的 items（契约）：按位置对上，同一批里两种稿 id 相同也不会顶替
-      for (const [i, { item, key, index }] of placed.entries()) {
+      const completed = new Map<string, BatchResult>()
+      const refusals = new Map<string, BatchRefusal>()
+      // 按请求顺序对上每条结果，避免同 id 的不同副本或不同来源的稿互相顶替
+      for (const [i, { item, index }] of placed.entries()) {
+        const key = batchKey(item)
+        if (item.kind === 'advice') {
+          const outcome = r?.ok ? r.confirmMemories?.[i]?.outcome : undefined
+          if (outcome === 'confirmed') completed.set(key, { item, index, outcome: { kind: 'confirmed' } })
+          else if (outcome === 'cross-workspace') refusals.set(key, { notice: t('pending.batchConfirm.crossWorkspace') })
+          else if (outcome === 'not-found') refusals.set(key, { notice: t('pending.batchConfirm.missing') })
+          continue
+        }
         const outcome = draftOutcomeOf(results?.[i])
         outcomes.push(outcome)
-        if (typeof outcome !== 'string') adopted.set(key, { item, index, outcome })
-        else if (action === 'adopt' || outcome === 'busy' || outcome === 'failed') refusals.set(key, outcome)
+        if (typeof outcome !== 'string') completed.set(key, { item, index, outcome })
+        else if (action === 'adopt' || outcome === 'busy' || outcome === 'failed') refusals.set(key, { draft: outcome })
       }
-      setBatchResults(prev => new Map([...prev, ...adopted]))
+      setBatchResults(prev => new Map([...prev, ...completed]))
       setBatchRefusals(prev => new Map([...prev, ...refusals]))
-      setSummary(summaryText(t, outcomes))
+      setSummary(action === 'confirm'
+        ? r?.ok === true
+          ? summaryText(t, [['pending.batchConfirm.confirmed', completed.size], ['pending.batchConfirm.unconfirmed', placed.length - completed.size]])
+          : t('pending.batchConfirm.failed', { n: placed.length })
+        : draftSummary(t, outcomes))
     })
   }
   const cardRow = (item: PendingItem, index: number): Row => {
     const key = pendingItemKey(item)
+    const pickKey = batchKey(item)
     const isNewRow = isNew(item)
     const onSending = (isSending: boolean) => {
       setSending((prev) => {
@@ -247,10 +284,10 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
         return next
       })
       // 这张卡自己再发命令：上一次批量写在卡上的原因收起
-      if (isSending) setBatchRefusals((prev) => { if (!prev.has(key)) return prev; const next = new Map(prev); next.delete(key); return next })
+      if (isSending) setBatchRefusals((prev) => { if (!prev.has(pickKey)) return prev; const next = new Map(prev); next.delete(pickKey); return next })
     }
-    const pick = isPicking && item.kind === 'dreams-draft' && pickable.includes(item)
-      ? { isPicked: picked.has(key), label: t('dreams.select.pick', { name: draftName(t, item) }), onToggle: () => { toggle(key) } }
+    const pick = isSelecting && (item.kind === 'dreams-draft' || item.kind === 'advice') && pickable.includes(item)
+      ? { isPicked: picked.has(pickKey), label: t('dreams.select.pick', { name: item.kind === 'dreams-draft' ? draftName(t, item) : item.memories[0]!.name }), onToggle: () => { toggle(pickKey) } }
       : undefined
     const flash = flashOf(item)
     return {
@@ -264,7 +301,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
         <ItemSending.Provider value={onSending}><ItemBusy.Provider value={sending.has(key)}>
           <ItemIsNew.Provider value={isNewRow}>
             <ItemScopeNames.Provider value={scopeNames(item)}><BatchSuggesting.Provider value={batchCurrent}><RequestSlotsContext.Provider value={requestSlots}><RetentionDays.Provider value={days}>
-              <ItemSourceName.Provider value={sourceName(item)}><ItemPick.Provider value={pick}><DraftBatchRefusal.Provider value={batchRefusals.get(key)}>
+              <ItemSourceName.Provider value={sourceName(item)}><ItemPick.Provider value={pick}><DraftBatchRefusal.Provider value={batchRefusals.get(pickKey)?.draft}>
                 {/* 体检改判时同一条目原地换种类（id 不变）：按种类重挂，上一种卡里的本地状态（补充要求的草稿、展开的面板）不带过去 */}
                 <Fragment key={item.kind}>{renderCard(item, (outcome) => { done({ item, index, outcome, undone: false }) }, refuse(item, index))}</Fragment>
               </DraftBatchRefusal.Provider></ItemPick.Provider></ItemSourceName.Provider>
@@ -280,50 +317,44 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
     const key = pendingItemKey(item)
     if (key !== recentKey && !listed.some(i => pendingItemKey(i) === key)) rows.splice(Math.min(index, rows.length), 0, cardRow(item, index))
   }
+  const resultRow = (result: BatchResult): Row => {
+    const { item, index, outcome } = result
+    return {
+      key: `recent:${batchKey(item)}`,
+      level: item.level,
+      isItem: false,
+      node: (
+        <ItemScopeNames.Provider value={scopeNames(item)}><RetentionDays.Provider value={days}>
+          {/* 梦境的稿撤销后不回到等你定：结果卡自己写已撤销，不交回列表 */}
+          {item.kind === 'dreams-draft' && (outcome.kind === 'draft-adopted' || outcome.kind === 'draft-dismissed')
+            ? <DreamDraftResult item={item} outcome={outcome} session={session} now={now} nav={nav} onUndone={() => { setSummary(undefined) }} onRefused={refuse(item, index)} />
+            : (
+              <ResultCard
+                item={item}
+                outcome={outcome}
+                session={session}
+                now={now}
+                typeLabel={typeLabel}
+                onUndone={() => {
+                  const atUndo = latestPending.current
+                  done({ ...result, undone: true, ...(atUndo.status === 'ready' ? { viewAtUndo: atUndo.data } : {}) })
+                }}
+                onRefused={refuse(item, index)}
+              />
+            )}
+        </RetentionDays.Provider></ItemScopeNames.Provider>
+      ),
+    }
+  }
   if (recent !== undefined && !(recent.undone && (backInView || isUndoneAway)) && !isSuperseded && !isHeldUndo) {
     rows.splice(Math.min(recent.index, rows.length), 0, recent.undone
       // 撤销已生效、视图还没带回来：按原样显示，可以接着处理；和视图带回的那张同 key 同结构，带回时不重挂，焦点不丢
       ? cardRow(recent.item, recent.index)
-      : {
-        key: `recent:${recentKey}`,
-        level: recent.item.level,
-        isItem: false,
-        node: (
-          <ItemScopeNames.Provider value={scopeNames(recent.item)}><RetentionDays.Provider value={days}>
-            {/* 梦境的稿撤销后不回到等你定：结果卡自己写已撤销，不交回列表 */}
-            {recent.item.kind === 'dreams-draft' && (recent.outcome.kind === 'draft-adopted' || recent.outcome.kind === 'draft-dismissed')
-              ? <DreamDraftResult item={recent.item} outcome={recent.outcome} session={session} now={now} nav={nav} onUndone={() => { setSummary(undefined) }} onRefused={refuse(recent.item, recent.index)} />
-              : (
-                <ResultCard
-                  item={recent.item}
-                  outcome={recent.outcome}
-                  session={session}
-                  now={now}
-                  typeLabel={typeLabel}
-                  onUndone={() => {
-                    const atUndo = latestPending.current
-                    done({ ...recent, undone: true, ...(atUndo.status === 'ready' ? { viewAtUndo: atUndo.data } : {}) })
-                  }}
-                  onRefused={refuse(recent.item, recent.index)}
-                />
-              )}
-          </RetentionDays.Provider></ItemScopeNames.Provider>
-        ),
-      })
+      : resultRow(recent))
   }
-
-  // 批量做成的稿：原位一行结果，同单张的结果行
-  for (const [key, { item, index, outcome }] of batchResults) {
-    rows.splice(Math.min(index, rows.length), 0, {
-      key: `recent:${key}`,
-      level: item.level,
-      isItem: false,
-      node: (
-        <ItemScopeNames.Provider value={scopeNames(item)}>
-          <DreamDraftResult item={item} outcome={outcome} session={session} now={now} nav={nav} onUndone={() => { setSummary(undefined) }} onRefused={refuse(item, index)} />
-        </ItemScopeNames.Provider>
-      ),
-    })
+  for (const result of batchResults.values()) {
+    if (pickedSource !== 'all' && pendingItemSource(result.item) !== pickedSource) continue
+    rows.splice(Math.min(result.index, rows.length), 0, resultRow(result))
   }
 
   // 待决账本没读全：读到的照常列，但不下「没有要处理的事」「都处理完了」的结论，组标题写「已读到 N 件」
@@ -363,7 +394,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
         />
       )
       case 'unreadable-file': return <UnreadableCard item={item} {...props} />
-      case 'advice': return <AdviceCard item={item} {...props} projects={projects} defaultProject={defaultProject} />
+      case 'advice': return <AdviceCard item={item} {...props} batchNotice={batchRefusals.get(batchKey(item))?.notice} projects={projects} defaultProject={defaultProject} />
       case 'missed-change': return <MissedChangeCard item={item} {...props} />
       case 'exception': return <ExceptionCard item={item} {...props} />
       case 'premise-changed': return (
@@ -381,6 +412,9 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   return (
     <div ref={rootRef} className={tiers === undefined ? 'pm-pending' : 'pm-pending pm-pending--tiers'} tabIndex={-1}>
       {isIncomplete ? <p className="pm-pending-incomplete">{t('pending.incomplete')}</p> : null}
+      {summary !== undefined && !rows.some(row => row.level === FOLDED_LEVEL)
+        ? <p className="pm-pending-batch-count" role="status">{summary}</p>
+        : null}
       {isEmpty && (isIncomplete || isAwaitingHeld)
         ? <>{refusedRow?.node}{adviceTail}</>
         : isEmpty
@@ -394,7 +428,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
               const isTierOpen = tiers === undefined || tiers.open.has(level)
               const isFolded = tiers !== undefined || level === FOLDED_LEVEL
               // 批量选择时这一档全部露出：勾上的每一份都看得见
-              const isOpen = !isFolded || expanded.has(level) || (isPicking && level === FOLDED_LEVEL) || group.slice(GROUP_PREVIEW).some(row => row.flashing === true)
+              const isOpen = !isFolded || expanded.has(level) || (isSelecting && level === FOLDED_LEVEL) || group.slice(GROUP_PREVIEW).some(row => row.flashing === true)
               const shown = !isTierOpen ? [] : isOpen ? group : group.slice(0, GROUP_PREVIEW)
               for (const row of shown) if (row.isNew === true) shownNew.current.push(row.key)
               return group.length === 0 ? null : (
@@ -412,16 +446,17 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
                       tiers.onToggle(level)
                     },
                   }}
-                  headEnd={level === FOLDED_LEVEL && canPickDrafts && (isSelecting || pickable.length > 0 || summary !== undefined)
+                  headEnd={level === FOLDED_LEVEL && (isSelecting || canSelect || summary !== undefined)
                     ? (
-                      <DraftBatchHead
+                      <BatchHead
                         isSelecting={isSelecting}
-                        canSelect={pickable.length > 0}
-                        pickedCount={pickable.filter(d => picked.has(pendingItemKey(d))).length}
+                        canSelect={canSelect}
+                        isDraft={canPickDrafts}
+                        pickedCount={pickable.filter(d => picked.has(batchKey(d))).length}
                         isConfirming={isConfirming}
                         summary={summary}
                         unavailable={session.kind === 'ready' ? undefined : t('session.none.hint')}
-                        onSelectAll={() => { setSelecting(true); setPicked(new Set(pickable.map(pendingItemKey))); setSummary(undefined) }}
+                        onSelectAll={() => { setSelecting(true); setPicked(new Set(pickable.map(batchKey))); setSummary(undefined) }}
                         onCancel={() => { setSelecting(false); setPicked(new Set()); setConfirming(false); setSummary(undefined) }}
                         onConfirm={setConfirming}
                         onRun={runBatch}
@@ -564,15 +599,13 @@ function PendingGroup({ level, count, isIncomplete, headEnd, tier: row, children
 }
 
 /**
- * 建议关注档名行右侧的批量操作。平时是「全选」（还有能选的稿才出），上一次批量的汇总句写在它前面；
- * 选择状态是「已选 N 份 · 取消 · 忽略所选 · 采纳所选」（超上限的说明替换「已选 N 份」），批量忽略先在这一行原位确认。
- * 一次最多 MAX_REVIEW_DRAFTS 份，超了两个批量按钮不可用。
- * 焦点：点「全选」落到「取消」；「取消」回到「全选」；确认里取消回到「忽略所选」；批量回来退出选择时焦点还在这一行（按钮卸下落空）的，
- * 落到「全选」，没有「全选」落到汇总句。
+ * 建议关注档名行右侧的批量操作。入口看剩余候选数，汇总在候选清空后仍保留。只有忽略稿件需要原位确认。
+ * 一次最多 MAX_REVIEW_DRAFTS 份（条），超了批量按钮不可用。
+ * 进入选择时聚焦「取消」，退出时回到入口，入口消失就落到汇总句。取消忽略时回到「忽略所选」。
  */
-function DraftBatchHead({ isSelecting, canSelect, pickedCount, isConfirming, summary, unavailable, onSelectAll, onCancel, onConfirm, onRun }: {
+function BatchHead({ isSelecting, isDraft, canSelect, pickedCount, isConfirming, summary, unavailable, onSelectAll, onCancel, onConfirm, onRun }: {
   isSelecting: boolean
-  /** 还有能勾的稿：不在选择状态时出「全选」。 */
+  isDraft: boolean
   canSelect: boolean
   pickedCount: number
   isConfirming: boolean
@@ -582,7 +615,7 @@ function DraftBatchHead({ isSelecting, canSelect, pickedCount, isConfirming, sum
   onSelectAll: () => void
   onCancel: () => void
   onConfirm: (isConfirming: boolean) => void
-  onRun: (action: 'adopt' | 'dismiss') => void
+  onRun: (action: 'adopt' | 'dismiss' | 'confirm') => void
 }) {
   const t = useT()
   const root = useRef<HTMLDivElement>(null)
@@ -603,7 +636,7 @@ function DraftBatchHead({ isSelecting, canSelect, pickedCount, isConfirming, sum
     }
   })
   const isTooMany = pickedCount > MAX_REVIEW_DRAFTS
-  const tooMany = t('dreams.select.tooMany', { n: formatNumber(pickedCount), max: MAX_REVIEW_DRAFTS })
+  const tooMany = t(isDraft ? 'dreams.select.tooMany' : 'pending.batchConfirm.tooMany', { n: formatNumber(pickedCount), max: MAX_REVIEW_DRAFTS })
   const blocked = unavailable ?? (pickedCount === 0 ? '' : isTooMany ? tooMany : undefined)
   const dismissConfirm = t(pickedCount === 1 ? 'dreams.select.dismissConfirm.one' : 'dreams.select.dismissConfirm', { n: formatNumber(pickedCount) })
   if (!isSelecting) {
@@ -611,14 +644,14 @@ function DraftBatchHead({ isSelecting, canSelect, pickedCount, isConfirming, sum
       <div ref={root} className="pm-pending-batch">
         {summary !== undefined ? <p className="pm-pending-batch-count" role="status" tabIndex={-1}>{summary}</p> : null}
         {canSelect
-          ? <Button variant="ghost" size="sm" className="pm-pending-select-all" onClick={() => { focusAfter.current = '.pm-pending-batch-cancel'; onSelectAll() }}>{t('dreams.select.all')}</Button>
+          ? <Button variant="ghost" size="sm" className="pm-pending-select-all" onClick={() => { focusAfter.current = '.pm-pending-batch-cancel'; onSelectAll() }}>{t(isDraft ? 'dreams.select.all' : 'pending.batchConfirm.enter')}</Button>
           : null}
       </div>
     )
   }
   return (
-    <div ref={root} className="pm-pending-batch" role="group" aria-label={t('dreams.select.bar')}>
-      <p className="pm-pending-batch-count" role="status">{isTooMany ? tooMany : t('dreams.select.count', { n: formatNumber(pickedCount) })}</p>
+    <div ref={root} className="pm-pending-batch" role="group" aria-label={t(isDraft ? 'dreams.select.bar' : 'pending.batchConfirm.bar')}>
+      <p className="pm-pending-batch-count" role="status">{isTooMany ? tooMany : t(isDraft ? 'dreams.select.count' : 'pending.batchConfirm.count', { n: formatNumber(pickedCount) })}</p>
       {isConfirming
         ? (
           <>
@@ -630,8 +663,8 @@ function DraftBatchHead({ isSelecting, canSelect, pickedCount, isConfirming, sum
         : (
           <>
             <Button variant="ghost" size="sm" className="pm-pending-batch-cancel" onClick={() => { focusAfter.current = '.pm-pending-select-all'; onCancel() }}>{t('dreams.select.cancel')}</Button>
-            <Button className="pm-pending-batch-dismiss" unavailable={blocked} onClick={() => { onConfirm(true) }}>{t('dreams.select.dismiss')}</Button>
-            <Button variant="primary" unavailable={blocked} onClick={() => { onRun('adopt') }}>{t('dreams.select.adopt')}</Button>
+            {isDraft ? <Button className="pm-pending-batch-dismiss" unavailable={blocked} onClick={() => { onConfirm(true) }}>{t('dreams.select.dismiss')}</Button> : null}
+            <Button variant="primary" unavailable={blocked} onClick={() => { onRun(isDraft ? 'adopt' : 'confirm') }}>{t(isDraft ? 'dreams.select.adopt' : 'pending.batchConfirm.submit')}</Button>
           </>
         )}
     </div>
@@ -639,7 +672,7 @@ function DraftBatchHead({ isSelecting, canSelect, pickedCount, isConfirming, sum
 }
 
 /** 批量处理的汇总句：只写份数不为零的段（采纳、忽略、别处已处理、没处理成），依次用分号接起来。 */
-function summaryText(t: Translate, outcomes: ReadonlyArray<DraftDone | DraftRefusal>): string {
+function draftSummary(t: Translate, outcomes: ReadonlyArray<DraftDone | DraftRefusal>): string {
   const count = (...kinds: Array<DraftDone['kind'] | DraftRefusal>) => outcomes.filter(o => kinds.includes(typeof o === 'string' ? o : o.kind)).length
   const elsewhere = count('stale', 'gone')
   const parts = [
@@ -648,6 +681,10 @@ function summaryText(t: Translate, outcomes: ReadonlyArray<DraftDone | DraftRefu
     [elsewhere === 1 ? 'dreams.select.result.handledElsewhere.one' : 'dreams.select.result.handledElsewhere', elsewhere],
     ['dreams.select.result.notHandled', count('busy', 'failed')],
   ] as const
+  return summaryText(t, parts)
+}
+
+function summaryText(t: Translate, parts: ReadonlyArray<readonly [Parameters<Translate>[0], number]>): string {
   return parts.filter(([, n]) => n > 0).map(([key, n]) => t(key, { n: formatNumber(n) })).join(t('dreams.select.result.sep'))
     + t('dreams.select.result.end')
 }

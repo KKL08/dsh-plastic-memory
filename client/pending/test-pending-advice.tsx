@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type AdviceType, type HealthView, type MemoryCard, type PendingItem } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type AdviceType, type HealthView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { ALL_SCOPE, createNavStore, type PageScope } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { DecisionBlock } from './DecisionBlock.tsx'
 import { PendingTab } from './PendingTab.tsx'
 import { SESSION, config, horizontal, secret, tidy, view, setup, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
 
@@ -37,6 +38,178 @@ describe('待处理：建议关注', () => {
     if (within(scope).queryByRole('group', { name: '直接处理' }) === null) fireEvent.click(within(scope).getByRole('button', { name: '其他处理' }))
     fireEvent.click(within(within(scope).getByRole('group', { name: '直接处理' })).getByRole('button', { name: label }))
   }
+
+  const second = advice('stale', 's2')
+  const batchEntry = () => screen.queryByRole('button', { name: '批量确认' })
+
+  it('建议关注混有其他建议时，至少两张很久没确认才出批量确认', () => {
+    const { gateway } = setup([bloat, stale])
+    expect(batchEntry()).toBeNull()
+    act(() => { gateway.setView('pending', view(bloat, stale, second)) })
+    expect(batchEntry()?.closest('header')).toHaveTextContent('建议关注 3')
+  })
+
+  it('体检页展开建议关注后也能批量确认', () => {
+    const gateway = createFakeGateway({ session: SESSION, config })
+    renderInShell(
+      <DecisionBlock nav={createNavStore()} session={SESSION} scope={layer} source="checkup" now={NOW}
+        pendingState={{ status: 'ready', data: view(stale, second) }} checkups={undefined} seen={{ checkups: [] }} />,
+      gateway,
+    )
+    expect(batchEntry()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^建议关注/ }))
+    expect(batchEntry()).toBeInTheDocument()
+  })
+
+  const startBatch = () => fireEvent.click(batchEntry()!)
+  const confirmButton = () => screen.getByRole('button', { name: '确认仍然有效' })
+
+  it('进入批量确认后展开整档，只勾上很久没确认的卡，焦点落在取消', () => {
+    setup([stale, bloat, expired, orphan, unclear, second])
+    expect(screen.getAllByRole('article')).toHaveLength(5)
+    startBatch()
+    expect(screen.getAllByRole('article')).toHaveLength(6)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    for (const id of ['s1', 's2']) {
+      const pick = screen.getByRole('checkbox', { name: `选中「记忆 ${id}」` })
+      expect(pick).toBeChecked()
+      expect(pick.closest('.pm-pending-head')?.querySelector('.pm-marker')).toBeNull()
+    }
+    expect(rowLabels(cardOf('内容过长'))).toEqual(['其他处理', '按建议处理'])
+    const bar = screen.getByRole('group', { name: '很久没确认的批量操作' })
+    expect(bar).toHaveTextContent('已选 2 条')
+    expect(within(bar).getAllByRole('button').map(b => b.textContent)).toEqual(['取消', '确认仍然有效'])
+    expect(within(bar).getByRole('button', { name: '取消' })).toHaveFocus()
+    expect(confirmButton()).toHaveClass('pm-btn--primary')
+  })
+
+  it('取消批量确认后恢复图标和入口，不发命令', () => {
+    const { commands } = setup([stale, second])
+    startBatch()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    expect(groupOf().querySelectorAll('.pm-pending-head .pm-marker')).toHaveLength(2)
+    expect(batchEntry()).toHaveFocus()
+    expect(commands()).toEqual([])
+  })
+
+  const global = advice('stale', 'g', { scope: 'global', workspacePath: undefined, filePath: '/m/global/g.md' })
+  const submitBatch = async () => { await act(async () => { fireEvent.click(confirmButton()) }) }
+
+  const confirmations = (failedId?: string, reason?: 'not-found' | 'cross-workspace') => (c: MemoryCommand): MemoryCommandResult => c.cmd === 'confirm-memories'
+    ? { ok: true, cmd: c.cmd, confirmMemories: c.items.map(({ memoryId }) => ({ memoryId, outcome: memoryId === failedId ? reason! : 'confirmed' })) }
+    : { ok: true, cmd: c.cmd }
+
+  it('批量确认只发一次，重新勾选仍按卡片顺序逐条带层，不预先授权跨项目', async () => {
+    const { commands } = setup([global, second, stale], { respond: confirmations() })
+    startBatch()
+    const first = screen.getByRole('checkbox', { name: '选中「记忆 g」' })
+    fireEvent.click(first)
+    fireEvent.click(screen.getByRole('checkbox', { name: '选中「记忆 s2」' }))
+    fireEvent.click(first)
+    expect(screen.getByText('已选 2 条')).toBeInTheDocument()
+    await submitBatch()
+    expect(commands()).toStrictEqual([{ cmd: 'confirm-memories', items: [
+      { memoryId: 'g', layer: { kind: 'global' } }, { memoryId: 's1', layer },
+    ] }])
+  })
+
+  it('批量确认成功后只剩结果行，刷新到零张仍保留汇总、原顺序和单条说明，不出撤销和入口', async () => {
+    const { gateway } = setup([stale, second], { respond: confirmations() })
+    startBatch()
+    await submitBatch()
+    act(() => { gateway.setView('pending', view()) })
+    expect(batchEntry()).toBeNull()
+    expect(screen.getByText('确认了 2 条。').closest('header')).toHaveTextContent('建议关注')
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
+    const results = screen.getAllByRole('article')
+    expect(results.map(r => r.querySelector('[data-memory-id]')?.getAttribute('data-memory-id'))).toEqual(['s1', 's2'])
+    for (const result of results) {
+      expect(result).toHaveTextContent('已确认仍然有效')
+      expect(result).toHaveTextContent('确认时间已更新，这条不再算作很久没确认。')
+    }
+  })
+
+  it('批量确认中一条已在别处删除，刷新后只在汇总里计入没确认的条数', async () => {
+    const { gateway } = setup([stale, second, global], { respond: confirmations('s2', 'not-found') })
+    startBatch()
+    await submitBatch()
+    expect(screen.getByText('这条记忆已不在了。').closest('article')?.querySelector('[data-memory-id]')).toHaveAttribute('data-memory-id', 's2')
+    act(() => { gateway.setView('pending', view()) })
+    expect(screen.getByText('确认了 2 条；1 条没确认。')).toBeInTheDocument()
+    expect(screen.getAllByText('已确认仍然有效')).toHaveLength(2)
+    expect(screen.queryByText('这条记忆已不在了。')).toBeNull()
+    expect(document.querySelector('[data-memory-id="s2"]')).toBeNull()
+  })
+
+  it('批量确认整条命令没做成时，汇总写明都没确认成、可以再试', async () => {
+    setup([stale, second], { respond: c => ({ ok: false, cmd: c.cmd, code: 'write-failed', message: '写入失败' }) as MemoryCommandResult })
+    startBatch()
+    await submitBatch()
+    expect(screen.getByText('2 条都没确认成，可以再试一次。')).toBeInTheDocument()
+  })
+
+  it('批量确认留下其他项目的卡，单独处理时仍需用户确认跨项目操作', async () => {
+    const other = advice('stale', 'other', { workspacePath: '/w/blog', filePath: '/m/blog/other.md' })
+    const otherRef = { memoryId: 'other', layer: { kind: 'workspace', workspacePath: '/w/blog' } }
+    const batch = confirmations('other', 'cross-workspace')
+    const { gateway, commands } = setup([stale, other, global], {
+      respond: c => c.cmd === 'confirm' && !c.allowCrossWorkspace
+        ? { ok: false, cmd: c.cmd, code: 'cross-workspace', rejected: [{ id: 'other', workspacePath: '/w/blog' }] }
+        : batch(c),
+    })
+    startBatch()
+    await submitBatch()
+    act(() => { gateway.setView('pending', view(other)) })
+    expect(batchEntry()).toBeNull()
+    expect(screen.getByText('确认了 2 条；1 条没确认。')).toBeInTheDocument()
+    const cards = screen.getAllByRole('article')
+    expect(cards.map(r => r.querySelector('[data-memory-id]')?.getAttribute('data-memory-id'))).toEqual(['s1', 'other', 'g'])
+    expect(screen.getAllByText('已确认仍然有效')).toHaveLength(2)
+    expect(cards[1]).toHaveTextContent('这条记忆属于其他项目，请单独处理。')
+    expect(commands()).toStrictEqual([{ cmd: 'confirm-memories', items: [
+      { memoryId: 's1', layer }, otherRef, { memoryId: 'g', layer: { kind: 'global' } },
+    ] }])
+    await act(async () => { fireEvent.click(within(cards[1]!).getByRole('button', { name: '按建议处理' })) })
+    expect(commands()[1]).toStrictEqual({ cmd: 'confirm', ...otherRef })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
+    expect(commands()[2]).toStrictEqual({ cmd: 'confirm', ...otherRef, allowCrossWorkspace: true })
+  })
+
+  it('批量确认超过 100 条时写明上限并拦住提交，减到 100 条就能确认', () => {
+    const { commands } = setup(Array.from({ length: 101 }, (_, i) => advice('stale', `m${i}`)))
+    startBatch()
+    const bar = within(screen.getByRole('group', { name: '很久没确认的批量操作' }))
+    const submit = bar.getByRole('button', { name: '确认仍然有效' })
+    expect(bar.getByRole('status')).toHaveTextContent('已选 101 条 · 一次最多确认 100 条')
+    expect(submit).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(submit)
+    expect(commands()).toEqual([])
+    fireEvent.click(screen.getByRole('checkbox', { name: '选中「记忆 m0」' }))
+    expect(bar.getByRole('status')).toHaveTextContent(/^已选 100 条$/)
+    expect(submit).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('批量确认后刷新出同 id 的另一层，保留已确认的结果，另一层仍可处理', async () => {
+    const { gateway } = setup([global, second], { respond: confirmations() })
+    startBatch()
+    await submitBatch()
+    act(() => { gateway.setView('pending', view(advice('stale', 'g', { name: '项目副本' }))) })
+    expect(screen.getAllByText('已确认仍然有效')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: '打开文件「项目副本」' })).toBeInTheDocument()
+    expect(screen.queryByText('都处理完了')).toBeNull()
+  })
+
+  it('批量确认只勾的一条已被删除，刷新后没有建议卡也能看到失败条数', async () => {
+    const { gateway } = setup([stale, second], { respond: confirmations('s1', 'not-found') })
+    startBatch()
+    fireEvent.click(screen.getByRole('checkbox', { name: '选中「记忆 s2」' }))
+    await submitBatch()
+    act(() => { gateway.setView('pending', view()) })
+    expect(screen.getByText('1 条没确认。')).toBeInTheDocument()
+    expect(screen.queryByRole('article')).toBeNull()
+  })
 
   it('建议关注一档排在最后，档名带条数；卡片不着色，标题前是这一档的空心圈', () => {
     setup([secret, horizontal, expired, stale, bloat, orphan])
