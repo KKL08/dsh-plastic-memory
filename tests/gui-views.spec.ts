@@ -364,12 +364,12 @@ describe('待处理视图：提升候选', () => {
 
 describe('待处理视图：建议整理', () => {
   const DAY = 86_400_000
-  /** 四类各一条：已过有效期、内容过长、指向的旧记忆已不在、很久没确认（project 类型衰退期 7 天）。 */
+  /** 四类各一条：已过有效期、内容过长、指向的旧记忆已不在、很久没确认（project 类型衰退期 30 天）。 */
   async function seedAdvice(h: ReturnType<typeof harness>) {
     await h.store.create(w({ id: 'mem_expired', name: '冻结期', validTo: EXPIRED_AT }))
     await h.store.create(w({ id: 'mem_bloat', name: '长文', content: 'x'.repeat(2001) }))
     await h.store.create(g({ id: 'mem_orphan', name: '新规则', supersedes: ['mem_gone'] }))
-    await h.store.create(w({ id: 'mem_stale', name: '里程碑', type: 'project', lastConfirmedAt: T0 - 8 * DAY }))
+    await h.store.create(w({ id: 'mem_stale', name: '里程碑', type: 'project', lastConfirmedAt: T0 - 31 * DAY }))
     await h.store.create(w({ id: 'mem_fine', name: '没问题', type: 'project' }))
   }
   const adviceOf = (pending: { items: readonly PendingItem[] }) =>

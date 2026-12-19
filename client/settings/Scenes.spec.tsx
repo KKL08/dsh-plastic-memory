@@ -596,7 +596,7 @@ describe('通用、预设类型', () => {
   it('编辑预设改回和出厂一样：等于恢复默认', async () => {
     const { form } = setup({ value: { customTypes: { procedure: edited } } })
     fireEvent.click(button('编辑 可复用流程'))
-    fireEvent.change(within(dialog('可复用流程')).getByLabelText('确认周期（天）'), { target: { value: '90' } })
+    fireEvent.change(within(dialog('可复用流程')).getByLabelText('确认周期（天）'), { target: { value: '' } })
     fireEvent.click(button('确定', dialog('可复用流程')))
     expect(within(typeRow('可复用流程')).queryByText('已改')).toBeNull()
     await clickSave(form)
@@ -928,9 +928,10 @@ describe('确认周期', () => {
 
   it('每张类型卡只写一行确认周期：没有输入框，也没有周期的恢复默认', () => {
     setup({ value: { customTypes: { term: { ...term, decayDays: 10 }, client }, builtinDecayDays: { knowledge: 30 } } })
-    expect(periodLine('项目信息')).toBe('确认周期 7 天')
+    expect(periodLine('项目信息')).toBe('确认周期 30 天')
     expect(periodLine('事实与经验')).toBe('确认周期 30 天')
-    expect(periodLine('可复用流程')).toBe('确认周期 90 天')
+    expect(periodLine('可复用流程')).toBe('不用定期确认')
+    for (const label of ['项目信息', '可复用流程']) expect(within(typeRow(label)).queryByText('已改')).toBeNull()
     expect(periodLine('决定')).toBe('确认周期 30 天')
     expect(periodLine('术语')).toBe('确认周期 10 天')
     for (const label of ['用户画像', '行为偏好', '参考引用', '客户名']) expect(periodLine(label)).toBe('不用定期确认')
@@ -938,48 +939,61 @@ describe('确认周期', () => {
     expect(screen.queryByRole('button', { name: /确认周期恢复默认/ })).toBeNull()
   })
 
+  it('改过说明的流程保留配置里的旧周期，卡片和表单都按配置显示', () => {
+    const procedure = { ...TYPE_DEFINITIONS.procedure, description: '我的发布步骤', decayDays: 90 }
+    setup({ value: { customTypes: { procedure } } })
+    expect(periodLine('可复用流程')).toBe('确认周期 90 天')
+    expect(within(typeRow('可复用流程')).getByText('已改')).toBeInTheDocument()
+    fireEvent.click(button('编辑 可复用流程'))
+    const f = dialog('可复用流程')
+    expect(periodBox(f)).toHaveValue('90')
+    expect(within(f).getByLabelText('说明')).toHaveValue('我的发布步骤')
+    fireEvent.click(button('确定', f))
+    expect(button('保存')).toBeDisabled()
+  })
+
   it('改通用类型的周期在弹层里：确定后卡上跟着变，保存确认写前后天数，写进 builtinDecayDays', async () => {
     const { form } = setup()
     const f = openGeneral('项目信息')
-    expect(periodBox(f)).toHaveValue('7')
-    fireEvent.change(periodBox(f), { target: { value: '30' } })
+    expect(periodBox(f)).toHaveValue('30')
+    fireEvent.change(periodBox(f), { target: { value: '60' } })
     fireEvent.click(button('确定', f))
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(periodLine('项目信息')).toBe('确认周期 30 天')
+    expect(periodLine('项目信息')).toBe('确认周期 60 天')
     fireEvent.click(button('保存'))
-    expect(confirmLines()).toEqual(['通用类型：「项目信息」7 天 → 30 天'])
+    expect(confirmLines()).toEqual(['通用类型：「项目信息」30 天 → 60 天'])
     fireEvent.click(button('取消', dialog('保存这些改动？')))
     await clickSave(form)
-    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinDecayDays', 'project'], value: 30 }])
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinDecayDays', 'project'], value: 60 }])
   })
 
   it('弹层里改了再取消：草稿不变', () => {
     setup()
     const f = openGeneral('项目信息')
-    fireEvent.change(periodBox(f), { target: { value: '30' } })
+    fireEvent.change(periodBox(f), { target: { value: '60' } })
     fireEvent.click(button('取消', f))
-    expect(periodLine('项目信息')).toBe('确认周期 7 天')
+    expect(periodLine('项目信息')).toBe('确认周期 30 天')
     expect(button('保存')).toBeDisabled()
   })
 
   it('弹层里的恢复默认：周期和出厂不同时才有，点了回到出厂周期，确定后保存去掉这一项', async () => {
-    const { form } = setup({ value: { builtinDecayDays: { project: 30 } } })
+    const { form } = setup({ value: { builtinDecayDays: { project: 60 } } })
     const f = openGeneral('项目信息')
-    expect(periodBox(f)).toHaveValue('30')
+    expect(periodBox(f)).toHaveValue('60')
     fireEvent.click(button('项目信息的确认周期恢复默认', f))
-    expect(periodBox(f)).toHaveValue('7')
+    expect(periodBox(f)).toHaveValue('30')
     expect(within(f).queryByRole('button', { name: '项目信息的确认周期恢复默认' })).toBeNull()
     fireEvent.change(periodBox(f), { target: { value: '14' } })
     expect(button('项目信息的确认周期恢复默认', f)).toBeInTheDocument()
-    fireEvent.change(periodBox(f), { target: { value: '7' } })
+    fireEvent.change(periodBox(f), { target: { value: '30' } })
     fireEvent.click(button('确定', f))
-    expect(periodLine('项目信息')).toBe('确认周期 7 天')
+    expect(periodLine('项目信息')).toBe('确认周期 30 天')
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'unset', path: ['builtinDecayDays', 'project'] }])
   })
 
   it('弹层里点了恢复默认：焦点落在周期输入框上', () => {
-    setup({ value: { builtinDecayDays: { project: 30 } } })
+    setup({ value: { builtinDecayDays: { project: 60 } } })
     const f = openGeneral('项目信息')
     fireEvent.click(button('项目信息的确认周期恢复默认', f))
     expect(periodBox(f)).toHaveFocus()
@@ -987,11 +1001,11 @@ describe('确认周期', () => {
 
   it('弹层里没改、或填的还是原来的天数就确定：没有待保存的改动', () => {
     setup()
-    for (const text of [undefined, '007', ' 7 ']) {
+    for (const text of [undefined, '0030', ' 30 ']) {
       const f = openGeneral('项目信息')
       if (text !== undefined) fireEvent.change(periodBox(f), { target: { value: text } })
       fireEvent.click(button('确定', f))
-      expect(periodLine('项目信息')).toBe('确认周期 7 天')
+      expect(periodLine('项目信息')).toBe('确认周期 30 天')
       expect(button('保存')).toBeDisabled()
     }
   })
@@ -1000,19 +1014,19 @@ describe('确认周期', () => {
     setup()
     for (const close of [(f: HTMLElement) => { fireEvent.keyDown(f, { key: 'Escape' }) }, (f: HTMLElement) => { fireEvent.click(button('关闭', f)) }]) {
       const f = openGeneral('项目信息')
-      fireEvent.change(periodBox(f), { target: { value: '30' } })
+      fireEvent.change(periodBox(f), { target: { value: '60' } })
       close(f)
       expect(screen.queryByRole('dialog')).toBeNull()
-      expect(periodLine('项目信息')).toBe('确认周期 7 天')
+      expect(periodLine('项目信息')).toBe('确认周期 30 天')
       expect(button('保存')).toBeDisabled()
     }
   })
 
   it('确定后还没保存就再打开：输入框里是刚才改的天数', () => {
     setup()
-    fireEvent.change(periodBox(openGeneral('项目信息')), { target: { value: '30' } })
+    fireEvent.change(periodBox(openGeneral('项目信息')), { target: { value: '60' } })
     fireEvent.click(button('确定', dialog('项目信息')))
-    expect(periodBox(openGeneral('项目信息'))).toHaveValue('30')
+    expect(periodBox(openGeneral('项目信息'))).toHaveValue('60')
   })
 
   it('出厂不用定期确认、已存过周期的通用类型清空后确定：保存去掉这一项', async () => {
@@ -1116,7 +1130,7 @@ describe('确认周期', () => {
     render(<PanelShell gateway={createFakeGateway({ views: { library: library([]) } })} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     const region = screen.getByRole('region', { name: 'Memory types' })
     const row = (title: string) => within(region).getAllByRole('listitem').find(el => el.textContent!.startsWith(title))!
-    expect(within(row('Project')).getByText('Confirmation period: 7 days')).toBeInTheDocument()
+    expect(within(row('Project')).getByText('Confirmation period: 30 days')).toBeInTheDocument()
     expect(within(row('Profile')).getByText('No regular confirmation')).toBeInTheDocument()
     fireEvent.click(button('Edit Profile'))
     const f = dialog('Profile')

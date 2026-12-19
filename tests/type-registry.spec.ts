@@ -57,7 +57,7 @@ describe('buildTypeRegistry', () => {
 
   it('切场景后读时认得类型池里的类型（label、decayDays 不退化），写时仍只认当前场景', () => {
     const office = buildTypeRegistry({ template: 'office', customTypes: {} })
-    expect(office.get('procedure')).toMatchObject({ label: '可复用流程', decayDays: 90, recall: 'search', governancePriority: 'medium' })
+    expect(office.get('procedure')).toMatchObject({ label: '可复用流程', decayDays: null, recall: 'search', governancePriority: 'medium' })
     expect(office.has('procedure')).toBe(false)
     expect(office.all().map(t => t.name)).not.toContain('procedure')
     const coding = buildTypeRegistry(base)
@@ -266,7 +266,7 @@ describe('删掉的预设类型', () => {
     const registry = buildTypeRegistry({ template: 'coding', customTypes: {}, removedPresetTypes: ['procedure'] })
     expect(registry.all().map(t => t.name)).toEqual(BUILTIN_TYPES.map(t => t.name))
     expect(registry.has('procedure')).toBe(false)
-    expect(registry.get('procedure')).toMatchObject({ label: '可复用流程', recall: 'search', decayDays: 90 })
+    expect(registry.get('procedure')).toMatchObject({ label: '可复用流程', recall: 'search', decayDays: null })
     expect(registry.warnings.join('\n')).toContain('procedure')
     expect(registry.renderSaveDescription()).not.toContain('procedure')
   })
@@ -305,17 +305,17 @@ describe('通用类型的确认周期', () => {
     const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
     const periods = Object.fromEntries(['profile', 'preference', 'knowledge', 'project', 'reference', 'procedure', 'decision', 'commitment', 'person']
       .map(name => [name, registry.get(name).decayDays]))
-    expect(periods).toEqual({ profile: null, preference: null, knowledge: 90, project: 7, reference: null, procedure: 90, decision: 30, commitment: 14, person: null })
+    expect(periods).toEqual({ profile: null, preference: null, knowledge: 90, project: 30, reference: null, procedure: null, decision: 30, commitment: 14, person: null })
     expect(buildTypeRegistry({ template: 'coding', customTypes: {}, builtinDecayDays: {} }).get('project')).toEqual(registry.get('project'))
     expect(registry.warnings).toEqual([])
   })
 
   it('改了确认周期的通用类型按新周期，其余字段不变；当前场景没有它时读到的也是新周期', () => {
-    const builtinDecayDays = { project: 30, knowledge: 5, profile: 180 }
+    const builtinDecayDays = { project: 14, knowledge: 5, profile: 180 }
     const coding = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinDecayDays })
     const project = BUILTIN_TYPES.find(t => t.name === 'project')!
-    expect(coding.get('project')).toEqual({ ...project, decayDays: 30 })
-    expect(coding.all().find(t => t.name === 'project')).toEqual({ ...project, decayDays: 30 })
+    expect(coding.get('project')).toEqual({ ...project, decayDays: 14 })
+    expect(coding.all().find(t => t.name === 'project')).toEqual({ ...project, decayDays: 14 })
     expect(coding.get('knowledge').decayDays).toBe(5)
     expect(coding.get('profile').decayDays).toBe(180)
     expect(coding.get('preference').decayDays).toBeNull()
@@ -326,7 +326,7 @@ describe('通用类型的确认周期', () => {
       scenes: { 'scene-1': { label: '写作', types: ['preference'] } },
     })
     expect(writing.has('project')).toBe(false)
-    expect(writing.get('project').decayDays).toBe(30)
+    expect(writing.get('project').decayDays).toBe(14)
   })
 
   it(`不是通用类型的名字、不是 1 到 ${DECAY_DAYS_MAX} 的整数：忽略并警告，按出厂周期`, () => {
@@ -337,7 +337,7 @@ describe('通用类型的确认周期', () => {
     expect(registry.get('decision').decayDays).toBe(30)
     expect(registry.get('domain-term').decayDays).toBeNull()
     expect(registry.get('commitment').decayDays).toBe(14)
-    expect(registry.get('project').decayDays).toBe(7)
+    expect(registry.get('project').decayDays).toBe(30)
     expect(registry.get('knowledge').decayDays).toBe(90)
     expect(registry.get('reference').decayDays).toBeNull()
     expect(registry.get('profile').decayDays).toBe(DECAY_DAYS_MAX)
@@ -354,8 +354,8 @@ describe('通用类型的改动 builtinTypeOverrides', () => {
       project: { description: '我手上各件事的进度', recall: 'core' as const },
       profile: { whenToSave: '用户说到自己时', howToUse: '按用户背景回答', governancePriority: 'high' as const },
     }
-    const registry = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides: overrides, builtinDecayDays: { project: 30 } })
-    expect(registry.get('project')).toEqual({ ...factory('project'), description: '我手上各件事的进度', recall: 'core', decayDays: 30 })
+    const registry = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinTypeOverrides: overrides, builtinDecayDays: { project: 14 } })
+    expect(registry.get('project')).toEqual({ ...factory('project'), description: '我手上各件事的进度', recall: 'core', decayDays: 14 })
     expect(registry.all().find(t => t.name === 'project')).toEqual(registry.get('project'))
     expect(registry.get('profile')).toEqual({ ...factory('profile'), whenToSave: '用户说到自己时', howToUse: '按用户背景回答', governancePriority: 'high' })
     expect(registry.get('knowledge')).toEqual(factory('knowledge'))

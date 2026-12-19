@@ -88,18 +88,18 @@ describe('assembleSnapshot', () => {
 
   it('超过衰退期未确认的记忆：主题行上计数，成员行不逐行标；必读全文的行尾照旧带标注', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
-    await store.put(record({ id: 'mem_p', type: 'project', lastConfirmedAt: 0, summary: '冻结到三月' }))          // project 衰减 7 天，now=10 天 → 超期
-    await store.put(record({ id: 'mem_fresh', type: 'project', lastConfirmedAt: 9 * DAY, summary: '新决定' }))    // 1 天前确认 → 期内
+    await store.put(record({ id: 'mem_p', type: 'project', lastConfirmedAt: 0, summary: '冻结到三月' }))          // 项目信息超过 30 天未确认
+    await store.put(record({ id: 'mem_fresh', type: 'project', lastConfirmedAt: 30 * DAY, summary: '新决定' }))    // 1 天前确认 → 期内
     await store.put(record({ id: 'mem_core', type: 'preference', lastConfirmedAt: 0, content: '偏好内容' }))       // decayDays=null 永不标注
     await store.put(record({ id: 'mem_commit', type: 'project', recall: 'core', lastConfirmedAt: 0, content: '全文给出的进度' }))
-    const { text } = assembleSnapshot({ ...base, records: await visible(store) })
+    const { text } = assembleSnapshot({ ...base, now: 31 * DAY, records: await visible(store) })
     const lineOf = (id: string) => text.split('\n').find(l => l.includes(id))!
     // 任何天数的陈旧标注都不该出现在成员行上：正则由模板常量派生，文案改了也跟着改
     const anyStaleness = new RegExp(STALENESS_NOTE(0).replace('0', '\\d+'))
     expect(lineOf('mem_p')).not.toMatch(anyStaleness)
     expect(lineOf('mem_fresh')).not.toMatch(anyStaleness)
     expect(text).toContain('### 未整理（4 条，其中 2 条很久未确认）')
-    expect(lineOf('mem_commit')).toContain(STALENESS_NOTE(10))
+    expect(lineOf('mem_commit')).toContain(STALENESS_NOTE(31))
     expect(text).not.toMatch(/偏好内容.*未确认/)
   })
 
@@ -197,7 +197,7 @@ describe('索引与引导', () => {
       const stale = record({ id: 'mem_p', name: '冻结', type: 'project', lastConfirmedAt: 0, summary: '冻结到三月' })
       const ref = record({ id: 'mem_ref', name: '看板', type: 'link', summary: '团队看板的地址' })
       const files = new Map([['mem_p', 'myproj-1234abcd/冻结.md'], ['mem_ref', 'global/看板.md']])
-      const lines = assembleSnapshot({ ...base, registry: withPassive, records: [stale, ref], files }).text.split('\n')
+      const lines = assembleSnapshot({ ...base, now: 31 * DAY, registry: withPassive, records: [stale, ref], files }).text.split('\n')
       expect(lines).toContain(formatIndexLine(stale, { passive: false, file: 'myproj-1234abcd/冻结.md', note: '' }))
       expect(lines).toContain('- [mem_p] 冻结（冻结到三月） · myproj-1234abcd/冻结.md')
       expect(lines).toContain('- [mem_ref] 看板 · global/看板.md')   // passive 不带 summary

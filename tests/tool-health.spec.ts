@@ -33,8 +33,8 @@ function semantic(type: Finding['type'], memoryIds: string[], summary = ''): Fin
   return { type, layer: 'semantic', severity: 'info', memoryIds, summary, suggestedAction: '' }
 }
 
-// 内置 decayDays（src/type-registry.ts）：knowledge=90, project=7, procedure=90；
-// profile / preference / reference = null（不参与新鲜度）。
+// 内置 decayDays（src/type-registry.ts）：knowledge=90, project=30, decision=30；
+// profile / preference / reference / procedure = null（不参与新鲜度）。
 function makeDeps(now: number, workspacePath?: string): HealthToolDeps {
   return {
     store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()),

@@ -88,16 +88,48 @@ describe('设置页手抄的服务端常量', () => {
     expect(fieldsOf(written).removedPresets).toEqual(['decision'])
   })
 
+  it.each([
+    { days: 90, expected: 90 },
+    { days: 60, expected: 60 },
+  ])('两端读取改过的流程时照用配置里的 $days 天周期，不跟新出厂值换算', ({ days, expected }) => {
+    const procedure = { ...TYPE_DEFINITIONS.procedure, description: '发布步骤', decayDays: days }
+    const decision = { ...TYPE_DEFINITIONS.decision, decayDays: 90 }
+    const config = { template: 'coding', customTypes: { procedure, decision } }
+    const original = structuredClone(config)
+    const registry = buildTypeRegistry(config)
+    const fields = fieldsOf(config)
+    expect(config).toEqual(original)
+    expect(fields.customTypes).toEqual({ procedure: { ...procedure, decayDays: expected }, decision })
+    expect(registry.get('procedure')).toEqual({ name: 'procedure', ...fields.customTypes.procedure })
+    expect(registry.get('decision')).toEqual({ name: 'decision', ...decision })
+    expect(buildOps(fields, { ...fields, template: 'office' })).toEqual([{ op: 'set', path: ['template'], value: 'office' }])
+  })
+
+  it.each([
+    { days: 7, expected: 7 },
+    { days: 14, expected: 14 },
+  ])('两端读取项目的 $days 天周期时照用：旧界面不写出厂值，配置里的 7 是用户自己选的', ({ days, expected }) => {
+    const builtinDecayDays = { project: days, knowledge: 7 }
+    const registry = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinDecayDays })
+    const fields = fieldsOf({ builtinDecayDays })
+    expect(builtinDecayDays).toEqual({ project: days, knowledge: 7 })
+    expect(fields.builtinDecayDays).toEqual(builtinDecayDays)
+    expect(builtinTypeOf(fields, 'project').decayDays).toBe(expected)
+    expect(registry.get('project').decayDays).toBe(expected)
+    expect(registry.get('knowledge').decayDays).toBe(7)
+    expect(registry.warnings).toEqual([])
+  })
+
   it('确认周期写进 Config：通用类型按类型名读回，预设存成同名 customTypes，类型表都按新周期', () => {
     const saved = fieldsOf({})
-    let draft = { ...saved, ...withDecayDays(saved, 'project', 30) }
+    let draft = { ...saved, ...withDecayDays(saved, 'project', 14) }
     draft = { ...draft, ...withDecayDays(draft, 'decision', 60) }
     const config = new Config(applyOps({}, buildOps(saved, draft)!) as never)
-    expect(config.builtinDecayDays.get()).toEqual({ project: 30 })
+    expect(config.builtinDecayDays.get()).toEqual({ project: 14 })
     const registry = buildTypeRegistry({
       template: 'office', customTypes: config.customTypes.get(), builtinDecayDays: config.builtinDecayDays.get(),
     })
-    expect([registry.get('project').decayDays, registry.get('decision').decayDays, registry.get('knowledge').decayDays]).toEqual([30, 60, 90])
+    expect([registry.get('project').decayDays, registry.get('decision').decayDays, registry.get('knowledge').decayDays]).toEqual([14, 60, 90])
     expect(registry.warnings).toEqual([])
   })
 

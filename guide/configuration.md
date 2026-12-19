@@ -15,7 +15,7 @@
 | `customTypes`                    | `{}`              | 自定义记忆类型定义字典，进入类型池                                       |
 | `scenes`                         | 编码、办公两项          | 场景定义：`label` 场景名、`types` 包含的类型（1 到 8 类）。通用场景固定，不写在这里 |
 | `removedPresetTypes`             | `[]`              | 删掉的预设类型（`procedure`、`decision`）：不再新增，已有记忆照常读取          |
-| `builtinDecayDays`               | `{}`              | 通用五类的确认周期（天），按类型名写，例如 `project: 30`：超过这么多天没确认的记忆标为可能过时。填 1 到 365 的整数，没写的按出厂周期 |
+| `builtinDecayDays`               | `{}`              | 通用五类的确认周期（天），按类型名写，例如 `project: 14`：超过这么多天没确认的记忆标为可能过时。填 1 到 365 的整数，没写的按出厂周期 |
 | `builtinTypeOverrides`           | `{}`              | 通用五类改过的定义，按类型名写，每类可写 `description`、`whenToSave`、`howToUse`、`recall`、`governancePriority`，例如 `project: { recall: core }`。没写的字段按出厂定义；中文名、英文名不能改，确认周期写在 `builtinDecayDays` |
 | `governance.enabled`             | `true`            | 是否启用主动治理层（体检、健康分、冲突裁决、提权、子 agent 写入等），只能在配置文件里改 |
 | `governance.relatedRecheck`      | `false`           | 实验：治理启用时，一条记忆有了状态变化、被纠正或被替换（助手保存时标明、被新记忆取代、并成另一条的历史版本，包括记忆梦境处理的和你采纳的方案），给通过关联引用它的在用决定发复查提醒；界面上的改写、融合、整理不发；只能在配置文件里改，关掉后下一次体检清掉还没处理的关联复查提醒 |

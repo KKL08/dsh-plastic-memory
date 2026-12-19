@@ -897,7 +897,7 @@ describe('confirm（仍然有效）', () => {
 
   it('刷新确认时间、内容与 updatedAt 不动；重写视图，「很久没确认」项消失', async () => {
     const e = env()
-    await e.store.create(record({ id: 'mem_old', type: 'project', scope: 'workspace', workspacePath: SESSION_WS, lastConfirmedAt: NOW - 8 * DAY, updatedAt: 5 }))
+    await e.store.create(record({ id: 'mem_old', type: 'project', scope: 'workspace', workspacePath: SESSION_WS, lastConfirmedAt: NOW - 31 * DAY, updatedAt: 5 }))
     ok(await e.run({ cmd: 'refresh-views' }))
     expect(await staleIds(e)).toEqual(['mem_old'])
 

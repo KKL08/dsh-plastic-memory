@@ -74,7 +74,7 @@ export const TYPE_DEFINITIONS: Readonly<Record<(typeof BUILTIN_TYPE_NAMES)[numbe
     description: '进行中的项目或个人事项现在的状态，一件事项一条，写明对应的日期。例：用户说「学院礼堂要装修，答辩从 12 月 20 日提前到 12 月 10 日了，我得 11 月底前把初稿交给导师」→ 记「用户的毕业论文答辩从 12 月 20 日提前到 12 月 10 日，初稿要在 11 月 30 日前交给导师。原因：学院礼堂要装修。」',
     whenToSave: '项目或个人事项定下或改了目标、范围、里程碑、截止日期、分工和对接人、采用的方案，里程碑完成，或者出现影响后续安排的进展、阻塞（用户告知，或你从资料、执行结果里确认）。',
     howToUse: '用它理解当前请求所处的事项和约束（截止日期、范围、负责人）。这类信息变得快：检索结果和全文里标了「可能过时」的，先核对再用；主题行写了「其中 N 条很久未确认」的，用到这个主题里的记忆前先检索，看哪几条多久没确认。',
-    recall: 'search', decayDays: 7, governancePriority: 'high',
+    recall: 'search', decayDays: 30, governancePriority: 'high',
   },
   reference: {
     label: '参考引用',
@@ -88,7 +88,7 @@ export const TYPE_DEFINITIONS: Readonly<Record<(typeof BUILTIN_TYPE_NAMES)[numbe
     description: '实际用过、确认有效的多步骤做法。正文先写适用的任务和前提，再按顺序写步骤，最后写容易出错的地方和对策；步骤里写稳定的命令和位置。例：用户说「发版就按这个顺序，用了三次都顺：改版本号和 CHANGELOG，打包核对文件清单，再发布；刚发布装不上报 404 是正常的，等十分钟再试」→ 记「发布 npm 包的步骤，已顺利用过三次：改版本号和 CHANGELOG → 打包并核对文件清单 → 发布 → 等十分钟再验证安装。注意：刚发布时安装报 404 属正常，按最后一步等十分钟即可。」',
     whenToSave: '同一套做法多次用下来都有效；用户要求以后照一套多步骤做法来做；做完一件复杂的事，其中的步骤、踩过的坑和解法实际验证有效。',
     howToUse: '做同类任务前先照这条的步骤走；某一步和现状对不上（命令、路径变了）时，做完后更新这条。',
-    recall: 'search', decayDays: 90, governancePriority: 'medium',
+    recall: 'search', decayDays: null, governancePriority: 'medium',
   },
   decision: {
     label: '决定',
