@@ -64,7 +64,7 @@ function SavedRow({ session, item, scope, promotion, rewrite, superseded, expire
   rewrite: ModelChange | 'expired' | undefined
   /** 这次调用替代掉的旧记忆。 */
   superseded: readonly ModelChange[]
-  /** 视图里认不出、已过保留窗口的替代条数（取参数里的 supersedes）：写一行过期说明。 */
+  /** 视图里认不出、已过保留窗口的替代条数（取自回执）：写一行过期说明。 */
   expiredSupersedes: number
   /** 这条记忆所在的作用域：删除、撤销、提升、留下都带上它，同 id 在别的作用域还在用时也只动这一份。 */
   scope: Scope | undefined
@@ -232,10 +232,10 @@ export function SavedMemoriesCard({ sessionId, cwd, saved, now, openDetail }: Sa
   const firstName = saved[0] === undefined ? undefined : filled(saved[0]).memory.name
   const rewritten = saved.filter(item => item.isUpdate === true).length
   const fresh = saved.length - rewritten
-  // 替代：视图里认得出的按条目；认不出（改前快照已过保留窗口、条目随之清掉）的按参数里的 supersedes 计
+  // 替代：视图里认得出的按条目；认不出（改前快照已过保留窗口、条目随之清掉）的按回执计
   const expiredSupersedesOf = (item: SavedMemory): number =>
-    item.supersedes === undefined || library.status !== 'ready' || changesOf(item).some(c => c.kind === 'supersede')
-      || now - item.memory.updatedAt <= retentionMs ? 0 : item.supersedes.length
+    library.status !== 'ready' || changesOf(item).some(c => c.kind === 'supersede')
+      || now - item.memory.updatedAt <= retentionMs ? 0 : item.supersededCount
   const supersededCount = saved.reduce((n, item) => n + changesOf(item).filter(c => c.kind === 'supersede').length + expiredSupersedesOf(item), 0)
   const title = fresh === 0 ? t('chat.card.title.rewritten', { count: rewritten })
     : rewritten === 0 ? t('chat.card.title', { count: saved.length }) : t('chat.card.title.mixed', { count: fresh, rewritten })

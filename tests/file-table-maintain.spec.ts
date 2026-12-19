@@ -154,7 +154,7 @@ describe('维护点动作 ①：核对主题索引、再生 MEMORY.md', () => {
 
 describe('索引成员行链到磁盘上的实际文件名', () => {
   it('成员行按记忆 id 链到磁盘上的实际文件名；超过衰退期也不带陈旧度', async () => {
-    // project 衰减 7 天，lastConfirmedAt 远在过去；手起的文件名与 slug(name) 不同，索引照实写磁盘文件名
+    // project 衰减 30 天，lastConfirmedAt 远在过去；手起的文件名与 slug(name) 不同，索引照实写磁盘文件名
     const r = record({ id: 'mem_gw', name: '网关路由表', type: 'project', summary: '路由表', tags: ['gateway'] })
     await writeMem(globalDir(), '网关路由表-手写.md', r)
     const { table } = open()

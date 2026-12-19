@@ -897,7 +897,7 @@ describe('confirm（仍然有效）', () => {
 
   it('刷新确认时间、内容与 updatedAt 不动；重写视图，「很久没确认」项消失', async () => {
     const e = env()
-    await e.store.create(record({ id: 'mem_old', type: 'project', scope: 'workspace', workspacePath: SESSION_WS, lastConfirmedAt: NOW - 8 * DAY, updatedAt: 5 }))
+    await e.store.create(record({ id: 'mem_old', type: 'project', scope: 'workspace', workspacePath: SESSION_WS, lastConfirmedAt: NOW - 31 * DAY, updatedAt: 5 }))
     ok(await e.run({ cmd: 'refresh-views' }))
     expect(await staleIds(e)).toEqual(['mem_old'])
 
@@ -906,6 +906,52 @@ describe('confirm（仍然有效）', () => {
     const after = (await e.store.get('mem_old'))!
     expect([after.lastConfirmedAt, after.updatedAt, after.content]).toEqual([NOW, 5, '内容'])
     expect(await staleIds(e)).toEqual([])
+  })
+
+  it('批量确认中间一条已不存在，前后两条仍只更新确认时间，刷新后都离开待处理', async () => {
+    const e = env()
+    const layer = { kind: 'workspace', workspacePath: SESSION_WS } as const
+    for (const id of ['mem_a', 'mem_b']) {
+      await e.store.create(record({ id, type: 'project', scope: 'workspace', workspacePath: SESSION_WS, lastConfirmedAt: NOW - 120 * DAY, updatedAt: 5, content: id }))
+    }
+    ok(await e.run({ cmd: 'refresh-views' }))
+    expect((await staleIds(e)).sort()).toEqual(['mem_a', 'mem_b'])
+    const items = ['mem_a', 'mem_none', 'mem_b'].map(memoryId => ({ memoryId, layer }))
+    const body = ok(await e.run({ cmd: 'confirm-memories', items }))
+    expect(body.confirmMemories).toEqual([
+      { memoryId: 'mem_a', outcome: 'confirmed' },
+      { memoryId: 'mem_none', outcome: 'not-found' },
+      { memoryId: 'mem_b', outcome: 'confirmed' },
+    ])
+    for (const id of ['mem_a', 'mem_b']) {
+      expect(await e.store.get(id)).toMatchObject({ lastConfirmedAt: NOW, updatedAt: 5, content: id })
+    }
+    expect(await staleIds(e)).toEqual([])
+  })
+
+  it('批量确认按顺序返回，跳过其他项目，同 id 只改指定层', async () => {
+    const e = env()
+    const local = { kind: 'workspace', workspacePath: SESSION_WS } as const
+    const other = { kind: 'workspace', workspacePath: OTHER_WS } as const
+    const global = { kind: 'global' } as const
+    await e.store.create(record({ id: 'mem_local', scope: 'workspace', workspacePath: SESSION_WS, lastConfirmedAt: 1 }))
+    await e.store.create(record({ id: 'mem_other', scope: 'workspace', workspacePath: OTHER_WS, lastConfirmedAt: 2 }))
+    await e.store.create(record({ id: 'mem_dup', name: '全局那份', lastConfirmedAt: 3 }))
+    await e.store.create(record({ id: 'mem_dup', name: '本项目那份', scope: 'workspace', workspacePath: SESSION_WS, lastConfirmedAt: 4 }))
+    const body = ok(await e.run({ cmd: 'confirm-memories', items: [
+      { memoryId: 'mem_local', layer: local }, { memoryId: 'mem_other', layer: other }, { memoryId: 'mem_dup', layer: global },
+    ] }))
+    expect(body.confirmMemories).toEqual([
+      { memoryId: 'mem_local', outcome: 'confirmed' },
+      { memoryId: 'mem_other', outcome: 'cross-workspace' },
+      { memoryId: 'mem_dup', outcome: 'confirmed' },
+    ])
+    expect((await e.store.get('mem_local'))!.lastConfirmedAt).toBe(NOW)
+    expect((await e.store.get('mem_other'))!.lastConfirmedAt).toBe(2)
+    const copy = async (layer: Parameters<MemoryStore['readRaw']>[0]) =>
+      (await e.store.readRaw(layer, { includeArchive: true })).records.find(l => l.record.id === 'mem_dup')!.record.lastConfirmedAt
+    expect(await copy(global)).toBe(NOW)
+    expect(await copy(local)).toBe(4)
   })
 
   it('已删除或不存在的记忆 → not-found', async () => {

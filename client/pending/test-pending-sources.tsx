@@ -105,6 +105,60 @@ describe('待处理：来源筛选', () => {
 describe('待处理：梦境稿的批量处理', () => {
   const selectAll = () => within(adviceHead()).queryByRole('button', { name: '全选' })
   const third = draft('i3', '第三份')
+  const stale = (id: string): PendingItem => ({ kind: 'advice', level: 'advice', type: 'stale', memories: [memory({ id })] })
+  const confirmedPair = (): MemoryCommandResult => ({ ok: true, cmd: 'confirm-memories', confirmMemories: [
+    { memoryId: 's1', outcome: 'confirmed' }, { memoryId: 's2', outcome: 'confirmed' },
+  ] })
+
+  it('严重档有体检项、建议关注只有梦境稿时，全部来源下既不出全选也不出批量确认', () => {
+    setup([secret, create, refine])
+    expect(selectAll()).toBeNull()
+    expect(within(adviceHead()).queryByRole('button', { name: '批量确认' })).toBeNull()
+    fireEvent.click(tab('记忆梦境 2'))
+    expect(selectAll()).toBeInTheDocument()
+  })
+
+  it('批量确认切换来源就退出选择，梦境稿与体检卡互不带入勾选状态', () => {
+    setup([stale('s1'), stale('s2'), create, refine])
+    const batch = () => within(adviceHead()).getByRole('button', { name: '批量确认' })
+    fireEvent.click(batch())
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    expect(within(cardOfTitle(CREATE)).queryByRole('checkbox')).toBeNull()
+    fireEvent.click(tab('记忆体检 2'))
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    fireEvent.click(batch())
+    fireEvent.click(tab('记忆梦境 2'))
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    fireEvent.click(selectAll()!)
+    expect(pickOf(create.name!)).toBeChecked()
+    fireEvent.click(tab('全部 4'))
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(batch()).toBeInTheDocument()
+  })
+
+  it('批量确认后筛到记忆梦境，只列梦境稿，切回全部仍能核对确认结果', async () => {
+    const { gateway } = setup([stale('s1'), stale('s2'), tidy, create], { respond: confirmedPair })
+    fireEvent.click(screen.getByRole('button', { name: '批量确认' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确认仍然有效' })) })
+    act(() => { gateway.setView('pending', view(tidy, create)) })
+    fireEvent.click(tab('记忆梦境 1'))
+    expect(screen.getAllByRole('article')).toEqual([cardOfTitle(CREATE)])
+    expect(selectAll()).toBeInTheDocument()
+    fireEvent.click(tab('全部 2'))
+    expect(screen.getAllByText('已确认仍然有效')).toHaveLength(2)
+  })
+
+  it('筛到梦境后只剩体检来源，批量确认两条仍保留结果和汇总', async () => {
+    const items = [stale('s1'), stale('s2')]
+    const { gateway } = setup([...items, create], { respond: confirmedPair })
+    fireEvent.click(tab('记忆梦境 1'))
+    act(() => { gateway.setView('pending', view(...items)) })
+    fireEvent.click(screen.getByRole('button', { name: '批量确认' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确认仍然有效' })) })
+    act(() => { gateway.setView('pending', view()) })
+    expect(screen.getByText('确认了 2 条。')).toBeInTheDocument()
+    expect(screen.getAllByText('已确认仍然有效')).toHaveLength(2)
+  })
 
   it('来源是「全部」或「记忆体检」时「建议关注」不出「全选」；筛到「记忆梦境」才出', () => {
     setup([tidy, create, refine])

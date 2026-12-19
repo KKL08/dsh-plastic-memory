@@ -28,6 +28,17 @@ type DefinedType = keyof typeof TYPE_DEFINITIONS
 
 const BUILTIN: readonly string[] = BUILTIN_TYPE_NAMES
 
+/** 表单按界面语言显示默认文字，保存时把校验后仍是默认值的字段逐一换回模型读的原文。 */
+function translateDefaults(t: Translate, name: DefinedType, type: CustomType, to: 'form' | 'config'): CustomType {
+  const result = { ...type }
+  for (const field of ['description', 'whenToSave', 'howToUse'] as const) {
+    const original = TYPE_DEFINITIONS[name][field]!
+    const localized = t(`type.${name}.${field}`)
+    if (type[field] === (to === 'form' ? original : localized)) result[field] = to === 'form' ? localized : original
+  }
+  return result
+}
+
 /** 场景在界面上的名字：通用、编码、办公取 locale（不能改名），自定义场景取配置里的名字。 */
 export function sceneLabel(t: Translate, id: string, scenes: Readonly<Record<string, Scene>>): string {
   if (id === GENERAL_SCENE) return t('settings.scene.custom')
@@ -338,9 +349,14 @@ function SceneDialog({ mode, fields, saved, migrations: initialMigrations, count
   const id = useId()
   const editingId = mode.kind === 'scene' ? mode.id : undefined
   const isPreset = editingId !== undefined && isPresetScene(editingId)
-  const formFor = (customTypes: Pool['customTypes'], name?: string): FormView => ({
-    kind: 'form', original: name, draft: name === undefined ? EMPTY_TYPE_DRAFT : draftOf(name, definitionOf(customTypes, name)), attempted: false, isAsking: false,
-  })
+  const formFor = (customTypes: Pool['customTypes'], name?: string): FormView => {
+    let draft = EMPTY_TYPE_DRAFT
+    if (name !== undefined) {
+      const type = definitionOf(customTypes, name)
+      draft = draftOf(name, isPresetType(name) ? translateDefaults(t, name, type, 'form') : type)
+    }
+    return { kind: 'form', original: name, draft, attempted: false, isAsking: false }
+  }
   const home: View = { kind: 'pick' }
   const [pool, setPool] = useState<Pool>(() => poolOf(fields))
   const [migrations, setMigrations] = useState(initialMigrations)
@@ -395,7 +411,8 @@ function SceneDialog({ mode, fields, saved, migrations: initialMigrations, count
   const confirmForm = (form: FormView) => {
     const result = validateTypeDraft(form.draft, takenFor(form.original))
     if (!result.ok) { setView({ ...form, attempted: true }); return }
-    const { name, type } = result
+    const { name } = result
+    const type = isPresetType(name) ? translateDefaults(t, name, result.type, 'config') : result.type
     if (form.original === undefined) {
       const isPicked = mode.kind === 'scene' && !isFull
       if (mode.kind === 'scene' && isFull) setNotice(t('settings.sceneDialog.full', { max: SCENE_MAX_TYPES, name: type.label }))
@@ -588,14 +605,14 @@ function GeneralTypeDialog({ name, type, onCancel, onConfirm }: {
 }) {
   const t = useT()
   const label = typeLabel(t, name, {})
-  const factory = TYPE_DEFINITIONS[name]
+  const factory = translateDefaults(t, name, TYPE_DEFINITIONS[name], 'form')
   const canBeNone = factory.decayDays === null
-  const [draft, setDraft] = useState(() => draftOf(name, type))
+  const [draft, setDraft] = useState(() => draftOf(name, translateDefaults(t, name, type, 'form')))
   const [isAttempted, setAttempted] = useState(false)
   const result = validateBuiltinTypeDraft(name, draft)
   const confirm = () => {
     if (!result.ok) { setAttempted(true); return }
-    onConfirm(result.type)
+    onConfirm(translateDefaults(t, name, result.type, 'config'))
   }
   const footer = (
     <>

@@ -1482,6 +1482,18 @@ async function dispatch(
       return { ok: true, cmd, memoryIds: r.forgotten, ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}) }
     }
 
+    case 'confirm-memories': {
+      const results: NonNullable<Ok['confirmMemories']> = []
+      for (const { memoryId, layer } of command.items) {
+        const r = await deps.store.writeSection(() => executeConfirm(
+          { action: 'refresh', memoryId }, gov, executorDeps, { target: layer },
+        ))
+        const outcome = r.kind !== 'error' ? 'confirmed' : r.code === 'cross-workspace' ? 'cross-workspace' : 'not-found'
+        results.push({ memoryId, outcome })
+      }
+      return { ok: true, cmd, confirmMemories: results }
+    }
+
     case 'confirm': {
       const r = await executeConfirm(
         { action: 'refresh', memoryId: command.memoryId, allowCrossWorkspace: command.allowCrossWorkspace },

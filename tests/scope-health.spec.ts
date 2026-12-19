@@ -9,9 +9,11 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
-import { buildTypeRegistry } from '../src/type-registry.ts'
+import { buildTypeRegistry, PRESET_TYPES } from '../src/type-registry.ts'
 import { workspaceDirName, GLOBAL_DIR, WORKSPACE_MARKER } from '../src/storage/paths.ts'
 import type { PendingDecision, ScanCacheEntry, Finding } from '../src/governance/schema.ts'
+import { STALENESS_NOTE, stalenessNote } from '../src/record-freshness.ts'
+import { DAY, NOW } from './helpers/clock.ts'
 import { record } from './helpers/record.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
@@ -231,20 +233,55 @@ describe('scoreScope × 待确认记录', () => {
 })
 
 describe('scoreScope 确认周期', () => {
+  it.each([
+    { type: 'project', days: 20, isStale: false },
+    { type: 'project', days: 30, isStale: false },
+    { type: 'project', days: 31, isStale: true },
+    { type: 'procedure', days: 200, isStale: false },
+  ])('出厂配置下 $type 已有 $days 天未确认，标注和待处理一致，超期为 $isStale', async ({ type, days, isStale }) => {
+    const deps = makeDeps()
+    const item = record({ type, lastConfirmedAt: NOW - days * DAY })
+    await deps.store.put(item)
+    expect(stalenessNote(item, deps.registry.get(type).decayDays, NOW)).toBe(isStale ? STALENESS_NOTE(days) : '')
+    expect((await score(deps, { kind: 'global' }, NOW)).staleIds).toEqual(isStale ? [item.id] : [])
+  })
+
+  it('项目周期设为 14 天时，20 天未确认的项目信息标为过时并进入待处理', async () => {
+    const deps = makeDeps()
+    deps.registry = buildTypeRegistry({ template: 'coding', customTypes: {}, builtinDecayDays: { project: 14 } })
+    const item = record({ type: 'project', lastConfirmedAt: NOW - 20 * DAY })
+    await deps.store.put(item)
+    expect(stalenessNote(item, deps.registry.get('project').decayDays, NOW)).toBe(STALENESS_NOTE(20))
+    expect((await score(deps, { kind: 'global' }, NOW)).staleIds).toEqual([item.id])
+  })
+
+  it.each([
+    { days: 90, isStale: true },
+    { days: 150, isStale: false },
+  ])('改过说明的流程配置为 $days 天，100 天未确认时标注和待处理的超期判断均为 $isStale', async ({ days, isStale }) => {
+    const deps = makeDeps()
+    const { name, ...factory } = PRESET_TYPES.find(t => t.name === 'procedure')!
+    const procedure = { ...factory, description: '发布流程', decayDays: days }
+    deps.registry = buildTypeRegistry({ template: 'coding', customTypes: { procedure } })
+    const item = record({ type: name, lastConfirmedAt: NOW - 100 * DAY })
+    await deps.store.put(item)
+    expect(stalenessNote(item, deps.registry.get(name).decayDays, NOW)).toBe(isStale ? STALENESS_NOTE(100) : '')
+    expect((await score(deps, { kind: 'global' }, NOW)).staleIds).toEqual(isStale ? [item.id] : [])
+  })
+
   it('改了通用类型的确认周期：超期条数、很久没确认的记忆和新鲜度扣分都按新周期', async () => {
-    const DAY = 86_400_000
     const now = 100 * DAY
     const deps = makeDeps()
-    await deps.store.put(record({ id: 'mem_proj', type: 'project', lastConfirmedAt: now - 10 * DAY }))
+    await deps.store.put(record({ id: 'mem_proj', type: 'project', lastConfirmedAt: now - 31 * DAY }))
     await deps.store.put(record({ id: 'mem_know', type: 'knowledge', lastConfirmedAt: now - 10 * DAY }))
     const before = await score(deps, { kind: 'global' }, now)
     expect(before.staleIds).toEqual(['mem_proj'])
     expect(before.health.freshness.staleCount).toBe(1)
 
-    const after = await score({ ...deps, registry: buildTypeRegistry({ template: 'coding', customTypes: {}, builtinDecayDays: { project: 30, knowledge: 5 } }) }, { kind: 'global' }, now)
+    const after = await score({ ...deps, registry: buildTypeRegistry({ template: 'coding', customTypes: {}, builtinDecayDays: { project: 60, knowledge: 5 } }) }, { kind: 'global' }, now)
     expect(after.staleIds).toEqual(['mem_know'])
     expect(after.health.freshness.staleCount).toBe(1)
-    expect(after.health.freshness.avgRatio).toBeCloseTo((10 / 30 + 10 / 5) / 2)
+    expect(after.health.freshness.avgRatio).toBeCloseTo((31 / 60 + 10 / 5) / 2)
   })
 })
 

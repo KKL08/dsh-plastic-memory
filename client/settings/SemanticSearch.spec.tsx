@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { MemoryCommand, MemoryCommandResult, SemanticState } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
+import type { HostCredentialState } from '../gateway.ts'
 import { NOW, renderInShell } from '../test-utils.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
@@ -179,6 +180,41 @@ describe('开启前的确认', () => {
 describe('开着时改接口地址', () => {
   const saved = { enabled: true, baseUrl: 'https://old.test/v1', model: 'emb' }
 
+  it.each([
+    { before: '未设置', action: '存了', configured: true, result: '先清 key 再写地址' },
+    { before: '已设置', action: '清了', configured: false, result: '直接写地址' },
+  ])('另一个窗口$action key，换地址保存时等重读后再确认，$result', async ({ before, configured }) => {
+    const reading = deferred<HostCredentialState>()
+    const removing = deferred<void>()
+    const { form, gateway } = setup({
+      semantic: saved,
+      gateway: {
+        credentials: { [KEY_REF]: { configured: !configured, writable: true } },
+        onCredentialWrite: () => removing.promise,
+      },
+    })
+    gateway.setNextCredentialRead(reading.promise)
+    type('接口地址', 'https://new.test/v1')
+    expect(within(section()).getByText(before)).toBeInTheDocument()
+    const reads = gateway.credentialReads.length
+    fireEvent.click(saveButton())
+    expect(gateway.credentialReads.slice(reads)).toEqual([KEY_REF])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { reading.resolve({ configured, writable: true }) })
+    const box = within(dialog())
+    const notice = '接口地址改了，已存的 key 会先清除。'
+    if (configured) expect(box.getByText(notice)).toBeInTheDocument()
+    else expect(box.queryByText(notice)).toBeNull()
+    expect(gateway.credentialWrites).toEqual([])
+    expect(form.calls).toEqual([])
+    await act(async () => { fireEvent.click(box.getByRole('button', { name: '保存' })) })
+    if (configured) expect(form.calls).toEqual([])
+    await act(async () => { removing.resolve() })
+    expect(gateway.credentialWrites).toEqual(configured ? [{ op: 'unset', ref: KEY_REF }] : [])
+    expect(form.calls.map(call => call.ops)).toEqual([[{ op: 'set', path: ['search', 'semantic', 'baseUrl'], value: 'https://new.test/v1' }]])
+    expect(gateway.credentialReads.slice(reads)).toEqual([KEY_REF])
+  })
+
   it('重新过一次外发确认；已存的 key 删完了才写新地址', async () => {
     // 删 key 那一步挂起：没删完之前配置一笔都不能写
     const removing = deferred<void>()
@@ -195,7 +231,7 @@ describe('开着时改接口地址', () => {
     type('接口地址', 'https://new.test/v1')
     expect(within(section()).getByText('接口地址改了：保存时会先清除已存的 key。新地址要用 key 的话填在这里，和地址一起保存。')).toBeInTheDocument()
     expect(input('新的 API key')).not.toBeDisabled()
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     const box = dialog()
     expect(within(box).getByText(/都会发给 new\.test。/)).toBeInTheDocument()
     expect(within(box).getByText('接口地址改了，已存的 key 会先清除。')).toBeInTheDocument()
@@ -215,7 +251,7 @@ describe('开着时改接口地址', () => {
   it('旧 key 没清掉：配置不写，就地说这次没存', async () => {
     const { form } = setup({ semantic: saved, gateway: { credentials: { [KEY_REF]: { configured: true, writable: true } }, credentialOk: false } })
     type('接口地址', 'https://new.test/v1')
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     const confirm = within(dialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
@@ -226,7 +262,7 @@ describe('开着时改接口地址', () => {
   it('读不到 key 的状态：也先删，删不掉就不写新地址', async () => {
     const { form, gateway } = setup({ semantic: saved, gateway: { credentials: null } })
     type('接口地址', 'https://new.test/v1')
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     expect(within(dialog()).getByText('接口地址改了，已存的 key 会先清除。')).toBeInTheDocument()
     const confirm = within(dialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
@@ -239,7 +275,7 @@ describe('开着时改接口地址', () => {
   it('key 来自环境变量：清不掉，确认框写明换地址后也会发给新地址', async () => {
     const { form, gateway } = setup({ semantic: saved, gateway: { credentials: { [KEY_REF]: { configured: true, writable: true, source: 'env' } } } })
     type('接口地址', 'https://new.test/v1')
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     expect(within(dialog()).getByText(`key 来自环境变量 ${KEY_REF}，换地址后也会发给新地址；不想这样，先改环境变量。`)).toBeInTheDocument()
     const confirm = within(dialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
@@ -251,7 +287,7 @@ describe('开着时改接口地址', () => {
   it('没存过 key：不删，直接写新地址', async () => {
     const { form, gateway } = setup({ semantic: saved })
     type('接口地址', 'https://new.test/v1')
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     expect(within(dialog()).queryByText(/已存的 key 会先清除/)).toBeNull()
     const confirm = within(dialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })

@@ -154,28 +154,28 @@ describe('确认周期', () => {
     const fields = fieldsOf({})
     expect(fields.builtinDecayDays).toEqual({})
     expect(Object.fromEntries(['profile', 'knowledge', 'project', 'procedure', 'decision'].map(name => [name, decayDaysOf(fields, name)])))
-      .toEqual({ profile: null, knowledge: 90, project: 7, procedure: 90, decision: 30 })
-    expect(fieldsOf({ builtinDecayDays: { project: 30, decision: 3, ghost: 3, knowledge: 'x' } }).builtinDecayDays).toEqual({ project: 30 })
+      .toEqual({ profile: null, knowledge: 90, project: 30, procedure: null, decision: 30 })
+    expect(fieldsOf({ builtinDecayDays: { project: 14, decision: 3, ghost: 3, knowledge: 'x' } }).builtinDecayDays).toEqual({ project: 14 })
   })
 
   it('fieldsOf 和类型表认同一批周期：不是 1 到上限的整数的忽略；写的就是出厂周期的算没改过', () => {
     const fields = fieldsOf({ builtinDecayDays: { project: 0, knowledge: 1.5, procedure: 5, reference: DECAY_DAYS_MAX + 1, preference: -5, profile: 30 } })
     expect(fields.builtinDecayDays).toEqual({ profile: 30 })
-    expect(fieldsOf({ builtinDecayDays: { project: 7, knowledge: 90, profile: DECAY_DAYS_MAX } }).builtinDecayDays).toEqual({ profile: DECAY_DAYS_MAX })
-    const odd = fieldsOf({ builtinDecayDays: { project: 7, knowledge: 0, reference: 1.5 } })
+    expect(fieldsOf({ builtinDecayDays: { project: 30, knowledge: 90, profile: DECAY_DAYS_MAX } }).builtinDecayDays).toEqual({ profile: DECAY_DAYS_MAX })
+    const odd = fieldsOf({ builtinDecayDays: { project: 30, knowledge: 0, reference: 1.5 } })
     expect(buildOps(odd, odd)).toEqual([])
   })
 
   it('配置里手写了出厂周期：改成别的再改回来，不产生改动', () => {
-    const saved = fieldsOf({ builtinDecayDays: { project: 7 } })
-    const changed = { ...saved, ...withDecayDays(saved, 'project', 30) }
-    const back = { ...changed, ...withDecayDays(changed, 'project', 7) }
+    const saved = fieldsOf({ builtinDecayDays: { project: 30 } })
+    const changed = { ...saved, ...withDecayDays(saved, 'project', 14) }
+    const back = { ...changed, ...withDecayDays(changed, 'project', 30) }
     expect(buildOps(saved, back)).toEqual([])
   })
 
   it('只返回改到的那一项：通用类型只给 builtinDecayDays，预设和我加的只给 customTypes', () => {
     const saved = base({ customTypes: { term } })
-    expect(Object.keys(withDecayDays(saved, 'project', 30))).toEqual(['builtinDecayDays'])
+    expect(Object.keys(withDecayDays(saved, 'project', 14))).toEqual(['builtinDecayDays'])
     expect(Object.keys(withDecayDays(saved, 'project', null))).toEqual(['builtinDecayDays'])
     expect(Object.keys(withDecayDays(saved, 'decision', 60))).toEqual(['customTypes'])
     expect(Object.keys(withDecayDays(saved, 'term', 20))).toEqual(['customTypes'])
@@ -183,22 +183,22 @@ describe('确认周期', () => {
   })
 
   it('改成不用定期确认：通用类型是回到出厂周期，我加的类型写 null', () => {
-    const saved = base({ builtinDecayDays: { profile: 30, project: 30 }, customTypes: { term: { ...term, decayDays: 10 } } })
-    expect(withDecayDays(saved, 'profile', null).builtinDecayDays).toEqual({ project: 30 })
+    const saved = base({ builtinDecayDays: { profile: 30, project: 14 }, customTypes: { term: { ...term, decayDays: 10 } } })
+    expect(withDecayDays(saved, 'profile', null).builtinDecayDays).toEqual({ project: 14 })
     expect(withDecayDays(saved, 'project', null).builtinDecayDays).toEqual({ profile: 30 })
     expect(withDecayDays(saved, 'term', null).customTypes).toEqual({ term: { ...term, decayDays: null } })
   })
 
   it('改通用类型：写进 builtinDecayDays、按键 set；改回出厂值或恢复默认就去掉这一项（unset）', () => {
     const saved = base()
-    const draft = { ...saved, ...withDecayDays(saved, 'project', 30) }
-    expect(draft.builtinDecayDays).toEqual({ project: 30 })
+    const draft = { ...saved, ...withDecayDays(saved, 'project', 14) }
+    expect(draft.builtinDecayDays).toEqual({ project: 14 })
     expect(draft.customTypes).toEqual({})
-    expect(decayDaysOf(draft, 'project')).toBe(30)
-    expect(buildOps(saved, draft)).toEqual([{ op: 'set', path: ['builtinDecayDays', 'project'], value: 30 }])
+    expect(decayDaysOf(draft, 'project')).toBe(14)
+    expect(buildOps(saved, draft)).toEqual([{ op: 'set', path: ['builtinDecayDays', 'project'], value: 14 }])
 
-    const stored = base({ builtinDecayDays: { project: 30, knowledge: 5 } })
-    const reset = { ...stored, ...withDecayDays(stored, 'project', 7) }
+    const stored = base({ builtinDecayDays: { project: 14, knowledge: 5 } })
+    const reset = { ...stored, ...withDecayDays(stored, 'project', 30) }
     expect(reset.builtinDecayDays).toEqual({ knowledge: 5 })
     expect(buildOps(stored, reset)).toEqual([{ op: 'unset', path: ['builtinDecayDays', 'project'] }])
   })
@@ -259,7 +259,7 @@ describe('通用类型的编辑', () => {
       { op: 'set', path: ['builtinTypeOverrides', 'project'], value: { description: '新说明', howToUse: '', recall: 'core' } },
     ])
 
-    const stored = base({ builtinTypeOverrides: { project: { recall: 'core' }, profile: { description: 'x' } }, builtinDecayDays: { project: 30 } })
+    const stored = base({ builtinTypeOverrides: { project: { recall: 'core' }, profile: { description: 'x' } }, builtinDecayDays: { project: 14 } })
     const reset = { ...stored, ...withBuiltinType(stored, 'project', TYPE_DEFINITIONS.project) }
     expect(reset.builtinTypeOverrides).toEqual({ profile: { description: 'x' } })
     expect(reset.builtinDecayDays).toEqual({})
@@ -278,7 +278,7 @@ describe('通用类型的编辑', () => {
   it('「已改」按和出厂比：五个字段或确认周期有一项不同才算；配置里写的就是出厂值不算', () => {
     expect(isBuiltinTypeEdited(base(), 'project')).toBe(false)
     expect(isBuiltinTypeEdited(base({ builtinTypeOverrides: { project: { howToUse: '' } } }), 'project')).toBe(true)
-    expect(isBuiltinTypeEdited(base({ builtinDecayDays: { project: 30 } }), 'project')).toBe(true)
+    expect(isBuiltinTypeEdited(base({ builtinDecayDays: { project: 14 } }), 'project')).toBe(true)
     expect(isBuiltinTypeEdited(base({ builtinTypeOverrides: { profile: { recall: 'passive' } } }), 'project')).toBe(false)
     expect(isBuiltinTypeEdited(fieldsOf({ builtinTypeOverrides: { project: { recall: TYPE_DEFINITIONS.project.recall } } }), 'project')).toBe(false)
     // 绕开读取时的剥离、直接构造：覆盖或周期写的是出厂值，也不算改过

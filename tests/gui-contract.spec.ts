@@ -33,6 +33,14 @@ describe('体检失败原因的 code', () => {
 })
 
 describe('契约里界面要用的命令集', () => {
+  it('批量确认只收 1 到 100 条，每条必须指定层，跨项目授权不随请求传递', () => {
+    const item = { memoryId: 'm1', layer: { kind: 'global' } }
+    const parse = (items: object[]) => memoryCommandSchema.safeParse({ cmd: 'confirm-memories', items })
+    expect(parse([{ ...item, allowCrossWorkspace: true }]).data).toEqual({ cmd: 'confirm-memories', items: [item] })
+    expect(parse([{ memoryId: 'm1' }]).success).toBe(false)
+    expect([0, 100, 101].map(n => parse(Array(n).fill(item)).success)).toEqual([false, true, false])
+  })
+
   it('四种改写命令的密钥确认参数随文本往返保留', () => {
     for (const cmd of ['edit-memory', 'merge-memories', 'apply-edits', 'apply-proposal'] as const) {
       const command = { ...SAMPLE_COMMANDS[cmd], allowSecret: true }

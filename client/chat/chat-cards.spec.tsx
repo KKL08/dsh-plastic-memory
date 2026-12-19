@@ -595,23 +595,13 @@ describe('交付卡出现的条件', () => {
     expect(data?.saved[0]!.memory).toMatchObject({ name: '测试不 mock 数据库', content: '' })
   })
 
-  it('参数里的 supersedes 去重后带上（交付卡在视图里认不出这次替代时用）；没有或不是字符串数组时不带', () => {
-    const data = turnData([
-      turnStart,
-      call(2, 'c1', 'memory_save', { ...saveArgs, supersedes: ['mem_a', 'mem_a', 'mem_b'] }), res(3, 'c1', SAVED_TEXT),
-      call(4, 'c2', 'memory_save', { ...saveArgs, supersedes: 'mem_a' }), res(5, 'c2', SAVED_TEXT),
-      call(6, 'c3', 'memory_save', { ...saveArgs, supersedes: [] }), res(7, 'c3', SAVED_TEXT),
-    ])
-    expect(data?.saved.map(s => s.supersedes)).toEqual([['mem_a', 'mem_b'], undefined, undefined])
-  })
-
   it('本轮没有新记时没有 Turn 数据，交付卡不渲染', () => {
     expect(turnData([turnStart, call(2, 'c1', 'memory_search', { query: 'x' }), res(3, 'c1', '没有匹配的记忆。')])).toBeUndefined()
   })
 })
 
 const saved = (id: string, content: string, scope: 'global' | 'workspace' = 'workspace'): SavedMemory => ({
-  callId: `c-${id}`, seq: 3,
+  callId: `c-${id}`, seq: 3, supersededCount: 0,
   memory: { id, name: id, type: 'preference', scope, summary: '', content, tags: [], sourceMode: 'user-explicit', createdAt: NOW, updatedAt: NOW, lastConfirmedAt: NOW, filePath: '' },
 })
 
@@ -1352,7 +1342,7 @@ describe('交付卡：提升候选就地处理', () => {
 describe('交付卡与其他界面共用删除状态', () => {
   const WS = '/w/app'
   const fresh = (): SavedMemory => ({
-    callId: 'c-n1', seq: 3,
+    callId: 'c-n1', seq: 3, supersededCount: 0,
     memory: { id: 'n1', name: 'n1', type: 'knowledge', scope: 'workspace', workspacePath: WS, summary: '', content: '报销截止每月 25 日。', tags: [], sourceMode: 'user-explicit', createdAt: NOW, updatedAt: NOW, lastConfirmedAt: NOW, filePath: '/m/app/n1.md' },
   })
   const libraryView = (): LibraryView => ({
@@ -1931,8 +1921,48 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     expect(gateway.executed).toEqual([{ sessionId: 's1', command: { cmd: 'undo', decisionId: 'pd_s' } }])
   })
 
-  it('替代的改前快照过了保留期（缺省 14 天；视图里已没有）：按参数里的 supersedes 写「替代了 N 条旧记忆」与过期说明，折叠行照样计数；没过的不写', () => {
-    const replacing = { ...saved('mem_1', '新的'), supersedes: ['mem_a', 'mem_b'] }
+  const replacement = (supersedes: string[], ...lines: string[]) => turnData([
+    turnStart,
+    call(2, 'c-mem_1', 'memory_save', { ...saveArgs, supersedes }),
+    res(3, 'c-mem_1', [SAVED_TEXT, ...lines].join('\n')),
+  ])!.saved[0]!
+
+  it('快照过期后，三个目标中一个已被取代、一个跨作用域，折叠和展开都只算接替成功的一条', () => {
+    const item = replacement(['mem_a', 'mem_b', 'mem_global'],
+      '已接替 mem_a（旧方案甲），旧条目不再带入。',
+      'mem_b 已被别的记录取代，没有接替。',
+      'mem_global 跨作用域，没有接替。')
+    card([item], [], undefined, NOW + RETENTION_MS + 1)
+    expect(screen.getByRole('button', { expanded: false })).toHaveTextContent('替代了 1 条旧记忆')
+    expand()
+    expect(row('mem_1').getByText('替代了 1 条旧记忆')).toBeInTheDocument()
+  })
+
+  it('保存成功但没有接替任何目标，快照过期后折叠和展开都不显示替代条数', () => {
+    const item = replacement(['mem_b', 'mem_global'],
+      'mem_b 已被别的记录取代，没有接替。',
+      'mem_global 跨作用域，没有接替。')
+    card([item], [], undefined, NOW + RETENTION_MS + 1)
+    expect(screen.getByRole('button', { expanded: false })).not.toHaveTextContent('替代了')
+    expand()
+    expect(row('mem_1').queryByText(/替代了/)).toBeNull()
+  })
+
+  it('超过保留期但视图里仍有替代条目，折叠只数一次，展开显示旧名', () => {
+    const item = replacement(['mem_old'], '已接替 mem_old（旧说法），旧条目不再带入。')
+    card([item], [supersede], undefined, NOW + RETENTION_MS + 1)
+    expect(screen.getByRole('button', { expanded: false })).toHaveTextContent('替代了 1 条旧记忆')
+    expand()
+    expect(row('mem_1').getByText('替代了「旧说法」')).toBeInTheDocument()
+    expect(row('mem_1').queryByText('改前版本已过保留期，无法恢复')).toBeNull()
+  })
+
+  it('替代的改前快照过了保留期（缺省 14 天；视图里已没有）：按回执中以「第 N 项」称呼的接替结果写「替代了 N 条旧记忆」与过期说明，折叠行照样计数；没过的不写', () => {
+    const replacing = replacement(['mem_a', 'mem_b', 'mem_c'],
+      '已接替 第 1 项（旧方案甲），旧条目不再带入。',
+      '第 2 项 已删除，没有接替。',
+      '已接替 第 3 项（旧方案丙），旧条目不再带入。')
+    expect(replacing.supersededCount).toBe(2)
     card([replacing], [], undefined, NOW + RETENTION_MS + 1)
     const toggle = screen.getByRole('button', { expanded: false })
     expect(toggle).toHaveTextContent('替代了 2 条旧记忆')

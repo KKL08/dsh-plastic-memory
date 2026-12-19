@@ -152,13 +152,14 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   // 开启、开着时换接口：确认框里带外发提醒和规模估算，估算回来前不让存
   const isSemanticNotice = f.semanticEnabled && (!saved.semanticEnabled || f.semanticBaseUrl.trim() !== saved.semanticBaseUrl.trim())
   // 换了接收方：已存的 key 要在新地址写进配置之前清掉；读不到 key 的状态时也先清，清不掉就不存
+  const isChangingReceiver = isReceiverChanged(saved, f)
   const key = credential.state
-  const isClearingKey = isReceiverChanged(saved, f) && (key === undefined || isKeyClearable(key))
+  const isClearingKey = isChangingReceiver && (key === undefined || isKeyClearable(key))
   const isKeyDirty = isKeyDraftDirty(keyDraft)
   // 点了「清除」：保存时清掉已存的 key（换了地址时上面那条已经会清）
   const isUnsettingKey = isClearingKey || keyDraft.isClearing
   // 来自环境变量的 key 在这里清不掉，换地址后照样发给新地址
-  const isEnvKeyFollowing = isReceiverChanged(saved, f) && key !== undefined && isKeyFromEnv(key)
+  const isEnvKeyFollowing = isChangingReceiver && key !== undefined && isKeyFromEnv(key)
   /** 确认框里改动列表下面的影响：不再新增哪几类、已开着的对话重新带入记忆。 */
   const effects = [
     ...(dropped.length > 0 ? [t('settings.scene.dropHint', { types: typeNames(t, dropped.map(n => typeLabel(t, n, { customTypes: saved.customTypes }))) })] : []),
@@ -457,7 +458,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
           invalid: draft.invalid, saving: draft.saving, failed: draft.outcome === 'failed',
         }}
         pending={changes.length > 0 ? t('settings.unsavedIn', { n: changes.length, tabs: dirtyTabs.map(tabLabel).join(t('settings.scene.listSep')) }) : undefined}
-        onSave={() => {
+        onSave={async () => {
+          if (isChangingReceiver) await credential.refresh()
           setConfirming(true)
           if (isSemanticNotice) void estimate.load(isDialogueInUse(f))
         }}

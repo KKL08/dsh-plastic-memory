@@ -30,6 +30,8 @@ export type { BorrowedSession, Deletions, HostCredentialState, PluginConfig, Wor
 /** 宿主凭据库里一个引用名：state 是读到的状态（凭据通道还没到、读不出时为 undefined），写、删宿主接受为 true，之后重读一次状态。 */
 export interface Credential {
   state: HostCredentialState | undefined
+  /** 重新向宿主查询状态，读不到时把 state 更新为 undefined。 */
+  refresh(): Promise<void>
   set(value: string): Promise<boolean>
   unset(): Promise<boolean>
 }
@@ -793,6 +795,9 @@ export function createHostGateway(ctx: HostContext): BindGateway {
         const state = read.ref === ref ? read.state : undefined
         return useMemo(() => ({
           state,
+          async refresh() {
+            setRead({ ref, state: await describeCredential(ref) })
+          },
           async set(value) {
             const ok = await writeCredential(service => service.set(ref, value))
             setReads(n => n + 1)

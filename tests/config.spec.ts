@@ -127,7 +127,7 @@ describe('Config schema', () => {
 
   it('通用类型的确认周期 builtinDecayDays：默认不改，YAML 按类型名写天数', () => {
     expect(new Config({} as never).builtinDecayDays.get()).toEqual({})
-    expect(new Config(parse('builtinDecayDays:\n  project: 30\n') as never).builtinDecayDays.get()).toEqual({ project: 30 })
+    expect(new Config(parse('builtinDecayDays:\n  project: 14\n') as never).builtinDecayDays.get()).toEqual({ project: 14 })
     expect(() => new Config({ builtinDecayDays: { project: 'monthly' } } as never)).toThrow()
   })
 
@@ -147,14 +147,14 @@ describe('Config schema', () => {
     // 旧版本的 schema = 现在的 schema 去掉这个键
     const { builtinTypeOverrides: _added, ...olderFields } = Config.dict!
     const OlderConfig = z.object(olderFields)
-    const raw = { template: 'coding', builtinDecayDays: { project: 30 }, builtinTypeOverrides: { project: { description: '我改的说明', recall: 'core' } } }
+    const raw = { template: 'coding', builtinDecayDays: { project: 14 }, builtinTypeOverrides: { project: { description: '我改的说明', recall: 'core' } } }
     const older = new OlderConfig(raw as never) as unknown as Config & { builtinTypeOverrides: unknown }
     expect(older.builtinTypeOverrides).toEqual({ project: { description: '我改的说明', recall: 'core' } })
     const registry = buildTypeRegistry({
       template: older.template.get(), customTypes: older.customTypes.get(), scenes: older.scenes.get(),
       removedPresetTypes: older.removedPresetTypes.get(), builtinDecayDays: older.builtinDecayDays.get(),
     })
-    expect(registry.get('project')).toEqual({ ...BUILTIN_TYPES.find(t => t.name === 'project'), decayDays: 30 })
+    expect(registry.get('project')).toEqual({ ...BUILTIN_TYPES.find(t => t.name === 'project'), decayDays: 14 })
   })
 
   it('自定义类型的 howToUse 选填：写了原样读回，不写就没有这一项', () => {

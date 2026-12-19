@@ -2521,10 +2521,10 @@ describe('配置热生效（loader/volatile-update）', () => {
 
   it('切场景后旧场景独有类型的记忆：不能再新增，照常带入、按类型和关键词都能搜到，中文名与衰退天数不变', async () => {
     const t = await setup({ template: 'coding' })
-    // 上次确认在 100 天前：procedure 按 90 天衰退，检索结果带陈旧说明
-    await t.putGlobal({ id: 'mem_proc', type: 'procedure', name: '发版流程', content: '发版先跑测试再打包', summary: '发版步骤', lastConfirmedAt: Date.now() - 100 * DAY_MS })
+    // 可复用流程不设确认周期，切换场景后也不按未知类型标注
+    await t.putGlobal({ id: 'mem_proc', type: 'procedure', name: '发版流程', content: '发版先跑测试再打包', summary: '发版步骤', lastConfirmedAt: Date.now() - 200 * DAY_MS })
     const before = await searchHits(t, { query: '发版', types: ['procedure'] })
-    expect(before).toEqual([{ id: 'mem_proc', type: 'procedure', stalenessNote: expect.stringMatching(/\S/) }])
+    expect(before).toEqual([{ id: 'mem_proc', type: 'procedure', stalenessNote: '' }])
 
     await t.update({ template: 'scene-1', scenes: { ...PRESET_SCENES, 'scene-1': { label: '写作', types: ['preference', 'decision'] } } })
     expect(t.tool('memory_save').parameters.properties.type!.enum).not.toContain('procedure')
@@ -2837,15 +2837,15 @@ describe('配置热生效（loader/volatile-update）', () => {
 
   it('改通用类型的确认周期：带入和检索的可能过时说明、待处理的很久没确认都按新周期', async () => {
     const t = await setup()
-    await t.putGlobal({ id: 'mem_proj', type: 'project', name: '答辩提前', content: '答辩提前到 12 月 10 日', summary: '答辩提前', lastConfirmedAt: Date.now() - 10 * DAY_MS })
+    await t.putGlobal({ id: 'mem_proj', type: 'project', name: '答辩提前', content: '答辩提前到 12 月 10 日', summary: '答辩提前', lastConfirmedAt: Date.now() - 31 * DAY_MS })
     const staleIds = (v: PendingView) => v.items.flatMap(i => i.kind === 'advice' && i.type === 'stale' ? i.memories.map(m => m.id) : [])
-    // 出厂 7 天：10 天没确认就算很久没确认（注入里在主题行上计数）
+    // 出厂 30 天：31 天没确认就算很久没确认（注入里在主题行上计数）
     expect(await t.assembleOnce()).toContain('### 未整理（1 条，其中 1 条很久未确认）')
-    expect(await searchHits(t, { query: '答辩' })).toEqual([{ id: 'mem_proj', type: 'project', stalenessNote: STALENESS_NOTE(10) }])
+    expect(await searchHits(t, { query: '答辩' })).toEqual([{ id: 'mem_proj', type: 'project', stalenessNote: STALENESS_NOTE(31) }])
     await t.command('/memory refresh-views')
     await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual(['mem_proj']))
 
-    expect(await t.update({ builtinDecayDays: { project: 30 } })).toEqual([['builtinDecayDays']])
+    expect(await t.update({ builtinDecayDays: { project: 60 } })).toEqual([['builtinDecayDays']])
     const after = await t.assembleOnce()
     expect(after).toContain('[mem_proj]')
     expect(after).toContain('### 未整理（1 条）')
@@ -2854,7 +2854,7 @@ describe('配置热生效（loader/volatile-update）', () => {
 
     // 调短到 5 天：知识类 10 天没确认也算很久没确认
     await t.putGlobal({ id: 'mem_know', type: 'knowledge', name: '报销截止', content: '报销每月 25 日截止', summary: '报销截止', lastConfirmedAt: Date.now() - 10 * DAY_MS })
-    await t.update({ builtinDecayDays: { project: 30, knowledge: 5 } })
+    await t.update({ builtinDecayDays: { project: 60, knowledge: 5 } })
     expect(await searchHits(t, { query: '报销' })).toEqual([{ id: 'mem_know', type: 'knowledge', stalenessNote: STALENESS_NOTE(10) }])
     await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual(['mem_know']))
   })

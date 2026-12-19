@@ -1480,6 +1480,8 @@ function charsBefore(memories: readonly MemoryCardData[], command: EditCommand):
  * 其余单条走统一排法的 SingleAdviceCard（按建议处理、其他处理）。
  */
 export function AdviceCard(props: CardProps<'advice'> & {
+  /** 批量确认没做成时，留在原卡上的原因。 */
+  batchNotice: string | undefined
   /** 「移到项目…」列出的已知项目，按显示顺序。 */
   projects: readonly string[]
   /** 「移到项目…」默认选中的项目（当前页面的项目）。 */
@@ -1552,7 +1554,8 @@ export function AdviceCard(props: CardProps<'advice'> & {
  */
 type SingleMode = 'idle' | 'auto' | 'other' | 'manual' | 'move'
 
-function SingleAdviceCard({ item, memory, session, now, typeLabel, action, projects, defaultProject }: CardProps<'advice'> & {
+function SingleAdviceCard({ item, memory, session, now, typeLabel, action, projects, defaultProject, batchNotice }: CardProps<'advice'> & {
+  batchNotice: string | undefined
   memory: MemoryCardData
   action: CardAction
   projects: readonly string[]
@@ -1682,6 +1685,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
         ? <PairBox left={shown} missing={t('conflict.missing')} baseline={item.baseline} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} onBaselineOpenFail={onOpenFail} />
         : <SingleBox memory={shown} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} />}
       {busy ? null : <PlanBlock suggestion={plan} reason={why} />}
+      {batchNotice !== undefined ? <AdviceNote label="note">{batchNotice}</AdviceNote> : null}
       {mode === 'idle' && !isAskingDelete && primary?.unavailable !== undefined ? <AdviceNote label="note">{primary.unavailable}</AdviceNote> : null}
       {mode === 'auto' && modelType !== undefined
         ? (

@@ -1691,7 +1691,7 @@ const mergeRefSchema = z.object({ memoryId: z.string(), layer: targetScope, base
 /** 「整理所选」一次最多几条：记忆查看多选的上限，整理命令的条数上限也用它（暂定）。 */
 export const MAX_BATCH_EDIT = 20
 const draftRefSchema = z.object({ memoryId: z.string(), layer: targetScope })
-/** review-drafts 一次最多几份稿（命令按份逐个处理）：界面批量选超过它时先拦下，请用户分批。 */
+/** 批量审稿和确认记忆都逐项写入，界面与命令共用同一上限，超过时请用户分批。 */
 export const MAX_REVIEW_DRAFTS = 100
 /** 用户对照过的改后稿（draft-edit 改稿后「应用」）：采纳时替换稿的正文，带摘要时连摘要。 */
 const revisedDraftSchema = z.object({ content: z.string().min(1), summary: z.string().optional() })
@@ -1926,6 +1926,11 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('hard-delete'), memoryId: z.string(), layer: targetScope, allowCrossWorkspace }),
   /** 刷新一条记忆的确认时间（建议整理「很久没确认」的「仍然有效」），内容不动。不受体检开关影响。 */
   z.object({ cmd: z.literal('confirm'), memoryId: z.string(), layer: targetScope, allowCrossWorkspace }),
+  /** 逐条刷新指定副本；跨项目授权留给单条确认。 */
+  z.object({
+    cmd: z.literal('confirm-memories'),
+    items: z.array(z.object({ memoryId: z.string(), layer: scopeSchema })).min(1).max(MAX_REVIEW_DRAFTS),
+  }),
   /**
    * 建议整理的「直接改」：正文、名称、摘要、标签换成给定值，updatedAt、lastConfirmedAt 记为当前时间；
    * 类型、作用域、出处、有效期、置信度、取代关系、召回统计不动。base 是卡片加载时的版本，磁盘上对不上回 stale，什么都不动。
@@ -2387,6 +2392,10 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     reviewSessions: reviewSessionsSchema.optional(),
     /** mark-no-review：改成了的、没改成的会话。 */
     noReview: z.object({ changed: z.array(z.string()), failed: z.array(z.string()) }).optional(),
+    /** confirm-memories：逐条对应请求中的位置，同 id 的不同副本也各有一项。 */
+    confirmMemories: z.array(z.object({
+      memoryId: z.string(), outcome: z.enum(['confirmed', 'not-found', 'cross-workspace']),
+    })).optional(),
     /** review-drafts：逐份的结果，顺序同命令里的 items。 */
     reviewDrafts: z.array(z.object({
       decisionId: z.string(), itemId: z.string(), outcome: z.enum(REVIEW_DRAFT_OUTCOMES), memoryId: z.string().optional(), receiptOp: z.string().optional(),
