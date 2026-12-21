@@ -3,7 +3,7 @@ import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { checkupRecordSchema, type CheckupRecord } from '../src/storage/schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { NOW, DAY } from './helpers/clock.ts'
-import { legacyCheckupRecordSchema } from './helpers/legacy-checkup-record.ts'
+import { loadRelease020Schemas } from './helpers/release-020.ts'
 
 const GLOBAL = { kind: 'global' as const }
 const unavailable = { kind: 'no-default-model' as const }
@@ -64,10 +64,10 @@ describe('完成记录按体检开始时间清理状态', () => {
     expect(current?.continueAt).toBeUndefined()
   })
 
-  it('两个可选开始时刻能读回，旧版读写仍接受并丢掉新字段', () => {
+  it('两个可选开始时刻能读回，旧版读写仍接受并丢掉新字段', async () => {
     const row = { id: 'global', modelUnavailable: unavailable, modelUnavailableStartedAt: NOW, continueStartedAt: NOW }
     expect(checkupRecordSchema.parse(row)).toEqual(row)
-    expect(legacyCheckupRecordSchema.parse(row)).toEqual({ id: 'global', modelUnavailable: unavailable })
+    expect((await loadRelease020Schemas()).checkupRecord.safeParse(row)).toEqual({ success: true, data: { id: 'global', modelUnavailable: unavailable } })
   })
 
   it.each([true, false])('两个状态按各自开始时刻决定保留：模型状态较新为 %s', async isModelNewer => {

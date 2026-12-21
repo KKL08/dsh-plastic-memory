@@ -32,7 +32,7 @@ import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, checkupKey, checkupViewSchema, typ
 import { executeScan, runScan } from '../src/tools/scan.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { fakeExec } from './helpers/exec.ts'
-import { legacyCheckupRecordSchema } from './helpers/legacy-checkup-record.ts'
+import { loadRelease020Schemas } from './helpers/release-020.ts'
 import { record } from './helpers/record.ts'
 import { DAY, NOW } from './helpers/clock.ts'
 import { instructionsOf, noInstructions } from './helpers/instructions.ts'
@@ -498,10 +498,9 @@ describe('自动体检调度：选用的模型', () => {
     const file = join(root, '.state', 'checkups', `${createHash('sha1').update(checkupKey({ kind: 'global' })).digest('hex')}.json`)
     const raw = JSON.parse(await readFile(file, 'utf8')) as unknown
     expect(raw).toMatchObject({ lastResult: { modelFallback: { reason: 'model-gone' } } })
-    const legacy = legacyCheckupRecordSchema.safeParse(raw)
+    const legacy = (await loadRelease020Schemas()).checkupRecord.safeParse(raw)
     expect(legacy.success).toBe(true)
-    expect(legacy.data?.completed).toMatchObject({ by: 'auto' })
-    expect(legacy.data?.lastResult).toMatchObject({ by: 'auto', notes: [] })
+    expect(legacy.data).toMatchObject({ completed: { by: 'auto' }, lastResult: { by: 'auto', notes: [] } })
   })
 
   it('选的模型还在列表里、调用时报 key 被拒：记「模型用不了」并注明是选的模型，日志也说是选的模型；上一个发布版照样读得出整条记录', async () => {
@@ -520,9 +519,9 @@ describe('自动体检调度：选用的模型', () => {
     expect(warns.map(([message]) => message)).toContainEqual(expect.stringContaining('自动体检选的模型现在用不了'))
     expect(warns.map(([message]) => message)).not.toContainEqual(expect.stringContaining('默认模型现在用不了'))
     const file = join(root, '.state', 'checkups', `${createHash('sha1').update(checkupKey({ kind: 'global' })).digest('hex')}.json`)
-    const legacy = legacyCheckupRecordSchema.safeParse(JSON.parse(await readFile(file, 'utf8')))
+    const legacy = (await loadRelease020Schemas()).checkupRecord.safeParse(JSON.parse(await readFile(file, 'utf8')))
     expect(legacy.success).toBe(true)
-    expect(legacy.data?.modelUnavailable).toEqual({ kind: 'model-error', hostCode: 'AUTH' })
+    expect(legacy.data).toHaveProperty('modelUnavailable', { kind: 'model-error', hostCode: 'AUTH' })
   })
 
   it('选的模型调用时报 key 被拒：放掉认领后的那次视图重写里，这个范围已经记着「模型用不了」', async () => {
