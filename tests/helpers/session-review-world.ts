@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
@@ -27,6 +27,7 @@ import { InMemoryBatchKvTable, InMemoryKvTable } from './in-memory-kv.ts'
 import { record } from './record.ts'
 import { messageFrom } from './session-log.ts'
 import { isStepSystem } from './restore-note.ts'
+import { removeTree } from './remove-tree.ts'
 
 /** 测试世界场景（通用五类）里找结论那次调用的系统提示词。 */
 export const REVIEW_SYSTEM = reviewSystemPrompt(BUILTIN_TYPES)
@@ -192,7 +193,7 @@ export async function newWorld(): Promise<ReviewWorld> {
 
 export async function dropWorld(w: ReviewWorld): Promise<void> {
   w.journal.close()
-  await rm(w.root, { recursive: true, force: true })
+  removeTree(w.root)
 }
 
 /** 宿主会话列表里的一项：缺省属于项目 /proj/a、不是子 agent。 */

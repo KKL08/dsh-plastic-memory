@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import fc from 'fast-check'
 import { afterAll } from 'vitest'
+import { removeTree } from './remove-tree.ts'
 
 /**
  * 交错测试夹具：让 fast-check 的调度器决定文件系统调用的全序。
@@ -218,7 +219,7 @@ export async function withTempRoot<T>(fn: (root: string) => Promise<T>): Promise
     } finally {
       try {
         await settle()
-        await realFs.rm(root, { recursive: true, force: true })
+        removeTree(root)
       } finally {
         checkActive()
       }
@@ -354,7 +355,7 @@ async function observe<W, Op>(subject: Subject<W, Op>, w: W, root: string, outco
 const templates = new Map<string, Promise<string>>()
 let templateParentReady: Promise<string> | undefined
 afterAll(async () => {
-  if (templateParentReady !== undefined) await realFs.rm(await templateParentReady, { recursive: true, force: true })
+  if (templateParentReady !== undefined) removeTree(await templateParentReady)
 })
 
 async function templateFor<W, Op>(subject: Subject<W, Op>, key: string): Promise<string> {

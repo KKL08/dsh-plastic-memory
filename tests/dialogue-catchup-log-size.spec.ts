@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { interruptedTurnClosers, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import type { DatabaseSync } from 'node:sqlite'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RawEvent, SessionLog } from '../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps } from '../src/tools/dialogue-catchup.ts'
+import { removeTree } from './helpers/remove-tree.ts'
+import { secondConnection } from './helpers/second-connection.ts'
 
 let dir: string
 let tokenizer: DialogueTokenizer
@@ -20,7 +22,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers()
   for (const store of stores.splice(0)) store.close()
-  await rm(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 const event = (seq: number, type: string, data: unknown = {}): RawEvent => ({ seq, type, time: 1000 + seq, data })
 const message = (seq: number, text: string) => event(seq, 'assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text }] } })
@@ -236,7 +238,7 @@ describe('按日志大小同步', () => {
     const w = world(); const r = rig(w)
     await r.catchup.advance(1000)
     r.catchup.stop()
-    const raw = new DatabaseSync(join(dir, 'records.sqlite'))
+    const raw = secondConnection(join(dir, 'records.sqlite'))
     const columns = raw.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
     if (columns.some(c => c.name === 'log_size')) raw.exec('ALTER TABLE sessions DROP COLUMN log_size')
     if (!columns.some(c => c.name === 'is_open')) raw.exec('ALTER TABLE sessions ADD COLUMN is_open INTEGER NOT NULL DEFAULT 0')
@@ -304,7 +306,7 @@ describe('按日志大小同步', () => {
     const w = world([...turn(), ...turn(3, 'beta')])
     let raw: DatabaseSync
     const r = rig(w, false, { batchMessages: 1, pause: async () => {
-      raw = new DatabaseSync(join(dir, 'records.sqlite'))
+      raw = secondConnection(join(dir, 'records.sqlite'))
       raw.exec("CREATE TRIGGER reject_segment BEFORE INSERT ON segments BEGIN SELECT RAISE(ABORT, 'write failed'); END")
       raw.close()
     } })
@@ -318,7 +320,7 @@ describe('按日志大小同步', () => {
   it('写大小失败时追赶返回不可用并保持排队', async () => {
     const w = world(); const r = rig(w)
     await r.catchup.advance(0)
-    const raw = new DatabaseSync(join(dir, 'records.sqlite'))
+    const raw = secondConnection(join(dir, 'records.sqlite'))
     raw.exec("CREATE TRIGGER reject_size BEFORE UPDATE OF log_size ON sessions BEGIN SELECT RAISE(ABORT, 'write failed'); END")
     raw.close()
     expect(await r.catchup.advance(1000)).toEqual({ kind: 'unavailable', isBusy: false })
@@ -361,7 +363,7 @@ describe('按日志大小同步', () => {
   it('大小相等的开着会话在别的连接持有写锁时仍能追完', async () => {
     const w = world(); const r = rig(w, true)
     await r.catchup.advance(1000)
-    const raw = new DatabaseSync(join(dir, 'records.sqlite'))
+    const raw = secondConnection(join(dir, 'records.sqlite'))
     raw.exec('BEGIN IMMEDIATE')
     try {
       const result = await r.catchup.beforeSearch({ sessionId: 'unknown', cwd: undefined, isSubagent: false }, 1000, 0)

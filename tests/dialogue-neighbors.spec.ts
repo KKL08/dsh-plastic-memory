@@ -1,11 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { DialogueRecordStore, DialogueStoreUnavailable } from '../src/storage/dialogue-records.ts'
 import type { DialogueNeighbors, DialogueRecordStoreOptions, DialogueSegmentInput } from '../src/storage/dialogue-records.ts'
 import { sqliteProbe } from './helpers/sqlite-probe.ts'
+import { secondConnection } from './helpers/second-connection.ts'
 
 const versions = { segmentRule: 1, tokenizer: 1, intake: 1 }
 const dictionary = '词典'
@@ -148,7 +148,7 @@ it('目标会话的原话被删光后，邻居和再外一条都为空', () => {
 it('读取段失败时抛出对话记录库不可用', () => {
   const { db, gen } = open()
   write(db, gen, 's', [segment(1), segment(3)])
-  const other = new DatabaseSync(storePath())
+  const other = secondConnection(storePath())
   try { other.exec('DROP TABLE segments') }
   finally { other.close() }
 

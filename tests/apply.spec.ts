@@ -57,6 +57,7 @@ import { DreamsScheduler } from '../src/tools/dreams-scheduler.ts'
 import { CheckupSuggestions } from '../src/gui/checkup-suggestions.ts'
 import { ViewWriter } from '../src/gui/view-writer.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 进程边界的观察：fsTrace.on 期间记下插件对 node:fs、node:fs/promises 的每次调用（函数名 + 第一个参数）。平时原样透传。
 // fsTrace.hold：给了就先问它一次（参数形如 `readFile(<路径>)`），返回 promise 的那次 node:fs/promises 调用等它落定再执行。
@@ -227,7 +228,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   fsTrace.hold = undefined
   await Promise.all(liveCtxs.splice(0).map(dispose => dispose()))
-  await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+  for (const d of tmpDirs.splice(0)) removeTree(d)
 })
 
 /** 同一 memoryRoot 上的另一个侧表实例：用例经它预置或读回插件落在 .state/ 的数据（文件是唯一真相）。 */

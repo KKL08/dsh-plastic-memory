@@ -2,10 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { VectorStore, VectorStoreUnavailable } from '../src/vector/store.ts'
 import { vectorPath } from '../src/vector/identity.ts'
 import { VectorLayer } from '../src/vector/lifecycle.ts'
+import { secondConnection } from './helpers/second-connection.ts'
 
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>()
@@ -34,7 +34,7 @@ it('第一次用才建库，重开能读到实测维度和请求方式，结构�
   store.close()
   expect(store.mode()).toEqual(mode)
   store.close()
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try {
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(r => r.name))
       .toEqual(['memory_vectors', 'meta', 'segment_refs', 'segment_sessions', 'segment_vectors', 'skipped', 'status'])
@@ -45,7 +45,7 @@ it('第一次用才建库，重开能读到实测维度和请求方式，结构�
 
 it('失败原因是 JSON 但不符合契约时保留时间，类别为其他', () => {
   store.begin()
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try {
     db.prepare('INSERT INTO status VALUES (?, ?)').run(JSON.stringify({ kind: 'auth', code: '401' }), 123456)
   } finally { db.close() }
@@ -54,7 +54,7 @@ it('失败原因是 JSON 但不符合契约时保留时间，类别为其他', (
 
 it('库忙只让这次不可用，释放锁后原数据还在', () => {
   store.setMode(mode)
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try {
     db.exec('BEGIN EXCLUSIVE')
     expect(() => store.mode()).toThrow(VectorStoreUnavailable)
@@ -99,7 +99,7 @@ it('换模型时旧文件删不掉：新来源照样生效', () => {
 })
 
 it('已有旧表但结构版本为零时也重建', () => {
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try {
     db.exec('CREATE TABLE meta (version INTEGER); INSERT INTO meta VALUES (0)')
   } finally { db.close() }
@@ -124,7 +124,7 @@ it('删掉对话记录时只清原话的向量、引用、进度和跳过记录�
   expect(store.embeddedSegments(1, [{ sessionId: 's', revision: 1 }])).toBe(0)
   expect(store.memories([{ copyKey: 'm1', fingerprint: 'fp1' }]).size).toBe(1)
   expect(store.skippedCount()).toBe(1)
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try {
     expect(db.prepare('SELECT COUNT(*) AS n FROM segment_vectors').get()!.n).toBe(0)
   } finally { db.close() }

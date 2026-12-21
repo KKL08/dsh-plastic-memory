@@ -1,4 +1,3 @@
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -19,10 +18,12 @@ import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import { messageBatch } from './helpers/dialogue-batch.ts'
+import { removeTree } from './helpers/remove-tree.ts'
+import { secondConnection } from './helpers/second-connection.ts'
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-search-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: { info() {}, warn() {}, error() {} } }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { db.close(); removeTree(dir) })
 async function setup(complete = true) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const state = db.prepare({ segmentRule: 1, tokenizer: tokenizer.tokenizerVersion, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
@@ -215,7 +216,7 @@ it('追赶没完成时只给覆盖说明，完整覆盖零命中才说没有找�
   const text = await search(deps, 'dialogue', '不存在词')
   expect(text).toContain('覆盖时间暂不可用'); expect(text).not.toContain('没有找到')
   expect(host.readSessionLog).not.toHaveBeenCalled()
-  const connection = new DatabaseSync(join(dir, 'db'))
+  const connection = secondConnection(join(dir, 'db'))
   connection.prepare('UPDATE segments SET at = ?').run(1000); connection.close()
   expect(await search(deps, 'dialogue', '不存在词')).toContain('覆盖到 1970-01-01')
 })
@@ -223,7 +224,7 @@ it.each(['加载失败', '查询失败', '任意异常', '超时'])('%s 丢弃�
   const { deps, host, noReview, tokenizer, workspaceOf } = await setup()
   let broken: DialogueRecordStore | undefined
   if (fault === '查询失败') {
-    const connection = new DatabaseSync(join(dir, 'db'))
+    const connection = secondConnection(join(dir, 'db'))
     connection.exec('DROP TABLE messages_fts'); connection.close()
   } else if (fault === '加载失败') {
     broken = new DialogueRecordStore({ path: join(dir, 'broken'), log: { info() {}, warn() {}, error() {} }, loadSqlite: () => undefined })
@@ -394,7 +395,7 @@ it('有全词命中时不混入缺词会话，完整命中会话头使用首条�
   const { deps, host, add } = await setup()
   add('weak', ['部署'])
   add('strong', ['部署 alpha'])
-  const connection = new DatabaseSync(join(dir, 'db'))
+  const connection = secondConnection(join(dir, 'db'))
   connection.prepare('UPDATE segments SET at = ?').run(Date.UTC(2020, 0, 2)); connection.close()
   host.listSessions.mockResolvedValue(['weak', 'strong'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })))
   host.sessionTitleOf.mockImplementation(async id => id === 'strong' ? '完整命中会话' : '部分命中会话')

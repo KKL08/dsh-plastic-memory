@@ -14,6 +14,7 @@ import { indexReceiptStep, ledgerSteps } from '../src/governance/op-steps.ts'
 import type { PendingDecision } from '../src/governance/schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 索引操作落盘和中途退出：真文件、真操作日志、真写锁。在进程边界（node:fs/promises 的写调用）注入「进程没了」，
 // 然后换一个新实例进一次写入段，看补做的结果。
@@ -56,8 +57,8 @@ afterEach(async () => {
   fault.remaining = Number.POSITIVE_INFINITY
   fault.isDead = false
   for (const journal of journals.splice(0)) journal.close()
-  await rm(root, { recursive: true, force: true })
-  await rm(journalDir, { recursive: true, force: true })
+  removeTree(root)
+  removeTree(journalDir)
 })
 
 /** 一个「进程」：自己的锁、自己的日志连接、自己的步骤记录。 */
@@ -207,8 +208,8 @@ describe('索引操作中途进程退出后的补做', () => {
       const doneShape = readIndex((await readIndexFiles(dir()))!).topics.map(t => [t.name, t.about, t.aliases])
 
       for (let k = 0; k < total; k++) {
-        await rm(root, { recursive: true, force: true })
-        await rm(journalDir, { recursive: true, force: true })
+        removeTree(root)
+        removeTree(journalDir)
         root = await mkdtemp(join(tmpdir(), 'pm-index-ops-root-'))
         journalDir = await mkdtemp(join(tmpdir(), 'pm-index-ops-journal-'))
         await seed()
@@ -240,8 +241,8 @@ describe('索引操作中途进程退出后的补做', () => {
     // 找到「刚写完目标页就退出」的那个点：成员同时在两页里
     let isHalfway = false
     for (let k = 0; k < 20 && !isHalfway; k++) {
-      await rm(root, { recursive: true, force: true })
-      await rm(journalDir, { recursive: true, force: true })
+      removeTree(root)
+      removeTree(journalDir)
       root = await mkdtemp(join(tmpdir(), 'pm-index-ops-root-'))
       journalDir = await mkdtemp(join(tmpdir(), 'pm-index-ops-journal-'))
       await seed()
@@ -275,8 +276,8 @@ describe('索引操作中途进程退出后的补做', () => {
     const total = fault.calls
     expect(await placement()).toEqual(BEFORE)
     for (let k = 0; k < total; k++) {
-      await rm(root, { recursive: true, force: true })
-      await rm(journalDir, { recursive: true, force: true })
+      removeTree(root)
+      removeTree(journalDir)
       root = await mkdtemp(join(tmpdir(), 'pm-index-ops-root-'))
       journalDir = await mkdtemp(join(tmpdir(), 'pm-index-ops-journal-'))
       await seed()
@@ -301,8 +302,8 @@ describe('索引操作中途进程退出后的补做', () => {
     /** 合并甲类到乙类，再撤销；停在「甲类那一页已经放回来、乙类还没清」的地方。 */
     async function halfUndone() {
       for (let k = 0; k < 20; k++) {
-        await rm(root, { recursive: true, force: true })
-        await rm(journalDir, { recursive: true, force: true })
+        removeTree(root)
+        removeTree(journalDir)
         root = await mkdtemp(join(tmpdir(), 'pm-index-ops-root-'))
         journalDir = await mkdtemp(join(tmpdir(), 'pm-index-ops-journal-'))
         await seed()
@@ -345,8 +346,8 @@ describe('索引操作中途进程退出后的补做', () => {
   it('整理中途退出：已经提交的操作补完后回执是确认过的、照着它能撤；没提交的操作留下的回执收尾时清掉', async () => {
     const ledger = new InMemoryKvTable<PendingDecision>()
     const run = async (k: number) => {
-      await rm(root, { recursive: true, force: true })
-      await rm(journalDir, { recursive: true, force: true })
+      removeTree(root)
+      removeTree(journalDir)
       root = await mkdtemp(join(tmpdir(), 'pm-index-ops-root-'))
       journalDir = await mkdtemp(join(tmpdir(), 'pm-index-ops-journal-'))
       await seed()

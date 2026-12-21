@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import { SidecarStore } from '../src/storage/sidecar.ts'
 import type { ReadEventFn } from '../src/tools/source.ts'
 import { record } from './helpers/record.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 const tmpDirs: string[] = []
 const liveDisposers: Array<() => Promise<void>> = []
@@ -27,7 +28,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await Promise.all(liveDisposers.splice(0).map(dispose => dispose()))
   vi.unstubAllEnvs()
-  await Promise.all(tmpDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
+  for (const dir of tmpDirs.splice(0)) removeTree(dir)
 })
 
 /** 在宿主服务边界挂起，收到到达通知后再卸载，不依赖计时等待。 */

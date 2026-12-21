@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -9,6 +9,7 @@ import { apply, Config } from '../src/index.ts'
 import { CHANGE_NOTICE_HEADING, SNAPSHOT_SOURCE_KIND, changeNoticeMessageBody, snapshotTextOf } from '../src/snapshot-message.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 发送点接线：经 apply() 注册的真实监听和写入工具走一遍，宿主对象只按最小结构伪造（进程边界）。
 // 别的会话经写入工具改了本会话注入过的记忆，本会话下一个发送点在快照之后补一条变化通知；本会话自己改的不补。
@@ -23,7 +24,7 @@ async function makeTmp(): Promise<string> {
   return dir
 }
 afterEach(async () => {
-  await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+  for (const d of tmpDirs.splice(0)) removeTree(d)
 })
 
 async function boot() {

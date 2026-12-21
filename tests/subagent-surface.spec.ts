@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +19,7 @@ import { fakeExec } from './helpers/exec.ts'
 import { hostSession } from './helpers/host-session.ts'
 import { record } from './helpers/record.ts'
 import { openUserTurn, readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 权限面（逐个工具核对）：经 apply() 的完整注册包装（registerWrite、只读门、宿主会话适配器）调用每个工具，
 // 在进程边界与存储入口打观察点：模型调用（宿主 llm.stream）、sessionQuery.readEvent / filterSessions、记录表的写入口
@@ -103,7 +104,7 @@ afterEach(async () => {
   fsTrace.on = false
   await Promise.all(liveDisposers.splice(0).map(dispose => dispose()))
   vi.restoreAllMocks()
-  await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+  for (const d of tmpDirs.splice(0)) removeTree(d)
 })
 
 /**

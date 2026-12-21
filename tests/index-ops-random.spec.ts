@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -13,6 +13,7 @@ import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
 import { indexTree, indexedIdsMatchDisk } from './helpers/topic-index.ts'
 import { record } from './helpers/record.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 索引操作和记忆写入的随机序列：几路同时发起（进程内排队，顺序不定），做完之后索引要对得上磁盘——
 // 每条在用的记忆在索引里恰好一行，再核对一遍不再有改动；把做成的操作倒着全撤一遍之后同样成立。
@@ -52,12 +53,12 @@ let undone = 0
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-index-random-')) })
 afterEach(async () => {
   journal.close()
-  await rm(root, { recursive: true, force: true })
+  removeTree(root)
 })
 
 it('索引操作和记忆写入随机交错：做完、撤完之后索引都对得上磁盘，每条记忆恰好一行', async () => {
   await fc.assert(fc.asyncProperty(fc.array(fc.array(stepArb, { minLength: 1, maxLength: 4 }), { minLength: 2, maxLength: 6 }), async (waves) => {
-    await rm(root, { recursive: true, force: true })
+    removeTree(root)
     journal?.close()
     journal = new OpJournal({ path: join(root, '.state', 'op-journal.sqlite'), log: quiet })
     const table = new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: quiet, lock: createRootLock({ root, log: quiet }), journal })

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,6 +10,7 @@ import { RELATED_RECHECK_VIA } from '../src/tools/related-recheck.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 接线：经 apply() 注册的 memory_save、memory_confirm、memory_scan 按配置 governance.relatedRecheck 发信号、清信号。
 // 宿主对象只按最小结构伪造（进程边界），不调模型。
@@ -24,7 +25,7 @@ async function makeTmp(): Promise<string> {
   return dir
 }
 afterEach(async () => {
-  await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+  for (const d of tmpDirs.splice(0)) removeTree(d)
 })
 
 /** 起插件：办公场景（有决定类型），治理开关和实验开关按参数给；两个实例可以共用一个记忆根和项目目录。 */

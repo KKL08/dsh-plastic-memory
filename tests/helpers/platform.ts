@@ -15,6 +15,9 @@ export const canPauseProcess = !isWindows
 /** 用例里直接跑 sh 脚本、依赖可执行位：Windows 上没有。 */
 export const canRunShellScripts = !isWindows
 
+/** 删掉、换掉别处正开着的 SQLite 库文件：Windows 不许删正开着的库（EBUSY），「库在脚下被换掉」这种情形在那里出不来。 */
+export const canReplaceOpenDatabase = !isWindows
+
 /** 让 `process.platform` 读出给定的平台；用例之后 `vi.unstubAllGlobals()` 还原。只换这一项，其余仍是真实进程。 */
 export function stubPlatform(platform: NodeJS.Platform): void {
   vi.stubGlobal('process', new Proxy(process, { get: (target, key) => (key === 'platform' ? platform : Reflect.get(target, key, target) as unknown) }))

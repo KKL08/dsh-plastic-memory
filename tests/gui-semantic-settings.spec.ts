@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryCommandResultSchema } from '../src/gui/contract.ts'
 import type { SemanticFailure } from '../src/gui/contract.ts'
@@ -21,6 +20,8 @@ import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { equalEmbeddings, useVectorClock } from './helpers/vector.ts'
+import { removeTree } from './helpers/remove-tree.ts'
+import { secondConnection } from './helpers/second-connection.ts'
 
 // 设置页语义检索的服务端：测试连接、检测本机 Ollama、状态和规模估算。网络是进程边界，用假的全局 fetch；向量库、对话库用临时目录里的真库。
 
@@ -47,7 +48,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
   fetcher.mockReset()
-  rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 function setup(patch: Partial<SemanticSettingsDeps> = {}) {
@@ -74,7 +75,7 @@ const authOf = (call: number) => new Headers(fetcher.mock.calls[call]![1]!.heade
 const source = { enabled: true, baseUrl: 'https://embed.test/v1', model: 'emb' }
 
 async function expectRecorded(settings: SemanticSettings, failure: SemanticFailure) {
-  const db = new DatabaseSync(vectorPath(dir, source))
+  const db = secondConnection(vectorPath(dir, source))
   try {
     const reason = String(db.prepare('SELECT reason FROM status').get()!.reason)
     expect(reason).not.toContain('接口内部细节')
@@ -332,7 +333,7 @@ describe('状态和规模', () => {
     const { settings } = setup()
     vectors.configure(source)
     await settings.state()
-    const db = new DatabaseSync(vectorPath(dir, source))
+    const db = secondConnection(vectorPath(dir, source))
     try {
       db.prepare('INSERT INTO status VALUES (?, ?)').run('嵌入请求失败（401）', 123456)
     } finally { db.close() }
@@ -449,7 +450,7 @@ describe('状态和规模', () => {
     // 先让库按这个来源建好，再直接写几行向量
     fetcher.mockRejectedValueOnce(new TypeError('fetch failed'))
     await vectors.embed([{ kind: 'segment', text: '探路' }])
-    const db = new DatabaseSync(vectorPath(dir, { baseUrl: source.baseUrl, model: source.model }))
+    const db = secondConnection(vectorPath(dir, { baseUrl: source.baseUrl, model: source.model }))
     const vec = new Float32Array([1, 0])
     db.prepare('UPDATE meta SET dimensions = 2, send_dimensions = 0').run()
     db.prepare('INSERT INTO memory_vectors VALUES (?, ?, ?)').run(memberCopyKey(fresh), sha('甲\n乙\n丙'), vec)

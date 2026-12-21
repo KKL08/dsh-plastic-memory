@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -12,6 +12,7 @@ import type { MemoryRecord } from '../src/record-schema.ts'
 import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
 import { openRelease020Table } from './helpers/release-020.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 写入中途进程退出：在进程边界（node:fs/promises 的写调用）注入。第 k 次写调用之前「进程没了」，
 // 这之后它的写调用一律不落盘（真退出时 catch、finally 也不会跑）。然后换一个新实例（新连接、新锁）进一次写入段，看补做的结果。
@@ -54,8 +55,8 @@ afterEach(async () => {
   fault.remaining = Number.POSITIVE_INFINITY
   fault.isDead = false
   for (const journal of journals.splice(0)) journal.close()
-  await rm(root, { recursive: true, force: true })
-  await rm(journalDir, { recursive: true, force: true })
+  removeTree(root)
+  removeTree(journalDir)
 })
 
 const journals: OpJournal[] = []
@@ -146,8 +147,8 @@ describe('写入中途进程退出后的补做', () => {
         const outcomes = new Set<string>()
 
         for (let k = 0; k <= total; k++) {
-          await rm(root, { recursive: true, force: true })
-          await rm(journalDir, { recursive: true, force: true })
+          removeTree(root)
+          removeTree(journalDir)
           root = await mkdtemp(join(tmpdir(), 'pm-recovery-root-'))
           journalDir = await mkdtemp(join(tmpdir(), 'pm-recovery-journal-'))
           await prepare(s)
@@ -253,7 +254,7 @@ describe('写入中途进程退出后的补做', () => {
     const op = newWriteOp({ steps: [{ kind: STEP }] })
     await dying.table.update('mem_a', global, r => ({ ...r, content: '第二版' }), op)
     dying.journal!.close()
-    await rm(journalDir, { recursive: true, force: true })
+    removeTree(journalDir)
 
     const next = await recover()
     expect(next.ran).toEqual([])
@@ -270,8 +271,8 @@ describe('写入中途进程退出后的补做', () => {
     const total = fault.calls
     let hits = 0
     for (let k = 0; k < total; k++) {
-      await rm(root, { recursive: true, force: true })
-      await rm(journalDir, { recursive: true, force: true })
+      removeTree(root)
+      removeTree(journalDir)
       root = await mkdtemp(join(tmpdir(), 'pm-recovery-root-'))
       journalDir = await mkdtemp(join(tmpdir(), 'pm-recovery-journal-'))
       await prepare(scenario)
