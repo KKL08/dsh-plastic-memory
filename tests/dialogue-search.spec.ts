@@ -142,6 +142,21 @@ it('子会话只搜自身，跨项目、不回看和消失会话不给引用', a
     expect(result.kind).not.toBe('ok')
   }
 })
+it.each([
+  ['能查到同一项目下另一会话的引用', '/proj'],
+  ['查不到其他项目下会话的引用', '/other'],
+] as const)('主会话搜原话时%s', async (_, cwd) => {
+  const { deps, host, add } = await setup()
+  add('other', ['部署方案'], cwd)
+  host.listSessions.mockResolvedValue([
+    { id: 's', cwd: '/proj', isSubagent: false, isLive: false },
+    { id: 'other', cwd, isSubagent: false, isLive: false },
+  ])
+  const text = await search(deps, 'dialogue')
+  expect(text).toContain('s#2')
+  if (cwd === '/proj') expect(text).toContain('other#1')
+  else expect(text).not.toContain('other#1')
+})
 it('不可读会话的一百段强命中不会挤掉可读弱命中', async () => {
   const { deps, add } = await setup()
   add('foreign', Array.from({ length: 100 }, () => '部署 alpha'), '/other')

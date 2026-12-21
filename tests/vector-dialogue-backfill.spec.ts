@@ -211,6 +211,21 @@ it.each(['不回看', '读不出清单', '移出', '同代重收', '关闭收录
   if (['不回看', '移出', '同代重收'].includes(change)) expect(await hits(old)).toEqual([])
 })
 
+it.each([
+  ['只标 a 不回看，整批不发', 'a', 0],
+  ['只标 b 不回看，整批不发', 'b', 0],
+  ['都不标，只发一段', undefined, 1],
+] as const)('两个会话的原话相同，取凭据期间%s', async (_, marked, count) => {
+  append('a', [['相同文本']])
+  append('b', [['相同文本']])
+  resolveKey.mockImplementationOnce(async () => {
+    if (marked) await noReview.mark(marked, Date.now())
+    return undefined
+  })
+  await backfill.advance()
+  expect(sent().flat()).toHaveLength(count)
+})
+
 it('对账时撤掉已标不回看的旧引用，即使没有待发段也生效', async () => {
   const a = append('a', [['可见']])
   await backfill.advance()
