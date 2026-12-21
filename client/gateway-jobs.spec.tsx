@@ -114,8 +114,8 @@ const forget: MemoryCommand = { cmd: 'forget', memoryId: 'm1', layer }
 const base = { updatedAt: 1, digest: 'sha1:x' }
 const RAISE: MemoryCommand = { cmd: 'raise-conflict', memories: [{ memoryId: 'm1', base, layer }, { memoryId: 'm2', base, layer }] }
 
-beforeEach(() => { localStorage.clear(); records = 0 })
-afterEach(() => { localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks() })
+beforeEach(() => { records = 0 })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('通道回 pending 之后接着等', () => {
   it('pending → 两轮 await-job 还在做 → 结果：只交一次原结果，删除状态记在原命令上，挂着的视图只多读一次', async () => {

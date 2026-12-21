@@ -86,7 +86,6 @@ const head = () => document.querySelector<HTMLElement>('.pm-head')!
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-  localStorage.clear()
 })
 afterEach(() => {
   vi.useRealTimers()

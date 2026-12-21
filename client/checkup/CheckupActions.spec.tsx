@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION,
@@ -1075,7 +1075,6 @@ describe('英文界面', () => {
 })
 
 describe('自动体检：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
-  afterEach(() => { localStorage.clear() })
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
   const FAILED = '没有保存成功，再试一次。'
 

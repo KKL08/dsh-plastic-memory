@@ -33,14 +33,14 @@ const confirmBlock = () => screen.getByRole('group', { name: '要修改 AGENTS.m
 const adopt = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) }) }
 const confirm = async () => { await act(async () => { fireEvent.click(within(confirmBlock()).getByRole('button', { name: '修改 AGENTS.md' })) }) }
 
-let clipboard: string[]
-beforeEach(() => {
-  clipboard = []
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { clipboard.push(text) } } })
-})
-afterEach(() => { Reflect.deleteProperty(navigator, 'clipboard') })
-
 describe('垂直冲突卡：建议改指令文件里的一句', () => {
+  let clipboard: string[]
+  beforeEach(() => {
+    clipboard = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { clipboard.push(text) } } })
+  })
+  afterEach(() => { Reflect.deleteProperty(navigator, 'clipboard') })
+
   it('建议块写要改哪个文件、只改这一句、理由和改后正文；对照两边的标题；复制的是改后正文；标题下一句和说明行跟着改', async () => {
     setup([card({ suggestion: editRule })])
     expect(screen.getByText('改 AGENTS.md 里的这一句').tagName).toBe('STRONG')

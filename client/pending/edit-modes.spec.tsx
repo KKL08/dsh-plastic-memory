@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { MemoryCard, MemoryCommandResult } from '../../src/gui/contract.ts'
@@ -59,8 +59,7 @@ function setup(card: MemoryCard = target, respond?: FakeGatewayInit['respond']) 
 const tab = (name: string) => screen.getByRole('tab', { name })
 
 describe('两段切换的方式偏好', () => {
-  beforeEach(() => { localStorage.clear() })
-  afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
+  afterEach(() => { vi.restoreAllMocks() })
 
   it('没存过、存的不是认得的值：按默认「让模型改」', () => {
     expect(readEditMode()).toBe('model')
@@ -90,8 +89,6 @@ describe('两段切换的方式偏好', () => {
 })
 
 describe('两段切换的焦点与关闭', () => {
-  beforeEach(() => { localStorage.clear() })
-
   it('打开时焦点在选中那一侧的输入框；没选中的一侧 hidden，里面的控件不进焦点顺序', () => {
     setup()
     expect(screen.getByRole('textbox', { name: /想怎么改/ })).toHaveFocus()
@@ -118,8 +115,6 @@ describe('两段切换的焦点与关闭', () => {
 })
 
 describe('模型一侧的请求序号', () => {
-  beforeEach(() => { localStorage.clear() })
-
   it('生成中目标记忆的版本变了：回到写要求，旧结果晚到直接丢弃', async () => {
     let resolve: (r: MemoryCommandResult) => void = () => {}
     const { rerender } = setup(target, () => new Promise<MemoryCommandResult>((r) => { resolve = r }))
@@ -135,8 +130,6 @@ describe('模型一侧的请求序号', () => {
 })
 
 describe('编辑器报告的状态', () => {
-  beforeEach(() => { localStorage.clear() })
-
   it('「再改改」后还没写新要求，上一稿没应用，仍算有未保存的内容', async () => {
     const onStateChange = vi.fn()
     const gateway = createFakeGateway({ session: SESSION, respond: () => ({ ok: true, cmd: 'draft-edit', draft: { content: '先跑单测。', summary: 's' } }) })
@@ -154,7 +147,6 @@ describe('编辑器报告的状态', () => {
 })
 
 describe('点过保存、应用之后命令回来了', () => {
-  beforeEach(() => { localStorage.clear() })
   const draft: MemoryCommandResult = { ok: true, cmd: 'draft-edit', draft: { content: '先跑单测。', summary: 's' } }
   /** 卡片的忙状态：点保存、应用时同一批更新里忙起来（同 useCommandRunner），之后由测试改。 */
   function setupBusy() {

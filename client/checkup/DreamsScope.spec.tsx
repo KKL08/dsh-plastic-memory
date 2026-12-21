@@ -74,7 +74,6 @@ const rowsOf = (group: HTMLElement) => [...group.querySelectorAll('.pm-auto-own-
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-  localStorage.clear()
 })
 afterEach(() => {
   vi.useRealTimers()

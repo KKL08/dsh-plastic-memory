@@ -5,7 +5,7 @@ import { GUI_VIEW_VERSION, RETENTION_MS, type CheckupView, type MemoryCommand, t
 import { createFakeGateway } from '../gateway.fake.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage, type PageScope } from '../nav.ts'
-import { memory, renderInShell } from '../test-utils.tsx'
+import { memory, renderInShell, stubPrototype } from '../test-utils.tsx'
 import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, overview, reportResult, reviewOf, run, scopeDreams } from './test-fixtures.tsx'
 
 type Draft = Extract<PendingItem, { kind: 'dreams-draft' }>
@@ -62,7 +62,6 @@ const tierRow = (name: string) => within(module('需要你决策的事')).getByR
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-  localStorage.clear()
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -225,14 +224,13 @@ describe('开着：四块', () => {
 
   it('运行记录里点「有 N 份稿等你看」：留在梦境页，展开「建议关注」并滚过去、焦点落在档名行', async () => {
     const scrolled: Element[] = []
-    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: function (this: Element) { scrolled.push(this) } })
     const { nav } = open({ pending: pendingOf([draft('a'), draft('b')]), report: reportResult([finished]) })
     fireEvent.click(await within(panel()).findByRole('button', { name: /有 2 份稿等你看/ }))
     expect(nav.get().view).toBe('dreams')
     expect(tierRow('建议关注')).toHaveAttribute('aria-expanded', 'true')
     expect(tierRow('建议关注')).toHaveFocus()
     expect(scrolled).toContain(tierRow('建议关注'))
-    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
   })
 
   it('运行记录：标题带次数，「还原到这次运行之前」在展开后的末尾', async () => {

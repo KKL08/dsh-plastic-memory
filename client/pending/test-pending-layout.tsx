@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem, type Suggestion } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
@@ -66,8 +66,6 @@ const actionButtons = (card: HTMLElement) => within(card).getAllByRole('button')
 const directOf = () => within(screen.getByRole('group', { name: '直接处理' })).getAllByRole('button').map(b => b.textContent)
 const commonsOf = () => within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)
 const click = async (name: string | RegExp, scope: HTMLElement = document.body) => { await act(async () => { fireEvent.click(within(scope).getByRole('button', { name })) }) }
-
-afterEach(() => { vi.restoreAllMocks() })
 
 describe('统一排法：两条对照的卡面', () => {
   it.each([

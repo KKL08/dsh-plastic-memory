@@ -1,4 +1,4 @@
-import { beforeEach, expect } from 'vitest'
+import { expect } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type HealthView, type PendingItem, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
@@ -82,6 +82,4 @@ function pickDirect(label: string, scope: HTMLElement = document.body) {
   fireEvent.click(within(within(scope).getByRole('group', { name: '直接处理' })).getByRole('button', { name: label }))
 }
 
-// 修改方式的偏好存在本地存储里（edit-modes.tsx），每个用例从默认「让模型改」开始
-beforeEach(() => { localStorage.clear() })
 export { SESSION, config, A, B, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, CONFIRM_OF, ruleConflict, rowLabels, expectReasonOnly, cardOfTitle, openOther, directGroup, directLabels, pickDirect, VERTICAL_CONFIRM_OF, ruleVertical }

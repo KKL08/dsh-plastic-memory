@@ -180,10 +180,10 @@ describe('createHostGateway', () => {
   }
 
   beforeEach(() => {
-    executed = []; resources = {}; files = {}; localStorage.clear()
+    executed = []; resources = {}; files = {}
     openWorkspacePath = vi.fn(async () => ({ ok: true as const, value: { opened: true } }))
   })
-  afterEach(() => { localStorage.clear(); vi.useRealTimers() })
+  afterEach(() => { vi.useRealTimers() })
 
   /** 要断言「之后没再发命令」的用例开头装上：假计时器跟着真实时间走（waitFor 照常轮询），断言前再用 settle 跑完排着的计时器。 */
   const useFakeClock = () => { vi.useFakeTimers({ shouldAdvanceTime: true }) }

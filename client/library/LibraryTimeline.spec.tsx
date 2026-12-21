@@ -12,7 +12,7 @@ import { zh } from '../locales.ts'
 import { createNavStore } from '../nav.ts'
 import { themeCss } from '../ui/theme.ts'
 import { timelineCss } from './timeline.tsx'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { memory, NOW, renderInShell, stubPrototype } from '../test-utils.tsx'
 import type { GroupingMemory } from './groups.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
 
@@ -366,24 +366,19 @@ describe('顶轴和横向滚动', () => {
   })
 
   it('所有泳道共用一个横向滚动区，条带一栏按天数撑开；打开时停在最近的一端', async () => {
-    const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth')
-    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => 900 })
-    try {
-      await setup(answer(timeline()))
-      expand('发版')
-      expand('未整理')
-      const charts = document.querySelectorAll<HTMLElement>('.pm-tl-chart')
-      expect(charts).toHaveLength(1)
-      for (const row of document.querySelectorAll('.pm-tl-lane')) expect(charts[0]!.contains(row)).toBe(true)
-      // 横轴 30 天，每天 4px
-      expect(charts[0]!.querySelector<HTMLElement>('.pm-tl-canvas')!.style.getPropertyValue('--pm-tl-min')).toBe('120px')
-      expect(charts[0]!.scrollLeft).toBe(900)
-      const rule = /\.pm-tl-chart \{([^}]*)\}/.exec(timelineCss)![1]!
-      expect(rule).toContain('overflow-x: auto')
-      expect(/\.pm-tl-name \{([^}]*)\}/.exec(timelineCss)![1]).toContain('position: sticky')
-    } finally {
-      if (width !== undefined) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', width)
-    }
+    stubPrototype(HTMLElement.prototype, 'scrollWidth', { get: () => 900 })
+    await setup(answer(timeline()))
+    expand('发版')
+    expand('未整理')
+    const charts = document.querySelectorAll<HTMLElement>('.pm-tl-chart')
+    expect(charts).toHaveLength(1)
+    for (const row of document.querySelectorAll('.pm-tl-lane')) expect(charts[0]!.contains(row)).toBe(true)
+    // 横轴 30 天，每天 4px
+    expect(charts[0]!.querySelector<HTMLElement>('.pm-tl-canvas')!.style.getPropertyValue('--pm-tl-min')).toBe('120px')
+    expect(charts[0]!.scrollLeft).toBe(900)
+    const rule = /\.pm-tl-chart \{([^}]*)\}/.exec(timelineCss)![1]!
+    expect(rule).toContain('overflow-x: auto')
+    expect(/\.pm-tl-name \{([^}]*)\}/.exec(timelineCss)![1]).toContain('position: sticky')
   })
 
   it('边界说明只留仍然成立的两条', async () => {
