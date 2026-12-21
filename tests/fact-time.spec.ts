@@ -158,6 +158,28 @@ describe('事实时间与有效期', () => {
     expect(saved).not.toHaveProperty('factTime')
     expect(saved?.content).toBe(created.record.content)
   })
+  it.each([
+    ['名称', { name: '新的标题' }],
+    ['摘要', { summary: '数据库换成了 MySQL 8' }],
+    ['类型', { type: 'reference' }],
+    ['改前摘录', { previous: '测试里不要 mock 数据库' }],
+  ])('带事实时间改了%s却没带正文：拒绝并提示补上正文，记录不变、不留历史版本', async (_label, fields) => {
+    const d = setup()
+    const created = await runSavePipeline(candidate({ factTime: '2024' }), d)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const input = { action: 'update' as const, id: created.record.id, sourceMode: 'user-explicit' as const, change: 'state-change' as const, factTime: '2025', ...fields }
+    const result = await runSavePipeline(input, d)
+    expect(result).toMatchObject({ kind: 'rejected', code: 'schema-invalid' })
+    if (result.kind !== 'rejected') throw new Error(result.kind)
+    expect(result.reason).toContain('缺少 content')
+    expect(result.reason).toContain('未保存')
+    expect(result.reason).toContain('把改后的全文写进 content 重发')
+    const located = await d.store.locate(created.record.id, { workspacePath: '/proj' })
+    expect(located!.record).toEqual(created.record)
+    expect((await d.store.history.list(layerOf(located!), created.record.id)).versions).toEqual([])
+    // 补上正文就能存
+    expect(await runSavePipeline({ ...candidate({ content: '测试里用 MySQL 8' }), ...input, scope: undefined }, d)).toMatchObject({ kind: 'updated', record: { content: '测试里用 MySQL 8', factTime: '2025' } })
+  })
   it('事实时间与关联同传时要求改动性质，并一起保存', async () => {
     const d = setup()
     const other = record({ scope: 'workspace', workspacePath: '/proj' })

@@ -334,8 +334,10 @@ async function supersededGuide(target: MemoryRecord, store: MemoryStore): Promis
 /** 整条写入的必填项：update 的作用域取目标的，不用传 scope。 */
 const WHOLE_WRITE_REQUIRED = {
   create: ['name', 'type', 'scope', 'content', 'summary'],
-  update: ['name', 'type', 'content', 'summary'],
+  update: ['content', 'name', 'type', 'summary'],
 } as const satisfies Record<SaveInput['action'], readonly (keyof SaveInput)[]>
+/** 传了其中任一项就是在改这条的内容，不能只当补事实时间。 */
+const REWRITES_CONTENT = ['name', 'type', 'summary', 'previous'] as const satisfies readonly (keyof SaveInput)[]
 /** 精确修改没传时沿用目标的字段。 */
 const INHERITED_KEYS = ['name', 'type', 'summary', 'tags'] as const
 type InheritedKey = typeof INHERITED_KEYS[number] | 'content'
@@ -362,16 +364,18 @@ function editTarget(target: MemoryRecord, edits: readonly SaveEdit[]): { content
  * 把入参补成完整的候选。整条写入：校验必填项，tags 缺省按空数组。精确修改：只能配 update、不能和 content 同传；
  * 读到目标后在它的正文上应用 edits，没传的字段沿用目标的（inherited 列出是哪几个），返回的 base 就是这份读数。
  * 写入时锁内读到的正文和 base 不一样，就拿 edits 在最新正文上重做一次，沿用的字段也取最新的。
- * update 带 factTime、没带 content 和 edits 时，正文沿用锁内最新版；同传的其他字段照常应用。
+ * update 带 factTime、没带 content 和 edits 时，正文沿用锁内最新版，关联、有效期这些同传的照常应用；
+ * 同时传了 REWRITES_CONTENT 里任一项的，说明正文也要改，按漏了 content 拒绝，不留下标题、摘要是新的而正文还是旧的记忆。
  */
 async function resolveInput(input: SaveInput, deps: PipelineDeps): Promise<{ candidate: SaveCandidate; base?: MemoryRecord; ignored?: string[]; edits?: readonly SaveEdit[]; inherited?: readonly InheritedKey[] } | Rejection> {
   const { edits, ...rest } = input
   if (input.action === 'update' && input.change === 'corroborate') return resolveCorroboration(input, deps)
   const keepsContent = input.action === 'update' && input.factTime !== undefined && input.content === undefined && edits === undefined
+    && REWRITES_CONTENT.every(k => input[k] === undefined)
   if (edits === undefined && !keepsContent) {
     const missing = WHOLE_WRITE_REQUIRED[input.action].filter(k => rest[k] === undefined)
     if (missing.length > 0) {
-      const hint = input.action === 'update' && missing.includes('content') ? '。只改正文里的几处时传 edits，name、summary 等不传就保留原值' : ''
+      const hint = input.action === 'update' && missing.includes('content') ? '，正文没有改，整次未保存。把改后的全文写进 content 重发；只改正文里的几处时传 edits，name、summary 等不传就保留原值' : ''
       return { code: 'schema-invalid', reason: `action=${input.action} 缺少 ${missing.join('、')}${hint}` }
     }
     return { candidate: { ...rest, tags: rest.tags ?? [] } as SaveCandidate }
