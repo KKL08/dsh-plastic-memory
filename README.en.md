@@ -157,14 +157,27 @@ Bug reports and feature suggestions are welcome in [Issues](https://github.com/K
 
 ## Data and privacy
 
-- Memories are stored as local files on your device, by default under `~/.dsh/memories`.
-- Search also covers the text of your past conversations by default, so the plugin keeps a second copy of it on this machine (the conversation archive), matching DeepSeek Harness's session logs, by default under `~/.dsh/plastic-memory/` and outside the memory folder. If you don't need it, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then delete it there.
-- The same folder holds a few more files used only on this machine: an operation log (writes that have not finished), a lookup file (memory IDs and file names) and usage counts, none of which contain memory text, plus checkup results, which hold the conclusions of checkups.
-- The following is sent to the model service you set up in DeepSeek Harness; checkups and Brewing Dreams can each use a different model, chosen on the settings page:
-  - **In a chat**: memories brought in and past-conversation text returned by search.
-  - **Checkups**: the memories being checked, the instruction files they are compared with, and the source conversations read to verify a contradiction.
-  - **Brewing Dreams**: the memories it tidies and the conversations it reads.
-- The plugin blocks secrets (such as `sk-…`) from being written; content that looks like a secret is saved only after you confirm. Secrets already in your memories, or written by accident, are masked when brought into a chat or shown in the interface, and checkups flag them as the highest-priority risk.
+**Stored on your computer**
+
+- Memories are local files, stored by default in `~/.dsh/memories`.
+- To search past conversations, the plugin copies their text into a local SQLite database, `dialogue-records.sqlite`, stored by default in a subfolder of `~/.dsh/plastic-memory/`. If you don't want past conversations searched, or only need to search memories, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then select Delete… under Conversation archive to remove the stored copy.
+- The same folder also holds working data such as indexes and checkup results, without the text of your memories.
+
+**Sent to models**
+
+The following is sent to the model you set up in DeepSeek Harness:
+
+- **Chats**: memories brought in and past-conversation text returned by search.
+- **Checkups and conflict suggestions**: the related memories, instruction files and source conversations.
+- **Brewing Dreams**: the memories it tidies and the related conversations.
+- **Organizing the index**: the topic list and the names and summaries of memories.
+
+**Semantic search** is off by default. Once it is on, your memories, the text of your conversations and your search queries are sent to the embedding model you set up; with a cloud service, they are sent to the cloud.
+
+**Secret protection**
+
+- Secrets (such as `sk-…`) are not saved when detected; content that looks like a secret is saved only after you confirm.
+- Secrets already in your memories are masked when brought into a chat or shown in the interface, and checkups flag them as the highest-priority risk.
 
 ## Where the name comes from
 
