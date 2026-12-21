@@ -218,6 +218,24 @@ describe('InfoPopover', () => {
     expect(openAt({ card: [0, 800], button: [100, 700], pop: [100, 100], rowTop: 50 })).not.toHaveAttribute('data-side')
   })
 
+  it('往下开会压到折到说明下面的控件：上方放得下就翻上去；控件在行右端、压不到时照旧往下开', () => {
+    const withControl = (left: number, top: number, buttonTop: number) => {
+      layout({ card: [0, 800], button: [100, buttonTop], pop: [100, 100] })
+      const button = show()
+      const control = document.createElement('div')
+      control.className = 'pm-setting-control'
+      control.getBoundingClientRect = () => ({ left, top, right: left + 300, bottom: top + 36, width: 300, height: 36, x: left, y: top, toJSON: () => ({}) })
+      button.closest('.pm-setting')!.append(control)
+      fireEvent.click(button)
+      return document.querySelector<HTMLElement>('.pm-info-pop')!
+    }
+    expect(withControl(16, 330, 300)).toHaveAttribute('data-side', 'top')
+    cleanup()
+    expect(withControl(480, 290, 300)).not.toHaveAttribute('data-side')
+    cleanup()
+    expect(withControl(16, 90, 60)).not.toHaveAttribute('data-side')
+  })
+
   it('样式：弹出从按钮底下往下开、宽 300px；按钮 20×20（不压住按钮的实测在界面测试里）', () => {
     expect(controlsCss).toMatch(/\.pm-info-pop \{[^}]*top: calc\(100% \+ \d+px\)/)
     expect(controlsCss).toMatch(/\.pm-info-pop \{[^}]*width: 300px/)

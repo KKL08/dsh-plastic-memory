@@ -22,17 +22,17 @@ import { isMac } from '../path.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
-import { SettingsAdvanced, SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
+import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsMore, SettingsSection, SettingsSideItem, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
   ACCENTS, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, OVERFLOW_MODES,
-  PROMOTE_TARGETS, SEARCH_SOURCES, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields,
+  PROMOTE_TARGETS, SEARCH_SOURCES, SEMANTIC_FIELDS, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields,
   focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, isDialogueInUse, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
   stepDialogueBudget, stepDreamsCap, stepInRange,
   DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
 } from './config.ts'
-import { Dialog, InfoPopover, Stepper, Switch, TextField } from './controls.tsx'
+import { Dialog, InfoPopover, Stepper, Switch, TextField, aboutInfo } from './controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
-import { NO_KEY_DRAFT, SemanticNotice, SemanticSection, isKeyClearable, isKeyDraftDirty, isKeyFromEnv, isReceiverChanged, useSemanticState, type KeyDraft } from './SemanticSearch.tsx'
+import { NO_KEY_DRAFT, SemanticItems, SemanticNotice, isKeyClearable, isKeyDraftDirty, isKeyFromEnv, isReceiverChanged, useSemanticState, type KeyDraft } from './SemanticSearch.tsx'
 import { ModelPicker, type PickerValue } from './ModelPicker.tsx'
 import { SceneSection, sceneLabel, typeNames } from './Scenes.tsx'
 import { typeLabel } from '../type-label.ts'
@@ -97,6 +97,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   const [isKeyNotCleared, setKeyNotCleared] = useState(false)
   const [keyDraft, setKeyDraft] = useState<KeyDraft>(NO_KEY_DRAFT)
   const [keyFailure, setKeyFailure] = useState<'save' | 'clear' | undefined>(undefined)
+  // 开关关着时灰底块也留着：key 没写成、没清掉，或正在改不合要求的地址；到拨开关或保存成功为止，打字时不收起、不丢焦点
+  const [isSemanticHeldOpen, setSemanticHeldOpen] = useState(false)
   const governanceOn = governanceEnabled(snapshot.value)
   // 模型选择器（体检、记忆梦境）只在体检开着时用得上；配置还在读时不知道用不用得上，先不问
   const choices = useModelChoices(sessionId, snapshot.status !== 'loading' && governanceOn)
@@ -108,7 +110,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     isFocusingFooter.current = false
     root.current?.querySelector<HTMLElement>('.pm-form-footer')?.focus()
   })
-  // 记忆页直达某一项：切到它的页签；配置读到、那一项画出来后滚过去，焦点落在它第一个能点的按钮上
+  // 记忆页直达某一项：切到它的页签；配置读到、那一项画出来后滚过去，焦点落在它的步进按钮上
   const [focus, setFocus] = useState<SettingsFocus | undefined>(undefined)
   useEffect(() => {
     if (nav === undefined) return
@@ -127,8 +129,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     if (item == null) return
     setFocus(undefined)
     item.scrollIntoView?.({ block: 'center' })
-    // 从「改 token 上限」来的要调高：焦点落在最后一个能点的按钮（加号），到了上限才落在减号
-    const buttons = item.querySelectorAll<HTMLElement>('button:not(:disabled)')
+    // 从「改 token 上限」来的要调高：焦点落在步进里最后一个能点的按钮（加号），到了上限才落在减号
+    const buttons = item.querySelectorAll<HTMLElement>('[role="group"] button:not(:disabled)')
     buttons[buttons.length - 1]?.focus()
   })
   // 「前往存储」：切到「怎么管」、面板显示出来之后把焦点放到删除按钮上
@@ -141,12 +143,14 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   if (snapshot.status === 'loading') return <p className="pm-form-note" role="status">{t('settings.loading')}</p>
 
   const locked = !snapshot.writable || draft.saving
+  // 打开语义检索、地址还空着：保存按钮置灰，保存行写缺什么（配置文件里本来就这样、没改这几项时不挡保存）
+  const isSemanticUrlMissing = f.semanticEnabled && f.semanticBaseUrl.trim() === ''
+    && SEMANTIC_FIELDS.some(key => draft.changed.has(key))
   const offHint = t('settings.governanceOff')
   // 只查记忆时原话的段数只置灰、保留自己的说明，原因写在检索策略的说明末尾
   const isMemoryOnly = f.searchSource === 'memory'
   const budgetInvalid = f.budget !== saved.budget && parsePositiveInt(f.budget) === undefined
   const sensitivity = SENSITIVITY_NUMBERS[f.sensitivity]
-  const searchEdited = editedFields(f, SEARCH_ADVANCED)
   const rules = retentionRulesOf(snapshot.value)
   const dropped = droppedTypes(saved, f, draft.migrations)
   // 开启、开着时换接口：确认框里带外发提醒和规模估算，估算回来前不让存
@@ -204,6 +208,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     if (isUnsettingKey && !await credential.unset()) {
       if (isClearingKey) setKeyNotCleared(true)
       else setKeyFailure('clear')
+      setSemanticHeldOpen(true)
       return
     }
     // 这次保存让对话原文记录库从用得上变成用不上：存好后原位问要不要删（库本来就没建时不问）
@@ -214,8 +219,10 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     if (isDroppingRecords) records.offerDelete()
     // 新 key 在地址写进配置之后写：和地址一起落盘，不会先存着等别的地址来用
     const text = keyDraft.text.trim()
-    if (text !== '' && !await credential.set(text)) setKeyFailure('save')
+    const isKeyFailed = text !== '' && !await credential.set(text)
+    if (isKeyFailed) setKeyFailure('save')
     else setKeyDraft(NO_KEY_DRAFT)
+    setSemanticHeldOpen(isKeyFailed)
     if (isSemanticOn) void semantic.load()
   }
   const panels: Record<Tab, ReactNode> = {
@@ -236,7 +243,12 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     how: (
       <>
         <SettingsSection title={t('settings.section.inject')} description={t('settings.section.injectDesc')}>
-          <SettingsItem label={t('settings.budget.label')} htmlFor={`${id}-budget`}>
+          <SettingsSideItem
+            label={t('settings.budget.label')}
+            htmlFor={`${id}-budget`}
+            hint={t('settings.budget.hint')}
+            info={<InfoPopover label={t('settings.budget.infoLabel')}>{t('settings.budget.info')}</InfoPopover>}
+          >
             <TextField
               id={`${id}-budget`}
               value={f.budget}
@@ -244,13 +256,12 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               disabled={locked}
               onChange={(budget) => { edit({ budget }) }}
               error={budgetInvalid ? t('settings.budget.invalid') : undefined}
-              hint={t('settings.budget.hint')}
-              info={<InfoPopover label={t('settings.budget.infoLabel')}>{t('settings.budget.info')}</InfoPopover>}
             />
-          </SettingsItem>
-          <SettingsItem
+          </SettingsSideItem>
+          <SettingsSideItem
             label={t('settings.overflow.label')}
-            hint={<>{t('settings.overflow.relaxHint')}<br />{t('settings.overflow.strictHint')}</>}
+            hint={t('settings.overflow.hint')}
+            info={aboutInfo(t, 'settings.overflow.label', ['settings.overflow.relaxHint', 'settings.overflow.strictHint'])}
           >
             <SegmentedControl
               id={`${id}-overflow`}
@@ -260,10 +271,10 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               disabled={locked}
               onChange={(overflow) => { edit({ overflow }) }}
             />
-          </SettingsItem>
+          </SettingsSideItem>
         </SettingsSection>
         <SettingsSection title={t('settings.section.search')} description={t('settings.section.searchDesc')}>
-          <SettingsItem
+          <SettingsSideItem
             label={t('settings.source.label')}
             hint={t('settings.source.hint')}
             info={<InfoPopover label={t('settings.source.infoLabel')}>{t('settings.source.info')}</InfoPopover>}
@@ -276,11 +287,12 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               disabled={locked}
               onChange={(searchSource) => { edit({ searchSource }) }}
             />
-          </SettingsItem>
-          <SettingsItem
+          </SettingsSideItem>
+          <SettingsSideItem
             label={t('settings.dialogueBudget.label')}
             labelId={`${id}-dialogue-budget`}
             hint={t('settings.dialogueBudget.hint')}
+            info={aboutInfo(t, 'settings.dialogueBudget.label', ['settings.dialogueBudget.info.range', 'settings.dialogueBudget.info.quotes'])}
             disabled={isMemoryOnly}
           >
             <Stepper
@@ -293,14 +305,31 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               disabled={locked || isMemoryOnly}
               onStep={(direction) => { edit({ dialogueBudget: stepDialogueBudget(f.dialogueBudget, direction) }) }}
             />
-          </SettingsItem>
+          </SettingsSideItem>
           {/* 只查记忆时也起作用（记忆检索同样受它限制），不跟着原话的段数置灰 */}
-          <SettingsAdvanced edited={searchEdited.length}>
-            <StepItem id={id} field="searchOutputBudget" fields={f} isEdited={searchEdited.includes('searchOutputBudget')} locked={locked} edit={edit} />
-          </SettingsAdvanced>
+          <StepItem id={id} field="searchOutputBudget" fields={f} locked={locked} edit={edit} />
+          <SemanticItems
+            id={id}
+            fields={f}
+            saved={saved}
+            edit={edit}
+            lockedReason={!snapshot.writable ? t('settings.readOnly') : draft.saving ? t('settings.semantic.busy') : undefined}
+            sessionId={sessionId}
+            credential={credential}
+            keyDraft={keyDraft}
+            onToggle={(semanticEnabled) => { edit({ semanticEnabled }); setSemanticHeldOpen(false) }}
+            isHeldOpen={isSemanticHeldOpen}
+            onHoldOpen={() => { setSemanticHeldOpen(true) }}
+            onKeyDraft={(next) => { setKeyDraft(next); setKeyFailure(undefined) }}
+            keyFailure={keyFailure}
+            progress={semantic.state}
+            onRefresh={() => { void semantic.load() }}
+            isKeyNotCleared={isKeyNotCleared}
+            now={now ?? Date.now()}
+          />
         </SettingsSection>
         <SettingsSection title={t('settings.section.check')} description={t('settings.section.checkDesc')}>
-          <SettingsItem label={t('settings.evidence.label')} hint={t('settings.evidence.hint')} info={evidenceInfo(t, f.memoryQuotes)}>
+          <SettingsSideItem label={t('settings.evidence.label')} hint={t('settings.evidence.hint')} info={evidenceInfo(t, f.memoryQuotes)}>
             <SegmentedControl
               id={`${id}-evidence`}
               label={t('settings.evidence.label')}
@@ -309,32 +338,17 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               disabled={locked}
               onChange={(evidence) => { edit({ evidence }) }}
             />
-          </SettingsItem>
+          </SettingsSideItem>
           {/* 只查原话时检索多数不返回记忆：换一句说明，开关照常能改 */}
           <SettingsSwitchItem
             label={t('settings.quotes.label')}
             htmlFor={`${id}-quotes`}
             hint={t(f.searchSource === 'dialogue' ? 'settings.quotes.dialogueOnly' : 'settings.quotes.hint')}
+            info={f.searchSource === 'dialogue' ? undefined : aboutInfo(t, 'settings.quotes.label', ['settings.quotes.info.why', 'settings.quotes.info.cost'])}
           >
             <Switch id={`${id}-quotes`} checked={f.memoryQuotes} disabled={locked} onChange={(memoryQuotes) => { edit({ memoryQuotes }) }} />
           </SettingsSwitchItem>
         </SettingsSection>
-        <SemanticSection
-          id={id}
-          fields={f}
-          saved={saved}
-          edit={edit}
-          lockedReason={!snapshot.writable ? t('settings.readOnly') : draft.saving ? t('settings.semantic.busy') : undefined}
-          sessionId={sessionId}
-          credential={credential}
-          keyDraft={keyDraft}
-          onKeyDraft={(next) => { setKeyDraft(next); setKeyFailure(undefined) }}
-          keyFailure={keyFailure}
-          progress={semantic.state}
-          onRefresh={() => { void semantic.load() }}
-          isKeyNotCleared={isKeyNotCleared}
-          now={now ?? Date.now()}
-        />
       </>
     ),
     manage: (
@@ -358,8 +372,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
         </SettingsSection>
         <SettingsSection title={t('settings.section.checkup')} description={t('settings.section.checkupDesc')}>
           <ModelSelectionItem id={`${id}-checkup-model`} selectionKey="checkup" choices={choices} offHint={governanceOn ? undefined : offHint} />
-          {/* 频率按范围设在记忆页「记忆体检」的「体检设置」；落在「全部」的那一块，默认频率和单独设置的项目都在那里 */}
-          <SettingsItem label={t('settings.autoCheckup.label')} hint={governanceOn ? t('settings.autoCheckup.hint') : offHint} disabled={!governanceOn}>
+          {/* 频率按范围在记忆页设；落在「全部」，默认频率在那里改 */}
+          <SettingsSideItem label={t('settings.autoCheckup.label')} hint={governanceOn ? t('settings.autoCheckup.hint') : offHint} disabled={!governanceOn}>
             <SettingsHinted>
               {hintId => (
                 <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} disabled={!governanceOn} onClick={() => { onOpenMemoryPage({ view: 'checkup', scope: ALL_SCOPE, section: 'settings' }) }}>
@@ -367,12 +381,13 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
                 </button>
               )}
             </SettingsHinted>
-          </SettingsItem>
+          </SettingsSideItem>
           {/* 记忆页体检结果的「改 token 上限」直达这一项（SettingsFocus checkupTokenCap） */}
           <StepItem id={id} field="scanTokenCap" fields={f} locked={locked} offHint={governanceOn ? undefined : offHint} edit={edit} />
-          <SettingsItem
+          <SettingsSideItem
             label={t('settings.target.label')}
-            hint={!governanceOn ? offHint : <>{t('settings.target.lead')}<br />{t('settings.target.pluginHint')}<br />{t('settings.target.agentsHint')}</>}
+            hint={governanceOn ? t('settings.target.hint') : offHint}
+            info={governanceOn ? aboutInfo(t, 'settings.target.label', ['settings.target.pluginHint', 'settings.target.agentsHint']) : undefined}
             disabled={!governanceOn}
           >
             <SegmentedControl
@@ -383,8 +398,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               disabled={locked || !governanceOn}
               onChange={(promoteTarget) => { edit({ promoteTarget }) }}
             />
-          </SettingsItem>
-          <SettingsItem
+          </SettingsSideItem>
+          <SettingsSideItem
             label={t('settings.sensitivity.label')}
             hint={governanceOn ? t('settings.sensitivity.hint', { score: sensitivity.score, days: sensitivity.days }) : offHint}
             disabled={!governanceOn}
@@ -397,7 +412,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               disabled={locked || !governanceOn}
               onChange={(next) => { edit({ sensitivity: next }) }}
             />
-          </SettingsItem>
+          </SettingsSideItem>
         </SettingsSection>
         <SettingsSection title={t('settings.section.storage')} description={t('settings.section.storageDesc')}>
           <SettingsItem label={t('settings.root.label')} hint={t('settings.root.hint')}>
@@ -417,17 +432,21 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
           >
             <Switch id={`${id}-history`} checked={f.historyCleanup} disabled={locked} onChange={(historyCleanup) => { edit({ historyCleanup }) }} />
           </SettingsSwitchItem>
-          <SettingsItem label={t('settings.deleted.label')} hint={t(rules.days === 1 ? 'settings.deleted.hint.one' : 'settings.deleted.hint', { days: rules.days })}>
+          <SettingsSideItem
+            label={t('settings.deleted.label')}
+            hint={t(rules.days === 1 ? 'settings.deleted.hint.one' : 'settings.deleted.hint', { days: rules.days })}
+            info={aboutInfo(t, 'settings.deleted.label', ['settings.deleted.info'])}
+          >
             <SettingsHinted>
               {hintId => <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} onClick={() => { onOpenMemoryPage({ view: 'deleted', scope: ALL_SCOPE }) }}>{t('settings.deleted.open')}</button>}
             </SettingsHinted>
-          </SettingsItem>
+          </SettingsSideItem>
         </SettingsSection>
       </>
     ),
     look: (
       <SettingsCard>
-        <SettingsItem label={t('settings.accent.label')}>
+        <SettingsSideItem label={t('settings.accent.label')}>
           <SegmentedControl
             id={`${id}-accent`}
             label={t('settings.accent.label')}
@@ -436,7 +455,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
             disabled={locked}
             onChange={(accent) => { edit({ accent }) }}
           />
-        </SettingsItem>
+        </SettingsSideItem>
         <SettingsSwitchItem
           label={t('settings.timeline.label')}
           htmlFor={`${id}-timeline`}
@@ -457,7 +476,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
           available: snapshot.status === 'ready', writable: snapshot.writable, dirty: draft.dirty || isKeyDirty,
           invalid: draft.invalid, saving: draft.saving, failed: draft.outcome === 'failed',
         }}
-        pending={changes.length > 0 ? t('settings.unsavedIn', { n: changes.length, tabs: dirtyTabs.map(tabLabel).join(t('settings.scene.listSep')) }) : undefined}
+        pending={isSemanticUrlMissing ? t('settings.semantic.urlMissing') : changes.length > 0 ? t('settings.unsavedIn', { n: changes.length, tabs: dirtyTabs.map(tabLabel).join(t('settings.scene.listSep')) }) : undefined}
         onSave={async () => {
           if (isChangingReceiver) await credential.refresh()
           setConfirming(true)
@@ -531,35 +550,40 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
 
 const onOff = (t: Translate, isOn: boolean) => t(isOn ? 'settings.on' : 'settings.off')
 
-/** 检索、记忆梦境两节「高级」里各收着的项（按页面上的顺序）；梦境的间隔天数在折叠区外，不在这里。 */
-const SEARCH_ADVANCED = ['searchOutputBudget'] as const
-const DREAMS_ADVANCED = ['dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes'] as const
+/** 「更多运行条件」里收着的三项（按页面上的顺序）。 */
+const DREAMS_MORE = ['dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes'] as const
 
-/** 六个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000、体检上限按 token 计，都没有）、两个按钮的读屏名、说明。 */
-const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint: LocaleKey }> = {
+/** 六个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000、体检上限按 token 计，都没有）、两个按钮的读屏名、说明、说明后「i」里的各段。 */
+const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint: LocaleKey; info: readonly LocaleKey[] }> = {
   searchOutputBudget: {
     label: 'settings.searchOutput.label', value: 'settings.searchOutput.value',
     less: 'settings.searchOutput.less', more: 'settings.searchOutput.more', hint: 'settings.searchOutput.hint',
+    info: ['settings.searchOutput.info.range'],
   },
   dreamsIntervalDays: {
     label: 'settings.dreamsInterval.label', value: 'settings.dreamsInterval.value', valueOne: 'settings.dreamsInterval.value.one',
     less: 'settings.dreamsInterval.less', more: 'settings.dreamsInterval.more', hint: 'settings.dreamsInterval.hint',
+    info: ['settings.dreamsInterval.info.conditions', 'settings.dreamsInterval.info.range', 'settings.dreamsInterval.info.retry'],
   },
   dreamsMinChanges: {
     label: 'settings.dreamsChanges.label', value: 'settings.dreamsChanges.value', valueOne: 'settings.dreamsChanges.value.one',
     less: 'settings.dreamsChanges.less', more: 'settings.dreamsChanges.more', hint: 'settings.dreamsChanges.hint',
+    info: ['settings.dreamsChanges.info.either', 'settings.dreamsChanges.info.range'],
   },
   dreamsMinMessages: {
     label: 'settings.dreamsMessages.label', value: 'settings.dreamsMessages.value', valueOne: 'settings.dreamsMessages.value.one',
     less: 'settings.dreamsMessages.less', more: 'settings.dreamsMessages.more', hint: 'settings.dreamsMessages.hint',
+    info: ['settings.dreamsMessages.info.either', 'settings.dreamsMessages.info.scope', 'settings.dreamsMessages.info.range'],
   },
   dreamsIdleMinutes: {
     label: 'settings.dreamsIdle.label', value: 'settings.dreamsIdle.value', valueOne: 'settings.dreamsIdle.value.one',
     less: 'settings.dreamsIdle.less', more: 'settings.dreamsIdle.more', hint: 'settings.dreamsIdle.hint',
+    info: ['settings.dreamsIdle.info.scope', 'settings.dreamsIdle.info.range'],
   },
   scanTokenCap: {
     label: 'settings.scanTokenCap.label', value: 'settings.scanTokenCap.value',
     less: 'settings.scanTokenCap.less', more: 'settings.scanTokenCap.more', hint: 'settings.scanTokenCap.hint',
+    info: ['settings.scanTokenCap.info.dreams', 'settings.scanTokenCap.info.rest', 'settings.scanTokenCap.info.range'],
   },
 }
 
@@ -571,14 +595,12 @@ function stepValueText(t: Translate, field: StepField, n: number): string {
 
 /**
  * 六个步进项之一：值、范围、一步取 STEP_RANGES，读出的值照实显示（范围外的也是），点一下落到范围里相邻的整格。
- * isEdited 时项名后带「已改」小标签（只用于「高级」折叠区里的项）。offHint 是用不上的原因：给了就整项置灰、说明换成它。
+ * isEdited 时项名后带「已改」小标签（只用于「更多运行条件」里的项）。offHint 是用不上的原因：给了就整项置灰、说明换成它、不出「i」。
  */
-function StepItem({ id, field, fields, hint, isEdited = false, locked, offHint, edit }: {
+function StepItem({ id, field, fields, isEdited = false, locked, offHint, edit }: {
   id: string
   field: StepField
   fields: SettingsFields
-  /** 说明；不给用这一项自己的说明。 */
-  hint?: ReactNode
   isEdited?: boolean
   locked: boolean
   offHint?: string | undefined
@@ -590,12 +612,13 @@ function StepItem({ id, field, fields, hint, isEdited = false, locked, offHint, 
   const value = fields[field]
   const labelId = `${id}-step-${field}`
   return (
-    <SettingsItem
+    <SettingsSideItem
       label={t(text.label)}
       labelId={labelId}
-      hint={offHint ?? hint ?? t(text.hint)}
+      hint={offHint ?? t(text.hint)}
+      info={offHint === undefined ? aboutInfo(t, text.label, text.info) : undefined}
       disabled={offHint !== undefined}
-      badge={isEdited ? <span className="pm-scene-tag">{t('settings.advanced.editedTag')}</span> : undefined}
+      badge={isEdited ? <span className="pm-scene-tag">{t('settings.more.editedTag')}</span> : undefined}
     >
       <Stepper
         labelledBy={labelId}
@@ -607,7 +630,7 @@ function StepItem({ id, field, fields, hint, isEdited = false, locked, offHint, 
         disabled={locked || offHint !== undefined}
         onStep={(direction) => { edit({ [field]: stepInRange(value, direction, range) }) }}
       />
-    </SettingsItem>
+    </SettingsSideItem>
   )
 }
 
@@ -630,8 +653,8 @@ function historyLabelText(t: Translate, days: number | undefined): string {
 }
 
 /**
- * 自动清理历史版本的常驻说明，不随开关变：历史版本是什么，加默认长期保留、打开后清掉多少天以前的（天数不能用时第二句换成先不清理）。
- * 什么时候存、在哪看、到期直接清掉放在句末的「i」里。
+ * 自动清理历史版本的常驻说明，不随开关变：默认长期保留、打开后清掉多少天以前的（天数不能用时换成先不清理）。
+ * 历史版本是什么、在哪看、到期直接清掉放在句末的「i」里。
  */
 function historyHintText(t: Translate, days: number | undefined): string {
   if (days === undefined) return t('settings.history.hintUnusable')
@@ -701,7 +724,7 @@ const FIELD_LABELS: Record<VisibleField, LocaleKey> = {
   historyCleanup: 'settings.history.labelUnusable',
   accent: 'settings.accent.label',
   timelineView: 'settings.timeline.label',
-  semanticEnabled: 'settings.section.semantic',
+  semanticEnabled: 'settings.semantic.enabled',
   semanticBaseUrl: 'settings.semantic.changeBaseUrl',
   semanticModel: 'settings.semantic.changeModel',
 }
@@ -858,10 +881,10 @@ function MigrationNote({ draft }: { draft: ReturnType<typeof useSettingsDraft> }
   return null
 }
 
-/** 两个模型选择项各自的文案：标签、「跟随」的叫法、能选时的说明、读不出时的说明。 */
-const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; unreadable: LocaleKey }> = {
-  checkup: { label: 'settings.checkupModel.label', follow: 'settings.checkupModel.follow', hint: 'settings.checkupModel.hint', unreadable: 'settings.checkupModel.unreadable' },
-  dreams: { label: 'settings.dreamsModel.label', follow: 'settings.dreamsModel.follow', hint: 'settings.dreamsModel.hint', unreadable: 'settings.dreamsModel.unreadable' },
+/** 两个模型选择项各自的文案：标签、「跟随」的叫法、能选时的说明和「i」、读不出时的说明。 */
+const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; info: LocaleKey; unreadable: LocaleKey }> = {
+  checkup: { label: 'settings.checkupModel.label', follow: 'settings.checkupModel.follow', hint: 'settings.checkupModel.hint', info: 'settings.checkupModel.info', unreadable: 'settings.checkupModel.unreadable' },
+  dreams: { label: 'settings.dreamsModel.label', follow: 'settings.dreamsModel.follow', hint: 'settings.dreamsModel.hint', info: 'settings.dreamsModel.info', unreadable: 'settings.dreamsModel.unreadable' },
 }
 
 /**
@@ -929,13 +952,34 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint }: {
   const isOff = offHint !== undefined
   const value = isKnown && chosen !== undefined ? chosen.value : saved
   const hint = offHint ?? (sessionId === undefined ? t('settings.checkupModel.noSession') : t(text.hint))
-  // 列表、保存、读不出的提示只在能选的时候写：会话没了、用不上时说明已经换成原因
+  // 「i」和列表、保存、读不出的提示只在能选的时候写：会话没了、用不上时说明已经换成原因
   const isNoted = !isOff && sessionId !== undefined
   // 有提供方这次没读到：一个模型都没读到时整体说没读到，读到了一部分时点名没读到的提供方
   const unread = choices === undefined || choices === 'failed' ? [] : choices.filter(p => p.listFailed === true)
   const isListFailed = choices === 'failed' || (unread.length > 0 && unread.length === choices?.length)
   return (
-    <SettingsItem label={t(text.label)} htmlFor={id} hint={hint} disabled={isOff}>
+    <SettingsSideItem
+      label={t(text.label)}
+      htmlFor={id}
+      hint={hint}
+      info={isNoted ? aboutInfo(t, text.label, [text.info]) : undefined}
+      disabled={isOff}
+      status={isNoted
+        ? (
+          <>
+            {value === 'unreadable' ? <p className="pm-setting-note" role="status">{t(text.unreadable)}</p> : null}
+            {value === 'unknown' ? <p className="pm-setting-note" role="status">{t('settings.model.unknownNote')}</p> : null}
+            {isListFailed ? <p className="pm-setting-hint" role="status">{t('settings.checkupModel.listFailed')}</p> : null}
+            {!isListFailed && unread.length > 0
+              ? <p className="pm-setting-hint" role="status">{t('settings.checkupModel.listPartial', { providers: unread.map(p => p.name).join(t('settings.scene.listSep')) })}</p>
+              : null}
+            {failure === 'failed' ? <p className="pm-input-invalid" role="status">{t('settings.checkupModel.failed')}</p> : null}
+            {failure === 'unknown' ? <p className="pm-setting-note" role="status">{t('command.outcomeUnknown')}</p> : null}
+            {choices !== undefined && choices.length === 0 ? <p className="pm-setting-hint">{t('settings.model.empty')}</p> : null}
+          </>
+        )
+        : null}
+    >
       <ModelPicker
         id={id}
         label={t(text.label)}
@@ -946,22 +990,14 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint }: {
         disabled={sessionId === undefined || isOff || !isKnown}
         onChange={onChange}
       />
-      {value === 'unreadable' && isNoted ? <p className="pm-setting-note" role="status">{t(text.unreadable)}</p> : null}
-      {value === 'unknown' && isNoted ? <p className="pm-setting-note" role="status">{t('settings.model.unknownNote')}</p> : null}
-      {isListFailed && isNoted ? <p className="pm-setting-hint" role="status">{t('settings.checkupModel.listFailed')}</p> : null}
-      {!isListFailed && unread.length > 0 && isNoted
-        ? <p className="pm-setting-hint" role="status">{t('settings.checkupModel.listPartial', { providers: unread.map(p => p.name).join(t('settings.scene.listSep')) })}</p>
-        : null}
-      {failure === 'failed' && isNoted ? <p className="pm-input-invalid" role="status">{t('settings.checkupModel.failed')}</p> : null}
-      {failure === 'unknown' && isNoted ? <p className="pm-setting-note" role="status">{t('command.outcomeUnknown')}</p> : null}
-    </SettingsItem>
+    </SettingsSideItem>
   )
 }
 
 /**
  * 「怎么管 › 记忆梦境」的几项：入口落在「全部」的记忆梦境视图，带「全部」上的默认开关（读法同记忆页，读不到不写）；
- * 模型立即生效；改重要记忆前、重要记忆的类型（它的子项）、四个自动运行的门槛进草稿、随保存行一起存；本周用量只读，取体检视图。
- * 门槛里最常调的间隔天数不折叠，挨着每周用量上限，说明开头一句讲清四个门槛怎么配合（收起时也看得到）；另三项收在节末的「高级」里。
+ * 模型立即生效；改重要记忆前、重要记忆的类型（它的子项）、每周用量上限、四个自动运行的门槛进草稿、随保存行一起存；本周用量只读，取体检视图。
+ * 门槛里最常调的间隔天数不折叠，挨着节末的「更多运行条件」，四个门槛怎么配合写在它的「i」里；另三项收在「更多运行条件」里。
  * 按范围的开关在记忆页，这里不放。体检关了时入口以外都置灰、说明换成原因。
  * 重要记忆的类型只列当前场景的类型；生效的（focusTypesIn）里有、场景里没有的列在末尾、标「已不在当前场景」，可以取消。
  */
@@ -988,7 +1024,7 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
   const focusTypes = focusTypesIn(f, counts)
   const extras = focusTypes.filter(name => !pool.includes(name))
   const toggle = (name: string) => { edit({ dreamsFocusTypes: toggleFocusType(saved, f, name, counts) }) }
-  const edited = editedFields(f, DREAMS_ADVANCED)
+  const edited = editedFields(f, DREAMS_MORE)
   // 常驻一句，档位认不出时先说按哪档处理；重要记忆是什么、两档各怎么做收进「i」
   const tierHint = isTier(f.dreamsTier)
     ? t('settings.dreamsTier.hint')
@@ -1014,14 +1050,18 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
   }
   return (
     <>
-      <SettingsItem label={t('settings.dreamsOpen.label')} hint={t('settings.dreamsOpen.hint')}>
-        {defaults.kind === 'ready' ? <p className="pm-setting-value">{t(defaults.enabled ? 'settings.dreamsOpen.on' : 'settings.dreamsOpen.off')}</p> : null}
+      <SettingsSideItem
+        label={t('settings.dreamsOpen.label')}
+        hint={t('settings.dreamsOpen.hint')}
+        info={aboutInfo(t, 'settings.dreamsOpen.label', ['settings.dreamsOpen.info'])}
+        status={defaults.kind === 'ready' ? <p className="pm-setting-value">{t(defaults.enabled ? 'settings.dreamsOpen.on' : 'settings.dreamsOpen.off')}</p> : null}
+      >
         <SettingsHinted>
           {hintId => <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} onClick={onOpen}>{t('settings.dreamsOpen.link')}</button>}
         </SettingsHinted>
-      </SettingsItem>
+      </SettingsSideItem>
       <ModelSelectionItem id={`${id}-dreams-model`} selectionKey="dreams" choices={choices} offHint={offHint} />
-      <SettingsItem label={t('settings.dreamsTier.label')} hint={offHint ?? tierHint} info={isOff ? undefined : tierInfo} disabled={isOff}>
+      <SettingsSideItem label={t('settings.dreamsTier.label')} hint={offHint ?? tierHint} info={isOff ? undefined : tierInfo} disabled={isOff}>
         <SegmentedControl
           id={`${id}-dreams-tier`}
           label={t('settings.dreamsTier.label')}
@@ -1030,7 +1070,7 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
           disabled={locked || isOff}
           onChange={(dreamsTier) => { edit({ dreamsTier }) }}
         />
-      </SettingsItem>
+      </SettingsSideItem>
       <SettingsItem label={t('settings.dreamsFocus.label')} labelId={focusLabel} hint={offHint ?? t('settings.dreamsFocus.hint')} disabled={isOff} sub>
         <SettingsHinted>
           {hintId => (
@@ -1041,16 +1081,14 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
           )}
         </SettingsHinted>
       </SettingsItem>
-      <StepItem
-        id={id}
-        field="dreamsIntervalDays"
-        fields={f}
-        hint={<>{t('settings.dreamsTrigger.lead')}<br />{t('settings.dreamsInterval.hint')}</>}
-        locked={locked}
-        offHint={offHint}
-        edit={edit}
-      />
-      <SettingsItem label={t('settings.dreamsCap.label')} labelId={`${id}-dreams-cap`} hint={offHint ?? t('settings.dreamsCap.hint')} disabled={isOff}>
+      <SettingsSideItem
+        label={t('settings.dreamsCap.label')}
+        labelId={`${id}-dreams-cap`}
+        hint={offHint ?? t('settings.dreamsCap.hint')}
+        info={isOff ? undefined : aboutInfo(t, 'settings.dreamsCap.label', ['settings.dreamsCap.info'])}
+        disabled={isOff}
+        status={<p className="pm-setting-value">{defaults.kind === 'ready' ? t('settings.dreamsCap.used', { a: formatNumber(defaults.overview.weekTokens) }) : t('dreams.status.week.unreadable')}</p>}
+      >
         <Stepper
           labelledBy={`${id}-dreams-cap`}
           value={capText(t, f.dreamsWeeklyCap)}
@@ -1061,13 +1099,13 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
           disabled={locked || isOff}
           onStep={(direction) => { edit({ dreamsWeeklyCap: stepDreamsCap(f.dreamsWeeklyCap, direction) }) }}
         />
-        <p className="pm-setting-value">{defaults.kind === 'ready' ? t('settings.dreamsCap.used', { a: formatNumber(defaults.overview.weekTokens) }) : t('dreams.status.week.unreadable')}</p>
-      </SettingsItem>
-      <SettingsAdvanced edited={edited.length}>
-        {DREAMS_ADVANCED.map(field => (
+      </SettingsSideItem>
+      <StepItem id={id} field="dreamsIntervalDays" fields={f} locked={locked} offHint={offHint} edit={edit} />
+      <SettingsMore label={t('settings.moreConditions.label')} description={t('settings.moreConditions.desc')} edited={edited.length}>
+        {DREAMS_MORE.map(field => (
           <StepItem key={field} id={id} field={field} fields={f} isEdited={edited.includes(field)} locked={locked} offHint={offHint} edit={edit} />
         ))}
-      </SettingsAdvanced>
+      </SettingsMore>
     </>
   )
 }

@@ -16,7 +16,7 @@ import {
 import { isViewLoading, useGateway, viewData } from './gateway.ts'
 import { formatNumber, useT } from './i18n.tsx'
 import {
-  ALL_SCOPE, MEMORY_VIEWS, allScopesSub, compareScopes, isInScope, samePageScope, scopeLabel, useCanOpen, useNavTarget,
+  ALL_SCOPE, MEMORY_VIEWS, allScopesSub, compareScopes, isInScope, samePageScope, scopeLabel, useCanOpen, useNavTarget, useSectionJump,
   type MemoryView, type NavStore, type NavTarget, type PageScope,
 } from './nav.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
@@ -112,10 +112,10 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const dreamsReport = useDreamsReport(
     session, resolved ?? ALL_SCOPE, `${checkups?.generatedAt}|${pending?.generatedAt}|${library?.generatedAt}`, target.view === 'dreams',
   )
-  // 「新」和结果行按这次停留进入范围时的记录显示：换范围、重开页面才算离开，同一范围里切视图不算
+  // 「新」和概览卡上的新增按这次停留进入范围时的记录显示：换范围、重开页面才算离开，同一范围里切视图不算
   const seen = useVisitSeen(resolved === undefined ? '' : checkupKey(resolved))
-  // 体检结果行在待处理页签里看过就算看过（换范围再回来收起）。体检关着时没有结果行；本窗口正在体检或整理这个范围时
-  // 那一行写的是进行中：这两种都不记
+  // 在待处理页签里看过就算看过这次结果（换范围再回来不再写新增）。体检关着时卡上没有结果；本窗口正在体检或整理这个范围时
+  // 卡上写的是进行中：这两种都不记
   useEffect(() => {
     if (resolved === undefined || target.view !== 'todo' || checkups === undefined || !checkups.governanceEnabled || runs.busyScope(resolved) !== undefined) return
     markSeen(checkups, unseenResults(resolved, seen, checkups))
@@ -130,6 +130,9 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
     resolved === undefined ? '' : `${target.view}|${checkupKey(resolved)}`,
     target.memoryId !== undefined || target.level !== undefined || target.newItem !== undefined || target.decisionId !== undefined,
   )
+  // 顶部「治理策略」的落点。放在 useScrollMemory 后面：这次跳转滚到顶部，不留在还原的位置
+  const strategy = useRef<HTMLElement>(null)
+  useSectionJump(nav, 'settings', strategy, scroll.ref)
   // 旧目标「全部」带着记忆（改版前的入口）：落到这条记忆自己的范围，查不到的留在「全部」
   const ownScope = resolved?.kind === 'all' && target.view === 'library' && target.memoryId !== undefined
     ? library?.layers.find(l => l.items.some(m => m.id === target.memoryId))?.layer
@@ -247,7 +250,18 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                 </span>
               )}
           </header>
-          {isGovernanceEnabled ? <ScopeOverview scope={scope} health={health} checkups={checkups} pending={overviewPending} isLoading={{ health: isViewLoading(healthState), checkups: isViewLoading(checkupsState) }} /> : null}
+          {isGovernanceEnabled ? (
+            <ScopeOverview
+              scope={scope}
+              nav={nav}
+              session={session}
+              health={health}
+              checkups={checkups}
+              pending={overviewPending}
+              isLoading={{ health: isViewLoading(healthState), checkups: isViewLoading(checkupsState) }}
+              strategyRef={strategy}
+            />
+          ) : null}
           <SegmentedTabs label={t('tabs.label')} items={items} value={target.view} onChange={(view) => { nav.update({ view, memoryId: undefined }) }} />
           <div role="tabpanel" id={`${tabsId}-${target.view}-panel`} aria-labelledby={`${tabsId}-${target.view}`} className="pm-page-panel">
             {target.view === 'todo'
@@ -267,7 +281,6 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
                     checkupsState={checkupsState}
                     pendingState={pendingState}
                     isGovernanceEnabled={isGovernanceEnabled}
-                    projectCount={projectCount}
                     checkupProjectCount={checkupProjectCount}
                   />
                 )

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION, RETENTION_MS,
   type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type PendingView, type Scope,
@@ -139,6 +139,17 @@ describe('概况：健康分', () => {
     expect(markersIn(cellBody('健康分'))).toEqual([])
   })
 
+  it('第一次体检没查完：写「体检查完后打分」，不写还没体检过；「全部」里都没查完过时同样', () => {
+    const lastResult = { checkupId: 'ck1', by: 'manual' as const, completedAt: NOW - 60 * 60_000, added: { keys: [], pending: 0, advice: 0 }, notes: [{ code: 'model-unavailable' as const }] }
+    const base = health({ app: { lastCheckupAt: null } })
+    const views = { health: { ...base, layers: base.layers.map(l => ({ ...l, lastCheckupAt: null })) }, checkups: checkups({ all: 'manual', scopes: { '/w/app': { lastCheckupAt: null, lastResult } } }) }
+    open(APP, { views })
+    expect(cellBody('健康分')).toHaveTextContent(/^体检查完后打分$/)
+    cleanup()
+    open({ view: 'todo', scope: { kind: 'all' } }, { views })
+    expect(cellBody('健康分')).toHaveTextContent(/^体检查完后打分$/)
+  })
+
   it('开了梦境、只有梦境里的体检查成过：顶部格和左栏照常写分数；梦境也没查成过时仍写还没体检过', () => {
     const railRow = (name: string) => within(screen.getByRole('navigation', { name: '范围' })).getByRole('button', { name: new RegExp(`^${name}`) })
     const dreamsOnly = (dreamsCheckedAt: number | undefined) => checkups({ scopes: { '/w/app': { ...dreamsOn(NOW - DAY), lastCheckupAt: null, ...(dreamsCheckedAt === undefined ? {} : { dreamsCheckedAt }) } } })
@@ -234,9 +245,12 @@ describe('概况：待处理', () => {
 })
 
 describe('概况：治理策略', () => {
-  it('没开梦境：自动体检的频率和上次体检的日期', () => {
+  it('没开梦境：自动体检的频率和上次体检的日期；频率是按钮，日期不在按钮里', () => {
     open(APP)
-    expect(cellBody('治理策略')).toHaveTextContent(/^自动体检\s*每 7 天 · 上次 10 月 16 日$/)
+    expect(cellBody('治理策略')).toHaveTextContent(/^自动体检\s*每 7 天\s*上次 10 月 16 日$/)
+    const button = within(cell('治理策略')).getByRole('button', { name: 'app 的自动体检：每 7 天，跟随默认' })
+    expect(button).toHaveAttribute('aria-haspopup', 'menu')
+    expect(button).not.toHaveTextContent('上次')
   })
 
   it('仅手动：粗体写「手动体检」，灰字写上次体检的日期', () => {
@@ -251,9 +265,16 @@ describe('概况：治理策略', () => {
     expect(softTexts(cellBody('治理策略'))).toEqual(['还没体检过'])
   })
 
-  it('开了梦境：记忆梦境已开启和上次运行的日期', () => {
+  it('仅手动、只有一次没查完的手动体检（没写完成记录）：写那次的日期，不写还没体检过', () => {
+    const lastResult = { checkupId: 'ck1', by: 'manual' as const, completedAt: NOW - 60 * 60_000, added: { keys: [], pending: 0, advice: 0 }, notes: [{ code: 'model-unavailable' as const }] }
+    open(APP, { views: { health: health({ app: { lastCheckupAt: null } }), checkups: checkups({ all: 'manual', scopes: { '/w/app': { lastCheckupAt: null, lastResult } } }) } })
+    expect(cellBody('治理策略')).toHaveTextContent(/^手动体检\s*上次 10 月 17 日$/)
+  })
+
+  it('开了梦境：记忆梦境已开启和上次运行的日期，没有按钮', () => {
     open(APP, { views: { checkups: checkups({ scopes: { '/w/app': dreamsOn(NOW - 3 * DAY) } }) } })
     expect(cellBody('治理策略')).toHaveTextContent(/^记忆梦境\s*已开启 · 上次 10 月 14 日$/)
+    expect(within(cell('治理策略')).queryByRole('button')).toBeNull()
   })
 
   it('梦境正在运行：不把这次的开始时间当成上次', () => {
@@ -266,10 +287,10 @@ describe('概况：治理策略', () => {
     expect(cellBody('治理策略')).toHaveTextContent(/^记忆梦境\s*已开启$/)
   })
 
-  it('「全部」默认每 N 天：粗体「默认自动体检」、灰字频率；没有项目开梦境时不出第二行', () => {
+  it('「全部」默认每 N 天：按钮写「默认自动体检」和频率；没有项目开梦境时不出第二行', () => {
     open({ view: 'todo', scope: { kind: 'all' } })
     expect(cellBody('治理策略')).toHaveTextContent(/^默认自动体检\s*每 7 天$/)
-    expect(softTexts(cellBody('治理策略'))).toEqual(['每 7 天'])
+    expect(within(cell('治理策略')).getByRole('button', { name: '自动体检的默认频率：每 7 天' })).toHaveTextContent(/^默认自动体检\s*每 7 天$/)
     expect(cellBody('治理策略').querySelector('.pm-overview-sub')).toBeNull()
   })
 
@@ -283,6 +304,50 @@ describe('概况：治理策略', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, { views: { checkups: checkups({ scopes: { '/w/app': dreamsOn(NOW) } }) } })
     expect(cellBody('治理策略')).toHaveTextContent(/^默认自动体检\s*每 7 天\s*1 个项目已开启记忆梦境$/)
     expect(cellBody('治理策略').querySelector('.pm-overview-sub')).toHaveTextContent(/^1 个项目已开启记忆梦境$/)
+  })
+})
+
+describe('从设置页的链接跳到治理策略', () => {
+  const ALL: NavTarget = { view: 'checkup', scope: { kind: 'all' }, section: 'settings' }
+  const button = () => within(cell('治理策略')).getByRole('button')
+  const strategyTitle = () => within(cell('治理策略')).getByText('治理策略')
+
+  it('焦点落在频率按钮上，原本就停在这一页、往下滚过也回到顶部；只对那一次导航有效', () => {
+    const { nav } = open({ view: 'checkup', scope: { kind: 'all' } })
+    const main = document.querySelector<HTMLElement>('.pm-main')!
+    main.scrollTop = 400
+    act(() => { nav.navigate(ALL) })
+    expect(button()).toHaveFocus()
+    expect(main.scrollTop).toBe(0)
+    act(() => { nav.update({ view: 'todo' }) })
+    expect(nav.get().section).toBeUndefined()
+  })
+
+  it('从别的页签、别的范围跳来：切到总览的体检页，焦点落在频率按钮上', () => {
+    const { nav } = open(APP)
+    act(() => { nav.navigate(ALL) })
+    expect(screen.getByRole('tab', { name: '记忆体检' })).toHaveAttribute('aria-selected', 'true')
+    expect(button()).toHaveAccessibleName(/^自动体检的默认频率/)
+    expect(button()).toHaveFocus()
+  })
+
+  it('开了梦境的范围没有按钮：焦点落在「治理策略」小标题上', () => {
+    open({ view: 'checkup', scope: APP, section: 'settings' }, { views: { checkups: checkups({ scopes: { '/w/app': dreamsOn(NOW) } }) } })
+    expect(strategyTitle()).toHaveFocus()
+  })
+
+  it('体检视图还在读：先不动焦点，读完落在按钮上', () => {
+    const { gateway } = open(ALL, { views: { checkups: { status: 'loading' } } })
+    expect(document.body).toHaveFocus()
+    act(() => { gateway.setView('checkups', checkups()) })
+    expect(button()).toHaveFocus()
+  })
+
+  it('体检视图还在读、读完发现开了梦境：落在小标题上', () => {
+    const { gateway } = open({ view: 'checkup', scope: APP, section: 'settings' }, { views: { checkups: { status: 'loading' } } })
+    expect(document.body).toHaveFocus()
+    act(() => { gateway.setView('checkups', checkups({ scopes: { '/w/app': dreamsOn(NOW) } })) })
+    expect(strategyTitle()).toHaveFocus()
   })
 })
 

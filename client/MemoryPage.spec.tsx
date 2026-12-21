@@ -109,10 +109,9 @@ describe('左栏范围', () => {
     open({ view: 'todo', scope: { kind: 'all' } }, createFakeGateway({ views: globalOnly }))
     expect(rowParts(railRow('总览')).sub).toBe('只有全局记忆')
     expect(document.querySelector('.pm-head')).toHaveTextContent('只有全局记忆')
-    // 概览卡在记忆体检页签里：只写全局记忆
+    // 概览卡在记忆体检页签里：只写全局记忆；体检视图没给，最后一行是读不到的原因
     fireEvent.click(tab(/^记忆体检/))
-    expect(document.querySelector('.pm-summary-title')).toHaveTextContent(/^全局记忆共 1 条记忆/)
-    expect(document.querySelector('.pm-summary')).toHaveTextContent('立即体检会检查全局记忆。')
+    expect([...document.querySelectorAll('.pm-summary p')].map(p => p.textContent)).toEqual(['立即体检会检查全局记忆。', '还没有生成这份数据。'])
     expect(document.body).not.toHaveTextContent('0 个项目')
   })
 
@@ -319,7 +318,7 @@ describe('视图切换与按范围筛选', () => {
       respond: c => c.cmd === 'run-dreams' ? held : c.cmd === 'dreams-report' ? reportResult([]) : respondTopics(c),
     })
     open({ view: 'dreams', scope: APP }, gateway)
-    const dreamsStatus = () => document.querySelector('.pm-summary-foot p')!
+    const dreamsStatus = () => document.querySelectorAll('.pm-summary p')[1]!
     const QUEUED = '排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。'
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')

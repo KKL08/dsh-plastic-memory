@@ -2,6 +2,7 @@
  * 一个范围的分数能不能写、分数旁画哪种圆点：左栏、顶部概况、体检页的分数都按它。
  */
 import type { CheckupView, HealthView } from '../../src/gui/contract.ts'
+import type { LocaleKey } from '../locales.ts'
 import type { MarkerKind } from '../ui/StatusMarker.tsx'
 
 type ScopeHealth = HealthView['layers'][number]
@@ -23,6 +24,11 @@ export function scoreOf(health: ScopeHealth | undefined, entry: Pick<ScopeEntry,
   if (health === undefined) return undefined
   if (health.gate.secret || health.score === null) return 'secret'
   return isNeverChecked(health.lastCheckupAt, entry) ? undefined : health.score
+}
+
+/** 没有分数可写时怎么说：体检过、只是还没查完过的，不说「还没体检过」。 */
+export function unscoredKey(entries: readonly (Pick<ScopeEntry, 'lastResult'> | undefined)[]): LocaleKey {
+  return entries.some(e => e != null && e.lastResult !== null) ? 'health.unscored.partial' : 'health.unscored'
 }
 
 /** 分数旁的分档圆点：良好绿、需要留意琥珀、有问题红。 */

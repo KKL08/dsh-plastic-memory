@@ -165,19 +165,20 @@ describe('「怎么用」：带入、检索、核对', () => {
     setup()
     open('怎么用')
     const sections = within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)
-    expect(sections).toEqual(['带入', '检索', '记忆溯源', '语义检索'])
+    expect(sections).toEqual(['带入', '检索', '记忆溯源'])
     expect(within(panel()).getByText('新对话开始时和对话自动压缩后，自动带入的记忆。').closest('.pm-group-card')).toBeNull()
     const names = [...panel().querySelectorAll('.pm-sec-title, .pm-setting-label')].map(el => el.textContent).join('|')
     expect(names).not.toMatch(/高级设置|检索输出长度/)
     expect(screen.queryByRole('switch', { name: /工具结果/ })).toBeNull()
   })
 
-  it('检索小节的顺序：检索策略、段数，节末「高级」里是每次检索最多返回；没有缩进的子项，卡下没有脚注', () => {
+  it('检索小节的顺序：检索策略、段数、最多返回、语义检索；没有「高级」，没有缩进的子项，卡下没有脚注', () => {
     setup()
     open('怎么用')
     const search = within(panel()).getByRole('heading', { name: '检索' }).closest('section')!
     const labels = [...search.querySelectorAll('.pm-setting-label')].map(el => el.textContent)
-    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回'])
+    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
+    expect(within(search).queryByRole('button', { name: '高级' })).toBeNull()
     expect(search.querySelector('.pm-setting--sub')).toBeNull()
     expect(search.lastElementChild).toHaveClass('pm-group-card')
   })
@@ -390,13 +391,14 @@ describe('「怎么管」：体检、记忆梦境、存储', () => {
 describe('对话原文记录库', () => {
   const records = () => within(panel()).getByText('对话原文记录库', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 
-  it('说明写明原话检索和附带原话都从这里找、是会话日志的本机副本、用得上时在后台建、用不上后可以删除', () => {
+  it('说明写明原话检索和附带原话都从这里找；「i」里写是会话日志的本机副本、用得上时在后台建、用不上后可以删除', () => {
     setup()
     open('怎么管')
-    const hint = within(records()).getByText(/^原话检索和「记忆附带出处原话」都从这里找过往对话。/)
-    expect(hint).toHaveTextContent('它是会话日志在本机的一份副本')
-    expect(hint).toHaveTextContent('在后台自动建')
-    expect(hint).toHaveTextContent('两样都用不上后可以删除，之后不再建')
+    expect(within(records()).getByText('原话检索和「记忆附带出处原话」都从这里找过往对话。')).toBeInTheDocument()
+    fireEvent.click(within(records()).getByRole('button', { name: '关于对话原文记录库' }))
+    expect(records()).toHaveTextContent('它是会话日志在本机的一份副本')
+    expect(records()).toHaveTextContent('在后台自动建')
+    expect(records()).toHaveTextContent('两样都用不上后可以删除，之后不再建')
   })
 
   it.each([
@@ -639,7 +641,8 @@ describe('英文文案', () => {
     const tabs = within(screen.getByRole('tablist', { name: 'Settings sections' }))
     expect(tabs.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['What to remember', 'How to use', 'How to manage', 'Other settings'])
     fireEvent.click(tabs.getByRole('tab', { name: 'How to use' }))
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources', 'Semantic search'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources'])
+    expect(screen.getByRole('switch', { name: 'Semantic search' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Attach source quotes to memories' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Past-conversation passages per search' })).toHaveTextContent('8 passages (about 2,400 tokens)')
     fireEvent.click(tabs.getByRole('tab', { name: 'How to manage' }))
@@ -655,11 +658,10 @@ describe('小节和项的顺序', () => {
   it('怎么用：带入、检索、记忆溯源；附带出处原话排在核对之后', () => {
     setup()
     open('怎么用')
-    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源', '语义检索'])
+    expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源'])
     expect(labelsOf('带入')).toEqual(['带入上限（token）', '超出上限时'])
-    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回'])
+    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
     expect(labelsOf('记忆溯源')).toEqual(['核对溯源策略', '记忆附带出处原话'])
-    expect(labelsOf('语义检索')).toEqual(['开启语义检索', '接口地址', '模型', 'API key', '测试连接'])
   })
 
   it('怎么管：记忆梦境、体检、存储，各节的项按先卡点后常调的顺序', () => {
@@ -667,7 +669,7 @@ describe('小节和项的顺序', () => {
     open('怎么管')
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['记忆梦境（Brewing Dreams） 实验性', '体检', '存储'])
     expect(labelsOf(/^记忆梦境/)).toEqual([
-      '开启和查看报告', '记忆梦境用的模型', '改重要记忆前', '哪些类型算重要记忆', '两次运行的最短间隔', '每周用量上限', '记忆变化最少', '新消息最少', '最短空闲时间',
+      '开启和查看报告', '记忆梦境用的模型', '改重要记忆前', '哪些类型算重要记忆', '每周用量上限', '两次运行的最短间隔', '更多运行条件', '记忆变化最少', '新消息最少', '最短空闲时间',
     ])
     expect(labelsOf('体检')).toEqual(['体检用的模型', '自动体检', '单次体检的 token 上限', '适用所有项目的记忆放到', '提醒的灵敏度'])
     expect(labelsOf('存储')).toEqual(['记忆文件位置', '对话原文记录库', '自动清理 14 天以前的历史版本', '删除的记忆'])
@@ -691,7 +693,7 @@ describe('检索策略和溯源的说明', () => {
     setup({ value: section({ search: { source: 'memory' } }) })
     open('怎么用')
     expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
-    expect(hintOf('每次检索最多几段原话')).toHaveTextContent(/^每次检索最多给 Agent 几段原话。/)
+    expect(hintOf('每次检索最多几段原话')).toHaveTextContent(/^单次检索返回给 Agent 的原话段数上限。$/)
     expect(hintOf('每次检索最多几段原话').closest('.pm-setting')).toHaveClass('pm-setting--disabled')
     expect(screen.queryByText(/时用不上。$/)).toBeNull()
     expect(hintOf('检索策略')).toHaveTextContent(/选只查记忆时，下面的原话段数不起作用。$/)

@@ -11,6 +11,7 @@ import { useGateway } from '../gateway.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
 import { SettingsHinted, SettingsItem } from '../ui/Settings.tsx'
+import { aboutInfo } from './controls.tsx'
 
 type Status = NonNullable<Extract<MemoryCommandResult, { ok: true }>['dialogueRecords']>
 /** 页面上的状态：loading = 还在取，failed = 取不到（库读不出或命令失败）。 */
@@ -146,7 +147,12 @@ export function DialogueRecordsItem({ records, isInUse, deleteId }: {
     )
     : undefined
   return (
-    <SettingsItem label={t('settings.records.label')} hint={t('settings.records.hint')} action={deleteButton}>
+    <SettingsItem
+      label={t('settings.records.label')}
+      hint={t('settings.records.hint')}
+      info={aboutInfo(t, 'settings.records.label', ['settings.records.info.what', 'settings.records.info.when'])}
+      action={deleteButton}
+    >
       <p className="pm-store-line" role="status">
         {line.isStatus === true ? <span>{t('settings.records.statusPrefix')}</span> : null}
         {line.isBusy === true ? <span className="pm-store-spinner" aria-hidden="true" /> : null}

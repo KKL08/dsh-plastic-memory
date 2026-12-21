@@ -52,7 +52,10 @@ const panel = () => screen.getByRole('tabpanel')
 const tab = () => screen.getByRole('tab', { name: /^记忆梦境/ })
 const card = () => panel().querySelector<HTMLElement>('.pm-summary')!
 const cardTitle = () => card().querySelector<HTMLElement>('.pm-summary-title')!
-const stats = () => Object.fromEntries([...card().querySelectorAll('.pm-summary-stat')].map(el => [el.querySelector('dt')!.textContent, el.querySelector('dd')!.textContent]))
+/** 标题下的小字，一行一项。 */
+const lines = () => [...card().querySelectorAll('p')].map(p => p.textContent)
+const RESTORE = '对整理结果不满意，可以在运行记录里还原到运行之前。'
+const WEEK = '本周用量约 48,000 / 2,000,000 token'
 const modules = () => [...panel().querySelectorAll('.pm-module-title')].map(h => h.textContent)
 const module = (name: string) => within(panel()).getByRole('region', { name })
 /** 梦境设置里各行的名称。 */
@@ -64,6 +67,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
 })
 afterEach(() => {
+  // 任何情形的概览卡都不说有几件要决策，这件事由下面那一块说
+  expect(document.querySelector('.pm-summary')?.textContent ?? '').not.toMatch(/需要你决策|没有要你决定的事/)
   vi.useRealTimers()
 })
 
@@ -122,7 +127,7 @@ describe('开着、这个项目没有记忆', () => {
     const { reports } = open({ checkup: empty(), report: reportResult([finished]) })
     await waitFor(() => { expect(reports()).toHaveLength(1) })
     expect(cardTitle()).toHaveTextContent(/^这个项目暂时没有记忆，记忆梦境没有可整理的内容。$/)
-    expect(card().querySelectorAll('.pm-summary-stat')).toHaveLength(0)
+    expect(lines()).toEqual([])
     expect(modules()).toEqual(['梦境设置'])
   })
 
@@ -146,70 +151,80 @@ describe('开着：四块', () => {
     expect(modules()).toEqual(['需要你决策的事', '运行记录', '梦境设置'])
   })
 
-  it('概览卡：标题写最近一次运行整理了几条记忆、几件要你决定；小字说能还原；右上「立即运行」；三项状态', async () => {
-    const view = checkups({ dreams: overview({ minIntervalDays: 3 }), scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - 2 * 3_600_000, usageTokens: 12_300 } }) } })
-    open({ checkup: view, pending: pendingOf([draft('a'), draft('b')]), report: reportResult([finished]) })
-    await waitFor(() => { expect(cardTitle()).toHaveTextContent(/^整理了 2 条记忆，2 件需要你决策$/) })
-    expect(card()).toHaveTextContent('对整理结果不满意，可以在运行记录里还原到运行之前。')
-    expect(within(card()).getByRole('button', { name: '立即运行' })).toBeInTheDocument()
-    expect(stats()).toEqual({ 上次运行: '10 月 17 日 08:00 · 用了约 12,300 token', 下次运行: '最早 10 月 20 日', 本周用量: '约 48,000 / 2,000,000 token' })
-  })
-
-  it('没有要你决定的事：标题写出来；报告还没读到时只说要不要你决定', async () => {
+  /** app 最近一次运行；entryId 指向报告里的哪一次。 */
+  const ran = (o: Partial<NonNullable<CheckupView['scopes'][number]['dreams']>['run']> = {}) =>
+    checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - 2 * 3_600_000, entryId: 'pd_run1', usageTokens: 12_300, ...o } }) } })
+  /** 报告先不回，release 之后才回。 */
+  const openWithLateReport = (checkup: CheckupView) => {
     let release!: (r: MemoryCommandResult) => void
-    const view = checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - DAY } }) } })
-    const nav = createNavStore()
-    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'dreams', scope: APP })
-    const gateway = createFakeGateway({
-      currentWorkspace: '/w/app', views: { checkups: view, pending: pendingOf([]) },
-      respond: c => (c.cmd === 'dreams-report' ? new Promise<MemoryCommandResult>((r) => { release = r }) : { ok: true, cmd: c.cmd }),
-    })
-    renderInShell(<MemoryPage nav={nav} />, gateway)
-    expect(cardTitle()).toHaveTextContent(/^没有要你决定的事$/)
-    await act(async () => { release(reportResult([finished])) })
-    expect(cardTitle()).toHaveTextContent(/^整理了 2 条记忆，没有要你决定的事$/)
-  })
-
-  it('还没运行过：标题写「还没运行过」，不写整理了几条；上次运行写还没运行过，下次运行写满足条件时', () => {
-    open()
-    expect(cardTitle()).toHaveTextContent(/^还没运行过$/)
-    expect(stats()).toMatchObject({ 上次运行: '还没运行过', 下次运行: '满足条件时' })
-  })
-
-  it('小字：还没运行过也说能在运行记录里还原，不说每一处都能撤销', async () => {
-    open()
-    await waitFor(() => { expect(module('运行记录')).toHaveTextContent('还没有运行记录。') })
-    expect(card()).toHaveTextContent('对整理结果不满意，可以在运行记录里还原到运行之前。')
-    expect(card()).not.toHaveTextContent('撤销')
-  })
-
-  it('小字：运行前快照关着时不出', async () => {
-    const off = checkups({ dreams: overview({ restoreSnapshots: false }), scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - DAY } }) } })
-    open({ checkup: off, report: reportResult([finished]) })
-    await waitFor(() => { expect(cardTitle()).toHaveTextContent(/^整理了 2 条记忆/) })
-    expect(card().querySelector('.pm-summary-sub')).toBeNull()
-    expect(card()).not.toHaveTextContent('还原')
-  })
-
-  it('小字：视图里没有运行前快照这一项（旧进程写的）按开着，照样出', async () => {
-    const { restoreSnapshots: _dropped, ...legacy } = overview({ restoreSnapshots: true })
-    open({ checkup: checkups({ dreams: legacy, scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - DAY } }) } }), report: reportResult([finished]) })
-    await waitFor(() => { expect(card()).toHaveTextContent('对整理结果不满意，可以在运行记录里还原到运行之前。') })
-  })
-
-  it('小字：运行报告还没读到时照样出', async () => {
-    let release!: (r: MemoryCommandResult) => void
-    const view = checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - DAY } }) } })
     const nav = createNavStore()
     openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'dreams', scope: APP })
     renderInShell(<MemoryPage nav={nav} />, createFakeGateway({
-      currentWorkspace: '/w/app', views: { checkups: view, pending: pendingOf([]) },
+      currentWorkspace: '/w/app', views: { checkups: checkup, pending: pendingOf([]) },
       respond: c => (c.cmd === 'dreams-report' ? new Promise<MemoryCommandResult>((r) => { release = r }) : { ok: true, cmd: c.cmd }),
     }))
-    expect(cardTitle()).toHaveTextContent(/^没有要你决定的事$/)
-    expect(card()).toHaveTextContent('对整理结果不满意，可以在运行记录里还原到运行之前。')
-    await act(async () => { release(reportResult([finished])) })
-    expect(card()).toHaveTextContent('对整理结果不满意，可以在运行记录里还原到运行之前。')
+    return { release: (r: MemoryCommandResult) => act(async () => { release(r) }) }
+  }
+
+  it('做完了：写整理了几条、这次和本周的用量，最后一行说能还原；右上「立即运行」', async () => {
+    open({ checkup: ran(), pending: pendingOf([draft('a'), draft('b')]), report: reportResult([finished]) })
+    await waitFor(() => { expect(lines()).toEqual([`整理了 2 条记忆·用了约 12,300 token·${WEEK}`, RESTORE]) })
+    expect(cardTitle()).toHaveTextContent(/^上次运行完成$/)
+    expect(within(card()).getByRole('button', { name: '立即运行' })).toBeInTheDocument()
+  })
+
+  it('报告还没读到：先不写整理了几条，做完过就照样说能还原', async () => {
+    const { release } = openWithLateReport(ran())
+    expect(cardTitle()).toHaveTextContent(/^上次运行完成$/)
+    expect(lines()).toEqual([`用了约 12,300 token·${WEEK}`, RESTORE])
+    await release(reportResult([finished]))
+    expect(lines()[0]).toBe(`整理了 2 条记忆·用了约 12,300 token·${WEEK}`)
+  })
+
+  it('上次有改动、这次没改动：不把上一次的条数写成这一次的', async () => {
+    const { release } = openWithLateReport(ran({ entryId: undefined }))
+    await release(reportResult([finished]))
+    expect(within(panel()).getByText(/有 2 份稿等你看/)).toBeInTheDocument()
+    expect(lines()[0]).toBe(`用了约 12,300 token·${WEEK}`)
+  })
+
+  it('还没运行过：只写本周用量，不说能还原', async () => {
+    open()
+    await waitFor(() => { expect(module('运行记录')).toHaveTextContent('还没有运行记录。') })
+    expect(cardTitle()).toHaveTextContent(/^还没运行过$/)
+    expect(lines()).toEqual([WEEK])
+  })
+
+  it('正在运行、以前做完过：照样说能还原；一次都没收尾过就不说', async () => {
+    const running = ran({ state: 'running', entryId: undefined, usageTokens: undefined })
+    const { release } = openWithLateReport(running)
+    expect(lines()).not.toContain(RESTORE)
+    await release(reportResult([{ ...finished, entryId: 'pd_now', state: 'running' }]))
+    expect(lines()).not.toContain(RESTORE)
+  })
+
+  it('正在运行、报告里有收了尾的运行：说能还原', async () => {
+    open({ checkup: ran({ state: 'running', entryId: undefined, usageTokens: undefined }), report: reportResult([finished]) })
+    await waitFor(() => { expect(lines()).toEqual([WEEK, '记忆梦境正在运行，有会话开始时会停下。', RESTORE]) })
+    expect(cardTitle()).toHaveTextContent(/^正在运行$/)
+  })
+
+  it('正在运行、报告里已有这次的改动：不写整理了几条', async () => {
+    open({ checkup: ran({ state: 'running', entryId: 'pd_now', usageTokens: undefined }), report: reportResult([finished, { ...finished, entryId: 'pd_now', at: finished.at + 1, state: 'running' }]) })
+    await waitFor(() => { expect(lines()).toContain(RESTORE) })
+    expect(lines()[0]).toBe(WEEK)
+  })
+
+  it('运行前快照关着时不说能还原', async () => {
+    const view = ran()
+    open({ checkup: { ...view, dreams: overview({ restoreSnapshots: false }) }, report: reportResult([finished]) })
+    await waitFor(() => { expect(lines()).toEqual([`整理了 2 条记忆·用了约 12,300 token·${WEEK}`]) })
+  })
+
+  it('视图里没有运行前快照这一项（旧进程写的）按开着，照样说能还原', () => {
+    const { restoreSnapshots: _dropped, ...legacy } = overview({ restoreSnapshots: true })
+    open({ checkup: { ...ran(), dreams: legacy } })
+    expect(lines()).toContain(RESTORE)
   })
 
   it('需要你决策的事：只列梦境来源，三档各一行默认收起；点开「建议关注」原位出稿卡，带「全选」', async () => {
@@ -244,20 +259,19 @@ describe('开着：四块', () => {
     expect(within(second!).queryByRole('button', { name: '还原到这次运行之前' })).toBeNull()
   })
 
-  it('最近一次运行已还原：概览卡标题不写整理了几条', async () => {
-    const view = checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - 2 * 3_600_000 } }) } })
-    open({ checkup: view, report: reportResult([{ ...finished, chain: 'pd_run1', state: 'restored', restoredAt: NOW - 3_600_000 }]) })
-    await waitFor(() => { expect(module('运行记录').querySelector('.pm-module-count')).toHaveTextContent('1') })
-    expect(cardTitle()).toHaveTextContent(/^没有要你决定的事$/)
+  it('最近一次运行已还原：不写整理了几条', async () => {
+    const { release } = openWithLateReport(ran())
+    await release(reportResult([{ ...finished, chain: 'pd_run1', state: 'restored', restoredAt: NOW - 3_600_000 }]))
+    expect(module('运行记录').querySelector('.pm-module-count')).toHaveTextContent('1')
+    expect(lines()[0]).toBe(`用了约 12,300 token·${WEEK}`)
   })
 
-  it('同一串的几次运行：运行记录标题的次数按串算，概览卡标题按整串数整理了几条', async () => {
+  it('同一串的几次运行：运行记录标题的次数按串算，概览卡按整串数整理了几条', async () => {
     const segment = (entryId: string, at: number, op: string, memoryId: string) => run({
       entryId, chain: 'pd_a', at, names: { m1: '提交规范', m2: '部署流程', m3: '发版' }, changes: [{ op, kind: 'edit', memoryId, isUndoable: true }] as never,
     })
-    const view = checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - 3_600_000 } }) } })
-    open({ checkup: view, report: reportResult([segment('pd_c', NOW - 3_600_000, 'op3', 'm3'), segment('pd_b', NOW - 4_000_000, 'op2', 'm2'), segment('pd_a', NOW - 5_000_000, 'op1', 'm1')]) })
-    await waitFor(() => { expect(cardTitle()).toHaveTextContent(/^整理了 3 条记忆，/) })
+    open({ checkup: ran({ at: NOW - 3_600_000, entryId: 'pd_c' }), report: reportResult([segment('pd_c', NOW - 3_600_000, 'op3', 'm3'), segment('pd_b', NOW - 4_000_000, 'op2', 'm2'), segment('pd_a', NOW - 5_000_000, 'op1', 'm1')]) })
+    await waitFor(() => { expect(lines()[0]).toMatch(/^整理了 3 条记忆·/) })
     expect(module('运行记录').querySelector('.pm-module-count')).toHaveTextContent('1')
   })
 
@@ -315,13 +329,19 @@ describe('没开', () => {
 })
 
 describe('「全部」', () => {
-  it('排四块；概览卡写默认开关、最近一次运行在哪、本周用量，没有「立即运行」', () => {
-    const view = checkups({ scopes: { '/w/blog': scopeDreams(BLOG, { run: { state: 'completed', at: NOW - DAY } }) } })
+  it('排四块；标题写最近一次运行在哪、什么时候，小字写本周用量和默认开着还是关着，没有「立即运行」', () => {
+    const view = checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at: NOW - 3 * DAY } }), '/w/blog': scopeDreams(BLOG, { run: { state: 'failed', at: NOW - DAY } }) } })
     open({ scope: { kind: 'all' }, checkup: view, pending: pendingOf([draft('a'), draft('b', [BLOG])]) })
     expect(modules()).toEqual(['需要你决策的事', '运行记录', '梦境设置'])
-    expect(cardTitle()).toHaveTextContent(/^2 件需要你决策$/)
+    expect(cardTitle()).toHaveTextContent(/^最近一次运行：10 月 16 日 10:00 · blog$/)
     expect(within(card()).queryByRole('button', { name: '立即运行' })).toBeNull()
-    expect(stats()).toEqual({ 最近一次运行: '10 月 16 日 10:00 · blog', 默认: '开', 本周用量: '约 48,000 / 2,000,000 token' })
+    expect(lines()).toEqual([WEEK, '记忆梦境默认开着，没有会话运行时在后台整理记忆；各范围可以单独设置。'])
+  })
+
+  it('一次都没运行过；默认关着', () => {
+    open({ scope: { kind: 'all' }, checkup: checkups({ dreams: overview({ defaultEnabled: false }) }) })
+    expect(cardTitle()).toHaveTextContent(/^还没运行过$/)
+    expect(lines()[1]).toBe('记忆梦境默认关着。打开后，没有会话运行时它在后台整理记忆；各范围可以单独设置。')
   })
 
   it('梦境设置两行设的是默认值，没有跟随项；单独设置了的列在各自的下拉里', () => {

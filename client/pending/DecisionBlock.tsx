@@ -2,7 +2,7 @@
  * 体检页、梦境页的「需要你决策的事」：只列一种来源（体检、记忆梦境）的待处理，和待处理页是同一份卡。
  * 三档各一行分档行（默认收起，件数为 0 的档不出，档里还有刚处理的结果行时照常出），点开在原位出卡、当场处理；
  * 档名行右侧一句概括：单个范围按卡种写（两种以内带件数，再多写前两种加「等 N 类」），「全部」按范围写各几件。三档都空时写一行「没有要你决定的事」。
- * 卡上的「新」和待处理页同一份记录：展开显示过的卡记已读。点开任一档时调 onTierOpen（体检页据此把结果行记为看过）。
+ * 卡上的「新」和待处理页同一份记录：展开显示过的卡记已读。点开任一档时调 onTierOpen（体检页据此把这次结果记为看过）。
  * 调用方递增 expandAdvice 时展开「建议关注」并滚到这一档（梦境运行记录里的「有 N 份稿」）。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -164,8 +164,8 @@ export const decisionBlockCss = `
 .pm-tier-head { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; }
 .pm-tier-heading { flex: 1 1 240px; min-width: 0; margin: 0; font: inherit; }
 .pm-tier-row .pm-pending-mark { display: inline-flex; justify-content: center; width: 14px; margin-right: 6px; }
-.pm-tier-name { font-size: 16px; font-weight: 600; line-height: 1.5; }
-.pm-tier-count { font-size: 14px; line-height: 1.5; color: var(--pm-text-2); font-variant-numeric: tabular-nums; }
+.pm-tier-name { font-size: 14px; font-weight: 400; line-height: 1.5; }
+.pm-tier-count { font-size: 13px; line-height: 1.5; color: var(--pm-text-2); font-variant-numeric: tabular-nums; }
 .pm-tier-summary { flex: 1 1 0; min-width: 0; margin-left: 8px; font-size: 13px; line-height: 1.5; color: var(--pm-text-2); text-align: right; overflow-wrap: anywhere; }
 .pm-tier-summary + .pm-disclosure-chevron { margin-left: 0; }
 .pm-tier-body { display: flex; flex-direction: column; gap: 8px; --pm-arrive-gap: 8px; padding: 0 12px 12px; }

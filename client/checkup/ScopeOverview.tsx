@@ -5,21 +5,21 @@
  *   待处理没就绪或没读全时不画表示正常的绿点、不写评语（同体检页概览卡的判断）。「全部」不打总分：有范围不打分时写红三角加
  *   「N 个项目暂不打分」（含全局写「N 个范围」，只有全局写「全局记忆」），其余写分数区间；都打了分只写区间。
  * - 待处理：三档各自的件数（两种来源都算），0 的档不写；三档都没有写「没有要你决定的事」；没读全时读到的照写、后面跟一句件数可能不全。
- * - 治理策略：没开梦境写「自动体检」加实际生效的频率和上次体检，仅手动写「手动体检」加上次（没体检过写「还没体检过」）；
- *   开了写「记忆梦境 已开启」和上次运行。「全部」第一行写默认值（「默认手动体检」或「默认自动体检」加频率），
- *   第二行写开了梦境的范围数（同体检菜单的口径，只算有记忆的范围），没有就不出。
+ * - 治理策略：没开梦境的是频率按钮（AutoCheckup，写「自动体检 每 7 天」或「手动体检」，点开改），后面跟上次体检（仅手动又没体检过写「还没体检过」）；
+ *   开了写「记忆梦境 已开启」和上次运行，没有按钮。「全部」的按钮写默认值，第二行写开了梦境的范围数（同体检菜单的口径，只算有记忆的范围），没有就不出。
  */
-import type { ReactNode } from 'react'
-import { isCoverageClear, PENDING_LEVELS, sameScope, type CheckupView, type HealthView, type PendingLevel, type Scope } from '../../src/gui/contract.ts'
+import type { ReactNode, RefObject } from 'react'
+import { checkupKey, isCoverageClear, PENDING_LEVELS, sameScope, type CheckupView, type HealthView, type PendingLevel, type Scope } from '../../src/gui/contract.ts'
 import { formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
-import type { PageScope } from '../nav.ts'
+import type { BorrowedSession } from '../gateway.ts'
+import type { NavStore, PageScope } from '../nav.ts'
 import { withRollingNumber } from '../ui/motion.tsx'
 import { Overview } from '../ui/Overview.tsx'
 import { StatusMarker, TIER, TIER_MARKER } from '../ui/StatusMarker.tsx'
-import { effectiveFrequency } from './AutoCheckup.tsx'
+import { AutoCheckup, effectiveFrequency } from './AutoCheckup.tsx'
 import { isDreamsScope, isDreamsUnreadable, isScopeEmpty, offDefaultScopes } from './dreams-duty.ts'
-import { frequencyText } from './frequency.ts'
-import { SCORE_MARKER, scoreOf } from './score.ts'
+import type { ScopeEntry } from './latest.ts'
+import { SCORE_MARKER, scoreOf, unscoredKey } from './score.ts'
 
 /**
  * 待处理视图的状态：loading = 还在读；unread = 读不到（出错、没生成、版本过期）；ready = 读到了，件数按档给出，
@@ -31,8 +31,10 @@ export type OverviewPending =
   | { kind: 'ready'; byLevel: Readonly<Record<PendingLevel, number>>; isIncomplete: boolean }
 
 /** 记忆页顶部的概况条，内容跟着左栏选中的范围（「全部」、全局、项目）。体检在配置文件里关闭时记忆页不放它。 */
-export function ScopeOverview({ scope, health, checkups, pending, isLoading }: {
+export function ScopeOverview({ scope, nav, session, health, checkups, pending, isLoading, strategyRef }: {
   scope: PageScope
+  nav: NavStore
+  session: BorrowedSession
   /** 健康视图；还没读到为 undefined。 */
   health: HealthView | undefined
   /** 体检视图；还没读到为 undefined。 */
@@ -40,9 +42,13 @@ export function ScopeOverview({ scope, health, checkups, pending, isLoading }: {
   pending: OverviewPending
   /** 没读到的视图是还在读（写「正在读取…」），还是读不到（出错、没生成、版本过期，写「读不到」）。 */
   isLoading: { health: boolean; checkups: boolean }
+  /** 从别处跳到「治理策略」时焦点落在哪：频率按钮，没有按钮的落在小标题上。体检视图还在读时哪个都不是，跳转等它读完。 */
+  strategyRef: RefObject<HTMLElement>
 }) {
   const t = useT()
   const now = Date.now()
+  const entry = scope.kind === 'all' ? undefined : entryOf(checkups, scope)
+  const hasMenu = checkups !== undefined && !isDreamsScope(entry?.checkupDuty)
   return (
     <Overview
       label={t('checkup.overview.label')}
@@ -56,7 +62,20 @@ export function ScopeOverview({ scope, health, checkups, pending, isLoading }: {
                 : healthBody(scope, health, checkups, pending, t),
         },
         { title: t('checkup.overview.pending'), body: pendingBody(pending, t) },
-        { title: t('checkup.overview.strategy'), body: checkups === undefined ? notRead(isLoading.checkups, t) : strategyBody(scope, health, checkups, now, t) },
+        {
+          title: t('checkup.overview.strategy'),
+          titleRef: hasMenu || (checkups === undefined && isLoading.checkups) ? undefined : strategyRef as RefObject<HTMLParagraphElement>,
+          body: checkups === undefined ? notRead(isLoading.checkups, t)
+            : hasMenu
+              ? (
+                <>
+                  {/* 换范围时收起菜单，清掉没生效的草稿和没存上的提示。按视图里同一个范围的键查和改频率：导航来的路径可能多一个末尾分隔符 */}
+                  <AutoCheckup key={checkupKey(scope)} scope={entry?.scope ?? scope} nav={nav} session={session} view={checkups} triggerRef={strategyRef as RefObject<HTMLButtonElement>} />
+                  {strategyNote(scope, entry, health, checkups, now, t)}
+                </>
+              )
+              : dreamsStrategy(entry!, now, t),
+        },
       ]}
     />
   )
@@ -68,7 +87,7 @@ const notRead = (isLoading: boolean, t: Translate) => <Soft>{t(isLoading ? 'view
 /** 「全部」的补充一句：另起一行。 */
 const Sub = ({ children }: { children: ReactNode }) => <span className="pm-overview-soft pm-overview-sub">{children}</span>
 
-/** 体检视图里同一范围的那一项（判梦境查成过没有）；体检视图没读到为 undefined。 */
+/** 体检视图里同一范围的那一项；体检视图没读到为 undefined。 */
 const entryOf = (checkups: CheckupView | undefined, scope: Scope) => checkups?.scopes.find(s => sameScope(s.scope, scope))
 
 function healthBody(scope: PageScope, health: HealthView, checkups: CheckupView | undefined, pending: OverviewPending, t: Translate): ReactNode {
@@ -76,7 +95,7 @@ function healthBody(scope: PageScope, health: HealthView, checkups: CheckupView 
   const layer = health.layers.find(l => sameScope(l.layer, scope))
   const score = scoreOf(layer, entryOf(checkups, scope))
   if (score === 'secret') return <><StatusMarker kind="secret" /><span>{t('status.unscored')}</span></>
-  if (score === undefined || layer === undefined) return <Soft>{t('health.unscored')}</Soft>
+  if (score === undefined || layer === undefined) return <Soft>{t(unscoredKey([entryOf(checkups, scope)]))}</Soft>
   const text = <span>{withRollingNumber(slot => t('health.score', { score: slot }), score, formatNumber(score))}</span>
   // 待处理没就绪或没读全时，不画表示正常的绿点、不写它的评语：分数照常
   if (layer.tier === 'green' && !(pending.kind === 'ready' && !pending.isIncomplete)) return text
@@ -92,7 +111,7 @@ function allHealthBody(health: HealthView, checkups: CheckupView | undefined, t:
   const min = Math.min(...scores)
   const max = Math.max(...scores)
   if (unscored.length === 0) {
-    if (scores.length === 0) return <Soft>{t('health.unscored')}</Soft>
+    if (scores.length === 0) return <Soft>{t(unscoredKey(scored.map(s => entryOf(checkups, s.scope))))}</Soft>
     return <span>{min === max ? t('health.score', { score: formatNumber(min) }) : t('checkup.overview.range', { min: formatNumber(min), max: formatNumber(max) })}</span>
   }
   const hasGlobal = unscored.some(s => s.scope.kind === 'global')
@@ -124,31 +143,25 @@ function pendingBody(pending: OverviewPending, t: Translate): ReactNode {
   )
 }
 
-function strategyBody(scope: PageScope, health: HealthView | undefined, checkups: CheckupView, now: number, t: Translate): ReactNode {
-  const line = (name: string, parts: readonly string[]) => <><span>{name}</span>{parts.length > 0 ? <Soft>{parts.join(' · ')}</Soft> : null}</>
+const lastText = (at: number | null | undefined, now: number, t: Translate) => (at == null ? [] : [t('checkup.overview.last', { date: formatDay(at, now, t) })])
+
+/** 频率按钮后面的灰字：上次体检，仅手动又没体检过写「还没体检过」；「全部」是第二行，写开了梦境的范围数。 */
+function strategyNote(scope: PageScope, entry: ScopeEntry | undefined, health: HealthView | undefined, checkups: CheckupView, now: number, t: Translate): ReactNode {
   if (scope.kind === 'all') {
-    const { defaultFrequency } = checkups
     const dreams = allDreamsPart(checkups, t)
-    return (
-      <>
-        {defaultFrequency === 'manual' ? <span>{t('checkup.overview.defaultManual')}</span> : line(t('checkup.overview.defaultAuto'), [frequencyText(defaultFrequency, t)])}
-        {dreams.length > 0 ? <Sub>{dreams.join(' · ')}</Sub> : null}
-      </>
-    )
+    return dreams.length > 0 ? <Sub>{dreams.join(' · ')}</Sub> : null
   }
-  const entry = checkups.scopes.find(s => sameScope(s.scope, scope))
-  const last = (at: number | null | undefined) => (at == null ? [] : [t('checkup.overview.last', { date: formatDay(at, now, t) })])
-  if (isDreamsScope(entry?.checkupDuty)) {
-    const run = entry?.dreams?.run
-    // 没运行过、正在跑时没有「上次」：正在跑时 at 是这次开始的时刻
-    return line(t('checkup.overview.dreams'), [t('checkup.overview.dreamsOn'), ...last(run?.state === 'never' || run?.state === 'running' ? undefined : run?.at)])
-  }
-  // 按视图里同一个范围的键查频率：导航来的路径可能多一个末尾分隔符
-  const { frequency } = effectiveFrequency(checkups, entry?.scope ?? scope)
-  const lastAt = entry?.lastCheckupAt ?? health?.layers.find(l => sameScope(l.layer, scope))?.lastCheckupAt
-  // 仅手动不写「自动体检 仅手动」（前后矛盾），写「手动体检」加上次；没体检过写「还没体检过」
-  if (frequency === 'manual') return line(t('checkup.overview.manual'), lastAt == null ? [t('checkup.page.never')] : last(lastAt))
-  return line(t('checkup.auto'), [frequencyText(frequency, t), ...last(lastAt)])
+  // 没查完的体检只写结果、不写完成记录：一次都没查完过时用那次结果的日期，和概览卡说的是同一次
+  const lastAt = entry?.lastCheckupAt ?? health?.layers.find(l => sameScope(l.layer, scope))?.lastCheckupAt ?? entry?.lastResult?.completedAt
+  if (lastAt != null) return <Soft>{lastText(lastAt, now, t)}</Soft>
+  return effectiveFrequency(checkups, entry?.scope ?? scope).frequency === 'manual' ? <Soft>{t('checkup.page.never')}</Soft> : null
+}
+
+/** 开了梦境的范围：没有按钮，写已开启和上次运行。没运行过、正在跑时没有「上次」：正在跑时 at 是这次开始的时刻。 */
+function dreamsStrategy(entry: ScopeEntry, now: number, t: Translate): ReactNode {
+  const run = entry.dreams?.run
+  const last = lastText(run?.state === 'never' || run?.state === 'running' ? undefined : run?.at, now, t)
+  return <><span>{t('checkup.overview.dreams')}</span><Soft>{[t('checkup.overview.dreamsOn'), ...last].join(' · ')}</Soft></>
 }
 
 /** 「全部」里开了梦境的范围：只有全局写「全局记忆」，含全局写「N 个范围」，否则「N 个项目」；梦境设置读不到时写那一句。 */

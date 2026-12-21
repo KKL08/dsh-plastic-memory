@@ -9,14 +9,15 @@
  * - SettingsCard：小节里的那张卡；「记什么」「其他设置」两页不分小节，直接一张卡。
  * - SettingsItem：卡片里的一项，上下各 14px，项与项之间 0.5px 细线（画在卡的左右内边距里，不通栏）；sub 是跟着上一项的子项，
  *   缩进 16px、和上一项之间不画线。SettingsSwitchItem 是开关一项：标签和说明在左，开关在右（同宿主 Switch 行）。
- *   项的动作按钮（删除）放在项名那一行的行尾（action）；跳转链接放在项名下面、靠左，由调用方写在控件位置。
+ *   SettingsSideItem 是左右排的一项：标签、说明、状态行在左，控件在右、垂直居中（同宿主「字号」一行）；控件多的（复选框、长输入框、记录库）用上下排的 SettingsItem。
+ *   项的动作按钮（删除）放在项名那一行的行尾（action）；跳转链接由调用方写在控件位置。
  *   说明带 id，项里的控件经 useSettingsHintId 挂上 aria-describedby（读屏念完名字接着念说明）。
  *   说明句末可跟一个「i」（info，调用方传 settings/controls 的 InfoPopover），点开看背景；id 只包说明文字，「i」和弹出不进控件的说明。
  * - 「记什么」的卡片里是两段小卡（.pm-subgroup：场景、记忆类型），段与段之间同样一条细线；每段前一个小标题（.pm-subgroup-title），
  *   小卡排成网格（.pm-tiles，同宿主 Agent 预设的卡片网格），卡身 .pm-tile-main、卡脚 .pm-tile-foot（细线隔开的操作），
  *   单选卡的整个卡身是单选框（.pm-tile-radio 盖满卡身），选中同宿主外观方块：平台底色 + bluish-400 描边；新建是网格最后一张虚线卡（.pm-tile-add）。
  *   小卡套在设置卡里，圆角小一档（12px）、描边浅一级（border-l2），和外框分出层次。
- * - SettingsAdvanced：一节末尾默认收起的「高级」，收着不常调的项（见组件注释）。
+ * - SettingsMore：一节末尾默认收起的几项，收着不常调的项（见组件注释）。
  */
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useT } from '../i18n.tsx'
@@ -170,6 +171,28 @@ export function SettingsItem({ children, hint, info, action, ...props }: ItemPro
   )
 }
 
+/**
+ * 左右排的一项：控件（children）在右，左边是标签、说明和说明下的状态行。
+ * 控件放下后左边不足 240px 时，控件换到说明下面、左对齐；按这一项自己的宽度换行（flex-wrap），不看整页宽度。
+ */
+export function SettingsSideItem({ children, hint, info, status, ...props }: Omit<ItemProps, 'action' | 'sub'> & {
+  /** 说明下面的状态行（现在是什么、读不出、没存上）。 */
+  status?: ReactNode
+  children: ReactNode
+}) {
+  const item = useItemHint(hint, info)
+  return (
+    <div className={itemClass('pm-setting pm-setting--side', props)}>
+      <div className="pm-setting-text">
+        <ItemLabel {...props} />
+        {item.hint}
+        {status}
+      </div>
+      <div className="pm-setting-control">{item.control(children)}</div>
+    </div>
+  )
+}
+
 /** 开关一项：开关是 children（id 给 htmlFor），放在右边。 */
 export function SettingsSwitchItem({ children, hint, info, ...props }: ItemProps & { children: ReactNode }) {
   const item = useItemHint(hint, info)
@@ -185,31 +208,32 @@ export function SettingsSwitchItem({ children, hint, info, ...props }: ItemProps
 }
 
 /**
- * 一节末尾默认收起的「高级」。折叠行本身是一项（和上一项之间一条细线），项名那一行放文字折叠按钮「高级 ⌄」（`.pm-dreams-fold`），
- * 折叠区里有项的值和缺省不同时，按钮后写「已改 N 项」，并作按钮的描述（N 为 0 时不写、按钮不带描述）。
+ * 一节末尾默认收起的几项：折叠行是整行一个按钮，左边名称和一行说明（写出里面有哪几项），右边箭头，展开时转 180°。
+ * 里面有项的值和缺省不同时，箭头左边写「已改 N 项」，和说明一起作按钮的描述（N 为 0 时不写）。
  * 收起时折叠区 hidden，里面的项不进读屏树。每次挂载都收起，不跨次记住；切页签不丢（四页同时挂着）。
  * 折叠行不置灰：配置不可写、体检关着时按钮照常能点开，置灰的是里面的各项（由调用方传给各项）。
  * @param edited 折叠区里「已改」的项数（调用方按 editedFields 算，和项名后的「已改」小标签同一份）。
  */
-export function SettingsAdvanced({ edited, children }: { edited: number; children: ReactNode }) {
+export function SettingsMore({ label, description, edited, children }: { label: string; description: string; edited: number; children: ReactNode }) {
   const t = useT()
   const id = useId()
   const [isOpen, setOpen] = useState(false)
   const bodyId = `${id}-body`
+  const labelId = `${id}-label`
+  const hintId = `${id}-hint`
   const noteId = `${id}-note`
   return (
     <>
-      <div className="pm-setting pm-advanced">
-        <span className="pm-setting-head">
-          <button type="button" className="pm-dreams-fold" aria-expanded={isOpen} aria-controls={bodyId}
-            aria-describedby={edited > 0 ? noteId : undefined} onClick={() => { setOpen(!isOpen) }}>
-            {t('settings.advanced')}
-            <Icon name="chevronDownMedium" size={12} />
-          </button>
-          {edited > 0 ? <span className="pm-advanced-note" id={noteId}>{t('settings.advanced.edited', { n: edited })}</span> : null}
+      <button type="button" className="pm-setting pm-more" aria-expanded={isOpen} aria-controls={bodyId}
+        aria-labelledby={labelId} aria-describedby={edited > 0 ? `${hintId} ${noteId}` : hintId} onClick={() => { setOpen(!isOpen) }}>
+        <span className="pm-setting-text">
+          <span className="pm-setting-label" id={labelId}>{label}</span>
+          <span className="pm-setting-hint" id={hintId}>{description}</span>
         </span>
-      </div>
-      <div className="pm-advanced-body" id={bodyId} hidden={!isOpen}>{children}</div>
+        {edited > 0 ? <span className="pm-more-note" id={noteId}>{t('settings.more.edited', { n: edited })}</span> : null}
+        <Icon name="chevronDownMedium" size={14} className="pm-more-chevron" />
+      </button>
+      <div className="pm-more-body" id={bodyId} hidden={!isOpen}>{children}</div>
     </>
   )
 }
@@ -236,19 +260,29 @@ export const settingsCss = `
 .pm-setting--sub { padding-left: 16px; }
 .pm-setting + .pm-setting--sub { border-top: 0; padding-top: 0; }
 .pm-setting--switch { flex-direction: row; justify-content: space-between; gap: 24px; }
+/* 左列至少 240px：放不下右边的控件时整个控件折到下一行、从左边排起 */
+.pm-setting--side { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 24px; }
+.pm-setting--side > .pm-setting-text { flex: 1 1 240px; }
+.pm-setting-control { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; max-width: 100%; }
+.pm-setting-control > input.pm-input { width: 160px; }
 .pm-setting-text { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
 .pm-setting-row { display: flex; align-self: stretch; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
 .pm-setting-head { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pm-setting-label { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--pm-text); }
 .pm-setting-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
+/* 句末有「i」时右边留出它的位置，见 settings/controls.tsx 的 .pm-info */
+.pm-setting-hint:has(.pm-info) { padding-right: 24px; }
 .pm-setting--disabled .pm-setting-label { color: var(--pm-text-3); }
-/* 「高级」折叠区：里面的项包在折叠区里，.pm-setting + .pm-setting 够不着第一项，单独补上那条细线 */
-.pm-advanced-body > .pm-setting:first-child { border-top: .5px solid var(--pm-line); }
-/* 按钮热区放大到 24px 高、悬停浅底（同宿主「更多字体设置」按钮），负外边距抵掉内边距，文字不挪位 */
-.pm-advanced .pm-dreams-fold { min-height: 24px; margin: -3px -6px; padding: 0 6px; border-radius: var(--dsw-radius-sm, 8px); }
-.pm-advanced .pm-dreams-fold:hover { background: var(--pm-hover); }
-/* 「已改 N 项」和按钮同为次文字色，读成一组 */
-.pm-advanced-note { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+/* 折叠行：整行一个按钮，和上一项之间的细线照旧由 .pm-setting + .pm-setting 画 */
+.pm-more { flex-direction: row; align-items: center; gap: 12px; width: 100%; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+.pm-more .pm-setting-text { flex: 1; }
+.pm-more-note { flex: none; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-more-chevron { flex: none; color: var(--pm-text-2); transition: transform 120ms ease; }
+.pm-more:hover .pm-more-chevron { color: var(--pm-text); }
+.pm-more[aria-expanded='true'] .pm-more-chevron { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .pm-more-chevron { transition: none; } }
+/* 折叠区里的项包在折叠区里，.pm-setting + .pm-setting 够不着第一项，单独补上那条细线 */
+.pm-more-body > .pm-setting:first-child { border-top: .5px solid var(--pm-line); }
 /* 上 14px 同设置项，下 16px 让网格离外框和分隔线一样远 */
 .pm-subgroup { padding: 14px 0 16px; }
 .pm-subgroup + .pm-subgroup { border-top: .5px solid var(--pm-line); }

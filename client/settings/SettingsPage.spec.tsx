@@ -83,6 +83,7 @@ describe('四个标签页的渲染', () => {
     expect(screen.getByLabelText('带入上限（token）')).toHaveValue('6000')
     expect(screen.getByText('每次对话开头自动带入的记忆最多用多少 token。')).toBeInTheDocument()
     expect(tab('超出上限时', '严格按上限')).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('button', { name: '关于超出上限时' }))
     expect(screen.getByText(/自动放宽：超出的照常带入/)).toBeInTheDocument()
     expect(screen.getByText(/严格按上限：超出的不带入/)).toBeInTheDocument()
     expect(tab('核对溯源策略', '主动核对')).toHaveAttribute('aria-selected', 'true')
@@ -101,6 +102,7 @@ describe('四个标签页的渲染', () => {
     expect(screen.getByText('健康分低于 60 分，或冲突超过 14 天没处理时，提醒你。')).toBeInTheDocument()
     fireEvent.click(tab('提醒的灵敏度', '积极'))
     expect(screen.getByText('健康分低于 80 分，或冲突超过 3 天没处理时，提醒你。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '关于适用所有项目的记忆放到' }))
     expect(screen.getByText(/AGENTS.md：由 DeepSeek Harness 直接读取，插件不再管理/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看最近删除 ›' }))
     expect(onOpen).toHaveBeenCalledWith({ view: 'deleted', scope: { kind: 'all' } })
@@ -149,7 +151,7 @@ describe('保存：revision 冻结、冲突、非法值', () => {
     { before: true, after: false, result: '另一窗口已清除，直接写地址' },
   ])('换地址时向宿主重读 key，$result', async ({ before, after }) => {
     const value = structuredClone(DEFAULT_SECTION)
-    value.search.semantic.baseUrl = 'https://old.test/v1'
+    value.search.semantic = { ...value.search.semantic, enabled: true, baseUrl: 'https://old.test/v1', model: 'emb' }
     const ref = value.search.semantic.apiKeyRef
     const form = createFakeConfigForm({ value })
     const refused = { ok: false as const, error: { code: 'gateway/internal', message: '读写失败' } }
@@ -530,7 +532,8 @@ describe('设置项的说明和控件关联', () => {
     renderInShell(<SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} />, gateway)
     open('怎么管')
     const item = (await screen.findByRole('combobox', { name: '推理强度' })).closest<HTMLElement>('.pm-setting')!
-    const hint = [...item.querySelectorAll(':scope > .pm-setting-hint')].at(-1)!.textContent!
+    const hint = '改动立即生效，不用点保存。'
+    expect(within(item).getByText(hint)).toBeInTheDocument()
     for (const name of ['体检用的模型', '推理强度']) expect(describedText(within(item).getByRole('combobox', { name }))).toContain(hint)
   })
 })
@@ -548,10 +551,10 @@ function undescribed(panel: HTMLElement): { count: number; missing: string[] } {
   let count = 0
   const missing: string[] = []
   for (const item of panel.querySelectorAll<HTMLElement>('.pm-setting')) {
-    // 设置项自己的说明画在最后（控件自带的说明、提示在它前面）
-    const hint = [...item.querySelectorAll(':scope > .pm-setting-hint, :scope > .pm-setting-text > .pm-setting-hint')].at(-1)?.textContent
+    // 上下排的项自己的说明画在最后（控件自带的说明、提示在它前面）；左右排的项说明画在左列第一段（状态行在它后面）
+    const hint = (item.querySelector(':scope > .pm-setting-text > .pm-setting-hint') ?? [...item.querySelectorAll(':scope > .pm-setting-hint')].at(-1))?.textContent
     // 说明句末的「i」长在说明里，自己不念说明（读屏说明不含它，另有测试）
-    const controls = [...item.querySelectorAll('input, select, textarea, button')].filter(el => !el.classList.contains('pm-info-btn'))
+    const controls = [...item.querySelectorAll('input, select, textarea, button'), ...(item.matches('button') ? [item] : [])].filter(el => !el.classList.contains('pm-info-btn'))
     if (hint === undefined || hint === null || controls.length === 0) continue
     count++
     for (const control of controls) {
@@ -672,6 +675,18 @@ describe('体检用的模型', () => {
     expect(within(checkupItem()).getByText('没存上，再选一次试试。')).toBeInTheDocument()
   })
 
+  it('列表是空的：说明先在 DeepSeek Harness 里添加提供方或登录；列表还在读时不写', async () => {
+    let answer = () => {}
+    setupModel({
+      respond: command => command.cmd === 'list-models'
+        ? new Promise((resolve) => { answer = () => { resolve({ ok: true, cmd: command.cmd, providers: [] }) } })
+        : { ok: true, cmd: command.cmd },
+    })
+    expect(screen.queryByText(/还没有能选的模型/)).toBeNull()
+    await act(async () => { answer() })
+    expect(within(checkupItem()).getByText(/^DeepSeek Harness 里还没有能选的模型：先在 DeepSeek Harness 的设置里添加模型提供方/)).toBeInTheDocument()
+  })
+
   it('列模型失败：说明没读到，只剩跟随', async () => {
     const { picker } = setupModel({ respond: command => ({ ok: false, cmd: command.cmd, code: 'failed' }) })
     expect(await within(checkupItem()).findByText('没读到能选的模型，稍后再打开这页试试。')).toBeInTheDocument()
@@ -715,7 +730,8 @@ describe('体检用的模型', () => {
     expect(picker()).toBeDisabled()
     const item = picker().closest('.pm-setting')!
     expect(item).toHaveClass('pm-setting--disabled')
-    expect(item.querySelector(':scope > .pm-setting-hint')).toHaveTextContent(/^体检已在配置文件里关闭$/)
+    expect(picker()).toHaveAccessibleDescription('体检已在配置文件里关闭')
+    expect(item).not.toHaveTextContent('改动立即生效')
     expect(sent(gateway, 'list-models')).toEqual([])
   })
 
@@ -1016,10 +1032,10 @@ describe('体检用的模型', () => {
 describe('体检小节的「自动体检」', () => {
   const item = () => screen.getByText('自动体检', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 
-  it('说明指到记忆页「记忆体检」的「体检设置」；点「去记忆页「记忆体检」 ›」打开「总览」的记忆体检页并滚到体检设置', () => {
+  it('说明指到记忆页顶部的「治理策略」；点「去记忆页「记忆体检」 ›」打开「总览」的记忆体检页，落在「治理策略」', () => {
     const { onOpen } = setup()
     open('怎么管')
-    expect(item()).toHaveTextContent('在记忆页「记忆体检」的「体检设置」里按范围设多久自动体检一次。')
+    expect(item()).toHaveTextContent('在记忆页顶部的「治理策略」里，按范围设多久自动体检一次。')
     expect(item()).not.toHaveTextContent('标题行')
     fireEvent.click(within(item()).getByRole('button', { name: '去记忆页「记忆体检」 ›' }))
     expect(onOpen).toHaveBeenCalledWith({ view: 'checkup', scope: { kind: 'all' }, section: 'settings' })
@@ -1040,13 +1056,16 @@ describe('体检小节的「单次体检的 token 上限」', () => {
   const less = () => within(cap()).getByRole('button', { name: '少 5 万' })
   const more = () => within(cap()).getByRole('button', { name: '多 5 万' })
   const capValue = (tokenCap: unknown) => section({ governance: { ...DEFAULT_SECTION.governance, scan: { tokenCap } } })
-  const HINT = '一次体检最多发给模型多少 token（估算），记忆梦境里的体检也按它算。查不完的留到下一次体检接着查；调高能一次查更多，用量也更多。默认 200,000，可调 100,000–1,000,000。'
+  const HINT = '单次体检发送给模型的 token 上限（估算值）。'
+  const INFO = ['记忆梦境里的体检也按它算。', '查不完的留到下一次体检接着查；调高能一次查更多，用量也更多。', '默认 200,000，可调 100,000–1,000,000。']
 
-  it('缺省 200,000 token，说明写清是什么、查不完怎么办、范围；加一次 250,000，保存确认写前后值，只写 governance.scan.tokenCap', async () => {
+  it('缺省 200,000 token，说明写清是什么，「i」里写查不完怎么办、范围；加一次 250,000，保存确认写前后值，只写 governance.scan.tokenCap', async () => {
     const { form } = setup()
     open('怎么管')
     expect(cap()).toHaveTextContent('200,000 token')
     expect(cap()).toHaveAccessibleDescription(HINT)
+    fireEvent.click(within(checkupPart()).getByRole('button', { name: '关于单次体检的 token 上限' }))
+    for (const text of INFO) expect(within(checkupPart()).getByText(text)).toBeInTheDocument()
     fireEvent.click(more())
     expect(cap()).toHaveTextContent('250,000 token')
     expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
@@ -1104,43 +1123,40 @@ describe('体检小节的「单次体检的 token 上限」', () => {
     const enT = createTranslator(en)
     expect(enT('settings.scanTokenCap.label')).toBe('Token limit per checkup')
     expect(enT('settings.scanTokenCap.value', { n: '200,000' })).toBe('200,000 tokens')
-    expect(enT('settings.scanTokenCap.hint')).toBe('The most tokens (estimated) one checkup sends to the model; checkups inside Brewing Dreams use it too. Whatever doesn’t fit continues in the next checkup. Raising it checks more at once and uses more tokens. Default 200,000; adjustable from 100,000 to 1,000,000.')
+    expect(enT('settings.scanTokenCap.hint')).toBe('The most tokens one checkup sends to the model (estimated).')
+    expect(enT('settings.scanTokenCap.info.dreams')).toBe('Checkups inside Brewing Dreams use this limit too.')
+    expect(enT('settings.scanTokenCap.info.rest')).toBe("Whatever doesn't fit continues in the next checkup. Raising it checks more at once and uses more tokens.")
+    expect(enT('settings.scanTokenCap.info.range')).toBe('Default 200,000; adjustable from 100,000 to 1,000,000.')
   })
 })
 
-describe('怎么用 › 检索的「高级」：每次检索最多返回', () => {
+describe('怎么用 › 检索：每次检索最多返回', () => {
   const searchPart = () => screen.getByRole('heading', { level: 3, name: '检索' }).closest('section')!
-  const advanced = () => within(searchPart()).getByRole('button', { name: '高级' })
   const budget = () => within(searchPart()).getByRole('group', { name: '每次检索最多返回' })
   const less = () => within(budget()).getByRole('button', { name: '少 1,000 字' })
   const more = () => within(budget()).getByRole('button', { name: '多 1,000 字' })
   const searchValue = (outputCharBudget: unknown) => section({ search: { ...DEFAULT_SECTION.search, outputCharBudget } })
-  const HINT = '每次检索最多返回给 Agent 多少个字符。默认 8,000，可调 3,000–8,000。'
+  const HINT = '单次检索返回给 Agent 的字符数上限。'
 
-  it('「高级」在检索卡最后、默认收起；点开后缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位、默认和范围，没有「i」', () => {
+  it('排在段数后面、语义检索前面，一直显示；缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位，「i」里写默认和范围', () => {
     setup()
     open('怎么用')
-    // 折叠区外最后一项是段数，之后是折叠行和紧跟的折叠区（卡里最后一个元素）
-    const labels = [...searchPart().querySelectorAll('.pm-group-card > .pm-setting .pm-setting-label')].map(el => el.textContent)
-    expect(labels.at(-1)).toBe('每次检索最多几段原话')
-    const row = advanced().closest('.pm-setting')!
-    expect(row.nextElementSibling).toBe(searchPart().querySelector('.pm-group-card')!.lastElementChild)
-    expect(advanced()).toHaveAttribute('aria-expanded', 'false')
-    expect(within(searchPart()).queryByRole('group', { name: '每次检索最多返回' })).toBeNull()
-    fireEvent.click(advanced())
+    const labels = [...searchPart().querySelectorAll('.pm-setting-label')].map(el => el.textContent)
+    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
     expect(budget()).toHaveTextContent('8,000 字')
     expect(budget()).toHaveAccessibleDescription(HINT)
-    expect(within(budget().closest('.pm-setting') as HTMLElement).queryByRole('button', { name: /^关于/ })).toBeNull()
+    fireEvent.click(within(budget().closest('.pm-setting') as HTMLElement).getByRole('button', { name: '关于每次检索最多返回' }))
+    expect(within(searchPart()).getByText('默认 8,000，可调 3,000–8,000。')).toBeInTheDocument()
     expect(more()).toBeDisabled()
     fireEvent.click(less())
     expect(budget()).toHaveTextContent('7,000 字')
+    expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
   })
 
-  it('配置文件里写 12,000：照实显示、算已改，加号置灰，减一次到 8,000 字', () => {
+  it('配置文件里写 12,000：照实显示、不带「已改」，加号置灰，减一次到 8,000 字', () => {
     setup({ value: searchValue(12_000) })
     open('怎么用')
-    expect(within(searchPart()).getByText('已改 1 项')).toBeInTheDocument()
-    fireEvent.click(advanced())
+    expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
     expect(budget()).toHaveTextContent('12,000 字')
     expect(more()).toBeDisabled()
     fireEvent.click(less())
@@ -1148,28 +1164,23 @@ describe('怎么用 › 检索的「高级」：每次检索最多返回', () =>
     expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
   })
 
-  it('配置文件里写 2,000：显示 3,000 字（服务端拿去和阈值比的值）、算已改，减号置灰', () => {
+  it('配置文件里写 2,000：显示 3,000 字（服务端拿去和阈值比的值）、不带「已改」，减号置灰', () => {
     setup({ value: searchValue(2000) })
     open('怎么用')
-    expect(advanced()).toHaveAccessibleDescription('已改 1 项')
-    fireEvent.click(advanced())
     expect(budget()).toHaveTextContent('3,000 字')
     expect(less()).toBeDisabled()
-    expect(within(budget().closest('.pm-setting') as HTMLElement).getByText('已改')).toBeInTheDocument()
+    expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
   })
 
-  it('配置文件里写 8,000.9：显示 8,000 字，不算已改', () => {
+  it('配置文件里写 8,000.9：显示 8,000 字', () => {
     setup({ value: searchValue(8000.9) })
     open('怎么用')
-    expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
-    fireEvent.click(advanced())
     expect(budget()).toHaveTextContent('8,000 字')
   })
 
   it('检索来源是只查记忆时照常能调', () => {
     setup({ value: section({ search: { ...DEFAULT_SECTION.search, source: 'memory' } }) })
     open('怎么用')
-    fireEvent.click(advanced())
     expect(budget().closest('.pm-setting')).not.toHaveClass('pm-setting--disabled')
     expect(less()).toBeEnabled()
   })
@@ -1177,7 +1188,6 @@ describe('怎么用 › 检索的「高级」：每次检索最多返回', () =>
   it('改了以后「怎么用」页签带圆点；保存确认写「每次检索最多返回：8,000 字 → 7,000 字」、不提重新带入，只写 search.outputCharBudget', async () => {
     const { form } = setup()
     open('怎么用')
-    fireEvent.click(advanced())
     fireEvent.click(less())
     expect(screen.getByRole('tab', { name: /^怎么用/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).toBeNull()
@@ -1189,26 +1199,24 @@ describe('怎么用 › 检索的「高级」：每次检索最多返回', () =>
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'outputCharBudget'], value: 7000 }])
   })
 
-  it('配置只读时五个步进项都置灰，「高级」照常能点开', () => {
+  it('配置只读时五个步进项都置灰，「更多运行条件」照常能点开', () => {
     setup({ writable: false })
     open('怎么用')
-    fireEvent.click(advanced())
     for (const button of within(budget()).getAllByRole('button')) expect(button).toBeDisabled()
     open('怎么管')
     const dreams = screen.getByRole('heading', { level: 3, name: /^记忆梦境/ }).closest('section')!
-    fireEvent.click(within(dreams).getByRole('button', { name: '高级' }))
+    fireEvent.click(within(dreams).getByRole('button', { name: '更多运行条件' }))
     for (const name of ['两次运行的最短间隔', '记忆变化最少', '新消息最少', '最短空闲时间']) {
       for (const button of within(within(dreams).getByRole('group', { name })).getAllByRole('button')) expect(button).toBeDisabled()
     }
   })
 
-  it('英文界面：Advanced、「1 edited」、五项的名称和值都有英文，新文案里没有 host', () => {
+  it('英文界面：More run conditions、「3 edited」、五项的名称和值都有英文，文案里没有 host', () => {
     const form = createFakeConfigForm({ value: section({ search: { ...DEFAULT_SECTION.search, outputCharBudget: 5000 }, brewingDreams: { ...DEFAULT_SECTION.brewingDreams, minIntervalDays: 1, minChanges: 1, minNewMessages: 1, idleMinutes: 1 } }) })
     render(<PanelShell gateway={createFakeGateway({ views: { library: library(3) } })} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to use/ }))
     const how = screen.getByRole('tabpanel', { name: /^How to use/ })
-    expect(within(how).getByText('1 edited')).toBeInTheDocument()
-    fireEvent.click(within(how).getByRole('button', { name: 'Advanced' }))
+    expect(within(how).queryByText(/edited/i)).toBeNull()
     const search = within(how).getByRole('group', { name: 'Max length per search' })
     expect(search).toHaveTextContent('5,000 characters')
     expect(within(search).getByRole('button', { name: '1,000 characters fewer' })).toBeEnabled()
@@ -1216,13 +1224,13 @@ describe('怎么用 › 检索的「高级」：每次检索最多返回', () =>
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to manage/ }))
     const manage = screen.getByRole('tabpanel', { name: /^How to manage/ })
     expect(within(manage).getByText('3 edited')).toBeInTheDocument()
-    fireEvent.click(within(manage).getByRole('button', { name: 'Advanced' }))
+    fireEvent.click(within(manage).getByRole('button', { name: 'More run conditions' }))
     expect(within(manage).getByRole('group', { name: 'Minimum interval between runs' })).toHaveTextContent('1 day')
     expect(within(manage).getByRole('group', { name: 'Minimum changed memories' })).toHaveTextContent('1 memory')
     expect(within(manage).getByRole('group', { name: 'Minimum new messages' })).toHaveTextContent('1 message')
     expect(within(manage).getByRole('group', { name: 'Minimum idle time' })).toHaveTextContent('1 minute')
     expect(within(manage).getAllByText('Edited')).toHaveLength(3)
-    const keys = Object.keys(en).filter(k => /^settings\.(advanced|dreamsTrigger|dreamsInterval|dreamsChanges|dreamsMessages|dreamsIdle|searchOutput)\b/.test(k))
+    const keys = Object.keys(en).filter(k => /^settings\.(more|moreConditions|dreamsInterval|dreamsChanges|dreamsMessages|dreamsIdle|searchOutput)\b/.test(k))
     expect(keys.length).toBeGreaterThan(20)
     for (const key of keys) {
       expect(en[key as keyof typeof en]).not.toMatch(/\bhost\b/i)

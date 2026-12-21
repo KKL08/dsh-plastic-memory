@@ -64,7 +64,7 @@ export interface NavTarget {
    */
   level?: PendingLevel
   /**
-   * 处理视图要跳到的第一条带「新」的条目（体检页结果行的链接）：todo = 严重或需处理里的，advice = 建议关注里的，any = 不限。
+   * 处理视图要跳到的第一条带「新」的条目（体检页概览卡的链接）：todo = 严重或需处理里的，advice = 建议关注里的，any = 不限。
    * 滚到视野中间、闪一次并接住焦点；没有带「新」的落在处理视图顶部。和 level 一样只对写它的那次导航有效。
    */
   newItem?: NewItemJump
@@ -83,7 +83,8 @@ export interface NavTarget {
    */
   decisionId?: string
   /**
-   * 页内要滚到的那一块，焦点落在它的标题上：runs 是记忆梦境页的运行记录，settings 是记忆体检页的体检设置（设置页「自动体检」的链接）。
+   * 页内要滚到的那一块，焦点落在它的标题上：runs 是记忆梦境页的运行记录，settings 是顶部「治理策略」里的自动体检频率按钮（设置页「自动体检」的链接），
+   * 开了记忆梦境的范围没有这个按钮，落在「治理策略」小标题上。
    * 只对写它的那次导航有效。
    */
   section?: 'runs' | 'settings'
@@ -192,15 +193,19 @@ export function useNavTarget(nav: NavStore): NavTarget {
   return useSyncExternalStore(nav.subscribe, nav.get)
 }
 
-/** 导航带这一块的 section 时（每次导航一次）：滚到这一块，焦点落在它的标题上。 */
-export function useSectionJump(nav: NavStore, section: NonNullable<NavTarget['section']>, heading: RefObject<HTMLHeadingElement | null>) {
+/**
+ * 导航带这一块的 section 时（每次导航一次）：滚到这一块，焦点落在 landing 上；还没有落点（视图在读）就等到有了再跳。
+ * 这一块在页面最上面的给 scroller，滚到它的顶部，不把上面的标题行滚出去。
+ */
+export function useSectionJump(nav: NavStore, section: NonNullable<NavTarget['section']>, landing: RefObject<HTMLElement | null>, scroller?: RefObject<HTMLElement | null>) {
   const target = useNavTarget(nav)
   const handled = useRef<NavTarget | undefined>(undefined)
   useLayoutEffect(() => {
-    if (target.section !== section || handled.current === target || heading.current === null) return
+    if (target.section !== section || handled.current === target || landing.current === null) return
     handled.current = target
-    heading.current.scrollIntoView?.({ block: 'start' })
-    heading.current.focus({ preventScroll: true })
+    if (scroller?.current != null) scroller.current.scrollTop = 0
+    else landing.current.scrollIntoView?.({ block: 'start' })
+    landing.current.focus({ preventScroll: true })
   })
 }
 
