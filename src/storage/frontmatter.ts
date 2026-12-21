@@ -63,8 +63,8 @@ export type { QuarantineEntry }
 export type DecodeOutcome = ({ ok: true } & DecodedRecord) | ({ ok: false } & QuarantineEntry)
 
 const FENCE = '---\n'
-/** 开围栏：第一行只有 ---，接受 CRLF（手建文件）。 */
-const OPEN_FENCE_RE = /^---\r?\n/
+/** 开围栏：第一行只有 ---，接受 CRLF 和文件开头的 BOM（有的编辑器保存时会加）。 */
+const OPEN_FENCE_RE = /^\uFEFF?---\r?\n/
 /** 闭围栏：独占一行的 ---，接受 CRLF；从开围栏的换行处起找，空 frontmatter（---\n---\n）也能闭合。 */
 const CLOSE_FENCE_RE = /\r?\n---\r?\n/g
 

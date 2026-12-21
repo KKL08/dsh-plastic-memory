@@ -377,6 +377,18 @@ describe('维护点动作 ④：手建 / 手编文件回写', () => {
     expect(await treeEntries(root)).toEqual(before)
   })
 
+  it('编辑器手改正文时在开头加了 BOM：按手改处理，维护后内容和字段都在、文件不再带 BOM；再维护不再动', async () => {
+    const original = record({ id: 'mem_bom', name: '记事本改的', content: '原文', summary: '摘要', tags: ['甲'] })
+    const path = await writeMem(globalDir(), 'bom.md', original)
+    await writeFile(path, `\uFEFF${(await readFile(path, 'utf8')).replace('原文', '改过的正文')}`)
+    const { table } = open()
+    await table.maintain([globalDir()])
+    expect(await mds(globalDir())).toEqual(['bom.md'])
+    expect((await table.locate('mem_bom', {}))!.record).toMatchObject({ name: '记事本改的', content: '改过的正文', summary: '摘要', tags: ['甲'], createdAt: original.createdAt })
+    expect((await readFile(path, 'utf8')).startsWith('---\n')).toBe(true)
+    expect(await writesDuring(() => table.maintain([globalDir()]))).toEqual([])
+  })
+
   it('frontmatter 含保留键的手写文件不回写：键和值原样留着，读取照常报保留键说明', async () => {
     // content 键的值只在 frontmatter 里，回写会把这段文字丢掉；scope 键留着，用户才看得到「已忽略」的提醒
     const raw = '---\nname: 手写\ntype: preference\nscope: global\ncontent: 只写在键里的一句\n---\n\n正文\n'

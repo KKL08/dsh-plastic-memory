@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import fc from 'fast-check'
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -273,6 +273,19 @@ describe('文件形态', () => {
     expect(hit.record.id).toBe('mem_crlf')
     expect(hit.record.content).toBe('第一行\r\n第二行')
     expect((await t.locate('mem_crlf', {}))!.filePath).toBe(join(globalDir(), 'crlf.md'))
+  })
+
+  it('开头带 BOM 的文件照常读出、能按 id 定位，读不改文件', async () => {
+    await mkdir(globalDir(), { recursive: true })
+    const path = join(globalDir(), 'bom.md')
+    const text = '\uFEFF---\r\nid: mem_bom\r\nname: 记事本存的\r\ntype: knowledge\r\n---\r\n\r\n正文\r\n'
+    await writeFile(path, text)
+    const t = open()
+    const read = await t.readScope([globalDir()])
+    expect(read.quarantined).toEqual([])
+    expect(read.records.map(r => [r.record.id, r.record.name, r.record.content])).toEqual([['mem_bom', '记事本存的', '正文']])
+    expect((await t.locate('mem_bom', {}))!.filePath).toBe(path)
+    expect(await readFile(path, 'utf8')).toBe(text)
   })
 
   it('id 带引号与两侧空白（id: "mem_x" / id: \'mem_y\'  ）也能定位', async () => {
