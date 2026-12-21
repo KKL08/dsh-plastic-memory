@@ -192,6 +192,20 @@ const FUSED = { name: '发版步骤', summary: '发版先跑全套再打 tag', t
 const MERGE_AB = { keep: 'mem_a', merge: ['mem_b'], ...FUSED }
 
 describe('合并', () => {
+  it('保留天数对不上时提示分开核实，回复不合并后两条都在，逐条整理照常处理', async () => {
+    await seed([['mem_a', '导出包保留期']], { content: '导出包保留 14 天。' })
+    await seed([['mem_b', '导出包保留期']], { content: '导出包保留 15 天。' })
+    replies = [[]]
+    tidyReplies = [[{ op: 'refresh', id: 'mem_a', summary: '保留 14 天' }, { op: 'refresh', id: 'mem_b', summary: '保留 15 天' }]]
+    expect((await dreamThenTidy()).kind).toBe('completed')
+    expect(await get('mem_a')).toMatchObject({ status: 'active', content: '导出包保留 14 天。', summary: '保留 14 天' })
+    expect(await get('mem_b')).toMatchObject({ status: 'active', content: '导出包保留 15 天。', summary: '保留 15 天' })
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.user).toContain('导出包保留 14 天。')
+    expect(prompts[0]!.user).toContain('导出包保留 15 天。')
+    expect(prompts[0]!.system).toContain('同一件事两边说法不一样（数值、日期、做法对不上）时保持分开：哪边是现在的说法由后面处理矛盾的一步回原对话核实。')
+  })
+
   it('留下的那条改成合并稿，其余软删并记下并进了它；回执在这次运行的批次条目上，组号带着结论身份', async () => {
     const [a, b] = await seed(THREE)
     replies = [[MERGE_AB]]

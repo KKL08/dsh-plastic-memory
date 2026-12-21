@@ -439,7 +439,7 @@ describe('收候选', () => {
 describe('运行收尾', () => {
   /** 决定：出处是 s1 第一轮；细化稿引了助手的话（编号 2），不直接写，交给用户确认。 */
   const DECISION = { id: 'mem_d', type: 'decision', name: '包管理器', content: '项目改用 pnpm。', summary: '用 pnpm', sourceTrail: [anchor('s1', [0, 3], sec(0))] }
-  const REFINE_WITH_ASSISTANT = { result: 'refine', content: '项目改用 pnpm。依据：CI 里缓存快、装得快。', evidence: [1, 2] }
+  const REFINE_WITH_ASSISTANT = { result: 'refine', add: '依据：CI 里缓存快、装得快。', evidence: [1, 2] }
   const proposalsOf = async () => (await decisions.listSettled()).flatMap(d => d.drillDown?.proposals ?? []).map(p => p.memoryId)
 
   it('下钻报告没记上：这一轮按出错收，下次运行重做；存储恢复后再跑，交给用户的稿重新生成并记上；第一轮补回那一版的回执仍撤得掉', async () => {

@@ -110,6 +110,30 @@ describe('代码标出的缺口', () => {
     expect(markGaps({ record: page(), versions: [], hasOpenPremiseChange: false })).toEqual([])
   })
 
+  it('最近一次状态变化只在变化记录里写了原因就不标缺口，更早的原因不能抵用', () => {
+    const older = { at: T, kind: 'state-change', reason: '安装快' }
+    const latest = { at: T + DAY, kind: 'state-change' }
+    const replacement = { at: T + 2 * DAY, kind: 'replace', reason: '旧记录待核实' }
+    const versions = [reasoned('v1', T, older.reason), reasoned('v2', latest.at, undefined)]
+    const gaps = (changeTrail: MemoryRecord['changeTrail']) => markGaps({ record: page({ changeTrail }), versions, hasOpenPremiseChange: false })
+    expect(gaps([replacement, { ...latest, reason: '缓存快' }, older])).not.toContain('missing-reason')
+    expect(gaps([replacement, latest, older])).toContain('missing-reason')
+    expect(gaps([older])).toContain('missing-reason')
+  })
+
+  it('最近一次状态变化只追加了正文、没单独留档，不能沿用上一版的原因', () => {
+    const versions = [reasoned('v1', T, '安装快')]
+    const changeTrail = [{ at: T + DAY, kind: 'state-change' }]
+    expect(markGaps({ record: page({ changeTrail }), versions, hasOpenPremiseChange: false })).toContain('missing-reason')
+  })
+
+  it('连续修改共用一个历史版本时，最后一次写入的原因仍算数', () => {
+    const merged = reasoned('v1', T, undefined)
+    merged.writes.push({ op: 'op_2', at: T + 1, reason: '缓存快' })
+    const changeTrail = [{ at: T + 1, kind: 'state-change' }]
+    expect(markGaps({ record: page({ changeTrail }), versions: [merged], hasOpenPremiseChange: false })).not.toContain('missing-reason')
+  })
+
   it('只看状态变化留下的版本：最近的是补回的或并进来的版本时，看它之前那个状态变化版本', () => {
     const recovered = version('v3', page(), T + 2 * DAY, { kind: RECOVERED_VERSION })
     const merged = version('v4', page({ id: 'mem_x' }), T + 3 * DAY, { kind: MERGED_VERSION, mergedFrom: 'mem_x', mergedFromScope: 'global' })
@@ -317,21 +341,21 @@ describe('补写的判定', () => {
   it('回复不是 JSON 对象读不出；字段类型不对的当没给', () => {
     expect(parseDrillReply('补不上')).toBeUndefined()
     expect(parseDrillReply('[1]')).toBeUndefined()
-    expect(parseDrillReply(JSON.stringify({ result: 'refine', content: 3, summary: ['x'], evidence: [1] }))).toEqual({ result: 'refine', evidence: [1] })
+    expect(parseDrillReply(JSON.stringify({ result: 'refine', add: 3, content: 3, summary: ['x'], evidence: [1] }))).toEqual({ result: 'refine', evidence: [1] })
     expect(parseDrillReply(JSON.stringify({ content: '正文' }))).toEqual({ result: '', content: '正文' })
   })
 
   it('依据全是用户本人的原话：细化直接写，编号去重、按出现先后', () => {
-    expect(judge({ result: 'refine', content: '项目用 pnpm。依据：CI 缓存快。', summary: '用 pnpm', evidence: [1, 1] })).toEqual({
-      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。依据：CI 缓存快。', summary: '用 pnpm' }, refs: [1],
+    expect(judge({ result: 'refine', add: '依据：CI 缓存快。', summary: '用 pnpm', evidence: [1, 1] })).toEqual({
+      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。\n依据：CI 缓存快。', summary: '用 pnpm' }, refs: [1],
     })
-    expect(judge({ result: 'refine', content: '项目用 pnpm。依据：CI 缓存快。', summary: '', evidence: [4, 1] })).toEqual({
-      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。依据：CI 缓存快。' }, refs: [4, 1],
+    expect(judge({ result: 'refine', add: '依据：CI 缓存快。', summary: '', evidence: [4, 1] })).toEqual({
+      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。\n依据：CI 缓存快。' }, refs: [4, 1],
     })
   })
 
   it('依据里有助手的话或工具结果、没给依据、依据不是数组：交给用户', () => {
-    const draft = { result: 'refine', content: '项目用 pnpm。依据：CI 缓存快。' }
+    const draft = { result: 'refine', add: '依据：CI 缓存快。' }
     expect(judge({ ...draft, evidence: [1, 2] })).toMatchObject({ kind: 'hand-over', refs: [1, 2] })
     expect(judge({ ...draft, evidence: [3] })).toMatchObject({ kind: 'hand-over' })
     expect(judge({ ...draft, evidence: [] })).toMatchObject({ kind: 'hand-over', refs: [] })
@@ -341,7 +365,7 @@ describe('补写的判定', () => {
 
   it('引用了表里没有的编号、不是整数的编号：拒收，用户原话一起引用也一样', () => {
     for (const evidence of [[9], [1, 9], [1.5], ['1'], [1, null]]) {
-      expect(judge({ result: 'refine', content: '项目用 pnpm。依据：CI 缓存快。', evidence })).toEqual({ kind: 'skip', reason: 'unknown-ref' })
+      expect(judge({ result: 'refine', add: '依据：CI 缓存快。', evidence })).toEqual({ kind: 'skip', reason: 'unknown-ref' })
     }
   })
 
@@ -354,12 +378,13 @@ describe('补写的判定', () => {
     })
   })
 
-  it('稿不能用：细化缺正文、正文没变、超长；补回缺摘要、事实时间写坏或没给；不认识的结果', () => {
+  it('稿不能用：细化缺补充、只复述原文、超长；补回缺摘要、事实时间写坏或没给；不认识的结果', () => {
     const bad = [
       { result: 'refine', evidence: [1] },
-      { result: 'refine', content: '', evidence: [1] },
-      { result: 'refine', content: current.content, evidence: [1] },
-      { result: 'refine', content: 'x'.repeat(CONTENT_LENGTH_HINT + 1), evidence: [1] },
+      { result: 'refine', content: '改用 npm。', evidence: [1] },
+      { result: 'refine', add: '', evidence: [1] },
+      { result: 'refine', add: current.content, evidence: [1] },
+      { result: 'refine', add: 'x'.repeat(CONTENT_LENGTH_HINT + 1), evidence: [1] },
       { result: 'recover', content: '用 npm', factTime: '2024-03', evidence: [4] },
       { result: 'recover', content: '用 npm', summary: '那时', factTime: '去年', evidence: [4] },
       { result: 'recover', content: '用 npm', summary: '那时', evidence: [4] },
@@ -368,12 +393,21 @@ describe('补写的判定', () => {
     for (const reply of bad) expect(judge(reply)).toEqual({ kind: 'skip', reason: 'draft-unusable' })
   })
 
-  it('稿里的文字先整理：正文去掉首尾空白，摘要和原因折成一行；只有空白的当没给', () => {
-    expect(judge({ result: 'refine', content: '  项目用 pnpm。依据：CI 缓存快。\n', summary: '用\npnpm', evidence: [1] })).toMatchObject({
-      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。依据：CI 缓存快。', summary: '用 pnpm' },
+  it('细化按拼好后的整段检查长度和遮盖占位，换行也占一个字符', () => {
+    const add = '字'.repeat(CONTENT_LENGTH_HINT - current.content.length - 1)
+    expect(judge({ result: 'refine', add, evidence: [1] })).toMatchObject({ kind: 'direct' })
+    expect(judge({ result: 'refine', add: add + '字', evidence: [1] })).toEqual({ kind: 'skip', reason: 'draft-unusable' })
+    expect(judgeDrillReply({ result: 'refine', add: '依据：缓存快。', evidence: [1] }, {
+      current: { content: `账号 ${SECRET_MASK}` }, refs, userRefs,
+    })).toEqual({ kind: 'skip', reason: 'draft-unusable' })
+  })
+
+  it('稿里的文字先整理：补充去掉首尾空白，摘要和原因折成一行；只有空白的当没给', () => {
+    expect(judge({ result: 'refine', add: '  依据：CI 缓存快。\n', summary: '用\npnpm', evidence: [1] })).toMatchObject({
+      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。\n依据：CI 缓存快。', summary: '用 pnpm' },
     })
-    expect(judge({ result: 'refine', content: '项目用 pnpm。依据：CI 缓存快。', summary: '   ', evidence: [1] })).toEqual({
-      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。依据：CI 缓存快。' }, refs: [1],
+    expect(judge({ result: 'refine', add: '依据：CI 缓存快。', summary: '   ', evidence: [1] })).toEqual({
+      kind: 'direct', draft: { kind: 'refine', content: '项目用 pnpm。\n依据：CI 缓存快。' }, refs: [1],
     })
     expect(judge({ result: 'recover', content: '用 npm', summary: '那时\n用 npm', factTime: '2024-03', reason: '后来\n换了', evidence: [4] })).toMatchObject({
       draft: { kind: 'recovered', summary: '那时 用 npm', reason: '后来 换了' },
@@ -385,22 +419,22 @@ describe('补写的判定', () => {
 
   it('稿不能用：只有空白的正文或摘要、去掉空白后和现在一样、补回的正文超长、摘要超长', () => {
     const bad = [
-      { result: 'refine', content: '   ', evidence: [1] },
-      { result: 'refine', content: `  ${current.content}\n`, evidence: [1] },
-      { result: 'refine', content: '项目用 pnpm。依据：快。', summary: 'x'.repeat(TIDY_SUMMARY_MAX + 1), evidence: [1] },
+      { result: 'refine', add: '   ', evidence: [1] },
+      { result: 'refine', add: `  ${current.content}\n`, evidence: [1] },
+      { result: 'refine', add: '依据：快。', summary: 'x'.repeat(TIDY_SUMMARY_MAX + 1), evidence: [1] },
       { result: 'recover', content: '  ', summary: '那时', factTime: '2024-03', evidence: [4] },
       { result: 'recover', content: '用 npm', summary: ' \n ', factTime: '2024-03', evidence: [4] },
       { result: 'recover', content: 'x'.repeat(CONTENT_LENGTH_HINT + 1), summary: '那时', factTime: '2024-03', evidence: [4] },
       { result: 'recover', content: '用 npm', summary: 'x'.repeat(TIDY_SUMMARY_MAX + 1), factTime: '2024-03', evidence: [4] },
     ]
     for (const reply of bad) expect(judge(reply)).toEqual({ kind: 'skip', reason: 'draft-unusable' })
-    expect(judge({ result: 'refine', content: '项目用 pnpm。依据：快。', summary: 'x'.repeat(TIDY_SUMMARY_MAX), evidence: [1] })).toMatchObject({ kind: 'direct' })
+    expect(judge({ result: 'refine', add: '依据：快。', summary: 'x'.repeat(TIDY_SUMMARY_MAX), evidence: [1] })).toMatchObject({ kind: 'direct' })
   })
 
   it('稿里有遮盖的占位（模型把遮过的记忆原样写了回来）：不能用，写下去会把原值换成占位', () => {
     const bad = [
-      { result: 'refine', content: `测试库用 pnpm，本地账号 ${SECRET_MASK}。依据：CI 缓存快。`, evidence: [1] },
-      { result: 'refine', content: '项目用 pnpm。依据：快。', summary: `账号 ${SECRET_MASK}`, evidence: [1] },
+      { result: 'refine', add: `测试库用 pnpm，本地账号 ${SECRET_MASK}。依据：CI 缓存快。`, evidence: [1] },
+      { result: 'refine', add: '依据：快。', summary: `账号 ${SECRET_MASK}`, evidence: [1] },
       { result: 'recover', content: `用 npm，账号 ${SECRET_MASK}`, summary: '那时', factTime: '2024-03', evidence: [4] },
       { result: 'recover', content: '用 npm', summary: `那时 ${SECRET_MASK}`, factTime: '2024-03', evidence: [4] },
       { result: 'recover', content: '用 npm', summary: '那时', factTime: '2024-03', reason: `换了 ${SECRET_MASK}`, evidence: [4] },
@@ -488,6 +522,30 @@ describe('提示词的结构', () => {
     expect(DRILL_REQUEST_SYSTEM_PROMPT.trim()).not.toBe('')
     expect(DRILL_FILL_SYSTEM_PROMPT.trim()).not.toBe('')
     expect(DRILL_REQUEST_SYSTEM_PROMPT).not.toBe(DRILL_FILL_SYSTEM_PROMPT)
+  })
+
+  it('请求和补写都带界面修改时间、遮盖过的变化记录和最近一次改动，细化只让补写缺的话', () => {
+    const rec = record({
+      content: '导出包保留 15 天。',
+      changeTrail: [{ at: T, kind: 'state-change', previous: '保留 7 天', reason: `审计要求 ${SUSPECTED}` }],
+      lastChange: { at: T + DAY, by: 'gui', op: 'edit', kind: 'refine', reason: '改成 15 天' },
+    })
+    const request = buildDrillRequestPrompt([{ record: rec, gaps: [], anchors: [] }])
+    const fill = buildDrillFillPrompt({ record: rec, versions: [], gap: 'missing-reason', dialogue: '[#1] 用户：保留 14 天' })
+    for (const prompt of [request, fill]) {
+      const parsed = JSON.parse(prompt.user.split('\n')[1]!)
+      expect(Array.isArray(parsed) ? parsed[0] : parsed).toMatchObject({
+        updatedAt: '2025-03-02T02:00Z', updatedBy: '用户在界面里修改',
+        changes: [{ at: '2025-03-01T02:00Z', kind: 'state-change', previous: '保留 7 天', reason: `审计要求 ${SECRET_MASK}` }],
+        lastChange: { kind: 'refine', reason: '改成 15 天' },
+      })
+      expect(prompt.user).not.toContain(SUSPECTED_VALUE)
+    }
+    expect(fill.system).toContain('记忆现在的内容以最近一次更新为准。')
+    expect(fill.system).toContain('原对话里早于最近一次更新的说法只用来补原因、背景和过去的状态')
+    expect(fill.system).toContain('说错了、后来被更正的说法不是过去的状态')
+    expect(fill.system).toContain('摘要需要跟着改时给 summary，说法和拼好后的正文一致。')
+    expect(fill.system).toContain('{"result":"refine","add":"要补的话","summary":"可选","evidence":[3]}')
   })
 
   it('请求阶段：候选按 JSON 给出缺口和锚的编号、时间、来自哪版，不给会话 id；记忆遮盖密钥，正文截短，像标题的行折在字符串里', () => {

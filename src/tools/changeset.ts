@@ -51,8 +51,8 @@ export interface ApplyOptions {
   isAllOrNothing?: boolean
   /** 界面里用户亲手定的稿：确认时间记为这一刻；子 agent 写的待确认记录改过就算由用户升档。 */
   isUserConfirmed?: boolean
-  /** 内容取自原话或用户采纳时，调用方指定它定下来的时间。 */
-  asOf?: ContentAsOf
+  /** 内容取自原话或用户采纳时，调用方指定它定下来的时间。inherit：只在原来的内容上补充，沿用目标和依据的时间；梦境的改写缺省就是它。 */
+  asOf?: ContentAsOf | 'inherit'
   /** 补证、状态变化或纠错的出处。 */
   anchor?: ChangeAnchor
   /** 依据按什么指纹比（见 CheckInput.fingerprint）；缺省扫描指纹。 */
@@ -298,7 +298,8 @@ async function readAndCheck(op: ChangeOp, opts: ApplyOptions, deps: ChangesetDep
     if (record !== undefined) basis.set(copyKey(b), record)
   }
   const isContent = (op.kind === 'edit' && !opts.isEditMeta) || op.kind === 'set-validity'
-  const asOf = opts.asOf ?? (opts.by === DREAMS_INITIATOR && target && isContent ? inheritedTime(target, basis.values()) : undefined)
+  const given = opts.asOf ?? (opts.by === DREAMS_INITIATOR && isContent ? 'inherit' : undefined)
+  const asOf = given !== 'inherit' ? given : target && inheritedTime(target, basis.values())
   const check = checkOp(op, { target, basis, progress, asOf, isSecretChecked: opts.isSecretChecked, fingerprint: opts.fingerprint })
   return { scope, target, basis, check, asOf }
 }
