@@ -29,7 +29,7 @@ import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import { restoreCounts, type DreamSnapshots, type RestoreItem } from '../governance/dream-snapshots.ts'
 import { listModelChoices, ModelSelectionUnreadable, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
-import { executeConfirm, type ConfirmOptions } from '../tools/confirm.ts'
+import { executeConfirm, updateRuling, type ConfirmOptions } from '../tools/confirm.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
@@ -1143,6 +1143,8 @@ async function dispatch(
     if (ran.kind === 'done') {
       const unsettled = await settlePlanned(entry, plan, ran.runId, ran.writes, !isRewrite ? undefined : rule !== null ? [target!.ruleId] : baseline ?? undefined)
       if (unsettled === undefined) {
+        // runBatch 对没有变化的稿原样交回读到的记录，只有这时保留方没有内容改动可记。
+        if (!isRewrite && ran.writes.some(w => w.written === keeper)) await updateRuling(deps, copyRefOf(keeper), now, 'keep')
         const snapshotId = (await deps.decisions.listSettled().catch(() => [])).find(d => d.id === entry.id)?.settled?.snapshotId
         return { ok: true, cmd, decisionId: entry.id, memoryIds: ran.writes.map(w => w.memoryId), ...(snapshotId !== undefined ? { snapshotId } : {}) }
       }

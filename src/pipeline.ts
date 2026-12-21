@@ -1170,7 +1170,7 @@ export async function runSavePipeline(
         },
         reason: candidate.changeReason,
         // 这次显式给了事实时间才记进变化记录；空字符串是清除，不算给了
-        ...(change === 'state-change' && candidate.factTime !== undefined && candidate.factTime !== '' ? { givenFactTime: candidate.factTime } : {}),
+        ...(candidate.factTime !== undefined && candidate.factTime !== '' ? { givenFactTime: candidate.factTime } : {}),
         // 合并窗口按会话开；认不出是哪个会话的不并
         ...(session.id !== UNKNOWN_SESSION_ID ? { sessionId: session.id } : {}),
         alsoSnapshot: replaced,

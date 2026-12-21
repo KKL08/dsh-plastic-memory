@@ -35,6 +35,8 @@ export const sourceAnchorSchema = z.object({
   by: z.string().optional(),
   /** 锚的种类：缺省是写入处；quote 是模型保存时引用的过往原话所在的那一轮。开放取值，不认识的按写入处读 */
   kind: z.string().optional(),
+  /** 多句依据里最后一句的时间，定位出处仍用起点。排在已知键最后：旧版本把不认识的键写在后面，两边写出的字节一致。 */
+  saidAt: z.number().optional(),
 }).catchall(openValue)
 export type SourceAnchor = z.infer<typeof sourceAnchorSchema>
 
@@ -80,6 +82,10 @@ export function newMemoryId(now: number): string {
 /** 一组关联和前提的 id：只挂关联的回执记新加的，换作用域时记越界去掉的，界面命令结果里列去掉的。 */
 export const linkIdsSchema = z.object({ related: z.array(z.string()), premises: z.array(z.string()) })
 export type LinkIds = z.infer<typeof linkIdsSchema>
+
+const asOfSchema = z.object({ from: z.number().optional(), to: z.number(), by: z.literal('gui').optional() }).catchall(openValue)
+/** 改写时随内容带过去的时间段。起点不明时只记上限。 */
+export type ContentAsOf = z.infer<typeof asOfSchema>
 
 export const memoryRecordSchema = z.object({
   id: z.string(),
@@ -131,7 +137,7 @@ export const memoryRecordSchema = z.object({
   /** 事实时间：事情什么时候发生、这个状态从什么时候起成立，按用户说的精度存。和有效期、记录时间都分开。 */
   factTime: z.string().refine(isFactTime, '事实时间的写法不认识（接受 YYYY、YYYY-MM、YYYY-MM-DD、带时刻的 ISO 8601）').optional(),
   /** 最近一次内容改动：性质（开放取值，读取用 readChangeKind）、时间、操作 id、发起方、原因。只改元数据的操作和补证不动它。 */
-  lastChange: z.object({ kind: z.string(), at: z.number(), op: z.string(), by: z.string().optional(), reason: z.string().optional() }).catchall(openValue).optional(),
+  lastChange: z.object({ kind: z.string(), at: z.number(), op: z.string(), by: z.string().optional(), reason: z.string().optional(), asOf: asOfSchema.optional() }).catchall(openValue).optional(),
   /** 提交标记：最近一次写这个文件的操作 id，每次写入都更新；只用来判断中断前那次写入落盘了没有。 */
   lastWriteOp: z.string().optional(),
   /** 相关记忆的 id；写入方去重追加、限条数、按作用域校验，读取不限。 */
@@ -154,13 +160,29 @@ export const memoryRecordSchema = z.object({
   /**
    * 变化记录：最近几次状态变化和替换，新的在前，条数和每段文字的上限见 change.ts。只由插件写，细化、纠错、补证不读不写。
    * at 等于那次写入的时刻；previous（之前是什么，旧正文里的一段原文）和 factTime 只有状态变化带；previous、reason 存遮盖密钥、限长之后的文字。
-   * 表头最末一个键：旧版本把不认识的键写在已知键之后，两边键序一致。
    */
   changeTrail: z.array(z.object({
     at: z.number(), kind: z.string(), previous: z.string().optional(), reason: z.string().optional(), factTime: z.string().optional(),
   }).catchall(openValue)).optional(),
+  /** 事实时间是不是沿用下来、说的不是现在这份内容。每次改内容时重算；缺省的按 hasStaleFactTime 的旧记录规则判。 */
+  isFactTimeStale: z.boolean().optional(),
+  /** 用户历次裁决保留这条的时间，撤销时只移除对应的一次。 */
+  ruledAt: z.array(z.number()).optional(),
 })
 export type MemoryRecord = z.infer<typeof memoryRecordSchema>
+
+/**
+ * 事实时间说的是不是以前的内容：界面修改和没有内容时间的旧梦境改写都不动 factTime，之后没有重新给日期就一直算旧的（标记随写入带下去）。
+ * 没有标记的旧记录，看最近一次状态变化给没给日期。
+ */
+export function hasStaleFactTime(record: Pick<MemoryRecord, 'lastChange' | 'isFactTimeStale' | 'changeTrail'>): boolean {
+  const { lastChange, isFactTimeStale, changeTrail } = record
+  const author = lastChange?.asOf ? lastChange.asOf.by : lastChange?.by
+  if (author === 'gui' || author === 'dreams') return true
+  if (isFactTimeStale !== undefined) return isFactTimeStale
+  const state = changeTrail?.find(c => c.kind === 'state-change')
+  return state !== undefined && state.factTime === undefined
+}
 /** 待确认 = 子 agent 写入且还没有主会话或用户升档。只看这两个字段，状态（在用、已删除、过期）由调用处按各自口径过滤。 */
 export function isPendingDelegated(record: Pick<MemoryRecord, 'delegation'>): boolean {
   return record.delegation !== undefined && record.delegation.reviewed === undefined

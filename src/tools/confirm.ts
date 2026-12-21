@@ -504,6 +504,28 @@ async function resolveClaimed(
   return paired.value
 }
 
+/** 裁决和撤销已经成功后，在保留的那份记忆上增减一次时间。写不进只记日志，不改变裁决结果。 */
+export async function updateRuling(
+  deps: Pick<ConfirmToolDeps, 'store' | 'log'>, copy: CopyRef, at: number, action: 'keep' | 'undo',
+): Promise<void> {
+  const log = deps.log ?? console
+  const message = `[plastic-memory] 记忆 ${logLine(copy.memoryId)} 的裁决时间未能更新`
+  try {
+    const written = await deps.store.updateIfLive({ id: copy.memoryId }, r => {
+      const times = [...(r.ruledAt ?? [])]
+      if (action === 'keep') times.push(at)
+      else times.splice(times.lastIndexOf(at), 1)
+      const { ruledAt: _ruledAt, ...rest } = r
+      return times.length ? { ...rest, ruledAt: times } : rest
+    }, scopeOfLedger(copy.scopeKey), {
+      isChanged: r => action === 'undo' && !r.ruledAt?.includes(at),
+    })
+    if (written === undefined && action === 'keep') log.warn(message)
+  } catch (err) {
+    log.warn(`${message}：${logLine(err instanceof Error ? err.message : String(err))}`)
+  }
+}
+
 /** 采纳梦境方案时精确读取所有参与副本，跨项目许可通过后再交给变更集核对依据。 */
 async function adoptDreams(
   entry: PendingDecision,
@@ -527,9 +549,11 @@ async function adoptDreams(
   if (rejected.length > 0) return { kind: 'error', code: 'cross-workspace', rejected, message: `未裁决待处理发现 ${entry.id}，账本条目保留。${crossWorkspaceNote(rejected, [])}` }
   const paired = await deps.decisions.withPairClaim(entry, async (): Promise<ConfirmResult> => {
     const result = await applyChangeset(proposal.ops,
-      { entryId: entry.id, by: 'main', at: now, isSecretChecked: false, isSecret: hasCriticalSecret }, deps)
+      { entryId: entry.id, by: 'main', at: now, isSecretChecked: false, isSecret: hasCriticalSecret,
+        ...(entry.change === 'correct' ? { asOf: { from: now, to: now, by: 'gui' } } : {}) }, deps)
     if (result.groups?.[0]?.state !== 'applied') return { kind: 'error', code: 'stale', message: '梦境方案的依据已失效，保留条目，请重新体检。' }
     await deps.decisions.settle(entry.id, 'adopt', now)
+    if (entry.change === 'state-change') await updateRuling(deps, copyRefOf(records.find(r => r.id === proposal.newer)!), now, 'keep')
     const older = entry.memoryIds.find(id => id !== proposal.newer)!
     // 旧的一方按方案里它的那一份副本清
     const olderCopy = [...copies.values()].find(ref => ref.memoryId === older)!
@@ -571,6 +595,7 @@ async function resolveVersions(
     return { kind: 'error', code: 'stale', message: '用新的替换旧的：依据已失效，保留条目，请重新体检。' }
   }
   await deps.decisions.settle(entry.id, 'as-versions', now)
+  await updateRuling(deps, copyRefOf(current), now, 'keep')
   const alsoCleared = await clearDeleted([copyRefOf(old)], entry.id, deps)
   // 含疑似密钥的旧条目只进最近删除、物理删除时那一版不留（高危的上面已拒绝）：回执照实说，模型转告用户时不说成历史版本。
   // 判实际软删下的那份：入口读过之后别处改了依据指纹不含的字段（如标签），变更集照样应用
@@ -731,6 +756,8 @@ async function resolveEntry(
     } else isUnrecorded = true
   }
 
+  const keptId = vertical && args.verdict === 'keep-left' ? vertMemory?.id : winnerId
+  if (keptId !== undefined) await updateRuling(deps, copyRefOf(members.get(keptId)!), now, 'keep')
   return {
     kind: 'resolved', decisionId: entry.id, verdict: args.verdict, actions, alsoCleared, otherWorkspaces,
     ...(isUnrecorded ? { isUnrecorded: true as const } : {}), ...(isHardDeleted ? { isHardDeleted: true as const } : {}),

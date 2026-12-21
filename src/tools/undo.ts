@@ -22,6 +22,7 @@ import type { RecoveredVersionReceipt } from '../governance/schema.ts'
 import { hasDropped, linksOutside, restoreLinks, withoutLinks, type DroppedLinks } from '../links.ts'
 import { hasPendingReceipts, receiptsOfEntry, revertChange, settleOpenGroups, withdrawVersion } from './changeset.ts'
 import { copyKey, firstRevertBlock, revertedAll, type ChangeReceipt, type UndoRevertCheck } from '../governance/changeset.ts'
+import { updateRuling } from './confirm.ts'
 import { premiseBlockOf, type PremiseBlock } from './undo-premise.ts'
 import { crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
 
@@ -542,7 +543,20 @@ async function settleUndo(entry: UndoableEntry, rule: UndoRule, deps: UndoDeps, 
   if (rule.fate === 'remove') await deps.decisions.remove(entry.id)
   else if (rule.fate === 'mark-undone') await deps.decisions.markUndone(entry.id)
   else await deps.decisions.unsettle(entry.id)
-  const { snapshotId } = entry.settled
+  const { snapshotId, verdict, at } = entry.settled
+  // 只删败方的融合没有保留方的改写回执。采纳纠错没有败方，内容时间已随回执还原。
+  const loser = verdictLoser(entry, verdict)
+  const isUnchangedMerge = verdict === 'plan-applied' && !entry.changes?.some(c => c.kind === 'edit')
+  let kept: string | undefined
+  if (verdict === 'keep-left') kept = entry.memoryIds[0]
+  if (verdict === 'keep-right') kept = entry.memoryIds[1]
+  if (loser !== undefined && (verdict === 'as-versions' || verdict === 'adopt' || isUnchangedMerge)) {
+    kept = entry.memoryIds.find(id => id !== loser)
+  }
+  if (kept !== undefined) {
+    const scopeKey = entry.workspaces?.[entry.memoryIds.indexOf(kept)]
+    if (scopeKey !== undefined) await updateRuling(deps, { memoryId: kept, scopeKey }, at, 'undo')
+  }
   return { kind: 'undone', decisionId: entry.id, restored, ...(snapshotId !== undefined ? { snapshotId } : {}) }
 }
 

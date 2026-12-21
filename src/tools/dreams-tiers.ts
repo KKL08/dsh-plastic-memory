@@ -3,6 +3,7 @@ import { isAbsolute, resolve, sep } from 'node:path'
 import type { MemoryStore } from '../store.ts'
 import { isUserRaised, type PendingDecisionsStore } from '../governance/decisions.ts'
 import type { DreamsStore, ResolveCursor } from '../governance/dreams-records.ts'
+import { asOf, settledAt } from '../governance/memory-timeline.ts'
 import { drillAnchorKey, type DrillAnchor } from '../governance/drill-down.ts'
 import {
   buildTierPrompt, contentAnchorOf, dispositionOf, isImportant, isPairInScope, judgeConfidence, olderBoundNote, pairBasis, parseTierReply,
@@ -371,9 +372,12 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
           if (locked(checked.pair)) { skip('locked'); continue }
           if (hasSecretNow(checked.pair)) { skip('basis-changed'); continue }
           if (ctx.shouldStop()) return
-          const result = await ctx.apply(ops, { afterCommit: () => [resolvedFindingStep({
-            entryId: entry.id, ...(change === 'state-change' ? { olderId: older.id, olderScope: workspaceLabel(older) } : {}),
-          })] })
+          const result = await ctx.apply(ops, {
+            ...(change === 'correct' ? { asOf: asOf(settledAt(newer)) } : {}),
+            afterCommit: () => [resolvedFindingStep({
+              entryId: entry.id, ...(change === 'state-change' ? { olderId: older.id, olderScope: workspaceLabel(older) } : {}),
+            })],
+          })
           if (result.outcomes.some(o => o.kind === 'skipped' && o.reason === 'quota')) ctx.markUnprocessed(entry.memoryIds)
           const group = resolveGroupId(ctx.runId, conclusion)
           if (result.groups?.find(g => g.group === group)?.state !== 'applied') continue

@@ -2,7 +2,7 @@ import { instructionFixture, instructionPromptFixture } from './helpers/instruct
 import { describe, expect, it } from 'vitest'
 import { compatRules } from '../src/governance/rule-routing.ts'
 import { createHash } from 'node:crypto'
-import { SCAN_CONTENT_FIELDS, scanContentFingerprint, scanFingerprint } from '../src/governance/changeset.ts'
+import { SCAN_CONTENT_FIELDS, scanContentFingerprint, scanFingerprint, scanLineFingerprint } from '../src/governance/changeset.ts'
 import { buildSemanticPrompt, semanticMemoryLine, SEMANTIC_PROMPT_VERSION } from '../src/governance/semantic-scan.ts'
 import { SOURCE_CHECK_SYSTEM_PROMPT } from '../src/tools/finding-sources.ts'
 import { batchKey, batchMembers, checkContext, crossWsRows, instructionState, type InstructionState } from '../src/governance/checkup-plan.ts'
@@ -108,4 +108,19 @@ describe('跨项目比较的行', () => {
       expect(crossWsRows([row([good, bad])]), JSON.stringify(bad)).toEqual([])
     }
   })
+})
+
+it('只有已知起点且晚于记录分钟的更新才改变体检行和批次依据', () => {
+  const lastChange = { at: 30000, kind: 'refine', by: 'gui', op: 'o' }
+  const base = record({ id: 'a', lastChange })
+  const line = '- id=a type=knowledge scope=global\n  name: 条目\n  content: 内容\n  summary: 摘要\n  recordedAt: 1970-01-01T00:00Z\n  sourceMode: user-explicit\n  lastChange: refine'
+  for (const r of [base, { ...base, lastChange: { ...lastChange, at: 90000, by: 'dreams' } }]) {
+    expect(semanticMemoryLine(r)).toBe(line)
+    expect(scanLineFingerprint(r)).toBe('99a80e1cad2b1b49295473435b21dcd7b5b951fd')
+    expect(buildSemanticPrompt([r], null).system).not.toContain('updatedAt')
+  }
+  const changed = { ...base, lastChange: { ...lastChange, at: 60000 } }
+  expect(semanticMemoryLine(changed)).toBe(line.replace('  sourceMode', '  updatedAt: 1970-01-01T00:01Z\n  sourceMode'))
+  expect(scanLineFingerprint(changed)).not.toBe(scanLineFingerprint(base))
+  expect(buildSemanticPrompt([base, changed], null).system).toContain('优先看 updatedAt')
 })

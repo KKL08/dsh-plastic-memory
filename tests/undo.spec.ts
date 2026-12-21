@@ -15,6 +15,10 @@ import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
 import { type PendingDecision } from '../src/governance/schema.ts'
 import { asUndoable, undoStateOf } from '../src/governance/undo-rules.ts'
 import { runSavePipeline } from '../src/pipeline.ts'
+import { settledAt } from '../src/governance/memory-timeline.ts'
+import { basisOf } from '../src/governance/changeset.ts'
+import { applyChangeset } from '../src/tools/changeset.ts'
+import { FAKE_SECRET } from './helpers/secrets.ts'
 import { executeConfirm } from '../src/tools/confirm.ts'
 import { executePromote } from '../src/tools/promote.ts'
 import { executeUndo, restoreDeleted, type UndoOutcome } from '../src/tools/undo.ts'
@@ -123,7 +127,7 @@ async function seedSupersede(e: Env) {
 }
 
 /** 冲突裁决：mem_a / mem_b 横向冲突，keep-left 删 mem_b。 */
-async function seedConflict(e: Env, verdict: 'keep-left' | 'keep-right' | 'keep-both' = 'keep-left', workspacePath?: string) {
+async function seedConflict(e: Env, verdict: 'keep-left' | 'keep-right' | 'keep-both' | 'dismiss' | 'exception' = 'keep-left', workspacePath?: string) {
   await e.store.create(record({ id: 'mem_a', name: '甲', content: '用 pnpm', ...at(workspacePath) }))
   await e.store.create(record({ id: 'mem_b', name: '乙', content: '用 npm', ...at(workspacePath) }))
   const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [workspacePath ?? 'global', workspacePath ?? 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ab' }, 1)
@@ -708,5 +712,72 @@ describe('最近删除的恢复', () => {
     const e = env()
     await e.store.create(record({ id: 'mem_live' }))
     expect(errorOf(await e.restore('mem_live')).code).toBe('not-found')
+  })
+})
+
+describe('裁决保留一条记忆', () => {
+  it('两次保留同一条，梦境补完原因再逐次撤销，内容时间回到裁决前', async () => {
+    const e = env()
+    const first = await seedConflict(e)
+    const kept = (await copy(e, 'mem_a'))!
+    expect(kept).toMatchObject({ ruledAt: [NOW], updatedAt: 1, content: '用 pnpm', source: record().source })
+    await e.store.create(record({ id: 'mem_c', content: '用 yarn' }))
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_c', kept.id], workspaces: ['global', 'global'], summary: '包管理器矛盾', fingerprint: 'fp-ca' }, 2)
+    e.clock.now += 100
+    expect((await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-right' }, e.context, e)).kind).toBe('resolved')
+    const read = async () => (await copy(e, kept.id))!
+    expect((await read()).ruledAt).toEqual([NOW, NOW + 100])
+    await e.decisions.addChangeRun('run', { kind: 'edit', summary: '补原因', workspaces: ['global'], memoryIds: [] }, 'batch-edited', NOW + 200)
+    await applyChangeset([{ id: 'reason', kind: 'edit', scopeKey: 'global', memoryId: kept.id, basis: [basisOf(kept)],
+      expect: { content: kept.content }, patch: { content: '用 pnpm，因为速度快' } }],
+    { entryId: 'run', by: 'dreams', at: NOW + 200, isSecretChecked: true }, e)
+    expect((await read()).lastChange?.asOf).toEqual({ to: 1 })
+    expect(settledAt(await read()).to).toBe(NOW + 100)
+    undoneOf(await e.undo(entry.id))
+    expect((await read()).ruledAt).toEqual([NOW])
+    expect(settledAt(await read()).to).toBe(NOW)
+    undoneOf(await e.undo(first))
+    expect((await read()).ruledAt).toBeUndefined()
+    expect(settledAt(await read())).toEqual({ to: 1, isGui: false })
+  })
+
+  it('账本结清记录和败方都被清掉后，胜方仍保留裁决时间', async () => {
+    const e = env()
+    const id = await seedConflict(e, 'keep-right')
+    await e.decisions.remove(id)
+    expect(await e.store.hardDelete({ id: 'mem_a' }, { at: GLOBAL })).toBe(true)
+    expect(await allEntries(e)).toEqual([])
+    expect(await copy(e, 'mem_a')).toBeUndefined()
+    expect(settledAt((await copy(e, 'mem_b'))!)).toEqual({ from: NOW, to: NOW, isGui: false })
+  })
+
+  it.each(['keep-both', 'dismiss', 'exception'] as const)('裁决没有选定一方（%s），两条都不记保留时间', async verdict => {
+    const e = env()
+    await seedConflict(e, verdict)
+    expect((await copy(e, 'mem_a'))!.ruledAt).toBeUndefined()
+    expect((await copy(e, 'mem_b'))!.ruledAt).toBeUndefined()
+  })
+
+  it('物理删除含高危密钥的败方后，保留方仍记着裁决时间', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_a' }))
+    await e.store.create(record({ id: 'mem_b', content: FAKE_SECRET.sk }))
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '冲突', fingerprint: 'fp' }, 1)
+    expect(await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, e.context, e)).toMatchObject({ kind: 'resolved', isHardDeleted: true })
+    expect(await allEntries(e)).toEqual([])
+    expect(await copy(e, 'mem_b')).toBeUndefined()
+    expect(settledAt((await copy(e, 'mem_a'))!)).toEqual({ from: NOW, to: NOW, isGui: false })
+  })
+
+  it('与指令冲突时保留记忆，撤销只去掉这个项目的裁决', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_v' }))
+    await e.store.create(record({ id: 'mem_v', ...at(WS) }))
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_v'], workspaces: [WS], baselineRef: '包管理', summary: '与基线矛盾', fingerprint: 'fp' }, 1)
+    expect((await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, e.context, e)).kind).toBe('resolved')
+    expect((await copy(e, 'mem_v', WS))?.ruledAt).toEqual([NOW])
+    expect((await copy(e, 'mem_v'))?.ruledAt).toBeUndefined()
+    undoneOf(await e.undo(entry.id))
+    expect((await copy(e, 'mem_v', WS))?.ruledAt).toBeUndefined()
   })
 })

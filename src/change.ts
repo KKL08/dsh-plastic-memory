@@ -1,4 +1,5 @@
-import { anchorSourceMode, anchorsOf, isQuoteAnchor, QUOTE_ANCHOR_KIND, type ChangeKind, type ChangeTrailEntry, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
+import { anchorSourceMode, anchorsOf, hasStaleFactTime, isQuoteAnchor, QUOTE_ANCHOR_KIND, type ChangeKind, type ChangeTrailEntry, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
+import type { ContentAsOf } from './record-schema.ts'
 import { clipText } from './save-signals.ts'
 import { maskSecrets } from './secrets.ts'
 
@@ -31,6 +32,8 @@ export interface ChangeAnchor {
   evidence?: { user: boolean; tool: boolean }
   /** 锚起点事件的时间；读不到时取写入时刻。 */
   at?: number
+  /** 多句依据里最后一句的时间，与定位出处的起点分开。 */
+  saidAt?: number
 }
 
 /** 一次内容改动可以带的字段。补证时都不生效。 */
@@ -61,11 +64,14 @@ export interface Change {
   previous?: string
   /** 这次保存显式给了的事实时间：只有状态变化记进变化记录。fields.factTime 带着沿用的旧值，看不出这次给没给，所以单独传。 */
   givenFactTime?: string
+  /** 这份内容定下来的时间，和执行改写的时刻分开。 */
+  asOf?: ContentAsOf
 }
 
 function stampAnchor(anchor: ChangeAnchor, change: string, by: string, at: number, isQuote = false): SourceAnchor {
   return {
     sessionId: anchor.sessionId, eventRange: anchor.eventRange, sourceMode: anchor.sourceMode, at: anchor.at ?? at,
+    ...(anchor.saidAt !== undefined ? { saidAt: anchor.saidAt } : {}),
     ...(anchor.initiator !== undefined ? { initiator: anchor.initiator } : {}),
     ...(anchor.evidence !== undefined ? { evidence: anchor.evidence } : {}),
     change, by,
@@ -131,11 +137,24 @@ export function applyChange(current: MemoryRecord, change: Change): MemoryRecord
     ...current,
     ...change.fields,
     ...provenance,
+    isFactTimeStale: staleFactTime(current, change),
     updatedAt: at,
     lastConfirmedAt: isTrailed || isUserStated ? at : current.lastConfirmedAt,
-    lastChange: { kind, at, op: change.op, by: change.by, ...(change.reason !== undefined ? { reason: change.reason } : {}) },
+    lastChange: {
+      kind, at, op: change.op, by: change.by,
+      ...(change.asOf ? { asOf: change.asOf } : {}),
+      ...(change.reason !== undefined ? { reason: change.reason } : {}),
+    },
     ...(isTrailed ? { stateSince: at, changeTrail: nextChangeTrail(current, change) } : {}),
   }
+}
+
+/** 改完之后事实时间是不是旧内容的：这次给了就不是；状态变化、替换没给就是；其余沿用改之前的判断。没有事实时间的不记。 */
+function staleFactTime(current: MemoryRecord, change: Change): boolean | undefined {
+  const factTime = 'factTime' in change.fields ? change.fields.factTime : current.factTime
+  if (factTime === undefined) return undefined
+  if (change.givenFactTime !== undefined) return false
+  return change.kind === 'state-change' || change.kind === 'replace' || hasStaleFactTime(current)
 }
 
 /** 变化记录里的文字：两级密钥都遮（它只是提示，不需要原文，带了 allowSecret 也遮），再按码点限长。 */

@@ -27,13 +27,13 @@ const HAND_WRITTEN_CONFIDENCE = 0.9
 /**
  * frontmatter 输出的稳定字段序（diff 友好）；digest 不是记录字段，写出时重算。
  * 0.2.1 的新键排在 digest 之后：0.2.0 把不认识的键按原顺序写在 digest 后面，两边排法一致，
- * 新旧版本交替维护同一个文件时字节不变，不会来回改写。changeTrail 排在最末同理：不认识它的版本把它写在所有已知键之后。
+ * 新旧版本交替维护同一个文件时字节不变，不会来回改写。新增顶层键排在最末同理：不认识它的版本把它写在所有已知键之后。
  */
 const FILE_KEY_ORDER = [
   'id', 'name', 'type', 'tags', 'status', 'confidence', 'source',
   'createdAt', 'updatedAt', 'lastConfirmedAt', 'deletedAt', 'validFrom', 'validTo',
   'supersedes', 'summary', 'globalCandidate', 'delegation', 'digest',
-  'sourceTrail', 'stateSince', 'factTime', 'related', 'premises', 'recall', 'locked', 'lockedUntil', 'lastChange', 'lastWriteOp', 'mergedInto', 'changeTrail',
+  'sourceTrail', 'stateSince', 'factTime', 'related', 'premises', 'recall', 'locked', 'lockedUntil', 'lastChange', 'lastWriteOp', 'mergedInto', 'changeTrail', 'isFactTimeStale', 'ruledAt',
 ] as const
 const KNOWN_FILE_KEYS = new Set<string>(FILE_KEY_ORDER)
 
@@ -219,9 +219,23 @@ type MapTime = (at: unknown, label: string) => unknown
 const NESTED_TIME_KEYS: ReadonlyArray<readonly [string, (value: unknown, map: MapTime) => unknown]> = [
   ['delegation', (v, map) => isObject(v) && isObject(v.reviewed) && v.reviewed.at !== undefined
     ? { ...v, reviewed: { ...v.reviewed, at: map(v.reviewed.at, 'delegation.reviewed.at') } } : v],
-  ['lastChange', (v, map) => isObject(v) && v.at !== undefined ? { ...v, at: map(v.at, 'lastChange.at') } : v],
+  ['ruledAt', (v, map) => Array.isArray(v) ? v.map((at, i) => map(at, `ruledAt.${i}`)) : v],
+  ['lastChange', (v, map) => {
+    if (!isObject(v) || v.at === undefined) return v
+    const { asOf } = v
+    return {
+      ...v, at: map(v.at, 'lastChange.at'),
+      ...(isObject(asOf) ? { asOf: {
+        ...asOf, to: map(asOf.to, 'lastChange.asOf.to'),
+        ...(asOf.from !== undefined ? { from: map(asOf.from, 'lastChange.asOf.from') } : {}),
+      } } : {}),
+    }
+  }],
   ['sourceTrail', (v, map) => Array.isArray(v)
-    ? v.map((a: unknown, i) => isObject(a) && a.at !== undefined ? { ...a, at: map(a.at, `sourceTrail.${i}.at`) } : a) : v],
+    ? v.map((a: unknown, i) => isObject(a) && a.at !== undefined ? {
+      ...a, at: map(a.at, `sourceTrail.${i}.at`),
+      ...(a.saidAt !== undefined ? { saidAt: map(a.saidAt, `sourceTrail.${i}.saidAt`) } : {}),
+    } : a) : v],
   ['changeTrail', (v, map) => Array.isArray(v)
     ? v.map((c: unknown, i) => isObject(c) && c.at !== undefined ? { ...c, at: map(c.at, `changeTrail.${i}.at`) } : c) : v],
 ]

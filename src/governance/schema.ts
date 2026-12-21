@@ -445,6 +445,11 @@ export const drillDownReportSchema = z.object({
 })
 export type DrillDownReport = z.infer<typeof drillDownReportSchema>
 
+/** 出稿时的目标。采纳按正文摘要值和内容时间上限复核，整理摘要不影响采纳。 */
+const reviewTargetSchema = z.object({
+  memoryId: z.string(), scopeKey: z.string(), before: z.object({ digest: z.string(), to: z.number() }),
+})
+
 /**
  * 回看补记交给用户的稿：采纳所需的全部数据。evidence 是依据消息的序号和事件时间；range 是出处区间（有依据时是依据的最小到最大，
  * 没有依据时是所在批次的区间）；adopt 是采纳时做什么：新建这一条，或对目标补证（目标按作用域和扫描指纹认那一份）。
@@ -455,6 +460,12 @@ export const reviewDraftSchema = z.object({
   isGlobalCandidate: z.boolean().optional(),
   evidence: z.array(z.object({ seq: z.number(), at: z.number().optional() })),
   range: z.tuple([z.number(), z.number()]),
+  // 采纳方式为 create 时可另带更新稿或历史版本的目标，旧版仍能读出结论本身。
+  update: reviewTargetSchema.extend({
+    change: z.enum(TIER_CHANGE_KINDS), content: z.string(), summary: z.string(), name: z.string().optional(),
+    previous: z.string(), reason: z.string().optional(),
+  }).optional(),
+  recover: reviewTargetSchema.optional(),
   adopt: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('create') }),
     z.object({ kind: z.literal('corroborate'), memoryId: z.string(), scopeKey: z.string(), fingerprint: z.string() }),
@@ -464,7 +475,7 @@ export type ReviewDraftRecord = z.infer<typeof reviewDraftSchema>
 
 /**
  * 回看补记报告里的一条（id 是结论身份的键，同一条只记一次）。kind 是模型给的来历（开放取值），action 是处置：
- * created 新建了、corroborated 补证了、handed 交给用户了（开放取值）。receiptOp 是自动写下那次的回执 op；target 是关系判断里的那条已有记忆。
+ * created 新建了、corroborated 补证了、updated 更新了、recovered 补回了历史版本、handed 交给用户了（开放取值）。receiptOp 是自动写下那次的回执 op；target 是关系判断里的那条已有记忆。
  * draft、draftState 只在交给用户的稿上：open 等用户定、adopted 采纳了（receiptOp、memoryId 随之记上）、dismissed 忽略了。
  */
 export const reviewReportItemSchema = z.object({
@@ -472,6 +483,8 @@ export const reviewReportItemSchema = z.object({
   sessionId: z.string(),
   kind: z.string(),
   action: z.string(),
+  isImportant: z.literal(true).optional(),
+  /** 开放取值，older-than-update 表示这段说法早于当前内容。 */
   reason: z.string().optional(),
   receiptOp: z.string().optional(),
   memoryId: z.string().optional(),

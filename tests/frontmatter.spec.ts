@@ -146,3 +146,19 @@ describe('malformed 判定', () => {
     expect(Object.keys(back.extras)).toEqual([])
   })
 })
+
+it.each([true, false])('内容时间段有起点为 %s 时，各层时间都按 ISO 写入并原样读回', hasFrom => {
+  const asOf = { ...(hasFrom ? { from: 11 } : {}), to: 12, by: 'gui' as const }
+  const r = record({
+    sourceTrail: [{ ...record().source!, change: 'create', at: 1, saidAt: 2 }],
+    lastChange: { kind: 'refine', at: 13, op: 'op', by: 'dreams', asOf },
+    isFactTimeStale: true, ruledAt: [14, 15],
+  })
+  const parsed = splitFrontmatter(encodeRecord(r, {}))
+  const iso = (ms: number) => new Date(ms).toISOString()
+  expect(parsed.data).toMatchObject({
+    sourceTrail: [{ saidAt: iso(2) }], isFactTimeStale: true, ruledAt: [iso(14), iso(15)],
+    lastChange: { asOf: { ...(hasFrom ? { from: iso(11) } : {}), to: iso(12), by: 'gui' } },
+  })
+  expect(decodeRecord(parsed, { scope: 'global' }).record).toEqual(r)
+})

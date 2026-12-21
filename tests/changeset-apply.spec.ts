@@ -1,3 +1,4 @@
+import { usableDates } from '../src/governance/memory-timeline.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,6 +7,7 @@ import { MemoryStore } from '../src/store.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
+import { mergePlan } from '../src/governance/changeset-plans.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../src/governance/changeset.ts'
 import { applyChangeset, receiptsOfEntry, revertChange, type ChangesetDeps } from '../src/tools/changeset.ts'
 import { executeUndo } from '../src/tools/undo.ts'
@@ -396,5 +398,72 @@ describe('快照过了保留窗口', () => {
     const late = await executeUndo({ decisionId: ENTRY }, { workspacePath: undefined }, { ...w.deps, ignores: { unignoreIfSame: async () => false }, now: () => T0 + 400 * 86_400_000 })
     expect(late).toMatchObject({ kind: 'error', code: 'not-found', reason: 'expired' })
     expect((await now(w)).content).toBe('新正文')
+  })
+})
+
+it.each(['state-change', 'correct'] as const)('梦境按对话改写（%s）保留依据和事实日期，撤销还原', async change => {
+  const w = await fileWorld()
+  const original = await seed(w, { factTime: '2023-01', isFactTimeStale: true })
+  const edit = op(original, 'edit', { kind: 'edit', change, previous: original.content, givenFactTime: '2023-02',
+    expect: { content: original.content, factTime: original.factTime }, patch: { content: '新正文', factTime: '2023-02' } })
+  await w.decisions.addChangeRun(ENTRY, { kind: 'edit', summary: '更新', workspaces: ['global'], memoryIds: [] }, 'batch-edited', T0)
+  const anchor = { sessionId: 's2', eventRange: [1, 5] as [number, number], at: T0 + 10, saidAt: T0 + 20, sourceMode: 'user-explicit' }
+  const asOf = { from: T0 + 20, to: T0 + 20 }
+  await applyChangeset([edit], { entryId: ENTRY, by: 'dreams', at: T0 + 1000, isSecretChecked: true, anchor, asOf }, w.deps)
+  const written = await now(w)
+  expect(written).toMatchObject({ lastChange: { asOf }, isFactTimeStale: false, factTime: '2023-02' })
+  expect(usableDates(written).factTime).toBe('2023-02')
+  expect(written.sourceTrail![0]).toMatchObject({ ...anchor, change })
+  if (change === 'state-change') expect(written.changeTrail).toMatchObject([{ previous: original.content, factTime: '2023-02' }])
+  else expect(written.changeTrail).toBeUndefined()
+  await undoAll(w)
+  expect(stable(await now(w))).toEqual(stable(original))
+})
+
+describe('梦境沿用内容时间', () => {
+  const gui = (at: number) => ({ kind: 'refine', op: 'o', at, by: 'gui' })
+  const merge = async (w: World, keeper: MemoryRecord, other: MemoryRecord, content = keeper.content) => {
+    const ops = mergePlan({ group: 'g', keeper, merged: [other], fused: { content } })
+    await w.decisions.addChangeRun(ENTRY, { kind: 'edit', summary: '合并', workspaces: ['global'], memoryIds: [] }, 'batch-edited', T0)
+    const result = await applyChangeset(ops, { entryId: ENTRY, by: 'dreams', at: T0 + 1000, isSecretChecked: true }, w.deps)
+    expect(result.groups).toEqual([{ group: 'g', state: 'applied' }])
+    expect((await now(w, other.id)).status).toBe('deleted')
+    return (await now(w, keeper.id)).lastChange
+  }
+
+  it.each([true, false])('合并稿不变，保留较早的一方为 %s 时仍带上整个时间段，撤销后还原', async keepsEarlier => {
+    const w = await fileWorld()
+    const early = await seed(w, { lastChange: gui(T0) })
+    const late = await seed(w, { id: 'mem_b', lastChange: gui(T0 + 100) })
+    const [keeper, other] = keepsEarlier ? [early, late] : [late, early]
+    expect((await merge(w, keeper, other))?.asOf).toEqual({ from: T0, to: T0 + 100, by: 'gui' })
+    await undoAll(w)
+    expect(stable(await now(w, keeper.id))).toEqual(stable(keeper))
+  })
+
+  it('合并稿和时间相同就不重写，只有界面来源不同时照写', async () => {
+    for (const isGui of [false, true]) {
+      const w = await fileWorld()
+      const keeper = await seed(w, { lastChange: { ...gui(T0), by: 'dreams', asOf: { from: T0, to: T0 } } })
+      const other = await seed(w, { id: 'mem_b', lastChange: isGui ? gui(T0) : keeper.lastChange })
+      const change = await merge(w, keeper, other)
+      if (isGui) expect(change?.asOf).toEqual({ from: T0, to: T0, by: 'gui' })
+      else expect(change).toEqual(keeper.lastChange)
+    }
+  })
+
+  it('改写沿用目标和依据，忽略目标自己的裁决，保留另一方的裁决', async () => {
+    const w = await fileWorld()
+    const a = await seed(w, { lastChange: gui(T0), ruledAt: [T0 + 500] })
+    const b = await seed(w, { id: 'mem_b', ruledAt: [T0 + 200] })
+    expect((await merge(w, a, b, '新稿'))?.asOf).toEqual({ from: T0, to: T0 + 200, by: 'gui' })
+    expect((await now(w)).ruledAt).toEqual([T0 + 500])
+  })
+
+  it('合并时只要有一方的起点不明，改写后也不写起点', async () => {
+    const w = await fileWorld()
+    const a = await seed(w, { lastChange: gui(T0 + 10) })
+    const b = await seed(w, { id: 'mem_b' })
+    expect((await merge(w, a, b, '新稿'))?.asOf).toStrictEqual({ to: T0 + 10, by: 'gui' })
   })
 })

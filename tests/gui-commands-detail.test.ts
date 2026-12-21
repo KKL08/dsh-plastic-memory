@@ -867,6 +867,23 @@ describe('memory-detail：最近的处理（哪些不列、保留期、顺序）
   })
 })
 
+it('裁决撤销之后再撤销期间的界面修改：撤掉的裁决时间不回来', async () => {
+  const e = env()
+  await e.store.create(record({ id: 'mem_a', content: '保留 15 天' }))
+  await e.store.create(record({ id: 'mem_b', content: '保留 14 天' }))
+  const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '矛盾', fingerprint: 'fp' }, 1)
+  ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' }))
+  const ruledAt = async () => (await e.store.get('mem_a', G))!.ruledAt
+  expect(await ruledAt()).toEqual([e.clock.now])
+  e.clock.now += DAY
+  const edited = await editInGui(e, 'mem_a', '保留 15 天，磁盘不够')
+  ok(await e.run({ cmd: 'undo', decisionId: entry.id }))
+  expect(await ruledAt()).toBeUndefined()
+  ok(await e.run({ cmd: 'undo', decisionId: edited }))
+  expect((await e.store.get('mem_a', G))!.content).toBe('保留 15 天')
+  expect(await ruledAt()).toBeUndefined()
+})
+
 describe('memory-detail：最近的处理（之后被动过）', () => {
   it('之后被记忆梦境改过内容：原因带日期，发起方是 dreams', async () => {
     const e = env()

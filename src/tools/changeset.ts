@@ -1,3 +1,4 @@
+import type { ContentAsOf } from '../record-schema.ts'
 import type { ChangeAnchor, ChangeFields } from '../change.ts'
 import { commitChange, isSameRecord, type RelatedRecheckHook } from '../commit-change.ts'
 import { isPendingDelegated, memoryRecordSchema, type LinkIds, type MemoryRecord, type MergedInto } from '../record-schema.ts'
@@ -11,7 +12,8 @@ import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import { CHANGE_RECEIPT_STEP, changeReceiptStep, changeUndoneStep, ledgerSteps } from '../governance/op-steps.ts'
-import { writeGate } from '../governance/write-gate.ts'
+import { inheritedTime } from '../governance/memory-timeline.ts'
+import { DREAMS_INITIATOR, writeGate } from '../governance/write-gate.ts'
 import type { PremiseBlock } from './undo-premise.ts'
 import {
   CREATE_RECEIPT_FIELDS, advance, changeKindOf, checkOp, copyKey, createdFrom, newProgress, receiptOf, revertBlock, reverted,
@@ -49,7 +51,9 @@ export interface ApplyOptions {
   isAllOrNothing?: boolean
   /** 界面里用户亲手定的稿：确认时间记为这一刻；子 agent 写的待确认记录改过就算由用户升档。 */
   isUserConfirmed?: boolean
-  /** 补证的出处。 */
+  /** 内容取自原话或用户采纳时，调用方指定它定下来的时间。 */
+  asOf?: ContentAsOf
+  /** 补证、状态变化或纠错的出处。 */
   anchor?: ChangeAnchor
   /** 依据按什么指纹比（见 CheckInput.fingerprint）；缺省扫描指纹。 */
   fingerprint?: (r: MemoryRecord) => string
@@ -293,8 +297,10 @@ async function readAndCheck(op: ChangeOp, opts: ApplyOptions, deps: ChangesetDep
     const record = await locateCopy(deps.store, b.memoryId, scopeOfLedger(b.scopeKey))
     if (record !== undefined) basis.set(copyKey(b), record)
   }
-  const check = checkOp(op, { target, basis, progress, isSecretChecked: opts.isSecretChecked, ...(opts.fingerprint !== undefined ? { fingerprint: opts.fingerprint } : {}) })
-  return { scope, target, basis, check }
+  const isContent = (op.kind === 'edit' && !opts.isEditMeta) || op.kind === 'set-validity'
+  const asOf = opts.asOf ?? (opts.by === DREAMS_INITIATOR && target && isContent ? inheritedTime(target, basis.values()) : undefined)
+  const check = checkOp(op, { target, basis, progress, asOf, isSecretChecked: opts.isSecretChecked, fingerprint: opts.fingerprint })
+  return { scope, target, basis, check, asOf }
 }
 
 /**
@@ -440,7 +446,7 @@ async function applyInSection(
   const skipped = (reason: ApplySkipReason, memoryId = op.memoryId, detail?: string): OpOutcome =>
     ({ kind: 'skipped', opId: op.id, memoryId, reason, ...(detail !== undefined ? { detail } : {}) })
   return store.writeSection(async (): Promise<OpOutcome> => {
-    const { scope, target, basis, check } = await readAndCheck(op, opts, deps, progress)
+    const { scope, target, basis, check, asOf } = await readAndCheck(op, opts, deps, progress)
     // 组里不用写的一步同样按刚读到的这一版过写入许可：第一步之前的核对之后才上的锁，也不能让同组别的几步照做
     if (check.kind === 'skip' && (check.reason !== 'no-change' || op.group === undefined)) return skipped(check.reason, check.memoryId)
     const lockedId = lockedParty(op, target, basis, opts)
@@ -492,7 +498,10 @@ async function applyInSection(
       prepare,
       by: opts.by,
       at: opts.at,
-      ...(check.kind === 'corroborate' && opts.anchor !== undefined ? { anchor: opts.anchor } : {}),
+      asOf,
+      previous: op.previous,
+      givenFactTime: op.givenFactTime,
+      anchor: kind === 'corroborate' || (opKind === 'edit' && (kind === 'state-change' || kind === 'correct')) ? opts.anchor : undefined,
       ...(check.kind === 'corroborate' ? { isSnapshotForced: true } : {}),
       ...(opts.isUserConfirmed === true ? { isUserConfirmed: true } : {}),
       ...(op.reason !== undefined ? { reason: op.reason } : {}),

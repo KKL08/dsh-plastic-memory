@@ -240,6 +240,31 @@ describe('命中与重查', () => {
     }
   })
 
+  it('内容更新时间晚于记录时间（升级后第一次体检会这样看到）：这一批重发一次，之后照常命中；同一分钟内的不算', async () => {
+    const createdAt = CHECKUP_NOW - DAY_MS
+    const e = await env()
+    const target = record({ id: 'mem_t', name: '原名', content: '原文', createdAt, updatedAt: createdAt, lastChange: { kind: 'refine', at: createdAt + 30_000, by: 'gui', op: 'op_1' } })
+    await e.store.put(target)
+    await e.store.put(record({ id: 'mem_other', name: '别的', createdAt, updatedAt: createdAt }))
+    const m = stubModel()
+    await e.scan({ llm: m })
+    expect(m.calls).toHaveLength(1)
+    // 还在记录的那一分钟里：不算更新，不重发
+    await e.store.put({ ...target, lastChange: { kind: 'refine', at: createdAt + 50_000, by: 'gui', op: 'op_1' } })
+    e.clock.now += 1000
+    await e.scan({ llm: m })
+    expect(m.calls).toHaveLength(1)
+    // 正文没动，只是内容定下来的时间晚于记录那一分钟：模型要看到 updatedAt，这一批重发
+    await e.store.put({ ...target, lastChange: { kind: 'refine', at: createdAt + DAY_MS / 2, by: 'gui', op: 'op_1' } })
+    e.clock.now += 1000
+    await e.scan({ llm: m })
+    expect(m.calls).toHaveLength(2)
+    expect(m.calls[1]).toContain('mem_t')
+    e.clock.now += 1000
+    await e.scan({ llm: m })
+    expect(m.calls).toHaveLength(2)
+  })
+
   it('记忆过期：不进模型、语义发现消失，规则层的过期提示还在；有效期延到未来：重新进；还没生效的照常进', async () => {
     const e = await env()
     const g1 = record({ id: 'mem_g1', name: '甲' })
@@ -1542,9 +1567,9 @@ describe('多批项目轮里的全局记忆', () => {
 })
 
 describe('多批重用现行发现', () => {
-  async function conflict(e: CheckupEnv) {
-    await e.store.put(record({ id: 'mem_left', name: '左边', content: '甲' }))
-    await e.store.put(record({ id: 'mem_right', name: '右边', content: '乙' }))
+  async function conflict(e: CheckupEnv, createdAt = 1) {
+    await e.store.put(record({ id: 'mem_left', name: '左边', content: '甲', createdAt }))
+    await e.store.put(record({ id: 'mem_right', name: '右边', content: '乙', createdAt }))
     await e.store.put(bigRecord({ id: 'mem_pad', content: '长'.repeat(51_000) }))
     return stubModel({ findings: [{ type: 'conflict', ids: ['mem_left', 'mem_right'] }] })
   }
@@ -1564,28 +1589,38 @@ describe('多批重用现行发现', () => {
     expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_left+mem_right'])
   })
 
-  it('裁决删掉的一方从最近删除恢复后，零调用也会重新挂账', async ({ onTestFinished }) => {
-    // 最近删除的保留期按存储时钟算，让它和体检用同一个起点。
-    vi.useFakeTimers({ toFake: ['Date'] })
-    onTestFinished(() => { vi.useRealTimers() })
-    vi.setSystemTime(CHECKUP_NOW)
-    const e = await env({ isLedgerLocked: true })
-    const m = await conflict(e)
-    await e.scan({ llm: m })
-    const [entry] = await e.decisions.list()
-    const result = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: undefined }, {
-      store: e.store, decisions: e.decisions, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), instructions: noInstructions, now: () => e.clock.now,
+  for (const [desc, createdAt, calls] of [
+    ['裁决和创建在同一分钟时零调用', CHECKUP_NOW, 2],
+    ['裁决晚于创建分钟时只重查这对一次', 1, 3],
+  ] as const) {
+    it(`裁决删掉的一方从最近删除恢复后，${desc}，冲突重新挂账`, async ({ onTestFinished }) => {
+      // 最近删除的保留期按存储时钟算，让它和体检用同一个起点。
+      vi.useFakeTimers({ toFake: ['Date'] })
+      onTestFinished(() => { vi.useRealTimers() })
+      vi.setSystemTime(CHECKUP_NOW)
+      const e = await env({ isLedgerLocked: true })
+      const m = await conflict(e, createdAt)
+      await e.scan({ llm: m })
+      expect(m.calls).toHaveLength(2)
+      const [entry] = await e.decisions.list()
+      const result = await executeConfirm({ action: 'resolve', decisionId: entry.id, verdict: 'keep-left' }, { workspacePath: undefined }, {
+        store: e.store, decisions: e.decisions, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), instructions: noInstructions, now: () => e.clock.now,
+      })
+      expect(result.kind).toBe('resolved')
+      expect(await e.decisions.list()).toEqual([])
+      expect((await e.store.get('mem_right'))!.status).toBe('deleted')
+      e.clock.now += 1000
+      expect(await e.store.restoreArchived({ id: 'mem_right' }, { at: GLOBAL, now: e.clock.now })).toBe(true)
+      await e.scan({ llm: m })
+      expect(m.calls).toHaveLength(calls)
+      expect(m.calls.slice(2)).toEqual(calls === 2 ? [] : [['mem_left', 'mem_right']])
+      expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([['mem_left', 'mem_right']])
+      expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_left+mem_right'])
+      e.clock.now += 1000
+      await e.scan({ llm: m })
+      expect(m.calls).toHaveLength(calls)
     })
-    expect(result.kind).toBe('resolved')
-    expect(await e.decisions.list()).toEqual([])
-    expect((await e.store.get('mem_right'))!.status).toBe('deleted')
-    e.clock.now += 1000
-    expect(await e.store.restoreArchived({ id: 'mem_right' }, { at: GLOBAL, now: e.clock.now })).toBe(true)
-    await e.scan({ llm: m })
-    expect(m.calls).toHaveLength(2)
-    expect((await e.decisions.list()).map(d => d.memoryIds)).toEqual([['mem_left', 'mem_right']])
-    expect(findingKeys(await e.view(GLOBAL))).toEqual(['conflict:mem_left+mem_right'])
-  })
+  }
 })
 
 it.each(['未决条目', '有效行', '换模型前的行'])('改过的一端没有共同词时，按%s判断是否要把两条记忆放在一起', async source => {
