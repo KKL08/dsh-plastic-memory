@@ -50,6 +50,11 @@ export function settledAt(record: MemoryRecord): SettledTime {
   return time
 }
 
+/** ruledAt 里除最近一次「仍然有效」之外的：点确认时同一刻也写进 lastConfirmedAt，裁决不写。 */
+export function rulingsOf(record: Pick<MemoryRecord, 'ruledAt' | 'lastConfirmedAt'>): number[] {
+  return (record.ruledAt ?? []).filter(at => at !== record.lastConfirmedAt)
+}
+
 /** 能用来比先后的日期。界面和旧梦境改写时，生效时间也可能是旧内容的，一起不用。 */
 export function usableDates(record: MemoryRecord): Pick<MemoryRecord, 'factTime' | 'validFrom'> {
   const { lastChange, validFrom, factTime } = record

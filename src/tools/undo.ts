@@ -24,7 +24,7 @@ import { hasPendingReceipts, receiptsOfEntry, revertChange, settleOpenGroups, wi
 import { copyKey, firstRevertBlock, revertedAll, type ChangeReceipt, type UndoRevertCheck } from '../governance/changeset.ts'
 import { updateRuling } from './confirm.ts'
 import { premiseBlockOf, type PremiseBlock } from './undo-premise.ts'
-import { crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
 
 export interface UndoDeps {
   store: MemoryStore
@@ -312,6 +312,8 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
     })
     if (!Array.isArray(r)) return r
     restored.push(...r)
+    // 采纳的更新稿来自对话：同撤销模型按对话写的改动，撤回来的内容算用户这一刻定的
+    if (current.sessionReview?.items.some(i => i.receiptOp === op && i.draft?.update !== undefined)) await updateRuling(deps, change!, deps.now?.() ?? Date.now(), 'keep')
   }
   const skipped = rec !== undefined && !(await undoRecoveredVersion(entry.id, rec, allow, context, deps)) ? 1 : 0
   // 采纳的回执都带着回看补记或下钻报告（稿在上面），条目随报告留着，回执撤空了也不移出账本
@@ -693,6 +695,12 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
     await putVersionBack().catch(() => {})
     await withdraw(inFlight === undefined ? written : [...written, asWritten(inFlight, seen.get(inFlight.id))], seen, deps.store)
     throw err
+  }
+  // 撤的是模型按对话写的：撤回来的内容算用户这一刻定的，梦境之后读到那段对话不会再改回去
+  const isFromDialogue = kindOf(entry) === 'rewrite' || kindOf(entry) === 'supersede'
+  for (const rec of isFromDialogue ? written : []) {
+    const undone = seen.get(rec.id)
+    if (undone?.content !== rec.content || undone.status !== rec.status) await updateRuling(deps, copyRefOf(rec), now(), 'keep')
   }
   return settleUndo(entry, rule, deps, entry.memoryIds.filter(id => written.some(r => r.id === id)))
 }

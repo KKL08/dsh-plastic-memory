@@ -498,22 +498,25 @@ export async function adoptDrillProposal(entryId: string, proposalId: string, de
         op: proposalId, basis, endedAt: anchor.at,
         build: (current: MemoryRecord, versionId: string) => recoveredVersion(current, { draft, anchor, versionId, op: proposalId, at: deps.now() }),
       }
-      if (found.receipt === undefined) {
-        const written = await writeRecoveredVersion(entryId, scope, input, 'gui', deps)
-        if (written.kind !== 'applied') {
-          return written.kind === 'entry-gone' || written.reason === 'gone' ? { kind: 'gone' }
-            : written.reason === 'history-unreadable' ? { kind: 'failed' } : { kind: 'stale' }
-        }
-      } else {
-        const finished = await finishRecovered(entryId, found.receipt, scope, input, deps)
-        if (finished !== 'written') return { kind: finished }
-      }
+      const written = await adoptRecovered(entryId, found.receipt, scope, input, deps)
+      if (written !== 'written') return { kind: written }
       await deps.decisions.markDrillProposalAdopted(entryId, proposalId, proposalId)
       return { kind: 'adopted', memoryId: basis.memoryId, receiptOp: proposalId }
     })
   } finally {
     await release().catch(() => {})
   }
+}
+
+/** 采纳一份补回稿（补缺口、回看补记共用）：首次照自动补写的路写；条目上已有这份稿的回执时接着上次没走完的做。written 之后由调用方标已采纳。 */
+export async function adoptRecovered(
+  entryId: string, receipt: RecoveredVersionReceipt | undefined, scope: Scope, input: RecoverVersionInput, deps: ReviewDraftDeps,
+): Promise<'written' | 'failed' | 'gone' | 'stale'> {
+  if (receipt !== undefined) return finishRecovered(entryId, receipt, scope, input, deps)
+  const written = await writeRecoveredVersion(entryId, scope, input, 'gui', deps)
+  if (written.kind === 'applied') return 'written'
+  if (written.kind === 'entry-gone' || written.reason === 'gone') return 'gone'
+  return written.reason === 'history-unreadable' ? 'failed' : 'stale'
 }
 
 /**

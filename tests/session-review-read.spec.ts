@@ -167,9 +167,9 @@ describe('找结论的系统提示词', () => {
   })
 
   it('生成出的提示词和定稿逐字一致：通用、编码场景一份，办公场景一份', () => {
-    expect(sha1(reviewSystemPrompt(sceneTypes(GENERAL_SCENE)))).toBe('6eed23fc8525bcf4e72c65ffe601b7781f07299a')
-    expect(sha1(reviewSystemPrompt(sceneTypes('coding')))).toBe('6eed23fc8525bcf4e72c65ffe601b7781f07299a')
-    expect(sha1(reviewSystemPrompt(sceneTypes('office')))).toBe('cff16d0e92b451dd17add8451d5e437d777d4a11')
+    expect(sha1(reviewSystemPrompt(sceneTypes(GENERAL_SCENE)))).toBe('d805c2880ef7ae00779e53215c4eb444c987cb4d')
+    expect(sha1(reviewSystemPrompt(sceneTypes('coding')))).toBe('d805c2880ef7ae00779e53215c4eb444c987cb4d')
+    expect(sha1(reviewSystemPrompt(sceneTypes('office')))).toBe('91e2c80743cb8b8147af90e6518d6cd37c776629')
   })
 })
 

@@ -7,6 +7,7 @@ import { exceptionRowOf, exceptionSourceOf, exceptionSourceState, ruleState, typ
 import type { CheckupCache } from '../storage/checkup-cache.ts'
 import { isCompleteRead } from '../storage/table.ts'
 import { FINDING_LEDGER_KINDS, resolveVerdictsOf, kindOf, verdictLoser, type PendingDecision, type ResolveVerdict, type SettledProposal, type SuggestionBasis } from '../governance/schema.ts'
+import { rulingsOf } from '../governance/memory-timeline.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { ALREADY_REVIEWED_REASON, NOT_DELEGATED_REASON, isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import { verdictOfAction, type AcceptRejectCode, type DecisionRejectCode, type GovernanceRejectCode, type GroupAcceptSkipCode, type ProposalAction } from '../contract-codes.ts'
@@ -154,6 +155,8 @@ export const GROUP_ACCEPT_INVALID = {
 export interface ConfirmOptions {
   /** refresh 时同 id 多副本只认这一份（GUI 按页面上那一份操作）；缺省按会话 workspace 定位。跨 workspace 门照旧按会话判定。 */
   target?: Scope
+  /** refresh 是用户在界面上点的：时间记进 ruledAt，梦境不拿更早的说法改它。模型调的分不清是不是用户的意思，不记。 */
+  isByUser?: true
   /**
    * resolve 是在落盘一份处理方案：条目上的这份处理建议（GUI「采纳建议」，suggestionId），或界面带回的按要求生成的方案
    * （GUI「补充要求」，request：结论和生成时的依据版本）。认领条目后核对建议 id（按要求的没有这一项）、结论和裁决对得上、
@@ -218,7 +221,9 @@ export async function executeConfirm(
     // （快照恢复按内容投影判断"快照后被修改"，不看 updatedAt，见 governance/snapshots.ts restoreProjection）。
     // 读到之后被别处删掉（硬删或软删）：与预读时就不在同一个答复
     // 指明了副本的按同一个作用域写回：别的作用域里同 id 的副本再新也不改到它头上
-    if (!(await deps.store.updateIfLive(target, r => ({ ...r, lastConfirmedAt: now }), options.target))) {
+    if (!(await deps.store.updateIfLive(target, r => ({
+      ...r, lastConfirmedAt: now, ...(options.isByUser ? { ruledAt: [...rulingsOf(r), now] } : {}),
+    }), options.target))) {
       return { kind: 'error', message: `记忆不存在或已删除：${args.memoryId}` }
     }
     deps.store.noteUsage(target, { kind: 'confirm', key: randomUUID(), at: now })

@@ -27,7 +27,7 @@ import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
-import { restoreCounts, type DreamSnapshots, type RestoreItem } from '../governance/dream-snapshots.ts'
+import { restoreCounts, type DreamSnapshots, type RestorePlan } from '../governance/dream-snapshots.ts'
 import { listModelChoices, ModelSelectionUnreadable, type ModelSelectionStore, type ResolvedLlm } from '../governance/background-llm.ts'
 import { executeConfirm, updateRuling, type ConfirmOptions } from '../tools/confirm.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
@@ -214,10 +214,10 @@ function isRunRestoredOf(deps: Pick<MemoryCommandDeps, 'dreamSnapshots'>): (runI
 }
 
 /** 还原清单换成命令结果里的条数和跳过的那几条；laterRuns 是一并还原的之后几次运行（没有时不带）。 */
-function restoreResult(items: readonly RestoreItem[], laterRuns: number, findings: number): NonNullable<Ok['dreamsRestore']> {
+function restoreResult({ items, recovered, findings = [] }: Pick<RestorePlan, 'items' | 'recovered'> & { findings?: readonly unknown[] | undefined }, laterRuns: number): NonNullable<Ok['dreamsRestore']> {
   return {
-    ...restoreCounts(items), skippedItems: items.flatMap(i => (i.action === 'skip' ? [{ memoryId: i.memoryId, reason: i.skip! }] : [])),
-    ...(laterRuns > 0 ? { laterRuns } : {}), ...(findings > 0 ? { findings } : {}),
+    ...restoreCounts({ items, recovered }), skippedItems: items.flatMap(i => (i.action === 'skip' ? [{ memoryId: i.memoryId, reason: i.skip! }] : [])),
+    ...(laterRuns > 0 ? { laterRuns } : {}), ...(findings.length > 0 ? { findings: findings.length } : {}),
   }
 }
 
@@ -398,7 +398,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
     const restoreDeps = { decisions: deps.decisions, snapshots: deps.snapshots }
     const plan = await deps.dreamSnapshots.planRestore(command.scope, command.chain, restoreDeps, command.option)
     if (plan === undefined) return fail(command.cmd, 'stale', '这次运行此刻不能还原')
-    const counts = restoreResult(plan.items, plan.laterRuns, plan.findings?.length ?? 0)
+    const counts = restoreResult(plan, plan.laterRuns)
     return { ok: true, cmd: command.cmd, ...(command.option === 'full' ? { dreamsRestoreFull: counts } : { dreamsRestore: counts }) }
   }
   // 「这两条互相矛盾」的每个出口都重写视图（见 isViewRewrittenAfterFailure）；其余命令这两处照旧不重写
@@ -477,6 +477,13 @@ async function dreamDraftOriginal(
     if (found.kind !== 'ok') return { kind: 'err', code: DREAM_DRAFT_CODES[found.kind], detail: DREAM_DRAFT_DETAILS[found.kind] }
     const { draft } = found
     if (draft.adopt.kind !== 'create') return { kind: 'err', code: 'invalid-args', detail: '补证稿没有可改的内容' }
+    if (draft.recover) return { kind: 'err', code: 'invalid-args', detail: '补回稿不交给模型改' }
+    if (draft.update) {
+      const { memoryId, scopeKey, name, summary, content } = draft.update
+      const target = await locateCopy(deps.store, memoryId, scopeOfLedger(scopeKey))
+      if (target?.status !== 'active') return { kind: 'err', code: 'not-found', detail: `这个作用域里找不到记忆 ${memoryId}` }
+      return { kind: 'ok', record: { id: memoryId, name: name ?? target.name, summary, tags: target.tags, content }, hasSummary: true }
+    }
     return { kind: 'ok', record: { id: itemId, name: draft.name, summary: draft.summary, tags: draft.tags, content: draft.content }, hasSummary: true }
   }
   const found = await proposalOf(decisionId, itemId, deps)
@@ -1488,7 +1495,7 @@ async function dispatch(
       const results: NonNullable<Ok['confirmMemories']> = []
       for (const { memoryId, layer } of command.items) {
         const r = await deps.store.writeSection(() => executeConfirm(
-          { action: 'refresh', memoryId }, gov, executorDeps, { target: layer },
+          { action: 'refresh', memoryId }, gov, executorDeps, { target: layer, isByUser: true },
         ))
         const outcome = r.kind !== 'error' ? 'confirmed' : r.code === 'cross-workspace' ? 'cross-workspace' : 'not-found'
         results.push({ memoryId, outcome })
@@ -1499,7 +1506,7 @@ async function dispatch(
     case 'confirm': {
       const r = await executeConfirm(
         { action: 'refresh', memoryId: command.memoryId, allowCrossWorkspace: command.allowCrossWorkspace },
-        gov, executorDeps, command.layer !== undefined ? { target: command.layer } : {},
+        gov, executorDeps, { isByUser: true, ...(command.layer !== undefined ? { target: command.layer } : {}) },
       )
       if (r.kind === 'error') return r.code === 'cross-workspace' ? fail(cmd, 'cross-workspace', r.message, r.rejected) : fail(cmd, 'not-found', r.message)
       return { ok: true, cmd, memoryIds: [command.memoryId] }
@@ -1919,7 +1926,7 @@ async function dispatch(
         const note = command.note?.trim()
         const r = await snaps.restore(scope, command.chain, restoreDeps, controller.signal, command.option ?? 'default', note === '' ? undefined : note)
         if (r.kind === 'unavailable') return fail(cmd, 'stale', '这次运行此刻不能还原')
-        return { ok: true, cmd, dreamsRestore: restoreResult(r.record.items, r.laterRuns, r.record.findings?.length ?? 0) }
+        return { ok: true, cmd, dreamsRestore: restoreResult(r.record, r.laterRuns) }
       } finally {
         await held.release()
       }
@@ -1963,7 +1970,7 @@ async function dispatch(
     case 'review-drafts': {
       if (deps.dreams === undefined) return fail(cmd, 'failed', '记忆梦境还没准备好')
       const draftDeps = {
-        store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, dreams: deps.dreams, checkups: deps.checkups, isRunRestored: isRunRestoredOf(deps),
+        store: deps.store, relatedRecheck: deps.relatedRecheck, decisions: deps.decisions, snapshots: deps.snapshots, dreams: deps.dreams, checkups: deps.checkups, isRunRestored: isRunRestoredOf(deps),
         now: () => deps.now?.() ?? Date.now(), ...(deps.log !== undefined ? { log: deps.log } : {}),
       }
       const results: NonNullable<Ok['reviewDrafts']> = []

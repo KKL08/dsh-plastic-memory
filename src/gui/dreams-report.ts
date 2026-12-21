@@ -239,14 +239,14 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
           const name = i.memoryId !== undefined && i.scopeKey !== undefined ? await nameIn(i.scopeKey, i.memoryId) : undefined
           const targetName = i.target === undefined ? undefined : await nameIn(i.target.scopeKey, i.target.memoryId)
           return {
-            id: i.id, sessionId: i.sessionId, kind: i.kind, action: i.action,
+            id: i.id, sessionId: i.sessionId, kind: i.kind, action: i.action, ...(i.isImportant ? { isImportant: true as const } : {}),
             ...(i.reason !== undefined ? { reason: i.reason } : {}),
             ...(i.receiptOp !== undefined ? { receiptOp: i.receiptOp } : {}),
             ...(i.memoryId !== undefined ? { memoryId: i.memoryId } : {}),
             ...(i.scopeKey !== undefined ? { scope: scopeOfLedger(i.scopeKey) } : {}),
             ...(name !== undefined ? { name } : {}),
             // 写下的那条撤过了：回执已不在条目上，也不在等着补记的回执里
-            ...(i.receiptOp !== undefined && !ops.has(i.receiptOp) && !isPending ? { isUndone: true as const } : {}),
+            ...(i.receiptOp !== undefined && !ops.has(i.receiptOp) && !recovered.has(i.receiptOp) && !isPending ? { isUndone: true as const } : {}),
             ...blockOf(blocks, i.receiptOp),
             ...(i.target !== undefined ? {
               target: { memoryId: i.target.memoryId, relation: i.target.relation, scope: scopeOfLedger(i.target.scopeKey), ...(targetName !== undefined ? { name: targetName } : {}) },
@@ -294,9 +294,12 @@ function topicsOf(receipts: readonly IndexReceipt[]): { indexTopics?: string[] }
 function draftView(record: ReviewDraftRecord, draft: Extract<ExpandedDraft, { source: 'review' }>): NonNullable<NonNullable<DreamsRunReport['review']>['items'][number]['draft']> {
   const { target } = draft
   return {
-    type: record.type, name: draft.name, summary: draft.summary, content: draft.content, ...(record.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
+    ...(draft.reason !== undefined ? { reason: draft.reason } : {}),
+    ...(draft.conversationAt !== undefined ? { conversationAt: draft.conversationAt } : {}),
+    type: draft.type, name: draft.name, summary: draft.summary, content: draft.content, ...(record.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
     adopt: target !== undefined
-      ? { kind: 'corroborate', memoryId: target.memoryId, scope: target.scope, ...(target.name !== undefined ? { name: target.name } : {}) }
+      ? { kind: draft.kind, memoryId: target.memoryId, scope: target.scope, ...(target.name !== undefined ? { name: target.name } : {}),
+        ...(record.update && target.original !== undefined ? { original: target.original } : {}) }
       : { kind: draft.kind },
   }
 }

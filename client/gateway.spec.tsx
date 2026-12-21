@@ -94,7 +94,7 @@ describe('parseView', () => {
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const view = { ...pending, items: [held], isIncomplete: true }
-    expect(GUI_VIEW_VERSION).toBe(26)
+    expect(GUI_VIEW_VERSION).toBe(27)
     expect(parseView('pending', JSON.stringify({ ...view, version: 24 }))).toEqual({ status: 'outdated' })
     expect(parseView('pending', JSON.stringify({ ...view, items: [{ ...held, kind: 'from-the-future' }] })).status).toBe('error')
     expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
@@ -109,7 +109,7 @@ describe('parseView', () => {
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held] })
-    expect(GUI_VIEW_VERSION).toBe(26)
+    expect(GUI_VIEW_VERSION).toBe(27)
     expect(readAs(24, written)).toBe('outdated')
     expect(readAs(GUI_VIEW_VERSION, written)).toBe('parse')
   })

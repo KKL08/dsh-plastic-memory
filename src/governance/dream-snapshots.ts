@@ -163,7 +163,7 @@ export const restoreRecordSchema = z.looseObject({
   state: z.enum(['running', 'completed', 'undoing']),
   completedAt: z.number().optional(),
   undoStartedAt: z.number().optional(),
-  undoCounts: z.object({ restored: z.number(), changedAfter: z.number() }).optional(),
+  undoCounts: z.object({ restored: z.number(), changedAfter: z.number(), historyOnly: z.number().optional() }).optional(),
   rollbackStartedAt: z.number().optional(),
   afterIndex: z.object({ entry: z.string(), pages: z.record(z.string(), z.string()) }).optional(),
   afterRecalls: z.record(z.string(), z.string()).optional(),
@@ -184,10 +184,11 @@ export type RestorePlan = Pick<RestoreRecord, 'formatVersion' | 'scopeKey' | 'op
 export interface RestoreUndo { chain: string; restoredAt: number; isSuperseded?: true }
 
 /** 撤回的确认框和结果的条数：restored 放回还原前的（清单里此刻还在的），changedAfter 其中还原之后又改过撤回会改回的部分的（只上锁、调注入档位的不算）。 */
-export interface RestoreUndoCounts { restored: number; changedAfter: number }
+export interface RestoreUndoCounts { restored: number; changedAfter: number; historyOnly?: number | undefined }
 
-/** 确认框的条数（和实际写回取自同一份清单）：restored 回到运行前的，created 移进最近删除的，changedAfter 其中之后又改过的，skipped 跳过的（从别的范围移进来的不算）。 */
-export interface RestoreCounts { restored: number; created: number; changedAfter: number; skipped: number }
+/** 确认框的条数（和实际写回取自同一份清单）：restored 回到运行前的，created 移进最近删除的，changedAfter 其中之后又改过的，skipped 跳过的（从别的范围移进来的不算）；
+ * historyOnly 只拿掉补回的历史版本、现在的内容不动的几条，没有时不带。 */
+export interface RestoreCounts { restored: number; created: number; changedAfter: number; skipped: number; historyOnly?: number }
 
 /** 还原、预览、继续、回到还原前要的账本（读批次条目、重新挂卡）和改前快照。 */
 export interface RestoreDeps {
@@ -203,14 +204,23 @@ export function adoptedOpsOf(entry: Pick<PendingDecision, 'drillDown' | 'session
   ].flatMap(x => (x.receiptOp === undefined ? [] : [x.receiptOp])))
 }
 
-/** 确认框的条数：按清单数。 */
-export function restoreCounts(items: readonly RestoreItem[]): RestoreCounts {
+/** 只补回过历史版本、内容没被改过的那几条记忆：不在写回清单里，还原时拿掉补回的那一版。 */
+function historyOnlyOf({ items, recovered }: Pick<RestorePlan, 'items' | 'recovered'>): string[] {
+  const listed = new Set(items.map(i => i.memoryId))
+  return [...new Set(recovered.map(r => r.memoryId))].filter(id => !listed.has(id))
+}
+
+/** 确认框的条数：按清单数，只补回过历史版本的另算。 */
+export function restoreCounts(plan: Pick<RestorePlan, 'items' | 'recovered'>): RestoreCounts {
+  const { items } = plan
+  const historyOnly = historyOnlyOf(plan).length
   return {
     restored: items.filter(i => i.action === 'pack' || i.action === 'before-op').length,
     created: items.filter(i => i.action === 'recently-deleted').length,
     changedAfter: items.filter(i => i.isChangedAfter === true).length,
     // 从别的范围移进来的不动、只在结果里列出，不算「不会还原」
     skipped: items.filter(i => i.action === 'skip' && i.skip !== 'moved-in').length,
+    ...(historyOnly > 0 ? { historyOnly } : {}),
   }
 }
 
@@ -841,6 +851,7 @@ export class DreamSnapshots {
       // 只算撤回会改回的：锁、注入档位以外的部分和还原做完那一刻不一样了
       if (contentDigest(current) !== record.afterContents?.[item.memoryId]) counts.changedAfter++
     }
+    for (const id of historyOnlyOf(record)) if (await this.opts.store.get(id, scope)) counts.historyOnly = (counts.historyOnly ?? 0) + 1
     return counts
   }
 

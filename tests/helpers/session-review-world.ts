@@ -204,7 +204,7 @@ export function entry(id: string, extra: Partial<HostSessionEntry> = {}): HostSe
 export function reviewDeps(w: ReviewWorld): SessionReviewDeps {
   return {
     store: w.stepStore, dreams: w.stepDreams, host: w.host, noReview: w.noReviewView,
-    workspaceOf: async (cwd: string | undefined) => cwd, types: () => BUILTIN_TYPES, config: () => w.config, now: () => NOW,
+    workspaceOf: async (cwd: string | undefined) => cwd, types: () => BUILTIN_TYPES, tier: () => 'gatekeep', focusTypes: () => [], config: () => w.config, now: () => NOW,
   }
 }
 

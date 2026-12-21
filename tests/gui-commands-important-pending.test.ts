@@ -333,11 +333,11 @@ describe('处理视图：「重要、等你定」出卡', () => {
     expect(heldOf(await pendingView(e))!.proposal!.excerpts[0]).toEqual({ speaker: 'user', text: '端口改成 8200 了', sessionIndex: 0 })
   })
 
-  it('视图版本是 26，同一份视图里多出的可选键被忽略', async () => {
-    expect(GUI_VIEW_VERSION).toBe(26)
+  it('视图版本是 27，同一份视图里多出的可选键被忽略', async () => {
+    expect(GUI_VIEW_VERSION).toBe(27)
     const e = env()
     const view = await pendingView(e)
-    expect(view.version).toBe(26)
+    expect(view.version).toBe(27)
     expect(pendingViewSchema.parse({ ...view, someFutureKey: 1 })).toEqual(view)
   })
 })

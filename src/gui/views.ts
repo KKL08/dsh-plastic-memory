@@ -291,30 +291,29 @@ export function buildPendingView(input: ViewInput): PendingView {
 
 /**
  * 记忆梦境交给用户、此刻能采纳的稿（展开、遮盖、归属见 dream-drafts.ts），一份一项：按运行从新到旧（同一时刻的按批次 id），
- * 同一次运行里按卡上的名字排（运行记录里「有 N 份稿」跳到的就是这里排在第一的那份）。稿的目标按记下的作用域从预读里取（copyAt），这次没读到的只带 id 和范围。
+ * 同一次运行里按卡上的名字排，同名的先排说得更晚的（运行记录里「有 N 份稿」跳到的就是这里排在第一的那份）。稿的目标按记下的作用域从预读里取（copyAt），这次没读到的只带 id 和范围。
  */
 function dreamDraftItems(input: ViewInput): PendingItem[] {
   const recordAt: RecordAt = (scope, memoryId) => copyAt(input.data, scope, memoryId)?.record
   const runs = input.settled.filter(e => kindOf(e) === 'brewing-dreams-run')
     .sort((a, b) => b.settled!.at - a.settled!.at || a.id.localeCompare(b.id))
   return runs.flatMap(e => expandDreamDrafts(e, recordAt, at => !isScopeIncomplete(input, at), input.restoredRuns?.has(e.id) === true).filter(d => d.isAdoptable).map(d => dreamDraftItem(e, d))
-    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')))
+    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || (b.conversationAt ?? 0) - (a.conversationAt ?? 0)))
 }
 
 function dreamDraftItem(entry: PendingDecision, d: ExpandedDraft): Extract<PendingItem, { kind: 'dreams-draft' }> {
   const common = {
     kind: 'dreams-draft' as const, level: PENDING_LEVEL_OF_KIND['dreams-draft'],
-    // 能采纳的稿种类只有这四种（isDraftAdoptable、isDrillProposalAdoptable 已判）
     draftKind: d.kind as DreamDraftKind, runAt: entry.settled!.at, scopes: d.scopes,
     ...(d.summary !== undefined ? { summary: d.summary } : {}), content: d.content, ...(d.target !== undefined ? { target: d.target } : {}),
   }
   if (d.source === 'review') {
     const item = entry.sessionReview!.items[d.index]!
     const draft = item.draft!
-    const times = draft.evidence.flatMap(e => (e.at === undefined ? [] : [e.at]))
     return {
-      ...common, ref: { decisionId: entry.id, itemId: d.itemId, source: 'review' }, name: d.name, type: draft.type, provenance: item.kind,
-      ...(times.length > 0 ? { conversationAt: Math.max(...times) } : {}), ...(draft.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
+      ...common, ref: { decisionId: entry.id, itemId: d.itemId, source: 'review' }, name: d.name, type: d.type, provenance: item.kind,
+      ...(d.reason !== undefined ? { reason: d.reason } : {}),
+      ...(d.conversationAt !== undefined ? { conversationAt: d.conversationAt } : {}), ...(draft.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
       ...(d.related !== undefined ? { related: d.related } : {}), excerpts: item.excerpts,
     }
   }

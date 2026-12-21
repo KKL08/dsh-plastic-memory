@@ -166,7 +166,7 @@ export const memoryRecordSchema = z.object({
   }).catchall(openValue)).optional(),
   /** 事实时间是不是沿用下来、说的不是现在这份内容。每次改内容时重算；缺省的按 hasStaleFactTime 的旧记录规则判。 */
   isFactTimeStale: z.boolean().optional(),
-  /** 用户历次裁决保留这条的时间，撤销时只移除对应的一次。 */
+  /** 用户历次裁决保留这条、在界面确认仍然有效、手改文件的时间；撤销裁决只移除对应的一次，点确认的只留最近一次（见 confirm.ts 的 refresh）。 */
   ruledAt: z.array(z.number()).optional(),
 })
 export type MemoryRecord = z.infer<typeof memoryRecordSchema>

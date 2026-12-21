@@ -795,6 +795,7 @@ export async function apply(ctx: Context, config: Config) {
     // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经 resolveCwd，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
       store, dreams, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), types: () => registry.all(),
+      tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(),
       config: () => dreamsConfig().config, now: () => Date.now(),
     }
     // 记忆梦境：独立定时检查门槛

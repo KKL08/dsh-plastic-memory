@@ -197,7 +197,7 @@ describe('原样可撤：按种类的机制与撤后去向', () => {
       expect([await copy(e, 'mem_m', WS), (await copy(e, 'mem_m'))?.scope]).toEqual([undefined, 'global'])
     }],
     ['模型改写：回到改前，条目标已撤销', seedRewrite, 'mark-undone', async (e: Env) => expect(await contentOf(e, 'mem_w', WS)).toBe('改前的内容')],
-    ['模型替代：旧记忆回到在用，条目标已撤销', async (e: Env) => (await seedSupersede(e)).id, 'mark-undone', async (e: Env) => expect((await copy(e, 'mem_old', WS))!.status).toBe('active')],
+    ['模型替代：旧记忆回到在用，条目标已撤销', async (e: Env) => (await seedSupersede(e)).id, 'mark-undone', async (e: Env) => expect(await copy(e, 'mem_old', WS)).toMatchObject({ status: 'active', ruledAt: [NOW] })],
   ] as const)('%s', async (_label, seed, fate, check) => {
     const e = env()
     const id = await seed(e)
