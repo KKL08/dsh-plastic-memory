@@ -40,7 +40,7 @@ it('临时文件独占创建，刚建好时权限是 0600，替换后权限位�
   expect(await readFile(w.path, 'utf8')).toBe('- 用 pnpm 安装依赖\n')
 })
 
-const groups = [...new Set(process.getgroups!())]
+const groups = [...new Set(process.getgroups?.() ?? [])]
 // 原文件要换到当前用户所属的另一个组，用户只属于一个组时造不出组的差异
 it.skipIf(groups.length < 2)('原文件的组和临时文件默认的组不同：先在 0600 下改组，再设成原文件的权限位', async () => {
   const w = await projectFile('- 用 npm 安装依赖\n')
